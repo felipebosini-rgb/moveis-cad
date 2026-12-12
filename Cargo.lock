@@ -277,14 +277,18 @@ version = "0.1.0"
 dependencies = [
  "acervo",
  "arquivo",
+ "cad2d",
  "catalogo",
  "chrono",
  "editor",
  "fabricacao",
  "importador",
  "inspecao",
+ "leitor_dwg",
  "modelo",
+ "reconhecimento",
  "rfd",
+ "serde_json",
  "slint",
  "slint-build",
  "vista3d",
@@ -4614,6 +4618,17 @@ dependencies = [
  "bytemuck",
  "font-types",
  "once_cell",
+]
+
+[[package]]
+name = "reconhecimento"
+version = "0.1.0"
+dependencies = [
+ "cad2d",
+ "leitor_dwg",
+ "modelo",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::apresentacao::Etiqueta;
+use crate::catalogo::Material;
 use crate::construcao::{Fase, Nivel};
 use crate::geometria::PontoPlanta;
 use crate::id::Id;
@@ -48,6 +49,9 @@ pub enum LadoReferencia {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Parede {
     pub ambiente: Id<Ambiente>,
+    /// Nível onde a parede está. `None`: herda o nível do [`Ambiente`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nivel: Option<Id<Nivel>>,
     pub inicio: PontoPlanta,
     pub fim: PontoPlanta,
     pub espessura: f64,
@@ -88,6 +92,52 @@ pub struct Abertura {
     pub peitoril: f64,
     /// `None` em vão sem folha.
     pub sentido: Option<SentidoAbertura>,
+    /// Detalhe opcional da esquadria (folha, quantidade de folhas, material, acabamento, código).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detalhe: Option<DetalheDaEsquadria>,
     pub fase: Fase,
     pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+/// Tipo de folha / funcionamento de uma esquadria.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoDeFolha {
+    Giro,
+    Correr,
+    MaximAr,
+    Basculante,
+    Pivotante,
+    Fixa,
+    Sanfonada,
+}
+
+impl TipoDeFolha {
+    /// Nome legível em português para quadros e legendas.
+    pub const fn nome(self) -> &'static str {
+        match self {
+            TipoDeFolha::Giro => "Giro",
+            TipoDeFolha::Correr => "Correr",
+            TipoDeFolha::MaximAr => "Maxim-ar",
+            TipoDeFolha::Basculante => "Basculante",
+            TipoDeFolha::Pivotante => "Pivotante",
+            TipoDeFolha::Fixa => "Fixa",
+            TipoDeFolha::Sanfonada => "Sanfonada",
+        }
+    }
+}
+
+/// Especificação detalhada opcional de uma esquadria (`Abertura::detalhe`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DetalheDaEsquadria {
+    pub folha: TipoDeFolha,
+    /// Quantidade de folhas (1 a 8).
+    pub folhas: u8,
+    pub material: Option<Id<Material>>,
+    #[serde(default)]
+    pub acabamento: String,
+    /// Código opcional escolhido pelo usuário (máximo 10 caracteres); substitui a numeração
+    /// automática (`P1`, `J1`, `V1`) nos quadros quando preenchido.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codigo: Option<String>,
 }

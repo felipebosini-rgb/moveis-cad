@@ -405,6 +405,7 @@ pub fn exemplo_completo() -> Projeto {
         })?;
         let parede_com = |lado, fase, inicio: (f64, f64), fim: (f64, f64)| Parede {
             ambiente: id(COZINHA),
+            nivel: None,
             inicio: PontoPlanta::novo(inicio.0, inicio.1),
             fim: PontoPlanta::novo(fim.0, fim.1),
             espessura: 120.0,
@@ -444,6 +445,7 @@ pub fn exemplo_completo() -> Projeto {
                     dobradica: LadoPorta::Esquerda,
                     abre_para_referencia: false,
                 }),
+                detalhe: None,
                 fase: Fase::Construir,
                 etiquetas: vec![id(ETIQUETA)],
             },
@@ -458,6 +460,7 @@ pub fn exemplo_completo() -> Projeto {
                 altura: 2400.0,
                 peitoril: 0.0,
                 sentido: None,
+                detalhe: None,
                 fase: Fase::Demolir,
                 etiquetas: vec![],
             },

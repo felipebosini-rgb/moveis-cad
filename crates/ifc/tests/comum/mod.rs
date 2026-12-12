@@ -57,6 +57,7 @@ pub fn parede(
 ) -> Parede {
     Parede {
         ambiente,
+        nivel: None,
         inicio: ponto(de.0, de.1),
         fim: ponto(ate.0, ate.1),
         espessura,
@@ -84,6 +85,7 @@ pub fn abertura(
         sentido: None,
         fase,
         etiquetas: vec![],
+        detalhe: None,
     }
 }
 

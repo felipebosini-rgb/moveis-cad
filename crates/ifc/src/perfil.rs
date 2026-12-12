@@ -100,6 +100,12 @@ pub struct Incluir {
     #[serde(default = "verdadeiro")]
     pub forros: bool,
     #[serde(default = "verdadeiro")]
+    pub lajes: bool,
+    #[serde(default = "verdadeiro")]
+    pub coberturas: bool,
+    #[serde(default = "verdadeiro")]
+    pub escadas: bool,
+    #[serde(default = "verdadeiro")]
     pub moveis: bool,
 }
 
@@ -115,6 +121,9 @@ impl Default for Incluir {
             comodos: true,
             pisos: true,
             forros: true,
+            lajes: true,
+            coberturas: true,
+            escadas: true,
             moveis: true,
         }
     }

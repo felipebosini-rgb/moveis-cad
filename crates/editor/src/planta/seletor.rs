@@ -98,10 +98,7 @@ pub fn paredes_do_escopo(projeto: &Projeto, escopo: Escopo) -> Vec<(Id<Parede>, 
         .iter()
         .filter(|(_, p)| match escopo {
             Escopo::Ambiente(a) => p.ambiente == a,
-            Escopo::Nivel(n) => projeto
-                .ambientes()
-                .obter(p.ambiente)
-                .is_some_and(|a| a.nivel == n),
+            Escopo::Nivel(n) => projeto.vista().nivel_da_parede(p) == n,
         })
         .collect()
 }

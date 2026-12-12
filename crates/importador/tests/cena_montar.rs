@@ -93,6 +93,7 @@ fn caixa(c: f64, l: f64, e: f64, material: Option<usize>) -> Malha {
             .map(|f| Triangulo {
                 posicoes: [p[f[0]], p[f[1]], p[f[2]]],
                 uvs: None,
+                uv_para_veio: true,
                 material,
             })
             .collect(),

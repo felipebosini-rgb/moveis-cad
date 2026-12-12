@@ -12,6 +12,7 @@ import { Exportacao, TelaExportacao } from "exportacao.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
 import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi } from "importacao.slint";
 import { TelaIfc, IfcUi, NivelIfcUi } from "ifc.slint";
+import { TelaConferirPlanta, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi } from "conferir_planta.slint";
 import { TelaCatalogo, CatalogoUi, LinhaCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
 import { TelaAcervo, TelaCreditos, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi } from "acervo.slint";
@@ -39,7 +40,7 @@ export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, Mat
 export { DecoracaoUi }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi }
 export { SimplificacaoUi }
-export { IfcUi, NivelIfcUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
+export { IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
 export struct CampoUi {
@@ -353,8 +354,10 @@ export component Janela inherits Window {
     callback escolher-aba(int);
     callback alternar-divisao();
     callback importar();
+    callback importar-planta();
     callback cancelar-importacao();
     callback cancelar-abertura();
+    callback pular-modelo-abertura();
     // A importação lendo em segundo plano: o painel de progresso (com Cancelar) e o texto dele.
     in-out property <bool> importando: false;
     in-out property <string> texto-importando;
@@ -364,6 +367,7 @@ export component Janela inherits Window {
     in-out property <bool> abrindo: false;
     in-out property <string> texto-abrindo;
     in-out property <float> fracao-abrindo: 0;
+    in-out property <bool> pode-pular-modelo-abrindo: false;
     // O programa leva o leitor de .skp (feature `skp`): a tela Sobre credita a OpenSKP.
     in-out property <bool> leitor-skp-presente: false;
     // Devolve o teclado à vista 3D (depois de fechar a tela de importação).
@@ -518,6 +522,11 @@ export component Janela inherits Window {
                                 : "Importar modelo 3D… (glTF, OBJ, Collada, 3DS)";
                             habilitado: !root.somente-leitura && !root.importando;
                             ativado => { root.importar(); }
+                        }
+                        ItemMenu {
+                            texto: "Importar planta (DWG/DXF)…";
+                            habilitado: !root.somente-leitura && !root.importando;
+                            ativado => { root.importar-planta(); }
                         }
                         SeparadorMenu {}
                         ItemMenu {
@@ -2292,6 +2301,7 @@ export component Janela inherits Window {
     if ImportacaoUi.aberta: TelaImportacao { }
     if ImportacaoUi.b18-visivel: TelaArquivoNaoAbre { }
     if IfcUi.aberta: TelaIfc { }
+    if ConferirPlantaUi.aberta: TelaConferirPlanta { }
     if CatalogoUi.aberta: TelaCatalogo { }
     if InserirUi.aberta: TelaInserir { }
     if AcervoUi.aberta: TelaAcervo { }
@@ -2474,7 +2484,12 @@ export component Janela inherits Window {
                 }
                 HorizontalLayout {
                     alignment: start;
+                    spacing: 8px;
                     Botao { texto: "Cancelar"; clicado => { root.cancelar-abertura(); } }
+                    if root.pode-pular-modelo-abrindo: Botao {
+                        texto: "Pular este modelo";
+                        clicado => { root.pular-modelo-abertura(); }
+                    }
                 }
             }
         }

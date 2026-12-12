@@ -921,6 +921,7 @@
       "veio": "indiferente"
     }
   },
+  "coberturas": {},
   "comodos": {
     "00000000-0000-0000-0000-000000000022": {
       "ambiente": "00000000-0000-0000-0000-00000000001e",
@@ -983,6 +984,7 @@
       "pe_direito": 2400.0
     }
   },
+  "escadas": {},
   "etiquetas": {
     "00000000-0000-0000-0000-000000000001": {
       "cor": [
@@ -1897,7 +1899,7 @@
     "nome": "Apartamento 101",
     "proximo_numero_movel": 10,
     "responsavel": "Eng. Fulana",
-    "versao_formato": 17
+    "versao_formato": 20
   },
   "moveis": {
     "00000000-0000-0000-0000-000000000028": {
@@ -4711,6 +4713,7 @@
       "material": null
     }
   },
+  "pontos": {},
   "pranchas": {
     "00000000-0000-0000-0000-000000000410": {
       "carimbo": {

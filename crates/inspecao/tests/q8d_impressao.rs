@@ -57,6 +57,7 @@ fn triangulos_caixa(
             posicoes: [v[a], v[b], v[c]],
             uvs: None,
             material,
+            uv_para_veio: true,
         })
         .collect()
 }

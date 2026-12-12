@@ -4,6 +4,7 @@ use super::acessor::{Componente, Dados, Leitor};
 use super::erro::ErroGltf;
 use super::json::{PrimitivaJson, Raiz};
 use super::{Limites, Malha};
+use crate::Acompanhamento;
 use crate::candidatas::Triangulo;
 
 /// Modo de desenho da primitiva que vira triângulos.
@@ -25,11 +26,17 @@ pub(super) struct NaoFinitosMalha {
 pub(super) fn ler_malhas(
     dados: &Dados<'_>,
     limites: &Limites,
+    acomp: &Acompanhamento,
 ) -> Result<(Vec<Malha>, Vec<NaoFinitosMalha>), ErroGltf> {
     let mut lidos = 0usize;
     let mut malhas = Vec::with_capacity(dados.raiz.meshes.len());
     let mut nao_finitos = Vec::with_capacity(dados.raiz.meshes.len());
+    acomp.etapa("Lendo malhas", dados.raiz.meshes.len() as u64);
     for (m, malha) in dados.raiz.meshes.iter().enumerate() {
+        if acomp.cancelado() {
+            return Err(ErroGltf::Cancelado);
+        }
+        acomp.avancar(m as u64);
         let mut triangulos = Vec::new();
         let mut nf = NaoFinitosMalha::default();
         for (p, primitiva) in malha.primitives.iter().enumerate() {
@@ -42,6 +49,7 @@ pub(super) fn ler_malhas(
                 &mut lidos,
                 &mut triangulos,
                 &mut nf,
+                acomp,
             )?;
         }
         malhas.push(Malha {
@@ -54,6 +62,7 @@ pub(super) fn ler_malhas(
     Ok((malhas, nao_finitos))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ler_primitiva(
     dados: &Dados<'_>,
     primitiva: &PrimitivaJson,
@@ -62,6 +71,7 @@ fn ler_primitiva(
     lidos: &mut usize,
     saida: &mut Vec<Triangulo>,
     nao_finitos: &mut NaoFinitosMalha,
+    acomp: &Acompanhamento,
 ) -> Result<(), ErroGltf> {
     let modo = match primitiva.mode.unwrap_or(4) {
         0..=3 => return Ok(()), // pontos e linhas não viram triângulos
@@ -162,6 +172,9 @@ fn ler_primitiva(
     };
 
     for i in 0..quantos {
+        if i & 4095 == 0 && acomp.cancelado() {
+            return Err(ErroGltf::Cancelado);
+        }
         // Posição (na lista de vértices) dos três cantos do triângulo `i`.
         let cantos = match modo {
             Modo::Triangulos => [3 * i, 3 * i + 1, 3 * i + 2],
@@ -202,6 +215,7 @@ fn ler_primitiva(
         saida.push(Triangulo {
             posicoes: posicoes_tri,
             uvs: uvs_do_triangulo,
+            uv_para_veio: true,
             material: primitiva.material,
         });
     }

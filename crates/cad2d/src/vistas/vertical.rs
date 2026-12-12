@@ -112,7 +112,7 @@ pub fn gerar_elevacao(
         );
         return vista_vazia(c);
     };
-    let nivel = projeto.obter(p.ambiente).and_then(|a| a.nivel);
+    let nivel = projeto.vista().nivel_da_parede(p);
     // As junções não mudam a elevação (o desenho é o da face inteira); só a geometria do eixo.
     let paredes = paredes_do_nivel(
         projeto,
@@ -230,6 +230,8 @@ pub fn gerar_elevacao(
             c.texto_centrado(ident, ((x0 + x1) / 2.0, z1 + alt), alt, &m.nome, 0.0);
         }
     }
+    // Pontos de instalação na parede.
+    super::pontos::desenhar_pontos_na_elevacao(&mut c, projeto, g, olhar);
     texto_do_titulo(
         &mut c,
         base,
@@ -547,7 +549,12 @@ pub fn gerar_corte(
             _ => pecas.push(f),
         }
     }
-    let topo = desenhadas.iter().map(|g| g.altura).fold(pe, f64::max);
+    let z_obra =
+        super::obra::desenhar_obra_no_corte(&mut c, projeto, a, b, h, intervalo_no_poligono);
+    let topo = desenhadas
+        .iter()
+        .map(|g| g.altura)
+        .fold(pe.max(z_obra), f64::max);
     let cotas = super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas);
     Vista {
         documento: c.doc,

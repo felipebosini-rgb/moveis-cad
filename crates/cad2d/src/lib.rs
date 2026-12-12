@@ -45,6 +45,7 @@
 #![forbid(unsafe_code)]
 
 pub mod auditoria;
+pub mod caderno;
 pub mod captura;
 mod codificacao;
 pub mod comandos;

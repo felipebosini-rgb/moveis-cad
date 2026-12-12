@@ -443,10 +443,22 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_8() {
     converter_em_cadeia(&mut dados, 15, 16, CONVERSOES).unwrap();
     assert_eq!(dados.manifesto["versao_formato"], 16);
     assert_eq!(dados.projeto["meta"]["versao_formato"], 16);
-    // A 16 → 17 (quarentena e laudos) também só sobe a versão.
+    // A 16 → 17 (laje, cobertura, escada/rampa e pavimentos — D4).
     converter_em_cadeia(&mut dados, 16, 17, CONVERSOES).unwrap();
     assert_eq!(dados.manifesto["versao_formato"], 17);
     assert_eq!(dados.projeto["meta"]["versao_formato"], 17);
+    // A 17 → 18 (pontos, detalhe da esquadria e NBR 5444 — D5).
+    converter_em_cadeia(&mut dados, 17, 18, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 18);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 18);
+    // A 18 → 19 (vistas Fachada/Cobertura/Situação e caderno automático — D7).
+    converter_em_cadeia(&mut dados, 18, 19, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 19);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 19);
+    // A 19 → 20 (quarentena e laudos — Q4).
+    converter_em_cadeia(&mut dados, 19, 20, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 20);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 20);
 
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();

@@ -54,10 +54,12 @@
 //! [`base_da_projecao_padrao`]) para a normal do triângulo:
 //!
 //! - **Igual à padrão** (U e V alinhados aos eixos da projeção, |cos| ≥ 0,9998): a posição de textura é
-//!   a herdada, e a direção do veio não diz nada. O triângulo sai sem `uvs`.
+//!   a herdada, e a direção do veio não diz nada. O triângulo mantém `uvs` (para desenhar a textura na
+//!   vista 3D), mas recebe `uv_para_veio = false` para não deduzir veio.
 //! - **Diferente** (U ou V não alinhado): o UV foi posto pelo usuário (ex.: a face foi girada 90° para
-//!   o veio ir na largura). Ele **fica**.
-//! - **Sem como comparar** (triângulo sem área no espaço ou na UV): sai. Na dúvida, não se deduz veio.
+//!   o veio ir na largura). Ele fica com `uv_para_veio = true`.
+//! - **Sem como comparar** (triângulo sem área no espaço ou na UV): recebe `uv_para_veio = false`. Na
+//!   dúvida, não se deduz veio.
 //!
 //! Caso residual aceito: uma face com material próprio de **mesmo nome** e UV igual ao padrão perde o
 //! veio. A direção dela seria a da projeção padrão, igual à da herdada, então não há como separar; é a
@@ -357,8 +359,9 @@ struct PartesDaPrimitiva {
 /// Os triângulos de frente de uma primitiva, a contagem dos de verso e os de verso com pintura. Triângulos
 /// com índice fora do intervalo ou coordenada não finita são descartados e contados.
 ///
-/// Com `com_textura`, o UV vem da OpenSKP. Numa primitiva `herdada`, o UV que é a projeção padrão sai
-/// (e o triângulo fica sem veio); o UV posto pelo usuário fica (ver [`uv_e_padrao`]).
+/// Com `com_textura`, o UV vem da OpenSKP. Numa primitiva `herdada`, o UV que é a projeção padrão
+/// permanece no triângulo (para a vista 3D desenhar a textura), mas com `uv_para_veio = false` (sem
+/// deduzir veio); o UV posto pelo usuário fica com `uv_para_veio = true` (ver [`uv_e_padrao`]).
 fn triangulos_da_primitiva(
     primitiva: &LocalPrimitive,
     material: Option<usize>,
@@ -408,28 +411,37 @@ fn triangulos_da_primitiva(
         if em_verso[t] {
             verso += 1;
             if pintado_no_verso {
-                let uvs = if com_textura {
-                    uvs_do_triangulo(primitiva, ids)
-                        .filter(|uvs| !herdada || !uv_e_padrao(&posicoes, uvs))
+                let (uvs, uv_para_veio) = if com_textura {
+                    match uvs_do_triangulo(primitiva, ids) {
+                        Some(uvs) => (Some(uvs), !herdada || !uv_e_padrao(&posicoes, &uvs)),
+                        None => (None, false),
+                    }
                 } else {
-                    None
+                    (None, false)
                 };
                 costas.push(Triangulo {
                     posicoes,
                     uvs,
+                    uv_para_veio,
                     material,
                 });
             }
             continue;
         }
-        let uvs = if !com_textura {
-            None
+        let (uvs, uv_para_veio) = if !com_textura {
+            (None, false)
         } else if herdada {
             match uvs_do_triangulo(primitiva, ids) {
-                Some(uvs) if !uv_e_padrao(&posicoes, &uvs) => Some(uvs),
-                _ => {
+                Some(uvs) => {
+                    let veio = !uv_e_padrao(&posicoes, &uvs);
+                    if !veio {
+                        sem_veio_herdado = true;
+                    }
+                    (Some(uvs), veio)
+                }
+                None => {
                     sem_veio_herdado = true;
-                    None
+                    (None, false)
                 }
             }
         } else {
@@ -437,11 +449,12 @@ fn triangulos_da_primitiva(
             if uvs.is_none() {
                 contagens.sem_uv_valida += 1;
             }
-            uvs
+            (uvs, uvs.is_some())
         };
         frente.push(Triangulo {
             posicoes,
             uvs,
+            uv_para_veio,
             material,
         });
     }
@@ -512,6 +525,7 @@ fn aplicar_verso_pintado(
             }
             Some(saida)
         });
+        triangulo.uv_para_veio = gemeo.uv_para_veio && triangulo.uvs.is_some();
         triangulo.material = gemeo.material;
         contagens.verso_usado += 1;
     }
@@ -1257,23 +1271,23 @@ mod testes {
             ..SceneTexture::default()
         });
         let importada = converter(&cena);
-        // mesh_0: herdado com textura: sem UV, marcado.
+        // mesh_0: herdado com textura: mantém UV para a vista 3D, sem UV para veio, marcado.
         assert!(
             importada.malhas[0]
                 .triangulos
                 .iter()
-                .all(|t| t.uvs.is_none())
+                .all(|t| t.uvs.is_some() && !t.uv_para_veio)
         );
         assert_eq!(
             extras_skp(&importada.malhas[0].extras)["veio_nao_confiavel"],
             true
         );
-        // mesh_1: material próprio (sem herança): UV mantido e sem marca.
+        // mesh_1: material próprio (sem herança): UV mantido com veio e sem marca.
         assert!(
             importada.malhas[1]
                 .triangulos
                 .iter()
-                .all(|t| t.uvs.is_some())
+                .all(|t| t.uvs.is_some() && t.uv_para_veio)
         );
         assert_eq!(
             extras_skp(&importada.malhas[1].extras)["veio_nao_confiavel"],
@@ -1452,8 +1466,14 @@ mod testes {
         let importada = converter(&cena);
         let triangulos = &importada.malhas[0].triangulos;
         assert_eq!(triangulos.len(), 2);
-        assert!(triangulos[0].uvs.is_none(), "o padrão herdado sai");
-        assert!(triangulos[1].uvs.is_some(), "o UV girado pelo usuário fica");
+        assert!(
+            triangulos[0].uvs.is_some() && !triangulos[0].uv_para_veio,
+            "o padrão herdado mantém UV para desenho, mas sem veio"
+        );
+        assert!(
+            triangulos[1].uvs.is_some() && triangulos[1].uv_para_veio,
+            "o UV girado pelo usuário fica com veio"
+        );
         assert_eq!(
             extras_skp(&importada.malhas[0].extras)["veio_nao_confiavel"],
             true,

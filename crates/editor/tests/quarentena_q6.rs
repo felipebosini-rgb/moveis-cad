@@ -52,6 +52,7 @@ fn cena_simples() -> Cena {
                 posicoes: [[0.0, 0.0, 0.0], [300.0, 0.0, 0.0], [0.0, 300.0, 0.0]],
                 material: Some(0),
                 uvs: None,
+                uv_para_veio: true,
             }],
             extras: None,
         }],

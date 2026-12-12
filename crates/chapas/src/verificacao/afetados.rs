@@ -84,6 +84,9 @@ pub fn moveis_afetados(projeto_depois: &Projeto, registro: &Registro) -> BTreeSe
             | Alteracao::Comodos(_)
             | Alteracao::Pisos(_)
             | Alteracao::Forros(_)
+            | Alteracao::Pilares(_)
+            | Alteracao::Vigas(_)
+            | Alteracao::Lajes(_)
             | Alteracao::Malhas(_)
             | Alteracao::Desenhos(_)
             | Alteracao::DiferencaDesenho(_)
@@ -91,6 +94,9 @@ pub fn moveis_afetados(projeto_depois: &Projeto, registro: &Registro) -> BTreeSe
             | Alteracao::Etiquetas(_)
             | Alteracao::Recursos(_)
             | Alteracao::Vistas(_)
+            | Alteracao::Coberturas(_)
+            | Alteracao::Escadas(_)
+            | Alteracao::Pontos(_)
             | Alteracao::Pranchas(_) => {}
         }
     }

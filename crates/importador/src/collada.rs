@@ -64,7 +64,8 @@ pub use erro::ErroCollada;
 
 use crate::Acompanhamento;
 use crate::cena::{
-    Cena, CenaBruta, CodigoDeOcorrencia, Eixo, Formato, Ocorrencia, Opcoes, montar_acompanhado,
+    Cena, CenaBruta, CodigoDeOcorrencia, Eixo, ErroCena, Formato, Ocorrencia, Opcoes,
+    montar_acompanhado,
 };
 use crate::recursos::Recursos;
 use roxmltree::Node;
@@ -91,6 +92,10 @@ pub fn ler_collada_acompanhado(
     opcoes: &Opcoes,
     acomp: &Acompanhamento,
 ) -> Result<Cena, ErroCollada> {
+    if acomp.cancelado() {
+        return Err(ErroCena::Cancelado.into());
+    }
+    acomp.etapa("Lendo o arquivo", 0);
     let limites = &opcoes.limites;
     if bytes.len() > limites.tamanho_max_bytes {
         return Err(ErroCollada::limite(
@@ -108,11 +113,17 @@ pub fn ler_collada_acompanhado(
         });
     }
 
+    if acomp.cancelado() {
+        return Err(ErroCena::Cancelado.into());
+    }
     let asset = Asset::ler(raiz)?;
     let indice = xml::Indice::construir(&doc);
     let visual = escolher_cena(raiz, &indice)?;
-    let mut construtor = cena::Construtor::novo(&indice, opcoes);
+    let mut construtor = cena::Construtor::novo(&indice, opcoes, acomp);
     construtor.construir(visual)?;
+    if acomp.cancelado() {
+        return Err(ErroCena::Cancelado.into());
+    }
 
     let mut malhas = construtor.malhas;
     // O Collada põe a origem da textura embaixo; a cena usa a do glTF (em cima).

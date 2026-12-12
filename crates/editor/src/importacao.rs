@@ -658,7 +658,7 @@ impl Importacao {
         let arquivos_limpos = ArquivosDoRecurso {
             nome_arquivo: arquivos_originais.nome_arquivo.clone(),
             extensao_do_formato: "glb".to_owned(),
-            principal: saida.bytes_limpos,
+            principal: saida.bytes_limpos.into(),
             externos: BTreeMap::new(),
         };
         let decisoes = extrair_decisoes(saida.laudo.as_ref());
@@ -906,7 +906,7 @@ impl Importacao {
                 )
                 .map_err(|e| ErroImportar::EscritaVersaoLimpa(e.to_string()))?;
                 self.cena_corrigida = cena_sem_perdidos;
-                self.arquivos_limpos.principal = bytes_limpos;
+                self.arquivos_limpos.principal = bytes_limpos.into();
                 let antiga = std::mem::replace(&mut self.cena, cena_limpa);
                 self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
                 self.caixa = caixa_da_decoracao(&self.cena);
@@ -953,7 +953,7 @@ impl Importacao {
     }
 
     fn atualizar_com_saida(&mut self, saida: SaidaDoExame) {
-        self.arquivos_limpos.principal = saida.bytes_limpos;
+        self.arquivos_limpos.principal = saida.bytes_limpos.into();
         self.cena_corrigida = saida.cena_corrigida;
         self.laudo = saida.laudo;
         self.correcoes = saida.correcoes;
@@ -1162,9 +1162,9 @@ impl Importacao {
             fonte = fonte.com(nome, conteudo.clone());
         }
         let opcoes = opcoes_de_leitura(self.formato, Some(mm_por_unidade));
-        let cena_lida = crate::leitura_de_modelo::ler(
+        let cena_lida = crate::leitura_de_modelo::ler_compartilhado(
             self.formato,
-            &self.arquivos.principal,
+            std::sync::Arc::clone(&self.arquivos.principal),
             &fonte,
             &opcoes,
             &Acompanhamento::default(),
@@ -2021,7 +2021,7 @@ mod testes {
         let arquivos = ArquivosDoRecurso {
             nome_arquivo: "c.obj".into(),
             extensao_do_formato: "obj".into(),
-            principal: CAIXA_OBJ.as_bytes().to_vec(),
+            principal: std::sync::Arc::from(CAIXA_OBJ.as_bytes()),
             externos: BTreeMap::new(),
         };
         let limites = LimitesDeEspessura {
@@ -2076,7 +2076,7 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
         let arquivos = ArquivosDoRecurso {
             nome_arquivo: "c.obj".into(),
             extensao_do_formato: "obj".into(),
-            principal: CAIXA_OBJ.as_bytes().to_vec(),
+            principal: std::sync::Arc::from(CAIXA_OBJ.as_bytes()),
             externos: BTreeMap::new(),
         };
         let limites = LimitesDeEspessura {
@@ -2186,7 +2186,7 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
         let arquivos = ArquivosDoRecurso {
             nome_arquivo: "t.obj".into(),
             extensao_do_formato: "obj".into(),
-            principal: texto.into_bytes(),
+            principal: std::sync::Arc::from(texto.into_bytes()),
             externos: BTreeMap::new(),
         };
         let limites = LimitesDeEspessura {
@@ -2286,6 +2286,7 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
             .map(|f| Triangulo {
                 posicoes: [v[f[0]], v[f[1]], v[f[2]]],
                 uvs: None,
+                uv_para_veio: true,
                 material: Some(0),
             })
             .collect();

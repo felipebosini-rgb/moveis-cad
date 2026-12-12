@@ -42,7 +42,7 @@ fn exemplo_v5_abre_e_e_igual_ao_esperado() {
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
     let gravado_hoje = serde_json::to_value(exemplo_v5()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    let do_arquivo = projeto_v5_para_v17(do_arquivo);
+    let do_arquivo = projeto_v5_para_v16(do_arquivo);
     assert_eq!(gravado_hoje, do_arquivo);
 }
 
@@ -61,7 +61,7 @@ fn padrao_sem_a_folga_de_encaixe_abre_com_5_mm() {
         }
     }
     let mut json: serde_json::Value =
-        projeto_v5_para_v17(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
+        projeto_v5_para_v16(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
     assert!(tirar(&mut json) > 0, "o exemplo grava a folga de encaixe");
     let lido: Projeto = serde_json::from_value(json).expect("abre sem o campo");
     let padroes: Vec<_> = lido
@@ -81,7 +81,7 @@ fn registro_v5_abre_e_e_igual_ao_esperado() {
     assert_eq!(lido, registro_completo());
     let gravado_hoje = serde_json::to_value(registro_completo()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    let do_arquivo = registro_v5_para_v17(do_arquivo);
+    let do_arquivo = registro_v5_para_v16(do_arquivo);
     assert_eq!(gravado_hoje, do_arquivo);
 
     // O registro lido se aplica ao exemplo completo (o antes dele tem de conferir; o exemplo da
@@ -103,7 +103,7 @@ fn registro_v5_por_diferenca_abre_e_e_igual_ao_esperado() {
     assert_eq!(lido, registro_completo_com_diferenca());
     let gravado_hoje = serde_json::to_value(registro_completo_com_diferenca()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    let do_arquivo = registro_v5_para_v17(do_arquivo);
+    let do_arquivo = registro_v5_para_v16(do_arquivo);
     assert_eq!(gravado_hoje, do_arquivo);
     assert!(
         texto.contains("\"tabela\": \"diferenca_desenho\""),
@@ -124,15 +124,17 @@ fn registro_v5_por_diferenca_abre_e_e_igual_ao_esperado() {
 #[test]
 fn versao_diferente_e_recusada() {
     let mut v: serde_json::Value =
-        projeto_v5_para_v17(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
-    v["meta"]["versao_formato"] = serde_json::json!(18);
+        projeto_v5_para_v16(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
+    v["meta"]["versao_formato"] = serde_json::json!(modelo::VERSAO_FORMATO + 1);
     let erro = serde_json::from_value::<Projeto>(v)
         .unwrap_err()
         .to_string();
-    assert!(
-        erro.starts_with("versão do formato 18 diferente da que este programa abre (17)"),
-        "{erro}"
+    let esperado = format!(
+        "versão do formato {} diferente da que este programa abre ({})",
+        modelo::VERSAO_FORMATO + 1,
+        modelo::VERSAO_FORMATO
     );
+    assert!(erro.starts_with(&esperado), "{erro}");
 }
 
 /// Os exemplos das versões 1 e 2 continuam guardados (quem os abre é a conversão em cadeia do
@@ -172,7 +174,7 @@ fn exemplos_v3_e_v4_antigos_sao_recusados_pelo_modelo() {
 #[test]
 fn arquivo_invalido_e_recusado_ao_abrir() {
     let mut v: serde_json::Value =
-        projeto_v5_para_v17(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
+        projeto_v5_para_v16(serde_json::from_str(&ler("projeto-v5.json")).unwrap());
     // A janela passa a apontar para uma parede que não existe.
     v["aberturas"]["00000000-0000-0000-0000-000000000020"]["parede"] =
         serde_json::json!("00000000-0000-0000-0000-0000000000ff");
@@ -921,24 +923,31 @@ fn exemplo_v5_tem_todas_as_variantes() {
     // As vistas nomeadas e as pranchas (etapa 6A do CAD 2D, versão 4 do formato). Os enums só de
     // etiqueta (`DirecaoCardeal`, `SerieDePapel`...) têm a ida e volta de toda variante em
     // `toda_variante_dos_tipos_novos_faz_ida_e_volta`.
-    conferir(
-        &a,
-        &mut falta,
-        &["vistas.tipo"],
-        variantes![TipoDaVista:
-            TipoDaVista::Planta { escopo: EscopoDaVista::Nivel { nivel: None } }
-                => TipoDaVista::Planta { .. },
-            TipoDaVista::Elevacao { parede: id(1), olhando_para: DirecaoCardeal::Sul }
-                => TipoDaVista::Elevacao { .. },
-            TipoDaVista::Corte {
-                escopo: EscopoDaVista::Nivel { nivel: None },
-                de: PontoPlanta::novo(0.0, 0.0),
-                ate: PontoPlanta::novo(1.0, 0.0),
-                olhar: LadoDoOlhar::ParaEsquerda,
-            } => TipoDaVista::Corte { .. },
-            TipoDaVista::Detalhe { movel: id(1) } => TipoDaVista::Detalhe { .. },
-        ],
-    );
+    let tipos_vista_v5: Vec<TipoDaVista> = variantes![TipoDaVista:
+        TipoDaVista::Planta { escopo: EscopoDaVista::Nivel { nivel: None } }
+            => TipoDaVista::Planta { .. },
+        TipoDaVista::Elevacao { parede: id(1), olhando_para: DirecaoCardeal::Sul }
+            => TipoDaVista::Elevacao { .. },
+        TipoDaVista::Corte {
+            escopo: EscopoDaVista::Nivel { nivel: None },
+            de: PontoPlanta::novo(0.0, 0.0),
+            ate: PontoPlanta::novo(1.0, 0.0),
+            olhar: LadoDoOlhar::ParaEsquerda,
+        } => TipoDaVista::Corte { .. },
+        TipoDaVista::Detalhe { movel: id(1) } => TipoDaVista::Detalhe { .. },
+        TipoDaVista::Fachada { olhando_para: DirecaoCardeal::Norte } => TipoDaVista::Fachada { .. },
+        TipoDaVista::Cobertura => TipoDaVista::Cobertura,
+        TipoDaVista::Situacao => TipoDaVista::Situacao,
+    ]
+    .into_iter()
+    .filter(|v| {
+        !matches!(
+            v,
+            TipoDaVista::Fachada { .. } | TipoDaVista::Cobertura | TipoDaVista::Situacao
+        )
+    })
+    .collect();
+    conferir(&a, &mut falta, &["vistas.tipo"], tipos_vista_v5);
     conferir(
         &a,
         &mut falta,
@@ -1063,6 +1072,12 @@ fn exemplo_v5_tem_todas_as_variantes() {
             NomeTabela::Comodos => NomeTabela::Comodos,
             NomeTabela::Pisos => NomeTabela::Pisos,
             NomeTabela::Forros => NomeTabela::Forros,
+            NomeTabela::Pilares => NomeTabela::Pilares,
+            NomeTabela::Vigas => NomeTabela::Vigas,
+            NomeTabela::Lajes => NomeTabela::Lajes,
+            NomeTabela::Coberturas => NomeTabela::Coberturas,
+            NomeTabela::Escadas => NomeTabela::Escadas,
+            NomeTabela::Pontos => NomeTabela::Pontos,
             NomeTabela::Moveis => NomeTabela::Moveis,
             NomeTabela::Chapas => NomeTabela::Chapas,
             NomeTabela::Ferragens => NomeTabela::Ferragens,
@@ -1078,6 +1093,18 @@ fn exemplo_v5_tem_todas_as_variantes() {
             NomeTabela::Pranchas => NomeTabela::Pranchas,
         ]
         .into_iter()
+        // Tabelas introduzidas após a v5 não constam nos registros de exemplo v5.
+        .filter(|t| {
+            !matches!(
+                t,
+                NomeTabela::Pilares
+                    | NomeTabela::Vigas
+                    | NomeTabela::Lajes
+                    | NomeTabela::Coberturas
+                    | NomeTabela::Escadas
+                    | NomeTabela::Pontos
+            )
+        })
         .map(|t| serde_json::json!({ "tabela": t }))
         .collect(),
     );
@@ -1201,7 +1228,7 @@ fn registro_v5_abre_aplica_e_desfaz() {
     let lido = registro_de_json_v5(&texto);
     assert_eq!(lido, registro_v5());
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    let do_arquivo = registro_v5_para_v17(do_arquivo);
+    let do_arquivo = registro_v5_para_v16(do_arquivo);
     assert_eq!(serde_json::to_value(registro_v5()).unwrap(), do_arquivo);
 
     let mut p = exemplo_completo();
@@ -1217,7 +1244,7 @@ fn registro_v5_de_edicao_abre_aplica_e_desfaz() {
     let lido = registro_de_json_v5(&texto);
     assert_eq!(lido, registro_v5_edicao());
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    let do_arquivo = registro_v5_para_v17(do_arquivo);
+    let do_arquivo = registro_v5_para_v16(do_arquivo);
     assert_eq!(
         serde_json::to_value(registro_v5_edicao()).unwrap(),
         do_arquivo
@@ -1323,6 +1350,11 @@ fn toda_variante_dos_tipos_novos_faz_ida_e_volta() {
             olhar: LadoDoOlhar::ParaDireita,
         },
         TipoDaVista::Detalhe { movel: id(4) },
+        TipoDaVista::Fachada {
+            olhando_para: DirecaoCardeal::Leste,
+        },
+        TipoDaVista::Cobertura,
+        TipoDaVista::Situacao,
     ] {
         let json = volta(t);
         let esperado = match t {
@@ -1330,6 +1362,9 @@ fn toda_variante_dos_tipos_novos_faz_ida_e_volta() {
             TipoDaVista::Elevacao { .. } => "elevacao",
             TipoDaVista::Corte { .. } => "corte",
             TipoDaVista::Detalhe { .. } => "detalhe",
+            TipoDaVista::Fachada { .. } => "fachada",
+            TipoDaVista::Cobertura => "cobertura",
+            TipoDaVista::Situacao => "situacao",
         };
         assert_eq!(json["tipo"], esperado);
     }

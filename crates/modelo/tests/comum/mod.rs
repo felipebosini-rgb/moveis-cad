@@ -69,12 +69,14 @@ pub fn projeto_v6_para_v7(mut v: serde_json::Value) -> serde_json::Value {
 
 /// Leva o JSON de um projeto da versão 7 para a 8, como a conversão do pacote `arquivo` faz: só a
 /// versão em `meta` muda (a frente de correr, o trilho e o padrão de correr são aditivos).
-pub fn projeto_v7_para_v17(mut v: serde_json::Value) -> serde_json::Value {
+pub fn projeto_v7_para_v16(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 7, "não é um projeto v7");
     v["meta"]["versao_formato"] = serde_json::json!(8);
-    projeto_v16_para_v17(projeto_v15_para_v16(projeto_v14_para_v15(
-        projeto_v13_para_v14(projeto_v12_para_v13(projeto_v11_para_v12(
-            projeto_v10_para_v11(projeto_v9_para_v10(projeto_v8_para_v9(v))),
+    projeto_v19_para_v20(projeto_v18_para_v19(projeto_v17_para_v18(
+        projeto_v16_para_v17(projeto_v15_para_v16(projeto_v14_para_v15(
+            projeto_v13_para_v14(projeto_v12_para_v13(projeto_v11_para_v12(
+                projeto_v10_para_v11(projeto_v9_para_v10(projeto_v8_para_v9(v))),
+            ))),
         ))),
     )))
 }
@@ -155,26 +157,56 @@ pub fn projeto_v15_para_v16(mut v: serde_json::Value) -> serde_json::Value {
     v
 }
 
-/// 16 → 17 sobre o JSON de um projeto: só a versão de `meta` muda (quarentena e laudos são aditivos).
+/// 16 → 17 sobre o JSON de um projeto: tabelas `lajes`, `coberturas`, `escadas` vazias e versão 17.
 pub fn projeto_v16_para_v17(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 16, "não é um projeto v16");
+    if let Some(obj) = v.as_object_mut() {
+        obj.entry("coberturas")
+            .or_insert_with(|| serde_json::json!({}));
+        obj.entry("escadas")
+            .or_insert_with(|| serde_json::json!({}));
+    }
     v["meta"]["versao_formato"] = serde_json::json!(17);
     v
 }
 
+/// 17 → 18 sobre o JSON de um projeto: tabela `pontos` vazia e versão 18.
+pub fn projeto_v17_para_v18(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 17, "não é um projeto v17");
+    if let Some(obj) = v.as_object_mut() {
+        obj.entry("pontos").or_insert_with(|| serde_json::json!({}));
+    }
+    v["meta"]["versao_formato"] = serde_json::json!(18);
+    v
+}
+
+/// 18 → 19 sobre o JSON de um projeto: variantes aditivas de `TipoDaVista` e versão 19.
+pub fn projeto_v18_para_v19(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 18, "não é um projeto v18");
+    v["meta"]["versao_formato"] = serde_json::json!(19);
+    v
+}
+
+/// 19 → 20 sobre o JSON de um projeto: campos aditivos de quarentena/laudos e versão 20.
+pub fn projeto_v19_para_v20(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 19, "não é um projeto v19");
+    v["meta"]["versao_formato"] = serde_json::json!(20);
+    v
+}
+
 /// A cadeia 6 → 7 → 8 → 9 → 10 sobre o JSON de um projeto.
-pub fn projeto_v6_para_v17(v: serde_json::Value) -> serde_json::Value {
-    projeto_v7_para_v17(projeto_v6_para_v7(v))
+pub fn projeto_v6_para_v16(v: serde_json::Value) -> serde_json::Value {
+    projeto_v7_para_v16(projeto_v6_para_v7(v))
 }
 
 /// A cadeia 5 → 6 → 7 → 8 → 9 → 10 sobre o JSON de um projeto.
-pub fn projeto_v5_para_v17(v: serde_json::Value) -> serde_json::Value {
-    projeto_v6_para_v17(projeto_v5_para_v6(v))
+pub fn projeto_v5_para_v16(v: serde_json::Value) -> serde_json::Value {
+    projeto_v6_para_v16(projeto_v5_para_v6(v))
 }
 
 /// A cadeia 4 → 5 → 6 → 7 → 8 → 9 → 10 sobre o JSON de um projeto.
-pub fn projeto_v4_para_v17(v: serde_json::Value) -> serde_json::Value {
-    projeto_v5_para_v17(projeto_v4_para_v5(v))
+pub fn projeto_v4_para_v16(v: serde_json::Value) -> serde_json::Value {
+    projeto_v5_para_v16(projeto_v4_para_v5(v))
 }
 
 /// A cadeia 3 → 4 → 5 sobre o JSON de um projeto.
@@ -183,32 +215,32 @@ pub fn projeto_v3_para_v5(v: serde_json::Value) -> serde_json::Value {
 }
 
 /// A cadeia 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 sobre o JSON de um projeto.
-pub fn projeto_v3_para_v17(v: serde_json::Value) -> serde_json::Value {
-    projeto_v5_para_v17(projeto_v3_para_v5(v))
+pub fn projeto_v3_para_v16(v: serde_json::Value) -> serde_json::Value {
+    projeto_v5_para_v16(projeto_v3_para_v5(v))
 }
 
-/// O projeto do arquivo de ouro v3 (texto), aberto como v17 (a versão atual).
+/// O projeto do arquivo de ouro v3 (texto), aberto como v16 (a versão atual).
 pub fn projeto_de_json_v3(texto: &str) -> Projeto {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v3");
-    serde_json::from_value(projeto_v3_para_v17(v)).expect("projeto v3 abre como v17")
+    serde_json::from_value(projeto_v3_para_v16(v)).expect("projeto v3 abre como v16")
 }
 
-/// O projeto do arquivo de ouro v4 (texto), aberto como v17 (a versão atual).
+/// O projeto do arquivo de ouro v4 (texto), aberto como v16 (a versão atual).
 pub fn projeto_de_json_v4(texto: &str) -> Projeto {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v4");
-    serde_json::from_value(projeto_v4_para_v17(v)).expect("projeto v4 abre como v17")
+    serde_json::from_value(projeto_v4_para_v16(v)).expect("projeto v4 abre como v16")
 }
 
-/// O projeto do arquivo de ouro v5 (texto), aberto como v17 (a versão atual).
+/// O projeto do arquivo de ouro v5 (texto), aberto como v16 (a versão atual).
 pub fn projeto_de_json_v5(texto: &str) -> Projeto {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v5");
-    serde_json::from_value(projeto_v5_para_v17(v)).expect("projeto v5 abre como v17")
+    serde_json::from_value(projeto_v5_para_v16(v)).expect("projeto v5 abre como v16")
 }
 
-/// O projeto do arquivo de ouro v6 (texto), aberto como v17 (a versão atual).
+/// O projeto do arquivo de ouro v6 (texto), aberto como v16 (a versão atual).
 pub fn projeto_de_json_v6(texto: &str) -> Projeto {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v6");
-    serde_json::from_value(projeto_v6_para_v17(v)).expect("projeto v6 abre como v17")
+    serde_json::from_value(projeto_v6_para_v16(v)).expect("projeto v6 abre como v16")
 }
 
 /// Passa de `de` para `de + 1` a versão do formato das alterações dos dados gerais (`meta`) de
@@ -264,12 +296,10 @@ pub fn registro_v6_para_v7(v: serde_json::Value) -> serde_json::Value {
 }
 
 /// O mesmo da 7 para a 8.
-pub fn registro_v7_para_v17(v: serde_json::Value) -> serde_json::Value {
-    registro_v16_para_v17(registro_v15_para_v16(registro_v14_para_v15(
-        registro_v13_para_v14(registro_v12_para_v13(registro_v11_para_v12(
-            registro_v10_para_v11(registro_v9_para_v10(registro_v8_para_v9(
-                registro_subir_versao(v, 7),
-            ))),
+pub fn registro_v7_para_v16(v: serde_json::Value) -> serde_json::Value {
+    registro_v15_para_v16(registro_v14_para_v15(registro_v13_para_v14(
+        registro_v12_para_v13(registro_v11_para_v12(registro_v10_para_v11(
+            registro_v9_para_v10(registro_v8_para_v9(registro_subir_versao(v, 7))),
         ))),
     )))
 }
@@ -334,27 +364,28 @@ pub fn registro_v14_para_v15(v: serde_json::Value) -> serde_json::Value {
 
 /// 15 → 16 sobre o JSON de um registro: só a versão de `meta` muda.
 pub fn registro_v15_para_v16(v: serde_json::Value) -> serde_json::Value {
-    registro_subir_versao(v, 15)
-}
-
-/// 16 → 17 sobre o JSON de um registro: só a versão de `meta` muda.
-pub fn registro_v16_para_v17(v: serde_json::Value) -> serde_json::Value {
-    registro_subir_versao(v, 16)
+    registro_subir_versao(
+        registro_subir_versao(
+            registro_subir_versao(registro_subir_versao(registro_subir_versao(v, 15), 16), 17),
+            18,
+        ),
+        19,
+    )
 }
 
 /// A cadeia 6 → 7 → 8 → 9 → 10 sobre o JSON de um registro.
-pub fn registro_v6_para_v17(v: serde_json::Value) -> serde_json::Value {
-    registro_v7_para_v17(registro_v6_para_v7(v))
+pub fn registro_v6_para_v16(v: serde_json::Value) -> serde_json::Value {
+    registro_v7_para_v16(registro_v6_para_v7(v))
 }
 
 /// A cadeia 5 → 6 → 7 → 8 → 9 → 10 sobre o JSON de um registro.
-pub fn registro_v5_para_v17(v: serde_json::Value) -> serde_json::Value {
-    registro_v6_para_v17(registro_v5_para_v6(v))
+pub fn registro_v5_para_v16(v: serde_json::Value) -> serde_json::Value {
+    registro_v6_para_v16(registro_v5_para_v6(v))
 }
 
 /// A cadeia 4 → 5 → 6 → 7 → 8 → 9 → 10 sobre o JSON de um registro.
-pub fn registro_v4_para_v17(v: serde_json::Value) -> serde_json::Value {
-    registro_v5_para_v17(registro_v4_para_v5(v))
+pub fn registro_v4_para_v16(v: serde_json::Value) -> serde_json::Value {
+    registro_v5_para_v16(registro_v4_para_v5(v))
 }
 
 /// A cadeia 3 → 4 → 5 sobre o JSON de um registro.
@@ -363,32 +394,32 @@ pub fn registro_v3_para_v5(v: serde_json::Value) -> serde_json::Value {
 }
 
 /// A cadeia 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 sobre o JSON de um registro.
-pub fn registro_v3_para_v17(v: serde_json::Value) -> serde_json::Value {
-    registro_v5_para_v17(registro_v3_para_v5(v))
+pub fn registro_v3_para_v16(v: serde_json::Value) -> serde_json::Value {
+    registro_v5_para_v16(registro_v3_para_v5(v))
 }
 
 /// O registro do arquivo de ouro v3 (texto), lido como v13 (a versão atual).
 pub fn registro_de_json_v3(texto: &str) -> Registro {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v3");
-    serde_json::from_value(registro_v3_para_v17(v)).expect("registro v3 abre como v17")
+    serde_json::from_value(registro_v3_para_v16(v)).expect("registro v3 abre como v16")
 }
 
 /// O registro do arquivo de ouro v4 (texto), lido como v13 (a versão atual).
 pub fn registro_de_json_v4(texto: &str) -> Registro {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v4");
-    serde_json::from_value(registro_v4_para_v17(v)).expect("registro v4 abre como v17")
+    serde_json::from_value(registro_v4_para_v16(v)).expect("registro v4 abre como v16")
 }
 
 /// O registro do arquivo de ouro v5 (texto), lido como v13 (a versão atual).
 pub fn registro_de_json_v5(texto: &str) -> Registro {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v5");
-    serde_json::from_value(registro_v5_para_v17(v)).expect("registro v5 abre como v17")
+    serde_json::from_value(registro_v5_para_v16(v)).expect("registro v5 abre como v16")
 }
 
 /// O registro do arquivo de ouro v6 (texto), lido como v13 (a versão atual).
 pub fn registro_de_json_v6(texto: &str) -> Registro {
     let v: serde_json::Value = serde_json::from_str(texto).expect("json v6");
-    serde_json::from_value(registro_v6_para_v17(v)).expect("registro v6 abre como v17")
+    serde_json::from_value(registro_v6_para_v16(v)).expect("registro v6 abre como v16")
 }
 
 /// Tira de um JSON de hoje (projeto ou registro) o que a versão 5 acrescentou **sem mudar nada
@@ -633,6 +664,7 @@ pub fn forro() -> Forro {
 pub fn parede() -> Parede {
     Parede {
         ambiente: id(COZINHA),
+        nivel: None,
         inicio: PontoPlanta::novo(0.0, 0.0),
         fim: PontoPlanta::novo(3200.5, 0.0),
         espessura: 150.0,
@@ -655,6 +687,7 @@ pub fn janela() -> Abertura {
             dobradica: LadoPorta::Direita,
             abre_para_referencia: true,
         }),
+        detalhe: None,
         fase: Fase::Existente,
         etiquetas: vec![],
     }

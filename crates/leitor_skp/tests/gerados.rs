@@ -374,8 +374,15 @@ fn faces_sem_material_numa_instancia_pintada_nao_tem_veio() {
     );
     assert_eq!(skp["veio_nao_confiavel"], true);
     assert_eq!(
-        r.triangulos_importador_com_uv, 0,
-        "nenhum triângulo herdado leva UV"
+        r.triangulos_importador_com_uv, r.triangulos_importador,
+        "os triângulos herdados mantêm UV para desenhar a textura na vista 3D"
+    );
+    assert!(
+        saida.cena.malhas[0]
+            .triangulos
+            .iter()
+            .all(|t| !t.uv_para_veio),
+        "mas nenhum triângulo herdado com projeção padrão vale para o veio"
     );
     assert_eq!(r.chapas_candidatas, 1, "a chapa é uma candidata");
     assert_eq!(r.chapas_com_veio, 0, "e sai sem veio");

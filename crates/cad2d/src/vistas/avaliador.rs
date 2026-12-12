@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 
 use modelo::{
-    Abertura, Id, LigacaoObjeto, Movel, Nivel, NomeTabela, Parede, PontoPlanta, Projeto,
-    ReferenciaObjeto,
+    Abertura, DirecaoCardeal, Id, LigacaoObjeto, Movel, Nivel, NomeTabela, Parede, PontoPlanta,
+    Projeto, ReferenciaObjeto,
 };
 
 use super::geo::{P, TOL, dist, dot, sub};
@@ -35,6 +35,12 @@ pub enum ProjecaoDaVista {
     /// Detalhe de móvel: frontal (vista 0), superior (1) e lateral esquerda (2), no sistema do
     /// próprio móvel.
     Detalhe,
+    /// Fachada externa da edificação olhando para a direção cardeal.
+    Fachada { olhando_para: DirecaoCardeal },
+    /// Planta de cobertura (projeção horizontal `x, y`).
+    Cobertura,
+    /// Planta de situação / locação (projeção horizontal `x, y`).
+    Situacao,
 }
 
 /// Um ponto de objeto: no sistema do ambiente (`mundo`) e no do próprio objeto (`local`, que no
@@ -227,7 +233,18 @@ impl<'a> Avaliador<'a> {
         p: &Ponto3,
     ) -> Option<P> {
         let r = match *projecao {
-            ProjecaoDaVista::Planta => (p.mundo[0], p.mundo[1]),
+            ProjecaoDaVista::Planta | ProjecaoDaVista::Cobertura | ProjecaoDaVista::Situacao => {
+                (p.mundo[0], p.mundo[1])
+            }
+            ProjecaoDaVista::Fachada { olhando_para } => {
+                let h = match olhando_para {
+                    DirecaoCardeal::Norte => p.mundo[0],
+                    DirecaoCardeal::Sul => -p.mundo[0],
+                    DirecaoCardeal::Leste => -p.mundo[1],
+                    DirecaoCardeal::Oeste => p.mundo[1],
+                };
+                (h, p.mundo[2])
+            }
             ProjecaoDaVista::Elevacao { parede, olhar } => {
                 let g = self.parede(parede)?;
                 let s = dot(sub((p.mundo[0], p.mundo[1]), g.inicio), g.u);

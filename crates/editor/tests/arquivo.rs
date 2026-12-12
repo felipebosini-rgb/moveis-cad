@@ -333,3 +333,57 @@ fn importar_o_que_passa_dos_limites_e_recusado_sem_mexer_no_projeto() {
     assert_eq!(s.projeto().recursos().len(), 1);
     assert_eq!(s.arquivos_dos_recursos().len(), 1);
 }
+
+#[test]
+fn pular_um_modelo_ao_abrir_mantem_os_demais_e_gera_aviso() {
+    use editor::PuloDeModelo;
+    use importador::Acompanhamento;
+    use std::fmt::Write as _;
+    use std::time::{Duration, Instant};
+
+    let mut obj_grande = String::from("o grande\nv 0 0 0\nv 100 0 0\nv 0 100 0\n");
+    for _ in 0..80_000 {
+        let _ = writeln!(obj_grande, "f 1 2 3");
+    }
+
+    let mut s = Sessao::nova();
+    s.importar_decoracao(obj_grande.as_bytes(), "grande.obj", &SemRecursos)
+        .unwrap();
+    s.importar_decoracao(OBJ_SIMPLES.as_bytes(), "pequeno.obj", &SemRecursos)
+        .unwrap();
+    let projeto = s.projeto().clone();
+    let recursos = recursos_do_arquivo(&s);
+
+    let acomp = Acompanhamento::default();
+    let pular = PuloDeModelo::novo();
+    let acomp_t = acomp.clone();
+    let pular_t = pular.clone();
+    let handle = std::thread::spawn(move || {
+        Sessao::de_arquivo_com_pulo(projeto, &recursos, &acomp_t, Some(&pular_t))
+    });
+
+    let limite = Instant::now() + Duration::from_secs(10);
+    let mut pulou = false;
+    while Instant::now() < limite {
+        let rotulo = acomp.progresso().rotulo;
+        if rotulo.contains("grande.obj") {
+            pular.pular_atual();
+            pulou = true;
+            break;
+        }
+        if handle.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(pulou, "não pegou o modelo grande durante a leitura");
+
+    let (s2, avisos) = handle.join().unwrap().expect("não foi cancelado");
+    assert_eq!(s2.cenas_importadas().len(), 1, "só o pequeno deve abrir");
+    assert!(
+        avisos
+            .iter()
+            .any(|a| matches!(a, AvisoAoAbrir::DecoracaoPulada { nome } if nome == "grande.obj")),
+        "esperava DecoracaoPulada para grande.obj, veio {avisos:?}"
+    );
+}

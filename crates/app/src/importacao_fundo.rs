@@ -9,6 +9,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -180,14 +181,15 @@ fn ler_em_fundo(
     nome: &str,
     acomp: &Acompanhamento,
 ) -> Desfecho {
-    let bytes = std::fs::read(caminho)
+    let bytes: Arc<[u8]> = std::fs::read(caminho)
+        .map(Arc::from)
         .map_err(|erro| ErroEmFundo::Mensagem(format!("Não foi possível ler {nome}: {erro}")))?;
     let pasta = caminho
         .parent()
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
     let recursos = RecursosDaPasta::nova(pasta);
     pedido
-        .preparar(&bytes, nome, &recursos, acomp)
+        .preparar_compartilhado(bytes, nome, &recursos, acomp)
         .map_err(|erro| match erro {
             ErroImportar::Arquivo(ErroImportacao::Cancelado) => {
                 ErroEmFundo::Mensagem(ErroImportacao::Cancelado.to_string())

@@ -950,7 +950,7 @@ pub fn aplicar_plano_faxina(
             ArquivosDoRecurso {
                 nome_arquivo: novo.nome_arquivo,
                 extensao_do_formato: "glb".to_owned(),
-                principal: novo.glb_bytes,
+                principal: novo.glb_bytes.into(),
                 externos: BTreeMap::new(),
             },
         );

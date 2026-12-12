@@ -98,7 +98,11 @@ fn defeito(p: &Parede) -> Option<&'static str> {
 
 /// O nível de uma parede: o do ambiente dela (`None` = o nível implícito).
 fn nivel_da_parede(projeto: &Projeto, p: &Parede) -> Option<Option<Id<Nivel>>> {
-    projeto.obter(p.ambiente).map(|a| a.nivel)
+    if p.nivel.is_some() {
+        Some(p.nivel)
+    } else {
+        projeto.obter(p.ambiente).map(|a| a.nivel)
+    }
 }
 
 /// As paredes do nível com corpo, em ordem de `Id`, já com as junções. `desenhadas` diz de que

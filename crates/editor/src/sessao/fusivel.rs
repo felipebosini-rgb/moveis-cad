@@ -166,7 +166,12 @@ impl Sessao {
                 }
                 ReferenciaObjeto::Chapa { .. }
                 | ReferenciaObjeto::Ferragem { .. }
-                | ReferenciaObjeto::FerragemDesenhada { .. } => {
+                | ReferenciaObjeto::FerragemDesenhada { .. }
+                | ReferenciaObjeto::Pilar { .. }
+                | ReferenciaObjeto::Viga { .. }
+                | ReferenciaObjeto::Laje { .. }
+                | ReferenciaObjeto::Cobertura { .. }
+                | ReferenciaObjeto::Escada { .. } => {
                     let msg = format!(
                         "Fusível do render: '{}' (não decorativo) teve {} inválidas e {} de brilho anômalo em {} amostras (não vira suspeito).",
                         obj_vista.nome, c.invalidas, c.brilho_anomalo, c.tocadas

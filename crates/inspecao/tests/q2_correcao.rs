@@ -199,6 +199,7 @@ fn b11_redimensiona_textura_gigante_e_e_idempotente() {
                 posicoes: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
                 uvs: Some([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
                 material: Some(0),
+                uv_para_veio: true,
             }],
             extras: None,
         }],

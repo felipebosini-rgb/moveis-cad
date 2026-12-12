@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use importador::recursos::{ErroRecurso, Recursos, SemRecursos};
 use importador::{Acompanhamento, Cena, ErroImportacao, Formato};
@@ -79,7 +80,19 @@ impl PedidoDeImportacao {
         recursos: &dyn Recursos,
         acomp: &Acompanhamento,
     ) -> Result<Importacao, ErroImportar> {
-        self.preparar_com_examinador(
+        self.preparar_compartilhado(Arc::from(bytes), nome_arquivo, recursos, acomp)
+    }
+
+    /// Como [`Self::preparar`], compartilhando um buffer [`Arc<[u8]>`] sem copiar um `.skp`
+    /// grande na memória.
+    pub fn preparar_compartilhado(
+        self,
+        bytes: Arc<[u8]>,
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+        acomp: &Acompanhamento,
+    ) -> Result<Importacao, ErroImportar> {
+        self.preparar_com_examinador_compartilhado(
             bytes,
             nome_arquivo,
             recursos,
@@ -93,6 +106,32 @@ impl PedidoDeImportacao {
     pub fn preparar_com_examinador<F>(
         self,
         bytes: &[u8],
+        nome_arquivo: &str,
+        recursos: &dyn Recursos,
+        acomp: &Acompanhamento,
+        examinador: F,
+    ) -> Result<Importacao, ErroImportar>
+    where
+        F: FnOnce(
+            &Cena,
+            &[importador::Ocorrencia],
+            &inspecao::RegrasDeInspecao,
+            &Acompanhamento,
+        ) -> inspecao::Laudo,
+    {
+        self.preparar_com_examinador_compartilhado(
+            Arc::from(bytes),
+            nome_arquivo,
+            recursos,
+            acomp,
+            examinador,
+        )
+    }
+
+    /// Implementação unificada com [`Arc<[u8]>`] e examinador configurável.
+    pub fn preparar_com_examinador_compartilhado<F>(
+        self,
+        bytes: Arc<[u8]>,
         nome_arquivo: &str,
         recursos: &dyn Recursos,
         acomp: &Acompanhamento,
@@ -122,7 +161,7 @@ impl PedidoDeImportacao {
             .unwrap_or("Decoração")
             .to_string();
 
-        let hash_original = hash_sha256(bytes);
+        let hash_original = hash_sha256(&bytes);
 
         // Reimportação do mesmo arquivo (mesmo SHA-256 e mesmos externos): reaproveita a versão
         // limpa e o laudo já guardados.
@@ -142,7 +181,7 @@ impl PedidoDeImportacao {
                 let arquivos = ArquivosDoRecurso {
                     nome_arquivo: nome_base,
                     extensao_do_formato: extensao_do_formato(cache.formato).to_string(),
-                    principal: bytes.to_vec(),
+                    principal: bytes,
                     externos: cache.externos.clone(),
                 };
                 return Ok(Importacao::nova_examinada(
@@ -160,7 +199,7 @@ impl PedidoDeImportacao {
         }
 
         let extensao = caminho.extension().and_then(|e| e.to_str());
-        let formato = Formato::detectar(extensao, bytes).ok_or_else(|| {
+        let formato = Formato::detectar(extensao, &bytes).ok_or_else(|| {
             ErroImportar::Arquivo(ErroImportacao::FormatoDesconhecido {
                 extensao: extensao.map(str::to_string),
             })
@@ -174,9 +213,9 @@ impl PedidoDeImportacao {
         acomp.trecho(0.0, 0.70);
         // A importação pela tela não tem prazo para o .skp: quem a pede pode cancelar (o `acomp`),
         // e a leitura de um .skp grande é o trabalho todo.
-        let cena_lida = leitura_de_modelo::ler_com_prazo(
+        let cena_lida = leitura_de_modelo::ler_com_prazo_compartilhado(
             formato,
-            bytes,
+            Arc::clone(&bytes),
             &registrador,
             &opcoes_de_leitura(formato, None),
             acomp,
@@ -193,7 +232,7 @@ impl PedidoDeImportacao {
         let arquivos = ArquivosDoRecurso {
             nome_arquivo: nome_base,
             extensao_do_formato: extensao_do_formato(formato).to_string(),
-            principal: bytes.to_vec(),
+            principal: bytes,
             externos: registrador.lidos.into_inner(),
         };
 
@@ -376,7 +415,7 @@ impl Sessao {
                         saida: SaidaDoExame {
                             cena_limpa: cena_limpa.clone(),
                             cena_corrigida: cena_limpa.clone(),
-                            bytes_limpos: arq_limpo.principal.clone(),
+                            bytes_limpos: arq_limpo.principal.to_vec(),
                             laudo: Some(laudo.clone()),
                             correcoes: Vec::new(),
                             falha_exame,
@@ -856,7 +895,7 @@ impl Sessao {
                         saida: SaidaDoExame {
                             cena_limpa: cena.clone(),
                             cena_corrigida: importacao.cena_corrigida().clone(),
-                            bytes_limpos: arquivos_limpos.principal.clone(),
+                            bytes_limpos: arquivos_limpos.principal.to_vec(),
                             laudo: importacao.laudo().cloned(),
                             correcoes: importacao.correcoes().to_vec(),
                             falha_exame: importacao.falha_exame(),

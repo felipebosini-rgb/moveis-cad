@@ -1,14 +1,14 @@
-//! O exemplo da versão 17 do formato (quarentena, 3 partes em quarentena com impressões,
+//! O exemplo da versão 20 do formato (quarentena, 3 partes em quarentena com impressões,
 //! `liberado_pela_pessoa`, `recurso_original`, `laudo` e a pasta `laudos/` no pacote `.axarq`)
-//! abre, é igual ao esperado, faz ida e volta sem perda; e um programa da versão 17 recusa o
-//! arquivo v18.
+//! abre, é igual ao esperado, faz ida e volta sem perda; e um programa da versão 20 recusa o
+//! arquivo v21.
 //!
-//! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v17/`, e o arquivo ZIP real
-//! `tests/dados/exemplo-v17.axarq` (gravado pelo programa de hoje e **nunca mais regravado**). O
+//! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v20/`, e o arquivo ZIP real
+//! `tests/dados/exemplo-v20.axarq` (gravado pelo programa de hoje e **nunca mais regravado**). O
 //! projeto é o [`projeto_completo_v17`].
 //!
 //! Para gravar (só ao criar o exemplo; recusa se já existe):
-//! `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v17 -- --ignored`.
+//! `GRAVAR_EXEMPLO=1 cargo test -p arquivo --test formato_v20 -- --ignored`.
 
 mod comum;
 
@@ -20,9 +20,9 @@ use arquivo::*;
 use comum::*;
 use modelo::VERSAO_FORMATO;
 
-/// SHA-256 de `exemplo-v17.axarq`. Se mudar, alguém regravou o arquivo (proibido).
-const SHA256_DO_EXEMPLO_V17: &str =
-    "a358d86560bcad2ad983e7ecd6c412e3bccfe8cd907e09d2b902cb4ceda6b03a";
+/// SHA-256 de `exemplo-v20.axarq`. Se mudar, alguém regravou o arquivo (proibido).
+const SHA256_DO_EXEMPLO_V20: &str =
+    "2a3e675b5478aacf5a9732bd27fe975ae0aa4616efa76600e3d313e2e29f27a0";
 
 const MINIATURA: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -32,10 +32,10 @@ const MINIATURA: &[u8] = &[
     0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
-const NOME_LAUDO_V17: &str =
+const NOME_LAUDO_V20: &str =
     "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752-1000-v1.json";
 
-const TEXTO_LAUDO_V17: &str = r#"{
+const TEXTO_LAUDO_V20: &str = r#"{
   "versao_regras": 1,
   "decisao": "quarentena",
   "achados": [
@@ -61,8 +61,8 @@ fn esperado() -> Pacote {
     );
     let mut laudos = BTreeMap::new();
     laudos.insert(
-        NOME_LAUDO_V17.to_owned(),
-        TEXTO_LAUDO_V17.as_bytes().to_vec(),
+        NOME_LAUDO_V20.to_owned(),
+        TEXTO_LAUDO_V20.as_bytes().to_vec(),
     );
     Pacote {
         manifesto: manifesto_fixo(),
@@ -103,10 +103,10 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
 }
 
 #[test]
-fn exemplo_v17_abre_e_e_igual_ao_esperado() {
-    let entradas = ler_pasta(&dados("v17"));
+fn exemplo_v20_abre_e_e_igual_ao_esperado() {
+    let entradas = ler_pasta(&dados("v20"));
     let lido =
-        Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v17 abre");
+        Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v20 abre");
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
 
@@ -126,11 +126,11 @@ fn exemplo_v17_abre_e_e_igual_ao_esperado() {
 }
 
 #[test]
-fn exemplo_v17_abre_como_documento_e_preserva_laudos() {
-    let pasta = PastaTemp::nova("v17");
+fn exemplo_v20_abre_como_documento_e_preserva_laudos() {
+    let pasta = PastaTemp::nova("v20");
     let relogio = RelogioFalso::novo();
     let caminho = pasta.caminho("exemplo.axarq");
-    fs::write(&caminho, em_bytes(&ler_pasta(&dados("v17")))).unwrap();
+    fs::write(&caminho, em_bytes(&ler_pasta(&dados("v20")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v17());
     assert!(a.avisos.is_empty(), "{:?}", a.avisos);
@@ -156,46 +156,46 @@ fn exemplo_v17_abre_como_documento_e_preserva_laudos() {
 }
 
 #[test]
-fn exemplo_v17_axarq_nao_foi_regravado() {
-    let bytes = fs::read(dados("exemplo-v17.axarq")).expect("o exemplo da versão 17 existe");
-    assert_eq!(hash_sha256(&bytes), SHA256_DO_EXEMPLO_V17);
+fn exemplo_v20_axarq_nao_foi_regravado() {
+    let bytes = fs::read(dados("exemplo-v20.axarq")).expect("o exemplo da versão 20 existe");
+    assert_eq!(hash_sha256(&bytes), SHA256_DO_EXEMPLO_V20);
 }
 
 #[test]
-fn exemplo_v17_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
-    let bytes = fs::read(dados("exemplo-v17.axarq")).expect("o exemplo da versão 17 existe");
+fn exemplo_v20_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
+    let bytes = fs::read(dados("exemplo-v20.axarq")).expect("o exemplo da versão 20 existe");
     assert_eq!(&bytes[..4], b"PK\x03\x04");
     let entradas = ConteinerZip
         .ler(&mut std::io::Cursor::new(&bytes[..]), &Limites::default())
-        .expect("o ZIP do exemplo v17 abre");
+        .expect("o ZIP do exemplo v20 abre");
     let nomes: Vec<&str> = entradas.iter().map(|e| e.nome.as_str()).collect();
     let esperadas = esperado().para_entradas().unwrap();
     let nomes_esperados: Vec<&str> = esperadas.iter().map(|e| e.nome.as_str()).collect();
     assert_eq!(nomes, nomes_esperados);
-    let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v17 abre");
+    let lido = Pacote::de_entradas(entradas, &Limites::default()).expect("o exemplo v20 abre");
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.miniatura.as_deref(), Some(MINIATURA));
 }
 
 #[test]
-fn programa_da_versao_17_recusa_arquivo_v18() {
+fn programa_da_versao_20_recusa_arquivo_v21() {
     let mut entradas = esperado().para_entradas().unwrap();
     let manifesto = entradas
         .iter_mut()
         .find(|e| e.nome == NOME_MANIFESTO)
         .unwrap();
     let mut v: serde_json::Value = serde_json::from_slice(&manifesto.bytes).unwrap();
-    v["versao_formato"] = serde_json::json!(18);
+    v["versao_formato"] = serde_json::json!(21);
     manifesto.bytes = serde_json::to_vec_pretty(&v).unwrap();
 
     let err = Pacote::de_entradas(entradas, &Limites::default())
-        .expect_err("arquivo v18 precisa ser recusado por programa v17");
+        .expect_err("arquivo v21 precisa ser recusado por programa v20");
     assert!(
         matches!(
             err,
             ErroPacote::VersaoMaisNova {
-                arquivo: 18,
+                arquivo: 21,
                 programa,
             } if programa == VERSAO_FORMATO
         ),
@@ -204,16 +204,16 @@ fn programa_da_versao_17_recusa_arquivo_v18() {
 }
 
 #[test]
-#[ignore = "grava os exemplos v17 que ainda não existem (nunca regrava)"]
-fn gravar_exemplo_v17() {
+#[ignore = "grava os exemplos v20 que ainda não existem (nunca regrava)"]
+fn gravar_exemplo_v20() {
     if std::env::var_os("GRAVAR_EXEMPLO").is_none() {
-        panic!("defina GRAVAR_EXEMPLO=1 para gravar os exemplos da versão 17");
+        panic!("defina GRAVAR_EXEMPLO=1 para gravar os exemplos da versão 20");
     }
-    let pasta = dados("v17");
-    let zip_caminho = dados("exemplo-v17.axarq");
+    let pasta = dados("v20");
+    let zip_caminho = dados("exemplo-v20.axarq");
     assert!(
         !pasta.exists() && !zip_caminho.exists(),
-        "os exemplos v17 já existem — nunca regrave"
+        "os exemplos v20 já existem — nunca regrave"
     );
     let entradas = esperado().para_entradas().unwrap();
     for e in &entradas {
@@ -225,5 +225,5 @@ fn gravar_exemplo_v17() {
     ConteinerZip.escrever(&entradas, &mut buf).unwrap();
     let bytes = buf.into_inner();
     fs::write(&zip_caminho, &bytes).unwrap();
-    println!("SHA256_DO_EXEMPLO_V17 = {}", hash_sha256(&bytes));
+    println!("SHA256_DO_EXEMPLO_V20 = {}", hash_sha256(&bytes));
 }

@@ -128,6 +128,10 @@ pub fn ler_3ds_acompanhado(
         .into());
     }
 
+    if acomp.cancelado() {
+        return Err(ErroCena::Cancelado.into());
+    }
+    acomp.etapa("Lendo o arquivo", 0);
     let mut avisos: Vec<String> = Vec::new();
     let soltos = Cell::new(0usize);
     let principal = bloco_principal(bytes, &soltos, &mut avisos)?;
@@ -141,10 +145,16 @@ pub fn ler_3ds_acompanhado(
         maximo: limites.max_triangulos_lidos,
     };
     for filho in principal.filhos() {
+        if acomp.cancelado() {
+            return Err(ErroCena::Cancelado.into());
+        }
         let filho = filho?;
         match filho.id {
             EDITOR => {
                 for item in filho.filhos() {
+                    if acomp.cancelado() {
+                        return Err(ErroCena::Cancelado.into());
+                    }
                     let item = item?;
                     match item.id {
                         ESCALA_MESTRE if escala_mestre.is_none() => {
@@ -227,7 +237,12 @@ pub fn ler_3ds_acompanhado(
     let mut observacoes = Observacoes::default();
     let mut malhas = Vec::with_capacity(objetos.len());
     let mut nos: Vec<NoBruto> = Vec::with_capacity(objetos.len());
+    acomp.etapa("Lendo malhas", objetos.len() as u64);
     for (indice, objeto) in objetos.iter().enumerate() {
+        if acomp.cancelado() {
+            return Err(ErroCena::Cancelado.into());
+        }
+        acomp.avancar(indice as u64);
         let mut triangulos = Vec::new();
         for m in &objeto.malhas {
             triangulos.extend(malha::para_triangulos(

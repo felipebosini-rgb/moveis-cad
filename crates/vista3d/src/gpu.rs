@@ -265,7 +265,6 @@ pub(crate) struct NiveisNaGpu {
     pub(crate) blocos: Vec<BlocoDeNivelNaGpu>,
 }
 
-/// Cria um buffer de vértices com estes bytes (um pedaço de arestas).
 fn criar_buffer_de_vertices(device: &wgpu::Device, nome: &str, dados: &[u8]) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(nome),

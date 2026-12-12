@@ -56,6 +56,7 @@ pub fn parede(
         p,
         Parede {
             ambiente: amb,
+            nivel: None,
             inicio: PontoPlanta::novo(de.0, de.1),
             fim: PontoPlanta::novo(ate.0, ate.1),
             espessura,
@@ -91,6 +92,7 @@ pub fn abertura(
             sentido,
             fase: Fase::Existente,
             etiquetas: vec![],
+            detalhe: None,
         },
     )
 }
@@ -321,6 +323,7 @@ pub fn projeto_grande(salas: usize, moveis_por_sala: usize) -> (Projeto, Id<Ambi
                 let (a, b) = (cantos[k], cantos[(k + 1) % 4]);
                 tx.inserir(Parede {
                     ambiente: amb,
+                    nivel: None,
                     inicio: PontoPlanta::novo(a.0, a.1),
                     fim: PontoPlanta::novo(b.0, b.1),
                     espessura: 150.0,

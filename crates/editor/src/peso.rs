@@ -916,7 +916,7 @@ impl Sessao {
             ArquivosDoRecurso {
                 nome_arquivo: nome_glb.clone(),
                 extensao_do_formato: "glb".to_owned(),
-                principal: glb_bytes,
+                principal: glb_bytes.into(),
                 externos: BTreeMap::new(),
             },
         );

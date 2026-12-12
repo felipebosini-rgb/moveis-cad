@@ -282,6 +282,7 @@ mod testes {
             .map(|f| Triangulo {
                 posicoes: [p[f[0]], p[f[1]], p[f[2]]],
                 uvs: None,
+                uv_para_veio: true,
                 material: None,
             })
             .collect()
@@ -586,6 +587,7 @@ mod testes {
         Triangulo {
             posicoes: [[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]],
             uvs: None,
+            uv_para_veio: true,
             material: None,
         }
     }

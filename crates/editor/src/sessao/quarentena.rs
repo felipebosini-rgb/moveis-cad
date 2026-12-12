@@ -976,7 +976,7 @@ impl Sessao {
         self.arquivos.entry(hash_rec).or_insert(ArquivosDoRecurso {
             nome_arquivo: nome_glb,
             extensao_do_formato: "glb".into(),
-            principal: bytes_glb,
+            principal: bytes_glb.into(),
             externos: BTreeMap::new(),
         });
         let chave_laudo = ChaveDoLaudo {

@@ -481,6 +481,7 @@ fn comecar_abertura(app: &Janela, e: &mut Estado, tarefa: Tarefa, ao_abrir: AoAb
                 app.set_abrindo(true);
                 app.set_texto_abrindo(format!("Abrindo «{nome}»…\nLendo o arquivo").into());
                 app.set_fracao_abrindo(0.0);
+                app.set_pode_pular_modelo_abrindo(false);
                 e.abertura_em_curso = Some(abertura);
             }
             Err(falha) => {
@@ -539,6 +540,13 @@ fn devolver_recuperacao(
 pub fn cancelar_abertura(e: &Estado) {
     if let Some(abertura) = e.abertura_em_curso.as_ref() {
         abertura.cancelar();
+    }
+}
+
+/// O botão "Pular este modelo" do painel de abertura: ignora apenas o modelo em leitura agora.
+pub fn pular_modelo_abertura(e: &Estado) {
+    if let Some(abertura) = e.abertura_em_curso.as_ref() {
+        abertura.pular_modelo();
     }
 }
 
@@ -1062,15 +1070,21 @@ fn tratar_abertura(app: &Janela, e: &mut Estado) {
         None => return,
     };
     match evento {
-        abertura_fundo::Evento::Progresso { texto, fracao } => {
+        abertura_fundo::Evento::Progresso {
+            texto,
+            fracao,
+            pode_pular,
+        } => {
             app.set_texto_abrindo(texto.into());
             app.set_fracao_abrindo(fracao);
+            app.set_pode_pular_modelo_abrindo(pode_pular);
         }
         abertura_fundo::Evento::Fim(desfecho) => {
             let Some(abertura) = e.abertura_em_curso.take() else {
                 return;
             };
             app.set_abrindo(false);
+            app.set_pode_pular_modelo_abrindo(false);
             // As recuperações que esperaram a abertura são oferecidas aqui, uma vez só: a que a
             // abertura trouxe (do início do programa) entra junto, a menos que a pessoa tenha
             // cancelado (aí ela fica para a próxima abertura do programa, como antes).

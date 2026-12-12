@@ -51,6 +51,7 @@ fn cena_esfera_densa(raio_m: f64, aneis: usize, setores: usize) -> Cena {
             posicoes: [vertices[a], vertices[b], vertices[c]],
             material: Some(0),
             uvs: None,
+            uv_para_veio: true,
         });
     }
     // Faixas intermediárias
@@ -64,11 +65,13 @@ fn cena_esfera_densa(raio_m: f64, aneis: usize, setores: usize) -> Cena {
                 posicoes: [vertices[v00], vertices[v10], vertices[v01]],
                 material: Some(0),
                 uvs: None,
+                uv_para_veio: true,
             });
             triangulos.push(Triangulo {
                 posicoes: [vertices[v01], vertices[v10], vertices[v11]],
                 material: Some(0),
                 uvs: None,
+                uv_para_veio: true,
             });
         }
     }
@@ -81,6 +84,7 @@ fn cena_esfera_densa(raio_m: f64, aneis: usize, setores: usize) -> Cena {
             posicoes: [vertices[a], vertices[b], vertices[c]],
             material: Some(0),
             uvs: None,
+            uv_para_veio: true,
         });
     }
 
@@ -99,6 +103,7 @@ fn cena_folhagem_desconexa(quantidade: usize) -> Cena {
             posicoes: [[x, y, z], [x + 0.02, y, z], [x + 0.01, y + 0.02, z]],
             material: Some(0),
             uvs: Some([[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]),
+            uv_para_veio: true,
         });
     }
     montar_cena_simples("Folhagem", triangulos)
@@ -115,6 +120,7 @@ fn cena_dupla_face_soldada() -> Cena {
             posicoes: [t.posicoes[0], t.posicoes[2], t.posicoes[1]],
             material: t.material,
             uvs: t.uvs,
+            uv_para_veio: true,
         });
     }
     cena

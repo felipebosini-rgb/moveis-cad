@@ -101,6 +101,7 @@ pub use quarentena::{
     TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame,
 };
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
+mod arquitetura;
 mod arremate;
 mod ceu;
 mod correr;
@@ -308,7 +309,7 @@ pub struct ArquivosDoRecurso {
     /// Extensão que o recurso tem no projeto quando o conteúdo é o arquivo principal
     /// (`glb`, `obj`...).
     pub extensao_do_formato: String,
-    pub principal: Vec<u8>,
+    pub principal: Arc<[u8]>,
     pub externos: BTreeMap<String, Vec<u8>>,
 }
 
@@ -334,7 +335,7 @@ impl ArquivosDoRecurso {
     /// O conteúdo do recurso no pacote `arquivo` (o hash do recurso é o SHA-256 dele).
     pub fn conteudo_no_arquivo(&self) -> Cow<'_, [u8]> {
         if self.externos.is_empty() {
-            Cow::Borrowed(&self.principal)
+            Cow::Borrowed(&*self.principal)
         } else {
             Cow::Owned(empacotar(
                 &self.nome_arquivo,
@@ -356,6 +357,57 @@ fn nome_do_recurso(recurso: &Recurso) -> String {
 }
 
 /// Algo que não deu certo ao refazer a sessão a partir de um projeto aberto.
+/// Controle para pular apenas o modelo 3D que está sendo lido na abertura do projeto, seguindo
+/// para os demais modelos (ao contrário de [`Acompanhamento::cancelar`], que cancela tudo).
+#[derive(Clone, Debug, Default)]
+pub struct PuloDeModelo {
+    atual: Arc<std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>>,
+}
+
+impl PuloDeModelo {
+    pub fn novo() -> Self {
+        Self::default()
+    }
+
+    /// Pede para pular o modelo atualmente em leitura (não faz nada se nenhum estiver lendo).
+    pub fn pular_atual(&self) {
+        if let Ok(guard) = self.atual.lock()
+            && let Some(sinal) = guard.as_ref()
+        {
+            sinal.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Se há um pedido ativo para pular o modelo atual.
+    pub fn pulando_atual(&self) -> bool {
+        self.atual
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.as_ref()
+                    .map(|s| s.load(std::sync::atomic::Ordering::SeqCst))
+            })
+            .unwrap_or(false)
+    }
+
+    fn registrar(&self, sinal: Arc<std::sync::atomic::AtomicBool>) -> LimparPulo<'_> {
+        if let Ok(mut guard) = self.atual.lock() {
+            *guard = Some(sinal);
+        }
+        LimparPulo(self)
+    }
+}
+
+struct LimparPulo<'a>(&'a PuloDeModelo);
+
+impl Drop for LimparPulo<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.0.atual.lock() {
+            *guard = None;
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AvisoAoAbrir {
     /// O conteúdo de uma decoração está no arquivo, mas não se deixou ler (modelo estragado ou
@@ -363,6 +415,9 @@ pub enum AvisoAoAbrir {
     /// aparece na cena, mas o arquivo continua com os bytes dela e a tabela do projeto a cita:
     /// ela **é regravada como está**, sem perda.
     DecoracaoIlegivel { nome: String, motivo: String },
+    /// A leitura desta decoração foi pulada pelo usuário ao abrir o projeto ("Pular este
+    /// modelo"). Ela não aparece na cena agora, mas continua salva no arquivo.
+    DecoracaoPulada { nome: String },
     /// A decoração esconde partes que viraram chapa na importação, mas a impressão gravada
     /// delas não bate com o que o importador produz hoje (o algoritmo ou os parâmetros mudaram
     /// desde então). Essas partes **não** são escondidas: a decoração pode estar mostrando uma
@@ -381,6 +436,12 @@ impl std::fmt::Display for AvisoAoAbrir {
         match self {
             AvisoAoAbrir::DecoracaoIlegivel { nome, motivo } => {
                 write!(f, "Não foi possível ler a decoração {nome}: {motivo}")
+            }
+            AvisoAoAbrir::DecoracaoPulada { nome } => {
+                write!(
+                    f,
+                    "A leitura da decoração {nome} foi pulada ao abrir: ela não aparece na cena, mas continua salva no arquivo."
+                )
             }
             AvisoAoAbrir::PartesOcultasNaoConferem { nome, quantidade } => write!(
                 f,
@@ -677,14 +738,14 @@ impl Sessao {
     /// devolve `None` e nada se monta.
     ///
     /// Decisão (prazo): os modelos são lidos **sem prazo** (`Duration::MAX`, como na tela de
-    /// importação). Quem abre pode cancelar; um .skp grande não dá "tempo esgotado". Cancelar é
-    /// tudo ou nada: a alternativa, um botão "Pular este modelo", fica como pendência.
+    /// importação). Quem abre pode cancelar ou pular o modelo atual; um .skp grande não dá
+    /// "tempo esgotado".
     pub fn de_arquivo_acompanhado(
         projeto: Projeto,
         recursos: &BTreeMap<String, Vec<u8>>,
         acomp: &Acompanhamento,
     ) -> Option<(Self, Vec<AvisoAoAbrir>)> {
-        Self::de_arquivo_com_laudos_acompanhado(projeto, recursos, &BTreeMap::new(), acomp)
+        Self::de_arquivo_com_laudos_e_pulo(projeto, recursos, &BTreeMap::new(), acomp, None)
     }
 
     /// Como [`Sessao::de_arquivo_acompanhado`], recebendo também os laudos do pacote `.axarq`.
@@ -693,6 +754,29 @@ impl Sessao {
         recursos: &BTreeMap<String, Vec<u8>>,
         laudos: &BTreeMap<String, Vec<u8>>,
         acomp: &Acompanhamento,
+    ) -> Option<(Self, Vec<AvisoAoAbrir>)> {
+        Self::de_arquivo_com_laudos_e_pulo(projeto, recursos, laudos, acomp, None)
+    }
+
+    /// Como [`Sessao::de_arquivo_acompanhado`], aceitando um [`PuloDeModelo`] para pular apenas
+    /// o modelo atualmente em leitura e seguir para os demais.
+    pub fn de_arquivo_com_pulo(
+        projeto: Projeto,
+        recursos: &BTreeMap<String, Vec<u8>>,
+        acomp: &Acompanhamento,
+        pular: Option<&PuloDeModelo>,
+    ) -> Option<(Self, Vec<AvisoAoAbrir>)> {
+        Self::de_arquivo_com_laudos_e_pulo(projeto, recursos, &BTreeMap::new(), acomp, pular)
+    }
+
+    /// Como [`Sessao::de_arquivo_acompanhado`], recebendo tanto os laudos do pacote quanto um
+    /// [`PuloDeModelo`] opcional.
+    pub fn de_arquivo_com_laudos_e_pulo(
+        projeto: Projeto,
+        recursos: &BTreeMap<String, Vec<u8>>,
+        laudos: &BTreeMap<String, Vec<u8>>,
+        acomp: &Acompanhamento,
+        pular: Option<&PuloDeModelo>,
     ) -> Option<(Self, Vec<AvisoAoAbrir>)> {
         let mut s = Self::com_projeto(projeto);
         s.laudos = laudos.clone();
@@ -756,7 +840,7 @@ impl Sessao {
                             ArquivosDoRecurso {
                                 nome_arquivo,
                                 extensao_do_formato,
-                                principal,
+                                principal: principal.into(),
                                 externos,
                             }
                         })
@@ -770,7 +854,7 @@ impl Sessao {
                     Some(ArquivosDoRecurso {
                         nome_arquivo,
                         extensao_do_formato: recurso.extensao.clone(),
-                        principal: bytes.to_vec(),
+                        principal: bytes.clone().into(),
                         externos: BTreeMap::new(),
                     })
                 };
@@ -808,9 +892,19 @@ impl Sessao {
                 .into_iter()
                 .map(|u| u.map(f64::from_bits))
                 .collect();
-            let lido = s.ler_recurso_do_arquivo(&recurso, bytes, &unidades, acomp);
+            let sinal_pulo = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let _limpar_pulo = pular.map(|p| p.registrar(Arc::clone(&sinal_pulo)));
+            let acomp_modelo = acomp.derivado(Arc::clone(&sinal_pulo));
+            let lido = s.ler_recurso_do_arquivo(&recurso, bytes, &unidades, &acomp_modelo);
+            drop(_limpar_pulo);
             if acomp.cancelado() {
                 return None;
+            }
+            if sinal_pulo.load(std::sync::atomic::Ordering::SeqCst) {
+                avisos.push(AvisoAoAbrir::DecoracaoPulada {
+                    nome: recurso.nome_original.clone(),
+                });
+                continue;
             }
             match lido {
                 Ok((cenas, arquivos)) => {
@@ -877,17 +971,19 @@ impl Sessao {
         unidades: &[Option<f64>],
         acomp: &Acompanhamento,
     ) -> Result<(Vec<(Option<f64>, importador::Cena)>, ArquivosDoRecurso), String> {
-        let (nome_arquivo, principal, externos) = if recurso.extensao == EXTENSAO_PACOTE {
-            desempacotar(bytes).map_err(|e| e.to_string())?
-        } else {
-            let nome = std::path::Path::new(&recurso.nome_original)
-                .file_name()
-                .map_or_else(
-                    || recurso.nome_original.clone(),
-                    |n| n.to_string_lossy().into(),
-                );
-            (nome, bytes.to_vec(), BTreeMap::new())
-        };
+        let (nome_arquivo, principal, externos): (String, Arc<[u8]>, BTreeMap<String, Vec<u8>>) =
+            if recurso.extensao == EXTENSAO_PACOTE {
+                let (nome, princ, ext) = desempacotar(bytes).map_err(|e| e.to_string())?;
+                (nome, Arc::from(princ), ext)
+            } else {
+                let nome = std::path::Path::new(&recurso.nome_original)
+                    .file_name()
+                    .map_or_else(
+                        || recurso.nome_original.clone(),
+                        |n| n.to_string_lossy().into(),
+                    );
+                (nome, Arc::from(bytes), BTreeMap::new())
+            };
         let extensao = if recurso.extensao == EXTENSAO_PACOTE || recurso.extensao.is_empty() {
             std::path::Path::new(&nome_arquivo)
                 .extension()
@@ -905,9 +1001,9 @@ impl Sessao {
         let mut cenas = Vec::with_capacity(unidades.len());
         for unidade in unidades {
             let opcoes = crate::importacao::opcoes_de_leitura(formato, *unidade);
-            let cena = crate::leitura_de_modelo::ler_com_prazo(
+            let cena = crate::leitura_de_modelo::ler_com_prazo_compartilhado(
                 formato,
-                &principal,
+                Arc::clone(&principal),
                 &fonte,
                 &opcoes,
                 acomp,
@@ -957,6 +1053,21 @@ impl Sessao {
 
     pub fn projeto(&self) -> &Projeto {
         &self.projeto
+    }
+
+    /// Executa uma operação transacional direta no projeto (como a aplicação de uma planta
+    /// reconhecida em D3) e invalida a cena 3D em caso de sucesso.
+    pub fn aplicar_no_projeto<R>(
+        &mut self,
+        f: impl FnOnce(&mut Projeto) -> Result<(R, modelo::Registro), modelo::Erro>,
+    ) -> Result<R, String> {
+        if self.somente_leitura {
+            return Err("projeto aberto em modo somente leitura".to_string());
+        }
+        let (resultado, registro) = f(&mut self.projeto).map_err(|e| e.to_string())?;
+        self.historico.registrar(registro);
+        self.invalidar_cena();
+        Ok(resultado)
     }
     pub fn camera(&self) -> &Camera {
         &self.camera
@@ -1690,6 +1801,24 @@ impl Sessao {
                     }))
                 }
                 Item::Luminaria(_) => {}
+                Item::Pilar(p) => {
+                    ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
+                        ReferenciaObjeto::Pilar { pilar } if pilar == p => Some(o.id),
+                        _ => None,
+                    }))
+                }
+                Item::Viga(v) => {
+                    ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
+                        ReferenciaObjeto::Viga { viga } if viga == v => Some(o.id),
+                        _ => None,
+                    }))
+                }
+                Item::Laje(l) => {
+                    ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
+                        ReferenciaObjeto::Laje { laje } if laje == l => Some(o.id),
+                        _ => None,
+                    }))
+                }
             }
         }
         ids.sort_unstable();
@@ -1742,12 +1871,34 @@ impl Sessao {
                         partes: parte.into_iter().collect(),
                     });
                 }
+                (ReferenciaObjeto::Pilar { pilar }, Contexto::Raiz) => {
+                    candidatos.push(Candidato {
+                        item: Item::Pilar(pilar),
+                        partes: parte.into_iter().collect(),
+                    });
+                }
+                (ReferenciaObjeto::Viga { viga }, Contexto::Raiz) => {
+                    candidatos.push(Candidato {
+                        item: Item::Viga(viga),
+                        partes: parte.into_iter().collect(),
+                    });
+                }
+                (ReferenciaObjeto::Laje { laje }, Contexto::Raiz) => {
+                    candidatos.push(Candidato {
+                        item: Item::Laje(laje),
+                        partes: parte.into_iter().collect(),
+                    });
+                }
                 (
                     ReferenciaObjeto::Decoracao { .. }
+                    | ReferenciaObjeto::Pilar { .. }
+                    | ReferenciaObjeto::Viga { .. }
+                    | ReferenciaObjeto::Laje { .. }
                     | ReferenciaObjeto::Ferragem { .. }
                     | ReferenciaObjeto::FerragemDesenhada { .. },
                     Contexto::Movel(_),
-                ) => {}
+                )
+                | (ReferenciaObjeto::Cobertura { .. } | ReferenciaObjeto::Escada { .. }, _) => {}
             }
         }
         candidatos.extend(moveis.into_iter().map(|(m, partes)| Candidato {
@@ -2282,6 +2433,9 @@ impl Sessao {
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
                 Item::Luminaria(l) => luminarias.iter().any(|x| x.id == l),
+                Item::Pilar(p) => projeto.pilares().contem(p),
+                Item::Viga(v) => projeto.vigas().contem(v),
+                Item::Laje(l) => projeto.lajes().contem(l),
             });
             self.sincronizar_edicao_do_movel();
         }
@@ -2329,6 +2483,9 @@ impl Sessao {
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
                 Item::Luminaria(l) => luminarias.iter().any(|x| x.id == l),
+                Item::Pilar(p) => projeto.pilares().contem(p),
+                Item::Viga(v) => projeto.vigas().contem(v),
+                Item::Laje(l) => projeto.lajes().contem(l),
             });
             self.sincronizar_edicao_do_movel();
         }
@@ -2425,6 +2582,9 @@ impl Sessao {
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
                 Item::Luminaria(l) => luminarias.iter().any(|x| x.id == l),
+                Item::Pilar(p) => projeto.pilares().contem(p),
+                Item::Viga(v) => projeto.vigas().contem(v),
+                Item::Laje(l) => projeto.lajes().contem(l),
             });
             self.sincronizar_edicao_do_movel();
         }

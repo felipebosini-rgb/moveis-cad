@@ -8,6 +8,7 @@
 //!
 //! Especificação: `docs/especificacoes/2026-12-04-quantitativos.md`.
 
+use modelo::TipoDeFolha;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -169,6 +170,9 @@ pub struct LinhaEsquadria {
     pub largura_m: f64,
     pub altura_m: f64,
     pub peitoril_m: f64,
+    pub folha: Option<TipoDeFolha>,
+    pub folhas: Option<u8>,
+    pub acabamento: String,
     pub fase: Fase,
     pub quantidade: usize,
     pub area_unitaria_m2: f64,
@@ -256,10 +260,38 @@ const CASAS_MINIMAS_DO_CODIGO: u8 = 2;
 /// Medidas do código de esquadria: tipo e largura, altura e peitoril arredondados a
 /// `max(casas de comprimento do perfil, 2)` casas, em unidades de 10^-casas m. Duas aberturas
 /// com as mesmas medidas assim arredondadas caem no mesmo código.
-type MedidasDeCodigo = (u8, i64, i64, i64);
+fn ordem_da_folha(folha: TipoDeFolha) -> u8 {
+    match folha {
+        TipoDeFolha::Giro => 0,
+        TipoDeFolha::Correr => 1,
+        TipoDeFolha::MaximAr => 2,
+        TipoDeFolha::Basculante => 3,
+        TipoDeFolha::Pivotante => 4,
+        TipoDeFolha::Fixa => 5,
+        TipoDeFolha::Sanfonada => 6,
+    }
+}
+
+fn folha_da_ordem(ordem: u8) -> TipoDeFolha {
+    match ordem {
+        0 => TipoDeFolha::Giro,
+        1 => TipoDeFolha::Correr,
+        2 => TipoDeFolha::MaximAr,
+        3 => TipoDeFolha::Basculante,
+        4 => TipoDeFolha::Pivotante,
+        5 => TipoDeFolha::Fixa,
+        _ => TipoDeFolha::Sanfonada,
+    }
+}
+
+type MedidasDeCodigo = (u8, i64, i64, i64, Option<u8>, Option<u8>);
 
 fn medidas_de_codigo(a: &Abertura, casas: u8) -> MedidasDeCodigo {
-    medidas_em_casas(a.tipo, (a.largura, a.altura, a.peitoril), casas)
+    let (folha, folhas) = a.detalhe.as_ref().map_or((None, None), |d| {
+        (Some(ordem_da_folha(d.folha)), Some(d.folhas))
+    });
+    let m = medidas_em_casas(a.tipo, (a.largura, a.altura, a.peitoril), casas);
+    (m.0, m.1, m.2, m.3, folha, folhas)
 }
 
 /// As medidas `(largura, altura, peitoril)`, em mm, arredondadas a `casas` casas em metros.
@@ -270,6 +302,8 @@ fn medidas_em_casas(tipo: TipoAbertura, mm: (f64, f64, f64), casas: u8) -> Medid
         unidades(mm.0),
         unidades(mm.1),
         unidades(mm.2),
+        None,
+        None,
     )
 }
 
@@ -359,17 +393,57 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
     let casas_comprimento = perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA);
     let casas_codigo = casas_comprimento.max(CASAS_MINIMAS_DO_CODIGO);
     let mut codigos_por_medidas: BTreeMap<MedidasDeCodigo, String> = BTreeMap::new();
+    let mut codigo_usuario_por_medidas: BTreeMap<MedidasDeCodigo, BTreeSet<String>> =
+        BTreeMap::new();
     {
         let medidas: BTreeSet<MedidasDeCodigo> = projeto
             .aberturas()
             .iter()
-            .map(|(_, a)| medidas_de_codigo(a, casas_codigo))
+            .map(|(_, a)| {
+                let m = medidas_de_codigo(a, casas_codigo);
+                if let Some(cod) = a.detalhe.as_ref().and_then(|d| d.codigo.as_ref()) {
+                    let limpo = cod.trim();
+                    if !limpo.is_empty() {
+                        codigo_usuario_por_medidas
+                            .entry(m)
+                            .or_default()
+                            .insert(limpo.to_owned());
+                    }
+                }
+                m
+            })
             .collect();
+        // Verifica código manual repetido em grupos distintos (QT010).
+        let mut grupos_por_codigo_usuario: BTreeMap<String, usize> = BTreeMap::new();
+        for cods in codigo_usuario_por_medidas.values() {
+            for c in cods {
+                *grupos_por_codigo_usuario.entry(c.clone()).or_insert(0) += 1;
+            }
+        }
+        for (cod, qtd) in grupos_por_codigo_usuario {
+            if qtd > 1 {
+                avisos.push(AvisoQuantitativo {
+                    codigo: "QT010",
+                    texto: format!(
+                        "O código de esquadria \"{}\" foi usado em {} grupos diferentes de medidas ou folhas.",
+                        cod, qtd
+                    ),
+                });
+            }
+        }
         let mut numero_por_tipo: BTreeMap<u8, usize> = BTreeMap::new();
         for m in medidas {
-            let n = numero_por_tipo.entry(m.0).or_insert(0);
-            *n += 1;
-            codigos_por_medidas.insert(m, format!("{}{}", textos.prefixo(tipo_da_ordem(m.0)), n));
+            if let Some(cod) = codigo_usuario_por_medidas
+                .get(&m)
+                .and_then(|s| s.iter().next())
+            {
+                codigos_por_medidas.insert(m, cod.clone());
+            } else {
+                let n = numero_por_tipo.entry(m.0).or_insert(0);
+                *n += 1;
+                codigos_por_medidas
+                    .insert(m, format!("{}{}", textos.prefixo(tipo_da_ordem(m.0)), n));
+            }
         }
     }
     let mut aberturas: Vec<InfoAbertura<'_>> = Vec::new();
@@ -379,7 +453,9 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         };
         let eixo = EixoDeParede::de(parede);
         // Só cômodos do mesmo nível da parede (ambiente sem nível: qualquer nível).
-        let nivel_da_parede = projeto.obter(parede.ambiente).and_then(|amb| amb.nivel);
+        let nivel_da_parede = parede
+            .nivel
+            .or_else(|| projeto.obter(parede.ambiente).and_then(|amb| amb.nivel));
         let recebe = comodos
             .iter()
             .enumerate()
@@ -542,7 +618,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         })
         .map(|(_, w)| {
             (
-                projeto.obter(w.ambiente).and_then(|a| a.nivel),
+                w.nivel
+                    .or_else(|| projeto.obter(w.ambiente).and_then(|a| a.nivel)),
                 EixoDeParede::de(w),
                 w.altura,
             )
@@ -876,6 +953,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         quantidade: usize,
         comodos: BTreeSet<String>,
         ambientes: BTreeSet<String>,
+        acabamentos: BTreeSet<String>,
     }
     let mut grupos: BTreeMap<(MedidasDeCodigo, u8), (Fase, Grupo)> = BTreeMap::new();
     for i in &aberturas {
@@ -890,6 +968,12 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             grupo.comodos.insert(comodos[*c].1.nome.clone());
         }
         grupo.ambientes.insert(nome_do_ambiente(i.parede.ambiente));
+        if let Some(d) = &i.abertura.detalhe {
+            let ac = d.acabamento.trim();
+            if !ac.is_empty() {
+                grupo.acabamentos.insert(ac.to_owned());
+            }
+        }
     }
     let casas_area = perfil.numeros.casas_area.min(CASAS_MAXIMAS_DE_SAIDA);
     // Medida real de cada código: a menor (largura, altura, peitoril) entre as aberturas dele,
@@ -933,6 +1017,9 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 largura_m,
                 altura_m,
                 peitoril_m: peitoril / MM_POR_M,
+                folha: medidas.4.map(folha_da_ordem),
+                folhas: medidas.5,
+                acabamento: grupo.acabamentos.into_iter().collect::<Vec<_>>().join(", "),
                 fase,
                 quantidade: grupo.quantidade,
                 area_unitaria_m2: unitaria,
@@ -3378,6 +3465,13 @@ mod testes {
         // bits conforme o sorteio dos ids. Cada rodada monta o projeto de novo (ids novos).
         let rodada = || {
             let mut s = sala_simples(Contorno::NoEixo);
+            s.projeto
+                .transacao("amplia cômodo", |tx| {
+                    tx.alterar(s.comodo, |c: &mut modelo::Comodo| {
+                        c.contorno = retangulo(0.0, 0.0, 2.0e8, 2.0e8);
+                    })
+                })
+                .unwrap();
             let areas = [
                 (1.0e8, 1.0e8),
                 (3.0, 3.0),
@@ -3397,6 +3491,45 @@ mod testes {
         for _ in 0..12 {
             assert_eq!(rodada(), primeira);
         }
+    }
+
+    #[test]
+    fn parede_com_nivel_proprio_prevalece_sobre_o_nivel_do_ambiente() {
+        let mut s = sala_simples(Contorno::NoEixo);
+        // Coloca o ambiente e o cômodo no nível 1, mas move uma parede diretamente para o nível 2.
+        let p_sul = s.paredes[0];
+        let p_leste = s.paredes[1];
+        let amb = s.projeto.obter(p_sul).unwrap().ambiente;
+        s.projeto
+            .transacao("dois níveis", |tx| {
+                let n1 = tx.inserir(modelo::Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                let n2 = tx.inserir(modelo::Nivel {
+                    nome: "Superior".into(),
+                    elevacao: 3000.0,
+                    pe_direito: 2700.0,
+                    ordem: 1,
+                    etiquetas: vec![],
+                });
+                tx.alterar(amb, |a: &mut modelo::Ambiente| a.nivel = Some(n1))?;
+                tx.alterar(s.comodo, |c: &mut modelo::Comodo| c.nivel = n1)?;
+                // Move a parede leste diretamente para n2: ela deixa de cobrir o cômodo de n1.
+                tx.alterar(p_leste, |w: &mut modelo::Parede| w.nivel = Some(n2))?;
+                Ok(())
+            })
+            .unwrap();
+        let res = calcular(&s.projeto, &perfil_exato());
+        // A parede leste agora está em n2 e não cobre o cômodo em n1 -> gera QT007.
+        assert!(
+            res.avisos.iter().any(|a| a.codigo == "QT007"),
+            "{:?}",
+            res.avisos
+        );
     }
 
     #[test]

@@ -103,11 +103,13 @@ fn b04i_malha_aberta_inconsistente_e_informacao() {
             posicoes: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1.0, 0.0]],
             uvs: None,
             material: None,
+            uv_para_veio: true,
         },
         Triangulo {
             posicoes: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, -1.0, 0.0]],
             uvs: None,
             material: None,
+            uv_para_veio: true,
         },
     ];
     let cena = cena_simples(tris, Vec::new(), Vec::new());
@@ -132,6 +134,7 @@ fn b11_detecta_textura_gigante() {
         posicoes: [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 0.5, 0.0]],
         uvs: Some([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
         material: Some(0),
+        uv_para_veio: true,
     }];
     let mat = Material {
         nome: Some("Texturizado".into()),
@@ -169,6 +172,7 @@ fn b12_detecta_excesso_de_triangulos() {
                 posicoes: [[x, 0.0, 0.0], [x + 0.05, 0.0, 0.0], [x, 0.1, 0.0]],
                 uvs: None,
                 material: None,
+                uv_para_veio: true,
             }
         })
         .collect();
@@ -218,6 +222,7 @@ fn limite_de_mil_achados_agrega_excedente() {
                 posicoes: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.1, 0.0, 0.0]],
                 uvs: None,
                 material: None,
+                uv_para_veio: true,
             }],
             extras: None,
         });

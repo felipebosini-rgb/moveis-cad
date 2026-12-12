@@ -643,3 +643,268 @@ fn sem_aplicar_os_furos_o_vao_fica_de_fora_com_aviso_proprio() {
         "sem o texto do furo na malha"
     );
 }
+
+#[test]
+fn pilar_viga_e_laje_fazem_ida_e_volta_pelo_ifc() {
+    use ifc::{NOME_DO_IFC, exportar};
+    use modelo::{Fase, Laje, Nivel, PerfilPilar, Pilar, PontoPlanta, Projeto, Viga};
+
+    let mut projeto = Projeto::novo("Estruturais");
+    let ((nivel_id, p1_id, p2_id, v1_id, l1_id), _) = projeto
+        .transacao("estruturais", |tx| {
+            let nivel_id = tx.inserir(Nivel {
+                nome: "Térreo".to_owned(),
+                elevacao: 0.0,
+                pe_direito: 3000.0,
+                ordem: 0,
+                etiquetas: Vec::new(),
+            });
+            let p1_id = tx.inserir(Pilar {
+                nome: "P1".to_owned(),
+                nivel: nivel_id,
+                ambiente: None,
+                material: None,
+                perfil: PerfilPilar::Retangular {
+                    centro: PontoPlanta::novo(1000.0, 2000.0),
+                    largura: 200.0,
+                    profundidade: 400.0,
+                    angulo_graus: 30.0,
+                },
+                altura: 3000.0,
+                elevacao_base: 0.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            let p2_id = tx.inserir(Pilar {
+                nome: "P2".to_owned(),
+                nivel: nivel_id,
+                ambiente: None,
+                material: None,
+                perfil: PerfilPilar::Circular {
+                    centro: PontoPlanta::novo(5000.0, 2000.0),
+                    raio: 150.0,
+                },
+                altura: 3000.0,
+                elevacao_base: 0.0,
+                fase: Fase::Construir,
+                etiquetas: Vec::new(),
+            });
+            let v1_id = tx.inserir(Viga {
+                nome: "V1".to_owned(),
+                nivel: nivel_id,
+                ambiente: None,
+                material: None,
+                inicio: PontoPlanta::novo(1000.0, 2000.0),
+                fim: PontoPlanta::novo(5000.0, 2000.0),
+                largura: 200.0,
+                altura: 500.0,
+                elevacao_base: 2500.0,
+                fase: Fase::Construir,
+                etiquetas: Vec::new(),
+            });
+            let l1_id = tx.inserir(Laje {
+                nome: "L1".to_owned(),
+                nivel: nivel_id,
+                ambiente: None,
+                material: None,
+                contorno: vec![
+                    PontoPlanta::novo(0.0, 0.0),
+                    PontoPlanta::novo(6000.0, 0.0),
+                    PontoPlanta::novo(6000.0, 4000.0),
+                    PontoPlanta::novo(0.0, 4000.0),
+                ],
+                aberturas: vec![vec![
+                    PontoPlanta::novo(2000.0, 1000.0),
+                    PontoPlanta::novo(3000.0, 1000.0),
+                    PontoPlanta::novo(3000.0, 2000.0),
+                    PontoPlanta::novo(2000.0, 2000.0),
+                ]],
+                elevacao_topo: 3000.0,
+                espessura: 150.0,
+                fase: Fase::Demolir,
+                etiquetas: Vec::new(),
+            });
+            Ok((nivel_id, p1_id, p2_id, v1_id, l1_id))
+        })
+        .unwrap();
+
+    let perfil = ifc::perfis_de_fabrica().into_iter().next().unwrap();
+    let exp = exportar(&projeto, &perfil, 1_700_000_000).unwrap();
+    let ifc_bytes = exp.arquivos.get(NOME_DO_IFC).unwrap().clone();
+
+    let conv = leitor_ifc::converter_bytes(ifc_bytes, &opcoes(false), &opcoes_conversao()).unwrap();
+    assert!(
+        conv.pendentes_de_referencia.is_empty(),
+        "{:?}",
+        conv.pendentes_de_referencia
+    );
+    assert_eq!(conv.pilares.len(), 2);
+    assert_eq!(conv.vigas.len(), 1);
+    assert_eq!(conv.lajes.len(), 1);
+
+    let (_, p1) = conv.pilares.iter().find(|(id, _)| *id == p1_id).unwrap();
+    assert_eq!(p1.nivel, nivel_id);
+    assert_eq!(p1.fase, Fase::Existente);
+    assert!((p1.altura - 3000.0).abs() < 0.1);
+    match p1.perfil {
+        PerfilPilar::Retangular {
+            centro,
+            largura,
+            profundidade,
+            angulo_graus,
+        } => {
+            assert!((centro.x - 1000.0).abs() < 0.1);
+            assert!((centro.y - 2000.0).abs() < 0.1);
+            assert!((largura - 200.0).abs() < 0.1);
+            assert!((profundidade - 400.0).abs() < 0.1);
+            assert!((angulo_graus - 30.0).abs() < 0.1);
+        }
+        _ => panic!("esperava retangular"),
+    }
+
+    let (_, p2) = conv.pilares.iter().find(|(id, _)| *id == p2_id).unwrap();
+    assert_eq!(p2.fase, Fase::Construir);
+    match p2.perfil {
+        PerfilPilar::Circular { centro, raio } => {
+            assert!((centro.x - 5000.0).abs() < 0.1);
+            assert!((centro.y - 2000.0).abs() < 0.1);
+            assert!((raio - 150.0).abs() < 0.1);
+        }
+        _ => panic!("esperava circular"),
+    }
+
+    let (_, v1) = conv.vigas.iter().find(|(id, _)| *id == v1_id).unwrap();
+    assert!((v1.inicio.x - 1000.0).abs() < 0.1);
+    assert!((v1.fim.x - 5000.0).abs() < 0.1);
+    assert!((v1.largura - 200.0).abs() < 0.1);
+    assert!((v1.altura - 500.0).abs() < 0.1);
+    assert!((v1.elevacao_base - 2500.0).abs() < 0.1);
+
+    let (_, l1) = conv.lajes.iter().find(|(id, _)| *id == l1_id).unwrap();
+    assert_eq!(l1.fase, Fase::Demolir);
+    assert_eq!(l1.contorno.len(), 4);
+    assert_eq!(l1.aberturas.len(), 1);
+    assert!((l1.elevacao_topo - 3000.0).abs() < 0.1);
+    assert!((l1.espessura - 150.0).abs() < 0.1);
+    assert!((l1.area_m2() - 23.0).abs() < 1e-3);
+
+    comum::aplicar_e_validar("estruturais-ida-e-volta", &conv).unwrap();
+}
+
+#[test]
+fn revestimento_sem_relacao_associa_por_geometria_e_cria_material() {
+    let ifc = [
+        "ISO-10303-21;",
+        "HEADER;",
+        "FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');",
+        "FILE_NAME('m.ifc','2026-12-10T00:00:00',('a'),('o'),'x','x','');",
+        "FILE_SCHEMA(('IFC4'));",
+        "ENDSEC;",
+        "DATA;",
+        "#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,(#2),#3);",
+        "#2=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#4,$);",
+        "#3=IFCUNITASSIGNMENT((#5));",
+        "#4=IFCAXIS2PLACEMENT3D(#6,$,$);",
+        "#5=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);",
+        "#6=IFCCARTESIANPOINT((0.,0.,0.));",
+        "#7=IFCAXIS2PLACEMENT3D(#6,#8,#9);",
+        "#8=IFCDIRECTION((0.,0.,1.));",
+        "#9=IFCDIRECTION((1.,0.,0.));",
+        "#10=IFCBUILDINGSTOREY('0000000000000000000010',$,'Terreo',$,$,#11,$,$,.ELEMENT.,0.);",
+        "#11=IFCLOCALPLACEMENT($,#7);",
+        "#12=IFCSPACE('0000000000000000000012',$,'Sala',$,$,#13,#14,$,.ELEMENT.,.INTERNAL.,$);",
+        "#13=IFCLOCALPLACEMENT(#11,#7);",
+        "#14=IFCPRODUCTDEFINITIONSHAPE($,$,(#15));",
+        "#15=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#16));",
+        "#16=IFCEXTRUDEDAREASOLID(#17,#7,#8,3000.);",
+        "#17=IFCRECTANGLEPROFILEDEF(.AREA.,$,#18,4000.,4000.);",
+        "#18=IFCAXIS2PLACEMENT2D(#19,$);",
+        "#19=IFCCARTESIANPOINT((2000.,2000.));",
+        "#20=IFCRELAGGREGATES('0000000000000000000020',$,$,$,#10,(#12));",
+        "#30=IFCCOVERING('0000000000000000000030',$,'Piso Sala',$,$,#31,#32,$,.FLOORING.);",
+        "#31=IFCLOCALPLACEMENT(#11,#7);",
+        "#32=IFCPRODUCTDEFINITIONSHAPE($,$,(#33));",
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34));",
+        "#34=IFCEXTRUDEDAREASOLID(#35,#7,#8,20.);",
+        "#35=IFCRECTANGLEPROFILEDEF(.AREA.,$,#18,4000.,4000.);",
+        "#36=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000036',$,$,$,(#30),#10);",
+        "#37=IFCMATERIAL('Porcelanato Cinza',$,$);",
+        "#38=IFCRELASSOCIATESMATERIAL('0000000000000000000038',$,$,$,(#30),#37);",
+        "ENDSEC;",
+        "END-ISO-10303-21;",
+    ]
+    .join("\n");
+    let c = converter_texto(ifc, &opcoes_conversao());
+    assert_eq!(c.comodos.len(), 1);
+    assert_eq!(c.pisos.len(), 1);
+    assert_eq!(c.materiais.len(), 1);
+    assert_eq!(c.materiais[0].1.nome, "Porcelanato Cinza");
+    assert_eq!(c.pisos[0].1.material, Some(c.materiais[0].0));
+    assert_eq!(c.pisos[0].1.comodo, c.comodos[0].0);
+}
+
+#[test]
+fn porta_com_operation_type_le_sentido_e_vao_com_dois_itens_vira_nativo() {
+    let ifc = [
+        "ISO-10303-21;",
+        "HEADER;",
+        "FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');",
+        "FILE_NAME('p.ifc','2026-12-10T00:00:00',('a'),('o'),'x','x','');",
+        "FILE_SCHEMA(('IFC4'));",
+        "ENDSEC;",
+        "DATA;",
+        "#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,(#2),#3);",
+        "#2=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#4,$);",
+        "#3=IFCUNITASSIGNMENT((#5));",
+        "#4=IFCAXIS2PLACEMENT3D(#6,$,$);",
+        "#5=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);",
+        "#6=IFCCARTESIANPOINT((0.,0.,0.));",
+        "#7=IFCAXIS2PLACEMENT3D(#6,#8,#9);",
+        "#8=IFCDIRECTION((0.,0.,1.));",
+        "#9=IFCDIRECTION((1.,0.,0.));",
+        "#10=IFCBUILDINGSTOREY('0000000000000000000010',$,'Terreo',$,$,#11,$,$,.ELEMENT.,0.);",
+        "#11=IFCLOCALPLACEMENT($,#7);",
+        "#20=IFCWALLSTANDARDCASE('0000000000000000000020',$,'P1',$,$,#21,#22,$,.STANDARD.);",
+        "#21=IFCLOCALPLACEMENT(#11,#7);",
+        "#22=IFCPRODUCTDEFINITIONSHAPE($,$,(#23));",
+        "#23=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#24));",
+        "#24=IFCEXTRUDEDAREASOLID(#25,#7,#8,3000.);",
+        "#25=IFCRECTANGLEPROFILEDEF(.AREA.,$,#26,4000.,200.);",
+        "#26=IFCAXIS2PLACEMENT2D(#27,$);",
+        "#27=IFCCARTESIANPOINT((2000.,0.));",
+        "#28=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000028',$,$,$,(#20),#10);",
+        "#30=IFCOPENINGELEMENT('0000000000000000000030',$,'V1',$,$,#31,#32,$,.OPENING.);",
+        "#31=IFCLOCALPLACEMENT(#21,#7);",
+        "#32=IFCPRODUCTDEFINITIONSHAPE($,$,(#33));",
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34,#35));",
+        "#34=IFCEXTRUDEDAREASOLID(#36,#7,#8,1050.);",
+        "#35=IFCEXTRUDEDAREASOLID(#37,#38,#8,1050.);",
+        "#36=IFCRECTANGLEPROFILEDEF(.AREA.,$,#39,800.,220.);",
+        "#37=IFCRECTANGLEPROFILEDEF(.AREA.,$,#39,800.,220.);",
+        "#38=IFCAXIS2PLACEMENT3D(#40,#8,#9);",
+        "#39=IFCAXIS2PLACEMENT2D(#41,$);",
+        "#40=IFCCARTESIANPOINT((0.,0.,1050.));",
+        "#41=IFCCARTESIANPOINT((1400.,0.));",
+        "#42=IFCRELVOIDSELEMENT('0000000000000000000042',$,$,$,#20,#30);",
+        "#50=IFCDOOR('0000000000000000000050',$,'Porta 1',$,$,#51,$,$,2100.,800.,.DOOR.,.SINGLE_SWING_LEFT.,$);",
+        "#51=IFCLOCALPLACEMENT(#31,#7);",
+        "#52=IFCRELFILLSELEMENT('0000000000000000000052',$,$,$,#30,#50);",
+        "ENDSEC;",
+        "END-ISO-10303-21;",
+    ]
+    .join("\n");
+    let c = converter_texto(ifc, &opcoes_conversao());
+    assert_eq!(c.paredes.len(), 1);
+    assert_eq!(c.aberturas.len(), 1);
+    let ab = &c.aberturas[0].1;
+    assert!((ab.altura - 2100.0).abs() < 1e-6);
+    assert!((ab.largura - 800.0).abs() < 1e-6);
+    assert_eq!(
+        ab.sentido,
+        Some(modelo::SentidoAbertura {
+            dobradica: modelo::LadoPorta::Esquerda,
+            abre_para_referencia: true,
+        })
+    );
+    assert!(!c.avisos.iter().any(|a| a.codigo == "IR006"));
+}

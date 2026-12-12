@@ -41,6 +41,11 @@ pub struct Contagens {
     pub comodos: usize,
     pub pisos: usize,
     pub forros: usize,
+    pub pilares: usize,
+    pub vigas: usize,
+    pub lajes: usize,
+    pub coberturas: usize,
+    pub escadas: usize,
     pub moveis: usize,
     pub chapas: usize,
     /// Ferragens do projeto que não vão para o IFC (detalhe de fabricação).
@@ -364,6 +369,13 @@ impl<'a> Construtor<'a> {
     }
 
     /// O nível de um ambiente (cria o nível implícito na primeira vez que alguém precisa).
+    pub fn chave_do_nivel_da_parede(&mut self, parede: &modelo::Parede) -> ChaveNivel {
+        match parede.nivel {
+            Some(id) => ChaveNivel::Real(id),
+            None => self.chave_do_nivel(parede.ambiente),
+        }
+    }
+
     pub fn chave_do_nivel(&mut self, ambiente: Id<Ambiente>) -> ChaveNivel {
         let dados = self.projeto.obter(ambiente);
         match dados.and_then(|a| a.nivel) {
@@ -500,6 +512,50 @@ impl<'a> Construtor<'a> {
         let linha = self.e.nova(format!("IFCPOLYLINE(({}))", lista(&refs)));
         self.e
             .nova(format!("IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,{linha})"))
+    }
+
+    /// Perfil circular de raio `raio` com o centro em `(cx, cy)`.
+    pub fn perfil_circulo(&mut self, cx: f64, cy: f64, raio: f64) -> Ref {
+        let eixo = self.eixo2(cx, cy);
+        let corpo = format!("IFCCIRCLEPROFILEDEF(.AREA.,$,{eixo},{})", self.e.real(raio));
+        self.e.nova(corpo)
+    }
+
+    /// Perfil de polígono fechado com aberturas internas.
+    pub fn perfil_poligono_com_vazios(
+        &mut self,
+        externo: &[(f64, f64)],
+        furos: &[Vec<(f64, f64)>],
+    ) -> Ref {
+        let polilinha = |c: &mut Self, pts: &[(f64, f64)], anti_horario: bool| -> Ref {
+            let mut p: Vec<(f64, f64)> = pts.to_vec();
+            let area = area_com_sinal(&p);
+            if (anti_horario && area < 0.0) || (!anti_horario && area > 0.0) {
+                p.reverse();
+            }
+            let mut refs = Vec::with_capacity(p.len() + 1);
+            for &(x, y) in &p {
+                let corpo = format!("IFCCARTESIANPOINT(({},{}))", c.e.real(x), c.e.real(y));
+                refs.push(c.e.nova(corpo));
+            }
+            refs.push(refs[0]);
+            c.e.nova(format!("IFCPOLYLINE(({}))", lista(&refs)))
+        };
+        let ext_ref = polilinha(self, externo, true);
+        let furos_refs: Vec<Ref> = furos
+            .iter()
+            .filter(|f| f.len() >= 3)
+            .map(|f| polilinha(self, f, false))
+            .collect();
+        if furos_refs.is_empty() {
+            return self
+                .e
+                .nova(format!("IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,{ext_ref})"));
+        }
+        self.e.nova(format!(
+            "IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,$,{ext_ref},({}))",
+            lista(&furos_refs)
+        ))
     }
 
     /// Extrusão de um perfil ao longo de +Z do sistema `posicao`.

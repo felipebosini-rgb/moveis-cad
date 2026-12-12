@@ -1299,3 +1299,55 @@ fn abertura_em_trapezio_usa_o_eixo_do_meio() {
     );
     validar(&c).unwrap();
 }
+
+#[test]
+fn revestimento_fora_do_comodo_vira_referencia_sem_falhar_aplicacao() {
+    let mut s = S::novo();
+    let (st, st_lp) = s.pavimento([0.0; 3], [1.0, 0.0, 0.0], "0.");
+    let (_st1, _) = s.pavimento([0.0, 0.0, 3000.0], [1.0, 0.0, 0.0], "3000.");
+    let axc = s.ax3([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let lpc = s.lp(Some(st_lp), axc);
+    let fc = s.caixa([1500.0, 1000.0], 3000.0, 2000.0, [0.0, 0.0, 1.0], 2800.0);
+    let g = s.g();
+    let esp = s.add(format!(
+        "IFCSPACE('{g}',$,'Sala',$,$,#{lpc},#{fc},'Sala',.ELEMENT.,.INTERNAL.,$)"
+    ));
+    s.agregar(st, &[esp]);
+
+    let axp = s.ax3([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let lpp = s.lp(Some(st_lp), axp);
+    // Piso maior que o cômodo (3500 > 3000): sai fora do contorno do cômodo.
+    let fp = s.caixa([1750.0, 1000.0], 3500.0, 2000.0, [0.0, 0.0, 1.0], 15.0);
+    let g = s.g();
+    let piso = s.add(format!(
+        "IFCCOVERING('{g}',$,'P',$,$,#{lpp},#{fp},$,.FLOORING.)"
+    ));
+    s.cobre(esp, piso);
+
+    let c = s.converter();
+    invariante(&c);
+    assert!(c.pisos.is_empty(), "{:?}", motivos(&c));
+    assert!(
+        motivos(&c)
+            .iter()
+            .any(|(t, m)| t == "IFCCOVERING" && *m == MotivoReferencia::ContornoForaDoComodo),
+        "{:?}",
+        motivos(&c)
+    );
+    validar(&c).unwrap();
+}
+
+#[test]
+fn parede_importada_do_ifc_leva_nivel_direto() {
+    let mut s = S::novo();
+    let (_st, st_lp) = s.pavimento([0.0; 3], [1.0, 0.0, 0.0], "0.");
+    let ax = s.ax3([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let lp = s.lp(Some(st_lp), ax);
+    let f = s.caixa([1500.0, 0.0], 3000.0, 200.0, [0.0, 0.0, 1.0], 2700.0);
+    let parede = s.elemento("IFCWALL", lp, f, "");
+    s.conter(&[parede], _st);
+    let c = s.converter();
+    assert_eq!(c.paredes.len(), 1);
+    assert_eq!(c.paredes[0].1.nivel, Some(c.niveis[0].0));
+    validar(&c).unwrap();
+}

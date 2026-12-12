@@ -51,6 +51,7 @@ fn projeto_com_parede() -> Projeto {
         &mut projeto,
         Parede {
             ambiente: amb,
+            nivel: None,
             inicio: PontoPlanta::novo(0.0, 0.0),
             fim: PontoPlanta::novo(5000.0, 0.0),
             espessura: 150.0,

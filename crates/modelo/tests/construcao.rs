@@ -338,14 +338,21 @@ fn area_efetiva_do_piso_e_do_forro() {
     assert!(perto(p.area_efetiva_piso(id(PISO)).unwrap(), do_comodo));
     assert!(perto(p.area_efetiva_forro(id(FORRO)).unwrap(), do_comodo));
     p.transacao("regiões", |tx| {
-        tx.alterar(id::<Piso>(PISO), |x| x.contorno = Some(retangulo()))?;
+        tx.alterar(id::<Piso>(PISO), |x| {
+            x.contorno = Some(pts(&[
+                (0.0, 0.0),
+                (2000.0, 0.0),
+                (2000.0, 1500.0),
+                (0.0, 1500.0),
+            ]))
+        })?;
         tx.alterar(id::<Forro>(FORRO), |x| {
             x.contorno = Some(pts(&[(0.0, 0.0), (1000.0, 0.0), (0.0, 1000.0)]))
         })?;
         Ok(())
     })
     .unwrap();
-    assert!(perto(p.area_efetiva_piso(id(PISO)).unwrap(), 12_000_000.0));
+    assert!(perto(p.area_efetiva_piso(id(PISO)).unwrap(), 3_000_000.0));
     assert!(perto(p.area_efetiva_forro(id(FORRO)).unwrap(), 500_000.0));
     assert_eq!(p.area_efetiva_piso(id(FALTA)), None);
     assert_eq!(p.vista().area_efetiva_forro(id(FALTA)), None);
@@ -368,6 +375,62 @@ fn piso_e_forro_com_contorno_proprio_invalido_sao_recusados() {
         matches!(&e, Erro::ContornoComPoucosPontos { quantidade: 0, .. }),
         "{e}"
     );
+}
+
+#[test]
+fn piso_e_forro_com_contorno_fora_do_comodo_sao_recusados() {
+    // O retângulo 4000×3000 ultrapassa o cômodo em L (3200,5×2000 + braço 1000×1500).
+    let e = recusa(|tx| {
+        tx.alterar(id::<Piso>(PISO), |p| p.contorno = Some(retangulo()))
+            .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::RegiaoForaDoComodo { objeto, comodo }
+            if *objeto == IdQualquer::de(id::<Piso>(PISO)) && *comodo == id::<Comodo>(COMODO)),
+        "{e}"
+    );
+    assert!(e.to_string().contains("sai do contorno do cômodo"), "{e}");
+
+    // Forro inteiramente fora do cômodo também é recusado.
+    let fora = pts(&[
+        (5000.0, 0.0),
+        (6000.0, 0.0),
+        (6000.0, 1000.0),
+        (5000.0, 1000.0),
+    ]);
+    let e = recusa(|tx| {
+        let f_contorno = fora.clone();
+        tx.alterar(id::<Forro>(FORRO), |f| f.contorno = Some(f_contorno))
+            .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::RegiaoForaDoComodo { objeto, comodo }
+            if *objeto == IdQualquer::de(id::<Forro>(FORRO)) && *comodo == id::<Comodo>(COMODO)),
+        "{e}"
+    );
+
+    // Região igual ao contorno do cômodo (ou na borda) é aceita; encolher o cômodo depois
+    // deixando a região de fora é recusado.
+    let mut proj = aceita(|tx| {
+        tx.alterar(id::<Piso>(PISO), |p| {
+            p.contorno = Some(pts(&[
+                (0.0, 0.0),
+                (2000.0, 0.0),
+                (2000.0, 1500.0),
+                (0.0, 1500.0),
+            ]))
+        })
+        .map(drop)
+    });
+    let e = proj
+        .transacao("encolhe cômodo", |tx| {
+            tx.alterar(id::<Comodo>(COMODO), |c| {
+                c.contorno = pts(&[(0.0, 0.0), (1500.0, 0.0), (1500.0, 1500.0), (0.0, 1500.0)])
+            })
+            .map(drop)
+        })
+        .expect_err("deveria recusar cômodo menor que o piso");
+    assert!(matches!(&e, Erro::RegiaoForaDoComodo { .. }), "{e}");
 }
 
 #[test]
@@ -794,4 +857,280 @@ fn area_longe_da_origem_mantem_a_precisao() {
         poligono_simples(&gravata),
         Err(DefeitoPoligono::ArestasSeTocam { a: 0, b: 2 })
     ));
+}
+
+#[test]
+fn parede_com_nivel_direto_valida_herda_e_nao_grava_quando_none() {
+    let p = exemplo();
+    // Quando `nivel` é None, herda o do ambiente e não grava o campo no JSON.
+    let pid = id::<Parede>(PAREDE);
+    let nivel_amb = p.obter(id::<Ambiente>(COZINHA)).unwrap().nivel;
+    assert_eq!(p.nivel_efetivo_parede(pid), nivel_amb);
+    let json_sem = serde_json::to_value(p.obter(pid).unwrap()).unwrap();
+    assert!(json_sem.get("nivel").is_none());
+
+    // Recusa nível inexistente.
+    let e = recusa(|tx| tx.alterar(pid, |w| w.nivel = Some(id(FALTA))).map(drop));
+    assert!(
+        matches!(&e, Erro::ReferenciaInexistente { campo, .. } if campo == "nivel"),
+        "{e}"
+    );
+
+    // Cria um segundo nível e aponta a parede para ele, mesmo com o ambiente em outro nível.
+    let mut p2 = exemplo();
+    let (novo_nivel, _) = p2
+        .transacao("segundo nível", |tx| {
+            let n2 = tx.inserir(Nivel {
+                nome: "Superior".into(),
+                elevacao: 3000.0,
+                pe_direito: 2700.0,
+                ordem: 1,
+                etiquetas: vec![],
+            });
+            tx.alterar(pid, |w| w.nivel = Some(n2))?;
+            Ok(n2)
+        })
+        .unwrap();
+    assert_eq!(p2.nivel_efetivo_parede(pid), Some(novo_nivel));
+    let json_com = serde_json::to_value(p2.obter(pid).unwrap()).unwrap();
+    assert!(json_com.get("nivel").is_some());
+
+    // Remover o nível referenciado por Parede::nivel é recusado.
+    let e = p2
+        .transacao("apagar nível", |tx| tx.remover(novo_nivel).map(drop))
+        .expect_err("não pode remover nível usado por parede");
+    assert!(
+        matches!(&e, Erro::ObjetoReferenciado { campo, .. } if campo == "nivel"),
+        "{e}"
+    );
+}
+
+#[test]
+fn pilar_viga_e_laje_fazem_ida_e_volta_e_omitem_vazios() {
+    let p_vazio = Projeto::novo("Vazio");
+    let json_vazio = serde_json::to_string(&p_vazio).unwrap();
+    assert!(!json_vazio.contains("\"pilares\""), "{json_vazio}");
+    assert!(!json_vazio.contains("\"vigas\""), "{json_vazio}");
+    assert!(!json_vazio.contains("\"lajes\""), "{json_vazio}");
+
+    let mut p = exemplo();
+    let mut h = Historico::novo(10);
+    let ((pilar_id, viga_id, laje_id), registro) = p
+        .transacao("estruturais", |tx| {
+            let pilar_id = tx.inserir(Pilar {
+                nome: "P1".to_owned(),
+                nivel: id(NIVEL),
+                ambiente: None,
+                material: None,
+                perfil: PerfilPilar::Retangular {
+                    centro: PontoPlanta::novo(1000.0, 1000.0),
+                    largura: 200.0,
+                    profundidade: 400.0,
+                    angulo_graus: 90.0,
+                },
+                altura: 2800.0,
+                elevacao_base: 0.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            let viga_id = tx.inserir(Viga {
+                nome: "V1".to_owned(),
+                nivel: id(NIVEL),
+                ambiente: None,
+                material: None,
+                inicio: PontoPlanta::novo(0.0, 1000.0),
+                fim: PontoPlanta::novo(4000.0, 1000.0),
+                largura: 200.0,
+                altura: 400.0,
+                elevacao_base: 2400.0,
+                fase: Fase::Construir,
+                etiquetas: Vec::new(),
+            });
+            let laje_id = tx.inserir(Laje {
+                nome: "L1".to_owned(),
+                nivel: id(NIVEL),
+                ambiente: None,
+                material: None,
+                contorno: pts(&[(0.0, 0.0), (5000.0, 0.0), (5000.0, 4000.0), (0.0, 4000.0)]),
+                aberturas: vec![pts(&[
+                    (1000.0, 1000.0),
+                    (2000.0, 1000.0),
+                    (2000.0, 2000.0),
+                    (1000.0, 2000.0),
+                ])],
+                elevacao_topo: 2800.0,
+                espessura: 120.0,
+                fase: Fase::Construir,
+                etiquetas: Vec::new(),
+            });
+            Ok((pilar_id, viga_id, laje_id))
+        })
+        .unwrap();
+    h.registrar(registro);
+
+    let pilar = p.obter(pilar_id).unwrap();
+    assert!((pilar.area_secao() - 80_000.0).abs() < 1e-6);
+    assert!((pilar.volume() - 224_000_000.0).abs() < 1e-3);
+    assert!(pilar.cantos_retangulo().is_some());
+
+    let viga = p.obter(viga_id).unwrap();
+    assert!((viga.comprimento() - 4000.0).abs() < 1e-6);
+    assert!(viga.cantos_planta().is_some());
+
+    let laje = p.obter(laje_id).unwrap();
+    assert!((laje.area_m2() - 19.0).abs() < 1e-6);
+
+    let json = serde_json::to_string(&p).unwrap();
+    let lido: Projeto = serde_json::from_str(&json).unwrap();
+    assert_eq!(lido.pilares().len(), 1);
+    assert_eq!(lido.vigas().len(), 1);
+    assert_eq!(lido.lajes().len(), 1);
+
+    h.desfazer(&mut p).unwrap().expect("havia o que desfazer");
+    assert!(p.pilares().is_empty());
+    assert!(p.vigas().is_empty());
+    assert!(p.lajes().is_empty());
+}
+
+#[test]
+fn validacao_recusa_estruturais_invalidos() {
+    let e = recusa(|tx| {
+        tx.inserir(Pilar {
+            nome: "P".to_owned(),
+            nivel: id(NIVEL),
+            ambiente: None,
+            material: None,
+            perfil: PerfilPilar::Circular {
+                centro: PontoPlanta::novo(0.0, 0.0),
+                raio: 0.0,
+            },
+            altura: 2800.0,
+            elevacao_base: 0.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    });
+    assert!(matches!(e, Erro::NumeroNaoPositivo { .. }), "{e}");
+
+    let e = recusa(|tx| {
+        tx.inserir(Viga {
+            nome: "V".to_owned(),
+            nivel: id(NIVEL),
+            ambiente: None,
+            material: None,
+            inicio: PontoPlanta::novo(100.0, 100.0),
+            fim: PontoPlanta::novo(100.0, 100.0),
+            largura: 200.0,
+            altura: 400.0,
+            elevacao_base: 2400.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    });
+    assert!(matches!(e, Erro::NumeroNaoPositivo { .. }), "{e}");
+
+    let e = recusa(|tx| {
+        tx.inserir(Laje {
+            nome: "L".to_owned(),
+            nivel: id(NIVEL),
+            ambiente: None,
+            material: None,
+            contorno: retangulo(),
+            aberturas: vec![pts(&[(0.0, 0.0), (100.0, 0.0)])],
+            elevacao_topo: 0.0,
+            espessura: 120.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    });
+    assert!(matches!(e, Erro::ContornoComPoucosPontos { .. }), "{e}");
+
+    let e = recusa(|tx| {
+        tx.inserir(Pilar {
+            nome: "P".to_owned(),
+            nivel: id(9999),
+            ambiente: None,
+            material: None,
+            perfil: PerfilPilar::Circular {
+                centro: PontoPlanta::novo(0.0, 0.0),
+                raio: 150.0,
+            },
+            altura: 2800.0,
+            elevacao_base: 0.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    });
+    assert!(matches!(e, Erro::ReferenciaInexistente { .. }), "{e}");
+
+    // Abertura fora do contorno da laje é recusada.
+    let e = recusa(|tx| {
+        tx.inserir(Laje {
+            nome: "L".to_owned(),
+            nivel: id(NIVEL),
+            ambiente: None,
+            material: None,
+            contorno: pts(&[(0.0, 0.0), (4000.0, 0.0), (4000.0, 3000.0), (0.0, 3000.0)]),
+            aberturas: vec![pts(&[
+                (3500.0, 1000.0),
+                (4500.0, 1000.0),
+                (4500.0, 2000.0),
+                (3500.0, 2000.0),
+            ])],
+            elevacao_topo: 2800.0,
+            espessura: 120.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    });
+    assert!(
+        matches!(e, Erro::AberturaForaDaLaje { indice: 0, .. }),
+        "{e}"
+    );
+
+    // Duas aberturas sobrepostas na mesma laje são recusadas.
+    let e = recusa(|tx| {
+        tx.inserir(Laje {
+            nome: "L".to_owned(),
+            nivel: id(NIVEL),
+            ambiente: None,
+            material: None,
+            contorno: pts(&[(0.0, 0.0), (4000.0, 0.0), (4000.0, 3000.0), (0.0, 3000.0)]),
+            aberturas: vec![
+                pts(&[
+                    (500.0, 500.0),
+                    (1500.0, 500.0),
+                    (1500.0, 1500.0),
+                    (500.0, 1500.0),
+                ]),
+                pts(&[
+                    (1000.0, 1000.0),
+                    (2000.0, 1000.0),
+                    (2000.0, 2000.0),
+                    (1000.0, 2000.0),
+                ]),
+            ],
+            elevacao_topo: 2800.0,
+            espessura: 120.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    });
+    assert!(
+        matches!(
+            e,
+            Erro::AberturasDaLajeSeSobrepoem {
+                primeira: 0,
+                segunda: 1,
+                ..
+            }
+        ),
+        "{e}"
+    );
 }

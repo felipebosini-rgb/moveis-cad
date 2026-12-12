@@ -136,7 +136,7 @@ impl std::fmt::Debug for LeituraCena {
 pub fn ler_arquivo(caminho: impl AsRef<Path>, opcoes: &Opcoes) -> Result<Leitura, Erro> {
     let (bytes, tempo_disco) = ler_do_disco(caminho.as_ref(), opcoes)?;
     let mut leitura = ler_com(
-        bytes,
+        Arc::from(bytes),
         opcoes,
         Modo::Leitura,
         Injecao::default(),
@@ -150,7 +150,7 @@ pub fn ler_arquivo(caminho: impl AsRef<Path>, opcoes: &Opcoes) -> Result<Leitura
 /// Lê um .skp que já está na memória (aceita `Vec<u8>`, sem cópia, ou `&[u8]`).
 pub fn ler_bytes(bytes: impl Into<Vec<u8>>, opcoes: &Opcoes) -> Result<Leitura, Erro> {
     ler_com(
-        bytes.into(),
+        Arc::from(bytes.into()),
         opcoes,
         Modo::Leitura,
         Injecao::default(),
@@ -163,7 +163,7 @@ pub fn ler_bytes(bytes: impl Into<Vec<u8>>, opcoes: &Opcoes) -> Result<Leitura, 
 /// os mesmos limites de [`ler_bytes`] e a conversão dentro da mesma thread.
 pub fn ler_como_cena(bytes: impl Into<Vec<u8>>, opcoes: &Opcoes) -> Result<LeituraCena, Erro> {
     ler_com(
-        bytes.into(),
+        Arc::from(bytes.into()),
         opcoes,
         Modo::Cena,
         Injecao::default(),
@@ -180,7 +180,7 @@ pub fn ler_arquivo_como_cena(
 ) -> Result<LeituraCena, Erro> {
     let (bytes, tempo_disco) = ler_do_disco(caminho.as_ref(), opcoes)?;
     let mut saida = ler_com(
-        bytes,
+        Arc::from(bytes),
         opcoes,
         Modo::Cena,
         Injecao::default(),
@@ -198,7 +198,7 @@ pub fn ler_como_cena_pelo_glb(
     opcoes: &Opcoes,
 ) -> Result<LeituraCena, Erro> {
     ler_com(
-        bytes.into(),
+        Arc::from(bytes.into()),
         opcoes,
         Modo::CenaPeloGlb,
         Injecao::default(),
@@ -218,7 +218,17 @@ pub fn ler_como_cena_acompanhado(
     opcoes: &Opcoes,
     acomp: &Acompanhamento,
 ) -> Result<LeituraCena, Erro> {
-    ler_com(bytes.into(), opcoes, Modo::Cena, Injecao::default(), acomp).map(Saida::em_cena)
+    ler_como_cena_compartilhado(Arc::from(bytes.into()), opcoes, acomp)
+}
+
+/// Como [`ler_como_cena_acompanhado`], mas compartilhando um buffer [`Arc<[u8]>`] sem copiar
+/// os bytes do `.skp`.
+pub fn ler_como_cena_compartilhado(
+    bytes: Arc<[u8]>,
+    opcoes: &Opcoes,
+    acomp: &Acompanhamento,
+) -> Result<LeituraCena, Erro> {
+    ler_com(bytes, opcoes, Modo::Cena, Injecao::default(), acomp).map(Saida::em_cena)
 }
 
 /// Como [`ler_arquivo_como_cena`], com cancelamento e progresso de `acomp` (ver
@@ -234,7 +244,13 @@ pub fn ler_arquivo_como_cena_acompanhado(
         return Err(Erro::Cancelado);
     }
     let (bytes, tempo_disco) = ler_do_disco(caminho.as_ref(), opcoes)?;
-    let mut saida = ler_com(bytes, opcoes, Modo::Cena, Injecao::default(), acomp)?;
+    let mut saida = ler_com(
+        Arc::from(bytes),
+        opcoes,
+        Modo::Cena,
+        Injecao::default(),
+        acomp,
+    )?;
     saida.leitura.relatorio.tempo_disco = Some(tempo_disco);
     Ok(Saida::em_cena(saida))
 }
@@ -372,7 +388,7 @@ struct Injecao {
 type AvisosCompartilhados = Arc<Mutex<relatorio::Avisos>>;
 
 fn ler_com(
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     opcoes: &Opcoes,
     modo: Modo,
     injecao: Injecao,
@@ -929,7 +945,7 @@ pub mod interno_para_testes {
             depois_da_etapa: ganchos.depois_da_etapa,
         };
         ler_com(
-            bytes.into(),
+            Arc::from(bytes.into()),
             opcoes,
             modo,
             injecao,
@@ -949,7 +965,7 @@ pub mod interno_para_testes {
             depois_da_etapa: None,
         };
         ler_com(
-            bytes.into(),
+            Arc::from(bytes.into()),
             opcoes,
             Modo::Leitura,
             injecao,

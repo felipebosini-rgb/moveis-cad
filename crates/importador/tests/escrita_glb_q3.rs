@@ -56,6 +56,7 @@ fn cubo_triangulos(
             } else {
                 None
             },
+            uv_para_veio: true,
         })
         .collect()
 }

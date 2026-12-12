@@ -1,0 +1,759 @@
+//! Vistas arquitetônicas adicionais (D7): Fachada, Planta de Cobertura e Planta de Situação.
+//!
+//! Todas as funções são puras e determinísticas: a mesma entrada produz sempre o mesmo
+//! [`Documento2D`] na mesma ordem, com `Id` derivados estáveis.
+
+use modelo::{
+    Cota, DirecaoCardeal, Forma2D, Id, Nivel, Parede, PontoPlanta, Projeto, TipoAbertura, TipoCota,
+    Uuid, Vetor3D,
+};
+
+use super::construtor::{Construtor, Padrao, camadas};
+use super::geo::{P, TOL};
+use super::ids::TipoDeVista;
+use super::{ParametrosVista, Vista};
+
+/// Nome da camada de referência para o terreno / lote na Planta de Situação.
+pub const CAMADA_REF_TERRENO: &str = "AX-REF-TERRENO";
+
+/// Vetor horizontal `u` (esquerda -> direita no desenho da fachada) e profundidade `d`
+/// (olhando para a direção cardeal).
+fn eixos_fachada(dir: DirecaoCardeal) -> (P, P) {
+    match dir {
+        DirecaoCardeal::Norte => ((1.0, 0.0), (0.0, 1.0)),
+        DirecaoCardeal::Sul => ((-1.0, 0.0), (0.0, -1.0)),
+        DirecaoCardeal::Leste => ((0.0, -1.0), (1.0, 0.0)),
+        DirecaoCardeal::Oeste => ((0.0, 1.0), (-1.0, 0.0)),
+    }
+}
+
+fn nome_direcao(dir: DirecaoCardeal) -> &'static str {
+    match dir {
+        DirecaoCardeal::Norte => "NORTE",
+        DirecaoCardeal::Sul => "SUL",
+        DirecaoCardeal::Leste => "LESTE",
+        DirecaoCardeal::Oeste => "OESTE",
+    }
+}
+
+fn proj_h(p: PontoPlanta, u: P) -> f64 {
+    p.x * u.0 + p.y * u.1
+}
+
+fn elevacao_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> f64 {
+    nivel
+        .and_then(|id| projeto.obter(id))
+        .map_or(0.0, |n| n.elevacao)
+}
+
+fn pe_direito_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> f64 {
+    nivel
+        .and_then(|id| projeto.obter(id))
+        .map_or(2800.0, |n| n.pe_direito)
+}
+
+fn formatar_cota_nivel(mm: f64) -> String {
+    let m = mm / 1000.0;
+    if m.abs() < 0.0005 {
+        "±0,00".to_owned()
+    } else if m > 0.0 {
+        format!("+{:.2}", m).replace('.', ",")
+    } else {
+        format!("{:.2}", m).replace('.', ",")
+    }
+}
+
+fn cota_linear_simples(a: P, b: P, linha: P, vertical: bool) -> Cota {
+    Cota {
+        tipo: TipoCota::Linear,
+        rotacao: if vertical { 90.0 } else { 0.0 },
+        ponto13: Vetor3D::novo(a.0, a.1, 0.0),
+        ponto14: Vetor3D::novo(b.0, b.1, 0.0),
+        ponto_definicao: Vetor3D::novo(linha.0, linha.1, 0.0),
+        ..Cota::default()
+    }
+}
+
+/// Gera a **Fachada** da edificação olhando para `olhando_para`, projetando todos os pavimentos,
+/// paredes, aberturas, lajes e coberturas.
+pub fn gerar_fachada(
+    projeto: &Projeto,
+    olhando_para: DirecaoCardeal,
+    parametros: &ParametrosVista,
+) -> Vista {
+    let mut c = Construtor::novo(parametros, TipoDeVista::Fachada);
+    let (u, _d) = eixos_fachada(olhando_para);
+    let escala = parametros.escala_valida();
+
+    let mut h_min = f64::INFINITY;
+    let mut h_max = f64::NEG_INFINITY;
+    let mut z_min = f64::INFINITY;
+    let mut z_max = f64::NEG_INFINITY;
+    let mut paredes_desenhadas = 0usize;
+    let mut aberturas_desenhadas = 0usize;
+
+    let mut atualizar_limites = |h: f64, z: f64| {
+        if h.is_finite() {
+            h_min = h_min.min(h);
+            h_max = h_max.max(h);
+        }
+        if z.is_finite() {
+            z_min = z_min.min(z);
+            z_max = z_max.max(z);
+        }
+    };
+
+    // 1. Paredes de todos os níveis em ordem determinística de Id.
+    let mut paredes: Vec<(Id<Parede>, &Parede)> = projeto.paredes().iter().collect();
+    paredes.sort_by_key(|(id, _)| *id);
+
+    for (id_parede, parede) in &paredes {
+        let nivel = projeto.obter(parede.ambiente).and_then(|a| a.nivel);
+        let z0 = elevacao_do_nivel(projeto, nivel);
+        let z1 = z0 + parede.altura;
+        let h0 = proj_h(parede.inicio, u);
+        let h1 = proj_h(parede.fim, u);
+        if (h1 - h0).abs() <= TOL {
+            continue;
+        }
+        let (ha, hb) = if h0 <= h1 { (h0, h1) } else { (h1, h0) };
+        atualizar_limites(ha, z0);
+        atualizar_limites(hb, z1);
+
+        let ret = [(ha, z0), (hb, z0), (hb, z1), (ha, z1)];
+        let ident = c.id(id_parede.uuid(), "fachada.parede", 0);
+        c.polilinha(ident, camadas::PAREDE, &ret, true);
+        paredes_desenhadas += 1;
+
+        // Aberturas pertencentes a esta parede.
+        let dx = parede.fim.x - parede.inicio.x;
+        let dy = parede.fim.y - parede.inicio.y;
+        let comp = dx.hypot(dy);
+        if comp <= TOL {
+            continue;
+        }
+        let mut aberturas_da_parede: Vec<_> = projeto
+            .aberturas()
+            .iter()
+            .filter(|(_, ab)| ab.parede == *id_parede)
+            .collect();
+        aberturas_da_parede.sort_by_key(|(id, _)| *id);
+
+        for (id_ab, ab) in aberturas_da_parede {
+            let t0 = (ab.posicao / comp).clamp(0.0, 1.0);
+            let t1 = ((ab.posicao + ab.largura) / comp).clamp(0.0, 1.0);
+            let p0 = PontoPlanta::novo(parede.inicio.x + dx * t0, parede.inicio.y + dy * t0);
+            let p1 = PontoPlanta::novo(parede.inicio.x + dx * t1, parede.inicio.y + dy * t1);
+            let ah0 = proj_h(p0, u);
+            let ah1 = proj_h(p1, u);
+            if (ah1 - ah0).abs() <= TOL {
+                continue;
+            }
+            let (xa, xb) = if ah0 <= ah1 { (ah0, ah1) } else { (ah1, ah0) };
+            let za = z0 + ab.peitoril;
+            let zb = za + ab.altura;
+            let rect_ab = [(xa, za), (xb, za), (xb, zb), (xa, zb)];
+            let id_ent = c.id(id_ab.uuid(), "fachada.abertura", 0);
+            c.polilinha(id_ent, camadas::ABERTURA, &rect_ab, true);
+
+            // Detalhe interno: folha/batente para porta ou montante central para janela.
+            match ab.tipo {
+                TipoAbertura::Janela => {
+                    let xm = (xa + xb) * 0.5;
+                    let id_m = c.id(id_ab.uuid(), "fachada.janela.montante", 0);
+                    c.linha(id_m, camadas::ABERTURA, (xm, za), (xm, zb));
+                }
+                TipoAbertura::Porta => {
+                    let xm = xa + (xb - xa) * 0.85;
+                    let zm = za + (zb - za) * 0.48;
+                    let id_m = c.id(id_ab.uuid(), "fachada.porta.macaneta", 0);
+                    c.linha(id_m, camadas::ABERTURA, (xm, zm - 40.0), (xm, zm + 40.0));
+                }
+                TipoAbertura::Vao => {}
+            }
+            aberturas_desenhadas += 1;
+        }
+    }
+
+    // 2. Lajes.
+    let mut lajes: Vec<_> = projeto.lajes().iter().collect();
+    lajes.sort_by_key(|(id, _)| *id);
+    for (id_laje, laje) in lajes {
+        if laje.contorno.len() < 3 {
+            continue;
+        }
+        let z_nivel = elevacao_do_nivel(projeto, Some(laje.nivel));
+        let z_topo = z_nivel + laje.elevacao_topo;
+        let z_base = z_topo - laje.espessura;
+        let mut lmin = f64::INFINITY;
+        let mut lmax = f64::NEG_INFINITY;
+        for &p in &laje.contorno {
+            let h = proj_h(p, u);
+            lmin = lmin.min(h);
+            lmax = lmax.max(h);
+        }
+        if lmax - lmin <= TOL {
+            continue;
+        }
+        atualizar_limites(lmin, z_base);
+        atualizar_limites(lmax, z_topo);
+        let ret = [
+            (lmin, z_base),
+            (lmax, z_base),
+            (lmax, z_topo),
+            (lmin, z_topo),
+        ];
+        let ident = c.id(id_laje.uuid(), "fachada.laje", 0);
+        c.polilinha(ident, camadas::LAJE, &ret, true);
+    }
+
+    // 3. Coberturas.
+    let mut coberturas: Vec<_> = projeto.coberturas().iter().collect();
+    coberturas.sort_by_key(|(id, _)| *id);
+    for (id_cob, cob) in coberturas {
+        if cob.contorno.len() < 3 {
+            continue;
+        }
+        let z_base = elevacao_do_nivel(projeto, Some(cob.nivel))
+            + pe_direito_do_nivel(projeto, Some(cob.nivel));
+        let mut cmin = f64::INFINITY;
+        let mut cmax = f64::NEG_INFINITY;
+        for &p in &cob.contorno {
+            let h = proj_h(p, u);
+            cmin = cmin.min(h);
+            cmax = cmax.max(h);
+        }
+        if cmax - cmin <= TOL {
+            continue;
+        }
+        let cmin_b = cmin - cob.beiral;
+        let cmax_b = cmax + cob.beiral;
+        let max_subida = (0..cob.aguas.len())
+            .filter_map(|i| {
+                Some(cob.distancia_maxima_da_agua(i)? * (cob.aguas.get(i)?.caimento? / 100.0))
+            })
+            .fold(0.0_f64, f64::max);
+        let z_cumeeira = z_base + max_subida.max(120.0);
+
+        atualizar_limites(cmin_b, z_base);
+        atualizar_limites(cmax_b, z_cumeeira);
+
+        let pts_telhado = if max_subida > TOL {
+            let hm = (cmin_b + cmax_b) * 0.5;
+            vec![(cmin_b, z_base), (cmax_b, z_base), (hm, z_cumeeira)]
+        } else {
+            vec![
+                (cmin_b, z_base),
+                (cmax_b, z_base),
+                (cmax_b, z_cumeeira),
+                (cmin_b, z_cumeeira),
+            ]
+        };
+        let ident = c.id(id_cob.uuid(), "fachada.cobertura", 0);
+        c.polilinha(ident, camadas::COBERTURA, &pts_telhado, true);
+
+        if let Some(alt_plat) = cob.platibanda {
+            let z_plat = z_base + alt_plat;
+            atualizar_limites(cmin, z_plat);
+            atualizar_limites(cmax, z_plat);
+            let ret_plat = [
+                (cmin, z_base),
+                (cmax, z_base),
+                (cmax, z_plat),
+                (cmin, z_plat),
+            ];
+            let id_p = c.id(id_cob.uuid(), "fachada.platibanda", 0);
+            c.polilinha(id_p, camadas::PAREDE, &ret_plat, true);
+        }
+    }
+
+    // 4. Linha de terreno, níveis de referência, cotas de altura e título.
+    let mut niveis_ordenados: Vec<_> = projeto.niveis().iter().collect();
+    niveis_ordenados.sort_by(|(id_a, a), (id_b, b)| {
+        a.elevacao
+            .total_cmp(&b.elevacao)
+            .then_with(|| a.ordem.cmp(&b.ordem))
+            .then_with(|| id_a.cmp(id_b))
+    });
+
+    if h_min.is_finite() && h_max.is_finite() && z_min.is_finite() && z_max.is_finite() {
+        let margem_terra = 15.0 * escala;
+        let id_terra = c.id(Uuid::from_u128(0xFAC4_0001), "fachada.terreno", 0);
+        c.linha(
+            id_terra,
+            camadas::PISO,
+            (h_min - margem_terra, z_min),
+            (h_max + margem_terra, z_min),
+        );
+
+        let alt_txt = 2.5 * escala;
+        for (idx, (id_n, n)) in niveis_ordenados.iter().enumerate() {
+            let x_ini = h_min - 8.0 * escala;
+            let x_fim = h_max + 8.0 * escala;
+            let id_l = c.id(id_n.uuid(), "fachada.nivel.linha", idx as u32);
+            c.linha(
+                id_l,
+                camadas::EIXO,
+                (x_ini, n.elevacao),
+                (x_fim, n.elevacao),
+            );
+
+            let texto = format!("{} ({})", n.nome, formatar_cota_nivel(n.elevacao));
+            let id_t = c.id(id_n.uuid(), "fachada.nivel.texto", idx as u32);
+            c.texto(
+                id_t,
+                (x_ini - 2.0 * escala, n.elevacao + 1.5 * escala),
+                alt_txt,
+                &texto,
+                0.0,
+                (2, 0),
+            );
+        }
+
+        if parametros.cotas {
+            let x_cota = h_max + 12.0 * escala;
+            // Cota total de altura.
+            c.cota(
+                Uuid::from_u128(0xFAC4_0002),
+                "fachada.cota.total",
+                0,
+                cota_linear_simples(
+                    (h_max, z_min),
+                    (h_max, z_max),
+                    (x_cota + 8.0 * escala, z_min),
+                    true,
+                ),
+            );
+            // Cotas entre níveis consecutivos.
+            for par in niveis_ordenados.windows(2) {
+                let (id_a, a) = par[0];
+                let (_, b) = par[1];
+                if (b.elevacao - a.elevacao).abs() > TOL {
+                    c.cota(
+                        id_a.uuid(),
+                        "fachada.cota.nivel",
+                        0,
+                        cota_linear_simples(
+                            (h_max, a.elevacao),
+                            (h_max, b.elevacao),
+                            (x_cota, a.elevacao),
+                            true,
+                        ),
+                    );
+                }
+            }
+        }
+
+        if parametros.titulo {
+            let id_tit = c.id(Uuid::from_u128(0xFAC4_0003), "fachada.titulo", 0);
+            c.texto_centrado(
+                id_tit,
+                ((h_min + h_max) * 0.5, z_min - 10.0 * escala),
+                3.5 * escala,
+                &format!("FACHADA {}", nome_direcao(olhando_para)),
+                0.0,
+            );
+        }
+    }
+
+    let cotas = c.fechar_cotas();
+    Vista {
+        documento: c.doc,
+        avisos: c.avisos,
+        paredes: paredes_desenhadas,
+        aberturas: aberturas_desenhadas,
+        moveis: 0,
+        cotas,
+    }
+}
+
+/// Gera a **Planta de Cobertura** com contorno, beiral, platibanda, setas de caimento por água
+/// (exibindo `"i = X%"` ou `"i = A DEFINIR"` quando `caimento` for `None`) e cotas externas.
+pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista {
+    let mut c = Construtor::novo(parametros, TipoDeVista::Cobertura);
+    let escala = parametros.escala_valida();
+    let alt_txt = 2.5 * escala;
+
+    let mut x_min = f64::INFINITY;
+    let mut x_max = f64::NEG_INFINITY;
+    let mut y_min = f64::INFINITY;
+    let mut y_max = f64::NEG_INFINITY;
+
+    let mut marcar = |p: P| {
+        if p.0.is_finite() && p.1.is_finite() {
+            x_min = x_min.min(p.0);
+            x_max = x_max.max(p.0);
+            y_min = y_min.min(p.1);
+            y_max = y_max.max(p.1);
+        }
+    };
+
+    // Projeção tracejada das paredes da edificação por baixo da cobertura.
+    let mut paredes: Vec<_> = projeto.paredes().iter().collect();
+    paredes.sort_by_key(|(id, _)| *id);
+    for (id_p, p) in &paredes {
+        let a = (p.inicio.x, p.inicio.y);
+        let b = (p.fim.x, p.fim.y);
+        marcar(a);
+        marcar(b);
+        let ident = c.id(id_p.uuid(), "cobertura.parede_proj", 0);
+        c.linha(ident, camadas::LAJE, a, b);
+    }
+
+    let mut coberturas: Vec<_> = projeto.coberturas().iter().collect();
+    coberturas.sort_by_key(|(id, _)| *id);
+
+    for (id_cob, cob) in coberturas {
+        if cob.contorno.len() < 3 {
+            continue;
+        }
+        let pts: Vec<P> = cob.contorno.iter().map(|p| (p.x, p.y)).collect();
+        for &p in &pts {
+            marcar(p);
+        }
+        let cx = pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64;
+        let cy = pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64;
+        let centro = (cx, cy);
+
+        // Contorno principal.
+        let id_cont = c.id(id_cob.uuid(), "cobertura.contorno", 0);
+        c.polilinha(id_cont, camadas::COBERTURA, &pts, true);
+
+        // Beiral (expansão radial simples em torno do centro para polígonos convexos/retangulares).
+        if cob.beiral > TOL {
+            let pts_beiral: Vec<P> = pts
+                .iter()
+                .map(|&(x, y)| {
+                    let dx = x - cx;
+                    let dy = y - cy;
+                    let sx = if dx >= 0.0 { 1.0 } else { -1.0 };
+                    let sy = if dy >= 0.0 { 1.0 } else { -1.0 };
+                    let pb = (x + sx * cob.beiral, y + sy * cob.beiral);
+                    marcar(pb);
+                    pb
+                })
+                .collect();
+            let id_b = c.id(id_cob.uuid(), "cobertura.beiral", 0);
+            c.polilinha(id_b, camadas::COBERTURA, &pts_beiral, true);
+        }
+
+        // Espigões / cumeeira ligando vértices ao centro (para telhados com 2+ águas).
+        if cob.aguas.len() >= 2 {
+            for (vi, &v) in pts.iter().enumerate() {
+                let id_esp = c.id(id_cob.uuid(), "cobertura.espigao", vi as u32);
+                c.linha(id_esp, camadas::COBERTURA, v, centro);
+            }
+        }
+
+        // Setas de caimento e rótulos de cada água.
+        for (ai, agua) in cob.aguas.iter().enumerate() {
+            let (Some(&pa), Some(&pb)) = (
+                cob.contorno.get(agua.aresta_baixa.0),
+                cob.contorno.get(agua.aresta_baixa.1),
+            ) else {
+                continue;
+            };
+            let mx = (pa.x + pb.x) * 0.5;
+            let my = (pa.y + pb.y) * 0.5;
+            // Vetor do centro para o ponto médio da aresta baixa (sentido de escoamento).
+            let vx = mx - cx;
+            let vy = my - cy;
+            let norm = vx.hypot(vy);
+            if norm <= TOL {
+                continue;
+            }
+            let ux = vx / norm;
+            let uy = vy / norm;
+            let px = -uy;
+            let py = ux;
+
+            let p_ini = (cx + vx * 0.30, cy + vy * 0.30);
+            let p_fim = (cx + vx * 0.75, cy + vy * 0.75);
+            let id_s = c.id(id_cob.uuid(), "cobertura.seta", ai as u32);
+            c.linha(id_s, camadas::COBERTURA, p_ini, p_fim);
+
+            // Ponta da seta.
+            let tam = 2.5 * escala;
+            let asa1 = (
+                p_fim.0 - ux * tam + px * tam * 0.45,
+                p_fim.1 - uy * tam + py * tam * 0.45,
+            );
+            let asa2 = (
+                p_fim.0 - ux * tam - px * tam * 0.45,
+                p_fim.1 - uy * tam - py * tam * 0.45,
+            );
+            let id_a1 = c.id(id_cob.uuid(), "cobertura.seta_a1", ai as u32);
+            c.linha(id_a1, camadas::COBERTURA, p_fim, asa1);
+            let id_a2 = c.id(id_cob.uuid(), "cobertura.seta_a2", ai as u32);
+            c.linha(id_a2, camadas::COBERTURA, p_fim, asa2);
+
+            let rotulo = match agua.caimento {
+                Some(v) if v.is_finite() => format!("i = {:.0}%", v),
+                _ => "i = A DEFINIR".to_owned(),
+            };
+            let pos_txt = (
+                (p_ini.0 + p_fim.0) * 0.5 + px * 3.0 * escala,
+                (p_ini.1 + p_fim.1) * 0.5 + py * 3.0 * escala,
+            );
+            let id_t = c.id(id_cob.uuid(), "cobertura.caimento", ai as u32);
+            c.texto_centrado(id_t, pos_txt, alt_txt, &rotulo, 0.0);
+        }
+    }
+
+    if x_min.is_finite() && x_max.is_finite() && y_min.is_finite() && y_max.is_finite() {
+        if parametros.cotas {
+            let recuo = 10.0 * escala;
+            c.cota(
+                Uuid::from_u128(0xC0B3_0001),
+                "cobertura.cota.largura",
+                0,
+                cota_linear_simples(
+                    (x_min, y_min),
+                    (x_max, y_min),
+                    (x_min, y_min - recuo),
+                    false,
+                ),
+            );
+            c.cota(
+                Uuid::from_u128(0xC0B3_0002),
+                "cobertura.cota.profundidade",
+                0,
+                cota_linear_simples((x_max, y_min), (x_max, y_max), (x_max + recuo, y_min), true),
+            );
+        }
+        if parametros.titulo {
+            let id_tit = c.id(Uuid::from_u128(0xC0B3_0003), "cobertura.titulo", 0);
+            c.texto_centrado(
+                id_tit,
+                ((x_min + x_max) * 0.5, y_min - 18.0 * escala),
+                3.5 * escala,
+                "PLANTA DE COBERTURA",
+                0.0,
+            );
+        }
+    }
+
+    let cotas = c.fechar_cotas();
+    Vista {
+        documento: c.doc,
+        avisos: c.avisos,
+        paredes: paredes.len(),
+        aberturas: 0,
+        moveis: 0,
+        cotas,
+    }
+}
+
+/// Gera a **Planta de Situação** (locação da edificação no lote): lê o contorno do terreno na
+/// camada `AX-REF-TERRENO` dos desenhos do projeto (se houver), hachura a projeção da edificação,
+/// cota os recuos e desenha a seta de Norte.
+pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista {
+    let mut c = Construtor::novo(parametros, TipoDeVista::Situacao);
+    let escala = parametros.escala_valida();
+
+    // 1. Caixa da edificação (paredes e coberturas).
+    let mut ed_xmin = f64::INFINITY;
+    let mut ed_xmax = f64::NEG_INFINITY;
+    let mut ed_ymin = f64::INFINITY;
+    let mut ed_ymax = f64::NEG_INFINITY;
+    let mut marcar_ed = |p: P| {
+        if p.0.is_finite() && p.1.is_finite() {
+            ed_xmin = ed_xmin.min(p.0);
+            ed_xmax = ed_xmax.max(p.0);
+            ed_ymin = ed_ymin.min(p.1);
+            ed_ymax = ed_ymax.max(p.1);
+        }
+    };
+
+    let mut paredes: Vec<_> = projeto.paredes().iter().collect();
+    paredes.sort_by_key(|(id, _)| *id);
+    for (_, p) in &paredes {
+        marcar_ed((p.inicio.x, p.inicio.y));
+        marcar_ed((p.fim.x, p.fim.y));
+    }
+    for (_, cob) in projeto.coberturas().iter() {
+        for &p in &cob.contorno {
+            marcar_ed((p.x, p.y));
+        }
+    }
+
+    // 2. Contorno do terreno na camada AX-REF-TERRENO (qualquer desenho do projeto).
+    let mut ter_xmin = f64::INFINITY;
+    let mut ter_xmax = f64::NEG_INFINITY;
+    let mut ter_ymin = f64::INFINITY;
+    let mut ter_ymax = f64::NEG_INFINITY;
+    let mut tem_terreno = false;
+    let mut idx_ter = 0u32;
+
+    let mut desenhos: Vec<_> = projeto.desenhos().iter().collect();
+    desenhos.sort_by_key(|(id, _)| *id);
+    for (id_des, des) in desenhos {
+        for ent in &des.documento.modelo {
+            if !ent.comuns.camada.eq_ignore_ascii_case(CAMADA_REF_TERRENO) {
+                continue;
+            }
+            match &ent.forma {
+                Forma2D::Linha(l) => {
+                    let a = (l.inicio.x, l.inicio.y);
+                    let b = (l.fim.x, l.fim.y);
+                    ter_xmin = ter_xmin.min(a.0).min(b.0);
+                    ter_xmax = ter_xmax.max(a.0).max(b.0);
+                    ter_ymin = ter_ymin.min(a.1).min(b.1);
+                    ter_ymax = ter_ymax.max(a.1).max(b.1);
+                    tem_terreno = true;
+                    let id_e = c.id(id_des.uuid(), "situacao.terreno", idx_ter);
+                    c.linha(id_e, camadas::PISO, a, b);
+                    idx_ter += 1;
+                }
+                Forma2D::Polilinha(pl) if pl.vertices.len() >= 2 => {
+                    let pts: Vec<P> = pl.vertices.iter().map(|v| (v.x, v.y)).collect();
+                    for &(x, y) in &pts {
+                        ter_xmin = ter_xmin.min(x);
+                        ter_xmax = ter_xmax.max(x);
+                        ter_ymin = ter_ymin.min(y);
+                        ter_ymax = ter_ymax.max(y);
+                    }
+                    tem_terreno = true;
+                    let id_e = c.id(id_des.uuid(), "situacao.terreno", idx_ter);
+                    c.polilinha(id_e, camadas::PISO, &pts, pl.fechada);
+                    idx_ter += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 3. Projeção da edificação (contorno + hachura diagonal).
+    if ed_xmin.is_finite() && ed_xmax.is_finite() && ed_ymin.is_finite() && ed_ymax.is_finite() {
+        let proj = vec![
+            (ed_xmin, ed_ymin),
+            (ed_xmax, ed_ymin),
+            (ed_xmax, ed_ymax),
+            (ed_xmin, ed_ymax),
+        ];
+        let id_ed = c.id(Uuid::from_u128(0x5170_0001), "situacao.edificacao", 0);
+        c.polilinha(id_ed, camadas::PAREDE, &proj, true);
+
+        let id_h = c.id(Uuid::from_u128(0x5170_0002), "situacao.hachura", 0);
+        c.hachura(
+            id_h,
+            camadas::HACHURA,
+            &[proj],
+            Padrao::Diagonal {
+                angulo: 45.0,
+                espacamento: 3.0 * escala,
+            },
+        );
+
+        let id_lbl = c.id(Uuid::from_u128(0x5170_0003), "situacao.edificacao.texto", 0);
+        c.texto_centrado(
+            id_lbl,
+            ((ed_xmin + ed_xmax) * 0.5, (ed_ymin + ed_ymax) * 0.5),
+            2.5 * escala,
+            "PROJEÇÃO DA EDIFICAÇÃO",
+            0.0,
+        );
+
+        // Cotas de recuos quando há terreno.
+        if tem_terreno && parametros.cotas {
+            let ym = (ed_ymin + ed_ymax) * 0.5;
+            let xm = (ed_xmin + ed_xmax) * 0.5;
+            if ed_xmin - ter_xmin > TOL {
+                c.cota(
+                    Uuid::from_u128(0x5170_0010),
+                    "situacao.recuo.esq",
+                    0,
+                    cota_linear_simples(
+                        (ter_xmin, ym),
+                        (ed_xmin, ym),
+                        (ter_xmin, ym + 4.0 * escala),
+                        false,
+                    ),
+                );
+            }
+            if ter_xmax - ed_xmax > TOL {
+                c.cota(
+                    Uuid::from_u128(0x5170_0011),
+                    "situacao.recuo.dir",
+                    0,
+                    cota_linear_simples(
+                        (ed_xmax, ym),
+                        (ter_xmax, ym),
+                        (ed_xmax, ym + 4.0 * escala),
+                        false,
+                    ),
+                );
+            }
+            if ed_ymin - ter_ymin > TOL {
+                c.cota(
+                    Uuid::from_u128(0x5170_0012),
+                    "situacao.recuo.frente",
+                    0,
+                    cota_linear_simples(
+                        (xm, ter_ymin),
+                        (xm, ed_ymin),
+                        (xm + 4.0 * escala, ter_ymin),
+                        true,
+                    ),
+                );
+            }
+            if ter_ymax - ed_ymax > TOL {
+                c.cota(
+                    Uuid::from_u128(0x5170_0013),
+                    "situacao.recuo.fundos",
+                    0,
+                    cota_linear_simples(
+                        (xm, ed_ymax),
+                        (xm, ter_ymax),
+                        (xm + 4.0 * escala, ed_ymax),
+                        true,
+                    ),
+                );
+            }
+        }
+    }
+
+    // 4. Seta de Norte e título.
+    let (bx_min, bx_max, by_min, by_max) = if tem_terreno {
+        (ter_xmin, ter_xmax, ter_ymin, ter_ymax)
+    } else {
+        (ed_xmin, ed_xmax, ed_ymin, ed_ymax)
+    };
+    if bx_min.is_finite() && bx_max.is_finite() && by_min.is_finite() && by_max.is_finite() {
+        let nx = bx_max + 12.0 * escala;
+        let ny = by_max - 8.0 * escala;
+        let r = 4.0 * escala;
+        let id_n1 = c.id(Uuid::from_u128(0x5170_0020), "situacao.norte.haste", 0);
+        c.linha(id_n1, camadas::EIXO, (nx, ny - r), (nx, ny + r));
+        let id_n2 = c.id(Uuid::from_u128(0x5170_0021), "situacao.norte.seta", 0);
+        c.polilinha(
+            id_n2,
+            camadas::PAREDE,
+            &[(nx, ny + r), (nx - r * 0.4, ny), (nx + r * 0.4, ny)],
+            true,
+        );
+        let id_nt = c.id(Uuid::from_u128(0x5170_0022), "situacao.norte.texto", 0);
+        c.texto_centrado(id_nt, (nx, ny + r + 3.0 * escala), 2.8 * escala, "N", 0.0);
+
+        if parametros.titulo {
+            let id_tit = c.id(Uuid::from_u128(0x5170_0023), "situacao.titulo", 0);
+            c.texto_centrado(
+                id_tit,
+                ((bx_min + bx_max) * 0.5, by_min - 12.0 * escala),
+                3.5 * escala,
+                "PLANTA DE SITUAÇÃO",
+                0.0,
+            );
+        }
+    }
+
+    let cotas = c.fechar_cotas();
+    Vista {
+        documento: c.doc,
+        avisos: c.avisos,
+        paredes: paredes.len(),
+        aberturas: 0,
+        moveis: 0,
+        cotas,
+    }
+}

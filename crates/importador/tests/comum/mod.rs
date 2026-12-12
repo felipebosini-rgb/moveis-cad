@@ -16,6 +16,7 @@ pub fn tri(a: V3, b: V3, c: V3) -> Triangulo {
     Triangulo {
         posicoes: [a, b, c],
         uvs: None,
+        uv_para_veio: true,
         material: None,
     }
 }
@@ -329,6 +330,7 @@ pub fn inverter_sentido(malha: &[Triangulo]) -> Vec<Triangulo> {
         .map(|t| Triangulo {
             posicoes: [t.posicoes[0], t.posicoes[2], t.posicoes[1]],
             uvs: t.uvs.map(|u| [u[0], u[2], u[1]]),
+            uv_para_veio: true,
             material: t.material,
         })
         .collect()
@@ -364,6 +366,7 @@ pub fn com_material(malha: &[Triangulo], f: impl Fn(usize) -> Option<usize>) -> 
         .iter()
         .enumerate()
         .map(|(i, t)| Triangulo {
+            uv_para_veio: true,
             material: f(i),
             ..*t
         })

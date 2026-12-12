@@ -800,7 +800,11 @@ fn selecao_e_do_movel(sessao: &Sessao, movel: Id<Movel>) -> bool {
         let dono = match item {
             editor::Item::Movel(m) => Some(m),
             editor::Item::Chapa(c) => projeto.obter(c).map(|c| c.movel),
-            editor::Item::Decoracao(_) | editor::Item::Luminaria(_) => None,
+            editor::Item::Decoracao(_)
+            | editor::Item::Luminaria(_)
+            | editor::Item::Pilar(_)
+            | editor::Item::Viga(_)
+            | editor::Item::Laje(_) => None,
         };
         if dono != Some(movel) {
             return false;

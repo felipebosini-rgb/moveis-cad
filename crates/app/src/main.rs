@@ -34,6 +34,7 @@ mod capturas_canto_teste;
 mod carimbo_disco;
 mod catalogo_ui;
 mod ceu_ui;
+mod conferir_planta_ui;
 mod configuracao_disco;
 mod correr_ui;
 mod decoracao_ui;
@@ -71,6 +72,7 @@ mod prancha_teste;
 mod prancha_ui;
 mod projeto_aberto;
 mod quarentena_ui;
+mod reconhecimento_disco;
 mod saida_disco;
 mod simplificacao_ui;
 mod tabelas_disco;
@@ -152,6 +154,7 @@ struct Estado {
     arquivo_nao_abre: Option<TelaArquivoNaoAbre>,
     /// A importação de IFC (leitura em segundo plano e a tela de níveis e diferenças).
     ifc: ifc_ui::EstadoIfc,
+    planta_dwg: conferir_planta_ui::EstadoPlantaDwg,
     /// O segundo `Renderizador`, o da prévia 3D da tela de importação.
     render_previa: Option<Renderizador>,
     /// Versão da cena da prévia que o `render_previa` tem (0 = nenhuma).
@@ -1053,6 +1056,89 @@ fn desenhar_previa(app: &Janela, e: &mut Estado) {
     *previa_suja = false;
 }
 
+/// Liga os callbacks da tela "Conferir planta" (importação DWG/DXF, etapa D3).
+fn ligar_conferir_planta(app: &Janela, estado: &Compartilhado) {
+    {
+        let estado = Rc::clone(estado);
+        let fraco = app.as_weak();
+        app.global::<ConferirPlantaUi>()
+            .on_alterar_classe_camada(move |camada, classe| {
+                if let Some(app) = fraco.upgrade() {
+                    let mut e = estado.borrow_mut();
+                    conferir_planta_ui::alterar_classe_camada(
+                        &app,
+                        &mut e,
+                        camada.as_str(),
+                        classe,
+                    );
+                }
+            });
+    }
+    {
+        let estado = Rc::clone(estado);
+        let fraco = app.as_weak();
+        app.global::<ConferirPlantaUi>()
+            .on_alternar_item(move |cat, idx, est| {
+                if let Some(app) = fraco.upgrade() {
+                    let mut e = estado.borrow_mut();
+                    conferir_planta_ui::alternar_item(&app, &mut e, cat, idx, est);
+                }
+            });
+    }
+    {
+        let estado = Rc::clone(estado);
+        let fraco = app.as_weak();
+        app.global::<ConferirPlantaUi>()
+            .on_aceitar_todas_duvidas(move || {
+                if let Some(app) = fraco.upgrade() {
+                    let mut e = estado.borrow_mut();
+                    conferir_planta_ui::aceitar_todas_duvidas(&app, &mut e);
+                }
+            });
+    }
+    {
+        let estado = Rc::clone(estado);
+        let fraco = app.as_weak();
+        app.global::<ConferirPlantaUi>()
+            .on_alternar_referencia(move || {
+                if let Some(app) = fraco.upgrade() {
+                    let mut e = estado.borrow_mut();
+                    conferir_planta_ui::alternar_referencia(&app, &mut e);
+                }
+            });
+    }
+    {
+        let estado = Rc::clone(estado);
+        let fraco = app.as_weak();
+        app.global::<ConferirPlantaUi>().on_salvar_perfil(move || {
+            if let Some(app) = fraco.upgrade() {
+                let mut e = estado.borrow_mut();
+                conferir_planta_ui::salvar_perfil(&app, &mut e);
+            }
+        });
+    }
+    {
+        let estado = Rc::clone(estado);
+        let fraco = app.as_weak();
+        app.global::<ConferirPlantaUi>().on_aplicar(move || {
+            if let Some(app) = fraco.upgrade() {
+                let mut e = estado.borrow_mut();
+                conferir_planta_ui::aplicar(&app, &mut e);
+            }
+        });
+    }
+    {
+        let estado = Rc::clone(estado);
+        let fraco = app.as_weak();
+        app.global::<ConferirPlantaUi>().on_cancelar(move || {
+            if let Some(app) = fraco.upgrade() {
+                let mut e = estado.borrow_mut();
+                conferir_planta_ui::cancelar(&app, &mut e);
+            }
+        });
+    }
+}
+
 /// Liga os callbacks da tela de importação de IFC.
 fn ligar_ifc(app: &Janela, estado: &Compartilhado) {
     {
@@ -1268,6 +1354,7 @@ fn main() {
         importacao: None,
         arquivo_nao_abre: None,
         ifc: ifc_ui::EstadoIfc::default(),
+        planta_dwg: conferir_planta_ui::EstadoPlantaDwg::default(),
         render_previa: None,
         versao_da_previa: 0,
         previa_suja: false,
@@ -1399,6 +1486,7 @@ fn main() {
 
     ligar_importacao(&app, &estado);
     ligar_ifc(&app, &estado);
+    ligar_conferir_planta(&app, &estado);
     catalogo_ui::ligar(&ctx);
     movel_ui::ligar(&ctx);
     peca_ui::ligar(&ctx);
@@ -1782,6 +1870,18 @@ fn main() {
             ctx.com_estado_e_janela(ifc_ui::tique);
         });
     }
+    // A leitura de planta DWG/DXF em segundo plano (etapa D3).
+    let tique_da_planta_dwg = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_da_planta_dwg.start(
+            slint::TimerMode::Repeated,
+            conferir_planta_ui::TIQUE,
+            move || {
+                ctx.com_estado_e_janela(conferir_planta_ui::tique);
+            },
+        );
+    }
     // A importação em segundo plano: o painel de progresso e o resultado chegam por este tique.
     let tique_da_importacao = slint::Timer::default();
     {
@@ -1907,6 +2007,33 @@ fn main() {
     // sendo lida em segundo plano, outro pedido é ignorado.
     {
         let ctx = ctx.clone();
+        {
+            let ctx = ctx.clone();
+            app.on_importar_planta(move || {
+                if ctx
+                    .com_estado(|e| {
+                        e.projeto.sessao.somente_leitura()
+                            || e.dialogo.is_some()
+                            || e.planta_dwg.ocupado()
+                    })
+                    .unwrap_or(true)
+                    || ctx.ocupado.replace(true)
+                {
+                    return;
+                }
+                let ctx2 = ctx.clone();
+                let lancado = slint::spawn_local(async move {
+                    let escolhido = conferir_planta_ui::escolher_arquivo_planta().await;
+                    ctx2.ocupado.set(false);
+                    if let (Some(caminho), Some(app)) = (escolhido, ctx2.app.upgrade()) {
+                        conferir_planta_ui::comecar(&app, &mut ctx2.estado.borrow_mut(), caminho);
+                    }
+                });
+                if lancado.is_err() {
+                    ctx.ocupado.set(false);
+                }
+            });
+        }
         app.on_importar(move || {
             if ctx
                 .com_estado(|e| {
@@ -1941,6 +2068,10 @@ fn main() {
     });
     ligar!(on_cancelar_abertura, |app, e| {
         arquivo_ui::cancelar_abertura(e);
+        redesenhar(&app, e);
+    });
+    ligar!(on_pular_modelo_abertura, |app, e| {
+        arquivo_ui::pular_modelo_abertura(e);
         redesenhar(&app, e);
     });
     ligar!(on_desfazer, |app, e| {

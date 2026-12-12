@@ -1,6 +1,8 @@
-//! Objetos de construção do Modo Arquitetura: fase da obra, nível, cômodo, piso e forro.
-//! Medidas em milímetros decimais (`f64`). Especificação:
-//! `docs/especificacoes/2026-12-04-objetos-de-construcao.md`.
+//! Objetos de construção do Modo Arquitetura: fase da obra, nível, cômodo, piso, forro,
+//! laje, cobertura e escada/rampa.
+//! Medidas em milímetros decimais (`f64`). Especificações:
+//! `docs/especificacoes/2026-12-04-objetos-de-construcao.md` e
+//! `docs/especificacoes/2026-12-11-objetos-de-obra.md`.
 //!
 //! **Área e perímetro nunca são gravados**: saem sempre do contorno ([`Comodo::area`],
 //! [`Comodo::perimetro`], [`VistaProjeto::area_efetiva_piso`]...), para não existir cópia
@@ -8,15 +10,19 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ambiente::Ambiente;
+use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::Etiqueta;
 use crate::catalogo::Material;
+use crate::comodo_de_paredes::detectar_contornos_de_paredes;
 use crate::geometria::{PontoPlanta, area_poligono, perimetro_poligono};
 use crate::id::Id;
 use crate::projeto::{Projeto, VistaProjeto};
 
 /// Mil milímetros por metro, ao quadrado: mm² em um m².
 const MM2_POR_M2: f64 = 1_000_000.0;
+
+/// Tolerância numérica para comparações de limites de escada/rampa.
+const EPS_LIMITE: f64 = 1e-9;
 
 /// Fase de um elemento numa reforma: o que já existe, o que sai e o que entra. A interface
 /// usa para mostrar demolir e construir em cores. No JSON: `"existente"`, `"demolir"`,
@@ -33,7 +39,7 @@ pub enum Fase {
     Construir,
 }
 
-/// Pavimento da obra (futuro `IfcBuildingStorey`).
+/// Pavimento da obra (`IfcBuildingStorey`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Nivel {
     pub nome: String,
@@ -47,9 +53,9 @@ pub struct Nivel {
     pub etiquetas: Vec<Id<Etiqueta>>,
 }
 
-/// Cômodo: o espaço delimitado por um contorno na planta (futuro `IfcSpace`). É o que
-/// recebe piso e forro. Diferente do [`Ambiente`], que é o rótulo da marcenaria (rateio de
-/// custo), embora um cômodo possa apontar para ele.
+/// Cômodo: o espaço delimitado por um contorno na planta (`IfcSpace`). É o que recebe piso
+/// e forro. Diferente do [`Ambiente`], que é o rótulo da marcenaria (rateio de custo),
+/// embora um cômodo possa apontar para ele.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Comodo {
     pub nome: String,
@@ -82,7 +88,7 @@ impl Comodo {
     }
 }
 
-/// Revestimento de piso de um cômodo (futuro `IfcCovering` do tipo `FLOORING`).
+/// Revestimento de piso de um cômodo (`IfcCovering` do tipo `FLOORING`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Piso {
     pub comodo: Id<Comodo>,
@@ -92,14 +98,13 @@ pub struct Piso {
     /// Espessura em mm (não negativa).
     pub espessura: f64,
     /// `None`: o piso cobre o contorno do cômodo inteiro. `Some`: uma região, com as mesmas
-    /// regras de polígono do cômodo. (Pendência: conferir que a região está dentro do
-    /// cômodo.)
+    /// regras de polígono do cômodo e contida nele.
     pub contorno: Option<Vec<PontoPlanta>>,
     pub fase: Fase,
     pub etiquetas: Vec<Id<Etiqueta>>,
 }
 
-/// Forro de um cômodo (futuro `IfcCovering` do tipo `CEILING`).
+/// Forro de um cômodo (`IfcCovering` do tipo `CEILING`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Forro {
     pub comodo: Id<Comodo>,
@@ -118,6 +123,299 @@ pub struct Forro {
     pub etiquetas: Vec<Id<Etiqueta>>,
 }
 
+/// Uma água (plano inclinado) de uma [`Cobertura`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Agua {
+    /// Índices de dois pontos consecutivos do contorno da cobertura: a beira baixa de onde
+    /// a água sobe.
+    pub aresta_baixa: (usize, usize),
+    /// Caimento em porcentagem (5 a 100%). `None` significa "A DEFINIR" (desenha plana e
+    /// entra na lista de pendências do caderno).
+    pub caimento: Option<f64>,
+}
+
+/// Cobertura / telhado (`IfcRoof`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cobertura {
+    pub nivel: Id<Nivel>,
+    /// Contorno em planta da projeção principal da cobertura, em mm.
+    pub contorno: Vec<PontoPlanta>,
+    /// Águas planas da cobertura.
+    pub aguas: Vec<Agua>,
+    /// Beiral em mm (0 a 2000 mm).
+    pub beiral: f64,
+    /// Altura da platibanda em mm, se houver (100 a 3000 mm).
+    pub platibanda: Option<f64>,
+    pub material: Option<Id<Material>>,
+    pub acabamento: String,
+    pub fase: Fase,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+impl Cobertura {
+    /// Área em projeção horizontal do contorno principal, em mm².
+    pub fn area(&self) -> f64 {
+        area_poligono(&self.contorno)
+    }
+
+    /// Índices das águas sem caimento definido (`caimento == None`), que entram na lista
+    /// "A DEFINIR".
+    pub fn aguas_a_definir(&self) -> Vec<usize> {
+        self.aguas
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| a.caimento.is_none().then_some(i))
+            .collect()
+    }
+
+    /// Distância perpendicular máxima, em mm, da `aresta_baixa` de uma água ao ponto mais
+    /// longe da região dessa água. Para uma água única considera todo o contorno; para
+    /// múltiplas águas opostas (ex.: duas ou quatro águas em retângulo), divide até a
+    /// cumeeira (metade do vão perpendicular entre arestas opostas).
+    pub fn distancia_maxima_da_agua(&self, indice: usize) -> Option<f64> {
+        let agua = self.aguas.get(indice)?;
+        let (a, b) = agua.aresta_baixa;
+        let p_a = *self.contorno.get(a)?;
+        let p_b = *self.contorno.get(b)?;
+        let dx = p_b.x - p_a.x;
+        let dy = p_b.y - p_a.y;
+        let comp = dx.hypot(dy);
+        if comp <= 1e-9 {
+            return Some(0.0);
+        }
+        let max_total = self
+            .contorno
+            .iter()
+            .map(|p| ((p.x - p_a.x) * dy - (p.y - p_a.y) * dx).abs() / comp)
+            .fold(0.0_f64, f64::max);
+
+        // Verifica se existe outra água com aresta baixa paralela (oposta), caso clássico de
+        // telhado de duas ou quatro águas cuja cumeeira fica no meio do vão.
+        let ux = dx / comp;
+        let uy = dy / comp;
+        let tem_oposta = self.aguas.iter().enumerate().any(|(j, outra)| {
+            if j == indice {
+                return false;
+            }
+            let (Some(oa), Some(ob)) = (
+                self.contorno.get(outra.aresta_baixa.0),
+                self.contorno.get(outra.aresta_baixa.1),
+            ) else {
+                return false;
+            };
+            let odx = ob.x - oa.x;
+            let ody = ob.y - oa.y;
+            let ocomp = odx.hypot(ody);
+            if ocomp <= 1e-9 {
+                return false;
+            }
+            let dot = (ux * (odx / ocomp) + uy * (ody / ocomp)).abs();
+            dot > 0.99
+        });
+
+        let dist = if tem_oposta {
+            max_total * 0.5
+        } else {
+            max_total
+        };
+        Some(dist)
+    }
+
+    /// Altura de subida de uma água em mm (`distancia_maxima * caimento / 100.0`). Retorna
+    /// `None` se o índice não existir ou se a água não tiver caimento definido.
+    pub fn altura_da_agua(&self, indice: usize) -> Option<f64> {
+        let caimento = self.aguas.get(indice)?.caimento?;
+        let dist = self.distancia_maxima_da_agua(indice)?;
+        Some(dist * caimento / 100.0)
+    }
+
+    /// Altura máxima (cumeeira) entre todas as águas com caimento definido, em mm. Retorna
+    /// `0.0` se nenhuma água tiver caimento (cobertura plana).
+    pub fn altura_cumeeira(&self) -> f64 {
+        (0..self.aguas.len())
+            .filter_map(|i| self.altura_da_agua(i))
+            .fold(0.0_f64, f64::max)
+    }
+}
+
+/// Traçado em planta de uma [`Escada`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum CaminhoDaEscada {
+    Reta {
+        inicio: PontoPlanta,
+        fim: PontoPlanta,
+    },
+    EmL {
+        inicio: PontoPlanta,
+        canto: PontoPlanta,
+        fim: PontoPlanta,
+        /// Comprimento do patamar de canto, em mm (600 a 5000 mm).
+        patamar: f64,
+    },
+    EmU {
+        inicio: PontoPlanta,
+        canto1: PontoPlanta,
+        canto2: PontoPlanta,
+        fim: PontoPlanta,
+        /// Profundidade do patamar intermediário, em mm (600 a 5000 mm).
+        patamar: f64,
+    },
+}
+
+impl CaminhoDaEscada {
+    /// Comprimento útil em planta (excluindo o patamar nos trechos em L e em U), em mm.
+    pub fn comprimento_util(&self) -> f64 {
+        match self {
+            CaminhoDaEscada::Reta { inicio, fim } => distancia_planta(*inicio, *fim),
+            CaminhoDaEscada::EmL {
+                inicio,
+                canto,
+                fim,
+                patamar,
+            } => (distancia_planta(*inicio, *canto) + distancia_planta(*canto, *fim) - *patamar)
+                .max(0.0),
+            CaminhoDaEscada::EmU {
+                inicio,
+                canto1,
+                canto2,
+                fim,
+                patamar,
+            } => (distancia_planta(*inicio, *canto1) + distancia_planta(*canto2, *fim) - *patamar)
+                .max(0.0),
+        }
+    }
+
+    /// Todos os vértices do eixo em planta, na ordem de subida.
+    pub fn pontos(&self) -> Vec<PontoPlanta> {
+        match *self {
+            CaminhoDaEscada::Reta { inicio, fim } => vec![inicio, fim],
+            CaminhoDaEscada::EmL {
+                inicio, canto, fim, ..
+            } => vec![inicio, canto, fim],
+            CaminhoDaEscada::EmU {
+                inicio,
+                canto1,
+                canto2,
+                fim,
+                ..
+            } => vec![inicio, canto1, canto2, fim],
+        }
+    }
+}
+
+fn distancia_planta(a: PontoPlanta, b: PontoPlanta) -> f64 {
+    (b.x - a.x).hypot(b.y - a.y)
+}
+
+/// Se o elemento de circulação vertical é escada ou rampa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoDeEscada {
+    Escada,
+    /// Rampa ignora `degraus` nos cálculos e na representação.
+    Rampa,
+}
+
+/// Escada ou rampa ligando dois níveis (`IfcStair` / `IfcRamp`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Escada {
+    pub nivel_saida: Id<Nivel>,
+    pub nivel_chegada: Id<Nivel>,
+    pub caminho: CaminhoDaEscada,
+    /// Largura útil em mm (600 a 5000 mm).
+    pub largura: f64,
+    /// Quantidade de espelhos/degraus (2 a 60). Ignorado quando `tipo == TipoDeEscada::Rampa`.
+    pub degraus: u32,
+    pub tipo: TipoDeEscada,
+    pub fase: Fase,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+/// Aviso ergonômico ou normativo de uma escada/rampa (não impede salvar o modelo).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AvisoEscada {
+    /// Fórmula de Blondel (`2 * espelho + piso`) fora da faixa de 630 a 650 mm.
+    BlondelForaDaFaixa { valor: f64 },
+    /// Espelho acima de 180 mm.
+    EspelhoAlto { espelho: f64 },
+    /// Piso (profundidade do degrau) abaixo de 280 mm.
+    PisoCurto { piso: f64 },
+    /// Inclinação da rampa acima de 8,33%.
+    RampaIngreme { inclinacao_percentual: f64 },
+}
+
+/// Resultado puro dos cálculos geométricos e normativos de uma escada ou rampa.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalculoEscada {
+    pub desnivel: f64,
+    pub comprimento_util: f64,
+    /// `None` para rampa.
+    pub espelho: Option<f64>,
+    /// `None` para rampa.
+    pub piso: Option<f64>,
+    pub inclinacao_percentual: f64,
+    pub avisos: Vec<AvisoEscada>,
+}
+
+/// Calcula espelho, piso, inclinação e avisos normativos de uma escada ou rampa a partir
+/// das elevações dos níveis de saída e chegada (em mm).
+pub fn calcular_escada(
+    escada: &Escada,
+    elevacao_saida: f64,
+    elevacao_chegada: f64,
+) -> CalculoEscada {
+    let desnivel = (elevacao_chegada - elevacao_saida).max(0.0);
+    let comprimento_util = escada.caminho.comprimento_util();
+    let inclinacao_percentual = if comprimento_util > 1e-9 {
+        (desnivel / comprimento_util) * 100.0
+    } else {
+        0.0
+    };
+    let mut avisos = Vec::new();
+
+    match escada.tipo {
+        TipoDeEscada::Escada => {
+            let degraus = escada.degraus.max(2) as f64;
+            let espelho = desnivel / degraus;
+            let piso = comprimento_util / (degraus - 1.0);
+            let blondel = 2.0 * espelho + piso;
+            if blondel < 630.0 - EPS_LIMITE || blondel > 650.0 + EPS_LIMITE {
+                avisos.push(AvisoEscada::BlondelForaDaFaixa { valor: blondel });
+            }
+            if espelho > 180.0 + EPS_LIMITE {
+                avisos.push(AvisoEscada::EspelhoAlto { espelho });
+            }
+            if piso < 280.0 - EPS_LIMITE {
+                avisos.push(AvisoEscada::PisoCurto { piso });
+            }
+            CalculoEscada {
+                desnivel,
+                comprimento_util,
+                espelho: Some(espelho),
+                piso: Some(piso),
+                inclinacao_percentual,
+                avisos,
+            }
+        }
+        TipoDeEscada::Rampa => {
+            if inclinacao_percentual > 8.33 + EPS_LIMITE {
+                avisos.push(AvisoEscada::RampaIngreme {
+                    inclinacao_percentual,
+                });
+            }
+            CalculoEscada {
+                desnivel,
+                comprimento_util,
+                espelho: None,
+                piso: None,
+                inclinacao_percentual,
+                avisos,
+            }
+        }
+    }
+}
+
 impl VistaProjeto<'_> {
     /// Pé-direito efetivo do cômodo, em mm: o próprio, ou o do nível. `None` se o cômodo (ou
     /// o nível dele) não existe.
@@ -127,6 +425,30 @@ impl VistaProjeto<'_> {
             Some(p) => Some(p),
             None => self.obter(c.nivel).map(|n| n.pe_direito),
         }
+    }
+
+    /// Próximo nível imediatamente acima de `nivel` pela `elevacao`. Desempata por `ordem` e
+    /// depois pelo identificador. Retorna `None` se `nivel` não existe ou já é o mais alto.
+    pub fn nivel_de_cima(self, nivel: Id<Nivel>) -> Option<Id<Nivel>> {
+        let atual = self.obter(nivel)?;
+        self.niveis()
+            .iter()
+            .filter(|(id, n)| *id != nivel && n.elevacao > atual.elevacao)
+            .min_by(|(id_a, a), (id_b, b)| {
+                a.elevacao
+                    .total_cmp(&b.elevacao)
+                    .then_with(|| a.ordem.cmp(&b.ordem))
+                    .then_with(|| id_a.cmp(id_b))
+            })
+            .map(|(id, _)| id)
+    }
+
+    /// Calcula espelho, piso, inclinação e avisos de uma escada/rampa existente no projeto.
+    pub fn calcular_escada(self, escada: Id<Escada>) -> Option<CalculoEscada> {
+        let e = self.obter(escada)?;
+        let saida = self.obter(e.nivel_saida)?;
+        let chegada = self.obter(e.nivel_chegada)?;
+        Some(calcular_escada(e, saida.elevacao, chegada.elevacao))
     }
 
     /// Área efetiva do piso em mm²: a da região própria, ou a do cômodo inteiro. `None` se o
@@ -146,12 +468,49 @@ impl VistaProjeto<'_> {
         let c = self.obter(comodo)?;
         Some(area_poligono(regiao.unwrap_or(&c.contorno)))
     }
+
+    /// Detecta os contornos fechados de cômodos delimitados pelas paredes ativas
+    /// (`fase != Fase::Demolir`) de um [`Ambiente`].
+    pub fn detectar_contornos_de_ambiente(self, ambiente: Id<Ambiente>) -> Vec<Vec<PontoPlanta>> {
+        let segmentos: Vec<(PontoPlanta, PontoPlanta)> = self
+            .paredes()
+            .iter()
+            .filter(|(_, p)| p.ambiente == ambiente && p.fase != Fase::Demolir)
+            .map(|(_, p)| (p.inicio, p.fim))
+            .collect();
+        detectar_contornos_de_paredes(&segmentos)
+    }
+
+    /// Nível efetivo da parede: o próprio [`Parede::nivel`] ou, se `None`, o do seu
+    /// [`Ambiente`]. `None` se a parede (ou o ambiente) não existir ou estiver no nível
+    /// implícito.
+    pub fn nivel_efetivo_parede(self, parede: Id<Parede>) -> Option<Id<Nivel>> {
+        let p = self.obter(parede)?;
+        self.nivel_da_parede(p)
+    }
+
+    /// Nível efetivo de uma [`Parede`] (próprio ou herdado do ambiente).
+    pub fn nivel_da_parede(self, parede: &Parede) -> Option<Id<Nivel>> {
+        parede
+            .nivel
+            .or_else(|| self.obter(parede.ambiente).and_then(|a| a.nivel))
+    }
 }
 
 impl Projeto {
     /// Pé-direito efetivo do cômodo, em mm (ver [`VistaProjeto::pe_direito_efetivo`]).
     pub fn pe_direito_efetivo(&self, comodo: Id<Comodo>) -> Option<f64> {
         self.vista().pe_direito_efetivo(comodo)
+    }
+
+    /// Próximo nível acima de `nivel` pela elevação (ver [`VistaProjeto::nivel_de_cima`]).
+    pub fn nivel_de_cima(&self, nivel: Id<Nivel>) -> Option<Id<Nivel>> {
+        self.vista().nivel_de_cima(nivel)
+    }
+
+    /// Cálculos e avisos de uma escada/rampa (ver [`VistaProjeto::calcular_escada`]).
+    pub fn calcular_escada(&self, escada: Id<Escada>) -> Option<CalculoEscada> {
+        self.vista().calcular_escada(escada)
     }
 
     /// Área efetiva do piso em mm² (ver [`VistaProjeto::area_efetiva_piso`]).
@@ -163,4 +522,350 @@ impl Projeto {
     pub fn area_efetiva_forro(&self, forro: Id<Forro>) -> Option<f64> {
         self.vista().area_efetiva_forro(forro)
     }
+
+    /// Detecta os contornos fechados de cômodos pelas paredes de um [`Ambiente`] (ver
+    /// [`VistaProjeto::detectar_contornos_de_ambiente`]).
+    pub fn detectar_contornos_de_ambiente(&self, ambiente: Id<Ambiente>) -> Vec<Vec<PontoPlanta>> {
+        self.vista().detectar_contornos_de_ambiente(ambiente)
+    }
+
+    /// Nível efetivo da parede (ver [`VistaProjeto::nivel_efetivo_parede`]).
+    pub fn nivel_efetivo_parede(&self, parede: Id<Parede>) -> Option<Id<Nivel>> {
+        self.vista().nivel_efetivo_parede(parede)
+    }
+}
+
+/// Seção transversal de um [`Pilar`] na planta, em milímetros.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum PerfilPilar {
+    /// Pilar retangular ou quadrado centrado em `centro`, com `largura` ao longo do eixo local X
+    /// (rotacionado de `angulo_graus` no sentido anti-horário) e `profundidade` ao longo do Y local.
+    Retangular {
+        centro: PontoPlanta,
+        largura: f64,
+        profundidade: f64,
+        #[serde(default)]
+        angulo_graus: f64,
+    },
+    /// Pilar circular centrado em `centro`.
+    Circular { centro: PontoPlanta, raio: f64 },
+}
+
+impl PerfilPilar {
+    /// Centro da seção na planta, em mm.
+    pub fn centro(&self) -> PontoPlanta {
+        match *self {
+            Self::Retangular { centro, .. } | Self::Circular { centro, .. } => centro,
+        }
+    }
+
+    /// Área da seção transversal em mm².
+    pub fn area(&self) -> f64 {
+        match *self {
+            Self::Retangular {
+                largura,
+                profundidade,
+                ..
+            } => largura * profundidade,
+            Self::Circular { raio, .. } => std::f64::consts::PI * raio * raio,
+        }
+    }
+}
+
+/// Pilar estrutural da obra (`IfcColumn`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pilar {
+    pub nome: String,
+    pub nivel: Id<Nivel>,
+    pub ambiente: Option<Id<Ambiente>>,
+    pub material: Option<Id<Material>>,
+    pub perfil: PerfilPilar,
+    /// Cota da base do pilar em relação ao piso do nível, em mm (finita; padrão 0,0).
+    pub elevacao_base: f64,
+    /// Altura do pilar da base ao topo, em mm (maior que zero).
+    pub altura: f64,
+    pub fase: Fase,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+impl Pilar {
+    /// Área da seção transversal em mm².
+    pub fn area_secao(&self) -> f64 {
+        self.perfil.area()
+    }
+
+    /// Volume bruto em mm³.
+    pub fn volume(&self) -> f64 {
+        self.area_secao() * self.altura
+    }
+
+    /// Os quatro cantos do pilar retangular na planta, ou `None` para pilar circular.
+    pub fn cantos_retangulo(&self) -> Option<[PontoPlanta; 4]> {
+        let PerfilPilar::Retangular {
+            centro,
+            largura,
+            profundidade,
+            angulo_graus,
+        } = self.perfil
+        else {
+            return None;
+        };
+        let rad = angulo_graus.to_radians();
+        let (s, c) = rad.sin_cos();
+        let ml = largura * 0.5;
+        let mp = profundidade * 0.5;
+        let locais = [(-ml, -mp), (ml, -mp), (ml, mp), (-ml, mp)];
+        Some(locais.map(|(lx, ly)| {
+            PontoPlanta::novo(centro.x + lx * c - ly * s, centro.y + lx * s + ly * c)
+        }))
+    }
+}
+
+/// Viga estrutural da obra (`IfcBeam`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Viga {
+    pub nome: String,
+    pub nivel: Id<Nivel>,
+    pub ambiente: Option<Id<Ambiente>>,
+    pub material: Option<Id<Material>>,
+    pub inicio: PontoPlanta,
+    pub fim: PontoPlanta,
+    /// Largura da seção transversal em planta, em mm (maior que zero).
+    pub largura: f64,
+    /// Altura da seção transversal na vertical, em mm (maior que zero).
+    pub altura: f64,
+    /// Cota da face inferior da viga em relação ao piso do nível, em mm (finita).
+    pub elevacao_base: f64,
+    pub fase: Fase,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+impl Viga {
+    /// Comprimento do eixo da viga em planta, em mm.
+    pub fn comprimento(&self) -> f64 {
+        (self.fim.x - self.inicio.x).hypot(self.fim.y - self.inicio.y)
+    }
+
+    /// Volume bruto em mm³.
+    pub fn volume(&self) -> f64 {
+        self.comprimento() * self.largura * self.altura
+    }
+
+    /// Os quatro cantos da projeção em planta da viga.
+    pub fn cantos_planta(&self) -> Option<[PontoPlanta; 4]> {
+        let dx = self.fim.x - self.inicio.x;
+        let dy = self.fim.y - self.inicio.y;
+        let comp = dx.hypot(dy);
+        if comp <= crate::geometria::TOLERANCIA_POLIGONO {
+            return None;
+        }
+        let nx = -dy / comp * (self.largura * 0.5);
+        let ny = dx / comp * (self.largura * 0.5);
+        Some([
+            PontoPlanta::novo(self.inicio.x - nx, self.inicio.y - ny),
+            PontoPlanta::novo(self.fim.x - nx, self.fim.y - ny),
+            PontoPlanta::novo(self.fim.x + nx, self.fim.y + ny),
+            PontoPlanta::novo(self.inicio.x + nx, self.inicio.y + ny),
+        ])
+    }
+}
+
+/// Laje estrutural da obra (`IfcSlab`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Laje {
+    pub nome: String,
+    pub nivel: Id<Nivel>,
+    pub ambiente: Option<Id<Ambiente>>,
+    pub material: Option<Id<Material>>,
+    /// Contorno externo fechado na planta, em mm (polígono simples).
+    pub contorno: Vec<PontoPlanta>,
+    /// Aberturas internas (furos, caixas de escada, shafts) na planta, cada uma como polígono
+    /// simples. Omitido do JSON quando vazio.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aberturas: Vec<Vec<PontoPlanta>>,
+    /// Cota da face superior da laje em relação ao piso do nível, em mm (finita; ex.: 0,0 para laje
+    /// do pavimento ou `pe_direito` para laje de cobertura do nível).
+    pub elevacao_topo: f64,
+    /// Espessura da laje para baixo a partir de `elevacao_topo`, em mm (maior que zero).
+    pub espessura: f64,
+    pub fase: Fase,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+impl Laje {
+    /// Área líquida em planta em mm² (contorno externo menos aberturas internas).
+    pub fn area(&self) -> f64 {
+        let bruta = area_poligono(&self.contorno);
+        let furos: f64 = self.aberturas.iter().map(|a| area_poligono(a)).sum();
+        (bruta - furos).max(0.0)
+    }
+
+    /// Área líquida em m².
+    pub fn area_m2(&self) -> f64 {
+        self.area() / MM2_POR_M2
+    }
+
+    /// Volume líquido em mm³.
+    pub fn volume(&self) -> f64 {
+        self.area() * self.espessura
+    }
+}
+
+/// Tipo de ponto técnico (elétrico, hidráulico, gás, ar-condicionado, dados ou TV).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoDePonto {
+    TomadaBaixa,
+    TomadaMedia,
+    TomadaAlta,
+    TomadaDeUsoEspecifico,
+    Interruptor,
+    InterruptorParalelo,
+    LuzDeTeto,
+    LuzDeParede,
+    Arandela,
+    AguaFria,
+    AguaQuente,
+    Esgoto,
+    Ralo,
+    Gas,
+    ArCondicionado,
+    Dados,
+    Tv,
+}
+
+impl TipoDePonto {
+    /// Sigla curta usada em símbolos 2D e quadros.
+    pub const fn sigla(self) -> &'static str {
+        match self {
+            TipoDePonto::TomadaBaixa => "TB",
+            TipoDePonto::TomadaMedia => "TM",
+            TipoDePonto::TomadaAlta => "TA",
+            TipoDePonto::TomadaDeUsoEspecifico => "TUE",
+            TipoDePonto::Interruptor => "S",
+            TipoDePonto::InterruptorParalelo => "S3",
+            TipoDePonto::LuzDeTeto => "LT",
+            TipoDePonto::LuzDeParede => "LP",
+            TipoDePonto::Arandela => "AR",
+            TipoDePonto::AguaFria => "AF",
+            TipoDePonto::AguaQuente => "AQ",
+            TipoDePonto::Esgoto => "ESG",
+            TipoDePonto::Ralo => "RL",
+            TipoDePonto::Gas => "GAS",
+            TipoDePonto::ArCondicionado => "AC",
+            TipoDePonto::Dados => "DD",
+            TipoDePonto::Tv => "TV",
+        }
+    }
+
+    /// Nome legível em português.
+    pub const fn nome(self) -> &'static str {
+        match self {
+            TipoDePonto::TomadaBaixa => "Tomada baixa",
+            TipoDePonto::TomadaMedia => "Tomada média",
+            TipoDePonto::TomadaAlta => "Tomada alta",
+            TipoDePonto::TomadaDeUsoEspecifico => "Tomada de uso específico",
+            TipoDePonto::Interruptor => "Interruptor",
+            TipoDePonto::InterruptorParalelo => "Interruptor paralelo",
+            TipoDePonto::LuzDeTeto => "Ponto de luz no teto",
+            TipoDePonto::LuzDeParede => "Ponto de luz na parede",
+            TipoDePonto::Arandela => "Arandela",
+            TipoDePonto::AguaFria => "Água fria",
+            TipoDePonto::AguaQuente => "Água quente",
+            TipoDePonto::Esgoto => "Esgoto",
+            TipoDePonto::Ralo => "Ralo",
+            TipoDePonto::Gas => "Gás",
+            TipoDePonto::ArCondicionado => "Ar-condicionado",
+            TipoDePonto::Dados => "Dados",
+            TipoDePonto::Tv => "TV",
+        }
+    }
+}
+
+/// Onde um [`Ponto`] está apoiado (parede, forro ou piso de um cômodo).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum ApoioDoPonto {
+    /// Apoiado numa parede, a `posicao` mm do início ao longo do eixo.
+    Parede {
+        parede: Id<Parede>,
+        posicao: f64,
+        lado_referencia: bool,
+    },
+    /// Apoiado no forro de um cômodo, em coordenadas em planta (mm).
+    Forro {
+        comodo: Id<Comodo>,
+        ponto: PontoPlanta,
+    },
+    /// Apoiado no piso de um cômodo, em coordenadas em planta (mm).
+    Piso {
+        comodo: Id<Comodo>,
+        ponto: PontoPlanta,
+    },
+}
+
+/// Ponto de instalação (elétrica, hidráulica, gás, ar-condicionado, dados ou TV).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ponto {
+    pub tipo: TipoDePonto,
+    pub apoio: ApoioDoPonto,
+    /// Altura em mm acima do piso do nível. `None` significa "A DEFINIR" (nunca é preenchida
+    /// automaticamente).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub altura: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuito: Option<String>,
+    #[serde(default)]
+    pub observacao: String,
+    pub fase: Fase,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+/// Verifica se `ponto` está dentro (ou sobre a borda, com tolerância de 1e-3 mm) de `contorno`.
+pub fn ponto_no_poligono(ponto: PontoPlanta, contorno: &[PontoPlanta]) -> bool {
+    let n = contorno.len();
+    if n < 3 {
+        return false;
+    }
+    const TOL: f64 = 1e-3;
+    // Primeiro verifica se está sobre alguma aresta.
+    for i in 0..n {
+        let a = contorno[i];
+        let b = contorno[(i + 1) % n];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let comp2 = dx * dx + dy * dy;
+        if comp2 <= 1e-12 {
+            if (ponto.x - a.x).hypot(ponto.y - a.y) <= TOL {
+                return true;
+            }
+            continue;
+        }
+        let t = ((ponto.x - a.x) * dx + (ponto.y - a.y) * dy) / comp2;
+        if (-1e-6..=1.0 + 1e-6).contains(&t) {
+            let tc = t.clamp(0.0, 1.0);
+            let px = a.x + tc * dx;
+            let py = a.y + tc * dy;
+            if (ponto.x - px).hypot(ponto.y - py) <= TOL {
+                return true;
+            }
+        }
+    }
+    // Ray-casting horizontal para +X.
+    let mut dentro = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let a = contorno[i];
+        let b = contorno[j];
+        let cruza_y = (a.y > ponto.y) != (b.y > ponto.y);
+        if cruza_y {
+            let x_inter = a.x + (ponto.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if ponto.x < x_inter {
+                dentro = !dentro;
+            }
+        }
+        j = i;
+    }
+    dentro
 }

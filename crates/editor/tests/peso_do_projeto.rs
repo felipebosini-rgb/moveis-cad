@@ -36,6 +36,7 @@ fn cena_sintetica(n_triangulos: usize, textura_png: Option<Vec<u8>>) -> Cena {
             posicoes: [[x, y, 0.0], [x + 0.008, y, 0.0], [x, y + 0.008, 0.0]],
             material: Some(0),
             uvs: com_uv.then_some([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+            uv_para_veio: true,
         });
     }
     let texturas = match textura_png {

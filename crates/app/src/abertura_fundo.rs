@@ -17,6 +17,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use arquivo::{Configuracao, Erro, RecuperacaoPendente, TravaAlheia};
+use editor::PuloDeModelo;
 use importador::{Acompanhamento, Progresso};
 
 use crate::importacao_fundo::fracao_da_barra;
@@ -94,8 +95,12 @@ impl AoAbrir {
 
 /// O que o tique recebe de uma abertura em curso.
 pub enum Evento {
-    /// A leitura segue: o painel mostra o texto e a fração da barra.
-    Progresso { texto: String, fracao: f32 },
+    /// A leitura segue: o painel mostra o texto, a fração da barra e se pode pular o modelo atual.
+    Progresso {
+        texto: String,
+        fracao: f32,
+        pode_pular: bool,
+    },
     /// A leitura terminou (ou foi cancelada).
     Fim(Desfecho),
 }
@@ -113,6 +118,7 @@ pub struct AberturaEmCurso {
     nome: String,
     pub ao_abrir: AoAbrir,
     acomp: Acompanhamento,
+    pular: PuloDeModelo,
     resposta: Receiver<Desfecho>,
 }
 
@@ -127,15 +133,19 @@ impl AberturaEmCurso {
         cfg: Configuracao,
     ) -> Result<Self, FalhaAoIniciar> {
         let acomp = Acompanhamento::default();
+        let pular = PuloDeModelo::novo();
         let (enviar, resposta) = mpsc::channel();
         let acomp_da_thread = acomp.clone();
+        let pular_da_thread = pular.clone();
         let guarda = Arc::new(Mutex::new(Some(tarefa)));
         let guarda_da_thread = Arc::clone(&guarda);
         let subiu = std::thread::Builder::new()
             .name("abertura-projeto".into())
             .spawn(move || {
                 let desfecho = match trava(&guarda_da_thread).take() {
-                    Some(tarefa) => executar(tarefa, &cfg, &acomp_da_thread),
+                    Some(tarefa) => {
+                        executar_com_pulo(tarefa, &cfg, &acomp_da_thread, Some(&pular_da_thread))
+                    }
                     None => Desfecho::Interrompida,
                 };
                 // Se a janela já não espera (fechou, ou a abertura foi abandonada), o resultado
@@ -147,6 +157,7 @@ impl AberturaEmCurso {
                 nome,
                 ao_abrir,
                 acomp,
+                pular,
                 resposta,
             }),
             Err(erro) => {
@@ -173,6 +184,16 @@ impl AberturaEmCurso {
         self.acomp.cancelar();
     }
 
+    /// Pede para pular apenas o modelo que está sendo lido agora, mantendo o restante do projeto.
+    pub fn pular_modelo(&self) {
+        self.pular.pular_atual();
+    }
+
+    /// Se há um pedido ativo para pular o modelo atual.
+    pub fn pulando_modelo(&self) -> bool {
+        self.pular.pulando_atual()
+    }
+
     /// O que o tique faz agora: o progresso enquanto a leitura segue, e o fim quando ela termina.
     /// Depois de [`AberturaEmCurso::cancelar`], nenhum resultado abre projeto.
     pub fn passo(&self) -> Evento {
@@ -180,14 +201,23 @@ impl AberturaEmCurso {
             Ok(desfecho) => Evento::Fim(self.ao_terminar(desfecho)),
             Err(TryRecvError::Empty) => {
                 let progresso = self.acomp.progresso();
-                let texto = if self.cancelando() {
+                let cancelando = self.cancelando();
+                let pulando = self.pulando_modelo();
+                let pode_pular = !progresso.rotulo.is_empty() && !cancelando && !pulando;
+                let texto = if cancelando {
                     format!("Cancelando a abertura de «{}»…", self.nome)
+                } else if pulando && !progresso.rotulo.is_empty() {
+                    format!(
+                        "Abrindo «{}»…\n{}\nPulando este modelo…",
+                        self.nome, progresso.rotulo
+                    )
                 } else {
                     texto_do_painel(&self.nome, &progresso)
                 };
                 Evento::Progresso {
                     texto,
                     fracao: fracao_da_barra(&progresso),
+                    pode_pular,
                 }
             }
             Err(TryRecvError::Disconnected) => Evento::Fim(Desfecho::Interrompida),
@@ -231,24 +261,39 @@ fn trava<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Executa a tarefa (na thread de trabalho, ou direto nos testes). Se a parada foi pedida no
 /// meio, o resultado vira [`Desfecho::Cancelada`] e o projeto que se leu é solto.
+#[cfg(test)]
 pub fn executar(tarefa: Tarefa, cfg: &Configuracao, acomp: &Acompanhamento) -> Desfecho {
+    executar_com_pulo(tarefa, cfg, acomp, None)
+}
+
+/// Como [`executar`], aceitando um sinal de pulo por modelo durante a leitura.
+pub fn executar_com_pulo(
+    tarefa: Tarefa,
+    cfg: &Configuracao,
+    acomp: &Acompanhamento,
+    pular: Option<&PuloDeModelo>,
+) -> Desfecho {
     let desfecho = match tarefa {
-        Tarefa::Abrir(caminho) => da_aberta(ProjetoAberto::abrir_acompanhado(&caminho, cfg, acomp)),
-        Tarefa::Assumir { caminho, alheia } => da_aberta(ProjetoAberto::assumir_acompanhado(
-            &caminho, &alheia, cfg, acomp,
+        Tarefa::Abrir(caminho) => da_aberta(ProjetoAberto::abrir_acompanhado_com_pulo(
+            &caminho, cfg, acomp, pular,
         )),
+        Tarefa::Assumir { caminho, alheia } => da_aberta(
+            ProjetoAberto::assumir_acompanhado_com_pulo(&caminho, &alheia, cfg, acomp, pular),
+        ),
         Tarefa::SomenteLeitura(caminho) => {
-            match ProjetoAberto::abrir_somente_leitura_acompanhado(&caminho, cfg, acomp) {
+            match ProjetoAberto::abrir_somente_leitura_acompanhado_com_pulo(
+                &caminho, cfg, acomp, pular,
+            ) {
                 Ok(Some((projeto, textos))) => Desfecho::Pronta(Box::new(projeto), textos),
                 Ok(None) => Desfecho::Cancelada,
                 Err(erro) => Desfecho::Erro(erro),
             }
         }
-        Tarefa::Recuperar(pendente) => {
-            da_recuperacao(ProjetoAberto::recuperar_acompanhado(*pendente, cfg, acomp))
-        }
+        Tarefa::Recuperar(pendente) => da_recuperacao(
+            ProjetoAberto::recuperar_acompanhado_com_pulo(*pendente, cfg, acomp, pular),
+        ),
         Tarefa::Descartar(pendente) => da_recuperacao(
-            ProjetoAberto::descartar_recuperacao_acompanhado(*pendente, cfg, acomp),
+            ProjetoAberto::descartar_recuperacao_acompanhado_com_pulo(*pendente, cfg, acomp, pular),
         ),
     };
     if acomp.cancelado() {
@@ -517,6 +562,7 @@ mod testes {
                 descartar: false,
             },
             acomp,
+            pular: PuloDeModelo::novo(),
             resposta,
         }
     }
@@ -615,9 +661,15 @@ mod testes {
                 descartar: false,
             },
             acomp,
+            pular: PuloDeModelo::novo(),
             resposta,
         };
-        let Evento::Progresso { texto, fracao } = abertura.passo() else {
+        let Evento::Progresso {
+            texto,
+            fracao,
+            pode_pular,
+        } = abertura.passo()
+        else {
             panic!("a leitura segue: devia haver progresso");
         };
         assert_eq!(
@@ -625,6 +677,7 @@ mod testes {
             "Abrindo «obra.axarq»…\nLendo modelo 2 de 5: cozinha.skp\nAnalisando peças · 30%"
         );
         assert!((fracao - 0.3).abs() < 1e-6, "fração geral: {fracao}");
+        assert!(pode_pular, "durante a leitura de um modelo, pode pular");
     }
 
     #[test]
@@ -688,5 +741,118 @@ mod testes {
         let (p, _) = pronta(desfecho);
         assert!(p.somente_leitura());
         drop(p);
+    }
+
+    #[test]
+    fn cancelar_assumir_nao_rouba_a_trava_alheia() {
+        let pasta = Pasta::nova();
+        let destino = pasta.arquivo("obra.axarq");
+        gravar_projeto_com_decoracao(&pasta, &destino);
+
+        let Aberta::Pronta(mut dono, _) = ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap()
+        else {
+            panic!("primeira sessão devia abrir");
+        };
+        let Aberta::Travada(alheia) = ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap() else {
+            panic!("segunda sessão devia ver a trava alheia");
+        };
+        let id_dono = alheia.dados.as_ref().expect("dados da trava").id_sessao;
+
+        let acomp = Acompanhamento::default();
+        acomp.cancelar();
+        let desfecho = executar_com_pulo(
+            Tarefa::Assumir {
+                caminho: destino.clone(),
+                alheia,
+            },
+            &pasta.cfg(),
+            &acomp,
+            None,
+        );
+        assert!(matches!(desfecho, Desfecho::Cancelada));
+
+        // A trava continua intacta com o dono original.
+        let Aberta::Travada(ainda_do_dono) = ProjetoAberto::abrir(&destino, &pasta.cfg()).unwrap()
+        else {
+            panic!("a trava original devia permanecer intacta após cancelar Assumir");
+        };
+        assert_eq!(
+            ainda_do_dono
+                .dados
+                .as_ref()
+                .expect("dados da trava")
+                .id_sessao,
+            id_dono
+        );
+        dono.encerrar(false).unwrap();
+    }
+
+    #[test]
+    fn pular_modelo_durante_abertura_em_fundo_abre_o_restante_com_aviso() {
+        use std::fmt::Write as _;
+
+        let pasta = Pasta::nova();
+        let destino = pasta.arquivo("dois-modelos.axarq");
+        let mut obj_grande = String::from("o grande\n");
+        let n_tris = 40_000usize;
+        for i in 0..=n_tris {
+            let x = i as f64;
+            let _ = writeln!(obj_grande, "v {x} 0 0\nv {x} 50 0");
+        }
+        for i in 0..n_tris {
+            let a = 2 * i + 1;
+            let b = a + 1;
+            let c = a + 2;
+            let _ = writeln!(obj_grande, "f {a} {b} {c}");
+        }
+        {
+            let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &pasta.cfg());
+            p.sessao
+                .importar_decoracao(obj_grande.as_bytes(), "grande.obj", &SemRecursos)
+                .unwrap();
+            p.sessao
+                .importar_decoracao(OBJ.as_bytes(), "pequeno.obj", &SemRecursos)
+                .unwrap();
+            p.salvar_como(&destino).unwrap();
+            p.encerrar(false).unwrap();
+        }
+
+        let abertura = AberturaEmCurso::iniciar(
+            "dois-modelos.axarq".into(),
+            Tarefa::Abrir(destino.clone()),
+            AoAbrir::Abrir {
+                caminho: destino,
+                descartar: false,
+            },
+            pasta.cfg(),
+        )
+        .unwrap_or_else(|falha| panic!("a thread de abertura: {}", falha.erro));
+
+        let limite = Instant::now() + Duration::from_secs(10);
+        let mut pediu_pulo = false;
+        let desfecho = loop {
+            match abertura.passo() {
+                Evento::Fim(d) => break d,
+                Evento::Progresso {
+                    texto, pode_pular, ..
+                } => {
+                    if pode_pular && texto.contains("grande.obj") && !pediu_pulo {
+                        abertura.pular_modelo();
+                        pediu_pulo = true;
+                    }
+                }
+            }
+            assert!(Instant::now() < limite, "a abertura não terminou em 10 s");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(pediu_pulo, "não ofereceu pular o modelo grande");
+
+        let (mut p, textos) = pronta(desfecho);
+        assert_eq!(decoracoes(&mut p), 1, "só o modelo pequeno devia abrir");
+        assert!(
+            textos.iter().any(|t| t.contains("grande.obj")),
+            "esperava aviso citando grande.obj, veio {textos:?}"
+        );
+        p.encerrar(false).unwrap();
     }
 }

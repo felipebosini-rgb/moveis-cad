@@ -21,6 +21,7 @@
 //!   invariante de que o projeto era válido antes da transação; por isso **nunca aceita o que a
 //!   completa recusa** (teste diferencial em `diferenca/testes.rs`).
 
+use crate::construcao::{ApoioDoPonto, ponto_no_poligono};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ajuste::{Alvo, Mudanca, Valor};
@@ -31,12 +32,14 @@ use crate::catalogo::{
 };
 use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
+use crate::construcao::PerfilPilar;
 use crate::desenho2d::{Documento2D, Entidade2D, Forma2D, mesmo_nome};
 use crate::diferenca::{AlteracaoDesenho, DiferencaDocumento, DiferencaLista};
 use crate::erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 use crate::geometria::{
     COORDENADA_MAXIMA, DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples,
 };
+use crate::geometria::{poligono_contido_em, poligonos_se_sobrepoem};
 use crate::id::Id;
 use crate::malha::{
     ChaveDoLaudo, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO,
@@ -106,6 +109,12 @@ fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
     v.comodos()?;
     v.pisos()?;
     v.forros()?;
+    v.pilares()?;
+    v.vigas()?;
+    v.lajes()?;
+    v.coberturas()?;
+    v.escadas()?;
+    v.pontos()?;
     v.moveis()?;
     v.chapas()?;
     v.ferragens()?;
@@ -1313,6 +1322,14 @@ impl Validador<'_> {
             obra(o, "espessura", p.espessura)?;
             if let Some(pontos) = &p.contorno {
                 contorno(o, "contorno", pontos)?;
+                if let Some(comodo) = d.comodos.obter(p.comodo)
+                    && !poligono_contido_em(pontos, &comodo.contorno)
+                {
+                    return Err(Erro::RegiaoForaDoComodo {
+                        objeto: o,
+                        comodo: p.comodo,
+                    });
+                }
             }
             referencias(d, o, "etiquetas", &p.etiquetas)?;
         }
@@ -1331,6 +1348,14 @@ impl Validador<'_> {
             obra(o, "espessura", f.espessura)?;
             if let Some(pontos) = &f.contorno {
                 contorno(o, "contorno", pontos)?;
+                if let Some(comodo) = d.comodos.obter(f.comodo)
+                    && !poligono_contido_em(pontos, &comodo.contorno)
+                {
+                    return Err(Erro::RegiaoForaDoComodo {
+                        objeto: o,
+                        comodo: f.comodo,
+                    });
+                }
             }
             referencias(d, o, "etiquetas", &f.etiquetas)?;
             // O comodo e o nivel dele já foram conferidos (cômodos antes de forros).
@@ -1344,6 +1369,171 @@ impl Validador<'_> {
                     pe_direito,
                 });
             }
+        }
+        Ok(())
+    }
+
+    fn coberturas(&self) -> R {
+        let d = self.d;
+        for (id, c) in d.coberturas.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", c.nivel)?;
+            contorno(o, "contorno", &c.contorno)?;
+            finito(o, "beiral", c.beiral)?;
+            if !(0.0..=2000.0).contains(&c.beiral) {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: "beiral".into(),
+                    minimo: 0.0,
+                    maximo: 2000.0,
+                });
+            }
+            if let Some(p) = c.platibanda {
+                finito(o, "platibanda", p)?;
+                if !(100.0..=3000.0).contains(&p) {
+                    return Err(Erro::ForaDaFaixa {
+                        objeto: o,
+                        campo: "platibanda".into(),
+                        minimo: 100.0,
+                        maximo: 3000.0,
+                    });
+                }
+            }
+            if let Some(m) = c.material {
+                referencia(d, o, "material", m)?;
+            }
+            let n = c.contorno.len();
+            for (i, agua) in c.aguas.iter().enumerate() {
+                let (a, b) = agua.aresta_baixa;
+                let consecutivos = a < n && b < n && ((a + 1) % n == b || (b + 1) % n == a);
+                if !consecutivos {
+                    return Err(Erro::ArestaDeAguaInvalida {
+                        objeto: o,
+                        campo: format!("aguas[{i}].aresta_baixa"),
+                        a,
+                        b,
+                        pontos: n,
+                    });
+                }
+                if let Some(caimento) = agua.caimento {
+                    let campo = format!("aguas[{i}].caimento");
+                    finito(o, &campo, caimento)?;
+                    if !(5.0..=100.0).contains(&caimento) {
+                        return Err(Erro::ForaDaFaixa {
+                            objeto: o,
+                            campo,
+                            minimo: 5.0,
+                            maximo: 100.0,
+                        });
+                    }
+                }
+            }
+            referencias(d, o, "etiquetas", &c.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn escadas(&self) -> R {
+        use crate::construcao::CaminhoDaEscada;
+        let d = self.d;
+        for (id, e) in d.escadas.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel_saida", e.nivel_saida)?;
+            referencia(d, o, "nivel_chegada", e.nivel_chegada)?;
+            if e.nivel_saida == e.nivel_chegada {
+                return Err(Erro::NiveisDaEscadaInvalidos {
+                    objeto: o,
+                    motivo: "o nível de chegada precisa ser diferente do nível de saída",
+                });
+            }
+            if let (Some(saida), Some(chegada)) = (
+                d.niveis.obter(e.nivel_saida),
+                d.niveis.obter(e.nivel_chegada),
+            ) && chegada.elevacao <= saida.elevacao
+            {
+                return Err(Erro::NiveisDaEscadaInvalidos {
+                    objeto: o,
+                    motivo: "o nível de chegada precisa estar acima do nível de saída",
+                });
+            }
+            finito(o, "largura", e.largura)?;
+            if !(600.0..=5000.0).contains(&e.largura) {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: "largura".into(),
+                    minimo: 600.0,
+                    maximo: 5000.0,
+                });
+            }
+            if !(2..=60).contains(&e.degraus) {
+                return Err(Erro::ForaDaFaixa {
+                    objeto: o,
+                    campo: "degraus".into(),
+                    minimo: 2.0,
+                    maximo: 60.0,
+                });
+            }
+            let validar_ponto = |campo: &str, p: PontoPlanta| -> R {
+                finito(o, campo, p.x)?;
+                finito(o, campo, p.y)?;
+                if p.x.abs() > COORDENADA_MAXIMA || p.y.abs() > COORDENADA_MAXIMA {
+                    return Err(Erro::CoordenadaForaDoLimite {
+                        objeto: o,
+                        campo: campo.into(),
+                    });
+                }
+                Ok(())
+            };
+            match e.caminho {
+                CaminhoDaEscada::Reta { inicio, fim } => {
+                    validar_ponto("caminho.inicio", inicio)?;
+                    validar_ponto("caminho.fim", fim)?;
+                }
+                CaminhoDaEscada::EmL {
+                    inicio,
+                    canto,
+                    fim,
+                    patamar,
+                } => {
+                    validar_ponto("caminho.inicio", inicio)?;
+                    validar_ponto("caminho.canto", canto)?;
+                    validar_ponto("caminho.fim", fim)?;
+                    finito(o, "caminho.patamar", patamar)?;
+                    if !(600.0..=5000.0).contains(&patamar) {
+                        return Err(Erro::ForaDaFaixa {
+                            objeto: o,
+                            campo: "caminho.patamar".into(),
+                            minimo: 600.0,
+                            maximo: 5000.0,
+                        });
+                    }
+                }
+                CaminhoDaEscada::EmU {
+                    inicio,
+                    canto1,
+                    canto2,
+                    fim,
+                    patamar,
+                } => {
+                    validar_ponto("caminho.inicio", inicio)?;
+                    validar_ponto("caminho.canto1", canto1)?;
+                    validar_ponto("caminho.canto2", canto2)?;
+                    validar_ponto("caminho.fim", fim)?;
+                    finito(o, "caminho.patamar", patamar)?;
+                    if !(600.0..=5000.0).contains(&patamar) {
+                        return Err(Erro::ForaDaFaixa {
+                            objeto: o,
+                            campo: "caminho.patamar".into(),
+                            minimo: 600.0,
+                            maximo: 5000.0,
+                        });
+                    }
+                }
+            }
+            if e.caminho.comprimento_util() <= 1e-6 {
+                return Err(Erro::CaminhoDaEscadaSemComprimento { objeto: o });
+            }
+            referencias(d, o, "etiquetas", &e.etiquetas)?;
         }
         Ok(())
     }
@@ -1380,16 +1570,179 @@ impl Validador<'_> {
         Ok(())
     }
 
+    fn pilares(&self) -> R {
+        let d = self.d;
+        for (id, p) in d.pilares.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", p.nivel)?;
+            if let Some(a) = p.ambiente {
+                referencia(d, o, "ambiente", a)?;
+            }
+            if let Some(m) = p.material {
+                referencia(d, o, "material", m)?;
+            }
+            match p.perfil {
+                PerfilPilar::Retangular {
+                    centro,
+                    largura,
+                    profundidade,
+                    angulo_graus,
+                } => {
+                    finitos(o, "perfil.centro", &[centro.x, centro.y])?;
+                    obra_positiva(o, "perfil.largura", largura)?;
+                    obra_positiva(o, "perfil.profundidade", profundidade)?;
+                    finito(o, "perfil.angulo_graus", angulo_graus)?;
+                }
+                PerfilPilar::Circular { centro, raio } => {
+                    finitos(o, "perfil.centro", &[centro.x, centro.y])?;
+                    obra_positiva(o, "perfil.raio", raio)?;
+                }
+            }
+            finito(o, "elevacao_base", p.elevacao_base)?;
+            obra_positiva(o, "altura", p.altura)?;
+            referencias(d, o, "etiquetas", &p.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn vigas(&self) -> R {
+        let d = self.d;
+        for (id, v) in d.vigas.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", v.nivel)?;
+            if let Some(a) = v.ambiente {
+                referencia(d, o, "ambiente", a)?;
+            }
+            if let Some(m) = v.material {
+                referencia(d, o, "material", m)?;
+            }
+            finitos(o, "inicio", &[v.inicio.x, v.inicio.y])?;
+            finitos(o, "fim", &[v.fim.x, v.fim.y])?;
+            let comp = (v.fim.x - v.inicio.x).hypot(v.fim.y - v.inicio.y);
+            obra_positiva(o, "comprimento", comp)?;
+            obra_positiva(o, "largura", v.largura)?;
+            obra_positiva(o, "altura", v.altura)?;
+            finito(o, "elevacao_base", v.elevacao_base)?;
+            referencias(d, o, "etiquetas", &v.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn lajes(&self) -> R {
+        let d = self.d;
+        for (id, l) in d.lajes.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", l.nivel)?;
+            if let Some(a) = l.ambiente {
+                referencia(d, o, "ambiente", a)?;
+            }
+            if let Some(m) = l.material {
+                referencia(d, o, "material", m)?;
+            }
+            contorno(o, "contorno", &l.contorno)?;
+            for (i, ab) in l.aberturas.iter().enumerate() {
+                contorno(o, &format!("aberturas[{i}]"), ab)?;
+                if !poligono_contido_em(ab, &l.contorno) {
+                    return Err(Erro::AberturaForaDaLaje {
+                        objeto: o,
+                        indice: i,
+                    });
+                }
+            }
+            for i in 0..l.aberturas.len() {
+                for j in (i + 1)..l.aberturas.len() {
+                    if poligonos_se_sobrepoem(&l.aberturas[i], &l.aberturas[j]) {
+                        return Err(Erro::AberturasDaLajeSeSobrepoem {
+                            objeto: o,
+                            primeira: i,
+                            segunda: j,
+                        });
+                    }
+                }
+            }
+            finito(o, "elevacao_topo", l.elevacao_topo)?;
+            obra_positiva(o, "espessura", l.espessura)?;
+            referencias(d, o, "etiquetas", &l.etiquetas)?;
+        }
+        Ok(())
+    }
+
     fn paredes(&self) -> R {
         let d = self.d;
         for (id, p) in d.paredes.iter() {
             let o = IdQualquer::de(id);
             referencia(d, o, "ambiente", p.ambiente)?;
+            if let Some(nivel) = p.nivel {
+                referencia(d, o, "nivel", nivel)?;
+            }
             finitos(o, "inicio", &[p.inicio.x, p.inicio.y])?;
             finitos(o, "fim", &[p.fim.x, p.fim.y])?;
             obra(o, "espessura", p.espessura)?;
             obra(o, "altura", p.altura)?;
             referencias(d, o, "etiquetas", &p.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn pontos(&self) -> R {
+        let d = self.d;
+        for (id, pt) in d.pontos.iter() {
+            let o = IdQualquer::de(id);
+            let pe_direito_max = match pt.apoio {
+                ApoioDoPonto::Parede {
+                    parede, posicao, ..
+                } => {
+                    referencia(d, o, "apoio.parede", parede)?;
+                    finito(o, "apoio.posicao", posicao)?;
+                    let Some(p) = d.paredes.obter(parede) else {
+                        continue;
+                    };
+                    let comp = (p.fim.x - p.inicio.x).hypot(p.fim.y - p.inicio.y);
+                    if !(0.0..=comp + 1e-6).contains(&posicao) {
+                        return Err(Erro::ForaDaFaixa {
+                            objeto: o,
+                            campo: "apoio.posicao".to_owned(),
+                            minimo: 0.0,
+                            maximo: comp,
+                        });
+                    }
+                    p.altura
+                }
+                ApoioDoPonto::Forro { comodo, ponto } | ApoioDoPonto::Piso { comodo, ponto } => {
+                    referencia(d, o, "apoio.comodo", comodo)?;
+                    finito(o, "apoio.ponto.x", ponto.x)?;
+                    finito(o, "apoio.ponto.y", ponto.y)?;
+                    let Some(c) = d.comodos.obter(comodo) else {
+                        continue;
+                    };
+                    if !ponto_no_poligono(ponto, &c.contorno) {
+                        return Err(Erro::TextoInvalido {
+                            objeto: o,
+                            campo: "apoio.ponto".to_owned(),
+                            motivo: "está fora do contorno do cômodo",
+                        });
+                    }
+                    c.pe_direito
+                        .or_else(|| d.niveis.obter(c.nivel).map(|n| n.pe_direito))
+                        .unwrap_or(10_000.0)
+                }
+            };
+            if let Some(h) = pt.altura {
+                finito(o, "altura", h)?;
+                if !(0.0..=pe_direito_max + 1e-6).contains(&h) {
+                    return Err(Erro::ForaDaFaixa {
+                        objeto: o,
+                        campo: "altura".to_owned(),
+                        minimo: 0.0,
+                        maximo: pe_direito_max,
+                    });
+                }
+            }
+            if let Some(circ) = &pt.circuito {
+                texto(o, "circuito", circ, 64, false, false)?;
+            }
+            texto(o, "observacao", &pt.observacao, 500, false, true)?;
+            referencias(d, o, "etiquetas", &pt.etiquetas)?;
         }
         Ok(())
     }
@@ -1403,6 +1756,22 @@ impl Validador<'_> {
             obra(o, "largura", a.largura)?;
             obra(o, "altura", a.altura)?;
             obra(o, "peitoril", a.peitoril)?;
+            if let Some(det) = &a.detalhe {
+                if !(1..=8).contains(&det.folhas) {
+                    return Err(Erro::ForaDaFaixa {
+                        objeto: o,
+                        campo: "detalhe.folhas".to_owned(),
+                        minimo: 1.0,
+                        maximo: 8.0,
+                    });
+                }
+                if let Some(mat) = det.material {
+                    referencia(d, o, "detalhe.material", mat)?;
+                }
+                if let Some(cod) = &det.codigo {
+                    texto(o, "detalhe.codigo", cod, 10, true, false)?;
+                }
+            }
             referencias(d, o, "etiquetas", &a.etiquetas)?;
         }
         Ok(())

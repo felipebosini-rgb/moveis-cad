@@ -171,6 +171,9 @@ fn ler_glb_interno(
     opcoes: &Opcoes,
     acomp: &Acompanhamento,
 ) -> Result<Cena, ErroGltf> {
+    if acomp.cancelado() {
+        return Err(ErroGltf::Cancelado);
+    }
     conferir_tamanho(bytes, &opcoes.limites)?;
     let glb = glb::separar(bytes)?;
     // Alguns exportadores preenchem o bloco JSON com NUL (e não com espaços).
@@ -196,9 +199,16 @@ fn ler_cena(
     opcoes: &Opcoes,
     acomp: &Acompanhamento,
 ) -> Result<Cena, ErroGltf> {
+    if acomp.cancelado() {
+        return Err(ErroGltf::Cancelado);
+    }
+    acomp.etapa("Lendo o arquivo", 0);
     let limites = &opcoes.limites;
     let raiz: json::Raiz =
         serde_json::from_slice(entrada.json).map_err(|e| ErroGltf::JsonInvalido(e.to_string()))?;
+    if acomp.cancelado() {
+        return Err(ErroGltf::Cancelado);
+    }
 
     for extensao in &raiz.extensions_required {
         match extensao.as_str() {
@@ -258,7 +268,13 @@ fn ler_cena(
         })
         .collect();
     let lidas = malha::visoes_lidas(&raiz);
+    if acomp.cancelado() {
+        return Err(ErroGltf::Cancelado);
+    }
     let descomprimidas = meshopt::descomprimir(&raiz, &buffers, orcamento, limites, &lidas)?;
+    if acomp.cancelado() {
+        return Err(ErroGltf::Cancelado);
+    }
     // As imagens das texturas: as embutidas (`data:` e `bufferView`) e as externas, pedidas a
     // `recursos` com o que sobra do orçamento de bytes do arquivo.
     let mut avisos = Vec::new();
@@ -271,7 +287,8 @@ fn ler_cena(
         entrada.recursos,
         &mut orcamento_imagens,
         &mut avisos,
-    );
+        acomp,
+    )?;
 
     let dados = acessor::Dados {
         raiz: &raiz,
@@ -282,7 +299,10 @@ fn ler_cena(
         limite_zeros: entrada.tamanho_principal,
         usado_zeros: std::cell::Cell::new(0),
     };
-    let malhas = malha::ler_malhas(&dados, limites)?;
+    let malhas = malha::ler_malhas(&dados, limites, acomp)?;
+    if acomp.cancelado() {
+        return Err(ErroGltf::Cancelado);
+    }
     let (mut nos, raizes) = cena::percorrer(&raiz)?;
     let medicao_incompleta =
         crate::cena::medir_nos(&mut nos, &malhas, MM_POR_METRO, opcoes, acomp)?;
@@ -333,6 +353,9 @@ pub fn ler_gltf_acompanhado(
     opcoes: &Opcoes,
     acomp: &Acompanhamento,
 ) -> Result<Cena, ErroGltf> {
+    if acomp.cancelado() {
+        return Err(ErroGltf::Cancelado);
+    }
     conferir_tamanho(bytes, &opcoes.limites)?;
     let texto = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     ler_cena(
@@ -444,7 +467,8 @@ fn imagens_do_arquivo(
     recursos: Option<&dyn Recursos>,
     orcamento: &mut usize,
     avisos: &mut Vec<String>,
-) -> Vec<Option<Arc<[u8]>>> {
+    acomp: &Acompanhamento,
+) -> Result<Vec<Option<Arc<[u8]>>>, ErroGltf> {
     let mut usadas = vec![false; raiz.images.len()];
     for i in raiz.textures.iter().filter_map(|t| t.source) {
         if let Some(u) = usadas.get_mut(i) {
@@ -452,44 +476,54 @@ fn imagens_do_arquivo(
         }
     }
     let mut cota = crate::imagens::Cota::nova(orcamento);
-    raiz.images
-        .iter()
-        .zip(usadas)
-        .map(|(imagem, usada)| {
-            if !usada {
-                return None;
+    let mut saida = Vec::with_capacity(raiz.images.len());
+    for (imagem, usada) in raiz.images.iter().zip(usadas) {
+        if acomp.cancelado() {
+            return Err(ErroGltf::Cancelado);
+        }
+        if !usada {
+            saida.push(None);
+            continue;
+        }
+        let nome = imagem
+            .name
+            .clone()
+            .unwrap_or_else(|| "sem nome".to_string());
+        if let Some(visao) = imagem.buffer_view {
+            let bytes = bytes_do_bufferview(raiz, visao, buffers);
+            if bytes.is_none() {
+                avisos.push(format!(
+                    "A imagem embutida \"{nome}\" não pôde ser lida (o trecho do buffer é inválido ou está comprimido); o material fica só com a cor."
+                ));
             }
-            let nome = imagem.name.clone().unwrap_or_else(|| "sem nome".to_string());
-            if let Some(visao) = imagem.buffer_view {
-                let bytes = bytes_do_bufferview(raiz, visao, buffers);
-                if bytes.is_none() {
+            saida.push(bytes);
+            continue;
+        }
+        let Some(uri) = imagem.uri.as_deref() else {
+            saida.push(None);
+            continue;
+        };
+        let bytes = match interpretar(uri) {
+            Ok(Endereco::Embutido(bytes)) => Some(Arc::from(bytes)),
+            Ok(Endereco::Caminho(arquivo)) => match recursos {
+                Some(recursos) => cota.ler(recursos, &arquivo, avisos),
+                None => {
                     avisos.push(format!(
-                        "A imagem embutida \"{nome}\" não pôde ser lida (o trecho do buffer é inválido ou está comprimido); o material fica só com a cor."
-                    ));
-                }
-                return bytes;
-            }
-            let uri = imagem.uri.as_deref()?;
-            match interpretar(uri) {
-                Ok(Endereco::Embutido(bytes)) => Some(Arc::from(bytes)),
-                Ok(Endereco::Caminho(arquivo)) => match recursos {
-                    Some(recursos) => cota.ler(recursos, &arquivo, avisos),
-                    None => {
-                        avisos.push(format!(
-                            "A imagem \"{nome}\" é um arquivo externo, que não é lido nesta abertura do .glb; o material fica só com a cor."
-                        ));
-                        None
-                    }
-                },
-                Err(_) => {
-                    avisos.push(format!(
-                        "A imagem \"{nome}\" tem um endereço que não é lido; o material fica só com a cor."
+                        "A imagem \"{nome}\" é um arquivo externo, que não é lido nesta abertura do .glb; o material fica só com a cor."
                     ));
                     None
                 }
+            },
+            Err(_) => {
+                avisos.push(format!(
+                    "A imagem \"{nome}\" tem um endereço que não é lido; o material fica só com a cor."
+                ));
+                None
             }
-        })
-        .collect()
+        };
+        saida.push(bytes);
+    }
+    Ok(saida)
 }
 
 /// O trecho de um bufferView (`None` se não cabe no buffer, se o buffer não tem dados ou se o

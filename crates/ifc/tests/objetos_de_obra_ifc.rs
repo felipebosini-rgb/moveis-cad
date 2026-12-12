@@ -29,10 +29,14 @@ fn exportacao_ifc_inclui_laje_cobertura_escada_e_rampa() {
                 PontoPlanta::novo(0.0, 4000.0),
             ];
             tx.inserir(Laje {
+                nome: "Laje 1".into(),
                 nivel: terreo,
+                ambiente: None,
+                material: None,
                 contorno: contorno.clone(),
+                aberturas: Vec::new(),
+                elevacao_topo: 0.0,
                 espessura: 150.0,
-                topo: 0.0,
                 fase: Fase::Existente,
                 etiquetas: Vec::new(),
             });

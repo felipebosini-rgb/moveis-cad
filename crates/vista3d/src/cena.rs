@@ -26,8 +26,9 @@ use std::sync::Arc;
 
 use importador::Cena as CenaImportada;
 use modelo::{
-    Chapa, FerragemAplicada, Id, ImpressaoDaParte, Material, Medida, Movel, ObjetoMalha,
-    PadraoMaterial, ParteDaMalha, Projeto, Recurso, TipoMaterial, Transformacao, Usinagem, Veio,
+    Chapa, FerragemAplicada, Id, ImpressaoDaParte, Laje, Material, Medida, Movel, ObjetoMalha,
+    PadraoMaterial, ParteDaMalha, PerfilPilar, Pilar, PontoPlanta, Projeto, Recurso, TipoMaterial,
+    Transformacao, Usinagem, Veio, Viga,
 };
 
 use crate::realista::texturas::{
@@ -89,8 +90,12 @@ pub enum ReferenciaObjeto {
         movel: Id<Movel>,
         ferragem: Id<FerragemAplicada>,
     },
-    /// Uma laje estrutural ou de piso/teto.
-    Laje { laje: Id<modelo::Laje> },
+    /// Um pilar estrutural da obra (`IfcColumn`).
+    Pilar { pilar: Id<Pilar> },
+    /// Uma viga estrutural da obra (`IfcBeam`).
+    Viga { viga: Id<Viga> },
+    /// Uma laje estrutural da obra (`IfcSlab`).
+    Laje { laje: Id<Laje> },
     /// Uma cobertura (telhado e eventual platibanda).
     Cobertura { cobertura: Id<modelo::Cobertura> },
     /// Uma escada ou rampa.
@@ -1771,6 +1776,109 @@ impl CenaVista {
                 },
             );
         }
+        let mut ap_estrutura =
+            |cena: &mut CenaVista, mat: Option<Id<Material>>| -> ([u8; 4], IdAparencia) {
+                let Some(id) = mat.filter(|id| projeto.obter(*id).is_some()) else {
+                    return (COR_PADRAO_ESTRUTURA, 0);
+                };
+                let cor = cor_do_material(projeto.obter(id));
+                let ap = *por_material.entry(Some(id)).or_insert_with(|| {
+                    let a = aparencia_do_material(cena, projeto.obter(id), imagens, chaves);
+                    cena.adicionar_aparencia(a)
+                });
+                (cor, ap)
+            };
+        for (id_pilar, pilar) in projeto.pilares().iter() {
+            let z0 = projeto.obter(pilar.nivel).map_or(0.0, |n| n.elevacao) + pilar.elevacao_base;
+            let (cor, ap) = ap_estrutura(&mut cena, pilar.material);
+            let malha = match pilar.perfil {
+                PerfilPilar::Retangular {
+                    centro,
+                    largura,
+                    profundidade,
+                    angulo_graus,
+                } => {
+                    let t = Transformacao::translacao(centro.x, centro.y, z0)
+                        .compor(&Transformacao::rotacao_z(angulo_graus.to_radians()))
+                        .compor(&Transformacao::translacao(
+                            -largura * 0.5,
+                            -profundidade * 0.5,
+                            0.0,
+                        ));
+                    MalhaMundo::caixa_orientada(&t, largura, profundidade, pilar.altura, cor)
+                        .com_aparencia(ap)
+                }
+                PerfilPilar::Circular { centro, raio } => {
+                    malha_cilindro([centro.x, centro.y, z0], raio, pilar.altura, 24, cor, ap)
+                }
+            };
+            if malha.triangulos.is_empty() {
+                continue;
+            }
+            let id_objeto = cena.adicionar(
+                ReferenciaObjeto::Pilar { pilar: id_pilar },
+                pilar.nome.clone(),
+                malha,
+            );
+            let rotulo = rotulo_unico(&pilar.nome, "Pilar", &mut rotulos_usados);
+            cena.definir_papel(
+                id_objeto,
+                PapelIa {
+                    grupo: rotulo,
+                    tipo: TipoIa::Ambiente,
+                },
+            );
+        }
+        for (id_viga, viga) in projeto.vigas().iter() {
+            let dx = viga.fim.x - viga.inicio.x;
+            let dy = viga.fim.y - viga.inicio.y;
+            let comp = dx.hypot(dy);
+            if comp <= 1e-6 {
+                continue;
+            }
+            let z0 = projeto.obter(viga.nivel).map_or(0.0, |n| n.elevacao) + viga.elevacao_base;
+            let (cor, ap) = ap_estrutura(&mut cena, viga.material);
+            let t = Transformacao::translacao(viga.inicio.x, viga.inicio.y, z0)
+                .compor(&Transformacao::rotacao_z(dy.atan2(dx)))
+                .compor(&Transformacao::translacao(0.0, -viga.largura * 0.5, 0.0));
+            let malha = MalhaMundo::caixa_orientada(&t, comp, viga.largura, viga.altura, cor)
+                .com_aparencia(ap);
+            let id_objeto = cena.adicionar(
+                ReferenciaObjeto::Viga { viga: id_viga },
+                viga.nome.clone(),
+                malha,
+            );
+            let rotulo = rotulo_unico(&viga.nome, "Viga", &mut rotulos_usados);
+            cena.definir_papel(
+                id_objeto,
+                PapelIa {
+                    grupo: rotulo,
+                    tipo: TipoIa::Ambiente,
+                },
+            );
+        }
+        for (id_laje, laje) in projeto.lajes().iter() {
+            let z1 = projeto.obter(laje.nivel).map_or(0.0, |n| n.elevacao) + laje.elevacao_topo;
+            let z0 = z1 - laje.espessura;
+            let (cor, ap) = ap_estrutura(&mut cena, laje.material);
+            let malha = malha_laje(&laje.contorno, &laje.aberturas, z0, z1, cor, ap);
+            if malha.triangulos.is_empty() {
+                continue;
+            }
+            let id_objeto = cena.adicionar(
+                ReferenciaObjeto::Laje { laje: id_laje },
+                laje.nome.clone(),
+                malha,
+            );
+            let rotulo = rotulo_unico(&laje.nome, "Laje", &mut rotulos_usados);
+            cena.definir_papel(
+                id_objeto,
+                PapelIa {
+                    grupo: rotulo,
+                    tipo: TipoIa::Ambiente,
+                },
+            );
+        }
         crate::obra::acrescentar_objetos_de_obra(&mut cena, projeto);
         cena
     }
@@ -2030,6 +2138,207 @@ fn cor_da_chapa(projeto: &Projeto, chapa: &Chapa) -> [u8; 4] {
 }
 
 const COR_PADRAO_CHAPA: [u8; 4] = [214, 184, 140, 255];
+const COR_PADRAO_ESTRUTURA: [u8; 4] = [192, 195, 200, 255];
+
+fn malha_cilindro(
+    base: V3,
+    raio: f64,
+    altura: f64,
+    lados: usize,
+    cor: [u8; 4],
+    ap: IdAparencia,
+) -> MalhaMundo {
+    let [cx, cy, z0] = base;
+    if !raio.is_finite() || raio <= 0.0 || !altura.is_finite() || altura <= 0.0 || lados < 3 {
+        return MalhaMundo::default();
+    }
+    let z1 = z0 + altura;
+    let mut sopa: Vec<([V3; 3], [u8; 4], IdAparencia)> = Vec::with_capacity(lados * 4);
+    let ponto = |i: usize, z: f64| -> V3 {
+        let ang = 2.0 * std::f64::consts::PI * (i as f64) / (lados as f64);
+        let (sin, cos) = ang.sin_cos();
+        [cx + raio * cos, cy + raio * sin, z]
+    };
+    let centro_inf = [cx, cy, z0];
+    let centro_sup = [cx, cy, z1];
+    for i in 0..lados {
+        let j = (i + 1) % lados;
+        let a0 = ponto(i, z0);
+        let b0 = ponto(j, z0);
+        let a1 = ponto(i, z1);
+        let b1 = ponto(j, z1);
+        // Tampo inferior (-Z)
+        sopa.push(([centro_inf, b0, a0], cor, ap));
+        // Tampo superior (+Z)
+        sopa.push(([centro_sup, a1, b1], cor, ap));
+        // Lateral (para fora)
+        sopa.push(([a0, b0, b1], cor, ap));
+        sopa.push(([a0, b1, a1], cor, ap));
+    }
+    MalhaMundo::de_sopa_com_aparencia(sopa)
+}
+
+fn area_assinada_2d(pts: &[PontoPlanta]) -> f64 {
+    let n = pts.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut a = 0.0;
+    for i in 0..n {
+        let p = pts[i];
+        let q = pts[(i + 1) % n];
+        a += p.x * q.y - q.x * p.y;
+    }
+    a * 0.5
+}
+
+/// Triangula anéis fechados em 2D pela regra par-ímpar usando varredura por trapézios horizontais.
+fn triangular_aneis_2d(aneis: &[&[PontoPlanta]]) -> Vec<[PontoPlanta; 3]> {
+    struct Aresta {
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+    }
+    let mut arestas = Vec::new();
+    let mut ys = Vec::new();
+    for anel in aneis {
+        let n = anel.len();
+        if n < 3 {
+            continue;
+        }
+        for i in 0..n {
+            let (a, b) = (anel[i], anel[(i + 1) % n]);
+            if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
+                return Vec::new();
+            }
+            if (a.y - b.y).abs() <= 1e-12 {
+                continue;
+            }
+            let (a, b) = if a.y < b.y { (a, b) } else { (b, a) };
+            arestas.push(Aresta {
+                x0: a.x,
+                y0: a.y,
+                x1: b.x,
+                y1: b.y,
+            });
+            ys.push(a.y);
+            ys.push(b.y);
+        }
+    }
+    if arestas.is_empty() {
+        return Vec::new();
+    }
+    ys.sort_by(f64::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+    arestas.sort_by(|p, q| p.y0.total_cmp(&q.y0));
+    let mut saida = Vec::new();
+    let mut ativas: Vec<usize> = Vec::new();
+    let mut proxima = 0usize;
+    let mut cruzamentos: Vec<(f64, f64, f64)> = Vec::new();
+    for w in ys.windows(2) {
+        let (y0, y1) = (w[0], w[1]);
+        if y1 - y0 <= 1e-12 {
+            continue;
+        }
+        while proxima < arestas.len() && arestas[proxima].y0 <= y0 + 1e-12 {
+            ativas.push(proxima);
+            proxima += 1;
+        }
+        ativas.retain(|&i| arestas[i].y1 >= y1 - 1e-12);
+        if ativas.len() < 2 {
+            continue;
+        }
+        let ym = (y0 + y1) * 0.5;
+        cruzamentos.clear();
+        for &i in &ativas {
+            let a = &arestas[i];
+            let dy = a.y1 - a.y0;
+            let em = |y: f64| a.x0 + (a.x1 - a.x0) * (y - a.y0) / dy;
+            cruzamentos.push((em(ym), em(y0), em(y1)));
+        }
+        cruzamentos.sort_by(|p, q| p.0.total_cmp(&q.0));
+        for par in cruzamentos.chunks_exact(2) {
+            let (e, d) = (par[0], par[1]);
+            let a = PontoPlanta::novo(e.1, y0);
+            let b = PontoPlanta::novo(d.1, y0);
+            let c = PontoPlanta::novo(d.2, y1);
+            let f = PontoPlanta::novo(e.2, y1);
+            saida.push([a, b, c]);
+            saida.push([a, c, f]);
+        }
+    }
+    saida
+}
+
+fn malha_laje(
+    contorno: &[PontoPlanta],
+    aberturas: &[Vec<PontoPlanta>],
+    z0: f64,
+    z1: f64,
+    cor: [u8; 4],
+    ap: IdAparencia,
+) -> MalhaMundo {
+    if contorno.len() < 3 || z1 <= z0 {
+        return MalhaMundo::default();
+    }
+    let mut aneis: Vec<&[PontoPlanta]> = Vec::with_capacity(1 + aberturas.len());
+    aneis.push(contorno);
+    for ab in aberturas {
+        if ab.len() >= 3 {
+            aneis.push(ab.as_slice());
+        }
+    }
+    let tris_2d = triangular_aneis_2d(&aneis);
+    if tris_2d.is_empty() {
+        return MalhaMundo::default();
+    }
+    let mut sopa: Vec<([V3; 3], [u8; 4], IdAparencia)> = Vec::new();
+    for [p0, p1, p2] in tris_2d {
+        let cross = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
+        if cross.abs() <= 1e-9 {
+            continue;
+        }
+        let (q1, q2) = if cross > 0.0 { (p1, p2) } else { (p2, p1) };
+        // Topo (+Z)
+        sopa.push((
+            [[p0.x, p0.y, z1], [q1.x, q1.y, z1], [q2.x, q2.y, z1]],
+            cor,
+            ap,
+        ));
+        // Base (-Z)
+        sopa.push((
+            [[p0.x, p0.y, z0], [q2.x, q2.y, z0], [q1.x, q1.y, z0]],
+            cor,
+            ap,
+        ));
+    }
+    let mut adicionar_parede = |anel: &[PontoPlanta], anti_horario: bool| {
+        let area = area_assinada_2d(anel);
+        let inverter = if anti_horario { area < 0.0 } else { area > 0.0 };
+        let n = anel.len();
+        for i in 0..n {
+            let (pa, pb) = if inverter {
+                (anel[(i + 1) % n], anel[i])
+            } else {
+                (anel[i], anel[(i + 1) % n])
+            };
+            let a0 = [pa.x, pa.y, z0];
+            let b0 = [pb.x, pb.y, z0];
+            let a1 = [pa.x, pa.y, z1];
+            let b1 = [pb.x, pb.y, z1];
+            sopa.push(([a0, b0, b1], cor, ap));
+            sopa.push(([a0, b1, a1], cor, ap));
+        }
+    };
+    adicionar_parede(contorno, true);
+    for ab in aberturas {
+        if ab.len() >= 3 {
+            adicionar_parede(ab, false);
+        }
+    }
+    MalhaMundo::de_sopa_com_aparencia(sopa)
+}
 
 /// A cor das ferragens de metal (o tubo do cabideiro e os desenhos das dobradiças, corrediças e
 /// puxadores): uma aparência só, a "Metal", criada na primeira vez.
@@ -4103,6 +4412,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let triangulos = vec![Triangulo {
             posicoes: [v[0], v[1], v[2]],
             uvs: None,
+            uv_para_veio: true,
             material: Some(0),
         }];
         let identidade = [
@@ -4342,5 +4652,132 @@ mod testes_texturas_de_decoracao {
         assert_eq!(a.textura_cor, None);
         // A cor do material (0,5 / 0,25 / 0,125 em sRGB) é a que aparece.
         assert_eq!(a.cor_base, [128, 64, 32, 255]);
+    }
+
+    #[test]
+    fn uv_sem_veio_mantem_textura_na_vista() {
+        let (projeto, _, recurso) = projeto_com_decoracoes(1);
+        let mut imp = importada(true);
+        for malha in &mut imp.malhas {
+            for tri in &mut malha.triangulos {
+                tri.uv_para_veio = false;
+            }
+        }
+        let cenas = cenas_com(recurso, imp);
+        let cena = CenaVista::montar(&projeto, &cenas);
+        assert_eq!(cena.texturas.len(), 1);
+        let malha = &cena.objetos[0].malha;
+        assert_eq!(malha.uvs.len(), malha.triangulos.len());
+        let a = cena.aparencia(malha.aparencia_do_triangulo(0)).unwrap();
+        assert_eq!(a.textura_cor, Some(0));
+    }
+
+    #[test]
+    fn cena_monta_pilar_viga_e_laje_com_abertura() {
+        use modelo::{Fase, Laje, Nivel, PerfilPilar, Pilar, PontoPlanta, Projeto, Viga};
+
+        let mut projeto = Projeto::novo("Estruturais 3D");
+        let ((p1, p2, v1, l1), _) = projeto
+            .transacao("estruturais", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 100.0,
+                    pe_direito: 3000.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                let p1 = tx.inserir(Pilar {
+                    nome: "P1".into(),
+                    nivel,
+                    ambiente: None,
+                    material: None,
+                    perfil: PerfilPilar::Retangular {
+                        centro: PontoPlanta::novo(500.0, 500.0),
+                        largura: 200.0,
+                        profundidade: 300.0,
+                        angulo_graus: 0.0,
+                    },
+                    elevacao_base: 0.0,
+                    altura: 3000.0,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                let p2 = tx.inserir(Pilar {
+                    nome: "P2".into(),
+                    nivel,
+                    ambiente: None,
+                    material: None,
+                    perfil: PerfilPilar::Circular {
+                        centro: PontoPlanta::novo(2000.0, 500.0),
+                        raio: 150.0,
+                    },
+                    elevacao_base: 0.0,
+                    altura: 3000.0,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                let v1 = tx.inserir(Viga {
+                    nome: "V1".into(),
+                    nivel,
+                    ambiente: None,
+                    material: None,
+                    inicio: PontoPlanta::novo(500.0, 500.0),
+                    fim: PontoPlanta::novo(2000.0, 500.0),
+                    largura: 200.0,
+                    altura: 400.0,
+                    elevacao_base: 2600.0,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                let l1 = tx.inserir(Laje {
+                    nome: "L1".into(),
+                    nivel,
+                    ambiente: None,
+                    material: None,
+                    contorno: vec![
+                        PontoPlanta::novo(0.0, 0.0),
+                        PontoPlanta::novo(4000.0, 0.0),
+                        PontoPlanta::novo(4000.0, 4000.0),
+                        PontoPlanta::novo(0.0, 4000.0),
+                    ],
+                    aberturas: vec![vec![
+                        PontoPlanta::novo(1000.0, 1000.0),
+                        PontoPlanta::novo(2000.0, 1000.0),
+                        PontoPlanta::novo(2000.0, 2000.0),
+                        PontoPlanta::novo(1000.0, 2000.0),
+                    ]],
+                    elevacao_topo: 3000.0,
+                    espessura: 150.0,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                Ok((p1, p2, v1, l1))
+            })
+            .expect("transacao");
+
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        assert_eq!(cena.objetos.len(), 4);
+        assert!(cena.id_de(ReferenciaObjeto::Pilar { pilar: p1 }).is_some());
+        let obj_p2 = cena
+            .objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Pilar { pilar: p2 })
+            .expect("P2 na cena");
+        assert!(obj_p2.malha.triangulos.len() >= 24 * 4);
+        let obj_v1 = cena
+            .objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Viga { viga: v1 })
+            .expect("V1 na cena");
+        assert!((obj_v1.caixa.min[2] - 2700.0).abs() < 1e-6);
+        assert!((obj_v1.caixa.max[2] - 3100.0).abs() < 1e-6);
+        let obj_l1 = cena
+            .objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Laje { laje: l1 })
+            .expect("L1 na cena");
+        assert!(!obj_l1.malha.triangulos.is_empty());
+        assert!((obj_l1.caixa.min[2] - 2950.0).abs() < 1e-6);
+        assert!((obj_l1.caixa.max[2] - 3100.0).abs() < 1e-6);
     }
 }

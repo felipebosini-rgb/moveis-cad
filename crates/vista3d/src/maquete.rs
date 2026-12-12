@@ -150,6 +150,8 @@ pub fn grupos_da_cena(cena: &CenaVista) -> Vec<u32> {
                 })
             }
             ReferenciaObjeto::Decoracao { .. }
+            | ReferenciaObjeto::Pilar { .. }
+            | ReferenciaObjeto::Viga { .. }
             | ReferenciaObjeto::Laje { .. }
             | ReferenciaObjeto::Cobertura { .. }
             | ReferenciaObjeto::Escada { .. } => {

@@ -46,6 +46,7 @@ fn casa_de_exemplo() -> (Projeto, modelo::Id<Nivel>) {
             ] {
                 tx.inserir(Parede {
                     ambiente: sala,
+                    nivel: None,
                     inicio: PontoPlanta::novo(a.0, a.1),
                     fim: PontoPlanta::novo(b.0, b.1),
                     espessura: 150.0,
@@ -64,18 +65,26 @@ fn casa_de_exemplo() -> (Projeto, modelo::Id<Nivel>) {
             ];
 
             tx.inserir(Laje {
+                nome: "Laje Térreo".into(),
                 nivel: terreo,
+                ambiente: None,
+                material: None,
                 contorno: contorno.clone(),
+                aberturas: Vec::new(),
+                elevacao_topo: 0.0,
                 espessura: 150.0,
-                topo: 0.0,
                 fase: Fase::Existente,
                 etiquetas: Vec::new(),
             });
             tx.inserir(Laje {
+                nome: "Laje Cobertura".into(),
                 nivel: terreo,
+                ambiente: None,
+                material: None,
                 contorno: contorno.clone(),
+                aberturas: Vec::new(),
+                elevacao_topo: 2800.0,
                 espessura: 180.0,
-                topo: 2800.0,
                 fase: Fase::Existente,
                 etiquetas: Vec::new(),
             });

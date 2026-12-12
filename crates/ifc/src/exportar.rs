@@ -87,6 +87,8 @@ pub fn exportar(
     let mut espacos = c.comodos();
     c.pisos(&mut espacos);
     c.forros(&mut espacos);
+    c.pilares();
+    c.vigas();
     c.lajes();
     c.coberturas();
     c.escadas();

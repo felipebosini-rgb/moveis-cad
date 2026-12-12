@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::Etiqueta;
 use crate::catalogo::Material;
+use crate::comodo_de_paredes::detectar_contornos_de_paredes;
 use crate::geometria::{PontoPlanta, area_poligono, perimetro_poligono};
 use crate::id::Id;
 use crate::projeto::{Projeto, VistaProjeto};
@@ -97,7 +98,7 @@ pub struct Piso {
     /// Espessura em mm (não negativa).
     pub espessura: f64,
     /// `None`: o piso cobre o contorno do cômodo inteiro. `Some`: uma região, com as mesmas
-    /// regras de polígono do cômodo.
+    /// regras de polígono do cômodo e contida nele.
     pub contorno: Option<Vec<PontoPlanta>>,
     pub fase: Fase,
     pub etiquetas: Vec<Id<Etiqueta>>,
@@ -120,33 +121,6 @@ pub struct Forro {
     pub contorno: Option<Vec<PontoPlanta>>,
     pub fase: Fase,
     pub etiquetas: Vec<Id<Etiqueta>>,
-}
-
-/// Laje estrutural (`IfcSlab`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Laje {
-    pub nivel: Id<Nivel>,
-    /// Contorno fechado na planta, em mm (mesmas regras de polígono simples do [`Comodo`]).
-    pub contorno: Vec<PontoPlanta>,
-    /// Espessura da laje em mm (entre 80 e 400 mm), medida para baixo a partir do `topo`.
-    pub espessura: f64,
-    /// Cota do topo da laje em relação ao piso do nível, em mm (`0.0` = laje de piso;
-    /// `pe_direito` = laje de teto).
-    pub topo: f64,
-    pub fase: Fase,
-    pub etiquetas: Vec<Id<Etiqueta>>,
-}
-
-impl Laje {
-    /// Área da laje em mm², calculada do contorno.
-    pub fn area(&self) -> f64 {
-        area_poligono(&self.contorno)
-    }
-
-    /// Área da laje em m².
-    pub fn area_m2(&self) -> f64 {
-        self.area() / MM2_POR_M2
-    }
 }
 
 /// Uma água (plano inclinado) de uma [`Cobertura`].
@@ -494,6 +468,33 @@ impl VistaProjeto<'_> {
         let c = self.obter(comodo)?;
         Some(area_poligono(regiao.unwrap_or(&c.contorno)))
     }
+
+    /// Detecta os contornos fechados de cômodos delimitados pelas paredes ativas
+    /// (`fase != Fase::Demolir`) de um [`Ambiente`].
+    pub fn detectar_contornos_de_ambiente(self, ambiente: Id<Ambiente>) -> Vec<Vec<PontoPlanta>> {
+        let segmentos: Vec<(PontoPlanta, PontoPlanta)> = self
+            .paredes()
+            .iter()
+            .filter(|(_, p)| p.ambiente == ambiente && p.fase != Fase::Demolir)
+            .map(|(_, p)| (p.inicio, p.fim))
+            .collect();
+        detectar_contornos_de_paredes(&segmentos)
+    }
+
+    /// Nível efetivo da parede: o próprio [`Parede::nivel`] ou, se `None`, o do seu
+    /// [`Ambiente`]. `None` se a parede (ou o ambiente) não existir ou estiver no nível
+    /// implícito.
+    pub fn nivel_efetivo_parede(self, parede: Id<Parede>) -> Option<Id<Nivel>> {
+        let p = self.obter(parede)?;
+        self.nivel_da_parede(p)
+    }
+
+    /// Nível efetivo de uma [`Parede`] (próprio ou herdado do ambiente).
+    pub fn nivel_da_parede(self, parede: &Parede) -> Option<Id<Nivel>> {
+        parede
+            .nivel
+            .or_else(|| self.obter(parede.ambiente).and_then(|a| a.nivel))
+    }
 }
 
 impl Projeto {
@@ -520,6 +521,194 @@ impl Projeto {
     /// Área efetiva do forro em mm² (ver [`VistaProjeto::area_efetiva_forro`]).
     pub fn area_efetiva_forro(&self, forro: Id<Forro>) -> Option<f64> {
         self.vista().area_efetiva_forro(forro)
+    }
+
+    /// Detecta os contornos fechados de cômodos pelas paredes de um [`Ambiente`] (ver
+    /// [`VistaProjeto::detectar_contornos_de_ambiente`]).
+    pub fn detectar_contornos_de_ambiente(&self, ambiente: Id<Ambiente>) -> Vec<Vec<PontoPlanta>> {
+        self.vista().detectar_contornos_de_ambiente(ambiente)
+    }
+
+    /// Nível efetivo da parede (ver [`VistaProjeto::nivel_efetivo_parede`]).
+    pub fn nivel_efetivo_parede(&self, parede: Id<Parede>) -> Option<Id<Nivel>> {
+        self.vista().nivel_efetivo_parede(parede)
+    }
+}
+
+/// Seção transversal de um [`Pilar`] na planta, em milímetros.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum PerfilPilar {
+    /// Pilar retangular ou quadrado centrado em `centro`, com `largura` ao longo do eixo local X
+    /// (rotacionado de `angulo_graus` no sentido anti-horário) e `profundidade` ao longo do Y local.
+    Retangular {
+        centro: PontoPlanta,
+        largura: f64,
+        profundidade: f64,
+        #[serde(default)]
+        angulo_graus: f64,
+    },
+    /// Pilar circular centrado em `centro`.
+    Circular { centro: PontoPlanta, raio: f64 },
+}
+
+impl PerfilPilar {
+    /// Centro da seção na planta, em mm.
+    pub fn centro(&self) -> PontoPlanta {
+        match *self {
+            Self::Retangular { centro, .. } | Self::Circular { centro, .. } => centro,
+        }
+    }
+
+    /// Área da seção transversal em mm².
+    pub fn area(&self) -> f64 {
+        match *self {
+            Self::Retangular {
+                largura,
+                profundidade,
+                ..
+            } => largura * profundidade,
+            Self::Circular { raio, .. } => std::f64::consts::PI * raio * raio,
+        }
+    }
+}
+
+/// Pilar estrutural da obra (`IfcColumn`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pilar {
+    pub nome: String,
+    pub nivel: Id<Nivel>,
+    pub ambiente: Option<Id<Ambiente>>,
+    pub material: Option<Id<Material>>,
+    pub perfil: PerfilPilar,
+    /// Cota da base do pilar em relação ao piso do nível, em mm (finita; padrão 0,0).
+    pub elevacao_base: f64,
+    /// Altura do pilar da base ao topo, em mm (maior que zero).
+    pub altura: f64,
+    pub fase: Fase,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+impl Pilar {
+    /// Área da seção transversal em mm².
+    pub fn area_secao(&self) -> f64 {
+        self.perfil.area()
+    }
+
+    /// Volume bruto em mm³.
+    pub fn volume(&self) -> f64 {
+        self.area_secao() * self.altura
+    }
+
+    /// Os quatro cantos do pilar retangular na planta, ou `None` para pilar circular.
+    pub fn cantos_retangulo(&self) -> Option<[PontoPlanta; 4]> {
+        let PerfilPilar::Retangular {
+            centro,
+            largura,
+            profundidade,
+            angulo_graus,
+        } = self.perfil
+        else {
+            return None;
+        };
+        let rad = angulo_graus.to_radians();
+        let (s, c) = rad.sin_cos();
+        let ml = largura * 0.5;
+        let mp = profundidade * 0.5;
+        let locais = [(-ml, -mp), (ml, -mp), (ml, mp), (-ml, mp)];
+        Some(locais.map(|(lx, ly)| {
+            PontoPlanta::novo(centro.x + lx * c - ly * s, centro.y + lx * s + ly * c)
+        }))
+    }
+}
+
+/// Viga estrutural da obra (`IfcBeam`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Viga {
+    pub nome: String,
+    pub nivel: Id<Nivel>,
+    pub ambiente: Option<Id<Ambiente>>,
+    pub material: Option<Id<Material>>,
+    pub inicio: PontoPlanta,
+    pub fim: PontoPlanta,
+    /// Largura da seção transversal em planta, em mm (maior que zero).
+    pub largura: f64,
+    /// Altura da seção transversal na vertical, em mm (maior que zero).
+    pub altura: f64,
+    /// Cota da face inferior da viga em relação ao piso do nível, em mm (finita).
+    pub elevacao_base: f64,
+    pub fase: Fase,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+impl Viga {
+    /// Comprimento do eixo da viga em planta, em mm.
+    pub fn comprimento(&self) -> f64 {
+        (self.fim.x - self.inicio.x).hypot(self.fim.y - self.inicio.y)
+    }
+
+    /// Volume bruto em mm³.
+    pub fn volume(&self) -> f64 {
+        self.comprimento() * self.largura * self.altura
+    }
+
+    /// Os quatro cantos da projeção em planta da viga.
+    pub fn cantos_planta(&self) -> Option<[PontoPlanta; 4]> {
+        let dx = self.fim.x - self.inicio.x;
+        let dy = self.fim.y - self.inicio.y;
+        let comp = dx.hypot(dy);
+        if comp <= crate::geometria::TOLERANCIA_POLIGONO {
+            return None;
+        }
+        let nx = -dy / comp * (self.largura * 0.5);
+        let ny = dx / comp * (self.largura * 0.5);
+        Some([
+            PontoPlanta::novo(self.inicio.x - nx, self.inicio.y - ny),
+            PontoPlanta::novo(self.fim.x - nx, self.fim.y - ny),
+            PontoPlanta::novo(self.fim.x + nx, self.fim.y + ny),
+            PontoPlanta::novo(self.inicio.x + nx, self.inicio.y + ny),
+        ])
+    }
+}
+
+/// Laje estrutural da obra (`IfcSlab`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Laje {
+    pub nome: String,
+    pub nivel: Id<Nivel>,
+    pub ambiente: Option<Id<Ambiente>>,
+    pub material: Option<Id<Material>>,
+    /// Contorno externo fechado na planta, em mm (polígono simples).
+    pub contorno: Vec<PontoPlanta>,
+    /// Aberturas internas (furos, caixas de escada, shafts) na planta, cada uma como polígono
+    /// simples. Omitido do JSON quando vazio.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aberturas: Vec<Vec<PontoPlanta>>,
+    /// Cota da face superior da laje em relação ao piso do nível, em mm (finita; ex.: 0,0 para laje
+    /// do pavimento ou `pe_direito` para laje de cobertura do nível).
+    pub elevacao_topo: f64,
+    /// Espessura da laje para baixo a partir de `elevacao_topo`, em mm (maior que zero).
+    pub espessura: f64,
+    pub fase: Fase,
+    pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+impl Laje {
+    /// Área líquida em planta em mm² (contorno externo menos aberturas internas).
+    pub fn area(&self) -> f64 {
+        let bruta = area_poligono(&self.contorno);
+        let furos: f64 = self.aberturas.iter().map(|a| area_poligono(a)).sum();
+        (bruta - furos).max(0.0)
+    }
+
+    /// Área líquida em m².
+    pub fn area_m2(&self) -> f64 {
+        self.area() / MM2_POR_M2
+    }
+
+    /// Volume líquido em mm³.
+    pub fn volume(&self) -> f64 {
+        self.area() * self.espessura
     }
 }
 

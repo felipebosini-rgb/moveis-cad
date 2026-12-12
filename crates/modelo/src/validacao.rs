@@ -32,12 +32,14 @@ use crate::catalogo::{
 };
 use crate::chapa::Chapa;
 use crate::chave::{Chave, ChaveFerragem};
+use crate::construcao::PerfilPilar;
 use crate::desenho2d::{Documento2D, Entidade2D, Forma2D, mesmo_nome};
 use crate::diferenca::{AlteracaoDesenho, DiferencaDocumento, DiferencaLista};
 use crate::erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 use crate::geometria::{
     COORDENADA_MAXIMA, DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples,
 };
+use crate::geometria::{poligono_contido_em, poligonos_se_sobrepoem};
 use crate::id::Id;
 use crate::malha::{MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha};
 use crate::medida::Medida;
@@ -104,6 +106,8 @@ fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
     v.comodos()?;
     v.pisos()?;
     v.forros()?;
+    v.pilares()?;
+    v.vigas()?;
     v.lajes()?;
     v.coberturas()?;
     v.escadas()?;
@@ -1173,6 +1177,14 @@ impl Validador<'_> {
             obra(o, "espessura", p.espessura)?;
             if let Some(pontos) = &p.contorno {
                 contorno(o, "contorno", pontos)?;
+                if let Some(comodo) = d.comodos.obter(p.comodo)
+                    && !poligono_contido_em(pontos, &comodo.contorno)
+                {
+                    return Err(Erro::RegiaoForaDoComodo {
+                        objeto: o,
+                        comodo: p.comodo,
+                    });
+                }
             }
             referencias(d, o, "etiquetas", &p.etiquetas)?;
         }
@@ -1191,6 +1203,14 @@ impl Validador<'_> {
             obra(o, "espessura", f.espessura)?;
             if let Some(pontos) = &f.contorno {
                 contorno(o, "contorno", pontos)?;
+                if let Some(comodo) = d.comodos.obter(f.comodo)
+                    && !poligono_contido_em(pontos, &comodo.contorno)
+                {
+                    return Err(Erro::RegiaoForaDoComodo {
+                        objeto: o,
+                        comodo: f.comodo,
+                    });
+                }
             }
             referencias(d, o, "etiquetas", &f.etiquetas)?;
             // O comodo e o nivel dele já foram conferidos (cômodos antes de forros).
@@ -1204,27 +1224,6 @@ impl Validador<'_> {
                     pe_direito,
                 });
             }
-        }
-        Ok(())
-    }
-
-    fn lajes(&self) -> R {
-        let d = self.d;
-        for (id, l) in d.lajes.iter() {
-            let o = IdQualquer::de(id);
-            referencia(d, o, "nivel", l.nivel)?;
-            contorno(o, "contorno", &l.contorno)?;
-            finito(o, "espessura", l.espessura)?;
-            if !(80.0..=400.0).contains(&l.espessura) {
-                return Err(Erro::ForaDaFaixa {
-                    objeto: o,
-                    campo: "espessura".into(),
-                    minimo: 80.0,
-                    maximo: 400.0,
-                });
-            }
-            finito(o, "topo", l.topo)?;
-            referencias(d, o, "etiquetas", &l.etiquetas)?;
         }
         Ok(())
     }
@@ -1426,11 +1425,111 @@ impl Validador<'_> {
         Ok(())
     }
 
+    fn pilares(&self) -> R {
+        let d = self.d;
+        for (id, p) in d.pilares.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", p.nivel)?;
+            if let Some(a) = p.ambiente {
+                referencia(d, o, "ambiente", a)?;
+            }
+            if let Some(m) = p.material {
+                referencia(d, o, "material", m)?;
+            }
+            match p.perfil {
+                PerfilPilar::Retangular {
+                    centro,
+                    largura,
+                    profundidade,
+                    angulo_graus,
+                } => {
+                    finitos(o, "perfil.centro", &[centro.x, centro.y])?;
+                    obra_positiva(o, "perfil.largura", largura)?;
+                    obra_positiva(o, "perfil.profundidade", profundidade)?;
+                    finito(o, "perfil.angulo_graus", angulo_graus)?;
+                }
+                PerfilPilar::Circular { centro, raio } => {
+                    finitos(o, "perfil.centro", &[centro.x, centro.y])?;
+                    obra_positiva(o, "perfil.raio", raio)?;
+                }
+            }
+            finito(o, "elevacao_base", p.elevacao_base)?;
+            obra_positiva(o, "altura", p.altura)?;
+            referencias(d, o, "etiquetas", &p.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn vigas(&self) -> R {
+        let d = self.d;
+        for (id, v) in d.vigas.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", v.nivel)?;
+            if let Some(a) = v.ambiente {
+                referencia(d, o, "ambiente", a)?;
+            }
+            if let Some(m) = v.material {
+                referencia(d, o, "material", m)?;
+            }
+            finitos(o, "inicio", &[v.inicio.x, v.inicio.y])?;
+            finitos(o, "fim", &[v.fim.x, v.fim.y])?;
+            let comp = (v.fim.x - v.inicio.x).hypot(v.fim.y - v.inicio.y);
+            obra_positiva(o, "comprimento", comp)?;
+            obra_positiva(o, "largura", v.largura)?;
+            obra_positiva(o, "altura", v.altura)?;
+            finito(o, "elevacao_base", v.elevacao_base)?;
+            referencias(d, o, "etiquetas", &v.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    fn lajes(&self) -> R {
+        let d = self.d;
+        for (id, l) in d.lajes.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "nivel", l.nivel)?;
+            if let Some(a) = l.ambiente {
+                referencia(d, o, "ambiente", a)?;
+            }
+            if let Some(m) = l.material {
+                referencia(d, o, "material", m)?;
+            }
+            contorno(o, "contorno", &l.contorno)?;
+            for (i, ab) in l.aberturas.iter().enumerate() {
+                contorno(o, &format!("aberturas[{i}]"), ab)?;
+                if !poligono_contido_em(ab, &l.contorno) {
+                    return Err(Erro::AberturaForaDaLaje {
+                        objeto: o,
+                        indice: i,
+                    });
+                }
+            }
+            for i in 0..l.aberturas.len() {
+                for j in (i + 1)..l.aberturas.len() {
+                    if poligonos_se_sobrepoem(&l.aberturas[i], &l.aberturas[j]) {
+                        return Err(Erro::AberturasDaLajeSeSobrepoem {
+                            objeto: o,
+                            primeira: i,
+                            segunda: j,
+                        });
+                    }
+                }
+            }
+            finito(o, "elevacao_topo", l.elevacao_topo)?;
+            obra_positiva(o, "espessura", l.espessura)?;
+            referencias(d, o, "etiquetas", &l.etiquetas)?;
+        }
+        Ok(())
+    }
+
     fn paredes(&self) -> R {
         let d = self.d;
         for (id, p) in d.paredes.iter() {
             let o = IdQualquer::de(id);
             referencia(d, o, "ambiente", p.ambiente)?;
+            if let Some(nivel) = p.nivel {
+                referencia(d, o, "nivel", nivel)?;
+            }
             finitos(o, "inicio", &[p.inicio.x, p.inicio.y])?;
             finitos(o, "fim", &[p.fim.x, p.fim.y])?;
             obra(o, "espessura", p.espessura)?;

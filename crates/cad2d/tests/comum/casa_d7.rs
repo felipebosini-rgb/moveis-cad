@@ -60,6 +60,7 @@ pub fn montar_casa_d7() -> CasaD7 {
 
             let parede = |amb: Id<Ambiente>, alt: f64, a: (f64, f64), b: (f64, f64)| Parede {
                 ambiente: amb,
+                nivel: None,
                 inicio: PontoPlanta::novo(a.0, a.1),
                 fim: PontoPlanta::novo(b.0, b.1),
                 espessura: 150.0,
@@ -227,18 +228,26 @@ pub fn montar_casa_d7() -> CasaD7 {
 
             // 2 Lajes.
             tx.inserir(Laje {
+                nome: "Laje Térreo".into(),
                 nivel: terreo,
+                ambiente: None,
+                material: None,
                 contorno: ret(0.0, 0.0, 8000.0, 6000.0),
+                aberturas: vec![],
+                elevacao_topo: 0.0,
                 espessura: 150.0,
-                topo: 0.0,
                 fase: Fase::Existente,
                 etiquetas: vec![],
             });
             tx.inserir(Laje {
+                nome: "Laje Superior".into(),
                 nivel: superior,
+                ambiente: None,
+                material: None,
                 contorno: ret(0.0, 0.0, 8000.0, 6000.0),
+                aberturas: vec![],
+                elevacao_topo: 0.0,
                 espessura: 150.0,
-                topo: 0.0,
                 fase: Fase::Existente,
                 etiquetas: vec![],
             });

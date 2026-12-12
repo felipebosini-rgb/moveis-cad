@@ -47,6 +47,9 @@ pub(super) struct Retangulo {
     pub y1: f64,
 }
 
+/// Contorno externo e lista de furos internos de um perfil 2D.
+pub(super) type PerfilComVazios = (Vec<[f64; 3]>, Vec<Vec<[f64; 3]>>);
+
 impl Contexto<'_> {
     /// Os itens da representação de identificador `identificador` do elemento (`None` se ele não
     /// tem essa representação). Mais de uma representação com esse nome é `VariosItensNoCorpo`.
@@ -159,7 +162,7 @@ impl Contexto<'_> {
 
     /// Pontos de um perfil no plano XY do próprio perfil (z zero), em mm. Retângulo vira quatro
     /// cantos; polilinha fechada vira os pontos sem repetir o primeiro.
-    fn perfil(&mut self, id: u32) -> Result<Vec<[f64; 3]>, MotivoReferencia> {
+    pub(super) fn perfil(&mut self, id: u32) -> Result<Vec<[f64; 3]>, MotivoReferencia> {
         let tipo = self.tipo_de(id).unwrap_or_default();
         let e = self
             .decodificar(id)
@@ -216,6 +219,117 @@ impl Contexto<'_> {
                 Ok(pontos)
             }
             outro => Err(MotivoReferencia::PerfilNaoSuportado(outro.to_string())),
+        }
+    }
+
+    /// Lê um perfil circular (`IFCCIRCLEPROFILEDEF`), retornando `(centro_2d, raio_mm)`.
+    pub(super) fn perfil_circular(&mut self, id: u32) -> Result<([f64; 2], f64), MotivoReferencia> {
+        let tipo = self.tipo_de(id).unwrap_or_default();
+        if tipo != "IFCCIRCLEPROFILEDEF" {
+            return Err(MotivoReferencia::PerfilNaoSuportado(tipo));
+        }
+        let e = self
+            .decodificar(id)
+            .ok_or_else(|| MotivoReferencia::PerfilNaoSuportado(tipo.clone()))?;
+        let raio = e.get_float(3).ok_or(MotivoReferencia::DimensaoNula)? * self.mm;
+        if !raio.is_finite() {
+            return Err(MotivoReferencia::ValorNaoFinito);
+        }
+        if raio <= 0.0 {
+            return Err(MotivoReferencia::DimensaoNula);
+        }
+        if raio > COORDENADA_MAXIMA {
+            return Err(MotivoReferencia::CoordenadaForaDoLimite);
+        }
+        let posicao = match e.get_ref(2) {
+            Some(p) => self.eixos_2d(p)?,
+            None => Transformacao::IDENTIDADE,
+        };
+        Ok(([posicao.t[0], posicao.t[1]], raio))
+    }
+
+    /// Lê um perfil retangular (`IFCRECTANGLEPROFILEDEF`) com seu placement 2D e dimensões (x, y) em mm.
+    pub(super) fn perfil_retangular(
+        &mut self,
+        id: u32,
+    ) -> Result<(Transformacao, f64, f64), MotivoReferencia> {
+        let tipo = self.tipo_de(id).unwrap_or_default();
+        if tipo != "IFCRECTANGLEPROFILEDEF" {
+            return Err(MotivoReferencia::PerfilNaoSuportado(tipo));
+        }
+        let e = self
+            .decodificar(id)
+            .ok_or_else(|| MotivoReferencia::PerfilNaoSuportado(tipo.clone()))?;
+        let x = e.get_float(3).ok_or(MotivoReferencia::DimensaoNula)? * self.mm;
+        let y = e.get_float(4).ok_or(MotivoReferencia::DimensaoNula)? * self.mm;
+        if !(x.is_finite() && y.is_finite()) {
+            return Err(MotivoReferencia::ValorNaoFinito);
+        }
+        if x <= 0.0 || y <= 0.0 {
+            return Err(MotivoReferencia::DimensaoNula);
+        }
+        if x > COORDENADA_MAXIMA || y > COORDENADA_MAXIMA {
+            return Err(MotivoReferencia::CoordenadaForaDoLimite);
+        }
+        let posicao = match e.get_ref(2) {
+            Some(p) => self.eixos_2d(p)?,
+            None => Transformacao::IDENTIDADE,
+        };
+        Ok((posicao, x, y))
+    }
+
+    /// Lê os pontos de uma polilinha fechada (`IFCPOLYLINE`) no plano XY (z zero), em mm.
+    pub(super) fn polilinha_2d(
+        &mut self,
+        curva_id: u32,
+    ) -> Result<Vec<[f64; 3]>, MotivoReferencia> {
+        let curva_tipo = self.tipo_de(curva_id).unwrap_or_default();
+        if curva_tipo != "IFCPOLYLINE" {
+            return Err(MotivoReferencia::PerfilNaoSuportado(curva_tipo));
+        }
+        let curva = self
+            .decodificar(curva_id)
+            .ok_or_else(|| MotivoReferencia::PerfilNaoSuportado(curva_tipo.clone()))?;
+        let ids = curva.get_refs(0).unwrap_or_default();
+        if ids.len() > self.opcoes.pontos_maximos_polilinha {
+            return Err(MotivoReferencia::PolilinhaComPontosDemais);
+        }
+        let mut pontos = Vec::with_capacity(ids.len());
+        for p in ids {
+            let ponto = self.ponto_2d(p).ok_or(MotivoReferencia::ValorNaoFinito)?;
+            if ponto.iter().any(|v| v.abs() > COORDENADA_MAXIMA) {
+                return Err(MotivoReferencia::CoordenadaForaDoLimite);
+            }
+            pontos.push([ponto[0], ponto[1], 0.0]);
+        }
+        if pontos.len() >= 2 && pontos.first() == pontos.last() {
+            pontos.pop();
+        }
+        Ok(pontos)
+    }
+
+    /// Lê um perfil fechado com ou sem vazios (`IFCARBITRARYPROFILEDEFWITHVOIDS`,
+    /// `IFCARBITRARYCLOSEDPROFILEDEF` ou `IFCRECTANGLEPROFILEDEF`), retornando `(externo, furos)`.
+    pub(super) fn perfil_com_vazios(
+        &mut self,
+        id: u32,
+    ) -> Result<PerfilComVazios, MotivoReferencia> {
+        let tipo = self.tipo_de(id).unwrap_or_default();
+        if tipo == "IFCARBITRARYPROFILEDEFWITHVOIDS" {
+            let e = self
+                .decodificar(id)
+                .ok_or_else(|| MotivoReferencia::PerfilNaoSuportado(tipo.clone()))?;
+            let ext_id = e
+                .get_ref(2)
+                .ok_or_else(|| MotivoReferencia::PerfilNaoSuportado(tipo.clone()))?;
+            let externo = self.polilinha_2d(ext_id)?;
+            let mut furos = Vec::new();
+            for furo_id in e.get_refs(3).unwrap_or_default() {
+                furos.push(self.polilinha_2d(furo_id)?);
+            }
+            Ok((externo, furos))
+        } else {
+            Ok((self.perfil(id)?, Vec::new()))
         }
     }
 }

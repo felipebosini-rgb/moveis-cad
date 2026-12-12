@@ -36,6 +36,7 @@ fn chapa() -> Vec<Triangulo> {
             t.push(Triangulo {
                 posicoes,
                 uvs: None,
+                uv_para_veio: true,
                 material: None,
             });
         }

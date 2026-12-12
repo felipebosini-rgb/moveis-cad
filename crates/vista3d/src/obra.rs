@@ -7,44 +7,14 @@ use modelo::{
 use crate::cena::{Aparencia, CenaVista, MalhaMundo, PapelIa, ReferenciaObjeto, TipoIa};
 use crate::matematica::V3;
 
-const COR_LAJE: [u8; 4] = [185, 185, 180, 255];
 const COR_COBERTURA: [u8; 4] = [155, 86, 62, 255];
 const COR_PLATIBANDA: [u8; 4] = [212, 208, 200, 255];
 const COR_ESCADA: [u8; 4] = [196, 188, 174, 255];
 const ESPESSURA_TELHADO_MM: f64 = 120.0;
 const ESPESSURA_PLATIBANDA_MM: f64 = 150.0;
 
-/// Acrescenta todas as lajes, coberturas e escadas do projeto à cena 3D.
+/// Acrescenta todas as coberturas e escadas do projeto à cena 3D (lajes são geradas em `cena.rs`).
 pub(crate) fn acrescentar_objetos_de_obra(cena: &mut CenaVista, projeto: &Projeto) {
-    if !projeto.lajes().is_empty() {
-        let ap_laje = cena.adicionar_aparencia(Aparencia::opaca(
-            "Concreto (laje)",
-            [185, 185, 180],
-            0.85,
-            0.0,
-        ));
-        for (id, laje) in projeto.lajes().iter() {
-            let Some(nivel) = projeto.obter(laje.nivel) else {
-                continue;
-            };
-            let z_topo = nivel.elevacao + laje.topo;
-            let z_base = z_topo - laje.espessura;
-            let malha =
-                extrudir_poligono(&laje.contorno, z_base, z_topo, COR_LAJE).com_aparencia(ap_laje);
-            if malha.triangulos.is_empty() {
-                continue;
-            }
-            let oid = cena.adicionar(ReferenciaObjeto::Laje { laje: id }, "Laje".into(), malha);
-            cena.definir_papel(
-                oid,
-                PapelIa {
-                    grupo: "Laje".into(),
-                    tipo: TipoIa::Ambiente,
-                },
-            );
-        }
-    }
-
     if !projeto.coberturas().is_empty() {
         let ap_cobertura =
             cena.adicionar_aparencia(Aparencia::opaca("Cobertura", [155, 86, 62], 0.78, 0.0));

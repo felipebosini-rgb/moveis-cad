@@ -315,6 +315,7 @@ mod testes {
         Triangulo {
             posicoes: [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, c * 10.0, s * 10.0]],
             uvs: None,
+            uv_para_veio: true,
             material: None,
         }
     }
@@ -383,6 +384,7 @@ mod testes {
         let lasca = Triangulo {
             posicoes: [[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [50.0, 0.0, 0.01]],
             uvs: None,
+            uv_para_veio: true,
             material: None,
         };
         let triangulos = [boa, lasca];

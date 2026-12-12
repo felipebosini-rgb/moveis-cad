@@ -192,6 +192,8 @@ pub fn gerar_planta(projeto: &Projeto, escopo: Escopo, parametros: &ParametrosVi
             }
         }
     }
+    // Objetos estruturais (pilares, vigas e lajes).
+    desenhar_estruturais(&mut c, projeto, nivel);
     // Escadas e rampas.
     super::obra::desenhar_escadas_na_planta(&mut c, projeto, nivel);
     // Pontos de instalação (NBR 5444).
@@ -211,6 +213,70 @@ pub fn gerar_planta(projeto: &Projeto, escopo: Escopo, parametros: &ParametrosVi
         aberturas: n_aberturas,
         moveis: n_moveis,
         cotas,
+    }
+}
+
+/// Desenha pilares, vigas e lajes do nível em planta.
+fn desenhar_estruturais(
+    c: &mut Construtor<'_>,
+    projeto: &Projeto,
+    nivel: Option<Id<modelo::Nivel>>,
+) {
+    for (id, pilar) in projeto.pilares().iter() {
+        if !nivel.is_none_or(|n| n == pilar.nivel) {
+            continue;
+        }
+        let camada = camada_da_parede(pilar.fase);
+        let ident = c.id(id.uuid(), "pilar", 0);
+        if let Some(cantos) = pilar.cantos_retangulo() {
+            let pts: Vec<P> = cantos.iter().map(|pt| (pt.x, pt.y)).collect();
+            c.polilinha(ident, camada, &pts, true);
+        } else if let modelo::PerfilPilar::Circular { centro, raio } = pilar.perfil {
+            let segmentos = 24usize;
+            let pts: Vec<P> = (0..segmentos)
+                .map(|i| {
+                    let a = (i as f64) * std::f64::consts::TAU / (segmentos as f64);
+                    (centro.x + raio * a.cos(), centro.y + raio * a.sin())
+                })
+                .collect();
+            c.polilinha(ident, camada, &pts, true);
+        }
+    }
+    for (id, viga) in projeto.vigas().iter() {
+        if !nivel.is_none_or(|n| n == viga.nivel) {
+            continue;
+        }
+        if let Some(cantos) = viga.cantos_planta() {
+            let pts: Vec<P> = cantos.iter().map(|pt| (pt.x, pt.y)).collect();
+            let ident = c.id(id.uuid(), "viga", 0);
+            c.polilinha(ident, camada_da_estrutura_acima(viga.fase), &pts, true);
+        }
+    }
+    for (id, laje) in projeto.lajes().iter() {
+        if !nivel.is_none_or(|n| n == laje.nivel) {
+            continue;
+        }
+        let camada = camada_da_estrutura_acima(laje.fase);
+        if laje.contorno.len() >= 3 {
+            let pts: Vec<P> = laje.contorno.iter().map(|pt| (pt.x, pt.y)).collect();
+            let ident = c.id(id.uuid(), "laje", 0);
+            c.polilinha(ident, camada, &pts, true);
+        }
+        for (i, ab) in laje.aberturas.iter().enumerate() {
+            if ab.len() >= 3 {
+                let pts: Vec<P> = ab.iter().map(|pt| (pt.x, pt.y)).collect();
+                let ident = c.id(id.uuid(), "laje_abertura", i as u32);
+                c.polilinha(ident, camada, &pts, true);
+            }
+        }
+    }
+}
+
+fn camada_da_estrutura_acima(f: Fase) -> &'static str {
+    match f {
+        Fase::Existente => camadas::LAJE,
+        Fase::Demolir => camadas::PAREDE_DEMOLIR,
+        Fase::Construir => camadas::PAREDE_CONSTRUIR,
     }
 }
 
@@ -901,5 +967,73 @@ mod testes_do_canto_diagonal {
         assert!(!gira_fora_de_90(&Transformacao::rotacao_z(180.0)));
         assert!(gira_fora_de_90(&Transformacao::rotacao_z(45.0)));
         assert!(gira_fora_de_90(&Transformacao::rotacao_z(-45.0)));
+    }
+
+    #[test]
+    fn planta_desenha_pilar_viga_e_laje() {
+        let mut p = Projeto::novo("Estrutural");
+        let (n, _) = p
+            .transacao("add", |tx| {
+                let n = tx.inserir(modelo::Nivel {
+                    nome: "Térreo".to_owned(),
+                    elevacao: 0.0,
+                    pe_direito: 3000.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                tx.inserir(modelo::Pilar {
+                    nome: "P1".to_owned(),
+                    nivel: n,
+                    ambiente: None,
+                    material: None,
+                    perfil: modelo::PerfilPilar::Circular {
+                        centro: modelo::PontoPlanta::novo(500.0, 500.0),
+                        raio: 150.0,
+                    },
+                    altura: 3000.0,
+                    elevacao_base: 0.0,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                tx.inserir(modelo::Viga {
+                    nome: "V1".to_owned(),
+                    nivel: n,
+                    ambiente: None,
+                    material: None,
+                    inicio: modelo::PontoPlanta::novo(0.0, 500.0),
+                    fim: modelo::PontoPlanta::novo(3000.0, 500.0),
+                    largura: 200.0,
+                    altura: 400.0,
+                    elevacao_base: 2600.0,
+                    fase: Fase::Construir,
+                    etiquetas: Vec::new(),
+                });
+                tx.inserir(modelo::Laje {
+                    nome: "L1".to_owned(),
+                    nivel: n,
+                    ambiente: None,
+                    material: None,
+                    contorno: vec![
+                        modelo::PontoPlanta::novo(0.0, 0.0),
+                        modelo::PontoPlanta::novo(3000.0, 0.0),
+                        modelo::PontoPlanta::novo(3000.0, 2000.0),
+                        modelo::PontoPlanta::novo(0.0, 2000.0),
+                    ],
+                    aberturas: vec![vec![
+                        modelo::PontoPlanta::novo(1000.0, 500.0),
+                        modelo::PontoPlanta::novo(1500.0, 500.0),
+                        modelo::PontoPlanta::novo(1500.0, 1000.0),
+                        modelo::PontoPlanta::novo(1000.0, 1000.0),
+                    ]],
+                    elevacao_topo: 3000.0,
+                    espessura: 120.0,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                Ok(n)
+            })
+            .unwrap();
+        let vista = gerar_planta(&p, Escopo::Nivel(Some(n)), &ParametrosVista::default());
+        assert!(vista.documento.modelo.len() >= 4);
     }
 }

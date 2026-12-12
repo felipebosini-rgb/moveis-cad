@@ -22,6 +22,7 @@ use super::erro::ErroCollada;
 use super::geometria::{GeometriaLida, Orcamento, TrianguloLido, ler_geometria};
 use super::materiais::Materiais;
 use super::xml::{self, Indice, nome_local, numeros_exatos};
+use crate::Acompanhamento;
 use crate::cena::matriz::{IDENTIDADE, de_trs, multiplicar};
 use crate::cena::{ErroCena, Malha, NoBruto, Opcoes, ProblemaHierarquia};
 use roxmltree::{Node, NodeId};
@@ -64,7 +65,8 @@ struct Passo {
 pub(super) struct Construtor<'x, 'a, 'i> {
     indice: &'x Indice<'a, 'i>,
     max_nos: usize,
-    orcamento: Orcamento,
+    orcamento: Orcamento<'x>,
+    acomp: &'x Acompanhamento,
     preparados: Vec<NoPreparado<'a, 'i>>,
     preparado_por_xml: HashMap<NodeId, usize>,
     ativos: HashSet<NodeId>,
@@ -84,11 +86,16 @@ pub(super) struct Construtor<'x, 'a, 'i> {
 }
 
 impl<'x, 'a, 'i: 'a> Construtor<'x, 'a, 'i> {
-    pub(super) fn novo(indice: &'x Indice<'a, 'i>, opcoes: &Opcoes) -> Self {
+    pub(super) fn novo(
+        indice: &'x Indice<'a, 'i>,
+        opcoes: &Opcoes,
+        acomp: &'x Acompanhamento,
+    ) -> Self {
         Self {
             indice,
             max_nos: opcoes.limites.max_nos,
-            orcamento: Orcamento::novo(opcoes.limites.max_triangulos_lidos),
+            orcamento: Orcamento::novo(opcoes.limites.max_triangulos_lidos, acomp),
+            acomp,
             preparados: Vec::new(),
             preparado_por_xml: HashMap::new(),
             ativos: HashSet::new(),
@@ -228,7 +235,10 @@ impl<'x, 'a, 'i: 'a> Construtor<'x, 'a, 'i> {
         self.orcamento.malha(lida.triangulos.len())?;
         let mut triangulos = Vec::with_capacity(lida.triangulos.len());
         let mut ambigua = false;
-        for t in &lida.triangulos {
+        for (k, t) in lida.triangulos.iter().enumerate() {
+            if k & 4095 == 0 && self.acomp.cancelado() {
+                return Err(ErroCollada::Cena(ErroCena::Cancelado));
+            }
             let ligado = t.simbolo.map(|s| chave.1[s]);
             let material = ligado.map(|(m, _)| m);
             let uvs = match ligado {
@@ -242,6 +252,7 @@ impl<'x, 'a, 'i: 'a> Construtor<'x, 'a, 'i> {
             triangulos.push(crate::candidatas::Triangulo {
                 posicoes: t.posicoes,
                 uvs,
+                uv_para_veio: true,
                 material,
             });
         }
@@ -298,6 +309,9 @@ impl<'x, 'a, 'i: 'a> Construtor<'x, 'a, 'i> {
                 PROFUNDIDADE_MAX_CENA as u64,
             ));
         }
+        if self.acomp.cancelado() {
+            return Err(ErroCollada::Cena(ErroCena::Cancelado));
+        }
         self.conferir_max_nos()?;
         let preparado = self.preparar(xml)?;
         let dados = &self.preparados[preparado];
@@ -322,6 +336,7 @@ impl<'x, 'a, 'i: 'a> Construtor<'x, 'a, 'i> {
 
     /// Cria os nós da `visual_scene`: cada `node` filho dela é uma raiz.
     pub(super) fn construir(&mut self, cena: Node<'a, 'i>) -> Result<(), ErroCollada> {
+        self.acomp.etapa("Lendo a cena", 0);
         let mut pilha: Vec<Passo> = Vec::new();
         for raiz in xml::filhos(cena, "node") {
             self.entrar(raiz, None, &mut pilha)?;

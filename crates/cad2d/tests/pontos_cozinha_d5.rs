@@ -29,6 +29,7 @@ fn montar_cozinha_10_pontos() -> (Projeto, modelo::Id<Nivel>, modelo::Id<Parede>
             });
             let mk_parede = |a: (f64, f64), b: (f64, f64)| Parede {
                 ambiente: amb,
+                nivel: None,
                 inicio: PontoPlanta::novo(a.0, a.1),
                 fim: PontoPlanta::novo(b.0, b.1),
                 espessura: 150.0,

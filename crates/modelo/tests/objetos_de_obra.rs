@@ -80,14 +80,18 @@ fn nivel_de_cima_ordena_por_elevacao() {
 fn validacao_laje_limites_exatos() {
     let (mut p, terreo, _) = projeto_dois_niveis();
 
-    // Limites exatos válidos: 80 e 400 mm
+    // Espessuras válidas
     for esp in [80.0, 400.0] {
         p.transacao("laje válida", |tx| {
             tx.inserir(Laje {
+                nome: String::new(),
                 nivel: terreo,
+                ambiente: None,
+                material: None,
                 contorno: retangulo(5000.0, 4000.0),
+                aberturas: vec![],
+                elevacao_topo: 0.0,
                 espessura: esp,
-                topo: 0.0,
                 fase: Fase::Existente,
                 etiquetas: vec![],
             });
@@ -96,39 +100,47 @@ fn validacao_laje_limites_exatos() {
         .unwrap();
     }
 
-    // Abaixo de 80 e acima de 400
-    for esp in [79.9, 400.1] {
+    // Espessura não positiva (zero ou negativa)
+    for esp in [0.0, -10.0] {
         let erro = p
             .transacao("laje inválida", |tx| {
                 tx.inserir(Laje {
+                    nome: String::new(),
                     nivel: terreo,
+                    ambiente: None,
+                    material: None,
                     contorno: retangulo(5000.0, 4000.0),
+                    aberturas: vec![],
+                    elevacao_topo: 0.0,
                     espessura: esp,
-                    topo: 0.0,
                     fase: Fase::Existente,
                     etiquetas: vec![],
                 });
                 Ok(())
             })
             .unwrap_err();
-        assert!(matches!(erro, Erro::ForaDaFaixa { ref campo, .. } if campo == "espessura"));
+        assert!(matches!(erro, Erro::NumeroNaoPositivo { ref campo, .. } if campo == "espessura"));
     }
 
-    // Topo não finito
+    // Elevação do topo não finita
     let erro = p
         .transacao("topo NaN", |tx| {
             tx.inserir(Laje {
+                nome: String::new(),
                 nivel: terreo,
+                ambiente: None,
+                material: None,
                 contorno: retangulo(5000.0, 4000.0),
+                aberturas: vec![],
+                elevacao_topo: f64::NAN,
                 espessura: 120.0,
-                topo: f64::NAN,
                 fase: Fase::Existente,
                 etiquetas: vec![],
             });
             Ok(())
         })
         .unwrap_err();
-    assert!(matches!(erro, Erro::NumeroInvalido { ref campo, .. } if campo == "topo"));
+    assert!(matches!(erro, Erro::NumeroInvalido { ref campo, .. } if campo == "elevacao_topo"));
 }
 
 #[test]
@@ -394,10 +406,14 @@ fn desfazer_refazer_e_ida_e_volta_json_byte_a_byte() {
     let ((id_laje, id_cob, id_esc), reg_ins) = p
         .transacao("inserir objetos de obra", |tx| {
             let l = tx.inserir(Laje {
+                nome: String::new(),
                 nivel: terreo,
+                ambiente: None,
+                material: None,
                 contorno: retangulo(8000.0, 6000.0),
+                aberturas: vec![],
+                elevacao_topo: 2880.0,
                 espessura: 150.0,
-                topo: 2880.0,
                 fase: Fase::Construir,
                 etiquetas: vec![],
             });

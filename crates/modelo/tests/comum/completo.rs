@@ -405,6 +405,7 @@ pub fn exemplo_completo() -> Projeto {
         })?;
         let parede_com = |lado, fase, inicio: (f64, f64), fim: (f64, f64)| Parede {
             ambiente: id(COZINHA),
+            nivel: None,
             inicio: PontoPlanta::novo(inicio.0, inicio.1),
             fim: PontoPlanta::novo(fim.0, fim.1),
             espessura: 120.0,

@@ -27,6 +27,7 @@ fn duas_janelas_iguais_e_uma_diferente_geram_dois_grupos_e_qt010_em_codigo_repet
         });
         let parede = tx.inserir(Parede {
             ambiente: amb,
+            nivel: None,
             inicio: PontoPlanta::novo(0.0, 0.0),
             fim: PontoPlanta::novo(6000.0, 0.0),
             espessura: 150.0,
@@ -121,6 +122,7 @@ fn duas_janelas_iguais_e_uma_diferente_geram_dois_grupos_e_qt010_em_codigo_repet
         });
         let par2 = tx2.inserir(Parede {
             ambiente: a2,
+            nivel: None,
             inicio: PontoPlanta::novo(0.0, 0.0),
             fim: PontoPlanta::novo(5000.0, 0.0),
             espessura: 150.0,

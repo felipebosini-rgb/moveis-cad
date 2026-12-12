@@ -277,6 +277,7 @@ pub(super) fn para_triangulos(
         triangulos.push(Triangulo {
             posicoes,
             uvs: uvs_do_triangulo,
+            uv_para_veio: true,
             material,
         });
     }

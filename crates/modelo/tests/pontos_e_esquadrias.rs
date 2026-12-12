@@ -33,6 +33,7 @@ fn projeto_base() -> (
         });
         let parede = tx.inserir(Parede {
             ambiente: amb,
+            nivel: None,
             inicio: PontoPlanta::novo(0.0, 0.0),
             fim: PontoPlanta::novo(4000.0, 0.0),
             espessura: 150.0,

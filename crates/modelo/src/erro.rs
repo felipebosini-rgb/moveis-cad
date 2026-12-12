@@ -7,6 +7,7 @@ use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::Desenho2D;
 use crate::catalogo::Material;
 use crate::chapa::Chapa;
+use crate::construcao::Comodo;
 use crate::desenho2d::Entidade2D;
 use crate::geometria::{COORDENADA_MAXIMA, MAX_PONTOS_CONTORNO};
 use crate::id::Id;
@@ -147,6 +148,19 @@ pub enum Erro {
     },
     /// Contorno sem área (pontos alinhados).
     ContornoSemArea { objeto: IdQualquer, campo: String },
+    /// Região própria de piso ou forro que sai do contorno do cômodo.
+    RegiaoForaDoComodo {
+        objeto: IdQualquer,
+        comodo: Id<Comodo>,
+    },
+    /// Abertura de laje que sai do contorno externo da laje.
+    AberturaForaDaLaje { objeto: IdQualquer, indice: usize },
+    /// Duas aberturas da mesma laje se cruzam, se tocam ou uma está dentro da outra.
+    AberturasDaLajeSeSobrepoem {
+        objeto: IdQualquer,
+        primeira: usize,
+        segunda: usize,
+    },
     /// Forro que não cabe sob a laje: `altura + espessura` passa do pé-direito efetivo do
     /// cômodo.
     ForroAcimaDoPeDireito {
@@ -649,6 +663,25 @@ impl fmt::Display for Erro {
             Erro::ContornoSemArea { objeto, campo } => {
                 write!(f, "{objeto}: o campo {campo} não tem área")
             }
+            Erro::RegiaoForaDoComodo { objeto, comodo } => write!(
+                f,
+                "{objeto}: a região do revestimento sai do contorno do cômodo ({comodo})"
+            ),
+            Erro::AberturaForaDaLaje { objeto, indice } => write!(
+                f,
+                "{objeto}: a abertura {} sai do contorno da laje",
+                indice + 1
+            ),
+            Erro::AberturasDaLajeSeSobrepoem {
+                objeto,
+                primeira,
+                segunda,
+            } => write!(
+                f,
+                "{objeto}: as aberturas {} e {} da laje se cruzam ou se sobrepõem",
+                primeira + 1,
+                segunda + 1
+            ),
             Erro::ForroAcimaDoPeDireito {
                 objeto,
                 altura,

@@ -218,7 +218,7 @@ pub(crate) fn desenhar_obra_no_corte(
             continue;
         };
         let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
-        let z_topo = nivel.elevacao + laje.topo;
+        let z_topo = nivel.elevacao + laje.elevacao_topo;
         let z_base = z_topo - laje.espessura;
         z_max = z_max.max(z_topo);
 

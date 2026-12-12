@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use modelo::{Comodo, Id, Parede, PontoPlanta, TOLERANCIA_POLIGONO};
+use modelo::{
+    Comodo, Id, Laje, Parede, PerfilPilar, Pilar, PontoPlanta, TOLERANCIA_POLIGONO, Viga,
+};
 use quantitativos::{EixoDeParede, trecho_da_abertura};
 
 use crate::construtor::{
@@ -78,7 +80,7 @@ impl Construtor<'_> {
                 continue;
             }
             let base = *id.uuid().as_bytes();
-            let nivel = self.chave_do_nivel(parede.ambiente);
+            let nivel = self.chave_do_nivel_da_parede(parede);
             let eixo = EixoDeParede::de(parede);
             let comprimento = eixo.comprimento();
             let faixa = eixo.faixa();
@@ -547,59 +549,6 @@ impl Construtor<'_> {
         }
     }
 
-    /// Exporta as lajes do projeto como `IfcSlab` (.FLOOR. ou .ROOF.).
-    pub fn lajes(&mut self) {
-        if !self.perfil.incluir.lajes {
-            return;
-        }
-        let projeto = self.projeto;
-        for (indice, (id, laje)) in projeto.lajes().iter().enumerate() {
-            let chave = ChaveNivel::Real(laje.nivel);
-            if !self.niveis.contains_key(&chave) {
-                continue;
-            }
-            let base_z = laje.topo - laje.espessura;
-            if !na_faixa(&[base_z, laje.espessura]) {
-                continue;
-            }
-            let (origem, pontos) = contorno_local(&laje.contorno);
-            if pontos.len() < 3 {
-                continue;
-            }
-            let eixo = self.eixo3(
-                [origem.0, origem.1, base_z],
-                [0.0, 0.0, 1.0],
-                [1.0, 0.0, 0.0],
-            );
-            let colocacao_do_nivel = self.nivel(chave).colocacao;
-            let colocacao = self.colocacao(Some(colocacao_do_nivel), eixo);
-            let perfil = self.perfil_poligono(&pontos);
-            let solido = self.extrusao(perfil, self.eixo_identidade, laje.espessura);
-            let corpo = self.corpo(&[solido]);
-            let tipo = if laje.topo <= 1.0 {
-                ".FLOOR."
-            } else {
-                ".ROOF."
-            };
-            let nome = format!("Laje {}", indice + 1);
-            let id_base = *id.uuid().as_bytes();
-            let objeto = self.e.nova(format!(
-                "IFCSLAB('{}',{},{},$,$,{colocacao},{corpo},$,{tipo})",
-                guid_ifc(id_base),
-                self.dono,
-                rotulo(&nome),
-            ));
-            self.nivel(chave).contidos.push(objeto);
-            self.pset(
-                id_base,
-                objeto,
-                "Pset_SlabCommon",
-                vec![("Status", Valor::Estado(estado_da_fase(laje.fase)))],
-            );
-            self.contagens.lajes += 1;
-        }
-    }
-
     /// Exporta as coberturas como `IfcRoof` agregando um `IfcSlab` (.ROOF.) por água.
     pub fn coberturas(&mut self) {
         if !self.perfil.incluir.coberturas {
@@ -822,6 +771,229 @@ impl Construtor<'_> {
             ],
         );
         true
+    }
+
+    pub fn pilares(&mut self) {
+        let projeto = self.projeto;
+        let lista: Vec<(Id<Pilar>, Pilar)> = projeto
+            .pilares()
+            .iter()
+            .map(|(id, p)| (id, p.clone()))
+            .collect();
+        for (id, pilar) in lista {
+            let nome = if pilar.nome.trim().is_empty() {
+                "Pilar".to_owned()
+            } else {
+                pilar.nome.clone()
+            };
+            let base = *id.uuid().as_bytes();
+            let nivel = ChaveNivel::Real(pilar.nivel);
+            let colocacao_nivel = self.nivel(nivel).colocacao;
+            let (centro, perfil_ref, dir_x) = match pilar.perfil {
+                PerfilPilar::Retangular {
+                    centro,
+                    largura,
+                    profundidade,
+                    angulo_graus,
+                } => {
+                    if !na_faixa(&[
+                        centro.x,
+                        centro.y,
+                        largura,
+                        profundidade,
+                        pilar.altura,
+                        pilar.elevacao_base,
+                    ]) {
+                        self.fora_da_faixa(&nome);
+                        continue;
+                    }
+                    let rad = angulo_graus.to_radians();
+                    let (sin, cos) = rad.sin_cos();
+                    let pr = self.perfil_retangulo(0.0, 0.0, largura, profundidade);
+                    (centro, pr, [cos, sin, 0.0])
+                }
+                PerfilPilar::Circular { centro, raio } => {
+                    if !na_faixa(&[centro.x, centro.y, raio, pilar.altura, pilar.elevacao_base]) {
+                        self.fora_da_faixa(&nome);
+                        continue;
+                    }
+                    let pr = self.perfil_circulo(0.0, 0.0, raio);
+                    (centro, pr, [1.0, 0.0, 0.0])
+                }
+            };
+            let eixo3 = self.eixo3(
+                [centro.x, centro.y, pilar.elevacao_base],
+                [0.0, 0.0, 1.0],
+                dir_x,
+            );
+            let colocacao = self.colocacao(Some(colocacao_nivel), eixo3);
+            let solido = self.extrusao(perfil_ref, self.eixo_identidade, pilar.altura);
+            let repr = self.corpo(&[solido]);
+            let obj = self.e.nova(format!(
+                "IFCCOLUMN('{}',{},{},$,$,{colocacao},{repr},$,.COLUMN.)",
+                guid_ifc(base),
+                self.dono,
+                rotulo(&nome),
+            ));
+            self.nivel(nivel).contidos.push(obj);
+            self.pset(
+                base,
+                obj,
+                "Pset_ColumnCommon",
+                vec![("Status", Valor::Estado(estado_da_fase(pilar.fase)))],
+            );
+            self.pset(
+                base,
+                obj,
+                "Axiordos",
+                vec![("Fase", Valor::Rotulo(nome_da_fase(pilar.fase).to_owned()))],
+            );
+            self.contagens.pilares += 1;
+        }
+    }
+
+    pub fn vigas(&mut self) {
+        let projeto = self.projeto;
+        let lista: Vec<(Id<Viga>, Viga)> = projeto
+            .vigas()
+            .iter()
+            .map(|(id, v)| (id, v.clone()))
+            .collect();
+        for (id, viga) in lista {
+            let nome = if viga.nome.trim().is_empty() {
+                "Viga".to_owned()
+            } else {
+                viga.nome.clone()
+            };
+            let comp = viga.comprimento();
+            if !na_faixa(&[
+                viga.inicio.x,
+                viga.inicio.y,
+                viga.fim.x,
+                viga.fim.y,
+                viga.largura,
+                viga.altura,
+                viga.elevacao_base,
+            ]) || aprox_zero(comp)
+            {
+                self.fora_da_faixa(&nome);
+                continue;
+            }
+            let base = *id.uuid().as_bytes();
+            let nivel = ChaveNivel::Real(viga.nivel);
+            let colocacao_nivel = self.nivel(nivel).colocacao;
+            let ux = (viga.fim.x - viga.inicio.x) / comp;
+            let uy = (viga.fim.y - viga.inicio.y) / comp;
+            let eixo3 = self.eixo3(
+                [
+                    viga.inicio.x,
+                    viga.inicio.y,
+                    viga.elevacao_base + viga.altura * 0.5,
+                ],
+                [ux, uy, 0.0],
+                [0.0, 0.0, 1.0],
+            );
+            let colocacao = self.colocacao(Some(colocacao_nivel), eixo3);
+            let perfil_ref = self.perfil_retangulo(0.0, 0.0, viga.altura, viga.largura);
+            let solido = self.extrusao(perfil_ref, self.eixo_identidade, comp);
+            let repr = self.corpo(&[solido]);
+            let obj = self.e.nova(format!(
+                "IFCBEAM('{}',{},{},$,$,{colocacao},{repr},$,.BEAM.)",
+                guid_ifc(base),
+                self.dono,
+                rotulo(&nome),
+            ));
+            self.nivel(nivel).contidos.push(obj);
+            self.pset(
+                base,
+                obj,
+                "Pset_BeamCommon",
+                vec![("Status", Valor::Estado(estado_da_fase(viga.fase)))],
+            );
+            self.pset(
+                base,
+                obj,
+                "Axiordos",
+                vec![("Fase", Valor::Rotulo(nome_da_fase(viga.fase).to_owned()))],
+            );
+            self.contagens.vigas += 1;
+        }
+    }
+
+    pub fn lajes(&mut self) {
+        if !self.perfil.incluir.lajes {
+            return;
+        }
+        let projeto = self.projeto;
+        let lista: Vec<(Id<Laje>, Laje)> = projeto
+            .lajes()
+            .iter()
+            .map(|(id, l)| (id, l.clone()))
+            .collect();
+        for (id, laje) in lista {
+            let nivel = ChaveNivel::Real(laje.nivel);
+            if !self.niveis.contains_key(&nivel) {
+                continue;
+            }
+            let nome = if laje.nome.trim().is_empty() {
+                "Laje".to_owned()
+            } else {
+                laje.nome.clone()
+            };
+            if laje.contorno.len() < 3
+                || !na_faixa(&[laje.elevacao_topo, laje.espessura])
+                || laje.contorno.iter().any(|p| !na_faixa(&[p.x, p.y]))
+                || laje
+                    .aberturas
+                    .iter()
+                    .flatten()
+                    .any(|p| !na_faixa(&[p.x, p.y]))
+            {
+                self.fora_da_faixa(&nome);
+                continue;
+            }
+            let base = *id.uuid().as_bytes();
+            let colocacao_nivel = self.nivel(nivel).colocacao;
+            let eixo3 = self.eixo3(
+                [0.0, 0.0, laje.elevacao_topo - laje.espessura],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+            );
+            let colocacao = self.colocacao(Some(colocacao_nivel), eixo3);
+            let ext: Vec<(f64, f64)> = laje.contorno.iter().map(|p| (p.x, p.y)).collect();
+            let perfil_ref = if laje.aberturas.is_empty() {
+                self.perfil_poligono(&ext)
+            } else {
+                let furos: Vec<Vec<(f64, f64)>> = laje
+                    .aberturas
+                    .iter()
+                    .map(|a| a.iter().map(|p| (p.x, p.y)).collect())
+                    .collect();
+                self.perfil_poligono_com_vazios(&ext, &furos)
+            };
+            let solido = self.extrusao(perfil_ref, self.eixo_identidade, laje.espessura);
+            let repr = self.corpo(&[solido]);
+            let obj = self.e.nova(format!(
+                "IFCSLAB('{}',{},{},$,$,{colocacao},{repr},$,.FLOOR.)",
+                guid_ifc(base),
+                self.dono,
+                rotulo(&nome),
+            ));
+            self.nivel(nivel).contidos.push(obj);
+            self.pset(
+                base,
+                obj,
+                "Pset_SlabCommon",
+                vec![("Status", Valor::Estado(estado_da_fase(laje.fase)))],
+            );
+            self.pset(
+                base,
+                obj,
+                "Axiordos",
+                vec![("Fase", Valor::Rotulo(nome_da_fase(laje.fase).to_owned()))],
+            );
+            self.contagens.lajes += 1;
+        }
     }
 }
 

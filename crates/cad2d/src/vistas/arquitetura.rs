@@ -183,7 +183,7 @@ pub fn gerar_fachada(
             continue;
         }
         let z_nivel = elevacao_do_nivel(projeto, Some(laje.nivel));
-        let z_topo = z_nivel + laje.topo;
+        let z_topo = z_nivel + laje.elevacao_topo;
         let z_base = z_topo - laje.espessura;
         let mut lmin = f64::INFINITY;
         let mut lmax = f64::NEG_INFINITY;

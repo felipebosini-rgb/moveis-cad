@@ -1072,6 +1072,8 @@ fn exemplo_v5_tem_todas_as_variantes() {
             NomeTabela::Comodos => NomeTabela::Comodos,
             NomeTabela::Pisos => NomeTabela::Pisos,
             NomeTabela::Forros => NomeTabela::Forros,
+            NomeTabela::Pilares => NomeTabela::Pilares,
+            NomeTabela::Vigas => NomeTabela::Vigas,
             NomeTabela::Lajes => NomeTabela::Lajes,
             NomeTabela::Coberturas => NomeTabela::Coberturas,
             NomeTabela::Escadas => NomeTabela::Escadas,
@@ -1091,11 +1093,13 @@ fn exemplo_v5_tem_todas_as_variantes() {
             NomeTabela::Pranchas => NomeTabela::Pranchas,
         ]
         .into_iter()
-        // Tabelas introduzidas a partir da v17 não constam nos registros de exemplo v5.
+        // Tabelas introduzidas após a v5 não constam nos registros de exemplo v5.
         .filter(|t| {
             !matches!(
                 t,
-                NomeTabela::Lajes
+                NomeTabela::Pilares
+                    | NomeTabela::Vigas
+                    | NomeTabela::Lajes
                     | NomeTabela::Coberturas
                     | NomeTabela::Escadas
                     | NomeTabela::Pontos

@@ -655,6 +655,7 @@ pub fn forro() -> Forro {
 pub fn parede() -> Parede {
     Parede {
         ambiente: id(COZINHA),
+        nivel: None,
         inicio: PontoPlanta::novo(0.0, 0.0),
         fim: PontoPlanta::novo(3200.5, 0.0),
         espessura: 150.0,

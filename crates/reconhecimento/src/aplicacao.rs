@@ -386,6 +386,7 @@ impl EstadoConferenciaPlanta {
                 }
                 let id_p = tx.inserir(Parede {
                     ambiente: id_amb,
+                    nivel: Some(id_nivel),
                     inicio: p.inicio,
                     fim: p.fim,
                     espessura: p.espessura,

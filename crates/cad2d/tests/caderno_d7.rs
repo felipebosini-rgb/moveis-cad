@@ -287,6 +287,7 @@ fn desempenho_500_paredes_e_5000_moveis_abaixo_de_5s() {
                 let y = (i / 50) as f64 * 1000.0;
                 tx.inserir(Parede {
                     ambiente: amb,
+                    nivel: None,
                     inicio: PontoPlanta::novo(x, y),
                     fim: PontoPlanta::novo(x + 900.0, y),
                     espessura: 150.0,

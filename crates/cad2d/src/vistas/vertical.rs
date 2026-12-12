@@ -112,7 +112,7 @@ pub fn gerar_elevacao(
         );
         return vista_vazia(c);
     };
-    let nivel = projeto.obter(p.ambiente).and_then(|a| a.nivel);
+    let nivel = projeto.vista().nivel_da_parede(p);
     // As junções não mudam a elevação (o desenho é o da face inteira); só a geometria do eixo.
     let paredes = paredes_do_nivel(
         projeto,

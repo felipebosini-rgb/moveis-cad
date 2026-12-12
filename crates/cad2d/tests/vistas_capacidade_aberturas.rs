@@ -35,6 +35,7 @@ fn projeto_com_aberturas(salas: usize) -> (Projeto, Id<Ambiente>) {
                 let (a, b) = (cantos[k], cantos[(k + 1) % 4]);
                 let parede = tx.inserir(Parede {
                     ambiente: amb,
+                    nivel: None,
                     inicio: PontoPlanta::novo(a.0, a.1),
                     fim: PontoPlanta::novo(b.0, b.1),
                     espessura: 150.0,

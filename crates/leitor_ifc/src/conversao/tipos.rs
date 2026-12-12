@@ -1,13 +1,14 @@
 //! Tipos públicos da conversão: opções, avisos, motivos de referência, relatório e o resultado.
 //! Nenhum tipo da `ifc-lite` aparece aqui: a API só fala a linguagem do programa.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Nivel, ObjetoMalha, Parede, Piso, Transformacao,
+    Abertura, Ambiente, Comodo, Forro, Id, Laje, Material, Nivel, ObjetoMalha, Parede, Pilar, Piso,
+    Transformacao, Viga,
 };
 
 use crate::opcoes::{Opcoes, PROFUNDIDADE_MAXIMA_REFERENCIAS};
@@ -123,6 +124,8 @@ pub enum MotivoReferencia {
     PolilinhaComPontosDemais,
     /// O contorno não é um polígono simples (o texto do motivo diz qual defeito).
     ContornoNaoSimples(String),
+    /// A região do piso ou do forro sai do contorno do cômodo.
+    ContornoForaDoComodo,
     /// Uma coordenada ou medida passa de 1.000 km (`COORDENADA_MAXIMA`, depois do deslocamento;
     /// antes dele, a origem do placement passa do limite de sanidade de 1e12 mm).
     CoordenadaForaDoLimite,
@@ -198,6 +201,9 @@ impl fmt::Display for MotivoReferencia {
             DimensaoNula => f.write_str("comprimento, espessura, altura ou profundidade nula"),
             PolilinhaComPontosDemais => f.write_str("polilinha com pontos demais"),
             ContornoNaoSimples(defeito) => write!(f, "contorno não é polígono simples ({defeito})"),
+            ContornoForaDoComodo => {
+                f.write_str("a região do revestimento sai do contorno do cômodo")
+            }
             CoordenadaForaDoLimite => f.write_str("coordenada ou medida acima de 1.000 km"),
             MedidaAcimaDoTeto => f.write_str("espessura acima de 10 m ou altura acima de 100 m"),
             ValorNaoFinito => f.write_str("valor numérico não finito"),
@@ -317,10 +323,18 @@ pub struct Conversao {
     pub paredes: Vec<(Id<Parede>, Parede)>,
     /// Portas, janelas e vãos.
     pub aberturas: Vec<(Id<Abertura>, Abertura)>,
+    /// Materiais lidos de revestimentos (pisos e forros).
+    pub materiais: Vec<(Id<Material>, Material)>,
     /// Pisos.
     pub pisos: Vec<(Id<Piso>, Piso)>,
     /// Forros.
     pub forros: Vec<(Id<Forro>, Forro)>,
+    /// Pilares.
+    pub pilares: Vec<(Id<Pilar>, Pilar)>,
+    /// Vigas.
+    pub vigas: Vec<(Id<Viga>, Viga)>,
+    /// Lajes.
+    pub lajes: Vec<(Id<Laje>, Laje)>,
     /// O que não virou nativo e não ficou sem malha: cada um tem uma `ReferenciaLida` (mesma ordem).
     pub pendentes_de_referencia: Vec<PendenteDeReferencia>,
     /// Objetos de malha de referência, com o .glb de cada um (ver `ReferenciaLida`).
@@ -329,6 +343,21 @@ pub struct Conversao {
     pub avisos: Vec<AvisoIfc>,
     /// Contagens, deslocamento, unidade e tempo.
     pub relatorio: RelatorioConversao,
+    /// Paredes cuja fase não veio do arquivo (`Axiordos.Fase` nem `Pset_*Common.Status`): na
+    /// primeira importação entram como `Existente`, e na reimportação preservam a fase do projeto.
+    pub(crate) paredes_sem_fase: HashSet<Id<Parede>>,
+    /// Aberturas cuja fase não veio do arquivo.
+    pub(crate) aberturas_sem_fase: HashSet<Id<Abertura>>,
+    /// Pisos cuja fase não veio do arquivo.
+    pub(crate) pisos_sem_fase: HashSet<Id<Piso>>,
+    /// Forros cuja fase não veio do arquivo.
+    pub(crate) forros_sem_fase: HashSet<Id<Forro>>,
+    /// Pilares cuja fase não veio do arquivo.
+    pub(crate) pilares_sem_fase: HashSet<Id<Pilar>>,
+    /// Vigas cuja fase não veio do arquivo.
+    pub(crate) vigas_sem_fase: HashSet<Id<Viga>>,
+    /// Lajes cuja fase não veio do arquivo.
+    pub(crate) lajes_sem_fase: HashSet<Id<Laje>>,
 }
 
 impl Conversao {
@@ -351,8 +380,12 @@ pub struct ResumoAplicacao {
     pub comodos: usize,
     pub paredes: usize,
     pub aberturas: usize,
+    pub materiais: usize,
     pub pisos: usize,
     pub forros: usize,
+    pub pilares: usize,
+    pub vigas: usize,
+    pub lajes: usize,
     /// Objetos de malha de referência inseridos.
     pub referencias: usize,
     /// Recursos (.glb) inseridos: um por conteúdo distinto.

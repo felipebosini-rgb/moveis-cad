@@ -1938,6 +1938,10 @@ fn main() {
         arquivo_ui::cancelar_abertura(e);
         redesenhar(&app, e);
     });
+    ligar!(on_pular_modelo_abertura, |app, e| {
+        arquivo_ui::pular_modelo_abertura(e);
+        redesenhar(&app, e);
+    });
     ligar!(on_desfazer, |app, e| {
         // Com a planta recebendo o teclado, o desfazer passa por ela (a seleção e a linha de
         // comando ficam em dia); o passo é o mesmo do histórico do projeto.

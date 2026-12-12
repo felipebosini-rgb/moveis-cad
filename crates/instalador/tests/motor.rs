@@ -490,6 +490,8 @@ fn cancelar_no_meio_da_atualizacao_volta_a_versao_antiga() {
     let pedido = instalador::transacao::PedidoAtualizar {
         pasta: c.pasta.clone(),
         todos_componentes: false,
+        adicionar_componentes: Vec::new(),
+        remover_componentes: Vec::new(),
     };
     let mut andamento = |a: Andamento| {
         if a.etapa == "Trocando arquivos" {

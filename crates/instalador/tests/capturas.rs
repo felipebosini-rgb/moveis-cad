@@ -226,22 +226,13 @@ fn requisitos() -> ModelRc<Requisito> {
 }
 
 fn creditos() -> ModelRc<Credito> {
-    let linhas = [
-        ("Slint", "Telas e janelas", "Royalty-free 2.0"),
-        ("wgpu", "Vista 3D e render", "MIT ou Apache-2.0"),
-        ("acadrust", "Leitura de DWG", "MPL-2.0"),
-        ("Cycles", "Render final (opcional)", "Apache-2.0"),
-        ("Open Image Denoise", "Limpeza de ruído", "Apache-2.0"),
-        ("serde_json", "Arquivos .axarq", "MIT ou Apache-2.0"),
-        ("OpenSKP", "Leitura de .skp", "MIT"),
-    ];
     lista(
-        linhas
+        instalador::fluxo::CREDITOS
             .iter()
-            .map(|(nome, uso, licenca)| Credito {
-                nome: (*nome).into(),
-                uso: (*uso).into(),
-                licenca: (*licenca).into(),
+            .map(|c| Credito {
+                nome: c.nome.into(),
+                uso: c.uso.into(),
+                licenca: c.licenca.into(),
             })
             .collect(),
     )

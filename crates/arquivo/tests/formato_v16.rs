@@ -86,26 +86,10 @@ fn ler_pasta(raiz: &Path) -> Vec<Entrada> {
 #[test]
 fn exemplo_v16_abre_e_e_igual_ao_esperado() {
     let entradas = ler_pasta(&dados("v16"));
-    let lido =
-        Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v16 abre");
+    let lido = Pacote::de_entradas(entradas, &Limites::default())
+        .expect("o exemplo v16 abre pela conversão");
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
-
-    // Gravar hoje dá os mesmos bytes do exemplo (no JSON, fora a troca de fim de linha que o git
-    // pode fazer ao baixar no Windows): ida e volta sem perda.
-    let mut gravado = esperado().para_entradas().unwrap();
-    gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
-        v.into_iter()
-            .map(|mut e| {
-                if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
-                }
-                e
-            })
-            .collect()
-    };
-    assert_eq!(gravado, sem_cr(entradas));
 }
 
 #[test]
@@ -116,11 +100,15 @@ fn exemplo_v16_abre_como_documento() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v16")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v16());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.miniatura(), Some(MINIATURA));
     assert_eq!(a.documento.recursos(), &esperado().recursos);
-    // E grava de volta com a régua, os recursos e a miniatura.
+    // E grava de volta com a régua, os recursos e a miniatura na versão atual.
     let mut doc = a.documento;
     doc.salvar(&a.projeto).unwrap();
     let bytes = fs::read(&caminho).unwrap();
@@ -169,8 +157,12 @@ fn exemplo_v16_axarq_abre_como_documento_e_regrava() {
     cfg.conteiner = std::sync::Arc::new(ConteinerZip);
     let a = aberto(Documento::abrir(&caminho, cfg.clone()).unwrap());
     assert_eq!(a.projeto, projeto_completo_v16());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
-    // Regravado pelo programa de hoje, ainda é o mesmo projeto, com a mesma régua.
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
+    // Regravado pelo programa de hoje, ainda é o mesmo projeto, na versão atual.
     let mut doc = a.documento;
     doc.salvar(&a.projeto).unwrap();
     doc.fechar().unwrap();
@@ -193,7 +185,7 @@ fn exemplo_v16_tem_o_cabideiro_no_vao() {
     let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
     let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    assert_eq!(json["meta"]["versao_formato"], VERSAO_FORMATO);
+    assert_eq!(json["meta"]["versao_formato"], 16);
     // O móvel do cabideiro tem um só vão, livre, com o cabideiro como único item.
     let receita = &json["moveis"]["00000000-0000-0000-0000-000000000079"]["receita"];
     let vao = &receita["trechos"][0]["interior"]["conteudo"];
@@ -229,12 +221,13 @@ fn exemplo_v16_tem_o_cabideiro_no_vao() {
 }
 
 #[test]
-fn versao_17_e_recusada_com_o_aviso_de_versao_mais_nova() {
+fn versao_futura_e_recusada_com_o_aviso_de_versao_mais_nova() {
+    let futura = modelo::VERSAO_FORMATO + 1;
     let mut entradas = ler_pasta(&dados("v16"));
     for e in &mut entradas {
         if e.nome == "manifesto.json" {
             let mut m: serde_json::Value = serde_json::from_slice(&e.bytes).unwrap();
-            m["versao_formato"] = serde_json::json!(17);
+            m["versao_formato"] = serde_json::json!(futura);
             e.bytes = serde_json::to_vec_pretty(&m).unwrap();
         }
     }
@@ -243,14 +236,15 @@ fn versao_17_e_recusada_com_o_aviso_de_versao_mais_nova() {
         matches!(
             erro,
             ErroPacote::VersaoMaisNova {
-                arquivo: 17,
-                programa: 16
-            }
+                arquivo,
+                programa
+            } if arquivo == futura && programa == modelo::VERSAO_FORMATO
         ),
         "{erro:?}"
     );
     assert!(
-        erro.to_string().contains("versão 17") && erro.to_string().contains("mais nova"),
+        erro.to_string().contains(&format!("versão {futura}"))
+            && erro.to_string().contains("mais nova"),
         "{erro}"
     );
 }
@@ -261,7 +255,7 @@ fn exemplo_v16_tem_o_tamponamento_no_aereo() {
     let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
     let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    assert_eq!(json["meta"]["versao_formato"], VERSAO_FORMATO);
+    assert_eq!(json["meta"]["versao_formato"], 16);
     // O aéreo: base suspensa e um trecho, com tamponamento nos lados esquerdo, superior e
     // inferior (a ordem do array é esquerdo, direito, superior, inferior).
     let receita = &json["moveis"]["00000000-0000-0000-0000-00000000007a"]["receita"];
@@ -295,7 +289,7 @@ fn exemplo_v16_tem_os_arremates() {
     let projeto = entradas.iter().find(|e| e.nome == "projeto.json").unwrap();
     let texto = String::from_utf8(projeto.bytes.clone()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    assert_eq!(json["meta"]["versao_formato"], VERSAO_FORMATO);
+    assert_eq!(json["meta"]["versao_formato"], 16);
     // O roupeiro: arremate esquerdo (folga 40 mm) e superior (folga 180 mm), sem o direito. O
     // array é esquerdo, direito, superior; sem sobra nem retorno nem material, essas chaves não
     // são gravadas (vale o de fábrica).

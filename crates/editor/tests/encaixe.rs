@@ -149,6 +149,7 @@ fn abertura_na(
         sentido: None,
         fase: Fase::Existente,
         etiquetas: vec![],
+        detalhe: None,
     }
 }
 

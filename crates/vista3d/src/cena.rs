@@ -96,6 +96,10 @@ pub enum ReferenciaObjeto {
     Viga { viga: Id<Viga> },
     /// Uma laje estrutural da obra (`IfcSlab`).
     Laje { laje: Id<Laje> },
+    /// Uma cobertura (telhado e eventual platibanda).
+    Cobertura { cobertura: Id<modelo::Cobertura> },
+    /// Uma escada ou rampa.
+    Escada { escada: Id<modelo::Escada> },
 }
 
 /// Uma ferragem de móvel para a cena (ver [`CenaVista::acrescentar_ferragens`]): uma caixa
@@ -1875,6 +1879,7 @@ impl CenaVista {
                 },
             );
         }
+        crate::obra::acrescentar_objetos_de_obra(&mut cena, projeto);
         cena
     }
 }

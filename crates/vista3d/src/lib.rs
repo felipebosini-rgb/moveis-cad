@@ -37,6 +37,7 @@ pub mod limite_de_malha;
 pub mod maquete;
 pub mod matematica;
 pub mod montagem;
+mod obra;
 pub mod realista;
 pub mod simplificacao;
 

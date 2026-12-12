@@ -29,6 +29,10 @@ catalogo.workspace = true
 # Pacote interno do acervo (só leitura): a pasta instalada e a carga única no programa.
 acervo = { path = "../acervo" }
 fabricacao.workspace = true
+cad2d.workspace = true
+leitor_dwg.workspace = true
+reconhecimento.workspace = true
+serde_json.workspace = true
 slint.workspace = true
 rfd.workspace = true
 chrono.workspace = true

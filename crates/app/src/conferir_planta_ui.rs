@@ -1,0 +1,450 @@
+//! Tela "Conferir planta" para importação de plantas DWG/DXF (etapa D3).
+//!
+//! A leitura do arquivo roda em uma thread de trabalho (a janela continua respondendo e pode
+//! cancelar). Ao terminar, o reconhecimento roda com o perfil do usuário e abre o painel de
+//! conferência: reclassificação de camadas (re-executando [`reconhecimento::reconhecer`]),
+//! revisão item a item (verde/amarelo/vermelho), avisos, salvamento do perfil e aplicação em uma
+//! única transação no projeto (desfazível com um único Ctrl+Z).
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
+
+use modelo::{Documento2D, TipoAbertura};
+use reconhecimento::{ClasseCamada, EstadoConferenciaPlanta, EstadoItem};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use crate::{
+    CamadaPlantaUi, ConferirPlantaUi, Estado, ItemPlantaUi, Janela, PavimentoPlantaUi,
+    reconhecimento_disco, redesenhar,
+};
+
+/// Intervalo de consulta à thread de leitura do DWG/DXF.
+pub const TIQUE: Duration = Duration::from_millis(100);
+
+/// Estado da importação de planta DWG/DXF em andamento.
+#[derive(Default)]
+pub struct EstadoPlantaDwg {
+    leitura: Option<(String, Receiver<Result<Documento2D, String>>)>,
+    tela: Option<TelaPlantaAberta>,
+}
+
+impl EstadoPlantaDwg {
+    pub fn ocupado(&self) -> bool {
+        self.leitura.is_some() || self.tela.is_some()
+    }
+}
+
+struct TelaPlantaAberta {
+    nome_arquivo: String,
+    conferencia: EstadoConferenciaPlanta,
+    mensagem: String,
+    aguardando_confirmacao_duvidas: bool,
+}
+
+/// Abre o diálogo assíncrono do sistema para escolher um `.dwg` ou `.dxf` sem segurar empréstimo
+/// do estado da janela.
+pub async fn escolher_arquivo_planta() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Importar planta arquitetônica (DWG/DXF)")
+        .add_filter("Plantas CAD (DWG, DXF)", &["dwg", "dxf", "DWG", "DXF"])
+        .pick_file()
+        .await
+        .map(|h| h.path().to_path_buf())
+}
+
+/// Inicia a leitura em segundo plano de `caminho` (DWG ou DXF).
+pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
+    let nome = caminho
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("planta")
+        .to_string();
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(ler_documento_planta(&caminho));
+    });
+
+    e.planta_dwg.leitura = Some((nome, rx));
+    e.planta_dwg.tela = None;
+    espelhar(app, e);
+}
+
+fn ler_documento_planta(caminho: &Path) -> Result<Documento2D, String> {
+    let ext = caminho
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "dwg" => leitor_dwg::ler_desenho_arquivo(caminho, &leitor_dwg::Opcoes::default())
+            .map(|d| d.documento)
+            .map_err(|err| format!("não foi possível ler o DWG: {err}")),
+        "dxf" => cad2d::dxf::ler_dxf_de_arquivo(caminho)
+            .map(|l| l.documento)
+            .map_err(|err| format!("não foi possível ler o DXF: {err}")),
+        _ => Err("formato não suportado (use .dwg ou .dxf)".to_string()),
+    }
+}
+
+/// Chamado periodicamente pelo timer da janela para verificar se a leitura em segundo plano acabou.
+pub fn tique(app: &Janela, e: &mut Estado) {
+    let resultado = match e.planta_dwg.leitura.as_ref() {
+        Some((_, rx)) => match rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                Some(Err("leitura da planta interrompida".to_string()))
+            }
+        },
+        None => None,
+    };
+
+    let Some(res) = resultado else {
+        return;
+    };
+    let Some((nome_arquivo, _)) = e.planta_dwg.leitura.take() else {
+        return;
+    };
+
+    match res {
+        Ok(doc) => {
+            let perfil = reconhecimento_disco::carregar_perfil_padrao_usuario();
+            let nome_amb = Path::new(&nome_arquivo)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Planta importada")
+                .to_string();
+            let conferencia = EstadoConferenciaPlanta::novo(doc, perfil, nome_amb);
+            e.planta_dwg.tela = Some(TelaPlantaAberta {
+                nome_arquivo,
+                conferencia,
+                mensagem: String::new(),
+                aguardando_confirmacao_duvidas: false,
+            });
+        }
+        Err(erro) => {
+            e.faixa = erro;
+        }
+    }
+    espelhar(app, e);
+}
+
+/// Reclassifica uma camada do desenho e re-executa o reconhecimento.
+pub fn alterar_classe_camada(app: &Janela, e: &mut Estado, camada: &str, classe_indice: i32) {
+    if let Some(tela) = e.planta_dwg.tela.as_mut() {
+        let classe = indice_para_classe(classe_indice);
+        tela.conferencia.alterar_classe_camada(camada, classe);
+        tela.aguardando_confirmacao_duvidas = false;
+        tela.mensagem.clear();
+    }
+    espelhar(app, e);
+}
+
+/// Muda o estado (0 = Aceito, 1 = Pendente, 2 = Rejeitado) de um item proposto.
+pub fn alternar_item(app: &Janela, e: &mut Estado, categoria: i32, indice: i32, novo_estado: i32) {
+    if let Some(tela) = e.planta_dwg.tela.as_mut() {
+        let estado = match novo_estado {
+            0 => EstadoItem::Aceito,
+            2 => EstadoItem::Rejeitado,
+            _ => EstadoItem::Pendente,
+        };
+        let idx = indice.max(0) as usize;
+        match categoria {
+            0 => {
+                if let Some(slot) = tela.conferencia.estado_paredes.get_mut(idx) {
+                    *slot = estado;
+                }
+            }
+            1 => {
+                if let Some(slot) = tela.conferencia.estado_aberturas.get_mut(idx) {
+                    *slot = estado;
+                }
+            }
+            2 => {
+                if let Some(slot) = tela.conferencia.estado_comodos.get_mut(idx) {
+                    *slot = estado;
+                }
+            }
+            _ => {}
+        }
+        tela.aguardando_confirmacao_duvidas = false;
+        tela.mensagem.clear();
+    }
+    espelhar(app, e);
+}
+
+/// Marca todas as dúvidas pendentes como aceitas.
+pub fn aceitar_todas_duvidas(app: &Janela, e: &mut Estado) {
+    if let Some(tela) = e.planta_dwg.tela.as_mut() {
+        tela.conferencia.aceitar_todas_duvidas();
+        tela.aguardando_confirmacao_duvidas = false;
+        tela.mensagem.clear();
+    }
+    espelhar(app, e);
+}
+
+/// Alterna a opção de manter o desenho original na camada travada `AX-REF-DWG`.
+pub fn alternar_referencia(app: &Janela, e: &mut Estado) {
+    if let Some(tela) = e.planta_dwg.tela.as_mut() {
+        tela.conferencia.manter_referencia_dwg = !tela.conferencia.manter_referencia_dwg;
+    }
+    espelhar(app, e);
+}
+
+/// Salva o perfil de reconhecimento atual em `<config>/AxiordosArq/reconhecimento/<nome>.json`.
+pub fn salvar_perfil(app: &Janela, e: &mut Estado) {
+    if let Some(tela) = e.planta_dwg.tela.as_mut() {
+        match reconhecimento_disco::salvar_perfil_usuario(&tela.conferencia.perfil) {
+            Ok(_) => {
+                tela.mensagem = format!(
+                    "Perfil \"{}\" salvo com sucesso.",
+                    tela.conferencia.perfil.nome
+                );
+            }
+            Err(err) => {
+                tela.mensagem = format!("Não foi possível salvar o perfil: {err}");
+            }
+        }
+    }
+    espelhar(app, e);
+}
+
+/// Aplica os itens aceitos em uma única transação no projeto. Se houver dúvidas pendentes, pede
+/// confirmação explícita antes de aplicar deixando-as de fora.
+pub fn aplicar(app: &Janela, e: &mut Estado) {
+    let Some(tela) = e.planta_dwg.tela.as_mut() else {
+        return;
+    };
+    let duvidas = tela.conferencia.total_duvidas_pendentes();
+    if duvidas > 0 && !tela.aguardando_confirmacao_duvidas {
+        tela.aguardando_confirmacao_duvidas = true;
+        tela.mensagem = format!(
+            "Há {duvidas} item(ns) em dúvida que ficarão de fora. Clique novamente para confirmar ou aceite as dúvidas acima."
+        );
+        espelhar(app, e);
+        return;
+    }
+
+    let conferencia = tela.conferencia.clone();
+    let nome = tela.nome_arquivo.clone();
+
+    match e
+        .projeto
+        .sessao
+        .aplicar_no_projeto(|proj| conferencia.aplicar_no_projeto(proj))
+    {
+        Ok(resumo) => {
+            e.planta_dwg.tela = None;
+            e.faixa = format!(
+                "Planta aplicada ({nome}): {} paredes, {} aberturas, {} cômodos ({} campos A DEFINIR)",
+                resumo.paredes_criadas.len(),
+                resumo.aberturas_criadas.len(),
+                resumo.comodos_criados.len(),
+                resumo.campos_a_definir.len(),
+            );
+        }
+        Err(erro) => {
+            if let Some(tela) = e.planta_dwg.tela.as_mut() {
+                tela.aguardando_confirmacao_duvidas = false;
+                tela.mensagem = format!("Não foi possível aplicar a planta: {erro}");
+            }
+        }
+    }
+    espelhar(app, e);
+    redesenhar(app, e);
+}
+
+/// Fecha a tela ou cancela a leitura em segundo plano sem alterar o projeto.
+pub fn cancelar(app: &Janela, e: &mut Estado) {
+    e.planta_dwg.leitura = None;
+    e.planta_dwg.tela = None;
+    espelhar(app, e);
+    redesenhar(app, e);
+}
+
+fn espelhar(app: &Janela, e: &Estado) {
+    let ui = app.global::<ConferirPlantaUi>();
+    if let Some((nome, _)) = e.planta_dwg.leitura.as_ref() {
+        ui.set_aberta(true);
+        ui.set_lendo(true);
+        ui.set_titulo(SharedString::from(format!("Lendo planta {nome}…")));
+        ui.set_resumo(SharedString::from(
+            "Lendo geometria e executando reconhecimento determinístico…",
+        ));
+        ui.set_avisos(SharedString::default());
+        ui.set_mensagem(SharedString::default());
+        ui.set_pode_aplicar(false);
+        ui.set_duvidas_pendentes(0);
+        ui.set_aguardando_confirmacao_duvidas(false);
+        ui.set_camadas(ModelRc::new(VecModel::from(Vec::<CamadaPlantaUi>::new())));
+        ui.set_itens(ModelRc::new(VecModel::from(Vec::<ItemPlantaUi>::new())));
+        ui.set_pavimentos(ModelRc::new(
+            VecModel::from(Vec::<PavimentoPlantaUi>::new()),
+        ));
+        return;
+    }
+
+    let Some(tela) = e.planta_dwg.tela.as_ref() else {
+        ui.set_aberta(false);
+        ui.set_lendo(false);
+        return;
+    };
+
+    let conf = &tela.conferencia;
+    let prop = &conf.proposta;
+    ui.set_aberta(true);
+    ui.set_lendo(false);
+    ui.set_titulo(SharedString::from(format!(
+        "Conferir planta: {}",
+        tela.nome_arquivo
+    )));
+    ui.set_resumo(SharedString::from(format!(
+        "Paredes: {} · Aberturas: {} · Cômodos: {} · Unidade: ×{:.0} mm · Escala: 1:{:.0} · Cotas conferidas: {} (falsas: {})",
+        prop.paredes.len(),
+        prop.aberturas.len(),
+        prop.comodos.len(),
+        prop.unidade_usada,
+        prop.escala_usada,
+        prop.resumo_cotas.conferidas,
+        prop.resumo_cotas.texto_falso,
+    )));
+
+    let mut texto_avisos = String::new();
+    for (i, av) in prop.avisos.iter().take(6).enumerate() {
+        if i > 0 {
+            texto_avisos.push('\n');
+        }
+        let _ = write!(&mut texto_avisos, "• {}", av.mensagem);
+    }
+    if prop.avisos.len() > 6 {
+        let _ = write!(
+            &mut texto_avisos,
+            "\n… e mais {} avisos.",
+            prop.avisos.len() - 6
+        );
+    }
+    ui.set_avisos(SharedString::from(texto_avisos));
+    ui.set_mensagem(SharedString::from(tela.mensagem.as_str()));
+    ui.set_manter_referencia(conf.manter_referencia_dwg);
+    ui.set_duvidas_pendentes(conf.total_duvidas_pendentes() as i32);
+    ui.set_aguardando_confirmacao_duvidas(tela.aguardando_confirmacao_duvidas);
+    ui.set_pode_aplicar(conf.total_aceitos() > 0);
+
+    let camadas_ui: Vec<CamadaPlantaUi> = conf
+        .camadas_do_desenho()
+        .into_iter()
+        .map(|c| CamadaPlantaUi {
+            nome: SharedString::from(c.nome),
+            quantidade: c.quantidade_entidades as i32,
+            classe_indice: classe_para_indice(c.classe),
+        })
+        .collect();
+    ui.set_camadas(ModelRc::new(VecModel::from(camadas_ui)));
+
+    let mut itens_ui: Vec<ItemPlantaUi> = Vec::new();
+    for (idx, p) in prop.paredes.iter().enumerate() {
+        let comp = (p.fim.x - p.inicio.x).hypot(p.fim.y - p.inicio.y);
+        let est = estado_para_indice(conf.estado_paredes[idx]);
+        itens_ui.push(ItemPlantaUi {
+            categoria: 0,
+            indice: idx as i32,
+            titulo: SharedString::from(format!("Parede #{} ({:.0} mm)", idx + 1, p.espessura)),
+            detalhe: SharedString::from(format!(
+                "Comprimento: {:.2} m · Altura: {:.2} m ({})",
+                comp / 1000.0,
+                p.altura / 1000.0,
+                if p.motivos.is_empty() {
+                    "Certo".to_string()
+                } else {
+                    format!("{} motivo(s) de dúvida", p.motivos.len())
+                }
+            )),
+            estado: est,
+        });
+    }
+    for (idx, a) in prop.aberturas.iter().enumerate() {
+        let tipo_txt = match a.tipo {
+            TipoAbertura::Porta => "Porta",
+            TipoAbertura::Janela => "Janela",
+            TipoAbertura::Vao => "Vão livre",
+        };
+        let est = estado_para_indice(conf.estado_aberturas[idx]);
+        itens_ui.push(ItemPlantaUi {
+            categoria: 1,
+            indice: idx as i32,
+            titulo: SharedString::from(format!(
+                "{tipo_txt} #{} ({:.0}×{:.0} mm)",
+                idx + 1,
+                a.largura,
+                a.altura
+            )),
+            detalhe: SharedString::from(format!(
+                "Parede #{} · Peitoril: {:.0} mm",
+                a.parede + 1,
+                a.peitoril
+            )),
+            estado: est,
+        });
+    }
+    for (idx, c) in prop.comodos.iter().enumerate() {
+        let est = estado_para_indice(conf.estado_comodos[idx]);
+        itens_ui.push(ItemPlantaUi {
+            categoria: 2,
+            indice: idx as i32,
+            titulo: SharedString::from(format!("Cômodo: {}", c.nome)),
+            detalhe: SharedString::from(format!("Área: {:.2} m²", c.area_m2)),
+            estado: est,
+        });
+    }
+    ui.set_itens(ModelRc::new(VecModel::from(itens_ui)));
+
+    let pavs_ui: Vec<PavimentoPlantaUi> = prop
+        .pavimentos
+        .iter()
+        .map(|pv| PavimentoPlantaUi {
+            nome: SharedString::from(pv.nome.as_str()),
+            ordem: pv.ordem,
+            detalhe: SharedString::from(format!(
+                "Alinhamento: ({:.0}, {:.0}) mm · {}",
+                pv.deslocamento_alinhamento.x,
+                pv.deslocamento_alinhamento.y,
+                match pv.elevacao {
+                    Some(e) => format!("Cota {:.2} m", e / 1000.0),
+                    None => "Elevação A DEFINIR".to_string(),
+                }
+            )),
+        })
+        .collect();
+    ui.set_pavimentos(ModelRc::new(VecModel::from(pavs_ui)));
+}
+
+fn classe_para_indice(c: ClasseCamada) -> i32 {
+    match c {
+        ClasseCamada::Parede => 0,
+        ClasseCamada::Porta => 1,
+        ClasseCamada::Janela => 2,
+        ClasseCamada::Ignorar => 3,
+        ClasseCamada::Desconhecida => 4,
+    }
+}
+
+fn indice_para_classe(i: i32) -> ClasseCamada {
+    match i {
+        0 => ClasseCamada::Parede,
+        1 => ClasseCamada::Porta,
+        2 => ClasseCamada::Janela,
+        3 => ClasseCamada::Ignorar,
+        _ => ClasseCamada::Desconhecida,
+    }
+}
+
+fn estado_para_indice(e: EstadoItem) -> i32 {
+    match e {
+        EstadoItem::Aceito => 0,
+        EstadoItem::Pendente => 1,
+        EstadoItem::Rejeitado => 2,
+    }
+}

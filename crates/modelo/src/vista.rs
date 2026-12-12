@@ -145,6 +145,12 @@ pub enum TipoDaVista {
     },
     /// O detalhe de um móvel (frontal, superior e lateral).
     Detalhe { movel: Id<Movel> },
+    /// Fachada externa do projeto olhando na direção cardeal informada (D7).
+    Fachada { olhando_para: DirecaoCardeal },
+    /// Planta de cobertura com águas, beirais e caimentos (D7).
+    Cobertura,
+    /// Planta de situação com terreno/lote e projeção da edificação (D7).
+    Situacao,
 }
 
 impl TipoDaVista {
@@ -155,6 +161,9 @@ impl TipoDaVista {
             TipoDaVista::Elevacao { .. } => "Elevação",
             TipoDaVista::Corte { .. } => "Corte",
             TipoDaVista::Detalhe { .. } => "Detalhe de móvel",
+            TipoDaVista::Fachada { .. } => "Fachada",
+            TipoDaVista::Cobertura => "Cobertura",
+            TipoDaVista::Situacao => "Situação",
         }
     }
 }

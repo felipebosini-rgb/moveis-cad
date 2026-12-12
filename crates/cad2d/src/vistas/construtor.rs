@@ -28,6 +28,10 @@ pub mod camadas {
     pub const EIXO: &str = "AX-EIXO";
     pub const PISO: &str = "AX-PISO";
     pub const LAJE: &str = "AX-LAJE";
+    pub const COBERTURA: &str = "AX-COBERTURA";
+    pub const ESCADA: &str = "AX-ESCADA";
+    pub const PONTOS: &str = "AX-PONTOS";
+    pub const QUADRO: &str = "AX-QUADRO";
 }
 
 /// Nome do estilo de cota das vistas.
@@ -65,6 +69,15 @@ pub(crate) const CAMADAS: [(&str, i32, &str, i32); 14] = [
     (camadas::EIXO, 1, EIXO_TL, 13),
     (camadas::PISO, 7, "Continuous", 70),
     (camadas::LAJE, 8, TRACEJADO, 25),
+];
+
+/// Camadas acrescentadas sob demanda apenas quando a vista desenha entidades nelas, preservando
+/// byte a byte o DXF de projetos sem esses elementos.
+const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 4] = [
+    (camadas::COBERTURA, 6, "Continuous", 35),
+    (camadas::ESCADA, 7, "Continuous", 25),
+    (camadas::PONTOS, 6, "Continuous", 18),
+    (camadas::QUADRO, 7, "Continuous", 18),
 ];
 
 impl<'a> Construtor<'a> {
@@ -135,10 +148,27 @@ impl<'a> Construtor<'a> {
         false
     }
 
+    fn garantir_camada_opcional(&mut self, camada: &str) {
+        let Some(&(nome, cor, tipo, espessura)) =
+            CAMADAS_OPCIONAIS.iter().find(|&&(n, _, _, _)| n == camada)
+        else {
+            return;
+        };
+        if self.doc.camadas.iter().any(|c| c.nome == nome) {
+            return;
+        }
+        let mut c = Camada::nova(nome);
+        c.cor = cor;
+        c.tipo_linha = tipo.into();
+        c.espessura = espessura;
+        self.doc.camadas.push(c);
+    }
+
     pub(crate) fn empurrar(&mut self, id: Id<Entidade2D>, camada: &str, forma: Forma2D) -> bool {
         if self.cheio() {
             return false;
         }
+        self.garantir_camada_opcional(camada);
         let comuns = Propriedades {
             camada: camada.to_owned(),
             cor: COR_POR_CAMADA,
@@ -311,6 +341,7 @@ impl<'a> Construtor<'a> {
                 angulo,
                 espacamento,
             } => h.definir_usuario(angulo, espacamento, false),
+            Padrao::Concreto { espacamento } => h.definir_usuario(45.0, espacamento, true),
         }
         for pts in poligonos {
             if pts.len() < 3 || !pts.iter().all(|&p| super::geo::finito(p)) {
@@ -380,6 +411,7 @@ impl<'a> Construtor<'a> {
 pub(crate) enum Padrao {
     Solido,
     Diagonal { angulo: f64, espacamento: f64 },
+    Concreto { espacamento: f64 },
 }
 
 /// O estilo de cota das vistas: o padrão do programa em mm de papel (setas e texto de 2,5 mm),

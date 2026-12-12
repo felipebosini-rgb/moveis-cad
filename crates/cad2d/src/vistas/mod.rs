@@ -29,6 +29,7 @@
 //! as paredes; porta com folha aberta a 90 graus e arco de giro; janela com três linhas; móvel
 //! em contorno, com a frente marcada.
 
+mod arquitetura;
 mod avaliador;
 mod construtor;
 mod cotagem;
@@ -38,8 +39,10 @@ mod estilo;
 mod geo;
 mod ids;
 mod movel;
+mod obra;
 mod parede;
 mod planta;
+mod pontos;
 mod religar;
 mod svg;
 mod vertical;
@@ -53,6 +56,7 @@ pub(crate) use construtor::CAMADAS as CAMADAS_DAS_VISTAS;
 
 use modelo::{Ambiente, Documento2D, Id, IdQualquer, Nivel};
 
+pub use arquitetura::{CAMADA_REF_TERRENO, gerar_cobertura, gerar_fachada, gerar_situacao};
 pub use dxf::para_dxf;
 pub use edicao::{
     FrontalDeEdicao, PecaNaFrontal, TuboNaFrontal, gerar_frontal_de_edicao,

@@ -10,7 +10,7 @@ use crate::apresentacao::{Cena, Desenho2D, DonoDesenho, Etiqueta};
 use crate::aviso::AvisoAceito;
 use crate::catalogo::{ItemFerragem, Material};
 use crate::chapa::Chapa;
-use crate::construcao::{Comodo, Forro, Laje, Nivel, Pilar, Piso, Viga};
+use crate::construcao::{Cobertura, Comodo, Escada, Forro, Laje, Nivel, Pilar, Piso, Ponto, Viga};
 use crate::erro::Erro;
 use crate::id::Id;
 use crate::malha::{ObjetoMalha, Recurso};
@@ -24,7 +24,7 @@ use crate::vista::DefinicaoDeVista;
 
 /// Versão do formato que este programa grava e abre. Sobe a cada mudança de estrutura; a
 /// conversão de arquivos antigos é do pacote `arquivo`, antes de chegar ao modelo.
-pub const VERSAO_FORMATO: u32 = 16;
+pub const VERSAO_FORMATO: u32 = 19;
 
 /// Dados gerais do projeto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,6 +116,12 @@ pub struct Dados {
     pub(crate) vigas: Tabela<Viga>,
     #[serde(default, skip_serializing_if = "Tabela::is_empty")]
     pub(crate) lajes: Tabela<Laje>,
+    #[serde(default)]
+    pub(crate) coberturas: Tabela<Cobertura>,
+    #[serde(default)]
+    pub(crate) escadas: Tabela<Escada>,
+    #[serde(default)]
+    pub(crate) pontos: Tabela<Ponto>,
     pub(crate) moveis: Tabela<Movel>,
     pub(crate) chapas: Tabela<Chapa>,
     pub(crate) ferragens: Tabela<FerragemAplicada>,
@@ -171,6 +177,9 @@ impl Projeto {
                 pilares: Tabela::default(),
                 vigas: Tabela::default(),
                 lajes: Tabela::default(),
+                coberturas: Tabela::default(),
+                escadas: Tabela::default(),
+                pontos: Tabela::default(),
                 moveis: Tabela::default(),
                 chapas: Tabela::default(),
                 ferragens: Tabela::default(),
@@ -227,6 +236,15 @@ impl Projeto {
     }
     pub fn lajes(&self) -> &Tabela<Laje> {
         &self.dados.lajes
+    }
+    pub fn coberturas(&self) -> &Tabela<Cobertura> {
+        &self.dados.coberturas
+    }
+    pub fn escadas(&self) -> &Tabela<Escada> {
+        &self.dados.escadas
+    }
+    pub fn pontos(&self) -> &Tabela<Ponto> {
+        &self.dados.pontos
     }
     pub fn moveis(&self) -> &Tabela<Movel> {
         &self.dados.moveis
@@ -375,6 +393,15 @@ impl<'a> VistaProjeto<'a> {
     }
     pub fn lajes(self) -> &'a Tabela<Laje> {
         &self.dados.lajes
+    }
+    pub fn coberturas(self) -> &'a Tabela<Cobertura> {
+        &self.dados.coberturas
+    }
+    pub fn escadas(self) -> &'a Tabela<Escada> {
+        &self.dados.escadas
+    }
+    pub fn pontos(self) -> &'a Tabela<Ponto> {
+        &self.dados.pontos
     }
     pub fn moveis(self) -> &'a Tabela<Movel> {
         &self.dados.moveis

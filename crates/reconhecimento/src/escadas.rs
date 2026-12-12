@@ -1,0 +1,397 @@
+//! Reconhecimento de escadas (regra ESC-01):
+//! - ≥ 4 segmentos paralelos (≤ 0,5°), mesmo comprimento (±5 mm) em 600..=3000 mm,
+//!   espaçamento igual (±5 mm) em 250..=320 mm;
+//! - pista a <= 1000 mm: texto `SOBE`/`DESCE`/`S`/`D`, seta (polilinha/segmento transversal) ou
+//!   linha de corte cruzando os degraus;
+//! - 1 lance reto -> `CaminhoDaEscada::Reta`, `degraus = linhas + 1`, `largura = comprimento`,
+//!   `Certeza::Duvida`, motivo `NivelDeChegadaDesconhecido` se não houver pavimento superior;
+//! - 2 lances adjacentes com patamar -> `EmL` ou `EmU` com motivo `EscadaComPatamar`.
+
+use std::collections::BTreeMap;
+
+use modelo::{CaminhoDaEscada, PontoPlanta, TipoDeEscada};
+
+use crate::normalizacao::normalizar_identificador;
+use crate::preparo::{DesenhoPreparado, SegmentoExtraido};
+use crate::tipos::{
+    Certeza, CodigoDeMotivo, EscadaProposta, Origem, OrigemValor, PavimentoProposto,
+    ReferenciaEntidade,
+};
+
+const TOL_ANGULO_GRAUS: f64 = 0.5;
+const TOL_COMP_MM: f64 = 5.0;
+const TOL_PISO_MM: f64 = 5.0;
+const LARGURA_MIN_MM: f64 = 600.0;
+const LARGURA_MAX_MM: f64 = 3000.0;
+const PISO_MIN_MM: f64 = 250.0;
+const PISO_MAX_MM: f64 = 320.0;
+const DIST_PISTA_MAX_MM: f64 = 1000.0;
+
+#[derive(Clone, Debug)]
+struct LanceDetectado {
+    inicio: PontoPlanta,
+    fim: PontoPlanta,
+    dir: (f64, f64),
+    largura: f64,
+    linhas: usize,
+    espacamento: f64,
+    refs: Vec<ReferenciaEntidade>,
+}
+
+fn angulo_normalizado_graus(a: PontoPlanta, b: PontoPlanta) -> f64 {
+    let mut ang = (b.y - a.y).atan2(b.x - a.x).to_degrees();
+    while ang < 0.0 {
+        ang += 180.0;
+    }
+    while ang >= 180.0 {
+        ang -= 180.0;
+    }
+    ang
+}
+
+fn diff_angulo_graus(a: f64, b: f64) -> f64 {
+    let d = (a - b).abs();
+    d.min(180.0 - d)
+}
+
+fn ponto_medio(s: &SegmentoExtraido) -> PontoPlanta {
+    PontoPlanta::novo(0.5 * (s.inicio.x + s.fim.x), 0.5 * (s.inicio.y + s.fim.y))
+}
+
+fn dist(a: PontoPlanta, b: PontoPlanta) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+fn dist_ponto_segmento(p: PontoPlanta, a: PontoPlanta, b: PontoPlanta) -> f64 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let l2 = dx * dx + dy * dy;
+    if l2 <= 1e-9 {
+        return dist(p, a);
+    }
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).clamp(0.0, 1.0);
+    dist(p, PontoPlanta::novo(a.x + t * dx, a.y + t * dy))
+}
+
+fn tem_pista_de_escada(
+    preparado: &DesenhoPreparado,
+    lance: &LanceDetectado,
+    usados: &[bool],
+) -> bool {
+    let min_x = lance.inicio.x.min(lance.fim.x) - lance.largura * 0.5 - DIST_PISTA_MAX_MM;
+    let max_x = lance.inicio.x.max(lance.fim.x) + lance.largura * 0.5 + DIST_PISTA_MAX_MM;
+    let min_y = lance.inicio.y.min(lance.fim.y) - lance.largura * 0.5 - DIST_PISTA_MAX_MM;
+    let max_y = lance.inicio.y.max(lance.fim.y) + lance.largura * 0.5 + DIST_PISTA_MAX_MM;
+
+    // 1. Texto SOBE / DESCE / S / D / ESCADA próximo.
+    for t in &preparado.textos {
+        if t.posicao.x < min_x || t.posicao.x > max_x || t.posicao.y < min_y || t.posicao.y > max_y
+        {
+            continue;
+        }
+        let norm = normalizar_identificador(&t.texto);
+        let palavras: Vec<&str> = norm
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if palavras
+            .iter()
+            .any(|p| matches!(*p, "SOBE" | "DESCE" | "S" | "D" | "ESCADA"))
+        {
+            return true;
+        }
+    }
+
+    // 2. Segmento transversal ou diagonal (seta de direção ou linha de corte) passando próximo ao eixo do lance.
+    let ang_degrau = angulo_normalizado_graus(
+        PontoPlanta::novo(0.0, 0.0),
+        PontoPlanta::novo(-lance.dir.1, lance.dir.0),
+    );
+    for (idx, seg) in preparado.segmentos.iter().enumerate() {
+        if usados[idx] {
+            continue;
+        }
+        let m = ponto_medio(seg);
+        if dist_ponto_segmento(m, lance.inicio, lance.fim) <= DIST_PISTA_MAX_MM {
+            let ang = angulo_normalizado_graus(seg.inicio, seg.fim);
+            // Não paralelo aos degraus (> 15° de diferença) e comprimento >= 200 mm.
+            if diff_angulo_graus(ang, ang_degrau) > 15.0 && seg.comprimento() >= 200.0 {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Reconhece escadas no desenho preparado (regra ESC-01).
+pub fn reconhecer_escadas(
+    preparado: &DesenhoPreparado,
+    pavimentos: &[PavimentoProposto],
+) -> Vec<EscadaProposta> {
+    let n = preparado.segmentos.len();
+    let mut usados = vec![false; n];
+
+    // Filtra candidatos de degrau: comprimento entre 600 e 3000 mm, não vindos de hachura.
+    let mut candidatos: Vec<(usize, f64, f64)> = Vec::new();
+    for (i, s) in preparado.segmentos.iter().enumerate() {
+        if s.de_hachura {
+            continue;
+        }
+        let comp = s.comprimento();
+        if (LARGURA_MIN_MM..=LARGURA_MAX_MM).contains(&comp) {
+            let ang = angulo_normalizado_graus(s.inicio, s.fim);
+            candidatos.push((i, ang, comp));
+        }
+    }
+    // Ordenação determinística por ângulo, comprimento e coordenadas.
+    candidatos.sort_by(|a, b| {
+        a.1.total_cmp(&b.1)
+            .then(a.2.total_cmp(&b.2))
+            .then(a.0.cmp(&b.0))
+    });
+
+    let mut lances: Vec<LanceDetectado> = Vec::new();
+
+    for &(i, ang_i, comp_i) in &candidatos {
+        if usados[i] {
+            continue;
+        }
+        let rad = ang_i.to_radians();
+        let u = (rad.cos(), rad.sin()); // direção ao longo do degrau
+        let v = (-rad.sin(), rad.cos()); // direção perpendicular (ao longo do lance)
+
+        let mi = ponto_medio(&preparado.segmentos[i]);
+        let proj_u_i = mi.x * u.0 + mi.y * u.1;
+
+        // Reúne todos os segmentos paralelos, de mesmo comprimento e alinhados na direção u (±30 mm).
+        let mut grupo: Vec<(usize, f64, f64)> = Vec::new();
+        for &(j, ang_j, comp_j) in &candidatos {
+            if usados[j] {
+                continue;
+            }
+            if diff_angulo_graus(ang_i, ang_j) > TOL_ANGULO_GRAUS {
+                continue;
+            }
+            if (comp_i - comp_j).abs() > TOL_COMP_MM {
+                continue;
+            }
+            let mj = ponto_medio(&preparado.segmentos[j]);
+            let proj_u_j = mj.x * u.0 + mj.y * u.1;
+            if (proj_u_j - proj_u_i).abs() <= 30.0 {
+                let proj_v_j = mj.x * v.0 + mj.y * v.1;
+                grupo.push((j, proj_v_j, comp_j));
+            }
+        }
+        if grupo.len() < 4 {
+            continue;
+        }
+        grupo.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+
+        // Procura a maior sequência contígua com espaçamento igual (±5 mm) em 250..=320 mm.
+        let mut melhor_seq: Vec<usize> = Vec::new();
+        let mut k = 0;
+        while k + 1 < grupo.len() {
+            let d0 = grupo[k + 1].1 - grupo[k].1;
+            if !(PISO_MIN_MM..=PISO_MAX_MM).contains(&d0) {
+                k += 1;
+                continue;
+            }
+            let mut seq = vec![k, k + 1];
+            let mut m = k + 1;
+            while m + 1 < grupo.len() {
+                let dm = grupo[m + 1].1 - grupo[m].1;
+                if (dm - d0).abs() <= TOL_PISO_MM && (PISO_MIN_MM..=PISO_MAX_MM).contains(&dm) {
+                    seq.push(m + 1);
+                    m += 1;
+                } else {
+                    break;
+                }
+            }
+            if seq.len() >= 4 && seq.len() > melhor_seq.len() {
+                melhor_seq = seq;
+            }
+            k = m;
+        }
+
+        if melhor_seq.len() < 4 {
+            continue;
+        }
+
+        let seg_indices: Vec<usize> = melhor_seq.iter().map(|&idx| grupo[idx].0).collect();
+        let largura_media =
+            melhor_seq.iter().map(|&idx| grupo[idx].2).sum::<f64>() / (melhor_seq.len() as f64);
+        let espacamento = (grupo[*melhor_seq.last().unwrap()].1 - grupo[melhor_seq[0]].1)
+            / ((melhor_seq.len() - 1) as f64);
+        let p_ini = ponto_medio(&preparado.segmentos[*seg_indices.first().unwrap()]);
+        let p_fim = ponto_medio(&preparado.segmentos[*seg_indices.last().unwrap()]);
+        let len_lance = dist(p_ini, p_fim).max(1.0);
+        let dir = (
+            (p_fim.x - p_ini.x) / len_lance,
+            (p_fim.y - p_ini.y) / len_lance,
+        );
+
+        let mut refs = Vec::new();
+        for &si in &seg_indices {
+            refs.extend(preparado.segmentos[si].refs.iter().cloned());
+        }
+        refs.sort();
+        refs.dedup();
+
+        let lance = LanceDetectado {
+            inicio: p_ini,
+            fim: p_fim,
+            dir,
+            largura: largura_media,
+            linhas: seg_indices.len(),
+            espacamento,
+            refs,
+        };
+
+        // Marca temporariamente para não confundir degraus com pista transversal.
+        for &si in &seg_indices {
+            usados[si] = true;
+        }
+        if tem_pista_de_escada(preparado, &lance, &usados) {
+            lances.push(lance);
+        } else {
+            for &si in &seg_indices {
+                usados[si] = false;
+            }
+        }
+    }
+
+    // Emparelhar lances adjacentes em L ou em U (patamar <= 2000 mm).
+    let mut lance_usado = vec![false; lances.len()];
+    let tem_pavimento_superior = pavimentos.len() >= 2;
+    let nivel_chegada = if tem_pavimento_superior {
+        Some(1)
+    } else {
+        None
+    };
+    let mut saida: Vec<EscadaProposta> = Vec::new();
+
+    for i in 0..lances.len() {
+        if lance_usado[i] {
+            continue;
+        }
+        let mut par: Option<usize> = None;
+        for j in (i + 1)..lances.len() {
+            if lance_usado[j] {
+                continue;
+            }
+            if (lances[i].largura - lances[j].largura).abs() > 100.0 {
+                continue;
+            }
+            let d_min = dist(lances[i].fim, lances[j].inicio)
+                .min(dist(lances[i].fim, lances[j].fim))
+                .min(dist(lances[i].inicio, lances[j].inicio))
+                .min(dist(lances[i].inicio, lances[j].fim));
+            if d_min <= 2000.0 {
+                par = Some(j);
+                break;
+            }
+        }
+
+        let mut origem_vals = BTreeMap::new();
+        origem_vals.insert("largura".into(), OrigemValor::Geometria);
+        origem_vals.insert("degraus".into(), OrigemValor::Geometria);
+
+        if let Some(j) = par {
+            lance_usado[i] = true;
+            lance_usado[j] = true;
+            let a = &lances[i];
+            let b = &lances[j];
+            let dot = (a.dir.0 * b.dir.0 + a.dir.1 * b.dir.1).abs();
+            let largura = 0.5 * (a.largura + b.largura);
+            let degraus = (a.linhas + b.linhas + 2) as u32;
+            let mut refs = a.refs.clone();
+            refs.extend(b.refs.iter().cloned());
+            refs.sort();
+            refs.dedup();
+
+            let caminho = if dot < 0.3 {
+                // Lances aproximadamente ortogonais -> EmL.
+                let canto =
+                    PontoPlanta::novo(0.5 * (a.fim.x + b.inicio.x), 0.5 * (a.fim.y + b.inicio.y));
+                CaminhoDaEscada::EmL {
+                    inicio: a.inicio,
+                    canto,
+                    fim: b.fim,
+                    patamar: largura.max(800.0),
+                }
+            } else {
+                // Lances paralelos -> EmU.
+                CaminhoDaEscada::EmU {
+                    inicio: a.inicio,
+                    canto1: a.fim,
+                    canto2: b.inicio,
+                    fim: b.fim,
+                    patamar: largura.max(800.0),
+                }
+            };
+
+            let mut motivos = vec![CodigoDeMotivo::EscadaComPatamar];
+            if nivel_chegada.is_none() {
+                motivos.push(CodigoDeMotivo::NivelDeChegadaDesconhecido);
+            }
+            saida.push(EscadaProposta {
+                caminho,
+                largura,
+                degraus,
+                tipo: TipoDeEscada::Escada,
+                nivel_saida: 0,
+                nivel_chegada,
+                origem: Origem {
+                    entidades: refs,
+                    regra: "ESC-01".into(),
+                },
+                certeza: Certeza::Duvida,
+                motivos,
+                origem_dos_valores: origem_vals,
+            });
+        } else {
+            lance_usado[i] = true;
+            let a = &lances[i];
+            let mut motivos = Vec::new();
+            if nivel_chegada.is_none() {
+                motivos.push(CodigoDeMotivo::NivelDeChegadaDesconhecido);
+            }
+            // Estende inicio/fim por meio piso para cobrir o primeiro e o último degrau.
+            let meia = 0.5 * a.espacamento;
+            let inicio =
+                PontoPlanta::novo(a.inicio.x - a.dir.0 * meia, a.inicio.y - a.dir.1 * meia);
+            let fim = PontoPlanta::novo(a.fim.x + a.dir.0 * meia, a.fim.y + a.dir.1 * meia);
+            saida.push(EscadaProposta {
+                caminho: CaminhoDaEscada::Reta { inicio, fim },
+                largura: a.largura,
+                degraus: (a.linhas + 1) as u32,
+                tipo: TipoDeEscada::Escada,
+                nivel_saida: 0,
+                nivel_chegada,
+                origem: Origem {
+                    entidades: a.refs.clone(),
+                    regra: "ESC-01".into(),
+                },
+                certeza: Certeza::Duvida,
+                motivos,
+                origem_dos_valores: origem_vals,
+            });
+        }
+    }
+
+    saida.sort_by(|a, b| {
+        let pa = match a.caminho {
+            CaminhoDaEscada::Reta { inicio, .. }
+            | CaminhoDaEscada::EmL { inicio, .. }
+            | CaminhoDaEscada::EmU { inicio, .. } => inicio,
+        };
+        let pb = match b.caminho {
+            CaminhoDaEscada::Reta { inicio, .. }
+            | CaminhoDaEscada::EmL { inicio, .. }
+            | CaminhoDaEscada::EmU { inicio, .. } => inicio,
+        };
+        pa.x.total_cmp(&pb.x).then(pa.y.total_cmp(&pb.y))
+    });
+    saida
+}

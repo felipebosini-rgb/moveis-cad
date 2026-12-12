@@ -44,6 +44,8 @@ pub struct Contagens {
     pub pilares: usize,
     pub vigas: usize,
     pub lajes: usize,
+    pub coberturas: usize,
+    pub escadas: usize,
     pub moveis: usize,
     pub chapas: usize,
     /// Ferragens do projeto que não vão para o IFC (detalhe de fabricação).

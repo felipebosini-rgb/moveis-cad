@@ -335,6 +335,10 @@ fn diario_v3_sem_arquivo(pasta: &Pasta) -> (Configuracao, PathBuf) {
         &[
             (&versao, "\"versao_formato\":3"),
             (",\"vistas\":{},\"pranchas\":{}", ""),
+            (",\"lajes\":{}", ""),
+            (",\"coberturas\":{}", ""),
+            (",\"escadas\":{}", ""),
+            (",\"pontos\":{}", ""),
         ],
     );
     assert!(n >= 6, "{n}");
@@ -539,7 +543,16 @@ fn diario_v4_sem_arquivo(pasta: &Pasta) -> (Configuracao, PathBuf) {
     assert_eq!(lista.disponiveis.len(), 1);
     let rec = lista.disponiveis[0].clone();
     let atual = format!("\"versao_formato\":{}", modelo::VERSAO_FORMATO);
-    let n = reescrever(&rec, &[(&atual, "\"versao_formato\":4")]);
+    let n = reescrever(
+        &rec,
+        &[
+            (&atual, "\"versao_formato\":4"),
+            (",\"lajes\":{}", ""),
+            (",\"coberturas\":{}", ""),
+            (",\"escadas\":{}", ""),
+            (",\"pontos\":{}", ""),
+        ],
+    );
     assert!(n >= 5, "{n}");
     (c, rec)
 }
@@ -691,7 +704,10 @@ fn diario_v4_com_edicao_de_movel_e_convertido_e_aplicado() {
 #[test]
 fn cadeia_de_diario_vai_da_3_ate_a_atual() {
     use arquivo::conversao::{CONVERSOES_DE_DIARIO, cadeia_de_diario};
-    assert_eq!(CONVERSOES_DE_DIARIO.len(), 13);
+    assert_eq!(
+        CONVERSOES_DE_DIARIO.len(),
+        (modelo::VERSAO_FORMATO - 3) as usize
+    );
     for de in 3..modelo::VERSAO_FORMATO {
         let cadeia = cadeia_de_diario(de, modelo::VERSAO_FORMATO).expect("há cadeia");
         assert_eq!(cadeia.len() as u32, modelo::VERSAO_FORMATO - de);

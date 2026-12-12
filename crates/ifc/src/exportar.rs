@@ -90,6 +90,8 @@ pub fn exportar(
     c.pilares();
     c.vigas();
     c.lajes();
+    c.coberturas();
+    c.escadas();
     c.moveis();
     c.malhas_omitidas();
     c.aviso_do_nivel_implicito();

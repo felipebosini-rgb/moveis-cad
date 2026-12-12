@@ -1144,6 +1144,11 @@ pub fn json_v5_para_v6(mut v: serde_json::Value) -> serde_json::Value {
         });
         receita.insert("trechos".into(), serde_json::json!([trecho]));
     }
+    if let Some(obj) = v.as_object_mut() {
+        for tabela in ["lajes", "coberturas", "escadas", "pontos"] {
+            obj.entry(tabela).or_insert_with(|| serde_json::json!({}));
+        }
+    }
     v
 }
 

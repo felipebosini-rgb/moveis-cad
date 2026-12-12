@@ -575,6 +575,8 @@ pub fn escala_padrao_da_vista(tipo: &TipoDaVista) -> EscalaDaVista {
         TipoDaVista::Planta { .. } => 50,
         TipoDaVista::Elevacao { .. } | TipoDaVista::Corte { .. } => 25,
         TipoDaVista::Detalhe { .. } => 10,
+        TipoDaVista::Fachada { .. } | TipoDaVista::Cobertura => 50,
+        TipoDaVista::Situacao => 100,
     };
     EscalaDaVista::nova(d).unwrap_or_default()
 }
@@ -598,6 +600,9 @@ pub fn nome_padrao_da_vista(projeto: &Projeto, tipo: &TipoDaVista) -> String {
             || "Detalhe de móvel".to_owned(),
             |m| format!("Detalhe de {}", m.nome),
         ),
+        TipoDaVista::Fachada { olhando_para } => format!("Fachada {:?}", olhando_para),
+        TipoDaVista::Cobertura => "Planta de cobertura".to_owned(),
+        TipoDaVista::Situacao => "Planta de situação".to_owned(),
     };
     let existe = |n: &str| projeto.vistas().iter().any(|(_, v)| v.nome == n);
     if !existe(&base) {

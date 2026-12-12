@@ -19,6 +19,7 @@ members = [
     "crates/render-cena",
     "crates/instalador",
     "crates/acervo",
+    "crates/reconhecimento",
 ]
 # Ferramenta de avaliação de leitores 3DM e STEP (fora do programa, com workspace próprio): não
 # entra no `cargo build --workspace` nem puxa os codecs do cadmpeg para o programa.
@@ -44,6 +45,7 @@ quantitativos = { path = "crates/quantitativos" }
 ifc = { path = "crates/ifc" }
 importador = { path = "crates/importador" }
 leitor_dwg = { path = "crates/leitor_dwg" }
+reconhecimento = { path = "crates/reconhecimento" }
 leitor_ifc = { path = "crates/leitor_ifc" }
 # Leitor de .skp (SketchUp, etapa 0, só leitura). `openskp` é uma cópia FIXA da OpenSKP 1.8.0 (MIT, Rust puro, sem
 # dependências) em `third_party/openskp`: origem e commit em `third_party/openskp/VENDORED.md`, e o `src/` NÃO se edita.

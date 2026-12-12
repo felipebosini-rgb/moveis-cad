@@ -2,19 +2,21 @@
 """Baixa e extrai o pacote do acervo (ZIP da release) para a pasta acervo/.
 
 Uso:
-  python3 scripts/acervo/baixar_pacote.py                    # baixa a release de acervo/release.json
+  GH_TOKEN=<token> python3 scripts/acervo/baixar_pacote.py   # baixa a release privada via API do GitHub
   python3 scripts/acervo/baixar_pacote.py --zip <arquivo>    # usa um ZIP local (montar o instalador ou testar)
 
 Só biblioteca padrão. Confere tipos e formatos do manifesto e do release.json com as mesmas regras de caminho
-do programa em Rust (ASCII seguro, nome reservado do Windows, pasta do acervo). Confere bytes e sha256 durante
-o download; recusa entrada do ZIP que não esteja no manifesto (caminho absoluto, "..", barra invertida, link,
-criptografia, método de compressão não suportado, nome repetido, pasta); extrai primeiro numa pasta temporária
-nova e só copia para o destino quando tudo bateu, inclusive o sha256 de cada arquivo extraído. Antes de gravar,
-confere com lstat cada pedaço do destino (link simbólico ou junction é recusado), e grava cada arquivo por um
-temporário novo na mesma pasta, trocado no fim com os.replace.
+do programa em Rust (ASCII seguro, nome reservado do Windows, pasta do acervo). Lê o token apenas de variável
+de ambiente (GH_TOKEN ou GITHUB_TOKEN), remove Authorization e Cookie ao seguir redirecionamentos da API e
+nunca exibe o token em mensagens ou logs. Confere bytes e sha256 durante o download; recusa entrada do ZIP que
+não esteja no manifesto (caminho absoluto, "..", barra invertida, link, criptografia, método de compressão não
+suportado, nome repetido, pasta); extrai primeiro numa pasta temporária nova e só copia para o destino quando
+tudo bateu, inclusive o sha256 de cada arquivo extraído. Antes de gravar, confere com lstat cada pedaço do
+destino (link simbólico ou junction é recusado), e grava cada arquivo por um temporário novo na mesma pasta,
+trocado no fim com os.replace.
 
-Códigos de saída: 0 ok; 1 erro (download, ZIP, manifesto ou conferência), sempre com mensagem e sem traceback;
-2 o acervo ainda não foi publicado (acervo/release.json não existe e não houve --zip).
+Códigos de saída: 0 ok; 1 erro (download, autenticação, ZIP, manifesto ou conferência), sempre com mensagem e
+sem traceback; 2 o acervo ainda não foi publicado (acervo/release.json não existe e não houve --zip).
 """
 
 import argparse
@@ -28,6 +30,8 @@ import shutil
 import stat
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -36,6 +40,13 @@ RAIZ = Path(__file__).resolve().parents[2]
 PASTA_ACERVO = RAIZ / "acervo"
 TAMANHO_BLOCO = 1024 * 1024
 CODIGO_NAO_PUBLICADO = 2
+
+API_GITHUB_PADRAO = "https://api.github.com"
+VERSAO_API_GITHUB = "2022-11-28"
+USER_AGENT = "axiordos-arq-acervo"
+LIMITE_JSON_API = 4 * 1024 * 1024
+HOSTS_LOCAIS = frozenset({"127.0.0.1", "localhost", "::1"})
+CABECALHOS_SENSIVEIS = frozenset({"authorization", "proxy-authorization", "cookie"})
 
 # Os mesmos limites e regras de caminho do programa em Rust (crates/acervo/src/manifesto.rs).
 TAMANHO_MAXIMO_ARQUIVO = 64 * 1024 * 1024
@@ -73,6 +84,210 @@ def ler_json(caminho):
             return json.load(arquivo)
     except (OSError, ValueError) as erro:
         raise ErroPacote(f"não foi possível ler {caminho}: {erro}")
+
+
+def coletar_segredos_ambiente(ambiente=None):
+    """Coleta valores não vazios de GH_TOKEN e GITHUB_TOKEN apenas para sanitização de erros."""
+    env = os.environ if ambiente is None else ambiente
+    segredos = []
+    for chave in ("GH_TOKEN", "GITHUB_TOKEN"):
+        bruto = env.get(chave)
+        if not bruto:
+            continue
+        limpo = bruto.strip()
+        for candidato in (bruto, limpo):
+            if candidato and candidato not in segredos:
+                segredos.append(candidato)
+    return tuple(segredos)
+
+
+def sanitizar_segredo(texto, segredos):
+    """Remove qualquer ocorrência de segredos conhecidos antes de exibir mensagens de erro."""
+    resultado = str(texto)
+    for segredo in segredos:
+        if not segredo:
+            continue
+        resultado = resultado.replace(segredo, "[oculto]")
+        codificado = urllib.parse.quote(segredo, safe="")
+        if codificado != segredo:
+            resultado = resultado.replace(codificado, "[oculto]")
+    return resultado
+
+
+def ler_token_github(ambiente=None):
+    """Lê o token do GitHub de GH_TOKEN (prioridade) ou GITHUB_TOKEN (fallback), ignorando vazios."""
+    env = os.environ if ambiente is None else ambiente
+    for chave in ("GH_TOKEN", "GITHUB_TOKEN"):
+        valor = env.get(chave)
+        if valor is None:
+            continue
+        token = valor.strip()
+        if not token:
+            continue
+        if any(ord(c) < 32 or ord(c) == 127 for c in token):
+            raise ErroPacote(f"a variável {chave} contém caracteres de controle inválidos")
+        return token
+    return None
+
+
+def validar_api_base(api_base):
+    """Valida a URL base da API: exige https:// fora de localhost/127.0.0.1 (usado em testes)."""
+    exigir(isinstance(api_base, str) and api_base.strip(), "URL base da API inválida")
+    base = api_base.strip().rstrip("/")
+    partes = urllib.parse.urlsplit(base)
+    esquema = partes.scheme.lower()
+    host = (partes.hostname or "").lower()
+    if esquema == "https":
+        exigir(bool(host), "URL base da API sem host")
+        return base
+    if esquema == "http" and host in HOSTS_LOCAIS:
+        return base
+    raise ErroPacote(
+        "a URL base da API precisa usar https:// (http:// só é aceito em localhost para testes)"
+    )
+
+
+def extrair_repo_da_release(release):
+    """Extrai (dono, repo, tag) a partir da URL e da versão em release.json."""
+    partes_url = urllib.parse.urlsplit(release["url"])
+    segmentos = [s for s in partes_url.path.split("/") if s]
+    exigir(
+        len(segmentos) == 6 and segmentos[2] == "releases" and segmentos[3] == "download",
+        "release.json: a url não segue o formato de release do GitHub "
+        "(https://github.com/<dono>/<repo>/releases/download/<tag>/<arquivo>)",
+    )
+    dono, repo, _, _, tag, arquivo_url = segmentos
+    exigir(
+        tag == release["versao"],
+        f"release.json: a tag na url ({tag!r}) difere da versao ({release['versao']!r})",
+    )
+    exigir(
+        arquivo_url == release["arquivo"],
+        f"release.json: o arquivo na url ({arquivo_url!r}) difere de arquivo ({release['arquivo']!r})",
+    )
+    return dono, repo, tag
+
+
+def mensagem_sem_token(release):
+    try:
+        dono, repo, tag = extrair_repo_da_release(release)
+        repo_alvo = f"{dono}/{repo}"
+    except ErroPacote:
+        repo_alvo = "felipebosini-rgb/moveis-cad"
+        tag = release["versao"]
+    arquivo = release["arquivo"]
+    return (
+        "repositório privado: nenhum token do GitHub foi encontrado no ambiente "
+        "(defina GH_TOKEN ou GITHUB_TOKEN).\n"
+        "Você também pode baixar com o GitHub CLI e instalar pelo arquivo local:\n"
+        f"  gh release download {tag} -R {repo_alvo} -p {arquivo} -D <pasta>\n"
+        f"  python3 scripts/acervo/baixar_pacote.py --zip <pasta>/{arquivo}"
+    )
+
+
+class TratadorRedirecionamentoSeguro(urllib.request.HTTPRedirectHandler):
+    """Remove Authorization e Cookie em qualquer redirecionamento (301/302/303/307/308)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        origem = urllib.parse.urlsplit(req.full_url)
+        destino_resolvido = urllib.parse.urljoin(req.full_url, newurl)
+        destino = urllib.parse.urlsplit(destino_resolvido)
+        esquema_destino = destino.scheme.lower()
+        if esquema_destino not in ("http", "https"):
+            raise ErroPacote(f"redirecionamento para esquema não permitido: {esquema_destino!r}")
+        if origem.scheme.lower() == "https" and esquema_destino != "https":
+            raise ErroPacote("redirecionamento inseguro de https para http (recusado)")
+
+        novo_req = super().redirect_request(req, fp, code, msg, headers, destino_resolvido)
+        if novo_req is None:
+            return None
+
+        for mapa in (novo_req.headers, novo_req.unredirected_hdrs):
+            for chave in list(mapa.keys()):
+                if chave.lower() in CABECALHOS_SENSIVEIS:
+                    del mapa[chave]
+        return novo_req
+
+
+if not hasattr(urllib.request.HTTPRedirectHandler, "http_error_308"):
+    TratadorRedirecionamentoSeguro.http_error_308 = urllib.request.HTTPRedirectHandler.http_error_307
+
+
+def criar_opener_seguro():
+    return urllib.request.build_opener(TratadorRedirecionamentoSeguro())
+
+
+def erro_http_amigavel(erro, segredos):
+    codigo = getattr(erro, "code", None)
+    if codigo == 401:
+        return ErroPacote(
+            "falha de autenticação na API do GitHub (HTTP 401): "
+            "verifique se GH_TOKEN ou GITHUB_TOKEN é válido"
+        )
+    if codigo == 403:
+        return ErroPacote(
+            "acesso negado pela API do GitHub (HTTP 403): "
+            "verifique as permissões de leitura do token (GH_TOKEN/GITHUB_TOKEN)"
+        )
+    if codigo == 404:
+        return ErroPacote(
+            "release ou arquivo não encontrado na API do GitHub (HTTP 404): "
+            "verifique se o token tem acesso ao repositório privado"
+        )
+    razao = sanitizar_segredo(getattr(erro, "reason", ""), segredos)
+    return ErroPacote(f"erro HTTP {codigo} ao acessar a API do GitHub ({razao})")
+
+
+def erro_rede_amigavel(erro, segredos):
+    razao = sanitizar_segredo(getattr(erro, "reason", erro), segredos)
+    return ErroPacote(f"erro de rede ao baixar o acervo: {razao}")
+
+
+def consultar_id_asset_github(opener, dono, repo, tag, nome_arquivo, token, api_base, segredos):
+    """Consulta a release pela API do GitHub e retorna o ID numérico do asset correspondente."""
+    url = (
+        f"{api_base}/repos/"
+        f"{urllib.parse.quote(dono, safe='')}/{urllib.parse.quote(repo, safe='')}"
+        f"/releases/tags/{urllib.parse.quote(tag, safe='')}"
+    )
+    requisicao = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": VERSAO_API_GITHUB,
+            "User-Agent": USER_AGENT,
+        },
+        method="GET",
+    )
+    try:
+        with opener.open(requisicao, timeout=60) as resposta:
+            bruto = resposta.read(LIMITE_JSON_API + 1)
+    except urllib.error.HTTPError as erro:
+        raise erro_http_amigavel(erro, segredos) from None
+    except urllib.error.URLError as erro:
+        raise erro_rede_amigavel(erro, segredos) from None
+    except OSError as erro:
+        raise erro_rede_amigavel(erro, segredos) from None
+
+    exigir(len(bruto) <= LIMITE_JSON_API, "resposta da API do GitHub grande demais")
+    try:
+        dados = json.loads(bruto.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ErroPacote("resposta inválida da API do GitHub ao consultar a release") from None
+
+    exigir(isinstance(dados, dict), "resposta da API do GitHub não é um objeto JSON")
+    assets = dados.get("assets")
+    exigir(isinstance(assets, list), "resposta da API do GitHub sem a lista de arquivos (assets)")
+    for asset in assets:
+        if isinstance(asset, dict) and asset.get("name") == nome_arquivo:
+            asset_id = asset.get("id")
+            exigir(
+                eh_inteiro(asset_id) and asset_id > 0,
+                f"ID inválido para o arquivo {nome_arquivo!r} na resposta da API do GitHub",
+            )
+            return asset_id
+    raise ErroPacote(f"arquivo {nome_arquivo!r} não encontrado na release {tag!r} do GitHub")
 
 
 def validar_caminho_do_acervo(caminho):
@@ -186,24 +401,71 @@ def sha256_de_arquivo(caminho):
     return digest.hexdigest()
 
 
-def baixar(url, bytes_esperados, sha_esperado, destino):
+def baixar_requisicao(opener, requisicao, bytes_esperados, sha_esperado, destino, segredos=()):
     """Baixa para `destino` sem passar de `bytes_esperados` bytes e confere o sha256 no fim."""
     digest = hashlib.sha256()
     total = 0
-    with urllib.request.urlopen(url, timeout=120) as resposta, open(destino, "wb") as saida:
-        while True:
-            bloco = resposta.read(min(TAMANHO_BLOCO, bytes_esperados + 1 - total))
-            if not bloco:
-                break
-            total += len(bloco)
-            if total > bytes_esperados:
-                raise ErroPacote(f"o download passou de {bytes_esperados} bytes")
-            digest.update(bloco)
-            saida.write(bloco)
+    try:
+        with opener.open(requisicao, timeout=120) as resposta, open(destino, "wb") as saida:
+            while True:
+                bloco = resposta.read(min(TAMANHO_BLOCO, bytes_esperados + 1 - total))
+                if not bloco:
+                    break
+                total += len(bloco)
+                if total > bytes_esperados:
+                    raise ErroPacote(f"o download passou de {bytes_esperados} bytes")
+                digest.update(bloco)
+                saida.write(bloco)
+    except urllib.error.HTTPError as erro:
+        raise erro_http_amigavel(erro, segredos) from None
+    except urllib.error.URLError as erro:
+        raise erro_rede_amigavel(erro, segredos) from None
+    except ErroPacote:
+        raise
+    except OSError as erro:
+        raise erro_rede_amigavel(erro, segredos) from None
     if total != bytes_esperados:
         raise ErroPacote(f"o download tem {total} bytes; a release diz {bytes_esperados}")
     if digest.hexdigest() != sha_esperado:
         raise ErroPacote("sha256 do download não confere com release.json")
+
+
+def baixar_release_github(release, token, destino, api_base=API_GITHUB_PADRAO):
+    """Localiza o asset na API do GitHub e baixa com redirecionamento seguro sem repassar o token."""
+    base = validar_api_base(api_base)
+    dono, repo, tag = extrair_repo_da_release(release)
+    segredos = (token,)
+    opener = criar_opener_seguro()
+
+    print(f"consultando release {tag} em {dono}/{repo} ...")
+    asset_id = consultar_id_asset_github(
+        opener, dono, repo, tag, release["arquivo"], token, base, segredos
+    )
+
+    url_asset = (
+        f"{base}/repos/"
+        f"{urllib.parse.quote(dono, safe='')}/{urllib.parse.quote(repo, safe='')}"
+        f"/releases/assets/{asset_id}"
+    )
+    requisicao_asset = urllib.request.Request(
+        url_asset,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/octet-stream",
+            "X-GitHub-Api-Version": VERSAO_API_GITHUB,
+            "User-Agent": USER_AGENT,
+        },
+        method="GET",
+    )
+    print(f"baixando {release['arquivo']} ({release['bytes']} bytes) ...")
+    baixar_requisicao(
+        opener,
+        requisicao_asset,
+        release["bytes"],
+        release["sha256"],
+        destino,
+        segredos=segredos,
+    )
 
 
 def extrair_verificado(caminho_zip, registro, pasta_temporaria):
@@ -315,6 +577,11 @@ def principal(argv):
     parser.add_argument("--manifesto", type=Path, default=PASTA_ACERVO / "acervo.json")
     parser.add_argument("--release", type=Path, default=PASTA_ACERVO / "release.json")
     parser.add_argument("--destino", type=Path, default=PASTA_ACERVO)
+    parser.add_argument(
+        "--api-base",
+        default=API_GITHUB_PADRAO,
+        help="URL base da API do GitHub (padrão: https://api.github.com)",
+    )
     args = parser.parse_args(argv)
 
     if not args.manifesto.is_file():
@@ -336,6 +603,12 @@ def principal(argv):
     else:
         print("aviso: sem release.json, o ZIP local não é conferido contra uma release", file=sys.stderr)
 
+    token = None
+    if args.zip is None:
+        token = ler_token_github()
+        if not token:
+            raise ErroPacote(mensagem_sem_token(release))
+
     pasta_download = Path(tempfile.mkdtemp(prefix="acervo-download-"))
     pasta_extracao = Path(tempfile.mkdtemp(prefix="acervo-extracao-"))
     try:
@@ -345,8 +618,7 @@ def principal(argv):
                 conferir_zip_contra_release(caminho_zip, release)
         else:
             caminho_zip = pasta_download / "acervo.zip"
-            print(f"baixando {release['url']} ...")
-            baixar(release["url"], release["bytes"], release["sha256"], caminho_zip)
+            baixar_release_github(release, token, caminho_zip, api_base=args.api_base)
 
         extrair_verificado(caminho_zip, registro, pasta_extracao)
         instalar(pasta_extracao, registro, args.destino)
@@ -359,14 +631,19 @@ def principal(argv):
 
 
 def main():
+    segredos = coletar_segredos_ambiente()
     try:
         return principal(sys.argv[1:])
     except (ErroPacote, OSError, zipfile.BadZipFile) as erro:
-        print(f"erro: {erro}", file=sys.stderr)
+        print(f"erro: {sanitizar_segredo(erro, segredos)}", file=sys.stderr)
         return 1
     except (RuntimeError, NotImplementedError, ValueError, KeyError, TypeError) as erro:
         # Defesa: um erro inesperado de ZIP ou de JSON vira mensagem, nunca traceback.
-        print(f"erro: pacote recusado ({erro})", file=sys.stderr)
+        print(f"erro: pacote recusado ({sanitizar_segredo(erro, segredos)})", file=sys.stderr)
+        return 1
+    except Exception as erro:
+        # Defesa final: nenhuma exceção inesperada pode expor traceback com token.
+        print(f"erro: falha inesperada ({sanitizar_segredo(erro, segredos)})", file=sys.stderr)
         return 1
 
 

@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use editor::{ErroDecoracao, Sessao};
+use editor::{ErroDecoracao, Item, Modificadores, PASSO_DE_GIRO_DECORACAO_GRAUS, Sessao};
 use importador::recursos::SemRecursos;
 use modelo::{Id, ObjetoMalha, Projeto};
 use serde_json::json;
@@ -320,4 +320,316 @@ fn objeto_que_nao_esta_no_projeto_e_recusado() {
         .posicionar_decoracao(id, 1.0, 1.0, 0.0, 0.0)
         .expect_err("não existe mais");
     assert!(matches!(erro, ErroDecoracao::Inexistente), "{erro}");
+}
+
+// =========================================================================
+// AC5: arrastar decoração com o mouse no plano do piso + giro + passo único
+// =========================================================================
+
+/// Projeta um ponto 3D (mm) no pixel físico da vista 3D da sessão.
+fn pixel_do_ponto(s: &mut Sessao, ponto: [f64; 3]) -> (f64, f64) {
+    let (largura, altura) = s.viewport();
+    let (x, y, _) = s
+        .camera_vista()
+        .projetar(ponto, largura, altura)
+        .expect("ponto visível na câmera");
+    (x, y)
+}
+
+/// Encontra o id de seleção na cena 3D correspondente à decoração `malha`.
+fn id_da_decoracao_na_cena(s: &mut Sessao, malha: Id<ObjetoMalha>) -> u32 {
+    let cena = s.cena();
+    cena.objetos
+        .iter()
+        .find(|o| o.referencia == ReferenciaObjeto::Decoracao { malha })
+        .expect("decoração presente na cena")
+        .id
+}
+
+#[test]
+fn arrastar_no_piso_em_varios_passos_grava_posicao_final_e_desfaz_em_um_passo() {
+    let (mut s, id) = sessao_com_mesa([0.0, 2.0, 0.0]);
+    s.definir_viewport(1200.0, 800.0);
+    s.posicionar_decoracao(id, 1000.0, 1000.0, 0.0, 0.0)
+        .unwrap();
+    s.enquadrar_tudo();
+    s.tomar_registros();
+
+    // A importação já deixa a decoração selecionada; ao limpar a seleção ela deixa de ser arrastável.
+    let id_cena = id_da_decoracao_na_cena(&mut s, id);
+    assert_eq!(s.decoracao_arrastavel_no_id(id_cena), Some(id));
+    s.clicar(0, Modificadores::NENHUM);
+    assert_eq!(
+        s.decoracao_arrastavel_no_id(id_cena),
+        None,
+        "sem seleção não arrasta"
+    );
+    s.clicar(id_cena, Modificadores::NENHUM);
+    assert_eq!(s.decoracao_arrastavel_no_id(id_cena), Some(id));
+
+    let antes = s.projeto().clone();
+    let passos_antes = s.historico().passos_desfazer();
+
+    // Clica deslocado do centro da mesa (+150 mm em X, -80 mm em Y): a mesa não pode "pular".
+    let clique_inicial = [1150.0, 920.0, 0.0];
+    let p0 = pixel_do_ponto(&mut s, clique_inicial);
+    s.iniciar_arrasto_decoracao(id, p0.0, p0.1)
+        .expect("inicia arrasto");
+    assert!(s.arrastando_decoracao());
+
+    // Múltiplos passos intermediários no plano do piso.
+    let trajeto = [
+        [1350.0, 1020.0, 0.0],
+        [1650.0, 1120.0, 0.0],
+        [1950.0, 1420.0, 0.0],
+        [2150.0, 1720.0, 0.0],
+    ];
+    for ponto in trajeto {
+        let px = pixel_do_ponto(&mut s, ponto);
+        assert!(s.atualizar_arrasto_decoracao(px.0, px.1));
+        // Durante o arrasto, a prévia acompanha o mouse preservando o deslocamento do clique,
+        // mas nenhum registro entra no histórico nem na fila do arquivo.
+        assert!(perto_da_posicao(
+            &s,
+            id,
+            (ponto[0] - 150.0, ponto[1] + 80.0, 0.0, 0.0)
+        ));
+        assert!(!s.tem_registros_pendentes());
+        assert_eq!(s.historico().passos_desfazer(), passos_antes);
+    }
+
+    // Solta o mouse: grava a posição final num único passo de desfazer.
+    assert!(s.finalizar_arrasto_decoracao().expect("finaliza"));
+    assert!(!s.arrastando_decoracao());
+
+    let esperado = (2000.0, 1800.0, 0.0, 0.0);
+    assert!(perto_da_posicao(&s, id, esperado));
+    let (min, max) = caixa_na_cena(&mut s, id);
+    assert!(perto((min[0] + max[0]) / 2.0, 2000.0));
+    assert!(perto((min[1] + max[1]) / 2.0, 1800.0));
+    assert!(perto(min[2], 0.0));
+
+    let depois = s.projeto().clone();
+    let registros = s.tomar_registros();
+    assert_eq!(
+        registros.len(),
+        1,
+        "todo o arrasto deve gerar 1 único registro"
+    );
+    assert_eq!(registros[0].nome, "Mover mesa");
+    assert_eq!(s.historico().passos_desfazer(), passos_antes + 1);
+
+    // 1 único desfazer volta diretamente para a posição inicial.
+    assert_eq!(s.desfazer().as_deref(), Some("Mover mesa"));
+    assert_eq!(*s.projeto(), antes);
+    assert!(perto_da_posicao(&s, id, (1000.0, 1000.0, 0.0, 0.0)));
+
+    // 1 único refazer retorna diretamente para a posição final.
+    assert_eq!(s.refazer().as_deref(), Some("Mover mesa"));
+    assert_eq!(*s.projeto(), depois);
+    assert!(perto_da_posicao(&s, id, esperado));
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn cancelar_arrasto_com_esc_restaura_posicao_e_giro_sem_sujar_historico() {
+    let (mut s, id) = sessao_com_mesa([0.0, 2.0, 0.0]);
+    s.definir_viewport(1200.0, 800.0);
+    s.posicionar_decoracao(id, 1000.0, 500.0, 120.0, 30.0)
+        .unwrap();
+    s.enquadrar_tudo();
+    let id_cena = id_da_decoracao_na_cena(&mut s, id);
+    s.clicar(id_cena, Modificadores::NENHUM);
+    s.tomar_registros();
+
+    let antes = s.projeto().clone();
+    let passos_antes = s.historico().passos_desfazer();
+
+    let p0 = pixel_do_ponto(&mut s, [1000.0, 500.0, 120.0]);
+    s.iniciar_arrasto_decoracao(id, p0.0, p0.1).unwrap();
+
+    let p1 = pixel_do_ponto(&mut s, [1800.0, 1200.0, 120.0]);
+    assert!(s.atualizar_arrasto_decoracao(p1.0, p1.1));
+    assert!(s.girar_decoracao_no_arrasto(PASSO_DE_GIRO_DECORACAO_GRAUS));
+    assert!(s.girar_decoracao_no_arrasto(PASSO_DE_GIRO_DECORACAO_GRAUS));
+    assert!(perto_da_posicao(&s, id, (1800.0, 1200.0, 120.0, 60.0)));
+
+    // Esc cancela o arrasto, restaura posição/giro originais e preserva a seleção.
+    s.tecla_esc();
+    assert!(!s.arrastando_decoracao());
+    assert_eq!(*s.projeto(), antes);
+    assert!(perto_da_posicao(&s, id, (1000.0, 500.0, 120.0, 30.0)));
+    assert!(!s.tem_registros_pendentes());
+    assert_eq!(s.historico().passos_desfazer(), passos_antes);
+    assert!(s.selecao().contem(Item::Decoracao(id)));
+}
+
+#[test]
+fn arrastar_com_giros_intermediarios_grava_angulo_e_preserva_passo_unico() {
+    let (mut s, id) = sessao_com_mesa([0.0, 2.0, 0.0]);
+    s.definir_viewport(1200.0, 800.0);
+    s.posicionar_decoracao(id, 500.0, 500.0, 200.0, 0.0)
+        .unwrap();
+    s.enquadrar_tudo();
+    s.tomar_registros();
+
+    let antes = s.projeto().clone();
+    let passos_antes = s.historico().passos_desfazer();
+
+    let p0 = pixel_do_ponto(&mut s, [500.0, 500.0, 200.0]);
+    s.iniciar_arrasto_decoracao(id, p0.0, p0.1).unwrap();
+
+    let p1 = pixel_do_ponto(&mut s, [900.0, 700.0, 200.0]);
+    assert!(s.atualizar_arrasto_decoracao(p1.0, p1.1));
+    assert_eq!(
+        s.girar_decoracao_ativa(PASSO_DE_GIRO_DECORACAO_GRAUS)
+            .unwrap(),
+        true
+    );
+    assert_eq!(
+        s.girar_decoracao_ativa(PASSO_DE_GIRO_DECORACAO_GRAUS)
+            .unwrap(),
+        true
+    );
+    assert_eq!(
+        s.girar_decoracao_ativa(-PASSO_DE_GIRO_DECORACAO_GRAUS)
+            .unwrap(),
+        true
+    );
+
+    let p2 = pixel_do_ponto(&mut s, [1400.0, 1100.0, 200.0]);
+    assert!(s.atualizar_arrasto_decoracao(p2.0, p2.1));
+    assert_eq!(s.girar_decoracao_ativa(90.0).unwrap(), true);
+
+    // Nenhum passo entrou no histórico enquanto o arrasto está ativo.
+    assert!(!s.tem_registros_pendentes());
+    assert_eq!(s.historico().passos_desfazer(), passos_antes);
+
+    assert!(s.finalizar_arrasto_decoracao().unwrap());
+    let depois = s.projeto().clone();
+
+    // Altura da base (200 mm) preservada, posição X/Y e ângulo (15 + 15 - 15 + 90 = 105°) gravados.
+    assert!(perto_da_posicao(&s, id, (1400.0, 1100.0, 200.0, 105.0)));
+    let registros = s.tomar_registros();
+    assert_eq!(registros.len(), 1);
+    assert_eq!(s.historico().passos_desfazer(), passos_antes + 1);
+
+    // 1 único desfazer volta posição e ângulo originais.
+    assert_eq!(s.desfazer().as_deref(), Some("Mover mesa"));
+    assert_eq!(*s.projeto(), antes);
+    assert!(perto_da_posicao(&s, id, (500.0, 500.0, 200.0, 0.0)));
+
+    assert_eq!(s.refazer().as_deref(), Some("Mover mesa"));
+    assert_eq!(*s.projeto(), depois);
+    assert!(perto_da_posicao(&s, id, (1400.0, 1100.0, 200.0, 105.0)));
+}
+
+#[test]
+fn girar_decoracao_selecionada_fora_do_arrasto_usa_um_passo_de_desfazer() {
+    let (mut s, id) = sessao_com_mesa([0.0, 2.0, 0.0]);
+    s.posicionar_decoracao(id, 1000.0, 1000.0, 0.0, 0.0)
+        .unwrap();
+    s.tomar_registros();
+
+    // Sem seleção, não gira nem registra passo.
+    s.clicar(0, Modificadores::NENHUM);
+    assert_eq!(
+        s.girar_decoracao_ativa(PASSO_DE_GIRO_DECORACAO_GRAUS)
+            .unwrap(),
+        false
+    );
+    assert!(!s.tem_registros_pendentes());
+
+    let id_cena = id_da_decoracao_na_cena(&mut s, id);
+    s.clicar(id_cena, Modificadores::NENHUM);
+
+    assert_eq!(
+        s.girar_decoracao_ativa(PASSO_DE_GIRO_DECORACAO_GRAUS)
+            .unwrap(),
+        true
+    );
+    assert!(perto_da_posicao(&s, id, (1000.0, 1000.0, 0.0, 15.0)));
+    assert_eq!(s.tomar_registros().len(), 1);
+
+    // Shift+R (sentido contrário) volta para 0°.
+    assert_eq!(
+        s.girar_decoracao_ativa(-PASSO_DE_GIRO_DECORACAO_GRAUS)
+            .unwrap(),
+        true
+    );
+    assert!(perto_da_posicao(&s, id, (1000.0, 1000.0, 0.0, 0.0)));
+    assert_eq!(s.tomar_registros().len(), 1);
+
+    assert_eq!(s.desfazer().as_deref(), Some("Mover mesa"));
+    assert!(perto_da_posicao(&s, id, (1000.0, 1000.0, 0.0, 15.0)));
+}
+
+#[test]
+fn arrasto_que_termina_no_ponto_inicial_nao_cria_passo_no_historico() {
+    let (mut s, id) = sessao_com_mesa([0.0; 3]);
+    s.definir_viewport(1200.0, 800.0);
+    s.posicionar_decoracao(id, 1000.0, 1000.0, 0.0, 0.0)
+        .unwrap();
+    s.enquadrar_tudo();
+    s.tomar_registros();
+    let passos_antes = s.historico().passos_desfazer();
+
+    let p0 = pixel_do_ponto(&mut s, [1000.0, 1000.0, 0.0]);
+    let p1 = pixel_do_ponto(&mut s, [1600.0, 1300.0, 0.0]);
+    s.iniciar_arrasto_decoracao(id, p0.0, p0.1).unwrap();
+    assert!(s.atualizar_arrasto_decoracao(p1.0, p1.1));
+    assert!(s.atualizar_arrasto_decoracao(p0.0, p0.1));
+
+    assert!(!s.finalizar_arrasto_decoracao().unwrap());
+    assert!(!s.tem_registros_pendentes());
+    assert_eq!(s.historico().passos_desfazer(), passos_antes);
+}
+
+#[test]
+fn arrasto_e_giro_sao_recusados_em_projeto_somente_leitura() {
+    let (mut s, id) = sessao_com_mesa([0.0; 3]);
+    s.definir_viewport(1200.0, 800.0);
+    s.enquadrar_tudo();
+    let id_cena = id_da_decoracao_na_cena(&mut s, id);
+    s.clicar(id_cena, Modificadores::NENHUM);
+    s.definir_somente_leitura(true);
+
+    assert_eq!(s.decoracao_arrastavel_no_id(id_cena), None);
+    let p0 = pixel_do_ponto(&mut s, [0.0, 0.0, 0.0]);
+    assert!(matches!(
+        s.iniciar_arrasto_decoracao(id, p0.0, p0.1),
+        Err(ErroDecoracao::SomenteLeitura)
+    ));
+    assert!(matches!(
+        s.girar_decoracao_ativa(PASSO_DE_GIRO_DECORACAO_GRAUS),
+        Err(ErroDecoracao::SomenteLeitura)
+    ));
+}
+
+#[test]
+fn posicao_e_giro_apos_arrasto_sobrevivem_a_salvar_e_reabrir() {
+    let (mut s, id) = sessao_com_mesa([0.0, 2.0, 0.0]);
+    s.definir_viewport(1200.0, 800.0);
+    s.posicionar_decoracao(id, 800.0, 600.0, 50.0, 0.0).unwrap();
+    s.enquadrar_tudo();
+
+    let p0 = pixel_do_ponto(&mut s, [800.0, 600.0, 50.0]);
+    let p1 = pixel_do_ponto(&mut s, [1500.0, 1200.0, 50.0]);
+    let p2 = pixel_do_ponto(&mut s, [2200.0, 1700.0, 50.0]);
+    s.iniciar_arrasto_decoracao(id, p0.0, p0.1).unwrap();
+    assert!(s.atualizar_arrasto_decoracao(p1.0, p1.1));
+    assert!(s.girar_decoracao_no_arrasto(45.0));
+    assert!(s.atualizar_arrasto_decoracao(p2.0, p2.1));
+    assert!(s.finalizar_arrasto_decoracao().unwrap());
+
+    let json = serde_json::to_string(s.projeto()).unwrap();
+    let projeto: Projeto = serde_json::from_str(&json).unwrap();
+    let recursos = recursos_do_arquivo(&s);
+    let (s2, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert!(perto_da_posicao(&s2, id, (2200.0, 1700.0, 50.0, 45.0)));
+    assert_eq!(
+        s2.projeto().obter(id).unwrap().posicao,
+        s.projeto().obter(id).unwrap().posicao
+    );
 }

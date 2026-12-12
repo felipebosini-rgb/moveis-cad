@@ -86,7 +86,7 @@ pub use aparencia::{
 };
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
-pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM};
+pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM, PASSO_DE_GIRO_DECORACAO_GRAUS};
 use fusivel::EstadoFusivelRender;
 pub use fusivel::{
     LEITURAS_SEGUIDAS_FUSIVEL, LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL,
@@ -612,6 +612,8 @@ pub struct Sessao {
     /// Cache de [`crate::peso::PesoDoProjeto`] por geração `(versao_do_projeto, geracao_peso_aux)`.
     #[allow(clippy::type_complexity)]
     peso_em_cache: std::sync::Mutex<Option<((u64, u64), Arc<crate::peso::PesoDoProjeto>)>>,
+    /// Arrasto de decoração em curso na vista 3D (AC5), ainda sem passo gravado no histórico.
+    arrasto_decoracao: Option<decoracao::ArrastoDeDecoracao>,
 }
 
 /// O que o painel do gaveteiro depende: a versão do projeto, o móvel e o item.
@@ -721,6 +723,7 @@ impl Sessao {
             passo_em_montagem: None,
             geracao_peso_aux: 0,
             peso_em_cache: std::sync::Mutex::new(None),
+            arrasto_decoracao: None,
         };
         s.enquadrar_tudo();
         s
@@ -1566,8 +1569,11 @@ impl Sessao {
             .combinar(chapas.iter().map(|c| Item::Chapa(*c)), modo);
     }
 
-    /// Esc: cancela a fita ou sai do contexto/limpa a seleção.
+    /// Esc: cancela o arrasto de decoração, a fita ou sai do contexto/limpa a seleção.
     pub fn tecla_esc(&mut self) {
+        if self.cancelar_arrasto_decoracao() {
+            return;
+        }
         if self.ferramenta == Ferramenta::FitaMetrica {
             self.fita.cancelar();
             if !self.fita.ativa() {
@@ -1593,6 +1599,7 @@ impl Sessao {
     /// (nada selecionado, uma chapa só sem contexto, várias coisas, decoração) ou se ele não
     /// existe mais; nesse caso nada muda. Abrir a do mesmo móvel de novo não zera o estado.
     pub fn entrar_na_edicao_do_movel(&mut self) -> bool {
+        self.cancelar_arrasto_decoracao();
         let Some(movel) = self.movel_para_editar() else {
             return false;
         };
@@ -1994,6 +2001,7 @@ impl Sessao {
         if ferramenta == self.ferramenta {
             return;
         }
+        self.cancelar_arrasto_decoracao();
         self.ferramenta = ferramenta;
         self.mensagem.clear();
         match ferramenta {
@@ -2488,6 +2496,7 @@ impl Sessao {
         &mut self,
         f: impl FnOnce(&mut crate::planta::Planta, &mut crate::planta::Mundo<'_>) -> R,
     ) -> R {
+        self.cancelar_arrasto_decoracao();
         let em_dia = self.planta_em_dia();
         let mut planta = std::mem::take(&mut self.planta);
         if let Some(e) = self.configuracao.esquema_mouse {
@@ -2539,6 +2548,7 @@ impl Sessao {
         &mut self,
         f: impl FnOnce(&mut crate::prancha::EstadoDaPrancha, &mut crate::planta::Mundo<'_>) -> R,
     ) -> R {
+        self.cancelar_arrasto_decoracao();
         let mut prancha = std::mem::take(&mut self.prancha);
         if let Some(e) = self.configuracao.esquema_mouse {
             prancha.planta_mut().definir_esquema_do_mouse(e);
@@ -2588,6 +2598,7 @@ impl Sessao {
     /// **O único lugar** que chama `Historico::desfazer/refazer`. Devolvem
     /// `Result<Option<Registro>, Erro>`; o nome do passo é `Registro::nome`.
     fn passo_do_historico(&mut self, refazer: bool) -> Option<String> {
+        self.cancelar_arrasto_decoracao();
         if self.somente_leitura {
             return None;
         }

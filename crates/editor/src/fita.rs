@@ -203,6 +203,28 @@ fn raio_segmento(r: &Raio, a: V3, b: V3) -> (V3, f64) {
     (lerp(a, b, u), u)
 }
 
+/// Interseção de um raio com o plano horizontal `z = altura_z` à frente da origem.
+pub(crate) fn raio_plano_z(raio: &Raio, altura_z: f64) -> Option<V3> {
+    if raio.direcao[2].abs() <= 1e-9 {
+        return None;
+    }
+    let t = (altura_z - raio.origem[2]) / raio.direcao[2];
+    (t > 0.0 && t.is_finite()).then(|| somar(raio.origem, escalar(raio.direcao, t)))
+}
+
+/// Ponto onde o raio do cursor (em pixels, origem no canto superior esquerdo) cruza o plano
+/// horizontal `z = altura_z`. Reaproveita a mesma projeção de raio da fita métrica.
+pub fn ponto_no_plano_horizontal(
+    camera: &CameraVista,
+    cursor: (f64, f64),
+    largura: f64,
+    altura: f64,
+    altura_z: f64,
+) -> Option<V3> {
+    let raio = camera.raio_do_pixel(cursor.0, cursor.1, largura, altura)?;
+    raio_plano_z(&raio, altura_z)
+}
+
 /// Ponto da reta `o + s·d` (qualquer `s`) mais perto do raio; `None` se são quase paralelos
 /// ou o ponto está atrás da câmera.
 fn raio_reta(r: &Raio, o: V3, d: V3) -> Option<V3> {
@@ -400,19 +422,16 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
             0.0,
             false,
         ));
-    } else if raio.direcao[2].abs() > 1e-9 {
-        let t = -raio.origem[2] / raio.direcao[2];
-        if t > 0.0 {
-            candidatos.push((
-                Snap {
-                    ponto: somar(raio.origem, escalar(raio.direcao, t)),
-                    tipo: TipoSnap::Piso,
-                    distancia_px: 0.0,
-                },
-                0.0,
-                false,
-            ));
-        }
+    } else if let Some(ponto) = raio_plano_z(&raio, 0.0) {
+        candidatos.push((
+            Snap {
+                ponto,
+                tipo: TipoSnap::Piso,
+                distancia_px: 0.0,
+            },
+            0.0,
+            false,
+        ));
     }
 
     candidatos.sort_by(|(a, pa, _), (b, pb, _)| {

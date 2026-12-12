@@ -1,0 +1,8 @@
+{
+  "versao_regras": 1,
+  "decisao": "quarentena",
+  "achados": [
+    { "codigo": "B01", "mensagem": "bloco acima do limite de triângulos" },
+    { "codigo": "B04", "mensagem": "dimensão fora de escala" }
+  ]
+}

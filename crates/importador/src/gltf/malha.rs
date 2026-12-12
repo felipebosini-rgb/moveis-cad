@@ -16,13 +16,21 @@ enum Modo {
 }
 
 /// Lê todas as malhas do arquivo (uma vez cada), respeitando o limite de triângulos.
+/// Contagem de valores não finitos encontrados ao ler uma malha glTF.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct NaoFinitosMalha {
+    pub vertices: u64,
+    pub uvs: u64,
+}
+
 pub(super) fn ler_malhas(
     dados: &Dados<'_>,
     limites: &Limites,
     acomp: &Acompanhamento,
-) -> Result<Vec<Malha>, ErroGltf> {
+) -> Result<(Vec<Malha>, Vec<NaoFinitosMalha>), ErroGltf> {
     let mut lidos = 0usize;
     let mut malhas = Vec::with_capacity(dados.raiz.meshes.len());
+    let mut nao_finitos = Vec::with_capacity(dados.raiz.meshes.len());
     acomp.etapa("Lendo malhas", dados.raiz.meshes.len() as u64);
     for (m, malha) in dados.raiz.meshes.iter().enumerate() {
         if acomp.cancelado() {
@@ -30,6 +38,7 @@ pub(super) fn ler_malhas(
         }
         acomp.avancar(m as u64);
         let mut triangulos = Vec::new();
+        let mut nf = NaoFinitosMalha::default();
         for (p, primitiva) in malha.primitives.iter().enumerate() {
             let onde = format!("primitiva {p} da malha {m}");
             ler_primitiva(
@@ -39,6 +48,7 @@ pub(super) fn ler_malhas(
                 limites,
                 &mut lidos,
                 &mut triangulos,
+                &mut nf,
                 acomp,
             )?;
         }
@@ -47,10 +57,12 @@ pub(super) fn ler_malhas(
             triangulos,
             extras: malha.extras.clone(),
         });
+        nao_finitos.push(nf);
     }
-    Ok(malhas)
+    Ok((malhas, nao_finitos))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ler_primitiva(
     dados: &Dados<'_>,
     primitiva: &PrimitivaJson,
@@ -58,6 +70,7 @@ fn ler_primitiva(
     limites: &Limites,
     lidos: &mut usize,
     saida: &mut Vec<Triangulo>,
+    nao_finitos: &mut NaoFinitosMalha,
     acomp: &Acompanhamento,
 ) -> Result<(), ErroGltf> {
     let modo = match primitiva.mode.unwrap_or(4) {
@@ -186,8 +199,21 @@ fn ler_primitiva(
             }
             None => None,
         };
+        let posicoes_tri = [ponto(v[0])?, ponto(v[1])?, ponto(v[2])?];
+        for pt in &posicoes_tri {
+            if pt.iter().any(|c| !c.is_finite()) {
+                nao_finitos.vertices += 1;
+            }
+        }
+        if let Some(uvs_tri) = &uvs_do_triangulo {
+            for uv in uvs_tri {
+                if uv.iter().any(|c| !c.is_finite()) {
+                    nao_finitos.uvs += 1;
+                }
+            }
+        }
         saida.push(Triangulo {
-            posicoes: [ponto(v[0])?, ponto(v[1])?, ponto(v[2])?],
+            posicoes: posicoes_tri,
             uvs: uvs_do_triangulo,
             uv_para_veio: true,
             material: primitiva.material,
@@ -215,16 +241,30 @@ fn inteiro_de_8_ou_16_bits(tipo: Componente) -> bool {
 /// O acessor das UVs que o veio da primitiva usa: o `TEXCOORD_n` pedido pela textura de cor
 /// base do material, quando as UVs dessa textura são confiáveis (ver `uvs_sao_confiaveis`).
 fn uv_da_primitiva(raiz: &Raiz, primitiva: &PrimitivaJson) -> Option<usize> {
-    let textura = primitiva
-        .material
-        .and_then(|m| raiz.materials.get(m))
-        .and_then(|m| m.pbr_metallic_roughness.as_ref())
+    let material = primitiva.material.and_then(|m| raiz.materials.get(m))?;
+    if let Some(textura) = material
+        .pbr_metallic_roughness
+        .as_ref()
         .and_then(|p| p.base_color_texture.as_ref())
-        .filter(|t| t.uvs_sao_confiaveis())?;
-    primitiva
-        .attributes
-        .get(&format!("TEXCOORD_{}", textura.tex_coord))
-        .copied()
+        .filter(|t| t.uvs_sao_confiaveis())
+    {
+        return primitiva
+            .attributes
+            .get(&format!("TEXCOORD_{}", textura.tex_coord))
+            .copied();
+    }
+    // Versão limpa: material que tinha textura sem bytes (`extras.axiordos.textura_ausente`)
+    // preserva `TEXCOORD_0` para que o veio das chapas continue detectável na releitura.
+    if material
+        .extras
+        .as_ref()
+        .and_then(|e| e.get("axiordos"))
+        .and_then(|a| a.get("textura_ausente"))
+        .is_some()
+    {
+        return primitiva.attributes.get("TEXCOORD_0").copied();
+    }
+    None
 }
 
 /// Por bufferView (na ordem do arquivo), se algum acessor que o leitor abre o usa: dado,

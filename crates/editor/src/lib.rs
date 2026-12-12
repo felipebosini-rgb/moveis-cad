@@ -43,6 +43,7 @@ pub mod correr;
 pub mod edicao_movel;
 pub mod encaixe;
 pub mod exemplo;
+pub mod faxina;
 pub mod fita;
 pub mod gaveteiro;
 pub mod importacao;
@@ -53,12 +54,14 @@ pub mod medida;
 pub mod mouse;
 pub mod movel;
 pub mod peca;
+pub mod peso;
 pub mod planta;
 pub mod portas_na_vista;
 pub mod prancha;
 pub mod recurso_arquivo;
 pub mod selecao;
 pub mod sessao;
+pub mod simplificacao_bloco;
 mod vaos_largos;
 
 pub use abas::{Aba, AreaDeVistas};
@@ -68,14 +71,21 @@ pub use correr::{
     CorrerRef, FolhaNoPainel, ItemDoPainel, PainelDasPortasDeCorrer, ResultadoDoCorrer,
     ler_largura_da_folha,
 };
+pub use faxina::{
+    ErroFaxina, EstimativaDaFaxina, ParteQueNaoConferiu, PlanoDaFaxina, RelatorioDaFaxina,
+    SnapshotDaFaxina, aplicar_plano_faxina, calcular_plano_faxina, caminho_copia_seguranca,
+    estimar_faxina, estimar_faxina_com_regras, executar_faxina, executar_faxina_acompanhada,
+    executar_faxina_com_regras, preparar_snapshot_faxina,
+};
 pub use fita::{ErroFita, Fita, Medicao, Snap, TipoSnap};
 pub use gaveteiro::{
     CampoDoGaveteiro, GaveteiroRef, MaterialDaGaveta, MaterialDaGavetaNoPainel, MedidaDoGaveteiro,
     MedidasDaGaveta, PainelDoGaveteiro, QualSobrescrita, ResultadoDoGaveteiro,
 };
 pub use importacao::{
-    ComoEntra, IdentidadeDaParte, Importacao, LimitesDeEspessura, LinhaDaArvore, PreviaDoModelo,
-    ResultadoDaImportacao, Sugestao, UNIDADES,
+    AVISO_FALHA_EXAME, ComoEntra, DecisaoObrigatoria, EstadoDeSaude, IdentidadeDaParte, Importacao,
+    LimitesDeEspessura, LinhaDaArvore, PreviaDoModelo, RespostaDeDecisao, ResultadoDaImportacao,
+    Sugestao, UNIDADES,
 };
 pub use leitor_ifc::{Comparacao, Conversao, ResumoAplicacao, TipoObjeto};
 pub use medida::{ErroMedida, ler_medida, ler_posicao};
@@ -89,12 +99,26 @@ pub use peca::{
     AjusteNaLista, AjusteOrfao, CampoDaPeca, Comum, MedidasEmY, PainelDaPeca, PecaDoPainel,
     PedidoDoPainel, ResultadoDaPeca,
 };
+pub use peso::{
+    FaixaDePeso, LIMITE_INICIAL_LISTA, PesoDoBloco, PesoDoProjeto, PesoDosMoveis,
+    ResultadoReducaoTexturas, TETO_TOTAL_TRIANGULOS, peso_do_projeto,
+};
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::ler_ifc;
 pub use sessao::{
-    ArquivosDoRecurso, AvisoAoAbrir, ErroDecoracao, ErroImportar, EstadoDoArremate,
-    EstadoDoTamponamento, FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta,
-    LIMITE_DE_POSICAO_MM, LimitesDeDecoracao, PIXELS_POR_PASSO_DE_ZOOM, PainelDoCabideiro,
-    PedidoDeImportacao, PuloDeModelo, Sessao,
+    AchadoDoPainel, ArquivosDoRecurso, AvisoAoAbrir, ErroDecoracao, ErroImportar, ErroQuarentena,
+    EstadoDoArremate, EstadoDoTamponamento, FOLGA_PADRAO_DO_ARREMATE_MM,
+    FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, ItemBlocoComProblema, LEITURAS_SEGUIDAS_FUSIVEL,
+    LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL, LIMITE_DE_POSICAO_MM, LaudoPendente,
+    LimitesDeDecoracao, LuminariaDaCena, PIXELS_POR_PASSO_DE_ZOOM, POTENCIA_LUMINARIA_PADRAO_LM,
+    PainelDoCabideiro, PedidoDeImportacao, PuloDeModelo, ResultadoCorrecaoBloco, Sessao,
+    SuspeitoDoRender, TEMPERATURA_LUMINARIA_PADRAO_K, TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame,
+    buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
+    estourou_limiar_fusivel,
+};
+pub use simplificacao_bloco::{
+    LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PreviaDeSimplificacao,
+    ResultadoSimplificacao, TarefaDeSimplificacao, calcular_previa_simplificacao, formatar_erro_mm,
+    montar_cena_vista_de_previa,
 };
 pub use vaos_largos::{VaoLargo, vaos_largos};

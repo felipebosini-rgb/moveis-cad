@@ -283,6 +283,7 @@ dependencies = [
  "editor",
  "fabricacao",
  "importador",
+ "inspecao",
  "leitor_dwg",
  "modelo",
  "reconhecimento",
@@ -1450,11 +1451,13 @@ name = "editor"
 version = "0.1.0"
 dependencies = [
  "acervo",
+ "arquivo",
  "cad2d",
  "catalogo",
  "chapas",
  "ifc",
  "importador",
+ "inspecao",
  "leitor_ifc",
  "leitor_skp",
  "modelo",
@@ -2887,6 +2890,20 @@ name = "input-sys"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36eee07d8e02bd95bf52b2e642cf13d33701b94c6e4b04fbf1d1fb07e9cb19e7"
+
+[[package]]
+name = "inspecao"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "importador",
+ "leitor_skp",
+ "modelo",
+ "openskp",
+ "serde",
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "instalador"

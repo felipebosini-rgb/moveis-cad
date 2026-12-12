@@ -218,6 +218,7 @@ pub fn ajustar_ao_teto_de_triangulos(
             papel: o.papel.clone(),
             dimensoes_mm: o.dimensoes_mm,
             portadora: o.portadora,
+            instancia: if fora.contains(&i) { None } else { o.instancia },
         })
         .collect();
     let ajustada = CenaVista {
@@ -225,6 +226,7 @@ pub fn ajustar_ao_teto_de_triangulos(
         aparencias: cena.aparencias.clone(),
         texturas: cena.texturas.clone(),
         dimensoes_dos_grupos: cena.dimensoes_dos_grupos.clone(),
+        malhas_base: cena.malhas_base.clone(),
     };
     (
         Arc::new(ajustada),

@@ -17,15 +17,27 @@ use editor::{ErroImportar, Importacao, PedidoDeImportacao};
 use importador::recursos::RecursosDaPasta;
 use importador::{Acompanhamento, ErroImportacao, Progresso};
 
-use crate::importacao_ui::TelaDeImportacao;
+use crate::importacao_ui::{TelaArquivoNaoAbre, TelaDeImportacao};
 use crate::{Estado, Janela, espelhar_importacao, redesenhar};
 
 /// De quanto em quanto tempo a janela pergunta à thread de trabalho (dez vezes por segundo).
 pub const TIQUE: Duration = Duration::from_millis(100);
 
-/// O que a thread de trabalho entrega: o modelo pronto para a tela de importação, ou a mensagem
-/// para a barra de status.
-pub type Desfecho = Result<Importacao, String>;
+/// Falha devolvida pela thread de trabalho ao tentar preparar a importação.
+#[derive(Debug)]
+pub enum ErroEmFundo {
+    /// Erro comum ou cancelamento: a mensagem vai para a barra de status.
+    Mensagem(String),
+    /// O arquivo não abriu (erro de leitura, formato, limite ou tempo): abre a tela B18 com os
+    /// três textos vindos do laudo, sem tocar no projeto.
+    ArquivoNaoAbre {
+        nome: String,
+        laudo: Box<inspecao::Laudo>,
+    },
+}
+
+/// O que a thread de trabalho entrega: o modelo pronto para a tela de importação, ou uma falha.
+pub type Desfecho = Result<Importacao, ErroEmFundo>;
 
 /// A mensagem da barra de status quando a importação foi cancelada (a mesma do erro `Cancelado`).
 pub const MENSAGEM_CANCELADA: &str = "Importação cancelada.";
@@ -36,6 +48,11 @@ pub enum Evento {
     Progresso { texto: String, fracao: f32 },
     /// A leitura terminou com o modelo: abre a tela de importação.
     Abrir(Box<Importacao>),
+    /// O arquivo não abriu: exibe a tela B18 com os três textos do laudo, sem tocar no projeto.
+    ArquivoNaoAbre {
+        nome: String,
+        laudo: inspecao::Laudo,
+    },
     /// A leitura acabou sem modelo (erro, cancelamento ou thread perdida): a mensagem vai para a
     /// barra de status.
     Mensagem(String),
@@ -101,9 +118,10 @@ impl LeituraEmCurso {
         match self.resposta.try_recv() {
             Ok(desfecho) => Some(desfecho),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                Some(Err(format!("A leitura de {} foi interrompida.", self.nome)))
-            }
+            Err(TryRecvError::Disconnected) => Some(Err(ErroEmFundo::Mensagem(format!(
+                "A leitura de {} foi interrompida.",
+                self.nome
+            )))),
         }
     }
 
@@ -131,7 +149,12 @@ impl LeituraEmCurso {
         match desfecho {
             Ok(_) if self.cancelando() => Evento::Mensagem(MENSAGEM_CANCELADA.to_string()),
             Ok(importacao) => Evento::Abrir(Box::new(importacao)),
-            Err(mensagem) => Evento::Mensagem(mensagem),
+            Err(_) if self.cancelando() => Evento::Mensagem(MENSAGEM_CANCELADA.to_string()),
+            Err(ErroEmFundo::ArquivoNaoAbre { nome, laudo }) => Evento::ArquivoNaoAbre {
+                nome,
+                laudo: *laudo,
+            },
+            Err(ErroEmFundo::Mensagem(mensagem)) => Evento::Mensagem(mensagem),
         }
     }
 }
@@ -160,7 +183,7 @@ fn ler_em_fundo(
 ) -> Desfecho {
     let bytes: Arc<[u8]> = std::fs::read(caminho)
         .map(Arc::from)
-        .map_err(|erro| format!("Não foi possível ler {nome}: {erro}"))?;
+        .map_err(|erro| ErroEmFundo::Mensagem(format!("Não foi possível ler {nome}: {erro}")))?;
     let pasta = caminho
         .parent()
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
@@ -169,9 +192,18 @@ fn ler_em_fundo(
         .preparar_compartilhado(bytes, nome, &recursos, acomp)
         .map_err(|erro| match erro {
             ErroImportar::Arquivo(ErroImportacao::Cancelado) => {
-                ErroImportacao::Cancelado.to_string()
+                ErroEmFundo::Mensagem(ErroImportacao::Cancelado.to_string())
             }
-            outro => format!("Não foi possível importar {nome}: {outro}"),
+            outro => {
+                if let Some(laudo) = outro.laudo_b18() {
+                    ErroEmFundo::ArquivoNaoAbre {
+                        nome: nome.to_owned(),
+                        laudo: Box::new(laudo),
+                    }
+                } else {
+                    ErroEmFundo::Mensagem(format!("Não foi possível importar {nome}: {outro}"))
+                }
+            }
         })
 }
 
@@ -276,8 +308,17 @@ pub fn tique(app: &Janela, e: &mut Estado) {
         Evento::Abrir(importacao) => {
             e.leitura_em_curso = None;
             app.set_importando(false);
+            e.arquivo_nao_abre = None;
             e.importacao = Some(TelaDeImportacao::nova(*importacao));
             e.versao_da_previa = 0;
+            espelhar_importacao(app, e, "");
+            redesenhar(app, e);
+        }
+        Evento::ArquivoNaoAbre { nome, laudo } => {
+            e.leitura_em_curso = None;
+            app.set_importando(false);
+            e.importacao = None;
+            e.arquivo_nao_abre = Some(TelaArquivoNaoAbre::de_laudo(nome, &laudo));
             espelhar_importacao(app, e, "");
             redesenhar(app, e);
         }
@@ -352,15 +393,20 @@ mod testes {
         acomp.cancelar();
         let resultado = ler_em_fundo(pedido(), &caminho, "tri.obj", &acomp);
         let _ = std::fs::remove_file(&caminho);
-        assert_eq!(resultado.err().as_deref(), Some("Importação cancelada."));
+        assert!(
+            matches!(resultado, Err(ErroEmFundo::Mensagem(ref m)) if m == "Importação cancelada.")
+        );
     }
 
     #[test]
     fn arquivo_que_nao_existe_da_a_mensagem_de_leitura() {
         let caminho = std::env::temp_dir().join("axiordos-nao-existe-de-verdade.obj");
         let acomp = Acompanhamento::default();
-        let mensagem = ler_em_fundo(pedido(), &caminho, "sumiu.obj", &acomp)
+        let erro = ler_em_fundo(pedido(), &caminho, "sumiu.obj", &acomp)
             .expect_err("um arquivo que não existe não se lê");
+        let ErroEmFundo::Mensagem(mensagem) = erro else {
+            panic!("esperava ErroEmFundo::Mensagem, veio {erro:?}");
+        };
         assert!(
             mensagem.starts_with("Não foi possível ler sumiu.obj: "),
             "{mensagem}"
@@ -478,6 +524,9 @@ mod testes_de_estado {
         match leitura.passo() {
             Evento::Mensagem(mensagem) => assert_eq!(mensagem, MENSAGEM_CANCELADA),
             Evento::Abrir(_) => panic!("cancelada, a tela de importação não pode abrir"),
+            Evento::ArquivoNaoAbre { .. } => {
+                panic!("cancelada, a tela de arquivo não abre não pode abrir")
+            }
             Evento::Progresso { .. } => panic!("a leitura já tinha terminado"),
         }
     }
@@ -486,7 +535,9 @@ mod testes_de_estado {
     fn cancelado_com_o_erro_de_cancelamento_da_a_mensagem_de_cancelada() {
         let (leitura, enviar) = leitura_sem_thread("t.obj");
         leitura.cancelar();
-        enviar.send(Err(MENSAGEM_CANCELADA.to_string())).unwrap();
+        enviar
+            .send(Err(ErroEmFundo::Mensagem(MENSAGEM_CANCELADA.to_string())))
+            .unwrap();
         assert!(matches!(leitura.passo(), Evento::Mensagem(m) if m == MENSAGEM_CANCELADA));
     }
 
@@ -501,7 +552,9 @@ mod testes_de_estado {
     fn erro_vai_para_a_barra_de_status() {
         let (leitura, enviar) = leitura_sem_thread("t.obj");
         enviar
-            .send(Err("Não foi possível importar t.obj: arquivo ruim".into()))
+            .send(Err(ErroEmFundo::Mensagem(
+                "Não foi possível importar t.obj: arquivo ruim".into(),
+            )))
             .unwrap();
         match leitura.passo() {
             Evento::Mensagem(mensagem) => {

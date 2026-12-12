@@ -780,6 +780,78 @@ pub fn projeto_completo_v14() -> Projeto {
     p
 }
 
+/// O exemplo da versão 17: o da versão 16 mais um bloco de malha com quarentena, 3 partes em
+/// quarentena (com impressões), `liberado_pela_pessoa`, `recurso_original` e `laudo`.
+pub fn projeto_completo_v17() -> Projeto {
+    use modelo::{
+        ChaveDoLaudo, Id, ImpressaoDaParte, ObjetoMalha, ParteDaMalha, Quarentena, Recurso,
+    };
+    fn fixo<T>(n: u128) -> Id<T> {
+        Id::de_uuid(Uuid::from_u128(n))
+    }
+    let mut p = projeto_completo_v16();
+    let rec_original = Recurso {
+        hash: "0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5".into(),
+        extensao: "glb".into(),
+        nome_original: "geladeira-original.glb".into(),
+    };
+    let id_rec_original: Id<Recurso> = fixo(0x04);
+    let id_malha_base: Id<ObjetoMalha> = fixo(0x3c);
+    p.transacao("quarentena e laudo v17", |tx| {
+        tx.inserir_com_id(id_rec_original, rec_original)?;
+        tx.alterar(id_malha_base, |m| {
+            m.quarentena = Some(Quarentena {
+                codigos: vec!["B01".into(), "B04".into()],
+            });
+            m.partes_em_quarentena = vec![
+                ParteDaMalha {
+                    no: 0,
+                    corpo: Some(0),
+                },
+                ParteDaMalha {
+                    no: 0,
+                    corpo: Some(2),
+                },
+                ParteDaMalha { no: 1, corpo: None },
+            ];
+            m.impressoes_das_partes_em_quarentena = vec![
+                ImpressaoDaParte {
+                    parte: ParteDaMalha {
+                        no: 0,
+                        corpo: Some(0),
+                    },
+                    triangulos: 120,
+                    caixa: Some([0, 0, 0, 5000, 5000, 5000]),
+                },
+                ImpressaoDaParte {
+                    parte: ParteDaMalha {
+                        no: 0,
+                        corpo: Some(2),
+                    },
+                    triangulos: 64,
+                    caixa: Some([0, 0, 5000, 5000, 5000, 7000]),
+                },
+                ImpressaoDaParte {
+                    parte: ParteDaMalha { no: 1, corpo: None },
+                    triangulos: 240,
+                    caixa: None,
+                },
+            ];
+            m.liberado_pela_pessoa = true;
+            m.recurso_original = Some(id_rec_original);
+            m.laudo = Some(ChaveDoLaudo {
+                hash_recurso: "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
+                    .into(),
+                mm_por_unidade: 1000.0,
+                versao_regras: 1,
+            });
+        })?;
+        Ok(())
+    })
+    .expect("exemplo v17 válido");
+    p
+}
+
 /// O projeto do exemplo da versão 16 (o [`projeto_completo_v15`] mais dois móveis de um trecho
 /// com arremate, contra a parede): um com o arremate esquerdo (folga 40 mm) e o superior (folga
 /// 180 mm), com a sobra e o retorno de fábrica; e um com o arremate direito (folga 25 mm) de
@@ -1145,7 +1217,7 @@ pub fn json_v5_para_v6(mut v: serde_json::Value) -> serde_json::Value {
         receita.insert("trechos".into(), serde_json::json!([trecho]));
     }
     if let Some(obj) = v.as_object_mut() {
-        for tabela in ["lajes", "coberturas", "escadas", "pontos"] {
+        for tabela in ["coberturas", "escadas", "pontos"] {
             obj.entry(tabela).or_insert_with(|| serde_json::json!({}));
         }
     }

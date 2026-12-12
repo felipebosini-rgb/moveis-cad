@@ -554,6 +554,7 @@ pub struct Documento {
     /// Recursos que a tabela cita e que estavam corrompidos no arquivo aberto (não carregados,
     /// não regravados; ver [`Aviso::RecursosCorrompidos`]).
     recursos_corrompidos: Vec<String>,
+    laudos: BTreeMap<String, Vec<u8>>,
     sem_arquivo: Option<SemArquivo>,
     /// Os registros aplicados desde a base (a gravação, ou o projeto de partida): se o
     /// arquivo de recuperação falhar, o próximo `registrar` o recria inteiro a partir deles.
@@ -601,6 +602,7 @@ impl Documento {
             miniatura: None,
             recursos: BTreeMap::new(),
             recursos_corrompidos: Vec::new(),
+            laudos: BTreeMap::new(),
             sem_arquivo: None,
             registros: Vec::new(),
             diario: None,
@@ -704,6 +706,7 @@ impl Documento {
         doc.miniatura = pacote.miniatura;
         doc.recursos = pacote.recursos;
         doc.recursos_corrompidos = pacote.recursos_corrompidos;
+        doc.laudos = pacote.laudos;
         Ok(Aberto {
             documento: doc,
             projeto: pacote.projeto,
@@ -828,6 +831,7 @@ impl Documento {
         doc.miniatura = pacote.miniatura;
         doc.recursos = pacote.recursos;
         doc.recursos_corrompidos = pacote.recursos_corrompidos;
+        doc.laudos = pacote.laudos;
         let projeto = pacote.projeto;
         doc.limpar_temporarios_orfaos();
         let achado = doc.examinar_recuperacao()?;
@@ -1123,6 +1127,32 @@ impl Documento {
     /// quem precisar deles de novo os entrega com [`adicionar_recurso`](Self::adicionar_recurso).
     pub fn recursos(&self) -> &BTreeMap<String, Vec<u8>> {
         &self.recursos
+    }
+
+    /// Laudos de inspeção em memória (`<hash>-<mm>-v<versao>.json` → bytes JSON opacos). Só são
+    /// gravados os laudos citados por algum `ObjetoMalha::laudo`.
+    pub fn laudos(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.laudos
+    }
+
+    /// Guarda os bytes JSON de um laudo em memória para ser gravado em `laudos/` ao salvar.
+    pub fn adicionar_laudo(&mut self, chave: &modelo::ChaveDoLaudo, bytes: Vec<u8>) {
+        self.laudos.insert(chave.nome_arquivo(), bytes);
+    }
+
+    /// Substitui o mapa de laudos em memória (útil ao sincronizar com a sessão antes de salvar).
+    pub fn definir_laudos(&mut self, laudos: BTreeMap<String, Vec<u8>>) {
+        self.laudos = laudos;
+    }
+
+    /// Solta da memória os laudos que nenhum `ObjetoMalha::laudo` do projeto cita.
+    fn soltar_laudos_sem_uso(&mut self, projeto: &Projeto) {
+        let citados: std::collections::HashSet<String> = projeto
+            .malhas()
+            .iter()
+            .filter_map(|(_, m)| m.laudo.as_ref().map(|c| c.nome_arquivo()))
+            .collect();
+        self.laudos.retain(|nome, _| citados.contains(nome));
     }
 
     /// Adiciona um recurso novo (textura, malha) a partir do conteúdo: calcula o SHA-256 e
@@ -1555,6 +1585,7 @@ impl Documento {
             Err(_) => self.aviso_de_protecao().into_iter().collect(),
         };
         self.soltar_recursos_sem_uso(projeto);
+        self.soltar_laudos_sem_uso(projeto);
         avisos.extend(self.tomar_avisos());
         avisos
     }
@@ -1684,11 +1715,69 @@ impl Documento {
             Err(_) => self.aviso_de_protecao(),
         });
         self.soltar_recursos_sem_uso(projeto);
+        self.soltar_laudos_sem_uso(projeto);
         avisos.extend(self.tomar_avisos());
         if let Some(sem) = sem_arquivo {
             soltar_sem_arquivo(self.cfg.espera(), &self.id_projeto, sem);
         }
         Ok(avisos)
+    }
+
+    /// Grava uma cópia de segurança independente em `destino` (por exemplo,
+    /// `<nome>.antes-da-faxina.axarq`) com o estado atual do `projeto`, recursos e laudos, sem
+    /// alterar o caminho do documento aberto, a trava nem a recuperação.
+    ///
+    /// A escrita vai para um arquivo temporário na mesma pasta, é conferida e renomeada
+    /// atomicamente para `destino`.
+    pub fn gravar_copia(&self, destino: &Path, projeto: &Projeto) -> Result<(), Erro> {
+        let falhou = |passo: PassoGravacao| {
+            move |causa: Erro| Erro::Gravacao {
+                passo,
+                causa: Box::new(causa),
+            }
+        };
+        let relogio = self.cfg.espera();
+        let manifesto = Manifesto {
+            formato: NOME_FORMATO.into(),
+            versao_formato: modelo::VERSAO_FORMATO,
+            versao_programa: self.cfg.versao_programa.clone(),
+            criado_em: self.criado_em,
+            gravado_em: self.cfg.agora(),
+            id_projeto: self.id_projeto,
+            id_gravacao: Uuid::new_v4(),
+        };
+        let pasta = destino.parent().unwrap_or(Path::new("."));
+        let nome = destino.file_name().unwrap_or_default().to_string_lossy();
+        let temporario = pasta.join(format!(".{nome}.{}.tmp", Uuid::new_v4().simple()));
+        let limpar = |e: Erro| {
+            disco::remover_sem_erro(relogio, &temporario);
+            e
+        };
+
+        let entradas = montar_entradas(
+            &manifesto,
+            projeto,
+            self.miniatura.as_deref(),
+            &self.recursos,
+            &self.laudos,
+        )
+        .map_err(Erro::from)
+        .and_then(|entradas| {
+            self.escrever_temporario(&temporario, &entradas)?;
+            Ok(entradas)
+        })
+        .map_err(limpar)
+        .map_err(falhou(PassoGravacao::GravarTemporario))?;
+
+        self.conferir_temporario(&temporario, &entradas, &manifesto, projeto)
+            .map_err(limpar)
+            .map_err(falhou(PassoGravacao::ConferirTemporario))?;
+
+        self.trocar(&temporario, destino, manifesto.id_gravacao)
+            .map_err(limpar)
+            .map_err(falhou(PassoGravacao::Trocar))?;
+        disco::sincronizar_pasta(destino);
+        Ok(())
     }
 
     /// Apaga a recuperação (e a pasta de recursos dela) do lugar de partida de um "salvar
@@ -1759,6 +1848,7 @@ impl Documento {
             projeto,
             self.miniatura.as_deref(),
             &self.recursos,
+            &self.laudos,
         )
         .map_err(Erro::from)
         .and_then(|entradas| {

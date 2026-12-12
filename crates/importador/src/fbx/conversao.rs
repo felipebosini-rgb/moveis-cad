@@ -4,7 +4,10 @@
 use super::ErroFbx;
 use crate::Acompanhamento;
 use crate::candidatas::Triangulo;
-use crate::cena::{CenaBruta, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Opcoes, Textura};
+use crate::cena::{
+    CenaBruta, CodigoDeOcorrencia, Eixo, ErroCena, Formato, Malha, Material, NoBruto, Ocorrencia,
+    Opcoes, Textura,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -143,6 +146,45 @@ pub(super) fn ler(
     avisos_do_ufbx(cena, &mut avisos);
     avisos_das_contagens(&contagens, tem_triangulos, &mut avisos);
 
+    let mut ocorrencias = Vec::new();
+    for (i, m) in materiais.iter().enumerate() {
+        if m.opacidade < 0.99 {
+            ocorrencias.push(Ocorrencia {
+                codigo: CodigoDeOcorrencia::TransparenciaNoMaterial,
+                no: None,
+                quantidade: 1,
+                dados: Some(serde_json::json!({
+                    "material": i,
+                    "opacidade": m.opacidade,
+                })),
+            });
+        }
+    }
+    if contagens.triangulos_invalidos > 0 {
+        ocorrencias.push(Ocorrencia {
+            codigo: CodigoDeOcorrencia::VerticeNaoFinito,
+            no: None,
+            quantidade: contagens.triangulos_invalidos as u64,
+            dados: None,
+        });
+    }
+    if contagens.uvs_invalidos > 0 {
+        ocorrencias.push(Ocorrencia {
+            codigo: CodigoDeOcorrencia::UvNaoFinita,
+            no: None,
+            quantidade: contagens.uvs_invalidos as u64,
+            dados: None,
+        });
+    }
+    if contagens.luzes > 0 {
+        ocorrencias.push(Ocorrencia {
+            codigo: CodigoDeOcorrencia::LuzEmbutida,
+            no: None,
+            quantidade: contagens.luzes as u64,
+            dados: None,
+        });
+    }
+
     let bruta = CenaBruta {
         formato: Formato::Fbx,
         nos: nos.nos,
@@ -154,6 +196,7 @@ pub(super) fn ler(
         unidade_informada,
         eixo_para_cima: Eixo::Z,
         avisos,
+        ocorrencias,
         gerador: gerador_de(cena),
         extras: None,
     };
@@ -607,11 +650,18 @@ fn material_de(material: &ufbx::Material, mapa_texturas: &HashMap<u32, usize>) -
     if !cor.iter().all(|c| c.is_finite()) {
         cor = [1.0, 1.0, 1.0, 1.0];
     }
+    let opacidade = if cor[3].is_finite() {
+        cor[3].clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     Material {
         nome: (!material.element.name.is_empty()).then(|| material.element.name.to_string()),
         cor_base: cor,
         textura_cor_base: textura_de_cor(material)
             .and_then(|t| mapa_texturas.get(&t.element.element_id).copied()),
+        opacidade,
+        vidro: false,
         extras: None,
     }
 }

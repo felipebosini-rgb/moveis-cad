@@ -40,6 +40,7 @@ mod correr_ui;
 mod decoracao_ui;
 mod edicao_movel_ui;
 mod exportacao_ui;
+mod faxina_projeto_ui;
 mod formato;
 mod gaveteiro_ui;
 mod ifc_ui;
@@ -55,6 +56,7 @@ mod modelos_em_l_teste;
 mod movel_ui;
 mod niveis_ui;
 mod peca_ui;
+mod peso_projeto_ui;
 mod planta_botoes;
 #[cfg(test)]
 mod planta_interacao;
@@ -69,8 +71,10 @@ mod prancha_carimbo_teste;
 mod prancha_teste;
 mod prancha_ui;
 mod projeto_aberto;
+mod quarentena_ui;
 mod reconhecimento_disco;
 mod saida_disco;
+mod simplificacao_ui;
 mod tabelas_disco;
 mod teclado;
 
@@ -79,7 +83,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::importacao_ui::{Pedido, TelaDeImportacao};
+use crate::importacao_ui::{AchadoTela, Pedido, TelaArquivoNaoAbre, TelaDeImportacao};
 use crate::projeto_aberto::ProjetoAberto;
 use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDoCampo, Foco, foco_da_aba, rotear};
 use editor::bandejas::{self, TipoSelecao};
@@ -146,6 +150,8 @@ struct Estado {
     trava_perdida_pendente: Option<Option<String>>,
     /// A tela de importação aberta (o modelo já lido e medido; o projeto ainda não mudou).
     importacao: Option<TelaDeImportacao>,
+    /// Tela dedicada B18 quando um arquivo escolhido para importar não abriu.
+    arquivo_nao_abre: Option<TelaArquivoNaoAbre>,
     /// A importação de IFC (leitura em segundo plano e a tela de níveis e diferenças).
     ifc: ifc_ui::EstadoIfc,
     planta_dwg: conferir_planta_ui::EstadoPlantaDwg,
@@ -177,6 +183,11 @@ struct Estado {
     /// O painel "Propriedades do móvel" da bandeja direita.
     painel_movel: movel_ui::EstadoDoPainel,
     painel_peca: peca_ui::EstadoDaPeca,
+    /// O painel "Peso do projeto" (etapa Q8a).
+    peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto,
+    faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto,
+    /// A janela de prévia de simplificação de blocos (etapa Q8c).
+    simplificacao: simplificacao_ui::EstadoDaSimplificacao,
     /// O painel "Gaveteiro" (medidas de construção das gavetas e a prévia 3D).
     gaveteiro: gaveteiro_ui::EstadoDoGaveteiro,
     correr: correr_ui::EstadoDoCorrer,
@@ -327,6 +338,13 @@ fn legenda_da_selecao(s: &Sessao) -> String {
                 if n == 1 { "" } else { "s" }
             )
         }
+        n if so(|i| matches!(i, Item::Luminaria(_))) => {
+            format!(
+                "{n} luminária{} selecionada{}",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "" } else { "s" }
+            )
+        }
         n => format!("{n} objetos selecionados"),
     }
 }
@@ -346,6 +364,8 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
     let resumo =
         bandejas::resumo_da_selecao_com(projeto, selecao, |id| sessao.posicao_da_decoracao(id));
     decoracao_ui::espelhar(app, resumo.posicao_da_decoracao);
+    decoracao_ui::espelhar_quarentena_e_b14(app, sessao);
+    quarentena_ui::espelhar(app, sessao);
     app.set_sel_tipo(match resumo.tipo {
         TipoSelecao::Nada => 0,
         TipoSelecao::Movel => 1,
@@ -454,6 +474,12 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     } else {
         mensagem.into()
     });
+    let pendentes = s.laudos_pendentes().len();
+    app.set_laudos_pendentes_texto(match pendentes {
+        0 => "".into(),
+        1 => "1 bloco com problemas encontrados".into(),
+        n => format!("{n} blocos com problemas encontrados").into(),
+    });
     app.set_medida_rotulo(info.medida.into());
     app.set_paralela(s.camera().projecao == TipoProjecao::Paralela);
     app.set_camera_legenda(
@@ -497,6 +523,10 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     peca_ui::espelhar(app, e);
     gaveteiro_ui::espelhar(app, e);
     correr_ui::espelhar(app, e);
+    peso_projeto_ui::espelhar(app, e);
+    faxina_projeto_ui::espelhar(app, e);
+    simplificacao_ui::espelhar(app, e);
+    quarentena_ui::espelhar(app, &e.projeto.sessao);
     arquivo_ui::espelhar(app, e);
 }
 
@@ -633,7 +663,7 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
                 e.projeto.sessao.duplo_clique(id);
             } else {
                 e.ultimo_clique = Some((agora, pos));
-                e.projeto.sessao.clicar(id, mods);
+                e.projeto.sessao.clicar_em(id, pos.0, pos.1, mods);
             }
         }
         redesenhar(app, e);
@@ -823,11 +853,25 @@ fn mesma_lista(modelo: &ModelRc<SharedString>, textos: &[SharedString]) -> bool 
 fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
     let ui = app.global::<ImportacaoUi>();
     e.previa_suja = true;
+    match e.arquivo_nao_abre.as_ref() {
+        Some(b18) => {
+            ui.set_b18_visivel(true);
+            ui.set_b18_nome_arquivo(b18.nome_arquivo.as_str().into());
+            ui.set_b18_o_que_e(b18.o_que_e.as_str().into());
+            ui.set_b18_o_que_acontece(b18.o_que_acontece.as_str().into());
+            ui.set_b18_o_que_fazer(b18.o_que_fazer.as_str().into());
+        }
+        None => {
+            ui.set_b18_visivel(false);
+        }
+    }
     let Some(tela) = e.importacao.as_ref() else {
         ui.set_aberta(false);
         ui.set_previa_textura(slint::Image::default());
         ui.set_linhas(ModelRc::default());
         ui.set_avisos(ModelRc::default());
+        ui.set_saude_achados(ModelRc::default());
+        ui.set_saude_detalhes(ModelRc::default());
         e.linhas_importacao = None;
         return;
     };
@@ -916,6 +960,40 @@ fn espelhar_importacao(app: &Janela, e: &mut Estado, erro: &str) {
     ui.set_pode_marcar_material(lotes.marcar_material);
     ui.set_pode_marcar_grupo(lotes.marcar_grupo);
     ui.set_pode_desmarcar_grupo(lotes.desmarcar_grupo);
+
+    let saude = tela.saude();
+    let converter = |a: AchadoTela| AchadoSaudeUi {
+        codigo: a.codigo.into(),
+        gravidade: a.gravidade.into(),
+        corrigido_automaticamente: a.corrigido_automaticamente,
+        pede_confirmacao: a.pede_confirmacao,
+        indice_decisao: a.indice_decisao,
+        resposta_decisao: a.resposta_decisao,
+        o_que_e: a.o_que_e.into(),
+        o_que_acontece: a.o_que_acontece.into(),
+        o_que_fazer: a.o_que_fazer.into(),
+        rotulo_aplicar: a.rotulo_aplicar.into(),
+        rotulo_manter: a.rotulo_manter.into(),
+        aplicar_desabilitado: a.aplicar_desabilitado,
+        dica_aplicar: a.dica_aplicar.into(),
+    };
+    ui.set_saude_nivel(saude.nivel.into());
+    ui.set_saude_frase(saude.frase_topo.into());
+    ui.set_saude_aviso_exame(saude.aviso_exame.into());
+    ui.set_saude_pode_confirmar(saude.pode_confirmar);
+    ui.set_saude_decisoes_pendentes(saude.decisoes_pendentes as i32);
+    let principais: Vec<AchadoSaudeUi> = saude
+        .achados_principais
+        .into_iter()
+        .map(converter)
+        .collect();
+    let detalhes: Vec<AchadoSaudeUi> = saude
+        .achados_informacao
+        .into_iter()
+        .map(converter)
+        .collect();
+    ui.set_saude_achados(ModelRc::new(VecModel::from(principais)));
+    ui.set_saude_detalhes(ModelRc::new(VecModel::from(detalhes)));
 }
 
 /// Desenha a prévia 3D da tela de importação (o segundo `Renderizador`), se ela está aberta e
@@ -1162,6 +1240,21 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
             });
         });
     });
+    ligar_imp!(on_responder_decisao, |app, e, indice, aplicar| {
+        let mut erro = String::new();
+        if let Some(t) = e.importacao.as_mut()
+            && let Err(falha) = t.responder_decisao(indice.max(0) as usize, aplicar)
+        {
+            erro = falha.to_string();
+        }
+        espelhar_importacao(&app, e, &erro);
+        app.window().request_redraw();
+    });
+    ligar_imp!(on_fechar_b18, |app, e| {
+        e.arquivo_nao_abre = None;
+        espelhar_importacao(&app, e, "");
+        app.window().request_redraw();
+    });
     ligar_imp!(on_cancelar, |app, e| {
         cancelar_importacao(&app, e);
     });
@@ -1259,6 +1352,7 @@ fn main() {
         renovada_em: Instant::now(),
         trava_perdida_pendente: None,
         importacao: None,
+        arquivo_nao_abre: None,
         ifc: ifc_ui::EstadoIfc::default(),
         planta_dwg: conferir_planta_ui::EstadoPlantaDwg::default(),
         render_previa: None,
@@ -1277,6 +1371,9 @@ fn main() {
         },
         painel_movel: movel_ui::EstadoDoPainel::default(),
         painel_peca: peca_ui::EstadoDaPeca::default(),
+        peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto::default(),
+        faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto::default(),
+        simplificacao: simplificacao_ui::EstadoDaSimplificacao::default(),
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
@@ -1351,6 +1448,7 @@ fn main() {
                     desenhar_quadro(&app, &mut e);
                     desenhar_previa(&app, &mut e);
                     gaveteiro_ui::desenhar_previa(&app, &mut e);
+                    simplificacao_ui::desenhar_previas(&app, &mut e);
                     desenhar_planta(&app, &mut e);
                     desenhar_prancha(&app, &mut e);
                     desenhar_elevacao(&app, &mut e);
@@ -1364,6 +1462,7 @@ fn main() {
                     e.prancha.render = None;
                     e.imagem.gpu = None;
                     gaveteiro_ui::soltar_gpu(&mut e);
+                    simplificacao_ui::soltar_gpu(&mut e);
                 }
                 _ => {}
             })
@@ -1396,8 +1495,12 @@ fn main() {
     inserir_ui::ligar(&ctx);
     acervo_ui::ligar(&ctx);
     decoracao_ui::ligar(&ctx);
+    quarentena_ui::ligar(&ctx);
     ceu_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
+    peso_projeto_ui::ligar(&ctx);
+    faxina_projeto_ui::ligar(&ctx);
+    simplificacao_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
                          e,
                          botao,
@@ -1799,6 +1902,29 @@ fn main() {
             ctx.com_estado_e_janela(ceu_ui::tique);
         });
     }
+    let tique_da_faxina = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_da_faxina.start(
+            slint::TimerMode::Repeated,
+            faxina_projeto_ui::TIQUE,
+            move || {
+                faxina_projeto_ui::tique(&ctx);
+            },
+        );
+    }
+    // A simplificação de blocos em segundo plano (etapa Q8c): progresso e prévia chegam por este tique.
+    let tique_da_simplificacao = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_da_simplificacao.start(
+            slint::TimerMode::Repeated,
+            simplificacao_ui::TIQUE,
+            move || {
+                ctx.com_estado_e_janela(simplificacao_ui::tique);
+            },
+        );
+    }
     ligar!(on_escolher_ferramenta, |app, e, id| {
         // As ferramentas que ainda não existem aparecem desabilitadas e não chegam aqui.
         if let Some(f) = formato::ferramenta_do_id(id.as_str()) {
@@ -1836,6 +1962,12 @@ fn main() {
     ligar!(on_alternar_indireta, |app, e| {
         indireta_ui::alternar(&app, e);
         redesenhar(&app, e);
+    });
+    ligar!(on_fusivel_isolar, |app, e| {
+        indireta_ui::isolar_suspeito(&app, e);
+    });
+    ligar!(on_fusivel_ignorar, |app, e| {
+        indireta_ui::ignorar_suspeito(&app, e);
     });
     ligar!(on_alternar_relevo, |app, e| {
         e.realista.relevo_das_fotos = !e.realista.relevo_das_fotos;
@@ -2717,21 +2849,14 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     render.definir_camera_parada(parada);
     if versao != *versao_da_cena {
         let cena = cena_de_teste(sessao.cena(), sessao.projeto());
+        let excluidos = sessao.ids_vista_excluidos_pelo_fusivel(&cena);
         render.definir_cena(cena, camera.alvo);
+        render.definir_objetos_excluidos_indireta(excluidos);
         // A geração de níveis da cena velha (se houver) segue até o fim do objeto em curso se ele
         // ainda está na cena nova, e para entre objetos.
         *versao_da_cena = versao;
-        // Uma cena acima do teto total de triângulos do desenho (8 milhões): a decoração mais pesada
-        // não é desenhada (o programa segue funcionando). O aviso é uma faixa fixa, com o nome do que ficou de
-        // fora, que dura enquanto a condição durar: não é a mensagem do rodapé, que a troca de
-        // ferramenta, a fita e as mensagens das edições apagam.
-        app.set_aviso_cena(
-            render
-                .malha_acima_do_limite()
-                .map(ToString::to_string)
-                .unwrap_or_default()
-                .into(),
-        );
+        // O aviso persistente de blocos fora do desenho por excesso fica na barra de status
+        // (`PesoProjetoUi.aviso_status`), atualizado em `peso_projeto_ui::espelhar`.
     }
     // As decorações pesadas ganham níveis de detalhe, gerados em segundo plano, **só no Realista**
     // (os outros modos não os desenham): ao entrar nele com a cena que mudou nesse meio tempo, o

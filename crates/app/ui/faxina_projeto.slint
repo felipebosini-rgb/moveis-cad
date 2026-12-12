@@ -1,0 +1,296 @@
+// Diálogo "Faxina do projeto" (etapa Q8b):
+// - fase 0: resumo prévio do que a faxina vai fazer e quanto deve economizar;
+// - fase 1: execução em segundo plano com barra de progresso e botão Cancelar;
+// - fase 2: relatório final (MB antes e depois, blocos corrigidos, blocos isolados,
+//   partes cuja impressão não conferiu, itens órfãos removidos e cópia de segurança).
+
+import { Paleta, Botao, Dialogo, RotuloGrupo } from "estilo.slint";
+
+export global FaxinaProjetoUi {
+    in property <bool> aberta: false;
+    // 0 = estimativa prévia, 1 = em andamento, 2 = relatório final
+    in property <int> fase: 0;
+    in property <bool> somente-leitura: false;
+
+    // Fase 0: estimativa
+    in property <string> resumo-economia: "Calculando estimativa…";
+    in property <[string]> linhas-estimativa;
+    in property <string> aviso-copia;
+
+    // Fase 1: progresso
+    in property <string> rotulo-progresso: "Preparando faxina…";
+    in property <float> fracao-progresso: 0.0;
+
+    // Fase 2: relatório final
+    in property <string> relatorio-tamanho;
+    in property <string> relatorio-blocos;
+    in property <string> relatorio-sobras;
+    in property <string> caminho-copia;
+    in property <[string]> partes-nao-conferiram;
+    in property <string> erro-mensagem;
+
+    callback abrir-tela();
+    callback iniciar();
+    callback cancelar();
+    callback fechar();
+}
+
+export component TelaFaxinaProjeto inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: #14191e78;
+
+    TouchArea {
+        clicked => {
+            if (FaxinaProjetoUi.fase != 1) {
+                FaxinaProjetoUi.fechar();
+            }
+        }
+    }
+
+    Dialogo {
+        largura: 560px;
+        altura: 480px;
+
+        VerticalLayout {
+            spacing: 12px;
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "Faxina do projeto";
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: Paleta.texto;
+                }
+                Text {
+                    text: FaxinaProjetoUi.fase == 0
+                        ? "Revise o que será limpo e quanto o arquivo deve economizar"
+                        : (FaxinaProjetoUi.fase == 1
+                            ? "Executando faxina em segundo plano…"
+                            : "Resumo da faxina concluída");
+                    font-size: 12px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+            }
+
+            // ---- Mensagem de erro (quando houver)
+            if FaxinaProjetoUi.erro-mensagem != "": Rectangle {
+                background: Paleta.erro-fundo;
+                border-color: Paleta.erro-borda;
+                border-width: 1px;
+                border-radius: 6px;
+                VerticalLayout {
+                    padding: 10px;
+                    Text {
+                        text: FaxinaProjetoUi.erro-mensagem;
+                        font-size: 12px;
+                        color: Paleta.erro-texto;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // ---- FASE 0: ESTIMATIVA PRÉVIA
+            if FaxinaProjetoUi.fase == 0: VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+
+                Rectangle {
+                    background: Paleta.papel;
+                    border-color: Paleta.borda;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+                        Text {
+                            text: FaxinaProjetoUi.resumo-economia;
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Paleta.texto;
+                            wrap: word-wrap;
+                        }
+                        if FaxinaProjetoUi.aviso-copia != "": Text {
+                            text: FaxinaProjetoUi.aviso-copia;
+                            font-size: 11.5px;
+                            color: Paleta.texto-suave;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                RotuloGrupo { text: "O QUE A FAXINA VAI FAZER"; }
+
+                Flickable {
+                    vertical-stretch: 1;
+                    content-height: lista-est.preferred-height;
+                    lista-est := VerticalLayout {
+                        spacing: 6px;
+                        for linha in FaxinaProjetoUi.linhas-estimativa: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "•";
+                                font-size: 13px;
+                                color: Paleta.petroleo;
+                            }
+                            Text {
+                                text: linha;
+                                font-size: 12.5px;
+                                color: Paleta.texto;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Tudo acontece em um único passo: você pode desfazer a faxina inteira com Ctrl+Z.";
+                    font-size: 11.5px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Botao {
+                        texto: "Cancelar";
+                        clicado => { FaxinaProjetoUi.fechar(); }
+                    }
+                    Botao {
+                        texto: "Iniciar faxina";
+                        ativo: true;
+                        habilitado: !FaxinaProjetoUi.somente-leitura;
+                        clicado => { FaxinaProjetoUi.iniciar(); }
+                    }
+                }
+            }
+
+            // ---- FASE 1: PROGRESSO + CANCELAR
+            if FaxinaProjetoUi.fase == 1: VerticalLayout {
+                spacing: 14px;
+                vertical-stretch: 1;
+                alignment: center;
+
+                Text {
+                    text: FaxinaProjetoUi.rotulo-progresso;
+                    font-size: 13px;
+                    color: Paleta.texto;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    height: 10px;
+                    border-radius: 5px;
+                    background: Paleta.borda;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        height: 100%;
+                        width: parent.width * max(0.0, min(1.0, FaxinaProjetoUi.fracao-progresso));
+                        border-radius: 5px;
+                        background: Paleta.petroleo;
+                    }
+                }
+
+                Text {
+                    text: "Cancelar interrompe a faxina sem deixar alterações parciais no projeto.";
+                    font-size: 11.5px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    Botao {
+                        texto: "Cancelar";
+                        clicado => { FaxinaProjetoUi.cancelar(); }
+                    }
+                }
+            }
+
+            // ---- FASE 2: RELATÓRIO FINAL
+            if FaxinaProjetoUi.fase == 2: VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+
+                Rectangle {
+                    background: Paleta.papel;
+                    border-color: Paleta.borda;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+                        Text {
+                            text: FaxinaProjetoUi.relatorio-tamanho;
+                            font-size: 13.5px;
+                            font-weight: 600;
+                            color: Paleta.texto;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: FaxinaProjetoUi.relatorio-blocos;
+                            font-size: 12.5px;
+                            color: Paleta.texto;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: FaxinaProjetoUi.relatorio-sobras;
+                            font-size: 12px;
+                            color: Paleta.texto-suave;
+                            wrap: word-wrap;
+                        }
+                        if FaxinaProjetoUi.caminho-copia != "": Text {
+                            text: "Cópia de segurança salva em: " + FaxinaProjetoUi.caminho-copia;
+                            font-size: 11.5px;
+                            color: Paleta.texto-suave;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if FaxinaProjetoUi.partes-nao-conferiram.length > 0: VerticalLayout {
+                    spacing: 6px;
+                    vertical-stretch: 1;
+                    RotuloGrupo { text: "PARTES OCULTAS QUE CONTINUARAM VISÍVEIS (IMPRESSÃO NÃO CONFERIU)"; }
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-height: lista-partes.preferred-height;
+                        lista-partes := VerticalLayout {
+                            spacing: 4px;
+                            for item in FaxinaProjetoUi.partes-nao-conferiram: Text {
+                                text: "• " + item;
+                                font-size: 12px;
+                                color: Paleta.texto;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Você pode desfazer a faxina inteira com um único Ctrl+Z.";
+                    font-size: 11.5px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    Botao {
+                        texto: "Fechar";
+                        ativo: true;
+                        clicado => { FaxinaProjetoUi.fechar(); }
+                    }
+                }
+            }
+        }
+    }
+}

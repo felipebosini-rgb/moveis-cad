@@ -64,6 +64,7 @@ pub(super) struct Materiais {
 #[derive(Clone)]
 struct Efeito {
     cor: [f64; 4],
+    opacidade: f64,
     textura: Option<(usize, bool)>,
     texcoord: Option<String>,
 }
@@ -118,6 +119,8 @@ impl Materiais {
                 nome: Some(simbolo.to_string()),
                 cor_base: [1.0, 1.0, 1.0, 1.0],
                 textura_cor_base: None,
+                opacidade: 1.0,
+                vidro: false,
                 extras: None,
             },
             false,
@@ -178,6 +181,8 @@ impl Materiais {
                 nome: Some(nome),
                 cor_base: lido.cor,
                 textura_cor_base: textura,
+                opacidade: lido.opacidade,
+                vidro: false,
                 extras: None,
             },
             uv_confiavel,
@@ -196,6 +201,7 @@ impl Materiais {
     ) -> Result<Efeito, ErroCollada> {
         let mut lido = Efeito {
             cor: [1.0; 4],
+            opacidade: 1.0,
             textura: None,
             texcoord: None,
         };
@@ -206,11 +212,20 @@ impl Materiais {
         let Some(tecnica) = xml::filho(perfil, "technique") else {
             return Ok(lido);
         };
-        let difusa = tecnica
+        let sombreador = tecnica
             .children()
-            .filter(|n| n.is_element() && SOMBREADORES.contains(&nome_local(*n)))
-            .find_map(|s| xml::filho(s, "diffuse"));
-        let Some(difusa) = difusa else {
+            .find(|n| n.is_element() && SOMBREADORES.contains(&nome_local(*n)));
+        let Some(sombreador) = sombreador else {
+            return Ok(lido);
+        };
+        if let Some(transp) = xml::filho(sombreador, "transparency")
+            .and_then(|t| xml::filho(t, "float"))
+            .and_then(|f| texto(f).trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+        {
+            lido.opacidade = transp.clamp(0.0, 1.0);
+        }
+        let Some(difusa) = xml::filho(sombreador, "diffuse") else {
             return Ok(lido);
         };
         if let Some(cor) = xml::filho(difusa, "color") {

@@ -231,6 +231,12 @@ fn situar_malha(projeto: &Projeto, referencia: &ReferenciaLida, comparacao: &mut
         partes_ocultas: Vec::new(),
         mm_por_unidade: None,
         impressoes_das_partes: Vec::new(),
+        quarentena: None,
+        partes_em_quarentena: Vec::new(),
+        impressoes_das_partes_em_quarentena: Vec::new(),
+        liberado_pela_pessoa: false,
+        recurso_original: None,
+        laudo: None,
     };
     preservar_malha(&mut esperado, atual);
     let conteudo_mudou = projeto

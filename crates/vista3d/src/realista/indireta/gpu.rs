@@ -41,6 +41,7 @@
 //! amostra a mais, e o resultado de cada `(pixel, amostra)` continua o mesmo.
 
 use std::num::NonZeroU64;
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -465,6 +466,8 @@ pub struct BvhNaGpu {
     pub vies_mm: f32,
     /// Níveis da BVH (a pilha da travessia tem de ter pelo menos isto).
     pub profundidade: u32,
+    /// Maior `TrianguloBvh::objeto` presente na BVH (0 se vazia).
+    pub maior_id_objeto: u32,
     /// Bytes de GPU dos quatro buffers.
     pub bytes: u64,
 }
@@ -529,6 +532,7 @@ impl BvhNaGpu {
             origem: bvh.origem,
             vies_mm: bvh.vies_mm,
             profundidade: bvh.estatisticas.profundidade,
+            maior_id_objeto: bvh.maior_id_objeto(),
             bytes,
         })
     }
@@ -582,20 +586,107 @@ impl FontesNaGpu {
 /// parte (`parcial`, criado quando a primeira faixa chega: 24 B por pixel) e só o soma ao acumulador
 /// quando as linhas todas estão prontas. [`amostras`](Self::amostras) conta as amostras completas;
 /// [`linhas_feitas`](Self::linhas_feitas), as linhas da amostra em curso (0 = nenhuma).
+/// A cada quantas passadas completas a leitura assíncrona dos contadores do fusível é disparada.
+pub const PASSADAS_ENTRE_LEITURAS_FUSIVEL: u32 = 16;
+
+/// Quantos `u32` atômicos o buffer `invalidas_por_objeto` guarda por objeto:
+/// `[0] = invalidas`, `[1] = brilho_anomalo`, `[2] = tocadas`.
+pub const U32_POR_OBJETO_INVALIDAS: usize = 3;
+
+/// Contadores acumulados na GPU para um objeto (posição 0 = sem objeto/primário).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContadoresObjetoGpu {
+    /// Amostras que ficaram NaN/infinito após atingir este objeto.
+    pub invalidas: u32,
+    /// Ocorrências de brilho anômalo (> 10× o teto de brilho) cortadas num acerto deste objeto.
+    pub brilho_anomalo: u32,
+    /// Amostras (caminhos) que tocaram este objeto.
+    pub tocadas: u32,
+}
+
+impl ContadoresObjetoGpu {
+    /// Soma de ocorrências anômalas (amostras inválidas + brilho anômalo).
+    pub fn anomalias(self) -> u32 {
+        self.invalidas.saturating_add(self.brilho_anomalo)
+    }
+}
+
+/// Resultado de uma leitura dos contadores por objeto da GPU.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeituraContadoresObjeto {
+    /// Amostras completas no momento em que a cópia foi enfileirada.
+    pub amostras: u32,
+    /// Vetor indexado por `ObjetoVista::id` (posição 0 = sem objeto/primário).
+    pub contadores: Vec<ContadoresObjetoGpu>,
+    /// Soma de `invalidas` em todos os objetos (compatível com o medidor antigo).
+    pub total_invalidas: u32,
+}
+
+fn decodificar_contadores_por_objeto(bytes: &[u8]) -> (Vec<ContadoresObjetoGpu>, u32) {
+    let palavras: &[u32] = cast_slice(bytes);
+    let slots = palavras.len() / U32_POR_OBJETO_INVALIDAS;
+    let mut contadores = Vec::with_capacity(slots);
+    let mut soma = 0u32;
+    for i in 0..slots {
+        let base = i * U32_POR_OBJETO_INVALIDAS;
+        let c = ContadoresObjetoGpu {
+            invalidas: palavras[base],
+            brilho_anomalo: palavras[base + 1],
+            tocadas: palavras[base + 2],
+        };
+        soma = soma.saturating_add(c.invalidas);
+        contadores.push(c);
+    }
+    (contadores, soma)
+}
+
+const LEITURA_LIVRE: u8 = 0;
+const LEITURA_PENDENTE: u8 = 1;
+const LEITURA_PRONTA: u8 = 2;
+const LEITURA_FALHA: u8 = 3;
+
+/// Leitura assíncrona não-bloqueante do buffer `invalidas_por_objeto` (sem esperar a GPU).
+struct LeitorContadoresGpu {
+    staging: Option<wgpu::Buffer>,
+    estado: Arc<AtomicU8>,
+    epoca_atual: u64,
+    epoca_em_voo: u64,
+    amostras_em_voo: u32,
+    ultimo_bloco_disparado: u32,
+    ultima_leitura: Option<LeituraContadoresObjeto>,
+}
+
+impl Default for LeitorContadoresGpu {
+    fn default() -> Self {
+        LeitorContadoresGpu {
+            staging: None,
+            estado: Arc::new(AtomicU8::new(LEITURA_LIVRE)),
+            epoca_atual: 0,
+            epoca_em_voo: 0,
+            amostras_em_voo: 0,
+            ultimo_bloco_disparado: 0,
+            ultima_leitura: None,
+        }
+    }
+}
+
 pub struct AcumuladorGpu {
     pub largura: u32,
     pub altura: u32,
     pub(crate) acc: wgpu::Buffer,
-    /// O contador de amostras inválidas. **Diagnóstico apenas** (M2 do PR 51): as faixas o somam
-    /// na hora, e não na fusão, então com uma amostra em curso ele já inclui linhas dela que ainda
-    /// não entraram no acumulador. Ao fim de cada amostra completa o valor é o certo.
+    /// Vetor de contadores por objeto (`capacidade_objetos × 3 × u32`). **Diagnóstico e fusível**:
+    /// as faixas somam na hora; ao fim de cada amostra completa o valor é exato.
     pub(crate) invalidas: wgpu::Buffer,
+    /// Quantos slots de objeto o buffer `invalidas` suporta (`maior_id_objeto + 1`, mínimo 1).
+    pub(crate) capacidade_objetos: u32,
     /// A amostra em curso, linha a linha (só existe depois da primeira faixa).
     pub(crate) parcial: Option<wgpu::Buffer>,
     /// Amostras **completas** já somadas em cada pixel.
     pub amostras: u32,
     /// Linhas da amostra em curso que já foram feitas (em `parcial`); 0 = nenhuma.
     pub linhas_feitas: u32,
+    /// Leitura assíncrona periódica dos contadores do fusível (a cada 16 passadas).
+    leitor_contadores: LeitorContadoresGpu,
 }
 
 /// O que o acumulador tinha (a soma, não a média).
@@ -608,7 +699,10 @@ pub struct LeituraDoAcumulador {
     pub indireta: Vec<f32>,
     /// `ceu_visivel` somado, RGB por pixel.
     pub ceu_visivel: Vec<f32>,
+    /// Total de amostras inválidas (soma do vetor por objeto).
     pub invalidas: u32,
+    /// Contadores por objeto (posição `id` = `ObjetoVista::id`; posição 0 = sem objeto/primário).
+    pub contadores_por_objeto: Vec<ContadoresObjetoGpu>,
 }
 
 impl LeituraDoAcumulador {
@@ -623,6 +717,11 @@ impl LeituraDoAcumulador {
         let k = 1.0 / self.amostras.max(1) as f32;
         self.ceu_visivel.iter().map(|v| v * k).collect()
     }
+
+    /// Soma das amostras inválidas em todos os objetos (igual a `self.invalidas`).
+    pub fn total_invalidas(&self) -> u32 {
+        self.invalidas
+    }
 }
 
 impl AcumuladorGpu {
@@ -631,11 +730,27 @@ impl AcumuladorGpu {
         u64::from(largura) * u64::from(altura) * BYTES_POR_PIXEL_DO_ACUMULADOR
     }
 
-    /// Cria o acumulador zerado. `Err(NaoCabe)` se não cabe num binding de `limites`.
+    /// Bytes do buffer `invalidas_por_objeto` para `capacidade_objetos` slots.
+    pub fn bytes_invalidas(capacidade_objetos: u32) -> u64 {
+        u64::from(capacidade_objetos.max(1)) * (U32_POR_OBJETO_INVALIDAS as u64) * 4
+    }
+
+    /// Cria o acumulador zerado (1 slot de objeto inicial; cresce sob demanda para a BVH).
     pub fn novo(
         device: &wgpu::Device,
         largura: u32,
         altura: u32,
+        limites: LimitesDeEnvio,
+    ) -> Result<Self, ErroDeEnvio> {
+        Self::novo_com_objetos(device, largura, altura, 0, limites)
+    }
+
+    /// Cria o acumulador zerado dimensionado para objetos com id até `maior_id_objeto`.
+    pub fn novo_com_objetos(
+        device: &wgpu::Device,
+        largura: u32,
+        altura: u32,
+        maior_id_objeto: u32,
         limites: LimitesDeEnvio,
     ) -> Result<Self, ErroDeEnvio> {
         let (largura, altura) = (largura.max(1), altura.max(1));
@@ -646,6 +761,8 @@ impl AcumuladorGpu {
                 limite: limites.maximo_por_binding(),
             });
         }
+        let capacidade_objetos = maior_id_objeto.saturating_add(1).max(1);
+        let bytes_inv = Self::bytes_invalidas(capacidade_objetos);
         let (acc, invalidas) = protegido(device, || {
             let criar = |nome: &str, tamanho: u64| {
                 device.create_buffer(&wgpu::BufferDescriptor {
@@ -659,23 +776,53 @@ impl AcumuladorGpu {
             };
             Ok((
                 criar("indireta acumulador", bytes),
-                criar("indireta invalidas", 4),
+                criar("indireta invalidas por objeto", bytes_inv),
             ))
         })?;
-        // Buffers novos já vêm zerados (o wgpu os inicializa), mas o `clear_buffer` abaixo deixa a
-        // intenção explícita no reinício.
         Ok(AcumuladorGpu {
             largura,
             altura,
             acc,
             invalidas,
+            capacidade_objetos,
             parcial: None,
             amostras: 0,
             linhas_feitas: 0,
+            leitor_contadores: LeitorContadoresGpu::default(),
         })
     }
 
-    /// Bytes de GPU (a soma, o contador e, se já houve faixas, a amostra em curso).
+    /// Garante que o buffer `invalidas_por_objeto` tem slots suficientes para `maior_id_objeto`.
+    pub fn garantir_objetos(
+        &mut self,
+        device: &wgpu::Device,
+        maior_id_objeto: u32,
+    ) -> Result<(), String> {
+        let necessaria = maior_id_objeto.saturating_add(1).max(1);
+        if necessaria <= self.capacidade_objetos {
+            return Ok(());
+        }
+        let bytes_inv = Self::bytes_invalidas(necessaria);
+        let novo = crate::gpu::com_escopos_de_erro(device, || {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("indireta invalidas por objeto"),
+                size: bytes_inv,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        })?;
+        self.invalidas = novo;
+        self.capacidade_objetos = necessaria;
+        // Invalida leitura em curso e recria staging no tamanho novo na próxima leitura.
+        self.leitor_contadores.epoca_atual = self.leitor_contadores.epoca_atual.wrapping_add(1);
+        self.leitor_contadores.staging = None;
+        self.leitor_contadores.estado = Arc::new(AtomicU8::new(LEITURA_LIVRE));
+        Ok(())
+    }
+
+    /// Bytes de GPU (a soma, o vetor de contadores e, se já houve faixas, a amostra em curso).
     pub fn bytes(&self) -> u64 {
         self.acc.size() + self.invalidas.size() + self.parcial.as_ref().map_or(0, |p| p.size())
     }
@@ -683,6 +830,112 @@ impl AcumuladorGpu {
     /// Se o buffer da amostra em curso (das faixas) já existe.
     pub fn tem_amostra_em_curso(&self) -> bool {
         self.parcial.is_some()
+    }
+
+    /// Total de amostras inválidas conhecido na última leitura assíncrona (soma do vetor).
+    pub fn total_invalidas(&self) -> u32 {
+        self.leitor_contadores
+            .ultima_leitura
+            .as_ref()
+            .map_or(0, |l| l.total_invalidas)
+    }
+
+    /// Alias compatível com o nome usado no acumulador de CPU.
+    pub fn amostras_invalidas(&self) -> u32 {
+        self.total_invalidas()
+    }
+
+    /// Dispara uma leitura assíncrona (não-bloqueante) dos contadores por objeto a cada
+    /// [`PASSADAS_ENTRE_LEITURAS_FUSIVEL`] passadas completas.
+    pub fn disparar_leitura_assincrona_se_hora(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        let bloco = self.amostras / PASSADAS_ENTRE_LEITURAS_FUSIVEL;
+        if bloco == 0 || bloco <= self.leitor_contadores.ultimo_bloco_disparado {
+            return;
+        }
+        if self.leitor_contadores.estado.load(Ordering::Acquire) != LEITURA_LIVRE {
+            return;
+        }
+        let tamanho = self.invalidas.size();
+        if self
+            .leitor_contadores
+            .staging
+            .as_ref()
+            .is_none_or(|b| b.size() != tamanho)
+        {
+            let Ok(staging) = crate::gpu::com_escopos_de_erro(device, || {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("indireta invalidas leitura"),
+                    size: tamanho,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            }) else {
+                return;
+            };
+            self.leitor_contadores.staging = Some(staging);
+        }
+        let Some(staging) = self.leitor_contadores.staging.as_ref() else {
+            return;
+        };
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("indireta copiar contadores"),
+        });
+        enc.copy_buffer_to_buffer(&self.invalidas, 0, staging, 0, tamanho);
+        queue.submit(Some(enc.finish()));
+        self.leitor_contadores.ultimo_bloco_disparado = bloco;
+        self.leitor_contadores.epoca_em_voo = self.leitor_contadores.epoca_atual;
+        self.leitor_contadores.amostras_em_voo = self.amostras;
+        self.leitor_contadores
+            .estado
+            .store(LEITURA_PENDENTE, Ordering::Release);
+        let estado = Arc::clone(&self.leitor_contadores.estado);
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |res| {
+                let prox = if res.is_ok() {
+                    LEITURA_PRONTA
+                } else {
+                    LEITURA_FALHA
+                };
+                estado.store(prox, Ordering::Release);
+            });
+    }
+
+    /// Coleta a leitura assíncrona se ela já terminou, sem bloquear o quadro.
+    pub fn coletar_leitura_assincrona(&mut self) -> Option<LeituraContadoresObjeto> {
+        let est = self.leitor_contadores.estado.load(Ordering::Acquire);
+        if est == LEITURA_FALHA {
+            self.leitor_contadores
+                .estado
+                .store(LEITURA_LIVRE, Ordering::Release);
+            return None;
+        }
+        if est != LEITURA_PRONTA {
+            return None;
+        }
+        let staging = self.leitor_contadores.staging.as_ref()?;
+        let leitura = staging.slice(..).get_mapped_range().ok().map(|faixa| {
+            let (contadores, total_invalidas) = decodificar_contadores_por_objeto(&faixa);
+            LeituraContadoresObjeto {
+                amostras: self.leitor_contadores.amostras_em_voo,
+                contadores,
+                total_invalidas,
+            }
+        });
+        staging.unmap();
+        self.leitor_contadores
+            .estado
+            .store(LEITURA_LIVRE, Ordering::Release);
+        let leitura = leitura?;
+        if self.leitor_contadores.epoca_em_voo != self.leitor_contadores.epoca_atual {
+            return None;
+        }
+        self.leitor_contadores.ultima_leitura = Some(leitura.clone());
+        Some(leitura)
     }
 
     /// Cria o buffer da amostra em curso, se ainda não existe (a primeira faixa o pede). Sem
@@ -719,6 +972,9 @@ impl AcumuladorGpu {
         queue.submit(Some(enc.finish()));
         self.amostras = 0;
         self.linhas_feitas = 0;
+        self.leitor_contadores.epoca_atual = self.leitor_contadores.epoca_atual.wrapping_add(1);
+        self.leitor_contadores.ultimo_bloco_disparado = 0;
+        self.leitor_contadores.ultima_leitura = None;
     }
 
     /// Traz a soma para a CPU (bloqueia até a GPU terminar).
@@ -736,14 +992,17 @@ impl AcumuladorGpu {
             indireta.extend_from_slice(&todos[p * 6..p * 6 + 3]);
             ceu_visivel.extend_from_slice(&todos[p * 6 + 3..p * 6 + 6]);
         }
-        let inv = crate::leitura::ler_buffer(device, queue, &self.invalidas, 4)?;
+        let inv =
+            crate::leitura::ler_buffer(device, queue, &self.invalidas, self.invalidas.size())?;
+        let (contadores_por_objeto, invalidas) = decodificar_contadores_por_objeto(&inv);
         Ok(LeituraDoAcumulador {
             largura: self.largura,
             altura: self.altura,
             amostras: self.amostras,
             indireta,
             ceu_visivel,
-            invalidas: u32::from_le_bytes([inv[0], inv[1], inv[2], inv[3]]),
+            invalidas,
+            contadores_por_objeto,
         })
     }
 }
@@ -1389,6 +1648,7 @@ impl CaminhoGpu {
             }
         }
         self.confere_a_pilha(bvh)?;
+        acc.garantir_objetos(&self.device, bvh.maior_id_objeto)?;
         if linhas == 0 {
             return Ok(());
         }

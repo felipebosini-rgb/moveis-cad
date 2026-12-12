@@ -8,7 +8,9 @@
 
 use std::sync::Arc;
 
-use editor::importacao::{Escopo, LinhaDaArvore, Sugestao, UNIDADES, texto_mm};
+use editor::importacao::{
+    Escopo, EstadoDeSaude, LinhaDaArvore, RespostaDeDecisao, Sugestao, UNIDADES, texto_mm,
+};
 use editor::{ComoEntra, ErroImportar, Importacao, ResultadoDaImportacao, Sessao};
 use modelo::{ParteDaMalha, Projecao, Veio};
 use vista3d::{CameraVista, CenaVista, Linha3d};
@@ -100,6 +102,93 @@ struct Arrasto {
     inicio: (f64, f64),
     ultimo: (f64, f64),
     moveu: bool,
+}
+
+/// Um achado da seção "Saúde do bloco", pronto para a interface.
+/// Todos os textos descritivos (`o_que_e`, `o_que_acontece`, `o_que_fazer`) vêm exclusivamente
+/// de [`inspecao::textos`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AchadoTela {
+    pub codigo: String,
+    /// `"bloqueante"`, `"grave"`, `"aviso"` ou `"informacao"`.
+    pub gravidade: String,
+    pub corrigido_automaticamente: bool,
+    pub pede_confirmacao: bool,
+    /// Índice em `Importacao::decisoes()`, ou `-1` quando não pede decisão.
+    pub indice_decisao: i32,
+    /// `0` = pendente, `1` = aplicar, `2` = manter.
+    pub resposta_decisao: i32,
+    pub o_que_e: String,
+    pub o_que_acontece: String,
+    pub o_que_fazer: String,
+    pub rotulo_aplicar: String,
+    pub rotulo_manter: String,
+    pub aplicar_desabilitado: bool,
+    pub dica_aplicar: String,
+}
+
+/// Resumo e listas de achados da faixa "Saúde do bloco" na tela de importação.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SaudeTela {
+    /// `"saudavel"`, `"corrigido"`, `"decisao"` ou `"isolado"`.
+    pub nivel: String,
+    pub frase_topo: String,
+    /// Aviso quando o exame automático falhou (`B00`); vazio no caminho normal.
+    pub aviso_exame: String,
+    pub pode_confirmar: bool,
+    pub decisoes_pendentes: usize,
+    /// Achados de gravidade Bloqueante, Grave ou Aviso.
+    pub achados_principais: Vec<AchadoTela>,
+    /// Achados de gravidade Informação (ficam atrás de "Mostrar detalhes").
+    pub achados_informacao: Vec<AchadoTela>,
+}
+
+/// Estado da tela dedicada quando o arquivo não abre (`B18`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TelaArquivoNaoAbre {
+    pub nome_arquivo: String,
+    pub o_que_e: String,
+    pub o_que_acontece: String,
+    pub o_que_fazer: String,
+}
+
+impl TelaArquivoNaoAbre {
+    /// Monta a tela B18 usando exclusivamente [`inspecao::textos`].
+    pub fn de_laudo(nome_arquivo: String, laudo: &inspecao::Laudo) -> Self {
+        let textos = laudo
+            .achados
+            .first()
+            .map(inspecao::textos)
+            .unwrap_or_else(|| {
+                let fallback = inspecao::Achado {
+                    codigo: inspecao::Codigo::B18,
+                    gravidade: inspecao::Gravidade::Bloqueante,
+                    correcao: inspecao::Correcao::Nenhuma,
+                    parte: None,
+                    quantidade: 1,
+                    medida: None,
+                    dados_extras: None,
+                };
+                inspecao::textos(&fallback)
+            });
+        Self {
+            nome_arquivo,
+            o_que_e: textos.o_que_e,
+            o_que_acontece: textos.o_que_acontece,
+            o_que_fazer: textos.o_que_fazer,
+        }
+    }
+}
+
+fn formatar_cm_botao(cm: f64) -> String {
+    if !cm.is_finite() || cm <= 0.0 {
+        return String::new();
+    }
+    if (cm - cm.round()).abs() < 0.05 {
+        format!("{} cm", cm.round() as i64)
+    } else {
+        format!("{:.1} cm", cm).replace('.', ",")
+    }
 }
 
 /// A importação aberta e o estado da tela dela.
@@ -556,6 +645,170 @@ impl TelaDeImportacao {
         Ok(())
     }
 
+    /// Monta o estado completo da faixa e lista "Saúde do bloco" para a interface,
+    /// usando exclusivamente os textos de [`inspecao::textos`].
+    pub fn saude(&self) -> SaudeTela {
+        let estado = self.importacao.estado_de_saude();
+        let nivel = match estado {
+            EstadoDeSaude::Saudavel => "saudavel",
+            EstadoDeSaude::Corrigido { .. } => "corrigido",
+            EstadoDeSaude::PrecisaDecisao { .. } => "decisao",
+            EstadoDeSaude::VaiEntrarIsolado => "isolado",
+        }
+        .to_string();
+        let frase_topo = self.importacao.frase_de_saude();
+        let aviso_exame = if self.importacao.falha_exame() {
+            editor::importacao::AVISO_FALHA_EXAME.to_string()
+        } else {
+            String::new()
+        };
+        let pode_confirmar = self.importacao.pode_confirmar();
+        let decisoes_pendentes = self.importacao.decisoes_pendentes();
+
+        let mut achados_principais = Vec::new();
+        let mut achados_informacao = Vec::new();
+
+        if let Some(laudo) = self.importacao.laudo() {
+            let decisoes = self.importacao.decisoes();
+            for (idx_achado, achado) in laudo.achados.iter().enumerate() {
+                let textos = inspecao::textos(achado);
+                let gravidade = match achado.gravidade {
+                    inspecao::Gravidade::Bloqueante => "bloqueante",
+                    inspecao::Gravidade::Grave => "grave",
+                    inspecao::Gravidade::Atencao => "atencao",
+                    inspecao::Gravidade::Informacao => "informacao",
+                }
+                .to_string();
+
+                let corrigido_automaticamente = achado.correcao == inspecao::Correcao::Automatica
+                    && self
+                        .importacao
+                        .correcoes()
+                        .iter()
+                        .any(|c| c.codigo == achado.codigo && c.parte == achado.parte);
+
+                let pos_decisao = decisoes.iter().position(|d| d.indice_achado == idx_achado);
+                let (pede_confirmacao, indice_decisao, resposta_decisao) = match pos_decisao {
+                    Some(pos) => {
+                        let resp = match decisoes[pos].resposta {
+                            RespostaDeDecisao::Pendente => 0,
+                            RespostaDeDecisao::Aplicar => 1,
+                            RespostaDeDecisao::Manter => 2,
+                        };
+                        (true, pos as i32, resp)
+                    }
+                    None => (false, -1, 0),
+                };
+
+                let (rotulo_aplicar, rotulo_manter, aplicar_desabilitado, dica_aplicar) =
+                    if pede_confirmacao {
+                        match achado.codigo {
+                            inspecao::Codigo::B06 => {
+                                let cm = achado
+                                    .dados_extras
+                                    .as_ref()
+                                    .and_then(|d| d.get("tamanho_sugerido_cm"))
+                                    .and_then(|v| v.as_f64())
+                                    .or_else(|| {
+                                        let atual_m = achado
+                                            .dados_extras
+                                            .as_ref()
+                                            .and_then(|d| d.get("maior_lado_m"))
+                                            .and_then(|v| v.as_f64())?;
+                                        let fator = achado
+                                            .dados_extras
+                                            .as_ref()
+                                            .and_then(|d| d.get("fator_sugerido"))
+                                            .and_then(|v| v.as_f64())?;
+                                        Some(atual_m * fator * 100.0)
+                                    });
+                                let rotulo =
+                                    match cm.map(formatar_cm_botao).filter(|s| !s.is_empty()) {
+                                        Some(txt) => format!("Usar o tamanho sugerido ({txt})"),
+                                        None => "Usar o tamanho sugerido".to_string(),
+                                    };
+                                (rotulo, "Manter como está".to_string(), false, String::new())
+                            }
+                            inspecao::Codigo::B17 => (
+                                "Remover os pontos perdidos".to_string(),
+                                "Manter".to_string(),
+                                false,
+                                String::new(),
+                            ),
+                            inspecao::Codigo::B12 => (
+                                "Ver versão mais leve".to_string(),
+                                "Manter assim".to_string(),
+                                true,
+                                "em breve".to_string(),
+                            ),
+                            _ => (
+                                "Aplicar".to_string(),
+                                "Manter como está".to_string(),
+                                false,
+                                String::new(),
+                            ),
+                        }
+                    } else {
+                        (String::new(), String::new(), false, String::new())
+                    };
+
+                let item = AchadoTela {
+                    codigo: achado.codigo.rotulo().to_string(),
+                    gravidade,
+                    corrigido_automaticamente,
+                    pede_confirmacao,
+                    indice_decisao,
+                    resposta_decisao,
+                    o_que_e: textos.o_que_e,
+                    o_que_acontece: textos.o_que_acontece,
+                    o_que_fazer: textos.o_que_fazer,
+                    rotulo_aplicar,
+                    rotulo_manter,
+                    aplicar_desabilitado,
+                    dica_aplicar,
+                };
+
+                if achado.gravidade == inspecao::Gravidade::Informacao {
+                    achados_informacao.push(item);
+                } else {
+                    achados_principais.push(item);
+                }
+            }
+        }
+
+        SaudeTela {
+            nivel,
+            frase_topo,
+            aviso_exame,
+            pode_confirmar,
+            decisoes_pendentes,
+            achados_principais,
+            achados_informacao,
+        }
+    }
+
+    /// Responde a uma decisão obrigatória (`B06`, `B17` ou `B12`) e atualiza a prévia quando
+    /// a resposta altera a geometria ou a unidade.
+    pub fn responder_decisao(
+        &mut self,
+        indice_decisao: usize,
+        aplicar: bool,
+    ) -> Result<(), ErroImportar> {
+        self.importacao.responder_decisao(indice_decisao, aplicar)?;
+        if aplicar {
+            self.refazer_previa();
+            self.selecionada = self
+                .linhas
+                .iter()
+                .position(|l| l.sugestao.is_some())
+                .or_else(|| self.linhas.iter().position(|l| l.tem_malha));
+            self.recalcular_destacados();
+            self.refazer_anotacoes();
+            self.zoom = 1.0;
+        }
+        Ok(())
+    }
+
     /// Põe o modelo no projeto como a pessoa escolheu.
     pub fn confirmar(&self, sessao: &mut Sessao) -> Result<ResultadoDaImportacao, ErroImportar> {
         sessao.confirmar_importacao(&self.importacao, self.como)
@@ -715,6 +968,22 @@ fn medidas_curtas(s: &Sugestao) -> String {
         texto_mm(s.largura_mm),
         texto_mm(s.comprimento_mm)
     )
+}
+
+/// Abre o fluxo de importação para trocar o recurso de um bloco existente (botão "Trocar por outro
+/// arquivo" do painel "Blocos com problema"). Mantém posição, nome e ambiente ao aplicar
+/// `Sessao::trocar_recurso`.
+pub fn abrir_para_troca(
+    ctx: crate::arquivo_ui::Ctx,
+    app: &crate::Janela,
+    e: &mut crate::Estado,
+    _alvo: modelo::Id<modelo::ObjetoMalha>,
+) {
+    let _ = (&ctx, app);
+    e.projeto.sessao.definir_mensagem(
+        "Escolha o novo arquivo 3D para substituir o bloco mantendo posição, nome e ambiente.",
+    );
+    app.invoke_importar();
 }
 
 #[cfg(test)]

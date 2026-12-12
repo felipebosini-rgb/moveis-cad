@@ -1,0 +1,658 @@
+//! Testes de aceite da etapa Q8a: cálculo puro `peso_do_projeto`, cache por geração,
+//! alinhamento exato com `ExcessoDeMalha`, exclusão/redução de texturas com desfazer e
+//! comparação do peso estimado com o tamanho real do `.axarq` gravado (±15%).
+
+use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::sync::Arc;
+
+use arquivo::{
+    Conteiner, ConteinerZip, DataHora, Manifesto, NOME_FORMATO, Pacote, nome_do_recurso,
+};
+use editor::exemplo::{projeto_de_exemplo, projeto_de_exemplo_com_obra};
+use editor::recurso_arquivo::hash_sha256;
+use editor::{FaixaDePeso, Item, PesoDoBloco, Sessao, TETO_TOTAL_TRIANGULOS, peso_do_projeto};
+use importador::Formato;
+use importador::candidatas::Triangulo;
+use importador::cena::{Cena, Eixo, Malha, Material, No, Textura};
+use importador::escrita_glb::escrever_glb;
+
+const IDENTIDADE: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+use modelo::{Id, ObjetoMalha, ParteDaMalha, Projeto, Recurso, Transformacao, Uuid};
+use vista3d::limite_de_malha::ajustar_ao_teto_de_triangulos;
+use vista3d::{ChaveCena, ReferenciaObjeto};
+
+/// Cria uma cena sintética válida com `n_triangulos` distintos (em uma malha) e opcionalmente
+/// uma textura PNG embutida.
+fn cena_sintetica(n_triangulos: usize, textura_png: Option<Vec<u8>>) -> Cena {
+    let mut triangulos = Vec::with_capacity(n_triangulos);
+    let com_uv = textura_png.is_some();
+    for i in 0..n_triangulos {
+        let x = (i % 1000) as f64 * 0.01;
+        let y = (i / 1000) as f64 * 0.01;
+        triangulos.push(Triangulo {
+            posicoes: [[x, y, 0.0], [x + 0.008, y, 0.0], [x, y + 0.008, 0.0]],
+            material: Some(0),
+            uvs: com_uv.then_some([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+            uv_para_veio: true,
+        });
+    }
+    let texturas = match textura_png {
+        Some(bytes) => vec![Textura {
+            nome: Some("textura.png".to_owned()),
+            arquivo: None,
+            bytes: Some(Arc::from(bytes)),
+        }],
+        None => Vec::new(),
+    };
+    let material = Material {
+        nome: Some("Padrao".to_owned()),
+        cor_base: [0.8, 0.8, 0.8, 1.0],
+        opacidade: 1.0,
+        vidro: false,
+        textura_cor_base: if texturas.is_empty() { None } else { Some(0) },
+        extras: None,
+    };
+    Cena {
+        formato: Formato::Glb,
+        mm_por_unidade: 1000.0,
+        unidade_informada: true,
+        eixo_para_cima: Eixo::Y,
+        gerador: None,
+        medicao_incompleta: None,
+        malhas: vec![Malha {
+            nome: Some("Malha".to_owned()),
+            triangulos,
+            extras: None,
+        }],
+        nos: vec![No {
+            nome: Some("Bloco".to_owned()),
+            pai: None,
+            filhos: Vec::new(),
+            malha: Some(0),
+            candidata: None,
+            corpos: Vec::new(),
+            matriz_local: IDENTIDADE,
+            matriz_global: IDENTIDADE,
+            indice_origem: 0,
+            extras: None,
+        }],
+        raizes: vec![0],
+        materiais: vec![material],
+        texturas,
+        avisos: Vec::new(),
+        ocorrencias: Vec::new(),
+        extras: None,
+    }
+}
+
+/// Gera um PNG válido mínimo (sem dependência externa) com dimensões `largura x altura` e
+/// dados de pixels não-triviais (para não comprimir a quase zero no ZIP/PNG).
+fn png_sintetico(largura: u32, altura: u32) -> Vec<u8> {
+    // Usa o encoder PNG já disponível via `inspecao`? Não precisamos: montamos um PNG RGB
+    // uncompressed (zlib stored blocks) válido conforme RFC 1950 / ISO 15948.
+    let mut raw = Vec::with_capacity((altura as usize) * (1 + largura as usize * 3));
+    let mut estado: u32 = 0x1234_5678;
+    for y in 0..altura {
+        raw.push(0); // filtro None
+        for x in 0..largura {
+            estado = estado.wrapping_mul(1664525).wrapping_add(1013904223);
+            let r = ((estado >> 16) ^ x) as u8;
+            let g = ((estado >> 8) ^ y) as u8;
+            let b = (estado ^ (x.wrapping_add(y))) as u8;
+            raw.push(r);
+            raw.push(g);
+            raw.push(b);
+        }
+    }
+
+    // Zlib stream com blocos não comprimidos (BTYPE=00), válido para qualquer decoder PNG.
+    let mut zlib = Vec::with_capacity(raw.len() + (raw.len() / 65535 + 1) * 5 + 6);
+    zlib.push(0x78);
+    zlib.push(0x01);
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let fim = (pos + 65535).min(raw.len());
+        let len = (fim - pos) as u16;
+        let ultimo = u8::from(fim == raw.len());
+        zlib.push(ultimo);
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(&raw[pos..fim]);
+        pos = fim;
+    }
+    // Adler-32
+    let mut s1: u32 = 1;
+    let mut s2: u32 = 0;
+    for &b in &raw {
+        s1 = (s1 + u32::from(b)) % 65521;
+        s2 = (s2 + s1) % 65521;
+    }
+    let adler = (s2 << 16) | s1;
+    zlib.extend_from_slice(&adler.to_be_bytes());
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&largura.to_be_bytes());
+    ihdr.extend_from_slice(&altura.to_be_bytes());
+    ihdr.push(8); // bit depth
+    ihdr.push(2); // color type RGB
+    ihdr.push(0); // compression
+    ihdr.push(0); // filter
+    ihdr.push(0); // interlace
+    escrever_chunk_png(&mut out, *b"IHDR", &ihdr);
+    escrever_chunk_png(&mut out, *b"IDAT", &zlib);
+    escrever_chunk_png(&mut out, *b"IEND", &[]);
+    out
+}
+
+fn escrever_chunk_png(out: &mut Vec<u8>, tipo: [u8; 4], dados: &[u8]) {
+    out.extend_from_slice(&(dados.len() as u32).to_be_bytes());
+    out.extend_from_slice(&tipo);
+    out.extend_from_slice(dados);
+    let crc = crc32_png(&tipo, dados);
+    out.extend_from_slice(&crc.to_be_bytes());
+}
+
+fn crc32_png(tipo: &[u8; 4], dados: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in tipo.iter().chain(dados.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+/// Adiciona um recurso GLB e `copias` instâncias de `ObjetoMalha` ao projeto, devolvendo o mapa
+/// de recursos do pacote e os IDs criados.
+fn adicionar_bloco_glb(
+    projeto: &mut Projeto,
+    recursos_pacote: &mut BTreeMap<String, Vec<u8>>,
+    nome_arquivo: &str,
+    nome_bloco: &str,
+    glb_bytes: Vec<u8>,
+    copias: usize,
+) -> (Id<Recurso>, Vec<Id<ObjetoMalha>>) {
+    let hash = hash_sha256(&glb_bytes);
+    let nome_entrada = format!("{hash}.glb");
+    recursos_pacote.insert(nome_entrada, glb_bytes);
+
+    let ambiente = projeto
+        .ambientes()
+        .iter()
+        .next()
+        .expect("projeto de exemplo tem ambiente")
+        .0;
+    let (resultado, _) = projeto
+        .transacao("Inserir bloco de teste", |tx| {
+            let id_rec = tx.inserir(Recurso {
+                nome_original: nome_arquivo.to_owned(),
+                extensao: "glb".to_owned(),
+                hash: hash.clone(),
+            });
+            let mut ids = Vec::with_capacity(copias);
+            for k in 0..copias {
+                let id_obj = tx.inserir(ObjetoMalha {
+                    nome: nome_bloco.to_owned(),
+                    recurso: id_rec,
+                    posicao: Transformacao::translacao(k as f64 * 500.0, 0.0, 0.0),
+                    ambiente,
+                    etiquetas: Vec::new(),
+                    dicas: None,
+                    mm_por_unidade: None,
+                    partes_ocultas: Vec::new(),
+                    impressoes_das_partes: Vec::new(),
+                    quarentena: None,
+                    partes_em_quarentena: Vec::new(),
+                    impressoes_das_partes_em_quarentena: Vec::new(),
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: None,
+                });
+                ids.push(id_obj);
+            }
+            Ok((id_rec, ids))
+        })
+        .expect("transação válida");
+    resultado
+}
+
+/// Grava `sessao` em um `.axarq` real em memória via `arquivo::Pacote` + `ConteinerZip` e
+/// devolve o tamanho em bytes do arquivo gravado.
+fn gravar_axarq_em_memoria(sessao: &Sessao) -> u64 {
+    let projeto = sessao.projeto().clone();
+    let mut recursos = BTreeMap::new();
+    for (_, rec) in projeto.recursos().iter() {
+        if let Some(arqs) = sessao.arquivos_dos_recursos().get(&rec.hash) {
+            recursos.insert(
+                nome_do_recurso(rec),
+                arqs.conteudo_no_arquivo().into_owned(),
+            );
+        }
+    }
+    let pacote = Pacote {
+        manifesto: Manifesto {
+            formato: NOME_FORMATO.to_owned(),
+            versao_formato: modelo::VERSAO_FORMATO,
+            versao_programa: "0.1.0".to_owned(),
+            criado_em: DataHora::de_iso("2026-12-11T12:00:00Z").expect("data válida"),
+            gravado_em: DataHora::de_iso("2026-12-11T12:00:00Z").expect("data válida"),
+            id_projeto: Uuid::new_v4(),
+            id_gravacao: Uuid::new_v4(),
+        },
+        projeto,
+        miniatura: None,
+        recursos,
+        recursos_corrompidos: Vec::new(),
+        laudos: sessao.laudos().clone(),
+    };
+    let entradas = pacote.para_entradas().expect("montar entradas");
+    let mut buf = Cursor::new(Vec::new());
+    ConteinerZip
+        .escrever(&entradas, &mut buf)
+        .expect("escrever ZIP");
+    buf.into_inner().len() as u64
+}
+
+#[test]
+fn aceite_1_vinte_copias_do_mesmo_bloco_contam_bytes_uma_vez_e_triangulos_vinte_vezes() {
+    let mut projeto = projeto_de_exemplo();
+    let mut recursos = BTreeMap::new();
+
+    let cena_bloco = cena_sintetica(120, None);
+    let glb = escrever_glb(&cena_bloco).expect("escrever GLB");
+    let tamanho_glb = glb.len() as u64;
+
+    let (id_rec, ids) = adicionar_bloco_glb(
+        &mut projeto,
+        &mut recursos,
+        "cadeira.glb",
+        "Cadeira jantar",
+        glb,
+        20,
+    );
+    assert_eq!(ids.len(), 20);
+
+    let (sessao, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert!(avisos.is_empty(), "avisos inesperados: {avisos:?}");
+
+    let peso = peso_do_projeto(&sessao);
+    assert_eq!(
+        peso.blocos.len(),
+        1,
+        "20 cópias devem virar 1 linha agrupada"
+    );
+    let bloco = &peso.blocos[0];
+    assert_eq!(bloco.recurso, id_rec);
+    assert_eq!(bloco.copias, 20);
+    assert_eq!(bloco.objetos.len(), 20);
+    assert_eq!(bloco.bytes_malha, tamanho_glb, "bytes contados 1 vez");
+    assert_eq!(bloco.triangulos, 120 * 20, "triângulos contados 20 vezes");
+    assert_eq!(
+        peso.bytes_recursos, tamanho_glb,
+        "recurso no arquivo contado 1 vez"
+    );
+    assert!(!bloco.fora_do_desenho);
+    assert!(!bloco.em_quarentena);
+    assert_eq!(peso.faixa, FaixaDePeso::Normal);
+    assert!(peso.texto_aviso_status().is_none());
+
+    // Linha única para móveis: "Móveis (N chapas)".
+    assert!(peso.moveis.quantidade_chapas > 0);
+    assert!(peso.moveis.triangulos > 0);
+    assert_eq!(
+        peso.moveis.rotulo,
+        format!("Móveis ({} chapas)", peso.moveis.quantidade_chapas)
+    );
+
+    // Determinismo e cache por geração do histórico.
+    let peso2 = peso_do_projeto(&sessao);
+    assert_eq!(peso, peso2);
+}
+
+#[test]
+fn aceite_2_cena_acima_de_8m_bate_exatamente_com_excesso_de_malha() {
+    // Monta um projeto com chapas + 3 blocos cujos triângulos passam de 8 milhões:
+    // - Bloco A: 5.000.000 triângulos (deve sair primeiro)
+    // - Bloco B: 3.500.000 triângulos (com A fora, sobram 3.5M + 1.0M + chapas < 8M, então B fica!)
+    // - Bloco C: 1.000.000 triângulos (fica)
+    // Total = 9.500.000 + chapas (> 8.000.000).
+    let mut projeto = projeto_de_exemplo();
+    let ambiente = projeto
+        .ambientes()
+        .iter()
+        .next()
+        .expect("projeto de exemplo tem ambiente")
+        .0;
+    let (ids_e_recs, _) = projeto
+        .transacao("Inserir 3 blocos pesados", |tx| {
+            let mut lista = Vec::new();
+            for (nome, hash) in [
+                ("Sofá pesado", "a".repeat(64)),
+                ("Estante detalhada", "b".repeat(64)),
+                ("Mesa média", "c".repeat(64)),
+            ] {
+                let id_rec = tx.inserir(Recurso {
+                    nome_original: format!("{nome}.glb"),
+                    extensao: "glb".to_owned(),
+                    hash,
+                });
+                let id_obj = tx.inserir(ObjetoMalha {
+                    nome: nome.to_owned(),
+                    recurso: id_rec,
+                    posicao: Transformacao::identidade(),
+                    ambiente,
+                    etiquetas: Vec::new(),
+                    dicas: None,
+                    mm_por_unidade: None,
+                    partes_ocultas: Vec::new(),
+                    impressoes_das_partes: Vec::new(),
+                    quarentena: None,
+                    partes_em_quarentena: Vec::new(),
+                    impressoes_das_partes_em_quarentena: Vec::new(),
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: None,
+                });
+                lista.push((id_rec, id_obj));
+            }
+            Ok(lista)
+        })
+        .expect("transação");
+
+    let mut sessao = Sessao::com_projeto(projeto);
+    // Registra cenas sintéticas diretamente (sem gastar tempo escrevendo/lendo GLB de 9.5M tris).
+    let tamanhos = [5_000_000usize, 3_500_000usize, 1_000_000usize];
+    for ((id_rec, _), &n) in ids_e_recs.iter().zip(&tamanhos) {
+        sessao.registrar_cena_importada(ChaveCena::nova(*id_rec, None), cena_sintetica(n, None));
+    }
+
+    // 1. Calcula o peso ANTES de montar a cena completa (caminho rápido sem CenaVista).
+    let peso_sem_cena = peso_do_projeto(&sessao);
+    assert_eq!(peso_sem_cena.faixa, FaixaDePeso::Excesso);
+    assert!(peso_sem_cena.total_triangulos > TETO_TOTAL_TRIANGULOS);
+    assert!(peso_sem_cena.percentual_do_teto > 100.0);
+    assert_eq!(peso_sem_cena.blocos_fora_do_desenho, 1);
+    assert_eq!(peso_sem_cena.objetos_fora_do_desenho, vec![ids_e_recs[0].1]);
+    assert_eq!(
+        peso_sem_cena.texto_aviso_status().as_deref(),
+        Some("1 bloco não aparece: projeto pesado demais")
+    );
+    assert_eq!(
+        PesoDoBloco::AVISO_FORA_DO_DESENHO,
+        "Não aparece na vista: o projeto passou do limite de triângulos"
+    );
+
+    // Verifica que apenas o bloco de 5M está marcado como `fora_do_desenho`.
+    assert_eq!(peso_sem_cena.blocos[0].nome, "Sofá pesado");
+    assert!(peso_sem_cena.blocos[0].fora_do_desenho);
+    assert!(!peso_sem_cena.blocos[1].fora_do_desenho);
+    assert!(!peso_sem_cena.blocos[2].fora_do_desenho);
+
+    // 2. Compara diretamente com `vista3d::limite_de_malha::ajustar_ao_teto_de_triangulos`.
+    let cena = sessao.cena();
+    let (_, excesso) = ajustar_ao_teto_de_triangulos(Arc::clone(&cena), TETO_TOTAL_TRIANGULOS);
+    let excesso = excesso.expect("cena acima de 8M precisa gerar ExcessoDeMalha");
+
+    let omitidos_excesso: Vec<Id<ObjetoMalha>> = excesso
+        .omitidos
+        .iter()
+        .filter_map(|&id_vista| {
+            cena.objetos
+                .iter()
+                .find(|o| o.id == id_vista)
+                .and_then(|o| match o.referencia {
+                    ReferenciaObjeto::Decoracao { malha } => Some(malha),
+                    _ => None,
+                })
+        })
+        .collect();
+
+    assert_eq!(
+        peso_sem_cena.objetos_fora_do_desenho, omitidos_excesso,
+        "fora_do_desenho deve bater exatamente com ExcessoDeMalha"
+    );
+    assert_eq!(peso_sem_cena.total_triangulos, excesso.triangulos);
+
+    // 3. Recalcula com cena já montada em cache e confirma igualdade exata.
+    let peso_com_cena = peso_do_projeto(&sessao);
+    assert_eq!(peso_sem_cena, peso_com_cena);
+}
+
+#[test]
+fn aceite_3_excluir_e_desfazer_volta_ao_estado_anterior() {
+    let mut projeto = projeto_de_exemplo();
+    let mut recursos = BTreeMap::new();
+
+    let glb_a = escrever_glb(&cena_sintetica(300, None)).expect("GLB A");
+    let glb_b = escrever_glb(&cena_sintetica(100, None)).expect("GLB B");
+    let (_, ids_a) = adicionar_bloco_glb(&mut projeto, &mut recursos, "a.glb", "Bloco A", glb_a, 3);
+    let (_, ids_b) = adicionar_bloco_glb(&mut projeto, &mut recursos, "b.glb", "Bloco B", glb_b, 1);
+
+    let (mut sessao, _) = Sessao::de_arquivo(projeto, &recursos);
+    let peso_antes = peso_do_projeto(&sessao);
+    assert_eq!(peso_antes.blocos.len(), 2);
+    assert_eq!(peso_antes.blocos[0].nome, "Bloco A");
+    assert_eq!(peso_antes.blocos[0].copias, 3);
+    assert_eq!(peso_antes.blocos[0].triangulos, 900);
+
+    // Selecionar no projeto.
+    let selecionados = sessao.selecionar_blocos(&ids_a);
+    assert_eq!(selecionados, 3);
+    assert!(sessao.selecao().contem(Item::Decoracao(ids_a[0])));
+
+    // Excluir todas as cópias do Bloco A.
+    let excluidos = sessao.excluir_blocos(&ids_a).expect("excluir");
+    assert_eq!(excluidos, 3);
+    let peso_depois = peso_do_projeto(&sessao);
+    assert_ne!(peso_depois.geracao, peso_antes.geracao);
+    assert_eq!(peso_depois.blocos.len(), 1);
+    assert_eq!(peso_depois.blocos[0].nome, "Bloco B");
+    assert_eq!(peso_depois.blocos[0].objetos, ids_b);
+    assert!(peso_depois.bytes_do_arquivo_estimado < peso_antes.bytes_do_arquivo_estimado);
+
+    // Desfazer volta exatamente ao estado anterior.
+    assert!(sessao.desfazer().is_some());
+    let peso_desfeito = peso_do_projeto(&sessao);
+    assert_eq!(peso_desfeito.blocos, peso_antes.blocos);
+    assert_eq!(peso_desfeito.total_triangulos, peso_antes.total_triangulos);
+    assert_eq!(
+        peso_desfeito.bytes_do_arquivo_estimado,
+        peso_antes.bytes_do_arquivo_estimado
+    );
+}
+
+#[test]
+fn reduzir_texturas_aplica_b11_guarda_original_e_desfaz() {
+    // Textura PNG 4100x8 (> 4096 px -> dispara B11 padrão) embutida num GLB.
+    let png_gigante = png_sintetico(4100, 8);
+    let cena_grande = cena_sintetica(24, Some(png_gigante));
+    let glb = escrever_glb(&cena_grande).expect("GLB com textura gigante");
+
+    let mut projeto = projeto_de_exemplo();
+    let mut recursos = BTreeMap::new();
+    let (id_rec_orig, ids) = adicionar_bloco_glb(
+        &mut projeto,
+        &mut recursos,
+        "quadro.glb",
+        "Quadro 4K",
+        glb,
+        2,
+    );
+
+    let (mut sessao, avisos) = Sessao::de_arquivo(projeto, &recursos);
+    assert!(avisos.is_empty(), "avisos: {avisos:?}");
+
+    let peso_antes = peso_do_projeto(&sessao);
+    assert_eq!(peso_antes.blocos.len(), 1);
+    assert!(peso_antes.blocos[0].tem_textura_reduzivel);
+    assert!(peso_antes.blocos[0].bytes_textura > 0);
+
+    // Aplica redução de texturas em todas as cópias do recurso.
+    let res = sessao
+        .reduzir_texturas_do_recurso(id_rec_orig)
+        .expect("redução B11");
+    assert_eq!(res.texturas_reduzidas, 1);
+    assert_eq!(res.copias_atualizadas, 2);
+    assert!(res.bytes_textura_depois < res.bytes_textura_antes);
+    assert_ne!(res.novo_recurso, id_rec_orig);
+
+    // Regra da Decisão 1: `recurso_original` preservado em ambas as cópias e presente na tabela.
+    for &id_obj in &ids {
+        let obj = sessao.projeto().obter(id_obj).expect("objeto existe");
+        assert_eq!(obj.recurso, res.novo_recurso);
+        assert_eq!(obj.recurso_original, Some(id_rec_orig));
+    }
+    assert!(sessao.projeto().recursos().contem(id_rec_orig));
+
+    let peso_depois = peso_do_projeto(&sessao);
+    assert!(!peso_depois.blocos[0].tem_textura_reduzivel);
+    assert!(peso_depois.blocos[0].bytes_textura < peso_antes.blocos[0].bytes_textura);
+
+    // 1 único Desfazer volta ambas as cópias para o recurso original.
+    assert!(sessao.desfazer().is_some());
+    for &id_obj in &ids {
+        let obj = sessao.projeto().obter(id_obj).expect("objeto existe");
+        assert_eq!(obj.recurso, id_rec_orig);
+        assert_eq!(obj.recurso_original, None);
+    }
+    let peso_desfeito = peso_do_projeto(&sessao);
+    assert_eq!(
+        peso_desfeito.blocos[0].bytes_textura,
+        peso_antes.blocos[0].bytes_textura
+    );
+}
+
+#[test]
+fn aceite_4_peso_estimado_de_3_projetos_dentro_de_15_porcento_do_axarq_real() {
+    // Projeto 1: exemplo base + 1 bloco GLB médio com textura (cerca de ~250 KB).
+    let (sessao1, nome1) = {
+        let mut p = projeto_de_exemplo();
+        let mut recs = BTreeMap::new();
+        let glb =
+            escrever_glb(&cena_sintetica(2_500, Some(png_sintetico(256, 256)))).expect("GLB P1");
+        adicionar_bloco_glb(&mut p, &mut recs, "poltrona.glb", "Poltrona", glb, 1);
+        let (s, _) = Sessao::de_arquivo(p, &recs);
+        (s, "Projeto 1 (Exemplo + 1 bloco texturizado)")
+    };
+
+    // Projeto 2: exemplo com obra + 2 blocos GLB diferentes (cerca de ~850 KB).
+    let (sessao2, nome2) = {
+        let mut p = projeto_de_exemplo_com_obra();
+        let mut recs = BTreeMap::new();
+        let glb1 =
+            escrever_glb(&cena_sintetica(6_000, Some(png_sintetico(384, 384)))).expect("GLB P2-A");
+        let glb2 =
+            escrever_glb(&cena_sintetica(4_000, Some(png_sintetico(256, 256)))).expect("GLB P2-B");
+        adicionar_bloco_glb(&mut p, &mut recs, "sofa.glb", "Sofá sala", glb1, 2);
+        adicionar_bloco_glb(&mut p, &mut recs, "mesa.glb", "Mesa centro", glb2, 1);
+        let (s, _) = Sessao::de_arquivo(p, &recs);
+        (s, "Projeto 2 (Obra + 2 blocos com texturas)")
+    };
+
+    // Projeto 3: exemplo com obra + 3 blocos sendo 10 cópias compartilhadas (~1,8 MB).
+    let (sessao3, nome3) = {
+        let mut p = projeto_de_exemplo_com_obra();
+        let mut recs = BTreeMap::new();
+        let glb1 =
+            escrever_glb(&cena_sintetica(8_000, Some(png_sintetico(512, 512)))).expect("GLB P3-A");
+        let glb2 =
+            escrever_glb(&cena_sintetica(5_000, Some(png_sintetico(320, 320)))).expect("GLB P3-B");
+        let glb3 =
+            escrever_glb(&cena_sintetica(3_000, Some(png_sintetico(256, 256)))).expect("GLB P3-C");
+        adicionar_bloco_glb(&mut p, &mut recs, "cadeira.glb", "Cadeira", glb1, 10);
+        adicionar_bloco_glb(&mut p, &mut recs, "luminaria.glb", "Luminária", glb2, 4);
+        adicionar_bloco_glb(&mut p, &mut recs, "planta.glb", "Planta", glb3, 3);
+        let (s, _) = Sessao::de_arquivo(p, &recs);
+        (s, "Projeto 3 (Obra + 3 blocos e 17 instâncias)")
+    };
+
+    for (sessao, rotulo) in [(sessao1, nome1), (sessao2, nome2), (sessao3, nome3)] {
+        let peso = peso_do_projeto(&sessao);
+        let real = gravar_axarq_em_memoria(&sessao);
+        let estimado = peso.bytes_do_arquivo_estimado;
+        let erro_pct = ((estimado as f64 - real as f64) / real as f64) * 100.0;
+        println!(
+            "{rotulo}: estimado = {estimado} B ({:.2} MB) | real .axarq = {real} B ({:.2} MB) | diferença = {erro_pct:+.2}%",
+            estimado as f64 / (1024.0 * 1024.0),
+            real as f64 / (1024.0 * 1024.0),
+        );
+        assert!(
+            erro_pct.abs() <= 15.0,
+            "{rotulo}: diferença {erro_pct:+.2}% passou de ±15% (estimado={estimado}, real={real})"
+        );
+    }
+}
+
+#[test]
+fn faixas_de_peso_e_partes_ocultas_e_quarentena() {
+    let mut projeto = projeto_de_exemplo();
+    let ambiente = projeto
+        .ambientes()
+        .iter()
+        .next()
+        .expect("projeto de exemplo tem ambiente")
+        .0;
+    let (id_rec, id_obj) = projeto
+        .transacao("Inserir bloco faixa amarela", |tx| {
+            let id_rec = tx.inserir(Recurso {
+                nome_original: "escultura.glb".to_owned(),
+                extensao: "glb".to_owned(),
+                hash: "d".repeat(64),
+            });
+            let id_obj = tx.inserir(ObjetoMalha {
+                nome: "Escultura".to_owned(),
+                recurso: id_rec,
+                posicao: Transformacao::identidade(),
+                ambiente,
+                etiquetas: Vec::new(),
+                dicas: None,
+                mm_por_unidade: None,
+                partes_ocultas: Vec::new(),
+                impressoes_das_partes: Vec::new(),
+                quarentena: None,
+                partes_em_quarentena: Vec::new(),
+                impressoes_das_partes_em_quarentena: Vec::new(),
+                liberado_pela_pessoa: false,
+                recurso_original: None,
+                laudo: None,
+            });
+            Ok((id_rec, id_obj))
+        })
+        .expect("transação")
+        .0;
+
+    let mut sessao = Sessao::com_projeto(projeto);
+    // 6.400.000 triângulos = 80% de 8M -> FaixaDePeso::Atencao (amarela > 75%).
+    sessao.registrar_cena_importada(
+        ChaveCena::nova(id_rec, None),
+        cena_sintetica(6_400_000, None),
+    );
+    let peso = peso_do_projeto(&sessao);
+    assert_eq!(peso.faixa, FaixaDePeso::Atencao);
+    assert!(peso.percentual_do_teto > 75.0 && peso.percentual_do_teto <= 100.0);
+    assert!(!peso.blocos[0].fora_do_desenho);
+    assert!(
+        peso.texto_resumo_topo()
+            .contains("milhões de triângulos de 8")
+    );
+
+    // Põe a parte única (nó 0) em quarentena: triângulos desenhados caem para 0 e flag em_quarentena = true.
+    sessao
+        .por_partes_em_quarentena(id_obj, vec![ParteDaMalha { no: 0, corpo: None }])
+        .expect("quarentena parcial");
+    let peso_quar = peso_do_projeto(&sessao);
+    assert!(peso_quar.blocos[0].em_quarentena);
+    assert_eq!(peso_quar.blocos[0].triangulos, 0);
+    assert_eq!(peso_quar.faixa, FaixaDePeso::Normal);
+}

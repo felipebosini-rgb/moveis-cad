@@ -64,7 +64,7 @@ pub use edicao::{
 };
 pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
 pub use parede::TOLERANCIA_DE_JUNCAO;
-pub use planta::gerar_planta;
+pub use planta::{gerar_planta, gerar_planta_com_caixas_p99};
 pub use religar::religar_cotas;
 pub use svg::para_svg;
 pub use vertical::{Olhar, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao};

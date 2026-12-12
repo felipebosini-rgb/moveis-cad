@@ -47,6 +47,7 @@ fn esperado() -> Pacote {
         miniatura: Some(MINIATURA.to_vec()),
         recursos,
         recursos_corrompidos: Vec::new(),
+        laudos: std::collections::BTreeMap::new(),
     }
 }
 

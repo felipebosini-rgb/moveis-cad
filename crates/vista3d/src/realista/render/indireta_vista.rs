@@ -39,13 +39,14 @@
 use super::*;
 use crate::realista::indireta::gpu::{
     AcumuladorGpu, BvhNaGpu, CaminhoGpu, ConfigGpu, ErroDeEnvio, FontesNaGpu, GBufferGpu,
-    LimitesDeEnvio, Primario,
+    LeituraContadoresObjeto, LimitesDeEnvio, Primario,
 };
 use crate::realista::indireta::{
     FontesDeLuz, LARGURA_DO_CEU, OpcoesBvh, OpcoesCaminho, ReconstrutorDaBvh,
 };
 use crate::realista::opcoes::ResolucaoDaIndireta;
 use crate::simplificacao::NiveisDaCena;
+use std::collections::BTreeSet;
 
 pub use crate::realista::indireta::orcamento::{
     AMOSTRAS_DA_MISTURA, DiagnosticoDaIndireta, ORCAMENTO_DA_PAREDE_MS, ORCAMENTO_MS,
@@ -357,6 +358,14 @@ pub(in crate::realista) struct RecursosIndireta {
     cena_da_bvh: Option<Arc<CenaVista>>,
     /// Conta as cenas já vistas (entra na chave do quadro).
     versao_da_cena: u64,
+    /// Objetos deixados de fora da BVH nesta sessão de render (fusível do render, Q7).
+    objetos_excluidos: Arc<BTreeSet<u32>>,
+    /// Versão do conjunto de objetos excluídos (força reconstrução da BVH quando muda).
+    versao_excluidos: u64,
+    /// Versão dos excluídos com que a BVH atual foi pedida.
+    versao_excluidos_da_bvh: u64,
+    /// Leituras assíncronas prontas dos contadores por objeto, aguardando coleta pelo editor/app.
+    leituras_fusivel: Vec<LeituraContadoresObjeto>,
     com_niveis: bool,
     pub niveis: Option<Arc<NiveisDaCena>>,
     bvh: Option<BvhNaGpu>,
@@ -393,6 +402,7 @@ pub(in crate::realista) struct RecursosIndireta {
     pub acc: Option<AcumuladorGpu>,
     pub alvos: Option<AlvosIndireta>,
     pub pipeline_gbuffer: Option<wgpu::RenderPipeline>,
+    pub pipeline_gbuffer_instanciado: Option<wgpu::RenderPipeline>,
     compor: Option<PipelineCompor>,
     chave: Option<u64>,
     /// Os lotes dos dois últimos quadros desenhados (a parede mostra o de dois quadros atrás).
@@ -480,6 +490,7 @@ pub(in crate::realista) struct RecursosIndireta {
 struct PipelinesProntos {
     caminho: Result<CaminhoGpu, String>,
     gbuffer: Result<wgpu::RenderPipeline, String>,
+    gbuffer_instanciado: Result<wgpu::RenderPipeline, String>,
     compor: Result<PipelineCompor, String>,
     /// Quanto a thread levou (ms).
     ms: f64,
@@ -505,6 +516,10 @@ impl Default for RecursosIndireta {
             caminho: None,
             cena_da_bvh: None,
             versao_da_cena: 0,
+            objetos_excluidos: Arc::new(BTreeSet::new()),
+            versao_excluidos: 0,
+            versao_excluidos_da_bvh: 0,
+            leituras_fusivel: Vec::new(),
             com_niveis: false,
             niveis: None,
             bvh: None,
@@ -521,6 +536,7 @@ impl Default for RecursosIndireta {
             acc: None,
             alvos: None,
             pipeline_gbuffer: None,
+            pipeline_gbuffer_instanciado: None,
             compor: None,
             chave: None,
             lotes_recentes: HistoricoDeLotes::default(),
@@ -656,6 +672,7 @@ impl RecursosIndireta {
     fn pipelines_prontos(&self) -> bool {
         matches!(self.caminho, Some(Ok(_)))
             && self.pipeline_gbuffer.is_some()
+            && self.pipeline_gbuffer_instanciado.is_some()
             && self.compor.is_some()
     }
 
@@ -1012,6 +1029,42 @@ impl RenderRealista {
             .ok()
     }
 
+    /// Define os `ObjetoVista::id` que devem ficar de fora da BVH nesta sessão de render
+    /// (fusível do render, sem alterar o projeto). Se mudou, reconstrói a BVH e recomeça a acumulação.
+    pub fn definir_objetos_excluidos_indireta(&mut self, excluidos: BTreeSet<u32>) {
+        if *self.indireta.objetos_excluidos == excluidos {
+            return;
+        }
+        self.indireta.objetos_excluidos = Arc::new(excluidos);
+        self.indireta.versao_excluidos = self.indireta.versao_excluidos.wrapping_add(1);
+        self.indireta.versao_da_cena = self.indireta.versao_da_cena.wrapping_add(1);
+        self.indireta.chave = None;
+        self.indireta.leituras_fusivel.clear();
+    }
+
+    /// Os `ObjetoVista::id` atualmente excluídos da BVH pelo fusível do render.
+    pub fn objetos_excluidos_indireta(&self) -> &BTreeSet<u32> {
+        &self.indireta.objetos_excluidos
+    }
+
+    /// Retira as leituras assíncronas dos contadores por objeto que já ficaram prontas.
+    pub fn coletar_leituras_fusivel_indireta(&mut self) -> Vec<LeituraContadoresObjeto> {
+        if let Some(acc) = self.indireta.acc.as_mut()
+            && let Some(leitura) = acc.coletar_leitura_assincrona()
+        {
+            self.indireta.leituras_fusivel.push(leitura);
+        }
+        std::mem::take(&mut self.indireta.leituras_fusivel)
+    }
+
+    /// Total de amostras inválidas conhecido na última leitura assíncrona (soma do vetor por objeto).
+    pub fn total_invalidas_indireta(&self) -> u32 {
+        self.indireta
+            .acc
+            .as_ref()
+            .map_or(0, AcumuladorGpu::total_invalidas)
+    }
+
     /// Quantas vezes a vista refez a composição da luz indireta (compor, vidro e tom). Um quadro
     /// parado que não ganha amostra completa nova reaproveita a imagem e não conta (P3). Para os
     /// testes e a bancada.
@@ -1041,9 +1094,11 @@ impl RenderRealista {
         let mesma_cena = r
             .cena_da_bvh
             .as_ref()
-            .is_some_and(|guardada| Arc::ptr_eq(guardada, &cena));
+            .is_some_and(|guardada| Arc::ptr_eq(guardada, &cena))
+            && r.versao_excluidos_da_bvh == r.versao_excluidos;
         if !mesma_cena {
             r.cena_da_bvh = Some(cena.clone());
+            r.versao_excluidos_da_bvh = r.versao_excluidos;
             r.versao_da_cena += 1;
             r.com_niveis = false;
             r.bvh = None;
@@ -1051,8 +1106,13 @@ impl RenderRealista {
             r.envio_da_bvh = None;
             r.chave = None;
             r.fase = FaseDaBvh::Montando;
-            r.reconstrutor()
-                .pedir(cena.clone(), None, OpcoesBvh::default());
+            let excluidos = Arc::clone(&r.objetos_excluidos);
+            r.reconstrutor().pedir_com_excluidos(
+                cena.clone(),
+                None,
+                OpcoesBvh::default(),
+                excluidos,
+            );
             return;
         }
         if r.fase != FaseDaBvh::Montando {
@@ -1142,7 +1202,13 @@ impl RenderRealista {
                     SeNaoCouber::RefazerComNiveis => {
                         r.com_niveis = true;
                         let niveis = r.niveis.clone();
-                        r.reconstrutor().pedir(cena, niveis, OpcoesBvh::default());
+                        let excluidos = Arc::clone(&r.objetos_excluidos);
+                        r.reconstrutor().pedir_com_excluidos(
+                            cena,
+                            niveis,
+                            OpcoesBvh::default(),
+                            excluidos,
+                        );
                     }
                     SeNaoCouber::Desistir => {
                         r.fase = FaseDaBvh::Indisponivel(if e.e_falta_de_memoria() {
@@ -1312,9 +1378,15 @@ impl RenderRealista {
                 }
             }
         }
+        if let Some(acc) = r.acc.as_mut()
+            && let Some(leitura) = acc.coletar_leitura_assincrona()
+        {
+            r.leituras_fusivel.push(leitura);
+        }
         if r.acc.is_none() {
             let limites = LimitesDeEnvio::do_dispositivo(&self.device);
-            match AcumuladorGpu::novo(&self.device, aw, ah, limites) {
+            let maior_id = r.bvh.as_ref().map_or(0, |b| b.maior_id_objeto);
+            match AcumuladorGpu::novo_com_objetos(&self.device, aw, ah, maior_id, limites) {
                 Ok(a) => {
                     r.acc = Some(a);
                     r.sem_memoria_para_faixas = false;
@@ -1627,12 +1699,16 @@ impl RenderRealista {
             let gbuffer = crate::gpu::com_escopos_de_erro(&device, || {
                 Self::pipeline_do_gbuffer(&device, &shader, &layout)
             });
+            let gbuffer_instanciado = crate::gpu::com_escopos_de_erro(&device, || {
+                Self::pipeline_do_gbuffer_instanciado(&device, &shader, &layout)
+            });
             let compor = crate::gpu::com_escopos_de_erro(&device, || {
                 Self::pipeline_de_compor(&device, formato_hdr)
             });
             let _ = envio.send(PipelinesProntos {
                 caminho,
                 gbuffer,
+                gbuffer_instanciado,
                 compor,
                 ms: inicio.elapsed().as_secs_f64() * 1000.0,
             });
@@ -1674,6 +1750,10 @@ impl RenderRealista {
         match p.gbuffer {
             Ok(g) => r.pipeline_gbuffer = Some(g),
             Err(m) => falha = Some(m),
+        }
+        match p.gbuffer_instanciado {
+            Ok(g) => r.pipeline_gbuffer_instanciado = Some(g),
+            Err(m) => falha = falha.or(Some(m)),
         }
         match p.compor {
             Ok(c) => r.compor = Some(c),
@@ -1727,6 +1807,73 @@ impl RenderRealista {
                         ) as u64,
                         step_mode: wgpu::VertexStepMode::Vertex,
                         attributes: &atributos_aparencia,
+                    }),
+                ],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_gbuffer"),
+                compilation_options: Default::default(),
+                targets: &[
+                    alvo(FORMATO_GBUFFER),
+                    alvo(FORMATO_GBUFFER),
+                    alvo(FORMATO_GBUFFER_GEOMETRICA),
+                ],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: FORMATO_PROFUNDIDADE,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// O pipeline do G-buffer para decorações instanciadas.
+    fn pipeline_do_gbuffer_instanciado(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+    ) -> wgpu::RenderPipeline {
+        let atributos_vertice =
+            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Uint32];
+        let atributos_aparencia = wgpu::vertex_attr_array![4 => Uint32, 5 => Float32x2];
+        let atributos_instancia = crate::gpu::atributos_instancia_sem_id();
+        let alvo = |formato| {
+            Some(wgpu::ColorTargetState {
+                format: formato,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("realista gbuffer instanciado"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_principal_instanciado"),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<crate::montagem::Vertice>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &atributos_vertice,
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<crate::realista::materiais::DadosVertice>(
+                        ) as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &atributos_aparencia,
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<crate::montagem::DadosInstancia>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &atributos_instancia,
                     }),
                 ],
                 compilation_options: Default::default(),
@@ -1927,6 +2074,10 @@ impl RenderRealista {
             }
             return;
         }
+        if let Some(leitura) = acc.coletar_leitura_assincrona() {
+            r.leituras_fusivel.push(leitura);
+        }
+        acc.disparar_leitura_assincrona_se_hora(&self.device, &self.queue);
         r.lotes_recentes.registrar(plano.passadas);
         // O estado vale para a imagem que acaba de sair (não um quadro atrasado).
         r.estado = estado_da_acumulacao(r.amostras(), r.maximo, r.mistura_completa());

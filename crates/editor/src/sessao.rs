@@ -85,8 +85,21 @@ pub use aparencia::{AplicacaoDoAcervo, MaterialDaSelecao};
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
 pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM};
+use fusivel::EstadoFusivelRender;
+pub use fusivel::{
+    LEITURAS_SEGUIDAS_FUSIVEL, LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL,
+    SuspeitoDoRender, estourou_limiar_fusivel,
+};
 pub use ifc::ler_ifc;
-pub use importar::PedidoDeImportacao;
+pub use importar::{
+    PedidoDeImportacao, buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
+};
+use quarentena::PassoSessao;
+pub use quarentena::{
+    AchadoDoPainel, ErroQuarentena, ItemBlocoComProblema, LaudoPendente, LuminariaDaCena,
+    POTENCIA_LUMINARIA_PADRAO_LM, ResultadoCorrecaoBloco, TEMPERATURA_LUMINARIA_PADRAO_K,
+    TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame,
+};
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};
 mod arquitetura;
 mod arremate;
@@ -94,11 +107,13 @@ mod ceu;
 mod correr;
 mod decoracao;
 mod elevacao;
+mod fusivel;
 mod gaveteiro;
 mod ifc;
 mod importar;
 mod movel;
 mod peca;
+pub(crate) mod quarentena;
 mod tamponamento;
 mod vaos_largos;
 
@@ -136,6 +151,30 @@ pub enum ErroImportar {
     /// O objeto do acervo não pôde ser lido (a pasta do acervo não confere: arquivo faltando,
     /// alterado ou o item não existe). A mensagem diz qual e por quê.
     Acervo(String),
+    /// Há achados que pedem decisão da pessoa (`B06`, `B17` ou `B12`) antes de confirmar.
+    DecisoesPendentes(usize),
+    /// Falha ao gravar ou reler a versão limpa `.glb` do bloco.
+    EscritaVersaoLimpa(String),
+}
+
+impl ErroImportar {
+    /// Quando a importação falhou porque o arquivo não abriu (erro de leitura, formato, tempo ou
+    /// limite — exceto cancelamento), devolve o laudo `B18` pronto para exibição, sem gravar nada
+    /// no projeto.
+    pub fn laudo_b18(&self) -> Option<inspecao::Laudo> {
+        let ErroImportar::Arquivo(erro) = self else {
+            return None;
+        };
+        if matches!(erro, ErroImportacao::Cancelado) {
+            return None;
+        }
+        let (codigo_motivo, motivo) = erro.motivo_para_laudo();
+        Some(inspecao::Laudo::arquivo_nao_abre(
+            &inspecao::RegrasDeInspecao::padrao(),
+            motivo,
+            format!("{codigo_motivo:?}"),
+        ))
+    }
 }
 
 /// O que o arquivo do projeto aceita guardar de decorações. O programa os define a partir dos
@@ -201,6 +240,16 @@ impl std::fmt::Display for ErroImportar {
                 Ok(())
             }
             ErroImportar::Acervo(texto) => f.write_str(texto),
+            ErroImportar::DecisoesPendentes(1) => {
+                f.write_str("Responda à decisão pendente em Saúde do bloco antes de importar.")
+            }
+            ErroImportar::DecisoesPendentes(n) => write!(
+                f,
+                "Responda às {n} decisões pendentes em Saúde do bloco antes de importar."
+            ),
+            ErroImportar::EscritaVersaoLimpa(mensagem) => {
+                write!(f, "Não foi possível gerar a versão limpa do bloco: {mensagem}")
+            }
         }
     }
 }
@@ -374,6 +423,12 @@ pub enum AvisoAoAbrir {
     /// desde então). Essas partes **não** são escondidas: a decoração pode estar mostrando uma
     /// peça duplicada sobre uma chapa.
     PartesOcultasNaoConferem { nome: String, quantidade: usize },
+    /// A decoração tem partes em quarentena cuja impressão gravada não bate com o que o importador
+    /// produz hoje. Por segurança, essas partes **continuam isoladas** e o programa avisa.
+    PartesEmQuarentenaNaoConferem { nome: String, quantidade: usize },
+    /// A decoração tinha partes listadas ao mesmo tempo em `partes_ocultas` e em
+    /// `partes_em_quarentena`: prevalece a quarentena.
+    PartesOcultasEEmQuarentena { nome: String, quantidade: usize },
 }
 
 impl std::fmt::Display for AvisoAoAbrir {
@@ -399,6 +454,24 @@ impl std::fmt::Display for AvisoAoAbrir {
                 },
                 if *quantidade == 1 { "ficou" } else { "ficaram" },
             ),
+            AvisoAoAbrir::PartesEmQuarentenaNaoConferem { nome, quantidade } => write!(
+                f,
+                "A decoração {nome} tem {quantidade} {} em quarentena cuja impressão não confere com a leitura de hoje; por segurança, {} {} isolada{}.",
+                if *quantidade == 1 { "parte" } else { "partes" },
+                if *quantidade == 1 { "ela" } else { "elas" },
+                if *quantidade == 1 {
+                    "continua"
+                } else {
+                    "continuam"
+                },
+                if *quantidade == 1 { "" } else { "s" },
+            ),
+            AvisoAoAbrir::PartesOcultasEEmQuarentena { nome, quantidade } => write!(
+                f,
+                "A decoração {nome} tem {quantidade} {} marcada{} ao mesmo tempo como oculta e em quarentena; prevalece a quarentena.",
+                if *quantidade == 1 { "parte" } else { "partes" },
+                if *quantidade == 1 { "" } else { "s" },
+            ),
         }
     }
 }
@@ -411,6 +484,25 @@ pub struct Sessao {
     /// Chave de cada imagem das decorações importadas e das fotos e mapas do catálogo, entre montagens da cena (o FNV não se refaz).
     chaves_das_texturas: vista3d::ChavesDasTexturas,
     arquivos: BTreeMap<String, ArquivosDoRecurso>,
+    /// Bytes JSON opacos dos laudos carregados do `.axarq` ou registrados na sessão
+    /// (nome `<hash>-<mm>-v<versao>.json` → bytes).
+    laudos: BTreeMap<String, Vec<u8>>,
+    /// Backup interno de laudos removidos durante a faxina para que `desfazer()` restaure os
+    /// laudos citados pelo projeto restaurado sem deixá-los como órfãos em `laudos`.
+    laudos_preservados: BTreeMap<String, Vec<u8>>,
+    /// Resultados de exame em segundo plano aguardando ação da pessoa (não alteram o projeto nem
+    /// o histórico até a pessoa decidir).
+    laudos_pendentes: BTreeMap<Id<modelo::ObjetoMalha>, LaudoPendente>,
+    /// Cache de reimportação por SHA-256 do arquivo original: reaproveita a versão limpa e o
+    /// laudo já calculados quando o mesmo arquivo é importado novamente.
+    cache_reimportacao: BTreeMap<String, importar::CacheDeReimportacao>,
+    /// Estado transitório do fusível do render (Q7): suspeitos e ignorados nesta sessão.
+    fusivel_render: EstadoFusivelRender,
+    /// Luminárias criadas na sessão (ex.: botão "Pôr luminária aqui" de blocos com B14).
+    luminarias: Vec<LuminariaDaCena>,
+    /// Pilhas paralelas para intercalar ações de luminária e passos do `Historico` do projeto.
+    passos_desfazer: Vec<PassoSessao>,
+    passos_refazer: Vec<PassoSessao>,
     camera: Camera,
     configuracao: Configuracao,
     selecao: Selecao,
@@ -494,6 +586,11 @@ pub struct Sessao {
     /// O painel das portas de correr já montado, com a chave `(versão do projeto, móvel,
     /// frente)`.
     correr_em_cache: Option<(ChaveDoGaveteiro, crate::correr::PainelDasPortasDeCorrer)>,
+    /// Contador auxiliar para invalidar o cache de peso quando mudam cenas importadas, laudos ou arquivos.
+    geracao_peso_aux: u64,
+    /// Cache de [`crate::peso::PesoDoProjeto`] por geração `(versao_do_projeto, geracao_peso_aux)`.
+    #[allow(clippy::type_complexity)]
+    peso_em_cache: std::sync::Mutex<Option<((u64, u64), Arc<crate::peso::PesoDoProjeto>)>>,
 }
 
 /// O que o painel do gaveteiro depende: a versão do projeto, o móvel e o item.
@@ -552,6 +649,14 @@ impl Sessao {
             importadas: BTreeMap::new(),
             chaves_das_texturas: Default::default(),
             arquivos: BTreeMap::new(),
+            laudos: BTreeMap::new(),
+            laudos_preservados: BTreeMap::new(),
+            laudos_pendentes: BTreeMap::new(),
+            cache_reimportacao: BTreeMap::new(),
+            fusivel_render: EstadoFusivelRender::default(),
+            luminarias: Vec::new(),
+            passos_desfazer: Vec::new(),
+            passos_refazer: Vec::new(),
             camera: Camera::default(),
             configuracao: Configuracao::default(),
             selecao: Selecao::default(),
@@ -591,6 +696,8 @@ impl Sessao {
             correr_em_cache: None,
             material_copiado: None,
             passo_em_montagem: None,
+            geracao_peso_aux: 0,
+            peso_em_cache: std::sync::Mutex::new(None),
         };
         s.enquadrar_tudo();
         s
@@ -607,8 +714,22 @@ impl Sessao {
         projeto: Projeto,
         recursos: &BTreeMap<String, Vec<u8>>,
     ) -> (Self, Vec<AvisoAoAbrir>) {
-        Self::de_arquivo_acompanhado(projeto, recursos, &Acompanhamento::default())
-            .expect("sem Acompanhamento que cancele, a abertura sempre termina")
+        Self::de_arquivo_com_laudos(projeto, recursos, &BTreeMap::new())
+    }
+
+    /// Como [`Sessao::de_arquivo`], recebendo também os laudos lidos do pacote `.axarq`.
+    pub fn de_arquivo_com_laudos(
+        projeto: Projeto,
+        recursos: &BTreeMap<String, Vec<u8>>,
+        laudos: &BTreeMap<String, Vec<u8>>,
+    ) -> (Self, Vec<AvisoAoAbrir>) {
+        Self::de_arquivo_com_laudos_acompanhado(
+            projeto,
+            recursos,
+            laudos,
+            &Acompanhamento::default(),
+        )
+        .expect("sem Acompanhamento que cancele, a abertura sempre termina")
     }
 
     /// Como [`Sessao::de_arquivo`], com progresso e cancelamento (a abertura em segundo plano). O
@@ -624,7 +745,17 @@ impl Sessao {
         recursos: &BTreeMap<String, Vec<u8>>,
         acomp: &Acompanhamento,
     ) -> Option<(Self, Vec<AvisoAoAbrir>)> {
-        Self::de_arquivo_com_pulo(projeto, recursos, acomp, None)
+        Self::de_arquivo_com_laudos_e_pulo(projeto, recursos, &BTreeMap::new(), acomp, None)
+    }
+
+    /// Como [`Sessao::de_arquivo_acompanhado`], recebendo também os laudos do pacote `.axarq`.
+    pub fn de_arquivo_com_laudos_acompanhado(
+        projeto: Projeto,
+        recursos: &BTreeMap<String, Vec<u8>>,
+        laudos: &BTreeMap<String, Vec<u8>>,
+        acomp: &Acompanhamento,
+    ) -> Option<(Self, Vec<AvisoAoAbrir>)> {
+        Self::de_arquivo_com_laudos_e_pulo(projeto, recursos, laudos, acomp, None)
     }
 
     /// Como [`Sessao::de_arquivo_acompanhado`], aceitando um [`PuloDeModelo`] para pular apenas
@@ -635,7 +766,20 @@ impl Sessao {
         acomp: &Acompanhamento,
         pular: Option<&PuloDeModelo>,
     ) -> Option<(Self, Vec<AvisoAoAbrir>)> {
+        Self::de_arquivo_com_laudos_e_pulo(projeto, recursos, &BTreeMap::new(), acomp, pular)
+    }
+
+    /// Como [`Sessao::de_arquivo_acompanhado`], recebendo tanto os laudos do pacote quanto um
+    /// [`PuloDeModelo`] opcional.
+    pub fn de_arquivo_com_laudos_e_pulo(
+        projeto: Projeto,
+        recursos: &BTreeMap<String, Vec<u8>>,
+        laudos: &BTreeMap<String, Vec<u8>>,
+        acomp: &Acompanhamento,
+        pular: Option<&PuloDeModelo>,
+    ) -> Option<(Self, Vec<AvisoAoAbrir>)> {
         let mut s = Self::com_projeto(projeto);
+        s.laudos = laudos.clone();
         let mut avisos = Vec::new();
         // Só os recursos que o arquivo tem (os outros já são avisados pelo pacote).
         let linhas: Vec<(Id<Recurso>, Recurso)> = s
@@ -672,6 +816,51 @@ impl Sessao {
             // extensão, e o programa só põe imagens nos campos de imagem); os dados não se perdem.
             if imagens_citadas.contains(&id) {
                 s.imagens.insert(id, Arc::from(bytes.as_slice()));
+                continue;
+            }
+            // Recurso preservado apenas como `recurso_original` (sem nenhuma malha usando-o como
+            // `recurso` limpo): não precisa decodificar a cena 3D ao abrir, mas mantém os bytes em
+            // `s.arquivos` para que "Salvar como…" e "Restaurar original" continuem funcionando.
+            let citado_como_limpo = s.projeto.malhas().iter().any(|(_, m)| m.recurso == id);
+            let citado_como_original = s
+                .projeto
+                .malhas()
+                .iter()
+                .any(|(_, m)| m.recurso_original == Some(id));
+            if citado_como_original && !citado_como_limpo {
+                let arquivos = if recurso.extensao == EXTENSAO_PACOTE {
+                    desempacotar(bytes)
+                        .ok()
+                        .map(|(nome_arquivo, principal, externos)| {
+                            let extensao_do_formato = std::path::Path::new(&nome_arquivo)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("")
+                                .to_owned();
+                            ArquivosDoRecurso {
+                                nome_arquivo,
+                                extensao_do_formato,
+                                principal: principal.into(),
+                                externos,
+                            }
+                        })
+                } else {
+                    let nome_arquivo = std::path::Path::new(&recurso.nome_original)
+                        .file_name()
+                        .map_or_else(
+                            || recurso.nome_original.clone(),
+                            |n| n.to_string_lossy().into(),
+                        );
+                    Some(ArquivosDoRecurso {
+                        nome_arquivo,
+                        extensao_do_formato: recurso.extensao.clone(),
+                        principal: bytes.clone().into(),
+                        externos: BTreeMap::new(),
+                    })
+                };
+                if let Some(a) = arquivos {
+                    s.arquivos.insert(recurso.hash.clone(), a);
+                }
                 continue;
             }
             // O rótulo e o trecho são do modelo k; a etapa é a do leitor, que a troca a cada passo
@@ -711,17 +900,18 @@ impl Sessao {
             if acomp.cancelado() {
                 return None;
             }
+            if sinal_pulo.load(std::sync::atomic::Ordering::SeqCst) {
+                avisos.push(AvisoAoAbrir::DecoracaoPulada {
+                    nome: recurso.nome_original.clone(),
+                });
+                continue;
+            }
             match lido {
                 Ok((cenas, arquivos)) => {
                     for (unidade, cena) in cenas {
                         s.importadas.insert(ChaveCena::nova(id, unidade), cena);
                     }
                     s.arquivos.insert(recurso.hash.clone(), arquivos);
-                }
-                Err(_) if sinal_pulo.load(std::sync::atomic::Ordering::SeqCst) => {
-                    avisos.push(AvisoAoAbrir::DecoracaoPulada {
-                        nome: recurso.nome_original.clone(),
-                    });
                 }
                 Err(motivo) => avisos.push(AvisoAoAbrir::DecoracaoIlegivel {
                     nome: recurso.nome_original.clone(),
@@ -731,8 +921,23 @@ impl Sessao {
         }
         acomp.rotulo("");
         acomp.trecho(0.0, 1.0);
-        // As partes ocultas cuja impressão não bate com a leitura de hoje ficam à mostra: avisa.
-        for (_, objeto) in s.projeto.malhas().iter() {
+        // Confere partes ocultas, partes em quarentena e eventual sobreposição entre as duas listas.
+        for (_, objeto) in s.projeto.malhas_ativas() {
+            if !objeto.partes_ocultas.is_empty() && !objeto.partes_em_quarentena.is_empty() {
+                let em_quarentena: BTreeSet<_> =
+                    objeto.partes_em_quarentena.iter().copied().collect();
+                let sobrepostas = objeto
+                    .partes_ocultas
+                    .iter()
+                    .filter(|p| em_quarentena.contains(*p))
+                    .count();
+                if sobrepostas > 0 {
+                    avisos.push(AvisoAoAbrir::PartesOcultasEEmQuarentena {
+                        nome: objeto.nome.clone(),
+                        quantidade: sobrepostas,
+                    });
+                }
+            }
             let Some(cena) = s.importadas.get(&ChaveCena::do_objeto(objeto)) else {
                 continue;
             };
@@ -741,6 +946,13 @@ impl Sessao {
                 avisos.push(AvisoAoAbrir::PartesOcultasNaoConferem {
                     nome: objeto.nome.clone(),
                     quantidade: partes.que_nao_conferem.len(),
+                });
+            }
+            let quarentena = vista3d::partes_em_quarentena_validas(cena, objeto);
+            if !quarentena.que_nao_conferem.is_empty() {
+                avisos.push(AvisoAoAbrir::PartesEmQuarentenaNaoConferem {
+                    nome: objeto.nome.clone(),
+                    quantidade: quarentena.que_nao_conferem.len(),
                 });
             }
         }
@@ -772,10 +984,14 @@ impl Sessao {
                     );
                 (nome, Arc::from(bytes), BTreeMap::new())
             };
-        let extensao = std::path::Path::new(&nome_arquivo)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_owned);
+        let extensao = if recurso.extensao == EXTENSAO_PACOTE || recurso.extensao.is_empty() {
+            std::path::Path::new(&nome_arquivo)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_owned)
+        } else {
+            Some(recurso.extensao.clone())
+        };
         let formato = Formato::detectar(extensao.as_deref(), &principal)
             .ok_or_else(|| ErroImportacao::FormatoDesconhecido { extensao }.to_string())?;
         let mut fonte = RecursosEmMemoria::novo();
@@ -1015,6 +1231,7 @@ impl Sessao {
     fn invalidar_cena(&mut self) {
         self.cena = None;
         self.cena_completa = None;
+        self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
     }
 
     pub fn definir_viewport(&mut self, largura: f64, altura: f64) {
@@ -1196,6 +1413,34 @@ impl Sessao {
                 let alvo = self.objeto_do_id(id);
                 self.selecao
                     .clicar(alvo, ModoSelecao::dos_modificadores(mods));
+                if let Some(aviso) = self.texto_rodape_selecao_isolada() {
+                    self.mensagem = aviso;
+                }
+            }
+            Ferramenta::FitaMetrica => self.fita_clicar(),
+            // Com uma ferramenta de câmera o clique não seleciona nem mede.
+            Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
+        }
+        self.manter_o_contexto_da_edicao();
+    }
+
+    /// Clique na vista 3D informando também o pixel `(x, y)`: quando nenhum triângulo sólido foi
+    /// atingido (`id == 0`), testa o raio da câmera contra as caixas tracejadas de quarentena para
+    /// selecionar o bloco isolado com a mesma [`ReferenciaObjeto::Decoracao`].
+    pub fn clicar_em(&mut self, id: u32, x: f64, y: f64, mods: Modificadores) {
+        match self.ferramenta {
+            Ferramenta::Selecionar => {
+                let alvo = self.objeto_do_id(id).or_else(|| {
+                    let (w, h) = self.viewport;
+                    let raio = self.camera_vista().raio_do_pixel(x, y, w, h)?;
+                    let caixas = self.caixas_de_quarentena();
+                    vista3d::acertar_caixa_de_quarentena(raio, &caixas)
+                });
+                self.selecao
+                    .clicar(alvo, ModoSelecao::dos_modificadores(mods));
+                if let Some(aviso) = self.texto_rodape_selecao_isolada() {
+                    self.mensagem = aviso;
+                }
             }
             Ferramenta::FitaMetrica => self.fita_clicar(),
             // Com uma ferramenta de câmera o clique não seleciona nem mede.
@@ -1555,6 +1800,7 @@ impl Sessao {
                         _ => None,
                     }))
                 }
+                Item::Luminaria(_) => {}
                 Item::Pilar(p) => {
                     ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
                         ReferenciaObjeto::Pilar { pilar } if pilar == p => Some(o.id),
@@ -1804,6 +2050,7 @@ impl Sessao {
                 });
             }
         }
+        linhas.extend(vista3d::linhas_de_quarentena(&self.caixas_de_quarentena()));
         linhas
     }
 
@@ -1914,6 +2161,8 @@ impl Sessao {
             None => {
                 self.registrar_aplicado(&registro);
                 self.historico.registrar(registro);
+                self.passos_desfazer.push(PassoSessao::Projeto);
+                self.passos_refazer.clear();
             }
         }
     }
@@ -1957,6 +2206,8 @@ impl Sessao {
             }
         }
         self.historico.encerrar_grupo();
+        self.passos_desfazer.push(PassoSessao::Projeto);
+        self.passos_refazer.clear();
     }
 
     /// Desfaz, pelo inverso e do último para o primeiro, o que um passo recusado aplicou ao projeto. Não
@@ -2117,11 +2368,21 @@ impl Sessao {
     // ------------------------------------------------------------ desfazer
 
     pub fn pode_desfazer(&self) -> bool {
-        !self.somente_leitura && self.historico.pode_desfazer()
+        !self.somente_leitura
+            && (self.historico.pode_desfazer()
+                || self
+                    .passos_desfazer
+                    .iter()
+                    .any(|p| matches!(p, PassoSessao::CriarLuminaria(_))))
     }
 
     pub fn pode_refazer(&self) -> bool {
-        !self.somente_leitura && self.historico.pode_refazer()
+        !self.somente_leitura
+            && (self.historico.pode_refazer()
+                || self
+                    .passos_refazer
+                    .iter()
+                    .any(|p| matches!(p, PassoSessao::CriarLuminaria(_))))
     }
 
     /// Desfaz o último passo do projeto. Devolve o nome do passo, se havia.
@@ -2166,10 +2427,12 @@ impl Sessao {
             }
             self.invalidar_cena();
             let projeto = &self.projeto;
+            let luminarias = &self.luminarias;
             self.selecao.manter_so(|i| match i {
                 Item::Movel(m) => projeto.moveis().contem(m),
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
+                Item::Luminaria(l) => luminarias.iter().any(|x| x.id == l),
                 Item::Pilar(p) => projeto.pilares().contem(p),
                 Item::Viga(v) => projeto.vigas().contem(v),
                 Item::Laje(l) => projeto.lajes().contem(l),
@@ -2214,10 +2477,12 @@ impl Sessao {
             }
             self.invalidar_cena();
             let projeto = &self.projeto;
+            let luminarias = &self.luminarias;
             self.selecao.manter_so(|i| match i {
                 Item::Movel(m) => projeto.moveis().contem(m),
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
+                Item::Luminaria(l) => luminarias.iter().any(|x| x.id == l),
                 Item::Pilar(p) => projeto.pilares().contem(p),
                 Item::Viga(v) => projeto.vigas().contem(v),
                 Item::Laje(l) => projeto.lajes().contem(l),
@@ -2248,6 +2513,36 @@ impl Sessao {
         if self.somente_leitura {
             return None;
         }
+        if !refazer {
+            if let Some(PassoSessao::CriarLuminaria(lum)) = self.passos_desfazer.last().cloned() {
+                self.passos_desfazer.pop();
+                self.luminarias.retain(|l| l.id != lum.id);
+                self.selecao.manter_so(|i| i != Item::Luminaria(lum.id));
+                let nome = format!("Pôr {}", lum.nome);
+                self.passos_refazer.push(PassoSessao::CriarLuminaria(lum));
+                self.mensagem = format!("Desfeito: {nome}");
+                return Some(nome);
+            }
+            if matches!(self.passos_desfazer.last(), Some(PassoSessao::Projeto)) {
+                self.passos_desfazer.pop();
+                self.passos_refazer.push(PassoSessao::Projeto);
+            }
+        } else {
+            if let Some(PassoSessao::CriarLuminaria(lum)) = self.passos_refazer.last().cloned() {
+                self.passos_refazer.pop();
+                let id = lum.id;
+                let nome = format!("Pôr {}", lum.nome);
+                self.luminarias.push(lum.clone());
+                self.passos_desfazer.push(PassoSessao::CriarLuminaria(lum));
+                self.selecao.selecionar_so(Item::Luminaria(id));
+                self.mensagem = format!("Refeito: {nome}");
+                return Some(nome);
+            }
+            if matches!(self.passos_refazer.last(), Some(PassoSessao::Projeto)) {
+                self.passos_refazer.pop();
+                self.passos_desfazer.push(PassoSessao::Projeto);
+            }
+        }
         let resultado = if refazer {
             self.historico.refazer(&mut self.projeto)
         } else {
@@ -2268,12 +2563,25 @@ impl Sessao {
         };
         if let Some(n) = &nome {
             self.mensagem = format!("{}: {n}", if refazer { "Refeito" } else { "Desfeito" });
+            for (_, malha) in self.projeto.malhas().iter() {
+                if let Some(chave) = &malha.laudo {
+                    let nome_arq = chave.nome_arquivo();
+                    if !self.laudos.contains_key(&nome_arq)
+                        && let Some(bytes) = self.laudos_preservados.get(&nome_arq)
+                    {
+                        self.laudos.insert(nome_arq, bytes.clone());
+                    }
+                }
+            }
+            self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
             self.invalidar_cena();
             let projeto = &self.projeto;
+            let luminarias = &self.luminarias;
             self.selecao.manter_so(|i| match i {
                 Item::Movel(m) => projeto.moveis().contem(m),
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
+                Item::Luminaria(l) => luminarias.iter().any(|x| x.id == l),
                 Item::Pilar(p) => projeto.pilares().contem(p),
                 Item::Viga(v) => projeto.vigas().contem(v),
                 Item::Laje(l) => projeto.lajes().contem(l),
@@ -2281,6 +2589,113 @@ impl Sessao {
             self.sincronizar_edicao_do_movel();
         }
         nome
+    }
+}
+
+impl Sessao {
+    pub(crate) fn chave_cache_peso(&self) -> (u64, u64) {
+        (self.versao_do_projeto, self.geracao_peso_aux)
+    }
+
+    pub(crate) fn obter_peso_em_cache(
+        &self,
+        chave: (u64, u64),
+    ) -> Option<Arc<crate::peso::PesoDoProjeto>> {
+        let guard = self.peso_em_cache.lock().ok()?;
+        let (c, peso) = guard.as_ref()?;
+        (*c == chave).then(|| Arc::clone(peso))
+    }
+
+    pub(crate) fn guardar_peso_em_cache(
+        &self,
+        chave: (u64, u64),
+        peso: Arc<crate::peso::PesoDoProjeto>,
+    ) {
+        if let Ok(mut guard) = self.peso_em_cache.lock() {
+            *guard = Some((chave, peso));
+        }
+    }
+
+    pub(crate) fn cena_completa_em_cache(&self) -> Option<&Arc<CenaVista>> {
+        self.cena_completa.as_ref()
+    }
+
+    pub(crate) fn detalhe_atual_da_vista(&self) -> chapas::forma3d::Detalhe {
+        detalhe_da_vista(self.modo_vista)
+    }
+
+    pub(crate) fn imagens_do_catalogo(&self) -> &vista3d::ImagensDoCatalogo {
+        &self.imagens
+    }
+
+    pub(crate) fn retido_no_arquivo_por_hash(&self, hash: &str) -> Option<u64> {
+        self.retidos_no_arquivo.get(hash).copied()
+    }
+
+    pub(crate) fn registrar_arquivo_de_recurso(
+        &mut self,
+        hash: String,
+        arquivos: ArquivosDoRecurso,
+    ) {
+        self.arquivos.insert(hash, arquivos);
+        self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+    }
+
+    pub(crate) fn substituir_selecao_por_itens(&mut self, itens: Vec<Item>) {
+        self.selecao.combinar(itens, ModoSelecao::Substituir);
+    }
+
+    pub(crate) fn executar_transacao_peso<T>(
+        &mut self,
+        titulo: &str,
+        f: impl FnOnce(&mut modelo::Tx<'_>) -> Result<T, modelo::Erro>,
+    ) -> Result<(T, Registro), modelo::Erro> {
+        self.projeto.transacao(titulo, f)
+    }
+
+    pub(crate) fn finalizar_transacao_peso(
+        &mut self,
+        registro: Registro,
+        removidos: &[Id<modelo::ObjetoMalha>],
+    ) {
+        self.selecao
+            .manter_so(|item| !matches!(item, Item::Decoracao(id) if removidos.contains(&id)));
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+    }
+
+    pub(crate) fn finalizar_transacao_peso_sem_deselecionar(&mut self, registro: Registro) {
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+    }
+
+    pub(crate) fn limpar_laudos_orfaos(&mut self) -> usize {
+        let citados: BTreeSet<String> = self
+            .projeto
+            .malhas()
+            .iter()
+            .filter_map(|(_, m)| m.laudo.as_ref().map(modelo::ChaveDoLaudo::nome_arquivo))
+            .collect();
+        let orfaos: Vec<String> = self
+            .laudos
+            .keys()
+            .filter(|nome| !citados.contains(*nome))
+            .cloned()
+            .collect();
+        let removidos = orfaos.len();
+        for nome in orfaos {
+            if let Some(bytes) = self.laudos.remove(&nome) {
+                self.laudos_preservados.insert(nome, bytes);
+            }
+        }
+        if removidos > 0 {
+            self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+        }
+        removidos
+    }
+
+    pub(crate) fn limpar_laudos_pendentes(&mut self) {
+        self.laudos_pendentes.clear();
     }
 }
 

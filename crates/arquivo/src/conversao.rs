@@ -145,6 +145,10 @@ pub const CONVERSOES: &[Conversao] = &[
         de: 18,
         converter: de_18_para_19,
     },
+    Conversao {
+        de: 19,
+        converter: de_19_para_20,
+    },
 ];
 
 /// Uma conversão do diário de recuperação da versão `de` para `de + 1`. O diário guarda registros
@@ -272,6 +276,11 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 18,
         registro: de_18_para_19_registro,
         base: de_18_para_19_base,
+    },
+    ConversaoDeDiario {
+        de: 19,
+        registro: de_19_para_20_registro,
+        base: de_19_para_20_base,
     },
 ];
 
@@ -1405,8 +1414,9 @@ pub fn de_15_para_16_base(projeto: &mut Value) -> Result<(), String> {
     resultado
 }
 
-/// Tabelas novas criadas na versão 17 (objetos de obra A: lajes, coberturas e escadas/rampas).
-const TABELAS_NOVAS_V17: &[&str] = &["lajes", "coberturas", "escadas"];
+/// Tabelas novas criadas na versão 17 (objetos de obra A: coberturas e escadas/rampas;
+/// `lajes` usa `skip_serializing_if = "Tabela::is_empty"` e é omitida quando vazia).
+const TABELAS_NOVAS_V17: &[&str] = &["coberturas", "escadas"];
 
 /// 16 → 17: acrescenta as tabelas vazias `lajes`, `coberturas` e `escadas` e sobe
 /// `meta.versao_formato` para 17. Exige `meta.versao_formato == 16`; falha sem mexer em nada.
@@ -1578,6 +1588,51 @@ pub fn de_18_para_19_base(projeto: &mut Value) -> Result<(), String> {
         desenhos: Map::new(),
     };
     let resultado = de_18_para_19(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 19 → 20 (Q4): quarentena, partes em quarentena, liberação pela pessoa, recurso original e chave
+/// de laudo em `ObjetoMalha` são campos novos e opcionais (e a pasta `laudos/` no pacote é
+/// opcional): nenhum dado existente muda; só a versão sobe. Exige `meta.versao_formato == 19`;
+/// falha sem mexer em nada se não confere.
+pub fn de_19_para_20(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(19) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 19, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 19, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(20));
+    Ok(())
+}
+
+/// 19 → 20 sobre um registro do diário.
+pub fn de_19_para_20_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 19)
+}
+
+/// 19 → 20 sobre o projeto de partida do cabeçalho do diário.
+pub fn de_19_para_20_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_19_para_20(&mut dados);
     *projeto = dados.projeto;
     resultado
 }

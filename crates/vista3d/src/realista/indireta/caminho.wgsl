@@ -165,7 +165,11 @@ struct Params {
 @group(0) @binding(5) var<storage, read> fontes: array<vec4<f32>>;
 // Seis floats por pixel: indireta (rgb) e ceu_visivel (rgb), somados.
 @group(0) @binding(6) var<storage, read_write> acc: array<f32>;
-@group(0) @binding(7) var<storage, read_write> invalidas: array<atomic<u32>>;
+// Fusível do render (Q7): 3 u32 por objeto (posição `id` = `ObjetoVista::id`, posição 0 = sem objeto/primário):
+//   [slot * 3 + 0]: amostras inválidas (NaN/infinito) atribuídas ao último objeto atingido antes do erro;
+//   [slot * 3 + 1]: ocorrências de brilho anômalo (> 10x o teto de brilho) cortadas num acerto daquele objeto;
+//   [slot * 3 + 2]: amostras (caminhos) que tocaram aquele objeto (para a regra de >= 1%).
+@group(0) @binding(7) var<storage, read_write> invalidas_por_objeto: array<atomic<u32>>;
 // O G-buffer da fase A: profundidade, (normal, rugosidade) e (base, metálico; -1 = espelho planar).
 @group(0) @binding(8) var gb_prof: texture_2d<f32>;
 @group(0) @binding(9) var gb_a: texture_2d<f32>;
@@ -865,7 +869,16 @@ struct Canais {
     indireta: vec3<f32>,
     ceu_visivel: vec3<f32>,
     invalida: bool,
+    objeto_invalido: u32,
 };
+
+fn slot_do_objeto(obj: u32) -> u32 {
+    let max_slots = arrayLength(&invalidas_por_objeto) / 3u;
+    if (max_slots == 0u) {
+        return 0u;
+    }
+    return select(0u, obj, obj < max_slots);
+}
 
 // `sanear`.
 fn sanear(c: vec3<f32>, invalida: ptr<function, bool>) -> vec3<f32> {
@@ -878,10 +891,15 @@ fn sanear(c: vec3<f32>, invalida: ptr<function, bool>) -> vec3<f32> {
 
 // O teto de brilho (`ContextoDoCaminho::limitar`): `P.limites.x` é a luminância máxima de uma
 // contribuição do raio `k` quando `k >= P.limites.z` (f32::MAX = sem teto). Acima dele a cor é
-// escalada, sem mudar de matiz.
-fn limitar(c: vec3<f32>, k: u32) -> vec3<f32> {
+// escalada, sem mudar de matiz. Quando corta contribuição acima de 10x o teto (ex.: > 1e9 para
+// teto 1e8), registra brilho anômalo no objeto atingido.
+fn limitar(c: vec3<f32>, k: u32, objeto: u32) -> vec3<f32> {
     let l = luminancia(c);
     if (l > P.limites.x && f32(k) >= P.limites.z) {
+        if (!nao_finito(l) && P.limites.x < 1.0e30 && l > P.limites.x * 10.0) {
+            let slot = slot_do_objeto(objeto);
+            atomicAdd(&invalidas_por_objeto[slot * 3u + 1u], 1u);
+        }
         return c * (P.limites.x / l);
     }
     return c;
@@ -917,8 +935,17 @@ const E_LUZ_CAND: u32 = 7u;
 //
 // A conta de cada passo é a do código em sequência (mesmas operações, na mesma ordem), então o
 // resultado é igual bit a bit ao da versão com as quatro cópias.
-fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Canais {
+fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32, objeto_primario: u32) -> Canais {
     var indireta = vec3<f32>(0.0);
+    var ultimo_objeto = objeto_primario;
+    var ultimo_tocado = 0u;
+    var ficou_invalido = false;
+    var obj_invalido = objeto_primario;
+    if (objeto_primario > 0u) {
+        let slot0 = slot_do_objeto(objeto_primario);
+        atomicAdd(&invalidas_por_objeto[slot0 * 3u + 2u], 1u);
+        ultimo_tocado = objeto_primario;
+    }
     var ceu_visivel = vec3<f32>(0.0);
     var s = s0;
     var wo = wo0;
@@ -956,7 +983,15 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
         } else {
         if (etapa == E_FIM) {
             let c = peso * (s.emissao + direta);
-            indireta = indireta + limitar(c, k);
+            if (!ficou_invalido && (!finito3(c) || !finito3(peso) || !finito3(direta))) {
+                ficou_invalido = true;
+                obj_invalido = ultimo_objeto;
+            }
+            indireta = indireta + limitar(c, k, ultimo_objeto);
+            if (!ficou_invalido && !finito3(indireta)) {
+                ficou_invalido = true;
+                obj_invalido = ultimo_objeto;
+            }
             k = k + 1u;
             etapa = E_ESCOLHER;
         }
@@ -970,12 +1005,20 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
                 break;
             }
             peso = peso * dir.w;
+            if (!ficou_invalido && !finito3(peso)) {
+                ficou_invalido = true;
+                obj_invalido = ultimo_objeto;
+            }
             if (k >= roleta_a_partir_de) {
                 let q = clamp(maximo3(peso), 0.0, 1.0);
                 if (q <= 0.0 || aleatorio(pixel, amostra, j, DIM_ROLETA) >= q) {
                     break;
                 }
                 peso = peso * (1.0 / q);
+                if (!ficou_invalido && !finito3(peso)) {
+                    ficou_invalido = true;
+                    obj_invalido = ultimo_objeto;
+                }
             }
             let vies = select(P.desloc.w, vies0, j == 0u);
             o = s.p + s.ng * vies;
@@ -1123,6 +1166,13 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
                 // Vidraça: multiplica o peso pela transmissão e relança o mesmo raio dali
                 // (`BvhPlana::atravessar`); acima do limite o raio é dado como absorvido.
                 let tri_v = tri_em(a.triangulo);
+                let obj_acerto = tri_v.objeto;
+                ultimo_objeto = obj_acerto;
+                if (obj_acerto > 0u && obj_acerto != ultimo_tocado) {
+                    let slot_t = slot_do_objeto(obj_acerto);
+                    atomicAdd(&invalidas_por_objeto[slot_t * 3u + 2u], 1u);
+                    ultimo_tocado = obj_acerto;
+                }
                 let m_v = materiais[tri_v.aparencia];
                 if (m_v.vidro > 0.5) {
                     if (cruzamentos >= FACES_DE_VIDRO_MAXIMAS) {
@@ -1130,6 +1180,10 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
                     }
                     cruzamentos = cruzamentos + 1u;
                     peso = peso * transmissao_do_vidro(tri_v, m_v, d);
+                    if (!ficou_invalido && !finito3(peso)) {
+                        ficou_invalido = true;
+                        obj_invalido = ultimo_objeto;
+                    }
                     let avanco = a.t + P.desloc.w;
                     o = o + d * avanco;
                     t_max = t_max - avanco;
@@ -1139,8 +1193,12 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
             }
             if (!acertou) {
                 let c = peso * ceu_na_direcao(d);
+                if (!ficou_invalido && !finito3(c)) {
+                    ficou_invalido = true;
+                    obj_invalido = ultimo_objeto;
+                }
                 if (k >= 2u) {
-                    indireta = indireta + limitar(c, k);
+                    indireta = indireta + limitar(c, k, ultimo_objeto);
                 } else {
                     ceu_visivel = ceu_visivel + c;
                 }
@@ -1181,6 +1239,7 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32) -> Can
     r.indireta = sanear(indireta, &invalida);
     r.ceu_visivel = sanear(ceu_visivel, &invalida);
     r.invalida = invalida;
+    r.objeto_invalido = select(ultimo_objeto, obj_invalido, ficou_invalido);
     return r;
 }
 
@@ -1195,7 +1254,8 @@ fn gravar(pixel: u32, c: Canais, divisor: vec3<f32>) {
     acc[i + 4u] = acc[i + 4u] + ceu.y;
     acc[i + 5u] = acc[i + 5u] + ceu.z;
     if (c.invalida) {
-        atomicAdd(&invalidas[0], 1u);
+        let slot = slot_do_objeto(c.objeto_invalido);
+        atomicAdd(&invalidas_por_objeto[slot * 3u], 1u);
     }
 }
 
@@ -1247,7 +1307,8 @@ fn caminho_camera(
         return;
     }
     let s = superficie_de(a, d);
-    gravar(pixel, caminho(s, -d, pixel, amostra, P.desloc.w), vec3<f32>(1.0));
+    let obj_primario = tri_em(a.triangulo).objeto;
+    gravar(pixel, caminho(s, -d, pixel, amostra, P.desloc.w, obj_primario), vec3<f32>(1.0));
 }
 
 // A normal unitária de um octaedro `e` em `[-1, 1]²` (a `codifica_octaedro` do `fs_gbuffer`).
@@ -1361,7 +1422,7 @@ fn caminho_gbuffer(
     if ((P.cfg.z & 4u) != 0u) {
         divisor = max(s.base, vec3<f32>(1e-3));
     }
-    gravar(pixel, caminho(s, wo, pixel, amostra, vies0), divisor);
+    gravar(pixel, caminho(s, wo, pixel, amostra, vies0, 0u), divisor);
 }
 
 // A fusão de uma amostra feita em faixas: soma a amostra em curso (`parcial`, binding 14) ao

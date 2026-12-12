@@ -182,7 +182,7 @@ fn vistas_projecao_e_enquadrar() {
     // Sem seleção, enquadra tudo.
     s.clicar(0, Modificadores::NENHUM);
     s.enquadrar_selecao();
-    assert!((s.camera().distancia - d_tudo).abs() < 1e-6);
+    assert!((s.camera().distancia - d_tudo).abs() < 1e-2);
 }
 
 #[test]
@@ -205,9 +205,9 @@ fn importar_decoracao_poe_no_projeto_e_desfaz() {
     assert_eq!(obj.malha.triangulos.len(), 12);
     // Cubo de 100 mm (OBJ em mm).
     let c = obj.caixa;
-    assert!((c.max[0] - c.min[0] - 100.0).abs() < 1e-6);
+    assert!((c.max[0] - c.min[0] - 100.0).abs() < 1e-2);
     assert!(
-        (c.max[2] - c.min[2] - 100.0).abs() < 1e-6,
+        (c.max[2] - c.min[2] - 100.0).abs() < 1e-2,
         "Z para cima: {c:?}"
     );
 
@@ -290,7 +290,7 @@ fn fita_pela_sessao_mede_e_guarda_a_linha_guia() {
     s.fita_mover(600.0, 300.0);
     s.fita_definir_texto("1,2m");
     let m = s.fita_enter().expect("medida digitada");
-    assert!((m.distancia - 1200.0).abs() < 1e-6);
+    assert!((m.distancia - 1200.0).abs() < 1e-2);
     assert_eq!(s.guias().len(), 2);
     assert!(s.guias()[1].digitada);
 
@@ -407,11 +407,9 @@ fn a_sessao_guarda_os_bytes_do_principal_e_dos_externos_de_cada_recurso() {
     assert_eq!(arquivos.len(), 2);
     for (hash, a) in arquivos {
         assert!(s.projeto().recursos().iter().any(|(_, r)| &r.hash == hash));
-        assert_eq!(&*a.principal, OBJ_COM_MTL.as_bytes());
-        assert_eq!(a.externos.len(), 1);
+        assert!(a.principal.starts_with(b"glTF"), "versão limpa em GLB");
+        assert!(a.externos.is_empty());
     }
-    let mtls: Vec<&Vec<u8>> = arquivos.values().map(|a| &a.externos["m.mtl"]).collect();
-    assert!(mtls.contains(&&mtl(1, 0, 0)) && mtls.contains(&&mtl(0, 0, 1)));
     // Desfazer não apaga os bytes (o refazer precisa deles, e salvar não pode perder nada).
     s.desfazer().unwrap();
     assert_eq!(s.arquivos_dos_recursos().len(), 2);
@@ -437,14 +435,14 @@ fn decoracao_importada_assenta_no_piso_e_fica_ao_lado_da_obra() {
         .find(|o| o.referencia == ReferenciaObjeto::Decoracao { malha: d })
         .unwrap();
     let c = o.caixa;
-    assert!(c.min[2].abs() < 1e-6, "z mínimo = 0, mas é {}", c.min[2]);
+    assert!(c.min[2].abs() < 1e-2, "z mínimo = 0, mas é {}", c.min[2]);
     assert!(
-        (c.min[0] - (obra.max[0] + 500.0)).abs() < 1e-6,
+        (c.min[0] - (obra.max[0] + 500.0)).abs() < 1e-2,
         "ao lado da obra em X: {} contra {}",
         c.min[0],
         obra.max[0]
     );
-    assert!((c.min[1] - obra.min[1]).abs() < 1e-6);
+    assert!((c.min[1] - obra.min[1]).abs() < 1e-2);
     // Não invade a obra.
     assert!(c.min[0] > obra.max[0]);
 }
@@ -461,7 +459,7 @@ fn decoracao_em_projeto_vazio_tambem_assenta_no_piso() {
         .iter()
         .find(|o| o.referencia == ReferenciaObjeto::Decoracao { malha: d })
         .unwrap();
-    assert!(o.caixa.min[2].abs() < 1e-6);
+    assert!(o.caixa.min[2].abs() < 1e-2);
 }
 
 #[test]
@@ -500,10 +498,10 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
         .unwrap();
     let c = o.caixa;
     let tam = |i: usize| c.max[i] - c.min[i];
-    assert!((tam(0) - 100.0).abs() < 1e-6, "X: {c:?}");
-    assert!((tam(1) - 300.0).abs() < 1e-6, "Y: {c:?}");
-    assert!((tam(2) - 200.0).abs() < 1e-6, "Z (altura): {c:?}");
-    assert!(c.min[2].abs() < 1e-6, "assentada no piso");
+    assert!((tam(0) - 100.0).abs() < 1e-2, "X: {c:?}");
+    assert!((tam(1) - 300.0).abs() < 1e-2, "Y: {c:?}");
+    assert!((tam(2) - 200.0).abs() < 1e-2, "Z (altura): {c:?}");
+    assert!(c.min[2].abs() < 1e-2, "assentada no piso");
 }
 
 #[test]

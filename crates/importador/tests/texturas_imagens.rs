@@ -205,6 +205,7 @@ fn imagem_grande_demais_ou_que_nao_e_png_jpeg_sai_na_montagem_com_aviso() {
         unidade_informada: false,
         eixo_para_cima: Eixo::Y,
         avisos: Vec::new(),
+        ocorrencias: Vec::new(),
         gerador: None,
         extras: None,
     };

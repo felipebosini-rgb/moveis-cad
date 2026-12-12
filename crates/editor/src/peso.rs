@@ -1,0 +1,999 @@
+//! Cálculo puro do peso do projeto ("Peso do projeto", etapa Q8a) e ações sobre blocos pesados.
+//!
+//! Responde de forma determinística (sem relógio, com cache por geração do histórico da sessão):
+//! - quanto o arquivo `.axarq` deve ocupar (`bytes_do_arquivo_estimado`, sem compressão);
+//! - quantos triângulos a cena desenha contra [`TETO_TOTAL_TRIANGULOS`] (8 milhões);
+//! - quanto cada bloco importado (agrupado por recurso, com contagem de cópias) e os móveis
+//!   (`"Móveis (N chapas)"`) pesam em triângulos, malha e texturas;
+//! - quais blocos ficaram de fora do desenho por excesso de triângulos, em alinhamento exato com
+//!   [`vista3d::limite_de_malha::ExcessoDeMalha`].
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+use importador::cena::Cena as CenaImportada;
+use importador::recursos::SemRecursos;
+use importador::{Formato, Opcoes};
+use inspecao::{Achado, Codigo, Correcao, Gravidade, Laudo, RegrasDeInspecao, ResumoDoLaudo};
+use modelo::{ChaveDoLaudo, Id, ObjetoMalha, Recurso};
+use vista3d::{
+    CenaVista, ChaveCena, ReferenciaObjeto, partes_em_quarentena_validas, partes_ocultas_validas,
+};
+
+use crate::recurso_arquivo::hash_sha256;
+use crate::selecao::Item;
+use crate::sessao::{ArquivosDoRecurso, ErroQuarentena, Sessao};
+
+/// Teto total de triângulos desenhados de uma vez (8 milhões), idêntico ao de
+/// [`vista3d::limite_de_malha::TETO_TOTAL_TRIANGULOS`].
+pub const TETO_TOTAL_TRIANGULOS: u64 = vista3d::limite_de_malha::TETO_TOTAL_TRIANGULOS;
+
+/// Quantidade inicial de blocos mostrados na lista antes de clicar em "Mostrar todos".
+pub const LIMITE_INICIAL_LISTA: usize = 10;
+
+/// Faixa do orçamento de triângulos do projeto para a barra de progresso.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaixaDePeso {
+    /// Até 75% do teto total de triângulos.
+    Normal,
+    /// Acima de 75% e até 100% do teto total de triângulos (barra amarela).
+    Atencao,
+    /// Acima de 100% do teto total de triângulos (barra vermelha).
+    Excesso,
+}
+
+/// Linha única consolidada para as chapas dos móveis do projeto.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PesoDosMoveis {
+    /// Quantidade de chapas existentes no projeto.
+    pub quantidade_chapas: usize,
+    /// Total de triângulos das chapas desenhadas.
+    pub triangulos: u64,
+    /// Rótulo pronto para exibição (`"Móveis (N chapas)"` ou `"Móveis (1 chapa)"`).
+    pub rotulo: String,
+}
+
+/// Peso consolidado de um grupo de blocos importados que compartilham o mesmo recurso.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PesoDoBloco {
+    /// Recurso compartilhado pelas cópias deste grupo.
+    pub recurso: Id<Recurso>,
+    /// Identificadores das cópias ([`ObjetoMalha`]) pertencentes a este grupo, em ordem estável.
+    pub objetos: Vec<Id<ObjetoMalha>>,
+    /// Nome de exibição do grupo (nome da primeira cópia em ordem determinística).
+    pub nome: String,
+    /// Quantidade de cópias deste mesmo recurso no projeto.
+    pub copias: usize,
+    /// Total de triângulos desenhados (soma das cópias, após partes ocultas e em quarentena).
+    pub triangulos: u64,
+    /// Tamanho do arquivo da malha/recurso no `.axarq` (contado uma única vez por recurso).
+    pub bytes_malha: u64,
+    /// Soma dos bytes das texturas codificadas usadas pela cena deste recurso (uma única vez).
+    pub bytes_textura: u64,
+    /// `true` quando ao menos uma cópia ficou de fora do desenho por excesso de triângulos
+    /// (alinhado ao [`vista3d::ExcessoDeMalha`]).
+    pub fora_do_desenho: bool,
+    /// Quantas cópias deste grupo ficaram de fora do desenho por excesso.
+    pub copias_fora_do_desenho: usize,
+    /// `true` quando ao menos uma cópia está em quarentena (inteira ou parcial).
+    pub em_quarentena: bool,
+    /// `true` quando o recurso possui textura acima do limite de redução (B11 / 2048 px).
+    pub tem_textura_reduzivel: bool,
+}
+
+impl PesoDoBloco {
+    /// Mensagem padrão exibida em vermelho na linha de um bloco fora do desenho.
+    pub const AVISO_FORA_DO_DESENHO: &'static str =
+        "Não aparece na vista: o projeto passou do limite de triângulos";
+}
+
+/// Resultado completo do cálculo de peso do projeto.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PesoDoProjeto {
+    /// Geração do histórico do projeto usada no cálculo (`sessao.versao_do_projeto()`).
+    pub geracao: u64,
+    /// Tamanho estimado do `.axarq` em bytes (recursos citados sem duplicação + JSON do projeto,
+    /// sem compressão).
+    pub bytes_do_arquivo_estimado: u64,
+    /// Parcela correspondente aos recursos citados (sem duplicar recursos compartilhados).
+    pub bytes_recursos: u64,
+    /// Parcela correspondente ao JSON do projeto e laudos citados (sem compressão).
+    pub bytes_json: u64,
+    /// Total de triângulos desenhados na cena (chapas, ferragens e blocos importados).
+    pub total_triangulos: u64,
+    /// Teto total de triângulos usado na comparação ([`TETO_TOTAL_TRIANGULOS`]).
+    pub teto_triangulos: u64,
+    /// Percentual de uso do teto (`0.0` a `100.0+`).
+    pub percentual_do_teto: f64,
+    /// Faixa de cor da barra (normal, amarela > 75%, vermelha > 100%).
+    pub faixa: FaixaDePeso,
+    /// Linha consolidada das chapas dos móveis.
+    pub moveis: PesoDosMoveis,
+    /// Blocos importados agrupados por recurso, ordenados do mais pesado para o mais leve.
+    pub blocos: Vec<PesoDoBloco>,
+    /// Total de instâncias de blocos ([`ObjetoMalha`]) que ficaram de fora do desenho por excesso.
+    pub blocos_fora_do_desenho: usize,
+    /// Identificadores exatos dos objetos de malha fora do desenho, na mesma ordem de
+    /// [`vista3d::ExcessoDeMalha::omitidos`].
+    pub objetos_fora_do_desenho: Vec<Id<ObjetoMalha>>,
+}
+
+impl PesoDoProjeto {
+    /// Cabeçalho principal da tela: `"Projeto: cerca de X MB · Y milhões de triângulos de 8"`.
+    pub fn texto_resumo_topo(&self) -> String {
+        let mb = formatar_mb(self.bytes_do_arquivo_estimado);
+        let milhoes = formatar_milhoes(self.total_triangulos);
+        let teto_m = self.teto_triangulos / 1_000_000;
+        format!("Projeto: cerca de {mb} MB · {milhoes} milhões de triângulos de {teto_m}")
+    }
+
+    /// Aviso persistente da barra de status quando há blocos fora do desenho por excesso.
+    /// Retorna `None` quando nenhum bloco ficou de fora.
+    pub fn texto_aviso_status(&self) -> Option<String> {
+        match self.blocos_fora_do_desenho {
+            0 => None,
+            1 => Some("1 bloco não aparece: projeto pesado demais".to_owned()),
+            n => Some(format!("{n} blocos não aparecem: projeto pesado demais")),
+        }
+    }
+}
+
+/// Resultado da ação [`Sessao::reduzir_texturas_do_bloco`] / [`Sessao::reduzir_texturas_do_recurso`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResultadoReducaoTexturas {
+    /// Novo recurso GLB limpo criado (ou reutilizado por hash).
+    pub novo_recurso: Id<Recurso>,
+    /// Quantidade de texturas efetivamente reduzidas pela correção B11.
+    pub texturas_reduzidas: u64,
+    /// Quantidade de cópias ([`ObjetoMalha`]) atualizadas para o novo recurso.
+    pub copias_atualizadas: usize,
+    /// Bytes de textura codificada antes da redução.
+    pub bytes_textura_antes: u64,
+    /// Bytes de textura codificada depois da redução.
+    pub bytes_textura_depois: u64,
+}
+
+/// Calcula (ou recupera do cache por geração do histórico) o peso atual do projeto na `sessao`.
+///
+/// Função pura e determinística: não lê relógio, não usa aleatoriedade e não altera o projeto.
+pub fn peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
+    let chave = sessao.chave_cache_peso();
+    if let Some(em_cache) = sessao.obter_peso_em_cache(chave) {
+        return (*em_cache).clone();
+    }
+    let calculado = calcular_peso_do_projeto(sessao);
+    sessao.guardar_peso_em_cache(chave, Arc::new(calculado.clone()));
+    calculado
+}
+
+/// Executa o cálculo completo do peso do projeto sem usar o cache.
+fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
+    let projeto = sessao.projeto();
+    let importadas = sessao.cenas_importadas();
+
+    // 1. Estimativa de tamanho do .axarq: recursos citados (sem duplicar) + JSON do projeto + laudos citados.
+    let bytes_recursos = calcular_bytes_recursos_citados(sessao);
+    let bytes_json = calcular_bytes_json_e_laudos(sessao);
+    let bytes_do_arquivo_estimado = bytes_recursos.saturating_add(bytes_json);
+
+    // 2. Contagem de triângulos de chapas, ferragens e decorações em ordem idêntica à CenaVista.
+    let (quantidade_chapas, triangulos_chapas, entradas_cena, triangulos_por_malha) =
+        coletar_triangulos_da_cena(sessao);
+
+    let total_triangulos: u64 = entradas_cena.iter().map(|e| e.triangulos).sum();
+
+    // 3. Determina exatamente quais objetos ficam de fora pelo teto de 8 milhões
+    // (mesma ordenação e desempate de `vista3d::limite_de_malha::ajustar_ao_teto_de_triangulos`).
+    let objetos_fora_do_desenho =
+        calcular_omitidos_por_excesso(&entradas_cena, TETO_TOTAL_TRIANGULOS);
+    let fora_set: HashSet<Id<ObjetoMalha>> = objetos_fora_do_desenho.iter().copied().collect();
+    let blocos_fora_do_desenho = objetos_fora_do_desenho.len();
+
+    // 4. Agrupa os ObjetoMalha por recurso compartilhado (ordem determinística via BTreeMap).
+    let mut grupos: BTreeMap<Id<Recurso>, Vec<(Id<ObjetoMalha>, &ObjetoMalha)>> = BTreeMap::new();
+    for (id, objeto) in projeto.malhas().iter() {
+        grupos.entry(objeto.recurso).or_default().push((id, objeto));
+    }
+
+    let regras = RegrasDeInspecao::padrao();
+    let mut blocos = Vec::with_capacity(grupos.len());
+    for (id_recurso, lista) in grupos {
+        let nome = lista
+            .first()
+            .map(|(_, o)| o.nome.clone())
+            .unwrap_or_default();
+        let copias = lista.len();
+        let mut objetos = Vec::with_capacity(copias);
+        let mut triangulos = 0u64;
+        let mut copias_fora_do_desenho = 0usize;
+        let mut em_quarentena = false;
+        let mut cena_representativa: Option<&CenaImportada> = None;
+
+        for (id_obj, obj) in lista {
+            objetos.push(id_obj);
+            triangulos =
+                triangulos.saturating_add(triangulos_por_malha.get(&id_obj).copied().unwrap_or(0));
+            if fora_set.contains(&id_obj) {
+                copias_fora_do_desenho += 1;
+            }
+            if (obj.quarentena.is_some() && !obj.liberado_pela_pessoa)
+                || !obj.partes_em_quarentena.is_empty()
+            {
+                em_quarentena = true;
+            }
+            if cena_representativa.is_none() {
+                cena_representativa = importadas.get(&ChaveCena::do_objeto(obj));
+            }
+        }
+
+        let bytes_malha = tamanho_do_recurso_na_sessao(sessao, id_recurso);
+        let (bytes_textura, tem_textura_reduzivel) = match cena_representativa {
+            Some(cena) => inspecionar_texturas_da_cena(cena, &regras),
+            None => (0, false),
+        };
+
+        blocos.push(PesoDoBloco {
+            recurso: id_recurso,
+            objetos,
+            nome,
+            copias,
+            triangulos,
+            bytes_malha,
+            bytes_textura,
+            fora_do_desenho: copias_fora_do_desenho > 0,
+            copias_fora_do_desenho,
+            em_quarentena,
+            tem_textura_reduzivel,
+        });
+    }
+
+    // Ordenação determinística do mais pesado para o mais leve.
+    blocos.sort_by(|a, b| {
+        b.triangulos
+            .cmp(&a.triangulos)
+            .then_with(|| b.bytes_malha.cmp(&a.bytes_malha))
+            .then_with(|| b.bytes_textura.cmp(&a.bytes_textura))
+            .then_with(|| a.nome.cmp(&b.nome))
+            .then_with(|| a.recurso.cmp(&b.recurso))
+    });
+
+    let faixa = classificar_faixa(total_triangulos, TETO_TOTAL_TRIANGULOS);
+    let percentual_do_teto = if TETO_TOTAL_TRIANGULOS > 0 {
+        (total_triangulos as f64 / TETO_TOTAL_TRIANGULOS as f64) * 100.0
+    } else {
+        0.0
+    };
+
+    let rotulo_moveis = if quantidade_chapas == 1 {
+        "Móveis (1 chapa)".to_owned()
+    } else {
+        format!("Móveis ({quantidade_chapas} chapas)")
+    };
+
+    PesoDoProjeto {
+        geracao: sessao.versao_do_projeto(),
+        bytes_do_arquivo_estimado,
+        bytes_recursos,
+        bytes_json,
+        total_triangulos,
+        teto_triangulos: TETO_TOTAL_TRIANGULOS,
+        percentual_do_teto,
+        faixa,
+        moveis: PesoDosMoveis {
+            quantidade_chapas,
+            triangulos: triangulos_chapas,
+            rotulo: rotulo_moveis,
+        },
+        blocos,
+        blocos_fora_do_desenho,
+        objetos_fora_do_desenho,
+    }
+}
+
+/// Classifica a faixa do orçamento de triângulos sem erro de ponto flutuante:
+/// - `Normal`: até 75% (inclusive)
+/// - `Atencao`: acima de 75% e até 100% (inclusive)
+/// - `Excesso`: acima de 100%
+fn classificar_faixa(total: u64, teto: u64) -> FaixaDePeso {
+    if teto == 0 {
+        return FaixaDePeso::Normal;
+    }
+    if total > teto {
+        FaixaDePeso::Excesso
+    } else if u128::from(total) * 100 > u128::from(teto) * 75 {
+        FaixaDePeso::Atencao
+    } else {
+        FaixaDePeso::Normal
+    }
+}
+
+/// Entrada leve representando um objeto na ordem exata de [`CenaVista::objetos`].
+struct EntradaCena {
+    e_decoracao: bool,
+    triangulos: u64,
+    indice: usize,
+    malha: Option<Id<ObjetoMalha>>,
+}
+
+/// Coleta as contagens de triângulos da cena na mesma ordem de [`Sessao::cena_da_obra`].
+fn coletar_triangulos_da_cena(
+    sessao: &Sessao,
+) -> (usize, u64, Vec<EntradaCena>, HashMap<Id<ObjetoMalha>, u64>) {
+    let projeto = sessao.projeto();
+    let quantidade_chapas = projeto.chapas().len();
+
+    if let Some(cena) = sessao.cena_completa_em_cache() {
+        let mut triangulos_chapas = 0u64;
+        let mut entradas = Vec::with_capacity(cena.objetos.len());
+        let mut por_malha = HashMap::new();
+        for (indice, obj) in cena.objetos.iter().enumerate() {
+            let tris = obj.malha.triangulos.len() as u64;
+            let (e_decoracao, malha) = match obj.referencia {
+                ReferenciaObjeto::Decoracao { malha } => {
+                    por_malha.insert(malha, tris);
+                    (true, Some(malha))
+                }
+                ReferenciaObjeto::Chapa { .. } => {
+                    triangulos_chapas = triangulos_chapas.saturating_add(tris);
+                    (false, None)
+                }
+                _ => (false, None),
+            };
+            entradas.push(EntradaCena {
+                e_decoracao,
+                triangulos: tris,
+                indice,
+                malha,
+            });
+        }
+        return (quantidade_chapas, triangulos_chapas, entradas, por_malha);
+    }
+
+    // Sem cena completa em cache: monta apenas chapas + ferragens (sem decorações, custo baixo)
+    // e conta os triângulos das decorações diretamente a partir das cenas importadas.
+    let vazias_importadas = BTreeMap::new();
+    let cena_chapas = CenaVista::montar(projeto, &vazias_importadas);
+    let mut cena_ferragens = CenaVista::vazia();
+    cena_ferragens
+        .acrescentar_ferragens(projeto, &crate::edicao_movel::ferragens_para_cena(projeto));
+    let desenhos = chapas::forma3d::desenhar_ferragens(projeto, sessao.detalhe_atual_da_vista());
+    cena_ferragens.acrescentar_ferragens_desenhadas(
+        projeto,
+        &crate::edicao_movel::ferragens_desenhadas_para_cena(&desenhos.desenhos),
+    );
+
+    let mut triangulos_chapas = 0u64;
+    let mut entradas = Vec::with_capacity(
+        cena_chapas.objetos.len() + projeto.malhas().len() + cena_ferragens.objetos.len(),
+    );
+    let mut por_malha = HashMap::new();
+    let mut indice = 0usize;
+
+    // 1. Chapas (na mesma ordem de `CenaVista::montar`).
+    for obj in &cena_chapas.objetos {
+        let tris = obj.malha.triangulos.len() as u64;
+        if matches!(obj.referencia, ReferenciaObjeto::Chapa { .. }) {
+            triangulos_chapas = triangulos_chapas.saturating_add(tris);
+        }
+        entradas.push(EntradaCena {
+            e_decoracao: false,
+            triangulos: tris,
+            indice,
+            malha: None,
+        });
+        indice += 1;
+    }
+
+    // 2. Decorações importadas presentes em `importadas` (na mesma ordem de `projeto.malhas()`).
+    let importadas = sessao.cenas_importadas();
+    for (id_malha, objeto) in projeto.malhas().iter() {
+        let Some(importada) = importadas.get(&ChaveCena::do_objeto(objeto)) else {
+            continue;
+        };
+        let tris = contar_triangulos_desenhados(importada, objeto);
+        por_malha.insert(id_malha, tris);
+        entradas.push(EntradaCena {
+            e_decoracao: true,
+            triangulos: tris,
+            indice,
+            malha: Some(id_malha),
+        });
+        indice += 1;
+    }
+
+    // 3. Ferragens (na mesma ordem de `Sessao::cena_da_obra`).
+    for obj in &cena_ferragens.objetos {
+        let tris = obj.malha.triangulos.len() as u64;
+        entradas.push(EntradaCena {
+            e_decoracao: false,
+            triangulos: tris,
+            indice,
+            malha: None,
+        });
+        indice += 1;
+    }
+
+    (quantidade_chapas, triangulos_chapas, entradas, por_malha)
+}
+
+/// Conta exatamente quantos triângulos `vista3d::cena::malha_da_decoracao` gera para `objeto`,
+/// descontando partes ocultas válidas e partes em quarentena válidas.
+fn contar_triangulos_desenhados(importada: &CenaImportada, objeto: &ObjetoMalha) -> u64 {
+    let partes = partes_ocultas_validas(importada, objeto);
+    let em_quarentena = partes_em_quarentena_validas(importada, objeto);
+    let mut nos_ocultos = HashSet::new();
+    let mut corpos_ocultos: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for p in partes.validas.into_iter().chain(em_quarentena.isoladas) {
+        match p.corpo {
+            None => {
+                nos_ocultos.insert(p.no);
+            }
+            Some(c) => {
+                corpos_ocultos.entry(p.no).or_default().insert(c);
+            }
+        }
+    }
+
+    let mut total = 0u64;
+    for (i, no) in importada.nos.iter().enumerate() {
+        let Some(malha) = no.malha.and_then(|m| importada.malhas.get(m)) else {
+            continue;
+        };
+        if nos_ocultos.contains(&i) {
+            continue;
+        }
+        let n_malha = malha.triangulos.len();
+        if let Some(corpos) = corpos_ocultos.get(&i) {
+            let mut ocultos: HashSet<usize> = HashSet::new();
+            for &c in corpos {
+                if let Some(corpo) = no.corpos.get(c) {
+                    for &t in &corpo.triangulos {
+                        if t < n_malha {
+                            ocultos.insert(t);
+                        }
+                    }
+                }
+            }
+            total = total.saturating_add((n_malha - ocultos.len()) as u64);
+        } else {
+            total = total.saturating_add(n_malha as u64);
+        }
+    }
+    total
+}
+
+/// Reproduz exatamente a escolha determinística de
+/// [`vista3d::limite_de_malha::ajustar_ao_teto_de_triangulos`], devolvendo os `Id<ObjetoMalha>`
+/// das decorações que ficam de fora do desenho.
+fn calcular_omitidos_por_excesso(
+    entradas: &[EntradaCena],
+    teto_triangulos: u64,
+) -> Vec<Id<ObjetoMalha>> {
+    let triangulos: u64 = entradas.iter().map(|e| e.triangulos).sum();
+    if triangulos <= teto_triangulos {
+        return Vec::new();
+    }
+    let mut ordem: Vec<usize> = (0..entradas.len())
+        .filter(|&i| entradas[i].triangulos > 0)
+        .collect();
+    ordem.sort_by_key(|&i| {
+        let e = &entradas[i];
+        (!e.e_decoracao, std::cmp::Reverse(e.triangulos), e.indice)
+    });
+
+    let mut restam = triangulos;
+    let mut omitidos = Vec::new();
+    for i in ordem {
+        if restam <= teto_triangulos {
+            break;
+        }
+        restam -= entradas[i].triangulos;
+        if let Some(id_malha) = entradas[i].malha {
+            omitidos.push(id_malha);
+        }
+    }
+    omitidos
+}
+
+/// Soma o tamanho de todos os recursos citados na tabela `projeto.recursos()`, sem duplicar
+/// entradas com o mesmo nome (`<hash>.<ext>`).
+fn calcular_bytes_recursos_citados(sessao: &Sessao) -> u64 {
+    let projeto = sessao.projeto();
+    let mut vistos = BTreeSet::new();
+    let mut total = 0u64;
+    for (id_rec, rec) in projeto.recursos().iter() {
+        let chave = format!("{}.{}", rec.hash, rec.extensao);
+        if !vistos.insert(chave) {
+            continue;
+        }
+        total = total.saturating_add(tamanho_do_recurso_na_sessao(sessao, id_rec));
+    }
+    total
+}
+
+/// Tamanho estimado em bytes de um recurso específico no arquivo `.axarq`.
+fn tamanho_do_recurso_na_sessao(sessao: &Sessao, id_recurso: Id<Recurso>) -> u64 {
+    let Some(rec) = sessao.projeto().obter(id_recurso) else {
+        return 0;
+    };
+    if let Some(arqs) = sessao.arquivos_dos_recursos().get(&rec.hash) {
+        return arqs.tamanho_no_arquivo();
+    }
+    if let Some(img) = sessao.imagens_do_catalogo().get(&id_recurso) {
+        return img.len() as u64;
+    }
+    sessao.retido_no_arquivo_por_hash(&rec.hash).unwrap_or(0)
+}
+
+/// Tamanho em bytes do JSON do projeto (sem compressão) somado aos laudos citados presentes na sessão.
+fn calcular_bytes_json_e_laudos(sessao: &Sessao) -> u64 {
+    let projeto = sessao.projeto();
+    let json_projeto = serde_json::to_vec(projeto).map_or(0, |v| v.len() as u64);
+
+    let mut laudos_citados = BTreeSet::new();
+    for (_, malha) in projeto.malhas().iter() {
+        if let Some(chave) = &malha.laudo {
+            laudos_citados.insert(chave.nome_arquivo());
+        }
+    }
+    let mut json_laudos = 0u64;
+    for nome in laudos_citados {
+        if let Some(bytes) = sessao.laudos().get(&nome) {
+            json_laudos = json_laudos.saturating_add(bytes.len() as u64);
+        }
+    }
+    json_projeto.saturating_add(json_laudos)
+}
+
+/// Soma os bytes das texturas codificadas de `cena` (deduplicando `Arc<[u8]>` compartilhados) e
+/// indica se alguma textura pode ser reduzida para `regras.lado_reduzido_px` (2048 px) ou está
+/// acima de `regras.bytes_max_textura`.
+fn inspecionar_texturas_da_cena(cena: &CenaImportada, regras: &RegrasDeInspecao) -> (u64, bool) {
+    let mut vistos: HashSet<usize> = HashSet::new();
+    let mut total_bytes = 0u64;
+    let mut reduzivel = false;
+
+    for tex in &cena.texturas {
+        let Some(bytes) = tex.bytes.as_ref() else {
+            continue;
+        };
+        let ptr = Arc::as_ptr(bytes) as *const u8 as usize;
+        if !vistos.insert(ptr) {
+            continue;
+        }
+        let tam = bytes.len() as u64;
+        total_bytes = total_bytes.saturating_add(tam);
+        if tam > regras.bytes_max_textura {
+            reduzivel = true;
+        } else if let Some((w, h)) = dimensoes_rapidas_imagem(bytes)
+            && w.max(h) > regras.lado_reduzido_px
+        {
+            reduzivel = true;
+        }
+    }
+    (total_bytes, reduzivel)
+}
+
+/// Lê `(largura, altura)` diretamente do cabeçalho PNG ou JPEG sem decodificar os pixels.
+fn dimensoes_rapidas_imagem(bytes: &[u8]) -> Option<(u32, u32)> {
+    // PNG: assinatura de 8 bytes + chunk IHDR (largura nos bytes 16..20, altura em 20..24).
+    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return Some((w, h));
+    }
+    // JPEG: varre marcadores até encontrar um SOF (Start of Frame).
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 4 <= bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            while i < bytes.len() && bytes[i] == 0xFF {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marcador = bytes[i];
+            i += 1;
+            // Marcadores sem comprimento (SOI, EOI, RST0..RST7, TEM).
+            if marcador == 0xD8
+                || marcador == 0xD9
+                || marcador == 0x01
+                || (0xD0..=0xD7).contains(&marcador)
+            {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if len < 2 || i + len > bytes.len() {
+                break;
+            }
+            // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
+            let e_sof = matches!(
+                marcador,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            );
+            if e_sof && len >= 7 {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                return Some((w, h));
+            }
+            i += len;
+        }
+    }
+    None
+}
+
+/// Formata bytes em MB com vírgula decimal em português (1 casa abaixo de 100 MB, inteiro acima).
+pub fn formatar_mb(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb >= 100.0 {
+        format!("{:.0}", mb)
+    } else {
+        format!("{:.1}", mb).replace('.', ",")
+    }
+}
+
+/// Formata quantidade de triângulos em milhões com uma casa decimal e vírgula (`"2,4"`).
+pub fn formatar_milhoes(triangulos: u64) -> String {
+    let decimos = (triangulos + 50_000) / 100_000;
+    let inteiro = decimos / 10;
+    let casa = decimos % 10;
+    if casa == 0 {
+        inteiro.to_string()
+    } else {
+        format!("{inteiro},{casa}")
+    }
+}
+
+/// Aplica a correção B11 (redução de texturas) sobre `cena`, retornando a cena corrigida e a
+/// quantidade de texturas reduzidas.
+fn aplicar_correcao_b11(cena: &CenaImportada) -> (CenaImportada, u64) {
+    let mut regras = RegrasDeInspecao::padrao();
+    // Primeiro tenta com os limites padrão do B11 (lado > 4096 px ou > 8 MiB).
+    let laudo_b11 = Laudo {
+        versao_das_regras: regras.versao,
+        mm_por_unidade: cena.mm_por_unidade,
+        achados: vec![Achado {
+            codigo: Codigo::B11,
+            gravidade: Gravidade::Atencao,
+            parte: None,
+            quantidade: 1,
+            medida: None,
+            correcao: Correcao::Automatica,
+            dados_extras: None,
+        }],
+        resumo: ResumoDoLaudo::default(),
+    };
+    let (corrigida, feitas) = inspecao::corrigir(cena, &laudo_b11, &regras);
+    let reduzidas = feitas
+        .iter()
+        .filter(|f| f.codigo == Codigo::B11)
+        .map(|f| f.quantidade)
+        .sum::<u64>();
+    if reduzidas > 0 {
+        return (corrigida, reduzidas);
+    }
+
+    // Se nenhuma textura passou de 4096 px, mas há texturas maiores que 2048 px, aplica o mesmo
+    // motor B11 com limiar igual ao tamanho reduzido (2048 px).
+    regras.lado_max_px = regras.lado_reduzido_px;
+    let (corrigida2, feitas2) = inspecao::corrigir(cena, &laudo_b11, &regras);
+    let reduzidas2 = feitas2
+        .iter()
+        .filter(|f| f.codigo == Codigo::B11)
+        .map(|f| f.quantidade)
+        .sum::<u64>();
+    (corrigida2, reduzidas2)
+}
+
+impl Sessao {
+    /// Calcula (com cache por geração do histórico) o peso atual do projeto.
+    pub fn peso_do_projeto(&self) -> PesoDoProjeto {
+        peso_do_projeto(self)
+    }
+
+    /// Seleciona no projeto os blocos informados (substituindo a seleção atual). Devolve quantos
+    /// blocos válidos foram selecionados.
+    pub fn selecionar_blocos(&mut self, objetos: &[Id<ObjetoMalha>]) -> usize {
+        let validos: Vec<Id<ObjetoMalha>> = objetos
+            .iter()
+            .copied()
+            .filter(|&id| self.projeto().malhas().contem(id))
+            .collect();
+        if validos.is_empty() {
+            return 0;
+        }
+        let itens: Vec<Item> = validos.iter().copied().map(Item::Decoracao).collect();
+        self.substituir_selecao_por_itens(itens);
+        let qtd = validos.len();
+        if qtd == 1 {
+            if let Some(obj) = self.projeto().obter(validos[0]) {
+                self.definir_mensagem(format!("Selecionado: {}", obj.nome));
+            }
+        } else {
+            self.definir_mensagem(format!("Selecionados: {qtd} blocos"));
+        }
+        qtd
+    }
+
+    /// Exclui um bloco importado do projeto, numa transação desfazível que também limpa recursos
+    /// órfãos (voltando tudo intacto ao desfazer).
+    pub fn excluir_bloco(&mut self, objeto: Id<ObjetoMalha>) -> Result<(), ErroQuarentena> {
+        self.excluir_blocos(&[objeto]).map(|_| ())
+    }
+
+    /// Exclui um conjunto de blocos importados (por exemplo, todas as cópias de um grupo no painel
+    /// "Peso do projeto") numa única transação desfazível.
+    pub fn excluir_blocos(&mut self, objetos: &[Id<ObjetoMalha>]) -> Result<usize, ErroQuarentena> {
+        if self.somente_leitura() {
+            return Err(ErroQuarentena::SomenteLeitura);
+        }
+        let mut ids: Vec<Id<ObjetoMalha>> = objetos
+            .iter()
+            .copied()
+            .filter(|&id| self.projeto().malhas().contem(id))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() {
+            return Err(ErroQuarentena::Inexistente);
+        }
+
+        let primeiro_nome = self
+            .projeto()
+            .obter(ids[0])
+            .map(|m| m.nome.clone())
+            .unwrap_or_else(|| "bloco".to_owned());
+        let titulo = if ids.len() == 1 {
+            format!("Excluir {primeiro_nome}")
+        } else {
+            format!("Excluir {} cópias de {primeiro_nome}", ids.len())
+        };
+
+        let mut recursos_candidatos: BTreeSet<Id<Recurso>> = BTreeSet::new();
+        for &id in &ids {
+            if let Some(m) = self.projeto().obter(id) {
+                recursos_candidatos.insert(m.recurso);
+                if let Some(orig) = m.recurso_original {
+                    recursos_candidatos.insert(orig);
+                }
+            }
+        }
+
+        let ids_tx = ids.clone();
+        let candidatos_tx: Vec<Id<Recurso>> = recursos_candidatos.into_iter().collect();
+        let ((), registro) = self
+            .executar_transacao_peso(&titulo, move |tx| {
+                for &id in &ids_tx {
+                    tx.remover(id)?;
+                }
+                for id_rec in candidatos_tx {
+                    let projeto = tx.projeto();
+                    let citado_por_imagem = projeto.materiais().iter().any(|(_, m)| {
+                        m.textura == Some(id_rec)
+                            || m.aparencia
+                                .as_ref()
+                                .and_then(|a| a.mapas.as_ref())
+                                .is_some_and(|mapas| {
+                                    mapas.relevo == Some(id_rec) || mapas.rugosidade == Some(id_rec)
+                                })
+                    });
+                    let citado_por_malha = projeto
+                        .malhas()
+                        .iter()
+                        .any(|(_, m)| m.recurso == id_rec || m.recurso_original == Some(id_rec));
+                    if !citado_por_imagem && !citado_por_malha && projeto.recursos().contem(id_rec)
+                    {
+                        tx.remover(id_rec)?;
+                    }
+                }
+                Ok(())
+            })
+            .map_err(ErroQuarentena::Projeto)?;
+
+        self.finalizar_transacao_peso(registro, &ids);
+        self.definir_mensagem(if ids.len() == 1 {
+            format!("Excluído: {primeiro_nome}")
+        } else {
+            format!("Excluídas {} cópias de {primeiro_nome}", ids.len())
+        });
+        Ok(ids.len())
+    }
+
+    /// Aplica a correção B11 do Q2 nas texturas de um bloco importado, regrava a versão limpa em
+    /// GLB pelo Q3 e troca o recurso do bloco (guardando `recurso_original` pela Decisão 1, já que
+    /// B11 altera o aspecto visual), tudo numa operação desfazível.
+    pub fn reduzir_texturas_do_bloco(
+        &mut self,
+        objeto: Id<ObjetoMalha>,
+    ) -> Result<ResultadoReducaoTexturas, ErroQuarentena> {
+        let atual = self
+            .projeto()
+            .obter(objeto)
+            .ok_or(ErroQuarentena::Inexistente)?;
+        let recurso = atual.recurso;
+        self.reduzir_texturas_dos_objetos(recurso, &[objeto])
+    }
+
+    /// Aplica a correção B11 em todas as cópias que compartilham `recurso`, numa única transação
+    /// desfazível, preservando `recurso_original` pela Decisão 1.
+    pub fn reduzir_texturas_do_recurso(
+        &mut self,
+        recurso: Id<Recurso>,
+    ) -> Result<ResultadoReducaoTexturas, ErroQuarentena> {
+        let objetos: Vec<Id<ObjetoMalha>> = self
+            .projeto()
+            .malhas()
+            .iter()
+            .filter(|(_, m)| m.recurso == recurso)
+            .map(|(id, _)| id)
+            .collect();
+        if objetos.is_empty() {
+            return Err(ErroQuarentena::Inexistente);
+        }
+        self.reduzir_texturas_dos_objetos(recurso, &objetos)
+    }
+
+    fn reduzir_texturas_dos_objetos(
+        &mut self,
+        recurso_antigo: Id<Recurso>,
+        objetos: &[Id<ObjetoMalha>],
+    ) -> Result<ResultadoReducaoTexturas, ErroQuarentena> {
+        if self.somente_leitura() {
+            return Err(ErroQuarentena::SomenteLeitura);
+        }
+        if objetos.is_empty() {
+            return Err(ErroQuarentena::Inexistente);
+        }
+        let primeiro = self
+            .projeto()
+            .obter(objetos[0])
+            .ok_or(ErroQuarentena::Inexistente)?
+            .clone();
+        let cena_original = self
+            .cenas_importadas()
+            .get(&ChaveCena::do_objeto(&primeiro))
+            .ok_or_else(|| {
+                ErroQuarentena::Invalido(
+                    "o modelo deste bloco não está carregado na sessão".to_owned(),
+                )
+            })?
+            .clone();
+
+        let regras = RegrasDeInspecao::padrao();
+        let (bytes_textura_antes, _) = inspecionar_texturas_da_cena(&cena_original, &regras);
+        let (cena_corrigida, texturas_reduzidas) = aplicar_correcao_b11(&cena_original);
+        if texturas_reduzidas == 0 {
+            return Err(ErroQuarentena::Invalido(
+                "Este bloco não tem texturas acima do limite para reduzir.".to_owned(),
+            ));
+        }
+
+        // Regrava a versão limpa em GLB compacto e determinístico (Q3).
+        let glb_bytes = importador::escrita_glb::escrever_glb(&cena_corrigida)
+            .map_err(|e| ErroQuarentena::Invalido(e.to_string()))?;
+        let cena_limpa = crate::leitura_de_modelo::ler(
+            Formato::Glb,
+            &glb_bytes,
+            &SemRecursos,
+            &Opcoes::default(),
+            &importador::Acompanhamento::default(),
+        )
+        .map_err(|e| ErroQuarentena::Invalido(format!("erro ao reler GLB limpo: {e}")))?;
+        let (bytes_textura_depois, _) = inspecionar_texturas_da_cena(&cena_limpa, &regras);
+
+        let hash = hash_sha256(&glb_bytes);
+        let nome_base = self
+            .projeto()
+            .obter(recurso_antigo)
+            .and_then(|r| {
+                std::path::Path::new(&r.nome_original)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_owned)
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| primeiro.nome.clone());
+        let nome_glb = format!("{nome_base}.glb");
+
+        // Reexamina a cena limpa para gravar o laudo atualizado.
+        let novo_laudo = inspecao::inspecionar(&cena_limpa, &regras);
+        let nova_chave = ChaveDoLaudo {
+            hash_recurso: hash.clone(),
+            mm_por_unidade: cena_limpa.mm_por_unidade,
+            versao_regras: regras.versao,
+        };
+
+        // Guarda os bytes do novo recurso GLB e do novo laudo na sessão antes da transação.
+        self.registrar_arquivo_de_recurso(
+            hash.clone(),
+            ArquivosDoRecurso {
+                nome_arquivo: nome_glb.clone(),
+                extensao_do_formato: "glb".to_owned(),
+                principal: glb_bytes.into(),
+                externos: BTreeMap::new(),
+            },
+        );
+        let _ = self.registrar_laudo(&nova_chave, &novo_laudo);
+
+        // Se já existir recurso igual na tabela, reutiliza; senão cria dentro da transação.
+        let recurso_existente = self
+            .projeto()
+            .recursos()
+            .iter()
+            .find(|(_, r)| r.hash == hash && r.extensao == "glb")
+            .map(|(id, _)| id);
+
+        let titulo = if objetos.len() == 1 {
+            format!("Reduzir texturas de {}", primeiro.nome)
+        } else {
+            format!(
+                "Reduzir texturas de {} ({} cópias)",
+                primeiro.nome,
+                objetos.len()
+            )
+        };
+        let nome_original_tx = nome_glb;
+        let hash_tx = hash;
+        let objetos_vec = objetos.to_vec();
+
+        let (novo_recurso, copias_atualizadas) =
+            self.passo_unico(|sessao| -> Result<(Id<Recurso>, usize), ErroQuarentena> {
+                let id_novo = match recurso_existente {
+                    Some(id) => id,
+                    None => {
+                        let (id_rec, registro) = sessao
+                            .executar_transacao_peso(&titulo, move |tx| {
+                                Ok(tx.inserir(Recurso {
+                                    nome_original: nome_original_tx.clone(),
+                                    extensao: "glb".to_owned(),
+                                    hash: hash_tx.clone(),
+                                }))
+                            })
+                            .map_err(ErroQuarentena::Projeto)?;
+                        sessao.finalizar_transacao_peso_sem_deselecionar(registro);
+                        id_rec
+                    }
+                };
+
+                // Registra a cena limpa na sessão antes de trocar o recurso das cópias.
+                sessao.registrar_cena_importada(ChaveCena::nova(id_novo, None), cena_limpa);
+
+                let mut atualizadas = 0usize;
+                for &id_obj in &objetos_vec {
+                    sessao.trocar_recurso_preservando_original(
+                        id_obj,
+                        id_novo,
+                        Some(nova_chave.clone()),
+                    )?;
+                    atualizadas += 1;
+                }
+                Ok((id_novo, atualizadas))
+            })?;
+
+        self.definir_mensagem(format!(
+            "Texturas reduzidas em {}: {} {}",
+            primeiro.nome,
+            texturas_reduzidas,
+            if texturas_reduzidas == 1 {
+                "imagem"
+            } else {
+                "imagens"
+            }
+        ));
+
+        Ok(ResultadoReducaoTexturas {
+            novo_recurso,
+            texturas_reduzidas,
+            copias_atualizadas,
+            bytes_textura_antes,
+            bytes_textura_depois,
+        })
+    }
+}

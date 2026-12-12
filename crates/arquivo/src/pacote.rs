@@ -39,6 +39,8 @@ pub const PASTA_DESENHOS: &str = "desenhos/";
 pub const NOME_MINIATURA: &str = "miniatura.png";
 /// Prefixo das entradas de recurso (`recursos/<hash>.<ext>`).
 pub const PASTA_RECURSOS: &str = "recursos/";
+/// Prefixo das entradas de laudo (`laudos/<hash>-<mm_por_unidade>-v<versao>.json`).
+pub const PASTA_LAUDOS: &str = "laudos/";
 
 /// Uma entrada do pacote: nome (com `/` como separador) e conteúdo.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,6 +274,11 @@ pub struct Pacote {
     /// da tabela. Não estão em `recursos` (não são carregados nem regravados) e não contam como
     /// ausentes ([`recursos_ausentes`](Self::recursos_ausentes)).
     pub recursos_corrompidos: Vec<String>,
+    /// Laudos de inspeção guardados em `laudos/<hash>-<mm_por_unidade>-v<versao>.json`, como bytes
+    /// JSON opacos (este pacote não depende de `inspecao`). Ao abrir, só entram os citados por
+    /// algum `ObjetoMalha::laudo` — laudo citado ausente no pacote não é erro; ao gravar, só são
+    /// gravados os citados.
+    pub laudos: BTreeMap<String, Vec<u8>>,
 }
 
 impl Pacote {
@@ -282,6 +289,7 @@ impl Pacote {
             &self.projeto,
             self.miniatura.as_deref(),
             &self.recursos,
+            &self.laudos,
         )
     }
 
@@ -355,6 +363,7 @@ impl Pacote {
         let mut desenhos = Map::new();
         let mut miniatura = None;
         let mut recursos_brutos = Vec::new();
+        let mut laudos_brutos = Vec::new();
         for (nome, bytes) in por_nome {
             if let Some(resto) = nome.strip_prefix(PASTA_DESENHOS) {
                 let id =
@@ -368,6 +377,8 @@ impl Pacote {
                 desenhos.insert(id.to_owned(), valor);
             } else if let Some(resto) = nome.strip_prefix(PASTA_RECURSOS) {
                 recursos_brutos.push((resto.to_owned(), bytes));
+            } else if let Some(resto) = nome.strip_prefix(PASTA_LAUDOS) {
+                laudos_brutos.push((resto.to_owned(), bytes));
             } else if nome == NOME_MINIATURA {
                 miniatura = Some(bytes);
             }
@@ -411,12 +422,14 @@ impl Pacote {
                 detalhe: e.to_string(),
             })?;
         let (recursos, recursos_corrompidos) = conferir_recursos(&projeto, recursos_brutos)?;
+        let laudos = filtrar_laudos(&projeto, laudos_brutos);
         Ok(Pacote {
             manifesto,
             projeto,
             miniatura,
             recursos,
             recursos_corrompidos,
+            laudos,
         })
     }
 
@@ -433,6 +446,38 @@ impl Pacote {
             })
             .collect()
     }
+
+    /// Nomes dos laudos citados por algum `ObjetoMalha::laudo` que não vieram no pacote. Não é
+    /// erro ao abrir: a sessão reexamina esses objetos em segundo plano.
+    pub fn laudos_ausentes(&self) -> Vec<String> {
+        let mut ausentes = Vec::new();
+        for (_, m) in self.projeto.malhas().iter() {
+            if let Some(chave) = &m.laudo {
+                let nome = chave.nome_arquivo();
+                if !self.laudos.contains_key(&nome) && !ausentes.contains(&nome) {
+                    ausentes.push(nome);
+                }
+            }
+        }
+        ausentes
+    }
+}
+
+/// Fica só com os laudos citados por algum `ObjetoMalha::laudo`. Laudo citado que falta no pacote
+/// não é erro (o objeto abre sem laudo para ser reexaminado); laudo não citado é ignorado.
+fn filtrar_laudos(projeto: &Projeto, brutos: Vec<(String, Vec<u8>)>) -> BTreeMap<String, Vec<u8>> {
+    let citados: HashSet<String> = projeto
+        .malhas()
+        .iter()
+        .filter_map(|(_, m)| m.laudo.as_ref().map(|c| c.nome_arquivo()))
+        .collect();
+    let mut laudos = BTreeMap::new();
+    for (nome, bytes) in brutos {
+        if citados.contains(&nome) {
+            laudos.insert(nome, bytes);
+        }
+    }
+    laudos
 }
 
 /// Os recursos que conferem (por nome) e os nomes dos corrompidos.
@@ -479,7 +524,13 @@ pub fn montar_entradas(
     projeto: &Projeto,
     miniatura: Option<&[u8]>,
     recursos: &BTreeMap<String, Vec<u8>>,
+    laudos: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<Entrada>, ErroPacote> {
+    let laudos_citados: HashSet<String> = projeto
+        .malhas()
+        .iter()
+        .filter_map(|(_, m)| m.laudo.as_ref().map(|c| c.nome_arquivo()))
+        .collect();
     let citados: HashSet<String> = projeto
         .recursos()
         .iter()
@@ -523,6 +574,18 @@ pub fn montar_entradas(
     // Só os recursos que a tabela cita: o que nenhuma linha cita não é regravado.
     for (nome, bytes) in recursos.iter().filter(|(nome, _)| citados.contains(*nome)) {
         let nome = format!("{PASTA_RECURSOS}{nome}");
+        validar_nome(&nome)?;
+        entradas.push(Entrada {
+            nome,
+            bytes: bytes.clone(),
+        });
+    }
+    // Só os laudos citados por algum ObjetoMalha::laudo: órfãos não são gravados.
+    for (nome, bytes) in laudos
+        .iter()
+        .filter(|(nome, _)| laudos_citados.contains(*nome))
+    {
+        let nome = format!("{PASTA_LAUDOS}{nome}");
         validar_nome(&nome)?;
         entradas.push(Entrada {
             nome,

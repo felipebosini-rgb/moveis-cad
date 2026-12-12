@@ -1979,7 +1979,11 @@ fn movel_selecionado(sessao: &Sessao) -> Option<Id<Movel>> {
         let este = match item {
             Item::Movel(m) => m,
             Item::Chapa(c) => projeto.obter(c)?.movel,
-            Item::Decoracao(_) | Item::Pilar(_) | Item::Viga(_) | Item::Laje(_) => return None,
+            Item::Decoracao(_)
+            | Item::Luminaria(_)
+            | Item::Pilar(_)
+            | Item::Viga(_)
+            | Item::Laje(_) => return None,
         };
         match dono {
             None => dono = Some(este),

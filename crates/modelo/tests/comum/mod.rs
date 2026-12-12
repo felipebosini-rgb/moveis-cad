@@ -72,10 +72,10 @@ pub fn projeto_v6_para_v7(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v7_para_v16(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 7, "não é um projeto v7");
     v["meta"]["versao_formato"] = serde_json::json!(8);
-    projeto_v18_para_v19(projeto_v17_para_v18(projeto_v16_para_v17(
-        projeto_v15_para_v16(projeto_v14_para_v15(projeto_v13_para_v14(
-            projeto_v12_para_v13(projeto_v11_para_v12(projeto_v10_para_v11(
-                projeto_v9_para_v10(projeto_v8_para_v9(v)),
+    projeto_v19_para_v20(projeto_v18_para_v19(projeto_v17_para_v18(
+        projeto_v16_para_v17(projeto_v15_para_v16(projeto_v14_para_v15(
+            projeto_v13_para_v14(projeto_v12_para_v13(projeto_v11_para_v12(
+                projeto_v10_para_v11(projeto_v9_para_v10(projeto_v8_para_v9(v))),
             ))),
         ))),
     )))
@@ -161,7 +161,6 @@ pub fn projeto_v15_para_v16(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v16_para_v17(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 16, "não é um projeto v16");
     if let Some(obj) = v.as_object_mut() {
-        obj.entry("lajes").or_insert_with(|| serde_json::json!({}));
         obj.entry("coberturas")
             .or_insert_with(|| serde_json::json!({}));
         obj.entry("escadas")
@@ -185,6 +184,13 @@ pub fn projeto_v17_para_v18(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v18_para_v19(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 18, "não é um projeto v18");
     v["meta"]["versao_formato"] = serde_json::json!(19);
+    v
+}
+
+/// 19 → 20 sobre o JSON de um projeto: campos aditivos de quarentena/laudos e versão 20.
+pub fn projeto_v19_para_v20(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 19, "não é um projeto v19");
+    v["meta"]["versao_formato"] = serde_json::json!(20);
     v
 }
 
@@ -359,8 +365,11 @@ pub fn registro_v14_para_v15(v: serde_json::Value) -> serde_json::Value {
 /// 15 → 16 sobre o JSON de um registro: só a versão de `meta` muda.
 pub fn registro_v15_para_v16(v: serde_json::Value) -> serde_json::Value {
     registro_subir_versao(
-        registro_subir_versao(registro_subir_versao(registro_subir_versao(v, 15), 16), 17),
-        18,
+        registro_subir_versao(
+            registro_subir_versao(registro_subir_versao(registro_subir_versao(v, 15), 16), 17),
+            18,
+        ),
+        19,
     )
 }
 
@@ -1022,6 +1031,12 @@ pub fn objeto_malha() -> ObjetoMalha {
         partes_ocultas: vec![],
         mm_por_unidade: None,
         impressoes_das_partes: vec![],
+        quarentena: None,
+        partes_em_quarentena: Vec::new(),
+        impressoes_das_partes_em_quarentena: Vec::new(),
+        liberado_pela_pessoa: false,
+        recurso_original: None,
+        laudo: None,
     }
 }
 

@@ -16,6 +16,7 @@ fn pacote(projeto: Projeto) -> Pacote {
         miniatura: None,
         recursos: BTreeMap::new(),
         recursos_corrompidos: Vec::new(),
+        laudos: std::collections::BTreeMap::new(),
     }
 }
 

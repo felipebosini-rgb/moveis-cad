@@ -793,9 +793,17 @@ mod testes {
 
         let pasta = Pasta::nova();
         let destino = pasta.arquivo("dois-modelos.axarq");
-        let mut obj_grande = String::from("o grande\nv 0 0 0\nv 100 0 0\nv 0 100 0\n");
-        for _ in 0..80_000 {
-            let _ = writeln!(obj_grande, "f 1 2 3");
+        let mut obj_grande = String::from("o grande\n");
+        let n_tris = 40_000usize;
+        for i in 0..=n_tris {
+            let x = i as f64;
+            let _ = writeln!(obj_grande, "v {x} 0 0\nv {x} 50 0");
+        }
+        for i in 0..n_tris {
+            let a = 2 * i + 1;
+            let b = a + 1;
+            let c = a + 2;
+            let _ = writeln!(obj_grande, "f {a} {b} {c}");
         }
         {
             let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &pasta.cfg());

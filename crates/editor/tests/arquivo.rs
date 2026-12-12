@@ -193,14 +193,12 @@ fn sem_externos_o_recurso_e_o_proprio_arquivo_e_com_externos_e_um_pacote() {
         .map(|(_, r)| r.extensao.clone())
         .collect();
     extensoes.sort();
-    assert_eq!(extensoes, vec!["axmod".to_string(), "obj".to_string()]);
+    // No Q5, toda importação gera versão limpa .glb autocontida.
+    assert_eq!(extensoes, vec!["glb".to_string(), "glb".to_string()]);
     assert_eq!(EXTENSAO_PACOTE, "axmod");
-    let simples = s
-        .arquivos_dos_recursos()
-        .values()
-        .find(|a| a.externos.is_empty())
-        .unwrap();
-    assert_eq!(&*simples.conteudo_no_arquivo(), OBJ_SIMPLES.as_bytes());
+    let simples = s.arquivos_dos_recursos().values().next().unwrap();
+    assert!(simples.externos.is_empty());
+    assert!(simples.conteudo_no_arquivo().starts_with(b"glTF"));
 }
 
 #[test]
@@ -246,18 +244,14 @@ fn textura_externa_do_obj_vai_ao_pacote_e_reabrir_mostra_a_mesma_imagem() {
     let mut s = Sessao::nova();
     s.importar_decoracao(OBJ_COM_MTL.as_bytes(), "com.obj", &fonte)
         .unwrap();
-    let externos = &s
+    // Na versão limpa .glb, a textura externa é embutida no próprio GLB (sem externos soltos).
+    let arq = s
         .arquivos_dos_recursos()
         .values()
         .next()
-        .expect("um recurso")
-        .externos;
-    assert!(
-        externos.contains_key("madeira.jpg"),
-        "{:?}",
-        externos.keys()
-    );
-    assert_eq!(externos["madeira.jpg"], IMAGEM_JPEG);
+        .expect("um recurso");
+    assert!(arq.externos.is_empty());
+    assert!(arq.conteudo_no_arquivo().starts_with(b"glTF"));
 
     let projeto = s.projeto().clone();
     let recursos = recursos_do_arquivo(&s);

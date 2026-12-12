@@ -217,6 +217,285 @@ pub struct ResultadoDaImportacao {
     pub chapas: Vec<Id<modelo::Chapa>>,
 }
 
+/// Aviso exibido quando o exame automático falha por erro interno e o bloco entra isolado (`B00`).
+pub const AVISO_FALHA_EXAME: &str = "Não foi possível examinar este bloco";
+
+/// Resposta da pessoa para um achado que pede confirmação (`Correcao::PedeConfirmacao`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RespostaDeDecisao {
+    Pendente,
+    Aplicar,
+    Manter,
+}
+
+/// Uma decisão obrigatória vinculada a um achado do laudo (`B06`, `B17` ou `B12`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecisaoObrigatoria {
+    /// Índice do achado correspondente em [`inspecao::Laudo::achados`].
+    pub indice_achado: usize,
+    pub codigo: inspecao::Codigo,
+    pub parte: Option<ParteDaMalha>,
+    pub resposta: RespostaDeDecisao,
+}
+
+/// Estado resumido exibido na faixa "Saúde do bloco" no topo da tela de importação.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EstadoDeSaude {
+    Saudavel,
+    Corrigido { quantidade: usize },
+    PrecisaDecisao { quantidade: usize },
+    VaiEntrarIsolado,
+}
+
+/// Resultado interno do exame, correção e escrita/releitura da versão limpa.
+#[derive(Clone, Debug)]
+pub(crate) struct SaidaDoExame {
+    pub cena_limpa: Cena,
+    pub cena_corrigida: Cena,
+    pub bytes_limpos: Vec<u8>,
+    pub laudo: Option<inspecao::Laudo>,
+    pub correcoes: Vec<inspecao::CorrecaoFeita>,
+    pub falha_exame: bool,
+    pub quarentena_codigos: Vec<String>,
+    pub partes_em_quarentena: Vec<ParteDaMalha>,
+}
+
+fn determinante_3x3(m: &[f64; 16]) -> f64 {
+    m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9])
+        + m[8] * (m[1] * m[6] - m[2] * m[5])
+}
+
+fn total_triangulos_visiveis(cena: &Cena) -> usize {
+    let mut oculto = vec![false; cena.nos.len()];
+    for (i, no) in cena.nos.iter().enumerate() {
+        let pai_oculto = no.pai.and_then(|p| oculto.get(p).copied()).unwrap_or(false);
+        let este_oculto = no
+            .extras
+            .as_ref()
+            .and_then(|e| e.get("skp"))
+            .and_then(|s| s.get("visivel"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(false);
+        oculto[i] = pai_oculto || este_oculto;
+    }
+    cena.nos
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !oculto[*i])
+        .filter_map(|(_, no)| no.malha.and_then(|m| cena.malhas.get(m)))
+        .map(|m| m.triangulos.len())
+        .sum()
+}
+
+fn sobra_b01_na_cena(cena: &Cena) -> bool {
+    let tem_ocorrencia = cena.ocorrencias.iter().any(|o| {
+        matches!(
+            o.codigo,
+            importador::CodigoDeOcorrencia::VerticeNaoFinito
+                | importador::CodigoDeOcorrencia::MatrizNaoFinita
+        )
+    });
+    if tem_ocorrencia {
+        return true;
+    }
+    for no in &cena.nos {
+        if no.matriz_global.iter().any(|v| !v.is_finite()) {
+            return true;
+        }
+    }
+    for malha in &cena.malhas {
+        for tri in &malha.triangulos {
+            if tri
+                .posicoes
+                .iter()
+                .any(|p| p.iter().any(|c| !c.is_finite()))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn calcular_quarentena(
+    laudo: Option<&inspecao::Laudo>,
+    correcoes: &[inspecao::CorrecaoFeita],
+    falha_exame: bool,
+    cena_limpa: &Cena,
+) -> (Vec<String>, Vec<ParteDaMalha>) {
+    if falha_exame {
+        return (vec!["B00".to_owned()], Vec::new());
+    }
+    let Some(laudo) = laudo else {
+        return (Vec::new(), Vec::new());
+    };
+    let corrigidos: BTreeSet<inspecao::Codigo> = correcoes.iter().map(|c| c.codigo).collect();
+    let mut codigos: BTreeSet<String> = BTreeSet::new();
+    let mut partes: BTreeSet<ParteDaMalha> = BTreeSet::new();
+    let mut tem_b05a = false;
+
+    for a in &laudo.achados {
+        let nao_corrigido =
+            a.correcao != inspecao::Correcao::Automatica || !corrigidos.contains(&a.codigo);
+        if a.gravidade == inspecao::Gravidade::Bloqueante && nao_corrigido {
+            codigos.insert(a.codigo.rotulo().to_owned());
+        }
+        if matches!(
+            a.gravidade,
+            inspecao::Gravidade::Grave | inspecao::Gravidade::Bloqueante
+        ) && a.correcao == inspecao::Correcao::Nenhuma
+        {
+            if a.codigo == inspecao::Codigo::B05a {
+                tem_b05a = true;
+            } else if let Some(parte) = a.parte
+                && parte.no < cena_limpa.nos.len()
+            {
+                partes.insert(parte);
+            }
+        }
+    }
+
+    if total_triangulos_visiveis(cena_limpa) == 0 {
+        codigos.insert("B16".to_owned());
+    }
+    if laudo
+        .achados
+        .iter()
+        .any(|a| a.codigo == inspecao::Codigo::B01)
+        && sobra_b01_na_cena(cena_limpa)
+    {
+        codigos.insert("B01".to_owned());
+    }
+    if tem_b05a {
+        for (idx_no, no) in cena_limpa.nos.iter().enumerate() {
+            if no.malha.is_some() {
+                let det = determinante_3x3(&no.matriz_global);
+                if det.is_finite() && det.abs() < 1e-12 {
+                    partes.insert(ParteDaMalha {
+                        no: idx_no,
+                        corpo: None,
+                    });
+                }
+            }
+        }
+    }
+
+    (codigos.into_iter().collect(), partes.into_iter().collect())
+}
+
+fn extrair_decisoes(laudo: Option<&inspecao::Laudo>) -> Vec<DecisaoObrigatoria> {
+    let Some(laudo) = laudo else {
+        return Vec::new();
+    };
+    laudo
+        .achados
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.correcao == inspecao::Correcao::PedeConfirmacao)
+        .map(|(indice_achado, a)| DecisaoObrigatoria {
+            indice_achado,
+            codigo: a.codigo,
+            parte: a.parte,
+            resposta: RespostaDeDecisao::Pendente,
+        })
+        .collect()
+}
+
+/// Executa o exame (70%–85%), correção + versão limpa GLB + releitura (85%–100%), com proteção
+/// contra pânico no examinador (`B00`) e checagem de cancelamento em todas as fases.
+pub(crate) fn examinar_e_limpar_com<F>(
+    cena_lida: Cena,
+    regras: &inspecao::RegrasDeInspecao,
+    acomp: &Acompanhamento,
+    examinador: F,
+) -> Result<SaidaDoExame, ErroImportar>
+where
+    F: FnOnce(
+        &Cena,
+        &[importador::Ocorrencia],
+        &inspecao::RegrasDeInspecao,
+        &Acompanhamento,
+    ) -> inspecao::Laudo,
+{
+    if acomp.cancelado() {
+        return Err(ErroImportar::Arquivo(importador::ErroImportacao::Cancelado));
+    }
+
+    // Fase 2: exame (70% a 85%).
+    acomp.trecho(0.70, 0.85);
+    acomp.etapa("Examinando o bloco", 0);
+    let resultado_exame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        examinador(&cena_lida, &cena_lida.ocorrencias, regras, acomp)
+    }));
+    if acomp.cancelado() {
+        return Err(ErroImportar::Arquivo(importador::ErroImportacao::Cancelado));
+    }
+    let (laudo, falha_exame) = match resultado_exame {
+        Ok(l) => (Some(l), false),
+        Err(_) => (None, true),
+    };
+
+    // Fase 3: correção, escrita da versão limpa e releitura (85% a 100%).
+    acomp.trecho(0.85, 1.0);
+    acomp.etapa("Corrigindo e gerando versão limpa", 3);
+    acomp.avancar(0);
+
+    let (cena_corrigida, correcoes) = match &laudo {
+        Some(l) => inspecao::corrigir(&cena_lida, l, regras),
+        None => (cena_lida.clone(), Vec::new()),
+    };
+    if acomp.cancelado() {
+        return Err(ErroImportar::Arquivo(importador::ErroImportacao::Cancelado));
+    }
+    acomp.avancar(1);
+
+    let bytes_limpos = importador::escrita_glb::escrever_glb(&cena_corrigida)
+        .map_err(|e| ErroImportar::EscritaVersaoLimpa(e.to_string()))?;
+    if acomp.cancelado() {
+        return Err(ErroImportar::Arquivo(importador::ErroImportacao::Cancelado));
+    }
+    acomp.avancar(2);
+
+    let cena_limpa = crate::leitura_de_modelo::ler_com_prazo(
+        Formato::Glb,
+        &bytes_limpos,
+        &importador::recursos::SemRecursos,
+        &opcoes_de_leitura(Formato::Glb, None),
+        acomp,
+        std::time::Duration::MAX,
+    )
+    .map_err(|e| match e {
+        importador::ErroImportacao::Cancelado => ErroImportar::Arquivo(e),
+        outro => ErroImportar::EscritaVersaoLimpa(outro.to_string()),
+    })?;
+    if acomp.cancelado() {
+        return Err(ErroImportar::Arquivo(importador::ErroImportacao::Cancelado));
+    }
+    acomp.avancar(3);
+
+    let (quarentena_codigos, partes_em_quarentena) =
+        calcular_quarentena(laudo.as_ref(), &correcoes, falha_exame, &cena_limpa);
+
+    Ok(SaidaDoExame {
+        cena_limpa,
+        cena_corrigida,
+        bytes_limpos,
+        laudo,
+        correcoes,
+        falha_exame,
+        quarentena_codigos,
+        partes_em_quarentena,
+    })
+}
+
+pub(crate) fn examinar_e_limpar(
+    cena_lida: Cena,
+    regras: &inspecao::RegrasDeInspecao,
+    acomp: &Acompanhamento,
+) -> Result<SaidaDoExame, ErroImportar> {
+    examinar_e_limpar_com(cena_lida, regras, acomp, inspecao::inspecionar_acompanhado)
+}
+
 /// A prévia 3D do modelo inteiro: uma cena com um objeto por parte, na ordem de
 /// [`PreviaDoModelo::partes`] (o id do objeto é a posição mais um).
 #[derive(Clone, Debug)]
@@ -274,13 +553,43 @@ fn separar_milhares(n: usize) -> String {
     texto
 }
 
-/// Um modelo lido e medido, à espera da confirmação da pessoa. Não mexe no projeto.
+/// Um modelo lido, examinado, corrigido e medido, à espera da confirmação da pessoa.
+/// Não mexe no projeto até [`crate::Sessao::confirmar_importacao`].
 #[derive(Clone, Debug)]
 pub struct Importacao {
+    /// Arquivo original lido (guardado como `recurso_original` apenas se alguma correção
+    /// mudou o visual, e usado para reler ao trocar a unidade).
     arquivos: ArquivosDoRecurso,
+    /// Versão limpa `.glb` produzida pelo escritor Q3.
+    arquivos_limpos: ArquivosDoRecurso,
+    /// SHA-256 do arquivo principal original (para reaproveitar versão limpa e laudo ao reimportar).
+    hash_original: String,
     nome: String,
     formato: Formato,
+    /// Cena relida a partir da versão limpa `.glb` (base para árvore, sugestões e prévia).
     cena: Cena,
+    /// Cena após correções automáticas (antes da escrita GLB), usada para aplicar B17 sem reler.
+    cena_corrigida: Cena,
+    /// Se o arquivo original informava a unidade (preservado após a releitura do GLB limpo).
+    unidade_informada_original: bool,
+    /// Unidade em mm/unidade do arquivo original (preservada após a releitura do GLB limpo).
+    mm_por_unidade_original: f64,
+    /// Fator de escala extra aplicado por decisão B06 em formatos com unidade fixa.
+    escala_extra_b06: f64,
+    /// Laudo do exame (`None` somente se o exame falhou internamente).
+    laudo: Option<inspecao::Laudo>,
+    /// Correções automáticas aplicadas nesta importação.
+    correcoes: Vec<inspecao::CorrecaoFeita>,
+    /// `true` quando o exame falhou/panicou: bloco entra em quarentena (`B00`) sem laudo.
+    falha_exame: bool,
+    /// Códigos de quarentena do bloco inteiro (ordenados e sem repetição).
+    quarentena_codigos: Vec<String>,
+    /// Partes com achado Grave/Bloqueante sem correção (índices válidos na `cena` limpa).
+    partes_em_quarentena: Vec<ParteDaMalha>,
+    /// Decisões obrigatórias (`B06`, `B17`, `B12`) que precisam ser respondidas antes de confirmar.
+    decisoes: Vec<DecisaoObrigatoria>,
+    /// `true` quando a versão limpa e o laudo foram reaproveitados de importação anterior (mesmo SHA-256).
+    reaproveitado: bool,
     limites: LimitesDeEspessura,
     /// A caixa do modelo no mundo, calculada uma vez por leitura (em `nova` e a cada troca de
     /// unidade): refazê-la custa uma malha inteira (soldagem e arestas), e a tela a consulta a
@@ -293,6 +602,7 @@ pub struct Importacao {
 }
 
 impl Importacao {
+    #[cfg(test)]
     pub(crate) fn nova(
         arquivos: ArquivosDoRecurso,
         nome: String,
@@ -300,13 +610,78 @@ impl Importacao {
         cena: Cena,
         limites: LimitesDeEspessura,
     ) -> Self {
+        let hash_original = crate::recurso_arquivo::hash_sha256(&arquivos.principal);
+        let unidade_informada_original = cena.unidade_informada;
+        let mm_por_unidade_original = cena.mm_por_unidade;
+        let arquivos_limpos = arquivos.clone();
+        let cena_corrigida = cena.clone();
         let sugestoes = criar_sugestoes(&cena, limites);
         let caixa = caixa_da_decoracao(&cena);
         Importacao {
             arquivos,
+            arquivos_limpos,
+            hash_original,
             nome,
             formato,
             cena,
+            cena_corrigida,
+            unidade_informada_original,
+            mm_por_unidade_original,
+            escala_extra_b06: 1.0,
+            laudo: None,
+            correcoes: Vec::new(),
+            falha_exame: false,
+            quarentena_codigos: Vec::new(),
+            partes_em_quarentena: Vec::new(),
+            decisoes: Vec::new(),
+            reaproveitado: false,
+            limites,
+            caixa,
+            sugestoes,
+            escolhas: BTreeMap::new(),
+            avisos_das_escolhas: Vec::new(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn nova_examinada(
+        arquivos_originais: ArquivosDoRecurso,
+        hash_original: String,
+        nome: String,
+        formato: Formato,
+        unidade_informada_original: bool,
+        mm_por_unidade_original: f64,
+        saida: SaidaDoExame,
+        limites: LimitesDeEspessura,
+        reaproveitado: bool,
+    ) -> Self {
+        let arquivos_limpos = ArquivosDoRecurso {
+            nome_arquivo: arquivos_originais.nome_arquivo.clone(),
+            extensao_do_formato: "glb".to_owned(),
+            principal: saida.bytes_limpos.into(),
+            externos: BTreeMap::new(),
+        };
+        let decisoes = extrair_decisoes(saida.laudo.as_ref());
+        let sugestoes = criar_sugestoes(&saida.cena_limpa, limites);
+        let caixa = caixa_da_decoracao(&saida.cena_limpa);
+        Importacao {
+            arquivos: arquivos_originais,
+            arquivos_limpos,
+            hash_original,
+            nome,
+            formato,
+            cena: saida.cena_limpa,
+            cena_corrigida: saida.cena_corrigida,
+            unidade_informada_original,
+            mm_por_unidade_original,
+            escala_extra_b06: 1.0,
+            laudo: saida.laudo,
+            correcoes: saida.correcoes,
+            falha_exame: saida.falha_exame,
+            quarentena_codigos: saida.quarentena_codigos,
+            partes_em_quarentena: saida.partes_em_quarentena,
+            decisoes,
+            reaproveitado,
             limites,
             caixa,
             sugestoes,
@@ -356,13 +731,262 @@ impl Importacao {
         &self.cena
     }
 
+    /// Arquivo original lido (usado como `recurso_original` quando `precisa_guardar_original()`).
     pub(crate) fn arquivos(&self) -> &ArquivosDoRecurso {
         &self.arquivos
     }
 
+    /// Versão limpa `.glb` pronta para ser gravada no projeto.
+    pub(crate) fn arquivos_limpos(&self) -> &ArquivosDoRecurso {
+        &self.arquivos_limpos
+    }
+
+    /// SHA-256 do arquivo original (chave do cache de reimportação).
+    pub fn hash_original(&self) -> &str {
+        &self.hash_original
+    }
+
+    /// Laudo do exame deste bloco (`None` apenas se o exame falhou internamente).
+    pub fn laudo(&self) -> Option<&inspecao::Laudo> {
+        self.laudo.as_ref()
+    }
+
+    /// Correções automáticas aplicadas antes da gravação da versão limpa.
+    pub fn correcoes(&self) -> &[inspecao::CorrecaoFeita] {
+        &self.correcoes
+    }
+
+    /// `true` quando o exame automático falhou/panicou: bloco entra isolado (`B00`) sem laudo.
+    pub fn falha_exame(&self) -> bool {
+        self.falha_exame
+    }
+
+    /// `true` quando alguma correção automática aplicada muda o aspecto visual do bloco
+    /// (Decisão 1: apenas nesses casos o arquivo original é guardado em `recurso_original`).
+    pub fn precisa_guardar_original(&self) -> bool {
+        self.correcoes.iter().any(|c| c.muda_o_visual)
+    }
+
+    /// Códigos que colocam o bloco inteiro em quarentena ao confirmar (`B00`, `B16`, `B01`...).
+    pub fn quarentena_codigos(&self) -> &[String] {
+        &self.quarentena_codigos
+    }
+
+    /// Partes específicas com achado Grave/Bloqueante sem correção (ex.: `B05a`).
+    pub fn partes_em_quarentena(&self) -> &[ParteDaMalha] {
+        &self.partes_em_quarentena
+    }
+
+    /// Decisões obrigatórias (`B06`, `B17`, `B12`) associadas aos achados do laudo.
+    pub fn decisoes(&self) -> &[DecisaoObrigatoria] {
+        &self.decisoes
+    }
+
+    /// Quantas decisões obrigatórias ainda não foram respondidas pela pessoa.
+    pub fn decisoes_pendentes(&self) -> usize {
+        self.decisoes
+            .iter()
+            .filter(|d| d.resposta == RespostaDeDecisao::Pendente)
+            .count()
+    }
+
+    /// A importação só pode ser confirmada quando todas as decisões obrigatórias foram respondidas.
+    pub fn pode_confirmar(&self) -> bool {
+        self.decisoes_pendentes() == 0
+    }
+
+    /// `true` quando a versão limpa e o laudo foram reaproveitados de importação anterior (mesmo SHA-256).
+    pub fn reaproveitado(&self) -> bool {
+        self.reaproveitado
+    }
+
+    /// Estado resumido para a faixa "Saúde do bloco" no topo da tela de importação.
+    pub fn estado_de_saude(&self) -> EstadoDeSaude {
+        if self.falha_exame
+            || !self.quarentena_codigos.is_empty()
+            || !self.partes_em_quarentena.is_empty()
+        {
+            return EstadoDeSaude::VaiEntrarIsolado;
+        }
+        let pendentes = self.decisoes_pendentes();
+        if pendentes > 0 {
+            return EstadoDeSaude::PrecisaDecisao {
+                quantidade: pendentes,
+            };
+        }
+        let corrigidos = self.correcoes.len();
+        if corrigidos > 0 {
+            return EstadoDeSaude::Corrigido {
+                quantidade: corrigidos,
+            };
+        }
+        EstadoDeSaude::Saudavel
+    }
+
+    /// Frase-resumo exibida na faixa "Saúde do bloco".
+    pub fn frase_de_saude(&self) -> String {
+        match self.estado_de_saude() {
+            EstadoDeSaude::Saudavel => "Bloco saudável".to_owned(),
+            EstadoDeSaude::Corrigido { quantidade: 1 } => "1 problema corrigido".to_owned(),
+            EstadoDeSaude::Corrigido { quantidade } => {
+                format!("{quantidade} problemas corrigidos")
+            }
+            EstadoDeSaude::PrecisaDecisao { quantidade: 1 } => {
+                "1 problema precisa da sua decisão".to_owned()
+            }
+            EstadoDeSaude::PrecisaDecisao { quantidade } => {
+                format!("{quantidade} problemas precisam da sua decisão")
+            }
+            EstadoDeSaude::VaiEntrarIsolado => "Este bloco vai entrar isolado".to_owned(),
+        }
+    }
+
+    /// Responde a uma decisão obrigatória (`indice_decisao` em [`Importacao::decisoes`]).
+    ///
+    /// - `B06` com `aplicar = true`: aplica o fator sugerido (relendo com a nova unidade quando
+    ///   o formato permite, ou ajustando a escala) e refaz exame + correção + versão limpa.
+    /// - `B17` com `aplicar = true`: remove os pontos perdidos da cena corrigida, reescreve e
+    ///   relê a versão limpa.
+    /// - `B12` com `aplicar = true`: reservado para Q8c (não libera; use `aplicar = false` para
+    ///   "Manter assim").
+    /// - `aplicar = false`: marca a decisão como "Manter" sem alterar a geometria.
+    pub fn responder_decisao(
+        &mut self,
+        indice_decisao: usize,
+        aplicar: bool,
+    ) -> Result<(), ErroImportar> {
+        let Some(decisao) = self.decisoes.get(indice_decisao).cloned() else {
+            return Ok(());
+        };
+        if !aplicar {
+            self.decisoes[indice_decisao].resposta = RespostaDeDecisao::Manter;
+            return Ok(());
+        }
+        match decisao.codigo {
+            inspecao::Codigo::B06 => {
+                let fator = self
+                    .laudo
+                    .as_ref()
+                    .and_then(|l| l.achados.get(decisao.indice_achado))
+                    .and_then(|a| a.dados_extras.as_ref())
+                    .and_then(|d| d.get("fator_sugerido"))
+                    .and_then(serde_json::Value::as_f64)
+                    .filter(|f| f.is_finite() && *f > 0.0);
+                let Some(fator) = fator else {
+                    self.decisoes[indice_decisao].resposta = RespostaDeDecisao::Manter;
+                    return Ok(());
+                };
+                if self.pode_trocar_unidade() {
+                    let nova_unidade = self.mm_por_unidade_original * fator;
+                    self.definir_unidade(nova_unidade)?;
+                } else {
+                    self.aplicar_escala_b06(fator)?;
+                }
+                Ok(())
+            }
+            inspecao::Codigo::B17 => {
+                let Some(laudo) = self.laudo.as_ref() else {
+                    self.decisoes[indice_decisao].resposta = RespostaDeDecisao::Manter;
+                    return Ok(());
+                };
+                let (cena_sem_perdidos, _removidos) = inspecao::remover_pontos_perdidos_b17(
+                    &self.cena_corrigida,
+                    laudo,
+                    decisao.parte,
+                );
+                let bytes_limpos = importador::escrita_glb::escrever_glb(&cena_sem_perdidos)
+                    .map_err(|e| ErroImportar::EscritaVersaoLimpa(e.to_string()))?;
+                let cena_limpa = crate::leitura_de_modelo::ler_com_prazo(
+                    Formato::Glb,
+                    &bytes_limpos,
+                    &importador::recursos::SemRecursos,
+                    &opcoes_de_leitura(Formato::Glb, None),
+                    &Acompanhamento::default(),
+                    std::time::Duration::MAX,
+                )
+                .map_err(|e| ErroImportar::EscritaVersaoLimpa(e.to_string()))?;
+                self.cena_corrigida = cena_sem_perdidos;
+                self.arquivos_limpos.principal = bytes_limpos.into();
+                let antiga = std::mem::replace(&mut self.cena, cena_limpa);
+                self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
+                self.caixa = caixa_da_decoracao(&self.cena);
+                self.sugestoes = criar_sugestoes(&self.cena, self.limites);
+                self.reaplicar_escolhas();
+                self.decisoes[indice_decisao].resposta = RespostaDeDecisao::Aplicar;
+                Ok(())
+            }
+            inspecao::Codigo::B12 => {
+                // Q8c ("Ver versão mais leve") ainda não existe; botão fica desabilitado na UI.
+                Ok(())
+            }
+            _ => {
+                self.decisoes[indice_decisao].resposta = RespostaDeDecisao::Aplicar;
+                Ok(())
+            }
+        }
+    }
+
+    /// Aplica um fator de escala sugerido pelo `B06` em formatos com unidade fixa (ex.: GLB/SKP),
+    /// refazendo exame, correção e versão limpa.
+    fn aplicar_escala_b06(&mut self, fator: f64) -> Result<(), ErroImportar> {
+        let novo_fator = self.escala_extra_b06 * fator;
+        let mut fonte = RecursosEmMemoria::novo();
+        for (nome, conteudo) in &self.arquivos.externos {
+            fonte = fonte.com(nome, conteudo.clone());
+        }
+        let opcoes = opcoes_de_leitura(self.formato, None);
+        let mut cena_lida = crate::leitura_de_modelo::ler_com_prazo(
+            self.formato,
+            &self.arquivos.principal,
+            &fonte,
+            &opcoes,
+            &Acompanhamento::default(),
+            std::time::Duration::MAX,
+        )
+        .map_err(ErroImportar::Arquivo)?;
+        cena_lida.mm_por_unidade *= novo_fator;
+        let regras = inspecao::RegrasDeInspecao::padrao();
+        let saida = examinar_e_limpar(cena_lida, &regras, &Acompanhamento::default())?;
+        self.escala_extra_b06 = novo_fator;
+        self.atualizar_com_saida(saida);
+        Ok(())
+    }
+
+    fn atualizar_com_saida(&mut self, saida: SaidaDoExame) {
+        self.arquivos_limpos.principal = saida.bytes_limpos.into();
+        self.cena_corrigida = saida.cena_corrigida;
+        self.laudo = saida.laudo;
+        self.correcoes = saida.correcoes;
+        self.falha_exame = saida.falha_exame;
+        self.quarentena_codigos = saida.quarentena_codigos;
+        self.partes_em_quarentena = saida.partes_em_quarentena;
+        self.decisoes = extrair_decisoes(self.laudo.as_ref());
+        self.reaproveitado = false;
+        let antiga = std::mem::replace(&mut self.cena, saida.cena_limpa);
+        self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
+        self.caixa = caixa_da_decoracao(&self.cena);
+        self.sugestoes = criar_sugestoes(&self.cena, self.limites);
+        self.reaplicar_escolhas();
+    }
+
+    pub(crate) fn cena_corrigida(&self) -> &Cena {
+        &self.cena_corrigida
+    }
+
+    pub(crate) fn unidade_informada_original(&self) -> bool {
+        self.unidade_informada_original
+    }
+
+    pub(crate) fn mm_por_unidade_original(&self) -> f64 {
+        self.mm_por_unidade_original
+    }
+
     /// Os avisos do importador, em português (para a faixa recolhível).
     pub fn avisos(&self) -> Vec<String> {
-        let mut avisos = Vec::with_capacity(self.cena.avisos.len() + 1);
+        let mut avisos = Vec::with_capacity(self.cena.avisos.len() + 2);
+        if self.falha_exame {
+            avisos.push(AVISO_FALHA_EXAME.to_owned());
+        }
         if let Some(incompleta) = self.cena.medicao_incompleta {
             avisos.push(aviso_de_medicao_incompleta(incompleta));
         }
@@ -478,7 +1102,7 @@ impl Importacao {
 
     /// Se o arquivo diz a unidade (glTF e Collada); senão vale a que a pessoa escolher.
     pub fn unidade_informada(&self) -> bool {
-        self.cena.unidade_informada
+        self.unidade_informada_original
     }
 
     /// Se a pessoa pode trocar a unidade: só em OBJ, 3DS e FBX, que podem não dizer a unidade
@@ -488,43 +1112,41 @@ impl Importacao {
     /// tela só mostra.
     pub fn pode_trocar_unidade(&self) -> bool {
         matches!(self.formato, Formato::Obj | Formato::TresDs | Formato::Fbx)
-            && !self.cena.unidade_informada
+            && !self.unidade_informada_original
     }
 
     /// A unidade não veio do arquivo, mas é a que o **formato** manda (o Collada sem `<unit>`
     /// vale 1 metro): a tela mostra "1 m, padrão do formato" só para conferir.
     pub fn unidade_e_padrao_do_formato(&self) -> bool {
-        !self.cena.unidade_informada && !self.pode_trocar_unidade()
+        !self.unidade_informada_original && !self.pode_trocar_unidade()
     }
 
-    /// Quantos milímetros vale uma unidade do arquivo, como a cena foi lida.
+    /// Quantos milímetros vale uma unidade do arquivo original, como a cena foi lida.
     pub fn mm_por_unidade(&self) -> f64 {
-        self.cena.mm_por_unidade
+        self.mm_por_unidade_original
     }
 
-    /// A unidade para gravar no `ObjetoMalha`: `Some` quando o arquivo não diz a unidade e a
-    /// unidade lida é diferente da padrão do editor (milímetro). O FBX grava **sempre** a
-    /// unidade que lê (a padrão dele é centímetro, e a releitura não pode depender de qual
-    /// padrão o editor tem). `None` = o arquivo diz a unidade, ou é milímetro fora do FBX.
+    /// A unidade para gravar no `ObjetoMalha`: como a versão limpa gravada é sempre `.glb`
+    /// (metros já declarados pelo glTF 2.0), o recurso limpo dispensa sobrescrita de unidade
+    /// (`None`). Em testes legados que constroem `Importacao::nova` sem versão limpa GLB,
+    /// devolve a unidade escolhida.
     pub fn unidade_escolhida(&self) -> Option<f64> {
         let explicita = matches!(self.formato, Formato::Fbx)
-            || self.cena.mm_por_unidade != MM_POR_UNIDADE_PADRAO;
-        (!self.cena.unidade_informada && explicita).then_some(self.cena.mm_por_unidade)
+            || self.mm_por_unidade_original != MM_POR_UNIDADE_PADRAO;
+        (!self.unidade_informada_original && explicita).then_some(self.mm_por_unidade_original)
     }
 
     /// Nome curto da unidade lida ("mm", "cm", "m", "pol"), se for uma das oferecidas.
     pub fn nome_da_unidade(&self) -> Option<&'static str> {
         UNIDADES
             .iter()
-            .find(|(_, mm)| (mm - self.cena.mm_por_unidade).abs() < 1e-9)
+            .find(|(_, mm)| (mm - self.mm_por_unidade_original).abs() < 1e-9)
             .map(|(nome, _)| *nome)
     }
 
-    /// Troca a unidade e **relê** o arquivo (OBJ e 3DS). As escolhas da pessoa (marcar, girar
-    /// o veio) acompanham o **corpo** (pela [`IdentidadeDaParte`]), e não o índice dele, que
-    /// muda com a unidade. Se um corpo da leitura nova juntar triângulos de corpos antigos com
-    /// escolhas diferentes, ele volta ao padrão e a troca deixa um aviso em
-    /// [`Importacao::avisos_das_escolhas`].
+    /// Troca a unidade e **relê** o arquivo (OBJ, 3DS e FBX), refazendo o exame, as correções e
+    /// a versão limpa. As escolhas da pessoa (marcar, girar o veio) acompanham o **corpo**
+    /// (pela [`IdentidadeDaParte`]), e não o índice dele, que muda com a unidade.
     pub fn definir_unidade(&mut self, mm_por_unidade: f64) -> Result<(), ErroImportar> {
         if !(mm_por_unidade.is_finite() && mm_por_unidade > 0.0) {
             return Err(ErroImportar::UnidadeInvalida);
@@ -532,7 +1154,7 @@ impl Importacao {
         if !self.pode_trocar_unidade() {
             return Err(ErroImportar::UnidadeInformadaNoArquivo);
         }
-        if (mm_por_unidade - self.cena.mm_por_unidade).abs() < f64::EPSILON {
+        if (mm_por_unidade - self.mm_por_unidade_original).abs() < f64::EPSILON {
             return Ok(());
         }
         let mut fonte = RecursosEmMemoria::novo();
@@ -540,7 +1162,7 @@ impl Importacao {
             fonte = fonte.com(nome, conteudo.clone());
         }
         let opcoes = opcoes_de_leitura(self.formato, Some(mm_por_unidade));
-        let cena = crate::leitura_de_modelo::ler_compartilhado(
+        let cena_lida = crate::leitura_de_modelo::ler_compartilhado(
             self.formato,
             std::sync::Arc::clone(&self.arquivos.principal),
             &fonte,
@@ -548,11 +1170,19 @@ impl Importacao {
             &Acompanhamento::default(),
         )
         .map_err(ErroImportar::Arquivo)?;
-        let antiga = std::mem::replace(&mut self.cena, cena);
-        self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
-        self.caixa = caixa_da_decoracao(&self.cena);
-        self.sugestoes = criar_sugestoes(&self.cena, self.limites);
-        self.reaplicar_escolhas();
+        self.mm_por_unidade_original = cena_lida.mm_por_unidade;
+        self.escala_extra_b06 = 1.0;
+        if self.arquivos_limpos.extensao_do_formato == "glb" {
+            let regras = inspecao::RegrasDeInspecao::padrao();
+            let saida = examinar_e_limpar(cena_lida, &regras, &Acompanhamento::default())?;
+            self.atualizar_com_saida(saida);
+        } else {
+            let antiga = std::mem::replace(&mut self.cena, cena_lida);
+            self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
+            self.caixa = caixa_da_decoracao(&self.cena);
+            self.sugestoes = criar_sugestoes(&self.cena, self.limites);
+            self.reaplicar_escolhas();
+        }
         Ok(())
     }
 
@@ -1684,6 +2314,8 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
                 nome: Some("Cinza".into()),
                 cor_base: [0.5, 0.5, 0.5, 1.0],
                 textura_cor_base: None,
+                opacidade: 1.0,
+                vidro: false,
                 extras: None,
             }],
             texturas: Vec::new(),
@@ -1691,6 +2323,7 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
             unidade_informada: true,
             eixo_para_cima: Eixo::Z,
             avisos: Vec::new(),
+            ocorrencias: Vec::new(),
             gerador: None,
             extras: None,
         };

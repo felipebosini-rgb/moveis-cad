@@ -1,0 +1,214 @@
+// Painel "Blocos com problema" (etapa Q6): lista blocos em quarentena inteira, blocos com partes
+// em quarentena e laudos pendentes do exame em segundo plano.
+// Cada item exibe os achados com os 3 textos em português e as quatro ações transacionais:
+// Corrigir, Liberar mesmo assim (com confirmação), Trocar por outro arquivo e Excluir, além de
+// "Pôr luminária aqui" quando há achado B14 no laudo.
+
+import { ScrollView } from "std-widgets.slint";
+import { Paleta, Botao, Dialogo } from "estilo.slint";
+
+export struct ItemBlocoProblemaUi {
+    id: string,
+    nome: string,
+    situacao: string,
+    achados-texto: string,
+    pode-corrigir: bool,
+    tem-luminaria-b14: bool,
+}
+
+export global QuarentenaUi {
+    in-out property <bool> aberto: false;
+    in property <int> total-isolados: 0;
+    in property <string> texto-status: "";
+    in property <string> rodape-selecao-isolada: "";
+    in property <[ItemBlocoProblemaUi]> blocos: [];
+    in property <string> texto-confirmacao-liberar: "O bloco vai aparecer e entrar no render. Se der problema, ele volta para cá.";
+    in-out property <string> id-confirmando-liberar: "";
+    in-out property <string> nome-confirmando-liberar: "";
+    in-out property <string> aviso: "";
+
+    callback abrir();
+    callback fechar();
+    callback corrigir(string);
+    callback confirmar-liberar(string);
+    callback trocar(string);
+    callback excluir(string);
+    callback por-luminaria(string);
+    callback selecionar(string);
+}
+
+export component PainelQuarentena inherits Dialogo {
+    largura: 760px;
+    altura: 560px;
+
+    HorizontalLayout {
+        alignment: space-between;
+        Text {
+            text: "Blocos com problema";
+            font-family: Paleta.titulo;
+            font-size: 22px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+            vertical-alignment: center;
+        }
+        Botao {
+            texto: "Fechar";
+            clicado => {
+                QuarentenaUi.id-confirmando-liberar = "";
+                QuarentenaUi.aberto = false;
+                QuarentenaUi.fechar();
+            }
+        }
+    }
+
+    if QuarentenaUi.aviso != "": Rectangle {
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: #d97706;
+        background: #fffbeb;
+        HorizontalLayout {
+            padding: 10px;
+            Text {
+                text: QuarentenaUi.aviso;
+                font-family: Paleta.sans;
+                font-size: 13px;
+                color: #92400e;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    if QuarentenaUi.id-confirmando-liberar != "": Rectangle {
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: #dc2626;
+        background: #fef2f2;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Text {
+                text: "Liberar \"" + QuarentenaUi.nome-confirmando-liberar + "\" mesmo assim?";
+                font-family: Paleta.sans;
+                font-size: 14px;
+                font-weight: 600;
+                color: #991b1b;
+            }
+            Text {
+                text: QuarentenaUi.texto-confirmacao-liberar;
+                font-family: Paleta.sans;
+                font-size: 13px;
+                color: Paleta.texto;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Botao {
+                    texto: "Liberar mesmo assim";
+                    ativo: true;
+                    clicado => {
+                        QuarentenaUi.confirmar-liberar(QuarentenaUi.id-confirmando-liberar);
+                        QuarentenaUi.id-confirmando-liberar = "";
+                        QuarentenaUi.nome-confirmando-liberar = "";
+                    }
+                }
+                Botao {
+                    texto: "Cancelar";
+                    clicado => {
+                        QuarentenaUi.id-confirmando-liberar = "";
+                        QuarentenaUi.nome-confirmando-liberar = "";
+                    }
+                }
+            }
+        }
+    }
+
+    if QuarentenaUi.blocos.length == 0: VerticalLayout {
+        vertical-stretch: 1;
+        alignment: center;
+        Text {
+            text: "Nenhum bloco em quarentena ou com laudo pendente neste projeto.";
+            font-family: Paleta.sans;
+            font-size: 14px;
+            color: Paleta.texto-suave;
+            horizontal-alignment: center;
+        }
+    }
+
+    if QuarentenaUi.blocos.length > 0: ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            spacing: 12px;
+            padding-right: 8px;
+            for item in QuarentenaUi.blocos: Rectangle {
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Paleta.borda;
+                background: Paleta.campo;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 8px;
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: item.nome;
+                                font-family: Paleta.sans;
+                                font-size: 15px;
+                                font-weight: 600;
+                                color: Paleta.texto;
+                            }
+                            Text {
+                                text: item.situacao;
+                                font-family: Paleta.sans;
+                                font-size: 12px;
+                                color: #c2410c;
+                            }
+                        }
+                        Botao {
+                            texto: "Selecionar";
+                            clicado => { QuarentenaUi.selecionar(item.id); }
+                        }
+                    }
+                    if item.achados-texto != "": Text {
+                        text: item.achados-texto;
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Botao {
+                            texto: "Corrigir";
+                            ativo: item.pode-corrigir;
+                            clicado => { QuarentenaUi.corrigir(item.id); }
+                        }
+                        Botao {
+                            texto: "Liberar mesmo assim";
+                            clicado => {
+                                QuarentenaUi.id-confirmando-liberar = item.id;
+                                QuarentenaUi.nome-confirmando-liberar = item.nome;
+                            }
+                        }
+                        Botao {
+                            texto: "Trocar por outro arquivo";
+                            clicado => { QuarentenaUi.trocar(item.id); }
+                        }
+                        Botao {
+                            texto: "Excluir";
+                            clicado => { QuarentenaUi.excluir(item.id); }
+                        }
+                        if item.tem-luminaria-b14: Botao {
+                            texto: "Pôr luminária aqui";
+                            clicado => { QuarentenaUi.por-luminaria(item.id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

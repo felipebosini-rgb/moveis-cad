@@ -380,8 +380,13 @@ impl ProjetoAberto {
             recuperacao,
             avisos,
         } = aberto;
-        let (sessao, avisos_do_editor) =
-            Sessao::de_arquivo_com_pulo(projeto, documento.recursos(), acomp, pular)?;
+        let (sessao, avisos_do_editor) = Sessao::de_arquivo_com_laudos_e_pulo(
+            projeto,
+            documento.recursos(),
+            documento.laudos(),
+            acomp,
+            pular,
+        )?;
         Some(Self::montar_de_sessao(
             sessao,
             avisos_do_editor,
@@ -829,6 +834,22 @@ impl ProjetoAberto {
         Ok(avisos)
     }
 
+    /// Grava uma cópia de segurança independente em `destino` (por exemplo,
+    /// `<nome>.antes-da-faxina.axarq`) com o estado atual da sessão, sem alterar o arquivo aberto,
+    /// a trava nem a recuperação.
+    pub fn salvar_copia_de_seguranca(&mut self, destino: &Path) -> Result<(), ErroAoSalvar> {
+        let documento = Arc::clone(&self.documento);
+        let mut guarda = travar(&documento);
+        if guarda.is_none() {
+            *guarda = Some(Documento::novo(self.sessao.projeto(), self.cfg.clone())?);
+        }
+        let d = guarda.as_mut().expect("documento criado acima");
+        let _ = entregar_recursos(&self.sessao, d, &mut self.entregues);
+        d.definir_laudos(self.sessao.laudos().clone());
+        d.gravar_copia(destino, self.sessao.projeto())?;
+        Ok(())
+    }
+
     fn gravar(&mut self, destino: Option<&Path>) -> Result<Vec<Aviso>, ErroAoSalvar> {
         if destino.is_none() {
             if self.somente_leitura {
@@ -849,6 +870,7 @@ impl ProjetoAberto {
         // Uma decoração que o arquivo recusa não impede de gravar o resto: a gravação segue e a
         // interface diz qual ficou de fora (e o projeto continua "alterado").
         let falhas = entregar_recursos(&self.sessao, d, &mut self.entregues);
+        d.definir_laudos(self.sessao.laudos().clone());
         self.informar_retidos();
         let avisos = match destino {
             Some(destino) => d.salvar_como(destino, self.sessao.projeto())?,
@@ -1612,6 +1634,7 @@ mod testes {
         let malha_antes = p.sessao.projeto().obter(id).unwrap().clone();
         assert_eq!(malha_antes.nome, "Armário de teste");
         let caixa_antes = caixa_da_decoracao(&mut p, id);
+        let recursos_antes = p.sessao.projeto().recursos().len();
         p.salvar_como(&destino).unwrap();
         p.encerrar(false).unwrap();
 
@@ -1620,18 +1643,14 @@ mod testes {
         let (mut reaberto, textos) = pronta(ProjetoAberto::abrir(&destino, &pasta.cfg()));
         assert!(textos.is_empty(), "{textos:?}");
         assert_eq!(reaberto.sessao.projeto().malhas().len(), 1);
-        assert_eq!(reaberto.sessao.projeto().recursos().len(), 1);
+        assert_eq!(reaberto.sessao.projeto().recursos().len(), recursos_antes);
         let (id_reaberto, malha) = reaberto.sessao.projeto().malhas().iter().next().unwrap();
         assert_eq!(*malha, malha_antes);
+        // Se o Q3 guardou `recurso_original`, os bytes originais do acervo estão lá; senão estão
+        // diretamente em `malha.recurso`.
+        let id_rec_original = malha.recurso_original.unwrap_or(malha.recurso);
         assert_eq!(caixa_da_decoracao(&mut reaberto, id_reaberto), caixa_antes);
-        let recurso = reaberto
-            .sessao
-            .projeto()
-            .recursos()
-            .iter()
-            .next()
-            .unwrap()
-            .1;
+        let recurso = reaberto.sessao.projeto().obter(id_rec_original).unwrap();
         let guardado = reaberto.sessao.arquivos_dos_recursos()[&recurso.hash]
             .conteudo_no_arquivo()
             .into_owned();
@@ -2273,7 +2292,7 @@ mod sondas {
     // ---- S1 (revisão do .axarq, O1): uma decoração que o arquivo recusa não trava as gravações.
     fn limite_pequeno(pasta: &Pasta) -> Configuracao {
         let mut cfg = pasta.cfg();
-        cfg.limites.max_entrada = 8_000; // o OBJ simples (~50 B) cabe; o pacote com o .mtl grande não.
+        cfg.limites.max_entrada = 8_000; // o OBJ simples (~500 B em .glb) cabe; a malha densa (~17 KiB) não.
         cfg
     }
 
@@ -2285,10 +2304,10 @@ mod sondas {
         p.sessao
             .importar_decoracao(obj(0).as_bytes(), "a.obj", &SemRecursos)
             .unwrap();
-        let fonte = RecursosEmMemoria::novo().com("m.mtl", vec![b'#'; 20_000]);
+        let grande = obj_com_triangulos(10, 200);
         let erro = p
             .sessao
-            .importar_decoracao(OBJ_COM_MTL.as_bytes(), "grande.obj", &fonte)
+            .importar_decoracao(&grande, "grande.obj", &SemRecursos)
             .unwrap_err();
         let texto = erro.to_string();
         assert!(
@@ -2347,9 +2366,9 @@ mod sondas {
         p.sessao
             .importar_decoracao(obj(0).as_bytes(), "a.obj", &SemRecursos)
             .unwrap();
-        let fonte = RecursosEmMemoria::novo().com("m.mtl", vec![b'#'; 20_000]);
+        let grande = obj_com_triangulos(11, 200);
         p.sessao
-            .importar_decoracao(OBJ_COM_MTL.as_bytes(), "grande.obj", &fonte)
+            .importar_decoracao(&grande, "grande.obj", &SemRecursos)
             .unwrap();
         let eventos = p.drenar();
         let textos: Vec<_> = eventos
@@ -2677,6 +2696,12 @@ mod sondas {
                     partes_ocultas: vec![],
                     mm_por_unidade: None,
                     impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: Vec::new(),
+                    impressoes_das_partes_em_quarentena: Vec::new(),
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: None,
                 });
                 Ok(())
             })
@@ -2710,35 +2735,48 @@ mod sondas {
 
     // ---- S7 (O4): o documento retém as importações desfeitas; o teto da sessão desconta isso e
     // recusa já na importação, com a saída certa na mensagem.
-    fn obj_grande(k: u32, mib: usize) -> Vec<u8> {
-        let mut s = obj(k).into_bytes();
-        s.extend_from_slice(b"# ");
-        s.extend(std::iter::repeat_n(b'x', mib << 20));
-        s.push(b'\n');
-        s
+    fn obj_com_triangulos(k: u32, n: usize) -> Vec<u8> {
+        use std::fmt::Write;
+        let mut s = String::with_capacity(n * 48);
+        let dx = (k as f64) * 0.5;
+        for i in 0..n {
+            let x = ((i % 100) as f64) * 2.0 + dx;
+            let y = ((i / 100) as f64) * 2.0;
+            let base = i * 3 + 1;
+            let _ = writeln!(s, "v {x} {y} 0");
+            let _ = writeln!(s, "v {} {y} 0", x + 1.5);
+            let _ = writeln!(s, "v {x} {} 1", y + 1.5);
+            let _ = writeln!(s, "f {base} {} {}", base + 1, base + 2);
+        }
+        s.into_bytes()
     }
 
     #[test]
     fn s7_o_teto_desconta_o_que_o_documento_retem_das_importacoes_desfeitas() {
         let pasta = Pasta::nova();
         let mut cfg = pasta.cfg();
-        cfg.limites.max_total = 64 << 20;
-        cfg.limites.max_entrada = 32 << 20;
+        // 10 MiB total − 1,25 MiB (folga JSON) − 8 MiB (folga miniatura) = 768 KiB para decorações.
+        cfg.limites.max_total = 10 << 20;
+        cfg.limites.max_entrada = 512 << 10;
         let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
-        // g0 e g1: importadas, entregues ao documento e desfeitas.
+        // g0 e g1 (~340 KiB cada em .glb): importadas, entregues ao documento e desfeitas.
         for k in 0..2 {
             p.sessao
-                .importar_decoracao(&obj_grande(k, 20), &format!("g{k}.obj"), &SemRecursos)
+                .importar_decoracao(
+                    &obj_com_triangulos(k, 7_000),
+                    &format!("g{k}.obj"),
+                    &SemRecursos,
+                )
                 .unwrap();
             assert!(p.drenar().is_empty());
             p.sessao.desfazer().unwrap();
         }
         assert!(p.sessao.projeto().recursos().is_empty());
-        // g2 não cabe: o documento retém g0 e g1 (40 MiB) e o teto da sessão é de 48 MiB. A
+        // g2 (~340 KiB) não cabe: o documento retém g0 e g1 (~680 KiB) e o teto é de 768 KiB. A
         // recusa é já na importação, e a mensagem diz o que fazer.
         let erro = p
             .sessao
-            .importar_decoracao(&obj_grande(2, 20), "g2.obj", &SemRecursos)
+            .importar_decoracao(&obj_com_triangulos(2, 7_000), "g2.obj", &SemRecursos)
             .unwrap_err();
         let texto = erro.to_string();
         assert!(
@@ -2754,7 +2792,7 @@ mod sondas {
         assert!(!p.alterado());
         // A saída dita funciona **sem fechar**: salvar soltou o desfeito, e a importação cabe.
         p.sessao
-            .importar_decoracao(&obj_grande(2, 20), "g2.obj", &SemRecursos)
+            .importar_decoracao(&obj_com_triangulos(2, 7_000), "g2.obj", &SemRecursos)
             .unwrap();
         assert!(p.drenar().is_empty());
         p.salvar().unwrap();
@@ -2864,11 +2902,11 @@ mod sondas {
     fn p2_reimportar_o_mesmo_modelo_depois_de_desfazer_cabe_no_teto() {
         let pasta = Pasta::nova();
         let mut cfg = pasta.cfg();
-        cfg.limites.max_total = 64 << 20;
-        cfg.limites.max_entrada = 32 << 20;
+        cfg.limites.max_total = 10 << 20;
+        cfg.limites.max_entrada = 512 << 10;
         let (mut p, _) = ProjetoAberto::novo(Projeto::novo("Obra"), &cfg);
-        // 30 MiB: duas cópias (60 MiB mais a folga do JSON) passariam dos 64 MiB; uma só cabe.
-        let modelo = obj_grande(0, 30);
+        // ~430 KiB: duas cópias (~860 KiB) passariam dos 768 KiB; uma só cabe.
+        let modelo = obj_com_triangulos(0, 9_000);
         p.sessao
             .importar_decoracao(&modelo, "g.obj", &SemRecursos)
             .unwrap();
@@ -2889,12 +2927,12 @@ mod sondas {
         use editor::recurso_arquivo::empacotar;
         let pasta = Pasta::nova();
         let mut cfg = pasta.cfg();
-        cfg.limites.max_total = 64 << 20;
-        cfg.limites.max_entrada = 32 << 20;
+        cfg.limites.max_total = 10 << 20;
+        cfg.limites.max_entrada = 512 << 10;
         let destino = pasta.arquivo("obra.axarq");
         let pacote = empacotar(
             "x.obj",
-            &obj_grande(0, 20),
+            &vec![b'x'; 340_000],
             &std::collections::BTreeMap::new(),
         );
         let mut projeto = Projeto::novo("Obra");
@@ -2921,6 +2959,12 @@ mod sondas {
                     partes_ocultas: vec![],
                     mm_por_unidade: None,
                     impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: Vec::new(),
+                    impressoes_das_partes_em_quarentena: Vec::new(),
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: None,
                 });
                 Ok(())
             })
@@ -2930,13 +2974,13 @@ mod sondas {
         let Aberta::Pronta(mut p, _) = ProjetoAberto::abrir(&destino, &cfg).unwrap() else {
             panic!()
         };
-        // 20 MiB ilegíveis + 20 MiB novos = 40 MiB cabem; mais 20 MiB (60 > 48) não.
+        // ~340 KiB ilegíveis + ~340 KiB novos = ~680 KiB cabem; mais ~340 KiB (~1020 > 768) não.
         p.sessao
-            .importar_decoracao(&obj_grande(1, 20), "g1.obj", &SemRecursos)
+            .importar_decoracao(&obj_com_triangulos(1, 7_000), "g1.obj", &SemRecursos)
             .unwrap();
         let erro = p
             .sessao
-            .importar_decoracao(&obj_grande(2, 20), "g2.obj", &SemRecursos)
+            .importar_decoracao(&obj_com_triangulos(2, 7_000), "g2.obj", &SemRecursos)
             .unwrap_err();
         assert!(erro.to_string().contains("não cabe"), "{erro}");
     }

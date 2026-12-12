@@ -63,7 +63,10 @@ mod xml;
 pub use erro::ErroCollada;
 
 use crate::Acompanhamento;
-use crate::cena::{Cena, CenaBruta, Eixo, ErroCena, Formato, Opcoes, montar_acompanhado};
+use crate::cena::{
+    Cena, CenaBruta, CodigoDeOcorrencia, Eixo, ErroCena, Formato, Ocorrencia, Opcoes,
+    montar_acompanhado,
+};
 use crate::recursos::Recursos;
 use roxmltree::Node;
 
@@ -128,7 +131,27 @@ pub fn ler_collada_acompanhado(
     let mut texturas = construtor.materiais.texturas;
     let mut avisos = construtor.avisos.finalizar();
     let mut orcamento = limites.tamanho_max_bytes.saturating_sub(bytes.len());
-    crate::imagens::carregar_arquivos(&mut texturas, recursos, &mut orcamento, &mut avisos);
+    let mut ocorrencias = Vec::new();
+    for (i, m) in construtor.materiais.materiais.iter().enumerate() {
+        if m.opacidade < 0.99 {
+            ocorrencias.push(Ocorrencia {
+                codigo: CodigoDeOcorrencia::TransparenciaNoMaterial,
+                no: None,
+                quantidade: 1,
+                dados: Some(serde_json::json!({
+                    "material": i,
+                    "opacidade": m.opacidade,
+                })),
+            });
+        }
+    }
+    crate::imagens::carregar_arquivos(
+        &mut texturas,
+        recursos,
+        &mut orcamento,
+        &mut avisos,
+        &mut ocorrencias,
+    );
 
     let bruta = CenaBruta {
         formato: Formato::Collada,
@@ -141,6 +164,7 @@ pub fn ler_collada_acompanhado(
         unidade_informada: asset.unidade_informada,
         eixo_para_cima: asset.eixo_para_cima,
         avisos,
+        ocorrencias,
         gerador: asset.gerador,
         extras: None,
     };

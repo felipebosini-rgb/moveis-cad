@@ -69,6 +69,8 @@
 //! pedido novo substitui o que espera na fila e uma época atômica faz a montagem em curso ser
 //! descartada ao terminar.
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -315,6 +317,11 @@ pub struct Acerto {
 }
 
 impl BvhPlana {
+    /// O maior `TrianguloBvh::objeto` presente na BVH (0 se vazia).
+    pub fn maior_id_objeto(&self) -> u32 {
+        self.triangulos.iter().map(|t| t.objeto).max().unwrap_or(0)
+    }
+
     /// Bytes dos três buffers planos (o que o B2 sobe).
     pub fn bytes(&self) -> usize {
         self.bytes_dos_nos() + self.bytes_dos_triangulos() + self.bytes_dos_materiais()
@@ -783,6 +790,17 @@ pub fn montar(
     montar_cancelavel(cena, niveis, opcoes, &|| false)
 }
 
+/// Monta a BVH de `cena` deixando de fora os objetos cujos `id`s estão em `excluidos`
+/// (sem alterar o projeto; usado pelo fusível do render).
+pub fn montar_sem_objetos(
+    cena: &CenaVista,
+    niveis: Option<&NiveisDaCena>,
+    opcoes: &OpcoesBvh,
+    excluidos: &BTreeSet<u32>,
+) -> Result<BvhPlana, ErroBvh> {
+    montar_cancelavel_sem_objetos(cena, niveis, opcoes, excluidos, &|| false)
+}
+
 /// Monta a BVH de `cena`, conferindo `parar` entre as etapas (ver "Montagem cancelável" no
 /// [módulo](self)). `niveis` são os níveis de detalhe da cena (ver [`NiveisDaCena`]); sem eles, ou
 /// com `tolerancia_de_nivel_mm` em `None`, vale a malha completa.
@@ -792,24 +810,38 @@ pub fn montar_cancelavel(
     opcoes: &OpcoesBvh,
     parar: &dyn Fn() -> bool,
 ) -> Result<BvhPlana, ErroBvh> {
+    montar_cancelavel_sem_objetos(cena, niveis, opcoes, &BTreeSet::new(), parar)
+}
+
+/// Como [`montar_cancelavel`], mas exclui os objetos cujos `id`s estão em `excluidos`.
+pub fn montar_cancelavel_sem_objetos(
+    cena: &CenaVista,
+    niveis: Option<&NiveisDaCena>,
+    opcoes: &OpcoesBvh,
+    excluidos: &BTreeSet<u32>,
+    parar: &dyn Fn() -> bool,
+) -> Result<BvhPlana, ErroBvh> {
     let inicio = Instant::now();
     let mut est = EstatisticasBvh::default();
     let validados = niveis.map(|n| n.validar(cena));
     let niveis = validados.as_ref();
 
-    // 1. As malhas que entram e a caixa delas (a origem é o centro).
-    let malhas: Vec<_> = (0..cena.objetos.len())
-        .map(|i| {
-            let (m, em_nivel) = malha_do_objeto(cena, i, niveis, opcoes);
-            est.objetos_em_nivel += usize::from(em_nivel);
-            m
-        })
-        .collect();
+    // 1. As malhas que entram (exceto os excluídos desta sessão de render) e a caixa delas.
+    let mut ativos: Vec<(&crate::ObjetoVista, Cow<'_, MalhaMundo>)> =
+        Vec::with_capacity(cena.objetos.len());
+    for (i, obj) in cena.objetos.iter().enumerate() {
+        if excluidos.contains(&obj.id) {
+            continue;
+        }
+        let (m, em_nivel) = malha_do_objeto(cena, i, niveis, opcoes);
+        est.objetos_em_nivel += usize::from(em_nivel);
+        ativos.push((obj, m));
+    }
     if parar() {
         return Err(ErroBvh::Cancelada);
     }
     let mut caixa = Caixa3::VAZIA;
-    for m in &malhas {
+    for (_, m) in &ativos {
         for p in &m.posicoes {
             if p.iter().all(|c| c.is_finite()) {
                 caixa.incluir(*p);
@@ -834,13 +866,13 @@ pub fn montar_cancelavel(
         .iter()
         .map(|a| a.transparencia > LIMIAR_VIDRO)
         .collect();
-    let total: usize = malhas.iter().map(|m| m.triangulos.len()).sum();
+    let total: usize = ativos.iter().map(|(_, m)| m.triangulos.len()).sum();
     if total > (u32::MAX / 4) as usize {
         return Err(ErroBvh::TriangulosDemais);
     }
     let mut planos: Vec<TrianguloBvh> = Vec::with_capacity(total);
     let mut feitos = 0usize;
-    for (obj, m) in cena.objetos.iter().zip(&malhas) {
+    for (obj, m) in &ativos {
         for (i, t) in m.triangulos.iter().enumerate() {
             feitos += 1;
             if feitos.is_multiple_of(LOTE_DE_CANCELAMENTO) && parar() {
@@ -882,7 +914,7 @@ pub fn montar_cancelavel(
             });
         }
     }
-    drop(malhas);
+    drop(ativos);
     est.triangulos = planos.len();
     est.tempo_de_conversao = inicio.elapsed();
     if parar() {
@@ -1125,6 +1157,7 @@ struct Pedido {
     cena: Arc<CenaVista>,
     niveis: Option<Arc<NiveisDaCena>>,
     opcoes: OpcoesBvh,
+    excluidos: Arc<BTreeSet<u32>>,
     epoca: u64,
 }
 
@@ -1184,6 +1217,18 @@ impl ReconstrutorDaBvh {
         niveis: Option<Arc<NiveisDaCena>>,
         opcoes: OpcoesBvh,
     ) {
+        self.pedir_com_excluidos(cena, niveis, opcoes, Arc::new(BTreeSet::new()));
+    }
+
+    /// Como [`pedir`](Self::pedir), mas deixando de fora da BVH os objetos cujos `id`s estão em
+    /// `excluidos` (fusível do render).
+    pub fn pedir_com_excluidos(
+        &self,
+        cena: Arc<CenaVista>,
+        niveis: Option<Arc<NiveisDaCena>>,
+        opcoes: OpcoesBvh,
+        excluidos: Arc<BTreeSet<u32>>,
+    ) {
         let lancar = {
             let mut f = travar(&self.estado.fila);
             let epoca = self.estado.epoca.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1191,6 +1236,7 @@ impl ReconstrutorDaBvh {
                 cena,
                 niveis,
                 opcoes,
+                excluidos,
                 epoca,
             });
             f.entrega = None;
@@ -1270,10 +1316,11 @@ fn trabalhar(estado: &Estado) {
         let parar = || estado.epoca.load(Ordering::SeqCst) != pedido.epoca;
         // Uma malha que derrube a montagem não derruba o programa: fica sem BVH.
         let feita = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            montar_cancelavel(
+            montar_cancelavel_sem_objetos(
                 &pedido.cena,
                 pedido.niveis.as_deref(),
                 &pedido.opcoes,
+                &pedido.excluidos,
                 &parar,
             )
         }));

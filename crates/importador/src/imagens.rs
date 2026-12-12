@@ -14,7 +14,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::cena::{MAX_BYTES_DE_IMAGENS, MAX_BYTES_POR_IMAGEM, Textura};
+use crate::cena::{
+    CodigoDeOcorrencia, MAX_BYTES_DE_IMAGENS, MAX_BYTES_POR_IMAGEM, Ocorrencia, Textura,
+};
 use crate::recursos::{ErroRecurso, Recursos};
 
 const ASSINATURA_PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -45,6 +47,7 @@ impl<'a> Cota<'a> {
         recursos: &dyn Recursos,
         arquivo: &str,
         avisos: &mut Vec<String>,
+        ocorrencias: &mut Vec<Ocorrencia>,
     ) -> Option<Arc<[u8]>> {
         let teto = MAX_BYTES_POR_IMAGEM
             .min(*self.orcamento)
@@ -57,6 +60,16 @@ impl<'a> Cota<'a> {
             }
             Err(erro) => {
                 avisos.push(aviso_de_arquivo(arquivo, &erro));
+                let codigo = match erro {
+                    ErroRecurso::GrandeDemais { .. } => CodigoDeOcorrencia::TexturaAcimaDoLimite,
+                    _ => CodigoDeOcorrencia::TexturaNaoAchada,
+                };
+                ocorrencias.push(Ocorrencia {
+                    codigo,
+                    no: None,
+                    quantidade: 1,
+                    dados: None,
+                });
                 None
             }
         }
@@ -73,6 +86,7 @@ pub(crate) fn carregar_arquivos(
     recursos: &dyn Recursos,
     orcamento: &mut usize,
     avisos: &mut Vec<String>,
+    ocorrencias: &mut Vec<Ocorrencia>,
 ) {
     let mut cota = Cota::nova(orcamento);
     let mut lidas: HashMap<String, Option<Arc<[u8]>>> = HashMap::new();
@@ -87,7 +101,7 @@ pub(crate) fn carregar_arquivos(
             textura.bytes = ja_lida.clone();
             continue;
         }
-        let bytes = cota.ler(recursos, &arquivo, avisos);
+        let bytes = cota.ler(recursos, &arquivo, avisos, ocorrencias);
         lidas.insert(arquivo, bytes.clone());
         textura.bytes = bytes;
     }
@@ -123,14 +137,25 @@ pub(crate) fn aviso_de_arquivo(arquivo: &str, erro: &ErroRecurso) -> String {
 /// Confere as imagens de todas as texturas da cena, de qualquer fonte: tira os bytes das que
 /// são grandes demais (uma a uma, ou pelo total de [`MAX_BYTES_DE_IMAGENS`], contando cada
 /// imagem compartilhada uma vez) e das que não são PNG nem JPEG. Cada uma tirada vira um aviso.
-pub(crate) fn validar(texturas: &mut [Textura], avisos: &mut Vec<String>) {
-    validar_com(texturas, avisos, MAX_BYTES_POR_IMAGEM, MAX_BYTES_DE_IMAGENS);
+pub(crate) fn validar(
+    texturas: &mut [Textura],
+    avisos: &mut Vec<String>,
+    ocorrencias: &mut Vec<Ocorrencia>,
+) {
+    validar_com(
+        texturas,
+        avisos,
+        ocorrencias,
+        MAX_BYTES_POR_IMAGEM,
+        MAX_BYTES_DE_IMAGENS,
+    );
 }
 
 /// [`validar`] com os limites dados (os testes usam limites pequenos).
 fn validar_com(
     texturas: &mut [Textura],
     avisos: &mut Vec<String>,
+    ocorrencias: &mut Vec<Ocorrencia>,
     limite_por_imagem: usize,
     limite_total: usize,
 ) {
@@ -143,18 +168,25 @@ fn validar_com(
         let endereco = Arc::as_ptr(bytes) as *const u8 as usize;
         let tamanho = bytes.len();
         let motivo = if tamanho > limite_por_imagem {
-            Some(format!("é maior que {limite_por_imagem} bytes"))
+            Some((
+                CodigoDeOcorrencia::TexturaAcimaDoLimite,
+                format!("é maior que {limite_por_imagem} bytes"),
+            ))
         } else if !e_png_ou_jpeg(bytes) {
-            Some("não é PNG nem JPEG".to_string())
+            Some((
+                CodigoDeOcorrencia::TexturaNaoDecodifica,
+                "não é PNG nem JPEG".to_string(),
+            ))
         } else if !contadas.contains(&endereco) && total + tamanho > limite_total {
-            Some(format!(
-                "passa do total de {limite_total} bytes de imagens do modelo"
+            Some((
+                CodigoDeOcorrencia::TexturaAcimaDoLimite,
+                format!("passa do total de {limite_total} bytes de imagens do modelo"),
             ))
         } else {
             None
         };
         match motivo {
-            Some(motivo) => {
+            Some((codigo, motivo)) => {
                 let nome = textura
                     .arquivo
                     .as_deref()
@@ -163,6 +195,12 @@ fn validar_com(
                 avisos.push(format!(
                     "A imagem da textura \"{nome}\" não foi carregada ({motivo}); o material fica só com a cor."
                 ));
+                ocorrencias.push(Ocorrencia {
+                    codigo,
+                    no: None,
+                    quantidade: 1,
+                    dados: None,
+                });
                 textura.bytes = None;
             }
             None => {
@@ -208,7 +246,13 @@ mod testes {
         ];
         let mut orcamento = 1 << 20;
         let mut avisos = Vec::new();
-        carregar_arquivos(&mut texturas, &fonte, &mut orcamento, &mut avisos);
+        carregar_arquivos(
+            &mut texturas,
+            &fonte,
+            &mut orcamento,
+            &mut avisos,
+            &mut Vec::new(),
+        );
         assert!(texturas[0].bytes.is_some());
         assert!(Arc::ptr_eq(
             texturas[0].bytes.as_ref().unwrap(),
@@ -227,7 +271,13 @@ mod testes {
         let mut texturas = vec![textura(Some("a.png"), None)];
         let mut orcamento = 4;
         let mut avisos = Vec::new();
-        carregar_arquivos(&mut texturas, &fonte, &mut orcamento, &mut avisos);
+        carregar_arquivos(
+            &mut texturas,
+            &fonte,
+            &mut orcamento,
+            &mut avisos,
+            &mut Vec::new(),
+        );
         assert!(texturas[0].bytes.is_none());
         assert_eq!(avisos.len(), 1);
         assert!(avisos[0].contains("grande demais"));
@@ -244,7 +294,7 @@ mod testes {
             textura(None, None),
         ];
         let mut avisos = Vec::new();
-        validar(&mut texturas, &mut avisos);
+        validar(&mut texturas, &mut avisos, &mut Vec::new());
         assert!(texturas[0].bytes.is_some() && texturas[1].bytes.is_some());
         assert!(texturas[2].bytes.is_none());
         assert!(texturas[3].bytes.is_none());
@@ -268,7 +318,7 @@ mod testes {
             textura(Some("d.png"), Some(com_tamanho(9_000))),
         ];
         let mut avisos = Vec::new();
-        validar_com(&mut texturas, &mut avisos, 8_000, 10_000);
+        validar_com(&mut texturas, &mut avisos, &mut Vec::new(), 8_000, 10_000);
         assert!(texturas[0].bytes.is_some());
         assert!(texturas[1].bytes.is_none());
         assert!(texturas[2].bytes.is_some());
@@ -290,7 +340,7 @@ mod testes {
             textura(Some("b.png"), Some(Arc::clone(&png))),
         ];
         let mut avisos = Vec::new();
-        validar_com(&mut texturas, &mut avisos, 8_000, 10_000);
+        validar_com(&mut texturas, &mut avisos, &mut Vec::new(), 8_000, 10_000);
         assert!(texturas[0].bytes.is_some() && texturas[1].bytes.is_some());
         assert!(avisos.is_empty());
     }

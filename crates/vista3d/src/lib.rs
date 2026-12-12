@@ -38,26 +38,33 @@ pub mod maquete;
 pub mod matematica;
 pub mod montagem;
 mod obra;
+pub mod quarentena;
 pub mod realista;
 pub mod simplificacao;
 
 pub use camera::{CameraVista, Raio, camera_isometrica, camera_isometrica_para, projetar_com};
 pub use cena::{
     ANGULO_ARESTA_GRAUS, Aparencia, CenaVista, CenasImportadas, ChaveCena, ChavesDasTexturas,
-    EixoLocal, FerragemDesenhadaNaCena, FerragemNaCena, IdAparencia, ImagensDoCatalogo, MalhaMundo,
-    ObjetoVista, PapelIa, ParteImportada, PartesOcultas, RUGOSIDADE_PADRAO_CHAPA,
-    RUGOSIDADE_PADRAO_DECORACAO, ReferenciaObjeto, TipoIa, VeioAparencia, caixa_da_decoracao,
-    impressao_confere, impressao_da_parte, partes_da_importada, partes_ocultas_validas,
-    rotacao_do_eixo_para_cima,
+    EixoLocal, FerragemDesenhadaNaCena, FerragemNaCena, IdAparencia, IdMalhaBase,
+    ImagensDoCatalogo, InstanciaDeMalha, MalhaMundo, ObjetoVista, PapelIa, ParteImportada,
+    PartesEmQuarentena, PartesOcultas, RUGOSIDADE_PADRAO_CHAPA, RUGOSIDADE_PADRAO_DECORACAO,
+    ReferenciaObjeto, TipoIa, VeioAparencia, VersaoDoRecurso, caixa_da_decoracao,
+    impressao_confere, impressao_da_parte, partes_da_importada, partes_em_quarentena_validas,
+    partes_ocultas_validas, rotacao_do_eixo_para_cima,
 };
 pub use gpu::{
-    COR_DO_CONTORNO_DE_SELECAO, ImagemCor, ImagemId, ModoVista, OpcoesDesenho, Renderizador,
+    COR_DO_CONTORNO_DE_SELECAO, ImagemCor, ImagemId, MemoriaGeometriaGpu, ModoVista, OpcoesDesenho,
+    Renderizador,
 };
 pub use limite_de_malha::ExcessoDeMalha;
 pub use maquete::{FUNDO_MAQUETE, FUNDO_MINIATURA, PaletaMaquete, VarianteMaquete};
 pub use matematica::{Caixa3, Mat4, V3};
 pub use modelo::Projecao;
 pub use montagem::Linha3d;
+pub use quarentena::{
+    COR_CAIXA_QUARENTENA, CaixaDeQuarentena, LADO_CAIXA_PADRAO_MM, acertar_caixa_de_quarentena,
+    caixas_de_quarentena, linhas_da_caixa_tracejada, linhas_de_quarentena,
+};
 pub use realista::{
     Ceu, MemoriaRealista, OpcoesRealista, OpcoesSol, OrigemDoSol, QualidadeRealista,
     memoria_estimada, memoria_estimada_com_texturas,

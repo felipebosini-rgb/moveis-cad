@@ -18,9 +18,6 @@ const BASE: &str = "v 0 0 0\nv 1 0 0\nv 1 1 0\nvt 0 0\nvn 0 0 1\n";
 fn numero_invalido_na_linha() {
     for texto in [
         "v 0 0 0\nv 1 abc 0\n",
-        "v 0 0 0\nv 1 0 inf\n",
-        "v 0 0 0\nv 1 0 NaN\n",
-        "v 0 0 0\nv 1 0 1e999\n",
         "v 0 0 0\nv 1 0 0x10\n",
         "v 0 0 0\nv 1 0 --1\n",
     ] {
@@ -245,4 +242,21 @@ fn mensagens_em_portugues_com_a_linha() {
     assert!(mensagem.contains("oi"), "{mensagem}");
     let mensagem = erro(&format!("{BASE}f 1 2 9\n")).to_string();
     assert!(mensagem.contains("Linha 6"), "{mensagem}");
+}
+
+#[test]
+fn vertice_nao_finito_vira_ocorrencia() {
+    for texto in [
+        "v 0 0 0\nv 1 0 inf\n",
+        "v 0 0 0\nv 1 0 NaN\n",
+        "v 0 0 0\nv 1 0 1e999\n",
+    ] {
+        let cena = ler_obj(texto.as_bytes(), &SemRecursos, &Opcoes::default()).unwrap();
+        assert!(
+            cena.ocorrencias
+                .iter()
+                .any(|o| o.codigo == importador::CodigoDeOcorrencia::VerticeNaoFinito),
+            "{texto:?}"
+        );
+    }
 }

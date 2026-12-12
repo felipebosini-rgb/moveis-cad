@@ -47,6 +47,25 @@ struct SaidaMalha {
     @location(3) rel: vec3<f32>,
 };
 
+struct EntradaInstancia {
+    @location(6) modelo_0: vec4<f32>,
+    @location(7) modelo_1: vec4<f32>,
+    @location(8) modelo_2: vec4<f32>,
+    @location(9) normal_0: vec3<f32>,
+    @location(10) normal_1: vec3<f32>,
+    @location(11) normal_2: vec3<f32>,
+    @location(12) id: u32,
+};
+
+fn transformar_posicao_instancia(p: vec3<f32>, inst: EntradaInstancia) -> vec3<f32> {
+    let h = vec4<f32>(p, 1.0);
+    return vec3<f32>(dot(inst.modelo_0, h), dot(inst.modelo_1, h), dot(inst.modelo_2, h));
+}
+
+fn transformar_normal_instancia(n: vec3<f32>, inst: EntradaInstancia) -> vec3<f32> {
+    return vec3<f32>(dot(inst.normal_0, n), dot(inst.normal_1, n), dot(inst.normal_2, n));
+}
+
 @vertex
 fn vs_malha(e: EntradaMalha) -> SaidaMalha {
     var s: SaidaMalha;
@@ -55,6 +74,18 @@ fn vs_malha(e: EntradaMalha) -> SaidaMalha {
     s.cor = e.cor;
     s.id = e.id;
     s.rel = e.posicao;
+    return s;
+}
+
+@vertex
+fn vs_malha_instanciada(e: EntradaMalha, inst: EntradaInstancia) -> SaidaMalha {
+    var s: SaidaMalha;
+    let p = transformar_posicao_instancia(e.posicao, inst);
+    s.posicao = g.vp * vec4<f32>(p, 1.0);
+    s.normal = transformar_normal_instancia(e.normal, inst);
+    s.cor = e.cor;
+    s.id = inst.id;
+    s.rel = p;
     return s;
 }
 
@@ -136,6 +167,19 @@ struct SaidaLinha {
 fn vs_linha(e: EntradaLinha) -> SaidaLinha {
     var s: SaidaLinha;
     var p = g.vp * vec4<f32>(e.posicao, 1.0);
+    // Puxa a linha um pouco para a câmera, para não brigar em profundidade com as faces.
+    p.z = p.z - 4.0e-6 * p.w;
+    s.posicao = p;
+    s.cor = e.cor;
+    s.cor_face = e.cor_face;
+    return s;
+}
+
+@vertex
+fn vs_linha_instanciada(e: EntradaLinha, inst: EntradaInstancia) -> SaidaLinha {
+    var s: SaidaLinha;
+    let p_rel = transformar_posicao_instancia(e.posicao, inst);
+    var p = g.vp * vec4<f32>(p_rel, 1.0);
     // Puxa a linha um pouco para a câmera, para não brigar em profundidade com as faces.
     p.z = p.z - 4.0e-6 * p.w;
     s.posicao = p;

@@ -47,6 +47,8 @@ pub struct ResumoSelecao {
     /// Só numa decoração selecionada com modelo: X, Y e altura da base (mm) e o giro em Z (graus),
     /// como o painel de decoração mostra (ver [`crate::Sessao::posicao_da_decoracao`]).
     pub posicao_da_decoracao: Option<(f64, f64, f64, f64)>,
+    /// Texto de rodapé/tooltip quando um bloco isolado em quarentena está selecionado.
+    pub aviso_quarentena: Option<String>,
 }
 
 /// Uma linha da tabela "Chapas geradas".
@@ -136,7 +138,11 @@ fn movel_da_selecao(projeto: &Projeto, selecao: &Selecao) -> Option<Id<Movel>> {
         let este = match item {
             Item::Movel(m) => m,
             Item::Chapa(c) => projeto.obter(c)?.movel,
-            Item::Decoracao(_) | Item::Pilar(_) | Item::Viga(_) | Item::Laje(_) => return None,
+            Item::Decoracao(_)
+            | Item::Luminaria(_)
+            | Item::Pilar(_)
+            | Item::Viga(_)
+            | Item::Laje(_) => return None,
         };
         match dono {
             None => dono = Some(este),
@@ -207,6 +213,7 @@ pub fn resumo_da_selecao_com(
         ajustes_manuais: 0,
         quantidade: selecao.len(),
         posicao_da_decoracao: None,
+        aviso_quarentena: None,
     };
     if selecao.e_vazia() {
         return vazio(TipoSelecao::Nada, "Nada selecionado");
@@ -214,10 +221,21 @@ pub fn resumo_da_selecao_com(
     let Some(movel_id) = movel_da_selecao(projeto, selecao) else {
         if selecao.len() == 1 {
             match selecao.itens().next() {
+                Some(Item::Luminaria(_)) => {
+                    return ResumoSelecao {
+                        selo: "Luminária".into(),
+                        ..vazio(TipoSelecao::Decoracao, "Luminária")
+                    };
+                }
                 Some(Item::Decoracao(d)) if projeto.obter(d).is_some() => {
                     let o = projeto.obter(d).expect("verificado");
                     return ResumoSelecao {
-                        selo: "Decoração".into(),
+                        selo: if o.tem_quarentena() {
+                            "Isolado"
+                        } else {
+                            "Decoração"
+                        }
+                        .into(),
                         posicao_da_decoracao: posicao_da_decoracao(d),
                         ..vazio(TipoSelecao::Decoracao, &o.nome)
                     };
@@ -481,7 +499,11 @@ pub fn estrutura(projeto: &Projeto, selecao: &Selecao) -> Vec<LinhaEstrutura> {
                 linhas.push(LinhaEstrutura {
                     tipo: TipoLinha::Decoracao,
                     texto: o.nome.clone(),
-                    detalhe: String::new(),
+                    detalhe: if o.em_quarentena() {
+                        "Isolado".into()
+                    } else {
+                        String::new()
+                    },
                     nivel: 2,
                     selecionado: selecao.contem(Item::Decoracao(id)),
                 });

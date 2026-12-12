@@ -41,7 +41,14 @@ fn entradas_do_pacote() -> Vec<Entrada> {
     let mut recursos = std::collections::BTreeMap::new();
     recursos.insert(HASH_PNG.to_owned(), b"test".to_vec());
     recursos.insert(HASH_GLB.to_owned(), b"test2".to_vec());
-    montar_entradas(&manifesto_fixo(), &projeto_completo(), Some(PNG), &recursos).unwrap()
+    montar_entradas(
+        &manifesto_fixo(),
+        &projeto_completo(),
+        Some(PNG),
+        &recursos,
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap()
 }
 
 /// Posições de todas as ocorrências de `agulha`.
@@ -123,6 +130,7 @@ fn saida_e_deterministica_e_sem_campos_variaveis() {
         miniatura: Some(PNG.to_vec()),
         recursos: Default::default(),
         recursos_corrompidos: Vec::new(),
+        laudos: std::collections::BTreeMap::new(),
     };
     assert_eq!(
         escrever(&p.para_entradas().unwrap()),

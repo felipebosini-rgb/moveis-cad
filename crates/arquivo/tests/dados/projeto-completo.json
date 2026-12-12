@@ -6,7 +6,7 @@
       "erp": "OBRA-77",
       "marcenaria_app": "PRJ-0001"
     },
-    "versao_formato": 19,
+    "versao_formato": 20,
     "proximo_numero_movel": 4
   },
   "niveis": {
@@ -4675,7 +4675,6 @@
   },
   "vistas": {},
   "pranchas": {},
-  "lajes": {},
   "coberturas": {},
   "escadas": {},
   "pontos": {}

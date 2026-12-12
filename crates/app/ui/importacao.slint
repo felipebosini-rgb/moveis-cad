@@ -15,6 +15,22 @@ export struct LinhaImpUi {
     so-grupo: bool,
 }
 
+export struct AchadoSaudeUi {
+    codigo: string,
+    gravidade: string,
+    corrigido-automaticamente: bool,
+    pede-confirmacao: bool,
+    indice-decisao: int,
+    resposta-decisao: int,
+    o-que-e: string,
+    o-que-acontece: string,
+    o-que-fazer: string,
+    rotulo-aplicar: string,
+    rotulo-manter: string,
+    aplicar-desabilitado: bool,
+    dica-aplicar: string,
+}
+
 export global ImportacaoUi {
     in property <bool> aberta: false;
     in property <string> titulo;
@@ -67,6 +83,24 @@ export global ImportacaoUi {
     // Recusa da confirmação (a tela continua aberta).
     in property <string> erro;
 
+    // Saúde do bloco (Q5): faixa no topo e lista expansível com textos de `inspecao::textos`.
+    in property <string> saude-nivel: "saudavel";
+    in property <string> saude-frase: "Bloco saudável";
+    in property <string> saude-aviso-exame;
+    in property <bool> saude-pode-confirmar: true;
+    in property <int> saude-decisoes-pendentes: 0;
+    in property <[AchadoSaudeUi]> saude-achados;
+    in property <[AchadoSaudeUi]> saude-detalhes;
+
+    // Tela dedicada quando o arquivo não abre (B18).
+    in property <bool> b18-visivel: false;
+    in property <string> b18-nome-arquivo;
+    in property <string> b18-o-que-e;
+    in property <string> b18-o-que-acontece;
+    in property <string> b18-o-que-fazer;
+
+    callback responder-decisao(int, bool);
+    callback fechar-b18();
     callback selecionar(int);
     callback marcar(int, bool);
     callback girar-veio();
@@ -240,10 +274,148 @@ component ArvoreRolavel inherits Flickable {
     }
 }
 
+// Um item da lista expansível "Saúde do bloco" (textos exclusivos de `inspecao::textos`).
+component CartaoAchadoSaude inherits Rectangle {
+    in property <AchadoSaudeUi> item;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: item.gravidade == "bloqueante" ? Paleta.erro-borda
+        : (item.gravidade == "grave" || item.pede-confirmacao ? Paleta.ambar-borda : Paleta.borda);
+    background: Paleta.papel;
+    height: corpo.preferred-height;
+    corpo := VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: item.o-que-e;
+                font-family: Paleta.sans;
+                font-size: 13px;
+                font-weight: 600;
+                color: Paleta.texto;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            if item.corrigido-automaticamente: Selo {
+                texto: "Corrigido automaticamente";
+            }
+        }
+        if item.o-que-acontece != "": Text {
+            text: item.o-que-acontece;
+            font-family: Paleta.sans;
+            font-size: 12px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        if item.o-que-fazer != "": Text {
+            text: item.o-que-fazer;
+            font-family: Paleta.sans;
+            font-size: 12px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        if item.pede-confirmacao: HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            padding-top: 4px;
+            Botao {
+                texto: item.dica-aplicar != "" ? "\{item.rotulo-aplicar} (\{item.dica-aplicar})" : item.rotulo-aplicar;
+                altura: 32px;
+                ativo: item.resposta-decisao == 1;
+                habilitado: !item.aplicar-desabilitado;
+                clicado => { ImportacaoUi.responder-decisao(item.indice-decisao, true); }
+            }
+            Botao {
+                texto: item.rotulo-manter;
+                altura: 32px;
+                ativo: item.resposta-decisao == 2;
+                clicado => { ImportacaoUi.responder-decisao(item.indice-decisao, false); }
+            }
+        }
+    }
+}
+
+export component TelaArquivoNaoAbre inherits Dialogo {
+    largura: 560px;
+    altura: 320px;
+    esc := FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                ImportacaoUi.fechar-b18();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 12px;
+            Text {
+                text: "Não foi possível abrir o bloco";
+                font-family: Paleta.titulo;
+                font-size: 20px;
+                font-weight: 600;
+                color: Paleta.erro-texto;
+            }
+            if ImportacaoUi.b18-nome-arquivo != "": Text {
+                text: ImportacaoUi.b18-nome-arquivo;
+                font-family: Paleta.mono;
+                font-size: 12px;
+                color: Paleta.rotulo;
+                overflow: elide;
+            }
+            Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Paleta.erro-borda;
+                background: Paleta.erro-fundo;
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Text {
+                        text: ImportacaoUi.b18-o-que-e;
+                        font-family: Paleta.sans;
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: Paleta.erro-texto;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: ImportacaoUi.b18-o-que-acontece;
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.texto;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: ImportacaoUi.b18-o-que-fazer;
+                        font-family: Paleta.sans;
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                Botao {
+                    texto: "Fechar";
+                    ativo: true;
+                    clicado => { ImportacaoUi.fechar-b18(); }
+                }
+            }
+        }
+    }
+}
+
 export component TelaImportacao inherits Dialogo {
     largura: 1180px;
     altura: 780px;
     property <bool> avisos-abertos: false;
+    property <bool> saude-aberta: ImportacaoUi.saude-decisoes-pendentes > 0 || ImportacaoUi.saude-nivel == "isolado";
+    property <bool> mostrar-detalhes-saude: false;
     // Os avisos começam recolhidos, só com a contagem.
 
     esc := FocusScope {
@@ -294,6 +466,89 @@ export component TelaImportacao inherits Dialogo {
                     font-size: 13px;
                     color: Paleta.texto-suave;
                     vertical-alignment: bottom;
+                }
+            }
+
+            // ---- Saúde do bloco (Q5)
+            Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: ImportacaoUi.saude-nivel == "isolado" ? Paleta.erro-borda
+                    : (ImportacaoUi.saude-nivel == "decisao" ? Paleta.ambar-borda
+                    : (ImportacaoUi.saude-nivel == "corrigido" ? Paleta.petroleo-borda : Paleta.borda));
+                background: ImportacaoUi.saude-nivel == "isolado" ? Paleta.erro-fundo
+                    : (ImportacaoUi.saude-nivel == "decisao" ? Paleta.ambar-fundo : Paleta.campo);
+                height: faixa-saude.preferred-height;
+                faixa-saude := VerticalLayout {
+                    padding: 8px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    Rectangle {
+                        height: 24px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: "Saúde do bloco · " + ImportacaoUi.saude-frase;
+                                font-family: Paleta.sans;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: ImportacaoUi.saude-nivel == "isolado" ? Paleta.erro-texto
+                                    : (ImportacaoUi.saude-nivel == "decisao" ? Paleta.ambar-texto : Paleta.petroleo);
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            if ImportacaoUi.saude-achados.length > 0 || ImportacaoUi.saude-detalhes.length > 0 || ImportacaoUi.saude-aviso-exame != "": Text {
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                text: root.saude-aberta ? "Recolher ▲" : "Ver laudo ▼";
+                                font-family: Paleta.sans;
+                                font-size: 13px;
+                                color: ImportacaoUi.saude-nivel == "isolado" ? Paleta.erro-texto
+                                    : (ImportacaoUi.saude-nivel == "decisao" ? Paleta.ambar-texto : Paleta.petroleo);
+                            }
+                        }
+                        TouchArea {
+                            enabled: ImportacaoUi.saude-achados.length > 0 || ImportacaoUi.saude-detalhes.length > 0 || ImportacaoUi.saude-aviso-exame != "";
+                            mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default;
+                            accessible-role: button;
+                            accessible-label: "Mostrar ou recolher a saúde do bloco";
+                            clicked => { root.saude-aberta = !root.saude-aberta; }
+                        }
+                    }
+                    if root.saude-aberta && (ImportacaoUi.saude-achados.length > 0 || ImportacaoUi.saude-detalhes.length > 0 || ImportacaoUi.saude-aviso-exame != ""): Flickable {
+                        height: min(lista-saude.preferred-height, 180px);
+                        content-height: lista-saude.preferred-height;
+                        lista-saude := VerticalLayout {
+                            spacing: 6px;
+                            if ImportacaoUi.saude-aviso-exame != "": Text {
+                                text: ImportacaoUi.saude-aviso-exame;
+                                font-family: Paleta.sans;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Paleta.erro-texto;
+                                wrap: word-wrap;
+                            }
+                            for item in ImportacaoUi.saude-achados: CartaoAchadoSaude {
+                                item: item;
+                            }
+                            if ImportacaoUi.saude-detalhes.length > 0: HorizontalLayout {
+                                alignment: start;
+                                Botao {
+                                    texto: root.mostrar-detalhes-saude ? "Ocultar detalhes" : "Mostrar detalhes (\{ImportacaoUi.saude-detalhes.length})";
+                                    altura: 28px;
+                                    clicado => { root.mostrar-detalhes-saude = !root.mostrar-detalhes-saude; }
+                                }
+                            }
+                            if root.mostrar-detalhes-saude: VerticalLayout {
+                                spacing: 6px;
+                                for item in ImportacaoUi.saude-detalhes: CartaoAchadoSaude {
+                                    item: item;
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -743,6 +998,7 @@ export component TelaImportacao inherits Dialogo {
                 Botao {
                     texto: "Importar";
                     ativo: true;
+                    habilitado: ImportacaoUi.saude-pode-confirmar;
                     clicado => { ImportacaoUi.confirmar(); }
                 }
             }

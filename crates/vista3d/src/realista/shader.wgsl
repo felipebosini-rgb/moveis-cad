@@ -116,14 +116,66 @@ struct SaidaMalha {
     @location(4) uv: vec2<f32>,
 };
 
+struct EntradaInstanciaPos {
+    @location(6) modelo_0: vec4<f32>,
+    @location(7) modelo_1: vec4<f32>,
+    @location(8) modelo_2: vec4<f32>,
+};
+
+struct EntradaInstancia {
+    @location(6) modelo_0: vec4<f32>,
+    @location(7) modelo_1: vec4<f32>,
+    @location(8) modelo_2: vec4<f32>,
+    @location(9) normal_0: vec3<f32>,
+    @location(10) normal_1: vec3<f32>,
+    @location(11) normal_2: vec3<f32>,
+};
+
+struct EntradaInstanciaComId {
+    @location(6) modelo_0: vec4<f32>,
+    @location(7) modelo_1: vec4<f32>,
+    @location(8) modelo_2: vec4<f32>,
+    @location(9) normal_0: vec3<f32>,
+    @location(10) normal_1: vec3<f32>,
+    @location(11) normal_2: vec3<f32>,
+    @location(12) id: u32,
+};
+
+fn aplicar_modelo_instancia(p: vec3<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>) -> vec3<f32> {
+    let h = vec4<f32>(p, 1.0);
+    return vec3<f32>(dot(m0, h), dot(m1, h), dot(m2, h));
+}
+
+fn aplicar_normal_instancia(n: vec3<f32>, n0: vec3<f32>, n1: vec3<f32>, n2: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(n0, n), dot(n1, n), dot(n2, n));
+}
+
 @vertex
 fn vs_pre(@location(0) posicao: vec3<f32>) -> @builtin(position) @invariant vec4<f32> {
     return g.vp * vec4<f32>(posicao, 1.0);
 }
 
 @vertex
+fn vs_pre_instanciado(
+    @location(0) posicao: vec3<f32>,
+    inst: EntradaInstanciaPos,
+) -> @builtin(position) @invariant vec4<f32> {
+    let p = aplicar_modelo_instancia(posicao, inst.modelo_0, inst.modelo_1, inst.modelo_2);
+    return g.vp * vec4<f32>(p, 1.0);
+}
+
+@vertex
 fn vs_sombra(@location(0) posicao: vec3<f32>) -> @builtin(position) vec4<f32> {
     return cascata_atual * vec4<f32>(posicao, 1.0);
+}
+
+@vertex
+fn vs_sombra_instanciado(
+    @location(0) posicao: vec3<f32>,
+    inst: EntradaInstanciaPos,
+) -> @builtin(position) vec4<f32> {
+    let p = aplicar_modelo_instancia(posicao, inst.modelo_0, inst.modelo_1, inst.modelo_2);
+    return cascata_atual * vec4<f32>(p, 1.0);
 }
 
 @vertex
@@ -134,6 +186,19 @@ fn vs_principal(e: EntradaMalha) -> SaidaMalha {
     s.cor = e.cor;
     s.aparencia = e.aparencia;
     s.rel = e.posicao;
+    s.uv = e.uv;
+    return s;
+}
+
+@vertex
+fn vs_principal_instanciado(e: EntradaMalha, inst: EntradaInstancia) -> SaidaMalha {
+    var s: SaidaMalha;
+    let p = aplicar_modelo_instancia(e.posicao, inst.modelo_0, inst.modelo_1, inst.modelo_2);
+    s.posicao = g.vp * vec4<f32>(p, 1.0);
+    s.normal = aplicar_normal_instancia(e.normal, inst.normal_0, inst.normal_1, inst.normal_2);
+    s.cor = e.cor;
+    s.aparencia = e.aparencia;
+    s.rel = p;
     s.uv = e.uv;
     return s;
 }
@@ -1157,6 +1222,20 @@ fn vs_passes(e: EntradaPasse) -> SaidaPasse {
     s.rel = e.posicao;
     s.uv = e.uv;
     s.id = e.id;
+    return s;
+}
+
+@vertex
+fn vs_passes_instanciado(e: EntradaPasse, inst: EntradaInstanciaComId) -> SaidaPasse {
+    var s: SaidaPasse;
+    let p = aplicar_modelo_instancia(e.posicao, inst.modelo_0, inst.modelo_1, inst.modelo_2);
+    s.posicao = g.vp * vec4<f32>(p, 1.0);
+    s.normal = aplicar_normal_instancia(e.normal, inst.normal_0, inst.normal_1, inst.normal_2);
+    s.cor = e.cor;
+    s.aparencia = e.aparencia;
+    s.rel = p;
+    s.uv = e.uv;
+    s.id = inst.id;
     return s;
 }
 

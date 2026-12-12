@@ -129,8 +129,8 @@ pub use geometria::{
 pub use historico::{Historico, LIMITE_BYTES_PADRAO, LIMITE_PADRAO};
 pub use id::Id;
 pub use malha::{
-    DicasChapa, Eixo, ImpressaoDaParte, MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO,
-    MM_POR_UNIDADE_MINIMO, ObjetoMalha, ParteDaMalha, Recurso,
+    ChaveDoLaudo, DicasChapa, Eixo, ImpressaoDaParte, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS,
+    MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha, ParteDaMalha, Quarentena, Recurso,
 };
 pub use medida::{Medida, Ponto2, Ponto3, UM_POR_MM};
 pub use movel::{FerragemAplicada, Movel};

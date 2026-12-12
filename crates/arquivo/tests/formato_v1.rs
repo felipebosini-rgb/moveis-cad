@@ -78,6 +78,7 @@ fn esperado() -> Pacote {
         miniatura: Some(MINIATURA.to_vec()),
         recursos,
         recursos_corrompidos: Vec::new(),
+        laudos: std::collections::BTreeMap::new(),
     }
 }
 
@@ -454,6 +455,10 @@ fn cadeia_do_exemplo_v1_passa_pelas_versoes_2_3_e_4_e_chega_na_8() {
     converter_em_cadeia(&mut dados, 18, 19, CONVERSOES).unwrap();
     assert_eq!(dados.manifesto["versao_formato"], 19);
     assert_eq!(dados.projeto["meta"]["versao_formato"], 19);
+    // A 19 → 20 (quarentena e laudos — Q4).
+    converter_em_cadeia(&mut dados, 19, 20, CONVERSOES).unwrap();
+    assert_eq!(dados.manifesto["versao_formato"], 20);
+    assert_eq!(dados.projeto["meta"]["versao_formato"], 20);
 
     // De uma vez só dá o mesmo resultado.
     let mut de_uma_vez = dados_do_exemplo_v1();

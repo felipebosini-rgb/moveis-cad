@@ -16,7 +16,7 @@
 
 use std::ops::Range;
 
-use crate::cena::CenaVista;
+use crate::cena::{CenaVista, MalhaMundo};
 
 /// Onde uma textura da cena ficou nos arrays da GPU (camadas), ou `None` se não pôde ser usada
 /// (imagem ruim, fora do orçamento): a aparência cai na cor do material.
@@ -137,6 +137,47 @@ pub fn para_cada_dados_do_intervalo(
     });
 }
 
+/// Como [`para_cada_dados_do_intervalo`], mas apenas para os objetos diretos (não instanciados).
+pub fn para_cada_dados_diretos_do_intervalo(
+    cena: &CenaVista,
+    diretos: &[usize],
+    tris: Range<u32>,
+    mut f: impl FnMut(DadosVertice),
+) {
+    crate::montagem::para_cada_triangulo_direto_no_intervalo(cena, diretos, tris, |o, i, _| {
+        let id = o.malha.aparencia_do_triangulo(i);
+        let id = if (id as usize) <= cena.aparencias.len().min(CAPACIDADE) {
+            id
+        } else {
+            0
+        };
+        for uv in o.malha.uv_do_triangulo(i, o.caixa.min) {
+            f(DadosVertice { aparencia: id, uv });
+        }
+    });
+}
+
+/// Emite os dados por vértice (aparência e UV) de um intervalo de triângulos de uma única
+/// malha-base instanciada.
+pub fn para_cada_dados_da_malha_no_intervalo(
+    cena: &CenaVista,
+    malha: &MalhaMundo,
+    origem_uv: crate::matematica::V3,
+    tris: Range<u32>,
+    mut f: impl FnMut(DadosVertice),
+) {
+    let limite = cena.aparencias.len().min(CAPACIDADE);
+    let fim = (tris.end as usize).min(malha.triangulos.len());
+    let inicio = (tris.start as usize).min(fim);
+    for i in inicio..fim {
+        let id = malha.aparencia_do_triangulo(i);
+        let id = if (id as usize) <= limite { id } else { 0 };
+        for uv in malha.uv_do_triangulo(i, origem_uv) {
+            f(DadosVertice { aparencia: id, uv });
+        }
+    }
+}
+
 /// Como [`para_cada_dados_do_intervalo`], para os níveis simplificados nos triângulos `tris` da
 /// sequência dos níveis (ver [`crate::montagem::para_cada_vertice_dos_niveis_do_intervalo`]). O UV por
 /// projeção de caixa usa a origem da caixa do objeto **completo**, como a malha completa, para a
@@ -211,6 +252,53 @@ pub fn indices_do_intervalo(cena: &CenaVista, tris: Range<u32>) -> (Vec<u32>, Ve
         };
         destino.extend_from_slice(&[base, base + 1, base + 2]);
     });
+    (opacos, vidro)
+}
+
+/// Como [`indices_do_intervalo`], mas apenas para os objetos diretos (não instanciados).
+pub fn indices_diretos_do_intervalo(
+    cena: &CenaVista,
+    diretos: &[usize],
+    tris: Range<u32>,
+) -> (Vec<u32>, Vec<u32>) {
+    let (mut opacos, mut vidro) = (Vec::new(), Vec::new());
+    let inicio = tris.start;
+    crate::montagem::para_cada_triangulo_direto_no_intervalo(
+        cena,
+        diretos,
+        tris.clone(),
+        |o, i, t| {
+            let base = 3 * (t - inicio);
+            let destino = if vidro_do_triangulo(cena, o.malha.aparencia_do_triangulo(i)) {
+                &mut vidro
+            } else {
+                &mut opacos
+            };
+            destino.extend_from_slice(&[base, base + 1, base + 2]);
+        },
+    );
+    (opacos, vidro)
+}
+
+/// Índices opacos e de vidro locais ao bloco para um intervalo de triângulos de uma malha-base
+/// instanciada.
+pub fn indices_da_malha_no_intervalo(
+    cena: &CenaVista,
+    malha: &MalhaMundo,
+    tris: Range<u32>,
+) -> (Vec<u32>, Vec<u32>) {
+    let (mut opacos, mut vidro) = (Vec::new(), Vec::new());
+    let inicio = tris.start;
+    let fim = (tris.end as usize).min(malha.triangulos.len());
+    for i in (inicio as usize).min(fim)..fim {
+        let base = 3 * (i as u32 - inicio);
+        let destino = if vidro_do_triangulo(cena, malha.aparencia_do_triangulo(i)) {
+            &mut vidro
+        } else {
+            &mut opacos
+        };
+        destino.extend_from_slice(&[base, base + 1, base + 2]);
+    }
     (opacos, vidro)
 }
 

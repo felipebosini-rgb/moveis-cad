@@ -17,11 +17,13 @@ pub fn pasta_de_perfis() -> Option<PathBuf> {
     configuracao_disco::pasta_de_configuracao().map(|p| p.join(SUBPASTA_PERFIS))
 }
 
-/// Sanitiza o nome do perfil para formar um nome de arquivo seguro (`<nome>.json`).
+/// Sanitiza o nome do perfil para formar um nome de arquivo ASCII seguro (`<nome>.json`),
+/// removendo acentos para que `"Padrão"` corresponda sempre a `padrao.json`.
 pub fn nome_arquivo_perfil(nome: &str) -> String {
+    let normalizado = reconhecimento::normalizacao::normalizar_identificador(nome);
     let mut limpo = String::new();
-    for ch in nome.trim().chars() {
-        if ch.is_alphanumeric() || ch == '-' || ch == '_' {
+    for ch in normalizado.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
             limpo.push(ch.to_ascii_lowercase());
         } else if ch.is_whitespace() && !limpo.ends_with('_') {
             limpo.push('_');

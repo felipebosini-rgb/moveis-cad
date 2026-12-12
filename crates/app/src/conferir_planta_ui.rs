@@ -43,18 +43,15 @@ struct TelaPlantaAberta {
     aguardando_confirmacao_duvidas: bool,
 }
 
-/// Abre o diálogo do sistema para escolher um `.dwg` ou `.dxf` e inicia a leitura em segundo plano.
-pub fn escolher_e_comecar(app: &Janela, e: &mut Estado) {
-    if e.projeto.sessao.somente_leitura() || e.planta_dwg.ocupado() {
-        return;
-    }
-    let escolhido = rfd::FileDialog::new()
+/// Abre o diálogo assíncrono do sistema para escolher um `.dwg` ou `.dxf` sem segurar empréstimo
+/// do estado da janela.
+pub async fn escolher_arquivo_planta() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
         .set_title("Importar planta arquitetônica (DWG/DXF)")
         .add_filter("Plantas CAD (DWG, DXF)", &["dwg", "dxf", "DWG", "DXF"])
-        .pick_file();
-    if let Some(caminho) = escolhido {
-        comecar(app, e, caminho);
-    }
+        .pick_file()
+        .await
+        .map(|h| h.path().to_path_buf())
 }
 
 /// Inicia a leitura em segundo plano de `caminho` (DWG ou DXF).
@@ -284,6 +281,9 @@ fn espelhar(app: &Janela, e: &Estado) {
         ui.set_aguardando_confirmacao_duvidas(false);
         ui.set_camadas(ModelRc::new(VecModel::from(Vec::<CamadaPlantaUi>::new())));
         ui.set_itens(ModelRc::new(VecModel::from(Vec::<ItemPlantaUi>::new())));
+        ui.set_pavimentos(ModelRc::new(
+            VecModel::from(Vec::<PavimentoPlantaUi>::new()),
+        ));
         return;
     }
 

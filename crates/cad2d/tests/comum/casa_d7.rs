@@ -456,7 +456,7 @@ pub fn montar_casa_d7() -> CasaD7 {
 
     CasaD7 {
         projeto,
-        nivel_terreo: nivel_terreo,
-        nivel_superior: nivel_superior,
+        nivel_terreo,
+        nivel_superior,
     }
 }

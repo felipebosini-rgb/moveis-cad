@@ -201,10 +201,10 @@ pub(crate) fn desenhar_pontos_na_planta(
                 let Some(cmd) = projeto.obter(comodo) else {
                     continue;
                 };
-                if let Some(n) = nivel {
-                    if cmd.nivel != n {
-                        continue;
-                    }
+                if let Some(n) = nivel
+                    && cmd.nivel != n
+                {
+                    continue;
                 }
                 desenhar_simbolo(c, id.uuid(), ponto, (pt.x, pt.y), (0.0, 1.0));
             }

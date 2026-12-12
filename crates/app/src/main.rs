@@ -1878,7 +1878,28 @@ fn main() {
         {
             let ctx = ctx.clone();
             app.on_importar_planta(move || {
-                ctx.com_estado_e_janela(conferir_planta_ui::escolher_e_comecar);
+                if ctx
+                    .com_estado(|e| {
+                        e.projeto.sessao.somente_leitura()
+                            || e.dialogo.is_some()
+                            || e.planta_dwg.ocupado()
+                    })
+                    .unwrap_or(true)
+                    || ctx.ocupado.replace(true)
+                {
+                    return;
+                }
+                let ctx2 = ctx.clone();
+                let lancado = slint::spawn_local(async move {
+                    let escolhido = conferir_planta_ui::escolher_arquivo_planta().await;
+                    ctx2.ocupado.set(false);
+                    if let (Some(caminho), Some(app)) = (escolhido, ctx2.app.upgrade()) {
+                        conferir_planta_ui::comecar(&app, &mut ctx2.estado.borrow_mut(), caminho);
+                    }
+                });
+                if lancado.is_err() {
+                    ctx.ocupado.set(false);
+                }
             });
         }
         app.on_importar(move || {

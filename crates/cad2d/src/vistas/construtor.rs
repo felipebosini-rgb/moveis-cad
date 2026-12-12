@@ -54,7 +54,7 @@ pub(crate) struct Construtor<'a> {
 }
 
 /// Camada: nome, cor ACI, tipo de linha e espessura em centésimos de mm.
-pub(crate) const CAMADAS: [(&str, i32, &str, i32); 18] = [
+pub(crate) const CAMADAS: [(&str, i32, &str, i32); 14] = [
     (camadas::PAREDE, 7, "Continuous", 50),
     (camadas::PAREDE_DEMOLIR, 2, TRACEJADO, 50),
     (camadas::PAREDE_CONSTRUIR, 1, "Continuous", 50),
@@ -69,6 +69,11 @@ pub(crate) const CAMADAS: [(&str, i32, &str, i32); 18] = [
     (camadas::EIXO, 1, EIXO_TL, 13),
     (camadas::PISO, 7, "Continuous", 70),
     (camadas::LAJE, 8, TRACEJADO, 25),
+];
+
+/// Camadas acrescentadas sob demanda apenas quando a vista desenha entidades nelas, preservando
+/// byte a byte o DXF de projetos sem esses elementos.
+const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 4] = [
     (camadas::COBERTURA, 6, "Continuous", 35),
     (camadas::ESCADA, 7, "Continuous", 25),
     (camadas::PONTOS, 6, "Continuous", 18),
@@ -143,10 +148,27 @@ impl<'a> Construtor<'a> {
         false
     }
 
+    fn garantir_camada_opcional(&mut self, camada: &str) {
+        let Some(&(nome, cor, tipo, espessura)) =
+            CAMADAS_OPCIONAIS.iter().find(|&&(n, _, _, _)| n == camada)
+        else {
+            return;
+        };
+        if self.doc.camadas.iter().any(|c| c.nome == nome) {
+            return;
+        }
+        let mut c = Camada::nova(nome);
+        c.cor = cor;
+        c.tipo_linha = tipo.into();
+        c.espessura = espessura;
+        self.doc.camadas.push(c);
+    }
+
     pub(crate) fn empurrar(&mut self, id: Id<Entidade2D>, camada: &str, forma: Forma2D) -> bool {
         if self.cheio() {
             return false;
         }
+        self.garantir_camada_opcional(camada);
         let comuns = Propriedades {
             camada: camada.to_owned(),
             cor: COR_POR_CAMADA,

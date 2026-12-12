@@ -217,6 +217,8 @@ impl EstadoConferenciaPlanta {
             .iter_mut()
             .chain(self.estado_aberturas.iter_mut())
             .chain(self.estado_comodos.iter_mut())
+            .chain(self.estado_escadas.iter_mut())
+            .chain(self.estado_pontos.iter_mut())
         {
             if *e == EstadoItem::Pendente {
                 *e = EstadoItem::Aceito;
@@ -230,6 +232,8 @@ impl EstadoConferenciaPlanta {
             .iter()
             .chain(self.estado_aberturas.iter())
             .chain(self.estado_comodos.iter())
+            .chain(self.estado_escadas.iter())
+            .chain(self.estado_pontos.iter())
             .filter(|&&e| e == EstadoItem::Pendente)
             .count()
     }
@@ -240,6 +244,8 @@ impl EstadoConferenciaPlanta {
             .iter()
             .chain(self.estado_aberturas.iter())
             .chain(self.estado_comodos.iter())
+            .chain(self.estado_escadas.iter())
+            .chain(self.estado_pontos.iter())
             .filter(|&&e| e == EstadoItem::Aceito)
             .count()
     }
@@ -483,10 +489,25 @@ impl EstadoConferenciaPlanta {
                     }
                     TipoApoioProposto::Solto => continue,
                 };
+                let altura_max = match apoio {
+                    ApoioDoPonto::Parede { parede, .. } => tx
+                        .projeto()
+                        .obter(parede)
+                        .map(|p| p.altura)
+                        .unwrap_or(pe_direito_nivel),
+                    ApoioDoPonto::Forro { comodo, .. } | ApoioDoPonto::Piso { comodo, .. } => tx
+                        .projeto()
+                        .obter(comodo)
+                        .and_then(|c| c.pe_direito)
+                        .unwrap_or(pe_direito_nivel),
+                };
+                let altura = pt
+                    .altura
+                    .filter(|&h| h.is_finite() && h >= 0.0 && h <= altura_max);
                 let id_pt = tx.inserir(Ponto {
                     tipo: pt.tipo,
                     apoio,
-                    altura: pt.altura,
+                    altura,
                     circuito: None,
                     observacao: String::new(),
                     fase: Fase::Existente,

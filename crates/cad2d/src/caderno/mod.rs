@@ -425,15 +425,16 @@ pub fn posicionar_rotulos_sem_sobreposicao(
     };
     let passo = PASSO_ROTULO_PAPEL_MM * esc;
     let folga = 0.5 * esc;
+    let d = std::f64::consts::FRAC_1_SQRT_2;
     let direcoes: [(f64, f64); 8] = [
         (0.0, 1.0),
         (0.0, -1.0),
         (1.0, 0.0),
         (-1.0, 0.0),
-        (0.70710678, 0.70710678),
-        (-0.70710678, 0.70710678),
-        (0.70710678, -0.70710678),
-        (-0.70710678, -0.70710678),
+        (d, d),
+        (-d, d),
+        (d, -d),
+        (-d, -d),
     ];
 
     let mut ocupadas: Vec<[f64; 4]> = Vec::with_capacity(candidatos.len());
@@ -1426,13 +1427,53 @@ pub fn aplicar(
                 .collect();
 
             let mut preservadas = Vec::new();
+            let mut removidas = Vec::new();
             let mut numeros_ocupados = std::collections::HashSet::new();
             for (id, auto_limpa, num) in existentes {
                 if auto_limpa {
-                    tx.remover_prancha_em_cascata(id)?;
+                    removidas.push(id);
                 } else {
                     preservadas.push(id);
                     numeros_ocupados.insert(num);
+                }
+            }
+
+            let mut vistas_em_preservadas = std::collections::HashSet::new();
+            let mut vistas_em_removidas = std::collections::BTreeSet::new();
+            for (_, des) in tx.projeto().desenhos().iter() {
+                let modelo::DonoDesenho::Prancha { prancha } = des.dono else {
+                    continue;
+                };
+                let e_preservada = preservadas.contains(&prancha);
+                let e_removida = removidas.contains(&prancha);
+                if !e_preservada && !e_removida {
+                    continue;
+                }
+                for folha in &des.documento.folhas {
+                    for ent in &folha.entidades {
+                        if let Forma2D::Janela(j) = &ent.forma
+                            && let Some(id_v) = j.vista
+                        {
+                            if e_preservada {
+                                vistas_em_preservadas.insert(id_v);
+                            } else {
+                                vistas_em_removidas.insert(id_v);
+                            }
+                        }
+                    }
+                }
+            }
+            let vistas_para_remover: Vec<Id<DefinicaoDeVista>> = vistas_em_removidas
+                .into_iter()
+                .filter(|v| !vistas_em_preservadas.contains(v))
+                .collect();
+
+            for id in removidas {
+                tx.remover_prancha_em_cascata(id)?;
+            }
+            for id_vista in vistas_para_remover {
+                if tx.projeto().obter(id_vista).is_some() {
+                    tx.remover(id_vista)?;
                 }
             }
 

@@ -57,22 +57,31 @@ impl GradeEspacial {
         }
     }
 
-    fn faixa(&self, caixa: Caixa2D) -> (i64, i64, i64, i64) {
+    fn faixa(&self, caixa: Caixa2D) -> Option<(i64, i64, i64, i64)> {
+        if !caixa.min_x.is_finite()
+            || !caixa.min_y.is_finite()
+            || !caixa.max_x.is_finite()
+            || !caixa.max_y.is_finite()
+        {
+            return None;
+        }
         let gx0 = (caixa.min_x * self.inv_celula).floor() as i64;
         let gy0 = (caixa.min_y * self.inv_celula).floor() as i64;
         let gx1 = (caixa.max_x * self.inv_celula).floor() as i64;
         let gy1 = (caixa.max_y * self.inv_celula).floor() as i64;
-        (gx0, gy0, gx1, gy1)
+        Some((gx0, gy0, gx1, gy1))
     }
 
     /// Insere o índice `id` em todas as células cobertas por `caixa`.
     pub fn inserir(&mut self, id: usize, caixa: Caixa2D) {
-        let (gx0, gy0, gx1, gy1) = self.faixa(caixa);
+        let Some((gx0, gy0, gx1, gy1)) = self.faixa(caixa) else {
+            return;
+        };
         // Limita a inserção de segmentos patológicos gigantes para não explodir memória.
-        let span_x = (gx1 - gx0).clamp(0, 128);
-        let span_y = (gy1 - gy0).clamp(0, 128);
-        for gx in gx0..=(gx0 + span_x) {
-            for gy in gy0..=(gy0 + span_y) {
+        let span_x = gx1.saturating_sub(gx0).clamp(0, 128);
+        let span_y = gy1.saturating_sub(gy0).clamp(0, 128);
+        for gx in gx0..=gx0.saturating_add(span_x) {
+            for gy in gy0..=gy0.saturating_add(span_y) {
                 self.celulas.entry((gx, gy)).or_default().push(id);
             }
         }
@@ -81,11 +90,13 @@ impl GradeEspacial {
     /// Coleta todos os índices que tocam `caixa`, ordenados e sem duplicatas.
     pub fn consultar(&self, caixa: Caixa2D, saida: &mut Vec<usize>) {
         saida.clear();
-        let (gx0, gy0, gx1, gy1) = self.faixa(caixa);
-        let span_x = (gx1 - gx0).clamp(0, 128);
-        let span_y = (gy1 - gy0).clamp(0, 128);
-        for gx in gx0..=(gx0 + span_x) {
-            for gy in gy0..=(gy0 + span_y) {
+        let Some((gx0, gy0, gx1, gy1)) = self.faixa(caixa) else {
+            return;
+        };
+        let span_x = gx1.saturating_sub(gx0).clamp(0, 128);
+        let span_y = gy1.saturating_sub(gy0).clamp(0, 128);
+        for gx in gx0..=gx0.saturating_add(span_x) {
+            for gy in gy0..=gy0.saturating_add(span_y) {
                 if let Some(lista) = self.celulas.get(&(gx, gy)) {
                     saida.extend_from_slice(lista);
                 }

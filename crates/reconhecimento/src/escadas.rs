@@ -1,5 +1,5 @@
 //! Reconhecimento de escadas (regra ESC-01):
-//! - >= 4 segmentos paralelos (<= 0,5°), mesmo comprimento (±5 mm) em 600..=3000 mm,
+//! - ≥ 4 segmentos paralelos (≤ 0,5°), mesmo comprimento (±5 mm) em 600..=3000 mm,
 //!   espaçamento igual (±5 mm) em 250..=320 mm;
 //! - pista a <= 1000 mm: texto `SOBE`/`DESCE`/`S`/`D`, seta (polilinha/segmento transversal) ou
 //!   linha de corte cruzando os degraus;

@@ -16,87 +16,92 @@ const ESPESSURA_PLATIBANDA_MM: f64 = 150.0;
 
 /// Acrescenta todas as lajes, coberturas e escadas do projeto à cena 3D.
 pub(crate) fn acrescentar_objetos_de_obra(cena: &mut CenaVista, projeto: &Projeto) {
-    let ap_laje = cena.adicionar_aparencia(Aparencia::opaca(
-        "Concreto (laje)",
-        [185, 185, 180],
-        0.85,
-        0.0,
-    ));
-    let ap_cobertura =
-        cena.adicionar_aparencia(Aparencia::opaca("Cobertura", [155, 86, 62], 0.78, 0.0));
-    let ap_platibanda =
-        cena.adicionar_aparencia(Aparencia::opaca("Platibanda", [212, 208, 200], 0.82, 0.0));
-    let ap_escada =
-        cena.adicionar_aparencia(Aparencia::opaca("Escada", [196, 188, 174], 0.80, 0.0));
-
-    for (id, laje) in projeto.lajes().iter() {
-        let Some(nivel) = projeto.obter(laje.nivel) else {
-            continue;
-        };
-        let z_topo = nivel.elevacao + laje.topo;
-        let z_base = z_topo - laje.espessura;
-        let malha =
-            extrudir_poligono(&laje.contorno, z_base, z_topo, COR_LAJE).com_aparencia(ap_laje);
-        if malha.triangulos.is_empty() {
-            continue;
+    if !projeto.lajes().is_empty() {
+        let ap_laje = cena.adicionar_aparencia(Aparencia::opaca(
+            "Concreto (laje)",
+            [185, 185, 180],
+            0.85,
+            0.0,
+        ));
+        for (id, laje) in projeto.lajes().iter() {
+            let Some(nivel) = projeto.obter(laje.nivel) else {
+                continue;
+            };
+            let z_topo = nivel.elevacao + laje.topo;
+            let z_base = z_topo - laje.espessura;
+            let malha =
+                extrudir_poligono(&laje.contorno, z_base, z_topo, COR_LAJE).com_aparencia(ap_laje);
+            if malha.triangulos.is_empty() {
+                continue;
+            }
+            let oid = cena.adicionar(ReferenciaObjeto::Laje { laje: id }, "Laje".into(), malha);
+            cena.definir_papel(
+                oid,
+                PapelIa {
+                    grupo: "Laje".into(),
+                    tipo: TipoIa::Ambiente,
+                },
+            );
         }
-        let oid = cena.adicionar(ReferenciaObjeto::Laje { laje: id }, "Laje".into(), malha);
-        cena.definir_papel(
-            oid,
-            PapelIa {
-                grupo: "Laje".into(),
-                tipo: TipoIa::Ambiente,
-            },
-        );
     }
 
-    for (id, cob) in projeto.coberturas().iter() {
-        let Some(nivel) = projeto.obter(cob.nivel) else {
-            continue;
-        };
-        let z_base = nivel.elevacao + nivel.pe_direito;
-        let malha = malha_da_cobertura(cob, z_base, ap_cobertura, ap_platibanda);
-        if malha.triangulos.is_empty() {
-            continue;
+    if !projeto.coberturas().is_empty() {
+        let ap_cobertura =
+            cena.adicionar_aparencia(Aparencia::opaca("Cobertura", [155, 86, 62], 0.78, 0.0));
+        let ap_platibanda =
+            cena.adicionar_aparencia(Aparencia::opaca("Platibanda", [212, 208, 200], 0.82, 0.0));
+        for (id, cob) in projeto.coberturas().iter() {
+            let Some(nivel) = projeto.obter(cob.nivel) else {
+                continue;
+            };
+            let z_base = nivel.elevacao + nivel.pe_direito;
+            let malha = malha_da_cobertura(cob, z_base, ap_cobertura, ap_platibanda);
+            if malha.triangulos.is_empty() {
+                continue;
+            }
+            let oid = cena.adicionar(
+                ReferenciaObjeto::Cobertura { cobertura: id },
+                "Cobertura".into(),
+                malha,
+            );
+            cena.definir_papel(
+                oid,
+                PapelIa {
+                    grupo: "Cobertura".into(),
+                    tipo: TipoIa::Ambiente,
+                },
+            );
         }
-        let oid = cena.adicionar(
-            ReferenciaObjeto::Cobertura { cobertura: id },
-            "Cobertura".into(),
-            malha,
-        );
-        cena.definir_papel(
-            oid,
-            PapelIa {
-                grupo: "Cobertura".into(),
-                tipo: TipoIa::Ambiente,
-            },
-        );
     }
 
-    for (id, esc) in projeto.escadas().iter() {
-        let (Some(n_saida), Some(n_chegada)) = (
-            projeto.obter(esc.nivel_saida),
-            projeto.obter(esc.nivel_chegada),
-        ) else {
-            continue;
-        };
-        let malha =
-            malha_da_escada(esc, n_saida.elevacao, n_chegada.elevacao).com_aparencia(ap_escada);
-        if malha.triangulos.is_empty() {
-            continue;
+    if !projeto.escadas().is_empty() {
+        let ap_escada =
+            cena.adicionar_aparencia(Aparencia::opaca("Escada", [196, 188, 174], 0.80, 0.0));
+        for (id, esc) in projeto.escadas().iter() {
+            let (Some(n_saida), Some(n_chegada)) = (
+                projeto.obter(esc.nivel_saida),
+                projeto.obter(esc.nivel_chegada),
+            ) else {
+                continue;
+            };
+            let malha =
+                malha_da_escada(esc, n_saida.elevacao, n_chegada.elevacao).com_aparencia(ap_escada);
+            if malha.triangulos.is_empty() {
+                continue;
+            }
+            let nome = match esc.tipo {
+                TipoDeEscada::Escada => "Escada",
+                TipoDeEscada::Rampa => "Rampa",
+            };
+            let oid = cena.adicionar(ReferenciaObjeto::Escada { escada: id }, nome.into(), malha);
+            cena.definir_papel(
+                oid,
+                PapelIa {
+                    grupo: nome.into(),
+                    tipo: TipoIa::Ambiente,
+                },
+            );
         }
-        let nome = match esc.tipo {
-            TipoDeEscada::Escada => "Escada",
-            TipoDeEscada::Rampa => "Rampa",
-        };
-        let oid = cena.adicionar(ReferenciaObjeto::Escada { escada: id }, nome.into(), malha);
-        cena.definir_papel(
-            oid,
-            PapelIa {
-                grupo: nome.into(),
-                tipo: TipoIa::Ambiente,
-            },
-        );
     }
 }
 
@@ -124,7 +129,9 @@ fn malha_da_cobertura(
             z_base + ESPESSURA_TELHADO_MM,
             COR_COBERTURA,
         );
-        return m.com_aparencia(ap_cob);
+        for ti in 0..m.triangulos.len() {
+            sopa.push((m.vertices_do_triangulo(ti), COR_COBERTURA));
+        }
     }
 
     // Para cada água, eleva os vértices segundo a distância perpendicular à `aresta_baixa`

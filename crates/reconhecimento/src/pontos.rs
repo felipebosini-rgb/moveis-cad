@@ -235,10 +235,8 @@ pub fn reconhecer_pontos(
             let mut melhor: Option<(usize, f64, f64, bool)> = None;
             for (pi, par) in paredes.iter().enumerate() {
                 let (d, s, lado) = projetar_na_parede(pos, par);
-                if d <= DIST_MAX_PAREDE_MM {
-                    if melhor.is_none_or(|m| d < m.1) {
-                        melhor = Some((pi, d, s, lado));
-                    }
+                if d <= DIST_MAX_PAREDE_MM && melhor.is_none_or(|m| d < m.1) {
+                    melhor = Some((pi, d, s, lado));
                 }
             }
             if let Some((pi, _, s, lado)) = melhor {
@@ -259,8 +257,8 @@ pub fn reconhecer_pontos(
 
         for (etq, val) in &bloco.atributos {
             let etq_n = normalizar_identificador(etq);
-            if matches!(etq_n.as_str(), "ALTURA" | "H" | "ALT") {
-                if let Some(h) = extrair_altura_mm(val).or_else(|| {
+            if matches!(etq_n.as_str(), "ALTURA" | "H" | "ALT")
+                && let Some(h) = extrair_altura_mm(val).or_else(|| {
                     // Valor numérico puro em atributo ALTURA/H: cm se <= 400, senão mm.
                     let v: f64 = val.trim().replace(',', ".").parse().ok()?;
                     if !v.is_finite() || v < 0.0 {
@@ -277,11 +275,11 @@ pub fn reconhecer_pontos(
                     } else {
                         Some(v)
                     }
-                }) {
-                    altura = Some(h);
-                    origem_vals.insert("altura".into(), OrigemValor::AtributoDeBloco);
-                    break;
-                }
+                })
+            {
+                altura = Some(h);
+                origem_vals.insert("altura".into(), OrigemValor::AtributoDeBloco);
+                break;
             }
         }
 
@@ -289,12 +287,11 @@ pub fn reconhecer_pontos(
             let mut melhor_txt: Option<(f64, f64)> = None;
             for t in &preparado.textos {
                 let d = (t.posicao.x - pos.x).hypot(t.posicao.y - pos.y);
-                if d <= DIST_MAX_TEXTO_ALTURA_MM {
-                    if let Some(h) = extrair_altura_mm(&t.texto) {
-                        if melhor_txt.is_none_or(|m| d < m.0) {
-                            melhor_txt = Some((d, h));
-                        }
-                    }
+                if d <= DIST_MAX_TEXTO_ALTURA_MM
+                    && let Some(h) = extrair_altura_mm(&t.texto)
+                    && melhor_txt.is_none_or(|m| d < m.0)
+                {
+                    melhor_txt = Some((d, h));
                 }
             }
             if let Some((_, h)) = melhor_txt {

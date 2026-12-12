@@ -496,11 +496,6 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// Remove o ambiente com tudo o que é dele: móveis (em cascata), paredes e as aberturas
-    /// delas, objetos de malha e desenhos 2D do ambiente. As cenas que mostravam o ambiente
-    /// passam a mostrar o projeto inteiro (`ambiente = None`) e os cômodos que apontavam
-    /// para ele ficam sem ambiente, em vez de serem apagados.
-
     /// Remove uma parede junto com suas aberturas e pontos apoiados nela, e solta qualquer móvel
     /// encostado nela.
     pub fn remover_parede_em_cascata(&mut self, parede: Id<Parede>) -> Result<(), Erro> {
@@ -551,6 +546,10 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Remove o ambiente com tudo o que é dele: móveis (em cascata), paredes e as aberturas
+    /// delas, objetos de malha e desenhos 2D do ambiente. As cenas que mostravam o ambiente
+    /// passam a mostrar o projeto inteiro (`ambiente = None`) e os cômodos que apontavam
+    /// para ele ficam sem ambiente, em vez de serem apagados.
     pub fn remover_ambiente_em_cascata(&mut self, ambiente: Id<Ambiente>) -> Result<(), Erro> {
         self.existente(ambiente)?;
         let moveis: Vec<Id<Movel>> =

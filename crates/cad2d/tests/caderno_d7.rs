@@ -251,9 +251,11 @@ fn regeneracao_preserva_prancha_editada_e_opcoes_json() {
     let tmp = std::env::temp_dir().join("axiordos_d7_teste_opcoes");
     let arq = caminho_padrao(&tmp);
     assert!(arq.ends_with("AxiordosArq/caderno.json"));
-    let mut custom = OpcoesDoCaderno::default();
-    custom.escala_planta = 75;
-    custom.modo_rascunho = true;
+    let custom = OpcoesDoCaderno {
+        escala_planta: 75,
+        modo_rascunho: true,
+        ..OpcoesDoCaderno::default()
+    };
     salvar_opcoes(&arq, &custom).expect("salvar opcoes");
     let lidas = carregar_opcoes(&arq).expect("carregar opcoes");
     assert_eq!(lidas, custom);

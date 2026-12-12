@@ -108,10 +108,17 @@ impl EstadoDoAcervo {
     }
 
     /// Fecha a tela e os créditos, e solta as miniaturas (o acervo pode mudar até a próxima abertura).
-    fn fechar(&mut self) {
+    pub(crate) fn fechar(&mut self) {
         self.aberta = false;
         self.creditos_aberta = false;
         self.miniaturas.clear();
+    }
+
+    /// Mostra um aviso na barra inferior da tela do acervo (por exemplo, quando uma inserção em
+    /// segundo plano falha ou é recusada).
+    pub(crate) fn mostrar_aviso(&mut self, mensagem: String) {
+        self.mensagem = mensagem;
+        self.mensagem_aviso = true;
     }
 
     /// Abre os créditos: lê a lista e os textos do acervo instalado (uma vez, ao abrir).
@@ -316,21 +323,11 @@ pub fn ligar(ctx: &Ctx) {
                     atualizar(app, e);
                     return;
                 };
-                // A sessão já escreve a mensagem (sucesso ou motivo da recusa). Com sucesso, a tela fecha
-                // (o modal cobriria o objeto que entrou) e a mensagem fica na barra principal; com erro,
-                // a tela segue aberta com o motivo.
-                let resultado = e
-                    .projeto
-                    .sessao
-                    .inserir_objeto_do_acervo(&acervo, &id, None);
-                if resultado.is_ok() {
-                    e.acervo.fechar();
-                } else {
-                    e.acervo.mensagem = e.projeto.sessao.mensagem().to_owned();
-                    e.acervo.mensagem_aviso = true;
-                }
-                atualizar(app, e);
-                crate::redesenhar(app, e);
+                // A leitura e a interpretação do `.glb` rodam em segundo plano (ver
+                // `importacao_fundo`): a interface segue respondendo e o tique aplica o objeto no
+                // projeto em um único passo de desfazer ao terminar. Com sucesso, a tela do acervo
+                // fecha; com erro ou recusa, segue aberta com o motivo.
+                crate::importacao_fundo::comecar_do_acervo(app, e, acervo, id);
             });
         });
     }
@@ -432,7 +429,7 @@ fn capturas_de_teste(ctx: &Ctx) {
 }
 
 /// Leva o estado da tela do acervo (e a seleção da sessão) para a janela.
-fn atualizar(app: &Janela, e: &mut Estado) {
+pub(crate) fn atualizar(app: &Janela, e: &mut Estado) {
     espelhar(app, &mut e.acervo, &e.projeto.sessao);
 }
 

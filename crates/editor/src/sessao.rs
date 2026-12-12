@@ -92,7 +92,8 @@ pub use fusivel::{
 };
 pub use ifc::ler_ifc;
 pub use importar::{
-    PedidoDeImportacao, buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
+    ObjetoDoAcervoPreparado, PedidoDeImportacao, buscar_recurso_por_impressao_de_geometria,
+    deduplicar_recurso_por_geometria,
 };
 use quarentena::PassoSessao;
 pub use quarentena::{
@@ -119,6 +120,7 @@ mod vaos_largos;
 
 /// Por que uma importação falhou.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ErroImportar {
     /// O arquivo não pôde ser lido como modelo 3D.
     Arquivo(ErroImportacao),

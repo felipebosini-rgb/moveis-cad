@@ -448,3 +448,103 @@ fn o_objeto_do_acervo_e_decoracao_livre_para_a_ia() {
         "o papel para a IA da decoração do acervo"
     );
 }
+
+#[test]
+fn preparar_em_outra_thread_e_aplicar_gera_um_unico_passo_de_desfazer() {
+    let glb = glb_caixa(1.0, 0.5, 0.4, [0.0; 3]);
+    let (_pasta, acervo) = acervo_de_teste("duas-etapas", &glb);
+    let mut s = Sessao::nova();
+    let vazio = s.projeto().clone();
+
+    let pedido = s.pedido_de_importacao().expect("pedido de importação");
+    let preparado = std::thread::spawn(move || {
+        pedido
+            .preparar_objeto_do_acervo(&acervo, CADEIRA, &importador::Acompanhamento::default())
+            .expect("preparo em segunda thread")
+    })
+    .join()
+    .expect("thread de preparo");
+
+    assert_eq!(preparado.id(), CADEIRA);
+    assert_eq!(preparado.nome(), "Cadeira de teste");
+    // Enquanto o preparo rodou fora da sessão, nada mudou no projeto.
+    assert_eq!(*s.projeto(), vazio);
+    assert!(!s.pode_desfazer());
+
+    let id = s
+        .aplicar_objeto_do_acervo_preparado(&preparado, None)
+        .expect("aplica na sessão");
+
+    assert_eq!(s.projeto().malhas().len(), 1);
+    assert_eq!(s.projeto().recursos().len(), 1);
+    assert!(s.selecao().contem(Item::Decoracao(id)));
+    assert!(s.mensagem().contains("Cadeira de teste"));
+    let registros = s.tomar_registros();
+    assert_eq!(registros.len(), 1);
+    assert_eq!(registros[0].nome, "Inserir Cadeira de teste do acervo");
+
+    // Exatamente 1 passo de desfazer desfaz tudo (objeto + recurso).
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Inserir Cadeira de teste do acervo")
+    );
+    assert!(!s.pode_desfazer());
+    assert_eq!(*s.projeto(), vazio);
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn duas_etapas_deduplicacao_com_desfazer_mantem_primeiro_objeto_e_recurso() {
+    let glb = glb_caixa(1.0, 0.5, 0.4, [0.0; 3]);
+    let (_pasta, acervo) = acervo_de_teste("duas-etapas-dedupe", &glb);
+    let mut s = Sessao::nova();
+
+    let p1 = s
+        .pedido_de_importacao()
+        .unwrap()
+        .preparar_objeto_do_acervo(&acervo, CADEIRA, &importador::Acompanhamento::default())
+        .unwrap();
+    let primeira = s.aplicar_objeto_do_acervo_preparado(&p1, None).unwrap();
+    let depois_da_primeira = s.projeto().clone();
+
+    let p2 = s
+        .pedido_de_importacao()
+        .unwrap()
+        .preparar_objeto_do_acervo(&acervo, CADEIRA, &importador::Acompanhamento::default())
+        .unwrap();
+    let segunda = s.aplicar_objeto_do_acervo_preparado(&p2, None).unwrap();
+
+    assert_ne!(primeira, segunda);
+    assert_eq!(s.projeto().malhas().len(), 2);
+    assert_eq!(s.projeto().recursos().len(), 1);
+
+    assert_eq!(
+        s.desfazer().as_deref(),
+        Some("Inserir Cadeira de teste do acervo")
+    );
+    assert_eq!(s.projeto().malhas().len(), 1);
+    assert_eq!(s.projeto().recursos().len(), 1);
+    assert!(s.projeto().obter(primeira).is_some());
+    assert!(s.projeto().obter(segunda).is_none());
+    assert_eq!(*s.projeto(), depois_da_primeira);
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn preparar_objeto_do_acervo_cancelado_devolve_cancelado() {
+    let glb = glb_caixa(1.0, 0.5, 0.4, [0.0; 3]);
+    let (_pasta, acervo) = acervo_de_teste("duas-etapas-cancelado", &glb);
+    let s = Sessao::nova();
+    let acomp = importador::Acompanhamento::default();
+    acomp.cancelar();
+    let erro = s
+        .pedido_de_importacao()
+        .unwrap()
+        .preparar_objeto_do_acervo(&acervo, CADEIRA, &acomp)
+        .err()
+        .expect("cancelado deve falhar");
+    match erro {
+        ErroImportar::Arquivo(importador::ErroImportacao::Cancelado) => {}
+        _ => panic!("esperava Cancelado, veio outro erro"),
+    }
+}

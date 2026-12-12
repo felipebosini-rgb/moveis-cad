@@ -41,6 +41,9 @@ export global MovelUi {
     // Ajustes manuais cujo alvo o motor não gera mais: a linha "N ajustes órfãos" e as frases.
     in property <string> orfaos-texto;
     in property <[string]> orfaos;
+    // Avisos do desenho 3D das ferragens deste móvel (não bloqueante; não afeta a fabricação).
+    in property <string> avisos-ferragens-texto;
+    in property <[string]> avisos-ferragens;
 
     callback acao(int);
     callback dimensao(int, string);
@@ -289,6 +292,32 @@ export component PainelDoMovel inherits Rectangle {
                         text: "• " + t;
                         font-family: Paleta.sans;
                         font-size: 12px;
+                        color: Paleta.ambar-texto;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if MovelUi.avisos-ferragens.length > 0: Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Paleta.ambar-borda;
+                background: Paleta.ambar-fundo;
+                height: avisos-f3d.preferred-height;
+                avisos-f3d := VerticalLayout {
+                    padding: 8px;
+                    spacing: 3px;
+                    Text {
+                        text: MovelUi.avisos-ferragens-texto;
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: Paleta.ambar-texto;
+                        wrap: word-wrap;
+                    }
+                    for t in MovelUi.avisos-ferragens: Text {
+                        text: "• " + t;
+                        font-family: Paleta.sans;
+                        font-size: 11px;
                         color: Paleta.ambar-texto;
                         wrap: word-wrap;
                     }

@@ -358,7 +358,6 @@ fn nome_do_recurso(recurso: &Recurso) -> String {
         )
 }
 
-/// Algo que não deu certo ao refazer a sessão a partir de um projeto aberto.
 /// Controle para pular apenas o modelo 3D que está sendo lido na abertura do projeto, seguindo
 /// para os demais modelos (ao contrário de [`Acompanhamento::cancelar`], que cancela tudo).
 #[derive(Clone, Debug, Default)]
@@ -409,6 +408,21 @@ impl Drop for LimparPulo<'_> {
         }
     }
 }
+
+/// Dados de apresentação (não bloqueantes) dos avisos do desenho 3D das ferragens na tela.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AvisosFerragens3dNaTela {
+    /// Resumo curto para a barra de status/mensagens (`""` quando não há avisos na cena).
+    pub resumo_status: String,
+    /// Cabeçalho do bloco de avisos no painel do móvel selecionado (`""` sem avisos no móvel).
+    pub cabecalho_movel: String,
+    /// Avisos das ferragens 3D filtrados para o móvel selecionado.
+    pub avisos_do_movel: Vec<String>,
+    /// Total de avisos das ferragens 3D na cena inteira.
+    pub total_na_cena: usize,
+}
+
+/// Algo que não deu certo ao refazer a sessão a partir de um projeto aberto.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AvisoAoAbrir {
@@ -529,6 +543,8 @@ pub struct Sessao {
     /// Avisos do desenho 3D das ferragens da última montagem de [`Sessao::cena_da_obra`] (ver
     /// [`Sessao::avisos_das_ferragens_3d`]).
     avisos_das_ferragens_3d: Vec<String>,
+    /// Os mesmos avisos com o id do móvel dono de cada ferragem, para filtrar no painel do móvel.
+    avisos_das_ferragens_3d_por_movel: Vec<chapas::forma3d::AvisoFerragem3d>,
     versao_cena: u64,
     /// A câmera de antes de abrir a edição do móvel, para devolver ao sair.
     camera_antes_da_edicao: Option<Camera>,
@@ -674,6 +690,7 @@ impl Sessao {
             cena: None,
             cena_completa: None,
             avisos_das_ferragens_3d: Vec::new(),
+            avisos_das_ferragens_3d_por_movel: Vec::new(),
             versao_cena: 0,
             camera_antes_da_edicao: None,
             mensagem: String::new(),
@@ -1191,9 +1208,63 @@ impl Sessao {
 
     /// Avisos do desenho 3D das ferragens (dobradiça, corrediça, puxador) que saíram como caixa
     /// de reserva ou sem desenho, da última montagem da cena do projeto. Vazio até a cena ser
-    /// montada por [`Sessao::cena_da_obra`]. Sem interface neste PR: só o acessor.
+    /// montada por [`Sessao::cena_da_obra`].
     pub fn avisos_das_ferragens_3d(&self) -> &[String] {
         &self.avisos_das_ferragens_3d
+    }
+
+    /// Avisos do desenho 3D das ferragens filtrados para um móvel específico.
+    pub fn avisos_das_ferragens_3d_do_movel(&self, movel: Id<modelo::Movel>) -> Vec<String> {
+        self.avisos_das_ferragens_3d_por_movel
+            .iter()
+            .filter(|a| a.movel == movel)
+            .map(|a| a.texto.clone())
+            .collect()
+    }
+
+    /// Resumo curto e não bloqueante dos avisos das ferragens 3D na cena inteira, para a barra de
+    /// status/mensagens (`""` quando não há avisos).
+    pub fn resumo_avisos_ferragens_3d(&self) -> String {
+        let total = self.avisos_das_ferragens_3d.len();
+        if total == 0 {
+            return String::new();
+        }
+        let mut moveis_afetados: Vec<Id<modelo::Movel>> = Vec::new();
+        for a in &self.avisos_das_ferragens_3d_por_movel {
+            if !moveis_afetados.contains(&a.movel) {
+                moveis_afetados.push(a.movel);
+            }
+        }
+        let n_moveis = moveis_afetados.len();
+        if total == 1 {
+            "1 aviso nas ferragens 3D".to_owned()
+        } else if n_moveis > 1 {
+            format!("{total} avisos nas ferragens 3D ({n_moveis} móveis)")
+        } else {
+            format!("{total} avisos nas ferragens 3D")
+        }
+    }
+
+    /// Dados prontos e não bloqueantes para a tela exibir os avisos das ferragens 3D: o resumo da
+    /// cena na barra de status e a lista filtrada para o móvel selecionado (se houver).
+    pub fn avisos_ferragens_3d_para_tela(
+        &self,
+        movel_selecionado: Option<Id<modelo::Movel>>,
+    ) -> AvisosFerragens3dNaTela {
+        let avisos_do_movel = movel_selecionado
+            .map(|m| self.avisos_das_ferragens_3d_do_movel(m))
+            .unwrap_or_default();
+        let cabecalho_movel = match avisos_do_movel.len() {
+            0 => String::new(),
+            1 => "1 aviso nas ferragens 3D (não afeta a fabricação):".to_owned(),
+            n => format!("{n} avisos nas ferragens 3D (não afeta a fabricação):"),
+        };
+        AvisosFerragens3dNaTela {
+            resumo_status: self.resumo_avisos_ferragens_3d(),
+            cabecalho_movel,
+            avisos_do_movel,
+            total_na_cena: self.avisos_das_ferragens_3d.len(),
+        }
     }
 
     /// A cena do projeto **inteiro**, mesmo com a edição do móvel aberta (nunca isolada).
@@ -1218,6 +1289,7 @@ impl Sessao {
                 &crate::edicao_movel::ferragens_desenhadas_para_cena(&desenhos.desenhos),
             );
             self.avisos_das_ferragens_3d = desenhos.avisos;
+            self.avisos_das_ferragens_3d_por_movel = desenhos.avisos_por_movel;
             self.cena_completa = Some(Arc::new(cena));
         }
         Arc::clone(self.cena_completa.as_ref().expect("cena montada acima"))

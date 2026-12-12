@@ -520,6 +520,8 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     sincronizar_bandejas(app, e);
     edicao_movel_ui::espelhar(app, &mut e.projeto.sessao, &mut e.elevacao);
     movel_ui::espelhar(app, e);
+    let _ = e.projeto.sessao.versao_da_cena();
+    app.set_aviso_ferragens_3d(e.projeto.sessao.resumo_avisos_ferragens_3d().into());
     peca_ui::espelhar(app, e);
     gaveteiro_ui::espelhar(app, e);
     correr_ui::espelhar(app, e);

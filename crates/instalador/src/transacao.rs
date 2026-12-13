@@ -10,8 +10,8 @@
 //! `remove_dir` (que falha se ela não estiver vazia). Nunca há `remove_dir_all` aqui.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -21,9 +21,11 @@ use crate::diario::{
 use crate::erro::{Codigo, Erro, Resultado};
 use crate::instalacao::{ArquivoInstalado, AssociacaoInstalada, Instalacao};
 use crate::local::{self, Ambiente, Escopo};
+use sha2::{Digest, Sha256};
+
 use crate::pacote::{
     self, NOME_INSTALACAO, NOME_INSTALADOR, NOME_PROGRAMA, PREFIXO_RESERVADO, PRODUTO, Pacote,
-    caminho_no_disco, e_projeto, sha256_hex,
+    TAMANHO_BUFFER, caminho_no_disco, e_projeto, resumo_para_hex, sha256_de_arquivo,
 };
 use crate::registro_de_eventos::RegistroDeEventos;
 use crate::sistema::{Atalho, PROGID, RegistroPrograma, Sistema};
@@ -70,12 +72,21 @@ pub struct Relatorio {
 pub struct PedidoInstalar {
     pub pasta: PathBuf,
     pub escopo: Escopo,
-    /// Inclui os componentes opcionais (como `cycles`).
+    /// Inclui todos os componentes opcionais (como `acervo` e `cycles`).
     pub todos_componentes: bool,
+    /// Componentes opcionais específicos a instalar (ex.: `["acervo"]`).
+    pub componentes_opcionais: Vec<String>,
     /// Cria o atalho na área de trabalho também.
     pub atalho_area: bool,
     /// Associa `.axarq` ao programa.
     pub associar: bool,
+}
+
+impl PedidoInstalar {
+    /// `true` quando o componente opcional `id` faz parte deste pedido.
+    pub fn inclui_componente(&self, id: &str) -> bool {
+        self.todos_componentes || self.componentes_opcionais.iter().any(|c| c == id)
+    }
 }
 
 /// O pedido de atualização (a pasta já tem uma instalação).
@@ -83,6 +94,10 @@ pub struct PedidoInstalar {
 pub struct PedidoAtualizar {
     pub pasta: PathBuf,
     pub todos_componentes: bool,
+    /// Componentes opcionais a adicionar na atualização (ex.: `["acervo"]`).
+    pub adicionar_componentes: Vec<String>,
+    /// Componentes opcionais a omitir/remover na atualização (ex.: `["acervo"]`).
+    pub remover_componentes: Vec<String>,
 }
 
 /// O pedido de reparo.
@@ -108,10 +123,10 @@ struct Planejado {
 }
 
 enum Fonte {
-    /// Lido do pacote (a leitura já confere tamanho e SHA-256).
+    /// Lido do pacote em partes (a extração confere tamanho e SHA-256).
     Pacote,
-    /// Bytes já lidos (a cópia do instalador, ou arquivos conferidos para reparo).
-    Bytes(Vec<u8>),
+    /// Copiado de um arquivo no disco em partes (ex.: a cópia do próprio instalador).
+    Arquivo(PathBuf),
 }
 
 struct Resumo {
@@ -386,7 +401,46 @@ impl<'m, 'a> Motor<'m, 'a> {
         self.depois()
     }
 
-    /// Extrai os arquivos do plano para a pasta de preparação, conferindo cada um antes.
+    /// Cria um arquivo novo gravando o conteúdo em partes (streaming) e sincronizando em disco.
+    /// O passo `Passo::Criar` é registrado no diário antes de abrir o arquivo, então qualquer
+    /// falha durante a gravação ou conferência de hash é desfeita sem deixar lixo no disco.
+    fn criar_arquivo_em_partes(
+        &mut self,
+        caminho: &Path,
+        gravar: impl FnOnce(&mut BufWriter<&mut File>) -> Resultado<()>,
+    ) -> Resultado<()> {
+        conferir_sem_links(&self.pasta, caminho)?;
+        conferir_nao_e_projeto(caminho)?;
+        if let Some(pai) = caminho.parent() {
+            self.criar_pasta(pai)?;
+        }
+        if caminho.exists() {
+            return Err(Erro::new(
+                Codigo::ArquivoDoUsuario,
+                "Já existe um arquivo com este nome; não vou substituí-lo.",
+            )
+            .em(caminho));
+        }
+        self.passo(vec![Passo::Criar {
+            caminho: caminho.to_path_buf(),
+        }])?;
+        let mut arquivo = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(caminho)
+            .map_err(|e| Erro::arquivo(caminho, &e))?;
+        {
+            let mut escritor = BufWriter::with_capacity(TAMANHO_BUFFER, &mut arquivo);
+            gravar(&mut escritor)?;
+            escritor.flush().map_err(|e| Erro::arquivo(caminho, &e))?;
+        }
+        arquivo.sync_all().map_err(|e| Erro::arquivo(caminho, &e))?;
+        drop(arquivo);
+        self.depois()
+    }
+
+    /// Extrai os arquivos do plano para a pasta de preparação em partes (streaming), conferindo
+    /// tamanho e SHA-256 durante a cópia.
     fn extrair(&mut self, pacote: &mut Pacote, plano: &[Planejado]) -> Resultado<Vec<PathBuf>> {
         let novo = self.pasta.join(PASTA_NOVO);
         self.criar_pasta(&novo)?;
@@ -394,19 +448,37 @@ impl<'m, 'a> Motor<'m, 'a> {
         let mut preparados = Vec::with_capacity(plano.len());
         for (i, p) in plano.iter().enumerate() {
             self.etapa("Copiando arquivos", 0.05 + 0.45 * (i as f32 / total));
-            let bytes = match &p.fonte {
-                Fonte::Pacote => pacote.ler(&p.relativo)?,
-                Fonte::Bytes(b) => b.clone(),
-            };
-            if bytes.len() as u64 != p.tamanho || sha256_hex(&bytes) != p.sha256 {
-                return Err(Erro::new(
-                    Codigo::PacoteInvalido,
-                    "O conteúdo de um arquivo não confere com o registro do pacote.",
-                )
-                .em(&p.relativo));
-            }
             let preparado = novo.join(format!("{i:05}.bin"));
-            self.criar_arquivo(&preparado, &bytes)?;
+            match &p.fonte {
+                Fonte::Pacote => {
+                    let esperado = pacote.arquivo_do_manifesto(&p.relativo);
+                    if !esperado.is_some_and(|a| a.tamanho == p.tamanho && a.sha256 == p.sha256) {
+                        return Err(Erro::new(
+                            Codigo::PacoteInvalido,
+                            "O conteúdo de um arquivo não confere com o registro do pacote.",
+                        )
+                        .em(&p.relativo));
+                    }
+                    self.criar_arquivo_em_partes(&preparado, |escritor| {
+                        pacote.extrair_para(&p.relativo, escritor)
+                    })?;
+                }
+                Fonte::Arquivo(origem) => {
+                    let origem = origem.clone();
+                    let tamanho_esperado = p.tamanho;
+                    let sha256_esperado = p.sha256.clone();
+                    let relativo = p.relativo.clone();
+                    self.criar_arquivo_em_partes(&preparado, |escritor| {
+                        copiar_conferindo(
+                            &origem,
+                            escritor,
+                            tamanho_esperado,
+                            &sha256_esperado,
+                            &relativo,
+                        )
+                    })?;
+                }
+            }
             preparados.push(preparado);
         }
         Ok(preparados)
@@ -865,13 +937,66 @@ fn executar(
     saida
 }
 
-/// Os componentes escolhidos: o obrigatório, os opcionais (se `todos`) e os que já estavam
-/// instalados (na atualização), desde que a versão nova ainda os tenha.
-fn componentes_escolhidos(pacote: &Pacote, todos: bool, ja_instalados: &[String]) -> Vec<String> {
+/// Copia um arquivo do disco para `destino` em partes (buffer fixo), conferindo tamanho e SHA-256.
+fn copiar_conferindo(
+    origem: &Path,
+    destino: &mut impl Write,
+    tamanho_esperado: u64,
+    sha256_esperado: &str,
+    relativo: &str,
+) -> Resultado<()> {
+    let mut leitor = File::open(origem).map_err(|e| Erro::arquivo(origem, &e))?;
+    let mut buffer = vec![0u8; TAMANHO_BUFFER];
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    loop {
+        let lidos = leitor
+            .read(&mut buffer)
+            .map_err(|e| Erro::arquivo(origem, &e))?;
+        if lidos == 0 {
+            break;
+        }
+        total = total.saturating_add(lidos as u64);
+        if total > tamanho_esperado {
+            return Err(Erro::new(
+                Codigo::PacoteInvalido,
+                "O conteúdo de um arquivo não confere com o registro do pacote.",
+            )
+            .em(relativo));
+        }
+        hasher.update(&buffer[..lidos]);
+        destino
+            .write_all(&buffer[..lidos])
+            .map_err(|e| Erro::arquivo(origem, &e))?;
+    }
+    if total != tamanho_esperado || resumo_para_hex(&hasher.finalize()) != sha256_esperado {
+        return Err(Erro::new(
+            Codigo::PacoteInvalido,
+            "O conteúdo de um arquivo não confere com o registro do pacote.",
+        )
+        .em(relativo));
+    }
+    Ok(())
+}
+
+/// Os componentes escolhidos: o obrigatório, os opcionais (se `todos` ou listados em `extras`) e
+/// os que já estavam instalados (na atualização), menos os explicitamente listados em `removidos`
+/// (exceto o obrigatório), desde que a versão nova ainda os tenha.
+fn componentes_escolhidos(
+    pacote: &Pacote,
+    todos: bool,
+    extras: &[String],
+    removidos: &[String],
+    ja_instalados: &[String],
+) -> Vec<String> {
     pacote
         .componentes()
         .iter()
-        .filter(|c| c.obrigatorio || todos || ja_instalados.contains(&c.id))
+        .filter(|c| {
+            c.obrigatorio
+                || (!removidos.contains(&c.id)
+                    && (todos || extras.contains(&c.id) || ja_instalados.contains(&c.id)))
+        })
         .map(|c| c.id.clone())
         .collect()
 }
@@ -887,15 +1012,15 @@ fn planejar(pacote: &Pacote, escolhidos: &[String], copia: &Path) -> Resultado<V
             fonte: Fonte::Pacote,
         })
         .collect();
-    let bytes = fs::read(copia).map_err(|e| Erro::arquivo(copia, &e))?;
-    if bytes.is_empty() {
+    let (tamanho, sha256) = sha256_de_arquivo(copia)?;
+    if tamanho == 0 {
         return Err(Erro::new(Codigo::Arquivo, "A cópia do instalador está vazia.").em(copia));
     }
     plano.push(Planejado {
         relativo: NOME_INSTALADOR.to_string(),
-        tamanho: bytes.len() as u64,
-        sha256: sha256_hex(&bytes),
-        fonte: Fonte::Bytes(bytes),
+        tamanho,
+        sha256,
+        fonte: Fonte::Arquivo(copia.to_path_buf()),
     });
     Ok(plano)
 }
@@ -1126,7 +1251,13 @@ pub fn instalar(
             )
             .em(&pasta));
         }
-        let escolhidos = componentes_escolhidos(pacote, pedido.todos_componentes, &[]);
+        let escolhidos = componentes_escolhidos(
+            pacote,
+            pedido.todos_componentes,
+            &pedido.componentes_opcionais,
+            &[],
+            &[],
+        );
         let plano = planejar(pacote, &escolhidos, copia)?;
         let total = total_do_plano(&plano);
         conferir_espaco(sistema, &pasta, total)?;
@@ -1202,8 +1333,13 @@ pub fn atualizar(
         let mut antigo = Instalacao::ler(&pasta)?.ok_or_else(|| sem_registro(&pasta))?;
         conferir_atalhos_do_registro(m, &mut antigo, ambiente);
         conferir_em_uso(sistema, &pasta, copia, &[NOME_PROGRAMA, NOME_INSTALADOR])?;
-        let escolhidos =
-            componentes_escolhidos(pacote, pedido.todos_componentes, &antigo.componentes);
+        let escolhidos = componentes_escolhidos(
+            pacote,
+            pedido.todos_componentes,
+            &pedido.adicionar_componentes,
+            &pedido.remover_componentes,
+            &antigo.componentes,
+        );
         let plano = planejar(pacote, &escolhidos, copia)?;
         let total = total_do_plano(&plano);
         let antigos: HashSet<String> = antigo
@@ -1354,7 +1490,7 @@ pub fn reparar(
             )
             .em(&pasta));
         }
-        let copia_bytes = fs::read(copia).map_err(|e| Erro::arquivo(copia, &e))?;
+        let (copia_tamanho, copia_sha256) = sha256_de_arquivo(copia)?;
         let mut conserto: Vec<Planejado> = Vec::new();
         for a in &antigo.arquivos {
             let caminho = Instalacao::no_disco(&pasta, a);
@@ -1371,29 +1507,42 @@ pub fn reparar(
                 .em(&caminho));
             }
             let integro = caminho.is_file()
-                && fs::read(&caminho)
-                    .map(|b| b.len() as u64 == a.tamanho && sha256_hex(&b) == a.sha256)
+                && sha256_de_arquivo(&caminho)
+                    .map(|(tam, hash)| tam == a.tamanho && hash == a.sha256)
                     .unwrap_or(false);
             if integro {
                 continue;
             }
-            let bytes = if a.caminho == NOME_INSTALADOR {
-                copia_bytes.clone()
+            let fonte = if a.caminho == NOME_INSTALADOR {
+                if copia_tamanho != a.tamanho || copia_sha256 != a.sha256 {
+                    return Err(Erro::new(
+                        Codigo::Versao,
+                        "O conteúdo do pacote ou do instalador não é o da instalação. Use atualizar.",
+                    )
+                    .em(&a.caminho));
+                }
+                Fonte::Arquivo(copia.to_path_buf())
             } else {
-                pacote.ler(&a.caminho)?
+                let do_pacote = pacote.arquivo_do_manifesto(&a.caminho).ok_or_else(|| {
+                    Erro::new(
+                        Codigo::PacoteInvalido,
+                        format!("{} não está no manifesto", a.caminho),
+                    )
+                })?;
+                if do_pacote.tamanho != a.tamanho || do_pacote.sha256 != a.sha256 {
+                    return Err(Erro::new(
+                        Codigo::Versao,
+                        "O conteúdo do pacote ou do instalador não é o da instalação. Use atualizar.",
+                    )
+                    .em(&a.caminho));
+                }
+                Fonte::Pacote
             };
-            if bytes.len() as u64 != a.tamanho || sha256_hex(&bytes) != a.sha256 {
-                return Err(Erro::new(
-                    Codigo::Versao,
-                    "O conteúdo do pacote ou do instalador não é o da instalação. Use atualizar.",
-                )
-                .em(&a.caminho));
-            }
             conserto.push(Planejado {
                 relativo: a.caminho.clone(),
                 tamanho: a.tamanho,
                 sha256: a.sha256.clone(),
-                fonte: Fonte::Bytes(bytes),
+                fonte,
             });
         }
         let esperado = RegistroPrograma::para(&pasta, &antigo.versao, antigo.tamanho_kb());

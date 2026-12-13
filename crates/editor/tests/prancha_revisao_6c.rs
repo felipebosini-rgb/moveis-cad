@@ -59,6 +59,8 @@ fn projeto_com_parede() -> Projeto {
             lado_referencia: LadoReferencia::Centro,
             fase: Fase::Existente,
             etiquetas: vec![],
+            material_face_esquerda: None,
+            material_face_direita: None,
         },
     );
     projeto

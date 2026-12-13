@@ -500,6 +500,7 @@ fn texto_com_acento_apostrofo_e_contrabarra_sai_em_ascii_e_o_arquivo_continua_be
                 encostado_em: None,
                 etiquetas: vec![],
                 numero: 0,
+                bancada: None,
             }))
         })
         .unwrap();
@@ -785,6 +786,7 @@ fn objeto_com_medida_enorme_sai_de_fora_com_aviso_e_o_resto_sai() {
             encostado_em: None,
             etiquetas: vec![],
             numero: 0,
+            bancada: None,
         });
         Ok(())
     })

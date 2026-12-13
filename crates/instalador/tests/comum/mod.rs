@@ -254,6 +254,7 @@ impl Cenario {
             pasta: self.pasta.clone(),
             escopo: Escopo::SoParaMim,
             todos_componentes: todos,
+            componentes_opcionais: Vec::new(),
             atalho_area: true,
             associar,
         }
@@ -273,6 +274,8 @@ impl Cenario {
         let pedido = PedidoAtualizar {
             pasta: self.pasta.clone(),
             todos_componentes: false,
+            adicionar_componentes: Vec::new(),
+            remover_componentes: Vec::new(),
         };
         self.rodar(injecao, None, &mut |_: Andamento| {}, |ctx| {
             transacao::atualizar(ctx, &pedido, &mut pac, &self.copia)

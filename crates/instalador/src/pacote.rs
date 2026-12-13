@@ -4,9 +4,13 @@
 //! unidade, sem UNC, sem fluxo alternativo NTFS, sem nomes reservados do Windows, sem duplicados
 //! sem diferenciar maiúsculas), limites contra ZIP hostil e, na extração, tamanho e SHA-256 de
 //! cada arquivo. Uma conferência que não bate é erro, e nada é usado.
+//!
+//! A leitura e a extração funcionam em partes (streaming com buffer fixo), para suportar pacotes
+//! grandes (como o acervo de materiais) sem carregar o conteúdo inteiro na memória.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read};
+use std::fs::File;
+use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -27,10 +31,17 @@ pub const NOME_PROGRAMA: &str = "axiordos-arq.exe";
 pub const NOME_INSTALADOR: &str = "manutencao.exe";
 /// O único componente obrigatório.
 pub const COMPONENTE_OBRIGATORIO: &str = "programa";
+/// Componente opcional do motor de render final (Cycles).
+pub const COMPONENTE_CYCLES: &str = "cycles";
+/// Componente opcional do acervo de materiais, céus e objetos.
+pub const COMPONENTE_ACERVO: &str = "acervo";
 /// O registro de instalação, na pasta de instalação (ver `instalacao`).
 pub const NOME_INSTALACAO: &str = "instalacao.json";
 /// Prefixo reservado para os arquivos temporários e o diário do instalador.
 pub const PREFIXO_RESERVADO: &str = ".instalador";
+
+/// Tamanho do bloco usado na leitura, gravação e conferência em partes (256 KiB).
+pub const TAMANHO_BUFFER: usize = 256 * 1024;
 
 /// Extensão dos projetos do usuário. Um `.axarq` nunca é do programa: o pacote o recusa e o motor
 /// nunca move, apaga nem sobrescreve um.
@@ -63,7 +74,7 @@ pub struct Manifesto {
     pub componentes: Vec<Componente>,
 }
 
-/// Um componente do pacote (`programa` é o obrigatório; `cycles` é opcional).
+/// Um componente do pacote (`programa` é o obrigatório; `acervo` e `cycles` são opcionais).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Componente {
@@ -81,20 +92,47 @@ pub struct ArquivoDoPacote {
     pub sha256: String,
 }
 
-/// O SHA-256 de um conteúdo, em hexadecimal minúsculo.
-pub fn sha256_hex(bytes: &[u8]) -> String {
+/// Converte um resumo SHA-256 de 32 bytes para hexadecimal minúsculo.
+pub(crate) fn resumo_para_hex(resumo: &[u8]) -> String {
     const DIGITOS: &[u8; 16] = b"0123456789abcdef";
-    let resumo = Sha256::digest(bytes);
-    let mut texto = String::with_capacity(64);
-    for b in resumo.iter() {
+    let mut texto = String::with_capacity(resumo.len() * 2);
+    for b in resumo {
         texto.push(char::from(DIGITOS[usize::from(b >> 4)]));
         texto.push(char::from(DIGITOS[usize::from(b & 0x0f)]));
     }
     texto
 }
 
+/// O SHA-256 de um conteúdo, em hexadecimal minúsculo.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let resumo = Sha256::digest(bytes);
+    resumo_para_hex(&resumo)
+}
+
+/// Calcula tamanho e SHA-256 lendo em partes (buffer fixo de [`TAMANHO_BUFFER`]).
+pub fn sha256_de_leitor(mut leitor: impl Read) -> io::Result<(u64, String)> {
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; TAMANHO_BUFFER];
+    let mut total = 0u64;
+    loop {
+        let lidos = leitor.read(&mut buffer)?;
+        if lidos == 0 {
+            break;
+        }
+        hasher.update(&buffer[..lidos]);
+        total = total.saturating_add(lidos as u64);
+    }
+    Ok((total, resumo_para_hex(&hasher.finalize())))
+}
+
+/// Calcula tamanho e SHA-256 de um arquivo no disco, em partes (sem carregar tudo na memória).
+pub fn sha256_de_arquivo(caminho: &Path) -> Resultado<(u64, String)> {
+    let arquivo = File::open(caminho).map_err(|e| Erro::arquivo(caminho, &e))?;
+    sha256_de_leitor(arquivo).map_err(|e| Erro::arquivo(caminho, &e))
+}
+
 /// Se o nome (a parte antes do primeiro ponto) é reservado pelo Windows: `CON`, `PRN`, `AUX`,
-/// `NUL`, `CONIN$`, `CONOUT$`, `CLOCK$` e `COM0`-`COM9`/`LPT0`-`LPT9` (com os superescritos ¹²³
+/// `NUL`, `CONIN$`, `CONOUT$` e `CLOCK$` e `COM0`-`COM9`/`LPT0`-`LPT9` (com os superescritos ¹²³
 /// também).
 pub fn nome_reservado_windows(segmento: &str) -> bool {
     let base = segmento
@@ -305,11 +343,39 @@ pub fn validar_manifesto(m: &Manifesto) -> Resultado<()> {
     Ok(())
 }
 
-/// Um pacote aberto. Os arquivos ficam no ZIP em memória e são lidos sob demanda, sempre
-/// conferidos contra o manifesto.
+/// Origem de leitura do ZIP: arquivo no disco (em partes), fatia estática embutida no executável
+/// (sem cópia para o heap) ou buffer em memória (usado nos testes).
+enum LeitorPacote {
+    Arquivo(BufReader<File>),
+    Estatico(Cursor<&'static [u8]>),
+    Memoria(Cursor<Vec<u8>>),
+}
+
+impl Read for LeitorPacote {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            LeitorPacote::Arquivo(r) => r.read(buf),
+            LeitorPacote::Estatico(c) => c.read(buf),
+            LeitorPacote::Memoria(c) => c.read(buf),
+        }
+    }
+}
+
+impl Seek for LeitorPacote {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        match self {
+            LeitorPacote::Arquivo(r) => r.seek(pos),
+            LeitorPacote::Estatico(c) => c.seek(pos),
+            LeitorPacote::Memoria(c) => c.seek(pos),
+        }
+    }
+}
+
+/// Um pacote aberto. Os arquivos são lidos sob demanda em partes (streaming), sempre conferidos
+/// contra o manifesto (tamanho e SHA-256).
 pub struct Pacote {
     pub manifesto: Manifesto,
-    zip: ZipArchive<Cursor<Vec<u8>>>,
+    zip: ZipArchive<LeitorPacote>,
 }
 
 impl std::fmt::Debug for Pacote {
@@ -321,10 +387,57 @@ impl std::fmt::Debug for Pacote {
 }
 
 impl Pacote {
-    /// Abre e valida um pacote a partir dos bytes do ZIP.
+    /// Abre e valida um pacote a partir dos bytes do ZIP em memória.
     pub fn abrir(bytes: Vec<u8>) -> Resultado<Pacote> {
-        let mut zip = ZipArchive::new(Cursor::new(bytes))
-            .map_err(|_| invalido("o arquivo não é um pacote ZIP"))?;
+        Pacote::abrir_leitor(LeitorPacote::Memoria(Cursor::new(bytes)))
+    }
+
+    /// Abre e valida um pacote a partir de bytes estáticos embutidos no executável, sem copiar
+    /// o pacote inteiro para a memória dinâmica.
+    pub fn abrir_estatico(bytes: &'static [u8]) -> Resultado<Pacote> {
+        Pacote::abrir_leitor(LeitorPacote::Estatico(Cursor::new(bytes)))
+    }
+
+    /// Abre e valida um pacote diretamente de um arquivo `.zip` no disco (ou de um executável com
+    /// ZIP anexado no final como overlay), em partes (sem carregar o arquivo inteiro na memória).
+    pub fn abrir_arquivo(caminho: &Path) -> Resultado<Pacote> {
+        let arquivo = File::open(caminho).map_err(|e| Erro::arquivo(caminho, &e))?;
+        Pacote::abrir_leitor(LeitorPacote::Arquivo(BufReader::with_capacity(
+            TAMANHO_BUFFER,
+            arquivo,
+        )))
+    }
+
+    /// Abre o pacote embutido no próprio instalador.
+    ///
+    /// Tenta primeiro abrir o executável atual (`std::env::current_exe()`) via
+    /// [`Pacote::abrir_arquivo`], suportando o ZIP anexado ao final do binário (overlay PE/ELF)
+    /// para pacotes grandes que excederiam o limite do linker com `include_bytes!`. Se o
+    /// executável não tiver ZIP anexado, faz fallback para o pacote estático embutido pelo
+    /// `build.rs`.
+    pub fn abrir_embutido() -> Resultado<Pacote> {
+        let erro_overlay = match std::env::current_exe() {
+            Ok(exe) => match Pacote::abrir_arquivo(&exe) {
+                Ok(pacote) => return Ok(pacote),
+                Err(erro) if erro.mensagem != "o arquivo não é um pacote ZIP" => Some(erro),
+                Err(_) => None,
+            },
+            Err(_) => None,
+        };
+        match crate::pacote_embutido() {
+            Some(bytes) => Pacote::abrir_estatico(bytes),
+            None => Err(erro_overlay.unwrap_or_else(|| {
+                Erro::new(
+                    Codigo::PacoteAusente,
+                    "Este instalador não tem o programa dentro. Use --pacote <zip>.",
+                )
+            })),
+        }
+    }
+
+    fn abrir_leitor(leitor: LeitorPacote) -> Resultado<Pacote> {
+        let mut zip =
+            ZipArchive::new(leitor).map_err(|_| invalido("o arquivo não é um pacote ZIP"))?;
         if zip.len() > MAX_ARQUIVOS + 1 {
             return Err(hostil("entradas demais"));
         }
@@ -378,48 +491,73 @@ impl Pacote {
         Ok(Pacote { manifesto, zip })
     }
 
-    /// Abre o pacote de um arquivo `.zip`.
-    pub fn abrir_arquivo(caminho: &Path) -> Resultado<Pacote> {
-        let bytes = std::fs::read(caminho).map_err(|e| Erro::arquivo(caminho, &e))?;
-        Pacote::abrir(bytes)
-    }
-
     /// Os componentes do manifesto, na ordem do pacote.
     pub fn componentes(&self) -> &[Componente] {
         &self.manifesto.componentes
     }
 
-    /// Lê um arquivo do pacote e confere tamanho e SHA-256 contra o manifesto. Sem a conferência
-    /// batendo, o conteúdo não sai daqui.
-    pub fn ler(&mut self, caminho: &str) -> Resultado<Vec<u8>> {
-        let esperado = self
-            .manifesto
+    /// Procura os metadados de um arquivo no manifesto.
+    pub fn arquivo_do_manifesto(&self, caminho: &str) -> Option<&ArquivoDoPacote> {
+        self.manifesto
             .componentes
             .iter()
             .flat_map(|c| c.arquivos.iter())
             .find(|a| a.caminho == caminho)
+    }
+
+    /// Extrai um arquivo do pacote para `destino` em partes (buffer fixo de [`TAMANHO_BUFFER`]),
+    /// conferindo tamanho e SHA-256 contra o manifesto durante a leitura.
+    pub fn extrair_para(&mut self, caminho: &str, destino: &mut impl Write) -> Resultado<()> {
+        let esperado = self
+            .arquivo_do_manifesto(caminho)
             .cloned()
             .ok_or_else(|| invalido(format!("{caminho} não está no manifesto")))?;
         let entrada = self
             .zip
             .by_name(caminho)
             .map_err(|_| invalido(format!("falta {caminho} no pacote")))?;
-        let mut bytes = Vec::new();
-        entrada
-            .take(esperado.tamanho.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|e| invalido(format!("não foi possível ler {caminho}: {e}")))?;
-        if bytes.len() as u64 != esperado.tamanho {
+        let mut leitor = entrada.take(esperado.tamanho.saturating_add(1));
+        let mut buffer = vec![0u8; TAMANHO_BUFFER];
+        let mut hasher = Sha256::new();
+        let mut total = 0u64;
+        loop {
+            let lidos = leitor
+                .read(&mut buffer)
+                .map_err(|e| invalido(format!("não foi possível ler {caminho}: {e}")))?;
+            if lidos == 0 {
+                break;
+            }
+            total = total.saturating_add(lidos as u64);
+            if total > esperado.tamanho {
+                return Err(invalido(format!("tamanho de {caminho} não confere")));
+            }
+            hasher.update(&buffer[..lidos]);
+            destino.write_all(&buffer[..lidos]).map_err(|e| {
+                Erro::new(
+                    Codigo::Arquivo,
+                    format!("não foi possível gravar {caminho}: {e}"),
+                )
+            })?;
+        }
+        if total != esperado.tamanho {
             return Err(invalido(format!("tamanho de {caminho} não confere")));
         }
-        if sha256_hex(&bytes) != esperado.sha256 {
+        if resumo_para_hex(&hasher.finalize()) != esperado.sha256 {
             return Err(invalido(format!("SHA-256 de {caminho} não confere")));
         }
+        Ok(())
+    }
+
+    /// Lê um arquivo do pacote para a memória e confere tamanho e SHA-256 contra o manifesto.
+    /// Para arquivos grandes, prefira [`Pacote::extrair_para`].
+    pub fn ler(&mut self, caminho: &str) -> Resultado<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.extrair_para(caminho, &mut bytes)?;
         Ok(bytes)
     }
 }
 
-fn ler_manifesto(zip: &mut ZipArchive<Cursor<Vec<u8>>>) -> Resultado<Manifesto> {
+fn ler_manifesto(zip: &mut ZipArchive<LeitorPacote>) -> Resultado<Manifesto> {
     let entrada = zip
         .by_name(NOME_MANIFESTO)
         .map_err(|_| invalido("o pacote não tem manifesto.json"))?;

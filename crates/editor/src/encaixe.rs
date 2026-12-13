@@ -638,6 +638,8 @@ mod testes {
                 lado_referencia: lado,
                 fase: Fase::default(),
                 etiquetas: vec![],
+                material_face_esquerda: None,
+                material_face_direita: None,
             },
         )
     }

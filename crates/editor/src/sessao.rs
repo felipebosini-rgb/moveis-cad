@@ -81,10 +81,12 @@ const TOLERANCIA_DO_EIXO: f64 = 0.05;
 mod aparencia;
 mod cabideiro;
 use crate::materiais_do_acervo;
-pub use aparencia::{AplicacaoDoAcervo, MaterialDaSelecao};
+pub use aparencia::{
+    AplicacaoDoAcervo, ComodoParaRevestimento, ElegibilidadeRevestimento, MaterialDaSelecao,
+};
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
-pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM};
+pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM, PASSO_DE_GIRO_DECORACAO_GRAUS};
 use fusivel::EstadoFusivelRender;
 pub use fusivel::{
     LEITURAS_SEGUIDAS_FUSIVEL, LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL,
@@ -92,7 +94,8 @@ pub use fusivel::{
 };
 pub use ifc::ler_ifc;
 pub use importar::{
-    PedidoDeImportacao, buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
+    ObjetoDoAcervoPreparado, PedidoDeImportacao, buscar_recurso_por_impressao_de_geometria,
+    deduplicar_recurso_por_geometria,
 };
 use quarentena::PassoSessao;
 pub use quarentena::{
@@ -119,6 +122,7 @@ mod vaos_largos;
 
 /// Por que uma importação falhou.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ErroImportar {
     /// O arquivo não pôde ser lido como modelo 3D.
     Arquivo(ErroImportacao),
@@ -356,7 +360,6 @@ fn nome_do_recurso(recurso: &Recurso) -> String {
         )
 }
 
-/// Algo que não deu certo ao refazer a sessão a partir de um projeto aberto.
 /// Controle para pular apenas o modelo 3D que está sendo lido na abertura do projeto, seguindo
 /// para os demais modelos (ao contrário de [`Acompanhamento::cancelar`], que cancela tudo).
 #[derive(Clone, Debug, Default)]
@@ -408,6 +411,20 @@ impl Drop for LimparPulo<'_> {
     }
 }
 
+/// Dados de apresentação (não bloqueantes) dos avisos do desenho 3D das ferragens na tela.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AvisosFerragens3dNaTela {
+    /// Resumo curto para a barra de status/mensagens (`""` quando não há avisos na cena).
+    pub resumo_status: String,
+    /// Cabeçalho do bloco de avisos no painel do móvel selecionado (`""` sem avisos no móvel).
+    pub cabecalho_movel: String,
+    /// Avisos das ferragens 3D filtrados para o móvel selecionado.
+    pub avisos_do_movel: Vec<String>,
+    /// Total de avisos das ferragens 3D na cena inteira.
+    pub total_na_cena: usize,
+}
+
+/// Algo que não deu certo ao refazer a sessão a partir de um projeto aberto.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AvisoAoAbrir {
     /// O conteúdo de uma decoração está no arquivo, mas não se deixou ler (modelo estragado ou
@@ -506,6 +523,7 @@ pub struct Sessao {
     camera: Camera,
     configuracao: Configuracao,
     selecao: Selecao,
+    comodo_selecionado: Option<Id<modelo::Comodo>>,
     ferramenta: Ferramenta,
     fita: Fita,
     guias: Vec<Medicao>,
@@ -527,6 +545,8 @@ pub struct Sessao {
     /// Avisos do desenho 3D das ferragens da última montagem de [`Sessao::cena_da_obra`] (ver
     /// [`Sessao::avisos_das_ferragens_3d`]).
     avisos_das_ferragens_3d: Vec<String>,
+    /// Os mesmos avisos com o id do móvel dono de cada ferragem, para filtrar no painel do móvel.
+    avisos_das_ferragens_3d_por_movel: Vec<chapas::forma3d::AvisoFerragem3d>,
     versao_cena: u64,
     /// A câmera de antes de abrir a edição do móvel, para devolver ao sair.
     camera_antes_da_edicao: Option<Camera>,
@@ -591,6 +611,8 @@ pub struct Sessao {
     /// Cache de [`crate::peso::PesoDoProjeto`] por geração `(versao_do_projeto, geracao_peso_aux)`.
     #[allow(clippy::type_complexity)]
     peso_em_cache: std::sync::Mutex<Option<((u64, u64), Arc<crate::peso::PesoDoProjeto>)>>,
+    /// Arrasto de decoração em curso na vista 3D (AC5), ainda sem passo gravado no histórico.
+    arrasto_decoracao: Option<decoracao::ArrastoDeDecoracao>,
 }
 
 /// O que o painel do gaveteiro depende: a versão do projeto, o móvel e o item.
@@ -660,6 +682,7 @@ impl Sessao {
             camera: Camera::default(),
             configuracao: Configuracao::default(),
             selecao: Selecao::default(),
+            comodo_selecionado: None,
             ferramenta: Ferramenta::Selecionar,
             fita: Fita::default(),
             guias: Vec::new(),
@@ -672,6 +695,7 @@ impl Sessao {
             cena: None,
             cena_completa: None,
             avisos_das_ferragens_3d: Vec::new(),
+            avisos_das_ferragens_3d_por_movel: Vec::new(),
             versao_cena: 0,
             camera_antes_da_edicao: None,
             mensagem: String::new(),
@@ -698,6 +722,7 @@ impl Sessao {
             passo_em_montagem: None,
             geracao_peso_aux: 0,
             peso_em_cache: std::sync::Mutex::new(None),
+            arrasto_decoracao: None,
         };
         s.enquadrar_tudo();
         s
@@ -1189,9 +1214,63 @@ impl Sessao {
 
     /// Avisos do desenho 3D das ferragens (dobradiça, corrediça, puxador) que saíram como caixa
     /// de reserva ou sem desenho, da última montagem da cena do projeto. Vazio até a cena ser
-    /// montada por [`Sessao::cena_da_obra`]. Sem interface neste PR: só o acessor.
+    /// montada por [`Sessao::cena_da_obra`].
     pub fn avisos_das_ferragens_3d(&self) -> &[String] {
         &self.avisos_das_ferragens_3d
+    }
+
+    /// Avisos do desenho 3D das ferragens filtrados para um móvel específico.
+    pub fn avisos_das_ferragens_3d_do_movel(&self, movel: Id<modelo::Movel>) -> Vec<String> {
+        self.avisos_das_ferragens_3d_por_movel
+            .iter()
+            .filter(|a| a.movel == movel)
+            .map(|a| a.texto.clone())
+            .collect()
+    }
+
+    /// Resumo curto e não bloqueante dos avisos das ferragens 3D na cena inteira, para a barra de
+    /// status/mensagens (`""` quando não há avisos).
+    pub fn resumo_avisos_ferragens_3d(&self) -> String {
+        let total = self.avisos_das_ferragens_3d.len();
+        if total == 0 {
+            return String::new();
+        }
+        let mut moveis_afetados: Vec<Id<modelo::Movel>> = Vec::new();
+        for a in &self.avisos_das_ferragens_3d_por_movel {
+            if !moveis_afetados.contains(&a.movel) {
+                moveis_afetados.push(a.movel);
+            }
+        }
+        let n_moveis = moveis_afetados.len();
+        if total == 1 {
+            "1 aviso nas ferragens 3D".to_owned()
+        } else if n_moveis > 1 {
+            format!("{total} avisos nas ferragens 3D ({n_moveis} móveis)")
+        } else {
+            format!("{total} avisos nas ferragens 3D")
+        }
+    }
+
+    /// Dados prontos e não bloqueantes para a tela exibir os avisos das ferragens 3D: o resumo da
+    /// cena na barra de status e a lista filtrada para o móvel selecionado (se houver).
+    pub fn avisos_ferragens_3d_para_tela(
+        &self,
+        movel_selecionado: Option<Id<modelo::Movel>>,
+    ) -> AvisosFerragens3dNaTela {
+        let avisos_do_movel = movel_selecionado
+            .map(|m| self.avisos_das_ferragens_3d_do_movel(m))
+            .unwrap_or_default();
+        let cabecalho_movel = match avisos_do_movel.len() {
+            0 => String::new(),
+            1 => "1 aviso nas ferragens 3D (não afeta a fabricação):".to_owned(),
+            n => format!("{n} avisos nas ferragens 3D (não afeta a fabricação):"),
+        };
+        AvisosFerragens3dNaTela {
+            resumo_status: self.resumo_avisos_ferragens_3d(),
+            cabecalho_movel,
+            avisos_do_movel,
+            total_na_cena: self.avisos_das_ferragens_3d.len(),
+        }
     }
 
     /// A cena do projeto **inteiro**, mesmo com a edição do móvel aberta (nunca isolada).
@@ -1216,6 +1295,7 @@ impl Sessao {
                 &crate::edicao_movel::ferragens_desenhadas_para_cena(&desenhos.desenhos),
             );
             self.avisos_das_ferragens_3d = desenhos.avisos;
+            self.avisos_das_ferragens_3d_por_movel = desenhos.avisos_por_movel;
             self.cena_completa = Some(Arc::new(cena));
         }
         Arc::clone(self.cena_completa.as_ref().expect("cena montada acima"))
@@ -1488,8 +1568,11 @@ impl Sessao {
             .combinar(chapas.iter().map(|c| Item::Chapa(*c)), modo);
     }
 
-    /// Esc: cancela a fita ou sai do contexto/limpa a seleção.
+    /// Esc: cancela o arrasto de decoração, a fita ou sai do contexto/limpa a seleção.
     pub fn tecla_esc(&mut self) {
+        if self.cancelar_arrasto_decoracao() {
+            return;
+        }
         if self.ferramenta == Ferramenta::FitaMetrica {
             self.fita.cancelar();
             if !self.fita.ativa() {
@@ -1515,6 +1598,7 @@ impl Sessao {
     /// (nada selecionado, uma chapa só sem contexto, várias coisas, decoração) ou se ele não
     /// existe mais; nesse caso nada muda. Abrir a do mesmo móvel de novo não zera o estado.
     pub fn entrar_na_edicao_do_movel(&mut self) -> bool {
+        self.cancelar_arrasto_decoracao();
         let Some(movel) = self.movel_para_editar() else {
             return false;
         };
@@ -1781,6 +1865,7 @@ impl Sessao {
                     ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
                         ReferenciaObjeto::Chapa { movel, .. }
                         | ReferenciaObjeto::Ferragem { movel, .. }
+                        | ReferenciaObjeto::Bancada { movel }
                             if movel == m =>
                         {
                             Some(o.id)
@@ -1819,6 +1904,12 @@ impl Sessao {
                         _ => None,
                     }))
                 }
+                Item::Parede(p) => {
+                    ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
+                        ReferenciaObjeto::Parede { parede } if parede == p => Some(o.id),
+                        _ => None,
+                    }))
+                }
             }
         }
         ids.sort_unstable();
@@ -1852,7 +1943,8 @@ impl Sessao {
                 (
                     ReferenciaObjeto::Chapa { movel, .. }
                     | ReferenciaObjeto::Ferragem { movel, .. }
-                    | ReferenciaObjeto::FerragemDesenhada { movel, .. },
+                    | ReferenciaObjeto::FerragemDesenhada { movel, .. }
+                    | ReferenciaObjeto::Bancada { movel },
                     Contexto::Raiz,
                 ) => {
                     moveis.entry(movel).or_default().extend(parte);
@@ -1889,13 +1981,21 @@ impl Sessao {
                         partes: parte.into_iter().collect(),
                     });
                 }
+                (ReferenciaObjeto::Parede { parede }, Contexto::Raiz) => {
+                    candidatos.push(Candidato {
+                        item: Item::Parede(parede),
+                        partes: parte.into_iter().collect(),
+                    });
+                }
                 (
                     ReferenciaObjeto::Decoracao { .. }
+                    | ReferenciaObjeto::Parede { .. }
                     | ReferenciaObjeto::Pilar { .. }
                     | ReferenciaObjeto::Viga { .. }
                     | ReferenciaObjeto::Laje { .. }
                     | ReferenciaObjeto::Ferragem { .. }
-                    | ReferenciaObjeto::FerragemDesenhada { .. },
+                    | ReferenciaObjeto::FerragemDesenhada { .. }
+                    | ReferenciaObjeto::Bancada { .. },
                     Contexto::Movel(_),
                 )
                 | (ReferenciaObjeto::Cobertura { .. } | ReferenciaObjeto::Escada { .. }, _) => {}
@@ -1916,6 +2016,7 @@ impl Sessao {
         if ferramenta == self.ferramenta {
             return;
         }
+        self.cancelar_arrasto_decoracao();
         self.ferramenta = ferramenta;
         self.mensagem.clear();
         match ferramenta {
@@ -2410,6 +2511,7 @@ impl Sessao {
         &mut self,
         f: impl FnOnce(&mut crate::planta::Planta, &mut crate::planta::Mundo<'_>) -> R,
     ) -> R {
+        self.cancelar_arrasto_decoracao();
         let em_dia = self.planta_em_dia();
         let mut planta = std::mem::take(&mut self.planta);
         if let Some(e) = self.configuracao.esquema_mouse {
@@ -2436,6 +2538,7 @@ impl Sessao {
                 Item::Pilar(p) => projeto.pilares().contem(p),
                 Item::Viga(v) => projeto.vigas().contem(v),
                 Item::Laje(l) => projeto.lajes().contem(l),
+                Item::Parede(p) => projeto.paredes().contem(p),
             });
             self.sincronizar_edicao_do_movel();
         }
@@ -2461,6 +2564,7 @@ impl Sessao {
         &mut self,
         f: impl FnOnce(&mut crate::prancha::EstadoDaPrancha, &mut crate::planta::Mundo<'_>) -> R,
     ) -> R {
+        self.cancelar_arrasto_decoracao();
         let mut prancha = std::mem::take(&mut self.prancha);
         if let Some(e) = self.configuracao.esquema_mouse {
             prancha.planta_mut().definir_esquema_do_mouse(e);
@@ -2486,6 +2590,7 @@ impl Sessao {
                 Item::Pilar(p) => projeto.pilares().contem(p),
                 Item::Viga(v) => projeto.vigas().contem(v),
                 Item::Laje(l) => projeto.lajes().contem(l),
+                Item::Parede(p) => projeto.paredes().contem(p),
             });
             self.sincronizar_edicao_do_movel();
         }
@@ -2510,6 +2615,7 @@ impl Sessao {
     /// **O único lugar** que chama `Historico::desfazer/refazer`. Devolvem
     /// `Result<Option<Registro>, Erro>`; o nome do passo é `Registro::nome`.
     fn passo_do_historico(&mut self, refazer: bool) -> Option<String> {
+        self.cancelar_arrasto_decoracao();
         if self.somente_leitura {
             return None;
         }
@@ -2585,6 +2691,7 @@ impl Sessao {
                 Item::Pilar(p) => projeto.pilares().contem(p),
                 Item::Viga(v) => projeto.vigas().contem(v),
                 Item::Laje(l) => projeto.lajes().contem(l),
+                Item::Parede(p) => projeto.paredes().contem(p),
             });
             self.sincronizar_edicao_do_movel();
         }

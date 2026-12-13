@@ -89,8 +89,8 @@ use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDoCampo, Foco, foco_da_aba,
 use editor::bandejas::{self, TipoSelecao};
 use editor::exemplo::projeto_de_exemplo_com_obra;
 use editor::{
-    AcaoCamera, Botoes, ComoEntra, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores, Sessao,
-    TipoProjecao, VistaPronta,
+    AcaoCamera, Botoes, ComoEntra, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores,
+    PASSO_DE_GIRO_DECORACAO_GRAUS, Sessao, TipoProjecao, VistaPronta,
 };
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use vista3d::desenho2d::Renderizador2D;
@@ -130,6 +130,11 @@ struct Estado {
     pressionado_em: (f64, f64),
     camera_arrastada: bool,
     caixa_inicio: Option<(f64, f64)>,
+    /// Decoração já selecionada sobre a qual o botão esquerdo foi pressionado (candidata a arrasto).
+    decoracao_pressionada: Option<modelo::Id<modelo::ObjetoMalha>>,
+    /// Arrasto de decoração cancelado por `Esc` enquanto o botão esquerdo ainda estava pressionado:
+    /// evita disparar caixa de seleção ou clique ao mover/soltar o botão (AC5).
+    arrasto_decoracao_cancelado: bool,
     ultimo_clique: Option<(Instant, (f64, f64))>,
     ultimo_meio: Option<Instant>,
     arquivo_de_configuracao: Option<PathBuf>,
@@ -520,6 +525,8 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     sincronizar_bandejas(app, e);
     edicao_movel_ui::espelhar(app, &mut e.projeto.sessao, &mut e.elevacao);
     movel_ui::espelhar(app, e);
+    let _ = e.projeto.sessao.versao_da_cena();
+    app.set_aviso_ferragens_3d(e.projeto.sessao.resumo_avisos_ferragens_3d().into());
     peca_ui::espelhar(app, e);
     gaveteiro_ui::espelhar(app, e);
     correr_ui::espelhar(app, e);
@@ -587,19 +594,49 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
         let acao = e.projeto.sessao.arrastar_camera(botoes, mods, dx, dy);
         if acao != AcaoCamera::Nada {
             e.camera_arrastada = true;
+            e.decoracao_pressionada = None;
+            e.projeto.sessao.cancelar_arrasto_decoracao();
             definir_caixa(app, None, pos);
             e.caixa_inicio = None;
             redesenhar(app, e);
             return;
         }
+        if botoes.esquerdo
+            && !botoes.meio
+            && !e.camera_arrastada
+            && e.projeto.sessao.arrastando_decoracao()
+        {
+            if e.projeto.sessao.atualizar_arrasto_decoracao(pos.0, pos.1) {
+                redesenhar(app, e);
+            }
+            return;
+        }
         let selecionando = botoes.esquerdo
             && !botoes.meio
             && !e.camera_arrastada
+            && !e.arrasto_decoracao_cancelado
             && e.projeto.sessao.ferramenta() == Ferramenta::Selecionar;
         if selecionando {
             let d = ((pos.0 - e.pressionado_em.0).powi(2) + (pos.1 - e.pressionado_em.1).powi(2))
                 .sqrt();
-            if e.caixa_inicio.is_some() || d > LIMIAR_DE_ARRASTO * k {
+            if let Some(malha) = e
+                .decoracao_pressionada
+                .filter(|_| !mods.ctrl && !mods.shift && !mods.alt)
+            {
+                if d > LIMIAR_DE_ARRASTO * k {
+                    let inicio = e.pressionado_em;
+                    if e.projeto
+                        .sessao
+                        .iniciar_arrasto_decoracao(malha, inicio.0, inicio.1)
+                        .is_ok()
+                    {
+                        e.projeto.sessao.atualizar_arrasto_decoracao(pos.0, pos.1);
+                        redesenhar(app, e);
+                    } else {
+                        e.decoracao_pressionada = None;
+                    }
+                }
+            } else if e.caixa_inicio.is_some() || d > LIMIAR_DE_ARRASTO * k {
                 let inicio = *e.caixa_inicio.get_or_insert(e.pressionado_em);
                 definir_caixa(app, Some(inicio), pos);
             }
@@ -621,6 +658,12 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
     e.pressionado_em = pos;
     e.cursor = pos;
     e.caixa_inicio = None;
+    e.decoracao_pressionada = None;
+    e.arrasto_decoracao_cancelado = false;
+    if botao == 0 {
+        let id = id_sob_o_cursor(e, pos);
+        e.decoracao_pressionada = e.projeto.sessao.decoracao_arrastavel_no_id(id);
+    }
     if botao == 1 {
         let agora = Instant::now();
         if e.ultimo_meio
@@ -643,8 +686,17 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
         2 => e.botoes.direito = false,
         _ => return,
     }
-    if botao == 0 && !e.camera_arrastada {
-        if let Some(inicio) = e.caixa_inicio.take() {
+    if botao == 0 {
+        e.decoracao_pressionada = None;
+    }
+    if botao == 0 && !e.camera_arrastada && !e.arrasto_decoracao_cancelado {
+        if e.projeto.sessao.arrastando_decoracao() {
+            if let Err(erro) = e.projeto.sessao.finalizar_arrasto_decoracao() {
+                e.projeto
+                    .sessao
+                    .definir_mensagem(format!("Não foi possível mover a decoração: {erro}"));
+            }
+        } else if let Some(inicio) = e.caixa_inicio.take() {
             e.projeto.sessao.selecionar_caixa(inicio, pos, mods);
             definir_caixa(app, None, pos);
         } else {
@@ -670,6 +722,7 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
     }
     if !(e.botoes.esquerdo || e.botoes.meio || e.botoes.direito) {
         e.camera_arrastada = false;
+        e.arrasto_decoracao_cancelado = false;
     }
 }
 
@@ -720,7 +773,30 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
     } else if ctrl && eh(&["y", "\u{19}"]) {
         e.projeto.sessao.refazer();
     } else if eh(&["\u{1b}"]) {
+        if e.projeto.sessao.arrastando_decoracao() && e.botoes.esquerdo {
+            e.arrasto_decoracao_cancelado = true;
+        }
+        e.decoracao_pressionada = None;
         e.projeto.sessao.tecla_esc();
+    } else if !ctrl
+        && eh(&["r", "R"])
+        && !(e.projeto.sessao.ferramenta() == Ferramenta::FitaMetrica
+            && !e.projeto.sessao.fita().texto_digitado().is_empty())
+    {
+        let graus = if shift {
+            -PASSO_DE_GIRO_DECORACAO_GRAUS
+        } else {
+            PASSO_DE_GIRO_DECORACAO_GRAUS
+        };
+        match e.projeto.sessao.girar_decoracao_ativa(graus) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(erro) => {
+                e.projeto
+                    .sessao
+                    .definir_mensagem(format!("Não foi possível girar a decoração: {erro}"));
+            }
+        }
     } else if let Some(atalho) = atalho_de_ferramenta(e, texto, ctrl, shift) {
         match atalho {
             Atalho::Ferramenta(f) => e.projeto.sessao.definir_ferramenta(f),
@@ -1341,6 +1417,8 @@ fn main() {
         pressionado_em: (0.0, 0.0),
         camera_arrastada: false,
         caixa_inicio: None,
+        decoracao_pressionada: None,
+        arrasto_decoracao_cancelado: false,
         ultimo_clique: None,
         ultimo_meio: None,
         arquivo_de_configuracao: configuracao_arquivo,
@@ -1524,7 +1602,11 @@ fn main() {
                 e.botoes = Botoes::NENHUM;
                 e.camera_arrastada = false;
                 e.caixa_inicio = None;
+                e.decoracao_pressionada = None;
                 definir_caixa(&app, None, pos);
+                if e.projeto.sessao.cancelar_arrasto_decoracao() {
+                    redesenhar(&app, e);
+                }
             }
         }
     });

@@ -184,6 +184,10 @@ pub struct Painel {
     pub acoes: Vec<Acao>,
     /// O motor que gerou as chapas é de uma versão anterior: oferece recalcular.
     pub motor_defasado: bool,
+    /// Cabeçalho dos avisos do desenho 3D das ferragens deste móvel (`""` sem avisos).
+    pub avisos_ferragens_texto: String,
+    /// Avisos do desenho 3D das ferragens filtrados para este móvel (não bloqueante).
+    pub avisos_ferragens: Vec<String>,
 }
 
 /// Monta as linhas de um grupo de opções, com poucos botões por linha (a bandeja é estreita);
@@ -944,6 +948,7 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         });
     }
 
+    let avisos_3d = sessao.avisos_ferragens_3d_para_tela(Some(movel));
     Some(Painel {
         movel,
         dimensoes: [
@@ -959,6 +964,8 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         secoes,
         acoes: c.acoes,
         motor_defasado: p.motor_defasado,
+        avisos_ferragens_texto: avisos_3d.cabecalho_movel,
+        avisos_ferragens: avisos_3d.avisos_do_movel,
     })
 }
 
@@ -1983,7 +1990,8 @@ fn movel_selecionado(sessao: &Sessao) -> Option<Id<Movel>> {
             | Item::Luminaria(_)
             | Item::Pilar(_)
             | Item::Viga(_)
-            | Item::Laje(_) => return None,
+            | Item::Laje(_)
+            | Item::Parede(_) => return None,
         };
         match dono {
             None => dono = Some(este),
@@ -2013,6 +2021,8 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
         e.painel_movel.painel = None;
         e.painel_movel.chave = None;
         ui.set_ativo(false);
+        ui.set_avisos_ferragens_texto(SharedString::default());
+        ui.set_avisos_ferragens(ModelRc::default());
         return;
     };
     let chave = (
@@ -2028,6 +2038,8 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
         // Móvel livre (só chapas soltas): não há caixa para editar.
         e.painel_movel.painel = None;
         ui.set_ativo(false);
+        ui.set_avisos_ferragens_texto(SharedString::default());
+        ui.set_avisos_ferragens(ModelRc::default());
         return;
     };
     ui.set_ativo(true);
@@ -2091,6 +2103,14 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
             .pendencias
             .iter()
             .map(|p| SharedString::from(p.as_str()))
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_avisos_ferragens_texto(painel.avisos_ferragens_texto.as_str().into());
+    ui.set_avisos_ferragens(ModelRc::new(VecModel::from(
+        painel
+            .avisos_ferragens
+            .iter()
+            .map(|a| SharedString::from(a.as_str()))
             .collect::<Vec<_>>(),
     )));
     e.painel_movel.painel = Some(painel);
@@ -3625,6 +3645,8 @@ pub(crate) mod testes {
                     lado_referencia: lado,
                     fase: Fase::Existente,
                     etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
                 });
             }
             Ok(())
@@ -4226,6 +4248,8 @@ pub(crate) mod testes {
                     lado_referencia: lado,
                     fase: Fase::Existente,
                     etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
                 });
             }
             Ok(())
@@ -4455,5 +4479,55 @@ pub(crate) mod testes {
         assert_eq!(linha.detalhe, "superior recusado neste trecho");
         assert!(!linha.botoes[0].habilitado);
         assert_eq!(linha.botoes[0].texto, "Usar a do ambiente");
+    }
+
+    #[test]
+    fn painel_mostra_avisos_das_ferragens_3d_do_movel_e_fica_vazio_em_movel_sadio() {
+        let c = catalogo();
+        let mut s = Sessao::com_projeto(modelo::Projeto::novo("Avisos ferragens 3D"));
+        let mut p1 = pedido_do_ponto(PontoDePartida::BalcaoDePia);
+        p1.nome = Some("Balcão sem furos".into());
+        let movel_com_aviso = s.inserir_movel_de_partida(&p1, &c).expect("insere m1");
+
+        let mut p2 = pedido_do_ponto(PontoDePartida::BalcaoDePia);
+        p2.nome = Some("Balcão sadio".into());
+        let movel_sadio = s.inserir_movel_de_partida(&p2, &c).expect("insere m2");
+
+        // Remove os furos das ferragens só do primeiro móvel: gera aviso no 3D para ele.
+        let mut projeto = s.projeto().clone();
+        let chapas: Vec<_> = projeto
+            .chapas_do_movel(movel_com_aviso)
+            .map(|(id, _)| id)
+            .collect();
+        projeto
+            .transacao("remover furos", |tx| {
+                for ch in chapas {
+                    tx.alterar(ch, |c| {
+                        c.usinagens
+                            .retain(|u| !matches!(u.origem(), modelo::OrigemUsinagem::Ferragem(_)));
+                    })?;
+                }
+                Ok(())
+            })
+            .expect("remove furos");
+
+        let mut s = Sessao::com_projeto(projeto);
+        let _ = s.cena_da_obra();
+
+        let painel_aviso = montar(&s, &c, movel_com_aviso).expect("painel com aviso");
+        assert!(!painel_aviso.avisos_ferragens.is_empty());
+        assert!(painel_aviso.avisos_ferragens_texto.contains("ferragens 3D"));
+        assert!(
+            painel_aviso
+                .avisos_ferragens
+                .iter()
+                .all(|a| a.contains("Balcão sem furos"))
+        );
+
+        let painel_sadio = montar(&s, &c, movel_sadio).expect("painel sadio");
+        assert!(painel_sadio.avisos_ferragens.is_empty());
+        assert!(painel_sadio.avisos_ferragens_texto.is_empty());
+
+        assert!(s.resumo_avisos_ferragens_3d().contains("ferragens 3D"));
     }
 }

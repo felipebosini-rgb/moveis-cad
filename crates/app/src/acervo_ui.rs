@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use acervo::{Acervo, Categoria, Item};
 use editor::{ModoSelecao, Sessao};
+use modelo::FaceParede;
 use slint::{
     ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
     VecModel,
@@ -59,6 +60,8 @@ pub struct EstadoDoAcervo {
     /// O modelo da grade que a janela mostra, e o id de cada linha dele.
     grade: Option<Rc<VecModel<ItemAcervoUi>>>,
     ids_da_grade: Vec<String>,
+    /// Os cômodos listados na tela, na ordem exibida, para mapear o clique do usuário.
+    comodos_na_tela: Vec<modelo::Id<modelo::Comodo>>,
     /// Os créditos e os textos integrais, lidos ao abrir os créditos (não a cada quadro).
     creditos: EstadoDosCreditos,
     /// O temporizador que leva as miniaturas chegadas para a tela, e se ele está ligado agora.
@@ -89,6 +92,7 @@ impl Default for EstadoDoAcervo {
             pedidos: None,
             grade: None,
             ids_da_grade: Vec::new(),
+            comodos_na_tela: Vec::new(),
             creditos: EstadoDosCreditos::default(),
             relogio: None,
             relogio_ligado: false,
@@ -108,10 +112,17 @@ impl EstadoDoAcervo {
     }
 
     /// Fecha a tela e os créditos, e solta as miniaturas (o acervo pode mudar até a próxima abertura).
-    fn fechar(&mut self) {
+    pub(crate) fn fechar(&mut self) {
         self.aberta = false;
         self.creditos_aberta = false;
         self.miniaturas.clear();
+    }
+
+    /// Mostra um aviso na barra inferior da tela do acervo (por exemplo, quando uma inserção em
+    /// segundo plano falha ou é recusada).
+    pub(crate) fn mostrar_aviso(&mut self, mensagem: String) {
+        self.mensagem = mensagem;
+        self.mensagem_aviso = true;
     }
 
     /// Abre os créditos: lê a lista e os textos do acervo instalado (uma vez, ao abrir).
@@ -207,8 +218,11 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_escolher_aba(move |indice| {
             ctx.com_estado_e_janela(|app, e| {
-                if let Some(aba) = usize::try_from(indice).ok().and_then(Aba::do_indice) {
+                if let Some(aba) = usize::try_from(indice).ok().and_then(Aba::do_indice)
+                    && e.acervo.aba != aba
+                {
                     e.acervo.aba = aba;
+                    e.acervo.selecionado = None;
                 }
                 atualizar(app, e);
             });
@@ -249,6 +263,155 @@ pub fn ligar(ctx: &Ctx) {
                     .aplicar_acervo_nas_selecionadas(&acervo, &id)
                 {
                     Ok(_) => {
+                        e.acervo.mensagem = e.projeto.sessao.mensagem().to_owned();
+                        e.acervo.mensagem_aviso = false;
+                    }
+                    Err(erro) => {
+                        e.acervo.mensagem = format!("Não foi possível aplicar {nome}: {erro}");
+                        e.acervo.mensagem_aviso = true;
+                    }
+                }
+                atualizar(app, e);
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_escolher_comodo(move |indice| {
+            ctx.com_estado_e_janela(|app, e: &mut Estado| {
+                let escolhido = usize::try_from(indice)
+                    .ok()
+                    .and_then(|i| e.acervo.comodos_na_tela.get(i).copied());
+                let proximo = if escolhido == e.projeto.sessao.comodo_selecionado() {
+                    None
+                } else {
+                    escolhido
+                };
+                e.projeto.sessao.selecionar_comodo(proximo);
+                atualizar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_aplicar_no_piso(move || {
+            ctx.com_estado_e_janela(|app, e: &mut Estado| {
+                let Some(id) = e.acervo.selecionado.clone() else {
+                    return;
+                };
+                let Some(acervo) = acervo_app::instalado() else {
+                    return;
+                };
+                let nome = acervo.item(&id).map(|i| i.nome.clone()).unwrap_or_default();
+                match e
+                    .projeto
+                    .sessao
+                    .aplicar_acervo_no_piso_selecionado(&acervo, &id)
+                {
+                    Ok(_) => {
+                        e.acervo.mensagem = e.projeto.sessao.mensagem().to_owned();
+                        e.acervo.mensagem_aviso = false;
+                    }
+                    Err(erro) => {
+                        e.acervo.mensagem =
+                            format!("Não foi possível aplicar {nome} no piso: {erro}");
+                        e.acervo.mensagem_aviso = true;
+                    }
+                }
+                atualizar(app, e);
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_aplicar_no_forro(move || {
+            ctx.com_estado_e_janela(|app, e: &mut Estado| {
+                let Some(id) = e.acervo.selecionado.clone() else {
+                    return;
+                };
+                let Some(acervo) = acervo_app::instalado() else {
+                    return;
+                };
+                let nome = acervo.item(&id).map(|i| i.nome.clone()).unwrap_or_default();
+                match e
+                    .projeto
+                    .sessao
+                    .aplicar_acervo_no_forro_selecionado(&acervo, &id)
+                {
+                    Ok(_) => {
+                        e.acervo.mensagem = e.projeto.sessao.mensagem().to_owned();
+                        e.acervo.mensagem_aviso = false;
+                    }
+                    Err(erro) => {
+                        e.acervo.mensagem =
+                            format!("Não foi possível aplicar {nome} no forro: {erro}");
+                        e.acervo.mensagem_aviso = true;
+                    }
+                }
+                atualizar(app, e);
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+    for face in [FaceParede::Esquerda, FaceParede::Direita] {
+        let ctx = ctx.clone();
+        let acao = move || {
+            ctx.com_estado_e_janela(|app, e: &mut Estado| {
+                let Some(id) = e.acervo.selecionado.clone() else {
+                    return;
+                };
+                let Some(acervo) = acervo_app::instalado() else {
+                    return;
+                };
+                let Some(parede) = e.projeto.sessao.parede_selecionada() else {
+                    return;
+                };
+                let nome = acervo.item(&id).map(|i| i.nome.clone()).unwrap_or_default();
+                match e
+                    .projeto
+                    .sessao
+                    .aplicar_acervo_na_parede(&acervo, parede, face, &id)
+                {
+                    Ok(()) => {
+                        e.acervo.mensagem = e.projeto.sessao.mensagem().to_owned();
+                        e.acervo.mensagem_aviso = false;
+                    }
+                    Err(erro) => {
+                        e.acervo.mensagem = format!("Não foi possível aplicar {nome}: {erro}");
+                        e.acervo.mensagem_aviso = true;
+                    }
+                }
+                atualizar(app, e);
+                crate::redesenhar(app, e);
+            });
+        };
+        match face {
+            FaceParede::Esquerda => ui.on_aplicar_parede_esquerda(acao),
+            FaceParede::Direita => ui.on_aplicar_parede_direita(acao),
+        }
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_aplicar_bancada(move || {
+            ctx.com_estado_e_janela(|app, e: &mut Estado| {
+                let Some(id) = e.acervo.selecionado.clone() else {
+                    return;
+                };
+                let Some(acervo) = acervo_app::instalado() else {
+                    return;
+                };
+                let Some(movel) = e.projeto.sessao.movel_selecionado_para_bancada() else {
+                    return;
+                };
+                let nome = acervo.item(&id).map(|i| i.nome.clone()).unwrap_or_default();
+                match e
+                    .projeto
+                    .sessao
+                    .aplicar_acervo_na_bancada(&acervo, movel, &id)
+                {
+                    Ok(()) => {
                         e.acervo.mensagem = e.projeto.sessao.mensagem().to_owned();
                         e.acervo.mensagem_aviso = false;
                     }
@@ -316,21 +479,11 @@ pub fn ligar(ctx: &Ctx) {
                     atualizar(app, e);
                     return;
                 };
-                // A sessão já escreve a mensagem (sucesso ou motivo da recusa). Com sucesso, a tela fecha
-                // (o modal cobriria o objeto que entrou) e a mensagem fica na barra principal; com erro,
-                // a tela segue aberta com o motivo.
-                let resultado = e
-                    .projeto
-                    .sessao
-                    .inserir_objeto_do_acervo(&acervo, &id, None);
-                if resultado.is_ok() {
-                    e.acervo.fechar();
-                } else {
-                    e.acervo.mensagem = e.projeto.sessao.mensagem().to_owned();
-                    e.acervo.mensagem_aviso = true;
-                }
-                atualizar(app, e);
-                crate::redesenhar(app, e);
+                // A leitura e a interpretação do `.glb` rodam em segundo plano (ver
+                // `importacao_fundo`): a interface segue respondendo e o tique aplica o objeto no
+                // projeto em um único passo de desfazer ao terminar. Com sucesso, a tela do acervo
+                // fecha; com erro ou recusa, segue aberta com o motivo.
+                crate::importacao_fundo::comecar_do_acervo(app, e, acervo, id);
             });
         });
     }
@@ -432,7 +585,7 @@ fn capturas_de_teste(ctx: &Ctx) {
 }
 
 /// Leva o estado da tela do acervo (e a seleção da sessão) para a janela.
-fn atualizar(app: &Janela, e: &mut Estado) {
+pub(crate) fn atualizar(app: &Janela, e: &mut Estado) {
     espelhar(app, &mut e.acervo, &e.projeto.sessao);
 }
 
@@ -599,6 +752,14 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
 
     let materiais = sessao.materiais_das_pecas_selecionadas();
     ui.set_pode_aplicar(!materiais.is_empty());
+    ui.set_pode_aplicar_parede(sessao.parede_selecionada().is_some());
+    let movel_bancada = sessao.movel_selecionado_para_bancada();
+    ui.set_pode_aplicar_bancada(movel_bancada.is_some());
+    let rotulo_bancada = movel_bancada
+        .and_then(|id| sessao.projeto().obter(id))
+        .map(|m| format!("Aplicar na bancada de {}", m.nome))
+        .unwrap_or_default();
+    ui.set_rotulo_bancada(rotulo_bancada.into());
     ui.set_linhas_aplicar(ModelRc::new(VecModel::from(
         materiais
             .iter()
@@ -621,11 +782,31 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     ui.set_titulo_sem_acervo(tela.titulo.as_str().into());
     ui.set_motivo(tela.motivo.as_str().into());
     ui.set_resumo(tela.resumo.as_str().into());
+    let comodos = sessao.comodos_para_revestimento();
+    let comodo_selecionado_id = sessao.comodo_selecionado();
+    e.comodos_na_tela = comodos.iter().map(|c| c.comodo).collect();
+    ui.set_comodos(ModelRc::new(VecModel::from(
+        comodos
+            .iter()
+            .map(|c| SharedString::from(c.nome.as_str()))
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_comodo_atual(
+        comodo_selecionado_id
+            .and_then(|id| comodos.iter().position(|c| c.comodo == id))
+            .map_or(-1, |i| i as i32),
+    );
+
     let Some(arc) = acervo.as_ref() else {
         ui.set_itens(ModelRc::new(VecModel::from(Vec::<ItemAcervoUi>::new())));
         ui.set_tem_detalhe(false);
         ui.set_pode_usar_ceu(false);
         ui.set_mostra_inserir(false);
+        ui.set_mostra_aplicar_piso(false);
+        ui.set_pode_aplicar_piso(false);
+        ui.set_mostra_aplicar_forro(false);
+        ui.set_pode_aplicar_forro(false);
+        ui.set_dica_revestimento("".into());
         e.grade = None;
         e.ids_da_grade.clear();
         return;
@@ -662,13 +843,28 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     ui.set_pode_usar_ceu(
         e.aba == Aba::Ceus && escolhido.is_some_and(|i| i.categoria == Categoria::Ceu),
     );
-    // "Aplicar às peças" só faz sentido para as abas de material (não para céus nem objetos).
-    ui.set_mostra_aplicar(matches!(e.aba, Aba::Categoria(_)));
+    // "Aplicar às peças" só faz sentido para as abas de material com um material escolhido.
+    ui.set_mostra_aplicar(
+        matches!(e.aba, Aba::Categoria(_)) && escolhido.is_some_and(|i| i.categoria.e_material()),
+    );
     // "Inserir no projeto" só na aba dos objetos, com um objeto escolhido.
     ui.set_mostra_inserir(acervo_tela::pode_inserir_no_projeto(
         e.aba,
         escolhido.map(|i| i.categoria),
     ));
+    let comodo_selecionado =
+        comodo_selecionado_id.and_then(|id| comodos.iter().find(|c| c.comodo == id));
+    let revestimento = acervo_tela::estado_revestimento(
+        e.aba,
+        escolhido.map(|i| i.categoria),
+        comodo_selecionado,
+        comodos.len(),
+    );
+    ui.set_mostra_aplicar_piso(revestimento.mostra_piso);
+    ui.set_pode_aplicar_piso(revestimento.pode_aplicar_piso);
+    ui.set_mostra_aplicar_forro(revestimento.mostra_forro);
+    ui.set_pode_aplicar_forro(revestimento.pode_aplicar_forro);
+    ui.set_dica_revestimento(revestimento.dica.as_str().into());
     match escolhido {
         Some(item) => {
             ui.set_tem_detalhe(true);

@@ -85,8 +85,8 @@ mod vista;
 
 pub use ajuste::{Ajuste, Alvo, Campo, Mudanca, Valor};
 pub use ambiente::{
-    Abertura, Ambiente, DetalheDaEsquadria, LadoReferencia, Parede, SentidoAbertura, TipoAbertura,
-    TipoDeFolha,
+    Abertura, Ambiente, DetalheDaEsquadria, FaceParede, LadoReferencia, Parede, SentidoAbertura,
+    TipoAbertura, TipoDeFolha,
 };
 pub use apresentacao::{Camera, Cena, Desenho2D, DonoDesenho, Etiqueta, Projecao};
 pub use aviso::{AvisoAceito, RefObjeto};
@@ -133,7 +133,7 @@ pub use malha::{
     MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha, ParteDaMalha, Quarentena, Recurso,
 };
 pub use medida::{Medida, Ponto2, Ponto3, UM_POR_MM};
-pub use movel::{FerragemAplicada, Movel};
+pub use movel::{BancadaVisual, ESPESSURA_BANCADA_PADRAO_MM, FerragemAplicada, Movel};
 pub use objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};
 pub use padrao::{
     BordasComFita, BordasDePainel, ConstrucaoGaveta, FixacaoFundoGaveta, Folgas, FolgasPrateleira,

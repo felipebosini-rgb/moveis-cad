@@ -43,6 +43,8 @@ fn sala(paredes: &[Trecho]) -> Sessao {
                 lado_referencia: *lado,
                 fase: Fase::Existente,
                 etiquetas: vec![],
+                material_face_esquerda: None,
+                material_face_direita: None,
             });
         }
         Ok(())
@@ -95,6 +97,8 @@ fn sala_com_abertura(abertura: impl Fn(Id<Parede>) -> Abertura) -> Sessao {
                 lado_referencia: lado,
                 fase: Fase::Existente,
                 etiquetas: vec![],
+                material_face_esquerda: None,
+                material_face_direita: None,
             });
             if a == (0.0, 0.0) && b == (3000.0, 0.0) {
                 de_baixo = Some(id);
@@ -722,6 +726,8 @@ fn encaixe_com_paredes_de_outro_ambiente_nao_grava_o_encosto() {
                     lado_referencia: lado,
                     fase: Fase::Existente,
                     etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
                 });
             }
             ids = (Some(vazio), Some(sala));

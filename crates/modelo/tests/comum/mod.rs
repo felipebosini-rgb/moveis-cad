@@ -672,6 +672,8 @@ pub fn parede() -> Parede {
         lado_referencia: LadoReferencia::Esquerdo,
         fase: Fase::Existente,
         etiquetas: vec![id(ETIQUETA)],
+        material_face_esquerda: None,
+        material_face_direita: None,
     }
 }
 
@@ -883,6 +885,7 @@ pub fn movel() -> Movel {
         encostado_em: Some(id(PAREDE)),
         etiquetas: vec![id(ETIQUETA)],
         numero: 0,
+        bancada: None,
     }
 }
 

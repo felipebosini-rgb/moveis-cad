@@ -430,6 +430,8 @@ fn obra_de_dois_niveis(ordem_terreo: u32, ordem_superior: u32) -> (Projeto, Id<N
                 lado_referencia: LadoReferencia::Centro,
                 fase: Fase::Existente,
                 etiquetas: vec![],
+                material_face_esquerda: None,
+                material_face_direita: None,
             };
             // A do andar de cima foi lançada primeiro (ordem da tabela), no mesmo eixo.
             tx.inserir(parede(a2));

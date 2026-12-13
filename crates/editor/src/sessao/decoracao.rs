@@ -1,6 +1,6 @@
-//! Mover e girar uma decoração (um [`ObjetoMalha`]) por números: X e Y do centro da caixa do modelo na
-//! planta, a altura da base e o giro em torno do eixo vertical. A posição do objeto já guarda
-//! translação e rotação 3×3 (o formato não muda).
+//! Mover e girar uma decoração (um [`ObjetoMalha`]) por números ou por arrasto no plano do piso na
+//! vista 3D: X e Y do centro da caixa do modelo na planta, a altura da base e o giro em torno do
+//! eixo vertical. A posição do objeto já guarda translação e rotação 3×3 (o formato não muda).
 //!
 //! A referência é o **centro da caixa do modelo**, não a origem do arquivo (que pode estar longe do
 //! modelo). Com `R` a rotação e `c` o centro da caixa sem posição (X e Y no meio da caixa, Z no
@@ -14,15 +14,27 @@
 //! `θ = atan2(R[1][0], R[0][0])` e trocar o giro muda só essa parte: `R' = Rz(giro − θ)·R`, de modo
 //! que a inclinação fica como está. Nesse caso a altura pedida vale para o centro de referência, não
 //! para o ponto mais baixo da caixa girada.
+//!
+//! No arrasto com o mouse (AC5), o raio do cursor é projetado no plano horizontal da base do objeto
+//! reaproveitando [`crate::fita::ponto_no_plano_horizontal`]. Durante o arrasto, a cena acompanha o
+//! cursor e eventuais giros (`R` / `Shift+R`) sem gravar passos intermediários no histórico; ao
+//! soltar, o projeto grava **exatamente 1 único passo de desfazer** ("Mover <nome>"), e cancelar
+//! (Esc) restaura a posição e o giro originais sem sujar o histórico.
 
 use importador::Cena;
 use modelo::{Id, ObjetoMalha, Transformacao};
-use vista3d::{ChaveCena, caixa_da_decoracao};
+use vista3d::{ChaveCena, ReferenciaObjeto, caixa_da_decoracao};
 
-use super::Sessao;
+use crate::fita::ponto_no_plano_horizontal;
+use crate::selecao::Item;
+
+use super::{Ferramenta, Sessao};
 
 /// Maior valor, em mm (em módulo), de X, Y e da altura da base. Passa disso: recusa.
 pub const LIMITE_DE_POSICAO_MM: f64 = 1.0e7;
+
+/// Passo de giro rápido por teclado (`R` / `Shift+R`) na vista 3D, em graus.
+pub const PASSO_DE_GIRO_DECORACAO_GRAUS: f64 = 15.0;
 
 /// Diferença em mm abaixo da qual a posição já é a pedida (não entra no histórico).
 const TOLERANCIA_MM: f64 = 1e-6;
@@ -32,6 +44,23 @@ const TOLERANCIA_GRAUS: f64 = 1e-9;
 const TOLERANCIA_SEM_INCLINACAO: f64 = 1e-9;
 
 type Matriz = [[f64; 3]; 3];
+
+/// Estado interno de um arrasto de decoração em andamento na vista 3D.
+#[derive(Clone, Debug)]
+pub(super) struct ArrastoDeDecoracao {
+    id: Id<ObjetoMalha>,
+    nome: String,
+    posicao_original: Transformacao,
+    centro: [f64; 3],
+    x_inicial: f64,
+    y_inicial: f64,
+    base_z_mm: f64,
+    giro_inicial: f64,
+    deslocamento_xy: [f64; 2],
+    x_atual: f64,
+    y_atual: f64,
+    giro_atual: f64,
+}
 
 /// Por que a decoração não foi movida. O projeto **não** muda.
 #[derive(Debug)]
@@ -91,6 +120,7 @@ impl Sessao {
         base_z_mm: f64,
         rotacao_z_graus: f64,
     ) -> Result<(), ErroDecoracao> {
+        self.cancelar_arrasto_decoracao();
         if self.somente_leitura {
             return Err(ErroDecoracao::SomenteLeitura);
         }
@@ -119,21 +149,7 @@ impl Sessao {
             return Ok(());
         }
 
-        let rotacao = girar_em_z(&atual.rotacao, giro);
-        // A translação faz o centro de referência cair no ponto pedido: `t = ponto − R·c`.
-        let no_centro = Transformacao {
-            translacao: [0.0; 3],
-            rotacao,
-        }
-        .aplicar(centro);
-        let nova = Transformacao {
-            translacao: [
-                x_mm - no_centro[0],
-                y_mm - no_centro[1],
-                base_z_mm - no_centro[2],
-            ],
-            rotacao,
-        };
+        let nova = calcular_transformacao(&atual, centro, x_mm, y_mm, base_z_mm, giro);
         let ((), registro) = self
             .projeto
             .transacao(&format!("Mover {nome}"), move |tx| {
@@ -145,6 +161,275 @@ impl Sessao {
         self.invalidar_cena();
         self.mensagem = format!("Movido: {nome}");
         Ok(())
+    }
+
+    /// Se o `id` da imagem de seleção corresponde a uma decoração **já selecionada** que pode ser
+    /// arrastada na vista 3D agora (ferramenta Selecionar, fora da edição isolada de móvel, projeto
+    /// editável e modelo carregado).
+    pub fn decoracao_arrastavel_no_id(&mut self, id: u32) -> Option<Id<ObjetoMalha>> {
+        if self.somente_leitura
+            || self.ferramenta != Ferramenta::Selecionar
+            || self.edicao_movel.is_some()
+        {
+            return None;
+        }
+        let ReferenciaObjeto::Decoracao { malha } = self.objeto_do_id(id)? else {
+            return None;
+        };
+        if !self.selecao.contem(Item::Decoracao(malha)) {
+            return None;
+        }
+        self.posicao_da_decoracao(malha)?;
+        Some(malha)
+    }
+
+    /// Se há um arrasto de decoração em curso na vista 3D.
+    pub fn arrastando_decoracao(&self) -> bool {
+        self.arrasto_decoracao.is_some()
+    }
+
+    /// Inicia o arrasto de `id` no plano horizontal da base dela a partir do cursor `(cursor_x, cursor_y)`
+    /// em pixels físicos da vista 3D.
+    ///
+    /// Não gera passo no histórico até [`Sessao::finalizar_arrasto_decoracao`].
+    pub fn iniciar_arrasto_decoracao(
+        &mut self,
+        id: Id<ObjetoMalha>,
+        cursor_x: f64,
+        cursor_y: f64,
+    ) -> Result<(), ErroDecoracao> {
+        self.cancelar_arrasto_decoracao();
+        if self.somente_leitura {
+            return Err(ErroDecoracao::SomenteLeitura);
+        }
+        let objeto = self.projeto.obter(id).ok_or(ErroDecoracao::Inexistente)?;
+        let cena = self
+            .importadas
+            .get(&ChaveCena::do_objeto(objeto))
+            .ok_or(ErroDecoracao::SemModelo)?;
+        let nome = objeto.nome.clone();
+        let posicao_original = objeto.posicao;
+        let centro = centro_de_referencia(cena);
+        let p = posicao_original.aplicar(centro);
+        let giro_inicial = angulo_em_z(&posicao_original.rotacao);
+
+        let camera = self.camera_vista();
+        let ponto = ponto_no_plano_horizontal(
+            &camera,
+            (cursor_x, cursor_y),
+            self.viewport.0,
+            self.viewport.1,
+            p[2],
+        )
+        .ok_or_else(|| {
+            ErroDecoracao::Invalido("não foi possível projetar o cursor no plano do piso".into())
+        })?;
+
+        self.arrasto_decoracao = Some(ArrastoDeDecoracao {
+            id,
+            nome: nome.clone(),
+            posicao_original,
+            centro,
+            x_inicial: p[0],
+            y_inicial: p[1],
+            base_z_mm: p[2],
+            giro_inicial,
+            deslocamento_xy: [p[0] - ponto[0], p[1] - ponto[1]],
+            x_atual: p[0],
+            y_atual: p[1],
+            giro_atual: giro_inicial,
+        });
+        self.mensagem = format!("Arrastando {nome}: R / Shift+R gira, Esc cancela.");
+        Ok(())
+    }
+
+    /// Atualiza a posição da decoração em arrasto para o ponto sob o cursor `(cursor_x, cursor_y)`
+    /// no plano horizontal da base dela. Atualiza a cena em tempo real sem criar passo no histórico.
+    ///
+    /// Devolve `true` se a posição foi atualizada.
+    pub fn atualizar_arrasto_decoracao(&mut self, cursor_x: f64, cursor_y: f64) -> bool {
+        let Some((base_z_mm, deslocamento_xy)) = self
+            .arrasto_decoracao
+            .as_ref()
+            .map(|a| (a.base_z_mm, a.deslocamento_xy))
+        else {
+            return false;
+        };
+        let camera = self.camera_vista();
+        let Some(ponto) = ponto_no_plano_horizontal(
+            &camera,
+            (cursor_x, cursor_y),
+            self.viewport.0,
+            self.viewport.1,
+            base_z_mm,
+        ) else {
+            return false;
+        };
+        let novo_x = ponto[0] + deslocamento_xy[0];
+        let novo_y = ponto[1] + deslocamento_xy[1];
+        if !novo_x.is_finite()
+            || !novo_y.is_finite()
+            || novo_x.abs() > LIMITE_DE_POSICAO_MM
+            || novo_y.abs() > LIMITE_DE_POSICAO_MM
+        {
+            return false;
+        }
+        let Some(arrasto) = self.arrasto_decoracao.as_mut() else {
+            return false;
+        };
+        arrasto.x_atual = novo_x;
+        arrasto.y_atual = novo_y;
+        let id = arrasto.id;
+        let nova = calcular_transformacao(
+            &arrasto.posicao_original,
+            arrasto.centro,
+            arrasto.x_atual,
+            arrasto.y_atual,
+            arrasto.base_z_mm,
+            arrasto.giro_atual,
+        );
+        self.aplicar_previa_decoracao(id, nova);
+        true
+    }
+
+    /// Gira a decoração atualmente em arrasto em `delta_graus` (somado ao giro atual), sem criar
+    /// passo intermediário no histórico. Devolve `true` se havia um arrasto ativo e o ângulo era válido.
+    pub fn girar_decoracao_no_arrasto(&mut self, delta_graus: f64) -> bool {
+        if !delta_graus.is_finite() {
+            return false;
+        }
+        let Some(arrasto) = self.arrasto_decoracao.as_mut() else {
+            return false;
+        };
+        arrasto.giro_atual = normalizar_graus(arrasto.giro_atual + delta_graus);
+        let id = arrasto.id;
+        let nova = calcular_transformacao(
+            &arrasto.posicao_original,
+            arrasto.centro,
+            arrasto.x_atual,
+            arrasto.y_atual,
+            arrasto.base_z_mm,
+            arrasto.giro_atual,
+        );
+        self.aplicar_previa_decoracao(id, nova);
+        true
+    }
+
+    /// Gira em `delta_graus` a decoração em arrasto (acumulando na prévia, preservando o passo
+    /// único ao soltar) ou, fora de um arrasto, a única decoração selecionada (num passo único de
+    /// desfazer). Devolve `Ok(true)` se girou, `Ok(false)` se não há decoração ativa para girar.
+    pub fn girar_decoracao_ativa(&mut self, delta_graus: f64) -> Result<bool, ErroDecoracao> {
+        if !delta_graus.is_finite() {
+            return Err(ErroDecoracao::Invalido("o giro não é um número".into()));
+        }
+        if self.arrasto_decoracao.is_some() {
+            return Ok(self.girar_decoracao_no_arrasto(delta_graus));
+        }
+        let id = {
+            let mut itens = self.selecao.itens();
+            match (itens.next(), itens.next()) {
+                (Some(Item::Decoracao(id)), None) => id,
+                _ => return Ok(false),
+            }
+        };
+        if self.somente_leitura {
+            return Err(ErroDecoracao::SomenteLeitura);
+        }
+        let (x, y, base, giro) = self
+            .posicao_da_decoracao(id)
+            .ok_or(ErroDecoracao::SemModelo)?;
+        self.posicionar_decoracao(id, x, y, base, giro + delta_graus)?;
+        Ok(true)
+    }
+
+    /// Conclui o arrasto em curso e grava **exatamente 1 único passo de desfazer** ("Mover <nome>")
+    /// indo diretamente da posição/giro originais para a posição/giro finais.
+    ///
+    /// Se a posição e o giro finais coincidirem com os originais (dentro da tolerância), restaura o
+    /// estado original sem criar passo no histórico e devolve `Ok(false)`.
+    pub fn finalizar_arrasto_decoracao(&mut self) -> Result<bool, ErroDecoracao> {
+        let Some(arrasto) = self.arrasto_decoracao.take() else {
+            return Ok(false);
+        };
+        // Volta o projeto para a posição exata de antes do arrasto (sem histórico), para que a
+        // transação abaixo gere um único Registro com `antes = posicao_original` e `depois = nova`.
+        self.aplicar_previa_decoracao(arrasto.id, arrasto.posicao_original);
+
+        let sem_mudanca = (arrasto.x_atual - arrasto.x_inicial).abs() <= TOLERANCIA_MM
+            && (arrasto.y_atual - arrasto.y_inicial).abs() <= TOLERANCIA_MM
+            && diferenca_de_graus(arrasto.giro_atual, arrasto.giro_inicial) <= TOLERANCIA_GRAUS;
+        if sem_mudanca {
+            self.mensagem.clear();
+            return Ok(false);
+        }
+
+        let nova = calcular_transformacao(
+            &arrasto.posicao_original,
+            arrasto.centro,
+            arrasto.x_atual,
+            arrasto.y_atual,
+            arrasto.base_z_mm,
+            arrasto.giro_atual,
+        );
+        let ((), registro) = self
+            .projeto
+            .transacao(&format!("Mover {}", arrasto.nome), move |tx| {
+                tx.alterar(arrasto.id, |o| o.posicao = nova)?;
+                Ok(())
+            })
+            .map_err(ErroDecoracao::Projeto)?;
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+        self.mensagem = format!("Movido: {}", arrasto.nome);
+        Ok(true)
+    }
+
+    /// Cancela o arrasto em curso, restaurando a posição e o giro originais sem criar passo no
+    /// histórico nem registros pendentes. Devolve `true` se havia um arrasto ativo.
+    pub fn cancelar_arrasto_decoracao(&mut self) -> bool {
+        let Some(arrasto) = self.arrasto_decoracao.take() else {
+            return false;
+        };
+        self.aplicar_previa_decoracao(arrasto.id, arrasto.posicao_original);
+        self.mensagem = "Arrasto cancelado.".into();
+        true
+    }
+
+    /// Aplica uma transformação provisória no projeto em memória sem registrar no histórico nem na
+    /// fila de registros do arquivo.
+    fn aplicar_previa_decoracao(&mut self, id: Id<ObjetoMalha>, nova: Transformacao) {
+        let _ = self.projeto.transacao("Prévia de arrasto", move |tx| {
+            tx.alterar(id, |o| o.posicao = nova)?;
+            Ok(())
+        });
+        self.invalidar_cena();
+    }
+}
+
+/// Calcula a [`Transformacao`] que coloca `centro` em `(x_mm, y_mm, base_z_mm)` com giro `giro` em
+/// Z, preservando eventual inclinação presente em `atual`.
+fn calcular_transformacao(
+    atual: &Transformacao,
+    centro: [f64; 3],
+    x_mm: f64,
+    y_mm: f64,
+    base_z_mm: f64,
+    giro: f64,
+) -> Transformacao {
+    let rotacao = girar_em_z(&atual.rotacao, giro);
+    // A translação faz o centro de referência cair no ponto pedido: `t = ponto − R·c`.
+    let no_centro = Transformacao {
+        translacao: [0.0; 3],
+        rotacao,
+    }
+    .aplicar(centro);
+    Transformacao {
+        translacao: [
+            x_mm - no_centro[0],
+            y_mm - no_centro[1],
+            base_z_mm - no_centro[2],
+        ],
+        rotacao,
     }
 }
 

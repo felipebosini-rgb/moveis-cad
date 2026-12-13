@@ -2215,3 +2215,145 @@ fn reforco_de_canto_do_padrao_fora_de_0_a_300_e_recusada() {
         let _ = aceita(|tx| alterar_receita(tx, |r| r.padrao.reforco_de_canto = mm(valor)));
     }
 }
+
+#[test]
+fn parede_e_bancada_validam_material_e_medidas() {
+    let e = recusa(|tx| {
+        tx.alterar(id::<Parede>(PAREDE), |p| {
+            p.material_face_esquerda = Some(id(FALTA));
+        })
+        .map(drop)
+    });
+    referencia_inexistente(&e, "material_face_esquerda");
+
+    let e = recusa(|tx| {
+        tx.alterar(id::<Parede>(PAREDE), |p| {
+            p.material_face_direita = Some(id(FALTA));
+        })
+        .map(drop)
+    });
+    referencia_inexistente(&e, "material_face_direita");
+
+    let e = recusa(|tx| {
+        tx.alterar(id::<Movel>(BALCAO), |m| {
+            m.bancada = Some(BancadaVisual::com_material(id(FALTA)));
+        })
+        .map(drop)
+    });
+    referencia_inexistente(&e, "bancada.material");
+
+    let e = recusa(|tx| {
+        tx.alterar(id::<Movel>(BALCAO), |m| {
+            m.bancada = Some(BancadaVisual {
+                material: id(COLA),
+                espessura_mm: 0.0,
+                avanco_frontal_mm: 0.0,
+            });
+        })
+        .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::NumeroNaoPositivo { campo, .. } if campo == "bancada.espessura_mm"),
+        "{e}"
+    );
+
+    let e = recusa(|tx| {
+        tx.alterar(id::<Movel>(BALCAO), |m| {
+            m.bancada = Some(BancadaVisual {
+                material: id(COLA),
+                espessura_mm: ESPESSURA_BANCADA_PADRAO_MM,
+                avanco_frontal_mm: -5.0,
+            });
+        })
+        .map(drop)
+    });
+    assert!(
+        matches!(&e, Erro::NumeroNegativo { campo, .. } if campo == "bancada.avanco_frontal_mm"),
+        "{e}"
+    );
+
+    // Material válido nas faces da parede e na bancada é aceito, e impede a remoção do material.
+    let mut p = aceita(|tx| {
+        let pedra = tx.inserir(Material {
+            codigo: "PEDRA-01".into(),
+            nome: "Granito São Gabriel".into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Outro,
+            cor: Some([48, 48, 52]),
+            textura: None,
+            aparencia: None,
+        });
+        tx.alterar(id::<Parede>(PAREDE), |pa| {
+            pa.definir_material_da_face(FaceParede::Esquerda, Some(pedra));
+            pa.definir_material_da_face(FaceParede::Direita, Some(id(COLA)));
+        })?;
+        tx.alterar(id::<Movel>(BALCAO), |m| {
+            m.bancada = Some(BancadaVisual {
+                material: pedra,
+                espessura_mm: 35.0,
+                avanco_frontal_mm: 20.0,
+            });
+        })?;
+        Ok(())
+    });
+    let pedra = p
+        .obter(id::<Parede>(PAREDE))
+        .unwrap()
+        .material_da_face(FaceParede::Esquerda)
+        .unwrap();
+    let e = p
+        .transacao("tenta remover pedra usada", |tx| {
+            tx.remover(pedra).map(drop)
+        })
+        .expect_err("material usado na parede e na bancada não pode sair");
+    assert!(matches!(e, Erro::ObjetoReferenciado { .. }), "{e}");
+}
+
+#[test]
+fn parede_e_bancada_omitem_campos_opcionais_no_json_e_preservam_na_volta() {
+    let base = exemplo();
+    let texto_sem = json(&base);
+    assert!(
+        !texto_sem.contains("material_face_esquerda"),
+        "campo opcional de parede não deve aparecer quando ausente"
+    );
+    assert!(
+        !texto_sem.contains("material_face_direita"),
+        "campo opcional de parede não deve aparecer quando ausente"
+    );
+    assert!(
+        !texto_sem.contains("\"bancada\""),
+        "campo opcional de bancada não deve aparecer quando ausente"
+    );
+
+    let com_materiais = aceita(|tx| {
+        tx.alterar(id::<Parede>(PAREDE), |pa| {
+            pa.material_face_esquerda = Some(id(COLA));
+            pa.material_face_direita = Some(id(MDF15));
+        })?;
+        tx.alterar(id::<Movel>(BALCAO), |m| {
+            m.bancada = Some(BancadaVisual {
+                material: id(COLA),
+                espessura_mm: 45.0,
+                avanco_frontal_mm: 15.0,
+            });
+        })?;
+        Ok(())
+    });
+    let texto_com = serde_json::to_string(&com_materiais).unwrap();
+    let volta: Projeto = serde_json::from_str(&texto_com).unwrap();
+    assert_eq!(volta, com_materiais);
+    let parede = volta.obter(id::<Parede>(PAREDE)).unwrap();
+    assert_eq!(parede.material_face_esquerda, Some(id(COLA)));
+    assert_eq!(parede.material_face_direita, Some(id(MDF15)));
+    let bancada = volta
+        .obter(id::<Movel>(BALCAO))
+        .unwrap()
+        .bancada
+        .as_ref()
+        .unwrap();
+    assert_eq!(bancada.material, id(COLA));
+    assert_eq!(bancada.espessura_mm, 45.0);
+    assert_eq!(bancada.avanco_frontal_mm, 15.0);
+}

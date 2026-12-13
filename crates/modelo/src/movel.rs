@@ -5,13 +5,56 @@ use serde::{Deserialize, Serialize};
 use crate::ajuste::Ajuste;
 use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::Etiqueta;
-use crate::catalogo::ItemFerragem;
+use crate::catalogo::{ItemFerragem, Material};
 use crate::chapa::Chapa;
 use crate::chave::{ChaveFerragem, Origem};
 use crate::geometria::Transformacao;
 use crate::id::Id;
 use crate::medida::Medida;
 use crate::receita::Receita;
+
+/// Espessura padrão de uma bancada visual (tampo de pedra, quartzo ou porcelanato), em mm.
+pub const ESPESSURA_BANCADA_PADRAO_MM: f64 = 40.0;
+
+/// Bancada visual sobre um [`Movel`]: estritamente visual (não gera chapa, não entra em fabricação
+/// nem em quantitativos).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BancadaVisual {
+    /// Material visual da bancada (tipicamente um material do acervo, tipo `Outro`).
+    pub material: Id<Material>,
+    /// Espessura da bancada em mm (maior que zero; padrão [`ESPESSURA_BANCADA_PADRAO_MM`]).
+    #[serde(
+        default = "espessura_bancada_padrao",
+        skip_serializing_if = "e_espessura_bancada_padrao"
+    )]
+    pub espessura_mm: f64,
+    /// Avanço frontal em mm além da frente do móvel (não negativo; padrão `0.0`).
+    #[serde(default, skip_serializing_if = "avanco_zero")]
+    pub avanco_frontal_mm: f64,
+}
+
+impl BancadaVisual {
+    /// Bancada visual com a espessura padrão ([`ESPESSURA_BANCADA_PADRAO_MM`]) e sem avanço frontal.
+    pub const fn com_material(material: Id<Material>) -> Self {
+        BancadaVisual {
+            material,
+            espessura_mm: ESPESSURA_BANCADA_PADRAO_MM,
+            avanco_frontal_mm: 0.0,
+        }
+    }
+}
+
+fn espessura_bancada_padrao() -> f64 {
+    ESPESSURA_BANCADA_PADRAO_MM
+}
+
+fn e_espessura_bancada_padrao(valor: &f64) -> bool {
+    *valor == ESPESSURA_BANCADA_PADRAO_MM
+}
+
+fn avanco_zero(valor: &f64) -> bool {
+    *valor == 0.0
+}
 
 /// Móvel de um ambiente: paramétrico (com receita) ou livre (só chapas manuais).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,6 +90,11 @@ pub struct Movel {
         skip_serializing_if = "contador_no_inicio"
     )]
     pub proximo_numero_peca: u32,
+    /// Bancada visual sobre o móvel (estritamente visual: não gera chapa, não entra em fabricação
+    /// nem em quantitativos). Ausente no JSON quando `None`, mantendo compatibilidade com arquivos
+    /// antigos sem subir a versão do formato.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bancada: Option<BancadaVisual>,
 }
 
 pub(crate) fn numero_zero(numero: &u32) -> bool {

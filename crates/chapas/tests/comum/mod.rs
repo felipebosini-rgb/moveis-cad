@@ -301,6 +301,7 @@ pub fn projeto_com_itens(
                 encostado_em: None,
                 etiquetas: vec![],
                 numero: 0,
+                bancada: None,
             },
         )?;
         Ok(())

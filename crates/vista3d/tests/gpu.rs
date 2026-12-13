@@ -855,6 +855,7 @@ fn projeto_de_teste() -> modelo::Projeto {
                 encostado_em: None,
                 etiquetas: vec![],
                 numero: 0,
+                bancada: None,
             });
             let de_pe = Transformacao {
                 translacao: [0.0; 3],

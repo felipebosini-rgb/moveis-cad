@@ -43,6 +43,8 @@ fn projeto_com_aberturas(salas: usize) -> (Projeto, Id<Ambiente>) {
                     lado_referencia: LadoReferencia::Centro,
                     fase: Fase::Existente,
                     etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
                 });
                 for j in 0..3 {
                     tx.inserir(Abertura {

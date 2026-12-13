@@ -142,7 +142,8 @@ fn movel_da_selecao(projeto: &Projeto, selecao: &Selecao) -> Option<Id<Movel>> {
             | Item::Luminaria(_)
             | Item::Pilar(_)
             | Item::Viga(_)
-            | Item::Laje(_) => return None,
+            | Item::Laje(_)
+            | Item::Parede(_) => return None,
         };
         match dono {
             None => dono = Some(este),
@@ -259,6 +260,12 @@ pub fn resumo_da_selecao_com(
                     return ResumoSelecao {
                         selo: "Laje".into(),
                         ..vazio(TipoSelecao::Varios, &o.nome)
+                    };
+                }
+                Some(Item::Parede(p)) if projeto.obter(p).is_some() => {
+                    return ResumoSelecao {
+                        selo: "Parede".into(),
+                        ..vazio(TipoSelecao::Varios, "Parede")
                     };
                 }
                 _ => {}

@@ -18,14 +18,16 @@ use std::time::Duration;
 use instalador::fluxo::{self, Aba, Comando, Evento, Fluxo, Gesto, Operacao, Situacao, Tela};
 use instalador::instalacao::Instalacao;
 use instalador::local::{self, Ambiente, Escopo};
-use instalador::pacote::{NOME_INSTALADOR, NOME_PROGRAMA, Pacote};
+use instalador::pacote::{
+    COMPONENTE_ACERVO, COMPONENTE_CYCLES, NOME_INSTALADOR, NOME_PROGRAMA, Pacote,
+};
 use instalador::processo::{
     self, AberturaDoPrograma, CODIGO_CONCLUIDO_ABRIR_PROGRAMA, CODIGO_ERRO,
     CODIGO_FECHADO_SEM_CONCLUIR, ErroProcesso, FimDoFilho,
 };
 use instalador::sistema::{self, Sistema};
 use instalador::transacao::{self, Andamento, Contexto, Injecao, Relatorio};
-use instalador::{Codigo, Erro, pacote_embutido};
+use instalador::{Codigo, Erro};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
@@ -58,6 +60,8 @@ pub struct Automatico {
     pub pasta: Option<PathBuf>,
     pub escopo: Escopo,
     pub todos_componentes: bool,
+    pub incluir_acervo: bool,
+    pub incluir_cycles: bool,
     pub atalho_area: bool,
     pub associar: bool,
     pub apagar_config: bool,
@@ -587,13 +591,7 @@ fn achar_instalacao(
 fn abrir_pacote(arquivo: Option<&Path>) -> Result<Pacote, Erro> {
     match arquivo {
         Some(caminho) => Pacote::abrir_arquivo(caminho),
-        None => match pacote_embutido() {
-            Some(bytes) => Pacote::abrir(bytes.to_vec()),
-            None => Err(Erro::new(
-                Codigo::PacoteAusente,
-                "Este instalador não tem o programa dentro. Use --pacote <zip>.",
-            )),
-        },
+        None => Pacote::abrir_embutido(),
     }
 }
 
@@ -637,7 +635,14 @@ pub fn roteiro(
             let desejadas = [
                 (fluxo::Opcao::Atalho, auto.atalho_area),
                 (fluxo::Opcao::AbrirAxarq, auto.associar),
-                (fluxo::Opcao::Cycles, auto.todos_componentes),
+                (
+                    fluxo::Opcao::Acervo,
+                    auto.todos_componentes || auto.incluir_acervo,
+                ),
+                (
+                    fluxo::Opcao::Cycles,
+                    auto.todos_componentes || auto.incluir_cycles,
+                ),
             ];
             for (opcao, desejada) in desejadas {
                 let vista = fluxo.opcoes().into_iter().find(|o| o.opcao == opcao);
@@ -679,12 +684,41 @@ pub fn opcoes_do_comando(comando: &Comando) -> Vec<String> {
             }
             if p.todos_componentes {
                 extras.push("--todos".into());
+            } else {
+                if p.componentes_opcionais
+                    .iter()
+                    .any(|c| c == COMPONENTE_ACERVO)
+                {
+                    extras.push("--com-acervo".into());
+                } else {
+                    extras.push("--sem-acervo".into());
+                }
+                if p.componentes_opcionais
+                    .iter()
+                    .any(|c| c == COMPONENTE_CYCLES)
+                {
+                    extras.push("--com-cycles".into());
+                }
             }
             if p.atalho_area {
                 extras.push("--atalho-area".into());
             }
             if !p.associar {
                 extras.push("--sem-axarq".into());
+            }
+        }
+        Comando::Atualizar(p) => {
+            if p.todos_componentes {
+                extras.push("--todos".into());
+            }
+            if p.adicionar_componentes
+                .iter()
+                .any(|c| c == COMPONENTE_ACERVO)
+            {
+                extras.push("--com-acervo".into());
+            }
+            if p.remover_componentes.iter().any(|c| c == COMPONENTE_ACERVO) {
+                extras.push("--sem-acervo".into());
             }
         }
         Comando::Desinstalar(p) if p.apagar_config => extras.push("--apagar-config".into()),
@@ -1305,7 +1339,8 @@ fn opcao_do_indice(indice: i32) -> Option<fluxo::Opcao> {
     match indice {
         0 => Some(fluxo::Opcao::Atalho),
         1 => Some(fluxo::Opcao::AbrirAxarq),
-        2 => Some(fluxo::Opcao::Cycles),
+        2 => Some(fluxo::Opcao::Acervo),
+        3 => Some(fluxo::Opcao::Cycles),
         _ => None,
     }
 }
@@ -1371,6 +1406,8 @@ mod testes {
             pasta: None,
             escopo: Escopo::SoParaMim,
             todos_componentes: false,
+            incluir_acervo: true,
+            incluir_cycles: false,
             atalho_area: false,
             associar: true,
             apagar_config: false,
@@ -1417,6 +1454,7 @@ mod testes {
             pasta,
             escopo: Escopo::SoParaMim,
             todos_componentes: false,
+            componentes_opcionais: Vec::new(),
             atalho_area: false,
             associar: true,
         });
@@ -1564,6 +1602,7 @@ mod testes {
             pasta: PathBuf::from("C:\\Program Files\\Axiordos\\Arq"),
             escopo: Escopo::TodosUsuarios,
             todos_componentes: true,
+            componentes_opcionais: Vec::new(),
             atalho_area: false,
             associar: false,
         };
@@ -1618,6 +1657,55 @@ mod testes {
         assert!(!pedido.atalho_area);
         assert!(pedido.associar);
         assert!(!pedido.todos_componentes);
+    }
+
+    #[test]
+    fn relancamento_e_roteiro_respeitam_acervo_padrao_e_sem_acervo() {
+        let mut dados = entrada(None, "1.2.0");
+        dados.pacote.componentes.push(ComponentePacote {
+            id: COMPONENTE_ACERVO.into(),
+            tamanho: 500 << 20,
+        });
+
+        // Padrão do modo automático: inclui acervo quando presente no pacote.
+        let mut fluxo_com = Fluxo::novo(dados.clone());
+        let auto_padrao = Automatico {
+            pasta: Some(PathBuf::from("D:\\Apps\\Arq")),
+            ..automatico(Operacao::Instalar)
+        };
+        let Some(Comando::Instalar(pedido_com)) =
+            roteiro(&mut fluxo_com, &auto_padrao, &espaco_de_teste)
+        else {
+            panic!("o roteiro deve chegar a Instalar");
+        };
+        assert!(pedido_com.inclui_componente(COMPONENTE_ACERVO));
+        assert!(!pedido_com.inclui_componente(COMPONENTE_CYCLES));
+        let args_com = opcoes_do_comando(&Comando::Instalar(pedido_com));
+        assert!(args_com.iter().any(|a| a == "--com-acervo"), "{args_com:?}");
+        assert!(
+            !args_com.iter().any(|a| a == "--sem-acervo"),
+            "{args_com:?}"
+        );
+
+        // Com incluir_acervo = false (--sem-acervo): desmarca o acervo e emite --sem-acervo.
+        let mut fluxo_sem = Fluxo::novo(dados);
+        let auto_sem = Automatico {
+            pasta: Some(PathBuf::from("D:\\Apps\\Arq")),
+            incluir_acervo: false,
+            ..automatico(Operacao::Instalar)
+        };
+        let Some(Comando::Instalar(pedido_sem)) =
+            roteiro(&mut fluxo_sem, &auto_sem, &espaco_de_teste)
+        else {
+            panic!("o roteiro deve chegar a Instalar");
+        };
+        assert!(!pedido_sem.inclui_componente(COMPONENTE_ACERVO));
+        let args_sem = opcoes_do_comando(&Comando::Instalar(pedido_sem));
+        assert!(args_sem.iter().any(|a| a == "--sem-acervo"), "{args_sem:?}");
+        assert!(
+            !args_sem.iter().any(|a| a == "--com-acervo"),
+            "{args_sem:?}"
+        );
     }
 
     #[test]

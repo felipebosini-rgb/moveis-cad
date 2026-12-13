@@ -77,7 +77,7 @@ pub use faxina::{
     estimar_faxina, estimar_faxina_com_regras, executar_faxina, executar_faxina_acompanhada,
     executar_faxina_com_regras, preparar_snapshot_faxina,
 };
-pub use fita::{ErroFita, Fita, Medicao, Snap, TipoSnap};
+pub use fita::{ErroFita, Fita, Medicao, Snap, TipoSnap, ponto_no_plano_horizontal};
 pub use gaveteiro::{
     CampoDoGaveteiro, GaveteiroRef, MaterialDaGaveta, MaterialDaGavetaNoPainel, MedidaDoGaveteiro,
     MedidasDaGaveta, PainelDoGaveteiro, QualSobrescrita, ResultadoDoGaveteiro,
@@ -106,15 +106,16 @@ pub use peso::{
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::ler_ifc;
 pub use sessao::{
-    AchadoDoPainel, ArquivosDoRecurso, AvisoAoAbrir, ErroDecoracao, ErroImportar, ErroQuarentena,
+    AchadoDoPainel, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela,
+    ComodoParaRevestimento, ElegibilidadeRevestimento, ErroDecoracao, ErroImportar, ErroQuarentena,
     EstadoDoArremate, EstadoDoTamponamento, FOLGA_PADRAO_DO_ARREMATE_MM,
     FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, ItemBlocoComProblema, LEITURAS_SEGUIDAS_FUSIVEL,
     LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL, LIMITE_DE_POSICAO_MM, LaudoPendente,
-    LimitesDeDecoracao, LuminariaDaCena, PIXELS_POR_PASSO_DE_ZOOM, POTENCIA_LUMINARIA_PADRAO_LM,
-    PainelDoCabideiro, PedidoDeImportacao, PuloDeModelo, ResultadoCorrecaoBloco, Sessao,
-    SuspeitoDoRender, TEMPERATURA_LUMINARIA_PADRAO_K, TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame,
-    buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
-    estourou_limiar_fusivel,
+    LimitesDeDecoracao, LuminariaDaCena, ObjetoDoAcervoPreparado, PASSO_DE_GIRO_DECORACAO_GRAUS,
+    PIXELS_POR_PASSO_DE_ZOOM, POTENCIA_LUMINARIA_PADRAO_LM, PainelDoCabideiro, PedidoDeImportacao,
+    PuloDeModelo, ResultadoCorrecaoBloco, Sessao, SuspeitoDoRender, TEMPERATURA_LUMINARIA_PADRAO_K,
+    TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame, buscar_recurso_por_impressao_de_geometria,
+    deduplicar_recurso_por_geometria, estourou_limiar_fusivel,
 };
 pub use simplificacao_bloco::{
     LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PreviaDeSimplificacao,

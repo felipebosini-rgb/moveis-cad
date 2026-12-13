@@ -458,6 +458,7 @@ fn detalhe_de_movel_inexistente_ou_sem_chapas_avisa() {
             etiquetas: vec![],
             numero: 0,
             proximo_numero_peca: 1,
+            bancada: None,
         },
     );
     let v = gerar_detalhe_do_movel(&p, vazio, &par);

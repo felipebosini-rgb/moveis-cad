@@ -26,9 +26,9 @@ use std::sync::Arc;
 
 use importador::Cena as CenaImportada;
 use modelo::{
-    Chapa, FerragemAplicada, Id, ImpressaoDaParte, Laje, Material, Medida, Movel, ObjetoMalha,
-    PadraoMaterial, ParteDaMalha, PerfilPilar, Pilar, PontoPlanta, Projeto, Recurso, TipoMaterial,
-    Transformacao, Usinagem, Veio, Viga,
+    Chapa, FerragemAplicada, Id, ImpressaoDaParte, LadoReferencia, Laje, Material, Medida, Movel,
+    ObjetoMalha, PadraoMaterial, Parede, ParteDaMalha, PerfilPilar, Pilar, PontoPlanta, Projeto,
+    Recurso, TipoMaterial, Transformacao, Usinagem, Veio, Viga,
 };
 
 use crate::realista::texturas::{
@@ -137,6 +137,10 @@ pub enum ReferenciaObjeto {
     Cobertura { cobertura: Id<modelo::Cobertura> },
     /// Uma escada ou rampa.
     Escada { escada: Id<modelo::Escada> },
+    /// Parede do projeto (com material padrão ou visual aplicado nas faces).
+    Parede { parede: Id<Parede> },
+    /// Bancada visual sobre um móvel (estritamente visual, não entra em fabricação).
+    Bancada { movel: Id<Movel> },
 }
 
 /// Uma ferragem de móvel para a cena (ver [`CenaVista::acrescentar_ferragens`]): uma caixa
@@ -1524,6 +1528,7 @@ impl CenaVista {
                 ReferenciaObjeto::Chapa { movel: m, .. }
                     | ReferenciaObjeto::Ferragem { movel: m, .. }
                     | ReferenciaObjeto::FerragemDesenhada { movel: m, .. }
+                    | ReferenciaObjeto::Bancada { movel: m }
                     if m == movel
             )
         })
@@ -1856,6 +1861,144 @@ impl CenaVista {
                     ],
                 );
             }
+        }
+        // Bancadas visuais sobre os móveis (estritamente visuais, sem gerar chapa).
+        for (id_movel, movel) in projeto.moveis().iter() {
+            let Some(bancada) = &movel.bancada else {
+                continue;
+            };
+            let Some(caixa_local) = caixas_dos_moveis.get(&id_movel) else {
+                continue;
+            };
+            if caixa_local.e_vazia() {
+                continue;
+            }
+            let dx = caixa_local.max[0] - caixa_local.min[0];
+            let dy = (caixa_local.max[1] - caixa_local.min[1]) + bancada.avanco_frontal_mm;
+            let dz = bancada.espessura_mm;
+            if !(dx > 1e-6 && dy > 1e-6 && dz > 1e-6) {
+                continue;
+            }
+            let origem_local = Transformacao::translacao(
+                caixa_local.min[0],
+                caixa_local.min[1] - bancada.avanco_frontal_mm,
+                caixa_local.max[2],
+            );
+            let t = movel.posicao.compor(&origem_local);
+            let mat = projeto.obter(bancada.material);
+            let cor = cor_do_material(mat);
+            let aparencia = *por_material
+                .entry(mat.map(|_| bancada.material))
+                .or_insert_with(|| {
+                    let a = aparencia_do_material(&mut cena, mat, imagens, chaves);
+                    cena.adicionar_aparencia(a)
+                });
+            let malha = MalhaMundo::caixa_orientada_veio(&t, dx, dy, dz, cor, EixoLocal::X)
+                .com_aparencia(aparencia);
+            let id_objeto = cena.adicionar(
+                ReferenciaObjeto::Bancada { movel: id_movel },
+                format!("Bancada — {}", movel.nome),
+                malha,
+            );
+            let rotulo = rotulos_dos_moveis
+                .get(&id_movel)
+                .cloned()
+                .unwrap_or_else(|| rotulo_unico(&movel.nome, "Móvel", &mut rotulos_usados));
+            cena.definir_papel(
+                id_objeto,
+                PapelIa {
+                    grupo: rotulo,
+                    tipo: TipoIa::Chapa,
+                },
+            );
+            cena.definir_dimensoes(id_objeto, [dx, dy, dz]);
+        }
+        // Paredes do projeto (sempre presentes para seleção 3D; faces sem material usam aparência padrão).
+        let mut aparencia_parede_padrao: Option<IdAparencia> = None;
+        for (id_parede, parede) in projeto.paredes().iter() {
+            let dx = parede.fim.x - parede.inicio.x;
+            let dy = parede.fim.y - parede.inicio.y;
+            let comprimento = dx.hypot(dy);
+            if !(comprimento > 1e-6 && parede.espessura > 1e-6 && parede.altura > 1e-6) {
+                continue;
+            }
+            let u = [dx / comprimento, dy / comprimento];
+            let n = [-u[1], u[0]];
+            let f0 = match parede.lado_referencia {
+                LadoReferencia::Esquerdo => -parede.espessura,
+                LadoReferencia::Centro => -parede.espessura / 2.0,
+                LadoReferencia::Direito => 0.0,
+            };
+            let z0 = projeto
+                .obter(parede.ambiente)
+                .and_then(|a| a.nivel)
+                .and_then(|nid| projeto.obter(nid))
+                .map_or(0.0, |nv| nv.elevacao);
+            let t = Transformacao {
+                rotacao: [[u[0], n[0], 0.0], [u[1], n[1], 0.0], [0.0, 0.0, 1.0]],
+                translacao: [parede.inicio.x + n[0] * f0, parede.inicio.y + n[1] * f0, z0],
+            };
+            let ap_base = *aparencia_parede_padrao.get_or_insert_with(|| {
+                cena.adicionar_aparencia(Aparencia::opaca(
+                    "Parede",
+                    [
+                        COR_PADRAO_PAREDE[0],
+                        COR_PADRAO_PAREDE[1],
+                        COR_PADRAO_PAREDE[2],
+                    ],
+                    RUGOSIDADE_PADRAO_PAREDE,
+                    0.0,
+                ))
+            });
+            let mut malha = MalhaMundo::caixa_orientada_veio(
+                &t,
+                comprimento,
+                parede.espessura,
+                parede.altura,
+                COR_PADRAO_PAREDE,
+                EixoLocal::X,
+            )
+            .com_aparencia(ap_base);
+            // Face direita (y = 0, normal -n): triângulos 4 e 5 da caixa.
+            if let Some(mat_id) = parede.material_face_direita {
+                let mat = projeto.obter(mat_id);
+                let ap = *por_material.entry(mat.map(|_| mat_id)).or_insert_with(|| {
+                    let a = aparencia_do_material(&mut cena, mat, imagens, chaves);
+                    cena.adicionar_aparencia(a)
+                });
+                let cor = cor_do_material(mat);
+                for i in [4, 5] {
+                    malha.aparencias[i] = ap;
+                    malha.cores[i] = cor;
+                }
+            }
+            // Face esquerda (y = espessura, normal +n): triângulos 6 e 7 da caixa.
+            if let Some(mat_id) = parede.material_face_esquerda {
+                let mat = projeto.obter(mat_id);
+                let ap = *por_material.entry(mat.map(|_| mat_id)).or_insert_with(|| {
+                    let a = aparencia_do_material(&mut cena, mat, imagens, chaves);
+                    cena.adicionar_aparencia(a)
+                });
+                let cor = cor_do_material(mat);
+                for i in [6, 7] {
+                    malha.aparencias[i] = ap;
+                    malha.cores[i] = cor;
+                }
+            }
+            let id_objeto = cena.adicionar(
+                ReferenciaObjeto::Parede { parede: id_parede },
+                "Parede".to_string(),
+                malha,
+            );
+            let rotulo = rotulo_unico("Parede", "Parede", &mut rotulos_usados);
+            cena.definir_papel(
+                id_objeto,
+                PapelIa {
+                    grupo: rotulo,
+                    tipo: TipoIa::Ambiente,
+                },
+            );
+            cena.definir_dimensoes(id_objeto, [comprimento, parede.espessura, parede.altura]);
         }
         // Aparências das decorações, por (recurso, material, textura da imagem): um triângulo com UV
         // e material com imagem que se lê usa a textura; os demais, só a cor. Cada imagem do modelo
@@ -2553,6 +2696,9 @@ fn malha_laje(
     }
     MalhaMundo::de_sopa_com_aparencia(sopa)
 }
+
+const COR_PADRAO_PAREDE: [u8; 4] = [236, 232, 224, 255];
+const RUGOSIDADE_PADRAO_PAREDE: f32 = 0.90;
 
 /// A cor das ferragens de metal (o tubo do cabideiro e os desenhos das dobradiças, corrediças e
 /// puxadores): uma aparência só, a "Metal", criada na primeira vez.
@@ -3463,6 +3609,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     encostado_em: None,
                     etiquetas: vec![],
                     numero: 0,
+                    bancada: None,
                 });
                 for _ in 0..2 {
                     tx.inserir(Chapa {
@@ -3578,6 +3725,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     etiquetas: vec![],
                     numero: 0,
                     proximo_numero_peca: 0,
+                    bancada: None,
                 });
                 tx.inserir(Chapa {
                     movel,
@@ -3653,6 +3801,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     etiquetas: vec![],
                     numero: 0,
                     proximo_numero_peca: 0,
+                    bancada: None,
                 });
                 tx.inserir(Chapa {
                     movel,
@@ -5093,5 +5242,240 @@ mod testes_texturas_de_decoracao {
         assert!(!obj_l1.malha.triangulos.is_empty());
         assert!((obj_l1.caixa.min[2] - 2950.0).abs() < 1e-6);
         assert!((obj_l1.caixa.max[2] - 3100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parede_aplica_material_distinto_por_face_no_realista_e_na_maquete() {
+        let mut projeto = Projeto::novo("parede-3d");
+        let (parede_id, mat_esq, mat_dir, rec_esq, rec_dir) = projeto
+            .transacao("parede com dois materiais", |tx| {
+                let ambiente = tx.inserir(Ambiente {
+                    codigo: 1,
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 1,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                let rec_esq = tx.inserir(Recurso {
+                    hash: "esq".into(),
+                    extensao: "jpg".into(),
+                    nome_original: "esq.jpg".into(),
+                });
+                let rec_dir = tx.inserir(Recurso {
+                    hash: "dir".into(),
+                    extensao: "jpg".into(),
+                    nome_original: "dir.jpg".into(),
+                });
+                let mat_esq = tx.inserir(Material {
+                    codigo: "PAR-ESQ".into(),
+                    nome: "Tijolo Esquerda".into(),
+                    revisao: 1,
+                    codigos_externos: Default::default(),
+                    tipo: TipoMaterial::Outro,
+                    cor: Some([180, 70, 50]),
+                    textura: Some(rec_esq),
+                    aparencia: None,
+                });
+                let mat_dir = tx.inserir(Material {
+                    codigo: "PAR-DIR".into(),
+                    nome: "Cimento Direita".into(),
+                    revisao: 1,
+                    codigos_externos: Default::default(),
+                    tipo: TipoMaterial::Outro,
+                    cor: Some([60, 120, 190]),
+                    textura: Some(rec_dir),
+                    aparencia: None,
+                });
+                let parede_id = tx.inserir(modelo::Parede {
+                    ambiente,
+                    nivel: None,
+                    inicio: modelo::PontoPlanta { x: 0.0, y: 0.0 },
+                    fim: modelo::PontoPlanta { x: 3000.0, y: 0.0 },
+                    espessura: 150.0,
+                    altura: 2700.0,
+                    lado_referencia: modelo::LadoReferencia::Esquerdo,
+                    fase: modelo::Fase::Existente,
+                    etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                });
+                Ok((parede_id, mat_esq, mat_dir, rec_esq, rec_dir))
+            })
+            .unwrap()
+            .0;
+
+        // Mesmo sem material aplicado, a parede entra na cena 3D com aparência padrão para ser selecionável.
+        let cena_sem = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let obj_sem = cena_sem
+            .objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Parede { parede: parede_id })
+            .expect("parede sem material deve aparecer selecionável na cena 3D");
+        assert!(obj_sem.malha.cores.iter().all(|&c| c == COR_PADRAO_PAREDE));
+
+        // Com materiais distintos nas duas faces: Realista (aparencias + texturas) e Maquete (cores).
+        projeto
+            .transacao("aplica faces", |tx| {
+                tx.alterar(parede_id, |pa| {
+                    pa.material_face_esquerda = Some(mat_esq);
+                    pa.material_face_direita = Some(mat_dir);
+                })
+                .map(drop)
+            })
+            .unwrap();
+
+        let mut imagens = ImagensDoCatalogo::new();
+        imagens.insert(rec_esq, Arc::from(JPEG));
+        imagens.insert(rec_dir, Arc::from([0xFFu8, 0xD8, 0xFF, 0xDB, 0x01, 0x02]));
+        let cena = CenaVista::montar_com_imagens(&projeto, &CenasImportadas::new(), &imagens);
+        let obj = cena
+            .objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Parede { parede: parede_id })
+            .expect("parede deve aparecer na cena");
+        assert_eq!(obj.malha.triangulos.len(), 12);
+
+        // Maquete: cores distintas por face (triângulos 4..6 = direita, 6..8 = esquerda, 0..4 = bordas).
+        assert_eq!(obj.malha.cores[4], [60, 120, 190, 255]);
+        assert_eq!(obj.malha.cores[5], [60, 120, 190, 255]);
+        assert_eq!(obj.malha.cores[6], [180, 70, 50, 255]);
+        assert_eq!(obj.malha.cores[7], [180, 70, 50, 255]);
+        assert_eq!(obj.malha.cores[0], COR_PADRAO_PAREDE);
+
+        // Realista: aparências distintas com suas respectivas texturas.
+        let ap_dir = cena.aparencia(obj.malha.aparencia_do_triangulo(4)).unwrap();
+        let ap_esq = cena.aparencia(obj.malha.aparencia_do_triangulo(6)).unwrap();
+        let ap_borda = cena.aparencia(obj.malha.aparencia_do_triangulo(0)).unwrap();
+        assert_eq!(ap_dir.cor_base, [60, 120, 190, 255]);
+        assert_eq!(ap_esq.cor_base, [180, 70, 50, 255]);
+        assert!(ap_dir.textura_cor.is_some());
+        assert!(ap_esq.textura_cor.is_some());
+        assert_ne!(ap_dir.textura_cor, ap_esq.textura_cor);
+        assert_eq!(ap_borda.textura_cor, None);
+
+        // Maquete também atribui um grupo próprio válido para a parede.
+        let grupos = crate::maquete::grupos_da_cena(&cena);
+        assert_ne!(grupos[obj.id as usize], 0);
+    }
+
+    #[test]
+    fn bancada_aplica_material_acima_do_movel_no_realista_e_na_maquete() {
+        let mut projeto = Projeto::novo("bancada-3d");
+        let (movel_id, rec_pedra) = projeto
+            .transacao("balcão com bancada", |tx| {
+                let ambiente = tx.inserir(Ambiente {
+                    codigo: 1,
+                    nome: "Cozinha".into(),
+                    pe_direito: 2700.0,
+                    ordem: 1,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                let rec_pedra = tx.inserir(Recurso {
+                    hash: "pedra".into(),
+                    extensao: "jpg".into(),
+                    nome_original: "pedra.jpg".into(),
+                });
+                let mdf = tx.inserir(Material {
+                    codigo: "MDF-18".into(),
+                    nome: "MDF Branco".into(),
+                    revisao: 1,
+                    codigos_externos: Default::default(),
+                    tipo: TipoMaterial::Chapa {
+                        espessura: Medida::de_mm(18.0).unwrap(),
+                        comprimento: Medida::de_mm(2750.0).unwrap(),
+                        largura: Medida::de_mm(1850.0).unwrap(),
+                        tem_veio: false,
+                        refilo: Medida::ZERO,
+                    },
+                    cor: Some([240, 240, 235]),
+                    textura: None,
+                    aparencia: None,
+                });
+                let pedra = tx.inserir(Material {
+                    codigo: "PEDRA".into(),
+                    nome: "Granito Preto".into(),
+                    revisao: 1,
+                    codigos_externos: Default::default(),
+                    tipo: TipoMaterial::Outro,
+                    cor: Some([35, 38, 42]),
+                    textura: Some(rec_pedra),
+                    aparencia: None,
+                });
+                let movel_id = tx.inserir(Movel {
+                    ambiente,
+                    nome: "Balcão Pia".into(),
+                    posicao: Transformacao::identidade(),
+                    encostado_em: None,
+                    receita: None,
+                    ajustes: vec![],
+                    numero: 0,
+                    proximo_numero_peca: 1,
+                    bancada: Some(modelo::BancadaVisual {
+                        material: pedra,
+                        espessura_mm: 40.0,
+                        avanco_frontal_mm: 20.0,
+                    }),
+                    etiquetas: vec![],
+                });
+                tx.inserir(Chapa {
+                    numero: 0,
+                    movel: movel_id,
+                    nome: Some("Lateral".into()),
+                    origem: modelo::Origem::Manual,
+                    papel: modelo::Papel::Outro("Lateral".into()),
+                    material: mdf,
+                    comprimento: Medida::de_mm(800.0).unwrap(),
+                    largura: Medida::de_mm(550.0).unwrap(),
+                    espessura: Medida::de_mm(18.0).unwrap(),
+                    posicao: Transformacao::identidade(),
+                    fitas: modelo::Fitas::default(),
+                    veio: Veio::Indiferente,
+                    usinagens: vec![],
+                    etiquetas: vec![],
+                });
+                Ok((movel_id, rec_pedra))
+            })
+            .unwrap()
+            .0;
+
+        let mut imagens = ImagensDoCatalogo::new();
+        imagens.insert(rec_pedra, Arc::from(JPEG));
+        let cena = CenaVista::montar_com_imagens(&projeto, &CenasImportadas::new(), &imagens);
+        let obj_chapa = cena
+            .objetos
+            .iter()
+            .find(|o| matches!(o.referencia, ReferenciaObjeto::Chapa { movel, .. } if movel == movel_id))
+            .expect("chapa do móvel");
+        let obj = cena
+            .objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Bancada { movel: movel_id })
+            .expect("bancada deve aparecer na cena");
+        let caixa = obj.malha.caixa();
+        // A chapa tem espessura 18 mm (Z de 0 a 18), então a bancada de 40 mm vai de Z=18 a Z=58.
+        assert!(
+            (caixa.min[2] - 18.0).abs() < 1e-3,
+            "min Z = {}",
+            caixa.min[2]
+        );
+        assert!(
+            (caixa.max[2] - 58.0).abs() < 1e-3,
+            "max Z = {}",
+            caixa.max[2]
+        );
+
+        // Maquete: cor da pedra em todos os triângulos.
+        assert!(obj.malha.cores.iter().all(|&c| c == [35, 38, 42, 255]));
+        // Realista: aparência da pedra com textura.
+        let ap = cena.aparencia(obj.malha.aparencia_do_triangulo(0)).unwrap();
+        assert_eq!(ap.cor_base, [35, 38, 42, 255]);
+        assert!(ap.textura_cor.is_some());
+
+        // Maquete agrupa a bancada no mesmo grupo do móvel.
+        let grupos = crate::maquete::grupos_da_cena(&cena);
+        assert_ne!(grupos[obj.id as usize], 0);
+        assert_eq!(grupos[obj.id as usize], grupos[obj_chapa.id as usize]);
     }
 }

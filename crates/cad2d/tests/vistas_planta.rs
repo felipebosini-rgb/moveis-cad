@@ -427,6 +427,8 @@ fn medidas_enormes_do_modelo_nao_quebram_a_planta() {
             lado_referencia: LadoReferencia::Centro,
             fase: modelo::Fase::Existente,
             etiquetas: vec![],
+            material_face_esquerda: None,
+            material_face_direita: None,
         }))
     });
     assert!(r.is_ok(), "o modelo aceita medida grande (o IFC avisa)");
@@ -616,6 +618,7 @@ fn movel_em_l(p: &mut Projeto, amb: Id<Ambiente>, tamponamento: bool, arremate: 
             etiquetas: vec![],
             numero: 0,
             proximo_numero_peca: 1,
+            bancada: None,
         },
     );
     let ident = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];

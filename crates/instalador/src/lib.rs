@@ -1,9 +1,10 @@
 //! Instalador do Axiordos Arq para Windows: o núcleo, sem telas.
 //!
-//! O programa de instalação embute um pacote (ZIP com `manifesto.json`) e faz quatro operações,
-//! cada uma como transação com diário (ver [`transacao`]): instalar, atualizar, reparar e
-//! desinstalar. A regra número 1 é nunca apagar arquivo do usuário: só sai o que está no
-//! registro de instalação (`instalacao.json`), e pasta só sai vazia.
+//! O programa de instalação embute um pacote (ZIP com `manifesto.json` — anexado ao final do
+//! executável como overlay ou embutido pelo `build.rs`) e faz quatro operações, cada uma como
+//! transação com diário (ver [`transacao`]): instalar, atualizar, reparar e desinstalar. A regra
+//! número 1 é nunca apagar arquivo do usuário: só sai o que está no registro de instalação
+//! (`instalacao.json`), e pasta só sai vazia.
 //!
 //! Tudo o que toca o Windows fica atrás do trait [`sistema::Sistema`], para o motor ser testado
 //! no Linux com a implementação em memória.
@@ -28,6 +29,10 @@ pub use transacao::recuperar_se_preciso;
 
 /// O pacote embutido pelo `build.rs` (variável `AXARQ_PACOTE_INSTALADOR` na compilação), se
 /// houver. Um ZIP vazio (o "instalador de desenvolvimento") devolve `None`.
+///
+/// Para pacotes grandes (como o acervo completo de materiais, >500 MiB), prefira anexar o ZIP ao
+/// final do executável base (`empacotar --anexar-em`) e abrir via [`Pacote::abrir_embutido`], que
+/// evita o limite do linker PE/COFF no Windows.
 pub fn pacote_embutido() -> Option<&'static [u8]> {
     const EMBUTIDO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pacote.zip"));
     /// Tamanho de um ZIP sem entradas (só o registro do fim do diretório central).

@@ -228,6 +228,8 @@ export component Janela inherits Window {
     in property <bool> pode-salvar;
     in property <bool> somente-leitura;
     in property <string> faixa-aviso;
+    // Resumo não bloqueante dos avisos do desenho 3D das ferragens na cena ("" = sem avisos).
+    in property <string> aviso-ferragens-3d;
     // diálogo de arquivo (travado, recuperação, salvar alterações, erros)
     in property <bool> dlg-visivel;
     in property <string> dlg-titulo;
@@ -2229,6 +2231,26 @@ export component Janela inherits Window {
                     area-resumo-peso := TouchArea {
                         mouse-cursor: MouseCursor.pointer;
                         clicked => { PesoProjetoUi.abrir-tela(); }
+                    }
+                }
+                if root.aviso-ferragens-3d != "": Rectangle {
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: Paleta.ambar-borda;
+                    background: Paleta.ambar-fundo;
+                    accessible-role: text;
+                    accessible-label: root.aviso-ferragens-3d;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: root.aviso-ferragens-3d;
+                            font-family: Paleta.sans;
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: Paleta.ambar-texto;
+                            vertical-alignment: center;
+                        }
                     }
                 }
                 Text {

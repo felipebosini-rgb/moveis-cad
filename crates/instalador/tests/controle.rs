@@ -170,6 +170,8 @@ fn pasta_relativa_e_gravada_absoluta_e_a_recuperacao_de_outro_diretorio_desfaz()
     let pedido = PedidoAtualizar {
         pasta: PathBuf::from("Arq"),
         todos_componentes: true,
+        adicionar_componentes: Vec::new(),
+        remover_componentes: Vec::new(),
     };
     let morte = Injecao {
         morrer_no_passo: Some(10),
@@ -202,6 +204,7 @@ fn segunda_instalacao_no_mesmo_escopo_e_recusada_sem_tocar_em_nada() {
         pasta: outra.clone(),
         escopo: Escopo::SoParaMim,
         todos_componentes: true,
+        componentes_opcionais: Vec::new(),
         atalho_area: false,
         associar: true,
     };

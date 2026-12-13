@@ -106,6 +106,13 @@ pub struct DesenhoFerragem {
     pub quantidade: usize,
 }
 
+/// Um aviso emitido ao desenhar uma ferragem no 3D, ligado ao móvel a que pertence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvisoFerragem3d {
+    pub movel: Id<Movel>,
+    pub texto: String,
+}
+
 /// O resultado de [`desenhar_ferragens`]: os objetos da cena, um desenho por ferragem para
 /// conferência, e os avisos em português.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -116,6 +123,16 @@ pub struct DesenhosDasFerragens {
     /// Um desenho por ferragem, sem agrupar, na ordem de `projeto.ferragens()`.
     pub individuais: Vec<DesenhoFerragem>,
     pub avisos: Vec<String>,
+    /// Os mesmos avisos de [`Self::avisos`], cada um com o id do móvel dono da ferragem, para
+    /// filtrar por móvel na interface sem depender do nome.
+    pub avisos_por_movel: Vec<AvisoFerragem3d>,
+}
+
+fn registrar_aviso(saida: &mut DesenhosDasFerragens, movel: Id<Movel>, texto: String) {
+    saida.avisos.push(texto.clone());
+    saida
+        .avisos_por_movel
+        .push(AvisoFerragem3d { movel, texto });
 }
 
 /// O que um construtor de desenho devolve quando dá certo.
@@ -180,9 +197,13 @@ pub fn desenhar_ferragens(projeto: &Projeto, detalhe: Detalhe) -> DesenhosDasFer
             rasgos.extend(r.into_iter().map(|x| (i, x)));
         }
         if furos.is_empty() && rasgos.is_empty() {
-            saida.avisos.push(format!(
-                "A ferragem {nome:?} do móvel {movel:?} não tem furos nas chapas: sem desenho 3D."
-            ));
+            registrar_aviso(
+                &mut saida,
+                ferragem.movel,
+                format!(
+                    "A ferragem {nome:?} do móvel {movel:?} não tem furos nas chapas: sem desenho 3D."
+                ),
+            );
             continue;
         }
         // A caixa de tolerância: a união das chapas da ferragem. No canto, é o vão real do trecho
@@ -258,11 +279,13 @@ pub fn desenhar_ferragens(projeto: &Projeto, detalhe: Detalhe) -> DesenhosDasFer
 
         let desenho = match resultado.and_then(|d| verificar(d, caixa)) {
             Ok(d) => {
-                saida.avisos.extend(
-                    d.avisos
-                        .iter()
-                        .map(|a| format!("A ferragem {nome:?} do móvel {movel:?}: {a}")),
-                );
+                for a in &d.avisos {
+                    registrar_aviso(
+                        &mut saida,
+                        ferragem.movel,
+                        format!("A ferragem {nome:?} do móvel {movel:?}: {a}"),
+                    );
+                }
                 DesenhoFerragem {
                     ferragem: id,
                     movel: ferragem.movel,
@@ -274,10 +297,14 @@ pub fn desenhar_ferragens(projeto: &Projeto, detalhe: Detalhe) -> DesenhosDasFer
                 }
             }
             Err(motivo) => {
-                saida.avisos.push(format!(
-                    "A ferragem {nome:?} do móvel {movel:?} aparece no 3D como caixa metálica de \
-                     reserva: {motivo}."
-                ));
+                registrar_aviso(
+                    &mut saida,
+                    ferragem.movel,
+                    format!(
+                        "A ferragem {nome:?} do móvel {movel:?} aparece no 3D como caixa metálica de \
+                         reserva: {motivo}."
+                    ),
+                );
                 DesenhoFerragem {
                     ferragem: id,
                     movel: ferragem.movel,

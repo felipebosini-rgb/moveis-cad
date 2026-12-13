@@ -143,13 +143,13 @@ pub fn grupos_da_cena(cena: &CenaVista) -> Vec<u32> {
         grupos[o.id as usize] = match o.referencia {
             ReferenciaObjeto::Chapa { movel, .. }
             | ReferenciaObjeto::Ferragem { movel, .. }
-            | ReferenciaObjeto::FerragemDesenhada { movel, .. } => {
-                *por_movel.entry(movel).or_insert_with(|| {
-                    proximo += 1;
-                    proximo - 1
-                })
-            }
+            | ReferenciaObjeto::FerragemDesenhada { movel, .. }
+            | ReferenciaObjeto::Bancada { movel } => *por_movel.entry(movel).or_insert_with(|| {
+                proximo += 1;
+                proximo - 1
+            }),
             ReferenciaObjeto::Decoracao { .. }
+            | ReferenciaObjeto::Parede { .. }
             | ReferenciaObjeto::Pilar { .. }
             | ReferenciaObjeto::Viga { .. }
             | ReferenciaObjeto::Laje { .. }

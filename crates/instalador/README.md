@@ -66,31 +66,47 @@ ordem importa: primeiro o pacote, depois o instalador.
    cargo run --release -p instalador --bin empacotar -- --programa C:\dist\programa --versao 1.2.3 --saida C:\dist\pacote.zip
    ```
 
-   Opções: `--programa <pasta>` (obrigatória), `--cycles <pasta>` (componente opcional, só se
-   existir), `--versao <X>` (obrigatória) e `--saida <pacote.zip>` (obrigatória). O empacotador
-   relê o ZIP que acabou de gerar e confere com a mesma validação do instalador.
+   Opções: `--programa <pasta>` (obrigatória), `--acervo <pasta>` (componente opcional com
+   materiais, céus e objetos 3D, instalado em `acervo/` ao lado do programa), `--cycles <pasta>`
+   (componente opcional, só se existir), `--versao <X>` (obrigatória), `--saida <arquivo>`
+   (obrigatória) e `--anexar-em <executavel_base>` (opcional). O empacotador grava e relê o ZIP em
+   partes (streaming com buffer de 256 KiB) e confere com a mesma validação do instalador.
 
-4. Apontar a variável para o pacote, com caminho absoluto. O `build.rs` lê o caminho na hora de
-   compilar.
-
-   ```bat
-   set AXARQ_PACOTE_INSTALADOR=C:\dist\pacote.zip
-   ```
-
-   No PowerShell: `$env:AXARQ_PACOTE_INSTALADOR = "C:\dist\pacote.zip"`.
-
-5. Compilar o instalador (o manifesto é embutido automaticamente):
+4. **Pacotes grandes (recomendado com o acervo completo, >500 MiB) — ZIP anexado como overlay:**
+   Embutir um ZIP de ~600 MiB com `include_bytes!` pode estourar o limite do linker PE/COFF no
+   Windows. Para evitar isso, compile primeiro o executável base do instalador **sem** definir
+   `AXARQ_PACOTE_INSTALADOR`:
 
    ```bat
    cargo build --release -p instalador
    ```
 
-   O resultado é `target\release\axiordos-arq-instalador.exe`, com o pacote e o manifesto
-   embutidos. Para o instalador final, a assinatura digital do `.exe` deve ser feita depois deste
-   passo. No toolchain MinGW (`x86_64-pc-windows-gnu`) o `build.rs` precisa de `windres`.
+   Em seguida, gere o instalador único anexando o pacote ZIP ao final do executável base em
+   streaming (`--anexar-em`):
 
-Sem a variável, o `build.rs` embute um ZIP vazio: é o "instalador de desenvolvimento". Ele só
-funciona com `--pacote <zip>`.
+   ```bat
+   cargo run --release -p instalador --bin empacotar -- --programa C:\dist\programa --acervo C:\dist\acervo --versao 1.2.3 --anexar-em target\release\axiordos-arq-instalador.exe --saida C:\dist\axiordos-arq-instalador.exe
+   ```
+
+   Ao abrir sem `--pacote`, o instalador tenta primeiro ler o ZIP anexado ao final do próprio
+   executável (`Pacote::abrir_embutido`) e só faz fallback para o pacote embutido pelo `build.rs`
+   quando não há overlay. Para o instalador final, a assinatura digital do `.exe` deve ser feita
+   depois deste passo.
+
+5. **Pacotes pequenos (desenvolvimento/teste) — embutimento via `build.rs`:**
+   Alternativamente, para pacotes pequenos, aponte `AXARQ_PACOTE_INSTALADOR` para o caminho
+   absoluto do `pacote.zip` antes de compilar:
+
+   ```bat
+   set AXARQ_PACOTE_INSTALADOR=C:\dist\pacote.zip
+   cargo build --release -p instalador
+   ```
+
+   No PowerShell: `$env:AXARQ_PACOTE_INSTALADOR = "C:\dist\pacote.zip"`. No toolchain MinGW
+   (`x86_64-pc-windows-gnu`) o `build.rs` precisa de `windres`.
+
+Sem a variável e sem ZIP anexado como overlay, o `build.rs` embute um ZIP vazio: é o "instalador de
+desenvolvimento", que funciona com `--pacote <zip>`.
 
 Para conferir um pacote sem instalar nada:
 
@@ -134,9 +150,9 @@ Um ZIP com `manifesto.json` na raiz e os arquivos dos componentes. O manifesto t
 axiordos-arq-instalador                                  (abre a janela)
 axiordos-arq-instalador --pacote <zip>                   (abre a janela com o pacote dado)
 axiordos-arq-instalador --acao <reparar|desinstalar> [--pasta <dir>]   (abre a janela)
-axiordos-arq-instalador instalar --pasta <dir> [--todos] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
+axiordos-arq-instalador instalar --pasta <dir> [--todos] [--com-acervo | --sem-acervo] [--com-cycles] [--todos-usuarios] [--atalho-area] [--sem-axarq] [--pacote <zip>]
 axiordos-arq-instalador reparar [--pasta <dir>] [--pacote <zip>]
-axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--pacote <zip>]
+axiordos-arq-instalador atualizar [--pasta <dir>] [--todos] [--com-acervo | --sem-acervo] [--pacote <zip>]
 axiordos-arq-instalador desinstalar [--pasta <dir>] [--apagar-config]
 axiordos-arq-instalador info [--pacote <zip>]
 ```
@@ -144,7 +160,12 @@ axiordos-arq-instalador info [--pacote <zip>]
 Os subcomandos (`instalar`, `reparar`, `atualizar`, `desinstalar`, `info`) rodam sem janela e
 imprimem o resultado no terminal. `--acao` e a janela sem argumentos abrem a janela.
 
-- `--todos` inclui os componentes opcionais.
+- `--todos` inclui todos os componentes opcionais (como `acervo` e `cycles`).
+- Em `instalar`, se o pacote contiver o componente `acervo`, ele é incluído por padrão (alinhado à
+  tela da interface), a menos que `--sem-acervo` seja passado; `--com-acervo` é aceito como alias
+  explícito/idempotente.
+- Em `atualizar`, os componentes já instalados são mantidos; `--com-acervo` adiciona apenas o
+  acervo (sem puxar `cycles`) e `--sem-acervo` omite/remove o acervo.
 - `--todos-usuarios` escolhe o escopo de todos os usuários (registro em HKLM). Sem ele, a
   instalação é só para o usuário atual (HKCU).
 - `--acao` é a forma que o Windows grava em "Programas e Recursos" (`UninstallString` e

@@ -140,9 +140,11 @@ pub fn tipo_do_objeto(objeto: &ObjetoVista) -> TipoIa {
             // A ferragem de móvel (o tubo do cabideiro) é peça do móvel, travada como a chapa.
             ReferenciaObjeto::Chapa { .. }
             | ReferenciaObjeto::Ferragem { .. }
-            | ReferenciaObjeto::FerragemDesenhada { .. } => TipoIa::Chapa,
+            | ReferenciaObjeto::FerragemDesenhada { .. }
+            | ReferenciaObjeto::Bancada { .. } => TipoIa::Chapa,
             ReferenciaObjeto::Decoracao { .. } => TipoIa::Decoracao,
-            ReferenciaObjeto::Pilar { .. }
+            ReferenciaObjeto::Parede { .. }
+            | ReferenciaObjeto::Pilar { .. }
             | ReferenciaObjeto::Viga { .. }
             | ReferenciaObjeto::Laje { .. }
             | ReferenciaObjeto::Cobertura { .. }
@@ -174,11 +176,13 @@ pub fn chave_do_grupo(objeto: &ObjetoVista) -> ChaveDoGrupo {
             None,
             ReferenciaObjeto::Chapa { movel, .. }
             | ReferenciaObjeto::Ferragem { movel, .. }
-            | ReferenciaObjeto::FerragemDesenhada { movel, .. },
+            | ReferenciaObjeto::FerragemDesenhada { movel, .. }
+            | ReferenciaObjeto::Bancada { movel },
         ) => ChaveDoGrupo::Movel(*movel),
         (
             None,
             ReferenciaObjeto::Decoracao { .. }
+            | ReferenciaObjeto::Parede { .. }
             | ReferenciaObjeto::Pilar { .. }
             | ReferenciaObjeto::Viga { .. }
             | ReferenciaObjeto::Laje { .. }

@@ -392,6 +392,8 @@ impl EstadoConferenciaPlanta {
                     espessura: p.espessura,
                     altura: p.altura,
                     lado_referencia: p.lado_referencia,
+                    material_face_esquerda: None,
+                    material_face_direita: None,
                     fase: p.fase,
                     etiquetas: Vec::new(),
                 });

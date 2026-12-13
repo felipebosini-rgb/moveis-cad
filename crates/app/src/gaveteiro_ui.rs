@@ -804,7 +804,8 @@ fn selecao_e_do_movel(sessao: &Sessao, movel: Id<Movel>) -> bool {
             | editor::Item::Luminaria(_)
             | editor::Item::Pilar(_)
             | editor::Item::Viga(_)
-            | editor::Item::Laje(_) => None,
+            | editor::Item::Laje(_)
+            | editor::Item::Parede(_) => None,
         };
         if dono != Some(movel) {
             return false;

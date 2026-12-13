@@ -1,19 +1,30 @@
-//! Gera o pacote do programa (ZIP com `manifesto.json`) a partir das pastas do build.
+//! Gera o pacote do programa (ZIP com `manifesto.json`) a partir das pastas do build e,
+//! opcionalmente, anexa-o ao final de um executável base do instalador (overlay ZIP em streaming).
 //!
 //! ```text
-//! cargo run -p instalador --bin empacotar -- --programa <pasta> [--cycles <pasta>] --versao X --saida pacote.zip
+//! cargo run -p instalador --bin empacotar -- --programa <pasta> [--acervo <pasta>] [--cycles <pasta>] --versao X --saida pacote.zip [--anexar-em <executavel_base>]
 //! ```
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use instalador::empacotar::{OrigemDeComponente, empacotar};
+use instalador::empacotar::{
+    OrigemDeComponente, anexar_pacote_em_executavel, empacotar_em_arquivo,
+};
+use instalador::pacote::{COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_OBRIGATORIO};
 
 fn uso() -> ExitCode {
     eprintln!(
-        "Uso: empacotar --programa <pasta> [--cycles <pasta>] --versao <X> --saida <pacote.zip>"
+        "Uso: empacotar --programa <pasta> [--acervo <pasta>] [--cycles <pasta>] --versao <X> --saida <arquivo> [--anexar-em <executavel_base>]"
     );
     ExitCode::from(2)
+}
+
+fn caminho_zip_temporario(saida: &Path) -> PathBuf {
+    let mut os = OsString::from(saida.as_os_str());
+    os.push(".pacote.tmp.zip");
+    PathBuf::from(os)
 }
 
 fn main() -> ExitCode {
@@ -21,7 +32,8 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let (mut programa, mut cycles, mut versao, mut saida) = (None, None, None, None);
+    let (mut programa, mut acervo, mut cycles, mut versao, mut saida, mut anexar_em) =
+        (None, None, None, None, None, None);
     let mut iter = argumentos.iter();
     while let Some(arg) = iter.next() {
         let Some(valor) = iter.next() else {
@@ -29,9 +41,11 @@ fn main() -> ExitCode {
         };
         match arg.as_str() {
             "--programa" => programa = Some(PathBuf::from(valor)),
+            "--acervo" => acervo = Some(PathBuf::from(valor)),
             "--cycles" => cycles = Some(PathBuf::from(valor)),
             "--versao" => versao = Some(valor.clone()),
             "--saida" => saida = Some(PathBuf::from(valor)),
+            "--anexar-em" => anexar_em = Some(PathBuf::from(valor)),
             _ => return uso(),
         }
     }
@@ -39,32 +53,39 @@ fn main() -> ExitCode {
         return uso();
     };
     let mut componentes = vec![OrigemDeComponente {
-        id: "programa".into(),
+        id: COMPONENTE_OBRIGATORIO.into(),
         obrigatorio: true,
         pasta: programa,
     }];
-    if let Some(pasta) = cycles {
+    if let Some(pasta) = acervo {
         componentes.push(OrigemDeComponente {
-            id: "cycles".into(),
+            id: COMPONENTE_ACERVO.into(),
             obrigatorio: false,
             pasta,
         });
     }
-    match empacotar(&versao, &componentes) {
-        Ok(bytes) => match std::fs::write(&saida, &bytes) {
-            Ok(()) => {
-                println!(
-                    "Pacote gravado: {} ({} bytes)",
-                    saida.display(),
-                    bytes.len()
-                );
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("Não consegui gravar {}: {e}", saida.display());
-                ExitCode::FAILURE
-            }
-        },
+    if let Some(pasta) = cycles {
+        componentes.push(OrigemDeComponente {
+            id: COMPONENTE_CYCLES.into(),
+            obrigatorio: false,
+            pasta,
+        });
+    }
+    let resultado = if let Some(executavel_base) = anexar_em {
+        let zip_temp = caminho_zip_temporario(&saida);
+        let res = empacotar_em_arquivo(&versao, &componentes, &zip_temp)
+            .and_then(|_| anexar_pacote_em_executavel(&executavel_base, &zip_temp, &saida));
+        let _ = std::fs::remove_file(&zip_temp);
+        res.map(|tamanho| format!("Instalador gravado: {} ({tamanho} bytes)", saida.display()))
+    } else {
+        empacotar_em_arquivo(&versao, &componentes, &saida)
+            .map(|tamanho| format!("Pacote gravado: {} ({tamanho} bytes)", saida.display()))
+    };
+    match resultado {
+        Ok(mensagem) => {
+            println!("{mensagem}");
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             eprintln!("{}", e.detalhes());
             ExitCode::FAILURE

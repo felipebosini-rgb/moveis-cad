@@ -11,14 +11,17 @@
 use std::collections::BTreeSet;
 
 use acervo::Acervo;
-use modelo::{Comodo, Forro, Id, Material, Objeto, Piso, Recurso, Tabela, Tx};
+use modelo::{
+    BancadaVisual, Comodo, FaceParede, Forro, Id, Material, Movel, Objeto, Parede, Piso, Recurso,
+    Tabela, Tx,
+};
 
 use super::Sessao;
 use crate::materiais_do_acervo::{
     self, ImagensDoItem, ImagensPendentes, aplicar_imagens, copia_existente, ler_imagens,
 };
 use crate::movel::ErroEdicao;
-use crate::selecao::Item;
+use crate::selecao::{Contexto, Item};
 
 /// Um material que as peças selecionadas usam: o nome e quantas peças do projeto o usam (a troca de
 /// aparência vale para todas elas, não só para as selecionadas).
@@ -36,6 +39,46 @@ pub struct AplicacaoDoAcervo {
     pub materiais: usize,
     /// Quantas peças do projeto usam esses materiais.
     pub pecas: usize,
+}
+
+/// Indica se um material do acervo pode ser aplicado no piso e/ou no forro de um cômodo.
+///
+/// Regras de elegibilidade por categoria:
+/// - **Piso**: `piso`, `pedra` e `madeira`.
+/// - **Forro**: `parede` e `pedra`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ElegibilidadeRevestimento {
+    pub piso: bool,
+    pub forro: bool,
+}
+
+impl ElegibilidadeRevestimento {
+    /// Elegibilidade a partir da categoria do item no acervo.
+    pub fn da_categoria(categoria: acervo::Categoria) -> Self {
+        Self {
+            piso: categoria.serve_para_piso(),
+            forro: categoria.serve_para_forro(),
+        }
+    }
+
+    /// Elegibilidade a partir de um item do acervo.
+    pub fn do_item(item: &acervo::Item) -> Self {
+        Self::da_categoria(item.categoria)
+    }
+
+    /// Verdadeiro se o material serve para pelo menos um revestimento (piso ou forro).
+    pub fn algum(self) -> bool {
+        self.piso || self.forro
+    }
+}
+
+/// Um cômodo do projeto disponível para receber material do acervo no piso e/ou no forro.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComodoParaRevestimento {
+    pub comodo: Id<Comodo>,
+    pub nome: String,
+    pub pisos: usize,
+    pub forros: usize,
 }
 
 /// Um item do acervo que vai virar aparência: tem de existir e ser material (com imagem de cor).
@@ -261,6 +304,89 @@ impl Sessao {
         })
     }
 
+    /// Lista os cômodos do projeto em ordem de nome (e id como desempate), com a contagem de pisos
+    /// e forros de cada um.
+    pub fn comodos_para_revestimento(&self) -> Vec<ComodoParaRevestimento> {
+        let mut lista: Vec<ComodoParaRevestimento> = self
+            .projeto
+            .comodos()
+            .iter()
+            .map(|(comodo, dados)| {
+                let pisos = self
+                    .projeto
+                    .pisos()
+                    .iter()
+                    .filter(|(_, p)| p.comodo == comodo)
+                    .count();
+                let forros = self
+                    .projeto
+                    .forros()
+                    .iter()
+                    .filter(|(_, f)| f.comodo == comodo)
+                    .count();
+                ComodoParaRevestimento {
+                    comodo,
+                    nome: dados.nome.clone(),
+                    pisos,
+                    forros,
+                }
+            })
+            .collect();
+        lista.sort_by(|a, b| a.nome.cmp(&b.nome).then(a.comodo.cmp(&b.comodo)));
+        lista
+    }
+
+    /// O cômodo selecionado atualmente na sessão, se ainda existir no projeto.
+    pub fn comodo_selecionado(&self) -> Option<Id<Comodo>> {
+        self.comodo_selecionado
+            .filter(|id| self.projeto.comodos().contem(*id))
+    }
+
+    /// Define o cômodo selecionado na sessão (`None` limpa a seleção; ids inexistentes são ignorados).
+    pub fn selecionar_comodo(&mut self, comodo: Option<Id<Comodo>>) {
+        self.comodo_selecionado = comodo.filter(|id| self.projeto.comodos().contem(*id));
+    }
+
+    /// Aplica o material do acervo ao piso do cômodo selecionado, validando a elegibilidade da
+    /// categoria (`piso`, `pedra`, `madeira`) em um único passo de desfazer.
+    pub fn aplicar_acervo_no_piso_selecionado(
+        &mut self,
+        acervo: &Acervo,
+        id: &str,
+    ) -> Result<usize, ErroEdicao> {
+        let comodo = self.comodo_selecionado().ok_or_else(|| {
+            ErroEdicao::DaPeca("selecione um cômodo para aplicar o material no piso".into())
+        })?;
+        let item = material_do_acervo_escolhido(acervo, id)?;
+        if !ElegibilidadeRevestimento::do_item(item).piso {
+            return Err(ErroEdicao::Acervo(format!(
+                "materiais de {} não são aplicáveis ao piso",
+                item.categoria.nome()
+            )));
+        }
+        self.aplicar_acervo_no_piso(acervo, comodo, id)
+    }
+
+    /// Aplica o material do acervo ao forro do cômodo selecionado, validando a elegibilidade da
+    /// categoria (`parede`, `pedra`) em um único passo de desfazer.
+    pub fn aplicar_acervo_no_forro_selecionado(
+        &mut self,
+        acervo: &Acervo,
+        id: &str,
+    ) -> Result<usize, ErroEdicao> {
+        let comodo = self.comodo_selecionado().ok_or_else(|| {
+            ErroEdicao::DaPeca("selecione um cômodo para aplicar o material no forro".into())
+        })?;
+        let item = material_do_acervo_escolhido(acervo, id)?;
+        if !ElegibilidadeRevestimento::do_item(item).forro {
+            return Err(ErroEdicao::Acervo(format!(
+                "materiais de {} não são aplicáveis ao forro",
+                item.categoria.nome()
+            )));
+        }
+        self.aplicar_acervo_no_forro(acervo, comodo, id)
+    }
+
     /// Põe o material do acervo no piso do cômodo (todos os pisos dele, num passo só de desfazer). O
     /// material é o do acervo (tipo `Outro`, como em `material_do_acervo`): criado ou reaproveitado no
     /// mesmo passo. Devolve quantos pisos mudaram.
@@ -349,5 +475,185 @@ impl Sessao {
         self.invalidar_cena();
         self.mensagem = format!("Revestimento: {} aplicado.", item.nome);
         Ok(feitos)
+    }
+
+    /// A única parede selecionada agora, se a seleção atual contém exclusivamente uma parede.
+    pub fn parede_selecionada(&self) -> Option<Id<Parede>> {
+        if self.selecao.len() != 1 {
+            return None;
+        }
+        match self.selecao.itens().next()? {
+            Item::Parede(id) if self.projeto.paredes().contem(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// O único móvel selecionado (ou aberto em contexto) para receber uma bancada visual.
+    pub fn movel_selecionado_para_bancada(&self) -> Option<Id<Movel>> {
+        if let Contexto::Movel(id) = self.selecao.contexto()
+            && self.projeto.moveis().contem(id)
+        {
+            return Some(id);
+        }
+        let mut moveis = BTreeSet::new();
+        for item in self.selecao.itens() {
+            match item {
+                Item::Movel(id) => {
+                    if self.projeto.moveis().contem(id) {
+                        moveis.insert(id);
+                    }
+                }
+                Item::Chapa(chapa) => {
+                    if let Some(c) = self.projeto.obter(chapa)
+                        && self.projeto.moveis().contem(c.movel)
+                    {
+                        moveis.insert(c.movel);
+                    }
+                }
+                Item::Decoracao(_)
+                | Item::Luminaria(_)
+                | Item::Pilar(_)
+                | Item::Viga(_)
+                | Item::Laje(_)
+                | Item::Parede(_) => return None,
+            }
+        }
+        if moveis.len() == 1 {
+            moveis.into_iter().next()
+        } else {
+            None
+        }
+    }
+
+    /// Põe o material do acervo na `face` da `parede`, num passo só de desfazer. O material é o
+    /// do acervo (tipo `Outro`, como em `aplicar_acervo_no_piso`): criado ou reaproveitado no
+    /// mesmo passo, com as imagens copiadas para dentro do `.axarq`.
+    pub fn aplicar_acervo_na_parede(
+        &mut self,
+        acervo: &Acervo,
+        parede: Id<Parede>,
+        face: FaceParede,
+        id: &str,
+    ) -> Result<(), ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        if !self.projeto.paredes().contem(parede) {
+            return Err(ErroEdicao::DaPeca("a parede não existe no projeto".into()));
+        }
+        let item = material_do_acervo_escolhido(acervo, id)?;
+        let copia = copia_para_o_passo(acervo, id, item, self.projeto.materiais())?;
+        let mut pendentes = ImagensPendentes::new();
+        let ((), registro) = self
+            .projeto
+            .transacao(
+                &format!("Aplicar {} na {} da parede", item.nome, face.nome()),
+                |tx| {
+                    let material = inserir_copia(tx, copia, id, &mut pendentes);
+                    tx.alterar(parede, |p| {
+                        p.definir_material_da_face(face, Some(material));
+                    })
+                },
+            )
+            .map_err(ErroEdicao::Projeto)?;
+        self.registrar_passo(registro);
+        self.aplicar_imagens_pendentes(pendentes);
+        self.invalidar_cena();
+        self.mensagem = format!("Parede ({}): {} aplicado.", face.nome(), item.nome);
+        Ok(())
+    }
+
+    /// Limpa o material visual da `face` da `parede`, voltando ao padrão, num passo só de desfazer.
+    pub fn limpar_material_da_parede(
+        &mut self,
+        parede: Id<Parede>,
+        face: FaceParede,
+    ) -> Result<(), ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let atual = self
+            .projeto
+            .obter(parede)
+            .ok_or_else(|| ErroEdicao::DaPeca("a parede não existe no projeto".into()))?;
+        if atual.material_da_face(face).is_none() {
+            return Ok(());
+        }
+        let ((), registro) = self
+            .projeto
+            .transacao(
+                &format!("Limpar material da {} da parede", face.nome()),
+                |tx| tx.alterar(parede, |p| p.definir_material_da_face(face, None)),
+            )
+            .map_err(ErroEdicao::Projeto)?;
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+        self.mensagem = format!("Parede ({}): material removido.", face.nome());
+        Ok(())
+    }
+
+    /// Aplica o material do acervo como bancada visual sobre o `movel`, num passo só de desfazer.
+    /// Estritamente visual: não gera chapa, não entra em fabricação nem em quantitativos. Se o
+    /// móvel já tinha bancada visual, preserva espessura e avanço frontal e troca o material.
+    pub fn aplicar_acervo_na_bancada(
+        &mut self,
+        acervo: &Acervo,
+        movel: Id<Movel>,
+        id: &str,
+    ) -> Result<(), ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let nome_movel = self
+            .projeto
+            .obter(movel)
+            .map(|m| m.nome.clone())
+            .ok_or_else(|| ErroEdicao::DaPeca("o móvel não existe no projeto".into()))?;
+        let item = material_do_acervo_escolhido(acervo, id)?;
+        let copia = copia_para_o_passo(acervo, id, item, self.projeto.materiais())?;
+        let mut pendentes = ImagensPendentes::new();
+        let ((), registro) = self
+            .projeto
+            .transacao(
+                &format!("Aplicar {} na bancada de {nome_movel}", item.nome),
+                |tx| {
+                    let material = inserir_copia(tx, copia, id, &mut pendentes);
+                    tx.alterar(movel, |m| match &mut m.bancada {
+                        Some(b) => b.material = material,
+                        None => m.bancada = Some(BancadaVisual::com_material(material)),
+                    })
+                },
+            )
+            .map_err(ErroEdicao::Projeto)?;
+        self.registrar_passo(registro);
+        self.aplicar_imagens_pendentes(pendentes);
+        self.invalidar_cena();
+        self.mensagem = format!("Bancada de {nome_movel}: {} aplicado.", item.nome);
+        Ok(())
+    }
+
+    /// Remove a bancada visual do `movel`, num passo só de desfazer.
+    pub fn limpar_material_da_bancada(&mut self, movel: Id<Movel>) -> Result<(), ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let atual = self
+            .projeto
+            .obter(movel)
+            .ok_or_else(|| ErroEdicao::DaPeca("o móvel não existe no projeto".into()))?;
+        let nome_movel = atual.nome.clone();
+        if atual.bancada.is_none() {
+            return Ok(());
+        }
+        let ((), registro) = self
+            .projeto
+            .transacao(&format!("Remover bancada de {nome_movel}"), |tx| {
+                tx.alterar(movel, |m| m.bancada = None)
+            })
+            .map_err(ErroEdicao::Projeto)?;
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+        self.mensagem = format!("Bancada de {nome_movel} removida.");
+        Ok(())
     }
 }

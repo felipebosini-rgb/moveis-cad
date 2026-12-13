@@ -252,13 +252,73 @@ impl PedidoDeImportacao {
             false,
         ))
     }
+
+    /// Lê o arquivo `.glb` do item `id` no acervo (com conferência de tamanho e sha256) e
+    /// interpreta a cena 3D, **sem a sessão**: pode rodar numa thread de trabalho enquanto a
+    /// interface segue respondendo. `acomp` mostra o progresso e cancela a leitura (cancelada, dá
+    /// [`ErroImportacao::Cancelado`]).
+    ///
+    /// O resultado entra no projeto em uma única transação desfazível via
+    /// [`Sessao::aplicar_objeto_do_acervo_preparado`].
+    pub fn preparar_objeto_do_acervo(
+        self,
+        acervo: &acervo::Acervo,
+        id: &str,
+        acomp: &Acompanhamento,
+    ) -> Result<ObjetoDoAcervoPreparado, ErroImportar> {
+        if acomp.cancelado() {
+            return Err(ErroImportar::Arquivo(ErroImportacao::Cancelado));
+        }
+        let item = acervo.item(id).ok_or_else(|| {
+            ErroImportar::Acervo(format!("não há o item {id:?} no acervo instalado"))
+        })?;
+        if item.categoria != acervo::Categoria::Objeto {
+            return Err(ErroImportar::Acervo(format!(
+                "o item {id:?} não é um objeto (é de {})",
+                item.categoria.nome()
+            )));
+        }
+        let bytes = acervo
+            .ler_arquivo(id, acervo::Papel::Objeto)
+            .map_err(|e| ErroImportar::Acervo(e.to_string()))?;
+        // O nome do arquivo (e do recurso guardado) traz o id do acervo, sem barras.
+        let nome_arquivo = format!("{}.glb", id.replace('/', "__"));
+        let mut importacao = self.preparar(&bytes, &nome_arquivo, &SemRecursos, acomp)?;
+        importacao.definir_nome(item.nome.clone());
+        Ok(ObjetoDoAcervoPreparado {
+            id: id.to_owned(),
+            importacao,
+        })
+    }
 }
 
-/// Verificação de compilação (em toda build): a importação e o pedido podem ir para outra thread.
+/// Um objeto do acervo (`.glb`) já lido, conferido e interpretado fora da sessão: é `Send`, então
+/// [`PedidoDeImportacao::preparar_objeto_do_acervo`] pode rodar em segundo plano e o resultado
+/// entra no projeto via [`Sessao::aplicar_objeto_do_acervo_preparado`].
+pub struct ObjetoDoAcervoPreparado {
+    id: String,
+    importacao: Importacao,
+}
+
+impl ObjetoDoAcervoPreparado {
+    /// Identificador do item no manifesto do acervo (ex.: `"polyhaven/..."`).
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Nome em português do item no acervo (usado no objeto e no passo de desfazer).
+    pub fn nome(&self) -> &str {
+        self.importacao.nome()
+    }
+}
+
+/// Verificação de compilação (em toda build): a importação, o pedido e o objeto do acervo
+/// preparado podem ir para outra thread.
 const _: fn() = || {
     fn exige_send<T: Send>() {}
     exige_send::<Importacao>();
     exige_send::<PedidoDeImportacao>();
+    exige_send::<ObjetoDoAcervoPreparado>();
 };
 
 /// Procura, entre os recursos ativos do projeto (versão limpa), um recurso cuja cena carregada
@@ -468,7 +528,11 @@ impl Sessao {
         id: &str,
         posicao: Option<PontoPlanta>,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
-        let resultado = self.inserir_objeto_do_acervo_sem_mensagem(acervo, id, posicao);
+        let resultado = self.pedido_de_importacao().and_then(|pedido| {
+            let preparado =
+                pedido.preparar_objeto_do_acervo(acervo, id, &Acompanhamento::default())?;
+            self.aplicar_objeto_do_acervo_sem_mensagem(&preparado, posicao)
+        });
         match &resultado {
             Ok(_) => {
                 let nome = acervo.item(id).map_or(id, |i| i.nome.as_str());
@@ -482,34 +546,44 @@ impl Sessao {
         resultado
     }
 
-    fn inserir_objeto_do_acervo_sem_mensagem(
+    /// Aplica no projeto um objeto do acervo já lido e interpretado em segundo plano por
+    /// [`PedidoDeImportacao::preparar_objeto_do_acervo`], **numa transação desfazível só** chamada
+    /// `"Inserir <nome> do acervo"`.
+    ///
+    /// `posicao`: `Some` põe o centro do modelo na planta nesse ponto; `None` segue a regra da
+    /// importação (ao lado da obra). Em qualquer caso a base fica no piso. Desfazer tira o objeto;
+    /// o recurso sai junto só se esta inserção o criou (se o mesmo arquivo já estava no projeto,
+    /// ele fica).
+    pub fn aplicar_objeto_do_acervo_preparado(
         &mut self,
-        acervo: &acervo::Acervo,
-        id: &str,
+        preparado: &ObjetoDoAcervoPreparado,
         posicao: Option<PontoPlanta>,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
-        if self.somente_leitura {
-            return Err(ErroImportar::SomenteLeitura);
+        let nome = preparado.nome().to_owned();
+        let resultado = self.aplicar_objeto_do_acervo_sem_mensagem(preparado, posicao);
+        match &resultado {
+            Ok(_) => {
+                self.mensagem = format!("Inserido do acervo: {nome} (decoração, base no piso)");
+            }
+            Err(e) => {
+                self.mensagem = format!("Não foi possível inserir {nome}: {e}");
+            }
         }
-        let item = acervo.item(id).ok_or_else(|| {
-            ErroImportar::Acervo(format!("não há o item {id:?} no acervo instalado"))
-        })?;
-        if item.categoria != acervo::Categoria::Objeto {
-            return Err(ErroImportar::Acervo(format!(
-                "o item {id:?} não é um objeto (é de {})",
-                item.categoria.nome()
-            )));
-        }
-        let bytes = acervo
-            .ler_arquivo(id, acervo::Papel::Objeto)
-            .map_err(|e| ErroImportar::Acervo(e.to_string()))?;
-        // O nome do arquivo (e do recurso guardado) traz o id do acervo, sem barras.
-        let nome_arquivo = format!("{}.glb", id.replace('/', "__"));
-        let mut importacao = self.preparar_importacao(&bytes, &nome_arquivo, &SemRecursos)?;
-        importacao.definir_nome(item.nome.clone());
-        let passo = format!("Inserir {} do acervo", item.nome);
-        let resultado =
-            self.confirmar_sem_mensagem(&importacao, ComoEntra::Decoracao, posicao, Some(&passo))?;
+        resultado
+    }
+
+    fn aplicar_objeto_do_acervo_sem_mensagem(
+        &mut self,
+        preparado: &ObjetoDoAcervoPreparado,
+        posicao: Option<PontoPlanta>,
+    ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        let passo = format!("Inserir {} do acervo", preparado.nome());
+        let resultado = self.confirmar_sem_mensagem(
+            &preparado.importacao,
+            ComoEntra::Decoracao,
+            posicao,
+            Some(&passo),
+        )?;
         self.sair_da_edicao_do_movel();
         resultado.decoracao.ok_or_else(|| {
             ErroImportar::Projeto(modelo::Erro::Recusado(
@@ -834,6 +908,7 @@ impl Sessao {
                         encostado_em: None,
                         etiquetas: vec![],
                         numero: 0,
+                        bancada: None,
                     });
                     resultado.movel = Some(movel);
                     for ((s, pose), material) in a_converter.iter().zip(materiais) {

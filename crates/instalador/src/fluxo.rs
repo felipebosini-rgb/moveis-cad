@@ -15,19 +15,17 @@ use std::path::{Path, PathBuf};
 
 use crate::erro::{Codigo, Erro};
 use crate::local::{Escopo, MARGEM_DE_ESPACO};
-use crate::pacote::COMPONENTE_OBRIGATORIO;
+use crate::pacote::{COMPONENTE_ACERVO, COMPONENTE_CYCLES, COMPONENTE_OBRIGATORIO};
 use crate::processo::{CODIGO_CONCLUIDO, CODIGO_ERRO, CODIGO_FECHADO_SEM_CONCLUIR};
 use crate::transacao::{
     Andamento, PedidoAtualizar, PedidoDesinstalar, PedidoInstalar, PedidoReparar, Relatorio,
 };
 
-/// Id do componente opcional do motor de render final no pacote.
-const ID_CYCLES: &str = "cycles";
-
 /// Textos fixos da tela (os do desenho que não dependem de estado).
 pub const TEXTO_ALTERAR_PASTA: &str = "Alterar…";
 pub const NOTA_TODOS_USUARIOS: &str = "Pede permissão de administrador";
 pub const NOTA_SO_PARA_MIM: &str = "Não pede administrador";
+pub const NOTA_ACERVO_INDISPONIVEL: &str = "não incluído nesta versão";
 pub const NOTA_CYCLES_INDISPONIVEL: &str = "não incluído nesta versão";
 pub const TEXTO_ABRIR_AGORA: &str = "Abrir o Axiordos Arq agora";
 pub const TEXTO_LEMBRETE_MOUSE: &str = "Na primeira abertura, você escolhe como o mouse funciona: do jeito do SketchUp, do Promob ou do AutoCAD. Dá para trocar depois em Configurações.";
@@ -35,7 +33,7 @@ pub const TEXTO_APAGAR_CONFIG: &str = "Apagar também minhas configurações";
 pub const NOTA_APAGAR_CONFIG: &str = "Esquema de mouse, penas da empresa, perfis de fornecedor e catálogo. Deixe desmarcado se vai reinstalar.";
 pub const TEXTO_RODAPE_BOASVINDAS: &str = "Windows 10 ou 11, 64 bits";
 pub const TEXTO_RODAPE_CREDITOS: &str =
-    "O texto da licença MIT da OpenSKP vem na pasta do programa (LICENSE-OpenSKP.txt)";
+    "As licenças vêm na pasta do programa (LICENSE-OpenSKP.txt e acervo/LICENCAS/)";
 pub const TEXTO_RODAPE_ANDAMENTO: &str = "Pode continuar usando o computador.";
 pub const TITULO_ERRO: &str = "A instalação não terminou";
 pub const TITULO_MANUTENCAO: &str = "O que você quer fazer?";
@@ -68,8 +66,8 @@ pub struct Credito {
     pub licenca: &'static str,
 }
 
-/// Os créditos, na ordem do desenho.
-pub const CREDITOS: [Credito; 7] = [
+/// Os créditos, na ordem do desenho (incluindo as fontes CC0 do acervo de materiais).
+pub const CREDITOS: [Credito; 10] = [
     Credito {
         nome: "Slint",
         uso: "Telas e janelas",
@@ -104,6 +102,21 @@ pub const CREDITOS: [Credito; 7] = [
         nome: "OpenSKP",
         uso: "Leitura de .skp",
         licenca: "MIT",
+    },
+    Credito {
+        nome: "Poly Haven",
+        uso: "Acervo de materiais, céus e objetos 3D",
+        licenca: "CC0-1.0",
+    },
+    Credito {
+        nome: "ambientCG",
+        uso: "Acervo de materiais PBR",
+        licenca: "CC0-1.0",
+    },
+    Credito {
+        nome: "Physically Based",
+        uso: "Valores físicos de referência",
+        licenca: "CC0-1.0",
     },
 ];
 
@@ -197,6 +210,7 @@ pub enum Operacao {
 pub enum Opcao {
     Atalho,
     AbrirAxarq,
+    Acervo,
     Cycles,
 }
 
@@ -450,7 +464,20 @@ fn etapas_de(comando: &Comando) -> Vec<&'static str> {
         }
         Comando::Instalar(p) => {
             let mut etapas = vec!["Conferindo o computador", "Copiando o programa"];
-            if p.todos_componentes {
+            let com_acervo = p
+                .componentes_opcionais
+                .iter()
+                .any(|c| c == COMPONENTE_ACERVO)
+                || (p.componentes_opcionais.is_empty() && p.todos_componentes);
+            let com_cycles = p
+                .componentes_opcionais
+                .iter()
+                .any(|c| c == COMPONENTE_CYCLES)
+                || (p.componentes_opcionais.is_empty() && p.todos_componentes);
+            if com_acervo {
+                etapas.push("Instalando o acervo de materiais");
+            }
+            if com_cycles {
                 etapas.push("Instalando o motor de render final");
             }
             if p.associar {
@@ -558,6 +585,7 @@ pub fn formatar_tamanho(bytes: u64) -> String {
 struct Opcoes {
     atalho: bool,
     abrir_axarq: bool,
+    acervo: bool,
     cycles: bool,
 }
 
@@ -620,6 +648,7 @@ impl Fluxo {
             opcoes: Opcoes {
                 atalho: true,
                 abrir_axarq: true,
+                acervo: true,
                 cycles: false,
             },
             acao: Operacao::Reparar,
@@ -1128,6 +1157,7 @@ impl Fluxo {
 
     /// As opções da tela Local.
     pub fn opcoes(&self) -> Vec<OpcaoVista> {
+        let acervo = self.acervo_disponivel();
         let cycles = self.cycles_disponivel();
         vec![
             OpcaoVista {
@@ -1145,12 +1175,26 @@ impl Fluxo {
                 disponivel: true,
             },
             OpcaoVista {
+                opcao: Opcao::Acervo,
+                nome: "Acervo de materiais, céus e objetos 3D",
+                nota: if acervo {
+                    format!(
+                        "OPCIONAL · {}",
+                        formatar_tamanho(self.tamanho_do_componente(COMPONENTE_ACERVO))
+                    )
+                } else {
+                    NOTA_ACERVO_INDISPONIVEL.to_string()
+                },
+                ligado: acervo && self.opcoes.acervo,
+                disponivel: acervo,
+            },
+            OpcaoVista {
                 opcao: Opcao::Cycles,
                 nome: "Motor de render final (Cycles)",
                 nota: if cycles {
                     format!(
                         "OPCIONAL · {}",
-                        formatar_tamanho(self.tamanho_do_componente(ID_CYCLES))
+                        formatar_tamanho(self.tamanho_do_componente(COMPONENTE_CYCLES))
                     )
                 } else {
                     NOTA_CYCLES_INDISPONIVEL.to_string()
@@ -1262,7 +1306,7 @@ impl Fluxo {
     // ----- regras internas -----
 
     fn comecar_habilitado(&self) -> bool {
-        self.dados.computador.windows_64 && self.cabe()
+        self.dados.computador.windows_64 && self.cabe_minimo()
     }
 
     fn instalar_habilitado(&self) -> bool {
@@ -1362,12 +1406,20 @@ impl Fluxo {
         disponiveis
     }
 
+    fn acervo_disponivel(&self) -> bool {
+        self.dados
+            .pacote
+            .componentes
+            .iter()
+            .any(|c| c.id == COMPONENTE_ACERVO)
+    }
+
     fn cycles_disponivel(&self) -> bool {
         self.dados
             .pacote
             .componentes
             .iter()
-            .any(|c| c.id == ID_CYCLES)
+            .any(|c| c.id == COMPONENTE_CYCLES)
     }
 
     fn tamanho_do_componente(&self, id: &str) -> u64 {
@@ -1379,7 +1431,7 @@ impl Fluxo {
             .map_or(0, |c| c.tamanho)
     }
 
-    /// O espaço que a instalação pede: o programa, o componente opcional escolhido e a margem.
+    /// O espaço que a instalação pede: o programa, os componentes opcionais escolhidos e a margem.
     fn espaco_necessario(&self) -> u64 {
         let usados = self
             .dados
@@ -1388,20 +1440,40 @@ impl Fluxo {
             .iter()
             .filter(|c| {
                 c.id == COMPONENTE_OBRIGATORIO
-                    || (c.id == ID_CYCLES && self.opcoes.cycles && self.modo == Modo::Instalar)
+                    || (c.id == COMPONENTE_ACERVO
+                        && self.opcoes.acervo
+                        && self.modo == Modo::Instalar)
+                    || (c.id == COMPONENTE_CYCLES
+                        && self.opcoes.cycles
+                        && self.modo == Modo::Instalar)
             })
             .fold(0u64, |soma, c| soma.saturating_add(c.tamanho));
         usados.saturating_add(MARGEM_DE_ESPACO)
+    }
+
+    /// O espaço mínimo obrigatório (apenas o programa e a margem, sem componentes opcionais).
+    fn espaco_minimo_obrigatorio(&self) -> u64 {
+        self.tamanho_do_componente(COMPONENTE_OBRIGATORIO)
+            .saturating_add(MARGEM_DE_ESPACO)
     }
 
     fn cabe(&self) -> bool {
         self.dados.computador.espaco_livre >= self.espaco_necessario()
     }
 
+    fn cabe_minimo(&self) -> bool {
+        self.dados.computador.espaco_livre >= self.espaco_minimo_obrigatorio()
+    }
+
     fn alternar_opcao(&mut self, opcao: Opcao) {
         match opcao {
             Opcao::Atalho => self.opcoes.atalho = !self.opcoes.atalho,
             Opcao::AbrirAxarq => self.opcoes.abrir_axarq = !self.opcoes.abrir_axarq,
+            Opcao::Acervo => {
+                if self.acervo_disponivel() {
+                    self.opcoes.acervo = !self.opcoes.acervo;
+                }
+            }
             Opcao::Cycles => {
                 if self.cycles_disponivel() {
                     self.opcoes.cycles = !self.opcoes.cycles;
@@ -1411,10 +1483,23 @@ impl Fluxo {
     }
 
     fn pedido_instalar(&self) -> PedidoInstalar {
+        let mut componentes_opcionais = Vec::new();
+        let acervo = self.acervo_disponivel();
+        let cycles = self.cycles_disponivel();
+        if acervo && self.opcoes.acervo {
+            componentes_opcionais.push(COMPONENTE_ACERVO.to_string());
+        }
+        if cycles && self.opcoes.cycles {
+            componentes_opcionais.push(COMPONENTE_CYCLES.to_string());
+        }
+        let todos_componentes = (acervo || cycles)
+            && (!acervo || self.opcoes.acervo)
+            && (!cycles || self.opcoes.cycles);
         PedidoInstalar {
             pasta: self.pasta(),
             escopo: self.escopo,
-            todos_componentes: self.opcoes.cycles,
+            todos_componentes,
+            componentes_opcionais,
             atalho_area: self.opcoes.atalho,
             associar: self.opcoes.abrir_axarq,
         }
@@ -1427,6 +1512,8 @@ impl Fluxo {
             Operacao::Atualizar => Some(Comando::Atualizar(PedidoAtualizar {
                 pasta,
                 todos_componentes: false,
+                adicionar_componentes: Vec::new(),
+                remover_componentes: Vec::new(),
             })),
             Operacao::Reparar => Some(Comando::Reparar(PedidoReparar { pasta })),
             Operacao::Desinstalar => Some(Comando::Desinstalar(PedidoDesinstalar {
@@ -1657,13 +1744,79 @@ mod testes {
     }
 
     #[test]
-    fn creditos_tem_os_sete_do_desenho() {
-        // Confere a lista de dados; a tela mostra os sete (a captura `03-licenca-creditos` confere).
-        assert_eq!(CREDITOS.len(), 7);
+    fn creditos_tem_os_do_desenho_e_do_acervo() {
+        // Confere a lista de dados; a tela mostra todos (a captura `03-licenca-creditos` confere).
+        assert_eq!(CREDITOS.len(), 10);
         assert_eq!(CREDITOS[0].nome, "Slint");
         assert_eq!(CREDITOS[5].nome, "serde_json");
         assert_eq!(CREDITOS[6].nome, "OpenSKP");
         assert_eq!(CREDITOS[6].licenca, "MIT");
+        assert_eq!(CREDITOS[7].nome, "Poly Haven");
+        assert_eq!(CREDITOS[7].licenca, "CC0-1.0");
+        assert_eq!(CREDITOS[8].nome, "ambientCG");
+        assert_eq!(CREDITOS[8].licenca, "CC0-1.0");
+        assert_eq!(CREDITOS[9].nome, "Physically Based");
+        assert_eq!(CREDITOS[9].licenca, "CC0-1.0");
+    }
+
+    #[test]
+    fn acervo_vem_marcado_por_padrao_e_entra_no_espaco_e_no_pedido() {
+        let mut dados = entrada(10 * GB, None, true);
+        dados.pacote.componentes.push(ComponentePacote {
+            id: COMPONENTE_ACERVO.into(),
+            tamanho: 535 * MB,
+        });
+        let mut f = Fluxo::novo(dados);
+        f.acionar(Gesto::Comecar);
+        f.acionar(Gesto::AlternarAceite);
+        f.acionar(Gesto::Avancar);
+
+        let acervo = opcao(&f, Opcao::Acervo);
+        assert!(acervo.disponivel);
+        assert!(acervo.ligado);
+        assert_eq!(acervo.nota, "OPCIONAL · 535 MB");
+        assert_eq!(
+            f.espaco_necessario(),
+            100 * MB + 535 * MB + MARGEM_DE_ESPACO
+        );
+
+        // Instalando no padrão (acervo marcado, cycles desmarcado):
+        let mut f_padrao = f.clone();
+        let Some(Comando::Instalar(pedido)) = f_padrao.acionar(Gesto::Instalar) else {
+            panic!("esperava Instalar");
+        };
+        assert!(!pedido.todos_componentes);
+        assert_eq!(pedido.componentes_opcionais, vec!["acervo".to_string()]);
+        let etapas: Vec<&str> = f_padrao
+            .andamento()
+            .expect("andamento")
+            .etapas
+            .iter()
+            .map(|e| e.nome)
+            .collect();
+        assert!(etapas.contains(&"Instalando o acervo de materiais"));
+        assert!(!etapas.contains(&"Instalando o motor de render final"));
+
+        // Desmarcando o acervo, o espaço necessário cai e ele sai do pedido.
+        f.acionar(Gesto::AlternarOpcao(Opcao::Acervo));
+        assert!(!opcao(&f, Opcao::Acervo).ligado);
+        assert_eq!(f.espaco_necessario(), 100 * MB + MARGEM_DE_ESPACO);
+        let Some(Comando::Instalar(sem_acervo)) = f.acionar(Gesto::Instalar) else {
+            panic!("esperava Instalar");
+        };
+        assert!(!sem_acervo.todos_componentes);
+        assert!(sem_acervo.componentes_opcionais.is_empty());
+    }
+
+    #[test]
+    fn acervo_ausente_no_pacote_fica_desabilitado() {
+        let mut f = ate_local(10 * GB, false);
+        let acervo = opcao(&f, Opcao::Acervo);
+        assert!(!acervo.disponivel);
+        assert!(!acervo.ligado);
+        assert_eq!(acervo.nota, NOTA_ACERVO_INDISPONIVEL);
+        f.acionar(Gesto::AlternarOpcao(Opcao::Acervo));
+        assert!(!opcao(&f, Opcao::Acervo).ligado);
     }
 
     #[test]
@@ -2255,6 +2408,8 @@ mod testes {
             Comando::Atualizar(PedidoAtualizar {
                 pasta: PathBuf::from(INSTALADA),
                 todos_componentes: false,
+                adicionar_componentes: Vec::new(),
+                remover_componentes: Vec::new(),
             })
         );
         assert_eq!(f.tela(), Tela::Andamento);

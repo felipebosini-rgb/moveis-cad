@@ -151,6 +151,16 @@ impl Categoria {
         )
     }
 
+    /// Se materiais desta categoria podem ser aplicados no piso de um cômodo (`piso`, `pedra`, `madeira`).
+    pub fn serve_para_piso(self) -> bool {
+        matches!(self, Self::Piso | Self::Pedra | Self::Madeira)
+    }
+
+    /// Se materiais desta categoria podem ser aplicados no forro de um cômodo (`parede`, `pedra`).
+    pub fn serve_para_forro(self) -> bool {
+        matches!(self, Self::Parede | Self::Pedra)
+    }
+
     /// Nome da categoria como aparece no JSON.
     pub fn nome(self) -> &'static str {
         match self {
@@ -775,5 +785,49 @@ mod testes {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn elegibilidade_de_categorias_para_piso_e_forro() {
+        // Piso: piso, pedra e madeira.
+        for cat in [Categoria::Piso, Categoria::Pedra, Categoria::Madeira] {
+            assert!(cat.serve_para_piso(), "{cat:?} deveria servir para piso");
+        }
+        for cat in [
+            Categoria::Parede,
+            Categoria::Metal,
+            Categoria::Vidro,
+            Categoria::Tecido,
+            Categoria::Plastico,
+            Categoria::Ceu,
+            Categoria::Objeto,
+            Categoria::Valores,
+        ] {
+            assert!(
+                !cat.serve_para_piso(),
+                "{cat:?} não deveria servir para piso"
+            );
+        }
+
+        // Forro: parede e pedra.
+        for cat in [Categoria::Parede, Categoria::Pedra] {
+            assert!(cat.serve_para_forro(), "{cat:?} deveria servir para forro");
+        }
+        for cat in [
+            Categoria::Piso,
+            Categoria::Madeira,
+            Categoria::Metal,
+            Categoria::Vidro,
+            Categoria::Tecido,
+            Categoria::Plastico,
+            Categoria::Ceu,
+            Categoria::Objeto,
+            Categoria::Valores,
+        ] {
+            assert!(
+                !cat.serve_para_forro(),
+                "{cat:?} não deveria servir para forro"
+            );
+        }
     }
 }

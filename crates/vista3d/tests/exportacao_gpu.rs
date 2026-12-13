@@ -1003,6 +1003,7 @@ fn projeto_de_dois_moveis(nome1: &str, giro1: f64, nome2: &str, giro2: f64) -> P
                 encostado_em: None,
                 etiquetas: vec![],
                 numero: 0,
+                bancada: None,
             });
             let e = 18.0;
             let pecas = [

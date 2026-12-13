@@ -1,11 +1,13 @@
-//! A importação de um modelo 3D em segundo plano. O app lê o arquivo e mede o modelo numa thread
-//! de trabalho (`importacao-3d`), e a janela segue respondendo: um tique da janela (dez vezes por
-//! segundo) mostra o progresso e recebe o resultado pelo canal. Cancelar pede a parada à leitura
-//! pelo `Acompanhamento`; a thread para no próximo ponto de checagem.
+//! A importação de um modelo 3D (e a leitura de objetos `.glb` do acervo) em segundo plano. O app
+//! lê o arquivo e mede o modelo numa thread de trabalho (`importacao-3d` ou `acervo-glb`), e a
+//! janela segue respondendo: um tique da janela (dez vezes por segundo) mostra o progresso e recebe
+//! o resultado pelo canal. Cancelar pede a parada à leitura pelo `Acompanhamento`; a thread para no
+//! próximo ponto de checagem.
 //!
 //! A decisão do tique ([`LeituraEmCurso::passo`], com o [`Evento`] que devolve), a recusa de uma
 //! segunda importação e o texto do painel não falam com o Slint, e são testados aqui. Só
-//! [`comecar`], [`cancelar_em_curso`], [`abandonar`] e [`tique`] mexem na janela e no estado.
+//! [`comecar`], [`comecar_do_acervo`], [`cancelar_em_curso`], [`abandonar`] e [`tique`] mexem na
+//! janela e no estado.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,7 +15,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
-use editor::{ErroImportar, Importacao, PedidoDeImportacao};
+use acervo::Acervo;
+use editor::{ErroImportar, Importacao, ObjetoDoAcervoPreparado, PedidoDeImportacao};
 use importador::recursos::RecursosDaPasta;
 use importador::{Acompanhamento, ErroImportacao, Progresso};
 
@@ -36,8 +39,15 @@ pub enum ErroEmFundo {
     },
 }
 
-/// O que a thread de trabalho entrega: o modelo pronto para a tela de importação, ou uma falha.
-pub type Desfecho = Result<Importacao, ErroEmFundo>;
+/// O que a thread de trabalho preparou: uma importação comum (abre a tela de importação) ou um
+/// objeto do acervo pronto para entrar no projeto como decoração.
+pub enum Preparado {
+    Importacao(Box<Importacao>),
+    ObjetoDoAcervo(Box<ObjetoDoAcervoPreparado>),
+}
+
+/// O que a thread de trabalho entrega: o modelo pronto, ou uma falha.
+pub type Desfecho = Result<Preparado, ErroEmFundo>;
 
 /// A mensagem da barra de status quando a importação foi cancelada (a mesma do erro `Cancelado`).
 pub const MENSAGEM_CANCELADA: &str = "Importação cancelada.";
@@ -53,14 +63,17 @@ pub enum Evento {
         nome: String,
         laudo: inspecao::Laudo,
     },
+    /// A leitura de um objeto do acervo terminou: aplica no projeto como decoração.
+    InserirDoAcervo(Box<ObjetoDoAcervoPreparado>),
     /// A leitura acabou sem modelo (erro, cancelamento ou thread perdida): a mensagem vai para a
     /// barra de status.
     Mensagem(String),
 }
 
-/// Uma importação lendo em segundo plano.
+/// Uma importação (ou leitura de objeto do acervo) rodando em segundo plano.
 pub struct LeituraEmCurso {
     nome: String,
+    do_acervo: bool,
     acomp: Acompanhamento,
     resposta: Receiver<Desfecho>,
 }
@@ -80,22 +93,57 @@ impl LeituraEmCurso {
                 // Se a janela já não espera (fechou, ou trocou de projeto), o resultado é descartado.
                 let _ = enviar.send(desfecho);
             })?;
-        Ok(Self::montar(nome, acomp, resposta))
+        Ok(Self::montar(nome, false, acomp, resposta))
+    }
+
+    /// Começa a ler e interpretar o `.glb` do item `id` do `acervo` numa thread de trabalho. O
+    /// `pedido` veio da sessão (ver [`editor::Sessao::pedido_de_importacao`]).
+    pub fn iniciar_do_acervo(
+        acervo: Arc<Acervo>,
+        id: String,
+        pedido: PedidoDeImportacao,
+    ) -> io::Result<Self> {
+        let nome = acervo
+            .item(&id)
+            .map_or_else(|| id.clone(), |i| i.nome.clone());
+        let acomp = Acompanhamento::default();
+        let (enviar, resposta) = mpsc::channel();
+        let (nome_da_thread, acomp_da_thread) = (nome.clone(), acomp.clone());
+        std::thread::Builder::new()
+            .name("acervo-glb".into())
+            .spawn(move || {
+                let desfecho =
+                    ler_do_acervo_em_fundo(pedido, &acervo, &id, &nome_da_thread, &acomp_da_thread);
+                // Se a janela já não espera (fechou, ou trocou de projeto), o resultado é descartado.
+                let _ = enviar.send(desfecho);
+            })?;
+        Ok(Self::montar(nome, true, acomp, resposta))
     }
 
     /// A leitura com o canal de desfecho já pronto (a thread é quem envia). Separado de
     /// [`LeituraEmCurso::iniciar`] para que os testes montem a leitura sem thread.
-    fn montar(nome: String, acomp: Acompanhamento, resposta: Receiver<Desfecho>) -> Self {
+    fn montar(
+        nome: String,
+        do_acervo: bool,
+        acomp: Acompanhamento,
+        resposta: Receiver<Desfecho>,
+    ) -> Self {
         Self {
             nome,
+            do_acervo,
             acomp,
             resposta,
         }
     }
 
-    /// O nome do arquivo que está sendo lido.
+    /// O nome do arquivo ou do objeto do acervo que está sendo lido.
     pub fn nome(&self) -> &str {
         &self.nome
+    }
+
+    /// Se esta leitura em curso é de um objeto do acervo (e não de uma importação comum).
+    pub fn do_acervo(&self) -> bool {
+        self.do_acervo
     }
 
     /// O progresso da leitura agora (etapa e fração, quando se sabe).
@@ -127,7 +175,7 @@ impl LeituraEmCurso {
 
     /// O que o tique faz agora: o progresso, enquanto a leitura segue, ou o desfecho quando ela
     /// termina. Depois de [`LeituraEmCurso::cancelar`], um modelo que chega mesmo assim é descartado
-    /// e a barra diz [`MENSAGEM_CANCELADA`]: nada se abre.
+    /// e a barra diz [`MENSAGEM_CANCELADA`]: nada se abre nem se aplica.
     pub fn passo(&self) -> Evento {
         match self.receber() {
             Some(desfecho) => self.ao_terminar(desfecho),
@@ -148,7 +196,8 @@ impl LeituraEmCurso {
     fn ao_terminar(&self, desfecho: Desfecho) -> Evento {
         match desfecho {
             Ok(_) if self.cancelando() => Evento::Mensagem(MENSAGEM_CANCELADA.to_string()),
-            Ok(importacao) => Evento::Abrir(Box::new(importacao)),
+            Ok(Preparado::Importacao(importacao)) => Evento::Abrir(importacao),
+            Ok(Preparado::ObjetoDoAcervo(preparado)) => Evento::InserirDoAcervo(preparado),
             Err(_) if self.cancelando() => Evento::Mensagem(MENSAGEM_CANCELADA.to_string()),
             Err(ErroEmFundo::ArquivoNaoAbre { nome, laudo }) => Evento::ArquivoNaoAbre {
                 nome,
@@ -190,6 +239,7 @@ fn ler_em_fundo(
     let recursos = RecursosDaPasta::nova(pasta);
     pedido
         .preparar_compartilhado(bytes, nome, &recursos, acomp)
+        .map(|importacao| Preparado::Importacao(Box::new(importacao)))
         .map_err(|erro| match erro {
             ErroImportar::Arquivo(ErroImportacao::Cancelado) => {
                 ErroEmFundo::Mensagem(ErroImportacao::Cancelado.to_string())
@@ -204,6 +254,26 @@ fn ler_em_fundo(
                     ErroEmFundo::Mensagem(format!("Não foi possível importar {nome}: {outro}"))
                 }
             }
+        })
+}
+
+/// A leitura conferida e a interpretação de um `.glb` do acervo, na thread de trabalho. Um erro
+/// vira a mensagem de recusa; o cancelamento vira a mensagem de cancelado.
+fn ler_do_acervo_em_fundo(
+    pedido: PedidoDeImportacao,
+    acervo: &Acervo,
+    id: &str,
+    nome: &str,
+    acomp: &Acompanhamento,
+) -> Desfecho {
+    pedido
+        .preparar_objeto_do_acervo(acervo, id, acomp)
+        .map(|preparado| Preparado::ObjetoDoAcervo(Box::new(preparado)))
+        .map_err(|erro| match erro {
+            ErroImportar::Arquivo(ErroImportacao::Cancelado) => {
+                ErroEmFundo::Mensagem(ErroImportacao::Cancelado.to_string())
+            }
+            outro => ErroEmFundo::Mensagem(format!("Não foi possível inserir {nome}: {outro}")),
         })
 }
 
@@ -274,6 +344,57 @@ pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
     redesenhar(app, e);
 }
 
+/// Começa a leitura e interpretação de um objeto `.glb` do acervo em segundo plano: o painel
+/// aparece enquanto a thread trabalha e o tique aplica no projeto ao terminar. Uma falha imediata
+/// (sessão somente leitura ou outra operação em curso) vai para a barra de status e para o aviso
+/// da tela do acervo.
+pub fn comecar_do_acervo(app: &Janela, e: &mut Estado, acervo: Arc<Acervo>, id: String) {
+    if let Some(recusa) = recusa_de_nova_importacao(e.leitura_em_curso.as_ref()) {
+        e.projeto.sessao.definir_mensagem(recusa.to_string());
+        e.acervo.mostrar_aviso(recusa.to_string());
+        crate::acervo_ui::atualizar(app, e);
+        redesenhar(app, e);
+        return;
+    }
+    if e.abertura_em_curso.is_some() {
+        let aviso = "Há um projeto abrindo; espere ele abrir ou cancele a abertura.";
+        e.projeto.sessao.definir_mensagem(aviso.to_string());
+        e.acervo.mostrar_aviso(aviso.to_string());
+        crate::acervo_ui::atualizar(app, e);
+        redesenhar(app, e);
+        return;
+    }
+    let nome = acervo
+        .item(&id)
+        .map_or_else(|| id.clone(), |i| i.nome.clone());
+    let resultado = e
+        .projeto
+        .sessao
+        .pedido_de_importacao()
+        .map_err(|erro| erro.to_string())
+        .and_then(|pedido| {
+            LeituraEmCurso::iniciar_do_acervo(acervo, id, pedido).map_err(|erro| erro.to_string())
+        });
+    match resultado {
+        Ok(leitura) => {
+            app.set_importando(true);
+            app.set_texto_importando(format!("Importando {nome}…").into());
+            app.set_fracao_importando(0.0);
+            e.projeto
+                .sessao
+                .definir_mensagem(format!("Importando {nome}…"));
+            e.leitura_em_curso = Some(leitura);
+        }
+        Err(mensagem) => {
+            let texto = format!("Não foi possível inserir {nome}: {mensagem}");
+            e.projeto.sessao.definir_mensagem(texto.clone());
+            e.acervo.mostrar_aviso(texto);
+        }
+    }
+    crate::acervo_ui::atualizar(app, e);
+    redesenhar(app, e);
+}
+
 /// O botão Cancelar: pede a parada. O tique mostra "Cancelando…" e, quando a thread termina,
 /// põe "Importação cancelada." na barra de status.
 pub fn cancelar_em_curso(e: &mut Estado) {
@@ -291,10 +412,11 @@ pub fn abandonar(e: &mut Estado) {
 }
 
 /// O tique da janela: mostra o progresso da leitura em curso e, quando ela termina, abre a tela
-/// de importação (ou põe o erro na barra de status). Sem leitura, esconde o painel.
+/// de importação, aplica o objeto do acervo no projeto, ou põe o erro na barra de status. Sem
+/// leitura, esconde o painel.
 pub fn tique(app: &Janela, e: &mut Estado) {
-    let evento = match e.leitura_em_curso.as_ref() {
-        Some(leitura) => leitura.passo(),
+    let (do_acervo, evento) = match e.leitura_em_curso.as_ref() {
+        Some(leitura) => (leitura.do_acervo(), leitura.passo()),
         None => {
             app.set_importando(false);
             return;
@@ -322,10 +444,30 @@ pub fn tique(app: &Janela, e: &mut Estado) {
             espelhar_importacao(app, e, "");
             redesenhar(app, e);
         }
+        Evento::InserirDoAcervo(preparado) => {
+            e.leitura_em_curso = None;
+            app.set_importando(false);
+            let resultado = e
+                .projeto
+                .sessao
+                .aplicar_objeto_do_acervo_preparado(&preparado, None);
+            if resultado.is_ok() {
+                e.acervo.fechar();
+            } else {
+                e.acervo
+                    .mostrar_aviso(e.projeto.sessao.mensagem().to_owned());
+            }
+            crate::acervo_ui::atualizar(app, e);
+            redesenhar(app, e);
+        }
         Evento::Mensagem(mensagem) => {
             e.leitura_em_curso = None;
             app.set_importando(false);
-            e.projeto.sessao.definir_mensagem(mensagem);
+            e.projeto.sessao.definir_mensagem(mensagem.clone());
+            if do_acervo {
+                e.acervo.mostrar_aviso(mensagem);
+                crate::acervo_ui::atualizar(app, e);
+            }
             redesenhar(app, e);
         }
     }
@@ -370,8 +512,10 @@ mod testes {
         let acomp = Acompanhamento::default();
         let resultado = ler_em_fundo(pedido(), &caminho, "tri.obj", &acomp);
         let _ = std::fs::remove_file(&caminho);
-        let importacao = resultado.expect("o OBJ se lê");
-        assert_eq!(importacao.nome(), "tri");
+        match resultado.expect("o OBJ se lê") {
+            Preparado::Importacao(importacao) => assert_eq!(importacao.nome(), "tri"),
+            Preparado::ObjetoDoAcervo(_) => panic!("esperava importação comum"),
+        }
     }
 
     #[test]
@@ -383,7 +527,10 @@ mod testes {
         let nome_do_arquivo = super::nome_do_arquivo(&caminho);
         let stem = caminho.file_stem().and_then(|s| s.to_str()).expect("nome");
         assert_eq!(leitura.nome(), nome_do_arquivo);
-        assert_eq!(desfecho.expect("o OBJ se lê").nome(), stem);
+        match desfecho.expect("o OBJ se lê") {
+            Preparado::Importacao(importacao) => assert_eq!(importacao.nome(), stem),
+            Preparado::ObjetoDoAcervo(_) => panic!("esperava importação comum"),
+        }
     }
 
     #[test]
@@ -402,8 +549,9 @@ mod testes {
     fn arquivo_que_nao_existe_da_a_mensagem_de_leitura() {
         let caminho = std::env::temp_dir().join("axiordos-nao-existe-de-verdade.obj");
         let acomp = Acompanhamento::default();
-        let erro = ler_em_fundo(pedido(), &caminho, "sumiu.obj", &acomp)
-            .expect_err("um arquivo que não existe não se lê");
+        let Err(erro) = ler_em_fundo(pedido(), &caminho, "sumiu.obj", &acomp) else {
+            panic!("um arquivo que não existe não se lê");
+        };
         let ErroEmFundo::Mensagem(mensagem) = erro else {
             panic!("esperava ErroEmFundo::Mensagem, veio {erro:?}");
         };
@@ -480,7 +628,8 @@ mod testes_de_estado {
 
     fn leitura_sem_thread(nome: &str) -> (LeituraEmCurso, mpsc::Sender<Desfecho>) {
         let (enviar, resposta) = mpsc::channel();
-        let leitura = LeituraEmCurso::montar(nome.into(), Acompanhamento::default(), resposta);
+        let leitura =
+            LeituraEmCurso::montar(nome.into(), false, Acompanhamento::default(), resposta);
         (leitura, enviar)
     }
 
@@ -520,10 +669,14 @@ mod testes_de_estado {
             _ => panic!("cancelado e sem resultado, o painel mostra o cancelamento"),
         }
         // O modelo chega depois do Cancelar: não se abre a tela, a barra diz que foi cancelada.
-        enviar.send(Ok(importacao_do_obj())).unwrap();
+        enviar
+            .send(Ok(Preparado::Importacao(Box::new(importacao_do_obj()))))
+            .unwrap();
         match leitura.passo() {
             Evento::Mensagem(mensagem) => assert_eq!(mensagem, MENSAGEM_CANCELADA),
-            Evento::Abrir(_) => panic!("cancelada, a tela de importação não pode abrir"),
+            Evento::Abrir(_) | Evento::InserirDoAcervo(_) => {
+                panic!("cancelada, a tela de importação não pode abrir")
+            }
             Evento::ArquivoNaoAbre { .. } => {
                 panic!("cancelada, a tela de arquivo não abre não pode abrir")
             }
@@ -544,7 +697,9 @@ mod testes_de_estado {
     #[test]
     fn sucesso_sem_cancelar_abre_a_tela() {
         let (leitura, enviar) = leitura_sem_thread("t.obj");
-        enviar.send(Ok(importacao_do_obj())).unwrap();
+        enviar
+            .send(Ok(Preparado::Importacao(Box::new(importacao_do_obj()))))
+            .unwrap();
         assert!(matches!(leitura.passo(), Evento::Abrir(_)));
     }
 

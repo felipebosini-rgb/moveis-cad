@@ -1,0 +1,185 @@
+name: Instalador Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: "Versão do instalador (vazio = lê do Cargo.toml, ex.: 0.1.0)"
+        required: false
+        default: ""
+        type: string
+      incluir_acervo:
+        description: "Incluir o acervo CC0 v1 (~535 MiB) dentro do instalador"
+        required: false
+        default: true
+        type: boolean
+      publicar_release:
+        description: "Publicar também na aba Releases do GitHub (como pré-release)"
+        required: false
+        default: true
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  instalador-windows:
+    name: Gerar instalador Windows (x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Rust 1.97
+        shell: bash
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+          rustc --version
+          cargo --version
+
+      - name: Cache do cargo e do target (release)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+          key: windows-release-1.97-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+
+      - name: Definir versão do pacote
+        id: versao
+        shell: pwsh
+        env:
+          INPUT_VERSAO: ${{ inputs.versao }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $v = ""
+          if ($env:GITHUB_EVENT_NAME -eq "push" -and $env:GITHUB_REF_NAME.StartsWith("v")) {
+            $v = $env:GITHUB_REF_NAME.Substring(1)
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSAO)) {
+            $v = $env:INPUT_VERSAO.Trim()
+          } else {
+            $linha = Select-String -Path "Cargo.toml" -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1
+            if (-not $linha) {
+              throw "Não foi possível ler a versão do Cargo.toml"
+            }
+            $v = $linha.Matches[0].Groups[1].Value
+          }
+          if ($v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
+            throw "Versão inválida: '$v'"
+          }
+          $tag = if ($env:GITHUB_EVENT_NAME -eq "push") { $env:GITHUB_REF_NAME } else { "v$v" }
+          "versao=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Versão selecionada: $v (tag: $tag)"
+
+      - name: Compilar programa e instalador base (release)
+        shell: pwsh
+        run: |
+          Remove-Item Env:AXARQ_PACOTE_INSTALADOR -ErrorAction SilentlyContinue
+          cargo build --release --locked -p app
+          cargo build --release --locked -p instalador --bin axiordos-arq-instalador --bin empacotar
+
+      - name: Preparar pasta do programa
+        shell: pwsh
+        run: |
+          $dist = Join-Path $PWD "dist"
+          $prog = Join-Path $dist "programa"
+          if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
+          New-Item -ItemType Directory -Force -Path $prog | Out-Null
+          Copy-Item "target\release\axiordos-arq.exe" (Join-Path $prog "axiordos-arq.exe")
+          Copy-Item "third_party\openskp\LICENSE" (Join-Path $prog "LICENSE-OpenSKP.txt")
+
+      - name: Configurar Python 3.12 (para baixar o acervo)
+        if: ${{ github.event_name == 'push' || inputs.incluir_acervo }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Baixar acervo CC0 v1 da release privada
+        if: ${{ github.event_name == 'push' || inputs.incluir_acervo }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $acervo = Join-Path $PWD "dist\acervo"
+          python -I scripts/acervo/baixar_pacote.py --destino $acervo
+
+      - name: Empacotar instalador único com overlay ZIP (--anexar-em)
+        shell: pwsh
+        env:
+          VERSAO: ${{ steps.versao.outputs.versao }}
+          INCLUIR_ACERVO: ${{ github.event_name == 'push' || inputs.incluir_acervo }}
+        run: |
+          $dist = Join-Path $PWD "dist"
+          $prog = Join-Path $dist "programa"
+          $base = Join-Path $PWD "target\release\axiordos-arq-instalador.exe"
+          $saida = Join-Path $dist "axiordos-arq-instalador.exe"
+          $args = @(
+            "--programa", $prog,
+            "--versao", $env:VERSAO,
+            "--anexar-em", $base,
+            "--saida", $saida
+          )
+          if ($env:INCLUIR_ACERVO -eq "true") {
+            $args += @("--acervo", (Join-Path $dist "acervo"))
+          }
+          & (Join-Path $PWD "target\release\empacotar.exe") @args
+          if ($LASTEXITCODE -ne 0) {
+            throw "empacotar falhou com código $LASTEXITCODE"
+          }
+
+          Write-Host "Conferindo o instalador gerado..."
+          & $saida info
+          if ($LASTEXITCODE -ne 0) {
+            throw "axiordos-arq-instalador info falhou com código $LASTEXITCODE"
+          }
+
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $saida).Hash.ToLowerInvariant()
+          "$hash  axiordos-arq-instalador.exe" | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
+          Get-Item $saida | Select-Object Name, Length
+          Get-Content (Join-Path $dist "SHA256SUMS.txt")
+
+      - name: Disponibilizar instalador como artefato do Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: axiordos-arq-instalador-windows-${{ steps.versao.outputs.versao }}
+          path: |
+            dist/axiordos-arq-instalador.exe
+            dist/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publicar na aba Releases do GitHub
+        if: ${{ github.event_name == 'push' || inputs.publicar_release }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.versao.outputs.tag }}
+          VERSAO: ${{ steps.versao.outputs.versao }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $exe = Join-Path $PWD "dist\axiordos-arq-instalador.exe"
+          $sums = Join-Path $PWD "dist\SHA256SUMS.txt"
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG $exe $sums --clobber
+          } else {
+            $flags = @("--title", "Axiordos Arq $env:VERSAO", "--notes", "Instalador Windows x86_64 do Axiordos Arq ($env:VERSAO).")
+            if ($env:EVENT_NAME -ne "push") {
+              $flags += "--prerelease"
+            }
+            gh release create $env:TAG $exe $sums @flags
+          }

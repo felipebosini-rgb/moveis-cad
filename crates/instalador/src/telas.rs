@@ -453,6 +453,7 @@ fn montar(inicio: &Inicio) -> (fluxo::Entrada, Option<Erro>) {
             fluxo::PacoteInfo {
                 versao: String::new(),
                 componentes: Vec::new(),
+                tamanho_instalador: 0,
             }
         }
     };
@@ -495,7 +496,15 @@ fn dados_do_computador(sistema: &dyn Sistema, pasta: &Path) -> fluxo::Computador
     }
 }
 
-/// Resumo do pacote que a tela usa: a versão e o tamanho de cada componente.
+fn tamanho_do_executavel_atual() -> u64 {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map_or(0, |m| m.len())
+}
+
+/// Resumo do pacote que a tela usa: a versão, o tamanho de cada componente e o tamanho do
+/// próprio instalador (`manutencao.exe`).
 pub fn pacote_info(pacote: &Pacote) -> fluxo::PacoteInfo {
     fluxo::PacoteInfo {
         versao: pacote.manifesto.versao.clone(),
@@ -510,6 +519,7 @@ pub fn pacote_info(pacote: &Pacote) -> fluxo::PacoteInfo {
                     .fold(0u64, |soma, a| soma.saturating_add(a.tamanho)),
             })
             .collect(),
+        tamanho_instalador: tamanho_do_executavel_atual(),
     }
 }
 
@@ -1392,6 +1402,7 @@ mod testes {
                     tamanho: 400 << 20,
                 },
             ],
+            tamanho_instalador: 0,
         };
         let ambiente = Ambiente::de(&[
             ("ProgramFiles", "C:\\Program Files"),

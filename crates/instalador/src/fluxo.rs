@@ -141,11 +141,14 @@ pub struct ComponentePacote {
     pub tamanho: u64,
 }
 
-/// O que o pacote embutido informa: a versão e os componentes com tamanho.
+/// O que o pacote embutido informa: a versão, os componentes com tamanho e o tamanho do
+/// executável do instalador (que é copiado como `manutencao.exe` para a pasta instalada).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PacoteInfo {
     pub versao: String,
     pub componentes: Vec<ComponentePacote>,
+    /// Tamanho em bytes do executável do instalador (inclui o overlay ZIP quando houver).
+    pub tamanho_instalador: u64,
 }
 
 /// Uma instalação achada pelo `main` (registro do Windows ou `instalacao.json` na pasta).
@@ -1431,7 +1434,8 @@ impl Fluxo {
             .map_or(0, |c| c.tamanho)
     }
 
-    /// O espaço que a instalação pede: o programa, os componentes opcionais escolhidos e a margem.
+    /// O espaço que a instalação pede: o programa, os componentes opcionais escolhidos,
+    /// a cópia do instalador (`manutencao.exe`) e a margem.
     fn espaco_necessario(&self) -> u64 {
         let usados = self
             .dados
@@ -1448,12 +1452,15 @@ impl Fluxo {
                         && self.modo == Modo::Instalar)
             })
             .fold(0u64, |soma, c| soma.saturating_add(c.tamanho));
-        usados.saturating_add(MARGEM_DE_ESPACO)
+        usados
+            .saturating_add(self.dados.pacote.tamanho_instalador)
+            .saturating_add(MARGEM_DE_ESPACO)
     }
 
-    /// O espaço mínimo obrigatório (apenas o programa e a margem, sem componentes opcionais).
+    /// O espaço mínimo obrigatório (o programa, a cópia `manutencao.exe` e a margem, sem opcionais).
     fn espaco_minimo_obrigatorio(&self) -> u64 {
         self.tamanho_do_componente(COMPONENTE_OBRIGATORIO)
+            .saturating_add(self.dados.pacote.tamanho_instalador)
             .saturating_add(MARGEM_DE_ESPACO)
     }
 
@@ -1612,6 +1619,7 @@ mod testes {
             pacote: PacoteInfo {
                 versao: "1.2.0".into(),
                 componentes,
+                tamanho_instalador: 0,
             },
             instalacao: instalada.map(|v| InstalacaoAtual {
                 versao: v.into(),
@@ -2653,5 +2661,36 @@ mod testes {
         let rotulos: Vec<&str> = f.botoes().iter().map(|b| b.rotulo).collect();
         assert_eq!(rotulos, ["Voltar", "Instalar"]);
         assert_eq!(f.titulo(), "Local da instalação");
+    }
+
+    #[test]
+    fn espaco_necessario_conta_o_tamanho_do_instalador_com_overlay() {
+        let mut e = entrada(900 * MB, None, false);
+        e.pacote.componentes.push(ComponentePacote {
+            id: COMPONENTE_ACERVO.into(),
+            tamanho: 540 * MB,
+        });
+        e.pacote.tamanho_instalador = 600 * MB;
+
+        // Mínimo obrigatório: 100 MB (programa) + 600 MB (manutencao.exe) + 64 MB (margem) = 764 MB.
+        // Com acervo: +540 MB = 1304 MB.
+        // Com 900 MB livres, o usuário consegue avançar da tela Boas-vindas (cabe_minimo = true),
+        // mas na tela Local "Instalar" só habilita após desmarcar o acervo opcional.
+        let mut f = Fluxo::novo(e);
+        assert!(f.comecar_habilitado());
+        assert_eq!(f.espaco_minimo_obrigatorio(), 764 * MB);
+        assert_eq!(f.espaco_necessario(), 1304 * MB);
+        assert!(!f.instalar_habilitado());
+
+        f.acionar(Gesto::Comecar);
+        assert_eq!(f.tela(), Tela::Licenca);
+        f.acionar(Gesto::AlternarAceite);
+        f.acionar(Gesto::Avancar);
+        assert_eq!(f.tela(), Tela::Local);
+        assert!(!f.instalar_habilitado());
+
+        f.acionar(Gesto::AlternarOpcao(Opcao::Acervo));
+        assert_eq!(f.espaco_necessario(), 764 * MB);
+        assert!(f.instalar_habilitado());
     }
 }

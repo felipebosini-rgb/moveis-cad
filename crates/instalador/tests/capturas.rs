@@ -76,6 +76,7 @@ fn entrada(manutencao: bool) -> Entrada {
                 id: "programa".into(),
                 tamanho: 100 * MB,
             }],
+            tamanho_instalador: 0,
         },
         instalacao: manutencao.then(|| InstalacaoAtual {
             versao: "1.1.0".into(),

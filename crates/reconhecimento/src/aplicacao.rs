@@ -11,15 +11,16 @@ use modelo::{
     DonoDesenho, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
     ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
     ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, Erro, Escada, Etiqueta, Fase, Forma2D, Id, Nivel,
-    Parede, Polilinha, Ponto, Projeto, Propriedades, SentidoAbertura, Texto, TipoAbertura, Tx,
-    Vetor3D,
+    Parede, Polilinha, Ponto, PontoPlanta, Projeto, Propriedades, SentidoAbertura, Texto,
+    TipoAbertura, Tx, Vetor3D,
 };
 
 use crate::normalizacao::normalizar_identificador;
 use crate::perfil::{ClasseCamada, PerfilDeReconhecimento};
 use crate::reconhecer;
 use crate::tipos::{
-    Certeza, EscadaProposta, OrigemValor, Proposta, TerrenoProposto, TipoApoioProposto,
+    Certeza, EscadaProposta, OrigemValor, PavimentoProposto, Proposta, TerrenoProposto,
+    TipoApoioProposto,
 };
 
 /// Nome da camada travada onde o desenho original fica guardado como referência.
@@ -491,6 +492,22 @@ impl EstadoConferenciaPlanta {
             .map(|n| n.pe_direito)
             .unwrap_or(self.perfil.pe_direito_mm)
             .max(1.0);
+        // A2: o pavimento base é o Térreo (ordem 0) ou, sem ele, o de menor ordem. Ele é o próprio
+        // nível base, não um nível novo, e leva o nome e a elevação que a pessoa confirmou (B5).
+        let ancora = indice_da_ancora(&self.proposta.pavimentos);
+        let elevacao_da_ancora = ancora.and_then(|a| self.proposta.pavimentos[a].elevacao);
+        let nome_nivel = match ancora {
+            Some(a)
+                if self.estado_pavimentos.get(a).copied() == Some(EstadoItem::Aceito)
+                    && !self.proposta.pavimentos[a].nome.trim().is_empty() =>
+            {
+                self.proposta.pavimentos[a].nome.clone()
+            }
+            _ => nome_nivel,
+        };
+        let elevacao_base = elevacao_da_ancora.unwrap_or(elevacao_nivel);
+        let base_cota_a_definir = elevacao_da_ancora.is_none()
+            && nivel_prop.is_some_and(|n| veio_do_perfil(&n.origem_dos_valores, "cota"));
 
         if let Some(np) = nivel_prop {
             coletar_a_definir(
@@ -524,31 +541,21 @@ impl EstadoConferenciaPlanta {
         let pavimentos_aceitos: Vec<usize> = (0..self.proposta.pavimentos.len())
             .filter(|&i| self.estado_pavimentos.get(i).copied() == Some(EstadoItem::Aceito))
             .collect();
-        let elevacoes: BTreeMap<usize, (f64, bool)> = {
-            let entradas: Vec<(i32, Option<f64>)> = pavimentos_aceitos
+        // I3/A2: elevação de cada pavimento, base incluso (índice = posição em `proposta.pavimentos`).
+        let elevacoes: Vec<(f64, bool)> = {
+            let entradas: Vec<(i32, Option<f64>)> = self
+                .proposta
+                .pavimentos
                 .iter()
-                .map(|&i| {
-                    (
-                        self.proposta.pavimentos[i].ordem,
-                        self.proposta.pavimentos[i].elevacao,
-                    )
-                })
+                .map(|p| (p.ordem, p.elevacao))
                 .collect();
-            pavimentos_aceitos
-                .iter()
-                .copied()
-                .zip(elevacoes_dos_pavimentos(
-                    &entradas,
-                    elevacao_nivel,
-                    pe_direito_nivel,
-                ))
-                .collect()
+            elevacoes_dos_pavimentos(&entradas, elevacao_base, pe_direito_nivel)
         };
 
         let (_, registro) = projeto.transacao("Importar planta (DWG/DXF)", |tx| {
             let reconhecido = etiqueta_de_nome(tx, ETIQUETA_RECONHECIDO_DO_DWG, COR_RECONHECIDO);
             let mut etiquetas_nivel = vec![reconhecido];
-            if nivel_prop.is_some_and(|n| veio_do_perfil(&n.origem_dos_valores, "cota")) {
+            if base_cota_a_definir {
                 etiquetas_nivel.push(etiqueta_de_nome(tx, ETIQUETA_A_DEFINIR_COTA, COR_A_DEFINIR));
             }
             if nivel_prop.is_some_and(|n| veio_do_perfil(&n.origem_dos_valores, "pe_direito")) {
@@ -561,7 +568,7 @@ impl EstadoConferenciaPlanta {
             let ordem_nivel = tx.projeto().niveis().len() as u32;
             let id_nivel = tx.inserir(Nivel {
                 nome: nome_nivel,
-                elevacao: elevacao_nivel,
+                elevacao: elevacao_base,
                 pe_direito: pe_direito_nivel,
                 ordem: ordem_nivel,
                 etiquetas: etiquetas_nivel,
@@ -591,21 +598,23 @@ impl EstadoConferenciaPlanta {
             // Nível de cada pavimento aceito. O Térreo (ordem 0) usa o nível já criado acima.
             let mut mapa_niveis: BTreeMap<usize, Id<Nivel>> = BTreeMap::new();
             let mut niveis_a_definir: BTreeSet<Id<Nivel>> = BTreeSet::new();
-            if nivel_prop.is_some_and(|n| veio_do_perfil(&n.origem_dos_valores, "cota")) {
+            if base_cota_a_definir {
                 niveis_a_definir.insert(id_nivel);
+            }
+            if let Some(a) = ancora {
+                mapa_niveis.insert(a, id_nivel);
             }
             let mut ordenados = pavimentos_aceitos.clone();
             ordenados.sort_by_key(|&i| self.proposta.pavimentos[i].ordem);
             for idx in ordenados {
                 let pv = &self.proposta.pavimentos[idx];
-                if pv.ordem == 0 {
-                    mapa_niveis.insert(idx, id_nivel);
+                if Some(idx) == ancora {
                     continue;
                 }
                 let (cota, a_definir) = elevacoes
-                    .get(&idx)
+                    .get(idx)
                     .copied()
-                    .unwrap_or((elevacao_nivel, false));
+                    .unwrap_or((elevacao_base, false));
                 let nome_pv = if pv.nome.trim().is_empty() {
                     format!("Pavimento {}", pv.ordem)
                 } else {
@@ -644,6 +653,25 @@ impl EstadoConferenciaPlanta {
                 });
             }
 
+            // A2: nível e deslocamento de um ponto pela ilha (pavimento) onde ele está. Fora de ilha
+            // aceita, o item vai para o nível base, sem deslocamento.
+            let zero = PontoPlanta::novo(0.0, 0.0);
+            let desloc_ancora = ancora.map_or(zero, |a| {
+                self.proposta.pavimentos[a].deslocamento_alinhamento
+            });
+            let destino_de = |ponto: PontoPlanta| -> (Id<Nivel>, PontoPlanta) {
+                let pavs = &self.proposta.pavimentos;
+                match pavimento_que_contem(pavs, ponto)
+                    .and_then(|i| mapa_niveis.get(&i).map(|nivel| (i, *nivel)))
+                {
+                    Some((i, nivel)) => (
+                        nivel,
+                        subtrair(pavs[i].deslocamento_alinhamento, desloc_ancora),
+                    ),
+                    None => (id_nivel, zero),
+                }
+            };
+
             let mut mapa_paredes: BTreeMap<usize, Id<Parede>> = BTreeMap::new();
             for (idx, p) in self.proposta.paredes.iter().enumerate() {
                 if self.estado_paredes.get(idx).copied() != Some(EstadoItem::Aceito) {
@@ -657,11 +685,12 @@ impl EstadoConferenciaPlanta {
                         COR_A_DEFINIR,
                     ));
                 }
+                let (nivel_p, d) = destino_de(meio(p.inicio, p.fim));
                 let id_p = tx.inserir(Parede {
                     ambiente: id_amb,
-                    nivel: Some(id_nivel),
-                    inicio: p.inicio,
-                    fim: p.fim,
+                    nivel: Some(nivel_p),
+                    inicio: somar(p.inicio, d),
+                    fim: somar(p.fim, d),
                     espessura: p.espessura,
                     altura: p.altura,
                     lado_referencia: p.lado_referencia,
@@ -746,11 +775,12 @@ impl EstadoConferenciaPlanta {
                 if c.contorno.len() < 3 {
                     continue;
                 }
+                let (nivel_c, d) = destino_de(centroide(&c.contorno));
                 let id_c = tx.inserir(Comodo {
                     nome: c.nome.clone(),
-                    nivel: id_nivel,
+                    nivel: nivel_c,
                     ambiente: Some(id_amb),
-                    contorno: c.contorno.clone(),
+                    contorno: c.contorno.iter().map(|q| somar(*q, d)).collect(),
                     pe_direito: c.pe_direito,
                     etiquetas: vec![reconhecido],
                 });
@@ -767,6 +797,7 @@ impl EstadoConferenciaPlanta {
                 if self.estado_pontos.get(idx).copied() != Some(EstadoItem::Aceito) {
                     continue;
                 }
+                let d_ponto = destino_de(pt.ponto).1;
                 let apoio = match pt.apoio {
                     TipoApoioProposto::Parede => {
                         let Some(pi) = pt.parede.and_then(|i| mapa_paredes.get(&i).copied()) else {
@@ -784,7 +815,7 @@ impl EstadoConferenciaPlanta {
                         };
                         ApoioDoPonto::Forro {
                             comodo: ci,
-                            ponto: pt.ponto,
+                            ponto: somar(pt.ponto, d_ponto),
                         }
                     }
                     TipoApoioProposto::Piso => {
@@ -793,7 +824,7 @@ impl EstadoConferenciaPlanta {
                         };
                         ApoioDoPonto::Piso {
                             comodo: ci,
-                            ponto: pt.ponto,
+                            ponto: somar(pt.ponto, d_ponto),
                         }
                     }
                     TipoApoioProposto::Solto => continue,
@@ -839,7 +870,14 @@ impl EstadoConferenciaPlanta {
                     continue;
                 }
                 let saida = nivel_do(e.nivel_saida);
-                let chegada = e.nivel_chegada.and_then(nivel_do);
+                // B5: a chegada é o pavimento logo acima da saída pela ordem que a pessoa confirmou.
+                let chegada = if e.nivel_chegada.is_some() && !self.proposta.pavimentos.is_empty() {
+                    proximo_pavimento_acima(&self.proposta.pavimentos, e.nivel_saida)
+                        .and_then(nivel_do)
+                } else {
+                    e.nivel_chegada.and_then(nivel_do)
+                };
+                let d_escada = destino_de(inicio_do_caminho(&e.caminho)).1;
                 let (Some(saida), Some(chegada)) = (saida, chegada) else {
                     escadas_recusadas.push(idx);
                     continue;
@@ -879,7 +917,7 @@ impl EstadoConferenciaPlanta {
                 let id_esc = tx.inserir(Escada {
                     nivel_saida: saida,
                     nivel_chegada: chegada,
-                    caminho: e.caminho.clone(),
+                    caminho: transladar_caminho(&e.caminho, d_escada),
                     largura: e.largura,
                     degraus: e.degraus,
                     tipo: e.tipo,
@@ -974,21 +1012,28 @@ fn estados_da_proposta(p: &Proposta) -> Estados {
     }
 }
 
-/// Elevação de cada pavimento aceito, com a marca "A DEFINIR" (`true`) quando ela não veio do
-/// desenho. Entrada: `(ordem, elevação)` de cada pavimento. O Térreo (ordem 0) fica na
-/// `cota_terreo`. Acima dele, cada nível sem elevação fica um pé-direito do perfil acima do que
-/// está abaixo; abaixo do Térreo (subsolo), um pé-direito abaixo do que está acima.
+/// Elevação de cada pavimento, com a marca "A DEFINIR" (`true`) quando ela não veio do desenho.
+/// Entrada: `(ordem, elevação)` de cada pavimento; saída na mesma ordem. A referência é o Térreo
+/// (ordem 0) ou, sem ele, o pavimento de menor ordem (A2), que fica em `cota_terreo`. Acima dele,
+/// cada nível sem elevação fica um pé-direito do perfil acima do que está abaixo; abaixo dele, um
+/// pé-direito abaixo do que está acima.
 pub fn elevacoes_dos_pavimentos(
     pavimentos: &[(i32, Option<f64>)],
     cota_terreo: f64,
     pe_direito: f64,
 ) -> Vec<(f64, bool)> {
     let mut res = vec![(cota_terreo, false); pavimentos.len()];
+    let Some(ancora) = ordem_da_ancora(pavimentos.iter().map(|p| p.0)) else {
+        return res;
+    };
     let mut ordem_crescente: Vec<usize> = (0..pavimentos.len()).collect();
     ordem_crescente.sort_by_key(|&i| pavimentos[i].0);
 
     let mut ultimo = cota_terreo;
-    for &i in ordem_crescente.iter().filter(|&&i| pavimentos[i].0 > 0) {
+    for &i in ordem_crescente
+        .iter()
+        .filter(|&&i| pavimentos[i].0 > ancora)
+    {
         let (e, a_definir) = match pavimentos[i].1 {
             Some(v) => (v, false),
             None => (ultimo + pe_direito, true),
@@ -1001,7 +1046,7 @@ pub fn elevacoes_dos_pavimentos(
     for &i in ordem_crescente
         .iter()
         .rev()
-        .filter(|&&i| pavimentos[i].0 < 0)
+        .filter(|&&i| pavimentos[i].0 < ancora)
     {
         let (e, a_definir) = match pavimentos[i].1 {
             Some(v) => (v, false),
@@ -1011,6 +1056,121 @@ pub fn elevacoes_dos_pavimentos(
         ultimo = e;
     }
     res
+}
+
+/// A2: ordem do pavimento base: 0 quando há Térreo, senão a menor ordem.
+fn ordem_da_ancora(ordens: impl Iterator<Item = i32> + Clone) -> Option<i32> {
+    if ordens.clone().any(|o| o == 0) {
+        Some(0)
+    } else {
+        ordens.min()
+    }
+}
+
+/// A2: índice do pavimento base em `pavimentos` (o de ordem da [`ordem_da_ancora`]).
+fn indice_da_ancora(pavimentos: &[PavimentoProposto]) -> Option<usize> {
+    let ordem = ordem_da_ancora(pavimentos.iter().map(|p| p.ordem))?;
+    pavimentos.iter().position(|p| p.ordem == ordem)
+}
+
+/// A2: pavimento (ilha) que contém `ponto`: entre as caixas que o cobrem, a de menor área.
+fn pavimento_que_contem(pavimentos: &[PavimentoProposto], ponto: PontoPlanta) -> Option<usize> {
+    const FOLGA_MM: f64 = 1.0;
+    pavimentos
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let (x0, y0, x1, y1) = caixa_de(&p.contorno)?;
+            let dentro = ponto.x >= x0 - FOLGA_MM
+                && ponto.x <= x1 + FOLGA_MM
+                && ponto.y >= y0 - FOLGA_MM
+                && ponto.y <= y1 + FOLGA_MM;
+            dentro.then_some((i, (x1 - x0) * (y1 - y0)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
+/// A2: pavimento de ordem imediatamente acima da de `saida`, pela ordem atual da lista.
+fn proximo_pavimento_acima(pavimentos: &[PavimentoProposto], saida: usize) -> Option<usize> {
+    let ordem = pavimentos.get(saida)?.ordem;
+    pavimentos
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.ordem > ordem)
+        .min_by_key(|(_, p)| p.ordem)
+        .map(|(i, _)| i)
+}
+
+fn caixa_de(pontos: &[PontoPlanta]) -> Option<(f64, f64, f64, f64)> {
+    let primeiro = pontos.first()?;
+    Some(pontos.iter().fold(
+        (primeiro.x, primeiro.y, primeiro.x, primeiro.y),
+        |(x0, y0, x1, y1), q| (x0.min(q.x), y0.min(q.y), x1.max(q.x), y1.max(q.y)),
+    ))
+}
+
+fn centroide(pontos: &[PontoPlanta]) -> PontoPlanta {
+    let n = pontos.len().max(1) as f64;
+    let (sx, sy) = pontos
+        .iter()
+        .fold((0.0, 0.0), |(a, b), q| (a + q.x, b + q.y));
+    PontoPlanta::novo(sx / n, sy / n)
+}
+
+fn meio(a: PontoPlanta, b: PontoPlanta) -> PontoPlanta {
+    PontoPlanta::novo((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+}
+
+fn somar(p: PontoPlanta, d: PontoPlanta) -> PontoPlanta {
+    PontoPlanta::novo(p.x + d.x, p.y + d.y)
+}
+
+fn subtrair(a: PontoPlanta, b: PontoPlanta) -> PontoPlanta {
+    PontoPlanta::novo(a.x - b.x, a.y - b.y)
+}
+
+fn inicio_do_caminho(c: &CaminhoDaEscada) -> PontoPlanta {
+    match c {
+        CaminhoDaEscada::Reta { inicio, .. }
+        | CaminhoDaEscada::EmL { inicio, .. }
+        | CaminhoDaEscada::EmU { inicio, .. } => *inicio,
+    }
+}
+
+/// A2: leva o traçado de uma escada pelo deslocamento de alinhamento da ilha dela.
+fn transladar_caminho(c: &CaminhoDaEscada, d: PontoPlanta) -> CaminhoDaEscada {
+    let t = |p: &PontoPlanta| somar(*p, d);
+    match c {
+        CaminhoDaEscada::Reta { inicio, fim } => CaminhoDaEscada::Reta {
+            inicio: t(inicio),
+            fim: t(fim),
+        },
+        CaminhoDaEscada::EmL {
+            inicio,
+            canto,
+            fim,
+            patamar,
+        } => CaminhoDaEscada::EmL {
+            inicio: t(inicio),
+            canto: t(canto),
+            fim: t(fim),
+            patamar: *patamar,
+        },
+        CaminhoDaEscada::EmU {
+            inicio,
+            canto1,
+            canto2,
+            fim,
+            patamar,
+        } => CaminhoDaEscada::EmU {
+            inicio: t(inicio),
+            canto1: t(canto1),
+            canto2: t(canto2),
+            fim: t(fim),
+            patamar: *patamar,
+        },
+    }
 }
 
 /// Escada que cabe nas faixas do modelo (largura, degraus e patamar) e tem caminho com

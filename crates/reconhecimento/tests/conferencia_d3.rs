@@ -404,3 +404,138 @@ fn aplicar_em_projeto_com_conteudo_e_desfazer_voltam_o_mesmo_json() {
         "o desfazer volta ao JSON de antes da segunda planta"
     );
 }
+
+fn parede_proposta(inicio: (f64, f64), fim: (f64, f64)) -> reconhecimento::ParedeProposta {
+    reconhecimento::ParedeProposta {
+        inicio: PontoPlanta::novo(inicio.0, inicio.1),
+        fim: PontoPlanta::novo(fim.0, fim.1),
+        espessura: 150.0,
+        altura: 2800.0,
+        lado_referencia: modelo::LadoReferencia::Centro,
+        fase: modelo::Fase::Existente,
+        origem: origem("PAR-01"),
+        certeza: Certeza::Certo,
+        motivos: Vec::new(),
+        origem_dos_valores: BTreeMap::new(),
+    }
+}
+
+/// Caixa retangular de 3 m de altura, de `x0` a `x1`, usada como contorno de um pavimento.
+fn caixa_do_pavimento(x0: f64, x1: f64) -> Vec<PontoPlanta> {
+    vec![
+        PontoPlanta::novo(x0, 0.0),
+        PontoPlanta::novo(x1, 0.0),
+        PontoPlanta::novo(x1, 3000.0),
+        PontoPlanta::novo(x0, 3000.0),
+    ]
+}
+
+/// A2: sem Térreo, o pavimento de menor ordem é o próprio nível base (não cria nível novo). Cada
+/// ilha vai para o nível do seu pavimento, com as paredes transladadas pelo alinhamento.
+#[test]
+fn a2_pavimento_de_menor_ordem_e_o_nivel_base_e_as_ilhas_vao_para_o_seu_nivel() {
+    let mut e = EstadoConferenciaPlanta::novo(
+        Documento2D::novo(),
+        PerfilDeReconhecimento::padrao(),
+        "Casa",
+    );
+    e.proposta.niveis = vec![nivel("Térreo", 0.0)];
+    let mut primeiro = pavimento("Pavimento 1", 1, None);
+    primeiro.contorno = caixa_do_pavimento(0.0, 4000.0);
+    let mut segundo = pavimento("Pavimento 2", 2, None);
+    segundo.contorno = caixa_do_pavimento(10000.0, 14000.0);
+    segundo.deslocamento_alinhamento = PontoPlanta::novo(-10000.0, 0.0);
+    e.proposta.pavimentos = vec![primeiro, segundo];
+    e.estado_pavimentos = vec![EstadoItem::Aceito, EstadoItem::Aceito];
+    e.proposta.paredes = vec![
+        parede_proposta((0.0, 0.0), (4000.0, 0.0)),
+        parede_proposta((10000.0, 0.0), (14000.0, 0.0)),
+    ];
+    e.estado_paredes = vec![EstadoItem::Aceito, EstadoItem::Aceito];
+
+    let mut projeto = Projeto::novo("Teste A2");
+    let (resumo, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
+
+    assert_eq!(
+        resumo.niveis_criados.len(),
+        1,
+        "só o Pavimento 2 é nível novo"
+    );
+    assert_eq!(
+        projeto.niveis().len(),
+        2,
+        "base e Pavimento 2, sem nível vazio"
+    );
+    let base = projeto.niveis().obter(resumo.nivel).expect("base");
+    assert_eq!(base.nome, "Pavimento 1", "o de menor ordem é o base");
+    let da_base = projeto
+        .paredes()
+        .obter(resumo.paredes_criadas[0])
+        .expect("parede da base");
+    assert_eq!(da_base.nivel, Some(resumo.nivel));
+    let do_segundo = projeto
+        .paredes()
+        .obter(resumo.paredes_criadas[1])
+        .expect("parede do segundo");
+    assert_eq!(do_segundo.nivel, Some(resumo.niveis_criados[0]));
+    assert_eq!(
+        (do_segundo.inicio.x, do_segundo.fim.x),
+        (0.0, 4000.0),
+        "transladada para o quadro do base"
+    );
+}
+
+/// A2: a elevação do pavimento de menor ordem é a do próprio base quando não há Térreo.
+#[test]
+fn a2_elevacoes_sem_terreo_partem_do_pavimento_de_menor_ordem() {
+    let res = elevacoes_dos_pavimentos(&[(1, None), (2, None)], 0.0, 2800.0);
+    assert_eq!(res, vec![(0.0, false), (2800.0, true)]);
+}
+
+/// B5: a elevação confirmada (ou lida do texto) do Térreo vale para o base, e o de cima conta a
+/// partir dela.
+#[test]
+fn b5_elevacao_do_terreo_e_respeitada_e_o_de_cima_conta_a_partir_dela() {
+    let mut e = casa_com_escada();
+    e.proposta.escadas.clear();
+    e.estado_escadas.clear();
+    e.editar_pavimento(0, "Térreo", 0, Some(150.0));
+    let mut projeto = Projeto::novo("Teste B5");
+    let (resumo, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
+    let base = projeto.niveis().obter(resumo.nivel).expect("base");
+    assert_eq!(base.elevacao, 150.0);
+    assert!(!projeto.campo_a_definir(&base.etiquetas, ETIQUETA_A_DEFINIR_COTA));
+    let superior = projeto
+        .niveis()
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.nome == "Superior")
+        .expect("superior");
+    assert_eq!(superior.elevacao, 2950.0);
+}
+
+/// B5: a escada sobe para o pavimento logo acima do de saída pela ordem que a pessoa confirmou.
+#[test]
+fn b5_escada_acompanha_a_ordem_confirmada_na_tela() {
+    let mut e = casa_com_escada();
+    e.proposta.pavimentos = vec![
+        pavimento("Térreo", 0, None),
+        pavimento("A", 1, None),
+        pavimento("B", 2, None),
+    ];
+    e.estado_pavimentos = vec![EstadoItem::Aceito; 3];
+    e.proposta.escadas = vec![escada_reta(0, Some(1))];
+    e.estado_escadas = vec![EstadoItem::Aceito];
+    // A pessoa inverte A e B na tela: B passa a ser o pavimento logo acima do Térreo.
+    e.editar_pavimento(1, "A", 2, None);
+    e.editar_pavimento(2, "B", 1, None);
+    let mut projeto = Projeto::novo("Teste B5 escada");
+    let (resumo, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
+    assert_eq!(resumo.escadas_criadas.len(), 1);
+    let (_, escada) = projeto.escadas().iter().next().expect("escada");
+    let chegada = projeto
+        .niveis()
+        .obter(escada.nivel_chegada)
+        .expect("chegada");
+    assert_eq!(chegada.nome, "B");
+}

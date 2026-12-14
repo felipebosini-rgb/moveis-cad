@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use modelo::{LadoPorta, PontoPlanta, SentidoAbertura};
 
 use crate::gabarito::{AberturaGabarito, ComodoGabarito, Gabarito, ParedeGabarito};
-use crate::normalizacao::normalizar_nome_comodo;
+use crate::normalizacao::{normalizar_identificador, normalizar_nome_comodo};
 use crate::tipos::{AberturaProposta, Certeza, ComodoProposto, ParedeProposta, Proposta};
 
 /// Limites exatos definidos na especificação D0.
@@ -76,6 +76,8 @@ pub struct ResultadoComparacao {
     pub escadas: MetricaTipo,
     /// Pontos de instalação (D6): mesmo tipo e a até 50 mm do ponto do gabarito.
     pub pontos: MetricaTipo,
+    /// Pavimentos (D6): casam pelas paredes do gabarito (ou pelo nome e ordem, sem paredes).
+    pub pavimentos: MetricaTipo,
     pub sentidos_avaliados: usize,
     pub sentidos_certos: usize,
 }
@@ -88,6 +90,7 @@ impl ResultadoComparacao {
         self.comodos.somar(&outro.comodos);
         self.escadas.somar(&outro.escadas);
         self.pontos.somar(&outro.pontos);
+        self.pavimentos.somar(&outro.pavimentos);
         self.sentidos_avaliados += outro.sentidos_avaliados;
         self.sentidos_certos += outro.sentidos_certos;
     }
@@ -282,6 +285,60 @@ pub fn comparar_proposta(proposta: &Proposta, gabarito: &Gabarito) -> ResultadoC
         &pontos_casados,
     );
 
+    // 6. Pavimentos (D6). Com paredes no gabarito, casa quando as paredes do pavimento casam nos
+    // dois sentidos (pelo menos 90%); as paredes de um pavimento são as da proposta cujo ponto
+    // médio cai no contorno dele. Sem paredes no gabarito, casa pelo nome e pela ordem.
+    let mut cand_pavimentos: Vec<(usize, usize, f64)> = Vec::new();
+    for (ip, pp) in proposta.pavimentos.iter().enumerate() {
+        let do_pavimento: Vec<&ParedeProposta> = proposta
+            .paredes
+            .iter()
+            .filter(|p| {
+                let meio =
+                    PontoPlanta::novo(0.5 * (p.inicio.x + p.fim.x), 0.5 * (p.inicio.y + p.fim.y));
+                modelo::ponto_no_poligono(meio, &pp.contorno)
+            })
+            .collect();
+        for (ig, pg) in gabarito.pavimentos.iter().enumerate() {
+            if pg.paredes.is_empty() {
+                let mesmo_nome =
+                    normalizar_identificador(&pp.nome) == normalizar_identificador(&pg.nome);
+                if mesmo_nome && pp.ordem == pg.ordem {
+                    cand_pavimentos.push((ip, ig, 0.0));
+                }
+                continue;
+            }
+            let gab_casadas = pg
+                .paredes
+                .iter()
+                .filter(|g| do_pavimento.iter().any(|p| avaliar_parede(p, g).is_some()))
+                .count();
+            let prop_casadas = do_pavimento
+                .iter()
+                .filter(|p| pg.paredes.iter().any(|g| avaliar_parede(p, g).is_some()))
+                .count();
+            let revocacao = gab_casadas as f64 / pg.paredes.len() as f64;
+            let precisao = if do_pavimento.is_empty() {
+                0.0
+            } else {
+                prop_casadas as f64 / do_pavimento.len() as f64
+            };
+            if revocacao >= 0.9 && precisao >= 0.9 {
+                cand_pavimentos.push((ip, ig, 1.0 - revocacao.min(precisao)));
+            }
+        }
+    }
+    let pavimentos_casados = casar_um_a_um(
+        &cand_pavimentos,
+        proposta.pavimentos.len(),
+        gabarito.pavimentos.len(),
+    );
+    res.pavimentos = metrica_de_casamento(
+        gabarito.pavimentos.len(),
+        proposta.pavimentos.iter().map(|p| p.certeza),
+        &pavimentos_casados,
+    );
+
     res
 }
 
@@ -356,6 +413,7 @@ pub fn formatar_tabela_agregada(res: &ResultadoComparacao, total_arquivos: usize
         ("Cômodos", &res.comodos),
         ("Escadas", &res.escadas),
         ("Pontos", &res.pontos),
+        ("Pavimentos", &res.pavimentos),
     ] {
         let _ = writeln!(
             s,

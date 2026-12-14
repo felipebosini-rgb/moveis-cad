@@ -367,3 +367,36 @@ fn motivo_tem_descricao_para_a_tela() {
     );
     assert!(!CodigoDeMotivo::EscadaComPatamar.descricao().is_empty());
 }
+
+/// M12: a aplicação sobre um projeto que já tem conteúdo deixa só o que foi aceito, e o desfazer
+/// volta o projeto ao mesmo JSON, byte a byte.
+#[test]
+fn aplicar_em_projeto_com_conteudo_e_desfazer_voltam_o_mesmo_json() {
+    let mut projeto = Projeto::novo("Teste D3 M12");
+    let mut historico = modelo::Historico::novo(50);
+
+    let primeira = casa_com_escada();
+    let mut primeira = primeira;
+    primeira.proposta.escadas.clear();
+    primeira.estado_escadas.clear();
+    let (_, registro) = primeira
+        .aplicar_no_projeto(&mut projeto)
+        .expect("primeira planta");
+    historico.registrar(registro);
+    let antes = serde_json::to_string(&projeto).expect("json antes");
+
+    let segunda = casa_com_escada();
+    let (resumo, registro) = segunda
+        .aplicar_no_projeto(&mut projeto)
+        .expect("segunda planta");
+    historico.registrar(registro);
+    assert_eq!(resumo.escadas_criadas.len(), 1, "a escada entra sobre o conteúdo anterior");
+    assert_ne!(serde_json::to_string(&projeto).expect("json depois"), antes);
+
+    historico.desfazer(&mut projeto).expect("desfazer");
+    assert_eq!(
+        serde_json::to_string(&projeto).expect("json desfeito"),
+        antes,
+        "o desfazer volta ao JSON de antes da segunda planta"
+    );
+}

@@ -400,3 +400,75 @@ fn d6_i9_elevacao_do_pavimento_vem_do_texto_de_nivel() {
         "o superior leva a cota do texto N.A. +2,80"
     );
 }
+
+/// R8 (M12): o pavimento do gabarito com paredes casa quando as paredes casam, e não pelo nome.
+/// Um gabarito com as paredes de outro lugar não casa.
+#[test]
+fn d6_m12_pavimento_casa_pelas_paredes_do_gabarito() {
+    use reconhecimento::{Gabarito, ParedeGabarito, PavimentoGabarito, comparar_proposta};
+
+    let mut doc = doc_mm();
+    add_camada(&mut doc, "ARQ-PAREDE");
+    add_camada(&mut doc, "TEXTO");
+    add_caixa_casa(&mut doc, 0.0, 0.0, 6000.0, 5000.0);
+    add_texto(
+        &mut doc,
+        "TEXTO",
+        (3000.0, -800.0),
+        400.0,
+        "PLANTA PAVIMENTO TERREO",
+    );
+    add_caixa_casa(&mut doc, 14000.0, 0.0, 6000.0, 5000.0);
+    add_texto(
+        &mut doc,
+        "TEXTO",
+        (17000.0, -800.0),
+        400.0,
+        "PLANTA PAVIMENTO SUPERIOR",
+    );
+    let prop = reconhecer(&doc, &PerfilDeReconhecimento::padrao());
+
+    let parede = |a: (f64, f64), b: (f64, f64)| ParedeGabarito {
+        inicio: modelo::PontoPlanta::novo(a.0, a.1),
+        fim: modelo::PontoPlanta::novo(b.0, b.1),
+        espessura: 150.0,
+    };
+    let caixa = |ox: f64| {
+        vec![
+            parede((ox, 0.0), (ox + 6000.0, 0.0)),
+            parede((ox + 6000.0, 0.0), (ox + 6000.0, 5000.0)),
+            parede((ox + 6000.0, 5000.0), (ox, 5000.0)),
+            parede((ox, 5000.0), (ox, 0.0)),
+        ]
+    };
+
+    let gab_certo = Gabarito {
+        pavimentos: vec![PavimentoGabarito {
+            nome: "Outro nome".into(),
+            ordem: 9,
+            paredes: caixa(14000.0),
+        }],
+        ..Gabarito::default()
+    };
+    let res = comparar_proposta(&prop, &gab_certo);
+    assert_eq!(res.pavimentos.gabarito, 1);
+    assert_eq!(res.pavimentos.propostos, 2);
+    assert_eq!(
+        res.pavimentos.casados, 1,
+        "casa pelas paredes, não pelo nome"
+    );
+
+    let gab_errado = Gabarito {
+        pavimentos: vec![PavimentoGabarito {
+            nome: "SUPERIOR".into(),
+            ordem: 1,
+            paredes: caixa(40000.0),
+        }],
+        ..Gabarito::default()
+    };
+    let res = comparar_proposta(&prop, &gab_errado);
+    assert_eq!(
+        res.pavimentos.casados, 0,
+        "paredes em outro lugar não casam"
+    );
+}

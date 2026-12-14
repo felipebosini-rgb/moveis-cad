@@ -31,7 +31,7 @@ pub use comparador::{
     MetricaTipo, ResultadoComparacao, area_poligono, comparar_proposta, formatar_tabela_agregada,
     iou_poligonos,
 };
-pub use gabarito::{AberturaGabarito, ComodoGabarito, Gabarito, ParedeGabarito};
+pub use gabarito::{AberturaGabarito, ComodoGabarito, Gabarito, ParedeGabarito, PavimentoGabarito};
 pub use perfil::{ClasseCamada, PerfilDeReconhecimento, ToleranciasParede};
 pub use tipos::{
     AberturaProposta, Aviso, Certeza, CodigoAviso, CodigoDeMotivo, ComodoProposto, EscadaProposta,

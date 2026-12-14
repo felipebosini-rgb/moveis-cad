@@ -143,3 +143,132 @@ fn sem_marca_nao_ha_a_definir_nem_pendencia_de_perfil() {
         "sem marca, nenhuma pendência de perfil"
     );
 }
+
+/// B8: a cota do nível marcada "A DEFINIR" entra nas pendências, e o símbolo de nível sai com
+/// "A DEFINIR" em vez de um número que não veio de dado nenhum.
+#[test]
+fn b8_cota_do_nivel_a_definir_e_pendencia_e_sai_no_simbolo() {
+    use cad2d::caderno::cotar_planta_arquitetura;
+    use modelo::{Comodo, ETIQUETA_A_DEFINIR_COTA, Forma2D as F, Id, PontoPlanta as P};
+    let mut p = Projeto::novo("B8 cota");
+    let mut nivel_id: Option<Id<Nivel>> = None;
+    p.transacao("montar", |tx| {
+        let cota = tx.inserir(Etiqueta {
+            nome: ETIQUETA_A_DEFINIR_COTA.to_owned(),
+            cor: [230, 126, 34],
+            visivel: false,
+        });
+        let nivel = tx.inserir(Nivel {
+            nome: "Pavimento 2".to_owned(),
+            elevacao: 2800.0,
+            pe_direito: 2700.0,
+            ordem: 1,
+            etiquetas: vec![cota],
+        });
+        let ambiente = tx.inserir(Ambiente {
+            nome: "Estar".to_owned(),
+            pe_direito: 2700.0,
+            ordem: 0,
+            nivel: Some(nivel),
+            etiquetas: Vec::new(),
+            codigo: 0,
+        });
+        tx.inserir(Comodo {
+            nome: "Sala".to_owned(),
+            nivel,
+            ambiente: Some(ambiente),
+            contorno: vec![
+                P::novo(0.0, 0.0),
+                P::novo(4000.0, 0.0),
+                P::novo(4000.0, 3000.0),
+                P::novo(0.0, 3000.0),
+            ],
+            pe_direito: None,
+            etiquetas: Vec::new(),
+        });
+        nivel_id = Some(nivel);
+        Ok(())
+    })
+    .expect("montar");
+    let nivel = nivel_id.expect("nível");
+
+    let pends = pendencias(&p);
+    assert!(
+        pends.iter().any(|x| x.campo == "cota"),
+        "a cota marcada entra nas pendências: {pends:?}"
+    );
+
+    let doc = cotar_planta_arquitetura(&p, Some(nivel), 50.0);
+    let textos: Vec<String> = doc
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            F::Texto(t) => Some(t.valor.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        textos.iter().any(|t| t.ends_with("A DEFINIR)")),
+        "o símbolo de nível sai com A DEFINIR: {textos:?}"
+    );
+    assert!(
+        !textos.iter().any(|t| t.contains("+2,80")),
+        "o número inventado não aparece: {textos:?}"
+    );
+}
+
+/// B8: o nível de chegada e o patamar de uma escada marcados "A DEFINIR" entram nas pendências.
+#[test]
+fn b8_nivel_e_patamar_da_escada_a_definir_sao_pendencia() {
+    use modelo::{
+        CaminhoDaEscada, ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR, Escada,
+        PontoPlanta as P, TipoDeEscada,
+    };
+    let mut p = Projeto::novo("B8 escada");
+    p.transacao("montar", |tx| {
+        let marca_nivel = tx.inserir(Etiqueta {
+            nome: ETIQUETA_A_DEFINIR_NIVEL.to_owned(),
+            cor: [230, 126, 34],
+            visivel: false,
+        });
+        let marca_patamar = tx.inserir(Etiqueta {
+            nome: ETIQUETA_A_DEFINIR_PATAMAR.to_owned(),
+            cor: [230, 126, 34],
+            visivel: false,
+        });
+        let terreo = tx.inserir(Nivel {
+            nome: "Térreo".to_owned(),
+            elevacao: 0.0,
+            pe_direito: 2700.0,
+            ordem: 0,
+            etiquetas: Vec::new(),
+        });
+        let superior = tx.inserir(Nivel {
+            nome: "Superior".to_owned(),
+            elevacao: 2700.0,
+            pe_direito: 2700.0,
+            ordem: 1,
+            etiquetas: Vec::new(),
+        });
+        tx.inserir(Escada {
+            nivel_saida: terreo,
+            nivel_chegada: superior,
+            caminho: CaminhoDaEscada::EmL {
+                inicio: P::novo(0.0, 0.0),
+                canto: P::novo(2000.0, 0.0),
+                fim: P::novo(2000.0, 2000.0),
+                patamar: 1000.0,
+            },
+            largura: 1000.0,
+            degraus: 12,
+            tipo: TipoDeEscada::Escada,
+            fase: Fase::Existente,
+            etiquetas: vec![marca_nivel, marca_patamar],
+        });
+        Ok(())
+    })
+    .expect("montar");
+    let pends = pendencias(&p);
+    assert!(pends.iter().any(|x| x.campo == "nivel"), "{pends:?}");
+    assert!(pends.iter().any(|x| x.campo == "patamar"), "{pends:?}");
+}

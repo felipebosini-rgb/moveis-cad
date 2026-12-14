@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use modelo::{
     COR_POR_CAMADA, Camada, Carimbo, Cota, DefinicaoDeVista, DirecaoCardeal, Documento2D,
-    ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PE_DIREITO,
+    ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA,
+    ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO,
     ETIQUETA_A_DEFINIR_PEITORIL, Entidade2D, EscalaDaVista, EscopoDaVista, Folha, Forma2D,
     FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
     Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, Texto, TipoAbertura, TipoCota,
@@ -327,13 +328,38 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
         }
     }
 
-    // 5. Níveis com pé-direito vindo do padrão do perfil.
+    // 5. Níveis com cota ou pé-direito vindos do padrão do perfil (B8: a cota também conta).
     for (id, nivel) in projeto.niveis().iter() {
+        if projeto.campo_a_definir(&nivel.etiquetas, ETIQUETA_A_DEFINIR_COTA) {
+            lista.push(pendencia_a_definir(
+                IdQualquer::de(id),
+                "cota",
+                "Cota do nível vem do padrão do perfil (A DEFINIR).",
+            ));
+        }
         if projeto.campo_a_definir(&nivel.etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO) {
             lista.push(pendencia_a_definir(
                 IdQualquer::de(id),
                 "pe_direito",
                 "Pé-direito do nível vem do padrão do perfil (A DEFINIR).",
+            ));
+        }
+    }
+
+    // 6. Escadas com nível de chegada ou patamar vindos do padrão do perfil (B8).
+    for (id, escada) in projeto.escadas().iter() {
+        if projeto.campo_a_definir(&escada.etiquetas, ETIQUETA_A_DEFINIR_NIVEL) {
+            lista.push(pendencia_a_definir(
+                IdQualquer::de(id),
+                "nivel",
+                "Nível de chegada da escada vem do padrão do perfil (A DEFINIR).",
+            ));
+        }
+        if projeto.campo_a_definir(&escada.etiquetas, ETIQUETA_A_DEFINIR_PATAMAR) {
+            lista.push(pendencia_a_definir(
+                IdQualquer::de(id),
+                "patamar",
+                "Patamar da escada vem do padrão do perfil (A DEFINIR).",
             ));
         }
     }
@@ -714,7 +740,13 @@ pub fn cotar_planta_arquitetura(
         .and_then(|id| projeto.obter(id))
         .map_or(0.0, |n| n.elevacao);
     let elev_m = elev_mm / 1000.0;
-    let txt_nivel = if elev_m.abs() < 0.0005 {
+    // B8: cota ainda vinda do padrão do perfil não tem número para mostrar: sai "A DEFINIR".
+    let cota_a_definir = nivel
+        .and_then(|id| projeto.obter(id))
+        .is_some_and(|n| projeto.campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_COTA));
+    let txt_nivel = if cota_a_definir {
+        "A DEFINIR".to_owned()
+    } else if elev_m.abs() < 0.0005 {
         "±0,00".to_owned()
     } else {
         format!("{:+.2}", elev_m).replace('.', ",")

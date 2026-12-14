@@ -300,6 +300,40 @@ impl EstadoConferenciaPlanta {
         }
     }
 
+    /// B3: troca o tipo de uma abertura proposta. Altura e peitoril que vieram do padrão do perfil
+    /// ou da geometria passam para o padrão do tipo novo, com origem do perfil; valor vindo de texto
+    /// ou digitado pela pessoa fica como está. Não aceita nem rejeita o item.
+    pub fn trocar_tipo_abertura(&mut self, idx: usize, tipo: TipoAbertura) {
+        let perfil = &self.perfil;
+        let Some(a) = self.proposta.aberturas.get_mut(idx) else {
+            return;
+        };
+        a.tipo = tipo;
+        let trocavel = |origem: Option<&OrigemValor>| {
+            !matches!(
+                origem,
+                Some(OrigemValor::TextoDoDwg | OrigemValor::AtributoDeBloco | OrigemValor::Usuario)
+            )
+        };
+        if trocavel(a.origem_dos_valores.get("altura")) {
+            a.altura = match tipo {
+                TipoAbertura::Janela => perfil.altura_janela_mm,
+                TipoAbertura::Porta | TipoAbertura::Vao => perfil.altura_porta_mm,
+            };
+            a.origem_dos_valores
+                .insert("altura".to_string(), OrigemValor::Perfil);
+        }
+        if trocavel(a.origem_dos_valores.get("peitoril")) {
+            // Só janela tem peitoril do perfil; porta e vão ficam no piso (0 fixo, da geometria).
+            let (peitoril, origem) = match tipo {
+                TipoAbertura::Janela => (perfil.peitoril_janela_mm, OrigemValor::Perfil),
+                TipoAbertura::Porta | TipoAbertura::Vao => (0.0, OrigemValor::Geometria),
+            };
+            a.peitoril = peitoril;
+            a.origem_dos_valores.insert("peitoril".to_string(), origem);
+        }
+    }
+
     /// Renomeia um cômodo proposto e o marca como aceito.
     pub fn editar_comodo(&mut self, idx: usize, nome: impl Into<String>) {
         if let Some(c) = self.proposta.comodos.get_mut(idx) {

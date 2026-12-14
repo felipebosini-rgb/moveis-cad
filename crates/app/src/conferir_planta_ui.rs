@@ -500,14 +500,8 @@ pub fn trocar_tipo(app: &Janela, e: &mut Estado) {
         && let Some((CategoriaItem::Abertura, i)) = tela.selecionado
         && let Some(a) = tela.conferencia.proposta.aberturas.get(i).cloned()
     {
-        tela.conferencia.editar_abertura(
-            i,
-            proximo_tipo(a.tipo),
-            a.largura,
-            a.altura,
-            a.peitoril,
-            a.sentido,
-        );
+        tela.conferencia
+            .trocar_tipo_abertura(i, proximo_tipo(a.tipo));
         tela.mensagem.clear();
     }
     espelhar(app, e);

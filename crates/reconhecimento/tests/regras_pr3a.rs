@@ -1607,6 +1607,43 @@ fn r3_cota_alinhada_inclinada_com_texto_correto_nao_e_texto_falso() {
 
 /// R6 (M9): trocar só o tipo da abertura, repetindo a altura que já estava, não apaga a marca de
 /// origem do perfil. Antes a altura virava "Usuario" sem ninguém ter digitado nada.
+/// B3: trocar porta por janela leva o peitoril do padrão da janela, com a marca "A DEFINIR" do
+/// perfil. Trocar o tipo não aceita o item sozinho.
+#[test]
+fn b3_trocar_porta_por_janela_marca_o_peitoril_a_definir() {
+    use modelo::{ETIQUETA_A_DEFINIR_PEITORIL, Projeto, TipoAbertura};
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    d.modelo
+        .push(arco("PORTAS", 1000.0, 75.0, 800.0, 0.0, 90.0));
+    let perfil = PerfilDeReconhecimento::padrao();
+    let peitoril_da_janela = perfil.peitoril_janela_mm;
+    let mut conf = EstadoConferenciaPlanta::novo(d, perfil, "T");
+    conf.aceitar_todas_duvidas();
+    let estado_antes = conf.estado(reconhecimento::CategoriaItem::Abertura, 0);
+    conf.trocar_tipo_abertura(0, TipoAbertura::Janela);
+    let a = &conf.proposta.aberturas[0];
+    assert_eq!(a.tipo, TipoAbertura::Janela);
+    assert_eq!(a.peitoril, peitoril_da_janela);
+    assert_eq!(
+        a.origem_dos_valores.get("peitoril"),
+        Some(&reconhecimento::OrigemValor::Perfil)
+    );
+    assert_eq!(
+        conf.estado(reconhecimento::CategoriaItem::Abertura, 0),
+        estado_antes,
+        "trocar o tipo não muda o estado do item"
+    );
+    let mut projeto = Projeto::novo("T");
+    let (resumo, _) = conf.aplicar_no_projeto(&mut projeto).expect("aplicar");
+    let janela = projeto
+        .aberturas()
+        .obter(resumo.aberturas_criadas[0])
+        .expect("janela aplicada");
+    assert!(projeto.campo_a_definir(&janela.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL));
+}
+
 #[test]
 fn r6_salvar_a_abertura_com_o_mesmo_valor_confirma_a_altura() {
     use modelo::TipoAbertura;

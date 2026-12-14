@@ -201,6 +201,11 @@ pub fn tique(ctx: &Ctx) {
                                 );
                             }
                         }
+                        // O refazer da cópia troca a mensagem da barra: a final é a da faxina.
+                        e.projeto.sessao.definir_mensagem(format!(
+                            "Faxina concluída: {}",
+                            relatorio.texto_tamanho()
+                        ));
                         e.faxina_projeto.relatorio = Some(relatorio);
                         e.faxina_projeto.fase = 2;
                         crate::redesenhar(app, e);
@@ -311,8 +316,9 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
 /// e nada é gravado em disco.
 fn gravar_copia_antes_da_faxina(projeto: &mut ProjetoAberto, destino: &Path) -> Result<(), String> {
     if projeto.sessao.desfazer().is_none() {
+        // A faxina já está aplicada na memória: a mensagem diz isso, e que o disco não mudou.
         return Err(
-            "Não foi possível preparar a cópia de segurança da faxina: nada foi gravado."
+            "A faxina foi aplicada, mas a cópia de segurança não foi gravada: não foi possível desfazer a faxina para copiar o estado anterior. O projeto não foi salvo e a faxina segue aplicada na memória."
                 .to_owned(),
         );
     }
@@ -323,7 +329,7 @@ fn gravar_copia_antes_da_faxina(projeto: &mut ProjetoAberto, destino: &Path) -> 
         ));
     }
     if projeto.sessao.refazer().is_none() {
-        return Err("A cópia de segurança foi gravada, mas a faxina não pôde ser refeita: nada foi gravado no projeto.".to_owned());
+        return Err("A cópia de segurança foi gravada, mas a faxina não pôde ser refeita: o projeto aberto está sem a faxina e nada foi salvo.".to_owned());
     }
     Ok(())
 }
@@ -352,5 +358,26 @@ mod testes {
         assert!(!estado.calculando());
         assert!(vigia.cancelado(), "a faxina não foi cancelada");
         assert!(!estado.aberta);
+    }
+
+    /// R7: se o desfazer que prepara a cópia falha, a mensagem diz a verdade: a faxina segue
+    /// aplicada na memória, a cópia não foi gravada e o projeto não foi salvo.
+    #[test]
+    fn copia_sem_desfazer_diz_que_a_faxina_segue_aplicada() {
+        let pasta = std::env::temp_dir().join(format!("faxina-r7-{}", std::process::id()));
+        let mut cfg = arquivo::Configuracao::padrao();
+        cfg.pasta_recuperacao = Some(pasta.join("recuperacao"));
+        let (mut projeto, _) = ProjetoAberto::novo(modelo::Projeto::novo("Obra"), &cfg);
+        let destino = pasta.join("copia.antes-da-faxina.axarq");
+        let erro = gravar_copia_antes_da_faxina(&mut projeto, &destino)
+            .expect_err("sem nada para desfazer, a cópia não pode ser preparada");
+        let _ = std::fs::remove_dir_all(&pasta);
+        assert!(erro.starts_with("A faxina foi aplicada"), "{erro}");
+        assert!(
+            erro.contains("cópia de segurança não foi gravada"),
+            "{erro}"
+        );
+        assert!(erro.contains("segue aplicada na memória"), "{erro}");
+        assert!(!destino.exists());
     }
 }

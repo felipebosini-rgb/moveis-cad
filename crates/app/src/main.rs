@@ -82,6 +82,7 @@ mod saida_disco;
 mod simplificacao_ui;
 mod tabelas_disco;
 mod teclado;
+mod tipo_de_arquivo;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -91,6 +92,7 @@ use std::time::{Duration, Instant};
 use crate::importacao_ui::{AchadoTela, Pedido, TelaArquivoNaoAbre, TelaDeImportacao};
 use crate::projeto_aberto::ProjetoAberto;
 use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDoCampo, Foco, foco_da_aba, rotear};
+use crate::tipo_de_arquivo::{Rota, TipoDeArquivo};
 use editor::bandejas::{self, TipoSelecao};
 use editor::exemplo::projeto_de_exemplo_com_obra;
 use editor::{
@@ -827,39 +829,69 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
 /// ao Slint enquanto o diálogo está aberto (no Linux o `rfd` o roda numa thread própria e acorda
 /// o executor ao terminar), então a janela continua a repintar e a responder. Como o estado só é
 /// emprestado depois do `await`, não há empréstimo aberto durante o diálogo.
-async fn escolher_modelo() -> Option<PathBuf> {
+///
+/// O "Trazer arquivo para este projeto": os formatos do Abrir, menos o projeto (ver
+/// `tipo_de_arquivo::aplicar_filtros`).
+async fn escolher_arquivo_para_trazer() -> Option<PathBuf> {
     // Só nas compilações de teste: sob Xvfb não há diálogo de arquivo do sistema.
     if cfg!(debug_assertions)
         && let Some(c) = std::env::var_os("AXIORDOS_TESTE_MODELO").filter(|v| !v.is_empty())
     {
         return Some(PathBuf::from(c));
     }
-    // O .skp entra no filtro só com a feature `skp` (o leitor de .skp, ver `Cargo.toml`).
-    // "FBX" em maiúsculo: o filtro do GTK diferencia maiúsculas fora do Windows, e arquivos
-    // vindos do Windows costumam ter a extensão em maiúsculo. A detecção já ignora o caso.
-    let mut extensoes = vec![
-        "glb", "gltf", "obj", "dae", "3ds", "fbx", "FBX", "ifc", "IFC", "ifczip", "IFCZIP",
-    ];
-    if cfg!(feature = "skp") {
-        extensoes.extend(["skp", "SKP"]);
-    }
-    rfd::AsyncFileDialog::new()
-        .set_title("Importar modelo 3D ou IFC")
-        .add_filter("Modelos 3D e IFC", extensoes.as_slice())
+    let dialogo = rfd::AsyncFileDialog::new().set_title("Trazer arquivo para este projeto");
+    tipo_de_arquivo::aplicar_filtros(dialogo, false)
         .pick_file()
         .await
         .map(|arquivo| arquivo.path().to_path_buf())
+}
+
+/// "Trazer arquivo para este projeto": o arquivo escolhido (pela extensão) vai para a tela de
+/// importação dele, no projeto aberto. Um `.axarq` não entra num projeto: é o Abrir.
+fn trazer_para_o_projeto(app: &Janela, e: &mut Estado, caminho: PathBuf) {
+    if tipo_de_arquivo::skp_sem_leitor(&caminho, cfg!(feature = "skp")) {
+        e.projeto.sessao.definir_mensagem(
+            "Este programa foi compilado sem o leitor de .skp: não dá para trazer este arquivo.",
+        );
+    } else {
+        match tipo_de_arquivo::tipo_do_arquivo(&caminho) {
+            Some(TipoDeArquivo::Projeto) => e.projeto.sessao.definir_mensagem(
+                "Um projeto (.axarq) não entra em outro: abra-o com Arquivo > Abrir.",
+            ),
+            Some(tipo) => comecar_importacao(app, e, caminho, tipo),
+            None => {
+                let nome = caminho
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                e.projeto.sessao.definir_mensagem(format!(
+                    "Não sei trazer «{nome}»: os formatos são modelos 3D, IFC e plantas (DWG, DXF)."
+                ));
+            }
+        }
+    }
+    redesenhar(app, e);
+}
+
+/// Começa a importação de `caminho` (já reconhecido como `tipo`) no projeto aberto: a tela certa
+/// para cada formato. Nada entra no projeto antes de a pessoa confirmar a tela.
+pub(crate) fn comecar_importacao(
+    app: &Janela,
+    e: &mut Estado,
+    caminho: PathBuf,
+    tipo: TipoDeArquivo,
+) {
+    match tipo_de_arquivo::rota_de_importacao(tipo) {
+        Some(Rota::Modelo3d) => abrir_importacao(app, e, caminho),
+        Some(Rota::Ifc) => ifc_ui::comecar(app, e, caminho),
+        Some(Rota::Planta) => conferir_planta_ui::comecar(app, e, caminho),
+        None => {}
+    }
 }
 
 /// Lê o modelo do arquivo `caminho`, mede e abre a tela de importação. **Nada entra no
 /// projeto** até a pessoa confirmar a tela: um erro de leitura (ou do arquivo) vai para a barra
 /// de status e a tela não abre.
 fn abrir_importacao(app: &Janela, e: &mut Estado, caminho: PathBuf) {
-    // Um IFC não é modelo 3D: tem a própria tela (níveis, o que entra e o que muda).
-    if ifc_ui::e_ifc(&caminho) {
-        ifc_ui::comecar(app, e, caminho);
-        return;
-    }
     // A leitura e a medição rodam numa thread de trabalho (ver `importacao_fundo`): a janela segue
     // respondendo, e o tique abre a tela de importação quando a leitura termina. Os limites de
     // espessura de chapa vêm do padrão construtivo da sessão (`Sessao::padrao_da_empresa`).
@@ -2090,45 +2122,20 @@ fn main() {
         redesenhar(&app, e);
     });
     // O diálogo de arquivo roda no executor do Slint, fora de qualquer empréstimo do estado
-    // (ver `escolher_modelo`). Enquanto um diálogo de arquivo está aberto, ou uma importação está
-    // sendo lida em segundo plano, outro pedido é ignorado.
+    // (ver `escolher_arquivo_para_trazer`). Enquanto um diálogo de arquivo está aberto, ou uma
+    // importação ou abertura está em curso, outro pedido é ignorado.
     {
         let ctx = ctx.clone();
-        {
-            let ctx = ctx.clone();
-            app.on_importar_planta(move || {
-                if ctx
-                    .com_estado(|e| {
-                        e.projeto.sessao.somente_leitura()
-                            || e.dialogo.is_some()
-                            || e.planta_dwg.ocupado()
-                    })
-                    .unwrap_or(true)
-                    || ctx.ocupado.replace(true)
-                {
-                    return;
-                }
-                let ctx2 = ctx.clone();
-                let lancado = slint::spawn_local(async move {
-                    let escolhido = conferir_planta_ui::escolher_arquivo_planta().await;
-                    ctx2.ocupado.set(false);
-                    if let (Some(caminho), Some(app)) = (escolhido, ctx2.app.upgrade()) {
-                        conferir_planta_ui::comecar(&app, &mut ctx2.estado.borrow_mut(), caminho);
-                    }
-                });
-                if lancado.is_err() {
-                    ctx.ocupado.set(false);
-                }
-            });
-        }
-        app.on_importar(move || {
+        app.on_trazer_arquivo(move || {
             if ctx
                 .com_estado(|e| {
-                    e.dialogo.is_some()
+                    e.projeto.sessao.somente_leitura()
+                        || e.dialogo.is_some()
                         || e.importacao.is_some()
                         || e.leitura_em_curso.is_some()
                         || e.abertura_em_curso.is_some()
                         || e.ifc.ocupado()
+                        || e.planta_dwg.ocupado()
                 })
                 .unwrap_or(true)
                 || ctx.ocupado.replace(true)
@@ -2137,14 +2144,14 @@ fn main() {
             }
             let ctx2 = ctx.clone();
             let lancado = slint::spawn_local(async move {
-                let escolhido = escolher_modelo().await;
+                let escolhido = escolher_arquivo_para_trazer().await;
                 ctx2.ocupado.set(false);
                 if let (Some(caminho), Some(app)) = (escolhido, ctx2.app.upgrade()) {
-                    abrir_importacao(&app, &mut ctx2.estado.borrow_mut(), caminho);
+                    trazer_para_o_projeto(&app, &mut ctx2.estado.borrow_mut(), caminho);
                 }
             });
             if lancado.is_err() {
-                // Sem laço de eventos não há diálogo: nada a fazer, e o botão volta a valer.
+                // Sem laço de eventos não há diálogo: nada a fazer, e o item volta a valer.
                 ctx.ocupado.set(false);
             }
         });
@@ -2221,6 +2228,12 @@ fn main() {
     // livre de diálogos.
     if let Some(caminho) = arquivo_ui::arquivo_da_linha_de_comando(std::env::args_os()) {
         arquivo_ui::pedir(&ctx, arquivo_ui::Depois::Abrir(caminho));
+    }
+
+    // Só em compilações de teste: `AXIORDOS_TESTE_ABRIR=1` pede o Abrir sem clicar (o arquivo vem
+    // de `AXIORDOS_TESTE_ARQUIVO`, como no diálogo sob Xvfb).
+    if cfg!(debug_assertions) && std::env::var_os("AXIORDOS_TESTE_ABRIR").is_some() {
+        arquivo_ui::pedir_abrir(&ctx);
     }
 
     // Recuperação de projetos que nunca foram gravados e que uma queda deixou para trás.

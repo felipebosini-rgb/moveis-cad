@@ -570,7 +570,7 @@ fn agir(
 }
 
 /// Abre o diálogo do sistema para escolher a pasta de destino, sem travar o laço de eventos
-/// (ver `escolher_modelo` em `main.rs`). Nas compilações de teste, `AXIORDOS_TESTE_PASTA`
+/// (ver `escolher_arquivo_para_trazer` em `main.rs`). Nas compilações de teste, `AXIORDOS_TESTE_PASTA`
 /// responde no lugar do diálogo.
 async fn escolher_destino() -> Option<PathBuf> {
     if cfg!(debug_assertions)

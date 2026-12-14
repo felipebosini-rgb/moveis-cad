@@ -4,7 +4,7 @@
 //! desfazer). A conta dos textos é pura e testada aqui; a conversão e a aplicação são do `editor`.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -51,14 +51,6 @@ pub struct Textos {
     pub avisos: String,
     pub pode_importar: bool,
     pub mensagem: String,
-}
-
-/// É um arquivo que a importação de IFC lê (pela extensão, sem diferenciar maiúsculas)?
-pub fn e_ifc(caminho: &Path) -> bool {
-    caminho
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("ifc") || e.eq_ignore_ascii_case("ifczip"))
 }
 
 /// Os textos da tela para `conversao` (já filtrada pelos níveis escolhidos) e a comparação com o
@@ -312,14 +304,6 @@ fn espelhar(app: &Janela, e: &Estado) {
 #[cfg(test)]
 mod testes {
     use super::*;
-
-    #[test]
-    fn reconhece_ifc_e_ifczip_sem_diferenciar_maiusculas() {
-        assert!(e_ifc(Path::new("casa.ifc")));
-        assert!(e_ifc(Path::new("CASA.IFCZIP")));
-        assert!(!e_ifc(Path::new("projeto.axarq")));
-        assert!(!e_ifc(Path::new("sem_extensao")));
-    }
 
     #[test]
     fn lista_por_tipo_diz_nenhum_quando_vazia() {

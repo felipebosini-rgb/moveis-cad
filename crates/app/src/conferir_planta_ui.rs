@@ -43,17 +43,6 @@ struct TelaPlantaAberta {
     aguardando_confirmacao_duvidas: bool,
 }
 
-/// Abre o diálogo assíncrono do sistema para escolher um `.dwg` ou `.dxf` sem segurar empréstimo
-/// do estado da janela.
-pub async fn escolher_arquivo_planta() -> Option<PathBuf> {
-    rfd::AsyncFileDialog::new()
-        .set_title("Importar planta arquitetônica (DWG/DXF)")
-        .add_filter("Plantas CAD (DWG, DXF)", &["dwg", "dxf", "DWG", "DXF"])
-        .pick_file()
-        .await
-        .map(|h| h.path().to_path_buf())
-}
-
 /// Inicia a leitura em segundo plano de `caminho` (DWG ou DXF).
 pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
     let nome = caminho

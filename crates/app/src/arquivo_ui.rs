@@ -22,6 +22,7 @@ use crate::projeto_aberto::{
     quantos, recuperacoes_sem_arquivo_esperando, texto_da_data, texto_de_quem, texto_do_aviso,
     texto_do_dono, texto_ha,
 };
+use crate::tipo_de_arquivo::{self, TipoDeArquivo};
 use crate::{Estado, Janela, redesenhar};
 
 /// De quanto em quanto tempo o tique roda.
@@ -31,7 +32,10 @@ pub const TIQUE: Duration = Duration::from_millis(250);
 #[derive(Debug)]
 pub enum Depois {
     Novo,
+    /// Um `.axarq`: abre o projeto.
     Abrir(PathBuf),
+    /// Um arquivo de modelo, IFC ou planta: projeto novo com ele (ver `novo_com_arquivo`).
+    NovoCom(PathBuf, TipoDeArquivo),
     Fechar,
     Sair,
 }
@@ -136,14 +140,12 @@ fn caminho_de_teste(variavel: &str) -> Option<PathBuf> {
     }
 }
 
-async fn escolher_projeto_para_abrir() -> Option<PathBuf> {
+async fn escolher_arquivo_para_abrir() -> Option<PathBuf> {
     if let Some(c) = caminho_de_teste("AXIORDOS_TESTE_ARQUIVO") {
         return Some(c);
     }
-    rfd::AsyncFileDialog::new()
-        .set_title("Abrir projeto ou IFC")
-        .add_filter("Projeto Axiordos Arq", &[EXTENSAO])
-        .add_filter("IFC", &["ifc", "ifczip", "IFC", "IFCZIP"])
+    let dialogo = rfd::AsyncFileDialog::new().set_title("Abrir projeto ou arquivo");
+    tipo_de_arquivo::aplicar_filtros(dialogo, true)
         .pick_file()
         .await
         .map(|a| a.path().to_path_buf())
@@ -238,6 +240,8 @@ pub fn arquivo_da_linha_de_comando(args: impl Iterator<Item = OsString>) -> Opti
 }
 
 /// Abrir: primeiro escolhe o arquivo; só depois pergunta sobre as alterações do projeto atual.
+/// O `.axarq` abre o projeto; os outros formatos (modelo 3D, IFC, planta) abrem um projeto novo
+/// com o arquivo.
 pub fn pedir_abrir(ctx: &Ctx) {
     if ctx
         .com(|_, e| e.dialogo.is_some() || e.abertura_em_curso.is_some())
@@ -248,25 +252,68 @@ pub fn pedir_abrir(ctx: &Ctx) {
     }
     let ctx2 = ctx.clone();
     let lancado = slint::spawn_local(async move {
-        let escolhido = escolher_projeto_para_abrir().await;
+        let escolhido = escolher_arquivo_para_abrir().await;
         ctx2.ocupado.set(false);
-        // Um IFC aberto por aqui entra no projeto atual, como na importação (o .axarq abre o projeto).
-        match escolhido {
-            Some(caminho) if crate::ifc_ui::e_ifc(&caminho) => {
-                ctx2.com_estado_e_janela(|app, e| {
-                    if !e.ifc.ocupado() && e.importacao.is_none() && e.leitura_em_curso.is_none() {
-                        crate::ifc_ui::comecar(app, e, caminho);
-                    }
-                });
-            }
-            Some(caminho) => pedir(&ctx2, Depois::Abrir(caminho)),
-            None => {}
+        if let Some(caminho) = escolhido {
+            abrir_escolhido(&ctx2, caminho);
         }
     });
     if lancado.is_err() {
         ctx.ocupado.set(false);
     }
 }
+
+/// O que o Abrir faz com o arquivo escolhido: `.axarq` abre o projeto; um modelo, IFC ou planta
+/// vai a `Depois::NovoCom` (que pergunta pelas alterações e cria o projeto novo). Um formato que o
+/// programa não lê, ou um `.skp` sem o leitor, só diz isso na barra de status.
+fn abrir_escolhido(ctx: &Ctx, caminho: PathBuf) {
+    if tipo_de_arquivo::skp_sem_leitor(&caminho, cfg!(feature = "skp")) {
+        dizer_na_barra(
+            ctx,
+            "Este programa foi compilado sem o leitor de .skp: não dá para abrir este arquivo.",
+        );
+        return;
+    }
+    match tipo_de_arquivo::tipo_do_arquivo(&caminho) {
+        Some(TipoDeArquivo::Projeto) => pedir(ctx, Depois::Abrir(caminho)),
+        Some(tipo) => {
+            // Trocar o projeto por baixo de uma importação em curso a deixaria sem o projeto.
+            if ctx.com_estado(importacao_em_curso).unwrap_or(true) {
+                dizer_na_barra(ctx, TEXTO_IMPORTACAO_EM_CURSO);
+                return;
+            }
+            pedir(ctx, Depois::NovoCom(caminho, tipo));
+        }
+        None => dizer_na_barra(
+            ctx,
+            &format!(
+                "Não sei abrir «{}»: os formatos são o projeto (.axarq), modelos 3D, IFC e plantas (DWG, DXF).",
+                nome_do(&caminho)
+            ),
+        ),
+    }
+}
+
+/// Escreve `texto` na barra de status (sem mexer no projeto).
+fn dizer_na_barra(ctx: &Ctx, texto: &str) {
+    ctx.com_estado_e_janela(|app, e| {
+        e.projeto.sessao.definir_mensagem(texto);
+        redesenhar(app, e);
+    });
+}
+
+/// Há uma importação de modelo, IFC ou planta aberta ou lendo em segundo plano. Enquanto há, o
+/// projeto atual não pode ser trocado (a leitura é dele).
+pub fn importacao_em_curso(e: &Estado) -> bool {
+    e.importacao.is_some()
+        || e.leitura_em_curso.is_some()
+        || e.ifc.ocupado()
+        || e.planta_dwg.ocupado()
+}
+
+/// A barra de status quando há uma importação em curso e a pessoa pede outro projeto.
+const TEXTO_IMPORTACAO_EM_CURSO: &str =
+    "Termine ou cancele a importação em curso antes de abrir outro arquivo.";
 
 /// Ctrl+S e o item Salvar.
 pub fn pedir_salvar(ctx: &Ctx) {
@@ -380,6 +427,7 @@ fn continuar(app: &Janela, e: &mut Estado, depois: Depois, descartar: bool) {
             substituir(app, e, novo, descartar, aviso.into_iter().collect());
         }
         Depois::Abrir(caminho) => abrir_caminho(app, e, &caminho, descartar),
+        Depois::NovoCom(caminho, tipo) => novo_com_arquivo(app, e, caminho, tipo, descartar),
         Depois::Sair => {
             e.prancha
                 .gravar_tabelas_pendentes(&mut e.projeto.sessao, true);
@@ -439,6 +487,37 @@ pub fn substituir(
     e.ultimo_clique = None;
     e.caixa_inicio = None;
     crate::redesenhar(app, e);
+}
+
+/// O nome do projeto novo que traz um arquivo: o nome do arquivo sem a extensão.
+pub fn nome_do_projeto_novo(caminho: &Path) -> String {
+    caminho
+        .file_stem()
+        .map(|n| n.to_string_lossy().trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Sem título".to_string())
+}
+
+/// Um modelo, IFC ou planta escolhido no Abrir: troca o projeto atual por um projeto novo, com o
+/// nome do arquivo, e começa a tela de importação dele. Nada entra no projeto antes de a pessoa
+/// confirmar essa tela.
+fn novo_com_arquivo(
+    app: &Janela,
+    e: &mut Estado,
+    caminho: PathBuf,
+    tipo: TipoDeArquivo,
+    descartar: bool,
+) {
+    // Entre a escolha e a resposta do "Salvar alterações?" uma importação pode ter começado.
+    if importacao_em_curso(e) {
+        e.faixa = TEXTO_IMPORTACAO_EM_CURSO.into();
+        redesenhar(app, e);
+        return;
+    }
+    let nome = nome_do_projeto_novo(&caminho);
+    let (novo, aviso) = ProjetoAberto::novo(modelo::Projeto::novo(nome), &e.cfg);
+    substituir(app, e, novo, descartar, aviso.into_iter().collect());
+    crate::comecar_importacao(app, e, caminho, tipo);
 }
 
 fn abrir_caminho(app: &Janela, e: &mut Estado, caminho: &Path, descartar: bool) {
@@ -1189,11 +1268,14 @@ fn dialogo_mensagem(titulo: &str, texto: &str, detalhe: &str) -> DialogoAtivo {
 }
 
 pub fn dialogo_salvar_alteracoes(p: &ProjetoAberto, depois: Depois) -> DialogoAtivo {
-    let o_que = match depois {
-        Depois::Sair => "Antes de sair",
-        Depois::Abrir(_) => "Antes de abrir outro projeto",
-        Depois::Novo => "Antes de começar um projeto novo",
-        Depois::Fechar => "Antes de fechar o projeto",
+    let o_que = match &depois {
+        Depois::Sair => "Antes de sair".to_string(),
+        Depois::Abrir(_) => "Antes de abrir outro projeto".to_string(),
+        Depois::NovoCom(caminho, _) => {
+            format!("Antes de abrir «{}» num projeto novo", nome_do(caminho))
+        }
+        Depois::Novo => "Antes de começar um projeto novo".to_string(),
+        Depois::Fechar => "Antes de fechar o projeto".to_string(),
     };
     DialogoAtivo {
         titulo: "Salvar alterações?".into(),
@@ -1465,6 +1547,16 @@ mod testes {
 
     fn linha(args: &[&str]) -> Option<PathBuf> {
         arquivo_da_linha_de_comando(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn o_projeto_novo_leva_o_nome_do_arquivo_sem_extensao() {
+        let n = |t: &str| nome_do_projeto_novo(Path::new(t));
+        assert_eq!(n("/p/sintetica.dxf"), "sintetica");
+        assert_eq!(n("/p/Obra Ação.skp"), "Obra Ação");
+        assert_eq!(n("/p/planta.final.dwg"), "planta.final");
+        assert_eq!(n("/p/OBJ.OBJ"), "OBJ");
+        assert_eq!(n(""), "Sem título");
     }
 
     #[test]

@@ -123,6 +123,8 @@ pub fn reconhecer_paredes(
         a_local: usize,
         b_local: usize,
         espessura: f64,
+        /// Grupo de espessura (ver `grupos_de_espessura`), para ordenar sem fronteira fixa.
+        grupo: usize,
         sobreposicao: f64,
         ov0: f64,
         ov1: f64,
@@ -207,6 +209,7 @@ pub fn reconhecer_paredes(
                 a_local,
                 b_local,
                 espessura,
+                grupo: 0,
                 sobreposicao,
                 ov0,
                 ov1,
@@ -221,16 +224,19 @@ pub fn reconhecer_paredes(
         }
     }
 
-    // Ordenação determinística: menor espessura primeiro (face real vs parede distante),
-    // depois maior sobreposição, depois índices locais. A espessura entra em faixas de 2 mm
-    // (espessuras na mesma faixa empatam). Comparar a faixa, e não "diferença <= 2 mm", deixa
-    // a ordem total: com a janela de empate, o comparador não era transitivo e o `sort_by`
-    // podia entrar em pânico (PR 107a B1).
+    // Ordenação determinística: menor grupo de espessura primeiro (face real vs parede
+    // distante), depois maior sobreposição, depois índices locais. Os grupos vêm de
+    // `grupos_de_espessura` (X5): uma ordem total, sem fronteira fixa entre espessuras vizinhas.
+    let espessuras: Vec<f64> = candidatos_par.iter().map(|c| c.espessura).collect();
+    for (c, g) in candidatos_par
+        .iter_mut()
+        .zip(grupos_de_espessura(&espessuras))
+    {
+        c.grupo = g;
+    }
     candidatos_par.sort_by(|x, y| {
-        let faixa_x = (x.espessura / 2.0).floor();
-        let faixa_y = (y.espessura / 2.0).floor();
-        faixa_x
-            .total_cmp(&faixa_y)
+        x.grupo
+            .cmp(&y.grupo)
             .then_with(|| y.sobreposicao.total_cmp(&x.sobreposicao))
             .then_with(|| x.a_local.cmp(&y.a_local))
             .then_with(|| x.b_local.cmp(&y.b_local))
@@ -880,6 +886,62 @@ fn sobreposicao_angular(a0: f64, va: f64, b0: f64, vb: f64) -> f64 {
         }
     }
     total.min(360.0)
+}
+
+/// Grupo de cada espessura (X5). As espessuras são encadeadas em ordem crescente e um grupo novo
+/// começa quando o salto para a anterior passa de 2 mm. Assim não há fronteira fixa (140, 150,
+/// 200 mm...): 149,999999 e 150,000001 ficam no mesmo grupo, e espessuras que se encadeiam
+/// (140, 141,5, 143) também. Os índices de empate desempatam por ordem crescente.
+fn grupos_de_espessura(espessuras: &[f64]) -> Vec<usize> {
+    let mut ordem: Vec<usize> = (0..espessuras.len()).collect();
+    ordem.sort_by(|&x, &y| espessuras[x].total_cmp(&espessuras[y]).then(x.cmp(&y)));
+    let mut grupos = vec![0usize; espessuras.len()];
+    let mut grupo = 0usize;
+    let mut anterior: Option<f64> = None;
+    for &k in &ordem {
+        if let Some(a) = anterior
+            && espessuras[k] - a > 2.0
+        {
+            grupo += 1;
+        }
+        grupos[k] = grupo;
+        anterior = Some(espessuras[k]);
+    }
+    grupos
+}
+
+#[cfg(test)]
+mod testes_de_grupos_de_espessura {
+    use super::grupos_de_espessura;
+
+    #[test]
+    fn ruido_de_ponto_flutuante_nao_separa_a_espessura_de_150() {
+        let g = grupos_de_espessura(&[149.999999, 150.000001]);
+        assert_eq!(g[0], g[1]);
+    }
+
+    #[test]
+    fn espessuras_que_se_encadeiam_ficam_no_mesmo_grupo() {
+        let g = grupos_de_espessura(&[140.0, 143.0, 141.5]);
+        assert_eq!(g[0], g[2]);
+        assert_eq!(g[2], g[1]);
+    }
+
+    #[test]
+    fn salto_maior_que_2_mm_abre_grupo_novo() {
+        let g = grupos_de_espessura(&[140.0, 143.5, 150.0]);
+        assert_ne!(g[0], g[1]);
+        assert_ne!(g[1], g[2]);
+    }
+
+    #[test]
+    fn a_ordem_de_entrada_nao_muda_os_grupos() {
+        let g1 = grupos_de_espessura(&[100.0, 101.0, 250.0]);
+        let g2 = grupos_de_espessura(&[250.0, 101.0, 100.0]);
+        assert_eq!(g1[0], g2[2]);
+        assert_eq!(g1[1], g2[1]);
+        assert_eq!(g1[2], g2[0]);
+    }
 }
 
 /// Menor distância entre dois segmentos (zero quando se cruzam).

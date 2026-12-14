@@ -28,6 +28,9 @@ mod acervo_teste;
 mod acervo_ui;
 mod arquivo_ui;
 #[cfg(test)]
+#[path = "../build_icone.rs"]
+mod build_icone;
+#[cfg(test)]
 mod cabideiro_teste;
 #[cfg(test)]
 mod capturas_canto_teste;
@@ -43,6 +46,8 @@ mod exportacao_ui;
 mod faxina_projeto_ui;
 mod formato;
 mod gaveteiro_ui;
+#[cfg(test)]
+mod icone_teste;
 mod ifc_ui;
 mod imagem_ui;
 mod importacao_fundo;

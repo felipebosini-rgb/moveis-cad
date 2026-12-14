@@ -2389,4 +2389,28 @@ f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\
             assert!((i32::from(canal) - 128).abs() <= 1, "canal {canal}");
         }
     }
+
+    /// R4: "Remover pontos perdidos" nunca apaga o bloco inteiro e não marca como aplicada uma
+    /// remoção que não tirou nada. Testa a função direto, com caixas que forçam cada caso.
+    #[test]
+    fn remover_pontos_b17_recusa_apagar_o_bloco_e_remocao_sem_pontos() {
+        let obj = b"o C\nv 0 0 0\nv 100 0 0\nv 0 100 0\nf 1 2 3\n";
+        let mut s = crate::Sessao::nova();
+        let imp = s
+            .preparar_importacao(obj, "tri.obj", &importador::recursos::SemRecursos)
+            .expect("preparar");
+        let cena = imp.cena_corrigida().clone();
+        // Caixa longe da geometria: o único triângulo fica de fora, e sairia (apagaria o bloco).
+        let longe = [1e12, 1e12, 1e12, 1e12 + 1.0, 1e12 + 1.0, 1e12 + 1.0];
+        assert!(matches!(
+            remover_pontos_perdidos(&cena, longe, None),
+            Err(ErroImportar::PontosPerdidosApagariamOBloco)
+        ));
+        // Caixa que pega tudo: nenhum ponto sai, e a remoção é recusada (não vira "Aplicar").
+        let tudo = [-1e9, -1e9, -1e9, 1e9, 1e9, 1e9];
+        assert!(matches!(
+            remover_pontos_perdidos(&cena, tudo, None),
+            Err(ErroImportar::PontosPerdidosNaoRemovidos)
+        ));
+    }
 }

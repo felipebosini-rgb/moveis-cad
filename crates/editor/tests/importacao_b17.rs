@@ -60,10 +60,11 @@ fn b17_depois_do_b07_nao_apaga_o_bloco_inteiro() {
     imp.responder_decisao(pos, true)
         .expect("remover pontos perdidos");
     let restantes = triangulos_visiveis(imp.cena());
-    assert!(
-        restantes >= 800,
-        "o B17 apagou o bloco (o corpo principal tinha 800 triângulos e sobrou {restantes})"
+    assert_eq!(
+        restantes, 800,
+        "o corpo principal tem 800 triângulos: sobrou {restantes} (menos apagou o bloco, mais não tirou o ponto)"
     );
+    assert!(imp.precisa_guardar_original());
 }
 
 /// Quantos triângulos a importação mostra quando a pessoa responde `remover` à decisão B17.

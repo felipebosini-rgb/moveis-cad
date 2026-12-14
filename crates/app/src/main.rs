@@ -622,6 +622,12 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
     let (dx, dy) = (pos.0 - e.cursor.0, pos.1 - e.cursor.1);
     e.cursor = pos;
     let tem_botao = e.botoes.esquerdo || e.botoes.meio || e.botoes.direito;
+    if e.projeto.sessao.arrastando_alca_corte() {
+        if e.projeto.sessao.atualizar_arrasto_alca_corte(pos) {
+            redesenhar(app, e);
+        }
+        return;
+    }
     if tem_botao && (dx != 0.0 || dy != 0.0) {
         let botoes = e.botoes;
         let acao = e.projeto.sessao.arrastar_camera(botoes, mods, dx, dy);
@@ -693,6 +699,10 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
     e.caixa_inicio = None;
     e.decoracao_pressionada = None;
     e.arrasto_decoracao_cancelado = false;
+    // A alça do plano de corte tem prioridade: pegá-la não seleciona nem arrasta a câmera.
+    if botao == 0 && e.projeto.sessao.iniciar_arrasto_alca_corte(pos) {
+        return;
+    }
     if botao == 0 {
         let id = id_sob_o_cursor(e, pos);
         e.decoracao_pressionada = e.projeto.sessao.decoracao_arrastavel_no_id(id);
@@ -718,6 +728,11 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
         1 => e.botoes.meio = false,
         2 => e.botoes.direito = false,
         _ => return,
+    }
+    if botao == 0 && e.projeto.sessao.arrastando_alca_corte() {
+        e.projeto.sessao.encerrar_arrasto_alca_corte();
+        redesenhar(app, e);
+        return;
     }
     if botao == 0 {
         e.decoracao_pressionada = None;
@@ -2103,6 +2118,10 @@ fn main() {
     });
     ligar!(on_alternar_corte, |app, e| {
         e.projeto.sessao.alternar_corte_3d();
+        redesenhar(&app, e);
+    });
+    ligar!(on_inverter_corte, |app, e| {
+        e.projeto.sessao.inverter_corte_3d();
         redesenhar(&app, e);
     });
     ligar!(on_definir_altura_corte, |app, e, texto| {

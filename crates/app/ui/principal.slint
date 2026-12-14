@@ -338,6 +338,7 @@ export component Janela inherits Window {
     callback enquadrar-selecao();
     callback escolher-modo(int);
     callback alternar-corte();
+    callback inverter-corte();
     callback definir-altura-corte(string);
     // Realista: soma horas à hora do sol / graus ao norte do projeto.
     callback ajustar-hora(float);
@@ -659,6 +660,11 @@ export component Janela inherits Window {
                         ItemMenu {
                             texto: root.corte-ligado ? "Desligar corte 3D" : "Ligar corte 3D";
                             ativado => { root.alternar-corte(); }
+                        }
+                        ItemMenu {
+                            texto: "Inverter lado do corte";
+                            habilitado: root.corte-ligado;
+                            ativado => { root.inverter-corte(); }
                         }
                         SeparadorMenu {}
                         ItemMenu {

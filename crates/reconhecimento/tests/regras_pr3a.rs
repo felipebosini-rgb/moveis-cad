@@ -1322,6 +1322,85 @@ fn m10_referencia_entra_convertida_para_mm() {
     assert!((maior_x - 5075.0).abs() < 1.0, "maior x {maior_x}");
 }
 
+/// X3: confirmar o valor de uma altura tira a marca "A DEFINIR" do objeto, e só ela (a origem
+/// "Reconhecido do DWG" fica). Confirmar de novo não faz nada. O registro volta no histórico.
+#[test]
+fn x3_confirmar_valor_tira_a_marca_do_objeto() {
+    use modelo::{
+        Ambiente, ETIQUETA_A_DEFINIR_ALTURA, Etiqueta, Fase, LadoReferencia, Nivel, Parede,
+        PontoPlanta, Projeto,
+    };
+    use reconhecimento::{CampoAConfirmar, confirmar_campo_a_definir};
+    let mut projeto = Projeto::novo("X3");
+    let mut parede_id = None;
+    projeto
+        .transacao("montar", |tx| {
+            let marca = tx.inserir(Etiqueta {
+                nome: ETIQUETA_A_DEFINIR_ALTURA.to_owned(),
+                cor: [230, 126, 34],
+                visivel: false,
+            });
+            let origem = tx.inserir(Etiqueta {
+                nome: "Reconhecido do DWG".to_owned(),
+                cor: [0, 0, 0],
+                visivel: false,
+            });
+            let nivel = tx.inserir(Nivel {
+                nome: "Térreo".to_owned(),
+                elevacao: 0.0,
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: Vec::new(),
+            });
+            let ambiente = tx.inserir(Ambiente {
+                nome: "Estar".to_owned(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: Some(nivel),
+                etiquetas: Vec::new(),
+                codigo: 0,
+            });
+            parede_id = Some(tx.inserir(Parede {
+                ambiente,
+                nivel: Some(nivel),
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                fim: PontoPlanta::novo(4000.0, 0.0),
+                espessura: 150.0,
+                altura: 2700.0,
+                lado_referencia: LadoReferencia::Centro,
+                material_face_esquerda: None,
+                material_face_direita: None,
+                fase: Fase::Existente,
+                etiquetas: vec![marca, origem],
+            }));
+            Ok(())
+        })
+        .expect("montar");
+    let id = parede_id.expect("parede");
+    let registro = confirmar_campo_a_definir(&mut projeto, CampoAConfirmar::AlturaDaParede(id))
+        .expect("confirmar")
+        .expect("havia a marca");
+    let parede = projeto.paredes().obter(id).expect("parede");
+    assert!(!projeto.campo_a_definir(&parede.etiquetas, ETIQUETA_A_DEFINIR_ALTURA));
+    assert_eq!(parede.etiquetas.len(), 1, "fica só a origem");
+    assert!(
+        confirmar_campo_a_definir(&mut projeto, CampoAConfirmar::AlturaDaParede(id))
+            .expect("de novo")
+            .is_none()
+    );
+    // O registro desfaz a confirmação: a marca volta ao objeto.
+    let mut historico = modelo::Historico::novo(10);
+    historico.registrar(registro);
+    assert!(
+        historico
+            .desfazer(&mut projeto)
+            .expect("desfazer")
+            .is_some()
+    );
+    let parede = projeto.paredes().obter(id).expect("parede");
+    assert!(projeto.campo_a_definir(&parede.etiquetas, ETIQUETA_A_DEFINIR_ALTURA));
+}
+
 /// R2 (guarda): parede cruzada no meio do vão continua bloqueando o vão.
 #[test]
 fn r2_parede_cruzada_no_meio_do_vao_bloqueia() {

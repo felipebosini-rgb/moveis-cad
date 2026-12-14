@@ -87,6 +87,80 @@ pub struct EstadoConferenciaPlanta {
     pub nome_ambiente: String,
 }
 
+/// Campo de um objeto do projeto que pode ter a marca "A DEFINIR" (X3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CampoAConfirmar {
+    AlturaDaParede(Id<Parede>),
+    AlturaDaAbertura(Id<Abertura>),
+    PeitorilDaAbertura(Id<Abertura>),
+    PeDireitoDoNivel(Id<Nivel>),
+    PeDireitoDoAmbiente(Id<Ambiente>),
+}
+
+/// X3: o usuário confirmou (ou editou) o valor de um campo "A DEFINIR". A etiqueta dele sai do
+/// objeto numa transação própria, cujo registro (para o histórico desfazer) é devolvido. As outras
+/// etiquetas (origem, por exemplo) ficam. Devolve `None` se o campo já não tinha a marca.
+pub fn confirmar_campo_a_definir(
+    projeto: &mut Projeto,
+    campo: CampoAConfirmar,
+) -> Result<Option<modelo::Registro>, Erro> {
+    let marca = match campo {
+        CampoAConfirmar::AlturaDaParede(_) | CampoAConfirmar::AlturaDaAbertura(_) => {
+            ETIQUETA_A_DEFINIR_ALTURA
+        }
+        CampoAConfirmar::PeitorilDaAbertura(_) => ETIQUETA_A_DEFINIR_PEITORIL,
+        CampoAConfirmar::PeDireitoDoNivel(_) | CampoAConfirmar::PeDireitoDoAmbiente(_) => {
+            ETIQUETA_A_DEFINIR_PE_DIREITO
+        }
+    };
+    let etiquetas_do_objeto = match campo {
+        CampoAConfirmar::AlturaDaParede(id) => {
+            projeto.paredes().obter(id).map(|x| x.etiquetas.clone())
+        }
+        CampoAConfirmar::AlturaDaAbertura(id) | CampoAConfirmar::PeitorilDaAbertura(id) => {
+            projeto.aberturas().obter(id).map(|x| x.etiquetas.clone())
+        }
+        CampoAConfirmar::PeDireitoDoNivel(id) => {
+            projeto.niveis().obter(id).map(|x| x.etiquetas.clone())
+        }
+        CampoAConfirmar::PeDireitoDoAmbiente(id) => {
+            projeto.ambientes().obter(id).map(|x| x.etiquetas.clone())
+        }
+    };
+    let Some(etiquetas) = etiquetas_do_objeto else {
+        return Ok(None);
+    };
+    if !projeto.campo_a_definir(&etiquetas, marca) {
+        return Ok(None);
+    }
+    let sai = |tx_projeto: &Projeto, id: &Id<Etiqueta>| {
+        tx_projeto
+            .etiquetas()
+            .obter(*id)
+            .is_some_and(|e| e.nome == marca)
+    };
+    let a_tirar: Vec<Id<Etiqueta>> = etiquetas
+        .iter()
+        .copied()
+        .filter(|id| sai(projeto, id))
+        .collect();
+    let (_, registro) = projeto.transacao("Confirmar valor A DEFINIR", |tx| {
+        let tirar = |lista: &mut Vec<Id<Etiqueta>>| lista.retain(|id| !a_tirar.contains(id));
+        match campo {
+            CampoAConfirmar::AlturaDaParede(id) => tx.alterar(id, |x| tirar(&mut x.etiquetas))?,
+            CampoAConfirmar::AlturaDaAbertura(id) | CampoAConfirmar::PeitorilDaAbertura(id) => {
+                tx.alterar(id, |x| tirar(&mut x.etiquetas))?
+            }
+            CampoAConfirmar::PeDireitoDoNivel(id) => tx.alterar(id, |x| tirar(&mut x.etiquetas))?,
+            CampoAConfirmar::PeDireitoDoAmbiente(id) => {
+                tx.alterar(id, |x| tirar(&mut x.etiquetas))?
+            }
+        }
+        Ok(())
+    })?;
+    Ok(Some(registro))
+}
+
 /// Só vira "Usuario" o valor que mudou (mais de 0,5 mm). Repetir o valor do perfil não apaga a
 /// marca "A DEFINIR" de origem.
 fn mudou(novo: f64, atual: f64) -> bool {

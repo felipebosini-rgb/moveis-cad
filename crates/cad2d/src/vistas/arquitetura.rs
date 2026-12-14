@@ -4,8 +4,8 @@
 //! [`Documento2D`] na mesma ordem, com `Id` derivados estáveis.
 
 use modelo::{
-    Cota, DirecaoCardeal, Forma2D, Id, Nivel, Parede, PontoPlanta, Projeto, TipoAbertura, TipoCota,
-    Uuid, Vetor3D,
+    Cota, DirecaoCardeal, ETIQUETA_A_DEFINIR_COTA, Forma2D, Id, Nivel, Parede, PontoPlanta,
+    Projeto, TipoAbertura, TipoCota, Uuid, Vetor3D,
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
@@ -298,7 +298,13 @@ pub fn gerar_fachada(
                 (x_fim, n.elevacao),
             );
 
-            let texto = format!("{} ({})", n.nome, formatar_cota_nivel(n.elevacao));
+            // N3: cota marcada "A DEFINIR" sai como na planta, sem o número que veio do perfil.
+            let cota_txt = if projeto.campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_COTA) {
+                "A DEFINIR".to_owned()
+            } else {
+                formatar_cota_nivel(n.elevacao)
+            };
+            let texto = format!("{} ({cota_txt})", n.nome);
             let id_t = c.id(id_n.uuid(), "fachada.nivel.texto", idx as u32);
             c.texto(
                 id_t,

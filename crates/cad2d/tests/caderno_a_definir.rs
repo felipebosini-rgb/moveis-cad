@@ -272,3 +272,66 @@ fn b8_nivel_e_patamar_da_escada_a_definir_sao_pendencia() {
     assert!(pends.iter().any(|x| x.campo == "nivel"), "{pends:?}");
     assert!(pends.iter().any(|x| x.campo == "patamar"), "{pends:?}");
 }
+
+/// N3: a fachada escreve "A DEFINIR" no lugar da cota marcada, como a planta; não um número do perfil.
+#[test]
+fn n3_fachada_escreve_a_definir_no_nivel_de_cota_marcada() {
+    use cad2d::vistas::{ParametrosVista, gerar_fachada};
+    use modelo::{DirecaoCardeal, ETIQUETA_A_DEFINIR_COTA};
+    let mut p = Projeto::novo("N3 fachada");
+    p.transacao("montar", |tx| {
+        let cota = tx.inserir(Etiqueta {
+            nome: ETIQUETA_A_DEFINIR_COTA.to_owned(),
+            cor: [230, 126, 34],
+            visivel: false,
+        });
+        let nivel = tx.inserir(Nivel {
+            nome: "Pavimento 2".to_owned(),
+            elevacao: 2800.0,
+            pe_direito: 2800.0,
+            ordem: 1,
+            etiquetas: vec![cota],
+        });
+        let ambiente = tx.inserir(Ambiente {
+            nome: "Estar".to_owned(),
+            pe_direito: 2800.0,
+            ordem: 0,
+            nivel: Some(nivel),
+            etiquetas: Vec::new(),
+            codigo: 0,
+        });
+        tx.inserir(Parede {
+            ambiente,
+            nivel: Some(nivel),
+            inicio: PontoPlanta::novo(0.0, 0.0),
+            fim: PontoPlanta::novo(4000.0, 0.0),
+            espessura: 150.0,
+            altura: 2800.0,
+            lado_referencia: LadoReferencia::Centro,
+            material_face_esquerda: None,
+            material_face_direita: None,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        });
+        Ok(())
+    })
+    .expect("montar");
+    let fachada = gerar_fachada(&p, DirecaoCardeal::Norte, &ParametrosVista::default());
+    let textos: Vec<String> = fachada
+        .documento
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) => Some(t.valor.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        textos.iter().any(|t| t == "Pavimento 2 (A DEFINIR)"),
+        "a fachada escreve A DEFINIR para a cota marcada: {textos:?}"
+    );
+    assert!(
+        !textos.iter().any(|t| t.contains("+2,80")),
+        "o número do perfil não aparece na fachada: {textos:?}"
+    );
+}

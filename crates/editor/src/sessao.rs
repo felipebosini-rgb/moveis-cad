@@ -1090,7 +1090,8 @@ impl Sessao {
             return Err("projeto aberto em modo somente leitura".to_string());
         }
         let (resultado, registro) = f(&mut self.projeto).map_err(|e| e.to_string())?;
-        self.historico.registrar(registro);
+        // O passo entra como qualquer outro já aplicado: versão, fila do arquivo e desfazer.
+        self.registrar_passo(registro);
         self.invalidar_cena();
         Ok(resultado)
     }

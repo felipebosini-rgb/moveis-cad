@@ -567,11 +567,19 @@ pub fn ligar(ctx: &Ctx) {
     {
         let confirmar = modo == "inserir";
         let em_l = modo == "abrir_l";
+        // `=abrir_f<N>`: abre o diálogo já na família N (capturas das famílias com nomes longos).
+        let familia = modo
+            .to_str()
+            .and_then(|m| m.strip_prefix("abrir_f"))
+            .and_then(|n| n.parse::<usize>().ok());
         // As larguras B e C ficam no global do Slint: limpa-as como a janela de verdade faz ao abrir.
         ui.set_largura_b_texto("".into());
         ui.set_largura_c_texto("".into());
         mudar(ctx, |e| {
             e.insercao.abrir(e.catalogo.catalogo());
+            if let Some(f) = familia {
+                e.insercao.escolher_familia(f);
+            }
             if em_l
                 && let Some(i) = PontoDePartida::TODOS
                     .iter()

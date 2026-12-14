@@ -149,6 +149,44 @@ component EntradaDimensao inherits Rectangle {
     }
 }
 
+// Botão de escolha do diálogo: o visual do `Botao` de estilo.slint, mas com a largura dividida
+// entre os vizinhos (e não a do texto). Assim as famílias e os pontos de partida cabem no cartão
+// mesmo com nomes longos. O texto quebra em duas linhas e, se ainda não couber, termina em
+// reticências.
+component BotaoEscolha inherits Rectangle {
+    in property <string> texto;
+    in property <bool> ativo: false;
+    in property <length> altura: 44px;
+    callback clicado();
+    horizontal-stretch: 1;
+    min-width: 0;
+    height: root.altura;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.ativo ? Paleta.petroleo : Paleta.borda-forte;
+    background: root.ativo ? Paleta.petroleo : (area.has-hover ? Paleta.hover : Paleta.papel);
+    accessible-role: button;
+    accessible-label: root.texto;
+    Text {
+        x: 6px;
+        width: parent.width - 12px;
+        height: parent.height;
+        text: root.texto;
+        font-family: Paleta.sans;
+        font-size: 13px;
+        font-weight: 500;
+        color: root.ativo ? Paleta.papel : Paleta.texto;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
 export component TelaInserir inherits Dialogo {
     largura: 660px;
     altura: 960px;
@@ -178,93 +216,105 @@ export component TelaInserir inherits Dialogo {
                 color: Paleta.texto-suave;
                 wrap: word-wrap;
             }
-            RotuloGrupo { text: "FAMÍLIA"; font-size: 11px; }
-            HorizontalLayout {
-                spacing: 8px;
-                for nome[i] in InserirUi.familias: Botao {
-                    texto: nome;
-                    altura: 32px;
-                    ativo: i == InserirUi.familia;
-                    clicado => { InserirUi.escolher-familia(i); }
-                }
-            }
-            RotuloGrupo { text: "PONTO DE PARTIDA"; font-size: 11px; }
-            // 3 linhas de 4 = até 12 pontos, os da família escolhida (a maior têm 7: a Cozinha e a
-            // Cozinha em L, cada uma com 7 pontos).
-            // Casa sem ponto fica invisível e não lê o índice fora da lista.
-            for linha in 3: HorizontalLayout {
-                spacing: 8px;
-                for coluna in 4: Botao {
-                    property <int> casa: linha * 4 + coluna;
-                    visible: casa < InserirUi.partidas.length;
-                    texto: casa < InserirUi.partidas.length ? InserirUi.partidas[casa] : "";
-                    altura: 36px;
-                    ativo: casa < InserirUi.partidas.length && InserirUi.partidas-indices[casa] == InserirUi.partida;
-                    clicado => {
-                        if (casa < InserirUi.partidas.length) {
-                            InserirUi.escolher-partida(InserirUi.partidas-indices[casa]);
-                        }
-                    }
-                }
-            }
-            RotuloGrupo { text: "NOME (OPCIONAL)"; font-size: 11px; }
-            Rectangle {
-                height: 38px;
-                border-radius: 6px;
-                border-width: 1px;
-                border-color: nome-entrada.has-focus ? Paleta.petroleo : Paleta.borda;
-                background: Paleta.campo;
-                nome-entrada := TextInput {
-                    x: 10px;
-                    width: parent.width - 20px;
-                    height: parent.height;
-                    font-family: Paleta.sans;
-                    font-size: 14px;
-                    color: Paleta.texto;
-                    vertical-alignment: center;
-                    single-line: true;
-                    edited => { InserirUi.nome-editado(self.text); }
-                }
-                Text {
-                    visible: nome-entrada.text == "";
-                    x: 10px;
-                    text: "Em branco usa o nome do ponto de partida";
-                    font-family: Paleta.sans;
-                    font-size: 13px;
-                    color: Paleta.rotulo;
-                    vertical-alignment: center;
-                }
-            }
-            RotuloGrupo { text: "MEDIDAS EM MM (OPCIONAIS)"; font-size: 11px; }
-            HorizontalLayout {
-                spacing: 8px;
-                largura := EntradaDimensao { rotulo: InserirUi.rotulo-largura; }
-                altura := EntradaDimensao { rotulo: InserirUi.rotulo-altura; }
-                profundidade := EntradaDimensao { rotulo: "Profundidade"; }
-            }
-            // As larguras dos trechos B e C: só nos pontos em L e U. Com `if` o campo sai da
-            // linha (um `visible: false` ainda ocuparia o lugar); no L, o espaço do C fica vazio.
-            if InserirUi.trechos > 1 : HorizontalLayout {
-                spacing: 8px;
-                EntradaDimensao { rotulo: "Largura B"; valor <=> InserirUi.largura-b-texto; }
-                if InserirUi.trechos > 2 : EntradaDimensao { rotulo: "Largura C"; valor <=> InserirUi.largura-c-texto; }
-                if InserirUi.trechos == 2 : Rectangle { horizontal-stretch: 2; }
-            }
-            if InserirUi.referencia != "": Botao {
-                texto: "Usar a fita menos " + InserirUi.referencia-folga + " mm de folga: largura " + InserirUi.referencia + " mm";
-                altura: 32px;
-                clicado => { largura.preencher(InserirUi.referencia); }
-            }
-            RotuloGrupo { text: "MATERIAIS E FERRAGENS DO CATÁLOGO"; font-size: 11px; }
+            // Tudo o que a pessoa escolhe ou digita fica nesta rolagem; o título, a explicação, a
+            // mensagem de erro e os botões Cancelar/Inserir ficam sempre à vista. A folga à direita
+            // (padding-right) deixa a barra de rolagem fora das setas ‹ ›.
             ScrollView {
                 vertical-stretch: 1;
                 min-height: 90px;
                 horizontal-scrollbar-policy: always-off;
                 VerticalLayout {
-                    spacing: 2px;
-                    for campo[i] in InserirUi.campos: LinhaDeCampo {
-                        campo: campo;
-                        indice: i;
+                    width: parent.width;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    RotuloGrupo { text: "FAMÍLIA"; font-size: 11px; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        for nome[i] in InserirUi.familias: BotaoEscolha {
+                            texto: nome;
+                            altura: 36px;
+                            ativo: i == InserirUi.familia;
+                            clicado => { InserirUi.escolher-familia(i); }
+                        }
+                    }
+                    RotuloGrupo { text: "PONTO DE PARTIDA"; font-size: 11px; }
+                    // Grade de 3 colunas de larguras iguais, com ceil(pontos / 3) linhas. A casa vazia
+                    // da última linha fica invisível, mas ocupa o lugar (as colunas seguem iguais), e
+                    // não lê o índice fora da lista.
+                    VerticalLayout {
+                        spacing: 8px;
+                        for linha in (InserirUi.partidas.length + 2) / 3: HorizontalLayout {
+                            spacing: 8px;
+                            for coluna in 3: BotaoEscolha {
+                                property <int> casa: linha * 3 + coluna;
+                                visible: casa < InserirUi.partidas.length;
+                                texto: casa < InserirUi.partidas.length ? InserirUi.partidas[casa] : "";
+                                altura: 44px;
+                                ativo: casa < InserirUi.partidas.length && InserirUi.partidas-indices[casa] == InserirUi.partida;
+                                clicado => {
+                                    if (casa < InserirUi.partidas.length) {
+                                        InserirUi.escolher-partida(InserirUi.partidas-indices[casa]);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    RotuloGrupo { text: "NOME (OPCIONAL)"; font-size: 11px; }
+                    Rectangle {
+                        height: 38px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: nome-entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+                        background: Paleta.campo;
+                        nome-entrada := TextInput {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            font-family: Paleta.sans;
+                            font-size: 14px;
+                            color: Paleta.texto;
+                            vertical-alignment: center;
+                            single-line: true;
+                            edited => { InserirUi.nome-editado(self.text); }
+                        }
+                        Text {
+                            visible: nome-entrada.text == "";
+                            x: 10px;
+                            text: "Em branco usa o nome do ponto de partida";
+                            font-family: Paleta.sans;
+                            font-size: 13px;
+                            color: Paleta.rotulo;
+                            vertical-alignment: center;
+                        }
+                    }
+                    RotuloGrupo { text: "MEDIDAS EM MM (OPCIONAIS)"; font-size: 11px; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        largura := EntradaDimensao { rotulo: InserirUi.rotulo-largura; }
+                        altura := EntradaDimensao { rotulo: InserirUi.rotulo-altura; }
+                        profundidade := EntradaDimensao { rotulo: "Profundidade"; }
+                    }
+                    // As larguras dos trechos B e C: só nos pontos em L e U. Com `if` o campo sai da
+                    // linha (um `visible: false` ainda ocuparia o lugar); no L, o espaço do C fica vazio.
+                    if InserirUi.trechos > 1 : HorizontalLayout {
+                        spacing: 8px;
+                        EntradaDimensao { rotulo: "Largura B"; valor <=> InserirUi.largura-b-texto; }
+                        if InserirUi.trechos > 2 : EntradaDimensao { rotulo: "Largura C"; valor <=> InserirUi.largura-c-texto; }
+                        if InserirUi.trechos == 2 : Rectangle { horizontal-stretch: 2; }
+                    }
+                    if InserirUi.referencia != "": Botao {
+                        texto: "Usar a fita menos " + InserirUi.referencia-folga + " mm de folga: largura " + InserirUi.referencia + " mm";
+                        altura: 32px;
+                        clicado => { largura.preencher(InserirUi.referencia); }
+                    }
+                    RotuloGrupo { text: "MATERIAIS E FERRAGENS DO CATÁLOGO"; font-size: 11px; }
+                    // Os campos do catálogo seguem direto no rolável (sem rolagem própria).
+                    VerticalLayout {
+                        spacing: 2px;
+                        for campo[i] in InserirUi.campos: LinhaDeCampo {
+                            campo: campo;
+                            indice: i;
+                        }
                     }
                 }
             }

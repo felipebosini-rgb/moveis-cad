@@ -22,6 +22,7 @@ use modelo::{Alteracao, Historico, Id, PadraoConstrutivo, Projeto, Recurso, Regi
 use vista3d::matematica::{Caixa3, V3, somar as add_ou};
 use vista3d::{
     CameraVista, CenaVista, ChaveCena, Linha3d, ModoVista, PlanoDeCorte, ReferenciaObjeto,
+    acrescentar_pisos_e_forros,
 };
 
 use crate::abas::AreaDeVistas;
@@ -1190,7 +1191,12 @@ impl Sessao {
         &mut self,
         modo: crate::configuracao::ModoDeTrabalho,
     ) -> &Configuracao {
+        let mudou = self.configuracao.modo_de_trabalho() != modo;
         self.configuracao.escolher_modo_de_trabalho(modo);
+        if mudou {
+            // Piso e forro entram ou saem da cena conforme o modo: a cena montada não serve mais.
+            self.invalidar_cena();
+        }
         &self.configuracao
     }
 
@@ -1403,6 +1409,12 @@ impl Sessao {
                 &self.imagens,
                 &mut self.chaves_das_texturas,
             );
+            // Piso e forro são objetos da arquitetura: só o modo Arquitetura os mostra.
+            if self.configuracao.modo_de_trabalho()
+                == crate::configuracao::ModoDeTrabalho::Arquitetura
+            {
+                acrescentar_pisos_e_forros(&mut cena, &self.projeto);
+            }
             cena.acrescentar_ferragens(
                 &self.projeto,
                 &crate::edicao_movel::ferragens_para_cena(&self.projeto),

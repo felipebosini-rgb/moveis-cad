@@ -18,7 +18,6 @@ const LADO_MARCADOR_MM: f64 = 80.0;
 
 /// Acrescenta todas as coberturas e escadas do projeto à cena 3D (lajes são geradas em `cena.rs`).
 pub(crate) fn acrescentar_objetos_de_obra(cena: &mut CenaVista, projeto: &Projeto) {
-    acrescentar_pisos_e_forros(cena, projeto);
     acrescentar_pontos(cena, projeto);
     if !projeto.coberturas().is_empty() {
         let ap_cobertura =
@@ -88,7 +87,9 @@ const COR_FORRO: [u8; 4] = [246, 245, 241, 255];
 /// do piso/forro, quando tem). A cota do nível é o piso acabado: o piso fica abaixo dela, com a
 /// espessura dele. O forro vai da altura dele (medida do piso do nível) para cima. Espessura zero
 /// não tem volume e não se desenha.
-fn acrescentar_pisos_e_forros(cena: &mut CenaVista, projeto: &Projeto) {
+/// Acrescenta à cena os pisos e forros do projeto. Fica fora de `CenaVista::montar` de propósito:
+/// só o modo Arquitetura os mostra, e quem monta a cena decide.
+pub fn acrescentar_pisos_e_forros(cena: &mut CenaVista, projeto: &Projeto) {
     if !projeto.pisos().is_empty() {
         let ap = cena.adicionar_aparencia(Aparencia::opaca("Piso", [196, 184, 166], 0.80, 0.0));
         for (id, piso) in projeto.pisos().iter() {
@@ -622,6 +623,8 @@ fn somar(a: V3, b: V3) -> V3 {
 mod testes_pisos_e_forros {
     use modelo::{Comodo, Fase, Forro, Nivel, Piso, PontoPlanta, Projeto};
 
+    use super::acrescentar_pisos_e_forros;
+
     use crate::cena::CenasImportadas;
     use crate::cena::{CenaVista, ReferenciaObjeto};
 
@@ -695,7 +698,8 @@ mod testes_pisos_e_forros {
             })
             .unwrap();
 
-        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let mut cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        acrescentar_pisos_e_forros(&mut cena, &projeto);
         let obj_piso = cena
             .objetos
             .iter()

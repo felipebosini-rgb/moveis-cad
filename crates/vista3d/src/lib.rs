@@ -39,6 +39,7 @@ pub mod maquete;
 pub mod matematica;
 pub mod montagem;
 mod obra;
+pub use obra::acrescentar_pisos_e_forros;
 pub mod quarentena;
 pub mod realista;
 pub mod simplificacao;

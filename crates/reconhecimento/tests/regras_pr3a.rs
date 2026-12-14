@@ -503,6 +503,28 @@ fn i8_votacao_com_60_por_cento_vale_sem_aviso() {
     );
 }
 
+/// R4: desenho em metros sem INSUNITS, com as cotas sobrescritas em metros ("5,00"): a razão é 1 e
+/// mm, cm e m leem igual, então a votação é ambígua. O palpite vem da estimativa anterior (texto
+/// menor que 50 é metros), com UNIDADE_INCERTA, e as paredes não podem sumir.
+#[test]
+fn r4_metros_com_texto_em_metros_nao_perde_as_paredes() {
+    use reconhecimento::CodigoAviso;
+    let mut d = doc(0);
+    sala(&mut d, 5.0, 4.0, 0.15);
+    d.modelo
+        .push(cota_txt(0.0, -0.3, 5.0, -0.3, 5.0, 0.0, "5,00"));
+    d.modelo
+        .push(cota_txt(-0.3, 0.0, -0.3, 4.0, 4.0, 90.0, "4,00"));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert!(
+        prop.avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::UnidadeIncerta)
+    );
+    assert_eq!(prop.unidade_usada, 1000.0);
+    assert_eq!(prop.paredes.len(), 4, "{:?}", prop.paredes.len());
+}
+
 fn cota_txt(
     x1: f64,
     y1: f64,

@@ -386,3 +386,84 @@ fn i7_cota_nas_faces_divergente_marca_a_parede() {
                 .contains(&reconhecimento::CodigoDeMotivo::CotaDoDwgDiferente)
     }));
 }
+
+/// I8: desenho em cm sem INSUNITS, com as cotas escritas em cm (o costume): a razão é 1 e a
+/// unidade não se decide pelas cotas. A aplicação assume mm, mas com o aviso UNIDADE_INCERTA, e
+/// todos os itens ficam como dúvida (não há parede falsa de 15 mm "certa").
+#[test]
+fn i8_cm_com_cotas_em_cm_avisa_unidade_incerta() {
+    use reconhecimento::CodigoAviso;
+    let mut d = doc(0);
+    sala(&mut d, 500.0, 400.0, 15.0);
+    d.modelo
+        .push(cota_txt(0.0, -60.0, 500.0, -60.0, 500.0, 0.0, "500"));
+    d.modelo
+        .push(cota_txt(-60.0, 0.0, -60.0, 400.0, 400.0, 90.0, "400"));
+    d.modelo
+        .push(cota_txt(0.0, 460.0, 250.0, 460.0, 250.0, 0.0, "250"));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert!(
+        prop.avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::UnidadeIncerta)
+    );
+    assert_eq!(prop.unidade_usada, 1.0);
+    assert!(
+        prop.paredes
+            .iter()
+            .all(|w| w.certeza == reconhecimento::Certeza::Duvida)
+    );
+}
+
+/// I8: desenho em cm com cotas escritas em mm (a razão é 10): a unidade é cm, sem aviso, e as
+/// paredes de 15 cm saem com 150 mm.
+#[test]
+fn i8_cm_com_cotas_em_mm_decide_cm_sem_aviso() {
+    use reconhecimento::CodigoAviso;
+    let mut d = doc(0);
+    sala(&mut d, 500.0, 400.0, 15.0);
+    d.modelo
+        .push(cota_txt(0.0, -60.0, 500.0, -60.0, 5000.0, 0.0, "5000"));
+    d.modelo
+        .push(cota_txt(-60.0, 0.0, -60.0, 400.0, 4000.0, 90.0, "4000"));
+    d.modelo
+        .push(cota_txt(0.0, 460.0, 250.0, 460.0, 2500.0, 0.0, "2500"));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.unidade_usada, 10.0);
+    assert!(
+        !prop
+            .avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::UnidadeIncerta)
+    );
+    assert!(
+        prop.paredes
+            .iter()
+            .all(|w| (w.espessura - 150.0).abs() < 1.0),
+        "{:?}",
+        prop.paredes.iter().map(|w| w.espessura).collect::<Vec<_>>()
+    );
+}
+
+fn cota_txt(
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    medida: f64,
+    rotacao: f64,
+    texto: &str,
+) -> Entidade2D {
+    Entidade2D::com_propriedades(
+        Forma2D::Cota(modelo::Cota {
+            tipo: modelo::TipoCota::Linear,
+            ponto13: Vetor3D::novo(x1, y1, 0.0),
+            ponto14: Vetor3D::novo(x2, y2, 0.0),
+            medida,
+            rotacao,
+            texto: texto.to_string(),
+            ..modelo::Cota::default()
+        }),
+        props("COTAS"),
+    )
+}

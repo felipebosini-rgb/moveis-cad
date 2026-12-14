@@ -394,8 +394,8 @@ fn detectar_unidade(
         _ => {}
     }
 
-    // Tenta inferir a partir de cotas lineares/alinhadas comparando medida numérica escrita
-    // (ou valor da cota) com a distância geométrica entre ponto13 e ponto14.
+    // PRE-01: razão entre o valor escrito na cota e a distância geométrica entre ponto13 e
+    // ponto14. Só a cota com texto numérico vota (sem texto, a cota não vota).
     let mut razoes = Vec::new();
     for ent in entidades {
         if let Forma2D::Cota(c) = &ent.forma
@@ -404,45 +404,46 @@ fn detectar_unidade(
             let dx = c.ponto14.x - c.ponto13.x;
             let dy = c.ponto14.y - c.ponto13.y;
             let dist = dx.hypot(dy);
-            if dist > 1e-6 && dist.is_finite() {
-                if let Some(val) = extrair_numero_cota(&c.texto)
-                    && val > 1e-6
-                {
-                    // Se o texto tem decimal (ex.: 3,50 m), assumimos metros->mm ou mm direto
-                    let em_mm = if val < 50.0 { val * 1000.0 } else { val };
-                    razoes.push(em_mm / dist);
-                } else if c.medida > 1e-6 && c.medida.is_finite() {
-                    // Se medida está em metros (<50), cm (50..500) ou mm (>500)
-                    let razao = c.medida / dist;
-                    if (razao - 1.0).abs() < 0.05 {
-                        if dist < 25.0 {
-                            razoes.push(1000.0);
-                        } else if dist < 600.0 {
-                            razoes.push(10.0);
-                        } else {
-                            razoes.push(1.0);
-                        }
-                    }
-                }
+            if dist > 1e-6
+                && dist.is_finite()
+                && let Some(val) = extrair_numero_cota(&c.texto)
+                && val > 1e-6
+                && val.is_finite()
+            {
+                razoes.push(val / dist);
             }
         }
     }
 
-    if !razoes.is_empty() {
-        for candidato in [1.0_f64, 10.0, 1000.0] {
+    // Um fator f (1, 10 ou 1000) é aceito quando a razão bate com ele, ±2%, em pelo menos 60%
+    // das cotas que votam. A razão `r` é `f / u`, onde `u` é a unidade do texto (mm, cm ou m):
+    // por isso um mesmo voto pode ser lido de mais de um jeito. Se mais de um fator for aceito,
+    // a unidade é incerta (aviso e `Duvida` em tudo).
+    let aceitos: Vec<f64> = [1.0_f64, 10.0, 1000.0]
+        .into_iter()
+        .filter(|&f| {
+            if razoes.is_empty() {
+                return false;
+            }
             let batem = razoes
                 .iter()
-                .filter(|&&r| ((r - candidato) / candidato).abs() <= 0.02)
+                .filter(|&&r| {
+                    [1.0_f64, 10.0, 1000.0]
+                        .iter()
+                        .any(|&u| ((r - f / u) / (f / u)).abs() <= 0.02)
+                })
                 .count();
-            if (batem as f64) / (razoes.len() as f64) >= 0.60 {
-                return (candidato, false);
-            }
-        }
+            (batem as f64) / (razoes.len() as f64) >= 0.60
+        })
+        .collect();
+    if let [unico] = aceitos.as_slice() {
+        return (*unico, false);
     }
 
     avisos.push(Aviso {
         codigo: CodigoAviso::UnidadeIncerta,
-        mensagem: "unidade do desenho não informada; assumindo milímetros".to_string(),
+        mensagem: "unidade do desenho não informada e as cotas não decidem; assumindo milímetros"
+            .to_string(),
         contagem: None,
         comprimento_total_mm: None,
     });

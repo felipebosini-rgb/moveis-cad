@@ -45,6 +45,9 @@ pub enum ErroFaxina {
     Projeto(modelo::Erro),
     /// Erro ao gravar a cópia de segurança ou o projeto limpo no disco.
     Gravacao(String),
+    /// O projeto mudou (edição, desfazer ou refazer) depois que o plano foi calculado: o plano
+    /// não é aplicado, para não sobrescrever a mudança. Nada foi alterado.
+    ProjetoMudou,
 }
 
 impl std::fmt::Display for ErroFaxina {
@@ -64,6 +67,9 @@ impl std::fmt::Display for ErroFaxina {
             }
             ErroFaxina::Projeto(e) => write!(f, "o projeto recusou a faxina: {e}"),
             ErroFaxina::Gravacao(motivo) => write!(f, "erro ao salvar a faxina: {motivo}"),
+            ErroFaxina::ProjetoMudou => f.write_str(
+                "o projeto mudou enquanto a faxina calculava (edição, desfazer ou refazer); nada foi alterado: rode a faxina de novo",
+            ),
         }
     }
 }
@@ -271,6 +277,30 @@ pub fn caminho_copia_seguranca(caminho_original: &Path) -> PathBuf {
     pasta.join(format!("{base}.antes-da-faxina.axarq"))
 }
 
+/// Caminho livre para a cópia de segurança: `<nome>.antes-da-faxina.axarq` e, se já existir, a
+/// numeração `<nome>.antes-da-faxina-2.axarq`, `-3`, ... Nunca sobrescreve a cópia de uma faxina
+/// anterior.
+pub fn caminho_copia_seguranca_livre(caminho_original: &Path) -> PathBuf {
+    let base = caminho_copia_seguranca(caminho_original);
+    if !base.exists() {
+        return base;
+    }
+    let pasta = base.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = base
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("projeto")
+        .to_owned();
+    let mut n = 2usize;
+    loop {
+        let candidato = pasta.join(format!("{stem}-{n}.axarq"));
+        if !candidato.exists() {
+            return candidato;
+        }
+        n += 1;
+    }
+}
+
 /// Estima o que a faxina vai fazer e quanto deve economizar (com as regras padrão), sem alterar o
 /// projeto.
 pub fn estimar_faxina(sessao: &Sessao) -> EstimativaDaFaxina {
@@ -408,6 +438,8 @@ pub fn estimar_faxina_com_regras(sessao: &Sessao, regras: &RegrasDeInspecao) -> 
 /// sem segurar `&mut Sessao` e garantindo cancelamento sem alterações parciais).
 pub struct SnapshotDaFaxina {
     bytes_antes: u64,
+    /// Versão do projeto no momento do instantâneo (ver [`Sessao::versao_do_projeto`]).
+    versao_do_projeto: u64,
     regras: RegrasDeInspecao,
     grupos: Vec<GrupoDeFaxina>,
 }
@@ -441,6 +473,8 @@ struct ObjetoNoSnapshot {
 /// única transação atômica.
 pub struct PlanoDaFaxina {
     bytes_antes: u64,
+    /// Versão do projeto em que o plano foi calculado; a aplicação recusa se ela mudou.
+    versao_do_projeto: u64,
     novos_recursos: Vec<NovoRecursoLimpo>,
     atualizacoes_objetos: Vec<AtualizacaoDeObjeto>,
     laudos_novos: BTreeMap<String, Vec<u8>>,
@@ -545,6 +579,7 @@ pub fn preparar_snapshot_faxina(
 
     Ok(SnapshotDaFaxina {
         bytes_antes: estimativa.bytes_atuais,
+        versao_do_projeto: sessao.versao_do_projeto(),
         regras,
         grupos,
     })
@@ -561,6 +596,7 @@ pub fn calcular_plano_faxina(
     }
 
     let total_grupos = snapshot.grupos.len();
+    let versao_do_projeto = snapshot.versao_do_projeto;
     let mut novos_recursos_por_hash: BTreeMap<String, NovoRecursoLimpo> = BTreeMap::new();
     let mut atualizacoes_objetos = Vec::new();
     let mut laudos_novos: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -810,6 +846,7 @@ pub fn calcular_plano_faxina(
 
     Ok(PlanoDaFaxina {
         bytes_antes: snapshot.bytes_antes,
+        versao_do_projeto,
         novos_recursos: novos_recursos_por_hash.into_values().collect(),
         atualizacoes_objetos,
         laudos_novos,
@@ -828,6 +865,9 @@ pub fn aplicar_plano_faxina(
 ) -> Result<RelatorioDaFaxina, ErroFaxina> {
     if sessao.somente_leitura() {
         return Err(ErroFaxina::SomenteLeitura);
+    }
+    if sessao.versao_do_projeto() != plano.versao_do_projeto {
+        return Err(ErroFaxina::ProjetoMudou);
     }
 
     let imagens_catalogo_antes: BTreeSet<Id<Recurso>> =

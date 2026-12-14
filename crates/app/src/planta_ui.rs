@@ -799,6 +799,19 @@ mod testes {
             let p = e.preparar(&mut s, 0, (1000, 700), 1.0);
             assert_eq!(OpcaoDeVista::de(&s.planta().que_mostrar()), *o);
             assert_eq!(p.rotulos.opcao, i as i32);
+            // O projeto de exemplo não tem cômodo no nível implícito: forro e paginação de piso
+            // ficam na tela com o aviso do motivo (B5), em vez de desenhar uma folha vazia.
+            if matches!(
+                o,
+                OpcaoDeVista::PlantaDeForro | OpcaoDeVista::PaginacaoDePiso
+            ) {
+                assert!(
+                    p.rotulos.aviso.contains("cômodos"),
+                    "{o:?}: {:?}",
+                    p.rotulos.aviso
+                );
+                continue;
+            }
             if *o != OpcaoDeVista::DesenhoLivre {
                 assert!(
                     p.cena.estatica.iter().any(|c| !c.segmentos.is_empty()),
@@ -1193,7 +1206,8 @@ mod testes {
         let mut s = sessao();
         let mut e = EstadoDaPlanta::default();
         let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
-        e.escolher_vista(&mut s, 7);
+        // A posição vem da lista (o Desenho livre foi para o fim com a planta de forro, B5).
+        e.escolher_vista(&mut s, OpcaoDeVista::DesenhoLivre.indice() as i32);
         assert_eq!(
             OpcaoDeVista::de(&s.planta().que_mostrar()),
             OpcaoDeVista::DesenhoLivre

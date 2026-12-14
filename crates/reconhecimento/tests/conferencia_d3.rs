@@ -492,6 +492,37 @@ fn a2_elevacoes_sem_terreo_partem_do_pavimento_de_menor_ordem() {
     assert_eq!(res, vec![(0.0, false), (2800.0, true)]);
 }
 
+/// N4: as elevações empilham só sobre os pavimentos aceitos (e o base). Um pavimento rejeitado no
+/// meio não conta: o de cima fica um pé-direito acima do base, e não dois.
+#[test]
+fn n4_pavimento_rejeitado_no_meio_nao_conta_na_elevacao_do_de_cima() {
+    let mut e = casa_com_escada();
+    e.proposta.escadas.clear();
+    e.estado_escadas.clear();
+    e.proposta.pavimentos = vec![
+        pavimento("Térreo", 0, None),
+        pavimento("Falso", 1, None),
+        pavimento("Cima", 2, None),
+    ];
+    e.estado_pavimentos = vec![
+        EstadoItem::Aceito,
+        EstadoItem::Rejeitado,
+        EstadoItem::Aceito,
+    ];
+    let mut projeto = Projeto::novo("Teste N4");
+    e.aplicar_no_projeto(&mut projeto).expect("aplica");
+    let cima = projeto
+        .niveis()
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.nome == "Cima")
+        .expect("nível de cima");
+    assert_eq!(
+        cima.elevacao, 2800.0,
+        "um pé-direito acima do base: o pavimento rejeitado não sobe o de cima"
+    );
+}
+
 /// B5: a elevação confirmada (ou lida do texto) do Térreo vale para o base, e o de cima conta a
 /// partir dela.
 #[test]

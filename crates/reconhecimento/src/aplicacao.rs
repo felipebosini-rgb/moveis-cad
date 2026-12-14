@@ -583,14 +583,26 @@ impl EstadoConferenciaPlanta {
             .filter(|&i| self.estado_pavimentos.get(i).copied() == Some(EstadoItem::Aceito))
             .collect();
         // I3/A2: elevação de cada pavimento, base incluso (índice = posição em `proposta.pavimentos`).
+        // N4: só os aceitos e a âncora empilham a elevação; um pavimento recusado não sobe o de cima.
         let elevacoes: Vec<(f64, bool)> = {
-            let entradas: Vec<(i32, Option<f64>)> = self
+            let entradas: Vec<(usize, (i32, Option<f64>))> = self
                 .proposta
                 .pavimentos
                 .iter()
-                .map(|p| (p.ordem, p.elevacao))
+                .enumerate()
+                .filter(|(i, _)| {
+                    Some(*i) == ancora
+                        || self.estado_pavimentos.get(*i).copied() == Some(EstadoItem::Aceito)
+                })
+                .map(|(i, p)| (i, (p.ordem, p.elevacao)))
                 .collect();
-            elevacoes_dos_pavimentos(&entradas, elevacao_base, pe_direito_nivel)
+            let valores: Vec<(i32, Option<f64>)> = entradas.iter().map(|(_, v)| *v).collect();
+            let calculadas = elevacoes_dos_pavimentos(&valores, elevacao_base, pe_direito_nivel);
+            let mut res = vec![(elevacao_base, false); self.proposta.pavimentos.len()];
+            for ((i, _), valor) in entradas.iter().zip(calculadas) {
+                res[*i] = valor;
+            }
+            res
         };
 
         let (_, registro) = projeto.transacao("Importar planta (DWG/DXF)", |tx| {

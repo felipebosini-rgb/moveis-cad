@@ -382,6 +382,13 @@ fn contar_linhas_simples(entidades: &[Entidade2D]) -> usize {
 }
 
 /// PRE-01: determina o fator para milímetros.
+///
+/// Com `$INSUNITS` 4, 5 ou 6 a unidade é a do cabeçalho. Com 0 ou outro valor, a votação das
+/// cotas decide quando um fator chega a 60% (ver `votar_unidade`). Se nenhum chega, o palpite é a
+/// estimativa anterior ao I8 (`estimar_unidade_anterior`), sempre com o aviso `UNIDADE_INCERTA`
+/// e os itens como dúvida, para a tela pedir confirmação. Desvio deliberado da especificação
+/// (PRE-01 manda mm sem palpite): sem palpite, um DWG real sem INSUNITS em cm caía para mm e
+/// saía com 61 paredes em vez de 163.
 fn detectar_unidade(
     doc: &Documento2D,
     entidades: &[Entidade2D],
@@ -394,8 +401,53 @@ fn detectar_unidade(
         _ => {}
     }
 
-    // PRE-01: razão entre o valor escrito na cota e a distância geométrica entre ponto13 e
-    // ponto14. Só a cota com texto numérico vota (sem texto, a cota não vota).
+    match votar_unidade(entidades) {
+        // Um fator só: a votação decide.
+        Votacao::Decidida(fator) => (fator, false),
+        // Mais de um fator com 60%: a razão 1 (cm com cotas em cm) não se decide. Mm e aviso.
+        Votacao::Ambigua => {
+            avisos.push(Aviso {
+                codigo: CodigoAviso::UnidadeIncerta,
+                mensagem:
+                    "unidade do desenho não informada e as cotas não decidem; assumindo milímetros"
+                        .to_string(),
+                contagem: None,
+                comprimento_total_mm: None,
+            });
+            (1.0, true)
+        }
+        // Nenhum fator chega a 60%: o palpite é a estimativa anterior, com aviso sempre.
+        Votacao::SemAcordo => {
+            let palpite = estimar_unidade_anterior(entidades);
+            avisos.push(Aviso {
+                codigo: CodigoAviso::UnidadeIncerta,
+                mensagem: format!(
+                    "unidade do desenho não informada e as cotas não chegam a 60% de acordo; palpite de {} pela medida das cotas, confirmar",
+                    nome_da_unidade(palpite)
+                ),
+                contagem: None,
+                comprimento_total_mm: None,
+            });
+            (palpite, true)
+        }
+    }
+}
+
+/// Resultado da votação de PRE-01 pelas cotas com texto numérico.
+enum Votacao {
+    /// Um fator (1, 10 ou 1000) bate em pelo menos 60% dos votos, ±2%.
+    Decidida(f64),
+    /// Mais de um fator chega a 60% (a mesma razão lida de jeitos diferentes).
+    Ambigua,
+    /// Nenhum fator chega a 60% (ou não há cota com texto numérico).
+    SemAcordo,
+}
+
+/// PRE-01, votação: a cota linear ou alinhada com texto numérico vota pela razão entre o valor
+/// escrito e a distância geométrica entre ponto13 e ponto14. Um fator f (1, 10 ou 1000) é aceito
+/// quando a razão bate com `f / u` (±2%), onde `u` é a unidade do texto (mm, cm ou m), em pelo
+/// menos 60% dos votos. Por isso um mesmo voto pode ser lido de mais de um jeito.
+fn votar_unidade(entidades: &[Entidade2D]) -> Votacao {
     let mut razoes = Vec::new();
     for ent in entidades {
         if let Forma2D::Cota(c) = &ent.forma
@@ -414,17 +466,13 @@ fn detectar_unidade(
             }
         }
     }
+    if razoes.is_empty() {
+        return Votacao::SemAcordo;
+    }
 
-    // Um fator f (1, 10 ou 1000) é aceito quando a razão bate com ele, ±2%, em pelo menos 60%
-    // das cotas que votam. A razão `r` é `f / u`, onde `u` é a unidade do texto (mm, cm ou m):
-    // por isso um mesmo voto pode ser lido de mais de um jeito. Se mais de um fator for aceito,
-    // a unidade é incerta (aviso e `Duvida` em tudo).
     let aceitos: Vec<f64> = [1.0_f64, 10.0, 1000.0]
         .into_iter()
         .filter(|&f| {
-            if razoes.is_empty() {
-                return false;
-            }
             let batem = razoes
                 .iter()
                 .filter(|&&r| {
@@ -436,18 +484,69 @@ fn detectar_unidade(
             (batem as f64) / (razoes.len() as f64) >= 0.60
         })
         .collect();
-    if let [unico] = aceitos.as_slice() {
-        return (*unico, false);
+    match aceitos.as_slice() {
+        [] => Votacao::SemAcordo,
+        [unico] => Votacao::Decidida(*unico),
+        _ => Votacao::Ambigua,
+    }
+}
+
+/// Estimativa anterior ao I8, usada só como palpite quando a votação não chega a 60%. Cota com
+/// texto numérico: texto < 50 é lido como metros, o resto como mm, e a razão é com a distância.
+/// Cota sem texto: se a medida que ela mostra bate com a distância (razão 1 ±5%), o tamanho decide:
+/// menos de 25 mm é m, menos de 600 é cm, o resto mm. Vence o primeiro fator de 1, 10 e 1000 com
+/// 60% dos votos (±2%). Sem voto, mm.
+fn estimar_unidade_anterior(entidades: &[Entidade2D]) -> f64 {
+    let mut razoes = Vec::new();
+    for ent in entidades {
+        if let Forma2D::Cota(c) = &ent.forma
+            && matches!(c.tipo, TipoCota::Linear | TipoCota::Alinhada)
+        {
+            let dx = c.ponto14.x - c.ponto13.x;
+            let dy = c.ponto14.y - c.ponto13.y;
+            let dist = dx.hypot(dy);
+            if dist > 1e-6 && dist.is_finite() {
+                if let Some(val) = extrair_numero_cota(&c.texto)
+                    && val > 1e-6
+                {
+                    let em_mm = if val < 50.0 { val * 1000.0 } else { val };
+                    razoes.push(em_mm / dist);
+                } else if c.medida > 1e-6 && c.medida.is_finite() {
+                    let razao = c.medida / dist;
+                    if (razao - 1.0).abs() < 0.05 {
+                        if dist < 25.0 {
+                            razoes.push(1000.0);
+                        } else if dist < 600.0 {
+                            razoes.push(10.0);
+                        } else {
+                            razoes.push(1.0);
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    avisos.push(Aviso {
-        codigo: CodigoAviso::UnidadeIncerta,
-        mensagem: "unidade do desenho não informada e as cotas não decidem; assumindo milímetros"
-            .to_string(),
-        contagem: None,
-        comprimento_total_mm: None,
-    });
-    (1.0, true)
+    for candidato in [1.0_f64, 10.0, 1000.0] {
+        let batem = razoes
+            .iter()
+            .filter(|&&r| ((r - candidato) / candidato).abs() <= 0.02)
+            .count();
+        if !razoes.is_empty() && (batem as f64) / (razoes.len() as f64) >= 0.60 {
+            return candidato;
+        }
+    }
+    1.0
+}
+
+fn nome_da_unidade(fator: f64) -> &'static str {
+    if fator == 10.0 {
+        "centímetros"
+    } else if fator == 1000.0 {
+        "metros"
+    } else {
+        "milímetros"
+    }
 }
 
 pub fn extrair_numero_cota(texto: &str) -> Option<f64> {

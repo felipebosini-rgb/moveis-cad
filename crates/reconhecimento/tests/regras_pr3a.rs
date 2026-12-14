@@ -445,6 +445,59 @@ fn i8_cm_com_cotas_em_mm_decide_cm_sem_aviso() {
     );
 }
 
+/// I8: sem INSUNITS e sem texto numérico nas cotas, a votação não decide. O palpite é a estimativa
+/// anterior (a medida que a cota mostra bate com a distância, e 500 de 500 com tamanho menor que
+/// 600 é cm), então a unidade é cm, com o aviso UNIDADE_INCERTA e os itens como dúvida.
+#[test]
+fn i8_sem_votos_palpite_pela_estimativa_anterior_com_aviso() {
+    use reconhecimento::CodigoAviso;
+    let mut d = doc(0);
+    sala(&mut d, 500.0, 400.0, 15.0);
+    d.modelo.push(cota_em(0.0, -60.0, 500.0, -60.0, 500.0, 0.0));
+    d.modelo
+        .push(cota_em(-60.0, 0.0, -60.0, 400.0, 400.0, 90.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.unidade_usada, 10.0);
+    assert!(
+        prop.avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::UnidadeIncerta)
+    );
+    assert!(
+        prop.paredes
+            .iter()
+            .all(|w| w.certeza == reconhecimento::Certeza::Duvida)
+    );
+    assert!(
+        prop.paredes
+            .iter()
+            .all(|w| (w.espessura - 150.0).abs() < 1.0)
+    );
+}
+
+/// I8: com 60% ou mais dos votos de acordo (2 de 3 cotas com texto em cm, 67%), a votação vale:
+/// a unidade é cm, sem aviso, mesmo que a terceira cota discorde.
+#[test]
+fn i8_votacao_com_60_por_cento_vale_sem_aviso() {
+    use reconhecimento::CodigoAviso;
+    let mut d = doc(0);
+    sala(&mut d, 500.0, 400.0, 15.0);
+    d.modelo
+        .push(cota_txt(0.0, -60.0, 500.0, -60.0, 5000.0, 0.0, "5000"));
+    d.modelo
+        .push(cota_txt(-60.0, 0.0, -60.0, 400.0, 4000.0, 90.0, "4000"));
+    d.modelo
+        .push(cota_txt(0.0, 460.0, 500.0, 460.0, 123.0, 0.0, "123"));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.unidade_usada, 10.0);
+    assert!(
+        !prop
+            .avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::UnidadeIncerta)
+    );
+}
+
 fn cota_txt(
     x1: f64,
     y1: f64,

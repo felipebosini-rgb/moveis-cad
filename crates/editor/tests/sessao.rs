@@ -662,3 +662,25 @@ fn mensagem_da_sessao_some_ao_trocar_de_ferramenta_e_a_dica_volta_ao_rodape() {
     s.tecla_esc();
     assert_eq!(s.status(), "Importado: x.glb");
 }
+
+#[test]
+fn corte_3d_liga_desliga_e_guarda_a_cota_digitada() {
+    let mut s = sessao();
+    assert!(s.corte_3d().is_none());
+    assert_eq!(s.altura_corte_3d(), editor::sessao::ALTURA_CORTE_3D_PADRAO);
+    s.alternar_corte_3d();
+    let plano = s.corte_3d().expect("ligado na cota padrão");
+    assert_eq!(plano.ponto()[2], 1500.0);
+    // Cota digitada com o corte ligado: o plano se move.
+    assert!(s.definir_altura_corte_3d(900.0));
+    assert_eq!(s.corte_3d().unwrap().ponto()[2], 900.0);
+    // Desligado, a cota fica guardada e volta com o corte.
+    s.alternar_corte_3d();
+    assert!(s.corte_3d().is_none());
+    assert_eq!(s.altura_corte_3d(), 900.0);
+    s.alternar_corte_3d();
+    assert_eq!(s.corte_3d().unwrap().ponto()[2], 900.0);
+    // Valor que não é número é recusado e não muda nada.
+    assert!(!s.definir_altura_corte_3d(f64::NAN));
+    assert_eq!(s.altura_corte_3d(), 900.0);
+}

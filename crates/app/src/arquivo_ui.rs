@@ -216,6 +216,10 @@ pub fn pedir(ctx: &Ctx, depois: Depois) {
             e.faixa = TEXTO_ABERTURA_EM_CURSO.into();
             return;
         }
+        if e.faxina_projeto.calculando() {
+            e.faixa = TEXTO_FAXINA_EM_CURSO.into();
+            return;
+        }
         if e.dialogo.is_none() {
             iniciar(app, e, depois);
         }
@@ -226,6 +230,10 @@ pub fn pedir(ctx: &Ctx, depois: Depois) {
 /// curso (o painel modal impede a maior parte, mas o teclado chega antes do painel na pilha).
 const TEXTO_ABERTURA_EM_CURSO: &str =
     "Espere o projeto abrir ou cancele a abertura: o projeto atual segue aberto até lá.";
+
+/// A faixa quando a pessoa pede outro projeto com a faxina calculando (o plano é deste projeto).
+const TEXTO_FAXINA_EM_CURSO: &str =
+    "Espere a faxina terminar ou cancele-a antes de trocar de projeto.";
 
 /// O `.axarq` pedido na linha de comando (`axiordos-arq.exe "C:\...\obra.axarq"`, o comando que a
 /// associação de arquivos usa). `args` é o que o sistema entrega, com o nome do programa na frente:
@@ -244,7 +252,13 @@ pub fn arquivo_da_linha_de_comando(args: impl Iterator<Item = OsString>) -> Opti
 /// com o arquivo.
 pub fn pedir_abrir(ctx: &Ctx) {
     if ctx
-        .com(|_, e| e.dialogo.is_some() || e.abertura_em_curso.is_some())
+        .com(|_, e| {
+            if e.faxina_projeto.calculando() {
+                e.faixa = TEXTO_FAXINA_EM_CURSO.into();
+                return true;
+            }
+            e.dialogo.is_some() || e.abertura_em_curso.is_some()
+        })
         .unwrap_or(true)
         || ctx.ocupado.replace(true)
     {
@@ -464,6 +478,8 @@ pub fn substituir(
     e.trava_perdida_pendente = None;
     // Uma importação lendo em segundo plano era do projeto que está saindo.
     crate::importacao_fundo::abandonar(e);
+    // Idem a faxina calculando: o plano é do projeto que sai.
+    crate::faxina_projeto_ui::abandonar(&mut e.faxina_projeto);
     e.trocas_de_projeto += 1;
     let mut antigo = std::mem::replace(&mut e.projeto, novo);
     if let Err(erro) = antigo.encerrar(descartar) {

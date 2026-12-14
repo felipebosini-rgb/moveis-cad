@@ -13,6 +13,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use acervo::Acervo;
 
@@ -145,6 +146,9 @@ pub enum ErroImportar {
     UnidadeInformadaNoArquivo,
     /// Remover os pontos perdidos apagaria o bloco inteiro: a remoção não foi aplicada.
     PontosPerdidosApagariamOBloco,
+    /// Não achou nenhum ponto perdido para remover (o nó sumiu com a limpeza da cena, ou a caixa
+    /// não pega nada): a decisão não é marcada como aplicada, e nada mudou.
+    PontosPerdidosNaoRemovidos,
     /// O conteúdo da decoração (o modelo e os externos que ele leu) passa do que o arquivo do
     /// projeto aceita por recurso.
     DecoracaoGrande {
@@ -223,6 +227,9 @@ impl std::fmt::Display for ErroImportar {
             ),
             ErroImportar::PontosPerdidosApagariamOBloco => f.write_str(
                 "Remover os pontos perdidos apagaria o bloco inteiro: nada foi removido. Mantenha assim ou revise o bloco.",
+            ),
+            ErroImportar::PontosPerdidosNaoRemovidos => f.write_str(
+                "Não foi possível remover os pontos perdidos: nenhum ponto foi achado no bloco. Nada mudou; a decisão continua pendente.",
             ),
             ErroImportar::DecoracaoGrande {
                 nome,
@@ -657,6 +664,9 @@ pub struct Sessao {
     /// Os mesmos avisos com o id do móvel dono de cada ferragem, para filtrar no painel do móvel.
     avisos_das_ferragens_3d_por_movel: Vec<chapas::forma3d::AvisoFerragem3d>,
     versao_cena: u64,
+    /// Identidade desta sessão, fixa desde a criação e única no processo (ver
+    /// [`Sessao::identidade`]).
+    identidade: u64,
     /// A câmera de antes de abrir a edição do móvel, para devolver ao sair.
     camera_antes_da_edicao: Option<Camera>,
     mensagem: String,
@@ -770,11 +780,15 @@ fn completar_desenhos_das_pranchas(projeto: &mut Projeto) {
     }
 }
 
+/// Próxima identidade de sessão (ver [`Sessao::identidade`]).
+static PROXIMA_IDENTIDADE: AtomicU64 = AtomicU64::new(1);
+
 impl Sessao {
     /// Sessão sobre um projeto pronto (por exemplo, o que o pacote `arquivo` abrir).
     pub fn com_projeto(mut projeto: Projeto) -> Self {
         completar_desenhos_das_pranchas(&mut projeto);
         let mut s = Sessao {
+            identidade: PROXIMA_IDENTIDADE.fetch_add(1, Ordering::Relaxed),
             projeto,
             historico: Historico::default(),
             importadas: BTreeMap::new(),
@@ -2682,6 +2696,13 @@ impl Sessao {
     /// a cena 3D, que [`Sessao::versao_da_cena`] monta).
     pub fn versao_do_projeto(&self) -> u64 {
         self.versao_do_projeto
+    }
+
+    /// A identidade desta sessão: fixa desde a criação e única no processo. Junto com
+    /// [`Sessao::versao_do_projeto`] (que começa em 0 em toda sessão), identifica o projeto de um
+    /// cálculo em segundo plano, como a faxina, para que o plano não seja aplicado em outro projeto.
+    pub fn identidade(&self) -> u64 {
+        self.identidade
     }
 
     /// Há registros na fila ainda não tomados.

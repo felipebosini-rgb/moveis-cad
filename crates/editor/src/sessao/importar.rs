@@ -486,6 +486,8 @@ impl Sessao {
                             falha_exame,
                             quarentena_codigos: quarentena_codigos.clone(),
                             partes_em_quarentena: malha.partes_em_quarentena.clone(),
+                            // A cena guardada já é a corrigida: os índices não mudaram.
+                            mapa_nos: (0..cena_limpa.nos.len()).map(Some).collect(),
                         },
                     });
             }
@@ -988,6 +990,7 @@ impl Sessao {
                             falha_exame: importacao.falha_exame(),
                             quarentena_codigos: importacao.quarentena_codigos().to_vec(),
                             partes_em_quarentena: importacao.partes_em_quarentena().to_vec(),
+                            mapa_nos: importacao.mapa_nos_corrigidos().to_vec(),
                         },
                     });
             }

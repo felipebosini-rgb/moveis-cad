@@ -15,17 +15,50 @@ use crate::{
     ResumoDoLaudo,
 };
 
-/// Fatores que o B06 sugere, na ordem de preferência. O primeiro que leva a maior dimensão para a
-/// faixa plausível (50 a 10 000 mm) vence. `×1000` (metro lido como mm) vem antes de `×10` e
-/// `×25,4`: um guarda-roupa de 2,4 m lido como 2,4 mm vira 2 400 mm, e não 61 mm (×25,4).
-const FATORES_ESCALA_CANDIDATOS: [f64; 6] = [1000.0, 10.0, 25.4, 100.0, 0.1, 0.001];
+/// Menor maior-lado plausível para um móvel, em mm. Abaixo disso o objeto está PEQUENO demais.
+const MENOR_PLAUSIVEL_MM: f64 = 50.0;
+/// Maior maior-lado plausível para um móvel, em mm. Acima disso o objeto está GRANDE demais.
+const MAIOR_PLAUSIVEL_MM: f64 = 10_000.0;
 
-/// Fator de escala que o B06 sugere para um maior lado (em mm, como lido), ou `None` se nenhum
-/// candidato leva o lado para a faixa plausível.
-pub fn fator_de_escala_sugerido(maior_lado_mm: f64) -> Option<f64> {
-    FATORES_ESCALA_CANDIDATOS
-        .into_iter()
-        .find(|&f| (50.0..=10_000.0).contains(&(maior_lado_mm * f)))
+/// Ordem fixa de preferência quando o objeto está PEQUENO demais: metro lido como mm, centímetro
+/// lido como mm, polegada lida como mm e, por último, ×100.
+const ORDEM_SE_PEQUENO: [f64; 4] = [1000.0, 10.0, 25.4, 100.0];
+
+/// Ordem fixa de preferência quando o objeto está GRANDE demais: centímetro lido como metro,
+/// milímetro lido como metro, polegada lida como metro e, por último, ×0,1.
+const ORDEM_SE_GRANDE: [f64; 4] = [0.01, 0.001, 0.0254, 0.1];
+
+/// Lado em que o objeto erra a escala: PEQUENO demais (maior lado abaixo do mínimo do exame) ou
+/// GRANDE demais (acima do máximo). Quem decide é o chamador, com os mesmos limites que disparam
+/// o B06.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesvioDeEscala {
+    Pequeno,
+    Grande,
+}
+
+/// Fator de escala que o B06 sugere para um maior lado (em mm, como lido), ou `None`.
+///
+/// Regra determinística, sem comparar distâncias entre candidatos: percorre a ordem fixa do
+/// `desvio` (`ORDEM_SE_PEQUENO` ou `ORDEM_SE_GRANDE`) e devolve o primeiro fator cujo resultado
+/// cai em 50 a 10 000 mm. Se nenhum cai, `None`.
+///
+/// Alcance real: na faixa de 50 a 10 000 mm, ×1000 e ×10 cobrem todo o trecho de objetos pequenos
+/// com sugestão, e ×0,01 e ×0,001 cobrem o de objetos grandes. Por isso ×25,4 e ×100 (e
+/// ×0,0254 e ×0,1) nunca são escolhidos aqui: ficam na ordem como preferência explícita.
+///
+/// Ambiguidade registrada: polegada e centímetro não se separam pelo valor. Polegada lida como mm
+/// de 94,49 dá 944,9 mm com ×10, e a ordem prefere ×10 (cm). Do mesmo modo, polegada lida como
+/// metro de 39 370 dá 393,7 mm com ×0,01, e a ordem prefere ×0,01 (cm).
+pub fn fator_de_escala_sugerido(maior_lado_mm: f64, desvio: DesvioDeEscala) -> Option<f64> {
+    let ordem: &[f64] = match desvio {
+        DesvioDeEscala::Pequeno => &ORDEM_SE_PEQUENO,
+        DesvioDeEscala::Grande => &ORDEM_SE_GRANDE,
+    };
+    ordem
+        .iter()
+        .copied()
+        .find(|&fator| (MENOR_PLAUSIVEL_MM..=MAIOR_PLAUSIVEL_MM).contains(&(maior_lado_mm * fator)))
 }
 
 /// Executa o exame completo de `cena` + `ocorrencias` conforme `regras`.
@@ -476,7 +509,12 @@ pub(crate) fn executar_exame(
         if maior_lado > regras.maior_lado_mm
             || (maior_lado > 0.0 && maior_lado < regras.menor_lado_mm)
         {
-            let fator = fator_de_escala_sugerido(maior_lado);
+            let desvio = if maior_lado > regras.maior_lado_mm {
+                DesvioDeEscala::Grande
+            } else {
+                DesvioDeEscala::Pequeno
+            };
+            let fator = fator_de_escala_sugerido(maior_lado, desvio);
             acumulador.adicionar(Achado {
                 codigo: Codigo::B06,
                 gravidade: Gravidade::Atencao,
@@ -813,15 +851,16 @@ pub(crate) fn area_triangulo(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
     0.5 * (cx * cx + cy * cy + cz * cz).sqrt()
 }
 
-/// Caixa P99 (mm, no mundo) dos vértices visíveis e finitos de uma cena, pela mesma regra do
-/// exame (vértices únicos por posição). O B17 a usa depois das correções, para que a caixa esteja
-/// no mesmo referencial da cena (o laudo guarda a caixa de antes do B07 recentrar).
+/// Caixa P99 (mm, no mundo) da cena, pela mesma regra do exame (o B17 a usa depois das correções,
+/// para que a caixa esteja no referencial da cena; o laudo guarda a caixa de antes do B07
+/// recentrar). Como em `executar_exame` (cabeçalho do laço de nós e a coleta de vértices):
+/// nós ocultos ficam de fora; os vértices são únicos **por nó**; um triângulo com vértice não
+/// finito (no arquivo ou no mundo) sai inteiro. Se a regra mudar lá, mude aqui.
 pub fn caixa_p99_da_cena(cena: &Cena) -> Option<[f64; 6]> {
     let mm = cena.mm_por_unidade;
     if !(mm.is_finite() && mm > 0.0) {
         return None;
     }
-    let mut vistos: HashSet<[u64; 3]> = HashSet::new();
     let (mut xs, mut ys, mut zs) = (Vec::new(), Vec::new(), Vec::new());
     for no in &cena.nos {
         if no_esta_oculto(no) {
@@ -830,12 +869,22 @@ pub fn caixa_p99_da_cena(cena: &Cena) -> Option<[f64; 6]> {
         let Some(malha) = no.malha.and_then(|i| cena.malhas.get(i)) else {
             continue;
         };
+        let mut vistos: HashSet<[u64; 3]> = HashSet::new();
         for tri in &malha.triangulos {
-            for p in tri.posicoes {
-                let w = transformar_mm(&no.matriz_global, p, mm);
-                if !ponto_finito(w) {
-                    continue;
-                }
+            if tri
+                .posicoes
+                .iter()
+                .any(|p| p.iter().any(|c| !c.is_finite()))
+            {
+                continue;
+            }
+            let mundo = tri
+                .posicoes
+                .map(|p| transformar_mm(&no.matriz_global, p, mm));
+            if mundo.iter().any(|&w| !ponto_finito(w)) {
+                continue;
+            }
+            for w in mundo {
                 if vistos.insert([w[0].to_bits(), w[1].to_bits(), w[2].to_bits()]) {
                     xs.push(w[0]);
                     ys.push(w[1]);

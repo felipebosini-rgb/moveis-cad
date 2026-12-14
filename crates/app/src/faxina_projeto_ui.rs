@@ -41,6 +41,52 @@ pub struct EstadoDaFaxinaProjeto {
     tarefa: Option<TarefaDaFaxina>,
 }
 
+/// Mensagem mostrada quando a thread do cálculo entra em pânico.
+const FALHA_INTERNA: &str = "Falha interna ao calcular a Faxina; nada foi alterado.";
+
+impl EstadoDaFaxinaProjeto {
+    /// Há uma faxina calculando em segundo plano: o teclado e os menus de projeto esperam por ela.
+    pub fn calculando(&self) -> bool {
+        self.tarefa.is_some()
+    }
+
+    /// A tarefa acabou: a thread marcou `concluida` ou a alça já terminou. A segunda condição
+    /// cobre o pânico, que impede a thread de ligar a flag.
+    fn terminou(&self) -> bool {
+        self.tarefa
+            .as_ref()
+            .is_some_and(|t| t.concluida.load(Ordering::Acquire) || t.alca.is_finished())
+    }
+
+    /// Tira a tarefa terminada do estado e devolve o resultado do cálculo. Se a thread entrou em
+    /// pânico, grava a mensagem de falha interna, volta a fase para 0 e devolve `None`: o estado
+    /// sai de "calculando" nos dois casos. Só deve ser chamada quando `terminou()` é verdadeiro.
+    fn recolher(&mut self) -> Option<Result<PlanoDaFaxina, ErroFaxina>> {
+        let tarefa = self.tarefa.take()?;
+        match tarefa.alca.join() {
+            Ok(res) => Some(res),
+            Err(_) => {
+                self.fase = 0;
+                self.erro = FALHA_INTERNA.to_owned();
+                None
+            }
+        }
+    }
+}
+
+/// Cancela a faxina em segundo plano e fecha o diálogo. Chamado quando o projeto muda (abrir,
+/// trocar ou fechar): o plano calculado para o projeto que sai não pode chegar ao que entra.
+pub fn abandonar(faxina: &mut EstadoDaFaxinaProjeto) {
+    if let Some(tarefa) = faxina.tarefa.take() {
+        tarefa.acomp.cancelar();
+    }
+    faxina.aberta = false;
+    faxina.fase = 0;
+    faxina.erro.clear();
+    faxina.relatorio = None;
+    faxina.estimativa = None;
+}
+
 /// Liga os callbacks do diálogo `FaxinaProjetoUi` ao estado da janela.
 pub fn ligar(ctx: &Ctx) {
     let Some(app) = ctx.app.upgrade() else { return };
@@ -134,27 +180,18 @@ pub fn ligar(ctx: &Ctx) {
 /// plano da faxina quando o trabalho em segundo plano termina.
 pub fn tique(ctx: &Ctx) {
     ctx.com_estado_e_janela(|app, e| {
-        let concluida = e
-            .faxina_projeto
-            .tarefa
-            .as_ref()
-            .is_some_and(|t| t.concluida.load(Ordering::Acquire));
-
-        if !concluida {
-            if e.faxina_projeto.tarefa.is_some() {
-                espelhar(app, e);
-            }
+        if e.faxina_projeto.tarefa.is_none() {
+            return;
+        }
+        if !e.faxina_projeto.terminou() {
+            espelhar(app, e);
             return;
         }
 
-        let Some(tarefa) = e.faxina_projeto.tarefa.take() else {
+        let Some(resultado_thread) = e.faxina_projeto.recolher() else {
+            // Pânico: `recolher` já gravou a falha interna e saiu do estado calculando.
+            espelhar(app, e);
             return;
-        };
-        let resultado_thread = match tarefa.alca.join() {
-            Ok(res) => res,
-            Err(_) => Err(ErroFaxina::Gravacao(
-                "a tarefa da faxina foi interrompida inesperadamente".to_owned(),
-            )),
         };
 
         match resultado_thread {
@@ -181,6 +218,11 @@ pub fn tique(ctx: &Ctx) {
                                 );
                             }
                         }
+                        // O refazer da cópia troca a mensagem da barra: a final é a da faxina.
+                        e.projeto.sessao.definir_mensagem(format!(
+                            "Faxina concluída: {}",
+                            relatorio.texto_tamanho()
+                        ));
                         e.faxina_projeto.relatorio = Some(relatorio);
                         e.faxina_projeto.fase = 2;
                         crate::redesenhar(app, e);
@@ -291,8 +333,9 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
 /// e nada é gravado em disco.
 fn gravar_copia_antes_da_faxina(projeto: &mut ProjetoAberto, destino: &Path) -> Result<(), String> {
     if projeto.sessao.desfazer().is_none() {
+        // A faxina já está aplicada na memória: a mensagem diz isso, e que o disco não mudou.
         return Err(
-            "Não foi possível preparar a cópia de segurança da faxina: nada foi gravado."
+            "A faxina foi aplicada, mas a cópia de segurança não foi gravada: não foi possível desfazer a faxina para copiar o estado anterior. O projeto não foi salvo e a faxina segue aplicada na memória."
                 .to_owned(),
         );
     }
@@ -303,7 +346,92 @@ fn gravar_copia_antes_da_faxina(projeto: &mut ProjetoAberto, destino: &Path) -> 
         ));
     }
     if projeto.sessao.refazer().is_none() {
-        return Err("A cópia de segurança foi gravada, mas a faxina não pôde ser refeita: nada foi gravado no projeto.".to_owned());
+        return Err("A cópia de segurança foi gravada, mas a faxina não pôde ser refeita: o projeto aberto está sem a faxina e nada foi salvo.".to_owned());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// R2: trocar de projeto cancela a faxina em segundo plano, e o diálogo fecha.
+    #[test]
+    fn abandonar_cancela_a_faxina_em_andamento() {
+        let acomp = Acompanhamento::default();
+        let vigia = acomp.clone();
+        let mut estado = EstadoDaFaxinaProjeto {
+            aberta: true,
+            fase: 1,
+            ..EstadoDaFaxinaProjeto::default()
+        };
+        estado.tarefa = Some(TarefaDaFaxina {
+            acomp,
+            concluida: Arc::new(AtomicBool::new(false)),
+            alca: std::thread::spawn(|| Err(ErroFaxina::Cancelada)),
+        });
+        assert!(estado.calculando());
+        abandonar(&mut estado);
+        assert!(!estado.calculando());
+        assert!(vigia.cancelado(), "a faxina não foi cancelada");
+        assert!(!estado.aberta);
+    }
+
+    /// S1: se a thread do cálculo entra em pânico, a flag `concluida` nunca liga. O estado ainda
+    /// tem de sair de "calculando", com a mensagem de falha interna e sem alterar o projeto.
+    #[test]
+    fn tarefa_em_panico_sai_do_estado_calculando() {
+        let mut estado = EstadoDaFaxinaProjeto {
+            aberta: true,
+            fase: 1,
+            ..EstadoDaFaxinaProjeto::default()
+        };
+        estado.tarefa = Some(TarefaDaFaxina {
+            acomp: Acompanhamento::default(),
+            concluida: Arc::new(AtomicBool::new(false)),
+            alca: std::thread::spawn(|| -> Result<PlanoDaFaxina, ErroFaxina> {
+                panic!("pânico de teste no cálculo da faxina")
+            }),
+        });
+        assert!(estado.calculando());
+
+        // Espera a thread acabar (o timer da janela não roda nos testes).
+        let inicio = std::time::Instant::now();
+        while !estado.terminou() {
+            assert!(
+                inicio.elapsed() < Duration::from_secs(10),
+                "a thread em pânico não terminou"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(estado.recolher().is_none(), "pânico não devolve plano");
+        assert!(!estado.calculando(), "o estado ficou preso em calculando");
+        assert_eq!(estado.fase, 0);
+        assert_eq!(
+            estado.erro,
+            "Falha interna ao calcular a Faxina; nada foi alterado."
+        );
+    }
+
+    /// R7: se o desfazer que prepara a cópia falha, a mensagem diz a verdade: a faxina segue
+    /// aplicada na memória, a cópia não foi gravada e o projeto não foi salvo.
+    #[test]
+    fn copia_sem_desfazer_diz_que_a_faxina_segue_aplicada() {
+        let pasta = std::env::temp_dir().join(format!("faxina-r7-{}", std::process::id()));
+        let mut cfg = arquivo::Configuracao::padrao();
+        cfg.pasta_recuperacao = Some(pasta.join("recuperacao"));
+        let (mut projeto, _) = ProjetoAberto::novo(modelo::Projeto::novo("Obra"), &cfg);
+        let destino = pasta.join("copia.antes-da-faxina.axarq");
+        let erro = gravar_copia_antes_da_faxina(&mut projeto, &destino)
+            .expect_err("sem nada para desfazer, a cópia não pode ser preparada");
+        let _ = std::fs::remove_dir_all(&pasta);
+        assert!(erro.starts_with("A faxina foi aplicada"), "{erro}");
+        assert!(
+            erro.contains("cópia de segurança não foi gravada"),
+            "{erro}"
+        );
+        assert!(erro.contains("segue aplicada na memória"), "{erro}");
+        assert!(!destino.exists());
+    }
 }

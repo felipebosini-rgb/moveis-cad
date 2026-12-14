@@ -2,7 +2,7 @@ Resumo dos quantitativos
 Obra: Casa Silva (reforma)
 Perfil: Medição exata (formato versão 1)
 SHA-256 do perfil: 7063a3cb20ffe57d71a9f934ea7bee795285a30510a6afd60a32b07813ad350d
-Formato do projeto: versão 20
+Formato do projeto: versão 21
 
 Contagens
 Níveis: 2
@@ -17,8 +17,8 @@ Avisos: 0
 SHA-256 dos arquivos
 dea87fd90f42ee18bceabb94b5f9c23f7cde8e17a0692959a0de02923a7cce76  acabamentos.csv
 96d5206d67fe2acd7690834cab4a68098a27e16d9272d1a4471e84b772cd3b01  areas.csv
-c256c4de27ed38f0cf3c0ebc083187a74ac3b22971b0f9acb57664e6c2286764  esquadrias.csv
+ca6adad2e772529cda0d656e645dd0030ec5bbc2ea40e9cd41c9d66b27c8daff  esquadrias.csv
 9366986c0dc540f47b3be8219eb5b60a58e7d067fec2b585628ce008f21d399a  paredes.csv
-6085649f7b0e2772f5d809456e2091ffb5444052353a381a34979df5a7a4871e  quantitativos.xlsx
+5d3644582546c2ac6325fbd83456f8e56b1002482c2e8b467498401b77dcae87  quantitativos.xlsx
 1e2f59b324e1e446f0f637d4d25f5a1c01042c4c518776c3559cd00203a8872e  reforma.csv
 9712e704cf4d5d227a8a614bb30119eab99b0d0f3ccb87466bf99ba2d02aeb88  resumo-acabamentos.csv

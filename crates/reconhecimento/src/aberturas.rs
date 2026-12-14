@@ -132,7 +132,6 @@ fn unir_cadeia_paredes(paredes: &[ParedeProposta], membros: &[usize]) -> ParedeP
     // Direção média ponderada pelo comprimento
     let (mut sx, mut sy) = (0.0, 0.0);
     let mut soma_peso = 0.0;
-    let mut soma_esp = 0.0;
     for &idx in membros {
         let p = &paredes[idx];
         let mut dx = p.fim.x - p.inicio.x;
@@ -144,7 +143,6 @@ fn unir_cadeia_paredes(paredes: &[ParedeProposta], membros: &[usize]) -> ParedeP
         let l = dx.hypot(dy).max(1.0);
         sx += dx;
         sy += dy;
-        soma_esp += p.espessura * l;
         soma_peso += l;
     }
     let norm = sx.hypot(sy).max(1e-9);
@@ -197,7 +195,8 @@ fn unir_cadeia_paredes(paredes: &[ParedeProposta], membros: &[usize]) -> ParedeP
     ParedeProposta {
         inicio,
         fim,
-        espessura: soma_esp / soma_peso.max(1.0),
+        // Espessura da primeira parede da cadeia (medida), sem média: as paredes estão a ±2 mm.
+        espessura: base.espessura,
         altura: base.altura,
         lado_referencia: base.lado_referencia,
         fase: base.fase,

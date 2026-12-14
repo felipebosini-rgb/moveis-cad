@@ -13,7 +13,8 @@ use crate::tipos::{
 };
 
 const TOL_EIXO_COLINEAR_MM: f64 = 10.0;
-const TOL_ESPESSURA_COLINEAR_MM: f64 = 10.0;
+/// Espessuras que se fundem (PAR-01/ABE-01): ±2 mm. Além disso, são paredes diferentes (M2).
+const TOL_ESPESSURA_COLINEAR_MM: f64 = 2.0;
 const MAX_EXTENSAO_CANTO_MM: f64 = 600.0;
 const VAO_MIN_MM: f64 = 400.0;
 const VAO_MAX_MM: f64 = 6000.0;
@@ -541,7 +542,6 @@ fn fundir_paredes_colineares(mut paredes: Vec<ParedeBruta>) -> Vec<ParedeBruta> 
                     let lj = paredes[j].comprimento();
                     let peso_tot = (li + lj).max(1.0);
                     let off_m = (oi * li + oj * lj) / peso_tot;
-                    let esp_m = (paredes[i].espessura * li + paredes[j].espessura * lj) / peso_tot;
                     let t0 = i0.min(j0);
                     let t1 = i1.max(j1);
                     let outro_cam = paredes[j].de_camada_parede;
@@ -549,7 +549,7 @@ fn fundir_paredes_colineares(mut paredes: Vec<ParedeBruta>) -> Vec<ParedeBruta> 
                     let alvo = &mut paredes[i];
                     alvo.inicio = PontoPlanta::novo(uix * t0 + nx * off_m, uiy * t0 + ny * off_m);
                     alvo.fim = PontoPlanta::novo(uix * t1 + nx * off_m, uiy * t1 + ny * off_m);
-                    alvo.espessura = esp_m;
+                    // A espessura fica a de `i` (medida), sem média: as duas estão a ±2 mm.
                     alvo.de_camada_parede = alvo.de_camada_parede && outro_cam;
                     alvo.refs.extend(outro_refs);
                     alvo.refs.sort();

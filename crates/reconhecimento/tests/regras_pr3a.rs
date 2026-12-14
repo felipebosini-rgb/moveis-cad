@@ -592,3 +592,21 @@ fn m1_grade_nao_perde_parede_alem_de_129_metros() {
     assert_eq!(prop.paredes.len(), 1);
     assert!((prop.paredes[0].inicio.x - 140_000.0).abs() < 1.0);
 }
+
+/// M2: paredes colineares de espessuras diferentes (140 e 150 mm) não se fundem numa de 145 mm
+/// (média ponderada que inventa espessura e anda a face 5 mm). Ficam separadas, cada uma com a
+/// sua medida.
+#[test]
+fn m2_colineares_de_espessuras_diferentes_nao_viram_media() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 140.0);
+    parede_h(&mut d, 1000.0, 2000.0, 0.0, 150.0);
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    let mut esps: Vec<f64> = prop.paredes.iter().map(|p| p.espessura).collect();
+    esps.sort_by(f64::total_cmp);
+    assert_eq!(esps.len(), 2, "{esps:?}");
+    assert!(
+        (esps[0] - 140.0).abs() < 1e-6 && (esps[1] - 150.0).abs() < 1e-6,
+        "{esps:?}"
+    );
+}

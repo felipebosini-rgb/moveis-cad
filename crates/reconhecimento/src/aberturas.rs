@@ -287,7 +287,10 @@ fn classificar_vao(
         } else {
             let d_esq = (a.centro.x - ponta_esq.x).hypot(a.centro.y - ponta_esq.y);
             let d_dir = (a.centro.x - ponta_dir.x).hypot(a.centro.y - ponta_dir.y);
-            let dobradica = if d_esq <= d_dir {
+            // Convenção do modelo (`docs/cad2d-rastreio.md`, D7): a referência da parede é `+n`
+            // (lado `Centro`), e quem olha dali vê o fim do eixo à esquerda. Então `Esquerda` é a
+            // dobradiça na ponta do fim (`ponta_dir`) e `Direita` a do começo (`ponta_esq`).
+            let dobradica = if d_dir <= d_esq {
                 LadoPorta::Esquerda
             } else {
                 LadoPorta::Direita

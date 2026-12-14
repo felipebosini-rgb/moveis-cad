@@ -1529,9 +1529,22 @@ pub fn aplicar_com_registro(
                 }
             }
         }
+        // Uma vista que tem desenho próprio (anotações feitas na vista pela planta) não pode ser
+        // removida: `remover` recusa, e as anotações se perderiam. Fica no projeto; o caderno
+        // gera a vista nova ao lado.
+        let vistas_com_desenho_proprio: std::collections::HashSet<Id<DefinicaoDeVista>> = tx
+            .projeto()
+            .desenhos()
+            .iter()
+            .filter_map(|(_, des)| match des.dono {
+                modelo::DonoDesenho::Vista { vista } => Some(vista),
+                _ => None,
+            })
+            .collect();
         let vistas_para_remover: Vec<Id<DefinicaoDeVista>> = vistas_em_removidas
             .into_iter()
             .filter(|v| !vistas_em_preservadas.contains(v))
+            .filter(|v| !vistas_com_desenho_proprio.contains(v))
             .collect();
 
         for id in removidas {

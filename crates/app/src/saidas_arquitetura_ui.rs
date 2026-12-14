@@ -36,13 +36,21 @@ pub struct TelaSaidas {
 }
 
 impl TelaSaidas {
-    /// Uma tela nova: o primeiro perfil de fábrica, sem autor e sem mensagem.
+    /// Uma tela nova: o primeiro perfil de fábrica. No IFC, autor e escritório vêm preenchidos com
+    /// o padrão do perfil, para a pessoa ver e trocar.
     pub fn nova(saida: Saida) -> Self {
+        let (autor, escritorio) = match saida {
+            Saida::Quantitativos => (String::new(), String::new()),
+            Saida::Ifc => {
+                let padrao = perfis_de_ifc().swap_remove(0).autoria;
+                (padrao.autor, padrao.organizacao)
+            }
+        };
         Self {
             saida,
             perfil: 0,
-            autor: String::new(),
-            escritorio: String::new(),
+            autor,
+            escritorio,
             mensagem: String::new(),
         }
     }
@@ -73,8 +81,13 @@ impl TelaSaidas {
         let mut perfis = perfis_de_ifc();
         let i = self.perfil.min(perfis.len().saturating_sub(1));
         let mut perfil = perfis.swap_remove(i);
-        perfil.autoria.autor = self.autor.clone();
-        perfil.autoria.organizacao = self.escritorio.clone();
+        // Campo em branco mantém o padrão do perfil: o validador do IFC recusa autor vazio.
+        if !self.autor.trim().is_empty() {
+            perfil.autoria.autor = self.autor.clone();
+        }
+        if !self.escritorio.trim().is_empty() {
+            perfil.autoria.organizacao = self.escritorio.clone();
+        }
         perfil
     }
 
@@ -109,6 +122,16 @@ pub struct EstadoSaidas {
 fn abrir(app: &Janela, e: &mut Estado, saida: Saida) {
     e.saidas.tela = Some(TelaSaidas::nova(saida));
     espelhar(app, e);
+    // A lista de perfis muda só ao abrir a tela: trocá-la a cada tecla zeraria a escolha do combo.
+    if let Some(tela) = e.saidas.tela.as_ref() {
+        let nomes: Vec<SharedString> = tela
+            .nomes_dos_perfis()
+            .into_iter()
+            .map(SharedString::from)
+            .collect();
+        app.global::<SaidasArquitetura>()
+            .set_perfis(ModelRc::new(VecModel::from(nomes)));
+    }
     redesenhar(app, e);
 }
 
@@ -125,10 +148,24 @@ fn gerar_caderno(app: &Janela, e: &mut Estado) {
         .map(|dir| cad2d::caderno::caminho_padrao(&dir))
         .and_then(|caminho| cad2d::caderno::carregar_opcoes(&caminho).ok())
         .unwrap_or_else(OpcoesDoCaderno::default);
-    if let Err(erro) = e.projeto.sessao.gerar_caderno_arquitetura(&opcoes) {
-        e.projeto
-            .sessao
-            .definir_mensagem(format!("Caderno não gerado: {erro}"));
+    match e.projeto.sessao.gerar_caderno_arquitetura(&opcoes) {
+        Ok(resultado) => {
+            let pendencias = resultado.pendencias.len();
+            let mut mensagem = format!(
+                "Caderno gerado: {} prancha(s) nova(s), {} preservada(s).",
+                resultado.pranchas_criadas.len(),
+                resultado.pranchas_preservadas.len()
+            );
+            if pendencias > 0 {
+                mensagem.push_str(&format!(" Há {pendencias} pendência(s) para conferir."));
+            }
+            e.projeto.sessao.definir_mensagem(mensagem);
+        }
+        Err(erro) => {
+            e.projeto
+                .sessao
+                .definir_mensagem(format!("Caderno não gerado: {erro}"));
+        }
     }
     sincronizar(app, e);
     redesenhar(app, e);
@@ -191,11 +228,6 @@ fn espelhar(app: &Janela, e: &Estado) {
         ui.set_aberta(false);
         return;
     };
-    let nomes: Vec<SharedString> = tela
-        .nomes_dos_perfis()
-        .into_iter()
-        .map(SharedString::from)
-        .collect();
     ui.set_aberta(true);
     ui.set_tipo(match tela.saida {
         Saida::Quantitativos => 0,
@@ -203,12 +235,13 @@ fn espelhar(app: &Janela, e: &Estado) {
     });
     ui.set_titulo(SharedString::from(tela.titulo()));
     ui.set_descricao(SharedString::from(tela.descricao()));
-    ui.set_perfis(ModelRc::new(VecModel::from(nomes)));
     ui.set_perfil(i32::try_from(tela.perfil).unwrap_or(0));
     ui.set_autor(SharedString::from(tela.autor.as_str()));
     ui.set_escritorio(SharedString::from(tela.escritorio.as_str()));
     ui.set_mensagem(SharedString::from(tela.mensagem.as_str()));
-    ui.set_pode_gerar(!e.projeto.sessao.somente_leitura());
+    // Exportar só lê o projeto, então vale também em modo somente leitura (o caderno é que não
+    // roda ali, e o menu já o desabilita).
+    ui.set_pode_gerar(true);
 }
 
 /// Pede a pasta de destino ao sistema, sem travar a janela (o mesmo diálogo da exportação para
@@ -321,6 +354,20 @@ mod testes {
         let perfil = tela.perfil_de_ifc();
         assert_eq!(perfil.autoria.autor, "Arquiteta");
         assert_eq!(perfil.autoria.organizacao, "Escritorio");
+    }
+
+    #[test]
+    fn ifc_novo_e_em_branco_exportam_com_perfil_valido() {
+        // O validador do IFC recusa autor ou escritório vazios: a tela começa com o padrão, e
+        // campo em branco não sobrescreve o padrão.
+        let nova = TelaSaidas::nova(Saida::Ifc);
+        assert!(nova.perfil_de_ifc().validar().is_empty());
+        let em_branco = TelaSaidas {
+            autor: "  ".into(),
+            escritorio: String::new(),
+            ..nova
+        };
+        assert!(em_branco.perfil_de_ifc().validar().is_empty());
     }
 
     #[test]

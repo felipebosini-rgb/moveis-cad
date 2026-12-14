@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use modelo::{
     COR_POR_CAMADA, Camada, Carimbo, Cota, DefinicaoDeVista, DirecaoCardeal, Documento2D,
-    ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA,
+    ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA,
     ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO,
     ETIQUETA_A_DEFINIR_PEITORIL, Entidade2D, EscalaDaVista, EscopoDaVista, Folha, Forma2D,
     FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
@@ -25,10 +25,10 @@ use serde::{Deserialize, Serialize};
 use crate::penas::tabelas_prontas;
 use crate::prancha::{
     CacheDeVistas, ExibicaoDaPrancha, IdentidadeDoProjeto, OpcoesDaPrancha, VersaoDoModelo,
-    montar_prancha,
+    gerar_documentos_da_vista, montar_prancha,
 };
 use crate::saida::pdf::{ErroDoPdf, OpcoesDoPdf, PaginaDoPdf, SaidaDoPdf, gerar_pdf};
-use crate::vistas::camadas;
+use crate::vistas::{LimitesDaVista, camadas};
 
 /// Etiqueta que identifica itens criados pelo gerador automático do caderno.
 pub const ETIQUETA_GERADO: &str = "gerado pelo caderno";
@@ -1463,6 +1463,121 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     }
 }
 
+/// Uma célula de janela na prancha: a posição no papel e o tamanho (mm de papel) de uma vista.
+struct CelulaDaJanela {
+    /// Posição da vista em [`PranchaPlanejada::vistas_indices`].
+    k: usize,
+    /// Índice da vista em [`PlanoDoCaderno::vistas`].
+    v_idx: usize,
+    cx: f64,
+    cy: f64,
+    jw: f64,
+    jh: f64,
+}
+
+/// Distribui as vistas de uma prancha em grade (duas colunas quando há mais de uma vista), na
+/// área útil que sobra do carimbo.
+fn celulas_da_prancha(pp: &PranchaPlanejada) -> Vec<CelulaDaJanela> {
+    let (larg_f, alt_f) = pp.formato.dimensoes();
+    let x0 = pp.margens.esquerda + 5.0;
+    let y0 = pp.margens.inferior + 45.0;
+    let x1 = (larg_f - pp.margens.direita - 5.0).max(x0 + 50.0);
+    let y1 = (alt_f - pp.margens.superior - 5.0).max(y0 + 50.0);
+    let n_vistas = pp.vistas_indices.len();
+    let cols = if n_vistas <= 1 { 1 } else { 2 };
+    let rows = n_vistas.div_ceil(cols).max(1);
+    let cell_w = (x1 - x0) / (cols as f64);
+    let cell_h = (y1 - y0) / (rows as f64);
+    pp.vistas_indices
+        .iter()
+        .enumerate()
+        .map(|(k, &v_idx)| {
+            let col = k % cols;
+            let row = k / cols;
+            CelulaDaJanela {
+                k,
+                v_idx,
+                cx: x0 + (col as f64 + 0.5) * cell_w,
+                cy: y1 - (row as f64 + 0.5) * cell_h,
+                jw: (cell_w - 10.0).max(30.0),
+                jh: (cell_h - 18.0).max(30.0),
+            }
+        })
+        .collect()
+}
+
+/// Caixa `[xmin, ymin, xmax, ymax]` (mm do modelo) das linhas e polilinhas de um documento.
+fn caixa_do_desenho(doc: &Documento2D) -> Option<[f64; 4]> {
+    let mut c = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut incluir = |x: f64, y: f64| {
+        c[0] = c[0].min(x);
+        c[1] = c[1].min(y);
+        c[2] = c[2].max(x);
+        c[3] = c[3].max(y);
+    };
+    for e in &doc.modelo {
+        match &e.forma {
+            Forma2D::Linha(l) => {
+                incluir(l.inicio.x, l.inicio.y);
+                incluir(l.fim.x, l.fim.y);
+            }
+            Forma2D::Polilinha(p) => {
+                for v in &p.vertices {
+                    incluir(v.x, v.y);
+                }
+            }
+            _ => {}
+        }
+    }
+    c[0].is_finite().then_some(c)
+}
+
+/// Caixa do desenho gerado de cada vista planejada, medida numa cópia do projeto com as vistas
+/// inseridas com os ids `ids` (o projeto de quem chama não muda).
+fn caixas_das_vistas_planejadas(
+    projeto: &Projeto,
+    plano: &PlanoDoCaderno,
+    ids: &[Id<DefinicaoDeVista>],
+) -> Vec<Option<[f64; 4]>> {
+    let mut copia = projeto.clone();
+    let inseriu = copia.transacao("medir vistas do caderno", |tx| {
+        for (id, vp) in ids.iter().zip(&plano.vistas) {
+            tx.inserir_com_id(*id, vp.definicao.clone())?;
+        }
+        Ok(())
+    });
+    if inseriu.is_err() {
+        return vec![None; ids.len()];
+    }
+    ids.iter()
+        .map(|id| {
+            caixa_do_desenho(
+                &gerar_documentos_da_vista(&copia, *id, LimitesDaVista::default()).gerada,
+            )
+        })
+        .collect()
+}
+
+/// Centro (mm do modelo) e denominador da janela que mostra a caixa inteira do desenho: o menor
+/// denominador normalizado, a partir do planejado, em que a caixa cabe na célula. Se nenhum cabe,
+/// fica com o maior (1:500) e o desenho sai cortado na janela.
+fn enquadrar_na_celula(caixa: [f64; 4], jw: f64, jh: f64, den0: u32) -> ((f64, f64), u32) {
+    let centro = ((caixa[0] + caixa[2]) * 0.5, (caixa[1] + caixa[3]) * 0.5);
+    let (largura, altura) = (caixa[2] - caixa[0], caixa[3] - caixa[1]);
+    let den = ESCALAS_NORMALIZADAS
+        .iter()
+        .copied()
+        .filter(|&d| d >= den0)
+        .find(|&d| largura <= jw * f64::from(d) && altura <= jh * f64::from(d))
+        .unwrap_or_else(|| den0.max(ESCALAS_NORMALIZADAS[ESCALAS_NORMALIZADAS.len() - 1]));
+    (centro, den)
+}
+
 /// Verifica se uma prancha existente pertence ao caderno automático e NÃO foi editada pelo usuário.
 fn prancha_e_automatica_nao_editada(p: &Prancha) -> bool {
     match p.carimbo.campos.get(CAMPO_ORIGEM_CADERNO) {
@@ -1535,6 +1650,26 @@ pub fn aplicar_com_registro(
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
     let centro_modelo = ((xmin + xmax) * 0.5, (ymin + ymax) * 0.5);
     let quadros_doc = gerar_quadros_arquitetura(projeto, (35.0, 270.0), 1.0);
+
+    // A1: cada janela enquadra a própria vista. As vistas são medidas antes da transação, numa
+    // cópia do projeto com as vistas planejadas (com ids escolhidos aqui), para saber a caixa do
+    // desenho de cada uma e a escala que a faz caber na célula da prancha.
+    let ids_vistas: Vec<Id<DefinicaoDeVista>> = plano.vistas.iter().map(|_| Id::novo()).collect();
+    let caixas = caixas_das_vistas_planejadas(projeto, plano, &ids_vistas);
+    let mut enquadramentos: Vec<Option<((f64, f64), u32)>> = vec![None; plano.vistas.len()];
+    for pp in &plano.pranchas {
+        for celula in celulas_da_prancha(pp) {
+            let Some(caixa) = caixas.get(celula.v_idx).copied().flatten() else {
+                continue;
+            };
+            let den0 = plano
+                .vistas
+                .get(celula.v_idx)
+                .map_or(50, |v| v.definicao.escala.denominador());
+            enquadramentos[celula.v_idx] =
+                Some(enquadrar_na_celula(caixa, celula.jw, celula.jh, den0));
+        }
+    }
 
     let (res, registro) = projeto.transacao("Gerar caderno de arquitetura", |tx| {
         // Identifica pranchas existentes: substitui automáticas não editadas, preserva editadas.
@@ -1609,11 +1744,17 @@ pub fn aplicar_com_registro(
             }
         }
 
-        // Insere todas as definições de vista planejadas.
+        // Insere todas as definições de vista planejadas (com a escala que faz o desenho caber).
         let mut vistas_criadas = Vec::with_capacity(plano.vistas.len());
-        for vp in &plano.vistas {
-            let id_v = tx.inserir(vp.definicao.clone());
-            vistas_criadas.push(id_v);
+        for (k, vp) in plano.vistas.iter().enumerate() {
+            let mut definicao = vp.definicao.clone();
+            if let Some((_, den)) = enquadramentos[k]
+                && let Some(escala) = EscalaDaVista::nova(den)
+            {
+                definicao.escala = escala;
+            }
+            tx.inserir_com_id(ids_vistas[k], definicao)?;
+            vistas_criadas.push(ids_vistas[k]);
         }
 
         // Insere pranchas com janelas posicionadas dentro da área útil.
@@ -1638,13 +1779,7 @@ pub fn aplicar_com_registro(
             let id_pr = tx.criar_prancha(prancha)?;
             let id_des = tx.garantir_desenho_da_prancha(id_pr)?;
 
-            // Área útil (reservando faixa direita/inferior para o carimbo).
-            let (larg_f, alt_f) = pp.formato.dimensoes();
-            let x0 = pp.margens.esquerda + 5.0;
-            let y0 = pp.margens.inferior + 45.0;
-            let x1 = (larg_f - pp.margens.direita - 5.0).max(x0 + 50.0);
-            let y1 = (alt_f - pp.margens.superior - 5.0).max(y0 + 50.0);
-            let n_vistas = pp.vistas_indices.len();
+            let celulas = celulas_da_prancha(pp);
 
             tx.alterar(id_des, |des| {
                 if des.documento.folhas.is_empty() {
@@ -1652,32 +1787,33 @@ pub fn aplicar_com_registro(
                     des.documento.folha_ativa = Some(0);
                 }
                 let folha = &mut des.documento.folhas[0];
-                let cols = if n_vistas <= 1 { 1 } else { 2 };
-                let rows = n_vistas.div_ceil(cols).max(1);
-                let cell_w = (x1 - x0) / (cols as f64);
-                let cell_h = (y1 - y0) / (rows as f64);
 
-                for (k, &v_idx) in pp.vistas_indices.iter().enumerate() {
-                    let Some(&id_v) = vistas_criadas.get(v_idx) else {
+                for celula in &celulas {
+                    let Some(&id_v) = vistas_criadas.get(celula.v_idx) else {
                         continue;
                     };
-                    let col = k % cols;
-                    let row = k / cols;
-                    let jw = (cell_w - 10.0).max(30.0);
-                    let jh = (cell_h - 18.0).max(30.0);
-                    let cx = x0 + (col as f64 + 0.5) * cell_w;
-                    let cy = y1 - (row as f64 + 0.5) * cell_h;
-                    let denom = plano
-                        .vistas
-                        .get(v_idx)
-                        .map_or(50, |v| v.definicao.escala.denominador())
-                        as f64;
+                    let k = celula.k;
+                    let (jw, jh) = (celula.jw, celula.jh);
+                    let (cx, cy) = (celula.cx, celula.cy);
+                    // A1: a janela mira o centro da própria vista, com a escala que cabe o desenho.
+                    let (centro_da_vista, denom) = enquadramentos
+                        .get(celula.v_idx)
+                        .copied()
+                        .flatten()
+                        .unwrap_or_else(|| {
+                            let den = plano
+                                .vistas
+                                .get(celula.v_idx)
+                                .map_or(50, |v| v.definicao.escala.denominador());
+                            (centro_modelo, den)
+                        });
+                    let denom = f64::from(denom);
 
                     let janela = Janela {
                         centro: Vetor3D::novo(cx, cy, 0.0),
                         largura: jw,
                         altura: jh,
-                        centro_vista: Vetor3D::novo(centro_modelo.0, centro_modelo.1, 0.0),
+                        centro_vista: Vetor3D::novo(centro_da_vista.0, centro_da_vista.1, 0.0),
                         alvo: Vetor3D::default(),
                         altura_vista: jh * denom,
                         giro: 0.0,

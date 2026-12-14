@@ -91,7 +91,12 @@ pub fn reconhecer_comodos(
         let mut refs = face.refs;
 
         // COM-02: escolhe nome do cômodo
-        nomes_cand.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.texto.cmp(&b.1.texto)));
+        nomes_cand.sort_by(|a, b| {
+            contar_letras(&b.1.texto)
+                .cmp(&contar_letras(&a.1.texto))
+                .then_with(|| a.0.total_cmp(&b.0))
+                .then_with(|| a.1.texto.cmp(&b.1.texto))
+        });
         let nome = match nomes_cand.len() {
             0 => {
                 contador_sem_nome += 1;
@@ -715,7 +720,7 @@ pub fn parse_nivel_mm(texto: &str) -> Option<f64> {
         || up.contains("NIVEL")
         || up.starts_with("N=")
         || up.starts_with("N ");
-    if !eh_nivel {
+    if !eh_nivel && !eh_sinal_com_valor(&up) {
         return None;
     }
     let norm = up.replace(',', ".");
@@ -790,6 +795,81 @@ pub fn parse_pe_direito_mm(texto: &str) -> Option<f64> {
 }
 
 /// Decide se um texto dentro do cômodo é candidato plausível a nome de ambiente.
+/// COM-04: o pé-direito do cômodo vai para a altura das paredes que o cercam (as que têm a face
+/// no contorno do cômodo). Paredes com pés-direitos divergentes ficam com o maior, com o motivo
+/// `PeDireitoDivergente` e em dúvida.
+pub fn propagar_pe_direito_paredes(comodos: &[ComodoProposto], paredes: &mut [ParedeProposta]) {
+    const TOL_FACE_MM: f64 = 10.0;
+    const TOL_DIVERGENCIA_MM: f64 = 1.0;
+    for parede in paredes.iter_mut() {
+        let meio = PontoPlanta {
+            x: 0.5 * (parede.inicio.x + parede.fim.x),
+            y: 0.5 * (parede.inicio.y + parede.fim.y),
+        };
+        let meia = parede.espessura / 2.0;
+        let mut valores: Vec<(f64, OrigemValor)> = Vec::new();
+        for c in comodos {
+            let Some(pd) = c.pe_direito else {
+                continue;
+            };
+            if ponto_dentro_poligono(meio, &c.contorno) {
+                continue;
+            }
+            let d = distancia_ao_contorno(meio, &c.contorno);
+            if (d - meia).abs() <= TOL_FACE_MM {
+                let origem = c
+                    .origem_dos_valores
+                    .get("pe_direito")
+                    .copied()
+                    .unwrap_or(OrigemValor::TextoDoDwg);
+                valores.push((pd, origem));
+            }
+        }
+        let Some(maior) = valores.iter().cloned().max_by(|a, b| a.0.total_cmp(&b.0)) else {
+            continue;
+        };
+        let menor = valores.iter().map(|v| v.0).fold(f64::INFINITY, f64::min);
+        parede.altura = maior.0;
+        parede
+            .origem_dos_valores
+            .insert("altura".to_string(), maior.1);
+        if maior.0 - menor > TOL_DIVERGENCIA_MM {
+            if !parede
+                .motivos
+                .contains(&CodigoDeMotivo::PeDireitoDivergente)
+            {
+                parede.motivos.push(CodigoDeMotivo::PeDireitoDivergente);
+            }
+            parede.certeza = Certeza::Duvida;
+        }
+    }
+}
+
+/// Distância de `p` ao contorno (polígono fechado) de um cômodo.
+fn distancia_ao_contorno(p: PontoPlanta, contorno: &[PontoPlanta]) -> f64 {
+    let n = contorno.len();
+    (0..n)
+        .map(|i| distancia_ponto_segmento(p, contorno[i], contorno[(i + 1) % n]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// COM-04: `+0,15` ou `-0,15` sozinhos (sinal obrigatório, valor numérico).
+fn eh_sinal_com_valor(texto: &str) -> bool {
+    let limpo = texto.trim();
+    let Some(resto) = limpo.strip_prefix(['+', '-']) else {
+        return false;
+    };
+    resto.chars().any(|c| c.is_ascii_digit())
+        && resto
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ',' || c == '.')
+}
+
+/// Quantidade de letras de um texto (COM-02: o nome é o texto com mais letras).
+fn contar_letras(texto: &str) -> usize {
+    texto.chars().filter(|c| c.is_alphabetic()).count()
+}
+
 fn eh_texto_nome_comodo(texto: &str) -> bool {
     let limpo = texto.trim();
     if limpo.len() < 2 || limpo.len() > 60 {

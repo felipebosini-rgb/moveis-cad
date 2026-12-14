@@ -1026,3 +1026,76 @@ fn m12_comparador_casa_escada_e_ponto_por_posicao_e_tipo() {
     let r = comparar_proposta(&prop, &gab(None, e.degraus, ponto, tipo));
     assert_eq!(r.escadas.casados, 1);
 }
+
+/// M13 (COM-02): o nome é o texto com mais letras, não o mais perto do centro do cômodo.
+#[test]
+fn m13_nome_do_comodo_e_o_texto_com_mais_letras() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 3000.0, 0.0, 150.0);
+    parede_h(&mut d, 0.0, 3000.0, 3000.0, 150.0);
+    parede_v(&mut d, 0.0, 0.0, 3000.0, 150.0);
+    parede_v(&mut d, 3000.0, 0.0, 3000.0, 150.0);
+    // "P1" fica exatamente no centro; "BANHO" está deslocado.
+    d.modelo.push(texto("TEXTO", 1500.0, 1500.0, "P1"));
+    d.modelo.push(texto("TEXTO", 800.0, 2200.0, "BANHO"));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.comodos.len(), 1);
+    assert_eq!(prop.comodos[0].nome, "BANHO");
+}
+
+/// M13 (COM-04): "+0,15" sozinho é nível do piso do cômodo (150 mm).
+#[test]
+fn m13_sinal_com_valor_sozinho_e_nivel_do_piso() {
+    let mut d = doc(4);
+    sala(&mut d, 3000.0, 3000.0, 150.0);
+    d.modelo.push(texto("TEXTO", 1500.0, 1000.0, "BANHO"));
+    d.modelo.push(texto("TEXTO", 1500.0, 2000.0, "+0,15"));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.comodos.len(), 1);
+    assert_eq!(prop.comodos[0].nivel_piso, Some(150.0));
+    assert_eq!(prop.comodos[0].nome, "BANHO");
+}
+
+/// M13 (COM-04): o pé-direito do cômodo vai para a altura das paredes que o cercam. Parede entre
+/// dois cômodos com pés-direitos diferentes fica com o maior e com `PeDireitoDivergente`.
+#[test]
+fn m13_pe_direito_do_comodo_vai_para_as_paredes_que_o_cercam() {
+    use reconhecimento::{CodigoDeMotivo, OrigemValor};
+    let monta = |pd_b: &str| {
+        let mut d = doc(4);
+        parede_h(&mut d, 0.0, 4000.0, 0.0, 150.0);
+        parede_h(&mut d, 0.0, 4000.0, 3000.0, 150.0);
+        parede_v(&mut d, 0.0, 0.0, 3000.0, 150.0);
+        parede_v(&mut d, 4000.0, 0.0, 3000.0, 150.0);
+        parede_v(&mut d, 2000.0, 0.0, 3000.0, 150.0);
+        d.modelo.push(texto("TEXTO", 1000.0, 1500.0, "SALA"));
+        d.modelo.push(texto("TEXTO", 1000.0, 1000.0, "PD=2,80"));
+        d.modelo.push(texto("TEXTO", 3000.0, 1500.0, "QUARTO"));
+        d.modelo.push(texto("TEXTO", 3000.0, 1000.0, pd_b));
+        reconhecer(&d, &PerfilDeReconhecimento::padrao())
+    };
+    let parede_do_meio = |p: &reconhecimento::Proposta| {
+        p.paredes
+            .iter()
+            .find(|w| (w.inicio.x - 2000.0).abs() < 1.0 && (w.fim.x - 2000.0).abs() < 1.0)
+            .expect("parede do meio")
+            .clone()
+    };
+
+    // Mesmo pé-direito nos dois lados: a parede do meio fica com 2800 mm e sem motivo.
+    let prop = monta("PD=2,80");
+    let w = parede_do_meio(&prop);
+    assert_eq!(w.altura, 2800.0);
+    assert_eq!(
+        w.origem_dos_valores.get("altura"),
+        Some(&OrigemValor::TextoDoDwg)
+    );
+    assert!(!w.motivos.contains(&CodigoDeMotivo::PeDireitoDivergente));
+
+    // Pés-direitos diferentes: fica com o maior, com motivo e em dúvida.
+    let prop = monta("PD=2,60");
+    let w = parede_do_meio(&prop);
+    assert_eq!(w.altura, 2800.0);
+    assert!(w.motivos.contains(&CodigoDeMotivo::PeDireitoDivergente));
+    assert_eq!(w.certeza, reconhecimento::Certeza::Duvida);
+}

@@ -81,6 +81,7 @@ pub fn reconhecer(doc: &Documento2D, perfil: &PerfilDeReconhecimento) -> Propost
     proposta.comodos = res_comodos.comodos;
     proposta.niveis = res_comodos.niveis;
     proposta.avisos.extend(res_comodos.avisos);
+    comodos::propagar_pe_direito_paredes(&proposta.comodos, &mut proposta.paredes);
 
     // D2: conferência de cotas (COT-01)
     let res_cotas = cotas::conferir_cotas(&preparado, &mut proposta.paredes);

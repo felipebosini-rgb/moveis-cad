@@ -663,3 +663,40 @@ fn m3_duas_folhas_guardam_o_sentido_da_folha_maior() {
     assert_eq!(prop.aberturas.len(), 1);
     assert!(prop.aberturas[0].sentido.is_some());
 }
+
+/// M4 (PAR-00/PAR-01): com camada Parede no desenho, as linhas de camada Desconhecida não somem:
+/// um par de faces na mesma camada Desconhecida vira parede (Duvida), e um par misto (uma face em
+/// Parede, outra em Desconhecida) não vira parede.
+#[test]
+fn m4_desconhecida_nao_some_e_par_misto_nao_vira_parede() {
+    let mut d = doc(4);
+    // Parede em camada Parede, em y = 0.
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    // Par na mesma camada Desconhecida, em y = 3000.
+    d.modelo
+        .push(linha("SOLTA", 5000.0, 3075.0, 6000.0, 3075.0));
+    d.modelo
+        .push(linha("SOLTA", 5000.0, 2925.0, 6000.0, 2925.0));
+    // Par misto em y = 6000: uma face em ALVENARIA, outra em SOLTA.
+    d.modelo
+        .push(linha("ALVENARIA", 5000.0, 6075.0, 6000.0, 6075.0));
+    d.modelo
+        .push(linha("SOLTA", 5000.0, 5925.0, 6000.0, 5925.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    let soltas: Vec<_> = prop
+        .paredes
+        .iter()
+        .filter(|p| (p.inicio.y - 3000.0).abs() < 1.0)
+        .collect();
+    assert_eq!(
+        soltas.len(),
+        1,
+        "só o par da camada Desconhecida vira parede"
+    );
+    assert_eq!(soltas[0].certeza, reconhecimento::Certeza::Duvida);
+    assert!(
+        prop.paredes
+            .iter()
+            .all(|p| (p.inicio.y - 6000.0).abs() > 1.0)
+    );
+}

@@ -67,25 +67,26 @@ pub fn reconhecer_paredes(
 ) -> ResultadoParedes {
     let mut avisos = Vec::new();
 
-    // PAR-00: escolhe segmentos da classe Parede; se não houver nenhum, usa Desconhecida.
-    let mut indices_cand: Vec<usize> = desenho
+    // PAR-00: com alguma camada Parede no desenho, os candidatos são as camadas Parede e as
+    // Desconhecida (que só pareiam com Desconhecida, PAR-01). Sem nenhuma camada Parede, as regras
+    // rodam em todas as camadas não ignoradas, e tudo sai como dúvida.
+    let sem_camada_de_parede = !desenho
+        .segmentos
+        .iter()
+        .any(|s| s.classe == ClasseCamada::Parede);
+    let indices_cand: Vec<usize> = desenho
         .segmentos
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.classe == ClasseCamada::Parede)
+        .filter(|(_, s)| {
+            if sem_camada_de_parede {
+                s.classe != ClasseCamada::Ignorar
+            } else {
+                matches!(s.classe, ClasseCamada::Parede | ClasseCamada::Desconhecida)
+            }
+        })
         .map(|(i, _)| i)
         .collect();
-
-    let sem_camada_de_parede = indices_cand.is_empty();
-    if sem_camada_de_parede {
-        indices_cand = desenho
-            .segmentos
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.classe == ClasseCamada::Desconhecida)
-            .map(|(i, _)| i)
-            .collect();
-    }
 
     // PAR-08: arcos concêntricos (parede curva não suportada)
     let curvas = detectar_arcos_concentricos(&desenho.arcos, perfil);
@@ -126,6 +127,8 @@ pub fn reconhecer_paredes(
         espessura: f64,
         /// Grupo de espessura (ver `grupos_de_espessura`), para ordenar sem fronteira fixa.
         grupo: usize,
+        /// Os dois lados estão em camada Parede (Desconhecida sai como dúvida, PAR-10).
+        de_parede: bool,
         sobreposicao: f64,
         ov0: f64,
         ov1: f64,
@@ -157,6 +160,12 @@ pub fn reconhecer_paredes(
                 continue;
             }
             let sb = &desenho.segmentos[indices_cand[b_local]];
+            // PAR-01: os dois em camada Parede, ou os dois na mesma camada Desconhecida.
+            if sa.classe != sb.classe
+                || (sa.classe == ClasseCamada::Desconhecida && sa.camada != sb.camada)
+            {
+                continue;
+            }
             let len_b = sb.comprimento();
             if len_b < tol.sobreposicao_min_mm {
                 continue;
@@ -211,6 +220,9 @@ pub fn reconhecer_paredes(
                 b_local,
                 espessura,
                 grupo: 0,
+                de_parede: !sem_camada_de_parede
+                    && sa.classe == ClasseCamada::Parede
+                    && sb.classe == ClasseCamada::Parede,
                 sobreposicao,
                 ov0,
                 ov1,
@@ -282,7 +294,7 @@ pub fn reconhecer_paredes(
                 c.uy * c.ov1 + c.ny * c.off_medio,
             ),
             espessura: c.espessura,
-            de_camada_parede: !sem_camada_de_parede,
+            de_camada_parede: c.de_parede,
             regra,
             refs,
         };

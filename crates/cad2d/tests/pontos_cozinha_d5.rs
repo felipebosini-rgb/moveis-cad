@@ -211,9 +211,8 @@ fn cozinha_10_pontos_gera_planta_e_elevacao_com_a_definir() {
         "2 pontos sem altura na parede norte devem mostrar A DEFINIR na elevação"
     );
 
-    let dir = PathBuf::from(
-        "/working_dir/c_a714e173f3aa467d/artifacts/file_generation/ttl=63d/output/aceite-d5",
-    );
+    // B9: mesma regra do D7, com a pasta de testes do cargo.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("aceite-d5");
     if std::fs::create_dir_all(&dir).is_ok() {
         let svg_planta = para_svg(&mut planta.documento, params.escala);
         let svg_elev = para_svg(&mut elevacao.documento, params.escala);

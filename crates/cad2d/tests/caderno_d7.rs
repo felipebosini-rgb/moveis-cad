@@ -27,9 +27,8 @@ fn dir_aceite_d7() -> Option<PathBuf> {
     if std::env::var("AX_GRAVAR_ACEITE_D7").ok().as_deref() != Some("1") {
         return None;
     }
-    let dir = PathBuf::from(
-        "/working_dir/c_a714e173f3aa467d/artifacts/file_generation/ttl=63d/output/aceite-d7",
-    );
+    // B9: a pasta de aceite fica na pasta de testes do cargo, não num caminho de outra máquina.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("aceite-d7");
     std::fs::create_dir_all(&dir).expect("criar pasta aceite-d7");
     Some(dir)
 }

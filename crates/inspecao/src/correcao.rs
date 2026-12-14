@@ -57,8 +57,22 @@ pub fn corrigir(
     laudo: &Laudo,
     regras: &RegrasDeInspecao,
 ) -> (Cena, Vec<CorrecaoFeita>) {
+    let (saida, feitas, _) = corrigir_com_mapa_de_nos(cena, laudo, regras);
+    (saida, feitas)
+}
+
+/// Como [`corrigir`], e também devolve o mapa dos nós: para cada índice de nó de `cena`, o índice
+/// do mesmo nó na cena corrigida, ou `None` quando o nó saiu (nós ocultos do B15 e nós vazios do
+/// B13). Os índices que o laudo de `cena` usa (por exemplo, `ParteDaMalha::no`) são remapeados por
+/// este mapa antes de ir à cena corrigida.
+pub fn corrigir_com_mapa_de_nos(
+    cena: &Cena,
+    laudo: &Laudo,
+    regras: &RegrasDeInspecao,
+) -> (Cena, Vec<CorrecaoFeita>, Vec<Option<usize>>) {
     let mut saida = cena.clone();
     let mut feitas: Vec<CorrecaoFeita> = Vec::new();
+    let mut mapa_nos: Vec<Option<usize>> = (0..cena.nos.len()).map(Some).collect();
 
     let tem_auto = |cod: Codigo| {
         laudo
@@ -525,7 +539,7 @@ pub fn corrigir(
     // 11. B15: remove nós ocultos do SketchUp.
     let mut ocultos_removidos = 0u64;
     if tem_auto(Codigo::B15) {
-        ocultos_removidos = remover_nos_ocultos(&mut saida);
+        ocultos_removidos = remover_nos_ocultos(&mut saida, &mut mapa_nos);
         saida
             .ocorrencias
             .retain(|o| o.codigo != CodigoDeOcorrencia::NoOculto);
@@ -542,7 +556,7 @@ pub fn corrigir(
 
     // 12. B13 (ou compactação após B15): remove malhas, materiais, texturas sem uso e folhas vazias.
     if tem_auto(Codigo::B13) || ocultos_removidos > 0 {
-        let lixo_removido = compactar_recursos_sem_uso(&mut saida);
+        let lixo_removido = compactar_recursos_sem_uso(&mut saida, &mut mapa_nos);
         if tem_auto(Codigo::B13) && lixo_removido > 0 {
             feitas.push(CorrecaoFeita {
                 codigo: Codigo::B13,
@@ -554,7 +568,7 @@ pub fn corrigir(
         }
     }
 
-    (saida, feitas)
+    (saida, feitas, mapa_nos)
 }
 
 fn inserir_extra_axiordos(extras: &mut Option<Value>, chave: &str, valor: Value) {
@@ -702,18 +716,27 @@ fn corrigir_componentes_fechadas(
 }
 
 /// Remove nós ocultos (`extras.skp.visivel == false`) e remapeia índices de pai/filhos/raízes.
-fn remover_nos_ocultos(cena: &mut Cena) -> u64 {
+fn remover_nos_ocultos(cena: &mut Cena, mapa_nos: &mut [Option<usize>]) -> u64 {
     let manter: Vec<bool> = cena.nos.iter().map(|n| !no_esta_oculto(n)).collect();
     let removidos = manter.iter().filter(|&&m| !m).count() as u64;
     if removidos == 0 {
         return 0;
     }
-    aplicar_filtro_nos(cena, &manter);
+    let filtro = aplicar_filtro_nos(cena, &manter);
+    compor_mapa_de_nos(mapa_nos, &filtro);
     removidos
 }
 
+/// Leva o mapa "nó original -> nó atual" para depois de um filtro de nós (`filtro`: "nó atual ->
+/// nó novo", ou `None` quando o nó sai).
+fn compor_mapa_de_nos(mapa_nos: &mut [Option<usize>], filtro: &[Option<usize>]) {
+    for m in mapa_nos.iter_mut() {
+        *m = m.and_then(|j| filtro.get(j).copied().flatten());
+    }
+}
+
 /// Remove nós folha vazios e compacta malhas, materiais e texturas sem uso.
-fn compactar_recursos_sem_uso(cena: &mut Cena) -> u64 {
+fn compactar_recursos_sem_uso(cena: &mut Cena, mapa_nos: &mut [Option<usize>]) -> u64 {
     let mut total_removido = 0u64;
 
     // 1. Remove nós folha vazios iterativamente (mantendo ao menos a cena consistente).
@@ -736,7 +759,8 @@ fn compactar_recursos_sem_uso(cena: &mut Cena) -> u64 {
         }
     }
     if manter_no.iter().any(|&m| !m) {
-        aplicar_filtro_nos(cena, &manter_no);
+        let filtro = aplicar_filtro_nos(cena, &manter_no);
+        compor_mapa_de_nos(mapa_nos, &filtro);
     }
 
     // 2. Compacta malhas usadas.
@@ -822,7 +846,7 @@ fn compactar_recursos_sem_uso(cena: &mut Cena) -> u64 {
     total_removido
 }
 
-fn aplicar_filtro_nos(cena: &mut Cena, manter: &[bool]) {
+fn aplicar_filtro_nos(cena: &mut Cena, manter: &[bool]) -> Vec<Option<usize>> {
     let mut mapa: Vec<Option<usize>> = vec![None; cena.nos.len()];
     let mut novos: Vec<No> = Vec::new();
     for (i, no) in std::mem::take(&mut cena.nos).into_iter().enumerate() {
@@ -858,6 +882,7 @@ fn aplicar_filtro_nos(cena: &mut Cena, manter: &[bool]) {
             oc.no = mapa.get(n).copied().flatten();
         }
     }
+    mapa
 }
 
 /// Remove triângulos com vértices muito longe do corpo principal do bloco (`B17`),

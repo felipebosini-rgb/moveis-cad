@@ -145,6 +145,9 @@ pub enum ErroImportar {
     UnidadeInformadaNoArquivo,
     /// Remover os pontos perdidos apagaria o bloco inteiro: a remoção não foi aplicada.
     PontosPerdidosApagariamOBloco,
+    /// Não achou nenhum ponto perdido para remover (o nó sumiu com a limpeza da cena, ou a caixa
+    /// não pega nada): a decisão não é marcada como aplicada, e nada mudou.
+    PontosPerdidosNaoRemovidos,
     /// O conteúdo da decoração (o modelo e os externos que ele leu) passa do que o arquivo do
     /// projeto aceita por recurso.
     DecoracaoGrande {
@@ -223,6 +226,9 @@ impl std::fmt::Display for ErroImportar {
             ),
             ErroImportar::PontosPerdidosApagariamOBloco => f.write_str(
                 "Remover os pontos perdidos apagaria o bloco inteiro: nada foi removido. Mantenha assim ou revise o bloco.",
+            ),
+            ErroImportar::PontosPerdidosNaoRemovidos => f.write_str(
+                "Não foi possível remover os pontos perdidos: nenhum ponto foi achado no bloco. Nada mudou; a decisão continua pendente.",
             ),
             ErroImportar::DecoracaoGrande {
                 nome,

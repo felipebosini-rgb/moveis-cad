@@ -258,11 +258,31 @@ pub(crate) struct SaidaDoExame {
     pub falha_exame: bool,
     pub quarentena_codigos: Vec<String>,
     pub partes_em_quarentena: Vec<ParteDaMalha>,
+    /// Para cada nó da cena lida, o índice do mesmo nó em `cena_corrigida` (`None` se saiu).
+    pub mapa_nos: Vec<Option<usize>>,
 }
 
 fn determinante_3x3(m: &[f64; 16]) -> f64 {
     m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9])
         + m[8] * (m[1] * m[6] - m[2] * m[5])
+}
+
+/// Tira os pontos perdidos (B17) da cena corrigida. Recusa, sem alterar nada, quando nenhum ponto
+/// sairia ([`ErroImportar::PontosPerdidosNaoRemovidos`]) ou quando o bloco ficaria sem triângulo
+/// ([`ErroImportar::PontosPerdidosApagariamOBloco`]).
+fn remover_pontos_perdidos(
+    cena: &Cena,
+    caixa: [f64; 6],
+    parte_alvo: Option<ParteDaMalha>,
+) -> Result<(Cena, u64), ErroImportar> {
+    let (sem_perdidos, removidos) = inspecao::remover_pontos_perdidos_b17(cena, caixa, parte_alvo);
+    if removidos == 0 {
+        return Err(ErroImportar::PontosPerdidosNaoRemovidos);
+    }
+    if total_triangulos_visiveis(&sem_perdidos) == 0 {
+        return Err(ErroImportar::PontosPerdidosApagariamOBloco);
+    }
+    Ok((sem_perdidos, removidos))
 }
 
 fn total_triangulos_visiveis(cena: &Cena) -> usize {
@@ -440,9 +460,13 @@ where
     acomp.etapa("Corrigindo e gerando versão limpa", 3);
     acomp.avancar(0);
 
-    let (cena_corrigida, correcoes) = match &laudo {
-        Some(l) => inspecao::corrigir(&cena_lida, l, regras),
-        None => (cena_lida.clone(), Vec::new()),
+    let (cena_corrigida, correcoes, mapa_nos) = match &laudo {
+        Some(l) => inspecao::corrigir_com_mapa_de_nos(&cena_lida, l, regras),
+        None => (
+            cena_lida.clone(),
+            Vec::new(),
+            (0..cena_lida.nos.len()).map(Some).collect(),
+        ),
     };
     if acomp.cancelado() {
         return Err(ErroImportar::Arquivo(importador::ErroImportacao::Cancelado));
@@ -485,6 +509,7 @@ where
         falha_exame,
         quarentena_codigos,
         partes_em_quarentena,
+        mapa_nos,
     })
 }
 
@@ -562,6 +587,9 @@ pub struct Importacao {
     arquivos: ArquivosDoRecurso,
     /// Versão limpa `.glb` produzida pelo escritor Q3.
     arquivos_limpos: ArquivosDoRecurso,
+    /// Para cada nó da cena lida (índices dos laudos e das decisões), o índice dele em
+    /// `cena_corrigida`, ou `None` se o B13/B15 tirou o nó.
+    mapa_nos_corrigidos: Vec<Option<usize>>,
     /// SHA-256 do arquivo principal original (para reaproveitar versão limpa e laudo ao reimportar).
     hash_original: String,
     nome: String,
@@ -615,11 +643,13 @@ impl Importacao {
         let mm_por_unidade_original = cena.mm_por_unidade;
         let arquivos_limpos = arquivos.clone();
         let cena_corrigida = cena.clone();
+        let mapa_nos_corrigidos = (0..cena.nos.len()).map(Some).collect();
         let sugestoes = criar_sugestoes(&cena, limites);
         let caixa = caixa_da_decoracao(&cena);
         Importacao {
             arquivos,
             arquivos_limpos,
+            mapa_nos_corrigidos,
             hash_original,
             nome,
             formato,
@@ -667,6 +697,7 @@ impl Importacao {
         Importacao {
             arquivos: arquivos_originais,
             arquivos_limpos,
+            mapa_nos_corrigidos: saida.mapa_nos,
             hash_original,
             nome,
             formato,
@@ -886,25 +917,22 @@ impl Importacao {
             }
             inspecao::Codigo::B17 => {
                 // O B07 já recentrou a cena: a caixa tem de ser a da cena atual (o laudo guarda a
-                // caixa de antes da correção).
+                // caixa de antes da correção). Sem caixa ou sem ponto removido, nada muda e a
+                // decisão não vira "Aplicar": a pessoa é avisada.
                 let Some(caixa) = inspecao::caixa_p99_da_cena(&self.cena_corrigida) else {
-                    self.decisoes[indice_decisao].resposta = RespostaDeDecisao::Manter;
-                    return Ok(());
+                    return Err(ErroImportar::PontosPerdidosNaoRemovidos);
                 };
-                let (cena_sem_perdidos, removidos) = inspecao::remover_pontos_perdidos_b17(
-                    &self.cena_corrigida,
-                    caixa,
-                    decisao.parte,
-                );
-                if removidos == 0 {
-                    self.decisoes[indice_decisao].resposta = RespostaDeDecisao::Aplicar;
-                    return Ok(());
-                }
-                // Nunca apagar o bloco inteiro: se a remoção deixaria a cena sem triângulo, não
-                // aplica e avisa (a decisão continua pendente).
-                if total_triangulos_visiveis(&cena_sem_perdidos) == 0 {
-                    return Err(ErroImportar::PontosPerdidosApagariamOBloco);
-                }
+                // A decisão aponta para o nó da cena lida; a cena corrigida pode ter perdido nós
+                // (B13/B15) e reindexado os restantes. O nó é achado pelo mapa da correção.
+                let parte_alvo = match decisao.parte {
+                    None => None,
+                    Some(p) => match self.mapa_nos_corrigidos.get(p.no).copied().flatten() {
+                        Some(no) => Some(ParteDaMalha { no, corpo: p.corpo }),
+                        None => return Err(ErroImportar::PontosPerdidosNaoRemovidos),
+                    },
+                };
+                let (cena_sem_perdidos, removidos) =
+                    remover_pontos_perdidos(&self.cena_corrigida, caixa, parte_alvo)?;
                 // Reexame da cena que sobrou: laudo, quarentena e versão limpa são refeitos. A
                 // remoção é uma mudança visual, então o original fica guardado (Decisão 1).
                 let regras = inspecao::RegrasDeInspecao::padrao();
@@ -964,6 +992,7 @@ impl Importacao {
     fn atualizar_com_saida(&mut self, saida: SaidaDoExame) {
         self.arquivos_limpos.principal = saida.bytes_limpos.into();
         self.cena_corrigida = saida.cena_corrigida;
+        self.mapa_nos_corrigidos = saida.mapa_nos;
         self.laudo = saida.laudo;
         self.correcoes = saida.correcoes;
         self.falha_exame = saida.falha_exame;
@@ -980,6 +1009,10 @@ impl Importacao {
 
     pub(crate) fn cena_corrigida(&self) -> &Cena {
         &self.cena_corrigida
+    }
+
+    pub(crate) fn mapa_nos_corrigidos(&self) -> &[Option<usize>] {
+        &self.mapa_nos_corrigidos
     }
 
     pub(crate) fn unidade_informada_original(&self) -> bool {

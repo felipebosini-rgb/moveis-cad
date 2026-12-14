@@ -293,15 +293,73 @@ fn planta_de_forro_de_comodo_sem_forro_fica_sem_linha_de_forro() {
 
 #[test]
 fn escopo_sem_comodo_avisa_nas_duas_vistas() {
-    let (projeto, _a, _c, _n) = projeto_com_comodo();
-    let vazio = gerar_planta_de_forro(&projeto, Escopo::Nivel(None), &ParametrosVista::default());
+    let (mut projeto, _a, _c, _n) = projeto_com_comodo();
+    // Um segundo nível, acima do térreo, sem cômodo: o escopo dele não tem o que desenhar.
+    let acima = projeto
+        .transacao("pavimento", |tx| {
+            Ok(tx.inserir(Nivel {
+                nome: "Pavimento".into(),
+                elevacao: 3000.0,
+                pe_direito: 2700.0,
+                ordem: 1,
+                etiquetas: vec![],
+            }))
+        })
+        .expect("transação de teste aceita")
+        .0;
+    let vazio = gerar_planta_de_forro(
+        &projeto,
+        Escopo::Nivel(Some(acima)),
+        &ParametrosVista::default(),
+    );
     assert!(!vazio.avisos.is_empty());
     let vazio2 = gerar_paginacao_de_piso(
+        &projeto,
+        Escopo::Nivel(Some(acima)),
+        600.0,
+        600.0,
+        &ParametrosVista::default(),
+    );
+    assert!(!vazio2.avisos.is_empty());
+}
+
+#[test]
+fn escopo_sem_nivel_usa_o_nivel_mais_baixo_onde_estao_os_comodos() {
+    // Os cômodos ficam no térreo, o nível mais baixo: o escopo sem nível os enxerga.
+    let (mut projeto, _a, comodo, _n) = projeto_com_comodo();
+    let vista = gerar_planta_de_forro(&projeto, Escopo::Nivel(None), &ParametrosVista::default());
+    assert!(vista.avisos.is_empty(), "{:?}", vista.avisos);
+    assert!(camada(&vista.documento, "AX-COMODO") >= 1);
+    // A paginação de piso do escopo sem nível também enxerga o cômodo do térreo.
+    projeto
+        .transacao("piso", |tx| {
+            tx.inserir(Piso {
+                comodo,
+                acabamento: "Porcelanato 60x60".into(),
+                material: None,
+                espessura: 10.0,
+                contorno: None,
+                fase: Fase::Construir,
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .expect("transação de teste aceita");
+    let pag = gerar_paginacao_de_piso(
         &projeto,
         Escopo::Nivel(None),
         600.0,
         600.0,
         &ParametrosVista::default(),
     );
-    assert!(!vazio2.avisos.is_empty());
+    assert!(pag.avisos.is_empty(), "{:?}", pag.avisos);
+    assert_eq!(camada(&pag.documento, "AX-PISO-JUNTA"), 9);
+}
+
+#[test]
+fn escopo_sem_nivel_em_projeto_sem_nivel_avisa() {
+    // Sem nenhum nível, não há cômodo para o escopo sem nível: aviso, nada desenhado.
+    let projeto = Projeto::novo("Sem nível");
+    let vazio = gerar_planta_de_forro(&projeto, Escopo::Nivel(None), &ParametrosVista::default());
+    assert!(!vazio.avisos.is_empty());
 }

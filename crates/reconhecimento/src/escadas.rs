@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use modelo::{CaminhoDaEscada, PontoPlanta, TipoDeEscada};
 
 use crate::normalizacao::normalizar_identificador;
-use crate::perfil::PerfilDeReconhecimento;
+use crate::perfil::{ClasseCamada, PerfilDeReconhecimento};
 use crate::preparo::{DesenhoPreparado, SegmentoExtraido};
 use crate::tipos::{
     Certeza, CodigoDeMotivo, EscadaProposta, Origem, OrigemValor, PavimentoProposto,
@@ -109,7 +109,7 @@ fn tem_pista_de_escada(
         PontoPlanta::novo(-lance.dir.1, lance.dir.0),
     );
     for (idx, seg) in preparado.segmentos.iter().enumerate() {
-        if usados[idx] {
+        if usados[idx] || seg.classe == ClasseCamada::Ignorar {
             continue;
         }
         let m = ponto_medio(seg);
@@ -181,7 +181,7 @@ pub fn reconhecer_escadas(
     // Filtra candidatos de degrau: comprimento entre 600 e 3000 mm, não vindos de hachura.
     let mut candidatos: Vec<(usize, f64, f64)> = Vec::new();
     for (i, s) in preparado.segmentos.iter().enumerate() {
-        if s.de_hachura {
+        if s.de_hachura || s.classe == ClasseCamada::Ignorar {
             continue;
         }
         let comp = s.comprimento();

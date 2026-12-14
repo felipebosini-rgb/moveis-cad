@@ -772,3 +772,24 @@ fn m7_colineares_em_baldes_vizinhos_se_fundem() {
     assert_eq!(comprimentos.len(), 1, "{comprimentos:?}");
     assert!((comprimentos[0] - 5000.0).abs() < 1.0, "{comprimentos:?}");
 }
+
+/// M8: escada desenhada em camada Ignorar (hachura) não vira escada. Controle: a mesma geometria
+/// numa camada de escada vira uma escada.
+#[test]
+fn m8_escada_em_camada_ignorada_nao_vira_escada() {
+    let desenhar = |camada: &str| {
+        let mut d = doc(4);
+        d.camadas.push(Camada::nova(camada));
+        for k in 0..15 {
+            let x = (k as f64) * 280.0;
+            d.modelo.push(linha(camada, x, 500.0, x, 1700.0));
+        }
+        d.modelo.push(linha(camada, 0.0, 1100.0, 3920.0, 1100.0));
+        d.modelo.push(texto(camada, 1500.0, 1100.0, "SOBE"));
+        d
+    };
+    let controle = reconhecer(&desenhar("ESCADA"), &PerfilDeReconhecimento::padrao());
+    assert_eq!(controle.escadas.len(), 1, "controle sem escada");
+    let prop = reconhecer(&desenhar("HACH"), &PerfilDeReconhecimento::padrao());
+    assert!(prop.escadas.is_empty(), "escada em camada Ignorar");
+}

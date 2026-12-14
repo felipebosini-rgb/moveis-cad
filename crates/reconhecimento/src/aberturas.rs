@@ -102,7 +102,10 @@ pub fn reconhecer_aberturas(
     let mut arcos_usados = vec![false; desenho.arcos.len()];
     let mut aberturas: Vec<AberturaProposta> = Vec::new();
 
-    for vao in vaos {
+    // ABE-02: cada arco fica com o vão a que está mais perto, e não com o primeiro vão da ordem do
+    // desenho. Por isso os vãos com arco mais perto são classificados primeiro.
+    let mut fila: Vec<(f64, usize, usize)> = Vec::new();
+    for (k, vao) in vaos.iter().enumerate() {
         let Some(p_antes) = vao.parede_antes else {
             continue;
         };
@@ -113,8 +116,22 @@ pub fn reconhecer_aberturas(
         let Some(&parede_idx) = raiz_para_nova.get(&raiz) else {
             continue;
         };
+        let distancia = distancia_arco_mais_perto(desenho, &paredes_unificadas[parede_idx], vao)
+            .unwrap_or(f64::INFINITY);
+        fila.push((distancia, k, parede_idx));
+    }
+    fila.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+
+    for (_, k, parede_idx) in fila {
         let parede = &paredes_unificadas[parede_idx];
-        let abertura = classificar_vao(desenho, parede_idx, parede, vao, perfil, &mut arcos_usados);
+        let abertura = classificar_vao(
+            desenho,
+            parede_idx,
+            parede,
+            &vaos[k],
+            perfil,
+            &mut arcos_usados,
+        );
         aberturas.push(abertura);
     }
 
@@ -218,6 +235,75 @@ fn unir_cadeia_paredes(paredes: &[ParedeProposta], membros: &[usize]) -> ParedeP
     }
 }
 
+/// Tolerância entre o centro do arco e uma ponta do vão, nas faces (ver `RECUO_CENTRO_ARCO_MM`).
+fn tolerancia_centro_arco(espessura_parede: f64) -> f64 {
+    espessura_parede + RECUO_CENTRO_ARCO_MM
+}
+
+/// Arco com a varredura e o raio de uma folha de porta de giro (ABE-02).
+fn eh_arco_de_porta(a: &ArcoExtraido) -> bool {
+    (VARREDURA_PORTA_MIN_GRAUS..=VARREDURA_PORTA_MAX_GRAUS).contains(&a.varredura_graus)
+        && (RAIO_PORTA_MIN_MM..=RAIO_PORTA_MAX_MM).contains(&a.raio)
+}
+
+/// Distância do centro do arco à ponta mais perto do vão (nas faces, ver `distancia_centro_a_ponta`).
+fn distancia_arco_ao_vao(
+    a: &ArcoExtraido,
+    ponta_esq: PontoPlanta,
+    ponta_dir: PontoPlanta,
+    normal: (f64, f64),
+    meia: f64,
+) -> f64 {
+    let d_esq = distancia_centro_a_ponta(a.centro, ponta_esq, normal, meia);
+    let d_dir = distancia_centro_a_ponta(a.centro, ponta_dir, normal, meia);
+    d_esq.min(d_dir)
+}
+
+/// Pontas do vão projetadas na face de referência da parede, centro do vão e normal da parede.
+fn pontas_do_vao(
+    parede: &ParedeProposta,
+    vao: &VaoCandidato,
+) -> (PontoPlanta, PontoPlanta, PontoPlanta, (f64, f64)) {
+    let dx = parede.fim.x - parede.inicio.x;
+    let dy = parede.fim.y - parede.inicio.y;
+    let len_p = dx.hypot(dy).max(1e-9);
+    let ux = dx / len_p;
+    let uy = dy / len_p;
+    let nx = -uy;
+    let ny = ux;
+    let tv1 = vao.inicio.x * ux + vao.inicio.y * uy;
+    let tv2 = vao.fim.x * ux + vao.fim.y * uy;
+    let (v0, v1) = if tv1 <= tv2 { (tv1, tv2) } else { (tv2, tv1) };
+    let off_parede =
+        0.5 * ((parede.inicio.x + parede.fim.x) * nx + (parede.inicio.y + parede.fim.y) * ny);
+    let ponta_esq = PontoPlanta::novo(ux * v0 + nx * off_parede, uy * v0 + ny * off_parede);
+    let ponta_dir = PontoPlanta::novo(ux * v1 + nx * off_parede, uy * v1 + ny * off_parede);
+    let centro = PontoPlanta::novo(
+        0.5 * (ponta_esq.x + ponta_dir.x),
+        0.5 * (ponta_esq.y + ponta_dir.y),
+    );
+    (ponta_esq, ponta_dir, centro, (nx, ny))
+}
+
+/// Distância do arco de porta mais perto de uma ponta do vão, ou `None` se nenhum arco cabe na
+/// tolerância. Usada só para ordenar os vãos (todos os arcos ainda estão livres).
+fn distancia_arco_mais_perto(
+    desenho: &DesenhoPreparado,
+    parede: &ParedeProposta,
+    vao: &VaoCandidato,
+) -> Option<f64> {
+    let (ponta_esq, ponta_dir, _, normal) = pontas_do_vao(parede, vao);
+    let meia = 0.5 * parede.espessura;
+    let tol = tolerancia_centro_arco(parede.espessura);
+    desenho
+        .arcos
+        .iter()
+        .filter(|a| a.classe != ClasseCamada::Ignorar && eh_arco_de_porta(a))
+        .map(|a| distancia_arco_ao_vao(a, ponta_esq, ponta_dir, normal, meia))
+        .filter(|&d| d <= tol)
+        .reduce(f64::min)
+}
+
 /// Distância do centro do arco à ponta do vão, medida nas duas faces da parede (a dobradiça fica
 /// na face). `ponta` está no eixo; `meia` é a meia espessura e `(nx, ny)` a normal da parede.
 fn distancia_centro_a_ponta(
@@ -283,12 +369,7 @@ fn classificar_vao(
     let off_parede =
         0.5 * ((parede.inicio.x + parede.fim.x) * nx + (parede.inicio.y + parede.fim.y) * ny);
 
-    let ponta_esq = PontoPlanta::novo(ux * v0 + nx * off_parede, uy * v0 + ny * off_parede);
-    let ponta_dir = PontoPlanta::novo(ux * v1 + nx * off_parede, uy * v1 + ny * off_parede);
-    let centro_vao = PontoPlanta::novo(
-        0.5 * (ponta_esq.x + ponta_dir.x),
-        0.5 * (ponta_esq.y + ponta_dir.y),
-    );
+    let (ponta_esq, ponta_dir, centro_vao, _) = pontas_do_vao(parede, vao);
 
     let mut refs = vao.origem.entidades.clone();
     let mut motivos: Vec<CodigoDeMotivo> = Vec::new();
@@ -303,16 +384,11 @@ fn classificar_vao(
         if arcos_usados[idx] || a.classe == ClasseCamada::Ignorar {
             continue;
         }
-        if !(VARREDURA_PORTA_MIN_GRAUS..=VARREDURA_PORTA_MAX_GRAUS).contains(&a.varredura_graus) {
+        if !eh_arco_de_porta(a) {
             continue;
         }
-        if !(RAIO_PORTA_MIN_MM..=RAIO_PORTA_MAX_MM).contains(&a.raio) {
-            continue;
-        }
-        let d_esq = distancia_centro_a_ponta(a.centro, ponta_esq, (nx, ny), meia_espessura);
-        let d_dir = distancia_centro_a_ponta(a.centro, ponta_dir, (nx, ny), meia_espessura);
-        let d = d_esq.min(d_dir);
-        if d <= parede.espessura + RECUO_CENTRO_ARCO_MM {
+        let d = distancia_arco_ao_vao(a, ponta_esq, ponta_dir, (nx, ny), meia_espessura);
+        if d <= tolerancia_centro_arco(parede.espessura) {
             arcos_cand.push((d, idx));
         }
     }

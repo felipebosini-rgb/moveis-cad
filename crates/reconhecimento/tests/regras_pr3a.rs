@@ -1251,3 +1251,32 @@ fn r2_parede_que_encosta_na_face_no_meio_do_vao_bloqueia() {
     let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
     assert!(prop.aberturas.is_empty(), "{:?}", prop.aberturas.len());
 }
+
+/// R1 (ordem): o arco fica com o vão a que está mais perto, não com o vão que vem antes na ordem do
+/// desenho. Aqui o vão de 1150 (primeiro) fica a 325 mm da dobradiça do vão de 780 (segundo), que
+/// tem o arco logo na ponta. O arco é do vão de 780.
+#[test]
+fn r1_arco_fica_com_o_vao_mais_perto_nao_com_o_primeiro_da_ordem() {
+    use modelo::TipoAbertura;
+    let mut d = doc(4);
+    parede_h(&mut d, -1000.0, 0.0, 0.0, 150.0);
+    parede_h(&mut d, 1150.0, 1475.0, 0.0, 150.0);
+    parede_h(&mut d, 2255.0, 3500.0, 0.0, 150.0);
+    // Dobradiça do vão de 780 (começo do vão, em x = 1475) na face, folha de 780.
+    d.modelo
+        .push(arco("PORTAS", 1475.0, 75.0, 780.0, 0.0, 90.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.aberturas.len(), 2);
+    let estreito = prop
+        .aberturas
+        .iter()
+        .find(|a| (a.largura - 780.0).abs() < 2.0)
+        .expect("vão de 780");
+    let largo = prop
+        .aberturas
+        .iter()
+        .find(|a| (a.largura - 1150.0).abs() < 2.0)
+        .expect("vão de 1150");
+    assert_eq!(estreito.tipo, TipoAbertura::Porta);
+    assert_eq!(largo.tipo, TipoAbertura::Vao);
+}

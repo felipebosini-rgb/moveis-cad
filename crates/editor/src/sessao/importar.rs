@@ -428,6 +428,11 @@ impl Sessao {
         // Também indexa blocos já presentes no projeto (ex.: após reabrir um .axarq) cuja versão
         // limpa e laudo estejam carregados na sessão.
         for (_, malha) in self.projeto.malhas().iter() {
+            // Bloco com original guardado teve correção visual; a cena dele já pode ser a que a
+            // pessoa decidiu (B17). Não entra no cache por original.
+            if malha.recurso_original.is_some() {
+                continue;
+            }
             let Some(rec_limpo) = self.projeto.obter(malha.recurso) else {
                 continue;
             };
@@ -956,7 +961,14 @@ impl Sessao {
             {
                 let _ = self.registrar_laudo(chave, laudo);
             }
-            if !deduplicado_por_geometria {
+            // Com "Remover pontos perdidos" (B17) aplicado, a cena guardada já não tem os pontos e
+            // o laudo não pede mais a decisão: "Manter" na reimportação não os devolveria. Não se
+            // guarda nesse caso.
+            let removeu_pontos = importacao
+                .correcoes()
+                .iter()
+                .any(|c| c.codigo == inspecao::Codigo::B17);
+            if !deduplicado_por_geometria && !removeu_pontos {
                 // Registra no cache de reimportação por SHA-256 do arquivo original (mesmo para
                 // blocos sadios sem `recurso_original`, reaproveitando versão limpa e laudo na
                 // próxima vez).

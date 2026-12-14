@@ -65,3 +65,51 @@ fn b17_depois_do_b07_nao_apaga_o_bloco_inteiro() {
         "o B17 apagou o bloco (o corpo principal tinha 800 triângulos e sobrou {restantes})"
     );
 }
+
+/// Quantos triângulos a importação mostra quando a pessoa responde `remover` à decisão B17.
+fn triangulos_respondendo_b17(s: &mut Sessao, remover: bool) -> usize {
+    let mut imp = s
+        .preparar_importacao(
+            obj_malha_longe_com_ponto_perdido().as_bytes(),
+            "longe.obj",
+            &SemRecursos,
+        )
+        .expect("preparar");
+    let pos = imp
+        .decisoes()
+        .iter()
+        .position(|d| d.codigo == Codigo::B17)
+        .expect("a decisão B17 deve ser pedida de novo na reimportação");
+    imp.responder_decisao(pos, remover).expect("responder B17");
+    triangulos_visiveis(imp.cena())
+}
+
+#[test]
+fn reimportar_com_manter_pontos_nao_usa_cache_de_quem_removeu() {
+    // Referência: importação nova, com "Manter".
+    let base = triangulos_respondendo_b17(&mut Sessao::nova(), false);
+
+    // A pessoa remove os pontos e confirma; a mesma sessão reimporta o mesmo arquivo.
+    let mut s = Sessao::nova();
+    let mut imp = s
+        .preparar_importacao(
+            obj_malha_longe_com_ponto_perdido().as_bytes(),
+            "longe.obj",
+            &SemRecursos,
+        )
+        .expect("preparar");
+    let pos = imp
+        .decisoes()
+        .iter()
+        .position(|d| d.codigo == Codigo::B17)
+        .expect("decisão B17");
+    imp.responder_decisao(pos, true).expect("remover");
+    s.confirmar_importacao(&imp, editor::ComoEntra::Decoracao)
+        .expect("confirmar");
+
+    let reimportado = triangulos_respondendo_b17(&mut s, false);
+    assert_eq!(
+        reimportado, base,
+        "o cache guardou o bloco sem os pontos e 'Manter' não os devolveu"
+    );
+}

@@ -333,6 +333,18 @@ pub fn aplicar(app: &Janela, e: &mut Estado) {
     let Some(tela) = e.planta_dwg.tela.as_mut() else {
         return;
     };
+    // B1: uma escada aceita que a aplicação não leva volta a dúvida, para ficar na lista, em vez de
+    // sumir com a tela. Aplicar de novo a deixa de fora, com o aviso de dúvida.
+    let devolvidas = tela.conferencia.devolver_escadas_recusadas_a_duvida();
+    if !devolvidas.is_empty() {
+        tela.aguardando_confirmacao_duvidas = false;
+        tela.mensagem = format!(
+            "{} escada(s) sem nível de chegada válido voltaram a dúvida (amarelo). Rejeite-as para aplicar o resto.",
+            devolvidas.len()
+        );
+        espelhar(app, e);
+        return;
+    }
     let duvidas = tela.conferencia.total_duvidas_pendentes();
     if duvidas > 0 && !tela.aguardando_confirmacao_duvidas {
         tela.aguardando_confirmacao_duvidas = true;

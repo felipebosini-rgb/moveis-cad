@@ -235,6 +235,27 @@ impl EstadoConferenciaPlanta {
             .count()
     }
 
+    /// B1: as escadas aceitas que a aplicação não leva (sem nível de chegada, nível recusado, sem
+    /// subir, fora das faixas). Confere a aplicação num projeto vazio: o resultado não depende do
+    /// projeto em que se aplica.
+    pub fn escadas_recusadas_ao_aplicar(&self) -> Vec<usize> {
+        let mut ensaio = Projeto::novo("ensaio");
+        match self.aplicar_no_projeto(&mut ensaio) {
+            Ok((resumo, _)) => resumo.escadas_recusadas,
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// B1: as escadas que a aplicação recusaria voltam a dúvida (pendentes), para continuarem na
+    /// lista da tela em vez de sumirem ao aplicar. Devolve quais foram.
+    pub fn devolver_escadas_recusadas_a_duvida(&mut self) -> Vec<usize> {
+        let recusadas = self.escadas_recusadas_ao_aplicar();
+        for &i in &recusadas {
+            self.definir_estado(CategoriaItem::Escada, i, EstadoItem::Pendente);
+        }
+        recusadas
+    }
+
     /// Quantos itens estão verdes (`Aceito`).
     pub fn total_aceitos(&self) -> usize {
         self.estado_paredes

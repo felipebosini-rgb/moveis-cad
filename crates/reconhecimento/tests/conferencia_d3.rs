@@ -539,3 +539,23 @@ fn b5_escada_acompanha_a_ordem_confirmada_na_tela() {
         .expect("chegada");
     assert_eq!(chegada.nome, "B");
 }
+
+/// B1: escada aceita que a aplicação não leva (sem nível de chegada) volta a dúvida antes de
+/// aplicar, para continuar visível na lista em vez de sumir com a tela.
+#[test]
+fn b1_escada_recusada_volta_a_duvida_e_fica_na_lista() {
+    let mut e = casa_com_escada();
+    e.proposta.escadas = vec![escada_reta(0, None)];
+    assert_eq!(e.escadas_recusadas_ao_aplicar(), vec![0]);
+    assert_eq!(e.devolver_escadas_recusadas_a_duvida(), vec![0]);
+    assert_eq!(
+        e.estado(CategoriaItem::Escada, 0),
+        Some(EstadoItem::Pendente)
+    );
+    assert_eq!(e.total_duvidas_pendentes(), 1);
+    // Uma escada que entra não é tocada.
+    e.proposta.escadas = vec![escada_reta(0, Some(1))];
+    e.definir_estado(CategoriaItem::Escada, 0, EstadoItem::Aceito);
+    assert!(e.devolver_escadas_recusadas_a_duvida().is_empty());
+    assert_eq!(e.estado(CategoriaItem::Escada, 0), Some(EstadoItem::Aceito));
+}

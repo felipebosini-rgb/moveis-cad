@@ -726,11 +726,15 @@ pub fn caso_porta_giro_quatro_sentidos() -> CasoSintetico {
     let mut doc = doc_mm();
     let e = 150.0;
     let l = 800.0;
+    // Dobradiça: a referência é +n (+y) e `Esquerda` é a ponta do fim do eixo (convenção do
+    // modelo, docs/cad2d-rastreio.md, D7). Com o centro do arco perto do começo do vão
+    // (x = 1000) a dobradiça é `Direita`, e perto do fim (x = 1800), `Esquerda`. O gabarito
+    // estava com a convenção invertida e o teste passava só por concordar com o código (I1).
     let casos = [
         // (y, dobradica, abre_para_referencia (+y = true), cx, cy, folha_x2, folha_y2, ang_ini, ang_fim)
         (
             0.0,
-            LadoPorta::Esquerda,
+            LadoPorta::Direita,
             true,
             1000.0,
             75.0,
@@ -741,7 +745,7 @@ pub fn caso_porta_giro_quatro_sentidos() -> CasoSintetico {
         ),
         (
             2500.0,
-            LadoPorta::Direita,
+            LadoPorta::Esquerda,
             true,
             1800.0,
             2575.0,
@@ -752,7 +756,7 @@ pub fn caso_porta_giro_quatro_sentidos() -> CasoSintetico {
         ),
         (
             5000.0,
-            LadoPorta::Esquerda,
+            LadoPorta::Direita,
             false,
             1000.0,
             4925.0,
@@ -763,7 +767,7 @@ pub fn caso_porta_giro_quatro_sentidos() -> CasoSintetico {
         ),
         (
             7500.0,
-            LadoPorta::Direita,
+            LadoPorta::Esquerda,
             false,
             1800.0,
             7425.0,
@@ -2209,12 +2213,13 @@ fn d2_extrai_texto_lxa_peitoril_nivel_e_pe_direito() {
     assert_eq!(prop15.niveis.len(), 1);
     assert_eq!(prop15.niveis[0].nome, "Térreo");
 
-    // Janela com texto "1,20x1,10/1,05" próximo
+    // Janela com a etiqueta de esquadria "J1 1,20x1,10/1,05" próxima. Sem o prefixo J, P, PT
+    // ou JAN, a medida não vale como padrão da esquadria (ABE-06, I6).
     let mut caso_jan = caso_janelas_duas_e_tres_linhas();
     caso_jan
         .documento
         .modelo
-        .push(texto("TEXTO", 1600.0, 200.0, "1,20x1,10/1,05"));
+        .push(texto("TEXTO", 1600.0, 200.0, "J1 1,20x1,10/1,05"));
     let prop_jan = reconhecer(&caso_jan.documento, &perfil);
     assert_eq!(prop_jan.aberturas.len(), 2);
     let j0 = &prop_jan.aberturas[0];

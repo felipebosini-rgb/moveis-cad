@@ -4,7 +4,9 @@ use modelo::PontoPlanta;
 
 use crate::normalizacao::normalizar_identificador;
 use crate::preparo::DesenhoPreparado;
-use crate::tipos::{Certeza, Origem, ParedeProposta, PavimentoProposto, TerrenoProposto};
+use crate::tipos::{
+    Certeza, CodigoDeMotivo, Origem, ParedeProposta, PavimentoProposto, TerrenoProposto,
+};
 
 const DIST_MESMA_ILHA_MM: f64 = 1000.0;
 const GAP_MIN_PAVIMENTOS_MM: f64 = 5000.0;
@@ -227,18 +229,21 @@ pub fn reconhecer_pavimentos(
         let nome =
             titulo_da_ilha(preparado, bb).unwrap_or_else(|| format!("Pavimento {}", pos + 1));
         let norm = normalizar_identificador(&nome);
-        let (ordem, elevacao) = if norm.contains("TERREO") && !ja_tem_terreo {
+        // Ordem pelo nome; a elevação não é lida dos textos (vira "A DEFINIR" na tela), nem o
+        // Térreo ganha 0 sem texto.
+        let ordem = if norm.contains("TERREO") && !ja_tem_terreo {
             ja_tem_terreo = true;
-            (0, Some(0.0))
+            0
         } else if norm.contains("SUBSOLO") {
             let o = prox_subsolo;
             prox_subsolo -= 1;
-            (o, None)
+            o
         } else {
             let o = prox_acima;
             prox_acima += 1;
-            (o, None)
+            o
         };
+        let elevacao = None;
         cands.push(CandPav {
             ilha_idx,
             nome,
@@ -273,8 +278,9 @@ pub fn reconhecer_pavimentos(
                     entidades: refs,
                     regra: "PAV-01".into(),
                 },
-                certeza: Certeza::Certo,
-                motivos: Vec::new(),
+                // Ordem e elevação são confirmadas pelo usuário na tela (D6).
+                certeza: Certeza::Duvida,
+                motivos: vec![CodigoDeMotivo::PavimentoAConfirmar],
             }
         })
         .collect()

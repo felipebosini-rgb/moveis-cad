@@ -151,6 +151,8 @@ pub struct CotaExtraida {
     pub ponto13: PontoPlanta,
     pub ponto14: PontoPlanta,
     pub medida_mm: f64,
+    /// Direção da cota no desenho já convertido, em graus (a medida da cota é tomada nela).
+    pub rotacao_graus: f64,
     pub texto_sobrescrito: String,
     pub referencia: ReferenciaEntidade,
 }
@@ -380,6 +382,13 @@ fn contar_linhas_simples(entidades: &[Entidade2D]) -> usize {
 }
 
 /// PRE-01: determina o fator para milímetros.
+///
+/// Com `$INSUNITS` 4, 5 ou 6 a unidade é a do cabeçalho. Com 0 ou outro valor, a votação das
+/// cotas decide quando um fator chega a 60% (ver `votar_unidade`). Se nenhum chega, o palpite é a
+/// estimativa anterior ao I8 (`estimar_unidade_anterior`), sempre com o aviso `UNIDADE_INCERTA`
+/// e os itens como dúvida, para a tela pedir confirmação. Desvio deliberado da especificação
+/// (PRE-01 manda mm sem palpite): sem palpite, um DWG real sem INSUNITS em cm caía para mm e
+/// saía com 61 paredes em vez de 163.
 fn detectar_unidade(
     doc: &Documento2D,
     entidades: &[Entidade2D],
@@ -392,8 +401,102 @@ fn detectar_unidade(
         _ => {}
     }
 
-    // Tenta inferir a partir de cotas lineares/alinhadas comparando medida numérica escrita
-    // (ou valor da cota) com a distância geométrica entre ponto13 e ponto14.
+    match votar_unidade(entidades) {
+        // Um fator só: a votação decide.
+        Votacao::Decidida(fator) => (fator, false),
+        // Mais de um fator com 60%: a razão 1 (cm com cotas em cm) não se decide. Mm e aviso.
+        Votacao::Ambigua => {
+            avisos.push(Aviso {
+                codigo: CodigoAviso::UnidadeIncerta,
+                mensagem:
+                    "unidade do desenho não informada e as cotas não decidem; assumindo milímetros"
+                        .to_string(),
+                contagem: None,
+                comprimento_total_mm: None,
+            });
+            (1.0, true)
+        }
+        // Nenhum fator chega a 60%: o palpite é a estimativa anterior, com aviso sempre.
+        Votacao::SemAcordo => {
+            let palpite = estimar_unidade_anterior(entidades);
+            avisos.push(Aviso {
+                codigo: CodigoAviso::UnidadeIncerta,
+                mensagem: format!(
+                    "unidade do desenho não informada e as cotas não chegam a 60% de acordo; palpite de {} pela medida das cotas, confirmar",
+                    nome_da_unidade(palpite)
+                ),
+                contagem: None,
+                comprimento_total_mm: None,
+            });
+            (palpite, true)
+        }
+    }
+}
+
+/// Resultado da votação de PRE-01 pelas cotas com texto numérico.
+enum Votacao {
+    /// Um fator (1, 10 ou 1000) bate em pelo menos 60% dos votos, ±2%.
+    Decidida(f64),
+    /// Mais de um fator chega a 60% (a mesma razão lida de jeitos diferentes).
+    Ambigua,
+    /// Nenhum fator chega a 60% (ou não há cota com texto numérico).
+    SemAcordo,
+}
+
+/// PRE-01, votação: a cota linear ou alinhada com texto numérico vota pela razão entre o valor
+/// escrito e a distância geométrica entre ponto13 e ponto14. Um fator f (1, 10 ou 1000) é aceito
+/// quando a razão bate com `f / u` (±2%), onde `u` é a unidade do texto (mm, cm ou m), em pelo
+/// menos 60% dos votos. Por isso um mesmo voto pode ser lido de mais de um jeito.
+fn votar_unidade(entidades: &[Entidade2D]) -> Votacao {
+    let mut razoes = Vec::new();
+    for ent in entidades {
+        if let Forma2D::Cota(c) = &ent.forma
+            && matches!(c.tipo, TipoCota::Linear | TipoCota::Alinhada)
+        {
+            let dx = c.ponto14.x - c.ponto13.x;
+            let dy = c.ponto14.y - c.ponto13.y;
+            let dist = dx.hypot(dy);
+            if dist > 1e-6
+                && dist.is_finite()
+                && let Some(val) = extrair_numero_cota(&c.texto)
+                && val > 1e-6
+                && val.is_finite()
+            {
+                razoes.push(val / dist);
+            }
+        }
+    }
+    if razoes.is_empty() {
+        return Votacao::SemAcordo;
+    }
+
+    let aceitos: Vec<f64> = [1.0_f64, 10.0, 1000.0]
+        .into_iter()
+        .filter(|&f| {
+            let batem = razoes
+                .iter()
+                .filter(|&&r| {
+                    [1.0_f64, 10.0, 1000.0]
+                        .iter()
+                        .any(|&u| ((r - f / u) / (f / u)).abs() <= 0.02)
+                })
+                .count();
+            (batem as f64) / (razoes.len() as f64) >= 0.60
+        })
+        .collect();
+    match aceitos.as_slice() {
+        [] => Votacao::SemAcordo,
+        [unico] => Votacao::Decidida(*unico),
+        _ => Votacao::Ambigua,
+    }
+}
+
+/// Estimativa anterior ao I8, usada só como palpite quando a votação não chega a 60%. Cota com
+/// texto numérico: texto < 50 é lido como metros, o resto como mm, e a razão é com a distância.
+/// Cota sem texto: se a medida que ela mostra bate com a distância (razão 1 ±5%), o tamanho decide:
+/// menos de 25 mm é m, menos de 600 é cm, o resto mm. Vence o primeiro fator de 1, 10 e 1000 com
+/// 60% dos votos (±2%). Sem voto, mm.
+fn estimar_unidade_anterior(entidades: &[Entidade2D]) -> f64 {
     let mut razoes = Vec::new();
     for ent in entidades {
         if let Forma2D::Cota(c) = &ent.forma
@@ -406,11 +509,9 @@ fn detectar_unidade(
                 if let Some(val) = extrair_numero_cota(&c.texto)
                     && val > 1e-6
                 {
-                    // Se o texto tem decimal (ex.: 3,50 m), assumimos metros->mm ou mm direto
                     let em_mm = if val < 50.0 { val * 1000.0 } else { val };
                     razoes.push(em_mm / dist);
                 } else if c.medida > 1e-6 && c.medida.is_finite() {
-                    // Se medida está em metros (<50), cm (50..500) ou mm (>500)
                     let razao = c.medida / dist;
                     if (razao - 1.0).abs() < 0.05 {
                         if dist < 25.0 {
@@ -426,25 +527,26 @@ fn detectar_unidade(
         }
     }
 
-    if !razoes.is_empty() {
-        for candidato in [1.0_f64, 10.0, 1000.0] {
-            let batem = razoes
-                .iter()
-                .filter(|&&r| ((r - candidato) / candidato).abs() <= 0.02)
-                .count();
-            if (batem as f64) / (razoes.len() as f64) >= 0.60 {
-                return (candidato, false);
-            }
+    for candidato in [1.0_f64, 10.0, 1000.0] {
+        let batem = razoes
+            .iter()
+            .filter(|&&r| ((r - candidato) / candidato).abs() <= 0.02)
+            .count();
+        if !razoes.is_empty() && (batem as f64) / (razoes.len() as f64) >= 0.60 {
+            return candidato;
         }
     }
+    1.0
+}
 
-    avisos.push(Aviso {
-        codigo: CodigoAviso::UnidadeIncerta,
-        mensagem: "unidade do desenho não informada; assumindo milímetros".to_string(),
-        contagem: None,
-        comprimento_total_mm: None,
-    });
-    (1.0, true)
+fn nome_da_unidade(fator: f64) -> &'static str {
+    if fator == 10.0 {
+        "centímetros"
+    } else if fator == 1000.0 {
+        "metros"
+    } else {
+        "milímetros"
+    }
 }
 
 pub fn extrair_numero_cota(texto: &str) -> Option<f64> {
@@ -809,10 +911,23 @@ impl<'a> ContextoExtracao<'a> {
                         return;
                     }
                     let medida_mm = c.medida * tf.escala_media();
+                    // A direção da cota passa pela mesma transformação dos pontos (bloco girado).
+                    // Linear: a direção é a rotação do grupo 50, transformada pelo bloco. Alinhada não
+                    // tem grupo 50 (rotação fica 0): a direção da cota é a reta entre as pontas.
+                    let rotacao_graus = if c.tipo == TipoCota::Alinhada {
+                        (p14.y - p13.y).atan2(p14.x - p13.x).to_degrees()
+                    } else {
+                        let rad = c.rotacao.to_radians();
+                        let (ux, uy) = (rad.cos(), rad.sin());
+                        (tf.c * ux + tf.d * uy)
+                            .atan2(tf.a * ux + tf.b * uy)
+                            .to_degrees()
+                    };
                     self.cotas.push(CotaExtraida {
                         ponto13: p13,
                         ponto14: p14,
                         medida_mm,
+                        rotacao_graus,
                         texto_sobrescrito: limpar_texto_cad(&c.texto),
                         referencia,
                     });
@@ -1057,6 +1172,9 @@ fn deduplicar_e_fundir_colineares(mut segs: Vec<SegmentoExtraido>) -> Vec<Segmen
     }
 
     // Agrupa por (classe, balde_angulo_0_1_grau) em BTreeMap para ordem determinística.
+    // Um segmento entra num grupo já existente no balde vizinho (módulo 180°), para que
+    // colineares logo acima e logo abaixo da fronteira de balde se fundam.
+    const BALDES_VOLTA: i64 = 1800;
     let mut grupos: BTreeMap<(ClasseCamada, i64), Vec<SegmentoExtraido>> = BTreeMap::new();
     for s in segs {
         let ang = (s.fim.y - s.inicio.y)
@@ -1064,11 +1182,18 @@ fn deduplicar_e_fundir_colineares(mut segs: Vec<SegmentoExtraido>) -> Vec<Segmen
             .to_degrees()
             .rem_euclid(180.0);
         // Balde de 0,1° (com 180° voltando para 0°)
-        let mut balde = (ang / TOL_ANGULO_COLINEAR_GRAUS).round() as i64;
-        if balde >= 1800 {
-            balde = 0;
-        }
-        grupos.entry((s.classe, balde)).or_default().push(s);
+        let balde = (ang / TOL_ANGULO_COLINEAR_GRAUS).round() as i64;
+        let balde = balde.rem_euclid(BALDES_VOLTA);
+        let candidatos = [
+            balde,
+            (balde - 1).rem_euclid(BALDES_VOLTA),
+            (balde + 1).rem_euclid(BALDES_VOLTA),
+        ];
+        let chave = candidatos
+            .into_iter()
+            .find(|b| grupos.contains_key(&(s.classe, *b)))
+            .unwrap_or(balde);
+        grupos.entry((s.classe, chave)).or_default().push(s);
     }
 
     let mut resultado = Vec::new();

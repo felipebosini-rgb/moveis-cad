@@ -19,6 +19,16 @@ const RAIO_PORTA_MAX_MM: f64 = 1200.0;
 const VARREDURA_PORTA_MIN_GRAUS: f64 = 80.0;
 const VARREDURA_PORTA_MAX_GRAUS: f64 = 100.0;
 const DIST_TEXTO_ABERTURA_MM: f64 = 1500.0;
+/// ABE-02: o centro do arco fica a até `espessura + 180` mm de uma ponta do vão, medido nas faces.
+/// Desvio deliberado da especificação, que pedia 30 mm: nos DWG reais a dobradiça fica recuada do
+/// canto da face de 56 a 242 mm, e com 30 mm nenhuma porta era reconhecida. Decisão do dono do
+/// produto (vale o que acerta nos reais). Nos 7 reais, nenhum arco de porta cai entre 242 e 400 mm,
+/// então o valor exato dentro dessa faixa não muda o resultado.
+const RECUO_CENTRO_ARCO_MM: f64 = 180.0;
+/// ABE-02: a folha (raio, ou soma dos raios em duas folhas) difere da largura do vão em até 60 mm.
+const TOL_FOLHA_VAO_MM: f64 = 60.0;
+/// ABE-06: tolerância, em mm, entre a largura escrita e a medida do vão.
+const TOLERANCIA_LARGURA_ESCRITA_MM: f64 = 20.0;
 
 /// Resultado do reconhecimento de aberturas (unifica paredes separadas por vãos).
 pub struct ResultadoAberturas {
@@ -92,7 +102,10 @@ pub fn reconhecer_aberturas(
     let mut arcos_usados = vec![false; desenho.arcos.len()];
     let mut aberturas: Vec<AberturaProposta> = Vec::new();
 
-    for vao in vaos {
+    // ABE-02: cada arco fica com o vão a que está mais perto, e não com o primeiro vão da ordem do
+    // desenho. Por isso os vãos com arco mais perto são classificados primeiro.
+    let mut fila: Vec<(f64, usize, usize)> = Vec::new();
+    for (k, vao) in vaos.iter().enumerate() {
         let Some(p_antes) = vao.parede_antes else {
             continue;
         };
@@ -103,8 +116,22 @@ pub fn reconhecer_aberturas(
         let Some(&parede_idx) = raiz_para_nova.get(&raiz) else {
             continue;
         };
+        let distancia = distancia_arco_mais_perto(desenho, &paredes_unificadas[parede_idx], vao)
+            .unwrap_or(f64::INFINITY);
+        fila.push((distancia, k, parede_idx));
+    }
+    fila.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+
+    for (_, k, parede_idx) in fila {
         let parede = &paredes_unificadas[parede_idx];
-        let abertura = classificar_vao(desenho, parede_idx, parede, vao, perfil, &mut arcos_usados);
+        let abertura = classificar_vao(
+            desenho,
+            parede_idx,
+            parede,
+            &vaos[k],
+            perfil,
+            &mut arcos_usados,
+        );
         aberturas.push(abertura);
     }
 
@@ -130,7 +157,6 @@ fn unir_cadeia_paredes(paredes: &[ParedeProposta], membros: &[usize]) -> ParedeP
     // Direção média ponderada pelo comprimento
     let (mut sx, mut sy) = (0.0, 0.0);
     let mut soma_peso = 0.0;
-    let mut soma_esp = 0.0;
     for &idx in membros {
         let p = &paredes[idx];
         let mut dx = p.fim.x - p.inicio.x;
@@ -142,7 +168,6 @@ fn unir_cadeia_paredes(paredes: &[ParedeProposta], membros: &[usize]) -> ParedeP
         let l = dx.hypot(dy).max(1.0);
         sx += dx;
         sy += dy;
-        soma_esp += p.espessura * l;
         soma_peso += l;
     }
     let norm = sx.hypot(sy).max(1e-9);
@@ -195,7 +220,8 @@ fn unir_cadeia_paredes(paredes: &[ParedeProposta], membros: &[usize]) -> ParedeP
     ParedeProposta {
         inicio,
         fim,
-        espessura: soma_esp / soma_peso.max(1.0),
+        // Espessura da primeira parede da cadeia (medida), sem média: as paredes estão a ±2 mm.
+        espessura: base.espessura,
         altura: base.altura,
         lado_referencia: base.lado_referencia,
         fase: base.fase,
@@ -206,6 +232,129 @@ fn unir_cadeia_paredes(paredes: &[ParedeProposta], membros: &[usize]) -> ParedeP
         certeza,
         motivos,
         origem_dos_valores: base.origem_dos_valores.clone(),
+    }
+}
+
+/// Tolerância entre o centro do arco e uma ponta do vão, nas faces (ver `RECUO_CENTRO_ARCO_MM`).
+fn tolerancia_centro_arco(espessura_parede: f64) -> f64 {
+    espessura_parede + RECUO_CENTRO_ARCO_MM
+}
+
+/// Arco com a varredura e o raio de uma folha de porta de giro (ABE-02).
+fn eh_arco_de_porta(a: &ArcoExtraido) -> bool {
+    (VARREDURA_PORTA_MIN_GRAUS..=VARREDURA_PORTA_MAX_GRAUS).contains(&a.varredura_graus)
+        && (RAIO_PORTA_MIN_MM..=RAIO_PORTA_MAX_MM).contains(&a.raio)
+}
+
+/// N1: `true` se a dobradiça do arco (a ponta mais perto do centro) é a do fim do vão, e `false` se
+/// é a do começo. Empate vai para o fim.
+fn dobradica_no_fim_do_vao(
+    a: &ArcoExtraido,
+    ponta_esq: PontoPlanta,
+    ponta_dir: PontoPlanta,
+    normal: (f64, f64),
+    meia: f64,
+) -> bool {
+    let d_esq = distancia_centro_a_ponta(a.centro, ponta_esq, normal, meia);
+    let d_dir = distancia_centro_a_ponta(a.centro, ponta_dir, normal, meia);
+    d_dir <= d_esq
+}
+
+/// Distância do centro do arco à ponta mais perto do vão (nas faces, ver `distancia_centro_a_ponta`).
+fn distancia_arco_ao_vao(
+    a: &ArcoExtraido,
+    ponta_esq: PontoPlanta,
+    ponta_dir: PontoPlanta,
+    normal: (f64, f64),
+    meia: f64,
+) -> f64 {
+    let d_esq = distancia_centro_a_ponta(a.centro, ponta_esq, normal, meia);
+    let d_dir = distancia_centro_a_ponta(a.centro, ponta_dir, normal, meia);
+    d_esq.min(d_dir)
+}
+
+/// Pontas do vão projetadas na face de referência da parede, centro do vão e normal da parede.
+fn pontas_do_vao(
+    parede: &ParedeProposta,
+    vao: &VaoCandidato,
+) -> (PontoPlanta, PontoPlanta, PontoPlanta, (f64, f64)) {
+    let dx = parede.fim.x - parede.inicio.x;
+    let dy = parede.fim.y - parede.inicio.y;
+    let len_p = dx.hypot(dy).max(1e-9);
+    let ux = dx / len_p;
+    let uy = dy / len_p;
+    let nx = -uy;
+    let ny = ux;
+    let tv1 = vao.inicio.x * ux + vao.inicio.y * uy;
+    let tv2 = vao.fim.x * ux + vao.fim.y * uy;
+    let (v0, v1) = if tv1 <= tv2 { (tv1, tv2) } else { (tv2, tv1) };
+    let off_parede =
+        0.5 * ((parede.inicio.x + parede.fim.x) * nx + (parede.inicio.y + parede.fim.y) * ny);
+    let ponta_esq = PontoPlanta::novo(ux * v0 + nx * off_parede, uy * v0 + ny * off_parede);
+    let ponta_dir = PontoPlanta::novo(ux * v1 + nx * off_parede, uy * v1 + ny * off_parede);
+    let centro = PontoPlanta::novo(
+        0.5 * (ponta_esq.x + ponta_dir.x),
+        0.5 * (ponta_esq.y + ponta_dir.y),
+    );
+    (ponta_esq, ponta_dir, centro, (nx, ny))
+}
+
+/// Distância do arco de porta mais perto de uma ponta do vão, ou `None` se nenhum arco cabe na
+/// tolerância. Usada só para ordenar os vãos (todos os arcos ainda estão livres).
+fn distancia_arco_mais_perto(
+    desenho: &DesenhoPreparado,
+    parede: &ParedeProposta,
+    vao: &VaoCandidato,
+) -> Option<f64> {
+    let (ponta_esq, ponta_dir, _, normal) = pontas_do_vao(parede, vao);
+    let meia = 0.5 * parede.espessura;
+    let tol = tolerancia_centro_arco(parede.espessura);
+    desenho
+        .arcos
+        .iter()
+        .filter(|a| a.classe != ClasseCamada::Ignorar && eh_arco_de_porta(a))
+        .map(|a| distancia_arco_ao_vao(a, ponta_esq, ponta_dir, normal, meia))
+        .filter(|&d| d <= tol)
+        .reduce(f64::min)
+}
+
+/// Distância do centro do arco à ponta do vão, medida nas duas faces da parede (a dobradiça fica
+/// na face). `ponta` está no eixo; `meia` é a meia espessura e `(nx, ny)` a normal da parede.
+fn distancia_centro_a_ponta(
+    centro: PontoPlanta,
+    ponta: PontoPlanta,
+    (nx, ny): (f64, f64),
+    meia: f64,
+) -> f64 {
+    let d = |sinal: f64| {
+        (centro.x - (ponta.x + sinal * nx * meia)).hypot(centro.y - (ponta.y + sinal * ny * meia))
+    };
+    d(1.0).min(d(-1.0))
+}
+
+/// Sentido de uma folha pelo seu arco: dobradiça na ponta mais perto do centro e lado para onde
+/// abre. Convenção do modelo (`docs/cad2d-rastreio.md`, D7): com a referência em `+n`, `Esquerda`
+/// é a dobradiça na ponta do fim do eixo (`ponta_dir`), e `Direita` a do começo (`ponta_esq`).
+fn sentido_do_arco(
+    a: &ArcoExtraido,
+    (ponta_esq, ponta_dir, centro_vao): (PontoPlanta, PontoPlanta, PontoPlanta),
+    (nx, ny, meia): (f64, f64, f64),
+) -> SentidoAbertura {
+    let d_esq = distancia_centro_a_ponta(a.centro, ponta_esq, (nx, ny), meia);
+    let d_dir = distancia_centro_a_ponta(a.centro, ponta_dir, (nx, ny), meia);
+    let dobradica = if d_dir <= d_esq {
+        LadoPorta::Esquerda
+    } else {
+        LadoPorta::Direita
+    };
+    // Ponto médio do arco indica para qual lado da parede a porta abre.
+    let ang_meio = (a.angulo_inicio_graus + 0.5 * a.varredura_graus).to_radians();
+    let pm_x = a.centro.x + a.raio * ang_meio.cos();
+    let pm_y = a.centro.y + a.raio * ang_meio.sin();
+    let lado_n = (pm_x - centro_vao.x) * nx + (pm_y - centro_vao.y) * ny;
+    SentidoAbertura {
+        dobradica,
+        abre_para_referencia: lado_n >= 0.0,
     }
 }
 
@@ -234,12 +383,7 @@ fn classificar_vao(
     let off_parede =
         0.5 * ((parede.inicio.x + parede.fim.x) * nx + (parede.inicio.y + parede.fim.y) * ny);
 
-    let ponta_esq = PontoPlanta::novo(ux * v0 + nx * off_parede, uy * v0 + ny * off_parede);
-    let ponta_dir = PontoPlanta::novo(ux * v1 + nx * off_parede, uy * v1 + ny * off_parede);
-    let centro_vao = PontoPlanta::novo(
-        0.5 * (ponta_esq.x + ponta_dir.x),
-        0.5 * (ponta_esq.y + ponta_dir.y),
-    );
+    let (ponta_esq, ponta_dir, centro_vao, _) = pontas_do_vao(parede, vao);
 
     let mut refs = vao.origem.entidades.clone();
     let mut motivos: Vec<CodigoDeMotivo> = Vec::new();
@@ -248,61 +392,68 @@ fn classificar_vao(
     let mut regra = "ABE-08";
 
     // ABE-02: procura arcos de porta de giro (80°..100°, raio 500..1200 mm)
-    let mut arcos_cand: Vec<usize> = Vec::new();
-    let tol_centro = parede.espessura * 0.5 + 180.0;
+    let mut arcos_cand: Vec<(f64, usize)> = Vec::new();
+    let meia_espessura = 0.5 * parede.espessura;
     for (idx, a) in desenho.arcos.iter().enumerate() {
         if arcos_usados[idx] || a.classe == ClasseCamada::Ignorar {
             continue;
         }
-        if !(VARREDURA_PORTA_MIN_GRAUS..=VARREDURA_PORTA_MAX_GRAUS).contains(&a.varredura_graus) {
+        if !eh_arco_de_porta(a) {
             continue;
         }
-        if !(RAIO_PORTA_MIN_MM..=RAIO_PORTA_MAX_MM).contains(&a.raio) {
-            continue;
-        }
-        let d_esq = (a.centro.x - ponta_esq.x).hypot(a.centro.y - ponta_esq.y);
-        let d_dir = (a.centro.x - ponta_dir.x).hypot(a.centro.y - ponta_dir.y);
-        if d_esq.min(d_dir) <= tol_centro {
-            arcos_cand.push(idx);
+        let d = distancia_arco_ao_vao(a, ponta_esq, ponta_dir, (nx, ny), meia_espessura);
+        if d <= tolerancia_centro_arco(parede.espessura) {
+            arcos_cand.push((d, idx));
         }
     }
+    // Os mais perto da ponta primeiro (empate pela ordem do desenho).
+    arcos_cand.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
 
     if !arcos_cand.is_empty() {
         tipo_geom = Some(TipoAbertura::Porta);
         regra = "ABE-02";
-        let primeiro = arcos_cand[0];
+        let primeiro = arcos_cand[0].1;
         arcos_usados[primeiro] = true;
         let a = &desenho.arcos[primeiro];
         refs.push(a.referencia.clone());
+        let fim_a = dobradica_no_fim_do_vao(a, ponta_esq, ponta_dir, (nx, ny), meia_espessura);
 
-        if arcos_cand.len() >= 2 {
-            let segundo = arcos_cand[1];
+        // N1: a segunda folha só conta se a dobradiça dela estiver na outra ponta do vão. Uma porta
+        // vizinha também tem arco dentro da tolerância (até espessura + 180 mm), mas a dobradiça dela
+        // fica na ponta do lado dela. Esse arco continua livre para o vão vizinho.
+        let segundo = arcos_cand.iter().skip(1).map(|&(_, idx)| idx).find(|&idx| {
+            dobradica_no_fim_do_vao(
+                &desenho.arcos[idx],
+                ponta_esq,
+                ponta_dir,
+                (nx, ny),
+                meia_espessura,
+            ) != fim_a
+        });
+
+        if let Some(segundo) = segundo {
             arcos_usados[segundo] = true;
-            refs.push(desenho.arcos[segundo].referencia.clone());
+            let b = &desenho.arcos[segundo];
+            refs.push(b.referencia.clone());
             motivos.push(CodigoDeMotivo::DuasFolhas);
-            let soma_raios = a.raio + desenho.arcos[segundo].raio;
-            if (soma_raios - largura).abs() > 80.0 {
+            let soma_raios = a.raio + b.raio;
+            if (soma_raios - largura).abs() > TOL_FOLHA_VAO_MM {
                 motivos.push(CodigoDeMotivo::FolhaDiferenteDoVao);
             }
+            // O sentido vem da folha maior (a primeira, se as duas forem iguais).
+            let folha = if b.raio > a.raio { b } else { a };
+            sentido = Some(sentido_do_arco(
+                folha,
+                (ponta_esq, ponta_dir, centro_vao),
+                (nx, ny, meia_espessura),
+            ));
         } else {
-            let d_esq = (a.centro.x - ponta_esq.x).hypot(a.centro.y - ponta_esq.y);
-            let d_dir = (a.centro.x - ponta_dir.x).hypot(a.centro.y - ponta_dir.y);
-            let dobradica = if d_esq <= d_dir {
-                LadoPorta::Esquerda
-            } else {
-                LadoPorta::Direita
-            };
-            // Ponto médio do arco indica para qual lado da parede a porta abre
-            let ang_meio = (a.angulo_inicio_graus + 0.5 * a.varredura_graus).to_radians();
-            let pm_x = a.centro.x + a.raio * ang_meio.cos();
-            let pm_y = a.centro.y + a.raio * ang_meio.sin();
-            let lado_n = (pm_x - centro_vao.x) * nx + (pm_y - centro_vao.y) * ny;
-            let abre_para_referencia = lado_n >= 0.0;
-            sentido = Some(SentidoAbertura {
-                dobradica,
-                abre_para_referencia,
-            });
-            if (a.raio - largura).abs() > 50.0 {
+            sentido = Some(sentido_do_arco(
+                a,
+                (ponta_esq, ponta_dir, centro_vao),
+                (nx, ny, meia_espessura),
+            ));
+            if (a.raio - largura).abs() > TOL_FOLHA_VAO_MM {
                 motivos.push(CodigoDeMotivo::FolhaDiferenteDoVao);
             }
         }
@@ -407,14 +558,16 @@ fn classificar_vao(
         } else {
             OrigemValor::TextoDoDwg
         };
-        if (l_txt - largura).abs() > 30.0 {
+        // Largura escrita que não bate: o texto fica como dúvida e não dá altura nem peitoril.
+        if (l_txt - largura).abs() > TOLERANCIA_LARGURA_ESCRITA_MM {
             motivos.push(CodigoDeMotivo::LarguraEscritaDiferente);
-        }
-        altura = a_txt;
-        origem_dos_valores.insert("altura".to_string(), orig);
-        if let Some(peit) = p_txt {
-            peitoril = peit;
-            origem_dos_valores.insert("peitoril".to_string(), orig);
+        } else {
+            altura = a_txt;
+            origem_dos_valores.insert("altura".to_string(), orig);
+            if let Some(peit) = p_txt {
+                peitoril = peit;
+                origem_dos_valores.insert("peitoril".to_string(), orig);
+            }
         }
         refs.push(txt.referencia.clone());
     }
@@ -586,6 +739,11 @@ fn buscar_dimensao_texto(
         if d > DIST_TEXTO_ABERTURA_MM {
             continue;
         }
+        // ABE-06: só vale o texto de esquadria (prefixo J, P, PT ou JAN seguido de número) ou o
+        // atributo de um bloco. Medida de cômodo ("3,00x4,00") não é esquadria.
+        if !t.de_atributo_bloco && !tem_prefixo_de_esquadria(&t.texto) {
+            continue;
+        }
         if let Some((l, a, p)) = parse_dimensao_abertura(&t.texto)
             && melhor.is_none_or(|(dm, _, _, _, _)| d < dm)
         {
@@ -593,6 +751,17 @@ fn buscar_dimensao_texto(
         }
     }
     melhor.map(|(_, t, l, a, p)| (t, l, a, p))
+}
+
+/// Prefixo de esquadria seguido de número: `J3 ...`, `P1 ...`, `PT2 ...`, `JAN 01 ...`.
+fn tem_prefixo_de_esquadria(texto: &str) -> bool {
+    let maiusculo = texto.trim_start().to_uppercase();
+    ["JAN", "PT", "P", "J"].iter().any(|prefixo| {
+        maiusculo
+            .strip_prefix(prefixo)
+            .map(|resto| resto.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+            == Some(true)
+    })
 }
 
 /// Faz parse de padrões como `80x210`, `0,80x2,10`, `1,20 x 1,20 / 1,00`, `120x120/100`.
@@ -634,16 +803,16 @@ pub fn parse_dimensao_abertura(texto: &str) -> Option<(f64, f64, Option<f64>)> {
     }
 }
 
+/// Regra de unidade da especificação (ABE-06): em metros se o número é menor que 10, senão em
+/// centímetros.
 fn normalizar_medida_abertura_mm(v: f64) -> Option<f64> {
     if !v.is_finite() || v <= 0.0 {
         return None;
     }
     if v < 10.0 {
         Some(v * 1000.0) // metros
-    } else if v < 400.0 {
-        Some(v * 10.0) // centímetros
     } else {
-        Some(v) // milímetros
+        Some(v * 10.0) // centímetros
     }
 }
 

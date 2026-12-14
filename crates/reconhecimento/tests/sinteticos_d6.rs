@@ -287,7 +287,8 @@ fn d6_sintetico_4_dois_pavimentos_lado_a_lado() {
     assert_eq!(prop.pavimentos.len(), 2, "deve reconhecer 2 pavimentos");
     assert_eq!(prop.pavimentos[0].ordem, 0);
     assert!(prop.pavimentos[0].nome.to_uppercase().contains("TERREO"));
-    assert_eq!(prop.pavimentos[0].elevacao, Some(0.0));
+    // O Térreo não ganha elevação 0 sem texto: fica como "A DEFINIR" (I9).
+    assert_eq!(prop.pavimentos[0].elevacao, None);
     assert_eq!(prop.pavimentos[1].ordem, 1);
     assert!(prop.pavimentos[1].nome.to_uppercase().contains("SUPERIOR"));
     assert_eq!(

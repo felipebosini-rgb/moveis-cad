@@ -13,11 +13,22 @@ use crate::tipos::{
 };
 
 const TOL_EIXO_COLINEAR_MM: f64 = 10.0;
-const TOL_ESPESSURA_COLINEAR_MM: f64 = 10.0;
+/// Espessuras que se fundem (PAR-01/ABE-01): ±2 mm. Além disso, são paredes diferentes (M2).
+const TOL_ESPESSURA_COLINEAR_MM: f64 = 2.0;
 const MAX_EXTENSAO_CANTO_MM: f64 = 600.0;
 const VAO_MIN_MM: f64 = 400.0;
 const VAO_MAX_MM: f64 = 6000.0;
 const TOL_CONEXAO_PONTA_MM: f64 = 25.0;
+/// Folga, em mm, nas comparações de junta (empate numérico no recuo do batente).
+const TOL_JUNTA_MM: f64 = 2.0;
+/// Folga, em mm, entre a ponta de uma parede e a face da parede do vão (o desenho nem sempre encosta
+/// exato na face; nos DWG reais chega a 5 mm).
+const TOL_FACE_MM: f64 = 10.0;
+/// Seno do ângulo abaixo do qual uma parede é tratada como paralela ao vão (~0,6 grau).
+const SEN_PARALELA_MAX: f64 = 0.01;
+/// Folga junto ao batente, além do recuo: parede perpendicular que cai até aí não bloqueia o vão
+/// (folha, tira, retorno do batente). Nos DWG reais, a porta de 1150 tem um T a 200 mm do batente.
+const FOLGA_BATENTE_MM: f64 = 100.0;
 const ESPESSURA_GRANDE_MM: f64 = 300.0;
 const COMP_SEM_PAR_AVISO_MM: f64 = 500.0;
 
@@ -66,7 +77,11 @@ pub fn reconhecer_paredes(
 ) -> ResultadoParedes {
     let mut avisos = Vec::new();
 
-    // PAR-00: escolhe segmentos da classe Parede; se não houver nenhum, usa Desconhecida.
+    // PAR-00: escolhe segmentos da classe Parede; se não houver nenhum, usa Desconhecida (tudo
+    // sai como dúvida). Com camada Parede no desenho, linhas Desconhecida não são candidatas: é
+    // desvio deliberado do PAR-01 (ver o commit do M4 revisto), porque nos DWG reais elas
+    // inflavam as paredes (3366 onde antes havia 54 em um desenho). O pareamento misto e o de
+    // Desconhecida da especificação ficam só para o caso sem camada Parede.
     let mut indices_cand: Vec<usize> = desenho
         .segmentos
         .iter()
@@ -123,6 +138,10 @@ pub fn reconhecer_paredes(
         a_local: usize,
         b_local: usize,
         espessura: f64,
+        /// Grupo de espessura (ver `grupos_de_espessura`), para ordenar sem fronteira fixa.
+        grupo: usize,
+        /// Os dois lados estão em camada Parede (Desconhecida sai como dúvida, PAR-10).
+        de_parede: bool,
         sobreposicao: f64,
         ov0: f64,
         ov1: f64,
@@ -154,6 +173,12 @@ pub fn reconhecer_paredes(
                 continue;
             }
             let sb = &desenho.segmentos[indices_cand[b_local]];
+            // PAR-01: os dois em camada Parede, ou os dois na mesma camada Desconhecida.
+            if sa.classe != sb.classe
+                || (sa.classe == ClasseCamada::Desconhecida && sa.camada != sb.camada)
+            {
+                continue;
+            }
             let len_b = sb.comprimento();
             if len_b < tol.sobreposicao_min_mm {
                 continue;
@@ -207,6 +232,10 @@ pub fn reconhecer_paredes(
                 a_local,
                 b_local,
                 espessura,
+                grupo: 0,
+                de_parede: !sem_camada_de_parede
+                    && sa.classe == ClasseCamada::Parede
+                    && sb.classe == ClasseCamada::Parede,
                 sobreposicao,
                 ov0,
                 ov1,
@@ -221,16 +250,19 @@ pub fn reconhecer_paredes(
         }
     }
 
-    // Ordenação determinística: menor espessura primeiro (face real vs parede distante),
-    // depois maior sobreposição, depois índices locais. A espessura entra em faixas de 2 mm
-    // (espessuras na mesma faixa empatam). Comparar a faixa, e não "diferença <= 2 mm", deixa
-    // a ordem total: com a janela de empate, o comparador não era transitivo e o `sort_by`
-    // podia entrar em pânico (PR 107a B1).
+    // Ordenação determinística: menor grupo de espessura primeiro (face real vs parede
+    // distante), depois maior sobreposição, depois índices locais. Os grupos vêm de
+    // `grupos_de_espessura` (X5): uma ordem total, sem fronteira fixa entre espessuras vizinhas.
+    let espessuras: Vec<f64> = candidatos_par.iter().map(|c| c.espessura).collect();
+    for (c, g) in candidatos_par
+        .iter_mut()
+        .zip(grupos_de_espessura(&espessuras))
+    {
+        c.grupo = g;
+    }
     candidatos_par.sort_by(|x, y| {
-        let faixa_x = (x.espessura / 2.0).floor();
-        let faixa_y = (y.espessura / 2.0).floor();
-        faixa_x
-            .total_cmp(&faixa_y)
+        x.grupo
+            .cmp(&y.grupo)
             .then_with(|| y.sobreposicao.total_cmp(&x.sobreposicao))
             .then_with(|| x.a_local.cmp(&y.a_local))
             .then_with(|| x.b_local.cmp(&y.b_local))
@@ -275,7 +307,7 @@ pub fn reconhecer_paredes(
                 c.uy * c.ov1 + c.ny * c.off_medio,
             ),
             espessura: c.espessura,
-            de_camada_parede: !sem_camada_de_parede,
+            de_camada_parede: c.de_parede,
             regra,
             refs,
         };
@@ -535,7 +567,6 @@ fn fundir_paredes_colineares(mut paredes: Vec<ParedeBruta>) -> Vec<ParedeBruta> 
                     let lj = paredes[j].comprimento();
                     let peso_tot = (li + lj).max(1.0);
                     let off_m = (oi * li + oj * lj) / peso_tot;
-                    let esp_m = (paredes[i].espessura * li + paredes[j].espessura * lj) / peso_tot;
                     let t0 = i0.min(j0);
                     let t1 = i1.max(j1);
                     let outro_cam = paredes[j].de_camada_parede;
@@ -543,7 +574,7 @@ fn fundir_paredes_colineares(mut paredes: Vec<ParedeBruta>) -> Vec<ParedeBruta> 
                     let alvo = &mut paredes[i];
                     alvo.inicio = PontoPlanta::novo(uix * t0 + nx * off_m, uiy * t0 + ny * off_m);
                     alvo.fim = PontoPlanta::novo(uix * t1 + nx * off_m, uiy * t1 + ny * off_m);
-                    alvo.espessura = esp_m;
+                    // A espessura fica a de `i` (medida), sem média: as duas estão a ±2 mm.
                     alvo.de_camada_parede = alvo.de_camada_parede && outro_cam;
                     alvo.refs.extend(outro_refs);
                     alvo.refs.sort();
@@ -647,6 +678,36 @@ fn estender_cantos(paredes: &mut [ParedeBruta]) {
     }
 }
 
+/// N3: parte do segmento (ua,va)-(ub,vb) que fica na faixa `|v| <= faixa`, dada como intervalo em u
+/// (`None` se o segmento não entra na faixa). Liang-Barsky em v.
+fn trecho_na_faixa(ua: f64, va: f64, ub: f64, vb: f64, faixa: f64) -> Option<(f64, f64)> {
+    let dv = vb - va;
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    // v(t) >= -faixa  <=>  -dv·t <= va + faixa;  v(t) <= faixa  <=>  dv·t <= faixa - va.
+    for (p, q) in [(-dv, va + faixa), (dv, faixa - va)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else if p < 0.0 {
+            let r = q / p;
+            if r > t1 {
+                return None;
+            }
+            t0 = t0.max(r);
+        } else {
+            let r = q / p;
+            if r < t0 {
+                return None;
+            }
+            t1 = t1.min(r);
+        }
+    }
+    let du = ub - ua;
+    let (u0, u1) = (ua + du * t0, ua + du * t1);
+    Some((u0.min(u1), u0.max(u1)))
+}
+
 /// PAR-03: detecta vãos entre pontas colineares de paredes (400..6000 mm).
 fn detectar_vaos_candidatos(paredes: &[ParedeBruta]) -> Vec<VaoCandidato> {
     let mut vaos = Vec::new();
@@ -729,16 +790,56 @@ fn detectar_vaos_candidatos(paredes: &[ParedeBruta]) -> Vec<VaoCandidato> {
             let p_ini = PontoPlanta::novo(uix * gap_ini + nx * off_m, uiy * gap_ini + ny * off_m);
             let p_fim = PontoPlanta::novo(uix * gap_fim + nx * off_m, uiy * gap_fim + ny * off_m);
 
-            let meio = PontoPlanta::novo(0.5 * (p_ini.x + p_fim.x), 0.5 * (p_ini.y + p_fim.y));
+            // PAR-03: o vão só existe entre pontas vizinhas. Qualquer parede no intervalo inteiro
+            // (não só no ponto do meio) o bloqueia. Uma parede que só chega na junta (T no
+            // batente) encosta nas pontas do vão, então o eixo do vão é recuado nas duas pontas
+            // pela meia espessura da parede bloqueadora e pela meia espessura do vão.
+            let e_gap = 0.5 * (paredes[i].espessura + paredes[j].espessura);
+            bloqueadores.clear();
             grade.consultar(
-                Caixa2D::de_segmento(meio.x, meio.y, meio.x, meio.y).expandir(450.0),
+                Caixa2D::de_segmento(p_ini.x, p_ini.y, p_fim.x, p_fim.y).expandir(450.0),
                 &mut bloqueadores,
             );
+            // R2: a parede que só encosta junto ao batente (T, cruzada a 1 mm do eixo do batente, folha
+            // de porta ou tira no canto) não bloqueia o vão. Paralela (colinear): mantém a distância ao
+            // trecho interno do vão, recuado pelo recuo. Cruzada ou oblíqua: bloqueia se toca a faixa da
+            // parede do vão e cai no meio do vão, além de recuo + FOLGA_BATENTE_MM de cada batente. A
+            // tolerância evita que o empate exato no recuo decida pelo arredondamento.
+            let gap = gap_fim - gap_ini;
             let bloqueado = bloqueadores.iter().any(|&k| {
-                k != i
-                    && k != j
-                    && distancia_ponto_segmento(meio, paredes[k].inicio, paredes[k].fim)
-                        < paredes[k].espessura
+                if k == i || k == j {
+                    return false;
+                }
+                let pk = &paredes[k];
+                let e_k = pk.espessura;
+                let recuo = 0.5 * (e_k + e_gap);
+                let (dkx, dky) = pk.direcao();
+                if (uix * dky - uiy * dkx).abs() < SEN_PARALELA_MAX {
+                    let (a0, a1) = if gap > 2.0 * recuo {
+                        (
+                            PontoPlanta::novo(p_ini.x + uix * recuo, p_ini.y + uiy * recuo),
+                            PontoPlanta::novo(p_fim.x - uix * recuo, p_fim.y - uiy * recuo),
+                        )
+                    } else {
+                        (p_ini, p_fim)
+                    };
+                    return distancia_entre_segmentos(a0, a1, pk.inicio, pk.fim)
+                        < recuo - TOL_JUNTA_MM;
+                }
+                // Coordenadas do vão: u a partir do batente de início, v a partir do eixo do vão.
+                let rel = |p: PontoPlanta| {
+                    let (dx, dy) = (p.x - p_ini.x, p.y - p_ini.y);
+                    (dx * uix + dy * uiy, dx * -uiy + dy * uix)
+                };
+                let (ua, va) = rel(pk.inicio);
+                let (ub, vb) = rel(pk.fim);
+                // N3: só o trecho da parede que fica dentro da faixa da parede do vão conta. Uma
+                // oblíqua que nasce no batente e passa por cima do vão só toca a faixa junto dele.
+                let faixa = 0.5 * e_gap + TOL_FACE_MM;
+                let zona = (recuo + FOLGA_BATENTE_MM).min(0.5 * gap);
+                trecho_na_faixa(ua, va, ub, vb, faixa).is_some_and(|(u_min, u_max)| {
+                    u_max > zona + TOL_JUNTA_MM && u_min < gap - zona - TOL_JUNTA_MM
+                })
             });
             if bloqueado {
                 continue;
@@ -812,20 +913,35 @@ fn ponta_conectada(
 
 /// PAR-08: conta pares de arcos concêntricos que aparentam paredes curvas.
 fn detectar_arcos_concentricos(arcos: &[ArcoExtraido], perfil: &PerfilDeReconhecimento) -> usize {
+    // PAR-08: só os arcos em camada Parede.
     let cand: Vec<&ArcoExtraido> = arcos
         .iter()
-        .filter(|a| matches!(a.classe, ClasseCamada::Parede | ClasseCamada::Desconhecida))
+        .filter(|a| a.classe == ClasseCamada::Parede)
         .collect();
     let tol = &perfil.tolerancias_parede;
+    // Índice pelo centro: só os arcos com centro a até 5 mm são comparados (M5, sem laço duplo).
+    let mut grade = GradeEspacial::nova(1000.0);
+    for (i, a) in cand.iter().enumerate() {
+        grade.inserir(
+            i,
+            Caixa2D::de_segmento(a.centro.x, a.centro.y, a.centro.x, a.centro.y).expandir(5.0),
+        );
+    }
     let mut usados = vec![false; cand.len()];
     let mut pares = 0usize;
+    let mut vizinhos = Vec::new();
 
     for i in 0..cand.len() {
         if usados[i] {
             continue;
         }
-        for j in (i + 1)..cand.len() {
-            if usados[j] {
+        let c = cand[i].centro;
+        grade.consultar(
+            Caixa2D::de_segmento(c.x, c.y, c.x, c.y).expandir(5.0),
+            &mut vizinhos,
+        );
+        for &j in &vizinhos {
+            if j <= i || usados[j] {
                 continue;
             }
             let dc =
@@ -866,6 +982,51 @@ fn sobreposicao_angular(a0: f64, va: f64, b0: f64, vb: f64) -> f64 {
     total.min(360.0)
 }
 
+/// Grupo de cada espessura (X5). As espessuras são encadeadas em ordem crescente e um grupo novo
+/// começa quando o salto para a anterior passa de 2 mm. Assim não há fronteira fixa (140, 150,
+/// 200 mm...): 149,999999 e 150,000001 ficam no mesmo grupo, e espessuras que se encadeiam
+/// (140, 141,5, 143) também. Os índices de empate desempatam por ordem crescente.
+fn grupos_de_espessura(espessuras: &[f64]) -> Vec<usize> {
+    let mut ordem: Vec<usize> = (0..espessuras.len()).collect();
+    ordem.sort_by(|&x, &y| espessuras[x].total_cmp(&espessuras[y]).then(x.cmp(&y)));
+    let mut grupos = vec![0usize; espessuras.len()];
+    let mut grupo = 0usize;
+    let mut anterior: Option<f64> = None;
+    for &k in &ordem {
+        if let Some(a) = anterior
+            && espessuras[k] - a > 2.0
+        {
+            grupo += 1;
+        }
+        grupos[k] = grupo;
+        anterior = Some(espessuras[k]);
+    }
+    grupos
+}
+
+/// Menor distância entre dois segmentos (zero quando se cruzam).
+pub fn distancia_entre_segmentos(
+    a0: PontoPlanta,
+    a1: PontoPlanta,
+    b0: PontoPlanta,
+    b1: PontoPlanta,
+) -> f64 {
+    let orient = |p: PontoPlanta, q: PontoPlanta, r: PontoPlanta| {
+        (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+    };
+    let d1 = orient(b0, b1, a0);
+    let d2 = orient(b0, b1, a1);
+    let d3 = orient(a0, a1, b0);
+    let d4 = orient(a0, a1, b1);
+    if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
+        return 0.0;
+    }
+    distancia_ponto_segmento(a0, b0, b1)
+        .min(distancia_ponto_segmento(a1, b0, b1))
+        .min(distancia_ponto_segmento(b0, a0, a1))
+        .min(distancia_ponto_segmento(b1, a0, a1))
+}
+
 pub fn distancia_ponto_segmento(p: PontoPlanta, a: PontoPlanta, b: PontoPlanta) -> f64 {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
@@ -881,3 +1042,37 @@ pub fn distancia_ponto_segmento(p: PontoPlanta, a: PontoPlanta, b: PontoPlanta) 
 
 #[allow(dead_code)]
 fn _usa_tipos(_: &SegmentoExtraido, _: Caixa2D) {}
+
+#[cfg(test)]
+mod testes_de_grupos_de_espessura {
+    use super::grupos_de_espessura;
+
+    #[test]
+    fn ruido_de_ponto_flutuante_nao_separa_a_espessura_de_150() {
+        let g = grupos_de_espessura(&[149.999999, 150.000001]);
+        assert_eq!(g[0], g[1]);
+    }
+
+    #[test]
+    fn espessuras_que_se_encadeiam_ficam_no_mesmo_grupo() {
+        let g = grupos_de_espessura(&[140.0, 143.0, 141.5]);
+        assert_eq!(g[0], g[2]);
+        assert_eq!(g[2], g[1]);
+    }
+
+    #[test]
+    fn salto_maior_que_2_mm_abre_grupo_novo() {
+        let g = grupos_de_espessura(&[140.0, 143.5, 150.0]);
+        assert_ne!(g[0], g[1]);
+        assert_ne!(g[1], g[2]);
+    }
+
+    #[test]
+    fn a_ordem_de_entrada_nao_muda_os_grupos() {
+        let g1 = grupos_de_espessura(&[100.0, 101.0, 250.0]);
+        let g2 = grupos_de_espessura(&[250.0, 101.0, 100.0]);
+        assert_eq!(g1[0], g2[2]);
+        assert_eq!(g1[1], g2[1]);
+        assert_eq!(g1[2], g2[0]);
+    }
+}

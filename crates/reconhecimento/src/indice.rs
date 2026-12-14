@@ -41,10 +41,15 @@ impl Caixa2D {
     }
 }
 
+/// Acima deste número de células por eixo, a caixa não entra na grade: fica numa lista à parte,
+/// conferida em toda consulta. Assim nenhuma caixa grande se perde (M1), e a memória não explode.
+const LIMITE_CELULAS_POR_EIXO: i64 = 256;
+
 /// Grade espacial simples para consulta rápida de candidatos próximos.
 pub struct GradeEspacial {
     inv_celula: f64,
     celulas: HashMap<(i64, i64), Vec<usize>>,
+    grandes: Vec<(usize, Caixa2D)>,
 }
 
 impl GradeEspacial {
@@ -54,6 +59,7 @@ impl GradeEspacial {
         GradeEspacial {
             inv_celula: 1.0 / lado,
             celulas: HashMap::new(),
+            grandes: Vec::new(),
         }
     }
 
@@ -72,16 +78,19 @@ impl GradeEspacial {
         Some((gx0, gy0, gx1, gy1))
     }
 
-    /// Insere o índice `id` em todas as células cobertas por `caixa`.
+    /// Insere o índice `id` em todas as células cobertas por `caixa` (ou na lista das grandes).
     pub fn inserir(&mut self, id: usize, caixa: Caixa2D) {
         let Some((gx0, gy0, gx1, gy1)) = self.faixa(caixa) else {
             return;
         };
-        // Limita a inserção de segmentos patológicos gigantes para não explodir memória.
-        let span_x = gx1.saturating_sub(gx0).clamp(0, 128);
-        let span_y = gy1.saturating_sub(gy0).clamp(0, 128);
-        for gx in gx0..=gx0.saturating_add(span_x) {
-            for gy in gy0..=gy0.saturating_add(span_y) {
+        if gx1.saturating_sub(gx0) > LIMITE_CELULAS_POR_EIXO
+            || gy1.saturating_sub(gy0) > LIMITE_CELULAS_POR_EIXO
+        {
+            self.grandes.push((id, caixa));
+            return;
+        }
+        for gx in gx0..=gx1 {
+            for gy in gy0..=gy1 {
                 self.celulas.entry((gx, gy)).or_default().push(id);
             }
         }
@@ -93,13 +102,27 @@ impl GradeEspacial {
         let Some((gx0, gy0, gx1, gy1)) = self.faixa(caixa) else {
             return;
         };
-        let span_x = gx1.saturating_sub(gx0).clamp(0, 128);
-        let span_y = gy1.saturating_sub(gy0).clamp(0, 128);
-        for gx in gx0..=gx0.saturating_add(span_x) {
-            for gy in gy0..=gy0.saturating_add(span_y) {
-                if let Some(lista) = self.celulas.get(&(gx, gy)) {
+        if gx1.saturating_sub(gx0) > LIMITE_CELULAS_POR_EIXO
+            || gy1.saturating_sub(gy0) > LIMITE_CELULAS_POR_EIXO
+        {
+            // Consulta enorme: varre só as células ocupadas que caem na faixa.
+            for (&(gx, gy), lista) in &self.celulas {
+                if (gx0..=gx1).contains(&gx) && (gy0..=gy1).contains(&gy) {
                     saida.extend_from_slice(lista);
                 }
+            }
+        } else {
+            for gx in gx0..=gx1 {
+                for gy in gy0..=gy1 {
+                    if let Some(lista) = self.celulas.get(&(gx, gy)) {
+                        saida.extend_from_slice(lista);
+                    }
+                }
+            }
+        }
+        for &(id, c) in &self.grandes {
+            if c.sobrepoe(&caixa) {
+                saida.push(id);
             }
         }
         saida.sort_unstable();

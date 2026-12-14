@@ -1,12 +1,13 @@
 //! Reconhecimento de cômodos (ciclos mínimos do grafo planar de paredes) e níveis
 //! (regras COM-01 a COM-05).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use modelo::PontoPlanta;
 
 use crate::aberturas::parse_dimensao_abertura;
 use crate::comparador::area_poligono;
+use crate::indice::{Caixa2D, GradeEspacial};
 use crate::normalizacao::sem_acento_maiusculo;
 use crate::paredes::distancia_ponto_segmento;
 use crate::perfil::PerfilDeReconhecimento;
@@ -37,7 +38,7 @@ pub fn reconhecer_comodos(
     if paredes.len() < 3 {
         return ResultadoComodos {
             comodos: Vec::new(),
-            niveis: vec![nivel_terreo_padrao(perfil, None, None)],
+            niveis: vec![nivel_terreo_padrao(perfil)],
             avisos,
         };
     }
@@ -46,8 +47,6 @@ pub fn reconhecer_comodos(
     let faces = extrair_faces_internas(paredes);
 
     let mut comodos = Vec::new();
-    let mut cotas_piso_encontradas: Vec<f64> = Vec::new();
-    let mut pes_direitos_encontrados: Vec<f64> = Vec::new();
     let mut contador_sem_nome = 0usize;
 
     for face in faces {
@@ -92,7 +91,12 @@ pub fn reconhecer_comodos(
         let mut refs = face.refs;
 
         // COM-02: escolhe nome do cômodo
-        nomes_cand.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.texto.cmp(&b.1.texto)));
+        nomes_cand.sort_by(|a, b| {
+            contar_letras(&b.1.texto)
+                .cmp(&contar_letras(&a.1.texto))
+                .then_with(|| a.0.total_cmp(&b.0))
+                .then_with(|| a.1.texto.cmp(&b.1.texto))
+        });
         let nome = match nomes_cand.len() {
             0 => {
                 contador_sem_nome += 1;
@@ -149,7 +153,6 @@ pub fn reconhecer_comodos(
             }
             let (nv, t_nv) = niveis_piso_txt[0];
             refs.push(t_nv.referencia.clone());
-            cotas_piso_encontradas.push(nv);
             origem_dos_valores.insert(
                 "nivel_piso".to_string(),
                 if t_nv.de_atributo_bloco {
@@ -165,7 +168,6 @@ pub fn reconhecer_comodos(
 
         let pe_direito = if let Some((pd, t_pd)) = pe_direito_txt {
             refs.push(t_pd.referencia.clone());
-            pes_direitos_encontrados.push(pd);
             origem_dos_valores.insert(
                 "pe_direito".to_string(),
                 if t_pd.de_atributo_bloco {
@@ -222,55 +224,37 @@ pub fn reconhecer_comodos(
             .then_with(|| a.nome.cmp(&b.nome))
     });
 
-    // COM-05: nível único "Térreo"
-    let cota_ref = if !cotas_piso_encontradas.is_empty() {
-        Some(cotas_piso_encontradas[0])
-    } else {
-        None
-    };
-    let pd_ref = if !pes_direitos_encontrados.is_empty() {
-        Some(pes_direitos_encontrados[0])
-    } else {
-        None
-    };
+    // Nível de piso próprio do cômodo não vira o nível do pavimento (COM-05): fica na proposta
+    // como pendência.
+    let com_nivel_proprio = comodos.iter().filter(|c| c.nivel_piso.is_some()).count();
+    if com_nivel_proprio > 0 {
+        avisos.push(Aviso {
+            codigo: CodigoAviso::NivelDePisoNaoPromovido,
+            mensagem:
+                "cômodo com nível de piso próprio; o nível do pavimento não recebe esse valor"
+                    .to_string(),
+            contagem: Some(com_nivel_proprio),
+            comprimento_total_mm: None,
+        });
+    }
 
+    // COM-05: nível único "Térreo" com cota 0 e pé-direito do perfil, ambos marcados como do perfil.
     ResultadoComodos {
         comodos,
-        niveis: vec![nivel_terreo_padrao(perfil, cota_ref, pd_ref)],
+        niveis: vec![nivel_terreo_padrao(perfil)],
         avisos,
     }
 }
 
-fn nivel_terreo_padrao(
-    perfil: &PerfilDeReconhecimento,
-    cota_texto: Option<f64>,
-    pd_texto: Option<f64>,
-) -> NivelProposto {
-    let mut origens = BTreeMap::new();
-    let cota = match cota_texto {
-        Some(v) => {
-            origens.insert("cota".to_string(), OrigemValor::TextoDoDwg);
-            v
-        }
-        None => {
-            origens.insert("cota".to_string(), OrigemValor::Perfil);
-            0.0
-        }
-    };
-    let pe_direito = match pd_texto {
-        Some(v) => {
-            origens.insert("pe_direito".to_string(), OrigemValor::TextoDoDwg);
-            v
-        }
-        None => {
-            origens.insert("pe_direito".to_string(), OrigemValor::Perfil);
-            perfil.pe_direito_mm
-        }
-    };
+fn nivel_terreo_padrao(perfil: &PerfilDeReconhecimento) -> NivelProposto {
+    let origens = BTreeMap::from([
+        ("cota".to_string(), OrigemValor::Perfil),
+        ("pe_direito".to_string(), OrigemValor::Perfil),
+    ]);
     NivelProposto {
         nome: "Térreo".to_string(),
-        cota,
-        pe_direito,
+        cota: 0.0,
+        pe_direito: perfil.pe_direito_mm,
         origem: Origem {
             entidades: Vec::new(),
             regra: "COM-05".to_string(),
@@ -309,6 +293,16 @@ fn extrair_faces_internas(paredes: &[ParedeProposta]) -> Vec<FaceInterna> {
         divisoes[i].push(len);
     }
 
+    // Índice espacial das paredes: só as paredes com caixa perto são comparadas (M6).
+    let mut grade = GradeEspacial::nova(1000.0);
+    for (i, p) in paredes.iter().enumerate() {
+        grade.inserir(
+            i,
+            Caixa2D::de_segmento(p.inicio.x, p.inicio.y, p.fim.x, p.fim.y),
+        );
+    }
+    let mut candidatas = Vec::new();
+
     for i in 0..n {
         let ai = paredes[i].inicio;
         let bi = paredes[i].fim;
@@ -319,7 +313,14 @@ fn extrair_faces_internas(paredes: &[ParedeProposta]) -> Vec<FaceInterna> {
         let uix = (bi.x - ai.x) / len_i;
         let uiy = (bi.y - ai.y) / len_i;
 
-        for j in (i + 1)..n {
+        grade.consultar(
+            Caixa2D::de_segmento(ai.x, ai.y, bi.x, bi.y).expandir(TOL_VERTICE_MM),
+            &mut candidatas,
+        );
+        for &j in &candidatas {
+            if j <= i {
+                continue;
+            }
             let aj = paredes[j].inicio;
             let bj = paredes[j].fim;
             let len_j = (bj.x - aj.x).hypot(bj.y - aj.y);
@@ -349,20 +350,48 @@ fn extrair_faces_internas(paredes: &[ParedeProposta]) -> Vec<FaceInterna> {
         }
     }
 
-    // 2. Cria vértices únicos (mesclando dentro de TOL_VERTICE_MM) e arestas elementares
+    // 2. Cria vértices únicos (mesclando dentro de TOL_VERTICE_MM) e arestas elementares. Um
+    // vértice é reaproveitado pelo primeiro criado dentro da tolerância; a busca vai só às células
+    // vizinhas de um mapa por célula de TOL_VERTICE_MM (M6).
     let mut vertices: Vec<PontoPlanta> = Vec::new();
+    let mut celulas_vertice: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let celula = |p: PontoPlanta| {
+        (
+            (p.x / TOL_VERTICE_MM).floor() as i64,
+            (p.y / TOL_VERTICE_MM).floor() as i64,
+        )
+    };
     let mut obter_vertice = |p: PontoPlanta| -> usize {
-        for (idx, v) in vertices.iter().enumerate() {
-            if (v.x - p.x).hypot(v.y - p.y) <= TOL_VERTICE_MM {
-                return idx;
+        let (cx, cy) = celula(p);
+        let mut melhor: Option<usize> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for &idx in celulas_vertice
+                    .get(&(cx + dx, cy + dy))
+                    .into_iter()
+                    .flatten()
+                {
+                    let v = vertices[idx];
+                    if (v.x - p.x).hypot(v.y - p.y) <= TOL_VERTICE_MM
+                        && melhor.is_none_or(|m| idx < m)
+                    {
+                        melhor = Some(idx);
+                    }
+                }
             }
+        }
+        if let Some(idx) = melhor {
+            return idx;
         }
         let idx = vertices.len();
         vertices.push(p);
+        celulas_vertice.entry((cx, cy)).or_default().push(idx);
         idx
     };
 
     let mut arestas_raw: Vec<(usize, usize, f64, usize)> = Vec::new();
+    // Pares de vértices já ligados por uma aresta (sem laço sobre as arestas).
+    let mut pares_ligados: HashSet<(usize, usize)> = HashSet::new();
     for i in 0..n {
         let ai = paredes[i].inicio;
         let bi = paredes[i].fim;
@@ -387,35 +416,38 @@ fn extrair_faces_internas(paredes: &[ParedeProposta]) -> Vec<FaceInterna> {
             let v = obter_vertice(p2);
             if u != v {
                 // Evita aresta duplicada entre os mesmos vértices
-                let ja_existe = arestas_raw
-                    .iter()
-                    .any(|&(a, b, _, _)| (a == u && b == v) || (a == v && b == u));
-                if !ja_existe {
+                if pares_ligados.insert((u.min(v), u.max(v))) {
                     arestas_raw.push((u, v, paredes[i].espessura, i));
                 }
             }
         }
     }
 
-    // 3. Remove arestas pendentes (vértices de grau 1) iterativamente
+    // 3. Remove arestas pendentes (vértices de grau <= 1) até não sobrar nenhuma. O resultado é o
+    // mesmo de remover em laços sucessivos: só cai com uma fila e as incidências (M6).
+    let mut grau = vec![0usize; vertices.len()];
+    let mut incidencia: Vec<Vec<usize>> = vec![Vec::new(); vertices.len()];
+    for (idx, &(u, v, _, _)) in arestas_raw.iter().enumerate() {
+        grau[u] += 1;
+        grau[v] += 1;
+        incidencia[u].push(idx);
+        incidencia[v].push(idx);
+    }
     let mut ativas = vec![true; arestas_raw.len()];
-    loop {
-        let mut grau = vec![0usize; vertices.len()];
-        for (idx, &(u, v, _, _)) in arestas_raw.iter().enumerate() {
-            if ativas[idx] {
-                grau[u] += 1;
-                grau[v] += 1;
+    let mut pilha: Vec<usize> = (0..vertices.len()).filter(|&v| grau[v] <= 1).collect();
+    while let Some(v) = pilha.pop() {
+        for &e in &incidencia[v] {
+            if !ativas[e] {
+                continue;
             }
-        }
-        let mut removeu = false;
-        for (idx, &(u, v, _, _)) in arestas_raw.iter().enumerate() {
-            if ativas[idx] && (grau[u] <= 1 || grau[v] <= 1) {
-                ativas[idx] = false;
-                removeu = true;
+            ativas[e] = false;
+            let (a, b, _, _) = arestas_raw[e];
+            grau[a] = grau[a].saturating_sub(1);
+            grau[b] = grau[b].saturating_sub(1);
+            let outro = if a == v { b } else { a };
+            if grau[outro] <= 1 {
+                pilha.push(outro);
             }
-        }
-        if !removeu {
-            break;
         }
     }
 
@@ -688,7 +720,7 @@ pub fn parse_nivel_mm(texto: &str) -> Option<f64> {
         || up.contains("NIVEL")
         || up.starts_with("N=")
         || up.starts_with("N ");
-    if !eh_nivel {
+    if !eh_nivel && !eh_sinal_com_valor(&up) {
         return None;
     }
     let norm = up.replace(',', ".");
@@ -763,6 +795,81 @@ pub fn parse_pe_direito_mm(texto: &str) -> Option<f64> {
 }
 
 /// Decide se um texto dentro do cômodo é candidato plausível a nome de ambiente.
+/// COM-04: o pé-direito do cômodo vai para a altura das paredes que o cercam (as que têm a face
+/// no contorno do cômodo). Paredes com pés-direitos divergentes ficam com o maior, com o motivo
+/// `PeDireitoDivergente` e em dúvida.
+pub fn propagar_pe_direito_paredes(comodos: &[ComodoProposto], paredes: &mut [ParedeProposta]) {
+    const TOL_FACE_MM: f64 = 10.0;
+    const TOL_DIVERGENCIA_MM: f64 = 1.0;
+    for parede in paredes.iter_mut() {
+        let meio = PontoPlanta {
+            x: 0.5 * (parede.inicio.x + parede.fim.x),
+            y: 0.5 * (parede.inicio.y + parede.fim.y),
+        };
+        let meia = parede.espessura / 2.0;
+        let mut valores: Vec<(f64, OrigemValor)> = Vec::new();
+        for c in comodos {
+            let Some(pd) = c.pe_direito else {
+                continue;
+            };
+            if ponto_dentro_poligono(meio, &c.contorno) {
+                continue;
+            }
+            let d = distancia_ao_contorno(meio, &c.contorno);
+            if (d - meia).abs() <= TOL_FACE_MM {
+                let origem = c
+                    .origem_dos_valores
+                    .get("pe_direito")
+                    .copied()
+                    .unwrap_or(OrigemValor::TextoDoDwg);
+                valores.push((pd, origem));
+            }
+        }
+        let Some(maior) = valores.iter().cloned().max_by(|a, b| a.0.total_cmp(&b.0)) else {
+            continue;
+        };
+        let menor = valores.iter().map(|v| v.0).fold(f64::INFINITY, f64::min);
+        parede.altura = maior.0;
+        parede
+            .origem_dos_valores
+            .insert("altura".to_string(), maior.1);
+        if maior.0 - menor > TOL_DIVERGENCIA_MM {
+            if !parede
+                .motivos
+                .contains(&CodigoDeMotivo::PeDireitoDivergente)
+            {
+                parede.motivos.push(CodigoDeMotivo::PeDireitoDivergente);
+            }
+            parede.certeza = Certeza::Duvida;
+        }
+    }
+}
+
+/// Distância de `p` ao contorno (polígono fechado) de um cômodo.
+fn distancia_ao_contorno(p: PontoPlanta, contorno: &[PontoPlanta]) -> f64 {
+    let n = contorno.len();
+    (0..n)
+        .map(|i| distancia_ponto_segmento(p, contorno[i], contorno[(i + 1) % n]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// COM-04: `+0,15` ou `-0,15` sozinhos (sinal obrigatório, valor numérico).
+fn eh_sinal_com_valor(texto: &str) -> bool {
+    let limpo = texto.trim();
+    let Some(resto) = limpo.strip_prefix(['+', '-']) else {
+        return false;
+    };
+    resto.chars().any(|c| c.is_ascii_digit())
+        && resto
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ',' || c == '.')
+}
+
+/// Quantidade de letras de um texto (COM-02: o nome é o texto com mais letras).
+fn contar_letras(texto: &str) -> usize {
+    texto.chars().filter(|c| c.is_alphabetic()).count()
+}
+
 fn eh_texto_nome_comodo(texto: &str) -> bool {
     let limpo = texto.trim();
     if limpo.len() < 2 || limpo.len() > 60 {

@@ -8,9 +8,10 @@ use std::collections::BTreeMap;
 
 use modelo::{
     Abertura, Ambiente, ApoioDoPonto, Camada, Comodo, Desenho2D, Documento2D, DonoDesenho,
-    ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
-    ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, Erro, Etiqueta, Fase, Forma2D, Id, Nivel, Parede,
-    Polilinha, Ponto, Projeto, Propriedades, SentidoAbertura, Texto, TipoAbertura, Tx, Vetor3D,
+    ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_PE_DIREITO,
+    ETIQUETA_A_DEFINIR_PEITORIL, ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, Erro, Etiqueta, Fase,
+    Forma2D, Id, Nivel, Parede, Polilinha, Ponto, Projeto, Propriedades, SentidoAbertura, Texto,
+    TipoAbertura, Tx, Vetor3D,
 };
 
 use crate::normalizacao::normalizar_identificador;
@@ -66,6 +67,9 @@ pub struct ResumoAplicacao {
     pub desenho_terreno: Option<Id<Desenho2D>>,
     pub duvidas_deixadas_de_fora: usize,
     pub campos_a_definir: Vec<CampoADefinir>,
+    /// Aberturas aceitas que a aplicação recusou (não cabem na parede, passam da altura dela ou
+    /// se sobrepõem a outra já aplicada): índices em `Proposta::aberturas`. Continuam como dúvida.
+    pub aberturas_recusadas: Vec<usize>,
 }
 
 /// Estado completo da sessão de conferência de uma planta DWG/DXF importada.
@@ -81,6 +85,12 @@ pub struct EstadoConferenciaPlanta {
     pub estado_pontos: Vec<EstadoItem>,
     pub manter_referencia_dwg: bool,
     pub nome_ambiente: String,
+}
+
+/// Só vira "Usuario" o valor que mudou (mais de 0,5 mm). Repetir o valor do perfil não apaga a
+/// marca "A DEFINIR" de origem.
+fn mudou(novo: f64, atual: f64) -> bool {
+    (novo - atual).abs() > 0.5
 }
 
 impl EstadoConferenciaPlanta {
@@ -258,14 +268,18 @@ impl EstadoConferenciaPlanta {
     pub fn editar_parede(&mut self, idx: usize, espessura: f64, altura: f64) {
         if let Some(p) = self.proposta.paredes.get_mut(idx) {
             if espessura.is_finite() && espessura > 0.0 {
+                if mudou(espessura, p.espessura) {
+                    p.origem_dos_valores
+                        .insert("espessura".to_string(), OrigemValor::Usuario);
+                }
                 p.espessura = espessura;
-                p.origem_dos_valores
-                    .insert("espessura".to_string(), OrigemValor::Geometria);
             }
             if altura.is_finite() && altura > 0.0 {
+                if mudou(altura, p.altura) {
+                    p.origem_dos_valores
+                        .insert("altura".to_string(), OrigemValor::Usuario);
+                }
                 p.altura = altura;
-                p.origem_dos_valores
-                    .insert("altura".to_string(), OrigemValor::TextoDoDwg);
             }
             if let Some(est) = self.estado_paredes.get_mut(idx) {
                 *est = EstadoItem::Aceito;
@@ -289,14 +303,18 @@ impl EstadoConferenciaPlanta {
                 a.largura = largura;
             }
             if altura.is_finite() && altura > 0.0 {
+                if mudou(altura, a.altura) {
+                    a.origem_dos_valores
+                        .insert("altura".to_string(), OrigemValor::Usuario);
+                }
                 a.altura = altura;
-                a.origem_dos_valores
-                    .insert("altura".to_string(), OrigemValor::TextoDoDwg);
             }
             if peitoril.is_finite() && peitoril >= 0.0 {
+                if mudou(peitoril, a.peitoril) {
+                    a.origem_dos_valores
+                        .insert("peitoril".to_string(), OrigemValor::Usuario);
+                }
                 a.peitoril = peitoril;
-                a.origem_dos_valores
-                    .insert("peitoril".to_string(), OrigemValor::TextoDoDwg);
             }
             a.sentido = sentido;
             if let Some(est) = self.estado_aberturas.get_mut(idx) {
@@ -358,12 +376,16 @@ impl EstadoConferenciaPlanta {
         let mut pontos_criados = Vec::new();
         let mut desenho_referencia = None;
         let mut desenho_terreno = None;
+        let mut aberturas_recusadas: Vec<usize> = Vec::new();
         let mut id_nivel_out = None;
         let mut id_amb_out = None;
 
         let (_, registro) = projeto.transacao("Importar planta (DWG/DXF)", |tx| {
             let reconhecido = etiqueta_de_nome(tx, ETIQUETA_RECONHECIDO_DO_DWG, COR_RECONHECIDO);
             let mut etiquetas_nivel = vec![reconhecido];
+            if nivel_prop.is_some_and(|n| veio_do_perfil(&n.origem_dos_valores, "cota")) {
+                etiquetas_nivel.push(etiqueta_de_nome(tx, ETIQUETA_A_DEFINIR_COTA, COR_A_DEFINIR));
+            }
             if nivel_prop.is_some_and(|n| veio_do_perfil(&n.origem_dos_valores, "pe_direito")) {
                 etiquetas_nivel.push(etiqueta_de_nome(
                     tx,
@@ -427,6 +449,8 @@ impl EstadoConferenciaPlanta {
                 );
             }
 
+            // Vãos já aplicados nesta passada, por parede (para recusar sobreposição).
+            let mut vaos_aplicados: Vec<(usize, f64, f64)> = Vec::new();
             for (idx, a) in self.proposta.aberturas.iter().enumerate() {
                 if self.estado_aberturas.get(idx).copied() != Some(EstadoItem::Aceito) {
                     continue;
@@ -434,6 +458,22 @@ impl EstadoConferenciaPlanta {
                 let Some(&id_parede) = mapa_paredes.get(&a.parede) else {
                     continue;
                 };
+                let Some(parede) = self.proposta.paredes.get(a.parede) else {
+                    continue;
+                };
+                let comprimento =
+                    (parede.fim.x - parede.inicio.x).hypot(parede.fim.y - parede.inicio.y);
+                let cabe =
+                    a.posicao >= 0.0 && a.largura > 0.0 && a.posicao + a.largura <= comprimento;
+                let alcanca = a.peitoril + a.altura <= parede.altura;
+                let sobrepoe = vaos_aplicados.iter().any(|&(pa, p0, l0)| {
+                    pa == a.parede && a.posicao < p0 + l0 && p0 < a.posicao + a.largura
+                });
+                if !cabe || !alcanca || sobrepoe {
+                    aberturas_recusadas.push(idx);
+                    continue;
+                }
+                vaos_aplicados.push((a.parede, a.posicao, a.largura));
                 let mut etiquetas = vec![reconhecido];
                 if veio_do_perfil(&a.origem_dos_valores, "altura") {
                     etiquetas.push(etiqueta_de_nome(
@@ -590,6 +630,7 @@ impl EstadoConferenciaPlanta {
                 desenho_terreno,
                 duvidas_deixadas_de_fora,
                 campos_a_definir,
+                aberturas_recusadas,
             },
             registro,
         ))

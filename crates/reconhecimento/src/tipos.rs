@@ -26,6 +26,8 @@ pub enum OrigemValor {
     TextoDoDwg,
     AtributoDeBloco,
     Perfil,
+    /// Valor digitado pelo usuário na conferência (sobrepõe a origem anterior do campo).
+    Usuario,
 }
 
 /// Motivos curtos que justificam `Certeza::Duvida` (ou atenção) num item proposto.
@@ -52,6 +54,10 @@ pub enum CodigoDeMotivo {
     NivelDeChegadaDesconhecido,
     EscadaComPatamar,
     PontoSemApoio,
+    /// Pavimento reconhecido: ordem e elevação dependem da confirmação na tela (D6).
+    PavimentoAConfirmar,
+    /// Escada fora de qualquer pavimento reconhecido: o nível de saída não foi achado.
+    NivelDeSaidaDesconhecido,
 }
 
 /// Códigos dos avisos gerais emitidos na [`Proposta`].
@@ -70,6 +76,8 @@ pub enum CodigoAviso {
     LimiteExcedido,
     ValorInvalido,
     NivelMultiploNoComodo,
+    /// O cômodo tem nível de piso próprio, que não vira o nível do pavimento (COM-05).
+    NivelDePisoNaoPromovido,
     SimboloSolto,
 }
 
@@ -182,8 +190,12 @@ pub struct Aviso {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumoDeCotas {
     pub conferidas: usize,
+    /// Cotas com item reconhecido perto que bate com a medida do modelo.
     pub bateram: usize,
+    /// Cotas com item reconhecido perto cuja medida não bate (os itens viram dúvida).
     pub divergentes: usize,
+    /// Cotas sem nenhum item reconhecido nos seus pontos (nem comparada).
+    pub sem_item: usize,
     pub texto_falso: usize,
 }
 

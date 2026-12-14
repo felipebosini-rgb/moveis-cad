@@ -72,6 +72,10 @@ pub struct ResultadoComparacao {
     pub paredes: MetricaTipo,
     pub aberturas: MetricaTipo,
     pub comodos: MetricaTipo,
+    /// Escadas (D6): mesmo número de degraus e começo a até 50 mm do ponto do gabarito.
+    pub escadas: MetricaTipo,
+    /// Pontos de instalação (D6): mesmo tipo e a até 50 mm do ponto do gabarito.
+    pub pontos: MetricaTipo,
     pub sentidos_avaliados: usize,
     pub sentidos_certos: usize,
 }
@@ -82,6 +86,8 @@ impl ResultadoComparacao {
         self.paredes.somar(&outro.paredes);
         self.aberturas.somar(&outro.aberturas);
         self.comodos.somar(&outro.comodos);
+        self.escadas.somar(&outro.escadas);
+        self.pontos.somar(&outro.pontos);
         self.sentidos_avaliados += outro.sentidos_avaliados;
         self.sentidos_certos += outro.sentidos_certos;
     }
@@ -230,7 +236,108 @@ pub fn comparar_proposta(proposta: &Proposta, gabarito: &Gabarito) -> ResultadoC
         }
     }
 
+    // 4. Escadas (D6): mesmo número de degraus e começo a até 50 mm do ponto do gabarito. Sem
+    // ponto no gabarito, a escada casa só pelos degraus.
+    let mut cand_escadas: Vec<(usize, usize, f64)> = Vec::new();
+    for (ie, e) in proposta.escadas.iter().enumerate() {
+        let inicio = inicio_do_caminho(&e.caminho);
+        for (ig, g) in gabarito.escadas.iter().enumerate() {
+            if e.degraus != g.degraus {
+                continue;
+            }
+            let dist = g.ponto.map_or(0.0, |pg| distancia(inicio, pg));
+            if dist <= TOL_POSICAO_MM {
+                cand_escadas.push((ie, ig, dist));
+            }
+        }
+    }
+    let escadas_casadas = casar_um_a_um(
+        &cand_escadas,
+        proposta.escadas.len(),
+        gabarito.escadas.len(),
+    );
+    res.escadas = metrica_de_casamento(
+        gabarito.escadas.len(),
+        proposta.escadas.iter().map(|e| e.certeza),
+        &escadas_casadas,
+    );
+
+    // 5. Pontos (D6): mesmo tipo e a até 50 mm do ponto do gabarito.
+    let mut cand_pontos: Vec<(usize, usize, f64)> = Vec::new();
+    for (ip, pp) in proposta.pontos.iter().enumerate() {
+        for (ig, pg) in gabarito.pontos.iter().enumerate() {
+            if pp.tipo != pg.tipo {
+                continue;
+            }
+            let dist = distancia(pp.ponto, pg.ponto);
+            if dist <= TOL_POSICAO_MM {
+                cand_pontos.push((ip, ig, dist));
+            }
+        }
+    }
+    let pontos_casados = casar_um_a_um(&cand_pontos, proposta.pontos.len(), gabarito.pontos.len());
+    res.pontos = metrica_de_casamento(
+        gabarito.pontos.len(),
+        proposta.pontos.iter().map(|p| p.certeza),
+        &pontos_casados,
+    );
+
     res
+}
+
+/// Tolerância de posição (escada e ponto de instalação), em mm.
+const TOL_POSICAO_MM: f64 = 50.0;
+
+fn distancia(a: PontoPlanta, b: PontoPlanta) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+/// Começo do caminho da escada (saída).
+fn inicio_do_caminho(c: &modelo::CaminhoDaEscada) -> PontoPlanta {
+    match c {
+        modelo::CaminhoDaEscada::Reta { inicio, .. }
+        | modelo::CaminhoDaEscada::EmL { inicio, .. }
+        | modelo::CaminhoDaEscada::EmU { inicio, .. } => *inicio,
+    }
+}
+
+/// Casamento 1 para 1 guloso por menor custo (empate: índices). Devolve, para cada item
+/// proposto, o índice do item do gabarito casado.
+fn casar_um_a_um(cands: &[(usize, usize, f64)], n_prop: usize, n_gab: usize) -> Vec<Option<usize>> {
+    let mut ordenados = cands.to_vec();
+    ordenados.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
+    let mut casado = vec![None; n_prop];
+    let mut gab_usado = vec![false; n_gab];
+    for (ip, ig, _) in ordenados {
+        if casado[ip].is_none() && !gab_usado[ig] {
+            casado[ip] = Some(ig);
+            gab_usado[ig] = true;
+        }
+    }
+    casado
+}
+
+fn metrica_de_casamento(
+    n_gabarito: usize,
+    certezas: impl Iterator<Item = Certeza>,
+    casados: &[Option<usize>],
+) -> MetricaTipo {
+    let mut m = MetricaTipo {
+        gabarito: n_gabarito,
+        ..MetricaTipo::default()
+    };
+    for (i, certeza) in certezas.enumerate() {
+        m.propostos += 1;
+        if casados[i].is_some() {
+            m.casados += 1;
+            if certeza == Certeza::Duvida {
+                m.duvidas_certas += 1;
+            }
+        } else if certeza == Certeza::Certo {
+            m.certos_errados += 1;
+        }
+    }
+    m
 }
 
 /// Formata exclusivamente a tabela agregada de contagens e porcentagens (sem nenhum nome de
@@ -247,6 +354,8 @@ pub fn formatar_tabela_agregada(res: &ResultadoComparacao, total_arquivos: usize
         ("Paredes", &res.paredes),
         ("Aberturas", &res.aberturas),
         ("Cômodos", &res.comodos),
+        ("Escadas", &res.escadas),
+        ("Pontos", &res.pontos),
     ] {
         let _ = writeln!(
             s,

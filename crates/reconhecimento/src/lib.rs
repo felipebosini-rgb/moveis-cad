@@ -81,16 +81,17 @@ pub fn reconhecer(doc: &Documento2D, perfil: &PerfilDeReconhecimento) -> Propost
     proposta.comodos = res_comodos.comodos;
     proposta.niveis = res_comodos.niveis;
     proposta.avisos.extend(res_comodos.avisos);
+    comodos::propagar_pe_direito_paredes(&proposta.comodos, &mut proposta.paredes);
 
     // D2: conferência de cotas (COT-01)
-    let res_cotas = cotas::conferir_cotas(&preparado, &proposta.paredes);
+    let res_cotas = cotas::conferir_cotas(&preparado, &mut proposta.paredes);
     proposta.resumo_cotas = res_cotas.resumo;
     proposta.avisos.extend(res_cotas.avisos);
 
     // D6: pavimentos lado a lado (PAV-01), terreno (TER-01), escadas (ESC-01) e pontos (PON-01)
     proposta.pavimentos = pavimentos_terreno::reconhecer_pavimentos(&preparado, &proposta.paredes);
     proposta.terreno = pavimentos_terreno::reconhecer_terreno(&preparado, &proposta.paredes);
-    proposta.escadas = escadas::reconhecer_escadas(&preparado, &proposta.pavimentos);
+    proposta.escadas = escadas::reconhecer_escadas(&preparado, &proposta.pavimentos, perfil);
     proposta.pontos = pontos::reconhecer_pontos(&preparado, &proposta.paredes, &proposta.comodos);
 
     proposta

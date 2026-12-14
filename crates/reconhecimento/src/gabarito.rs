@@ -41,6 +41,9 @@ pub struct EscadaGabarito {
     pub degraus: u32,
     #[serde(default)]
     pub com_patamar: bool,
+    /// Começo do caminho da escada (mm). Sem ele, a escada casa só pelo número de degraus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ponto: Option<PontoPlanta>,
 }
 
 /// Ponto de instalação esperado no gabarito (D6).

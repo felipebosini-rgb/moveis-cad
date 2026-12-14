@@ -41,10 +41,36 @@ pub struct EstadoDaFaxinaProjeto {
     tarefa: Option<TarefaDaFaxina>,
 }
 
+/// Mensagem mostrada quando a thread do cálculo entra em pânico.
+const FALHA_INTERNA: &str = "Falha interna ao calcular a Faxina; nada foi alterado.";
+
 impl EstadoDaFaxinaProjeto {
     /// Há uma faxina calculando em segundo plano: o teclado e os menus de projeto esperam por ela.
     pub fn calculando(&self) -> bool {
         self.tarefa.is_some()
+    }
+
+    /// A tarefa acabou: a thread marcou `concluida` ou a alça já terminou. A segunda condição
+    /// cobre o pânico, que impede a thread de ligar a flag.
+    fn terminou(&self) -> bool {
+        self.tarefa
+            .as_ref()
+            .is_some_and(|t| t.concluida.load(Ordering::Acquire) || t.alca.is_finished())
+    }
+
+    /// Tira a tarefa terminada do estado e devolve o resultado do cálculo. Se a thread entrou em
+    /// pânico, grava a mensagem de falha interna, volta a fase para 0 e devolve `None`: o estado
+    /// sai de "calculando" nos dois casos. Só deve ser chamada quando `terminou()` é verdadeiro.
+    fn recolher(&mut self) -> Option<Result<PlanoDaFaxina, ErroFaxina>> {
+        let tarefa = self.tarefa.take()?;
+        match tarefa.alca.join() {
+            Ok(res) => Some(res),
+            Err(_) => {
+                self.fase = 0;
+                self.erro = FALHA_INTERNA.to_owned();
+                None
+            }
+        }
     }
 }
 
@@ -154,27 +180,18 @@ pub fn ligar(ctx: &Ctx) {
 /// plano da faxina quando o trabalho em segundo plano termina.
 pub fn tique(ctx: &Ctx) {
     ctx.com_estado_e_janela(|app, e| {
-        let concluida = e
-            .faxina_projeto
-            .tarefa
-            .as_ref()
-            .is_some_and(|t| t.concluida.load(Ordering::Acquire));
-
-        if !concluida {
-            if e.faxina_projeto.tarefa.is_some() {
-                espelhar(app, e);
-            }
+        if e.faxina_projeto.tarefa.is_none() {
+            return;
+        }
+        if !e.faxina_projeto.terminou() {
+            espelhar(app, e);
             return;
         }
 
-        let Some(tarefa) = e.faxina_projeto.tarefa.take() else {
+        let Some(resultado_thread) = e.faxina_projeto.recolher() else {
+            // Pânico: `recolher` já gravou a falha interna e saiu do estado calculando.
+            espelhar(app, e);
             return;
-        };
-        let resultado_thread = match tarefa.alca.join() {
-            Ok(res) => res,
-            Err(_) => Err(ErroFaxina::Gravacao(
-                "a tarefa da faxina foi interrompida inesperadamente".to_owned(),
-            )),
         };
 
         match resultado_thread {
@@ -358,6 +375,43 @@ mod testes {
         assert!(!estado.calculando());
         assert!(vigia.cancelado(), "a faxina não foi cancelada");
         assert!(!estado.aberta);
+    }
+
+    /// S1: se a thread do cálculo entra em pânico, a flag `concluida` nunca liga. O estado ainda
+    /// tem de sair de "calculando", com a mensagem de falha interna e sem alterar o projeto.
+    #[test]
+    fn tarefa_em_panico_sai_do_estado_calculando() {
+        let mut estado = EstadoDaFaxinaProjeto {
+            aberta: true,
+            fase: 1,
+            ..EstadoDaFaxinaProjeto::default()
+        };
+        estado.tarefa = Some(TarefaDaFaxina {
+            acomp: Acompanhamento::default(),
+            concluida: Arc::new(AtomicBool::new(false)),
+            alca: std::thread::spawn(|| -> Result<PlanoDaFaxina, ErroFaxina> {
+                panic!("pânico de teste no cálculo da faxina")
+            }),
+        });
+        assert!(estado.calculando());
+
+        // Espera a thread acabar (o timer da janela não roda nos testes).
+        let inicio = std::time::Instant::now();
+        while !estado.terminou() {
+            assert!(
+                inicio.elapsed() < Duration::from_secs(10),
+                "a thread em pânico não terminou"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(estado.recolher().is_none(), "pânico não devolve plano");
+        assert!(!estado.calculando(), "o estado ficou preso em calculando");
+        assert_eq!(estado.fase, 0);
+        assert_eq!(
+            estado.erro,
+            "Falha interna ao calcular a Faxina; nada foi alterado."
+        );
     }
 
     /// R7: se o desfazer que prepara a cópia falha, a mensagem diz a verdade: a faxina segue

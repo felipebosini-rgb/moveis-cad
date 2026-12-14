@@ -457,12 +457,12 @@ fn tarefa_em_segundo_plano_cancelada_devolve_none() {
     assert!(tarefa.aguardar().is_none());
 }
 
+/// R11: simplificar não tira partes da quarentena. Com uma parte isolada, a simplificação é
+/// recusada com mensagem, e a parte continua isolada (no mesmo índice, no mesmo projeto).
 #[test]
-fn simplificar_conta_partes_ocultas_ou_em_quarentena_que_ficam_soltas() {
+fn simplificar_recusa_bloco_com_parte_em_quarentena_sem_soltar_a_parte() {
     let cena = cena_esfera_densa(0.25, 20, 40);
     let (mut sessao, id_recurso_orig, objetos) = sessao_com_bloco("LuminariaEsfera", &cena, 1);
-    // Parte em quarentena: a impressão dela não confere com a malha simplificada, então ela
-    // deixa de ser conferida e fica solta. A simplificação precisa dizer isso.
     sessao
         .por_partes_em_quarentena(
             objetos[0],
@@ -478,14 +478,21 @@ fn simplificar_conta_partes_ocultas_ou_em_quarentena_que_ficam_soltas() {
         )
         .expect("iniciar tarefa");
     let previa = tarefa.aguardar().expect("prévia concluída");
-    let res = sessao
-        .aplicar_simplificacao_do_recurso(id_recurso_orig, &previa)
-        .expect("aplicar simplificação");
-
-    assert_eq!(res.partes_soltas, 1);
+    let r = sessao.aplicar_simplificacao_do_recurso(id_recurso_orig, &previa);
     assert!(
-        sessao.mensagem().contains("soltas"),
-        "{}",
-        sessao.mensagem()
+        matches!(r, Err(ErroQuarentena::Invalido(_))),
+        "a simplificação devia ser recusada: {:?}",
+        r.as_ref().map(|_| ())
+    );
+    let isoladas = sessao
+        .projeto()
+        .obter(objetos[0])
+        .expect("bloco")
+        .partes_em_quarentena
+        .clone();
+    assert_eq!(
+        isoladas,
+        vec![modelo::ParteDaMalha { no: 0, corpo: None }],
+        "a simplificação tirou a parte da quarentena"
     );
 }

@@ -102,6 +102,8 @@ pub(super) struct PrimitivaJson {
     pub mode: Option<u32>,
     /// Só importa se existe algum alvo de morfologia (morph target).
     pub targets: Vec<IgnoredAny>,
+    /// Lido só em `axiordos.uv_sem_veio` (ver `escrita_glb`): UV que não serve para o veio.
+    pub extras: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]

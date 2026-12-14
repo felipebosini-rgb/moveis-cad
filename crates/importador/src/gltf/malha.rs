@@ -111,6 +111,15 @@ fn ler_primitiva(
         Some(indice) => Some(abrir_uvs(dados, indice, posicoes.contagem, quantizado)?),
         None => None,
     };
+    // Versão limpa: a primitiva marcada em `extras.axiordos.uv_sem_veio` tem UVs que não
+    // servem para o veio (pintura herdada). Sem a marca, as UVs servem (`uv_para_veio = true`).
+    let uv_sem_veio = primitiva
+        .extras
+        .as_ref()
+        .and_then(|e| e.get("axiordos"))
+        .and_then(|a| a.get("uv_sem_veio"))
+        .and_then(|v| v.as_bool())
+        == Some(true);
     let indices = match primitiva.indices {
         Some(indice) => {
             let leitor = Leitor::abrir(dados, indice)?;
@@ -215,7 +224,7 @@ fn ler_primitiva(
         saida.push(Triangulo {
             posicoes: posicoes_tri,
             uvs: uvs_do_triangulo,
-            uv_para_veio: true,
+            uv_para_veio: !uv_sem_veio,
             material: primitiva.material,
         });
     }

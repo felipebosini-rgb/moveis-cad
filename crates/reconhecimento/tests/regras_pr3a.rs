@@ -578,3 +578,17 @@ fn caixa_casa(d: &mut Documento2D, ox: f64, oy: f64, larg: f64, prof: f64) {
             .push(linha("ARQ-PAREDE", x + e / 2.0, oy, x + e / 2.0, oy + prof));
     }
 }
+
+/// M1: a grade espacial não corta em 129 células. Face de 200 m com a contraface a 140 m do
+/// começo acha a parede; o mesmo desenho perto da origem também.
+#[test]
+fn m1_grade_nao_perde_parede_alem_de_129_metros() {
+    let mut d = doc(4);
+    d.modelo
+        .push(linha("ALVENARIA", 0.0, 75.0, 200_000.0, 75.0));
+    d.modelo
+        .push(linha("ALVENARIA", 140_000.0, -75.0, 150_000.0, -75.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.paredes.len(), 1);
+    assert!((prop.paredes[0].inicio.x - 140_000.0).abs() < 1.0);
+}

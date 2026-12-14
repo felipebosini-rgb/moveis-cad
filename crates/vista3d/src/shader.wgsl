@@ -28,9 +28,19 @@ struct Globais {
     // rgb: cor fixa do traço; w = 1 liga, 0 usa a cor da face escurecida.
     cor_traco: vec4<f32>,
     cor_silhueta: vec4<f32>,
+    // Plano de corte (ver `corte.rs`): xyz normal do lado que fica; w distância à origem da
+    // malha. Um ponto p fica se dot(xyz, p) >= w.
+    corte: vec4<f32>,
+    // rgb: cor sólida da tampa (sRGB); w = 1 liga o corte, 0 desliga.
+    corte_tampa: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globais;
+
+// Verdadeiro se o ponto (relativo à origem) está do lado retirado do plano de corte.
+fn cortado(p: vec3<f32>) -> bool {
+    return g.corte_tampa.w > 0.5 && dot(g.corte.xyz, p) < g.corte.w;
+}
 
 struct EntradaMalha {
     @location(0) posicao: vec3<f32>,
@@ -91,6 +101,10 @@ fn vs_malha_instanciada(e: EntradaMalha, inst: EntradaInstancia) -> SaidaMalha {
 
 @fragment
 fn fs_id(s: SaidaMalha) -> @location(0) u32 {
+    // O que está do lado retirado não se seleciona.
+    if (cortado(s.rel)) {
+        discard;
+    }
     return s.id;
 }
 
@@ -109,6 +123,9 @@ fn linear_para_srgb(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_cor(s: SaidaMalha) -> @location(0) vec4<f32> {
+    if (cortado(s.rel)) {
+        discard;
+    }
     if (g.modo.x == 3u) {
         return vec4<f32>(g.fundo.rgb, 1.0);
     }
@@ -117,8 +134,16 @@ fn fs_cor(s: SaidaMalha) -> @location(0) vec4<f32> {
     if (g.olho.w > 0.5) {
         para_olho = normalize(g.olho.xyz - s.rel);
     }
+    // Face de trás (a normal original aponta para longe do olho). Com o corte ligado, a que
+    // aparece pelo plano é a parede de dentro do objeto cortado: recebe a cor sólida da tampa.
+    // Sem corte, as faces de trás seguem como antes (duas faces, normal virada para o olho).
+    let de_tras = dot(n, para_olho) < 0.0;
+    let alfa_tampa = select(1.0, 0.18, g.modo.x == 2u);
+    if (g.corte_tampa.w > 0.5 && de_tras) {
+        return vec4<f32>(g.corte_tampa.rgb, alfa_tampa);
+    }
     // Duas faces: a normal sempre olha para a câmera.
-    if (dot(n, para_olho) < 0.0) {
+    if (de_tras) {
         n = -n;
     }
     if (g.modo.x == 4u) {
@@ -161,6 +186,7 @@ struct SaidaLinha {
     @builtin(position) posicao: vec4<f32>,
     @location(0) cor: vec4<f32>,
     @location(1) cor_face: vec4<f32>,
+    @location(2) rel: vec3<f32>,
 };
 
 @vertex
@@ -172,6 +198,7 @@ fn vs_linha(e: EntradaLinha) -> SaidaLinha {
     s.posicao = p;
     s.cor = e.cor;
     s.cor_face = e.cor_face;
+    s.rel = e.posicao;
     return s;
 }
 
@@ -185,11 +212,15 @@ fn vs_linha_instanciada(e: EntradaLinha, inst: EntradaInstancia) -> SaidaLinha {
     s.posicao = p;
     s.cor = e.cor;
     s.cor_face = e.cor_face;
+    s.rel = p_rel;
     return s;
 }
 
 @fragment
 fn fs_linha(s: SaidaLinha) -> @location(0) vec4<f32> {
+    if (cortado(s.rel)) {
+        discard;
+    }
     if (g.modo.x == 4u && s.cor_face.a > 0.5) {
         if (g.cor_traco.w > 0.5) {
             return vec4<f32>(g.cor_traco.rgb, 1.0);

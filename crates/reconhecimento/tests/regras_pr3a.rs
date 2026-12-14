@@ -392,6 +392,46 @@ fn i7_cota_nas_faces_divergente_marca_a_parede() {
     }));
 }
 
+/// R7: pontas de cota no meio de uma face da parede (não nos cantos) contam como "bateu" quando a
+/// medida bate. Antes só casavam os extremos da parede, e quase toda cota virava "sem item".
+#[test]
+fn r7_cota_com_pontas_no_meio_da_face_bate() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 3000.0, 0.0, 150.0);
+    // Pontas na face de baixo (y = -75), no meio da parede; medida escrita 2000 = 2000 do modelo.
+    d.modelo
+        .push(cota_em(1000.0, -75.0, 3000.0, -75.0, 2000.0, 0.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.resumo_cotas.bateram, 1, "{:?}", prop.resumo_cotas);
+    assert_eq!(prop.resumo_cotas.sem_item, 0);
+    assert_eq!(prop.resumo_cotas.divergentes, 0);
+}
+
+/// R7: a cota liga duas paredes (uma ponta na face da horizontal, outra na face da vertical). A
+/// medida é a da cota entre as duas faces: 1925 (de x = 1000 a x = 2925). Medida escrita 1900 diverge
+/// e marca as duas paredes como dúvida.
+#[test]
+fn r7_cota_entre_duas_paredes_compara_as_faces_e_marca_as_duas() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 3000.0, 0.0, 150.0);
+    // A vertical começa em y = 300: a ponta (2925, 500) fica só nela, não na horizontal.
+    parede_v(&mut d, 3000.0, 300.0, 1500.0, 150.0);
+    d.modelo
+        .push(cota_em(1000.0, -75.0, 2925.0, 500.0, 1900.0, 0.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.resumo_cotas.divergentes, 1, "{:?}", prop.resumo_cotas);
+    assert_eq!(prop.resumo_cotas.sem_item, 0);
+    let marcadas = prop
+        .paredes
+        .iter()
+        .filter(|p| {
+            p.motivos
+                .contains(&reconhecimento::CodigoDeMotivo::CotaDoDwgDiferente)
+        })
+        .count();
+    assert_eq!(marcadas, 2);
+}
+
 /// I8: desenho em cm sem INSUNITS, com as cotas escritas em cm (o costume): a razão é 1 e a
 /// unidade não se decide pelas cotas. A aplicação assume mm, mas com o aviso UNIDADE_INCERTA, e
 /// todos os itens ficam como dúvida (não há parede falsa de 15 mm "certa").

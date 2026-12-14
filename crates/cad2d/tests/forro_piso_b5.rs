@@ -326,10 +326,34 @@ fn escopo_sem_comodo_avisa_nas_duas_vistas() {
 #[test]
 fn escopo_sem_nivel_usa_o_nivel_mais_baixo_onde_estao_os_comodos() {
     // Os cômodos ficam no térreo, o nível mais baixo: o escopo sem nível os enxerga.
-    let (projeto, _a, _c, _n) = projeto_com_comodo();
+    let (mut projeto, _a, comodo, _n) = projeto_com_comodo();
     let vista = gerar_planta_de_forro(&projeto, Escopo::Nivel(None), &ParametrosVista::default());
     assert!(vista.avisos.is_empty(), "{:?}", vista.avisos);
     assert!(camada(&vista.documento, "AX-COMODO") >= 1);
+    // A paginação de piso do escopo sem nível também enxerga o cômodo do térreo.
+    projeto
+        .transacao("piso", |tx| {
+            tx.inserir(Piso {
+                comodo,
+                acabamento: "Porcelanato 60x60".into(),
+                material: None,
+                espessura: 10.0,
+                contorno: None,
+                fase: Fase::Construir,
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .expect("transação de teste aceita");
+    let pag = gerar_paginacao_de_piso(
+        &projeto,
+        Escopo::Nivel(None),
+        600.0,
+        600.0,
+        &ParametrosVista::default(),
+    );
+    assert!(pag.avisos.is_empty(), "{:?}", pag.avisos);
+    assert_eq!(camada(&pag.documento, "AX-PISO-JUNTA"), 9);
 }
 
 #[test]

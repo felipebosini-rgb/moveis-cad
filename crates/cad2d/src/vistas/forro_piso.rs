@@ -116,10 +116,8 @@ fn metros(mm: f64) -> String {
     format!("{:.2}", mm / 1000.0).replace('.', ",")
 }
 
-/// Os cômodos do escopo, por ordem de `Id`. Escopo de nível nulo não tem cômodo (todo cômodo pertence
-/// a um nível). Vazio com aviso se o escopo não tem nenhum.
 /// O nível mais baixo do projeto (pela cota e pela ordem). É onde a detecção de cômodos põe os
-/// cômodos dos ambientes sem nível, então é ele que o escopo sem nível enxerga.
+/// cômodos dos ambientes sem nível (mesmo critério de `niveis_em_ordem_de_cota` no editor).
 fn nivel_mais_baixo(projeto: &Projeto) -> Option<Id<Nivel>> {
     projeto
         .niveis()
@@ -132,6 +130,8 @@ fn nivel_mais_baixo(projeto: &Projeto) -> Option<Id<Nivel>> {
         .map(|(id, _)| id)
 }
 
+/// Os cômodos do escopo, por ordem de `Id`. O escopo sem nível vale o nível mais baixo. Vazio com
+/// aviso se o escopo não tem nenhum cômodo.
 fn comodos_do_escopo(
     projeto: &Projeto,
     escopo: Escopo,

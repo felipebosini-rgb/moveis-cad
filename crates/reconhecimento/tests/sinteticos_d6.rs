@@ -359,3 +359,177 @@ fn d6_sintetico_5_terreno_com_casa_e_aplicacao_ax_ref_terreno() {
             .any(|c| c.nome == CAMADA_REFERENCIA_TERRENO && c.travada)
     );
 }
+
+/// R8 (I9): a elevação do pavimento vem do texto de nível (COM-04) dentro da ilha, quando há um
+/// único valor. Sem texto continua `None` ("A DEFINIR"), e o Térreo segue igual.
+#[test]
+fn d6_i9_elevacao_do_pavimento_vem_do_texto_de_nivel() {
+    let mut doc = doc_mm();
+    add_camada(&mut doc, "ARQ-PAREDE");
+    add_camada(&mut doc, "TEXTO");
+
+    add_caixa_casa(&mut doc, 0.0, 0.0, 6000.0, 5000.0);
+    add_texto(
+        &mut doc,
+        "TEXTO",
+        (3000.0, -800.0),
+        400.0,
+        "PLANTA PAVIMENTO TERREO",
+    );
+
+    add_caixa_casa(&mut doc, 14000.0, 0.0, 6000.0, 5000.0);
+    add_texto(
+        &mut doc,
+        "TEXTO",
+        (17000.0, -800.0),
+        400.0,
+        "PLANTA PAVIMENTO SUPERIOR",
+    );
+    // Nível do piso do superior, dentro da planta dele (COM-04).
+    add_texto(&mut doc, "TEXTO", (17000.0, 2500.0), 150.0, "N.A. +2,80");
+
+    let prop = reconhecer(&doc, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.pavimentos.len(), 2, "deve reconhecer 2 pavimentos");
+    assert_eq!(
+        prop.pavimentos[0].elevacao, None,
+        "Térreo sem texto segue A DEFINIR"
+    );
+    assert_eq!(
+        prop.pavimentos[1].elevacao,
+        Some(2800.0),
+        "o superior leva a cota do texto N.A. +2,80"
+    );
+}
+
+/// R8 (M12): o pavimento do gabarito com paredes casa quando as paredes casam, e não pelo nome.
+/// Um gabarito com as paredes de outro lugar não casa.
+#[test]
+fn d6_m12_pavimento_casa_pelas_paredes_do_gabarito() {
+    use reconhecimento::{Gabarito, ParedeGabarito, PavimentoGabarito, comparar_proposta};
+
+    let mut doc = doc_mm();
+    add_camada(&mut doc, "ARQ-PAREDE");
+    add_camada(&mut doc, "TEXTO");
+    add_caixa_casa(&mut doc, 0.0, 0.0, 6000.0, 5000.0);
+    add_texto(
+        &mut doc,
+        "TEXTO",
+        (3000.0, -800.0),
+        400.0,
+        "PLANTA PAVIMENTO TERREO",
+    );
+    add_caixa_casa(&mut doc, 14000.0, 0.0, 6000.0, 5000.0);
+    add_texto(
+        &mut doc,
+        "TEXTO",
+        (17000.0, -800.0),
+        400.0,
+        "PLANTA PAVIMENTO SUPERIOR",
+    );
+    let prop = reconhecer(&doc, &PerfilDeReconhecimento::padrao());
+
+    let parede = |a: (f64, f64), b: (f64, f64)| ParedeGabarito {
+        inicio: modelo::PontoPlanta::novo(a.0, a.1),
+        fim: modelo::PontoPlanta::novo(b.0, b.1),
+        espessura: 150.0,
+    };
+    let caixa = |ox: f64| {
+        vec![
+            parede((ox, 0.0), (ox + 6000.0, 0.0)),
+            parede((ox + 6000.0, 0.0), (ox + 6000.0, 5000.0)),
+            parede((ox + 6000.0, 5000.0), (ox, 5000.0)),
+            parede((ox, 5000.0), (ox, 0.0)),
+        ]
+    };
+
+    let gab_certo = Gabarito {
+        pavimentos: vec![PavimentoGabarito {
+            nome: "Outro nome".into(),
+            ordem: 9,
+            paredes: caixa(14000.0),
+        }],
+        ..Gabarito::default()
+    };
+    let res = comparar_proposta(&prop, &gab_certo);
+    assert_eq!(res.pavimentos.gabarito, 1);
+    assert_eq!(res.pavimentos.propostos, 2);
+    assert_eq!(
+        res.pavimentos.casados, 1,
+        "casa pelas paredes, não pelo nome"
+    );
+
+    let gab_errado = Gabarito {
+        pavimentos: vec![PavimentoGabarito {
+            nome: "SUPERIOR".into(),
+            ordem: 1,
+            paredes: caixa(40000.0),
+        }],
+        ..Gabarito::default()
+    };
+    let res = comparar_proposta(&prop, &gab_errado);
+    assert_eq!(
+        res.pavimentos.casados, 0,
+        "paredes em outro lugar não casam"
+    );
+}
+
+/// Escada de 16 degraus (linhas verticais, corrida horizontal) para os testes de pista (M8).
+fn escada_16_degraus(doc: &mut Documento2D, camada: &str) {
+    for k in 0..15 {
+        let x = 1000.0 + (k as f64) * 280.0;
+        add_linha(doc, camada, (x, 500.0), (x, 1700.0));
+    }
+}
+
+/// R8 (M8): uma parede que passa ao lado da escada, paralela à corrida, não é pista. Antes ela
+/// virava escada; a pista agora é texto ou linha de corte que cruza os degraus.
+#[test]
+fn d6_m8_parede_ao_lado_da_escada_nao_e_pista() {
+    let mut doc = doc_mm();
+    add_camada(&mut doc, "ESCADA");
+    add_camada(&mut doc, "ARQ-PAREDE");
+    escada_16_degraus(&mut doc, "ESCADA");
+    add_linha(&mut doc, "ARQ-PAREDE", (1000.0, 1100.0), (4920.0, 1100.0));
+
+    let prop = reconhecer(&doc, &PerfilDeReconhecimento::padrao());
+    assert!(prop.escadas.is_empty(), "parede não é pista de escada");
+}
+
+/// R8 (M8): linha de corte inclinada que cruza os degraus, na camada de escada, é pista.
+#[test]
+fn d6_m8_linha_de_corte_que_cruza_os_degraus_e_pista() {
+    let mut doc = doc_mm();
+    add_camada(&mut doc, "ESCADA");
+    escada_16_degraus(&mut doc, "ESCADA");
+    add_linha(&mut doc, "ESCADA", (2000.0, 300.0), (3000.0, 1900.0));
+
+    let prop = reconhecer(&doc, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.escadas.len(), 1, "a linha de corte é a pista");
+}
+
+/// R8 (M8): a mesma linha de corte na camada de parede ou na camada ignorada não é pista.
+#[test]
+fn d6_m8_linha_de_corte_em_parede_ou_ignorada_nao_e_pista() {
+    for camada in ["ARQ-PAREDE", "HACH"] {
+        let mut doc = doc_mm();
+        add_camada(&mut doc, "ESCADA");
+        add_camada(&mut doc, camada);
+        escada_16_degraus(&mut doc, "ESCADA");
+        add_linha(&mut doc, camada, (2000.0, 300.0), (3000.0, 1900.0));
+        let prop = reconhecer(&doc, &PerfilDeReconhecimento::padrao());
+        assert!(prop.escadas.is_empty(), "camada {camada} não dá pista");
+    }
+}
+
+/// M8 (revisão das reais): a linha de seta no eixo da escada (longitudinal, sobre a corrida, na
+/// camada de escada) é pista. Os DWG reais #6 e #7 têm só essa pista.
+#[test]
+fn d6_m8_seta_no_eixo_da_escada_e_pista() {
+    let mut doc = doc_mm();
+    add_camada(&mut doc, "ESCADA");
+    escada_16_degraus(&mut doc, "ESCADA");
+    add_linha(&mut doc, "ESCADA", (1000.0, 1100.0), (4920.0, 1100.0));
+
+    let prop = reconhecer(&doc, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.escadas.len(), 1, "a seta no eixo é a pista");
+}

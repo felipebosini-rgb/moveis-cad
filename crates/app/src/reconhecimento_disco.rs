@@ -33,29 +33,39 @@ fn hash_estavel(texto: &str) -> u64 {
     })
 }
 
-/// Nome de arquivo do perfil: `<nome>.json`, com o nome normalizado do reconhecimento (sem acento,
-/// sem separadores, em caixa baixa). `Padrão` vira `padrao.json`.
+/// Nome de arquivo do perfil: `<nome>.json`, sem acento, em caixa baixa, com espaço virando `_`
+/// (M11: "Escritório Central" -> `escritorio_central.json`). `Padrão` vira `padrao.json`.
 ///
-/// Quando a normalização não basta para um nome de arquivo seguro e único (caractere descartado
-/// como `/` ou `!`, letras fora do ASCII, nome reservado do Windows, nome longo), o nome ganha o
-/// sufixo `-<hash do nome normalizado>`. O hífen nunca sai da normalização, então esses nomes não
-/// colidem com os demais, e o nome sem letras ASCII nunca vira `padrao.json`.
+/// Quando a conversão não basta para um nome de arquivo seguro e único (caractere descartado como
+/// `-`, `/` ou `!`, letras fora do ASCII, nome reservado do Windows, nome longo), o nome ganha o
+/// sufixo `-<hash do nome original>`. Assim "Escritório A" e "Escritorio-A" não dividem arquivo, e
+/// o nome sem letras ASCII nunca vira `padrao.json`.
 pub fn nome_arquivo_perfil(nome: &str) -> String {
-    let normalizado = reconhecimento::normalizacao::normalizar_identificador(nome);
+    // M11: o espaço vira `_` (o separador fica no nome: "Escritório A" -> escritorio_a), e o hífen,
+    // que não pode virar `_` sem colidir com o espaço, sai e leva o sufixo de hash.
     let mut haste = String::new();
     let mut descartou = false;
-    for ch in normalizado.chars() {
+    for ch in reconhecimento::normalizacao::sem_acento_maiusculo(nome.trim()).chars() {
         if ch.is_ascii_alphanumeric() {
             haste.push(ch.to_ascii_lowercase());
+        } else if ch == ' ' || ch == '_' {
+            haste.push('_');
         } else {
             descartou = true;
         }
     }
     let reservado = NOMES_RESERVADOS_WINDOWS.contains(&haste.as_str());
     let longo = haste.chars().count() > LIMITE_HASTE_ARQUIVO;
-    if haste.is_empty() || descartou || reservado || longo {
-        let base: String = haste.chars().take(LIMITE_HASTE_ARQUIVO).collect();
-        let sufixo = format!("{:016x}", hash_estavel(&normalizado));
+    if haste.is_empty() || haste.chars().all(|c| c == '_') || descartou || reservado || longo {
+        let base: String = haste
+            .trim_matches('_')
+            .chars()
+            .take(LIMITE_HASTE_ARQUIVO)
+            .collect();
+        let sufixo = format!(
+            "{:016x}",
+            hash_estavel(&reconhecimento::normalizacao::sem_acento_maiusculo(nome))
+        );
         return if base.is_empty() {
             format!("perfil-{sufixo}.json")
         } else {
@@ -135,16 +145,43 @@ pub fn listar_perfis_em(pasta: &Path) -> Vec<PerfilDeReconhecimento> {
     perfis
 }
 
-/// Carrega o perfil padrão do usuário (ou devolve [`PerfilDeReconhecimento::padrao`] se não existir).
+/// Arquivo, dentro da pasta de perfis, que guarda o nome do arquivo do perfil ativo (M11).
+const ARQUIVO_PERFIL_ATIVO: &str = "ativo.txt";
+
+/// Lembra em `pasta` qual arquivo de perfil está ativo, para a próxima importação carregá-lo.
+pub fn gravar_perfil_ativo_em(pasta: &Path, arquivo: &str) -> Result<(), String> {
+    let simples = Path::new(arquivo).file_name().and_then(|n| n.to_str()) == Some(arquivo);
+    if !simples {
+        return Err("nome de arquivo de perfil inválido".to_string());
+    }
+    fs::create_dir_all(pasta).map_err(|e| e.to_string())?;
+    fs::write(pasta.join(ARQUIVO_PERFIL_ATIVO), arquivo).map_err(|e| e.to_string())
+}
+
+/// Carrega o perfil que `ativo.txt` aponta em `pasta`, se houver e for válido.
+pub fn carregar_perfil_ativo_em(pasta: &Path) -> Option<PerfilDeReconhecimento> {
+    let arquivo = fs::read_to_string(pasta.join(ARQUIVO_PERFIL_ATIVO)).ok()?;
+    let arquivo = arquivo.trim();
+    if Path::new(arquivo).file_name().and_then(|n| n.to_str()) != Some(arquivo) {
+        return None;
+    }
+    carregar_perfil_de(&pasta.join(arquivo)).ok()
+}
+
+/// Carrega o perfil ativo do usuário: o que foi salvo por último (M11, com o nome dele), ou o
+/// `padrao.json`, ou o padrão do programa.
 pub fn carregar_perfil_padrao_usuario() -> PerfilDeReconhecimento {
     let Some(pasta) = pasta_de_perfis() else {
         return PerfilDeReconhecimento::padrao();
     };
+    if let Some(perfil) = carregar_perfil_ativo_em(&pasta) {
+        return perfil;
+    }
     let caminho = pasta.join("padrao.json");
     carregar_perfil_de(&caminho).unwrap_or_else(|_| PerfilDeReconhecimento::padrao())
 }
 
-/// Salva `perfil` na pasta padrão de configuração do usuário.
+/// Salva `perfil` na pasta padrão de configuração do usuário e o torna o perfil ativo.
 pub fn salvar_perfil_usuario(perfil: &PerfilDeReconhecimento) -> Result<PathBuf, String> {
     let pasta = pasta_de_perfis().ok_or_else(|| {
         io::Error::new(
@@ -153,7 +190,11 @@ pub fn salvar_perfil_usuario(perfil: &PerfilDeReconhecimento) -> Result<PathBuf,
         )
         .to_string()
     })?;
-    gravar_perfil_em(&pasta, perfil)
+    let salvo = gravar_perfil_em(&pasta, perfil)?;
+    if let Some(nome) = salvo.file_name().and_then(|n| n.to_str()) {
+        gravar_perfil_ativo_em(&pasta, nome)?;
+    }
+    Ok(salvo)
 }
 
 #[cfg(test)]
@@ -173,7 +214,7 @@ mod testes {
         let salvo = gravar_perfil_em(&dir, &perfil).expect("gravar perfil");
         assert_eq!(
             salvo.file_name().and_then(|n| n.to_str()),
-            Some("escritoriocentral.json")
+            Some("escritorio_central.json")
         );
 
         let lido = carregar_perfil_de(&salvo).expect("carregar perfil");
@@ -190,6 +231,32 @@ mod testes {
     fn nomes_que_so_diferem_por_caractere_descartado_nao_colidem() {
         assert_ne!(nome_arquivo_perfil("A/B"), nome_arquivo_perfil("AB"));
         assert_ne!(nome_arquivo_perfil("Casa!"), nome_arquivo_perfil("Casa"));
+    }
+
+    /// M11: "Escritório A" e "Escritorio-A" não podem dividir o mesmo arquivo.
+    #[test]
+    fn nomes_com_acento_e_separador_diferentes_nao_colidem() {
+        assert_ne!(
+            nome_arquivo_perfil("Escritório A"),
+            nome_arquivo_perfil("Escritorio-A")
+        );
+    }
+
+    /// M11: o perfil salvo com outro nome é o que a próxima importação carrega (não o `padrao.json`).
+    #[test]
+    fn perfil_ativo_salvo_com_outro_nome_e_relido() {
+        let dir = std::env::temp_dir().join(format!("axiordos_ativo_teste_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut perfil = PerfilDeReconhecimento::padrao();
+        perfil.nome = "Escritório A".to_string();
+        let salvo = gravar_perfil_em(&dir, &perfil).expect("gravar");
+        let arquivo = salvo.file_name().and_then(|n| n.to_str()).expect("nome");
+        gravar_perfil_ativo_em(&dir, arquivo).expect("lembrar");
+        let ativo = carregar_perfil_ativo_em(&dir).expect("perfil ativo");
+        assert_eq!(ativo.nome, "Escritório A");
+        // Um apontamento para fora da pasta é recusado.
+        assert!(gravar_perfil_ativo_em(&dir, "../fora.json").is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -28,8 +28,8 @@
 use std::collections::{HashMap, HashSet};
 
 use modelo::{
-    Abertura, Ambiente, Cota, Id, IdQualquer, LigacaoObjeto, Movel, Parede, Projeto,
-    ReferenciaObjeto, TipoCota, Uuid, Vetor3D,
+    Abertura, Ambiente, Cota, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Id,
+    IdQualquer, LigacaoObjeto, Movel, Parede, Projeto, ReferenciaObjeto, TipoCota, Uuid, Vetor3D,
 };
 
 use super::avaliador::{Avaliador, ProjecaoDaVista};
@@ -82,7 +82,12 @@ struct Candidata {
     sentido: Sentido,
     base: Uuid,
     papel: String,
+    /// Texto que substitui a medida quando o valor é "A DEFINIR" (X4). `None` escreve a medida.
+    texto: Option<&'static str>,
 }
+
+/// Texto da cota de um valor ainda "A DEFINIR" (veio do padrão do escritório e não foi confirmado).
+const TEXTO_A_DEFINIR: &str = "A DEFINIR";
 
 /// A linha de referência de uma pilha: um ponto dela, a direção (unitária) e a normal (unitária)
 /// para o lado em que as cotas se empilham.
@@ -186,7 +191,11 @@ fn empilhar(c: &mut Construtor<'_>, r: &Referencia, candidatas: &[Candidata]) ->
         let pe = soma(r.origem, mul(r.dir, dot(sub(meio, r.origem), r.dir)));
         let afastamento = recuo + camada as f64 * passo;
         let linha = soma(pe, mul(r.normal, afastamento));
-        if c.cota(k.base, &k.papel, 0, montar(k.a, k.b, linha, k.sentido)) {
+        let mut cota = montar(k.a, k.b, linha, k.sentido);
+        if let Some(texto) = k.texto {
+            cota.texto = texto.to_owned();
+        }
+        if c.cota(k.base, &k.papel, 0, cota) {
             feitas += 1;
         }
     }
@@ -246,7 +255,16 @@ fn candidata(
         sentido,
         base,
         papel,
+        texto: None,
     }
+}
+
+/// Marca a cota como "A DEFINIR" quando o valor que ela mede ainda não foi confirmado (X4).
+fn a_definir(mut cand: Candidata, marcado: bool) -> Candidata {
+    if marcado {
+        cand.texto = Some(TEXTO_A_DEFINIR);
+    }
+    cand
 }
 
 // ---------------------------------------------------------------------------------------
@@ -824,28 +842,44 @@ pub(crate) fn cotas_da_elevacao(
             else {
                 continue;
             };
-            for (papel, a, b) in [
-                ("soleira", pe, base_v),
-                ("altura", base_v, topo_v),
-                ("verga", topo_v, topo),
+            // X4: soleira pelo peitoril, altura e verga pela altura do vão (a verga também depende dela).
+            let peitoril_a_def =
+                projeto.campo_a_definir(&v.abertura.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL);
+            let altura_a_def =
+                projeto.campo_a_definir(&v.abertura.etiquetas, ETIQUETA_A_DEFINIR_ALTURA);
+            for (papel, a, b, marcado) in [
+                ("soleira", pe, base_v, peitoril_a_def),
+                ("altura", base_v, topo_v, altura_a_def),
+                ("verga", topo_v, topo, altura_a_def),
             ] {
-                candidatas.push(candidata(
-                    a,
-                    b,
-                    Classe::Detalhe,
-                    Sentido::Vertical,
-                    v.id.uuid(),
-                    format!("cota.{papel}"),
+                candidatas.push(a_definir(
+                    candidata(
+                        a,
+                        b,
+                        Classe::Detalhe,
+                        Sentido::Vertical,
+                        v.id.uuid(),
+                        format!("cota.{papel}"),
+                    ),
+                    marcado,
                 ));
             }
         }
-        candidatas.push(candidata(
-            pe,
-            topo,
-            Classe::Total,
-            Sentido::Vertical,
-            base,
-            "cota.altura".to_owned(),
+        // X4: a altura da parede é "A DEFINIR" quando veio do padrão e ainda não foi confirmada.
+        let altura_parede_a_def = projeto
+            .paredes()
+            .obter(g.id)
+            .is_some_and(|w| projeto.campo_a_definir(&w.etiquetas, ETIQUETA_A_DEFINIR_ALTURA));
+        candidatas.push(a_definir(
+            candidata(
+                pe,
+                topo,
+                Classe::Total,
+                Sentido::Vertical,
+                base,
+                "cota.altura".to_owned(),
+            ),
+            altura_parede_a_def,
         ));
     }
     empilhar(c, &a_esquerda, &candidatas);
@@ -905,6 +939,7 @@ pub(crate) fn cotas_do_corte(
     comprimento: f64,
     altura: f64,
     pecas: &[(f64, f64)],
+    pe_direito_a_definir: bool,
 ) -> usize {
     if !c.p.cotas {
         return 0;
@@ -943,13 +978,16 @@ pub(crate) fn cotas_do_corte(
         dir: (0.0, 1.0),
         normal: (-1.0, 0.0),
     };
-    let pe = vec![candidata(
-        solto((0.0, 0.0)),
-        solto((0.0, altura)),
-        Classe::Total,
-        Sentido::Vertical,
-        base,
-        "cota.pe_direito".to_owned(),
+    let pe = vec![a_definir(
+        candidata(
+            solto((0.0, 0.0)),
+            solto((0.0, altura)),
+            Classe::Total,
+            Sentido::Vertical,
+            base,
+            "cota.pe_direito".to_owned(),
+        ),
+        pe_direito_a_definir,
     )];
     empilhar(c, &a_esquerda, &pe);
     c.fechar_cotas()

@@ -2399,7 +2399,13 @@ fn aplicar_marca_o_que_veio_do_perfil_e_o_que_veio_do_dwg() {
         .ambientes()
         .obter(resumo.ambiente)
         .expect("ambiente no projeto");
-    assert_eq!(ambiente.etiquetas.len(), 1, "só a marca do DWG");
+    // X4: o pé-direito do ambiente vem do perfil, não confirmado: ganha a marca A DEFINIR.
+    assert_eq!(
+        ambiente.etiquetas.len(),
+        2,
+        "marca do DWG e pé-direito a definir"
+    );
+    assert!(projeto.campo_a_definir(&ambiente.etiquetas, modelo::ETIQUETA_A_DEFINIR_PE_DIREITO));
     // Cada marca existe uma única vez, mesmo com várias paredes no mesmo lote.
     assert_eq!(
         etiquetas_com_nome(&projeto, modelo::ETIQUETA_A_DEFINIR_ALTURA),
@@ -2496,6 +2502,29 @@ fn campo_confirmado_na_conferencia_nao_leva_a_marca_do_perfil() {
     assert_eq!(
         etiquetas_com_nome(&projeto, modelo::ETIQUETA_A_DEFINIR_ALTURA),
         1
+    );
+}
+
+#[test]
+fn salvar_o_mesmo_valor_na_conferencia_confirma_a_altura() {
+    // X3: salvar a parede sem mudar a altura já é a confirmação do valor do perfil.
+    let (projeto, resumo) = aplicar_caso_com_edicao(&caso_sala_retangular(), |conf| {
+        let (espessura, altura) = (
+            conf.proposta.paredes[0].espessura,
+            conf.proposta.paredes[0].altura,
+        );
+        conf.editar_parede(0, espessura, altura);
+    });
+    let confirmada = projeto
+        .paredes()
+        .obter(resumo.paredes_criadas[0])
+        .expect("parede confirmada");
+    assert!(!projeto.campo_a_definir(&confirmada.etiquetas, modelo::ETIQUETA_A_DEFINIR_ALTURA));
+    assert!(
+        resumo
+            .campos_a_definir
+            .iter()
+            .all(|c| c.objeto != "Parede #1" || c.campo != "altura")
     );
 }
 

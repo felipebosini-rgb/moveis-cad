@@ -392,6 +392,46 @@ fn i7_cota_nas_faces_divergente_marca_a_parede() {
     }));
 }
 
+/// R7: pontas de cota no meio de uma face da parede (não nos cantos) contam como "bateu" quando a
+/// medida bate. Antes só casavam os extremos da parede, e quase toda cota virava "sem item".
+#[test]
+fn r7_cota_com_pontas_no_meio_da_face_bate() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 3000.0, 0.0, 150.0);
+    // Pontas na face de baixo (y = -75), no meio da parede; medida escrita 2000 = 2000 do modelo.
+    d.modelo
+        .push(cota_em(1000.0, -75.0, 3000.0, -75.0, 2000.0, 0.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.resumo_cotas.bateram, 1, "{:?}", prop.resumo_cotas);
+    assert_eq!(prop.resumo_cotas.sem_item, 0);
+    assert_eq!(prop.resumo_cotas.divergentes, 0);
+}
+
+/// R7: a cota liga duas paredes (uma ponta na face da horizontal, outra na face da vertical). A
+/// medida é a da cota entre as duas faces: 1925 (de x = 1000 a x = 2925). Medida escrita 1900 diverge
+/// e marca as duas paredes como dúvida.
+#[test]
+fn r7_cota_entre_duas_paredes_compara_as_faces_e_marca_as_duas() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 3000.0, 0.0, 150.0);
+    // A vertical começa em y = 300: a ponta (2925, 500) fica só nela, não na horizontal.
+    parede_v(&mut d, 3000.0, 300.0, 1500.0, 150.0);
+    d.modelo
+        .push(cota_em(1000.0, -75.0, 2925.0, 500.0, 1900.0, 0.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.resumo_cotas.divergentes, 1, "{:?}", prop.resumo_cotas);
+    assert_eq!(prop.resumo_cotas.sem_item, 0);
+    let marcadas = prop
+        .paredes
+        .iter()
+        .filter(|p| {
+            p.motivos
+                .contains(&reconhecimento::CodigoDeMotivo::CotaDoDwgDiferente)
+        })
+        .count();
+    assert_eq!(marcadas, 2);
+}
+
 /// I8: desenho em cm sem INSUNITS, com as cotas escritas em cm (o costume): a razão é 1 e a
 /// unidade não se decide pelas cotas. A aplicação assume mm, mas com o aviso UNIDADE_INCERTA, e
 /// todos os itens ficam como dúvida (não há parede falsa de 15 mm "certa").
@@ -501,6 +541,28 @@ fn i8_votacao_com_60_por_cento_vale_sem_aviso() {
             .iter()
             .any(|a| a.codigo == CodigoAviso::UnidadeIncerta)
     );
+}
+
+/// R4: desenho em metros sem INSUNITS, com as cotas sobrescritas em metros ("5,00"): a razão é 1 e
+/// mm, cm e m leem igual, então a votação é ambígua. O palpite vem da estimativa anterior (texto
+/// menor que 50 é metros), com UNIDADE_INCERTA, e as paredes não podem sumir.
+#[test]
+fn r4_metros_com_texto_em_metros_nao_perde_as_paredes() {
+    use reconhecimento::CodigoAviso;
+    let mut d = doc(0);
+    sala(&mut d, 5.0, 4.0, 0.15);
+    d.modelo
+        .push(cota_txt(0.0, -0.3, 5.0, -0.3, 5.0, 0.0, "5,00"));
+    d.modelo
+        .push(cota_txt(-0.3, 0.0, -0.3, 4.0, 4.0, 90.0, "4,00"));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert!(
+        prop.avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::UnidadeIncerta)
+    );
+    assert_eq!(prop.unidade_usada, 1000.0);
+    assert_eq!(prop.paredes.len(), 4, "{:?}", prop.paredes.len());
 }
 
 fn cota_txt(
@@ -1258,6 +1320,48 @@ fn r2_folha_de_80_a_200_do_batente_nao_bloqueia_o_vao() {
     assert!((largura - 800.0).abs() < 2.0, "largura {largura}");
 }
 
+/// M10: o desenho de referência entra no projeto pelo gancho de conversão (aqui, ×10 de cm para mm),
+/// e não como estava. Sem a conversão, a referência de um desenho em cm sairia 10 vezes menor que as
+/// paredes.
+#[test]
+fn m10_referencia_entra_convertida_para_mm() {
+    let mut d = doc(5);
+    sala(&mut d, 500.0, 400.0, 15.0);
+    let conf = EstadoConferenciaPlanta::novo(d, PerfilDeReconhecimento::padrao(), "Teste M10");
+    assert_eq!(conf.fator_para_mm(), 10.0);
+    let converter = |o: &modelo::Documento2D| {
+        let mut x = o.clone();
+        x.unidade = 4;
+        for e in &mut x.modelo {
+            if let modelo::Forma2D::Linha(l) = &mut e.forma {
+                for ponto in [&mut l.inicio, &mut l.fim] {
+                    ponto.x *= 10.0;
+                    ponto.y *= 10.0;
+                }
+            }
+        }
+        x
+    };
+    let mut projeto = modelo::Projeto::novo("M10");
+    let (resumo, _) = conf
+        .aplicar_no_projeto_com_referencia(&mut projeto, converter)
+        .expect("aplicar");
+    let id = resumo.desenho_referencia.expect("desenho de referência");
+    let des = projeto.desenhos().obter(id).expect("desenho no projeto");
+    assert_eq!(des.documento.unidade, 4);
+    let maior_x = des
+        .documento
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            modelo::Forma2D::Linha(l) => Some(l.inicio.x.max(l.fim.x)),
+            _ => None,
+        })
+        .fold(f64::MIN, f64::max);
+    // A sala de 500 cm tem as faces externas em 507,5 cm: 5075 mm na referência.
+    assert!((maior_x - 5075.0).abs() < 1.0, "maior x {maior_x}");
+}
+
 /// R2 (guarda): parede cruzada no meio do vão continua bloqueando o vão.
 #[test]
 fn r2_parede_cruzada_no_meio_do_vao_bloqueia() {
@@ -1265,6 +1369,19 @@ fn r2_parede_cruzada_no_meio_do_vao_bloqueia() {
     parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
     parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
     parede_v(&mut d, 1400.0, -500.0, 500.0, 150.0);
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert!(prop.aberturas.is_empty(), "{:?}", prop.aberturas.len());
+}
+
+/// N4: parede cruzada que atravessa o vão a 250 mm do batente (de uma face à outra) bloqueia o vão.
+/// A folga de 100 mm do R2 deixava passar essa parede (ela cai em recuo + 100), e o vão de 800
+/// virava vão de verdade. Falha com o `paredes.rs` de ec397d58 e passa com a correção.
+#[test]
+fn n4_parede_cruzada_que_atravessa_a_250_do_batente_bloqueia() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    parede_v(&mut d, 1250.0, -500.0, 500.0, 150.0);
     let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
     assert!(prop.aberturas.is_empty(), "{:?}", prop.aberturas.len());
 }
@@ -1490,8 +1607,45 @@ fn r3_cota_alinhada_inclinada_com_texto_correto_nao_e_texto_falso() {
 
 /// R6 (M9): trocar só o tipo da abertura, repetindo a altura que já estava, não apaga a marca de
 /// origem do perfil. Antes a altura virava "Usuario" sem ninguém ter digitado nada.
+/// B3: trocar porta por janela leva o peitoril do padrão da janela, com a marca "A DEFINIR" do
+/// perfil. Trocar o tipo não aceita o item sozinho.
 #[test]
-fn r6_editar_so_o_tipo_nao_apaga_a_marca_do_perfil() {
+fn b3_trocar_porta_por_janela_marca_o_peitoril_a_definir() {
+    use modelo::{ETIQUETA_A_DEFINIR_PEITORIL, Projeto, TipoAbertura};
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    d.modelo
+        .push(arco("PORTAS", 1000.0, 75.0, 800.0, 0.0, 90.0));
+    let perfil = PerfilDeReconhecimento::padrao();
+    let peitoril_da_janela = perfil.peitoril_janela_mm;
+    let mut conf = EstadoConferenciaPlanta::novo(d, perfil, "T");
+    conf.aceitar_todas_duvidas();
+    let estado_antes = conf.estado(reconhecimento::CategoriaItem::Abertura, 0);
+    conf.trocar_tipo_abertura(0, TipoAbertura::Janela);
+    let a = &conf.proposta.aberturas[0];
+    assert_eq!(a.tipo, TipoAbertura::Janela);
+    assert_eq!(a.peitoril, peitoril_da_janela);
+    assert_eq!(
+        a.origem_dos_valores.get("peitoril"),
+        Some(&reconhecimento::OrigemValor::Perfil)
+    );
+    assert_eq!(
+        conf.estado(reconhecimento::CategoriaItem::Abertura, 0),
+        estado_antes,
+        "trocar o tipo não muda o estado do item"
+    );
+    let mut projeto = Projeto::novo("T");
+    let (resumo, _) = conf.aplicar_no_projeto(&mut projeto).expect("aplicar");
+    let janela = projeto
+        .aberturas()
+        .obter(resumo.aberturas_criadas[0])
+        .expect("janela aplicada");
+    assert!(projeto.campo_a_definir(&janela.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL));
+}
+
+#[test]
+fn r6_salvar_a_abertura_com_o_mesmo_valor_confirma_a_altura() {
     use modelo::TipoAbertura;
     let mut d = doc(4);
     parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
@@ -1512,8 +1666,9 @@ fn r6_editar_so_o_tipo_nao_apaga_a_marca_do_perfil() {
         a.peitoril,
         a.sentido,
     );
+    // X3: salvar sem mudar a altura confirma o valor do perfil.
     assert_eq!(
         conf.proposta.aberturas[0].origem_dos_valores.get("altura"),
-        Some(&reconhecimento::OrigemValor::Perfil)
+        Some(&reconhecimento::OrigemValor::Usuario)
     );
 }

@@ -20,17 +20,19 @@ pub mod pontos;
 pub mod preparo;
 pub mod tipos;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use modelo::Documento2D;
 
 pub use aplicacao::{
     CAMADA_REFERENCIA_DWG, CAMADA_REFERENCIA_TERRENO, CamadaDoDesenho, CampoADefinir,
-    EstadoConferenciaPlanta, EstadoItem, ResumoAplicacao,
+    CategoriaItem, EstadoConferenciaPlanta, EstadoItem, ResumoAplicacao, elevacoes_dos_pavimentos,
 };
 pub use comparador::{
     MetricaTipo, ResultadoComparacao, area_poligono, comparar_proposta, formatar_tabela_agregada,
     iou_poligonos,
 };
-pub use gabarito::{AberturaGabarito, ComodoGabarito, Gabarito, ParedeGabarito};
+pub use gabarito::{AberturaGabarito, ComodoGabarito, Gabarito, ParedeGabarito, PavimentoGabarito};
 pub use perfil::{ClasseCamada, PerfilDeReconhecimento, ToleranciasParede};
 pub use tipos::{
     AberturaProposta, Aviso, Certeza, CodigoAviso, CodigoDeMotivo, ComodoProposto, EscadaProposta,
@@ -47,6 +49,18 @@ pub const MAX_COORDENADA_MM: f64 = 1e9;
 ///
 /// Pura e determinística: a mesma entrada produz sempre exatamente a mesma saída, na mesma ordem.
 pub fn reconhecer(doc: &Documento2D, perfil: &PerfilDeReconhecimento) -> Proposta {
+    reconhecer_cancelavel(doc, perfil, &AtomicBool::new(false))
+        .expect("sem cancelamento, o reconhecimento sempre termina")
+}
+
+/// B4: como [`reconhecer`], mas confere `cancelado` entre as etapas. Quando ele está marcado, a
+/// conta para e a função devolve `None`. Uma etapa que já começou termina antes de parar.
+pub fn reconhecer_cancelavel(
+    doc: &Documento2D,
+    perfil: &PerfilDeReconhecimento,
+    cancelado: &AtomicBool,
+) -> Option<Proposta> {
+    let parar = || cancelado.load(Ordering::Relaxed);
     let preparado = preparo::preparar_documento(doc, perfil);
 
     let mut proposta = Proposta {
@@ -57,15 +71,21 @@ pub fn reconhecer(doc: &Documento2D, perfil: &PerfilDeReconhecimento) -> Propost
     };
 
     if preparado.abortado {
-        return proposta;
+        return Some(proposta);
     }
 
     // D1: paredes e vãos candidatos
+    if parar() {
+        return None;
+    }
     let res_paredes = paredes::reconhecer_paredes(&preparado, perfil);
     proposta.vaos_candidatos = res_paredes.vaos_candidatos;
     proposta.avisos.extend(res_paredes.avisos);
 
     // D2: aberturas (unifica paredes colineares separadas por vãos)
+    if parar() {
+        return None;
+    }
     let res_aberturas = aberturas::reconhecer_aberturas(
         &preparado,
         &res_paredes.paredes,
@@ -77,6 +97,9 @@ pub fn reconhecer(doc: &Documento2D, perfil: &PerfilDeReconhecimento) -> Propost
     proposta.avisos.extend(res_aberturas.avisos);
 
     // D2: cômodos e nível Térreo
+    if parar() {
+        return None;
+    }
     let res_comodos = comodos::reconhecer_comodos(&preparado, &proposta.paredes, perfil);
     proposta.comodos = res_comodos.comodos;
     proposta.niveis = res_comodos.niveis;
@@ -84,15 +107,27 @@ pub fn reconhecer(doc: &Documento2D, perfil: &PerfilDeReconhecimento) -> Propost
     comodos::propagar_pe_direito_paredes(&proposta.comodos, &mut proposta.paredes);
 
     // D2: conferência de cotas (COT-01)
+    if parar() {
+        return None;
+    }
     let res_cotas = cotas::conferir_cotas(&preparado, &mut proposta.paredes);
     proposta.resumo_cotas = res_cotas.resumo;
     proposta.avisos.extend(res_cotas.avisos);
 
     // D6: pavimentos lado a lado (PAV-01), terreno (TER-01), escadas (ESC-01) e pontos (PON-01)
+    if parar() {
+        return None;
+    }
     proposta.pavimentos = pavimentos_terreno::reconhecer_pavimentos(&preparado, &proposta.paredes);
     proposta.terreno = pavimentos_terreno::reconhecer_terreno(&preparado, &proposta.paredes);
+    if parar() {
+        return None;
+    }
     proposta.escadas = escadas::reconhecer_escadas(&preparado, &proposta.pavimentos, perfil);
+    if parar() {
+        return None;
+    }
     proposta.pontos = pontos::reconhecer_pontos(&preparado, &proposta.paredes, &proposta.comodos);
 
-    proposta
+    Some(proposta)
 }

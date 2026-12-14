@@ -1302,6 +1302,7 @@ fn ligar_conferir_planta(app: &Janela, estado: &Compartilhado) {
             }
         });
     }
+    conferir_planta_ui::ligar_edicao(app, estado);
 }
 
 /// Liga os callbacks da tela de importação de IFC.

@@ -63,17 +63,6 @@ fn dist(a: PontoPlanta, b: PontoPlanta) -> f64 {
     (a.x - b.x).hypot(a.y - b.y)
 }
 
-fn dist_ponto_segmento(p: PontoPlanta, a: PontoPlanta, b: PontoPlanta) -> f64 {
-    let dx = b.x - a.x;
-    let dy = b.y - a.y;
-    let l2 = dx * dx + dy * dy;
-    if l2 <= 1e-9 {
-        return dist(p, a);
-    }
-    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).clamp(0.0, 1.0);
-    dist(p, PontoPlanta::novo(a.x + t * dx, a.y + t * dy))
-}
-
 fn tem_pista_de_escada(
     preparado: &DesenhoPreparado,
     lance: &LanceDetectado,
@@ -103,26 +92,84 @@ fn tem_pista_de_escada(
         }
     }
 
-    // 2. Segmento transversal ou diagonal (seta de direção ou linha de corte) passando próximo ao eixo do lance.
+    // 2. Linha de corte (inclinada sobre os degraus, cruza o eixo) ou seta (longitudinal, sobre o
+    // eixo da escada). Não vale parede (a parede ao lado da escada não é pista) nem camada ignorada.
     let ang_degrau = angulo_normalizado_graus(
         PontoPlanta::novo(0.0, 0.0),
         PontoPlanta::novo(-lance.dir.1, lance.dir.0),
     );
+    let ang_corrida = angulo_normalizado_graus(
+        PontoPlanta::novo(0.0, 0.0),
+        PontoPlanta::novo(lance.dir.0, lance.dir.1),
+    );
     for (idx, seg) in preparado.segmentos.iter().enumerate() {
-        if usados[idx] || seg.classe == ClasseCamada::Ignorar {
+        if usados[idx]
+            || matches!(seg.classe, ClasseCamada::Ignorar | ClasseCamada::Parede)
+            || seg.comprimento() < 200.0
+        {
             continue;
         }
-        let m = ponto_medio(seg);
-        if dist_ponto_segmento(m, lance.inicio, lance.fim) <= DIST_PISTA_MAX_MM {
-            let ang = angulo_normalizado_graus(seg.inicio, seg.fim);
-            // Não paralelo aos degraus (> 15° de diferença) e comprimento >= 200 mm.
-            if diff_angulo_graus(ang, ang_degrau) > 15.0 && seg.comprimento() >= 200.0 {
-                return true;
-            }
+        let ang = angulo_normalizado_graus(seg.inicio, seg.fim);
+        // Linha de corte: não paralela aos degraus (> 15° de diferença) e cruzando o eixo.
+        if diff_angulo_graus(ang, ang_degrau) > 15.0 && cruza_o_eixo_do_lance(seg, lance) {
+            return true;
+        }
+        // Seta: paralela à corrida, sobre o eixo, cobrindo pelo menos metade do lance.
+        if diff_angulo_graus(ang, ang_corrida) <= 15.0 && segue_o_eixo_do_lance(seg, lance) {
+            return true;
         }
     }
 
     false
+}
+
+/// Se o segmento segue o eixo do lance: as pontas ficam dentro da largura da escada (com folga) e
+/// a sobreposição com o lance é de pelo menos metade do comprimento dele.
+fn segue_o_eixo_do_lance(seg: &SegmentoExtraido, lance: &LanceDetectado) -> bool {
+    let (a, b) = (lance.inicio, lance.fim);
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let comp = dx.hypot(dy);
+    if comp <= 1e-9 {
+        return false;
+    }
+    let (ux, uy) = (dx / comp, dy / comp);
+    let ao_longo = |p: PontoPlanta| (p.x - a.x) * ux + (p.y - a.y) * uy;
+    let atravessado = |p: PontoPlanta| ((p.x - a.x) * -uy + (p.y - a.y) * ux).abs();
+    let meia_largura = lance.largura * 0.5 + TOLERANCIA_CORTE_MM;
+    if atravessado(seg.inicio) > meia_largura || atravessado(seg.fim) > meia_largura {
+        return false;
+    }
+    let (t1, t2) = (ao_longo(seg.inicio), ao_longo(seg.fim));
+    let sobreposicao = (t1.max(t2).min(comp) - t1.min(t2).max(0.0)).max(0.0);
+    sobreposicao >= 0.5 * comp
+}
+
+/// Tolerância (mm) além das pontas do eixo do lance para a linha de corte ainda contar como
+/// cruzando os degraus.
+const TOLERANCIA_CORTE_MM: f64 = 100.0;
+
+/// Se o segmento cruza o eixo do lance dentro do comprimento dele (as pontas do segmento ficam de
+/// lados opostos do eixo, e o cruzamento cai entre o início e o fim do lance).
+fn cruza_o_eixo_do_lance(seg: &SegmentoExtraido, lance: &LanceDetectado) -> bool {
+    let (a, b) = (lance.inicio, lance.fim);
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let comp = dx.hypot(dy);
+    if comp <= 1e-9 {
+        return false;
+    }
+    // Lado do eixo de cada ponta (proporcional à distância com sinal).
+    let lado = |p: PontoPlanta| (p.x - a.x) * dy - (p.y - a.y) * dx;
+    let (s1, s2) = (lado(seg.inicio), lado(seg.fim));
+    if s1 * s2 > 0.0 || (s1 - s2).abs() <= 1e-9 {
+        return false;
+    }
+    let t = s1 / (s1 - s2);
+    let cruzamento = PontoPlanta::novo(
+        seg.inicio.x + t * (seg.fim.x - seg.inicio.x),
+        seg.inicio.y + t * (seg.fim.y - seg.inicio.y),
+    );
+    let ao_longo = ((cruzamento.x - a.x) * dx + (cruzamento.y - a.y) * dy) / comp;
+    (-TOLERANCIA_CORTE_MM..=comp + TOLERANCIA_CORTE_MM).contains(&ao_longo)
 }
 
 /// Reconhece escadas no desenho preparado (regra ESC-01).

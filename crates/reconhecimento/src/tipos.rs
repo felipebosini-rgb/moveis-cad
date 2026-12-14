@@ -30,6 +30,19 @@ pub enum OrigemValor {
     Usuario,
 }
 
+impl OrigemValor {
+    /// Selo mostrado na tela de conferência ao lado de cada valor (D3, item 3).
+    pub const fn selo(self) -> &'static str {
+        match self {
+            OrigemValor::Geometria => "do desenho",
+            OrigemValor::TextoDoDwg => "do texto",
+            OrigemValor::AtributoDeBloco => "do bloco",
+            OrigemValor::Perfil => "padrão do escritório",
+            OrigemValor::Usuario => "editado na conferência",
+        }
+    }
+}
+
 /// Motivos curtos que justificam `Certeza::Duvida` (ou atenção) num item proposto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -58,6 +71,36 @@ pub enum CodigoDeMotivo {
     PavimentoAConfirmar,
     /// Escada fora de qualquer pavimento reconhecido: o nível de saída não foi achado.
     NivelDeSaidaDesconhecido,
+}
+
+impl CodigoDeMotivo {
+    /// Explicação curta do motivo para a tela de conferência (D3, item 3).
+    pub const fn descricao(self) -> &'static str {
+        match self {
+            CodigoDeMotivo::UnidadeIncerta => "unidade do desenho incerta",
+            CodigoDeMotivo::CamadaDesconhecida => "camada sem classe no perfil",
+            CodigoDeMotivo::SemCamadaDeParede => "linha sem camada de parede",
+            CodigoDeMotivo::EspessuraForaDaLista => "espessura fora das aceitas pelo perfil",
+            CodigoDeMotivo::EspessuraGrande => "espessura grande para parede",
+            CodigoDeMotivo::PontaSolta => "ponta de parede sem encontro",
+            CodigoDeMotivo::VaoSemSimbolo => "vão sem símbolo de porta ou janela",
+            CodigoDeMotivo::FolhaDiferenteDoVao => "folha diferente do vão",
+            CodigoDeMotivo::DuasFolhas => "duas folhas no mesmo vão",
+            CodigoDeMotivo::PortaDeCorrer => "porta de correr",
+            CodigoDeMotivo::BlocoEDesenhoDiscordam => "bloco e desenho discordam",
+            CodigoDeMotivo::LarguraEscritaDiferente => "largura escrita diferente da medida",
+            CodigoDeMotivo::NomesConcorrentes => "nomes concorrentes para o mesmo item",
+            CodigoDeMotivo::SemNome => "sem nome no desenho",
+            CodigoDeMotivo::PeDireitoDivergente => "pé-direito divergente entre paredes",
+            CodigoDeMotivo::CotaDoDwgDiferente => "cota do desenho diferente da medida",
+            CodigoDeMotivo::ParedesIncertas => "paredes incertas",
+            CodigoDeMotivo::NivelDeChegadaDesconhecido => "nível de chegada desconhecido",
+            CodigoDeMotivo::EscadaComPatamar => "escada com patamar (valor do perfil)",
+            CodigoDeMotivo::PontoSemApoio => "ponto sem apoio em parede, forro ou piso",
+            CodigoDeMotivo::PavimentoAConfirmar => "pavimento a confirmar (ordem e elevação)",
+            CodigoDeMotivo::NivelDeSaidaDesconhecido => "nível de saída desconhecido",
+        }
+    }
 }
 
 /// Códigos dos avisos gerais emitidos na [`Proposta`].

@@ -3,7 +3,7 @@
 // `conferir_planta_ui.rs`; aqui apenas se exibe o estado e se repassam os cliques.
 
 import { Paleta, Botao, Dialogo } from "estilo.slint";
-import { CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
+import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 
 export struct CamadaPlantaUi {
     nome: string,
@@ -19,11 +19,13 @@ export struct PavimentoPlantaUi {
 }
 
 export struct ItemPlantaUi {
-    // 0 = Parede, 1 = Abertura, 2 = Cômodo
+    // 0 = Parede, 1 = Abertura, 2 = Cômodo, 3 = Escada, 4 = Ponto, 5 = Pavimento
     categoria: int,
     indice: int,
     titulo: string,
     detalhe: string,
+    // Origem: regra, motivos e selo ("do desenho", "do texto", "padrão do escritório") por campo
+    origem: string,
     // 0 = Aceito (verde), 1 = Dúvida/Pendente (amarelo), 2 = Rejeitado (vermelho)
     estado: int,
 }
@@ -42,10 +44,29 @@ export global ConferirPlantaUi {
     in property <[CamadaPlantaUi]> camadas;
     in property <[ItemPlantaUi]> itens;
     in property <[PavimentoPlantaUi]> pavimentos;
+    // Item selecionado para editar (categoria -1 = nenhum) e os campos do painel de edição.
+    in property <int> selecionado-categoria: -1;
+    in property <int> selecionado-indice: -1;
+    in property <string> titulo-edicao;
+    in property <string> rotulo-a;
+    in property <string> rotulo-b;
+    in property <string> rotulo-c;
+    in-out property <string> campo-a;
+    in-out property <string> campo-b;
+    in-out property <string> campo-c;
+    in property <bool> pode-virar-porta: false;
+    in property <bool> pode-trocar-tipo: false;
+    // Posição da rolagem da lista de itens (para levar à próxima dúvida).
+    in-out property <length> rolagem: 0px;
 
     callback alterar-classe-camada(string, int);
     callback alternar-item(int, int, int);
     callback aceitar-todas-duvidas();
+    callback proxima-duvida();
+    callback selecionar(int, int);
+    callback salvar-edicao();
+    callback virar-porta();
+    callback trocar-tipo();
     callback alternar-referencia();
     callback salvar-perfil();
     callback aplicar();
@@ -53,8 +74,8 @@ export global ConferirPlantaUi {
 }
 
 export component TelaConferirPlanta inherits Dialogo {
-    largura: 780px;
-    altura: 680px;
+    largura: 880px;
+    altura: 740px;
     VerticalLayout {
         spacing: 10px;
         Text {
@@ -163,28 +184,44 @@ export component TelaConferirPlanta inherits Dialogo {
                         color: Paleta.rotulo;
                         vertical-alignment: center;
                     }
-                    if ConferirPlantaUi.duvidas-pendentes > 0: Botao {
-                        texto: "Aceitar dúvidas (" + ConferirPlantaUi.duvidas-pendentes + ")";
-                        clicado => { ConferirPlantaUi.aceitar-todas-duvidas(); }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        if ConferirPlantaUi.duvidas-pendentes > 0: Botao {
+                            texto: "Próxima dúvida";
+                            clicado => { ConferirPlantaUi.proxima-duvida(); }
+                        }
+                        if ConferirPlantaUi.duvidas-pendentes > 0: Botao {
+                            texto: "Aceitar dúvidas (" + ConferirPlantaUi.duvidas-pendentes + ")";
+                            clicado => { ConferirPlantaUi.aceitar-todas-duvidas(); }
+                        }
                     }
                 }
                 ScrollView {
                     vertical-stretch: 1;
+                    content-y <=> ConferirPlantaUi.rolagem;
                     VerticalLayout {
                         spacing: 4px;
-                        for item in ConferirPlantaUi.itens: Rectangle {
+                        for item[idx] in ConferirPlantaUi.itens: Rectangle {
+                            // Altura fixa: a rolagem até a próxima dúvida conta 96 px por linha.
+                            height: 92px;
                             background: item.estado == 0
                                 ? #ebf6ee
                                 : item.estado == 1
                                     ? Paleta.ambar-fundo
                                     : Paleta.erro-fundo;
-                            border-width: 1px;
+                            border-width: item.categoria == ConferirPlantaUi.selecionado-categoria
+                                && item.indice == ConferirPlantaUi.selecionado-indice ? 2px : 1px;
                             border-color: item.estado == 0
                                 ? #6ea87d
                                 : item.estado == 1
                                     ? Paleta.ambar-borda
                                     : Paleta.erro-borda;
                             border-radius: 4px;
+                            TouchArea {
+                                width: parent.width;
+                                height: parent.height;
+                                clicked => { ConferirPlantaUi.selecionar(item.categoria, item.indice); }
+                            }
                             HorizontalLayout {
                                 padding: 6px;
                                 spacing: 8px;
@@ -196,12 +233,21 @@ export component TelaConferirPlanta inherits Dialogo {
                                         font-size: 12px;
                                         font-weight: 600;
                                         color: Paleta.texto;
+                                        overflow: elide;
                                     }
                                     Text {
                                         text: item.detalhe;
                                         font-size: 11px;
                                         color: Paleta.texto-suave;
                                         wrap: word-wrap;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: item.origem;
+                                        font-size: 11px;
+                                        color: Paleta.rotulo;
+                                        wrap: word-wrap;
+                                        overflow: elide;
                                     }
                                 }
                                 HorizontalLayout {
@@ -221,6 +267,61 @@ export component TelaConferirPlanta inherits Dialogo {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+                // Painel de edição do item selecionado: números, sentido da porta, tipo.
+                if ConferirPlantaUi.selecionado-categoria >= 0: Rectangle {
+                    background: Paleta.papel;
+                    border-width: 1px;
+                    border-color: Paleta.petroleo;
+                    border-radius: 6px;
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 6px;
+                        Text {
+                            text: ConferirPlantaUi.titulo-edicao;
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Paleta.petroleo;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            if ConferirPlantaUi.rotulo-a != "": VerticalLayout {
+                                spacing: 2px;
+                                Text { text: ConferirPlantaUi.rotulo-a; font-size: 11px; color: Paleta.texto-suave; }
+                                LineEdit { text <=> ConferirPlantaUi.campo-a; }
+                            }
+                            if ConferirPlantaUi.rotulo-b != "": VerticalLayout {
+                                spacing: 2px;
+                                Text { text: ConferirPlantaUi.rotulo-b; font-size: 11px; color: Paleta.texto-suave; }
+                                LineEdit { text <=> ConferirPlantaUi.campo-b; }
+                            }
+                            if ConferirPlantaUi.rotulo-c != "": VerticalLayout {
+                                spacing: 2px;
+                                Text { text: ConferirPlantaUi.rotulo-c; font-size: 11px; color: Paleta.texto-suave; }
+                                LineEdit { text <=> ConferirPlantaUi.campo-c; }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            spacing: 6px;
+                            if ConferirPlantaUi.pode-virar-porta: Botao {
+                                texto: "Virar a porta";
+                                clicado => { ConferirPlantaUi.virar-porta(); }
+                            }
+                            if ConferirPlantaUi.pode-trocar-tipo: Botao {
+                                texto: "Trocar tipo";
+                                clicado => { ConferirPlantaUi.trocar-tipo(); }
+                            }
+                            if ConferirPlantaUi.rotulo-a != "": Botao {
+                                texto: "Salvar valores";
+                                clicado => { ConferirPlantaUi.salvar-edicao(); }
+                            }
+                            Botao {
+                                texto: "Fechar";
+                                clicado => { ConferirPlantaUi.selecionar(-1, -1); }
                             }
                         }
                     }

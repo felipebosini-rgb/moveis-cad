@@ -59,18 +59,16 @@ pub fn conferir_cotas(
             continue;
         }
 
-        // 2. Paredes com um extremo (eixo ou face) a até 5 mm de cada ponta da cota.
-        let casadas: Vec<(usize, f64)> = paredes
-            .iter()
-            .enumerate()
-            .filter_map(|(k, p)| {
-                medida_no_modelo(p, cota.ponto13, cota.ponto14, ux, uy).map(|m| (k, m))
-            })
-            .collect();
-        if casadas.is_empty() {
+        // 2. Cada ponta da cota acha a parede mais próxima (eixo ou face) a até 5 mm dela. A
+        // ponta não precisa estar num canto (R7): pontas de cota costumam cair no meio da face.
+        let (Some(a), Some(b)) = (
+            achar_na_parede(paredes, cota.ponto13),
+            achar_na_parede(paredes, cota.ponto14),
+        ) else {
             resumo.sem_item += 1;
             continue;
-        }
+        };
+        let medida_modelo = ((b.ponto.x - a.ponto.x) * ux + (b.ponto.y - a.ponto.y) * uy).abs();
 
         // 3. O valor que a cota mostra: o texto escrito, senão a medida da cota, senão a geometria.
         let mostrado = valor_escrito.unwrap_or(if cota.medida_mm > 1.0 {
@@ -79,16 +77,16 @@ pub fn conferir_cotas(
             medida_dir
         });
 
-        let divergentes: Vec<usize> = casadas
-            .iter()
-            .filter(|(_, m)| (m - mostrado).abs() > TOL_COTA_MM)
-            .map(|(k, _)| *k)
-            .collect();
-        if divergentes.is_empty() {
+        if (medida_modelo - mostrado).abs() <= TOL_COTA_MM {
             resumo.bateram += 1;
         } else {
             resumo.divergentes += 1;
-            for k in divergentes {
+            // As paredes das duas pontas viram dúvida (uma só, se a cota é de uma parede).
+            let mut marcadas = vec![a.parede];
+            if b.parede != a.parede {
+                marcadas.push(b.parede);
+            }
+            for k in marcadas {
                 let p = &mut paredes[k];
                 p.certeza = Certeza::Duvida;
                 if !p.motivos.contains(&CodigoDeMotivo::CotaDoDwgDiferente) {
@@ -124,38 +122,59 @@ pub fn conferir_cotas(
     ResultadoCotas { resumo, avisos }
 }
 
-/// Se a parede tem um extremo (eixo ou face) a até 5 mm de uma ponta da cota e outro a até 5 mm
-/// da outra, devolve a distância entre os dois, medida na direção da cota.
-fn medida_no_modelo(
-    p: &ParedeProposta,
-    ponto13: PontoPlanta,
-    ponto14: PontoPlanta,
-    ux: f64,
-    uy: f64,
-) -> Option<f64> {
-    let (wx, wy) = (p.fim.x - p.inicio.x, p.fim.y - p.inicio.y);
-    let comprimento = wx.hypot(wy);
-    if comprimento < 1e-9 {
-        return None;
+/// Ponta da cota achada numa parede: o índice da parede e o ponto da parede mais perto da ponta.
+struct PontoNaParede {
+    parede: usize,
+    ponto: PontoPlanta,
+}
+
+/// Acha a parede mais próxima de `alvo`, olhando o eixo e as duas faces (R7). Só conta quando a
+/// distância é de até 5 mm.
+fn achar_na_parede(paredes: &[ParedeProposta], alvo: PontoPlanta) -> Option<PontoNaParede> {
+    let mut melhor: Option<(f64, PontoNaParede)> = None;
+    for (k, p) in paredes.iter().enumerate() {
+        let (wx, wy) = (p.fim.x - p.inicio.x, p.fim.y - p.inicio.y);
+        let comprimento = wx.hypot(wy);
+        if comprimento < 1e-9 {
+            continue;
+        }
+        let (nx, ny) = (-wy / comprimento, wx / comprimento);
+        let h = 0.5 * p.espessura;
+        let deslocado = |q: PontoPlanta, sinal: f64| {
+            PontoPlanta::novo(q.x + nx * h * sinal, q.y + ny * h * sinal)
+        };
+        let linhas = [
+            (p.inicio, p.fim),
+            (deslocado(p.inicio, 1.0), deslocado(p.fim, 1.0)),
+            (deslocado(p.inicio, -1.0), deslocado(p.fim, -1.0)),
+        ];
+        for (a, b) in linhas {
+            let perto = ponto_mais_perto_do_segmento(alvo, a, b);
+            let d = (perto.x - alvo.x).hypot(perto.y - alvo.y);
+            if d <= TOL_COTA_MM && melhor.as_ref().is_none_or(|(md, _)| d < *md) {
+                melhor = Some((
+                    d,
+                    PontoNaParede {
+                        parede: k,
+                        ponto: perto,
+                    },
+                ));
+            }
+        }
     }
-    let (nx, ny) = (-wy / comprimento, wx / comprimento);
-    let h = 0.5 * p.espessura;
-    let extremos = [
-        p.inicio,
-        p.fim,
-        PontoPlanta::novo(p.inicio.x + nx * h, p.inicio.y + ny * h),
-        PontoPlanta::novo(p.inicio.x - nx * h, p.inicio.y - ny * h),
-        PontoPlanta::novo(p.fim.x + nx * h, p.fim.y + ny * h),
-        PontoPlanta::novo(p.fim.x - nx * h, p.fim.y - ny * h),
-    ];
-    let perto =
-        |alvo: PontoPlanta, q: &PontoPlanta| (alvo.x - q.x).hypot(alvo.y - q.y) <= TOL_COTA_MM;
-    let do_ponto = |alvo: PontoPlanta| extremos.iter().find(|q| perto(alvo, q)).copied();
-    let (q13, q14) = match (do_ponto(ponto13), do_ponto(ponto14)) {
-        (Some(a), Some(b)) => (a, b),
-        _ => return None,
+    melhor.map(|(_, achado)| achado)
+}
+
+/// Ponto do segmento `a`-`b` mais perto de `alvo` (o segmento é limitado às pontas).
+fn ponto_mais_perto_do_segmento(alvo: PontoPlanta, a: PontoPlanta, b: PontoPlanta) -> PontoPlanta {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let comprimento2 = dx * dx + dy * dy;
+    let t = if comprimento2 < 1e-12 {
+        0.0
+    } else {
+        (((alvo.x - a.x) * dx + (alvo.y - a.y) * dy) / comprimento2).clamp(0.0, 1.0)
     };
-    Some(((q14.x - q13.x) * ux + (q14.y - q13.y) * uy).abs())
+    PontoPlanta::novo(a.x + t * dx, a.y + t * dy)
 }
 
 fn converter_cota_para_mm(valor: f64, dist_geom_mm: f64, unidade_usada: f64) -> f64 {

@@ -55,11 +55,14 @@ pub struct PontoGabarito {
     pub altura: Option<f64>,
 }
 
-/// Pavimento esperado no gabarito (D6).
+/// Pavimento esperado no gabarito (D6). Com `paredes`, casa pelas paredes (M12); sem elas, casa
+/// pelo nome e pela ordem.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PavimentoGabarito {
     pub nome: String,
     pub ordem: i32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paredes: Vec<ParedeGabarito>,
 }
 
 /// Gabarito completo de um desenho de teste (sintético ou real).

@@ -386,7 +386,8 @@ fn contar_linhas_simples(entidades: &[Entidade2D]) -> usize {
 /// Com `$INSUNITS` 4, 5 ou 6 a unidade é a do cabeçalho. Com 0 ou outro valor, a votação das
 /// cotas decide quando um fator chega a 60% (ver `votar_unidade`). Se nenhum chega, o palpite é a
 /// estimativa anterior ao I8 (`estimar_unidade_anterior`), sempre com o aviso `UNIDADE_INCERTA`
-/// e os itens como dúvida, para a tela pedir confirmação. Desvio deliberado da especificação
+/// e os itens como dúvida, para a tela pedir confirmação. Votação ambígua (mais de um fator com
+/// 60%, como a razão 1) usa o mesmo palpite (R4). Desvio deliberado da especificação
 /// (PRE-01 manda mm sem palpite): sem palpite, um DWG real sem INSUNITS em cm caía para mm e
 /// saía com 61 paredes em vez de 163.
 fn detectar_unidade(
@@ -404,17 +405,21 @@ fn detectar_unidade(
     match votar_unidade(entidades) {
         // Um fator só: a votação decide.
         Votacao::Decidida(fator) => (fator, false),
-        // Mais de um fator com 60%: a razão 1 (cm com cotas em cm) não se decide. Mm e aviso.
+        // Mais de um fator com 60%: a razão 1 (cm com cotas em cm, m com cotas em m) não se decide.
+        // Palpite pela estimativa anterior, com aviso (R4: mm sem palpite perdia as paredes de um
+        // desenho em metros).
         Votacao::Ambigua => {
+            let palpite = estimar_unidade_anterior(entidades);
             avisos.push(Aviso {
                 codigo: CodigoAviso::UnidadeIncerta,
-                mensagem:
-                    "unidade do desenho não informada e as cotas não decidem; assumindo milímetros"
-                        .to_string(),
+                mensagem: format!(
+                    "unidade do desenho não informada e as cotas não decidem; palpite de {} pela medida das cotas, confirmar",
+                    nome_da_unidade(palpite)
+                ),
                 contagem: None,
                 comprimento_total_mm: None,
             });
-            (1.0, true)
+            (palpite, true)
         }
         // Nenhum fator chega a 60%: o palpite é a estimativa anterior, com aviso sempre.
         Votacao::SemAcordo => {

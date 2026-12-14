@@ -7,9 +7,9 @@
 use std::collections::BTreeSet;
 
 use modelo::{
-    Ambiente, Comodo, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
-    ETIQUETA_A_DEFINIR_PE_DIREITO, Erro, Escada, Etiqueta, Fase, Forro, Id, Nivel, Piso,
-    PontoPlanta, Tx, VistaProjeto, poligono_contido_em,
+    Ambiente, CaminhoDaEscada, Comodo, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
+    ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, Erro, Escada, Etiqueta, Fase, Forro,
+    Id, Nivel, Piso, PontoPlanta, Tx, VistaProjeto, poligono_contido_em,
 };
 
 use super::Sessao;
@@ -279,6 +279,68 @@ impl Sessao {
             .filter(|(_, marcas)| !marcas.is_empty())
             .collect();
         (marcas_do_nivel, ambientes)
+    }
+
+    /// Item 12: confirma o patamar "A DEFINIR" de uma escada em L ou em U, sem mudar o valor. A marca
+    /// sai na mesma transação; a marca de nível da escada sai junto se os níveis dela já estão
+    /// confirmados (N1).
+    pub fn confirmar_patamar_da_escada(&mut self, escada: Id<Escada>) -> Result<(), String> {
+        let marcas = self.marcas_do_patamar(escada)?;
+        if marcas.is_empty() {
+            self.mensagem = "Nada a confirmar neste patamar.".into();
+            return Ok(());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Confirmar patamar A DEFINIR", |tx| {
+                tx.alterar(escada, |e| e.etiquetas.retain(|id| !marcas.contains(id)))?;
+                limpar_marca_de_nivel_das_escadas(tx)
+            })
+        })?;
+        self.mensagem = "Patamar confirmado.".into();
+        Ok(())
+    }
+
+    /// Item 12: troca o patamar de uma escada em L ou em U (600 a 5000 mm) e tira a marca "A DEFINIR"
+    /// do patamar na mesma transação.
+    pub fn editar_patamar_da_escada(
+        &mut self,
+        escada: Id<Escada>,
+        patamar: f64,
+    ) -> Result<(), String> {
+        if !patamar.is_finite() || !(600.0..=5000.0).contains(&patamar) {
+            return Err("O patamar da escada precisa estar entre 600 e 5000 mm.".into());
+        }
+        let marcas = self.marcas_do_patamar(escada)?;
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Editar patamar da escada", |tx| {
+                tx.alterar(escada, |e| {
+                    match &mut e.caminho {
+                        CaminhoDaEscada::EmL { patamar: p, .. }
+                        | CaminhoDaEscada::EmU { patamar: p, .. } => *p = patamar,
+                        CaminhoDaEscada::Reta { .. } => {}
+                    }
+                    e.etiquetas.retain(|id| !marcas.contains(id));
+                })?;
+                limpar_marca_de_nivel_das_escadas(tx)
+            })
+        })?;
+        self.mensagem = "Patamar salvo.".into();
+        Ok(())
+    }
+
+    /// Marca "A DEFINIR: patamar" da escada, se ela tem patamar (em L ou em U) e a leva.
+    fn marcas_do_patamar(&self, escada: Id<Escada>) -> Result<Vec<Id<Etiqueta>>, String> {
+        let e = self
+            .projeto
+            .escadas()
+            .obter(escada)
+            .ok_or("Essa escada não existe mais.")?;
+        if matches!(e.caminho, CaminhoDaEscada::Reta { .. }) {
+            return Err("Esta escada é reta e não tem patamar.".into());
+        }
+        Ok(self
+            .projeto
+            .marcas_a_definir(&e.etiquetas, &[ETIQUETA_A_DEFINIR_PATAMAR]))
     }
 
     /// Marcas "A DEFINIR" de `nomes` que o nível leva (vazio se o nível não existe).
@@ -570,7 +632,7 @@ fn formatar_mm(valor: f64) -> String {
 
 #[cfg(test)]
 mod testes {
-    use modelo::{CaminhoDaEscada, LadoReferencia, Parede, PontoPlanta, Projeto, TipoDeEscada, Tx};
+    use modelo::{LadoReferencia, Parede, Projeto, TipoDeEscada};
 
     use super::*;
 
@@ -963,9 +1025,12 @@ mod testes {
         );
     }
 
-    /// Dois níveis com cota do perfil e uma escada entre eles, marcada "A DEFINIR: nível" como o
-    /// reconhecimento a deixa (N1).
-    fn sessao_com_escada_entre_niveis_a_definir() -> (Sessao, Id<Nivel>, Id<Nivel>, Id<Escada>) {
+    /// Dois níveis com cota do perfil e uma escada entre eles, com as marcas `marcas_da_escada`
+    /// (como o reconhecimento as deixa: "A DEFINIR: nível" e, em L ou em U, "A DEFINIR: patamar").
+    fn sessao_com_escada_a_definir(
+        caminho: CaminhoDaEscada,
+        marcas_da_escada: &[&str],
+    ) -> (Sessao, Id<Nivel>, Id<Nivel>, Id<Escada>) {
         let mut projeto = Projeto::novo("Obra");
         let mut ids = None;
         projeto
@@ -978,7 +1043,10 @@ mod testes {
                     })
                 };
                 let cota = marca(tx, ETIQUETA_A_DEFINIR_COTA);
-                let marca_escada = marca(tx, ETIQUETA_A_DEFINIR_NIVEL);
+                let mut etiquetas_da_escada = Vec::new();
+                for nome in marcas_da_escada {
+                    etiquetas_da_escada.push(marca(tx, nome));
+                }
                 let n0 = tx.inserir(Nivel {
                     nome: "Pavimento 1".into(),
                     elevacao: 0.0,
@@ -996,15 +1064,12 @@ mod testes {
                 let escada = tx.inserir(Escada {
                     nivel_saida: n0,
                     nivel_chegada: n1,
-                    caminho: CaminhoDaEscada::Reta {
-                        inicio: PontoPlanta::novo(0.0, 0.0),
-                        fim: PontoPlanta::novo(0.0, 3000.0),
-                    },
+                    caminho,
                     largura: 1000.0,
                     degraus: 16,
                     tipo: TipoDeEscada::Escada,
                     fase: Fase::Existente,
-                    etiquetas: vec![marca_escada],
+                    etiquetas: etiquetas_da_escada,
                 });
                 ids = Some((n0, n1, escada));
                 Ok(())
@@ -1012,6 +1077,79 @@ mod testes {
             .unwrap();
         let (n0, n1, escada) = ids.unwrap();
         (Sessao::com_projeto(projeto), n0, n1, escada)
+    }
+
+    /// Escada reta com a marca "A DEFINIR: nível" (N1).
+    fn sessao_com_escada_entre_niveis_a_definir() -> (Sessao, Id<Nivel>, Id<Nivel>, Id<Escada>) {
+        let reta = CaminhoDaEscada::Reta {
+            inicio: PontoPlanta::novo(0.0, 0.0),
+            fim: PontoPlanta::novo(0.0, 3000.0),
+        };
+        sessao_com_escada_a_definir(reta, &[ETIQUETA_A_DEFINIR_NIVEL])
+    }
+
+    /// Escada em L com 1200 mm de patamar, marcada "A DEFINIR" de nível e de patamar.
+    fn sessao_com_escada_em_l_a_definir() -> (Sessao, Id<Nivel>, Id<Nivel>, Id<Escada>) {
+        let em_l = CaminhoDaEscada::EmL {
+            inicio: PontoPlanta::novo(0.0, 0.0),
+            canto: PontoPlanta::novo(0.0, 1500.0),
+            fim: PontoPlanta::novo(1500.0, 1500.0),
+            patamar: 1200.0,
+        };
+        sessao_com_escada_a_definir(
+            em_l,
+            &[ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR],
+        )
+    }
+
+    /// Item 12: escada em L reconhecida; confirmar os níveis e o patamar deixa o caderno sem
+    /// nenhuma pendência dessa escada.
+    #[test]
+    fn confirmar_patamar_da_escada_em_l_zera_as_pendencias_dela() {
+        let (mut sessao, n0, n1, escada) = sessao_com_escada_em_l_a_definir();
+        assert!(!cad2d::caderno::pendencias(sessao.projeto()).is_empty());
+        sessao.confirmar_valores_do_nivel(n0).unwrap();
+        sessao.confirmar_valores_do_nivel(n1).unwrap();
+        // Os níveis saem, mas o patamar ainda é pendência da escada.
+        let p = sessao.projeto();
+        assert_eq!(cad2d::caderno::pendencias(p).len(), 1);
+        sessao.confirmar_patamar_da_escada(escada).unwrap();
+        let p = sessao.projeto();
+        assert!(
+            cad2d::caderno::pendencias(p).is_empty(),
+            "o caderno não deve pedir mais nada: {:?}",
+            cad2d::caderno::pendencias(p)
+        );
+        assert!(cad2d::caderno::pode_exportar_pdf_final(p).is_ok());
+        // Um passo de desfazer volta a marca do patamar, sem mexer no valor.
+        sessao.desfazer().expect("há o que desfazer");
+        let p = sessao.projeto();
+        let e = p.escadas().obter(escada).unwrap();
+        assert!(p.campo_a_definir(&e.etiquetas, ETIQUETA_A_DEFINIR_PATAMAR));
+        assert!(matches!(e.caminho, CaminhoDaEscada::EmL { patamar, .. } if patamar == 1200.0));
+    }
+
+    /// Item 12: editar o patamar salva o valor novo e tira a marca na mesma transação. Só vale para
+    /// escada em L ou em U, entre 600 e 5000 mm.
+    #[test]
+    fn editar_patamar_da_escada_salva_o_valor_e_tira_a_marca() {
+        let (mut sessao, _, _, escada) = sessao_com_escada_em_l_a_definir();
+        assert!(sessao.editar_patamar_da_escada(escada, 500.0).is_err());
+        assert!(sessao.editar_patamar_da_escada(escada, 5000.1).is_err());
+        sessao.editar_patamar_da_escada(escada, 1500.0).unwrap();
+        let p = sessao.projeto();
+        let e = p.escadas().obter(escada).unwrap();
+        assert!(matches!(e.caminho, CaminhoDaEscada::EmL { patamar, .. } if patamar == 1500.0));
+        assert!(!p.campo_a_definir(&e.etiquetas, ETIQUETA_A_DEFINIR_PATAMAR));
+        // Um passo de desfazer volta o valor e a marca juntos.
+        sessao.desfazer().expect("há o que desfazer");
+        let p = sessao.projeto();
+        let e = p.escadas().obter(escada).unwrap();
+        assert!(matches!(e.caminho, CaminhoDaEscada::EmL { patamar, .. } if patamar == 1200.0));
+        assert!(p.campo_a_definir(&e.etiquetas, ETIQUETA_A_DEFINIR_PATAMAR));
+        // Escada reta não tem patamar.
+        let (mut reta, _, _, escada_reta) = sessao_com_escada_entre_niveis_a_definir();
+        assert!(reta.editar_patamar_da_escada(escada_reta, 1000.0).is_err());
     }
 
     #[test]

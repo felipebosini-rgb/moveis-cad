@@ -431,12 +431,21 @@ impl EstadoConferenciaPlanta {
             id_nivel_out = Some(id_nivel);
 
             let ordem_amb = tx.projeto().ambientes().len() as u32;
+            // X4: o pé-direito do ambiente veio do perfil, então leva a mesma marca do nível.
+            let mut etiquetas_amb = vec![reconhecido];
+            if nivel_prop.is_some_and(|n| veio_do_perfil(&n.origem_dos_valores, "pe_direito")) {
+                etiquetas_amb.push(etiqueta_de_nome(
+                    tx,
+                    ETIQUETA_A_DEFINIR_PE_DIREITO,
+                    COR_A_DEFINIR,
+                ));
+            }
             let id_amb = tx.inserir(Ambiente {
                 nome: nome_amb,
                 pe_direito: pe_direito_nivel,
                 ordem: ordem_amb,
                 nivel: Some(id_nivel),
-                etiquetas: vec![reconhecido],
+                etiquetas: etiquetas_amb,
                 codigo: 0,
             });
             id_amb_out = Some(id_amb);

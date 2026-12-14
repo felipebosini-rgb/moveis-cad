@@ -555,7 +555,13 @@ pub fn gerar_corte(
         .iter()
         .map(|g| g.altura)
         .fold(pe.max(z_obra), f64::max);
-    let cotas = super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas);
+    // X4: o pé-direito do corte é "A DEFINIR" quando um dos ambientes cortados tem a marca do perfil.
+    let pe_direito_a_definir = ambientes
+        .iter()
+        .filter_map(|&x| projeto.obter(x))
+        .any(|x| projeto.campo_a_definir(&x.etiquetas, modelo::ETIQUETA_A_DEFINIR_PE_DIREITO));
+    let cotas =
+        super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas, pe_direito_a_definir);
     Vista {
         documento: c.doc,
         avisos: c.avisos,

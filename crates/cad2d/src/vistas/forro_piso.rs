@@ -9,10 +9,11 @@
 //! a parte da grade que cai dentro dela, pelo contorno (regra par-ímpar com a metade aberta: a linha
 //! que passa exatamente numa quina não conta duas vezes).
 
-use modelo::{Comodo, Fase, Id, Nivel, Projeto};
+use modelo::{Comodo, Fase, Id, Projeto};
 
 use super::construtor::{Construtor, camadas};
 use super::ids::TipoDeVista;
+use super::planta::nivel_mais_baixo;
 use super::{AvisoDaVista, CodigoDeAviso, Escopo, ParametrosVista, Vista};
 
 /// Quantas linhas de grade a vista aceita. Passando disso, a grade não sai e a vista avisa (um
@@ -114,20 +115,6 @@ fn centro(pts: &[modelo::PontoPlanta]) -> Ponto {
 /// Metros com vírgula e duas casas: `2600` → `"2,60"`.
 fn metros(mm: f64) -> String {
     format!("{:.2}", mm / 1000.0).replace('.', ",")
-}
-
-/// O nível mais baixo do projeto (pela cota e pela ordem). É onde a detecção de cômodos põe os
-/// cômodos dos ambientes sem nível (mesmo critério de `niveis_em_ordem_de_cota` no editor).
-fn nivel_mais_baixo(projeto: &Projeto) -> Option<Id<Nivel>> {
-    projeto
-        .niveis()
-        .iter()
-        .min_by(|(_, a), (_, b)| {
-            a.elevacao
-                .total_cmp(&b.elevacao)
-                .then(a.ordem.cmp(&b.ordem))
-        })
-        .map(|(id, _)| id)
 }
 
 /// Os cômodos do escopo, por ordem de `Id`. O escopo sem nível vale o nível mais baixo. Vazio com

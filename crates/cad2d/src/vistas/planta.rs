@@ -64,6 +64,21 @@ pub(crate) fn resolver_escopo(
     }
 }
 
+/// O nível mais baixo do projeto (pela cota e pela ordem). É o nível que vale para o escopo sem
+/// nível: onde a detecção de cômodos põe os cômodos dos ambientes sem nível (mesmo critério de
+/// `niveis_em_ordem_de_cota` no editor). Usado pela planta de forro, pela paginação e pelo corte.
+pub(crate) fn nivel_mais_baixo(projeto: &Projeto) -> Option<Id<Nivel>> {
+    projeto
+        .niveis()
+        .iter()
+        .min_by(|(_, a), (_, b)| {
+            a.elevacao
+                .total_cmp(&b.elevacao)
+                .then(a.ordem.cmp(&b.ordem))
+        })
+        .map(|(id, _)| id)
+}
+
 pub(crate) fn vista_vazia(c: Construtor<'_>) -> Vista {
     Vista {
         documento: c.doc,

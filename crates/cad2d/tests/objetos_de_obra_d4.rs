@@ -403,3 +403,101 @@ fn r3_duas_aguas_vistas_do_beiral_sao_um_retangulo() {
         );
     }
 }
+
+/// R4 (revisão do PR 130): com o escopo sem nível (ambientes sem nível num projeto de um nível), o
+/// corte usa o nível mais baixo para as lajes, coberturas e escadas, como a planta de forro (PR
+/// 129). Antes a laje do Térreo sumia do corte, porque nenhum nível era o "nível" do corte.
+#[test]
+fn r4_corte_sem_nivel_mostra_a_laje_do_nivel_mais_baixo() {
+    let mut p = Projeto::novo("R4");
+    let cantos = [(0.0, 0.0), (6000.0, 0.0), (6000.0, 4000.0), (0.0, 4000.0)];
+    let terreo = p
+        .transacao("casa sem nível", |tx| {
+            let terreo = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            tx.inserir(Nivel {
+                nome: "Superior".into(),
+                elevacao: 2950.0,
+                pe_direito: 2800.0,
+                ordem: 1,
+                etiquetas: vec![],
+            });
+            let amb = tx.inserir(Ambiente {
+                nome: "Casa".into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+                codigo: 1,
+            });
+            for i in 0..4 {
+                let (a, b) = (cantos[i], cantos[(i + 1) % 4]);
+                tx.inserir(Parede {
+                    ambiente: amb,
+                    nivel: None,
+                    inicio: PontoPlanta::novo(a.0, a.1),
+                    fim: PontoPlanta::novo(b.0, b.1),
+                    espessura: 150.0,
+                    altura: 2800.0,
+                    lado_referencia: LadoReferencia::Centro,
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                });
+            }
+            tx.inserir(Laje {
+                nome: "Laje do térreo".into(),
+                nivel: terreo,
+                ambiente: None,
+                material: None,
+                contorno: cantos
+                    .iter()
+                    .map(|&(x, y)| PontoPlanta::novo(x, y))
+                    .collect(),
+                aberturas: vec![],
+                elevacao_topo: 0.0,
+                espessura: 150.0,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            Ok(terreo)
+        })
+        .unwrap()
+        .0;
+    let corte = |escopo: Escopo| {
+        gerar_corte(
+            &p,
+            escopo,
+            PontoPlanta::novo(-500.0, 2000.0),
+            PontoPlanta::novo(6500.0, 2000.0),
+            Olhar::ParaEsquerda,
+            &ParametrosVista::default(),
+        )
+    };
+    let laje_no_corte = |escopo: Escopo| {
+        corte(escopo)
+            .documento
+            .modelo
+            .iter()
+            .filter(|e| e.comuns.camada == camadas::LAJE)
+            // A linha do topo das paredes também usa a camada LAJE: a laje é a polilinha.
+            .filter(|e| matches!(e.forma, Forma2D::Polilinha(_)))
+            .count()
+    };
+    let sem_nivel = laje_no_corte(Escopo::Nivel(None));
+    let do_terreo = laje_no_corte(Escopo::Nivel(Some(terreo)));
+    assert!(
+        do_terreo > 0,
+        "o corte do térreo tem que mostrar a laje dele"
+    );
+    assert_eq!(
+        sem_nivel, do_terreo,
+        "o escopo sem nível devia cortar a laje do nível mais baixo (Térreo)"
+    );
+}

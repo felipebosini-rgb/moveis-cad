@@ -57,14 +57,17 @@ impl PlanoDeCorte {
         self.ponto
     }
 
-    /// `true` se o ponto (cena, mm) fica do lado mantido.
+    /// Distância (mm) do ponto (cena) ao plano, positiva do lado que fica.
+    pub fn distancia(&self, p: V3) -> f64 {
+        (p[0] - self.ponto[0]) * self.normal[0]
+            + (p[1] - self.ponto[1]) * self.normal[1]
+            + (p[2] - self.ponto[2]) * self.normal[2]
+    }
+
+    /// `true` se o ponto (cena, mm) fica do lado mantido (a distância é `>= 0`; o que está
+    /// exatamente no plano fica).
     pub fn fica(&self, p: V3) -> bool {
-        let d = [
-            p[0] - self.ponto[0],
-            p[1] - self.ponto[1],
-            p[2] - self.ponto[2],
-        ];
-        d[0] * self.normal[0] + d[1] * self.normal[1] + d[2] * self.normal[2] >= 0.0
+        self.distancia(p) >= 0.0
     }
 
     /// O mesmo plano com o lado retirado trocado (inverte a normal, mantém o ponto).
@@ -119,33 +122,66 @@ impl PlanoDeCorte {
 }
 
 /// Segmentos em que o plano corta a malha (cena, mm). Um triângulo que cruza o plano dá um
-/// segmento; os que não cruzam não dão nada. É a linha do corte, calculada na CPU.
+/// segmento; os que não cruzam não dão nada. Um vértice exatamente no plano conta como do lado
+/// que fica, e a aresta que o toca gera o ponto no próprio vértice. É a linha do corte, calculada
+/// na CPU.
 pub fn segmentos_do_corte(malha: &MalhaMundo, plano: &PlanoDeCorte) -> Vec<(V3, V3)> {
-    let n = plano.normal();
-    let p0 = plano.ponto();
-    let dist = |p: V3| (p[0] - p0[0]) * n[0] + (p[1] - p0[1]) * n[1] + (p[2] - p0[2]) * n[2];
     let mut saida = Vec::new();
     for t in &malha.triangulos {
         let v = t.map(|i| malha.posicoes[i as usize]);
-        let d = v.map(dist);
-        let mut pontos: Vec<V3> = Vec::with_capacity(2);
+        let d = v.map(|p| plano.distancia(p));
+        let mut pontos = [[0.0; 3]; 2];
+        let mut n = 0;
         for k in 0..3 {
             let (a, b) = (k, (k + 1) % 3);
             let (da, db) = (d[a], d[b]);
-            if (da > 0.0 && db < 0.0) || (da < 0.0 && db > 0.0) {
+            if (da >= 0.0) != (db >= 0.0) && n < 2 {
                 let f = da / (da - db);
-                pontos.push([
+                pontos[n] = [
                     v[a][0] + (v[b][0] - v[a][0]) * f,
                     v[a][1] + (v[b][1] - v[a][1]) * f,
                     v[a][2] + (v[b][2] - v[a][2]) * f,
-                ]);
+                ];
+                n += 1;
             }
         }
-        if let [a, b] = pontos[..] {
-            saida.push((a, b));
+        if n == 2 {
+            saida.push((pontos[0], pontos[1]));
         }
     }
     saida
+}
+
+/// Parte de um triângulo (cena, mm) que fica do lado do corte, como triângulos. Triângulo inteiro
+/// do lado retirado vira nada; o que cruza o plano vira o pedaço que fica.
+pub fn recortar_triangulo_pelo_corte(tri: [V3; 3], plano: &PlanoDeCorte) -> Vec<[V3; 3]> {
+    let d = tri.map(|p| plano.distancia(p));
+    if d.iter().all(|&x| x >= 0.0) {
+        return vec![tri];
+    }
+    if d.iter().all(|&x| x < 0.0) {
+        return Vec::new();
+    }
+    let mut poligono: Vec<V3> = Vec::with_capacity(4);
+    for k in 0..3 {
+        let (a, b) = (k, (k + 1) % 3);
+        let (da, db) = (d[a], d[b]);
+        if da >= 0.0 {
+            poligono.push(tri[a]);
+        }
+        if (da >= 0.0) != (db >= 0.0) {
+            let f = da / (da - db);
+            let (pa, pb) = (tri[a], tri[b]);
+            poligono.push([
+                pa[0] + (pb[0] - pa[0]) * f,
+                pa[1] + (pb[1] - pa[1]) * f,
+                pa[2] + (pb[2] - pa[2]) * f,
+            ]);
+        }
+    }
+    (1..poligono.len().saturating_sub(1))
+        .map(|k| [poligono[0], poligono[k], poligono[k + 1]])
+        .collect()
 }
 
 #[cfg(test)]
@@ -215,6 +251,34 @@ mod testes {
         // Um ponto de cena em z=1500 tem z_rel=500: fica (-500 >= -500).
         let z_rel = 1500.0 - 1000.0;
         assert!(z_rel * n[2] >= d);
+    }
+
+    #[test]
+    fn vertice_no_plano_com_outros_dois_em_lados_opostos_da_um_segmento() {
+        let malha = MalhaMundo {
+            posicoes: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 500.0], [100.0, 0.0, -500.0]],
+            triangulos: vec![[0, 1, 2]],
+            cores: vec![[255, 255, 255, 255]],
+            aparencias: Vec::new(),
+            ..Default::default()
+        };
+        let segs = segmentos_do_corte(&malha, &PlanoDeCorte::horizontal(0.0));
+        assert_eq!(segs.len(), 1);
+    }
+
+    #[test]
+    fn recorte_do_triangulo_fica_so_com_o_lado_que_fica() {
+        let tri = [[0.0, 0.0, 0.0], [0.0, 0.0, 1000.0], [100.0, 0.0, 0.0]];
+        // Plano horizontal em z=500 (fica abaixo): sobra um pedaço.
+        let partes = recortar_triangulo_pelo_corte(tri, &PlanoDeCorte::horizontal(500.0));
+        assert!(!partes.is_empty());
+        for t in &partes {
+            for p in t {
+                assert!(p[2] <= 500.0 + 1e-9);
+            }
+        }
+        // Tudo acima: nada sobra.
+        assert!(recortar_triangulo_pelo_corte(tri, &PlanoDeCorte::horizontal(-5.0)).is_empty());
     }
 
     #[test]

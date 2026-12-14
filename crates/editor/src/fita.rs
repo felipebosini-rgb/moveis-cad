@@ -323,7 +323,10 @@ fn escondido(ctx: &ContextoSnap, p: V3) -> bool {
             && (0..o.malha.triangulos.len()).any(|i| {
                 let v = o.malha.vertices_do_triangulo(i);
                 !v.iter().all(|q| retirado(&ctx.corte, *q))
-                    && raio_triangulo(&raio, &v).is_some_and(|t| t < limite)
+                    && raio_triangulo(&raio, &v).is_some_and(|t| {
+                        t < limite
+                            && !retirado(&ctx.corte, somar(raio.origem, escalar(raio.direcao, t)))
+                    })
             })
     })
 }
@@ -352,10 +355,12 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
             if v.iter().all(|q| retirado(&ctx.corte, *q)) {
                 continue;
             }
-            if let Some(t) = raio_triangulo(&raio, &v)
-                && acerto.is_none_or(|(m, _)| t < m)
-            {
-                acerto = Some((t, somar(raio.origem, escalar(raio.direcao, t))));
+            if let Some(t) = raio_triangulo(&raio, &v) {
+                let ponto = somar(raio.origem, escalar(raio.direcao, t));
+                // O pedaço que o corte retirou não é a face sob o cursor.
+                if !retirado(&ctx.corte, ponto) && acerto.is_none_or(|(m, _)| t < m) {
+                    acerto = Some((t, ponto));
+                }
             }
         }
     }

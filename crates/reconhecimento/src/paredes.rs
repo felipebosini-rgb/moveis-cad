@@ -940,40 +940,6 @@ fn grupos_de_espessura(espessuras: &[f64]) -> Vec<usize> {
     grupos
 }
 
-#[cfg(test)]
-mod testes_de_grupos_de_espessura {
-    use super::grupos_de_espessura;
-
-    #[test]
-    fn ruido_de_ponto_flutuante_nao_separa_a_espessura_de_150() {
-        let g = grupos_de_espessura(&[149.999999, 150.000001]);
-        assert_eq!(g[0], g[1]);
-    }
-
-    #[test]
-    fn espessuras_que_se_encadeiam_ficam_no_mesmo_grupo() {
-        let g = grupos_de_espessura(&[140.0, 143.0, 141.5]);
-        assert_eq!(g[0], g[2]);
-        assert_eq!(g[2], g[1]);
-    }
-
-    #[test]
-    fn salto_maior_que_2_mm_abre_grupo_novo() {
-        let g = grupos_de_espessura(&[140.0, 143.5, 150.0]);
-        assert_ne!(g[0], g[1]);
-        assert_ne!(g[1], g[2]);
-    }
-
-    #[test]
-    fn a_ordem_de_entrada_nao_muda_os_grupos() {
-        let g1 = grupos_de_espessura(&[100.0, 101.0, 250.0]);
-        let g2 = grupos_de_espessura(&[250.0, 101.0, 100.0]);
-        assert_eq!(g1[0], g2[2]);
-        assert_eq!(g1[1], g2[1]);
-        assert_eq!(g1[2], g2[0]);
-    }
-}
-
 /// Menor distância entre dois segmentos (zero quando se cruzam).
 pub fn distancia_entre_segmentos(
     a0: PontoPlanta,
@@ -1012,3 +978,37 @@ pub fn distancia_ponto_segmento(p: PontoPlanta, a: PontoPlanta, b: PontoPlanta) 
 
 #[allow(dead_code)]
 fn _usa_tipos(_: &SegmentoExtraido, _: Caixa2D) {}
+
+#[cfg(test)]
+mod testes_de_grupos_de_espessura {
+    use super::grupos_de_espessura;
+
+    #[test]
+    fn ruido_de_ponto_flutuante_nao_separa_a_espessura_de_150() {
+        let g = grupos_de_espessura(&[149.999999, 150.000001]);
+        assert_eq!(g[0], g[1]);
+    }
+
+    #[test]
+    fn espessuras_que_se_encadeiam_ficam_no_mesmo_grupo() {
+        let g = grupos_de_espessura(&[140.0, 143.0, 141.5]);
+        assert_eq!(g[0], g[2]);
+        assert_eq!(g[2], g[1]);
+    }
+
+    #[test]
+    fn salto_maior_que_2_mm_abre_grupo_novo() {
+        let g = grupos_de_espessura(&[140.0, 143.5, 150.0]);
+        assert_ne!(g[0], g[1]);
+        assert_ne!(g[1], g[2]);
+    }
+
+    #[test]
+    fn a_ordem_de_entrada_nao_muda_os_grupos() {
+        let g1 = grupos_de_espessura(&[100.0, 101.0, 250.0]);
+        let g2 = grupos_de_espessura(&[250.0, 101.0, 100.0]);
+        assert_eq!(g1[0], g2[2]);
+        assert_eq!(g1[1], g2[1]);
+        assert_eq!(g1[2], g2[0]);
+    }
+}

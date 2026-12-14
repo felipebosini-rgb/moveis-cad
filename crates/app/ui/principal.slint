@@ -483,6 +483,9 @@ export component Janela inherits Window {
                                 vertical-alignment: center;
                             }
                             TouchArea {
+                                // Com a edição de um móvel aberta, o modo fica como está (como as abas).
+                                enabled: !root.edicao-ativa;
+                                mouse-cursor: MouseCursor.pointer;
                                 clicked => { root.escolher-modo-trabalho(0); }
                             }
                         }
@@ -499,6 +502,8 @@ export component Janela inherits Window {
                                 vertical-alignment: center;
                             }
                             TouchArea {
+                                enabled: !root.edicao-ativa;
+                                mouse-cursor: MouseCursor.pointer;
                                 clicked => { root.escolher-modo-trabalho(1); }
                             }
                         }
@@ -535,12 +540,12 @@ export component Janela inherits Window {
                             habilitado: !root.somente-leitura && !root.importando;
                             ativado => { root.trazer-arquivo(); }
                         }
-                        SeparadorMenu {}
+                        if root.modo-trabalho == 0: SeparadorMenu {}
                         if root.modo-trabalho == 0: ItemMenu {
                             texto: "Exportar para fabricação…";
                             ativado => { Exportacao.abrir(); Exportacao.visivel = true; }
                         }
-                        SeparadorMenu {}
+                        if root.modo-trabalho == 0: SeparadorMenu {}
                         ItemMenu { texto: "Sair"; ativado => { root.sair(); } }
                     }
                     MenuCab {
@@ -1143,7 +1148,7 @@ export component Janela inherits Window {
                     }
                 }
                 GrupoFerr {
-                    nome: "MARCENARIA";
+                    nome: root.modo-trabalho == 0 ? "MARCENARIA" : "OBRA";
                     GridLayout {
                         spacing: 4px;
                         Row {

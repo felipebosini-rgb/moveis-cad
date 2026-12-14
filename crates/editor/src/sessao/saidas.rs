@@ -1,0 +1,181 @@
+//! As saídas do Modo Arquitetura (B4): o caderno de pranchas gerado do modelo, a exportação de
+//! quantitativos e a exportação de IFC4. O caderno muda o projeto, em um passo só (com desfazer e
+//! com o registro na fila de gravação). As duas exportações só leem o projeto e gravam uma pasta
+//! nova no destino escolhido.
+//!
+//! Os perfis vêm de fábrica (`perfis_de_fabrica()` de cada pacote): o primeiro de cada lista é o
+//! padrão da tela. A tela troca o autor e o escritório no IFC sobre uma cópia do perfil.
+
+use std::path::{Path, PathBuf};
+
+use cad2d::caderno::{self, OpcoesDoCaderno, ResultadoAplicacao};
+use ifc::PerfilIfc;
+use quantitativos::PerfilQuantitativos;
+
+use super::Sessao;
+
+/// Os perfis de fábrica de quantitativos. O primeiro é o padrão.
+pub fn perfis_de_quantitativos() -> Vec<PerfilQuantitativos> {
+    quantitativos::perfil::perfis_de_fabrica()
+}
+
+/// Os perfis de fábrica de IFC. O primeiro é o padrão.
+pub fn perfis_de_ifc() -> Vec<PerfilIfc> {
+    ifc::perfis_de_fabrica()
+}
+
+/// O nome da obra para a pasta de saída: o nome do projeto, ou "obra" se estiver em branco.
+fn nome_da_obra(sessao: &Sessao) -> String {
+    let nome = sessao.projeto().meta().nome.trim();
+    if nome.is_empty() {
+        "obra".to_owned()
+    } else {
+        nome.to_owned()
+    }
+}
+
+impl Sessao {
+    /// Gera o caderno de pranchas de arquitetura a partir do modelo, num passo só. As pranchas
+    /// editadas pela pessoa são preservadas (ver [`caderno::aplicar_com_registro`]).
+    pub fn gerar_caderno_arquitetura(
+        &mut self,
+        opcoes: &OpcoesDoCaderno,
+    ) -> Result<ResultadoAplicacao, String> {
+        let plano = caderno::gerar(self.projeto(), opcoes);
+        let resultado =
+            self.aplicar_no_projeto(|projeto| caderno::aplicar_com_registro(projeto, &plano))?;
+        self.mensagem = format!(
+            "Caderno gerado: {} prancha(s) nova(s), {} preservada(s).",
+            resultado.pranchas_criadas.len(),
+            resultado.pranchas_preservadas.len()
+        );
+        Ok(resultado)
+    }
+
+    /// Exporta os quantitativos do projeto para uma pasta nova dentro de `destino_pai`. Só lê o
+    /// projeto. Devolve o caminho da pasta criada.
+    pub fn exportar_quantitativos(
+        &self,
+        perfil: &PerfilQuantitativos,
+        destino_pai: &Path,
+        data: &str,
+    ) -> Result<PathBuf, String> {
+        let exportacao =
+            quantitativos::exportar::exportar(self.projeto(), perfil).map_err(|e| e.to_string())?;
+        quantitativos::exportar::gravar_pasta(
+            destino_pai,
+            &nome_da_obra(self),
+            perfil,
+            data,
+            &exportacao,
+        )
+        .map_err(|e| format!("não gravei a exportação: {e}"))
+    }
+
+    /// Exporta o projeto para IFC4 conforme o perfil (com autor e escritório já escritos nele) e
+    /// grava a pasta nova dentro de `destino_pai`. `instante_unix` vai no cabeçalho do arquivo.
+    pub fn exportar_ifc(
+        &self,
+        perfil: &PerfilIfc,
+        instante_unix: i64,
+        destino_pai: &Path,
+    ) -> Result<PathBuf, String> {
+        let exportacao = ifc::exportar::exportar(self.projeto(), perfil, instante_unix)
+            .map_err(|e| e.to_string())?;
+        ifc::exportar::gravar_pasta(destino_pai, &nome_da_obra(self), perfil, &exportacao)
+            .map_err(|e| format!("não gravei a exportação: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use modelo::{Nivel, Projeto};
+
+    fn pasta_de_teste(nome: &str) -> PathBuf {
+        let agora = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pasta = std::env::temp_dir().join(format!(
+            "axiordos-saidas-{nome}-{}-{agora}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&pasta).unwrap();
+        pasta
+    }
+
+    fn sessao_com_nivel() -> Sessao {
+        let mut projeto = Projeto::novo("Casa teste");
+        projeto
+            .transacao("nível", |tx| {
+                tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                Ok(())
+            })
+            .unwrap();
+        Sessao::com_projeto(projeto)
+    }
+
+    #[test]
+    fn perfis_de_fabrica_tem_padrao_em_cada_saida() {
+        assert!(!perfis_de_quantitativos().is_empty());
+        assert!(!perfis_de_ifc().is_empty());
+    }
+
+    #[test]
+    fn caderno_entra_no_historico_e_o_desfazer_o_tira() {
+        let mut sessao = sessao_com_nivel();
+        let antes = sessao.projeto().pranchas().len();
+        sessao
+            .gerar_caderno_arquitetura(&OpcoesDoCaderno::default())
+            .expect("o caderno gera do modelo");
+        assert!(
+            sessao.pode_desfazer(),
+            "o caderno tem que entrar no desfazer"
+        );
+        assert_eq!(
+            sessao.desfazer().as_deref(),
+            Some("Gerar caderno de arquitetura")
+        );
+        assert_eq!(sessao.projeto().pranchas().len(), antes);
+    }
+
+    #[test]
+    fn exportacao_de_quantitativos_grava_pasta_nova() {
+        let sessao = sessao_com_nivel();
+        let destino = pasta_de_teste("quant");
+        let perfil = perfis_de_quantitativos().remove(0);
+        let pasta = sessao
+            .exportar_quantitativos(&perfil, &destino, "2026-12-14")
+            .expect("exporta");
+        assert!(pasta.is_dir());
+        assert!(pasta.join("resumo.txt").is_file());
+        let _ = std::fs::remove_dir_all(&destino);
+    }
+
+    #[test]
+    fn exportacao_de_ifc_grava_arquivo_ifc() {
+        let sessao = sessao_com_nivel();
+        let destino = pasta_de_teste("ifc");
+        let mut perfil = perfis_de_ifc().remove(0);
+        perfil.autoria.autor = "Arquiteta teste".into();
+        perfil.autoria.organizacao = "Escritorio teste".into();
+        let pasta = sessao
+            .exportar_ifc(&perfil, 1_800_000_000, &destino)
+            .expect("exporta");
+        let ifc_gravado = pasta.join(ifc::NOME_DO_IFC);
+        assert!(ifc_gravado.is_file());
+        let texto = std::fs::read_to_string(&ifc_gravado).unwrap();
+        assert!(
+            texto.contains("Escritorio teste"),
+            "o escritório vai para o arquivo"
+        );
+        let _ = std::fs::remove_dir_all(&destino);
+    }
+}

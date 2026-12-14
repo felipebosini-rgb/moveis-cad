@@ -12,6 +12,7 @@ import { Exportacao, TelaExportacao } from "exportacao.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
 import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi } from "importacao.slint";
 import { TelaIfc, IfcUi, NivelIfcUi } from "ifc.slint";
+import { TelaSaidasArquitetura, SaidasArquitetura } from "saidas_arquitetura.slint";
 import { TelaConferirPlanta, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi } from "conferir_planta.slint";
 import { TelaCatalogo, CatalogoUi, LinhaCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
@@ -42,7 +43,7 @@ export { DecoracaoUi }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi }
 export { SimplificacaoUi }
 export { ObraUi, NivelObraUi, ComodoObraUi, ItemDeObraUi }
-export { IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
+export { SaidasArquitetura, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
 export struct CampoUi {
@@ -748,6 +749,22 @@ export component Janela inherits Window {
                             texto: "Trazer planta, IFC ou modelo 3D para este projeto…";
                             habilitado: !root.somente-leitura && !root.importando;
                             ativado => { root.trazer-arquivo(); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu {
+                            texto: "Gerar caderno de pranchas do modelo";
+                            habilitado: !root.somente-leitura && !root.importando;
+                            ativado => { SaidasArquitetura.gerar-caderno(); }
+                        }
+                        ItemMenu {
+                            texto: "Exportar quantitativos…";
+                            habilitado: !root.importando;
+                            ativado => { SaidasArquitetura.abrir-quantitativos(); }
+                        }
+                        ItemMenu {
+                            texto: "Exportar IFC4…";
+                            habilitado: !root.importando;
+                            ativado => { SaidasArquitetura.abrir-ifc(); }
                         }
                         SeparadorMenu {}
                         ItemMenu { texto: "Níveis, cômodos, pisos e forros: painel à direita"; habilitado: false; }
@@ -2677,6 +2694,9 @@ export component Janela inherits Window {
 
     // ---- exportar para fabricação (a tela está em exportacao.slint)
     if Exportacao.visivel: TelaExportacao { }
+
+    // ---- saídas da arquitetura (quantitativos e IFC4; o caderno é direto pelo menu)
+    if SaidasArquitetura.aberta: TelaSaidasArquitetura { }
 
     // ---- painel Blocos com problema (quarentena Q6)
     if QuarentenaUi.aberto: PainelQuarentena { }

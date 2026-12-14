@@ -239,12 +239,13 @@ pub fn aplicar(app: &Janela, e: &mut Estado) {
 
     let conferencia = tela.conferencia.clone();
     let nome = tela.nome_arquivo.clone();
+    let fator = conferencia.fator_para_mm();
 
-    match e
-        .projeto
-        .sessao
-        .aplicar_no_projeto(|proj| conferencia.aplicar_no_projeto(proj))
-    {
+    match e.projeto.sessao.aplicar_no_projeto(|proj| {
+        conferencia.aplicar_no_projeto_com_referencia(proj, |original| {
+            editor::referencia_planta::referencia_em_mm(original, fator)
+        })
+    }) {
         Ok(resumo) => {
             e.planta_dwg.tela = None;
             e.faixa = format!(

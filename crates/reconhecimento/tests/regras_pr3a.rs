@@ -1280,6 +1280,48 @@ fn r2_folha_de_80_a_200_do_batente_nao_bloqueia_o_vao() {
     assert!((largura - 800.0).abs() < 2.0, "largura {largura}");
 }
 
+/// M10: o desenho de referência entra no projeto pelo gancho de conversão (aqui, ×10 de cm para mm),
+/// e não como estava. Sem a conversão, a referência de um desenho em cm sairia 10 vezes menor que as
+/// paredes.
+#[test]
+fn m10_referencia_entra_convertida_para_mm() {
+    let mut d = doc(5);
+    sala(&mut d, 500.0, 400.0, 15.0);
+    let conf = EstadoConferenciaPlanta::novo(d, PerfilDeReconhecimento::padrao(), "Teste M10");
+    assert_eq!(conf.fator_para_mm(), 10.0);
+    let converter = |o: &modelo::Documento2D| {
+        let mut x = o.clone();
+        x.unidade = 4;
+        for e in &mut x.modelo {
+            if let modelo::Forma2D::Linha(l) = &mut e.forma {
+                for ponto in [&mut l.inicio, &mut l.fim] {
+                    ponto.x *= 10.0;
+                    ponto.y *= 10.0;
+                }
+            }
+        }
+        x
+    };
+    let mut projeto = modelo::Projeto::novo("M10");
+    let (resumo, _) = conf
+        .aplicar_no_projeto_com_referencia(&mut projeto, converter)
+        .expect("aplicar");
+    let id = resumo.desenho_referencia.expect("desenho de referência");
+    let des = projeto.desenhos().obter(id).expect("desenho no projeto");
+    assert_eq!(des.documento.unidade, 4);
+    let maior_x = des
+        .documento
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            modelo::Forma2D::Linha(l) => Some(l.inicio.x.max(l.fim.x)),
+            _ => None,
+        })
+        .fold(f64::MIN, f64::max);
+    // A sala de 500 cm tem as faces externas em 507,5 cm: 5075 mm na referência.
+    assert!((maior_x - 5075.0).abs() < 1.0, "maior x {maior_x}");
+}
+
 /// R2 (guarda): parede cruzada no meio do vão continua bloqueando o vão.
 #[test]
 fn r2_parede_cruzada_no_meio_do_vao_bloqueia() {

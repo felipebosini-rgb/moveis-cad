@@ -336,14 +336,41 @@ impl EstadoConferenciaPlanta {
         }
     }
 
+    /// Fator que leva as coordenadas do desenho original para milímetros (unidade × escala usadas
+    /// pelo reconhecimento). É o fator que `referencia_em_mm` deve aplicar ao desenho de referência.
+    pub fn fator_para_mm(&self) -> f64 {
+        self.proposta.unidade_usada * self.proposta.escala_usada
+    }
+
     /// Aplica os itens aceitos em `projeto` numa **única transação** (desfazível com um único
-    /// `Ctrl+Z`). Itens em `Pendente` ou `Rejeitado` ficam de fora.
+    /// `Ctrl+Z`). Itens em `Pendente` ou `Rejeitado` ficam de fora. O desenho de referência entra
+    /// como ele está (sem conversão): use [`Self::aplicar_no_projeto_com_referencia`] quando a planta
+    /// não estiver em milímetros.
     pub fn aplicar_no_projeto(
         &self,
         projeto: &mut Projeto,
     ) -> Result<(ResumoAplicacao, modelo::Registro), Erro> {
+        self.aplicar_no_projeto_com_referencia(projeto, |original| original.clone())
+    }
+
+    /// Como [`Self::aplicar_no_projeto`], mas o desenho de referência passa antes por
+    /// `referencia_em_mm`, que o leva para milímetros com [`Self::fator_para_mm`] (M10). Assim a
+    /// referência fica por baixo das paredes, que já estão em mm. A conversão de desenho fica fora
+    /// deste pacote (ele não depende do `cad2d`).
+    pub fn aplicar_no_projeto_com_referencia(
+        &self,
+        projeto: &mut Projeto,
+        referencia_em_mm: impl FnOnce(&Documento2D) -> Documento2D,
+    ) -> Result<(ResumoAplicacao, modelo::Registro), Erro> {
         let duvidas_deixadas_de_fora = self.total_duvidas_pendentes();
         let mut campos_a_definir = Vec::new();
+        let doc_referencia = if self.manter_referencia_dwg {
+            Some(montar_documento_referencia(&referencia_em_mm(
+                &self.documento,
+            )))
+        } else {
+            None
+        };
 
         let nivel_prop = self.proposta.niveis.first();
         let nome_nivel = nivel_prop
@@ -595,8 +622,7 @@ impl EstadoConferenciaPlanta {
                 pontos_criados.push(id_pt);
             }
 
-            if self.manter_referencia_dwg {
-                let doc_ref = montar_documento_referencia(&self.documento);
+            if let Some(doc_ref) = doc_referencia {
                 let id_des = tx.inserir(Desenho2D {
                     dono: DonoDesenho::Ambiente { ambiente: id_amb },
                     nome: "Referência DWG".to_string(),

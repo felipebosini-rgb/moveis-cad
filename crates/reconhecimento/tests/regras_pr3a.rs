@@ -1185,3 +1185,69 @@ fn m13_pe_direito_do_comodo_vai_para_as_paredes_que_o_cercam() {
     assert!(w.motivos.contains(&CodigoDeMotivo::PeDireitoDivergente));
     assert_eq!(w.certeza, reconhecimento::Certeza::Duvida);
 }
+
+/// R2: parede cruzada encostada no batente (T com 1 mm de desvio do eixo do batente) não bloqueia
+/// o vão. Antes, a distância à ponta recuada (150 mm) ficava abaixo do recuo (150 mm) por
+/// arredondamento, e o vão de 800 sumia.
+#[test]
+fn r2_parede_cruzada_no_batente_nao_bloqueia_o_vao() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    parede_v(&mut d, 1001.0, -500.0, 500.0, 150.0);
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(
+        prop.aberturas.len(),
+        1,
+        "vão entre as pontas: {:?}",
+        prop.aberturas.len()
+    );
+    // Até 2 mm: a ponta do batente acompanha o eixo da cruzada (1 mm fora do batente).
+    assert!((prop.aberturas[0].largura - 800.0).abs() < 2.0);
+}
+
+/// R2: folha de porta desenhada na camada de parede (80 x 800, perpendicular ao batente, com a
+/// dobradiça junto da ponta do vão) não bloqueia o vão. Antes virava uma parede dentro do vão.
+#[test]
+fn r2_folha_perpendicular_junto_do_batente_nao_bloqueia_o_vao() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    d.modelo
+        .push(linha("ALVENARIA", 1000.0, 0.0, 1000.0, 800.0));
+    d.modelo
+        .push(linha("ALVENARIA", 1080.0, 0.0, 1080.0, 800.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    // O vão existe. A ponta do batente acompanha o eixo da folha (40 mm para dentro), pelo ajuste
+    // de canto que já existia, então a largura fica entre 760 e 800 mm.
+    assert_eq!(prop.aberturas.len(), 1);
+    let largura = prop.aberturas[0].largura;
+    assert!((760.0..=802.0).contains(&largura), "largura {largura}");
+}
+
+/// R2 (guarda): parede cruzada no meio do vão continua bloqueando o vão.
+#[test]
+fn r2_parede_cruzada_no_meio_do_vao_bloqueia() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    parede_v(&mut d, 1400.0, -500.0, 500.0, 150.0);
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert!(prop.aberturas.is_empty(), "{:?}", prop.aberturas.len());
+}
+
+/// R2 (guarda): parede perpendicular que encosta na face da parede do vão, no meio do vão (longe
+/// dos batentes), continua bloqueando. Não é o batente, então não pode passar pela folga do recuo.
+#[test]
+fn r2_parede_que_encosta_na_face_no_meio_do_vao_bloqueia() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    // Parede de (1400, 75) a (1400, 800): a ponta fica na face da parede do vão, no meio dele.
+    d.modelo
+        .push(linha("ALVENARIA", 1325.0, 75.0, 1325.0, 800.0));
+    d.modelo
+        .push(linha("ALVENARIA", 1475.0, 75.0, 1475.0, 800.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert!(prop.aberturas.is_empty(), "{:?}", prop.aberturas.len());
+}

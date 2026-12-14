@@ -19,6 +19,16 @@ const MAX_EXTENSAO_CANTO_MM: f64 = 600.0;
 const VAO_MIN_MM: f64 = 400.0;
 const VAO_MAX_MM: f64 = 6000.0;
 const TOL_CONEXAO_PONTA_MM: f64 = 25.0;
+/// Folga, em mm, nas comparações de junta (empate numérico no recuo do batente).
+const TOL_JUNTA_MM: f64 = 2.0;
+/// Folga, em mm, entre a ponta de uma parede e a face da parede do vão (o desenho nem sempre encosta
+/// exato na face; nos DWG reais chega a 5 mm).
+const TOL_FACE_MM: f64 = 10.0;
+/// Seno do ângulo abaixo do qual uma parede é tratada como paralela ao vão (~0,6 grau).
+const SEN_PARALELA_MAX: f64 = 0.01;
+/// Folga junto ao batente, além do recuo: parede perpendicular que cai até aí não bloqueia o vão
+/// (folha, tira, retorno do batente). Nos DWG reais, a porta de 1150 tem um T a 200 mm do batente.
+const FOLGA_BATENTE_MM: f64 = 100.0;
 const ESPESSURA_GRANDE_MM: f64 = 300.0;
 const COMP_SEM_PAR_AVISO_MM: f64 = 500.0;
 
@@ -760,22 +770,46 @@ fn detectar_vaos_candidatos(paredes: &[ParedeBruta]) -> Vec<VaoCandidato> {
                 Caixa2D::de_segmento(p_ini.x, p_ini.y, p_fim.x, p_fim.y).expandir(450.0),
                 &mut bloqueadores,
             );
+            // R2: a parede que só encosta junto ao batente (T, cruzada a 1 mm do eixo do batente, folha
+            // de porta ou tira no canto) não bloqueia o vão. Paralela (colinear): mantém a distância ao
+            // trecho interno do vão, recuado pelo recuo. Cruzada ou oblíqua: bloqueia se toca a faixa da
+            // parede do vão e cai no meio do vão, além de recuo + FOLGA_BATENTE_MM de cada batente. A
+            // tolerância evita que o empate exato no recuo decida pelo arredondamento.
+            let gap = gap_fim - gap_ini;
             let bloqueado = bloqueadores.iter().any(|&k| {
                 if k == i || k == j {
                     return false;
                 }
-                let e_k = paredes[k].espessura;
+                let pk = &paredes[k];
+                let e_k = pk.espessura;
                 let recuo = 0.5 * (e_k + e_gap);
-                let (a0, a1) = if gap_fim - gap_ini > 2.0 * recuo {
-                    (
-                        PontoPlanta::novo(p_ini.x + uix * recuo, p_ini.y + uiy * recuo),
-                        PontoPlanta::novo(p_fim.x - uix * recuo, p_fim.y - uiy * recuo),
-                    )
-                } else {
-                    (p_ini, p_fim)
+                let (dkx, dky) = pk.direcao();
+                if (uix * dky - uiy * dkx).abs() < SEN_PARALELA_MAX {
+                    let (a0, a1) = if gap > 2.0 * recuo {
+                        (
+                            PontoPlanta::novo(p_ini.x + uix * recuo, p_ini.y + uiy * recuo),
+                            PontoPlanta::novo(p_fim.x - uix * recuo, p_fim.y - uiy * recuo),
+                        )
+                    } else {
+                        (p_ini, p_fim)
+                    };
+                    return distancia_entre_segmentos(a0, a1, pk.inicio, pk.fim)
+                        < recuo - TOL_JUNTA_MM;
+                }
+                // Coordenadas do vão: u a partir do batente de início, v a partir do eixo do vão.
+                let rel = |p: PontoPlanta| {
+                    let (dx, dy) = (p.x - p_ini.x, p.y - p_ini.y);
+                    (dx * uix + dy * uiy, dx * -uiy + dy * uix)
                 };
-                distancia_entre_segmentos(a0, a1, paredes[k].inicio, paredes[k].fim)
-                    < 0.5 * (e_k + e_gap)
+                let (ua, va) = rel(pk.inicio);
+                let (ub, vb) = rel(pk.fim);
+                // A parede toca a faixa da parede do vão, e o trecho dela (em u) cai no meio do vão.
+                let faixa = 0.5 * e_gap + TOL_FACE_MM;
+                let zona = (recuo + FOLGA_BATENTE_MM).min(0.5 * gap);
+                va.max(vb) >= -faixa
+                    && va.min(vb) <= faixa
+                    && ua.max(ub) > zona + TOL_JUNTA_MM
+                    && ua.min(ub) < gap - zona - TOL_JUNTA_MM
             });
             if bloqueado {
                 continue;

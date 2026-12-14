@@ -15,7 +15,18 @@ use crate::{
     ResumoDoLaudo,
 };
 
-const FATORES_ESCALA_CANDIDATOS: [f64; 6] = [10.0, 25.4, 100.0, 1000.0, 0.1, 0.001];
+/// Fatores que o B06 sugere, na ordem de preferência. O primeiro que leva a maior dimensão para a
+/// faixa plausível (50 a 10 000 mm) vence. `×1000` (metro lido como mm) vem antes de `×10` e
+/// `×25,4`: um guarda-roupa de 2,4 m lido como 2,4 mm vira 2 400 mm, e não 61 mm (×25,4).
+const FATORES_ESCALA_CANDIDATOS: [f64; 6] = [1000.0, 10.0, 25.4, 100.0, 0.1, 0.001];
+
+/// Fator de escala que o B06 sugere para um maior lado (em mm, como lido), ou `None` se nenhum
+/// candidato leva o lado para a faixa plausível.
+pub fn fator_de_escala_sugerido(maior_lado_mm: f64) -> Option<f64> {
+    FATORES_ESCALA_CANDIDATOS
+        .into_iter()
+        .find(|&f| (50.0..=10_000.0).contains(&(maior_lado_mm * f)))
+}
 
 /// Executa o exame completo de `cena` + `ocorrencias` conforme `regras`.
 pub(crate) fn executar_exame(
@@ -465,10 +476,7 @@ pub(crate) fn executar_exame(
         if maior_lado > regras.maior_lado_mm
             || (maior_lado > 0.0 && maior_lado < regras.menor_lado_mm)
         {
-            let fator = FATORES_ESCALA_CANDIDATOS.into_iter().find(|&f| {
-                let ajustado = maior_lado * f;
-                (50.0..=10_000.0).contains(&ajustado)
-            });
+            let fator = fator_de_escala_sugerido(maior_lado);
             acumulador.adicionar(Achado {
                 codigo: Codigo::B06,
                 gravidade: Gravidade::Atencao,

@@ -47,14 +47,14 @@ fn comodos_do_nivel(projeto: &Projeto, nivel: Id<Nivel>) -> Vec<(Id<Comodo>, &Co
 }
 
 /// O nível escolhido, se ainda existe no projeto.
-fn nivel_vigente(e: &Estado) -> Option<Id<Nivel>> {
+pub(crate) fn nivel_vigente(e: &Estado) -> Option<Id<Nivel>> {
     e.obra
         .nivel
         .filter(|n| e.projeto.sessao.projeto().niveis().contem(*n))
 }
 
 /// O cômodo escolhido, se ainda existe e é do nível escolhido.
-fn comodo_vigente(e: &Estado) -> Option<Id<Comodo>> {
+pub(crate) fn comodo_vigente(e: &Estado) -> Option<Id<Comodo>> {
     let nivel = nivel_vigente(e)?;
     e.obra.comodo.filter(|c| {
         e.projeto
@@ -67,7 +67,7 @@ fn comodo_vigente(e: &Estado) -> Option<Id<Comodo>> {
 }
 
 /// Milímetros como a tela os mostra: inteiros quando não há fração, senão uma casa com vírgula.
-fn mm_em_texto(valor: f64) -> String {
+pub(crate) fn mm_em_texto(valor: f64) -> String {
     if valor.fract().abs() < 1e-9 {
         format!("{}", valor.round() as i64)
     } else {
@@ -236,10 +236,12 @@ pub fn espelhar(app: &Janela, e: &Estado) {
             ui.set_forro_existe(false);
         }
     }
+    crate::obra_objetos_ui::espelhar(app, e);
 }
 
 /// Liga os callbacks do painel de obra ao estado da janela.
 pub fn ligar(ctx: &Ctx) {
+    crate::obra_objetos_ui::ligar(ctx);
     let Some(app) = ctx.app.upgrade() else { return };
     let ui = app.global::<ObraUi>();
 

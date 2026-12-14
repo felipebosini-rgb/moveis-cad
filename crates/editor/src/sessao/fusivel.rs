@@ -175,6 +175,7 @@ impl Sessao {
                 | ReferenciaObjeto::Cobertura { .. }
                 | ReferenciaObjeto::Piso { .. }
                 | ReferenciaObjeto::Forro { .. }
+                | ReferenciaObjeto::Ponto { .. }
                 | ReferenciaObjeto::Escada { .. } => {
                     let msg = format!(
                         "Fusível do render: '{}' (não decorativo) teve {} inválidas e {} de brilho anômalo em {} amostras (não vira suspeito).",
@@ -277,7 +278,14 @@ impl Sessao {
     pub fn preparar_cena_para_exportacao(&self, cena: &CenaVista) -> (CenaVista, Option<String>) {
         let aviso = self.aviso_exportacao_suspeitos();
         let excluidos = self.objetos_excluidos_pelo_fusivel();
-        let cena_exportacao = cena.sem_decoracoes(&excluidos);
+        // Os marcadores dos pontos técnicos são só de vista: não entram na exportação para a IA.
+        let pontos: BTreeSet<u32> = cena
+            .objetos
+            .iter()
+            .filter(|o| matches!(o.referencia, ReferenciaObjeto::Ponto { .. }))
+            .map(|o| o.id)
+            .collect();
+        let cena_exportacao = cena.sem_decoracoes(&excluidos).sem_objetos_ids(&pontos);
         (cena_exportacao, aviso)
     }
 }

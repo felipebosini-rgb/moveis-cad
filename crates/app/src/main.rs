@@ -529,6 +529,8 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_selecao_legenda(legenda_da_selecao(s).into());
     app.set_nome_projeto(s.projeto().meta().nome.as_str().into());
     app.set_modo_vista(indice_do_modo(s.modo_vista()));
+    app.set_corte_ligado(s.corte_3d().is_some());
+    app.set_altura_corte_texto(format!("{:.0}", s.altura_corte_3d()).into());
     app.set_realista_hora(hora_em_texto(&e.realista).into());
     app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
     app.set_realista_compat(compatibilidade_em_texto(e.realista.compatibilidade).into());
@@ -1175,6 +1177,8 @@ fn desenhar_previa(app: &Janela, e: &mut Estado) {
         );
     }
     let selecionados = tela.ids_destacados();
+    // A prévia nunca tem o corte da vista 3D (o renderizador pode ser o mesmo).
+    render.definir_corte(None);
     let textura = render.desenhar(
         &camera,
         &OpcoesDesenho {
@@ -2097,6 +2101,19 @@ fn main() {
         e.projeto.sessao.definir_modo_vista(modo_da_tela(i));
         redesenhar(&app, e);
     });
+    ligar!(on_alternar_corte, |app, e| {
+        e.projeto.sessao.alternar_corte_3d();
+        redesenhar(&app, e);
+    });
+    ligar!(on_definir_altura_corte, |app, e, texto| {
+        // Vírgula ou ponto. Um valor que não é número é ignorado e o plano fica na cota anterior
+        // (o campo mantém o texto digitado até a próxima atualização).
+        let mm = texto.trim().replace(',', ".").parse::<f64>().ok();
+        if let Some(mm) = mm {
+            e.projeto.sessao.definir_altura_corte_3d(mm);
+        }
+        redesenhar(&app, e);
+    });
     ligar!(on_ajustar_hora, |app, e, delta| {
         if let OrigemDoSol::Geografica(l) = &mut e.realista.sol.origem {
             l.hora_local = (l.hora_local + f64::from(delta)).rem_euclid(24.0);
@@ -3014,6 +3031,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
     );
     let selecionados = sessao.ids_destacados();
     let anotacoes = sessao.anotacoes();
+    render.definir_corte(sessao.corte_3d());
     let textura = render.desenhar(
         &camera,
         &OpcoesDesenho {

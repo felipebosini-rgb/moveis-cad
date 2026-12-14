@@ -31,6 +31,7 @@ use wgpu::util::DeviceExt as _;
 use crate::blocos::{TETO_DO_BLOCO_BYTES, cortar_em_intervalos, vertices_de_linha_por_bloco};
 use crate::camera::{CameraVista, camera_isometrica_para};
 use crate::cena::{CenaVista, CenasImportadas};
+use crate::corte::PlanoDeCorte;
 use crate::desenho::{LayoutDeMalhas, PlanoDeDesenho, Planos, Volume};
 use crate::limite_de_malha::{
     BYTES_POR_TRIANGULO, ExcessoDeMalha, TETO_TOTAL_TRIANGULOS, ajustar_ao_teto_de_triangulos,
@@ -171,7 +172,14 @@ struct Globais {
     cor_face: [f32; 4],
     cor_traco: [f32; 4],
     cor_silhueta: [f32; 4],
+    // Plano de corte (ver `corte.rs`): xyz normal do lado que fica; w distância à origem.
+    corte: [f32; 4],
+    // rgb: cor sólida da tampa; w = 1 liga o corte, 0 desliga.
+    corte_tampa: [f32; 4],
 }
+
+/// Cor sólida (sRGB) da tampa do corte: a face de trás que aparece pelo plano.
+pub const COR_DA_TAMPA: [u8; 3] = [214, 206, 190];
 
 struct Alvos {
     largura: u32,
@@ -385,6 +393,8 @@ pub struct Renderizador {
     realista: Option<RenderRealista>,
     /// A câmera está parada (a luz indireta do Realista só acumula assim).
     camera_parada: bool,
+    /// Plano de corte da vista (ver [`definir_corte`](Self::definir_corte)).
+    corte: Option<PlanoDeCorte>,
     /// Usa a consulta de tempo da GPU na luz indireta, se o dispositivo a tem (a bancada e os
     /// testes desligam para simular uma placa sem `TIMESTAMP_QUERY`).
     #[cfg(feature = "exemplos")]
@@ -848,6 +858,7 @@ impl Renderizador {
             alvos: None,
             realista: None,
             camera_parada: false,
+            corte: None,
             #[cfg(feature = "exemplos")]
             timestamp_da_indireta: true,
             #[cfg(feature = "exemplos")]
@@ -1404,6 +1415,12 @@ impl Renderizador {
                 w,
             ]
         };
+        // Corte: o Realista não recebe o plano ainda (A3); os outros modos recebem.
+        let corte_rel = match opcoes.modo {
+            ModoVista::Realista => None,
+            _ => self.corte.map(|c| c.relativo_a(self.origem)),
+        };
+        let (corte_normal, corte_d) = corte_rel.unwrap_or(([0.0; 3], 0.0));
         let g = Globais {
             vp: para_f32(&vp),
             olho: [
@@ -1440,6 +1457,13 @@ impl Renderizador {
                 f32::from(paleta.traco.is_some()),
             ),
             cor_silhueta: cor3(paleta.silhueta, 1.0),
+            corte: [
+                corte_normal[0] as f32,
+                corte_normal[1] as f32,
+                corte_normal[2] as f32,
+                corte_d as f32,
+            ],
+            corte_tampa: cor3(COR_DA_TAMPA, f32::from(corte_rel.is_some())),
         };
         self.queue
             .write_buffer(&self.globais, 0, bytemuck::bytes_of(&g));
@@ -2008,6 +2032,13 @@ impl Renderizador {
     /// acumula amostras com a câmera parada (ver [`crate::realista::EstadoDaIndireta`]).
     pub fn definir_camera_parada(&mut self, parada: bool) {
         self.camera_parada = parada;
+    }
+
+    /// Liga (`Some`) ou desliga (`None`) o plano de corte da vista 3D. Vale para os modos de
+    /// sombreado, arestas, raio X, só arestas e Maquete; o Realista ainda não recebe o corte (fase
+    /// A3), então desenha a cena inteira.
+    pub fn definir_corte(&mut self, corte: Option<PlanoDeCorte>) {
+        self.corte = corte;
     }
 
     /// O estado da luz indireta do Realista (`Desligada` se o modo nunca foi usado).

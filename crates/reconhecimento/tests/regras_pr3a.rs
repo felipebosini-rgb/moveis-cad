@@ -280,7 +280,7 @@ fn i6_texto_de_medida_exige_padrao_e_tolerancia_de_20mm() {
         Some(&OrigemValor::Perfil)
     );
 
-    // Com o padrão da esquadria e a largura de acordo: altura do texto (cm, pois >= 10).
+    // Com o padrão da esquadria e a largura de acordo: altura do texto (m, pois 2,10 < 10).
     let a = &base("J1 0,80x2,10").aberturas[0];
     assert_eq!(a.tipo, TipoAbertura::Porta);
     assert_eq!(a.altura, 2100.0);
@@ -301,10 +301,15 @@ fn i6_texto_de_medida_exige_padrao_e_tolerancia_de_20mm() {
         Some(&OrigemValor::Perfil)
     );
 
-    // Diferença de 15 mm está dentro da tolerância de 20 mm.
-    let a = &base("J1 0,815x2,10").aberturas[0];
+    // Diferença de 15 mm está dentro da tolerância de 20 mm. Altura 2,20 (e não o padrão de 2,10),
+    // para que a origem TextoDoDwg prove que o texto foi usado.
+    let a = &base("J1 0,815x2,20").aberturas[0];
     assert!(!a.motivos.contains(&CodigoDeMotivo::LarguraEscritaDiferente));
-    assert_eq!(a.altura, 2100.0);
+    assert_eq!(a.altura, 2200.0);
+    assert_eq!(
+        a.origem_dos_valores.get("altura"),
+        Some(&OrigemValor::TextoDoDwg)
+    );
 }
 
 fn texto_em(camada: &str, x: f64, y: f64, v: &str) -> modelo::Entidade2D {

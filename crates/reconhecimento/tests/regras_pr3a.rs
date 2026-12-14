@@ -252,3 +252,72 @@ fn i5_abertura_que_nao_cabe_ou_se_sobrepoe_nao_entra() {
     assert_eq!(p.aberturas().len(), 1, "só a primeira entra");
     assert_eq!(res.aberturas_recusadas, vec![1]);
 }
+
+/// I6: ABE-06 exige o padrão da esquadria (prefixo J, P, PT ou JAN seguido de número) ou atributo
+/// de bloco. Texto de medida de cômodo ("3,00x4,00") não vira altura da porta. Com a largura
+/// escrita fora de 20 mm, nem a altura nem o peitoril daquele texto são usados.
+#[test]
+fn i6_texto_de_medida_exige_padrao_e_tolerancia_de_20mm() {
+    use modelo::{LadoPorta, TipoAbertura};
+    use reconhecimento::{CodigoDeMotivo, OrigemValor};
+
+    let perfil = PerfilDeReconhecimento::padrao();
+    let base = |texto: &str| {
+        let mut d = doc(4);
+        parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+        parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+        d.modelo
+            .push(arco("PORTAS", 1000.0, 75.0, 800.0, 0.0, 90.0));
+        d.modelo.push(texto_em("TEXTO", 1400.0, 1200.0, texto));
+        reconhecer(&d, &perfil)
+    };
+
+    // Medida de cômodo, sem prefixo: ignorada, a altura fica como padrão do escritório.
+    let a = &base("3,00x4,00").aberturas[0];
+    assert_eq!(a.altura, perfil.altura_porta_mm);
+    assert_eq!(
+        a.origem_dos_valores.get("altura"),
+        Some(&OrigemValor::Perfil)
+    );
+
+    // Com o padrão da esquadria e a largura de acordo: altura do texto (cm, pois >= 10).
+    let a = &base("J1 0,80x2,10").aberturas[0];
+    assert_eq!(a.tipo, TipoAbertura::Porta);
+    assert_eq!(a.altura, 2100.0);
+    assert_eq!(
+        a.origem_dos_valores.get("altura"),
+        Some(&OrigemValor::TextoDoDwg)
+    );
+    assert!(a.motivos.is_empty());
+    assert_eq!(a.sentido.map(|s| s.dobradica), Some(LadoPorta::Direita));
+
+    // Largura escrita 0,90 contra 800 medidos (100 mm de diferença): motivo, e a altura do texto
+    // (2,50) não entra.
+    let a = &base("J1 0,90x2,50").aberturas[0];
+    assert!(a.motivos.contains(&CodigoDeMotivo::LarguraEscritaDiferente));
+    assert_eq!(a.altura, perfil.altura_porta_mm);
+    assert_eq!(
+        a.origem_dos_valores.get("altura"),
+        Some(&OrigemValor::Perfil)
+    );
+
+    // Diferença de 15 mm está dentro da tolerância de 20 mm.
+    let a = &base("J1 0,815x2,10").aberturas[0];
+    assert!(!a.motivos.contains(&CodigoDeMotivo::LarguraEscritaDiferente));
+    assert_eq!(a.altura, 2100.0);
+}
+
+fn texto_em(camada: &str, x: f64, y: f64, v: &str) -> modelo::Entidade2D {
+    modelo::Entidade2D::com_propriedades(
+        modelo::Forma2D::Texto(modelo::Texto {
+            posicao: modelo::Vetor3D::novo(x, y, 0.0),
+            altura: 150.0,
+            valor: v.to_string(),
+            ..modelo::Texto::default()
+        }),
+        modelo::Propriedades {
+            camada: camada.to_string(),
+            ..modelo::Propriedades::default()
+        },
+    )
+}

@@ -19,6 +19,8 @@ const RAIO_PORTA_MAX_MM: f64 = 1200.0;
 const VARREDURA_PORTA_MIN_GRAUS: f64 = 80.0;
 const VARREDURA_PORTA_MAX_GRAUS: f64 = 100.0;
 const DIST_TEXTO_ABERTURA_MM: f64 = 1500.0;
+/// ABE-06: tolerância, em mm, entre a largura escrita e a medida do vão.
+const TOLERANCIA_LARGURA_ESCRITA_MM: f64 = 20.0;
 
 /// Resultado do reconhecimento de aberturas (unifica paredes separadas por vãos).
 pub struct ResultadoAberturas {
@@ -410,14 +412,16 @@ fn classificar_vao(
         } else {
             OrigemValor::TextoDoDwg
         };
-        if (l_txt - largura).abs() > 30.0 {
+        // Largura escrita que não bate: o texto fica como dúvida e não dá altura nem peitoril.
+        if (l_txt - largura).abs() > TOLERANCIA_LARGURA_ESCRITA_MM {
             motivos.push(CodigoDeMotivo::LarguraEscritaDiferente);
-        }
-        altura = a_txt;
-        origem_dos_valores.insert("altura".to_string(), orig);
-        if let Some(peit) = p_txt {
-            peitoril = peit;
-            origem_dos_valores.insert("peitoril".to_string(), orig);
+        } else {
+            altura = a_txt;
+            origem_dos_valores.insert("altura".to_string(), orig);
+            if let Some(peit) = p_txt {
+                peitoril = peit;
+                origem_dos_valores.insert("peitoril".to_string(), orig);
+            }
         }
         refs.push(txt.referencia.clone());
     }
@@ -589,6 +593,11 @@ fn buscar_dimensao_texto(
         if d > DIST_TEXTO_ABERTURA_MM {
             continue;
         }
+        // ABE-06: só vale o texto de esquadria (prefixo J, P, PT ou JAN seguido de número) ou o
+        // atributo de um bloco. Medida de cômodo ("3,00x4,00") não é esquadria.
+        if !t.de_atributo_bloco && !tem_prefixo_de_esquadria(&t.texto) {
+            continue;
+        }
         if let Some((l, a, p)) = parse_dimensao_abertura(&t.texto)
             && melhor.is_none_or(|(dm, _, _, _, _)| d < dm)
         {
@@ -596,6 +605,17 @@ fn buscar_dimensao_texto(
         }
     }
     melhor.map(|(_, t, l, a, p)| (t, l, a, p))
+}
+
+/// Prefixo de esquadria seguido de número: `J3 ...`, `P1 ...`, `PT2 ...`, `JAN 01 ...`.
+fn tem_prefixo_de_esquadria(texto: &str) -> bool {
+    let maiusculo = texto.trim_start().to_uppercase();
+    ["JAN", "PT", "P", "J"].iter().any(|prefixo| {
+        maiusculo
+            .strip_prefix(prefixo)
+            .map(|resto| resto.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+            == Some(true)
+    })
 }
 
 /// Faz parse de padrões como `80x210`, `0,80x2,10`, `1,20 x 1,20 / 1,00`, `120x120/100`.
@@ -637,16 +657,16 @@ pub fn parse_dimensao_abertura(texto: &str) -> Option<(f64, f64, Option<f64>)> {
     }
 }
 
+/// Regra de unidade da especificação (ABE-06): em metros se o número é menor que 10, senão em
+/// centímetros.
 fn normalizar_medida_abertura_mm(v: f64) -> Option<f64> {
     if !v.is_finite() || v <= 0.0 {
         return None;
     }
     if v < 10.0 {
         Some(v * 1000.0) // metros
-    } else if v < 400.0 {
-        Some(v * 10.0) // centímetros
     } else {
-        Some(v) // milímetros
+        Some(v * 10.0) // centímetros
     }
 }
 

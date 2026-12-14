@@ -2213,12 +2213,13 @@ fn d2_extrai_texto_lxa_peitoril_nivel_e_pe_direito() {
     assert_eq!(prop15.niveis.len(), 1);
     assert_eq!(prop15.niveis[0].nome, "Térreo");
 
-    // Janela com texto "1,20x1,10/1,05" próximo
+    // Janela com a etiqueta de esquadria "J1 1,20x1,10/1,05" próxima. Sem o prefixo J, P, PT
+    // ou JAN, a medida não vale como padrão da esquadria (ABE-06, I6).
     let mut caso_jan = caso_janelas_duas_e_tres_linhas();
     caso_jan
         .documento
         .modelo
-        .push(texto("TEXTO", 1600.0, 200.0, "1,20x1,10/1,05"));
+        .push(texto("TEXTO", 1600.0, 200.0, "J1 1,20x1,10/1,05"));
     let prop_jan = reconhecer(&caso_jan.documento, &perfil);
     assert_eq!(prop_jan.aberturas.len(), 2);
     let j0 = &prop_jan.aberturas[0];

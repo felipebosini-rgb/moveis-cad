@@ -263,9 +263,12 @@ pub fn pedir_abrir(ctx: &Ctx) {
     }
 }
 
-/// O que o Abrir faz com o arquivo escolhido: `.axarq` abre o projeto; um modelo, IFC ou planta
-/// vai a `Depois::NovoCom` (que pergunta pelas alterações e cria o projeto novo). Um formato que o
-/// programa não lê, ou um `.skp` sem o leitor, só diz isso na barra de status.
+/// O que o Abrir faz com o arquivo escolhido: um modelo, IFC ou planta vai a `Depois::NovoCom`
+/// (que pergunta pelas alterações e cria o projeto novo); `.axarq`, e qualquer nome que o
+/// classificador não reconhece (como a cópia `obra.axarq.bak` que o próprio programa indica),
+/// tenta abrir como projeto, como antes: se não for projeto, a abertura mostra o erro. Um `.skp`
+/// sem o leitor só diz isso na barra de status. Com uma importação em curso nada troca o projeto
+/// (a leitura é dele).
 fn abrir_escolhido(ctx: &Ctx, caminho: PathBuf) {
     if tipo_de_arquivo::skp_sem_leitor(&caminho, cfg!(feature = "skp")) {
         dizer_na_barra(
@@ -274,23 +277,13 @@ fn abrir_escolhido(ctx: &Ctx, caminho: PathBuf) {
         );
         return;
     }
+    if ctx.com_estado(importacao_em_curso).unwrap_or(true) {
+        dizer_na_barra(ctx, TEXTO_IMPORTACAO_EM_CURSO);
+        return;
+    }
     match tipo_de_arquivo::tipo_do_arquivo(&caminho) {
-        Some(TipoDeArquivo::Projeto) => pedir(ctx, Depois::Abrir(caminho)),
-        Some(tipo) => {
-            // Trocar o projeto por baixo de uma importação em curso a deixaria sem o projeto.
-            if ctx.com_estado(importacao_em_curso).unwrap_or(true) {
-                dizer_na_barra(ctx, TEXTO_IMPORTACAO_EM_CURSO);
-                return;
-            }
-            pedir(ctx, Depois::NovoCom(caminho, tipo));
-        }
-        None => dizer_na_barra(
-            ctx,
-            &format!(
-                "Não sei abrir «{}»: os formatos são o projeto (.axarq), modelos 3D, IFC e plantas (DWG, DXF).",
-                nome_do(&caminho)
-            ),
-        ),
+        Some(TipoDeArquivo::Projeto) | None => pedir(ctx, Depois::Abrir(caminho)),
+        Some(tipo) => pedir(ctx, Depois::NovoCom(caminho, tipo)),
     }
 }
 
@@ -551,7 +544,7 @@ fn comecar_abertura(app: &Janela, e: &mut Estado, tarefa: Tarefa, ao_abrir: AoAb
     if e.abertura_em_curso.is_some() {
         e.faixa = TEXTO_ABERTURA_EM_CURSO.into();
         devolver_recuperacao(app, e, tarefa, &ao_abrir, None);
-    } else if e.leitura_em_curso.is_some() || e.ifc.ocupado() {
+    } else if e.leitura_em_curso.is_some() || e.ifc.ocupado() || e.planta_dwg.ocupado() {
         e.faixa = "Espere a importação terminar ou cancele-a antes de abrir um projeto.".into();
         devolver_recuperacao(app, e, tarefa, &ao_abrir, None);
     } else {

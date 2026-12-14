@@ -313,3 +313,75 @@ fn a3_desenho_livre_na_vista_gerada_nao_trava_e_preserva_a_prancha() {
     );
     assert!(res2.pranchas_preservadas.contains(&id_pr));
 }
+
+/// A8: os quadros (camada `AX-QUADRO`) nunca caem por cima de uma janela de vista na mesma
+/// prancha. Antes, a prancha de cobertura e situação recebia os quadros no meio das janelas.
+#[test]
+fn a8_quadros_nao_caem_por_cima_das_janelas() {
+    use cad2d::vistas::camadas;
+    let mut casa = casa_d7::montar_casa_d7();
+    let res = gerar_e_aplicar(&mut casa.projeto, &OpcoesDoCaderno::default());
+    let mut sobreposicoes = Vec::new();
+    let mut quadros_em_alguma_prancha = false;
+    for &id_pr in &res.pranchas_criadas {
+        let des = casa
+            .projeto
+            .desenhos()
+            .iter()
+            .find(|(_, d)| d.dono == DonoDesenho::Prancha { prancha: id_pr })
+            .map(|(_, d)| d.clone())
+            .expect("desenho da prancha");
+        let mut quadro = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for folha in &des.documento.folhas {
+            for ent in folha
+                .entidades
+                .iter()
+                .filter(|e| e.comuns.camada == camadas::QUADRO)
+            {
+                quadros_em_alguma_prancha = true;
+                if let Forma2D::Linha(l) = &ent.forma {
+                    for p in [l.inicio, l.fim] {
+                        quadro = [
+                            quadro[0].min(p.x),
+                            quadro[1].min(p.y),
+                            quadro[2].max(p.x),
+                            quadro[3].max(p.y),
+                        ];
+                    }
+                }
+            }
+            for ent in &folha.entidades {
+                let Forma2D::Janela(j) = &ent.forma else {
+                    continue;
+                };
+                let r = [
+                    j.centro.x - j.largura / 2.0,
+                    j.centro.y - j.altura / 2.0,
+                    j.centro.x + j.largura / 2.0,
+                    j.centro.y + j.altura / 2.0,
+                ];
+                if quadro[0] < quadro[2]
+                    && r[0] < quadro[2]
+                    && quadro[0] < r[2]
+                    && r[1] < quadro[3]
+                    && quadro[1] < r[3]
+                {
+                    sobreposicoes.push(r);
+                }
+            }
+        }
+    }
+    assert!(
+        quadros_em_alguma_prancha,
+        "o caderno padrão deve gerar os quadros"
+    );
+    assert!(
+        sobreposicoes.is_empty(),
+        "quadros sobre janelas: {sobreposicoes:?}"
+    );
+}

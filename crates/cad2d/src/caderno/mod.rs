@@ -1443,15 +1443,28 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         });
         num += 1;
     }
-    if !indices_implantacao.is_empty() || opcoes.incluir_quadros {
+    if !indices_implantacao.is_empty() {
         pranchas.push(PranchaPlanejada {
-            nome: "Cobertura, Situação e Quadros".to_owned(),
+            nome: "Cobertura e Situação".to_owned(),
             numero: num,
             formato: opcoes.formato,
             margens,
             carimbo: fazer_carimbo(),
             vistas_indices: indices_implantacao,
-            incluir_quadros: opcoes.incluir_quadros,
+            incluir_quadros: false,
+        });
+        num += 1;
+    }
+    // A8: os quadros têm prancha própria, para não caírem por cima das janelas das vistas.
+    if opcoes.incluir_quadros {
+        pranchas.push(PranchaPlanejada {
+            nome: "Quadros".to_owned(),
+            numero: num,
+            formato: opcoes.formato,
+            margens,
+            carimbo: fazer_carimbo(),
+            vistas_indices: Vec::new(),
+            incluir_quadros: true,
         });
     }
 

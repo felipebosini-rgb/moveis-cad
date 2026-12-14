@@ -9,11 +9,11 @@ use cad2d::caderno::{
 };
 use cad2d::prancha::gerar_documentos_da_vista;
 use cad2d::vistas::LimitesDaVista;
-use cad2d::vistas::{Escopo, Olhar, ParametrosVista, gerar_elevacao, gerar_planta};
+use cad2d::vistas::{Escopo, Olhar, ParametrosVista, gerar_corte, gerar_elevacao, gerar_planta};
 use modelo::{
     ApoioDoPonto, CaminhoDaEscada, DetalheDaEsquadria, Documento2D, DonoDesenho, Escada, Fase,
-    Forma2D, Nivel, PontoPlanta, Projeto, TipoAbertura, TipoDeEscada, TipoDeFolha, TipoDePonto,
-    Vetor3D,
+    Forma2D, Laje, Nivel, PontoPlanta, Projeto, TipoAbertura, TipoDeEscada, TipoDeFolha,
+    TipoDePonto, Vetor3D,
 };
 
 /// Caixa `[xmin, ymin, xmax, ymax]` (mm do modelo) das linhas e polilinhas de um documento.
@@ -983,4 +983,62 @@ fn b1_degraus_do_em_l_pulam_o_patamar() {
             "falta o degrau em ({x}, {y}): {centros:?}"
         );
     }
+}
+
+/// B2: o corte de uma laje com furo (caixa de escada) sai em duas partes, uma de cada lado do furo.
+#[test]
+fn b2_corte_da_laje_respeita_os_furos() {
+    let mut p = Projeto::novo("Laje B2");
+    let mut nivel_id = None;
+    p.transacao("laje com furo", |tx| {
+        let n0 = tx.inserir(Nivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2800.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let quadrado = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            vec![
+                PontoPlanta::novo(x0, y0),
+                PontoPlanta::novo(x1, y0),
+                PontoPlanta::novo(x1, y1),
+                PontoPlanta::novo(x0, y1),
+            ]
+        };
+        tx.inserir(Laje {
+            nome: "Laje com furo".into(),
+            nivel: n0,
+            ambiente: None,
+            material: None,
+            contorno: quadrado(0.0, 0.0, 4000.0, 4000.0),
+            aberturas: vec![quadrado(1500.0, 1500.0, 2500.0, 2500.0)],
+            elevacao_topo: 0.0,
+            espessura: 150.0,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        });
+        nivel_id = Some(n0);
+        Ok(())
+    })
+    .expect("montar laje com furo");
+    // Corte horizontal em y = 2000, que atravessa o furo entre x = 1500 e 2500.
+    let vista = gerar_corte(
+        &p,
+        Escopo::Nivel(nivel_id),
+        PontoPlanta::novo(-500.0, 2000.0),
+        PontoPlanta::novo(4500.0, 2000.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
+    let pedacos = vista
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == "AX-LAJE")
+        .count();
+    assert_eq!(
+        pedacos, 2,
+        "a laje com furo deve sair em 2 pedaços no corte"
+    );
 }

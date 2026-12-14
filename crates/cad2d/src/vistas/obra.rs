@@ -209,6 +209,26 @@ pub(crate) fn desenhar_escadas_na_planta(
     }
 }
 
+/// Tira de `intervalos` (parâmetros do corte) o trecho `[f0, f1]` do furo. Os pedaços que sobram
+/// de cada intervalo ficam; os que ficam menores que a tolerância somem.
+fn subtrair_intervalo(intervalos: &[(f64, f64)], f0: f64, f1: f64) -> Vec<(f64, f64)> {
+    let mut sobra = Vec::new();
+    for &(a0, a1) in intervalos {
+        if f1 <= a0 || f0 >= a1 {
+            sobra.push((a0, a1));
+            continue;
+        }
+        if f0 > a0 {
+            sobra.push((a0, f0));
+        }
+        if f1 < a1 {
+            sobra.push((f1, a1));
+        }
+    }
+    sobra.retain(|&(x0, x1)| (x1 - x0).abs() > TOL);
+    sobra
+}
+
 /// Desenha lajes (com hachura de concreto), coberturas e escadas/rampas no corte vertical.
 /// Retorna a maior cota `z` desenhada para ajustar o teto das cotas do corte.
 ///
@@ -246,23 +266,37 @@ pub(crate) fn desenhar_obra_no_corte(
         let Some((t0, t1)) = intervalo_no_poligono(a, b, &pol) else {
             continue;
         };
-        let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
+        // B2: os furos da laje (caixas de escada, shafts) tiram o seu trecho do corte; o que sobra
+        // sai em um pedaço por lado.
+        let mut pedacos = vec![(t0, t1)];
+        for furo in &laje.aberturas {
+            let pts: Vec<P> = furo.iter().map(|p| (p.x, p.y)).collect();
+            let Some(pol_furo) = Poligono::novo(pts) else {
+                continue;
+            };
+            if let Some((f0, f1)) = intervalo_no_poligono(a, b, &pol_furo) {
+                pedacos = subtrair_intervalo(&pedacos, f0.min(f1), f0.max(f1));
+            }
+        }
         let z_topo = laje.elevacao_topo;
         let z_base = z_topo - laje.espessura;
         z_max = z_max.max(z_topo);
 
-        let ret = vec![(x0, z_base), (x1, z_base), (x1, z_topo), (x0, z_topo)];
-        let id_c = c.id(id.uuid(), "laje.corte", 0);
-        c.polilinha(id_c, camadas::LAJE, &ret, true);
-        let id_h = c.id(id.uuid(), "laje.hachura", 0);
-        c.hachura(
-            id_h,
-            camadas::HACHURA,
-            &[ret],
-            Padrao::Concreto {
-                espacamento: 1.5 * escala,
-            },
-        );
+        for (k, &(p0, p1)) in pedacos.iter().enumerate() {
+            let (x0, x1) = (h(p0).min(h(p1)), h(p0).max(h(p1)));
+            let ret = vec![(x0, z_base), (x1, z_base), (x1, z_topo), (x0, z_topo)];
+            let id_c = c.id(id.uuid(), "laje.corte", k as u32);
+            c.polilinha(id_c, camadas::LAJE, &ret, true);
+            let id_h = c.id(id.uuid(), "laje.hachura", k as u32);
+            c.hachura(
+                id_h,
+                camadas::HACHURA,
+                &[ret],
+                Padrao::Concreto {
+                    espacamento: 1.5 * escala,
+                },
+            );
+        }
     }
 
     // 2. Coberturas cortadas pelo plano.

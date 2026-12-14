@@ -1378,6 +1378,15 @@ fn localizar_parte_unica_por_impressao(
     achada
 }
 
+/// Quarentena calculada para um objeto: a quarentena do bloco, as partes isoladas, as impressões
+/// delas e se o objeto ficou isolado.
+type ResultadoDaQuarentena = (
+    Option<Quarentena>,
+    Vec<ParteDaMalha>,
+    Vec<ImpressaoDaParte>,
+    bool,
+);
+
 /// Calcula o estado de quarentena (inteira ou por partes) de um objeto após o reexame/correção.
 ///
 /// Regra (briefing Q4, N2): a faxina só **acrescenta** isolamento. O que já estava em quarentena
@@ -1393,15 +1402,7 @@ fn calcular_quarentena_do_objeto(
     cena_antiga: &CenaImportada,
     cena_final: &CenaImportada,
     trocou_recurso: bool,
-) -> Result<
-    (
-        Option<Quarentena>,
-        Vec<ParteDaMalha>,
-        Vec<ImpressaoDaParte>,
-        bool,
-    ),
-    ErroFaxina,
-> {
+) -> Result<ResultadoDaQuarentena, ErroFaxina> {
     if obj.liberado_pela_pessoa {
         return Ok((None, Vec::new(), Vec::new(), false));
     }

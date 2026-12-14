@@ -1192,8 +1192,9 @@ fn m13_pe_direito_do_comodo_vai_para_as_paredes_que_o_cercam() {
 }
 
 /// R2: parede cruzada encostada no batente (T com 1 mm de desvio do eixo do batente) não bloqueia
-/// o vão. Antes, a distância à ponta recuada (150 mm) ficava abaixo do recuo (150 mm) por
-/// arredondamento, e o vão de 800 sumia.
+/// o vão. Este caso também passa com o código de antes do R2: o ajuste de canto leva a ponta do
+/// batente ao eixo da cruzada, e a distância cai no empate exato do recuo. O caso que o R2 corrige
+/// de fato é o de `r2_folha_de_80_a_200_do_batente_nao_bloqueia_o_vao`.
 #[test]
 fn r2_parede_cruzada_no_batente_nao_bloqueia_o_vao() {
     let mut d = doc(4);
@@ -1212,7 +1213,8 @@ fn r2_parede_cruzada_no_batente_nao_bloqueia_o_vao() {
 }
 
 /// R2: folha de porta desenhada na camada de parede (80 x 800, perpendicular ao batente, com a
-/// dobradiça junto da ponta do vão) não bloqueia o vão. Antes virava uma parede dentro do vão.
+/// dobradiça junto da ponta do vão) não bloqueia o vão. Este caso também passa com o código de antes
+/// do R2, porque o ajuste de canto absorve a folha (a ponta do batente vai para o eixo dela).
 #[test]
 fn r2_folha_perpendicular_junto_do_batente_nao_bloqueia_o_vao() {
     let mut d = doc(4);
@@ -1228,6 +1230,27 @@ fn r2_folha_perpendicular_junto_do_batente_nao_bloqueia_o_vao() {
     assert_eq!(prop.aberturas.len(), 1);
     let largura = prop.aberturas[0].largura;
     assert!((760.0..=802.0).contains(&largura), "largura {largura}");
+}
+
+/// R2 (regressão): folha de porta de 80 x 800 na camada de parede, com o eixo a 200 mm do batente.
+/// O ajuste de canto só estende a ponta até 130 mm (espessura da folha + 50), então o batente fica
+/// onde está. Com o recuo antigo (meia espessura da folha + meia do vão = 115 mm), a folha caía na
+/// zona do batente e bloqueava o vão. Com a folga do R2 (recuo + 100 mm), não bloqueia. Falha com o
+/// `paredes.rs` de 984bc648 e passa na HEAD.
+#[test]
+fn r2_folha_de_80_a_200_do_batente_nao_bloqueia_o_vao() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    // Folha: duas linhas de 80 mm (faces em x = 1160 e x = 1240), do eixo do vão até y = 800.
+    d.modelo
+        .push(linha("ALVENARIA", 1160.0, 0.0, 1160.0, 800.0));
+    d.modelo
+        .push(linha("ALVENARIA", 1240.0, 0.0, 1240.0, 800.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.aberturas.len(), 1, "vão entre as pontas: {:?}", prop.aberturas.len());
+    let largura = prop.aberturas[0].largura;
+    assert!((largura - 800.0).abs() < 2.0, "largura {largura}");
 }
 
 /// R2 (guarda): parede cruzada no meio do vão continua bloqueando o vão.

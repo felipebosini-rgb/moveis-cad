@@ -1,8 +1,9 @@
 //! Impressão canônica de geometria (Q8d).
 //!
 //! Produz um hash SHA-256 (64 caracteres hexadecimais minúsculos) que depende exclusivamente da
-//! geometria visível (em milímetros no espaço do mundo do bloco, quantizada em grade de 0,01 mm)
-//! e do conteúdo visual dos materiais (cor base, opacidade, vidro e SHA-256 dos bytes da textura).
+//! geometria visível (em milímetros no espaço do mundo do bloco, quantizada em grade de 0,01 mm),
+//! do mapeamento de textura (UVs quantizadas e a marca `uv_para_veio`, N8) e do conteúdo visual
+//! dos materiais (cor base, opacidade, vidro e SHA-256 dos bytes da textura).
 //!
 //! Nomes de nós, malhas, materiais ou texturas, dados extras, ordem dos nós e ordem dos
 //! triângulos não afetam a impressão. Assim, o mesmo bloco exportado em formatos diferentes
@@ -14,8 +15,10 @@ use sha2::{Digest, Sha256};
 
 use crate::exame::{no_esta_oculto, transformar_mm};
 
-/// Prefixo de domínio incluído no SHA-256 para versionar a forma canônica.
-const PREFIXO_CANONICO: &[u8] = b"axiordos:geometria:v1\0";
+/// Prefixo de domínio incluído no SHA-256 para versionar a forma canônica (v2: inclui UVs e
+/// `uv_para_veio`, N8). A impressão não é gravada no arquivo (só serve para deduplicar), então a
+/// troca de versão não invalida dado salvo.
+const PREFIXO_CANONICO: &[u8] = b"axiordos:geometria:v2\0";
 
 /// Chave canônica puramente visual de um material (sem nomes nem extras).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,12 +39,21 @@ impl ChaveMaterial {
     };
 }
 
-/// Triângulo na forma canônica: chave visual do material e 3 vértices em centésimos de mm
-/// rotacionados ciclicamente para começar no menor vértice, preservando a orientação (winding).
+/// Canto de um triângulo na forma canônica: vértice em centésimos de mm e, quando há UV, a UV em
+/// milionésimos (o mapeamento faz parte da geometria visível: veio e pintura).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CantoCanonico {
+    vertice: [i64; 3],
+    uv: Option<[i64; 2]>,
+}
+
+/// Triângulo na forma canônica: chave visual do material, 3 cantos rotacionados ciclicamente para
+/// começar no menor canto (preservando a orientação, winding) e a marca de veio (`None` sem UV).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct TrianguloCanonico {
     material: ChaveMaterial,
-    vertices: [[i64; 3]; 3],
+    cantos: [CantoCanonico; 3],
+    uv_para_veio: Option<bool>,
 }
 
 /// Calcula a impressão canônica de geometria de `cena` em SHA-256 hexadecimal minúsculo (64 chars).
@@ -51,8 +63,10 @@ struct TrianguloCanonico {
 ///   ignorados.
 /// - Cada vértice é transformado para o espaço do mundo em mm (`matriz_global` × `mm_por_unidade`)
 ///   e arredondado para múltiplos inteiros de `0,01 mm` (`(v * 100.0).round() as i64`, sem `-0`).
-/// - Cada triângulo é rotacionado ciclicamente para que o menor vértice fique primeiro,
+/// - Cada triângulo é rotacionado ciclicamente para que o menor canto (vértice + UV) fique primeiro,
 ///   preservando o sentido dos vértices (orientação/winding).
+/// - UVs (quantizadas em 1e-6) e `uv_para_veio` entram quando o triângulo tem UV: dois blocos com o
+///   mapeamento girado, ou com pintura herdada, não são o mesmo recurso (N8).
 /// - Materiais entram apenas pelo conteúdo visual (`cor_base` em 1/1000, `opacidade` em 1/1000,
 ///   `vidro` e SHA-256 dos bytes da textura de cor base, se houver), sem nomes nem `extras`.
 /// - Todos os triângulos visíveis são ordenados deterministicamente antes de alimentar o SHA-256.
@@ -137,16 +151,18 @@ pub fn impressao_de_geometria(cena: &Cena) -> String {
             if !(ponto_finito(p0) && ponto_finito(p1) && ponto_finito(p2)) {
                 continue;
             }
-            let v0 = quantizar_ponto_mm(p0);
-            let v1 = quantizar_ponto_mm(p1);
-            let v2 = quantizar_ponto_mm(p2);
+            let canto = |k: usize, p: [f64; 3]| CantoCanonico {
+                vertice: quantizar_ponto_mm(p),
+                uv: tri.uvs.map(|uvs| quantizar_uv(uvs[k])),
+            };
             let material = tri
                 .material
                 .and_then(|m| chaves_materiais.get(m).copied())
                 .unwrap_or(ChaveMaterial::PADRAO);
             triangulos.push(TrianguloCanonico {
                 material,
-                vertices: canonizar_triangulo(v0, v1, v2),
+                cantos: canonizar_triangulo(canto(0, p0), canto(1, p1), canto(2, p2)),
+                uv_para_veio: tri.uvs.map(|_| tri.uv_para_veio),
             });
         }
     }
@@ -170,10 +186,22 @@ pub fn impressao_de_geometria(cena: &Cena) -> String {
                 hasher.update(h);
             }
         }
-        for v in tri.vertices {
-            for coord in v {
+        for canto in tri.cantos {
+            for coord in canto.vertice {
                 hasher.update(coord.to_le_bytes());
             }
+            match canto.uv {
+                None => hasher.update([0u8]),
+                Some([u, v]) => {
+                    hasher.update([1u8]);
+                    hasher.update(u.to_le_bytes());
+                    hasher.update(v.to_le_bytes());
+                }
+            }
+        }
+        match tri.uv_para_veio {
+            None => hasher.update([0u8]),
+            Some(veio) => hasher.update([1u8, u8::from(veio)]),
         }
     }
 
@@ -209,12 +237,28 @@ fn quantizar_milesimos(v: f64) -> i32 {
     if escalado == 0.0 { 0 } else { escalado as i32 }
 }
 
-/// Rotaciona ciclicamente os 3 vértices do triângulo para começar no menor vértice,
-/// preservando a orientação (winding).
-fn canonizar_triangulo(v0: [i64; 3], v1: [i64; 3], v2: [i64; 3]) -> [[i64; 3]; 3] {
-    let r0 = [v0, v1, v2];
-    let r1 = [v1, v2, v0];
-    let r2 = [v2, v0, v1];
+/// Quantiza uma UV em milionésimos (1e-6), evitando `-0` e valores não finitos.
+fn quantizar_uv(uv: [f64; 2]) -> [i64; 2] {
+    let q = |v: f64| {
+        if !v.is_finite() {
+            return 0;
+        }
+        let escalado = (v * 1e6).round();
+        if escalado == 0.0 { 0 } else { escalado as i64 }
+    };
+    [q(uv[0]), q(uv[1])]
+}
+
+/// Rotaciona ciclicamente os 3 cantos do triângulo para começar no menor canto, preservando a
+/// orientação (winding).
+fn canonizar_triangulo(
+    c0: CantoCanonico,
+    c1: CantoCanonico,
+    c2: CantoCanonico,
+) -> [CantoCanonico; 3] {
+    let r0 = [c0, c1, c2];
+    let r1 = [c1, c2, c0];
+    let r2 = [c2, c0, c1];
     r0.min(r1).min(r2)
 }
 

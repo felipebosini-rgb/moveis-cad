@@ -805,6 +805,40 @@ pub(crate) fn area_triangulo(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
     0.5 * (cx * cx + cy * cy + cz * cz).sqrt()
 }
 
+/// Caixa P99 (mm, no mundo) dos vértices visíveis e finitos de uma cena, pela mesma regra do
+/// exame (vértices únicos por posição). O B17 a usa depois das correções, para que a caixa esteja
+/// no mesmo referencial da cena (o laudo guarda a caixa de antes do B07 recentrar).
+pub fn caixa_p99_da_cena(cena: &Cena) -> Option<[f64; 6]> {
+    let mm = cena.mm_por_unidade;
+    if !(mm.is_finite() && mm > 0.0) {
+        return None;
+    }
+    let mut vistos: HashSet<[u64; 3]> = HashSet::new();
+    let (mut xs, mut ys, mut zs) = (Vec::new(), Vec::new(), Vec::new());
+    for no in &cena.nos {
+        if no_esta_oculto(no) {
+            continue;
+        }
+        let Some(malha) = no.malha.and_then(|i| cena.malhas.get(i)) else {
+            continue;
+        };
+        for tri in &malha.triangulos {
+            for p in tri.posicoes {
+                let w = transformar_mm(&no.matriz_global, p, mm);
+                if !ponto_finito(w) {
+                    continue;
+                }
+                if vistos.insert([w[0].to_bits(), w[1].to_bits(), w[2].to_bits()]) {
+                    xs.push(w[0]);
+                    ys.push(w[1]);
+                    zs.push(w[2]);
+                }
+            }
+        }
+    }
+    calcular_caixa_p99(&mut xs, &mut ys, &mut zs)
+}
+
 fn calcular_caixa_p99(xs: &mut [f64], ys: &mut [f64], zs: &mut [f64]) -> Option<[f64; 6]> {
     let n = xs.len();
     if n == 0 {

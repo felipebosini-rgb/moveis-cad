@@ -863,18 +863,18 @@ fn aplicar_filtro_nos(cena: &mut Cena, manter: &[bool]) {
 /// Remove triângulos com vértices muito longe do corpo principal do bloco (`B17`),
 /// mediante confirmação explícita do usuário na importação.
 ///
-/// Usa a mesma caixa P99 e margem (`max(10 × dimensão, 1000 mm)`) do exame `B17`.
-/// Quando `parte_alvo` é `Some`, aplica apenas ao nó indicado; quando `None`, aplica a todos
-/// os nós visíveis. Devolve a cena atualizada e quantos triângulos foram removidos.
+/// `caixa_mm` é a caixa P99 **no referencial desta cena** (ver [`crate::caixa_p99_da_cena`]):
+/// depois do B07 a cena já foi recentrada, e a caixa do laudo (de antes) não serve. Usa a margem
+/// `max(10 × dimensão, 1000 mm)` do exame `B17`. Quando `parte_alvo` é `Some`, aplica apenas ao
+/// nó indicado; quando `None`, aplica a todos os nós visíveis. Devolve a cena atualizada e quantos
+/// triângulos foram removidos.
 pub fn remover_pontos_perdidos_b17(
     cena: &Cena,
-    laudo: &Laudo,
+    caixa_mm: [f64; 6],
     parte_alvo: Option<ParteDaMalha>,
 ) -> (Cena, u64) {
     let mut saida = cena.clone();
-    let Some(caixa) = laudo.resumo.caixa_p99_mm else {
-        return (saida, 0);
-    };
+    let caixa = caixa_mm;
     let dx = (caixa[3] - caixa[0]).abs();
     let dy = (caixa[4] - caixa[1]).abs();
     let dz = (caixa[5] - caixa[2]).abs();

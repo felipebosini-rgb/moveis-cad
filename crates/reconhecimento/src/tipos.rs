@@ -184,8 +184,12 @@ pub struct Aviso {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumoDeCotas {
     pub conferidas: usize,
+    /// Cotas com item reconhecido perto que bate com a medida do modelo.
     pub bateram: usize,
+    /// Cotas com item reconhecido perto cuja medida não bate (os itens viram dúvida).
     pub divergentes: usize,
+    /// Cotas sem nenhum item reconhecido nos seus pontos (nem comparada).
+    pub sem_item: usize,
     pub texto_falso: usize,
 }
 

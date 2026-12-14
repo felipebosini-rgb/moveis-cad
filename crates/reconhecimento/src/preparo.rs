@@ -151,6 +151,8 @@ pub struct CotaExtraida {
     pub ponto13: PontoPlanta,
     pub ponto14: PontoPlanta,
     pub medida_mm: f64,
+    /// Direção da cota no desenho já convertido, em graus (a medida da cota é tomada nela).
+    pub rotacao_graus: f64,
     pub texto_sobrescrito: String,
     pub referencia: ReferenciaEntidade,
 }
@@ -809,10 +811,17 @@ impl<'a> ContextoExtracao<'a> {
                         return;
                     }
                     let medida_mm = c.medida * tf.escala_media();
+                    // A direção da cota passa pela mesma transformação dos pontos (bloco girado).
+                    let rad = c.rotacao.to_radians();
+                    let (ux, uy) = (rad.cos(), rad.sin());
+                    let rotacao_graus = (tf.c * ux + tf.d * uy)
+                        .atan2(tf.a * ux + tf.b * uy)
+                        .to_degrees();
                     self.cotas.push(CotaExtraida {
                         ponto13: p13,
                         ponto14: p14,
                         medida_mm,
+                        rotacao_graus,
                         texto_sobrescrito: limpar_texto_cad(&c.texto),
                         referencia,
                     });

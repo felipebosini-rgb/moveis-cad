@@ -1,8 +1,15 @@
 //! Conferência das cotas lineares e alinhadas do desenho contra a geometria reconhecida
 //! (regra COT-01).
+//!
+//! Cada cota acha os itens reconhecidos cujos extremos ou faces ficam a até 5 mm dos seus
+//! pontos de definição (13 e 14). Três estados: bateu (a medida do modelo, tomada na direção
+//! da cota, bate com o valor que a cota mostra), divergiu (as paredes achadas viram `Duvida`
+//! com o motivo `CotaDoDwgDiferente`) e sem item (nada perto: não é comparada).
+
+use modelo::PontoPlanta;
 
 use crate::preparo::{DesenhoPreparado, extrair_numero_cota};
-use crate::tipos::{Aviso, CodigoAviso, ParedeProposta, ResumoDeCotas};
+use crate::tipos::{Aviso, Certeza, CodigoAviso, CodigoDeMotivo, ParedeProposta, ResumoDeCotas};
 
 const TOL_COTA_MM: f64 = 5.0;
 
@@ -12,54 +19,82 @@ pub struct ResultadoCotas {
     pub avisos: Vec<Aviso>,
 }
 
-/// Executa COT-01 sobre as cotas lineares/alinhadas extraídas do desenho.
-pub fn conferir_cotas(desenho: &DesenhoPreparado, paredes: &[ParedeProposta]) -> ResultadoCotas {
+/// Executa COT-01 sobre as cotas lineares/alinhadas extraídas do desenho. As paredes que uma
+/// cota divergente acha ficam como `Duvida`, com o motivo `CotaDoDwgDiferente`.
+pub fn conferir_cotas(
+    desenho: &DesenhoPreparado,
+    paredes: &mut [ParedeProposta],
+) -> ResultadoCotas {
     let mut resumo = ResumoDeCotas::default();
     let mut avisos = Vec::new();
 
     for cota in &desenho.cotas {
-        let dist_geom = (cota.ponto14.x - cota.ponto13.x).hypot(cota.ponto14.y - cota.ponto13.y);
-        if dist_geom < 10.0 {
+        let (dx, dy) = (
+            cota.ponto14.x - cota.ponto13.x,
+            cota.ponto14.y - cota.ponto13.y,
+        );
+        if dx.hypot(dy) < 10.0 {
             continue;
         }
         resumo.conferidas += 1;
 
-        // 1. Verifica se o texto da cota foi sobrescrito manualmente com número diferente da geometria
-        let texto = cota.texto_sobrescrito.trim();
-        let tem_sobrescrita = !texto.is_empty() && !texto.contains("<>");
-        if tem_sobrescrita && let Some(num_bruto) = extrair_numero_cota(texto) {
-            let valor_mm = converter_cota_para_mm(num_bruto, dist_geom, desenho.unidade_usada);
-            if (valor_mm - dist_geom).abs() > TOL_COTA_MM {
-                resumo.texto_falso += 1;
-                continue;
-            }
-        }
+        // Medida tomada na direção da cota (não na reta entre as pontas).
+        let rad = cota.rotacao_graus.to_radians();
+        let (ux, uy) = (rad.cos(), rad.sin());
+        let medida_dir = (dx * ux + dy * uy).abs();
 
-        // 2. Se a medida armazenada no DXF/DWG difere da distância geométrica > 5 mm
-        if cota.medida_mm > 1.0 && (cota.medida_mm - dist_geom).abs() > TOL_COTA_MM {
-            resumo.divergentes += 1;
+        // 1. Texto sobrescrito que não bate com a própria geometria da cota: o desenho está fora
+        // de escala ali. Não entra na comparação com o modelo.
+        let texto = cota.texto_sobrescrito.trim();
+        let valor_escrito = if !texto.is_empty() && !texto.contains("<>") {
+            extrair_numero_cota(texto)
+                .map(|num| converter_cota_para_mm(num, medida_dir, desenho.unidade_usada))
+        } else {
+            None
+        };
+        if let Some(v) = valor_escrito
+            && (v - medida_dir).abs() > TOL_COTA_MM
+        {
+            resumo.texto_falso += 1;
             continue;
         }
 
-        // 3. Confere com paredes paralelas próximas cujas pontas casem com ponto13/ponto14
-        let mut divergiu_parede = false;
-        for p in paredes {
-            let len_p = (p.fim.x - p.inicio.x).hypot(p.fim.y - p.inicio.y);
-            let d1 = (cota.ponto13.x - p.inicio.x).hypot(cota.ponto13.y - p.inicio.y);
-            let d2 = (cota.ponto14.x - p.fim.x).hypot(cota.ponto14.y - p.fim.y);
-            let d1_inv = (cota.ponto13.x - p.fim.x).hypot(cota.ponto13.y - p.fim.y);
-            let d2_inv = (cota.ponto14.x - p.inicio.x).hypot(cota.ponto14.y - p.inicio.y);
-            let casa_pontas = (d1 <= 25.0 && d2 <= 25.0) || (d1_inv <= 25.0 && d2_inv <= 25.0);
-            if casa_pontas && (len_p - dist_geom).abs() > TOL_COTA_MM {
-                divergiu_parede = true;
-                break;
-            }
+        // 2. Paredes com um extremo (eixo ou face) a até 5 mm de cada ponta da cota.
+        let casadas: Vec<(usize, f64)> = paredes
+            .iter()
+            .enumerate()
+            .filter_map(|(k, p)| {
+                medida_no_modelo(p, cota.ponto13, cota.ponto14, ux, uy).map(|m| (k, m))
+            })
+            .collect();
+        if casadas.is_empty() {
+            resumo.sem_item += 1;
+            continue;
         }
 
-        if divergiu_parede {
-            resumo.divergentes += 1;
+        // 3. O valor que a cota mostra: o texto escrito, senão a medida da cota, senão a geometria.
+        let mostrado = valor_escrito.unwrap_or(if cota.medida_mm > 1.0 {
+            cota.medida_mm
         } else {
+            medida_dir
+        });
+
+        let divergentes: Vec<usize> = casadas
+            .iter()
+            .filter(|(_, m)| (m - mostrado).abs() > TOL_COTA_MM)
+            .map(|(k, _)| *k)
+            .collect();
+        if divergentes.is_empty() {
             resumo.bateram += 1;
+        } else {
+            resumo.divergentes += 1;
+            for k in divergentes {
+                let p = &mut paredes[k];
+                p.certeza = Certeza::Duvida;
+                if !p.motivos.contains(&CodigoDeMotivo::CotaDoDwgDiferente) {
+                    p.motivos.push(CodigoDeMotivo::CotaDoDwgDiferente);
+                }
+            }
         }
     }
 
@@ -78,7 +113,7 @@ pub fn conferir_cotas(desenho: &DesenhoPreparado, paredes: &[ParedeProposta]) ->
         avisos.push(Aviso {
             codigo: CodigoAviso::CotaDoDwgDiferente,
             mensagem: format!(
-                "{} cotas do desenho divergem da geometria reconhecida em mais de 5 mm",
+                "{} cotas do desenho divergem dos itens reconhecidos em mais de 5 mm",
                 resumo.divergentes
             ),
             contagem: Some(resumo.divergentes),
@@ -87,6 +122,40 @@ pub fn conferir_cotas(desenho: &DesenhoPreparado, paredes: &[ParedeProposta]) ->
     }
 
     ResultadoCotas { resumo, avisos }
+}
+
+/// Se a parede tem um extremo (eixo ou face) a até 5 mm de uma ponta da cota e outro a até 5 mm
+/// da outra, devolve a distância entre os dois, medida na direção da cota.
+fn medida_no_modelo(
+    p: &ParedeProposta,
+    ponto13: PontoPlanta,
+    ponto14: PontoPlanta,
+    ux: f64,
+    uy: f64,
+) -> Option<f64> {
+    let (wx, wy) = (p.fim.x - p.inicio.x, p.fim.y - p.inicio.y);
+    let comprimento = wx.hypot(wy);
+    if comprimento < 1e-9 {
+        return None;
+    }
+    let (nx, ny) = (-wy / comprimento, wx / comprimento);
+    let h = 0.5 * p.espessura;
+    let extremos = [
+        p.inicio,
+        p.fim,
+        PontoPlanta::novo(p.inicio.x + nx * h, p.inicio.y + ny * h),
+        PontoPlanta::novo(p.inicio.x - nx * h, p.inicio.y - ny * h),
+        PontoPlanta::novo(p.fim.x + nx * h, p.fim.y + ny * h),
+        PontoPlanta::novo(p.fim.x - nx * h, p.fim.y - ny * h),
+    ];
+    let perto =
+        |alvo: PontoPlanta, q: &PontoPlanta| (alvo.x - q.x).hypot(alvo.y - q.y) <= TOL_COTA_MM;
+    let do_ponto = |alvo: PontoPlanta| extremos.iter().find(|q| perto(alvo, q)).copied();
+    let (q13, q14) = match (do_ponto(ponto13), do_ponto(ponto14)) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return None,
+    };
+    Some(((q14.x - q13.x) * ux + (q14.y - q13.y) * uy).abs())
 }
 
 fn converter_cota_para_mm(valor: f64, dist_geom_mm: f64, unidade_usada: f64) -> f64 {

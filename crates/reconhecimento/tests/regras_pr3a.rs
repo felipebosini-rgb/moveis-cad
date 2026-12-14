@@ -321,3 +321,68 @@ fn texto_em(camada: &str, x: f64, y: f64, v: &str) -> modelo::Entidade2D {
         },
     )
 }
+
+fn cota_em(x1: f64, y1: f64, x2: f64, y2: f64, medida: f64, rotacao: f64) -> Entidade2D {
+    Entidade2D::com_propriedades(
+        Forma2D::Cota(modelo::Cota {
+            tipo: modelo::TipoCota::Linear,
+            ponto13: Vetor3D::novo(x1, y1, 0.0),
+            ponto14: Vetor3D::novo(x2, y2, 0.0),
+            medida,
+            rotacao,
+            ..modelo::Cota::default()
+        }),
+        props("COTAS"),
+    )
+}
+
+/// I7: cota sem nenhum item perto (nem extremos nem faces) não conta como "bateu": conta como
+/// "sem item".
+#[test]
+fn i7_cota_sem_item_nao_conta_como_bateu() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 3000.0, 0.0, 150.0);
+    d.modelo
+        .push(cota_em(100_000.0, 0.0, 103_000.0, 0.0, 3000.0, 0.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.resumo_cotas.conferidas, 1);
+    assert_eq!(prop.resumo_cotas.bateram, 0);
+    assert_eq!(prop.resumo_cotas.sem_item, 1);
+}
+
+/// I7: a cota é medida na sua direção. Parede de 300 mm de (0,0) a (5000,0), cota horizontal
+/// (rotação 0) de 5000 ligando a face de cima a face de baixo (pontas em y = +150 e -150). A
+/// distância euclidiana (5002,25) tiraria a diferença da cota; a medida na direção dela é 5000.
+#[test]
+fn i7_cota_medida_na_direcao_da_cota() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 5000.0, 0.0, 300.0);
+    d.modelo
+        .push(cota_em(0.0, 150.0, 5000.0, -150.0, 5000.0, 0.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.resumo_cotas.bateram, 1, "{:?}", prop.resumo_cotas);
+    assert_eq!(prop.resumo_cotas.divergentes, 0);
+    // A parede fica de fora de Duvida por cota (a espessura de 300 mm é outra regra).
+    assert!(prop.paredes.iter().all(|p| {
+        !p.motivos
+            .contains(&reconhecimento::CodigoDeMotivo::CotaDoDwgDiferente)
+    }));
+}
+
+/// I7: cota nas faces da parede (não nos eixos) que diverge do modelo: a parede vira Duvida com
+/// o motivo CotaDoDwgDiferente.
+#[test]
+fn i7_cota_nas_faces_divergente_marca_a_parede() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 3000.0, 0.0, 150.0);
+    // Pontas nas faces (y = -75), medida escrita 3050 contra 3000 do modelo.
+    d.modelo
+        .push(cota_em(0.0, -75.0, 3000.0, -75.0, 3050.0, 0.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.resumo_cotas.divergentes, 1, "{:?}", prop.resumo_cotas);
+    assert!(prop.paredes.iter().any(|p| {
+        p.certeza == reconhecimento::Certeza::Duvida
+            && p.motivos
+                .contains(&reconhecimento::CodigoDeMotivo::CotaDoDwgDiferente)
+    }));
+}

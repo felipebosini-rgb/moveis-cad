@@ -193,6 +193,10 @@ fn montar_todas(
         bordas_das_janelas: false,
         ..OpcoesDaPrancha::default()
     };
+    // R7: as pranchas do caderno saem com o selo da exportação (CONFERIR enquanto houver pendência),
+    // como em `exportar_pdf_caderno`. A cópia é só desta exportação; o carimbo gravado não muda.
+    let copia = cad2d::caderno::projeto_com_selo_da_exportacao(projeto, ids);
+    let projeto: &Projeto = copia.as_ref().unwrap_or(projeto);
     let mut montadas = Vec::new();
     for &id in ids {
         let Some(p) = projeto.obter(id) else { continue };
@@ -588,6 +592,82 @@ pub fn comando_de_abrir(sistema: SistemaDeAbrir, caminho: &Path) -> Result<Coman
 mod testes {
     use super::*;
     use std::path::PathBuf;
+
+    /// R7 (revisão do PR 130): o PDF do editor recalcula o selo CONFERIR das pranchas do caderno,
+    /// como `exportar_pdf_caderno`. Prancha gerada sem pendência; depois aparece uma pendência (cobertura
+    /// sem caimento): a exportação tem de sair com CONFERIR, sem o carimbo gravado.
+    #[test]
+    fn r7_pdf_do_editor_recalcula_o_selo_conferir_do_caderno() {
+        use cad2d::caderno::{OpcoesDoCaderno, aplicar, gerar};
+        use cad2d::exibicao::FormaPrimitiva;
+        use cad2d::prancha::{IdentidadeDoProjeto, VersaoDoModelo};
+        use modelo::{Agua, Cobertura, Fase, Nivel, PontoPlanta};
+        let mut projeto = Projeto::novo("R7");
+        projeto
+            .transacao("nível", |tx| {
+                tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                Ok(())
+            })
+            .expect("nível");
+        let plano = gerar(&projeto, &OpcoesDoCaderno::default());
+        let res = aplicar(&mut projeto, &plano).expect("aplicar caderno");
+        let nivel = projeto.niveis().iter().next().map(|(id, _)| id).unwrap();
+        projeto
+            .transacao("cobertura sem caimento", |tx| {
+                tx.inserir(Cobertura {
+                    nivel,
+                    contorno: vec![
+                        PontoPlanta::novo(0.0, 0.0),
+                        PontoPlanta::novo(4000.0, 0.0),
+                        PontoPlanta::novo(4000.0, 3000.0),
+                        PontoPlanta::novo(0.0, 3000.0),
+                    ],
+                    aguas: vec![Agua {
+                        aresta_baixa: (0, 1),
+                        caimento: None,
+                    }],
+                    beiral: 0.0,
+                    platibanda: None,
+                    material: None,
+                    acabamento: String::new(),
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                Ok(())
+            })
+            .expect("cobertura");
+        let versao = VersaoDoModelo {
+            projeto: IdentidadeDoProjeto::de_numero(1),
+            numero: 1,
+        };
+        let mut cache = CacheDeVistas::novo();
+        let mut avisos = Vec::new();
+        let montadas = montar_todas(
+            &projeto,
+            &res.pranchas_criadas,
+            versao,
+            &mut cache,
+            &[],
+            "2026-12-14",
+            &mut avisos,
+        )
+        .expect("montar pranchas");
+        let conferir = montadas.iter().any(|m| {
+            m.exibicao.exibicao.primitivas.iter().any(
+                |p| matches!(&p.forma, FormaPrimitiva::Texto(t) if t.texto.contains("CONFERIR")),
+            )
+        });
+        assert!(
+            conferir,
+            "a exportação do editor não mostra CONFERIR com a pendência aberta"
+        );
+    }
 
     #[test]
     fn nomes_de_arquivo_seguros() {

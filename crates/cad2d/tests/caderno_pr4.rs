@@ -682,6 +682,90 @@ fn i3_fachada_usa_o_nivel_proprio_da_parede() {
     );
 }
 
+/// R7 (revisão do PR 130): com pendência aberta, o selo da exportação mostra CONFERIR mesmo quando a
+/// pessoa digitou outra FASE e preencheu as OBSERVACOES (antes, saía sem CONFERIR). O que foi digitado
+/// fica dentro do campo.
+#[test]
+fn r7_selo_com_pendencia_mostra_conferir_mesmo_com_fase_e_observacoes_digitadas() {
+    use cad2d::caderno::{
+        CAMPO_FASE_CADERNO, CARIMBO_PENDENCIA, pendencias, selo_da_prancha_na_exportacao,
+    };
+    use modelo::{Agua, Cobertura, Fase, Nivel, Prancha};
+    let mut projeto = Projeto::novo("R7");
+    let nivel = projeto
+        .transacao("nível", |tx| {
+            Ok(tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            }))
+        })
+        .expect("nível")
+        .0;
+    projeto
+        .transacao("cobertura sem caimento", |tx| {
+            tx.inserir(Cobertura {
+                nivel,
+                contorno: vec![
+                    PontoPlanta::novo(0.0, 0.0),
+                    PontoPlanta::novo(4000.0, 0.0),
+                    PontoPlanta::novo(4000.0, 3000.0),
+                    PontoPlanta::novo(0.0, 3000.0),
+                ],
+                aguas: vec![Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: None,
+                }],
+                beiral: 0.0,
+                platibanda: None,
+                material: None,
+                acabamento: String::new(),
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .expect("cobertura");
+    assert!(!pendencias(&projeto).is_empty());
+    let res = gerar_e_aplicar(&mut projeto, &OpcoesDoCaderno::default());
+    let id_pr = res.pranchas_criadas[0];
+    projeto
+        .transacao("pessoa digita FASE e OBSERVACOES", |tx| {
+            tx.alterar(id_pr, |p: &mut Prancha| {
+                p.carimbo
+                    .campos
+                    .insert(CAMPO_FASE_CADERNO.to_owned(), "Anteprojeto".to_owned());
+                p.carimbo.campos.insert(
+                    "OBSERVACOES".to_owned(),
+                    "revisar a cota da janela".to_owned(),
+                );
+            })
+        })
+        .expect("alterar prancha");
+    let selo = selo_da_prancha_na_exportacao(&projeto, id_pr).expect("selo");
+    let mostra = |campo: &str| {
+        selo.campos
+            .get(campo)
+            .is_some_and(|v| v.contains(CARIMBO_PENDENCIA))
+    };
+    assert!(
+        mostra("OBSERVACOES") || mostra(CAMPO_FASE_CADERNO),
+        "com pendência aberta, o selo tem de mostrar CONFERIR: {:?}",
+        selo.campos
+    );
+    assert_eq!(
+        selo.campos.get("OBSERVACOES").map(String::as_str),
+        Some("CONFERIR - revisar a cota da janela"),
+        "o que a pessoa escreveu fica dentro do campo"
+    );
+    assert_eq!(
+        selo.campos.get(CAMPO_FASE_CADERNO).map(String::as_str),
+        Some("Anteprojeto")
+    );
+}
+
 /// A10: o selo CONFERIR é recalculado na exportação. Se a pendência aparece depois da geração,
 /// a exportação já mostra CONFERIR, mesmo que a prancha tenha sido gerada sem pendência.
 #[test]

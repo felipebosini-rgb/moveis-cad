@@ -428,9 +428,28 @@ fn selo_da_exportacao(carimbo: &Carimbo, com_pendencia: bool) -> Carimbo {
             c.campos
                 .insert(CAMPO_FASE_CADERNO.to_owned(), CARIMBO_PENDENCIA.to_owned());
         }
-        c.campos
-            .entry("OBSERVACOES".to_owned())
-            .or_insert_with(|| CARIMBO_PENDENCIA.to_owned());
+        let vazia = c
+            .campos
+            .get("OBSERVACOES")
+            .is_none_or(|o| o.trim().is_empty());
+        if vazia {
+            c.campos
+                .insert("OBSERVACOES".to_owned(), CARIMBO_PENDENCIA.to_owned());
+        }
+        // A FASE foi digitada e as observações também: o CONFERIR vai à frente das observações, só
+        // na cópia da exportação (o que a pessoa escreveu fica).
+        let mostra = |campo: &str| {
+            c.campos
+                .get(campo)
+                .is_some_and(|v| v.contains(CARIMBO_PENDENCIA))
+        };
+        if !mostra(CAMPO_FASE_CADERNO) && !mostra("OBSERVACOES") {
+            let obs = c.campos.get("OBSERVACOES").cloned().unwrap_or_default();
+            c.campos.insert(
+                "OBSERVACOES".to_owned(),
+                format!("{CARIMBO_PENDENCIA} - {obs}"),
+            );
+        }
     } else {
         if fase.as_deref() == Some(CARIMBO_PENDENCIA) {
             c.campos.insert(
@@ -479,6 +498,29 @@ fn projeto_com_selo(
         })
         .ok()?;
     Some(copia)
+}
+
+/// Cópia do projeto com o selo da exportação nas pranchas do caderno entre `pranchas` (as que têm
+/// `ORIGEM_CADERNO`; as feitas à mão ficam como estão). É o que `exportar_pdf_caderno` faz, para o PDF
+/// do editor (R7). `None` se não há prancha do caderno ou a cópia falha: quem chama segue com o
+/// projeto como está.
+pub fn projeto_com_selo_da_exportacao(
+    projeto: &Projeto,
+    pranchas: &[Id<Prancha>],
+) -> Option<Projeto> {
+    let do_caderno: Vec<Id<Prancha>> = pranchas
+        .iter()
+        .copied()
+        .filter(|id| {
+            projeto
+                .obter(*id)
+                .is_some_and(|p| p.carimbo.campos.contains_key(CAMPO_ORIGEM_CADERNO))
+        })
+        .collect();
+    if do_caderno.is_empty() {
+        return None;
+    }
+    projeto_com_selo(projeto, &do_caderno, !pendencias(projeto).is_empty())
 }
 
 /// Exporta o caderno em PDF vetorial.

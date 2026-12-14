@@ -212,7 +212,12 @@ pub(crate) fn desenhar_pontos_na_planta(
     }
 }
 
-/// Desenha os pontos apoiados na parede da elevação, com cota de altura em cm ou `A DEFINIR`.
+/// Altura, em mm, da faixa abaixo do piso onde saem os pontos sem altura na elevação (B4). Não é
+/// uma medida: é só um lugar fora da parede para o símbolo e o rótulo "A DEFINIR".
+const FAIXA_A_DEFINIR_MM: f64 = -500.0;
+
+/// Desenha os pontos apoiados na parede da elevação, com cota de altura em cm ou `A DEFINIR`. Ponto
+/// sem altura não ganha cota inventada: vai para a faixa abaixo do piso (B4).
 pub(crate) fn desenhar_pontos_na_elevacao(
     c: &mut Construtor<'_>,
     projeto: &Projeto,
@@ -232,7 +237,10 @@ pub(crate) fn desenhar_pontos_na_elevacao(
             continue;
         }
         let x = h(posicao);
-        let z = ponto.altura.unwrap_or(1100.0);
+        let z = match ponto.altura {
+            Some(mm) if mm.is_finite() => mm,
+            _ => FAIXA_A_DEFINIR_MM,
+        };
         desenhar_simbolo(c, id.uuid(), ponto, (x, z), (0.0, 1.0));
     }
 }

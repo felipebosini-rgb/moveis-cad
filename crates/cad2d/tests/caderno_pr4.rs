@@ -9,9 +9,10 @@ use cad2d::caderno::{
 };
 use cad2d::prancha::gerar_documentos_da_vista;
 use cad2d::vistas::LimitesDaVista;
+use cad2d::vistas::{Olhar, ParametrosVista, gerar_elevacao};
 use modelo::{
-    DetalheDaEsquadria, Documento2D, DonoDesenho, Forma2D, PontoPlanta, Projeto, TipoAbertura,
-    TipoDeFolha, Vetor3D,
+    ApoioDoPonto, DetalheDaEsquadria, Documento2D, DonoDesenho, Fase, Forma2D, PontoPlanta,
+    Projeto, TipoAbertura, TipoDeFolha, TipoDePonto, Vetor3D,
 };
 
 /// Caixa `[xmin, ymin, xmax, ymax]` (mm do modelo) das linhas e polilinhas de um documento.
@@ -801,5 +802,78 @@ fn b6_rotulo_do_comodo_so_troca_ponto_dos_numeros() {
     assert!(
         textos.iter().any(|t| t.contains("m² | N.A. ±0,00)")),
         "o número da área usa vírgula e o nível sai como antes: {textos:?}"
+    );
+}
+
+/// B4: ponto sem altura não aparece a 1100 mm na elevação. Ele vai para uma faixa abaixo do piso,
+/// com o rótulo "A DEFINIR"; com altura, segue na cota que o usuário deu.
+#[test]
+fn b4_ponto_sem_altura_nao_vai_a_1100_na_elevacao() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let parede = casa
+        .projeto
+        .paredes()
+        .iter()
+        .find(|(_, p)| p.altura == 3000.0)
+        .map(|(id, _)| id)
+        .expect("a casa tem parede do térreo");
+    casa.projeto
+        .transacao("pontos com e sem altura", |tx| {
+            let apoio = |posicao: f64| ApoioDoPonto::Parede {
+                parede,
+                posicao,
+                lado_referencia: true,
+            };
+            tx.inserir(modelo::Ponto {
+                tipo: TipoDePonto::TomadaBaixa,
+                apoio: apoio(800.0),
+                altura: None,
+                circuito: None,
+                observacao: String::new(),
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            tx.inserir(modelo::Ponto {
+                tipo: TipoDePonto::Interruptor,
+                apoio: apoio(1600.0),
+                altura: Some(1100.0),
+                circuito: None,
+                observacao: String::new(),
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            Ok(())
+        })
+        .expect("inserir pontos");
+
+    let vista = gerar_elevacao(
+        &casa.projeto,
+        parede,
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
+    let rotulos: Vec<(f64, String)> = vista
+        .documento
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) => Some((t.posicao.y, t.valor.clone())),
+            _ => None,
+        })
+        .collect();
+    let a_definir: Vec<&(f64, String)> = rotulos
+        .iter()
+        .filter(|(_, v)| v.contains("A DEFINIR"))
+        .collect();
+    assert_eq!(a_definir.len(), 1, "um rótulo A DEFINIR: {rotulos:?}");
+    assert!(
+        a_definir[0].0 < 0.0,
+        "o ponto sem altura fica abaixo do piso, não a 1100 mm: {rotulos:?}"
+    );
+    assert!(
+        rotulos
+            .iter()
+            .any(|(y, v)| v.contains("h=110cm") && (*y - 1100.0).abs() < 300.0), // o rótulo fica acima do símbolo (cerca de 240 mm a 1:50)
+        "o ponto com altura segue na cota dele: {rotulos:?}"
     );
 }

@@ -364,6 +364,14 @@ pub fn salvar_perfil(app: &Janela, e: &mut Estado) {
     espelhar(app, e);
 }
 
+/// B1/N6: mensagem das escadas que a aplicação não leva e voltaram a dúvida. Diz os motivos da
+/// recusa e o nome do botão que as descarta.
+fn mensagem_das_escadas_devolvidas(quantidade: usize) -> String {
+    format!(
+        "{quantidade} escada(s) que a aplicação não leva (sem nível de chegada válido, sem subir ou fora das faixas) voltaram a dúvida (amarelo). Descarte-as para aplicar o resto."
+    )
+}
+
 /// Aplica os itens aceitos em uma única transação no projeto. Se houver dúvidas pendentes, pede
 /// confirmação explícita antes de aplicar deixando-as de fora.
 pub fn aplicar(app: &Janela, e: &mut Estado) {
@@ -375,10 +383,7 @@ pub fn aplicar(app: &Janela, e: &mut Estado) {
     let devolvidas = tela.conferencia.devolver_escadas_recusadas_a_duvida();
     if !devolvidas.is_empty() {
         tela.aguardando_confirmacao_duvidas = false;
-        tela.mensagem = format!(
-            "{} escada(s) sem nível de chegada válido voltaram a dúvida (amarelo). Rejeite-as para aplicar o resto.",
-            devolvidas.len()
-        );
+        tela.mensagem = mensagem_das_escadas_devolvidas(devolvidas.len());
         espelhar(app, e);
         return;
     }
@@ -1464,5 +1469,19 @@ mod testes {
 
         let ordem_ruim = ["Piso 1".to_string(), "um".to_string(), String::new()];
         assert!(aplicar_edicao(&mut conf, sel, &ordem_ruim).is_err());
+    }
+
+    /// N6: a mensagem nomeia o botão que existe na tela ("Descartar") e diz os motivos da recusa.
+    #[test]
+    fn n6_mensagem_das_escadas_devolvidas_nomeia_o_botao_descartar() {
+        let msg = super::mensagem_das_escadas_devolvidas(2);
+        assert!(msg.contains("2 escada(s)"), "{msg}");
+        assert!(msg.contains("Descarte-as"), "o botão é Descartar: {msg}");
+        assert!(!msg.contains("Rejeite"), "não existe botão Rejeitar: {msg}");
+        assert!(
+            msg.contains("sem subir"),
+            "a recusa também vem de não subir: {msg}"
+        );
+        assert!(msg.contains("fora das faixas"), "{msg}");
     }
 }

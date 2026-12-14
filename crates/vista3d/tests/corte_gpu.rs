@@ -207,3 +207,21 @@ fn so_arestas_com_plano_abaixo_nao_desenha_nada_do_objeto() {
     );
     assert!(ids.iter().all(|&id| id == 0));
 }
+
+#[test]
+fn raio_x_com_corte_nao_pinta_tampa_na_cena_inteira() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    r.definir_cena(cena_caixa(), [0.0; 3]);
+    let (cor, _) = quadro(
+        &mut r,
+        ModoVista::RaioX,
+        Some(PlanoDeCorte::horizontal(0.0)),
+    );
+    let tampas = cor
+        .dados
+        .chunks_exact(4)
+        .filter(|p| perto_da_tampa([p[0], p[1], p[2]]))
+        .count();
+    assert_eq!(tampas, 0, "no Raio X a tampa não se aplica");
+}

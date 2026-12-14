@@ -39,7 +39,8 @@ struct Globais {
 
 // Verdadeiro se o ponto (relativo à origem) está do lado retirado do plano de corte.
 fn cortado(p: vec3<f32>) -> bool {
-    return g.corte_tampa.w > 0.5 && dot(g.corte.xyz, p) < g.corte.w;
+    // Uma folga de 1 µm (em mm) para que a face exatamente na cota fique inteira, sem pontilhar.
+    return g.corte_tampa.w > 0.5 && dot(g.corte.xyz, p) < g.corte.w - 0.001;
 }
 
 struct EntradaMalha {
@@ -139,7 +140,8 @@ fn fs_cor(s: SaidaMalha) -> @location(0) vec4<f32> {
     // Sem corte, as faces de trás seguem como antes (duas faces, normal virada para o olho).
     let de_tras = dot(n, para_olho) < 0.0;
     let alfa_tampa = select(1.0, 0.18, g.modo.x == 2u);
-    if (g.corte_tampa.w > 0.5 && de_tras) {
+    // No Raio X as faces são translúcidas e a tampa não se aplica (pintaria a cena inteira).
+    if (g.corte_tampa.w > 0.5 && de_tras && g.modo.x != 2u) {
         return vec4<f32>(g.corte_tampa.rgb, alfa_tampa);
     }
     // Duas faces: a normal sempre olha para a câmera.
@@ -218,7 +220,8 @@ fn vs_linha_instanciada(e: EntradaLinha, inst: EntradaInstancia) -> SaidaLinha {
 
 @fragment
 fn fs_linha(s: SaidaLinha) -> @location(0) vec4<f32> {
-    if (cortado(s.rel)) {
+    // Só as arestas do modelo somem com o corte; as anotações (guias, fita, cruz) continuam.
+    if (s.cor_face.a > 0.5 && cortado(s.rel)) {
         discard;
     }
     if (g.modo.x == 4u && s.cor_face.a > 0.5) {

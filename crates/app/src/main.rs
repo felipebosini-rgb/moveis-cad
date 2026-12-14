@@ -2080,7 +2080,8 @@ fn main() {
         redesenhar(&app, e);
     });
     ligar!(on_definir_altura_corte, |app, e, texto| {
-        // Vírgula ou ponto; um valor que não é número volta o campo ao valor guardado.
+        // Vírgula ou ponto. Um valor que não é número é ignorado e o plano fica na cota anterior
+        // (o campo mantém o texto digitado até a próxima atualização).
         let mm = texto.trim().replace(',', ".").parse::<f64>().ok();
         if let Some(mm) = mm {
             e.projeto.sessao.definir_altura_corte_3d(mm);

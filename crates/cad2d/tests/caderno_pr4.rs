@@ -145,3 +145,171 @@ fn a1_projeto_longe_da_origem_tambem_enquadra() {
     let problemas = janelas_que_nao_enquadram(&projeto, &res.pranchas_criadas);
     assert!(problemas.is_empty(), "{problemas:#?}");
 }
+
+/// Gera o plano do caderno e o aplica (a geração e a regeneração do usuário).
+fn gerar_e_aplicar(
+    projeto: &mut Projeto,
+    op: &OpcoesDoCaderno,
+) -> cad2d::caderno::ResultadoAplicacao {
+    let plano = gerar(projeto, op);
+    aplicar(projeto, &plano).expect("aplicar")
+}
+
+/// Id do desenho (folhas e entidades) de uma prancha.
+fn desenho_da_prancha(
+    projeto: &Projeto,
+    id_pr: modelo::Id<modelo::Prancha>,
+) -> modelo::Id<modelo::Desenho2D> {
+    projeto
+        .desenhos()
+        .iter()
+        .find(|(_, d)| d.dono == DonoDesenho::Prancha { prancha: id_pr })
+        .map(|(id, _)| id)
+        .expect("desenho da prancha")
+}
+
+fn texto_no_papel(valor: &str, id: modelo::Id<modelo::Entidade2D>) -> modelo::Entidade2D {
+    modelo::Entidade2D {
+        id,
+        comuns: modelo::Propriedades::default(),
+        forma: Forma2D::Texto(modelo::Texto {
+            posicao: Vetor3D::novo(100.0, 100.0, 0.0),
+            valor: valor.into(),
+            altura: 3.0,
+            ..modelo::Texto::default()
+        }),
+    }
+}
+
+fn existe_texto(projeto: &Projeto, id: modelo::Id<modelo::Entidade2D>) -> bool {
+    projeto.desenhos().iter().any(|(_, d)| {
+        d.documento
+            .folhas
+            .iter()
+            .any(|f| f.entidades.iter().any(|e| e.id == id))
+            || d.documento.modelo.iter().any(|e| e.id == id)
+    })
+}
+
+fn origem_da_prancha(projeto: &Projeto, id_pr: modelo::Id<modelo::Prancha>) -> Option<String> {
+    projeto.obter(id_pr).and_then(|p| {
+        p.carimbo
+            .campos
+            .get(cad2d::caderno::CAMPO_ORIGEM_CADERNO)
+            .cloned()
+    })
+}
+
+/// A2: uma anotação do usuário numa prancha gerada não some ao regenerar. A prancha vira
+/// "editado", é preservada e a geração nova vai para outro número.
+#[test]
+fn a2_anotacao_do_usuario_na_prancha_gerada_sobrevive_a_regeneracao() {
+    use cad2d::caderno::ETIQUETA_EDITADO;
+    let mut casa = casa_d7::montar_casa_d7();
+    let op = OpcoesDoCaderno::default();
+    let res1 = gerar_e_aplicar(&mut casa.projeto, &op);
+    let id_pr = res1.pranchas_criadas[0];
+    let numero_antigo = casa.projeto.obter(id_pr).unwrap().numero;
+    let id_des = desenho_da_prancha(&casa.projeto, id_pr);
+    let id_txt = modelo::Id::novo();
+    casa.projeto
+        .transacao("usuário anota", |tx| {
+            tx.alterar(id_des, |d| {
+                d.documento.folhas[0]
+                    .entidades
+                    .push(texto_no_papel("NOTA DO USUARIO", id_txt));
+            })
+        })
+        .expect("anotar");
+
+    let res2 = gerar_e_aplicar(&mut casa.projeto, &op);
+
+    assert!(
+        existe_texto(&casa.projeto, id_txt),
+        "a anotação sumiu ao regenerar"
+    );
+    assert!(res2.pranchas_preservadas.contains(&id_pr));
+    assert_eq!(
+        origem_da_prancha(&casa.projeto, id_pr).as_deref(),
+        Some(ETIQUETA_EDITADO)
+    );
+    for nova in &res2.pranchas_criadas {
+        assert_ne!(
+            casa.projeto.obter(*nova).unwrap().numero,
+            numero_antigo,
+            "número repetido"
+        );
+    }
+}
+
+/// A2: uma mudança só no carimbo de uma prancha gerada também a torna "editado".
+#[test]
+fn a2_carimbo_mudado_na_prancha_gerada_e_preservado() {
+    use cad2d::caderno::ETIQUETA_EDITADO;
+    let mut casa = casa_d7::montar_casa_d7();
+    let op = OpcoesDoCaderno::default();
+    let res1 = gerar_e_aplicar(&mut casa.projeto, &op);
+    let id_pr = res1.pranchas_criadas[0];
+    casa.projeto
+        .transacao("editar carimbo", |tx| {
+            tx.alterar(id_pr, |p| {
+                p.carimbo.campos.insert("DESENHISTA".into(), "Ana".into());
+            })
+        })
+        .expect("editar carimbo");
+
+    let res2 = gerar_e_aplicar(&mut casa.projeto, &op);
+
+    assert!(res2.pranchas_preservadas.contains(&id_pr));
+    assert_eq!(
+        origem_da_prancha(&casa.projeto, id_pr).as_deref(),
+        Some(ETIQUETA_EDITADO)
+    );
+}
+
+/// A2: sem nenhuma edição, regenerar troca as pranchas automáticas e não duplica nada.
+#[test]
+fn a2_sem_edicao_regenerar_nao_duplica_pranchas() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let op = OpcoesDoCaderno::default();
+    let res1 = gerar_e_aplicar(&mut casa.projeto, &op);
+    let quantas = casa.projeto.pranchas().len();
+    let res2 = gerar_e_aplicar(&mut casa.projeto, &op);
+    assert!(res2.pranchas_preservadas.is_empty());
+    assert_eq!(casa.projeto.pranchas().len(), quantas);
+    assert_eq!(res1.pranchas_criadas.len(), res2.pranchas_criadas.len());
+}
+
+/// A3: com desenho livre numa vista gerada, a regeneração não é recusada: a vista e a prancha
+/// que a mostra são preservadas, com a anotação.
+#[test]
+fn a3_desenho_livre_na_vista_gerada_nao_trava_e_preserva_a_prancha() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let op = OpcoesDoCaderno::default();
+    let res1 = gerar_e_aplicar(&mut casa.projeto, &op);
+    let id_v = res1.vistas_criadas[0];
+    let id_pr = res1.pranchas_criadas[0];
+    let id_txt = modelo::Id::novo();
+    casa.projeto
+        .transacao("anotar vista", |tx| {
+            let d = tx.garantir_desenho_da_vista(id_v)?;
+            tx.alterar(d, |des| {
+                des.documento
+                    .modelo
+                    .push(texto_no_papel("NOTA NA VISTA", id_txt));
+            })
+        })
+        .expect("anotar a vista");
+
+    let res2 = gerar_e_aplicar(&mut casa.projeto, &op);
+
+    assert!(
+        existe_texto(&casa.projeto, id_txt),
+        "a anotação da vista sumiu"
+    );
+    assert!(
+        casa.projeto.obter(id_v).is_some(),
+        "a vista anotada foi apagada"
+    );
+    assert!(res2.pranchas_preservadas.contains(&id_pr));
+}

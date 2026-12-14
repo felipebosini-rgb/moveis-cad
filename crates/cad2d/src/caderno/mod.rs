@@ -18,7 +18,7 @@ use modelo::{
     ETIQUETA_A_DEFINIR_PEITORIL, Entidade2D, EscalaDaVista, EscopoDaVista, Folha, Forma2D,
     FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
     Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, Texto, TipoAbertura, TipoCota,
-    TipoDaVista, Uuid, Vetor3D,
+    TipoDaVista, Uuid, Vetor3D, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1578,12 +1578,114 @@ fn enquadrar_na_celula(caixa: [f64; 4], jw: f64, jh: f64, den0: u32) -> ((f64, f
     (centro, den)
 }
 
-/// Verifica se uma prancha existente pertence ao caderno automático e NÃO foi editada pelo usuário.
-fn prancha_e_automatica_nao_editada(p: &Prancha) -> bool {
-    match p.carimbo.campos.get(CAMPO_ORIGEM_CADERNO) {
-        Some(v) => v == ETIQUETA_GERADO,
-        None => false,
+/// Chave do carimbo com a impressão digital da prancha como o caderno a deixou (ver
+/// [`assinatura_da_prancha`]). Não entra na própria impressão digital.
+const CAMPO_ASSINATURA: &str = "ASSINATURA_CADERNO";
+
+/// FNV-1a de 64 bits: estável entre execuções e versões do Rust, ao contrário do `DefaultHasher`.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
+    h
+}
+
+/// Impressão digital da prancha: nome, número, formato, margens, carimbo e desenho, sem os campos
+/// que o próprio caderno escreve (origem e assinatura). Muda com qualquer edição feita na prancha.
+fn assinatura_da_prancha(projeto: VistaProjeto<'_>, id_pr: Id<Prancha>) -> Option<String> {
+    let prancha = projeto.obter(id_pr)?;
+    let (_, desenho) = projeto
+        .desenhos()
+        .iter()
+        .find(|(_, d)| d.dono == modelo::DonoDesenho::Prancha { prancha: id_pr })?;
+    let mut carimbo = prancha.carimbo.clone();
+    carimbo.campos.remove(CAMPO_ORIGEM_CADERNO);
+    carimbo.campos.remove(CAMPO_ASSINATURA);
+    let texto = serde_json::to_string(&(
+        &prancha.nome,
+        prancha.numero,
+        &prancha.formato,
+        &prancha.margens,
+        &carimbo,
+        &desenho.documento,
+    ))
+    .ok()?;
+    Some(format!("{:016x}", fnv1a(texto.as_bytes())))
+}
+
+/// Vistas que cada prancha mostra (pelas janelas do desenho dela).
+fn vistas_das_pranchas(
+    projeto: VistaProjeto<'_>,
+) -> HashMap<Id<Prancha>, Vec<Id<DefinicaoDeVista>>> {
+    let mut mapa: HashMap<Id<Prancha>, Vec<Id<DefinicaoDeVista>>> = HashMap::new();
+    for (_, des) in projeto.desenhos().iter() {
+        let modelo::DonoDesenho::Prancha { prancha } = des.dono else {
+            continue;
+        };
+        for folha in &des.documento.folhas {
+            for ent in &folha.entidades {
+                if let Forma2D::Janela(j) = &ent.forma
+                    && let Some(id_v) = j.vista
+                {
+                    mapa.entry(prancha).or_default().push(id_v);
+                }
+            }
+        }
+    }
+    mapa
+}
+
+/// Classifica as pranchas para a regeneração: `(id, número, é do caderno, foi mudada)`. Mudada é
+/// a prancha do caderno cuja impressão digital não confere (ou que não tem uma), ou que mostra
+/// uma vista com desenho livre.
+fn classificar_pranchas(projeto: VistaProjeto<'_>) -> Vec<(Id<Prancha>, u32, bool, bool)> {
+    let vistas_por_prancha = vistas_das_pranchas(projeto);
+    let vistas_anotadas: std::collections::HashSet<Id<DefinicaoDeVista>> = projeto
+        .desenhos()
+        .iter()
+        .filter_map(|(_, des)| match des.dono {
+            modelo::DonoDesenho::Vista { vista } => Some(vista),
+            _ => None,
+        })
+        .collect();
+    projeto
+        .pranchas()
+        .iter()
+        .map(|(id, p)| {
+            let automatica = p
+                .carimbo
+                .campos
+                .get(CAMPO_ORIGEM_CADERNO)
+                .map(String::as_str)
+                == Some(ETIQUETA_GERADO);
+            let assinatura_confere = match p.carimbo.campos.get(CAMPO_ASSINATURA) {
+                Some(gravada) => {
+                    assinatura_da_prancha(projeto, id).as_deref() == Some(gravada.as_str())
+                }
+                // Prancha do caderno sem impressão digital (gerada por versão anterior): não dá
+                // para saber se foi editada, então ela é preservada.
+                None => false,
+            };
+            let vista_anotada = vistas_por_prancha
+                .get(&id)
+                .is_some_and(|vs| vs.iter().any(|v| vistas_anotadas.contains(v)));
+            let mudou = automatica && (!assinatura_confere || vista_anotada);
+            (id, p.numero, automatica, mudou)
+        })
+        .collect()
+}
+
+/// Pranchas geradas pelo caderno que foram mudadas depois da geração (anotação, linha, carimbo
+/// ou vista anotada). A próxima geração as preserva e gera a nova ao lado. A tela pode usar a
+/// lista para avisar.
+pub fn pranchas_editadas(projeto: &Projeto) -> Vec<Id<Prancha>> {
+    classificar_pranchas(projeto.vista())
+        .into_iter()
+        .filter(|(_, _, automatica, mudou)| *automatica && *mudou)
+        .map(|(id, _, _, _)| id)
+        .collect()
 }
 
 /// Marca a prancha como editada pela pessoa **dentro da transação da edição** (um só passo de
@@ -1672,54 +1774,43 @@ pub fn aplicar_com_registro(
     }
 
     let (res, registro) = projeto.transacao("Gerar caderno de arquitetura", |tx| {
-        // Identifica pranchas existentes: substitui automáticas não editadas, preserva editadas.
-        let existentes: Vec<(Id<Prancha>, bool, u32)> = tx
-            .projeto()
-            .pranchas()
-            .iter()
-            .map(|(id, p)| (id, prancha_e_automatica_nao_editada(p), p.numero))
-            .collect();
-
+        // A2/A3: prancha gerada só é substituída se continua como o caderno a deixou. Prancha
+        // com conteúdo mudado (anotação, linha, carimbo) ou com vista anotada (desenho livre) vira
+        // "editado" e é preservada, com as vistas dela.
         let mut preservadas = Vec::new();
         let mut removidas = Vec::new();
+        let mut marcar_editadas = Vec::new();
         let mut numeros_ocupados = std::collections::HashSet::new();
-        for (id, auto_limpa, num) in existentes {
-            if auto_limpa {
+        for (id, num, automatica, mudou) in classificar_pranchas(tx.projeto()) {
+            if automatica && !mudou {
                 removidas.push(id);
             } else {
                 preservadas.push(id);
                 numeros_ocupados.insert(num);
-            }
-        }
-
-        let mut vistas_em_preservadas = std::collections::HashSet::new();
-        let mut vistas_em_removidas = std::collections::BTreeSet::new();
-        for (_, des) in tx.projeto().desenhos().iter() {
-            let modelo::DonoDesenho::Prancha { prancha } = des.dono else {
-                continue;
-            };
-            let e_preservada = preservadas.contains(&prancha);
-            let e_removida = removidas.contains(&prancha);
-            if !e_preservada && !e_removida {
-                continue;
-            }
-            for folha in &des.documento.folhas {
-                for ent in &folha.entidades {
-                    if let Forma2D::Janela(j) = &ent.forma
-                        && let Some(id_v) = j.vista
-                    {
-                        if e_preservada {
-                            vistas_em_preservadas.insert(id_v);
-                        } else {
-                            vistas_em_removidas.insert(id_v);
-                        }
-                    }
+                if mudou {
+                    marcar_editadas.push(id);
                 }
             }
         }
+        for id in marcar_editadas {
+            tx.alterar(id, |p: &mut Prancha| {
+                p.carimbo
+                    .campos
+                    .insert(CAMPO_ORIGEM_CADERNO.to_owned(), ETIQUETA_EDITADO.to_owned());
+            })?;
+        }
+
+        let vistas_por_prancha = vistas_das_pranchas(tx.projeto());
+        let mut vistas_em_preservadas = std::collections::HashSet::new();
+        let mut vistas_em_removidas = std::collections::BTreeSet::new();
+        for id in &preservadas {
+            vistas_em_preservadas.extend(vistas_por_prancha.get(id).into_iter().flatten().copied());
+        }
+        for id in &removidas {
+            vistas_em_removidas.extend(vistas_por_prancha.get(id).into_iter().flatten().copied());
+        }
         // Uma vista que tem desenho próprio (anotações feitas na vista pela planta) não pode ser
-        // removida: `remover` recusa, e as anotações se perderiam. Fica no projeto; o caderno
-        // gera a vista nova ao lado.
+        // removida: `remover` recusa, e as anotações se perderiam. Fica no projeto.
         let vistas_com_desenho_proprio: std::collections::HashSet<Id<DefinicaoDeVista>> = tx
             .projeto()
             .desenhos()
@@ -1846,6 +1937,13 @@ pub fn aplicar_com_registro(
                         folha.entidades.push(ent.clone());
                     }
                 }
+            })?;
+            // A2: impressão digital da prancha como o caderno a deixou.
+            let assinatura = assinatura_da_prancha(tx.projeto(), id_pr).unwrap_or_default();
+            tx.alterar(id_pr, |p: &mut Prancha| {
+                p.carimbo
+                    .campos
+                    .insert(CAMPO_ASSINATURA.to_owned(), assinatura);
             })?;
 
             pranchas_criadas.push(id_pr);

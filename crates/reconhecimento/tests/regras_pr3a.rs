@@ -1257,6 +1257,56 @@ fn r2_parede_que_encosta_na_face_no_meio_do_vao_bloqueia() {
     assert!(prop.aberturas.is_empty(), "{:?}", prop.aberturas.len());
 }
 
+/// N1: duas portas vizinhas na mesma parede, separadas por 300 mm de parede, com as dobradiças
+/// voltadas para o trecho do meio. O arco de uma cai na tolerância do vão da outra, mas a dobradiça
+/// dele fica na ponta do lado dele, então não é a segunda folha. São duas portas, não uma de duas
+/// folhas com um vão sem símbolo.
+#[test]
+fn n1_portas_vizinhas_separadas_por_300mm_sao_duas_portas() {
+    let mut d = doc(4);
+    parede_h(&mut d, -1000.0, 0.0, 0.0, 150.0);
+    parede_h(&mut d, 800.0, 1100.0, 0.0, 150.0);
+    parede_h(&mut d, 1900.0, 3000.0, 0.0, 150.0);
+    d.modelo.push(arco("PORTAS", 800.0, 75.0, 800.0, 90.0, 180.0));
+    d.modelo.push(arco("PORTAS", 1100.0, 75.0, 800.0, 0.0, 90.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.aberturas.len(), 2, "{:?}", prop.aberturas.len());
+    assert!(prop
+        .aberturas
+        .iter()
+        .all(|a| a.tipo == modelo::TipoAbertura::Porta));
+    assert!(prop
+        .aberturas
+        .iter()
+        .all(|a| !a.motivos.contains(&reconhecimento::CodigoDeMotivo::DuasFolhas)));
+}
+
+/// N1: duas portas no canto de um corredor (uma na parede horizontal, outra na vertical), com as
+/// dobradiças junto do canto. A folha de uma cai na tolerância da outra, mas são duas portas.
+#[test]
+fn n1_portas_no_canto_de_corredor_sao_duas_portas() {
+    let mut d = doc(4);
+    // Canto em L na origem. Horizontal y = 0: trecho -75..300, vão 300..1100, trecho 1100..3000.
+    parede_h(&mut d, -75.0, 300.0, 0.0, 150.0);
+    parede_h(&mut d, 1100.0, 3000.0, 0.0, 150.0);
+    // Vertical x = 0: trecho -75..300, vão 300..1100, trecho 1100..3000.
+    parede_v(&mut d, 0.0, -75.0, 300.0, 150.0);
+    parede_v(&mut d, 0.0, 1100.0, 3000.0, 150.0);
+    // Folhas para dentro do quadrante (x > 0, y > 0), dobradiças junto do canto.
+    d.modelo.push(arco("PORTAS", 300.0, 75.0, 800.0, 0.0, 90.0));
+    d.modelo.push(arco("PORTAS", 75.0, 300.0, 800.0, 0.0, 90.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.aberturas.len(), 2, "{:?}", prop.aberturas.len());
+    assert!(prop
+        .aberturas
+        .iter()
+        .all(|a| a.tipo == modelo::TipoAbertura::Porta));
+    assert!(prop
+        .aberturas
+        .iter()
+        .all(|a| !a.motivos.contains(&reconhecimento::CodigoDeMotivo::DuasFolhas)));
+}
+
 /// R1 (ordem): o arco fica com o vão a que está mais perto, não com o vão que vem antes na ordem do
 /// desenho. Aqui o vão de 1150 (primeiro) fica a 325 mm da dobradiça do vão de 780 (segundo), que
 /// tem o arco logo na ponta. O arco é do vão de 780.

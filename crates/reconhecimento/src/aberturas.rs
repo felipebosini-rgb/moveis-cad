@@ -246,6 +246,20 @@ fn eh_arco_de_porta(a: &ArcoExtraido) -> bool {
         && (RAIO_PORTA_MIN_MM..=RAIO_PORTA_MAX_MM).contains(&a.raio)
 }
 
+/// N1: `true` se a dobradiça do arco (a ponta mais perto do centro) é a do fim do vão, e `false` se
+/// é a do começo. Empate vai para o fim.
+fn dobradica_no_fim_do_vao(
+    a: &ArcoExtraido,
+    ponta_esq: PontoPlanta,
+    ponta_dir: PontoPlanta,
+    normal: (f64, f64),
+    meia: f64,
+) -> bool {
+    let d_esq = distancia_centro_a_ponta(a.centro, ponta_esq, normal, meia);
+    let d_dir = distancia_centro_a_ponta(a.centro, ponta_dir, normal, meia);
+    d_dir <= d_esq
+}
+
 /// Distância do centro do arco à ponta mais perto do vão (nas faces, ver `distancia_centro_a_ponta`).
 fn distancia_arco_ao_vao(
     a: &ArcoExtraido,
@@ -402,9 +416,22 @@ fn classificar_vao(
         arcos_usados[primeiro] = true;
         let a = &desenho.arcos[primeiro];
         refs.push(a.referencia.clone());
+        let fim_a = dobradica_no_fim_do_vao(a, ponta_esq, ponta_dir, (nx, ny), meia_espessura);
 
-        if arcos_cand.len() >= 2 {
-            let segundo = arcos_cand[1].1;
+        // N1: a segunda folha só conta se a dobradiça dela estiver na outra ponta do vão. Uma porta
+        // vizinha também tem arco dentro da tolerância (até espessura + 180 mm), mas a dobradiça dela
+        // fica na ponta do lado dela. Esse arco continua livre para o vão vizinho.
+        let segundo = arcos_cand.iter().skip(1).map(|&(_, idx)| idx).find(|&idx| {
+            dobradica_no_fim_do_vao(
+                &desenho.arcos[idx],
+                ponta_esq,
+                ponta_dir,
+                (nx, ny),
+                meia_espessura,
+            ) != fim_a
+        });
+
+        if let Some(segundo) = segundo {
             arcos_usados[segundo] = true;
             let b = &desenho.arcos[segundo];
             refs.push(b.referencia.clone());

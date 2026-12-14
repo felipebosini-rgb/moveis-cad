@@ -13,7 +13,6 @@ fn doc_em_cm() -> Documento2D {
         Forma2D::Linha(Linha {
             inicio: Vetor3D::novo(0.0, 0.0, 0.0),
             fim: Vetor3D::novo(500.0, 40.0, 0.0),
-            ..Linha::default()
         }),
         Propriedades {
             camada: "ALVENARIA".to_string(),

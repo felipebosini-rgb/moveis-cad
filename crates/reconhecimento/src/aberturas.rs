@@ -19,6 +19,10 @@ const RAIO_PORTA_MAX_MM: f64 = 1200.0;
 const VARREDURA_PORTA_MIN_GRAUS: f64 = 80.0;
 const VARREDURA_PORTA_MAX_GRAUS: f64 = 100.0;
 const DIST_TEXTO_ABERTURA_MM: f64 = 1500.0;
+/// ABE-02: o centro do arco fica a até 30 mm de uma ponta do vão.
+const TOL_CENTRO_ARCO_MM: f64 = 30.0;
+/// ABE-02: a folha (raio, ou soma dos raios em duas folhas) difere da largura do vão em até 60 mm.
+const TOL_FOLHA_VAO_MM: f64 = 60.0;
 /// ABE-06: tolerância, em mm, entre a largura escrita e a medida do vão.
 const TOLERANCIA_LARGURA_ESCRITA_MM: f64 = 20.0;
 
@@ -210,6 +214,46 @@ fn unir_cadeia_paredes(paredes: &[ParedeProposta], membros: &[usize]) -> ParedeP
     }
 }
 
+/// Distância do centro do arco à ponta do vão, medida nas duas faces da parede (a dobradiça fica
+/// na face). `ponta` está no eixo; `meia` é a meia espessura e `(nx, ny)` a normal da parede.
+fn distancia_centro_a_ponta(
+    centro: PontoPlanta,
+    ponta: PontoPlanta,
+    (nx, ny): (f64, f64),
+    meia: f64,
+) -> f64 {
+    let d = |sinal: f64| {
+        (centro.x - (ponta.x + sinal * nx * meia)).hypot(centro.y - (ponta.y + sinal * ny * meia))
+    };
+    d(1.0).min(d(-1.0))
+}
+
+/// Sentido de uma folha pelo seu arco: dobradiça na ponta mais perto do centro e lado para onde
+/// abre. Convenção do modelo (`docs/cad2d-rastreio.md`, D7): com a referência em `+n`, `Esquerda`
+/// é a dobradiça na ponta do fim do eixo (`ponta_dir`), e `Direita` a do começo (`ponta_esq`).
+fn sentido_do_arco(
+    a: &ArcoExtraido,
+    (ponta_esq, ponta_dir, centro_vao): (PontoPlanta, PontoPlanta, PontoPlanta),
+    (nx, ny, meia): (f64, f64, f64),
+) -> SentidoAbertura {
+    let d_esq = distancia_centro_a_ponta(a.centro, ponta_esq, (nx, ny), meia);
+    let d_dir = distancia_centro_a_ponta(a.centro, ponta_dir, (nx, ny), meia);
+    let dobradica = if d_dir <= d_esq {
+        LadoPorta::Esquerda
+    } else {
+        LadoPorta::Direita
+    };
+    // Ponto médio do arco indica para qual lado da parede a porta abre.
+    let ang_meio = (a.angulo_inicio_graus + 0.5 * a.varredura_graus).to_radians();
+    let pm_x = a.centro.x + a.raio * ang_meio.cos();
+    let pm_y = a.centro.y + a.raio * ang_meio.sin();
+    let lado_n = (pm_x - centro_vao.x) * nx + (pm_y - centro_vao.y) * ny;
+    SentidoAbertura {
+        dobradica,
+        abre_para_referencia: lado_n >= 0.0,
+    }
+}
+
 fn classificar_vao(
     desenho: &DesenhoPreparado,
     parede_idx: usize,
@@ -249,8 +293,8 @@ fn classificar_vao(
     let mut regra = "ABE-08";
 
     // ABE-02: procura arcos de porta de giro (80°..100°, raio 500..1200 mm)
-    let mut arcos_cand: Vec<usize> = Vec::new();
-    let tol_centro = parede.espessura * 0.5 + 180.0;
+    let mut arcos_cand: Vec<(f64, usize)> = Vec::new();
+    let meia_espessura = 0.5 * parede.espessura;
     for (idx, a) in desenho.arcos.iter().enumerate() {
         if arcos_usados[idx] || a.classe == ClasseCamada::Ignorar {
             continue;
@@ -261,52 +305,48 @@ fn classificar_vao(
         if !(RAIO_PORTA_MIN_MM..=RAIO_PORTA_MAX_MM).contains(&a.raio) {
             continue;
         }
-        let d_esq = (a.centro.x - ponta_esq.x).hypot(a.centro.y - ponta_esq.y);
-        let d_dir = (a.centro.x - ponta_dir.x).hypot(a.centro.y - ponta_dir.y);
-        if d_esq.min(d_dir) <= tol_centro {
-            arcos_cand.push(idx);
+        let d_esq = distancia_centro_a_ponta(a.centro, ponta_esq, (nx, ny), meia_espessura);
+        let d_dir = distancia_centro_a_ponta(a.centro, ponta_dir, (nx, ny), meia_espessura);
+        let d = d_esq.min(d_dir);
+        if d <= TOL_CENTRO_ARCO_MM {
+            arcos_cand.push((d, idx));
         }
     }
+    // Os mais perto da ponta primeiro (empate pela ordem do desenho).
+    arcos_cand.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
 
     if !arcos_cand.is_empty() {
         tipo_geom = Some(TipoAbertura::Porta);
         regra = "ABE-02";
-        let primeiro = arcos_cand[0];
+        let primeiro = arcos_cand[0].1;
         arcos_usados[primeiro] = true;
         let a = &desenho.arcos[primeiro];
         refs.push(a.referencia.clone());
 
         if arcos_cand.len() >= 2 {
-            let segundo = arcos_cand[1];
+            let segundo = arcos_cand[1].1;
             arcos_usados[segundo] = true;
-            refs.push(desenho.arcos[segundo].referencia.clone());
+            let b = &desenho.arcos[segundo];
+            refs.push(b.referencia.clone());
             motivos.push(CodigoDeMotivo::DuasFolhas);
-            let soma_raios = a.raio + desenho.arcos[segundo].raio;
-            if (soma_raios - largura).abs() > 80.0 {
+            let soma_raios = a.raio + b.raio;
+            if (soma_raios - largura).abs() > TOL_FOLHA_VAO_MM {
                 motivos.push(CodigoDeMotivo::FolhaDiferenteDoVao);
             }
+            // O sentido vem da folha maior (a primeira, se as duas forem iguais).
+            let folha = if b.raio > a.raio { b } else { a };
+            sentido = Some(sentido_do_arco(
+                folha,
+                (ponta_esq, ponta_dir, centro_vao),
+                (nx, ny, meia_espessura),
+            ));
         } else {
-            let d_esq = (a.centro.x - ponta_esq.x).hypot(a.centro.y - ponta_esq.y);
-            let d_dir = (a.centro.x - ponta_dir.x).hypot(a.centro.y - ponta_dir.y);
-            // Convenção do modelo (`docs/cad2d-rastreio.md`, D7): a referência da parede é `+n`
-            // (lado `Centro`), e quem olha dali vê o fim do eixo à esquerda. Então `Esquerda` é a
-            // dobradiça na ponta do fim (`ponta_dir`) e `Direita` a do começo (`ponta_esq`).
-            let dobradica = if d_dir <= d_esq {
-                LadoPorta::Esquerda
-            } else {
-                LadoPorta::Direita
-            };
-            // Ponto médio do arco indica para qual lado da parede a porta abre
-            let ang_meio = (a.angulo_inicio_graus + 0.5 * a.varredura_graus).to_radians();
-            let pm_x = a.centro.x + a.raio * ang_meio.cos();
-            let pm_y = a.centro.y + a.raio * ang_meio.sin();
-            let lado_n = (pm_x - centro_vao.x) * nx + (pm_y - centro_vao.y) * ny;
-            let abre_para_referencia = lado_n >= 0.0;
-            sentido = Some(SentidoAbertura {
-                dobradica,
-                abre_para_referencia,
-            });
-            if (a.raio - largura).abs() > 50.0 {
+            sentido = Some(sentido_do_arco(
+                a,
+                (ponta_esq, ponta_dir, centro_vao),
+                (nx, ny, meia_espessura),
+            ));
+            if (a.raio - largura).abs() > TOL_FOLHA_VAO_MM {
                 motivos.push(CodigoDeMotivo::FolhaDiferenteDoVao);
             }
         }

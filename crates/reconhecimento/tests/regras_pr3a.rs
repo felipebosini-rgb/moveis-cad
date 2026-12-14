@@ -610,3 +610,56 @@ fn m2_colineares_de_espessuras_diferentes_nao_viram_media() {
         "{esps:?}"
     );
 }
+
+/// M3: o centro do arco da porta tem de estar a até 30 mm de uma ponta do vão, e não a até
+/// espessura/2 + 180 mm.
+#[test]
+fn m3_centro_do_arco_a_mais_de_30_mm_da_ponta_nao_e_porta() {
+    use modelo::TipoAbertura;
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    // Centro a 60 mm da ponta do vão (x = 1000).
+    d.modelo
+        .push(arco("PORTAS", 1060.0, 75.0, 800.0, 0.0, 90.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.aberturas.len(), 1);
+    assert_ne!(prop.aberturas[0].tipo, TipoAbertura::Porta);
+}
+
+/// M3: entre os arcos candidatos a porta, valem os mais perto da ponta do vão (não os da ordem do
+/// desenho). Aqui o mais perto abre para a referência; os de ordem anterior abrem para o outro
+/// lado. A porta de duas folhas usa os dois mais perto e guarda o sentido da folha maior.
+#[test]
+fn m3_fica_com_os_arcos_mais_perto_da_ponta() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    // Primeiro na ordem do desenho, a 25 mm da ponta, abre para -y.
+    d.modelo
+        .push(arco("PORTAS", 1025.0, -75.0, 800.0, 270.0, 360.0));
+    // O mais perto (centro na ponta, 0 mm), abre para +y, a referência.
+    d.modelo
+        .push(arco("PORTAS", 1000.0, 75.0, 800.0, 0.0, 90.0));
+    // Terceiro, a 28 mm, sem a mesma direção.
+    d.modelo
+        .push(arco("PORTAS", 1028.0, 75.0, 800.0, 180.0, 270.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    let s = prop.aberturas[0].sentido.expect("sentido");
+    assert!(s.abre_para_referencia);
+}
+
+/// M3: porta de duas folhas tem sentido (o da folha maior), e não fica sem sentido.
+#[test]
+fn m3_duas_folhas_guardam_o_sentido_da_folha_maior() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    d.modelo
+        .push(arco("PORTAS", 1000.0, 75.0, 500.0, 0.0, 90.0));
+    d.modelo
+        .push(arco("PORTAS", 1800.0, 75.0, 500.0, 90.0, 180.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.aberturas.len(), 1);
+    assert!(prop.aberturas[0].sentido.is_some());
+}

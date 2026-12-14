@@ -847,3 +847,182 @@ fn m9_edicao_do_usuario_marca_so_os_campos_editados() {
         peitoril_antes
     );
 }
+
+/// Fotografia do projeto: JSON de cada objeto de cada tabela, por id.
+fn foto_do_projeto(p: &modelo::Projeto) -> std::collections::BTreeMap<String, String> {
+    let mut m = std::collections::BTreeMap::new();
+    macro_rules! tabelas {
+        ($($nome:literal => $tabela:ident),* $(,)?) => {
+            $(
+                for (id, valor) in p.$tabela().iter() {
+                    let chave = format!("{}/{}", $nome, serde_json::to_string(&id).unwrap());
+                    m.insert(chave, serde_json::to_string(valor).unwrap());
+                }
+            )*
+        };
+    }
+    tabelas!(
+        "niveis" => niveis,
+        "ambientes" => ambientes,
+        "paredes" => paredes,
+        "aberturas" => aberturas,
+        "comodos" => comodos,
+        "escadas" => escadas,
+        "pontos" => pontos,
+        "desenhos" => desenhos,
+        "etiquetas" => etiquetas,
+    );
+    m
+}
+
+/// M12 (D3): aplicar sobre um projeto que já tem conteúdo não muda os objetos que já estavam
+/// nele, e desfazer devolve o projeto ao JSON de antes, byte a byte.
+#[test]
+fn m12_aplicar_em_projeto_com_conteudo_preserva_o_json_e_o_desfazer_volta() {
+    use modelo::{Etiqueta, Historico, Projeto};
+    let mut d = doc(4);
+    sala(&mut d, 5000.0, 4000.0, 150.0);
+    let mut conf = EstadoConferenciaPlanta::novo(d, PerfilDeReconhecimento::padrao(), "Sala");
+    conf.aceitar_todas_duvidas();
+
+    let mut projeto = Projeto::novo("Com conteudo");
+    projeto
+        .transacao("semente", |tx| {
+            tx.inserir(Etiqueta {
+                nome: "EXISTENTE".to_string(),
+                cor: [1, 2, 3],
+                visivel: true,
+            });
+            tx.inserir(Etiqueta {
+                nome: modelo::ETIQUETA_RECONHECIDO_DO_DWG.to_string(),
+                cor: [9, 9, 9],
+                visivel: false,
+            });
+            Ok(())
+        })
+        .expect("semente");
+    let antes = foto_do_projeto(&projeto);
+    assert_eq!(antes.len(), 2);
+
+    let mut historico = Historico::novo(100);
+    let (resumo, registro) = conf.aplicar_no_projeto(&mut projeto).expect("aplicar");
+    historico.registrar(registro);
+    assert!(!resumo.paredes_criadas.is_empty());
+
+    let depois = foto_do_projeto(&projeto);
+    assert!(depois.len() > antes.len());
+    for (chave, json) in &antes {
+        assert_eq!(
+            depois.get(chave),
+            Some(json),
+            "objeto antigo mudou: {chave}"
+        );
+    }
+
+    assert!(
+        historico
+            .desfazer(&mut projeto)
+            .expect("desfazer")
+            .is_some()
+    );
+    assert_eq!(foto_do_projeto(&projeto), antes);
+}
+
+/// M12: o comparador conta escadas e pontos (D6). Escada casa por degraus e começo a até 50 mm;
+/// ponto casa por tipo e posição a até 50 mm.
+#[test]
+fn m12_comparador_casa_escada_e_ponto_por_posicao_e_tipo() {
+    use modelo::{CaminhoDaEscada, Insercao, TipoDePonto, Vetor3D};
+    use reconhecimento::comparar_proposta;
+    use reconhecimento::gabarito::{EscadaGabarito, Gabarito, PontoGabarito};
+
+    let mut d = doc(4);
+    d.camadas.push(Camada::nova("ESCADA"));
+    d.camadas.push(Camada::nova("ELETRICA"));
+    for k in 0..15 {
+        let x = (k as f64) * 280.0;
+        d.modelo.push(linha("ESCADA", x, 500.0, x, 1700.0));
+    }
+    d.modelo.push(linha("ESCADA", 0.0, 1100.0, 3920.0, 1100.0));
+    d.modelo.push(texto("ESCADA", 1500.0, 1100.0, "SOBE"));
+    d.modelo.push(Entidade2D {
+        id: modelo::Id::novo(),
+        comuns: props("ELETRICA"),
+        forma: Forma2D::Insercao(Insercao {
+            nome_bloco: "TOMADA_BAIXA".to_string(),
+            posicao: Vetor3D::novo(800.0, 80.0, 0.0),
+            escala: Vetor3D::novo(1.0, 1.0, 1.0),
+            rotacao: 0.0,
+            atributos: Vec::new(),
+        }),
+    });
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.escadas.len(), 1, "escada da planta");
+    assert_eq!(prop.pontos.len(), 1, "ponto da planta");
+    let e = &prop.escadas[0];
+    let inicio = match e.caminho {
+        CaminhoDaEscada::Reta { inicio, .. }
+        | CaminhoDaEscada::EmL { inicio, .. }
+        | CaminhoDaEscada::EmU { inicio, .. } => inicio,
+    };
+    let ponto = prop.pontos[0].ponto;
+    let tipo = prop.pontos[0].tipo;
+
+    let gab = |escada_ponto: Option<modelo::PontoPlanta>,
+               degraus: u32,
+               p: modelo::PontoPlanta,
+               t: TipoDePonto| Gabarito {
+        escadas: vec![EscadaGabarito {
+            largura: e.largura,
+            degraus,
+            com_patamar: false,
+            ponto: escada_ponto,
+        }],
+        pontos: vec![PontoGabarito {
+            tipo: t,
+            ponto: p,
+            altura: None,
+        }],
+        ..Gabarito::default()
+    };
+    let deslocado = |p: modelo::PontoPlanta, dx: f64| modelo::PontoPlanta {
+        x: p.x + dx,
+        y: p.y,
+    };
+
+    // Tudo certo: mesma posição, mesmo número de degraus, mesmo tipo.
+    let r = comparar_proposta(&prop, &gab(Some(inicio), e.degraus, ponto, tipo));
+    assert_eq!(
+        (r.escadas.casados, r.escadas.gabarito, r.escadas.propostos),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        (r.pontos.casados, r.pontos.gabarito, r.pontos.propostos),
+        (1, 1, 1)
+    );
+
+    // 60 mm de diferença passam de 50 mm: não casam.
+    let r = comparar_proposta(
+        &prop,
+        &gab(
+            Some(deslocado(inicio, 60.0)),
+            e.degraus,
+            deslocado(ponto, 60.0),
+            tipo,
+        ),
+    );
+    assert_eq!(r.escadas.casados, 0);
+    assert_eq!(r.pontos.casados, 0);
+
+    // Número de degraus diferente ou tipo diferente: não casam.
+    let r = comparar_proposta(
+        &prop,
+        &gab(Some(inicio), e.degraus + 1, ponto, TipoDePonto::TomadaAlta),
+    );
+    assert_eq!(r.escadas.casados, 0);
+    assert_eq!(r.pontos.casados, 0);
+
+    // Escada sem ponto no gabarito casa só pelos degraus.
+    let r = comparar_proposta(&prop, &gab(None, e.degraus, ponto, tipo));
+    assert_eq!(r.escadas.casados, 1);
+}

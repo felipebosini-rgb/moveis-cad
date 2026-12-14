@@ -422,6 +422,9 @@ export component Janela inherits Window {
     callback desfazer();
     callback refazer();
     callback escolher-esquema(int);
+    // Modo de trabalho do cabeçalho: 0 marcenaria, 1 arquitetura.
+    in property <int> modo-trabalho;
+    callback escolher-modo-trabalho(int);
     callback medida-editada(string);
     callback medida-aceita(string);
     callback sair();
@@ -461,7 +464,7 @@ export component Janela inherits Window {
                         vertical-alignment: center;
                     }
                 }
-                // Módulo: só a marcenaria existe por enquanto.
+                // Modo de trabalho: marcenaria ou arquitetura (a pessoa escolhe; fica na configuração).
                 Rectangle {
                     width: 214px;
                     height: 40px;
@@ -474,25 +477,39 @@ export component Janela inherits Window {
                         spacing: 2px;
                         Rectangle {
                             border-radius: 6px;
-                            background: Paleta.papel;
+                            background: root.modo-trabalho == 0 ? Paleta.papel : transparent;
                             Text {
                                 text: "Marcenaria";
                                 font-size: 14px;
-                                font-weight: 600;
-                                color: Paleta.petroleo;
+                                font-weight: root.modo-trabalho == 0 ? 600 : 500;
+                                color: root.modo-trabalho == 0 ? Paleta.petroleo : Paleta.sobre-petroleo;
+                                opacity: root.modo-trabalho == 0 ? 1 : 0.55;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
+                            TouchArea {
+                                // Com a edição de um móvel aberta, o modo fica como está (como as abas).
+                                enabled: !root.edicao-ativa;
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => { root.escolher-modo-trabalho(0); }
+                            }
                         }
                         Rectangle {
-                            opacity: 0.55;
+                            border-radius: 6px;
+                            background: root.modo-trabalho == 1 ? Paleta.papel : transparent;
                             Text {
                                 text: "Arquitetura";
                                 font-size: 14px;
-                                font-weight: 500;
-                                color: Paleta.sobre-petroleo;
+                                font-weight: root.modo-trabalho == 1 ? 600 : 500;
+                                color: root.modo-trabalho == 1 ? Paleta.petroleo : Paleta.sobre-petroleo;
+                                opacity: root.modo-trabalho == 1 ? 1 : 0.55;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
+                            }
+                            TouchArea {
+                                enabled: !root.edicao-ativa;
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => { root.escolher-modo-trabalho(1); }
                             }
                         }
                     }
@@ -528,12 +545,12 @@ export component Janela inherits Window {
                             habilitado: !root.somente-leitura && !root.importando;
                             ativado => { root.trazer-arquivo(); }
                         }
-                        SeparadorMenu {}
-                        ItemMenu {
+                        if root.modo-trabalho == 0: SeparadorMenu {}
+                        if root.modo-trabalho == 0: ItemMenu {
                             texto: "Exportar para fabricação…";
                             ativado => { Exportacao.abrir(); Exportacao.visivel = true; }
                         }
-                        SeparadorMenu {}
+                        if root.modo-trabalho == 0: SeparadorMenu {}
                         ItemMenu { texto: "Sair"; ativado => { root.sair(); } }
                     }
                     MenuCab {
@@ -694,7 +711,7 @@ export component Janela inherits Window {
                         ItemMenu { texto: "Parede"; atalho: "PAR"; habilitado: root.modo-planta; ativado => { root.planta-executar("parede"); } }
                         ItemMenu { texto: "Porta ou janela"; atalho: "ABR"; habilitado: root.modo-planta; ativado => { root.planta-executar("abertura"); } }
                     }
-                    MenuCab {
+                    if root.modo-trabalho == 0: MenuCab {
                         titulo: "Móveis";
                         largura-menu: 260px;
                         ItemMenu { texto: "Inserir móvel…"; atalho: "I"; ativado => { InserirUi.abrir-tela(); } }
@@ -715,12 +732,23 @@ export component Janela inherits Window {
                         ItemMenu { texto: "Catálogo da empresa…"; ativado => { CatalogoUi.abrir-tela(); } }
                         ItemMenu { texto: "Acervo de materiais…"; ativado => { AcervoUi.abrir-tela(); } }
                     }
-                    MenuCab {
+                    if root.modo-trabalho == 0: MenuCab {
                         titulo: "Fabricação";
                         largura-menu: 260px;
                         ItemMenu { texto: "Lista de corte"; habilitado: false; }
                         ItemMenu { texto: "Plano de corte"; habilitado: false; }
                         ItemMenu { texto: "Enviar para fábrica"; habilitado: false; }
+                    }
+                    if root.modo-trabalho == 1: MenuCab {
+                        titulo: "Arquitetura";
+                        largura-menu: 300px;
+                        ItemMenu {
+                            texto: "Trazer planta, IFC ou modelo 3D para este projeto…";
+                            habilitado: !root.somente-leitura && !root.importando;
+                            ativado => { root.trazer-arquivo(); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu { texto: "Níveis, cômodos e objetos de obra: próximas etapas"; habilitado: false; }
                     }
                     MenuCab {
                         titulo: "Janela";
@@ -757,8 +785,8 @@ export component Janela inherits Window {
                     }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                BotaoCabecalho { texto: "Lista de corte"; habilitado: false; }
-                BotaoCabecalho { texto: "Enviar para fábrica"; preenchido: true; habilitado: false; }
+                if root.modo-trabalho == 0: BotaoCabecalho { texto: "Lista de corte"; habilitado: false; }
+                if root.modo-trabalho == 0: BotaoCabecalho { texto: "Enviar para fábrica"; preenchido: true; habilitado: false; }
             }
         }
 
@@ -909,7 +937,7 @@ export component Janela inherits Window {
                         }
                     }
                 }
-                Rectangle {
+                if root.modo-trabalho == 0 || root.edicao-ativa: Rectangle {
                     width: editar.preferred-width;
                     Rectangle {
                         y: (parent.height - self.height) / 2;
@@ -1101,6 +1129,13 @@ export component Janela inherits Window {
                         padding-bottom: 12px;
                         spacing: 12px;
                         alignment: start;
+                if root.modo-trabalho == 1: Text {
+                    text: "Ferramentas de obra: próximas etapas.";
+                    font-size: 12px;
+                    color: Paleta.rotulo;
+                    wrap: word-wrap;
+                    horizontal-alignment: left;
+                }
                 GrupoFerr {
                     nome: "PRINCIPAL";
                     GridLayout {
@@ -1133,7 +1168,7 @@ export component Janela inherits Window {
                     }
                 }
                 GrupoFerr {
-                    nome: "MARCENARIA";
+                    nome: root.modo-trabalho == 0 ? "MARCENARIA" : "OBRA";
                     GridLayout {
                         spacing: 4px;
                         Row {
@@ -1152,7 +1187,7 @@ export component Janela inherits Window {
                                 clicado => { root.clicar-ferr("abertura", 3); }
                             }
                         }
-                        Row {
+                        if root.modo-trabalho == 0: Row {
                             Ferr {
                                 icone: @image-url("../icones/movel.svg");
                                 titulo: "Inserir móvel (I)";
@@ -1889,10 +1924,38 @@ export component Janela inherits Window {
                 width: 320px;
             }
 
+            // Modo Arquitetura: painel de obra (nada selecionado; os objetos entram em B2 e B3).
+            if root.modo-trabalho == 1 && !root.modo-prancha: Rectangle {
+                width: 320px;
+                background: Paleta.papel;
+                Rectangle {
+                    x: 0px;
+                    width: 1px;
+                    background: Paleta.borda;
+                }
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 10px;
+                    alignment: start;
+                    RotuloGrupo { text: "MODO ARQUITETURA"; }
+                    Text {
+                        text: "Nada selecionado.";
+                        font-size: 16px;
+                        color: Paleta.texto;
+                    }
+                    Text {
+                        text: "Cômodos, pisos, forros e objetos de obra entram nas próximas etapas.";
+                        font-size: 13px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
             // Bandejas.
             Rectangle {
-                visible: !root.modo-prancha;
-                width: root.modo-prancha ? 0px : 320px;
+                visible: !root.modo-prancha && root.modo-trabalho == 0;
+                width: (root.modo-prancha || root.modo-trabalho == 1) ? 0px : 320px;
                 background: Paleta.papel;
                 Rectangle {
                     x: 0px;

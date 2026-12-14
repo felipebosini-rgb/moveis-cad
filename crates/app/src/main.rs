@@ -97,7 +97,7 @@ use editor::bandejas::{self, TipoSelecao};
 use editor::exemplo::projeto_de_exemplo_com_obra;
 use editor::{
     AcaoCamera, Botoes, ComoEntra, Contexto, EsquemaMouse, Ferramenta, Item, Modificadores,
-    PASSO_DE_GIRO_DECORACAO_GRAUS, Sessao, TipoProjecao, VistaPronta,
+    ModoDeTrabalho, PASSO_DE_GIRO_DECORACAO_GRAUS, Sessao, TipoProjecao, VistaPronta,
 };
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use vista3d::desenho2d::Renderizador2D;
@@ -300,6 +300,22 @@ fn indice_do_esquema(e: EsquemaMouse) -> i32 {
         EsquemaMouse::SketchUp => 0,
         EsquemaMouse::Promob => 1,
         EsquemaMouse::AutoCad => 2,
+    }
+}
+
+/// Índice do modo de trabalho na tela: 0 marcenaria, 1 arquitetura (o mesmo da barra do
+/// cabeçalho).
+fn modo_de_trabalho_da_tela(i: i32) -> ModoDeTrabalho {
+    match i {
+        1 => ModoDeTrabalho::Arquitetura,
+        _ => ModoDeTrabalho::Marcenaria,
+    }
+}
+
+fn indice_do_modo_de_trabalho(m: ModoDeTrabalho) -> i32 {
+    match m {
+        ModoDeTrabalho::Marcenaria => 0,
+        ModoDeTrabalho::Arquitetura => 1,
     }
 }
 
@@ -526,6 +542,9 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_pode_desfazer(s.pode_desfazer());
     app.set_pode_refazer(s.pode_refazer());
     app.set_esquema(indice_do_esquema(s.esquema()));
+    app.set_modo_trabalho(indice_do_modo_de_trabalho(
+        s.configuracao().modo_de_trabalho(),
+    ));
     if s.ferramenta() == Ferramenta::FitaMetrica {
         app.set_medida_texto(s.fita().texto_digitado().into());
     } else {
@@ -2232,6 +2251,23 @@ fn main() {
                 .definir_mensagem(format!("Não foi possível gravar a configuração: {erro}"));
         }
         app.set_mostrar_escolha(false);
+        sincronizar(&app, e);
+    });
+    // O seletor Marcenaria/Arquitetura do cabeçalho: muda o modo da pessoa (não do projeto) e
+    // grava na configuração do usuário, como o esquema de mouse.
+    ligar!(on_escolher_modo_trabalho, |app, e, i| {
+        let configuracao = e
+            .projeto
+            .sessao
+            .escolher_modo_de_trabalho(modo_de_trabalho_da_tela(i))
+            .clone();
+        if let Some(caminho) = &e.arquivo_de_configuracao
+            && let Err(erro) = configuracao_disco::gravar(caminho, &configuracao)
+        {
+            e.projeto
+                .sessao
+                .definir_mensagem(format!("Não foi possível gravar a configuração: {erro}"));
+        }
         sincronizar(&app, e);
     });
     exportacao_ui::ligar(&ctx);

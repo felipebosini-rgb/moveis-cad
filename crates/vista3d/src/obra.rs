@@ -623,6 +623,8 @@ fn somar(a: V3, b: V3) -> V3 {
 mod testes_pisos_e_forros {
     use modelo::{Comodo, Fase, Forro, Nivel, Piso, PontoPlanta, Projeto};
 
+    use super::acrescentar_pisos_e_forros;
+
     use crate::cena::CenasImportadas;
     use crate::cena::{CenaVista, ReferenciaObjeto};
 

@@ -822,15 +822,16 @@ pub(crate) fn area_triangulo(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> f64 {
     0.5 * (cx * cx + cy * cy + cz * cz).sqrt()
 }
 
-/// Caixa P99 (mm, no mundo) dos vértices visíveis e finitos de uma cena, pela mesma regra do
-/// exame (vértices únicos por posição). O B17 a usa depois das correções, para que a caixa esteja
-/// no mesmo referencial da cena (o laudo guarda a caixa de antes do B07 recentrar).
+/// Caixa P99 (mm, no mundo) da cena, pela mesma regra do exame (o B17 a usa depois das correções,
+/// para que a caixa esteja no referencial da cena; o laudo guarda a caixa de antes do B07
+/// recentrar). Como em `executar_exame` (cabeçalho do laço de nós e a coleta de vértices):
+/// nós ocultos ficam de fora; os vértices são únicos **por nó**; um triângulo com vértice não
+/// finito (no arquivo ou no mundo) sai inteiro. Se a regra mudar lá, mude aqui.
 pub fn caixa_p99_da_cena(cena: &Cena) -> Option<[f64; 6]> {
     let mm = cena.mm_por_unidade;
     if !(mm.is_finite() && mm > 0.0) {
         return None;
     }
-    let mut vistos: HashSet<[u64; 3]> = HashSet::new();
     let (mut xs, mut ys, mut zs) = (Vec::new(), Vec::new(), Vec::new());
     for no in &cena.nos {
         if no_esta_oculto(no) {
@@ -839,12 +840,22 @@ pub fn caixa_p99_da_cena(cena: &Cena) -> Option<[f64; 6]> {
         let Some(malha) = no.malha.and_then(|i| cena.malhas.get(i)) else {
             continue;
         };
+        let mut vistos: HashSet<[u64; 3]> = HashSet::new();
         for tri in &malha.triangulos {
-            for p in tri.posicoes {
-                let w = transformar_mm(&no.matriz_global, p, mm);
-                if !ponto_finito(w) {
-                    continue;
-                }
+            if tri
+                .posicoes
+                .iter()
+                .any(|p| p.iter().any(|c| !c.is_finite()))
+            {
+                continue;
+            }
+            let mundo = tri
+                .posicoes
+                .map(|p| transformar_mm(&no.matriz_global, p, mm));
+            if mundo.iter().any(|&w| !ponto_finito(w)) {
+                continue;
+            }
+            for w in mundo {
                 if vistos.insert([w[0].to_bits(), w[1].to_bits(), w[2].to_bits()]) {
                     xs.push(w[0]);
                     ys.push(w[1]);

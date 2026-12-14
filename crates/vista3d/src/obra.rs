@@ -172,14 +172,8 @@ fn acrescentar_pontos(cena: &mut CenaVista, projeto: &Projeto) {
             PontoPlanta::novo(centro.x + meia, centro.y + meia),
             PontoPlanta::novo(centro.x - meia, centro.y + meia),
         ];
-        let malha = crate::cena::malha_laje(
-            &quadrado,
-            &[],
-            cota,
-            cota + LADO_MARCADOR_MM,
-            COR_PONTO,
-            ap,
-        );
+        let malha =
+            crate::cena::malha_laje(&quadrado, &[], cota, cota + LADO_MARCADOR_MM, COR_PONTO, ap);
         let oid = cena.adicionar(
             ReferenciaObjeto::Ponto { ponto: id },
             ponto.tipo.nome().to_owned(),
@@ -199,7 +193,10 @@ fn acrescentar_pontos(cena: &mut CenaVista, projeto: &Projeto) {
 fn posicao_do_ponto(projeto: &Projeto, ponto: &Ponto) -> Option<(PontoPlanta, f64)> {
     let altura = ponto.altura.unwrap_or(0.0);
     match ponto.apoio {
-        ApoioDoPonto::Piso { comodo, ponto: no_piso }
+        ApoioDoPonto::Piso {
+            comodo,
+            ponto: no_piso,
+        }
         | ApoioDoPonto::Forro {
             comodo,
             ponto: no_piso,

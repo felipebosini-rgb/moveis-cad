@@ -144,10 +144,10 @@ fn validar_viga(dados: &DadosDeViga) -> Result<String, String> {
 }
 
 fn validar_ponto(dados: &DadosDePonto) -> Result<(), String> {
-    if let Some(altura) = dados.altura {
-        if !altura.is_finite() || altura < 0.0 {
-            return Err("A altura do ponto precisa ser um número igual ou maior que zero.".into());
-        }
+    if let Some(altura) = dados.altura
+        && (!altura.is_finite() || altura < 0.0)
+    {
+        return Err("A altura do ponto precisa ser um número igual ou maior que zero.".into());
     }
     match dados.apoio {
         ApoioDoPonto::Parede { posicao, .. } => {

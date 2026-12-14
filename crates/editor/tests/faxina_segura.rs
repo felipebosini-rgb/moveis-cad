@@ -154,3 +154,40 @@ fn copia_de_seguranca_nao_sobrescreve_copia_anterior() {
     );
     let _ = std::fs::remove_dir_all(&pasta);
 }
+
+/// R2: um plano calculado para o projeto A não é aplicado no projeto B. Os dois estão na mesma
+/// versão (o contador começa em 0 em toda sessão), então só a identidade da sessão os separa.
+#[test]
+fn plano_de_outro_projeto_nao_e_aplicado_mesmo_na_mesma_versao() {
+    let (sessao_a, _) = sessao_com_obj();
+    let snapshot =
+        preparar_snapshot_faxina(&sessao_a, RegrasDeInspecao::padrao()).expect("snapshot");
+    let plano = calcular_plano_faxina(snapshot, &Acompanhamento::default()).expect("plano");
+
+    // Projeto B, recém-aberto, com um material sem uso que a faxina removeria se aplicasse o plano.
+    let mut b = Projeto::novo("Outro");
+    b.transacao("mat", |tx| {
+        tx.inserir(modelo::Material {
+            nome: "Reserva".into(),
+            codigo: "R".into(),
+            revisao: 1,
+            tipo: modelo::TipoMaterial::Outro,
+            cor: Some([1, 2, 3]),
+            textura: None,
+            aparencia: None,
+            codigos_externos: BTreeMap::new(),
+        });
+        Ok(())
+    })
+    .expect("material");
+    let (mut sessao_b, _) = Sessao::de_arquivo(b, &BTreeMap::new());
+    let materiais_antes = sessao_b.projeto().materiais().len();
+
+    let r = aplicar_plano_faxina(&mut sessao_b, plano);
+    assert!(
+        matches!(r, Err(ErroFaxina::ProjetoMudou)),
+        "o plano do projeto A foi aplicado no projeto B: {:?}",
+        r.as_ref().map(|_| ())
+    );
+    assert_eq!(sessao_b.projeto().materiais().len(), materiais_antes);
+}

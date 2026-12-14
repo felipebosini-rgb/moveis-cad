@@ -72,7 +72,7 @@ impl std::fmt::Display for ErroFaxina {
             ErroFaxina::Projeto(e) => write!(f, "o projeto recusou a faxina: {e}"),
             ErroFaxina::Gravacao(motivo) => write!(f, "erro ao salvar a faxina: {motivo}"),
             ErroFaxina::ProjetoMudou => f.write_str(
-                "o projeto mudou enquanto a faxina calculava (edição, desfazer ou refazer); nada foi alterado: rode a faxina de novo",
+                "o projeto mudou enquanto a faxina calculava (edição, desfazer, refazer ou troca de projeto); nada foi alterado: rode a faxina de novo",
             ),
             ErroFaxina::ParteIsoladaSemCorrespondencia { nome, .. } => write!(
                 f,
@@ -448,6 +448,8 @@ pub struct SnapshotDaFaxina {
     bytes_antes: u64,
     /// Versão do projeto no momento do instantâneo (ver [`Sessao::versao_do_projeto`]).
     versao_do_projeto: u64,
+    /// Sessão do projeto no momento do instantâneo (ver [`Sessao::identidade`]).
+    identidade_sessao: u64,
     regras: RegrasDeInspecao,
     grupos: Vec<GrupoDeFaxina>,
 }
@@ -483,6 +485,9 @@ pub struct PlanoDaFaxina {
     bytes_antes: u64,
     /// Versão do projeto em que o plano foi calculado; a aplicação recusa se ela mudou.
     versao_do_projeto: u64,
+    /// Sessão do projeto em que o plano foi calculado: um plano de outro projeto não é aplicado,
+    /// mesmo com a mesma versão (o contador começa em 0 em toda sessão).
+    identidade_sessao: u64,
     novos_recursos: Vec<NovoRecursoLimpo>,
     atualizacoes_objetos: Vec<AtualizacaoDeObjeto>,
     laudos_novos: BTreeMap<String, Vec<u8>>,
@@ -588,6 +593,7 @@ pub fn preparar_snapshot_faxina(
     Ok(SnapshotDaFaxina {
         bytes_antes: estimativa.bytes_atuais,
         versao_do_projeto: sessao.versao_do_projeto(),
+        identidade_sessao: sessao.identidade(),
         regras,
         grupos,
     })
@@ -605,6 +611,7 @@ pub fn calcular_plano_faxina(
 
     let total_grupos = snapshot.grupos.len();
     let versao_do_projeto = snapshot.versao_do_projeto;
+    let identidade_sessao = snapshot.identidade_sessao;
     let mut novos_recursos_por_hash: BTreeMap<String, NovoRecursoLimpo> = BTreeMap::new();
     let mut atualizacoes_objetos = Vec::new();
     let mut laudos_novos: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -855,6 +862,7 @@ pub fn calcular_plano_faxina(
     Ok(PlanoDaFaxina {
         bytes_antes: snapshot.bytes_antes,
         versao_do_projeto,
+        identidade_sessao,
         novos_recursos: novos_recursos_por_hash.into_values().collect(),
         atualizacoes_objetos,
         laudos_novos,
@@ -874,7 +882,9 @@ pub fn aplicar_plano_faxina(
     if sessao.somente_leitura() {
         return Err(ErroFaxina::SomenteLeitura);
     }
-    if sessao.versao_do_projeto() != plano.versao_do_projeto {
+    if sessao.identidade() != plano.identidade_sessao
+        || sessao.versao_do_projeto() != plano.versao_do_projeto
+    {
         return Err(ErroFaxina::ProjetoMudou);
     }
 

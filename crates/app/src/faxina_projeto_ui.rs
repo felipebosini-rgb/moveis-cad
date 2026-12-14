@@ -41,6 +41,26 @@ pub struct EstadoDaFaxinaProjeto {
     tarefa: Option<TarefaDaFaxina>,
 }
 
+impl EstadoDaFaxinaProjeto {
+    /// Há uma faxina calculando em segundo plano: o teclado e os menus de projeto esperam por ela.
+    pub fn calculando(&self) -> bool {
+        self.tarefa.is_some()
+    }
+}
+
+/// Cancela a faxina em segundo plano e fecha o diálogo. Chamado quando o projeto muda (abrir,
+/// trocar ou fechar): o plano calculado para o projeto que sai não pode chegar ao que entra.
+pub fn abandonar(faxina: &mut EstadoDaFaxinaProjeto) {
+    if let Some(tarefa) = faxina.tarefa.take() {
+        tarefa.acomp.cancelar();
+    }
+    faxina.aberta = false;
+    faxina.fase = 0;
+    faxina.erro.clear();
+    faxina.relatorio = None;
+    faxina.estimativa = None;
+}
+
 /// Liga os callbacks do diálogo `FaxinaProjetoUi` ao estado da janela.
 pub fn ligar(ctx: &Ctx) {
     let Some(app) = ctx.app.upgrade() else { return };
@@ -306,4 +326,31 @@ fn gravar_copia_antes_da_faxina(projeto: &mut ProjetoAberto, destino: &Path) -> 
         return Err("A cópia de segurança foi gravada, mas a faxina não pôde ser refeita: nada foi gravado no projeto.".to_owned());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// R2: trocar de projeto cancela a faxina em segundo plano, e o diálogo fecha.
+    #[test]
+    fn abandonar_cancela_a_faxina_em_andamento() {
+        let acomp = Acompanhamento::default();
+        let vigia = acomp.clone();
+        let mut estado = EstadoDaFaxinaProjeto {
+            aberta: true,
+            fase: 1,
+            ..EstadoDaFaxinaProjeto::default()
+        };
+        estado.tarefa = Some(TarefaDaFaxina {
+            acomp,
+            concluida: Arc::new(AtomicBool::new(false)),
+            alca: std::thread::spawn(|| Err(ErroFaxina::Cancelada)),
+        });
+        assert!(estado.calculando());
+        abandonar(&mut estado);
+        assert!(!estado.calculando());
+        assert!(vigia.cancelado(), "a faxina não foi cancelada");
+        assert!(!estado.aberta);
+    }
 }

@@ -756,6 +756,7 @@ pub fn calcular_plano_faxina(
                 calcular_quarentena_do_objeto(
                     &obj,
                     &laudo_final,
+                    &grupo.cena,
                     &cena_final,
                     novo_hash_glb.is_some(),
                 );
@@ -1319,11 +1320,18 @@ fn localizar_parte_unica_por_impressao(
     achada
 }
 
-/// Calcula o estado de quarentena (inteira ou por partes) de um objeto após o reexame/correção,
-/// respeitando `liberado_pela_pessoa`.
+/// Calcula o estado de quarentena (inteira ou por partes) de um objeto após o reexame/correção.
+///
+/// Regra (briefing Q4, N2): a faxina só **acrescenta** isolamento. O que já estava em quarentena
+/// (fusível B19, isolamento à mão ou achado de laudo anterior) continua isolado: o reexame não
+/// tira bloco nem parte da quarentena. Só a pessoa tira (`tirar_da_quarentena`/`liberar`). Partes
+/// isoladas são remapeadas pela impressão quando o recurso troca; as que não conferem continuam
+/// isoladas com a impressão anterior (a abertura do arquivo avisa), nunca voltam a aparecer.
+/// Respeita `liberado_pela_pessoa`.
 fn calcular_quarentena_do_objeto(
     obj: &ObjetoNoSnapshot,
     laudo_final: &Laudo,
+    cena_antiga: &CenaImportada,
     cena_final: &CenaImportada,
     trocou_recurso: bool,
 ) -> (
@@ -1362,6 +1370,10 @@ fn calcular_quarentena_do_objeto(
         }
     }
 
+    // Códigos que já isolavam o bloco continuam: a faxina nunca tira código da quarentena.
+    if let Some(anterior) = &obj.quarentena {
+        codigos_bloco.extend(anterior.codigos.iter().cloned());
+    }
     if !codigos_bloco.is_empty() {
         let quarentena = Some(Quarentena {
             codigos: codigos_bloco.into_iter().collect(),
@@ -1369,26 +1381,50 @@ fn calcular_quarentena_do_objeto(
         return (quarentena, Vec::new(), Vec::new(), true);
     }
 
-    if !partes_quar.is_empty() {
-        let partes: Vec<ParteDaMalha> = partes_quar.into_iter().collect();
-        let impressoes: Vec<ImpressaoDaParte> = partes
-            .iter()
-            .filter_map(|&p| impressao_da_parte(cena_final, p))
-            .collect();
-        return (None, partes, impressoes, true);
-    }
-
-    // Se o recurso não mudou e já havia quarentena manual anterior sem motivo novo no laudo,
-    // mantém partes válidas (ou libera se foi corrigido na troca de recurso).
-    if !trocou_recurso {
-        let isolado = obj.quarentena.is_some() || !obj.partes_em_quarentena.is_empty();
-        return (
-            obj.quarentena.clone(),
-            obj.partes_em_quarentena.clone(),
-            obj.impressoes_das_partes_em_quarentena.clone(),
-            isolado,
+    // Partes já isoladas: remapeadas pela impressão quando o recurso troca; a que não confere
+    // continua isolada com a impressão anterior.
+    let mut isoladas: BTreeMap<ParteDaMalha, Option<ImpressaoDaParte>> = BTreeMap::new();
+    if trocou_recurso && !obj.partes_em_quarentena.is_empty() {
+        let (novas, novas_impressoes, _nao_conferiram) = recalcular_partes_ocultas(
+            obj.id,
+            &obj.nome,
+            cena_antiga,
+            cena_final,
+            &obj.partes_em_quarentena,
+            &obj.impressoes_das_partes_em_quarentena,
         );
+        for parte in &novas {
+            let imp = novas_impressoes.iter().find(|i| i.parte == *parte).cloned();
+            isoladas.insert(*parte, imp);
+        }
+        for parte in &obj.partes_em_quarentena {
+            if !isoladas.contains_key(parte) && !novas.contains(parte) {
+                let imp = obj
+                    .impressoes_das_partes_em_quarentena
+                    .iter()
+                    .find(|i| i.parte == *parte)
+                    .cloned();
+                isoladas.insert(*parte, imp);
+            }
+        }
+    } else {
+        for parte in &obj.partes_em_quarentena {
+            let imp = obj
+                .impressoes_das_partes_em_quarentena
+                .iter()
+                .find(|i| i.parte == *parte)
+                .cloned();
+            isoladas.insert(*parte, imp);
+        }
+    }
+    for parte in partes_quar {
+        isoladas.insert(parte, impressao_da_parte(cena_final, parte));
     }
 
-    (None, Vec::new(), Vec::new(), false)
+    if isoladas.is_empty() {
+        return (None, Vec::new(), Vec::new(), false);
+    }
+    let partes: Vec<ParteDaMalha> = isoladas.keys().copied().collect();
+    let impressoes: Vec<ImpressaoDaParte> = isoladas.into_values().flatten().collect();
+    (None, partes, impressoes, true)
 }

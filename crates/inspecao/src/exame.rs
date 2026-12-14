@@ -15,26 +15,50 @@ use crate::{
     ResumoDoLaudo,
 };
 
-/// Fatores que o B06 sugere: metro, centímetro e polegada lidos como mm ou como metro (×1000, ×10,
-/// ×25,4, ×100, ×0,1, ×0,01, ×0,0254, ×0,001).
-const FATORES_ESCALA_CANDIDATOS: [f64; 8] = [1000.0, 10.0, 25.4, 100.0, 0.1, 0.01, 0.0254, 0.001];
+/// Menor maior-lado plausível para um móvel, em mm. Abaixo disso o objeto está PEQUENO demais.
+const MENOR_PLAUSIVEL_MM: f64 = 50.0;
+/// Maior maior-lado plausível para um móvel, em mm. Acima disso o objeto está GRANDE demais.
+const MAIOR_PLAUSIVEL_MM: f64 = 10_000.0;
 
-/// Faixa plausível para a maior dimensão de um móvel, em mm.
-const FAIXA_PLAUSIVEL_MM: std::ops::RangeInclusive<f64> = 50.0..=10_000.0;
+/// Ordem fixa de preferência quando o objeto está PEQUENO demais: metro lido como mm, centímetro
+/// lido como mm, polegada lida como mm e, por último, ×100.
+const ORDEM_SE_PEQUENO: [f64; 4] = [1000.0, 10.0, 25.4, 100.0];
 
-/// Fator de escala que o B06 sugere para um maior lado (em mm, como lido), ou `None` se nenhum
-/// candidato leva o lado para a faixa plausível. Entre os que levam, vence o de resultado mais
-/// próximo de 1000 mm em escala logarítmica (empate: o primeiro da lista).
+/// Ordem fixa de preferência quando o objeto está GRANDE demais: centímetro lido como metro,
+/// milímetro lido como metro, polegada lida como metro e, por último, ×0,1.
+const ORDEM_SE_GRANDE: [f64; 4] = [0.01, 0.001, 0.0254, 0.1];
+
+/// Lado em que o objeto erra a escala: PEQUENO demais (maior lado abaixo do mínimo do exame) ou
+/// GRANDE demais (acima do máximo). Quem decide é o chamador, com os mesmos limites que disparam
+/// o B06.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesvioDeEscala {
+    Pequeno,
+    Grande,
+}
+
+/// Fator de escala que o B06 sugere para um maior lado (em mm, como lido), ou `None`.
 ///
-/// Limite conhecido: cm e polegada lidos como metro dão faixas plausíveis sobrepostas (2,54 é a
-/// razão entre as duas), então a escolha pode errar a unidade. Ex.: 2 400 mm em polegadas lidas
-/// como metro (94 490 mm) pede ×0,01 (945 mm), não ×0,0254 (2 400 mm).
-pub fn fator_de_escala_sugerido(maior_lado_mm: f64) -> Option<f64> {
-    let distancia_de_mil_mm = |fator: f64| ((maior_lado_mm * fator).log10() - 3.0).abs();
-    FATORES_ESCALA_CANDIDATOS
-        .into_iter()
-        .filter(|&f| FAIXA_PLAUSIVEL_MM.contains(&(maior_lado_mm * f)))
-        .min_by(|&a, &b| distancia_de_mil_mm(a).total_cmp(&distancia_de_mil_mm(b)))
+/// Regra determinística, sem comparar distâncias entre candidatos: percorre a ordem fixa do
+/// `desvio` (`ORDEM_SE_PEQUENO` ou `ORDEM_SE_GRANDE`) e devolve o primeiro fator cujo resultado
+/// cai em 50 a 10 000 mm. Se nenhum cai, `None`.
+///
+/// Alcance real: na faixa de 50 a 10 000 mm, ×1000 e ×10 cobrem todo o trecho de objetos pequenos
+/// com sugestão, e ×0,01 e ×0,001 cobrem o de objetos grandes. Por isso ×25,4 e ×100 (e
+/// ×0,0254 e ×0,1) nunca são escolhidos aqui: ficam na ordem como preferência explícita.
+///
+/// Ambiguidade registrada: polegada e centímetro não se separam pelo valor. Polegada lida como mm
+/// de 94,49 dá 944,9 mm com ×10, e a ordem prefere ×10 (cm). Do mesmo modo, polegada lida como
+/// metro de 39 370 dá 393,7 mm com ×0,01, e a ordem prefere ×0,01 (cm).
+pub fn fator_de_escala_sugerido(maior_lado_mm: f64, desvio: DesvioDeEscala) -> Option<f64> {
+    let ordem: &[f64] = match desvio {
+        DesvioDeEscala::Pequeno => &ORDEM_SE_PEQUENO,
+        DesvioDeEscala::Grande => &ORDEM_SE_GRANDE,
+    };
+    ordem
+        .iter()
+        .copied()
+        .find(|&fator| (MENOR_PLAUSIVEL_MM..=MAIOR_PLAUSIVEL_MM).contains(&(maior_lado_mm * fator)))
 }
 
 /// Executa o exame completo de `cena` + `ocorrencias` conforme `regras`.
@@ -485,7 +509,12 @@ pub(crate) fn executar_exame(
         if maior_lado > regras.maior_lado_mm
             || (maior_lado > 0.0 && maior_lado < regras.menor_lado_mm)
         {
-            let fator = fator_de_escala_sugerido(maior_lado);
+            let desvio = if maior_lado > regras.maior_lado_mm {
+                DesvioDeEscala::Grande
+            } else {
+                DesvioDeEscala::Pequeno
+            };
+            let fator = fator_de_escala_sugerido(maior_lado, desvio);
             acumulador.adicionar(Achado {
                 codigo: Codigo::B06,
                 gravidade: Gravidade::Atencao,

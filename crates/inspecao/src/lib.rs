@@ -23,7 +23,7 @@ pub use correcao::{
     CorrecaoFeita, codigo_muda_o_visual, corrigir, corrigir_com_mapa_de_nos,
     remover_pontos_perdidos_b17,
 };
-pub use exame::{caixa_p99_da_cena, fator_de_escala_sugerido};
+pub use exame::{DesvioDeEscala, caixa_p99_da_cena, fator_de_escala_sugerido};
 pub use impressao::impressao_de_geometria;
 pub use textos::{TextosDoAchado, textos};
 

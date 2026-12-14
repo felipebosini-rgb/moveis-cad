@@ -1046,7 +1046,7 @@ mod testes {
         let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
         let t = Instant::now();
         // Aperta no desenho livre... (a seleção por caixa só existe nele; a vista gerada é leitura)
-        e.escolher_vista(&mut s, 7);
+        e.escolher_vista(&mut s, OpcaoDeVista::DesenhoLivre.indice() as i32);
         let _ = e.preparar(&mut s, 0, (1000, 700), 1.0);
         let antes = *s.planta().visao();
         assert!(e.ponteiro(&mut s, 0, 0, 200.0, 200.0, sem_mods(), t));

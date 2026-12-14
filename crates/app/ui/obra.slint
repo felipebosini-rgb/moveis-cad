@@ -32,6 +32,7 @@ export global ObraUi {
     in property <string> nivel-nome;
     in property <string> nivel-elevacao;
     in property <string> nivel-pe-direito;
+    in property <bool> nivel-a-definir;
 
     in property <[ComodoObraUi]> comodos;
     in property <int> comodo-selecionado: -1;
@@ -58,6 +59,7 @@ export global ObraUi {
     callback selecionar-nivel(int);
     callback novo-nivel();
     callback salvar-nivel(string, string, string);
+    callback confirmar-valores-nivel();
     callback detectar-comodos();
     callback selecionar-comodo(int);
     callback salvar-nome-comodo(string);
@@ -239,6 +241,11 @@ export component PainelDeObra inherits Rectangle {
                     texto: "Salvar nível";
                     habilitado: !ObraUi.somente-leitura;
                     clicado => { ObraUi.salvar-nivel(nome-nivel.texto, elev-nivel.texto, pe-nivel.texto); }
+                }
+                if ObraUi.nivel-a-definir: Botao {
+                    texto: "Confirmar valor";
+                    habilitado: !ObraUi.somente-leitura;
+                    clicado => { ObraUi.confirmar-valores-nivel(); }
                 }
             }
 

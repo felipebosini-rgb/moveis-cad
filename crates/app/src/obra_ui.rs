@@ -139,6 +139,7 @@ pub fn espelhar(app: &Janela, e: &Estado) {
             .position(|(id, _)| Some(*id) == nivel)
             .map_or(-1, |i| i as i32),
     );
+    ui.set_nivel_a_definir(nivel.is_some_and(|n| s.nivel_tem_valor_a_definir(n)));
     match nivel.and_then(|n| projeto.niveis().obter(n)) {
         Some(n) => {
             ui.set_nivel_nome(n.nome.as_str().into());
@@ -301,6 +302,19 @@ pub fn ligar(ctx: &Ctx) {
                     if let Err(erro) = resultado {
                         e.projeto.sessao.definir_mensagem(erro);
                     }
+                }
+                crate::sincronizar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_confirmar_valores_nivel(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                if let Some(nivel) = nivel_vigente(e)
+                    && let Err(erro) = e.projeto.sessao.confirmar_valores_do_nivel(nivel)
+                {
+                    e.projeto.sessao.definir_mensagem(erro);
                 }
                 crate::sincronizar(app, e);
             });

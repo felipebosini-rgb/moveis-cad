@@ -288,6 +288,23 @@ impl Projeto {
             .iter()
             .any(|id| self.etiquetas().obter(*id).is_some_and(|e| e.nome == nome))
     }
+    /// Ids das etiquetas de `marcas` (as `ETIQUETA_A_DEFINIR_*`) que o objeto com `etiquetas` leva.
+    /// É a lista a tirar do objeto na mesma transação em que o valor é confirmado ou editado.
+    pub fn marcas_a_definir(
+        &self,
+        etiquetas: &[Id<Etiqueta>],
+        marcas: &[&str],
+    ) -> Vec<Id<Etiqueta>> {
+        etiquetas
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.etiquetas()
+                    .obter(*id)
+                    .is_some_and(|e| marcas.contains(&e.nome.as_str()))
+            })
+            .collect()
+    }
     pub fn recursos(&self) -> &Tabela<Recurso> {
         &self.dados.recursos
     }

@@ -23,9 +23,8 @@ pub mod tipos;
 use modelo::Documento2D;
 
 pub use aplicacao::{
-    CAMADA_REFERENCIA_DWG, CAMADA_REFERENCIA_TERRENO, CamadaDoDesenho, CampoAConfirmar,
-    CampoADefinir, CategoriaItem, EstadoConferenciaPlanta, EstadoItem, ResumoAplicacao,
-    confirmar_campo_a_definir, elevacoes_dos_pavimentos,
+    CAMADA_REFERENCIA_DWG, CAMADA_REFERENCIA_TERRENO, CamadaDoDesenho, CampoADefinir,
+    CategoriaItem, EstadoConferenciaPlanta, EstadoItem, ResumoAplicacao, elevacoes_dos_pavimentos,
 };
 pub use comparador::{
     MetricaTipo, ResultadoComparacao, area_poligono, comparar_proposta, formatar_tabela_agregada,

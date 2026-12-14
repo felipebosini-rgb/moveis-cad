@@ -2506,6 +2506,29 @@ fn campo_confirmado_na_conferencia_nao_leva_a_marca_do_perfil() {
 }
 
 #[test]
+fn salvar_o_mesmo_valor_na_conferencia_confirma_a_altura() {
+    // X3: salvar a parede sem mudar a altura já é a confirmação do valor do perfil.
+    let (projeto, resumo) = aplicar_caso_com_edicao(&caso_sala_retangular(), |conf| {
+        let (espessura, altura) = (
+            conf.proposta.paredes[0].espessura,
+            conf.proposta.paredes[0].altura,
+        );
+        conf.editar_parede(0, espessura, altura);
+    });
+    let confirmada = projeto
+        .paredes()
+        .obter(resumo.paredes_criadas[0])
+        .expect("parede confirmada");
+    assert!(!projeto.campo_a_definir(&confirmada.etiquetas, modelo::ETIQUETA_A_DEFINIR_ALTURA));
+    assert!(
+        resumo
+            .campos_a_definir
+            .iter()
+            .all(|c| c.objeto != "Parede #1" || c.campo != "altura")
+    );
+}
+
+#[test]
 fn peitoril_confirmado_na_conferencia_nao_leva_a_marca_do_perfil() {
     // Janela: só ela tem peitoril vindo do perfil (porta e vão não levam essa marca).
     let (projeto, resumo) = aplicar_caso_com_edicao(&caso_janelas_duas_e_tres_linhas(), |conf| {

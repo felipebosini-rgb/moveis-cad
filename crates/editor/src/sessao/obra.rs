@@ -6,7 +6,10 @@
 
 use std::collections::BTreeSet;
 
-use modelo::{Ambiente, Comodo, Fase, Forro, Id, Nivel, Piso, PontoPlanta, poligono_contido_em};
+use modelo::{
+    Ambiente, Comodo, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_PE_DIREITO, Etiqueta, Fase,
+    Forro, Id, Nivel, Piso, PontoPlanta, poligono_contido_em,
+};
 
 use super::Sessao;
 
@@ -110,17 +113,94 @@ impl Sessao {
                 ));
             }
         }
+        // Salvar o nível confirma a cota e o pé-direito que a tela mostra: as marcas "A DEFINIR"
+        // deles saem na mesma transação da edição (um passo de desfazer).
+        let marcas = self.marcas_do_nivel(
+            nivel,
+            &[ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_PE_DIREITO],
+        );
         self.aplicar_no_projeto(|projeto| {
             projeto.transacao("Editar nível", |tx| {
                 tx.alterar(nivel, |n| {
                     n.nome = nome;
                     n.elevacao = dados.elevacao;
                     n.pe_direito = dados.pe_direito;
+                    n.etiquetas.retain(|id| !marcas.contains(id));
                 })
             })
         })?;
         self.mensagem = "Nível salvo.".into();
         Ok(())
+    }
+
+    /// Confirma, sem mudar valor, a cota e o pé-direito "A DEFINIR" do nível e o pé-direito "A
+    /// DEFINIR" dos ambientes ligados a ele (X3). Tudo numa transação. Sem marca, não grava nada.
+    pub fn confirmar_valores_do_nivel(&mut self, nivel: Id<Nivel>) -> Result<(), String> {
+        if !self.projeto.niveis().contem(nivel) {
+            return Err("Esse nível não existe mais.".into());
+        }
+        let (marcas_do_nivel, ambientes) = self.marcas_a_confirmar_do_nivel(nivel);
+        if marcas_do_nivel.is_empty() && ambientes.is_empty() {
+            self.mensagem = "Nada a confirmar neste nível.".into();
+            return Ok(());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Confirmar valor A DEFINIR", |tx| {
+                if !marcas_do_nivel.is_empty() {
+                    tx.alterar(nivel, |n| {
+                        n.etiquetas.retain(|id| !marcas_do_nivel.contains(id))
+                    })?;
+                }
+                for (ambiente, marcas) in &ambientes {
+                    tx.alterar(*ambiente, |a| a.etiquetas.retain(|id| !marcas.contains(id)))?;
+                }
+                Ok(())
+            })
+        })?;
+        self.mensagem = "Valor confirmado.".into();
+        Ok(())
+    }
+
+    /// Diz se o nível, ou um ambiente ligado a ele, ainda tem valor "A DEFINIR" a confirmar.
+    pub fn nivel_tem_valor_a_definir(&self, nivel: Id<Nivel>) -> bool {
+        let (marcas_do_nivel, ambientes) = self.marcas_a_confirmar_do_nivel(nivel);
+        !marcas_do_nivel.is_empty() || !ambientes.is_empty()
+    }
+
+    /// Marcas "A DEFINIR" do nível (cota e pé-direito) e, por ambiente ligado a ele, a marca do
+    /// pé-direito. São as etiquetas a tirar quando o nível é confirmado.
+    #[allow(clippy::type_complexity)]
+    fn marcas_a_confirmar_do_nivel(
+        &self,
+        nivel: Id<Nivel>,
+    ) -> (Vec<Id<Etiqueta>>, Vec<(Id<Ambiente>, Vec<Id<Etiqueta>>)>) {
+        let marcas_do_nivel = self.marcas_do_nivel(
+            nivel,
+            &[ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_PE_DIREITO],
+        );
+        let ambientes = self
+            .projeto
+            .ambientes()
+            .iter()
+            .filter(|(_, a)| a.nivel == Some(nivel))
+            .map(|(id, a)| {
+                let marcas = self
+                    .projeto
+                    .marcas_a_definir(&a.etiquetas, &[ETIQUETA_A_DEFINIR_PE_DIREITO]);
+                (id, marcas)
+            })
+            .filter(|(_, marcas)| !marcas.is_empty())
+            .collect();
+        (marcas_do_nivel, ambientes)
+    }
+
+    /// Marcas "A DEFINIR" de `nomes` que o nível leva (vazio se o nível não existe).
+    fn marcas_do_nivel(&self, nivel: Id<Nivel>, nomes: &[&str]) -> Vec<Id<Etiqueta>> {
+        self.projeto
+            .niveis()
+            .obter(nivel)
+            .map(|n| self.projeto.marcas_a_definir(&n.etiquetas, nomes))
+            .unwrap_or_default()
     }
 
     /// Troca o nome de um cômodo.
@@ -403,7 +483,7 @@ fn formatar_mm(valor: f64) -> String {
 
 #[cfg(test)]
 mod testes {
-    use modelo::{Ambiente, LadoReferencia, Parede, PontoPlanta, Projeto};
+    use modelo::{LadoReferencia, Parede, PontoPlanta, Projeto, Tx};
 
     use super::*;
 
@@ -726,6 +806,91 @@ mod testes {
             2700.0
         );
         sessao.editar_nivel(nivel, dados(2600.0)).unwrap();
+    }
+
+    /// Um nível vindo do reconhecimento: cota e pé-direito saíram do perfil e levam a marca
+    /// "A DEFINIR". O ambiente ligado a ele também leva a marca do pé-direito (X4).
+    fn sessao_com_nivel_a_definir() -> (Sessao, Id<Nivel>, Id<Ambiente>) {
+        let mut projeto = Projeto::novo("Obra");
+        let mut ids = None;
+        projeto
+            .transacao("nível a definir", |tx| {
+                let marca = |tx: &mut Tx<'_>, nome: &str| {
+                    tx.inserir(Etiqueta {
+                        nome: nome.into(),
+                        cor: [230, 126, 34],
+                        visivel: false,
+                    })
+                };
+                let cota = marca(tx, ETIQUETA_A_DEFINIR_COTA);
+                let pd_nivel = marca(tx, ETIQUETA_A_DEFINIR_PE_DIREITO);
+                let pd_ambiente = marca(tx, ETIQUETA_A_DEFINIR_PE_DIREITO);
+                let nivel = tx.inserir(Nivel {
+                    nome: "Pavimento 1".into(),
+                    elevacao: 2800.0,
+                    pe_direito: 2800.0,
+                    ordem: 1,
+                    etiquetas: vec![cota, pd_nivel],
+                });
+                let ambiente = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    nivel: Some(nivel),
+                    etiquetas: vec![pd_ambiente],
+                    codigo: 0,
+                });
+                ids = Some((nivel, ambiente));
+                Ok(())
+            })
+            .unwrap();
+        let (nivel, ambiente) = ids.unwrap();
+        (Sessao::com_projeto(projeto), nivel, ambiente)
+    }
+
+    #[test]
+    fn editar_nivel_tira_as_marcas_a_definir_na_mesma_transacao() {
+        let (mut sessao, nivel, _) = sessao_com_nivel_a_definir();
+        let dados = DadosDeNivel {
+            nome: "Pavimento 1".into(),
+            elevacao: 3060.0,
+            pe_direito: 2650.0,
+        };
+        sessao.editar_nivel(nivel, dados).unwrap();
+        let p = sessao.projeto();
+        let n = p.niveis().obter(nivel).unwrap();
+        assert!(!p.campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_COTA));
+        assert!(!p.campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO));
+        assert!(
+            cad2d::caderno::pendencias(p).is_empty(),
+            "o caderno não deve mais pedir o nível"
+        );
+        // Um único passo de desfazer: as duas marcas voltam junto com o valor antigo.
+        sessao.desfazer().expect("há o que desfazer");
+        let n = sessao.projeto().niveis().obter(nivel).unwrap();
+        assert_eq!(n.elevacao, 2800.0);
+        assert!(
+            sessao
+                .projeto()
+                .campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_COTA)
+        );
+    }
+
+    #[test]
+    fn confirmar_valores_do_nivel_tira_as_marcas_sem_mudar_o_valor() {
+        let (mut sessao, nivel, ambiente) = sessao_com_nivel_a_definir();
+        sessao.confirmar_valores_do_nivel(nivel).unwrap();
+        let p = sessao.projeto();
+        let n = p.niveis().obter(nivel).unwrap();
+        assert_eq!((n.elevacao, n.pe_direito), (2800.0, 2800.0));
+        assert!(!p.campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_COTA));
+        assert!(!p.campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO));
+        let a = p.ambientes().obter(ambiente).unwrap();
+        assert!(!p.campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO));
+        assert!(cad2d::caderno::pendencias(p).is_empty());
+        // Sem marca sobrando, confirmar de novo não grava nada.
+        sessao.confirmar_valores_do_nivel(nivel).unwrap();
+        assert!(sessao.mensagem().contains("Nada a confirmar"));
     }
 
     #[test]

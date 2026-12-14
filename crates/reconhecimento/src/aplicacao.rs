@@ -87,6 +87,12 @@ pub struct EstadoConferenciaPlanta {
     pub nome_ambiente: String,
 }
 
+/// Só vira "Usuario" o valor que mudou (mais de 0,5 mm). Repetir o valor do perfil não apaga a
+/// marca "A DEFINIR" de origem.
+fn mudou(novo: f64, atual: f64) -> bool {
+    (novo - atual).abs() > 0.5
+}
+
 impl EstadoConferenciaPlanta {
     /// Inicia a conferência rodando [`reconhecer`] sobre `documento` com `perfil`.
     /// Itens `Certo` começam como [`EstadoItem::Aceito`]; itens `Duvida` começam como
@@ -262,14 +268,18 @@ impl EstadoConferenciaPlanta {
     pub fn editar_parede(&mut self, idx: usize, espessura: f64, altura: f64) {
         if let Some(p) = self.proposta.paredes.get_mut(idx) {
             if espessura.is_finite() && espessura > 0.0 {
+                if mudou(espessura, p.espessura) {
+                    p.origem_dos_valores
+                        .insert("espessura".to_string(), OrigemValor::Usuario);
+                }
                 p.espessura = espessura;
-                p.origem_dos_valores
-                    .insert("espessura".to_string(), OrigemValor::Usuario);
             }
             if altura.is_finite() && altura > 0.0 {
+                if mudou(altura, p.altura) {
+                    p.origem_dos_valores
+                        .insert("altura".to_string(), OrigemValor::Usuario);
+                }
                 p.altura = altura;
-                p.origem_dos_valores
-                    .insert("altura".to_string(), OrigemValor::Usuario);
             }
             if let Some(est) = self.estado_paredes.get_mut(idx) {
                 *est = EstadoItem::Aceito;
@@ -293,14 +303,18 @@ impl EstadoConferenciaPlanta {
                 a.largura = largura;
             }
             if altura.is_finite() && altura > 0.0 {
+                if mudou(altura, a.altura) {
+                    a.origem_dos_valores
+                        .insert("altura".to_string(), OrigemValor::Usuario);
+                }
                 a.altura = altura;
-                a.origem_dos_valores
-                    .insert("altura".to_string(), OrigemValor::Usuario);
             }
             if peitoril.is_finite() && peitoril >= 0.0 {
+                if mudou(peitoril, a.peitoril) {
+                    a.origem_dos_valores
+                        .insert("peitoril".to_string(), OrigemValor::Usuario);
+                }
                 a.peitoril = peitoril;
-                a.origem_dos_valores
-                    .insert("peitoril".to_string(), OrigemValor::Usuario);
             }
             a.sentido = sentido;
             if let Some(est) = self.estado_aberturas.get_mut(idx) {

@@ -1335,3 +1335,33 @@ fn r3_cota_alinhada_inclinada_com_texto_correto_nao_e_texto_falso() {
     let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
     assert_eq!(prop.resumo_cotas.texto_falso, 0, "{:?}", prop.resumo_cotas);
 }
+
+/// R6 (M9): trocar só o tipo da abertura, repetindo a altura que já estava, não apaga a marca de
+/// origem do perfil. Antes a altura virava "Usuario" sem ninguém ter digitado nada.
+#[test]
+fn r6_editar_so_o_tipo_nao_apaga_a_marca_do_perfil() {
+    use modelo::TipoAbertura;
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    d.modelo
+        .push(arco("PORTAS", 1000.0, 75.0, 800.0, 0.0, 90.0));
+    let mut conf = EstadoConferenciaPlanta::novo(d, PerfilDeReconhecimento::padrao(), "T");
+    let a = conf.proposta.aberturas[0].clone();
+    assert_eq!(
+        a.origem_dos_valores.get("altura"),
+        Some(&reconhecimento::OrigemValor::Perfil)
+    );
+    conf.editar_abertura(
+        0,
+        TipoAbertura::Vao,
+        a.largura,
+        a.altura,
+        a.peitoril,
+        a.sentido,
+    );
+    assert_eq!(
+        conf.proposta.aberturas[0].origem_dos_valores.get("altura"),
+        Some(&reconhecimento::OrigemValor::Perfil)
+    );
+}

@@ -176,9 +176,33 @@ fn casa_exemplo_gera_planta_e_corte_com_laje_cobertura_e_escada() {
         .iter()
         .any(|e| e.comuns.camada == "AX-ESCADA");
     assert!(tem_laje, "o corte deve conter laje em AX-LAJE");
+    // A5 (PR 4): o corte é de um nível. A cobertura desta casa está no Superior, então sai no
+    // corte do Superior, na cota relativa ao piso dele, e não flutua sobre o corte do Térreo.
     assert!(
-        tem_cobertura,
-        "o corte deve conter cobertura em AX-COBERTURA"
+        !tem_cobertura,
+        "a cobertura do Superior não sai no corte do Térreo"
+    );
+    let superior = projeto
+        .niveis()
+        .iter()
+        .find(|(_, n)| n.nome == "Superior")
+        .map(|(id, _)| id)
+        .unwrap();
+    let corte_superior = gerar_corte(
+        &projeto,
+        Escopo::Nivel(Some(superior)),
+        PontoPlanta::novo(0.0, 2500.0),
+        PontoPlanta::novo(8000.0, 2500.0),
+        Olhar::ParaEsquerda,
+        &p,
+    );
+    assert!(
+        corte_superior
+            .documento
+            .modelo
+            .iter()
+            .any(|e| e.comuns.camada == "AX-COBERTURA"),
+        "o corte do Superior deve conter a cobertura em AX-COBERTURA"
     );
     assert!(tem_escada_corte, "o corte deve conter escada em AX-ESCADA");
 

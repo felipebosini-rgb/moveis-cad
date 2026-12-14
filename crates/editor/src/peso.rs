@@ -386,7 +386,8 @@ fn coletar_triangulos_da_cena(
 
     // 2. Decorações importadas presentes em `importadas` (na mesma ordem de `projeto.malhas()`).
     let importadas = sessao.cenas_importadas();
-    for (id_malha, objeto) in projeto.malhas().iter() {
+    // Bloco inteiro em quarentena não é desenhado (mesmo filtro de `CenaVista`): não pesa.
+    for (id_malha, objeto) in projeto.malhas_ativas() {
         let Some(importada) = importadas.get(&ChaveCena::do_objeto(objeto)) else {
             continue;
         };

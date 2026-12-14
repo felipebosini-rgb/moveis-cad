@@ -161,11 +161,19 @@ pub fn escrever_glb(cena: &Cena) -> Result<Vec<u8>, ErroEscritaGlb> {
 
     // 5a. Malhas
     let mut meshes: Vec<MeshGlb> = Vec::with_capacity(malhas_usadas.len());
+    // Malhas longe da origem são gravadas relativas ao centro da caixa; o deslocamento vai na
+    // matriz do nó (f64). Chave: índice da malha na cena lida.
+    let mut deslocamento_por_malha: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
     for &m_idx in &malhas_usadas {
         let malha = &cena.malhas[m_idx];
+        let centro = centro_da_malha_longe_da_origem(malha, escala);
+        if let Some(c) = centro {
+            deslocamento_por_malha.insert(m_idx, c);
+        }
         let mesh = construir_malha_glb(
             malha,
             escala,
+            centro.unwrap_or([0.0; 3]),
             &mapa_material,
             &mut bin,
             &mut buffer_views,
@@ -218,7 +226,11 @@ pub fn escrever_glb(cena: &Cena) -> Result<Vec<u8>, ErroEscritaGlb> {
             .filter_map(|&f| mapa_no.get(f).and_then(|o| *o))
             .collect();
         let mesh = no.malha.and_then(|m| mapa_malha.get(&m).copied());
-        let matrix = matriz_local_em_metros(&no.matriz_local, escala);
+        let base = matriz_local_em_metros(&no.matriz_local, escala);
+        let matrix = match no.malha.and_then(|m| deslocamento_por_malha.get(&m)) {
+            Some(&c) => Some(com_deslocamento_da_malha(base.unwrap_or(IDENTIDADE), c)),
+            None => base,
+        };
         nodes.push(NodeGlb {
             name: no.nome.clone(),
             children,
@@ -402,9 +414,55 @@ struct ChaveVertice {
     uv: Option<[u32; 2]>,
 }
 
+/// Acima deste valor (em metros, em algum eixo) a malha é gravada relativa ao centro da caixa. Até
+/// 100 m o f32 já erra menos de 0,01 mm, e as malhas perto da origem ficam com os mesmos bytes.
+const LIMITE_SEM_DESLOCAMENTO_M: f64 = 100.0;
+
+/// Centro (em metros, em f64) da caixa de uma malha que está longe da origem, ou `None` quando
+/// todos os vértices cabem em `LIMITE_SEM_DESLOCAMENTO_M` (o caso comum).
+fn centro_da_malha_longe_da_origem(malha: &Malha, escala: f64) -> Option<[f64; 3]> {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for tri in &malha.triangulos {
+        for p in tri.posicoes {
+            for c in 0..3 {
+                let v = p[c] * escala;
+                if v.is_finite() {
+                    min[c] = min[c].min(v);
+                    max[c] = max[c].max(v);
+                }
+            }
+        }
+    }
+    let longe = (0..3).any(|c| {
+        min[c].is_finite()
+            && (min[c].abs() > LIMITE_SEM_DESLOCAMENTO_M
+                || max[c].abs() > LIMITE_SEM_DESLOCAMENTO_M)
+    });
+    if !longe {
+        return None;
+    }
+    Some([
+        (min[0] + max[0]) / 2.0,
+        (min[1] + max[1]) / 2.0,
+        (min[2] + max[2]) / 2.0,
+    ])
+}
+
+/// `m × T(c)`: a matriz do nó passa a aplicar o deslocamento `c` (metros) à malha relativa ao
+/// centro. Só a coluna de translação muda, e é calculada em f64.
+fn com_deslocamento_da_malha(m: [f64; 16], c: [f64; 3]) -> [f64; 16] {
+    let mut saida = m;
+    for lin in 0..3 {
+        saida[12 + lin] = m[lin] * c[0] + m[4 + lin] * c[1] + m[8 + lin] * c[2] + m[12 + lin];
+    }
+    saida
+}
+
 fn construir_malha_glb(
     malha: &Malha,
     escala: f64,
+    centro: [f64; 3],
     mapa_material: &BTreeMap<usize, usize>,
     bin: &mut Vec<u8>,
     buffer_views: &mut Vec<BufferViewGlb>,
@@ -431,9 +489,9 @@ fn construir_malha_glb(
         for tri in tris {
             for k in 0..3 {
                 let p = [
-                    normalizar_f32(tri.posicoes[k][0] * escala),
-                    normalizar_f32(tri.posicoes[k][1] * escala),
-                    normalizar_f32(tri.posicoes[k][2] * escala),
+                    normalizar_f32(tri.posicoes[k][0] * escala - centro[0]),
+                    normalizar_f32(tri.posicoes[k][1] * escala - centro[1]),
+                    normalizar_f32(tri.posicoes[k][2] * escala - centro[2]),
                 ];
                 let uv = if tem_uv {
                     let raw = tri.uvs.map_or([0.0, 0.0], |u| u[k]);

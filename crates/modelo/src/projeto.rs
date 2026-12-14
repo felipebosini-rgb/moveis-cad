@@ -1,6 +1,6 @@
 //! O projeto: dados gerais e todas as tabelas.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -438,6 +438,117 @@ impl<'a> VistaProjeto<'a> {
     pub fn materiais(self) -> &'a Tabela<Material> {
         &self.dados.materiais
     }
+
+    /// Todo [`Material`] citado por alguma tabela do projeto. É a **única** lista de referências a
+    /// material: a Faxina só remove material que não esteja aqui.
+    ///
+    /// A desestruturação de [`Dados`] não usa `..`: quando uma tabela nova entra, o compilador
+    /// obriga a dizer aqui se ela cita material (e, se citar, a percorrer). Dentro de cada tipo,
+    /// os campos de material estão listados à mão.
+    pub fn materiais_referenciados(self) -> BTreeSet<Id<Material>> {
+        let Dados {
+            meta: _,
+            niveis: _,
+            ambientes: _,
+            paredes,
+            aberturas,
+            comodos: _,
+            pisos,
+            forros,
+            pilares,
+            vigas,
+            lajes,
+            coberturas,
+            escadas: _,
+            pontos: _,
+            moveis,
+            chapas,
+            ferragens: _,
+            malhas: _,
+            materiais: _,
+            itens_ferragem: _,
+            desenhos: _,
+            cenas: _,
+            etiquetas: _,
+            recursos: _,
+            avisos_aceitos: _,
+            vistas: _,
+            pranchas: _,
+        } = self.dados;
+
+        let mut citados = BTreeSet::new();
+        for (_, parede) in paredes.iter() {
+            citados.extend(parede.material_face_esquerda);
+            citados.extend(parede.material_face_direita);
+        }
+        for (_, abertura) in aberturas.iter() {
+            citados.extend(abertura.detalhe.as_ref().and_then(|d| d.material));
+        }
+        for (_, piso) in pisos.iter() {
+            citados.extend(piso.material);
+        }
+        for (_, forro) in forros.iter() {
+            citados.extend(forro.material);
+        }
+        for (_, pilar) in pilares.iter() {
+            citados.extend(pilar.material);
+        }
+        for (_, viga) in vigas.iter() {
+            citados.extend(viga.material);
+        }
+        for (_, laje) in lajes.iter() {
+            citados.extend(laje.material);
+        }
+        for (_, cobertura) in coberturas.iter() {
+            citados.extend(cobertura.material);
+        }
+        for (_, chapa) in chapas.iter() {
+            citados.insert(chapa.material);
+            for (_, fita) in chapa.fitas.iter() {
+                citados.extend(fita);
+            }
+            for usinagem in &chapa.usinagens {
+                if let crate::usinagem::Usinagem::Recorte { fita, .. } = usinagem {
+                    citados.extend(*fita);
+                }
+            }
+        }
+        for (_, movel) in moveis.iter() {
+            citados.extend(movel.bancada.as_ref().map(|b| b.material));
+            if let Some(receita) = &movel.receita {
+                for trecho in &receita.trechos {
+                    citados.insert(trecho.caixa.material_caixa);
+                    citados.insert(trecho.caixa.material_fundo);
+                    citados.insert(trecho.caixa.material_frente);
+                    citados.extend(trecho.caixa.material_fita_caixa);
+                    citados.extend(trecho.caixa.material_fita_frente);
+                    for lado in crate::receita::LadoDoTamponamento::TODOS {
+                        if let Some(tamp) = trecho.acabamentos.do_lado(lado) {
+                            citados.extend(tamp.material);
+                        }
+                    }
+                    for lado in crate::receita::LadoDoArremate::TODOS {
+                        if let Some(arr) = trecho.acabamentos.arremate_do_lado(lado) {
+                            citados.extend(arr.material);
+                        }
+                    }
+                    materiais_do_vao(&trecho.interior, &mut citados);
+                }
+            }
+            for ajuste in &movel.ajustes {
+                match ajuste.mudanca {
+                    crate::ajuste::Mudanca::Material(id) => {
+                        citados.insert(id);
+                    }
+                    crate::ajuste::Mudanca::Fita { fita, .. } => {
+                        citados.extend(fita);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        citados
+    }
     pub fn itens_ferragem(self) -> &'a Tabela<ItemFerragem> {
         &self.dados.itens_ferragem
     }
@@ -549,5 +660,24 @@ impl<'de> Deserialize<'de> for Projeto {
         let dados = Dados::deserialize(d)?;
         validacao::validar(&dados).map_err(D::Error::custom)?;
         Ok(Projeto { dados })
+    }
+}
+
+/// Materiais de gaveteiros de um vão, recursivamente (vão dividido em partes).
+fn materiais_do_vao(vao: &crate::receita::Vao, citados: &mut BTreeSet<Id<Material>>) {
+    match &vao.conteudo {
+        crate::receita::Conteudo::Livre(itens) => {
+            for item in itens {
+                if let crate::receita::Item::Gaveteiro { construcao, .. } = item {
+                    citados.extend(construcao.material_caixa);
+                    citados.extend(construcao.material_fundo);
+                }
+            }
+        }
+        crate::receita::Conteudo::Dividido { partes, .. } => {
+            for parte in partes {
+                materiais_do_vao(&parte.vao, citados);
+            }
+        }
     }
 }

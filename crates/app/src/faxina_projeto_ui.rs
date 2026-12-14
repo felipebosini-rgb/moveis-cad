@@ -1,6 +1,7 @@
 //! Bindings do diálogo "Faxina do projeto" (etapa Q8b) entre `editor::faxina` e
 //! `faxina_projeto.slint`, com execução em segundo plano, progresso e cancelamento.
 
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,13 +10,14 @@ use std::time::Duration;
 
 use editor::faxina::{
     ErroFaxina, EstimativaDaFaxina, PlanoDaFaxina, RelatorioDaFaxina, aplicar_plano_faxina,
-    calcular_plano_faxina, caminho_copia_seguranca, estimar_faxina, preparar_snapshot_faxina,
+    calcular_plano_faxina, caminho_copia_seguranca_livre, estimar_faxina, preparar_snapshot_faxina,
 };
 use importador::Acompanhamento;
 use inspecao::RegrasDeInspecao;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
+use crate::projeto_aberto::ProjetoAberto;
 use crate::{Estado, FaxinaProjetoUi, Janela};
 
 /// Intervalo de acompanhamento da faxina em segundo plano.
@@ -157,31 +159,22 @@ pub fn tique(ctx: &Ctx) {
 
         match resultado_thread {
             Ok(plano) => {
-                // Passo 5a: se o projeto tem caminho em disco, grava a cópia de segurança ANTES
-                // de aplicar e sobrescrever o projeto.
-                let caminho_copia = if let Some(caminho) =
-                    e.projeto.caminho().map(std::path::Path::to_path_buf)
-                {
-                    let destino = caminho_copia_seguranca(&caminho);
-                    if let Err(err) = e.projeto.salvar_copia_de_seguranca(&destino) {
-                        e.faxina_projeto.fase = 0;
-                        e.faxina_projeto.erro = format!(
-                            "Não foi possível salvar a cópia de segurança antes da faxina: {err}"
-                        );
-                        espelhar(app, e);
-                        return;
-                    }
-                    Some(destino)
-                } else {
-                    None
-                };
-
-                // Passos 1–4 aplicados em uma única transação desfazível.
+                // A aplicação recusa (ErroFaxina::ProjetoMudou) se o projeto mudou durante o cálculo.
                 match aplicar_plano_faxina(&mut e.projeto.sessao, plano) {
                     Ok(mut relatorio) => {
-                        // Passo 5b: grava o projeto limpo se havia arquivo salvo.
-                        if let Some(copia) = caminho_copia {
-                            relatorio.caminho_copia_seguranca = Some(copia);
+                        // Passo 5: se o projeto tem caminho em disco, grava a cópia de segurança do
+                        // estado anterior à faxina (só depois da transação aplicada) e então o
+                        // projeto limpo.
+                        if let Some(caminho) = e.projeto.caminho().map(Path::to_path_buf) {
+                            let destino = caminho_copia_seguranca_livre(&caminho);
+                            if let Err(msg) = gravar_copia_antes_da_faxina(&mut e.projeto, &destino)
+                            {
+                                e.faxina_projeto.fase = 0;
+                                e.faxina_projeto.erro = msg;
+                                espelhar(app, e);
+                                return;
+                            }
+                            relatorio.caminho_copia_seguranca = Some(destino);
                             if let Err(err) = e.projeto.salvar() {
                                 e.faxina_projeto.erro = format!(
                                     "A faxina foi aplicada, mas houve erro ao salvar o projeto: {err}"
@@ -228,7 +221,7 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
         ui.set_linhas_estimativa(ModelRc::from(Rc::new(VecModel::from(linhas))));
         let aviso_copia = match e.projeto.caminho() {
             Some(c) => {
-                let copia = caminho_copia_seguranca(c);
+                let copia = caminho_copia_seguranca_livre(c);
                 let nome = copia
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -291,4 +284,26 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
             .collect();
         ui.set_partes_nao_conferiram(ModelRc::from(Rc::new(VecModel::from(partes))));
     }
+}
+
+/// Grava a cópia de segurança com o projeto como estava antes da faxina. A faxina já foi aplicada
+/// (uma única transação): desfaz, grava a cópia e refaz. Se a cópia falhar, a faxina fica desfeita
+/// e nada é gravado em disco.
+fn gravar_copia_antes_da_faxina(projeto: &mut ProjetoAberto, destino: &Path) -> Result<(), String> {
+    if projeto.sessao.desfazer().is_none() {
+        return Err(
+            "Não foi possível preparar a cópia de segurança da faxina: nada foi gravado."
+                .to_owned(),
+        );
+    }
+    let gravada = projeto.salvar_copia_de_seguranca(destino);
+    if let Err(err) = gravada {
+        return Err(format!(
+            "Não foi possível salvar a cópia de segurança antes da faxina: {err}. A faxina foi desfeita e nada foi gravado."
+        ));
+    }
+    if projeto.sessao.refazer().is_none() {
+        return Err("A cópia de segurança foi gravada, mas a faxina não pôde ser refeita: nada foi gravado no projeto.".to_owned());
+    }
+    Ok(())
 }

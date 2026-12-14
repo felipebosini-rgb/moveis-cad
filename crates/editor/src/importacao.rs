@@ -885,34 +885,43 @@ impl Importacao {
                 Ok(())
             }
             inspecao::Codigo::B17 => {
-                let Some(laudo) = self.laudo.as_ref() else {
+                // O B07 já recentrou a cena: a caixa tem de ser a da cena atual (o laudo guarda a
+                // caixa de antes da correção).
+                let Some(caixa) = inspecao::caixa_p99_da_cena(&self.cena_corrigida) else {
                     self.decisoes[indice_decisao].resposta = RespostaDeDecisao::Manter;
                     return Ok(());
                 };
-                let (cena_sem_perdidos, _removidos) = inspecao::remover_pontos_perdidos_b17(
+                let (cena_sem_perdidos, removidos) = inspecao::remover_pontos_perdidos_b17(
                     &self.cena_corrigida,
-                    laudo,
+                    caixa,
                     decisao.parte,
                 );
-                let bytes_limpos = importador::escrita_glb::escrever_glb(&cena_sem_perdidos)
-                    .map_err(|e| ErroImportar::EscritaVersaoLimpa(e.to_string()))?;
-                let cena_limpa = crate::leitura_de_modelo::ler_com_prazo(
-                    Formato::Glb,
-                    &bytes_limpos,
-                    &importador::recursos::SemRecursos,
-                    &opcoes_de_leitura(Formato::Glb, None),
-                    &Acompanhamento::default(),
-                    std::time::Duration::MAX,
-                )
-                .map_err(|e| ErroImportar::EscritaVersaoLimpa(e.to_string()))?;
-                self.cena_corrigida = cena_sem_perdidos;
-                self.arquivos_limpos.principal = bytes_limpos.into();
-                let antiga = std::mem::replace(&mut self.cena, cena_limpa);
-                self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
-                self.caixa = caixa_da_decoracao(&self.cena);
-                self.sugestoes = criar_sugestoes(&self.cena, self.limites);
-                self.reaplicar_escolhas();
-                self.decisoes[indice_decisao].resposta = RespostaDeDecisao::Aplicar;
+                if removidos == 0 {
+                    self.decisoes[indice_decisao].resposta = RespostaDeDecisao::Aplicar;
+                    return Ok(());
+                }
+                // Nunca apagar o bloco inteiro: se a remoção deixaria a cena sem triângulo, não
+                // aplica e avisa (a decisão continua pendente).
+                if total_triangulos_visiveis(&cena_sem_perdidos) == 0 {
+                    return Err(ErroImportar::PontosPerdidosApagariamOBloco);
+                }
+                // Reexame da cena que sobrou: laudo, quarentena e versão limpa são refeitos. A
+                // remoção é uma mudança visual, então o original fica guardado (Decisão 1).
+                let regras = inspecao::RegrasDeInspecao::padrao();
+                let mut saida =
+                    examinar_e_limpar(cena_sem_perdidos, &regras, &Acompanhamento::default())?;
+                let mut correcoes = std::mem::take(&mut self.correcoes);
+                correcoes.push(inspecao::CorrecaoFeita {
+                    codigo: inspecao::Codigo::B17,
+                    parte: decisao.parte,
+                    quantidade: removidos,
+                    muda_o_visual: true,
+                    dados_extras: None,
+                });
+                correcoes.append(&mut saida.correcoes);
+                saida.correcoes = correcoes;
+                // `atualizar_com_saida` refaz as decisões a partir do laudo novo.
+                self.atualizar_com_saida(saida);
                 Ok(())
             }
             inspecao::Codigo::B12 => {

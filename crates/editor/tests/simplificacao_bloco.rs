@@ -456,3 +456,36 @@ fn tarefa_em_segundo_plano_cancelada_devolve_none() {
     let tarefa = TarefaDeSimplificacao::iniciar(cena, None, NivelDeReducao::Media50, acomp);
     assert!(tarefa.aguardar().is_none());
 }
+
+#[test]
+fn simplificar_conta_partes_ocultas_ou_em_quarentena_que_ficam_soltas() {
+    let cena = cena_esfera_densa(0.25, 20, 40);
+    let (mut sessao, id_recurso_orig, objetos) = sessao_com_bloco("LuminariaEsfera", &cena, 1);
+    // Parte em quarentena: a impressão dela não confere com a malha simplificada, então ela
+    // deixa de ser conferida e fica solta. A simplificação precisa dizer isso.
+    sessao
+        .por_partes_em_quarentena(
+            objetos[0],
+            vec![modelo::ParteDaMalha { no: 0, corpo: None }],
+        )
+        .expect("quarentena parcial");
+
+    let tarefa = sessao
+        .iniciar_previa_simplificacao_do_recurso(
+            id_recurso_orig,
+            NivelDeReducao::Media50,
+            importador::Acompanhamento::default(),
+        )
+        .expect("iniciar tarefa");
+    let previa = tarefa.aguardar().expect("prévia concluída");
+    let res = sessao
+        .aplicar_simplificacao_do_recurso(id_recurso_orig, &previa)
+        .expect("aplicar simplificação");
+
+    assert_eq!(res.partes_soltas, 1);
+    assert!(
+        sessao.mensagem().contains("soltas"),
+        "{}",
+        sessao.mensagem()
+    );
+}

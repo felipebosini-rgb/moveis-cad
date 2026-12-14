@@ -21,9 +21,8 @@ use importador::recursos::SemRecursos;
 use importador::{Acompanhamento, Formato, Opcoes};
 use inspecao::{Codigo, Correcao, Gravidade, Laudo, RegrasDeInspecao};
 use modelo::{
-    ChaveDoLaudo, Conteudo, Id, ImpressaoDaParte, Item as ItemInterno, LadoDoArremate,
-    LadoDoTamponamento, Material, Mudanca, ObjetoMalha, ParteDaMalha, Projeto, Quarentena, Recurso,
-    Transformacao, Usinagem, Vao, VistaProjeto,
+    ChaveDoLaudo, Id, ImpressaoDaParte, Material, ObjetoMalha, ParteDaMalha, Projeto, Quarentena,
+    Recurso, Transformacao, VistaProjeto,
 };
 use vista3d::{ChaveCena, impressao_confere, impressao_da_parte, rotacao_do_eixo_para_cima};
 
@@ -46,6 +45,9 @@ pub enum ErroFaxina {
     Projeto(modelo::Erro),
     /// Erro ao gravar a cópia de segurança ou o projeto limpo no disco.
     Gravacao(String),
+    /// O projeto mudou (edição, desfazer ou refazer) depois que o plano foi calculado: o plano
+    /// não é aplicado, para não sobrescrever a mudança. Nada foi alterado.
+    ProjetoMudou,
 }
 
 impl std::fmt::Display for ErroFaxina {
@@ -65,6 +67,9 @@ impl std::fmt::Display for ErroFaxina {
             }
             ErroFaxina::Projeto(e) => write!(f, "o projeto recusou a faxina: {e}"),
             ErroFaxina::Gravacao(motivo) => write!(f, "erro ao salvar a faxina: {motivo}"),
+            ErroFaxina::ProjetoMudou => f.write_str(
+                "o projeto mudou enquanto a faxina calculava (edição, desfazer ou refazer); nada foi alterado: rode a faxina de novo",
+            ),
         }
     }
 }
@@ -272,6 +277,30 @@ pub fn caminho_copia_seguranca(caminho_original: &Path) -> PathBuf {
     pasta.join(format!("{base}.antes-da-faxina.axarq"))
 }
 
+/// Caminho livre para a cópia de segurança: `<nome>.antes-da-faxina.axarq` e, se já existir, a
+/// numeração `<nome>.antes-da-faxina-2.axarq`, `-3`, ... Nunca sobrescreve a cópia de uma faxina
+/// anterior.
+pub fn caminho_copia_seguranca_livre(caminho_original: &Path) -> PathBuf {
+    let base = caminho_copia_seguranca(caminho_original);
+    if !base.exists() {
+        return base;
+    }
+    let pasta = base.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = base
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("projeto")
+        .to_owned();
+    let mut n = 2usize;
+    loop {
+        let candidato = pasta.join(format!("{stem}-{n}.axarq"));
+        if !candidato.exists() {
+            return candidato;
+        }
+        n += 1;
+    }
+}
+
 /// Estima o que a faxina vai fazer e quanto deve economizar (com as regras padrão), sem alterar o
 /// projeto.
 pub fn estimar_faxina(sessao: &Sessao) -> EstimativaDaFaxina {
@@ -283,7 +312,7 @@ pub fn estimar_faxina_com_regras(sessao: &Sessao, regras: &RegrasDeInspecao) -> 
     let projeto = sessao.projeto();
     let peso = peso_do_projeto(sessao);
 
-    let mat_citados = materiais_citados(projeto.vista());
+    let mat_citados = projeto.vista().materiais_referenciados();
     let mat_orfaos: BTreeSet<Id<Material>> = projeto
         .materiais()
         .iter()
@@ -409,6 +438,8 @@ pub fn estimar_faxina_com_regras(sessao: &Sessao, regras: &RegrasDeInspecao) -> 
 /// sem segurar `&mut Sessao` e garantindo cancelamento sem alterações parciais).
 pub struct SnapshotDaFaxina {
     bytes_antes: u64,
+    /// Versão do projeto no momento do instantâneo (ver [`Sessao::versao_do_projeto`]).
+    versao_do_projeto: u64,
     regras: RegrasDeInspecao,
     grupos: Vec<GrupoDeFaxina>,
 }
@@ -442,6 +473,8 @@ struct ObjetoNoSnapshot {
 /// única transação atômica.
 pub struct PlanoDaFaxina {
     bytes_antes: u64,
+    /// Versão do projeto em que o plano foi calculado; a aplicação recusa se ela mudou.
+    versao_do_projeto: u64,
     novos_recursos: Vec<NovoRecursoLimpo>,
     atualizacoes_objetos: Vec<AtualizacaoDeObjeto>,
     laudos_novos: BTreeMap<String, Vec<u8>>,
@@ -546,6 +579,7 @@ pub fn preparar_snapshot_faxina(
 
     Ok(SnapshotDaFaxina {
         bytes_antes: estimativa.bytes_atuais,
+        versao_do_projeto: sessao.versao_do_projeto(),
         regras,
         grupos,
     })
@@ -562,6 +596,7 @@ pub fn calcular_plano_faxina(
     }
 
     let total_grupos = snapshot.grupos.len();
+    let versao_do_projeto = snapshot.versao_do_projeto;
     let mut novos_recursos_por_hash: BTreeMap<String, NovoRecursoLimpo> = BTreeMap::new();
     let mut atualizacoes_objetos = Vec::new();
     let mut laudos_novos: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -757,6 +792,7 @@ pub fn calcular_plano_faxina(
                 calcular_quarentena_do_objeto(
                     &obj,
                     &laudo_final,
+                    &grupo.cena,
                     &cena_final,
                     novo_hash_glb.is_some(),
                 );
@@ -810,6 +846,7 @@ pub fn calcular_plano_faxina(
 
     Ok(PlanoDaFaxina {
         bytes_antes: snapshot.bytes_antes,
+        versao_do_projeto,
         novos_recursos: novos_recursos_por_hash.into_values().collect(),
         atualizacoes_objetos,
         laudos_novos,
@@ -828,6 +865,9 @@ pub fn aplicar_plano_faxina(
 ) -> Result<RelatorioDaFaxina, ErroFaxina> {
     if sessao.somente_leitura() {
         return Err(ErroFaxina::SomenteLeitura);
+    }
+    if sessao.versao_do_projeto() != plano.versao_do_projeto {
+        return Err(ErroFaxina::ProjetoMudou);
     }
 
     let imagens_catalogo_antes: BTreeSet<Id<Recurso>> =
@@ -906,7 +946,7 @@ pub fn aplicar_plano_faxina(
             }
 
             // 3. Passo 4a: remover materiais sem citação (órfãos).
-            let mat_citados = materiais_citados(tx.projeto());
+            let mat_citados = tx.projeto().materiais_referenciados();
             let mat_orfaos: Vec<Id<Material>> = tx
                 .projeto()
                 .materiais()
@@ -1074,87 +1114,6 @@ fn tamanho_recurso(sessao: &Sessao, id_recurso: Id<Recurso>) -> u64 {
     sessao.retido_no_arquivo_por_hash(&rec.hash).unwrap_or(0)
 }
 
-/// Coleta todos os materiais citados por chapas, pisos, forros e móveis (receita e ajustes).
-fn materiais_citados(projeto: VistaProjeto<'_>) -> BTreeSet<Id<Material>> {
-    let mut citados = BTreeSet::new();
-
-    for (_, chapa) in projeto.chapas().iter() {
-        citados.insert(chapa.material);
-        for (_, fita) in chapa.fitas.iter() {
-            citados.extend(fita);
-        }
-        for usinagem in &chapa.usinagens {
-            if let Usinagem::Recorte { fita, .. } = usinagem {
-                citados.extend(*fita);
-            }
-        }
-    }
-
-    for (_, piso) in projeto.pisos().iter() {
-        citados.extend(piso.material);
-    }
-
-    for (_, forro) in projeto.forros().iter() {
-        citados.extend(forro.material);
-    }
-
-    for (_, movel) in projeto.moveis().iter() {
-        if let Some(receita) = &movel.receita {
-            for trecho in &receita.trechos {
-                citados.insert(trecho.caixa.material_caixa);
-                citados.insert(trecho.caixa.material_fundo);
-                citados.insert(trecho.caixa.material_frente);
-                citados.extend(trecho.caixa.material_fita_caixa);
-                citados.extend(trecho.caixa.material_fita_frente);
-
-                for lado in LadoDoTamponamento::TODOS {
-                    if let Some(tamp) = trecho.acabamentos.do_lado(lado) {
-                        citados.extend(tamp.material);
-                    }
-                }
-                for lado in LadoDoArremate::TODOS {
-                    if let Some(arr) = trecho.acabamentos.arremate_do_lado(lado) {
-                        citados.extend(arr.material);
-                    }
-                }
-                coletar_materiais_do_vao(&trecho.interior, &mut citados);
-            }
-        }
-
-        for ajuste in &movel.ajustes {
-            match ajuste.mudanca {
-                Mudanca::Material(id) => {
-                    citados.insert(id);
-                }
-                Mudanca::Fita { fita, .. } => {
-                    citados.extend(fita);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    citados
-}
-
-fn coletar_materiais_do_vao(vao: &Vao, citados: &mut BTreeSet<Id<Material>>) {
-    match &vao.conteudo {
-        Conteudo::Livre(itens) => {
-            for item in itens {
-                if let ItemInterno::Gaveteiro { construcao, .. } = item {
-                    citados.extend(construcao.material_caixa);
-                    citados.extend(construcao.material_fundo);
-                }
-            }
-        }
-        Conteudo::Dividido { partes, .. } => {
-            for parte in partes {
-                coletar_materiais_do_vao(&parte.vao, citados);
-            }
-        }
-    }
-}
-
 /// Coleta todos os recursos citados por malhas (`recurso` e `recurso_original`) e materiais.
 fn recursos_citados(projeto: VistaProjeto<'_>) -> BTreeSet<Id<Recurso>> {
     recursos_citados_com_materiais_ativos(projeto, &BTreeSet::new())
@@ -1185,7 +1144,7 @@ fn recursos_citados_com_materiais_ativos(
 }
 
 /// Extrai o deslocamento em mm aplicado pela correção automática B07 (recentrar), se houve.
-fn extrair_deslocamento_b07(correcoes: &[inspecao::CorrecaoFeita]) -> Option<[f64; 3]> {
+pub(crate) fn extrair_deslocamento_b07(correcoes: &[inspecao::CorrecaoFeita]) -> Option<[f64; 3]> {
     let b07 = correcoes.iter().find(|c| c.codigo == Codigo::B07)?;
     let arr = b07
         .dados_extras
@@ -1200,7 +1159,7 @@ fn extrair_deslocamento_b07(correcoes: &[inspecao::CorrecaoFeita]) -> Option<[f6
 
 /// Compensa na `Transformacao` do objeto o deslocamento em mm subtraído da malha pelo B07,
 /// preservando a posição exata do bloco no mundo.
-fn compensar_deslocamento_b07(
+pub(crate) fn compensar_deslocamento_b07(
     posicao: &Transformacao,
     cena_original: &CenaImportada,
     centro_mm: [f64; 3],
@@ -1226,7 +1185,7 @@ fn mul_mat3_vec3(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
 /// Normaliza uma cena cujo `eixo_para_cima` não é `Eixo::Y` (por exemplo `.skp`, `.3ds`, `.fbx`)
 /// antes de gravar GLB (que é sempre Y-up), para que a cena relida mantenha exatamente a mesma
 /// orientação no mundo.
-fn normalizar_eixo_para_glb(cena: &CenaImportada) -> CenaImportada {
+pub(crate) fn normalizar_eixo_para_glb(cena: &CenaImportada) -> CenaImportada {
     if cena.eixo_para_cima == Eixo::Y {
         return cena.clone();
     }
@@ -1282,7 +1241,7 @@ fn mul_mat4(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
 ///   `cena_limpa`, mantém a parte oculta com a impressão atualizada;
 /// - se não confere, a parte **continua visível** (sai de `partes_ocultas`) e entra em
 ///   `partes_que_nao_conferiram`.
-fn recalcular_partes_ocultas(
+pub(crate) fn recalcular_partes_ocultas(
     id_obj: Id<ObjetoMalha>,
     nome_bloco: &str,
     cena_antiga: &CenaImportada,
@@ -1401,11 +1360,18 @@ fn localizar_parte_unica_por_impressao(
     achada
 }
 
-/// Calcula o estado de quarentena (inteira ou por partes) de um objeto após o reexame/correção,
-/// respeitando `liberado_pela_pessoa`.
+/// Calcula o estado de quarentena (inteira ou por partes) de um objeto após o reexame/correção.
+///
+/// Regra (briefing Q4, N2): a faxina só **acrescenta** isolamento. O que já estava em quarentena
+/// (fusível B19, isolamento à mão ou achado de laudo anterior) continua isolado: o reexame não
+/// tira bloco nem parte da quarentena. Só a pessoa tira (`tirar_da_quarentena`/`liberar`). Partes
+/// isoladas são remapeadas pela impressão quando o recurso troca; as que não conferem continuam
+/// isoladas com a impressão anterior (a abertura do arquivo avisa), nunca voltam a aparecer.
+/// Respeita `liberado_pela_pessoa`.
 fn calcular_quarentena_do_objeto(
     obj: &ObjetoNoSnapshot,
     laudo_final: &Laudo,
+    cena_antiga: &CenaImportada,
     cena_final: &CenaImportada,
     trocou_recurso: bool,
 ) -> (
@@ -1444,6 +1410,10 @@ fn calcular_quarentena_do_objeto(
         }
     }
 
+    // Códigos que já isolavam o bloco continuam: a faxina nunca tira código da quarentena.
+    if let Some(anterior) = &obj.quarentena {
+        codigos_bloco.extend(anterior.codigos.iter().cloned());
+    }
     if !codigos_bloco.is_empty() {
         let quarentena = Some(Quarentena {
             codigos: codigos_bloco.into_iter().collect(),
@@ -1451,26 +1421,50 @@ fn calcular_quarentena_do_objeto(
         return (quarentena, Vec::new(), Vec::new(), true);
     }
 
-    if !partes_quar.is_empty() {
-        let partes: Vec<ParteDaMalha> = partes_quar.into_iter().collect();
-        let impressoes: Vec<ImpressaoDaParte> = partes
-            .iter()
-            .filter_map(|&p| impressao_da_parte(cena_final, p))
-            .collect();
-        return (None, partes, impressoes, true);
-    }
-
-    // Se o recurso não mudou e já havia quarentena manual anterior sem motivo novo no laudo,
-    // mantém partes válidas (ou libera se foi corrigido na troca de recurso).
-    if !trocou_recurso {
-        let isolado = obj.quarentena.is_some() || !obj.partes_em_quarentena.is_empty();
-        return (
-            obj.quarentena.clone(),
-            obj.partes_em_quarentena.clone(),
-            obj.impressoes_das_partes_em_quarentena.clone(),
-            isolado,
+    // Partes já isoladas: remapeadas pela impressão quando o recurso troca; a que não confere
+    // continua isolada com a impressão anterior.
+    let mut isoladas: BTreeMap<ParteDaMalha, Option<ImpressaoDaParte>> = BTreeMap::new();
+    if trocou_recurso && !obj.partes_em_quarentena.is_empty() {
+        let (novas, novas_impressoes, _nao_conferiram) = recalcular_partes_ocultas(
+            obj.id,
+            &obj.nome,
+            cena_antiga,
+            cena_final,
+            &obj.partes_em_quarentena,
+            &obj.impressoes_das_partes_em_quarentena,
         );
+        for parte in &novas {
+            let imp = novas_impressoes.iter().find(|i| i.parte == *parte).cloned();
+            isoladas.insert(*parte, imp);
+        }
+        for parte in &obj.partes_em_quarentena {
+            if !isoladas.contains_key(parte) && !novas.contains(parte) {
+                let imp = obj
+                    .impressoes_das_partes_em_quarentena
+                    .iter()
+                    .find(|i| i.parte == *parte)
+                    .cloned();
+                isoladas.insert(*parte, imp);
+            }
+        }
+    } else {
+        for parte in &obj.partes_em_quarentena {
+            let imp = obj
+                .impressoes_das_partes_em_quarentena
+                .iter()
+                .find(|i| i.parte == *parte)
+                .cloned();
+            isoladas.insert(*parte, imp);
+        }
+    }
+    for parte in partes_quar {
+        isoladas.insert(parte, impressao_da_parte(cena_final, parte));
     }
 
-    (None, Vec::new(), Vec::new(), false)
+    if isoladas.is_empty() {
+        return (None, Vec::new(), Vec::new(), false);
+    }
+    let partes: Vec<ParteDaMalha> = isoladas.keys().copied().collect();
+    let impressoes: Vec<ImpressaoDaParte> = isoladas.into_values().flatten().collect();
+    (None, partes, impressoes, true)
 }

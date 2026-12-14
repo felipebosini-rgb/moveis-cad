@@ -207,3 +207,67 @@ fn motivo_para_laudo_classifica_erros() {
     .motivo_para_laudo();
     assert_eq!(cod_desc, CodigoDeMotivo::FormatoDesconhecido);
 }
+
+fn glb_so_com_material(material: serde_json::Value) -> Vec<u8> {
+    let doc = json!({
+        "asset": { "version": "2.0" },
+        "materials": [material]
+    });
+    montar_glb(&doc, None)
+}
+
+#[test]
+fn gltf_sem_alpha_mode_e_opaco_mesmo_com_alfa_no_fator() {
+    let glb = glb_so_com_material(json!({
+        "name": "SemAlphaMode",
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [0.8, 0.9, 1.0, 0.5]
+        }
+    }));
+    let cena = ler_glb(&glb, &Opcoes::default()).unwrap();
+    assert!((cena.materiais[0].opacidade - 1.0).abs() < 1e-6);
+    assert!(!cena.materiais[0].vidro);
+    assert!(
+        !cena
+            .ocorrencias
+            .iter()
+            .any(|o| o.codigo == CodigoDeOcorrencia::TransparenciaNoMaterial)
+    );
+}
+
+#[test]
+fn gltf_alpha_mode_opaque_ignora_alfa_no_fator() {
+    let glb = glb_so_com_material(json!({
+        "name": "OpacoExplicito",
+        "alphaMode": "OPAQUE",
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [0.8, 0.9, 1.0, 0.5]
+        }
+    }));
+    let cena = ler_glb(&glb, &Opcoes::default()).unwrap();
+    assert!((cena.materiais[0].opacidade - 1.0).abs() < 1e-6);
+    assert!(
+        !cena
+            .ocorrencias
+            .iter()
+            .any(|o| o.codigo == CodigoDeOcorrencia::TransparenciaNoMaterial)
+    );
+}
+
+#[test]
+fn gltf_alpha_mode_blend_com_alfa_meio_e_transparente() {
+    let glb = glb_so_com_material(json!({
+        "name": "Vidro",
+        "alphaMode": "BLEND",
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [0.8, 0.9, 1.0, 0.5]
+        }
+    }));
+    let cena = ler_glb(&glb, &Opcoes::default()).unwrap();
+    assert!((cena.materiais[0].opacidade - 0.5).abs() < 1e-6);
+    assert!(
+        cena.ocorrencias
+            .iter()
+            .any(|o| o.codigo == CodigoDeOcorrencia::TransparenciaNoMaterial)
+    );
+}

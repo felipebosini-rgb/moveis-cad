@@ -718,15 +718,17 @@ fn material_de(material: &json::MaterialJson) -> Material {
         .filter(|v| v.is_finite())
         .map(|v| v.clamp(0.0, 1.0))
         .unwrap_or_else(|| {
-            if material.alpha_mode.as_deref() == Some("OPAQUE") {
-                1.0
+            // Pela especificação glTF, alphaMode ausente é OPAQUE: o alfa do
+            // baseColorFactor só conta com BLEND (ou MASK).
+            let alfa_conta = matches!(material.alpha_mode.as_deref(), Some("BLEND" | "MASK"));
+            if !alfa_conta {
+                return 1.0;
+            }
+            let a = pbr.and_then(|p| p.base_color_factor).map_or(1.0, |c| c[3]);
+            if a.is_finite() {
+                a.clamp(0.0, 1.0)
             } else {
-                let a = pbr.and_then(|p| p.base_color_factor).map_or(1.0, |c| c[3]);
-                if a.is_finite() {
-                    a.clamp(0.0, 1.0)
-                } else {
-                    1.0
-                }
+                1.0
             }
         });
 

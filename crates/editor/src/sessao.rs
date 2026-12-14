@@ -140,6 +140,8 @@ pub enum ErroImportar {
     UnidadeInvalida,
     /// O arquivo (glTF, Collada) ou o formato dele já define a unidade: não se troca.
     UnidadeInformadaNoArquivo,
+    /// Remover os pontos perdidos apagaria o bloco inteiro: a remoção não foi aplicada.
+    PontosPerdidosApagariamOBloco,
     /// O conteúdo da decoração (o modelo e os externos que ele leu) passa do que o arquivo do
     /// projeto aceita por recurso.
     DecoracaoGrande {
@@ -215,6 +217,9 @@ impl std::fmt::Display for ErroImportar {
             }
             ErroImportar::UnidadeInformadaNoArquivo => f.write_str(
                 "A unidade já é definida pelo arquivo (ou pelo formato dele); ela não pode ser trocada.",
+            ),
+            ErroImportar::PontosPerdidosApagariamOBloco => f.write_str(
+                "Remover os pontos perdidos apagaria o bloco inteiro: nada foi removido. Mantenha assim ou revise o bloco.",
             ),
             ErroImportar::DecoracaoGrande {
                 nome,

@@ -258,12 +258,8 @@ pub(crate) fn desenhar_obra_no_corte(
             .filter_map(|ag| ag.caimento)
             .fold(0.0_f64, f64::max);
         let tem_indefinido = cob.aguas.iter().any(|ag| ag.caimento.is_none());
-        let vao_x = (x1 - x0).max(0.0);
-        let h_cume = if cob.aguas.len() >= 2 {
-            (vao_x * 0.5) * (caimento_max / 100.0)
-        } else {
-            vao_x * (caimento_max / 100.0)
-        };
+        // A cumeeira é a do modelo (a mesma do 3D e da fachada), e não uma régua do corte.
+        let h_cume = cob.altura_cumeeira();
         let xm = (x0 + x1) * 0.5;
         let perfil = if caimento_max > TOL && cob.aguas.len() >= 2 {
             vec![

@@ -228,11 +228,8 @@ pub fn gerar_fachada(
         }
         let cmin_b = cmin - cob.beiral;
         let cmax_b = cmax + cob.beiral;
-        let max_subida = (0..cob.aguas.len())
-            .filter_map(|i| {
-                Some(cob.distancia_maxima_da_agua(i)? * (cob.aguas.get(i)?.caimento? / 100.0))
-            })
-            .fold(0.0_f64, f64::max);
+        // A cumeeira é a do modelo (a mesma do 3D e do corte).
+        let max_subida = cob.altura_cumeeira();
         let z_cumeeira = z_base + max_subida.max(120.0);
 
         atualizar_limites(cmin_b, z_base);

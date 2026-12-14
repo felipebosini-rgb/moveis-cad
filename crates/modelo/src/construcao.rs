@@ -169,57 +169,81 @@ impl Cobertura {
             .collect()
     }
 
-    /// Distância perpendicular máxima, em mm, da `aresta_baixa` de uma água ao ponto mais
-    /// longe da região dessa água. Para uma água única considera todo o contorno; para
-    /// múltiplas águas opostas (ex.: duas ou quatro águas em retângulo), divide até a
-    /// cumeeira (metade do vão perpendicular entre arestas opostas).
-    pub fn distancia_maxima_da_agua(&self, indice: usize) -> Option<f64> {
-        let agua = self.aguas.get(indice)?;
-        let (a, b) = agua.aresta_baixa;
-        let p_a = *self.contorno.get(a)?;
-        let p_b = *self.contorno.get(b)?;
-        let dx = p_b.x - p_a.x;
-        let dy = p_b.y - p_a.y;
-        let comp = dx.hypot(dy);
-        if comp <= 1e-9 {
-            return Some(0.0);
+    /// Índice, no contorno, da aresta de beiral `(a, b)` de uma água. `None` se os vértices não
+    /// formam uma aresta do contorno.
+    fn indice_da_aresta(&self, (a, b): (usize, usize)) -> Option<usize> {
+        let n = self.contorno.len();
+        if n < 3 || a >= n || b >= n {
+            return None;
         }
-        let max_total = self
-            .contorno
-            .iter()
-            .map(|p| ((p.x - p_a.x) * dy - (p.y - p_a.y) * dx).abs() / comp)
-            .fold(0.0_f64, f64::max);
-
-        // Verifica se existe outra água com aresta baixa paralela (oposta), caso clássico de
-        // telhado de duas ou quatro águas cuja cumeeira fica no meio do vão.
-        let ux = dx / comp;
-        let uy = dy / comp;
-        let tem_oposta = self.aguas.iter().enumerate().any(|(j, outra)| {
-            if j == indice {
-                return false;
-            }
-            let (Some(oa), Some(ob)) = (
-                self.contorno.get(outra.aresta_baixa.0),
-                self.contorno.get(outra.aresta_baixa.1),
-            ) else {
-                return false;
-            };
-            let odx = ob.x - oa.x;
-            let ody = ob.y - oa.y;
-            let ocomp = odx.hypot(ody);
-            if ocomp <= 1e-9 {
-                return false;
-            }
-            let dot = (ux * (odx / ocomp) + uy * (ody / ocomp)).abs();
-            dot > 0.99
-        });
-
-        let dist = if tem_oposta {
-            max_total * 0.5
+        if b == (a + 1) % n {
+            Some(a)
+        } else if a == (b + 1) % n {
+            Some(b)
         } else {
-            max_total
+            None
+        }
+    }
+
+    /// Reta da aresta `k` do contorno, com a normal apontando para dentro do contorno.
+    fn lado_da_aresta(&self, k: usize) -> Option<LadoDaAresta> {
+        let n = self.contorno.len();
+        let a = *self.contorno.get(k)?;
+        let b = *self.contorno.get((k + 1) % n)?;
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let comprimento = dx.hypot(dy);
+        if comprimento <= 1e-9 {
+            return None;
+        }
+        let sentido = if area_poligono(&self.contorno) >= 0.0 {
+            1.0
+        } else {
+            -1.0
         };
-        Some(dist)
+        Some(LadoDaAresta {
+            origem: a,
+            nx: -sentido * dy / comprimento,
+            ny: sentido * dx / comprimento,
+        })
+    }
+
+    /// Região em planta de uma água pelo esqueleto reto: o polígono de pontos que estão mais perto
+    /// da aresta de beiral dessa água do que das arestas das outras águas. As divisas entre as
+    /// regiões são as cumeeiras e os rincões. É a mesma região para o 3D, o corte, a fachada e o
+    /// IFC. `None` se o índice não existir ou a aresta de beiral não for do contorno.
+    pub fn regiao_da_agua(&self, indice: usize) -> Option<Vec<PontoPlanta>> {
+        let agua = self.aguas.get(indice)?;
+        let k = self.indice_da_aresta(agua.aresta_baixa)?;
+        let minha = self.lado_da_aresta(k)?;
+        let mut regiao = self.contorno.clone();
+        for (j, outra) in self.aguas.iter().enumerate() {
+            if j == indice {
+                continue;
+            }
+            let Some(kj) = self.indice_da_aresta(outra.aresta_baixa) else {
+                continue;
+            };
+            if kj == k {
+                continue;
+            }
+            let outro = self.lado_da_aresta(kj)?;
+            regiao = recortar_semiplano(&regiao, |p| outro.distancia(p) - minha.distancia(p));
+        }
+        Some(regiao)
+    }
+
+    /// Distância perpendicular máxima, em mm, da aresta de beiral de uma água até o ponto mais
+    /// alto da região dessa água (a cumeeira ou o rincão). Água única: o contorno inteiro.
+    pub fn distancia_maxima_da_agua(&self, indice: usize) -> Option<f64> {
+        let k = self.indice_da_aresta(self.aguas.get(indice)?.aresta_baixa)?;
+        let minha = self.lado_da_aresta(k)?;
+        let regiao = self.regiao_da_agua(indice)?;
+        Some(
+            regiao
+                .iter()
+                .map(|p| minha.distancia(*p))
+                .fold(0.0_f64, f64::max),
+        )
     }
 
     /// Altura de subida de uma água em mm (`distancia_maxima * caimento / 100.0`). Retorna
@@ -237,6 +261,48 @@ impl Cobertura {
             .filter_map(|i| self.altura_da_agua(i))
             .fold(0.0_f64, f64::max)
     }
+}
+
+/// Reta de uma aresta de beiral, com a normal para dentro do contorno.
+struct LadoDaAresta {
+    origem: PontoPlanta,
+    nx: f64,
+    ny: f64,
+}
+
+impl LadoDaAresta {
+    /// Distância com sinal de `p` a esta reta, em mm: positiva para dentro do contorno.
+    fn distancia(&self, p: PontoPlanta) -> f64 {
+        self.nx * (p.x - self.origem.x) + self.ny * (p.y - self.origem.y)
+    }
+}
+
+/// Recorta um polígono pelo semiplano `valor >= 0` (Sutherland-Hodgman, com `valor` linear).
+fn recortar_semiplano(
+    poligono: &[PontoPlanta],
+    valor: impl Fn(PontoPlanta) -> f64,
+) -> Vec<PontoPlanta> {
+    let n = poligono.len();
+    let mut saida = Vec::with_capacity(n + 2);
+    for i in 0..n {
+        let atual = poligono[i];
+        let proximo = poligono[(i + 1) % n];
+        let va = valor(atual);
+        let vb = valor(proximo);
+        if va >= 0.0 {
+            saida.push(atual);
+        }
+        // Interseção só quando a aresta cruza a reta de verdade (sinais estritamente opostos):
+        // vértice sobre a reta já entra como ele mesmo, sem duplicar.
+        if (va > 0.0 && vb < 0.0) || (va < 0.0 && vb > 0.0) {
+            let t = va / (va - vb);
+            saida.push(PontoPlanta::novo(
+                atual.x + t * (proximo.x - atual.x),
+                atual.y + t * (proximo.y - atual.y),
+            ));
+        }
+    }
+    saida
 }
 
 /// Traçado em planta de uma [`Escada`].

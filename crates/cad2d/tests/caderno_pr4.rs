@@ -385,3 +385,94 @@ fn a8_quadros_nao_caem_por_cima_das_janelas() {
         "quadros sobre janelas: {sobreposicoes:?}"
     );
 }
+
+/// A4: corte e fachada de uma cobertura de 4 águas (10 x 6 m, 30%) sobem à mesma cumeeira do
+/// modelo: 900 mm acima da base do telhado. O corte soma a espessura do telhado (120 mm).
+#[test]
+fn a4_corte_e_fachada_usam_a_cumeeira_do_modelo() {
+    use cad2d::vistas::{Escopo, Olhar, ParametrosVista, camadas, gerar_corte, gerar_fachada};
+    use modelo::{Agua, Cobertura, DirecaoCardeal, Fase, Nivel, PontoPlanta};
+    let mut projeto = Projeto::novo("cumeeira");
+    let cantos = [
+        (0.0, 0.0),
+        (10_000.0, 0.0),
+        (10_000.0, 6_000.0),
+        (0.0, 6_000.0),
+    ];
+    projeto
+        .transacao("cobertura de 4 águas", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 3000.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            tx.inserir(Cobertura {
+                nivel,
+                contorno: cantos
+                    .iter()
+                    .map(|&(x, y)| PontoPlanta::novo(x, y))
+                    .collect(),
+                aguas: (0..4)
+                    .map(|i| Agua {
+                        aresta_baixa: (i, (i + 1) % 4),
+                        caimento: Some(30.0),
+                    })
+                    .collect(),
+                beiral: 0.0,
+                platibanda: None,
+                material: None,
+                acabamento: String::new(),
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .expect("montar cobertura");
+    let nivel = projeto
+        .niveis()
+        .iter()
+        .next()
+        .map(|(id, _)| id)
+        .expect("nível");
+    // Topo da cobertura num documento: a maior cota vertical das linhas da camada COBERTURA.
+    let topo = |doc: &Documento2D| {
+        let mut topo = f64::NEG_INFINITY;
+        for e in doc
+            .modelo
+            .iter()
+            .filter(|e| e.comuns.camada == camadas::COBERTURA)
+        {
+            match &e.forma {
+                Forma2D::Linha(l) => topo = topo.max(l.inicio.y).max(l.fim.y),
+                Forma2D::Polilinha(p) => {
+                    for v in &p.vertices {
+                        topo = topo.max(v.y);
+                    }
+                }
+                _ => {}
+            }
+        }
+        topo
+    };
+    let corte = gerar_corte(
+        &projeto,
+        Escopo::Nivel(Some(nivel)),
+        PontoPlanta::novo(-500.0, 3000.0),
+        PontoPlanta::novo(10_500.0, 3000.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
+    let fachada = gerar_fachada(&projeto, DirecaoCardeal::Norte, &ParametrosVista::default());
+    let topo_corte = topo(&corte.documento);
+    let topo_fachada = topo(&fachada.documento);
+    assert!(
+        (topo_corte - (3000.0 + 900.0 + 120.0)).abs() < 1.0,
+        "corte: topo do telhado em {topo_corte} mm (esperado 4020)"
+    );
+    assert!(
+        (topo_fachada - (3000.0 + 900.0)).abs() < 1.0,
+        "fachada: topo do telhado em {topo_fachada} mm (esperado 3900)"
+    );
+}

@@ -2,7 +2,7 @@
 //! PR 107). Cada teste falhava antes da correção do seu item e passa depois.
 
 use modelo::{Arco, Camada, Documento2D, Entidade2D, Forma2D, Linha, Propriedades, Texto, Vetor3D};
-use reconhecimento::{EstadoConferenciaPlanta, PerfilDeReconhecimento};
+use reconhecimento::{EstadoConferenciaPlanta, PerfilDeReconhecimento, reconhecer};
 
 fn props(camada: &str) -> Propriedades {
     Propriedades {
@@ -164,4 +164,91 @@ fn i2_nivel_do_comodo_nao_vira_elevacao_do_nivel() {
     assert!(p.campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_COTA));
     assert!(p.campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO));
     assert!(res.campos_a_definir.iter().any(|c| c.campo == "cota"));
+}
+
+/// I5: o toco B (1500 a 1800) no meio do intervalo entre A (0 a 1000) e C (4000 a 6000) impede
+/// o vão A–C. Só as pontas vizinhas viram vão (A–B e B–C), e nenhuma abertura se sobrepõe a
+/// outra na parede.
+#[test]
+fn i5_vao_que_passa_por_cima_de_parede_nao_vira_abertura() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1500.0, 1800.0, 0.0, 150.0);
+    parede_h(&mut d, 4000.0, 6000.0, 0.0, 150.0);
+    let perfil = PerfilDeReconhecimento::padrao();
+    let prop = reconhecer(&d, &perfil);
+    let mut vaos: Vec<(usize, f64, f64)> = prop
+        .aberturas
+        .iter()
+        .map(|a| (a.parede, a.posicao, a.largura))
+        .collect();
+    vaos.sort_by(|a, b| a.1.total_cmp(&b.1));
+    assert_eq!(vaos.len(), 2, "A–B e B–C, e não A–C: {vaos:?}");
+    assert!((vaos[0].1 - 1000.0).abs() < 1.0 && (vaos[0].2 - 500.0).abs() < 1.0);
+    assert!((vaos[1].1 - 1800.0).abs() < 1.0 && (vaos[1].2 - 2200.0).abs() < 1.0);
+
+    let mut conf = EstadoConferenciaPlanta::novo(d, perfil, "T");
+    conf.aceitar_todas_duvidas();
+    let mut p = modelo::Projeto::novo("T");
+    conf.aplicar_no_projeto(&mut p).expect("aplicar");
+    let abs: Vec<(f64, f64)> = p
+        .aberturas()
+        .iter()
+        .map(|(_, a)| (a.posicao, a.largura))
+        .collect();
+    let sobrepostas = (0..abs.len())
+        .flat_map(|i| ((i + 1)..abs.len()).map(move |j| (i, j)))
+        .filter(|&(i, j)| abs[i].0 < abs[j].0 + abs[j].1 && abs[j].0 < abs[i].0 + abs[i].1)
+        .count();
+    assert_eq!(sobrepostas, 0);
+}
+
+/// I5 (aplicação): abertura que não cabe na parede, com peitoril + altura acima da altura da
+/// parede, ou sobreposta a outra já aceita, não entra no projeto. Ela fica de fora e aparece no
+/// resumo como recusada (vira dúvida).
+#[test]
+fn i5_abertura_que_nao_cabe_ou_se_sobrepoe_nao_entra() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    d.modelo.push(linha("PORTAS", 1000.0, 75.0, 1000.0, 875.0));
+    d.modelo
+        .push(arco("PORTAS", 1000.0, 75.0, 800.0, 0.0, 90.0));
+    let perfil = PerfilDeReconhecimento::padrao();
+
+    // Não cabe: começa em 2500 e tem 800 de largura numa parede de 3000.
+    let mut conf = EstadoConferenciaPlanta::novo(d.clone(), perfil.clone(), "T");
+    conf.proposta.aberturas[0].posicao = 2500.0;
+    conf.aceitar_todas_duvidas();
+    let mut p = modelo::Projeto::novo("T");
+    let (res, _) = conf.aplicar_no_projeto(&mut p).expect("aplicar");
+    assert_eq!(p.aberturas().len(), 0, "abertura que não cabe não entra");
+    assert_eq!(res.aberturas_recusadas, vec![0]);
+
+    // Peitoril + altura acima da parede (2800 do perfil).
+    let mut conf = EstadoConferenciaPlanta::novo(d.clone(), perfil.clone(), "T");
+    conf.proposta.aberturas[0].altura = 2500.0;
+    conf.proposta.aberturas[0].peitoril = 500.0;
+    conf.aceitar_todas_duvidas();
+    let mut p = modelo::Projeto::novo("T");
+    let (res, _) = conf.aplicar_no_projeto(&mut p).expect("aplicar");
+    assert_eq!(
+        p.aberturas().len(),
+        0,
+        "peitoril + altura acima da parede não entra"
+    );
+    assert_eq!(res.aberturas_recusadas, vec![0]);
+
+    // Sobreposta: a segunda abertura (1500 a 2300) cruza a primeira (1000 a 1800).
+    let mut conf = EstadoConferenciaPlanta::novo(d, perfil, "T");
+    let mut segunda = conf.proposta.aberturas[0].clone();
+    segunda.posicao = 1500.0;
+    conf.proposta.aberturas.push(segunda);
+    conf.estado_aberturas
+        .push(reconhecimento::EstadoItem::Aceito);
+    conf.aceitar_todas_duvidas();
+    let mut p = modelo::Projeto::novo("T");
+    let (res, _) = conf.aplicar_no_projeto(&mut p).expect("aplicar");
+    assert_eq!(p.aberturas().len(), 1, "só a primeira entra");
+    assert_eq!(res.aberturas_recusadas, vec![1]);
 }

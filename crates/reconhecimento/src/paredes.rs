@@ -729,16 +729,32 @@ fn detectar_vaos_candidatos(paredes: &[ParedeBruta]) -> Vec<VaoCandidato> {
             let p_ini = PontoPlanta::novo(uix * gap_ini + nx * off_m, uiy * gap_ini + ny * off_m);
             let p_fim = PontoPlanta::novo(uix * gap_fim + nx * off_m, uiy * gap_fim + ny * off_m);
 
-            let meio = PontoPlanta::novo(0.5 * (p_ini.x + p_fim.x), 0.5 * (p_ini.y + p_fim.y));
+            // PAR-03: o vão só existe entre pontas vizinhas. Qualquer parede no intervalo inteiro
+            // (não só no ponto do meio) o bloqueia. Uma parede que só chega na junta (T no
+            // batente) encosta nas pontas do vão, então o eixo do vão é recuado nas duas pontas
+            // pela meia espessura da parede bloqueadora e pela meia espessura do vão.
+            let e_gap = 0.5 * (paredes[i].espessura + paredes[j].espessura);
+            bloqueadores.clear();
             grade.consultar(
-                Caixa2D::de_segmento(meio.x, meio.y, meio.x, meio.y).expandir(450.0),
+                Caixa2D::de_segmento(p_ini.x, p_ini.y, p_fim.x, p_fim.y).expandir(450.0),
                 &mut bloqueadores,
             );
             let bloqueado = bloqueadores.iter().any(|&k| {
-                k != i
-                    && k != j
-                    && distancia_ponto_segmento(meio, paredes[k].inicio, paredes[k].fim)
-                        < paredes[k].espessura
+                if k == i || k == j {
+                    return false;
+                }
+                let e_k = paredes[k].espessura;
+                let recuo = 0.5 * (e_k + e_gap);
+                let (a0, a1) = if gap_fim - gap_ini > 2.0 * recuo {
+                    (
+                        PontoPlanta::novo(p_ini.x + uix * recuo, p_ini.y + uiy * recuo),
+                        PontoPlanta::novo(p_fim.x - uix * recuo, p_fim.y - uiy * recuo),
+                    )
+                } else {
+                    (p_ini, p_fim)
+                };
+                distancia_entre_segmentos(a0, a1, paredes[k].inicio, paredes[k].fim)
+                    < 0.5 * (e_k + e_gap)
             });
             if bloqueado {
                 continue;
@@ -864,6 +880,29 @@ fn sobreposicao_angular(a0: f64, va: f64, b0: f64, vb: f64) -> f64 {
         }
     }
     total.min(360.0)
+}
+
+/// Menor distância entre dois segmentos (zero quando se cruzam).
+pub fn distancia_entre_segmentos(
+    a0: PontoPlanta,
+    a1: PontoPlanta,
+    b0: PontoPlanta,
+    b1: PontoPlanta,
+) -> f64 {
+    let orient = |p: PontoPlanta, q: PontoPlanta, r: PontoPlanta| {
+        (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+    };
+    let d1 = orient(b0, b1, a0);
+    let d2 = orient(b0, b1, a1);
+    let d3 = orient(a0, a1, b0);
+    let d4 = orient(a0, a1, b1);
+    if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
+        return 0.0;
+    }
+    distancia_ponto_segmento(a0, b0, b1)
+        .min(distancia_ponto_segmento(a1, b0, b1))
+        .min(distancia_ponto_segmento(b0, a0, a1))
+        .min(distancia_ponto_segmento(b1, a0, a1))
 }
 
 pub fn distancia_ponto_segmento(p: PontoPlanta, a: PontoPlanta, b: PontoPlanta) -> f64 {

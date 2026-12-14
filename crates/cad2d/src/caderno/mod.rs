@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use modelo::{
     COR_POR_CAMADA, Camada, Carimbo, Cota, DefinicaoDeVista, DirecaoCardeal, Documento2D,
-    ESPESSURA_POR_CAMADA, Entidade2D, EscalaDaVista, EscopoDaVista, Folha, Forma2D,
+    ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PE_DIREITO,
+    ETIQUETA_A_DEFINIR_PEITORIL, Entidade2D, EscalaDaVista, EscopoDaVista, Folha, Forma2D,
     FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
     Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, Texto, TipoAbertura, TipoCota,
     TipoDaVista, Uuid, Vetor3D,
@@ -141,6 +142,16 @@ pub struct Pendencia {
     pub descricao: String,
 }
 
+/// Pendência de um campo que veio do padrão do perfil e ainda não foi confirmado.
+fn pendencia_a_definir(objeto: IdQualquer, campo: &str, descricao: &str) -> Pendencia {
+    Pendencia {
+        tipo: TipoDePendencia::ValorDoPerfil,
+        objeto: Some(objeto),
+        campo: campo.to_owned(),
+        descricao: descricao.to_owned(),
+    }
+}
+
 /// Percorre o projeto e devolve a lista determinística de pendências em aberto.
 pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     let mut lista = Vec::new();
@@ -259,6 +270,13 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
 
     // 4. Paredes / aberturas / cômodos marcados com etiqueta de perfil ou conferência.
     for (id, p) in projeto.paredes().iter() {
+        if projeto.campo_a_definir(&p.etiquetas, ETIQUETA_A_DEFINIR_ALTURA) {
+            lista.push(pendencia_a_definir(
+                IdQualquer::de(id),
+                "altura",
+                "Altura da parede vem do padrão do perfil (A DEFINIR).",
+            ));
+        }
         if p.etiquetas.iter().any(|e| et_perfil.contains(e)) {
             lista.push(Pendencia {
                 tipo: TipoDePendencia::ValorDoPerfil,
@@ -277,6 +295,20 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
         }
     }
     for (id, ab) in projeto.aberturas().iter() {
+        if projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_ALTURA) {
+            lista.push(pendencia_a_definir(
+                IdQualquer::de(id),
+                "altura",
+                "Altura da abertura vem do padrão do perfil (A DEFINIR).",
+            ));
+        }
+        if projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL) {
+            lista.push(pendencia_a_definir(
+                IdQualquer::de(id),
+                "peitoril",
+                "Peitoril da abertura vem do padrão do perfil (A DEFINIR).",
+            ));
+        }
         if ab.etiquetas.iter().any(|e| et_perfil.contains(e)) {
             lista.push(Pendencia {
                 tipo: TipoDePendencia::ValorDoPerfil,
@@ -292,6 +324,17 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 campo: "abertura".to_owned(),
                 descricao: "Abertura marcada como dúvida / a conferir.".to_owned(),
             });
+        }
+    }
+
+    // 5. Níveis com pé-direito vindo do padrão do perfil.
+    for (id, nivel) in projeto.niveis().iter() {
+        if projeto.campo_a_definir(&nivel.etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO) {
+            lista.push(pendencia_a_definir(
+                IdQualquer::de(id),
+                "pe_direito",
+                "Pé-direito do nível vem do padrão do perfil (A DEFINIR).",
+            ));
         }
     }
 
@@ -988,6 +1031,9 @@ pub fn gerar_quadros_arquitetura(
         larg_cm: i64,
         alt_cm: i64,
         peit_cm: i64,
+        /// Altura ou peitoril vindos do padrão do perfil: o quadro escreve "A DEFINIR".
+        alt_a_definir: bool,
+        peit_a_definir: bool,
     }
     let mut aberturas: Vec<_> = projeto.aberturas().iter().collect();
     aberturas.sort_by_key(|(id, _)| *id);
@@ -995,7 +1041,7 @@ pub fn gerar_quadros_arquitetura(
     let mut n_porta = 1usize;
     let mut n_janela = 1usize;
     let mut n_vao = 1usize;
-    let mut cod_por_dim: HashMap<(u8, i64, i64, i64), String> = HashMap::new();
+    let mut cod_por_dim: HashMap<(u8, i64, i64, i64, bool, bool), String> = HashMap::new();
 
     for (_, ab) in aberturas {
         let tipo_idx = match ab.tipo {
@@ -1011,6 +1057,8 @@ pub fn gerar_quadros_arquitetura(
         let l = (ab.largura / 10.0).round() as i64;
         let a = (ab.altura / 10.0).round() as i64;
         let p = (ab.peitoril / 10.0).round() as i64;
+        let alt_a_definir = projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_ALTURA);
+        let peit_a_definir = projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL);
         let codigo_d5 = ab
             .detalhe
             .as_ref()
@@ -1022,7 +1070,7 @@ pub fn gerar_quadros_arquitetura(
             c
         } else {
             cod_por_dim
-                .entry((tipo_idx, l, a, p))
+                .entry((tipo_idx, l, a, p, alt_a_definir, peit_a_definir))
                 .or_insert_with(|| match ab.tipo {
                     TipoAbertura::Porta => {
                         let s = format!("P{n_porta}");
@@ -1048,6 +1096,8 @@ pub fn gerar_quadros_arquitetura(
             larg_cm: l,
             alt_cm: a,
             peit_cm: p,
+            alt_a_definir,
+            peit_a_definir,
         };
         *grupos.entry(chave).or_insert(0) += 1;
     }
@@ -1055,13 +1105,17 @@ pub fn gerar_quadros_arquitetura(
     let linhas_esq: Vec<Vec<String>> = grupos
         .into_iter()
         .map(|(k, qtd)| {
-            vec![
-                k.codigo,
-                k.tipo,
-                format!("{}x{}", k.larg_cm, k.alt_cm),
-                format!("{}", k.peit_cm),
-                format!("{qtd}"),
-            ]
+            let altura = if k.alt_a_definir {
+                format!("{}x A DEFINIR", k.larg_cm)
+            } else {
+                format!("{}x{}", k.larg_cm, k.alt_cm)
+            };
+            let peitoril = if k.peit_a_definir {
+                "A DEFINIR".to_owned()
+            } else {
+                format!("{}", k.peit_cm)
+            };
+            vec![k.codigo, k.tipo, altura, peitoril, format!("{qtd}")]
         })
         .collect();
     let h2 = desenhar_tabela_quadro(

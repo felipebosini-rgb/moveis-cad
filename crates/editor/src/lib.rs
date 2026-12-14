@@ -107,13 +107,14 @@ pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::ler_ifc;
 pub use sessao::{
     AchadoDoPainel, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela,
-    ComodoParaRevestimento, ElegibilidadeRevestimento, ErroDecoracao, ErroImportar, ErroQuarentena,
-    EstadoDoArremate, EstadoDoTamponamento, FOLGA_PADRAO_DO_ARREMATE_MM,
-    FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, ItemBlocoComProblema, LEITURAS_SEGUIDAS_FUSIVEL,
-    LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL, LIMITE_DE_POSICAO_MM, LaudoPendente,
-    LimitesDeDecoracao, LuminariaDaCena, ObjetoDoAcervoPreparado, PASSO_DE_GIRO_DECORACAO_GRAUS,
-    PIXELS_POR_PASSO_DE_ZOOM, POTENCIA_LUMINARIA_PADRAO_LM, PainelDoCabideiro, PedidoDeImportacao,
-    PuloDeModelo, ResultadoCorrecaoBloco, Sessao, SuspeitoDoRender, TEMPERATURA_LUMINARIA_PADRAO_K,
+    ComodoParaRevestimento, DadosDeForro, DadosDeNivel, DadosDePiso, ElegibilidadeRevestimento,
+    ErroDecoracao, ErroImportar, ErroQuarentena, EstadoDoArremate, EstadoDoTamponamento,
+    FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, ItemBlocoComProblema,
+    LEITURAS_SEGUIDAS_FUSIVEL, LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL,
+    LIMITE_DE_POSICAO_MM, LaudoPendente, LimitesDeDecoracao, LuminariaDaCena,
+    ObjetoDoAcervoPreparado, PASSO_DE_GIRO_DECORACAO_GRAUS, PIXELS_POR_PASSO_DE_ZOOM,
+    POTENCIA_LUMINARIA_PADRAO_LM, PainelDoCabideiro, PedidoDeImportacao, PuloDeModelo,
+    ResultadoCorrecaoBloco, Sessao, SuspeitoDoRender, TEMPERATURA_LUMINARIA_PADRAO_K,
     TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame, buscar_recurso_por_impressao_de_geometria,
     deduplicar_recurso_por_geometria, estourou_limiar_fusivel,
 };

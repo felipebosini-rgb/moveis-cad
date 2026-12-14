@@ -15,6 +15,7 @@ const ESPESSURA_PLATIBANDA_MM: f64 = 150.0;
 
 /// Acrescenta todas as coberturas e escadas do projeto à cena 3D (lajes são geradas em `cena.rs`).
 pub(crate) fn acrescentar_objetos_de_obra(cena: &mut CenaVista, projeto: &Projeto) {
+    acrescentar_pisos_e_forros(cena, projeto);
     if !projeto.coberturas().is_empty() {
         let ap_cobertura =
             cena.adicionar_aparencia(Aparencia::opaca("Cobertura", [155, 86, 62], 0.78, 0.0));
@@ -77,6 +78,77 @@ pub(crate) fn acrescentar_objetos_de_obra(cena: &mut CenaVista, projeto: &Projet
 
 /// Gera a malha 3D de uma cobertura: cada água é uma placa inclinada (ou plana quando `caimento`
 /// é `None`) apoiada na sua `aresta_baixa`, mais a platibanda no contorno quando presente.
+/// Cor dos pisos e dos forros (acabamento neutro; o material de cada um não entra aqui).
+const COR_PISO: [u8; 4] = [196, 184, 166, 255];
+const COR_FORRO: [u8; 4] = [246, 245, 241, 255];
+
+/// Os pisos e os forros dos cômodos: uma laje fina sobre o contorno do cômodo (ou sobre a região
+/// do piso/forro, quando tem). O piso vai do piso do nível para cima; o forro, da altura dele
+/// para cima. Espessura zero não tem volume e não se desenha.
+fn acrescentar_pisos_e_forros(cena: &mut CenaVista, projeto: &Projeto) {
+    if !projeto.pisos().is_empty() {
+        let ap = cena.adicionar_aparencia(Aparencia::opaca("Piso", [196, 184, 166], 0.80, 0.0));
+        for (id, piso) in projeto.pisos().iter() {
+            let Some(comodo) = projeto.comodos().obter(piso.comodo) else {
+                continue;
+            };
+            let Some(nivel) = projeto.niveis().obter(comodo.nivel) else {
+                continue;
+            };
+            let contorno = piso.contorno.as_deref().unwrap_or(&comodo.contorno);
+            let z0 = nivel.elevacao;
+            let malha =
+                crate::cena::malha_laje(contorno, &[], z0, z0 + piso.espessura, COR_PISO, ap);
+            if malha.triangulos.is_empty() {
+                continue;
+            }
+            let oid = cena.adicionar(
+                ReferenciaObjeto::Piso { piso: id },
+                piso.acabamento.clone(),
+                malha,
+            );
+            cena.definir_papel(
+                oid,
+                PapelIa {
+                    grupo: "Piso".into(),
+                    tipo: TipoIa::Ambiente,
+                },
+            );
+        }
+    }
+
+    if !projeto.forros().is_empty() {
+        let ap = cena.adicionar_aparencia(Aparencia::opaca("Forro", [246, 245, 241], 0.90, 0.0));
+        for (id, forro) in projeto.forros().iter() {
+            let Some(comodo) = projeto.comodos().obter(forro.comodo) else {
+                continue;
+            };
+            let Some(nivel) = projeto.niveis().obter(comodo.nivel) else {
+                continue;
+            };
+            let contorno = forro.contorno.as_deref().unwrap_or(&comodo.contorno);
+            let z0 = nivel.elevacao + forro.altura;
+            let malha =
+                crate::cena::malha_laje(contorno, &[], z0, z0 + forro.espessura, COR_FORRO, ap);
+            if malha.triangulos.is_empty() {
+                continue;
+            }
+            let oid = cena.adicionar(
+                ReferenciaObjeto::Forro { forro: id },
+                forro.acabamento.clone(),
+                malha,
+            );
+            cena.definir_papel(
+                oid,
+                PapelIa {
+                    grupo: "Forro".into(),
+                    tipo: TipoIa::Ambiente,
+                },
+            );
+        }
+    }
+}
+
 fn malha_da_cobertura(
     cob: &Cobertura,
     z_base: f64,
@@ -461,4 +533,106 @@ fn v3(x: f64, y: f64, z: f64) -> V3 {
 #[inline]
 fn somar(a: V3, b: V3) -> V3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+#[cfg(test)]
+mod testes_pisos_e_forros {
+    use modelo::{Comodo, Fase, Forro, Nivel, Piso, PontoPlanta, Projeto};
+
+    use crate::cena::CenasImportadas;
+    use crate::cena::{CenaVista, ReferenciaObjeto};
+
+    fn retangulo(l: f64, p: f64) -> Vec<PontoPlanta> {
+        vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(l, 0.0),
+            PontoPlanta::novo(l, p),
+            PontoPlanta::novo(0.0, p),
+        ]
+    }
+
+    #[test]
+    fn piso_e_forro_do_comodo_entram_na_cena_na_altura_certa() {
+        let mut projeto = Projeto::novo("pisos");
+        let ((piso, forro, sem_espessura), _) = projeto
+            .transacao("obra", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 100.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                let comodo = tx.inserir(Comodo {
+                    nome: "Sala".into(),
+                    nivel,
+                    ambiente: None,
+                    contorno: retangulo(4000.0, 3000.0),
+                    pe_direito: None,
+                    etiquetas: Vec::new(),
+                });
+                let piso = tx.inserir(Piso {
+                    comodo,
+                    acabamento: "Porcelanato".into(),
+                    material: None,
+                    espessura: 10.0,
+                    contorno: None,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                let forro = tx.inserir(Forro {
+                    comodo,
+                    acabamento: "Gesso".into(),
+                    material: None,
+                    altura: 2500.0,
+                    espessura: 20.0,
+                    contorno: None,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                // Espessura zero: não tem volume, por isso não é desenhado.
+                let outro = tx.inserir(Comodo {
+                    nome: "Hall".into(),
+                    nivel,
+                    ambiente: None,
+                    contorno: retangulo(1000.0, 1000.0),
+                    pe_direito: None,
+                    etiquetas: Vec::new(),
+                });
+                let sem_espessura = tx.inserir(Piso {
+                    comodo: outro,
+                    acabamento: "Nada".into(),
+                    material: None,
+                    espessura: 0.0,
+                    contorno: None,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                Ok((piso, forro, sem_espessura))
+            })
+            .unwrap();
+
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let obj_piso = cena
+            .objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Piso { piso })
+            .expect("piso na cena");
+        assert!(!obj_piso.malha.triangulos.is_empty());
+        assert!((obj_piso.caixa.min[2] - 100.0).abs() < 1e-6);
+        assert!((obj_piso.caixa.max[2] - 110.0).abs() < 1e-6);
+
+        let obj_forro = cena
+            .objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Forro { forro })
+            .expect("forro na cena");
+        assert!((obj_forro.caixa.min[2] - 2600.0).abs() < 1e-6);
+        assert!((obj_forro.caixa.max[2] - 2620.0).abs() < 1e-6);
+
+        assert!(cena.objetos.iter().all(|o| o.referencia
+            != ReferenciaObjeto::Piso {
+                piso: sem_espessura
+            }));
+    }
 }

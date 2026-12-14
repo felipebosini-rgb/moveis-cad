@@ -144,7 +144,10 @@ impl Selecao {
             (_, ReferenciaObjeto::Pilar { pilar }) => Some(Item::Pilar(pilar)),
             (_, ReferenciaObjeto::Viga { viga }) => Some(Item::Viga(viga)),
             (_, ReferenciaObjeto::Laje { laje }) => Some(Item::Laje(laje)),
-            (_, ReferenciaObjeto::Cobertura { .. }) | (_, ReferenciaObjeto::Escada { .. }) => None,
+            (_, ReferenciaObjeto::Cobertura { .. })
+            | (_, ReferenciaObjeto::Escada { .. })
+            | (_, ReferenciaObjeto::Piso { .. })
+            | (_, ReferenciaObjeto::Forro { .. }) => None,
         }
     }
 
@@ -175,6 +178,8 @@ impl Selecao {
                 | ReferenciaObjeto::Viga { .. }
                 | ReferenciaObjeto::Laje { .. }
                 | ReferenciaObjeto::Cobertura { .. }
+                | ReferenciaObjeto::Piso { .. }
+                | ReferenciaObjeto::Forro { .. }
                 | ReferenciaObjeto::Escada { .. },
             ) => true,
         }
@@ -250,6 +255,8 @@ impl Selecao {
                 self.itens.insert(Item::Parede(parede));
             }
             Some(ReferenciaObjeto::Cobertura { .. })
+            | Some(ReferenciaObjeto::Piso { .. })
+            | Some(ReferenciaObjeto::Forro { .. })
             | Some(ReferenciaObjeto::Escada { .. })
             | None => {
                 self.contexto = Contexto::Raiz;

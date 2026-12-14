@@ -140,7 +140,7 @@ fn grade_com_modulo_maior_que_o_poligono_so_tem_as_linhas_da_origem() {
 }
 
 #[test]
-fn paginacao_de_piso_desenha_a_grade_do_comodo_sem_piso_proprio() {
+fn paginacao_sem_piso_no_escopo_avisa_e_nao_desenha_juntas() {
     let (projeto, _ambiente, _comodo, _nivel) = projeto_com_comodo();
     // Sem piso cadastrado, a paginação não tem o que paginar: o cômodo entra pelo contorno.
     let vista = gerar_paginacao_de_piso(
@@ -188,9 +188,33 @@ fn paginacao_de_piso_com_piso_do_comodo_desenha_9_juntas_de_600() {
 }
 
 #[test]
-fn paginacao_com_modulo_invalido_recusa_com_aviso() {
-    let (projeto, ambiente, _c, _n) = projeto_com_comodo();
-    for (l, a) in [(0.0, 600.0), (600.0, -1.0), (f64::NAN, 600.0)] {
+fn paginacao_com_modulo_invalido_recusa_com_aviso_do_modulo() {
+    // Com piso no escopo: assim, só a checagem do módulo impede a grade. Sem piso, o aviso seria
+    // o de "não há piso" e o teste passaria mesmo sem a checagem.
+    let (mut projeto, ambiente, comodo, _n) = projeto_com_comodo();
+    projeto
+        .transacao("piso", |tx| {
+            tx.inserir(Piso {
+                comodo,
+                acabamento: "Porcelanato 60x60".into(),
+                material: None,
+                espessura: 10.0,
+                contorno: None,
+                fase: Fase::Construir,
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .expect("transação de teste aceita");
+    let invalidos = [
+        (0.0, 600.0),
+        (600.0, -1.0),
+        (f64::NAN, 600.0),
+        (f64::INFINITY, 600.0),
+        (9.99, 600.0),
+        (600.0, 10_000.01),
+    ];
+    for (l, a) in invalidos {
         let vista = gerar_paginacao_de_piso(
             &projeto,
             Escopo::Ambiente(ambiente),
@@ -198,9 +222,34 @@ fn paginacao_com_modulo_invalido_recusa_com_aviso() {
             a,
             &ParametrosVista::default(),
         );
-        assert_eq!(camada(&vista.documento, "AX-PISO-JUNTA"), 0);
-        assert!(!vista.avisos.is_empty());
+        assert_eq!(
+            camada(&vista.documento, "AX-PISO-JUNTA"),
+            0,
+            "módulo {l} x {a}"
+        );
+        assert_eq!(
+            vista.avisos.len(),
+            1,
+            "módulo {l} x {a}: {:?}",
+            vista.avisos
+        );
+        assert!(
+            vista.avisos[0]
+                .mensagem
+                .starts_with("O módulo de paginação"),
+            "módulo {l} x {a}: {:?}",
+            vista.avisos
+        );
     }
+    // Controle: o mesmo piso com módulo válido desenha a grade (senão o teste acima seria vazio).
+    let limite = gerar_paginacao_de_piso(
+        &projeto,
+        Escopo::Ambiente(ambiente),
+        10.0,
+        10_000.0,
+        &ParametrosVista::default(),
+    );
+    assert!(camada(&limite.documento, "AX-PISO-JUNTA") > 0);
 }
 
 #[test]

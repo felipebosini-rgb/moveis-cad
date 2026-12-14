@@ -76,3 +76,34 @@ fn rotulos_das_vistas_novas() {
         "Paginação de piso"
     );
 }
+
+/// Formato gravado no `.axarq` v21: o JSON destas duas vistas não pode mudar sem subir a versão.
+#[test]
+fn vistas_b5_tem_o_json_fixo_do_formato_v21() {
+    let escopo = EscopoDaVista::Nivel { nivel: None };
+    let forro = TipoDaVista::PlantaDeForro { escopo };
+    let piso = TipoDaVista::PaginacaoDePiso {
+        escopo,
+        largura_mm: 600.0,
+        altura_mm: 600.0,
+    };
+    assert_eq!(
+        serde_json::to_value(forro).unwrap(),
+        serde_json::json!({"tipo": "planta_de_forro", "escopo": {"tipo": "nivel", "nivel": null}})
+    );
+    assert_eq!(
+        serde_json::to_value(piso).unwrap(),
+        serde_json::json!({
+            "tipo": "paginacao_de_piso",
+            "escopo": {"tipo": "nivel", "nivel": null},
+            "largura_mm": 600.0,
+            "altura_mm": 600.0
+        })
+    );
+    // E o JSON antigo, escrito à mão, volta para a mesma variante.
+    let lido: TipoDaVista = serde_json::from_str(
+        r#"{"tipo":"paginacao_de_piso","escopo":{"tipo":"nivel","nivel":null},"largura_mm":600.0,"altura_mm":600.0}"#,
+    )
+    .unwrap();
+    assert_eq!(lido, piso);
+}

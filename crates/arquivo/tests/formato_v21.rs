@@ -3,6 +3,9 @@
 //! abre, é igual ao esperado, faz ida e volta sem perda; e o programa atual recusa arquivo de versão
 //! mais nova.
 //!
+//! As vistas B5 (planta de forro e paginação de piso) não estão neste exemplo: o JSON delas é
+//! congelado em `crates/modelo/tests/vista_b5.rs`.
+//!
 //! O exemplo são as **entradas** do pacote, soltas em `tests/dados/v21/`, e o arquivo ZIP real
 //! `tests/dados/exemplo-v21.axarq` (gravado pelo programa de hoje e **nunca mais regravado**). O
 //! projeto é o [`projeto_completo_v17`].

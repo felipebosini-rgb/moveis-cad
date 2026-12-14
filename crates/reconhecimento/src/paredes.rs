@@ -26,8 +26,9 @@ const TOL_JUNTA_MM: f64 = 2.0;
 const TOL_FACE_MM: f64 = 10.0;
 /// Seno do ângulo abaixo do qual uma parede é tratada como paralela ao vão (~0,6 grau).
 const SEN_PARALELA_MAX: f64 = 0.01;
-/// Folga junto ao batente, além do recuo: parede perpendicular que cai até aí não bloqueia o vão
-/// (folha, tira, retorno do batente). Nos DWG reais, a porta de 1150 tem um T a 200 mm do batente.
+/// Folga junto ao batente, além do recuo: parede que só encosta numa face do vão (folha, tira,
+/// retorno do batente) não bloqueia o vão nessa faixa. Parede que atravessa o vão de uma face à outra
+/// bloqueia fora da junta do batente, mesmo dentro da folga (N4).
 const FOLGA_BATENTE_MM: f64 = 100.0;
 const ESPESSURA_GRANDE_MM: f64 = 300.0;
 const COMP_SEM_PAR_AVISO_MM: f64 = 500.0;
@@ -679,8 +680,15 @@ fn estender_cantos(paredes: &mut [ParedeBruta]) {
 }
 
 /// N3: parte do segmento (ua,va)-(ub,vb) que fica na faixa `|v| <= faixa`, dada como intervalo em u
-/// (`None` se o segmento não entra na faixa). Liang-Barsky em v.
-fn trecho_na_faixa(ua: f64, va: f64, ub: f64, vb: f64, faixa: f64) -> Option<(f64, f64)> {
+/// e em v (`None` se o segmento não entra na faixa). Liang-Barsky em v. O v serve para saber se a
+/// parede atravessa o vão (N4).
+fn trecho_na_faixa(
+    ua: f64,
+    va: f64,
+    ub: f64,
+    vb: f64,
+    faixa: f64,
+) -> Option<((f64, f64), (f64, f64))> {
     let dv = vb - va;
     let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
     // v(t) >= -faixa  <=>  -dv·t <= va + faixa;  v(t) <= faixa  <=>  dv·t <= faixa - va.
@@ -705,7 +713,8 @@ fn trecho_na_faixa(ua: f64, va: f64, ub: f64, vb: f64, faixa: f64) -> Option<(f6
     }
     let du = ub - ua;
     let (u0, u1) = (ua + du * t0, ua + du * t1);
-    Some((u0.min(u1), u0.max(u1)))
+    let (v0, v1) = (va + dv * t0, va + dv * t1);
+    Some(((u0.min(u1), u0.max(u1)), (v0.min(v1), v0.max(v1))))
 }
 
 /// PAR-03: detecta vãos entre pontas colineares de paredes (400..6000 mm).
@@ -837,9 +846,20 @@ fn detectar_vaos_candidatos(paredes: &[ParedeBruta]) -> Vec<VaoCandidato> {
                 // oblíqua que nasce no batente e passa por cima do vão só toca a faixa junto dele.
                 let faixa = 0.5 * e_gap + TOL_FACE_MM;
                 let zona = (recuo + FOLGA_BATENTE_MM).min(0.5 * gap);
-                trecho_na_faixa(ua, va, ub, vb, faixa).is_some_and(|(u_min, u_max)| {
-                    u_max > zona + TOL_JUNTA_MM && u_min < gap - zona - TOL_JUNTA_MM
-                })
+                // N4: a parede que atravessa o vão (de uma face à outra) fora da junta do batente
+                // (recuo + TOL_JUNTA) bloqueia mesmo dentro da folga. A que só encosta numa face
+                // (folha, tira, T) fica na folga e não bloqueia.
+                let junta = recuo.min(0.5 * gap);
+                trecho_na_faixa(ua, va, ub, vb, faixa).is_some_and(
+                    |((u_min, u_max), (v_min, v_max))| {
+                        let atravessa = v_min <= -0.5 * e_gap + TOL_JUNTA_MM
+                            && v_max >= 0.5 * e_gap - TOL_JUNTA_MM;
+                        (u_max > zona + TOL_JUNTA_MM && u_min < gap - zona - TOL_JUNTA_MM)
+                            || (atravessa
+                                && u_min > junta + TOL_JUNTA_MM
+                                && u_max < gap - junta - TOL_JUNTA_MM)
+                    },
+                )
             });
             if bloqueado {
                 continue;

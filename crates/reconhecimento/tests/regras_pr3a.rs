@@ -1291,6 +1291,19 @@ fn r2_parede_cruzada_no_meio_do_vao_bloqueia() {
     assert!(prop.aberturas.is_empty(), "{:?}", prop.aberturas.len());
 }
 
+/// N4: parede cruzada que atravessa o vão a 250 mm do batente (de uma face à outra) bloqueia o vão.
+/// A folga de 100 mm do R2 deixava passar essa parede (ela cai em recuo + 100), e o vão de 800
+/// virava vão de verdade. Falha com o `paredes.rs` de ec397d58 e passa com a correção.
+#[test]
+fn n4_parede_cruzada_que_atravessa_a_250_do_batente_bloqueia() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    parede_v(&mut d, 1250.0, -500.0, 500.0, 150.0);
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert!(prop.aberturas.is_empty(), "{:?}", prop.aberturas.len());
+}
+
 /// R2 (guarda): parede perpendicular que encosta na face da parede do vão, no meio do vão (longe
 /// dos batentes), continua bloqueando. Não é o batente, então não pode passar pela folga do recuo.
 #[test]

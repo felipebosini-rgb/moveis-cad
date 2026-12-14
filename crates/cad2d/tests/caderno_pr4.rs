@@ -540,3 +540,73 @@ fn a5_corte_do_superior_usa_cotas_do_nivel_cortado() {
         "a cobertura do superior deve começar no pé-direito (2800), veio {cobertura:?}"
     );
 }
+
+/// I3 (PR 105): uma parede com nível próprio (superior) num ambiente do térreo sai na altura do
+/// nível dela na fachada, e não na do ambiente. Antes, a fachada usava só o nível do ambiente.
+#[test]
+fn i3_fachada_usa_o_nivel_proprio_da_parede() {
+    use cad2d::vistas::{ParametrosVista, camadas, gerar_fachada};
+    use modelo::{Ambiente, DirecaoCardeal, Fase, LadoReferencia, Nivel, Parede};
+    let mut projeto = Projeto::novo("I3");
+    projeto
+        .transacao("parede com nível próprio", |tx| {
+            let terreo = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 3000.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let superior = tx.inserir(Nivel {
+                nome: "Superior".into(),
+                elevacao: 3000.0,
+                pe_direito: 2800.0,
+                ordem: 1,
+                etiquetas: vec![],
+            });
+            let ambiente = tx.inserir(Ambiente {
+                nome: "Sala".into(),
+                pe_direito: 3000.0,
+                ordem: 0,
+                nivel: Some(terreo),
+                etiquetas: vec![],
+                codigo: 1,
+            });
+            tx.inserir(Parede {
+                ambiente,
+                nivel: Some(superior),
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                fim: PontoPlanta::novo(4000.0, 0.0),
+                espessura: 150.0,
+                altura: 2800.0,
+                lado_referencia: LadoReferencia::Centro,
+                material_face_esquerda: None,
+                material_face_direita: None,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .expect("montar parede");
+    let f = gerar_fachada(&projeto, DirecaoCardeal::Sul, &ParametrosVista::default());
+    let mut zmin = f64::INFINITY;
+    for e in f
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == camadas::PAREDE)
+    {
+        if let Forma2D::Linha(l) = &e.forma {
+            zmin = zmin.min(l.inicio.y).min(l.fim.y);
+        }
+        if let Forma2D::Polilinha(p) = &e.forma {
+            for v in &p.vertices {
+                zmin = zmin.min(v.y);
+            }
+        }
+    }
+    assert!(
+        (zmin - 3000.0).abs() < 1.0,
+        "a parede do superior deve começar em 3000 mm, começou em {zmin}"
+    );
+}

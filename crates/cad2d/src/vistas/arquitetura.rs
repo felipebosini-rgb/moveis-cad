@@ -108,7 +108,8 @@ pub fn gerar_fachada(
     paredes.sort_by_key(|(id, _)| *id);
 
     for (id_parede, parede) in &paredes {
-        let nivel = projeto.obter(parede.ambiente).and_then(|a| a.nivel);
+        // I3: o nível efetivo da parede (o próprio, ou o do ambiente).
+        let nivel = projeto.vista().nivel_da_parede(parede);
         let z0 = elevacao_do_nivel(projeto, nivel);
         let z1 = z0 + parede.altura;
         let h0 = proj_h(parede.inicio, u);

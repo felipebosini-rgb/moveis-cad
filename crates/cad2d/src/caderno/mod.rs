@@ -646,7 +646,8 @@ pub fn cotar_planta_arquitetura(
     let mut ys_horiz: Vec<f64> = Vec::new();
 
     for (_, p) in projeto.paredes().iter() {
-        let niv = projeto.obter(p.ambiente).and_then(|a| a.nivel);
+        // I3: o nível efetivo da parede (o próprio, ou o do ambiente).
+        let niv = projeto.vista().nivel_da_parede(p);
         if niv != nivel {
             continue;
         }

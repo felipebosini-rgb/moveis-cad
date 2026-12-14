@@ -467,6 +467,9 @@ pub enum AvisoAoAbrir {
     /// A decoração tinha partes listadas ao mesmo tempo em `partes_ocultas` e em
     /// `partes_em_quarentena`: prevalece a quarentena.
     PartesOcultasEEmQuarentena { nome: String, quantidade: usize },
+    /// Lajes com espessura fora de 80 a 400 mm (um arquivo antigo, ou gravado por outra versão).
+    /// O projeto abre normalmente; a espessura só muda com uma edição que respeite a faixa.
+    LajeForaDaFaixa { nomes: Vec<String> },
 }
 
 impl std::fmt::Display for AvisoAoAbrir {
@@ -509,6 +512,15 @@ impl std::fmt::Display for AvisoAoAbrir {
                 "A decoração {nome} tem {quantidade} {} marcada{} ao mesmo tempo como oculta e em quarentena; prevalece a quarentena.",
                 if *quantidade == 1 { "parte" } else { "partes" },
                 if *quantidade == 1 { "" } else { "s" },
+            ),
+            AvisoAoAbrir::LajeForaDaFaixa { nomes } => write!(
+                f,
+                "{} {} com espessura fora de {:.0} a {:.0} mm: {}. O projeto abriu normalmente; confira a espessura antes de usar.",
+                nomes.len(),
+                if nomes.len() == 1 { "laje" } else { "lajes" },
+                modelo::ESPESSURA_LAJE_MIN_MM,
+                modelo::ESPESSURA_LAJE_MAX_MM,
+                nomes.join(", "),
             ),
         }
     }
@@ -1110,6 +1122,17 @@ impl Sessao {
         }
         s.invalidar_cena();
         s.enquadrar_tudo();
+        // R6: laje com espessura fora da faixa de 80 a 400 mm abre (sem recusa), com aviso.
+        let fora: Vec<String> = s
+            .projeto
+            .lajes()
+            .iter()
+            .filter(|(_, l)| !l.espessura_na_faixa())
+            .map(|(_, l)| l.nome.clone())
+            .collect();
+        if !fora.is_empty() {
+            avisos.push(AvisoAoAbrir::LajeForaDaFaixa { nomes: fora });
+        }
         Some((s, avisos))
     }
 

@@ -1322,14 +1322,6 @@ impl Validador<'_> {
             obra(o, "espessura", p.espessura)?;
             if let Some(pontos) = &p.contorno {
                 contorno(o, "contorno", pontos)?;
-                if let Some(comodo) = d.comodos.obter(p.comodo)
-                    && !poligono_contido_em(pontos, &comodo.contorno)
-                {
-                    return Err(Erro::RegiaoForaDoComodo {
-                        objeto: o,
-                        comodo: p.comodo,
-                    });
-                }
             }
             referencias(d, o, "etiquetas", &p.etiquetas)?;
         }
@@ -1348,14 +1340,6 @@ impl Validador<'_> {
             obra(o, "espessura", f.espessura)?;
             if let Some(pontos) = &f.contorno {
                 contorno(o, "contorno", pontos)?;
-                if let Some(comodo) = d.comodos.obter(f.comodo)
-                    && !poligono_contido_em(pontos, &comodo.contorno)
-                {
-                    return Err(Erro::RegiaoForaDoComodo {
-                        objeto: o,
-                        comodo: f.comodo,
-                    });
-                }
             }
             referencias(d, o, "etiquetas", &f.etiquetas)?;
             // O comodo e o nivel dele já foram conferidos (cômodos antes de forros).

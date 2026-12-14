@@ -98,7 +98,8 @@ pub struct Piso {
     /// Espessura em mm (não negativa).
     pub espessura: f64,
     /// `None`: o piso cobre o contorno do cômodo inteiro. `Some`: uma região, com as mesmas
-    /// regras de polígono do cômodo e contida nele.
+    /// regras de polígono do cômodo. Pode sair do cômodo: o modelo não recusa (projeto antigo
+    /// abre); quem cria a região confere e avisa (o leitor IFC).
     pub contorno: Option<Vec<PontoPlanta>>,
     pub fase: Fase,
     pub etiquetas: Vec<Id<Etiqueta>>,

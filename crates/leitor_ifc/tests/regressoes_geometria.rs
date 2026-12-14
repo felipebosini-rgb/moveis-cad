@@ -1301,7 +1301,7 @@ fn abertura_em_trapezio_usa_o_eixo_do_meio() {
 }
 
 #[test]
-fn revestimento_fora_do_comodo_vira_referencia_sem_falhar_aplicacao() {
+fn revestimento_fora_do_comodo_fica_nativo_com_aviso() {
     let mut s = S::novo();
     let (st, st_lp) = s.pavimento([0.0; 3], [1.0, 0.0, 0.0], "0.");
     let (_st1, _) = s.pavimento([0.0, 0.0, 3000.0], [1.0, 0.0, 0.0], "3000.");
@@ -1326,11 +1326,15 @@ fn revestimento_fora_do_comodo_vira_referencia_sem_falhar_aplicacao() {
 
     let c = s.converter();
     invariante(&c);
-    assert!(c.pisos.is_empty(), "{:?}", motivos(&c));
+    // A região é lida como veio (o modelo aceita), com aviso para conferir; não vira referência.
+    assert_eq!(c.pisos.len(), 1, "{:?}", motivos(&c));
     assert!(
-        motivos(&c)
-            .iter()
-            .any(|(t, m)| t == "IFCCOVERING" && *m == MotivoReferencia::ContornoForaDoComodo),
+        c.avisos.iter().any(|a| a.codigo == "IR023"),
+        "{:?}",
+        c.avisos
+    );
+    assert!(
+        !motivos(&c).iter().any(|(t, _)| t == "IFCCOVERING"),
         "{:?}",
         motivos(&c)
     );

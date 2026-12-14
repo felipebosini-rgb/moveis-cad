@@ -187,6 +187,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR020` | Elemento que não é nativo e não tem malha de referência (a ifc-lite não gerou, ou passou de um limite): ignorado, com o motivo de não ser nativo e o da falta de malha. Para um `IfcOpeningElement` a causa diz qual é: o furo está na malha da parede hospedeira; ou a parede tem mais de 256 aberturas e a malha dela sai sem os furos (`IR022`); ou `aplicar_vazios = false` (os furos não foram aplicados); ou a parede não virou referência com malha |
 | `IR021` | Móvel exportado pelo Axiordos (`IfcFurniture` com o conjunto `Axiordos`): importado como referência; para editar, use o .axarq |
 | `IR022` | Malha de referência sem os furos: o elemento tem mais aberturas que a malha aplica (256). Sai um aviso por elemento (com o GlobalId) e um com o relatório da geração (etapa 0), sem GlobalId. As aberturas dele saem com `IR020` |
+| `IR023` | Região do revestimento (piso ou forro) que sai do contorno do cômodo: o revestimento segue nativo com a região do arquivo, para conferir. O modelo aceita essa região (projeto antigo abre); antes, o revestimento ia para referência (`ContornoForaDoComodo`) |
 
 ## Regra de Ids
 

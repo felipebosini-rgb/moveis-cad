@@ -21,9 +21,8 @@ use importador::recursos::SemRecursos;
 use importador::{Acompanhamento, Formato, Opcoes};
 use inspecao::{Codigo, Correcao, Gravidade, Laudo, RegrasDeInspecao};
 use modelo::{
-    ChaveDoLaudo, Conteudo, Id, ImpressaoDaParte, Item as ItemInterno, LadoDoArremate,
-    LadoDoTamponamento, Material, Mudanca, ObjetoMalha, ParteDaMalha, Projeto, Quarentena, Recurso,
-    Transformacao, Usinagem, Vao, VistaProjeto,
+    ChaveDoLaudo, Id, ImpressaoDaParte, Material, ObjetoMalha, ParteDaMalha, Projeto, Quarentena,
+    Recurso, Transformacao, VistaProjeto,
 };
 use vista3d::{ChaveCena, impressao_confere, impressao_da_parte, rotacao_do_eixo_para_cima};
 
@@ -283,7 +282,7 @@ pub fn estimar_faxina_com_regras(sessao: &Sessao, regras: &RegrasDeInspecao) -> 
     let projeto = sessao.projeto();
     let peso = peso_do_projeto(sessao);
 
-    let mat_citados = materiais_citados(projeto.vista());
+    let mat_citados = projeto.vista().materiais_referenciados();
     let mat_orfaos: BTreeSet<Id<Material>> = projeto
         .materiais()
         .iter()
@@ -906,7 +905,7 @@ pub fn aplicar_plano_faxina(
             }
 
             // 3. Passo 4a: remover materiais sem citação (órfãos).
-            let mat_citados = materiais_citados(tx.projeto());
+            let mat_citados = tx.projeto().materiais_referenciados();
             let mat_orfaos: Vec<Id<Material>> = tx
                 .projeto()
                 .materiais()
@@ -1072,87 +1071,6 @@ fn tamanho_recurso(sessao: &Sessao, id_recurso: Id<Recurso>) -> u64 {
         return img.len() as u64;
     }
     sessao.retido_no_arquivo_por_hash(&rec.hash).unwrap_or(0)
-}
-
-/// Coleta todos os materiais citados por chapas, pisos, forros e móveis (receita e ajustes).
-fn materiais_citados(projeto: VistaProjeto<'_>) -> BTreeSet<Id<Material>> {
-    let mut citados = BTreeSet::new();
-
-    for (_, chapa) in projeto.chapas().iter() {
-        citados.insert(chapa.material);
-        for (_, fita) in chapa.fitas.iter() {
-            citados.extend(fita);
-        }
-        for usinagem in &chapa.usinagens {
-            if let Usinagem::Recorte { fita, .. } = usinagem {
-                citados.extend(*fita);
-            }
-        }
-    }
-
-    for (_, piso) in projeto.pisos().iter() {
-        citados.extend(piso.material);
-    }
-
-    for (_, forro) in projeto.forros().iter() {
-        citados.extend(forro.material);
-    }
-
-    for (_, movel) in projeto.moveis().iter() {
-        if let Some(receita) = &movel.receita {
-            for trecho in &receita.trechos {
-                citados.insert(trecho.caixa.material_caixa);
-                citados.insert(trecho.caixa.material_fundo);
-                citados.insert(trecho.caixa.material_frente);
-                citados.extend(trecho.caixa.material_fita_caixa);
-                citados.extend(trecho.caixa.material_fita_frente);
-
-                for lado in LadoDoTamponamento::TODOS {
-                    if let Some(tamp) = trecho.acabamentos.do_lado(lado) {
-                        citados.extend(tamp.material);
-                    }
-                }
-                for lado in LadoDoArremate::TODOS {
-                    if let Some(arr) = trecho.acabamentos.arremate_do_lado(lado) {
-                        citados.extend(arr.material);
-                    }
-                }
-                coletar_materiais_do_vao(&trecho.interior, &mut citados);
-            }
-        }
-
-        for ajuste in &movel.ajustes {
-            match ajuste.mudanca {
-                Mudanca::Material(id) => {
-                    citados.insert(id);
-                }
-                Mudanca::Fita { fita, .. } => {
-                    citados.extend(fita);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    citados
-}
-
-fn coletar_materiais_do_vao(vao: &Vao, citados: &mut BTreeSet<Id<Material>>) {
-    match &vao.conteudo {
-        Conteudo::Livre(itens) => {
-            for item in itens {
-                if let ItemInterno::Gaveteiro { construcao, .. } = item {
-                    citados.extend(construcao.material_caixa);
-                    citados.extend(construcao.material_fundo);
-                }
-            }
-        }
-        Conteudo::Dividido { partes, .. } => {
-            for parte in partes {
-                coletar_materiais_do_vao(&parte.vao, citados);
-            }
-        }
-    }
 }
 
 /// Coleta todos os recursos citados por malhas (`recurso` e `recurso_original`) e materiais.

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use modelo::{
-    Comodo, Id, Laje, Parede, PerfilPilar, Pilar, PontoPlanta, TOLERANCIA_POLIGONO, Viga,
+    Cobertura, Comodo, Id, Laje, Parede, PerfilPilar, Pilar, PontoPlanta, TOLERANCIA_POLIGONO, Viga,
 };
 use quantitativos::{EixoDeParede, trecho_da_abertura};
 
@@ -594,8 +594,19 @@ impl Construtor<'_> {
             for k in 0..num_aguas {
                 let mut bytes_agua = id_base;
                 bytes_agua[15] = bytes_agua[15].wrapping_add((k + 1) as u8);
-                let colocacao_agua = self.colocacao(Some(colocacao_roof), self.eixo_identidade);
-                let perfil = self.perfil_poligono(&pontos);
+                // Cada água tem o próprio plano inclinado e a própria região (a mesma do 3D e do
+                // corte). Sem águas, ou sem região válida, a laje fica plana no contorno.
+                let (colocacao_agua, perfil) = match plano_da_agua(cob, k, (origem.0, origem.1)) {
+                    Some(plano) => {
+                        let eixo = self.eixo3(plano.origem, plano.normal, plano.eixo_x);
+                        let colocacao = self.colocacao(Some(colocacao_roof), eixo);
+                        (colocacao, self.perfil_poligono(&plano.contorno))
+                    }
+                    None => (
+                        self.colocacao(Some(colocacao_roof), self.eixo_identidade),
+                        self.perfil_poligono(&pontos),
+                    ),
+                };
                 let solido = self.extrusao(perfil, self.eixo_identidade, 120.0);
                 let corpo = self.corpo(&[solido]);
                 let nome_agua = format!("{nome} - Agua {}", k + 1);
@@ -1021,6 +1032,71 @@ fn contorno_local(contorno: &[PontoPlanta]) -> ((f64, f64), Vec<(f64, f64)>) {
         (x0, y0),
         contorno.iter().map(|p| (p.x - x0, p.y - y0)).collect(),
     )
+}
+
+/// Plano de uma água de cobertura, no sistema local da cobertura (z = 0 no nível de base).
+struct PlanoDaAgua {
+    /// Ponto do plano sobre a aresta de beiral, em coordenadas locais da cobertura.
+    origem: [f64; 3],
+    /// Normal do plano, apontando para cima.
+    normal: [f64; 3],
+    /// Direção horizontal ao longo do beiral (eixo X do plano).
+    eixo_x: [f64; 3],
+    /// Região da água nas coordenadas (x, y) do próprio plano.
+    contorno: Vec<(f64, f64)>,
+}
+
+/// Geometria inclinada da água `indice`, com a mesma regra do 3D (`malha_da_cobertura`): a região
+/// vem de `Cobertura::regiao_da_agua`, a superfície sobe `caimento x distância` para dentro e o
+/// beiral desce para fora no mesmo plano. `origem` é o canto do contorno, em mm. `None` se a água
+/// não tiver região válida.
+fn plano_da_agua(cob: &Cobertura, indice: usize, origem: (f64, f64)) -> Option<PlanoDaAgua> {
+    let agua = cob.aguas.get(indice)?;
+    let (ia, ib) = agua.aresta_baixa;
+    let pa = *cob.contorno.get(ia)?;
+    let pb = *cob.contorno.get(ib)?;
+    let regiao = cob.regiao_da_agua(indice)?;
+    let (dx, dy) = (pb.x - pa.x, pb.y - pa.y);
+    let comp = dx.hypot(dy);
+    if comp <= 1e-6 {
+        return None;
+    }
+    // Normal horizontal da aresta de beiral, apontando para dentro do contorno.
+    let n = cob.contorno.len() as f64;
+    let cx = cob.contorno.iter().map(|p| p.x).sum::<f64>() / n;
+    let cy = cob.contorno.iter().map(|p| p.y).sum::<f64>() / n;
+    let (mut nx, mut ny) = (-dy / comp, dx / comp);
+    if (cx - pa.x) * nx + (cy - pa.y) * ny < 0.0 {
+        nx = -nx;
+        ny = -ny;
+    }
+    let incl: f64 = agua.caimento.unwrap_or(0.0) / 100.0;
+    let s = (1.0 + incl * incl).sqrt();
+    // Base do plano: X ao longo do beiral; Y sobe pela água, (n, incl) / s; Z = X x Y para cima.
+    let eixo_x = [ny, -nx, 0.0];
+    let eixo_y = [nx / s, ny / s, incl / s];
+    let normal = [
+        eixo_x[1] * eixo_y[2],
+        -eixo_x[0] * eixo_y[2],
+        eixo_x[0] * eixo_y[1] - eixo_x[1] * eixo_y[0],
+    ];
+    let mut contorno = Vec::with_capacity(regiao.len());
+    for p in &regiao {
+        // Pontos da aresta de beiral descem para fora (`-beiral` na normal), como no 3D.
+        let d = (p.x - pa.x) * nx + (p.y - pa.y) * ny;
+        let recuo = if d.abs() < 1e-6 { cob.beiral } else { 0.0 };
+        let (qx, qy) = (p.x - nx * recuo, p.y - ny * recuo);
+        let d = (qx - pa.x) * nx + (qy - pa.y) * ny;
+        let (ux, uy) = (qx - pa.x, qy - pa.y);
+        let x = ux * eixo_x[0] + uy * eixo_x[1];
+        contorno.push((x, d * s));
+    }
+    Some(PlanoDaAgua {
+        origem: [pa.x - origem.0, pa.y - origem.1, 0.0],
+        normal,
+        eixo_x,
+        contorno,
+    })
 }
 
 #[cfg(test)]

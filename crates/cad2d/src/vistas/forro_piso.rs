@@ -9,7 +9,7 @@
 //! a parte da grade que cai dentro dela, pelo contorno (regra par-ímpar com a metade aberta: a linha
 //! que passa exatamente numa quina não conta duas vezes).
 
-use modelo::{Comodo, Fase, Id, Projeto};
+use modelo::{Comodo, Fase, Id, Nivel, Projeto};
 
 use super::construtor::{Construtor, camadas};
 use super::ids::TipoDeVista;
@@ -118,17 +118,36 @@ fn metros(mm: f64) -> String {
 
 /// Os cômodos do escopo, por ordem de `Id`. Escopo de nível nulo não tem cômodo (todo cômodo pertence
 /// a um nível). Vazio com aviso se o escopo não tem nenhum.
+/// O nível mais baixo do projeto (pela cota e pela ordem). É onde a detecção de cômodos põe os
+/// cômodos dos ambientes sem nível, então é ele que o escopo sem nível enxerga.
+fn nivel_mais_baixo(projeto: &Projeto) -> Option<Id<Nivel>> {
+    projeto
+        .niveis()
+        .iter()
+        .min_by(|(_, a), (_, b)| {
+            a.elevacao
+                .total_cmp(&b.elevacao)
+                .then(a.ordem.cmp(&b.ordem))
+        })
+        .map(|(id, _)| id)
+}
+
 fn comodos_do_escopo(
     projeto: &Projeto,
     escopo: Escopo,
 ) -> Result<Vec<(Id<Comodo>, &Comodo)>, AvisoDaVista> {
+    // Escopo sem nível (ambientes sem nível no projeto de um nível só): vale o nível mais baixo.
+    let nivel = match escopo {
+        Escopo::Nivel(Some(n)) => Some(n),
+        Escopo::Nivel(None) => nivel_mais_baixo(projeto),
+        Escopo::Ambiente(_) => None,
+    };
     let mut ids: Vec<(Id<Comodo>, &Comodo)> = projeto
         .comodos()
         .iter()
         .filter(|(_, c)| match escopo {
             Escopo::Ambiente(a) => c.ambiente == Some(a),
-            Escopo::Nivel(Some(n)) => c.nivel == n,
-            Escopo::Nivel(None) => false,
+            Escopo::Nivel(_) => nivel == Some(c.nivel),
         })
         .collect();
     ids.sort_by_key(|(id, _)| *id);

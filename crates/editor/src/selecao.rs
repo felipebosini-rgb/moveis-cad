@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 
 use modelo::{Chapa, Id, Laje, Movel, ObjetoMalha, Parede, Pilar, Viga};
 use vista3d::matematica::{Mat4, recortar};
-use vista3d::{MalhaMundo, ReferenciaObjeto};
+use vista3d::{MalhaMundo, PlanoDeCorte, ReferenciaObjeto};
 
 use crate::mouse::Modificadores;
 
@@ -397,6 +397,19 @@ impl ParteProjetada {
     /// `largura × altura`. Triângulos que cruzam o plano próximo da câmera são recortados nele;
     /// os inteiros atrás dele somem. `None` se nada da malha fica à frente da câmera.
     pub fn de_malha(malha: &MalhaMundo, vp: &Mat4, largura: f64, altura: f64) -> Option<Self> {
+        Self::de_malha_visivel(malha, vp, largura, altura, None)
+    }
+
+    /// Como [`de_malha`](Self::de_malha), mas com o plano de corte da vista 3D: triângulos que
+    /// estão inteiros do lado retirado não entram (não se seleciona o que está escondido).
+    /// Triângulo que cruza o plano conta, pelo lado que fica.
+    pub fn de_malha_visivel(
+        malha: &MalhaMundo,
+        vp: &Mat4,
+        largura: f64,
+        altura: f64,
+        corte: Option<&PlanoDeCorte>,
+    ) -> Option<Self> {
         let clip: Vec<[f64; 4]> = malha.posicoes.iter().map(|p| recortar(vp, *p)).collect();
         let tela = |c: &[f64; 4]| {
             (
@@ -412,6 +425,11 @@ impl ParteProjetada {
         let mut pontos: Vec<(f64, f64)> = Vec::new();
         for t in &malha.triangulos {
             let idx = t.map(|i| i as usize);
+            if let Some(c) = corte
+                && idx.iter().all(|&i| !c.fica(malha.posicoes[i]))
+            {
+                continue;
+            }
             if let [Some(a), Some(b), Some(c)] = idx.map(|i| pixels[i]) {
                 triangulos.push([a, b, c]);
                 continue;

@@ -30,7 +30,7 @@
 //! clique cria o ponto final na direção do cursor, à distância digitada.
 
 use vista3d::matematica::{V3, cruz, distancia, dot, escalar, lerp, normalizar, somar, subtrair};
-use vista3d::{CameraVista, CenaVista, Linha3d, ObjetoVista, Raio};
+use vista3d::{CameraVista, CenaVista, Linha3d, ObjetoVista, PlanoDeCorte, Raio};
 
 use crate::medida::{ErroMedida, formatar_mm, ler_medida};
 
@@ -126,6 +126,13 @@ pub struct ContextoSnap<'a> {
     pub tolerancia_px: f64,
     /// Ponto inicial da medida: origem das linhas de eixo (sem ele, não há atração a eixos).
     pub origem_eixos: Option<V3>,
+    /// Plano de corte da vista 3D: o que está do lado retirado não atrai nem esconde nada.
+    pub corte: Option<PlanoDeCorte>,
+}
+
+/// `true` se o ponto está do lado retirado do plano de corte (então não se vê).
+fn retirado(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
+    corte.is_some_and(|c| !c.fica(p))
 }
 
 // ---------------------------------------------------------------- geometria de raios
@@ -314,7 +321,9 @@ fn escondido(ctx: &ContextoSnap, p: V3) -> bool {
         );
         raio_caixa(&raio, min, max).is_some_and(|t| t < limite)
             && (0..o.malha.triangulos.len()).any(|i| {
-                raio_triangulo(&raio, &o.malha.vertices_do_triangulo(i)).is_some_and(|t| t < limite)
+                let v = o.malha.vertices_do_triangulo(i);
+                !v.iter().all(|q| retirado(&ctx.corte, *q))
+                    && raio_triangulo(&raio, &v).is_some_and(|t| t < limite)
             })
     })
 }
@@ -339,7 +348,11 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
             continue;
         }
         for i in 0..o.malha.triangulos.len() {
-            if let Some(t) = raio_triangulo(&raio, &o.malha.vertices_do_triangulo(i))
+            let v = o.malha.vertices_do_triangulo(i);
+            if v.iter().all(|q| retirado(&ctx.corte, *q)) {
+                continue;
+            }
+            if let Some(t) = raio_triangulo(&raio, &v)
                 && acerto.is_none_or(|(m, _)| t < m)
             {
                 acerto = Some((t, somar(raio.origem, escalar(raio.direcao, t))));
@@ -372,18 +385,29 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
         }
         let m = &o.malha;
         for p in &m.posicoes {
+            if retirado(&ctx.corte, *p) {
+                continue;
+            }
             if let Some(px) = proj.px(*p) {
                 oferecer(*p, TipoSnap::PontoFinal, px);
             }
         }
         for a in &m.arestas {
             let (pa, pb) = (m.posicoes[a[0] as usize], m.posicoes[a[1] as usize]);
+            // Aresta inteira do lado retirado não atrai; uma que cruza o plano atrai pelo lado que fica.
+            if retirado(&ctx.corte, pa) && retirado(&ctx.corte, pb) {
+                continue;
+            }
             let meio = lerp(pa, pb, 0.5);
-            if let Some(px) = proj.px(meio) {
+            if !retirado(&ctx.corte, meio)
+                && let Some(px) = proj.px(meio)
+            {
                 oferecer(meio, TipoSnap::PontoMedio, px);
             }
             let (q, _) = raio_segmento(&raio, pa, pb);
-            if let Some(px) = proj.px(q) {
+            if !retirado(&ctx.corte, q)
+                && let Some(px) = proj.px(q)
+            {
                 oferecer(q, TipoSnap::Aresta, px);
             }
         }
@@ -685,12 +709,31 @@ mod testes {
             altura: A,
             tolerancia_px: 10.0,
             origem_eixos: origem,
+            corte: None,
         }
     }
 
     fn px_de(cam: &CameraVista, p: V3) -> (f64, f64) {
         let (x, y, _) = cam.projetar(p, L, A).unwrap();
         (x, y)
+    }
+
+    #[test]
+    fn corte_que_retira_tudo_tira_o_atrativo_da_geometria() {
+        let (c, cam) = (cena(), camera_de_cima());
+        let alvo = px_de(&cam, [600.0, 400.0, 18.0]);
+        let cursor = (alvo.0 + 3.0, alvo.1 - 2.0);
+        assert!(achar_snap(&ctx(&c, &cam, None), cursor).is_some());
+        // Plano horizontal em z = -1e9 com o lado que fica para baixo: tudo está do lado retirado.
+        let mut contexto = ctx(&c, &cam, None);
+        contexto.corte = PlanoDeCorte::novo([0.0, 0.0, -1.0], [0.0, 0.0, -1.0e9]);
+        // Sobra só o piso (plano de construção em z = 0), que não é geometria.
+        let achado = achar_snap(&contexto, cursor);
+        assert!(
+            achado.is_none_or(|s| s.tipo == TipoSnap::Piso),
+            "{:?}",
+            achado.map(|s| (s.tipo, s.ponto))
+        );
     }
 
     #[test]

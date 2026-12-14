@@ -1979,9 +1979,11 @@ impl Sessao {
         let vp = camera.matriz_visao_projecao(l / a);
         let mut moveis: BTreeMap<Id<modelo::Movel>, Vec<ParteProjetada>> = BTreeMap::new();
         let mut candidatos = Vec::new();
+        let corte = self.corte_3d;
         for o in &cena.objetos {
-            // Os vértices e triângulos reais da malha (não a caixa envolvente do mundo).
-            let parte = ParteProjetada::de_malha(&o.malha, &vp, l, a);
+            // Os vértices e triângulos reais da malha (não a caixa envolvente do mundo), sem o que
+            // o plano de corte da vista 3D retirou.
+            let parte = ParteProjetada::de_malha_visivel(&o.malha, &vp, l, a, corte.as_ref());
             match (o.referencia, self.selecao.contexto()) {
                 (
                     ReferenciaObjeto::Chapa { movel, .. }
@@ -2085,6 +2087,7 @@ impl Sessao {
             altura: self.viewport.1,
             tolerancia_px: TOLERANCIA_PADRAO_PX * self.escala,
             origem_eixos: self.fita.ponto_inicial(),
+            corte: self.corte_3d,
         };
         let snap = achar_snap(&ctx, (x, y));
         self.fita.mover(snap);

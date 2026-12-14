@@ -48,6 +48,10 @@ pub enum ErroFaxina {
     /// O projeto mudou (edição, desfazer ou refazer) depois que o plano foi calculado: o plano
     /// não é aplicado, para não sobrescrever a mudança. Nada foi alterado.
     ProjetoMudou,
+    /// Uma parte isolada à mão não foi achada na versão limpa (a compactação mudou os índices dos
+    /// nós). Manter o índice antigo isolaria outro nó, e soltá-la não cabe à faxina: nada foi
+    /// alterado.
+    ParteIsoladaSemCorrespondencia { nome: String, parte: ParteDaMalha },
 }
 
 impl std::fmt::Display for ErroFaxina {
@@ -69,6 +73,10 @@ impl std::fmt::Display for ErroFaxina {
             ErroFaxina::Gravacao(motivo) => write!(f, "erro ao salvar a faxina: {motivo}"),
             ErroFaxina::ProjetoMudou => f.write_str(
                 "o projeto mudou enquanto a faxina calculava (edição, desfazer ou refazer); nada foi alterado: rode a faxina de novo",
+            ),
+            ErroFaxina::ParteIsoladaSemCorrespondencia { nome, .. } => write!(
+                f,
+                "uma parte isolada de {nome} não foi achada na versão limpa; a faxina não foi aplicada e nada foi alterado. Tire o isolamento dessa parte e rode a faxina de novo"
             ),
         }
     }
@@ -795,7 +803,7 @@ pub fn calcular_plano_faxina(
                     &grupo.cena,
                     &cena_final,
                     novo_hash_glb.is_some(),
-                );
+                )?;
             if isolado {
                 blocos_isolados += 1;
             }
@@ -1365,8 +1373,9 @@ fn localizar_parte_unica_por_impressao(
 /// Regra (briefing Q4, N2): a faxina só **acrescenta** isolamento. O que já estava em quarentena
 /// (fusível B19, isolamento à mão ou achado de laudo anterior) continua isolado: o reexame não
 /// tira bloco nem parte da quarentena. Só a pessoa tira (`tirar_da_quarentena`/`liberar`). Partes
-/// isoladas são remapeadas pela impressão quando o recurso troca; as que não conferem continuam
-/// isoladas com a impressão anterior (a abertura do arquivo avisa), nunca voltam a aparecer.
+/// isoladas são remapeadas pela impressão quando o recurso troca, para o índice **novo**: o índice
+/// antigo não é mantido, porque pode ser outro nó (sadio) depois da compactação. Uma parte que não
+/// confere recusa a faxina com [`ErroFaxina::ParteIsoladaSemCorrespondencia`].
 /// Respeita `liberado_pela_pessoa`.
 fn calcular_quarentena_do_objeto(
     obj: &ObjetoNoSnapshot,
@@ -1374,14 +1383,17 @@ fn calcular_quarentena_do_objeto(
     cena_antiga: &CenaImportada,
     cena_final: &CenaImportada,
     trocou_recurso: bool,
-) -> (
-    Option<Quarentena>,
-    Vec<ParteDaMalha>,
-    Vec<ImpressaoDaParte>,
-    bool,
-) {
+) -> Result<
+    (
+        Option<Quarentena>,
+        Vec<ParteDaMalha>,
+        Vec<ImpressaoDaParte>,
+        bool,
+    ),
+    ErroFaxina,
+> {
     if obj.liberado_pela_pessoa {
-        return (None, Vec::new(), Vec::new(), false);
+        return Ok((None, Vec::new(), Vec::new(), false));
     }
 
     let mut codigos_bloco: BTreeSet<String> = BTreeSet::new();
@@ -1418,14 +1430,15 @@ fn calcular_quarentena_do_objeto(
         let quarentena = Some(Quarentena {
             codigos: codigos_bloco.into_iter().collect(),
         });
-        return (quarentena, Vec::new(), Vec::new(), true);
+        return Ok((quarentena, Vec::new(), Vec::new(), true));
     }
 
-    // Partes já isoladas: remapeadas pela impressão quando o recurso troca; a que não confere
-    // continua isolada com a impressão anterior.
+    // Partes já isoladas: só o índice novo (depois do remapeamento pela impressão) entra no
+    // resultado. Uma parte que não confere não pode continuar no índice antigo, que pode ser outro
+    // nó: a faxina recusa e avisa.
     let mut isoladas: BTreeMap<ParteDaMalha, Option<ImpressaoDaParte>> = BTreeMap::new();
     if trocou_recurso && !obj.partes_em_quarentena.is_empty() {
-        let (novas, novas_impressoes, _nao_conferiram) = recalcular_partes_ocultas(
+        let (novas, novas_impressoes, nao_conferiram) = recalcular_partes_ocultas(
             obj.id,
             &obj.nome,
             cena_antiga,
@@ -1433,19 +1446,15 @@ fn calcular_quarentena_do_objeto(
             &obj.partes_em_quarentena,
             &obj.impressoes_das_partes_em_quarentena,
         );
+        if let Some(parte) = nao_conferiram.first() {
+            return Err(ErroFaxina::ParteIsoladaSemCorrespondencia {
+                nome: obj.nome.clone(),
+                parte: parte.parte,
+            });
+        }
         for parte in &novas {
             let imp = novas_impressoes.iter().find(|i| i.parte == *parte).cloned();
             isoladas.insert(*parte, imp);
-        }
-        for parte in &obj.partes_em_quarentena {
-            if !isoladas.contains_key(parte) && !novas.contains(parte) {
-                let imp = obj
-                    .impressoes_das_partes_em_quarentena
-                    .iter()
-                    .find(|i| i.parte == *parte)
-                    .cloned();
-                isoladas.insert(*parte, imp);
-            }
         }
     } else {
         for parte in &obj.partes_em_quarentena {
@@ -1462,9 +1471,9 @@ fn calcular_quarentena_do_objeto(
     }
 
     if isoladas.is_empty() {
-        return (None, Vec::new(), Vec::new(), false);
+        return Ok((None, Vec::new(), Vec::new(), false));
     }
     let partes: Vec<ParteDaMalha> = isoladas.keys().copied().collect();
     let impressoes: Vec<ImpressaoDaParte> = isoladas.into_values().flatten().collect();
-    (None, partes, impressoes, true)
+    Ok((None, partes, impressoes, true))
 }

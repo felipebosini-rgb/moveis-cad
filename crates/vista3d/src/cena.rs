@@ -135,6 +135,10 @@ pub enum ReferenciaObjeto {
     Laje { laje: Id<Laje> },
     /// Uma cobertura (telhado e eventual platibanda).
     Cobertura { cobertura: Id<modelo::Cobertura> },
+    /// Um piso de cômodo, sobre o contorno do cômodo (ou a região do piso). Só se desenha.
+    Piso { piso: Id<modelo::Piso> },
+    /// Um forro de cômodo, sobre o contorno do cômodo (ou a região do forro). Só se desenha.
+    Forro { forro: Id<modelo::Forro> },
     /// Uma escada ou rampa.
     Escada { escada: Id<modelo::Escada> },
     /// Parede do projeto (com material padrão ou visual aplicado nas faces).
@@ -2628,7 +2632,7 @@ fn triangular_aneis_2d(aneis: &[&[PontoPlanta]]) -> Vec<[PontoPlanta; 3]> {
     saida
 }
 
-fn malha_laje(
+pub(crate) fn malha_laje(
     contorno: &[PontoPlanta],
     aberturas: &[Vec<PontoPlanta>],
     z0: f64,

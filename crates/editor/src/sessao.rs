@@ -99,6 +99,7 @@ pub use importar::{
     ObjetoDoAcervoPreparado, PedidoDeImportacao, buscar_recurso_por_impressao_de_geometria,
     deduplicar_recurso_por_geometria,
 };
+pub use obra::{DadosDeForro, DadosDeNivel, DadosDePiso};
 use quarentena::PassoSessao;
 pub use quarentena::{
     AchadoDoPainel, ErroQuarentena, ItemBlocoComProblema, LaudoPendente, LuminariaDaCena,
@@ -117,6 +118,7 @@ mod gaveteiro;
 mod ifc;
 mod importar;
 mod movel;
+mod obra;
 mod peca;
 pub(crate) mod quarentena;
 mod tamponamento;
@@ -2051,7 +2053,13 @@ impl Sessao {
                     | ReferenciaObjeto::Bancada { .. },
                     Contexto::Movel(_),
                 )
-                | (ReferenciaObjeto::Cobertura { .. } | ReferenciaObjeto::Escada { .. }, _) => {}
+                | (
+                    ReferenciaObjeto::Cobertura { .. }
+                    | ReferenciaObjeto::Escada { .. }
+                    | ReferenciaObjeto::Piso { .. }
+                    | ReferenciaObjeto::Forro { .. },
+                    _,
+                ) => {}
             }
         }
         candidatos.extend(moveis.into_iter().map(|(m, partes)| Candidato {

@@ -60,6 +60,7 @@ mod modelos_de_canto_teste;
 mod modelos_em_l_teste;
 mod movel_ui;
 mod niveis_ui;
+mod obra_ui;
 mod peca_ui;
 mod peso_projeto_ui;
 mod planta_botoes;
@@ -209,6 +210,8 @@ struct Estado {
     imagem: imagem_ui::EstadoDaImagem,
     /// Níveis de detalhe das decorações pesadas, gerados fora da thread da interface.
     niveis: niveis_ui::EstadoDosNiveis,
+    /// O nível e o cômodo abertos no painel de obra do Modo Arquitetura (etapa B2).
+    obra: obra_ui::EstadoDaObra,
     /// A aba Planta (o renderizador 2D, o conversor do quadro e o relógio do duplo clique).
     planta: planta_ui::EstadoDaPlanta,
     /// A elevação da edição do móvel (metade esquerda da área de vistas).
@@ -533,6 +536,7 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_realista_relevo(relevo_em_texto(e.realista.relevo_das_fotos).into());
     ceu_ui::espelhar(app, e);
     indireta_ui::atualizar_texto(app, e);
+    obra_ui::espelhar(app, e);
     app.set_aba_ativa(match s.abas().ativa() {
         editor::Aba::Planta => 0,
         editor::Aba::Vista3d => 1,
@@ -1519,6 +1523,7 @@ fn main() {
         ceu: ceu_ui::EstadoDoCeu::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
         niveis: niveis_ui::EstadoDosNiveis::default(),
+        obra: obra_ui::EstadoDaObra::default(),
         planta: planta_ui::EstadoDaPlanta::default(),
         elevacao: edicao_movel_ui::EstadoDaElevacao::default(),
         prancha: prancha_ui::EstadoDaAbaPrancha::novo(
@@ -1638,6 +1643,7 @@ fn main() {
     imagem_ui::ligar(&ctx);
     peso_projeto_ui::ligar(&ctx);
     faxina_projeto_ui::ligar(&ctx);
+    obra_ui::ligar(&ctx);
     simplificacao_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
                          e,

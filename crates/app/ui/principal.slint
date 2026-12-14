@@ -33,6 +33,7 @@ export { QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { TelaPesoProjeto, PesoProjetoUi, LinhaPesoUi } from "peso_projeto.slint";
 import { TelaFaxinaProjeto, FaxinaProjetoUi } from "faxina_projeto.slint";
 import { TelaSimplificacao, SimplificacaoUi } from "simplificacao.slint";
+import { PainelDeObra, ObraUi, NivelObraUi, ComodoObraUi } from "obra.slint";
 
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
@@ -40,6 +41,7 @@ export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, Mat
 export { DecoracaoUi }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi }
 export { SimplificacaoUi }
+export { ObraUi, NivelObraUi, ComodoObraUi }
 export { IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
@@ -748,7 +750,8 @@ export component Janela inherits Window {
                             ativado => { root.trazer-arquivo(); }
                         }
                         SeparadorMenu {}
-                        ItemMenu { texto: "Níveis, cômodos e objetos de obra: próximas etapas"; habilitado: false; }
+                        ItemMenu { texto: "Níveis, cômodos, pisos e forros: painel à direita"; habilitado: false; }
+                        ItemMenu { texto: "Pilares, vigas, lajes e pontos: próximas etapas"; habilitado: false; }
                     }
                     MenuCab {
                         titulo: "Janela";
@@ -1924,32 +1927,10 @@ export component Janela inherits Window {
                 width: 320px;
             }
 
-            // Modo Arquitetura: painel de obra (nada selecionado; os objetos entram em B2 e B3).
-            if root.modo-trabalho == 1 && !root.modo-prancha: Rectangle {
+            // Modo Arquitetura: painel de obra (níveis, cômodos, piso e forro; os objetos de obra
+            // entram em B3).
+            if root.modo-trabalho == 1 && !root.modo-prancha: PainelDeObra {
                 width: 320px;
-                background: Paleta.papel;
-                Rectangle {
-                    x: 0px;
-                    width: 1px;
-                    background: Paleta.borda;
-                }
-                VerticalLayout {
-                    padding: 24px;
-                    spacing: 10px;
-                    alignment: start;
-                    RotuloGrupo { text: "MODO ARQUITETURA"; }
-                    Text {
-                        text: "Nada selecionado.";
-                        font-size: 16px;
-                        color: Paleta.texto;
-                    }
-                    Text {
-                        text: "Cômodos, pisos, forros e objetos de obra entram nas próximas etapas.";
-                        font-size: 13px;
-                        color: Paleta.texto-suave;
-                        wrap: word-wrap;
-                    }
-                }
             }
 
             // Bandejas.

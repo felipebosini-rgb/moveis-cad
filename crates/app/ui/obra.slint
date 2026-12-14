@@ -1,0 +1,302 @@
+// O painel de obra do Modo Arquitetura (etapa B2 da fase B): níveis, cômodos, piso e forro. A lógica
+// mora no pacote `editor` (`sessao/obra.rs`) e em `obra_ui.rs`; aqui só se desenha e se repassa o
+// clique. Os campos de número chegam e saem como texto: o Rust lê com as mesmas unidades das outras
+// telas (mm, com vírgula ou ponto).
+
+import { Paleta, Botao, RotuloGrupo, Divisor } from "estilo.slint";
+
+export struct NivelObraUi {
+    nome: string,
+    info: string,
+    selecionado: bool,
+}
+
+export struct ComodoObraUi {
+    nome: string,
+    info: string,
+    selecionado: bool,
+}
+
+export global ObraUi {
+    in property <bool> somente-leitura: false;
+    // Sobe a cada troca de nível ou de cômodo: os campos voltam ao valor da seleção nova.
+    in property <int> geracao: 0;
+
+    in property <[NivelObraUi]> niveis;
+    in property <int> nivel-selecionado: -1;
+    in property <string> nivel-nome;
+    in property <string> nivel-elevacao;
+    in property <string> nivel-pe-direito;
+
+    in property <[ComodoObraUi]> comodos;
+    in property <int> comodo-selecionado: -1;
+    in property <string> comodo-nome;
+    in property <string> comodo-info;
+
+    in property <string> piso-acabamento;
+    in property <string> piso-espessura;
+    in property <bool> piso-existe;
+
+    in property <string> forro-acabamento;
+    in property <string> forro-altura;
+    in property <string> forro-espessura;
+    in property <bool> forro-existe;
+
+    in property <string> mensagem;
+
+    callback selecionar-nivel(int);
+    callback novo-nivel();
+    callback salvar-nivel(string, string, string);
+    callback detectar-comodos();
+    callback selecionar-comodo(int);
+    callback salvar-nome-comodo(string);
+    callback aplicar-piso(string, string);
+    callback tirar-piso();
+    callback aplicar-forro(string, string, string);
+    callback tirar-forro();
+}
+
+// Um campo de texto que mostra o valor do Rust e guarda o que a pessoa digitou (`texto`).
+component CampoDeObra inherits VerticalLayout {
+    in property <string> rotulo;
+    in property <string> valor;
+    in property <int> geracao;
+    out property <string> texto: entrada.text;
+    spacing: 3px;
+
+    init => { entrada.text = root.valor; }
+    changed valor => { entrada.text = root.valor; }
+    changed geracao => { entrada.text = root.valor; }
+
+    Text {
+        text: root.rotulo;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.rotulo;
+    }
+    Rectangle {
+        height: 32px;
+        border-radius: 5px;
+        border-width: 1px;
+        border-color: entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+        background: Paleta.papel;
+        entrada := TextInput {
+            x: 8px;
+            width: parent.width - 16px;
+            height: parent.height;
+            font-family: Paleta.sans;
+            font-size: 13px;
+            color: Paleta.texto;
+            vertical-alignment: center;
+            single-line: true;
+        }
+    }
+}
+
+// Uma linha de lista (nível ou cômodo): nome em destaque e um resumo embaixo.
+component LinhaDeObra inherits Rectangle {
+    in property <string> nome;
+    in property <string> info;
+    in property <bool> selecionada;
+    callback clicada();
+    height: 46px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.selecionada ? Paleta.petroleo : Paleta.borda;
+    background: root.selecionada ? Paleta.hover : Paleta.papel;
+    Text {
+        x: 10px;
+        y: 7px;
+        width: parent.width - 20px;
+        text: root.nome;
+        font-family: Paleta.sans;
+        font-size: 14px;
+        font-weight: 600;
+        color: Paleta.texto;
+        overflow: elide;
+    }
+    Text {
+        x: 10px;
+        y: 26px;
+        width: parent.width - 20px;
+        text: root.info;
+        font-family: Paleta.sans;
+        font-size: 11px;
+        color: Paleta.texto-suave;
+        overflow: elide;
+    }
+    TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicada(); }
+    }
+}
+
+export component PainelDeObra inherits Rectangle {
+    background: Paleta.papel;
+
+    Rectangle {
+        x: 0px;
+        width: 1px;
+        background: Paleta.borda;
+    }
+
+    Flickable {
+        width: parent.width - 1px;
+        x: 1px;
+        height: parent.height;
+        content-height: conteudo.preferred-height;
+
+        conteudo := VerticalLayout {
+            width: parent.width;
+            padding: 20px;
+            spacing: 10px;
+            alignment: start;
+
+            RotuloGrupo { text: "MODO ARQUITETURA"; }
+
+            // ---- níveis
+            HorizontalLayout {
+                spacing: 8px;
+                RotuloGrupo { text: "NÍVEIS"; horizontal-stretch: 1; }
+                Botao {
+                    texto: "Novo nível";
+                    altura: 32px;
+                    habilitado: !ObraUi.somente-leitura;
+                    clicado => { ObraUi.novo-nivel(); }
+                }
+            }
+            for nivel[i] in ObraUi.niveis: LinhaDeObra {
+                nome: nivel.nome;
+                info: nivel.info;
+                selecionada: nivel.selecionado;
+                clicada => { ObraUi.selecionar-nivel(i); }
+            }
+            if ObraUi.nivel-selecionado >= 0: VerticalLayout {
+                spacing: 6px;
+                nome-nivel := CampoDeObra {
+                    rotulo: "Nome do nível";
+                    valor: ObraUi.nivel-nome;
+                    geracao: ObraUi.geracao;
+                }
+                elev-nivel := CampoDeObra {
+                    rotulo: "Cota do piso acabado (mm)";
+                    valor: ObraUi.nivel-elevacao;
+                    geracao: ObraUi.geracao;
+                }
+                pe-nivel := CampoDeObra {
+                    rotulo: "Pé-direito (mm)";
+                    valor: ObraUi.nivel-pe-direito;
+                    geracao: ObraUi.geracao;
+                }
+                Botao {
+                    texto: "Salvar nível";
+                    habilitado: !ObraUi.somente-leitura;
+                    clicado => { ObraUi.salvar-nivel(nome-nivel.texto, elev-nivel.texto, pe-nivel.texto); }
+                }
+            }
+
+            Divisor { }
+
+            // ---- cômodos do nível
+            RotuloGrupo { text: "CÔMODOS DO NÍVEL"; }
+            Botao {
+                texto: "Detectar cômodos pelas paredes";
+                habilitado: ObraUi.nivel-selecionado >= 0 && !ObraUi.somente-leitura;
+                clicado => { ObraUi.detectar-comodos(); }
+            }
+            for comodo[j] in ObraUi.comodos: LinhaDeObra {
+                nome: comodo.nome;
+                info: comodo.info;
+                selecionada: comodo.selecionado;
+                clicada => { ObraUi.selecionar-comodo(j); }
+            }
+
+            // ---- o cômodo escolhido: nome, piso e forro
+            if ObraUi.comodo-selecionado >= 0: VerticalLayout {
+                spacing: 6px;
+                Divisor { }
+                Text {
+                    text: ObraUi.comodo-info;
+                    font-family: Paleta.sans;
+                    font-size: 12px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+                nome-comodo := CampoDeObra {
+                    rotulo: "Nome do cômodo";
+                    valor: ObraUi.comodo-nome;
+                    geracao: ObraUi.geracao;
+                }
+                Botao {
+                    texto: "Salvar nome";
+                    habilitado: !ObraUi.somente-leitura;
+                    clicado => { ObraUi.salvar-nome-comodo(nome-comodo.texto); }
+                }
+
+                RotuloGrupo { text: "PISO"; }
+                acab-piso := CampoDeObra {
+                    rotulo: "Acabamento";
+                    valor: ObraUi.piso-acabamento;
+                    geracao: ObraUi.geracao;
+                }
+                esp-piso := CampoDeObra {
+                    rotulo: "Espessura (mm)";
+                    valor: ObraUi.piso-espessura;
+                    geracao: ObraUi.geracao;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Botao {
+                        texto: ObraUi.piso-existe ? "Trocar piso" : "Aplicar piso";
+                        habilitado: !ObraUi.somente-leitura;
+                        clicado => { ObraUi.aplicar-piso(acab-piso.texto, esp-piso.texto); }
+                    }
+                    Botao {
+                        texto: "Tirar piso";
+                        habilitado: ObraUi.piso-existe && !ObraUi.somente-leitura;
+                        clicado => { ObraUi.tirar-piso(); }
+                    }
+                }
+
+                RotuloGrupo { text: "FORRO"; }
+                acab-forro := CampoDeObra {
+                    rotulo: "Acabamento";
+                    valor: ObraUi.forro-acabamento;
+                    geracao: ObraUi.geracao;
+                }
+                altura-forro := CampoDeObra {
+                    rotulo: "Altura até a face de baixo (mm)";
+                    valor: ObraUi.forro-altura;
+                    geracao: ObraUi.geracao;
+                }
+                esp-forro := CampoDeObra {
+                    rotulo: "Espessura (mm)";
+                    valor: ObraUi.forro-espessura;
+                    geracao: ObraUi.geracao;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Botao {
+                        texto: ObraUi.forro-existe ? "Trocar forro" : "Aplicar forro";
+                        habilitado: !ObraUi.somente-leitura;
+                        clicado => { ObraUi.aplicar-forro(acab-forro.texto, altura-forro.texto, esp-forro.texto); }
+                    }
+                    Botao {
+                        texto: "Tirar forro";
+                        habilitado: ObraUi.forro-existe && !ObraUi.somente-leitura;
+                        clicado => { ObraUi.tirar-forro(); }
+                    }
+                }
+            }
+
+            Text {
+                visible: ObraUi.mensagem != "";
+                text: ObraUi.mensagem;
+                font-family: Paleta.sans;
+                font-size: 12px;
+                color: Paleta.texto;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

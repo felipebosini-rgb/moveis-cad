@@ -148,6 +148,8 @@ pub fn tipo_do_objeto(objeto: &ObjetoVista) -> TipoIa {
             | ReferenciaObjeto::Viga { .. }
             | ReferenciaObjeto::Laje { .. }
             | ReferenciaObjeto::Cobertura { .. }
+            | ReferenciaObjeto::Piso { .. }
+            | ReferenciaObjeto::Forro { .. }
             | ReferenciaObjeto::Escada { .. } => TipoIa::Ambiente,
         },
     }
@@ -187,6 +189,8 @@ pub fn chave_do_grupo(objeto: &ObjetoVista) -> ChaveDoGrupo {
             | ReferenciaObjeto::Viga { .. }
             | ReferenciaObjeto::Laje { .. }
             | ReferenciaObjeto::Cobertura { .. }
+            | ReferenciaObjeto::Piso { .. }
+            | ReferenciaObjeto::Forro { .. }
             | ReferenciaObjeto::Escada { .. },
         ) => ChaveDoGrupo::Objeto(objeto.id),
     }

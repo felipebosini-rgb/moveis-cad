@@ -173,6 +173,8 @@ impl Sessao {
                 | ReferenciaObjeto::Viga { .. }
                 | ReferenciaObjeto::Laje { .. }
                 | ReferenciaObjeto::Cobertura { .. }
+                | ReferenciaObjeto::Piso { .. }
+                | ReferenciaObjeto::Forro { .. }
                 | ReferenciaObjeto::Escada { .. } => {
                     let msg = format!(
                         "Fusível do render: '{}' (não decorativo) teve {} inválidas e {} de brilho anômalo em {} amostras (não vira suspeito).",

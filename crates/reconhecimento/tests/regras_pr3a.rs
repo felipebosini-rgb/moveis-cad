@@ -758,3 +758,17 @@ fn m6_grade_de_comodos_da_25_comodos_com_a_area_certa() {
         assert!((c.area_m2 - 1.85 * 1.85).abs() < 0.01, "área {}", c.area_m2);
     }
 }
+
+/// M7: dois colineares com 0,049° e 0,051° (lados opostos da fronteira de balde de 0,1°) têm de
+/// fundir num só segmento, como fundiriam se caíssem no mesmo balde.
+#[test]
+fn m7_colineares_em_baldes_vizinhos_se_fundem() {
+    let mut d = doc(4);
+    let b = 3000.0_f64 * 0.051_f64.to_radians().tan();
+    d.modelo.push(linha("ALVENARIA", 0.0, 0.0, 3000.0, 0.0));
+    d.modelo.push(linha("ALVENARIA", 2000.0, 0.0, 5000.0, b));
+    let prep = reconhecimento::preparo::preparar_documento(&d, &PerfilDeReconhecimento::padrao());
+    let comprimentos: Vec<f64> = prep.segmentos.iter().map(|s| s.comprimento()).collect();
+    assert_eq!(comprimentos.len(), 1, "{comprimentos:?}");
+    assert!((comprimentos[0] - 5000.0).abs() < 1.0, "{comprimentos:?}");
+}

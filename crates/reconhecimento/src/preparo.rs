@@ -1067,6 +1067,9 @@ fn deduplicar_e_fundir_colineares(mut segs: Vec<SegmentoExtraido>) -> Vec<Segmen
     }
 
     // Agrupa por (classe, balde_angulo_0_1_grau) em BTreeMap para ordem determinística.
+    // Um segmento entra num grupo já existente no balde vizinho (módulo 180°), para que
+    // colineares logo acima e logo abaixo da fronteira de balde se fundam.
+    const BALDES_VOLTA: i64 = 1800;
     let mut grupos: BTreeMap<(ClasseCamada, i64), Vec<SegmentoExtraido>> = BTreeMap::new();
     for s in segs {
         let ang = (s.fim.y - s.inicio.y)
@@ -1074,11 +1077,18 @@ fn deduplicar_e_fundir_colineares(mut segs: Vec<SegmentoExtraido>) -> Vec<Segmen
             .to_degrees()
             .rem_euclid(180.0);
         // Balde de 0,1° (com 180° voltando para 0°)
-        let mut balde = (ang / TOL_ANGULO_COLINEAR_GRAUS).round() as i64;
-        if balde >= 1800 {
-            balde = 0;
-        }
-        grupos.entry((s.classe, balde)).or_default().push(s);
+        let balde = (ang / TOL_ANGULO_COLINEAR_GRAUS).round() as i64;
+        let balde = balde.rem_euclid(BALDES_VOLTA);
+        let candidatos = [
+            balde,
+            (balde - 1).rem_euclid(BALDES_VOLTA),
+            (balde + 1).rem_euclid(BALDES_VOLTA),
+        ];
+        let chave = candidatos
+            .into_iter()
+            .find(|b| grupos.contains_key(&(s.classe, *b)))
+            .unwrap_or(balde);
+        grupos.entry((s.classe, chave)).or_default().push(s);
     }
 
     let mut resultado = Vec::new();

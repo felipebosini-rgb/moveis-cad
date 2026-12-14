@@ -359,3 +359,44 @@ fn d6_sintetico_5_terreno_com_casa_e_aplicacao_ax_ref_terreno() {
             .any(|c| c.nome == CAMADA_REFERENCIA_TERRENO && c.travada)
     );
 }
+
+/// R8 (I9): a elevação do pavimento vem do texto de nível (COM-04) dentro da ilha, quando há um
+/// único valor. Sem texto continua `None` ("A DEFINIR"), e o Térreo segue igual.
+#[test]
+fn d6_i9_elevacao_do_pavimento_vem_do_texto_de_nivel() {
+    let mut doc = doc_mm();
+    add_camada(&mut doc, "ARQ-PAREDE");
+    add_camada(&mut doc, "TEXTO");
+
+    add_caixa_casa(&mut doc, 0.0, 0.0, 6000.0, 5000.0);
+    add_texto(
+        &mut doc,
+        "TEXTO",
+        (3000.0, -800.0),
+        400.0,
+        "PLANTA PAVIMENTO TERREO",
+    );
+
+    add_caixa_casa(&mut doc, 14000.0, 0.0, 6000.0, 5000.0);
+    add_texto(
+        &mut doc,
+        "TEXTO",
+        (17000.0, -800.0),
+        400.0,
+        "PLANTA PAVIMENTO SUPERIOR",
+    );
+    // Nível do piso do superior, dentro da planta dele (COM-04).
+    add_texto(&mut doc, "TEXTO", (17000.0, 2500.0), 150.0, "N.A. +2,80");
+
+    let prop = reconhecer(&doc, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.pavimentos.len(), 2, "deve reconhecer 2 pavimentos");
+    assert_eq!(
+        prop.pavimentos[0].elevacao, None,
+        "Térreo sem texto segue A DEFINIR"
+    );
+    assert_eq!(
+        prop.pavimentos[1].elevacao,
+        Some(2800.0),
+        "o superior leva a cota do texto N.A. +2,80"
+    );
+}

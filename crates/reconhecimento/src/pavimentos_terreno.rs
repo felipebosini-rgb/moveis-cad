@@ -144,6 +144,32 @@ fn sobreposicao_alinhada(a: BBox, b: BBox) -> f64 {
     if uniao <= 1e-6 { 0.0 } else { inter / uniao }
 }
 
+/// Folga (mm) para aceitar um texto de nível um pouco fora da caixa da ilha.
+const FOLGA_TEXTO_NIVEL_MM: f64 = 300.0;
+
+/// I9: a elevação do pavimento vem dos textos de nível (COM-04) dentro da sua ilha. Só vale
+/// quando todos os textos concordam; se houver mais de um valor, fica `None` (A DEFINIR).
+fn elevacao_dos_textos(preparado: &DesenhoPreparado, bb: BBox) -> Option<f64> {
+    let mut valores: Vec<f64> = preparado
+        .textos
+        .iter()
+        .filter(|t| {
+            t.posicao.x >= bb.min_x - FOLGA_TEXTO_NIVEL_MM
+                && t.posicao.x <= bb.max_x + FOLGA_TEXTO_NIVEL_MM
+                && t.posicao.y >= bb.min_y - FOLGA_TEXTO_NIVEL_MM
+                && t.posicao.y <= bb.max_y + FOLGA_TEXTO_NIVEL_MM
+        })
+        .filter_map(|t| crate::comodos::parse_nivel_mm(&t.texto))
+        .filter(|v| v.is_finite())
+        .collect();
+    valores.sort_by(f64::total_cmp);
+    valores.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+    match valores.as_slice() {
+        [unico] => Some(*unico),
+        _ => None,
+    }
+}
+
 fn titulo_da_ilha(preparado: &DesenhoPreparado, bb: BBox) -> Option<String> {
     let mut melhor: Option<(f64, String)> = None;
     for t in &preparado.textos {
@@ -243,7 +269,7 @@ pub fn reconhecer_pavimentos(
             prox_acima += 1;
             o
         };
-        let elevacao = None;
+        let elevacao = elevacao_dos_textos(preparado, bb);
         cands.push(CandPav {
             ilha_idx,
             nome,

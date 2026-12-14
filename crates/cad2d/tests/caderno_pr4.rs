@@ -9,11 +9,13 @@ use cad2d::caderno::{
 };
 use cad2d::prancha::gerar_documentos_da_vista;
 use cad2d::vistas::LimitesDaVista;
-use cad2d::vistas::{Escopo, Olhar, ParametrosVista, gerar_corte, gerar_elevacao, gerar_planta};
+use cad2d::vistas::{
+    Escopo, Olhar, ParametrosVista, gerar_cobertura, gerar_corte, gerar_elevacao, gerar_planta,
+};
 use modelo::{
-    ApoioDoPonto, CaminhoDaEscada, DetalheDaEsquadria, Documento2D, DonoDesenho, Escada, Fase,
-    Forma2D, Laje, Nivel, PontoPlanta, Projeto, TipoAbertura, TipoDeEscada, TipoDeFolha,
-    TipoDePonto, Vetor3D,
+    Agua, ApoioDoPonto, CaminhoDaEscada, Cobertura, DetalheDaEsquadria, Documento2D, DonoDesenho,
+    Escada, Fase, Forma2D, Laje, Nivel, PontoPlanta, Projeto, TipoAbertura, TipoDeEscada,
+    TipoDeFolha, TipoDePonto, Vetor3D,
 };
 
 /// Caixa `[xmin, ymin, xmax, ymax]` (mm do modelo) das linhas e polilinhas de um documento.
@@ -1040,5 +1042,162 @@ fn b2_corte_da_laje_respeita_os_furos() {
     assert_eq!(
         pedacos, 2,
         "a laje com furo deve sair em 2 pedaços no corte"
+    );
+}
+
+/// Projeto de um nível com uma cobertura do contorno e das águas dados.
+fn projeto_com_cobertura(contorno: &[(f64, f64)], aguas: Vec<Agua>, beiral: f64) -> Projeto {
+    let mut p = Projeto::novo("Cobertura B5");
+    let pontos: Vec<PontoPlanta> = contorno
+        .iter()
+        .map(|&(x, y)| PontoPlanta::novo(x, y))
+        .collect();
+    p.transacao("cobertura de teste", |tx| {
+        let n0 = tx.inserir(Nivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2800.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        tx.inserir(Cobertura {
+            nivel: n0,
+            contorno: pontos,
+            aguas,
+            beiral,
+            platibanda: None,
+            material: None,
+            acabamento: String::new(),
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        });
+        Ok(())
+    })
+    .expect("montar cobertura");
+    p
+}
+
+/// Distância de `q` à reta que passa por `a` e `b`.
+fn distancia_a_reta(q: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    ((q.0 - a.0) * dy - (q.1 - a.1) * dx).abs() / dx.hypot(dy)
+}
+
+/// B5: planta de cobertura de 2 águas: a cumeeira sai como linha, sem o X que liga cada canto ao
+/// centro do telhado.
+#[test]
+fn b5_planta_de_2_aguas_nao_tem_x() {
+    let retangulo = [(0.0, 0.0), (8000.0, 0.0), (8000.0, 4000.0), (0.0, 4000.0)];
+    let aguas = vec![
+        Agua {
+            aresta_baixa: (0, 1),
+            caimento: Some(30.0),
+        },
+        Agua {
+            aresta_baixa: (2, 3),
+            caimento: Some(30.0),
+        },
+    ];
+    let p = projeto_com_cobertura(&retangulo, aguas, 0.0);
+    let vista = gerar_cobertura(&p, &ParametrosVista::default());
+    let linhas: Vec<((f64, f64), (f64, f64))> = vista
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == "AX-COBERTURA")
+        .filter_map(|e| match &e.forma {
+            Forma2D::Linha(l) => Some(((l.inicio.x, l.inicio.y), (l.fim.x, l.fim.y))),
+            _ => None,
+        })
+        .collect();
+    let centro = (4000.0, 2000.0);
+    let perto = |q: (f64, f64), r: (f64, f64)| (q.0 - r.0).hypot(q.1 - r.1) < 1.0;
+    assert!(
+        !linhas
+            .iter()
+            .any(|&(a, b)| perto(a, centro) || perto(b, centro)),
+        "nenhuma linha pode ligar o centro do telhado (X): {linhas:?}"
+    );
+    assert!(
+        linhas.iter().any(|&(a, b)| {
+            (perto(a, (0.0, 2000.0)) && perto(b, (8000.0, 2000.0)))
+                || (perto(b, (0.0, 2000.0)) && perto(a, (8000.0, 2000.0)))
+        }),
+        "a cumeeira de (0, 2000) a (8000, 2000) deve sair como linha: {linhas:?}"
+    );
+}
+
+/// B5: o beiral acompanha o contorno inteiro (um triângulo aqui), afastado `beiral` de cada aresta
+/// para fora. A expansão antiga só servia para retângulo.
+#[test]
+fn b5_beiral_acompanha_o_contorno_nao_so_o_retangulo() {
+    let triangulo = [(0.0, 0.0), (4000.0, 0.0), (2000.0, 3000.0)];
+    let aguas = vec![Agua {
+        aresta_baixa: (0, 1),
+        caimento: Some(30.0),
+    }];
+    let p = projeto_com_cobertura(&triangulo, aguas, 500.0);
+    let vista = gerar_cobertura(&p, &ParametrosVista::default());
+    let poligonos: Vec<Vec<(f64, f64)>> = vista
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == "AX-COBERTURA")
+        .filter_map(|e| match &e.forma {
+            Forma2D::Polilinha(pl) if pl.vertices.len() == 3 => {
+                Some(pl.vertices.iter().map(|v| (v.x, v.y)).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .collect();
+    let beiral = poligonos
+        .iter()
+        .find(|v| !v.iter().any(|q| triangulo.contains(q)))
+        .expect("o beiral é uma polilinha de 3 vértices fora do contorno");
+    let c = (2000.0, 1000.0);
+    for i in 0..3 {
+        let (ant, prox) = ((i + 2) % 3, (i + 1) % 3);
+        let b = beiral[i];
+        for (a0, a1) in [
+            (triangulo[ant], triangulo[i]),
+            (triangulo[i], triangulo[prox]),
+        ] {
+            let d = distancia_a_reta(b, a0, a1);
+            assert!(
+                (d - 500.0).abs() < 1e-6,
+                "o vértice {i} do beiral está a {d} mm da aresta (esperado 500)"
+            );
+        }
+        let (dx, dy) = (b.0 - c.0, b.1 - c.1);
+        let (tx, ty) = (triangulo[i].0 - c.0, triangulo[i].1 - c.1);
+        assert!(
+            dx.hypot(dy) > tx.hypot(ty),
+            "o beiral sai para fora do telhado no vértice {i}"
+        );
+    }
+}
+
+/// B5: o caimento aparece com as casas que o usuário deu ("8,33%"), não arredondado para "8%".
+#[test]
+fn b5_caimento_aparece_sem_arredondar() {
+    let triangulo = [(0.0, 0.0), (4000.0, 0.0), (2000.0, 3000.0)];
+    let aguas = vec![Agua {
+        aresta_baixa: (0, 1),
+        caimento: Some(8.33),
+    }];
+    let p = projeto_com_cobertura(&triangulo, aguas, 0.0);
+    let vista = gerar_cobertura(&p, &ParametrosVista::default());
+    let textos: Vec<String> = vista
+        .documento
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) => Some(t.valor.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        textos.iter().any(|t| t == "i = 8,33%"),
+        "o caimento deve sair como foi dado: {textos:?}"
     );
 }

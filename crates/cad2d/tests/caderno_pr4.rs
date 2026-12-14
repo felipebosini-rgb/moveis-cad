@@ -4,7 +4,9 @@
 #[path = "comum/casa_d7.rs"]
 mod casa_d7;
 
-use cad2d::caderno::{OpcoesDoCaderno, aplicar, gerar, gerar_quadros_arquitetura};
+use cad2d::caderno::{
+    OpcoesDoCaderno, aplicar, cotar_planta_arquitetura, gerar, gerar_quadros_arquitetura,
+};
 use cad2d::prancha::gerar_documentos_da_vista;
 use cad2d::vistas::LimitesDaVista;
 use modelo::{
@@ -755,5 +757,49 @@ fn a7_quadro_de_esquadrias_sai_do_quantitativos() {
             .windows(esperado.len())
             .any(|w| w == esperado.as_slice()),
         "o quadro deve trazer as linhas do quantitativos, nesta ordem: {esperado:?}\nquadro: {textos:?}"
+    );
+}
+
+/// B6: o rótulo do cômodo troca ponto por vírgula só nos números. Um nome com abreviação ("Sr.",
+/// "N.A.") sai como foi digitado.
+#[test]
+fn b6_rotulo_do_comodo_so_troca_ponto_dos_numeros() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let nivel = casa.nivel_terreo;
+    let comodo = casa
+        .projeto
+        .comodos()
+        .iter()
+        .find(|(_, c)| c.nivel == nivel)
+        .map(|(id, _)| id)
+        .expect("a casa tem cômodo no térreo");
+    casa.projeto
+        .transacao("renomear com abreviação", |tx| {
+            tx.alterar(comodo, |c| c.nome = "Sr. N.A.".into())
+        })
+        .expect("renomear");
+
+    let doc = cotar_planta_arquitetura(&casa.projeto, Some(nivel), 50.0);
+    let textos: Vec<String> = doc
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) => Some(t.valor.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        textos.iter().any(|t| t.starts_with("Sr. N.A. (")),
+        "o nome deve sair como digitado: {textos:?}"
+    );
+    assert!(
+        !textos
+            .iter()
+            .any(|t| t.contains("N,A") || t.starts_with("Sr,")),
+        "abreviação não pode virar vírgula: {textos:?}"
+    );
+    assert!(
+        textos.iter().any(|t| t.contains("m² | N.A. ±0,00)")),
+        "o número da área usa vírgula e o nível sai como antes: {textos:?}"
     );
 }

@@ -907,13 +907,9 @@ pub fn cotar_planta_arquitetura(
             }),
         ));
 
-        let rotulo = format!(
-            "{} ({:.2} m² | N.A. {})",
-            comodo.nome,
-            comodo.area_m2(),
-            txt_nivel
-        )
-        .replace('.', ",");
+        // B6: só o número decimal leva vírgula; o nome do cômodo e o "N.A." saem como estão.
+        let area_txt = format!("{:.2}", comodo.area_m2()).replace('.', ",");
+        let rotulo = format!("{} ({area_txt} m² | N.A. {txt_nivel})", comodo.nome);
         candidatos.push(RotuloCandidato {
             ancora: (cx, cy + 2.0 * esc),
             texto: rotulo,

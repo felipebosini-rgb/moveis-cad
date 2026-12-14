@@ -1,0 +1,369 @@
+//! I3 (briefing PR 3b): a conferência aplica escadas e pavimentos aceitos, lista a origem dos
+//! itens e permite editar pavimentos, virar o sentido de porta e pular para a próxima dúvida.
+
+use std::collections::BTreeMap;
+
+use modelo::{
+    CaminhoDaEscada, Documento2D, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
+    ETIQUETA_A_DEFINIR_PATAMAR, LadoPorta, PontoPlanta, Projeto, SentidoAbertura, TipoAbertura,
+    TipoDeEscada,
+};
+use reconhecimento::{
+    AberturaProposta, CategoriaItem, Certeza, CodigoDeMotivo, EscadaProposta,
+    EstadoConferenciaPlanta, EstadoItem, NivelProposto, Origem, OrigemValor, PavimentoProposto,
+    PerfilDeReconhecimento, elevacoes_dos_pavimentos,
+};
+
+fn origem(regra: &str) -> Origem {
+    Origem {
+        entidades: Vec::new(),
+        regra: regra.to_string(),
+    }
+}
+
+fn nivel(nome: &str, cota: f64) -> NivelProposto {
+    NivelProposto {
+        nome: nome.to_string(),
+        cota,
+        pe_direito: 2800.0,
+        origem: origem("COM-04"),
+        certeza: Certeza::Certo,
+        motivos: Vec::new(),
+        origem_dos_valores: BTreeMap::new(),
+    }
+}
+
+fn pavimento(nome: &str, ordem: i32, elevacao: Option<f64>) -> PavimentoProposto {
+    PavimentoProposto {
+        nome: nome.to_string(),
+        ordem,
+        elevacao,
+        deslocamento_alinhamento: PontoPlanta::novo(0.0, 0.0),
+        contorno: Vec::new(),
+        origem: origem("PAV-01"),
+        certeza: Certeza::Duvida,
+        motivos: vec![CodigoDeMotivo::PavimentoAConfirmar],
+    }
+}
+
+fn escada_reta(nivel_saida: usize, nivel_chegada: Option<usize>) -> EscadaProposta {
+    EscadaProposta {
+        caminho: CaminhoDaEscada::Reta {
+            inicio: PontoPlanta::novo(0.0, 0.0),
+            fim: PontoPlanta::novo(3000.0, 0.0),
+        },
+        largura: 1000.0,
+        degraus: 12,
+        tipo: TipoDeEscada::Escada,
+        nivel_saida,
+        nivel_chegada,
+        origem: origem("ESC-01"),
+        certeza: Certeza::Duvida,
+        motivos: vec![CodigoDeMotivo::NivelDeChegadaDesconhecido],
+        origem_dos_valores: BTreeMap::new(),
+    }
+}
+
+/// Estado com dois pavimentos aceitos (Térreo ordem 0 e Superior ordem 1, sem elevação) e uma
+/// escada de 0 para 1 aceita. Os dados vêm direto da proposta, sem desenho.
+fn casa_com_escada() -> EstadoConferenciaPlanta {
+    let mut e = EstadoConferenciaPlanta::novo(
+        Documento2D::novo(),
+        PerfilDeReconhecimento::padrao(),
+        "Casa",
+    );
+    e.proposta.niveis = vec![nivel("Térreo", 0.0)];
+    e.proposta.pavimentos = vec![pavimento("Térreo", 0, None), pavimento("Superior", 1, None)];
+    e.estado_pavimentos = vec![EstadoItem::Aceito, EstadoItem::Aceito];
+    e.proposta.escadas = vec![escada_reta(0, Some(1))];
+    e.estado_escadas = vec![EstadoItem::Aceito];
+    e
+}
+
+fn nome_da_etiqueta(projeto: &Projeto, id: modelo::Id<modelo::Etiqueta>) -> String {
+    projeto
+        .etiquetas()
+        .obter(id)
+        .map(|x| x.nome.clone())
+        .unwrap_or_default()
+}
+
+/// I3: escada aceita entra no projeto ligando o Térreo ao Superior. O nível de chegada do perfil
+/// (elevação não lida do desenho) vira "A DEFINIR" e a escada herda a marca de nível.
+#[test]
+fn escada_aceita_entra_no_projeto_com_nivel_de_chegada_a_definir() {
+    let e = casa_com_escada();
+    let mut projeto = Projeto::novo("Teste D3");
+    let (resumo, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
+
+    assert_eq!(resumo.escadas_criadas.len(), 1, "a escada aceita entra");
+    assert!(resumo.escadas_recusadas.is_empty());
+    assert_eq!(projeto.escadas().len(), 1);
+    assert_eq!(
+        projeto.niveis().len(),
+        2,
+        "Térreo e Superior, sem Nível duplicado"
+    );
+
+    let (_, escada) = projeto.escadas().iter().next().expect("escada");
+    let saida = projeto.niveis().obter(escada.nivel_saida).expect("saída");
+    let chegada = projeto
+        .niveis()
+        .obter(escada.nivel_chegada)
+        .expect("chegada");
+    assert_eq!(saida.nome, "Térreo");
+    assert_eq!(chegada.nome, "Superior");
+    assert_eq!(
+        chegada.elevacao, e.perfil.pe_direito_mm,
+        "sobe um pé-direito do perfil"
+    );
+
+    let etiquetas: Vec<String> = escada
+        .etiquetas
+        .iter()
+        .map(|id| nome_da_etiqueta(&projeto, *id))
+        .collect();
+    assert!(
+        etiquetas.contains(&ETIQUETA_A_DEFINIR_NIVEL.to_string()),
+        "{etiquetas:?}"
+    );
+    assert!(
+        !etiquetas.contains(&ETIQUETA_A_DEFINIR_PATAMAR.to_string()),
+        "escada reta não tem patamar"
+    );
+}
+
+/// I3: pavimento aceito vira `Nivel` com a cota "A DEFINIR" e o pé-direito do perfil marcado.
+#[test]
+fn pavimento_aceito_vira_nivel_com_cota_a_definir() {
+    let mut e = casa_com_escada();
+    e.proposta.escadas.clear();
+    e.estado_escadas.clear();
+    let mut projeto = Projeto::novo("Teste D3");
+    let (_, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
+
+    let superior = projeto
+        .niveis()
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.nome == "Superior")
+        .expect("nível do superior");
+    assert_eq!(superior.elevacao, 2800.0);
+    let etiquetas: Vec<String> = superior
+        .etiquetas
+        .iter()
+        .map(|id| nome_da_etiqueta(&projeto, *id))
+        .collect();
+    assert!(
+        etiquetas.contains(&ETIQUETA_A_DEFINIR_COTA.to_string()),
+        "{etiquetas:?}"
+    );
+}
+
+/// I3: confirmar a elevação (editar o pavimento) tira a marca da cota; a ordem confirmada vale.
+#[test]
+fn pavimento_com_elevacao_confirmada_nao_leva_a_marca_de_cota() {
+    let mut e = casa_com_escada();
+    e.proposta.escadas.clear();
+    e.estado_escadas.clear();
+    e.editar_pavimento(1, "Superior", 1, Some(3000.0));
+    let mut projeto = Projeto::novo("Teste D3");
+    let (_, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
+
+    let superior = projeto
+        .niveis()
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.nome == "Superior")
+        .expect("nível do superior");
+    assert_eq!(superior.elevacao, 3000.0);
+    let etiquetas: Vec<String> = superior
+        .etiquetas
+        .iter()
+        .map(|id| nome_da_etiqueta(&projeto, *id))
+        .collect();
+    assert!(
+        !etiquetas.contains(&ETIQUETA_A_DEFINIR_COTA.to_string()),
+        "{etiquetas:?}"
+    );
+}
+
+/// I3: escada sem nível de chegada reconhecido (ou com ele recusado) não entra; fica listada como
+/// recusada e não quebra a transação.
+#[test]
+fn escada_sem_nivel_de_chegada_fica_de_fora() {
+    let mut e = casa_com_escada();
+    e.proposta.escadas = vec![escada_reta(0, None)];
+    let mut projeto = Projeto::novo("Teste D3");
+    let (resumo, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
+    assert!(resumo.escadas_criadas.is_empty());
+    assert_eq!(resumo.escadas_recusadas, vec![0]);
+    assert_eq!(projeto.escadas().len(), 0);
+}
+
+/// I3: escada que chega a um pavimento rejeitado não entra.
+#[test]
+fn escada_para_pavimento_rejeitado_fica_de_fora() {
+    let mut e = casa_com_escada();
+    e.estado_pavimentos[1] = EstadoItem::Rejeitado;
+    let mut projeto = Projeto::novo("Teste D3");
+    let (resumo, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
+    assert_eq!(resumo.escadas_recusadas, vec![0]);
+    assert_eq!(projeto.escadas().len(), 0);
+}
+
+/// I3: escada que sobe para um nível abaixo do de saída (chegada no subsolo) não entra.
+#[test]
+fn escada_que_nao_sobe_fica_de_fora() {
+    let mut e = casa_com_escada();
+    e.proposta.pavimentos = vec![pavimento("Térreo", 0, None), pavimento("Subsolo", -1, None)];
+    e.estado_pavimentos = vec![EstadoItem::Aceito, EstadoItem::Aceito];
+    let mut projeto = Projeto::novo("Teste D3");
+    let (resumo, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
+    assert_eq!(resumo.escadas_recusadas, vec![0]);
+    assert_eq!(projeto.escadas().len(), 0);
+}
+
+/// I3: escada em L com o patamar vindo do perfil sai com a marca "A DEFINIR: patamar".
+#[test]
+fn escada_em_l_marca_o_patamar_do_perfil() {
+    let mut e = casa_com_escada();
+    e.proposta.escadas = vec![EscadaProposta {
+        caminho: CaminhoDaEscada::EmL {
+            inicio: PontoPlanta::novo(0.0, 0.0),
+            canto: PontoPlanta::novo(2000.0, 0.0),
+            fim: PontoPlanta::novo(2000.0, 2000.0),
+            patamar: 1000.0,
+        },
+        origem_dos_valores: BTreeMap::from([("patamar".to_string(), OrigemValor::Perfil)]),
+        ..escada_reta(0, Some(1))
+    }];
+    let mut projeto = Projeto::novo("Teste D3");
+    let (resumo, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
+    assert_eq!(resumo.escadas_criadas.len(), 1);
+    let (_, escada) = projeto.escadas().iter().next().expect("escada");
+    let etiquetas: Vec<String> = escada
+        .etiquetas
+        .iter()
+        .map(|id| nome_da_etiqueta(&projeto, *id))
+        .collect();
+    assert!(
+        etiquetas.contains(&ETIQUETA_A_DEFINIR_PATAMAR.to_string()),
+        "{etiquetas:?}"
+    );
+}
+
+/// I3: a conta das elevações sobe a partir do Térreo e desce para o subsolo, com a marca só onde
+/// a elevação não veio do desenho.
+#[test]
+fn elevacoes_dos_pavimentos_sobem_e_descem_do_terreo() {
+    let res = elevacoes_dos_pavimentos(
+        &[
+            (1, None),
+            (-1, None),
+            (2, None),
+            (0, None),
+            (3, Some(9000.0)),
+        ],
+        0.0,
+        2800.0,
+    );
+    assert_eq!(res[0], (2800.0, true));
+    assert_eq!(res[1], (-2800.0, true));
+    assert_eq!(res[2], (5600.0, true));
+    assert_eq!(res[3], (0.0, false));
+    assert_eq!(res[4], (9000.0, false), "elevação confirmada não muda");
+}
+
+/// I3: "Próxima dúvida" percorre escadas e pavimentos pendentes na ordem da tela e dá a volta.
+#[test]
+fn proxima_duvida_percorre_as_categorias_e_da_a_volta() {
+    let mut e = casa_com_escada();
+    e.proposta.escadas = vec![escada_reta(0, Some(1)), escada_reta(0, Some(1))];
+    e.estado_escadas = vec![EstadoItem::Pendente, EstadoItem::Aceito];
+    e.estado_pavimentos = vec![EstadoItem::Aceito, EstadoItem::Pendente];
+
+    assert_eq!(e.proxima_duvida(None), Some((CategoriaItem::Escada, 0)));
+    assert_eq!(
+        e.proxima_duvida(Some((CategoriaItem::Escada, 0))),
+        Some((CategoriaItem::Pavimento, 1))
+    );
+    assert_eq!(
+        e.proxima_duvida(Some((CategoriaItem::Pavimento, 1))),
+        Some((CategoriaItem::Escada, 0)),
+        "dá a volta no fim da lista"
+    );
+
+    e.definir_estado(CategoriaItem::Escada, 0, EstadoItem::Aceito);
+    e.definir_estado(CategoriaItem::Pavimento, 1, EstadoItem::Aceito);
+    assert_eq!(e.proxima_duvida(None), None, "sem dúvidas, não há próxima");
+}
+
+/// I3: editar um pavimento confirma o nome, a ordem e a elevação e aceita o item.
+#[test]
+fn editar_pavimento_aceita_o_item() {
+    let mut e = casa_com_escada();
+    e.estado_pavimentos = vec![EstadoItem::Pendente, EstadoItem::Pendente];
+    e.editar_pavimento(0, "Térreo", 0, Some(-50.0));
+    assert_eq!(e.estado_pavimentos[0], EstadoItem::Aceito);
+    assert_eq!(e.proposta.pavimentos[0].elevacao, Some(-50.0));
+    assert_eq!(
+        e.estado_pavimentos[1],
+        EstadoItem::Pendente,
+        "só o editado muda"
+    );
+}
+
+/// I3: virar o sentido da porta inverte o lado para onde ela abre e não mexe no resto.
+#[test]
+fn inverter_abertura_vira_o_sentido_da_porta() {
+    let mut e = casa_com_escada();
+    e.proposta.aberturas = vec![AberturaProposta {
+        parede: 0,
+        tipo: TipoAbertura::Porta,
+        posicao: 100.0,
+        largura: 800.0,
+        altura: 2100.0,
+        peitoril: 0.0,
+        sentido: Some(SentidoAbertura {
+            dobradica: LadoPorta::Esquerda,
+            abre_para_referencia: true,
+        }),
+        fase: modelo::Fase::Existente,
+        origem: origem("ABE-02"),
+        certeza: Certeza::Duvida,
+        motivos: Vec::new(),
+        origem_dos_valores: BTreeMap::new(),
+    }];
+    e.estado_aberturas = vec![EstadoItem::Pendente];
+    assert!(e.inverter_abertura(0));
+    let s = e.proposta.aberturas[0].sentido.expect("sentido");
+    assert!(!s.abre_para_referencia);
+    assert_eq!(s.dobradica, LadoPorta::Esquerda);
+    assert_eq!(
+        e.estado_aberturas[0],
+        EstadoItem::Pendente,
+        "virar não aceita sozinho"
+    );
+}
+
+/// I3: a origem da informação aparece com o selo da tela ("do desenho", "do texto", "padrão do
+/// escritório").
+#[test]
+fn origem_do_valor_tem_selo_da_tela() {
+    assert_eq!(OrigemValor::Geometria.selo(), "do desenho");
+    assert_eq!(OrigemValor::TextoDoDwg.selo(), "do texto");
+    assert_eq!(OrigemValor::Perfil.selo(), "padrão do escritório");
+    assert_eq!(OrigemValor::Usuario.selo(), "editado na conferência");
+}
+
+/// I3: cada motivo tem uma explicação curta para a tela.
+#[test]
+fn motivo_tem_descricao_para_a_tela() {
+    assert!(
+        CodigoDeMotivo::NivelDeChegadaDesconhecido
+            .descricao()
+            .contains("chegada")
+    );
+    assert!(!CodigoDeMotivo::EscadaComPatamar.descricao().is_empty());
+}

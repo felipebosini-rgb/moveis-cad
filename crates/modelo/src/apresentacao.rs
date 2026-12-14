@@ -26,6 +26,11 @@ pub const ETIQUETA_A_DEFINIR_PEITORIL: &str = "A DEFINIR: peitoril";
 pub const ETIQUETA_A_DEFINIR_PE_DIREITO: &str = "A DEFINIR: pé-direito";
 /// Marca "A DEFINIR" da cota do nível que veio do padrão do escritório (a cota 0 do COM-05).
 pub const ETIQUETA_A_DEFINIR_COTA: &str = "A DEFINIR: cota";
+/// Marca "A DEFINIR" do nível de saída ou de chegada de uma escada, quando a elevação de algum
+/// dos dois níveis ainda não foi confirmada (veio do padrão do escritório).
+pub const ETIQUETA_A_DEFINIR_NIVEL: &str = "A DEFINIR: nível";
+/// Marca "A DEFINIR" do patamar de escada em L ou em U, que veio do padrão do escritório.
+pub const ETIQUETA_A_DEFINIR_PATAMAR: &str = "A DEFINIR: patamar";
 /// Marca de objeto criado pelo reconhecimento de um desenho DWG.
 pub const ETIQUETA_RECONHECIDO_DO_DWG: &str = "Reconhecido do DWG";
 

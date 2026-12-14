@@ -4,20 +4,23 @@
 //! [`reconhecer`], conferir dúvidas pendentes e aplicar no [`modelo::Projeto`] em uma única
 //! transação desfazível com Ctrl+Z) vive aqui, sem depender de disco nem de interface gráfica.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use modelo::{
-    Abertura, Ambiente, ApoioDoPonto, Camada, Comodo, Desenho2D, Documento2D, DonoDesenho,
-    ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_PE_DIREITO,
-    ETIQUETA_A_DEFINIR_PEITORIL, ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, Erro, Etiqueta, Fase,
-    Forma2D, Id, Nivel, Parede, Polilinha, Ponto, Projeto, Propriedades, SentidoAbertura, Texto,
-    TipoAbertura, Tx, Vetor3D,
+    Abertura, Ambiente, ApoioDoPonto, Camada, CaminhoDaEscada, Comodo, Desenho2D, Documento2D,
+    DonoDesenho, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
+    ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
+    ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, Erro, Escada, Etiqueta, Fase, Forma2D, Id, Nivel,
+    Parede, Polilinha, Ponto, Projeto, Propriedades, SentidoAbertura, Texto, TipoAbertura, Tx,
+    Vetor3D,
 };
 
 use crate::normalizacao::normalizar_identificador;
 use crate::perfil::{ClasseCamada, PerfilDeReconhecimento};
 use crate::reconhecer;
-use crate::tipos::{Certeza, OrigemValor, Proposta, TerrenoProposto, TipoApoioProposto};
+use crate::tipos::{
+    Certeza, EscadaProposta, OrigemValor, Proposta, TerrenoProposto, TipoApoioProposto,
+};
 
 /// Nome da camada travada onde o desenho original fica guardado como referência.
 pub const CAMADA_REFERENCIA_DWG: &str = "AX-REF-DWG";
@@ -70,6 +73,35 @@ pub struct ResumoAplicacao {
     /// Aberturas aceitas que a aplicação recusou (não cabem na parede, passam da altura dela ou
     /// se sobrepõem a outra já aplicada): índices em `Proposta::aberturas`. Continuam como dúvida.
     pub aberturas_recusadas: Vec<usize>,
+    /// Pavimentos aceitos que viraram `Nivel` (o Térreo reaproveita o nível de `niveis`).
+    pub niveis_criados: Vec<Id<Nivel>>,
+    pub escadas_criadas: Vec<Id<Escada>>,
+    /// Escadas aceitas que a aplicação recusou (sem nível de chegada, nível recusado, sem subir,
+    /// fora das faixas do modelo): índices em `Proposta::escadas`. Continuam como dúvida.
+    pub escadas_recusadas: Vec<usize>,
+}
+
+/// Categoria de um item proposto, na ordem em que a tela os lista (D3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CategoriaItem {
+    Parede,
+    Abertura,
+    Comodo,
+    Escada,
+    Ponto,
+    Pavimento,
+}
+
+impl CategoriaItem {
+    /// Todas as categorias, na ordem da lista da tela (usada por "Próxima dúvida").
+    pub const TODAS: [CategoriaItem; 6] = [
+        CategoriaItem::Parede,
+        CategoriaItem::Abertura,
+        CategoriaItem::Comodo,
+        CategoriaItem::Escada,
+        CategoriaItem::Ponto,
+        CategoriaItem::Pavimento,
+    ];
 }
 
 /// Estado completo da sessão de conferência de uma planta DWG/DXF importada.
@@ -83,6 +115,7 @@ pub struct EstadoConferenciaPlanta {
     pub estado_comodos: Vec<EstadoItem>,
     pub estado_escadas: Vec<EstadoItem>,
     pub estado_pontos: Vec<EstadoItem>,
+    pub estado_pavimentos: Vec<EstadoItem>,
     pub manter_referencia_dwg: bool,
     pub nome_ambiente: String,
 }
@@ -177,41 +210,17 @@ impl EstadoConferenciaPlanta {
         nome_ambiente: impl Into<String>,
     ) -> Self {
         let proposta = reconhecer(&documento, &perfil);
-        let estado_paredes = proposta
-            .paredes
-            .iter()
-            .map(|p| estado_inicial(p.certeza))
-            .collect();
-        let estado_aberturas = proposta
-            .aberturas
-            .iter()
-            .map(|a| estado_inicial(a.certeza))
-            .collect();
-        let estado_comodos = proposta
-            .comodos
-            .iter()
-            .map(|c| estado_inicial(c.certeza))
-            .collect();
-        let estado_escadas = proposta
-            .escadas
-            .iter()
-            .map(|e| estado_inicial(e.certeza))
-            .collect();
-        let estado_pontos = proposta
-            .pontos
-            .iter()
-            .map(|pt| estado_inicial(pt.certeza))
-            .collect();
-
+        let e = estados_da_proposta(&proposta);
         EstadoConferenciaPlanta {
             documento,
             perfil,
             proposta,
-            estado_paredes,
-            estado_aberturas,
-            estado_comodos,
-            estado_escadas,
-            estado_pontos,
+            estado_paredes: e.paredes,
+            estado_aberturas: e.aberturas,
+            estado_comodos: e.comodos,
+            estado_escadas: e.escadas,
+            estado_pontos: e.pontos,
+            estado_pavimentos: e.pavimentos,
             manter_referencia_dwg: true,
             nome_ambiente: nome_ambiente.into(),
         }
@@ -220,36 +229,13 @@ impl EstadoConferenciaPlanta {
     /// Re-executa o reconhecimento com o perfil atual (por exemplo, após reclassificar camadas).
     pub fn reprocessar(&mut self) {
         self.proposta = reconhecer(&self.documento, &self.perfil);
-        self.estado_paredes = self
-            .proposta
-            .paredes
-            .iter()
-            .map(|p| estado_inicial(p.certeza))
-            .collect();
-        self.estado_aberturas = self
-            .proposta
-            .aberturas
-            .iter()
-            .map(|a| estado_inicial(a.certeza))
-            .collect();
-        self.estado_comodos = self
-            .proposta
-            .comodos
-            .iter()
-            .map(|c| estado_inicial(c.certeza))
-            .collect();
-        self.estado_escadas = self
-            .proposta
-            .escadas
-            .iter()
-            .map(|e| estado_inicial(e.certeza))
-            .collect();
-        self.estado_pontos = self
-            .proposta
-            .pontos
-            .iter()
-            .map(|pt| estado_inicial(pt.certeza))
-            .collect();
+        let e = estados_da_proposta(&self.proposta);
+        self.estado_paredes = e.paredes;
+        self.estado_aberturas = e.aberturas;
+        self.estado_comodos = e.comodos;
+        self.estado_escadas = e.escadas;
+        self.estado_pontos = e.pontos;
+        self.estado_pavimentos = e.pavimentos;
     }
 
     /// Lista as camadas presentes no desenho com sua contagem de entidades e classe atual no perfil.
@@ -307,6 +293,7 @@ impl EstadoConferenciaPlanta {
             .chain(self.estado_comodos.iter_mut())
             .chain(self.estado_escadas.iter_mut())
             .chain(self.estado_pontos.iter_mut())
+            .chain(self.estado_pavimentos.iter_mut())
         {
             if *e == EstadoItem::Pendente {
                 *e = EstadoItem::Aceito;
@@ -322,6 +309,7 @@ impl EstadoConferenciaPlanta {
             .chain(self.estado_comodos.iter())
             .chain(self.estado_escadas.iter())
             .chain(self.estado_pontos.iter())
+            .chain(self.estado_pavimentos.iter())
             .filter(|&&e| e == EstadoItem::Pendente)
             .count()
     }
@@ -334,6 +322,7 @@ impl EstadoConferenciaPlanta {
             .chain(self.estado_comodos.iter())
             .chain(self.estado_escadas.iter())
             .chain(self.estado_pontos.iter())
+            .chain(self.estado_pavimentos.iter())
             .filter(|&&e| e == EstadoItem::Aceito)
             .count()
     }
@@ -410,6 +399,105 @@ impl EstadoConferenciaPlanta {
         }
     }
 
+    /// Quantos itens a proposta tem em `categoria`.
+    pub fn quantidade(&self, categoria: CategoriaItem) -> usize {
+        match categoria {
+            CategoriaItem::Parede => self.proposta.paredes.len(),
+            CategoriaItem::Abertura => self.proposta.aberturas.len(),
+            CategoriaItem::Comodo => self.proposta.comodos.len(),
+            CategoriaItem::Escada => self.proposta.escadas.len(),
+            CategoriaItem::Ponto => self.proposta.pontos.len(),
+            CategoriaItem::Pavimento => self.proposta.pavimentos.len(),
+        }
+    }
+
+    /// Estado atual de um item, ou `None` se ele não existe.
+    pub fn estado(&self, categoria: CategoriaItem, idx: usize) -> Option<EstadoItem> {
+        let lista = match categoria {
+            CategoriaItem::Parede => &self.estado_paredes,
+            CategoriaItem::Abertura => &self.estado_aberturas,
+            CategoriaItem::Comodo => &self.estado_comodos,
+            CategoriaItem::Escada => &self.estado_escadas,
+            CategoriaItem::Ponto => &self.estado_pontos,
+            CategoriaItem::Pavimento => &self.estado_pavimentos,
+        };
+        lista.get(idx).copied()
+    }
+
+    /// Aceita, descarta ou volta a deixar pendente um item (um a um, pela tela).
+    pub fn definir_estado(&mut self, categoria: CategoriaItem, idx: usize, estado: EstadoItem) {
+        let lista = match categoria {
+            CategoriaItem::Parede => &mut self.estado_paredes,
+            CategoriaItem::Abertura => &mut self.estado_aberturas,
+            CategoriaItem::Comodo => &mut self.estado_comodos,
+            CategoriaItem::Escada => &mut self.estado_escadas,
+            CategoriaItem::Ponto => &mut self.estado_pontos,
+            CategoriaItem::Pavimento => &mut self.estado_pavimentos,
+        };
+        if let Some(slot) = lista.get_mut(idx) {
+            *slot = estado;
+        }
+    }
+
+    /// "Próxima dúvida": o próximo item pendente depois de `atual`, na ordem da tela, dando a
+    /// volta no fim da lista. Sem `atual`, o primeiro pendente.
+    pub fn proxima_duvida(
+        &self,
+        atual: Option<(CategoriaItem, usize)>,
+    ) -> Option<(CategoriaItem, usize)> {
+        let todos: Vec<(CategoriaItem, usize)> = CategoriaItem::TODAS
+            .iter()
+            .flat_map(|&c| (0..self.quantidade(c)).map(move |i| (c, i)))
+            .collect();
+        let inicio = atual
+            .and_then(|a| todos.iter().position(|x| *x == a))
+            .map_or(0, |p| p + 1);
+        todos[inicio..]
+            .iter()
+            .chain(todos[..inicio].iter())
+            .find(|&&(c, i)| self.estado(c, i) == Some(EstadoItem::Pendente))
+            .copied()
+    }
+
+    /// Edita o nome, a ordem e a elevação de um pavimento confirmado na tela (I3). `elevacao` `None`
+    /// deixa a elevação "A DEFINIR" (o nível sai com a marca). Aceita o pavimento.
+    pub fn editar_pavimento(
+        &mut self,
+        idx: usize,
+        nome: impl Into<String>,
+        ordem: i32,
+        elevacao: Option<f64>,
+    ) {
+        if let Some(p) = self.proposta.pavimentos.get_mut(idx) {
+            let novo = nome.into();
+            if !novo.trim().is_empty() {
+                p.nome = novo;
+            }
+            p.ordem = ordem;
+            p.elevacao = elevacao.filter(|v| v.is_finite());
+            if let Some(est) = self.estado_pavimentos.get_mut(idx) {
+                *est = EstadoItem::Aceito;
+            }
+        }
+    }
+
+    /// Vira o sentido de uma porta ou janela (I3): inverte o lado para onde ela abre. Devolve
+    /// `false` se a abertura não existe ou não tem sentido. Não aceita o item sozinho.
+    pub fn inverter_abertura(&mut self, idx: usize) -> bool {
+        match self
+            .proposta
+            .aberturas
+            .get_mut(idx)
+            .and_then(|a| a.sentido.as_mut())
+        {
+            Some(sentido) => {
+                sentido.abre_para_referencia = !sentido.abre_para_referencia;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Fator que leva as coordenadas do desenho original para milímetros (unidade × escala usadas
     /// pelo reconhecimento). É o fator que `referencia_em_mm` deve aplicar ao desenho de referência.
     pub fn fator_para_mm(&self) -> f64 {
@@ -478,8 +566,36 @@ impl EstadoConferenciaPlanta {
         let mut desenho_referencia = None;
         let mut desenho_terreno = None;
         let mut aberturas_recusadas: Vec<usize> = Vec::new();
+        let mut niveis_criados: Vec<Id<Nivel>> = Vec::new();
+        let mut escadas_criadas: Vec<Id<Escada>> = Vec::new();
+        let mut escadas_recusadas: Vec<usize> = Vec::new();
         let mut id_nivel_out = None;
         let mut id_amb_out = None;
+
+        // I3: pavimentos aceitos viram `Nivel`; a elevação que não veio do desenho sai "A DEFINIR".
+        let pavimentos_aceitos: Vec<usize> = (0..self.proposta.pavimentos.len())
+            .filter(|&i| self.estado_pavimentos.get(i).copied() == Some(EstadoItem::Aceito))
+            .collect();
+        let elevacoes: BTreeMap<usize, (f64, bool)> = {
+            let entradas: Vec<(i32, Option<f64>)> = pavimentos_aceitos
+                .iter()
+                .map(|&i| {
+                    (
+                        self.proposta.pavimentos[i].ordem,
+                        self.proposta.pavimentos[i].elevacao,
+                    )
+                })
+                .collect();
+            pavimentos_aceitos
+                .iter()
+                .copied()
+                .zip(elevacoes_dos_pavimentos(
+                    &entradas,
+                    elevacao_nivel,
+                    pe_direito_nivel,
+                ))
+                .collect()
+        };
 
         let (_, registro) = projeto.transacao("Importar planta (DWG/DXF)", |tx| {
             let reconhecido = etiqueta_de_nome(tx, ETIQUETA_RECONHECIDO_DO_DWG, COR_RECONHECIDO);
@@ -523,6 +639,62 @@ impl EstadoConferenciaPlanta {
                 codigo: 0,
             });
             id_amb_out = Some(id_amb);
+
+            // Nível de cada pavimento aceito. O Térreo (ordem 0) usa o nível já criado acima.
+            let mut mapa_niveis: BTreeMap<usize, Id<Nivel>> = BTreeMap::new();
+            let mut niveis_a_definir: BTreeSet<Id<Nivel>> = BTreeSet::new();
+            if nivel_prop.is_some_and(|n| veio_do_perfil(&n.origem_dos_valores, "cota")) {
+                niveis_a_definir.insert(id_nivel);
+            }
+            let mut ordenados = pavimentos_aceitos.clone();
+            ordenados.sort_by_key(|&i| self.proposta.pavimentos[i].ordem);
+            for idx in ordenados {
+                let pv = &self.proposta.pavimentos[idx];
+                if pv.ordem == 0 {
+                    mapa_niveis.insert(idx, id_nivel);
+                    continue;
+                }
+                let (cota, a_definir) = elevacoes
+                    .get(&idx)
+                    .copied()
+                    .unwrap_or((elevacao_nivel, false));
+                let nome_pv = if pv.nome.trim().is_empty() {
+                    format!("Pavimento {}", pv.ordem)
+                } else {
+                    pv.nome.clone()
+                };
+                let mut etiquetas_pv = vec![reconhecido];
+                if a_definir {
+                    etiquetas_pv.push(etiqueta_de_nome(tx, ETIQUETA_A_DEFINIR_COTA, COR_A_DEFINIR));
+                }
+                // O pé-direito de um pavimento sempre vem do perfil (o desenho não traz o dele).
+                etiquetas_pv.push(etiqueta_de_nome(
+                    tx,
+                    ETIQUETA_A_DEFINIR_PE_DIREITO,
+                    COR_A_DEFINIR,
+                ));
+                let ordem_pv = tx.projeto().niveis().len() as u32;
+                let id_pv = tx.inserir(Nivel {
+                    nome: nome_pv.clone(),
+                    elevacao: cota,
+                    pe_direito: pe_direito_nivel,
+                    ordem: ordem_pv,
+                    etiquetas: etiquetas_pv,
+                });
+                mapa_niveis.insert(idx, id_pv);
+                niveis_criados.push(id_pv);
+                if a_definir {
+                    niveis_a_definir.insert(id_pv);
+                    campos_a_definir.push(CampoADefinir {
+                        objeto: format!("Nível {nome_pv}"),
+                        campo: "cota".to_string(),
+                    });
+                }
+                campos_a_definir.push(CampoADefinir {
+                    objeto: format!("Nível {nome_pv}"),
+                    campo: "pe_direito".to_string(),
+                });
+            }
 
             let mut mapa_paredes: BTreeMap<usize, Id<Parede>> = BTreeMap::new();
             for (idx, p) in self.proposta.paredes.iter().enumerate() {
@@ -705,6 +877,70 @@ impl EstadoConferenciaPlanta {
                 pontos_criados.push(id_pt);
             }
 
+            // I3: escadas aceitas. Sem nível de saída e de chegada que a aplicação aceite, a escada
+            // fica de fora (é recusada, não quebra a transação).
+            let nivel_do = |idx: usize| -> Option<Id<Nivel>> {
+                if self.proposta.pavimentos.is_empty() {
+                    (idx == 0).then_some(id_nivel)
+                } else {
+                    mapa_niveis.get(&idx).copied()
+                }
+            };
+            for (idx, e) in self.proposta.escadas.iter().enumerate() {
+                if self.estado_escadas.get(idx).copied() != Some(EstadoItem::Aceito) {
+                    continue;
+                }
+                let saida = nivel_do(e.nivel_saida);
+                let chegada = e.nivel_chegada.and_then(nivel_do);
+                let (Some(saida), Some(chegada)) = (saida, chegada) else {
+                    escadas_recusadas.push(idx);
+                    continue;
+                };
+                let cota = |id: Id<Nivel>| tx.projeto().niveis().obter(id).map(|n| n.elevacao);
+                let sobe = matches!((cota(saida), cota(chegada)), (Some(a), Some(b)) if b > a);
+                if saida == chegada || !sobe || !escada_dentro_das_faixas(e) {
+                    escadas_recusadas.push(idx);
+                    continue;
+                }
+                let mut etiquetas = vec![reconhecido];
+                if niveis_a_definir.contains(&saida) || niveis_a_definir.contains(&chegada) {
+                    etiquetas.push(etiqueta_de_nome(
+                        tx,
+                        ETIQUETA_A_DEFINIR_NIVEL,
+                        COR_A_DEFINIR,
+                    ));
+                }
+                let tem_patamar = !matches!(e.caminho, CaminhoDaEscada::Reta { .. });
+                if tem_patamar && veio_do_perfil(&e.origem_dos_valores, "patamar") {
+                    etiquetas.push(etiqueta_de_nome(
+                        tx,
+                        ETIQUETA_A_DEFINIR_PATAMAR,
+                        COR_A_DEFINIR,
+                    ));
+                    campos_a_definir.push(CampoADefinir {
+                        objeto: format!("Escada #{}", idx + 1),
+                        campo: "patamar".to_string(),
+                    });
+                }
+                if niveis_a_definir.contains(&saida) || niveis_a_definir.contains(&chegada) {
+                    campos_a_definir.push(CampoADefinir {
+                        objeto: format!("Escada #{}", idx + 1),
+                        campo: "nível".to_string(),
+                    });
+                }
+                let id_esc = tx.inserir(Escada {
+                    nivel_saida: saida,
+                    nivel_chegada: chegada,
+                    caminho: e.caminho.clone(),
+                    largura: e.largura,
+                    degraus: e.degraus,
+                    tipo: e.tipo,
+                    fase: Fase::Existente,
+                    etiquetas,
+                });
+                escadas_criadas.push(id_esc);
+            }
+
             if let Some(doc_ref) = doc_referencia {
                 let id_des = tx.inserir(Desenho2D {
                     dono: DonoDesenho::Ambiente { ambiente: id_amb },
@@ -740,10 +976,108 @@ impl EstadoConferenciaPlanta {
                 duvidas_deixadas_de_fora,
                 campos_a_definir,
                 aberturas_recusadas,
+                niveis_criados,
+                escadas_criadas,
+                escadas_recusadas,
             },
             registro,
         ))
     }
+}
+
+/// Estados iniciais de todos os itens da proposta (`Certo` = aceito, `Duvida` = pendente).
+struct Estados {
+    paredes: Vec<EstadoItem>,
+    aberturas: Vec<EstadoItem>,
+    comodos: Vec<EstadoItem>,
+    escadas: Vec<EstadoItem>,
+    pontos: Vec<EstadoItem>,
+    pavimentos: Vec<EstadoItem>,
+}
+
+fn estados_da_proposta(p: &Proposta) -> Estados {
+    Estados {
+        paredes: p
+            .paredes
+            .iter()
+            .map(|x| estado_inicial(x.certeza))
+            .collect(),
+        aberturas: p
+            .aberturas
+            .iter()
+            .map(|x| estado_inicial(x.certeza))
+            .collect(),
+        comodos: p
+            .comodos
+            .iter()
+            .map(|x| estado_inicial(x.certeza))
+            .collect(),
+        escadas: p
+            .escadas
+            .iter()
+            .map(|x| estado_inicial(x.certeza))
+            .collect(),
+        pontos: p.pontos.iter().map(|x| estado_inicial(x.certeza)).collect(),
+        pavimentos: p
+            .pavimentos
+            .iter()
+            .map(|x| estado_inicial(x.certeza))
+            .collect(),
+    }
+}
+
+/// Elevação de cada pavimento aceito, com a marca "A DEFINIR" (`true`) quando ela não veio do
+/// desenho. Entrada: `(ordem, elevação)` de cada pavimento. O Térreo (ordem 0) fica na
+/// `cota_terreo`. Acima dele, cada nível sem elevação fica um pé-direito do perfil acima do que
+/// está abaixo; abaixo do Térreo (subsolo), um pé-direito abaixo do que está acima.
+pub fn elevacoes_dos_pavimentos(
+    pavimentos: &[(i32, Option<f64>)],
+    cota_terreo: f64,
+    pe_direito: f64,
+) -> Vec<(f64, bool)> {
+    let mut res = vec![(cota_terreo, false); pavimentos.len()];
+    let mut ordem_crescente: Vec<usize> = (0..pavimentos.len()).collect();
+    ordem_crescente.sort_by_key(|&i| pavimentos[i].0);
+
+    let mut ultimo = cota_terreo;
+    for &i in ordem_crescente.iter().filter(|&&i| pavimentos[i].0 > 0) {
+        let (e, a_definir) = match pavimentos[i].1 {
+            Some(v) => (v, false),
+            None => (ultimo + pe_direito, true),
+        };
+        res[i] = (e, a_definir);
+        ultimo = e;
+    }
+
+    let mut ultimo = cota_terreo;
+    for &i in ordem_crescente
+        .iter()
+        .rev()
+        .filter(|&&i| pavimentos[i].0 < 0)
+    {
+        let (e, a_definir) = match pavimentos[i].1 {
+            Some(v) => (v, false),
+            None => (ultimo - pe_direito, true),
+        };
+        res[i] = (e, a_definir);
+        ultimo = e;
+    }
+    res
+}
+
+/// Escada que cabe nas faixas do modelo (largura, degraus e patamar) e tem caminho com
+/// comprimento. A ordem dos níveis é conferida na aplicação.
+fn escada_dentro_das_faixas(e: &EscadaProposta) -> bool {
+    let patamar_ok = match e.caminho {
+        CaminhoDaEscada::Reta { .. } => true,
+        CaminhoDaEscada::EmL { patamar, .. } | CaminhoDaEscada::EmU { patamar, .. } => {
+            (600.0..=5000.0).contains(&patamar)
+        }
+    };
+    (600.0..=5000.0).contains(&e.largura)
+        && (2..=60).contains(&e.degraus)
+        && patamar_ok
+        && e.caminho.comprimento_util() > 1e-6
 }
 
 /// Se o valor do campo veio do padrão do perfil (sem texto de medida no desenho): fica marcado

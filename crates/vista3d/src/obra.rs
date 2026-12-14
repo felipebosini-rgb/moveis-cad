@@ -315,8 +315,10 @@ fn malha_da_cobertura(
 
     let n_tris_cob = sopa.len();
 
-    // Platibanda ao longo de cada aresta do contorno.
+    // Platibanda ao longo de cada aresta do contorno, para dentro da planta: à esquerda da aresta
+    // quando o contorno é anti-horário, à direita quando é horário.
     if let Some(h_plat) = cob.platibanda {
+        let horario = area_com_sinal(&cob.contorno) < 0.0;
         for i in 0..n {
             let a = cob.contorno[i];
             let b = cob.contorno[(i + 1) % n];
@@ -326,9 +328,15 @@ fn malha_da_cobertura(
             if comp <= 1e-6 {
                 continue;
             }
-            let ang = dy.atan2(dx);
-            let t =
-                Transformacao::translacao(a.x, a.y, z_base).compor(&Transformacao::rotacao_z(ang));
+            // `rotacao_z` recebe graus. No horário a caixa parte de `b` e aponta para o outro lado
+            // da aresta (girada 180°).
+            let graus = dy.atan2(dx).to_degrees();
+            let t = if horario {
+                Transformacao::translacao(b.x, b.y, z_base)
+                    .compor(&Transformacao::rotacao_z(graus + 180.0))
+            } else {
+                Transformacao::translacao(a.x, a.y, z_base).compor(&Transformacao::rotacao_z(graus))
+            };
             let caixa = MalhaMundo::caixa_orientada(
                 &t,
                 comp,
@@ -852,6 +860,34 @@ mod testes_cobertura {
             "topo do telhado horário em {zmax} mm (esperado {})",
             900.0 + ESPESSURA_TELHADO_MM
         );
+    }
+
+    /// R9 (revisão do PR 130): a platibanda fica dentro do contorno nos dois sentidos. Antes, no
+    /// horário ela saía para fora, e o ângulo era passado em radianos onde `rotacao_z` pede graus.
+    #[test]
+    fn r9_platibanda_fica_dentro_do_contorno_nos_dois_sentidos() {
+        let anti = retangulo(10_000.0, 6_000.0);
+        let mut horario = anti.clone();
+        horario.reverse();
+        for contorno in [anti, horario] {
+            let mut cob = cobertura(contorno.clone(), vec![]);
+            cob.platibanda = Some(1_000.0);
+            let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+            let (mut x_min, mut x_max, mut y_min, mut y_max) =
+                (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+            for ti in 0..m.triangulos.len() {
+                for v in m.vertices_do_triangulo(ti) {
+                    x_min = x_min.min(v[0]);
+                    x_max = x_max.max(v[0]);
+                    y_min = y_min.min(v[1]);
+                    y_max = y_max.max(v[1]);
+                }
+            }
+            assert!(
+                x_min > -1e-6 && x_max < 10_000.0 + 1e-6 && y_min > -1e-6 && y_max < 6_000.0 + 1e-6,
+                "contorno {contorno:?}: a malha sai do contorno: x [{x_min}, {x_max}], y [{y_min}, {y_max}]"
+            );
+        }
     }
 }
 

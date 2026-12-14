@@ -17,6 +17,11 @@ export struct ComodoObraUi {
     selecionado: bool,
 }
 
+// Uma linha da lista de objetos de obra (laje, pilar, viga ou ponto) do nível escolhido.
+export struct ItemDeObraUi {
+    texto: string,
+}
+
 export global ObraUi {
     in property <bool> somente-leitura: false;
     // Sobe a cada troca de nível ou de cômodo: os campos voltam ao valor da seleção nova.
@@ -42,6 +47,12 @@ export global ObraUi {
     in property <string> forro-espessura;
     in property <bool> forro-existe;
 
+    // Objetos de obra do nível escolhido (B3): listas e campos de criação.
+    in property <[ItemDeObraUi]> lajes;
+    in property <[ItemDeObraUi]> pilares;
+    in property <[ItemDeObraUi]> vigas;
+    in property <[ItemDeObraUi]> pontos;
+
     in property <string> mensagem;
 
     callback selecionar-nivel(int);
@@ -54,6 +65,42 @@ export global ObraUi {
     callback tirar-piso();
     callback aplicar-forro(string, string, string);
     callback tirar-forro();
+    // Nome, cota da face de cima e espessura; o contorno é o do cômodo escolhido.
+    callback criar-laje(string, string, string);
+    callback remover-laje(int);
+    // Nome, x, y, largura, profundidade, altura e cota da base (mm).
+    callback criar-pilar(string, string, string, string, string, string, string);
+    callback remover-pilar(int);
+    // Nome, x1, y1, x2, y2, largura, altura e cota da face de baixo (mm).
+    callback criar-viga(string, string, string, string, string, string, string, string);
+    callback remover-viga(int);
+    // Sigla do tipo, x, y no piso do cômodo escolhido, altura (vazio = a definir) e circuito.
+    callback criar-ponto(string, string, string, string, string);
+    callback remover-ponto(int);
+}
+
+// Uma linha de objeto com o botão de remover.
+component LinhaDeObjeto inherits HorizontalLayout {
+    in property <string> texto;
+    in property <bool> habilitado;
+    callback remover();
+    spacing: 8px;
+    height: 34px;
+    Text {
+        horizontal-stretch: 1;
+        vertical-alignment: center;
+        text: root.texto;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto;
+        overflow: elide;
+    }
+    Botao {
+        texto: "Remover";
+        altura: 28px;
+        habilitado: root.habilitado;
+        clicado => { root.remover(); }
+    }
 }
 
 // Um campo de texto que mostra o valor do Rust e guarda o que a pessoa digitou (`texto`).
@@ -286,6 +333,91 @@ export component PainelDeObra inherits Rectangle {
                         habilitado: ObraUi.forro-existe && !ObraUi.somente-leitura;
                         clicado => { ObraUi.tirar-forro(); }
                     }
+                }
+            }
+
+            // ---- objetos de obra do nível (B3)
+            if ObraUi.nivel-selecionado >= 0: VerticalLayout {
+                spacing: 6px;
+                Divisor { }
+                RotuloGrupo { text: "OBJETOS DO NÍVEL"; }
+                Text {
+                    text: "Medidas em milímetros. Laje e ponto usam o cômodo escolhido acima.";
+                    font-family: Paleta.sans;
+                    font-size: 11px;
+                    color: Paleta.texto-suave;
+                    wrap: word-wrap;
+                }
+
+                RotuloGrupo { text: "LAJES"; }
+                for laje[k] in ObraUi.lajes: LinhaDeObjeto {
+                    texto: laje.texto;
+                    habilitado: !ObraUi.somente-leitura;
+                    remover => { ObraUi.remover-laje(k); }
+                }
+                laje-nome := CampoDeObra { rotulo: "Nome da laje"; valor: "Laje"; geracao: 0; }
+                laje-cota := CampoDeObra { rotulo: "Cota da face de cima (mm)"; valor: "0"; geracao: 0; }
+                laje-espessura := CampoDeObra { rotulo: "Espessura (mm)"; valor: "150"; geracao: 0; }
+                Botao {
+                    texto: "Criar laje sobre o cômodo";
+                    habilitado: ObraUi.comodo-selecionado >= 0 && !ObraUi.somente-leitura;
+                    clicado => { ObraUi.criar-laje(laje-nome.texto, laje-cota.texto, laje-espessura.texto); }
+                }
+
+                RotuloGrupo { text: "PILARES"; }
+                for pilar[k] in ObraUi.pilares: LinhaDeObjeto {
+                    texto: pilar.texto;
+                    habilitado: !ObraUi.somente-leitura;
+                    remover => { ObraUi.remover-pilar(k); }
+                }
+                pilar-nome := CampoDeObra { rotulo: "Nome do pilar"; valor: "P1"; geracao: 0; }
+                pilar-x := CampoDeObra { rotulo: "Centro X (mm)"; valor: "0"; geracao: 0; }
+                pilar-y := CampoDeObra { rotulo: "Centro Y (mm)"; valor: "0"; geracao: 0; }
+                pilar-largura := CampoDeObra { rotulo: "Largura (mm)"; valor: "150"; geracao: 0; }
+                pilar-profundidade := CampoDeObra { rotulo: "Profundidade (mm)"; valor: "150"; geracao: 0; }
+                pilar-altura := CampoDeObra { rotulo: "Altura (mm)"; valor: "2700"; geracao: 0; }
+                pilar-cota := CampoDeObra { rotulo: "Cota da base (mm)"; valor: "0"; geracao: 0; }
+                Botao {
+                    texto: "Criar pilar";
+                    habilitado: !ObraUi.somente-leitura;
+                    clicado => { ObraUi.criar-pilar(pilar-nome.texto, pilar-x.texto, pilar-y.texto, pilar-largura.texto, pilar-profundidade.texto, pilar-altura.texto, pilar-cota.texto); }
+                }
+
+                RotuloGrupo { text: "VIGAS"; }
+                for viga[k] in ObraUi.vigas: LinhaDeObjeto {
+                    texto: viga.texto;
+                    habilitado: !ObraUi.somente-leitura;
+                    remover => { ObraUi.remover-viga(k); }
+                }
+                viga-nome := CampoDeObra { rotulo: "Nome da viga"; valor: "V1"; geracao: 0; }
+                viga-x1 := CampoDeObra { rotulo: "Início X (mm)"; valor: "0"; geracao: 0; }
+                viga-y1 := CampoDeObra { rotulo: "Início Y (mm)"; valor: "0"; geracao: 0; }
+                viga-x2 := CampoDeObra { rotulo: "Fim X (mm)"; valor: "3000"; geracao: 0; }
+                viga-y2 := CampoDeObra { rotulo: "Fim Y (mm)"; valor: "0"; geracao: 0; }
+                viga-largura := CampoDeObra { rotulo: "Largura (mm)"; valor: "150"; geracao: 0; }
+                viga-altura := CampoDeObra { rotulo: "Altura (mm)"; valor: "400"; geracao: 0; }
+                viga-cota := CampoDeObra { rotulo: "Cota da face de baixo (mm)"; valor: "2300"; geracao: 0; }
+                Botao {
+                    texto: "Criar viga";
+                    habilitado: !ObraUi.somente-leitura;
+                    clicado => { ObraUi.criar-viga(viga-nome.texto, viga-x1.texto, viga-y1.texto, viga-x2.texto, viga-y2.texto, viga-largura.texto, viga-altura.texto, viga-cota.texto); }
+                }
+
+                RotuloGrupo { text: "PONTOS TÉCNICOS"; }
+                for ponto[k] in ObraUi.pontos: LinhaDeObjeto {
+                    texto: ponto.texto;
+                    habilitado: !ObraUi.somente-leitura;
+                    remover => { ObraUi.remover-ponto(k); }
+                }
+                ponto-sigla := CampoDeObra { rotulo: "Tipo (sigla: TB, TM, TA, S, LT, AF...)"; valor: "TM"; geracao: 0; }
+                ponto-x := CampoDeObra { rotulo: "X no piso do cômodo (mm)"; valor: "0"; geracao: 0; }
+                ponto-y := CampoDeObra { rotulo: "Y no piso do cômodo (mm)"; valor: "0"; geracao: 0; }
+                ponto-altura := CampoDeObra { rotulo: "Altura do piso (mm, vazio = a definir)"; valor: ""; geracao: 0; }
+                ponto-circuito := CampoDeObra { rotulo: "Circuito"; valor: ""; geracao: 0; }
+                Botao {
+                    texto: "Colocar ponto";
+                    habilitado: ObraUi.comodo-selecionado >= 0 && !ObraUi.somente-leitura;
+                    clicado => { ObraUi.criar-ponto(ponto-sigla.texto, ponto-x.texto, ponto-y.texto, ponto-altura.texto, ponto-circuito.texto); }
                 }
             }
 

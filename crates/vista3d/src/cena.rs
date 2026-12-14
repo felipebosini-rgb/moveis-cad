@@ -139,6 +139,8 @@ pub enum ReferenciaObjeto {
     Piso { piso: Id<modelo::Piso> },
     /// Um forro de cômodo, sobre o contorno do cômodo (ou a região do forro). Só se desenha.
     Forro { forro: Id<modelo::Forro> },
+    /// Um ponto técnico (tomada, interruptor, ponto de água...) desenhado como marcador. Só se desenha.
+    Ponto { ponto: Id<modelo::Ponto> },
     /// Uma escada ou rampa.
     Escada { escada: Id<modelo::Escada> },
     /// Parede do projeto (com material padrão ou visual aplicado nas faces).

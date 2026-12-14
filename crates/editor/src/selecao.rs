@@ -147,7 +147,8 @@ impl Selecao {
             (_, ReferenciaObjeto::Cobertura { .. })
             | (_, ReferenciaObjeto::Escada { .. })
             | (_, ReferenciaObjeto::Piso { .. })
-            | (_, ReferenciaObjeto::Forro { .. }) => None,
+            | (_, ReferenciaObjeto::Forro { .. })
+            | (_, ReferenciaObjeto::Ponto { .. }) => None,
         }
     }
 
@@ -180,6 +181,7 @@ impl Selecao {
                 | ReferenciaObjeto::Cobertura { .. }
                 | ReferenciaObjeto::Piso { .. }
                 | ReferenciaObjeto::Forro { .. }
+                | ReferenciaObjeto::Ponto { .. }
                 | ReferenciaObjeto::Escada { .. },
             ) => true,
         }
@@ -257,6 +259,7 @@ impl Selecao {
             Some(ReferenciaObjeto::Cobertura { .. })
             | Some(ReferenciaObjeto::Piso { .. })
             | Some(ReferenciaObjeto::Forro { .. })
+            | Some(ReferenciaObjeto::Ponto { .. })
             | Some(ReferenciaObjeto::Escada { .. })
             | None => {
                 self.contexto = Contexto::Raiz;

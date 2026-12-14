@@ -1,7 +1,8 @@
 //! Malhas 3D dos objetos de obra: laje, cobertura (águas planas + platibanda) e escada/rampa.
 
 use modelo::{
-    CaminhoDaEscada, Cobertura, Escada, PontoPlanta, Projeto, TipoDeEscada, Transformacao,
+    ApoioDoPonto, CaminhoDaEscada, Cobertura, Escada, Ponto, PontoPlanta, Projeto, TipoDeEscada,
+    Transformacao,
 };
 
 use crate::cena::{Aparencia, CenaVista, MalhaMundo, PapelIa, ReferenciaObjeto, TipoIa};
@@ -12,10 +13,13 @@ const COR_PLATIBANDA: [u8; 4] = [212, 208, 200, 255];
 const COR_ESCADA: [u8; 4] = [196, 188, 174, 255];
 const ESPESSURA_TELHADO_MM: f64 = 120.0;
 const ESPESSURA_PLATIBANDA_MM: f64 = 150.0;
+const COR_PONTO: [u8; 4] = [226, 110, 40, 255];
+const LADO_MARCADOR_MM: f64 = 80.0;
 
 /// Acrescenta todas as coberturas e escadas do projeto à cena 3D (lajes são geradas em `cena.rs`).
 pub(crate) fn acrescentar_objetos_de_obra(cena: &mut CenaVista, projeto: &Projeto) {
     acrescentar_pisos_e_forros(cena, projeto);
+    acrescentar_pontos(cena, projeto);
     if !projeto.coberturas().is_empty() {
         let ap_cobertura =
             cena.adicionar_aparencia(Aparencia::opaca("Cobertura", [155, 86, 62], 0.78, 0.0));
@@ -144,6 +148,81 @@ fn acrescentar_pisos_e_forros(cena: &mut CenaVista, projeto: &Projeto) {
                     tipo: TipoIa::Ambiente,
                 },
             );
+        }
+    }
+}
+
+/// Desenha cada ponto técnico como um marcador pequeno (cubo de [`LADO_MARCADOR_MM`]) na posição
+/// dele: no piso, na parede ou no forro do cômodo, na altura do ponto acima do piso do nível. Ponto
+/// sem altura ("a definir") fica rente ao piso do nível.
+fn acrescentar_pontos(cena: &mut CenaVista, projeto: &Projeto) {
+    if projeto.pontos().is_empty() {
+        return;
+    }
+    let ap = cena.adicionar_aparencia(Aparencia::opaca("Ponto técnico", [226, 110, 40], 0.60, 0.0));
+    for (id, ponto) in projeto.pontos().iter() {
+        let Some((centro, cota)) = posicao_do_ponto(projeto, ponto) else {
+            continue;
+        };
+        let meia = LADO_MARCADOR_MM * 0.5;
+        let quadrado = [
+            PontoPlanta::novo(centro.x - meia, centro.y - meia),
+            PontoPlanta::novo(centro.x + meia, centro.y - meia),
+            PontoPlanta::novo(centro.x + meia, centro.y + meia),
+            PontoPlanta::novo(centro.x - meia, centro.y + meia),
+        ];
+        let malha = crate::cena::malha_laje(
+            &quadrado,
+            &[],
+            cota,
+            cota + LADO_MARCADOR_MM,
+            COR_PONTO,
+            ap,
+        );
+        let oid = cena.adicionar(
+            ReferenciaObjeto::Ponto { ponto: id },
+            ponto.tipo.nome().to_owned(),
+            malha,
+        );
+        cena.definir_papel(
+            oid,
+            PapelIa {
+                grupo: "Ponto técnico".into(),
+                tipo: TipoIa::Ambiente,
+            },
+        );
+    }
+}
+
+/// Planta e cota (mm) de um ponto técnico, ou `None` quando o apoio não existe mais.
+fn posicao_do_ponto(projeto: &Projeto, ponto: &Ponto) -> Option<(PontoPlanta, f64)> {
+    let altura = ponto.altura.unwrap_or(0.0);
+    match ponto.apoio {
+        ApoioDoPonto::Piso { comodo, ponto: no_piso }
+        | ApoioDoPonto::Forro {
+            comodo,
+            ponto: no_piso,
+        } => {
+            let c = projeto.comodos().obter(comodo)?;
+            let nivel = projeto.niveis().obter(c.nivel)?;
+            Some((no_piso, nivel.elevacao + altura))
+        }
+        ApoioDoPonto::Parede {
+            parede, posicao, ..
+        } => {
+            let p = projeto.paredes().obter(parede)?;
+            let (dx, dy) = (p.fim.x - p.inicio.x, p.fim.y - p.inicio.y);
+            let comprimento = dx.hypot(dy);
+            if comprimento <= 0.0 {
+                return None;
+            }
+            let t = posicao / comprimento;
+            let centro = PontoPlanta::novo(p.inicio.x + dx * t, p.inicio.y + dy * t);
+            let nivel_id = p
+                .nivel
+                .or_else(|| projeto.ambientes().obter(p.ambiente).and_then(|a| a.nivel))?;
+            let nivel = projeto.niveis().obter(nivel_id)?;
+            Some((centro, nivel.elevacao + altura))
         }
     }
 }

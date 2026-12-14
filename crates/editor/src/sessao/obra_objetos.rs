@@ -1,0 +1,677 @@
+//! Objetos de obra do Modo Arquitetura (etapa B3 da fase B): laje, pilar, viga e ponto técnico.
+//!
+//! Cada ação é uma transação (um passo de desfazer) e invalida a cena 3D. Os valores chegam em
+//! milímetros e as recusas saem em português. As regras finas (contorno simples, aberturas dentro
+//! da laje, ponto dentro do cômodo, vão dentro da parede) são do `modelo`: aqui se confere o que
+//! a tela precisa dizer com clareza antes de gravar. Escada e cobertura ficam para a etapa B3b.
+
+use modelo::{
+    ApoioDoPonto, Fase, Id, Laje, Nivel, PerfilPilar, Pilar, Ponto, PontoPlanta, TipoDePonto, Viga,
+};
+
+use super::Sessao;
+
+/// Dados de uma laje digitados na tela. `contorno` é o polígono externo na planta (mm), sem
+/// repetir o primeiro ponto no fim; `elevacao_topo` é a cota da face de cima em relação ao piso
+/// do nível; `espessura` vai para baixo a partir dela.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DadosDeLaje {
+    pub nome: String,
+    pub nivel: Id<Nivel>,
+    pub contorno: Vec<PontoPlanta>,
+    pub elevacao_topo: f64,
+    pub espessura: f64,
+}
+
+/// Dados de um pilar digitados na tela (mm).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DadosDePilar {
+    pub nome: String,
+    pub nivel: Id<Nivel>,
+    pub perfil: PerfilPilar,
+    pub elevacao_base: f64,
+    pub altura: f64,
+}
+
+/// Dados de uma viga digitados na tela (mm). `inicio` e `fim` são os extremos do eixo na planta;
+/// `elevacao_base` é a cota da face de baixo da viga em relação ao piso do nível.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DadosDeViga {
+    pub nome: String,
+    pub nivel: Id<Nivel>,
+    pub inicio: PontoPlanta,
+    pub fim: PontoPlanta,
+    pub largura: f64,
+    pub altura: f64,
+    pub elevacao_base: f64,
+}
+
+/// Dados de um ponto técnico digitados na tela. `altura` em mm acima do piso do nível; `None`
+/// quer dizer "A DEFINIR" e nunca é preenchida sozinha.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DadosDePonto {
+    pub tipo: TipoDePonto,
+    pub apoio: ApoioDoPonto,
+    pub altura: Option<f64>,
+    pub circuito: Option<String>,
+    pub observacao: String,
+}
+
+fn nome_valido(nome: &str, o_que: &str) -> Result<String, String> {
+    let limpo = nome.trim();
+    if limpo.is_empty() {
+        Err(format!("Informe o nome: {o_que} não pode ficar vazio."))
+    } else {
+        Ok(limpo.to_owned())
+    }
+}
+
+fn positivo(valor: f64, o_que: &str) -> Result<(), String> {
+    if valor.is_finite() && valor > 0.0 {
+        Ok(())
+    } else {
+        Err(format!("{o_que} precisa ser um número maior que zero."))
+    }
+}
+
+fn finito(valor: f64, o_que: &str) -> Result<(), String> {
+    if valor.is_finite() {
+        Ok(())
+    } else {
+        Err(format!("{o_que} precisa ser um número."))
+    }
+}
+
+fn validar_laje(dados: &DadosDeLaje) -> Result<String, String> {
+    let nome = nome_valido(&dados.nome, "o nome da laje")?;
+    if dados.contorno.len() < 3 {
+        return Err("A laje precisa de pelo menos três pontos no contorno.".into());
+    }
+    if dados
+        .contorno
+        .iter()
+        .any(|p| !p.x.is_finite() || !p.y.is_finite())
+    {
+        return Err("As coordenadas do contorno da laje precisam ser números.".into());
+    }
+    finito(dados.elevacao_topo, "A cota da laje")?;
+    positivo(dados.espessura, "A espessura da laje")?;
+    Ok(nome)
+}
+
+fn validar_pilar(dados: &DadosDePilar) -> Result<String, String> {
+    let nome = nome_valido(&dados.nome, "o nome do pilar")?;
+    match dados.perfil {
+        PerfilPilar::Retangular {
+            centro,
+            largura,
+            profundidade,
+            angulo_graus,
+        } => {
+            finito(centro.x, "A posição X do pilar")?;
+            finito(centro.y, "A posição Y do pilar")?;
+            positivo(largura, "A largura do pilar")?;
+            positivo(profundidade, "A profundidade do pilar")?;
+            finito(angulo_graus, "O ângulo do pilar")?;
+        }
+        PerfilPilar::Circular { centro, raio } => {
+            finito(centro.x, "A posição X do pilar")?;
+            finito(centro.y, "A posição Y do pilar")?;
+            positivo(raio, "O raio do pilar")?;
+        }
+    }
+    finito(dados.elevacao_base, "A cota da base do pilar")?;
+    positivo(dados.altura, "A altura do pilar")?;
+    Ok(nome)
+}
+
+fn validar_viga(dados: &DadosDeViga) -> Result<String, String> {
+    let nome = nome_valido(&dados.nome, "o nome da viga")?;
+    finito(dados.inicio.x, "O início da viga")?;
+    finito(dados.inicio.y, "O início da viga")?;
+    finito(dados.fim.x, "O fim da viga")?;
+    finito(dados.fim.y, "O fim da viga")?;
+    let comprimento = (dados.fim.x - dados.inicio.x).hypot(dados.fim.y - dados.inicio.y);
+    if comprimento <= 0.0 {
+        return Err("A viga precisa ter comprimento: início e fim estão no mesmo ponto.".into());
+    }
+    positivo(dados.largura, "A largura da viga")?;
+    positivo(dados.altura, "A altura da viga")?;
+    finito(dados.elevacao_base, "A cota da face de baixo da viga")?;
+    Ok(nome)
+}
+
+fn validar_ponto(dados: &DadosDePonto) -> Result<(), String> {
+    if let Some(altura) = dados.altura {
+        if !altura.is_finite() || altura < 0.0 {
+            return Err("A altura do ponto precisa ser um número igual ou maior que zero.".into());
+        }
+    }
+    match dados.apoio {
+        ApoioDoPonto::Parede { posicao, .. } => finito(posicao, "A posição do ponto na parede")?,
+        ApoioDoPonto::Forro { ponto, .. } | ApoioDoPonto::Piso { ponto, .. } => {
+            finito(ponto.x, "A posição X do ponto")?;
+            finito(ponto.y, "A posição Y do ponto")?;
+        }
+    }
+    Ok(())
+}
+
+impl Sessao {
+    /// Cria uma laje no nível indicado.
+    pub fn criar_laje(&mut self, dados: DadosDeLaje) -> Result<Id<Laje>, String> {
+        let nome = validar_laje(&dados)?;
+        if !self.projeto.niveis().contem(dados.nivel) {
+            return Err("Esse nível não existe mais.".into());
+        }
+        let id = self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Criar laje", |tx| {
+                Ok(tx.inserir(Laje {
+                    nome,
+                    nivel: dados.nivel,
+                    ambiente: None,
+                    material: None,
+                    contorno: dados.contorno,
+                    aberturas: Vec::new(),
+                    elevacao_topo: dados.elevacao_topo,
+                    espessura: dados.espessura,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                }))
+            })
+        })?;
+        self.mensagem = "Laje criada.".into();
+        Ok(id)
+    }
+
+    /// Troca os dados de uma laje existente (contorno, cota, espessura e nome).
+    pub fn editar_laje(&mut self, laje: Id<Laje>, dados: DadosDeLaje) -> Result<(), String> {
+        let nome = validar_laje(&dados)?;
+        if !self.projeto.lajes().contem(laje) {
+            return Err("Essa laje não existe mais.".into());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Editar laje", |tx| {
+                tx.alterar(laje, |l| {
+                    l.nome = nome;
+                    l.nivel = dados.nivel;
+                    l.contorno = dados.contorno;
+                    l.elevacao_topo = dados.elevacao_topo;
+                    l.espessura = dados.espessura;
+                })
+            })
+        })?;
+        self.mensagem = "Laje salva.".into();
+        Ok(())
+    }
+
+    /// Remove uma laje.
+    pub fn remover_laje(&mut self, laje: Id<Laje>) -> Result<(), String> {
+        if !self.projeto.lajes().contem(laje) {
+            return Err("Essa laje não existe mais.".into());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Remover laje", |tx| tx.remover(laje).map(|_| ()))
+        })?;
+        self.mensagem = "Laje removida.".into();
+        Ok(())
+    }
+
+    /// Cria um pilar no nível indicado.
+    pub fn criar_pilar(&mut self, dados: DadosDePilar) -> Result<Id<Pilar>, String> {
+        let nome = validar_pilar(&dados)?;
+        if !self.projeto.niveis().contem(dados.nivel) {
+            return Err("Esse nível não existe mais.".into());
+        }
+        let id = self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Criar pilar", |tx| {
+                Ok(tx.inserir(Pilar {
+                    nome,
+                    nivel: dados.nivel,
+                    ambiente: None,
+                    material: None,
+                    perfil: dados.perfil,
+                    elevacao_base: dados.elevacao_base,
+                    altura: dados.altura,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                }))
+            })
+        })?;
+        self.mensagem = "Pilar criado.".into();
+        Ok(id)
+    }
+
+    /// Troca os dados de um pilar existente.
+    pub fn editar_pilar(&mut self, pilar: Id<Pilar>, dados: DadosDePilar) -> Result<(), String> {
+        let nome = validar_pilar(&dados)?;
+        if !self.projeto.pilares().contem(pilar) {
+            return Err("Esse pilar não existe mais.".into());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Editar pilar", |tx| {
+                tx.alterar(pilar, |p| {
+                    p.nome = nome;
+                    p.nivel = dados.nivel;
+                    p.perfil = dados.perfil;
+                    p.elevacao_base = dados.elevacao_base;
+                    p.altura = dados.altura;
+                })
+            })
+        })?;
+        self.mensagem = "Pilar salvo.".into();
+        Ok(())
+    }
+
+    /// Remove um pilar.
+    pub fn remover_pilar(&mut self, pilar: Id<Pilar>) -> Result<(), String> {
+        if !self.projeto.pilares().contem(pilar) {
+            return Err("Esse pilar não existe mais.".into());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Remover pilar", |tx| tx.remover(pilar).map(|_| ()))
+        })?;
+        self.mensagem = "Pilar removido.".into();
+        Ok(())
+    }
+
+    /// Cria uma viga no nível indicado.
+    pub fn criar_viga(&mut self, dados: DadosDeViga) -> Result<Id<Viga>, String> {
+        let nome = validar_viga(&dados)?;
+        if !self.projeto.niveis().contem(dados.nivel) {
+            return Err("Esse nível não existe mais.".into());
+        }
+        let id = self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Criar viga", |tx| {
+                Ok(tx.inserir(Viga {
+                    nome,
+                    nivel: dados.nivel,
+                    ambiente: None,
+                    material: None,
+                    inicio: dados.inicio,
+                    fim: dados.fim,
+                    largura: dados.largura,
+                    altura: dados.altura,
+                    elevacao_base: dados.elevacao_base,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                }))
+            })
+        })?;
+        self.mensagem = "Viga criada.".into();
+        Ok(id)
+    }
+
+    /// Troca os dados de uma viga existente.
+    pub fn editar_viga(&mut self, viga: Id<Viga>, dados: DadosDeViga) -> Result<(), String> {
+        let nome = validar_viga(&dados)?;
+        if !self.projeto.vigas().contem(viga) {
+            return Err("Essa viga não existe mais.".into());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Editar viga", |tx| {
+                tx.alterar(viga, |v| {
+                    v.nome = nome;
+                    v.nivel = dados.nivel;
+                    v.inicio = dados.inicio;
+                    v.fim = dados.fim;
+                    v.largura = dados.largura;
+                    v.altura = dados.altura;
+                    v.elevacao_base = dados.elevacao_base;
+                })
+            })
+        })?;
+        self.mensagem = "Viga salva.".into();
+        Ok(())
+    }
+
+    /// Remove uma viga.
+    pub fn remover_viga(&mut self, viga: Id<Viga>) -> Result<(), String> {
+        if !self.projeto.vigas().contem(viga) {
+            return Err("Essa viga não existe mais.".into());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Remover viga", |tx| tx.remover(viga).map(|_| ()))
+        })?;
+        self.mensagem = "Viga removida.".into();
+        Ok(())
+    }
+
+    /// Cria um ponto técnico (tomada, interruptor, ponto de água etc.) apoiado numa parede, no
+    /// piso ou no forro de um cômodo. O modelo confere se o apoio existe e está no lugar certo.
+    pub fn criar_ponto(&mut self, dados: DadosDePonto) -> Result<Id<Ponto>, String> {
+        validar_ponto(&dados)?;
+        self.apoio_existe(&dados.apoio)?;
+        let nome_do_tipo = dados.tipo.nome();
+        let id = self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Criar ponto", |tx| {
+                Ok(tx.inserir(Ponto {
+                    tipo: dados.tipo,
+                    apoio: dados.apoio,
+                    altura: dados.altura,
+                    circuito: dados.circuito,
+                    observacao: dados.observacao,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                }))
+            })
+        })?;
+        self.mensagem = format!("{nome_do_tipo} colocado.");
+        Ok(id)
+    }
+
+    /// Troca os dados de um ponto técnico existente.
+    pub fn editar_ponto(&mut self, ponto: Id<Ponto>, dados: DadosDePonto) -> Result<(), String> {
+        validar_ponto(&dados)?;
+        if !self.projeto.pontos().contem(ponto) {
+            return Err("Esse ponto não existe mais.".into());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Editar ponto", |tx| {
+                tx.alterar(ponto, |p| {
+                    p.tipo = dados.tipo;
+                    p.apoio = dados.apoio;
+                    p.altura = dados.altura;
+                    p.circuito = dados.circuito;
+                    p.observacao = dados.observacao;
+                })
+            })
+        })?;
+        self.mensagem = "Ponto salvo.".into();
+        Ok(())
+    }
+
+    /// Remove um ponto técnico.
+    pub fn remover_ponto(&mut self, ponto: Id<Ponto>) -> Result<(), String> {
+        if !self.projeto.pontos().contem(ponto) {
+            return Err("Esse ponto não existe mais.".into());
+        }
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Remover ponto", |tx| tx.remover(ponto).map(|_| ()))
+        })?;
+        self.mensagem = "Ponto removido.".into();
+        Ok(())
+    }
+
+    /// Recusa apoio que não existe mais (parede ou cômodo apagado), antes de chegar ao modelo.
+    /// O resto (posição dentro da parede, ponto dentro do cômodo) o modelo confere.
+    fn apoio_existe(&self, apoio: &ApoioDoPonto) -> Result<(), String> {
+        match *apoio {
+            ApoioDoPonto::Parede { parede, .. } => {
+                if self.projeto.paredes().contem(parede) {
+                    Ok(())
+                } else {
+                    Err("Essa parede não existe mais.".into())
+                }
+            }
+            ApoioDoPonto::Piso { comodo, .. } | ApoioDoPonto::Forro { comodo, .. } => {
+                if self.projeto.comodos().contem(comodo) {
+                    Ok(())
+                } else {
+                    Err("Esse cômodo não existe mais.".into())
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use modelo::{Comodo, LadoReferencia, Parede, Projeto};
+
+    use super::*;
+
+    fn pt(x: f64, y: f64) -> PontoPlanta {
+        PontoPlanta::novo(x, y)
+    }
+
+    fn quadrado(lado: f64) -> Vec<PontoPlanta> {
+        vec![pt(0.0, 0.0), pt(lado, 0.0), pt(lado, lado), pt(0.0, lado)]
+    }
+
+    /// Um nível com uma sala de 6 x 3 m com paredes, já com o cômodo detectado.
+    /// Devolve a sessão, o nível, o cômodo e uma parede da sala.
+    fn sessao_com_sala() -> (Sessao, Id<Nivel>, Id<Comodo>, Id<Parede>) {
+        let mut projeto = Projeto::novo("Obra");
+        let (nivel, _) = projeto
+            .transacao("paredes", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                let amb = tx.inserir(modelo::Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: Some(nivel),
+                    etiquetas: Vec::new(),
+                    codigo: 0,
+                });
+                for (a, b) in [
+                    (pt(0.0, 0.0), pt(6000.0, 0.0)),
+                    (pt(6000.0, 0.0), pt(6000.0, 3000.0)),
+                    (pt(6000.0, 3000.0), pt(0.0, 3000.0)),
+                    (pt(0.0, 3000.0), pt(0.0, 0.0)),
+                ] {
+                    tx.inserir(Parede {
+                        ambiente: amb,
+                        nivel: None,
+                        inicio: a,
+                        fim: b,
+                        espessura: 150.0,
+                        altura: 2700.0,
+                        lado_referencia: LadoReferencia::Centro,
+                        material_face_esquerda: None,
+                        material_face_direita: None,
+                        fase: Fase::Existente,
+                        etiquetas: Vec::new(),
+                    });
+                }
+                Ok(nivel)
+            })
+            .unwrap();
+        let mut sessao = Sessao::com_projeto(projeto);
+        assert_eq!(sessao.detectar_comodos_do_nivel(nivel).unwrap(), 1);
+        let comodo = sessao.projeto().comodos().ids().next().unwrap();
+        let parede = sessao.projeto().paredes().ids().next().unwrap();
+        (sessao, nivel, comodo, parede)
+    }
+
+    fn laje(nivel: Id<Nivel>, contorno: Vec<PontoPlanta>) -> DadosDeLaje {
+        DadosDeLaje {
+            nome: "Laje do piso".into(),
+            nivel,
+            contorno,
+            elevacao_topo: 0.0,
+            espessura: 150.0,
+        }
+    }
+
+    fn pilar(nivel: Id<Nivel>) -> DadosDePilar {
+        DadosDePilar {
+            nome: "P1".into(),
+            nivel,
+            perfil: PerfilPilar::Retangular {
+                centro: pt(1000.0, 1000.0),
+                largura: 150.0,
+                profundidade: 300.0,
+                angulo_graus: 0.0,
+            },
+            elevacao_base: 0.0,
+            altura: 2700.0,
+        }
+    }
+
+    fn viga(nivel: Id<Nivel>) -> DadosDeViga {
+        DadosDeViga {
+            nome: "V1".into(),
+            nivel,
+            inicio: pt(0.0, 500.0),
+            fim: pt(6000.0, 500.0),
+            largura: 150.0,
+            altura: 400.0,
+            elevacao_base: 2300.0,
+        }
+    }
+
+    #[test]
+    fn criar_editar_e_remover_laje_com_desfazer() {
+        let (mut sessao, nivel, _, _) = sessao_com_sala();
+        let id = sessao.criar_laje(laje(nivel, quadrado(6000.0))).unwrap();
+        assert!(sessao.projeto().lajes().contem(id));
+        sessao
+            .editar_laje(
+                id,
+                DadosDeLaje {
+                    espessura: 200.0,
+                    ..laje(nivel, quadrado(6000.0))
+                },
+            )
+            .unwrap();
+        assert_eq!(sessao.projeto().lajes().obter(id).unwrap().espessura, 200.0);
+        sessao.remover_laje(id).unwrap();
+        assert!(!sessao.projeto().lajes().contem(id));
+    }
+
+    #[test]
+    fn laje_recusa_contorno_curto_espessura_zero_e_nivel_inexistente() {
+        let (mut sessao, nivel, _, _) = sessao_com_sala();
+        let curto = laje(nivel, vec![pt(0.0, 0.0), pt(1.0, 0.0)]);
+        assert!(sessao.criar_laje(curto).is_err());
+        let fina = DadosDeLaje {
+            espessura: 0.0,
+            ..laje(nivel, quadrado(6000.0))
+        };
+        assert!(sessao.criar_laje(fina).is_err());
+        let sem_nome = DadosDeLaje {
+            nome: "   ".into(),
+            ..laje(nivel, quadrado(6000.0))
+        };
+        assert!(sessao.criar_laje(sem_nome).unwrap_err().contains("nome"));
+        let mut outro = Projeto::novo("Outra");
+        let nivel_de_fora = outro
+            .transacao("n", |tx| {
+                Ok(tx.inserir(Nivel {
+                    nome: "X".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                }))
+            })
+            .unwrap()
+            .0;
+        assert!(
+            sessao
+                .criar_laje(laje(nivel_de_fora, quadrado(6000.0)))
+                .is_err()
+        );
+        assert!(sessao.projeto().lajes().is_empty());
+    }
+
+    #[test]
+    fn criar_pilar_retangular_e_circular_e_recusar_medidas_zero() {
+        let (mut sessao, nivel, _, _) = sessao_com_sala();
+        sessao.criar_pilar(pilar(nivel)).unwrap();
+        let circular = DadosDePilar {
+            perfil: PerfilPilar::Circular {
+                centro: pt(3000.0, 1500.0),
+                raio: 100.0,
+            },
+            ..pilar(nivel)
+        };
+        let id = sessao.criar_pilar(circular).unwrap();
+        assert_eq!(sessao.projeto().pilares().len(), 2);
+        sessao.remover_pilar(id).unwrap();
+        let sem_altura = DadosDePilar {
+            altura: 0.0,
+            ..pilar(nivel)
+        };
+        assert!(sessao.criar_pilar(sem_altura).is_err());
+        let sem_largura = DadosDePilar {
+            perfil: PerfilPilar::Retangular {
+                centro: pt(0.0, 0.0),
+                largura: 0.0,
+                profundidade: 300.0,
+                angulo_graus: 0.0,
+            },
+            ..pilar(nivel)
+        };
+        assert!(sessao.criar_pilar(sem_largura).is_err());
+        assert_eq!(sessao.projeto().pilares().len(), 1);
+    }
+
+    #[test]
+    fn viga_editar_e_recusar_comprimento_zero() {
+        let (mut sessao, nivel, _, _) = sessao_com_sala();
+        let id = sessao.criar_viga(viga(nivel)).unwrap();
+        let mut nova = viga(nivel);
+        nova.fim = pt(4000.0, 500.0);
+        sessao.editar_viga(id, nova).unwrap();
+        assert_eq!(sessao.projeto().vigas().obter(id).unwrap().fim.x, 4000.0);
+        let parada = DadosDeViga {
+            fim: pt(0.0, 500.0),
+            ..viga(nivel)
+        };
+        assert!(
+            sessao
+                .criar_viga(parada)
+                .unwrap_err()
+                .contains("comprimento")
+        );
+        sessao.remover_viga(id).unwrap();
+        assert!(sessao.projeto().vigas().is_empty());
+    }
+
+    #[test]
+    fn ponto_no_piso_do_comodo_e_na_parede_e_altura_a_definir() {
+        let (mut sessao, _, comodo, parede) = sessao_com_sala();
+        let no_piso = DadosDePonto {
+            tipo: TipoDePonto::TomadaMedia,
+            apoio: ApoioDoPonto::Piso {
+                comodo,
+                ponto: pt(500.0, 500.0),
+            },
+            altura: None,
+            circuito: Some("C1".into()),
+            observacao: String::new(),
+        };
+        let id = sessao.criar_ponto(no_piso.clone()).unwrap();
+        assert_eq!(sessao.projeto().pontos().obter(id).unwrap().altura, None);
+        let na_parede = DadosDePonto {
+            tipo: TipoDePonto::Interruptor,
+            apoio: ApoioDoPonto::Parede {
+                parede,
+                posicao: 800.0,
+                lado_referencia: true,
+            },
+            altura: Some(1100.0),
+            circuito: None,
+            observacao: "Ao lado da porta".into(),
+        };
+        sessao.criar_ponto(na_parede).unwrap();
+        assert_eq!(sessao.projeto().pontos().len(), 2);
+        sessao.remover_ponto(id).unwrap();
+        assert_eq!(sessao.projeto().pontos().len(), 1);
+    }
+
+    #[test]
+    fn ponto_fora_do_comodo_e_recusado_pelo_modelo_e_desfeito() {
+        let (mut sessao, _, comodo, _) = sessao_com_sala();
+        let fora = DadosDePonto {
+            tipo: TipoDePonto::LuzDeTeto,
+            apoio: ApoioDoPonto::Piso {
+                comodo,
+                ponto: pt(9000.0, 9000.0),
+            },
+            altura: None,
+            circuito: None,
+            observacao: String::new(),
+        };
+        assert!(sessao.criar_ponto(fora).is_err());
+        assert!(sessao.projeto().pontos().is_empty());
+    }
+}

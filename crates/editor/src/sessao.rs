@@ -98,6 +98,7 @@ pub use importar::{
     deduplicar_recurso_por_geometria,
 };
 pub use obra::{DadosDeForro, DadosDeNivel, DadosDePiso};
+pub use obra_objetos::{DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga};
 use quarentena::PassoSessao;
 pub use quarentena::{
     AchadoDoPainel, ErroQuarentena, ItemBlocoComProblema, LaudoPendente, LuminariaDaCena,
@@ -117,6 +118,7 @@ mod ifc;
 mod importar;
 mod movel;
 mod obra;
+mod obra_objetos;
 mod peca;
 pub(crate) mod quarentena;
 mod tamponamento;
@@ -2015,7 +2017,8 @@ impl Sessao {
                     ReferenciaObjeto::Cobertura { .. }
                     | ReferenciaObjeto::Escada { .. }
                     | ReferenciaObjeto::Piso { .. }
-                    | ReferenciaObjeto::Forro { .. },
+                    | ReferenciaObjeto::Forro { .. }
+                    | ReferenciaObjeto::Ponto { .. },
                     _,
                 ) => {}
             }

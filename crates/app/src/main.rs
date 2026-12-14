@@ -60,6 +60,7 @@ mod modelos_de_canto_teste;
 mod modelos_em_l_teste;
 mod movel_ui;
 mod niveis_ui;
+mod obra_objetos_ui;
 mod obra_ui;
 mod peca_ui;
 mod peso_projeto_ui;

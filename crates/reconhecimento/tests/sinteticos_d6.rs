@@ -520,3 +520,16 @@ fn d6_m8_linha_de_corte_em_parede_ou_ignorada_nao_e_pista() {
         assert!(prop.escadas.is_empty(), "camada {camada} não dá pista");
     }
 }
+
+/// M8 (revisão das reais): a linha de seta no eixo da escada (longitudinal, sobre a corrida, na
+/// camada de escada) é pista. Os DWG reais #6 e #7 têm só essa pista.
+#[test]
+fn d6_m8_seta_no_eixo_da_escada_e_pista() {
+    let mut doc = doc_mm();
+    add_camada(&mut doc, "ESCADA");
+    escada_16_degraus(&mut doc, "ESCADA");
+    add_linha(&mut doc, "ESCADA", (1000.0, 1100.0), (4920.0, 1100.0));
+
+    let prop = reconhecer(&doc, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.escadas.len(), 1, "a seta no eixo é a pista");
+}

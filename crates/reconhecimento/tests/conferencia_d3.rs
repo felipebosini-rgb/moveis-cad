@@ -390,7 +390,11 @@ fn aplicar_em_projeto_com_conteudo_e_desfazer_voltam_o_mesmo_json() {
         .aplicar_no_projeto(&mut projeto)
         .expect("segunda planta");
     historico.registrar(registro);
-    assert_eq!(resumo.escadas_criadas.len(), 1, "a escada entra sobre o conteúdo anterior");
+    assert_eq!(
+        resumo.escadas_criadas.len(),
+        1,
+        "a escada entra sobre o conteúdo anterior"
+    );
     assert_ne!(serde_json::to_string(&projeto).expect("json depois"), antes);
 
     historico.desfazer(&mut projeto).expect("desfazer");

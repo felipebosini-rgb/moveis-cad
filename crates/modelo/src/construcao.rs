@@ -760,7 +760,18 @@ pub struct Laje {
     pub etiquetas: Vec<Id<Etiqueta>>,
 }
 
+/// Espessura mínima de laje, em mm (briefing D4: 80 a 400 mm, limites incluídos).
+pub const ESPESSURA_LAJE_MIN_MM: f64 = 80.0;
+/// Espessura máxima de laje, em mm.
+pub const ESPESSURA_LAJE_MAX_MM: f64 = 400.0;
+
 impl Laje {
+    /// A espessura está em 80 a 400 mm (limites incluídos). Vale na criação; a validação geral
+    /// do projeto só exige espessura positiva, para não recusar um arquivo antigo.
+    pub fn espessura_na_faixa(&self) -> bool {
+        (ESPESSURA_LAJE_MIN_MM..=ESPESSURA_LAJE_MAX_MM).contains(&self.espessura)
+    }
+
     /// Área líquida em planta em mm² (contorno externo menos aberturas internas).
     pub fn area(&self) -> f64 {
         let bruta = area_poligono(&self.contorno);

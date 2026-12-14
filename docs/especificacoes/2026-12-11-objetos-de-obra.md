@@ -10,7 +10,8 @@ Todas as medidas estão em milímetros (`f64`). Todos os objetos carregam `fase:
 - `nivel: Id<Nivel>`: nível de referência (deve existir no projeto).
 - `contorno: Vec<PontoPlanta>`: polígono simples (3 a 5.000 vértices, coordenadas finitas até `1e9` mm).
 - `espessura: f64`: espessura da laje entre `80.0` e `400.0` mm.
-- `topo: f64`: cota da face superior em relação ao piso do nível (`0.0` = laje de piso; `pe_direito` = laje de teto).
+- `elevacao_topo: f64`: cota da face superior em relação ao piso do nível (`0.0` = laje de piso; `pe_direito` = laje de teto). O nome no código é `elevacao_topo` (o arquivo já grava esse nome, então não se renomeia).
+- A faixa de 80 a 400 mm vale na criação (`Tx::inserir_laje`, `ESPESSURA_LAJE_MIN_MM`/`ESPESSURA_LAJE_MAX_MM`). A validação geral do projeto exige só espessura positiva, para não recusar arquivo antigo; laje fora da faixa aparece em `Projeto::lajes_fora_da_faixa()` para o aviso ao abrir (PR 4, A9/M4).
 
 ### `Cobertura` e `Agua`
 - `nivel: Id<Nivel>`: nível de apoio da cobertura (deve existir no projeto).

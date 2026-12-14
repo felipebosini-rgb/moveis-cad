@@ -559,3 +559,28 @@ fn b1_escada_recusada_volta_a_duvida_e_fica_na_lista() {
     assert!(e.devolver_escadas_recusadas_a_duvida().is_empty());
     assert_eq!(e.estado(CategoriaItem::Escada, 0), Some(EstadoItem::Aceito));
 }
+
+/// B4: reclassificar uma camada cancelada para a conta e não muda o perfil nem a conferência.
+#[test]
+fn b4_reclassificar_cancelado_para_a_conta_e_nao_muda_nada() {
+    use std::sync::atomic::AtomicBool;
+    let mut e = casa_com_escada();
+    let perfil_antes = e.perfil.clone();
+    let proposta_antes = e.proposta.clone();
+    let parar = AtomicBool::new(true);
+    assert!(!e.alterar_classe_camada_cancelavel(
+        "CAMADA",
+        reconhecimento::ClasseCamada::Ignorar,
+        &parar
+    ));
+    assert_eq!(e.perfil, perfil_antes);
+    assert_eq!(e.proposta, proposta_antes);
+    // Sem o sinal, a mesma troca vai até o fim e grava a classe nova.
+    let seguir = AtomicBool::new(false);
+    assert!(e.alterar_classe_camada_cancelavel(
+        "CAMADA",
+        reconhecimento::ClasseCamada::Ignorar,
+        &seguir
+    ));
+    assert!(e.perfil.camadas_ignorar.iter().any(|c| c == "CAMADA"));
+}

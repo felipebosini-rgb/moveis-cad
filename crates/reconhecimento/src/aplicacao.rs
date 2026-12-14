@@ -5,6 +5,7 @@
 //! transação desfazível com Ctrl+Z) vive aqui, sem depender de disco nem de interface gráfica.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
 
 use modelo::{
     Abertura, Ambiente, ApoioDoPonto, Camada, CaminhoDaEscada, Comodo, Desenho2D, Documento2D,
@@ -17,11 +18,11 @@ use modelo::{
 
 use crate::normalizacao::normalizar_identificador;
 use crate::perfil::{ClasseCamada, PerfilDeReconhecimento};
-use crate::reconhecer;
 use crate::tipos::{
     Certeza, EscadaProposta, OrigemValor, PavimentoProposto, Proposta, TerrenoProposto,
     TipoApoioProposto,
 };
+use crate::{reconhecer, reconhecer_cancelavel};
 
 /// Nome da camada travada onde o desenho original fica guardado como referência.
 pub const CAMADA_REFERENCIA_DWG: &str = "AX-REF-DWG";
@@ -149,7 +150,16 @@ impl EstadoConferenciaPlanta {
 
     /// Re-executa o reconhecimento com o perfil atual (por exemplo, após reclassificar camadas).
     pub fn reprocessar(&mut self) {
-        self.proposta = reconhecer(&self.documento, &self.perfil);
+        self.reprocessar_cancelavel(&AtomicBool::new(false));
+    }
+
+    /// Como [`Self::reprocessar`], mas para quando `cancelado` está marcado (B4). Devolve `false`
+    /// nesse caso, e a proposta e os estados ficam como estavam.
+    fn reprocessar_cancelavel(&mut self, cancelado: &AtomicBool) -> bool {
+        let Some(proposta) = reconhecer_cancelavel(&self.documento, &self.perfil, cancelado) else {
+            return false;
+        };
+        self.proposta = proposta;
         let e = estados_da_proposta(&self.proposta);
         self.estado_paredes = e.paredes;
         self.estado_aberturas = e.aberturas;
@@ -157,6 +167,7 @@ impl EstadoConferenciaPlanta {
         self.estado_escadas = e.escadas;
         self.estado_pontos = e.pontos;
         self.estado_pavimentos = e.pavimentos;
+        true
     }
 
     /// Lista as camadas presentes no desenho com sua contagem de entidades e classe atual no perfil.
@@ -185,24 +196,33 @@ impl EstadoConferenciaPlanta {
 
     /// Reclassifica `camada` para `nova_classe` no perfil em uso e re-executa o reconhecimento.
     pub fn alterar_classe_camada(&mut self, camada: &str, nova_classe: ClasseCamada) {
-        let norm = normalizar_identificador(camada);
-        let remover_de = |lista: &mut Vec<String>| {
-            lista.retain(|p| normalizar_identificador(p) != norm);
+        self.alterar_classe_camada_cancelavel(camada, nova_classe, &AtomicBool::new(false));
+    }
+
+    /// B4: como [`Self::alterar_classe_camada`], mas a conta para quando `cancelado` está marcado.
+    /// Devolve `false` nesse caso: o perfil e a conferência ficam como estavam (a tela trabalha
+    /// numa cópia, então o cancelamento só descarta essa cópia).
+    pub fn alterar_classe_camada_cancelavel(
+        &mut self,
+        camada: &str,
+        nova_classe: ClasseCamada,
+        cancelado: &AtomicBool,
+    ) -> bool {
+        let mut perfil = self.perfil.clone();
+        reclassificar_no_perfil(&mut perfil, camada, nova_classe);
+        let Some(proposta) = reconhecer_cancelavel(&self.documento, &perfil, cancelado) else {
+            return false;
         };
-        remover_de(&mut self.perfil.camadas_parede);
-        remover_de(&mut self.perfil.camadas_porta);
-        remover_de(&mut self.perfil.camadas_janela);
-        remover_de(&mut self.perfil.camadas_ignorar);
-
-        match nova_classe {
-            ClasseCamada::Parede => self.perfil.camadas_parede.push(camada.to_string()),
-            ClasseCamada::Porta => self.perfil.camadas_porta.push(camada.to_string()),
-            ClasseCamada::Janela => self.perfil.camadas_janela.push(camada.to_string()),
-            ClasseCamada::Ignorar => self.perfil.camadas_ignorar.push(camada.to_string()),
-            ClasseCamada::Desconhecida => {}
-        }
-
-        self.reprocessar();
+        self.perfil = perfil;
+        self.proposta = proposta;
+        let e = estados_da_proposta(&self.proposta);
+        self.estado_paredes = e.paredes;
+        self.estado_aberturas = e.aberturas;
+        self.estado_comodos = e.comodos;
+        self.estado_escadas = e.escadas;
+        self.estado_pontos = e.pontos;
+        self.estado_pavimentos = e.pavimentos;
+        true
     }
 
     /// Marca todas as dúvidas pendentes como aceitas.
@@ -989,6 +1009,30 @@ impl EstadoConferenciaPlanta {
             },
             registro,
         ))
+    }
+}
+
+/// Tira `camada` de todas as listas de classe do perfil e a põe na lista de `nova_classe`.
+fn reclassificar_no_perfil(
+    perfil: &mut PerfilDeReconhecimento,
+    camada: &str,
+    nova_classe: ClasseCamada,
+) {
+    let norm = normalizar_identificador(camada);
+    let remover_de = |lista: &mut Vec<String>| {
+        lista.retain(|p| normalizar_identificador(p) != norm);
+    };
+    remover_de(&mut perfil.camadas_parede);
+    remover_de(&mut perfil.camadas_porta);
+    remover_de(&mut perfil.camadas_janela);
+    remover_de(&mut perfil.camadas_ignorar);
+
+    match nova_classe {
+        ClasseCamada::Parede => perfil.camadas_parede.push(camada.to_string()),
+        ClasseCamada::Porta => perfil.camadas_porta.push(camada.to_string()),
+        ClasseCamada::Janela => perfil.camadas_janela.push(camada.to_string()),
+        ClasseCamada::Ignorar => perfil.camadas_ignorar.push(camada.to_string()),
+        ClasseCamada::Desconhecida => {}
     }
 }
 

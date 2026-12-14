@@ -44,6 +44,30 @@ pub struct EstadoPlantaDwg {
 }
 
 impl EstadoPlantaDwg {
+    /// Cancelar (B4): no reprocessamento de uma conferência aberta, solta só a conta (ela para
+    /// no próximo ponto de parada) e mantém a conferência de antes. Na leitura e no
+    /// reconhecimento de um arquivo novo, fecha a tela. Devolve `true` se a tela fechou.
+    fn cancelar_o_trabalho(&mut self) -> bool {
+        let reprocessando = self
+            .trabalho
+            .as_ref()
+            .is_some_and(|t| matches!(t.destino, Destino::Reclassificada));
+        if reprocessando && self.tela.is_some() {
+            // Soltar o trabalho marca o cancelamento: a conta para e o resultado é descartado.
+            self.trabalho = None;
+            if let Some(tela) = self.tela.as_mut() {
+                tela.mensagem =
+                    "Reprocessamento cancelado: a conferência anterior foi mantida.".into();
+            }
+            return false;
+        }
+        self.leitura = None;
+        // Soltar o trabalho marca o cancelamento: o resultado que ainda chegar é descartado.
+        self.trabalho = None;
+        self.tela = None;
+        true
+    }
+
     pub fn ocupado(&self) -> bool {
         self.leitura.is_some() || self.trabalho.is_some() || self.tela.is_some()
     }
@@ -93,11 +117,21 @@ fn iniciar_trabalho(
     destino: Destino,
     conta: impl FnOnce() -> ResultadoTrabalho + Send + 'static,
 ) -> Trabalho {
+    iniciar_trabalho_cancelavel(nome, descricao, destino, move |_| conta())
+}
+
+/// Como [`iniciar_trabalho`], mas a conta recebe o sinal de cancelamento para parar no meio (B4).
+fn iniciar_trabalho_cancelavel(
+    nome: String,
+    descricao: &'static str,
+    destino: Destino,
+    conta: impl FnOnce(Arc<AtomicBool>) -> ResultadoTrabalho + Send + 'static,
+) -> Trabalho {
     let (tx, rx) = mpsc::channel();
     let cancelado = Arc::new(AtomicBool::new(false));
     let marca = Arc::clone(&cancelado);
     std::thread::spawn(move || {
-        let resultado = protegido(conta).and_then(|r| r);
+        let resultado = protegido(|| conta(Arc::clone(&marca))).and_then(|r| r);
         if !marca.load(Ordering::Relaxed) {
             let _ = tx.send(resultado);
         }
@@ -260,13 +294,16 @@ pub fn alterar_classe_camada(app: &Janela, e: &mut Estado, camada: &str, classe_
         let mut nova = tela.conferencia.clone();
         let camada = camada.to_string();
         let nome = tela.nome_arquivo.clone();
-        e.planta_dwg.trabalho = Some(iniciar_trabalho(
+        e.planta_dwg.trabalho = Some(iniciar_trabalho_cancelavel(
             nome,
             "Reprocessando",
             Destino::Reclassificada,
-            move || {
-                nova.alterar_classe_camada(&camada, classe);
-                Ok(nova)
+            move |cancelado| {
+                if nova.alterar_classe_camada_cancelavel(&camada, classe, &cancelado) {
+                    Ok(nova)
+                } else {
+                    Err("reprocessamento cancelado".to_string())
+                }
             },
         ));
     }
@@ -390,10 +427,7 @@ pub fn aplicar(app: &Janela, e: &mut Estado) {
 
 /// Fecha a tela ou cancela a leitura em segundo plano sem alterar o projeto.
 pub fn cancelar(app: &Janela, e: &mut Estado) {
-    e.planta_dwg.leitura = None;
-    // Soltar o trabalho marca o cancelamento: o resultado que ainda chegar é descartado.
-    e.planta_dwg.trabalho = None;
-    e.planta_dwg.tela = None;
+    e.planta_dwg.cancelar_o_trabalho();
     espelhar(app, e);
     redesenhar(app, e);
 }
@@ -1184,6 +1218,60 @@ mod testes {
         drop(t);
         assert!(cancelado.load(Ordering::Relaxed));
         let _ = portao.send(());
+    }
+
+    /// B4: Cancelar no reprocessamento para a conta e mantém a conferência de antes.
+    #[test]
+    fn cancelar_o_reprocessamento_para_a_conta_e_mantem_a_conferencia() {
+        use super::{EstadoConferenciaPlanta, EstadoPlantaDwg, TelaPlantaAberta};
+        use modelo::Documento2D;
+        use reconhecimento::PerfilDeReconhecimento;
+        let mut planta = EstadoPlantaDwg {
+            tela: Some(TelaPlantaAberta {
+                nome_arquivo: "planta.dwg".into(),
+                conferencia: EstadoConferenciaPlanta::novo(
+                    Documento2D::novo(),
+                    PerfilDeReconhecimento::padrao(),
+                    "Teste",
+                ),
+                mensagem: String::new(),
+                aguardando_confirmacao_duvidas: false,
+                selecionado: None,
+            }),
+            ..EstadoPlantaDwg::default()
+        };
+        let trabalho = super::iniciar_trabalho_cancelavel(
+            "planta.dwg".into(),
+            "Reprocessando",
+            Destino::Reclassificada,
+            |cancelado| {
+                while !cancelado.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err("parou".to_string())
+            },
+        );
+        let parou = std::sync::Arc::clone(&trabalho.cancelado);
+        planta.trabalho = Some(trabalho);
+
+        assert!(!planta.cancelar_o_trabalho(), "a tela fica");
+        assert!(planta.tela.is_some(), "a conferência anterior segue");
+        assert!(planta.trabalho.is_none());
+        assert!(
+            parou.load(Ordering::Relaxed),
+            "a conta recebe o sinal para parar"
+        );
+    }
+
+    /// B4: Cancelar na leitura (sem conferência ainda) fecha a tela e não deixa trabalho.
+    #[test]
+    fn cancelar_a_leitura_fecha_a_tela() {
+        let mut planta = super::EstadoPlantaDwg::default();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        planta.leitura = Some(("planta.dwg".into(), rx));
+        assert!(planta.cancelar_o_trabalho());
+        assert!(planta.leitura.is_none());
+        assert!(!planta.ocupado());
     }
 
     #[test]

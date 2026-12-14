@@ -1280,3 +1280,58 @@ fn r1_arco_fica_com_o_vao_mais_perto_nao_com_o_primeiro_da_ordem() {
     assert_eq!(estreito.tipo, TipoAbertura::Porta);
     assert_eq!(largo.tipo, TipoAbertura::Vao);
 }
+
+/// Cota alinhada (DIMALIGNED): a medida é tomada na reta entre as pontas de definição, que é a
+/// direção da cota. Não tem grupo 50 (rotação), então a rotação fica em 0.
+fn cota_alinhada_em(x1: f64, y1: f64, x2: f64, y2: f64, medida: f64, texto: &str) -> Entidade2D {
+    Entidade2D::com_propriedades(
+        Forma2D::Cota(modelo::Cota {
+            tipo: modelo::TipoCota::Alinhada,
+            ponto13: Vetor3D::novo(x1, y1, 0.0),
+            ponto14: Vetor3D::novo(x2, y2, 0.0),
+            medida,
+            rotacao: 0.0,
+            texto: texto.to_string(),
+            ..modelo::Cota::default()
+        }),
+        props("COTAS"),
+    )
+}
+
+/// R3: cota alinhada vertical e correta (3000 entre as faces de uma parede vertical de 3000) não
+/// diverge. Antes era medida em x (rotação 0), dava 0 e marcava a parede.
+#[test]
+fn r3_cota_alinhada_vertical_correta_nao_diverge() {
+    let mut d = doc(4);
+    parede_v(&mut d, 0.0, 0.0, 3000.0, 150.0);
+    d.modelo
+        .push(cota_alinhada_em(-75.0, 0.0, -75.0, 3000.0, 3000.0, ""));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.resumo_cotas.divergentes, 0, "{:?}", prop.resumo_cotas);
+    assert_eq!(prop.resumo_cotas.bateram, 1, "{:?}", prop.resumo_cotas);
+    assert!(!prop.paredes.iter().any(|p| {
+        p.motivos
+            .contains(&reconhecimento::CodigoDeMotivo::CotaDoDwgDiferente)
+    }));
+}
+
+/// R3: cota alinhada inclinada (45°) com o texto certo ("3000") não vira "texto falso". Antes a
+/// medida saía na direção x, e o texto certo não batia com ela.
+#[test]
+fn r3_cota_alinhada_inclinada_com_texto_correto_nao_e_texto_falso() {
+    let mut d = doc(4);
+    let (c, s) = (
+        std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    );
+    let l = 3000.0;
+    let (nx, ny) = (-s * 75.0, c * 75.0);
+    d.modelo
+        .push(linha("ALVENARIA", nx, ny, l * c + nx, l * s + ny));
+    d.modelo
+        .push(linha("ALVENARIA", -nx, -ny, l * c - nx, l * s - ny));
+    d.modelo
+        .push(cota_alinhada_em(0.0, 0.0, l * c, l * s, 3000.0, "3000"));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.resumo_cotas.texto_falso, 0, "{:?}", prop.resumo_cotas);
+}

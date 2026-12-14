@@ -912,11 +912,17 @@ impl<'a> ContextoExtracao<'a> {
                     }
                     let medida_mm = c.medida * tf.escala_media();
                     // A direção da cota passa pela mesma transformação dos pontos (bloco girado).
-                    let rad = c.rotacao.to_radians();
-                    let (ux, uy) = (rad.cos(), rad.sin());
-                    let rotacao_graus = (tf.c * ux + tf.d * uy)
-                        .atan2(tf.a * ux + tf.b * uy)
-                        .to_degrees();
+                    // Linear: a direção é a rotação do grupo 50, transformada pelo bloco. Alinhada não
+                    // tem grupo 50 (rotação fica 0): a direção da cota é a reta entre as pontas.
+                    let rotacao_graus = if c.tipo == TipoCota::Alinhada {
+                        (p14.y - p13.y).atan2(p14.x - p13.x).to_degrees()
+                    } else {
+                        let rad = c.rotacao.to_radians();
+                        let (ux, uy) = (rad.cos(), rad.sin());
+                        (tf.c * ux + tf.d * uy)
+                            .atan2(tf.a * ux + tf.b * uy)
+                            .to_degrees()
+                    };
                     self.cotas.push(CotaExtraida {
                         ponto13: p13,
                         ponto14: p14,

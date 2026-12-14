@@ -19,8 +19,12 @@ const RAIO_PORTA_MAX_MM: f64 = 1200.0;
 const VARREDURA_PORTA_MIN_GRAUS: f64 = 80.0;
 const VARREDURA_PORTA_MAX_GRAUS: f64 = 100.0;
 const DIST_TEXTO_ABERTURA_MM: f64 = 1500.0;
-/// ABE-02: o centro do arco fica a até 30 mm de uma ponta do vão.
-const TOL_CENTRO_ARCO_MM: f64 = 30.0;
+/// ABE-02: o centro do arco fica a até `espessura + 180` mm de uma ponta do vão, medido nas faces.
+/// Desvio deliberado da especificação, que pedia 30 mm: nos DWG reais a dobradiça fica recuada do
+/// canto da face de 56 a 242 mm, e com 30 mm nenhuma porta era reconhecida. Decisão do dono do
+/// produto (vale o que acerta nos reais). Nos 7 reais, nenhum arco de porta cai entre 242 e 400 mm,
+/// então o valor exato dentro dessa faixa não muda o resultado.
+const RECUO_CENTRO_ARCO_MM: f64 = 180.0;
 /// ABE-02: a folha (raio, ou soma dos raios em duas folhas) difere da largura do vão em até 60 mm.
 const TOL_FOLHA_VAO_MM: f64 = 60.0;
 /// ABE-06: tolerância, em mm, entre a largura escrita e a medida do vão.
@@ -308,7 +312,7 @@ fn classificar_vao(
         let d_esq = distancia_centro_a_ponta(a.centro, ponta_esq, (nx, ny), meia_espessura);
         let d_dir = distancia_centro_a_ponta(a.centro, ponta_dir, (nx, ny), meia_espessura);
         let d = d_esq.min(d_dir);
-        if d <= TOL_CENTRO_ARCO_MM {
+        if d <= parede.espessura + RECUO_CENTRO_ARCO_MM {
             arcos_cand.push((d, idx));
         }
     }

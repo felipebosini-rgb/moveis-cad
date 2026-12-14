@@ -664,17 +664,33 @@ fn m2_colineares_de_espessuras_diferentes_nao_viram_media() {
     );
 }
 
-/// M3: o centro do arco da porta tem de estar a até 30 mm de uma ponta do vão, e não a até
-/// espessura/2 + 180 mm.
+/// R1: a dobradiça fica recuada do canto da face (o centro do arco a 55,9 mm, como nos DWG reais:
+/// vão 780, folha 741, centro 39 mm ao longo da parede e 40 mm para dentro). Antes era Vão.
 #[test]
-fn m3_centro_do_arco_a_mais_de_30_mm_da_ponta_nao_e_porta() {
+fn r1_porta_com_dobradica_recuada_nas_faces_e_porta() {
+    use modelo::TipoAbertura;
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1780.0, 3000.0, 0.0, 150.0);
+    d.modelo
+        .push(arco("PORTAS", 1039.0, 35.0, 741.0, 0.0, 90.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.aberturas.len(), 1);
+    assert_eq!(prop.aberturas[0].tipo, TipoAbertura::Porta);
+    assert!(prop.aberturas[0].sentido.is_some());
+}
+
+/// R1: a tolerância é finita. Centro a 400 mm do canto da face (acima de espessura + 180) não é
+/// dobradiça desta porta.
+#[test]
+fn r1_centro_do_arco_a_400_mm_do_canto_nao_e_porta() {
     use modelo::TipoAbertura;
     let mut d = doc(4);
     parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
     parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
-    // Centro a 60 mm da ponta do vão (x = 1000).
+    // Centro a 400 mm da ponta do vão (x = 1000), na face.
     d.modelo
-        .push(arco("PORTAS", 1060.0, 75.0, 800.0, 0.0, 90.0));
+        .push(arco("PORTAS", 1400.0, 75.0, 800.0, 0.0, 90.0));
     let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
     assert_eq!(prop.aberturas.len(), 1);
     assert_ne!(prop.aberturas[0].tipo, TipoAbertura::Porta);

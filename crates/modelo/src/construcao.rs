@@ -14,7 +14,7 @@ use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::Etiqueta;
 use crate::catalogo::Material;
 use crate::comodo_de_paredes::detectar_contornos_de_paredes;
-use crate::geometria::{PontoPlanta, area_poligono, perimetro_poligono};
+use crate::geometria::{PontoPlanta, area_com_sinal, area_poligono, perimetro_poligono};
 use crate::id::Id;
 use crate::projeto::{Projeto, VistaProjeto};
 
@@ -195,7 +195,9 @@ impl Cobertura {
         if comprimento <= 1e-9 {
             return None;
         }
-        let sentido = if area_poligono(&self.contorno) >= 0.0 {
+        // Área com sinal: positiva no anti-horário. (`area_poligono` é em valor absoluto e não
+        // serve para saber o sentido.)
+        let sentido = if area_com_sinal(&self.contorno) >= 0.0 {
             1.0
         } else {
             -1.0

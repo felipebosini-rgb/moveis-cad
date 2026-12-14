@@ -92,3 +92,49 @@ fn a4_duas_aguas_opostas_mantem_a_cumeeira_no_meio_do_vao() {
     );
     assert!((cob.altura_cumeeira() - 900.0).abs() < 1e-6);
 }
+
+/// R1 (revisão do PR 130): o sentido em que o contorno foi desenhado não muda a cobertura. Um
+/// contorno horário (o mesmo retângulo ao contrário) tem de dar as mesmas alturas e as mesmas
+/// regiões que o anti-horário, com 2, 3 e 4 águas.
+#[test]
+fn r1_contorno_horario_da_as_mesmas_alturas_que_o_anti_horario() {
+    let anti = retangulo(10_000.0, 6_000.0);
+    let mut horario = anti.clone();
+    horario.reverse();
+    // (águas, altura esperada): 4 águas, 3 águas (a de testa incluída) e 2 águas opostas.
+    let casos: [(Vec<usize>, f64); 3] = [
+        (vec![0, 1, 2, 3], 900.0),
+        (vec![0, 1, 2], 900.0),
+        (vec![0, 2], 900.0),
+    ];
+    for (arestas, esperado) in casos {
+        let aguas = || {
+            arestas
+                .iter()
+                .map(|&i| Agua {
+                    aresta_baixa: (i, (i + 1) % 4),
+                    caimento: Some(30.0),
+                })
+                .collect::<Vec<_>>()
+        };
+        let c_anti = cobertura(anti.clone(), aguas());
+        let c_hor = cobertura(horario.clone(), aguas());
+        for i in 0..arestas.len() {
+            let h_anti = c_anti.altura_da_agua(i).unwrap();
+            let h_hor = c_hor.altura_da_agua(i).unwrap();
+            assert!(
+                (h_anti - esperado).abs() < 1e-6 && (h_hor - esperado).abs() < 1e-6,
+                "{} águas, água {i}: anti-horário {h_anti}, horário {h_hor} (esperado {esperado})",
+                arestas.len()
+            );
+            let area_hor = area_poligono(&c_hor.regiao_da_agua(i).unwrap());
+            let area_anti = area_poligono(&c_anti.regiao_da_agua(i).unwrap());
+            assert!(
+                (area_hor - area_anti).abs() < 1.0,
+                "{} águas, água {i}: região horária {area_hor} mm2 x anti-horária {area_anti} mm2",
+                arestas.len()
+            );
+        }
+        assert!((c_hor.altura_cumeeira() - c_anti.altura_cumeeira()).abs() < 1e-6);
+    }
+}

@@ -2,7 +2,7 @@
 
 use modelo::{
     ApoioDoPonto, CaminhoDaEscada, Cobertura, Escada, Ponto, PontoPlanta, Projeto, TipoDeEscada,
-    Transformacao, area_poligono,
+    Transformacao, area_com_sinal,
 };
 
 use crate::cena::{Aparencia, CenaVista, MalhaMundo, PapelIa, ReferenciaObjeto, TipoIa};
@@ -273,7 +273,7 @@ fn malha_da_cobertura(
         };
         // Triângulos anti-horários (normal para cima na face de cima), qualquer que seja o sentido
         // em que o contorno foi desenhado.
-        if area_poligono(&regiao) < 0.0 {
+        if area_com_sinal(&regiao) < 0.0 {
             regiao.reverse();
         }
         // Normal da aresta de beiral apontando para dentro (direção do centroide).
@@ -827,6 +827,31 @@ mod testes_cobertura {
             }
         }
         assert!(vistos > 0, "nenhuma face de cima foi gerada");
+    }
+
+    /// R1 (revisão do PR 130): o telhado de 4 águas desenhado no sentido horário tem a mesma
+    /// cumeeira de 900 mm que o anti-horário, e nenhuma água sobe fora dela.
+    #[test]
+    fn r1_quatro_aguas_horario_tem_a_mesma_cumeeira() {
+        let mut horario = retangulo(10_000.0, 6_000.0);
+        horario.reverse();
+        let aguas = (0..4)
+            .map(|i| Agua {
+                aresta_baixa: (i, (i + 1) % 4),
+                caimento: Some(30.0),
+            })
+            .collect();
+        let cob = cobertura(horario, aguas);
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let zmax = (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .map(|v| v[2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (zmax - (900.0 + ESPESSURA_TELHADO_MM)).abs() < 1e-6,
+            "topo do telhado horário em {zmax} mm (esperado {})",
+            900.0 + ESPESSURA_TELHADO_MM
+        );
     }
 }
 

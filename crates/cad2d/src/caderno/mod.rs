@@ -1598,30 +1598,31 @@ fn caixa_do_desenho(doc: &Documento2D) -> Option<[f64; 4]> {
     c[0].is_finite().then_some(c)
 }
 
-/// Caixa do desenho gerado de cada vista planejada, medida numa cópia do projeto com as vistas
-/// inseridas com os ids `ids` (o projeto de quem chama não muda).
+/// Caixa do desenho gerado de cada vista planejada, medida numa cópia do projeto (o projeto de
+/// quem chama não muda). As vistas entram na cópia com ids novos: a medição não depende do id, e
+/// assim não colide com as vistas automáticas que ainda existem na cópia e saem na regeneração
+/// (R2: o B8 reaproveita os ids delas na aplicação, não na medição). Falha da medição sobe como
+/// erro, não vira "sem caixa".
 fn caixas_das_vistas_planejadas(
     projeto: &Projeto,
     plano: &PlanoDoCaderno,
-    ids: &[Id<DefinicaoDeVista>],
-) -> Vec<Option<[f64; 4]>> {
+) -> Result<Vec<Option<[f64; 4]>>, modelo::Erro> {
+    let ids_medida: Vec<Id<DefinicaoDeVista>> = plano.vistas.iter().map(|_| Id::novo()).collect();
     let mut copia = projeto.clone();
-    let inseriu = copia.transacao("medir vistas do caderno", |tx| {
-        for (id, vp) in ids.iter().zip(&plano.vistas) {
+    copia.transacao("medir vistas do caderno", |tx| {
+        for (id, vp) in ids_medida.iter().zip(&plano.vistas) {
             tx.inserir_com_id(*id, vp.definicao.clone())?;
         }
         Ok(())
-    });
-    if inseriu.is_err() {
-        return vec![None; ids.len()];
-    }
-    ids.iter()
+    })?;
+    Ok(ids_medida
+        .iter()
         .map(|id| {
             caixa_do_desenho(
                 &gerar_documentos_da_vista(&copia, *id, LimitesDaVista::default()).gerada,
             )
         })
-        .collect()
+        .collect())
 }
 
 /// Centro (mm do modelo) e denominador da janela que mostra a caixa inteira do desenho: o menor
@@ -1883,7 +1884,7 @@ pub fn aplicar_com_registro(
             }
         })
         .collect();
-    let caixas = caixas_das_vistas_planejadas(projeto, plano, &ids_vistas);
+    let caixas = caixas_das_vistas_planejadas(projeto, plano)?;
     let mut enquadramentos: Vec<Option<((f64, f64), u32)>> = vec![None; plano.vistas.len()];
     for pp in &plano.pranchas {
         for celula in celulas_da_prancha(pp) {

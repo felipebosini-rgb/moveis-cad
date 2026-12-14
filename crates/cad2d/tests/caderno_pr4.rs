@@ -106,6 +106,21 @@ fn a1_janela_de_cada_vista_enquadra_o_desenho_inteiro() {
     assert!(problemas.is_empty(), "{problemas:#?}");
 }
 
+/// R2 (revisão do PR 130): o A1 vale também na regeneração. Na segunda geração as vistas
+/// automáticas que saem ainda existem quando as vistas planejadas são medidas (B8 reaproveita os
+/// ids delas), e a medição não pode falhar com IdRepetido nem cair no centro da planta.
+#[test]
+fn r2_segunda_geracao_tambem_enquadra_o_desenho() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let op = OpcoesDoCaderno::default();
+    let plano = gerar(&casa.projeto, &op);
+    aplicar(&mut casa.projeto, &plano).expect("primeira geração");
+    let plano = gerar(&casa.projeto, &op);
+    let res = aplicar(&mut casa.projeto, &plano).expect("segunda geração");
+    let problemas = janelas_que_nao_enquadram(&casa.projeto, &res.pranchas_criadas);
+    assert!(problemas.is_empty(), "{problemas:#?}");
+}
+
 /// A1: o mesmo vale para um projeto longe da origem (coordenadas de DWG): uma casa de 8 x 6 m
 /// com um pavimento, toda deslocada em (+400 m, -250 m).
 #[test]

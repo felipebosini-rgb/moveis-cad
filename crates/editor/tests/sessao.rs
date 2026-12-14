@@ -684,3 +684,35 @@ fn corte_3d_liga_desliga_e_guarda_a_cota_digitada() {
     assert!(!s.definir_altura_corte_3d(f64::NAN));
     assert_eq!(s.altura_corte_3d(), 900.0);
 }
+
+#[test]
+fn alca_do_corte_arrasta_o_plano_e_volta_ao_mesmo_lugar() {
+    let mut s = sessao();
+    let _ = uma_chapa(&mut s);
+    s.enquadrar_tudo();
+    s.alternar_corte_3d();
+    let p0 = s.corte_3d().unwrap().ponto()[2];
+    let (ax, ay) = s.alca_do_corte_px().expect("a alça aparece na tela");
+    // Longe da alça não pega.
+    assert!(!s.iniciar_arrasto_alca_corte((ax + 200.0, ay + 200.0)));
+    assert!(s.iniciar_arrasto_alca_corte((ax, ay)));
+    assert!(s.arrastando_alca_corte());
+    assert!(s.atualizar_arrasto_alca_corte((ax, ay + 60.0)));
+    let p1 = s.corte_3d().unwrap().ponto()[2];
+    assert!((p1 - p0).abs() > 1.0, "o plano andou: {p0} -> {p1}");
+    // Voltar ao ponto inicial devolve a cota inicial (o arrasto é relativo ao começo).
+    assert!(s.atualizar_arrasto_alca_corte((ax, ay)));
+    assert!((s.corte_3d().unwrap().ponto()[2] - p0).abs() < 1e-6);
+    s.encerrar_arrasto_alca_corte();
+    assert!(!s.arrastando_alca_corte());
+}
+
+#[test]
+fn inverter_corte_troca_o_lado_que_fica() {
+    let mut s = sessao();
+    s.alternar_corte_3d();
+    let antes = s.corte_3d().unwrap().normal();
+    s.inverter_corte_3d();
+    let depois = s.corte_3d().unwrap().normal();
+    assert_eq!(depois, [-antes[0], -antes[1], -antes[2]]);
+}

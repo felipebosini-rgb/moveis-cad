@@ -664,11 +664,11 @@ fn m3_duas_folhas_guardam_o_sentido_da_folha_maior() {
     assert!(prop.aberturas[0].sentido.is_some());
 }
 
-/// M4 (PAR-00/PAR-01): com camada Parede no desenho, as linhas de camada Desconhecida não somem:
-/// um par de faces na mesma camada Desconhecida vira parede (Duvida), e um par misto (uma face em
-/// Parede, outra em Desconhecida) não vira parede.
+/// M4 revisto (desvio deliberado do PAR-01, ver o commit): com camada Parede no desenho, linhas
+/// de camada Desconhecida não são candidatas. Nem um par de faces na mesma camada Desconhecida,
+/// nem um par misto (uma face em Parede, outra em Desconhecida) viram parede.
 #[test]
-fn m4_desconhecida_nao_some_e_par_misto_nao_vira_parede() {
+fn m4_com_camada_parede_desconhecida_nao_vira_parede() {
     let mut d = doc(4);
     // Parede em camada Parede, em y = 0.
     parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
@@ -683,22 +683,39 @@ fn m4_desconhecida_nao_some_e_par_misto_nao_vira_parede() {
     d.modelo
         .push(linha("SOLTA", 5000.0, 5925.0, 6000.0, 5925.0));
     let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
-    let soltas: Vec<_> = prop
-        .paredes
-        .iter()
-        .filter(|p| (p.inicio.y - 3000.0).abs() < 1.0)
-        .collect();
-    assert_eq!(
-        soltas.len(),
-        1,
-        "só o par da camada Desconhecida vira parede"
-    );
-    assert_eq!(soltas[0].certeza, reconhecimento::Certeza::Duvida);
     assert!(
         prop.paredes
             .iter()
-            .all(|p| (p.inicio.y - 6000.0).abs() > 1.0)
+            .all(|p| p.inicio.y.abs() < 1.0 && p.fim.y.abs() < 1.0),
+        "só a parede da camada Parede (y = 0) é reconhecida"
     );
+    assert_eq!(prop.paredes.len(), 1);
+}
+
+/// M4 revisto: sem nenhuma camada Parede no desenho (caso em que o PAR-01 com Desconhecida
+/// vale), o par de faces na mesma camada Desconhecida vira parede (Duvida), e o par de camadas
+/// Desconhecida diferentes não pareia.
+#[test]
+fn m4_sem_camada_parede_so_par_da_mesma_camada_desconhecida() {
+    let mut d = doc(4);
+    // Par na mesma camada Desconhecida, em y = 3000.
+    d.modelo
+        .push(linha("SOLTA", 5000.0, 3075.0, 6000.0, 3075.0));
+    d.modelo
+        .push(linha("SOLTA", 5000.0, 2925.0, 6000.0, 2925.0));
+    // Par de camadas Desconhecidas diferentes, em y = 6000.
+    d.modelo
+        .push(linha("SOLTA", 5000.0, 6075.0, 6000.0, 6075.0));
+    d.modelo
+        .push(linha("OUTRA", 5000.0, 5925.0, 6000.0, 5925.0));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(
+        prop.paredes.len(),
+        1,
+        "só o par da mesma camada vira parede"
+    );
+    assert!((prop.paredes[0].inicio.y - 3000.0).abs() < 1.0);
+    assert_eq!(prop.paredes[0].certeza, reconhecimento::Certeza::Duvida);
 }
 
 /// Par de arcos concêntricos (raios 1000 e 1200 mm, centro (0,0)) na camada dada.

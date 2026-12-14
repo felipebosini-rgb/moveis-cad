@@ -67,26 +67,29 @@ pub fn reconhecer_paredes(
 ) -> ResultadoParedes {
     let mut avisos = Vec::new();
 
-    // PAR-00: com alguma camada Parede no desenho, os candidatos são as camadas Parede e as
-    // Desconhecida (que só pareiam com Desconhecida, PAR-01). Sem nenhuma camada Parede, as regras
-    // rodam em todas as camadas não ignoradas, e tudo sai como dúvida.
-    let sem_camada_de_parede = !desenho
-        .segmentos
-        .iter()
-        .any(|s| s.classe == ClasseCamada::Parede);
-    let indices_cand: Vec<usize> = desenho
+    // PAR-00: escolhe segmentos da classe Parede; se não houver nenhum, usa Desconhecida (tudo
+    // sai como dúvida). Com camada Parede no desenho, linhas Desconhecida não são candidatas: é
+    // desvio deliberado do PAR-01 (ver o commit do M4 revisto), porque nos DWG reais elas
+    // inflavam as paredes (3366 onde antes havia 54 em um desenho). O pareamento misto e o de
+    // Desconhecida da especificação ficam só para o caso sem camada Parede.
+    let mut indices_cand: Vec<usize> = desenho
         .segmentos
         .iter()
         .enumerate()
-        .filter(|(_, s)| {
-            if sem_camada_de_parede {
-                s.classe != ClasseCamada::Ignorar
-            } else {
-                matches!(s.classe, ClasseCamada::Parede | ClasseCamada::Desconhecida)
-            }
-        })
+        .filter(|(_, s)| s.classe == ClasseCamada::Parede)
         .map(|(i, _)| i)
         .collect();
+
+    let sem_camada_de_parede = indices_cand.is_empty();
+    if sem_camada_de_parede {
+        indices_cand = desenho
+            .segmentos
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.classe == ClasseCamada::Desconhecida)
+            .map(|(i, _)| i)
+            .collect();
+    }
 
     // PAR-08: arcos concêntricos (parede curva não suportada)
     let curvas = detectar_arcos_concentricos(&desenho.arcos, perfil);

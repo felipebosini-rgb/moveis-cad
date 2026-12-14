@@ -18,6 +18,12 @@ use crate::tipos::{
 };
 
 const TOL_VERTICE_MM: f64 = 25.0;
+/// N5: até onde a ponta de uma parede que cai dentro de outra (pilar, parede grossa) é estendida até
+/// encontrar uma terceira parede. Nos reais, a ponta do painel de 80 mm fica 90 mm antes do eixo da
+/// parede de baixo, dentro do pilar de 350 mm.
+const ALCANCE_PONTA_L_MM: f64 = 120.0;
+/// Folga além da ponta da outra parede em que o encontro ainda conta (a junta do #6 cai a 25 mm).
+const FOLGA_JUNTA_L_MM: f64 = TOL_VERTICE_MM + 2.0;
 const AREA_COMODO_MIN_M2: f64 = 1.0;
 const AREA_COMODO_MAX_M2: f64 = 2000.0;
 
@@ -44,7 +50,8 @@ pub fn reconhecer_comodos(
     }
 
     // COM-01: constrói grafo planar de eixos e extrai faces internas recuadas por esp/2
-    let faces = extrair_faces_internas(paredes);
+    let paredes_em_l = estender_pontas_em_l(paredes);
+    let faces = extrair_faces_internas(&paredes_em_l);
 
     let mut comodos = Vec::new();
     let mut contador_sem_nome = 0usize;
@@ -281,6 +288,114 @@ struct HalfEdge {
     gemea: usize,
 }
 
+/// N5: junta em L com a ponta dentro de outra parede (ou pilar). Quando a ponta de uma parede cai
+/// dentro da faixa de outra parede e o prolongamento dela encontra uma terceira parede a até
+/// `ALCANCE_PONTA_L_MM`, o encontro vira o ponto comum: a ponta vai até ele, e a parede encontrada
+/// também se estende até ele se o encontro cair logo além da sua ponta (até `FOLGA_JUNTA_L_MM`).
+/// Sem isso a junta fica presa na ponta e as faces não fecham. Só o grafo do COM-01 muda; a
+/// geometria da proposta fica como está.
+fn estender_pontas_em_l(paredes: &[ParedeProposta]) -> Vec<ParedeProposta> {
+    let n = paredes.len();
+    let mut grade = GradeEspacial::nova(1000.0);
+    for (i, p) in paredes.iter().enumerate() {
+        grade.inserir(
+            i,
+            Caixa2D::de_segmento(p.inicio.x, p.inicio.y, p.fim.x, p.fim.y),
+        );
+    }
+    let mut candidatas = Vec::new();
+    // (parede, ponta do fim?, novo ponto)
+    let mut ajustes: Vec<(usize, bool, PontoPlanta)> = Vec::new();
+
+    for i in 0..n {
+        let a = paredes[i].inicio;
+        let b = paredes[i].fim;
+        let len_i = (b.x - a.x).hypot(b.y - a.y);
+        if len_i < 1.0 {
+            continue;
+        }
+        let (ux, uy) = ((b.x - a.x) / len_i, (b.y - a.y) / len_i);
+        for (no_fim, ponta, sentido) in [(true, b, 1.0), (false, a, -1.0)] {
+            let (dx, dy) = (sentido * ux, sentido * uy);
+            grade.consultar(
+                Caixa2D::de_segmento(
+                    ponta.x - ALCANCE_PONTA_L_MM,
+                    ponta.y - ALCANCE_PONTA_L_MM,
+                    ponta.x + ALCANCE_PONTA_L_MM,
+                    ponta.y + ALCANCE_PONTA_L_MM,
+                )
+                .expandir(TOL_VERTICE_MM),
+                &mut candidatas,
+            );
+
+            // A ponta tem de cair dentro de outra parede (pilar ou parede grossa).
+            let dentro_de_outra = candidatas.iter().any(|&j| {
+                j != i
+                    && distancia_ponto_segmento(ponta, paredes[j].inicio, paredes[j].fim)
+                        <= 0.5 * paredes[j].espessura
+            });
+            if !dentro_de_outra {
+                continue;
+            }
+
+            // Encontro do prolongamento com a parede k, o mais perto e à frente da ponta.
+            let mut melhor: Option<(f64, usize, f64, PontoPlanta)> = None;
+            for &k in &candidatas {
+                if k == i {
+                    continue;
+                }
+                let ak = paredes[k].inicio;
+                let bk = paredes[k].fim;
+                let len_k = (bk.x - ak.x).hypot(bk.y - ak.y);
+                if len_k < 1.0 {
+                    continue;
+                }
+                let (vx, vy) = ((bk.x - ak.x) / len_k, (bk.y - ak.y) / len_k);
+                let det = dx * vy - dy * vx;
+                if det.abs() < 1e-4 {
+                    continue;
+                }
+                // X = ponta + t·(dx,dy) = ak + s·(vx,vy)
+                let (rx, ry) = (ak.x - ponta.x, ak.y - ponta.y);
+                let t = (rx * vy - ry * vx) / det;
+                let s = (rx * dy - ry * dx) / det;
+                if t <= TOL_VERTICE_MM
+                    || t > ALCANCE_PONTA_L_MM
+                    || s < -FOLGA_JUNTA_L_MM
+                    || s > len_k + FOLGA_JUNTA_L_MM
+                {
+                    continue;
+                }
+                if melhor.is_none_or(|(m, ..)| t < m) {
+                    let x = PontoPlanta::novo(ponta.x + dx * t, ponta.y + dy * t);
+                    melhor = Some((t, k, s, x));
+                }
+            }
+            if let Some((_, k, s, x)) = melhor {
+                ajustes.push((i, no_fim, x));
+                // A outra parede chega até o encontro quando ele cai logo além da ponta dela.
+                let len_k = (paredes[k].fim.x - paredes[k].inicio.x)
+                    .hypot(paredes[k].fim.y - paredes[k].inicio.y);
+                if s < 0.0 {
+                    ajustes.push((k, false, x));
+                } else if s > len_k {
+                    ajustes.push((k, true, x));
+                }
+            }
+        }
+    }
+
+    let mut saida = paredes.to_vec();
+    for (i, no_fim, x) in ajustes {
+        if no_fim {
+            saida[i].fim = x;
+        } else {
+            saida[i].inicio = x;
+        }
+    }
+    saida
+}
+
 /// Constrói o grafo planar dos eixos das paredes, extrai as faces mínimas (CCW) e recua cada
 /// aresta para dentro pela metade da espessura da parede.
 fn extrair_faces_internas(paredes: &[ParedeProposta]) -> Vec<FaceInterna> {
@@ -372,7 +487,7 @@ fn extrair_faces_internas(paredes: &[ParedeProposta]) -> Vec<FaceInterna> {
                     .flatten()
                 {
                     let v = vertices[idx];
-                    if (v.x - p.x).hypot(v.y - p.y) <= TOL_VERTICE_MM
+                    if (v.x - p.x).hypot(v.y - p.y) <= TOL_VERTICE_MM + 1e-6
                         && melhor.is_none_or(|m| idx < m)
                     {
                         melhor = Some(idx);
@@ -885,4 +1000,61 @@ fn eh_texto_nome_comodo(texto: &str) -> bool {
 #[allow(dead_code)]
 fn _usa_dist() {
     let _ = distancia_ponto_segmento;
+}
+
+#[cfg(test)]
+mod testes_n5 {
+    use std::collections::BTreeMap;
+
+    use modelo::{Fase, LadoReferencia, PontoPlanta};
+
+    use super::*;
+    use crate::tipos::Origem;
+
+    fn parede(x0: f64, y0: f64, x1: f64, y1: f64, e: f64) -> ParedeProposta {
+        ParedeProposta {
+            inicio: PontoPlanta::novo(x0, y0),
+            fim: PontoPlanta::novo(x1, y1),
+            espessura: e,
+            altura: 2800.0,
+            lado_referencia: LadoReferencia::Centro,
+            fase: Fase::Existente,
+            origem: Origem {
+                entidades: Vec::new(),
+                regra: "PAR-01".to_string(),
+            },
+            certeza: Certeza::Certo,
+            motivos: Vec::new(),
+            origem_dos_valores: BTreeMap::new(),
+        }
+    }
+
+    /// N5: as paredes do #6 real em volta do cômodo de 11,5 m² (eixos e espessuras como o
+    /// reconhecimento deixou, sem vão). A parede de 80 mm termina dentro do pilar de 350 mm, 90 mm
+    /// antes do eixo da parede de baixo. Sem a junta em L estendida, o cômodo não fecha.
+    #[test]
+    fn n5_faces_do_6_real_fecham_o_comodo_de_11_5_m2() {
+        let paredes = vec![
+            parede(646.5, 4254.0, 646.5, 6254.0, 60.0),
+            parede(646.5, -746.0, 646.5, 1254.0, 60.0),
+            parede(646.8, 2820.3, 646.8, 7690.3, 80.0),
+            parede(646.8, -2179.7, 646.8, 2690.3, 80.0),
+            parede(671.8, 2580.3, 671.8, 2880.3, 350.0),
+            parede(671.8, 2580.3, 3796.8, 2580.3, 100.0),
+            parede(671.8, -7369.7, 671.9, -2119.7, 350.0),
+            parede(671.8, -2269.7, 3796.8, -2269.7, 100.0),
+            parede(2246.8, -2269.7, 2246.8, -319.7, 100.0),
+            parede(2246.8, -319.7, 3796.8, -319.7, 100.0),
+            parede(3796.8, -2269.7, 3796.8, 2580.3, 100.0),
+        ];
+        let faces = extrair_faces_internas(&estender_pontas_em_l(&paredes));
+        let areas: Vec<f64> = faces
+            .iter()
+            .map(|f| area_poligono(&f.contorno) / 1e6)
+            .collect();
+        assert!(
+            areas.iter().any(|a| (a - 11.51).abs() < 0.05),
+            "áreas: {areas:?}"
+        );
+    }
 }

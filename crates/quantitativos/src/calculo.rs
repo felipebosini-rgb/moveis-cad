@@ -173,6 +173,9 @@ pub struct LinhaEsquadria {
     pub folha: Option<TipoDeFolha>,
     pub folhas: Option<u8>,
     pub acabamento: String,
+    /// Nomes distintos, ordenados e unidos por vírgula, dos materiais do detalhe das aberturas do
+    /// grupo. Vazio quando nenhum detalhe tem material (o quadro escreve "A DEFINIR").
+    pub material: String,
     pub fase: Fase,
     pub quantidade: usize,
     pub area_unitaria_m2: f64,
@@ -1002,6 +1005,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         comodos: BTreeSet<String>,
         ambientes: BTreeSet<String>,
         acabamentos: BTreeSet<String>,
+        materiais: BTreeSet<String>,
         altura_a_definir: bool,
         peitoril_a_definir: bool,
     }
@@ -1026,6 +1030,14 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             let ac = d.acabamento.trim();
             if !ac.is_empty() {
                 grupo.acabamentos.insert(ac.to_owned());
+            }
+            if let Some(nome) = d
+                .material
+                .and_then(|m| projeto.materiais().obter(m))
+                .map(|m| m.nome.trim())
+                .filter(|n| !n.is_empty())
+            {
+                grupo.materiais.insert(nome.to_owned());
             }
         }
     }
@@ -1074,6 +1086,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 folha: medidas.4.map(folha_da_ordem),
                 folhas: medidas.5,
                 acabamento: grupo.acabamentos.into_iter().collect::<Vec<_>>().join(", "),
+                material: grupo.materiais.into_iter().collect::<Vec<_>>().join(", "),
                 fase,
                 quantidade: grupo.quantidade,
                 area_unitaria_m2: unitaria,

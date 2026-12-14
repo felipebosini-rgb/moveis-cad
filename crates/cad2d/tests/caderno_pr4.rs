@@ -884,8 +884,19 @@ fn a7_quadro_de_esquadrias_sai_do_quantitativos() {
     let perfil = quantitativos::perfis_de_fabrica().remove(0);
     let q = quantitativos::calcular(&casa.projeto, &perfil);
     assert!(q.esquadrias.iter().any(|e| e.codigo == "J1"));
+    // R10: as linhas saem na ordem do código (J2 antes de J10), não na das medidas.
+    let mut ordenadas: Vec<&quantitativos::LinhaEsquadria> = q.esquadrias.iter().collect();
+    ordenadas.sort_by_key(|e| {
+        let letras: String = e
+            .codigo
+            .chars()
+            .take_while(|c| !c.is_ascii_digit())
+            .collect();
+        let numero = e.codigo[letras.len()..].parse::<u64>().unwrap_or(u64::MAX);
+        (letras, numero)
+    });
     let mut esperado: Vec<String> = Vec::new();
-    for e in &q.esquadrias {
+    for e in ordenadas {
         esperado.push(e.codigo.clone());
         esperado.push(
             match e.tipo {
@@ -900,13 +911,97 @@ fn a7_quadro_de_esquadrias_sai_do_quantitativos() {
         esperado.push(format!("{}x{}", cm(e.largura_m), cm(e.altura_m)));
         esperado.push(cm(e.peitoril_m).to_string());
         esperado.push(e.quantidade.to_string());
-        esperado.push(e.acabamento.clone());
+        // R10: a coluna MATERIAL é o material do detalhe; sem ele, "A DEFINIR".
+        esperado.push(if e.material.is_empty() {
+            "A DEFINIR".to_owned()
+        } else {
+            e.material.clone()
+        });
     }
     assert!(
         textos
             .windows(esperado.len())
             .any(|w| w == esperado.as_slice()),
         "o quadro deve trazer as linhas do quantitativos, nesta ordem: {esperado:?}\nquadro: {textos:?}"
+    );
+}
+
+/// R10 (revisão do PR 130): a coluna MATERIAL do quadro mostra o material do detalhe da esquadria,
+/// ou "A DEFINIR" sem ele; e as linhas saem na ordem do código (J2 antes de J10, que é texto).
+#[test]
+fn r10_quadro_mostra_material_e_ordena_pelo_codigo() {
+    use modelo::{Material, TipoMaterial};
+    let mut casa = casa_d7::montar_casa_d7();
+    let janelas: Vec<Id<modelo::Abertura>> = casa
+        .projeto
+        .aberturas()
+        .iter()
+        .filter(|(_, a)| a.tipo == TipoAbertura::Janela)
+        .map(|(id, _)| id)
+        .take(2)
+        .collect();
+    assert_eq!(janelas.len(), 2, "a casa tem duas janelas");
+    let madeira = casa
+        .projeto
+        .transacao("material", |tx| {
+            Ok(tx.inserir(Material {
+                nome: "Carvalho".into(),
+                codigo: "CARV".into(),
+                revisao: 1,
+                codigos_externos: Default::default(),
+                tipo: TipoMaterial::Chapa {
+                    espessura: modelo::Medida::de_mm(18.0).expect("medida"),
+                    comprimento: modelo::Medida::de_mm(2750.0).expect("medida"),
+                    largura: modelo::Medida::de_mm(1850.0).expect("medida"),
+                    tem_veio: false,
+                    refilo: modelo::Medida::de_mm(0.0).expect("medida"),
+                },
+                cor: None,
+                textura: None,
+                aparencia: None,
+            }))
+        })
+        .expect("material")
+        .0;
+    // Folhas diferentes: cada código é um grupo (o quadro agrupa por medida e folha).
+    let detalhe = |codigo: &str, material: Option<Id<Material>>, folhas: u8| DetalheDaEsquadria {
+        folha: TipoDeFolha::Correr,
+        folhas,
+        material,
+        acabamento: String::new(),
+        codigo: Some(codigo.into()),
+    };
+    casa.projeto
+        .transacao("códigos e material", |tx| {
+            tx.alterar(janelas[0], |a| {
+                a.detalhe = Some(detalhe("J10", Some(madeira), 2))
+            })?;
+            tx.alterar(janelas[1], |a| a.detalhe = Some(detalhe("J2", None, 1)))
+        })
+        .expect("detalhes");
+    let quadros = gerar_quadros_arquitetura(&casa.projeto, (0.0, 0.0), 1.0);
+    let textos: Vec<String> = quadros
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) => Some(t.valor.clone()),
+            _ => None,
+        })
+        .collect();
+    let pos = |t: &str| {
+        textos
+            .iter()
+            .position(|x| x == t)
+            .unwrap_or_else(|| panic!("'{t}' não está no quadro: {textos:?}"))
+    };
+    // A linha do J10 traz o material; a do J2, sem material, traz "A DEFINIR" na coluna.
+    let linha_j10 = pos("J10");
+    assert_eq!(textos[linha_j10 + 7], "Carvalho", "MATERIAL da linha J10");
+    let linha_j2 = pos("J2");
+    assert_eq!(textos[linha_j2 + 7], "A DEFINIR", "MATERIAL da linha J2");
+    assert!(
+        linha_j2 < linha_j10,
+        "J2 deve sair antes de J10 (ordem do código)"
     );
 }
 

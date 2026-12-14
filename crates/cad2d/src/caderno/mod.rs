@@ -1130,6 +1130,14 @@ fn desenhar_tabela_quadro(
 
 /// Perfil de quantitativos do caderno: o padrão de fábrica (o primeiro), o mesmo que o editor
 /// oferece por padrão, para que os códigos do quadro batam com os da exportação.
+/// Chave de ordem de um código de esquadria (texto): as letras, depois o número, para que J2 venha
+/// antes de J10.
+fn chave_do_codigo(codigo: &str) -> (String, u64, String) {
+    let letras: String = codigo.chars().take_while(|c| !c.is_ascii_digit()).collect();
+    let numero = codigo[letras.len()..].parse::<u64>().unwrap_or(u64::MAX);
+    (letras, numero, codigo.to_owned())
+}
+
 fn perfil_do_caderno() -> quantitativos::PerfilQuantitativos {
     quantitativos::perfis_de_fabrica()
         .into_iter()
@@ -1210,9 +1218,12 @@ pub fn gerar_quadros_arquitetura(
     // 2. Quadro de Esquadrias: as linhas do quantitativos (mesmos códigos, na mesma ordem, com
     // folha, folhas e material). "A DEFINIR" só no lugar de altura ou peitoril sem confirmar.
     let q = quantitativos::calcular(projeto, &perfil_do_caderno());
-    let linhas_esq: Vec<Vec<String>> = q
-        .esquadrias
-        .iter()
+    // R10: as linhas saem na ordem do código (J2 antes de J10), e a coluna MATERIAL é o material do
+    // detalhe ("A DEFINIR" sem ele).
+    let mut esquadrias: Vec<&quantitativos::LinhaEsquadria> = q.esquadrias.iter().collect();
+    esquadrias.sort_by_key(|e| chave_do_codigo(&e.codigo));
+    let linhas_esq: Vec<Vec<String>> = esquadrias
+        .into_iter()
         .map(|e| {
             let larg_cm = cm_de_metros(e.largura_m);
             let altura = if e.altura_a_definir {
@@ -1233,7 +1244,11 @@ pub fn gerar_quadros_arquitetura(
                 altura,
                 peitoril,
                 e.quantidade.to_string(),
-                e.acabamento.clone(),
+                if e.material.is_empty() {
+                    "A DEFINIR".to_owned()
+                } else {
+                    e.material.clone()
+                },
             ]
         })
         .collect();

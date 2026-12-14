@@ -7,9 +7,11 @@
 
 use modelo::{
     ApoioDoPonto, Fase, Id, Laje, Nivel, PerfilPilar, Pilar, Ponto, PontoPlanta, TipoDePonto, Viga,
+    ponto_no_poligono,
 };
 
 use super::Sessao;
+use crate::selecao::Item;
 
 /// Dados de uma laje digitados na tela. `contorno` é o polígono externo na planta (mm), sem
 /// repetir o primeiro ponto no fim; `elevacao_topo` é a cota da face de cima em relação ao piso
@@ -148,7 +150,11 @@ fn validar_ponto(dados: &DadosDePonto) -> Result<(), String> {
         }
     }
     match dados.apoio {
-        ApoioDoPonto::Parede { posicao, .. } => finito(posicao, "A posição do ponto na parede")?,
+        ApoioDoPonto::Parede { posicao, .. } => {
+            if !posicao.is_finite() || posicao < 0.0 {
+                return Err("A posição do ponto na parede precisa ser zero ou maior.".into());
+            }
+        }
         ApoioDoPonto::Forro { ponto, .. } | ApoioDoPonto::Piso { ponto, .. } => {
             finito(ponto.x, "A posição X do ponto")?;
             finito(ponto.y, "A posição Y do ponto")?;
@@ -187,6 +193,9 @@ impl Sessao {
     /// Troca os dados de uma laje existente (contorno, cota, espessura e nome).
     pub fn editar_laje(&mut self, laje: Id<Laje>, dados: DadosDeLaje) -> Result<(), String> {
         let nome = validar_laje(&dados)?;
+        if !self.projeto.niveis().contem(dados.nivel) {
+            return Err("Esse nível não existe mais.".into());
+        }
         if !self.projeto.lajes().contem(laje) {
             return Err("Essa laje não existe mais.".into());
         }
@@ -213,6 +222,7 @@ impl Sessao {
         self.aplicar_no_projeto(|projeto| {
             projeto.transacao("Remover laje", |tx| tx.remover(laje).map(|_| ()))
         })?;
+        self.tirar_da_selecao_o_apagado();
         self.mensagem = "Laje removida.".into();
         Ok(())
     }
@@ -245,6 +255,9 @@ impl Sessao {
     /// Troca os dados de um pilar existente.
     pub fn editar_pilar(&mut self, pilar: Id<Pilar>, dados: DadosDePilar) -> Result<(), String> {
         let nome = validar_pilar(&dados)?;
+        if !self.projeto.niveis().contem(dados.nivel) {
+            return Err("Esse nível não existe mais.".into());
+        }
         if !self.projeto.pilares().contem(pilar) {
             return Err("Esse pilar não existe mais.".into());
         }
@@ -271,6 +284,7 @@ impl Sessao {
         self.aplicar_no_projeto(|projeto| {
             projeto.transacao("Remover pilar", |tx| tx.remover(pilar).map(|_| ()))
         })?;
+        self.tirar_da_selecao_o_apagado();
         self.mensagem = "Pilar removido.".into();
         Ok(())
     }
@@ -305,6 +319,9 @@ impl Sessao {
     /// Troca os dados de uma viga existente.
     pub fn editar_viga(&mut self, viga: Id<Viga>, dados: DadosDeViga) -> Result<(), String> {
         let nome = validar_viga(&dados)?;
+        if !self.projeto.niveis().contem(dados.nivel) {
+            return Err("Esse nível não existe mais.".into());
+        }
         if !self.projeto.vigas().contem(viga) {
             return Err("Essa viga não existe mais.".into());
         }
@@ -333,6 +350,7 @@ impl Sessao {
         self.aplicar_no_projeto(|projeto| {
             projeto.transacao("Remover viga", |tx| tx.remover(viga).map(|_| ()))
         })?;
+        self.tirar_da_selecao_o_apagado();
         self.mensagem = "Viga removida.".into();
         Ok(())
     }
@@ -356,13 +374,14 @@ impl Sessao {
                 }))
             })
         })?;
-        self.mensagem = format!("{nome_do_tipo} colocado.");
+        self.mensagem = format!("Ponto colocado: {nome_do_tipo}.");
         Ok(id)
     }
 
     /// Troca os dados de um ponto técnico existente.
     pub fn editar_ponto(&mut self, ponto: Id<Ponto>, dados: DadosDePonto) -> Result<(), String> {
         validar_ponto(&dados)?;
+        self.apoio_existe(&dados.apoio)?;
         if !self.projeto.pontos().contem(ponto) {
             return Err("Esse ponto não existe mais.".into());
         }
@@ -393,23 +412,47 @@ impl Sessao {
         Ok(())
     }
 
+    /// Tira da seleção o que a remoção acabou de apagar (laje, pilar ou viga).
+    fn tirar_da_selecao_o_apagado(&mut self) {
+        let projeto = &self.projeto;
+        self.selecao.manter_so(|i| match i {
+            Item::Pilar(p) => projeto.pilares().contem(p),
+            Item::Viga(v) => projeto.vigas().contem(v),
+            Item::Laje(l) => projeto.lajes().contem(l),
+            _ => true,
+        });
+    }
+
     /// Recusa apoio que não existe mais (parede ou cômodo apagado), antes de chegar ao modelo.
     /// O resto (posição dentro da parede, ponto dentro do cômodo) o modelo confere.
     fn apoio_existe(&self, apoio: &ApoioDoPonto) -> Result<(), String> {
         match *apoio {
-            ApoioDoPonto::Parede { parede, .. } => {
-                if self.projeto.paredes().contem(parede) {
-                    Ok(())
-                } else {
-                    Err("Essa parede não existe mais.".into())
+            ApoioDoPonto::Parede {
+                parede, posicao, ..
+            } => {
+                let Some(p) = self.projeto.paredes().obter(parede) else {
+                    return Err("Essa parede não existe mais.".into());
+                };
+                let comprimento = (p.fim.x - p.inicio.x).hypot(p.fim.y - p.inicio.y);
+                if posicao > comprimento + 1e-6 {
+                    return Err(format!(
+                        "O ponto fica fora da parede: a posição passa do comprimento dela, {} mm.",
+                        comprimento.round()
+                    ));
                 }
+                Ok(())
             }
-            ApoioDoPonto::Piso { comodo, .. } | ApoioDoPonto::Forro { comodo, .. } => {
-                if self.projeto.comodos().contem(comodo) {
-                    Ok(())
-                } else {
-                    Err("Esse cômodo não existe mais.".into())
+            ApoioDoPonto::Piso { comodo, ponto } | ApoioDoPonto::Forro { comodo, ponto } => {
+                let Some(c) = self.projeto.comodos().obter(comodo) else {
+                    return Err("Esse cômodo não existe mais.".into());
+                };
+                if !ponto_no_poligono(ponto, &c.contorno) {
+                    return Err(format!(
+                        "O ponto está fora do cômodo \"{}\". Ponha as coordenadas dentro dele.",
+                        c.nome
+                    ));
                 }
+                Ok(())
             }
         }
     }
@@ -673,5 +716,15 @@ mod testes {
         };
         assert!(sessao.criar_ponto(fora).is_err());
         assert!(sessao.projeto().pontos().is_empty());
+    }
+
+    #[test]
+    fn remover_pelo_painel_tira_a_laje_da_selecao() {
+        let (mut sessao, nivel, _, _) = sessao_com_sala();
+        let id = sessao.criar_laje(laje(nivel, quadrado(6000.0))).unwrap();
+        sessao.selecao.selecionar_so(Item::Laje(id));
+        assert!(sessao.selecao.contem(Item::Laje(id)));
+        sessao.remover_laje(id).unwrap();
+        assert!(sessao.selecao.is_empty());
     }
 }

@@ -334,7 +334,7 @@ pub fn ligar(ctx: &Ctx) {
                         altura: match altura.trim() {
                             "" => None,
                             texto => Some(
-                                ler_medida(texto)
+                                ler_posicao(texto)
                                     .map_err(|erro| format!("Altura do ponto: {erro}"))?,
                             ),
                         },

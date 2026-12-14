@@ -218,11 +218,14 @@ fn posicao_do_ponto(projeto: &Projeto, ponto: &Ponto) -> Option<(PontoPlanta, f6
             }
             let t = posicao / comprimento;
             let centro = PontoPlanta::novo(p.inicio.x + dx * t, p.inicio.y + dy * t);
+            // Sem nível (parede avulsa de um projeto de um nível só), a cota é zero, como a parede.
             let nivel_id = p
                 .nivel
-                .or_else(|| projeto.ambientes().obter(p.ambiente).and_then(|a| a.nivel))?;
-            let nivel = projeto.niveis().obter(nivel_id)?;
-            Some((centro, nivel.elevacao + altura))
+                .or_else(|| projeto.ambientes().obter(p.ambiente).and_then(|a| a.nivel));
+            let elevacao = nivel_id
+                .and_then(|id| projeto.niveis().obter(id))
+                .map_or(0.0, |n| n.elevacao);
+            Some((centro, elevacao + altura))
         }
     }
 }

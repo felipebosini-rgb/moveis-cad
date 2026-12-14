@@ -188,12 +188,12 @@ fn pavimento_com_elevacao_confirmada_nao_leva_a_marca_de_cota() {
     );
 }
 
-/// I3: escada sem nível de chegada reconhecido (ou com ele recusado) não entra; fica listada como
-/// recusada e não quebra a transação.
+/// I3: escada sem pavimento acima da saída (a saída é o de cima, sem chegada) não entra; fica listada
+/// como recusada e não quebra a transação. Com um pavimento acima pela ordem, a chegada é ele (N5).
 #[test]
-fn escada_sem_nivel_de_chegada_fica_de_fora() {
+fn escada_sem_pavimento_acima_fica_de_fora() {
     let mut e = casa_com_escada();
-    e.proposta.escadas = vec![escada_reta(0, None)];
+    e.proposta.escadas = vec![escada_reta(1, None)];
     let mut projeto = Projeto::novo("Teste D3");
     let (resumo, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
     assert!(resumo.escadas_criadas.is_empty());
@@ -571,12 +571,32 @@ fn b5_escada_acompanha_a_ordem_confirmada_na_tela() {
     assert_eq!(chegada.nome, "B");
 }
 
-/// B1: escada aceita que a aplicação não leva (sem nível de chegada) volta a dúvida antes de
+/// N5: a chegada vem da ordem confirmada mesmo quando o reconhecimento não achou uma: o pavimento
+/// logo acima da saída é o de chegada, e a escada entra.
+#[test]
+fn n5_escada_sem_chegada_achada_pega_o_pavimento_logo_acima_pela_ordem() {
+    let mut e = casa_com_escada();
+    e.proposta.pavimentos = vec![pavimento("Térreo", 0, None), pavimento("A", 1, None)];
+    e.estado_pavimentos = vec![EstadoItem::Aceito; 2];
+    e.proposta.escadas = vec![escada_reta(0, None)];
+    e.estado_escadas = vec![EstadoItem::Aceito];
+    let mut projeto = Projeto::novo("Teste N5");
+    let (resumo, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
+    assert_eq!(resumo.escadas_criadas.len(), 1, "a escada entra");
+    let (_, escada) = projeto.escadas().iter().next().expect("escada");
+    let chegada = projeto
+        .niveis()
+        .obter(escada.nivel_chegada)
+        .expect("chegada");
+    assert_eq!(chegada.nome, "A");
+}
+
+/// B1: escada aceita que a aplicação não leva (sem pavimento acima da saída) volta a dúvida antes de
 /// aplicar, para continuar visível na lista em vez de sumir com a tela.
 #[test]
 fn b1_escada_recusada_volta_a_duvida_e_fica_na_lista() {
     let mut e = casa_com_escada();
-    e.proposta.escadas = vec![escada_reta(0, None)];
+    e.proposta.escadas = vec![escada_reta(1, None)];
     assert_eq!(e.escadas_recusadas_ao_aplicar(), vec![0]);
     assert_eq!(e.devolver_escadas_recusadas_a_duvida(), vec![0]);
     assert_eq!(

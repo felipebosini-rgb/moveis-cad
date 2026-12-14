@@ -923,12 +923,13 @@ impl EstadoConferenciaPlanta {
                     continue;
                 }
                 let saida = nivel_do(e.nivel_saida);
-                // B5: a chegada é o pavimento logo acima da saída pela ordem que a pessoa confirmou.
-                let chegada = if e.nivel_chegada.is_some() && !self.proposta.pavimentos.is_empty() {
+                // B5/N5: com pavimentos, a chegada é sempre o pavimento logo acima da saída pela
+                // ordem que a pessoa confirmou, mesmo quando o reconhecimento não achou uma.
+                let chegada = if self.proposta.pavimentos.is_empty() {
+                    e.nivel_chegada.and_then(nivel_do)
+                } else {
                     proximo_pavimento_acima(&self.proposta.pavimentos, e.nivel_saida)
                         .and_then(nivel_do)
-                } else {
-                    e.nivel_chegada.and_then(nivel_do)
                 };
                 let d_escada = destino_de(inicio_do_caminho(&e.caminho)).1;
                 let (Some(saida), Some(chegada)) = (saida, chegada) else {

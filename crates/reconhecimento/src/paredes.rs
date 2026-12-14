@@ -222,15 +222,15 @@ pub fn reconhecer_paredes(
     }
 
     // Ordenação determinística: menor espessura primeiro (face real vs parede distante),
-    // depois maior sobreposição, depois índices locais.
+    // depois maior sobreposição, depois índices locais. A espessura entra em faixas de 2 mm
+    // (espessuras na mesma faixa empatam). Comparar a faixa, e não "diferença <= 2 mm", deixa
+    // a ordem total: com a janela de empate, o comparador não era transitivo e o `sort_by`
+    // podia entrar em pânico (PR 107a B1).
     candidatos_par.sort_by(|x, y| {
-        let esp_diff = (x.espessura - y.espessura).abs();
-        let ord_esp = if esp_diff > 2.0 {
-            x.espessura.total_cmp(&y.espessura)
-        } else {
-            std::cmp::Ordering::Equal
-        };
-        ord_esp
+        let faixa_x = (x.espessura / 2.0).floor();
+        let faixa_y = (y.espessura / 2.0).floor();
+        faixa_x
+            .total_cmp(&faixa_y)
             .then_with(|| y.sobreposicao.total_cmp(&x.sobreposicao))
             .then_with(|| x.a_local.cmp(&y.a_local))
             .then_with(|| x.b_local.cmp(&y.b_local))

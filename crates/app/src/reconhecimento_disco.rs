@@ -17,24 +17,52 @@ pub fn pasta_de_perfis() -> Option<PathBuf> {
     configuracao_disco::pasta_de_configuracao().map(|p| p.join(SUBPASTA_PERFIS))
 }
 
-/// Sanitiza o nome do perfil para formar um nome de arquivo ASCII seguro (`<nome>.json`),
-/// removendo acentos para que `"Padrão"` corresponda sempre a `padrao.json`.
+/// Tamanho máximo, em caracteres, da parte legível do nome de arquivo (sem o sufixo).
+const LIMITE_HASTE_ARQUIVO: usize = 80;
+
+/// Nomes de dispositivo reservados pelo Windows (valem também com extensão).
+const NOMES_RESERVADOS_WINDOWS: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// FNV-1a de 64 bits: estável entre execuções e versões do Rust (ao contrário de `DefaultHasher`).
+fn hash_estavel(texto: &str) -> u64 {
+    texto.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Nome de arquivo do perfil: `<nome>.json`, com o nome normalizado do reconhecimento (sem acento,
+/// sem separadores, em caixa baixa). `Padrão` vira `padrao.json`.
+///
+/// Quando a normalização não basta para um nome de arquivo seguro e único (caractere descartado
+/// como `/` ou `!`, letras fora do ASCII, nome reservado do Windows, nome longo), o nome ganha o
+/// sufixo `-<hash do nome normalizado>`. O hífen nunca sai da normalização, então esses nomes não
+/// colidem com os demais, e o nome sem letras ASCII nunca vira `padrao.json`.
 pub fn nome_arquivo_perfil(nome: &str) -> String {
     let normalizado = reconhecimento::normalizacao::normalizar_identificador(nome);
-    let mut limpo = String::new();
+    let mut haste = String::new();
+    let mut descartou = false;
     for ch in normalizado.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-            limpo.push(ch.to_ascii_lowercase());
-        } else if ch.is_whitespace() && !limpo.ends_with('_') {
-            limpo.push('_');
+        if ch.is_ascii_alphanumeric() {
+            haste.push(ch.to_ascii_lowercase());
+        } else {
+            descartou = true;
         }
     }
-    let limpo = limpo.trim_matches('_');
-    if limpo.is_empty() {
-        "padrao.json".to_string()
-    } else {
-        format!("{limpo}.json")
+    let reservado = NOMES_RESERVADOS_WINDOWS.contains(&haste.as_str());
+    let longo = haste.chars().count() > LIMITE_HASTE_ARQUIVO;
+    if haste.is_empty() || descartou || reservado || longo {
+        let base: String = haste.chars().take(LIMITE_HASTE_ARQUIVO).collect();
+        let sufixo = format!("{:016x}", hash_estavel(&normalizado));
+        return if base.is_empty() {
+            format!("perfil-{sufixo}.json")
+        } else {
+            format!("{base}-{sufixo}.json")
+        };
     }
+    format!("{haste}.json")
 }
 
 /// Grava `perfil` de forma atômica (escreve em `.tmp` na mesma pasta e renomeia) dentro de `pasta`.
@@ -143,9 +171,9 @@ mod testes {
         perfil.camadas_parede.push("MINHA_PAREDE".to_string());
 
         let salvo = gravar_perfil_em(&dir, &perfil).expect("gravar perfil");
-        assert!(
-            salvo.ends_with("escritório_central.json")
-                || salvo.extension() == Some("json".as_ref())
+        assert_eq!(
+            salvo.file_name().and_then(|n| n.to_str()),
+            Some("escritoriocentral.json")
         );
 
         let lido = carregar_perfil_de(&salvo).expect("carregar perfil");
@@ -156,5 +184,37 @@ mod testes {
         assert_eq!(lista[0].nome, "Escritório Central");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nomes_que_so_diferem_por_caractere_descartado_nao_colidem() {
+        assert_ne!(nome_arquivo_perfil("A/B"), nome_arquivo_perfil("AB"));
+        assert_ne!(nome_arquivo_perfil("Casa!"), nome_arquivo_perfil("Casa"));
+    }
+
+    #[test]
+    fn nome_sem_letras_ascii_nao_vira_o_padrao() {
+        let f = nome_arquivo_perfil("中文");
+        assert_ne!(f, "padrao.json");
+        assert!(f.ends_with(".json") && f.len() > ".json".len(), "{f}");
+    }
+
+    #[test]
+    fn nome_reservado_do_windows_ganha_sufixo() {
+        for nome in ["CON", "nul", "COM1", "lpt9"] {
+            let f = nome_arquivo_perfil(nome);
+            let haste = f.trim_end_matches(".json").to_ascii_lowercase();
+            assert!(
+                !matches!(haste.as_str(), "con" | "nul" | "com1" | "lpt9"),
+                "{f}"
+            );
+        }
+    }
+
+    #[test]
+    fn nome_longo_e_limitado_e_padrao_com_acento_continua_padrao() {
+        let f = nome_arquivo_perfil(&"a".repeat(300));
+        assert!(f.len() <= 120, "{f}");
+        assert_eq!(nome_arquivo_perfil("Padrão"), "padrao.json");
     }
 }

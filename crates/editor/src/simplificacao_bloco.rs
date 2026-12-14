@@ -161,6 +161,9 @@ pub struct ResultadoSimplificacao {
     pub novo_recurso: Id<Recurso>,
     /// Quantidade de cópias ([`ObjetoMalha`]) atualizadas para o novo recurso.
     pub copias_atualizadas: usize,
+    /// Partes ocultas ou em quarentena que deixaram de ser conferidas (a impressão não bate com a
+    /// malha simplificada) e ficaram soltas: o bloco as desenha de novo, sem aviso sem isto.
+    pub partes_soltas: usize,
     /// Triângulos visíveis antes da simplificação (por instância).
     pub triangulos_antes: u64,
     /// Triângulos visíveis depois da simplificação (por instância).
@@ -915,8 +918,8 @@ impl Sessao {
         let hash_tx = hash;
         let objetos_vec = objetos.to_vec();
 
-        let (novo_recurso, copias_atualizadas) =
-            self.passo_unico(|sessao| -> Result<(Id<Recurso>, usize), ErroQuarentena> {
+        let (novo_recurso, copias_atualizadas, partes_soltas) = self.passo_unico(
+            |sessao| -> Result<(Id<Recurso>, usize, usize), ErroQuarentena> {
                 let id_novo = match recurso_existente {
                     Some(id) => id,
                     None => {
@@ -939,28 +942,44 @@ impl Sessao {
 
                 // Simplificar SEMPRE conta como mudança visual (Decisão 1): preserva `recurso_original`.
                 let mut atualizadas = 0usize;
+                let mut soltas = 0usize;
                 for &id_obj in &objetos_vec {
+                    let contar_partes = |s: &Sessao| {
+                        s.projeto()
+                            .obter(id_obj)
+                            .map_or(0, |o| o.partes_ocultas.len() + o.partes_em_quarentena.len())
+                    };
+                    let antes = contar_partes(sessao);
                     sessao.trocar_recurso_preservando_original(
                         id_obj,
                         id_novo,
                         Some(nova_chave.clone()),
                     )?;
+                    soltas += antes.saturating_sub(contar_partes(sessao));
                     atualizadas += 1;
                 }
-                Ok((id_novo, atualizadas))
-            })?;
+                Ok((id_novo, atualizadas, soltas))
+            },
+        )?;
 
-        self.definir_mensagem(format!(
+        let mut mensagem = format!(
             "Bloco {} simplificado: {} → {} triângulos (erro máximo: {})",
             primeiro.nome,
             previa.triangulos_antes,
             previa.triangulos_depois,
             previa.texto_erro_mm(),
-        ));
+        );
+        if partes_soltas > 0 {
+            mensagem.push_str(&format!(
+                "; {partes_soltas} partes ocultas ou em quarentena ficaram soltas e voltam a aparecer (a simplificação não confere mais a impressão delas)"
+            ));
+        }
+        self.definir_mensagem(mensagem);
 
         Ok(ResultadoSimplificacao {
             novo_recurso,
             copias_atualizadas,
+            partes_soltas,
             triangulos_antes: previa.triangulos_antes,
             triangulos_depois: previa.triangulos_depois,
             reducao_real: previa.reducao_real,

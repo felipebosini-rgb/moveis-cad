@@ -916,15 +916,38 @@ impl Sessao {
         }
 
         let muda_o_visual = feitas.iter().any(|c| c.muda_o_visual);
-        let bytes_glb = importador::escrita_glb::escrever_glb(&cena_corrigida)
+        let deslocamento_b07_mm = crate::faxina::extrair_deslocamento_b07(&feitas);
+        // Mesmo caminho da Faxina (Q8b): normaliza o eixo, grava a versão limpa GLB (em metros) e
+        // relê. A unidade e a cena guardadas são as do GLB, não as do OBJ.
+        let glb_pronto = crate::faxina::normalizar_eixo_para_glb(&cena_corrigida);
+        let bytes_glb = importador::escrita_glb::escrever_glb(&glb_pronto)
             .map_err(|e| ErroQuarentena::Invalido(format!("falha ao gravar versão limpa: {e}")))?;
+        let cena_limpa = crate::leitura_de_modelo::ler(
+            importador::Formato::Glb,
+            &bytes_glb,
+            &importador::recursos::SemRecursos,
+            &importador::Opcoes::default(),
+            &Acompanhamento::default(),
+        )
+        .map_err(|e| ErroQuarentena::Invalido(format!("falha ao reler versão limpa: {e}")))?;
         let novo_hash = hash_sha256(&bytes_glb);
-        let mm_efetivo = atual
-            .mm_por_unidade
-            .unwrap_or(cena_corrigida.mm_por_unidade);
+        // B07 recentrou a malha: a posição do objeto compensa, para o bloco não sair do lugar.
+        let nova_posicao = deslocamento_b07_mm.map(|centro_mm| {
+            crate::faxina::compensar_deslocamento_b07(&atual.posicao, &cena_atual, centro_mm)
+        });
+        // Partes ocultas são recalculadas contra a versão limpa (o B13/B15 pode compactar os nós).
+        let (novas_ocultas, novas_impressoes, _nao_conferiram) =
+            crate::faxina::recalcular_partes_ocultas(
+                objeto,
+                &atual.nome,
+                &cena_atual,
+                &cena_limpa,
+                &atual.partes_ocultas,
+                &atual.impressoes_das_partes,
+            );
         let nova_chave = ChaveDoLaudo {
             hash_recurso: novo_hash.clone(),
-            mm_por_unidade: mm_efetivo,
+            mm_por_unidade: cena_limpa.mm_por_unidade,
             versao_regras: regras.versao,
         };
         let nome = atual.nome.clone();
@@ -938,6 +961,7 @@ impl Sessao {
             .find(|(_, r)| r.hash == novo_hash)
             .map(|(id, _)| id);
 
+        let chave_laudo = nova_chave.clone();
         let (novo_recurso_id, registro) = self
             .projeto
             .transacao(&format!("Corrigir {nome}"), move |tx| {
@@ -957,6 +981,13 @@ impl Sessao {
                         m.recurso_original = Some(recurso_anterior);
                     }
                     m.recurso = novo_recurso;
+                    // GLB está em metros: a unidade do OBJ/DXF original não vale mais no bloco.
+                    m.mm_por_unidade = None;
+                    if let Some(pos) = nova_posicao {
+                        m.posicao = pos;
+                    }
+                    m.partes_ocultas = novas_ocultas.clone();
+                    m.impressoes_das_partes = novas_impressoes.clone();
                     m.laudo = Some(nova_chave.clone());
                     m.quarentena = None;
                     m.partes_em_quarentena.clear();
@@ -966,8 +997,10 @@ impl Sessao {
             })
             .map_err(ErroQuarentena::Projeto)?;
 
-        let chave_rec = ChaveCena::nova(novo_recurso_id, atual.mm_por_unidade);
-        self.importadas.insert(chave_rec, cena_corrigida);
+        let laudo_limpo =
+            inspecao::inspecionar_com_ocorrencias(&cena_limpa, &cena_limpa.ocorrencias, &regras);
+        self.importadas
+            .insert(ChaveCena::nova(novo_recurso_id, None), cena_limpa);
         let hash_rec = self
             .projeto
             .obter(novo_recurso_id)
@@ -979,16 +1012,7 @@ impl Sessao {
             principal: bytes_glb.into(),
             externos: BTreeMap::new(),
         });
-        let chave_laudo = ChaveDoLaudo {
-            hash_recurso: self
-                .projeto
-                .obter(novo_recurso_id)
-                .map(|r| r.hash.clone())
-                .unwrap_or_default(),
-            mm_por_unidade: mm_efetivo,
-            versao_regras: regras.versao,
-        };
-        let _ = self.registrar_laudo(&chave_laudo, &novo_laudo);
+        let _ = self.registrar_laudo(&chave_laudo, &laudo_limpo);
         self.laudos_pendentes.remove(&objeto);
         self.registrar_passo(registro);
         self.invalidar_cena();

@@ -1144,7 +1144,7 @@ fn recursos_citados_com_materiais_ativos(
 }
 
 /// Extrai o deslocamento em mm aplicado pela correção automática B07 (recentrar), se houve.
-fn extrair_deslocamento_b07(correcoes: &[inspecao::CorrecaoFeita]) -> Option<[f64; 3]> {
+pub(crate) fn extrair_deslocamento_b07(correcoes: &[inspecao::CorrecaoFeita]) -> Option<[f64; 3]> {
     let b07 = correcoes.iter().find(|c| c.codigo == Codigo::B07)?;
     let arr = b07
         .dados_extras
@@ -1159,7 +1159,7 @@ fn extrair_deslocamento_b07(correcoes: &[inspecao::CorrecaoFeita]) -> Option<[f6
 
 /// Compensa na `Transformacao` do objeto o deslocamento em mm subtraído da malha pelo B07,
 /// preservando a posição exata do bloco no mundo.
-fn compensar_deslocamento_b07(
+pub(crate) fn compensar_deslocamento_b07(
     posicao: &Transformacao,
     cena_original: &CenaImportada,
     centro_mm: [f64; 3],
@@ -1185,7 +1185,7 @@ fn mul_mat3_vec3(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
 /// Normaliza uma cena cujo `eixo_para_cima` não é `Eixo::Y` (por exemplo `.skp`, `.3ds`, `.fbx`)
 /// antes de gravar GLB (que é sempre Y-up), para que a cena relida mantenha exatamente a mesma
 /// orientação no mundo.
-fn normalizar_eixo_para_glb(cena: &CenaImportada) -> CenaImportada {
+pub(crate) fn normalizar_eixo_para_glb(cena: &CenaImportada) -> CenaImportada {
     if cena.eixo_para_cima == Eixo::Y {
         return cena.clone();
     }
@@ -1241,7 +1241,7 @@ fn mul_mat4(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
 ///   `cena_limpa`, mantém a parte oculta com a impressão atualizada;
 /// - se não confere, a parte **continua visível** (sai de `partes_ocultas`) e entra em
 ///   `partes_que_nao_conferiram`.
-fn recalcular_partes_ocultas(
+pub(crate) fn recalcular_partes_ocultas(
     id_obj: Id<ObjetoMalha>,
     nome_bloco: &str,
     cena_antiga: &CenaImportada,

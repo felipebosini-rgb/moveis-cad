@@ -2437,10 +2437,32 @@ fn marcas_do_reconhecimento_nao_se_duplicam_em_duas_aplicacoes() {
 }
 
 #[test]
-fn abertura_do_perfil_leva_marca_de_altura_e_de_peitoril() {
+fn abertura_do_perfil_leva_marca_de_altura_e_so_janela_leva_a_de_peitoril() {
+    // Porta: a altura vem do perfil, e o peitoril é 0 (piso), não é valor do perfil.
     // As paredes do caso vêm como dúvida: aceitas (como faria o usuário), as aberturas entram.
     let (projeto, resumo) = aplicar_caso_com_edicao(&caso_porta_giro_quatro_sentidos(), |conf| {
         aceitar_paredes(conf);
+    });
+    assert!(!resumo.aberturas_criadas.is_empty());
+    for id in &resumo.aberturas_criadas {
+        let a = projeto.aberturas().obter(*id).expect("abertura no projeto");
+        assert!(projeto.campo_a_definir(&a.etiquetas, modelo::ETIQUETA_A_DEFINIR_ALTURA));
+        assert!(!projeto.campo_a_definir(&a.etiquetas, modelo::ETIQUETA_A_DEFINIR_PEITORIL));
+    }
+    assert!(
+        resumo
+            .campos_a_definir
+            .iter()
+            .all(|c| c.campo != "peitoril"),
+        "porta não gera pendência de peitoril no caderno"
+    );
+
+    // Janela sem texto de medida: altura e peitoril vêm do perfil, e as duas levam a marca.
+    let (projeto, resumo) = aplicar_caso_com_edicao(&caso_janelas_duas_e_tres_linhas(), |conf| {
+        aceitar_paredes(conf);
+        for estado in conf.estado_aberturas.iter_mut() {
+            *estado = reconhecimento::EstadoItem::Aceito;
+        }
     });
     assert!(!resumo.aberturas_criadas.is_empty());
     for id in &resumo.aberturas_criadas {
@@ -2474,7 +2496,8 @@ fn campo_confirmado_na_conferencia_nao_leva_a_marca_do_perfil() {
 
 #[test]
 fn peitoril_confirmado_na_conferencia_nao_leva_a_marca_do_perfil() {
-    let (projeto, resumo) = aplicar_caso_com_edicao(&caso_porta_giro_quatro_sentidos(), |conf| {
+    // Janela: só ela tem peitoril vindo do perfil (porta e vão não levam essa marca).
+    let (projeto, resumo) = aplicar_caso_com_edicao(&caso_janelas_duas_e_tres_linhas(), |conf| {
         aceitar_paredes(conf);
         let a = conf.proposta.aberturas[0].clone();
         // Altura inválida (NaN): não é editada, continua vinda do perfil.

@@ -8,7 +8,7 @@
 //! Todas as rotinas geométricas e de planejamento são **puras e determinísticas**: a mesma
 //! entrada produz sempre o mesmo plano e o mesmo desenho, sem relógio nem sorteio.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use modelo::{
@@ -1090,7 +1090,29 @@ fn desenhar_tabela_quadro(
     alt_total
 }
 
-/// Gera os três quadros arquitetônicos (Áreas, Esquadrias com códigos D5 e Acabamentos com
+/// Perfil de quantitativos do caderno: o padrão de fábrica (o primeiro), o mesmo que o editor
+/// oferece por padrão, para que os códigos do quadro batam com os da exportação.
+fn perfil_do_caderno() -> quantitativos::PerfilQuantitativos {
+    quantitativos::perfis_de_fabrica()
+        .into_iter()
+        .next()
+        .expect("o quantitativos tem ao menos um perfil de fábrica")
+}
+
+/// Metros para centímetros inteiros, como o quadro de esquadrias escreve.
+fn cm_de_metros(metros: f64) -> i64 {
+    (metros * 100.0).round() as i64
+}
+
+fn nome_do_tipo_de_abertura(tipo: TipoAbertura) -> &'static str {
+    match tipo {
+        TipoAbertura::Porta => "Porta",
+        TipoAbertura::Janela => "Janela",
+        TipoAbertura::Vao => "Vão",
+    }
+}
+
+/// Gera os três quadros arquitetônicos (Áreas, Esquadrias pelo `quantitativos` e Acabamentos com
 /// `"A DEFINIR"` nos campos ausentes) na camada `AX-QUADRO`.
 pub fn gerar_quadros_arquitetura(
     projeto: &Projeto,
@@ -1147,99 +1169,34 @@ pub fn gerar_quadros_arquitetura(
     );
     y_atual -= h1 + espaco;
 
-    // 2. Quadro de Esquadrias (agrupadas por código D5 ou tipo+dimensões).
-    #[derive(PartialEq, Eq, PartialOrd, Ord)]
-    struct ChaveEsq {
-        codigo: String,
-        tipo: String,
-        larg_cm: i64,
-        alt_cm: i64,
-        peit_cm: i64,
-        /// Altura ou peitoril vindos do padrão do perfil: o quadro escreve "A DEFINIR".
-        alt_a_definir: bool,
-        peit_a_definir: bool,
-    }
-    let mut aberturas: Vec<_> = projeto.aberturas().iter().collect();
-    aberturas.sort_by_key(|(id, _)| *id);
-    let mut grupos: BTreeMap<ChaveEsq, usize> = BTreeMap::new();
-    let mut n_porta = 1usize;
-    let mut n_janela = 1usize;
-    let mut n_vao = 1usize;
-    let mut cod_por_dim: HashMap<(u8, i64, i64, i64, bool, bool), String> = HashMap::new();
-
-    for (_, ab) in aberturas {
-        let tipo_idx = match ab.tipo {
-            TipoAbertura::Porta => 0u8,
-            TipoAbertura::Janela => 1u8,
-            TipoAbertura::Vao => 2u8,
-        };
-        let tipo_nome = match ab.tipo {
-            TipoAbertura::Porta => "Porta",
-            TipoAbertura::Janela => "Janela",
-            TipoAbertura::Vao => "Vão",
-        };
-        let l = (ab.largura / 10.0).round() as i64;
-        let a = (ab.altura / 10.0).round() as i64;
-        let p = (ab.peitoril / 10.0).round() as i64;
-        let alt_a_definir = projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_ALTURA);
-        let peit_a_definir = projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL);
-        let codigo_d5 = ab
-            .detalhe
-            .as_ref()
-            .and_then(|d| d.codigo.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let codigo = if let Some(c) = codigo_d5 {
-            c
-        } else {
-            cod_por_dim
-                .entry((tipo_idx, l, a, p, alt_a_definir, peit_a_definir))
-                .or_insert_with(|| match ab.tipo {
-                    TipoAbertura::Porta => {
-                        let s = format!("P{n_porta}");
-                        n_porta += 1;
-                        s
-                    }
-                    TipoAbertura::Janela => {
-                        let s = format!("J{n_janela}");
-                        n_janela += 1;
-                        s
-                    }
-                    TipoAbertura::Vao => {
-                        let s = format!("V{n_vao}");
-                        n_vao += 1;
-                        s
-                    }
-                })
-                .clone()
-        };
-        let chave = ChaveEsq {
-            codigo,
-            tipo: tipo_nome.to_owned(),
-            larg_cm: l,
-            alt_cm: a,
-            peit_cm: p,
-            alt_a_definir,
-            peit_a_definir,
-        };
-        *grupos.entry(chave).or_insert(0) += 1;
-    }
-
-    let linhas_esq: Vec<Vec<String>> = grupos
-        .into_iter()
-        .map(|(k, qtd)| {
-            let altura = if k.alt_a_definir {
-                format!("{}x A DEFINIR", k.larg_cm)
+    // 2. Quadro de Esquadrias: as linhas do quantitativos (mesmos códigos, na mesma ordem, com
+    // folha, folhas e material). "A DEFINIR" só no lugar de altura ou peitoril sem confirmar.
+    let q = quantitativos::calcular(projeto, &perfil_do_caderno());
+    let linhas_esq: Vec<Vec<String>> = q
+        .esquadrias
+        .iter()
+        .map(|e| {
+            let larg_cm = cm_de_metros(e.largura_m);
+            let altura = if e.altura_a_definir {
+                format!("{larg_cm}x A DEFINIR")
             } else {
-                format!("{}x{}", k.larg_cm, k.alt_cm)
+                format!("{larg_cm}x{}", cm_de_metros(e.altura_m))
             };
-            let peitoril = if k.peit_a_definir {
+            let peitoril = if e.peitoril_a_definir {
                 "A DEFINIR".to_owned()
             } else {
-                format!("{}", k.peit_cm)
+                cm_de_metros(e.peitoril_m).to_string()
             };
-            vec![k.codigo, k.tipo, altura, peitoril, format!("{qtd}")]
+            vec![
+                e.codigo.clone(),
+                nome_do_tipo_de_abertura(e.tipo).to_owned(),
+                e.folha.map_or_else(String::new, |f| f.nome().to_owned()),
+                e.folhas.map_or_else(String::new, |n| n.to_string()),
+                altura,
+                peitoril,
+                e.quantidade.to_string(),
+                e.acabamento.clone(),
+            ]
         })
         .collect();
     let h2 = desenhar_tabela_quadro(
@@ -1248,10 +1205,13 @@ pub fn gerar_quadros_arquitetura(
         "QUADRO DE ESQUADRIAS",
         &[
             ("CÓD.", 16.0),
-            ("TIPO", 24.0),
-            ("L x H (cm)", 32.0),
-            ("PEIT. (cm)", 26.0),
-            ("QTD.", 16.0),
+            ("TIPO", 20.0),
+            ("FOLHA", 22.0),
+            ("FOLHAS", 14.0),
+            ("L x H (cm)", 28.0),
+            ("PEIT. (cm)", 22.0),
+            ("QTD.", 14.0),
+            ("MATERIAL", 40.0),
         ],
         &linhas_esq,
         (origem.0, y_atual),

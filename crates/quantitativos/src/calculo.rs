@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Fase, Forro, Id, Nivel, Parede, Piso, Projeto, TOLERANCIA_POLIGONO,
-    TipoAbertura,
+    Abertura, Ambiente, Comodo, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Fase,
+    Forro, Id, Nivel, Parede, Piso, Projeto, TOLERANCIA_POLIGONO, TipoAbertura,
 };
 
 use crate::associacao::{
@@ -181,6 +181,11 @@ pub struct LinhaEsquadria {
     pub comodos: Vec<String>,
     /// Nomes distintos, ordenados, dos ambientes das paredes.
     pub ambientes: Vec<String>,
+    /// Altura vinda do padrão do perfil e ainda não confirmada: algum vão do grupo leva a marca
+    /// "A DEFINIR: altura". O quadro escreve "A DEFINIR" no lugar da medida.
+    pub altura_a_definir: bool,
+    /// Peitoril vindo do padrão do perfil e ainda não confirmado (marca "A DEFINIR: peitoril").
+    pub peitoril_a_definir: bool,
 }
 
 /// Quadro 6: linhas fixas, todas presentes mesmo com zero.
@@ -997,6 +1002,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         comodos: BTreeSet<String>,
         ambientes: BTreeSet<String>,
         acabamentos: BTreeSet<String>,
+        altura_a_definir: bool,
+        peitoril_a_definir: bool,
     }
     let mut grupos: BTreeMap<(MedidasDeCodigo, u8), (Fase, Grupo)> = BTreeMap::new();
     for i in &aberturas {
@@ -1007,6 +1014,10 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             ))
             .or_insert_with(|| (i.abertura.fase, Grupo::default()));
         grupo.quantidade += 1;
+        grupo.altura_a_definir |=
+            projeto.campo_a_definir(&i.abertura.etiquetas, ETIQUETA_A_DEFINIR_ALTURA);
+        grupo.peitoril_a_definir |=
+            projeto.campo_a_definir(&i.abertura.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL);
         for (c, _) in &i.recebe {
             grupo.comodos.insert(comodos[*c].1.nome.clone());
         }
@@ -1069,6 +1080,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 area_total_m2: total,
                 comodos: grupo.comodos.into_iter().collect(),
                 ambientes: grupo.ambientes.into_iter().collect(),
+                altura_a_definir: grupo.altura_a_definir,
+                peitoril_a_definir: grupo.peitoril_a_definir,
             }
         })
         .collect();

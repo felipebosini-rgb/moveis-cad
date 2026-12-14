@@ -4,10 +4,13 @@
 #[path = "comum/casa_d7.rs"]
 mod casa_d7;
 
-use cad2d::caderno::{OpcoesDoCaderno, aplicar, gerar};
+use cad2d::caderno::{OpcoesDoCaderno, aplicar, gerar, gerar_quadros_arquitetura};
 use cad2d::prancha::gerar_documentos_da_vista;
 use cad2d::vistas::LimitesDaVista;
-use modelo::{Documento2D, DonoDesenho, Forma2D, PontoPlanta, Projeto, Vetor3D};
+use modelo::{
+    DetalheDaEsquadria, Documento2D, DonoDesenho, Forma2D, PontoPlanta, Projeto, TipoAbertura,
+    TipoDeFolha, Vetor3D,
+};
 
 /// Caixa `[xmin, ymin, xmax, ymax]` (mm do modelo) das linhas e polilinhas de um documento.
 fn caixa_do_documento(doc: &Documento2D) -> Option<[f64; 4]> {
@@ -681,5 +684,76 @@ fn a10_selo_conferir_e_recalculado_na_exportacao() {
             .map(String::as_str),
         Some(CARIMBO_PENDENCIA),
         "a pendência nova precisa aparecer no selo da exportação"
+    );
+}
+
+/// Metros para centímetros inteiros, como o quadro de esquadrias escreve.
+fn cm(metros: f64) -> i64 {
+    (metros * 100.0).round() as i64
+}
+
+/// A7: o quadro de esquadrias do caderno sai do `quantitativos`: as mesmas linhas, na mesma
+/// ordem, com código, tipo, folha, folhas, medidas, peitoril, quantidade e material. Um código
+/// digitado (J1) reserva o número, então a janela sem código sai J2, como na exportação.
+#[test]
+fn a7_quadro_de_esquadrias_sai_do_quantitativos() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let janela = casa
+        .projeto
+        .aberturas()
+        .iter()
+        .find(|(_, a)| a.tipo == TipoAbertura::Janela)
+        .map(|(id, _)| id)
+        .expect("a casa de teste tem janela");
+    casa.projeto
+        .transacao("digitar código e folha da janela", |tx| {
+            tx.alterar(janela, |a| {
+                a.detalhe = Some(DetalheDaEsquadria {
+                    folha: TipoDeFolha::Correr,
+                    folhas: 2,
+                    material: None,
+                    acabamento: "Alumínio branco".into(),
+                    codigo: Some("J1".into()),
+                });
+            })
+        })
+        .expect("digitar o código");
+
+    let quadros = gerar_quadros_arquitetura(&casa.projeto, (0.0, 0.0), 1.0);
+    let textos: Vec<String> = quadros
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) => Some(t.valor.clone()),
+            _ => None,
+        })
+        .collect();
+
+    let perfil = quantitativos::perfis_de_fabrica().remove(0);
+    let q = quantitativos::calcular(&casa.projeto, &perfil);
+    assert!(q.esquadrias.iter().any(|e| e.codigo == "J1"));
+    let mut esperado: Vec<String> = Vec::new();
+    for e in &q.esquadrias {
+        esperado.push(e.codigo.clone());
+        esperado.push(
+            match e.tipo {
+                TipoAbertura::Porta => "Porta",
+                TipoAbertura::Janela => "Janela",
+                TipoAbertura::Vao => "Vão",
+            }
+            .to_owned(),
+        );
+        esperado.push(e.folha.map_or(String::new(), |f| f.nome().to_owned()));
+        esperado.push(e.folhas.map_or(String::new(), |n| n.to_string()));
+        esperado.push(format!("{}x{}", cm(e.largura_m), cm(e.altura_m)));
+        esperado.push(cm(e.peitoril_m).to_string());
+        esperado.push(e.quantidade.to_string());
+        esperado.push(e.acabamento.clone());
+    }
+    assert!(
+        textos
+            .windows(esperado.len())
+            .any(|w| w == esperado.as_slice()),
+        "o quadro deve trazer as linhas do quantitativos, nesta ordem: {esperado:?}\nquadro: {textos:?}"
     );
 }

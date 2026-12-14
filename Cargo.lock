@@ -779,6 +779,7 @@ dependencies = [
  "modelo",
  "pdf-writer",
  "proptest",
+ "quantitativos",
  "serde",
  "serde_json",
  "ttf-parser",

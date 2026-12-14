@@ -81,6 +81,7 @@ mod projeto_aberto;
 mod quarentena_ui;
 mod reconhecimento_disco;
 mod saida_disco;
+mod saidas_arquitetura_ui;
 mod simplificacao_ui;
 mod tabelas_disco;
 mod teclado;
@@ -168,6 +169,7 @@ struct Estado {
     arquivo_nao_abre: Option<TelaArquivoNaoAbre>,
     /// A importação de IFC (leitura em segundo plano e a tela de níveis e diferenças).
     ifc: ifc_ui::EstadoIfc,
+    saidas: saidas_arquitetura_ui::EstadoSaidas,
     planta_dwg: conferir_planta_ui::EstadoPlantaDwg,
     /// O segundo `Renderizador`, o da prévia 3D da tela de importação.
     render_previa: Option<Renderizador>,
@@ -1519,6 +1521,7 @@ fn main() {
         importacao: None,
         arquivo_nao_abre: None,
         ifc: ifc_ui::EstadoIfc::default(),
+        saidas: saidas_arquitetura_ui::EstadoSaidas::default(),
         planta_dwg: conferir_planta_ui::EstadoPlantaDwg::default(),
         render_previa: None,
         versao_da_previa: 0,
@@ -2304,6 +2307,7 @@ fn main() {
         sincronizar(&app, e);
     });
     exportacao_ui::ligar(&ctx);
+    saidas_arquitetura_ui::ligar(&ctx);
     {
         let ctx = ctx.clone();
         app.on_sair(move || arquivo_ui::pedir(&ctx, arquivo_ui::Depois::Sair));

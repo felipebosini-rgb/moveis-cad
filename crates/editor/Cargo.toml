@@ -18,6 +18,9 @@ leitor_ifc.workspace = true
 catalogo.workspace = true
 vista3d.workspace = true
 cad2d.workspace = true
+# Saídas da arquitetura (B4): quantitativos e IFC4 do projeto, lidos do modelo.
+quantitativos.workspace = true
+ifc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -33,8 +36,6 @@ skp = ["dep:leitor_skp"]
 [dev-dependencies]
 # Só no teste do peso estimado contra o tamanho real do .axarq gravado.
 arquivo.workspace = true
-# Só no teste da importação de IFC: gera um IFC do exemplo com o nosso exportador.
-ifc.workspace = true
 # Só no teste de GPU das imagens de comparação (`tests/imagens_maquete.rs`).
 pollster.workspace = true
 # Só nos testes do .skp: gera um .skp pequeno em memória (o escritor da OpenSKP).

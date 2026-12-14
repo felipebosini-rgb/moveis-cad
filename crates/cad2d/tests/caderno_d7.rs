@@ -315,3 +315,25 @@ fn desempenho_500_paredes_e_5000_moveis_abaixo_de_5s() {
         duracao.as_secs_f64()
     );
 }
+
+#[test]
+fn regeneracao_nao_falha_com_vista_que_tem_desenho_proprio() {
+    // Uma vista anotada pela planta (desenho próprio) não pode travar a geração: antes, o
+    // caderno recusava a remoção e a geração inteira falhava.
+    let mut casa = casa_d7::montar_casa_d7();
+    let opcoes = OpcoesDoCaderno::default();
+    let plano = gerar(&casa.projeto, &opcoes);
+    let primeiro = aplicar(&mut casa.projeto, &plano).expect("primeira geração");
+    let vista = primeiro.vistas_criadas[0];
+    casa.projeto
+        .transacao("desenho na vista", |tx| {
+            tx.garantir_desenho_da_vista(vista).map(|_| ())
+        })
+        .expect("anotar a vista");
+    let plano2 = gerar(&casa.projeto, &opcoes);
+    aplicar(&mut casa.projeto, &plano2).expect("regenerar com a vista anotada");
+    assert!(
+        casa.projeto.obter(vista).is_some(),
+        "a vista anotada fica no projeto"
+    );
+}

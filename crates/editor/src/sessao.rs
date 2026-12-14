@@ -123,6 +123,8 @@ mod movel;
 mod obra;
 mod obra_objetos;
 mod peca;
+mod saidas;
+pub use saidas::{perfis_de_ifc, perfis_de_quantitativos};
 pub(crate) mod quarentena;
 mod tamponamento;
 mod vaos_largos;

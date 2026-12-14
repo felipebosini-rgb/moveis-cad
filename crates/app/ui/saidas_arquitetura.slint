@@ -1,0 +1,99 @@
+// Saídas do Modo Arquitetura: exportar quantitativos e IFC4 do projeto. A conta (perfis, autor e
+// escritório, pasta de destino) mora no `app` (saidas_arquitetura_ui.rs) e no `editor`; aqui só se
+// desenha o que o Rust manda e se devolvem os cliques.
+
+import { Paleta, Botao, Dialogo } from "estilo.slint";
+import { ComboBox, LineEdit } from "std-widgets.slint";
+
+export global SaidasArquitetura {
+    in property <bool> aberta: false;
+    // 0: quantitativos; 1: IFC4 (mostra autor e escritório).
+    in property <int> tipo: 0;
+    in property <string> titulo;
+    in property <string> descricao;
+    in property <[string]> perfis;
+    in property <int> perfil: 0;
+    in property <string> autor;
+    in property <string> escritorio;
+    in property <string> mensagem;
+    in property <bool> pode-gerar: true;
+    callback abrir-quantitativos();
+    callback abrir-ifc();
+    callback gerar-caderno();
+    callback escolher-perfil(int);
+    callback editar-autor(string);
+    callback editar-escritorio(string);
+    callback gerar();
+    callback fechar();
+}
+
+export component TelaSaidasArquitetura inherits Dialogo {
+    largura: 560px;
+    altura: 500px;
+    VerticalLayout {
+        spacing: 10px;
+        Text {
+            text: SaidasArquitetura.titulo;
+            font-size: 18px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+            wrap: word-wrap;
+        }
+        Text {
+            text: SaidasArquitetura.descricao;
+            font-size: 14px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Perfil";
+            font-size: 13px;
+            font-weight: 600;
+            color: Paleta.rotulo;
+        }
+        ComboBox {
+            model: SaidasArquitetura.perfis;
+            current-index: SaidasArquitetura.perfil;
+            selected(valor) => { SaidasArquitetura.escolher-perfil(self.current-index); }
+        }
+        if SaidasArquitetura.tipo == 1: Text {
+            text: "Autor";
+            font-size: 13px;
+            font-weight: 600;
+            color: Paleta.rotulo;
+        }
+        if SaidasArquitetura.tipo == 1: LineEdit {
+            text: SaidasArquitetura.autor;
+            font-size: 14px;
+            edited(texto) => { SaidasArquitetura.editar-autor(texto); }
+        }
+        if SaidasArquitetura.tipo == 1: Text {
+            text: "Escritório";
+            font-size: 13px;
+            font-weight: 600;
+            color: Paleta.rotulo;
+        }
+        if SaidasArquitetura.tipo == 1: LineEdit {
+            text: SaidasArquitetura.escritorio;
+            font-size: 14px;
+            edited(texto) => { SaidasArquitetura.editar-escritorio(texto); }
+        }
+        Text {
+            text: SaidasArquitetura.mensagem;
+            font-size: 13px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Botao {
+                texto: "Gerar";
+                ativo: true;
+                habilitado: SaidasArquitetura.pode-gerar;
+                clicado => { SaidasArquitetura.gerar(); }
+            }
+            Botao { texto: "Fechar"; clicado => { SaidasArquitetura.fechar(); } }
+        }
+    }
+}

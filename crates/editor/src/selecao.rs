@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 
 use modelo::{Chapa, Id, Laje, Movel, ObjetoMalha, Parede, Pilar, Viga};
+use vista3d::corte::recortar_triangulo_pelo_corte;
 use vista3d::matematica::{Mat4, recortar};
 use vista3d::{MalhaMundo, PlanoDeCorte, ReferenciaObjeto};
 
@@ -420,39 +421,54 @@ impl ParteProjetada {
         altura: f64,
         corte: Option<&PlanoDeCorte>,
     ) -> Option<Self> {
-        let clip: Vec<[f64; 4]> = malha.posicoes.iter().map(|p| recortar(vp, *p)).collect();
         let tela = |c: &[f64; 4]| {
             (
                 (c[0] / c[3] * 0.5 + 0.5) * largura,
                 (0.5 - c[1] / c[3] * 0.5) * altura,
             )
         };
-        let pixels: Vec<Option<(f64, f64)>> = clip
-            .iter()
-            .map(|c| a_frente_do_plano_proximo(c).then(|| tela(c)))
-            .collect();
         let mut triangulos = Vec::with_capacity(malha.triangulos.len());
         let mut pontos: Vec<(f64, f64)> = Vec::new();
-        for t in &malha.triangulos {
-            let idx = t.map(|i| i as usize);
-            if let Some(c) = corte
-                && idx.iter().all(|&i| !c.fica(malha.posicoes[i]))
-            {
-                continue;
+        match corte {
+            None => {
+                let clip: Vec<[f64; 4]> = malha.posicoes.iter().map(|p| recortar(vp, *p)).collect();
+                let pixels: Vec<Option<(f64, f64)>> = clip
+                    .iter()
+                    .map(|c| a_frente_do_plano_proximo(c).then(|| tela(c)))
+                    .collect();
+                for t in &malha.triangulos {
+                    let idx = t.map(|i| i as usize);
+                    if let [Some(a), Some(b), Some(c)] = idx.map(|i| pixels[i]) {
+                        triangulos.push([a, b, c]);
+                        continue;
+                    }
+                    // Recorte contra o plano próximo (Sutherland–Hodgman, um plano só).
+                    let poligono = recortar_poligono(&[clip[idx[0]], clip[idx[1]], clip[idx[2]]]);
+                    let pts: Vec<(f64, f64)> = poligono.iter().map(tela).collect();
+                    for k in 1..pts.len().saturating_sub(1) {
+                        triangulos.push([pts[0], pts[k], pts[k + 1]]);
+                    }
+                    pontos.extend(pts);
+                }
+                pontos.extend(pixels.iter().flatten().copied());
             }
-            if let [Some(a), Some(b), Some(c)] = idx.map(|i| pixels[i]) {
-                triangulos.push([a, b, c]);
-                continue;
+            Some(plano) => {
+                // Com o corte, só conta o que fica: cada triângulo é cortado no plano antes de
+                // projetar, e a envolvente só leva os pontos desse pedaço.
+                for t in &malha.triangulos {
+                    let tri = t.map(|i| malha.posicoes[i as usize]);
+                    for parte in recortar_triangulo_pelo_corte(tri, plano) {
+                        let clip: [[f64; 4]; 3] = parte.map(|p| recortar(vp, p));
+                        let poligono = recortar_poligono(&clip);
+                        let pts: Vec<(f64, f64)> = poligono.iter().map(tela).collect();
+                        for k in 1..pts.len().saturating_sub(1) {
+                            triangulos.push([pts[0], pts[k], pts[k + 1]]);
+                        }
+                        pontos.extend(pts);
+                    }
+                }
             }
-            // Recorte contra o plano próximo (Sutherland–Hodgman, um plano só).
-            let poligono = recortar_poligono(&[clip[idx[0]], clip[idx[1]], clip[idx[2]]]);
-            let pts: Vec<(f64, f64)> = poligono.iter().map(tela).collect();
-            for k in 1..pts.len().saturating_sub(1) {
-                triangulos.push([pts[0], pts[k], pts[k + 1]]);
-            }
-            pontos.extend(pts);
         }
-        pontos.extend(pixels.iter().flatten().copied());
         let envolvente = Retangulo::de_pontos(pontos)?;
         Some(ParteProjetada {
             envolvente,
@@ -951,6 +967,39 @@ mod testes {
             .fold(0.0, f64::max);
         assert!(maior.is_finite() && maior < 1.0e8, "{maior}");
         assert!(parte.tocada_por(&rect(0.0, 700.0, 800.0, 800.0)));
+    }
+
+    #[test]
+    fn corte_tira_da_selecao_o_que_esta_inteiro_do_lado_retirado() {
+        use vista3d::{CameraVista, PlanoDeCorte, Projecao};
+        // Câmera em z = 0 olhando para +Y; uma caixa de z = 0 a 500 (toda acima do corte a -100).
+        let cam = CameraVista {
+            olho: [0.0, -2000.0, 0.0],
+            alvo: [0.0, 0.0, 0.0],
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Perspectiva {
+                campo_de_visao: 60.0,
+            },
+            perto: 10.0,
+            longe: 10_000.0,
+        };
+        let vp = cam.matriz_visao_projecao(1.0);
+        let m = MalhaMundo::caixa_orientada(
+            &modelo::Transformacao::translacao(-100.0, -100.0, 0.0),
+            200.0,
+            200.0,
+            500.0,
+            [0; 4],
+        );
+        assert!(ParteProjetada::de_malha(&m, &vp, 800.0, 800.0).is_some());
+        // Corte que deixa só o que está abaixo de z = -100: a caixa (toda acima) some.
+        let corte = PlanoDeCorte::horizontal(-100.0);
+        assert!(ParteProjetada::de_malha_visivel(&m, &vp, 800.0, 800.0, Some(&corte)).is_none());
+        // Corte em z = 250 (fica z <= 250): a parte de baixo ainda conta, mas a envolvente é menor.
+        let meio = PlanoDeCorte::horizontal(250.0);
+        let inteira = ParteProjetada::de_malha(&m, &vp, 800.0, 800.0).unwrap();
+        let parcial = ParteProjetada::de_malha_visivel(&m, &vp, 800.0, 800.0, Some(&meio)).unwrap();
+        assert!(parcial.envolvente.altura() < inteira.envolvente.altura());
     }
 
     #[test]

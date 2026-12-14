@@ -623,10 +623,15 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
     e.cursor = pos;
     let tem_botao = e.botoes.esquerdo || e.botoes.meio || e.botoes.direito;
     if e.projeto.sessao.arrastando_alca_corte() {
-        if e.projeto.sessao.atualizar_arrasto_alca_corte(pos) {
-            redesenhar(app, e);
+        if !e.botoes.esquerdo {
+            // O soltar se perdeu: a alça não segue o ponteiro sem botão.
+            e.projeto.sessao.encerrar_arrasto_alca_corte();
+        } else {
+            if e.projeto.sessao.atualizar_arrasto_alca_corte(pos) {
+                redesenhar(app, e);
+            }
+            return;
         }
-        return;
     }
     if tem_botao && (dx != 0.0 || dy != 0.0) {
         let botoes = e.botoes;
@@ -699,6 +704,8 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
     e.caixa_inicio = None;
     e.decoracao_pressionada = None;
     e.arrasto_decoracao_cancelado = false;
+    // Um arrasto da alça que ficou pendente (soltar perdido) termina aqui, antes de tudo.
+    e.projeto.sessao.encerrar_arrasto_alca_corte();
     // A alça do plano de corte tem prioridade: pegá-la não seleciona nem arrasta a câmera.
     if botao == 0 && e.projeto.sessao.iniciar_arrasto_alca_corte(pos) {
         return;

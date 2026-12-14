@@ -531,10 +531,28 @@ fn seta_da_alca(caixa: &Caixa3, plano: &PlanoDeCorte) -> (V3, V3) {
     (base, ponta)
 }
 
+/// Se algum canto da caixa fica do lado que fica do plano (se nenhum, o objeto está inteiro
+/// retirado).
+fn caixa_tem_algo_que_fica(cantos: impl Iterator<Item = V3>, plano: &PlanoDeCorte) -> bool {
+    cantos.into_iter().any(|p| plano.fica(p))
+}
+
 /// As linhas do corte: a linha em que o plano corta cada objeto e a seta da alça.
 fn linhas_do_corte(cena: &CenaVista, plano: &PlanoDeCorte) -> Vec<Linha3d> {
     let mut linhas = Vec::new();
     for o in &cena.objetos {
+        // Objeto inteiro do lado retirado não tem linha de corte: nem mede os triângulos.
+        let (mn, mx) = (o.caixa.min, o.caixa.max);
+        let cantos = (0..8).map(|k| {
+            [
+                if k & 1 == 0 { mn[0] } else { mx[0] },
+                if k & 2 == 0 { mn[1] } else { mx[1] },
+                if k & 4 == 0 { mn[2] } else { mx[2] },
+            ]
+        });
+        if !caixa_tem_algo_que_fica(cantos, plano) {
+            continue;
+        }
         for (a, b) in vista3d::corte::segmentos_do_corte(&o.malha, plano) {
             linhas.push(Linha3d {
                 a,
@@ -557,7 +575,13 @@ fn linhas_do_corte(cena: &CenaVista, plano: &PlanoDeCorte) -> Vec<Linha3d> {
 pub struct ArrastoAlcaCorte {
     inicio: (f64, f64),
     plano_inicial: PlanoDeCorte,
+    /// A seta da alça em pixels, como estava no começo do arrasto (a conta fica estável).
+    seta_px: (f64, f64),
 }
+
+/// Menor comprimento (px, físicos ÷ escala) da seta para a alça ser pegável: vista quase de cima
+/// deixa a seta perpendicular à tela, e então não há como arrastar.
+const SETA_MINIMA_PX: f64 = 20.0;
 
 /// Comprimento (mm) da seta da alça do plano de corte, desenhada a partir do centro da cena.
 const COMPRIMENTO_DA_ALCA_MM: f64 = 400.0;
@@ -609,6 +633,8 @@ pub struct Sessao {
     altura_corte_3d: f64,
     /// Arrasto da alça do plano de corte em curso (pixel de início e plano no início).
     arrasto_alca_corte: Option<ArrastoAlcaCorte>,
+    /// O lado que fica está trocado (guardado para o próximo ligar).
+    corte_invertido: bool,
     viewport: (f64, f64),
     escala: f64,
     /// A câmera inicial foi enquadrada com o tamanho padrão da vista (1000 × 700); no primeiro
@@ -771,6 +797,7 @@ impl Sessao {
             corte_3d: None,
             altura_corte_3d: ALTURA_CORTE_3D_PADRAO,
             arrasto_alca_corte: None,
+            corte_invertido: false,
             viewport: (1000.0, 700.0),
             escala: 1.0,
             enquadrar_no_primeiro_tamanho: true,
@@ -1496,7 +1523,14 @@ impl Sessao {
     pub fn alternar_corte_3d(&mut self) {
         self.corte_3d = match self.corte_3d {
             Some(_) => None,
-            None => Some(PlanoDeCorte::horizontal(self.altura_corte_3d)),
+            None => {
+                let plano = PlanoDeCorte::horizontal(self.altura_corte_3d);
+                Some(if self.corte_invertido {
+                    plano.invertido()
+                } else {
+                    plano
+                })
+            }
         };
     }
 
@@ -1507,17 +1541,21 @@ impl Sessao {
             return false;
         }
         self.altura_corte_3d = mm;
-        if self.corte_3d.is_some() {
-            self.corte_3d = Some(PlanoDeCorte::horizontal(mm));
+        if let Some(plano) = self.corte_3d {
+            // Mantém o lado que fica: só a cota (z) do plano muda.
+            let p = plano.ponto();
+            self.corte_3d = PlanoDeCorte::novo(plano.normal(), [p[0], p[1], mm]).or(Some(plano));
         }
         true
     }
 
     /// Troca o lado que fica do plano de corte (o que estava retirado volta, e o que ficava some).
     pub fn inverter_corte_3d(&mut self) {
+        self.corte_invertido = !self.corte_invertido;
         if let Some(plano) = self.corte_3d {
-            self.corte_3d = Some(plano.invertido());
-            self.altura_corte_3d = plano.invertido().ponto()[2];
+            let invertido = plano.invertido();
+            self.corte_3d = Some(invertido);
+            self.altura_corte_3d = invertido.ponto()[2];
         }
     }
 
@@ -1526,6 +1564,10 @@ impl Sessao {
     fn alca_do_corte(&mut self) -> Option<(V3, V3)> {
         let plano = self.corte_3d?;
         let caixa = self.cena().caixa();
+        // Sem objetos não há centro para a alça (a caixa vazia tem coordenadas inválidas).
+        if caixa.e_vazia() {
+            return None;
+        }
         Some(seta_da_alca(&caixa, &plano))
     }
 
@@ -1543,16 +1585,31 @@ impl Sessao {
         let Some(plano) = self.corte_3d else {
             return false;
         };
-        let Some((cx, cy)) = self.alca_do_corte_px() else {
+        let (l, a) = self.viewport;
+        let Some((base, ponta)) = self.alca_do_corte() else {
             return false;
         };
-        let dist = ((pos.0 - cx).powi(2) + (pos.1 - cy).powi(2)).sqrt();
-        if dist > RAIO_DA_ALCA_PX * self.escala {
+        let camera = self.camera_vista();
+        let (Some(pb), Some(pp)) = (camera.projetar(base, l, a), camera.projetar(ponta, l, a))
+        else {
+            return false;
+        };
+        let escala = self.escala;
+        let seta = (pp.0 - pb.0, pp.1 - pb.1);
+        let comprimento = (seta.0 * seta.0 + seta.1 * seta.1).sqrt();
+        // NaN cai aqui também (a comparação com NaN é falsa).
+        if comprimento.is_nan() || comprimento < SETA_MINIMA_PX * escala {
+            return false;
+        }
+        let dist = ((pos.0 - pb.0).powi(2) + (pos.1 - pb.1).powi(2)).sqrt();
+        // Comparação escrita de modo que NaN não pega a alça.
+        if dist.is_nan() || dist > RAIO_DA_ALCA_PX * escala {
             return false;
         }
         self.arrasto_alca_corte = Some(ArrastoAlcaCorte {
             inicio: pos,
             plano_inicial: plano,
+            seta_px: seta,
         });
         true
     }
@@ -1562,19 +1619,10 @@ impl Sessao {
         let Some(arrasto) = self.arrasto_alca_corte else {
             return false;
         };
-        let Some((base, ponta)) = self.alca_do_corte() else {
-            return false;
-        };
-        let (l, a) = self.viewport;
-        let camera = self.camera_vista();
-        let (Some(pb), Some(pp)) = (camera.projetar(base, l, a), camera.projetar(ponta, l, a))
-        else {
-            return false;
-        };
-        // Vetor da seta em pixels, e o quanto o ponteiro andou sobre ele.
-        let (vx, vy) = (pp.0 - pb.0, pp.1 - pb.1);
+        // Quanto o ponteiro andou desde o começo, medido sobre a seta fixada no começo.
+        let (vx, vy) = arrasto.seta_px;
         let quadrado = vx * vx + vy * vy;
-        if quadrado <= 1e-12 {
+        if quadrado.is_nan() || quadrado <= 1e-12 {
             return false;
         }
         let (dx, dy) = (pos.0 - arrasto.inicio.0, pos.1 - arrasto.inicio.1);

@@ -678,6 +678,36 @@ fn estender_cantos(paredes: &mut [ParedeBruta]) {
     }
 }
 
+/// N3: parte do segmento (ua,va)-(ub,vb) que fica na faixa `|v| <= faixa`, dada como intervalo em u
+/// (`None` se o segmento não entra na faixa). Liang-Barsky em v.
+fn trecho_na_faixa(ua: f64, va: f64, ub: f64, vb: f64, faixa: f64) -> Option<(f64, f64)> {
+    let dv = vb - va;
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    // v(t) >= -faixa  <=>  -dv·t <= va + faixa;  v(t) <= faixa  <=>  dv·t <= faixa - va.
+    for (p, q) in [(-dv, va + faixa), (dv, faixa - va)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else if p < 0.0 {
+            let r = q / p;
+            if r > t1 {
+                return None;
+            }
+            t0 = t0.max(r);
+        } else {
+            let r = q / p;
+            if r < t0 {
+                return None;
+            }
+            t1 = t1.min(r);
+        }
+    }
+    let du = ub - ua;
+    let (u0, u1) = (ua + du * t0, ua + du * t1);
+    Some((u0.min(u1), u0.max(u1)))
+}
+
 /// PAR-03: detecta vãos entre pontas colineares de paredes (400..6000 mm).
 fn detectar_vaos_candidatos(paredes: &[ParedeBruta]) -> Vec<VaoCandidato> {
     let mut vaos = Vec::new();
@@ -803,13 +833,13 @@ fn detectar_vaos_candidatos(paredes: &[ParedeBruta]) -> Vec<VaoCandidato> {
                 };
                 let (ua, va) = rel(pk.inicio);
                 let (ub, vb) = rel(pk.fim);
-                // A parede toca a faixa da parede do vão, e o trecho dela (em u) cai no meio do vão.
+                // N3: só o trecho da parede que fica dentro da faixa da parede do vão conta. Uma
+                // oblíqua que nasce no batente e passa por cima do vão só toca a faixa junto dele.
                 let faixa = 0.5 * e_gap + TOL_FACE_MM;
                 let zona = (recuo + FOLGA_BATENTE_MM).min(0.5 * gap);
-                va.max(vb) >= -faixa
-                    && va.min(vb) <= faixa
-                    && ua.max(ub) > zona + TOL_JUNTA_MM
-                    && ua.min(ub) < gap - zona - TOL_JUNTA_MM
+                trecho_na_faixa(ua, va, ub, vb, faixa).is_some_and(|(u_min, u_max)| {
+                    u_max > zona + TOL_JUNTA_MM && u_min < gap - zona - TOL_JUNTA_MM
+                })
             });
             if bloqueado {
                 continue;

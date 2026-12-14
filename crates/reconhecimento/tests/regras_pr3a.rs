@@ -1248,7 +1248,12 @@ fn r2_folha_de_80_a_200_do_batente_nao_bloqueia_o_vao() {
     d.modelo
         .push(linha("ALVENARIA", 1240.0, 0.0, 1240.0, 800.0));
     let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
-    assert_eq!(prop.aberturas.len(), 1, "vão entre as pontas: {:?}", prop.aberturas.len());
+    assert_eq!(
+        prop.aberturas.len(),
+        1,
+        "vão entre as pontas: {:?}",
+        prop.aberturas.len()
+    );
     let largura = prop.aberturas[0].largura;
     assert!((largura - 800.0).abs() < 2.0, "largura {largura}");
 }
@@ -1290,18 +1295,21 @@ fn n1_portas_vizinhas_separadas_por_300mm_sao_duas_portas() {
     parede_h(&mut d, -1000.0, 0.0, 0.0, 150.0);
     parede_h(&mut d, 800.0, 1100.0, 0.0, 150.0);
     parede_h(&mut d, 1900.0, 3000.0, 0.0, 150.0);
-    d.modelo.push(arco("PORTAS", 800.0, 75.0, 800.0, 90.0, 180.0));
-    d.modelo.push(arco("PORTAS", 1100.0, 75.0, 800.0, 0.0, 90.0));
+    d.modelo
+        .push(arco("PORTAS", 800.0, 75.0, 800.0, 90.0, 180.0));
+    d.modelo
+        .push(arco("PORTAS", 1100.0, 75.0, 800.0, 0.0, 90.0));
     let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
     assert_eq!(prop.aberturas.len(), 2, "{:?}", prop.aberturas.len());
-    assert!(prop
-        .aberturas
-        .iter()
-        .all(|a| a.tipo == modelo::TipoAbertura::Porta));
-    assert!(prop
-        .aberturas
-        .iter()
-        .all(|a| !a.motivos.contains(&reconhecimento::CodigoDeMotivo::DuasFolhas)));
+    assert!(
+        prop.aberturas
+            .iter()
+            .all(|a| a.tipo == modelo::TipoAbertura::Porta)
+    );
+    assert!(prop.aberturas.iter().all(|a| {
+        !a.motivos
+            .contains(&reconhecimento::CodigoDeMotivo::DuasFolhas)
+    }));
 }
 
 /// N1: duas portas no canto de um corredor (uma na parede horizontal, outra na vertical), com as
@@ -1320,14 +1328,80 @@ fn n1_portas_no_canto_de_corredor_sao_duas_portas() {
     d.modelo.push(arco("PORTAS", 75.0, 300.0, 800.0, 0.0, 90.0));
     let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
     assert_eq!(prop.aberturas.len(), 2, "{:?}", prop.aberturas.len());
-    assert!(prop
-        .aberturas
-        .iter()
-        .all(|a| a.tipo == modelo::TipoAbertura::Porta));
-    assert!(prop
-        .aberturas
-        .iter()
-        .all(|a| !a.motivos.contains(&reconhecimento::CodigoDeMotivo::DuasFolhas)));
+    assert!(
+        prop.aberturas
+            .iter()
+            .all(|a| a.tipo == modelo::TipoAbertura::Porta)
+    );
+    assert!(prop.aberturas.iter().all(|a| {
+        !a.motivos
+            .contains(&reconhecimento::CodigoDeMotivo::DuasFolhas)
+    }));
+}
+
+/// N3: parede oblíqua (45°) que nasce no batente e se afasta por cima do vão. Só a parte junto do
+/// batente cai na faixa do vão, e ela fica fora da zona do meio, então não bloqueia. Com a extensão
+/// inteira da oblíqua usada no teste, o vão de 800 sumia. Testado nos dois batentes.
+#[test]
+fn n3_obliqua_que_nasce_no_batente_nao_bloqueia_o_vao() {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let (nx, ny) = (-s * 75.0, s * 75.0);
+    let casos = [
+        // Nasce no batente do começo (x = 1000) e vai para +x, por cima do vão.
+        [
+            ((1000.0 + nx, 75.0 + ny), (2500.0 + nx, 1575.0 + ny)),
+            ((1000.0 - nx, 75.0 - ny), (2500.0 - nx, 1575.0 - ny)),
+        ],
+        // Espelho: nasce no batente do fim (x = 1800) e vai para -x, por cima do vão.
+        [
+            ((1800.0 - nx, 75.0 + ny), (300.0 - nx, 1575.0 + ny)),
+            ((1800.0 + nx, 75.0 - ny), (300.0 + nx, 1575.0 - ny)),
+        ],
+    ];
+    for faces in casos {
+        let mut d = doc(4);
+        parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+        parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+        for ((x0, y0), (x1, y1)) in faces {
+            d.modelo.push(linha("ALVENARIA", x0, y0, x1, y1));
+        }
+        let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+        assert_eq!(
+            prop.aberturas.len(),
+            1,
+            "vão entre as pontas: {:?}",
+            prop.aberturas.len()
+        );
+        let largura = prop.aberturas[0].largura;
+        assert!((largura - 800.0).abs() < 2.0, "largura {largura}");
+    }
+}
+
+/// N3 (guarda): parede oblíqua (45°) que cruza o meio do vão continua bloqueando o vão.
+#[test]
+fn n3_guarda_obliqua_que_cruza_o_meio_do_vao_bloqueia() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    // Eixo de (1100, -300) a (1700, 300), que passa pelo meio do vão (1400, 0).
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let (nx, ny) = (-s * 75.0, s * 75.0);
+    d.modelo.push(linha(
+        "ALVENARIA",
+        1100.0 + nx,
+        -300.0 + ny,
+        1700.0 + nx,
+        300.0 + ny,
+    ));
+    d.modelo.push(linha(
+        "ALVENARIA",
+        1100.0 - nx,
+        -300.0 - ny,
+        1700.0 - nx,
+        300.0 - ny,
+    ));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert!(prop.aberturas.is_empty(), "{:?}", prop.aberturas.len());
 }
 
 /// R1 (ordem): o arco fica com o vão a que está mais perto, não com o vão que vem antes na ordem do

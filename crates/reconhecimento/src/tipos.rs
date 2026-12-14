@@ -26,6 +26,8 @@ pub enum OrigemValor {
     TextoDoDwg,
     AtributoDeBloco,
     Perfil,
+    /// Valor digitado pelo usuário na conferência (sobrepõe a origem anterior do campo).
+    Usuario,
 }
 
 /// Motivos curtos que justificam `Certeza::Duvida` (ou atenção) num item proposto.

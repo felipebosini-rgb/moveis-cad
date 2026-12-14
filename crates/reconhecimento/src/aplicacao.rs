@@ -264,12 +264,12 @@ impl EstadoConferenciaPlanta {
             if espessura.is_finite() && espessura > 0.0 {
                 p.espessura = espessura;
                 p.origem_dos_valores
-                    .insert("espessura".to_string(), OrigemValor::Geometria);
+                    .insert("espessura".to_string(), OrigemValor::Usuario);
             }
             if altura.is_finite() && altura > 0.0 {
                 p.altura = altura;
                 p.origem_dos_valores
-                    .insert("altura".to_string(), OrigemValor::TextoDoDwg);
+                    .insert("altura".to_string(), OrigemValor::Usuario);
             }
             if let Some(est) = self.estado_paredes.get_mut(idx) {
                 *est = EstadoItem::Aceito;
@@ -295,12 +295,12 @@ impl EstadoConferenciaPlanta {
             if altura.is_finite() && altura > 0.0 {
                 a.altura = altura;
                 a.origem_dos_valores
-                    .insert("altura".to_string(), OrigemValor::TextoDoDwg);
+                    .insert("altura".to_string(), OrigemValor::Usuario);
             }
             if peitoril.is_finite() && peitoril >= 0.0 {
                 a.peitoril = peitoril;
                 a.origem_dos_valores
-                    .insert("peitoril".to_string(), OrigemValor::TextoDoDwg);
+                    .insert("peitoril".to_string(), OrigemValor::Usuario);
             }
             a.sentido = sentido;
             if let Some(est) = self.estado_aberturas.get_mut(idx) {

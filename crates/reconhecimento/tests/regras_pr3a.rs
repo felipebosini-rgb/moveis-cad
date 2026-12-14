@@ -793,3 +793,57 @@ fn m8_escada_em_camada_ignorada_nao_vira_escada() {
     let prop = reconhecer(&desenhar("HACH"), &PerfilDeReconhecimento::padrao());
     assert!(prop.escadas.is_empty(), "escada em camada Ignorar");
 }
+
+/// M9: campo editado pelo usuário fica com origem `Usuario` (não some como "Geometria" ou
+/// "TextoDoDwg"), e campo não editado mantém a origem que tinha.
+#[test]
+fn m9_edicao_do_usuario_marca_so_os_campos_editados() {
+    use modelo::TipoAbertura;
+    use reconhecimento::OrigemValor;
+
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    d.modelo
+        .push(arco("PORTAS", 1000.0, 75.0, 800.0, 0.0, 90.0));
+    d.modelo
+        .push(texto_em("TEXTO", 1400.0, 1200.0, "J1 0,80x2,10"));
+    let perfil = PerfilDeReconhecimento::padrao();
+    let mut conf = EstadoConferenciaPlanta::novo(d, perfil, "T");
+
+    let esp_antes = conf.proposta.paredes[0]
+        .origem_dos_valores
+        .get("altura")
+        .copied();
+    conf.editar_parede(0, 200.0, -1.0);
+    let p = &conf.proposta.paredes[0];
+    assert_eq!(p.espessura, 200.0);
+    assert_eq!(
+        p.origem_dos_valores.get("espessura"),
+        Some(&OrigemValor::Usuario)
+    );
+    assert_eq!(p.origem_dos_valores.get("altura").copied(), esp_antes);
+
+    let peitoril_antes = conf.proposta.aberturas[0]
+        .origem_dos_valores
+        .get("peitoril")
+        .copied();
+    conf.editar_abertura(
+        0,
+        TipoAbertura::Porta,
+        800.0,
+        2200.0,
+        -1.0,
+        conf.proposta.aberturas[0].sentido,
+    );
+    let a = &conf.proposta.aberturas[0];
+    assert_eq!(a.altura, 2200.0);
+    assert_eq!(
+        a.origem_dos_valores.get("altura"),
+        Some(&OrigemValor::Usuario)
+    );
+    assert_eq!(
+        a.origem_dos_valores.get("peitoril").copied(),
+        peitoril_antes
+    );
+}

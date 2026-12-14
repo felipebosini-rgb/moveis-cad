@@ -37,6 +37,10 @@ pub const ETIQUETA_GERADO: &str = "gerado pelo caderno";
 pub const ETIQUETA_EDITADO: &str = "editado";
 /// Texto carimbado na prancha/rascunho quando há pendências em aberto.
 pub const CARIMBO_PENDENCIA: &str = "CONFERIR";
+/// Campo do carimbo que leva a fase (e o selo CONFERIR, quando há pendência).
+pub const CAMPO_FASE_CADERNO: &str = "FASE";
+/// Fase do carimbo quando não há pendência.
+const FASE_PADRAO_CADERNO: &str = "Projeto Executivo";
 
 /// Nome da chave no `Carimbo::campos` que registra a origem da prancha.
 pub const CAMPO_ORIGEM_CADERNO: &str = "ORIGEM_CADERNO";
@@ -269,6 +273,29 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
         }
     }
 
+    // 3b. A10: cômodo sem piso (ou forro) cadastrado. O quadro de acabamentos mostra "A DEFINIR"
+    // nesse caso, então a pendência também precisa existir.
+    let mut comodos_sem_acabamento: Vec<_> = projeto.comodos().iter().collect();
+    comodos_sem_acabamento.sort_by_key(|(id, _)| *id);
+    for (id_c, c) in comodos_sem_acabamento {
+        if !projeto.pisos().iter().any(|(_, p)| p.comodo == id_c) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::CampoVazio,
+                objeto: Some(IdQualquer::de(id_c)),
+                campo: "piso".to_owned(),
+                descricao: format!("Cômodo {}: sem piso cadastrado (A DEFINIR).", c.nome),
+            });
+        }
+        if !projeto.forros().iter().any(|(_, f)| f.comodo == id_c) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::CampoVazio,
+                objeto: Some(IdQualquer::de(id_c)),
+                campo: "forro".to_owned(),
+                descricao: format!("Cômodo {}: sem forro cadastrado (A DEFINIR).", c.nome),
+            });
+        }
+    }
+
     // 4. Paredes / aberturas / cômodos marcados com etiqueta de perfil ou conferência.
     for (id, p) in projeto.paredes().iter() {
         if projeto.campo_a_definir(&p.etiquetas, ETIQUETA_A_DEFINIR_ALTURA) {
@@ -391,6 +418,69 @@ pub enum ErroExportacaoCaderno {
     Pdf(ErroDoPdf),
 }
 
+/// O selo do carimbo na exportação (A10): CONFERIR enquanto houver pendência e a fase padrão
+/// quando não houver. Só troca o que o caderno escreveu; o que a pessoa digitou fica.
+fn selo_da_exportacao(carimbo: &Carimbo, com_pendencia: bool) -> Carimbo {
+    let mut c = carimbo.clone();
+    let fase = c.campos.get(CAMPO_FASE_CADERNO).cloned();
+    if com_pendencia {
+        if fase.as_deref() == Some(FASE_PADRAO_CADERNO) {
+            c.campos
+                .insert(CAMPO_FASE_CADERNO.to_owned(), CARIMBO_PENDENCIA.to_owned());
+        }
+        c.campos
+            .entry("OBSERVACOES".to_owned())
+            .or_insert_with(|| CARIMBO_PENDENCIA.to_owned());
+    } else {
+        if fase.as_deref() == Some(CARIMBO_PENDENCIA) {
+            c.campos.insert(
+                CAMPO_FASE_CADERNO.to_owned(),
+                FASE_PADRAO_CADERNO.to_owned(),
+            );
+        }
+        if c.campos.get("OBSERVACOES").map(String::as_str) == Some(CARIMBO_PENDENCIA) {
+            c.campos.remove("OBSERVACOES");
+        }
+    }
+    c
+}
+
+/// O carimbo que a exportação do caderno usa para a prancha: o da geração, com o selo recalculado
+/// pelas pendências de agora. `None` se a prancha não existe.
+pub fn selo_da_prancha_na_exportacao(projeto: &Projeto, prancha: Id<Prancha>) -> Option<Carimbo> {
+    let p = projeto.obter(prancha)?;
+    Some(selo_da_exportacao(
+        &p.carimbo,
+        !pendencias(projeto).is_empty(),
+    ))
+}
+
+/// Cópia do projeto com o selo da exportação gravado nas pranchas pedidas (só na cópia).
+fn projeto_com_selo(
+    projeto: &Projeto,
+    pranchas: &[Id<Prancha>],
+    com_pendencia: bool,
+) -> Option<Projeto> {
+    let ajuste: Vec<(Id<Prancha>, Carimbo)> = pranchas
+        .iter()
+        .filter_map(|&id| {
+            projeto
+                .obter(id)
+                .map(|p| (id, selo_da_exportacao(&p.carimbo, com_pendencia)))
+        })
+        .collect();
+    let mut copia = projeto.clone();
+    copia
+        .transacao("selo do caderno na exportação", |tx| {
+            for (id, carimbo) in ajuste {
+                tx.alterar(id, |p: &mut Prancha| p.carimbo = carimbo)?;
+            }
+            Ok(())
+        })
+        .ok()?;
+    Some(copia)
+}
+
 /// Exporta o caderno em PDF vetorial.
 ///
 /// - Se `rascunho == false` (PDF final) e houver pendências em aberto, devolve
@@ -404,15 +494,16 @@ pub fn exportar_pdf_caderno(
     opcoes_pdf: &OpcoesDoPdf,
     rascunho: bool,
 ) -> Result<SaidaDoPdf, ErroExportacaoCaderno> {
-    if !rascunho {
-        let pends = pendencias(projeto);
-        if !pends.is_empty() {
-            return Err(ErroExportacaoCaderno::PendenciasEmAberto(pends));
-        }
+    let pends = pendencias(projeto);
+    if !rascunho && !pends.is_empty() {
+        return Err(ErroExportacaoCaderno::PendenciasEmAberto(pends));
     }
     if pranchas.is_empty() {
         return Err(ErroExportacaoCaderno::SemPranchas);
     }
+    // A10: o selo é o da exportação (CONFERIR enquanto houver pendência), não o da geração.
+    let copia = projeto_com_selo(projeto, pranchas, !pends.is_empty());
+    let projeto: &Projeto = copia.as_ref().unwrap_or(projeto);
 
     let mut cache = CacheDeVistas::novo();
     let id_proj = IdentidadeDoProjeto::de_numero(1);

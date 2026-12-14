@@ -610,3 +610,76 @@ fn i3_fachada_usa_o_nivel_proprio_da_parede() {
         "a parede do superior deve começar em 3000 mm, começou em {zmin}"
     );
 }
+
+/// A10: o selo CONFERIR é recalculado na exportação. Se a pendência aparece depois da geração,
+/// a exportação já mostra CONFERIR, mesmo que a prancha tenha sido gerada sem pendência.
+#[test]
+fn a10_selo_conferir_e_recalculado_na_exportacao() {
+    use cad2d::caderno::{CAMPO_FASE_CADERNO, CARIMBO_PENDENCIA, selo_da_prancha_na_exportacao};
+    use modelo::{Agua, Cobertura, Fase, Nivel};
+    let mut projeto = Projeto::novo("A10");
+    projeto
+        .transacao("nível", |tx| {
+            tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .expect("nível");
+    let res = gerar_e_aplicar(&mut projeto, &OpcoesDoCaderno::default());
+    let id_pr = res.pranchas_criadas[0];
+    let selo_antes = selo_da_prancha_na_exportacao(&projeto, id_pr).expect("selo");
+    assert_ne!(
+        selo_antes
+            .campos
+            .get(CAMPO_FASE_CADERNO)
+            .map(String::as_str),
+        Some(CARIMBO_PENDENCIA),
+        "sem pendência, a exportação não carimba CONFERIR"
+    );
+
+    let nivel = projeto
+        .niveis()
+        .iter()
+        .next()
+        .map(|(id, _)| id)
+        .expect("nível");
+    projeto
+        .transacao("cobertura sem caimento", |tx| {
+            tx.inserir(Cobertura {
+                nivel,
+                contorno: vec![
+                    PontoPlanta::novo(0.0, 0.0),
+                    PontoPlanta::novo(4000.0, 0.0),
+                    PontoPlanta::novo(4000.0, 3000.0),
+                    PontoPlanta::novo(0.0, 3000.0),
+                ],
+                aguas: vec![Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: None,
+                }],
+                beiral: 0.0,
+                platibanda: None,
+                material: None,
+                acabamento: String::new(),
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .expect("cobertura");
+
+    let selo_depois = selo_da_prancha_na_exportacao(&projeto, id_pr).expect("selo");
+    assert_eq!(
+        selo_depois
+            .campos
+            .get(CAMPO_FASE_CADERNO)
+            .map(String::as_str),
+        Some(CARIMBO_PENDENCIA),
+        "a pendência nova precisa aparecer no selo da exportação"
+    );
+}

@@ -107,7 +107,8 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
     let mut casa = casa_d7::montar_casa_d7();
     let opcoes = OpcoesDoCaderno::default();
 
-    // 1. Pendências: 1 água sem caimento + 3 pontos sem altura = 4 CampoVazio.
+    // 1. Pendências: 1 água sem caimento + 3 pontos sem altura + 2 do Banheiro Superior sem
+    // piso e sem forro (A10: o quadro mostra "A DEFINIR" para ele, então a pendência também existe) = 6.
     let pends = pendencias(&casa.projeto);
     let vazios: Vec<_> = pends
         .iter()
@@ -115,8 +116,8 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
         .collect();
     assert_eq!(
         vazios.len(),
-        4,
-        "esperava 4 campos vazios (1 caimento + 3 alturas), vieram: {vazios:?}"
+        6,
+        "esperava 6 campos vazios (1 caimento + 3 alturas + piso e forro do Banheiro Superior), vieram: {vazios:?}"
     );
     assert!(pode_exportar_pdf_final(&casa.projeto).is_err());
 
@@ -165,7 +166,7 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
         exportar_pdf_caderno(&casa.projeto, &res.pranchas_criadas, &op_pr, &op_pdf, false);
     assert!(matches!(
         bloqueado,
-        Err(ErroExportacaoCaderno::PendenciasEmAberto(ref v)) if v.len() == 4
+        Err(ErroExportacaoCaderno::PendenciasEmAberto(ref v)) if v.len() == 6
     ));
 
     // 4. PDF rascunho NUNCA bloqueia e gera PDF 1.7 válido.

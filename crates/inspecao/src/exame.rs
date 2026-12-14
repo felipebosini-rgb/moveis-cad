@@ -15,17 +15,26 @@ use crate::{
     ResumoDoLaudo,
 };
 
-/// Fatores que o B06 sugere, na ordem de preferência. O primeiro que leva a maior dimensão para a
-/// faixa plausível (50 a 10 000 mm) vence. `×1000` (metro lido como mm) vem antes de `×10` e
-/// `×25,4`: um guarda-roupa de 2,4 m lido como 2,4 mm vira 2 400 mm, e não 61 mm (×25,4).
-const FATORES_ESCALA_CANDIDATOS: [f64; 6] = [1000.0, 10.0, 25.4, 100.0, 0.1, 0.001];
+/// Fatores que o B06 sugere: metro, centímetro e polegada lidos como mm ou como metro (×1000, ×10,
+/// ×25,4, ×100, ×0,1, ×0,01, ×0,0254, ×0,001).
+const FATORES_ESCALA_CANDIDATOS: [f64; 8] = [1000.0, 10.0, 25.4, 100.0, 0.1, 0.01, 0.0254, 0.001];
+
+/// Faixa plausível para a maior dimensão de um móvel, em mm.
+const FAIXA_PLAUSIVEL_MM: std::ops::RangeInclusive<f64> = 50.0..=10_000.0;
 
 /// Fator de escala que o B06 sugere para um maior lado (em mm, como lido), ou `None` se nenhum
-/// candidato leva o lado para a faixa plausível.
+/// candidato leva o lado para a faixa plausível. Entre os que levam, vence o de resultado mais
+/// próximo de 1000 mm em escala logarítmica (empate: o primeiro da lista).
+///
+/// Limite conhecido: cm e polegada lidos como metro dão faixas plausíveis sobrepostas (2,54 é a
+/// razão entre as duas), então a escolha pode errar a unidade. Ex.: 2 400 mm em polegadas lidas
+/// como metro (94 490 mm) pede ×0,01 (945 mm), não ×0,0254 (2 400 mm).
 pub fn fator_de_escala_sugerido(maior_lado_mm: f64) -> Option<f64> {
+    let distancia_de_mil_mm = |fator: f64| ((maior_lado_mm * fator).log10() - 3.0).abs();
     FATORES_ESCALA_CANDIDATOS
         .into_iter()
-        .find(|&f| (50.0..=10_000.0).contains(&(maior_lado_mm * f)))
+        .filter(|&f| FAIXA_PLAUSIVEL_MM.contains(&(maior_lado_mm * f)))
+        .min_by(|&a, &b| distancia_de_mil_mm(a).total_cmp(&distancia_de_mil_mm(b)))
 }
 
 /// Executa o exame completo de `cena` + `ocorrencias` conforme `regras`.

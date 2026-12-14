@@ -75,18 +75,38 @@ fn mm_lido_como_metro_sugere_milesimo() {
     );
 }
 
-/// Ordem de preferência: onde mais de um fator cai na faixa plausível, vence o mais simples
-/// (×1000 para metro, depois ×10 para centímetro, ×25,4 para polegada e as potências de dez).
+/// Fator por unidade do modelo: entre os fatores que levam o lado para a faixa plausível (50 a
+/// 10 000 mm), vence o de resultado mais próximo de 1000 mm (escala logarítmica).
 #[test]
-fn fator_escolhe_pela_ordem_de_preferencia() {
-    // Metro: 2,4 m lido como mm (×1000 → 2 400 mm).
+fn fator_por_unidade_do_modelo() {
+    // Metro lido como mm: 2,4 m → 2 400 mm (×1000; ×25,4 daria 61 mm e ×100 daria 240 mm).
     assert_eq!(inspecao::fator_de_escala_sugerido(2.4), Some(1000.0));
-    // Centímetro: 20 lido como mm; ×1000 sai da faixa (20 000 mm), ×10 cai nela (200 mm).
-    assert_eq!(inspecao::fator_de_escala_sugerido(20.0), Some(10.0));
-    // Polegada: 40 lido como mm; ×10 (400 mm) já é plausível, então vence por ser mais simples.
-    assert_eq!(inspecao::fator_de_escala_sugerido(40.0), Some(10.0));
-    // Mm lido como metro: a dimensão passa de 50 m; só ×0,001 traz para a faixa.
+    // Centímetro lido como mm: 240 cm → 2 400 mm (×10). O B06 nem dispara com 240 mm.
+    assert_eq!(inspecao::fator_de_escala_sugerido(240.0), Some(10.0));
+    // Mm lido como metro: 2 400 m → 2 400 mm (×0,001).
     assert_eq!(inspecao::fator_de_escala_sugerido(2_400_000.0), Some(0.001));
+    // Centímetro lido como metro: 240 m → 2 400 mm (×0,01, e não ×0,001, que dá 240 mm).
+    assert_eq!(inspecao::fator_de_escala_sugerido(240_000.0), Some(0.01));
+    // Polegada lida como metro: 39,37 in → 1 000 mm (×0,0254).
+    assert_eq!(inspecao::fator_de_escala_sugerido(39_370.0), Some(0.0254));
     // Sem fator plausível.
     assert_eq!(inspecao::fator_de_escala_sugerido(0.01), None);
+}
+
+/// Cm lido como metro no exame: a caixa de 240 000 × 60 000 × 200 000 mm (240 × 60 × 200 m) pede
+/// ×0,01, e a sugestão é 2 400 mm.
+#[test]
+fn cm_lido_como_metro_sugere_centesimo() {
+    assert_eq!(
+        fator_sugerido(240_000.0, 60_000.0, 200_000.0),
+        Some(0.01),
+        "um móvel de 2,4 m em cm lido como metro deveria sugerir ×0,01 (e não ×0,001)"
+    );
+}
+
+/// Mm lido como mm: caixa de 2 400 × 600 × 2 000 mm está na faixa normal. O B06 não aparece, e não
+/// há sugestão de escala.
+#[test]
+fn mm_lido_como_mm_nao_pede_escala() {
+    assert_eq!(fator_sugerido(2400.0, 600.0, 2000.0), None);
 }

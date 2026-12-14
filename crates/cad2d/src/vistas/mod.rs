@@ -36,6 +36,7 @@ mod cotagem;
 mod dxf;
 mod edicao;
 mod estilo;
+mod forro_piso;
 mod geo;
 mod ids;
 mod movel;
@@ -63,6 +64,7 @@ pub use edicao::{
     gerar_frontal_de_edicao_do_trecho,
 };
 pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
+pub use forro_piso::{gerar_paginacao_de_piso, gerar_planta_de_forro, grade_no_poligono};
 pub use parede::TOLERANCIA_DE_JUNCAO;
 pub use planta::{gerar_planta, gerar_planta_com_caixas_p99};
 pub use religar::religar_cotas;

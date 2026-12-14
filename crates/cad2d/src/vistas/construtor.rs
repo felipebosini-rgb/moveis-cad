@@ -33,6 +33,9 @@ pub mod camadas {
     pub const ESCADA: &str = "AX-ESCADA";
     pub const PONTOS: &str = "AX-PONTOS";
     pub const QUADRO: &str = "AX-QUADRO";
+    pub const COMODO: &str = "AX-COMODO";
+    pub const FORRO: &str = "AX-FORRO";
+    pub const JUNTA: &str = "AX-PISO-JUNTA";
 }
 
 /// Nome do estilo de cota das vistas.
@@ -74,11 +77,14 @@ pub(crate) const CAMADAS: [(&str, i32, &str, i32); 14] = [
 
 /// Camadas acrescentadas sob demanda apenas quando a vista desenha entidades nelas, preservando
 /// byte a byte o DXF de projetos sem esses elementos.
-const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 4] = [
+const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 7] = [
     (camadas::COBERTURA, 6, "Continuous", 35),
     (camadas::ESCADA, 7, "Continuous", 25),
     (camadas::PONTOS, 6, "Continuous", 18),
     (camadas::QUADRO, 7, "Continuous", 18),
+    (camadas::COMODO, 7, "Continuous", 35),
+    (camadas::FORRO, 4, TRACEJADO, 25),
+    (camadas::JUNTA, 8, "Continuous", 13),
 ];
 
 impl<'a> Construtor<'a> {

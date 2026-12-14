@@ -24,7 +24,7 @@ use cad2d::exibicao::{Exibicao, OpcoesExibicao, mm_por_unidade};
 use cad2d::indice::IndiceEntidades;
 use cad2d::vistas::{
     Escopo, Olhar, ParametrosVista, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao,
-    gerar_planta,
+    gerar_paginacao_de_piso, gerar_planta, gerar_planta_de_forro,
 };
 use modelo::{Desenho2D, Id, Movel, Parede, Ponto2D, PontoPlanta, Projeto};
 
@@ -90,6 +90,14 @@ pub enum QueMostrar {
     },
     /// O detalhe de um móvel (frontal, superior e lateral).
     Detalhe(Id<Movel>),
+    /// A planta de forro do escopo (B5): contorno dos cômodos, forro e altura.
+    PlantaDeForro(Escopo),
+    /// A paginação de piso do escopo (B5): grade de módulos `largura` x `altura`, em mm.
+    PaginacaoDePiso {
+        escopo: Escopo,
+        largura: f64,
+        altura: f64,
+    },
 }
 
 impl QueMostrar {
@@ -103,6 +111,8 @@ impl QueMostrar {
             }
             QueMostrar::Corte { .. } => "Corte".to_owned(),
             QueMostrar::Detalhe(_) => "Detalhe do móvel".to_owned(),
+            QueMostrar::PlantaDeForro(_) => "Planta de forro".to_owned(),
+            QueMostrar::PaginacaoDePiso { .. } => "Paginação de piso".to_owned(),
         }
     }
 
@@ -195,6 +205,12 @@ pub(super) fn gerar(projeto: &Projeto, que: QueMostrar) -> Result<VistaGeradaPro
             &parametros,
         ),
         QueMostrar::Detalhe(movel) => gerar_detalhe_do_movel(projeto, movel, &parametros),
+        QueMostrar::PlantaDeForro(escopo) => gerar_planta_de_forro(projeto, escopo, &parametros),
+        QueMostrar::PaginacaoDePiso {
+            escopo,
+            largura,
+            altura,
+        } => gerar_paginacao_de_piso(projeto, escopo, largura, altura, &parametros),
     };
     let opcoes = OpcoesExibicao::default();
     let exibicao = Exibicao::montar(&vista.documento, &opcoes);

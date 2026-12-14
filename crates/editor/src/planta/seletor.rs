@@ -28,11 +28,19 @@ pub enum OpcaoDeVista {
     Elevacao(Cardinal),
     Corte,
     DetalheDoMovel,
+    /// Planta de forro (B5).
+    PlantaDeForro,
+    /// Paginação de piso (B5).
+    PaginacaoDePiso,
 }
+
+/// O módulo da paginação de piso que o seletor oferece, em mm (lados iguais: 60 x 60 cm). A vista
+/// guarda os lados, então o valor pode mudar depois sem mexer no formato.
+pub const MODULO_DE_PAGINACAO_PADRAO_MM: f64 = 600.0;
 
 impl OpcaoDeVista {
     /// As opções, na ordem do seletor.
-    pub const TODAS: [OpcaoDeVista; 8] = [
+    pub const TODAS: [OpcaoDeVista; 10] = [
         OpcaoDeVista::Planta,
         OpcaoDeVista::Elevacao(Cardinal::Norte),
         OpcaoDeVista::Elevacao(Cardinal::Sul),
@@ -40,6 +48,8 @@ impl OpcaoDeVista {
         OpcaoDeVista::Elevacao(Cardinal::Oeste),
         OpcaoDeVista::Corte,
         OpcaoDeVista::DetalheDoMovel,
+        OpcaoDeVista::PlantaDeForro,
+        OpcaoDeVista::PaginacaoDePiso,
         OpcaoDeVista::DesenhoLivre,
     ];
 
@@ -51,6 +61,8 @@ impl OpcaoDeVista {
             OpcaoDeVista::Elevacao(c) => format!("Elevação {}", c.nome()),
             OpcaoDeVista::Corte => "Corte".to_owned(),
             OpcaoDeVista::DetalheDoMovel => "Detalhe de móvel".to_owned(),
+            OpcaoDeVista::PlantaDeForro => "Planta de forro".to_owned(),
+            OpcaoDeVista::PaginacaoDePiso => "Paginação de piso".to_owned(),
         }
     }
 
@@ -77,6 +89,8 @@ impl OpcaoDeVista {
             QueMostrar::Elevacao { olhando_para, .. } => OpcaoDeVista::Elevacao(*olhando_para),
             QueMostrar::Corte { .. } => OpcaoDeVista::Corte,
             QueMostrar::Detalhe(_) => OpcaoDeVista::DetalheDoMovel,
+            QueMostrar::PlantaDeForro(_) => OpcaoDeVista::PlantaDeForro,
+            QueMostrar::PaginacaoDePiso { .. } => OpcaoDeVista::PaginacaoDePiso,
         }
     }
 }
@@ -197,6 +211,12 @@ pub fn resolver(
         OpcaoDeVista::DetalheDoMovel => movel_do_detalhe(projeto, movel_preferido)
             .map(QueMostrar::Detalhe)
             .ok_or_else(|| "Não há móvel para detalhar.".to_owned()),
+        OpcaoDeVista::PlantaDeForro => Ok(QueMostrar::PlantaDeForro(escopo)),
+        OpcaoDeVista::PaginacaoDePiso => Ok(QueMostrar::PaginacaoDePiso {
+            escopo,
+            largura: MODULO_DE_PAGINACAO_PADRAO_MM,
+            altura: MODULO_DE_PAGINACAO_PADRAO_MM,
+        }),
     }
 }
 
@@ -228,7 +248,10 @@ mod testes {
             assert_eq!(OpcaoDeVista::do_indice(i as i32), Some(*o));
         }
         assert_eq!(OpcaoDeVista::do_indice(-1), None);
-        assert_eq!(OpcaoDeVista::do_indice(8), None);
+        assert_eq!(
+            OpcaoDeVista::do_indice(OpcaoDeVista::TODAS.len() as i32),
+            None
+        );
         assert_eq!(OpcaoDeVista::Planta.rotulo(), "Planta");
         assert_eq!(
             OpcaoDeVista::Elevacao(Cardinal::Leste).rotulo(),

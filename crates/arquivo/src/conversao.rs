@@ -149,6 +149,10 @@ pub const CONVERSOES: &[Conversao] = &[
         de: 19,
         converter: de_19_para_20,
     },
+    Conversao {
+        de: 20,
+        converter: de_20_para_21,
+    },
 ];
 
 /// Uma conversão do diário de recuperação da versão `de` para `de + 1`. O diário guarda registros
@@ -281,6 +285,11 @@ pub const CONVERSOES_DE_DIARIO: &[ConversaoDeDiario] = &[
         de: 19,
         registro: de_19_para_20_registro,
         base: de_19_para_20_base,
+    },
+    ConversaoDeDiario {
+        de: 20,
+        registro: de_20_para_21_registro,
+        base: de_20_para_21_base,
     },
 ];
 
@@ -1633,6 +1642,50 @@ pub fn de_19_para_20_base(projeto: &mut Value) -> Result<(), String> {
         desenhos: Map::new(),
     };
     let resultado = de_19_para_20(&mut dados);
+    *projeto = dados.projeto;
+    resultado
+}
+
+/// 20 → 21 (B5 do Modo Arquitetura): `TipoDaVista` ganha `PlantaDeForro` e `PaginacaoDePiso`
+/// como variantes acrescentadas; nenhum dado existente muda (um projeto v20 não tem vista assim),
+/// só a versão sobe. Exige `meta.versao_formato == 20`; falha sem mexer em nada se não confere.
+pub fn de_20_para_21(dados: &mut DadosJson) -> Result<(), String> {
+    let meta = dados
+        .projeto
+        .get_mut("meta")
+        .and_then(Value::as_object_mut)
+        .ok_or("projeto.json: o campo \"meta\" não existe ou não é um objeto JSON")?;
+    match meta.get("versao_formato").and_then(Value::as_u64) {
+        Some(20) => {}
+        Some(outra) => {
+            return Err(format!(
+                "manifesto e projeto discordam: o manifesto diz versão 20, mas projeto.json diz versão {outra} em meta.versao_formato"
+            ));
+        }
+        None => {
+            return Err(
+                "manifesto e projeto discordam: o manifesto diz versão 20, mas projeto.json não tem meta.versao_formato (ou não é um número inteiro)"
+                    .into(),
+            );
+        }
+    }
+    meta.insert("versao_formato".into(), Value::from(21));
+    Ok(())
+}
+
+/// 20 → 21 sobre um registro do diário.
+pub fn de_20_para_21_registro(registro: &mut Value) -> Result<(), String> {
+    subir_versao_do_meta_no_registro(registro, 20)
+}
+
+/// 20 → 21 sobre o projeto de partida do cabeçalho do diário.
+pub fn de_20_para_21_base(projeto: &mut Value) -> Result<(), String> {
+    let mut dados = DadosJson {
+        manifesto: Value::Null,
+        projeto: std::mem::take(projeto),
+        desenhos: Map::new(),
+    };
+    let resultado = de_20_para_21(&mut dados);
     *projeto = dados.projeto;
     resultado
 }

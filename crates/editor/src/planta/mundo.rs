@@ -18,8 +18,8 @@ use cad2d::comandos::{Comando, Contexto, MemoriaDosComandos, aplicar};
 use cad2d::edicao::ResultadoEdicao;
 use cad2d::prancha::{EstadoDaVista, estado_e_documentos_da_vista};
 use modelo::{
-    DefinicaoDeVista, Desenho2D, Documento2D, DonoDesenho, Entidade2D, Historico, Id, Projeto,
-    Registro,
+    DefinicaoDeVista, Desenho2D, Documento2D, DonoDesenho, Entidade2D, Historico, Id, Prancha,
+    Projeto, Registro,
 };
 
 /// O projeto e o histórico emprestados à planta durante uma chamada.
@@ -221,6 +221,16 @@ pub fn executar_lote_em(
     let mut religado: Option<Documento2D> = None;
     let mut dono_novo = DonoDesenho::Projeto;
     let mut nome_novo = NOME_DO_DESENHO_LIVRE.to_owned();
+    // Para `Papel`: a prancha dona do desenho, se for ela (o caderno gerado é marcado ao editar).
+    let prancha_do_papel: Option<Id<Prancha>> = match &destino {
+        DestinoDoLote::Papel { desenho, .. } => {
+            match mundo.projeto.obter(*desenho).map(|d| &d.dono) {
+                Some(DonoDesenho::Prancha { prancha }) => Some(*prancha),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
     let desenho: Option<Id<Desenho2D>> = match destino {
         DestinoDoLote::Livre(d) => d,
         DestinoDoLote::Papel { desenho, folha } => {
@@ -259,13 +269,19 @@ pub fn executar_lote_em(
             let mut mem = memoria.clone();
             let religado = religado;
             let resultado = mundo.transacao(nome, |tx| {
-                tx.alterar(id, |d: &mut Desenho2D| {
+                let aplicado = tx.alterar(id, |d: &mut Desenho2D| {
                     if let Some(r) = &religado {
                         // A religação das cotas (e a convenção da escala) entram junto do comando.
                         d.documento = r.clone();
                     }
                     aplicar_lote(&mut d.documento, comandos, &ctx, &mut mem)
-                })
+                })?;
+                // Desenho feito direto na folha de uma prancha do caderno gerado: a prancha
+                // passa a editada na mesma transação, para a próxima geração não a substituir.
+                if let (true, Some(prancha)) = (aplicado.mudou, prancha_do_papel) {
+                    cad2d::caderno::marcar_editada_na_transacao(tx, prancha)?;
+                }
+                Ok(aplicado)
             })?;
             if !resultado.mudou {
                 return Err(texto_da_recusa(&resultado));

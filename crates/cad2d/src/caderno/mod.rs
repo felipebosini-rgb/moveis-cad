@@ -1439,6 +1439,27 @@ fn prancha_e_automatica_nao_editada(p: &Prancha) -> bool {
     }
 }
 
+/// Marca a prancha como editada pela pessoa **dentro da transação da edição** (um só passo de
+/// desfazer). Só age sobre prancha do caderno automático ainda não editada: prancha manual já
+/// é preservada, e a marca não aparece nela.
+pub fn marcar_editada_na_transacao(
+    tx: &mut modelo::Tx<'_>,
+    prancha: Id<Prancha>,
+) -> Result<(), modelo::Erro> {
+    tx.alterar(prancha, |p: &mut Prancha| {
+        if p.carimbo
+            .campos
+            .get(CAMPO_ORIGEM_CADERNO)
+            .map(String::as_str)
+            == Some(ETIQUETA_GERADO)
+        {
+            p.carimbo
+                .campos
+                .insert(CAMPO_ORIGEM_CADERNO.to_owned(), ETIQUETA_EDITADO.to_owned());
+        }
+    })
+}
+
 /// Marca uma prancha como editada manualmente pelo usuário, garantindo que ela será preservada
 /// intacta em futuras regenerações do caderno.
 pub fn marcar_prancha_editada(

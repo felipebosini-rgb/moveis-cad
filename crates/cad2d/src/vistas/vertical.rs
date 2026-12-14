@@ -550,7 +550,7 @@ pub fn gerar_corte(
         }
     }
     let z_obra =
-        super::obra::desenhar_obra_no_corte(&mut c, projeto, a, b, h, intervalo_no_poligono);
+        super::obra::desenhar_obra_no_corte(&mut c, projeto, nivel, a, b, h, intervalo_no_poligono);
     let topo = desenhadas
         .iter()
         .map(|g| g.altura)

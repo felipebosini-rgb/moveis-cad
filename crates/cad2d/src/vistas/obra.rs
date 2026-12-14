@@ -186,9 +186,13 @@ pub(crate) fn desenhar_escadas_na_planta(
 
 /// Desenha lajes (com hachura de concreto), coberturas e escadas/rampas no corte vertical.
 /// Retorna a maior cota `z` desenhada para ajustar o teto das cotas do corte.
+///
+/// A5: o corte é de um nível (`nivel`), e as cotas são relativas ao piso dele, como as paredes.
+/// Só saem as lajes e as coberturas desse nível, e só as escadas que ligam ao nível.
 pub(crate) fn desenhar_obra_no_corte(
     c: &mut Construtor<'_>,
     projeto: &Projeto,
+    nivel: Option<Id<Nivel>>,
     a: P,
     b: P,
     h: impl Fn(f64) -> f64,
@@ -207,9 +211,9 @@ pub(crate) fn desenhar_obra_no_corte(
 
     // 1. Lajes cortadas pelo plano (com hachura de concreto).
     for (id, laje) in projeto.lajes().iter() {
-        let Some(nivel) = projeto.obter(laje.nivel) else {
+        if nivel != Some(laje.nivel) {
             continue;
-        };
+        }
         let pts: Vec<P> = laje.contorno.iter().map(|p| (p.x, p.y)).collect();
         let Some(pol) = Poligono::novo(pts) else {
             continue;
@@ -218,7 +222,7 @@ pub(crate) fn desenhar_obra_no_corte(
             continue;
         };
         let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
-        let z_topo = nivel.elevacao + laje.elevacao_topo;
+        let z_topo = laje.elevacao_topo;
         let z_base = z_topo - laje.espessura;
         z_max = z_max.max(z_topo);
 
@@ -238,7 +242,10 @@ pub(crate) fn desenhar_obra_no_corte(
 
     // 2. Coberturas cortadas pelo plano.
     for (id, cob) in projeto.coberturas().iter() {
-        let Some(nivel) = projeto.obter(cob.nivel) else {
+        if nivel != Some(cob.nivel) {
+            continue;
+        }
+        let Some(nivel_cob) = projeto.obter(cob.nivel) else {
             continue;
         };
         let pts: Vec<P> = cob.contorno.iter().map(|p| (p.x, p.y)).collect();
@@ -249,7 +256,8 @@ pub(crate) fn desenhar_obra_no_corte(
             continue;
         };
         let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
-        let z_base = nivel.elevacao + nivel.pe_direito;
+        // Relativa ao piso do nível cortado: a base da cobertura é o pé-direito dele.
+        let z_base = nivel_cob.pe_direito;
 
         // Altura máxima do telhado segundo o maior caimento definido entre as águas.
         let caimento_max = cob
@@ -323,15 +331,21 @@ pub(crate) fn desenhar_obra_no_corte(
     }
 
     // 3. Escadas e rampas projetadas sobre o plano de corte.
+    let elevacao_do_corte = nivel
+        .and_then(|n| projeto.obter(n))
+        .map_or(0.0, |n| n.elevacao);
     for (id, esc) in projeto.escadas().iter() {
+        if nivel.is_none() || (nivel != Some(esc.nivel_saida) && nivel != Some(esc.nivel_chegada)) {
+            continue;
+        }
         let (Some(n_saida), Some(n_chegada)) = (
             projeto.obter(esc.nivel_saida),
             projeto.obter(esc.nivel_chegada),
         ) else {
             continue;
         };
-        let z0 = n_saida.elevacao;
-        let z1 = n_chegada.elevacao;
+        let z0 = n_saida.elevacao - elevacao_do_corte;
+        let z1 = n_chegada.elevacao - elevacao_do_corte;
         if z1 <= z0 + TOL {
             continue;
         }

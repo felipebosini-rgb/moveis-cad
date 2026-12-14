@@ -7,7 +7,7 @@ mod casa_d7;
 use cad2d::caderno::{OpcoesDoCaderno, aplicar, gerar};
 use cad2d::prancha::gerar_documentos_da_vista;
 use cad2d::vistas::LimitesDaVista;
-use modelo::{Documento2D, DonoDesenho, Forma2D, Projeto, Vetor3D};
+use modelo::{Documento2D, DonoDesenho, Forma2D, PontoPlanta, Projeto, Vetor3D};
 
 /// Caixa `[xmin, ymin, xmax, ymax]` (mm do modelo) das linhas e polilinhas de um documento.
 fn caixa_do_documento(doc: &Documento2D) -> Option<[f64; 4]> {
@@ -391,7 +391,7 @@ fn a8_quadros_nao_caem_por_cima_das_janelas() {
 #[test]
 fn a4_corte_e_fachada_usam_a_cumeeira_do_modelo() {
     use cad2d::vistas::{Escopo, Olhar, ParametrosVista, camadas, gerar_corte, gerar_fachada};
-    use modelo::{Agua, Cobertura, DirecaoCardeal, Fase, Nivel, PontoPlanta};
+    use modelo::{Agua, Cobertura, DirecaoCardeal, Fase, Nivel};
     let mut projeto = Projeto::novo("cumeeira");
     let cantos = [
         (0.0, 0.0),
@@ -474,5 +474,69 @@ fn a4_corte_e_fachada_usam_a_cumeeira_do_modelo() {
     assert!(
         (topo_fachada - (3000.0 + 900.0)).abs() < 1.0,
         "fachada: topo do telhado em {topo_fachada} mm (esperado 3900)"
+    );
+}
+
+/// A5: no corte do pavimento superior, a laje e a cobertura ficam na altura relativa ao piso
+/// do nível cortado (como as paredes), e só saem as lajes desse nível. Antes, a laje do térreo
+/// aparecia em -150..0 absoluto e a cobertura flutuava em 5800..7120.
+#[test]
+fn a5_corte_do_superior_usa_cotas_do_nivel_cortado() {
+    use cad2d::vistas::{Escopo, Olhar, ParametrosVista, camadas, gerar_corte};
+    let casa = casa_d7::montar_casa_d7();
+    let v = gerar_corte(
+        &casa.projeto,
+        Escopo::Nivel(Some(casa.nivel_superior)),
+        PontoPlanta::novo(-500.0, 3000.0),
+        PontoPlanta::novo(8500.0, 3000.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
+    let faixa = |camada: &str| {
+        let mut f = (f64::INFINITY, f64::NEG_INFINITY);
+        for e in v
+            .documento
+            .modelo
+            .iter()
+            .filter(|e| e.comuns.camada == camada)
+        {
+            let ys: Vec<f64> = match &e.forma {
+                Forma2D::Linha(l) => vec![l.inicio.y, l.fim.y],
+                Forma2D::Polilinha(p) => p.vertices.iter().map(|v| v.y).collect(),
+                _ => continue,
+            };
+            for y in ys {
+                f.0 = f.0.min(y);
+                f.1 = f.1.max(y);
+            }
+        }
+        f
+    };
+    // A linha do topo das paredes também usa a camada LAJE; as lajes são as polilinhas dela.
+    let laje = {
+        let mut f = (f64::INFINITY, f64::NEG_INFINITY);
+        for e in v
+            .documento
+            .modelo
+            .iter()
+            .filter(|e| e.comuns.camada == camadas::LAJE)
+        {
+            if let Forma2D::Polilinha(p) = &e.forma {
+                for vt in &p.vertices {
+                    f.0 = f.0.min(vt.y);
+                    f.1 = f.1.max(vt.y);
+                }
+            }
+        }
+        f
+    };
+    assert!(
+        laje.0 > -151.0 && laje.1 < 1.0,
+        "a laje do superior deve ficar em -150..0 (relativa), veio {laje:?}"
+    );
+    let cobertura = faixa(camadas::COBERTURA);
+    assert!(
+        (cobertura.0 - 2800.0).abs() < 1.0,
+        "a cobertura do superior deve começar no pé-direito (2800), veio {cobertura:?}"
     );
 }

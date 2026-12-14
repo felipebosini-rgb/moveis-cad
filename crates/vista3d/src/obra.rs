@@ -13,6 +13,7 @@ const COR_PLATIBANDA: [u8; 4] = [212, 208, 200, 255];
 const COR_ESCADA: [u8; 4] = [196, 188, 174, 255];
 const ESPESSURA_TELHADO_MM: f64 = 120.0;
 const ESPESSURA_PLATIBANDA_MM: f64 = 150.0;
+const ESPESSURA_PATAMAR_MM: f64 = 150.0;
 const COR_PONTO: [u8; 4] = [226, 110, 40, 255];
 const LADO_MARCADOR_MM: f64 = 80.0;
 
@@ -366,29 +367,55 @@ fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
     let mut sopa: Vec<([V3; 3], [u8; 4])> = Vec::new();
     match esc.tipo {
         TipoDeEscada::Escada => {
+            // B1: degraus no piso calculado (comprimento útil / (degraus - 1)), medidos só pelos
+            // lances úteis; o patamar não entra no piso e ganha a sua laje.
             let degraus = esc.degraus.max(2) as usize;
             let espelho = desnivel / (degraus as f64);
-            let passo = comp_total / (degraus as f64);
-            for k in 0..degraus {
-                let d0 = (k as f64) * passo;
-                let d1 = ((k + 1) as f64) * passo;
-                let Some((p0, ang)) = ponto_no_caminho(&trechos, d0) else {
-                    continue;
+            let piso = esc.caminho.comprimento_util() / ((degraus - 1) as f64);
+            let uteis = esc.caminho.trechos_uteis();
+            if piso > 1e-6 {
+                for k in 0..(degraus - 1) {
+                    let d0 = (k as f64) * piso;
+                    let d1 = ((k + 1) as f64) * piso;
+                    let Some((p0, ang)) = ponto_no_caminho(&uteis, d0) else {
+                        continue;
+                    };
+                    let z_topo = z_saida + ((k + 1) as f64) * espelho;
+                    let altura = (z_topo - z_saida).max(espelho);
+                    let t = Transformacao::translacao(p0.x, p0.y, z_saida)
+                        .compor(&Transformacao::rotacao_z(ang))
+                        .compor(&Transformacao::translacao(0.0, -esc.largura / 2.0, 0.0));
+                    let caixa = MalhaMundo::caixa_orientada(
+                        &t,
+                        (d1 - d0).max(1.0),
+                        esc.largura,
+                        altura,
+                        COR_ESCADA,
+                    );
+                    for ti in 0..caixa.triangulos.len() {
+                        sopa.push((caixa.vertices_do_triangulo(ti), COR_ESCADA));
+                    }
+                }
+            }
+            // Patamar entre os dois lances, na altura do último degrau que chega a ele.
+            if let [primeiro, segundo] = uteis.as_slice() {
+                let comp_primeiro =
+                    (primeiro.1.x - primeiro.0.x).hypot(primeiro.1.y - primeiro.0.y);
+                let degraus_antes = if piso > 1e-6 {
+                    (comp_primeiro / piso + 1e-9).floor()
+                } else {
+                    0.0
                 };
-                let z_topo = z_saida + ((k + 1) as f64) * espelho;
-                let altura = (z_topo - z_saida).max(espelho);
-                let t = Transformacao::translacao(p0.x, p0.y, z_saida)
-                    .compor(&Transformacao::rotacao_z(ang))
-                    .compor(&Transformacao::translacao(0.0, -esc.largura / 2.0, 0.0));
-                let caixa = MalhaMundo::caixa_orientada(
-                    &t,
-                    (d1 - d0).max(1.0),
-                    esc.largura,
-                    altura,
+                let z_patamar = z_saida + degraus_antes * espelho;
+                let contorno = contorno_do_patamar(primeiro, segundo, esc.largura / 2.0);
+                let m = extrudir_poligono(
+                    &contorno,
+                    z_patamar - ESPESSURA_PATAMAR_MM,
+                    z_patamar,
                     COR_ESCADA,
                 );
-                for ti in 0..caixa.triangulos.len() {
-                    sopa.push((caixa.vertices_do_triangulo(ti), COR_ESCADA));
+                for ti in 0..m.triangulos.len() {
+                    sopa.push((m.vertices_do_triangulo(ti), COR_ESCADA));
                 }
             }
         }
@@ -428,6 +455,28 @@ fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
         }
     }
     MalhaMundo::de_sopa(sopa)
+}
+
+/// Contorno do patamar entre dois lances úteis: do fim do primeiro ao começo do segundo, com
+/// `meia_largura` para cada lado.
+fn contorno_do_patamar(
+    primeiro: &(PontoPlanta, PontoPlanta),
+    segundo: &(PontoPlanta, PontoPlanta),
+    meia_largura: f64,
+) -> Vec<PontoPlanta> {
+    let normal = |(a, b): &(PontoPlanta, PontoPlanta)| -> (f64, f64) {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let comp = dx.hypot(dy).max(1e-9);
+        (-dy / comp * meia_largura, dx / comp * meia_largura)
+    };
+    let (na, nb) = (normal(primeiro), normal(segundo));
+    let (fim, inicio) = (primeiro.1, segundo.0);
+    vec![
+        PontoPlanta::novo(fim.x + na.0, fim.y + na.1),
+        PontoPlanta::novo(fim.x - na.0, fim.y - na.1),
+        PontoPlanta::novo(inicio.x - nb.0, inicio.y - nb.1),
+        PontoPlanta::novo(inicio.x + nb.0, inicio.y + nb.1),
+    ]
 }
 
 fn trechos_do_caminho(caminho: &CaminhoDaEscada) -> Vec<(PontoPlanta, PontoPlanta)> {
@@ -778,5 +827,44 @@ mod testes_cobertura {
             }
         }
         assert!(vistos > 0, "nenhuma face de cima foi gerada");
+    }
+}
+
+#[cfg(test)]
+mod testes_escada {
+    use modelo::{CaminhoDaEscada, Escada, Fase, Id, Nivel, PontoPlanta, TipoDeEscada};
+
+    use super::malha_da_escada;
+
+    /// B1: as divisas dos degraus de uma reta de 2800 mm com 16 degraus caem no piso calculado
+    /// (186,7 mm), e não no passo do comprimento total (175 mm).
+    #[test]
+    fn degraus_do_3d_seguem_o_piso_calculado() {
+        let esc = Escada {
+            nivel_saida: Id::<Nivel>::novo(),
+            nivel_chegada: Id::<Nivel>::novo(),
+            caminho: CaminhoDaEscada::Reta {
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                fim: PontoPlanta::novo(2800.0, 0.0),
+            },
+            largura: 1000.0,
+            degraus: 16,
+            tipo: TipoDeEscada::Escada,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        };
+        let m = malha_da_escada(&esc, 0.0, 2800.0);
+        let xs: Vec<f64> = (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .map(|v| v[0])
+            .collect();
+        let piso = 2800.0 / 15.0;
+        for k in 1..15 {
+            let x = f64::from(k) * piso;
+            assert!(
+                xs.iter().any(|v| (v - x).abs() < 1e-6),
+                "falta a divisa do degrau {k} em x = {x:.3}"
+            );
+        }
     }
 }

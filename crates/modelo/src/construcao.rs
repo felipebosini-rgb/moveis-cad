@@ -353,6 +353,41 @@ impl CaminhoDaEscada {
         }
     }
 
+    /// Lances úteis do eixo, na ordem de subida, sem o patamar (B1). Em L e em U, o lance que chega
+    /// ao patamar perde `patamar / 2` no fim e o que sai dele perde `patamar / 2` no começo. A soma
+    /// dos comprimentos é [`comprimento_util`](Self::comprimento_util): é sobre estes lances que os
+    /// degraus são distribuídos, no piso calculado.
+    pub fn trechos_uteis(&self) -> Vec<(PontoPlanta, PontoPlanta)> {
+        match *self {
+            CaminhoDaEscada::Reta { inicio, fim } => vec![(inicio, fim)],
+            CaminhoDaEscada::EmL {
+                inicio,
+                canto,
+                fim,
+                patamar,
+            } => {
+                let meio = patamar / 2.0;
+                vec![
+                    (inicio, em_direcao(canto, inicio, meio)),
+                    (em_direcao(canto, fim, meio), fim),
+                ]
+            }
+            CaminhoDaEscada::EmU {
+                inicio,
+                canto1,
+                canto2,
+                fim,
+                patamar,
+            } => {
+                let meio = patamar / 2.0;
+                vec![
+                    (inicio, em_direcao(canto1, inicio, meio)),
+                    (em_direcao(canto2, fim, meio), fim),
+                ]
+            }
+        }
+    }
+
     /// Todos os vértices do eixo em planta, na ordem de subida.
     pub fn pontos(&self) -> Vec<PontoPlanta> {
         match *self {
@@ -373,6 +408,16 @@ impl CaminhoDaEscada {
 
 fn distancia_planta(a: PontoPlanta, b: PontoPlanta) -> f64 {
     (b.x - a.x).hypot(b.y - a.y)
+}
+
+/// Ponto a `distancia` mm de `de` na direção de `para` (o próprio `de` se os dois coincidem).
+fn em_direcao(de: PontoPlanta, para: PontoPlanta, distancia: f64) -> PontoPlanta {
+    let comp = distancia_planta(de, para);
+    if comp <= 1e-9 {
+        return de;
+    }
+    let t = distancia / comp;
+    PontoPlanta::novo(de.x + (para.x - de.x) * t, de.y + (para.y - de.y) * t)
 }
 
 /// Se o elemento de circulação vertical é escada ou rampa.

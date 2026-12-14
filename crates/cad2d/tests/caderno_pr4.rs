@@ -9,10 +9,11 @@ use cad2d::caderno::{
 };
 use cad2d::prancha::gerar_documentos_da_vista;
 use cad2d::vistas::LimitesDaVista;
-use cad2d::vistas::{Olhar, ParametrosVista, gerar_elevacao};
+use cad2d::vistas::{Escopo, Olhar, ParametrosVista, gerar_elevacao, gerar_planta};
 use modelo::{
-    ApoioDoPonto, DetalheDaEsquadria, Documento2D, DonoDesenho, Fase, Forma2D, PontoPlanta,
-    Projeto, TipoAbertura, TipoDeFolha, TipoDePonto, Vetor3D,
+    ApoioDoPonto, CaminhoDaEscada, DetalheDaEsquadria, Documento2D, DonoDesenho, Escada, Fase,
+    Forma2D, Nivel, PontoPlanta, Projeto, TipoAbertura, TipoDeEscada, TipoDeFolha, TipoDePonto,
+    Vetor3D,
 };
 
 /// Caixa `[xmin, ymin, xmax, ymax]` (mm do modelo) das linhas e polilinhas de um documento.
@@ -876,4 +877,110 @@ fn b4_ponto_sem_altura_nao_vai_a_1100_na_elevacao() {
             .any(|(y, v)| v.contains("h=110cm") && (*y - 1100.0).abs() < 300.0), // o rótulo fica acima do símbolo (cerca de 240 mm a 1:50)
         "o ponto com altura segue na cota dele: {rotulos:?}"
     );
+}
+
+/// Projeto de dois níveis (0 e 2800 mm) com uma escada entre eles; devolve o nível de saída.
+fn projeto_com_escada(caminho: CaminhoDaEscada, degraus: u32) -> (Projeto, modelo::Id<Nivel>) {
+    let mut p = Projeto::novo("Escada B1");
+    let mut saida = None;
+    p.transacao("escada de teste", |tx| {
+        let n0 = tx.inserir(Nivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2800.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let n1 = tx.inserir(Nivel {
+            nome: "Superior".into(),
+            elevacao: 2800.0,
+            pe_direito: 2800.0,
+            ordem: 1,
+            etiquetas: vec![],
+        });
+        tx.inserir(Escada {
+            nivel_saida: n0,
+            nivel_chegada: n1,
+            caminho,
+            largura: 1000.0,
+            degraus,
+            tipo: TipoDeEscada::Escada,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        });
+        saida = Some(n0);
+        Ok(())
+    })
+    .expect("montar escada");
+    (p, saida.expect("nível de saída"))
+}
+
+/// Centros dos degraus desenhados na planta: cada degrau é uma linha centrada no eixo.
+fn centros_dos_degraus(p: &Projeto, nivel: modelo::Id<Nivel>) -> Vec<(f64, f64)> {
+    let vista = gerar_planta(p, Escopo::Nivel(Some(nivel)), &ParametrosVista::default());
+    vista
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == "AX-ESCADA")
+        .filter_map(|e| match &e.forma {
+            Forma2D::Linha(l) => Some(((l.inicio.x + l.fim.x) / 2.0, (l.inicio.y + l.fim.y) / 2.0)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// B1: os degraus de uma escada reta de 2800 mm com 16 degraus ficam no piso calculado (186,7 mm),
+/// e não no passo do comprimento total (175 mm).
+#[test]
+fn b1_degraus_da_reta_seguem_o_piso_calculado() {
+    let reta = CaminhoDaEscada::Reta {
+        inicio: PontoPlanta::novo(0.0, 0.0),
+        fim: PontoPlanta::novo(2800.0, 0.0),
+    };
+    let (p, saida) = projeto_com_escada(reta, 16);
+    let centros = centros_dos_degraus(&p, saida);
+    let piso = 2800.0 / 15.0;
+    for k in 1..=15 {
+        let esperado = f64::from(k) * piso;
+        assert!(
+            centros
+                .iter()
+                .any(|(x, y)| (x - esperado).abs() < 0.5 && y.abs() < 0.5),
+            "falta o degrau {k} em x = {esperado:.1}: {centros:?}"
+        );
+    }
+}
+
+/// B1: em L, o patamar não entra no piso e os degraus do segundo lance começam depois dele.
+/// Lance 1 de 1000 mm, lance 2 de 1000 mm, patamar de 600 mm, 8 degraus: piso de 200 mm; o
+/// primeiro lance útil tem 700 mm (1000 - 300), então o degrau 4 cai no segundo lance, a 100 mm
+/// do patamar (y = 400).
+#[test]
+fn b1_degraus_do_em_l_pulam_o_patamar() {
+    let em_l = CaminhoDaEscada::EmL {
+        inicio: PontoPlanta::novo(0.0, 0.0),
+        canto: PontoPlanta::novo(1000.0, 0.0),
+        fim: PontoPlanta::novo(1000.0, 1000.0),
+        patamar: 600.0,
+    };
+    let (p, saida) = projeto_com_escada(em_l, 8);
+    let centros = centros_dos_degraus(&p, saida);
+    let esperados = [
+        (200.0, 0.0),
+        (400.0, 0.0),
+        (600.0, 0.0),
+        (1000.0, 400.0),
+        (1000.0, 600.0),
+        (1000.0, 800.0),
+        (1000.0, 1000.0),
+    ];
+    for (x, y) in esperados {
+        assert!(
+            centros
+                .iter()
+                .any(|(cx, cy)| (cx - x).abs() < 0.5 && (cy - y).abs() < 0.5),
+            "falta o degrau em ({x}, {y}): {centros:?}"
+        );
+    }
 }

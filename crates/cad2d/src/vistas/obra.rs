@@ -103,15 +103,40 @@ pub(crate) fn desenhar_escadas_na_planta(
 
         // Degraus (apenas para Escada) + linha de corte a 1500 mm.
         if esc.tipo == TipoDeEscada::Escada {
+            // B1: o degrau segue o piso calculado (comprimento útil / (degraus - 1)), medido só pelos
+            // lances, sem o patamar. Os dois limites do patamar saem como linhas atravessando o lance.
             let degraus = esc.degraus.max(2) as usize;
-            let passo = comp_total / (degraus as f64);
-            for k in 1..degraus {
-                let d = (k as f64) * passo;
-                if let Some((p, _u, n)) = ponto_no_caminho(&lista, d) {
-                    let p0 = (p.0 - n.0 * meia_l, p.1 - n.1 * meia_l);
-                    let p1 = (p.0 + n.0 * meia_l, p.1 + n.1 * meia_l);
-                    let ident = c.id(base, "escada.degrau", k as u32);
-                    c.linha(ident, camadas::ESCADA, p0, p1);
+            let piso = esc.caminho.comprimento_util() / ((degraus - 1) as f64);
+            let uteis = esc.caminho.trechos_uteis();
+            if piso > TOL {
+                for k in 1..degraus {
+                    let d = (k as f64) * piso;
+                    if let Some((p, _u, n)) = ponto_no_caminho(&uteis, d) {
+                        let p0 = (p.0 - n.0 * meia_l, p.1 - n.1 * meia_l);
+                        let p1 = (p.0 + n.0 * meia_l, p.1 + n.1 * meia_l);
+                        let ident = c.id(base, "escada.degrau", k as u32);
+                        c.linha(ident, camadas::ESCADA, p0, p1);
+                    }
+                }
+            }
+            for (i, par) in uteis.windows(2).enumerate() {
+                for (j, (ponto, lance)) in [(par[0].1, par[0]), (par[1].0, par[1])]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let (dx, dy) = (lance.1.x - lance.0.x, lance.1.y - lance.0.y);
+                    let comp = dx.hypot(dy);
+                    if comp <= TOL {
+                        continue;
+                    }
+                    let (nx, ny) = (-dy / comp * meia_l, dx / comp * meia_l);
+                    let ident = c.id(base, "escada.patamar", (i * 2 + j) as u32);
+                    c.linha(
+                        ident,
+                        camadas::ESCADA,
+                        (ponto.x - nx, ponto.y - ny),
+                        (ponto.x + nx, ponto.y + ny),
+                    );
                 }
             }
             if desnivel > ALTURA_CORTE_ESCADA_MM {

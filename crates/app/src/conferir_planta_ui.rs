@@ -446,7 +446,7 @@ pub fn ligar_edicao(app: &Janela, estado: &Compartilhado) {
 pub fn selecionar(app: &Janela, e: &mut Estado, categoria: i32, indice: i32) {
     if let Some(tela) = e.planta_dwg.tela.as_mut() {
         tela.selecionado = categoria_do_indice(categoria)
-            .and_then(|c| usize::try_from(indice).ok().map(|i| (c, i)))
+            .zip(usize::try_from(indice).ok())
             .filter(|&(c, i)| i < tela.conferencia.quantidade(c));
         tela.mensagem.clear();
     }
@@ -463,15 +463,15 @@ pub fn salvar_edicao(app: &Janela, e: &mut Estado) {
         let ui = app.global::<ConferirPlantaUi>();
         [ui.get_campo_a(), ui.get_campo_b(), ui.get_campo_c()].map(|v| v.to_string())
     };
-    if let Some(tela) = e.planta_dwg.tela.as_mut() {
-        if let Some(sel) = tela.selecionado {
-            match aplicar_edicao(&mut tela.conferencia, sel, &campos) {
-                Ok(()) => {
-                    tela.mensagem.clear();
-                    tela.aguardando_confirmacao_duvidas = false;
-                }
-                Err(erro) => tela.mensagem = erro,
+    if let Some(tela) = e.planta_dwg.tela.as_mut()
+        && let Some(sel) = tela.selecionado
+    {
+        match aplicar_edicao(&mut tela.conferencia, sel, &campos) {
+            Ok(()) => {
+                tela.mensagem.clear();
+                tela.aguardando_confirmacao_duvidas = false;
             }
+            Err(erro) => tela.mensagem = erro,
         }
     }
     espelhar(app, e);
@@ -482,13 +482,13 @@ pub fn salvar_edicao(app: &Janela, e: &mut Estado) {
 
 /// Vira o sentido de abertura da porta aberta no painel (o lado para onde ela abre).
 pub fn virar_porta(app: &Janela, e: &mut Estado) {
-    if let Some(tela) = e.planta_dwg.tela.as_mut() {
-        if let Some((CategoriaItem::Abertura, i)) = tela.selecionado {
-            if tela.conferencia.inverter_abertura(i) {
-                tela.mensagem.clear();
-            } else {
-                tela.mensagem = "Esta abertura não tem sentido de abertura para virar.".into();
-            }
+    if let Some(tela) = e.planta_dwg.tela.as_mut()
+        && let Some((CategoriaItem::Abertura, i)) = tela.selecionado
+    {
+        if tela.conferencia.inverter_abertura(i) {
+            tela.mensagem.clear();
+        } else {
+            tela.mensagem = "Esta abertura não tem sentido de abertura para virar.".into();
         }
     }
     espelhar(app, e);
@@ -496,20 +496,19 @@ pub fn virar_porta(app: &Janela, e: &mut Estado) {
 
 /// Troca o tipo da abertura aberta no painel: porta, janela, vão livre e de novo porta.
 pub fn trocar_tipo(app: &Janela, e: &mut Estado) {
-    if let Some(tela) = e.planta_dwg.tela.as_mut() {
-        if let Some((CategoriaItem::Abertura, i)) = tela.selecionado {
-            if let Some(a) = tela.conferencia.proposta.aberturas.get(i).cloned() {
-                tela.conferencia.editar_abertura(
-                    i,
-                    proximo_tipo(a.tipo),
-                    a.largura,
-                    a.altura,
-                    a.peitoril,
-                    a.sentido,
-                );
-                tela.mensagem.clear();
-            }
-        }
+    if let Some(tela) = e.planta_dwg.tela.as_mut()
+        && let Some((CategoriaItem::Abertura, i)) = tela.selecionado
+        && let Some(a) = tela.conferencia.proposta.aberturas.get(i).cloned()
+    {
+        tela.conferencia.editar_abertura(
+            i,
+            proximo_tipo(a.tipo),
+            a.largura,
+            a.altura,
+            a.peitoril,
+            a.sentido,
+        );
+        tela.mensagem.clear();
     }
     espelhar(app, e);
     if let Some(tela) = e.planta_dwg.tela.as_ref() {
@@ -599,7 +598,6 @@ fn campos_de_edicao(
                 valores: [texto(a.largura), texto(a.altura), texto(a.peitoril)],
                 pode_virar_porta: a.tipo == TipoAbertura::Porta && a.sentido.is_some(),
                 pode_trocar_tipo: true,
-                ..sem_numeros(String::new())
             })
         }
         CategoriaItem::Comodo => {

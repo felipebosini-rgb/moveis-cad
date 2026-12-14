@@ -2335,3 +2335,178 @@ fn d3_reclassificacao_duvidas_aplicacao_transacional_e_desfazer() {
     assert_eq!(projeto.comodos().len(), 0);
     assert_eq!(projeto.desenhos().len(), 0);
 }
+
+/// Aplica o caso no projeto (depois de `editar`) e devolve o projeto e o resumo da aplicação.
+fn aplicar_caso_com_edicao(
+    caso: &CasoSintetico,
+    editar: impl FnOnce(&mut reconhecimento::EstadoConferenciaPlanta),
+) -> (modelo::Projeto, reconhecimento::ResumoAplicacao) {
+    let mut conf = reconhecimento::EstadoConferenciaPlanta::novo(
+        caso.documento.clone(),
+        PerfilDeReconhecimento::padrao(),
+        "Sala Principal",
+    );
+    editar(&mut conf);
+    let mut projeto = modelo::Projeto::novo("Teste marcas do perfil");
+    let (resumo, _) = conf
+        .aplicar_no_projeto(&mut projeto)
+        .expect("aplicar no projeto");
+    (projeto, resumo)
+}
+
+/// Marca as paredes da conferência como aceitas.
+fn aceitar_paredes(conf: &mut reconhecimento::EstadoConferenciaPlanta) {
+    for estado in conf.estado_paredes.iter_mut() {
+        *estado = reconhecimento::EstadoItem::Aceito;
+    }
+}
+
+/// Quantas etiquetas do projeto têm o nome `nome`.
+fn etiquetas_com_nome(projeto: &modelo::Projeto, nome: &str) -> usize {
+    projeto
+        .etiquetas()
+        .iter()
+        .filter(|(_, e)| e.nome == nome)
+        .count()
+}
+
+#[test]
+fn aplicar_marca_o_que_veio_do_perfil_e_o_que_veio_do_dwg() {
+    // Sem texto de medida: a altura das paredes e o pé-direito do nível vêm do perfil.
+    let (projeto, resumo) = aplicar_caso_com_edicao(&caso_sala_retangular(), |_| {});
+    assert_eq!(resumo.paredes_criadas.len(), 4);
+    for id in &resumo.paredes_criadas {
+        let p = projeto.paredes().obter(*id).expect("parede no projeto");
+        assert!(projeto.campo_a_definir(&p.etiquetas, modelo::ETIQUETA_A_DEFINIR_ALTURA));
+        assert!(projeto.campo_a_definir(&p.etiquetas, modelo::ETIQUETA_RECONHECIDO_DO_DWG));
+        assert_eq!(
+            p.etiquetas.len(),
+            2,
+            "reconhecido do DWG e altura a definir"
+        );
+    }
+    let nivel = projeto
+        .niveis()
+        .obter(resumo.nivel)
+        .expect("nível no projeto");
+    assert!(projeto.campo_a_definir(&nivel.etiquetas, modelo::ETIQUETA_A_DEFINIR_PE_DIREITO));
+    let ambiente = projeto
+        .ambientes()
+        .obter(resumo.ambiente)
+        .expect("ambiente no projeto");
+    assert_eq!(ambiente.etiquetas.len(), 1, "só a marca do DWG");
+    // Cada marca existe uma única vez, mesmo com várias paredes no mesmo lote.
+    assert_eq!(
+        etiquetas_com_nome(&projeto, modelo::ETIQUETA_A_DEFINIR_ALTURA),
+        1
+    );
+    assert_eq!(
+        etiquetas_com_nome(&projeto, modelo::ETIQUETA_RECONHECIDO_DO_DWG),
+        1
+    );
+}
+
+#[test]
+fn marcas_do_reconhecimento_nao_se_duplicam_em_duas_aplicacoes() {
+    let caso = caso_sala_retangular();
+    let (mut projeto, _) = aplicar_caso_com_edicao(&caso, |_| {});
+    let conf = reconhecimento::EstadoConferenciaPlanta::novo(
+        caso.documento.clone(),
+        PerfilDeReconhecimento::padrao(),
+        "Sala Principal",
+    );
+    conf.aplicar_no_projeto(&mut projeto)
+        .expect("segunda aplicação");
+    assert_eq!(
+        etiquetas_com_nome(&projeto, modelo::ETIQUETA_A_DEFINIR_ALTURA),
+        1
+    );
+    assert_eq!(
+        etiquetas_com_nome(&projeto, modelo::ETIQUETA_A_DEFINIR_PE_DIREITO),
+        1
+    );
+    assert_eq!(
+        etiquetas_com_nome(&projeto, modelo::ETIQUETA_RECONHECIDO_DO_DWG),
+        1
+    );
+    assert_eq!(
+        projeto.paredes().len(),
+        8,
+        "a segunda aplicação cria as paredes de novo"
+    );
+}
+
+#[test]
+fn abertura_do_perfil_leva_marca_de_altura_e_so_janela_leva_a_de_peitoril() {
+    // Porta: a altura vem do perfil, e o peitoril é 0 (piso), não é valor do perfil.
+    // As paredes do caso vêm como dúvida: aceitas (como faria o usuário), as aberturas entram.
+    let (projeto, resumo) = aplicar_caso_com_edicao(&caso_porta_giro_quatro_sentidos(), |conf| {
+        aceitar_paredes(conf);
+    });
+    assert!(!resumo.aberturas_criadas.is_empty());
+    for id in &resumo.aberturas_criadas {
+        let a = projeto.aberturas().obter(*id).expect("abertura no projeto");
+        assert!(projeto.campo_a_definir(&a.etiquetas, modelo::ETIQUETA_A_DEFINIR_ALTURA));
+        assert!(!projeto.campo_a_definir(&a.etiquetas, modelo::ETIQUETA_A_DEFINIR_PEITORIL));
+    }
+    assert!(
+        resumo
+            .campos_a_definir
+            .iter()
+            .all(|c| c.campo != "peitoril"),
+        "porta não gera pendência de peitoril no caderno"
+    );
+
+    // Janela sem texto de medida: altura e peitoril vêm do perfil, e as duas levam a marca.
+    let (projeto, resumo) = aplicar_caso_com_edicao(&caso_janelas_duas_e_tres_linhas(), |conf| {
+        aceitar_paredes(conf);
+        for estado in conf.estado_aberturas.iter_mut() {
+            *estado = reconhecimento::EstadoItem::Aceito;
+        }
+    });
+    assert!(!resumo.aberturas_criadas.is_empty());
+    for id in &resumo.aberturas_criadas {
+        let a = projeto.aberturas().obter(*id).expect("abertura no projeto");
+        assert!(projeto.campo_a_definir(&a.etiquetas, modelo::ETIQUETA_A_DEFINIR_ALTURA));
+        assert!(projeto.campo_a_definir(&a.etiquetas, modelo::ETIQUETA_A_DEFINIR_PEITORIL));
+    }
+}
+
+#[test]
+fn campo_confirmado_na_conferencia_nao_leva_a_marca_do_perfil() {
+    // Editar a altura da primeira parede na conferência (com valor válido) tira a marca só dela.
+    let (projeto, resumo) = aplicar_caso_com_edicao(&caso_sala_retangular(), |conf| {
+        conf.editar_parede(0, 150.0, 2950.0);
+    });
+    let editada = projeto
+        .paredes()
+        .obter(resumo.paredes_criadas[0])
+        .expect("parede editada");
+    assert!(!projeto.campo_a_definir(&editada.etiquetas, modelo::ETIQUETA_A_DEFINIR_ALTURA));
+    let outra = projeto
+        .paredes()
+        .obter(resumo.paredes_criadas[1])
+        .expect("outra parede");
+    assert!(projeto.campo_a_definir(&outra.etiquetas, modelo::ETIQUETA_A_DEFINIR_ALTURA));
+    assert_eq!(
+        etiquetas_com_nome(&projeto, modelo::ETIQUETA_A_DEFINIR_ALTURA),
+        1
+    );
+}
+
+#[test]
+fn peitoril_confirmado_na_conferencia_nao_leva_a_marca_do_perfil() {
+    // Janela: só ela tem peitoril vindo do perfil (porta e vão não levam essa marca).
+    let (projeto, resumo) = aplicar_caso_com_edicao(&caso_janelas_duas_e_tres_linhas(), |conf| {
+        aceitar_paredes(conf);
+        let a = conf.proposta.aberturas[0].clone();
+        // Altura inválida (NaN): não é editada, continua vinda do perfil.
+        conf.editar_abertura(0, a.tipo, a.largura, f64::NAN, 900.0, a.sentido);
+    });
+    let editada = projeto
+        .aberturas()
+        .obter(resumo.aberturas_criadas[0])
+        .expect("abertura editada");
+    assert!(!projeto.campo_a_definir(&editada.etiquetas, modelo::ETIQUETA_A_DEFINIR_PEITORIL));
+    assert!(projeto.campo_a_definir(&editada.etiquetas, modelo::ETIQUETA_A_DEFINIR_ALTURA));
+}

@@ -17,6 +17,16 @@ pub struct Etiqueta {
     pub visivel: bool,
 }
 
+/// Marca "A DEFINIR" da altura de parede ou de abertura que veio do padrão do escritório (o
+/// perfil do reconhecimento) e ainda não foi confirmada pelo usuário.
+pub const ETIQUETA_A_DEFINIR_ALTURA: &str = "A DEFINIR: altura";
+/// Marca "A DEFINIR" do peitoril de abertura que veio do padrão do escritório.
+pub const ETIQUETA_A_DEFINIR_PEITORIL: &str = "A DEFINIR: peitoril";
+/// Marca "A DEFINIR" do pé-direito de nível que veio do padrão do escritório.
+pub const ETIQUETA_A_DEFINIR_PE_DIREITO: &str = "A DEFINIR: pé-direito";
+/// Marca de objeto criado pelo reconhecimento de um desenho DWG.
+pub const ETIQUETA_RECONHECIDO_DO_DWG: &str = "Reconhecido do DWG";
+
 /// Projeção da câmera.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tipo", rename_all = "snake_case")]

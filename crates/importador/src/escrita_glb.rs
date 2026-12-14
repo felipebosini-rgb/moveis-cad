@@ -410,16 +410,19 @@ fn construir_malha_glb(
     buffer_views: &mut Vec<BufferViewGlb>,
     accessors: &mut Vec<AccessorGlb>,
 ) -> MeshGlb {
-    // Agrupa por (material_remapeado, tem_uv) em ordem determinística (BTreeMap).
-    let mut grupos: BTreeMap<(Option<usize>, bool), Vec<&Triangulo>> = BTreeMap::new();
+    // Agrupa por (material_remapeado, tem_uv, uv_sem_veio) em ordem determinística (BTreeMap).
+    // `uv_sem_veio` separa a pintura herdada (UV de projeção padrão com `uv_para_veio = false`),
+    // para a marca sobreviver à versão limpa: vai em `extras.axiordos.uv_sem_veio` da primitiva.
+    let mut grupos: BTreeMap<(Option<usize>, bool, bool), Vec<&Triangulo>> = BTreeMap::new();
     for tri in &malha.triangulos {
         let mat = tri.material.and_then(|m| mapa_material.get(&m).copied());
         let tem_uv = tri.uvs.is_some();
-        grupos.entry((mat, tem_uv)).or_default().push(tri);
+        let sem_veio = tem_uv && !tri.uv_para_veio;
+        grupos.entry((mat, tem_uv, sem_veio)).or_default().push(tri);
     }
 
     let mut primitives = Vec::with_capacity(grupos.len());
-    for ((material, tem_uv), tris) in grupos {
+    for ((material, tem_uv, sem_veio), tris) in grupos {
         let mut posicoes: Vec<[f32; 3]> = Vec::new();
         let mut uvs: Vec<[f32; 2]> = Vec::new();
         let mut indices: Vec<u32> = Vec::with_capacity(tris.len() * 3);
@@ -541,6 +544,7 @@ fn construir_malha_glb(
             indices: acc_ind,
             material,
             mode: MODO_TRIANGULOS,
+            extras: sem_veio.then(|| serde_json::json!({"axiordos": {"uv_sem_veio": true}})),
         });
     }
 
@@ -765,6 +769,8 @@ struct PrimitiveGlb {
     #[serde(skip_serializing_if = "Option::is_none")]
     material: Option<usize>,
     mode: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extras: Option<Value>,
 }
 
 #[derive(Serialize)]

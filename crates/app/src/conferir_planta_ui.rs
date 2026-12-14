@@ -106,13 +106,17 @@ pub fn tique(app: &Janela, e: &mut Estado) {
                 .and_then(|s| s.to_str())
                 .unwrap_or("Planta importada")
                 .to_string();
-            let conferencia = EstadoConferenciaPlanta::novo(doc, perfil, nome_amb);
-            e.planta_dwg.tela = Some(TelaPlantaAberta {
-                nome_arquivo,
-                conferencia,
-                mensagem: String::new(),
-                aguardando_confirmacao_duvidas: false,
-            });
+            match protegido(|| EstadoConferenciaPlanta::novo(doc, perfil, nome_amb)) {
+                Ok(conferencia) => {
+                    e.planta_dwg.tela = Some(TelaPlantaAberta {
+                        nome_arquivo,
+                        conferencia,
+                        mensagem: String::new(),
+                        aguardando_confirmacao_duvidas: false,
+                    });
+                }
+                Err(erro) => e.faixa = erro,
+            }
         }
         Err(erro) => {
             e.faixa = erro;
@@ -121,13 +125,29 @@ pub fn tique(app: &Janela, e: &mut Estado) {
     espelhar(app, e);
 }
 
+/// Roda `f` isolando um pânico do reconhecimento: devolve uma mensagem de erro para a tela em
+/// vez de derrubar o programa (PR 107a B1). A mensagem é a única parte que a tela mostra; o
+/// detalhe do pânico segue para o erro padrão do Rust.
+fn protegido<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| {
+        "Falha interna no reconhecimento da planta; a operação foi cancelada.".to_string()
+    })
+}
+
 /// Reclassifica uma camada do desenho e re-executa o reconhecimento.
 pub fn alterar_classe_camada(app: &Janela, e: &mut Estado, camada: &str, classe_indice: i32) {
     if let Some(tela) = e.planta_dwg.tela.as_mut() {
         let classe = indice_para_classe(classe_indice);
-        tela.conferencia.alterar_classe_camada(camada, classe);
-        tela.aguardando_confirmacao_duvidas = false;
-        tela.mensagem.clear();
+        // Trabalha numa cópia: se o reconhecimento falhar, a tela segue com o estado anterior.
+        let mut nova = tela.conferencia.clone();
+        match protegido(|| nova.alterar_classe_camada(camada, classe)) {
+            Ok(()) => {
+                tela.conferencia = nova;
+                tela.aguardando_confirmacao_duvidas = false;
+                tela.mensagem.clear();
+            }
+            Err(erro) => tela.mensagem = erro,
+        }
     }
     espelhar(app, e);
 }
@@ -435,5 +455,20 @@ fn estado_para_indice(e: EstadoItem) -> i32 {
         EstadoItem::Aceito => 0,
         EstadoItem::Pendente => 1,
         EstadoItem::Rejeitado => 2,
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::protegido;
+
+    #[test]
+    fn protegido_devolve_o_valor_ou_erro_no_lugar_do_panico() {
+        assert_eq!(protegido(|| 7), Ok(7));
+        let erro = protegido(|| -> i32 { panic!("ordem não total") });
+        assert!(
+            erro.is_err(),
+            "um pânico do reconhecimento vira erro na tela"
+        );
     }
 }

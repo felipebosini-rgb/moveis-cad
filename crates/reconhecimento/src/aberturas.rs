@@ -393,7 +393,12 @@ fn classificar_vao(
     let mut origem_dos_valores = BTreeMap::new();
     origem_dos_valores.insert("largura".to_string(), OrigemValor::Geometria);
     origem_dos_valores.insert("altura".to_string(), OrigemValor::Perfil);
-    origem_dos_valores.insert("peitoril".to_string(), OrigemValor::Perfil);
+    // Só janela tem peitoril do perfil. Porta e vão ficam no piso (0 fixo): não é valor a confirmar.
+    let origem_peitoril = match tipo {
+        TipoAbertura::Janela => OrigemValor::Perfil,
+        TipoAbertura::Porta | TipoAbertura::Vao => OrigemValor::Geometria,
+    };
+    origem_dos_valores.insert("peitoril".to_string(), origem_peitoril);
 
     // ABE-06: procura texto LxA ou LxA/P dentro de 1500 mm do centro do vão
     if let Some((txt, l_txt, a_txt, p_txt)) = buscar_dimensao_texto(&desenho.textos, centro_vao) {

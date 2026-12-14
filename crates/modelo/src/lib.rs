@@ -88,7 +88,10 @@ pub use ambiente::{
     Abertura, Ambiente, DetalheDaEsquadria, FaceParede, LadoReferencia, Parede, SentidoAbertura,
     TipoAbertura, TipoDeFolha,
 };
-pub use apresentacao::{Camera, Cena, Desenho2D, DonoDesenho, Etiqueta, Projecao};
+pub use apresentacao::{
+    Camera, Cena, Desenho2D, DonoDesenho, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PE_DIREITO,
+    ETIQUETA_A_DEFINIR_PEITORIL, ETIQUETA_RECONHECIDO_DO_DWG, Etiqueta, Projecao,
+};
 pub use aviso::{AvisoAceito, RefObjeto};
 pub use catalogo::{
     AparenciaMaterial, Conferencia, FaixaQuantidade, FixacaoDeCanto, FixacaoTrilho, FormaFerragem,

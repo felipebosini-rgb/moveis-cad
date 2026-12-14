@@ -325,3 +325,113 @@ fn cena_vazia_grava_e_rele_sem_erro_e_deterministica() {
     assert!(relida.nos.is_empty());
     assert!(relida.malhas.is_empty());
 }
+
+/// PNG 1x1 válido mínimo, usado como textura de cor base nos testes de `uv_para_veio`.
+fn png_1x1_para_veio() -> Arc<[u8]> {
+    Arc::from(vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, b'I', b'D', b'A', b'T', 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+    ])
+}
+
+/// Cena de uma malha só, com um material de textura de cor base e os triângulos dados.
+fn cena_com_textura_para_veio(triangulos: Vec<Triangulo>) -> Cena {
+    let bruta = CenaBruta {
+        formato: Formato::Obj,
+        nos: vec![NoBruto {
+            nome: Some("Lateral".into()),
+            filhos: Vec::new(),
+            matriz_local: IDENTIDADE,
+            malha: Some(0),
+            extras: None,
+        }],
+        raizes: vec![0],
+        malhas: vec![Malha {
+            nome: Some("Lateral".into()),
+            triangulos,
+            extras: None,
+        }],
+        materiais: vec![Material {
+            nome: Some("MDF Carvalho".into()),
+            cor_base: [1.0, 1.0, 1.0, 1.0],
+            textura_cor_base: Some(0),
+            opacidade: 1.0,
+            vidro: false,
+            extras: None,
+        }],
+        texturas: vec![Textura {
+            nome: Some("carvalho".into()),
+            arquivo: None,
+            bytes: Some(png_1x1_para_veio()),
+        }],
+        mm_por_unidade: 1.0,
+        unidade_informada: true,
+        eixo_para_cima: Eixo::Z,
+        avisos: Vec::new(),
+        ocorrencias: Vec::new(),
+        gerador: None,
+        extras: None,
+    };
+    montar(bruta, &Opcoes::default()).expect("montar cena com textura")
+}
+
+/// Projeção padrão herdada do .skp (u = x, v = y), marcada como `uv_para_veio = valor`.
+fn projecao_padrao(triangulos: &mut [Triangulo], valor: bool) {
+    for t in triangulos {
+        t.uvs = Some(t.posicoes.map(|p| [p[0] / 1000.0, p[1] / 1000.0]));
+        t.uv_para_veio = valor;
+    }
+}
+
+#[test]
+fn uv_para_veio_falso_sobrevive_a_ida_e_volta_glb_e_veio_nao_muda() {
+    // Pintura herdada: UV de projeção padrão marcada como "não serve para veio".
+    let mut triangulos = cubo_triangulos(720.0, 560.0, 18.0, Some(0), true);
+    projecao_padrao(&mut triangulos, false);
+    let cena = cena_com_textura_para_veio(triangulos);
+    let veio_antes = cena.nos[0].candidata.as_ref().map(|c| c.veio);
+    assert!(
+        veio_antes.is_some(),
+        "a malha deveria ter candidata antes do GLB"
+    );
+
+    let glb = escrever_glb(&cena).expect("escrever GLB");
+    let relida = ler_glb(&glb, &Opcoes::default()).expect("reler GLB");
+    let malha = relida.nos[0].malha.expect("nó com malha");
+    let tris = &relida.malhas[malha].triangulos;
+    assert!(
+        tris.iter().all(|t| t.uvs.is_some() && !t.uv_para_veio),
+        "uv_para_veio = false se perdeu na versão limpa"
+    );
+
+    let veio_depois = relida.nos[0].candidata.as_ref().map(|c| c.veio);
+    assert_eq!(
+        veio_antes, veio_depois,
+        "o veio da candidata mudou na ida e volta"
+    );
+    assert!(
+        veio_depois.flatten().is_none(),
+        "a chapa com pintura herdada não pode ganhar veio pela projeção"
+    );
+}
+
+#[test]
+fn uv_para_veio_e_preservado_triangulo_a_triangulo_na_mesma_malha() {
+    let mut triangulos = cubo_triangulos(720.0, 560.0, 18.0, Some(0), true);
+    projecao_padrao(&mut triangulos, false);
+    let mut com_veio = cubo_triangulos(300.0, 200.0, 18.0, Some(0), true);
+    projecao_padrao(&mut com_veio, true);
+    triangulos.extend(com_veio);
+    let cena = cena_com_textura_para_veio(triangulos);
+
+    let glb = escrever_glb(&cena).expect("escrever GLB");
+    let relida = ler_glb(&glb, &Opcoes::default()).expect("reler GLB");
+    let malha = relida.nos[0].malha.expect("nó com malha");
+    let tris = &relida.malhas[malha].triangulos;
+    let sem_veio = tris.iter().filter(|t| !t.uv_para_veio).count();
+    let com_veio_lido = tris.iter().filter(|t| t.uv_para_veio).count();
+    assert_eq!((sem_veio, com_veio_lido), (12, 12));
+}

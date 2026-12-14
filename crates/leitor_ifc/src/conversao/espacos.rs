@@ -394,7 +394,12 @@ impl Contexto<'_> {
                 } else {
                     let regiao = pontos_planta(&pontos);
                     if !poligono_contido_em(&regiao, &comodo.comodo.contorno) {
-                        return Err(MotivoReferencia::ContornoForaDoComodo);
+                        self.aviso(
+                            "IR023",
+                            Some(&guid),
+                            Some(&nome),
+                            "a região do revestimento sai do contorno do cômodo: vale a região do arquivo, para conferir",
+                        );
                     }
                     Some(regiao)
                 };

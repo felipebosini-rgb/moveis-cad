@@ -281,6 +281,13 @@ impl Projeto {
     pub fn etiquetas(&self) -> &Tabela<Etiqueta> {
         &self.dados.etiquetas
     }
+    /// Diz se o objeto que leva `etiquetas` tem a marca "A DEFINIR" `nome` (uma das
+    /// `ETIQUETA_A_DEFINIR_*`): o valor veio do padrão do perfil e ainda não foi confirmado.
+    pub fn campo_a_definir(&self, etiquetas: &[Id<Etiqueta>], nome: &str) -> bool {
+        etiquetas
+            .iter()
+            .any(|id| self.etiquetas().obter(*id).is_some_and(|e| e.nome == nome))
+    }
     pub fn recursos(&self) -> &Tabela<Recurso> {
         &self.dados.recursos
     }

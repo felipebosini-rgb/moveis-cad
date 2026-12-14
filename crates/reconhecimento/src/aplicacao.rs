@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 
 use modelo::{
     Abertura, Ambiente, ApoioDoPonto, Camada, Comodo, Desenho2D, Documento2D, DonoDesenho,
-    Entidade2D, Erro, Fase, Forma2D, Id, Nivel, Parede, Polilinha, Ponto, Projeto, Propriedades,
-    SentidoAbertura, Texto, TipoAbertura, Vetor3D,
+    ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
+    ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, Erro, Etiqueta, Fase, Forma2D, Id, Nivel, Parede,
+    Polilinha, Ponto, Projeto, Propriedades, SentidoAbertura, Texto, TipoAbertura, Tx, Vetor3D,
 };
 
 use crate::normalizacao::normalizar_identificador;
@@ -21,6 +22,9 @@ use crate::tipos::{Certeza, OrigemValor, Proposta, TerrenoProposto, TipoApoioPro
 pub const CAMADA_REFERENCIA_DWG: &str = "AX-REF-DWG";
 /// Nome da camada travada onde o contorno do terreno/lote reconhecido (TER-01) é guardado.
 pub const CAMADA_REFERENCIA_TERRENO: &str = "AX-REF-TERRENO";
+/// Cor das marcas "Reconhecido do DWG" (cinza) e "A DEFINIR" (laranja).
+const COR_RECONHECIDO: [u8; 3] = [120, 120, 120];
+const COR_A_DEFINIR: [u8; 3] = [230, 126, 34];
 
 /// Estado de revisão de um item proposto na tela "Conferir planta".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,13 +362,22 @@ impl EstadoConferenciaPlanta {
         let mut id_amb_out = None;
 
         let (_, registro) = projeto.transacao("Importar planta (DWG/DXF)", |tx| {
+            let reconhecido = etiqueta_de_nome(tx, ETIQUETA_RECONHECIDO_DO_DWG, COR_RECONHECIDO);
+            let mut etiquetas_nivel = vec![reconhecido];
+            if nivel_prop.is_some_and(|n| veio_do_perfil(&n.origem_dos_valores, "pe_direito")) {
+                etiquetas_nivel.push(etiqueta_de_nome(
+                    tx,
+                    ETIQUETA_A_DEFINIR_PE_DIREITO,
+                    COR_A_DEFINIR,
+                ));
+            }
             let ordem_nivel = tx.projeto().niveis().len() as u32;
             let id_nivel = tx.inserir(Nivel {
                 nome: nome_nivel,
                 elevacao: elevacao_nivel,
                 pe_direito: pe_direito_nivel,
                 ordem: ordem_nivel,
-                etiquetas: Vec::new(),
+                etiquetas: etiquetas_nivel,
             });
             id_nivel_out = Some(id_nivel);
 
@@ -374,7 +387,7 @@ impl EstadoConferenciaPlanta {
                 pe_direito: pe_direito_nivel,
                 ordem: ordem_amb,
                 nivel: Some(id_nivel),
-                etiquetas: Vec::new(),
+                etiquetas: vec![reconhecido],
                 codigo: 0,
             });
             id_amb_out = Some(id_amb);
@@ -383,6 +396,14 @@ impl EstadoConferenciaPlanta {
             for (idx, p) in self.proposta.paredes.iter().enumerate() {
                 if self.estado_paredes.get(idx).copied() != Some(EstadoItem::Aceito) {
                     continue;
+                }
+                let mut etiquetas = vec![reconhecido];
+                if veio_do_perfil(&p.origem_dos_valores, "altura") {
+                    etiquetas.push(etiqueta_de_nome(
+                        tx,
+                        ETIQUETA_A_DEFINIR_ALTURA,
+                        COR_A_DEFINIR,
+                    ));
                 }
                 let id_p = tx.inserir(Parede {
                     ambiente: id_amb,
@@ -395,7 +416,7 @@ impl EstadoConferenciaPlanta {
                     material_face_esquerda: None,
                     material_face_direita: None,
                     fase: p.fase,
-                    etiquetas: Vec::new(),
+                    etiquetas,
                 });
                 mapa_paredes.insert(idx, id_p);
                 paredes_criadas.push(id_p);
@@ -413,6 +434,21 @@ impl EstadoConferenciaPlanta {
                 let Some(&id_parede) = mapa_paredes.get(&a.parede) else {
                     continue;
                 };
+                let mut etiquetas = vec![reconhecido];
+                if veio_do_perfil(&a.origem_dos_valores, "altura") {
+                    etiquetas.push(etiqueta_de_nome(
+                        tx,
+                        ETIQUETA_A_DEFINIR_ALTURA,
+                        COR_A_DEFINIR,
+                    ));
+                }
+                if veio_do_perfil(&a.origem_dos_valores, "peitoril") {
+                    etiquetas.push(etiqueta_de_nome(
+                        tx,
+                        ETIQUETA_A_DEFINIR_PEITORIL,
+                        COR_A_DEFINIR,
+                    ));
+                }
                 let id_a = tx.inserir(Abertura {
                     parede: id_parede,
                     tipo: a.tipo,
@@ -422,7 +458,7 @@ impl EstadoConferenciaPlanta {
                     peitoril: a.peitoril,
                     sentido: a.sentido,
                     fase: a.fase,
-                    etiquetas: Vec::new(),
+                    etiquetas,
                     detalhe: None,
                 });
                 aberturas_criadas.push(id_a);
@@ -446,7 +482,7 @@ impl EstadoConferenciaPlanta {
                     ambiente: Some(id_amb),
                     contorno: c.contorno.clone(),
                     pe_direito: c.pe_direito,
-                    etiquetas: Vec::new(),
+                    etiquetas: vec![reconhecido],
                 });
                 mapa_comodos.insert(idx, id_c);
                 comodos_criados.push(id_c);
@@ -514,7 +550,7 @@ impl EstadoConferenciaPlanta {
                     circuito: None,
                     observacao: String::new(),
                     fase: Fase::Existente,
-                    etiquetas: Vec::new(),
+                    etiquetas: vec![reconhecido],
                 });
                 pontos_criados.push(id_pt);
             }
@@ -558,6 +594,30 @@ impl EstadoConferenciaPlanta {
             registro,
         ))
     }
+}
+
+/// Se o valor do campo veio do padrão do perfil (sem texto de medida no desenho): fica marcado
+/// "A DEFINIR" no objeto até o usuário confirmar.
+fn veio_do_perfil(origens: &BTreeMap<String, OrigemValor>, campo: &str) -> bool {
+    origens.get(campo) == Some(&OrigemValor::Perfil)
+}
+
+/// Id da etiqueta de nome `nome`: a que já existe no projeto ou uma nova, criada na própria
+/// transação (assim uma marca não se duplica nem entre objetos da mesma aplicação).
+fn etiqueta_de_nome(tx: &mut Tx<'_>, nome: &str, cor: [u8; 3]) -> Id<Etiqueta> {
+    let existente = tx
+        .projeto()
+        .etiquetas()
+        .iter()
+        .find(|(_, e)| e.nome == nome)
+        .map(|(id, _)| id);
+    existente.unwrap_or_else(|| {
+        tx.inserir(Etiqueta {
+            nome: nome.to_string(),
+            cor,
+            visivel: false,
+        })
+    })
 }
 
 fn estado_inicial(certeza: Certeza) -> EstadoItem {

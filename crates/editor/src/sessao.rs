@@ -1074,6 +1074,16 @@ impl Sessao {
         &self.configuracao
     }
 
+    /// Troca o modo de trabalho (marcenaria ou arquitetura) e devolve a configuração para o
+    /// programa gravar. Não mexe no projeto aberto: o modo é da pessoa, não do arquivo.
+    pub fn escolher_modo_de_trabalho(
+        &mut self,
+        modo: crate::configuracao::ModoDeTrabalho,
+    ) -> &Configuracao {
+        self.configuracao.escolher_modo_de_trabalho(modo);
+        &self.configuracao
+    }
+
     // ------------------------------------------------------------ leitura
 
     pub fn projeto(&self) -> &Projeto {

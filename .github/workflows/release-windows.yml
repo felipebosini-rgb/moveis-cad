@@ -23,7 +23,7 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-windows-${{ github.ref }}
@@ -38,8 +38,16 @@ jobs:
     name: Gerar instalador Windows (x86_64)
     runs-on: windows-latest
     timeout-minutes: 45
+    # Só leitura: quem publica é o job `publicar-release`, que recebe o artefato daqui.
+    permissions:
+      contents: read
+    outputs:
+      versao: ${{ steps.versao.outputs.versao }}
+      tag: ${{ steps.versao.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Instalar Rust 1.97
         shell: bash
@@ -118,6 +126,23 @@ jobs:
           $acervo = Join-Path $PWD "dist\acervo"
           python -I scripts/acervo/baixar_pacote.py --destino $acervo
 
+      - name: Copiar índice e licenças do acervo versionado para a pasta do pacote
+        if: ${{ github.event_name == 'push' || inputs.incluir_acervo }}
+        shell: pwsh
+        run: |
+          $origem = Join-Path $PWD "acervo"
+          $destino = Join-Path $PWD "dist\acervo"
+          $indice = Join-Path $origem "acervo.json"
+          $licencas = Join-Path $origem "LICENCAS"
+          if (-not (Test-Path $indice)) { throw "acervo\acervo.json não está no checkout" }
+          if (-not (Test-Path $licencas)) { throw "acervo\LICENCAS não está no checkout" }
+          New-Item -ItemType Directory -Force -Path $destino | Out-Null
+          Copy-Item -Force $indice $destino
+          $destinoLicencas = Join-Path $destino "LICENCAS"
+          New-Item -ItemType Directory -Force -Path $destinoLicencas | Out-Null
+          Copy-Item -Recurse -Force -Path (Join-Path $licencas "*") -Destination $destinoLicencas
+          Get-ChildItem -Recurse $destino | Select-Object FullName, Length
+
       - name: Empacotar instalador único com overlay ZIP (--anexar-em)
         shell: pwsh
         env:
@@ -162,24 +187,53 @@ jobs:
             dist/SHA256SUMS.txt
           retention-days: 30
 
+  publicar-release:
+    name: Publicar na aba Releases do GitHub
+    needs: instalador-windows
+    if: ${{ github.event_name == 'push' || inputs.publicar_release }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    # Único job com escrita no repositório. Não faz checkout: só recebe o artefato do job acima.
+    permissions:
+      contents: write
+    steps:
+      - name: Baixar o instalador do artefato
+        uses: actions/download-artifact@v4
+        with:
+          name: axiordos-arq-instalador-windows-${{ needs.instalador-windows.outputs.versao }}
+          path: dist
+
       - name: Publicar na aba Releases do GitHub
-        if: ${{ github.event_name == 'push' || inputs.publicar_release }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.versao.outputs.tag }}
-          VERSAO: ${{ steps.versao.outputs.versao }}
+          TAG: ${{ needs.instalador-windows.outputs.tag }}
+          VERSAO: ${{ needs.instalador-windows.outputs.versao }}
           EVENT_NAME: ${{ github.event_name }}
+          COMMIT: ${{ github.sha }}
         run: |
           $exe = Join-Path $PWD "dist\axiordos-arq-instalador.exe"
           $sums = Join-Path $PWD "dist\SHA256SUMS.txt"
+          if (-not (Test-Path $exe) -or -not (Test-Path $sums)) {
+            throw "Artefato incompleto: faltam o instalador ou o SHA256SUMS.txt"
+          }
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:TAG $exe $sums --clobber
+            # Release já existente: não sobrescreve arquivo nenhum (sem --clobber).
+            $existentes = @(gh release view $env:TAG --json assets --jq '.assets[].name')
+            if ($LASTEXITCODE -ne 0) { throw "não foi possível listar os arquivos da release $env:TAG" }
+            $repetidos = @("axiordos-arq-instalador.exe", "SHA256SUMS.txt") | Where-Object { $existentes -contains $_ }
+            if ($repetidos) {
+              throw "A release $env:TAG já tem: $($repetidos -join ', '). Apague esses arquivos antes de republicar."
+            }
+            gh release upload $env:TAG $exe $sums
           } else {
-            $flags = @("--title", "Axiordos Arq $env:VERSAO", "--notes", "Instalador Windows x86_64 do Axiordos Arq ($env:VERSAO).")
+            $flags = @("--target", $env:COMMIT, "--title", "Axiordos Arq $env:VERSAO", "--notes", "Instalador Windows x86_64 do Axiordos Arq ($env:VERSAO).")
             if ($env:EVENT_NAME -ne "push") {
               $flags += "--prerelease"
             }
             gh release create $env:TAG $exe $sums @flags
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh falhou com código $LASTEXITCODE"
           }

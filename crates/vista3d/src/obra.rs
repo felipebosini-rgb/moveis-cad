@@ -76,15 +76,14 @@ pub(crate) fn acrescentar_objetos_de_obra(cena: &mut CenaVista, projeto: &Projet
     }
 }
 
-/// Gera a malha 3D de uma cobertura: cada água é uma placa inclinada (ou plana quando `caimento`
-/// é `None`) apoiada na sua `aresta_baixa`, mais a platibanda no contorno quando presente.
 /// Cor dos pisos e dos forros (acabamento neutro; o material de cada um não entra aqui).
 const COR_PISO: [u8; 4] = [196, 184, 166, 255];
 const COR_FORRO: [u8; 4] = [246, 245, 241, 255];
 
 /// Os pisos e os forros dos cômodos: uma laje fina sobre o contorno do cômodo (ou sobre a região
-/// do piso/forro, quando tem). O piso vai do piso do nível para cima; o forro, da altura dele
-/// para cima. Espessura zero não tem volume e não se desenha.
+/// do piso/forro, quando tem). A cota do nível é o piso acabado: o piso fica abaixo dela, com a
+/// espessura dele. O forro vai da altura dele (medida do piso do nível) para cima. Espessura zero
+/// não tem volume e não se desenha.
 fn acrescentar_pisos_e_forros(cena: &mut CenaVista, projeto: &Projeto) {
     if !projeto.pisos().is_empty() {
         let ap = cena.adicionar_aparencia(Aparencia::opaca("Piso", [196, 184, 166], 0.80, 0.0));
@@ -96,9 +95,9 @@ fn acrescentar_pisos_e_forros(cena: &mut CenaVista, projeto: &Projeto) {
                 continue;
             };
             let contorno = piso.contorno.as_deref().unwrap_or(&comodo.contorno);
-            let z0 = nivel.elevacao;
+            let z1 = nivel.elevacao;
             let malha =
-                crate::cena::malha_laje(contorno, &[], z0, z0 + piso.espessura, COR_PISO, ap);
+                crate::cena::malha_laje(contorno, &[], z1 - piso.espessura, z1, COR_PISO, ap);
             if malha.triangulos.is_empty() {
                 continue;
             }
@@ -149,6 +148,8 @@ fn acrescentar_pisos_e_forros(cena: &mut CenaVista, projeto: &Projeto) {
     }
 }
 
+/// Gera a malha 3D de uma cobertura: cada água é uma placa inclinada (ou plana quando `caimento`
+/// é `None`) apoiada na sua `aresta_baixa`, mais a platibanda no contorno quando presente.
 fn malha_da_cobertura(
     cob: &Cobertura,
     z_base: f64,
@@ -619,8 +620,9 @@ mod testes_pisos_e_forros {
             .find(|o| o.referencia == ReferenciaObjeto::Piso { piso })
             .expect("piso na cena");
         assert!(!obj_piso.malha.triangulos.is_empty());
-        assert!((obj_piso.caixa.min[2] - 100.0).abs() < 1e-6);
-        assert!((obj_piso.caixa.max[2] - 110.0).abs() < 1e-6);
+        // Cota do nível 100: o piso acabado fica de 90 a 100 (abaixo da cota, com 10 de espessura).
+        assert!((obj_piso.caixa.min[2] - 90.0).abs() < 1e-6);
+        assert!((obj_piso.caixa.max[2] - 100.0).abs() < 1e-6);
 
         let obj_forro = cena
             .objetos

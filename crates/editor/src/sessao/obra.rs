@@ -4,7 +4,9 @@
 //! milímetros (`f64`) e as recusas saem em português, prontas para a mensagem da barra de status.
 //! Área e perímetro não são gravados: saem do contorno do cômodo.
 
-use modelo::{Ambiente, Comodo, Fase, Forro, Id, Nivel, Piso};
+use std::collections::BTreeSet;
+
+use modelo::{Ambiente, Comodo, Fase, Forro, Id, Nivel, Piso, PontoPlanta, poligono_contido_em};
 
 use super::Sessao;
 
@@ -68,7 +70,7 @@ impl Sessao {
             .projeto
             .niveis()
             .iter()
-            .map(|(_, n)| n.ordem + 1)
+            .map(|(_, n)| n.ordem.saturating_add(1))
             .max()
             .unwrap_or(0);
         let id = self.aplicar_no_projeto(|projeto| {
@@ -91,6 +93,22 @@ impl Sessao {
         let nome = validar_nivel(&dados)?;
         if !self.projeto.niveis().contem(nivel) {
             return Err("Esse nível não existe mais.".into());
+        }
+        // Um cômodo sem pé-direito próprio usa o do nível: o forro dele não pode passar do novo.
+        for (_, forro) in self.projeto.forros().iter() {
+            let Some(comodo) = self.projeto.comodos().obter(forro.comodo) else {
+                continue;
+            };
+            if comodo.nivel == nivel
+                && comodo.pe_direito.is_none()
+                && forro.altura + forro.espessura > dados.pe_direito
+            {
+                return Err(format!(
+                    "O forro do cômodo \"{}\" passa do pé-direito de {} mm: baixe o forro ou o pé-direito do cômodo antes.",
+                    comodo.nome,
+                    formatar_mm(dados.pe_direito)
+                ));
+            }
         }
         self.aplicar_no_projeto(|projeto| {
             projeto.transacao("Editar nível", |tx| {
@@ -120,17 +138,28 @@ impl Sessao {
         Ok(())
     }
 
-    /// Detecta os cômodos fechados de todos os ambientes do nível. Devolve quantos foram criados.
-    /// Cada ambiente é um passo de desfazer, como em [`Sessao::detectar_comodos`].
+    /// Detecta os cômodos fechados das paredes do nível e os cria numa **única** transação (um
+    /// passo de desfazer). Entram os ambientes ligados ao nível e, no nível mais baixo, os ambientes
+    /// sem nível (o projeto de um nível só não precisa ligar ambiente nenhum). Cada contorno vira um
+    /// cômodo do ambiente que o fechou; não cria cômodo que já exista no nível. Devolve quantos criou.
+    ///
+    /// As paredes são lidas ambiente por ambiente: parede de ambientes diferentes que fecha um
+    /// contorno entre eles ainda não é detectada.
     pub fn detectar_comodos_do_nivel(&mut self, nivel: Id<Nivel>) -> Result<usize, String> {
         if !self.projeto.niveis().contem(nivel) {
             return Err("Esse nível não existe mais.".into());
         }
+        if self.somente_leitura {
+            return Err("O projeto está aberto só para leitura.".into());
+        }
+        let nivel_mais_baixo = niveis_em_ordem_de_cota(&self.projeto).first().copied();
         let ambientes: Vec<Id<Ambiente>> = self
             .projeto
             .ambientes()
             .iter()
-            .filter(|(_, a)| a.nivel == Some(nivel))
+            .filter(|(_, a)| {
+                a.nivel == Some(nivel) || (a.nivel.is_none() && nivel_mais_baixo == Some(nivel))
+            })
             .map(|(id, _)| id)
             .collect();
         if ambientes.is_empty() {
@@ -138,15 +167,76 @@ impl Sessao {
                 "Não há ambiente neste nível: crie um ambiente com paredes nele antes.".into();
             return Ok(0);
         }
-        let mut criados = 0;
+
+        let mut contornos: Vec<(Id<Ambiente>, Vec<PontoPlanta>)> = Vec::new();
         for ambiente in ambientes {
-            criados += self
-                .detectar_comodos(ambiente, nivel)
-                .map_err(|e| e.to_string())?
-                .len();
+            for contorno in self.projeto.detectar_contornos_de_ambiente(ambiente) {
+                contornos.push((ambiente, contorno));
+            }
         }
+        if contornos.is_empty() {
+            self.mensagem = "Nenhum cômodo fechado encontrado nas paredes deste nível.".into();
+            return Ok(0);
+        }
+
+        let existentes: Vec<Vec<PontoPlanta>> = self
+            .projeto
+            .comodos()
+            .iter()
+            .filter(|(_, c)| c.nivel == nivel)
+            .map(|(_, c)| c.contorno.clone())
+            .collect();
+        let mut novos: Vec<(Id<Ambiente>, Vec<PontoPlanta>)> = Vec::new();
+        for (ambiente, contorno) in contornos {
+            let repetido = existentes
+                .iter()
+                .chain(novos.iter().map(|(_, c)| c))
+                .any(|ja| mesmo_contorno(ja, &contorno));
+            if !repetido {
+                novos.push((ambiente, contorno));
+            }
+        }
+        if novos.is_empty() {
+            self.mensagem = "Todos os cômodos fechados já existem neste nível.".into();
+            return Ok(0);
+        }
+
+        let mut nomes_usados: BTreeSet<String> = self
+            .projeto
+            .comodos()
+            .iter()
+            .filter(|(_, c)| c.nivel == nivel)
+            .map(|(_, c)| c.nome.clone())
+            .collect();
+        let mut proximo_indice = 1usize;
+        let mut a_inserir = Vec::with_capacity(novos.len());
+        for (ambiente, contorno) in novos {
+            let nome = loop {
+                let candidato = format!("Cômodo {proximo_indice}");
+                proximo_indice += 1;
+                if nomes_usados.insert(candidato.clone()) {
+                    break candidato;
+                }
+            };
+            a_inserir.push(Comodo {
+                nome,
+                nivel,
+                ambiente: Some(ambiente),
+                contorno,
+                pe_direito: None,
+                etiquetas: Vec::new(),
+            });
+        }
+        let criados = a_inserir.len();
+        self.aplicar_no_projeto(|projeto| {
+            projeto.transacao("Detectar cômodos do nível", |tx| {
+                for comodo in a_inserir {
+                    tx.inserir(comodo);
+                }
+                Ok(())
+            })
+        })?;
         self.mensagem = match criados {
-            0 => "Nenhum cômodo novo: os cômodos fechados já existem neste nível.".into(),
             1 => "1 cômodo detectado.".into(),
             n => format!("{n} cômodos detectados."),
         };
@@ -155,9 +245,7 @@ impl Sessao {
 
     /// Pé-direito que vale para o cômodo: o dele, se tiver, senão o do nível.
     pub fn pe_direito_do_comodo(&self, comodo: Id<Comodo>) -> Option<f64> {
-        let c = self.projeto.comodos().obter(comodo)?;
-        c.pe_direito
-            .or_else(|| self.projeto.niveis().obter(c.nivel).map(|n| n.pe_direito))
+        self.projeto.pe_direito_efetivo(comodo)
     }
 
     /// Cria ou troca o piso do cômodo (um piso por cômodo; ele cobre o contorno inteiro).
@@ -225,7 +313,7 @@ impl Sessao {
         let Some(pe) = self.pe_direito_do_comodo(comodo) else {
             return Err("Esse cômodo não existe mais.".into());
         };
-        if dados.altura + dados.espessura > pe + 1e-9 {
+        if dados.altura + dados.espessura > pe {
             return Err(format!(
                 "O forro passa do pé-direito de {} mm: baixe a altura ou a espessura.",
                 formatar_mm(pe)
@@ -286,6 +374,22 @@ impl Sessao {
             .iter()
             .find(|(_, f)| f.comodo == comodo)
     }
+}
+
+/// Os níveis do mais baixo para o mais alto (cota, depois ordem), para escolher o nível implícito.
+fn niveis_em_ordem_de_cota(projeto: &modelo::Projeto) -> Vec<Id<Nivel>> {
+    let mut niveis: Vec<(Id<Nivel>, f64, u32)> = projeto
+        .niveis()
+        .iter()
+        .map(|(id, n)| (id, n.elevacao, n.ordem))
+        .collect();
+    niveis.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)));
+    niveis.into_iter().map(|(id, _, _)| id).collect()
+}
+
+/// Dois contornos cobrem a mesma área (cada um contido no outro).
+fn mesmo_contorno(a: &[PontoPlanta], b: &[PontoPlanta]) -> bool {
+    poligono_contido_em(a, b) && poligono_contido_em(b, a)
 }
 
 /// Milímetros inteiros quando não há fração, para a mensagem.
@@ -525,7 +629,7 @@ mod testes {
         assert!(sessao.projeto().forros().is_empty());
 
         // Com 2600 + 100 = 2700 cabe exatamente.
-        sessao.definir_forro(comodo, forro(2600.0, 0.0)).unwrap();
+        sessao.definir_forro(comodo, forro(2600.0, 100.0)).unwrap();
         sessao.definir_forro(comodo, forro(2500.0, 100.0)).unwrap();
         assert_eq!(sessao.projeto().forros().len(), 1);
         assert_eq!(sessao.forro_do_comodo(comodo).unwrap().1.altura, 2500.0);
@@ -561,6 +665,34 @@ mod testes {
         sessao.definir_forro(comodo, forro(2500.0, 10.0)).unwrap();
         assert!(sessao.remover_forro(comodo).unwrap());
         assert!(sessao.forro_do_comodo(comodo).is_none());
+    }
+
+    #[test]
+    fn editar_nivel_nao_deixa_o_pe_direito_passar_dos_forros() {
+        let (mut sessao, nivel, comodo) = sessao_com_comodo();
+        sessao.definir_forro(comodo, forro(2500.0, 100.0)).unwrap();
+        let dados = |pe: f64| DadosDeNivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: pe,
+        };
+        let erro = sessao.editar_nivel(nivel, dados(2550.0)).unwrap_err();
+        assert!(erro.contains("Sala") || erro.contains("Cômodo 1"), "{erro}");
+        assert!(erro.contains("2550"));
+        assert_eq!(
+            sessao.projeto().niveis().obter(nivel).unwrap().pe_direito,
+            2700.0
+        );
+        sessao.editar_nivel(nivel, dados(2600.0)).unwrap();
+    }
+
+    #[test]
+    fn detectar_nao_repete_nem_cria_quando_ja_existe() {
+        let (mut sessao, nivel, _) = sessao_com_comodo();
+        let antes = sessao.projeto().comodos().len();
+        assert_eq!(sessao.detectar_comodos_do_nivel(nivel).unwrap(), 0);
+        assert_eq!(sessao.projeto().comodos().len(), antes);
+        assert!(sessao.mensagem().contains("já existem"));
     }
 
     #[test]

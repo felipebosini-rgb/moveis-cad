@@ -846,20 +846,35 @@ fn ponta_conectada(
 
 /// PAR-08: conta pares de arcos concêntricos que aparentam paredes curvas.
 fn detectar_arcos_concentricos(arcos: &[ArcoExtraido], perfil: &PerfilDeReconhecimento) -> usize {
+    // PAR-08: só os arcos em camada Parede.
     let cand: Vec<&ArcoExtraido> = arcos
         .iter()
-        .filter(|a| matches!(a.classe, ClasseCamada::Parede | ClasseCamada::Desconhecida))
+        .filter(|a| a.classe == ClasseCamada::Parede)
         .collect();
     let tol = &perfil.tolerancias_parede;
+    // Índice pelo centro: só os arcos com centro a até 5 mm são comparados (M5, sem laço duplo).
+    let mut grade = GradeEspacial::nova(1000.0);
+    for (i, a) in cand.iter().enumerate() {
+        grade.inserir(
+            i,
+            Caixa2D::de_segmento(a.centro.x, a.centro.y, a.centro.x, a.centro.y).expandir(5.0),
+        );
+    }
     let mut usados = vec![false; cand.len()];
     let mut pares = 0usize;
+    let mut vizinhos = Vec::new();
 
     for i in 0..cand.len() {
         if usados[i] {
             continue;
         }
-        for j in (i + 1)..cand.len() {
-            if usados[j] {
+        let c = cand[i].centro;
+        grade.consultar(
+            Caixa2D::de_segmento(c.x, c.y, c.x, c.y).expandir(5.0),
+            &mut vizinhos,
+        );
+        for &j in &vizinhos {
+            if j <= i || usados[j] {
                 continue;
             }
             let dc =

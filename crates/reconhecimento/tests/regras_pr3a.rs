@@ -700,3 +700,34 @@ fn m4_desconhecida_nao_some_e_par_misto_nao_vira_parede() {
             .all(|p| (p.inicio.y - 6000.0).abs() > 1.0)
     );
 }
+
+/// Par de arcos concêntricos (raios 1000 e 1200 mm, centro (0,0)) na camada dada.
+fn arcos_concentricos(d: &mut Documento2D, camada: &str, cx: f64) {
+    d.modelo.push(arco(camada, cx, 0.0, 1000.0, 0.0, 90.0));
+    d.modelo.push(arco(camada, cx, 0.0, 1200.0, 0.0, 90.0));
+}
+
+/// M5 (PAR-08): a parede curva é só dos arcos em camada Parede. Arcos concêntricos em camada
+/// Desconhecida não geram o aviso de parede curva.
+#[test]
+fn m5_parede_curva_so_em_camada_parede() {
+    use reconhecimento::CodigoAviso;
+    let tem_aviso = |prop: &reconhecimento::Proposta| {
+        prop.avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::ParedeCurvaNaoSuportada)
+    };
+    let mut d = doc(4);
+    arcos_concentricos(&mut d, "SOLTA", 0.0);
+    assert!(!tem_aviso(&reconhecer(
+        &d,
+        &PerfilDeReconhecimento::padrao()
+    )));
+
+    let mut d = doc(4);
+    arcos_concentricos(&mut d, "ALVENARIA", 0.0);
+    assert!(tem_aviso(&reconhecer(
+        &d,
+        &PerfilDeReconhecimento::padrao()
+    )));
+}

@@ -8,9 +8,10 @@ use std::collections::BTreeMap;
 
 use modelo::{
     Abertura, Ambiente, ApoioDoPonto, Camada, Comodo, Desenho2D, Documento2D, DonoDesenho,
-    ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
-    ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, Erro, Etiqueta, Fase, Forma2D, Id, Nivel, Parede,
-    Polilinha, Ponto, Projeto, Propriedades, SentidoAbertura, Texto, TipoAbertura, Tx, Vetor3D,
+    ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_PE_DIREITO,
+    ETIQUETA_A_DEFINIR_PEITORIL, ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, Erro, Etiqueta, Fase,
+    Forma2D, Id, Nivel, Parede, Polilinha, Ponto, Projeto, Propriedades, SentidoAbertura, Texto,
+    TipoAbertura, Tx, Vetor3D,
 };
 
 use crate::normalizacao::normalizar_identificador;
@@ -364,6 +365,9 @@ impl EstadoConferenciaPlanta {
         let (_, registro) = projeto.transacao("Importar planta (DWG/DXF)", |tx| {
             let reconhecido = etiqueta_de_nome(tx, ETIQUETA_RECONHECIDO_DO_DWG, COR_RECONHECIDO);
             let mut etiquetas_nivel = vec![reconhecido];
+            if nivel_prop.is_some_and(|n| veio_do_perfil(&n.origem_dos_valores, "cota")) {
+                etiquetas_nivel.push(etiqueta_de_nome(tx, ETIQUETA_A_DEFINIR_COTA, COR_A_DEFINIR));
+            }
             if nivel_prop.is_some_and(|n| veio_do_perfil(&n.origem_dos_valores, "pe_direito")) {
                 etiquetas_nivel.push(etiqueta_de_nome(
                     tx,

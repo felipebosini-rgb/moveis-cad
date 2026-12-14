@@ -24,6 +24,8 @@ pub const ETIQUETA_A_DEFINIR_ALTURA: &str = "A DEFINIR: altura";
 pub const ETIQUETA_A_DEFINIR_PEITORIL: &str = "A DEFINIR: peitoril";
 /// Marca "A DEFINIR" do pé-direito de nível que veio do padrão do escritório.
 pub const ETIQUETA_A_DEFINIR_PE_DIREITO: &str = "A DEFINIR: pé-direito";
+/// Marca "A DEFINIR" da cota do nível que veio do padrão do escritório (a cota 0 do COM-05).
+pub const ETIQUETA_A_DEFINIR_COTA: &str = "A DEFINIR: cota";
 /// Marca de objeto criado pelo reconhecimento de um desenho DWG.
 pub const ETIQUETA_RECONHECIDO_DO_DWG: &str = "Reconhecido do DWG";
 

@@ -70,6 +70,8 @@ pub enum CodigoAviso {
     LimiteExcedido,
     ValorInvalido,
     NivelMultiploNoComodo,
+    /// O cômodo tem nível de piso próprio, que não vira o nível do pavimento (COM-05).
+    NivelDePisoNaoPromovido,
     SimboloSolto,
 }
 

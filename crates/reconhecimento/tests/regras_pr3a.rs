@@ -1,11 +1,8 @@
 //! Regras do reconhecimento corrigidas no PR 3a (achados I1 a I9, X5 e M1 a M13 da revisão do
 //! PR 107). Cada teste falhava antes da correção do seu item e passa depois.
 
-use modelo::{
-    Arco, Camada, Cota, Documento2D, Entidade2D, Forma2D, Linha, Propriedades, Texto, TipoCota,
-    Vetor3D,
-};
-use reconhecimento::{EstadoConferenciaPlanta, PerfilDeReconhecimento, reconhecer};
+use modelo::{Arco, Camada, Documento2D, Entidade2D, Forma2D, Linha, Propriedades, Texto, Vetor3D};
+use reconhecimento::{EstadoConferenciaPlanta, PerfilDeReconhecimento};
 
 fn props(camada: &str) -> Propriedades {
     Propriedades {
@@ -45,20 +42,6 @@ fn texto(camada: &str, x: f64, y: f64, v: &str) -> Entidade2D {
             ..Texto::default()
         }),
         props(camada),
-    )
-}
-
-fn cota(x1: f64, y1: f64, x2: f64, y2: f64, medida: f64, txt: &str) -> Entidade2D {
-    Entidade2D::com_propriedades(
-        Forma2D::Cota(Cota {
-            tipo: TipoCota::Linear,
-            ponto13: Vetor3D::novo(x1, y1, 0.0),
-            ponto14: Vetor3D::novo(x2, y2, 0.0),
-            medida,
-            texto: txt.to_string(),
-            ..Cota::default()
-        }),
-        props("COTAS"),
     )
 }
 
@@ -135,4 +118,50 @@ fn i1_dobradica_no_comeco_do_vao_e_desenhada_no_mesmo_lugar() {
         "dobradiça no mesmo lugar do DWG"
     );
     assert!((arcos[0].centro.y - 75.0).abs() < 1.0);
+}
+
+/// I2: o texto de nível de piso de UM cômodo ("N= -0,05") não baixa o Nível inteiro. O Nível
+/// fica com cota 0 e pé-direito do perfil (COM-05), marcados como do perfil ("A DEFINIR"). O
+/// nível de piso do cômodo fica na proposta, com um aviso, e não vai para o Nível.
+#[test]
+fn i2_nivel_do_comodo_nao_vira_elevacao_do_nivel() {
+    use modelo::{ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_PE_DIREITO};
+    use reconhecimento::{CodigoAviso, OrigemValor};
+
+    let mut d = doc(4);
+    sala(&mut d, 5000.0, 4000.0, 150.0);
+    d.modelo.push(texto("TEXTO", 2500.0, 2000.0, "BANHO"));
+    d.modelo.push(texto("TEXTO", 2500.0, 1500.0, "N= -0,05"));
+    let perfil = PerfilDeReconhecimento::padrao();
+    let mut conf = EstadoConferenciaPlanta::novo(d, perfil.clone(), "T");
+
+    let nivel = &conf.proposta.niveis[0];
+    assert_eq!(nivel.cota, 0.0);
+    assert_eq!(
+        nivel.origem_dos_valores.get("cota"),
+        Some(&OrigemValor::Perfil)
+    );
+    assert_eq!(nivel.pe_direito, perfil.pe_direito_mm);
+    assert_eq!(
+        nivel.origem_dos_valores.get("pe_direito"),
+        Some(&OrigemValor::Perfil)
+    );
+    // O nível de piso do cômodo continua no cômodo da proposta...
+    assert_eq!(conf.proposta.comodos[0].nivel_piso, Some(-50.0));
+    // ...e fica como pendência na proposta, sem virar o Nível.
+    assert!(
+        conf.proposta
+            .avisos
+            .iter()
+            .any(|a| a.codigo == CodigoAviso::NivelDePisoNaoPromovido)
+    );
+
+    conf.aceitar_todas_duvidas();
+    let mut p = modelo::Projeto::novo("T");
+    let (res, _) = conf.aplicar_no_projeto(&mut p).expect("aplicar");
+    let n = p.niveis().obter(res.nivel).expect("nivel");
+    assert_eq!(n.elevacao, 0.0);
+    assert!(p.campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_COTA));
+    assert!(p.campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO));
+    assert!(res.campos_a_definir.iter().any(|c| c.campo == "cota"));
 }

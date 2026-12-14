@@ -37,7 +37,7 @@ pub fn reconhecer_comodos(
     if paredes.len() < 3 {
         return ResultadoComodos {
             comodos: Vec::new(),
-            niveis: vec![nivel_terreo_padrao(perfil, None, None)],
+            niveis: vec![nivel_terreo_padrao(perfil)],
             avisos,
         };
     }
@@ -46,8 +46,6 @@ pub fn reconhecer_comodos(
     let faces = extrair_faces_internas(paredes);
 
     let mut comodos = Vec::new();
-    let mut cotas_piso_encontradas: Vec<f64> = Vec::new();
-    let mut pes_direitos_encontrados: Vec<f64> = Vec::new();
     let mut contador_sem_nome = 0usize;
 
     for face in faces {
@@ -149,7 +147,6 @@ pub fn reconhecer_comodos(
             }
             let (nv, t_nv) = niveis_piso_txt[0];
             refs.push(t_nv.referencia.clone());
-            cotas_piso_encontradas.push(nv);
             origem_dos_valores.insert(
                 "nivel_piso".to_string(),
                 if t_nv.de_atributo_bloco {
@@ -165,7 +162,6 @@ pub fn reconhecer_comodos(
 
         let pe_direito = if let Some((pd, t_pd)) = pe_direito_txt {
             refs.push(t_pd.referencia.clone());
-            pes_direitos_encontrados.push(pd);
             origem_dos_valores.insert(
                 "pe_direito".to_string(),
                 if t_pd.de_atributo_bloco {
@@ -222,55 +218,37 @@ pub fn reconhecer_comodos(
             .then_with(|| a.nome.cmp(&b.nome))
     });
 
-    // COM-05: nível único "Térreo"
-    let cota_ref = if !cotas_piso_encontradas.is_empty() {
-        Some(cotas_piso_encontradas[0])
-    } else {
-        None
-    };
-    let pd_ref = if !pes_direitos_encontrados.is_empty() {
-        Some(pes_direitos_encontrados[0])
-    } else {
-        None
-    };
+    // Nível de piso próprio do cômodo não vira o nível do pavimento (COM-05): fica na proposta
+    // como pendência.
+    let com_nivel_proprio = comodos.iter().filter(|c| c.nivel_piso.is_some()).count();
+    if com_nivel_proprio > 0 {
+        avisos.push(Aviso {
+            codigo: CodigoAviso::NivelDePisoNaoPromovido,
+            mensagem:
+                "cômodo com nível de piso próprio; o nível do pavimento não recebe esse valor"
+                    .to_string(),
+            contagem: Some(com_nivel_proprio),
+            comprimento_total_mm: None,
+        });
+    }
 
+    // COM-05: nível único "Térreo" com cota 0 e pé-direito do perfil, ambos marcados como do perfil.
     ResultadoComodos {
         comodos,
-        niveis: vec![nivel_terreo_padrao(perfil, cota_ref, pd_ref)],
+        niveis: vec![nivel_terreo_padrao(perfil)],
         avisos,
     }
 }
 
-fn nivel_terreo_padrao(
-    perfil: &PerfilDeReconhecimento,
-    cota_texto: Option<f64>,
-    pd_texto: Option<f64>,
-) -> NivelProposto {
-    let mut origens = BTreeMap::new();
-    let cota = match cota_texto {
-        Some(v) => {
-            origens.insert("cota".to_string(), OrigemValor::TextoDoDwg);
-            v
-        }
-        None => {
-            origens.insert("cota".to_string(), OrigemValor::Perfil);
-            0.0
-        }
-    };
-    let pe_direito = match pd_texto {
-        Some(v) => {
-            origens.insert("pe_direito".to_string(), OrigemValor::TextoDoDwg);
-            v
-        }
-        None => {
-            origens.insert("pe_direito".to_string(), OrigemValor::Perfil);
-            perfil.pe_direito_mm
-        }
-    };
+fn nivel_terreo_padrao(perfil: &PerfilDeReconhecimento) -> NivelProposto {
+    let origens = BTreeMap::from([
+        ("cota".to_string(), OrigemValor::Perfil),
+        ("pe_direito".to_string(), OrigemValor::Perfil),
+    ]);
     NivelProposto {
         nome: "Térreo".to_string(),
-        cota,
-        pe_direito,
+        cota: 0.0,
+        pe_direito: perfil.pe_direito_mm,
         origem: Origem {
             entidades: Vec::new(),
             regra: "COM-05".to_string(),

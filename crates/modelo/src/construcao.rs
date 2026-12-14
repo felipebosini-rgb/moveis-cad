@@ -380,7 +380,7 @@ pub fn calcular_escada(
             let espelho = desnivel / degraus;
             let piso = comprimento_util / (degraus - 1.0);
             let blondel = 2.0 * espelho + piso;
-            if blondel < 630.0 - EPS_LIMITE || blondel > 650.0 + EPS_LIMITE {
+            if !(630.0 - EPS_LIMITE..=650.0 + EPS_LIMITE).contains(&blondel) {
                 avisos.push(AvisoEscada::BlondelForaDaFaixa { valor: blondel });
             }
             if espelho > 180.0 + EPS_LIMITE {

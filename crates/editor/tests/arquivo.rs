@@ -341,9 +341,22 @@ fn pular_um_modelo_ao_abrir_mantem_os_demais_e_gera_aviso() {
     use std::fmt::Write as _;
     use std::time::{Duration, Instant};
 
-    let mut obj_grande = String::from("o grande\nv 0 0 0\nv 100 0 0\nv 0 100 0\n");
-    for _ in 0..80_000 {
-        let _ = writeln!(obj_grande, "f 1 2 3");
+    // Modelo grande e válido: 80 mil triângulos distintos. Com as 80 mil faces repetidas
+    // ("f 1 2 3"), a limpeza automática reduz o modelo a um só triângulo, igual ao do modelo
+    // pequeno; os dois ficam com o mesmo recurso e pular o grande pularia o pequeno também.
+    let mut obj_grande = String::from("o grande\n");
+    for i in 0..80_000u64 {
+        let x = (i % 300) as f64 * 10.0;
+        let y = (i / 300) as f64 * 10.0;
+        let _ = writeln!(
+            obj_grande,
+            "v {x} {y} 0\nv {} {y} 0\nv {x} {} 0",
+            x + 5.0,
+            y + 5.0
+        );
+    }
+    for i in 0..80_000u64 {
+        let _ = writeln!(obj_grande, "f {} {} {}", 3 * i + 1, 3 * i + 2, 3 * i + 3);
     }
 
     let mut s = Sessao::nova();

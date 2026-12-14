@@ -229,6 +229,136 @@ fn subtrair_intervalo(intervalos: &[(f64, f64)], f0: f64, f1: f64) -> Vec<(f64, 
     sobra
 }
 
+/// Perfil da cobertura ao longo do plano de corte `a -> b`, entre os parâmetros `t0` e `t1` (fração
+/// de `a -> b`). Os pontos são os de quebra: onde o plano cruza uma aresta de região de água. Entre
+/// duas quebras a altura é linear (é o plano da água), então o perfil é exato.
+pub(crate) struct PerfilDoTelhado {
+    /// `(t, altura)` em mm acima da base, do começo ao fim do corte. Nas quebras pode haver um
+    /// degrau (duas águas de caimentos diferentes não se encontram).
+    pub(crate) pontos: Vec<(f64, f64)>,
+}
+
+fn cruz(u: (f64, f64), v: (f64, f64)) -> f64 {
+    u.0 * v.1 - u.1 * v.0
+}
+
+pub(crate) fn perfil_da_cobertura_no_corte(
+    cob: &modelo::Cobertura,
+    a: P,
+    b: P,
+    t0: f64,
+    t1: f64,
+) -> PerfilDoTelhado {
+    let d = (b.0 - a.0, b.1 - a.1);
+    let regioes: Vec<(usize, Vec<PontoPlanta>)> = (0..cob.aguas.len())
+        .filter_map(|i| cob.regiao_da_agua(i).map(|r| (i, r)))
+        .collect();
+    // Quebras: o corte cruza uma aresta de região (a + t d = p + s e, com s no segmento da aresta).
+    let mut quebras = vec![t0, t1];
+    for (_, reg) in &regioes {
+        let n = reg.len();
+        for k in 0..n {
+            let (p, q) = (reg[k], reg[(k + 1) % n]);
+            let e = (q.x - p.x, q.y - p.y);
+            let den = cruz(d, e);
+            if den.abs() < 1e-12 {
+                continue;
+            }
+            let w = (p.x - a.0, p.y - a.1);
+            let t = cruz(w, e) / den;
+            let s = cruz(w, d) / den;
+            if (-1e-9..=1.0 + 1e-9).contains(&s) && t > t0 && t < t1 {
+                quebras.push(t);
+            }
+        }
+    }
+    quebras.sort_by(f64::total_cmp);
+    quebras.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
+
+    let no_plano = |t: f64| PontoPlanta::novo(a.0 + t * d.0, a.1 + t * d.1);
+    let mut pontos: Vec<(f64, f64)> = Vec::new();
+    for par in quebras.windows(2) {
+        let (u, v) = (par[0], par[1]);
+        if v - u <= 1e-9 {
+            continue;
+        }
+        // A água do trecho é a que contém o seu ponto médio.
+        let meio = no_plano((u + v) * 0.5);
+        let agua = regioes
+            .iter()
+            .find(|(_, reg)| modelo::ponto_no_poligono(meio, reg))
+            .map(|(i, _)| *i);
+        let (zu, zv) = match agua {
+            Some(i) => (
+                cob.altura_da_agua_em(i, no_plano(u)).unwrap_or(0.0),
+                cob.altura_da_agua_em(i, no_plano(v)).unwrap_or(0.0),
+            ),
+            None => (0.0, 0.0),
+        };
+        pontos.push((u, zu));
+        pontos.push((v, zv));
+    }
+    pontos.dedup_by(|x, y| (x.0 - y.0).abs() < 1e-9 && (x.1 - y.1).abs() < 1e-9);
+    PerfilDoTelhado { pontos }
+}
+
+/// Silhueta da cobertura numa fachada: para cada abscissa `s` da vista (projeção sobre `u`), a
+/// maior altura do telhado sobre a linha perpendicular a `u`, em mm acima da base. A maior altura
+/// de uma região está numa aresta dela, então basta olhar onde a linha cruza as arestas das
+/// regiões. Entre dois vértices de projeção a silhueta é amostrada em `SUBDIVISOES` trechos.
+pub(crate) fn silhueta_da_cobertura(cob: &modelo::Cobertura, u: P) -> Vec<(f64, f64)> {
+    const SUBDIVISOES: usize = 16;
+    let proj = |p: PontoPlanta| p.x * u.0 + p.y * u.1;
+    let regioes: Vec<(usize, Vec<PontoPlanta>)> = (0..cob.aguas.len())
+        .filter_map(|i| cob.regiao_da_agua(i).map(|r| (i, r)))
+        .collect();
+    let mut quebras: Vec<f64> = cob.contorno.iter().map(|&p| proj(p)).collect();
+    for (_, reg) in &regioes {
+        quebras.extend(reg.iter().map(|&p| proj(p)));
+    }
+    quebras.sort_by(f64::total_cmp);
+    quebras.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
+    let mut amostras: Vec<f64> = Vec::new();
+    for par in quebras.windows(2) {
+        for k in 0..SUBDIVISOES {
+            amostras.push(par[0] + (par[1] - par[0]) * k as f64 / SUBDIVISOES as f64);
+        }
+    }
+    if let Some(&ultimo) = quebras.last() {
+        amostras.push(ultimo);
+    }
+    amostras
+        .into_iter()
+        .map(|s| {
+            let mut z = 0.0_f64;
+            for (i, reg) in &regioes {
+                let i = *i;
+                let n = reg.len();
+                for k in 0..n {
+                    let (p, q) = (reg[k], reg[(k + 1) % n]);
+                    let (f0, f1) = (proj(p) - s, proj(q) - s);
+                    let mut pontos_na_linha = Vec::new();
+                    if f0 == 0.0 && f1 == 0.0 {
+                        pontos_na_linha.extend([p, q]);
+                    } else if (f0 <= 0.0 && f1 >= 0.0) || (f0 >= 0.0 && f1 <= 0.0) {
+                        let t = f0 / (f0 - f1);
+                        pontos_na_linha.push(PontoPlanta::novo(
+                            p.x + t * (q.x - p.x),
+                            p.y + t * (q.y - p.y),
+                        ));
+                    }
+                    for ponto in pontos_na_linha {
+                        if let Some(h) = cob.altura_da_agua_em(i, ponto) {
+                            z = z.max(h);
+                        }
+                    }
+                }
+            }
+            (s, z)
+        })
+        .collect()
+}
+
 /// Desenha lajes (com hachura de concreto), coberturas e escadas/rampas no corte vertical.
 /// Retorna a maior cota `z` desenhada para ajustar o teto das cotas do corte.
 ///
@@ -318,43 +448,32 @@ pub(crate) fn desenhar_obra_no_corte(
         // Relativa ao piso do nível cortado: a base da cobertura é o pé-direito dele.
         let z_base = nivel_cob.pe_direito;
 
-        // Altura máxima do telhado segundo o maior caimento definido entre as águas.
-        let caimento_max = cob
-            .aguas
-            .iter()
-            .filter_map(|ag| ag.caimento)
-            .fold(0.0_f64, f64::max);
+        // R3: o perfil é o do plano cortado, com a altura de cada água no ponto (não há mais
+        // triângulo até a cumeeira). O beiral prolonga as pontas na altura delas.
         let tem_indefinido = cob.aguas.iter().any(|ag| ag.caimento.is_none());
-        // A cumeeira é a do modelo (a mesma do 3D e da fachada), e não uma régua do corte.
-        let h_cume = cob.altura_cumeeira();
         let xm = (x0 + x1) * 0.5;
-        let perfil = if caimento_max > TOL && cob.aguas.len() >= 2 {
-            vec![
-                (x0 - cob.beiral, z_base),
-                (xm, z_base + h_cume),
-                (x1 + cob.beiral, z_base),
-                (x1 + cob.beiral, z_base + ESPESSURA_TELHADO_MM),
-                (xm, z_base + h_cume + ESPESSURA_TELHADO_MM),
-                (x0 - cob.beiral, z_base + ESPESSURA_TELHADO_MM),
-            ]
-        } else if caimento_max > TOL {
-            vec![
-                (x0 - cob.beiral, z_base),
-                (x1 + cob.beiral, z_base + h_cume),
-                (x1 + cob.beiral, z_base + h_cume + ESPESSURA_TELHADO_MM),
-                (x0 - cob.beiral, z_base + ESPESSURA_TELHADO_MM),
-            ]
-        } else {
-            vec![
-                (x0 - cob.beiral, z_base),
-                (x1 + cob.beiral, z_base),
-                (x1 + cob.beiral, z_base + ESPESSURA_TELHADO_MM),
-                (x0 - cob.beiral, z_base + ESPESSURA_TELHADO_MM),
-            ]
+        let perfil = perfil_da_cobertura_no_corte(cob, a, b, t0, t1);
+        let mut topo: Vec<(f64, f64)> = perfil.pontos.iter().map(|&(t, z)| (h(t), z)).collect();
+        topo.sort_by(|p, q| p.0.total_cmp(&q.0));
+        if let (Some(&(x_ini, z_ini)), Some(&(x_fim, z_fim))) = (topo.first(), topo.last()) {
+            topo.insert(0, (x_ini - cob.beiral, z_ini));
+            topo.push((x_fim + cob.beiral, z_fim));
+        }
+        topo.dedup_by(|p, q| (p.0 - q.0).abs() < 1e-6 && (p.1 - q.1).abs() < 1e-6);
+        let z_topo_max = topo.iter().map(|p| p.1).fold(0.0_f64, f64::max);
+        // Base reta no pé-direito do nível cortado, e o telhado por cima com a espessura.
+        let (Some(&(x_ini, _)), Some(&(x_fim, _))) = (topo.first(), topo.last()) else {
+            continue;
         };
-        z_max = z_max.max(z_base + h_cume + ESPESSURA_TELHADO_MM);
+        let mut perfil_fechado = vec![(x_ini, z_base), (x_fim, z_base)];
+        perfil_fechado.extend(
+            topo.iter()
+                .rev()
+                .map(|&(x, z)| (x, z_base + z + ESPESSURA_TELHADO_MM)),
+        );
+        z_max = z_max.max(z_base + z_topo_max + ESPESSURA_TELHADO_MM);
         let id_cob = c.id(id.uuid(), "cobertura.corte", 0);
-        c.polilinha(id_cob, camadas::COBERTURA, &perfil, true);
+        c.polilinha(id_cob, camadas::COBERTURA, &perfil_fechado, true);
 
         if let Some(h_plat) = cob.platibanda {
             let z_plat = z_base + h_plat;
@@ -381,7 +500,10 @@ pub(crate) fn desenhar_obra_no_corte(
             let id_t = c.id(id.uuid(), "cobertura.indefinido", 0);
             c.texto_centrado(
                 id_t,
-                (xm, z_base + h_cume + ESPESSURA_TELHADO_MM + 3.0 * escala),
+                (
+                    xm,
+                    z_base + z_topo_max + ESPESSURA_TELHADO_MM + 3.0 * escala,
+                ),
                 2.5 * escala,
                 "CAIMENTO A DEFINIR",
                 0.0,

@@ -1,11 +1,12 @@
 use std::path::Path;
 
 use cad2d::vistas::{
-    Escopo, EstiloDeHachura, Olhar, ParametrosVista, gerar_corte, gerar_planta, para_dxf, para_svg,
+    Escopo, EstiloDeHachura, Olhar, ParametrosVista, camadas, gerar_corte, gerar_fachada,
+    gerar_planta, para_dxf, para_svg,
 };
 use modelo::{
-    Agua, Ambiente, CaminhoDaEscada, Cobertura, Escada, Fase, LadoReferencia, Laje, Nivel, Parede,
-    PontoPlanta, Projeto, TipoDeEscada,
+    Agua, Ambiente, CaminhoDaEscada, Cobertura, DirecaoCardeal, Documento2D, Escada, Fase, Forma2D,
+    LadoReferencia, Laje, Nivel, Parede, PontoPlanta, Projeto, TipoDeEscada,
 };
 
 fn casa_de_exemplo() -> (Projeto, modelo::Id<Nivel>) {
@@ -215,5 +216,190 @@ fn casa_exemplo_gera_planta_e_corte_com_laje_cobertura_e_escada() {
         std::fs::write(pasta.join("d4-casa-planta.svg"), &svg_planta).unwrap();
         let dxf_corte = para_dxf(&corte).unwrap();
         std::fs::write(pasta.join("d4-casa-corte.dxf"), &dxf_corte.bytes).unwrap();
+    }
+}
+
+/// Retângulo 10 x 6 m com 4 águas a 30%, no nível Térreo (pé-direito 3000 mm), e a cumeeira em
+/// 900 mm. Para R3: o perfil real do telhado no corte e na fachada.
+fn projeto_quatro_aguas_a_30() -> Projeto {
+    let mut p = Projeto::novo("R3");
+    p.transacao("cobertura de 4 águas", |tx| {
+        let nivel = tx.inserir(Nivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 3000.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        tx.inserir(Cobertura {
+            nivel,
+            contorno: vec![
+                PontoPlanta::novo(0.0, 0.0),
+                PontoPlanta::novo(10_000.0, 0.0),
+                PontoPlanta::novo(10_000.0, 6_000.0),
+                PontoPlanta::novo(0.0, 6_000.0),
+            ],
+            aguas: (0..4)
+                .map(|i| Agua {
+                    aresta_baixa: (i, (i + 1) % 4),
+                    caimento: Some(30.0),
+                })
+                .collect(),
+            beiral: 0.0,
+            platibanda: None,
+            material: None,
+            acabamento: String::new(),
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        });
+        Ok(())
+    })
+    .unwrap();
+    p
+}
+
+/// Altura superior da cobertura (camada COBERTURA) na abscissa `x` do desenho: a maior cota entre
+/// as arestas das polilinhas que cruzam `x`.
+fn topo_da_cobertura_em(doc: &Documento2D, x: f64) -> f64 {
+    let mut topo = f64::NEG_INFINITY;
+    for e in doc
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == camadas::COBERTURA)
+    {
+        if let Forma2D::Polilinha(pl) = &e.forma {
+            let n = pl.vertices.len();
+            for i in 0..n {
+                let (p, q) = (pl.vertices[i], pl.vertices[(i + 1) % n]);
+                if (p.x - x) * (q.x - x) <= 0.0 && (p.x - q.x).abs() > 1e-9 {
+                    let t = (x - p.x) / (q.x - p.x);
+                    topo = topo.max(p.y + t * (q.y - p.y));
+                }
+            }
+        }
+    }
+    topo
+}
+
+/// R3 (revisão do PR 130): corte em y = 1000 (fora da cumeeira) mostra a altura do plano cortado,
+/// 1000 x 0,30 = 300 mm, e não o triângulo até a cumeeira de 900 mm. Com a espessura de 120 mm e
+/// o pé-direito de 3000 mm, o topo no meio do corte sai em 3420 mm.
+#[test]
+fn r3_corte_fora_da_cumeeira_mostra_a_altura_do_plano_cortado() {
+    let p = projeto_quatro_aguas_a_30();
+    let nivel = p.niveis().iter().next().unwrap().0;
+    // Plano em y = 1000, de x = -500 a 10500 (a vista mostra x + 500 no eixo horizontal).
+    let v = gerar_corte(
+        &p,
+        Escopo::Nivel(Some(nivel)),
+        PontoPlanta::novo(-500.0, 1000.0),
+        PontoPlanta::novo(10_500.0, 1000.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
+    let topo = topo_da_cobertura_em(&v.documento, 5_500.0);
+    assert!(
+        (topo - 3420.0).abs() < 1.0,
+        "topo do telhado no corte em y=1000: {topo} (300 mm de subida sobre o pé-direito de 3000, mais 120 de espessura)"
+    );
+}
+
+/// R3: corte pela cumeeira (y = 3000) mostra o trapézio: sobe dos beirais até a cumeeira de 900 mm
+/// (que vai de x = 3000 a 7000), fica nela e desce do outro lado. Nos pontos de x = 1500, 5000 e
+/// 8500 mm do modelo: 3570, 4020 e 3570 mm (com 120 mm de espessura).
+#[test]
+fn r3_corte_pela_cumeeira_mostra_o_trapezio() {
+    let p = projeto_quatro_aguas_a_30();
+    let nivel = p.niveis().iter().next().unwrap().0;
+    let v = gerar_corte(
+        &p,
+        Escopo::Nivel(Some(nivel)),
+        PontoPlanta::novo(-500.0, 3000.0),
+        PontoPlanta::novo(10_500.0, 3000.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
+    for (x_plano, esperado) in [(1_500.0, 3570.0), (5_000.0, 4020.0), (8_500.0, 3570.0)] {
+        let topo = topo_da_cobertura_em(&v.documento, x_plano + 500.0);
+        assert!(
+            (topo - esperado).abs() < 1.0,
+            "corte pela cumeeira em x={x_plano}: topo {topo} (esperado {esperado})"
+        );
+    }
+}
+
+/// R3: a fachada (olhando para o norte) mostra a silhueta da cobertura: sobe do beiral até os
+/// 900 mm da cumeeira, com o platô entre x = 3000 e 7000 mm. Sem a espessura, como a fachada
+/// sempre fez: 3450 em x = 1500, 3900 em x = 5000 e 3450 em x = 8500 (o pé-direito é 3000).
+#[test]
+fn r3_fachada_mostra_a_silhueta_e_nao_um_triangulo() {
+    let p = projeto_quatro_aguas_a_30();
+    let v = gerar_fachada(&p, DirecaoCardeal::Norte, &ParametrosVista::default());
+    for (x, esperado) in [(1_500.0, 3450.0), (5_000.0, 3900.0), (8_500.0, 3450.0)] {
+        let topo = topo_da_cobertura_em(&v.documento, x);
+        assert!(
+            (topo - esperado).abs() < 1.0,
+            "fachada norte em x={x}: topo {topo} (esperado {esperado})"
+        );
+    }
+    // Pelo sul a vista espelha o eixo: a abscissa do desenho é -x do modelo.
+    let v = gerar_fachada(&p, DirecaoCardeal::Sul, &ParametrosVista::default());
+    for (x, esperado) in [(-1_500.0, 3450.0), (-5_000.0, 3900.0), (-8_500.0, 3450.0)] {
+        let topo = topo_da_cobertura_em(&v.documento, x);
+        assert!(
+            (topo - esperado).abs() < 1.0,
+            "fachada sul em x={x}: topo {topo} (esperado {esperado})"
+        );
+    }
+}
+
+/// R3: 2 águas opostas (empena), vistas do beiral (pelo norte, paralelas à cumeeira): o telhado é
+/// um retângulo até a cumeeira de 900 mm, do começo ao fim do vão, sem o triângulo.
+#[test]
+fn r3_duas_aguas_vistas_do_beiral_sao_um_retangulo() {
+    let mut p = Projeto::novo("R3 2 águas");
+    p.transacao("cobertura de 2 águas", |tx| {
+        let nivel = tx.inserir(Nivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 3000.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        tx.inserir(Cobertura {
+            nivel,
+            contorno: vec![
+                PontoPlanta::novo(0.0, 0.0),
+                PontoPlanta::novo(10_000.0, 0.0),
+                PontoPlanta::novo(10_000.0, 6_000.0),
+                PontoPlanta::novo(0.0, 6_000.0),
+            ],
+            aguas: vec![
+                Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: Some(30.0),
+                },
+                Agua {
+                    aresta_baixa: (2, 3),
+                    caimento: Some(30.0),
+                },
+            ],
+            beiral: 0.0,
+            platibanda: None,
+            material: None,
+            acabamento: String::new(),
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        });
+        Ok(())
+    })
+    .unwrap();
+    let v = gerar_fachada(&p, DirecaoCardeal::Norte, &ParametrosVista::default());
+    for x in [1_000.0, 3_000.0, 5_000.0, 9_000.0] {
+        let topo = topo_da_cobertura_em(&v.documento, x);
+        assert!(
+            (topo - 3900.0).abs() < 1.0,
+            "2 águas vistas do beiral em x={x}: topo {topo} (esperado 3900, a cumeeira)"
+        );
     }
 }

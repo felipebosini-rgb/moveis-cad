@@ -236,9 +236,17 @@ pub fn gerar_fachada(
         atualizar_limites(cmin_b, z_base);
         atualizar_limites(cmax_b, z_cumeeira);
 
+        // R3: a silhueta do telhado (a maior altura de cada água em cada linha da vista), não um
+        // triângulo com o pico no meio.
         let pts_telhado = if max_subida > TOL {
-            let hm = (cmin_b + cmax_b) * 0.5;
-            vec![(cmin_b, z_base), (cmax_b, z_base), (hm, z_cumeeira)]
+            let mut pts = vec![(cmin_b, z_base)];
+            pts.extend(
+                super::obra::silhueta_da_cobertura(cob, u)
+                    .into_iter()
+                    .map(|(h, z)| (h, z_base + z)),
+            );
+            pts.push((cmax_b, z_base));
+            pts
         } else {
             vec![
                 (cmin_b, z_base),

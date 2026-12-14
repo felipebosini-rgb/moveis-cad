@@ -248,6 +248,18 @@ impl Cobertura {
         )
     }
 
+    /// Altura, em mm, da superfície da água `indice` no ponto `p` do plano: `caimento` vezes a
+    /// distância de `p` à aresta de beiral da água. Vale no plano todo; quem decide se `p` está na
+    /// região da água é o chamador (ver [`Cobertura::regiao_da_agua`]). `None` se o índice não
+    /// existir, a aresta de beiral não for do contorno ou a água não tiver caimento.
+    pub fn altura_da_agua_em(&self, indice: usize, p: PontoPlanta) -> Option<f64> {
+        let agua = self.aguas.get(indice)?;
+        let caimento = agua.caimento?;
+        let k = self.indice_da_aresta(agua.aresta_baixa)?;
+        let minha = self.lado_da_aresta(k)?;
+        Some(minha.distancia(p) * caimento / 100.0)
+    }
+
     /// Altura de subida de uma água em mm (`distancia_maxima * caimento / 100.0`). Retorna
     /// `None` se o índice não existir ou se a água não tiver caimento definido.
     pub fn altura_da_agua(&self, indice: usize) -> Option<f64> {

@@ -2399,7 +2399,13 @@ fn aplicar_marca_o_que_veio_do_perfil_e_o_que_veio_do_dwg() {
         .ambientes()
         .obter(resumo.ambiente)
         .expect("ambiente no projeto");
-    assert_eq!(ambiente.etiquetas.len(), 1, "só a marca do DWG");
+    // X4: o pé-direito do ambiente vem do perfil, não confirmado: ganha a marca A DEFINIR.
+    assert_eq!(
+        ambiente.etiquetas.len(),
+        2,
+        "marca do DWG e pé-direito a definir"
+    );
+    assert!(projeto.campo_a_definir(&ambiente.etiquetas, modelo::ETIQUETA_A_DEFINIR_PE_DIREITO));
     // Cada marca existe uma única vez, mesmo com várias paredes no mesmo lote.
     assert_eq!(
         etiquetas_com_nome(&projeto, modelo::ETIQUETA_A_DEFINIR_ALTURA),

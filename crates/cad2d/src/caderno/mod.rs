@@ -1457,195 +1457,209 @@ pub fn marcar_prancha_editada(
         .map_err(|e| format!("{e}"))
 }
 
-/// Aplica o [`PlanoDoCaderno`] ao projeto em uma **única transação** (um passo de desfazer).
-///
-/// Na regeneração:
-/// - pranchas criadas anteriormente pelo caderno e não editadas são substituídas;
-/// - pranchas editadas pelo usuário (`ETIQUETA_EDITADO` ou criadas manualmente) são **preservadas**.
+/// Aplica o [`PlanoDoCaderno`] ao projeto sem devolver o registro da transação. Quem tem uma
+/// sessão (desfazer, gravação no arquivo) deve usar [`aplicar_com_registro`]: sem o registro, o
+/// passo não entra no histórico nem na fila de gravação.
 pub fn aplicar(
     projeto: &mut Projeto,
     plano: &PlanoDoCaderno,
 ) -> Result<ResultadoAplicacao, String> {
+    aplicar_com_registro(projeto, plano)
+        .map(|(resultado, _)| resultado)
+        .map_err(|e| format!("{e}"))
+}
+
+/// Aplica o [`PlanoDoCaderno`] ao projeto em uma **única transação** (um passo de desfazer) e
+/// devolve também o [`Registro`](modelo::Registro) dela, para a sessão registrar o passo.
+///
+/// Na regeneração:
+/// - pranchas criadas anteriormente pelo caderno e não editadas são substituídas;
+/// - pranchas editadas pelo usuário (`ETIQUETA_EDITADO` ou criadas manualmente) são **preservadas**.
+pub fn aplicar_com_registro(
+    projeto: &mut Projeto,
+    plano: &PlanoDoCaderno,
+) -> Result<(ResultadoAplicacao, modelo::Registro), modelo::Erro> {
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
     let centro_modelo = ((xmin + xmax) * 0.5, (ymin + ymax) * 0.5);
     let quadros_doc = gerar_quadros_arquitetura(projeto, (35.0, 270.0), 1.0);
 
-    let res = projeto
-        .transacao("Gerar caderno de arquitetura", |tx| {
-            // Identifica pranchas existentes: substitui automáticas não editadas, preserva editadas.
-            let existentes: Vec<(Id<Prancha>, bool, u32)> = tx
-                .projeto()
-                .pranchas()
-                .iter()
-                .map(|(id, p)| (id, prancha_e_automatica_nao_editada(p), p.numero))
-                .collect();
+    let (res, registro) = projeto.transacao("Gerar caderno de arquitetura", |tx| {
+        // Identifica pranchas existentes: substitui automáticas não editadas, preserva editadas.
+        let existentes: Vec<(Id<Prancha>, bool, u32)> = tx
+            .projeto()
+            .pranchas()
+            .iter()
+            .map(|(id, p)| (id, prancha_e_automatica_nao_editada(p), p.numero))
+            .collect();
 
-            let mut preservadas = Vec::new();
-            let mut removidas = Vec::new();
-            let mut numeros_ocupados = std::collections::HashSet::new();
-            for (id, auto_limpa, num) in existentes {
-                if auto_limpa {
-                    removidas.push(id);
-                } else {
-                    preservadas.push(id);
-                    numeros_ocupados.insert(num);
-                }
+        let mut preservadas = Vec::new();
+        let mut removidas = Vec::new();
+        let mut numeros_ocupados = std::collections::HashSet::new();
+        for (id, auto_limpa, num) in existentes {
+            if auto_limpa {
+                removidas.push(id);
+            } else {
+                preservadas.push(id);
+                numeros_ocupados.insert(num);
             }
+        }
 
-            let mut vistas_em_preservadas = std::collections::HashSet::new();
-            let mut vistas_em_removidas = std::collections::BTreeSet::new();
-            for (_, des) in tx.projeto().desenhos().iter() {
-                let modelo::DonoDesenho::Prancha { prancha } = des.dono else {
-                    continue;
-                };
-                let e_preservada = preservadas.contains(&prancha);
-                let e_removida = removidas.contains(&prancha);
-                if !e_preservada && !e_removida {
-                    continue;
-                }
-                for folha in &des.documento.folhas {
-                    for ent in &folha.entidades {
-                        if let Forma2D::Janela(j) = &ent.forma
-                            && let Some(id_v) = j.vista
-                        {
-                            if e_preservada {
-                                vistas_em_preservadas.insert(id_v);
-                            } else {
-                                vistas_em_removidas.insert(id_v);
-                            }
+        let mut vistas_em_preservadas = std::collections::HashSet::new();
+        let mut vistas_em_removidas = std::collections::BTreeSet::new();
+        for (_, des) in tx.projeto().desenhos().iter() {
+            let modelo::DonoDesenho::Prancha { prancha } = des.dono else {
+                continue;
+            };
+            let e_preservada = preservadas.contains(&prancha);
+            let e_removida = removidas.contains(&prancha);
+            if !e_preservada && !e_removida {
+                continue;
+            }
+            for folha in &des.documento.folhas {
+                for ent in &folha.entidades {
+                    if let Forma2D::Janela(j) = &ent.forma
+                        && let Some(id_v) = j.vista
+                    {
+                        if e_preservada {
+                            vistas_em_preservadas.insert(id_v);
+                        } else {
+                            vistas_em_removidas.insert(id_v);
                         }
                     }
                 }
             }
-            let vistas_para_remover: Vec<Id<DefinicaoDeVista>> = vistas_em_removidas
-                .into_iter()
-                .filter(|v| !vistas_em_preservadas.contains(v))
-                .collect();
+        }
+        let vistas_para_remover: Vec<Id<DefinicaoDeVista>> = vistas_em_removidas
+            .into_iter()
+            .filter(|v| !vistas_em_preservadas.contains(v))
+            .collect();
 
-            for id in removidas {
-                tx.remover_prancha_em_cascata(id)?;
+        for id in removidas {
+            tx.remover_prancha_em_cascata(id)?;
+        }
+        for id_vista in vistas_para_remover {
+            if tx.projeto().obter(id_vista).is_some() {
+                tx.remover(id_vista)?;
             }
-            for id_vista in vistas_para_remover {
-                if tx.projeto().obter(id_vista).is_some() {
-                    tx.remover(id_vista)?;
-                }
-            }
+        }
 
-            // Insere todas as definições de vista planejadas.
-            let mut vistas_criadas = Vec::with_capacity(plano.vistas.len());
-            for vp in &plano.vistas {
-                let id_v = tx.inserir(vp.definicao.clone());
-                vistas_criadas.push(id_v);
-            }
+        // Insere todas as definições de vista planejadas.
+        let mut vistas_criadas = Vec::with_capacity(plano.vistas.len());
+        for vp in &plano.vistas {
+            let id_v = tx.inserir(vp.definicao.clone());
+            vistas_criadas.push(id_v);
+        }
 
-            // Insere pranchas com janelas posicionadas dentro da área útil.
-            let mut pranchas_criadas = Vec::with_capacity(plano.pranchas.len());
-            let mut prox_num = 1u32;
-            for pp in &plano.pranchas {
-                while numeros_ocupados.contains(&prox_num) {
-                    prox_num += 1;
-                }
-                let numero = prox_num;
-                numeros_ocupados.insert(numero);
+        // Insere pranchas com janelas posicionadas dentro da área útil.
+        let mut pranchas_criadas = Vec::with_capacity(plano.pranchas.len());
+        let mut prox_num = 1u32;
+        for pp in &plano.pranchas {
+            while numeros_ocupados.contains(&prox_num) {
                 prox_num += 1;
-
-                let prancha = Prancha {
-                    nome: pp.nome.clone(),
-                    numero,
-                    formato: pp.formato,
-                    margens: pp.margens,
-                    carimbo: pp.carimbo.clone(),
-                    tabela_de_penas: None,
-                };
-                let id_pr = tx.criar_prancha(prancha)?;
-                let id_des = tx.garantir_desenho_da_prancha(id_pr)?;
-
-                // Área útil (reservando faixa direita/inferior para o carimbo).
-                let (larg_f, alt_f) = pp.formato.dimensoes();
-                let x0 = pp.margens.esquerda + 5.0;
-                let y0 = pp.margens.inferior + 45.0;
-                let x1 = (larg_f - pp.margens.direita - 5.0).max(x0 + 50.0);
-                let y1 = (alt_f - pp.margens.superior - 5.0).max(y0 + 50.0);
-                let n_vistas = pp.vistas_indices.len();
-
-                tx.alterar(id_des, |des| {
-                    if des.documento.folhas.is_empty() {
-                        des.documento.folhas.push(Folha::nova("Folha"));
-                        des.documento.folha_ativa = Some(0);
-                    }
-                    let folha = &mut des.documento.folhas[0];
-                    let cols = if n_vistas <= 1 { 1 } else { 2 };
-                    let rows = n_vistas.div_ceil(cols).max(1);
-                    let cell_w = (x1 - x0) / (cols as f64);
-                    let cell_h = (y1 - y0) / (rows as f64);
-
-                    for (k, &v_idx) in pp.vistas_indices.iter().enumerate() {
-                        let Some(&id_v) = vistas_criadas.get(v_idx) else {
-                            continue;
-                        };
-                        let col = k % cols;
-                        let row = k / cols;
-                        let jw = (cell_w - 10.0).max(30.0);
-                        let jh = (cell_h - 18.0).max(30.0);
-                        let cx = x0 + (col as f64 + 0.5) * cell_w;
-                        let cy = y1 - (row as f64 + 0.5) * cell_h;
-                        let denom = plano
-                            .vistas
-                            .get(v_idx)
-                            .map_or(50, |v| v.definicao.escala.denominador())
-                            as f64;
-
-                        let janela = Janela {
-                            centro: Vetor3D::novo(cx, cy, 0.0),
-                            largura: jw,
-                            altura: jh,
-                            centro_vista: Vetor3D::novo(centro_modelo.0, centro_modelo.1, 0.0),
-                            alvo: Vetor3D::default(),
-                            altura_vista: jh * denom,
-                            giro: 0.0,
-                            numero: (k + 2) as i32,
-                            vista: Some(id_v),
-                            travada: false,
-                            ..Janela::default()
-                        };
-                        folha.entidades.push(Entidade2D {
-                            id: Id::novo(),
-                            comuns: Propriedades::default(),
-                            forma: Forma2D::Janela(janela),
-                        });
-                    }
-
-                    // Quadros na camada AX-QUADRO diretamente no papel da prancha.
-                    if pp.incluir_quadros {
-                        if !des
-                            .documento
-                            .camadas
-                            .iter()
-                            .any(|c| c.nome == camadas::QUADRO)
-                        {
-                            let mut cq = Camada::nova(camadas::QUADRO);
-                            cq.cor = 7;
-                            cq.espessura = 18;
-                            des.documento.camadas.push(cq);
-                        }
-                        for ent in &quadros_doc.modelo {
-                            folha.entidades.push(ent.clone());
-                        }
-                    }
-                })?;
-
-                pranchas_criadas.push(id_pr);
             }
+            let numero = prox_num;
+            numeros_ocupados.insert(numero);
+            prox_num += 1;
 
-            Ok((vistas_criadas, pranchas_criadas, preservadas))
-        })
-        .map_err(|e| format!("{e}"))?;
+            let prancha = Prancha {
+                nome: pp.nome.clone(),
+                numero,
+                formato: pp.formato,
+                margens: pp.margens,
+                carimbo: pp.carimbo.clone(),
+                tabela_de_penas: None,
+            };
+            let id_pr = tx.criar_prancha(prancha)?;
+            let id_des = tx.garantir_desenho_da_prancha(id_pr)?;
 
-    let (vistas_criadas, pranchas_criadas, pranchas_preservadas) = res.0;
-    Ok(ResultadoAplicacao {
-        vistas_criadas,
-        pranchas_criadas,
-        pranchas_preservadas,
-        pendencias: plano.pendencias.clone(),
-    })
+            // Área útil (reservando faixa direita/inferior para o carimbo).
+            let (larg_f, alt_f) = pp.formato.dimensoes();
+            let x0 = pp.margens.esquerda + 5.0;
+            let y0 = pp.margens.inferior + 45.0;
+            let x1 = (larg_f - pp.margens.direita - 5.0).max(x0 + 50.0);
+            let y1 = (alt_f - pp.margens.superior - 5.0).max(y0 + 50.0);
+            let n_vistas = pp.vistas_indices.len();
+
+            tx.alterar(id_des, |des| {
+                if des.documento.folhas.is_empty() {
+                    des.documento.folhas.push(Folha::nova("Folha"));
+                    des.documento.folha_ativa = Some(0);
+                }
+                let folha = &mut des.documento.folhas[0];
+                let cols = if n_vistas <= 1 { 1 } else { 2 };
+                let rows = n_vistas.div_ceil(cols).max(1);
+                let cell_w = (x1 - x0) / (cols as f64);
+                let cell_h = (y1 - y0) / (rows as f64);
+
+                for (k, &v_idx) in pp.vistas_indices.iter().enumerate() {
+                    let Some(&id_v) = vistas_criadas.get(v_idx) else {
+                        continue;
+                    };
+                    let col = k % cols;
+                    let row = k / cols;
+                    let jw = (cell_w - 10.0).max(30.0);
+                    let jh = (cell_h - 18.0).max(30.0);
+                    let cx = x0 + (col as f64 + 0.5) * cell_w;
+                    let cy = y1 - (row as f64 + 0.5) * cell_h;
+                    let denom = plano
+                        .vistas
+                        .get(v_idx)
+                        .map_or(50, |v| v.definicao.escala.denominador())
+                        as f64;
+
+                    let janela = Janela {
+                        centro: Vetor3D::novo(cx, cy, 0.0),
+                        largura: jw,
+                        altura: jh,
+                        centro_vista: Vetor3D::novo(centro_modelo.0, centro_modelo.1, 0.0),
+                        alvo: Vetor3D::default(),
+                        altura_vista: jh * denom,
+                        giro: 0.0,
+                        numero: (k + 2) as i32,
+                        vista: Some(id_v),
+                        travada: false,
+                        ..Janela::default()
+                    };
+                    folha.entidades.push(Entidade2D {
+                        id: Id::novo(),
+                        comuns: Propriedades::default(),
+                        forma: Forma2D::Janela(janela),
+                    });
+                }
+
+                // Quadros na camada AX-QUADRO diretamente no papel da prancha.
+                if pp.incluir_quadros {
+                    if !des
+                        .documento
+                        .camadas
+                        .iter()
+                        .any(|c| c.nome == camadas::QUADRO)
+                    {
+                        let mut cq = Camada::nova(camadas::QUADRO);
+                        cq.cor = 7;
+                        cq.espessura = 18;
+                        des.documento.camadas.push(cq);
+                    }
+                    for ent in &quadros_doc.modelo {
+                        folha.entidades.push(ent.clone());
+                    }
+                }
+            })?;
+
+            pranchas_criadas.push(id_pr);
+        }
+
+        Ok((vistas_criadas, pranchas_criadas, preservadas))
+    })?;
+
+    let (vistas_criadas, pranchas_criadas, pranchas_preservadas) = res;
+    Ok((
+        ResultadoAplicacao {
+            vistas_criadas,
+            pranchas_criadas,
+            pranchas_preservadas,
+            pendencias: plano.pendencias.clone(),
+        },
+        registro,
+    ))
 }

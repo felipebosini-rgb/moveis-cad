@@ -31,6 +31,9 @@ catalogo.workspace = true
 acervo = { path = "../acervo" }
 fabricacao.workspace = true
 cad2d.workspace = true
+# Tipos dos perfis de exportação da arquitetura (quantitativos e IFC4): a tela troca o autor e o escritório.
+quantitativos.workspace = true
+ifc.workspace = true
 leitor_dwg.workspace = true
 reconhecimento.workspace = true
 serde_json.workspace = true

@@ -1358,6 +1358,38 @@ fn b5_caimento_aparece_sem_arredondar() {
     );
 }
 
+/// R11 (revisão do PR 130): caimento calculado (100 / 12) sai com no máximo 2 casas, com vírgula,
+/// sem o ruído do f64 ("8,33%"), e os zeros do fim somem ("30%", "8,5%").
+#[test]
+fn r11_caimento_calculado_sai_com_duas_casas_e_virgula() {
+    let triangulo = [(0.0, 0.0), (4000.0, 0.0), (2000.0, 3000.0)];
+    for (caimento, esperado) in [
+        (100.0 / 12.0, "i = 8,33%"),
+        (30.0, "i = 30%"),
+        (8.5, "i = 8,5%"),
+    ] {
+        let aguas = vec![Agua {
+            aresta_baixa: (0, 1),
+            caimento: Some(caimento),
+        }];
+        let p = projeto_com_cobertura(&triangulo, aguas, 0.0);
+        let vista = gerar_cobertura(&p, &ParametrosVista::default());
+        let textos: Vec<String> = vista
+            .documento
+            .modelo
+            .iter()
+            .filter_map(|e| match &e.forma {
+                Forma2D::Texto(t) => Some(t.valor.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            textos.iter().any(|t| t == esperado),
+            "caimento {caimento}: esperava {esperado}, veio {textos:?}"
+        );
+    }
+}
+
 /// B8: regenerar o caderno mantém os ids das pranchas e das vistas automáticas. Antes, cada geração
 /// criava ids novos, e as janelas que o usuário já tinha apontavam para vistas que sumiam.
 #[test]

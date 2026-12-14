@@ -383,6 +383,14 @@ pub fn gerar_fachada(
 /// (exibindo `"i = X%"` ou `"i = A DEFINIR"` quando `caimento` for `None`) e cotas externas.
 /// Contorno afastado `d` mm para fora (beiral, B5): cada vértice sai pela bissetriz das duas
 /// arestas vizinhas, na distância que mantém `d` de cada uma. Vale para qualquer polígono simples.
+/// Caimento para o rótulo: até 2 casas, com vírgula e sem os zeros do fim ("8,33", "30", "8,5").
+/// O valor guardado não muda; só a escrita é cortada (R11).
+fn caimento_como_texto(v: f64) -> String {
+    let texto = format!("{v:.2}");
+    let texto = texto.trim_end_matches('0').trim_end_matches('.');
+    texto.replace('.', ",")
+}
+
 fn contorno_deslocado(pts: &[P], d: f64) -> Vec<P> {
     let n = pts.len();
     // Com área positiva o contorno é anti-horário: a normal que aponta para fora da aresta a→b é
@@ -548,7 +556,7 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
 
             // B5: o caimento sai com as casas dadas (8,33%), e não arredondado.
             let rotulo = match agua.caimento {
-                Some(v) if v.is_finite() => format!("i = {v}%").replace('.', ","),
+                Some(v) if v.is_finite() => format!("i = {}%", caimento_como_texto(v)),
                 _ => "i = A DEFINIR".to_owned(),
             };
             let pos_txt = (

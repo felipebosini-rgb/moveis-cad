@@ -90,7 +90,7 @@ pub fn reconhecer(doc: &Documento2D, perfil: &PerfilDeReconhecimento) -> Propost
     // D6: pavimentos lado a lado (PAV-01), terreno (TER-01), escadas (ESC-01) e pontos (PON-01)
     proposta.pavimentos = pavimentos_terreno::reconhecer_pavimentos(&preparado, &proposta.paredes);
     proposta.terreno = pavimentos_terreno::reconhecer_terreno(&preparado, &proposta.paredes);
-    proposta.escadas = escadas::reconhecer_escadas(&preparado, &proposta.pavimentos);
+    proposta.escadas = escadas::reconhecer_escadas(&preparado, &proposta.pavimentos, perfil);
     proposta.pontos = pontos::reconhecer_pontos(&preparado, &proposta.paredes, &proposta.comodos);
 
     proposta

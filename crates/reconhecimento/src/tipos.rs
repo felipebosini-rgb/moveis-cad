@@ -52,6 +52,10 @@ pub enum CodigoDeMotivo {
     NivelDeChegadaDesconhecido,
     EscadaComPatamar,
     PontoSemApoio,
+    /// Pavimento reconhecido: ordem e elevação dependem da confirmação na tela (D6).
+    PavimentoAConfirmar,
+    /// Escada fora de qualquer pavimento reconhecido: o nível de saída não foi achado.
+    NivelDeSaidaDesconhecido,
 }
 
 /// Códigos dos avisos gerais emitidos na [`Proposta`].

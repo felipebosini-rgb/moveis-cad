@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use modelo::{CaminhoDaEscada, PontoPlanta, TipoDeEscada};
 
 use crate::normalizacao::normalizar_identificador;
+use crate::perfil::PerfilDeReconhecimento;
 use crate::preparo::{DesenhoPreparado, SegmentoExtraido};
 use crate::tipos::{
     Certeza, CodigoDeMotivo, EscadaProposta, Origem, OrigemValor, PavimentoProposto,
@@ -125,9 +126,54 @@ fn tem_pista_de_escada(
 }
 
 /// Reconhece escadas no desenho preparado (regra ESC-01).
+/// Nível de saída e de chegada de uma escada, pela ilha (pavimento) em que o começo dela cai. A
+/// chegada é o pavimento de ordem seguinte. Sem pavimento reconhecido (um único nível) a saída é
+/// 0 e não há motivo. Terceiro valor: se a saída foi achada.
+fn niveis_da_escada(
+    pavimentos: &[PavimentoProposto],
+    inicio: PontoPlanta,
+) -> (usize, Option<usize>, bool) {
+    if pavimentos.is_empty() {
+        return (0, None, true);
+    }
+    let dentro = |p: &PavimentoProposto| {
+        let min_x = p.contorno.iter().map(|q| q.x).fold(f64::INFINITY, f64::min);
+        let max_x = p
+            .contorno
+            .iter()
+            .map(|q| q.x)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let min_y = p.contorno.iter().map(|q| q.y).fold(f64::INFINITY, f64::min);
+        let max_y = p
+            .contorno
+            .iter()
+            .map(|q| q.y)
+            .fold(f64::NEG_INFINITY, f64::max);
+        inicio.x >= min_x && inicio.x <= max_x && inicio.y >= min_y && inicio.y <= max_y
+    };
+    let Some(saida) = pavimentos.iter().position(dentro) else {
+        return (0, None, false);
+    };
+    let ordem_chegada = pavimentos[saida].ordem + 1;
+    let chegada = pavimentos.iter().position(|p| p.ordem == ordem_chegada);
+    (saida, chegada, true)
+}
+
+fn motivos_de_nivel(nivel_chegada: Option<usize>, saida_achada: bool) -> Vec<CodigoDeMotivo> {
+    let mut motivos = Vec::new();
+    if !saida_achada {
+        motivos.push(CodigoDeMotivo::NivelDeSaidaDesconhecido);
+    }
+    if nivel_chegada.is_none() {
+        motivos.push(CodigoDeMotivo::NivelDeChegadaDesconhecido);
+    }
+    motivos
+}
+
 pub fn reconhecer_escadas(
     preparado: &DesenhoPreparado,
     pavimentos: &[PavimentoProposto],
+    perfil: &PerfilDeReconhecimento,
 ) -> Vec<EscadaProposta> {
     let n = preparado.segmentos.len();
     let mut usados = vec![false; n];
@@ -263,12 +309,6 @@ pub fn reconhecer_escadas(
 
     // Emparelhar lances adjacentes em L ou em U (patamar <= 2000 mm).
     let mut lance_usado = vec![false; lances.len()];
-    let tem_pavimento_superior = pavimentos.len() >= 2;
-    let nivel_chegada = if tem_pavimento_superior {
-        Some(1)
-    } else {
-        None
-    };
     let mut saida: Vec<EscadaProposta> = Vec::new();
 
     for i in 0..lances.len() {
@@ -296,6 +336,8 @@ pub fn reconhecer_escadas(
         let mut origem_vals = BTreeMap::new();
         origem_vals.insert("largura".into(), OrigemValor::Geometria);
         origem_vals.insert("degraus".into(), OrigemValor::Geometria);
+        // O patamar não é medido: vem do perfil e sai marcado como do perfil (A DEFINIR).
+        origem_vals.insert("patamar".into(), OrigemValor::Perfil);
 
         if let Some(j) = par {
             lance_usado[i] = true;
@@ -318,7 +360,7 @@ pub fn reconhecer_escadas(
                     inicio: a.inicio,
                     canto,
                     fim: b.fim,
-                    patamar: largura.max(800.0),
+                    patamar: perfil.patamar_escada_mm,
                 }
             } else {
                 // Lances paralelos -> EmU.
@@ -327,20 +369,19 @@ pub fn reconhecer_escadas(
                     canto1: a.fim,
                     canto2: b.inicio,
                     fim: b.fim,
-                    patamar: largura.max(800.0),
+                    patamar: perfil.patamar_escada_mm,
                 }
             };
 
+            let (nivel_saida, nivel_chegada, saida_achada) = niveis_da_escada(pavimentos, a.inicio);
             let mut motivos = vec![CodigoDeMotivo::EscadaComPatamar];
-            if nivel_chegada.is_none() {
-                motivos.push(CodigoDeMotivo::NivelDeChegadaDesconhecido);
-            }
+            motivos.extend(motivos_de_nivel(nivel_chegada, saida_achada));
             saida.push(EscadaProposta {
                 caminho,
                 largura,
                 degraus,
                 tipo: TipoDeEscada::Escada,
-                nivel_saida: 0,
+                nivel_saida,
                 nivel_chegada,
                 origem: Origem {
                     entidades: refs,
@@ -353,10 +394,8 @@ pub fn reconhecer_escadas(
         } else {
             lance_usado[i] = true;
             let a = &lances[i];
-            let mut motivos = Vec::new();
-            if nivel_chegada.is_none() {
-                motivos.push(CodigoDeMotivo::NivelDeChegadaDesconhecido);
-            }
+            let (nivel_saida, nivel_chegada, saida_achada) = niveis_da_escada(pavimentos, a.inicio);
+            let motivos = motivos_de_nivel(nivel_chegada, saida_achada);
             // Estende inicio/fim por meio piso para cobrir o primeiro e o último degrau.
             let meia = 0.5 * a.espacamento;
             let inicio =
@@ -367,7 +406,7 @@ pub fn reconhecer_escadas(
                 largura: a.largura,
                 degraus: (a.linhas + 1) as u32,
                 tipo: TipoDeEscada::Escada,
-                nivel_saida: 0,
+                nivel_saida,
                 nivel_chegada,
                 origem: Origem {
                     entidades: a.refs.clone(),

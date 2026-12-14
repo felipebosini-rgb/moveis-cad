@@ -467,3 +467,114 @@ fn cota_txt(
         props("COTAS"),
     )
 }
+
+/// Escada reta de 16 degraus (15 linhas de 1200 mm, espaçadas de 280 mm) com pista e texto SOBE,
+/// deslocada de (ox, oy).
+fn escada_reta_em(d: &mut Documento2D, ox: f64, oy: f64) {
+    for k in 0..15 {
+        let x = ox + (k as f64) * 280.0;
+        d.modelo
+            .push(linha("ESCADA", x, oy + 500.0, x, oy + 1700.0));
+    }
+    d.modelo
+        .push(linha("ESCADA", ox, oy + 1100.0, ox + 3920.0, oy + 1100.0));
+    d.modelo
+        .push(texto("ESCADA", ox + 1500.0, oy + 1100.0, "SOBE"));
+}
+
+/// I9: o patamar de escada em L não é 800 inventado: vem do perfil, marcado como do perfil.
+#[test]
+fn i9_patamar_da_escada_em_l_vem_do_perfil_marcado() {
+    use modelo::CaminhoDaEscada;
+    use reconhecimento::OrigemValor;
+    let mut d = doc(4);
+    d.camadas.push(Camada::nova("ESCADA"));
+    for k in 0..6 {
+        let x = 1000.0 + (k as f64) * 280.0;
+        d.modelo.push(linha("ESCADA", x, 1000.0, x, 2000.0));
+    }
+    d.modelo.push(texto("ESCADA", 1700.0, 1500.0, "SOBE"));
+    for k in 0..6 {
+        let y = 2000.0 + (k as f64) * 280.0;
+        d.modelo.push(linha("ESCADA", 2400.0, y, 3400.0, y));
+    }
+    d.modelo
+        .push(linha("ESCADA", 2900.0, 2000.0, 2900.0, 3400.0));
+    for patamar in [800.0, 1100.0] {
+        let mut perfil = PerfilDeReconhecimento::padrao();
+        perfil.patamar_escada_mm = patamar;
+        let prop = reconhecer(&d, &perfil);
+        assert_eq!(prop.escadas.len(), 1);
+        let esc = &prop.escadas[0];
+        let CaminhoDaEscada::EmL { patamar: p, .. } = esc.caminho else {
+            panic!("escada em L esperada");
+        };
+        assert_eq!(p, patamar);
+        assert_eq!(
+            esc.origem_dos_valores.get("patamar"),
+            Some(&OrigemValor::Perfil)
+        );
+    }
+}
+
+/// I9: pavimento nunca sai "Certo" sem confirmação, e o Térreo não ganha elevação 0 sem texto.
+#[test]
+fn i9_pavimento_sem_confirmacao_nao_sai_certo() {
+    use reconhecimento::{Certeza, CodigoDeMotivo};
+    let mut d = doc(4);
+    d.camadas.push(Camada::nova("ARQ-PAREDE"));
+    d.camadas.push(Camada::nova("TEXTO"));
+    caixa_casa(&mut d, 0.0, 0.0, 6000.0, 5000.0);
+    d.modelo
+        .push(texto("TEXTO", 3000.0, -800.0, "PLANTA PAVIMENTO TERREO"));
+    caixa_casa(&mut d, 14000.0, 0.0, 6000.0, 5000.0);
+    d.modelo
+        .push(texto("TEXTO", 17000.0, -800.0, "PLANTA PAVIMENTO SUPERIOR"));
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.pavimentos.len(), 2);
+    for p in &prop.pavimentos {
+        assert_eq!(p.certeza, Certeza::Duvida, "{}", p.nome);
+        assert!(p.motivos.contains(&CodigoDeMotivo::PavimentoAConfirmar));
+        assert_eq!(p.elevacao, None, "{}", p.nome);
+    }
+}
+
+/// I9: escada no pavimento de cima: a saída é esse pavimento (não o índice 0), e sem nível acima
+/// a chegada fica vazia, com o motivo de nível de chegada desconhecido.
+#[test]
+fn i9_niveis_da_escada_vem_da_ilha_em_que_esta() {
+    use reconhecimento::CodigoDeMotivo;
+    let mut d = doc(4);
+    d.camadas.push(Camada::nova("ARQ-PAREDE"));
+    d.camadas.push(Camada::nova("TEXTO"));
+    d.camadas.push(Camada::nova("ESCADA"));
+    caixa_casa(&mut d, 0.0, 0.0, 6000.0, 5000.0);
+    d.modelo
+        .push(texto("TEXTO", 3000.0, -800.0, "PLANTA PAVIMENTO TERREO"));
+    caixa_casa(&mut d, 14000.0, 0.0, 6000.0, 5000.0);
+    d.modelo
+        .push(texto("TEXTO", 17000.0, -800.0, "PLANTA PAVIMENTO SUPERIOR"));
+    escada_reta_em(&mut d, 15000.0, 1000.0);
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.escadas.len(), 1);
+    let esc = &prop.escadas[0];
+    assert_eq!(esc.nivel_saida, 1, "saída no pavimento superior");
+    assert_eq!(esc.nivel_chegada, None);
+    assert!(
+        esc.motivos
+            .contains(&CodigoDeMotivo::NivelDeChegadaDesconhecido)
+    );
+}
+
+/// Caixa de paredes duplas (faces de 150 mm) de (ox, oy) com largura e profundidade dadas.
+fn caixa_casa(d: &mut Documento2D, ox: f64, oy: f64, larg: f64, prof: f64) {
+    let e = 150.0;
+    parede_h(d, ox, ox + larg, oy, e);
+    parede_h(d, ox, ox + larg, oy + prof, e);
+    for x in [ox, ox + larg] {
+        d.modelo
+            .push(linha("ARQ-PAREDE", x - e / 2.0, oy, x - e / 2.0, oy + prof));
+        d.modelo
+            .push(linha("ARQ-PAREDE", x + e / 2.0, oy, x + e / 2.0, oy + prof));
+    }
+}

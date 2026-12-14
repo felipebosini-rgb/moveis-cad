@@ -53,7 +53,14 @@ pub struct PerfilDeReconhecimento {
     pub altura_porta_mm: f64,
     pub altura_janela_mm: f64,
     pub peitoril_janela_mm: f64,
+    /// Patamar de escada em L ou em U, do padrão do escritório (sai marcado como do perfil).
+    #[serde(default = "patamar_escada_padrao")]
+    pub patamar_escada_mm: f64,
     pub tolerancias_parede: ToleranciasParede,
+}
+
+fn patamar_escada_padrao() -> f64 {
+    800.0
 }
 
 impl Default for PerfilDeReconhecimento {
@@ -126,6 +133,7 @@ impl PerfilDeReconhecimento {
             altura_porta_mm: 2100.0,
             altura_janela_mm: 1200.0,
             peitoril_janela_mm: 1000.0,
+            patamar_escada_mm: patamar_escada_padrao(),
             tolerancias_parede: ToleranciasParede::default(),
         }
     }
@@ -145,6 +153,7 @@ impl PerfilDeReconhecimento {
         positivo(self.pe_direito_mm, "pe_direito_mm")?;
         positivo(self.altura_porta_mm, "altura_porta_mm")?;
         positivo(self.altura_janela_mm, "altura_janela_mm")?;
+        positivo(self.patamar_escada_mm, "patamar_escada_mm")?;
         if !self.peitoril_janela_mm.is_finite() || self.peitoril_janela_mm < 0.0 {
             return Err("campo 'peitoril_janela_mm' deve ser finito e não negativo".to_string());
         }

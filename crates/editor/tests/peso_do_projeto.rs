@@ -656,3 +656,69 @@ fn faixas_de_peso_e_partes_ocultas_e_quarentena() {
     assert_eq!(peso_quar.blocos[0].triangulos, 0);
     assert_eq!(peso_quar.faixa, FaixaDePeso::Normal);
 }
+
+#[test]
+fn bloco_inteiro_em_quarentena_nao_pesa_mesmo_sem_cena_montada() {
+    let mut projeto = projeto_de_exemplo();
+    let ambiente = projeto
+        .ambientes()
+        .iter()
+        .next()
+        .expect("projeto de exemplo tem ambiente")
+        .0;
+    let (id_rec, id_obj) = projeto
+        .transacao("Inserir bloco isolado", |tx| {
+            let id_rec = tx.inserir(Recurso {
+                nome_original: "isolado.glb".to_owned(),
+                extensao: "glb".to_owned(),
+                hash: "e".repeat(64),
+            });
+            let id_obj = tx.inserir(ObjetoMalha {
+                nome: "Isolado".to_owned(),
+                recurso: id_rec,
+                posicao: Transformacao::identidade(),
+                ambiente,
+                etiquetas: Vec::new(),
+                dicas: None,
+                mm_por_unidade: None,
+                partes_ocultas: Vec::new(),
+                impressoes_das_partes: Vec::new(),
+                quarentena: None,
+                partes_em_quarentena: Vec::new(),
+                impressoes_das_partes_em_quarentena: Vec::new(),
+                liberado_pela_pessoa: false,
+                recurso_original: None,
+                laudo: None,
+            });
+            Ok((id_rec, id_obj))
+        })
+        .expect("transação")
+        .0;
+
+    let mut sessao = Sessao::com_projeto(projeto);
+    sessao.registrar_cena_importada(ChaveCena::nova(id_rec, None), cena_sintetica(1_000, None));
+    let com_bloco = peso_do_projeto(&sessao).total_triangulos;
+
+    sessao
+        .por_em_quarentena(id_obj, vec!["B16".to_owned()])
+        .expect("quarentena");
+
+    // Sem cena montada (caminho do cache frio): o bloco inteiro em quarentena não é desenhado,
+    // então seus 1000 triângulos saem do peso.
+    let antes = peso_do_projeto(&sessao);
+    assert!(antes.blocos[0].em_quarentena);
+    assert_eq!(com_bloco - antes.total_triangulos, 1_000);
+
+    // O peso bate com o que a cena desenha, e montar a cena não muda o número.
+    let desenhados: u64 = sessao
+        .cena()
+        .objetos
+        .iter()
+        .map(|o| o.malha.triangulos.len() as u64)
+        .sum();
+    assert_eq!(desenhados, antes.total_triangulos);
+    assert_eq!(
+        peso_do_projeto(&sessao).total_triangulos,
+        antes.total_triangulos
+    );
+}

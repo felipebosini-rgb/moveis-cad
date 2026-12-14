@@ -11,6 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../app/build_icone.rs"]
+mod build_icone;
+
 /// Um ZIP sem entradas: só o registro do fim do diretório central (22 bytes).
 const ZIP_VAZIO: [u8; 22] = [
     0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -39,6 +42,41 @@ fn main() {
     }
 
     embutir_manifesto();
+    embutir_icone();
+}
+
+/// Ícone da marca: o mesmo do programa (`crates/app/icones/marca`).
+fn caminho_icone() -> PathBuf {
+    PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR definido pelo cargo"),
+    )
+    .join("..")
+    .join("app")
+    .join("icones")
+    .join("marca")
+    .join("axiordos-arq.ico")
+}
+
+/// Embute o ícone da marca como ícone 0 do `.exe` (só no Windows). MSVC: o `.res` gerado pelo
+/// `build_icone` entra direto no link. GNU: a linha `1 ICON` vai no mesmo `.rc` do manifesto
+/// (ver `embutir_com_windres`), e nada é feito aqui.
+fn embutir_icone() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let ico = caminho_icone();
+    println!("cargo:rerun-if-changed={}", ico.display());
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
+    let dados = std::fs::read(&ico)
+        .unwrap_or_else(|e| panic!("não foi possível ler o ícone {}: {e}", ico.display()));
+    let res = build_icone::res_do_ico(&dados)
+        .unwrap_or_else(|e| panic!("ícone {} inválido: {e}", ico.display()));
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR definido pelo cargo"));
+    let res_arquivo = out_dir.join("icone.res");
+    std::fs::write(&res_arquivo, &res).expect("gravar icone.res em OUT_DIR");
+    println!("cargo:rustc-link-arg-bins={}", res_arquivo.display());
 }
 
 /// Embute `windows/instalador.manifest` no executável do Windows, conforme o toolchain.
@@ -84,7 +122,9 @@ fn embutir_com_windres(manifesto: &Path) {
     let objeto = out_dir.join("manifesto.o");
     // O caminho entra entre aspas no .rc; o windres lê barras `/` sem escape.
     let caminho = manifesto.to_string_lossy().replace('\\', "/");
-    if let Err(e) = std::fs::write(&rc, format!("1 24 \"{caminho}\"\n")) {
+    // O ícone (`1 ICON`) vai no mesmo .rc: o windres lê o .ico direto, sem o `.res` do MSVC.
+    let ico = caminho_icone().to_string_lossy().replace('\\', "/");
+    if let Err(e) = std::fs::write(&rc, format!("1 24 \"{caminho}\"\n1 ICON \"{ico}\"\n")) {
         println!(
             "cargo:warning=não foi possível gravar {}: {e}",
             rc.display()

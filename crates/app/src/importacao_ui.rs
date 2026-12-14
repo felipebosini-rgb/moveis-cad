@@ -983,7 +983,7 @@ pub fn abrir_para_troca(
     e.projeto.sessao.definir_mensagem(
         "Escolha o novo arquivo 3D para substituir o bloco mantendo posição, nome e ambiente.",
     );
-    app.invoke_importar();
+    app.invoke_trazer_arquivo();
 }
 
 #[cfg(test)]

@@ -115,6 +115,7 @@ component RotuloSobreAVista inherits Rectangle {
 
 export component Janela inherits Window {
     title: root.titulo-janela;
+    icon: @image-url("../icones/marca/axiordos-arq-256.png");
     preferred-width: 1440px;
     preferred-height: 900px;
     min-width: 1360px;
@@ -355,8 +356,7 @@ export component Janela inherits Window {
     callback fusivel-ignorar();
     callback escolher-aba(int);
     callback alternar-divisao();
-    callback importar();
-    callback importar-planta();
+    callback trazer-arquivo();
     callback cancelar-importacao();
     callback cancelar-abertura();
     callback pular-modelo-abertura();
@@ -519,16 +519,9 @@ export component Janela inherits Window {
                         }
                         SeparadorMenu {}
                         ItemMenu {
-                            texto: root.leitor-skp-presente
-                                ? "Importar modelo 3D… (glTF, OBJ, Collada, 3DS, SKP)"
-                                : "Importar modelo 3D… (glTF, OBJ, Collada, 3DS)";
+                            texto: "Trazer arquivo para este projeto…";
                             habilitado: !root.somente-leitura && !root.importando;
-                            ativado => { root.importar(); }
-                        }
-                        ItemMenu {
-                            texto: "Importar planta (DWG/DXF)…";
-                            habilitado: !root.somente-leitura && !root.importando;
-                            ativado => { root.importar-planta(); }
+                            ativado => { root.trazer-arquivo(); }
                         }
                         SeparadorMenu {}
                         ItemMenu {

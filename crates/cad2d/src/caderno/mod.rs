@@ -1698,6 +1698,55 @@ fn vistas_das_pranchas(
     mapa
 }
 
+/// B8: o que a regeneração tira, com o nome de cada item: as pranchas do caderno que não mudaram e
+/// as vistas delas que nenhuma prancha preservada mostra e que não têm desenho livre. É o mesmo
+/// critério de [`aplicar_com_registro`], calculado antes da transação.
+#[allow(clippy::type_complexity)]
+fn ids_que_saem(
+    projeto: &Projeto,
+) -> (
+    Vec<(String, Id<Prancha>)>,
+    Vec<(String, Id<DefinicaoDeVista>)>,
+) {
+    let vista = projeto.vista();
+    let vistas_por_prancha = vistas_das_pranchas(vista);
+    let mut pranchas = Vec::new();
+    let mut preservadas: std::collections::HashSet<Id<DefinicaoDeVista>> =
+        std::collections::HashSet::new();
+    for (id, _num, automatica, mudou) in classificar_pranchas(vista) {
+        if automatica && !mudou {
+            if let Some(p) = projeto.pranchas().obter(id) {
+                pranchas.push((p.nome.clone(), id));
+            }
+        } else {
+            preservadas.extend(vistas_por_prancha.get(&id).into_iter().flatten().copied());
+        }
+    }
+    let com_desenho_proprio: std::collections::HashSet<Id<DefinicaoDeVista>> = vista
+        .desenhos()
+        .iter()
+        .filter_map(|(_, des)| match des.dono {
+            modelo::DonoDesenho::Vista { vista } => Some(vista),
+            _ => None,
+        })
+        .collect();
+    let mut vistas: Vec<(String, Id<DefinicaoDeVista>)> = Vec::new();
+    for (_, id_pr) in &pranchas {
+        for &v in vistas_por_prancha.get(id_pr).into_iter().flatten() {
+            if preservadas.contains(&v) || com_desenho_proprio.contains(&v) {
+                continue;
+            }
+            if vistas.iter().any(|(_, x)| *x == v) {
+                continue;
+            }
+            if let Some(def) = projeto.vistas().obter(v) {
+                vistas.push((def.nome.clone(), v));
+            }
+        }
+    }
+    (pranchas, vistas)
+}
+
 /// Classifica as pranchas para a regeneração: `(id, número, é do caderno, foi mudada)`. Mudada é
 /// a prancha do caderno cuja impressão digital não confere (ou que não tem uma), ou que mostra
 /// uma vista com desenho livre.
@@ -1817,7 +1866,23 @@ pub fn aplicar_com_registro(
     // A1: cada janela enquadra a própria vista. As vistas são medidas antes da transação, numa
     // cópia do projeto com as vistas planejadas (com ids escolhidos aqui), para saber a caixa do
     // desenho de cada uma e a escala que a faz caber na célula da prancha.
-    let ids_vistas: Vec<Id<DefinicaoDeVista>> = plano.vistas.iter().map(|_| Id::novo()).collect();
+    // B8: a vista planejada com o nome de uma vista automática que sai na regeneração herda o id
+    // dela, para o id não mudar a cada geração.
+    let (pranchas_que_saem, vistas_que_saem) = ids_que_saem(projeto);
+    let mut vistas_livres = vistas_que_saem;
+    let ids_vistas: Vec<Id<DefinicaoDeVista>> = plano
+        .vistas
+        .iter()
+        .map(|vp| {
+            match vistas_livres
+                .iter()
+                .position(|(nome, _)| *nome == vp.definicao.nome)
+            {
+                Some(i) => vistas_livres.remove(i).1,
+                None => Id::novo(),
+            }
+        })
+        .collect();
     let caixas = caixas_das_vistas_planejadas(projeto, plano, &ids_vistas);
     let mut enquadramentos: Vec<Option<((f64, f64), u32)>> = vec![None; plano.vistas.len()];
     for pp in &plano.pranchas {
@@ -1834,6 +1899,7 @@ pub fn aplicar_com_registro(
         }
     }
 
+    let mut pranchas_livres = pranchas_que_saem;
     let (res, registro) = projeto.transacao("Gerar caderno de arquitetura", |tx| {
         // A2/A3: prancha gerada só é substituída se continua como o caderno a deixou. Prancha
         // com conteúdo mudado (anotação, linha, carimbo) ou com vista anotada (desenho livre) vira
@@ -1928,7 +1994,19 @@ pub fn aplicar_com_registro(
                 carimbo: pp.carimbo.clone(),
                 tabela_de_penas: None,
             };
-            let id_pr = tx.criar_prancha(prancha)?;
+            // B8: a prancha automática de mesmo nome que saiu leva o seu id.
+            let id_pr = match pranchas_livres
+                .iter()
+                .position(|(nome, _)| *nome == pp.nome)
+            {
+                Some(i) => {
+                    let (_, id) = pranchas_livres.remove(i);
+                    tx.inserir_com_id(id, prancha)?;
+                    tx.garantir_desenho_da_prancha(id)?;
+                    id
+                }
+                None => tx.criar_prancha(prancha)?,
+            };
             let id_des = tx.garantir_desenho_da_prancha(id_pr)?;
 
             let celulas = celulas_da_prancha(pp);

@@ -13,10 +13,11 @@ use cad2d::vistas::{
     Escopo, Olhar, ParametrosVista, gerar_cobertura, gerar_corte, gerar_elevacao, gerar_planta,
 };
 use modelo::{
-    Agua, ApoioDoPonto, CaminhoDaEscada, Cobertura, DetalheDaEsquadria, Documento2D, DonoDesenho,
-    Escada, Fase, Forma2D, Laje, Nivel, PontoPlanta, Projeto, TipoAbertura, TipoDeEscada,
-    TipoDeFolha, TipoDePonto, Vetor3D,
+    Agua, ApoioDoPonto, CaminhoDaEscada, Cobertura, DefinicaoDeVista, DetalheDaEsquadria,
+    Documento2D, DonoDesenho, Escada, Fase, Forma2D, Id, Laje, Nivel, PontoPlanta, Prancha,
+    Projeto, TipoAbertura, TipoDeEscada, TipoDeFolha, TipoDePonto, Vetor3D,
 };
+use std::collections::BTreeSet;
 
 /// Caixa `[xmin, ymin, xmax, ymax]` (mm do modelo) das linhas e polilinhas de um documento.
 fn caixa_do_documento(doc: &Documento2D) -> Option<[f64; 4]> {
@@ -813,13 +814,23 @@ fn b6_rotulo_do_comodo_so_troca_ponto_dos_numeros() {
 #[test]
 fn b4_ponto_sem_altura_nao_vai_a_1100_na_elevacao() {
     let mut casa = casa_d7::montar_casa_d7();
+    // Uma parede do térreo que ainda não tem ponto (os pontos da casa de teste não entram no caso).
+    let com_ponto: std::collections::HashSet<modelo::Id<modelo::Parede>> = casa
+        .projeto
+        .pontos()
+        .iter()
+        .filter_map(|(_, p)| match p.apoio {
+            ApoioDoPonto::Parede { parede, .. } => Some(parede),
+            _ => None,
+        })
+        .collect();
     let parede = casa
         .projeto
         .paredes()
         .iter()
-        .find(|(_, p)| p.altura == 3000.0)
+        .find(|(id, p)| p.altura == 3000.0 && !com_ponto.contains(id))
         .map(|(id, _)| id)
-        .expect("a casa tem parede do térreo");
+        .expect("a casa tem parede do térreo sem ponto");
     casa.projeto
         .transacao("pontos com e sem altura", |tx| {
             let apoio = |posicao: f64| ApoioDoPonto::Parede {
@@ -1199,5 +1210,33 @@ fn b5_caimento_aparece_sem_arredondar() {
     assert!(
         textos.iter().any(|t| t == "i = 8,33%"),
         "o caimento deve sair como foi dado: {textos:?}"
+    );
+}
+
+/// B8: regenerar o caderno mantém os ids das pranchas e das vistas automáticas. Antes, cada geração
+/// criava ids novos, e as janelas que o usuário já tinha apontavam para vistas que sumiam.
+#[test]
+fn b8_ids_das_pranchas_e_vistas_automaticas_ficam_estaveis() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    aplicar(&mut casa.projeto, &plano).expect("primeira geração");
+    let ids_pranchas =
+        |p: &Projeto| -> BTreeSet<Id<Prancha>> { p.pranchas().iter().map(|(id, _)| id).collect() };
+    let ids_vistas = |p: &Projeto| -> BTreeSet<Id<DefinicaoDeVista>> {
+        p.vistas().iter().map(|(id, _)| id).collect()
+    };
+    let (pranchas1, vistas1) = (ids_pranchas(&casa.projeto), ids_vistas(&casa.projeto));
+    assert!(!pranchas1.is_empty() && !vistas1.is_empty());
+    let plano2 = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    aplicar(&mut casa.projeto, &plano2).expect("segunda geração");
+    assert_eq!(
+        ids_pranchas(&casa.projeto),
+        pranchas1,
+        "as pranchas automáticas devem manter o id"
+    );
+    assert_eq!(
+        ids_vistas(&casa.projeto),
+        vistas1,
+        "as vistas automáticas devem manter o id"
     );
 }

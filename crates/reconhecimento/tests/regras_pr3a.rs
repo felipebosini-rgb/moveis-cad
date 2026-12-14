@@ -731,3 +731,30 @@ fn m5_parede_curva_so_em_camada_parede() {
         &PerfilDeReconhecimento::padrao()
     )));
 }
+
+/// Parede vertical (faces em x±e/2) de y0 a y1 no eixo x.
+fn parede_v(d: &mut Documento2D, x: f64, y0: f64, y1: f64, e: f64) {
+    d.modelo
+        .push(linha("ALVENARIA", x + e / 2.0, y0, x + e / 2.0, y1));
+    d.modelo
+        .push(linha("ALVENARIA", x - e / 2.0, y0, x - e / 2.0, y1));
+}
+
+/// M6 (guarda de desempenho e de resultado): uma grade de 5 por 5 cômodos vira 25 cômodos, cada
+/// um com a área do vão entre as faces. Os passos quadráticos viraram grade e mapa de vértices, e
+/// o resultado tem de ficar igual.
+#[test]
+fn m6_grade_de_comodos_da_25_comodos_com_a_area_certa() {
+    let mut d = doc(4);
+    let e = 150.0;
+    for k in 0..=5 {
+        let v = k as f64 * 2000.0;
+        parede_h(&mut d, 0.0, 10_000.0, v, e);
+        parede_v(&mut d, v, 0.0, 10_000.0, e);
+    }
+    let prop = reconhecer(&d, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.comodos.len(), 25);
+    for c in &prop.comodos {
+        assert!((c.area_m2 - 1.85 * 1.85).abs() < 0.01, "área {}", c.area_m2);
+    }
+}

@@ -1,12 +1,13 @@
 //! Reconhecimento de cômodos (ciclos mínimos do grafo planar de paredes) e níveis
 //! (regras COM-01 a COM-05).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use modelo::PontoPlanta;
 
 use crate::aberturas::parse_dimensao_abertura;
 use crate::comparador::area_poligono;
+use crate::indice::{Caixa2D, GradeEspacial};
 use crate::normalizacao::sem_acento_maiusculo;
 use crate::paredes::distancia_ponto_segmento;
 use crate::perfil::PerfilDeReconhecimento;
@@ -287,6 +288,16 @@ fn extrair_faces_internas(paredes: &[ParedeProposta]) -> Vec<FaceInterna> {
         divisoes[i].push(len);
     }
 
+    // Índice espacial das paredes: só as paredes com caixa perto são comparadas (M6).
+    let mut grade = GradeEspacial::nova(1000.0);
+    for (i, p) in paredes.iter().enumerate() {
+        grade.inserir(
+            i,
+            Caixa2D::de_segmento(p.inicio.x, p.inicio.y, p.fim.x, p.fim.y),
+        );
+    }
+    let mut candidatas = Vec::new();
+
     for i in 0..n {
         let ai = paredes[i].inicio;
         let bi = paredes[i].fim;
@@ -297,7 +308,14 @@ fn extrair_faces_internas(paredes: &[ParedeProposta]) -> Vec<FaceInterna> {
         let uix = (bi.x - ai.x) / len_i;
         let uiy = (bi.y - ai.y) / len_i;
 
-        for j in (i + 1)..n {
+        grade.consultar(
+            Caixa2D::de_segmento(ai.x, ai.y, bi.x, bi.y).expandir(TOL_VERTICE_MM),
+            &mut candidatas,
+        );
+        for &j in &candidatas {
+            if j <= i {
+                continue;
+            }
             let aj = paredes[j].inicio;
             let bj = paredes[j].fim;
             let len_j = (bj.x - aj.x).hypot(bj.y - aj.y);
@@ -327,20 +345,48 @@ fn extrair_faces_internas(paredes: &[ParedeProposta]) -> Vec<FaceInterna> {
         }
     }
 
-    // 2. Cria vértices únicos (mesclando dentro de TOL_VERTICE_MM) e arestas elementares
+    // 2. Cria vértices únicos (mesclando dentro de TOL_VERTICE_MM) e arestas elementares. Um
+    // vértice é reaproveitado pelo primeiro criado dentro da tolerância; a busca vai só às células
+    // vizinhas de um mapa por célula de TOL_VERTICE_MM (M6).
     let mut vertices: Vec<PontoPlanta> = Vec::new();
+    let mut celulas_vertice: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let celula = |p: PontoPlanta| {
+        (
+            (p.x / TOL_VERTICE_MM).floor() as i64,
+            (p.y / TOL_VERTICE_MM).floor() as i64,
+        )
+    };
     let mut obter_vertice = |p: PontoPlanta| -> usize {
-        for (idx, v) in vertices.iter().enumerate() {
-            if (v.x - p.x).hypot(v.y - p.y) <= TOL_VERTICE_MM {
-                return idx;
+        let (cx, cy) = celula(p);
+        let mut melhor: Option<usize> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for &idx in celulas_vertice
+                    .get(&(cx + dx, cy + dy))
+                    .into_iter()
+                    .flatten()
+                {
+                    let v = vertices[idx];
+                    if (v.x - p.x).hypot(v.y - p.y) <= TOL_VERTICE_MM
+                        && melhor.is_none_or(|m| idx < m)
+                    {
+                        melhor = Some(idx);
+                    }
+                }
             }
+        }
+        if let Some(idx) = melhor {
+            return idx;
         }
         let idx = vertices.len();
         vertices.push(p);
+        celulas_vertice.entry((cx, cy)).or_default().push(idx);
         idx
     };
 
     let mut arestas_raw: Vec<(usize, usize, f64, usize)> = Vec::new();
+    // Pares de vértices já ligados por uma aresta (sem laço sobre as arestas).
+    let mut pares_ligados: HashSet<(usize, usize)> = HashSet::new();
     for i in 0..n {
         let ai = paredes[i].inicio;
         let bi = paredes[i].fim;
@@ -365,35 +411,38 @@ fn extrair_faces_internas(paredes: &[ParedeProposta]) -> Vec<FaceInterna> {
             let v = obter_vertice(p2);
             if u != v {
                 // Evita aresta duplicada entre os mesmos vértices
-                let ja_existe = arestas_raw
-                    .iter()
-                    .any(|&(a, b, _, _)| (a == u && b == v) || (a == v && b == u));
-                if !ja_existe {
+                if pares_ligados.insert((u.min(v), u.max(v))) {
                     arestas_raw.push((u, v, paredes[i].espessura, i));
                 }
             }
         }
     }
 
-    // 3. Remove arestas pendentes (vértices de grau 1) iterativamente
+    // 3. Remove arestas pendentes (vértices de grau <= 1) até não sobrar nenhuma. O resultado é o
+    // mesmo de remover em laços sucessivos: só cai com uma fila e as incidências (M6).
+    let mut grau = vec![0usize; vertices.len()];
+    let mut incidencia: Vec<Vec<usize>> = vec![Vec::new(); vertices.len()];
+    for (idx, &(u, v, _, _)) in arestas_raw.iter().enumerate() {
+        grau[u] += 1;
+        grau[v] += 1;
+        incidencia[u].push(idx);
+        incidencia[v].push(idx);
+    }
     let mut ativas = vec![true; arestas_raw.len()];
-    loop {
-        let mut grau = vec![0usize; vertices.len()];
-        for (idx, &(u, v, _, _)) in arestas_raw.iter().enumerate() {
-            if ativas[idx] {
-                grau[u] += 1;
-                grau[v] += 1;
+    let mut pilha: Vec<usize> = (0..vertices.len()).filter(|&v| grau[v] <= 1).collect();
+    while let Some(v) = pilha.pop() {
+        for &e in &incidencia[v] {
+            if !ativas[e] {
+                continue;
             }
-        }
-        let mut removeu = false;
-        for (idx, &(u, v, _, _)) in arestas_raw.iter().enumerate() {
-            if ativas[idx] && (grau[u] <= 1 || grau[v] <= 1) {
-                ativas[idx] = false;
-                removeu = true;
+            ativas[e] = false;
+            let (a, b, _, _) = arestas_raw[e];
+            grau[a] = grau[a].saturating_sub(1);
+            grau[b] = grau[b].saturating_sub(1);
+            let outro = if a == v { b } else { a };
+            if grau[outro] <= 1 {
+                pilha.push(outro);
             }
-        }
-        if !removeu {
-            break;
         }
     }
 

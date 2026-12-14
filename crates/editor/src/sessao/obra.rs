@@ -14,6 +14,9 @@ use modelo::{
 
 use super::Sessao;
 
+/// Diferença máxima, em mm, para dois pés-direitos serem tidos como iguais (N2).
+const TOLERANCIA_MM: f64 = 1e-6;
+
 /// Dados de um nível digitados na tela (nome, cota do piso acabado e pé-direito, em mm).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DadosDeNivel {
@@ -158,6 +161,8 @@ impl Sessao {
             nivel,
             &[ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_PE_DIREITO],
         );
+        // N2: o pé-direito salvo vale também para os ambientes do nível que ainda levam a marca.
+        let (_, ambientes_marcados) = self.marcas_a_confirmar_do_nivel(nivel);
         self.aplicar_no_projeto(|projeto| {
             projeto.transacao("Editar nível", |tx| {
                 tx.alterar(nivel, |n| {
@@ -166,6 +171,12 @@ impl Sessao {
                     n.pe_direito = dados.pe_direito;
                     n.etiquetas.retain(|id| !marcas.contains(id));
                 })?;
+                for (ambiente, marcas_pd) in &ambientes_marcados {
+                    tx.alterar(*ambiente, |a| {
+                        a.pe_direito = dados.pe_direito;
+                        a.etiquetas.retain(|id| !marcas_pd.contains(id));
+                    })?;
+                }
                 limpar_marca_de_nivel_das_escadas(tx)
             })
         })?;
@@ -179,9 +190,40 @@ impl Sessao {
         if !self.projeto.niveis().contem(nivel) {
             return Err("Esse nível não existe mais.".into());
         }
-        let (marcas_do_nivel, ambientes) = self.marcas_a_confirmar_do_nivel(nivel);
+        let (marcas_do_nivel, ambientes_marcados) = self.marcas_a_confirmar_do_nivel(nivel);
+        // N2: o ambiente só é confirmado com o pé-direito do nível. Com outro valor, a marca dele
+        // fica e a mensagem diz por quê.
+        let pe_do_nivel = self
+            .projeto
+            .niveis()
+            .obter(nivel)
+            .map_or(0.0, |n| n.pe_direito);
+        let (ambientes, presos): (Vec<_>, Vec<_>) =
+            ambientes_marcados.into_iter().partition(|(id, _)| {
+                self.projeto
+                    .ambientes()
+                    .obter(*id)
+                    .is_some_and(|a| (a.pe_direito - pe_do_nivel).abs() < TOLERANCIA_MM)
+            });
+        let avisos: Vec<String> = presos
+            .iter()
+            .filter_map(|(id, _)| self.projeto.ambientes().obter(*id))
+            .map(|a| {
+                format!(
+                    "O ambiente \"{}\" está com pé-direito de {} mm, diferente do nível ({} mm): não foi confirmado. Salve o nível com {} mm para confirmá-lo.",
+                    a.nome,
+                    formatar_mm(a.pe_direito),
+                    formatar_mm(pe_do_nivel),
+                    formatar_mm(a.pe_direito)
+                )
+            })
+            .collect();
         if marcas_do_nivel.is_empty() && ambientes.is_empty() {
-            self.mensagem = "Nada a confirmar neste nível.".into();
+            self.mensagem = if avisos.is_empty() {
+                "Nada a confirmar neste nível.".into()
+            } else {
+                avisos.join(" ")
+            };
             return Ok(());
         }
         self.aplicar_no_projeto(|projeto| {
@@ -197,7 +239,12 @@ impl Sessao {
                 limpar_marca_de_nivel_das_escadas(tx)
             })
         })?;
-        self.mensagem = "Valor confirmado.".into();
+        let mut mensagem = "Valor confirmado.".to_owned();
+        for aviso in avisos {
+            mensagem.push(' ');
+            mensagem.push_str(&aviso);
+        }
+        self.mensagem = mensagem;
         Ok(())
     }
 
@@ -1012,6 +1059,80 @@ mod testes {
             ETIQUETA_A_DEFINIR_NIVEL
         ));
         assert!(cad2d::caderno::pendencias(p).is_empty());
+    }
+
+    /// N2: "Salvar nível" com pé-direito novo passa o valor ao ambiente que ainda leva a marca e
+    /// tira a marca dele, na mesma transação.
+    #[test]
+    fn salvar_nivel_passa_o_pe_direito_ao_ambiente_marcado() {
+        let (mut sessao, nivel, ambiente) = sessao_com_nivel_a_definir();
+        let dados = DadosDeNivel {
+            nome: "Pavimento 1".into(),
+            elevacao: 3060.0,
+            pe_direito: 2650.0,
+        };
+        sessao.editar_nivel(nivel, dados).unwrap();
+        let p = sessao.projeto();
+        let a = p.ambientes().obter(ambiente).unwrap();
+        assert_eq!(a.pe_direito, 2650.0, "o ambiente segue o pé-direito salvo");
+        assert!(!p.campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO));
+        // Confirmar agora não tem mais o que fazer: o botão some.
+        assert!(!sessao.nivel_tem_valor_a_definir(nivel));
+        // Um passo de desfazer volta o pé-direito do ambiente e a marca dele.
+        sessao.desfazer().expect("há o que desfazer");
+        let p = sessao.projeto();
+        let a = p.ambientes().obter(ambiente).unwrap();
+        assert_eq!(a.pe_direito, 2800.0);
+        assert!(p.campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO));
+    }
+
+    /// N2: o ambiente com pé-direito diferente do nível não é confirmado; a mensagem diz por quê.
+    #[test]
+    fn confirmar_nao_confirma_ambiente_com_pe_direito_diferente_do_nivel() {
+        let mut projeto = Projeto::novo("Obra");
+        let mut ids = None;
+        projeto
+            .transacao("ambiente de outro pé-direito", |tx| {
+                let pd = tx.inserir(Etiqueta {
+                    nome: ETIQUETA_A_DEFINIR_PE_DIREITO.into(),
+                    cor: [230, 126, 34],
+                    visivel: false,
+                });
+                let nivel = tx.inserir(Nivel {
+                    nome: "Pavimento 1".into(),
+                    elevacao: 2800.0,
+                    pe_direito: 2650.0,
+                    ordem: 1,
+                    etiquetas: Vec::new(),
+                });
+                let ambiente = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    nivel: Some(nivel),
+                    etiquetas: vec![pd],
+                    codigo: 0,
+                });
+                ids = Some((nivel, ambiente));
+                Ok(())
+            })
+            .unwrap();
+        let (nivel, ambiente) = ids.unwrap();
+        let mut sessao = Sessao::com_projeto(projeto);
+        sessao.confirmar_valores_do_nivel(nivel).unwrap();
+        let p = sessao.projeto();
+        let a = p.ambientes().obter(ambiente).unwrap();
+        assert_eq!(a.pe_direito, 2800.0, "a confirmação não muda o valor");
+        assert!(
+            p.campo_a_definir(&a.etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO),
+            "o ambiente não pode sair confirmado com outro pé-direito"
+        );
+        assert!(sessao.nivel_tem_valor_a_definir(nivel));
+        let mensagem = sessao.mensagem();
+        assert!(
+            mensagem.contains("Sala") && mensagem.contains("2800") && mensagem.contains("2650"),
+            "a mensagem deve dizer o motivo: {mensagem}"
+        );
     }
 
     #[test]

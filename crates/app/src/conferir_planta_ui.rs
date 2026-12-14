@@ -8,6 +8,8 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -27,12 +29,76 @@ pub const TIQUE: Duration = Duration::from_millis(100);
 #[derive(Default)]
 pub struct EstadoPlantaDwg {
     leitura: Option<(String, Receiver<Result<Documento2D, String>>)>,
+    /// Reconhecimento (ou troca de classe de camada) rodando numa thread de trabalho (I4).
+    trabalho: Option<Trabalho>,
     tela: Option<TelaPlantaAberta>,
 }
 
 impl EstadoPlantaDwg {
     pub fn ocupado(&self) -> bool {
-        self.leitura.is_some() || self.tela.is_some()
+        self.leitura.is_some() || self.trabalho.is_some() || self.tela.is_some()
+    }
+
+    /// Nome do arquivo e o que está sendo feito, enquanto a tela espera uma thread de trabalho.
+    fn em_andamento(&self) -> Option<(String, &'static str)> {
+        if let Some((nome, _)) = self.leitura.as_ref() {
+            return Some((nome.clone(), "Lendo"));
+        }
+        self.trabalho
+            .as_ref()
+            .map(|t| (t.nome.clone(), t.descricao))
+    }
+}
+
+/// Resultado de uma thread de trabalho da tela: a conferência nova ou a já alterada.
+type ResultadoTrabalho = Result<EstadoConferenciaPlanta, String>;
+
+/// O que fazer com o resultado do trabalho quando ele chegar.
+enum Destino {
+    /// Abre a tela com a conferência recém-criada do arquivo `nome_arquivo`.
+    Nova { nome_arquivo: String },
+    /// Substitui a conferência da tela aberta (troca de classe de camada).
+    Reclassificada,
+}
+
+/// Uma conta pesada (reconhecimento ou reprocessamento) fora da thread da interface. Cancelar
+/// (ou soltar o estado, ao trocar ou fechar o projeto) marca `cancelado`: o resultado é descartado.
+struct Trabalho {
+    nome: String,
+    descricao: &'static str,
+    destino: Destino,
+    rx: Receiver<ResultadoTrabalho>,
+    cancelado: Arc<AtomicBool>,
+}
+
+impl Drop for Trabalho {
+    fn drop(&mut self) {
+        self.cancelado.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Roda `conta` numa thread de trabalho. Um pânico vira mensagem (o `protegido` vale na thread).
+fn iniciar_trabalho(
+    nome: String,
+    descricao: &'static str,
+    destino: Destino,
+    conta: impl FnOnce() -> ResultadoTrabalho + Send + 'static,
+) -> Trabalho {
+    let (tx, rx) = mpsc::channel();
+    let cancelado = Arc::new(AtomicBool::new(false));
+    let marca = Arc::clone(&cancelado);
+    std::thread::spawn(move || {
+        let resultado = protegido(conta).and_then(|r| r);
+        if !marca.load(Ordering::Relaxed) {
+            let _ = tx.send(resultado);
+        }
+    });
+    Trabalho {
+        nome,
+        descricao,
+        destino,
+        rx,
+        cancelado,
     }
 }
 
@@ -78,9 +144,11 @@ fn ler_documento_planta(caminho: &Path) -> Result<Documento2D, String> {
     }
 }
 
-/// Chamado periodicamente pelo timer da janela para verificar se a leitura em segundo plano acabou.
+/// Chamado periodicamente pelo timer da janela para verificar se a leitura e o reconhecimento em
+/// segundo plano acabaram. A leitura do arquivo termina em `leitura`; o reconhecimento dela roda em
+/// seguida numa thread de trabalho (I4), para a janela não travar.
 pub fn tique(app: &Janela, e: &mut Estado) {
-    let resultado = match e.planta_dwg.leitura.as_ref() {
+    let leitura_pronta = match e.planta_dwg.leitura.as_ref() {
         Some((_, rx)) => match rx.try_recv() {
             Ok(r) => Some(r),
             Err(TryRecvError::Empty) => None,
@@ -90,36 +158,72 @@ pub fn tique(app: &Janela, e: &mut Estado) {
         },
         None => None,
     };
-
-    let Some(res) = resultado else {
-        return;
-    };
-    let Some((nome_arquivo, _)) = e.planta_dwg.leitura.take() else {
-        return;
-    };
-
-    match res {
-        Ok(doc) => {
-            let perfil = reconhecimento_disco::carregar_perfil_padrao_usuario();
-            let nome_amb = Path::new(&nome_arquivo)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("Planta importada")
-                .to_string();
-            match protegido(|| EstadoConferenciaPlanta::novo(doc, perfil, nome_amb)) {
-                Ok(conferencia) => {
-                    e.planta_dwg.tela = Some(TelaPlantaAberta {
-                        nome_arquivo,
-                        conferencia,
-                        mensagem: String::new(),
-                        aguardando_confirmacao_duvidas: false,
-                    });
-                }
-                Err(erro) => e.faixa = erro,
+    if let Some(res) = leitura_pronta {
+        let Some((nome_arquivo, _)) = e.planta_dwg.leitura.take() else {
+            return;
+        };
+        match res {
+            Ok(doc) => {
+                let perfil = reconhecimento_disco::carregar_perfil_padrao_usuario();
+                let nome_amb = Path::new(&nome_arquivo)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Planta importada")
+                    .to_string();
+                e.planta_dwg.trabalho = Some(iniciar_trabalho(
+                    nome_arquivo.clone(),
+                    "Reconhecendo",
+                    Destino::Nova { nome_arquivo },
+                    move || Ok(EstadoConferenciaPlanta::novo(doc, perfil, nome_amb)),
+                ));
+            }
+            Err(erro) => {
+                e.faixa = erro;
             }
         }
-        Err(erro) => {
+        espelhar(app, e);
+        return;
+    }
+
+    let resultado = match e.planta_dwg.trabalho.as_ref() {
+        Some(t) => match t.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(
+                "o reconhecimento da planta foi interrompido".to_string(),
+            )),
+        },
+        None => None,
+    };
+    let Some(resultado) = resultado else {
+        return;
+    };
+    let Some(trabalho) = e.planta_dwg.trabalho.take() else {
+        return;
+    };
+    match (resultado, &trabalho.destino) {
+        (Ok(conferencia), Destino::Nova { nome_arquivo }) => {
+            e.planta_dwg.tela = Some(TelaPlantaAberta {
+                nome_arquivo: nome_arquivo.clone(),
+                conferencia,
+                mensagem: String::new(),
+                aguardando_confirmacao_duvidas: false,
+            });
+        }
+        (Ok(conferencia), Destino::Reclassificada) => {
+            if let Some(tela) = e.planta_dwg.tela.as_mut() {
+                tela.conferencia = conferencia;
+                tela.aguardando_confirmacao_duvidas = false;
+                tela.mensagem.clear();
+            }
+        }
+        (Err(erro), Destino::Nova { .. }) => {
             e.faixa = erro;
+        }
+        (Err(erro), Destino::Reclassificada) => {
+            if let Some(tela) = e.planta_dwg.tela.as_mut() {
+                tela.mensagem = erro;
+            }
         }
     }
     espelhar(app, e);
@@ -134,20 +238,23 @@ fn protegido<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
-/// Reclassifica uma camada do desenho e re-executa o reconhecimento.
+/// Reclassifica uma camada do desenho e re-executa o reconhecimento numa thread de trabalho (I4).
+/// Trabalha numa cópia: se o reconhecimento falhar, a tela segue com o estado anterior.
 pub fn alterar_classe_camada(app: &Janela, e: &mut Estado, camada: &str, classe_indice: i32) {
-    if let Some(tela) = e.planta_dwg.tela.as_mut() {
+    if let Some(tela) = e.planta_dwg.tela.as_ref() {
         let classe = indice_para_classe(classe_indice);
-        // Trabalha numa cópia: se o reconhecimento falhar, a tela segue com o estado anterior.
         let mut nova = tela.conferencia.clone();
-        match protegido(|| nova.alterar_classe_camada(camada, classe)) {
-            Ok(()) => {
-                tela.conferencia = nova;
-                tela.aguardando_confirmacao_duvidas = false;
-                tela.mensagem.clear();
-            }
-            Err(erro) => tela.mensagem = erro,
-        }
+        let camada = camada.to_string();
+        let nome = tela.nome_arquivo.clone();
+        e.planta_dwg.trabalho = Some(iniciar_trabalho(
+            nome,
+            "Reprocessando",
+            Destino::Reclassificada,
+            move || {
+                nova.alterar_classe_camada(&camada, classe);
+                Ok(nova)
+            },
+        ));
     }
     espelhar(app, e);
 }
@@ -270,6 +377,8 @@ pub fn aplicar(app: &Janela, e: &mut Estado) {
 /// Fecha a tela ou cancela a leitura em segundo plano sem alterar o projeto.
 pub fn cancelar(app: &Janela, e: &mut Estado) {
     e.planta_dwg.leitura = None;
+    // Soltar o trabalho marca o cancelamento: o resultado que ainda chegar é descartado.
+    e.planta_dwg.trabalho = None;
     e.planta_dwg.tela = None;
     espelhar(app, e);
     redesenhar(app, e);
@@ -277,12 +386,12 @@ pub fn cancelar(app: &Janela, e: &mut Estado) {
 
 fn espelhar(app: &Janela, e: &Estado) {
     let ui = app.global::<ConferirPlantaUi>();
-    if let Some((nome, _)) = e.planta_dwg.leitura.as_ref() {
+    if let Some((nome, descricao)) = e.planta_dwg.em_andamento() {
         ui.set_aberta(true);
         ui.set_lendo(true);
-        ui.set_titulo(SharedString::from(format!("Lendo planta {nome}…")));
+        ui.set_titulo(SharedString::from(format!("{descricao} planta {nome}…")));
         ui.set_resumo(SharedString::from(
-            "Lendo geometria e executando reconhecimento determinístico…",
+            "Trabalho em segundo plano: o desenho continua respondendo. Cancelar descarta o resultado.",
         ));
         ui.set_avisos(SharedString::default());
         ui.set_mensagem(SharedString::default());
@@ -461,7 +570,62 @@ fn estado_para_indice(e: EstadoItem) -> i32 {
 
 #[cfg(test)]
 mod testes {
-    use super::protegido;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use super::{Destino, iniciar_trabalho, protegido};
+
+    fn esperar(t: &super::Trabalho) -> super::ResultadoTrabalho {
+        t.rx.recv_timeout(Duration::from_secs(10))
+            .expect("o trabalho devolve um resultado")
+    }
+
+    /// I4: o reconhecimento roda numa thread de trabalho e o resultado volta por canal, sem travar
+    /// quem chamou. Um erro da conta chega como erro.
+    #[test]
+    fn trabalho_entrega_o_erro_da_thread_pelo_canal() {
+        let t = iniciar_trabalho(
+            "planta".into(),
+            "Reconhecendo",
+            Destino::Reclassificada,
+            || Err("sem arquivo".to_string()),
+        );
+        assert_eq!(esperar(&t).err().as_deref(), Some("sem arquivo"));
+    }
+
+    /// I4: um pânico na thread de trabalho vira mensagem para a tela (o `protegido` vale lá também).
+    #[test]
+    fn trabalho_com_panico_vira_mensagem() {
+        let t = iniciar_trabalho(
+            "planta".into(),
+            "Reprocessando",
+            Destino::Reclassificada,
+            || panic!("ordem não total"),
+        );
+        let erro = esperar(&t).err().unwrap_or_default();
+        assert!(erro.contains("Falha interna"), "{erro}");
+    }
+
+    /// I4: soltar o trabalho (Cancelar, trocar ou fechar o projeto) marca o cancelamento, e a thread
+    /// não manda o resultado que ainda chegar.
+    #[test]
+    fn soltar_o_trabalho_marca_o_cancelamento() {
+        let (portao, aberto) = std::sync::mpsc::channel::<()>();
+        let t = iniciar_trabalho(
+            "planta".into(),
+            "Reconhecendo",
+            Destino::Reclassificada,
+            move || {
+                let _ = aberto.recv();
+                Err("tarde demais".to_string())
+            },
+        );
+        let cancelado = std::sync::Arc::clone(&t.cancelado);
+        assert!(!cancelado.load(Ordering::Relaxed));
+        drop(t);
+        assert!(cancelado.load(Ordering::Relaxed));
+        let _ = portao.send(());
+    }
 
     #[test]
     fn protegido_devolve_o_valor_ou_erro_no_lugar_do_panico() {

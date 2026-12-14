@@ -472,3 +472,51 @@ fn d6_m12_pavimento_casa_pelas_paredes_do_gabarito() {
         "paredes em outro lugar não casam"
     );
 }
+
+/// Escada de 16 degraus (linhas verticais, corrida horizontal) para os testes de pista (M8).
+fn escada_16_degraus(doc: &mut Documento2D, camada: &str) {
+    for k in 0..15 {
+        let x = 1000.0 + (k as f64) * 280.0;
+        add_linha(doc, camada, (x, 500.0), (x, 1700.0));
+    }
+}
+
+/// R8 (M8): uma parede que passa ao lado da escada, paralela à corrida, não é pista. Antes ela
+/// virava escada; a pista agora é texto ou linha de corte que cruza os degraus.
+#[test]
+fn d6_m8_parede_ao_lado_da_escada_nao_e_pista() {
+    let mut doc = doc_mm();
+    add_camada(&mut doc, "ESCADA");
+    add_camada(&mut doc, "ARQ-PAREDE");
+    escada_16_degraus(&mut doc, "ESCADA");
+    add_linha(&mut doc, "ARQ-PAREDE", (1000.0, 1100.0), (4920.0, 1100.0));
+
+    let prop = reconhecer(&doc, &PerfilDeReconhecimento::padrao());
+    assert!(prop.escadas.is_empty(), "parede não é pista de escada");
+}
+
+/// R8 (M8): linha de corte inclinada que cruza os degraus, na camada de escada, é pista.
+#[test]
+fn d6_m8_linha_de_corte_que_cruza_os_degraus_e_pista() {
+    let mut doc = doc_mm();
+    add_camada(&mut doc, "ESCADA");
+    escada_16_degraus(&mut doc, "ESCADA");
+    add_linha(&mut doc, "ESCADA", (2000.0, 300.0), (3000.0, 1900.0));
+
+    let prop = reconhecer(&doc, &PerfilDeReconhecimento::padrao());
+    assert_eq!(prop.escadas.len(), 1, "a linha de corte é a pista");
+}
+
+/// R8 (M8): a mesma linha de corte na camada de parede ou na camada ignorada não é pista.
+#[test]
+fn d6_m8_linha_de_corte_em_parede_ou_ignorada_nao_e_pista() {
+    for camada in ["ARQ-PAREDE", "HACH"] {
+        let mut doc = doc_mm();
+        add_camada(&mut doc, "ESCADA");
+        add_camada(&mut doc, camada);
+        escada_16_degraus(&mut doc, "ESCADA");
+        add_linha(&mut doc, camada, (2000.0, 300.0), (3000.0, 1900.0));
+        let prop = reconhecer(&doc, &PerfilDeReconhecimento::padrao());
+        assert!(prop.escadas.is_empty(), "camada {camada} não dá pista");
+    }
+}

@@ -1347,6 +1347,9 @@ pub struct ResultadoAplicacao {
     pub vistas_criadas: Vec<Id<DefinicaoDeVista>>,
     pub pranchas_criadas: Vec<Id<Prancha>>,
     pub pranchas_preservadas: Vec<Id<Prancha>>,
+    /// R12: as preservadas que vieram de uma geração anterior (sem impressão digital). Não dá para
+    /// saber se foram editadas, então ficam ao lado das novas; a tela avisa.
+    pub pranchas_de_versao_anterior: Vec<Id<Prancha>>,
     pub pendencias: Vec<Pendencia>,
 }
 
@@ -1945,6 +1948,19 @@ pub fn aplicar_com_registro(
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
     let centro_modelo = ((xmin + xmax) * 0.5, (ymin + ymax) * 0.5);
     let quadros_doc = gerar_quadros_arquitetura(projeto, (35.0, 270.0), 1.0);
+    // R12: pranchas do caderno sem impressão digital (versão anterior) que a regeneração mantém.
+    let de_versao_anterior: Vec<Id<Prancha>> = classificar_pranchas(projeto.vista())
+        .into_iter()
+        .filter(|(id, _, automatica, mudou)| {
+            *automatica
+                && *mudou
+                && projeto
+                    .pranchas()
+                    .obter(*id)
+                    .is_some_and(|p| !p.carimbo.campos.contains_key(CAMPO_ASSINATURA))
+        })
+        .map(|(id, ..)| id)
+        .collect();
 
     // A1: cada janela enquadra a própria vista. As vistas são medidas antes da transação, numa
     // cópia do projeto com as vistas planejadas (com ids escolhidos aqui), para saber a caixa do
@@ -2180,6 +2196,7 @@ pub fn aplicar_com_registro(
             vistas_criadas,
             pranchas_criadas,
             pranchas_preservadas,
+            pranchas_de_versao_anterior: de_versao_anterior,
             pendencias: plano.pendencias.clone(),
         },
         registro,

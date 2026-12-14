@@ -1005,6 +1005,35 @@ fn r10_quadro_mostra_material_e_ordena_pelo_codigo() {
     );
 }
 
+/// R12 (revisão do PR 130): prancha do caderno gerada antes da impressão digital (versão anterior)
+/// é mantida ao lado na regeneração, nada se perde, e o resultado diz quais são, para o aviso.
+#[test]
+fn r12_pranchas_de_versao_anterior_sao_mantidas_e_avisadas() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let primeira = gerar_e_aplicar(&mut casa.projeto, &OpcoesDoCaderno::default());
+    let antigas = primeira.pranchas_criadas.clone();
+    casa.projeto
+        .transacao("simular versão anterior", |tx| {
+            for &id in &antigas {
+                tx.alterar(id, |p: &mut Prancha| {
+                    p.carimbo.campos.remove("ASSINATURA_CADERNO");
+                })?;
+            }
+            Ok(())
+        })
+        .expect("simular");
+    let segunda = gerar_e_aplicar(&mut casa.projeto, &OpcoesDoCaderno::default());
+    for id in &antigas {
+        assert!(
+            casa.projeto.pranchas().contem(*id),
+            "a prancha antiga se perdeu"
+        );
+        assert!(segunda.pranchas_preservadas.contains(id));
+        assert!(segunda.pranchas_de_versao_anterior.contains(id));
+    }
+    assert_eq!(segunda.pranchas_de_versao_anterior.len(), antigas.len());
+}
+
 /// B6: o rótulo do cômodo troca ponto por vírgula só nos números. Um nome com abreviação ("Sr.",
 /// "N.A.") sai como foi digitado.
 #[test]

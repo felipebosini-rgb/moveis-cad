@@ -105,7 +105,6 @@ pub use peso::{
     ResultadoReducaoTexturas, TETO_TOTAL_TRIANGULOS, peso_do_projeto,
 };
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
-pub use sessao::ler_ifc;
 pub use sessao::{
     AchadoDoPainel, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela,
     ComodoParaRevestimento, DadosDeForro, DadosDeLaje, DadosDeNivel, DadosDePilar, DadosDePiso,
@@ -119,6 +118,7 @@ pub use sessao::{
     TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame, buscar_recurso_por_impressao_de_geometria,
     deduplicar_recurso_por_geometria, estourou_limiar_fusivel,
 };
+pub use sessao::{aviso_de_versao_anterior, ler_ifc};
 pub use simplificacao_bloco::{
     LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PreviaDeSimplificacao,
     ResultadoSimplificacao, TarefaDeSimplificacao, calcular_previa_simplificacao, formatar_erro_mm,

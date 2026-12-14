@@ -125,6 +125,7 @@ mod obra;
 mod obra_objetos;
 mod peca;
 mod saidas;
+pub use saidas::aviso_de_versao_anterior;
 pub use saidas::{perfis_de_ifc, perfis_de_quantitativos};
 pub(crate) mod quarentena;
 mod tamponamento;

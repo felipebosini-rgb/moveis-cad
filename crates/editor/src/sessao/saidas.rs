@@ -45,9 +45,10 @@ impl Sessao {
         let resultado =
             self.aplicar_no_projeto(|projeto| caderno::aplicar_com_registro(projeto, &plano))?;
         self.mensagem = format!(
-            "Caderno gerado: {} prancha(s) nova(s), {} preservada(s).",
+            "Caderno gerado: {} prancha(s) nova(s), {} preservada(s).{}",
             resultado.pranchas_criadas.len(),
-            resultado.pranchas_preservadas.len()
+            resultado.pranchas_preservadas.len(),
+            aviso_de_versao_anterior(resultado.pranchas_de_versao_anterior.len()),
         );
         Ok(resultado)
     }
@@ -177,5 +178,31 @@ mod testes {
             "o escritório vai para o arquivo"
         );
         let _ = std::fs::remove_dir_all(&destino);
+    }
+}
+
+/// R12: o aviso das pranchas de uma versão anterior do caderno, mantidas ao lado das novas (vazio
+/// se não há nenhuma).
+pub fn aviso_de_versao_anterior(quantidade: usize) -> String {
+    if quantidade == 0 {
+        String::new()
+    } else {
+        format!(
+            " {quantidade} prancha(s) de uma versão anterior do caderno foram mantidas ao lado das novas: confira-as e apague as que não quiser."
+        )
+    }
+}
+
+#[cfg(test)]
+mod testes_aviso_de_versao_anterior {
+    use super::aviso_de_versao_anterior;
+
+    /// R12: sem pranchas de versão anterior não há aviso; com elas, o aviso diz quantas.
+    #[test]
+    fn aviso_so_aparece_quando_ha_pranchas_de_versao_anterior() {
+        assert_eq!(aviso_de_versao_anterior(0), "");
+        let aviso = aviso_de_versao_anterior(2);
+        assert!(aviso.contains("2 prancha(s)"), "{aviso}");
+        assert!(aviso.contains("versão anterior"), "{aviso}");
     }
 }

@@ -132,9 +132,22 @@ fn pe_direito_do_nivel_do_perfil_pede_conferencia() {
 fn sem_marca_nao_ha_a_definir_nem_pendencia_de_perfil() {
     let p = projeto(false, false);
     let textos = textos_dos_quadros(&p);
-    assert!(
-        !textos.iter().any(|t| t.contains("A DEFINIR")),
-        "sem marca, nada de A DEFINIR: {textos:?}"
+    // R10: a coluna MATERIAL escreve "A DEFINIR" quando a esquadria não tem material (é o pedido).
+    // Sem marca de perfil, é só isso: um "A DEFINIR" por linha de esquadria, e em mais nenhum lugar.
+    let inicio = textos
+        .iter()
+        .position(|t| t == "MATERIAL")
+        .expect("quadro de esquadrias")
+        + 1;
+    let fim = textos
+        .iter()
+        .position(|t| t == "QUADRO DE ACABAMENTOS")
+        .unwrap_or(textos.len());
+    let linhas = (fim - inicio) / 8;
+    let a_definir = textos.iter().filter(|t| *t == "A DEFINIR").count();
+    assert_eq!(
+        a_definir, linhas,
+        "sem marca, o único A DEFINIR é o do material de cada esquadria: {textos:?}"
     );
     assert!(
         !pendencias(&p)

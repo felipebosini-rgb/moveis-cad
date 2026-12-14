@@ -7,8 +7,9 @@
 use std::collections::BTreeSet;
 
 use modelo::{
-    Ambiente, Comodo, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_PE_DIREITO, Etiqueta, Fase,
-    Forro, Id, Nivel, Piso, PontoPlanta, poligono_contido_em,
+    Ambiente, Comodo, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
+    ETIQUETA_A_DEFINIR_PE_DIREITO, Erro, Escada, Etiqueta, Fase, Forro, Id, Nivel, Piso,
+    PontoPlanta, Tx, VistaProjeto, poligono_contido_em,
 };
 
 use super::Sessao;
@@ -55,6 +56,44 @@ fn validar_nivel(dados: &DadosDeNivel) -> Result<String, String> {
         return Err("O pé-direito do nível precisa ser maior que zero.".into());
     }
     Ok(nome)
+}
+
+/// N1: tira "A DEFINIR: nível" das escadas que já não ligam nenhum nível com cota marcada. Chamada
+/// dentro da transação que salva ou confirma um nível, então lê o estado que ela já deixou: o último
+/// nível marcado da escada sai, e a marca da escada sai junto, num passo só de desfazer.
+fn limpar_marca_de_nivel_das_escadas(tx: &mut Tx<'_>) -> Result<(), Erro> {
+    // A leitura é pela vista da transação (que já tem a alteração do nível), e a checagem das
+    // marcas segue a de `Projeto::marcas_a_definir`.
+    let marcas_de = |vista: &VistaProjeto<'_>, ids: &[Id<Etiqueta>], nome: &str| {
+        ids.iter()
+            .copied()
+            .filter(|id| vista.etiquetas().obter(*id).is_some_and(|e| e.nome == nome))
+            .collect::<Vec<_>>()
+    };
+    let a_limpar: Vec<(Id<Escada>, Vec<Id<Etiqueta>>)> = {
+        let vista = tx.projeto();
+        let com_cota_marcada = |nivel: Id<Nivel>| {
+            vista.niveis().obter(nivel).is_some_and(|n| {
+                !marcas_de(&vista, &n.etiquetas, ETIQUETA_A_DEFINIR_COTA).is_empty()
+            })
+        };
+        vista
+            .escadas()
+            .iter()
+            .filter(|(_, e)| !com_cota_marcada(e.nivel_saida) && !com_cota_marcada(e.nivel_chegada))
+            .map(|(id, e)| {
+                (
+                    id,
+                    marcas_de(&vista, &e.etiquetas, ETIQUETA_A_DEFINIR_NIVEL),
+                )
+            })
+            .filter(|(_, marcas)| !marcas.is_empty())
+            .collect()
+    };
+    for (escada, marcas) in a_limpar {
+        tx.alterar(escada, |e| e.etiquetas.retain(|id| !marcas.contains(id)))?;
+    }
+    Ok(())
 }
 
 fn validar_piso(dados: &DadosDePiso) -> Result<String, String> {
@@ -126,7 +165,8 @@ impl Sessao {
                     n.elevacao = dados.elevacao;
                     n.pe_direito = dados.pe_direito;
                     n.etiquetas.retain(|id| !marcas.contains(id));
-                })
+                })?;
+                limpar_marca_de_nivel_das_escadas(tx)
             })
         })?;
         self.mensagem = "Nível salvo.".into();
@@ -154,7 +194,7 @@ impl Sessao {
                 for (ambiente, marcas) in &ambientes {
                     tx.alterar(*ambiente, |a| a.etiquetas.retain(|id| !marcas.contains(id)))?;
                 }
-                Ok(())
+                limpar_marca_de_nivel_das_escadas(tx)
             })
         })?;
         self.mensagem = "Valor confirmado.".into();
@@ -483,7 +523,7 @@ fn formatar_mm(valor: f64) -> String {
 
 #[cfg(test)]
 mod testes {
-    use modelo::{LadoReferencia, Parede, PontoPlanta, Projeto, Tx};
+    use modelo::{CaminhoDaEscada, LadoReferencia, Parede, PontoPlanta, Projeto, TipoDeEscada, Tx};
 
     use super::*;
 
@@ -874,6 +914,104 @@ mod testes {
                 .projeto()
                 .campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_COTA)
         );
+    }
+
+    /// Dois níveis com cota do perfil e uma escada entre eles, marcada "A DEFINIR: nível" como o
+    /// reconhecimento a deixa (N1).
+    fn sessao_com_escada_entre_niveis_a_definir() -> (Sessao, Id<Nivel>, Id<Nivel>, Id<Escada>) {
+        let mut projeto = Projeto::novo("Obra");
+        let mut ids = None;
+        projeto
+            .transacao("escada entre níveis a definir", |tx| {
+                let marca = |tx: &mut Tx<'_>, nome: &str| {
+                    tx.inserir(Etiqueta {
+                        nome: nome.into(),
+                        cor: [230, 126, 34],
+                        visivel: false,
+                    })
+                };
+                let cota = marca(tx, ETIQUETA_A_DEFINIR_COTA);
+                let marca_escada = marca(tx, ETIQUETA_A_DEFINIR_NIVEL);
+                let n0 = tx.inserir(Nivel {
+                    nome: "Pavimento 1".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    etiquetas: vec![cota],
+                });
+                let n1 = tx.inserir(Nivel {
+                    nome: "Pavimento 2".into(),
+                    elevacao: 2800.0,
+                    pe_direito: 2800.0,
+                    ordem: 1,
+                    etiquetas: vec![cota],
+                });
+                let escada = tx.inserir(Escada {
+                    nivel_saida: n0,
+                    nivel_chegada: n1,
+                    caminho: CaminhoDaEscada::Reta {
+                        inicio: PontoPlanta::novo(0.0, 0.0),
+                        fim: PontoPlanta::novo(0.0, 3000.0),
+                    },
+                    largura: 1000.0,
+                    degraus: 16,
+                    tipo: TipoDeEscada::Escada,
+                    fase: Fase::Existente,
+                    etiquetas: vec![marca_escada],
+                });
+                ids = Some((n0, n1, escada));
+                Ok(())
+            })
+            .unwrap();
+        let (n0, n1, escada) = ids.unwrap();
+        (Sessao::com_projeto(projeto), n0, n1, escada)
+    }
+
+    #[test]
+    fn confirmar_os_dois_niveis_da_escada_tira_a_marca_e_o_pdf_sai() {
+        let (mut sessao, n0, n1, escada) = sessao_com_escada_entre_niveis_a_definir();
+        let marca_da_escada = |s: &Sessao| {
+            let p = s.projeto();
+            p.campo_a_definir(
+                &p.escadas().obter(escada).unwrap().etiquetas,
+                ETIQUETA_A_DEFINIR_NIVEL,
+            )
+        };
+        assert!(marca_da_escada(&sessao));
+        // Com um nível ainda marcado, a escada segue com a marca.
+        sessao.confirmar_valores_do_nivel(n0).unwrap();
+        assert!(marca_da_escada(&sessao));
+        // Confirmado o último nível ligado, a marca da escada sai na mesma transação.
+        sessao.confirmar_valores_do_nivel(n1).unwrap();
+        assert!(!marca_da_escada(&sessao));
+        let p = sessao.projeto();
+        assert!(
+            cad2d::caderno::pendencias(p).is_empty(),
+            "o caderno não deve pedir mais nada: {:?}",
+            cad2d::caderno::pendencias(p)
+        );
+        assert!(cad2d::caderno::pode_exportar_pdf_final(p).is_ok());
+        // Um passo de desfazer volta a marca da escada junto com a cota do último nível.
+        sessao.desfazer().expect("há o que desfazer");
+        assert!(marca_da_escada(&sessao));
+    }
+
+    #[test]
+    fn salvar_o_ultimo_nivel_da_escada_tira_a_marca_da_escada() {
+        let (mut sessao, n0, n1, escada) = sessao_com_escada_entre_niveis_a_definir();
+        sessao.confirmar_valores_do_nivel(n0).unwrap();
+        let dados = DadosDeNivel {
+            nome: "Pavimento 2".into(),
+            elevacao: 2800.0,
+            pe_direito: 2800.0,
+        };
+        sessao.editar_nivel(n1, dados).unwrap();
+        let p = sessao.projeto();
+        assert!(!p.campo_a_definir(
+            &p.escadas().obter(escada).unwrap().etiquetas,
+            ETIQUETA_A_DEFINIR_NIVEL
+        ));
+        assert!(cad2d::caderno::pendencias(p).is_empty());
     }
 
     #[test]

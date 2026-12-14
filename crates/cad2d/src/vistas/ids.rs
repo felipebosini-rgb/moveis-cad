@@ -17,6 +17,8 @@ pub(crate) enum TipoDeVista {
     Fachada = 5,
     Cobertura = 6,
     Situacao = 7,
+    PlantaDeForro = 8,
+    PaginacaoDePiso = 9,
 }
 
 pub(crate) struct Ids {

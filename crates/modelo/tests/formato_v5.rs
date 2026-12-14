@@ -938,12 +938,23 @@ fn exemplo_v5_tem_todas_as_variantes() {
         TipoDaVista::Fachada { olhando_para: DirecaoCardeal::Norte } => TipoDaVista::Fachada { .. },
         TipoDaVista::Cobertura => TipoDaVista::Cobertura,
         TipoDaVista::Situacao => TipoDaVista::Situacao,
+        TipoDaVista::PlantaDeForro { escopo: EscopoDaVista::Nivel { nivel: None } }
+            => TipoDaVista::PlantaDeForro { .. },
+        TipoDaVista::PaginacaoDePiso {
+            escopo: EscopoDaVista::Nivel { nivel: None },
+            largura_mm: 600.0,
+            altura_mm: 600.0,
+        } => TipoDaVista::PaginacaoDePiso { .. },
     ]
     .into_iter()
     .filter(|v| {
         !matches!(
             v,
-            TipoDaVista::Fachada { .. } | TipoDaVista::Cobertura | TipoDaVista::Situacao
+            TipoDaVista::Fachada { .. }
+                | TipoDaVista::Cobertura
+                | TipoDaVista::Situacao
+                | TipoDaVista::PlantaDeForro { .. }
+                | TipoDaVista::PaginacaoDePiso { .. }
         )
     })
     .collect();
@@ -1355,6 +1366,14 @@ fn toda_variante_dos_tipos_novos_faz_ida_e_volta() {
         },
         TipoDaVista::Cobertura,
         TipoDaVista::Situacao,
+        TipoDaVista::PlantaDeForro {
+            escopo: EscopoDaVista::Nivel { nivel: None },
+        },
+        TipoDaVista::PaginacaoDePiso {
+            escopo: EscopoDaVista::Nivel { nivel: None },
+            largura_mm: 600.0,
+            altura_mm: 600.0,
+        },
     ] {
         let json = volta(t);
         let esperado = match t {
@@ -1365,6 +1384,8 @@ fn toda_variante_dos_tipos_novos_faz_ida_e_volta() {
             TipoDaVista::Fachada { .. } => "fachada",
             TipoDaVista::Cobertura => "cobertura",
             TipoDaVista::Situacao => "situacao",
+            TipoDaVista::PlantaDeForro { .. } => "planta_de_forro",
+            TipoDaVista::PaginacaoDePiso { .. } => "paginacao_de_piso",
         };
         assert_eq!(json["tipo"], esperado);
     }

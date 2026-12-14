@@ -109,20 +109,6 @@ fn exemplo_v20_abre_e_e_igual_ao_esperado() {
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v20 abre");
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
-
-    let mut gravado = esperado().para_entradas().unwrap();
-    gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
-        v.into_iter()
-            .map(|mut e| {
-                if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
-                }
-                e
-            })
-            .collect()
-    };
-    assert_eq!(gravado, sem_cr(entradas));
 }
 
 #[test]
@@ -133,7 +119,11 @@ fn exemplo_v20_abre_como_documento_e_preserva_laudos() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v20")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v17());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.miniatura(), Some(MINIATURA));
     assert_eq!(a.documento.recursos(), &esperado().recursos);
@@ -179,25 +169,26 @@ fn exemplo_v20_axarq_e_um_zip_real_que_abre_e_e_igual_ao_esperado() {
 }
 
 #[test]
-fn programa_da_versao_20_recusa_arquivo_v21() {
+fn versao_futura_e_recusada_pelo_programa_atual() {
+    let futura = VERSAO_FORMATO + 1;
     let mut entradas = esperado().para_entradas().unwrap();
     let manifesto = entradas
         .iter_mut()
         .find(|e| e.nome == NOME_MANIFESTO)
         .unwrap();
     let mut v: serde_json::Value = serde_json::from_slice(&manifesto.bytes).unwrap();
-    v["versao_formato"] = serde_json::json!(21);
+    v["versao_formato"] = serde_json::json!(futura);
     manifesto.bytes = serde_json::to_vec_pretty(&v).unwrap();
 
     let err = Pacote::de_entradas(entradas, &Limites::default())
-        .expect_err("arquivo v21 precisa ser recusado por programa v20");
+        .expect_err("arquivo de versão mais nova precisa ser recusado");
     assert!(
         matches!(
             err,
             ErroPacote::VersaoMaisNova {
-                arquivo: 21,
+                arquivo,
                 programa,
-            } if programa == VERSAO_FORMATO
+            } if arquivo == futura && programa == VERSAO_FORMATO
         ),
         "erro inesperado: {err:?}"
     );

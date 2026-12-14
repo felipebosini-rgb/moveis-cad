@@ -41,6 +41,10 @@ pub enum ProjecaoDaVista {
     Cobertura,
     /// Planta de situação / locação (projeção horizontal `x, y`).
     Situacao,
+    /// Planta de forro (B5): projeção horizontal `x, y`, como a planta.
+    PlantaDeForro,
+    /// Paginação de piso (B5): projeção horizontal `x, y`, como a planta.
+    PaginacaoDePiso,
 }
 
 /// Um ponto de objeto: no sistema do ambiente (`mundo`) e no do próprio objeto (`local`, que no
@@ -233,9 +237,11 @@ impl<'a> Avaliador<'a> {
         p: &Ponto3,
     ) -> Option<P> {
         let r = match *projecao {
-            ProjecaoDaVista::Planta | ProjecaoDaVista::Cobertura | ProjecaoDaVista::Situacao => {
-                (p.mundo[0], p.mundo[1])
-            }
+            ProjecaoDaVista::Planta
+            | ProjecaoDaVista::Cobertura
+            | ProjecaoDaVista::Situacao
+            | ProjecaoDaVista::PlantaDeForro
+            | ProjecaoDaVista::PaginacaoDePiso => (p.mundo[0], p.mundo[1]),
             ProjecaoDaVista::Fachada { olhando_para } => {
                 let h = match olhando_para {
                     DirecaoCardeal::Norte => p.mundo[0],

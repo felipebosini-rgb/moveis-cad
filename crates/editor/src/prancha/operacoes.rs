@@ -95,6 +95,24 @@ pub fn retangulo_da_folha(p: &Prancha) -> Retangulo {
     }
 }
 
+/// Uma transação sobre as pranchas `alvos`: a edição e a marca de "editada" do caderno (B4
+/// pendência) no mesmo passo de desfazer. Assim a prancha gerada que a pessoa mexeu não é
+/// substituída na próxima geração do caderno.
+fn transacao_das_pranchas<R>(
+    mundo: &mut Mundo<'_>,
+    alvos: &[Id<Prancha>],
+    nome: &str,
+    f: impl FnOnce(&mut modelo::Tx<'_>) -> Result<R, modelo::Erro>,
+) -> Result<R, String> {
+    mundo.transacao(nome, |tx| {
+        let resultado = f(tx)?;
+        for &prancha in alvos {
+            cad2d::caderno::marcar_editada_na_transacao(tx, prancha)?;
+        }
+        Ok(resultado)
+    })
+}
+
 /// Altera a janela `janela` da prancha numa transação (um passo). `f` recebe a janela e o
 /// retângulo da folha e devolve o que fazer; recusa (`Err`) antes de qualquer mudança.
 fn alterar_janela(
@@ -119,7 +137,7 @@ fn alterar_janela(
         .clone();
     let mut nova = atual;
     f(&mut nova, &p)?;
-    mundo.transacao(nome, |tx| {
+    transacao_das_pranchas(mundo, &[prancha], nome, |tx| {
         tx.alterar(lugar.desenho, |d: &mut Desenho2D| {
             if let Some(Forma2D::Janela(j)) = d.documento.folhas[lugar.folha]
                 .entidades
@@ -193,7 +211,7 @@ pub fn renomear_prancha(
     nome: &str,
 ) -> Result<(), String> {
     let nome = nome.trim().to_owned();
-    mundo.transacao("Renomear prancha", |tx| {
+    transacao_das_pranchas(mundo, &[prancha], "Renomear prancha", |tx| {
         tx.alterar(prancha, |p: &mut Prancha| p.nome = nome.clone())?;
         if let Some((id, _)) = tx.projeto().desenho_da_prancha(prancha) {
             tx.alterar(id, |d: &mut Desenho2D| d.nome = nome.clone())?;
@@ -208,7 +226,7 @@ pub fn numerar_prancha(
     prancha: Id<Prancha>,
     numero: u32,
 ) -> Result<(), String> {
-    mundo.transacao("Numerar prancha", |tx| {
+    transacao_das_pranchas(mundo, &[prancha], "Numerar prancha", |tx| {
         tx.alterar(prancha, |p: &mut Prancha| p.numero = numero)
     })
 }
@@ -241,7 +259,7 @@ pub fn mudar_formato(
     };
     let mut trazidas = 0usize;
     let mut presas: Vec<i32> = Vec::new();
-    mundo.transacao("Formato da prancha", |tx| {
+    transacao_das_pranchas(mundo, &[prancha], "Formato da prancha", |tx| {
         tx.alterar(prancha, |p: &mut Prancha| {
             p.formato = formato;
             p.margens = MargensDaPrancha::nbr_10068(&formato);
@@ -313,7 +331,7 @@ pub fn escolher_tabela_de_penas(
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_owned);
-    mundo.transacao("Tabela de penas da prancha", |tx| {
+    transacao_das_pranchas(mundo, &[prancha], "Tabela de penas da prancha", |tx| {
         tx.alterar(prancha, |p: &mut Prancha| p.tabela_de_penas = tabela)
     })
 }
@@ -337,7 +355,7 @@ pub fn definir_campo_do_carimbo(
     }
     let etiqueta = etiqueta.to_owned();
     let valor = valor.trim().to_owned();
-    mundo.transacao("Campo do carimbo", |tx| {
+    transacao_das_pranchas(mundo, &[prancha], "Campo do carimbo", |tx| {
         tx.alterar(prancha, |p: &mut Prancha| {
             if valor.is_empty() {
                 p.carimbo.campos.remove(&etiqueta);
@@ -360,7 +378,7 @@ pub fn definir_revisao(
             "A revisão precisa ter de 1 a {MAX_CARACTERES_DA_REVISAO} caracteres."
         ));
     }
-    mundo.transacao("Revisão do carimbo", |tx| {
+    transacao_das_pranchas(mundo, &[prancha], "Revisão do carimbo", |tx| {
         tx.alterar(prancha, |p: &mut Prancha| p.carimbo.revisao = revisao)
     })
 }
@@ -378,7 +396,7 @@ pub fn definir_data_do_carimbo(
         return Err(format!("«{d}» não é uma data válida (use AAAA-MM-DD)."));
     }
     let data = data.map(str::to_owned);
-    mundo.transacao("Data do carimbo", |tx| {
+    transacao_das_pranchas(mundo, &[prancha], "Data do carimbo", |tx| {
         tx.alterar(prancha, |p: &mut Prancha| p.carimbo.data = data)
     })
 }
@@ -459,7 +477,7 @@ pub fn aplicar_carimbo_importado(
         })
         .collect();
     let varias = pranchas.len() > 1;
-    mundo.transacao("Aplicar carimbo", |tx| {
+    transacao_das_pranchas(mundo, &pranchas, "Aplicar carimbo", |tx| {
         let mut avisos: Vec<String> = Vec::new();
         for (&id, nome_da_prancha) in pranchas.iter().zip(&nomes) {
             for a in incorporar_na_prancha(tx, id, &pacote)? {
@@ -501,7 +519,7 @@ pub fn voltar_ao_carimbo_padrao(
     if pranchas.is_empty() {
         return Err("O carimbo já é o padrão Axiordos.".to_owned());
     }
-    mundo.transacao("Voltar ao carimbo padrão", |tx| {
+    transacao_das_pranchas(mundo, &pranchas, "Voltar ao carimbo padrão", |tx| {
         for &id in &pranchas {
             tx.alterar(id, |p: &mut Prancha| {
                 p.carimbo.modelo = ModeloDoCarimbo::AxiordosPadrao
@@ -566,13 +584,27 @@ pub fn tipo_da_vista_do_seletor(que: &QueMostrar) -> Option<TipoDaVista> {
             olhar: olhar_para_modelo(olhar),
         },
         QueMostrar::Detalhe(movel) => TipoDaVista::Detalhe { movel },
+        QueMostrar::PlantaDeForro(escopo) => TipoDaVista::PlantaDeForro {
+            escopo: escopo_para_modelo(escopo),
+        },
+        QueMostrar::PaginacaoDePiso {
+            escopo,
+            largura,
+            altura,
+        } => TipoDaVista::PaginacaoDePiso {
+            escopo: escopo_para_modelo(escopo),
+            largura_mm: largura,
+            altura_mm: altura,
+        },
     })
 }
 
 /// A escala sugerida para o tipo de vista: planta 1:50, elevação e corte 1:25, detalhe 1:10.
 pub fn escala_padrao_da_vista(tipo: &TipoDaVista) -> EscalaDaVista {
     let d = match tipo {
-        TipoDaVista::Planta { .. } => 50,
+        TipoDaVista::Planta { .. }
+        | TipoDaVista::PlantaDeForro { .. }
+        | TipoDaVista::PaginacaoDePiso { .. } => 50,
         TipoDaVista::Elevacao { .. } | TipoDaVista::Corte { .. } => 25,
         TipoDaVista::Detalhe { .. } => 10,
         TipoDaVista::Fachada { .. } | TipoDaVista::Cobertura => 50,
@@ -586,6 +618,8 @@ pub fn escala_padrao_da_vista(tipo: &TipoDaVista) -> EscalaDaVista {
 pub fn nome_padrao_da_vista(projeto: &Projeto, tipo: &TipoDaVista) -> String {
     let base = match tipo {
         TipoDaVista::Planta { .. } => "Planta baixa".to_owned(),
+        TipoDaVista::PlantaDeForro { .. } => "Planta de forro".to_owned(),
+        TipoDaVista::PaginacaoDePiso { .. } => "Paginação de piso".to_owned(),
         TipoDaVista::Elevacao { olhando_para, .. } => format!(
             "Elevação {}",
             match olhando_para {
@@ -799,7 +833,7 @@ pub fn criar_janela(
     });
     let c = r.centro();
     let janela_id = Id::<Entidade2D>::novo();
-    mundo.transacao("Pôr vista na prancha", |tx| {
+    transacao_das_pranchas(mundo, &[prancha], "Pôr vista na prancha", |tx| {
         let desenho = tx.garantir_desenho_da_prancha(prancha)?;
         tx.alterar(desenho, |d: &mut Desenho2D| {
             let folha = folha_aberta(&d.documento).unwrap_or_else(|| {
@@ -1048,7 +1082,7 @@ pub fn apagar_janela(
             atual.numero
         ));
     }
-    mundo.transacao("Apagar janela", |tx| {
+    transacao_das_pranchas(mundo, &[prancha], "Apagar janela", |tx| {
         tx.alterar(lugar.desenho, |d: &mut Desenho2D| {
             d.documento.folhas[lugar.folha]
                 .entidades

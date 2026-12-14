@@ -151,6 +151,15 @@ pub enum TipoDaVista {
     Cobertura,
     /// Planta de situação com terreno/lote e projeção da edificação (D7).
     Situacao,
+    /// Planta de forro do escopo (B5): o contorno de cada cômodo e o forro dele, com a altura.
+    PlantaDeForro { escopo: EscopoDaVista },
+    /// Paginação de piso do escopo (B5): a grade de módulos `largura_mm` x `altura_mm`, alinhada
+    /// à origem comum do escopo, recortada pelo contorno de cada piso (B5, formato 21).
+    PaginacaoDePiso {
+        escopo: EscopoDaVista,
+        largura_mm: f64,
+        altura_mm: f64,
+    },
 }
 
 impl TipoDaVista {
@@ -164,6 +173,8 @@ impl TipoDaVista {
             TipoDaVista::Fachada { .. } => "Fachada",
             TipoDaVista::Cobertura => "Cobertura",
             TipoDaVista::Situacao => "Situação",
+            TipoDaVista::PlantaDeForro { .. } => "Planta de forro",
+            TipoDaVista::PaginacaoDePiso { .. } => "Paginação de piso",
         }
     }
 }
@@ -191,6 +202,12 @@ impl DefinicaoDeVista {
         }
     }
 }
+
+/// Menor e maior lado de um módulo de paginação, em mm (1 cm a 10 m). Fora disso a validação
+/// recusa a vista.
+pub const MODULO_MINIMO_MM: f64 = 10.0;
+/// Ver [`MODULO_MINIMO_MM`].
+pub const MODULO_MAXIMO_MM: f64 = 10_000.0;
 
 /// Teto de caracteres do nome de uma vista, de uma prancha e de um campo do carimbo (o nome é
 /// texto de usuário: sem teto, um arquivo hostil enchia a memória e o carimbo).

@@ -174,5 +174,6 @@ pub use usinagem::{Borda, Dimensoes, Face, OrigemUsinagem, Usinagem};
 pub use uuid::Uuid;
 pub use vista::{
     DefinicaoDeVista, DirecaoCardeal, ESCALAS_NORMALIZADAS, EscalaDaVista, EscopoDaVista,
-    LadoDoOlhar, MAX_CARACTERES_DO_NOME, MAX_VISTAS, TipoDaVista,
+    LadoDoOlhar, MAX_CARACTERES_DO_NOME, MAX_VISTAS, MODULO_MAXIMO_MM, MODULO_MINIMO_MM,
+    TipoDaVista,
 };

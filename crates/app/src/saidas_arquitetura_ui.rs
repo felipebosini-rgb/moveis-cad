@@ -6,7 +6,6 @@
 
 use std::path::Path;
 
-use cad2d::caderno::OpcoesDoCaderno;
 use editor::sessao::{perfis_de_ifc, perfis_de_quantitativos};
 use ifc::PerfilIfc;
 use quantitativos::PerfilQuantitativos;
@@ -147,7 +146,7 @@ fn gerar_caderno(app: &Janela, e: &mut Estado) {
     let opcoes = configuracao_disco::pasta_de_configuracao()
         .map(|dir| cad2d::caderno::caminho_padrao(&dir))
         .and_then(|caminho| cad2d::caderno::carregar_opcoes(&caminho).ok())
-        .unwrap_or_else(OpcoesDoCaderno::default);
+        .unwrap_or_default();
     match e.projeto.sessao.gerar_caderno_arquitetura(&opcoes) {
         Ok(resultado) => {
             let pendencias = resultado.pendencias.len();

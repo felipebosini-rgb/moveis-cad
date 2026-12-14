@@ -121,6 +121,8 @@ pub fn religar_cotas(
             ProjecaoDaVista::Fachada { .. } => TipoDeVista::Fachada,
             ProjecaoDaVista::Cobertura => TipoDeVista::Cobertura,
             ProjecaoDaVista::Situacao => TipoDeVista::Situacao,
+            ProjecaoDaVista::PlantaDeForro => TipoDeVista::PlantaDeForro,
+            ProjecaoDaVista::PaginacaoDePiso => TipoDeVista::PaginacaoDePiso,
         };
         rederivar_ids_dos_blocos(documento, &mut Ids::novo(tipo), Some(&mudadas));
     }

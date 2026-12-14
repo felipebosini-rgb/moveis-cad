@@ -65,7 +65,9 @@ use crate::receita::{
     recusa_do_tamponamento,
 };
 use crate::usinagem::{OrigemUsinagem, Usinagem};
-use crate::vista::{MAX_CARACTERES_DO_NOME, MAX_VISTAS, TipoDaVista};
+use crate::vista::{
+    MAX_CARACTERES_DO_NOME, MAX_VISTAS, MODULO_MAXIMO_MM, MODULO_MINIMO_MM, TipoDaVista,
+};
 
 /// Maior largura do reforço de canto, em mm (a mesma faixa da régua de canto: 0 a 300 mm).
 const REFORCO_DE_CANTO_MAXIMO_MM: f64 = 300.0;
@@ -2599,6 +2601,26 @@ impl Validador<'_> {
         for (id, v) in d.vistas.iter() {
             let o = IdQualquer::de(id);
             texto(o, "nome", &v.nome, MAX_CARACTERES_DO_NOME, true, false)?;
+            if let TipoDaVista::PaginacaoDePiso {
+                largura_mm,
+                altura_mm,
+                ..
+            } = &v.tipo
+            {
+                for (campo, medida) in [
+                    ("tipo.largura_mm", largura_mm),
+                    ("tipo.altura_mm", altura_mm),
+                ] {
+                    if !(medida.is_finite()
+                        && (MODULO_MINIMO_MM..=MODULO_MAXIMO_MM).contains(medida))
+                    {
+                        return Err(Erro::NumeroInvalido {
+                            objeto: o,
+                            campo: campo.to_owned(),
+                        });
+                    }
+                }
+            }
             if let TipoDaVista::Corte { de, ate, .. } = &v.tipo {
                 for (campo, p) in [("tipo.de", de), ("tipo.ate", ate)] {
                     finitos(o, campo, &[p.x, p.y])?;

@@ -10,7 +10,8 @@ use crate::exibicao::{Exibicao, OpcoesExibicao};
 use crate::vistas::{
     AvisoDaVista, CodigoDeAviso, Escopo, LimitesDaVista, Olhar, ParametrosVista, ProjecaoDaVista,
     Vista, gerar_cobertura, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao, gerar_fachada,
-    gerar_planta, gerar_situacao, preparar_desenho_da_vista, religar_cotas,
+    gerar_paginacao_de_piso, gerar_planta, gerar_planta_de_forro, gerar_situacao,
+    preparar_desenho_da_vista, religar_cotas,
 };
 
 /// Como se resolveu a vista.
@@ -199,6 +200,18 @@ fn gerar(
         TipoDaVista::Situacao => (
             gerar_situacao(projeto, parametros),
             ProjecaoDaVista::Situacao,
+        ),
+        TipoDaVista::PlantaDeForro { escopo: e } => (
+            gerar_planta_de_forro(projeto, escopo(e), parametros),
+            ProjecaoDaVista::PlantaDeForro,
+        ),
+        TipoDaVista::PaginacaoDePiso {
+            escopo: e,
+            largura_mm,
+            altura_mm,
+        } => (
+            gerar_paginacao_de_piso(projeto, escopo(e), largura_mm, altura_mm, parametros),
+            ProjecaoDaVista::PaginacaoDePiso,
         ),
     }
 }

@@ -460,6 +460,48 @@ mod testes {
         (sessao, nivel, comodo)
     }
 
+    /// Piso e forro entram na cena só no modo Arquitetura, e trocar o modo refaz a cena.
+    #[test]
+    fn piso_e_forro_so_aparecem_no_modo_arquitetura() {
+        use crate::configuracao::ModoDeTrabalho;
+        use vista3d::{CenaVista, ReferenciaObjeto};
+
+        let (mut sessao, _nivel, comodo) = sessao_com_comodo();
+        let piso = sessao
+            .definir_piso(
+                comodo,
+                DadosDePiso {
+                    acabamento: "Porcelanato".into(),
+                    espessura: 10.0,
+                },
+            )
+            .unwrap();
+        let forro_id = sessao.definir_forro(comodo, forro(2500.0, 20.0)).unwrap();
+
+        let tem = |cena: &CenaVista, ref_: &ReferenciaObjeto| {
+            cena.objetos.iter().any(|o| &o.referencia == ref_)
+        };
+        let piso_ref = ReferenciaObjeto::Piso { piso };
+        let forro_ref = ReferenciaObjeto::Forro { forro: forro_id };
+
+        // Marcenaria (padrão): nem piso nem forro.
+        let cena = sessao.cena_da_obra();
+        assert!(!tem(&cena, &piso_ref));
+        assert!(!tem(&cena, &forro_ref));
+
+        // Arquitetura: os dois aparecem.
+        sessao.escolher_modo_de_trabalho(ModoDeTrabalho::Arquitetura);
+        let cena = sessao.cena_da_obra();
+        assert!(tem(&cena, &piso_ref));
+        assert!(tem(&cena, &forro_ref));
+
+        // Volta para Marcenaria: a cena é refeita, sem eles.
+        sessao.escolher_modo_de_trabalho(ModoDeTrabalho::Marcenaria);
+        let cena = sessao.cena_da_obra();
+        assert!(!tem(&cena, &piso_ref));
+        assert!(!tem(&cena, &forro_ref));
+    }
+
     fn forro(altura: f64, espessura: f64) -> DadosDeForro {
         DadosDeForro {
             acabamento: "Gesso liso".into(),

@@ -837,6 +837,25 @@ impl Sessao {
         if objetos.is_empty() {
             return Err(ErroQuarentena::Inexistente);
         }
+        // Simplificar não tira partes da quarentena (só a pessoa tira o isolamento): com alguma
+        // parte isolada, recusa e manda tirar antes.
+        let isoladas: usize = objetos
+            .iter()
+            .filter_map(|&id| self.projeto().obter(id))
+            .map(|o| o.partes_em_quarentena.len())
+            .sum();
+        if isoladas > 0 {
+            let texto = if isoladas == 1 {
+                "há 1 parte em quarentena; tire o isolamento dela antes de simplificar".to_owned()
+            } else {
+                format!(
+                    "há {isoladas} partes em quarentena; tire o isolamento delas antes de simplificar"
+                )
+            };
+            return Err(ErroQuarentena::Invalido(format!(
+                "Não simplifico este bloco: {texto}."
+            )));
+        }
         if previa.quase_nao_alivia {
             return Err(ErroQuarentena::Invalido(
                 MENSAGEM_QUASE_NAO_ALIVIA.to_owned(),
@@ -971,7 +990,8 @@ impl Sessao {
         );
         if partes_soltas > 0 {
             mensagem.push_str(&format!(
-                "; {partes_soltas} partes ocultas ou em quarentena ficaram soltas e voltam a aparecer (a simplificação não confere mais a impressão delas)"
+                "; {} (a simplificação não confere mais a impressão)",
+                texto_partes_soltas(partes_soltas)
             ));
         }
         self.definir_mensagem(mensagem);
@@ -985,5 +1005,32 @@ impl Sessao {
             reducao_real: previa.reducao_real,
             erro_maximo_mm: previa.erro_maximo_mm,
         })
+    }
+}
+
+/// Diz quantas partes ocultas a simplificação deixou soltas (com o plural certo).
+fn texto_partes_soltas(n: usize) -> String {
+    if n == 1 {
+        "1 parte oculta ficou solta e volta a aparecer".to_owned()
+    } else {
+        format!("{n} partes ocultas ficaram soltas e voltam a aparecer")
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::texto_partes_soltas;
+
+    /// R11: o plural da mensagem de partes soltas está certo ("1 parte", "2 partes").
+    #[test]
+    fn partes_soltas_usam_o_plural_certo() {
+        assert_eq!(
+            texto_partes_soltas(1),
+            "1 parte oculta ficou solta e volta a aparecer"
+        );
+        assert_eq!(
+            texto_partes_soltas(2),
+            "2 partes ocultas ficaram soltas e voltam a aparecer"
+        );
     }
 }

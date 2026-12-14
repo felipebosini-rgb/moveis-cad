@@ -48,6 +48,10 @@ pub enum ErroFaxina {
     /// O projeto mudou (edição, desfazer ou refazer) depois que o plano foi calculado: o plano
     /// não é aplicado, para não sobrescrever a mudança. Nada foi alterado.
     ProjetoMudou,
+    /// Uma parte isolada à mão não foi achada na versão limpa (a compactação mudou os índices dos
+    /// nós). Manter o índice antigo isolaria outro nó, e soltá-la não cabe à faxina: nada foi
+    /// alterado.
+    ParteIsoladaSemCorrespondencia { nome: String, parte: ParteDaMalha },
 }
 
 impl std::fmt::Display for ErroFaxina {
@@ -68,7 +72,11 @@ impl std::fmt::Display for ErroFaxina {
             ErroFaxina::Projeto(e) => write!(f, "o projeto recusou a faxina: {e}"),
             ErroFaxina::Gravacao(motivo) => write!(f, "erro ao salvar a faxina: {motivo}"),
             ErroFaxina::ProjetoMudou => f.write_str(
-                "o projeto mudou enquanto a faxina calculava (edição, desfazer ou refazer); nada foi alterado: rode a faxina de novo",
+                "o projeto mudou enquanto a faxina calculava (edição, desfazer, refazer ou troca de projeto); nada foi alterado: rode a faxina de novo",
+            ),
+            ErroFaxina::ParteIsoladaSemCorrespondencia { nome, .. } => write!(
+                f,
+                "uma parte isolada de {nome} não foi achada na versão limpa; a faxina não foi aplicada e nada foi alterado. Tire o isolamento dessa parte e rode a faxina de novo"
             ),
         }
     }
@@ -440,6 +448,8 @@ pub struct SnapshotDaFaxina {
     bytes_antes: u64,
     /// Versão do projeto no momento do instantâneo (ver [`Sessao::versao_do_projeto`]).
     versao_do_projeto: u64,
+    /// Sessão do projeto no momento do instantâneo (ver [`Sessao::identidade`]).
+    identidade_sessao: u64,
     regras: RegrasDeInspecao,
     grupos: Vec<GrupoDeFaxina>,
 }
@@ -475,6 +485,9 @@ pub struct PlanoDaFaxina {
     bytes_antes: u64,
     /// Versão do projeto em que o plano foi calculado; a aplicação recusa se ela mudou.
     versao_do_projeto: u64,
+    /// Sessão do projeto em que o plano foi calculado: um plano de outro projeto não é aplicado,
+    /// mesmo com a mesma versão (o contador começa em 0 em toda sessão).
+    identidade_sessao: u64,
     novos_recursos: Vec<NovoRecursoLimpo>,
     atualizacoes_objetos: Vec<AtualizacaoDeObjeto>,
     laudos_novos: BTreeMap<String, Vec<u8>>,
@@ -580,6 +593,7 @@ pub fn preparar_snapshot_faxina(
     Ok(SnapshotDaFaxina {
         bytes_antes: estimativa.bytes_atuais,
         versao_do_projeto: sessao.versao_do_projeto(),
+        identidade_sessao: sessao.identidade(),
         regras,
         grupos,
     })
@@ -597,6 +611,7 @@ pub fn calcular_plano_faxina(
 
     let total_grupos = snapshot.grupos.len();
     let versao_do_projeto = snapshot.versao_do_projeto;
+    let identidade_sessao = snapshot.identidade_sessao;
     let mut novos_recursos_por_hash: BTreeMap<String, NovoRecursoLimpo> = BTreeMap::new();
     let mut atualizacoes_objetos = Vec::new();
     let mut laudos_novos: BTreeMap<String, Vec<u8>> = BTreeMap::new();
@@ -795,7 +810,7 @@ pub fn calcular_plano_faxina(
                     &grupo.cena,
                     &cena_final,
                     novo_hash_glb.is_some(),
-                );
+                )?;
             if isolado {
                 blocos_isolados += 1;
             }
@@ -847,6 +862,7 @@ pub fn calcular_plano_faxina(
     Ok(PlanoDaFaxina {
         bytes_antes: snapshot.bytes_antes,
         versao_do_projeto,
+        identidade_sessao,
         novos_recursos: novos_recursos_por_hash.into_values().collect(),
         atualizacoes_objetos,
         laudos_novos,
@@ -866,7 +882,9 @@ pub fn aplicar_plano_faxina(
     if sessao.somente_leitura() {
         return Err(ErroFaxina::SomenteLeitura);
     }
-    if sessao.versao_do_projeto() != plano.versao_do_projeto {
+    if sessao.identidade() != plano.identidade_sessao
+        || sessao.versao_do_projeto() != plano.versao_do_projeto
+    {
         return Err(ErroFaxina::ProjetoMudou);
     }
 
@@ -1360,13 +1378,23 @@ fn localizar_parte_unica_por_impressao(
     achada
 }
 
+/// Quarentena calculada para um objeto: a quarentena do bloco, as partes isoladas, as impressões
+/// delas e se o objeto ficou isolado.
+type ResultadoDaQuarentena = (
+    Option<Quarentena>,
+    Vec<ParteDaMalha>,
+    Vec<ImpressaoDaParte>,
+    bool,
+);
+
 /// Calcula o estado de quarentena (inteira ou por partes) de um objeto após o reexame/correção.
 ///
 /// Regra (briefing Q4, N2): a faxina só **acrescenta** isolamento. O que já estava em quarentena
 /// (fusível B19, isolamento à mão ou achado de laudo anterior) continua isolado: o reexame não
 /// tira bloco nem parte da quarentena. Só a pessoa tira (`tirar_da_quarentena`/`liberar`). Partes
-/// isoladas são remapeadas pela impressão quando o recurso troca; as que não conferem continuam
-/// isoladas com a impressão anterior (a abertura do arquivo avisa), nunca voltam a aparecer.
+/// isoladas são remapeadas pela impressão quando o recurso troca, para o índice **novo**: o índice
+/// antigo não é mantido, porque pode ser outro nó (sadio) depois da compactação. Uma parte que não
+/// confere recusa a faxina com [`ErroFaxina::ParteIsoladaSemCorrespondencia`].
 /// Respeita `liberado_pela_pessoa`.
 fn calcular_quarentena_do_objeto(
     obj: &ObjetoNoSnapshot,
@@ -1374,14 +1402,9 @@ fn calcular_quarentena_do_objeto(
     cena_antiga: &CenaImportada,
     cena_final: &CenaImportada,
     trocou_recurso: bool,
-) -> (
-    Option<Quarentena>,
-    Vec<ParteDaMalha>,
-    Vec<ImpressaoDaParte>,
-    bool,
-) {
+) -> Result<ResultadoDaQuarentena, ErroFaxina> {
     if obj.liberado_pela_pessoa {
-        return (None, Vec::new(), Vec::new(), false);
+        return Ok((None, Vec::new(), Vec::new(), false));
     }
 
     let mut codigos_bloco: BTreeSet<String> = BTreeSet::new();
@@ -1418,14 +1441,15 @@ fn calcular_quarentena_do_objeto(
         let quarentena = Some(Quarentena {
             codigos: codigos_bloco.into_iter().collect(),
         });
-        return (quarentena, Vec::new(), Vec::new(), true);
+        return Ok((quarentena, Vec::new(), Vec::new(), true));
     }
 
-    // Partes já isoladas: remapeadas pela impressão quando o recurso troca; a que não confere
-    // continua isolada com a impressão anterior.
+    // Partes já isoladas: só o índice novo (depois do remapeamento pela impressão) entra no
+    // resultado. Uma parte que não confere não pode continuar no índice antigo, que pode ser outro
+    // nó: a faxina recusa e avisa.
     let mut isoladas: BTreeMap<ParteDaMalha, Option<ImpressaoDaParte>> = BTreeMap::new();
     if trocou_recurso && !obj.partes_em_quarentena.is_empty() {
-        let (novas, novas_impressoes, _nao_conferiram) = recalcular_partes_ocultas(
+        let (novas, novas_impressoes, nao_conferiram) = recalcular_partes_ocultas(
             obj.id,
             &obj.nome,
             cena_antiga,
@@ -1433,19 +1457,15 @@ fn calcular_quarentena_do_objeto(
             &obj.partes_em_quarentena,
             &obj.impressoes_das_partes_em_quarentena,
         );
+        if let Some(parte) = nao_conferiram.first() {
+            return Err(ErroFaxina::ParteIsoladaSemCorrespondencia {
+                nome: obj.nome.clone(),
+                parte: parte.parte,
+            });
+        }
         for parte in &novas {
             let imp = novas_impressoes.iter().find(|i| i.parte == *parte).cloned();
             isoladas.insert(*parte, imp);
-        }
-        for parte in &obj.partes_em_quarentena {
-            if !isoladas.contains_key(parte) && !novas.contains(parte) {
-                let imp = obj
-                    .impressoes_das_partes_em_quarentena
-                    .iter()
-                    .find(|i| i.parte == *parte)
-                    .cloned();
-                isoladas.insert(*parte, imp);
-            }
         }
     } else {
         for parte in &obj.partes_em_quarentena {
@@ -1462,9 +1482,9 @@ fn calcular_quarentena_do_objeto(
     }
 
     if isoladas.is_empty() {
-        return (None, Vec::new(), Vec::new(), false);
+        return Ok((None, Vec::new(), Vec::new(), false));
     }
     let partes: Vec<ParteDaMalha> = isoladas.keys().copied().collect();
     let impressoes: Vec<ImpressaoDaParte> = isoladas.into_values().flatten().collect();
-    (None, partes, impressoes, true)
+    Ok((None, partes, impressoes, true))
 }

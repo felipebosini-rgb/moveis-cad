@@ -2885,6 +2885,7 @@ fn tratar_tecla(
                 || e.importacao.is_some()
                 || e.abertura_em_curso.is_some()
                 || e.ifc.ocupado()
+                || e.faxina_projeto.calculando()
         })
         .unwrap_or(true)
         || ctx

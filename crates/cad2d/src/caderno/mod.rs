@@ -1355,38 +1355,63 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         }
     }
 
-    // 2. Cortes AA (longitudinal) e BB (transversal).
+    // 2. Cortes AA (longitudinal) e BB (transversal) de cada nível que tem paredes (R5). Enquanto o
+    // corte do prédio inteiro não existe (PR 9), cada nível tem o seu par, e a laje e o telhado
+    // de cada pavimento saem no corte dele. Sem paredes em nenhum nível, fica o corte do mais baixo.
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
     let xm = (xmin + xmax) * 0.5;
     let ym = (ymin + ymax) * 0.5;
-    let nivel_corte = niveis.first().map(|(id, _)| *id);
+    let vista_do_projeto = projeto.vista();
+    let com_paredes: Vec<Option<Id<Nivel>>> = niveis
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| {
+            projeto
+                .paredes()
+                .iter()
+                .any(|(_, p)| vista_do_projeto.nivel_da_parede(p) == Some(*id))
+        })
+        .map(Some)
+        .collect();
+    let niveis_dos_cortes = if com_paredes.is_empty() {
+        vec![niveis.first().map(|(id, _)| *id)]
+    } else {
+        com_paredes
+    };
+    let varios_niveis = niveis.len() > 1;
     let mut indices_cortes = Vec::new();
-    indices_cortes.push(vistas.len());
-    vistas.push(VistaPlanejada {
-        definicao: DefinicaoDeVista {
-            nome: "Corte AA".to_owned(),
-            tipo: TipoDaVista::Corte {
-                escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
-                de: PontoPlanta::novo(xmin - 500.0, ym),
-                ate: PontoPlanta::novo(xmax + 500.0, ym),
-                olhar: LadoDoOlhar::ParaEsquerda,
+    for nivel_corte in niveis_dos_cortes {
+        let sufixo = match nivel_corte.and_then(|id| projeto.obter(id)) {
+            Some(n) if varios_niveis => format!(" - {}", n.nome),
+            _ => String::new(),
+        };
+        indices_cortes.push(vistas.len());
+        vistas.push(VistaPlanejada {
+            definicao: DefinicaoDeVista {
+                nome: format!("Corte AA{sufixo}"),
+                tipo: TipoDaVista::Corte {
+                    escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
+                    de: PontoPlanta::novo(xmin - 500.0, ym),
+                    ate: PontoPlanta::novo(xmax + 500.0, ym),
+                    olhar: LadoDoOlhar::ParaEsquerda,
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
             },
-            escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
-        },
-    });
-    indices_cortes.push(vistas.len());
-    vistas.push(VistaPlanejada {
-        definicao: DefinicaoDeVista {
-            nome: "Corte BB".to_owned(),
-            tipo: TipoDaVista::Corte {
-                escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
-                de: PontoPlanta::novo(xm, ymin - 500.0),
-                ate: PontoPlanta::novo(xm, ymax + 500.0),
-                olhar: LadoDoOlhar::ParaEsquerda,
+        });
+        indices_cortes.push(vistas.len());
+        vistas.push(VistaPlanejada {
+            definicao: DefinicaoDeVista {
+                nome: format!("Corte BB{sufixo}"),
+                tipo: TipoDaVista::Corte {
+                    escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
+                    de: PontoPlanta::novo(xm, ymin - 500.0),
+                    ate: PontoPlanta::novo(xm, ymax + 500.0),
+                    olhar: LadoDoOlhar::ParaEsquerda,
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
             },
-            escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
-        },
-    });
+        });
+    }
 
     // 3. Fachadas (N, S, L, O).
     let mut indices_fachadas = Vec::new();

@@ -121,6 +121,52 @@ fn r2_segunda_geracao_tambem_enquadra_o_desenho() {
     assert!(problemas.is_empty(), "{problemas:#?}");
 }
 
+/// R5 (revisão do PR 130): enquanto o corte do prédio inteiro não existe (PR 9), o caderno gera o
+/// par AA e BB de cada nível que tem paredes, com o nível no nome. No sobrado da casa D7, a
+/// cobertura do Superior sai no corte do Superior, e não no do Térreo.
+#[test]
+fn r5_caderno_gera_corte_por_nivel_e_a_cobertura_sai_no_superior() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    let cortes: Vec<&str> = plano
+        .vistas
+        .iter()
+        .map(|v| v.definicao.nome.as_str())
+        .filter(|n| n.starts_with("Corte"))
+        .collect();
+    assert_eq!(
+        cortes,
+        [
+            "Corte AA - Térreo",
+            "Corte BB - Térreo",
+            "Corte AA - Superior",
+            "Corte BB - Superior"
+        ]
+    );
+    let res = aplicar(&mut casa.projeto, &plano).expect("aplicar caderno");
+    let cobertura_do = |nome: &str| {
+        let id = res
+            .vistas_criadas
+            .iter()
+            .copied()
+            .find(|id| casa.projeto.obter(*id).is_some_and(|d| d.nome == nome))
+            .unwrap_or_else(|| panic!("vista {nome} não foi criada"));
+        gerar_documentos_da_vista(&casa.projeto, id, LimitesDaVista::default())
+            .gerada
+            .modelo
+            .iter()
+            .any(|e| e.comuns.camada == cad2d::vistas::camadas::COBERTURA)
+    };
+    assert!(
+        cobertura_do("Corte AA - Superior"),
+        "o corte do Superior devia mostrar a cobertura do Superior"
+    );
+    assert!(
+        !cobertura_do("Corte AA - Térreo"),
+        "o corte do Térreo não mostra a cobertura do Superior"
+    );
+}
+
 /// A1: o mesmo vale para um projeto longe da origem (coordenadas de DWG): uma casa de 8 x 6 m
 /// com um pavimento, toda deslocada em (+400 m, -250 m).
 #[test]

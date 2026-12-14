@@ -26,6 +26,7 @@ pub mod abertura;
 pub mod blocos;
 pub mod camera;
 pub mod cena;
+pub mod corte;
 pub mod desenho;
 pub mod desenho2d;
 #[cfg(feature = "exemplos")]
@@ -52,6 +53,7 @@ pub use cena::{
     impressao_confere, impressao_da_parte, partes_da_importada, partes_em_quarentena_validas,
     partes_ocultas_validas, rotacao_do_eixo_para_cima,
 };
+pub use corte::PlanoDeCorte;
 pub use gpu::{
     COR_DO_CONTORNO_DE_SELECAO, ImagemCor, ImagemId, MemoriaGeometriaGpu, ModoVista, OpcoesDesenho,
     Renderizador,

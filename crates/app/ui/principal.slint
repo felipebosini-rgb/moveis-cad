@@ -2,7 +2,7 @@
 // ferramentas, vista, bandejas e rodapé). O estilo está em `estilo.slint`.
 // Interface feita com Slint (https://slint.dev), licença Royalty-free.
 
-import { AboutSlint, CheckBox } from "std-widgets.slint";
+import { AboutSlint, CheckBox, LineEdit } from "std-widgets.slint";
 import {
     Paleta, Dica, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
@@ -130,6 +130,9 @@ export component Janela inherits Window {
     // 0 sombreado, 1 sombreado com arestas, 2 raio X, 3 só arestas, 4/5/6 Maquete
     // (colorida, branca, esboço), 7 Realista.
     in property <int> modo-vista;
+    // Corte 3D: ligado, e a cota (mm) do plano horizontal como texto digitado.
+    in property <bool> corte-ligado;
+    in property <string> altura-corte-texto: "1500";
     // Realista: hora local do sol ("15:30") e ângulo do norte do projeto ("90°").
     in property <string> realista-hora: "15:00";
     in property <string> realista-norte: "0°";
@@ -332,6 +335,8 @@ export component Janela inherits Window {
     callback enquadrar-tudo();
     callback enquadrar-selecao();
     callback escolher-modo(int);
+    callback alternar-corte();
+    callback definir-altura-corte(string);
     // Realista: soma horas à hora do sol / graus ao norte do projeto.
     callback ajustar-hora(float);
     callback ajustar-norte(float);
@@ -632,6 +637,10 @@ export component Janela inherits Window {
                             texto: "Enquadrar seleção";
                             ativado => { root.enquadrar-selecao(); }
                         }
+                        ItemMenu {
+                            texto: root.corte-ligado ? "Desligar corte 3D" : "Ligar corte 3D";
+                            ativado => { root.alternar-corte(); }
+                        }
                         SeparadorMenu {}
                         ItemMenu {
                             texto: root.dividida ? "Unir área de vistas" : "Dividir área de vistas";
@@ -837,6 +846,17 @@ export component Janela inherits Window {
                     Botao { texto: "Só arestas"; ativo: root.modo-vista == 3; clicado => { root.escolher-modo(3); } }
                     Botao { texto: "Maquete"; ativo: root.em-maquete; clicado => { root.escolher-modo(root.em-maquete ? root.modo-vista : 4); } }
                     Botao { texto: "Realista"; ativo: root.em-realista; clicado => { root.escolher-modo(7); } }
+                }
+                // Corte 3D: com ele ligado, a cota do plano horizontal (mm) digitada aqui.
+                if root.corte-ligado: HorizontalLayout {
+                    spacing: 6px;
+                    RotuloGrupo { text: "CORTE (mm)"; letter-spacing: 0.96px; }
+                    LineEdit {
+                        width: 96px;
+                        font-size: 13px;
+                        text: root.altura-corte-texto;
+                        accepted(texto) => { root.definir-altura-corte(texto); }
+                    }
                 }
                 Rectangle { horizontal-stretch: 1; }
             }

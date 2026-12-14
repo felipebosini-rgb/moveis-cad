@@ -20,7 +20,9 @@ use importador::recursos::RecursosEmMemoria;
 use importador::{Acompanhamento, ErroImportacao, Formato};
 use modelo::{Alteracao, Historico, Id, PadraoConstrutivo, Projeto, Recurso, Registro};
 use vista3d::matematica::{Caixa3, somar as add_ou};
-use vista3d::{CameraVista, CenaVista, ChaveCena, Linha3d, ModoVista, ReferenciaObjeto};
+use vista3d::{
+    CameraVista, CenaVista, ChaveCena, Linha3d, ModoVista, PlanoDeCorte, ReferenciaObjeto,
+};
 
 use crate::abas::AreaDeVistas;
 use crate::camera::{Camera, TipoProjecao, VistaPronta};
@@ -493,6 +495,9 @@ impl std::fmt::Display for AvisoAoAbrir {
     }
 }
 
+/// Cota padrão (mm) do plano horizontal de corte da vista 3D: 1,50 m, como a planta 2D.
+pub const ALTURA_CORTE_3D_PADRAO: f64 = 1500.0;
+
 /// A sessão de edição.
 pub struct Sessao {
     projeto: Projeto,
@@ -529,6 +534,10 @@ pub struct Sessao {
     guias: Vec<Medicao>,
     abas: AreaDeVistas,
     modo_vista: ModoVista,
+    /// Plano de corte da vista 3D (`None` = desligado). Só vista: não entra no modelo.
+    corte_3d: Option<PlanoDeCorte>,
+    /// Cota (mm, absoluta) do plano horizontal de corte, guardada mesmo com o corte desligado.
+    altura_corte_3d: f64,
     viewport: (f64, f64),
     escala: f64,
     /// A câmera inicial foi enquadrada com o tamanho padrão da vista (1000 × 700); no primeiro
@@ -688,6 +697,8 @@ impl Sessao {
             guias: Vec::new(),
             abas: AreaDeVistas::default(),
             modo_vista: ModoVista::default(),
+            corte_3d: None,
+            altura_corte_3d: ALTURA_CORTE_3D_PADRAO,
             viewport: (1000.0, 700.0),
             escala: 1.0,
             enquadrar_no_primeiro_tamanho: true,
@@ -1387,6 +1398,37 @@ impl Sessao {
     /// dos olhos (`AXIORDOS_TESTE_CAMERA=olhos`, sob `debug_assertions`) usa.
     pub fn definir_elevacao_da_camera(&mut self, graus: f64) {
         self.camera.definir_elevacao(graus);
+    }
+
+    /// O plano de corte da vista 3D, se ligado.
+    pub fn corte_3d(&self) -> Option<PlanoDeCorte> {
+        self.corte_3d
+    }
+
+    /// Cota (mm) do plano horizontal de corte, a que vale quando ele é ligado.
+    pub fn altura_corte_3d(&self) -> f64 {
+        self.altura_corte_3d
+    }
+
+    /// Liga ou desliga o plano horizontal de corte na cota guardada.
+    pub fn alternar_corte_3d(&mut self) {
+        self.corte_3d = match self.corte_3d {
+            Some(_) => None,
+            None => Some(PlanoDeCorte::horizontal(self.altura_corte_3d)),
+        };
+    }
+
+    /// Troca a cota do plano (mm). Recusa valor que não é número finito; devolve se aceitou. Com o
+    /// corte ligado, o plano se move na hora.
+    pub fn definir_altura_corte_3d(&mut self, mm: f64) -> bool {
+        if !mm.is_finite() {
+            return false;
+        }
+        self.altura_corte_3d = mm;
+        if self.corte_3d.is_some() {
+            self.corte_3d = Some(PlanoDeCorte::horizontal(mm));
+        }
+        true
     }
 
     pub fn alternar_projecao(&mut self) {

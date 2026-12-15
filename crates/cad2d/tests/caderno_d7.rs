@@ -20,7 +20,8 @@ use cad2d::vistas::{
     ParametrosVista, camadas, gerar_cobertura, gerar_fachada, gerar_situacao, para_svg,
 };
 use modelo::{
-    Ambiente, DirecaoCardeal, Fase, Forma2D, LadoReferencia, Nivel, Parede, PontoPlanta, Projeto,
+    Ambiente, DirecaoCardeal, Fase, Forma2D, LadoReferencia, Movel, Nivel, Parede, PontoPlanta,
+    Projeto, Transformacao,
 };
 
 fn dir_aceite_d7() -> Option<PathBuf> {
@@ -263,11 +264,15 @@ fn regeneracao_preserva_prancha_editada_e_opcoes_json() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// Bancada de desempenho (PR 9a, item 8): 500 paredes e 5 mil móveis geram o plano em menos de
+/// 5 s em release. Fica `#[ignore]` (é medida, não teste de regressão); rodar uma vez com
+/// `cargo test --release -p cad2d --test caderno_d7 -- --ignored --nocapture`.
 #[test]
+#[ignore = "bancada de desempenho: rodar em release com --ignored --nocapture"]
 fn desempenho_500_paredes_e_5000_moveis_abaixo_de_5s() {
     let mut projeto = Projeto::novo("Desempenho D7");
     let (nivel, _) = projeto
-        .transacao("criar 500 paredes", |tx| {
+        .transacao("criar 500 paredes e 5000 móveis", |tx| {
             let n = tx.inserir(Nivel {
                 nome: "Térreo".into(),
                 elevacao: 0.0,
@@ -300,6 +305,22 @@ fn desempenho_500_paredes_e_5000_moveis_abaixo_de_5s() {
                     etiquetas: vec![],
                 });
             }
+            for m in 0..5000usize {
+                let x = (m % 100) as f64 * 600.0 + 100.0;
+                let y = (m / 100) as f64 * 600.0 + 100.0;
+                tx.inserir_movel(Movel {
+                    ambiente: amb,
+                    nome: format!("M{m}"),
+                    posicao: Transformacao::translacao(x, y, 0.0),
+                    receita: None,
+                    ajustes: vec![],
+                    encostado_em: None,
+                    etiquetas: vec![],
+                    numero: 0,
+                    proximo_numero_peca: 1,
+                    bancada: None,
+                });
+            }
             Ok(n)
         })
         .expect("montar projeto estresse");
@@ -309,6 +330,10 @@ fn desempenho_500_paredes_e_5000_moveis_abaixo_de_5s() {
     let _cotas = cotar_planta_arquitetura(&projeto, Some(nivel), 50.0);
     let _quadros = gerar_quadros_arquitetura(&projeto, (0.0, 0.0), 1.0);
     let duracao = inicio.elapsed();
+    println!(
+        "BANCADA D7: gerar caderno (500 paredes, 5000 móveis) = {:.3} s",
+        duracao.as_secs_f64()
+    );
     assert!(!plano.pranchas.is_empty());
     assert!(
         duracao.as_secs_f64() < 5.0,

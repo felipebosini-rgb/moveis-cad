@@ -1,0 +1,156 @@
+//! Teste de ouro do caderno D7 sobre a casa-teste do briefing (`tests/comum/casa_d7.rs`).
+//!
+//! O ouro grava a saída do caderno (pranchas, folhas, escalas, cotas e pendências). Mudança
+//! deliberada de regra atualiza o ouro no mesmo commit, com o motivo no commit.
+
+#[path = "comum/casa_d7.rs"]
+mod casa_d7;
+
+use cad2d::caderno::{OpcoesDoCaderno, TipoDePendencia, aplicar, gerar, pendencias};
+use cad2d::prancha::gerar_documentos_da_vista;
+use cad2d::vistas::LimitesDaVista;
+use modelo::{Forma2D, FormatoDaPrancha, Projeto, TipoDaVista};
+
+/// A casa-teste tem o que o briefing D7 pede: 2 níveis, 6 cômodos, 8 aberturas, escada, laje,
+/// cobertura de 4 águas (uma sem caimento), 12 pontos (3 sem altura) e o terreno.
+#[test]
+fn casa_teste_tem_o_que_o_briefing_pede() {
+    let casa = casa_d7::montar_casa_d7();
+    let p: &Projeto = &casa.projeto;
+    assert_eq!(p.niveis().iter().count(), 2, "2 níveis");
+    assert_eq!(p.comodos().iter().count(), 6, "6 cômodos");
+    assert_eq!(p.aberturas().iter().count(), 8, "8 aberturas");
+    assert_eq!(p.escadas().iter().count(), 1, "1 escada");
+    assert_eq!(p.lajes().iter().count(), 2, "lajes");
+    let coberturas: Vec<_> = p.coberturas().iter().collect();
+    assert_eq!(coberturas.len(), 1, "1 cobertura");
+    assert_eq!(coberturas[0].1.aguas.len(), 4, "cobertura de 4 águas");
+    assert_eq!(
+        coberturas[0]
+            .1
+            .aguas
+            .iter()
+            .filter(|a| a.caimento.is_none())
+            .count(),
+        1,
+        "uma água sem caimento"
+    );
+    assert_eq!(p.pontos().iter().count(), 12, "12 pontos");
+    assert_eq!(
+        p.pontos()
+            .iter()
+            .filter(|(_, pt)| pt.altura.is_none())
+            .count(),
+        3,
+        "3 pontos sem altura"
+    );
+    assert!(
+        p.desenhos().iter().any(|(_, d)| d.nome == "Terreno"),
+        "terreno (AX-REF-TERRENO)"
+    );
+}
+
+/// Ouro da saída do caderno na casa-teste. Valores lidos da própria geração e conferidos à mão
+/// contra as regras (`docs` D7): folha A3 paisagem, 5 pranchas (plantas, cortes, fachadas,
+/// cobertura e situação, quadros), escalas e cotas por vista, e 6 pendências.
+#[test]
+fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+
+    let nomes_pranchas: Vec<(&str, u32, FormatoDaPrancha)> = plano
+        .pranchas
+        .iter()
+        .map(|pp| (pp.nome.as_str(), pp.numero, pp.formato))
+        .collect();
+    assert_eq!(
+        nomes_pranchas,
+        vec![
+            ("Plantas Baixas", 1, FormatoDaPrancha::A3_PAISAGEM),
+            ("Cortes", 2, FormatoDaPrancha::A3_PAISAGEM),
+            ("Fachadas", 3, FormatoDaPrancha::A3_PAISAGEM),
+            ("Cobertura e Situação", 4, FormatoDaPrancha::A3_PAISAGEM),
+            ("Quadros", 5, FormatoDaPrancha::A3_PAISAGEM),
+        ]
+    );
+
+    let res = aplicar(&mut casa.projeto, &plano).expect("aplicar caderno");
+    let mut vistas: Vec<(String, u32, usize)> = Vec::new();
+    for id in &res.vistas_criadas {
+        let def = casa.projeto.obter(*id).expect("vista criada").clone();
+        let doc = gerar_documentos_da_vista(&casa.projeto, *id, LimitesDaVista::default()).gerada;
+        let cotas = doc
+            .modelo
+            .iter()
+            .filter(|e| matches!(e.forma, Forma2D::Cota(_)))
+            .count();
+        vistas.push((def.nome.clone(), def.escala.denominador(), cotas));
+    }
+    let esperado: Vec<(&str, u32, usize)> = vec![
+        ("Planta - Térreo", 50, 31),
+        ("Planta - Superior", 50, 27),
+        ("Corte AA - Térreo", 75, 5),
+        ("Corte BB - Térreo", 50, 4),
+        ("Corte AA - Superior", 75, 5),
+        ("Corte BB - Superior", 75, 4),
+        ("Fachada Norte", 75, 2),
+        ("Fachada Sul", 75, 2),
+        ("Fachada Leste", 75, 2),
+        ("Fachada Oeste", 75, 2),
+        ("Planta de Cobertura", 100, 2),
+        ("Planta de Situação", 200, 4),
+    ];
+    let obtido: Vec<(&str, u32, usize)> = vistas
+        .iter()
+        .map(|(n, e, c)| (n.as_str(), *e, *c))
+        .collect();
+    assert_eq!(obtido, esperado, "escalas e cotas por vista");
+
+    // Pendências: 1 caimento + 3 alturas de ponto + piso e forro do Banheiro Superior.
+    let pends = pendencias(&casa.projeto);
+    assert!(pends.iter().all(|p| p.tipo == TipoDePendencia::CampoVazio));
+    let mut campos: Vec<&str> = pends.iter().map(|p| p.campo.as_str()).collect();
+    campos.sort_unstable();
+    assert_eq!(
+        campos,
+        vec![
+            "aguas[3].caimento",
+            "altura",
+            "altura",
+            "altura",
+            "forro",
+            "piso"
+        ]
+    );
+
+    // Tipos de vista do plano (conferência do que o caderno monta).
+    let tipos: Vec<&str> = plano
+        .vistas
+        .iter()
+        .map(|v| match v.definicao.tipo {
+            TipoDaVista::Planta { .. } => "planta",
+            TipoDaVista::Corte { .. } => "corte",
+            TipoDaVista::Fachada { .. } => "fachada",
+            TipoDaVista::Cobertura => "cobertura",
+            TipoDaVista::Situacao => "situacao",
+            _ => "outro",
+        })
+        .collect();
+    assert_eq!(
+        tipos,
+        vec![
+            "planta",
+            "planta",
+            "corte",
+            "corte",
+            "corte",
+            "corte",
+            "fachada",
+            "fachada",
+            "fachada",
+            "fachada",
+            "cobertura",
+            "situacao"
+        ]
+    );
+}

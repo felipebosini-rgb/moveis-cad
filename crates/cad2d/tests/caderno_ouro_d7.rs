@@ -53,7 +53,8 @@ fn casa_teste_tem_o_que_o_briefing_pede() {
 /// Ouro da saída do caderno na casa-teste. Valores lidos da própria geração e conferidos à mão
 /// contra a regra D7: folha A3 paisagem (a menor da lista); uma vista principal por prancha, mais
 /// os quadros; plantas, cortes, fachadas e cobertura em 1:50 (1:25 não cabe com 10 % de folga) e a
-/// situação em 1:75; cotas por vista; e 6 pendências.
+/// situação em 1:75; cotas por vista (os BB passam agora pelo vão da maior janela, que corta menos
+/// paredes); e 6 pendências.
 #[test]
 fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
     let mut casa = casa_d7::montar_casa_d7();
@@ -100,9 +101,9 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         ("Planta - Térreo", 50, 31),
         ("Planta - Superior", 50, 27),
         ("Corte AA - Térreo", 50, 5),
-        ("Corte BB - Térreo", 50, 4),
+        ("Corte BB - Térreo", 50, 2),
         ("Corte AA - Superior", 50, 5),
-        ("Corte BB - Superior", 50, 4),
+        ("Corte BB - Superior", 50, 2),
         ("Fachada Norte", 50, 2),
         ("Fachada Sul", 50, 2),
         ("Fachada Leste", 50, 2),

@@ -1638,6 +1638,84 @@ fn escolher_folha_e_escalas(
     ))
 }
 
+/// A maior janela (tipo `Janela`) das paredes do nível: o centro do vão em planta e se a parede é
+/// no sentido do X. Empate de largura: a de menor `Id`. `None` se o nível não tem janela.
+fn maior_janela_do_nivel(
+    projeto: &Projeto,
+    nivel: Option<Id<Nivel>>,
+) -> Option<(PontoPlanta, bool)> {
+    let mut janelas: Vec<_> = projeto
+        .aberturas()
+        .iter()
+        .filter(|(_, ab)| matches!(ab.tipo, TipoAbertura::Janela))
+        .collect();
+    janelas.sort_by(|(ia, a), (ib, b)| b.largura.total_cmp(&a.largura).then_with(|| ia.cmp(ib)));
+    for (_, ab) in janelas {
+        let Some(parede) = projeto.paredes().obter(ab.parede) else {
+            continue;
+        };
+        if nivel_de_planta_da_parede(projeto, parede) != nivel {
+            continue;
+        }
+        let (dx, dy) = (
+            parede.fim.x - parede.inicio.x,
+            parede.fim.y - parede.inicio.y,
+        );
+        let comprimento = dx.hypot(dy);
+        if comprimento.is_nan() || comprimento <= 0.0 {
+            continue;
+        }
+        let (ux, uy) = (dx / comprimento, dy / comprimento);
+        let t = ab.posicao + ab.largura * 0.5;
+        let centro = PontoPlanta::novo(parede.inicio.x + ux * t, parede.inicio.y + uy * t);
+        return Some((centro, ux.abs() >= uy.abs()));
+    }
+    None
+}
+
+/// O centro, em planta, da escada que liga o nível (de saída ou de chegada): a média dos vértices
+/// do caminho. Se houver mais de uma, a de menor `Id`.
+fn centro_da_escada_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> Option<PontoPlanta> {
+    let nivel = nivel?;
+    let mut escadas: Vec<_> = projeto
+        .escadas()
+        .iter()
+        .filter(|(_, e)| e.nivel_saida == nivel || e.nivel_chegada == nivel)
+        .collect();
+    escadas.sort_by_key(|(id, _)| *id);
+    let (_, escada) = escadas.first()?;
+    let pontos = escada.caminho.pontos();
+    if pontos.is_empty() {
+        return None;
+    }
+    let n = pontos.len() as f64;
+    Some(PontoPlanta::novo(
+        pontos.iter().map(|p| p.x).sum::<f64>() / n,
+        pontos.iter().map(|p| p.y).sum::<f64>() / n,
+    ))
+}
+
+/// Onde passam os dois cortes de um nível: `(y do AA, x do BB)`. O corte que passa pela maior
+/// janela sai perpendicular à parede dela, pelo centro do vão. O outro passa pela escada do nível
+/// (ou pela janela, se não há escada). Sem janela, os dois passam pela escada ou pelo centro da
+/// caixa do modelo.
+fn planos_dos_cortes(
+    projeto: &Projeto,
+    nivel: Option<Id<Nivel>>,
+    caixa: (f64, f64, f64, f64),
+) -> (f64, f64) {
+    let (xmin, xmax, ymin, ymax) = caixa;
+    let escada = centro_da_escada_do_nivel(projeto, nivel);
+    match (maior_janela_do_nivel(projeto, nivel), escada) {
+        // Parede no sentido do X: o vão fica no plano BB (vertical) e o AA passa pela escada.
+        (Some((vao, true)), e) => (e.map_or(vao.y, |e| e.y), vao.x),
+        // Parede no sentido do Y: o vão fica no plano AA e o BB passa pela escada.
+        (Some((vao, false)), e) => (vao.y, e.map_or(vao.x, |e| e.x)),
+        (None, Some(e)) => (e.y, e.x),
+        (None, None) => ((ymin + ymax) * 0.5, (xmin + xmax) * 0.5),
+    }
+}
+
 /// Gera o [`PlanoDoCaderno`] de forma pura e determinística sem alterar o projeto.
 pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     let pends = pendencias(projeto);
@@ -1677,12 +1755,12 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         }
     }
 
-    // 2. Cortes AA (longitudinal) e BB (transversal) de cada nível que tem paredes (R5). Enquanto o
-    // corte do prédio inteiro não existe (PR 9), cada nível tem o seu par, e a laje e o telhado
-    // de cada pavimento saem no corte dele. Sem paredes em nenhum nível, fica o corte do mais baixo.
+    // 2. Cortes AA (plano horizontal, sentido do X) e BB (plano vertical, sentido do Y) de cada
+    // nível que tem paredes (R5). Cada par passa pela maior janela do nível e pela escada dele, se
+    // houver (D7), e não pelo meio da caixa. Enquanto o corte do prédio inteiro não existe (depende
+    // de variante nova do formato), cada nível tem o seu par. Sem paredes em nenhum nível, fica o
+    // corte do mais baixo.
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
-    let xm = (xmin + xmax) * 0.5;
-    let ym = (ymin + ymax) * 0.5;
     let com_paredes: Vec<Option<Id<Nivel>>> = niveis
         .iter()
         .map(|(id, _)| *id)
@@ -1705,13 +1783,14 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             Some(n) if varios_niveis => format!(" - {}", n.nome),
             _ => String::new(),
         };
+        let (y_aa, x_bb) = planos_dos_cortes(projeto, nivel_corte, (xmin, xmax, ymin, ymax));
         vistas.push(VistaPlanejada {
             definicao: DefinicaoDeVista {
                 nome: format!("Corte AA{sufixo}"),
                 tipo: TipoDaVista::Corte {
                     escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
-                    de: PontoPlanta::novo(xmin - 500.0, ym),
-                    ate: PontoPlanta::novo(xmax + 500.0, ym),
+                    de: PontoPlanta::novo(xmin - 500.0, y_aa),
+                    ate: PontoPlanta::novo(xmax + 500.0, y_aa),
                     olhar: LadoDoOlhar::ParaEsquerda,
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
@@ -1722,8 +1801,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                 nome: format!("Corte BB{sufixo}"),
                 tipo: TipoDaVista::Corte {
                     escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
-                    de: PontoPlanta::novo(xm, ymin - 500.0),
-                    ate: PontoPlanta::novo(xm, ymax + 500.0),
+                    de: PontoPlanta::novo(x_bb, ymin - 500.0),
+                    ate: PontoPlanta::novo(x_bb, ymax + 500.0),
                     olhar: LadoDoOlhar::ParaEsquerda,
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),

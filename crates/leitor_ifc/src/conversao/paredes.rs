@@ -894,11 +894,12 @@ impl Contexto<'_> {
         preenchedor: u32,
         parede: &ParedeGeo,
     ) -> Option<SentidoAbertura> {
+        // Só a folha de giro simples tem dobradiça de um lado. Porta de correr (`SLIDING_*`) e
+        // dupla (`DOUBLE_DOOR_*`) não têm: mapeá-las para uma folha com dobradiça inventaria o arco de
+        // giro. Sem dobradiça, o sentido fica `None` e sai o aviso IR006.
         let lado_da_operacao = |valor: &str| match valor.to_ascii_uppercase().as_str() {
-            "SINGLE_SWING_LEFT" | "DOUBLE_DOOR_SINGLE_SWING" | "SLIDING_TO_LEFT" => {
-                Some(LadoPorta::Esquerda)
-            }
-            "SINGLE_SWING_RIGHT" | "SLIDING_TO_RIGHT" => Some(LadoPorta::Direita),
+            "SINGLE_SWING_LEFT" => Some(LadoPorta::Esquerda),
+            "SINGLE_SWING_RIGHT" => Some(LadoPorta::Direita),
             _ => None,
         };
         let e = self.decodificar(preenchedor)?;

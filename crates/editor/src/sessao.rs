@@ -1524,6 +1524,8 @@ impl Sessao {
         self.cena = None;
         self.cena_completa = None;
         self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+        // Os ids da cena mudam: a próxima leitura da GPU vira a base da conta (M4).
+        self.fusivel_render.ultima_leitura = None;
     }
 
     pub fn definir_viewport(&mut self, largura: f64, altura: f64) {

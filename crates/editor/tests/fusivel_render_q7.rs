@@ -85,6 +85,39 @@ fn sessao_com_bloco(nome: &str, liberado: bool) -> (Sessao, Id<ObjetoMalha>, Cen
     )
 }
 
+/// Leitura acumulada da GPU depois de `vezes` janelas iguais a `base` (a conta só cresce).
+fn acumulado(base: &[ContadoresObjetoGpu], vezes: u32) -> Vec<ContadoresObjetoGpu> {
+    base.iter()
+        .map(|c| ContadoresObjetoGpu {
+            invalidas: c.invalidas * vezes,
+            brilho_anomalo: c.brilho_anomalo * vezes,
+            tocadas: c.tocadas * vezes,
+        })
+        .collect()
+}
+
+#[test]
+fn pico_isolado_nao_vira_suspeito_nas_leituras_seguintes() {
+    // M4: a conta da GPU é acumulada. Um pico na 1ª janela fica nela; as janelas seguintes, sem
+    // novas ocorrências, não podem tornar o bloco suspeito.
+    let (mut sessao, _id_bloco, cena, _id_chapa, id_decor) = sessao_com_bloco("Pico", false);
+    let mut contadores = vec![ContadoresObjetoGpu::default(); (id_decor as usize) + 1];
+    contadores[id_decor as usize] = ContadoresObjetoGpu {
+        invalidas: 70,
+        brilho_anomalo: 0,
+        tocadas: 10_000,
+    };
+    sessao.registrar_leitura_fusivel(&cena, &contadores);
+    for _ in 0..3 {
+        assert!(
+            sessao
+                .registrar_leitura_fusivel(&cena, &contadores)
+                .is_empty()
+        );
+    }
+    assert!(sessao.suspeitos_do_render().is_empty());
+}
+
 #[test]
 fn decoracao_vira_suspeita_em_duas_leituras_seguidas_e_chapa_nunca_vira() {
     let (mut sessao, id_bloco, cena, id_chapa, id_decor) = sessao_com_bloco("Abajur", false);
@@ -104,7 +137,7 @@ fn decoracao_vira_suspeita_em_duas_leituras_seguidas_e_chapa_nunca_vira() {
     };
 
     // 1ª leitura: ainda não vira suspeito.
-    let novos1 = sessao.registrar_leitura_fusivel(&cena, &contadores);
+    let novos1 = sessao.registrar_leitura_fusivel(&cena, &acumulado(&contadores, 1));
     assert!(novos1.is_empty());
     assert!(sessao.suspeitos_do_render().is_empty());
     assert!(
@@ -112,8 +145,8 @@ fn decoracao_vira_suspeita_em_duas_leituras_seguidas_e_chapa_nunca_vira() {
         "chapa com erro deve registrar log de diagnóstico"
     );
 
-    // 2ª leitura seguida: vira suspeito; chapa continua fora.
-    let novos2 = sessao.registrar_leitura_fusivel(&cena, &contadores);
+    // 2ª leitura seguida (a conta cresceu outra janela): vira suspeito; chapa continua fora.
+    let novos2 = sessao.registrar_leitura_fusivel(&cena, &acumulado(&contadores, 2));
     assert_eq!(novos2.len(), 1);
     assert_eq!(novos2[0].objeto, id_bloco);
     assert!(!novos2[0].ja_tinha_sido_liberado);
@@ -142,10 +175,10 @@ fn regra_de_um_por_cento_e_bloco_ja_liberado_pela_pessoa() {
 
     assert!(
         sessao
-            .registrar_leitura_fusivel(&cena, &contadores)
+            .registrar_leitura_fusivel(&cena, &acumulado(&contadores, 1))
             .is_empty()
     );
-    let novos = sessao.registrar_leitura_fusivel(&cena, &contadores);
+    let novos = sessao.registrar_leitura_fusivel(&cena, &acumulado(&contadores, 2));
     assert_eq!(novos.len(), 1);
     assert_eq!(novos[0].objeto, id_bloco);
     assert!(novos[0].ja_tinha_sido_liberado);
@@ -168,8 +201,8 @@ fn isolar_grava_quarentena_b19_com_desfazer_e_ignorar_nao_sugere_de_novo() {
         brilho_anomalo: 0,
         tocadas: 500,
     };
-    sessao.registrar_leitura_fusivel(&cena, &contadores);
-    sessao.registrar_leitura_fusivel(&cena, &contadores);
+    sessao.registrar_leitura_fusivel(&cena, &acumulado(&contadores, 1));
+    sessao.registrar_leitura_fusivel(&cena, &acumulado(&contadores, 2));
     assert_eq!(sessao.suspeitos_do_render().len(), 1);
 
     // Antes de isolar, o projeto NÃO foi alterado!
@@ -227,8 +260,8 @@ fn isolar_grava_quarentena_b19_com_desfazer_e_ignorar_nao_sugere_de_novo() {
         brilho_anomalo: 0,
         tocadas: 500,
     };
-    sessao2.registrar_leitura_fusivel(&cena2, &cont2);
-    sessao2.registrar_leitura_fusivel(&cena2, &cont2);
+    sessao2.registrar_leitura_fusivel(&cena2, &acumulado(&cont2, 1));
+    sessao2.registrar_leitura_fusivel(&cena2, &acumulado(&cont2, 2));
     assert_eq!(sessao2.suspeitos_do_render().len(), 1);
 
     assert!(sessao2.ignorar_suspeito_do_render(id_bloco2));
@@ -236,8 +269,12 @@ fn isolar_grava_quarentena_b19_com_desfazer_e_ignorar_nao_sugere_de_novo() {
     assert!(sessao2.objetos_excluidos_pelo_fusivel().is_empty());
 
     // Mesmo com mais 3 leituras ruins, não sugere de novo nesta sessão.
-    for _ in 0..3 {
-        assert!(sessao2.registrar_leitura_fusivel(&cena2, &cont2).is_empty());
+    for k in 3..6 {
+        assert!(
+            sessao2
+                .registrar_leitura_fusivel(&cena2, &acumulado(&cont2, k))
+                .is_empty()
+        );
     }
     assert!(sessao2.suspeitos_do_render().is_empty());
 }
@@ -251,8 +288,8 @@ fn exportacao_com_suspeito_nao_resolvido_sai_sem_ele_e_avisa() {
         brilho_anomalo: 0,
         tocadas: 200,
     };
-    sessao.registrar_leitura_fusivel(&cena, &contadores);
-    sessao.registrar_leitura_fusivel(&cena, &contadores);
+    sessao.registrar_leitura_fusivel(&cena, &acumulado(&contadores, 1));
+    sessao.registrar_leitura_fusivel(&cena, &acumulado(&contadores, 2));
 
     let (cena_exportacao, aviso) = sessao.preparar_cena_para_exportacao(&cena);
     let aviso = aviso.expect("deve avisar antes de salvar quando há suspeito não resolvido");
@@ -284,8 +321,8 @@ fn exportacao_sem_suspeito_e_sem_ponto_tecnico_tira_os_dois_mesmo_com_ids_renume
         brilho_anomalo: 0,
         tocadas: 200,
     };
-    sessao.registrar_leitura_fusivel(&cena, &contadores);
-    sessao.registrar_leitura_fusivel(&cena, &contadores);
+    sessao.registrar_leitura_fusivel(&cena, &acumulado(&contadores, 1));
+    sessao.registrar_leitura_fusivel(&cena, &acumulado(&contadores, 2));
 
     let mut com_ponto = cena.clone();
     let id_ponto = com_ponto.adicionar(

@@ -64,6 +64,40 @@ pub(super) struct EstadoFusivelRender {
     /// Registros de diagnóstico quando uma chapa, ferragem ou ponto primário ultrapassou o limiar
     /// (chapas e ferragens nunca viram suspeitos).
     diagnostico_nao_decoracao: Vec<String>,
+    /// Última leitura acumulada recebida (por `ObjetoVista::id`). A GPU acumula desde o começo da
+    /// conta; a regra do limiar vale para a diferença entre leituras. `None` depois de a cena
+    /// mudar (os ids mudam e a conta recomeça).
+    pub(super) ultima_leitura: Option<Vec<ContadoresObjetoGpu>>,
+}
+
+/// O que aconteceu entre duas leituras acumuladas: a diferença por objeto. Se algum contador
+/// diminuiu, a conta recomeçou (a GPU zerou), e a leitura atual vale por inteiro.
+fn janela_entre_leituras(
+    anterior: Option<&[ContadoresObjetoGpu]>,
+    atual: &[ContadoresObjetoGpu],
+) -> Vec<ContadoresObjetoGpu> {
+    let Some(anterior) = anterior else {
+        return atual.to_vec();
+    };
+    let recomecou = atual.iter().enumerate().any(|(i, c)| {
+        let a = anterior.get(i).copied().unwrap_or_default();
+        c.invalidas < a.invalidas || c.brilho_anomalo < a.brilho_anomalo || c.tocadas < a.tocadas
+    });
+    if recomecou {
+        return atual.to_vec();
+    }
+    atual
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let a = anterior.get(i).copied().unwrap_or_default();
+            ContadoresObjetoGpu {
+                invalidas: c.invalidas - a.invalidas,
+                brilho_anomalo: c.brilho_anomalo - a.brilho_anomalo,
+                tocadas: c.tocadas - a.tocadas,
+            }
+        })
+        .collect()
 }
 
 /// Regra do limiar por leitura: `>= 64` ocorrências (inválidas + brilho anômalo) **ou**
@@ -141,7 +175,13 @@ impl Sessao {
         let mut decoracoes_estouradas: BTreeMap<Id<ObjetoMalha>, ContadoresObjetoGpu> =
             BTreeMap::new();
 
-        for (id_usize, &c) in contadores.iter().enumerate() {
+        // A regra do limiar vale para o que aconteceu desde a leitura anterior, não para o total
+        // acumulado (senão um pico isolado vira suspeito na leitura seguinte).
+        let janela =
+            janela_entre_leituras(self.fusivel_render.ultima_leitura.as_deref(), contadores);
+        self.fusivel_render.ultima_leitura = Some(contadores.to_vec());
+
+        for (id_usize, &c) in janela.iter().enumerate() {
             if !estourou_limiar_fusivel(c) {
                 continue;
             }

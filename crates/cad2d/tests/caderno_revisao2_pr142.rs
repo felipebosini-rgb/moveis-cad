@@ -232,3 +232,68 @@ fn r10_s5_etiquetas_do_caderno_sem_texto_de_cota_a_1_50() {
         );
     }
 }
+
+fn a0_paisagem() -> modelo::FormatoDaPrancha {
+    modelo::FormatoDaPrancha::Normalizado {
+        serie: modelo::SerieDePapel::A0,
+        orientacao: modelo::Orientacao::Paisagem,
+    }
+}
+
+/// S4: o automático põe planta, corte, fachada, cobertura e forro entre 1:50 e 1:100, e a situação
+/// entre 1:100 e 1:500 (decisão provisória do coordenador). Na casa-teste a situação não obriga mais
+/// todas as pranchas a sair em A0.
+#[test]
+fn s4_faixas_por_tipo_de_vista_na_casa() {
+    let casa = casa_d7::montar_casa_d7();
+    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    for v in &plano.vistas {
+        let den = v.definicao.escala.denominador();
+        let nome = v.definicao.nome.as_str();
+        match v.definicao.tipo {
+            modelo::TipoDaVista::Situacao => {
+                assert!(
+                    (100..=500).contains(&den),
+                    "{nome}: 1:{den} fora de 1:100 a 1:500"
+                )
+            }
+            modelo::TipoDaVista::Planta { .. }
+            | modelo::TipoDaVista::Corte { .. }
+            | modelo::TipoDaVista::Fachada { .. }
+            | modelo::TipoDaVista::Cobertura
+            | modelo::TipoDaVista::PlantaDeForro { .. } => {
+                assert!(
+                    (50..=100).contains(&den),
+                    "{nome}: 1:{den} fora de 1:50 a 1:100"
+                )
+            }
+            _ => {}
+        }
+    }
+    assert_ne!(
+        plano.pranchas[0].formato,
+        a0_paisagem(),
+        "a situação não pode obrigar A0"
+    );
+}
+
+/// S4: um caderno.json antigo (sem `faixas_de_escala`) lê com as faixas padrão, sem erro.
+#[test]
+fn s4_caderno_json_antigo_le_as_faixas_padrao() {
+    let dir = std::env::temp_dir().join(format!("caderno_s4_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("pasta");
+    let caminho = dir.join("caderno.json");
+    std::fs::write(
+        &caminho,
+        r#"{"automatico": true, "escala_minima_denominador": 500}"#,
+    )
+    .expect("escrever");
+    let opcoes = cad2d::caderno::carregar_opcoes(&caminho).expect("ler");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        opcoes.faixas_de_escala,
+        cad2d::caderno::FaixasDeEscala::default(),
+        "as faixas padrão"
+    );
+    assert_eq!(opcoes.faixas_de_escala.planta.teto, 50);
+}

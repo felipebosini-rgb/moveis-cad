@@ -7,7 +7,9 @@ mod casa_d7;
 
 use cad2d::caderno::{OpcoesDoCaderno, aplicar, gerar, verificar_sobreposicao_etiquetas};
 use cad2d::prancha::gerar_documentos_da_vista;
-use cad2d::vistas::LimitesDaVista;
+use cad2d::vistas::{
+    CodigoDeAviso, Escopo, EtiquetasDeComodo, LimitesDaVista, ParametrosVista, gerar_planta,
+};
 use modelo::{Documento2D, Forma2D, Projeto, TipoDaVista};
 
 const COR_VERMELHA: i32 = 1;
@@ -68,12 +70,48 @@ fn etiquetas_da_planta_tem_no_minimo_2_5_mm_de_papel() {
     }
 }
 
+/// Textos que a planta do nível não conseguiu pôr sem lugar (aviso `EtiquetaSemLugar`, S5 da 2ª
+/// revisão do PR 142). Só eles podem ficar sobre uma cota, e o aviso diz isso.
+fn sem_lugar_do_nivel(
+    projeto: &Projeto,
+    nivel: modelo::Id<modelo::Nivel>,
+    den: u32,
+) -> Vec<String> {
+    gerar_planta(
+        projeto,
+        Escopo::Nivel(Some(nivel)),
+        &ParametrosVista {
+            escala: f64::from(den),
+            etiquetas: EtiquetasDeComodo::Caderno,
+            ..ParametrosVista::default()
+        },
+    )
+    .avisos
+    .iter()
+    .filter(|a| a.codigo == CodigoDeAviso::EtiquetaSemLugar)
+    .filter_map(|a| a.mensagem.split('"').nth(1).map(str::to_owned))
+    .collect()
+}
+
 #[test]
 fn etiquetas_nao_colidem_entre_si_nem_com_cotas() {
     let mut casa = casa_d7::montar_casa_d7();
     let plantas = plantas_da_casa(&mut casa.projeto);
     for (den, doc) in &plantas {
-        let colisoes = verificar_sobreposicao_etiquetas(doc, f64::from(*den));
+        let sem_lugar: Vec<String> = [casa.nivel_terreo, casa.nivel_superior]
+            .into_iter()
+            .flat_map(|n| sem_lugar_do_nivel(&casa.projeto, n, *den))
+            .collect();
+        let colisoes: Vec<(usize, usize)> = verificar_sobreposicao_etiquetas(doc, f64::from(*den))
+            .into_iter()
+            .filter(|(i, j)| {
+                let sem = |k: usize| match &doc.modelo[k].forma {
+                    Forma2D::Texto(t) => sem_lugar.contains(&t.valor),
+                    _ => false,
+                };
+                !(sem(*i) || sem(*j))
+            })
+            .collect();
         let descreve = |i: usize| match &doc.modelo[i].forma {
             Forma2D::Texto(t) => format!("texto {:?}", t.valor),
             Forma2D::Cota(_) => "cota".to_owned(),
@@ -83,7 +121,10 @@ fn etiquetas_nao_colidem_entre_si_nem_com_cotas() {
             .iter()
             .map(|(i, j)| format!("{} x {}", descreve(*i), descreve(*j)))
             .collect();
-        assert!(colisoes.is_empty(), "etiquetas se sobrepõem: {pares:?}");
+        assert!(
+            colisoes.is_empty(),
+            "etiquetas com lugar se sobrepõem (só as sem lugar, com aviso, podem): {pares:?}"
+        );
     }
 }
 
@@ -112,9 +153,11 @@ fn cada_comodo_leva_nome_area_nivel_e_piso() {
             "{area} m² | N.A. {} | {piso}",
             texto_do_nivel(nivel.elevacao)
         );
+        // S5: sem lugar a linha cheia (1:50 em cômodo pequeno), sai a linha principal: só a área.
+        let reduzido = format!("{area} m²");
         assert!(
-            todos.contains(&esperado),
-            "cômodo {} sem a etiqueta {esperado:?}",
+            todos.contains(&esperado) || todos.contains(&reduzido),
+            "cômodo {} sem a etiqueta {esperado:?} (nem a reduzida {reduzido:?})",
             comodo.nome
         );
         assert!(

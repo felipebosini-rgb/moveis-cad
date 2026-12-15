@@ -26,7 +26,9 @@ use super::parede::{
 use super::rotulos::{
     ALTURA_MINIMA_ETIQUETA_PAPEL_MM, Etiqueta, RotuloCandidato, escrever_etiquetas,
 };
-use super::{AvisoDaVista, CodigoDeAviso, Escopo, EstiloDeHachura, ParametrosVista, Vista};
+use super::{
+    AvisoDaVista, CodigoDeAviso, Escopo, EstiloDeHachura, EtiquetasDeComodo, ParametrosVista, Vista,
+};
 
 /// Espessura da folha da porta desenhada em planta, em mm.
 const ESPESSURA_DA_FOLHA: f64 = 40.0;
@@ -277,7 +279,15 @@ pub fn gerar_planta_com_caixas_p99(
         if comodo.ambiente.is_some_and(|a| !conjunto.contains(&a)) {
             continue;
         }
-        etiquetas_do_comodo(projeto, cid, comodo, esc, &nivel_txt, &mut etiquetas);
+        etiquetas_do_comodo(
+            projeto,
+            cid,
+            comodo,
+            esc,
+            &nivel_txt,
+            parametros.etiquetas,
+            &mut etiquetas,
+        );
     }
     // Ambiente sem cômodo: o nome dele (quando há cômodo, o nome é o do cômodo).
     for &a in &ambientes {
@@ -1017,6 +1027,7 @@ fn etiquetas_do_comodo(
     comodo: &Comodo,
     esc: f64,
     nivel: &(String, bool),
+    modo: EtiquetasDeComodo,
     saida: &mut Vec<Etiqueta>,
 ) {
     if comodo.contorno.len() < 3 || !comodo.contorno.iter().all(|p| p.e_finito()) {
@@ -1047,6 +1058,22 @@ fn etiquetas_do_comodo(
         },
         vermelha: false,
     });
+    if modo == EtiquetasDeComodo::PisoDoCaderno {
+        // Planta de piso: o acabamento embaixo do nome, sem área nem nível.
+        saida.push(Etiqueta {
+            base: cid.uuid(),
+            papel: "piso",
+            indice: 0,
+            cand: RotuloCandidato {
+                ancora: (centro.0, centro.1 - 1.8 * altura_nome),
+                texto: piso_txt,
+                altura_modelo: ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc,
+                rotacao: 0.0,
+            },
+            vermelha: piso_a_definir,
+        });
+        return;
+    }
     saida.push(Etiqueta {
         base: cid.uuid(),
         papel: "area",

@@ -82,9 +82,11 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             ("Fachada Sul", 10, a3),
             ("Fachada Leste", 11, a3),
             ("Fachada Oeste", 12, a3),
-            ("Forro - Térreo", 13, a3),
-            ("Forro - Superior", 14, a3),
-            ("Quadros", 15, a3),
+            ("Planta de piso - Térreo", 13, a3),
+            ("Planta de piso - Superior", 14, a3),
+            ("Forro - Térreo", 15, a3),
+            ("Forro - Superior", 16, a3),
+            ("Quadros", 17, a3),
         ]
     );
 
@@ -113,6 +115,8 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         ("Fachada Sul", 50, 2),
         ("Fachada Leste", 50, 2),
         ("Fachada Oeste", 50, 2),
+        ("Planta de piso - Térreo", 50, 34),
+        ("Planta de piso - Superior", 50, 30),
         ("Forro - Térreo", 50, 0),
         ("Forro - Superior", 50, 0),
     ];
@@ -122,8 +126,8 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         .collect();
     assert_eq!(obtido, esperado, "escalas e cotas por vista");
 
-    // Pendências: 1 caimento + 3 alturas de ponto + piso e forro do Banheiro Superior, e o módulo
-    // da paginação de piso de cada nível com piso (A DEFINIR: o modelo não guarda o módulo).
+    // Pendências: 1 caimento + 3 alturas de ponto + piso e forro do Banheiro Superior. Sem
+    // pendência de módulo de piso (R1: o modelo não guarda o módulo, e a paginação sai como aviso).
     let pends = pendencias(&casa.projeto);
     assert!(pends.iter().all(|p| p.tipo == TipoDePendencia::CampoVazio));
     let mut campos: Vec<&str> = pends.iter().map(|p| p.campo.as_str()).collect();
@@ -136,8 +140,6 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             "altura",
             "altura",
             "forro",
-            "modulo_piso",
-            "modulo_piso",
             "piso"
         ]
     );
@@ -156,6 +158,7 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             _ => "outro",
         })
         .collect();
+    // (A planta de piso é planta: mesmo tipo, outra etiqueta.)
     assert_eq!(
         tipos,
         vec![
@@ -171,6 +174,8 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             "fachada",
             "fachada",
             "fachada",
+            "planta",
+            "planta",
             "forro",
             "forro"
         ]

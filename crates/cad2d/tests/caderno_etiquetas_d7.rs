@@ -12,8 +12,8 @@ use modelo::{Documento2D, Forma2D, Projeto, TipoDaVista};
 
 const COR_VERMELHA: i32 = 1;
 
-/// Os documentos das plantas do caderno da casa (térreo e superior) com o denominador da escala de
-/// cada uma, depois de aplicado.
+/// Os documentos das plantas dos níveis do caderno da casa (térreo e superior) com o denominador da
+/// escala de cada uma, depois de aplicado.
 fn plantas_da_casa(projeto: &mut Projeto) -> Vec<(u32, Documento2D)> {
     let plano = gerar(projeto, &OpcoesDoCaderno::default());
     let res = aplicar(projeto, &plano).expect("aplicar");
@@ -21,7 +21,8 @@ fn plantas_da_casa(projeto: &mut Projeto) -> Vec<(u32, Documento2D)> {
         .iter()
         .filter_map(|id| {
             let d = projeto.obter(*id)?;
-            if !matches!(d.tipo, TipoDaVista::Planta { .. }) {
+            // Só as plantas dos níveis: a planta de piso (R1) tem outras etiquetas.
+            if !matches!(d.tipo, TipoDaVista::Planta { .. }) || !d.nome.starts_with("Planta - ") {
                 return None;
             }
             let den = d.escala.denominador();

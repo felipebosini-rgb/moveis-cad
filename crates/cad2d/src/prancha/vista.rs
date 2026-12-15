@@ -2,15 +2,15 @@
 //! do usuário (com as cotas ligadas a objetos religadas ao modelo).
 
 use modelo::{
-    DefinicaoDeVista, DirecaoCardeal, Documento2D, EscopoDaVista, Id, LadoDoOlhar, Parede,
+    DefinicaoDeVista, DirecaoCardeal, Documento2D, EscopoDaVista, Forma2D, Id, LadoDoOlhar, Parede,
     PontoPlanta, Projeto, TipoDaVista,
 };
 
 use crate::exibicao::{Exibicao, OpcoesExibicao};
 use crate::vistas::{
-    AvisoDaVista, CodigoDeAviso, Escopo, LimitesDaVista, Olhar, ParametrosVista, ProjecaoDaVista,
-    Vista, gerar_cobertura, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao, gerar_fachada,
-    gerar_paginacao_de_piso, gerar_planta, gerar_planta_de_forro, gerar_situacao,
+    AvisoDaVista, CodigoDeAviso, Escopo, EtiquetasDeComodo, LimitesDaVista, Olhar, ParametrosVista,
+    ProjecaoDaVista, Vista, gerar_cobertura, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao,
+    gerar_fachada, gerar_paginacao_de_piso, gerar_planta, gerar_planta_de_forro, gerar_situacao,
     preparar_desenho_da_vista, religar_cotas,
 };
 
@@ -277,7 +277,7 @@ pub fn gerar_vista(
     limites: LimitesDaVista,
     opcoes: &OpcoesExibicao,
 ) -> VistaDaPrancha {
-    construir(projeto, id, limites, Some(opcoes)).0
+    construir(projeto, id, limites, Some(opcoes), None).0
 }
 
 /// A vista `id` **com os documentos de que ela é feita** (o gerado do modelo e o desenho livre
@@ -288,7 +288,7 @@ pub fn gerar_vista_para_saida(
     id: Id<DefinicaoDeVista>,
     limites: LimitesDaVista,
 ) -> (VistaDaPrancha, DocumentosDaVista) {
-    construir(projeto, id, limites, None)
+    construir(projeto, id, limites, None, None)
 }
 
 /// Os documentos da vista `id` (o gerado do modelo e o desenho livre religado), como
@@ -299,7 +299,7 @@ pub fn gerar_documentos_da_vista(
     id: Id<DefinicaoDeVista>,
     limites: LimitesDaVista,
 ) -> DocumentosDaVista {
-    construir(projeto, id, limites, None).1
+    construir(projeto, id, limites, None, None).1
 }
 
 /// O estado da vista `id` e os documentos dela (como [`gerar_documentos_da_vista`]), sem montar
@@ -310,16 +310,53 @@ pub fn estado_e_documentos_da_vista(
     id: Id<DefinicaoDeVista>,
     limites: LimitesDaVista,
 ) -> (EstadoDaVista, DocumentosDaVista) {
-    let (vista, documentos) = construir(projeto, id, limites, None);
+    let (vista, documentos) = construir(projeto, id, limites, None, None);
     (vista.estado, documentos)
 }
 
-/// A geração: `opcoes` `None` pula as primitivas (só os documentos interessam).
+/// Os documentos da vista `id` com as etiquetas de cômodo `etiquetas` (em vez das que a vista
+/// leva pelas pranchas do projeto). Para o caderno medir a vista antes de criar as pranchas.
+pub fn gerar_documentos_da_vista_com_etiquetas(
+    projeto: &Projeto,
+    id: Id<DefinicaoDeVista>,
+    limites: LimitesDaVista,
+    etiquetas: EtiquetasDeComodo,
+) -> DocumentosDaVista {
+    construir(projeto, id, limites, None, Some(etiquetas)).1
+}
+
+/// As etiquetas de cômodo que a vista leva: as do caderno quando ela aparece numa prancha
+/// gerada pelo caderno (o modo vem do carimbo dessa prancha), e as da planta comum nas demais.
+pub fn etiquetas_da_vista(projeto: &Projeto, id: Id<DefinicaoDeVista>) -> EtiquetasDeComodo {
+    for (id_pr, prancha) in projeto.pranchas().iter() {
+        let Some(modo) = crate::caderno::etiquetas_da_prancha_do_caderno(prancha) else {
+            continue;
+        };
+        let aparece = projeto
+            .vista()
+            .desenho_da_prancha(id_pr)
+            .is_some_and(|(_, d)| {
+                d.documento.folhas.iter().any(|f| {
+                    f.entidades
+                        .iter()
+                        .any(|e| matches!(&e.forma, Forma2D::Janela(j) if j.vista == Some(id)))
+                })
+            });
+        if aparece {
+            return modo;
+        }
+    }
+    EtiquetasDeComodo::Caderno
+}
+
+/// A geração: `opcoes` `None` pula as primitivas (só os documentos interessam). `etiquetas` `None`
+/// deixa a vista levar as etiquetas das pranchas dela (ver [`etiquetas_da_vista`]).
 fn construir(
     projeto: &Projeto,
     id: Id<DefinicaoDeVista>,
     limites: LimitesDaVista,
     opcoes: Option<&OpcoesExibicao>,
+    etiquetas: Option<EtiquetasDeComodo>,
 ) -> (VistaDaPrancha, DocumentosDaVista) {
     let Some(definicao) = projeto.obter(id) else {
         return (
@@ -336,6 +373,7 @@ fn construir(
         limites,
         // O título e a escala saem embaixo da janela, escritos pela montagem da prancha.
         titulo: false,
+        etiquetas: etiquetas.unwrap_or_else(|| etiquetas_da_vista(projeto, id)),
         ..ParametrosVista::default()
     };
     let (vista, projecao) = gerar(projeto, definicao, &parametros);

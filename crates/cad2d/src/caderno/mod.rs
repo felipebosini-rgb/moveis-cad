@@ -25,10 +25,10 @@ use serde::{Deserialize, Serialize};
 use crate::penas::tabelas_prontas;
 use crate::prancha::{
     CacheDeVistas, ExibicaoDaPrancha, IdentidadeDoProjeto, OpcoesDaPrancha, VersaoDoModelo,
-    gerar_documentos_da_vista, montar_prancha,
+    gerar_documentos_da_vista, gerar_documentos_da_vista_com_etiquetas, montar_prancha,
 };
 use crate::saida::pdf::{ErroDoPdf, OpcoesDoPdf, PaginaDoPdf, SaidaDoPdf, gerar_pdf};
-use crate::vistas::{LimitesDaVista, camadas, nivel_de_planta_da_parede};
+use crate::vistas::{EtiquetasDeComodo, LimitesDaVista, camadas, nivel_de_planta_da_parede};
 
 /// Etiqueta que identifica itens criados pelo gerador automático do caderno.
 pub const ETIQUETA_GERADO: &str = "gerado pelo caderno";
@@ -44,6 +44,44 @@ const FASE_PADRAO_CADERNO: &str = "Projeto Executivo";
 
 /// Nome da chave no `Carimbo::campos` que registra a origem da prancha.
 pub const CAMPO_ORIGEM_CADERNO: &str = "ORIGEM_CADERNO";
+
+/// Chave do `Carimbo::campos` que diz a etiqueta de cômodo da prancha do caderno: `planta` (nome,
+/// área, nível e piso) ou `piso` (planta de piso). Ausente = `planta`.
+pub const CAMPO_MODO_CADERNO: &str = "MODO_CADERNO";
+const MODO_CADERNO_PLANTA: &str = "planta";
+const MODO_CADERNO_PISO: &str = "piso";
+
+/// As etiquetas de cômodo que a prancha gerada pelo caderno leva. `None` se a prancha não é do
+/// caderno: a planta dela segue a regra comum (ver `prancha::etiquetas_da_vista`).
+pub fn etiquetas_da_prancha_do_caderno(prancha: &Prancha) -> Option<EtiquetasDeComodo> {
+    if prancha
+        .carimbo
+        .campos
+        .get(CAMPO_ORIGEM_CADERNO)
+        .map(String::as_str)
+        != Some(ETIQUETA_GERADO)
+    {
+        return None;
+    }
+    Some(
+        match prancha
+            .carimbo
+            .campos
+            .get(CAMPO_MODO_CADERNO)
+            .map(String::as_str)
+        {
+            Some(MODO_CADERNO_PISO) => EtiquetasDeComodo::PisoDoCaderno,
+            _ => EtiquetasDeComodo::Caderno,
+        },
+    )
+}
+
+fn texto_do_modo(etiquetas: EtiquetasDeComodo) -> &'static str {
+    match etiquetas {
+        EtiquetasDeComodo::Caderno => MODO_CADERNO_PLANTA,
+        EtiquetasDeComodo::PisoDoCaderno => MODO_CADERNO_PISO,
+    }
+}
 
 /// Distâncias das três linhas externas de cotagem arquitetônica, em mm de papel.
 pub const AFASTAMENTOS_COTAS_PAPEL_MM: [f64; 3] = [8.0, 16.0, 24.0];
@@ -340,30 +378,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 objeto: Some(IdQualquer::de(id_c)),
                 campo: "forro".to_owned(),
                 descricao: format!("Cômodo {}: sem forro cadastrado (A DEFINIR).", c.nome),
-            });
-        }
-    }
-
-    // 3c. D7: a paginação de piso precisa do módulo (largura x altura), que o modelo não guarda. Sem
-    // ele a prancha de piso não sai, e o nível que tem piso fica como "A DEFINIR" na lista.
-    let mut niveis_com_piso: Vec<_> = projeto.niveis().iter().collect();
-    niveis_com_piso.sort_by_key(|(id, _)| *id);
-    for (id_n, n) in niveis_com_piso {
-        let tem_piso = projeto.pisos().iter().any(|(_, p)| {
-            projeto
-                .comodos()
-                .obter(p.comodo)
-                .is_some_and(|c| c.nivel == id_n)
-        });
-        if tem_piso {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::CampoVazio,
-                objeto: Some(IdQualquer::de(id_n)),
-                campo: "modulo_piso".to_owned(),
-                descricao: format!(
-                    "Nível {}: módulo da paginação de piso A DEFINIR (a prancha de piso não sai).",
-                    n.nome
-                ),
             });
         }
     }
@@ -1120,6 +1134,8 @@ pub fn gerar_quadros_arquitetura(
 #[derive(Clone, Debug, PartialEq)]
 pub struct VistaPlanejada {
     pub definicao: DefinicaoDeVista,
+    /// Etiquetas de cômodo que a vista leva na prancha dela.
+    pub etiquetas: EtiquetasDeComodo,
 }
 
 /// Definição de uma prancha planejada com as janelas de vistas (por índice em `PlanoDoCaderno::vistas`).
@@ -1282,9 +1298,16 @@ fn medir_vistas_em_escala(
     })?;
     Ok(ids
         .iter()
-        .map(|id| {
+        .zip(vistas)
+        .map(|(id, vp)| {
             caixa_do_documento(
-                &gerar_documentos_da_vista(&copia, *id, LimitesDaVista::default()).gerada,
+                &gerar_documentos_da_vista_com_etiquetas(
+                    &copia,
+                    *id,
+                    LimitesDaVista::default(),
+                    vp.etiquetas,
+                )
+                .gerada,
             )
         })
         .collect())
@@ -1483,6 +1506,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     // 0. Situação e locação vem primeiro (lista do D7).
     if opcoes.incluir_situacao {
         vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
                 nome: "Planta de Situação".to_owned(),
                 tipo: TipoDaVista::Situacao,
@@ -1502,6 +1526,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     });
     if niveis.is_empty() {
         vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
                 nome: "Planta Baixa".to_owned(),
                 tipo: TipoDaVista::Planta {
@@ -1513,6 +1538,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     } else {
         for (id_n, n) in &niveis {
             vistas.push(VistaPlanejada {
+                etiquetas: EtiquetasDeComodo::Caderno,
                 definicao: DefinicaoDeVista {
                     nome: format!("Planta - {}", n.nome),
                     tipo: TipoDaVista::Planta {
@@ -1528,6 +1554,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     // 1b. Cobertura, depois das plantas e antes dos cortes (lista do D7).
     if opcoes.incluir_cobertura && !projeto.coberturas().is_empty() {
         vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
                 nome: "Planta de Cobertura".to_owned(),
                 tipo: TipoDaVista::Cobertura,
@@ -1566,6 +1593,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         };
         let (y_aa, x_bb) = planos_dos_cortes(projeto, nivel_corte, (xmin, xmax, ymin, ymax));
         vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
                 nome: format!("Corte AA{sufixo}"),
                 tipo: TipoDaVista::Corte {
@@ -1578,6 +1606,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             },
         });
         vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
                 nome: format!("Corte BB{sufixo}"),
                 tipo: TipoDaVista::Corte {
@@ -1600,6 +1629,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             (DirecaoCardeal::Oeste, "Fachada Oeste"),
         ] {
             vistas.push(VistaPlanejada {
+                etiquetas: EtiquetasDeComodo::Caderno,
                 definicao: DefinicaoDeVista {
                     nome: nome.to_owned(),
                     tipo: TipoDaVista::Fachada { olhando_para: dir },
@@ -1610,8 +1640,32 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         }
     }
 
-    // 5. Forro por nível (B5): só nos níveis que têm forro. Paginação de piso não sai (módulo A DEFINIR,
-    // ver `pendencias`).
+    // 4b. Planta de piso por nível (D7, "piso"): o acabamento de piso escrito em cada cômodo, e
+    // A DEFINIR onde falta. A paginação de piso (módulo da peça) não sai: o modelo não guarda o
+    // módulo, então o motivo vira aviso, sem pendência que nunca se resolve (R1).
+    for (id_n, n) in &niveis {
+        let tem_comodo = projeto.comodos().iter().any(|(_, c)| c.nivel == *id_n);
+        if tem_comodo {
+            vistas.push(VistaPlanejada {
+                etiquetas: EtiquetasDeComodo::PisoDoCaderno,
+                definicao: DefinicaoDeVista {
+                    nome: format!("Planta de piso - {}", n.nome),
+                    tipo: TipoDaVista::Planta {
+                        escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
+                    },
+                    escala: EscalaDaVista::nova(opcoes.escala_planta)
+                        .unwrap_or(EscalaDaVista::PADRAO),
+                },
+            });
+        }
+    }
+    let aviso_de_paginacao = (!projeto.pisos().is_empty()).then(|| {
+        "Paginação de piso não gerada: o projeto não guarda o módulo da peça (módulo A DEFINIR). \
+         A planta de piso sai com o acabamento de cada cômodo."
+            .to_owned()
+    });
+
+    // 5. Forro por nível (B5): só nos níveis que têm forro.
     let mut niveis_forro: Vec<_> = projeto.niveis().iter().collect();
     niveis_forro.sort_by(|(id_a, a), (id_b, b)| {
         a.elevacao
@@ -1628,6 +1682,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         });
         if tem_forro {
             vistas.push(VistaPlanejada {
+                etiquetas: EtiquetasDeComodo::Caderno,
                 definicao: DefinicaoDeVista {
                     nome: format!("Forro - {}", n.nome),
                     tipo: TipoDaVista::PlantaDeForro {
@@ -1659,6 +1714,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     } else {
         opcoes.formato
     };
+    avisos.extend(aviso_de_paginacao);
     let margens = MargensDaPrancha::nbr_10068(&formato);
     let fazer_carimbo = || {
         let mut c = Carimbo::default();
@@ -1680,12 +1736,17 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     // quadros têm prancha própria (A8), para não caírem por cima das janelas das vistas.
     let mut pranchas: Vec<PranchaPlanejada> = Vec::new();
     for (i, vp) in vistas.iter().enumerate() {
+        let mut carimbo = fazer_carimbo();
+        carimbo.campos.insert(
+            CAMPO_MODO_CADERNO.to_owned(),
+            texto_do_modo(vp.etiquetas).to_owned(),
+        );
         pranchas.push(PranchaPlanejada {
             nome: vp.definicao.nome.clone(),
             numero: 0,
             formato,
             margens,
-            carimbo: fazer_carimbo(),
+            carimbo,
             vistas_indices: vec![i],
             incluir_quadros: false,
         });
@@ -1823,6 +1884,7 @@ fn assinatura_da_prancha(projeto: VistaProjeto<'_>, id_pr: Id<Prancha>) -> Optio
         .find(|(_, d)| d.dono == modelo::DonoDesenho::Prancha { prancha: id_pr })?;
     let mut carimbo = prancha.carimbo.clone();
     carimbo.campos.remove(CAMPO_ORIGEM_CADERNO);
+    carimbo.campos.remove(CAMPO_MODO_CADERNO);
     carimbo.campos.remove(CAMPO_ASSINATURA);
     let texto = serde_json::to_string(&(
         &prancha.nome,

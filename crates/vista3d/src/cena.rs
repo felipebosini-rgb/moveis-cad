@@ -581,6 +581,7 @@ impl MalhaMundo {
     /// dois trechos de matéria, e o número de triângulos cresce com o de vãos, não com o produto das
     /// linhas. O UV sai no sistema da parede **inteira** (como a caixa), então o veio segue pelos
     /// trechos. As arestas são a fronteira da casca: os lados de trecho (ver `juntar_lados`).
+    /// Sem comprimento e espessura positivos (ou com NaN), a malha sai vazia, sem pânico.
     ///
     /// As faces largas de uma faixa são trianguladas em zigue-zague entre as suas duas linhas de x, com
     /// os z dessas linhas (as faixas vizinhas incluídas). Assim não há vértice T: a casca é malha
@@ -596,6 +597,11 @@ impl MalhaMundo {
     ) -> Self {
         if vaos.is_empty() {
             return Self::caixa_orientada_veio(t, c, l, e, cor, veio);
+        }
+        // Sem comprimento nem espessura positivos (ou NaN), não há parede: malha vazia. Sem esta guarda, o
+        // `clamp` dos vãos entra em pânico quando o limite fica abaixo do mínimo (S7).
+        if !(c > 0.0 && e > 0.0) {
+            return Self::default();
         }
         // Em micrômetros inteiros, para que as linhas da grade batam exatamente com as bordas dos vãos.
         let (c_um, e_um) = (um_de_mm(c), um_de_mm(e));
@@ -5829,6 +5835,31 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             caixa_p99_no_espaco_da_vista(&importada, no_arquivo),
             no_arquivo
         );
+    }
+
+    #[test]
+    fn caixa_com_vaos_com_medida_negativa_ou_zero_nao_entra_em_panico() {
+        // S7: o `clamp` dos vãos entra em pânico quando o limite fica abaixo do mínimo (comprimento ou
+        // espessura negativos). Sem medida positiva não há parede para desenhar: malha vazia.
+        let t = modelo::Transformacao::identidade();
+        let vaos = [[100.0, 200.0, 0.0, 500.0]];
+        let cor = [200, 200, 200, 255];
+        for (c, e) in [
+            (-100.0, 150.0),
+            (1000.0, -150.0),
+            (-1.0, -1.0),
+            (0.0, 150.0),
+            (1000.0, 0.0),
+            (f64::NAN, 150.0),
+            (1000.0, f64::NAN),
+        ] {
+            let m = MalhaMundo::caixa_com_vaos_veio(&t, c, 150.0, e, &vaos, cor, EixoLocal::X);
+            assert!(
+                m.triangulos.is_empty(),
+                "c={c} e={e}: {} triângulos",
+                m.triangulos.len()
+            );
+        }
     }
 
     #[test]

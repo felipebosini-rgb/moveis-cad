@@ -459,3 +459,83 @@ fn cobertura_de_duas_aguas_faz_ida_e_volta_sem_malha_de_agua() {
     );
     assert_eq!(projeto.coberturas().iter().count(), 1);
 }
+
+/// Pavimento com um pilar de 2800 mm (GlobalId ...0300) com o perfil dado (o mesmo das sondas).
+fn ifc_pilar(perfil: &str) -> String {
+    cabecalho()
+        + &format!(
+            "#300=IFCCOLUMN('0000000000000000000300',$,'P1',$,$,#301,#302,$,.COLUMN.);\n\
+#301=IFCLOCALPLACEMENT(#11,#303);\n#303=IFCAXIS2PLACEMENT3D(#304,$,$);\n#304=IFCCARTESIANPOINT((1000.,1000.,0.));\n\
+#302=IFCPRODUCTDEFINITIONSHAPE($,$,(#305));\n#305=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#306));\n\
+#306=IFCEXTRUDEDAREASOLID(#307,#7,#8,2800.);\n{perfil}\
+#310=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000310',$,$,$,(#300),#10);\nENDSEC;\nEND-ISO-10303-21;\n"
+        )
+}
+
+const PERFIL_I: &str = "#307=IFCISHAPEPROFILEDEF(.AREA.,$,#308,300.,300.,10.,15.,$,$,$,$,$);\n\
+#308=IFCAXIS2PLACEMENT2D(#309,$);\n#309=IFCCARTESIANPOINT((0.,0.));\n";
+const PERFIL_RETANGULAR: &str = "#307=IFCRECTANGLEPROFILEDEF(.AREA.,$,#308,300.,300.);\n\
+#308=IFCAXIS2PLACEMENT2D(#309,$);\n#309=IFCCARTESIANPOINT((0.,0.));\n";
+
+/// Um projeto com o pilar importado como malha (com o .glb dele), e o pilar do arquivo novo.
+fn projeto_com_pilar_de_malha() -> (Projeto, Id<ObjetoMalha>) {
+    let antigo = converter(ifc_pilar(PERFIL_I), true);
+    assert_eq!(antigo.referencias.len(), 1);
+    let id_malha = antigo.referencias[0].id;
+    let mut projeto = Projeto::novo("obra");
+    projeto
+        .transacao("importar antigo", |tx| {
+            antigo.aplicar(tx, &mut registrar_em_memoria).map_err(erro)
+        })
+        .unwrap();
+    (projeto, id_malha)
+}
+
+/// S2 (revisão 2 do PR 135): outra malha, em quarentena, cita o mesmo .glb. A troca do pilar por
+/// nativo não pode tirar o recurso dele: a reimportação não é recusada.
+#[test]
+fn glb_citado_por_malha_em_quarentena_nao_recusa_a_reimportacao() {
+    let (mut projeto, id_malha) = projeto_com_pilar_de_malha();
+    projeto
+        .transacao("cópia em quarentena", |tx| {
+            let mut m = tx.obter(id_malha).cloned().unwrap();
+            m.nome = "cópia isolada".into();
+            m.quarentena = Some(modelo::Quarentena {
+                codigos: vec!["B01".into()],
+            });
+            tx.inserir(m);
+            Ok(())
+        })
+        .expect("cópia em quarentena");
+    let novo = converter(ifc_pilar(PERFIL_RETANGULAR), true);
+    let r = projeto.transacao("reimportar", |tx| {
+        novo.aplicar_reimportacao(tx, &mut registrar_em_memoria)
+            .map_err(erro)
+    });
+    assert!(r.is_ok(), "reimportação recusada: {}", r.err().unwrap());
+}
+
+/// S2 (revisão 2 do PR 135): outra malha guarda o mesmo .glb como `recurso_original` (a Faxina ou a
+/// quarentena fazem isso). A reimportação também não pode ser recusada.
+#[test]
+fn glb_citado_como_recurso_original_nao_recusa_a_reimportacao() {
+    let (mut projeto, id_malha) = projeto_com_pilar_de_malha();
+    projeto
+        .transacao("malha com recurso original", |tx| {
+            let original = tx.obter(id_malha).unwrap().recurso;
+            let limpo = tx.inserir(registrar_em_memoria(b"glb limpo", "limpo.glb").unwrap());
+            let mut m = tx.obter(id_malha).cloned().unwrap();
+            m.nome = "outra".into();
+            m.recurso = limpo;
+            m.recurso_original = Some(original);
+            tx.inserir(m);
+            Ok(())
+        })
+        .expect("malha com recurso_original");
+    let novo = converter(ifc_pilar(PERFIL_RETANGULAR), true);
+    let r = projeto.transacao("reimportar", |tx| {
+        novo.aplicar_reimportacao(tx, &mut registrar_em_memoria)
+            .map_err(erro)
+    });
+    assert!(r.is_ok(), "reimportação recusada: {}", r.err().unwrap());
+}

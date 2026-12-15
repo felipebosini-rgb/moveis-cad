@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use modelo::{
     Abertura, Ambiente, Comodo, Etiqueta, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha,
-    Parede, Pilar, Piso, Recurso, TipoMaterial, Tx, Viga,
+    Parede, Pilar, Piso, Recurso, TipoMaterial, Tx, Viga, VistaProjeto,
 };
 
 use super::reimportacao::{
@@ -46,11 +46,7 @@ fn trocar_malha_por_nativo<T: Objeto>(
         return Ok(None);
     };
     tx.remover(malha_id)?;
-    let recurso_citado = tx
-        .projeto()
-        .malhas_ativas()
-        .any(|(_, outra)| outra.recurso == malha.recurso);
-    if !recurso_citado {
+    if !recurso_em_uso(tx.projeto(), malha.recurso) {
         tx.remover(malha.recurso)?;
     }
     resumo.avisos.push(AvisoIfc {
@@ -60,6 +56,27 @@ fn trocar_malha_por_nativo<T: Objeto>(
         texto: "objeto de malha de referência com o mesmo GlobalId: saiu, e o objeto nativo entrou no lugar".into(),
     });
     Ok(Some(malha))
+}
+
+/// Um recurso segue em uso se um material (cor ou mapa) ou um objeto de malha o cita: como `recurso` ou
+/// `recurso_original`, em malha ativa ou em quarentena. É o critério de `remover_recursos_sem_uso` do
+/// editor (`sessao/aparencia.rs`). Sem ele, a troca tirava o .glb que a quarentena ou a Faxina ainda
+/// usam, e a reimportação inteira era recusada.
+fn recurso_em_uso(projeto: VistaProjeto<'_>, recurso: Id<Recurso>) -> bool {
+    let em_material = projeto.materiais().iter().any(|(_, m)| {
+        m.textura == Some(recurso)
+            || m.aparencia
+                .as_ref()
+                .and_then(|a| a.mapas.as_ref())
+                .is_some_and(|mapas| {
+                    mapas.relevo == Some(recurso) || mapas.rugosidade == Some(recurso)
+                })
+    });
+    em_material
+        || projeto
+            .malhas()
+            .iter()
+            .any(|(_, m)| m.recurso == recurso || m.recurso_original == Some(recurso))
 }
 
 /// O nativo que toma o lugar de uma malha herda o que a pessoa deu a ela: nome, etiquetas e ambiente

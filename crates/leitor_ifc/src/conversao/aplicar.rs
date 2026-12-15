@@ -22,9 +22,9 @@ use modelo::{
 };
 
 use super::reimportacao::{
-    agregador_no_projeto, preservar_abertura, preservar_ambiente, preservar_comodo,
-    preservar_forro, preservar_laje, preservar_malha, preservar_nivel, preservar_nivel_da_parede,
-    preservar_parede, preservar_pilar, preservar_piso, preservar_viga,
+    agregador_no_projeto, nativo_no_projeto, preservar_abertura, preservar_ambiente,
+    preservar_comodo, preservar_forro, preservar_laje, preservar_malha, preservar_nivel,
+    preservar_nivel_da_parede, preservar_parede, preservar_pilar, preservar_piso, preservar_viga,
 };
 use super::tipos::{AvisoIfc, Conversao, ErroAplicacao, ResumoAplicacao};
 
@@ -406,6 +406,17 @@ impl Conversao {
                     global_id: Some(r.global_id.clone()),
                     nome: Some(r.nome.clone()),
                     texto: "laje de cobertura ou de patamar: a cobertura ou a escada de que ela é parte já está no projeto; a malha não entra de novo".into(),
+                });
+                continue;
+            }
+            // R5: o elemento é nativo no projeto (importação anterior). A malha com o mesmo Id seria uma
+            // segunda cópia dele; fica o nativo, e a prévia conta isso como mudança.
+            if reimportar && nativo_no_projeto(tx.projeto(), r.id.uuid()) {
+                resumo.avisos.push(AvisoIfc {
+                    codigo: "IR028",
+                    global_id: Some(r.global_id.clone()),
+                    nome: Some(r.nome.clone()),
+                    texto: "o arquivo traz o elemento como malha de referência, mas o projeto o tem como nativo: fica o nativo, a malha não entra".into(),
                 });
                 continue;
             }

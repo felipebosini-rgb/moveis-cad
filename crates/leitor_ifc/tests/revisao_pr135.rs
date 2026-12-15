@@ -275,3 +275,68 @@ fn erro(e: leitor_ifc::ErroAplicacao<std::convert::Infallible>) -> modelo::Erro 
         leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
     }
 }
+
+/// A mesma parede de `ifc_parede_com_porta`, com um segundo item no vão que faz um L: o M5 manda a
+/// parede para malha de referência (IR018).
+fn ifc_parede_com_vao_em_l() -> String {
+    ifc_parede_com_porta("SINGLE_SWING_LEFT").replace(
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34));",
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34,#35));\n\
+#35=IFCEXTRUDEDAREASOLID(#37,#7,#8,500.);\n#37=IFCRECTANGLEPROFILEDEF(.AREA.,$,#43,400.,220.);\n\
+#43=IFCAXIS2PLACEMENT2D(#44,$);\n#44=IFCCARTESIANPOINT((2000.,0.));",
+    )
+}
+
+/// R5 (I1 ao contrário): a parede nativa de uma importação anterior que, no arquivo novo, vira malha
+/// de referência (aqui, vão em L) fica no projeto e não ganha a malha com o mesmo Id. A prévia conta
+/// isso como mudança da referência, não como entrada.
+#[test]
+fn nativo_que_vira_malha_na_reimportacao_nao_duplica() {
+    let antes = converter(ifc_parede_com_porta("SINGLE_SWING_LEFT"), true);
+    assert_eq!(antes.paredes.len(), 1, "a parede começa nativa");
+    let id_parede = antes.paredes[0].0;
+    let mut p = Projeto::novo("obra");
+    p.transacao("importar", |tx| {
+        antes.aplicar(tx, &mut registrar_em_memoria).map_err(erro)
+    })
+    .expect("importar");
+
+    let depois = converter(ifc_parede_com_vao_em_l(), true);
+    assert!(
+        depois.paredes.is_empty(),
+        "o vão em L tira a parede do nativo"
+    );
+    assert_eq!(
+        depois.referencias.len(),
+        1,
+        "a parede vira malha de referência"
+    );
+
+    let previa = depois.comparar(&p);
+    assert_eq!(
+        previa.entram.get(&TipoObjeto::Referencia),
+        None,
+        "a prévia conta a malha como entrada, mas ela não entra"
+    );
+    assert_eq!(
+        previa.mudam.get(&TipoObjeto::Referencia),
+        Some(&1),
+        "a prévia não mostra a troca de nativo por malha"
+    );
+
+    p.transacao("reimportar", |tx| {
+        depois
+            .aplicar_reimportacao(tx, &mut registrar_em_memoria)
+            .map_err(erro)
+    })
+    .expect("reimportar");
+    assert!(
+        p.obter(id_parede).is_some(),
+        "a parede nativa saiu do projeto"
+    );
+    assert!(
+        p.obter(Id::<ObjetoMalha>::de_uuid(id_parede.uuid()))
+            .is_none(),
+        "a mesma parede ficou duas vezes: nativa e como malha com o mesmo Id"
+    );
+}

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use modelo::{
     Abertura, Ambiente, Cobertura, Comodo, DetalheDaEsquadria, Escada, Forro, Id, Laje, Material,
-    Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso, Projeto, Viga, VistaProjeto,
+    Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso, Projeto, Uuid, Viga, VistaProjeto,
 };
 use sha2::{Digest, Sha256};
 
@@ -223,6 +223,17 @@ pub(super) fn agregador_no_projeto(projeto: VistaProjeto<'_>, agregador: Agregad
         AgregadorNativo::Cobertura(uuid) => projeto.obter(Id::<Cobertura>::de_uuid(uuid)).is_some(),
         AgregadorNativo::Escada(uuid) => projeto.obter(Id::<Escada>::de_uuid(uuid)).is_some(),
     }
+}
+
+/// R5 (I1 ao contrário): o elemento do arquivo que o projeto já tem como nativo (parede, abertura,
+/// pilar, viga ou laje com o mesmo UUID) não entra como malha de referência. A malha teria o mesmo Id
+/// e o objeto apareceria duas vezes no 3D e na exportação. Fica o nativo (ver IR028).
+pub(super) fn nativo_no_projeto(projeto: VistaProjeto<'_>, uuid: Uuid) -> bool {
+    projeto.obter(Id::<Parede>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Abertura>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Pilar>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Viga>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Laje>::de_uuid(uuid)).is_some()
 }
 
 /// SHA-256 do conteúdo, em hexadecimal minúsculo: o mesmo `hash` que o pacote `arquivo` grava nos
@@ -456,6 +467,10 @@ impl Conversao {
                 .agregador_nativo
                 .is_some_and(|a| agregador_no_projeto(projeto.vista(), a))
             {
+                continue;
+            }
+            if nativo_no_projeto(projeto.vista(), referencia.id.uuid()) {
+                c.registrar_mudanca(TipoObjeto::Referencia);
                 continue;
             }
             situar_malha(projeto, referencia, &mut c);

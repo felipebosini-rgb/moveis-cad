@@ -636,19 +636,30 @@ impl MalhaMundo {
         let mut triangulos: Vec<[u32; 3]> = Vec::new();
         let mut uvs: Vec<[[f32; 2]; 3]> = Vec::new();
         let dims = [c, l, e];
-        for zz in zs.windows(2) {
-            for xx in xs.windows(2) {
-                let (a, b) = (xx[0], xx[1]);
-                let (z0, z1) = (zz[0], zz[1]);
-                // A célula cai num vão se o vão cobre o retângulo dela.
-                if vaos_um
-                    .iter()
-                    .any(|v| v[0] <= a && b <= v[1] && v[2] <= z0 && z1 <= v[3])
-                {
+        let (nx, nz) = (xs.len() - 1, zs.len() - 1);
+        // Célula (i, j) = `[xs[i], xs[i+1]] × [zs[j], zs[j+1]]`: é matéria se nenhum vão a cobre.
+        let materia = |i: usize, j: usize| {
+            let (a, b) = (xs[i], xs[i + 1]);
+            let (z0, z1) = (zs[j], zs[j + 1]);
+            !vaos_um
+                .iter()
+                .any(|v| v[0] <= a && b <= v[1] && v[2] <= z0 && z1 <= v[3])
+        };
+        // Vazio para quem olha a célula de fora da parede (ou para a célula vizinha sem matéria).
+        let vazia = |i: isize, j: isize| {
+            i < 0
+                || j < 0
+                || i as usize >= nx
+                || j as usize >= nz
+                || !materia(i as usize, j as usize)
+        };
+        for j in 0..nz {
+            for i in 0..nx {
+                if !materia(i, j) {
                     continue;
                 }
-                let (x0, x1) = (mm_de_um(a), mm_de_um(b));
-                let (zl, zh) = (mm_de_um(z0), mm_de_um(z1));
+                let (x0, x1) = (mm_de_um(xs[i]), mm_de_um(xs[i + 1]));
+                let (zl, zh) = (mm_de_um(zs[j]), mm_de_um(zs[j + 1]));
                 let locais: [V3; 8] = [
                     [x0, 0.0, zl],
                     [x1, 0.0, zl],
@@ -663,7 +674,22 @@ impl MalhaMundo {
                     .iter()
                     .map(|p| vertice(&mut indice, &mut posicoes, t, *p))
                     .collect();
+                // Só as faces que dão para fora: a de cima, a de baixo e as laterais que encostam em vão
+                // ou no contorno. As de y = 0 e y = l valem sempre (uma por célula). Uma face entre duas
+                // células de matéria não existe: é a casca, sem par de costas dentro da parede.
+                let (ci, cj) = (i as isize, j as isize);
+                let sai = [
+                    vazia(ci, cj - 1),
+                    vazia(ci, cj + 1),
+                    true,
+                    true,
+                    vazia(ci - 1, cj),
+                    vazia(ci + 1, cj),
+                ];
                 for (k, tri) in TRIANGULOS.iter().enumerate() {
+                    if !sai[k / 2] {
+                        continue;
+                    }
                     triangulos.push(tri.map(|q| indices[q]));
                     let n = NORMAL_DO_PAR[k / 2];
                     uvs.push(tri.map(|q| uv_da_face(locais[q], n, dims, veio)));
@@ -1000,6 +1026,15 @@ impl MalhaMundo {
         let v = self.vertices_do_triangulo(i);
         normalizar(cruz(subtrair(v[1], v[0]), subtrair(v[2], v[0])))
     }
+}
+
+/// Os triângulos de uma face larga da parede (a de trás, `sinal` = -1.0, normal -`espessura`; a da
+/// frente, 1.0, normal +`espessura`), pela normal no mundo. `espessura` é o eixo da espessura da parede
+/// no mundo (a normal da parede, com z = 0).
+fn triangulos_da_face_larga(malha: &MalhaMundo, espessura: V3, sinal: f64) -> Vec<usize> {
+    (0..malha.triangulos.len())
+        .filter(|i| dot(malha.normal_do_triangulo(*i), espessura) * sinal > 0.5)
+        .collect()
 }
 
 /// Para que lado do trecho fica a frente (a bancada avança por ali). Sem frente, é `MenosY`.
@@ -2246,7 +2281,8 @@ impl CenaVista {
                 EixoLocal::X,
             )
             .com_aparencia(ap_base);
-            // Face direita (y = 0, normal -n): triângulos 4 e 5 de cada caixa de 12 (uma sem vão).
+            // Face direita (y = 0, normal -n) e esquerda (y = espessura, normal +n), pela normal.
+            let espessura_no_mundo = [n[0], n[1], 0.0];
             if let Some(mat_id) = parede.material_face_direita {
                 let mat = projeto.obter(mat_id);
                 let ap = *por_material.entry(mat.map(|_| mat_id)).or_insert_with(|| {
@@ -2254,12 +2290,11 @@ impl CenaVista {
                     cena.adicionar_aparencia(a)
                 });
                 let cor = cor_do_material(mat);
-                for i in (0..malha.triangulos.len()).filter(|i| matches!(i % 12, 4 | 5)) {
+                for i in triangulos_da_face_larga(&malha, espessura_no_mundo, -1.0) {
                     malha.aparencias[i] = ap;
                     malha.cores[i] = cor;
                 }
             }
-            // Face esquerda (y = espessura, normal +n): triângulos 6 e 7 de cada caixa.
             if let Some(mat_id) = parede.material_face_esquerda {
                 let mat = projeto.obter(mat_id);
                 let ap = *por_material.entry(mat.map(|_| mat_id)).or_insert_with(|| {
@@ -2267,7 +2302,7 @@ impl CenaVista {
                     cena.adicionar_aparencia(a)
                 });
                 let cor = cor_do_material(mat);
-                for i in (0..malha.triangulos.len()).filter(|i| matches!(i % 12, 6 | 7)) {
+                for i in triangulos_da_face_larga(&malha, espessura_no_mundo, 1.0) {
                     malha.aparencias[i] = ap;
                     malha.cores[i] = cor;
                 }
@@ -5269,11 +5304,12 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         ]
     }
 
-    /// Os triângulos de uma face da parede: `par` = 4 (face y = 0) ou 6 (face y = espessura). Em cada
-    /// caixa de 12 triângulos, o par `par` e `par + 1` é a face.
-    fn triangulos_da_face(malha: &MalhaMundo, par: usize) -> Vec<[V3; 3]> {
+    /// Os triângulos de uma face larga da parede, pela normal no mundo: `sinal` = -1.0 é a de trás (y = 0,
+    /// normal -n) e 1.0 a da frente (y = espessura). Na parede de `projeto_com_parede_e_aberturas` (eixo
+    /// em +x), a espessura é o eixo y.
+    fn triangulos_da_face(malha: &MalhaMundo, sinal: f64) -> Vec<[V3; 3]> {
         (0..malha.triangulos.len())
-            .filter(|i| i % 12 == par || i % 12 == par + 1)
+            .filter(|i| malha.normal_do_triangulo(*i)[1] * sinal > 0.5)
             .map(|i| malha.vertices_do_triangulo(i))
             .collect()
     }
@@ -5373,12 +5409,12 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
         let obj = objeto_da_parede(&cena, parede);
         let esperada = 4000.0 * 2700.0 - 800.0 * 2100.0;
-        for par in [4, 6] {
-            let faces = triangulos_da_face(&obj.malha, par);
+        for sinal in [-1.0, 1.0] {
+            let faces = triangulos_da_face(&obj.malha, sinal);
             let area: f64 = faces.iter().map(|t| area_do_triangulo(*t)).sum();
             assert!(
                 (area - esperada).abs() < 1e-3,
-                "face {par}: {area} != {esperada}"
+                "face {sinal}: {area} != {esperada}"
             );
             sem_triangulo_dentro(&faces, 1000.0, 1800.0, 0.0, 2100.0);
         }
@@ -5393,8 +5429,8 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         );
         let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
         let obj = objeto_da_parede(&cena, parede);
-        for par in [4, 6] {
-            let faces = triangulos_da_face(&obj.malha, par);
+        for sinal in [-1.0, 1.0] {
+            let faces = triangulos_da_face(&obj.malha, sinal);
             let area: f64 = faces.iter().map(|t| area_do_triangulo(*t)).sum();
             assert!((area - (4000.0 * 2700.0 - 1200.0 * 1200.0)).abs() < 1e-3);
             // Peitoril (0 a 1000) e verga (2200 a 2700), só no trecho da janela.
@@ -5414,7 +5450,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
     fn mudanca_na_planta_aparece_na_cena_seguinte() {
         let (mut projeto, parede) = projeto_com_parede_e_aberturas(4000.0, 2700.0, &[]);
         let antes = CenaVista::montar(&projeto, &CenasImportadas::new());
-        let area_cheia: f64 = triangulos_da_face(&objeto_da_parede(&antes, parede).malha, 4)
+        let area_cheia: f64 = triangulos_da_face(&objeto_da_parede(&antes, parede).malha, -1.0)
             .iter()
             .map(|t| area_do_triangulo(*t))
             .sum();
@@ -5438,7 +5474,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             })
             .expect("transacao");
         let depois = CenaVista::montar(&projeto, &CenasImportadas::new());
-        let faces = triangulos_da_face(&objeto_da_parede(&depois, parede).malha, 4);
+        let faces = triangulos_da_face(&objeto_da_parede(&depois, parede).malha, -1.0);
         let area: f64 = faces.iter().map(|t| area_do_triangulo(*t)).sum();
         assert!((area - (4000.0 * 2700.0 - 900.0 * 2100.0)).abs() < 1e-3);
     }
@@ -5458,6 +5494,32 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
     }
 
     #[test]
+    fn parede_com_vao_tem_so_a_casca_sem_faces_internas() {
+        // Parede 4000 × 2700 (espessura 150), janela 1200 × 1200 com peitoril 1000. A casca: as duas
+        // faces largas (c·h − vão, cada), topo e base (c·e, cada), as pontas (e·h, cada) e os requadros
+        // (peitoril, verga e as duas jambas: 1200 × 150 cada). Faces internas (o par de costas dentro da
+        // parede, que a grade de caixas punha) somariam 2,58 m² a mais.
+        let (projeto, parede) = projeto_com_parede_e_aberturas(
+            4000.0,
+            2700.0,
+            &[(modelo::TipoAbertura::Janela, 1000.0, 1200.0, 1200.0, 1000.0)],
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let malha = &objeto_da_parede(&cena, parede).malha;
+        let area: f64 = (0..malha.triangulos.len())
+            .map(|i| area_do_triangulo(malha.vertices_do_triangulo(i)))
+            .sum();
+        let esperada = 2.0 * (4000.0 * 2700.0 - 1200.0 * 1200.0)
+            + 2.0 * 4000.0 * 150.0
+            + 2.0 * 150.0 * 2700.0
+            + 4.0 * 1200.0 * 150.0;
+        assert!(
+            (area - esperada).abs() < 1e-3 * esperada,
+            "área {area:.0} mm², esperada {esperada:.0} mm² (a diferença é face interna)"
+        );
+    }
+
+    #[test]
     fn uv_da_face_com_vao_segue_pela_parede_inteira() {
         // O veio é o do eixo da parede: o UV da face y = 0 é (x, z) em mm, em qualquer trecho.
         let (projeto, parede) = projeto_com_parede_e_aberturas(
@@ -5468,7 +5530,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
         let malha = &objeto_da_parede(&cena, parede).malha;
         let mut conferidos = 0;
-        for i in (0..malha.triangulos.len()).filter(|i| i % 12 == 4 || i % 12 == 5) {
+        for i in triangulos_da_face_larga(malha, [0.0, 1.0, 0.0], -1.0) {
             let uvs = malha.uvs[i];
             for (k, p) in malha.vertices_do_triangulo(i).iter().enumerate() {
                 assert!(

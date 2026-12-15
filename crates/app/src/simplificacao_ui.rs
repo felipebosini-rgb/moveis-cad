@@ -501,13 +501,15 @@ mod testes_de_soltura {
 
     #[test]
     fn soltar_previa_tira_cenas_renderizadores_e_versoes_da_gpu() {
-        let mut s = EstadoDaSimplificacao::default();
-        s.aberta = true;
-        s.cena_original = Some(Arc::new(vista3d::CenaVista::vazia()));
-        s.cena_simplificada = Some(Arc::new(vista3d::CenaVista::vazia()));
-        s.versao_original_gpu = 3;
-        s.versao_simplificado_gpu = 4;
-        s.triangulos_originais = 10;
+        let mut s = EstadoDaSimplificacao {
+            aberta: true,
+            cena_original: Some(Arc::new(vista3d::CenaVista::vazia())),
+            cena_simplificada: Some(Arc::new(vista3d::CenaVista::vazia())),
+            versao_original_gpu: 3,
+            versao_simplificado_gpu: 4,
+            triangulos_originais: 10,
+            ..Default::default()
+        };
 
         s.soltar_previa();
 

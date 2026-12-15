@@ -233,6 +233,35 @@ fn planta_recebe_a_mesma_caixa_laranja_da_vista() {
 }
 
 #[test]
+fn bloco_isolado_selecionado_tem_caixa_em_outra_cor() {
+    // M9: sem objeto na cena, a caixa é o único destaque do bloco isolado selecionado.
+    let (mut s, id, _, _) = sessao_com_bloco(
+        "Bloco Destaque",
+        Transformacao::identidade(),
+        Some(Quarentena {
+            codigos: vec!["B01".into()],
+        }),
+        cena_simples(),
+        None,
+    );
+    let normal = vista3d::COR_CAIXA_QUARENTENA;
+    let sem_selecao = s.anotacoes();
+    assert!(
+        !sem_selecao.is_empty(),
+        "a caixa laranja aparece sem seleção"
+    );
+    assert!(sem_selecao.iter().all(|l| l.cor == normal));
+
+    s.selecionar_blocos(&[id]);
+    let com_selecao = s.anotacoes();
+    assert!(!com_selecao.is_empty());
+    assert!(
+        com_selecao.iter().all(|l| l.cor != normal),
+        "a caixa do bloco selecionado tem de mudar de cor"
+    );
+}
+
+#[test]
 fn caixa_laranja_em_anotacoes_selecionavel_e_rodape_com_achado_mais_grave() {
     let laudo = Laudo {
         versao_das_regras: inspecao::VERSAO_REGRAS_PADRAO,

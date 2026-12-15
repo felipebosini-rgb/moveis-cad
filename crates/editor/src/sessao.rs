@@ -65,6 +65,9 @@ pub enum Ferramenta {
     Zoom,
 }
 
+/// Cor da caixa tracejada de um bloco isolado selecionado (ver `Sessao::anotacoes`).
+pub const COR_CAIXA_QUARENTENA_SELECIONADA: [u8; 4] = [255, 255, 255, 255];
+
 impl Ferramenta {
     /// Se é uma das ferramentas de câmera (o botão esquerdo move a vista, não seleciona).
     pub const fn e_de_camera(self) -> bool {
@@ -2506,7 +2509,31 @@ impl Sessao {
                 });
             }
         }
-        linhas.extend(vista3d::linhas_de_quarentena(&self.caixas_de_quarentena()));
+        // Caixa de bloco isolado selecionado sai em outra cor: o bloco não tem objeto na cena, então
+        // a caixa é o único destaque dele (M9).
+        let selecionados: Vec<Id<modelo::ObjetoMalha>> = self
+            .selecao
+            .itens()
+            .filter_map(|item| {
+                if let Item::Decoracao(d) = item {
+                    Some(d)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for c in self.caixas_de_quarentena() {
+            let selecionada = matches!(
+                c.referencia,
+                ReferenciaObjeto::Decoracao { malha } if selecionados.contains(&malha)
+            );
+            let cor = if selecionada {
+                COR_CAIXA_QUARENTENA_SELECIONADA
+            } else {
+                vista3d::COR_CAIXA_QUARENTENA
+            };
+            linhas.extend(vista3d::linhas_da_caixa_tracejada(&c.cantos, cor));
+        }
         linhas
     }
 

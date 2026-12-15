@@ -4279,8 +4279,40 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
 - **Ouro DXF regravado de novo** (`tests/ouro_dxf/prancha_ouro.dxf`): o nome "Sala" agora desvia pela anticolisão. A
   caixa da vista inclui a etiqueta, então a vista inteira desloca +75 mm em y (83 coordenadas; o centro da viewport
   +37,5 mm), e o TEXT do nome muda de posição na ordem das entidades. Motivo: a anticolisão do S6. Efeito colateral
-  registrado para decidir depois: etiqueta fora da caixa desloca a vista no papel.
+  registrado para decidir depois: a etiqueta entra na caixa da vista, e a caixa é o que a janela enquadra. Correção da
+  3ª revisão (T9): no DXF, o VIEWPORT vai de 325 para 400 mm junto com o conteúdo, então nada se move em relação ao
+  desenho; no papel, nada desloca. O que muda é só a posição do VIEWPORT no DXF, e a mudança de caixa continua a ser
+  decidida (ver as sobras do PR 142).
 - **R8 (planta da conferência)**: a planta do teste passa a ser a do caderno (`EtiquetasDeComodo::Caderno`), porque a
   padrão não leva mais o código da janela. O teste completo (editar a prancha de planta) é o S8.
 - **Teste de capacidade (500 paredes)**: aceita só o aviso `EtiquetaSemLugar`. Na planta com 5 000 móveis, a etiqueta
   "Tudo" não acha lugar a até 30 mm; qualquer outro aviso continua reprovando.
+
+### Sobras do PR 142 (R10, R13 e sobras das revisões)
+
+- **R10 (etiquetas do caderno sem texto de cota)**: resolvido na 2ª revisão (commit 4f2e7a51). Teste
+  `r10_s5_etiquetas_do_caderno_sem_texto_de_cota_a_1_50`.
+- **R13 (corte da escada segue o lance mais longo)**: resolvido (commit cbb3f4ff, ouros regravados). Na 3ª revisão, o
+  T1 cobriu reta, L e U com e sem janela (`t1_escadas_reta_l_e_u_nas_duas_orientacoes_sem_janela`), e o lado do olhar
+  dos cortes passou a seguir a maior parte do nível (T7).
+- **J1 e "DD A DEFINIR" a 1:50 (casa-teste)**: não cabem a até 30 mm de papel da âncora. Ficam na própria âncora, com
+  aviso `EtiquetaSemLugar`. A 1:20 (escala padrão atual) nenhuma fica sem lugar. Decisão aceita até o escritório
+  escolher outro tratamento (por exemplo, chamada mais longa).
+- **Efeito colateral do S6 (nome do ambiente na caixa da vista)**: a caixa da vista inclui o nome do ambiente, então um
+  nome deslocado muda a caixa. Não decidido: a caixa deve excluir etiquetas de ambiente? A regra de papel está acima.
+- **S4, pergunta ao Felipe**: o teto das plantas, cortes e fachadas (1:50 ou outro) não foi decidido. O commit segue a
+  faixa provisória de 1:50 a 1:100 para essas vistas e de 1:100 a 1:500 para a situação. A 3ª revisão mudou a folha
+  (T3, escala primeiro), mas não o teto.
+- **S7 (teste da janela)**: o cômodo de 400 x 400 mm é necessário porque, na casa-teste, as cotas dominam a caixa e a
+  etiqueta do caderno não a muda. O teste compara a janela com a caixa que a prancha aplicada desenha.
+- **S8 (tolerância do código de abertura)**: a posição da etiqueta do código é conferida com até 40 mm de papel do meio
+  do vão (2000 mm a 1:50), que é o limite da busca de lugar (30 mm) somado à âncora (3 mm).
+
+### Terceira revisão do PR 142 (T9 e S9)
+
+- Registro do que a 3ª revisão mudou, item a item, está nos commits: T1 b3ec7533 (um corte por direção em cada nível),
+  T2 a49c4e78 (etiqueta quebra em linhas antes de reduzir), T3 f7c49b4a (escala primeiro: folha pelo conjunto comum),
+  T4 15f29374 (cruzamentos do raio por par e ímpar), T5 ff9b1e4c (caderno.json lido campo a campo), T6 a8620437 e 02637a88
+  (vista que não cabe em prancha editada, e teste), T7 01742764 (olhar pela maior parte do nível), T8 2ef45c91 (porta e
+  janela do sul fora do AA).
+- Correção desta nota: o efeito colateral do S6 não desloca a vista no papel (ver acima).

@@ -1559,9 +1559,10 @@ fn s2_material_cai_no_acabamento_e_depois_em_branco_sem_pendencia() {
         .map(|(id, _)| id)
         .take(2)
         .collect();
-    let detalhe = |codigo: &str, acabamento: &str| DetalheDaEsquadria {
+    // Folhas diferentes: cada código vira uma linha (o quadro agrupa por medida e folha).
+    let detalhe = |codigo: &str, folhas: u8, acabamento: &str| DetalheDaEsquadria {
         folha: TipoDeFolha::Correr,
-        folhas: 1,
+        folhas,
         material: None,
         acabamento: acabamento.into(),
         codigo: Some(codigo.into()),
@@ -1569,9 +1570,9 @@ fn s2_material_cai_no_acabamento_e_depois_em_branco_sem_pendencia() {
     casa.projeto
         .transacao("acabamento e vazio", |tx| {
             tx.alterar(janelas[0], |a| {
-                a.detalhe = Some(detalhe("J10", "Alumínio branco"))
+                a.detalhe = Some(detalhe("J10", 2, "Alumínio branco"))
             })?;
-            tx.alterar(janelas[1], |a| a.detalhe = Some(detalhe("J2", "")))
+            tx.alterar(janelas[1], |a| a.detalhe = Some(detalhe("J2", 1, "")))
         })
         .expect("detalhes");
     let quadros = gerar_quadros_arquitetura(&casa.projeto, (0.0, 0.0), 1.0);

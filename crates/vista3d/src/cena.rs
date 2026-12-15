@@ -1831,6 +1831,9 @@ impl CenaVista {
         let mut rotulos_dos_moveis: HashMap<Id<Movel>, String> = HashMap::new();
         let mut rotulos_usados: HashSet<String> = HashSet::new();
         let mut caixas_dos_moveis: HashMap<Id<Movel>, Caixa3> = HashMap::new();
+        // Caixa de cada trecho do móvel (pela chave da chapa), para a bancada de móvel em L/U.
+        let mut caixas_dos_trechos: HashMap<(Id<Movel>, u8), Caixa3> = HashMap::new();
+        let mut moveis_com_chapa_sem_trecho: HashSet<Id<Movel>> = HashSet::new();
         for (id_chapa, chapa) in projeto.chapas().iter() {
             let Some(movel) = projeto.obter(chapa.movel) else {
                 continue;
@@ -1970,16 +1973,33 @@ impl CenaVista {
                 },
             );
             cena.definir_dimensoes(id_objeto, [c, l, e]);
+            let cantos: Vec<[f64; 3]> = (0..8)
+                .map(|k| {
+                    [
+                        if k & 1 == 0 { 0.0 } else { c },
+                        if k & 2 == 0 { 0.0 } else { l },
+                        if k & 4 == 0 { 0.0 } else { e },
+                    ]
+                })
+                .collect();
             let caixa_local = caixas_dos_moveis
                 .entry(chapa.movel)
                 .or_insert(Caixa3::VAZIA);
-            for k in 0..8 {
-                let canto = [
-                    if k & 1 == 0 { 0.0 } else { c },
-                    if k & 2 == 0 { 0.0 } else { l },
-                    if k & 4 == 0 { 0.0 } else { e },
-                ];
-                caixa_local.incluir(chapa.posicao.aplicar(canto));
+            for canto in &cantos {
+                caixa_local.incluir(chapa.posicao.aplicar(*canto));
+            }
+            match chapa.chave() {
+                Some(chave) => {
+                    let caixa_trecho = caixas_dos_trechos
+                        .entry((chapa.movel, chave.trecho))
+                        .or_insert(Caixa3::VAZIA);
+                    for canto in &cantos {
+                        caixa_trecho.incluir(chapa.posicao.aplicar(*canto));
+                    }
+                }
+                None => {
+                    moveis_com_chapa_sem_trecho.insert(chapa.movel);
+                }
             }
         }
         for (movel, caixa) in &caixas_dos_moveis {
@@ -2001,51 +2021,70 @@ impl CenaVista {
             let Some(bancada) = &movel.bancada else {
                 continue;
             };
-            let Some(caixa_local) = caixas_dos_moveis.get(&id_movel) else {
+            let Some(caixa_geral) = caixas_dos_moveis.get(&id_movel) else {
                 continue;
             };
-            if caixa_local.e_vazia() {
-                continue;
+            // Móvel em L ou U (mais de um trecho, todos com chave): uma placa por trecho, para
+            // não cobrir o vazio interno. Os demais continuam com a caixa envolvente.
+            let mut trechos_do_movel: Vec<(u8, Caixa3)> = caixas_dos_trechos
+                .iter()
+                .filter(|((m, _), _)| *m == id_movel)
+                .map(|((_, trecho), caixa)| (*trecho, *caixa))
+                .collect();
+            trechos_do_movel.sort_by_key(|(trecho, _)| *trecho);
+            let caixas_locais: Vec<Caixa3> =
+                if trechos_do_movel.len() > 1 && !moveis_com_chapa_sem_trecho.contains(&id_movel) {
+                    trechos_do_movel
+                        .into_iter()
+                        .map(|(_, caixa)| caixa)
+                        .collect()
+                } else {
+                    vec![*caixa_geral]
+                };
+            for caixa_local in &caixas_locais {
+                if caixa_local.e_vazia() {
+                    continue;
+                }
+                let dx = caixa_local.max[0] - caixa_local.min[0];
+                let dy = (caixa_local.max[1] - caixa_local.min[1]) + bancada.avanco_frontal_mm;
+                let dz = bancada.espessura_mm;
+                if !(dx > 1e-6 && dy > 1e-6 && dz > 1e-6) {
+                    continue;
+                }
+                let origem_local = Transformacao::translacao(
+                    caixa_local.min[0],
+                    caixa_local.min[1] - bancada.avanco_frontal_mm,
+                    caixa_local.max[2],
+                );
+                let t = movel.posicao.compor(&origem_local);
+                let mat = projeto.obter(bancada.material);
+                let cor = cor_do_material(mat);
+                let aparencia = *por_material
+                    .entry(mat.map(|_| bancada.material))
+                    .or_insert_with(|| {
+                        let a = aparencia_do_material(&mut cena, mat, imagens, chaves);
+                        cena.adicionar_aparencia(a)
+                    });
+                let malha = MalhaMundo::caixa_orientada_veio(&t, dx, dy, dz, cor, EixoLocal::X)
+                    .com_aparencia(aparencia);
+                let id_objeto = cena.adicionar(
+                    ReferenciaObjeto::Bancada { movel: id_movel },
+                    format!("Bancada — {}", movel.nome),
+                    malha,
+                );
+                let rotulo = rotulos_dos_moveis
+                    .get(&id_movel)
+                    .cloned()
+                    .unwrap_or_else(|| rotulo_unico(&movel.nome, "Móvel", &mut rotulos_usados));
+                cena.definir_papel(
+                    id_objeto,
+                    PapelIa {
+                        grupo: rotulo,
+                        tipo: TipoIa::Chapa,
+                    },
+                );
+                cena.definir_dimensoes(id_objeto, [dx, dy, dz]);
             }
-            let dx = caixa_local.max[0] - caixa_local.min[0];
-            let dy = (caixa_local.max[1] - caixa_local.min[1]) + bancada.avanco_frontal_mm;
-            let dz = bancada.espessura_mm;
-            if !(dx > 1e-6 && dy > 1e-6 && dz > 1e-6) {
-                continue;
-            }
-            let origem_local = Transformacao::translacao(
-                caixa_local.min[0],
-                caixa_local.min[1] - bancada.avanco_frontal_mm,
-                caixa_local.max[2],
-            );
-            let t = movel.posicao.compor(&origem_local);
-            let mat = projeto.obter(bancada.material);
-            let cor = cor_do_material(mat);
-            let aparencia = *por_material
-                .entry(mat.map(|_| bancada.material))
-                .or_insert_with(|| {
-                    let a = aparencia_do_material(&mut cena, mat, imagens, chaves);
-                    cena.adicionar_aparencia(a)
-                });
-            let malha = MalhaMundo::caixa_orientada_veio(&t, dx, dy, dz, cor, EixoLocal::X)
-                .com_aparencia(aparencia);
-            let id_objeto = cena.adicionar(
-                ReferenciaObjeto::Bancada { movel: id_movel },
-                format!("Bancada — {}", movel.nome),
-                malha,
-            );
-            let rotulo = rotulos_dos_moveis
-                .get(&id_movel)
-                .cloned()
-                .unwrap_or_else(|| rotulo_unico(&movel.nome, "Móvel", &mut rotulos_usados));
-            cena.definir_papel(
-                id_objeto,
-                PapelIa {
-                    grupo: rotulo,
-                    tipo: TipoIa::Chapa,
-                },
-            );
-            cena.definir_dimensoes(id_objeto, [dx, dy, dz]);
         }
         // Paredes do projeto (sempre presentes para seleção 3D; faces sem material usam aparência padrão).
         // Cada parede é a caixa menos os vãos das suas aberturas (porta, janela, vão), como na planta.
@@ -5984,5 +6023,162 @@ mod testes_texturas_de_decoracao {
         let grupos = crate::maquete::grupos_da_cena(&cena);
         assert_ne!(grupos[obj.id as usize], 0);
         assert_eq!(grupos[obj.id as usize], grupos[obj_chapa.id as usize]);
+    }
+
+    #[test]
+    fn bancada_de_movel_em_l_tem_uma_placa_por_trecho_e_nao_cobre_o_vazio() {
+        let mut projeto = Projeto::novo("bancada-l");
+        let movel_id = projeto
+            .transacao("balcão em L com bancada", |tx| {
+                let ambiente = tx.inserir(modelo::Ambiente {
+                    codigo: 1,
+                    nome: "Cozinha".into(),
+                    pe_direito: 2700.0,
+                    ordem: 1,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                let mdf = tx.inserir(Material {
+                    codigo: "MDF-18".into(),
+                    nome: "MDF Branco".into(),
+                    revisao: 1,
+                    codigos_externos: Default::default(),
+                    tipo: TipoMaterial::Chapa {
+                        espessura: Medida::de_mm(18.0).unwrap(),
+                        comprimento: Medida::de_mm(2750.0).unwrap(),
+                        largura: Medida::de_mm(1850.0).unwrap(),
+                        tem_veio: false,
+                        refilo: Medida::ZERO,
+                    },
+                    cor: Some([240, 240, 235]),
+                    textura: None,
+                    aparencia: None,
+                });
+                let pedra = tx.inserir(Material {
+                    codigo: "PEDRA".into(),
+                    nome: "Granito Preto".into(),
+                    revisao: 1,
+                    codigos_externos: Default::default(),
+                    tipo: TipoMaterial::Outro,
+                    cor: Some([35, 38, 42]),
+                    textura: None,
+                    aparencia: None,
+                });
+                let movel_id = tx.inserir(Movel {
+                    ambiente,
+                    nome: "Balcão em L".into(),
+                    posicao: Transformacao::identidade(),
+                    encostado_em: None,
+                    receita: Some(receita_de_l_para_a_bancada(mdf)),
+                    ajustes: vec![],
+                    numero: 0,
+                    proximo_numero_peca: 3,
+                    bancada: Some(modelo::BancadaVisual {
+                        material: pedra,
+                        espessura_mm: 40.0,
+                        avanco_frontal_mm: 20.0,
+                    }),
+                    etiquetas: vec![],
+                });
+                // Braço A: x 0..1000, y 0..550. Braço B (trecho 1): x 0..550, y 550..1550.
+                // O vazio interno do L é x 550..1000, y 550..1550.
+                for (trecho, comprimento, largura, x, y) in [
+                    (0u8, 1000.0, 550.0, 0.0, 0.0),
+                    (1u8, 550.0, 1000.0, 0.0, 550.0),
+                ] {
+                    tx.inserir(Chapa {
+                        numero: u32::from(trecho) + 1,
+                        movel: movel_id,
+                        nome: Some(format!("Lateral {}", trecho)),
+                        origem: modelo::Origem::Gerada {
+                            chave: modelo::Chave {
+                                trecho,
+                                no: 1,
+                                papel: modelo::Papel::Outro("Lateral".into()),
+                                indice: 0,
+                            },
+                        },
+                        papel: modelo::Papel::Outro("Lateral".into()),
+                        material: mdf,
+                        comprimento: Medida::de_mm(comprimento).unwrap(),
+                        largura: Medida::de_mm(largura).unwrap(),
+                        espessura: Medida::de_mm(18.0).unwrap(),
+                        posicao: Transformacao::translacao(x, y, 0.0),
+                        fitas: modelo::Fitas::default(),
+                        veio: Veio::Indiferente,
+                        usinagens: vec![],
+                        etiquetas: vec![],
+                    });
+                }
+                Ok(movel_id)
+            })
+            .unwrap()
+            .0;
+
+        let cena = CenaVista::montar_com_imagens(
+            &projeto,
+            &CenasImportadas::new(),
+            &ImagensDoCatalogo::new(),
+        );
+        let bancadas: Vec<&ObjetoVista> = cena
+            .objetos
+            .iter()
+            .filter(|o| o.referencia == ReferenciaObjeto::Bancada { movel: movel_id })
+            .collect();
+        assert_eq!(bancadas.len(), 2, "uma placa por trecho do L");
+        let cobre = |b: &ObjetoVista, x: f64, y: f64| {
+            let c = b.malha.caixa();
+            x >= c.min[0] && x <= c.max[0] && y >= c.min[1] && y <= c.max[1]
+        };
+        assert!(
+            !bancadas.iter().any(|b| cobre(b, 800.0, 1000.0)),
+            "o vazio interno do L não pode ficar coberto pela bancada"
+        );
+        assert!(
+            bancadas.iter().any(|b| cobre(b, 800.0, 300.0)),
+            "o braço A precisa de placa"
+        );
+        assert!(
+            bancadas.iter().any(|b| cobre(b, 300.0, 1000.0)),
+            "o braço B precisa de placa"
+        );
+    }
+
+    /// Receita de um L de dois trechos (A passa, B para no canto aberto), só para o móvel ser
+    /// válido na transação: as chapas de teste são postas à mão.
+    fn receita_de_l_para_a_bancada(material: Id<Material>) -> modelo::Receita {
+        let trecho = |no: u32, largura: f64| modelo::Trecho {
+            caixa: modelo::Caixa {
+                largura: Medida::de_mm(largura).unwrap(),
+                altura: Medida::de_mm(720.0).unwrap(),
+                profundidade: Medida::de_mm(560.0).unwrap(),
+                material_caixa: material,
+                material_fundo: material,
+                material_frente: material,
+                material_fita_caixa: None,
+                material_fita_frente: None,
+                tampo: modelo::Tampo::Inteiro,
+                base: modelo::Base::Chao,
+                lateral_a_vista: [false, false],
+            },
+            interior: modelo::Vao {
+                no,
+                conteudo: modelo::Conteudo::Livre(vec![]),
+            },
+            frentes: vec![],
+            acabamentos: modelo::Acabamentos::default(),
+        };
+        modelo::Receita {
+            motor: 1,
+            trechos: vec![trecho(10, 1000.0), trecho(20, 1000.0)],
+            cantos: vec![modelo::Canto {
+                virada: modelo::Lado::Direita,
+                passa: modelo::Passa::Primeiro,
+                tipo: modelo::TipoDeCanto::Aberto,
+                regua: Medida::ZERO,
+            }],
+            padrao: modelo::PadraoConstrutivo::default(),
+            proximo_no: 100,
+        }
     }
 }

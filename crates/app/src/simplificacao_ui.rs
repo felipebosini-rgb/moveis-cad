@@ -91,7 +91,42 @@ impl Default for EstadoDaSimplificacao {
     }
 }
 
+/// Um pedido de aplicação de simplificação, como foi feito: o bloco e o texto do erro máximo. Fica
+/// com o trabalho em curso, e a conclusão usa estes dados (não a prévia aberta naquele momento).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PedidoDeAplicacao {
+    pub recurso: Id<Recurso>,
+    pub nome: String,
+    pub texto_erro: String,
+}
+
 impl EstadoDaSimplificacao {
+    /// Conclui, no estado da prévia, a aplicação do bloco de `pedido`. A prévia só fecha se é a do
+    /// mesmo bloco: a aberta agora pode ser a de outro. Uma recusa vai para o aviso dessa prévia (se
+    /// é a do bloco) e volta como texto para a barra de status, que o chamador põe, com a prévia
+    /// aberta ou fechada. Sucesso devolve `None`.
+    pub fn concluir(&mut self, pedido: &PedidoDeAplicacao, recusa: Option<&str>) -> Option<String> {
+        let e_a_do_bloco = self.aberta && self.recurso == Some(pedido.recurso);
+        match recusa {
+            None => {
+                if e_a_do_bloco {
+                    self.aberta = false;
+                    self.soltar_previa();
+                }
+                None
+            }
+            Some(erro) => {
+                if e_a_do_bloco {
+                    self.aviso_erro = erro.to_owned();
+                }
+                Some(format!(
+                    "Não foi possível aplicar a simplificação de «{}»: {erro}",
+                    pedido.nome
+                ))
+            }
+        }
+    }
+
     fn camera(&self, aspecto: f64) -> CameraVista {
         let caixa = self
             .cena_original
@@ -327,7 +362,12 @@ pub fn ligar(ctx: &Ctx) {
                     return;
                 }
                 let nome = e.simplificacao.nome_bloco.clone();
-                match crate::trabalho_de_bloco::comecar_simplificacao(e, recurso, previa) {
+                match crate::trabalho_de_bloco::comecar_simplificacao(
+                    e,
+                    recurso,
+                    nome.clone(),
+                    previa,
+                ) {
                     Ok(()) => e.projeto.sessao.definir_mensagem(format!(
                         "Aplicando a simplificação de {nome}… (pode levar alguns segundos)"
                     )),
@@ -344,28 +384,36 @@ pub fn ligar(ctx: &Ctx) {
 pub fn concluir_aplicacao(
     app: &Janela,
     e: &mut Estado,
-    texto_erro: &str,
+    pedido: PedidoDeAplicacao,
     resultado: Result<(PedidoDeSimplificacao, VersaoSimplificada), ErroQuarentena>,
 ) {
-    let aplicado = resultado
-        .and_then(|(pedido, versao)| e.projeto.sessao.aplicar_simplificacao(pedido, versao));
+    let aplicado = resultado.and_then(|(versao_pedido, versao)| {
+        e.projeto
+            .sessao
+            .aplicar_simplificacao(versao_pedido, versao)
+    });
     match aplicado {
         Ok(res) => {
-            let nome = e.simplificacao.nome_bloco.clone();
-            e.simplificacao.aberta = false;
-            e.simplificacao.soltar_previa();
+            e.simplificacao.concluir(&pedido, None);
             e.peso_projeto.mensagem = format!(
-                "Bloco «{nome}» simplificado: {} → {} triângulos (erro máximo: {texto_erro}; original preservado; Ctrl+Z desfaz).",
+                "Bloco «{}» simplificado: {} → {} triângulos (erro máximo: {}; original preservado; Ctrl+Z desfaz).",
+                pedido.nome,
                 triangulos_em_texto(res.triangulos_antes),
                 triangulos_em_texto(res.triangulos_depois),
+                pedido.texto_erro,
             );
             e.peso_projeto.ultima_chave = None;
             espelhar(app, e);
             crate::redesenhar(app, e);
         }
         Err(err) => {
-            e.simplificacao.aviso_erro = err.to_string();
+            // A recusa aparece na barra de status mesmo com a prévia fechada.
+            let erro = err.to_string();
+            if let Some(barra) = e.simplificacao.concluir(&pedido, Some(&erro)) {
+                e.projeto.sessao.definir_mensagem(barra);
+            }
             espelhar(app, e);
+            crate::redesenhar(app, e);
         }
     }
 }
@@ -549,5 +597,84 @@ mod testes_de_soltura {
         assert!(s.render_original.is_none() && s.render_simplificado.is_none());
         assert_eq!((s.versao_original_gpu, s.versao_simplificado_gpu), (0, 0));
         assert_eq!(s.triangulos_originais, 0);
+    }
+}
+
+#[cfg(test)]
+mod testes_de_conclusao {
+    use super::*;
+
+    fn pedido(recurso: Id<Recurso>, nome: &str) -> PedidoDeAplicacao {
+        PedidoDeAplicacao {
+            recurso,
+            nome: nome.to_owned(),
+            texto_erro: "0,5 mm".to_owned(),
+        }
+    }
+
+    /// Uma prévia aberta do bloco `recurso` (o nome dela é o do bloco aberto agora).
+    fn previa_aberta_de(recurso: Id<Recurso>) -> EstadoDaSimplificacao {
+        EstadoDaSimplificacao {
+            aberta: true,
+            recurso: Some(recurso),
+            nome_bloco: "Outro bloco".to_owned(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_aplicacao_do_bloco_fecha_a_previa_dele() {
+        let a = Id::novo();
+        let mut s = previa_aberta_de(a);
+        assert_eq!(s.concluir(&pedido(a, "Lateral"), None), None);
+        assert!(!s.aberta);
+    }
+
+    /// Enquanto o cálculo roda, a pessoa pode fechar e abrir a prévia de outro bloco: a conclusão
+    /// não a fecha nem a altera.
+    #[test]
+    fn a_aplicacao_de_outro_bloco_nao_fecha_a_previa_aberta() {
+        let a = Id::novo();
+        let b = Id::novo();
+        let mut s = previa_aberta_de(a);
+        assert_eq!(s.concluir(&pedido(b, "Tampo"), None), None);
+        assert!(s.aberta);
+        assert_eq!(s.recurso, Some(a));
+        assert!(s.aviso_erro.is_empty());
+    }
+
+    /// Com a prévia fechada, a recusa ainda aparece: volta como texto para a barra de status.
+    #[test]
+    fn a_recusa_aparece_na_barra_mesmo_com_a_previa_fechada() {
+        let a = Id::novo();
+        let mut s = EstadoDaSimplificacao::default();
+        let barra = s
+            .concluir(&pedido(a, "Lateral"), Some("um dos blocos mudou"))
+            .expect("a recusa vai para a barra");
+        assert!(barra.contains("«Lateral»"), "{barra}");
+        assert!(barra.contains("um dos blocos mudou"), "{barra}");
+        assert!(s.aviso_erro.is_empty());
+    }
+
+    /// A recusa de outro bloco não vai para o aviso da prévia que está aberta.
+    #[test]
+    fn a_recusa_de_outro_bloco_nao_vai_para_o_aviso_da_previa_aberta() {
+        let a = Id::novo();
+        let b = Id::novo();
+        let mut s = previa_aberta_de(a);
+        let barra = s.concluir(&pedido(b, "Tampo"), Some("um dos blocos mudou"));
+        assert!(barra.is_some_and(|t| t.contains("«Tampo»")));
+        assert!(s.aviso_erro.is_empty());
+        assert!(s.aberta);
+    }
+
+    /// A recusa do próprio bloco aparece no aviso da prévia dele e na barra; a prévia segue aberta.
+    #[test]
+    fn a_recusa_do_proprio_bloco_vai_para_o_aviso_da_previa_e_para_a_barra() {
+        let a = Id::novo();
+        let mut s = previa_aberta_de(a);
+        assert!(s.concluir(&pedido(a, "Lateral"), Some("mudou")).is_some());
+        assert_eq!(s.aviso_erro, "mudou");
+        assert!(s.aberta);
     }
 }

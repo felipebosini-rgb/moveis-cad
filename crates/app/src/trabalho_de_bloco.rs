@@ -17,6 +17,7 @@ use editor::{
 };
 use modelo::{Id, ObjetoMalha, Recurso};
 
+use crate::simplificacao_ui::PedidoDeAplicacao;
 use crate::{Estado, Janela};
 
 /// De quanto em quanto tempo a janela pergunta aos cálculos se eles terminaram (dez vezes por segundo).
@@ -65,9 +66,9 @@ impl<T: Send + 'static> Calculo<T> {
 pub enum EmCurso {
     /// O cálculo do Corrigir (ver `Sessao::preparar_correcao_bloco`).
     Corrigir(Calculo<Result<CalculoCorrecaoBloco, ErroQuarentena>>),
-    /// A versão limpa da simplificação, com o texto do erro máximo para a mensagem.
+    /// A versão limpa da simplificação, com o bloco e o erro máximo do pedido.
     Simplificar {
-        texto_erro: String,
+        pedido: PedidoDeAplicacao,
         calculo: Calculo<Result<(PedidoDeSimplificacao, VersaoSimplificada), ErroQuarentena>>,
     },
     /// A versão limpa das texturas reduzidas.
@@ -78,7 +79,7 @@ pub enum EmCurso {
 pub enum Desfecho {
     Corrigir(Result<CalculoCorrecaoBloco, ErroQuarentena>),
     Simplificar {
-        texto_erro: String,
+        pedido: PedidoDeAplicacao,
         resultado: Result<(PedidoDeSimplificacao, VersaoSimplificada), ErroQuarentena>,
     },
     Reduzir(Result<(PedidoDeReducaoTexturas, VersaoReduzida), ErroQuarentena>),
@@ -89,13 +90,12 @@ impl EmCurso {
     pub fn receber(&self) -> Option<Desfecho> {
         match self {
             EmCurso::Corrigir(calculo) => pronto(calculo).map(Desfecho::Corrigir),
-            EmCurso::Simplificar {
-                texto_erro,
-                calculo,
-            } => pronto(calculo).map(|resultado| Desfecho::Simplificar {
-                texto_erro: texto_erro.clone(),
-                resultado,
-            }),
+            EmCurso::Simplificar { pedido, calculo } => {
+                pronto(calculo).map(|resultado| Desfecho::Simplificar {
+                    pedido: pedido.clone(),
+                    resultado,
+                })
+            }
             EmCurso::Reduzir(calculo) => pronto(calculo).map(Desfecho::Reduzir),
         }
     }
@@ -132,28 +132,31 @@ pub fn comecar_correcao(e: &mut Estado, objeto: Id<ObjetoMalha>) -> Result<(), S
     Ok(())
 }
 
-/// Começa em segundo plano a aplicação da simplificação `previa` às cópias do `recurso`. A recusa
-/// de quem pede (somente leitura, quarentena, pouco alívio) sai na hora, antes da thread.
+/// Começa em segundo plano a aplicação da simplificação `previa` às cópias do `recurso`, do bloco
+/// `nome`. A recusa de quem pede (somente leitura, quarentena, pouco alívio) sai na hora, antes da
+/// thread.
 pub fn comecar_simplificacao(
     e: &mut Estado,
     recurso: Id<Recurso>,
+    nome: String,
     previa: PreviaDeSimplificacao,
 ) -> Result<(), String> {
-    let texto_erro = previa.texto_erro_mm();
-    let pedido = e
+    let pedido = PedidoDeAplicacao {
+        recurso,
+        nome,
+        texto_erro: previa.texto_erro_mm(),
+    };
+    let pedido_da_sessao = e
         .projeto
         .sessao
         .pedido_de_simplificacao_do_recurso(recurso, previa)
         .map_err(|erro| erro.to_string())?;
     let calculo = Calculo::iniciar("aplicar-simplificacao", move || {
-        let versao = pedido.calcular()?;
-        Ok((pedido, versao))
+        let versao = pedido_da_sessao.calcular()?;
+        Ok((pedido_da_sessao, versao))
     })
     .map_err(|erro| erro.to_string())?;
-    e.trabalho_de_bloco = Some(EmCurso::Simplificar {
-        texto_erro,
-        calculo,
-    });
+    e.trabalho_de_bloco = Some(EmCurso::Simplificar { pedido, calculo });
     Ok(())
 }
 
@@ -187,10 +190,9 @@ pub fn tique(app: &Janela, e: &mut Estado) {
             Desfecho::Corrigir(resultado) => {
                 crate::quarentena_ui::concluir_correcao(app, e, resultado);
             }
-            Desfecho::Simplificar {
-                texto_erro,
-                resultado,
-            } => crate::simplificacao_ui::concluir_aplicacao(app, e, &texto_erro, resultado),
+            Desfecho::Simplificar { pedido, resultado } => {
+                crate::simplificacao_ui::concluir_aplicacao(app, e, pedido, resultado);
+            }
             Desfecho::Reduzir(resultado) => {
                 crate::peso_projeto_ui::concluir_reducao(app, e, resultado);
             }

@@ -14,12 +14,12 @@
 use std::collections::{BTreeMap, HashSet};
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha, Parede,
-    Pilar, Piso, Projeto, Viga,
+    Abertura, Ambiente, Cobertura, Comodo, Escada, Forro, Id, Laje, Material, Nivel, Objeto,
+    ObjetoMalha, Parede, Pilar, Piso, Projeto, Viga, VistaProjeto,
 };
 use sha2::{Digest, Sha256};
 
-use super::tipos::{Conversao, ReferenciaLida};
+use super::tipos::{AgregadorNativo, Conversao, ReferenciaLida};
 
 /// Os tipos de objeto que a conversão produz, na ordem de dependência.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -201,6 +201,16 @@ fn substitui_malha<T: Objeto>(projeto: &Projeto, id: Id<T>) -> bool {
         .obter(Id::<ObjetoMalha>::de_uuid(id.uuid()))
         .is_some()
         && projeto.obter(id).is_none()
+}
+
+/// R2 (ida e volta do Axiordos): a cobertura (ou a escada) de que a laje de cobertura (ou de patamar)
+/// é parte já está no projeto, com o Id que o arquivo traz no GlobalId do agregador. Então a malha da
+/// laje não entra de novo, na aplicação nem na prévia.
+pub(super) fn agregador_no_projeto(projeto: VistaProjeto<'_>, agregador: AgregadorNativo) -> bool {
+    match agregador {
+        AgregadorNativo::Cobertura(uuid) => projeto.obter(Id::<Cobertura>::de_uuid(uuid)).is_some(),
+        AgregadorNativo::Escada(uuid) => projeto.obter(Id::<Escada>::de_uuid(uuid)).is_some(),
+    }
 }
 
 /// SHA-256 do conteúdo, em hexadecimal minúsculo: o mesmo `hash` que o pacote `arquivo` grava nos
@@ -430,6 +440,12 @@ impl Conversao {
             );
         }
         for referencia in &self.referencias {
+            if referencia
+                .agregador_nativo
+                .is_some_and(|a| agregador_no_projeto(projeto.vista(), a))
+            {
+                continue;
+            }
             situar_malha(projeto, referencia, &mut c);
         }
         c

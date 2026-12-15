@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use modelo::{
     Abertura, Ambiente, Comodo, Forro, Id, Laje, Material, Nivel, ObjetoMalha, Parede, Pilar, Piso,
-    Transformacao, Viga,
+    Transformacao, Uuid, Viga,
 };
 
 use crate::opcoes::{Opcoes, PROFUNDIDADE_MAXIMA_REFERENCIAS};
@@ -232,6 +232,18 @@ impl fmt::Display for MotivoReferencia {
     }
 }
 
+/// O objeto nativo de que uma laje de cobertura ou de patamar é parte: o `IfcRoof` (cobertura) ou o
+/// `IfcStair` (escada) agregador. O GlobalId dele é o Id da cobertura ou da escada que o exportador do
+/// Axiordos escreveu. Se o projeto já tem esse objeto, a malha da laje não entra de novo (R2, ida e
+/// volta do próprio Axiordos).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgregadorNativo {
+    /// `IfcRoof`: o UUID é o Id de uma `Cobertura`.
+    Cobertura(Uuid),
+    /// `IfcStair`: o UUID é o Id de uma `Escada`.
+    Escada(Uuid),
+}
+
 /// Um elemento que não virou objeto nativo: vai para a malha de referência (PR 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendenteDeReferencia {
@@ -245,6 +257,9 @@ pub struct PendenteDeReferencia {
     pub nome: String,
     /// Por que não virou nativo.
     pub motivo: MotivoReferencia,
+    /// Quando é laje de cobertura ou de patamar agregada a um `IfcRoof` ou `IfcStair`, o objeto
+    /// agregador (ver [`AgregadorNativo`]).
+    pub agregador_nativo: Option<AgregadorNativo>,
 }
 
 /// Contagem de um tipo IFC. `lidos = nativos + para_referencia + ignorados` (o invariante do
@@ -306,6 +321,9 @@ pub struct ReferenciaLida {
     pub posicao: Transformacao,
     /// O .glb da malha, em coordenadas locais, compartilhado pelo conteúdo.
     pub glb: Arc<[u8]>,
+    /// Objeto agregador nativo (cobertura ou escada), quando a laje é parte de um (ver
+    /// [`AgregadorNativo`]): a malha não entra se o projeto já o tem.
+    pub agregador_nativo: Option<AgregadorNativo>,
 }
 
 /// O resultado da conversão: os objetos prontos, com Id já escolhido, o que ficou para referência,

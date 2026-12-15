@@ -192,7 +192,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR024` | Vão de laje que cruza só parte da espessura (rebaixo, `.RECESS.`): não vira furo passante; fica de fora (ignorado) e a laje segue nativa. Vão que não cruza a laje continua fazendo a laje ir para referência (`VaoNaoNativoNaParede`) |
 | `IR025` | Objeto de malha de referência com o mesmo GlobalId de um pilar, viga ou laje (importação anterior ao nativo): a malha sai na aplicação e o nativo entra no lugar; a prévia conta como mudança do tipo. O .glb da malha fica no projeto (recurso sem dono) |
 | `IR026` | Pé-direito do ambiente no arquivo difere do pé-direito do projeto na reimportação: mantido o do projeto (o pé-direito é campo do projeto; ver "Reimportação") |
-| `IR027` | Laje de cobertura (`.ROOF.` ou agregada a `IfcRoof`) ou de patamar (`.LANDING.`, ou agregada a escada): não é laje estrutural; fica de fora, sem malha, porque a malha seria uma segunda cópia da cobertura nativa numa reimportação. A leitura nativa de cobertura ainda não existe |
+| `IR027` | Laje de cobertura (`.ROOF.` ou agregada a `IfcRoof`) ou de patamar (`.LANDING.`, ou agregada a escada): não é laje estrutural e vai como malha de referência, para a geometria não sumir (a leitura nativa de cobertura ainda não existe). Se o projeto já tem a cobertura (ou a escada) cujo Id é o GlobalId do `IfcRoof` (ou do `IfcStair`), a malha não entra de novo (ida e volta do Axiordos), na aplicação e na prévia; o aviso sai na aplicação |
 
 ## Regra de Ids
 

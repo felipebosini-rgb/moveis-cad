@@ -431,16 +431,18 @@ fn vao_com_varios_itens_em_l_nao_vira_abertura_com_a_envolvente() {
     );
 }
 
-/// Laje de cobertura (`.ROOF.`) não é laje estrutural: não vira `Laje` e não vai como malha (duplicaria
-/// a cobertura numa reimportação do próprio Axiordos). Sai com o aviso IR027.
+/// Laje de cobertura (`.ROOF.`) não é laje estrutural: não vira `Laje`, e vai como malha de referência
+/// com o aviso IR027 (R2: a geometria não some). Só a ida e volta do Axiordos a deixa de fora, com o
+/// projeto já tendo a cobertura (teste em `revisao_pr135.rs`).
 #[test]
-fn laje_de_cobertura_nao_vira_laje_nem_malha() {
+fn laje_de_cobertura_nao_vira_laje_mas_vira_malha_com_aviso() {
     let texto = ifc_laje_com_vaos(&[]).replace(".FLOOR.", ".ROOF.");
     let c = converter_texto(texto);
     assert!(c.lajes.is_empty(), "cobertura virou laje");
-    assert!(
-        c.pendentes_de_referencia.is_empty(),
-        "cobertura virou malha"
+    assert_eq!(
+        c.pendentes_de_referencia.len(),
+        1,
+        "a cobertura tem de virar malha de referência"
     );
     assert!(
         c.avisos.iter().any(|a| a.codigo == "IR027"),
@@ -449,10 +451,10 @@ fn laje_de_cobertura_nao_vira_laje_nem_malha() {
     );
 }
 
-/// Laje agregada a um `IfcRoof` (a cobertura do exportador) também fica de fora, mesmo com o
-/// `PredefinedType` genérico.
+/// Laje agregada a um `IfcRoof` (a cobertura de um IFC de terceiros) também não vira laje, mesmo com o
+/// `PredefinedType` genérico: vai como malha de referência com o aviso IR027.
 #[test]
-fn laje_agregada_a_ifcroof_fica_de_fora() {
+fn laje_agregada_a_ifcroof_vai_como_malha_com_aviso() {
     let texto = ifc_laje_com_vaos(&[])
         .replace(".FLOOR.", ".NOTDEFINED.")
         .replace(
@@ -462,6 +464,11 @@ fn laje_agregada_a_ifcroof_fica_de_fora() {
         );
     let c = converter_texto(texto);
     assert!(c.lajes.is_empty(), "a laje da cobertura virou laje");
+    assert_eq!(
+        c.pendentes_de_referencia.len(),
+        1,
+        "a laje da cobertura tem de virar malha de referência"
+    );
     assert!(
         c.avisos.iter().any(|a| a.codigo == "IR027"),
         "{:?}",

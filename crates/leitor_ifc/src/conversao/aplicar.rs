@@ -22,9 +22,9 @@ use modelo::{
 };
 
 use super::reimportacao::{
-    preservar_abertura, preservar_ambiente, preservar_comodo, preservar_forro, preservar_laje,
-    preservar_malha, preservar_nivel, preservar_nivel_da_parede, preservar_parede, preservar_pilar,
-    preservar_piso, preservar_viga,
+    agregador_no_projeto, preservar_abertura, preservar_ambiente, preservar_comodo,
+    preservar_forro, preservar_laje, preservar_malha, preservar_nivel, preservar_nivel_da_parede,
+    preservar_parede, preservar_pilar, preservar_piso, preservar_viga,
 };
 use super::tipos::{AvisoIfc, Conversao, ErroAplicacao, ResumoAplicacao};
 
@@ -396,6 +396,19 @@ impl Conversao {
         // a segunda aplicação no mesmo projeto não repete o recurso (`RecursoRepetido`).
         let mut recursos: HashMap<*const u8, Id<Recurso>> = HashMap::new();
         for r in &self.referencias {
+            // R2: a laje de uma cobertura ou escada que o projeto já tem não entra de novo (a ida e volta
+            // do Axiordos); o objeto nativo é o que vale.
+            if r.agregador_nativo
+                .is_some_and(|a| agregador_no_projeto(tx.projeto(), a))
+            {
+                resumo.avisos.push(AvisoIfc {
+                    codigo: "IR027",
+                    global_id: Some(r.global_id.clone()),
+                    nome: Some(r.nome.clone()),
+                    texto: "laje de cobertura ou de patamar: a cobertura ou a escada de que ela é parte já está no projeto; a malha não entra de novo".into(),
+                });
+                continue;
+            }
             let chave = r.glb.as_ptr();
             let recurso = match recursos.get(&chave) {
                 Some(id) => *id,

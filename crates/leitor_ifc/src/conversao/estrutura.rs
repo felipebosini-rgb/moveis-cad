@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use modelo::MAX_PONTOS_CONTORNO;
 use modelo::{
     COORDENADA_MAXIMA, Fase, Id, Laje, MAX_ABERTURAS_POR_LAJE, PerfilPilar, Pilar, PontoPlanta,
-    TOLERANCIA_POLIGONO, Viga, poligono_contido_em, poligono_simples, poligonos_se_sobrepoem,
+    TOLERANCIA_POLIGONO, Uuid, Viga, poligono_contido_em, poligono_simples, poligonos_se_sobrepoem,
 };
 
 use super::contexto::{Contexto, Desfecho};
@@ -18,7 +18,7 @@ use super::geom::{
 };
 use super::niveis::NivelLido;
 use super::paredes::{dentro_do_limite, pontos_planta};
-use super::tipos::MotivoReferencia;
+use super::tipos::{AgregadorNativo, MotivoReferencia};
 use crate::erro::Erro;
 
 pub(super) const TIPOS_PILAR: &[&str] = &["IFCCOLUMN", "IFCCOLUMNSTANDARDCASE"];
@@ -153,17 +153,31 @@ impl Contexto<'_> {
                     );
                     continue;
                 }
-                // Cobertura e patamar não são laje estrutural. Viram laje do pavimento se a conversão lê
-                // mal, e como malha viram uma segunda cópia da cobertura numa reimportação do próprio
-                // Axiordos (o IfcRoof tem o Id da cobertura nativa): então ficam de fora, com aviso.
+                // Cobertura e patamar não são laje estrutural (não viram laje do pavimento), e a leitura
+                // nativa deles ainda não existe: vão como malha de referência, com aviso, para a geometria
+                // não sumir. Só a ida e volta do próprio Axiordos deixa de pôr a malha: se o projeto já
+                // tem a cobertura ou a escada de que a laje é parte, a aplicação não a põe de novo.
                 if self.e_cobertura_ou_patamar(id, &e) {
-                    self.contar(tipo, Desfecho::Ignorado);
                     self.aviso(
                         "IR027",
                         Some(&guid),
                         Some(&nome),
-                        "laje de cobertura ou de patamar: não é laje estrutural e a leitura nativa de cobertura ainda não existe: fica de fora",
+                        "laje de cobertura ou de patamar: não é laje estrutural; vai como malha de referência (a leitura nativa de cobertura e de escada ainda não existe)",
                     );
+                    let agregador = self.agregador_nativo(id);
+                    self.contar(tipo, Desfecho::Referencia);
+                    self.pendente(
+                        id,
+                        &guid,
+                        tipo,
+                        &nome,
+                        MotivoReferencia::TipoNaoConvertido(format!(
+                            "{tipo} de cobertura ou de patamar"
+                        )),
+                    );
+                    if let Some(pendente) = self.pendentes.last_mut() {
+                        pendente.agregador_nativo = agregador;
+                    }
                     continue;
                 }
                 let nivel_idx = self.nivel_do_elemento(id, nivel_de);
@@ -256,6 +270,20 @@ impl Contexto<'_> {
             .get(&id)
             .and_then(|pai| self.tipo_de(*pai))
             .is_some_and(|tipo| matches!(tipo.as_str(), "IFCROOF" | "IFCSTAIR" | "IFCSTAIRFLIGHT"))
+    }
+
+    /// O objeto nativo que agrega a laje: o `IfcRoof` (cobertura) ou o `IfcStair` (escada), com o
+    /// GlobalId válido. `None` se a laje não é agregada a eles (ver [`AgregadorNativo`]).
+    fn agregador_nativo(&self, id: u32) -> Option<AgregadorNativo> {
+        let pai = *self.relacoes.agregado_em.get(&id)?;
+        let tipo = self.tipo_de(pai)?;
+        let entidade = self.decodificar(pai)?;
+        let uuid = Uuid::from_bytes(super::guid::bytes_do_guid(entidade.get_string(0)?)?);
+        match tipo.as_str() {
+            "IFCROOF" => Some(AgregadorNativo::Cobertura(uuid)),
+            "IFCSTAIR" => Some(AgregadorNativo::Escada(uuid)),
+            _ => None,
+        }
     }
 
     fn ler_extrusao_basica(

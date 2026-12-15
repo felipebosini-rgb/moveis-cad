@@ -388,6 +388,7 @@ impl Contexto<'_> {
             tipo_ifc: tipo.to_string(),
             nome: nome.to_string(),
             motivo,
+            agregador_nativo: None,
         });
     }
 }

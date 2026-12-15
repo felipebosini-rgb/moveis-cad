@@ -581,6 +581,10 @@ impl MalhaMundo {
     /// dois trechos de matéria, e o número de triângulos cresce com o de vãos, não com o produto das
     /// linhas. O UV sai no sistema da parede **inteira** (como a caixa), então o veio segue pelos
     /// trechos. As arestas são a fronteira da casca: os lados de trecho (ver `juntar_lados`).
+    ///
+    /// As faces largas de uma faixa são trianguladas em zigue-zague entre as suas duas linhas de x, com
+    /// os z dessas linhas (as faixas vizinhas incluídas). Assim não há vértice T: a casca é malha
+    /// fechada, cada aresta de triângulo é de exatamente dois (S1).
     pub fn caixa_com_vaos_veio(
         t: &Transformacao,
         c: f64,
@@ -616,6 +620,22 @@ impl MalhaMundo {
             .windows(2)
             .map(|w| trechos_de_materia(&vaos_um, w[0], w[1], e_um))
             .collect();
+        // Os z de cada linha de x (`xs[k]`): os trechos das duas faixas que ela separa. As faces largas de
+        // uma faixa são trianguladas entre as duas linhas com esses z (S1): a aresta de uma faixa e a da
+        // vizinha ficam com os mesmos vértices, e a casca fecha.
+        let n = xs.len() - 1;
+        let z_da_linha: Vec<Vec<i64>> = (0..=n)
+            .map(|k| {
+                let mut zs: Vec<i64> = [k.checked_sub(1), (k < n).then_some(k)]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|j| trechos[j].iter().flat_map(|&[s0, s1]| [s0, s1]))
+                    .collect();
+                zs.sort_unstable();
+                zs.dedup();
+                zs
+            })
+            .collect();
         let mut casca = Casca::novo(t, [c, l, e], veio);
         let mut lados_z: Vec<(i64, i64, i64)> = Vec::new();
         let mut lados_x: Vec<(i64, i64, i64)> = Vec::new();
@@ -623,16 +643,15 @@ impl MalhaMundo {
             let (a, b) = (mm_de_um(xs[i]), mm_de_um(xs[i + 1]));
             for &[s0, s1] in faixa {
                 let (z0, z1) = (mm_de_um(s0), mm_de_um(s1));
-                casca.quad(
-                    [[a, 0.0, z0], [b, 0.0, z0], [b, 0.0, z1], [a, 0.0, z1]],
-                    [0.0, -1.0, 0.0],
-                    1,
-                );
-                casca.quad(
-                    [[a, l, z0], [b, l, z0], [b, l, z1], [a, l, z1]],
-                    [0.0, 1.0, 0.0],
-                    1,
-                );
+                let coluna = |k: usize, y: f64| -> Vec<V3> {
+                    z_da_borda(&z_da_linha[k], s0, s1)
+                        .into_iter()
+                        .map(|z| [mm_de_um(xs[k]), y, mm_de_um(z)])
+                        .collect()
+                };
+                for (y, fora) in [(0.0, [0.0, -1.0, 0.0]), (l, [0.0, 1.0, 0.0])] {
+                    casca.faixa_entre_colunas(&coluna(i, y), &coluna(i + 1, y), fora, 1);
+                }
                 casca.quad(
                     [[a, 0.0, z0], [b, 0.0, z0], [b, l, z0], [a, l, z0]],
                     [0.0, 0.0, -1.0],
@@ -648,7 +667,6 @@ impl MalhaMundo {
         }
         // Laterais: em cada linha de x, a matéria só de um lado (um trecho sem o do outro lado) dá a
         // face, virada para o lado sem matéria.
-        let n = xs.len() - 1;
         for k in 0..=n {
             let esquerda: &[[i64; 2]] = if k > 0 { &trechos[k - 1] } else { &[] };
             let direita: &[[i64; 2]] = if k < n { &trechos[k] } else { &[] };
@@ -1132,6 +1150,15 @@ fn trechos_de_materia(vaos: &[[i64; 4]], a: i64, b: i64, e: i64) -> Vec<[i64; 2]
     trechos
 }
 
+/// Os z de uma borda de trecho `[s0, s1]` numa linha de x: as duas pontas e os z da linha (`zs_da_linha`,
+/// em µm, ordenados e sem repetir) que caem dentro do trecho. Ver `Casca::faixa_entre_colunas`.
+fn z_da_borda(zs_da_linha: &[i64], s0: i64, s1: i64) -> Vec<i64> {
+    let mut zs = vec![s0];
+    zs.extend(zs_da_linha.iter().copied().filter(|&z| s0 < z && z < s1));
+    zs.push(s1);
+    zs
+}
+
 /// `a` menos `b` (intervalos ordenados e disjuntos): os trechos de `a` que `b` não cobre.
 fn subtrair_intervalos(a: &[[i64; 2]], b: &[[i64; 2]]) -> Vec<[i64; 2]> {
     let mut sobra = Vec::new();
@@ -1191,18 +1218,48 @@ impl<'a> Casca<'a> {
     /// Um quad de cantos `q` (em volta da face), com dois triângulos virados para `fora` (a normal da
     /// face no sistema local). `eixo` é o da normal (0 = x, 1 = y, 2 = z), para o UV.
     fn quad(&mut self, q: [V3; 4], fora: V3, eixo: usize) {
-        let normal_do_par = cruz(subtrair(q[1], q[0]), subtrair(q[2], q[0]));
-        let ordem: [[usize; 3]; 2] = if dot(normal_do_par, fora) >= 0.0 {
-            [[0, 1, 2], [0, 2, 3]]
+        self.triangulo([q[0], q[1], q[2]], fora, eixo);
+        self.triangulo([q[0], q[2], q[3]], fora, eixo);
+    }
+
+    /// Um triângulo de cantos `locais`, virado para `fora` (a normal da face no sistema local).
+    fn triangulo(&mut self, locais: [V3; 3], fora: V3, eixo: usize) {
+        let normal = cruz(
+            subtrair(locais[1], locais[0]),
+            subtrair(locais[2], locais[0]),
+        );
+        let locais = if dot(normal, fora) >= 0.0 {
+            locais
         } else {
-            [[0, 2, 1], [0, 3, 2]]
+            [locais[0], locais[2], locais[1]]
         };
-        for tri in ordem {
-            let locais = tri.map(|k| q[k]);
-            let indices = locais.map(|p| self.vertice(p));
-            self.triangulos.push(indices);
-            self.uvs
-                .push(locais.map(|p| uv_da_face(p, eixo, self.dims, self.veio)));
+        let indices = locais.map(|p| self.vertice(p));
+        self.triangulos.push(indices);
+        self.uvs
+            .push(locais.map(|p| uv_da_face(p, eixo, self.dims, self.veio)));
+    }
+
+    /// Uma face larga de uma faixa, em zigue-zague entre a coluna da linha de x da esquerda (`esq`) e a
+    /// da direita (`dir`), no plano `y` fixo. Cada coluna lista os vértices em z crescente, com os dois
+    /// cantos do trecho nas pontas. Os triângulos só usam esses vértices, então a aresta de uma faixa e a
+    /// da vizinha têm os mesmos vértices (sem vértice T, S1). `fora` é a normal da face.
+    fn faixa_entre_colunas(&mut self, esq: &[V3], dir: &[V3], fora: V3, eixo: usize) {
+        let (mut i, mut j) = (0, 0);
+        while i + 1 < esq.len() || j + 1 < dir.len() {
+            let avanca_esq = if i + 1 == esq.len() {
+                false
+            } else if j + 1 == dir.len() {
+                true
+            } else {
+                esq[i + 1][2] <= dir[j + 1][2]
+            };
+            if avanca_esq {
+                self.triangulo([esq[i], esq[i + 1], dir[j]], fora, eixo);
+                i += 1;
+            } else {
+                self.triangulo([esq[i], dir[j + 1], dir[j]], fora, eixo);
+                j += 1;
+            }
         }
     }
 
@@ -5491,6 +5548,10 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         );
         let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
         let obj = objeto_da_parede(&cena, parede);
+        assert!(
+            fechada(&obj.malha),
+            "a casca da porta tem aresta que não fecha"
+        );
         let esperada = 4000.0 * 2700.0 - 800.0 * 2100.0;
         for sinal in [-1.0, 1.0] {
             let faces = triangulos_da_face(&obj.malha, sinal);
@@ -5512,6 +5573,10 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         );
         let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
         let obj = objeto_da_parede(&cena, parede);
+        assert!(
+            fechada(&obj.malha),
+            "a casca da janela tem aresta que não fecha"
+        );
         for sinal in [-1.0, 1.0] {
             let faces = triangulos_da_face(&obj.malha, sinal);
             let area: f64 = faces.iter().map(|t| area_do_triangulo(*t)).sum();
@@ -5589,6 +5654,10 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         );
         let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
         let malha = &objeto_da_parede(&cena, parede).malha;
+        assert!(
+            fechada(malha),
+            "a casca com janela tem aresta que não fecha"
+        );
         let area: f64 = (0..malha.triangulos.len())
             .map(|i| area_do_triangulo(malha.vertices_do_triangulo(i)))
             .sum();
@@ -5661,6 +5730,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             let (projeto, parede) = projeto_com_parede_e_aberturas(4000.0, 2700.0, aberturas);
             let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
             let malha = &objeto_da_parede(&cena, parede).malha;
+            assert!(fechada(malha), "aberturas {aberturas:?}: casca não fecha");
             assert_eq!(
                 arestas_no_vao(malha, &vaos, 2700.0),
                 0,
@@ -5688,6 +5758,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let (projeto, parede) = projeto_com_parede_e_aberturas(20000.0, 2700.0, &aberturas);
         let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
         let malha = &objeto_da_parede(&cena, parede).malha;
+        assert!(fechada(malha), "muitos vãos: casca não fecha");
         let n = malha.triangulos.len();
         assert!(
             n <= 100 * aberturas.len(),
@@ -5722,6 +5793,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         );
         let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
         let malha = &objeto_da_parede(&cena, parede).malha;
+        assert!(fechada(malha), "uv com vão: casca não fecha");
         let mut conferidos = 0;
         for i in triangulos_da_face_larga(malha, [0.0, 1.0, 0.0], -1.0) {
             let uvs = malha.uvs[i];

@@ -574,11 +574,13 @@ impl MalhaMundo {
     /// (x = comprimento, y = espessura, z = altura) menos os retângulos `vaos` (`[x0, x1, z0, z1]` em
     /// mm, no plano da parede), que furam a espessura inteira. Sem vão, é a própria caixa.
     ///
-    /// Com vãos, a parede vira **células**: uma caixa por retângulo da grade das linhas de x e de z
-    /// dos vãos, sem as células que estão dentro de um vão. Cada célula tem os 12 triângulos de
-    /// `caixa_orientada`, na mesma ordem: nas células, o triângulo `12 * k + 4` e `+5` é a face
-    /// `y = 0` e `+6`, `+7` a face `y = l`. O UV sai no sistema da parede **inteira** (como a caixa),
-    /// então o veio segue pelos trechos. As arestas são o contorno da parede e o de cada vão.
+    /// Com vãos, a malha é a **casca** da matéria (R1, R8). Cada faixa entre duas linhas de x dos vãos
+    /// tem os trechos de matéria entre os vãos que a cobrem (`trechos_de_materia`). Cada trecho dá as
+    /// duas faces largas (y = 0 e y = l), a de cima e a de baixo. Cada lado de trecho que encosta em
+    /// vão ou no fim da parede dá a lateral (`subtrair_intervalos` nas linhas de x). Não há face entre
+    /// dois trechos de matéria, e o número de triângulos cresce com o de vãos, não com o produto das
+    /// linhas. O UV sai no sistema da parede **inteira** (como a caixa), então o veio segue pelos
+    /// trechos. As arestas são a fronteira da casca: os lados de trecho (ver `juntar_lados`).
     pub fn caixa_com_vaos_veio(
         t: &Transformacao,
         c: f64,
@@ -605,147 +607,99 @@ impl MalhaMundo {
             })
             .collect();
         let mut xs = vec![0, c_um];
-        let mut zs = vec![0, e_um];
         for v in &vaos_um {
             xs.extend([v[0], v[1]]);
-            zs.extend([v[2], v[3]]);
         }
         xs.sort_unstable();
         xs.dedup();
-        zs.sort_unstable();
-        zs.dedup();
-        // Mesma ordem de triângulos e de cantos de `caixa_orientada`; a normal de cada par, como
-        // em `caixa_orientada_veio`.
-        const TRIANGULOS: [[usize; 3]; 12] = [
-            [0, 2, 1],
-            [0, 3, 2],
-            [4, 5, 6],
-            [4, 6, 7],
-            [0, 1, 5],
-            [0, 5, 4],
-            [3, 7, 6],
-            [3, 6, 2],
-            [0, 4, 7],
-            [0, 7, 3],
-            [1, 2, 6],
-            [1, 6, 5],
-        ];
-        const NORMAL_DO_PAR: [usize; 6] = [2, 2, 1, 1, 0, 0];
-        let mut posicoes: Vec<V3> = Vec::new();
-        let mut indice: HashMap<[u64; 3], u32> = HashMap::new();
-        let mut triangulos: Vec<[u32; 3]> = Vec::new();
-        let mut uvs: Vec<[[f32; 2]; 3]> = Vec::new();
-        let dims = [c, l, e];
-        let (nx, nz) = (xs.len() - 1, zs.len() - 1);
-        // Os lados da casca no plano: `(z, x0, x1)` (horizontais) e `(x, z0, z1)` (verticais), em µm.
+        let trechos: Vec<Vec<[i64; 2]>> = xs
+            .windows(2)
+            .map(|w| trechos_de_materia(&vaos_um, w[0], w[1], e_um))
+            .collect();
+        let mut casca = Casca::novo(t, [c, l, e], veio);
         let mut lados_z: Vec<(i64, i64, i64)> = Vec::new();
         let mut lados_x: Vec<(i64, i64, i64)> = Vec::new();
-        // Célula (i, j) = `[xs[i], xs[i+1]] × [zs[j], zs[j+1]]`: é matéria se nenhum vão a cobre.
-        let materia = |i: usize, j: usize| {
-            let (a, b) = (xs[i], xs[i + 1]);
-            let (z0, z1) = (zs[j], zs[j + 1]);
-            !vaos_um
-                .iter()
-                .any(|v| v[0] <= a && b <= v[1] && v[2] <= z0 && z1 <= v[3])
-        };
-        // Vazio para quem olha a célula de fora da parede (ou para a célula vizinha sem matéria).
-        let vazia = |i: isize, j: isize| {
-            i < 0
-                || j < 0
-                || i as usize >= nx
-                || j as usize >= nz
-                || !materia(i as usize, j as usize)
-        };
-        for j in 0..nz {
-            for i in 0..nx {
-                if !materia(i, j) {
-                    continue;
-                }
-                let (x0, x1) = (mm_de_um(xs[i]), mm_de_um(xs[i + 1]));
-                let (zl, zh) = (mm_de_um(zs[j]), mm_de_um(zs[j + 1]));
-                let locais: [V3; 8] = [
-                    [x0, 0.0, zl],
-                    [x1, 0.0, zl],
-                    [x1, l, zl],
-                    [x0, l, zl],
-                    [x0, 0.0, zh],
-                    [x1, 0.0, zh],
-                    [x1, l, zh],
-                    [x0, l, zh],
-                ];
-                let indices: Vec<u32> = locais
-                    .iter()
-                    .map(|p| vertice(&mut indice, &mut posicoes, t, *p))
-                    .collect();
-                // Só as faces que dão para fora: a de cima, a de baixo e as laterais que encostam em vão
-                // ou no contorno. As de y = 0 e y = l valem sempre (uma por célula). Uma face entre duas
-                // células de matéria não existe: é a casca, sem par de costas dentro da parede.
-                let (ci, cj) = (i as isize, j as isize);
-                let sai = [
-                    vazia(ci, cj - 1),
-                    vazia(ci, cj + 1),
-                    true,
-                    true,
-                    vazia(ci - 1, cj),
-                    vazia(ci + 1, cj),
-                ];
-                for (k, tri) in TRIANGULOS.iter().enumerate() {
-                    if !sai[k / 2] {
-                        continue;
-                    }
-                    triangulos.push(tri.map(|q| indices[q]));
-                    let n = NORMAL_DO_PAR[k / 2];
-                    uvs.push(tri.map(|q| uv_da_face(locais[q], n, dims, veio)));
-                }
-                // Lados da casca no plano xz (para as arestas): só os que dão para fora.
-                if sai[0] {
-                    lados_z.push((zs[j], xs[i], xs[i + 1]));
-                }
-                if sai[1] {
-                    lados_z.push((zs[j + 1], xs[i], xs[i + 1]));
-                }
-                if sai[4] {
-                    lados_x.push((xs[i], zs[j], zs[j + 1]));
-                }
-                if sai[5] {
-                    lados_x.push((xs[i + 1], zs[j], zs[j + 1]));
-                }
+        for (i, faixa) in trechos.iter().enumerate() {
+            let (a, b) = (mm_de_um(xs[i]), mm_de_um(xs[i + 1]));
+            for &[s0, s1] in faixa {
+                let (z0, z1) = (mm_de_um(s0), mm_de_um(s1));
+                casca.quad(
+                    [[a, 0.0, z0], [b, 0.0, z0], [b, 0.0, z1], [a, 0.0, z1]],
+                    [0.0, -1.0, 0.0],
+                    1,
+                );
+                casca.quad(
+                    [[a, l, z0], [b, l, z0], [b, l, z1], [a, l, z1]],
+                    [0.0, 1.0, 0.0],
+                    1,
+                );
+                casca.quad(
+                    [[a, 0.0, z0], [b, 0.0, z0], [b, l, z0], [a, l, z0]],
+                    [0.0, 0.0, -1.0],
+                    2,
+                );
+                casca.quad(
+                    [[a, 0.0, z1], [b, 0.0, z1], [b, l, z1], [a, l, z1]],
+                    [0.0, 0.0, 1.0],
+                    2,
+                );
+                lados_z.extend([(s0, xs[i], xs[i + 1]), (s1, xs[i], xs[i + 1])]);
             }
         }
-        // Arestas: só o contorno da casca (sem as linhas que atravessam um vão), em y = 0 e y = l, e
-        // uma quina em cada ponta de lado. Os lados seguidos na mesma linha viram um lado só.
+        // Laterais: em cada linha de x, a matéria só de um lado (um trecho sem o do outro lado) dá a
+        // face, virada para o lado sem matéria.
+        let n = xs.len() - 1;
+        for k in 0..=n {
+            let esquerda: &[[i64; 2]] = if k > 0 { &trechos[k - 1] } else { &[] };
+            let direita: &[[i64; 2]] = if k < n { &trechos[k] } else { &[] };
+            let x = mm_de_um(xs[k]);
+            for [s0, s1] in subtrair_intervalos(esquerda, direita) {
+                let (z0, z1) = (mm_de_um(s0), mm_de_um(s1));
+                casca.quad(
+                    [[x, 0.0, z0], [x, l, z0], [x, l, z1], [x, 0.0, z1]],
+                    [1.0, 0.0, 0.0],
+                    0,
+                );
+                lados_x.push((xs[k], s0, s1));
+            }
+            for [s0, s1] in subtrair_intervalos(direita, esquerda) {
+                let (z0, z1) = (mm_de_um(s0), mm_de_um(s1));
+                casca.quad(
+                    [[x, 0.0, z0], [x, 0.0, z1], [x, l, z1], [x, l, z0]],
+                    [-1.0, 0.0, 0.0],
+                    0,
+                );
+                lados_x.push((xs[k], s0, s1));
+            }
+        }
+        // Arestas: a fronteira da casca, em y = 0 e y = l, e uma quina em cada ponta de lado. Os lados
+        // seguidos na mesma linha viram um lado só.
         let mut arestas: Vec<[u32; 2]> = Vec::new();
-        let lados_z = juntar_lados(lados_z);
-        let lados_x = juntar_lados(lados_x);
         let mut quinas: BTreeSet<[i64; 2]> = BTreeSet::new();
-        for &(z, a, b) in &lados_z {
+        for (z, a, b) in juntar_lados(lados_z) {
             for y in [0.0, l] {
-                let mut no =
-                    |x: i64| vertice(&mut indice, &mut posicoes, t, [mm_de_um(x), y, mm_de_um(z)]);
-                arestas.push([no(a), no(b)]);
+                let ia = casca.vertice([mm_de_um(a), y, mm_de_um(z)]);
+                let ib = casca.vertice([mm_de_um(b), y, mm_de_um(z)]);
+                arestas.push([ia, ib]);
             }
             quinas.extend([[a, z], [b, z]]);
         }
-        for &(x, a, b) in &lados_x {
+        for (x, a, b) in juntar_lados(lados_x) {
             for y in [0.0, l] {
-                let mut no =
-                    |z: i64| vertice(&mut indice, &mut posicoes, t, [mm_de_um(x), y, mm_de_um(z)]);
-                arestas.push([no(a), no(b)]);
+                let ia = casca.vertice([mm_de_um(x), y, mm_de_um(a)]);
+                let ib = casca.vertice([mm_de_um(x), y, mm_de_um(b)]);
+                arestas.push([ia, ib]);
             }
             quinas.extend([[x, a], [x, b]]);
         }
         for [x, z] in quinas {
-            let ia = vertice(
-                &mut indice,
-                &mut posicoes,
-                t,
-                [mm_de_um(x), 0.0, mm_de_um(z)],
-            );
-            let ib = vertice(&mut indice, &mut posicoes, t, [mm_de_um(x), l, mm_de_um(z)]);
+            let ia = casca.vertice([mm_de_um(x), 0.0, mm_de_um(z)]);
+            let ib = casca.vertice([mm_de_um(x), l, mm_de_um(z)]);
             arestas.push([ia, ib]);
         }
         arestas.sort_unstable_by_key(|a| (a[0].min(a[1]), a[0].max(a[1])));
         arestas.dedup_by_key(|a| (a[0].min(a[1]), a[0].max(a[1])));
+        let (posicoes, triangulos, uvs) = casca.em_partes();
         MalhaMundo {
             cores: vec![cor; triangulos.len()],
             aparencias: Vec::new(),
@@ -1153,6 +1107,105 @@ fn vertice(
     let i = (posicoes.len() - 1) as u32;
     indice.insert(chave, i);
     i
+}
+
+/// Os trechos de matéria (`[z0, z1]`, em µm, ordenados e disjuntos) de uma faixa de x `[a, b]` da
+/// parede de altura `e`: o que não é vão nessa faixa.
+fn trechos_de_materia(vaos: &[[i64; 4]], a: i64, b: i64, e: i64) -> Vec<[i64; 2]> {
+    let mut vazios: Vec<[i64; 2]> = vaos
+        .iter()
+        .filter(|v| v[0] <= a && b <= v[1])
+        .map(|v| [v[2], v[3]])
+        .collect();
+    vazios.sort_unstable();
+    let mut trechos = Vec::new();
+    let mut cursor = 0;
+    for [z0, z1] in vazios {
+        if z0 > cursor {
+            trechos.push([cursor, z0]);
+        }
+        cursor = cursor.max(z1);
+    }
+    if cursor < e {
+        trechos.push([cursor, e]);
+    }
+    trechos
+}
+
+/// `a` menos `b` (intervalos ordenados e disjuntos): os trechos de `a` que `b` não cobre.
+fn subtrair_intervalos(a: &[[i64; 2]], b: &[[i64; 2]]) -> Vec<[i64; 2]> {
+    let mut sobra = Vec::new();
+    for &[a0, a1] in a {
+        let mut cursor = a0;
+        for &[b0, b1] in b {
+            if b1 <= cursor || b0 >= a1 {
+                continue;
+            }
+            if b0 > cursor {
+                sobra.push([cursor, b0]);
+            }
+            cursor = cursor.max(b1);
+            if cursor >= a1 {
+                break;
+            }
+        }
+        if cursor < a1 {
+            sobra.push([cursor, a1]);
+        }
+    }
+    sobra
+}
+
+/// O construtor da casca de uma parede com vãos: os vértices (sem repetir posição) e os triângulos, com
+/// o UV da parede inteira.
+struct Casca<'a> {
+    t: &'a Transformacao,
+    dims: [f64; 3],
+    veio: EixoLocal,
+    indice: HashMap<[u64; 3], u32>,
+    posicoes: Vec<V3>,
+    triangulos: Vec<[u32; 3]>,
+    uvs: Vec<[[f32; 2]; 3]>,
+}
+
+impl<'a> Casca<'a> {
+    fn novo(t: &'a Transformacao, dims: [f64; 3], veio: EixoLocal) -> Self {
+        Casca {
+            t,
+            dims,
+            veio,
+            indice: HashMap::new(),
+            posicoes: Vec::new(),
+            triangulos: Vec::new(),
+            uvs: Vec::new(),
+        }
+    }
+
+    fn vertice(&mut self, local: V3) -> u32 {
+        vertice(&mut self.indice, &mut self.posicoes, self.t, local)
+    }
+
+    /// Um quad de cantos `q` (em volta da face), com dois triângulos virados para `fora` (a normal da
+    /// face no sistema local). `eixo` é o da normal (0 = x, 1 = y, 2 = z), para o UV.
+    fn quad(&mut self, q: [V3; 4], fora: V3, eixo: usize) {
+        let normal_do_par = cruz(subtrair(q[1], q[0]), subtrair(q[2], q[0]));
+        let ordem: [[usize; 3]; 2] = if dot(normal_do_par, fora) >= 0.0 {
+            [[0, 1, 2], [0, 2, 3]]
+        } else {
+            [[0, 2, 1], [0, 3, 2]]
+        };
+        for tri in ordem {
+            let locais = tri.map(|k| q[k]);
+            let indices = locais.map(|p| self.vertice(p));
+            self.triangulos.push(indices);
+            self.uvs
+                .push(locais.map(|p| uv_da_face(p, eixo, self.dims, self.veio)));
+        }
+    }
+
+    fn em_partes(self) -> (Vec<V3>, Vec<[u32; 3]>, Vec<[[f32; 2]; 3]>) {
+        (self.posicoes, self.triangulos, self.uvs)
+    }
 }
 
 /// Junta os lados (`(linha, a, b)`, em µm) que estão na mesma linha e se tocam (`b` de um é `a` do
@@ -5609,6 +5662,49 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                 "aberturas {aberturas:?}"
             );
         }
+    }
+
+    #[test]
+    fn muitos_vaos_numa_parede_longa_geram_triangulos_proporcionais_aos_vaos() {
+        // 40 janelas de larguras e alturas diferentes numa parede de 20 m: a casca tem um número de
+        // triângulos da ordem do número de vãos (a grade de células dava cerca de 60 mil), e a área é a
+        // casca exata (as duas faces largas, topo, base, pontas e os quatro requadros de cada vão).
+        let aberturas: Vec<(modelo::TipoAbertura, f64, f64, f64, f64)> = (0..40)
+            .map(|i| {
+                (
+                    modelo::TipoAbertura::Janela,
+                    200.0 + f64::from(i) * 480.0,
+                    400.0,
+                    600.0 + f64::from(i % 7) * 100.0,
+                    300.0 + f64::from(i % 5) * 200.0,
+                )
+            })
+            .collect();
+        let (projeto, parede) = projeto_com_parede_e_aberturas(20000.0, 2700.0, &aberturas);
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let malha = &objeto_da_parede(&cena, parede).malha;
+        let n = malha.triangulos.len();
+        assert!(
+            n <= 100 * aberturas.len(),
+            "{n} triângulos para {} vãos",
+            aberturas.len()
+        );
+        let area: f64 = (0..n)
+            .map(|i| area_do_triangulo(malha.vertices_do_triangulo(i)))
+            .sum();
+        let vaos_area: f64 = aberturas.iter().map(|a| a.2 * a.3).sum();
+        let requadros: f64 = aberturas
+            .iter()
+            .map(|a| 2.0 * a.2 * 150.0 + 2.0 * a.3 * 150.0)
+            .sum();
+        let esperada = 2.0 * (20000.0 * 2700.0 - vaos_area)
+            + 2.0 * 20000.0 * 150.0
+            + 2.0 * 150.0 * 2700.0
+            + requadros;
+        assert!(
+            (area - esperada).abs() < 1e-6 * esperada,
+            "área {area:.0} esperada {esperada:.0}"
+        );
     }
 
     #[test]

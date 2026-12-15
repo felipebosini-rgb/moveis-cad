@@ -705,6 +705,50 @@ impl Sessao {
                 objeto: modelo::IdQualquer::de(objeto),
             }))?;
         let nome = antigo.nome.clone();
+        // A importação e a troca são dois passos de desfazer, como antes, mas só entram no histórico se a
+        // troca der certo. Se ela falhar, o que a importação pôs no projeto sai pelo inverso: a pilha de
+        // refazer fica como estava e o bloco novo não fica solto (S3). Dentro de um passo já aberto, a
+        // troca junta-se a ele.
+        if self.passo_em_montagem.is_some() {
+            return self
+                .trocar_em_montagem(objeto, &antigo, importacao, ultimo_passo)
+                .map(|_| ());
+        }
+        self.passo_em_montagem = Some(Vec::new());
+        let resultado = self.trocar_em_montagem(objeto, &antigo, importacao, ultimo_passo);
+        let registros = self.passo_em_montagem.take().unwrap_or_default();
+        self.invalidar_cena();
+        match resultado {
+            Ok(fim_da_importacao) => {
+                let (importada, trocada) = registros.split_at(fim_da_importacao);
+                self.fechar_passo(importada.to_vec());
+                self.fechar_passo(trocada.to_vec());
+                self.mensagem =
+                    format!("Bloco {nome} trocado por {}.", importacao.nome_do_arquivo());
+                Ok(())
+            }
+            Err(erro) => {
+                self.desfazer_passo_recusado(&registros);
+                self.invalidar_cena();
+                self.mensagem = format!(
+                    "Não foi possível trocar {nome} por {}: {erro}",
+                    importacao.nome_do_arquivo()
+                );
+                Err(erro)
+            }
+        }
+    }
+
+    /// O corpo da troca, dentro de um passo em montagem (ver `trocar_por_arquivo_importado_com`). Devolve
+    /// quantos registros a importação deixou na montagem: a troca vem depois deles.
+    fn trocar_em_montagem(
+        &mut self,
+        objeto: Id<ObjetoMalha>,
+        antigo: &ObjetoMalha,
+        importacao: &Importacao,
+        ultimo_passo: impl FnOnce(&mut modelo::Tx<'_>) -> Result<(), modelo::Erro>,
+    ) -> Result<usize, ErroImportar> {
+        let nome = antigo.nome.clone();
         let recurso_anterior = antigo.recurso;
         let passo_importar = format!(
             "Importar {} (troca de {nome})",
@@ -716,6 +760,7 @@ impl Sessao {
             None,
             Some(&passo_importar),
         )?;
+        let fim_da_importacao = self.passo_em_montagem.as_ref().map_or(0, Vec::len);
         let novo_id =
             resultado
                 .decoracao
@@ -774,16 +819,10 @@ impl Sessao {
             });
         let ((), registro) = match troca {
             Ok(feito) => feito,
-            Err(erro) => {
-                // A importação acabou de entrar como passo de desfazer: desfaz, e o bloco novo não fica solto.
-                self.desfazer();
-                return Err(ErroImportar::Projeto(erro));
-            }
+            Err(erro) => return Err(ErroImportar::Projeto(erro)),
         };
         self.registrar_passo(registro);
-        self.invalidar_cena();
-        self.mensagem = format!("Bloco {nome} trocado por {}.", importacao.nome_do_arquivo());
-        Ok(())
+        Ok(fim_da_importacao)
     }
 
     /// `posicao_pedida`: se `Some`, a decoração vai com o centro da caixa do modelo na planta
@@ -1182,6 +1221,7 @@ mod testes_da_troca_por_arquivo {
         let i2 = preparar(&mut s, "novo.obj");
         let projeto_antes = s.projeto().clone();
         let passos_antes = s.historico().passos_desfazer();
+        let refazer_antes = s.historico().passos_refazer();
         // A falha vem no fim da transação da troca, depois de a importação ter entrado como passo.
         let erro = s
             .trocar_por_arquivo_importado_com(antigo, &i2, ComoEntra::Decoracao, |_| {
@@ -1195,5 +1235,15 @@ mod testes_da_troca_por_arquivo {
         assert_eq!(s.projeto(), &projeto_antes);
         assert_eq!(s.projeto().malhas().len(), 1);
         assert_eq!(s.historico().passos_desfazer(), passos_antes);
+        // Nem na pilha de refazer: Ctrl+Y não devolve o bloco solto (S3).
+        assert_eq!(s.historico().passos_refazer(), refazer_antes);
+        assert_eq!(s.refazer(), None);
+        // A barra de status mostra o erro da troca, e não o "Desfeito" de um desfazer.
+        assert!(
+            s.mensagem()
+                .starts_with("Não foi possível trocar antigo por novo.obj"),
+            "{}",
+            s.mensagem()
+        );
     }
 }

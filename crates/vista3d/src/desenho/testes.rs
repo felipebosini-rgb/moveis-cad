@@ -506,3 +506,29 @@ fn os_indices_de_cada_bloco_sao_os_globais_menos_a_base_do_bloco() {
     assert_eq!(uo, go);
     assert_eq!(uv, gv);
 }
+
+#[test]
+fn copias_opacas_do_mesmo_grupo_viram_uma_faixa_mesmo_com_outro_grupo_no_meio() {
+    // M10: A, B, A, B na ordem dos objetos. Antes, cada cópia virava uma faixa (4 chamadas); agora
+    // cada grupo opaco vira uma faixa, e a ordem de desenho dos grupos segue a da primeira cópia.
+    let mut c = CenaVista::vazia();
+    let base_a = c.registrar_malha_base(caixa_em(0.0, 0.0, 0.0));
+    let base_b = c.registrar_malha_base(caixa_em(0.0, 0.0, 0.0));
+    for (k, base) in [base_a, base_b, base_a, base_b].into_iter().enumerate() {
+        c.adicionar_instancia_decoracao(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            format!("c{k}"),
+            base,
+            Transformacao::translacao(f64::from(k as u32) * 300.0, 0.0, 0.0),
+        );
+    }
+    let l = LayoutDeMalhas::novo(&c, None, u32::MAX);
+    let p = l.listar(&[], &|_| true);
+    assert_eq!(p.instancias.len(), 2, "{:?}", p.instancias);
+    let total: u32 = p
+        .instancias
+        .iter()
+        .map(|f| f.instancias.end - f.instancias.start)
+        .sum();
+    assert_eq!(total, 4, "as quatro cópias continuam desenhadas");
+}

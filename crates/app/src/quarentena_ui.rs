@@ -2,9 +2,7 @@
 //! transacionais de quarentena, correção, liberação, troca de recurso, exclusão e luminária B14 da
 //! [`editor::Sessao`].
 
-use editor::{
-    Item, ItemBlocoComProblema, ResultadoCorrecaoBloco, Sessao, TEXTO_CONFIRMACAO_LIBERAR,
-};
+use editor::{ItemBlocoComProblema, ResultadoCorrecaoBloco, Sessao, TEXTO_CONFIRMACAO_LIBERAR};
 use modelo::{Id, ObjetoMalha, Uuid};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -226,9 +224,64 @@ trait SelecionarBlocoExt {
 
 impl SelecionarBlocoExt for Sessao {
     fn selecionar_bloco(&mut self, id: Id<ObjetoMalha>) {
+        // A seleção de verdade (a do 3D e a das bandejas). A mensagem do bloco isolado vem depois,
+        // para não ser trocada pela de "Selecionado".
+        self.selecionar_blocos(&[id]);
         if let Some(aviso) = self.texto_bloco_isolado(id) {
             self.definir_mensagem(aviso);
         }
-        let _ = Item::Decoracao(id);
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use editor::{Item, Sessao};
+    use modelo::{Ambiente, ObjetoMalha, Projeto, Recurso};
+
+    /// "Selecionar" no painel "Blocos com problema" põe o bloco na seleção (antes não fazia nada).
+    #[test]
+    fn selecionar_bloco_do_painel_entra_na_selecao() {
+        let mut projeto = Projeto::novo("Selecionar");
+        let id = projeto
+            .transacao("bloco isolado", |tx| {
+                let ambiente = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                    codigo: 1,
+                });
+                let recurso = tx.inserir(Recurso {
+                    hash: "a".repeat(64),
+                    extensao: "glb".into(),
+                    nome_original: "bloco.glb".into(),
+                });
+                Ok(tx.inserir(ObjetoMalha {
+                    ambiente,
+                    recurso,
+                    nome: "Bloco".into(),
+                    posicao: modelo::Transformacao::identidade(),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: None,
+                    impressoes_das_partes: vec![],
+                    quarentena: Some(modelo::Quarentena {
+                        codigos: vec!["B01".into()],
+                    }),
+                    partes_em_quarentena: vec![],
+                    impressoes_das_partes_em_quarentena: vec![],
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: None,
+                }))
+            })
+            .expect("transação")
+            .0;
+        let mut sessao = Sessao::com_projeto(projeto);
+        sessao.selecionar_bloco(id);
+        assert!(sessao.selecao().contem(Item::Decoracao(id)));
     }
 }

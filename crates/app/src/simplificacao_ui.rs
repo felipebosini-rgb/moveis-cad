@@ -132,6 +132,21 @@ impl EstadoDaSimplificacao {
         }
     }
 
+    /// Solta o que a prévia guardava: as cenas de CPU, os renderizadores (memória de GPU, que na
+    /// Intel UHD sai da RAM) e a prévia. Chamado ao fechar e ao aplicar; abrir de novo monta tudo.
+    fn soltar_previa(&mut self) {
+        self.cancelar_tarefa();
+        self.cena_importada = None;
+        self.cena_original = None;
+        self.cena_simplificada = None;
+        self.previa = None;
+        self.render_original = None;
+        self.render_simplificado = None;
+        self.versao_original_gpu = 0;
+        self.versao_simplificado_gpu = 0;
+        self.triangulos_originais = 0;
+    }
+
     fn iniciar_calculo(&mut self) {
         self.cancelar_tarefa();
         self.previa = None;
@@ -163,7 +178,29 @@ pub fn abrir_para_recurso(app: &Janela, e: &mut Estado, recurso: Id<Recurso>) {
         crate::peso_projeto_ui::espelhar(app, e);
         return;
     };
+    abrir_previa(app, e, cena, mm_por_unidade, nome, Some(recurso));
+}
 
+/// Abre a prévia sobre a cena que está sendo importada (B12 "Ver versão mais leve"). Ainda não há
+/// recurso no projeto: a prévia só mostra; "Aplicar" avisa que é preciso confirmar a importação.
+pub fn abrir_para_importacao(
+    app: &Janela,
+    e: &mut Estado,
+    cena: Cena,
+    mm_por_unidade: Option<f64>,
+    nome: String,
+) {
+    abrir_previa(app, e, cena, mm_por_unidade, nome, None);
+}
+
+fn abrir_previa(
+    app: &Janela,
+    e: &mut Estado,
+    cena: Cena,
+    mm_por_unidade: Option<f64>,
+    nome: String,
+    recurso: Option<Id<Recurso>>,
+) {
     let cena_vista_orig = Arc::new(montar_cena_vista_de_previa(&cena, mm_por_unidade));
     let tris_orig: u64 = cena_vista_orig
         .objetos
@@ -174,7 +211,7 @@ pub fn abrir_para_recurso(app: &Janela, e: &mut Estado, recurso: Id<Recurso>) {
     let s = &mut e.simplificacao;
     s.cancelar_tarefa();
     s.aberta = true;
-    s.recurso = Some(recurso);
+    s.recurso = recurso;
     s.nome_bloco = nome;
     s.cena_importada = Some(cena);
     s.mm_por_unidade = mm_por_unidade;
@@ -208,7 +245,7 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_fechar(move || {
             ctx.com_estado_e_janela(|app, e| {
-                e.simplificacao.cancelar_tarefa();
+                e.simplificacao.soltar_previa();
                 e.simplificacao.aberta = false;
                 espelhar(app, e);
             });
@@ -270,9 +307,13 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_aplicar(move || {
             ctx.com_estado_e_janela(|app, e| {
-                let (Some(recurso), Some(previa)) =
-                    (e.simplificacao.recurso, e.simplificacao.previa.clone())
-                else {
+                let Some(previa) = e.simplificacao.previa.clone() else {
+                    return;
+                };
+                let Some(recurso) = e.simplificacao.recurso else {
+                    e.simplificacao.aviso_erro =
+                        "Esta versão é da importação: confirme a importação para aplicar.".to_owned();
+                    espelhar(app, e);
                     return;
                 };
                 match e
@@ -283,7 +324,7 @@ pub fn ligar(ctx: &Ctx) {
                     Ok(res) => {
                         let nome = e.simplificacao.nome_bloco.clone();
                         e.simplificacao.aberta = false;
-                        e.simplificacao.previa = None;
+                        e.simplificacao.soltar_previa();
                         e.peso_projeto.mensagem = format!(
                             "Bloco «{nome}» simplificado: {} → {} triângulos (erro máximo: {}; original preservado; Ctrl+Z desfaz).",
                             triangulos_em_texto(res.triangulos_antes),
@@ -452,4 +493,36 @@ pub fn desenhar_previas(app: &Janela, e: &mut Estado) {
     }
 
     s.suja = false;
+}
+
+#[cfg(test)]
+mod testes_de_soltura {
+    use super::*;
+
+    #[test]
+    fn soltar_previa_tira_cenas_renderizadores_e_versoes_da_gpu() {
+        let mut s = EstadoDaSimplificacao {
+            aberta: true,
+            cena_original: Some(Arc::new(vista3d::CenaVista::vazia())),
+            cena_simplificada: Some(Arc::new(vista3d::CenaVista::vazia())),
+            versao_original_gpu: 3,
+            versao_simplificado_gpu: 4,
+            triangulos_originais: 10,
+            ..Default::default()
+        };
+
+        s.soltar_previa();
+
+        assert!(
+            s.cena_original.is_none(),
+            "a cena original precisa sair da memória"
+        );
+        assert!(
+            s.cena_simplificada.is_none(),
+            "a cena simplificada precisa sair da memória"
+        );
+        assert!(s.render_original.is_none() && s.render_simplificado.is_none());
+        assert_eq!((s.versao_original_gpu, s.versao_simplificado_gpu), (0, 0));
+        assert_eq!(s.triangulos_originais, 0);
+    }
 }

@@ -85,7 +85,7 @@ pub const GRUPO_PADRAO: (u32, u32) = (8, 8);
 /// `B3a` (antes): 4 cópias da travessia, pilha de 96 níveis zerada a cada travessia, duas passadas
 /// de `peso_da_luz` por luz. O **any-hit** nas sombras e o **filho mais perto primeiro** já eram do
 /// B3a: não são mudança do B3.
-pub const VERSAO_DO_SHADER: &str = "B3 (travessia única, escolha da luz uma vez por ponto, pilha de 64 em memória de grupo sem zerar, entradas separadas da vista e da câmera, faixas)";
+pub const VERSAO_DO_SHADER: &str = "B3 (travessia única, escolha da luz uma vez por ponto, pilha de 64 em memória de grupo sem zerar, entradas separadas da vista e da câmera, faixas, tocadas do fusível só no primeiro contato do caminho)";
 
 /// Onde mora a pilha da travessia e quantos níveis ela tem (I4 da revisão do PR 51). A GPU de
 /// verdade decide qual serve: a pilha em memória de grupo limita quantos grupos ficam residentes
@@ -600,7 +600,7 @@ pub struct ContadoresObjetoGpu {
     pub invalidas: u32,
     /// Ocorrências de brilho anômalo (> 10× o teto de brilho) cortadas num acerto deste objeto.
     pub brilho_anomalo: u32,
-    /// Amostras (caminhos) que tocaram este objeto.
+    /// Caminhos cujo primeiro contato foi este objeto (no máximo um por caminho; ver `caminho.wgsl`).
     pub tocadas: u32,
 }
 
@@ -2296,6 +2296,45 @@ pub struct RespostaDeRaio {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    /// O shader `caminho.wgsl` lê e valida no naga (o mesmo validador que o wgpu usa), sem GPU.
+    #[test]
+    fn caminho_wgsl_valida_no_naga() {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        let modulo = wgpu::naga::front::wgsl::parse_str(SHADER).expect("o WGSL lê");
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&modulo)
+            .expect("o naga valida o shader");
+    }
+
+    /// Lê o WGSL e confere a regra da contagem "tocadas" do fusível: um único `atomicAdd` por caminho,
+    /// no primeiro contato (a flag `tocou`), e não mais o `primeiro_toque` que contava a cada objeto.
+    #[test]
+    fn caminho_wgsl_conta_tocadas_so_no_primeiro_contato() {
+        assert!(
+            !SHADER.contains("primeiro_toque"),
+            "a contagem antiga saiu do shader"
+        );
+        assert!(SHADER.contains("if (obj_acerto > 0u && !tocou) {"));
+        assert_eq!(SHADER.matches("slot_t * 3u + 2u").count(), 1);
+    }
+
+    /// MODELO DE CPU (sem GPU): espelha a regra de "tocadas" de `caminho.wgsl`, que não roda aqui.
+    /// Um caminho conta no máximo uma vez, no primeiro objeto que toca (id 0 = nenhum). Só o WGSL
+    /// vale de fato; este modelo serve para documentar e conferir a regra escrita acima.
+    fn tocadas_do_caminho_modelo_de_cpu(sequencia: &[u32]) -> u32 {
+        u32::from(sequencia.iter().any(|&obj| obj > 0))
+    }
+
+    #[test]
+    fn modelo_de_cpu_tocada_conta_so_o_primeiro_contato_do_caminho() {
+        // Parede (1) e piso (2) rebatendo: o caminho conta uma vez, no primeiro contato.
+        assert_eq!(tocadas_do_caminho_modelo_de_cpu(&[1, 2, 1, 2, 1, 2]), 1);
+        assert_eq!(tocadas_do_caminho_modelo_de_cpu(&[1, 2, 3, 4, 5, 1]), 1);
+        // Sem objeto antes do primeiro contato: o primeiro objeto tocado é o que conta.
+        assert_eq!(tocadas_do_caminho_modelo_de_cpu(&[0, 0, 7]), 1);
+        assert_eq!(tocadas_do_caminho_modelo_de_cpu(&[0, 0]), 0);
+    }
 
     fn limites(binding: u64, buffer: u64) -> LimitesDeEnvio {
         LimitesDeEnvio { binding, buffer }

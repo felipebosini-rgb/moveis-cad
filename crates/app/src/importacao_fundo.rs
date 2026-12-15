@@ -76,6 +76,10 @@ pub struct LeituraEmCurso {
     do_acervo: bool,
     acomp: Acompanhamento,
     resposta: Receiver<Desfecho>,
+    /// O bloco que este arquivo troca, quando a leitura é de "Trocar por outro arquivo". O alvo vai
+    /// junto da leitura (a sessão o entrega com `tomar_troca_pendente`), e a tela de importação o
+    /// recebe daqui: um clique recusado em "Trazer arquivo" não o apaga (S4).
+    troca: Option<modelo::Id<modelo::ObjetoMalha>>,
 }
 
 impl LeituraEmCurso {
@@ -133,7 +137,19 @@ impl LeituraEmCurso {
             do_acervo,
             acomp,
             resposta,
+            troca: None,
         }
+    }
+
+    /// Leva para esta leitura o bloco à espera de troca (`None` = importação comum).
+    pub fn com_troca(mut self, alvo: Option<modelo::Id<modelo::ObjetoMalha>>) -> Self {
+        self.troca = alvo;
+        self
+    }
+
+    /// O bloco que este arquivo troca, se a leitura é de uma troca.
+    pub fn troca(&self) -> Option<modelo::Id<modelo::ObjetoMalha>> {
+        self.troca
     }
 
     /// O nome do arquivo ou do objeto do acervo que está sendo lido.
@@ -307,6 +323,7 @@ pub fn texto_do_painel(nome: &str, progresso: &Progresso) -> String {
 pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
     if let Some(recusa) = recusa_de_nova_importacao(e.leitura_em_curso.as_ref()) {
         e.projeto.sessao.definir_mensagem(recusa.to_string());
+        e.projeto.sessao.cancelar_troca();
         redesenhar(app, e);
         return;
     }
@@ -314,6 +331,7 @@ pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
         e.projeto.sessao.definir_mensagem(
             "Há um projeto abrindo; espere ele abrir ou cancele a abertura.".to_string(),
         );
+        e.projeto.sessao.cancelar_troca();
         redesenhar(app, e);
         return;
     }
@@ -328,6 +346,8 @@ pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
         });
     match resultado {
         Ok(leitura) => {
+            // O bloco à espera de troca vai com a leitura: a marca sai da sessão agora.
+            let leitura = leitura.com_troca(e.projeto.sessao.tomar_troca_pendente());
             app.set_importando(true);
             app.set_texto_importando(format!("Importando {nome}…").into());
             app.set_fracao_importando(0.0);
@@ -336,10 +356,12 @@ pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
                 .definir_mensagem(format!("Importando {nome}…"));
             e.leitura_em_curso = Some(leitura);
         }
-        Err(mensagem) => e
-            .projeto
-            .sessao
-            .definir_mensagem(format!("Não foi possível importar {nome}: {mensagem}")),
+        Err(mensagem) => {
+            e.projeto
+                .sessao
+                .definir_mensagem(format!("Não foi possível importar {nome}: {mensagem}"));
+            e.projeto.sessao.cancelar_troca();
+        }
     }
     redesenhar(app, e);
 }
@@ -415,8 +437,8 @@ pub fn abandonar(e: &mut Estado) {
 /// de importação, aplica o objeto do acervo no projeto, ou põe o erro na barra de status. Sem
 /// leitura, esconde o painel.
 pub fn tique(app: &Janela, e: &mut Estado) {
-    let (do_acervo, evento) = match e.leitura_em_curso.as_ref() {
-        Some(leitura) => (leitura.do_acervo(), leitura.passo()),
+    let (do_acervo, troca, evento) = match e.leitura_em_curso.as_ref() {
+        Some(leitura) => (leitura.do_acervo(), leitura.troca(), leitura.passo()),
         None => {
             app.set_importando(false);
             return;
@@ -431,7 +453,7 @@ pub fn tique(app: &Janela, e: &mut Estado) {
             e.leitura_em_curso = None;
             app.set_importando(false);
             e.arquivo_nao_abre = None;
-            e.importacao = Some(TelaDeImportacao::nova(*importacao));
+            e.importacao = Some(TelaDeImportacao::nova(*importacao).com_troca(troca));
             e.versao_da_previa = 0;
             espelhar_importacao(app, e, "");
             redesenhar(app, e);
@@ -440,6 +462,7 @@ pub fn tique(app: &Janela, e: &mut Estado) {
             e.leitura_em_curso = None;
             app.set_importando(false);
             e.importacao = None;
+            e.projeto.sessao.cancelar_troca();
             e.arquivo_nao_abre = Some(TelaArquivoNaoAbre::de_laudo(nome, &laudo));
             espelhar_importacao(app, e, "");
             redesenhar(app, e);
@@ -464,6 +487,7 @@ pub fn tique(app: &Janela, e: &mut Estado) {
             e.leitura_em_curso = None;
             app.set_importando(false);
             e.projeto.sessao.definir_mensagem(mensagem.clone());
+            e.projeto.sessao.cancelar_troca();
             if do_acervo {
                 e.acervo.mostrar_aviso(mensagem);
                 crate::acervo_ui::atualizar(app, e);

@@ -357,7 +357,8 @@ fn ler_cena(
     }
 
     // Luzes embutidas (`KHR_lights_punctual`): lê só para registrar, nunca vira luz na cena.
-    registrar_luzes_gltf(&raiz, &nos, &mut ocorrencias);
+    let eixo_para_cima = eixo_para_cima_do_gltf(&raiz);
+    registrar_luzes_gltf(&raiz, &nos, eixo_para_cima, &mut ocorrencias);
     let medicao_incompleta =
         crate::cena::medir_nos(&mut nos, &malhas, MM_POR_METRO, opcoes, acomp)?;
 
@@ -424,16 +425,6 @@ fn ler_cena(
     let (gerador, extras) = match raiz.asset {
         Some(asset) => (asset.generator, asset.extras),
         None => (None, None),
-    };
-    let eixo_para_cima = match extras
-        .as_ref()
-        .and_then(|e| e.get("axiordos"))
-        .and_then(|a| a.get("eixo_para_cima"))
-        .and_then(serde_json::Value::as_str)
-    {
-        Some("z") => Eixo::Z,
-        Some("x") => Eixo::X,
-        _ => Eixo::Y,
     };
     Ok(Cena {
         formato: entrada.formato,
@@ -749,8 +740,52 @@ fn material_de(material: &json::MaterialJson) -> Material {
     }
 }
 
+/// O eixo "para cima" do arquivo: o que o exportador do Axiordos grava em `asset.extras`; sem ele,
+/// Y (a convenção do glTF).
+fn eixo_para_cima_do_gltf(raiz: &json::Raiz) -> Eixo {
+    match raiz
+        .asset
+        .as_ref()
+        .and_then(|a| a.extras.as_ref())
+        .and_then(|e| e.get("axiordos"))
+        .and_then(|a| a.get("eixo_para_cima"))
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("z") => Eixo::Z,
+        Some("x") => Eixo::X,
+        _ => Eixo::Y,
+    }
+}
+
+/// Leva um ponto do espaço do arquivo (em mm, com o eixo "para cima" do arquivo) a Z para cima,
+/// como a vista e o editor enxergam a peça. A mesma conta de `matriz_de_unidade_e_eixo` da vista.
+fn para_z_para_cima(p: [f64; 3], eixo: Eixo) -> [f64; 3] {
+    match eixo {
+        Eixo::Z => p,
+        // Y para cima: (x, y, z) -> (x, -z, y).
+        Eixo::Y => [p[0], -p[2], p[1]],
+        // X para cima: (x, y, z) -> (y, z, x).
+        Eixo::X => [p[1], p[2], p[0]],
+    }
+}
+
+/// Marca dos dados de luz (`"eixos"`) que dizem que a `posicao_mm` já está em Z para cima. Laudo
+/// sem a marca é o gravado antes dela (posição nos eixos do glTF, Y para cima).
+pub const EIXOS_Z_PARA_CIMA: &str = "z_para_cima";
+
 /// Registra luzes de `KHR_lights_punctual` como ocorrências `LuzEmbutida` (sem criar luzes na cena).
-fn registrar_luzes_gltf(raiz: &json::Raiz, nos: &[No], ocorrencias: &mut Vec<Ocorrencia>) {
+///
+/// A posição sai em mm com Z para cima (o eixo do arquivo, ver [`para_z_para_cima`]), com a marca
+/// [`EIXOS_Z_PARA_CIMA`]. A intensidade
+/// é a do arquivo, **sem conversão**, e só existe no dado se o arquivo a informa (candela em luz
+/// pontual e em spot; em luz direcional é lux). Quem usa decide o que fazer sem o valor. Em spot
+/// sai também o ângulo externo do cone (radianos; o padrão do glTF, `π/4`, se o arquivo não diz).
+fn registrar_luzes_gltf(
+    raiz: &json::Raiz,
+    nos: &[No],
+    eixo_para_cima: Eixo,
+    ocorrencias: &mut Vec<Ocorrencia>,
+) {
     let luzes = raiz
         .extensions
         .as_ref()
@@ -773,33 +808,47 @@ fn registrar_luzes_gltf(raiz: &json::Raiz, nos: &[No], ocorrencias: &mut Vec<Oco
         };
         let luz = luzes.and_then(|ls| ls.get(indice_luz));
         let m = no.matriz_global;
-        let posicao_mm = [
-            m[12] * MM_POR_METRO,
-            m[13] * MM_POR_METRO,
-            m[14] * MM_POR_METRO,
-        ];
+        let posicao_mm = para_z_para_cima(
+            [
+                m[12] * MM_POR_METRO,
+                m[13] * MM_POR_METRO,
+                m[14] * MM_POR_METRO,
+            ],
+            eixo_para_cima,
+        );
         let cor = luz
             .and_then(|l| l.get("color"))
             .cloned()
             .unwrap_or_else(|| serde_json::json!([1.0, 1.0, 1.0]));
-        let intensidade = luz
-            .and_then(|l| l.get("intensity"))
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(1.0);
         let tipo = luz
             .and_then(|l| l.get("type"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or("point");
+        let mut dados = serde_json::json!({
+            "posicao_mm": posicao_mm,
+            "eixos": EIXOS_Z_PARA_CIMA,
+            "cor": cor,
+            "tipo": tipo,
+        });
+        if let Some(intensidade) = luz
+            .and_then(|l| l.get("intensity"))
+            .and_then(serde_json::Value::as_f64)
+        {
+            dados["intensidade"] = serde_json::json!(intensidade);
+        }
+        if tipo == "spot" {
+            let angulo = luz
+                .and_then(|l| l.get("spot"))
+                .and_then(|s| s.get("outerConeAngle"))
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(std::f64::consts::FRAC_PI_4);
+            dados["angulo_externo_rad"] = serde_json::json!(angulo);
+        }
         ocorrencias.push(Ocorrencia {
             codigo: CodigoDeOcorrencia::LuzEmbutida,
             no: Some(idx_no),
             quantidade: 1,
-            dados: Some(serde_json::json!({
-                "posicao_mm": posicao_mm,
-                "cor": cor,
-                "intensidade": intensidade,
-                "tipo": tipo,
-            })),
+            dados: Some(dados),
         });
     }
 }

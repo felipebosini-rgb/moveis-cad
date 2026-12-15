@@ -975,6 +975,7 @@ fn cancelar_importacao(app: &Janela, e: &mut Estado) {
 
 fn fechar_importacao(app: &Janela, e: &mut Estado) {
     e.importacao = None;
+    e.projeto.sessao.cancelar_troca();
     e.linhas_importacao = None;
     e.versao_da_previa = 0;
     espelhar_importacao(app, e, "");
@@ -989,8 +990,14 @@ fn confirmar_importacao(app: &Janela, e: &mut Estado) {
     let Some(tela) = e.importacao.as_ref() else {
         return;
     };
-    match tela.confirmar(&mut e.projeto.sessao) {
-        Ok(_) => {
+    // Com um bloco à espera ("Trocar por outro arquivo"), o arquivo troca o recurso dele em vez de
+    // entrar como bloco novo. O alvo veio com a leitura e está na tela (não numa marca da sessão).
+    let resultado = match tela.troca() {
+        Some(bloco) => tela.confirmar_troca(&mut e.projeto.sessao, bloco).map(drop),
+        None => tela.confirmar(&mut e.projeto.sessao).map(drop),
+    };
+    match resultado {
+        Ok(()) => {
             e.projeto.sessao.enquadrar_tudo();
             fechar_importacao(app, e);
         }
@@ -1407,13 +1414,34 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
         });
     });
     ligar_imp!(on_responder_decisao, |app, e, indice, aplicar| {
-        let mut erro = String::new();
-        if let Some(t) = e.importacao.as_mut()
-            && let Err(falha) = t.responder_decisao(indice.max(0) as usize, aplicar)
-        {
-            erro = falha.to_string();
+        let indice = indice.max(0) as usize;
+        let codigo = e
+            .importacao
+            .as_ref()
+            .and_then(|t| t.importacao().decisoes().get(indice).map(|d| d.codigo));
+        // B12 "Ver versão mais leve" abre a prévia de simplificação sobre a cena da importação; a
+        // decisão segue pendente até "Manter assim".
+        let previa_leve =
+            codigo.is_some_and(|c| importacao_ui::decisao_abre_previa_leve(c, aplicar));
+        if previa_leve {
+            if let Some(t) = e.importacao.as_ref() {
+                let imp = t.importacao();
+                let (cena, nome, mm) = (
+                    imp.cena().clone(),
+                    imp.nome().to_owned(),
+                    imp.mm_por_unidade(),
+                );
+                simplificacao_ui::abrir_para_importacao(&app, e, cena, Some(mm), nome);
+            }
+        } else {
+            let mut erro = String::new();
+            if let Some(t) = e.importacao.as_mut()
+                && let Err(falha) = t.responder_decisao(indice, aplicar)
+            {
+                erro = falha.to_string();
+            }
+            espelhar_importacao(&app, e, &erro);
         }
-        espelhar_importacao(&app, e, &erro);
         app.window().request_redraw();
     });
     ligar_imp!(on_fechar_b18, |app, e| {
@@ -2200,27 +2228,59 @@ fn main() {
     {
         let ctx = ctx.clone();
         app.on_trazer_arquivo(move || {
-            if ctx
-                .com_estado(|e| {
-                    e.projeto.sessao.somente_leitura()
+            // Sem diálogo, a marca de "Trocar por outro arquivo" não tem arquivo que a cumpra: sai.
+            // Um arquivo que não abre, uma leitura que falha ou é cancelada e um comecar recusado
+            // também a tiram (em `importacao_fundo`).
+            // O bloco à espera de troca (se há) vai com o diálogo: sai da sessão aqui, e um clique recusado
+            // em "Trazer arquivo" depois não o apaga (S4). Se este pedido for recusado, o alvo some com ele.
+            let mut alvo_do_dialogo = None;
+            let liberado = match ctx.estado.try_borrow_mut() {
+                Ok(mut e) => {
+                    let ocupado = e.projeto.sessao.somente_leitura()
                         || e.dialogo.is_some()
                         || e.importacao.is_some()
                         || e.leitura_em_curso.is_some()
                         || e.abertura_em_curso.is_some()
                         || e.ifc.ocupado()
-                        || e.planta_dwg.ocupado()
-                })
-                .unwrap_or(true)
-                || ctx.ocupado.replace(true)
-            {
+                        || e.planta_dwg.ocupado();
+                    if ocupado {
+                        e.projeto.sessao.cancelar_troca();
+                    } else {
+                        alvo_do_dialogo = e.projeto.sessao.tomar_troca_pendente();
+                    }
+                    !ocupado
+                }
+                Err(_) => false,
+            };
+            if !liberado {
+                return;
+            }
+            if ctx.ocupado.replace(true) {
+                if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+                    e.projeto.sessao.cancelar_troca();
+                }
                 return;
             }
             let ctx2 = ctx.clone();
             let lancado = slint::spawn_local(async move {
                 let escolhido = escolher_arquivo_para_trazer().await;
                 ctx2.ocupado.set(false);
-                if let (Some(caminho), Some(app)) = (escolhido, ctx2.app.upgrade()) {
-                    trazer_para_o_projeto(&app, &mut ctx2.estado.borrow_mut(), caminho);
+                match (escolhido, ctx2.app.upgrade()) {
+                    (Some(caminho), Some(app)) => {
+                        let mut e = ctx2.estado.borrow_mut();
+                        // Só um modelo 3D pode trocar o bloco: outro arquivo cancela a troca. Um modelo 3D
+                        // leva o bloco de volta à sessão só para a leitura tomá-lo (`comecar`).
+                        if !matches!(
+                            tipo_de_arquivo::tipo_do_arquivo(&caminho),
+                            Some(TipoDeArquivo::Modelo3d)
+                        ) {
+                            e.projeto.sessao.cancelar_troca();
+                        } else if let Some(bloco) = alvo_do_dialogo {
+                            e.projeto.sessao.pedir_troca(bloco);
+                        }
+                        trazer_para_o_projeto(&app, &mut e, caminho);
+                    }
+                    _ => ctx2.estado.borrow_mut().projeto.sessao.cancelar_troca(),
                 }
             });
             if lancado.is_err() {

@@ -215,9 +215,23 @@ pub struct TelaDeImportacao {
     arrasto: Option<Arrasto>,
     /// Sobe quando a linha selecionada veio de um clique no 3D: a árvore rola até ela.
     pedidos_de_rolagem: i32,
+    /// O bloco que a confirmação troca ("Trocar por outro arquivo"), levado pela leitura do arquivo.
+    /// `None` = a confirmação põe um bloco novo.
+    troca: Option<modelo::Id<modelo::ObjetoMalha>>,
 }
 
 impl TelaDeImportacao {
+    /// A tela com o bloco que a confirmação troca (ver [`TelaDeImportacao::troca`]).
+    pub fn com_troca(mut self, alvo: Option<modelo::Id<modelo::ObjetoMalha>>) -> Self {
+        self.troca = alvo;
+        self
+    }
+
+    /// O bloco que a confirmação troca, se esta tela é de "Trocar por outro arquivo".
+    pub fn troca(&self) -> Option<modelo::Id<modelo::ObjetoMalha>> {
+        self.troca
+    }
+
     pub fn nova(importacao: Importacao) -> Self {
         let mut tela = TelaDeImportacao {
             importacao,
@@ -236,6 +250,7 @@ impl TelaDeImportacao {
             anotacoes: Vec::new(),
             arrasto: None,
             pedidos_de_rolagem: 0,
+            troca: None,
         };
         tela.refazer_previa();
         // Começa na primeira linha que é uma peça, para o detalhe não nascer vazio.
@@ -738,8 +753,8 @@ impl TelaDeImportacao {
                             inspecao::Codigo::B12 => (
                                 "Ver versão mais leve".to_string(),
                                 "Manter assim".to_string(),
-                                true,
-                                "em breve".to_string(),
+                                false,
+                                String::new(),
                             ),
                             _ => (
                                 "Aplicar".to_string(),
@@ -812,6 +827,15 @@ impl TelaDeImportacao {
     /// Põe o modelo no projeto como a pessoa escolheu.
     pub fn confirmar(&self, sessao: &mut Sessao) -> Result<ResultadoDaImportacao, ErroImportar> {
         sessao.confirmar_importacao(&self.importacao, self.como)
+    }
+
+    /// Confirma a tela como troca do arquivo do bloco `bloco` ("Trocar por outro arquivo").
+    pub fn confirmar_troca(
+        &self,
+        sessao: &mut Sessao,
+        bloco: modelo::Id<modelo::ObjetoMalha>,
+    ) -> Result<(), ErroImportar> {
+        sessao.trocar_por_arquivo_importado(bloco, &self.importacao, self.como)
     }
 
     // ------------------------------------------------------------ prévia 3D
@@ -971,25 +995,47 @@ fn medidas_curtas(s: &Sugestao) -> String {
 }
 
 /// Abre o fluxo de importação para trocar o recurso de um bloco existente (botão "Trocar por outro
-/// arquivo" do painel "Blocos com problema"). Mantém posição, nome e ambiente ao aplicar
-/// `Sessao::trocar_recurso`.
+/// arquivo" do painel "Blocos com problema"). Guarda o bloco na sessão (`Sessao::pedir_troca`); quem
+/// confirma a tela troca o arquivo dele (mantém posição, nome e ambiente).
+///
+/// Chamada de dentro de um callback que já tem o estado emprestado: o diálogo de arquivo só abre
+/// depois, num tique do laço de eventos, quando o empréstimo já acabou.
 pub fn abrir_para_troca(
-    ctx: crate::arquivo_ui::Ctx,
+    _ctx: crate::arquivo_ui::Ctx,
     app: &crate::Janela,
     e: &mut crate::Estado,
-    _alvo: modelo::Id<modelo::ObjetoMalha>,
+    alvo: modelo::Id<modelo::ObjetoMalha>,
 ) {
-    let _ = (&ctx, app);
+    e.projeto.sessao.pedir_troca(alvo);
     e.projeto.sessao.definir_mensagem(
         "Escolha o novo arquivo 3D para substituir o bloco mantendo posição, nome e ambiente.",
     );
-    app.invoke_trazer_arquivo();
+    let janela = slint::ComponentHandle::as_weak(app);
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+        if let Some(app) = janela.upgrade() {
+            app.invoke_trazer_arquivo();
+        }
+    });
+}
+
+/// Só o B12 com "Ver versão mais leve" abre a prévia de simplificação sobre a cena da importação;
+/// os outros botões de decisão seguem para a importação como antes.
+pub fn decisao_abre_previa_leve(codigo: inspecao::Codigo, aplicar: bool) -> bool {
+    aplicar && codigo == inspecao::Codigo::B12
 }
 
 #[cfg(test)]
 mod testes {
     use super::*;
     use editor::Sessao;
+
+    #[test]
+    fn so_b12_com_ver_versao_mais_leve_abre_a_previa() {
+        assert!(decisao_abre_previa_leve(inspecao::Codigo::B12, true));
+        assert!(!decisao_abre_previa_leve(inspecao::Codigo::B12, false));
+        assert!(!decisao_abre_previa_leve(inspecao::Codigo::B06, true));
+        assert!(!decisao_abre_previa_leve(inspecao::Codigo::B17, true));
+    }
     use importador::recursos::RecursosEmMemoria;
 
     const MTL: &str = "newmtl Madeira\nKd 0.5 0.25 0.125\nmap_Kd madeira.jpg\n";

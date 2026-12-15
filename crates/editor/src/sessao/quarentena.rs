@@ -307,6 +307,7 @@ impl Sessao {
 
     /// Remove uma pendência de laudo (por exemplo, depois que a pessoa aceitou ou dispensou).
     pub fn descartar_laudo_pendente(&mut self, objeto: Id<ObjetoMalha>) -> Option<LaudoPendente> {
+        self.mudou_o_que_a_planta_le();
         self.laudos_pendentes.remove(&objeto)
     }
 
@@ -329,6 +330,7 @@ impl Sessao {
         let bytes = serde_json::to_vec_pretty(laudo)?;
         self.laudos.insert(chave.nome_arquivo(), bytes);
         self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+        self.mudou_o_que_a_planta_le();
         Ok(())
     }
 
@@ -336,12 +338,14 @@ impl Sessao {
     pub fn registrar_laudo_bytes(&mut self, chave: &ChaveDoLaudo, bytes: Vec<u8>) {
         self.laudos.insert(chave.nome_arquivo(), bytes);
         self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+        self.mudou_o_que_a_planta_le();
     }
 
     /// Registra uma cena importada na sessão para a chave dada (por exemplo, antes de chamar
     /// [`Sessao::trocar_recurso`] com um recurso limpo novo).
     pub fn registrar_cena_importada(&mut self, chave: ChaveCena, cena: Cena) {
         self.importadas.insert(chave, cena);
+        self.mudou_o_que_a_planta_le();
         self.invalidar_cena();
     }
 
@@ -432,6 +436,7 @@ impl Sessao {
                 self.laudos_pendentes.insert(p.objeto, p);
             }
         }
+        self.mudou_o_que_a_planta_le();
     }
 
     /// Examina sincronamente (com as regras padrão) todos os objetos pendentes e popula
@@ -727,9 +732,31 @@ impl Sessao {
         self.laudo_efetivo(objeto)?.resumo.caixa_p99_mm
     }
 
+    /// Caixa P99 do bloco no espaço da vista (mm, Z para cima). O laudo guarda a caixa no espaço do
+    /// arquivo, em que o eixo "para cima" pode ser Y (glTF): ela gira pelo mesmo eixo que a malha
+    /// desenhada. Sem a cena importada do bloco não há como girar, então não vale (a caixa cai para
+    /// as impressões ou para o cubo padrão).
+    pub fn caixa_p99_do_objeto_na_vista(&self, objeto: Id<ObjetoMalha>) -> Option<[f64; 6]> {
+        let caixa = self.caixa_p99_do_objeto(objeto)?;
+        let malha = self.projeto.malhas().obter(objeto)?;
+        let importada = self.importadas.get(&ChaveCena::do_objeto(malha))?;
+        Some(vista3d::caixa_p99_no_espaco_da_vista(importada, caixa))
+    }
+
+    /// Caixa P99 de cada bloco em quarentena que tem uma, no espaço da vista: a planta desenha o
+    /// contorno com a mesma caixa que a vista 3D (ver `Mundo::caixas_p99`).
+    pub fn caixas_p99_da_planta(&self) -> BTreeMap<Id<ObjetoMalha>, [f64; 6]> {
+        self.projeto
+            .malhas()
+            .iter()
+            .filter(|(_, m)| m.tem_quarentena())
+            .filter_map(|(id, _)| Some((id, self.caixa_p99_do_objeto_na_vista(id)?)))
+            .collect()
+    }
+
     /// Caixas laranja tracejadas de todos os blocos e partes em quarentena no projeto atual.
     pub fn caixas_de_quarentena(&self) -> Vec<CaixaDeQuarentena> {
-        vista3d::caixas_de_quarentena(&self.projeto, |id| self.caixa_p99_do_objeto(id))
+        vista3d::caixas_de_quarentena(&self.projeto, |id| self.caixa_p99_do_objeto_na_vista(id))
     }
 
     /// Quantidade de blocos com quarentena (bloco inteiro ou partes isoladas), para a barra de
@@ -1067,10 +1094,15 @@ impl Sessao {
                 ErroQuarentena::Invalido("este bloco não possui luz embutida (B14) no laudo".into())
             })?;
 
-        let posicao_local = achado_b14
-            .dados_extras
+        // B14 da cena importada carregada (importador novo) ou do laudo; ver `fonte_do_b14`.
+        let (dados, antigo) = fonte_do_b14(
+            self.importadas.get(&ChaveCena::do_objeto(&atual)),
+            achado_b14.dados_extras.as_ref(),
+        );
+        let posicao_local = dados
             .as_ref()
             .and_then(extrair_posicao_mm)
+            .map(|p| if antigo { de_y_para_cima(p) } else { p })
             .or_else(|| {
                 // Fallback para emissão no material (sem ponto de luz explícito): centro da caixa.
                 self.importadas
@@ -1088,14 +1120,20 @@ impl Sessao {
             .unwrap_or([0.0, 0.0, 0.0]);
         let posicao_mundo = atual.posicao.aplicar(posicao_local);
 
-        let potencia_lm = achado_b14
-            .dados_extras
+        let potencia_lm = dados
+            .as_ref()
+            .map(|d| {
+                if antigo {
+                    sem_intensidade_inventada(d)
+                } else {
+                    d.clone()
+                }
+            })
             .as_ref()
             .and_then(extrair_potencia_lm)
             .unwrap_or(POTENCIA_LUMINARIA_PADRAO_LM);
 
-        let eh_spot = achado_b14
-            .dados_extras
+        let eh_spot = dados
             .as_ref()
             .and_then(|d| d.get("tipo"))
             .and_then(serde_json::Value::as_str)
@@ -1204,6 +1242,51 @@ fn texto_por_codigos_quarentena(codigos: &[String]) -> Option<String> {
     Some(inspecao::textos(pior).o_que_e.to_owned())
 }
 
+/// De onde vem o B14 da luminária. A cena importada carregada (o importador novo, que já grava em Z
+/// para cima) vence; sem ela, vale o achado do laudo. Devolve `(dados, antigo)`: `antigo` é o laudo
+/// gravado antes da marca `"eixos": "z_para_cima"`, com a posição nos eixos do glTF (Y para cima).
+fn fonte_do_b14(
+    cena: Option<&Cena>,
+    achado: Option<&serde_json::Value>,
+) -> (Option<serde_json::Value>, bool) {
+    let da_cena = cena
+        .and_then(|c| {
+            c.ocorrencias.iter().find(|o| {
+                o.codigo == importador::CodigoDeOcorrencia::LuzEmbutida
+                    && o.dados.as_ref().and_then(extrair_posicao_mm).is_some()
+            })
+        })
+        .and_then(|o| o.dados.clone());
+    if da_cena.is_some() {
+        return (da_cena, false);
+    }
+    let novo = achado
+        .and_then(|d| d.get("eixos"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|e| e == importador::gltf::EIXOS_Z_PARA_CIMA);
+    (achado.cloned(), !novo)
+}
+
+/// Posição de um laudo antigo, nos eixos do glTF (Y para cima), em Z para cima.
+fn de_y_para_cima(p: [f64; 3]) -> [f64; 3] {
+    [p[0], -p[2], p[1]]
+}
+
+/// Dados de um laudo antigo sem a `intensidade` que o importador antigo inventava (1.0 quando o
+/// arquivo não dava valor): o 1.0 não se distingue de um 1 cd verdadeiro, então não vale. Cai no
+/// padrão de luminária.
+fn sem_intensidade_inventada(dados: &serde_json::Value) -> serde_json::Value {
+    let mut d = dados.clone();
+    let inventada = d
+        .get("intensidade")
+        .and_then(serde_json::Value::as_f64)
+        .is_some_and(|i| i == 1.0);
+    if inventada && let Some(mapa) = d.as_object_mut() {
+        mapa.remove("intensidade");
+    }
+    d
+}
+
 fn extrair_posicao_mm(dados: &serde_json::Value) -> Option<[f64; 3]> {
     let arr = dados.get("posicao_mm")?.as_array()?;
     if arr.len() != 3 {
@@ -1213,6 +1296,11 @@ fn extrair_posicao_mm(dados: &serde_json::Value) -> Option<[f64; 3]> {
     p.iter().all(|v| v.is_finite()).then_some(p)
 }
 
+/// Potência da luminária em lúmens, a partir do dado B14 do arquivo. `potencia_lm` já vem em lúmens.
+/// `intensidade` é a do arquivo, em candela na luz pontual e no spot (glTF): a pontual emite I × 4π
+/// lm; o spot, I × 2π(1 − cos θ) lm, com θ o ângulo externo do cone (`angulo_externo_rad`, padrão
+/// do glTF π/4). Luz direcional (lux) e dado sem valor utilizável dão `None`: a luminária leva o
+/// padrão. Nunca se usa o número cru como lúmen.
 fn extrair_potencia_lm(dados: &serde_json::Value) -> Option<f64> {
     if let Some(lm) = dados.get("potencia_lm").and_then(serde_json::Value::as_f64)
         && lm.is_finite()
@@ -1220,11 +1308,25 @@ fn extrair_potencia_lm(dados: &serde_json::Value) -> Option<f64> {
     {
         return Some(lm);
     }
-    if let Some(i) = dados.get("intensidade").and_then(serde_json::Value::as_f64)
-        && i.is_finite()
-        && i > 0.0
-    {
-        return Some(i);
-    }
-    None
+    let i = dados
+        .get("intensidade")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|i| i.is_finite() && *i > 0.0)?;
+    let tipo = dados
+        .get("tipo")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("point");
+    let lm = match tipo {
+        "point" => 4.0 * std::f64::consts::PI * i,
+        "spot" => {
+            let theta = dados
+                .get("angulo_externo_rad")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|t| t.is_finite() && *t > 0.0 && *t <= std::f64::consts::PI)
+                .unwrap_or(std::f64::consts::FRAC_PI_4);
+            2.0 * std::f64::consts::PI * (1.0 - theta.cos()) * i
+        }
+        _ => return None,
+    };
+    (lm.is_finite() && lm > 0.0).then_some(lm)
 }

@@ -14,8 +14,15 @@ use super::{ErroQuarentena, Sessao};
 /// Mínimo absoluto de amostras inválidas/brilho anômalo em uma leitura para disparar o fusível.
 pub const LIMIAR_AMOSTRAS_FUSIVEL: u32 = 64;
 
-/// Percentual mínimo (1%) das amostras que tocaram um objeto para disparar o fusível.
-pub const LIMIAR_PERCENTUAL_FUSIVEL: u64 = 1;
+/// Percentual mínimo das amostras que tocaram um objeto para disparar o fusível pela razão.
+///
+/// **Desligado por padrão (`None`).** Só o limite absoluto (`LIMIAR_AMOSTRAS_FUSIVEL`) vale até a
+/// calibração. Motivo (S2 da revisão do PR 136): "tocadas" passou a contar o primeiro contato do
+/// caminho, que costuma ser o objeto visto no pixel, e as anomalias continuam atribuídas ao objeto
+/// do último rebatimento. Um objeto pequeno na tela e muito atingido por rebatimentos fica com a
+/// razão inflada e vira suspeito com poucas anomalias. Ligar (`Some(percentual)`) somente depois de
+/// calibrar na bancada b3-desempenho2.
+pub const LIMIAR_PERCENTUAL_FUSIVEL: Option<u64> = None;
 
 /// Número de leituras seguidas acima do limiar necessárias para promover um bloco a suspeito.
 pub const LEITURAS_SEGUIDAS_FUSIVEL: u32 = 2;
@@ -33,16 +40,18 @@ pub struct SuspeitoDoRender {
 }
 
 impl SuspeitoDoRender {
-    /// Mensagem exibida na barra de status da janela principal.
+    /// Mensagem exibida na barra de status da janela principal (enquanto a vista é a aba ativa).
+    /// Diz o que de fato acontece: na vista o bloco sai só da luz indireta (a rasterização e o
+    /// G-buffer ainda o desenham); a imagem exportada o deixa de fora por completo.
     pub fn mensagem_barra_status(&self) -> String {
         if self.ja_tinha_sido_liberado {
             format!(
-                "O bloco {} (que já tinha sido liberado) causou erro de luz e foi deixado de fora da imagem.",
+                "O bloco {} (que já tinha sido liberado) causou erro de luz: saiu da luz indireta da vista e fica de fora da imagem exportada.",
                 self.nome
             )
         } else {
             format!(
-                "O bloco {} causou erro de luz e foi deixado de fora da imagem.",
+                "O bloco {} causou erro de luz: saiu da luz indireta da vista e fica de fora da imagem exportada.",
                 self.nome
             )
         }
@@ -62,10 +71,58 @@ pub(super) struct EstadoFusivelRender {
     /// Registros de diagnóstico quando uma chapa, ferragem ou ponto primário ultrapassou o limiar
     /// (chapas e ferragens nunca viram suspeitos).
     diagnostico_nao_decoracao: Vec<String>,
+    /// Última leitura acumulada recebida (por `ObjetoVista::id`). A GPU acumula desde o começo da
+    /// conta; a regra do limiar vale para a diferença entre leituras. `None` depois de a cena
+    /// mudar (os ids mudam e a conta recomeça).
+    pub(super) ultima_leitura: Option<Vec<ContadoresObjetoGpu>>,
 }
 
-/// Regra do limiar por leitura: `>= 64` ocorrências (inválidas + brilho anômalo) **ou**
-/// `>= 1%` das amostras que tocaram o objeto.
+/// `tocadas` é um `u32` que só cresce na GPU e, ao passar de `u32::MAX`, volta ao começo. Só conta
+/// como volta quando o anterior está na metade alta da faixa: contagens desse tamanho não recomeçam
+/// sozinhas, e uma conta zerada pela GPU parte de um valor pequeno. Sem isso, a volta parecia um
+/// recomeço e a leitura inteira (já acumulada) entrava como se fosse a janela.
+fn tocadas_deu_a_volta(anterior: u32, atual: u32) -> bool {
+    atual < anterior && anterior > u32::MAX / 2
+}
+
+/// O que aconteceu entre duas leituras acumuladas: a diferença por objeto. Se `invalidas` ou
+/// `brilho_anomalo` diminuíram, ou `tocadas` diminuiu sem dar a volta, a conta recomeçou (a GPU
+/// zerou), e a leitura atual vale por inteiro. Uma volta de `tocadas` entra pela diferença com
+/// `wrapping_sub`.
+fn janela_entre_leituras(
+    anterior: Option<&[ContadoresObjetoGpu]>,
+    atual: &[ContadoresObjetoGpu],
+) -> Vec<ContadoresObjetoGpu> {
+    let Some(anterior) = anterior else {
+        return atual.to_vec();
+    };
+    let par =
+        |i: usize, c: &ContadoresObjetoGpu| (anterior.get(i).copied().unwrap_or_default(), *c);
+    let recomecou = atual.iter().enumerate().any(|(i, c)| {
+        let (a, c) = par(i, c);
+        c.invalidas < a.invalidas
+            || c.brilho_anomalo < a.brilho_anomalo
+            || (c.tocadas < a.tocadas && !tocadas_deu_a_volta(a.tocadas, c.tocadas))
+    });
+    if recomecou {
+        return atual.to_vec();
+    }
+    atual
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let (a, c) = par(i, c);
+            ContadoresObjetoGpu {
+                invalidas: c.invalidas - a.invalidas,
+                brilho_anomalo: c.brilho_anomalo - a.brilho_anomalo,
+                tocadas: c.tocadas.wrapping_sub(a.tocadas),
+            }
+        })
+        .collect()
+}
+
+/// Regra do limiar por leitura: `>= 64` ocorrências (inválidas + brilho anômalo). A razão sobre as
+/// amostras tocadas só entra se `LIMIAR_PERCENTUAL_FUSIVEL` estiver ligada (hoje desligada).
 pub fn estourou_limiar_fusivel(c: ContadoresObjetoGpu) -> bool {
     let anomalias = c.anomalias();
     if anomalias == 0 {
@@ -74,7 +131,12 @@ pub fn estourou_limiar_fusivel(c: ContadoresObjetoGpu) -> bool {
     if anomalias >= LIMIAR_AMOSTRAS_FUSIVEL {
         return true;
     }
-    c.tocadas > 0 && u64::from(anomalias) * 100 >= u64::from(c.tocadas) * LIMIAR_PERCENTUAL_FUSIVEL
+    match LIMIAR_PERCENTUAL_FUSIVEL {
+        Some(percentual) => {
+            c.tocadas > 0 && u64::from(anomalias) * 100 >= u64::from(c.tocadas) * percentual
+        }
+        None => false,
+    }
 }
 
 impl Sessao {
@@ -139,7 +201,13 @@ impl Sessao {
         let mut decoracoes_estouradas: BTreeMap<Id<ObjetoMalha>, ContadoresObjetoGpu> =
             BTreeMap::new();
 
-        for (id_usize, &c) in contadores.iter().enumerate() {
+        // A regra do limiar vale para o que aconteceu desde a leitura anterior, não para o total
+        // acumulado (senão um pico isolado vira suspeito na leitura seguinte).
+        let janela =
+            janela_entre_leituras(self.fusivel_render.ultima_leitura.as_deref(), contadores);
+        self.fusivel_render.ultima_leitura = Some(contadores.to_vec());
+
+        for (id_usize, &c) in janela.iter().enumerate() {
             if !estourou_limiar_fusivel(c) {
                 continue;
             }
@@ -285,7 +353,75 @@ impl Sessao {
             .filter(|o| matches!(o.referencia, ReferenciaObjeto::Ponto { .. }))
             .map(|o| o.id)
             .collect();
-        let cena_exportacao = cena.sem_decoracoes(&excluidos).sem_objetos_ids(&pontos);
+        // Primeiro os pontos (pelos ids da cena atual); depois as decorações, que se acham pela
+        // referência e não pelo id, já que cada filtragem renumera os ids.
+        let cena_exportacao = cena.sem_objetos_ids(&pontos).sem_decoracoes(&excluidos);
         (cena_exportacao, aviso)
+    }
+}
+
+#[cfg(test)]
+mod testes_da_janela {
+    use super::*;
+
+    fn c(invalidas: u32, brilho_anomalo: u32, tocadas: u32) -> ContadoresObjetoGpu {
+        ContadoresObjetoGpu {
+            invalidas,
+            brilho_anomalo,
+            tocadas,
+        }
+    }
+
+    #[test]
+    fn sem_leitura_anterior_a_janela_e_a_leitura_inteira() {
+        let atual = [c(3, 1, 40)];
+        assert_eq!(janela_entre_leituras(None, &atual), atual.to_vec());
+    }
+
+    #[test]
+    fn a_janela_e_a_diferenca_entre_leituras_acumuladas() {
+        let anterior = [c(10, 2, 1000)];
+        let atual = [c(12, 2, 1500)];
+        assert_eq!(
+            janela_entre_leituras(Some(&anterior), &atual),
+            vec![c(2, 0, 500)]
+        );
+    }
+
+    #[test]
+    fn tocadas_que_da_a_volta_nao_e_recomeco() {
+        // `tocadas` passou de u32::MAX e voltou ao começo: a janela é a diferença com wrapping
+        // (501 + 1000 = 1501), e não a leitura inteira. Sem `invalidas` novas, a janela não tem
+        // nada a acusar.
+        let anterior = [c(50, 0, u32::MAX - 500)];
+        let atual = [c(50, 0, 1000)];
+        assert_eq!(
+            janela_entre_leituras(Some(&anterior), &atual),
+            vec![c(0, 0, 1501)]
+        );
+        assert!(!estourou_limiar_fusivel(
+            janela_entre_leituras(Some(&anterior), &atual)[0]
+        ));
+    }
+
+    #[test]
+    fn tocadas_pequena_que_cai_e_recomeco_da_gpu() {
+        // Uma conta que estava baixa e caiu é a GPU zerada: a leitura atual vale inteira.
+        let anterior = [c(5, 0, 900)];
+        let atual = [c(1, 0, 10)];
+        assert_eq!(
+            janela_entre_leituras(Some(&anterior), &atual),
+            atual.to_vec()
+        );
+    }
+
+    #[test]
+    fn invalidas_que_caem_sao_recomeco_mesmo_com_tocadas_dando_a_volta() {
+        let anterior = [c(50, 0, u32::MAX - 500)];
+        let atual = [c(1, 0, 1000)];
+        assert_eq!(
+            janela_entre_leituras(Some(&anterior), &atual),
+            atual.to_vec()
+        );
     }
 }

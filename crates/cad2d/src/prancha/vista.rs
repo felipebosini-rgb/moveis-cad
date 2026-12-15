@@ -102,6 +102,16 @@ fn escopo(e: EscopoDaVista) -> Escopo {
     }
 }
 
+/// Tira o contorno de quarentena (`AX-QUARENTENA`) da planta da prancha: ele fica na tela da
+/// planta, mas não sai na prancha, no DXF nem no PDF entregues (especificação, M3).
+fn sem_quarentena(mut vista: Vista) -> Vista {
+    vista
+        .documento
+        .modelo
+        .retain(|e| e.comuns.camada != crate::vistas::camadas::QUARENTENA);
+    vista
+}
+
 fn olhar(l: LadoDoOlhar) -> Olhar {
     match l {
         LadoDoOlhar::ParaEsquerda => Olhar::ParaEsquerda,
@@ -165,7 +175,7 @@ fn gerar(
 ) -> (Vista, ProjecaoDaVista) {
     match definicao.tipo {
         TipoDaVista::Planta { escopo: e } => (
-            gerar_planta(projeto, escopo(e), parametros),
+            sem_quarentena(gerar_planta(projeto, escopo(e), parametros)),
             ProjecaoDaVista::Planta,
         ),
         TipoDaVista::Elevacao {
@@ -398,4 +408,83 @@ fn construir(
             livre,
         },
     )
+}
+#[cfg(test)]
+mod testes_quarentena {
+    use super::*;
+    use modelo::{
+        Ambiente, EscalaDaVista, EscopoDaVista, ObjetoMalha, Projeto, Quarentena, Recurso,
+        Transformacao,
+    };
+
+    #[test]
+    fn prancha_nao_leva_o_contorno_de_quarentena_mas_a_planta_tem() {
+        let mut p = Projeto::novo("Prancha M3");
+        let amb = p
+            .transacao("ambiente e bloco isolado", |tx| {
+                let amb = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2800.0,
+                    nivel: None,
+                    ordem: 0,
+                    etiquetas: vec![],
+                    codigo: 1,
+                });
+                let rec = tx.inserir(Recurso {
+                    hash: "deadbeef00000003".into(),
+                    extensao: "glb".into(),
+                    nome_original: "isolado.glb".into(),
+                });
+                tx.inserir(ObjetoMalha {
+                    ambiente: amb,
+                    recurso: rec,
+                    nome: "Bloco Isolado".into(),
+                    posicao: Transformacao::identidade(),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: None,
+                    impressoes_das_partes: vec![],
+                    quarentena: Some(Quarentena {
+                        codigos: vec!["B01".into()],
+                    }),
+                    partes_em_quarentena: vec![],
+                    impressoes_das_partes_em_quarentena: vec![],
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: None,
+                });
+                Ok(amb)
+            })
+            .unwrap()
+            .0;
+        let parametros = ParametrosVista::default();
+        let escopo = EscopoDaVista::Ambiente { ambiente: amb };
+        let definicao = DefinicaoDeVista::nova(
+            "Planta",
+            EscalaDaVista::nova(50).expect("escala"),
+            TipoDaVista::Planta { escopo },
+        );
+
+        let contorno = |vista: &Vista| {
+            vista
+                .documento
+                .modelo
+                .iter()
+                .filter(|e| e.comuns.camada == crate::vistas::camadas::QUARENTENA)
+                .count()
+        };
+        let na_planta = gerar_planta(&p, Escopo::Ambiente(amb), &parametros);
+        assert!(
+            contorno(&na_planta) > 0,
+            "a planta da tela precisa do contorno"
+        );
+
+        let (na_prancha, _) = gerar(&p, &definicao, &parametros);
+        assert_eq!(
+            contorno(&na_prancha),
+            0,
+            "a prancha não leva o contorno de quarentena"
+        );
+    }
 }

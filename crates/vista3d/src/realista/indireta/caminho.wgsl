@@ -168,7 +168,8 @@ struct Params {
 // Fusível do render (Q7): 3 u32 por objeto (posição `id` = `ObjetoVista::id`, posição 0 = sem objeto/primário):
 //   [slot * 3 + 0]: amostras inválidas (NaN/infinito) atribuídas ao último objeto atingido antes do erro;
 //   [slot * 3 + 1]: ocorrências de brilho anômalo (> 10x o teto de brilho) cortadas num acerto daquele objeto;
-//   [slot * 3 + 2]: amostras (caminhos) que tocaram aquele objeto (para a regra de >= 1%).
+//   [slot * 3 + 2]: caminhos cujo **primeiro contato** foi aquele objeto (para a regra de >= 1%). Conta-se
+//                   no máximo uma vez por caminho (o primeiro objeto que ele toca, ver `caminho`).
 @group(0) @binding(7) var<storage, read_write> invalidas_por_objeto: array<atomic<u32>>;
 // O G-buffer da fase A: profundidade, (normal, rugosidade) e (base, metálico; -1 = espelho planar).
 @group(0) @binding(8) var gb_prof: texture_2d<f32>;
@@ -938,13 +939,15 @@ const E_LUZ_CAND: u32 = 7u;
 fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32, objeto_primario: u32) -> Canais {
     var indireta = vec3<f32>(0.0);
     var ultimo_objeto = objeto_primario;
-    var ultimo_tocado = 0u;
+    // "Tocada" (fusível, slot * 3 + 2): só no primeiro contato do caminho com um objeto. Assim o
+    // caminho faz no máximo um `atomicAdd` desse contador, e não um a cada rebatimento.
+    var tocou = false;
     var ficou_invalido = false;
     var obj_invalido = objeto_primario;
     if (objeto_primario > 0u) {
         let slot0 = slot_do_objeto(objeto_primario);
         atomicAdd(&invalidas_por_objeto[slot0 * 3u + 2u], 1u);
-        ultimo_tocado = objeto_primario;
+        tocou = true;
     }
     var ceu_visivel = vec3<f32>(0.0);
     var s = s0;
@@ -1168,10 +1171,10 @@ fn caminho(s0: Sup, wo0: vec3<f32>, pixel: u32, amostra: u32, vies0: f32, objeto
                 let tri_v = tri_em(a.triangulo);
                 let obj_acerto = tri_v.objeto;
                 ultimo_objeto = obj_acerto;
-                if (obj_acerto > 0u && obj_acerto != ultimo_tocado) {
+                if (obj_acerto > 0u && !tocou) {
+                    tocou = true;
                     let slot_t = slot_do_objeto(obj_acerto);
                     atomicAdd(&invalidas_por_objeto[slot_t * 3u + 2u], 1u);
-                    ultimo_tocado = obj_acerto;
                 }
                 let m_v = materiais[tri_v.aparencia];
                 if (m_v.vidro > 0.5) {

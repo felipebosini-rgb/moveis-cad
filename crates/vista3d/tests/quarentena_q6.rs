@@ -365,6 +365,23 @@ fn vidro_b08_vira_vidro_transparente_e_sem_vidro_fica_igual() {
     );
 }
 
+/// Com `AXIORDOS_EXIGIR_GPU=1` (CI com GPU) a falta de adaptador é falha, não aviso.
+fn exigir_gpu() -> bool {
+    exigir_gpu_pelo_valor(std::env::var("AXIORDOS_EXIGIR_GPU").ok().as_deref())
+}
+
+fn exigir_gpu_pelo_valor(valor: Option<&str>) -> bool {
+    valor.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+#[test]
+fn exigir_gpu_so_vale_com_valor_diferente_de_vazio_e_zero() {
+    assert!(!exigir_gpu_pelo_valor(None));
+    assert!(!exigir_gpu_pelo_valor(Some("")));
+    assert!(!exigir_gpu_pelo_valor(Some("0")));
+    assert!(exigir_gpu_pelo_valor(Some("1")));
+}
+
 #[test]
 fn realista_fase_a_e_passes_ia_iguais_com_bloco_nan_e_x1000_em_quarentena() {
     let instancia = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -377,6 +394,10 @@ fn realista_fase_a_e_passes_ia_iguais_com_bloco_nan_e_x1000_em_quarentena() {
         }))
         .ok()
     else {
+        assert!(
+            !exigir_gpu(),
+            "sem adaptador wgpu, e AXIORDOS_EXIGIR_GPU=1 pede um"
+        );
         eprintln!(
             "aviso: nenhum adaptador Vulkan/lavapipe disponível neste ambiente; pulando GPU."
         );

@@ -613,6 +613,8 @@ impl Sessao {
         importacao: &Importacao,
         como: ComoEntra,
     ) -> Result<ResultadoDaImportacao, ErroImportar> {
+        // Uma importação comum nunca substitui o bloco que estava à espera de troca.
+        self.troca_de_bloco = None;
         let nome_arquivo = importacao.nome_do_arquivo().to_owned();
         let resultado = self.confirmar_sem_mensagem(importacao, como, None, None);
         match &resultado {
@@ -635,6 +637,199 @@ impl Sessao {
             Err(e) => self.mensagem = format!("Não foi possível importar {nome_arquivo}: {e}"),
         }
         resultado
+    }
+
+    /// "Trocar por outro arquivo" (painel "Blocos com problema"): marca `bloco` como à espera do próximo
+    /// arquivo 3D. Só vale para essa escolha: a tela que a confirma usa [`Sessao::troca_pendente`]; um
+    /// arquivo que não abre, uma leitura que falha ou é cancelada, um diálogo que não abre por outra
+    /// importação em curso, e a importação comum ([`Sessao::confirmar_importacao`]) limpam a marca com
+    /// [`Sessao::cancelar_troca`]. Trocar de projeto troca a sessão, e a marca vai junto.
+    pub fn pedir_troca(&mut self, bloco: Id<modelo::ObjetoMalha>) {
+        self.troca_de_bloco = Some(bloco);
+    }
+
+    /// O bloco à espera de troca, se há um pedido de [`Sessao::pedir_troca`] em curso.
+    pub fn troca_pendente(&self) -> Option<Id<modelo::ObjetoMalha>> {
+        self.troca_de_bloco
+    }
+
+    /// Tira o bloco à espera de troca **e o devolve**: é a leitura do arquivo que o leva (o alvo vai junto
+    /// dela e depois com a tela de importação). Assim a marca não fica na sessão, onde um clique recusado
+    /// em "Trazer arquivo" a apagaria no meio da leitura (S4).
+    pub fn tomar_troca_pendente(&mut self) -> Option<Id<modelo::ObjetoMalha>> {
+        self.troca_de_bloco.take()
+    }
+
+    /// Tira a marca de troca (o pedido não vai mais ter arquivo que o cumpra).
+    pub fn cancelar_troca(&mut self) {
+        self.troca_de_bloco = None;
+    }
+
+    /// "Trocar por outro arquivo" (painel "Blocos com problema"): o arquivo importado passa a ser o
+    /// recurso do bloco `objeto`, que segue com o nome, a posição e o ambiente que tinha. A importação
+    /// cria um bloco com o recurso, a cena e o laudo do arquivo; a troca passa esses dados (recurso,
+    /// laudo, quarentena e partes) para o bloco antigo, tira o bloco novo e remove o recurso antigo se
+    /// nada mais o usa. São dois passos de desfazer ("Importar" e "Trocar arquivo de …").
+    ///
+    /// `como` é o "como entra" da tela. A troca só existe para blocos (decoração): com chapas livres
+    /// escolhidas, recusa antes de importar. Se a troca falhar depois da importação, a importação é
+    /// desfeita, para o bloco novo não ficar solto no projeto.
+    pub fn trocar_por_arquivo_importado(
+        &mut self,
+        objeto: Id<ObjetoMalha>,
+        importacao: &Importacao,
+        como: ComoEntra,
+    ) -> Result<(), ErroImportar> {
+        let feito = self.trocar_por_arquivo_importado_com(objeto, importacao, como, |_| Ok(()));
+        if feito.is_ok() {
+            self.troca_de_bloco = None;
+        }
+        feito
+    }
+
+    /// O núcleo de [`Sessao::trocar_por_arquivo_importado`]. `ultimo_passo` roda dentro da transação
+    /// da troca, depois de tudo o mais: só os testes o usam, para fazer a troca falhar e provar que a
+    /// importação é desfeita.
+    fn trocar_por_arquivo_importado_com(
+        &mut self,
+        objeto: Id<ObjetoMalha>,
+        importacao: &Importacao,
+        como: ComoEntra,
+        ultimo_passo: impl FnOnce(&mut modelo::Tx<'_>) -> Result<(), modelo::Erro>,
+    ) -> Result<(), ErroImportar> {
+        if self.somente_leitura {
+            return Err(ErroImportar::SomenteLeitura);
+        }
+        if como == ComoEntra::ChapasLivres {
+            return Err(ErroImportar::TrocaSoDeBloco);
+        }
+        let antigo = self
+            .projeto
+            .malhas()
+            .obter(objeto)
+            .cloned()
+            .ok_or(ErroImportar::Projeto(modelo::Erro::ObjetoInexistente {
+                objeto: modelo::IdQualquer::de(objeto),
+            }))?;
+        let nome = antigo.nome.clone();
+        // A importação e a troca são dois passos de desfazer, como antes, mas só entram no histórico se a
+        // troca der certo. Se ela falhar, o que a importação pôs no projeto sai pelo inverso: a pilha de
+        // refazer fica como estava e o bloco novo não fica solto (S3). Dentro de um passo já aberto, a
+        // troca junta-se a ele.
+        if self.passo_em_montagem.is_some() {
+            return self
+                .trocar_em_montagem(objeto, &antigo, importacao, ultimo_passo)
+                .map(|_| ());
+        }
+        self.passo_em_montagem = Some(Vec::new());
+        let resultado = self.trocar_em_montagem(objeto, &antigo, importacao, ultimo_passo);
+        let registros = self.passo_em_montagem.take().unwrap_or_default();
+        self.invalidar_cena();
+        match resultado {
+            Ok(fim_da_importacao) => {
+                let (importada, trocada) = registros.split_at(fim_da_importacao);
+                self.fechar_passo(importada.to_vec());
+                self.fechar_passo(trocada.to_vec());
+                self.mensagem =
+                    format!("Bloco {nome} trocado por {}.", importacao.nome_do_arquivo());
+                Ok(())
+            }
+            Err(erro) => {
+                self.desfazer_passo_recusado(&registros);
+                self.invalidar_cena();
+                self.mensagem = format!(
+                    "Não foi possível trocar {nome} por {}: {erro}",
+                    importacao.nome_do_arquivo()
+                );
+                Err(erro)
+            }
+        }
+    }
+
+    /// O corpo da troca, dentro de um passo em montagem (ver `trocar_por_arquivo_importado_com`). Devolve
+    /// quantos registros a importação deixou na montagem: a troca vem depois deles.
+    fn trocar_em_montagem(
+        &mut self,
+        objeto: Id<ObjetoMalha>,
+        antigo: &ObjetoMalha,
+        importacao: &Importacao,
+        ultimo_passo: impl FnOnce(&mut modelo::Tx<'_>) -> Result<(), modelo::Erro>,
+    ) -> Result<usize, ErroImportar> {
+        let nome = antigo.nome.clone();
+        let recurso_anterior = antigo.recurso;
+        let passo_importar = format!(
+            "Importar {} (troca de {nome})",
+            importacao.nome_do_arquivo()
+        );
+        let resultado = self.confirmar_sem_mensagem(
+            importacao,
+            ComoEntra::Decoracao,
+            None,
+            Some(&passo_importar),
+        )?;
+        let fim_da_importacao = self.passo_em_montagem.as_ref().map_or(0, Vec::len);
+        let novo_id =
+            resultado
+                .decoracao
+                .ok_or(ErroImportar::Projeto(modelo::Erro::ObjetoInexistente {
+                    objeto: modelo::IdQualquer::de(objeto),
+                }))?;
+        let novo = self
+            .projeto
+            .malhas()
+            .obter(novo_id)
+            .cloned()
+            .ok_or(ErroImportar::Projeto(modelo::Erro::ObjetoInexistente {
+                objeto: modelo::IdQualquer::de(novo_id),
+            }))?;
+        let troca = self
+            .projeto
+            .transacao(&format!("Trocar arquivo de {nome}"), |tx| {
+                tx.alterar(objeto, |m| {
+                    m.recurso = novo.recurso;
+                    m.mm_por_unidade = novo.mm_por_unidade;
+                    m.recurso_original = novo.recurso_original;
+                    m.laudo = novo.laudo.clone();
+                    m.partes_ocultas = novo.partes_ocultas.clone();
+                    m.impressoes_das_partes = novo.impressoes_das_partes.clone();
+                    m.quarentena = novo.quarentena.clone();
+                    m.partes_em_quarentena = novo.partes_em_quarentena.clone();
+                    m.impressoes_das_partes_em_quarentena =
+                        novo.impressoes_das_partes_em_quarentena.clone();
+                    m.liberado_pela_pessoa = false;
+                })?;
+                tx.remover(novo_id)?;
+                if recurso_anterior != novo.recurso {
+                    let projeto = tx.projeto();
+                    let citado_por_malha = projeto.malhas().iter().any(|(_, m)| {
+                        m.recurso == recurso_anterior
+                            || m.recurso_original == Some(recurso_anterior)
+                    });
+                    let citado_por_imagem = projeto.materiais().iter().any(|(_, m)| {
+                        m.textura == Some(recurso_anterior)
+                            || m.aparencia
+                                .as_ref()
+                                .and_then(|a| a.mapas.as_ref())
+                                .is_some_and(|mapas| {
+                                    mapas.relevo == Some(recurso_anterior)
+                                        || mapas.rugosidade == Some(recurso_anterior)
+                                })
+                    });
+                    if !citado_por_malha
+                        && !citado_por_imagem
+                        && projeto.recursos().contem(recurso_anterior)
+                    {
+                        tx.remover(recurso_anterior)?;
+                    }
+                }
+                ultimo_passo(tx)
+            });
+        let ((), registro) = match troca {
+            Ok(feito) => feito,
+            Err(erro) => return Err(ErroImportar::Projeto(erro)),
+        };
+        self.registrar_passo(registro);
+        Ok(fim_da_importacao)
     }
 
     /// `posicao_pedida`: se `Some`, a decoração vai com o centro da caixa do modelo na planta
@@ -1002,5 +1197,60 @@ impl Sessao {
             self.selecao.selecionar_so(Item::Decoracao(malha));
         }
         Ok(resultado)
+    }
+}
+
+#[cfg(test)]
+mod testes_da_troca_por_arquivo {
+    use super::*;
+    use importador::recursos::RecursosEmMemoria;
+
+    /// Um cubo de 300 mm em OBJ (quatro faces por lado, com a tampa e o fundo).
+    const CUBO: &str = "o Cubo\n\
+        v 0 0 0\nv 300 0 0\nv 300 300 0\nv 0 300 0\n\
+        v 0 0 300\nv 300 0 300\nv 300 300 300\nv 0 300 300\n\
+        f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n";
+
+    fn preparar(s: &mut Sessao, nome: &str) -> Importacao {
+        s.preparar_importacao(CUBO.as_bytes(), nome, &RecursosEmMemoria::novo())
+            .expect("prepara")
+    }
+
+    #[test]
+    fn troca_que_falha_desfaz_a_importacao_e_nao_deixa_bloco_solto() {
+        let mut s = Sessao::nova();
+        let i1 = preparar(&mut s, "antigo.obj");
+        let antigo = s
+            .confirmar_importacao(&i1, ComoEntra::Decoracao)
+            .unwrap()
+            .decoracao
+            .unwrap();
+        let i2 = preparar(&mut s, "novo.obj");
+        let projeto_antes = s.projeto().clone();
+        let passos_antes = s.historico().passos_desfazer();
+        let refazer_antes = s.historico().passos_refazer();
+        // A falha vem no fim da transação da troca, depois de a importação ter entrado como passo.
+        let erro = s
+            .trocar_por_arquivo_importado_com(antigo, &i2, ComoEntra::Decoracao, |_| {
+                Err(modelo::Erro::ObjetoInexistente {
+                    objeto: modelo::IdQualquer::de(antigo),
+                })
+            })
+            .unwrap_err();
+        assert!(matches!(erro, ErroImportar::Projeto(_)), "{erro:?}");
+        // Nada da troca nem da importação fica no projeto: o bloco novo não sobra solto.
+        assert_eq!(s.projeto(), &projeto_antes);
+        assert_eq!(s.projeto().malhas().len(), 1);
+        assert_eq!(s.historico().passos_desfazer(), passos_antes);
+        // Nem na pilha de refazer: Ctrl+Y não devolve o bloco solto (S3).
+        assert_eq!(s.historico().passos_refazer(), refazer_antes);
+        assert_eq!(s.refazer(), None);
+        // A barra de status mostra o erro da troca, e não o "Desfeito" de um desfazer.
+        assert!(
+            s.mensagem()
+                .starts_with("Não foi possível trocar antigo por novo.obj"),
+            "{}",
+            s.mensagem()
+        );
     }
 }

@@ -328,6 +328,11 @@ impl LayoutDeMalhas {
     /// `escolhas` (`0` = completo; `k` = nível `k`; faltando ou fora da faixa = completo).
     pub fn listar(&self, escolhas: &[u8], visivel: &dyn Fn(&Caixa3) -> bool) -> PlanoDeDesenho {
         let mut p = PlanoDeDesenho::default();
+        // Faixas de instâncias com a posição (ordem do objeto) da primeira cópia, para manter a
+        // ordem de desenho dos vidros. As cópias opacas de um mesmo grupo se juntam mesmo com
+        // outros grupos no meio (M10): a ordem entre opacos não muda a imagem.
+        let mut faixas_inst: Vec<(usize, FaixaInstanciada)> = Vec::new();
+        let mut opacas: BTreeMap<u32, (usize, Vec<u32>)> = BTreeMap::new();
         for (i, o) in self.objetos.iter().enumerate() {
             if o.pedacos.is_empty() && o.instancia.is_none() && o.niveis.is_empty() {
                 continue;
@@ -350,12 +355,28 @@ impl LayoutDeMalhas {
             }
             if let Some((grupo, idx_inst)) = o.instancia {
                 let g = &self.instanciados[grupo as usize];
-                juntar_instancia(
-                    &mut p.instancias,
-                    grupo,
-                    idx_inst..idx_inst + 1,
-                    g.blocos.len() as u32,
-                );
+                if g.com_vidro {
+                    let blocos = g.blocos.len() as u32;
+                    match faixas_inst.last_mut() {
+                        Some((_, f)) if f.grupo == grupo && f.instancias.end == idx_inst => {
+                            f.instancias.end = idx_inst + 1;
+                        }
+                        _ => faixas_inst.push((
+                            i,
+                            FaixaInstanciada {
+                                grupo,
+                                instancias: idx_inst..idx_inst + 1,
+                                blocos,
+                            },
+                        )),
+                    }
+                } else {
+                    opacas
+                        .entry(grupo)
+                        .or_insert_with(|| (i, Vec::new()))
+                        .1
+                        .push(idx_inst);
+                }
                 p.vertices += 3 * g.triangulos_da_base;
                 continue;
             }
@@ -366,6 +387,21 @@ impl LayoutDeMalhas {
                 p.vertices += q.vertices.end - q.vertices.start;
             }
         }
+        for (grupo, (primeira, idxs)) in opacas {
+            let blocos = self.instanciados[grupo as usize].blocos.len() as u32;
+            for r in intervalos_contiguos(idxs) {
+                faixas_inst.push((
+                    primeira,
+                    FaixaInstanciada {
+                        grupo,
+                        instancias: r,
+                        blocos,
+                    },
+                ));
+            }
+        }
+        faixas_inst.sort_by_key(|(ordem, _)| *ordem);
+        p.instancias = faixas_inst.into_iter().map(|(_, f)| f).collect();
         p
     }
 
@@ -455,24 +491,17 @@ fn juntar(lista: &mut Vec<Faixa>, bloco: u32, r: Range<u32>) {
     });
 }
 
-/// Põe uma faixa de instâncias de `grupo` na lista, fundida com a última se for do mesmo grupo e
-/// vier logo depois.
-fn juntar_instancia(lista: &mut Vec<FaixaInstanciada>, grupo: u32, r: Range<u32>, blocos: u32) {
-    if r.is_empty() {
-        return;
+/// Os intervalos de índices seguidos de uma lista crescente (`[0, 1, 2, 5]` dá `0..3` e `5..6`).
+fn intervalos_contiguos(mut idxs: Vec<u32>) -> Vec<Range<u32>> {
+    idxs.sort_unstable();
+    let mut saida: Vec<Range<u32>> = Vec::new();
+    for i in idxs {
+        match saida.last_mut() {
+            Some(r) if r.end == i => r.end = i + 1,
+            _ => saida.push(i..i + 1),
+        }
     }
-    if let Some(ultimo) = lista.last_mut()
-        && ultimo.grupo == grupo
-        && ultimo.instancias.end == r.start
-    {
-        ultimo.instancias.end = r.end;
-        return;
-    }
-    lista.push(FaixaInstanciada {
-        grupo,
-        instancias: r,
-        blocos,
-    });
+    saida
 }
 
 /// O que um passe desenha, em intervalos fundidos.

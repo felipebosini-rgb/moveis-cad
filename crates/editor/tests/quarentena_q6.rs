@@ -143,6 +143,125 @@ fn sessao_com_bloco(
 }
 
 #[test]
+fn caixa_laranja_de_bloco_y_para_cima_fica_de_pe_na_vista() {
+    // glTF (Y para cima): o laudo guarda a P99 no arquivo, com a altura no eixo Y. A caixa da vista
+    // tem de ficar de pé: 2000 mm em Z, 500 mm em X e em Y.
+    let mut cena = cena_simples();
+    cena.eixo_para_cima = Eixo::Y;
+    let laudo = Laudo {
+        versao_das_regras: inspecao::VERSAO_REGRAS_PADRAO,
+        mm_por_unidade: 1.0,
+        achados: vec![Achado {
+            codigo: Codigo::B01,
+            gravidade: Gravidade::Bloqueante,
+            parte: None,
+            quantidade: 1,
+            medida: None,
+            correcao: Correcao::Automatica,
+            dados_extras: None,
+        }],
+        resumo: ResumoDoLaudo {
+            bloqueante: 1,
+            caixa_p99_mm: Some([-250.0, 0.0, -250.0, 250.0, 2000.0, 250.0]),
+            ..Default::default()
+        },
+    };
+    let (s, _, _, _) = sessao_com_bloco(
+        "Abajur Y",
+        Transformacao::identidade(),
+        Some(Quarentena {
+            codigos: vec!["B01".into()],
+        }),
+        cena,
+        Some(laudo),
+    );
+    let caixas = s.caixas_de_quarentena();
+    assert_eq!(caixas.len(), 1);
+    let c = caixas[0].caixa;
+    assert!(c.min[2].abs() < 1e-9, "{c:?}");
+    assert!((c.max[2] - 2000.0).abs() < 1e-9, "{c:?}");
+    assert!(((c.max[0] - c.min[0]) - 500.0).abs() < 1e-9, "{c:?}");
+    assert!(((c.max[1] - c.min[1]) - 500.0).abs() < 1e-9, "{c:?}");
+}
+
+#[test]
+fn planta_recebe_a_mesma_caixa_laranja_da_vista() {
+    // Mesmo bloco de Y para cima do teste da vista: o contorno da planta tem de ser a caixa da
+    // vista 3D (não a das impressões nem o cubo padrão).
+    let mut cena = cena_simples();
+    cena.eixo_para_cima = Eixo::Y;
+    let laudo = Laudo {
+        versao_das_regras: inspecao::VERSAO_REGRAS_PADRAO,
+        mm_por_unidade: 1.0,
+        achados: vec![Achado {
+            codigo: Codigo::B01,
+            gravidade: Gravidade::Bloqueante,
+            parte: None,
+            quantidade: 1,
+            medida: None,
+            correcao: Correcao::Automatica,
+            dados_extras: None,
+        }],
+        resumo: ResumoDoLaudo {
+            bloqueante: 1,
+            caixa_p99_mm: Some([-250.0, 0.0, -250.0, 250.0, 2000.0, 250.0]),
+            ..Default::default()
+        },
+    };
+    let (s, id, _, _) = sessao_com_bloco(
+        "Abajur Planta",
+        Transformacao::identidade(),
+        Some(Quarentena {
+            codigos: vec!["B01".into()],
+        }),
+        cena,
+        Some(laudo),
+    );
+    let caixa_da_vista = s.caixas_de_quarentena()[0].caixa;
+    let caixa_da_planta = s.caixas_p99_da_planta()[&id];
+    let esperada = [
+        caixa_da_vista.min[0],
+        caixa_da_vista.min[1],
+        caixa_da_vista.min[2],
+        caixa_da_vista.max[0],
+        caixa_da_vista.max[1],
+        caixa_da_vista.max[2],
+    ];
+    for (i, (a, b)) in caixa_da_planta.iter().zip(esperada).enumerate() {
+        assert!((a - b).abs() < 1e-9, "eixo {i}: planta {a} vista {b}");
+    }
+}
+
+#[test]
+fn bloco_isolado_selecionado_tem_caixa_em_outra_cor() {
+    // M9: sem objeto na cena, a caixa é o único destaque do bloco isolado selecionado.
+    let (mut s, id, _, _) = sessao_com_bloco(
+        "Bloco Destaque",
+        Transformacao::identidade(),
+        Some(Quarentena {
+            codigos: vec!["B01".into()],
+        }),
+        cena_simples(),
+        None,
+    );
+    let normal = vista3d::COR_CAIXA_QUARENTENA;
+    let sem_selecao = s.anotacoes();
+    assert!(
+        !sem_selecao.is_empty(),
+        "a caixa laranja aparece sem seleção"
+    );
+    assert!(sem_selecao.iter().all(|l| l.cor == normal));
+
+    s.selecionar_blocos(&[id]);
+    let com_selecao = s.anotacoes();
+    assert!(!com_selecao.is_empty());
+    assert!(
+        com_selecao.iter().all(|l| l.cor != normal),
+        "a caixa do bloco selecionado tem de mudar de cor"
+    );
+}
+
+#[test]
 fn caixa_laranja_em_anotacoes_selecionavel_e_rodape_com_achado_mais_grave() {
     let laudo = Laudo {
         versao_das_regras: inspecao::VERSAO_REGRAS_PADRAO,
@@ -310,6 +429,68 @@ fn painel_blocos_com_problema_acoes_transacionais_liberar_trocar_excluir_corrigi
     assert!(s_troca.projeto().obter(id_malha).is_none());
 }
 
+/// Potência (lm) da luminária criada a partir de um B14 com `dados` (o que o importador grava).
+fn fluxo_da_luminaria_b14(dados: serde_json::Value) -> Fluxo {
+    let laudo = Laudo {
+        versao_das_regras: inspecao::VERSAO_REGRAS_PADRAO,
+        mm_por_unidade: 1.0,
+        achados: vec![Achado {
+            codigo: Codigo::B14,
+            gravidade: Gravidade::Atencao,
+            parte: None,
+            quantidade: 1,
+            medida: None,
+            correcao: Correcao::Automatica,
+            dados_extras: Some(dados),
+        }],
+        resumo: ResumoDoLaudo {
+            atencao: 1,
+            ..Default::default()
+        },
+    };
+    let (mut s, id_malha, _, _) = sessao_com_bloco(
+        "Luz do arquivo",
+        Transformacao::identidade(),
+        None,
+        cena_simples(),
+        Some(laudo),
+    );
+    s.por_luminaria_do_bloco(id_malha)
+        .expect("cria luminária")
+        .luz
+        .fluxo
+}
+
+#[test]
+fn luminaria_do_arquivo_converte_candela_e_nunca_vira_1_lumen() {
+    let pi = std::f64::consts::PI;
+    // Luz pontual: 50 cd em todas as direções = 50 × 4π lm.
+    let pontual = fluxo_da_luminaria_b14(serde_json::json!({
+        "posicao_mm": [0.0, 0.0, 1000.0], "tipo": "point", "intensidade": 50.0,
+    }));
+    assert_eq!(pontual, Fluxo::Lumens(50.0 * 4.0 * pi));
+    // Spot: 50 cd dentro de um cone de 45° = 50 × 2π(1 − cos 45°) lm.
+    let spot = fluxo_da_luminaria_b14(serde_json::json!({
+        "posicao_mm": [0.0, 0.0, 1000.0], "tipo": "spot", "intensidade": 50.0,
+        "angulo_externo_rad": pi / 4.0,
+    }));
+    let esperado_spot = 50.0 * 2.0 * pi * (1.0 - (pi / 4.0).cos());
+    match spot {
+        Fluxo::Lumens(v) => assert!((v - esperado_spot).abs() < 1e-6, "{v}"),
+        outro => panic!("spot devia ser em lúmens: {outro:?}"),
+    }
+    // Sem intensidade no arquivo: o padrão de 800 lm.
+    let sem = fluxo_da_luminaria_b14(serde_json::json!({
+        "posicao_mm": [0.0, 0.0, 1000.0], "tipo": "point",
+    }));
+    assert_eq!(sem, Fluxo::Lumens(POTENCIA_LUMINARIA_PADRAO_LM));
+    // Luz direcional (lux, sem conversão): também o padrão, nunca o número cru.
+    let direcional = fluxo_da_luminaria_b14(serde_json::json!({
+        "posicao_mm": [0.0, 0.0, 1000.0], "tipo": "directional", "intensidade": 1.0,
+    }));
+    assert_eq!(direcional, Fluxo::Lumens(POTENCIA_LUMINARIA_PADRAO_LM));
+}
+
 #[test]
 fn por_luminaria_aqui_b14_cria_luz_na_posicao_em_mm_do_laudo_e_desfaz_refaz() {
     let laudo_b14 = Laudo {
@@ -324,6 +505,7 @@ fn por_luminaria_aqui_b14_cria_luz_na_posicao_em_mm_do_laudo_e_desfaz_refaz() {
             correcao: Correcao::Automatica,
             dados_extras: Some(serde_json::json!({
                 "posicao_mm": [120.0, 340.0, 1850.0],
+                "eixos": "z_para_cima",
                 "tipo": "point",
             })),
         }],

@@ -840,6 +840,189 @@ fn veio_ao_longo_da_largura_quando_a_textura_corre_no_lado_curto() {
     assert_eq!(i.sugestoes()[0].veio, Veio::Largura);
 }
 
+// ---------------------------------------------------------- trocar por outro arquivo
+
+#[test]
+fn troca_com_chapas_livres_e_recusada_e_nao_deixa_nada_solto() {
+    // O "como entra" da tela vale para a troca: a troca só entra como bloco (decoração). Com chapas
+    // livres escolhidas, nada é importado (não sobra chapa solta no projeto).
+    let mut s = Sessao::nova();
+    let i1 = preparar(&mut s, &painel_obj());
+    let r1 = s.confirmar_importacao(&i1, ComoEntra::Decoracao).unwrap();
+    let antigo = r1.decoracao.unwrap();
+    let outro = Obj::novo()
+        .objeto("Cubo")
+        .caixa([0.0; 3], 300.0, 300.0, 300.0);
+    let i2 = preparar(&mut s, &outro);
+    let malhas_antes = s.projeto().malhas().len();
+    let recursos_antes = s.projeto().recursos().len();
+    let passos_antes = s.historico().passos_desfazer();
+    let erro = s
+        .trocar_por_arquivo_importado(antigo, &i2, ComoEntra::ChapasLivres)
+        .unwrap_err();
+    assert!(matches!(erro, ErroImportar::TrocaSoDeBloco), "{erro:?}");
+    assert_eq!(s.projeto().malhas().len(), malhas_antes);
+    assert_eq!(s.projeto().recursos().len(), recursos_antes);
+    assert_eq!(s.historico().passos_desfazer(), passos_antes);
+}
+
+#[test]
+fn a_marca_de_troca_nao_sobrevive_a_importacao_comum() {
+    // "Trocar por outro arquivo" deixa o bloco à espera; uma importação comum que chega antes da
+    // troca entra como bloco novo, não troca o bloco em quarentena, e tira a marca.
+    let mut s = Sessao::nova();
+    let i1 = preparar(&mut s, &painel_obj());
+    let antigo = s
+        .confirmar_importacao(&i1, ComoEntra::Decoracao)
+        .unwrap()
+        .decoracao
+        .unwrap();
+    assert_eq!(s.troca_pendente(), None);
+    s.pedir_troca(antigo);
+    assert_eq!(s.troca_pendente(), Some(antigo));
+    let outro = Obj::novo()
+        .objeto("Cubo")
+        .caixa([0.0; 3], 300.0, 300.0, 300.0);
+    let i2 = preparar(&mut s, &outro);
+    let recurso_antes = s.projeto().malhas().obter(antigo).unwrap().recurso;
+    s.confirmar_importacao(&i2, ComoEntra::Decoracao).unwrap();
+    assert_eq!(s.troca_pendente(), None);
+    assert_eq!(s.projeto().malhas().len(), 2);
+    assert_eq!(
+        s.projeto().malhas().obter(antigo).unwrap().recurso,
+        recurso_antes
+    );
+}
+
+#[test]
+fn a_marca_de_troca_sai_quando_a_troca_da_certo_e_fica_quando_falha() {
+    let mut s = Sessao::nova();
+    let i1 = preparar(&mut s, &painel_obj());
+    let antigo = s
+        .confirmar_importacao(&i1, ComoEntra::Decoracao)
+        .unwrap()
+        .decoracao
+        .unwrap();
+    let outro = Obj::novo()
+        .objeto("Cubo")
+        .caixa([0.0; 3], 300.0, 300.0, 300.0);
+    let i2 = preparar(&mut s, &outro);
+    s.pedir_troca(antigo);
+    // Recusada (chapas livres): a tela continua aberta com o erro, então a marca fica.
+    assert!(
+        s.trocar_por_arquivo_importado(antigo, &i2, ComoEntra::ChapasLivres)
+            .is_err()
+    );
+    assert_eq!(s.troca_pendente(), Some(antigo));
+    s.trocar_por_arquivo_importado(antigo, &i2, ComoEntra::Decoracao)
+        .unwrap();
+    assert_eq!(s.troca_pendente(), None);
+}
+
+#[test]
+fn a_troca_levada_pela_leitura_nao_se_perde_com_um_clique_recusado() {
+    // S4: o alvo da troca vai junto da leitura do arquivo, não fica numa marca global da sessão. Depois
+    // que a leitura o leva, um cancelamento vindo de um clique recusado em "Trazer arquivo" não tem o
+    // que tirar, e a tela troca o bloco (não entra como bloco novo).
+    let mut s = Sessao::nova();
+    let i1 = preparar(&mut s, &painel_obj());
+    let antigo = s
+        .confirmar_importacao(&i1, ComoEntra::Decoracao)
+        .unwrap()
+        .decoracao
+        .unwrap();
+    let outro = Obj::novo()
+        .objeto("Cubo")
+        .caixa([0.0; 3], 300.0, 300.0, 300.0);
+    let i2 = preparar(&mut s, &outro);
+    s.pedir_troca(antigo);
+    let levada = s.tomar_troca_pendente();
+    assert_eq!(levada, Some(antigo));
+    assert_eq!(s.troca_pendente(), None, "a marca saiu da sessão");
+    assert_eq!(
+        s.tomar_troca_pendente(),
+        None,
+        "não há o que levar duas vezes"
+    );
+    // O clique recusado: não encontra marca nenhuma para apagar.
+    s.cancelar_troca();
+    let alvo = levada.expect("a leitura levou o alvo");
+    s.trocar_por_arquivo_importado(alvo, &i2, ComoEntra::Decoracao)
+        .unwrap();
+    assert_eq!(s.projeto().malhas().len(), 1, "troca, e não bloco novo");
+    assert!(s.projeto().malhas().obter(antigo).is_some());
+}
+
+#[test]
+fn cancelar_a_troca_tira_a_marca() {
+    let mut s = Sessao::nova();
+    let i1 = preparar(&mut s, &painel_obj());
+    let antigo = s
+        .confirmar_importacao(&i1, ComoEntra::Decoracao)
+        .unwrap()
+        .decoracao
+        .unwrap();
+    s.pedir_troca(antigo);
+    s.cancelar_troca();
+    assert_eq!(s.troca_pendente(), None);
+}
+
+#[test]
+fn trocar_por_arquivo_mantem_o_bloco_e_troca_o_recurso_em_dois_passos_de_desfazer() {
+    let mut s = Sessao::nova();
+    let i1 = preparar(&mut s, &painel_obj());
+    let r1 = s.confirmar_importacao(&i1, ComoEntra::Decoracao).unwrap();
+    let antigo = r1.decoracao.unwrap();
+    let (recurso_antes, posicao_antes, nome_antes) = {
+        let m = s.projeto().malhas().obter(antigo).unwrap();
+        (m.recurso, m.posicao, m.nome.clone())
+    };
+
+    // Outro arquivo (um cubo de 300 mm) vai para o lugar do bloco.
+    let outro = Obj::novo()
+        .objeto("Cubo")
+        .caixa([0.0; 3], 300.0, 300.0, 300.0);
+    let i2 = preparar(&mut s, &outro);
+    s.trocar_por_arquivo_importado(antigo, &i2, ComoEntra::Decoracao)
+        .unwrap();
+
+    // O bloco é o mesmo (id, nome, posição); o recurso é o do cubo; e o bloco novo saiu.
+    assert_eq!(s.projeto().malhas().len(), 1);
+    let m = s.projeto().malhas().obter(antigo).unwrap();
+    assert_eq!(m.nome, nome_antes);
+    assert_eq!(m.posicao, posicao_antes);
+    assert_ne!(m.recurso, recurso_antes, "o recurso mudou");
+    assert!(s.projeto().recursos().contem(m.recurso));
+    // O recurso da caixa antiga, sem uso, saiu do projeto.
+    assert!(!s.projeto().recursos().contem(recurso_antes));
+    // A malha da decoração agora é a do cubo (300 mm de cada lado, não os 600 x 400 x 18 de antes).
+    let pontos = vertices_de_decoracoes(&mut s);
+    let faixa = |k: usize| {
+        let (lo, hi) = pontos
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                (a.min(p[k]), b.max(p[k]))
+            });
+        hi - lo
+    };
+    for k in 0..3 {
+        assert!((faixa(k) - 300.0).abs() < 1e-3, "eixo {k}: {}", faixa(k));
+    }
+
+    // Dois passos de desfazer voltam ao bloco original, com a caixa antiga.
+    s.desfazer().unwrap();
+    assert_eq!(
+        s.projeto().malhas().len(),
+        2,
+        "o desfazer da troca devolve o bloco novo"
+    );
+    s.desfazer().unwrap();
+    assert_eq!(s.projeto().malhas().len(), 1);
+    let m = s.projeto().malhas().obter(antigo).unwrap();
+    assert_eq!(m.recurso, recurso_antes);
+    assert!(s.projeto().recursos().contem(recurso_antes));
+}
+
 // ---------------------------------------------------------------- confirmar
 
 #[test]

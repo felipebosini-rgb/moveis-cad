@@ -51,8 +51,8 @@ pub use cena::{
     ImagensDoCatalogo, InstanciaDeMalha, MalhaMundo, ObjetoVista, PapelIa, ParteImportada,
     PartesEmQuarentena, PartesOcultas, RUGOSIDADE_PADRAO_CHAPA, RUGOSIDADE_PADRAO_DECORACAO,
     ReferenciaObjeto, TipoIa, VeioAparencia, VersaoDoRecurso, caixa_da_decoracao,
-    impressao_confere, impressao_da_parte, partes_da_importada, partes_em_quarentena_validas,
-    partes_ocultas_validas, rotacao_do_eixo_para_cima,
+    caixa_p99_no_espaco_da_vista, impressao_confere, impressao_da_parte, partes_da_importada,
+    partes_em_quarentena_validas, partes_ocultas_validas, rotacao_do_eixo_para_cima,
 };
 pub use corte::PlanoDeCorte;
 pub use gpu::{

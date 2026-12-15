@@ -50,6 +50,10 @@ impl Sessao {
             resultado.pranchas_preservadas.len(),
             aviso_de_versao_anterior(resultado.pranchas_de_versao_anterior.len()),
         );
+        // R4: os avisos da geração também vão para a mensagem da sessão (a tela os mostra).
+        for aviso in &resultado.avisos {
+            self.mensagem.push_str(&format!(" Aviso: {aviso}"));
+        }
         Ok(resultado)
     }
 

@@ -284,3 +284,51 @@ fn modo_manual_usa_folha_e_escalas_das_opcoes() {
     );
     assert!(LISTA.contains(&75));
 }
+
+/// R4: quando nem a maior folha comporta a vista na menor escala, o aviso chega ao resultado da
+/// aplicação e vira pendência de "vista não cabe", que recusa o PDF final.
+#[test]
+fn vista_que_nao_cabe_vira_aviso_e_pendencia_que_recusa_o_pdf_final() {
+    let mut projeto = parede_de(600_000.0);
+    let plano = gerar(&projeto, &OpcoesDoCaderno::default());
+    assert!(
+        plano.avisos.iter().any(|a| a.starts_with("Nenhuma folha")),
+        "o plano avisa que nenhuma folha comporta: {:?}",
+        plano.avisos
+    );
+    let resultado = aplicar(&mut projeto, &plano).expect("aplicar");
+    assert_eq!(
+        resultado.avisos, plano.avisos,
+        "o resultado leva os avisos da geração"
+    );
+    let nao_cabe: Vec<_> = cad2d::caderno::pendencias(&projeto)
+        .into_iter()
+        .filter(|p| p.tipo == cad2d::caderno::TipoDePendencia::VistaNaoCabe)
+        .collect();
+    assert!(!nao_cabe.is_empty(), "a vista que não cabe é pendência");
+    assert!(
+        cad2d::caderno::pode_exportar_pdf_final(&projeto).is_err(),
+        "com vista que não cabe o PDF final é recusado"
+    );
+}
+
+/// R4 (contrário): a casa-teste não gera vista que não cabe, então não há aviso de folha nem pendência
+/// dela (o aviso de paginação sem módulo, R1, continua).
+#[test]
+fn casa_teste_nao_tem_vista_que_nao_cabe() {
+    let casa = casa_d7::montar_casa_d7();
+    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    assert!(
+        plano
+            .avisos
+            .iter()
+            .all(|a| !a.starts_with("Nenhuma folha") && !a.starts_with("Nem a maior")),
+        "nenhum aviso de folha: {:?}",
+        plano.avisos
+    );
+    assert!(
+        cad2d::caderno::pendencias(&casa.projeto)
+            .iter()
+            .all(|p| p.tipo != cad2d::caderno::TipoDePendencia::VistaNaoCabe)
+    );
+}

@@ -48,6 +48,10 @@ pub const CAMPO_ORIGEM_CADERNO: &str = "ORIGEM_CADERNO";
 /// Chave do `Carimbo::campos` que diz a etiqueta de cômodo da prancha do caderno: `planta` (nome,
 /// área, nível e piso) ou `piso` (planta de piso). Ausente = `planta`.
 pub const CAMPO_MODO_CADERNO: &str = "MODO_CADERNO";
+
+/// Chave do `Carimbo::campos` que marca a prancha do caderno cuja vista não cabe nem na maior folha
+/// na menor escala (R4): o valor é o nome da vista. Vira pendência, e a exportação final é recusada.
+pub const CAMPO_NAO_CABE: &str = "NAO_CABE";
 const MODO_CADERNO_PLANTA: &str = "planta";
 const MODO_CADERNO_PISO: &str = "piso";
 
@@ -231,6 +235,8 @@ pub enum TipoDePendencia {
     CampoVazio,
     /// Item importado ou gerado marcado como dúvida / não conferido pelo usuário.
     ItemNaoConferido,
+    /// Vista do caderno que não cabe nem na maior folha, na menor escala: a prancha sairia cortada.
+    VistaNaoCabe,
 }
 
 /// Uma pendência aberta no projeto que impede a emissão do PDF final (mas permite rascunho com
@@ -499,6 +505,25 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
         }
     }
 
+    // R4: prancha do caderno com vista que não cabe (marcada pela geração) é pendência.
+    for (id, prancha) in projeto.pranchas().iter() {
+        let caderno = prancha
+            .carimbo
+            .campos
+            .get(CAMPO_ORIGEM_CADERNO)
+            .map(String::as_str)
+            == Some(ETIQUETA_GERADO);
+        if let (true, Some(vista)) = (caderno, prancha.carimbo.campos.get(CAMPO_NAO_CABE)) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::VistaNaoCabe,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "escala".to_owned(),
+                descricao: format!(
+                    "A vista \"{vista}\" não cabe na maior folha nem na menor escala: a prancha sairia cortada."
+                ),
+            });
+        }
+    }
     lista.sort_by(|a, b| {
         a.tipo
             .cmp(&b.tipo)
@@ -1195,6 +1220,9 @@ pub struct ResultadoAplicacao {
     /// saber se foram editadas, então ficam ao lado das novas; a tela avisa.
     pub pranchas_de_versao_anterior: Vec<Id<Prancha>>,
     pub pendencias: Vec<Pendencia>,
+    /// Avisos da geração que não são pendência (ex.: a escala desceu, a paginação sem módulo). A
+    /// tela deve mostrá-los; as pendências (inclusive vista que não cabe) bloqueiam o PDF final.
+    pub avisos: Vec<String>,
 }
 
 /// Calcula o centro e o tamanho aproximado do modelo no plano XY para criar os cortes AA e BB.
@@ -1368,7 +1396,7 @@ fn escolher_folha_e_escalas(
     projeto: &Projeto,
     vistas: &mut [VistaPlanejada],
     opcoes: &OpcoesDoCaderno,
-) -> Result<(FormatoDaPrancha, Vec<String>), modelo::Erro> {
+) -> Result<(FormatoDaPrancha, Vec<String>, Vec<usize>), modelo::Erro> {
     let mut escalas: Vec<u32> = opcoes
         .escalas_do_escritorio
         .iter()
@@ -1405,7 +1433,7 @@ fn escolher_folha_e_escalas(
         .copied()
         .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
 
-    let (folha, ks, avisos) = match opcoes.regra_de_escala {
+    let (folha, ks, avisos, nao_cabem) = match opcoes.regra_de_escala {
         RegraDeEscala::EscalaPrimeiro => {
             let janela_maxima = janela_util_da_folha(&maior);
             let limite = opcoes.escala_minima_denominador;
@@ -1415,7 +1443,7 @@ fn escolher_folha_e_escalas(
             let todas: Vec<usize> = (0..escalas.len()).collect();
             if let Some(ks) = contexto.escolher(&dentro, janela_maxima) {
                 let folha = contexto.menor_folha(&folhas, &ks).unwrap_or(maior);
-                (folha, ks, Vec::new())
+                (folha, ks, Vec::new(), Vec::new())
             } else if let Some(ks) = contexto.escolher(&todas, janela_maxima) {
                 // Só aqui a escala desce abaixo do limite (A0 não comporta a vista em 1:100).
                 let folha = contexto.menor_folha(&folhas, &ks).unwrap_or(maior);
@@ -1423,7 +1451,7 @@ fn escolher_folha_e_escalas(
                 let aviso = format!(
                     "Nem a maior folha comporta as vistas em 1:{limite}: a escala desceu até 1:{mais_miuda}. Confira a prancha."
                 );
-                (folha, ks, vec![aviso])
+                (folha, ks, vec![aviso], Vec::new())
             } else {
                 // Nem na menor escala a maior folha comporta a vista: a maior folha na menor escala.
                 let menor = escalas.len() - 1;
@@ -1432,7 +1460,10 @@ fn escolher_folha_e_escalas(
                     "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
                     escalas[menor]
                 );
-                (maior, ks, vec![aviso])
+                {
+                    let nao_cabem = contexto.nao_cabem(&ks, janela_maxima);
+                    (maior, ks, vec![aviso], nao_cabem)
+                }
             }
         }
         RegraDeEscala::MenorFolhaPrimeiro => {
@@ -1445,7 +1476,7 @@ fn escolher_folha_e_escalas(
                     .map(|ks| (*folha, ks))
             });
             match achou {
-                Some((folha, ks)) => (folha, ks, Vec::new()),
+                Some((folha, ks)) => (folha, ks, Vec::new(), Vec::new()),
                 None => {
                     let menor = escalas.len() - 1;
                     let ks = vec![menor; vistas.len()];
@@ -1453,7 +1484,10 @@ fn escolher_folha_e_escalas(
                         "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
                         escalas[menor]
                     );
-                    (maior, ks, vec![aviso])
+                    {
+                        let nao_cabem = contexto.nao_cabem(&ks, janela_util_da_folha(&maior));
+                        (maior, ks, vec![aviso], nao_cabem)
+                    }
                 }
             }
         }
@@ -1461,7 +1495,7 @@ fn escolher_folha_e_escalas(
     for (vista, k) in vistas.iter_mut().zip(&ks) {
         vista.definicao.escala = EscalaDaVista::nova(escalas[*k]).unwrap_or(EscalaDaVista::PADRAO);
     }
-    Ok((folha, avisos))
+    Ok((folha, avisos, nao_cabem))
 }
 
 /// Dados da escolha de escala: as escalas (ordenadas), a caixa de cada vista em cada uma e o conjunto
@@ -1496,6 +1530,13 @@ impl Contexto<'_> {
             }
         }
         Some(ks)
+    }
+
+    /// Índices das vistas que não cabem na `janela` nas escalas `ks` (R4: viram pendência).
+    fn nao_cabem(&self, ks: &[usize], janela: (f64, f64)) -> Vec<usize> {
+        (0..self.n)
+            .filter(|&i| !cabe_na_janela(self.medidas[ks[i]][i], self.escalas[ks[i]], janela))
+            .collect()
     }
 
     /// Todas as vistas cabem na `janela` nas escalas `ks`.
@@ -1812,10 +1853,12 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
 
     // Escolha de folha e escalas (D7): automática pela regra, ou fixa pelas opções (manual).
     let mut avisos: Vec<String> = Vec::new();
+    let mut nao_cabem: Vec<usize> = Vec::new();
     let formato = if opcoes.automatico {
         match escolher_folha_e_escalas(projeto, &mut vistas, opcoes) {
-            Ok((folha, av)) => {
+            Ok((folha, av, nc)) => {
                 avisos.extend(av);
+                nao_cabem = nc;
                 folha
             }
             Err(_) => {
@@ -1856,6 +1899,11 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             CAMPO_MODO_CADERNO.to_owned(),
             texto_do_modo(vp.etiquetas).to_owned(),
         );
+        if nao_cabem.contains(&i) {
+            carimbo
+                .campos
+                .insert(CAMPO_NAO_CABE.to_owned(), vp.definicao.nome.clone());
+        }
         pranchas.push(PranchaPlanejada {
             nome: vp.definicao.nome.clone(),
             numero: 0,
@@ -2449,6 +2497,7 @@ pub fn aplicar_com_registro(
             pranchas_preservadas,
             pranchas_de_versao_anterior: de_versao_anterior,
             pendencias: plano.pendencias.clone(),
+            avisos: plano.avisos.clone(),
         },
         registro,
     ))

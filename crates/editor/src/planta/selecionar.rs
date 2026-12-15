@@ -13,7 +13,9 @@ use modelo::{Desenho2D, Entidade2D, Id, Ponto2D};
 
 use super::maquina::Evento;
 use super::verbos::normalizar;
+use super::vista::{QueMostrar, item_do_modelo};
 use super::{Mundo, Planta};
+use crate::selecao::{Item, ModoSelecao};
 
 /// Os dados que o `Cenario` empresta (o `Cenario` guarda referências a eles).
 pub(super) struct DadosDoCenario {
@@ -129,32 +131,167 @@ impl Planta {
 
     // ------------------------------------------------------------------ seleção prévia
 
-    /// Clique sem comando: soma (ou, com Shift, tira) a entidade sob a mira; clique no vazio limpa.
-    pub(super) fn selecionar_clicando(&mut self, mundo: &Mundo<'_>, p: Ponto2D, shift: bool) {
-        let d = self.dados_do_cenario(mundo);
-        let c = d.cenario(mundo);
-        let achou = self.selecao.clicar_na_mira(&c, p, self.meio_lado(), shift);
-        if achou.is_none() && !shift {
-            self.selecao.limpar();
-        }
+    /// O objeto do modelo que a vista gerada (só a planta) mostra sob a mira em `p`.
+    pub(super) fn objeto_do_modelo_em(&mut self, mundo: &Mundo<'_>, p: Ponto2D) -> Option<Item> {
+        self.garantir_caches(mundo);
+        let (_, v) = self
+            .cache_gerada
+            .as_ref()
+            .filter(|_| self.e_planta_gerada())?;
+        let cenario = Cenario::sem_camadas(&v.exibicao);
+        let uuid = cenario
+            .candidatas_na_mira(p, self.meio_lado())
+            .into_iter()
+            .find_map(|id| v.objetos.por_entidade.get(&id).copied())?;
+        item_do_modelo(mundo.projeto, uuid)
     }
 
-    /// Arrasto sem comando: janela (para a direita) ou cruzamento (para a esquerda). Shift tira.
-    pub(super) fn selecionar_arrastando(
+    /// Os objetos do modelo que a janela (ou o cruzamento) de `a` a `b` pega na vista gerada.
+    /// Janela (da esquerda para a direita) pega o objeto inteiro dentro; cruzamento pega o que toca.
+    fn objetos_do_modelo_na_janela(
         &mut self,
         mundo: &Mundo<'_>,
         a: Ponto2D,
         b: Ponto2D,
+    ) -> Vec<Item> {
+        self.garantir_caches(mundo);
+        let Some((_, v)) = self
+            .cache_gerada
+            .as_ref()
+            .filter(|_| self.e_planta_gerada())
+        else {
+            return Vec::new();
+        };
+        let cenario = Cenario::sem_camadas(&v.exibicao);
+        let pegadas: std::collections::BTreeSet<Id<Entidade2D>> =
+            cenario.entidades_no_arrasto(a, b).into_iter().collect();
+        let cruzada = e_cruzada(a, b);
+        let mut uuids: Vec<modelo::Uuid> = Vec::new();
+        for (uuid, entidades) in &v.objetos.entidades {
+            let pega = if cruzada {
+                entidades.iter().any(|e| pegadas.contains(e))
+            } else {
+                entidades.iter().all(|e| pegadas.contains(e))
+            };
+            if pega {
+                uuids.push(*uuid);
+            }
+        }
+        uuids
+            .into_iter()
+            .filter_map(|u| item_do_modelo(mundo.projeto, u))
+            .collect()
+    }
+
+    /// As entidades da vista gerada (só da planta) cujo objeto do modelo está na seleção da sessão.
+    pub(super) fn destacadas_do_modelo(&self, mundo: &Mundo<'_>) -> Vec<Id<Entidade2D>> {
+        let Some(selecao) = mundo.selecao_do_modelo.as_deref() else {
+            return Vec::new();
+        };
+        let uuids: std::collections::BTreeSet<modelo::Uuid> =
+            selecao.itens().filter_map(|i| i.uuid_do_modelo()).collect();
+        if uuids.is_empty() {
+            return Vec::new();
+        }
+        let Some((_, v)) = self
+            .cache_gerada
+            .as_ref()
+            .filter(|_| self.e_planta_gerada())
+        else {
+            return Vec::new();
+        };
+        v.objetos
+            .entidades
+            .iter()
+            .filter(|(u, _)| uuids.contains(u))
+            .flat_map(|(_, es)| es.iter().copied())
+            .collect()
+    }
+
+    /// Só a planta (o seletor em "Planta") gera objetos do modelo para selecionar.
+    fn e_planta_gerada(&self) -> bool {
+        matches!(self.que_mostrar, QueMostrar::Planta(_))
+    }
+
+    /// Limpa a seleção do modelo da sessão (a seleção da planta e a do modelo são uma só: quem
+    /// seleciona numa delas tira da outra).
+    fn limpar_selecao_do_modelo(mundo: &mut Mundo<'_>) {
+        if let Some(s) = mundo.selecao_do_modelo.as_deref_mut() {
+            s.limpar();
+        }
+    }
+
+    /// Clique sem comando: soma (ou, com Shift, tira) a entidade sob a mira; clique no vazio limpa.
+    /// Na vista gerada da planta, o clique seleciona o **objeto do modelo** (parede, abertura,
+    /// móvel...) que a entidade gerada mostra; a seleção dele é a da sessão (a mesma da vista 3D).
+    pub(super) fn selecionar_clicando(&mut self, mundo: &mut Mundo<'_>, p: Ponto2D, shift: bool) {
+        let achou = {
+            let d = self.dados_do_cenario(mundo);
+            let c = d.cenario(mundo);
+            self.selecao.clicar_na_mira(&c, p, self.meio_lado(), shift)
+        };
+        if achou.is_some() {
+            if !shift {
+                Self::limpar_selecao_do_modelo(mundo);
+            }
+            return;
+        }
+        match self.objeto_do_modelo_em(mundo, p) {
+            Some(item) => {
+                self.selecao.limpar();
+                let modo = if shift {
+                    ModoSelecao::Tirar
+                } else {
+                    ModoSelecao::Somar
+                };
+                if let Some(s) = mundo.selecao_do_modelo.as_deref_mut() {
+                    s.clicar_objeto_do_modelo(item, modo);
+                }
+            }
+            None if !shift => {
+                self.selecao.limpar();
+                Self::limpar_selecao_do_modelo(mundo);
+            }
+            None => {}
+        }
+    }
+
+    /// Arrasto sem comando: janela (para a direita) ou cruzamento (para a esquerda). Shift tira.
+    /// Na vista gerada da planta, pega também os objetos do modelo (ver
+    /// [`objetos_do_modelo_na_janela`](Self::objetos_do_modelo_na_janela)).
+    pub(super) fn selecionar_arrastando(
+        &mut self,
+        mundo: &mut Mundo<'_>,
+        a: Ponto2D,
+        b: Ponto2D,
         shift: bool,
     ) {
-        let d = self.dados_do_cenario(mundo);
-        let c = d.cenario(mundo);
-        self.selecao.zerar_ciclo();
-        if shift {
-            let ids = c.entidades_no_arrasto(a, b);
-            self.selecao.tirar_varias(&ids);
+        let itens = if shift {
+            Vec::new()
         } else {
-            self.selecao.somar_arrasto(&c, a, b);
+            self.objetos_do_modelo_na_janela(mundo, a, b)
+        };
+        let pegou_livre = {
+            let d = self.dados_do_cenario(mundo);
+            let c = d.cenario(mundo);
+            self.selecao.zerar_ciclo();
+            if shift {
+                let ids = c.entidades_no_arrasto(a, b);
+                self.selecao.tirar_varias(&ids);
+                false
+            } else {
+                self.selecao.somar_arrasto(&c, a, b) > 0
+            }
+        };
+        if pegou_livre {
+            Self::limpar_selecao_do_modelo(mundo);
+        } else if !itens.is_empty() {
+            self.selecao.limpar();
+            if let Some(s) = mundo.selecao_do_modelo.as_deref_mut() {
+                for item in itens {
+                    s.clicar_objeto_do_modelo(item, ModoSelecao::Somar);
+                }
+            }
         }
     }
 

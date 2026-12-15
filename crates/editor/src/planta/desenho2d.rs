@@ -190,6 +190,7 @@ struct ChaveEstatica {
 #[derive(Clone, PartialEq)]
 struct ChaveDoRealce {
     selecionadas: Vec<Id<Entidade2D>>,
+    destacadas_do_modelo: Vec<Id<Entidade2D>>,
     destaque: Option<Id<Entidade2D>>,
     nivel: i32,
     escala_da_tela: u64,
@@ -298,11 +299,12 @@ impl ConversorDeQuadro {
     }
 
     fn realce_da_selecao(&mut self, q: &Quadro, nivel: i32, k: f64) -> Vec<Camada2D> {
-        if q.selecionadas.is_empty() && q.destaque.is_none() {
+        if q.selecionadas.is_empty() && q.destaque.is_none() && q.destacadas_do_modelo.is_empty() {
             return Vec::new();
         }
         let chave = ChaveDoRealce {
             selecionadas: q.selecionadas.clone(),
+            destacadas_do_modelo: q.destacadas_do_modelo.clone(),
             destaque: q.destaque,
             nivel,
             escala_da_tela: k.to_bits(),
@@ -312,10 +314,19 @@ impl ConversorDeQuadro {
         {
             return camadas.clone();
         }
-        let Some(livre) = &self.livre else {
-            return Vec::new();
-        };
         let mut camadas = Vec::new();
+        // O objeto do modelo selecionado, no fundo da vista gerada (a seleção da sessão).
+        if let Some(fundo) = &self.fundo
+            && !q.destacadas_do_modelo.is_empty()
+        {
+            let do_modelo: HashSet<Id<Entidade2D>> =
+                q.destacadas_do_modelo.iter().copied().collect();
+            camadas.extend(realce(&fundo.desenho, k, &do_modelo, AZUL_DA_SELECAO));
+        }
+        let Some(livre) = &self.livre else {
+            self.realce = Some((chave, camadas.clone()));
+            return camadas;
+        };
         let sel: HashSet<Id<Entidade2D>> = q.selecionadas.iter().copied().collect();
         if !sel.is_empty() {
             camadas.extend(realce(&livre.desenho, k, &sel, AZUL_DA_SELECAO));

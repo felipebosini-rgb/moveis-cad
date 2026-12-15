@@ -93,6 +93,7 @@ pub(crate) fn vista_vazia(c: Construtor<'_>) -> Vista {
         aberturas: 0,
         moveis: 0,
         cotas: 0,
+        origens: c.origens,
     }
 }
 
@@ -248,6 +249,7 @@ pub fn gerar_planta_com_caixas_p99(
         aberturas: n_aberturas,
         moveis: n_moveis,
         cotas,
+        origens: c.origens,
     }
 }
 

@@ -56,7 +56,7 @@ pub use construtor::{ESTILO_DE_COTA, camadas};
 pub(crate) use construtor::CAMADAS as CAMADAS_DAS_VISTAS;
 pub(crate) use planta::nivel_de_planta_da_parede;
 
-use modelo::{Ambiente, Documento2D, Id, IdQualquer, Nivel};
+use modelo::{Ambiente, Documento2D, Entidade2D, Id, IdQualquer, Nivel};
 
 pub use arquitetura::{CAMADA_REF_TERRENO, gerar_cobertura, gerar_fachada, gerar_situacao};
 pub use dxf::para_dxf;
@@ -231,4 +231,8 @@ pub struct Vista {
     pub aberturas: usize,
     pub moveis: usize,
     pub cotas: usize,
+    /// De qual objeto do modelo veio cada entidade do documento (o `uuid` que deu o `Id` da
+    /// entidade). Só a planta (`gerar_planta`) preenche; nas outras vistas fica vazio. A tela
+    /// usa isso para que um clique numa entidade gerada selecione o objeto do modelo.
+    pub origens: std::collections::BTreeMap<Id<Entidade2D>, modelo::Uuid>,
 }

@@ -150,6 +150,7 @@ fn comodos_do_escopo(
 
 fn vista_de(c: Construtor<'_>) -> Vista {
     Vista {
+        origens: Default::default(),
         documento: c.doc,
         avisos: c.avisos,
         paredes: 0,

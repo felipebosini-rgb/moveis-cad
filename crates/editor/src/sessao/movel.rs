@@ -1957,6 +1957,10 @@ impl Sessao {
             Item::Viga(v) => self.projeto.vigas().contem(v),
             Item::Laje(l) => self.projeto.lajes().contem(l),
             Item::Parede(p) => self.projeto.paredes().contem(p),
+            Item::Abertura(a) => self.projeto.aberturas().contem(a),
+            Item::Escada(e) => self.projeto.escadas().contem(e),
+            Item::Ponto(q) => self.projeto.pontos().contem(q),
+            Item::Cobertura(c) => self.projeto.coberturas().contem(c),
         });
         // O que a inserção pela elevação guardava (vãos escolhidos, alvo) era do projeto de antes.
         self.sincronizar_edicao_do_movel();

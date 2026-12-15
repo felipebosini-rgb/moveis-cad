@@ -130,6 +130,7 @@ mod movel;
 mod obra;
 mod obra_objetos;
 mod peca;
+mod planta_modelo;
 mod saidas;
 pub use saidas::aviso_de_versao_anterior;
 pub use saidas::{perfis_de_ifc, perfis_de_quantitativos};
@@ -2289,6 +2290,8 @@ impl Sessao {
                         _ => None,
                     }))
                 }
+                // A vista 3D não tem estes objetos como alvo de seleção: nada a destacar.
+                Item::Abertura(_) | Item::Escada(_) | Item::Ponto(_) | Item::Cobertura(_) => {}
             }
         }
         ids.sort_unstable();
@@ -2974,7 +2977,8 @@ impl Sessao {
             .com_versao(self.versao_do_projeto)
             .somente_leitura(self.somente_leitura)
             .com_caixas_p99(caixas_p99)
-            .com_geracao_das_caixas(geracao_caixas);
+            .com_geracao_das_caixas(geracao_caixas)
+            .com_selecao_do_modelo(&mut self.selecao);
         let r = f(&mut planta, &mut mundo);
         let aplicados = std::mem::take(&mut mundo.aplicados);
         self.planta = planta;
@@ -2994,6 +2998,10 @@ impl Sessao {
                 Item::Viga(v) => projeto.vigas().contem(v),
                 Item::Laje(l) => projeto.lajes().contem(l),
                 Item::Parede(p) => projeto.paredes().contem(p),
+                Item::Abertura(a) => projeto.aberturas().contem(a),
+                Item::Escada(e) => projeto.escadas().contem(e),
+                Item::Ponto(q) => projeto.pontos().contem(q),
+                Item::Cobertura(c) => projeto.coberturas().contem(c),
             });
             self.sincronizar_edicao_do_movel();
         }
@@ -3046,6 +3054,10 @@ impl Sessao {
                 Item::Viga(v) => projeto.vigas().contem(v),
                 Item::Laje(l) => projeto.lajes().contem(l),
                 Item::Parede(p) => projeto.paredes().contem(p),
+                Item::Abertura(a) => projeto.aberturas().contem(a),
+                Item::Escada(e) => projeto.escadas().contem(e),
+                Item::Ponto(q) => projeto.pontos().contem(q),
+                Item::Cobertura(c) => projeto.coberturas().contem(c),
             });
             self.sincronizar_edicao_do_movel();
         }
@@ -3148,6 +3160,10 @@ impl Sessao {
                 Item::Viga(v) => projeto.vigas().contem(v),
                 Item::Laje(l) => projeto.lajes().contem(l),
                 Item::Parede(p) => projeto.paredes().contem(p),
+                Item::Abertura(a) => projeto.aberturas().contem(a),
+                Item::Escada(e) => projeto.escadas().contem(e),
+                Item::Ponto(q) => projeto.pontos().contem(q),
+                Item::Cobertura(c) => projeto.coberturas().contem(c),
             });
             self.sincronizar_edicao_do_movel();
         }

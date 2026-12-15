@@ -1,0 +1,159 @@
+//! A planta e o **objeto do modelo**: o que se seleciona e se edita na vista gerada (paredes,
+//! aberturas, móveis, estrutura) é o próprio objeto do `Projeto`, o mesmo que a vista 3D mostra.
+//!
+//! A seleção é a da sessão ([`Sessao::selecao`]): quem seleciona na planta aparece destacado no
+//! 3D, e vice-versa. Os testes aqui cobrem a seleção (clique, janela e destaque); a edição do
+//! objeto selecionado (apagar, mover, esticar) vem em seguida.
+
+#[cfg(test)]
+mod testes {
+    use cad2d::vistas::Escopo;
+    use modelo::{
+        Abertura, Ambiente, Fase, Id, LadoReferencia, Nivel, Parede, PontoPlanta, Projeto,
+        SentidoAbertura, TipoAbertura,
+    };
+
+    use crate::mouse::Modificadores;
+    use crate::planta::QueMostrar;
+    use crate::selecao::Item;
+    use crate::sessao::Sessao;
+
+    fn pt(x: f64, y: f64) -> PontoPlanta {
+        PontoPlanta::novo(x, y)
+    }
+
+    /// Ponto do desenho (o da planta, em mm).
+    fn q(x: f64, y: f64) -> modelo::Ponto2D {
+        modelo::Ponto2D { x, y }
+    }
+
+    fn parede(amb: Id<Ambiente>, a: PontoPlanta, b: PontoPlanta) -> Parede {
+        Parede {
+            ambiente: amb,
+            nivel: None,
+            inicio: a,
+            fim: b,
+            espessura: 150.0,
+            altura: 2700.0,
+            lado_referencia: LadoReferencia::Centro,
+            material_face_esquerda: None,
+            material_face_direita: None,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        }
+    }
+
+    /// Uma sala de 6 m x 3 m com uma janela de 900 mm na parede de baixo (x de 2000 a 2900).
+    /// Devolve a sessão, o nível, as paredes (de baixo, de cima) e a janela.
+    fn sessao_com_sala_e_janela() -> (Sessao, Id<Nivel>, Id<Parede>, Id<Parede>, Id<Abertura>) {
+        let mut projeto = Projeto::novo("Teste");
+        let ((nivel, baixo, cima, janela), _) = projeto
+            .transacao("sala", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                let amb = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: Some(nivel),
+                    etiquetas: Vec::new(),
+                    codigo: 0,
+                });
+                let baixo = tx.inserir(parede(amb, pt(0.0, 0.0), pt(6000.0, 0.0)));
+                let cima = tx.inserir(parede(amb, pt(6000.0, 3000.0), pt(0.0, 3000.0)));
+                tx.inserir(parede(amb, pt(0.0, 3000.0), pt(0.0, 0.0)));
+                tx.inserir(parede(amb, pt(6000.0, 0.0), pt(6000.0, 3000.0)));
+                let janela = tx.inserir(Abertura {
+                    parede: baixo,
+                    tipo: TipoAbertura::Janela,
+                    posicao: 2000.0,
+                    largura: 900.0,
+                    altura: 1100.0,
+                    peitoril: 900.0,
+                    sentido: None::<SentidoAbertura>,
+                    detalhe: None,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                Ok((nivel, baixo, cima, janela))
+            })
+            .unwrap();
+        let mut s = Sessao::com_projeto(projeto);
+        s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel)))));
+        (s, nivel, baixo, cima, janela)
+    }
+
+    #[test]
+    fn clicar_na_parede_gerada_seleciona_a_parede_do_modelo() {
+        let (mut s, _, baixo, _, _) = sessao_com_sala_e_janela();
+        // A linha de face da parede de baixo, longe da janela.
+        s.planta_com(|p, m| p.clicar_em(m, q(1000.0, 75.0), Modificadores::NENHUM));
+        assert!(
+            s.selecao().contem(Item::Parede(baixo)),
+            "a parede clicada devia entrar na seleção da sessão"
+        );
+    }
+
+    #[test]
+    fn clicar_na_janela_gerada_seleciona_a_abertura_do_modelo() {
+        let (mut s, _, baixo, _, janela) = sessao_com_sala_e_janela();
+        // A linha do meio da janela (três linhas de janela, a do meio em y = 0).
+        s.planta_com(|p, m| p.clicar_em(m, q(2450.0, 0.0), Modificadores::NENHUM));
+        assert!(s.selecao().contem(Item::Abertura(janela)));
+        assert!(!s.selecao().contem(Item::Parede(baixo)));
+    }
+
+    #[test]
+    fn clicar_no_vazio_limpa_a_selecao_do_modelo() {
+        let (mut s, _, baixo, _, _) = sessao_com_sala_e_janela();
+        s.planta_com(|p, m| p.clicar_em(m, q(1000.0, 75.0), Modificadores::NENHUM));
+        assert!(s.selecao().contem(Item::Parede(baixo)));
+        s.planta_com(|p, m| p.clicar_em(m, q(-5000.0, -5000.0), Modificadores::NENHUM));
+        assert!(s.selecao().e_vazia());
+    }
+
+    #[test]
+    fn janela_de_selecao_pega_a_parede_inteira_e_o_cruzamento_pega_o_que_toca() {
+        let (mut s, _, baixo, cima, _) = sessao_com_sala_e_janela();
+        // Janela (da esquerda para a direita) que cobre a parede de baixo inteira e não a de cima.
+        s.planta_com(|p, m| {
+            p.arrastar_de_a(
+                m,
+                q(-200.0, -200.0),
+                q(6200.0, 200.0),
+                Modificadores::NENHUM,
+            )
+        });
+        assert!(s.selecao().contem(Item::Parede(baixo)));
+        assert!(!s.selecao().contem(Item::Parede(cima)));
+        // Cruzamento (da direita para a esquerda) que só toca a de cima pega a de cima.
+        s.planta_com(|p, m| {
+            p.arrastar_de_a(
+                m,
+                q(6200.0, 2900.0),
+                q(5900.0, 3100.0),
+                Modificadores::NENHUM,
+            )
+        });
+        assert!(s.selecao().contem(Item::Parede(cima)));
+    }
+
+    #[test]
+    fn o_objeto_selecionado_no_3d_fica_destacado_na_planta() {
+        let (mut s, _, baixo, _, _) = sessao_com_sala_e_janela();
+        s.selecao.selecionar_so(Item::Parede(baixo));
+        let destacadas = s.planta_com(|p, m| p.quadro(m).destacadas_do_modelo.len());
+        assert!(
+            destacadas > 0,
+            "a parede selecionada no 3D devia aparecer destacada na planta"
+        );
+        s.selecao.limpar();
+        let depois = s.planta_com(|p, m| p.quadro(m).destacadas_do_modelo.len());
+        assert_eq!(depois, 0);
+    }
+}

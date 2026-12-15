@@ -389,6 +389,8 @@ pub fn gerar_fachada(
         aberturas: aberturas_desenhadas,
         moveis: 0,
         cotas,
+
+        origens: Default::default(),
     }
 }
 
@@ -640,6 +642,8 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
         aberturas: 0,
         moveis: 0,
         cotas,
+
+        origens: Default::default(),
     }
 }
 
@@ -854,5 +858,7 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
         aberturas: 0,
         moveis: 0,
         cotas,
+
+        origens: Default::default(),
     }
 }

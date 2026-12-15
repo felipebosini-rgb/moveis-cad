@@ -64,6 +64,9 @@ pub struct Quadro {
     /// O desenho livre (o que se edita).
     pub desenho: Arc<Exibicao>,
     pub selecionadas: Vec<Id<Entidade2D>>,
+    /// As entidades da vista gerada que são de objetos do modelo selecionados (a seleção da sessão,
+    /// a mesma da vista 3D): a tela as destaca no fundo.
+    pub destacadas_do_modelo: Vec<Id<Entidade2D>>,
     /// A entidade sob a mira (o destaque antes de clicar).
     pub destaque: Option<Id<Entidade2D>>,
     /// Com o ciclo de seleção ligado (Ctrl+W), os objetos sob a mira, de cima para baixo (a tela

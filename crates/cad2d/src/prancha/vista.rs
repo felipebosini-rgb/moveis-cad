@@ -157,6 +157,7 @@ pub fn olhar_da_elevacao(
 
 fn vazia(aviso: AvisoDaVista) -> Vista {
     Vista {
+        origens: Default::default(),
         documento: Documento2D::novo(),
         avisos: vec![aviso],
         paredes: 0,

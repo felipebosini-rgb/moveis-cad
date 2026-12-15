@@ -41,6 +41,10 @@ pub struct Mundo<'a> {
     /// Geração das caixas P99 (sobe quando mudam as cenas importadas ou os laudos): a planta a põe na
     /// chave do cache da vista gerada, porque as caixas chegam sem subir `versao`.
     pub geracao_caixas: u64,
+    /// A seleção de objetos do modelo da sessão (a mesma da vista 3D). A planta grava nela o que
+    /// se clica ou se arrasta na vista gerada, e lê dela o que destacar. `None` quando a planta é
+    /// montada fora da sessão (os testes de planta): aí a seleção do modelo não se guarda.
+    pub selecao_do_modelo: Option<&'a mut crate::selecao::Selecao>,
 }
 
 impl<'a> Mundo<'a> {
@@ -53,7 +57,15 @@ impl<'a> Mundo<'a> {
             aplicados: Vec::new(),
             caixas_p99: BTreeMap::new(),
             geracao_caixas: 0,
+            selecao_do_modelo: None,
         }
+    }
+
+    /// O mesmo, com a seleção de objetos do modelo da sessão (ver [`Mundo::selecao_do_modelo`]).
+    #[must_use]
+    pub fn com_selecao_do_modelo(mut self, selecao: &'a mut crate::selecao::Selecao) -> Self {
+        self.selecao_do_modelo = Some(selecao);
+        self
     }
 
     /// O mesmo, com as caixas P99 dos blocos em quarentena (ver [`Mundo::caixas_p99`]).

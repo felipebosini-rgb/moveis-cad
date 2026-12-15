@@ -193,6 +193,7 @@ fn gerar(
         aberturas: 0,
         moveis: 1,
         cotas: 0,
+        origens: Default::default(),
     };
     FrontalDeEdicao {
         vista,

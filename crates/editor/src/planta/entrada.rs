@@ -578,6 +578,7 @@ impl Planta {
                 .map(|(_, v)| std::sync::Arc::clone(&v.exibicao)),
             desenho,
             selecionadas: self.selecao.ids().to_vec(),
+            destacadas_do_modelo: self.destacadas_do_modelo(mundo),
             destaque: self.destaque,
             marcador,
             elastico,

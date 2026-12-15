@@ -23,11 +23,17 @@ use std::sync::Arc;
 use cad2d::captura::FonteDeCaptura;
 use cad2d::exibicao::{Exibicao, OpcoesExibicao, mm_por_unidade};
 use cad2d::indice::IndiceEntidades;
+use cad2d::vistas::camadas;
 use cad2d::vistas::{
     Escopo, Olhar, ParametrosVista, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao,
     gerar_paginacao_de_piso, gerar_planta_com_caixas_p99, gerar_planta_de_forro,
 };
-use modelo::{Desenho2D, Id, Movel, ObjetoMalha, Parede, Ponto2D, PontoPlanta, Projeto};
+use modelo::{
+    Abertura, Desenho2D, Entidade2D, Escada, Id, Laje, Movel, ObjetoMalha, Parede, Pilar, Ponto,
+    Ponto2D, PontoPlanta, Projeto, Uuid, Viga,
+};
+
+use crate::selecao::Item;
 
 use super::alvo::{AlvoDaEdicao, gerada_da_vista, montar_do_alvo};
 use super::{Mundo, Planta};
@@ -157,6 +163,75 @@ pub(super) struct VistaGeradaPronta {
     pub exibicao: Arc<Exibicao>,
     pub fonte: Arc<FonteDeCaptura>,
     pub avisos: Vec<String>,
+    /// Os objetos do modelo que a vista mostra, por entidade (para selecionar clicando).
+    pub objetos: Arc<ObjetosDaVista>,
+}
+
+/// Os objetos do modelo que a vista gerada mostra. Cotas e textos não contam: uma cota de parede
+/// é do parede só como anotação, e não deve selecioná-la nem entrar na janela dela.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ObjetosDaVista {
+    /// Entidade (de cima para baixo não importa aqui) -> o objeto do modelo que a gerou.
+    pub por_entidade: BTreeMap<Id<Entidade2D>, Uuid>,
+    /// Objeto -> todas as entidades dele que a vista desenha.
+    pub entidades: BTreeMap<Uuid, Vec<Id<Entidade2D>>>,
+}
+
+impl ObjetosDaVista {
+    fn do_exibicao(exibicao: &Exibicao, origens: &BTreeMap<Id<Entidade2D>, Uuid>) -> Self {
+        let mut objetos = ObjetosDaVista::default();
+        for p in &exibicao.primitivas {
+            let Some(id) = p.origem else { continue };
+            if p.camada.as_ref() == camadas::COTA || p.camada.as_ref() == camadas::TEXTO {
+                continue;
+            }
+            let Some(uuid) = origens.get(&id).copied() else {
+                continue;
+            };
+            if objetos.por_entidade.insert(id, uuid).is_none() {
+                objetos.entidades.entry(uuid).or_default().push(id);
+            }
+        }
+        objetos
+    }
+}
+
+/// O objeto do modelo com este `uuid`, como item da seleção (`None` se o projeto não tem objeto
+/// assim).
+pub(crate) fn item_do_modelo(projeto: &Projeto, uuid: Uuid) -> Option<Item> {
+    let parede: Id<Parede> = Id::de_uuid(uuid);
+    if projeto.paredes().contem(parede) {
+        return Some(Item::Parede(parede));
+    }
+    let abertura: Id<Abertura> = Id::de_uuid(uuid);
+    if projeto.aberturas().contem(abertura) {
+        return Some(Item::Abertura(abertura));
+    }
+    let movel: Id<Movel> = Id::de_uuid(uuid);
+    if projeto.moveis().contem(movel) {
+        return Some(Item::Movel(movel));
+    }
+    let pilar: Id<Pilar> = Id::de_uuid(uuid);
+    if projeto.pilares().contem(pilar) {
+        return Some(Item::Pilar(pilar));
+    }
+    let viga: Id<Viga> = Id::de_uuid(uuid);
+    if projeto.vigas().contem(viga) {
+        return Some(Item::Viga(viga));
+    }
+    let laje: Id<Laje> = Id::de_uuid(uuid);
+    if projeto.lajes().contem(laje) {
+        return Some(Item::Laje(laje));
+    }
+    let escada: Id<Escada> = Id::de_uuid(uuid);
+    if projeto.escadas().contem(escada) {
+        return Some(Item::Escada(escada));
+    }
+    let ponto: Id<Ponto> = Id::de_uuid(uuid);
+    if projeto.pontos().contem(ponto) {
+        return Some(Item::Ponto(ponto));
+    }
+    None
 }
 
 /// O desenho livre em cache.
@@ -224,12 +299,14 @@ pub(super) fn gerar(
     let opcoes = OpcoesExibicao::default();
     let exibicao = Exibicao::montar(&vista.documento, &opcoes);
     let fonte = FonteDeCaptura::do_modelo(&vista.documento);
+    let objetos = ObjetosDaVista::do_exibicao(&exibicao, &vista.origens);
     let mut avisos: Vec<String> = vista.avisos.iter().map(|a| a.mensagem.clone()).collect();
     avisos.extend(exibicao.avisos.iter().cloned());
     Ok(VistaGeradaPronta {
         exibicao: Arc::new(exibicao),
         fonte: Arc::new(fonte),
         avisos,
+        objetos: Arc::new(objetos),
     })
 }
 

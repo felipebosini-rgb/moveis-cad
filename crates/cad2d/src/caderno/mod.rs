@@ -1156,8 +1156,6 @@ fn material_do_quadro(linha: &quantitativos::LinhaEsquadria) -> String {
     }
 }
 
-/// Perfil de quantitativos do caderno: o padrão de fábrica (o primeiro), o mesmo que o editor
-/// oferece por padrão, para que os códigos do quadro batam com os da exportação.
 /// Chave de ordem de um código de esquadria (texto): as letras, depois o número, para que J2 venha
 /// antes de J10.
 fn chave_do_codigo(codigo: &str) -> (String, u64, String) {
@@ -1166,6 +1164,8 @@ fn chave_do_codigo(codigo: &str) -> (String, u64, String) {
     (letras, numero, codigo.to_owned())
 }
 
+/// Perfil de quantitativos do caderno: o padrão de fábrica (o primeiro), o mesmo que o editor
+/// oferece por padrão, para que os códigos do quadro batam com os da exportação.
 fn perfil_do_caderno() -> quantitativos::PerfilQuantitativos {
     quantitativos::perfis_de_fabrica()
         .into_iter()

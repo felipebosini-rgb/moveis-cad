@@ -820,7 +820,7 @@ impl TelaDeImportacao {
         sessao: &mut Sessao,
         bloco: modelo::Id<modelo::ObjetoMalha>,
     ) -> Result<(), ErroImportar> {
-        sessao.trocar_por_arquivo_importado(bloco, &self.importacao)
+        sessao.trocar_por_arquivo_importado(bloco, &self.importacao, self.como)
     }
 
     // ------------------------------------------------------------ prévia 3D

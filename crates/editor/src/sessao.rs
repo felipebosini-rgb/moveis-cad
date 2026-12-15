@@ -148,6 +148,8 @@ pub enum ErroImportar {
     SomenteLeitura,
     /// A unidade pedida não é um número finito maior que zero.
     UnidadeInvalida,
+    /// A troca de arquivo de um bloco só entra como bloco (decoração): não se troca por chapas livres.
+    TrocaSoDeBloco,
     /// O arquivo (glTF, Collada) ou o formato dele já define a unidade: não se troca.
     UnidadeInformadaNoArquivo,
     /// Remover os pontos perdidos apagaria o bloco inteiro: a remoção não foi aplicada.
@@ -271,6 +273,9 @@ impl std::fmt::Display for ErroImportar {
                 Ok(())
             }
             ErroImportar::Acervo(texto) => f.write_str(texto),
+            ErroImportar::TrocaSoDeBloco => f.write_str(
+                "Na troca de arquivo, o modelo entra como bloco (decoração): escolha \"Tudo como decoração\".",
+            ),
             ErroImportar::DecisoesPendentes(1) => {
                 f.write_str("Responda à decisão pendente em Saúde do bloco antes de importar.")
             }

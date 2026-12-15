@@ -642,13 +642,34 @@ impl Sessao {
     /// cria um bloco com o recurso, a cena e o laudo do arquivo; a troca passa esses dados (recurso,
     /// laudo, quarentena e partes) para o bloco antigo, tira o bloco novo e remove o recurso antigo se
     /// nada mais o usa. São dois passos de desfazer ("Importar" e "Trocar arquivo de …").
+    ///
+    /// `como` é o "como entra" da tela. A troca só existe para blocos (decoração): com chapas livres
+    /// escolhidas, recusa antes de importar. Se a troca falhar depois da importação, a importação é
+    /// desfeita, para o bloco novo não ficar solto no projeto.
     pub fn trocar_por_arquivo_importado(
         &mut self,
         objeto: Id<ObjetoMalha>,
         importacao: &Importacao,
+        como: ComoEntra,
+    ) -> Result<(), ErroImportar> {
+        self.trocar_por_arquivo_importado_com(objeto, importacao, como, |_| Ok(()))
+    }
+
+    /// O núcleo de [`Sessao::trocar_por_arquivo_importado`]. `ultimo_passo` roda dentro da transação
+    /// da troca, depois de tudo o mais: só os testes o usam, para fazer a troca falhar e provar que a
+    /// importação é desfeita.
+    fn trocar_por_arquivo_importado_com(
+        &mut self,
+        objeto: Id<ObjetoMalha>,
+        importacao: &Importacao,
+        como: ComoEntra,
+        ultimo_passo: impl FnOnce(&mut modelo::Tx<'_>) -> Result<(), modelo::Erro>,
     ) -> Result<(), ErroImportar> {
         if self.somente_leitura {
             return Err(ErroImportar::SomenteLeitura);
+        }
+        if como == ComoEntra::ChapasLivres {
+            return Err(ErroImportar::TrocaSoDeBloco);
         }
         let antigo = self
             .projeto
@@ -684,7 +705,7 @@ impl Sessao {
             .ok_or(ErroImportar::Projeto(modelo::Erro::ObjetoInexistente {
                 objeto: modelo::IdQualquer::de(novo_id),
             }))?;
-        let ((), registro) = self
+        let troca = self
             .projeto
             .transacao(&format!("Trocar arquivo de {nome}"), |tx| {
                 tx.alterar(objeto, |m| {
@@ -724,9 +745,16 @@ impl Sessao {
                         tx.remover(recurso_anterior)?;
                     }
                 }
-                Ok(())
-            })
-            .map_err(ErroImportar::Projeto)?;
+                ultimo_passo(tx)
+            });
+        let ((), registro) = match troca {
+            Ok(feito) => feito,
+            Err(erro) => {
+                // A importação acabou de entrar como passo de desfazer: desfaz, e o bloco novo não fica solto.
+                self.desfazer();
+                return Err(ErroImportar::Projeto(erro));
+            }
+        };
         self.registrar_passo(registro);
         self.invalidar_cena();
         self.mensagem = format!("Bloco {nome} trocado por {}.", importacao.nome_do_arquivo());
@@ -1098,5 +1126,49 @@ impl Sessao {
             self.selecao.selecionar_so(Item::Decoracao(malha));
         }
         Ok(resultado)
+    }
+}
+
+#[cfg(test)]
+mod testes_da_troca_por_arquivo {
+    use super::*;
+    use importador::recursos::RecursosEmMemoria;
+
+    /// Um cubo de 300 mm em OBJ (quatro faces por lado, com a tampa e o fundo).
+    const CUBO: &str = "o Cubo\n\
+        v 0 0 0\nv 300 0 0\nv 300 300 0\nv 0 300 0\n\
+        v 0 0 300\nv 300 0 300\nv 300 300 300\nv 0 300 300\n\
+        f 1 2 3 4\nf 5 8 7 6\nf 1 5 6 2\nf 2 6 7 3\nf 3 7 8 4\nf 4 8 5 1\n";
+
+    fn preparar(s: &mut Sessao, nome: &str) -> Importacao {
+        s.preparar_importacao(CUBO.as_bytes(), nome, &RecursosEmMemoria::novo())
+            .expect("prepara")
+    }
+
+    #[test]
+    fn troca_que_falha_desfaz_a_importacao_e_nao_deixa_bloco_solto() {
+        let mut s = Sessao::nova();
+        let i1 = preparar(&mut s, "antigo.obj");
+        let antigo = s
+            .confirmar_importacao(&i1, ComoEntra::Decoracao)
+            .unwrap()
+            .decoracao
+            .unwrap();
+        let i2 = preparar(&mut s, "novo.obj");
+        let projeto_antes = s.projeto().clone();
+        let passos_antes = s.historico().passos_desfazer();
+        // A falha vem no fim da transação da troca, depois de a importação ter entrado como passo.
+        let erro = s
+            .trocar_por_arquivo_importado_com(antigo, &i2, ComoEntra::Decoracao, |_| {
+                Err(modelo::Erro::ObjetoInexistente {
+                    objeto: modelo::IdQualquer::de(antigo),
+                })
+            })
+            .unwrap_err();
+        assert!(matches!(erro, ErroImportar::Projeto(_)), "{erro:?}");
+        // Nada da troca nem da importação fica no projeto: o bloco novo não sobra solto.
+        assert_eq!(s.projeto(), &projeto_antes);
+        assert_eq!(s.projeto().malhas().len(), 1);
+        assert_eq!(s.historico().passos_desfazer(), passos_antes);
     }
 }

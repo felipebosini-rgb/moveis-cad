@@ -843,6 +843,30 @@ fn veio_ao_longo_da_largura_quando_a_textura_corre_no_lado_curto() {
 // ---------------------------------------------------------- trocar por outro arquivo
 
 #[test]
+fn troca_com_chapas_livres_e_recusada_e_nao_deixa_nada_solto() {
+    // O "como entra" da tela vale para a troca: a troca só entra como bloco (decoração). Com chapas
+    // livres escolhidas, nada é importado (não sobra chapa solta no projeto).
+    let mut s = Sessao::nova();
+    let i1 = preparar(&mut s, &painel_obj());
+    let r1 = s.confirmar_importacao(&i1, ComoEntra::Decoracao).unwrap();
+    let antigo = r1.decoracao.unwrap();
+    let outro = Obj::novo()
+        .objeto("Cubo")
+        .caixa([0.0; 3], 300.0, 300.0, 300.0);
+    let i2 = preparar(&mut s, &outro);
+    let malhas_antes = s.projeto().malhas().len();
+    let recursos_antes = s.projeto().recursos().len();
+    let passos_antes = s.historico().passos_desfazer();
+    let erro = s
+        .trocar_por_arquivo_importado(antigo, &i2, ComoEntra::ChapasLivres)
+        .unwrap_err();
+    assert!(matches!(erro, ErroImportar::TrocaSoDeBloco), "{erro:?}");
+    assert_eq!(s.projeto().malhas().len(), malhas_antes);
+    assert_eq!(s.projeto().recursos().len(), recursos_antes);
+    assert_eq!(s.historico().passos_desfazer(), passos_antes);
+}
+
+#[test]
 fn trocar_por_arquivo_mantem_o_bloco_e_troca_o_recurso_em_dois_passos_de_desfazer() {
     let mut s = Sessao::nova();
     let i1 = preparar(&mut s, &painel_obj());
@@ -858,7 +882,8 @@ fn trocar_por_arquivo_mantem_o_bloco_e_troca_o_recurso_em_dois_passos_de_desfaze
         .objeto("Cubo")
         .caixa([0.0; 3], 300.0, 300.0, 300.0);
     let i2 = preparar(&mut s, &outro);
-    s.trocar_por_arquivo_importado(antigo, &i2).unwrap();
+    s.trocar_por_arquivo_importado(antigo, &i2, ComoEntra::Decoracao)
+        .unwrap();
 
     // O bloco é o mesmo (id, nome, posição); o recurso é o do cubo; e o bloco novo saiu.
     assert_eq!(s.projeto().malhas().len(), 1);

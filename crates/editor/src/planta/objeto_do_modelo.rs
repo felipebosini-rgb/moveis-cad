@@ -527,10 +527,31 @@ fn nome_do_tipo(item: Item) -> &'static str {
 }
 
 impl Planta {
+    /// Os objetos do modelo selecionados que a planta gerada está mostrando agora (R9): um objeto
+    /// escolhido no 3D, fora desta vista (outro nível, outro seletor), não se apaga daqui.
+    fn itens_apagaveis_visiveis(&mut self, mundo: &Mundo<'_>) -> Vec<Item> {
+        let itens = itens_apagaveis(mundo);
+        if itens.is_empty() || !self.e_planta_gerada() {
+            return Vec::new();
+        }
+        self.garantir_caches(mundo);
+        let Some((_, v)) = self.cache_gerada.as_ref() else {
+            return Vec::new();
+        };
+        itens
+            .into_iter()
+            .filter(|i| {
+                i.uuid_do_modelo()
+                    .is_some_and(|u| v.objetos.entidades.contains_key(&u))
+            })
+            .collect()
+    }
+
     /// Apaga os objetos do modelo selecionados, num passo só de desfazer. Devolve `false` se não
     /// havia nenhum (aí quem chama segue com o desenho livre).
     pub(super) fn apagar_objetos_do_modelo(&mut self, mundo: &mut Mundo<'_>) -> bool {
-        let itens = sem_os_que_a_parede_leva(mundo.projeto, itens_apagaveis(mundo));
+        let visiveis = self.itens_apagaveis_visiveis(mundo);
+        let itens = sem_os_que_a_parede_leva(mundo.projeto, visiveis);
         if itens.is_empty() {
             return false;
         }

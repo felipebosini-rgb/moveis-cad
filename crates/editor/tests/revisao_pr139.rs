@@ -735,3 +735,42 @@ fn r8_planta_mostra_so_a_referencia_do_nivel_da_vista() {
     s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel2)))));
     assert_eq!(quantas_na_referencia(&mut s), Some(1));
 }
+
+// ---------------------------------------------------------------- R9: apagar só o que a tela mostra
+
+/// R9: o Delete e o E na planta só apagam o objeto do modelo que a planta gerada mostra agora. Com o
+/// seletor em "Desenho livre" a parede selecionada (que a planta não desenha) fica. Voltando à planta,
+/// o mesmo Delete apaga a parede.
+#[test]
+fn r9_delete_e_e_nao_apagam_objeto_do_modelo_que_a_planta_nao_mostra() {
+    let Sala {
+        mut s,
+        baixo,
+        nivel,
+        ..
+    } = sala();
+    clicar(&mut s, 1000.0, 75.0);
+    assert!(s.selecao().contem(Item::Parede(baixo)));
+
+    s.planta_com(|p, _| p.mostrar(QueMostrar::Desenho));
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Delete));
+    assert!(
+        s.projeto().paredes().contem(baixo),
+        "o Delete no desenho livre não apaga a parede da planta gerada: {:?}",
+        ultimas(&s)
+    );
+    s.planta_com(|p, m| p.linha_enter(m, "E"));
+    assert!(
+        s.projeto().paredes().contem(baixo),
+        "o E no desenho livre não apaga a parede: {:?}",
+        ultimas(&s)
+    );
+
+    // O E abriu o comando Apagar (pedindo seleção): cancela antes de voltar à planta.
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Esc));
+    // Voltando à planta do nível, a parede aparece e o Delete a apaga.
+    s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel)))));
+    clicar(&mut s, 1000.0, 75.0);
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Delete));
+    assert!(!s.projeto().paredes().contem(baixo), "{:?}", ultimas(&s));
+}

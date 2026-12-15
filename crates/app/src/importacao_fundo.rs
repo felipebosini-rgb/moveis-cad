@@ -255,7 +255,11 @@ fn ler_em_fundo(
     let recursos = RecursosDaPasta::nova(pasta);
     pedido
         .preparar_compartilhado(bytes, nome, &recursos, acomp)
-        .map(|importacao| Preparado::Importacao(Box::new(importacao)))
+        .map(|importacao| {
+            // A impressão da cena nova sai aqui, na thread de leitura, e não na tela na hora de confirmar.
+            importacao.aquecer_impressao_de_geometria();
+            Preparado::Importacao(Box::new(importacao))
+        })
         .map_err(|erro| match erro {
             ErroImportar::Arquivo(ErroImportacao::Cancelado) => {
                 ErroEmFundo::Mensagem(ErroImportacao::Cancelado.to_string())
@@ -284,7 +288,10 @@ fn ler_do_acervo_em_fundo(
 ) -> Desfecho {
     pedido
         .preparar_objeto_do_acervo(acervo, id, acomp)
-        .map(|preparado| Preparado::ObjetoDoAcervo(Box::new(preparado)))
+        .map(|preparado| {
+            preparado.aquecer_impressao_de_geometria();
+            Preparado::ObjetoDoAcervo(Box::new(preparado))
+        })
         .map_err(|erro| match erro {
             ErroImportar::Arquivo(ErroImportacao::Cancelado) => {
                 ErroEmFundo::Mensagem(ErroImportacao::Cancelado.to_string())

@@ -947,6 +947,8 @@ impl TelaDeImportacao {
                 PedidoDeTrabalho::Decisao { indice } => nova.responder_decisao(indice, true),
                 PedidoDeTrabalho::Unidade { mm } => nova.definir_unidade(mm),
             };
+            // A impressão da cena nova também sai aqui, e não na tela ao confirmar.
+            nova.aquecer_impressao_de_geometria();
             (nova, resultado.map_err(|erro| erro.to_string()))
         })
         .map_err(|erro| erro.to_string())?;

@@ -2,7 +2,7 @@
 //! sugerir, sem mudar o projeto) e confirmar (uma transação desfazível). Os tipos da tela estão
 //! em [`crate::importacao`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -306,6 +306,12 @@ impl ObjetoDoAcervoPreparado {
         &self.id
     }
 
+    /// Calcula já a impressão de geometria da importação (ver
+    /// [`Importacao::aquecer_impressao_de_geometria`]), na thread que a prepara.
+    pub fn aquecer_impressao_de_geometria(&self) {
+        self.importacao.aquecer_impressao_de_geometria();
+    }
+
     /// Nome em português do item no acervo (usado no objeto e no passo de desfazer).
     pub fn nome(&self) -> &str {
         self.importacao.nome()
@@ -343,8 +349,30 @@ pub fn buscar_recurso_por_impressao_de_geometria(
 /// As impressões canônicas de geometria já calculadas, por (hash do recurso, mm por unidade da
 /// cena). Um recurso limpo tem sempre o mesmo conteúdo, e a cena dele sai dos mesmos bytes, então
 /// cada malha tem a impressão calculada uma vez: a busca não refaz o SHA-256 de todas as cenas a
-/// cada importação.
-pub(crate) type ImpressoesDeGeometria = RefCell<BTreeMap<(String, u64), String>>;
+/// cada importação. `calculadas` conta os cálculos (para conferir que cada malha sai uma vez).
+#[derive(Default)]
+pub(crate) struct ImpressoesDeGeometria {
+    guardadas: RefCell<BTreeMap<(String, u64), String>>,
+    calculadas: Cell<usize>,
+}
+
+/// Confere a impressão da `cena` de um recurso de hash `hash` no `cache` (calcula só na primeira
+/// vez) e passa o texto dela a `usar`.
+fn com_impressao_guardada<R>(
+    cache: &ImpressoesDeGeometria,
+    hash: &str,
+    cena: &importador::Cena,
+    usar: impl FnOnce(&str) -> R,
+) -> R {
+    let mut guardadas = cache.guardadas.borrow_mut();
+    let impressao = guardadas
+        .entry((hash.to_owned(), cena.mm_por_unidade.to_bits()))
+        .or_insert_with(|| {
+            cache.calculadas.set(cache.calculadas.get() + 1);
+            inspecao::impressao_de_geometria(cena)
+        });
+    usar(impressao)
+}
 
 /// A busca de [`buscar_recurso_por_impressao_de_geometria`] usando (e enchendo) o `cache`.
 fn buscar_com_cache(
@@ -360,14 +388,9 @@ fn buscar_com_cache(
         let Some(recurso) = projeto.obter(chave.recurso) else {
             continue;
         };
-        let mut impressoes = cache.borrow_mut();
-        let existente = impressoes
-            .entry((
-                recurso.hash.clone(),
-                cena_existente.mm_por_unidade.to_bits(),
-            ))
-            .or_insert_with(|| inspecao::impressao_de_geometria(cena_existente));
-        if existente.as_str() == impressao {
+        if com_impressao_guardada(cache, &recurso.hash, cena_existente, |existente| {
+            existente == impressao
+        }) {
             return Some((chave.recurso, chave.mm_por_unidade()));
         }
     }
@@ -419,7 +442,26 @@ impl Sessao {
 
     /// Quantas impressões de geometria estão no cache (uma por malha limpa já comparada).
     pub fn impressoes_de_geometria_em_cache(&self) -> usize {
-        self.impressoes_de_geometria.borrow().len()
+        self.impressoes_de_geometria.guardadas.borrow().len()
+    }
+
+    /// Quantas impressões de geometria esta sessão calculou (cada malha limpa, uma vez).
+    pub fn impressoes_de_geometria_calculadas(&self) -> usize {
+        self.impressoes_de_geometria.calculadas.get()
+    }
+
+    /// Calcula, de uma vez, a impressão de cada malha limpa que ainda não a tem. A abertura do
+    /// projeto faz isso em segundo plano, para a primeira importação não pagar por todas na tela.
+    pub fn aquecer_impressoes_de_geometria(&self) {
+        for (chave, cena) in &self.importadas {
+            if chave.versao() != VersaoDoRecurso::Limpo {
+                continue;
+            }
+            let Some(recurso) = self.projeto.obter(chave.recurso) else {
+                continue;
+            };
+            com_impressao_guardada(&self.impressoes_de_geometria, &recurso.hash, cena, |_| ());
+        }
     }
 
     /// O padrão construtivo da empresa. Por enquanto vale [`PadraoConstrutivo::default`]; a
@@ -979,7 +1021,9 @@ impl Sessao {
                 if !pode_deduplicar_por_geometria {
                     return None;
                 }
-                let (id, unidade_existente) = self.deduplicar_recurso_por_geometria(cena)?;
+                let (id, unidade_existente) = self.buscar_recurso_por_impressao_de_geometria(
+                    importacao.impressao_de_geometria(),
+                )?;
                 if let Some(rec_existente) = self.projeto.obter(id) {
                     hash_para_laudo = rec_existente.hash.clone();
                 }

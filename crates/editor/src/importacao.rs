@@ -627,6 +627,9 @@ pub struct Importacao {
     escolhas: BTreeMap<IdentidadeDaParte, Escolha>,
     /// Avisos da última troca de unidade sobre escolhas que não puderam ser mantidas.
     avisos_das_escolhas: Vec<String>,
+    /// A impressão canônica de geometria da cena, calculada no máximo uma vez por cena (ver
+    /// [`Importacao::impressao_de_geometria`]). Trocar a cena (decisão, unidade) a descarta.
+    impressao_da_cena: std::sync::OnceLock<String>,
 }
 
 impl Importacao {
@@ -670,6 +673,7 @@ impl Importacao {
             sugestoes,
             escolhas: BTreeMap::new(),
             avisos_das_escolhas: Vec::new(),
+            impressao_da_cena: std::sync::OnceLock::new(),
         }
     }
 
@@ -718,6 +722,7 @@ impl Importacao {
             sugestoes,
             escolhas: BTreeMap::new(),
             avisos_das_escolhas: Vec::new(),
+            impressao_da_cena: std::sync::OnceLock::new(),
         }
     }
 
@@ -760,6 +765,21 @@ impl Importacao {
     /// A cena lida (para a prévia e para o que a tela quiser conferir).
     pub fn cena(&self) -> &Cena {
         &self.cena
+    }
+
+    /// A impressão canônica de geometria da cena (`inspecao::impressao_de_geometria`), guardada:
+    /// a confirmação a usa para achar um recurso igual no projeto, sem refazer o SHA-256 da cena.
+    /// Quem prepara a importação em segundo plano a calcula ali (ver
+    /// [`Importacao::aquecer_impressao_de_geometria`]), e a tela não paga.
+    pub fn impressao_de_geometria(&self) -> &str {
+        self.impressao_da_cena
+            .get_or_init(|| inspecao::impressao_de_geometria(&self.cena))
+    }
+
+    /// Calcula já a impressão de geometria (ver [`Importacao::impressao_de_geometria`]). Para a
+    /// thread que prepara a importação, antes de entregá-la à tela.
+    pub fn aquecer_impressao_de_geometria(&self) {
+        let _ = self.impressao_de_geometria();
     }
 
     /// Arquivo original lido (usado como `recurso_original` quando `precisa_guardar_original()`).
@@ -1002,6 +1022,7 @@ impl Importacao {
         self.decisoes = extrair_decisoes(self.laudo.as_ref());
         self.reaproveitado = false;
         let antiga = std::mem::replace(&mut self.cena, saida.cena_limpa);
+        self.impressao_da_cena = std::sync::OnceLock::new();
         self.avisos_das_escolhas = self.migrar_escolhas(&antiga);
         self.caixa = caixa_da_decoracao(&self.cena);
         self.sugestoes = criar_sugestoes(&self.cena, self.limites);

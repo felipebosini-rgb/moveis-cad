@@ -1,0 +1,119 @@
+//! S5 (revisão 2 do PR 130): águas de caimentos diferentes num contorno convexo se encontram. A divisa
+//! entre duas águas é onde as duas têm a mesma altura (caimento x distância da própria aresta), não
+//! onde as distâncias são iguais.
+
+use modelo::{Agua, Cobertura, Fase, Id, Nivel, PontoPlanta, ponto_no_poligono};
+
+fn retangulo(largura: f64, profundidade: f64) -> Vec<PontoPlanta> {
+    vec![
+        PontoPlanta::novo(0.0, 0.0),
+        PontoPlanta::novo(largura, 0.0),
+        PontoPlanta::novo(largura, profundidade),
+        PontoPlanta::novo(0.0, profundidade),
+    ]
+}
+
+/// Cobertura com as águas nas arestas `indices`, cada uma com o seu caimento.
+fn cobertura(contorno: Vec<PontoPlanta>, aguas: &[(usize, f64)]) -> Cobertura {
+    let n = contorno.len();
+    Cobertura {
+        nivel: Id::<Nivel>::novo(),
+        contorno,
+        aguas: aguas
+            .iter()
+            .map(|&(i, c)| Agua {
+                aresta_baixa: (i, (i + 1) % n),
+                caimento: Some(c),
+            })
+            .collect(),
+        beiral: 0.0,
+        platibanda: None,
+        material: None,
+        acabamento: String::new(),
+        fase: Fase::Construir,
+        etiquetas: vec![],
+    }
+}
+
+/// Duas águas em faces opostas de um retângulo de 10 x 6 m, a 30% e a 60%: a divisa fica em y = 4 m
+/// (0,3 x 4000 = 0,6 x 2000 = 1200 mm), e as duas chegam à mesma cumeeira de 1200 mm. Antes, a
+/// divisa era em y = 3 m e uma água subia 900 mm enquanto a outra subia 1800 mm.
+#[test]
+fn s5_aguas_de_30_e_60_se_encontram_na_mesma_cumeeira() {
+    let c = cobertura(retangulo(10_000.0, 6_000.0), &[(0, 30.0), (2, 60.0)]);
+    let h0 = c.altura_da_agua(0).expect("altura 0");
+    let h1 = c.altura_da_agua(1).expect("altura 1");
+    assert!((h0 - 1_200.0).abs() < 1e-6, "água a 30%: {h0}");
+    assert!((h1 - 1_200.0).abs() < 1e-6, "água a 60%: {h1}");
+    // Na divisa (y = 4000) as duas águas dão a mesma altura.
+    let divisa = PontoPlanta::novo(5_000.0, 4_000.0);
+    let a = c
+        .altura_da_agua_em(0, divisa)
+        .expect("h da água 0 na divisa");
+    let b = c
+        .altura_da_agua_em(1, divisa)
+        .expect("h da água 1 na divisa");
+    assert!((a - b).abs() < 1e-6, "na divisa: {a} x {b}");
+    // A região da água a 30% vai até a divisa, e não até a metade.
+    let ymax = c
+        .regiao_da_agua(0)
+        .expect("região")
+        .iter()
+        .map(|p| p.y)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (ymax - 4_000.0).abs() < 1e-6,
+        "região da água a 30% vai até y = {ymax}"
+    );
+}
+
+/// Quatro águas de caimentos diferentes (30, 60, 45 e 20%) num retângulo: em cada ponto da planta, a
+/// altura do telhado é a menor das alturas das águas (o telhado é o envelope de baixo dos planos).
+/// Conferido por força bruta, com uma fórmula de distância independente do modelo.
+#[test]
+fn s5_quatro_aguas_de_caimentos_diferentes_seguem_o_envelope_de_baixo() {
+    let contorno = retangulo(12_000.0, 8_000.0);
+    let caimentos = [30.0, 60.0, 45.0, 20.0];
+    let c = cobertura(
+        contorno.clone(),
+        &[
+            (0, caimentos[0]),
+            (1, caimentos[1]),
+            (2, caimentos[2]),
+            (3, caimentos[3]),
+        ],
+    );
+    let mut conferidos = 0;
+    for ix in 1..24 {
+        for iy in 1..16 {
+            let q = PontoPlanta::novo(f64::from(ix) * 500.0, f64::from(iy) * 500.0);
+            // Altura de cada plano em q: caimento vezes a distância à reta da aresta (para dentro).
+            let alturas: Vec<f64> = (0..4)
+                .map(|k| {
+                    let a = contorno[k];
+                    let b = contorno[(k + 1) % 4];
+                    let (dx, dy) = (b.x - a.x, b.y - a.y);
+                    let comp = dx.hypot(dy);
+                    let dist = (-dy * (q.x - a.x) + dx * (q.y - a.y)) / comp;
+                    dist * caimentos[k] / 100.0
+                })
+                .collect();
+            let menor = alturas.iter().copied().fold(f64::INFINITY, f64::min);
+            // Pelo menos uma região que contém q dá essa altura (na divisa, mais de uma contém q).
+            let donos: Vec<usize> = (0..4)
+                .filter(|&i| ponto_no_poligono(q, &c.regiao_da_agua(i).expect("região")))
+                .collect();
+            assert!(!donos.is_empty(), "{q:?} não está em nenhuma região");
+            let confere = donos.iter().any(|&i| {
+                let h = c.altura_da_agua_em(i, q).expect("altura");
+                (h - menor).abs() < 1e-6
+            });
+            assert!(
+                confere,
+                "{q:?}: alturas dos planos {alturas:?}, donos {donos:?}"
+            );
+            conferidos += 1;
+        }
+    }
+    assert!(conferidos > 300, "amostra pequena: {conferidos}");
+}

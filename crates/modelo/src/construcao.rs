@@ -211,10 +211,12 @@ impl Cobertura {
         })
     }
 
-    /// Região em planta de uma água pelo esqueleto reto: o polígono de pontos que estão mais perto
-    /// da aresta de beiral dessa água do que das arestas das outras águas. As divisas entre as
-    /// regiões são as cumeeiras e os rincões. É a mesma região para o 3D, o corte, a fachada e o
-    /// IFC. `None` se o índice não existir ou a aresta de beiral não for do contorno.
+    /// Região em planta de uma água pelo esqueleto reto: o polígono dos pontos em que a altura desta
+    /// água (caimento x distância à sua aresta de beiral) não passa da altura de nenhuma outra. As
+    /// divisas entre as regiões são as cumeeiras e os rincões, e nelas as duas águas têm a mesma
+    /// altura (S5: com caimentos diferentes a divisa não é a das distâncias iguais). É a mesma região
+    /// para o 3D, o corte, a fachada e o IFC. `None` se o índice não existir ou a aresta de beiral não
+    /// for do contorno.
     pub fn regiao_da_agua(&self, indice: usize) -> Option<Vec<PontoPlanta>> {
         let agua = self.aguas.get(indice)?;
         let k = self.indice_da_aresta(agua.aresta_baixa)?;
@@ -231,7 +233,16 @@ impl Cobertura {
                 continue;
             }
             let outro = self.lado_da_aresta(kj)?;
-            regiao = recortar_semiplano(&regiao, |p| outro.distancia(p) - minha.distancia(p));
+            // Com os dois caimentos definidos, a divisa é onde as alturas são iguais. Se uma das
+            // duas não tem caimento, vale a divisa pelas distâncias, como antes (ver `Agua::caimento`).
+            let (fator_minha, fator_outra) = match (agua.caimento, outra.caimento) {
+                (Some(cm), Some(co)) => (cm, co),
+                _ => (1.0, 1.0),
+            };
+            // Fica onde a altura desta água não passa da altura da outra: c_j d_j - c_i d_i >= 0.
+            regiao = recortar_semiplano(&regiao, |p| {
+                fator_outra * outro.distancia(p) - fator_minha * minha.distancia(p)
+            });
         }
         Some(regiao)
     }

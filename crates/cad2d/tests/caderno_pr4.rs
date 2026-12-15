@@ -914,11 +914,11 @@ fn a7_quadro_de_esquadrias_sai_do_quantitativos() {
         esperado.push(format!("{}x{}", cm(e.largura_m), cm(e.altura_m)));
         esperado.push(cm(e.peitoril_m).to_string());
         esperado.push(e.quantidade.to_string());
-        // R10: a coluna MATERIAL é o material do detalhe; sem ele, "A DEFINIR".
-        esperado.push(if e.material.is_empty() {
-            "A DEFINIR".to_owned()
-        } else {
+        // S2: a coluna MATERIAL é o material; sem ele, o acabamento digitado; sem os dois, em branco.
+        esperado.push(if !e.material.trim().is_empty() {
             e.material.clone()
+        } else {
+            e.acabamento.clone()
         });
     }
     assert!(
@@ -929,8 +929,9 @@ fn a7_quadro_de_esquadrias_sai_do_quantitativos() {
     );
 }
 
-/// R10 (revisão do PR 130): a coluna MATERIAL do quadro mostra o material do detalhe da esquadria,
-/// ou "A DEFINIR" sem ele; e as linhas saem na ordem do código (J2 antes de J10, que é texto).
+/// R10 (revisão do PR 130): a coluna MATERIAL do quadro mostra o material do detalhe da esquadria
+/// (S2: sem material, o acabamento, e sem os dois, em branco); e as linhas saem na ordem do código
+/// (J2 antes de J10, que é texto).
 #[test]
 fn r10_quadro_mostra_material_e_ordena_pelo_codigo() {
     use modelo::{Material, TipoMaterial};
@@ -997,11 +998,11 @@ fn r10_quadro_mostra_material_e_ordena_pelo_codigo() {
             .position(|x| x == t)
             .unwrap_or_else(|| panic!("'{t}' não está no quadro: {textos:?}"))
     };
-    // A linha do J10 traz o material; a do J2, sem material, traz "A DEFINIR" na coluna.
+    // A linha do J10 traz o material; a do J2, sem material nem acabamento, sai em branco (S2).
     let linha_j10 = pos("J10");
     assert_eq!(textos[linha_j10 + 7], "Carvalho", "MATERIAL da linha J10");
     let linha_j2 = pos("J2");
-    assert_eq!(textos[linha_j2 + 7], "A DEFINIR", "MATERIAL da linha J2");
+    assert_eq!(textos[linha_j2 + 7], "", "MATERIAL da linha J2");
     assert!(
         linha_j2 < linha_j10,
         "J2 deve sair antes de J10 (ordem do código)"
@@ -1542,5 +1543,76 @@ fn b8_ids_das_pranchas_e_vistas_automaticas_ficam_estaveis() {
         ids_vistas(&casa.projeto),
         vistas1,
         "as vistas automáticas devem manter o id"
+    );
+}
+
+/// S2 (revisão 2 do PR 130): sem material, a coluna MATERIAL mostra o acabamento digitado; sem os
+/// dois, sai em branco. Nenhuma das duas vira "A DEFINIR" nem pendência.
+#[test]
+fn s2_material_cai_no_acabamento_e_depois_em_branco_sem_pendencia() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let janelas: Vec<Id<modelo::Abertura>> = casa
+        .projeto
+        .aberturas()
+        .iter()
+        .filter(|(_, a)| a.tipo == TipoAbertura::Janela)
+        .map(|(id, _)| id)
+        .take(2)
+        .collect();
+    let detalhe = |codigo: &str, acabamento: &str| DetalheDaEsquadria {
+        folha: TipoDeFolha::Correr,
+        folhas: 1,
+        material: None,
+        acabamento: acabamento.into(),
+        codigo: Some(codigo.into()),
+    };
+    casa.projeto
+        .transacao("acabamento e vazio", |tx| {
+            tx.alterar(janelas[0], |a| {
+                a.detalhe = Some(detalhe("J10", "Alumínio branco"))
+            })?;
+            tx.alterar(janelas[1], |a| a.detalhe = Some(detalhe("J2", "")))
+        })
+        .expect("detalhes");
+    let quadros = gerar_quadros_arquitetura(&casa.projeto, (0.0, 0.0), 1.0);
+    let textos: Vec<String> = quadros
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) => Some(t.valor.clone()),
+            _ => None,
+        })
+        .collect();
+    let pos = |t: &str| {
+        textos
+            .iter()
+            .position(|x| x == t)
+            .unwrap_or_else(|| panic!("'{t}' não está no quadro: {textos:?}"))
+    };
+    assert_eq!(
+        textos[pos("J10") + 7],
+        "Alumínio branco",
+        "acabamento no lugar do material"
+    );
+    assert_eq!(
+        textos[pos("J2") + 7],
+        "",
+        "sem material nem acabamento: em branco"
+    );
+    // Nenhuma esquadria vira pendência de material.
+    let pend = cad2d::caderno::pendencias(&casa.projeto);
+    assert!(
+        !pend
+            .iter()
+            .any(|x| x.campo.contains("material") || x.descricao.contains("material")),
+        "material da esquadria não vira pendência: {pend:?}"
+    );
+    // O quadro de esquadrias não tem nenhum "A DEFINIR" na coluna MATERIAL.
+    let inicio = pos("MATERIAL") + 1;
+    let fim = pos("QUADRO DE ACABAMENTOS");
+    let colunas_material: Vec<&String> = textos[inicio..fim].iter().skip(7).step_by(8).collect();
+    assert!(
+        colunas_material.iter().all(|t| *t != "A DEFINIR"),
+        "A DEFINIR na coluna MATERIAL: {colunas_material:?}"
     );
 }

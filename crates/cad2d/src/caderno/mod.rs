@@ -1140,6 +1140,20 @@ fn desenhar_tabela_quadro(
     alt_total
 }
 
+/// Coluna MATERIAL do quadro de esquadrias (S2, decisão provisória do Felipe): o material do detalhe;
+/// se não houver, o acabamento digitado; se não houver, em branco. Sem "A DEFINIR" e sem pendência
+/// nesta coluna, porque o programa ainda não tem tela para escolher o material da esquadria. Para
+/// trocar a regra, mexa só nesta função.
+fn material_do_quadro(linha: &quantitativos::LinhaEsquadria) -> String {
+    if !linha.material.trim().is_empty() {
+        linha.material.clone()
+    } else if !linha.acabamento.trim().is_empty() {
+        linha.acabamento.clone()
+    } else {
+        String::new()
+    }
+}
+
 /// Perfil de quantitativos do caderno: o padrão de fábrica (o primeiro), o mesmo que o editor
 /// oferece por padrão, para que os códigos do quadro batam com os da exportação.
 /// Chave de ordem de um código de esquadria (texto): as letras, depois o número, para que J2 venha
@@ -1230,8 +1244,7 @@ pub fn gerar_quadros_arquitetura(
     // 2. Quadro de Esquadrias: as linhas do quantitativos (mesmos códigos, na mesma ordem, com
     // folha, folhas e material). "A DEFINIR" só no lugar de altura ou peitoril sem confirmar.
     let q = quantitativos::calcular(projeto, &perfil_do_caderno());
-    // R10: as linhas saem na ordem do código (J2 antes de J10), e a coluna MATERIAL é o material do
-    // detalhe ("A DEFINIR" sem ele).
+    // R10: as linhas saem na ordem do código (J2 antes de J10). A coluna MATERIAL é `material_do_quadro`.
     let mut esquadrias: Vec<&quantitativos::LinhaEsquadria> = q.esquadrias.iter().collect();
     esquadrias.sort_by_key(|e| chave_do_codigo(&e.codigo));
     let linhas_esq: Vec<Vec<String>> = esquadrias
@@ -1256,11 +1269,7 @@ pub fn gerar_quadros_arquitetura(
                 altura,
                 peitoril,
                 e.quantidade.to_string(),
-                if e.material.is_empty() {
-                    "A DEFINIR".to_owned()
-                } else {
-                    e.material.clone()
-                },
+                material_do_quadro(e),
             ]
         })
         .collect();

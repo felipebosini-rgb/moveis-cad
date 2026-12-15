@@ -325,7 +325,8 @@ pub(crate) fn planejar_mover(
                 let u = ((fim.x - ini.x) / comp, (fim.y - ini.y) / comp);
                 let t = d.0 * u.0 + d.1 * u.1;
                 let base = plano.aberturas.get(a).copied().unwrap_or(ab.posicao);
-                let nova = (base + t).clamp(0.0, (comp - ab.largura).max(0.0));
+                // Sem corte: uma posição fora da parede é recusada por conferir_aberturas (R11).
+                let nova = base + t;
                 plano.aberturas.insert(*a, nova);
             }
             outro => plano.avisos.push(format!(

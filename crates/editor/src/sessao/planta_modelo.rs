@@ -639,12 +639,23 @@ mod testes {
             s.projeto().aberturas().obter(janela).unwrap().posicao,
             1000.0
         );
-        // Um deslocamento que sairia da parede para no começop dela.
+        // Um deslocamento que sairia da parede é recusado (R11): a posição não muda, e a linha diz por quê.
         s.planta_com(|p, m| p.clicar_em(m, q(1450.0, 0.0), Modificadores::NENHUM));
         s.planta_com(|p, m| p.linha_enter(m, "M"));
         s.planta_com(|p, m| p.linha_enter(m, "1450,0"));
         s.planta_com(|p, m| p.linha_enter(m, "@-5000,0"));
-        assert_eq!(s.projeto().aberturas().obter(janela).unwrap().posicao, 0.0);
+        assert_eq!(
+            s.projeto().aberturas().obter(janela).unwrap().posicao,
+            1000.0
+        );
+        assert!(
+            s.planta()
+                .linha_de_comando()
+                .ultimas(4)
+                .iter()
+                .any(|l| l.contains("sairia da parede")),
+            "a recusa devia dizer que a abertura sairia da parede"
+        );
     }
 
     #[test]

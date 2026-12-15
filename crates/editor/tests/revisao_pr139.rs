@@ -827,3 +827,27 @@ fn r10_mover_parede_avisa_que_comodos_e_moveis_nao_acompanham() {
         ultimas(&s)
     );
 }
+
+// ---------------------------------------------------------------- R11: abertura além da parede
+
+/// R11: mover a abertura além do começo da parede é recusado com a mensagem. Antes a posição era
+/// cortada em 0 em silêncio e a linha dizia "1 objeto(s) alterado(s)".
+#[test]
+fn r11_mover_abertura_alem_da_parede_e_recusado() {
+    let Sala {
+        mut s, janela: jan, ..
+    } = sala();
+    clicar(&mut s, 2450.0, 0.0);
+    assert!(s.selecao().contem(Item::Abertura(jan)));
+    mover(&mut s, "2450,0", "@-5000,0");
+    assert_eq!(
+        s.projeto().aberturas().obter(jan).unwrap().posicao,
+        2000.0,
+        "recusado: a janela continua onde estava"
+    );
+    assert!(
+        ultimas(&s).iter().any(|l| l.contains("sairia da parede")),
+        "{:?}",
+        ultimas(&s)
+    );
+}

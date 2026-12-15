@@ -421,6 +421,9 @@ pub enum Erro {
     },
     /// Contador de números de móvel zerado (o primeiro número é 1).
     ContadorDeMoveisZerado,
+    /// Parede de comprimento zero (as pontas no mesmo ponto). Recusada na criação e edição do
+    /// usuário (`Projeto::transacao`), nunca ao abrir arquivo.
+    ParedeSemComprimento { objeto: IdQualquer },
     /// Dois ambientes com o mesmo código fixo.
     CodigoDeAmbienteRepetido { ambiente: Id<Ambiente>, codigo: u32 },
     /// Ambiente com código igual ou maior que o contador `proximo_codigo_ambiente`.
@@ -1015,6 +1018,10 @@ impl fmt::Display for Erro {
             } => write!(
                 f,
                 "móvel {movel}: o número {numero} não é menor que o contador de números de móvel ({proximo})"
+            ),
+            Erro::ParedeSemComprimento { objeto } => write!(
+                f,
+                "{objeto}: a parede tem comprimento zero (as pontas estão no mesmo ponto)"
             ),
             Erro::ContadorDeMoveisZerado => write!(
                 f,

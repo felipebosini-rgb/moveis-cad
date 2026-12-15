@@ -53,6 +53,8 @@ fn janela(p: Id<Parede>, posicao: f64) -> Abertura {
 struct Sala {
     s: Sessao,
     baixo: Id<Parede>,
+    direita: Id<Parede>,
+    esquerda: Id<Parede>,
     janela: Id<Abertura>,
 }
 
@@ -60,7 +62,7 @@ struct Sala {
 /// de 900 mm na parede de baixo (x de 2000 a 2900). `extra` insere o que o teste precisa a mais.
 fn sala_com(extra: impl FnOnce(&mut modelo::Tx<'_>, Id<Ambiente>, Id<Parede>, Id<Parede>)) -> Sala {
     let mut projeto = Projeto::novo("Teste");
-    let ((nivel, baixo, jan), _) = projeto
+    let ((nivel, baixo, direita, esquerda, jan), _) = projeto
         .transacao("sala", |tx| {
             let nivel = tx.inserir(Nivel {
                 nome: "Térreo".into(),
@@ -80,10 +82,10 @@ fn sala_com(extra: impl FnOnce(&mut modelo::Tx<'_>, Id<Ambiente>, Id<Parede>, Id
             let baixo = tx.inserir(parede(amb, pt(0.0, 0.0), pt(6000.0, 0.0)));
             let direita = tx.inserir(parede(amb, pt(6000.0, 0.0), pt(6000.0, 3000.0)));
             tx.inserir(parede(amb, pt(6000.0, 3000.0), pt(0.0, 3000.0)));
-            tx.inserir(parede(amb, pt(0.0, 3000.0), pt(0.0, 0.0)));
+            let esquerda = tx.inserir(parede(amb, pt(0.0, 3000.0), pt(0.0, 0.0)));
             let jan = tx.inserir(janela(baixo, 2000.0));
             extra(tx, amb, baixo, direita);
-            Ok((nivel, baixo, jan))
+            Ok((nivel, baixo, direita, esquerda, jan))
         })
         .unwrap();
     let mut s = Sessao::com_projeto(projeto);
@@ -91,12 +93,27 @@ fn sala_com(extra: impl FnOnce(&mut modelo::Tx<'_>, Id<Ambiente>, Id<Parede>, Id
     Sala {
         s,
         baixo,
+        direita,
+        esquerda,
         janela: jan,
     }
 }
 
 fn sala() -> Sala {
     sala_com(|_, _, _, _| {})
+}
+
+/// Os cantos (início e fim) de uma parede do projeto.
+fn cantos(s: &Sessao, id: Id<Parede>) -> ((f64, f64), (f64, f64)) {
+    let w = s.projeto().paredes().obter(id).expect("parede");
+    ((w.inicio.x, w.inicio.y), (w.fim.x, w.fim.y))
+}
+
+/// Uma operação de mover pela linha de comando: `M`, a base e o destino.
+fn mover(s: &mut Sessao, base: &str, destino: &str) {
+    s.planta_com(|p, m| p.linha_enter(m, "M"));
+    s.planta_com(|p, m| p.linha_enter(m, base));
+    s.planta_com(|p, m| p.linha_enter(m, destino));
 }
 
 fn clicar(s: &mut Sessao, x: f64, y: f64) {
@@ -166,4 +183,73 @@ fn r1_apagar_parede_com_a_propria_janela_selecionada() {
         ultimas(&s)
     );
     assert!(!s.projeto().aberturas().contem(jan));
+}
+
+// ---------------------------------------------------------------- R2: comprimento mínimo
+
+/// R2: mover a parede de baixo 3000 mm para cima junta as pontas das laterais (ligadas) e as deixaria
+/// com comprimento zero. A operação é recusada com a mensagem, e nada muda.
+#[test]
+fn r2_mover_que_deixaria_parede_ligada_com_comprimento_zero_e_recusado() {
+    let Sala {
+        mut s,
+        baixo,
+        direita,
+        esquerda,
+        ..
+    } = sala();
+    let (antes_b, antes_d, antes_e) =
+        (cantos(&s, baixo), cantos(&s, direita), cantos(&s, esquerda));
+    let passos = s.historico().passos_desfazer();
+    clicar(&mut s, 1000.0, 75.0);
+    mover(&mut s, "0,0", "@0,3000");
+    assert!(
+        ultimas(&s)
+            .iter()
+            .any(|l| l.contains("precisa ter pelo menos")),
+        "a recusa devia dizer o mínimo: {:?}",
+        ultimas(&s)
+    );
+    assert_eq!(cantos(&s, baixo), antes_b, "a parede movida não muda");
+    assert_eq!(cantos(&s, direita), antes_d, "a lateral não muda");
+    assert_eq!(cantos(&s, esquerda), antes_e, "a lateral não muda");
+    assert_eq!(
+        s.historico().passos_desfazer(),
+        passos,
+        "sem passo de desfazer"
+    );
+}
+
+/// R2 (esticar): esticar a ponta de baixo até (6000, 3000) junta a ponta da parede da direita, que
+/// ficaria com comprimento zero. Recusado com a mensagem; nada muda.
+#[test]
+fn r2_esticar_que_deixaria_parede_ligada_com_comprimento_zero_e_recusado() {
+    let Sala {
+        mut s,
+        baixo,
+        direita,
+        ..
+    } = sala();
+    let (antes_b, antes_d) = (cantos(&s, baixo), cantos(&s, direita));
+    s.planta_com(|p, m| p.linha_enter(m, "S"));
+    s.planta_com(|p, m| {
+        p.arrastar_de_a(
+            m,
+            q(5700.0, -200.0),
+            q(5500.0, 200.0),
+            Modificadores::NENHUM,
+        )
+    });
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Enter));
+    s.planta_com(|p, m| p.linha_enter(m, "6000,0"));
+    s.planta_com(|p, m| p.linha_enter(m, "@0,3000"));
+    assert!(
+        ultimas(&s)
+            .iter()
+            .any(|l| l.contains("precisa ter pelo menos")),
+        "{:?}",
+        ultimas(&s)
+    );
+    assert_eq!(cantos(&s, baixo), antes_b);
+    assert_eq!(cantos(&s, direita), antes_d);
 }

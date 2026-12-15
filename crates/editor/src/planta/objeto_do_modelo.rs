@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cad2d::comandos::Comando;
 use modelo::{Abertura, ApoioDoPonto, Entidade2D, Id, Parede, Ponto2D, PontoPlanta, Projeto, Tx};
 
+use super::maquina::limites;
 use super::vista::item_do_modelo;
 use super::{Mundo, Planta};
 use crate::selecao::Item;
@@ -100,6 +101,26 @@ fn conferir_aberturas(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
     Ok(())
 }
 
+/// Recusa se uma parede do plano (a movida ou uma ligada) ficaria mais curta que o mínimo da parede
+/// (o do PAR) e encurtou. Uma parede de comprimento zero não existe no modelo (R2).
+fn conferir_comprimentos(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
+    let (minimo, _) = limites::COMPRIMENTO_DA_PAREDE;
+    for (id, (ini, fim)) in &plano.paredes {
+        let Some(antiga) = projeto.paredes().obter(*id) else {
+            continue;
+        };
+        let nova = comprimento(*ini, *fim);
+        if nova < minimo && nova < comprimento(antiga.inicio, antiga.fim) {
+            return Err(format!(
+                "A operação deixaria uma parede com {} mm: precisa ter pelo menos {} mm.",
+                cad2d::comandos::numero_em_texto(nova),
+                cad2d::comandos::numero_em_texto(minimo)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Mover os objetos de `itens` por `d`. A parede vai inteira; as paredes que encostavam nas pontas
 /// dela acompanham (esticam), para não abrir buraco no canto. Uma abertura da parede que não se
 /// move projeta o deslocamento no eixo da parede e fica dentro dela.
@@ -173,6 +194,7 @@ pub(crate) fn planejar_mover(
             )),
         }
     }
+    conferir_comprimentos(projeto, &plano)?;
     conferir_aberturas(projeto, &plano)?;
     Ok(plano)
 }
@@ -211,9 +233,6 @@ pub(crate) fn planejar_esticar(
         } else {
             (w.inicio, novo)
         };
-        if comprimento(ini, fim) <= TOL_MM {
-            return Err("A parede ficaria sem comprimento.".to_owned());
-        }
         plano.paredes.insert(*id, (ini, fim));
         // As paredes ligadas nessa ponta acompanham.
         for (outra_id, outra) in projeto.paredes().iter() {
@@ -255,6 +274,7 @@ pub(crate) fn planejar_esticar(
     if plano.paredes.is_empty() {
         return Err("Nenhuma parede selecionada para esticar.".to_owned());
     }
+    conferir_comprimentos(projeto, &plano)?;
     conferir_aberturas(projeto, &plano)?;
     Ok(plano)
 }

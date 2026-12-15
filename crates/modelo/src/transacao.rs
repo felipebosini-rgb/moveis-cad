@@ -81,12 +81,17 @@ impl Projeto {
             // cobertura antiga), então não passam por aqui.
             tx.validar_coberturas_do_usuario()?;
             tx.validar_vaos_da_laje_do_usuario()?;
+            tx.validar_paredes_do_usuario()?;
         }
         tx.validar()?;
         Ok((r, tx.concluir(nome)))
         // Em qualquer `?` acima (e em pânico) o `Drop` do `Tx` reverte.
     }
 }
+
+/// Comprimento (em mm) até o qual uma parede conta como de comprimento zero na edição do usuário:
+/// só a erro de arredondamento de ponto flutuante.
+const COMPRIMENTO_MINIMO_DA_PAREDE_MM: f64 = 1e-6;
 
 /// Chapa tocada na transação e, se já existia, o móvel e o número que tinha antes.
 type ChapaAntes = (Id<Chapa>, Option<(Id<Movel>, u32)>);
@@ -850,6 +855,26 @@ impl Tx<'_> {
                 return Err(Erro::CoberturaNaoConvexaComVariasAguas {
                     objeto: IdQualquer::de(e.id),
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// R2 (PR 139): a criação e a edição do usuário não deixam parede de comprimento zero (as
+    /// pontas no mesmo ponto), porque um movimento ou esticamento podia juntá-las. Só as paredes que
+    /// esta transação tocou são conferidas. Abrir arquivo não passa por aqui.
+    fn validar_paredes_do_usuario(&self) -> Result<(), Erro> {
+        for a in &self.diario {
+            if let Alteracao::Paredes(e) = a
+                && let Some(atual) = self.projeto.obter(e.id)
+            {
+                let comprimento =
+                    (atual.fim.x - atual.inicio.x).hypot(atual.fim.y - atual.inicio.y);
+                if comprimento <= COMPRIMENTO_MINIMO_DA_PAREDE_MM {
+                    return Err(Erro::ParedeSemComprimento {
+                        objeto: IdQualquer::de(e.id),
+                    });
+                }
             }
         }
         Ok(())

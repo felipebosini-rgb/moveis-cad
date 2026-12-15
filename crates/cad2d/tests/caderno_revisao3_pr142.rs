@@ -1157,3 +1157,114 @@ fn t10_manual_vista_que_nao_cabe_troca_de_escala_com_aviso() {
         "a vista coube em outra escala, sem pendência"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// S8 (intermitência): a etiqueta do ambiente não depende da ordem dos Ids
+// ---------------------------------------------------------------------------------------
+
+/// Um retângulo de cômodo, em mm.
+fn retangulo_do_comodo(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<PontoPlanta> {
+    vec![
+        PontoPlanta::novo(x0, y0),
+        PontoPlanta::novo(x1, y0),
+        PontoPlanta::novo(x1, y1),
+        PontoPlanta::novo(x0, y1),
+    ]
+}
+
+/// Um ambiente com dois cômodos, uma sala de 12 m² e um banheiro de 1 m², inseridos na ordem dada.
+/// Os Ids são novos a cada projeto, então a ordem da tabela não é a mesma de uma execução para outra.
+fn ambiente_com_sala_e_banheiro(sala_primeiro: bool) -> (Projeto, Id<Nivel>) {
+    let mut p = Projeto::novo("S8");
+    let (n, _) = p
+        .transacao("ambiente com dois cômodos", |tx| {
+            let n = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let amb = tx.inserir(Ambiente {
+                nome: "Casa".into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: Some(n),
+                etiquetas: vec![],
+                codigo: 1,
+            });
+            tx.inserir(Parede {
+                ambiente: amb,
+                nivel: None,
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                fim: PontoPlanta::novo(6000.0, 0.0),
+                espessura: 150.0,
+                altura: 2800.0,
+                lado_referencia: LadoReferencia::Centro,
+                material_face_esquerda: None,
+                material_face_direita: None,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            let sala = Comodo {
+                nome: "Sala".into(),
+                nivel: n,
+                ambiente: Some(amb),
+                contorno: retangulo_do_comodo(0.0, 0.0, 4000.0, 3000.0),
+                pe_direito: None,
+                etiquetas: vec![],
+            };
+            let banheiro = Comodo {
+                nome: "Banheiro".into(),
+                nivel: n,
+                ambiente: Some(amb),
+                contorno: retangulo_do_comodo(4500.0, 0.0, 5500.0, 1000.0),
+                pe_direito: None,
+                etiquetas: vec![],
+            };
+            if sala_primeiro {
+                tx.inserir(sala);
+                tx.inserir(banheiro);
+            } else {
+                tx.inserir(banheiro);
+                tx.inserir(sala);
+            }
+            Ok(n)
+        })
+        .expect("projeto");
+    (p, n)
+}
+
+/// S8: a etiqueta do ambiente (nome e área) vem do cômodo de maior área, em todas as execuções. Antes,
+/// vinha do primeiro cômodo da tabela, e a tabela segue os Ids, que mudam a cada projeto.
+#[test]
+fn s8_etiqueta_do_ambiente_nao_depende_da_ordem_dos_ids() {
+    let mut vistos: Vec<Vec<(String, i64, i64)>> = Vec::new();
+    for rodada in 0..8 {
+        let (p, n) = ambiente_com_sala_e_banheiro(rodada % 2 == 0);
+        let vista = gerar_planta(&p, Escopo::Nivel(Some(n)), &ParametrosVista::default());
+        let mut textos: Vec<(String, i64, i64)> = vista
+            .documento
+            .modelo
+            .iter()
+            .filter_map(|e| match &e.forma {
+                Forma2D::Texto(t) if t.valor == "Sala" || t.valor.contains("m²") => Some((
+                    t.valor.clone(),
+                    (t.posicao.x * 10.0).round() as i64,
+                    (t.posicao.y * 10.0).round() as i64,
+                )),
+                _ => None,
+            })
+            .collect();
+        textos.sort();
+        assert!(
+            textos.iter().any(|(v, _, _)| v.contains("12")),
+            "a área da etiqueta é a da sala (12 m²): {textos:?}"
+        );
+        vistos.push(textos);
+    }
+    assert!(
+        vistos.windows(2).all(|w| w[0] == w[1]),
+        "a etiqueta do ambiente muda de uma execução para outra: {vistos:?}"
+    );
+}

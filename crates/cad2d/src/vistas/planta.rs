@@ -1020,6 +1020,28 @@ fn marca_da_frente(caixa: &CaixaDoMovel, fundo: [f64; 3]) -> (P, P) {
     }
 }
 
+/// O cômodo que dá o centro e a área do ambiente: o de maior área; num empate, o de nome menor; e,
+/// depois, o de centróide menor (x, depois y). A ordem dos Ids não entra: ela muda a cada projeto,
+/// e com ela a etiqueta mudava de cômodo de uma execução para outra (S8 da 2ª revisão, intermitente).
+/// Devolve o centro e a área em mm².
+fn comodo_principal_do_ambiente(projeto: &Projeto, id: Id<Ambiente>) -> Option<(P, f64)> {
+    projeto
+        .comodos()
+        .iter()
+        .filter(|(_, k)| k.ambiente == Some(id) && k.contorno.iter().all(|p| p.e_finito()))
+        .map(|(_, k)| {
+            let pts: Vec<P> = k.contorno.iter().map(|p| (p.x, p.y)).collect();
+            (k, centroide(&pts), area_com_sinal(&pts).abs())
+        })
+        .min_by(|a, b| {
+            b.2.total_cmp(&a.2)
+                .then_with(|| a.0.nome.cmp(&b.0.nome))
+                .then_with(|| a.1.0.total_cmp(&b.1.0))
+                .then_with(|| a.1.1.total_cmp(&b.1.1))
+        })
+        .map(|(_, centro, area)| (centro, area))
+}
+
 /// Nome (e área, se há cômodo) do ambiente, como etiquetas: passam pela anticolisão de `escrever_etiquetas`.
 fn etiqueta_do_ambiente(
     projeto: &Projeto,
@@ -1029,18 +1051,8 @@ fn etiqueta_do_ambiente(
     saida: &mut Vec<Etiqueta>,
 ) {
     let Some(a) = projeto.obter(id) else { return };
-    let comodo = projeto
-        .comodos()
-        .iter()
-        .find(|(_, k)| k.ambiente == Some(id) && k.contorno.iter().all(|p| p.e_finito()));
-    let (centro, area) = match comodo {
-        Some((_, k)) => {
-            let pts: Vec<P> = k.contorno.iter().map(|p| (p.x, p.y)).collect();
-            (
-                centroide(&pts),
-                Some(area_com_sinal(&pts).abs() / 1_000_000.0),
-            )
-        }
+    let (centro, area) = match comodo_principal_do_ambiente(projeto, id) {
+        Some((centro, area_mm2)) => (centro, Some(area_mm2 / 1_000_000.0)),
         None => {
             let pts: Vec<P> = paredes
                 .iter()

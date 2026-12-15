@@ -961,6 +961,23 @@ fn mudar_importacao(app: &Janela, e: &mut Estado, f: impl FnOnce(&mut TelaDeImpo
     app.window().request_redraw();
 }
 
+/// Aplica `f` à tela de importação aberta, que pode recusar a mudança (a importação está sendo
+/// recalculada): a recusa vai para a faixa de erro da tela, e a tela segue como estava.
+fn mudar_importacao_recusavel(
+    app: &Janela,
+    e: &mut Estado,
+    f: impl FnOnce(&mut TelaDeImportacao) -> Result<(), String>,
+) {
+    let mut erro = String::new();
+    if let Some(tela) = e.importacao.as_mut()
+        && let Err(recusa) = f(tela)
+    {
+        erro = recusa;
+    }
+    espelhar_importacao(app, e, &erro);
+    app.window().request_redraw();
+}
+
 /// Aplica `f` à tela de importação aberta quando só a **câmera** da prévia muda (roda do mouse,
 /// reenquadrar): nada do que a tela espelha (árvore, detalhe, tamanho) muda, então só a prévia
 /// é redesenhada.
@@ -1379,34 +1396,22 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
         mudar_importacao(&app, e, |t| t.selecionar(i.max(0) as usize));
     });
     ligar_imp!(on_marcar, |app, e, i, marcada| {
-        mudar_importacao(&app, e, |t| {
-            t.marcar(i.max(0) as usize, marcada);
-        });
+        mudar_importacao_recusavel(&app, e, |t| t.marcar(i.max(0) as usize, marcada).map(drop));
     });
     ligar_imp!(on_girar_veio, |app, e| {
-        mudar_importacao(&app, e, |t| {
-            t.girar_veio();
-        });
+        mudar_importacao_recusavel(&app, e, |t| t.girar_veio().map(drop));
     });
     ligar_imp!(on_girar_veio_do_material, |app, e| {
-        mudar_importacao(&app, e, |t| {
-            t.girar_veio_do_material();
-        });
+        mudar_importacao_recusavel(&app, e, |t| t.girar_veio_do_material().map(drop));
     });
     ligar_imp!(on_marcar_todas, |app, e, marcada| {
-        mudar_importacao(&app, e, |t| {
-            t.marcar_todas(marcada);
-        });
+        mudar_importacao_recusavel(&app, e, |t| t.marcar_todas(marcada).map(drop));
     });
     ligar_imp!(on_marcar_do_material, |app, e| {
-        mudar_importacao(&app, e, |t| {
-            t.marcar_do_material(true);
-        });
+        mudar_importacao_recusavel(&app, e, |t| t.marcar_do_material(true).map(drop));
     });
     ligar_imp!(on_marcar_do_grupo, |app, e, marcada| {
-        mudar_importacao(&app, e, |t| {
-            t.marcar_do_grupo(marcada);
-        });
+        mudar_importacao_recusavel(&app, e, |t| t.marcar_do_grupo(marcada).map(drop));
     });
     ligar_imp!(on_escolher_unidade, |app, e, i| {
         // A troca relê o arquivo: roda em segundo plano (ver `trabalho_de_bloco`).

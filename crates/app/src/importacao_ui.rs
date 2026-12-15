@@ -552,77 +552,99 @@ impl TelaDeImportacao {
         self.selecionar_parte(parte)
     }
 
+    /// A recusa de qualquer mudança na importação enquanto ela é recalculada em segundo plano. O
+    /// resultado do cálculo substitui a importação inteira: uma escolha feita nesse meio tempo se
+    /// perderia em silêncio. Por isso a regra mora aqui, e não só na interface.
+    fn recusar_se_trabalhando(&self) -> Result<(), String> {
+        if self.trabalhando() {
+            Err(MENSAGEM_TRABALHANDO.to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
     /// Marca ou desmarca a sugestão de uma linha. Marcar com a opção "decoração" escolhida
-    /// passa para "chapas livres" (a pessoa só marca uma peça para virar chapa).
-    pub fn marcar(&mut self, linha: usize, marcada: bool) -> bool {
+    /// passa para "chapas livres" (a pessoa só marca uma peça para virar chapa). Recusada (`Err`)
+    /// enquanto a importação é recalculada.
+    pub fn marcar(&mut self, linha: usize, marcada: bool) -> Result<bool, String> {
+        self.recusar_se_trabalhando()?;
         let Some(alvo) = self
             .linhas
             .get(linha)
             .filter(|l| l.sugestao.is_some())
             .map(|l| l.parte)
         else {
-            return false;
+            return Ok(false);
         };
         let aceito = self.importacao.marcar(alvo, marcada);
         if aceito && marcada {
             self.como = ComoEntra::ChapasLivres;
         }
         self.refazer_anotacoes();
-        aceito
+        Ok(aceito)
     }
 
     /// Gira o veio da sugestão selecionada.
-    pub fn girar_veio(&mut self) -> bool {
+    pub fn girar_veio(&mut self) -> Result<bool, String> {
+        self.recusar_se_trabalhando()?;
         let Some(alvo) = self.sugestao_selecionada().map(|s| s.alvo) else {
-            return false;
+            return Ok(false);
         };
         let girou = self.importacao.girar_veio(alvo);
         self.refazer_anotacoes();
-        girou
+        Ok(girou)
     }
 
     /// Gira o veio de todas as peças marcadas do material da peça selecionada (pela identidade
     /// do material no modelo, não pelo nome). Devolve quantas girou.
-    pub fn girar_veio_do_material(&mut self) -> usize {
+    pub fn girar_veio_do_material(&mut self) -> Result<usize, String> {
+        self.recusar_se_trabalhando()?;
         let Some(material) = self.sugestao_selecionada().map(|s| s.indice_do_material) else {
-            return 0;
+            return Ok(0);
         };
         let girou = self.importacao.girar_veio_do_material(material);
         self.refazer_anotacoes();
-        girou
+        Ok(girou)
     }
 
     /// Marca ou desmarca todas as sugestões do modelo. Devolve quantas mudaram.
-    pub fn marcar_todas(&mut self, marcada: bool) -> usize {
+    pub fn marcar_todas(&mut self, marcada: bool) -> Result<usize, String> {
+        self.recusar_se_trabalhando()?;
         let mudaram = self.importacao.marcar_todas(marcada);
         self.refazer_anotacoes();
-        mudaram
+        Ok(mudaram)
     }
 
     /// Marca todas as sugestões do material da peça selecionada (as sem material, se ela não
     /// tem). Devolve quantas mudaram; zero se a seleção não é uma peça.
-    pub fn marcar_do_material(&mut self, marcada: bool) -> usize {
+    pub fn marcar_do_material(&mut self, marcada: bool) -> Result<usize, String> {
+        self.recusar_se_trabalhando()?;
         let Some(material) = self.material_da_selecionada() else {
-            return 0;
+            return Ok(0);
         };
         let mudaram = self.importacao.marcar_do_material(Some(material), marcada);
         self.refazer_anotacoes();
-        mudaram
+        Ok(mudaram)
     }
 
     /// Marca ou desmarca a linha selecionada e tudo que está embaixo dela na árvore. Devolve
     /// quantas sugestões mudaram.
-    pub fn marcar_do_grupo(&mut self, marcada: bool) -> usize {
+    pub fn marcar_do_grupo(&mut self, marcada: bool) -> Result<usize, String> {
+        self.recusar_se_trabalhando()?;
         let Some(parte) = self.parte_selecionada() else {
-            return 0;
+            return Ok(0);
         };
         let mudaram = self.importacao.marcar_do_ramo(parte, marcada);
         self.refazer_anotacoes();
-        mudaram
+        Ok(mudaram)
     }
 
-    /// Quais botões de marcar em lote têm efeito agora (os sem efeito ficam desabilitados).
+    /// Quais botões de marcar em lote têm efeito agora (os sem efeito ficam desabilitados). Com
+    /// um recálculo em curso, nenhum tem: todos ficam desabilitados.
     pub fn lotes(&self) -> Lotes {
+        if self.trabalhando() {
+            return Lotes::default();
+        }
         let imp = &self.importacao;
         let tem_efeito = |escopo: Option<Escopo>, marcada: bool| {
             escopo.is_some_and(|e| imp.mudariam_ao_marcar(e, marcada) > 0)
@@ -853,9 +875,9 @@ impl TelaDeImportacao {
     }
 
     /// Responde a uma decisão obrigatória (`B06`, `B17` ou `B12`) e atualiza a prévia quando
-    /// a resposta altera a geometria ou a unidade. Calcula na hora: a versão que não trava a janela
-    /// é [`TelaDeImportacao::iniciar_decisao`].
-    pub fn responder_decisao(
+    /// a resposta altera a geometria ou a unidade. Calcula na hora, sem a recusa de
+    /// [`TelaDeImportacao::iniciar_decisao`]: só para dentro dela (e dos testes).
+    fn responder_decisao(
         &mut self,
         indice_decisao: usize,
         aplicar: bool,
@@ -882,6 +904,7 @@ impl TelaDeImportacao {
     /// Começa em segundo plano a resposta a uma decisão. Sem `aplicar` ("Manter assim") não há
     /// trabalho pesado e a resposta sai na hora.
     pub fn iniciar_decisao(&mut self, indice_decisao: usize, aplicar: bool) -> Result<(), String> {
+        self.recusar_se_trabalhando()?;
         if !aplicar {
             return self
                 .responder_decisao(indice_decisao, false)
@@ -1350,7 +1373,7 @@ mod testes {
         let d = tela.detalhe().unwrap();
         assert!(d.travada);
         assert!(!d.motivo.is_empty());
-        assert!(!tela.marcar(i, true), "travada não marca");
+        assert!(!tela.marcar(i, true).unwrap(), "travada não marca");
         assert_eq!(tela.como(), ComoEntra::Decoracao);
     }
 
@@ -1363,14 +1386,14 @@ mod testes {
             .position(|l| l.nome == "Lateral")
             .unwrap();
         assert_eq!(tela.marcadas(), 1);
-        assert!(tela.marcar(i, false));
+        assert!(tela.marcar(i, false).unwrap());
         assert_eq!(tela.marcadas(), 0);
         assert_eq!(
             tela.como(),
             ComoEntra::Decoracao,
             "desmarcar não muda o modo"
         );
-        assert!(tela.marcar(i, true));
+        assert!(tela.marcar(i, true).unwrap());
         assert_eq!(tela.marcadas(), 1);
         assert_eq!(tela.como(), ComoEntra::ChapasLivres);
     }
@@ -1390,7 +1413,7 @@ mod testes {
             .iter()
             .position(|l| l.nome == "Lateral")
             .unwrap();
-        tela.marcar(i, false);
+        tela.marcar(i, false).unwrap();
         assert!(tela.anotacoes().len() < n, "desmarcada, perde as linhas");
     }
 
@@ -1401,13 +1424,13 @@ mod testes {
         let antes = tela.anotacoes().to_vec();
         let d0 = tela.detalhe().unwrap();
         assert!(d0.pode_girar_veio, "a lateral tem veio no modelo");
-        assert!(tela.girar_veio());
+        assert!(tela.girar_veio().unwrap());
         let d1 = tela.detalhe().unwrap();
         assert_ne!(d0.veio, d1.veio);
         assert!(d1.veio.contains("girado"));
         assert_ne!(antes, tela.anotacoes());
         // Girar de novo volta ao veio do modelo.
-        assert!(tela.girar_veio());
+        assert!(tela.girar_veio().unwrap());
         assert_eq!(tela.detalhe().unwrap().veio, d0.veio);
         assert_eq!(tela.anotacoes(), antes);
     }
@@ -1539,7 +1562,7 @@ mod testes {
         assert!(d.pode_girar_veio_do_material);
         let veio_antes = d.veio.clone();
         assert_eq!(
-            tela.girar_veio_do_material(),
+            tela.girar_veio_do_material().unwrap(),
             2,
             "A e B; o bloco está travado"
         );
@@ -1557,15 +1580,15 @@ mod testes {
             .iter()
             .position(|l| l.nome == "B")
             .unwrap();
-        assert!(tela.marcar(b, false));
-        assert_eq!(tela.girar_veio_do_material(), 1);
+        assert!(tela.marcar(b, false).unwrap());
+        assert_eq!(tela.girar_veio_do_material().unwrap(), 1);
 
         // Sem veio (glTF sem textura): o botão fica desabilitado e não gira nada.
         let (_, mut sem_veio) = tela_gltf();
         sem_veio.selecionar(1);
         let d = sem_veio.detalhe().unwrap();
         assert!(!d.pode_girar_veio && !d.pode_girar_veio_do_material);
-        assert_eq!(sem_veio.girar_veio_do_material(), 0);
+        assert_eq!(sem_veio.girar_veio_do_material().unwrap(), 0);
     }
 
     /// M1: a peça maior que a chapa inteira provisória (2750 × 1850, considerando o veio) mostra
@@ -1592,7 +1615,7 @@ mod testes {
             d.aviso
         );
         assert!(d.marcada && !d.travada, "continua marcável");
-        assert!(tela.marcar(tampo, false) && tela.marcar(tampo, true));
+        assert!(tela.marcar(tampo, false).unwrap() && tela.marcar(tampo, true).unwrap());
         let painel = linha(&tela, "Painel");
         tela.selecionar(painel);
         assert!(tela.detalhe().unwrap().aviso.is_empty());
@@ -1601,7 +1624,7 @@ mod testes {
         let tira = linha(&tela, "Tira");
         tela.selecionar(tira);
         assert!(tela.detalhe().unwrap().aviso.is_empty());
-        assert!(tela.girar_veio());
+        assert!(tela.girar_veio().unwrap());
         assert!(!tela.detalhe().unwrap().aviso.is_empty());
     }
 
@@ -1743,7 +1766,7 @@ mod testes {
             .iter()
             .position(|l| l.nome == "Lateral")
             .unwrap();
-        tela.marcar(i, false);
+        tela.marcar(i, false).unwrap();
         tela.selecionar(i);
         tela.rolar(3.0);
         // cm: o mesmo OBJ passa a valer dez vezes mais.
@@ -1808,8 +1831,8 @@ mod testes {
         };
         let c = linha_de_c(&tela, "60");
         tela.selecionar(c);
-        assert!(tela.marcar(c, false));
-        assert!(tela.girar_veio());
+        assert!(tela.marcar(c, false).unwrap());
+        assert!(tela.girar_veio().unwrap());
 
         tela.definir_unidade(1).unwrap();
         let c = linha_de_c(&tela, "600");
@@ -1877,11 +1900,15 @@ mod testes {
         );
         assert!(lotes.desmarcar_todas);
 
-        assert_eq!(tela.marcar_todas(false), 1);
+        assert_eq!(tela.marcar_todas(false).unwrap(), 1);
         assert_eq!(tela.contagem_de_marcadas(), "0 de 3 marcadas");
         let lotes = tela.lotes();
         assert!(lotes.marcar_todas && !lotes.desmarcar_todas);
-        assert_eq!(tela.marcar_todas(true), 1, "as travadas não entram");
+        assert_eq!(
+            tela.marcar_todas(true).unwrap(),
+            1,
+            "as travadas não entram"
+        );
         assert_eq!(tela.contagem_de_marcadas(), "1 de 3 marcadas");
     }
 
@@ -1896,15 +1923,15 @@ mod testes {
         let lotes = tela.lotes();
         assert!(!lotes.marcar_grupo && lotes.desmarcar_grupo);
         assert!(!lotes.marcar_material, "o armário não tem material");
-        assert_eq!(tela.marcar_do_grupo(false), 2);
+        assert_eq!(tela.marcar_do_grupo(false).unwrap(), 2);
         assert_eq!(tela.contagem_de_marcadas(), "1 de 3 marcadas");
-        assert_eq!(tela.marcar_do_grupo(false), 0, "já desmarcado");
+        assert_eq!(tela.marcar_do_grupo(false).unwrap(), 0, "já desmarcado");
         assert!(!tela.lotes().desmarcar_grupo);
 
         // O glTF não tem material: a peça não tem "este material" para marcar.
         tela.selecionar(1);
         assert!(!tela.lotes().marcar_material);
-        assert_eq!(tela.marcar_do_material(true), 0);
+        assert_eq!(tela.marcar_do_material(true).unwrap(), 0);
         assert!(tela.lotes().marcar_grupo);
     }
 
@@ -1916,13 +1943,13 @@ mod testes {
             ("C", 600.0, 400.0, 18.0),
         ]);
         tela.definir_como(ComoEntra::ChapasLivres);
-        assert!(tela.marcar(1, false));
+        assert!(tela.marcar(1, false).unwrap());
         tela.selecionar(0);
         assert!(
             tela.lotes().marcar_material,
             "B desmarcada, do mesmo material"
         );
-        assert_eq!(tela.marcar_do_material(true), 1);
+        assert_eq!(tela.marcar_do_material(true).unwrap(), 1);
         assert_eq!(tela.contagem_de_marcadas(), "3 de 3 marcadas");
         assert!(!tela.lotes().marcar_material);
     }
@@ -1944,13 +1971,13 @@ mod testes {
         assert_eq!(tela.importacao().sugestoes().len(), 20_000);
 
         let t = Instant::now();
-        assert_eq!(tela.marcar_todas(false), 20_000);
+        assert_eq!(tela.marcar_todas(false).unwrap(), 20_000);
         let linhas = tela.linhas_tela();
         let lotes = tela.lotes();
         let contagem = tela.contagem_de_marcadas();
         let desmarcar = t.elapsed();
         let t = Instant::now();
-        assert_eq!(tela.marcar_todas(true), 20_000);
+        assert_eq!(tela.marcar_todas(true).unwrap(), 20_000);
         let _ = tela.linhas_tela();
         let _ = tela.lotes();
         let marcar = t.elapsed();
@@ -1994,9 +2021,9 @@ mod testes {
             .iter()
             .position(|l| l.nome == "Lateral")
             .unwrap();
-        sincrona.marcar(i, false);
+        sincrona.marcar(i, false).unwrap();
         sincrona.selecionar(i);
-        de_fundo.marcar(i, false);
+        de_fundo.marcar(i, false).unwrap();
         de_fundo.selecionar(i);
 
         sincrona.definir_unidade(1).unwrap();
@@ -2017,5 +2044,68 @@ mod testes {
         );
         assert_eq!(de_fundo.selecionada(), sincrona.selecionada());
         assert_eq!(de_fundo.zoom(), 1.0);
+    }
+
+    fn lateral_marcada(tela: &TelaDeImportacao) -> bool {
+        tela.linhas_tela()
+            .iter()
+            .find(|l| l.nome == "Lateral")
+            .is_some_and(|l| l.marcada)
+    }
+
+    /// Com a troca de unidade em curso, desmarcar a Lateral é recusado com o aviso; a escolha
+    /// feita antes do cálculo se mantém depois dele, como na troca síncrona. Nada se perde.
+    #[test]
+    fn desmarcar_durante_o_calculo_e_recusado_e_a_escolha_de_antes_se_mantem() {
+        let (_, mut sincrona) = tela(&painel_e_vidro());
+        let (_, mut de_fundo) = tela(&painel_e_vidro());
+        let i = sincrona
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "Lateral")
+            .unwrap();
+        // A escolha de antes do cálculo: a Lateral sai do projeto.
+        sincrona.marcar(i, false).unwrap();
+        de_fundo.marcar(i, false).unwrap();
+        assert!(!lateral_marcada(&de_fundo));
+
+        sincrona.definir_unidade(3).unwrap();
+        de_fundo.iniciar_unidade(3).expect("começar a troca");
+        assert!(de_fundo.trabalhando());
+
+        // Durante o cálculo, nenhuma mudança na importação entra, e a tela diz por quê.
+        assert_eq!(
+            de_fundo.marcar(i, true),
+            Err(MENSAGEM_TRABALHANDO.to_owned())
+        );
+        assert_eq!(
+            de_fundo.marcar_todas(true),
+            Err(MENSAGEM_TRABALHANDO.to_owned())
+        );
+        assert_eq!(de_fundo.girar_veio(), Err(MENSAGEM_TRABALHANDO.to_owned()));
+        assert_eq!(
+            de_fundo.iniciar_decisao(0, false),
+            Err(MENSAGEM_TRABALHANDO.to_owned())
+        );
+        assert_eq!(
+            de_fundo.lotes(),
+            Lotes::default(),
+            "sem lote enquanto recalcula"
+        );
+
+        assert_eq!(esperar_trabalho(&mut de_fundo), Ok(()));
+        assert!(!de_fundo.trabalhando());
+        assert_eq!(de_fundo.indice_da_unidade(), Some(3));
+        assert!(
+            !lateral_marcada(&de_fundo),
+            "a escolha de antes do cálculo se manteve"
+        );
+        assert_eq!(lateral_marcada(&de_fundo), lateral_marcada(&sincrona));
+        assert_eq!(
+            de_fundo.importacao().tamanho_total_texto(),
+            sincrona.importacao().tamanho_total_texto()
+        );
+        // Depois do cálculo, a mesma mudança volta a ser aceita.
+        assert!(de_fundo.marcar(i, true).is_ok());
     }
 }

@@ -10,12 +10,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ambiente::{Ambiente, Parede};
+use crate::ambiente::{Ambiente, LadoReferencia, Parede};
 use crate::apresentacao::Etiqueta;
 use crate::catalogo::Material;
 use crate::comodo_de_paredes::detectar_contornos_de_paredes;
 use crate::geometria::{
     PontoPlanta, area_com_sinal, area_poligono, perimetro_poligono, poligono_convexo,
+    poligono_simples,
 };
 use crate::id::Id;
 use crate::projeto::{Projeto, VistaProjeto};
@@ -454,6 +455,145 @@ fn distancia_planta(a: PontoPlanta, b: PontoPlanta) -> f64 {
     (b.x - a.x).hypot(b.y - a.y)
 }
 
+/// Distância de `p` à reta que passa por `a` e `b` (mm; `a != b`).
+fn distancia_a_reta(p: PontoPlanta, a: PontoPlanta, b: PontoPlanta) -> f64 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let comp = dx.hypot(dy);
+    ((p.x - a.x) * dy - (p.y - a.y) * dx).abs() / comp
+}
+
+/// Distância do eixo da parede à face do lado do cômodo, em mm, para dentro do cômodo (R3). O eixo
+/// é a face esquerda no `Esquerdo` (a parede ocupa o lado direito do eixo, como em `cad2d`) e a face
+/// direita no `Direito`; no `Centro` passa no meio. `comodo_a_esquerda`: o cômodo fica à esquerda do
+/// sentido da parede (de `inicio` para `fim`).
+fn recuo_da_face_do_comodo(espessura: f64, lado: LadoReferencia, comodo_a_esquerda: bool) -> f64 {
+    match (lado, comodo_a_esquerda) {
+        (LadoReferencia::Centro, _) => espessura / 2.0,
+        (LadoReferencia::Esquerdo, true) | (LadoReferencia::Direito, false) => 0.0,
+        (LadoReferencia::Esquerdo, false) | (LadoReferencia::Direito, true) => espessura,
+    }
+}
+
+/// Parede para o recuo: os extremos (no eixo, em mm), a espessura e o lado de referência.
+type ParedeDoRecuo = (PontoPlanta, PontoPlanta, f64, LadoReferencia);
+
+/// Trecho de uma aresta do contorno, com o recuo dele para dentro do cômodo.
+struct TrechoRecuado {
+    /// Índice da aresta do contorno a que o trecho pertence.
+    aresta: usize,
+    inicio: PontoPlanta,
+    fim: PontoPlanta,
+    /// Direção unitária da aresta (sentido do contorno, anti-horário).
+    direcao: (f64, f64),
+    /// Recuo, em mm, para dentro do cômodo (a esquerda da direção).
+    recuo: f64,
+}
+
+/// Desloca `p` pelo recuo para dentro: a esquerda da direção `u`, que é o interior do contorno.
+fn deslocar_para_dentro(p: PontoPlanta, u: (f64, f64), recuo: f64) -> PontoPlanta {
+    PontoPlanta::novo(p.x - u.1 * recuo, p.y + u.0 * recuo)
+}
+
+/// Corta cada aresta do contorno onde muda a parede que a cobre e dá a cada trecho o recuo dela. As
+/// paredes colineares de espessuras diferentes são uma aresta só no contorno (ele funde os vértices
+/// colineares), então o corte é o que mantém o degrau da face. Só as paredes colineares que sobrepõem
+/// a aresta contam; trecho sem parede fica no eixo.
+fn trechos_recuados(contorno: &[PontoPlanta], paredes: &[ParedeDoRecuo]) -> Vec<TrechoRecuado> {
+    let n = contorno.len();
+    let mut trechos = Vec::with_capacity(n);
+    for i in 0..n {
+        let (a, b) = (contorno[i], contorno[(i + 1) % n]);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let comp = dx.hypot(dy);
+        if comp <= 1e-9 {
+            continue;
+        }
+        let u = (dx / comp, dy / comp);
+        // Posição de um ponto ao longo da aresta, em mm a partir de `a`.
+        let ao_longo = |p: PontoPlanta| (p.x - a.x) * u.0 + (p.y - a.y) * u.1;
+        // Paredes que cobrem a aresta: o trecho sobreposto (em mm) e o recuo da parede.
+        let cobre: Vec<(f64, f64, f64)> = paredes
+            .iter()
+            .filter_map(|&(pa, pb, e, lado)| {
+                if distancia_a_reta(pa, a, b) >= 1.0 || distancia_a_reta(pb, a, b) >= 1.0 {
+                    return None;
+                }
+                let (s1, s2) = (ao_longo(pa), ao_longo(pb));
+                let (lo, hi) = (s1.min(s2).max(0.0), s1.max(s2).min(comp));
+                if hi - lo <= 1e-6 {
+                    return None;
+                }
+                // O cômodo fica à esquerda da parede quando a parede segue o sentido da aresta.
+                let comodo_a_esquerda = (pb.x - pa.x) * u.0 + (pb.y - pa.y) * u.1 > 0.0;
+                Some((lo, hi, recuo_da_face_do_comodo(e, lado, comodo_a_esquerda)))
+            })
+            .collect();
+        let mut cortes: Vec<f64> = vec![0.0, comp];
+        for &(lo, hi, _) in &cobre {
+            cortes.push(lo);
+            cortes.push(hi);
+        }
+        cortes.sort_by(f64::total_cmp);
+        cortes.dedup_by(|x, y| (*x - *y).abs() <= 1e-6);
+        for par in cortes.windows(2) {
+            let (s0, s1) = (par[0], par[1]);
+            let meio = (s0 + s1) / 2.0;
+            // Paredes sobrepostas no mesmo trecho: vale a primeira da lista.
+            let recuo = cobre
+                .iter()
+                .find(|&&(lo, hi, _)| lo <= meio && meio <= hi)
+                .map_or(0.0, |&(_, _, r)| r);
+            trechos.push(TrechoRecuado {
+                aresta: i,
+                inicio: PontoPlanta::novo(a.x + u.0 * s0, a.y + u.1 * s0),
+                fim: PontoPlanta::novo(a.x + u.0 * s1, a.y + u.1 * s1),
+                direcao: u,
+                recuo,
+            });
+        }
+    }
+    trechos
+}
+
+/// Recua o contorno (anti-horário, o interior à esquerda) para as faces internas das paredes: cada
+/// trecho vai para a face do lado do cômodo, conforme o `lado_referencia` e a espessura. Entre dois
+/// trechos da mesma aresta (corte de parede) vira um degrau, com o fim de um e o início do outro;
+/// entre arestas, o vértice é a interseção das duas retas recuadas. Se o resultado não é um
+/// polígono simples (cômodo estreito demais para a espessura), volta o contorno do eixo.
+fn recuar_para_as_faces(contorno: &[PontoPlanta], paredes: &[ParedeDoRecuo]) -> Vec<PontoPlanta> {
+    let trechos = trechos_recuados(contorno, paredes);
+    let m = trechos.len();
+    let mut recuado = Vec::with_capacity(m + 2);
+    for k in 0..m {
+        let (t1, t2) = (&trechos[k], &trechos[(k + 1) % m]);
+        if k + 1 < m && t1.aresta == t2.aresta {
+            // Corte dentro da aresta: o fim do trecho e o início do seguinte, cada um com o seu recuo.
+            recuado.push(deslocar_para_dentro(t1.fim, t1.direcao, t1.recuo));
+            if (t1.recuo - t2.recuo).abs() > 1e-9 {
+                recuado.push(deslocar_para_dentro(t2.inicio, t2.direcao, t2.recuo));
+            }
+            continue;
+        }
+        // Canto entre arestas: a interseção das duas retas recuadas.
+        let q1 = deslocar_para_dentro(t1.fim, t1.direcao, t1.recuo);
+        let q2 = deslocar_para_dentro(t2.inicio, t2.direcao, t2.recuo);
+        let (d1, d2) = (t1.direcao, t2.direcao);
+        let cruz = d1.0 * d2.1 - d1.1 * d2.0;
+        if cruz.abs() <= 1e-12 {
+            // Arestas paralelas (sem vértice de canto): o começo da aresta recuada seguinte.
+            recuado.push(q2);
+            continue;
+        }
+        let t = ((q2.x - q1.x) * d2.1 - (q2.y - q1.y) * d2.0) / cruz;
+        recuado.push(PontoPlanta::novo(q1.x + d1.0 * t, q1.y + d1.1 * t));
+    }
+    if recuado.len() >= 3 && poligono_simples(&recuado).is_ok() && area_poligono(&recuado) > 0.0 {
+        recuado
+    } else {
+        contorno.to_vec()
+    }
+}
+
 /// Ponto a `distancia` mm de `de` na direção de `para` (o próprio `de` se os dois coincidem).
 fn em_direcao(de: PontoPlanta, para: PontoPlanta, distancia: f64) -> PontoPlanta {
     let comp = distancia_planta(de, para);
@@ -627,14 +767,33 @@ impl VistaProjeto<'_> {
 
     /// Detecta os contornos fechados de cômodos delimitados pelas paredes ativas
     /// (`fase != Fase::Demolir`) de um [`Ambiente`].
+    ///
+    /// Só entram as paredes do nível do ambiente (o efetivo da parede: o próprio, ou o do ambiente, e
+    /// sem nível o mais baixo do projeto): a parede de outro pavimento não divide o cômodo. O contorno
+    /// sai da face interna das paredes (recuado para dentro conforme o `lado_referencia` de cada uma: meia
+    /// espessura no `Centro`), não do eixo.
     pub fn detectar_contornos_de_ambiente(self, ambiente: Id<Ambiente>) -> Vec<Vec<PontoPlanta>> {
-        let segmentos: Vec<(PontoPlanta, PontoPlanta)> = self
+        let Some(amb) = self.obter(ambiente) else {
+            return Vec::new();
+        };
+        let mais_baixo = self.nivel_mais_baixo();
+        let nivel_do_ambiente = amb.nivel.or(mais_baixo);
+        let paredes: Vec<ParedeDoRecuo> = self
             .paredes()
             .iter()
-            .filter(|(_, p)| p.ambiente == ambiente && p.fase != Fase::Demolir)
-            .map(|(_, p)| (p.inicio, p.fim))
+            .filter(|(_, p)| {
+                p.ambiente == ambiente
+                    && p.fase != Fase::Demolir
+                    && self.nivel_da_parede(p).or(mais_baixo) == nivel_do_ambiente
+            })
+            .map(|(_, p)| (p.inicio, p.fim, p.espessura, p.lado_referencia))
             .collect();
+        let segmentos: Vec<(PontoPlanta, PontoPlanta)> =
+            paredes.iter().map(|&(a, b, _, _)| (a, b)).collect();
         detectar_contornos_de_paredes(&segmentos)
+            .into_iter()
+            .map(|c| recuar_para_as_faces(&c, &paredes))
+            .collect()
     }
 
     /// Nível efetivo da parede: o próprio [`Parede::nivel`] ou, se `None`, o do seu
@@ -867,6 +1026,12 @@ pub struct Laje {
 pub const ESPESSURA_LAJE_MIN_MM: f64 = 80.0;
 /// Espessura máxima de laje, em mm.
 pub const ESPESSURA_LAJE_MAX_MM: f64 = 400.0;
+
+/// Vãos (aberturas) de uma laje, no máximo na criação e na edição pelo usuário (`Projeto::transacao`)
+/// e na conversão de IFC (laje com mais vãos vai para referência). Abrir arquivo não tem esse teto
+/// (R1): um arquivo com mais vãos abre, confere e regrava; a comparação de pares de vãos é
+/// pré-filtrada pela caixa envolvente.
+pub const MAX_ABERTURAS_POR_LAJE: usize = 256;
 
 impl Laje {
     /// A espessura está em 80 a 400 mm (limites incluídos). Vale na criação; a validação geral

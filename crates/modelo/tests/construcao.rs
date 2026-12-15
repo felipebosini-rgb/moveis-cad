@@ -645,6 +645,69 @@ fn remover_ambiente_em_cascata_solta_o_comodo() {
     assert_eq!(p.obter(id::<Comodo>(COMODO)).unwrap().ambiente, None);
 }
 
+/// Pilar, viga e laje citam o ambiente (`ambiente: Some`). Remover o ambiente solta a citação,
+/// como faz com o cômodo, em vez de recusar a remoção.
+#[test]
+fn remover_ambiente_em_cascata_solta_pilar_viga_e_laje() {
+    let mut p = exemplo();
+    let ((pilar_id, viga_id, laje_id), _) = p
+        .transacao("estruturais no ambiente", |tx| {
+            let pilar_id = tx.inserir(Pilar {
+                nome: "P1".to_owned(),
+                nivel: id(NIVEL),
+                ambiente: Some(id(COZINHA)),
+                material: None,
+                perfil: PerfilPilar::Retangular {
+                    centro: PontoPlanta::novo(1000.0, 1000.0),
+                    largura: 200.0,
+                    profundidade: 400.0,
+                    angulo_graus: 90.0,
+                },
+                altura: 2800.0,
+                elevacao_base: 0.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            let viga_id = tx.inserir(Viga {
+                nome: "V1".to_owned(),
+                nivel: id(NIVEL),
+                ambiente: Some(id(COZINHA)),
+                material: None,
+                inicio: PontoPlanta::novo(0.0, 1000.0),
+                fim: PontoPlanta::novo(4000.0, 1000.0),
+                largura: 200.0,
+                altura: 400.0,
+                elevacao_base: 2400.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            let laje_id = tx.inserir(Laje {
+                nome: "L1".to_owned(),
+                nivel: id(NIVEL),
+                ambiente: Some(id(COZINHA)),
+                material: None,
+                contorno: pts(&[(0.0, 0.0), (5000.0, 0.0), (5000.0, 4000.0), (0.0, 4000.0)]),
+                aberturas: Vec::new(),
+                elevacao_topo: 2800.0,
+                espessura: 120.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            Ok((pilar_id, viga_id, laje_id))
+        })
+        .expect("cria pilar, viga e laje no ambiente");
+
+    p.transacao("remover ambiente", |tx| {
+        tx.remover_ambiente_em_cascata(id(COZINHA))
+    })
+    .expect("remover o ambiente solta pilar, viga e laje, sem recusar");
+    p.validar().unwrap();
+    assert!(!p.ambientes().contem(id(COZINHA)));
+    assert_eq!(p.obter(pilar_id).unwrap().ambiente, None);
+    assert_eq!(p.obter(viga_id).unwrap().ambiente, None);
+    assert_eq!(p.obter(laje_id).unwrap().ambiente, None);
+}
+
 // ---- Desfazer e refazer -------------------------------------------------------------------
 
 #[test]
@@ -1141,5 +1204,533 @@ fn validacao_recusa_estruturais_invalidos() {
             }
         ),
         "{e}"
+    );
+}
+
+/// Uma laje de 20 m x 20 m com `n` vãos quadrados de 10 mm, em fila, sem se tocar.
+fn laje_com_vaos_quadrados(n: usize) -> Laje {
+    let vaos = (0..n)
+        .map(|i| {
+            let x = 100.0 + (i % 100) as f64 * 150.0;
+            let y = 100.0 + (i / 100) as f64 * 150.0;
+            pts(&[(x, y), (x + 10.0, y), (x + 10.0, y + 10.0), (x, y + 10.0)])
+        })
+        .collect();
+    Laje {
+        nome: "L".to_owned(),
+        nivel: id(NIVEL),
+        ambiente: None,
+        material: None,
+        contorno: pts(&[
+            (0.0, 0.0),
+            (20_000.0, 0.0),
+            (20_000.0, 20_000.0),
+            (0.0, 20_000.0),
+        ]),
+        aberturas: vaos,
+        elevacao_topo: 2800.0,
+        espessura: 120.0,
+        fase: Fase::Existente,
+        etiquetas: Vec::new(),
+    }
+}
+
+/// Um círculo de `n` pontos, centrado em (cx, cy), raio `r` (mm).
+fn circulo_em(n: usize, cx: f64, cy: f64, r: f64) -> Vec<PontoPlanta> {
+    (0..n)
+        .map(|k| {
+            let a = std::f64::consts::TAU * k as f64 / n as f64;
+            PontoPlanta::novo(cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect()
+}
+
+/// Teto de vãos por laje (igual a `MAX_ABERTURAS_POR_LAJE`, escrito aqui para o teste valer também
+/// no código anterior, sem a constante).
+const TETO_DE_VAOS: usize = 256;
+
+/// A validação compara todos os pares de vãos: a laje tem teto de `TETO_DE_VAOS` vãos
+/// (o teto passa; um a mais é recusado) e de `MAX_PONTOS_CONTORNO` pontos somados nos vãos.
+#[test]
+fn laje_com_vaos_demais_e_recusada_e_o_teto_passa() {
+    let mut p = exemplo();
+    p.transacao("no teto", |tx| {
+        tx.inserir(laje_com_vaos_quadrados(TETO_DE_VAOS));
+        Ok(())
+    })
+    .expect("no teto de vãos a laje passa");
+    p.validar().unwrap();
+
+    let mut p = exemplo();
+    let erro = p
+        .transacao("um vão a mais", |tx| {
+            tx.inserir(laje_com_vaos_quadrados(TETO_DE_VAOS + 1));
+            Ok(())
+        })
+        .expect_err("257 vãos devem ser recusados");
+    assert!(
+        matches!(&erro, Erro::ListaGrandeDemais { campo, maximo, .. }
+            if campo == "aberturas" && *maximo == TETO_DE_VAOS),
+        "{erro}"
+    );
+}
+
+#[test]
+fn laje_com_pontos_demais_nos_vaos_e_recusada() {
+    let mut p = exemplo();
+    let mut laje = laje_com_vaos_quadrados(0);
+    laje.aberturas = vec![
+        circulo_em(2600, 5_000.0, 5_000.0, 800.0),
+        circulo_em(2600, 15_000.0, 15_000.0, 800.0),
+    ];
+    let erro = p
+        .transacao("pontos demais", |tx| {
+            tx.inserir(laje);
+            Ok(())
+        })
+        .expect_err("5200 pontos somados nos vãos devem ser recusados");
+    assert!(
+        matches!(&erro, Erro::ContornoComPontosDemais { campo, quantidade, .. }
+            if campo == "aberturas" && *quantidade == 5200),
+        "{erro}"
+    );
+}
+
+/// Um vão quadrado de 10 mm da fila da laje de `laje_com_vaos_quadrados` (o `i`-ésimo).
+fn vao_da_fila(i: usize) -> Vec<PontoPlanta> {
+    let x = 100.0 + (i % 100) as f64 * 150.0;
+    let y = 100.0 + (i / 100) as f64 * 150.0;
+    pts(&[(x, y), (x + 10.0, y), (x + 10.0, y + 10.0), (x, y + 10.0)])
+}
+
+/// Põe os vãos da laje (o objeto com `elevacao_topo` e `contorno`; sem vãos, o JSON omite
+/// `aberturas`) no JSON do projeto.
+fn trocar_aberturas_da_laje(v: &mut serde_json::Value, vaos: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Object(m) => {
+            if m.contains_key("elevacao_topo") && m.contains_key("contorno") {
+                m.insert("aberturas".into(), vaos.clone());
+                return true;
+            }
+            m.values_mut().any(|x| trocar_aberturas_da_laje(x, vaos))
+        }
+        serde_json::Value::Array(a) => a.iter_mut().any(|x| trocar_aberturas_da_laje(x, vaos)),
+        _ => false,
+    }
+}
+
+/// O JSON de um projeto com uma laje (sem vãos) cujos vãos são os dados. Os vãos entram direto no
+/// JSON, como num arquivo gravado antes do teto: a transação não deixa montar esse caso.
+fn json_com_vaos_na_laje(vaos: &[Vec<PontoPlanta>]) -> serde_json::Value {
+    let mut p = exemplo();
+    p.transacao("laje", |tx| {
+        tx.inserir(laje_com_vaos_quadrados(0));
+        Ok(())
+    })
+    .expect("laje sem vãos");
+    let mut v = serde_json::to_value(&p).expect("serializa");
+    let novos = serde_json::to_value(vaos).expect("serializa os vãos");
+    assert!(
+        trocar_aberturas_da_laje(&mut v, &novos),
+        "a laje não está no JSON"
+    );
+    v
+}
+
+/// Abre o JSON, confere e regrava: a regravação reabre igual.
+fn abre_confere_e_regrava(v: serde_json::Value) {
+    let p: Projeto = serde_json::from_value(v).expect("o arquivo abre");
+    p.validar().expect("o projeto aberto valida");
+    let texto = serde_json::to_string(&p).expect("regrava");
+    let de_novo: Projeto = serde_json::from_str(&texto).expect("o arquivo regravado reabre");
+    assert_eq!(serde_json::to_string(&de_novo).expect("serializa"), texto);
+}
+
+/// R1 (M6): o teto de 256 vãos é da criação e edição do usuário, não de abrir arquivo. Um arquivo
+/// com 257 vãos (ou o diário de recuperação com ele) abre, confere e regrava.
+#[test]
+fn arquivo_com_vaos_demais_abre_confere_e_regrava() {
+    let vaos: Vec<_> = (0..TETO_DE_VAOS + 1).map(vao_da_fila).collect();
+    abre_confere_e_regrava(json_com_vaos_na_laje(&vaos));
+}
+
+/// R1 (M6): dois vãos de 2600 pontos (cada um abaixo de `MAX_PONTOS_CONTORNO`, 5200 somados) abrem.
+#[test]
+fn arquivo_com_pontos_demais_nos_vaos_abre_confere_e_regrava() {
+    let vaos = vec![
+        circulo_em(2600, 5_000.0, 5_000.0, 800.0),
+        circulo_em(2600, 15_000.0, 15_000.0, 800.0),
+    ];
+    abre_confere_e_regrava(json_com_vaos_na_laje(&vaos));
+}
+
+/// A sobreposição de vãos continua recusada com muitos vãos (o pré-filtro por caixa envolvente não
+/// pode deixar passar um par que se cruza): o vão 200 cruza o vão 150 e é o único par.
+#[test]
+fn vao_que_cruza_outro_entre_muitos_e_recusado() {
+    let mut vaos: Vec<_> = (0..200).map(vao_da_fila).collect();
+    vaos.push(pts(&[
+        (7605.0, 255.0),
+        (7615.0, 255.0),
+        (7615.0, 265.0),
+        (7605.0, 265.0),
+    ]));
+    let mut p = exemplo();
+    let erro = p
+        .transacao("vão que cruza", |tx| {
+            let mut laje = laje_com_vaos_quadrados(0);
+            laje.aberturas = vaos;
+            tx.inserir(laje);
+            Ok(())
+        })
+        .expect_err("o vão que cruza outro deve ser recusado");
+    assert!(
+        matches!(
+            erro,
+            Erro::AberturasDaLajeSeSobrepoem {
+                primeira: 150,
+                segunda: 200,
+                ..
+            }
+        ),
+        "{erro}"
+    );
+}
+
+/// Parede de teste: o eixo de `a` até `b`, a espessura e o lado de referência.
+type ParedeDeTeste = ((f64, f64), (f64, f64), f64, LadoReferencia);
+
+/// Um cômodo com as paredes dadas (eixo de `a` até `b`, espessura e lado de referência), no nível
+/// `Térreo`. Devolve o projeto e o ambiente.
+fn sala_com_paredes(paredes: &[ParedeDeTeste]) -> (Projeto, Id<Ambiente>) {
+    let mut p = Projeto::novo("comodo");
+    let (ambiente, _) = p
+        .transacao("cômodo", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "Térreo".to_owned(),
+                elevacao: 0.0,
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: Vec::new(),
+            });
+            let ambiente = tx.inserir(Ambiente {
+                nome: "Sala".to_owned(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: Some(nivel),
+                etiquetas: Vec::new(),
+                codigo: 0,
+            });
+            for &(a, b, espessura, lado) in paredes {
+                tx.inserir(Parede {
+                    ambiente,
+                    nivel: None,
+                    inicio: PontoPlanta::novo(a.0, a.1),
+                    fim: PontoPlanta::novo(b.0, b.1),
+                    espessura,
+                    altura: 2700.0,
+                    lado_referencia: lado,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                });
+            }
+            Ok(ambiente)
+        })
+        .expect("criar o cômodo");
+    (p, ambiente)
+}
+
+/// Um cômodo de 4 x 3 m com paredes de 150 mm e o `lado` dado. As paredes seguem o contorno
+/// anti-horário (o cômodo à esquerda de cada uma), ou o sentido horário se `horario`.
+fn comodo_com_paredes(lado: LadoReferencia, horario: bool) -> (Projeto, Id<Ambiente>) {
+    let eixos = [
+        ((0.0, 0.0), (4000.0, 0.0)),
+        ((4000.0, 0.0), (4000.0, 3000.0)),
+        ((4000.0, 3000.0), (0.0, 3000.0)),
+        ((0.0, 3000.0), (0.0, 0.0)),
+    ];
+    let paredes: Vec<_> = eixos
+        .iter()
+        .map(|&(a, b)| {
+            if horario {
+                (b, a, 150.0, lado)
+            } else {
+                (a, b, 150.0, lado)
+            }
+        })
+        .collect();
+    sala_com_paredes(&paredes)
+}
+
+/// Área do único contorno do cômodo, em mm².
+fn area_do_comodo(p: &Projeto, ambiente: Id<Ambiente>) -> f64 {
+    let contornos = p.detectar_contornos_de_ambiente(ambiente);
+    assert_eq!(contornos.len(), 1, "{contornos:?}");
+    area_poligono(&contornos[0])
+}
+
+/// O contorno do cômodo sai da face interna das paredes. Com `Esquerdo` e as paredes no sentido
+/// anti-horário, o eixo já é a face interna (o cômodo é o retângulo do eixo, 12 m²). Antes o recuo
+/// era sempre meia espessura, e o teste gravava 10,9725 m² para esse caso: o erro estava no ouro.
+#[test]
+fn contorno_do_comodo_sai_da_face_interna_das_paredes() {
+    let (p, ambiente) = comodo_com_paredes(LadoReferencia::Esquerdo, false);
+    let area = area_do_comodo(&p, ambiente);
+    assert!(
+        (area - 12_000_000.0).abs() < 1.0,
+        "Esquerdo: área {area} (o eixo é a face interna: 12 m²)"
+    );
+}
+
+/// R3 (I6b): o recuo da face interna respeita o `lado_referencia`. `Centro` tira meia espessura de
+/// cada lado (3850 x 2850 mm = 10,9725 m²); `Direito` tira a espessura inteira (3700 x 2700 mm =
+/// 9,99 m²); `Esquerdo` não tira nada (12 m²).
+#[test]
+fn face_interna_respeita_lado_referencia() {
+    let casos = [
+        (LadoReferencia::Centro, 10_972_500.0),
+        (LadoReferencia::Esquerdo, 12_000_000.0),
+        (LadoReferencia::Direito, 9_990_000.0),
+    ];
+    for (lado, esperado) in casos {
+        let (p, ambiente) = comodo_com_paredes(lado, false);
+        let area = area_do_comodo(&p, ambiente);
+        assert!(
+            (area - esperado).abs() < 1.0,
+            "{lado:?}: área {area}, esperado {esperado}"
+        );
+    }
+}
+
+/// R3: o sentido em que a parede foi desenhada não muda a face do lado de referência. Com as paredes
+/// no sentido horário (o cômodo à direita de cada uma), o `Esquerdo` fica do lado de fora do cômodo:
+/// tira a espessura inteira (9,99 m²), e o `Direito` não tira nada (12 m²).
+#[test]
+fn sentido_da_parede_nao_muda_a_face_do_lado_de_referencia() {
+    let (p, ambiente) = comodo_com_paredes(LadoReferencia::Esquerdo, true);
+    let area = area_do_comodo(&p, ambiente);
+    assert!(
+        (area - 9_990_000.0).abs() < 1.0,
+        "Esquerdo horário: área {area}"
+    );
+    let (p, ambiente) = comodo_com_paredes(LadoReferencia::Direito, true);
+    let area = area_do_comodo(&p, ambiente);
+    assert!(
+        (area - 12_000_000.0).abs() < 1.0,
+        "Direito horário: área {area}"
+    );
+}
+
+/// R3 (I6b): paredes colineares de espessuras diferentes (150 e 250 mm, `Centro`) são uma aresta só no
+/// contorno. A face de baixo tem um degrau onde a parede muda (y = 75 até x = 2000, depois y = 125),
+/// então a área é 3850 x 2850 menos 1925 x 50 = 10,87625 m². Com um recuo só para a aresta inteira,
+/// dava 10,78 m² (a espessura do primeiro trecho nos dois).
+#[test]
+fn trechos_colineares_de_espessuras_diferentes_tem_degrau_na_face() {
+    let (p, ambiente) = sala_com_paredes(&[
+        ((0.0, 0.0), (2000.0, 0.0), 150.0, LadoReferencia::Centro),
+        ((2000.0, 0.0), (4000.0, 0.0), 250.0, LadoReferencia::Centro),
+        (
+            (4000.0, 0.0),
+            (4000.0, 3000.0),
+            150.0,
+            LadoReferencia::Centro,
+        ),
+        (
+            (4000.0, 3000.0),
+            (0.0, 3000.0),
+            150.0,
+            LadoReferencia::Centro,
+        ),
+        ((0.0, 3000.0), (0.0, 0.0), 150.0, LadoReferencia::Centro),
+    ]);
+    let area = area_do_comodo(&p, ambiente);
+    assert!((area - 10_876_250.0).abs() < 1.0, "área {area}");
+}
+
+/// R3: espessuras diferentes nos quatro lados (100, 150, 200 e 250 mm, `Centro`): cada face recuada na
+/// sua espessura, 3800 x 2850 mm = 10,83 m².
+#[test]
+fn espessuras_diferentes_nos_cantos_recuam_cada_face() {
+    let (p, ambiente) = sala_com_paredes(&[
+        ((0.0, 0.0), (4000.0, 0.0), 100.0, LadoReferencia::Centro),
+        (
+            (4000.0, 0.0),
+            (4000.0, 3000.0),
+            150.0,
+            LadoReferencia::Centro,
+        ),
+        (
+            (4000.0, 3000.0),
+            (0.0, 3000.0),
+            200.0,
+            LadoReferencia::Centro,
+        ),
+        ((0.0, 3000.0), (0.0, 0.0), 250.0, LadoReferencia::Centro),
+    ]);
+    let area = area_do_comodo(&p, ambiente);
+    assert!((area - 10_830_000.0).abs() < 1.0, "área {area}");
+}
+
+/// Uma parede do outro pavimento, cruzando o cômodo do térreo, não o divide: o cômodo continua um só,
+/// do tamanho do retângulo (o cômodo é do nível dele, e a parede do superior não entra na conta).
+#[test]
+fn parede_de_outro_nivel_nao_divide_o_comodo() {
+    let mut p = Projeto::novo("comodo");
+    let ((ambiente, _superior), _) = p
+        .transacao("cômodo e parede do superior", |tx| {
+            let terreo = tx.inserir(Nivel {
+                nome: "Térreo".to_owned(),
+                elevacao: 0.0,
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: Vec::new(),
+            });
+            let superior = tx.inserir(Nivel {
+                nome: "Superior".to_owned(),
+                elevacao: 2700.0,
+                pe_direito: 2700.0,
+                ordem: 1,
+                etiquetas: Vec::new(),
+            });
+            let ambiente = tx.inserir(Ambiente {
+                nome: "Sala".to_owned(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: Some(terreo),
+                etiquetas: Vec::new(),
+                codigo: 0,
+            });
+            let lados = [
+                ((0.0, 0.0), (4000.0, 0.0), None),
+                ((4000.0, 0.0), (4000.0, 3000.0), None),
+                ((4000.0, 3000.0), (0.0, 3000.0), None),
+                ((0.0, 3000.0), (0.0, 0.0), None),
+                ((2000.0, 0.0), (2000.0, 3000.0), Some(superior)),
+            ];
+            for (a, b, nivel_da_parede) in lados {
+                tx.inserir(Parede {
+                    ambiente,
+                    nivel: nivel_da_parede,
+                    inicio: PontoPlanta::novo(a.0, a.1),
+                    fim: PontoPlanta::novo(b.0, b.1),
+                    espessura: 150.0,
+                    altura: 2700.0,
+                    lado_referencia: LadoReferencia::Esquerdo,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                });
+            }
+            Ok((ambiente, superior))
+        })
+        .expect("criar o cômodo e a parede do superior");
+    let contornos = p.detectar_contornos_de_ambiente(ambiente);
+    assert_eq!(
+        contornos.len(),
+        1,
+        "a parede do superior dividiu o cômodo: {contornos:?}"
+    );
+}
+
+/// S8 (revisão 2 do PR 135): uma laje antiga com 300 vãos (gravada antes do teto) abre, e tirar um vão
+/// (300 -> 299) é permitido: a regra só recusa a transação que aumenta a conta acima do teto.
+#[test]
+fn tirar_vao_de_laje_antiga_acima_do_teto_e_permitido() {
+    let mut p = exemplo();
+    let (laje, _) = p
+        .transacao(
+            "laje vazia",
+            |tx| Ok(tx.inserir(laje_com_vaos_quadrados(0))),
+        )
+        .expect("laje sem vãos");
+    // Um arquivo gravado antes do teto: os 300 vãos entram direto no JSON.
+    let mut json = serde_json::to_value(&p).expect("json");
+    let vaos: Vec<Vec<PontoPlanta>> = (0..TETO_DE_VAOS + 44).map(vao_da_fila).collect();
+    json["lajes"][laje.uuid().to_string()]["aberturas"] =
+        serde_json::to_value(&vaos).expect("vãos");
+    let mut p: Projeto = serde_json::from_value(json).expect("o arquivo antigo abre");
+    assert_eq!(p.obter(laje).unwrap().aberturas.len(), TETO_DE_VAOS + 44);
+
+    p.transacao("tirar um vão", |tx| {
+        tx.alterar(laje, |l| {
+            l.aberturas.pop();
+        })
+        .map(drop)
+    })
+    .expect("tirar um vão da laje antiga é permitido");
+    assert_eq!(p.obter(laje).unwrap().aberturas.len(), TETO_DE_VAOS + 43);
+
+    let erro = p
+        .transacao("acrescentar um vão", |tx| {
+            tx.alterar(laje, |l| l.aberturas.push(vao_da_fila(999)))
+                .map(drop)
+        })
+        .expect_err("acrescentar vão acima do teto continua recusado");
+    assert!(
+        matches!(&erro, Erro::ListaGrandeDemais { campo, .. } if campo == "aberturas"),
+        "{erro}"
+    );
+}
+
+/// Uma faixa inclinada de `n` pontos por lado, de `a` até `b` (a outra borda 40 mm acima, em y).
+fn faixa_inclinada(n: usize, a: (f64, f64), b: (f64, f64)) -> Vec<PontoPlanta> {
+    let ponto =
+        |t: f64, dy: f64| PontoPlanta::novo(a.0 + (b.0 - a.0) * t, a.1 + dy + (b.1 - a.1) * t);
+    let ida = (0..n).map(|i| ponto(i as f64 / n as f64, 0.0));
+    let volta = (0..n).map(|i| ponto(1.0 - i as f64 / n as f64, 40.0));
+    ida.chain(volta).collect()
+}
+
+/// Uma laje antiga (gravada sem a validação de vãos) com os vãos dados, aberta pelo leitor de arquivo.
+fn abrir_laje_com_vaos(vaos: &[Vec<PontoPlanta>]) -> Result<Projeto, serde_json::Error> {
+    let mut p = exemplo();
+    let (laje, _) = p
+        .transacao(
+            "laje vazia",
+            |tx| Ok(tx.inserir(laje_com_vaos_quadrados(0))),
+        )
+        .expect("laje sem vãos");
+    let mut json = serde_json::to_value(&p).expect("json");
+    json["lajes"][laje.uuid().to_string()]["aberturas"] = serde_json::to_value(vaos).expect("vãos");
+    serde_json::from_value(json)
+}
+
+/// S9 (revisão 2 do PR 135): 40 vãos inclinados de 1000 pontos, sem contato, abrem em tempo razoável. As
+/// caixas deles se cruzam, então o pré-filtro por caixa não cortava nada; a comparação era P² por par.
+#[test]
+fn vaos_inclinados_sem_contato_abrem_em_tempo_razoavel() {
+    let vaos: Vec<Vec<PontoPlanta>> = (0..40)
+        .map(|k| {
+            let y0 = 500.0 + 100.0 * k as f64;
+            faixa_inclinada(500, (500.0, y0), (19_500.0, y0 + 5_000.0))
+        })
+        .collect();
+    let inicio = std::time::Instant::now();
+    let r = abrir_laje_com_vaos(&vaos);
+    let tempo = inicio.elapsed();
+    assert!(
+        r.is_ok(),
+        "vãos sem contato recusados ao abrir: {}",
+        r.err().unwrap()
+    );
+    assert!(
+        tempo < std::time::Duration::from_secs(5),
+        "abrir 40 vãos de 1000 pontos levou {tempo:?}"
+    );
+}
+
+/// Guarda do S9: dois vãos inclinados que se cruzam no meio (longe dos cantos das caixas) continuam
+/// recusados ao abrir.
+#[test]
+fn vaos_inclinados_que_se_cruzam_continuam_recusados_ao_abrir() {
+    let a = faixa_inclinada(500, (500.0, 500.0), (19_500.0, 5_500.0));
+    let b = faixa_inclinada(500, (500.0, 5_500.0), (19_500.0, 500.0));
+    assert!(
+        abrir_laje_com_vaos(&[a, b]).is_err(),
+        "vãos que se cruzam abriram"
     );
 }

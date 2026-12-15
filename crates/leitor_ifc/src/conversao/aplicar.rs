@@ -17,19 +17,80 @@
 use std::collections::HashMap;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha, Parede,
-    Pilar, Piso, Recurso, Tx, Viga,
+    Abertura, Ambiente, Comodo, Etiqueta, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha,
+    Parede, Pilar, Piso, Recurso, TipoMaterial, Tx, Viga, VistaProjeto,
 };
 
 use super::reimportacao::{
-    preservar_abertura, preservar_ambiente, preservar_comodo, preservar_forro, preservar_laje,
-    preservar_malha, preservar_nivel, preservar_parede, preservar_pilar, preservar_piso,
-    preservar_viga,
+    NiveisDepois, agregador_no_projeto, nativo_no_projeto, preservar_abertura, preservar_ambiente,
+    preservar_comodo, preservar_forro, preservar_laje, preservar_malha, preservar_nivel,
+    preservar_nivel_da_parede, preservar_parede, preservar_pilar, preservar_piso, preservar_viga,
 };
 use super::tipos::{AvisoIfc, Conversao, ErroAplicacao, ResumoAplicacao};
 
 /// O registrador de .glb que `Conversao::aplicar` recebe: (bytes, nome do arquivo) -> `Recurso`.
 pub type Registrador<'a, E> = dyn FnMut(&[u8], &str) -> Result<Recurso, E> + 'a;
+
+/// Um objeto de malha de referência com o mesmo Id (GlobalId) de um pilar, viga ou laje é o mesmo
+/// elemento, agora nativo (a versão anterior do leitor o trazia como malha, com esse Id). A malha
+/// sai e o nativo entra no lugar, com o aviso IR025: não sobram duas cópias no 3D nem na exportação.
+/// Devolve a malha que saiu, para o nativo herdar o que a pessoa deu a ela (ver `herdar_da_malha`).
+/// O .glb dela sai junto, se nenhuma outra malha o cita: senão ficaria sem dono até a Faxina.
+fn trocar_malha_por_nativo<T: Objeto>(
+    tx: &mut Tx<'_>,
+    id: Id<T>,
+    resumo: &mut ResumoAplicacao,
+) -> Result<Option<ObjetoMalha>, modelo::Erro> {
+    let malha_id = Id::<ObjetoMalha>::de_uuid(id.uuid());
+    let Some(malha) = tx.obter(malha_id).cloned() else {
+        return Ok(None);
+    };
+    tx.remover(malha_id)?;
+    if !recurso_em_uso(tx.projeto(), malha.recurso) {
+        tx.remover(malha.recurso)?;
+    }
+    resumo.avisos.push(AvisoIfc {
+        codigo: "IR025",
+        global_id: None,
+        nome: Some(malha.nome.clone()),
+        texto: "objeto de malha de referência com o mesmo GlobalId: saiu, e o objeto nativo entrou no lugar".into(),
+    });
+    Ok(Some(malha))
+}
+
+/// Um recurso segue em uso se um material (cor ou mapa) ou um objeto de malha o cita: como `recurso` ou
+/// `recurso_original`, em malha ativa ou em quarentena. É o critério de `remover_recursos_sem_uso` do
+/// editor (`sessao/aparencia.rs`). Sem ele, a troca tirava o .glb que a quarentena ou a Faxina ainda
+/// usam, e a reimportação inteira era recusada.
+fn recurso_em_uso(projeto: VistaProjeto<'_>, recurso: Id<Recurso>) -> bool {
+    let em_material = projeto.materiais().iter().any(|(_, m)| {
+        m.textura == Some(recurso)
+            || m.aparencia
+                .as_ref()
+                .and_then(|a| a.mapas.as_ref())
+                .is_some_and(|mapas| {
+                    mapas.relevo == Some(recurso) || mapas.rugosidade == Some(recurso)
+                })
+    });
+    em_material
+        || projeto
+            .malhas()
+            .iter()
+            .any(|(_, m)| m.recurso == recurso || m.recurso_original == Some(recurso))
+}
+
+/// O nativo que toma o lugar de uma malha herda o que a pessoa deu a ela: nome, etiquetas e ambiente
+/// (o mesmo que `preservar_pilar` faz quando o nativo já existe no projeto).
+fn herdar_da_malha(
+    malha: &ObjetoMalha,
+    nome: &mut String,
+    etiquetas: &mut Vec<Id<Etiqueta>>,
+    ambiente: &mut Option<Id<Ambiente>>,
+) {
+    *nome = malha.nome.clone();
+    *etiquetas = malha.etiquetas.clone();
+    *ambiente = Some(malha.ambiente);
+}
 
 /// Quem remapeou: o Id novo de cada objeto do arquivo, por tipo.
 #[derive(Default)]
@@ -124,6 +185,8 @@ impl Conversao {
     ) -> Result<ResumoAplicacao, ErroAplicacao<E>> {
         let mut resumo = ResumoAplicacao::default();
         let mut mapas = Mapas::default();
+        // Antes de qualquer inserção: a mesma conta que a prévia faz sobre o projeto de antes.
+        let depois = NiveisDepois::calcular(self, tx.projeto());
 
         for (id, nivel) in &self.niveis {
             let novo = escolher(tx, reimportar, *id, Some(&nivel.nome), &mut resumo);
@@ -141,6 +204,20 @@ impl Conversao {
 
         for (id, ambiente) in &self.ambientes {
             let novo = escolher(tx, reimportar, *id, Some(&ambiente.nome), &mut resumo);
+            if reimportar
+                && let Some(atual) = tx.obter(novo)
+                && atual.pe_direito != ambiente.pe_direito
+            {
+                resumo.avisos.push(AvisoIfc {
+                    codigo: "IR026",
+                    global_id: None,
+                    nome: Some(ambiente.nome.clone()),
+                    texto: format!(
+                        "pé-direito do arquivo ({} mm) difere do projeto ({} mm): mantido o do projeto",
+                        ambiente.pe_direito, atual.pe_direito
+                    ),
+                });
+            }
             let mut a = ambiente.clone();
             a.nivel = a.nivel.map(|n| mapas.niveis.get(&n).copied().unwrap_or(n));
             gravar(tx, novo, a, reimportar, preservar_ambiente, &mut resumo)?;
@@ -176,6 +253,7 @@ impl Conversao {
                 reimportar,
                 |nova, atual| {
                     preservar_parede(nova, atual);
+                    preservar_nivel_da_parede(nova, atual, depois.efetivo(atual.ambiente));
                     if self.paredes_sem_fase.contains(id) {
                         nova.fase = atual.fase;
                     }
@@ -211,11 +289,16 @@ impl Conversao {
                 mapas.materiais.insert(*id, *id);
                 continue;
             }
+            // Casa só com material do mesmo tipo (`Outro`, o do piso e do forro): um material de chapa ou
+            // fita do projeto com o mesmo nome não é o do arquivo.
             let existente = tx
                 .projeto()
                 .materiais()
                 .iter()
-                .find(|(_, outro)| outro.nome.eq_ignore_ascii_case(&mat.nome))
+                .find(|(_, outro)| {
+                    matches!(outro.tipo, TipoMaterial::Outro)
+                        && outro.nome.eq_ignore_ascii_case(&mat.nome)
+                })
                 .map(|(m_id, _)| m_id);
             let destino = match existente {
                 Some(m_id) => m_id,
@@ -276,11 +359,15 @@ impl Conversao {
 
         for (id, pilar) in &self.pilares {
             let novo = escolher(tx, reimportar, *id, Some(&pilar.nome), &mut resumo);
+            let troca = trocar_malha_por_nativo(tx, novo, &mut resumo)?;
             let mut pl: Pilar = pilar.clone();
             pl.nivel = mapas.niveis.get(&pl.nivel).copied().unwrap_or(pl.nivel);
             pl.ambiente = pl
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
+            if let Some(malha) = &troca {
+                herdar_da_malha(malha, &mut pl.nome, &mut pl.etiquetas, &mut pl.ambiente);
+            }
             gravar(
                 tx,
                 novo,
@@ -299,11 +386,15 @@ impl Conversao {
 
         for (id, viga) in &self.vigas {
             let novo = escolher(tx, reimportar, *id, Some(&viga.nome), &mut resumo);
+            let troca = trocar_malha_por_nativo(tx, novo, &mut resumo)?;
             let mut v: Viga = viga.clone();
             v.nivel = mapas.niveis.get(&v.nivel).copied().unwrap_or(v.nivel);
             v.ambiente = v
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
+            if let Some(malha) = &troca {
+                herdar_da_malha(malha, &mut v.nome, &mut v.etiquetas, &mut v.ambiente);
+            }
             gravar(
                 tx,
                 novo,
@@ -322,11 +413,15 @@ impl Conversao {
 
         for (id, laje) in &self.lajes {
             let novo = escolher(tx, reimportar, *id, Some(&laje.nome), &mut resumo);
+            let troca = trocar_malha_por_nativo(tx, novo, &mut resumo)?;
             let mut l: Laje = laje.clone();
             l.nivel = mapas.niveis.get(&l.nivel).copied().unwrap_or(l.nivel);
             l.ambiente = l
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
+            if let Some(malha) = &troca {
+                herdar_da_malha(malha, &mut l.nome, &mut l.etiquetas, &mut l.ambiente);
+            }
             gravar(
                 tx,
                 novo,
@@ -349,6 +444,33 @@ impl Conversao {
         // a segunda aplicação no mesmo projeto não repete o recurso (`RecursoRepetido`).
         let mut recursos: HashMap<*const u8, Id<Recurso>> = HashMap::new();
         for r in &self.referencias {
+            // R2: a laje de uma cobertura ou escada que o projeto já tem não entra de novo (a ida e volta
+            // do Axiordos); o objeto nativo é o que vale.
+            if r.agregador_nativo
+                .is_some_and(|a| agregador_no_projeto(tx.projeto(), a))
+            {
+                resumo.avisos.push(AvisoIfc {
+                    codigo: "IR027",
+                    global_id: Some(r.global_id.clone()),
+                    nome: Some(r.nome.clone()),
+                    texto: "laje de cobertura ou de patamar: a cobertura ou a escada de que ela é parte já está no projeto; a malha não entra de novo".into(),
+                });
+                continue;
+            }
+            // R5: o elemento é nativo no projeto (importação anterior). A malha com o mesmo Id seria uma
+            // segunda cópia dele; fica o nativo, e a prévia conta isso como conflito.
+            if reimportar && nativo_no_projeto(tx.projeto(), r.id.uuid()) {
+                resumo.avisos.push(AvisoIfc {
+                    codigo: "IR028",
+                    global_id: Some(r.global_id.clone()),
+                    nome: Some(r.nome.clone()),
+                    texto: format!(
+                        "o arquivo traz '{}' como malha de referência, mas o projeto o tem como nativo: a geometria do arquivo foi descartada (não aplicada). O objeto do projeto pode estar desatualizado; para trazer a versão do arquivo, apague o objeto e reimporte",
+                        r.nome
+                    ),
+                });
+                continue;
+            }
             let chave = r.glb.as_ptr();
             let recurso = match recursos.get(&chave) {
                 Some(id) => *id,

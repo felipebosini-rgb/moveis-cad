@@ -114,3 +114,67 @@ fn s1_ifc_de_cobertura_convexa_continua_com_uma_placa_por_agua() {
     let placas = texto.lines().filter(|l| l.contains(",.ROOF.)")).count();
     assert_eq!(placas, 4);
 }
+
+/// S1 (revisão 2 do PR 135): a lista `RelatedObjects` do `IfcRelAggregates` da cobertura vai entre
+/// parênteses, como manda o STEP (o leitor, e qualquer leitor externo, lê a 6ª posição como lista).
+/// Antes saía `...,#43,#56,#71)`: 7 atributos, e só a 1ª água era lida como filha da cobertura.
+#[test]
+fn cobertura_de_duas_aguas_grava_os_filhos_do_aggregates_entre_parenteses() {
+    let mut p = Projeto::novo("S1 ifc duas águas");
+    p.transacao("nível e cobertura de duas águas", |tx| {
+        let nivel = tx.inserir(Nivel {
+            nome: "Superior".into(),
+            elevacao: 3000.0,
+            pe_direito: 2800.0,
+            ordem: 1,
+            etiquetas: vec![],
+        });
+        tx.inserir(Cobertura {
+            nivel,
+            contorno: pts(&[
+                (0.0, 0.0),
+                (6_000.0, 0.0),
+                (6_000.0, 4_000.0),
+                (0.0, 4_000.0),
+            ]),
+            aguas: vec![
+                Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: Some(30.0),
+                },
+                Agua {
+                    aresta_baixa: (2, 3),
+                    caimento: Some(30.0),
+                },
+            ],
+            beiral: 500.0,
+            platibanda: None,
+            material: None,
+            acabamento: "Telha".into(),
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        });
+        Ok(())
+    })
+    .expect("projeto");
+    let (_, texto) = texto_do_ifc(&p);
+    let roof = texto
+        .lines()
+        .find(|l| l.contains("IFCROOF("))
+        .and_then(|l| l.split('=').next())
+        .expect("IfcRoof no arquivo")
+        .to_owned();
+    let relacao = texto
+        .lines()
+        .find(|l| l.contains("IFCRELAGGREGATES(") && l.contains(&format!("$,$,{roof},")))
+        .expect("IfcRelAggregates da cobertura");
+    let filhos = relacao.split(&format!("$,$,{roof},")).nth(1).unwrap();
+    assert!(
+        filhos.starts_with('('),
+        "a lista de filhos do IfcRelAggregates não está entre parênteses: {relacao}"
+    );
+    assert!(
+        filhos.trim_end_matches(';').ends_with(')'),
+        "a lista de filhos não fecha: {relacao}"
+    );
+}

@@ -7,7 +7,7 @@ mod comum;
 
 use comum::{aplicar_e_validar, exportar_exemplo, opcoes};
 use leitor_ifc::{Conversao, OpcoesConversao, TipoObjeto, converter_bytes};
-use modelo::{Ambiente, Fase, Id, Parede, Projeto};
+use modelo::{Ambiente, Fase, Id, Medida, Parede, Projeto, TipoMaterial};
 
 /// Converte o IFC do exportador (perfil `indice`) e devolve a conversão com o projeto de origem.
 fn converter_exemplo(indice: usize) -> (Conversao, Projeto) {
@@ -493,11 +493,33 @@ fn reimportacao_atualiza_pe_direito_do_ambiente_quando_pavimento_muda() {
     )
     .expect("converter IFC atualizado");
 
+    // Contrato (M8): o pé-direito do ambiente é do projeto (pode ter sido editado). O do pavimento
+    // segue o arquivo; o do ambiente não muda, e a aplicação avisa (IR026).
     let comparacao = atualizado.comparar(&projeto);
     assert_eq!(comparacao.mudam.get(&TipoObjeto::Nivel), Some(&1));
-    assert_eq!(comparacao.mudam.get(&TipoObjeto::Ambiente), Some(&2));
+    assert_eq!(comparacao.mudam.get(&TipoObjeto::Ambiente), None);
 
-    reimportar(&mut projeto, &atualizado);
+    let resumo = projeto
+        .transacao("reimportar", |tx| {
+            atualizado
+                .aplicar_reimportacao(tx, &mut |bytes, nome| {
+                    comum::registrar_em_memoria(bytes, nome)
+                })
+                .map_err(|e| match e {
+                    leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                    leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+                })
+        })
+        .expect("reimportar")
+        .0;
+    projeto
+        .validar()
+        .expect("o projeto reimportado passa na validação");
+    assert!(
+        resumo.avisos.iter().any(|a| a.codigo == "IR026"),
+        "{:?}",
+        resumo.avisos
+    );
     let id_nivel = inicial.niveis[0].0;
     assert_eq!(
         projeto.niveis().obter(id_nivel).map(|n| n.pe_direito),
@@ -506,7 +528,7 @@ fn reimportacao_atualiza_pe_direito_do_ambiente_quando_pavimento_muda() {
     for (id, _) in &inicial.ambientes {
         assert_eq!(
             projeto.ambientes().obter(*id).map(|a| a.pe_direito),
-            Some(3200.0)
+            Some(2700.0)
         );
     }
     assert_eq!(
@@ -515,5 +537,150 @@ fn reimportacao_atualiza_pe_direito_do_ambiente_quando_pavimento_muda() {
             .obter(id_ambiente_sala)
             .map(|a| a.nome.as_str()),
         Some("Sala Editada")
+    );
+}
+
+/// A reimportação parcial (só alguns níveis) não traz material que só os pisos e forros dos níveis
+/// deixados de fora usavam.
+#[test]
+fn recorte_por_nivel_nao_traz_material_que_so_outro_nivel_usava() {
+    let (c, _) = converter_exemplo(0);
+    assert!(
+        !c.materiais.is_empty(),
+        "o exemplo tem materiais de piso ou forro"
+    );
+    let mut algum_recorte_perdeu_material = false;
+    for (nivel, _) in &c.niveis {
+        let recorte = c.so_niveis(&[*nivel]);
+        for (material, _) in &recorte.materiais {
+            let usado = recorte
+                .pisos
+                .iter()
+                .any(|(_, p)| p.material == Some(*material))
+                || recorte
+                    .forros
+                    .iter()
+                    .any(|(_, f)| f.material == Some(*material));
+            assert!(usado, "material {material} sem piso ou forro no recorte");
+        }
+        if recorte.materiais.len() < c.materiais.len() {
+            algum_recorte_perdeu_material = true;
+        }
+    }
+    assert!(
+        algum_recorte_perdeu_material,
+        "algum recorte deveria deixar de fora o material de outro nível"
+    );
+}
+
+/// Um material do projeto com o mesmo nome que o do arquivo, mas de outro tipo (fita), não é o
+/// do arquivo: o piso importado ganha o material de tipo `Outro`, não o da fita.
+#[test]
+fn material_do_arquivo_nao_casa_com_material_de_outro_tipo_no_projeto() {
+    let (c, _) = converter_exemplo(0);
+    let (material_id, material) = c.materiais[0].clone();
+    let piso_id = c
+        .pisos
+        .iter()
+        .find(|(_, p)| p.material == Some(material_id))
+        .map(|(id, _)| *id)
+        .expect("um piso usa o material");
+
+    let mut projeto = Projeto::novo("teste");
+    let mut do_projeto = material.clone();
+    do_projeto.tipo = TipoMaterial::Fita {
+        largura: Medida::de_mm(20.0).expect("medida"),
+        espessura: Medida::de_mm(1.0).expect("medida"),
+        combina_com: None,
+    };
+    let do_projeto_id = projeto
+        .transacao("material do projeto", |tx| Ok(tx.inserir(do_projeto)))
+        .expect("inserir o material do projeto")
+        .0;
+
+    projeto
+        .transacao("importar", |tx| {
+            c.aplicar(tx, &mut |bytes, nome| {
+                comum::registrar_em_memoria(bytes, nome)
+            })
+            .map_err(|e| match e {
+                leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+            })
+        })
+        .expect("importar");
+    projeto
+        .validar()
+        .expect("o projeto importado passa na validação");
+
+    let destino = projeto
+        .obter(piso_id)
+        .and_then(|p| p.material)
+        .expect("o piso ficou com material");
+    assert_ne!(destino, do_projeto_id, "casou com a fita do projeto");
+    assert!(
+        matches!(
+            projeto.obter(destino).map(|m| &m.tipo),
+            Some(TipoMaterial::Outro)
+        ),
+        "o material do piso é o do arquivo (tipo Outro)"
+    );
+}
+
+/// Projeto antigo: paredes gravadas sem nível. Uma parede sem nível vale o nível do seu ambiente (ou o
+/// mais baixo, se o ambiente não tem nível). Reimportar o mesmo arquivo não a mostra como mudança de
+/// nível, nem na prévia nem na aplicação, que não lhe dá nível.
+#[test]
+fn parede_sem_nivel_no_projeto_antigo_nao_conta_como_mudanca_de_nivel() {
+    let (c, _) = converter_exemplo(0);
+    let mut projeto = Projeto::novo("teste");
+    projeto
+        .transacao("importar", |tx| {
+            c.aplicar(tx, &mut |bytes, nome| {
+                comum::registrar_em_memoria(bytes, nome)
+            })
+            .map_err(|e| match e {
+                leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+            })
+        })
+        .expect("importar");
+    let paredes: Vec<Id<Parede>> = c.paredes.iter().map(|(id, _)| *id).collect();
+    projeto
+        .transacao("projeto antigo", |tx| {
+            for id in &paredes {
+                tx.alterar(*id, |p| p.nivel = None)?;
+            }
+            Ok(())
+        })
+        .expect("gravar as paredes sem nível");
+
+    let comparacao = c.comparar(&projeto);
+    assert_eq!(
+        comparacao
+            .mudam
+            .get(&TipoObjeto::Parede)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "{comparacao:?}"
+    );
+
+    projeto
+        .transacao("reimportar", |tx| {
+            c.aplicar_reimportacao(tx, &mut |bytes, nome| {
+                comum::registrar_em_memoria(bytes, nome)
+            })
+            .map_err(|e| match e {
+                leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+            })
+        })
+        .expect("reimportar");
+    assert!(
+        paredes
+            .iter()
+            .all(|id| projeto.obter(*id).is_some_and(|p| p.nivel.is_none())),
+        "a reimportação deu nível às paredes que o projeto antigo deixava sem nível"
     );
 }

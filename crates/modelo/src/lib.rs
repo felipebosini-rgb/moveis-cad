@@ -109,8 +109,9 @@ pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerra
 pub use comodo_de_paredes::detectar_contornos_de_paredes;
 pub use construcao::{
     Agua, ApoioDoPonto, AvisoEscada, CalculoEscada, CaminhoDaEscada, Cobertura, Comodo,
-    ESPESSURA_LAJE_MAX_MM, ESPESSURA_LAJE_MIN_MM, Escada, Fase, Forro, Laje, Nivel, PerfilPilar,
-    Pilar, Piso, Ponto, TipoDeEscada, TipoDePonto, Viga, calcular_escada, ponto_no_poligono,
+    ESPESSURA_LAJE_MAX_MM, ESPESSURA_LAJE_MIN_MM, Escada, Fase, Forro, Laje,
+    MAX_ABERTURAS_POR_LAJE, Nivel, PerfilPilar, Pilar, Piso, Ponto, TipoDeEscada, TipoDePonto,
+    Viga, calcular_escada, ponto_no_poligono,
 };
 pub use desenho2d::{
     Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, Circulo,

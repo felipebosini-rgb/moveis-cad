@@ -9,8 +9,8 @@ use ifc::{
     ErroIfc, ModoMoveis, PerfilIfc, bytes_do_guid, exportar, gravar_pasta, perfis_de_fabrica,
 };
 use modelo::{
-    Agua, Cobertura, Comodo, Fase, LadoReferencia, Movel, ObjetoMalha, Projeto, Recurso,
-    TipoAbertura, Transformacao,
+    Agua, Cobertura, Comodo, Fase, LadoReferencia, Laje, Material, Movel, ObjetoMalha, PerfilPilar,
+    Pilar, Projeto, Recurso, TipoAbertura, TipoMaterial, Transformacao, Viga,
 };
 
 const INSTANTE: i64 = 1_796_434_386;
@@ -1182,4 +1182,97 @@ fn externo_ifcopenshell_valida_os_dois_perfis() {
     if std::env::var_os("AXIORDOS_IFC_MANTER").is_none() {
         let _ = std::fs::remove_dir_all(&pasta);
     }
+}
+
+/// Pilar, viga e laje com material: cada um aparece numa relação de material no IFC, com o mesmo
+/// IfcMaterial, e nenhum fica sem material.
+#[test]
+fn pilar_viga_e_laje_levam_o_material_ao_ifc() {
+    let mut p = Projeto::novo("Material da estrutura IFC");
+    let terreo = inserir(&mut p, nivel("Térreo", 0, 0.0, 2800.0));
+    let concreto = inserir(
+        &mut p,
+        Material {
+            nome: "Concreto".into(),
+            codigo: "CONC".into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Outro,
+            cor: Some([128, 128, 128]),
+            textura: None,
+            aparencia: None,
+        },
+    );
+    inserir(
+        &mut p,
+        Pilar {
+            nome: "P1".into(),
+            nivel: terreo,
+            ambiente: None,
+            material: Some(concreto),
+            perfil: PerfilPilar::Circular {
+                centro: ponto(500.0, 500.0),
+                raio: 100.0,
+            },
+            elevacao_base: 0.0,
+            altura: 2800.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        },
+    );
+    inserir(
+        &mut p,
+        Viga {
+            nome: "V1".into(),
+            nivel: terreo,
+            ambiente: None,
+            material: Some(concreto),
+            inicio: ponto(0.0, 0.0),
+            fim: ponto(4000.0, 0.0),
+            largura: 150.0,
+            altura: 300.0,
+            elevacao_base: 2500.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        },
+    );
+    inserir(
+        &mut p,
+        Laje {
+            nome: "L1".into(),
+            nivel: terreo,
+            ambiente: None,
+            material: Some(concreto),
+            contorno: retangulo(0.0, 0.0, 4000.0, 3000.0),
+            aberturas: Vec::new(),
+            elevacao_topo: 0.0,
+            espessura: 150.0,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        },
+    );
+    let (texto, _) = exportar_texto(&p, &perfil_completo());
+    let step = Step::ler(&texto);
+    step.conferir_estrutura();
+
+    let objetos: BTreeSet<String> = ["IFCCOLUMN", "IFCBEAM", "IFCSLAB"]
+        .iter()
+        .flat_map(|tipo| step.de_tipo(tipo))
+        .map(|e| format!("#{}", e.numero))
+        .collect();
+    assert_eq!(objetos.len(), 3, "pilar, viga e laje no arquivo");
+    let associados: BTreeSet<String> = step
+        .de_tipo("IFCRELASSOCIATESMATERIAL")
+        .flat_map(|e| {
+            step.argumentos_de(e)[4]
+                .trim_matches(['(', ')'])
+                .split(',')
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(
+        associados, objetos,
+        "pilar, viga e laje sem material no IFC"
+    );
 }

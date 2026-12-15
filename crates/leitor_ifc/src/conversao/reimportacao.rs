@@ -11,15 +11,16 @@
 //! distinguir um objeto que veio do IFC de um desenhado pela pessoa sem guardar a origem no
 //! arquivo, e essa mudança de formato ainda não foi aprovada.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Laje, Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso,
-    Projeto, Viga,
+    Abertura, Ambiente, Cobertura, Comodo, DetalheDaEsquadria, Escada, Forro, Id, Laje, Material,
+    Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso, Projeto, TipoDeFolha, Uuid, Viga,
+    VistaProjeto,
 };
 use sha2::{Digest, Sha256};
 
-use super::tipos::{Conversao, ReferenciaLida};
+use super::tipos::{AgregadorNativo, Conversao, ReferenciaLida};
 
 /// Os tipos de objeto que a conversão produz, na ordem de dependência.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,6 +68,10 @@ pub struct Comparacao {
     pub mudam: BTreeMap<TipoObjeto, usize>,
     /// Objetos que existem no projeto e não mudaram (de todos os tipos).
     pub mantidos: usize,
+    /// Conflitos: o arquivo traz como malha de referência o que o projeto tem como nativo. O projeto
+    /// fica como está (a malha não entra e a geometria do arquivo não é aplicada), então isto não conta
+    /// como algo a aplicar: não entra em `nada_a_aplicar`.
+    pub conflitos: BTreeMap<TipoObjeto, usize>,
 }
 
 impl Comparacao {
@@ -78,6 +83,11 @@ impl Comparacao {
     /// Quantos objetos mudam, somando os tipos.
     pub fn total_mudam(&self) -> usize {
         self.mudam.values().sum()
+    }
+
+    /// Quantos conflitos (malha no arquivo onde o projeto tem nativo), somando os tipos.
+    pub fn total_conflitos(&self) -> usize {
+        self.conflitos.values().sum()
     }
 
     /// Não há nada a aplicar: nenhum objeto entra nem muda.
@@ -92,6 +102,10 @@ impl Comparacao {
     fn registrar_mudanca(&mut self, tipo: TipoObjeto) {
         *self.mudam.entry(tipo).or_default() += 1;
     }
+
+    fn registrar_conflito(&mut self, tipo: TipoObjeto) {
+        *self.conflitos.entry(tipo).or_default() += 1;
+    }
 }
 
 /// Campos do projeto que a reimportação não troca: a etiqueta é da pessoa, e o código e a ordem
@@ -101,14 +115,91 @@ pub(crate) fn preservar_nivel(novo: &mut Nivel, atual: &Nivel) {
     novo.ordem = atual.ordem;
 }
 
-/// O nome, o código, a ordem e as etiquetas do ambiente são do projeto depois da importação: a
-/// pessoa pode ter renomeado ou reordenado o ambiente. O pé-direito acompanha o pavimento vindo
-/// do arquivo.
+/// O nome, o código, a ordem, as etiquetas e o pé-direito do ambiente são do projeto depois da
+/// importação: a pessoa pode ter renomeado, reordenado ou editado o pé-direito. Se o arquivo traz
+/// outro pé-direito, a aplicação avisa (IR026) e mantém o do projeto.
 pub(crate) fn preservar_ambiente(novo: &mut Ambiente, atual: &Ambiente) {
     novo.nome = atual.nome.clone();
     novo.codigo = atual.codigo;
     novo.ordem = atual.ordem;
     novo.etiquetas = atual.etiquetas.clone();
+    novo.pe_direito = atual.pe_direito;
+}
+
+/// Projeto antigo grava a parede sem nível: ela vale o nível do ambiente (ou o mais baixo, se o
+/// ambiente não tem nível). Se o arquivo põe a parede justamente nesse nível, ela segue sem nível,
+/// como no projeto: não é mudança. `efetivo` é o nível que a parede tem depois da reimportação (ver
+/// [`NiveisDepois::efetivo`]), o mesmo na prévia e na aplicação.
+pub(crate) fn preservar_nivel_da_parede(
+    novo: &mut Parede,
+    atual: &Parede,
+    efetivo: Option<Id<Nivel>>,
+) {
+    if atual.nivel.is_none() && novo.nivel == efetivo {
+        novo.nivel = None;
+    }
+}
+
+/// Os níveis que valem depois da reimportação, contados antes dela e pelo que o arquivo traz: o nível
+/// mais baixo do projeto (os níveis do arquivo, com a ordem e as etiquetas do projeto, somados aos
+/// que o projeto não tem) e o nível de cada ambiente (o do arquivo, quando ele traz o ambiente; senão
+/// o do projeto). A prévia (`comparar`) e a aplicação usam esta mesma conta: antes, uma usava o nível
+/// mais baixo de antes da importação e a outra o de depois, e um subsolo no arquivo as separava.
+pub(super) struct NiveisDepois {
+    mais_baixo: Option<Id<Nivel>>,
+    ambientes: HashMap<Id<Ambiente>, Option<Id<Nivel>>>,
+}
+
+impl NiveisDepois {
+    /// Conta sobre o projeto antes da importação. Quem aplica chama antes de inserir qualquer objeto.
+    pub(super) fn calcular(conversao: &Conversao, projeto: VistaProjeto<'_>) -> Self {
+        let mut niveis: Vec<(Id<Nivel>, Nivel)> = Vec::new();
+        for (id, atual) in projeto.niveis().iter() {
+            match conversao.niveis.iter().find(|(f, _)| *f == id) {
+                Some((_, do_arquivo)) => {
+                    let mut n = do_arquivo.clone();
+                    preservar_nivel(&mut n, atual);
+                    niveis.push((id, n));
+                }
+                None => niveis.push((id, atual.clone())),
+            }
+        }
+        for (id, do_arquivo) in &conversao.niveis {
+            if projeto.obter(*id).is_none() {
+                niveis.push((*id, do_arquivo.clone()));
+            }
+        }
+        let mais_baixo = niveis
+            .iter()
+            .min_by(|(_, a), (_, b)| {
+                a.elevacao
+                    .total_cmp(&b.elevacao)
+                    .then(a.ordem.cmp(&b.ordem))
+            })
+            .map(|(id, _)| *id);
+        let mut ambientes: HashMap<Id<Ambiente>, Option<Id<Nivel>>> = projeto
+            .ambientes()
+            .iter()
+            .map(|(id, a)| (id, a.nivel))
+            .collect();
+        for (id, a) in &conversao.ambientes {
+            ambientes.insert(*id, a.nivel);
+        }
+        Self {
+            mais_baixo,
+            ambientes,
+        }
+    }
+
+    /// O nível efetivo de uma parede do projeto que não tem nível, no ambiente dado (o ambiente que ela
+    /// tem depois da reimportação, que é o do projeto).
+    pub(super) fn efetivo(&self, ambiente: Id<Ambiente>) -> Option<Id<Nivel>> {
+        self.ambientes
+            .get(&ambiente)
+            .copied()
+            .flatten()
+            .or(self.mais_baixo)
+    }
 }
 
 /// O cômodo pode ter sido reagrupado pela pessoa em outro ambiente: o ambiente é o do projeto.
@@ -130,6 +221,25 @@ pub(crate) fn preservar_abertura(novo: &mut Abertura, atual: &Abertura) {
         novo.sentido = atual.sentido;
     }
     novo.etiquetas = atual.etiquetas.clone();
+    // O detalhe: a folha e o número de folhas vêm do arquivo; o material, o acabamento e o código são
+    // da pessoa e ficam se já existem no projeto.
+    novo.detalhe = match (novo.detalhe.take(), &atual.detalhe) {
+        (Some(do_arquivo), Some(do_projeto)) => Some(DetalheDaEsquadria {
+            material: do_projeto.material,
+            acabamento: do_projeto.acabamento.clone(),
+            codigo: do_projeto.codigo.clone(),
+            ..do_arquivo
+        }),
+        (Some(do_arquivo), None) => Some(do_arquivo),
+        // S7: o arquivo não traz detalhe, mas tem dobradiça (porta de giro simples): a folha é de giro,
+        // uma, e o que é da pessoa fica. Sem dobradiça no arquivo, o detalhe do projeto fica como está.
+        (None, Some(do_projeto)) if novo.sentido.is_some() => Some(DetalheDaEsquadria {
+            folha: TipoDeFolha::Giro,
+            folhas: 1,
+            ..do_projeto.clone()
+        }),
+        (None, do_projeto) => do_projeto.clone(),
+    };
 }
 
 /// O material do piso e do forro pode ter sido escolhido no programa: se já houver no projeto,
@@ -149,18 +259,21 @@ pub(crate) fn preservar_forro(novo: &mut Forro, atual: &Forro) {
 }
 
 pub(crate) fn preservar_pilar(novo: &mut Pilar, atual: &Pilar) {
+    novo.nome = atual.nome.clone();
     novo.ambiente = atual.ambiente;
     novo.material = atual.material;
     novo.etiquetas = atual.etiquetas.clone();
 }
 
 pub(crate) fn preservar_viga(novo: &mut Viga, atual: &Viga) {
+    novo.nome = atual.nome.clone();
     novo.ambiente = atual.ambiente;
     novo.material = atual.material;
     novo.etiquetas = atual.etiquetas.clone();
 }
 
 pub(crate) fn preservar_laje(novo: &mut Laje, atual: &Laje) {
+    novo.nome = atual.nome.clone();
     novo.ambiente = atual.ambiente;
     novo.material = atual.material;
     novo.etiquetas = atual.etiquetas.clone();
@@ -176,6 +289,43 @@ pub(crate) fn preservar_malha(novo: &mut ObjetoMalha, atual: &ObjetoMalha) {
     novo.partes_ocultas = atual.partes_ocultas.clone();
     novo.mm_por_unidade = atual.mm_por_unidade;
     novo.impressoes_das_partes = atual.impressoes_das_partes.clone();
+}
+
+/// Um pilar, viga ou laje com o Id de um objeto de malha do projeto (importação antiga do mesmo
+/// elemento) muda: a malha sai e o nativo entra no lugar (ver `aplicar::trocar_malha_por_nativo`).
+fn substitui_malha<T: Objeto>(projeto: &Projeto, id: Id<T>) -> bool {
+    projeto
+        .obter(Id::<ObjetoMalha>::de_uuid(id.uuid()))
+        .is_some()
+        && projeto.obter(id).is_none()
+}
+
+/// R2 (ida e volta do Axiordos): a cobertura (ou a escada) de que a laje de cobertura (ou de patamar)
+/// é parte já está no projeto, com o Id que o arquivo traz no GlobalId do agregador. Então a malha da
+/// laje não entra de novo, na aplicação nem na prévia.
+pub(super) fn agregador_no_projeto(projeto: VistaProjeto<'_>, agregador: AgregadorNativo) -> bool {
+    match agregador {
+        AgregadorNativo::Cobertura(uuid) => projeto.obter(Id::<Cobertura>::de_uuid(uuid)).is_some(),
+        AgregadorNativo::Escada(uuid) => projeto.obter(Id::<Escada>::de_uuid(uuid)).is_some(),
+    }
+}
+
+/// R5 (I1 ao contrário): o elemento do arquivo que o projeto já tem como nativo (parede, abertura,
+/// pilar, viga, laje, cobertura, escada, cômodo, piso ou forro com o mesmo UUID) não entra como malha
+/// de referência. A malha teria o mesmo Id e o objeto apareceria duas vezes no 3D e na exportação. Fica
+/// o nativo (ver IR028). A lista cobre todo tipo que o exportador grava com corpo: sem um deles, a ida e
+/// volta do próprio Axiordos duplicava a escada e a rampa (S5).
+pub(super) fn nativo_no_projeto(projeto: VistaProjeto<'_>, uuid: Uuid) -> bool {
+    projeto.obter(Id::<Parede>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Abertura>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Pilar>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Viga>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Laje>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Cobertura>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Escada>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Comodo>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Piso>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Forro>::de_uuid(uuid)).is_some()
 }
 
 /// SHA-256 do conteúdo, em hexadecimal minúsculo: o mesmo `hash` que o pacote `arquivo` grava nos
@@ -285,6 +435,7 @@ impl Conversao {
                 &mut c,
             );
         }
+        let depois = NiveisDepois::calcular(self, projeto.vista());
         for (id, parede) in &self.paredes {
             situar(
                 projeto,
@@ -292,6 +443,7 @@ impl Conversao {
                 parede.clone(),
                 |novo, atual| {
                     preservar_parede(novo, atual);
+                    preservar_nivel_da_parede(novo, atual, depois.efetivo(atual.ambiente));
                     if self.paredes_sem_fase.contains(id) {
                         novo.fase = atual.fase;
                     }
@@ -346,6 +498,10 @@ impl Conversao {
             );
         }
         for (id, pilar) in &self.pilares {
+            if substitui_malha(projeto, *id) {
+                c.registrar_mudanca(TipoObjeto::Pilar);
+                continue;
+            }
             situar(
                 projeto,
                 *id,
@@ -361,6 +517,10 @@ impl Conversao {
             );
         }
         for (id, viga) in &self.vigas {
+            if substitui_malha(projeto, *id) {
+                c.registrar_mudanca(TipoObjeto::Viga);
+                continue;
+            }
             situar(
                 projeto,
                 *id,
@@ -376,6 +536,10 @@ impl Conversao {
             );
         }
         for (id, laje) in &self.lajes {
+            if substitui_malha(projeto, *id) {
+                c.registrar_mudanca(TipoObjeto::Laje);
+                continue;
+            }
             situar(
                 projeto,
                 *id,
@@ -391,6 +555,18 @@ impl Conversao {
             );
         }
         for referencia in &self.referencias {
+            if referencia
+                .agregador_nativo
+                .is_some_and(|a| agregador_no_projeto(projeto.vista(), a))
+            {
+                continue;
+            }
+            // R5: o nativo fica; a malha não entra e a geometria do arquivo não é aplicada. Conta como
+            // conflito, não como mudança: aplicar não muda nada, e a prévia converge.
+            if nativo_no_projeto(projeto.vista(), referencia.id.uuid()) {
+                c.registrar_conflito(TipoObjeto::Referencia);
+                continue;
+            }
             situar_malha(projeto, referencia, &mut c);
         }
         c
@@ -423,6 +599,20 @@ impl Conversao {
         let vigas: HashSet<Id<Viga>> = c.vigas.iter().map(|(id, _)| *id).collect();
         c.lajes.retain(|(_, l)| niveis.contains(&l.nivel));
         let lajes: HashSet<Id<Laje>> = c.lajes.iter().map(|(id, _)| *id).collect();
+        // Material que nenhum objeto que sobrou usa não entra: sem isso, a reimportação parcial
+        // traria materiais órfãos dos níveis deixados de fora.
+        let mut usados: HashSet<Id<Material>> = HashSet::new();
+        usados.extend(c.pisos.iter().filter_map(|(_, p)| p.material));
+        usados.extend(c.forros.iter().filter_map(|(_, f)| f.material));
+        usados.extend(c.pilares.iter().filter_map(|(_, p)| p.material));
+        usados.extend(c.vigas.iter().filter_map(|(_, v)| v.material));
+        usados.extend(c.lajes.iter().filter_map(|(_, l)| l.material));
+        usados.extend(c.paredes.iter().flat_map(|(_, p)| {
+            [p.material_face_esquerda, p.material_face_direita]
+                .into_iter()
+                .flatten()
+        }));
+        c.materiais.retain(|(id, _)| usados.contains(id));
         c.referencias.retain(|r| ambientes.contains(&r.ambiente));
         c.paredes_sem_fase.retain(|id| paredes.contains(id));
         c.aberturas_sem_fase.retain(|id| aberturas.contains(id));

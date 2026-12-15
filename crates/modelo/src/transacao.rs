@@ -7,10 +7,11 @@ use crate::apresentacao::{Desenho2D, DonoDesenho};
 use crate::aviso::RefObjeto;
 use crate::catalogo::ItemFerragem;
 use crate::chapa::Chapa;
-use crate::construcao::{ApoioDoPonto, Comodo};
+use crate::construcao::{ApoioDoPonto, Comodo, MAX_ABERTURAS_POR_LAJE};
 use crate::desenho2d::Documento2D;
 use crate::diferenca::AlteracaoDesenho;
 use crate::erro::Erro;
+use crate::geometria::{MAX_PONTOS_CONTORNO, PontoPlanta};
 use crate::id::Id;
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};
@@ -79,6 +80,7 @@ impl Projeto {
             // e recuperação reaplicam um passo que já foi aceito (inclusive o "antes" de uma
             // cobertura antiga), então não passam por aqui.
             tx.validar_coberturas_do_usuario()?;
+            tx.validar_vaos_da_laje_do_usuario()?;
         }
         tx.validar()?;
         Ok((r, tx.concluir(nome)))
@@ -627,6 +629,25 @@ impl Tx<'_> {
         for id in comodos {
             self.alterar(id, |c| c.ambiente = None)?;
         }
+        // Pilar, viga e laje só citam o ambiente: a citação sai e o objeto fica sem ambiente.
+        let pilares = ids_onde(self.projeto.pilares().iter(), |p| {
+            p.ambiente == Some(ambiente)
+        });
+        for id in pilares {
+            self.alterar(id, |p| p.ambiente = None)?;
+        }
+        let vigas = ids_onde(self.projeto.vigas().iter(), |v| {
+            v.ambiente == Some(ambiente)
+        });
+        for id in vigas {
+            self.alterar(id, |v| v.ambiente = None)?;
+        }
+        let lajes = ids_onde(self.projeto.lajes().iter(), |l| {
+            l.ambiente == Some(ambiente)
+        });
+        for id in lajes {
+            self.alterar(id, |l| l.ambiente = None)?;
+        }
         self.remover(ambiente)?;
         Ok(())
     }
@@ -834,6 +855,46 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// R1 (M6, teto de vãos): a criação e a edição do usuário não passam de
+    /// [`MAX_ABERTURAS_POR_LAJE`] vãos nem de [`MAX_PONTOS_CONTORNO`] pontos somados nos vãos. Abrir
+    /// arquivo não tem esse teto: um arquivo antigo com mais vãos abre. A transação só é recusada quando
+    /// AUMENTA a conta de vãos ou de pontos acima do teto: tirar um vão de uma laje antiga (300 -> 299)
+    /// é permitido, e é a única saída da pessoa sem apagar a laje. Só `Projeto::transacao` chama isto;
+    /// `Projeto::aplicar` (desfazer, refazer, recuperação) não.
+    fn validar_vaos_da_laje_do_usuario(&self) -> Result<(), Erro> {
+        for a in &self.diario {
+            if let Alteracao::Lajes(e) = a
+                && let Some(atual) = self.projeto.obter(e.id)
+                && e.antes
+                    .as_ref()
+                    .is_none_or(|antes| antes.aberturas != atual.aberturas)
+            {
+                let objeto = IdQualquer::de(e.id);
+                let (vaos_antes, pontos_antes) = e.antes.as_ref().map_or((0, 0), |antes| {
+                    (antes.aberturas.len(), soma_pontos(&antes.aberturas))
+                });
+                let pontos = soma_pontos(&atual.aberturas);
+                if atual.aberturas.len() > MAX_ABERTURAS_POR_LAJE
+                    && atual.aberturas.len() > vaos_antes
+                {
+                    return Err(Erro::ListaGrandeDemais {
+                        objeto,
+                        campo: "aberturas".into(),
+                        maximo: MAX_ABERTURAS_POR_LAJE,
+                    });
+                }
+                if pontos > MAX_PONTOS_CONTORNO && pontos > pontos_antes {
+                    return Err(Erro::ContornoComPontosDemais {
+                        objeto,
+                        campo: "aberturas".into(),
+                        quantidade: pontos,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Valida o projeto: as tabelas por inteiro e, dos desenhos 2D, só o que esta transação
     /// tocou (ver [`Projeto::transacao`]). Uma referência para um objeto que esta transação
     /// removeu vira [`Erro::ObjetoReferenciado`].
@@ -923,4 +984,9 @@ fn ids_onde<'a, T: 'a>(
     iter.filter(|(_, v)| condicao(v))
         .map(|(id, _)| id)
         .collect()
+}
+
+/// Pontos somados nos vãos de uma laje.
+fn soma_pontos(vaos: &[Vec<PontoPlanta>]) -> usize {
+    vaos.iter().map(Vec::len).sum()
 }

@@ -1,7 +1,7 @@
 //! Desenho 2D dos objetos de obra em planta (escadas e rampas) e em corte (lajes, coberturas
 //! e escadas/rampas).
 
-use modelo::{CaminhoDaEscada, Id, Nivel, PontoPlanta, Projeto, TipoDeEscada};
+use modelo::{CaminhoDaEscada, Id, Nivel, PerfilPilar, PontoPlanta, Projeto, TipoDeEscada};
 
 use super::construtor::{Construtor, Padrao, camadas};
 use super::geo::{P, Poligono, TOL};
@@ -466,6 +466,48 @@ pub(crate) fn desenhar_obra_no_corte(
         }
     }
 
+    // 1b. M9: pilares e vigas do nível, cortados pelo plano. Cada um sai do piso até a sua altura,
+    // com o contorno em planta (pilar circular aproximado por um polígono de 32 lados). Só o contorno
+    // do corte: o material não entra no desenho.
+    for (id, pilar) in projeto.pilares().iter() {
+        if nivel != Some(pilar.nivel) {
+            continue;
+        }
+        let contorno = contorno_do_pilar(&pilar.perfil);
+        let Some(pol) = Poligono::novo(contorno) else {
+            continue;
+        };
+        let z0 = pilar.elevacao_base;
+        let z1 = z0 + pilar.altura;
+        z_max = z_max.max(z1);
+        for (k, (p0, p1)) in intervalos_no_poligono(a, b, &pol).into_iter().enumerate() {
+            let (x0, x1) = (h(p0).min(h(p1)), h(p0).max(h(p1)));
+            let ret = vec![(x0, z0), (x1, z0), (x1, z1), (x0, z1)];
+            let id_p = c.id(id.uuid(), "pilar.corte", k as u32);
+            c.polilinha(id_p, camadas::PILAR, &ret, true);
+        }
+    }
+    for (id, viga) in projeto.vigas().iter() {
+        if nivel != Some(viga.nivel) {
+            continue;
+        }
+        let Some(contorno) = contorno_da_viga(viga.inicio, viga.fim, viga.largura) else {
+            continue;
+        };
+        let Some(pol) = Poligono::novo(contorno) else {
+            continue;
+        };
+        let z0 = viga.elevacao_base;
+        let z1 = z0 + viga.altura;
+        z_max = z_max.max(z1);
+        for (k, (p0, p1)) in intervalos_no_poligono(a, b, &pol).into_iter().enumerate() {
+            let (x0, x1) = (h(p0).min(h(p1)), h(p0).max(h(p1)));
+            let ret = vec![(x0, z0), (x1, z0), (x1, z1), (x0, z1)];
+            let id_v = c.id(id.uuid(), "viga.corte", k as u32);
+            c.polilinha(id_v, camadas::VIGA, &ret, true);
+        }
+    }
+
     // 2. Coberturas cortadas pelo plano.
     for (id, cob) in projeto.coberturas().iter() {
         if nivel != Some(cob.nivel) {
@@ -625,4 +667,57 @@ pub(crate) fn desenhar_obra_no_corte(
     }
 
     z_max
+}
+
+/// Contorno em planta do pilar: o retângulo girado de `angulo_graus`, ou o polígono de 32 lados do
+/// círculo.
+fn contorno_do_pilar(perfil: &PerfilPilar) -> Vec<P> {
+    match *perfil {
+        PerfilPilar::Retangular {
+            centro,
+            largura,
+            profundidade,
+            angulo_graus,
+        } => {
+            let (sin, cos) = angulo_graus.to_radians().sin_cos();
+            let (meia_l, meia_p) = (largura / 2.0, profundidade / 2.0);
+            [
+                (-meia_l, -meia_p),
+                (meia_l, -meia_p),
+                (meia_l, meia_p),
+                (-meia_l, meia_p),
+            ]
+            .iter()
+            .map(|&(dx, dy)| {
+                (
+                    centro.x + dx * cos - dy * sin,
+                    centro.y + dx * sin + dy * cos,
+                )
+            })
+            .collect()
+        }
+        PerfilPilar::Circular { centro, raio } => (0..32)
+            .map(|i| {
+                let ang = f64::from(i) * std::f64::consts::TAU / 32.0;
+                (centro.x + raio * ang.cos(), centro.y + raio * ang.sin())
+            })
+            .collect(),
+    }
+}
+
+/// Contorno em planta da viga: o retângulo de `largura` sobre o eixo de `inicio` a `fim`. Nulo
+/// (sem comprimento) não tem contorno.
+fn contorno_da_viga(inicio: PontoPlanta, fim: PontoPlanta, largura: f64) -> Option<Vec<P>> {
+    let (dx, dy) = (fim.x - inicio.x, fim.y - inicio.y);
+    let comp = dx.hypot(dy);
+    if comp <= TOL {
+        return None;
+    }
+    let (nx, ny) = (-dy / comp * largura / 2.0, dx / comp * largura / 2.0);
+    Some(vec![
+        (inicio.x + nx, inicio.y + ny),
+        (fim.x + nx, fim.y + ny),
+        (fim.x - nx, fim.y - ny),
+        (inicio.x - nx, inicio.y - ny),
+    ])
 }

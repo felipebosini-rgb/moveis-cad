@@ -43,6 +43,11 @@ pub const TRABALHO_MAXIMO_POR_OBJETO: u64 = 8 * 1024 * 1024 * 1024;
 pub const ABERTURAS_MAXIMAS_POR_HOSPEDEIRO: usize = 256;
 /// Padrão de [`Opcoes::aplicar_vazios`] (ver a decisão em `docs/leitor-ifc-etapa0.md`).
 pub const APLICAR_VAZIOS: bool = true;
+/// Itens do corpo de um vão (`IfcOpeningElement`) acima dos quais o vão não é nativo (ver
+/// `conversao::paredes`), e o hospedeiro sai da malha sem os vazios: o recorte da biblioteca custa
+/// quase cúbico nos itens (um vão de 600 blocos levava ~6 s, e a conversão não o interrompe). Um vão
+/// real tem 1 a 3 itens.
+pub(crate) const ITENS_MAXIMOS_DO_VAO: usize = 32;
 /// Aviso de memória estimada: 1,5 GiB.
 pub const MEMORIA_AVISO: u64 = 1536 * 1024 * 1024;
 /// Razão máxima entre o descompactado e o compactado de um `.ifczip`: 1000:1.

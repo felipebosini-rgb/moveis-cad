@@ -630,7 +630,7 @@ impl Construtor<'_> {
             bytes_rel[14] = bytes_rel[14].wrapping_add(1);
             let lista_filhos = crate::construtor::lista(&filhos);
             self.e.nova(format!(
-                "IFCRELAGGREGATES('{}',{},$,$,{roof},{lista_filhos})",
+                "IFCRELAGGREGATES('{}',{},$,$,{roof},({lista_filhos}))",
                 guid_ifc(bytes_rel),
                 self.dono,
             ));
@@ -855,6 +855,10 @@ impl Construtor<'_> {
                 rotulo(&nome),
             ));
             self.nivel(nivel).contidos.push(obj);
+            if let Some(m) = pilar.material {
+                self.material(m);
+                self.usar_material(m, obj);
+            }
             self.pset(
                 base,
                 obj,
@@ -923,6 +927,10 @@ impl Construtor<'_> {
                 rotulo(&nome),
             ));
             self.nivel(nivel).contidos.push(obj);
+            if let Some(m) = viga.material {
+                self.material(m);
+                self.usar_material(m, obj);
+            }
             self.pset(
                 base,
                 obj,
@@ -999,6 +1007,10 @@ impl Construtor<'_> {
                 rotulo(&nome),
             ));
             self.nivel(nivel).contidos.push(obj);
+            if let Some(m) = laje.material {
+                self.material(m);
+                self.usar_material(m, obj);
+            }
             self.pset(
                 base,
                 obj,

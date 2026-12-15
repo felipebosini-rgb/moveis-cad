@@ -47,5 +47,5 @@ Todas as medidas estão em milímetros (`f64`). Todos os objetos carregam `fase:
 ## Integração
 
 - **3D (`vista3d` / `render-cena`)**: extrusão de contornos para `Laje`, águas inclinadas/planas e platibanda para `Cobertura`, degraus e laje inclinada para `Escada`/`Rampa`.
-- **CAD 2D (`cad2d::vistas`)**: laje com hachura de concreto e cobertura no corte (`AX-LAJE`, `AX-COBERTURA`); escada na planta com degraus, linha de corte a 1.500 mm e seta de subida (`AX-ESCADA`), e perfil em degraus/rampa no corte.
+- **CAD 2D (`cad2d::vistas`)**: laje com hachura de concreto e cobertura no corte (`AX-LAJE`, `AX-COBERTURA`); escada na planta com degraus, linha de corte a 1.500 mm e seta de subida (`AX-ESCADA`), e perfil em degraus/rampa no corte. Pilares e vigas do nível aparecem cortados pelo plano (`AX-PILAR`, `AX-VIGA`, camadas opcionais); a fachada ainda não os desenha, porque o modelo não diz se ficam à frente ou atrás da parede (a definir).
 - **IFC4 (`ifc::arquitetura`)**: `IfcSlab` (laje), `IfcRoof` agregado a `IfcSlab` por água (cobertura), `IfcStair` / `IfcRamp` (escada e rampa).

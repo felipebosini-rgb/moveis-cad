@@ -231,6 +231,7 @@ fn converter_no_texto(
             ambiente,
             posicao: r.posicao,
             glb: Arc::clone(&r.glb),
+            agregador_nativo: r.pendente.agregador_nativo,
         });
     }
     // Cota relativa ao nível do ambiente, como a do `Movel` (que o exportador põe dentro do placement
@@ -300,7 +301,7 @@ fn converter_no_texto(
                     sentido: a.sentido,
                     fase: a.fase.unwrap_or(Fase::Existente),
                     etiquetas: Vec::new(),
-                    detalhe: None,
+                    detalhe: a.detalhe.clone(),
                 },
             )
         })

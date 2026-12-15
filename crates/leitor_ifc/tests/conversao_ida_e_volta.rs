@@ -47,16 +47,16 @@ fn somar(p: &PontoPlanta, (dx, dy): (f64, f64)) -> PontoPlanta {
 fn perfis_de_fabrica_voltam_com_as_contagens_do_exemplo() {
     for indice in [0, 1] {
         let (c, _projeto) = converter_exemplo(indice);
-        // Os dois níveis do projeto, mais o pavimento que o exportador cria para os objetos sem
-        // nível ("Sem nível (elevação 0)"): a conversão lê o que o arquivo traz.
-        assert_eq!(c.niveis.len(), 3, "perfil {indice}: níveis");
+        // Os dois níveis do projeto. Desde o PR 133 (T5) a parede e o ambiente sem nível vão
+        // para o nível mais baixo, e o exportador não cria mais o pavimento "Sem nível".
+        assert_eq!(c.niveis.len(), 2, "perfil {indice}: níveis");
         assert_eq!(
             c.niveis
                 .iter()
                 .filter(|(_, n)| n.nome.starts_with("Sem nível"))
                 .count(),
-            1,
-            "perfil {indice}: o pavimento extra do exportador"
+            0,
+            "perfil {indice}: sem pavimento extra do exportador"
         );
         assert_eq!(c.paredes.len(), 9, "perfil {indice}: paredes");
         assert_eq!(c.aberturas.len(), 6, "perfil {indice}: aberturas");

@@ -377,23 +377,77 @@ pub fn poligonos_se_sobrepoem(a: &[PontoPlanta], b: &[PontoPlanta]) -> bool {
     let pa: Vec<PontoPlanta> = a.iter().copied().map(rel).collect();
     let pb: Vec<PontoPlanta> = b.iter().copied().map(rel).collect();
 
-    if pa.iter().any(|&v| ponto_dentro_ou_na_borda(v, &pb))
-        || pb.iter().any(|&v| ponto_dentro_ou_na_borda(v, &pa))
-    {
+    // Arestas que se encontram (dentro da tolerância): só as que se alcançam em x e em y, por uma
+    // varredura em x. Dois polígonos alongados e paralelos, sem contato, têm caixas que se cruzam e
+    // P_a x P_b pares de arestas; com a varredura, cada aresta só é comparada com as ativas do outro.
+    if arestas_se_encontram(&pa, &pb) {
         return true;
     }
+    // Sem arestas que se encontrem, um polígono está dentro do outro ou os dois são disjuntos: o
+    // primeiro vértice de cada um basta para saber (todos os vértices de um estão do mesmo lado).
+    ponto_dentro_ou_na_borda(pa[0], &pb) || ponto_dentro_ou_na_borda(pb[0], &pa)
+}
 
-    let na = pa.len();
-    let nb = pb.len();
-    for i in 0..na {
-        let a1 = pa[i];
-        let a2 = pa[(i + 1) % na];
-        for j in 0..nb {
-            let b1 = pb[j];
-            let b2 = pb[(j + 1) % nb];
-            if encontra(distancia_entre_segmentos(a1, a2, b1, b2)) {
+/// Uma aresta de `pa` ou `pb` com a sua caixa (x e y) e a origem do polígono de que vem.
+#[derive(Clone, Copy)]
+struct ArestaVarrida {
+    x0: f64,
+    x1: f64,
+    y0: f64,
+    y1: f64,
+    p: PontoPlanta,
+    q: PontoPlanta,
+    de_a: bool,
+}
+
+/// Se alguma aresta de `pa` se encontra com alguma de `pb` (dentro de `TOLERANCIA_POLIGONO`), por
+/// varredura em x: as arestas vão em ordem de x mínimo, e cada uma só é comparada com as do outro
+/// polígono que ainda alcançam o seu x e que se cruzam em y.
+fn arestas_se_encontram(pa: &[PontoPlanta], pb: &[PontoPlanta]) -> bool {
+    let margem = 2.0 * TOLERANCIA_POLIGONO;
+    let mut arestas: Vec<ArestaVarrida> = Vec::with_capacity(pa.len() + pb.len());
+    for (poligono, de_a) in [(pa, true), (pb, false)] {
+        let n = poligono.len();
+        for i in 0..n {
+            let (p, q) = (poligono[i], poligono[(i + 1) % n]);
+            arestas.push(ArestaVarrida {
+                x0: p.x.min(q.x),
+                x1: p.x.max(q.x),
+                y0: p.y.min(q.y),
+                y1: p.y.max(q.y),
+                p,
+                q,
+                de_a,
+            });
+        }
+    }
+    arestas.sort_by(|u, v| u.x0.total_cmp(&v.x0));
+    let mut ativas_a: Vec<usize> = Vec::new();
+    let mut ativas_b: Vec<usize> = Vec::new();
+    for i in 0..arestas.len() {
+        let e = arestas[i];
+        // Uma aresta que já acabou em x (com a margem) não alcança as seguintes: sai das ativas.
+        ativas_a.retain(|&j| arestas[j].x1 + margem >= e.x0);
+        ativas_b.retain(|&j| arestas[j].x1 + margem >= e.x0);
+        let outras = if e.de_a { &ativas_b } else { &ativas_a };
+        for &j in outras {
+            let f = arestas[j];
+            if f.y0 > e.y1 + margem || e.y0 > f.y1 + margem {
+                continue;
+            }
+            let distancia = if e.de_a {
+                distancia_entre_segmentos(e.p, e.q, f.p, f.q)
+            } else {
+                distancia_entre_segmentos(f.p, f.q, e.p, e.q)
+            };
+            if encontra(distancia) {
                 return true;
             }
+        }
+        if e.de_a {
+            ativas_a.push(i);
+        } else {
+            ativas_b.push(i);
         }
     }
     false
@@ -667,5 +721,81 @@ mod testes {
             PontoPlanta::novo(500.0, 1000.0),
         ];
         assert!(!poligono_contido_em(&corta_concavidade, &em_l));
+    }
+
+    /// A comparação completa de antes da varredura (todos os vértices e todos os pares de arestas): a
+    /// referência para conferir que `poligonos_se_sobrepoem` não mudou a resposta.
+    fn se_sobrepoem_por_forca_bruta(a: &[PontoPlanta], b: &[PontoPlanta]) -> bool {
+        if a.len() < 3 || b.len() < 3 {
+            return false;
+        }
+        let origem = a[0];
+        let rel = |p: PontoPlanta| PontoPlanta::novo(p.x - origem.x, p.y - origem.y);
+        let pa: Vec<PontoPlanta> = a.iter().copied().map(rel).collect();
+        let pb: Vec<PontoPlanta> = b.iter().copied().map(rel).collect();
+        if pa.iter().any(|&v| ponto_dentro_ou_na_borda(v, &pb))
+            || pb.iter().any(|&v| ponto_dentro_ou_na_borda(v, &pa))
+        {
+            return true;
+        }
+        let (na, nb) = (pa.len(), pb.len());
+        for i in 0..na {
+            for j in 0..nb {
+                if encontra(distancia_entre_segmentos(
+                    pa[i],
+                    pa[(i + 1) % na],
+                    pb[j],
+                    pb[(j + 1) % nb],
+                )) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Estrelas simples (ângulos crescentes em torno do centro), na grade de 0,25 mm: muitos pares se
+    /// tocam, se cruzam ou ficam colineares, que é onde a varredura pode errar.
+    #[test]
+    fn varredura_responde_como_a_comparacao_completa() {
+        let mut semente: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut aleatorio = move || {
+            semente = semente
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (semente >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let estrela = |aleatorio: &mut dyn FnMut() -> f64| {
+            let n = 3 + (aleatorio() * 9.0) as usize;
+            let (cx, cy) = (aleatorio() * 20.0, aleatorio() * 20.0);
+            let mut angulos: Vec<f64> = (0..n)
+                .map(|_| aleatorio() * std::f64::consts::TAU)
+                .collect();
+            angulos.sort_by(f64::total_cmp);
+            angulos
+                .iter()
+                .map(|&t| {
+                    let r = 1.0 + aleatorio() * 6.0;
+                    let x = ((cx + r * t.cos()) * 4.0).round() / 4.0;
+                    let y = ((cy + r * t.sin()) * 4.0).round() / 4.0;
+                    PontoPlanta::novo(x, y)
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut casos = 0usize;
+        let mut sobrepostos = 0usize;
+        for _ in 0..4000 {
+            let a = estrela(&mut aleatorio);
+            let b = estrela(&mut aleatorio);
+            let esperado = se_sobrepoem_por_forca_bruta(&a, &b);
+            assert_eq!(
+                poligonos_se_sobrepoem(&a, &b),
+                esperado,
+                "resposta diferente: a = {a:?}, b = {b:?}"
+            );
+            casos += 1;
+            sobrepostos += usize::from(esperado);
+        }
+        assert!(casos == 4000 && sobrepostos > 0 && sobrepostos < casos);
     }
 }

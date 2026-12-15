@@ -5,9 +5,10 @@
 
 use std::collections::HashMap;
 
+use modelo::MAX_PONTOS_CONTORNO;
 use modelo::{
-    COORDENADA_MAXIMA, Fase, Id, Laje, PerfilPilar, Pilar, PontoPlanta, TOLERANCIA_POLIGONO, Viga,
-    poligono_contido_em, poligono_simples, poligonos_se_sobrepoem,
+    COORDENADA_MAXIMA, Fase, Id, Laje, MAX_ABERTURAS_POR_LAJE, PerfilPilar, Pilar, PontoPlanta,
+    TOLERANCIA_POLIGONO, Uuid, Viga, poligono_contido_em, poligono_simples, poligonos_se_sobrepoem,
 };
 
 use super::contexto::{Contexto, Desfecho};
@@ -17,7 +18,7 @@ use super::geom::{
 };
 use super::niveis::NivelLido;
 use super::paredes::{dentro_do_limite, pontos_planta};
-use super::tipos::MotivoReferencia;
+use super::tipos::{AgregadorNativo, MotivoReferencia};
 use crate::erro::Erro;
 
 pub(super) const TIPOS_PILAR: &[&str] = &["IFCCOLUMN", "IFCCOLUMNSTANDARDCASE"];
@@ -152,15 +153,72 @@ impl Contexto<'_> {
                     );
                     continue;
                 }
+                // Cobertura e patamar não são laje estrutural (não viram laje do pavimento), e a leitura
+                // nativa deles ainda não existe: vão como malha de referência, com aviso, para a geometria
+                // não sumir. Só a ida e volta do próprio Axiordos deixa de pôr a malha: se o projeto já
+                // tem a cobertura ou a escada de que a laje é parte, a aplicação não a põe de novo.
+                if self.e_cobertura_ou_patamar(id, &e) {
+                    self.aviso(
+                        "IR027",
+                        Some(&guid),
+                        Some(&nome),
+                        "laje de cobertura ou de patamar: não é laje estrutural; vai como malha de referência (a leitura nativa de cobertura e de escada ainda não existe)",
+                    );
+                    let agregador = self.agregador_nativo(id);
+                    self.contar(tipo, Desfecho::Referencia);
+                    self.pendente(
+                        id,
+                        &guid,
+                        tipo,
+                        &nome,
+                        MotivoReferencia::TipoNaoConvertido(format!(
+                            "{tipo} de cobertura ou de patamar"
+                        )),
+                    );
+                    if let Some(pendente) = self.pendentes.last_mut() {
+                        pendente.agregador_nativo = agregador;
+                    }
+                    continue;
+                }
                 let nivel_idx = self.nivel_do_elemento(id, nivel_de);
                 match self.ler_laje_nativa(id, &e, niveis, nivel_idx, &nome) {
                     Ok(LajeLida {
                         laje,
                         aberturas_consumidas,
+                        rebaixos,
                         fase_lida,
                     }) => {
+                        // Vãos que se sobrepõem: a laje vai para referência (o furo não é sem sentido).
+                        if self.aberturas_se_sobrepoem(&laje.aberturas)? {
+                            self.contar(tipo, Desfecho::Referencia);
+                            self.pendente(
+                                id,
+                                &guid,
+                                tipo,
+                                &nome,
+                                MotivoReferencia::VaoNaoNativoNaParede,
+                            );
+                            continue;
+                        }
                         let laje_id = self.id_novo_ou_do_guid::<Laje>(id, &guid, Some(&nome));
                         self.contar(tipo, Desfecho::Nativo);
+                        for (ab_id, ab_tipo, ab_guid, ab_nome) in rebaixos {
+                            // O vão ainda é referência (o hospedeiro é a laje, não uma parede): sai dela.
+                            if self.pendentes.iter().any(|p| p.id_express == ab_id) {
+                                self.pendentes.retain(|p| p.id_express != ab_id);
+                                self.trocar_desfecho(
+                                    &ab_tipo,
+                                    Desfecho::Referencia,
+                                    Desfecho::Ignorado,
+                                );
+                            }
+                            self.aviso(
+                                "IR024",
+                                Some(&ab_guid),
+                                Some(&ab_nome),
+                                "abertura que não atravessa a espessura da laje (rebaixo): não vira furo e fica de fora",
+                            );
+                        }
                         for (ab_id, ab_tipo) in aberturas_consumidas {
                             let era_pendente = self.pendentes.iter().any(|p| p.id_express == ab_id);
                             if era_pendente {
@@ -185,6 +243,47 @@ impl Contexto<'_> {
             }
         }
         Ok(saida)
+    }
+
+    /// Algum par de vãos da laje se sobrepõe? Confere o tempo a cada vão.
+    fn aberturas_se_sobrepoem(&self, aberturas: &[Vec<PontoPlanta>]) -> Result<bool, Erro> {
+        for i in 0..aberturas.len() {
+            self.conferir_tempo()?;
+            for j in (i + 1)..aberturas.len() {
+                if poligonos_se_sobrepoem(&aberturas[i], &aberturas[j]) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Laje de cobertura (`PredefinedType` `.ROOF.`, ou agregada a um `IfcRoof`) ou de patamar
+    /// (`.LANDING.`, ou agregada a escada).
+    fn e_cobertura_ou_patamar(&self, id: u32, e: &ifc_lite_core::DecodedEntity) -> bool {
+        let predefinido = e.get(8).and_then(|v| v.as_enum()).unwrap_or("");
+        if predefinido.eq_ignore_ascii_case("ROOF") || predefinido.eq_ignore_ascii_case("LANDING") {
+            return true;
+        }
+        self.relacoes
+            .agregado_em
+            .get(&id)
+            .and_then(|pai| self.tipo_de(*pai))
+            .is_some_and(|tipo| matches!(tipo.as_str(), "IFCROOF" | "IFCSTAIR" | "IFCSTAIRFLIGHT"))
+    }
+
+    /// O objeto nativo que agrega a laje: o `IfcRoof` (cobertura) ou o `IfcStair` (escada), com o
+    /// GlobalId válido. `None` se a laje não é agregada a eles (ver [`AgregadorNativo`]).
+    fn agregador_nativo(&self, id: u32) -> Option<AgregadorNativo> {
+        let pai = *self.relacoes.agregado_em.get(&id)?;
+        let tipo = self.tipo_de(pai)?;
+        let entidade = self.decodificar(pai)?;
+        let uuid = Uuid::from_bytes(super::guid::bytes_do_guid(entidade.get_string(0)?)?);
+        match tipo.as_str() {
+            "IFCROOF" => Some(AgregadorNativo::Cobertura(uuid)),
+            "IFCSTAIR" => Some(AgregadorNativo::Escada(uuid)),
+            _ => None,
+        }
     }
 
     fn ler_extrusao_basica(
@@ -493,6 +592,20 @@ impl Contexto<'_> {
         let laje_z_max = z0.max(z1);
 
         let (ext_3d, furos_3d) = self.perfil_com_vazios(perfil_id)?;
+        // Teto antes de qualquer conta com os vãos: o número deles e os pontos somados (a conta de
+        // contenção e a de sobreposição crescem com o produto dos pontos).
+        let quantos_vaos_do_arquivo = self
+            .relacoes
+            .aberturas_da_parede
+            .get(&id)
+            .map_or(0, Vec::len);
+        if furos_3d.len() + quantos_vaos_do_arquivo > MAX_ABERTURAS_POR_LAJE {
+            return Err(MotivoReferencia::AberturasDemaisNaLaje);
+        }
+        let mut pontos_nos_vaos: usize = furos_3d.iter().map(Vec::len).sum();
+        if pontos_nos_vaos > MAX_PONTOS_CONTORNO {
+            return Err(MotivoReferencia::AberturasDemaisNaLaje);
+        }
         let contorno = para_planta_verificado(&ext_3d, &t_mundo)?;
         let mut aberturas = Vec::with_capacity(furos_3d.len());
         for furo in furos_3d {
@@ -506,6 +619,7 @@ impl Contexto<'_> {
         // Se a laje tiver vãos em `IfcRelVoidsElement`, só aceita se forem extrusões verticais simples
         // contidas no contorno e atravessando a espessura da laje.
         let mut aberturas_consumidas = Vec::new();
+        let mut rebaixos = Vec::new();
         if let Some(ab_ids) = self.relacoes.aberturas_da_parede.get(&id).cloned() {
             for ab_id in ab_ids {
                 if self
@@ -542,10 +656,19 @@ impl Contexto<'_> {
                 }
                 let ab_z0 = ab_t.t[2];
                 let ab_z1 = ab_z0 + ab_dir_mundo[2] * ab_prof;
-                if ab_z0.max(ab_z1) <= laje_z_min + TOLERANCIA_MM
-                    || ab_z0.min(ab_z1) >= laje_z_max - TOLERANCIA_MM
+                let (ab_z_min, ab_z_max) = (ab_z0.min(ab_z1), ab_z0.max(ab_z1));
+                if ab_z_max <= laje_z_min + TOLERANCIA_MM || ab_z_min >= laje_z_max - TOLERANCIA_MM
                 {
+                    // Não cruza a laje: não é vão dela.
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
+                }
+                if ab_z_min > laje_z_min + TOLERANCIA_MM || ab_z_max < laje_z_max - TOLERANCIA_MM {
+                    // Cruza só parte da espessura (rebaixo, `.RECESS.` ou um vão que para no meio):
+                    // não é furo passante. Fica de fora, com aviso IR024 (ver `ler_lajes`).
+                    let guid = ab_e.get_string(0).unwrap_or("").to_string();
+                    let nome = ab_e.get_string(2).unwrap_or("").to_string();
+                    rebaixos.push((ab_id, ab_tipo, guid, nome));
+                    continue;
                 }
                 let Ok(ab_pts_3d) = self.perfil(ab_perfil_id) else {
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
@@ -553,6 +676,10 @@ impl Contexto<'_> {
                 let Ok(ab_pts) = para_planta_verificado(&ab_pts_3d, &ab_t) else {
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
                 };
+                pontos_nos_vaos += ab_pts.len();
+                if pontos_nos_vaos > MAX_PONTOS_CONTORNO {
+                    return Err(MotivoReferencia::AberturasDemaisNaLaje);
+                }
                 if !poligono_contido_em(&ab_pts, &contorno) {
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
                 }
@@ -565,14 +692,6 @@ impl Contexto<'_> {
         if !elevacao_topo.is_finite() || elevacao_topo.abs() > COORDENADA_MAXIMA {
             return Err(MotivoReferencia::CoordenadaForaDoLimite);
         }
-        for i in 0..aberturas.len() {
-            for j in (i + 1)..aberturas.len() {
-                if poligonos_se_sobrepoem(&aberturas[i], &aberturas[j]) {
-                    return Err(MotivoReferencia::VaoNaoNativoNaParede);
-                }
-            }
-        }
-
         let fase_lida = self.fase_do_elemento(id);
         Ok(LajeLida {
             laje: Laje {
@@ -588,6 +707,7 @@ impl Contexto<'_> {
                 etiquetas: Vec::new(),
             },
             aberturas_consumidas,
+            rebaixos,
             fase_lida: fase_lida.is_some(),
         })
     }
@@ -596,6 +716,8 @@ impl Contexto<'_> {
 struct LajeLida {
     laje: Laje,
     aberturas_consumidas: Vec<(u32, String)>,
+    /// Vãos que cruzam só parte da espessura (rebaixos): `(id, tipo, GlobalId, nome)`. Ficam de fora.
+    rebaixos: Vec<(u32, String, String, String)>,
     fase_lida: bool,
 }
 

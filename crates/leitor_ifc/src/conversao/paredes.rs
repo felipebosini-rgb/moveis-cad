@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 
 use ifc_lite_core::DecodedEntity;
 use modelo::{
-    Abertura, COORDENADA_MAXIMA, Fase, Id, LadoPorta, LadoReferencia, Parede, PontoPlanta,
-    SentidoAbertura, TipoAbertura,
+    Abertura, COORDENADA_MAXIMA, DetalheDaEsquadria, Fase, Id, LadoPorta, LadoReferencia, Parede,
+    PontoPlanta, SentidoAbertura, TipoAbertura, TipoDeFolha,
 };
 
 use super::contexto::{Contexto, Desfecho, TIPOS_JANELA, TIPOS_PAREDE, TIPOS_PORTA, TIPOS_VAO};
@@ -87,6 +87,8 @@ pub(super) struct AberturaLida {
     pub altura: f64,
     pub peitoril: f64,
     pub sentido: Option<SentidoAbertura>,
+    /// Folha e número de folhas que o tipo de operação do arquivo diz (porta de correr ou dupla).
+    pub detalhe: Option<DetalheDaEsquadria>,
     pub fase: Option<Fase>,
 }
 
@@ -273,6 +275,11 @@ impl Contexto<'_> {
         if itens.is_empty() {
             return Err(MotivoReferencia::SemRepresentacaoDeCorpo);
         }
+        // Acima do teto, o vão vai para referência sem percorrer os itens: a cobertura por células de
+        // `formam_paralelepipedo` custa cúbico nos itens, e um arquivo hostil põe centenas num vão.
+        if itens.len() > crate::opcoes::ITENS_MAXIMOS_DO_VAO {
+            return Err(MotivoReferencia::VariosItensNoCorpo);
+        }
         let mut caixas = Vec::with_capacity(itens.len());
         let mut s0_uni = f64::INFINITY;
         let mut s1_uni = f64::NEG_INFINITY;
@@ -295,6 +302,11 @@ impl Contexto<'_> {
         // Em vãos com vários itens, exige que os sólidos formem um bloco contínuo (sem lacunas
         // que fariam dois recessos desconexos parecerem um único furo passante).
         if caixas.len() > 1 && !caixas_conectadas(&caixas, TOLERANCIA_MM) {
+            return Err(MotivoReferencia::VariosItensNoCorpo);
+        }
+        // Com vários itens, a abertura é a caixa envolvente só se os sólidos formam essa caixa. Num vão
+        // em L ou T, a envolvente sairia maior que o vão de verdade.
+        if caixas.len() > 1 && !formam_paralelepipedo(&caixas) {
             return Err(MotivoReferencia::VariosItensNoCorpo);
         }
         // Dentro da espessura da parede (com tolerância): senão a abertura não está nesta parede.
@@ -381,6 +393,7 @@ impl Contexto<'_> {
             tipo_ifc: tipo.to_string(),
             nome: nome.to_string(),
             motivo,
+            agregador_nativo: None,
         });
     }
 }
@@ -668,6 +681,11 @@ impl Contexto<'_> {
                         altura,
                         peitoril,
                         sentido,
+                        detalhe: if tipo_vao == TipoAbertura::Porta {
+                            preenchedor.and_then(|p| self.ler_detalhe_esquadria(p))
+                        } else {
+                            None
+                        },
                         fase,
                     });
                 }
@@ -889,16 +907,59 @@ impl Contexto<'_> {
 }
 
 impl Contexto<'_> {
+    /// O tipo de operação da porta: o do próprio elemento e, se ele não traz (`$`), o do tipo dele.
+    fn operacao_da_porta(&self, preenchedor: u32) -> Option<String> {
+        let e = self.decodificar(preenchedor)?;
+        // `NOTDEFINED` e `USERDEFINED` no elemento não dizem a operação: vale a do tipo, como sem valor.
+        if let Some(valor) = e.get(11).and_then(|v| v.as_enum()) {
+            let valor = valor.to_ascii_uppercase();
+            if valor != "NOTDEFINED" && valor != "USERDEFINED" {
+                return Some(valor);
+            }
+        }
+        let tipo_id = *self.relacoes.tipo_do_elemento.get(&preenchedor)?;
+        let et = self.decodificar(tipo_id)?;
+        let tipo_nome = self.tipo_de(tipo_id).unwrap_or_default();
+        let idx = if tipo_nome.ends_with("STYLE") { 8 } else { 10 };
+        et.get(idx)
+            .and_then(|v| v.as_enum())
+            .map(str::to_ascii_uppercase)
+    }
+
+    /// O detalhe da esquadria que a operação diz: a porta de correr (`SLIDING_*`, `DOUBLE_DOOR_SLIDING`)
+    /// tem uma folha de correr; a dupla (`DOUBLE_DOOR_*`) tem duas folhas. `DOUBLE_SWING_*` é o
+    /// vai-e-vem de uma folha, não dupla. A porta de giro simples não tem detalhe (segue só com o sentido).
+    fn ler_detalhe_esquadria(&self, preenchedor: u32) -> Option<DetalheDaEsquadria> {
+        let operacao = self.operacao_da_porta(preenchedor)?;
+        let correr = operacao.starts_with("SLIDING_") || operacao == "DOUBLE_DOOR_SLIDING";
+        let duas_folhas = operacao.starts_with("DOUBLE_DOOR_");
+        if !correr && !duas_folhas {
+            return None;
+        }
+        Some(DetalheDaEsquadria {
+            folha: if correr {
+                TipoDeFolha::Correr
+            } else {
+                TipoDeFolha::Giro
+            },
+            folhas: if duas_folhas { 2 } else { 1 },
+            material: None,
+            acabamento: String::new(),
+            codigo: None,
+        })
+    }
+
     fn ler_sentido_abertura(
         &mut self,
         preenchedor: u32,
         parede: &ParedeGeo,
     ) -> Option<SentidoAbertura> {
+        // Só a folha de giro simples tem dobradiça de um lado. Porta de correr (`SLIDING_*`) e
+        // dupla (`DOUBLE_DOOR_*`) não têm: mapeá-las para uma folha com dobradiça inventaria o arco de
+        // giro. Sem dobradiça, o sentido fica `None` e sai o aviso IR006.
         let lado_da_operacao = |valor: &str| match valor.to_ascii_uppercase().as_str() {
-            "SINGLE_SWING_LEFT" | "DOUBLE_DOOR_SINGLE_SWING" | "SLIDING_TO_LEFT" => {
-                Some(LadoPorta::Esquerda)
-            }
-            "SINGLE_SWING_RIGHT" | "SLIDING_TO_RIGHT" => Some(LadoPorta::Direita),
+            "SINGLE_SWING_LEFT" => Some(LadoPorta::Esquerda),
+            "SINGLE_SWING_RIGHT" => Some(LadoPorta::Direita),
             _ => None,
         };
         let e = self.decodificar(preenchedor)?;
@@ -1092,6 +1153,68 @@ pub(super) fn pontos_planta(pontos: &[[f64; 2]]) -> Vec<PontoPlanta> {
         .iter()
         .map(|p| PontoPlanta::novo(p[0], p[1]))
         .collect()
+}
+
+/// Uma caixa do vão: `(s0, s1, n0, n1, z0, z1)`.
+type CaixaDoVao = (f64, f64, f64, f64, f64, f64);
+
+fn formam_paralelepipedo(caixas: &[CaixaDoVao]) -> bool {
+    let sobrepoe = |a: &CaixaDoVao, b: &CaixaDoVao| {
+        let interseciona =
+            |a0: f64, a1: f64, b0: f64, b1: f64| a1.min(b1) - a0.max(b0) > TOLERANCIA_MM;
+        interseciona(a.0, a.1, b.0, b.1)
+            && interseciona(a.2, a.3, b.2, b.3)
+            && interseciona(a.4, a.5, b.4, b.5)
+    };
+    for i in 0..caixas.len() {
+        for j in (i + 1)..caixas.len() {
+            if sobrepoe(&caixas[i], &caixas[j]) {
+                return false;
+            }
+        }
+    }
+    let cortes = |face: fn(&CaixaDoVao) -> (f64, f64)| -> Vec<f64> {
+        let mut valores: Vec<f64> = caixas
+            .iter()
+            .flat_map(|c| {
+                let (a, b) = face(c);
+                [a, b]
+            })
+            .collect();
+        valores.sort_by(f64::total_cmp);
+        let mut reunidos: Vec<f64> = Vec::new();
+        for v in valores {
+            if reunidos
+                .last()
+                .is_none_or(|ultimo| v - ultimo > TOLERANCIA_MM)
+            {
+                reunidos.push(v);
+            }
+        }
+        reunidos
+    };
+    let xs = cortes(|c| (c.0, c.1));
+    let ys = cortes(|c| (c.2, c.3));
+    let zs = cortes(|c| (c.4, c.5));
+    let tol = TOLERANCIA_MM;
+    for x in xs.windows(2) {
+        for y in ys.windows(2) {
+            for z in zs.windows(2) {
+                let coberta = caixas.iter().any(|c| {
+                    c.0 <= x[0] + tol
+                        && c.1 >= x[1] - tol
+                        && c.2 <= y[0] + tol
+                        && c.3 >= y[1] - tol
+                        && c.4 <= z[0] + tol
+                        && c.5 >= z[1] - tol
+                });
+                if !coberta {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Verifica se todas as caixas `(s0, s1, n0, n1, z0, z1)` formam um único componente conexo em 3D

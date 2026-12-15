@@ -147,7 +147,9 @@ pub fn ler_arquivo(caminho: impl AsRef<Path>, opcoes: &Opcoes) -> Result<Leitura
     Ok(leitura)
 }
 
-/// Lê um .skp que já está na memória (aceita `Vec<u8>`, sem cópia, ou `&[u8]`).
+/// Lê um .skp que já está na memória. Aceita `Vec<u8>` ou `&[u8]`, e os bytes são copiados
+/// para um `Arc<[u8]>` (`Arc::from` aloca de novo, também com `Vec`). Para não copiar um
+/// arquivo grande, use [`ler_como_cena_compartilhado`], que recebe o `Arc<[u8]>` pronto.
 pub fn ler_bytes(bytes: impl Into<Vec<u8>>, opcoes: &Opcoes) -> Result<Leitura, Erro> {
     ler_com(
         Arc::from(bytes.into()),

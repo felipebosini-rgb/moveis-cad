@@ -78,6 +78,7 @@ mod prancha_carimbo_teste;
 mod prancha_teste;
 mod prancha_ui;
 mod projeto_aberto;
+mod propriedades_objeto_ui;
 mod quarentena_ui;
 mod reconhecimento_disco;
 mod saida_disco;
@@ -500,6 +501,7 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
 
 /// Espelha o estado da sessão nas propriedades da janela.
 fn sincronizar(app: &Janela, e: &mut Estado) {
+    propriedades_objeto_ui::ao_mudar_selecao(app, &e.projeto.sessao);
     let s = &e.projeto.sessao;
     let info = formato::info(s.ferramenta(), s.esquema());
     app.set_ferramenta_id(info.id.into());
@@ -1732,6 +1734,7 @@ fn main() {
     acervo_ui::ligar(&ctx);
     decoracao_ui::ligar(&ctx);
     quarentena_ui::ligar(&ctx);
+    propriedades_objeto_ui::ligar(&ctx);
     ceu_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     peso_projeto_ui::ligar(&ctx);

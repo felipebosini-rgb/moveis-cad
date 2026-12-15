@@ -729,3 +729,44 @@ fn r11_chamada_vai_so_ate_30_mm_de_papel() {
         "chamada até 30 mm de papel: {distancia}"
     );
 }
+
+/// R9: a cota de vão livre que não sai vira aviso da vista, com o cômodo. Antes ficava sem sinal.
+#[test]
+fn r9_vao_livre_que_nao_sai_vira_aviso_da_vista() {
+    let (p, amb) = casa_com_comodo();
+    let v = cad2d::vistas::gerar_planta(
+        &p,
+        cad2d::vistas::Escopo::Ambiente(amb),
+        &cad2d::vistas::ParametrosVista::default(),
+    );
+    assert!(
+        v.avisos.iter().any(|a| {
+            a.codigo == cad2d::vistas::CodigoDeAviso::CotaNaoGerada
+                && a.mensagem.contains("Estar")
+                && a.mensagem.contains("vão livre")
+        }),
+        "o cômodo sem paredes dos lados avisa: {:?}",
+        v.avisos
+    );
+}
+
+/// R9 (casa-teste): os cômodos cuja cota de vão livre não sai (6 das 12, segundo a sonda S4) avisam.
+#[test]
+fn r9_casa_teste_avisa_os_vaos_livres_que_nao_saem() {
+    let casa = casa_d7::montar_casa_d7();
+    let v = cad2d::vistas::gerar_planta(
+        &casa.projeto,
+        cad2d::vistas::Escopo::Nivel(Some(casa.nivel_terreo)),
+        &cad2d::vistas::ParametrosVista::default(),
+    );
+    let vaos = v
+        .avisos
+        .iter()
+        .filter(|a| a.mensagem.contains("vão livre"))
+        .count();
+    assert!(
+        vaos > 0,
+        "a casa-teste tem vão livre sem cota: {:?}",
+        v.avisos
+    );
+}

@@ -561,41 +561,63 @@ fn cotas_dos_comodos_na_planta(
             continue;
         };
         let (cx, cy) = ((xmin + xmax) / 2.0, (ymin + ymax) / 2.0);
+        // R9: a cota de vão livre que não sai é dita (antes ficava sem aviso nem pendência): ou as
+        // paredes não batem com o contorno do cômodo (parede movida sem nova detecção), ou a
+        // medida é nula.
+        let mut sem_cota: Vec<&str> = Vec::new();
         // Largura: entre a parede da esquerda e a da direita, pelas pontas de baixo.
         let esquerda = parede_da_borda(paredes, 0, xmin, cy, 1.0, ymin);
         let direita = parede_da_borda(paredes, 0, xmax, cy, -1.0, ymin);
-        if let (Some(e), Some(d)) = (esquerda, direita) {
-            let (Some(a), Some(b)) = (
+        let largura = match (esquerda, direita) {
+            (Some(e), Some(d)) => match (
                 extremo(av, &planta, lig_ponta_da_parede(&e)),
                 extremo(av, &planta, lig_ponta_da_parede(&d)),
-            ) else {
-                continue;
-            };
-            if medida(a.p, b.p, Sentido::Horizontal) > TOL {
-                let linha = ((a.p.0 + b.p.0) / 2.0, ymin + 12.0 * esc);
-                let cota = montar(a, b, linha, Sentido::Horizontal);
-                if c.cota(id.uuid(), "cota.comodo.largura", 0, cota) {
-                    feitas += 1;
+            ) {
+                (Some(a), Some(b)) if medida(a.p, b.p, Sentido::Horizontal) > TOL => {
+                    let linha = ((a.p.0 + b.p.0) / 2.0, ymin + 12.0 * esc);
+                    let cota = montar(a, b, linha, Sentido::Horizontal);
+                    c.cota(id.uuid(), "cota.comodo.largura", 0, cota)
+                        .then_some(())
                 }
-            }
+                _ => None,
+            },
+            _ => None,
+        };
+        match largura {
+            Some(()) => feitas += 1,
+            None => sem_cota.push("largura"),
         }
         // Comprimento: entre a parede de baixo e a de cima, pelas pontas da esquerda.
         let baixo = parede_da_borda(paredes, 1, ymin, cx, 1.0, xmin);
         let cima = parede_da_borda(paredes, 1, ymax, cx, -1.0, xmin);
-        if let (Some(bx), Some(cm)) = (baixo, cima) {
-            let (Some(a), Some(b)) = (
+        let comprimento = match (baixo, cima) {
+            (Some(bx), Some(cm)) => match (
                 extremo(av, &planta, lig_ponta_da_parede(&bx)),
                 extremo(av, &planta, lig_ponta_da_parede(&cm)),
-            ) else {
-                continue;
-            };
-            if medida(a.p, b.p, Sentido::Vertical) > TOL {
-                let linha = (xmin + 12.0 * esc, (a.p.1 + b.p.1) / 2.0);
-                let cota = montar(a, b, linha, Sentido::Vertical);
-                if c.cota(id.uuid(), "cota.comodo.comprimento", 0, cota) {
-                    feitas += 1;
+            ) {
+                (Some(a), Some(b)) if medida(a.p, b.p, Sentido::Vertical) > TOL => {
+                    let linha = (xmin + 12.0 * esc, (a.p.1 + b.p.1) / 2.0);
+                    let cota = montar(a, b, linha, Sentido::Vertical);
+                    c.cota(id.uuid(), "cota.comodo.comprimento", 0, cota)
+                        .then_some(())
                 }
-            }
+                _ => None,
+            },
+            _ => None,
+        };
+        match comprimento {
+            Some(()) => feitas += 1,
+            None => sem_cota.push("comprimento"),
+        }
+        for medida_que_falta in sem_cota {
+            c.aviso(
+                crate::vistas::CodigoDeAviso::CotaNaoGerada,
+                Some(IdQualquer::de(id)),
+                format!(
+                    "Cômodo \"{}\": a cota de {medida_que_falta} de vão livre não saiu (as paredes não batem com o contorno do cômodo; detecte o cômodo de novo).",
+                    comodo.nome
+                ),
+            );
         }
     }
     feitas

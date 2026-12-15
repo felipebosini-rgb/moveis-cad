@@ -493,11 +493,27 @@ fn reimportacao_atualiza_pe_direito_do_ambiente_quando_pavimento_muda() {
     )
     .expect("converter IFC atualizado");
 
+    // Contrato (M8): o pé-direito do ambiente é do projeto (pode ter sido editado). O do pavimento
+    // segue o arquivo; o do ambiente não muda, e a aplicação avisa (IR026).
     let comparacao = atualizado.comparar(&projeto);
     assert_eq!(comparacao.mudam.get(&TipoObjeto::Nivel), Some(&1));
-    assert_eq!(comparacao.mudam.get(&TipoObjeto::Ambiente), Some(&2));
+    assert_eq!(comparacao.mudam.get(&TipoObjeto::Ambiente), None);
 
-    reimportar(&mut projeto, &atualizado);
+    let resumo = projeto
+        .transacao("reimportar", |tx| {
+            atualizado
+                .aplicar_reimportacao(tx, &mut |bytes, nome| {
+                    comum::registrar_em_memoria(bytes, nome)
+                })
+                .map_err(|e| match e {
+                    leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                    leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+                })
+        })
+        .expect("reimportar")
+        .0;
+    projeto.validar().expect("o projeto reimportado passa na validação");
+    assert!(resumo.avisos.iter().any(|a| a.codigo == "IR026"), "{:?}", resumo.avisos);
     let id_nivel = inicial.niveis[0].0;
     assert_eq!(
         projeto.niveis().obter(id_nivel).map(|n| n.pe_direito),
@@ -506,7 +522,7 @@ fn reimportacao_atualiza_pe_direito_do_ambiente_quando_pavimento_muda() {
     for (id, _) in &inicial.ambientes {
         assert_eq!(
             projeto.ambientes().obter(*id).map(|a| a.pe_direito),
-            Some(3200.0)
+            Some(2700.0)
         );
     }
     assert_eq!(
@@ -592,5 +608,44 @@ fn material_do_arquivo_nao_casa_com_material_de_outro_tipo_no_projeto() {
     assert!(
         matches!(projeto.obter(destino).map(|m| &m.tipo), Some(TipoMaterial::Outro)),
         "o material do piso é o do arquivo (tipo Outro)"
+    );
+}
+
+/// Projeto antigo: paredes gravadas sem nível (vale o nível mais baixo). Reimportar o mesmo arquivo
+/// não as mostra todas como mudança: só mudam as que estão em outro nível.
+#[test]
+fn parede_sem_nivel_no_projeto_antigo_nao_conta_como_mudanca_no_nivel_mais_baixo() {
+    let (c, _) = converter_exemplo(0);
+    let mut projeto = Projeto::novo("teste");
+    projeto
+        .transacao("importar", |tx| {
+            c.aplicar(tx, &mut |bytes, nome| comum::registrar_em_memoria(bytes, nome))
+                .map_err(|e| match e {
+                    leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                    leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+                })
+        })
+        .expect("importar");
+    let paredes: Vec<Id<Parede>> = c.paredes.iter().map(|(id, _)| *id).collect();
+    projeto
+        .transacao("projeto antigo", |tx| {
+            for id in &paredes {
+                tx.alterar(*id, |p| p.nivel = None)?;
+            }
+            Ok(())
+        })
+        .expect("gravar as paredes sem nível");
+
+    let mais_baixo = projeto.vista().nivel_mais_baixo();
+    let esperado = c
+        .paredes
+        .iter()
+        .filter(|(_, p)| p.nivel != mais_baixo)
+        .count();
+    let comparacao = c.comparar(&projeto);
+    assert_eq!(
+        comparacao.mudam.get(&TipoObjeto::Parede).copied().unwrap_or(0),
+        esperado,
+        "{comparacao:?}"
     );
 }

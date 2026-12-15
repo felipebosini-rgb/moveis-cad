@@ -329,3 +329,43 @@ fn pilar_que_era_malha_e_reimportado_troca_a_malha_sem_duplicar() {
     assert!(resumo.avisos.iter().any(|a| a.codigo == "IR025"), "{:?}", resumo.avisos);
     assert!(novo.comparar(&projeto).nada_a_aplicar(), "segunda reimportação não muda nada");
 }
+
+/// O nome que a pessoa deu ao pilar sobrevive à reimportação do mesmo arquivo (e a prévia não mostra
+/// o pilar como mudança por causa do nome).
+#[test]
+fn reimportacao_mantem_o_nome_renomeado_do_pilar() {
+    let arquivo = converter_texto(ifc_pavimento_com_pilar(PERFIL_RETANGULAR));
+    let id_do_pilar = arquivo.pilares[0].0;
+    let mut projeto = Projeto::novo("obra");
+    projeto
+        .transacao("importar", |tx| {
+            arquivo
+                .aplicar(tx, &mut |bytes, nome| comum::registrar_em_memoria(bytes, nome))
+                .map_err(erro_da_aplicacao)
+        })
+        .expect("importar");
+    projeto
+        .transacao("renomear o pilar", |tx| {
+            tx.alterar(id_do_pilar, |p| p.nome = "Coluna do eixo 3".to_owned())
+                .map(drop)
+        })
+        .expect("renomear");
+
+    let de_novo = converter_texto(ifc_pavimento_com_pilar(PERFIL_RETANGULAR));
+    let previa = de_novo.comparar(&projeto);
+    assert_eq!(previa.mudam.get(&TipoObjeto::Pilar), None, "{previa:?}");
+    projeto
+        .transacao("reimportar", |tx| {
+            de_novo
+                .aplicar_reimportacao(tx, &mut |bytes, nome| {
+                    comum::registrar_em_memoria(bytes, nome)
+                })
+                .map_err(erro_da_aplicacao)
+        })
+        .expect("reimportar");
+    projeto.validar().expect("o projeto reimportado passa na validação");
+    assert_eq!(
+        projeto.obter(id_do_pilar).map(|p| p.nome.as_str()),
+        Some("Coluna do eixo 3")
+    );
+}

@@ -101,14 +101,27 @@ pub(crate) fn preservar_nivel(novo: &mut Nivel, atual: &Nivel) {
     novo.ordem = atual.ordem;
 }
 
-/// O nome, o código, a ordem e as etiquetas do ambiente são do projeto depois da importação: a
-/// pessoa pode ter renomeado ou reordenado o ambiente. O pé-direito acompanha o pavimento vindo
-/// do arquivo.
+/// O nome, o código, a ordem, as etiquetas e o pé-direito do ambiente são do projeto depois da
+/// importação: a pessoa pode ter renomeado, reordenado ou editado o pé-direito. Se o arquivo traz
+/// outro pé-direito, a aplicação avisa (IR026) e mantém o do projeto.
 pub(crate) fn preservar_ambiente(novo: &mut Ambiente, atual: &Ambiente) {
     novo.nome = atual.nome.clone();
     novo.codigo = atual.codigo;
     novo.ordem = atual.ordem;
     novo.etiquetas = atual.etiquetas.clone();
+    novo.pe_direito = atual.pe_direito;
+}
+
+/// Projeto antigo grava a parede sem nível (vale o nível mais baixo, regra do modelo). Se o arquivo
+/// põe a parede justamente no nível mais baixo, ela segue sem nível, como no projeto: não é mudança.
+pub(crate) fn preservar_nivel_da_parede(
+    novo: &mut Parede,
+    atual: &Parede,
+    nivel_mais_baixo: Option<Id<Nivel>>,
+) {
+    if atual.nivel.is_none() && novo.nivel == nivel_mais_baixo {
+        novo.nivel = None;
+    }
 }
 
 /// O cômodo pode ter sido reagrupado pela pessoa em outro ambiente: o ambiente é o do projeto.
@@ -149,18 +162,21 @@ pub(crate) fn preservar_forro(novo: &mut Forro, atual: &Forro) {
 }
 
 pub(crate) fn preservar_pilar(novo: &mut Pilar, atual: &Pilar) {
+    novo.nome = atual.nome.clone();
     novo.ambiente = atual.ambiente;
     novo.material = atual.material;
     novo.etiquetas = atual.etiquetas.clone();
 }
 
 pub(crate) fn preservar_viga(novo: &mut Viga, atual: &Viga) {
+    novo.nome = atual.nome.clone();
     novo.ambiente = atual.ambiente;
     novo.material = atual.material;
     novo.etiquetas = atual.etiquetas.clone();
 }
 
 pub(crate) fn preservar_laje(novo: &mut Laje, atual: &Laje) {
+    novo.nome = atual.nome.clone();
     novo.ambiente = atual.ambiente;
     novo.material = atual.material;
     novo.etiquetas = atual.etiquetas.clone();
@@ -291,6 +307,7 @@ impl Conversao {
                 &mut c,
             );
         }
+        let mais_baixo = projeto.vista().nivel_mais_baixo();
         for (id, parede) in &self.paredes {
             situar(
                 projeto,
@@ -298,6 +315,7 @@ impl Conversao {
                 parede.clone(),
                 |novo, atual| {
                     preservar_parede(novo, atual);
+                    preservar_nivel_da_parede(novo, atual, mais_baixo);
                     if self.paredes_sem_fase.contains(id) {
                         novo.fase = atual.fase;
                     }

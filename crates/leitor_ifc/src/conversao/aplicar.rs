@@ -23,8 +23,8 @@ use modelo::{
 
 use super::reimportacao::{
     preservar_abertura, preservar_ambiente, preservar_comodo, preservar_forro, preservar_laje,
-    preservar_malha, preservar_nivel, preservar_parede, preservar_pilar, preservar_piso,
-    preservar_viga,
+    preservar_malha, preservar_nivel, preservar_nivel_da_parede, preservar_parede, preservar_pilar,
+    preservar_piso, preservar_viga,
 };
 use super::tipos::{AvisoIfc, Conversao, ErroAplicacao, ResumoAplicacao};
 
@@ -164,6 +164,20 @@ impl Conversao {
 
         for (id, ambiente) in &self.ambientes {
             let novo = escolher(tx, reimportar, *id, Some(&ambiente.nome), &mut resumo);
+            if reimportar
+                && let Some(atual) = tx.obter(novo)
+                && atual.pe_direito != ambiente.pe_direito
+            {
+                resumo.avisos.push(AvisoIfc {
+                    codigo: "IR026",
+                    global_id: None,
+                    nome: Some(ambiente.nome.clone()),
+                    texto: format!(
+                        "pé-direito do arquivo ({} mm) difere do projeto ({} mm): mantido o do projeto",
+                        ambiente.pe_direito, atual.pe_direito
+                    ),
+                });
+            }
             let mut a = ambiente.clone();
             a.nivel = a.nivel.map(|n| mapas.niveis.get(&n).copied().unwrap_or(n));
             gravar(tx, novo, a, reimportar, preservar_ambiente, &mut resumo)?;
@@ -183,6 +197,7 @@ impl Conversao {
             resumo.comodos += 1;
         }
 
+        let mais_baixo = tx.projeto().nivel_mais_baixo();
         for (id, parede) in &self.paredes {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut p = parede.clone();
@@ -199,6 +214,7 @@ impl Conversao {
                 reimportar,
                 |nova, atual| {
                     preservar_parede(nova, atual);
+                    preservar_nivel_da_parede(nova, atual, mais_baixo);
                     if self.paredes_sem_fase.contains(id) {
                         nova.fase = atual.fase;
                     }

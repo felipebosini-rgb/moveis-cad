@@ -191,6 +191,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR023` | Região do revestimento (piso ou forro) que sai do contorno do cômodo: o revestimento segue nativo com a região do arquivo, para conferir. O modelo aceita essa região (projeto antigo abre); antes, o revestimento ia para referência (`ContornoForaDoComodo`) |
 | `IR024` | Vão de laje que cruza só parte da espessura (rebaixo, `.RECESS.`): não vira furo passante; fica de fora (ignorado) e a laje segue nativa. Vão que não cruza a laje continua fazendo a laje ir para referência (`VaoNaoNativoNaParede`) |
 | `IR025` | Objeto de malha de referência com o mesmo GlobalId de um pilar, viga ou laje (importação anterior ao nativo): a malha sai na aplicação e o nativo entra no lugar; a prévia conta como mudança do tipo. O .glb da malha fica no projeto (recurso sem dono) |
+| `IR026` | Pé-direito do ambiente no arquivo difere do pé-direito do projeto na reimportação: mantido o do projeto (o pé-direito é campo do projeto; ver "Reimportação") |
 
 ## Regra de Ids
 
@@ -528,7 +529,8 @@ imprime as paredes nativas com a opção de trapézio desligada. Os IFC do corpu
 Quando o arquivo já foi importado e a pessoa importa a versão nova, a comparação é pelo Id, que é o UUID do GlobalId (ver "Regra de Ids"). Código: `crates/leitor_ifc/src/conversao/reimportacao.rs`.
 
 - **Prévia**: `Conversao::comparar(&projeto)` devolve, por tipo, quantos objetos **entram** (o Id não existe no projeto) e quantos **mudam**; e quantos ficam **iguais**. Não muda o projeto.
-- **Campos do projeto que não voltam do arquivo**: etiquetas (de todos os tipos); código e ordem do ambiente e ordem do nível; ambiente do cômodo, da parede e da malha (a pessoa pode reagrupar); material de piso e forro; dicas, partes ocultas e mm por unidade da malha. Os demais campos vêm do arquivo. Um objeto que só difere nesses campos conta como **igual**.
+- **Campos do projeto que não voltam do arquivo**: etiquetas (de todos os tipos); código e ordem do ambiente e ordem do nível; **nome e pé-direito do ambiente** (a pessoa pode renomear ou editar o pé-direito; se o arquivo traz outro valor, sai o aviso `IR026` e vale o do projeto); **nome de pilar, viga e laje**; ambiente do cômodo, da parede, do pilar, da viga, da laje e da malha (a pessoa pode reagrupar); material de piso e forro; dicas, partes ocultas e mm por unidade da malha. Os demais campos vêm do arquivo. Um objeto que só difere nesses campos conta como **igual**.
+- **Parede sem nível em projeto antigo**: a parede gravada sem nível (vale o nível mais baixo) continua sem nível se o arquivo a põe no nível mais baixo; não conta como mudança.
 - **Malha de referência**: muda se o nome, a posição ou o conteúdo do .glb mudam (SHA-256 do conteúdo contra o hash do recurso do projeto).
 - **Aplicação**: `Conversao::aplicar_reimportacao(tx, registrar)`, numa transação só (um desfazer). Igual: não é tocado. Mudou: trocado no lugar (`substituir`). Entrou: inserido com o mesmo Id. Não há IR012 nem Id novo nesse caminho.
 - **Ambiente**: o Id do ambiente do cômodo sai do Id do cômodo, e o do grupo "Importado do IFC" do Id do nível (ambos do GlobalId, não do número express). Nome, código, ordem e etiquetas do ambiente são do projeto depois da importação; o pé-direito acompanha o pavimento vindo do arquivo (se o arquivo muda a altura do pavimento, nível e ambiente atualizam juntos).

@@ -52,10 +52,22 @@ fn cabe(papel: (f64, f64), janela: (f64, f64)) -> bool {
 fn escala_e_folha_da_casa_pela_regra() {
     let mut casa = casa_d7::montar_casa_d7();
     let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
-    // Só o aviso da paginação de piso (sem módulo no modelo, R1).
+    // Avisos da casa-teste: a paginação de piso (sem módulo no modelo, R1), as cotas de vão livre que
+    // não saem (R9: as paredes não batem com o contorno de alguns cômodos) e as etiquetas sem lugar a
+    // 1:50 (S5). Nenhum aviso de escala.
     assert!(
-        plano.avisos.iter().all(|a| a.contains("Paginação de piso")),
-        "sem aviso além da paginação de piso: {:?}",
+        plano.avisos.iter().all(|a| a.contains("Paginação de piso")
+            || a.contains("vão livre não saiu")
+            || a.contains("não coube a até 30 mm")),
+        "avisos inesperados: {:?}",
+        plano.avisos
+    );
+    assert!(
+        !plano
+            .avisos
+            .iter()
+            .any(|a| a.contains("escala desceu") || a.contains("Nenhuma folha")),
+        "sem aviso de escala: {:?}",
         plano.avisos
     );
     let res = aplicar(&mut casa.projeto, &plano).expect("aplicar");

@@ -404,3 +404,32 @@ fn s3_planta_em_u_cotas_da_reentrancia_saem_por_fora() {
         "cotas do fundo da reentrância: {conferidas}"
     );
 }
+
+/// R9 e S5: os avisos das vistas (a cota de vão livre que não sai, a etiqueta sem lugar a 1:50) chegam
+/// ao plano do caderno e ao resultado da aplicação, não só à vista.
+#[test]
+fn r9_s5_avisos_das_vistas_chegam_ao_plano_e_ao_resultado() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    assert!(
+        plano
+            .avisos
+            .iter()
+            .any(|a| a.contains("vão livre não saiu")),
+        "cota de vão livre que não saiu, no plano: {:?}",
+        plano.avisos
+    );
+    assert!(
+        plano
+            .avisos
+            .iter()
+            .any(|a| a.contains("não coube a até 30 mm")),
+        "etiqueta sem lugar, no plano: {:?}",
+        plano.avisos
+    );
+    let res = aplicar(&mut casa.projeto, &plano).expect("aplicar");
+    assert!(
+        res.avisos.iter().any(|a| a.contains("vão livre não saiu")),
+        "o resultado da aplicação leva o aviso de vão livre"
+    );
+}

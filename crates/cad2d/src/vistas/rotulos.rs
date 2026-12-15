@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use modelo::{Documento2D, Forma2D, Uuid};
+use modelo::{Bloco, Documento2D, Forma2D, Uuid};
 
 use super::construtor::{Construtor, camadas};
 
@@ -118,6 +118,7 @@ fn caixas_sobrepoem(a: [f64; 4], b: [f64; 4]) -> bool {
 /// pontos que as definem, com folga de 3 mm de papel). `escala` é o denominador (mm de modelo por
 /// mm de papel).
 pub fn caixas_de_obstaculos(doc: &Documento2D, escala: f64) -> Vec<[f64; 4]> {
+    let blocos = indice_de_blocos(doc);
     let mut caixas = Vec::new();
     for e in &doc.modelo {
         match &e.forma {
@@ -134,7 +135,7 @@ pub fn caixas_de_obstaculos(doc: &Documento2D, escala: f64) -> Vec<[f64; 4]> {
                 if let Some(c) = caixa_da_cota(cota, escala) {
                     caixas.push(c);
                 }
-                caixas.extend(caixas_dos_textos_da_cota(doc, cota));
+                caixas.extend(caixas_dos_textos_da_cota(&blocos, cota));
             }
             _ => {}
         }
@@ -142,14 +143,21 @@ pub fn caixas_de_obstaculos(doc: &Documento2D, escala: f64) -> Vec<[f64; 4]> {
     caixas
 }
 
+/// Os blocos do documento pelo nome (minúsculo): uma busca por cota, não uma varredura por cota.
+fn indice_de_blocos(doc: &Documento2D) -> HashMap<String, &Bloco> {
+    doc.blocos
+        .iter()
+        .map(|b| (b.nome.to_ascii_lowercase(), b))
+        .collect()
+}
+
 /// Caixas dos textos do bloco `*D` de uma cota (o número, já desenhado): a cota curta pode jogar o
 /// texto para fora das linhas de chamada, onde a caixa dos pontos que a definem não chega (R10).
-fn caixas_dos_textos_da_cota(doc: &Documento2D, cota: &modelo::Cota) -> Vec<[f64; 4]> {
-    let Some(bloco) = doc
-        .blocos
-        .iter()
-        .find(|b| b.nome.eq_ignore_ascii_case(&cota.nome_bloco))
-    else {
+fn caixas_dos_textos_da_cota(
+    blocos: &HashMap<String, &Bloco>,
+    cota: &modelo::Cota,
+) -> Vec<[f64; 4]> {
+    let Some(bloco) = blocos.get(&cota.nome_bloco.to_ascii_lowercase()) else {
         return Vec::new();
     };
     bloco
@@ -337,6 +345,7 @@ pub fn posicionar_rotulos_com_obstaculos(
 /// Verifica se há pares de etiquetas que se sobrepõem num documento: texto com texto, e texto com
 /// cota. Devolve os pares de índices `(i, j)` que colidem (vazio = nenhuma sobreposição).
 pub fn verificar_sobreposicao_etiquetas(doc: &Documento2D, escala: f64) -> Vec<(usize, usize)> {
+    let blocos = indice_de_blocos(doc);
     // Uma entidade pode ter mais de uma caixa (a cota: os pontos e o texto do bloco `*D`).
     let mut caixas: Vec<(usize, [f64; 4])> = Vec::new();
     for (idx, ent) in doc.modelo.iter().enumerate() {
@@ -356,7 +365,7 @@ pub fn verificar_sobreposicao_etiquetas(doc: &Documento2D, escala: f64) -> Vec<(
                     caixas.push((idx, c));
                 }
                 caixas.extend(
-                    caixas_dos_textos_da_cota(doc, cota)
+                    caixas_dos_textos_da_cota(&blocos, cota)
                         .into_iter()
                         .map(|c| (idx, c)),
                 );

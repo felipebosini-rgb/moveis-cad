@@ -1866,6 +1866,13 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     };
     avisos.extend(aviso_de_paginacao);
     avisos.extend(opcoes.avisos_de_carga.iter().cloned());
+    // R9 e S5: os avisos de cada vista (na escala que ela leva, com as etiquetas dela) chegam ao plano.
+    match avisos_das_vistas_planejadas(projeto, &vistas) {
+        Ok(av) => avisos.extend(av),
+        Err(_) => {
+            avisos.push("Não foi possível conferir os avisos das vistas do caderno.".to_owned())
+        }
+    }
     let margens = MargensDaPrancha::nbr_10068(&formato);
     let fazer_carimbo = || {
         let mut c = Carimbo::default();
@@ -1997,6 +2004,36 @@ fn caixas_das_vistas_planejadas(
             caixa_do_documento(
                 &gerar_documentos_da_vista(&copia, *id, LimitesDaVista::default()).gerada,
             )
+        })
+        .collect())
+}
+
+/// Os avisos de geração de cada vista planejada, na escala que ela leva e com as etiquetas dela, no
+/// formato "vista: aviso" (R9 e S5 da 2ª revisão do PR 142).
+fn avisos_das_vistas_planejadas(
+    projeto: &Projeto,
+    vistas: &[VistaPlanejada],
+) -> Result<Vec<String>, modelo::Erro> {
+    let ids: Vec<Id<DefinicaoDeVista>> = vistas.iter().map(|_| Id::novo()).collect();
+    let mut copia = projeto.clone();
+    copia.transacao("avisos das vistas do caderno", |tx| {
+        for (id, vp) in ids.iter().zip(vistas) {
+            tx.inserir_com_id(*id, vp.definicao.clone())?;
+        }
+        Ok(())
+    })?;
+    Ok(ids
+        .iter()
+        .zip(vistas)
+        .flat_map(|(id, vp)| {
+            crate::prancha::avisos_da_vista_com_etiquetas(
+                &copia,
+                *id,
+                LimitesDaVista::default(),
+                vp.etiquetas,
+            )
+            .into_iter()
+            .map(move |a| format!("{}: {}", vp.definicao.nome, a.mensagem))
         })
         .collect())
 }

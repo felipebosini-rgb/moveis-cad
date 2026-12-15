@@ -325,6 +325,20 @@ pub fn gerar_documentos_da_vista_com_etiquetas(
     construir(projeto, id, limites, None, Some(etiquetas)).1
 }
 
+/// Os avisos da geração da vista `id` com as etiquetas de cômodo `etiquetas` (como
+/// [`gerar_documentos_da_vista_com_etiquetas`]). O caderno os leva ao plano (R9 e S5 da 2ª revisão do
+/// PR 142): a cota de vão livre que não sai e a etiqueta sem lugar não ficam só na vista.
+pub fn avisos_da_vista_com_etiquetas(
+    projeto: &Projeto,
+    id: Id<DefinicaoDeVista>,
+    limites: LimitesDaVista,
+    etiquetas: EtiquetasDeComodo,
+) -> Vec<AvisoDaVista> {
+    construir(projeto, id, limites, None, Some(etiquetas))
+        .0
+        .avisos
+}
+
 /// As etiquetas de cômodo que a vista leva: as do caderno quando ela aparece numa prancha
 /// gerada pelo caderno (o modo vem do carimbo dessa prancha), e as da planta comum nas demais.
 pub fn etiquetas_da_vista(projeto: &Projeto, id: Id<DefinicaoDeVista>) -> EtiquetasDeComodo {

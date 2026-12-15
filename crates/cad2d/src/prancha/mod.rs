@@ -93,9 +93,10 @@ pub use importar::{
 };
 pub use incorporar::{Incorporacao, incorporar_carimbo};
 pub use vista::{
-    DocumentosDaVista, EstadoDaVista, VistaDaPrancha, estado_e_documentos_da_vista,
-    etiquetas_da_vista, gerar_documentos_da_vista, gerar_documentos_da_vista_com_etiquetas,
-    gerar_vista, gerar_vista_para_saida, olhar_da_elevacao,
+    DocumentosDaVista, EstadoDaVista, VistaDaPrancha, avisos_da_vista_com_etiquetas,
+    estado_e_documentos_da_vista, etiquetas_da_vista, gerar_documentos_da_vista,
+    gerar_documentos_da_vista_com_etiquetas, gerar_vista, gerar_vista_para_saida,
+    olhar_da_elevacao,
 };
 
 use crate::exibicao::{ConteudoDaVista, Exibicao, OpcoesExibicao, VistasDasJanelas};

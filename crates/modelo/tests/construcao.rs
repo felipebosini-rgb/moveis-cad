@@ -645,6 +645,69 @@ fn remover_ambiente_em_cascata_solta_o_comodo() {
     assert_eq!(p.obter(id::<Comodo>(COMODO)).unwrap().ambiente, None);
 }
 
+/// Pilar, viga e laje citam o ambiente (`ambiente: Some`). Remover o ambiente solta a citação,
+/// como faz com o cômodo, em vez de recusar a remoção.
+#[test]
+fn remover_ambiente_em_cascata_solta_pilar_viga_e_laje() {
+    let mut p = exemplo();
+    let ((pilar_id, viga_id, laje_id), _) = p
+        .transacao("estruturais no ambiente", |tx| {
+            let pilar_id = tx.inserir(Pilar {
+                nome: "P1".to_owned(),
+                nivel: id(NIVEL),
+                ambiente: Some(id(COZINHA)),
+                material: None,
+                perfil: PerfilPilar::Retangular {
+                    centro: PontoPlanta::novo(1000.0, 1000.0),
+                    largura: 200.0,
+                    profundidade: 400.0,
+                    angulo_graus: 90.0,
+                },
+                altura: 2800.0,
+                elevacao_base: 0.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            let viga_id = tx.inserir(Viga {
+                nome: "V1".to_owned(),
+                nivel: id(NIVEL),
+                ambiente: Some(id(COZINHA)),
+                material: None,
+                inicio: PontoPlanta::novo(0.0, 1000.0),
+                fim: PontoPlanta::novo(4000.0, 1000.0),
+                largura: 200.0,
+                altura: 400.0,
+                elevacao_base: 2400.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            let laje_id = tx.inserir(Laje {
+                nome: "L1".to_owned(),
+                nivel: id(NIVEL),
+                ambiente: Some(id(COZINHA)),
+                material: None,
+                contorno: pts(&[(0.0, 0.0), (5000.0, 0.0), (5000.0, 4000.0), (0.0, 4000.0)]),
+                aberturas: Vec::new(),
+                elevacao_topo: 2800.0,
+                espessura: 120.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            Ok((pilar_id, viga_id, laje_id))
+        })
+        .expect("cria pilar, viga e laje no ambiente");
+
+    p.transacao("remover ambiente", |tx| {
+        tx.remover_ambiente_em_cascata(id(COZINHA))
+    })
+    .expect("remover o ambiente solta pilar, viga e laje, sem recusar");
+    p.validar().unwrap();
+    assert!(!p.ambientes().contem(id(COZINHA)));
+    assert_eq!(p.obter(pilar_id).unwrap().ambiente, None);
+    assert_eq!(p.obter(viga_id).unwrap().ambiente, None);
+    assert_eq!(p.obter(laje_id).unwrap().ambiente, None);
+}
+
 // ---- Desfazer e refazer -------------------------------------------------------------------
 
 #[test]

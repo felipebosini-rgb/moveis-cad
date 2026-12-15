@@ -627,6 +627,25 @@ impl Tx<'_> {
         for id in comodos {
             self.alterar(id, |c| c.ambiente = None)?;
         }
+        // Pilar, viga e laje só citam o ambiente: a citação sai e o objeto fica sem ambiente.
+        let pilares = ids_onde(self.projeto.pilares().iter(), |p| {
+            p.ambiente == Some(ambiente)
+        });
+        for id in pilares {
+            self.alterar(id, |p| p.ambiente = None)?;
+        }
+        let vigas = ids_onde(self.projeto.vigas().iter(), |v| {
+            v.ambiente == Some(ambiente)
+        });
+        for id in vigas {
+            self.alterar(id, |v| v.ambiente = None)?;
+        }
+        let lajes = ids_onde(self.projeto.lajes().iter(), |l| {
+            l.ambiente == Some(ambiente)
+        });
+        for id in lajes {
+            self.alterar(id, |l| l.ambiente = None)?;
+        }
         self.remover(ambiente)?;
         Ok(())
     }

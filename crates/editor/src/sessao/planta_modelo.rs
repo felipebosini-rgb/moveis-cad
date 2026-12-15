@@ -143,6 +143,20 @@ impl Sessao {
             .ok_or_else(|| "A parede não existe mais.".to_owned())?;
         conferir_medida("A espessura", valores.espessura, f64::MIN_POSITIVE)?;
         conferir_medida("A altura", valores.altura, f64::MIN_POSITIVE)?;
+        // R6: a parede não baixa abaixo do topo de uma abertura dela (a regra do ABR).
+        for (_, ab) in self
+            .projeto
+            .aberturas()
+            .iter()
+            .filter(|(_, ab)| ab.parede == parede)
+        {
+            crate::planta::construcao::conferir_topo_da_abertura(
+                ab.peitoril,
+                ab.altura,
+                valores.altura,
+            )
+            .map_err(|e| format!("A parede ficaria mais baixa que uma abertura dela. {e}"))?;
+        }
         // R5: a marca sai só do campo que mudou; o valor provisório que ficou não é confirmado.
         let marcas = if valores.altura != atual.altura {
             self.projeto
@@ -194,6 +208,12 @@ impl Sessao {
             .obter(atual.parede)
             .ok_or_else(|| "A parede da abertura não existe mais.".to_owned())?;
         let comprimento = (parede.fim.x - parede.inicio.x).hypot(parede.fim.y - parede.inicio.y);
+        // R6: a abertura não passa do topo da parede (a regra do ABR).
+        crate::planta::construcao::conferir_topo_da_abertura(
+            valores.peitoril,
+            valores.altura,
+            parede.altura,
+        )?;
         if valores.posicao + valores.largura > comprimento + TOLERANCIA_MM {
             return Err(format!(
                 "A abertura sairia da parede: ela iria de {:.0} a {:.0} mm e a parede tem {:.0} mm.",

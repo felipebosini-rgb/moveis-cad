@@ -476,3 +476,37 @@ fn r5_parede_editar_a_espessura_nao_tira_a_definir_da_altura() {
     s.editar_parede(baixo, v).unwrap();
     assert!(!s.campos_a_definir_da_parede(baixo).altura);
 }
+
+// ---------------------------------------------------------------- R6: topo da parede
+
+/// R6: o painel recusa a abertura que passa do topo da parede (peitoril + altura > altura da parede,
+/// a mesma regra do ABR), e a parede que baixaria abaixo do topo de uma abertura dela. Nada muda. Uma
+/// abertura que chega exatamente ao topo é aceita.
+#[test]
+fn r6_painel_recusa_abertura_acima_do_topo_e_parede_baixa_demais() {
+    let Sala {
+        mut s,
+        baixo,
+        janela: jan,
+        ..
+    } = sala();
+    let mut v = s.propriedades_da_abertura(jan).unwrap();
+    v.peitoril = 2000.0; // 2000 + 1100 = 3100 > 2700
+    let erro = s
+        .editar_abertura(jan, v.clone())
+        .expect_err("a abertura acima do topo devia ser recusada");
+    assert!(erro.contains("passa do topo da parede"), "{erro}");
+    assert_eq!(s.projeto().aberturas().obter(jan).unwrap().peitoril, 900.0);
+
+    v.peitoril = 1600.0; // 1600 + 1100 = 2700: chega exatamente ao topo
+    s.editar_abertura(jan, v)
+        .expect("a abertura que chega ao topo é aceita");
+
+    let mut w = s.propriedades_da_parede(baixo).unwrap();
+    w.altura = 1500.0; // a janela vai até 1600 + 1100 = 2700
+    let erro = s
+        .editar_parede(baixo, w)
+        .expect_err("a parede baixa demais devia ser recusada");
+    assert!(erro.contains("mais baixa que uma abertura"), "{erro}");
+    assert_eq!(s.projeto().paredes().obter(baixo).unwrap().altura, 2700.0);
+}

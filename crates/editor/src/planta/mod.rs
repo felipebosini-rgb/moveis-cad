@@ -57,7 +57,7 @@ pub mod vista;
 
 mod alcas;
 mod comandos;
-mod construcao;
+pub(crate) mod construcao;
 mod entrada;
 mod objeto_do_modelo;
 mod selecionar;

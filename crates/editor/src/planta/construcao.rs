@@ -29,6 +29,26 @@ use super::vista::QueMostrar;
 use super::{Mundo, Planta};
 use cad2d::vistas::Escopo;
 
+/// A abertura (peitoril + altura) não pode passar do topo da parede. É a regra do ABR e a do painel
+/// de propriedades (R6): a mesma função, a mesma mensagem.
+pub(crate) fn conferir_topo_da_abertura(
+    peitoril: f64,
+    altura: f64,
+    altura_da_parede: f64,
+) -> Result<(), String> {
+    if peitoril + altura > altura_da_parede {
+        let n = cad2d::comandos::numero_em_texto;
+        return Err(format!(
+            "A abertura (peitoril {} + altura {} = {} mm) passa do topo da parede ({} mm).",
+            n(peitoril),
+            n(altura),
+            n(peitoril + altura),
+            n(altura_da_parede)
+        ));
+    }
+    Ok(())
+}
+
 impl Planta {
     pub(super) fn mudar_parametro(&mut self, m: MudancaDeParametro) {
         match m {
@@ -208,16 +228,7 @@ impl Planta {
             ));
         }
         // A abertura tem de caber na altura da parede (porta de 2100 mm numa parede de 900 mm não).
-        if par.peitoril + par.altura > w.altura {
-            let n = cad2d::comandos::numero_em_texto;
-            return Err(format!(
-                "A abertura (peitoril {} + altura {} = {} mm) passa do topo da parede ({} mm).",
-                n(par.peitoril),
-                n(par.altura),
-                n(par.peitoril + par.altura),
-                n(w.altura)
-            ));
-        }
+        conferir_topo_da_abertura(par.peitoril, par.altura, w.altura)?;
         let s =
             ((p.na_parede.x - w.inicio.x) * dx + (p.na_parede.y - w.inicio.y) * dy) / comprimento;
         let posicao = (s - par.largura / 2.0).clamp(0.0, comprimento - par.largura);

@@ -1,0 +1,2 @@
+# Cópia fixa do núcleo do SketchCraft: não formatar (os arquivos de src/ não são editados). Ver VENDORED.md.
+disable_all_formatting = true

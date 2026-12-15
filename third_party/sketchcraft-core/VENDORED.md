@@ -57,6 +57,7 @@ Qualquer mudança além da poda está listada aqui:
 6. **`fix.rs`:** merge de arestas sem o estilo por aresta (`Edge.draft`, retirado com as pranchas).
 7. **`vet_face_data`:** continua apagando dados de face ruins, mas sem o aviso (`safety::note_skipped` foi retirado).
 8. **Retirada de campos e funções de papel/foto/nuvem/HDRI** em `model.rs` (ver a poda).
+9. **`src/lib.rs`, atributo `#![allow(...)]`:** o código podado deixa itens sem uso, importações e variáveis sobrando. O atributo silencia só esses avisos e o clippy, para o CI (`clippy -D warnings`) não barrar a cópia. Nenhum arquivo de `src/` foi reescrito por isso. Quem mudar a cópia deve tirar o atributo e limpar os avisos.
 
 ## Dependências
 

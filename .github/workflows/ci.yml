@@ -75,7 +75,7 @@ jobs:
         run: cargo check --manifest-path ferramentas/avaliacao-cad/Cargo.toml --no-default-features --locked
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked --exclude openskp -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked --exclude openskp --exclude sketchcraft-core -- -D warnings
 
       # O `leitor_dwg` e o `leitor_ifc` rodam nos jobs próprios (abaixo): os testes do `leitor_dwg` compilam a `acadrust` otimizada e levaram 12 min de
       # compilação só no Windows, o que levava este job a 27 min de 30. O clippy acima continua cobrindo os dois pacotes.

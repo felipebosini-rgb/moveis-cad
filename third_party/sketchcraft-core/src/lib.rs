@@ -5,6 +5,10 @@
 //! loft, interseção, topologia e criação de faces. Animação, nuvem de pontos, HDRI,
 //! pranchas e fotos foram removidas; rede (plugnet, cloud) não foi trazida.
 
+// PATCH Axiordos (ver VENDORED.md): a poda deixa código sem uso e importações sobrando; o clippy do CI
+// (-D warnings) não pode barrar a cópia do upstream. Os arquivos de src/ não foram reescritos por isso.
+#![allow(dead_code, unused_imports, unused_variables, unused_assignments, unused_mut, clippy::all)]
+
 pub mod builders;
 pub mod clock;
 pub mod components;

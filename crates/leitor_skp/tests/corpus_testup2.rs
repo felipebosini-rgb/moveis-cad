@@ -63,7 +63,8 @@ fn circulo_extrudado_de_2013_tem_geometria() {
     assert_eq!(l.cena.malhas.len(), 1);
 }
 
-/// O README diz: um material de imagem, mais dois que compartilham a imagem, mais uma cor pura.
+/// O README descreve quatro materiais (um de imagem, dois que compartilham a imagem, uma cor pura).
+/// O leitor devolve cinco: a asserção segue o leitor; o quinto ainda não foi investigado.
 #[test]
 fn materiais_de_2015_tem_uma_textura_compartilhada() {
     let l = ler("v15-materials.skp");

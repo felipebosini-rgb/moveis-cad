@@ -1585,9 +1585,14 @@ fn maior_janela_do_nivel(
     None
 }
 
-/// O centro, em planta, da escada que liga o nível (de saída ou de chegada): a média dos vértices
-/// do caminho. Se houver mais de uma, a de menor `Id`.
-fn centro_da_escada_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> Option<PontoPlanta> {
+/// O eixo do lance mais longo da escada que liga o nível (de saída ou de chegada): um ponto dele e a
+/// direção unitária, em mm do modelo. Em reta, é o próprio caminho; em L e em U, é o lance mais longo
+/// dos úteis (sem o patamar). O eixo passa pelo meio da largura (R13 da 2ª revisão do PR 142; a média
+/// dos vértices cai no vão entre os lances, em L e em U). Se houver mais de uma escada, a de menor `Id`.
+fn eixo_do_lance_da_escada(
+    projeto: &Projeto,
+    nivel: Option<Id<Nivel>>,
+) -> Option<((f64, f64), (f64, f64))> {
     let nivel = nivel?;
     let mut escadas: Vec<_> = projeto
         .escadas()
@@ -1596,51 +1601,104 @@ fn centro_da_escada_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> Opt
         .collect();
     escadas.sort_by_key(|(id, _)| *id);
     let (_, escada) = escadas.first()?;
-    let pontos = escada.caminho.pontos();
-    if pontos.is_empty() {
-        return None;
+    // Lance mais longo; no empate, o primeiro da ordem de subida.
+    let mut maior: Option<(PontoPlanta, PontoPlanta, f64)> = None;
+    for (a, b) in escada.caminho.trechos_uteis() {
+        let comprimento = (b.x - a.x).hypot(b.y - a.y);
+        if comprimento <= 0.0 {
+            continue;
+        }
+        if maior.is_none_or(|(_, _, c)| comprimento > c) {
+            maior = Some((a, b, comprimento));
+        }
     }
-    let n = pontos.len() as f64;
-    Some(PontoPlanta::novo(
-        pontos.iter().map(|p| p.x).sum::<f64>() / n,
-        pontos.iter().map(|p| p.y).sum::<f64>() / n,
+    let (a, b, comprimento) = maior?;
+    Some((
+        ((a.x + b.x) * 0.5, (a.y + b.y) * 0.5),
+        ((b.x - a.x) / comprimento, (b.y - a.y) / comprimento),
     ))
 }
 
-/// Onde passam os dois cortes de um nível: `(y do AA, x do BB)`. Cada corte é perpendicular à
-/// parede da janela que ele pega, e passa pelo meio do vão dela (a janela da parede no sentido do X
-/// dá o BB; a do sentido do Y dá o AA). Se há escada no nível, ela manda no corte que falta (ela
-/// passa pelo centro dela). Sem escada, o outro corte vem da janela da parede do outro sentido, e,
-/// se não há, do meio da caixa do modelo. Nenhum corte corre ao longo da parede da janela (R2).
+/// Linha de corte de um nível: os extremos `(de, ate)`, em mm do modelo, além da caixa do modelo.
+type LinhaDeCorte = (PontoPlanta, PontoPlanta);
+
+/// A linha que passa por `p` na direção `u` (unitária) e cobre a caixa, com 500 mm além dela. O centro
+/// da caixa é projetado na linha: para um eixo alinhado com os eixos, a linha vai de uma borda da caixa
+/// à outra, como as linhas horizontais e verticais do caderno.
+fn linha_pelo_ponto(p: (f64, f64), u: (f64, f64), caixa: (f64, f64, f64, f64)) -> LinhaDeCorte {
+    let (xmin, xmax, ymin, ymax) = caixa;
+    let (cx, cy) = ((xmin + xmax) * 0.5, (ymin + ymax) * 0.5);
+    let t_centro = (cx - p.0) * u.0 + (cy - p.1) * u.1;
+    let q = (p.0 + u.0 * t_centro, p.1 + u.1 * t_centro);
+    let meia = [(xmin, ymin), (xmin, ymax), (xmax, ymin), (xmax, ymax)]
+        .iter()
+        .map(|(x, y)| ((x - q.0) * u.0 + (y - q.1) * u.1).abs())
+        .fold(0.0, f64::max)
+        + 500.0;
+    (
+        PontoPlanta::novo(q.0 - u.0 * meia, q.1 - u.1 * meia),
+        PontoPlanta::novo(q.0 + u.0 * meia, q.1 + u.1 * meia),
+    )
+}
+
+/// Os dois cortes de um nível, `(AA, BB)`. Cada um passa pela maior janela do nível (perpendicular à
+/// parede dela) ou pela escada: o corte da escada corre ao longo do lance mais longo, pelo meio da
+/// largura (R13), para mostrar os degraus. Se há escada, ela manda no corte que falta. Sem escada, o
+/// outro corte vem da janela da parede do outro sentido, e, se não há, do meio da caixa do modelo.
+/// Nenhum corte corre ao longo da parede da janela (R2). Sem janela, a escada dá os dois: o primeiro
+/// segue o lance, e o segundo o cruza no meio dele.
 fn planos_dos_cortes(
     projeto: &Projeto,
     nivel: Option<Id<Nivel>>,
     caixa: (f64, f64, f64, f64),
-) -> (f64, f64) {
+) -> (LinhaDeCorte, LinhaDeCorte) {
     let (xmin, xmax, ymin, ymax) = caixa;
-    let escada = centro_da_escada_do_nivel(projeto, nivel);
+    let horizontal = |y: f64| {
+        (
+            PontoPlanta::novo(xmin - 500.0, y),
+            PontoPlanta::novo(xmax + 500.0, y),
+        )
+    };
+    let vertical = |x: f64| {
+        (
+            PontoPlanta::novo(x, ymin - 500.0),
+            PontoPlanta::novo(x, ymax + 500.0),
+        )
+    };
+    let escada = eixo_do_lance_da_escada(projeto, nivel);
     let meio_y = || (ymin + ymax) * 0.5;
     let meio_x = || (xmin + xmax) * 0.5;
     match maior_janela_do_nivel(projeto, nivel, None) {
         // Janela na parede no sentido do X: o BB corta o vão, perpendicular a ela. O AA vem da escada,
         // ou da janela da parede no sentido do Y (perpendicular a ela também), ou do meio da caixa.
         Some((vao, true)) => {
-            let y_aa = escada.map(|e| e.y).unwrap_or_else(|| {
-                maior_janela_do_nivel(projeto, nivel, Some(false)).map_or_else(meio_y, |(v, _)| v.y)
-            });
-            (y_aa, vao.x)
+            let aa = match escada {
+                Some((p, u)) => linha_pelo_ponto(p, u, caixa),
+                None => horizontal(
+                    maior_janela_do_nivel(projeto, nivel, Some(false))
+                        .map_or_else(meio_y, |(v, _)| v.y),
+                ),
+            };
+            (aa, vertical(vao.x))
         }
         // Janela na parede no sentido do Y: o AA corta o vão. O BB vem da escada, ou da janela da
         // parede no sentido do X, ou do meio da caixa.
         Some((vao, false)) => {
-            let x_bb = escada.map(|e| e.x).unwrap_or_else(|| {
-                maior_janela_do_nivel(projeto, nivel, Some(true)).map_or_else(meio_x, |(v, _)| v.x)
-            });
-            (vao.y, x_bb)
+            let bb = match escada {
+                Some((p, u)) => linha_pelo_ponto(p, u, caixa),
+                None => vertical(
+                    maior_janela_do_nivel(projeto, nivel, Some(true))
+                        .map_or_else(meio_x, |(v, _)| v.x),
+                ),
+            };
+            (horizontal(vao.y), bb)
         }
         None => match escada {
-            Some(e) => (e.y, e.x),
-            None => (meio_y(), meio_x()),
+            Some((p, u)) => (
+                linha_pelo_ponto(p, u, caixa),
+                linha_pelo_ponto(p, (-u.1, u.0), caixa),
+            ),
+            None => (horizontal(meio_y()), vertical(meio_x())),
         },
     }
 }
@@ -1711,9 +1769,9 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             },
         });
     }
-    // 2. Cortes AA (plano horizontal, sentido do X) e BB (plano vertical, sentido do Y) de cada
-    // nível que tem paredes (R5). Cada par passa pela maior janela do nível e pela escada dele, se
-    // houver (D7), e não pelo meio da caixa. Enquanto o corte do prédio inteiro não existe (depende
+    // 2. Cortes AA e BB de cada nível que tem paredes (R5). Cada par passa pela maior janela do nível
+    // e pela escada dele, se houver (D7), e não pelo meio da caixa. O corte da escada segue o lance
+    // mais longo dela (R13 da 2ª revisão): pode ser horizontal ou vertical, conforme a escada. Enquanto o corte do prédio inteiro não existe (depende
     // de variante nova do formato), cada nível tem o seu par. Sem paredes em nenhum nível, fica o
     // corte do mais baixo.
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
@@ -1739,15 +1797,16 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             Some(n) if varios_niveis => format!(" - {}", n.nome),
             _ => String::new(),
         };
-        let (y_aa, x_bb) = planos_dos_cortes(projeto, nivel_corte, (xmin, xmax, ymin, ymax));
+        let ((aa_de, aa_ate), (bb_de, bb_ate)) =
+            planos_dos_cortes(projeto, nivel_corte, (xmin, xmax, ymin, ymax));
         vistas.push(VistaPlanejada {
             etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
                 nome: format!("Corte AA{sufixo}"),
                 tipo: TipoDaVista::Corte {
                     escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
-                    de: PontoPlanta::novo(xmin - 500.0, y_aa),
-                    ate: PontoPlanta::novo(xmax + 500.0, y_aa),
+                    de: aa_de,
+                    ate: aa_ate,
                     olhar: LadoDoOlhar::ParaEsquerda,
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
@@ -1759,8 +1818,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                 nome: format!("Corte BB{sufixo}"),
                 tipo: TipoDaVista::Corte {
                     escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
-                    de: PontoPlanta::novo(x_bb, ymin - 500.0),
-                    ate: PontoPlanta::novo(x_bb, ymax + 500.0),
+                    de: bb_de,
+                    ate: bb_ate,
                     olhar: LadoDoOlhar::ParaEsquerda,
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),

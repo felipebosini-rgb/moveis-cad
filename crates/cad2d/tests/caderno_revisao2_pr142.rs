@@ -636,3 +636,95 @@ fn s7_janela_mira_a_caixa_com_a_etiqueta_do_caderno() {
     }
     assert!(conferidas >= 2, "vistas conferidas: {conferidas}");
 }
+
+/// Casa térrea de 6 x 6 m com uma janela de 1200 mm na parede de baixo (no sentido do X), e a escada
+/// dada do Térreo ao Superior (um pavimento a mais, sem paredes). Com a janela, o BB é o corte dela e
+/// o AA é o que passa pela escada.
+fn casa_com_escada(caminho: modelo::CaminhoDaEscada) -> Projeto {
+    let (mut p, n) = projeto_de(
+        &[
+            ((0.0, 0.0), (6000.0, 0.0)),
+            ((6000.0, 0.0), (6000.0, 6000.0)),
+            ((6000.0, 6000.0), (0.0, 6000.0)),
+            ((0.0, 6000.0), (0.0, 0.0)),
+        ],
+        true,
+    );
+    p.transacao("escada", |tx| {
+        let superior = tx.inserir(Nivel {
+            nome: "Superior".into(),
+            elevacao: 3000.0,
+            pe_direito: 2800.0,
+            ordem: 1,
+            etiquetas: vec![],
+        });
+        tx.inserir(modelo::Escada {
+            nivel_saida: n,
+            nivel_chegada: superior,
+            caminho,
+            largura: 1000.0,
+            degraus: 10,
+            tipo: modelo::TipoDeEscada::Escada,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        });
+        Ok(())
+    })
+    .expect("escada");
+    p
+}
+
+/// Os extremos (de, ate) do corte AA do Térreo (o caderno põe o nome do nível quando há mais de um).
+fn corte_aa(p: &Projeto) -> (PontoPlanta, PontoPlanta) {
+    let plano = gerar(p, &OpcoesDoCaderno::default());
+    plano
+        .vistas
+        .iter()
+        .find_map(|v| match &v.definicao.tipo {
+            modelo::TipoDaVista::Corte { de, ate, .. }
+                if v.definicao.nome == "Corte AA - Térreo" =>
+            {
+                Some((*de, *ate))
+            }
+            _ => None,
+        })
+        .expect("Corte AA")
+}
+
+/// R13: escada reta de 1000 mm de largura, de (1000, 1000) a (1000, 5000): o corte que passa pela
+/// escada corre ao longo dela (em Y), pelo meio da largura (x = 1000), e atravessa a escada inteira.
+/// Antes, o AA era horizontal, no centro dos vértices (y = 3000), e de través.
+#[test]
+fn r13_corte_da_escada_reta_corre_ao_longo_do_lance() {
+    let p = casa_com_escada(modelo::CaminhoDaEscada::Reta {
+        inicio: PontoPlanta::novo(1000.0, 1000.0),
+        fim: PontoPlanta::novo(1000.0, 5000.0),
+    });
+    let (de, ate) = corte_aa(&p);
+    assert!(
+        (de.x - 1000.0).abs() < 1e-6 && (ate.x - 1000.0).abs() < 1e-6,
+        "o AA corre em Y, pelo eixo da escada (x = 1000): {de:?} {ate:?}"
+    );
+    assert!(
+        de.y.min(ate.y) <= 1000.0 && de.y.max(ate.y) >= 5000.0,
+        "o AA atravessa a escada inteira: {de:?} {ate:?}"
+    );
+}
+
+/// R13: escada em L. Os lances são (1000, 1000)-(1000, 4500), de 3500 mm, e (1500, 5000)-(4000, 5000),
+/// de 2500 mm. O corte segue o lance mais longo (o de Y, em x = 1000). A média dos vértices, (2000,
+/// 3667), cai no vão entre os lances: o corte antigo era horizontal e não pegava degrau nenhum.
+#[test]
+fn r13_corte_da_escada_em_l_segue_o_lance_mais_longo() {
+    let p = casa_com_escada(modelo::CaminhoDaEscada::EmL {
+        inicio: PontoPlanta::novo(1000.0, 1000.0),
+        canto: PontoPlanta::novo(1000.0, 5000.0),
+        fim: PontoPlanta::novo(4000.0, 5000.0),
+        patamar: 1000.0,
+    });
+    let (de, ate) = corte_aa(&p);
+    assert!(
+        (de.x - 1000.0).abs() < 1e-6 && (ate.x - 1000.0).abs() < 1e-6,
+        "o AA segue o lance mais longo (x = 1000), não a média dos vértices: {de:?} {ate:?}"
+    );
+}

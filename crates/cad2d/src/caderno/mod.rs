@@ -8,27 +8,27 @@
 //! Todas as rotinas geométricas e de planejamento são **puras e determinísticas**: a mesma
 //! entrada produz sempre o mesmo plano e o mesmo desenho, sem relógio nem sorteio.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use modelo::{
     COR_POR_CAMADA, Camada, Carimbo, Cota, DefinicaoDeVista, DirecaoCardeal, Documento2D,
-    ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA,
+    ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA,
     ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO,
     ETIQUETA_A_DEFINIR_PEITORIL, Entidade2D, EscalaDaVista, EscopoDaVista, Folha, Forma2D,
     FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
     Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, Texto, TipoAbertura, TipoCota,
-    TipoDaVista, Uuid, Vetor3D,
+    TipoDaVista, Uuid, Vetor3D, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::penas::tabelas_prontas;
 use crate::prancha::{
     CacheDeVistas, ExibicaoDaPrancha, IdentidadeDoProjeto, OpcoesDaPrancha, VersaoDoModelo,
-    montar_prancha,
+    gerar_documentos_da_vista, montar_prancha,
 };
 use crate::saida::pdf::{ErroDoPdf, OpcoesDoPdf, PaginaDoPdf, SaidaDoPdf, gerar_pdf};
-use crate::vistas::camadas;
+use crate::vistas::{LimitesDaVista, camadas};
 
 /// Etiqueta que identifica itens criados pelo gerador automático do caderno.
 pub const ETIQUETA_GERADO: &str = "gerado pelo caderno";
@@ -37,6 +37,10 @@ pub const ETIQUETA_GERADO: &str = "gerado pelo caderno";
 pub const ETIQUETA_EDITADO: &str = "editado";
 /// Texto carimbado na prancha/rascunho quando há pendências em aberto.
 pub const CARIMBO_PENDENCIA: &str = "CONFERIR";
+/// Campo do carimbo que leva a fase (e o selo CONFERIR, quando há pendência).
+pub const CAMPO_FASE_CADERNO: &str = "FASE";
+/// Fase do carimbo quando não há pendência.
+const FASE_PADRAO_CADERNO: &str = "Projeto Executivo";
 
 /// Nome da chave no `Carimbo::campos` que registra a origem da prancha.
 pub const CAMPO_ORIGEM_CADERNO: &str = "ORIGEM_CADERNO";
@@ -269,6 +273,29 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
         }
     }
 
+    // 3b. A10: cômodo sem piso (ou forro) cadastrado. O quadro de acabamentos mostra "A DEFINIR"
+    // nesse caso, então a pendência também precisa existir.
+    let mut comodos_sem_acabamento: Vec<_> = projeto.comodos().iter().collect();
+    comodos_sem_acabamento.sort_by_key(|(id, _)| *id);
+    for (id_c, c) in comodos_sem_acabamento {
+        if !projeto.pisos().iter().any(|(_, p)| p.comodo == id_c) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::CampoVazio,
+                objeto: Some(IdQualquer::de(id_c)),
+                campo: "piso".to_owned(),
+                descricao: format!("Cômodo {}: sem piso cadastrado (A DEFINIR).", c.nome),
+            });
+        }
+        if !projeto.forros().iter().any(|(_, f)| f.comodo == id_c) {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::CampoVazio,
+                objeto: Some(IdQualquer::de(id_c)),
+                campo: "forro".to_owned(),
+                descricao: format!("Cômodo {}: sem forro cadastrado (A DEFINIR).", c.nome),
+            });
+        }
+    }
+
     // 4. Paredes / aberturas / cômodos marcados com etiqueta de perfil ou conferência.
     for (id, p) in projeto.paredes().iter() {
         if projeto.campo_a_definir(&p.etiquetas, ETIQUETA_A_DEFINIR_ALTURA) {
@@ -391,6 +418,111 @@ pub enum ErroExportacaoCaderno {
     Pdf(ErroDoPdf),
 }
 
+/// O selo do carimbo na exportação (A10): CONFERIR enquanto houver pendência e a fase padrão
+/// quando não houver. Só troca o que o caderno escreveu; o que a pessoa digitou fica.
+fn selo_da_exportacao(carimbo: &Carimbo, com_pendencia: bool) -> Carimbo {
+    let mut c = carimbo.clone();
+    let fase = c.campos.get(CAMPO_FASE_CADERNO).cloned();
+    if com_pendencia {
+        if fase.as_deref() == Some(FASE_PADRAO_CADERNO) {
+            c.campos
+                .insert(CAMPO_FASE_CADERNO.to_owned(), CARIMBO_PENDENCIA.to_owned());
+        }
+        let vazia = c
+            .campos
+            .get("OBSERVACOES")
+            .is_none_or(|o| o.trim().is_empty());
+        if vazia {
+            c.campos
+                .insert("OBSERVACOES".to_owned(), CARIMBO_PENDENCIA.to_owned());
+        }
+        // A FASE foi digitada e as observações também: o CONFERIR vai à frente das observações, só
+        // na cópia da exportação (o que a pessoa escreveu fica).
+        let mostra = |campo: &str| {
+            c.campos
+                .get(campo)
+                .is_some_and(|v| v.contains(CARIMBO_PENDENCIA))
+        };
+        if !mostra(CAMPO_FASE_CADERNO) && !mostra("OBSERVACOES") {
+            let obs = c.campos.get("OBSERVACOES").cloned().unwrap_or_default();
+            c.campos.insert(
+                "OBSERVACOES".to_owned(),
+                format!("{CARIMBO_PENDENCIA} - {obs}"),
+            );
+        }
+    } else {
+        if fase.as_deref() == Some(CARIMBO_PENDENCIA) {
+            c.campos.insert(
+                CAMPO_FASE_CADERNO.to_owned(),
+                FASE_PADRAO_CADERNO.to_owned(),
+            );
+        }
+        if c.campos.get("OBSERVACOES").map(String::as_str) == Some(CARIMBO_PENDENCIA) {
+            c.campos.remove("OBSERVACOES");
+        }
+    }
+    c
+}
+
+/// O carimbo que a exportação do caderno usa para a prancha: o da geração, com o selo recalculado
+/// pelas pendências de agora. `None` se a prancha não existe.
+pub fn selo_da_prancha_na_exportacao(projeto: &Projeto, prancha: Id<Prancha>) -> Option<Carimbo> {
+    let p = projeto.obter(prancha)?;
+    Some(selo_da_exportacao(
+        &p.carimbo,
+        !pendencias(projeto).is_empty(),
+    ))
+}
+
+/// Cópia do projeto com o selo da exportação gravado nas pranchas pedidas (só na cópia).
+fn projeto_com_selo(
+    projeto: &Projeto,
+    pranchas: &[Id<Prancha>],
+    com_pendencia: bool,
+) -> Option<Projeto> {
+    let ajuste: Vec<(Id<Prancha>, Carimbo)> = pranchas
+        .iter()
+        .filter_map(|&id| {
+            projeto
+                .obter(id)
+                .map(|p| (id, selo_da_exportacao(&p.carimbo, com_pendencia)))
+        })
+        .collect();
+    let mut copia = projeto.clone();
+    copia
+        .transacao("selo do caderno na exportação", |tx| {
+            for (id, carimbo) in ajuste {
+                tx.alterar(id, |p: &mut Prancha| p.carimbo = carimbo)?;
+            }
+            Ok(())
+        })
+        .ok()?;
+    Some(copia)
+}
+
+/// Cópia do projeto com o selo da exportação nas pranchas do caderno entre `pranchas` (as que têm
+/// `ORIGEM_CADERNO`; as feitas à mão ficam como estão). É o que `exportar_pdf_caderno` faz, para o PDF
+/// do editor (R7). `None` se não há prancha do caderno ou a cópia falha: quem chama segue com o
+/// projeto como está.
+pub fn projeto_com_selo_da_exportacao(
+    projeto: &Projeto,
+    pranchas: &[Id<Prancha>],
+) -> Option<Projeto> {
+    let do_caderno: Vec<Id<Prancha>> = pranchas
+        .iter()
+        .copied()
+        .filter(|id| {
+            projeto
+                .obter(*id)
+                .is_some_and(|p| p.carimbo.campos.contains_key(CAMPO_ORIGEM_CADERNO))
+        })
+        .collect();
+    if do_caderno.is_empty() {
+        return None;
+    }
+    projeto_com_selo(projeto, &do_caderno, !pendencias(projeto).is_empty())
+}
+
 /// Exporta o caderno em PDF vetorial.
 ///
 /// - Se `rascunho == false` (PDF final) e houver pendências em aberto, devolve
@@ -404,15 +536,16 @@ pub fn exportar_pdf_caderno(
     opcoes_pdf: &OpcoesDoPdf,
     rascunho: bool,
 ) -> Result<SaidaDoPdf, ErroExportacaoCaderno> {
-    if !rascunho {
-        let pends = pendencias(projeto);
-        if !pends.is_empty() {
-            return Err(ErroExportacaoCaderno::PendenciasEmAberto(pends));
-        }
+    let pends = pendencias(projeto);
+    if !rascunho && !pends.is_empty() {
+        return Err(ErroExportacaoCaderno::PendenciasEmAberto(pends));
     }
     if pranchas.is_empty() {
         return Err(ErroExportacaoCaderno::SemPranchas);
     }
+    // A10: o selo é o da exportação (CONFERIR enquanto houver pendência), não o da geração.
+    let copia = projeto_com_selo(projeto, pranchas, !pends.is_empty());
+    let projeto: &Projeto = copia.as_ref().unwrap_or(projeto);
 
     let mut cache = CacheDeVistas::novo();
     let id_proj = IdentidadeDoProjeto::de_numero(1);
@@ -646,7 +779,8 @@ pub fn cotar_planta_arquitetura(
     let mut ys_horiz: Vec<f64> = Vec::new();
 
     for (_, p) in projeto.paredes().iter() {
-        let niv = projeto.obter(p.ambiente).and_then(|a| a.nivel);
+        // I3: o nível efetivo da parede (o próprio, ou o do ambiente).
+        let niv = projeto.vista().nivel_da_parede(p);
         if niv != nivel {
             continue;
         }
@@ -815,13 +949,9 @@ pub fn cotar_planta_arquitetura(
             }),
         ));
 
-        let rotulo = format!(
-            "{} ({:.2} m² | N.A. {})",
-            comodo.nome,
-            comodo.area_m2(),
-            txt_nivel
-        )
-        .replace('.', ",");
+        // B6: só o número decimal leva vírgula; o nome do cômodo e o "N.A." saem como estão.
+        let area_txt = format!("{:.2}", comodo.area_m2()).replace('.', ",");
+        let rotulo = format!("{} ({area_txt} m² | N.A. {txt_nivel})", comodo.nome);
         candidatos.push(RotuloCandidato {
             ancora: (cx, cy + 2.0 * esc),
             texto: rotulo,
@@ -998,7 +1128,37 @@ fn desenhar_tabela_quadro(
     alt_total
 }
 
-/// Gera os três quadros arquitetônicos (Áreas, Esquadrias com códigos D5 e Acabamentos com
+/// Perfil de quantitativos do caderno: o padrão de fábrica (o primeiro), o mesmo que o editor
+/// oferece por padrão, para que os códigos do quadro batam com os da exportação.
+/// Chave de ordem de um código de esquadria (texto): as letras, depois o número, para que J2 venha
+/// antes de J10.
+fn chave_do_codigo(codigo: &str) -> (String, u64, String) {
+    let letras: String = codigo.chars().take_while(|c| !c.is_ascii_digit()).collect();
+    let numero = codigo[letras.len()..].parse::<u64>().unwrap_or(u64::MAX);
+    (letras, numero, codigo.to_owned())
+}
+
+fn perfil_do_caderno() -> quantitativos::PerfilQuantitativos {
+    quantitativos::perfis_de_fabrica()
+        .into_iter()
+        .next()
+        .expect("o quantitativos tem ao menos um perfil de fábrica")
+}
+
+/// Metros para centímetros inteiros, como o quadro de esquadrias escreve.
+fn cm_de_metros(metros: f64) -> i64 {
+    (metros * 100.0).round() as i64
+}
+
+fn nome_do_tipo_de_abertura(tipo: TipoAbertura) -> &'static str {
+    match tipo {
+        TipoAbertura::Porta => "Porta",
+        TipoAbertura::Janela => "Janela",
+        TipoAbertura::Vao => "Vão",
+    }
+}
+
+/// Gera os três quadros arquitetônicos (Áreas, Esquadrias pelo `quantitativos` e Acabamentos com
 /// `"A DEFINIR"` nos campos ausentes) na camada `AX-QUADRO`.
 pub fn gerar_quadros_arquitetura(
     projeto: &Projeto,
@@ -1055,99 +1215,41 @@ pub fn gerar_quadros_arquitetura(
     );
     y_atual -= h1 + espaco;
 
-    // 2. Quadro de Esquadrias (agrupadas por código D5 ou tipo+dimensões).
-    #[derive(PartialEq, Eq, PartialOrd, Ord)]
-    struct ChaveEsq {
-        codigo: String,
-        tipo: String,
-        larg_cm: i64,
-        alt_cm: i64,
-        peit_cm: i64,
-        /// Altura ou peitoril vindos do padrão do perfil: o quadro escreve "A DEFINIR".
-        alt_a_definir: bool,
-        peit_a_definir: bool,
-    }
-    let mut aberturas: Vec<_> = projeto.aberturas().iter().collect();
-    aberturas.sort_by_key(|(id, _)| *id);
-    let mut grupos: BTreeMap<ChaveEsq, usize> = BTreeMap::new();
-    let mut n_porta = 1usize;
-    let mut n_janela = 1usize;
-    let mut n_vao = 1usize;
-    let mut cod_por_dim: HashMap<(u8, i64, i64, i64, bool, bool), String> = HashMap::new();
-
-    for (_, ab) in aberturas {
-        let tipo_idx = match ab.tipo {
-            TipoAbertura::Porta => 0u8,
-            TipoAbertura::Janela => 1u8,
-            TipoAbertura::Vao => 2u8,
-        };
-        let tipo_nome = match ab.tipo {
-            TipoAbertura::Porta => "Porta",
-            TipoAbertura::Janela => "Janela",
-            TipoAbertura::Vao => "Vão",
-        };
-        let l = (ab.largura / 10.0).round() as i64;
-        let a = (ab.altura / 10.0).round() as i64;
-        let p = (ab.peitoril / 10.0).round() as i64;
-        let alt_a_definir = projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_ALTURA);
-        let peit_a_definir = projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL);
-        let codigo_d5 = ab
-            .detalhe
-            .as_ref()
-            .and_then(|d| d.codigo.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let codigo = if let Some(c) = codigo_d5 {
-            c
-        } else {
-            cod_por_dim
-                .entry((tipo_idx, l, a, p, alt_a_definir, peit_a_definir))
-                .or_insert_with(|| match ab.tipo {
-                    TipoAbertura::Porta => {
-                        let s = format!("P{n_porta}");
-                        n_porta += 1;
-                        s
-                    }
-                    TipoAbertura::Janela => {
-                        let s = format!("J{n_janela}");
-                        n_janela += 1;
-                        s
-                    }
-                    TipoAbertura::Vao => {
-                        let s = format!("V{n_vao}");
-                        n_vao += 1;
-                        s
-                    }
-                })
-                .clone()
-        };
-        let chave = ChaveEsq {
-            codigo,
-            tipo: tipo_nome.to_owned(),
-            larg_cm: l,
-            alt_cm: a,
-            peit_cm: p,
-            alt_a_definir,
-            peit_a_definir,
-        };
-        *grupos.entry(chave).or_insert(0) += 1;
-    }
-
-    let linhas_esq: Vec<Vec<String>> = grupos
+    // 2. Quadro de Esquadrias: as linhas do quantitativos (mesmos códigos, na mesma ordem, com
+    // folha, folhas e material). "A DEFINIR" só no lugar de altura ou peitoril sem confirmar.
+    let q = quantitativos::calcular(projeto, &perfil_do_caderno());
+    // R10: as linhas saem na ordem do código (J2 antes de J10), e a coluna MATERIAL é o material do
+    // detalhe ("A DEFINIR" sem ele).
+    let mut esquadrias: Vec<&quantitativos::LinhaEsquadria> = q.esquadrias.iter().collect();
+    esquadrias.sort_by_key(|e| chave_do_codigo(&e.codigo));
+    let linhas_esq: Vec<Vec<String>> = esquadrias
         .into_iter()
-        .map(|(k, qtd)| {
-            let altura = if k.alt_a_definir {
-                format!("{}x A DEFINIR", k.larg_cm)
+        .map(|e| {
+            let larg_cm = cm_de_metros(e.largura_m);
+            let altura = if e.altura_a_definir {
+                format!("{larg_cm}x A DEFINIR")
             } else {
-                format!("{}x{}", k.larg_cm, k.alt_cm)
+                format!("{larg_cm}x{}", cm_de_metros(e.altura_m))
             };
-            let peitoril = if k.peit_a_definir {
+            let peitoril = if e.peitoril_a_definir {
                 "A DEFINIR".to_owned()
             } else {
-                format!("{}", k.peit_cm)
+                cm_de_metros(e.peitoril_m).to_string()
             };
-            vec![k.codigo, k.tipo, altura, peitoril, format!("{qtd}")]
+            vec![
+                e.codigo.clone(),
+                nome_do_tipo_de_abertura(e.tipo).to_owned(),
+                e.folha.map_or_else(String::new, |f| f.nome().to_owned()),
+                e.folhas.map_or_else(String::new, |n| n.to_string()),
+                altura,
+                peitoril,
+                e.quantidade.to_string(),
+                if e.material.is_empty() {
+                    "A DEFINIR".to_owned()
+                } else {
+                    e.material.clone()
+                },
+            ]
         })
         .collect();
     let h2 = desenhar_tabela_quadro(
@@ -1156,10 +1258,13 @@ pub fn gerar_quadros_arquitetura(
         "QUADRO DE ESQUADRIAS",
         &[
             ("CÓD.", 16.0),
-            ("TIPO", 24.0),
-            ("L x H (cm)", 32.0),
-            ("PEIT. (cm)", 26.0),
-            ("QTD.", 16.0),
+            ("TIPO", 20.0),
+            ("FOLHA", 22.0),
+            ("FOLHAS", 14.0),
+            ("L x H (cm)", 28.0),
+            ("PEIT. (cm)", 22.0),
+            ("QTD.", 14.0),
+            ("MATERIAL", 40.0),
         ],
         &linhas_esq,
         (origem.0, y_atual),
@@ -1242,6 +1347,9 @@ pub struct ResultadoAplicacao {
     pub vistas_criadas: Vec<Id<DefinicaoDeVista>>,
     pub pranchas_criadas: Vec<Id<Prancha>>,
     pub pranchas_preservadas: Vec<Id<Prancha>>,
+    /// R12: as preservadas que vieram de uma geração anterior (sem impressão digital). Não dá para
+    /// saber se foram editadas, então ficam ao lado das novas; a tela avisa.
+    pub pranchas_de_versao_anterior: Vec<Id<Prancha>>,
     pub pendencias: Vec<Pendencia>,
 }
 
@@ -1307,38 +1415,63 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         }
     }
 
-    // 2. Cortes AA (longitudinal) e BB (transversal).
+    // 2. Cortes AA (longitudinal) e BB (transversal) de cada nível que tem paredes (R5). Enquanto o
+    // corte do prédio inteiro não existe (PR 9), cada nível tem o seu par, e a laje e o telhado
+    // de cada pavimento saem no corte dele. Sem paredes em nenhum nível, fica o corte do mais baixo.
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
     let xm = (xmin + xmax) * 0.5;
     let ym = (ymin + ymax) * 0.5;
-    let nivel_corte = niveis.first().map(|(id, _)| *id);
+    let vista_do_projeto = projeto.vista();
+    let com_paredes: Vec<Option<Id<Nivel>>> = niveis
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| {
+            projeto
+                .paredes()
+                .iter()
+                .any(|(_, p)| vista_do_projeto.nivel_da_parede(p) == Some(*id))
+        })
+        .map(Some)
+        .collect();
+    let niveis_dos_cortes = if com_paredes.is_empty() {
+        vec![niveis.first().map(|(id, _)| *id)]
+    } else {
+        com_paredes
+    };
+    let varios_niveis = niveis.len() > 1;
     let mut indices_cortes = Vec::new();
-    indices_cortes.push(vistas.len());
-    vistas.push(VistaPlanejada {
-        definicao: DefinicaoDeVista {
-            nome: "Corte AA".to_owned(),
-            tipo: TipoDaVista::Corte {
-                escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
-                de: PontoPlanta::novo(xmin - 500.0, ym),
-                ate: PontoPlanta::novo(xmax + 500.0, ym),
-                olhar: LadoDoOlhar::ParaEsquerda,
+    for nivel_corte in niveis_dos_cortes {
+        let sufixo = match nivel_corte.and_then(|id| projeto.obter(id)) {
+            Some(n) if varios_niveis => format!(" - {}", n.nome),
+            _ => String::new(),
+        };
+        indices_cortes.push(vistas.len());
+        vistas.push(VistaPlanejada {
+            definicao: DefinicaoDeVista {
+                nome: format!("Corte AA{sufixo}"),
+                tipo: TipoDaVista::Corte {
+                    escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
+                    de: PontoPlanta::novo(xmin - 500.0, ym),
+                    ate: PontoPlanta::novo(xmax + 500.0, ym),
+                    olhar: LadoDoOlhar::ParaEsquerda,
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
             },
-            escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
-        },
-    });
-    indices_cortes.push(vistas.len());
-    vistas.push(VistaPlanejada {
-        definicao: DefinicaoDeVista {
-            nome: "Corte BB".to_owned(),
-            tipo: TipoDaVista::Corte {
-                escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
-                de: PontoPlanta::novo(xm, ymin - 500.0),
-                ate: PontoPlanta::novo(xm, ymax + 500.0),
-                olhar: LadoDoOlhar::ParaEsquerda,
+        });
+        indices_cortes.push(vistas.len());
+        vistas.push(VistaPlanejada {
+            definicao: DefinicaoDeVista {
+                nome: format!("Corte BB{sufixo}"),
+                tipo: TipoDaVista::Corte {
+                    escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
+                    de: PontoPlanta::novo(xm, ymin - 500.0),
+                    ate: PontoPlanta::novo(xm, ymax + 500.0),
+                    olhar: LadoDoOlhar::ParaEsquerda,
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
             },
-            escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
-        },
-    });
+        });
+    }
 
     // 3. Fachadas (N, S, L, O).
     let mut indices_fachadas = Vec::new();
@@ -1443,15 +1576,28 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         });
         num += 1;
     }
-    if !indices_implantacao.is_empty() || opcoes.incluir_quadros {
+    if !indices_implantacao.is_empty() {
         pranchas.push(PranchaPlanejada {
-            nome: "Cobertura, Situação e Quadros".to_owned(),
+            nome: "Cobertura e Situação".to_owned(),
             numero: num,
             formato: opcoes.formato,
             margens,
             carimbo: fazer_carimbo(),
             vistas_indices: indices_implantacao,
-            incluir_quadros: opcoes.incluir_quadros,
+            incluir_quadros: false,
+        });
+        num += 1;
+    }
+    // A8: os quadros têm prancha própria, para não caírem por cima das janelas das vistas.
+    if opcoes.incluir_quadros {
+        pranchas.push(PranchaPlanejada {
+            nome: "Quadros".to_owned(),
+            numero: num,
+            formato: opcoes.formato,
+            margens,
+            carimbo: fazer_carimbo(),
+            vistas_indices: Vec::new(),
+            incluir_quadros: true,
         });
     }
 
@@ -1463,12 +1609,279 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     }
 }
 
-/// Verifica se uma prancha existente pertence ao caderno automático e NÃO foi editada pelo usuário.
-fn prancha_e_automatica_nao_editada(p: &Prancha) -> bool {
-    match p.carimbo.campos.get(CAMPO_ORIGEM_CADERNO) {
-        Some(v) => v == ETIQUETA_GERADO,
-        None => false,
+/// Uma célula de janela na prancha: a posição no papel e o tamanho (mm de papel) de uma vista.
+struct CelulaDaJanela {
+    /// Posição da vista em [`PranchaPlanejada::vistas_indices`].
+    k: usize,
+    /// Índice da vista em [`PlanoDoCaderno::vistas`].
+    v_idx: usize,
+    cx: f64,
+    cy: f64,
+    jw: f64,
+    jh: f64,
+}
+
+/// Distribui as vistas de uma prancha em grade (duas colunas quando há mais de uma vista), na
+/// área útil que sobra do carimbo.
+fn celulas_da_prancha(pp: &PranchaPlanejada) -> Vec<CelulaDaJanela> {
+    let (larg_f, alt_f) = pp.formato.dimensoes();
+    let x0 = pp.margens.esquerda + 5.0;
+    let y0 = pp.margens.inferior + 45.0;
+    let x1 = (larg_f - pp.margens.direita - 5.0).max(x0 + 50.0);
+    let y1 = (alt_f - pp.margens.superior - 5.0).max(y0 + 50.0);
+    let n_vistas = pp.vistas_indices.len();
+    let cols = if n_vistas <= 1 { 1 } else { 2 };
+    let rows = n_vistas.div_ceil(cols).max(1);
+    let cell_w = (x1 - x0) / (cols as f64);
+    let cell_h = (y1 - y0) / (rows as f64);
+    pp.vistas_indices
+        .iter()
+        .enumerate()
+        .map(|(k, &v_idx)| {
+            let col = k % cols;
+            let row = k / cols;
+            CelulaDaJanela {
+                k,
+                v_idx,
+                cx: x0 + (col as f64 + 0.5) * cell_w,
+                cy: y1 - (row as f64 + 0.5) * cell_h,
+                jw: (cell_w - 10.0).max(30.0),
+                jh: (cell_h - 18.0).max(30.0),
+            }
+        })
+        .collect()
+}
+
+/// Caixa `[xmin, ymin, xmax, ymax]` (mm do modelo) das linhas e polilinhas de um documento.
+fn caixa_do_desenho(doc: &Documento2D) -> Option<[f64; 4]> {
+    let mut c = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut incluir = |x: f64, y: f64| {
+        c[0] = c[0].min(x);
+        c[1] = c[1].min(y);
+        c[2] = c[2].max(x);
+        c[3] = c[3].max(y);
+    };
+    for e in &doc.modelo {
+        match &e.forma {
+            Forma2D::Linha(l) => {
+                incluir(l.inicio.x, l.inicio.y);
+                incluir(l.fim.x, l.fim.y);
+            }
+            Forma2D::Polilinha(p) => {
+                for v in &p.vertices {
+                    incluir(v.x, v.y);
+                }
+            }
+            _ => {}
+        }
     }
+    c[0].is_finite().then_some(c)
+}
+
+/// Caixa do desenho gerado de cada vista planejada, medida numa cópia do projeto (o projeto de
+/// quem chama não muda). As vistas entram na cópia com ids novos: a medição não depende do id, e
+/// assim não colide com as vistas automáticas que ainda existem na cópia e saem na regeneração
+/// (R2: o B8 reaproveita os ids delas na aplicação, não na medição). Falha da medição sobe como
+/// erro, não vira "sem caixa".
+fn caixas_das_vistas_planejadas(
+    projeto: &Projeto,
+    plano: &PlanoDoCaderno,
+) -> Result<Vec<Option<[f64; 4]>>, modelo::Erro> {
+    let ids_medida: Vec<Id<DefinicaoDeVista>> = plano.vistas.iter().map(|_| Id::novo()).collect();
+    let mut copia = projeto.clone();
+    copia.transacao("medir vistas do caderno", |tx| {
+        for (id, vp) in ids_medida.iter().zip(&plano.vistas) {
+            tx.inserir_com_id(*id, vp.definicao.clone())?;
+        }
+        Ok(())
+    })?;
+    Ok(ids_medida
+        .iter()
+        .map(|id| {
+            caixa_do_desenho(
+                &gerar_documentos_da_vista(&copia, *id, LimitesDaVista::default()).gerada,
+            )
+        })
+        .collect())
+}
+
+/// Centro (mm do modelo) e denominador da janela que mostra a caixa inteira do desenho: o menor
+/// denominador normalizado, a partir do planejado, em que a caixa cabe na célula. Se nenhum cabe,
+/// fica com o maior (1:500) e o desenho sai cortado na janela.
+fn enquadrar_na_celula(caixa: [f64; 4], jw: f64, jh: f64, den0: u32) -> ((f64, f64), u32) {
+    let centro = ((caixa[0] + caixa[2]) * 0.5, (caixa[1] + caixa[3]) * 0.5);
+    let (largura, altura) = (caixa[2] - caixa[0], caixa[3] - caixa[1]);
+    let den = ESCALAS_NORMALIZADAS
+        .iter()
+        .copied()
+        .filter(|&d| d >= den0)
+        .find(|&d| largura <= jw * f64::from(d) && altura <= jh * f64::from(d))
+        .unwrap_or_else(|| den0.max(ESCALAS_NORMALIZADAS[ESCALAS_NORMALIZADAS.len() - 1]));
+    (centro, den)
+}
+
+/// Chave do carimbo com a impressão digital da prancha como o caderno a deixou (ver
+/// [`assinatura_da_prancha`]). Não entra na própria impressão digital.
+const CAMPO_ASSINATURA: &str = "ASSINATURA_CADERNO";
+
+/// FNV-1a de 64 bits: estável entre execuções e versões do Rust, ao contrário do `DefaultHasher`.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Impressão digital da prancha: nome, número, formato, margens, carimbo e desenho, sem os campos
+/// que o próprio caderno escreve (origem e assinatura). Muda com qualquer edição feita na prancha.
+fn assinatura_da_prancha(projeto: VistaProjeto<'_>, id_pr: Id<Prancha>) -> Option<String> {
+    let prancha = projeto.obter(id_pr)?;
+    let (_, desenho) = projeto
+        .desenhos()
+        .iter()
+        .find(|(_, d)| d.dono == modelo::DonoDesenho::Prancha { prancha: id_pr })?;
+    let mut carimbo = prancha.carimbo.clone();
+    carimbo.campos.remove(CAMPO_ORIGEM_CADERNO);
+    carimbo.campos.remove(CAMPO_ASSINATURA);
+    let texto = serde_json::to_string(&(
+        &prancha.nome,
+        prancha.numero,
+        &prancha.formato,
+        &prancha.margens,
+        &carimbo,
+        &desenho.documento,
+    ))
+    .ok()?;
+    Some(format!("{:016x}", fnv1a(texto.as_bytes())))
+}
+
+/// Vistas que cada prancha mostra (pelas janelas do desenho dela).
+fn vistas_das_pranchas(
+    projeto: VistaProjeto<'_>,
+) -> HashMap<Id<Prancha>, Vec<Id<DefinicaoDeVista>>> {
+    let mut mapa: HashMap<Id<Prancha>, Vec<Id<DefinicaoDeVista>>> = HashMap::new();
+    for (_, des) in projeto.desenhos().iter() {
+        let modelo::DonoDesenho::Prancha { prancha } = des.dono else {
+            continue;
+        };
+        for folha in &des.documento.folhas {
+            for ent in &folha.entidades {
+                if let Forma2D::Janela(j) = &ent.forma
+                    && let Some(id_v) = j.vista
+                {
+                    mapa.entry(prancha).or_default().push(id_v);
+                }
+            }
+        }
+    }
+    mapa
+}
+
+/// B8: o que a regeneração tira, com o nome de cada item: as pranchas do caderno que não mudaram e
+/// as vistas delas que nenhuma prancha preservada mostra e que não têm desenho livre. É o mesmo
+/// critério de [`aplicar_com_registro`], calculado antes da transação.
+#[allow(clippy::type_complexity)]
+fn ids_que_saem(
+    projeto: &Projeto,
+) -> (
+    Vec<(String, Id<Prancha>)>,
+    Vec<(String, Id<DefinicaoDeVista>)>,
+) {
+    let vista = projeto.vista();
+    let vistas_por_prancha = vistas_das_pranchas(vista);
+    let mut pranchas = Vec::new();
+    let mut preservadas: std::collections::HashSet<Id<DefinicaoDeVista>> =
+        std::collections::HashSet::new();
+    for (id, _num, automatica, mudou) in classificar_pranchas(vista) {
+        if automatica && !mudou {
+            if let Some(p) = projeto.pranchas().obter(id) {
+                pranchas.push((p.nome.clone(), id));
+            }
+        } else {
+            preservadas.extend(vistas_por_prancha.get(&id).into_iter().flatten().copied());
+        }
+    }
+    let com_desenho_proprio: std::collections::HashSet<Id<DefinicaoDeVista>> = vista
+        .desenhos()
+        .iter()
+        .filter_map(|(_, des)| match des.dono {
+            modelo::DonoDesenho::Vista { vista } => Some(vista),
+            _ => None,
+        })
+        .collect();
+    let mut vistas: Vec<(String, Id<DefinicaoDeVista>)> = Vec::new();
+    for (_, id_pr) in &pranchas {
+        for &v in vistas_por_prancha.get(id_pr).into_iter().flatten() {
+            if preservadas.contains(&v) || com_desenho_proprio.contains(&v) {
+                continue;
+            }
+            if vistas.iter().any(|(_, x)| *x == v) {
+                continue;
+            }
+            if let Some(def) = projeto.vistas().obter(v) {
+                vistas.push((def.nome.clone(), v));
+            }
+        }
+    }
+    (pranchas, vistas)
+}
+
+/// Classifica as pranchas para a regeneração: `(id, número, é do caderno, foi mudada)`. Mudada é
+/// a prancha do caderno cuja impressão digital não confere (ou que não tem uma), ou que mostra
+/// uma vista com desenho livre.
+fn classificar_pranchas(projeto: VistaProjeto<'_>) -> Vec<(Id<Prancha>, u32, bool, bool)> {
+    let vistas_por_prancha = vistas_das_pranchas(projeto);
+    let vistas_anotadas: std::collections::HashSet<Id<DefinicaoDeVista>> = projeto
+        .desenhos()
+        .iter()
+        .filter_map(|(_, des)| match des.dono {
+            modelo::DonoDesenho::Vista { vista } => Some(vista),
+            _ => None,
+        })
+        .collect();
+    projeto
+        .pranchas()
+        .iter()
+        .map(|(id, p)| {
+            let automatica = p
+                .carimbo
+                .campos
+                .get(CAMPO_ORIGEM_CADERNO)
+                .map(String::as_str)
+                == Some(ETIQUETA_GERADO);
+            let assinatura_confere = match p.carimbo.campos.get(CAMPO_ASSINATURA) {
+                Some(gravada) => {
+                    assinatura_da_prancha(projeto, id).as_deref() == Some(gravada.as_str())
+                }
+                // Prancha do caderno sem impressão digital (gerada por versão anterior): não dá
+                // para saber se foi editada, então ela é preservada.
+                None => false,
+            };
+            let vista_anotada = vistas_por_prancha
+                .get(&id)
+                .is_some_and(|vs| vs.iter().any(|v| vistas_anotadas.contains(v)));
+            let mudou = automatica && (!assinatura_confere || vista_anotada);
+            (id, p.numero, automatica, mudou)
+        })
+        .collect()
+}
+
+/// Pranchas geradas pelo caderno que foram mudadas depois da geração (anotação, linha, carimbo
+/// ou vista anotada). A próxima geração as preserva e gera a nova ao lado. A tela pode usar a
+/// lista para avisar.
+pub fn pranchas_editadas(projeto: &Projeto) -> Vec<Id<Prancha>> {
+    classificar_pranchas(projeto.vista())
+        .into_iter()
+        .filter(|(_, _, automatica, mudou)| *automatica && *mudou)
+        .map(|(id, _, _, _)| id)
+        .collect()
 }
 
 /// Marca a prancha como editada pela pessoa **dentro da transação da edição** (um só passo de
@@ -1535,56 +1948,95 @@ pub fn aplicar_com_registro(
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
     let centro_modelo = ((xmin + xmax) * 0.5, (ymin + ymax) * 0.5);
     let quadros_doc = gerar_quadros_arquitetura(projeto, (35.0, 270.0), 1.0);
+    // R12: pranchas do caderno sem impressão digital (versão anterior) que a regeneração mantém.
+    let de_versao_anterior: Vec<Id<Prancha>> = classificar_pranchas(projeto.vista())
+        .into_iter()
+        .filter(|(id, _, automatica, mudou)| {
+            *automatica
+                && *mudou
+                && projeto
+                    .pranchas()
+                    .obter(*id)
+                    .is_some_and(|p| !p.carimbo.campos.contains_key(CAMPO_ASSINATURA))
+        })
+        .map(|(id, ..)| id)
+        .collect();
 
+    // A1: cada janela enquadra a própria vista. As vistas são medidas antes da transação, numa
+    // cópia do projeto com as vistas planejadas (com ids escolhidos aqui), para saber a caixa do
+    // desenho de cada uma e a escala que a faz caber na célula da prancha.
+    // B8: a vista planejada com o nome de uma vista automática que sai na regeneração herda o id
+    // dela, para o id não mudar a cada geração.
+    let (pranchas_que_saem, vistas_que_saem) = ids_que_saem(projeto);
+    let mut vistas_livres = vistas_que_saem;
+    let ids_vistas: Vec<Id<DefinicaoDeVista>> = plano
+        .vistas
+        .iter()
+        .map(|vp| {
+            match vistas_livres
+                .iter()
+                .position(|(nome, _)| *nome == vp.definicao.nome)
+            {
+                Some(i) => vistas_livres.remove(i).1,
+                None => Id::novo(),
+            }
+        })
+        .collect();
+    let caixas = caixas_das_vistas_planejadas(projeto, plano)?;
+    let mut enquadramentos: Vec<Option<((f64, f64), u32)>> = vec![None; plano.vistas.len()];
+    for pp in &plano.pranchas {
+        for celula in celulas_da_prancha(pp) {
+            let Some(caixa) = caixas.get(celula.v_idx).copied().flatten() else {
+                continue;
+            };
+            let den0 = plano
+                .vistas
+                .get(celula.v_idx)
+                .map_or(50, |v| v.definicao.escala.denominador());
+            enquadramentos[celula.v_idx] =
+                Some(enquadrar_na_celula(caixa, celula.jw, celula.jh, den0));
+        }
+    }
+
+    let mut pranchas_livres = pranchas_que_saem;
     let (res, registro) = projeto.transacao("Gerar caderno de arquitetura", |tx| {
-        // Identifica pranchas existentes: substitui automáticas não editadas, preserva editadas.
-        let existentes: Vec<(Id<Prancha>, bool, u32)> = tx
-            .projeto()
-            .pranchas()
-            .iter()
-            .map(|(id, p)| (id, prancha_e_automatica_nao_editada(p), p.numero))
-            .collect();
-
+        // A2/A3: prancha gerada só é substituída se continua como o caderno a deixou. Prancha
+        // com conteúdo mudado (anotação, linha, carimbo) ou com vista anotada (desenho livre) vira
+        // "editado" e é preservada, com as vistas dela.
         let mut preservadas = Vec::new();
         let mut removidas = Vec::new();
+        let mut marcar_editadas = Vec::new();
         let mut numeros_ocupados = std::collections::HashSet::new();
-        for (id, auto_limpa, num) in existentes {
-            if auto_limpa {
+        for (id, num, automatica, mudou) in classificar_pranchas(tx.projeto()) {
+            if automatica && !mudou {
                 removidas.push(id);
             } else {
                 preservadas.push(id);
                 numeros_ocupados.insert(num);
-            }
-        }
-
-        let mut vistas_em_preservadas = std::collections::HashSet::new();
-        let mut vistas_em_removidas = std::collections::BTreeSet::new();
-        for (_, des) in tx.projeto().desenhos().iter() {
-            let modelo::DonoDesenho::Prancha { prancha } = des.dono else {
-                continue;
-            };
-            let e_preservada = preservadas.contains(&prancha);
-            let e_removida = removidas.contains(&prancha);
-            if !e_preservada && !e_removida {
-                continue;
-            }
-            for folha in &des.documento.folhas {
-                for ent in &folha.entidades {
-                    if let Forma2D::Janela(j) = &ent.forma
-                        && let Some(id_v) = j.vista
-                    {
-                        if e_preservada {
-                            vistas_em_preservadas.insert(id_v);
-                        } else {
-                            vistas_em_removidas.insert(id_v);
-                        }
-                    }
+                if mudou {
+                    marcar_editadas.push(id);
                 }
             }
         }
+        for id in marcar_editadas {
+            tx.alterar(id, |p: &mut Prancha| {
+                p.carimbo
+                    .campos
+                    .insert(CAMPO_ORIGEM_CADERNO.to_owned(), ETIQUETA_EDITADO.to_owned());
+            })?;
+        }
+
+        let vistas_por_prancha = vistas_das_pranchas(tx.projeto());
+        let mut vistas_em_preservadas = std::collections::HashSet::new();
+        let mut vistas_em_removidas = std::collections::BTreeSet::new();
+        for id in &preservadas {
+            vistas_em_preservadas.extend(vistas_por_prancha.get(id).into_iter().flatten().copied());
+        }
+        for id in &removidas {
+            vistas_em_removidas.extend(vistas_por_prancha.get(id).into_iter().flatten().copied());
+        }
         // Uma vista que tem desenho próprio (anotações feitas na vista pela planta) não pode ser
-        // removida: `remover` recusa, e as anotações se perderiam. Fica no projeto; o caderno
-        // gera a vista nova ao lado.
+        // removida: `remover` recusa, e as anotações se perderiam. Fica no projeto.
         let vistas_com_desenho_proprio: std::collections::HashSet<Id<DefinicaoDeVista>> = tx
             .projeto()
             .desenhos()
@@ -1609,11 +2061,17 @@ pub fn aplicar_com_registro(
             }
         }
 
-        // Insere todas as definições de vista planejadas.
+        // Insere todas as definições de vista planejadas (com a escala que faz o desenho caber).
         let mut vistas_criadas = Vec::with_capacity(plano.vistas.len());
-        for vp in &plano.vistas {
-            let id_v = tx.inserir(vp.definicao.clone());
-            vistas_criadas.push(id_v);
+        for (k, vp) in plano.vistas.iter().enumerate() {
+            let mut definicao = vp.definicao.clone();
+            if let Some((_, den)) = enquadramentos[k]
+                && let Some(escala) = EscalaDaVista::nova(den)
+            {
+                definicao.escala = escala;
+            }
+            tx.inserir_com_id(ids_vistas[k], definicao)?;
+            vistas_criadas.push(ids_vistas[k]);
         }
 
         // Insere pranchas com janelas posicionadas dentro da área útil.
@@ -1635,16 +2093,22 @@ pub fn aplicar_com_registro(
                 carimbo: pp.carimbo.clone(),
                 tabela_de_penas: None,
             };
-            let id_pr = tx.criar_prancha(prancha)?;
+            // B8: a prancha automática de mesmo nome que saiu leva o seu id.
+            let id_pr = match pranchas_livres
+                .iter()
+                .position(|(nome, _)| *nome == pp.nome)
+            {
+                Some(i) => {
+                    let (_, id) = pranchas_livres.remove(i);
+                    tx.inserir_com_id(id, prancha)?;
+                    tx.garantir_desenho_da_prancha(id)?;
+                    id
+                }
+                None => tx.criar_prancha(prancha)?,
+            };
             let id_des = tx.garantir_desenho_da_prancha(id_pr)?;
 
-            // Área útil (reservando faixa direita/inferior para o carimbo).
-            let (larg_f, alt_f) = pp.formato.dimensoes();
-            let x0 = pp.margens.esquerda + 5.0;
-            let y0 = pp.margens.inferior + 45.0;
-            let x1 = (larg_f - pp.margens.direita - 5.0).max(x0 + 50.0);
-            let y1 = (alt_f - pp.margens.superior - 5.0).max(y0 + 50.0);
-            let n_vistas = pp.vistas_indices.len();
+            let celulas = celulas_da_prancha(pp);
 
             tx.alterar(id_des, |des| {
                 if des.documento.folhas.is_empty() {
@@ -1652,32 +2116,33 @@ pub fn aplicar_com_registro(
                     des.documento.folha_ativa = Some(0);
                 }
                 let folha = &mut des.documento.folhas[0];
-                let cols = if n_vistas <= 1 { 1 } else { 2 };
-                let rows = n_vistas.div_ceil(cols).max(1);
-                let cell_w = (x1 - x0) / (cols as f64);
-                let cell_h = (y1 - y0) / (rows as f64);
 
-                for (k, &v_idx) in pp.vistas_indices.iter().enumerate() {
-                    let Some(&id_v) = vistas_criadas.get(v_idx) else {
+                for celula in &celulas {
+                    let Some(&id_v) = vistas_criadas.get(celula.v_idx) else {
                         continue;
                     };
-                    let col = k % cols;
-                    let row = k / cols;
-                    let jw = (cell_w - 10.0).max(30.0);
-                    let jh = (cell_h - 18.0).max(30.0);
-                    let cx = x0 + (col as f64 + 0.5) * cell_w;
-                    let cy = y1 - (row as f64 + 0.5) * cell_h;
-                    let denom = plano
-                        .vistas
-                        .get(v_idx)
-                        .map_or(50, |v| v.definicao.escala.denominador())
-                        as f64;
+                    let k = celula.k;
+                    let (jw, jh) = (celula.jw, celula.jh);
+                    let (cx, cy) = (celula.cx, celula.cy);
+                    // A1: a janela mira o centro da própria vista, com a escala que cabe o desenho.
+                    let (centro_da_vista, denom) = enquadramentos
+                        .get(celula.v_idx)
+                        .copied()
+                        .flatten()
+                        .unwrap_or_else(|| {
+                            let den = plano
+                                .vistas
+                                .get(celula.v_idx)
+                                .map_or(50, |v| v.definicao.escala.denominador());
+                            (centro_modelo, den)
+                        });
+                    let denom = f64::from(denom);
 
                     let janela = Janela {
                         centro: Vetor3D::novo(cx, cy, 0.0),
                         largura: jw,
                         altura: jh,
-                        centro_vista: Vetor3D::novo(centro_modelo.0, centro_modelo.1, 0.0),
+                        centro_vista: Vetor3D::novo(centro_da_vista.0, centro_da_vista.1, 0.0),
                         alvo: Vetor3D::default(),
                         altura_vista: jh * denom,
                         giro: 0.0,
@@ -1711,6 +2176,13 @@ pub fn aplicar_com_registro(
                     }
                 }
             })?;
+            // A2: impressão digital da prancha como o caderno a deixou.
+            let assinatura = assinatura_da_prancha(tx.projeto(), id_pr).unwrap_or_default();
+            tx.alterar(id_pr, |p: &mut Prancha| {
+                p.carimbo
+                    .campos
+                    .insert(CAMPO_ASSINATURA.to_owned(), assinatura);
+            })?;
 
             pranchas_criadas.push(id_pr);
         }
@@ -1724,6 +2196,7 @@ pub fn aplicar_com_registro(
             vistas_criadas,
             pranchas_criadas,
             pranchas_preservadas,
+            pranchas_de_versao_anterior: de_versao_anterior,
             pendencias: plano.pendencias.clone(),
         },
         registro,

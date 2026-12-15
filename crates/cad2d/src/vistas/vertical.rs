@@ -27,7 +27,9 @@ use super::movel::{caixa_do_movel, cantos_da_chapa};
 use super::parede::{
     ParedeGeo, intervalos_dos_vaos, paredes_do_nivel, pecas_da_parede, vaos_por_parede,
 };
-use super::planta::{movel_na_planta, padrao_da_parede, resolver_escopo, vista_vazia};
+use super::planta::{
+    movel_na_planta, nivel_mais_baixo, padrao_da_parede, resolver_escopo, vista_vazia,
+};
 use super::{CodigoDeAviso, Escopo, ParametrosVista, Vista};
 
 /// Para onde o observador olha, em relação à linha que define a vista (o eixo da parede, ou o
@@ -549,8 +551,18 @@ pub fn gerar_corte(
             _ => pecas.push(f),
         }
     }
-    let z_obra =
-        super::obra::desenhar_obra_no_corte(&mut c, projeto, a, b, h, intervalo_no_poligono);
+    // R4: sem nível (ambientes sem nível), as lajes, coberturas e escadas do corte são as do nível
+    // mais baixo, como na planta de forro (PR 129). As paredes seguem o escopo.
+    let nivel_da_obra = nivel.or_else(|| nivel_mais_baixo(projeto));
+    let z_obra = super::obra::desenhar_obra_no_corte(
+        &mut c,
+        projeto,
+        nivel_da_obra,
+        a,
+        b,
+        h,
+        intervalo_no_poligono,
+    );
     let topo = desenhadas
         .iter()
         .map(|g| g.altura)

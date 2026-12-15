@@ -234,6 +234,17 @@ impl Projeto {
     pub fn vigas(&self) -> &Tabela<Viga> {
         &self.dados.vigas
     }
+    /// Lajes cuja espessura está fora de 80 a 400 mm. Um arquivo antigo pode ter; a tela deve
+    /// avisar ao abrir, sem recusar o arquivo.
+    pub fn lajes_fora_da_faixa(&self) -> Vec<Id<Laje>> {
+        self.lajes()
+            .iter()
+            .filter(|(_, l)| !l.espessura_na_faixa())
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Veja [`Projeto::lajes_fora_da_faixa`].
     pub fn lajes(&self) -> &Tabela<Laje> {
         &self.dados.lajes
     }

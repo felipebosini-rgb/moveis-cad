@@ -9,7 +9,7 @@ use modelo::{
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
-use super::geo::{P, TOL};
+use super::geo::{P, TOL, dist};
 use super::ids::TipoDeVista;
 use super::{ParametrosVista, Vista};
 
@@ -108,7 +108,8 @@ pub fn gerar_fachada(
     paredes.sort_by_key(|(id, _)| *id);
 
     for (id_parede, parede) in &paredes {
-        let nivel = projeto.obter(parede.ambiente).and_then(|a| a.nivel);
+        // I3: o nível efetivo da parede (o próprio, ou o do ambiente).
+        let nivel = projeto.vista().nivel_da_parede(parede);
         let z0 = elevacao_do_nivel(projeto, nivel);
         let z1 = z0 + parede.altura;
         let h0 = proj_h(parede.inicio, u);
@@ -228,19 +229,24 @@ pub fn gerar_fachada(
         }
         let cmin_b = cmin - cob.beiral;
         let cmax_b = cmax + cob.beiral;
-        let max_subida = (0..cob.aguas.len())
-            .filter_map(|i| {
-                Some(cob.distancia_maxima_da_agua(i)? * (cob.aguas.get(i)?.caimento? / 100.0))
-            })
-            .fold(0.0_f64, f64::max);
+        // A cumeeira é a do modelo (a mesma do 3D e do corte).
+        let max_subida = cob.altura_cumeeira();
         let z_cumeeira = z_base + max_subida.max(120.0);
 
         atualizar_limites(cmin_b, z_base);
         atualizar_limites(cmax_b, z_cumeeira);
 
+        // R3: a silhueta do telhado (a maior altura de cada água em cada linha da vista), não um
+        // triângulo com o pico no meio.
         let pts_telhado = if max_subida > TOL {
-            let hm = (cmin_b + cmax_b) * 0.5;
-            vec![(cmin_b, z_base), (cmax_b, z_base), (hm, z_cumeeira)]
+            let mut pts = vec![(cmin_b, z_base)];
+            pts.extend(
+                super::obra::silhueta_da_cobertura(cob, u)
+                    .into_iter()
+                    .map(|(h, z)| (h, z_base + z)),
+            );
+            pts.push((cmax_b, z_base));
+            pts
         } else {
             vec![
                 (cmin_b, z_base),
@@ -375,6 +381,48 @@ pub fn gerar_fachada(
 
 /// Gera a **Planta de Cobertura** com contorno, beiral, platibanda, setas de caimento por água
 /// (exibindo `"i = X%"` ou `"i = A DEFINIR"` quando `caimento` for `None`) e cotas externas.
+/// Contorno afastado `d` mm para fora (beiral, B5): cada vértice sai pela bissetriz das duas
+/// arestas vizinhas, na distância que mantém `d` de cada uma. Vale para qualquer polígono simples.
+/// Caimento para o rótulo: até 2 casas, com vírgula e sem os zeros do fim ("8,33", "30", "8,5").
+/// O valor guardado não muda; só a escrita é cortada (R11).
+fn caimento_como_texto(v: f64) -> String {
+    let texto = format!("{v:.2}");
+    let texto = texto.trim_end_matches('0').trim_end_matches('.');
+    texto.replace('.', ",")
+}
+
+fn contorno_deslocado(pts: &[P], d: f64) -> Vec<P> {
+    let n = pts.len();
+    // Com área positiva o contorno é anti-horário: a normal que aponta para fora da aresta a→b é
+    // (dy, -dx). Com área negativa, o sinal inverte.
+    let area2: f64 = (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum();
+    let sinal = if area2 >= 0.0 { 1.0 } else { -1.0 };
+    let normal = |a: P, b: P| -> P {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let comp = dx.hypot(dy).max(1e-12);
+        (sinal * dy / comp, -sinal * dx / comp)
+    };
+    (0..n)
+        .map(|i| {
+            let v = pts[i];
+            let n1 = normal(pts[(i + n - 1) % n], v);
+            let n2 = normal(v, pts[(i + 1) % n]);
+            let denom = 1.0 + n1.0 * n2.0 + n1.1 * n2.1;
+            if denom.abs() < 1e-9 {
+                // Aresta que volta sobre si mesma: usa só a normal da aresta de entrada.
+                return (v.0 + n1.0 * d, v.1 + n1.1 * d);
+            }
+            let k = d / denom;
+            (v.0 + (n1.0 + n2.0) * k, v.1 + (n1.1 + n2.1) * k)
+        })
+        .collect()
+}
+
 pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista {
     let mut c = Construtor::novo(parametros, TipoDeVista::Cobertura);
     let escala = parametros.escala_valida();
@@ -419,35 +467,48 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
         }
         let cx = pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64;
         let cy = pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64;
-        let centro = (cx, cy);
 
         // Contorno principal.
         let id_cont = c.id(id_cob.uuid(), "cobertura.contorno", 0);
         c.polilinha(id_cont, camadas::COBERTURA, &pts, true);
 
-        // Beiral (expansão radial simples em torno do centro para polígonos convexos/retangulares).
+        // Beiral: o contorno afastado `beiral` para fora, aresta a aresta (B5: vale para qualquer
+        // polígono, não só retângulo).
         if cob.beiral > TOL {
-            let pts_beiral: Vec<P> = pts
-                .iter()
-                .map(|&(x, y)| {
-                    let dx = x - cx;
-                    let dy = y - cy;
-                    let sx = if dx >= 0.0 { 1.0 } else { -1.0 };
-                    let sy = if dy >= 0.0 { 1.0 } else { -1.0 };
-                    let pb = (x + sx * cob.beiral, y + sy * cob.beiral);
-                    marcar(pb);
-                    pb
-                })
-                .collect();
+            let pts_beiral = contorno_deslocado(&pts, cob.beiral);
+            for &pb in &pts_beiral {
+                marcar(pb);
+            }
             let id_b = c.id(id_cob.uuid(), "cobertura.beiral", 0);
             c.polilinha(id_b, camadas::COBERTURA, &pts_beiral, true);
         }
 
-        // Espigões / cumeeira ligando vértices ao centro (para telhados com 2+ águas).
+        // Espigões, cumeeira e rincões (telhados com 2+ águas): as arestas da região de cada água no
+        // esqueleto reto do modelo (A4). Sem o X que ligava cada vértice ao centro (B5). Arestas
+        // repetidas (contorno e divisas entre duas águas) saem uma vez.
         if cob.aguas.len() >= 2 {
-            for (vi, &v) in pts.iter().enumerate() {
-                let id_esp = c.id(id_cob.uuid(), "cobertura.espigao", vi as u32);
-                c.linha(id_esp, camadas::COBERTURA, v, centro);
+            let mut vistas: Vec<(P, P)> = Vec::new();
+            for ai in 0..cob.aguas.len() {
+                let Some(regiao) = cob.regiao_da_agua(ai) else {
+                    continue;
+                };
+                let n = regiao.len();
+                for i in 0..n {
+                    let (a, b) = (
+                        (regiao[i].x, regiao[i].y),
+                        (regiao[(i + 1) % n].x, regiao[(i + 1) % n].y),
+                    );
+                    let repetida = vistas.iter().any(|&(p, q)| {
+                        (dist(p, a) < TOL && dist(q, b) < TOL)
+                            || (dist(p, b) < TOL && dist(q, a) < TOL)
+                    });
+                    if repetida || dist(a, b) < TOL {
+                        continue;
+                    }
+                    vistas.push((a, b));
+                    let id_esq = c.id(id_cob.uuid(), "cobertura.esqueleto", (ai * 4096 + i) as u32);
+                    c.linha(id_esq, camadas::COBERTURA, a, b);
+                }
             }
         }
 
@@ -493,8 +554,9 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             let id_a2 = c.id(id_cob.uuid(), "cobertura.seta_a2", ai as u32);
             c.linha(id_a2, camadas::COBERTURA, p_fim, asa2);
 
+            // B5: o caimento sai com as casas dadas (8,33%), e não arredondado.
             let rotulo = match agua.caimento {
-                Some(v) if v.is_finite() => format!("i = {:.0}%", v),
+                Some(v) if v.is_finite() => format!("i = {}%", caimento_como_texto(v)),
                 _ => "i = A DEFINIR".to_owned(),
             };
             let pos_txt = (

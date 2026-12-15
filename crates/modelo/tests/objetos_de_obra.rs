@@ -80,10 +80,10 @@ fn nivel_de_cima_ordena_por_elevacao() {
 fn validacao_laje_limites_exatos() {
     let (mut p, terreo, _) = projeto_dois_niveis();
 
-    // Espessuras válidas
-    for esp in [80.0, 400.0] {
-        p.transacao("laje válida", |tx| {
-            tx.inserir(Laje {
+    // A9 (PR 4): a faixa de 80 a 400 mm vale na criação (`inserir_laje`), com os limites exatos.
+    for (esp, aceita) in [(79.9, false), (80.0, true), (400.0, true), (400.1, false)] {
+        let resultado = p.transacao("laje na faixa", |tx| {
+            tx.inserir_laje(Laje {
                 nome: String::new(),
                 nivel: terreo,
                 ambiente: None,
@@ -94,10 +94,9 @@ fn validacao_laje_limites_exatos() {
                 espessura: esp,
                 fase: Fase::Existente,
                 etiquetas: vec![],
-            });
-            Ok(())
-        })
-        .unwrap();
+            })
+        });
+        assert_eq!(resultado.is_ok(), aceita, "espessura {esp}");
     }
 
     // Espessura não positiva (zero ou negativa)

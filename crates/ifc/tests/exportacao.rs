@@ -9,7 +9,8 @@ use ifc::{
     ErroIfc, ModoMoveis, PerfilIfc, bytes_do_guid, exportar, gravar_pasta, perfis_de_fabrica,
 };
 use modelo::{
-    Comodo, Fase, LadoReferencia, Movel, ObjetoMalha, Projeto, Recurso, TipoAbertura, Transformacao,
+    Agua, Cobertura, Comodo, Fase, LadoReferencia, Movel, ObjetoMalha, Projeto, Recurso,
+    TipoAbertura, Transformacao,
 };
 
 const INSTANTE: i64 = 1_796_434_386;
@@ -340,6 +341,68 @@ fn coberturas_ficam_abaixo_do_piso_acabado_e_acima_da_altura_do_forro() {
     let zs: BTreeSet<&str> = forros.iter().map(|(_, z, _)| z.as_str()).collect();
     assert_eq!(zs, BTreeSet::from(["2450.", "2500."]));
     assert_eq!(forros.iter().filter(|(_, _, rep)| rep == "$").count(), 1);
+}
+
+/// B3: cada água da cobertura sai no IFC com o próprio plano inclinado (caimento de 30%), e não
+/// como uma laje plana do contorno inteiro.
+#[test]
+fn cada_agua_da_cobertura_sai_no_seu_plano_inclinado() {
+    let mut p = Projeto::novo("Cobertura IFC");
+    let superior = inserir(&mut p, nivel("Superior", 1, 3000.0, 2800.0));
+    inserir(
+        &mut p,
+        Cobertura {
+            nivel: superior,
+            contorno: retangulo(0.0, 0.0, 6000.0, 4000.0),
+            aguas: vec![
+                Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: Some(30.0),
+                },
+                Agua {
+                    aresta_baixa: (2, 3),
+                    caimento: Some(30.0),
+                },
+            ],
+            beiral: 0.0,
+            platibanda: None,
+            material: None,
+            acabamento: "Telha".into(),
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        },
+    );
+    let (texto, _) = exportar_texto(&p, &perfil_completo());
+    let step = Step::ler(&texto);
+
+    // Eixo Z do plano de cada água (normal para cima), lido da colocação da laje de cobertura.
+    let mut normais = Vec::new();
+    for e in step.de_tipo("IFCSLAB") {
+        let a = step.argumentos_de(e);
+        if a[8] != ".ROOF." {
+            continue;
+        }
+        let colocacao = step.entidade(&a[5]);
+        let eixo = step.entidade(&step.argumentos_de(colocacao)[1]);
+        let direcao_z = step.entidade(&step.argumentos_de(eixo)[1]);
+        let v: Vec<f64> = direcao_z
+            .argumentos
+            .trim_matches(['(', ')'])
+            .split(',')
+            .map(|n| n.parse().expect("número"))
+            .collect();
+        normais.push(v);
+    }
+    assert_eq!(normais.len(), 2, "uma laje por água");
+    // Caimento de 30%: a normal tem componente vertical 1/sqrt(1+0,3^2) e horizontal 0,3/sqrt(1+0,3^2).
+    let s = (1.0_f64 + 0.09).sqrt();
+    for n in &normais {
+        assert!((n[2] - 1.0 / s).abs() < 1e-6, "normal {n:?} não é a de 30%");
+        assert!((n[0].hypot(n[1]) - 0.3 / s).abs() < 1e-6, "normal {n:?}");
+    }
+    // As duas águas caem para lados opostos: as componentes horizontais se anulam.
+    assert!((normais[0][0] + normais[1][0]).abs() < 1e-6);
+    assert!((normais[0][1] + normais[1][1]).abs() < 1e-6);
 }
 
 #[test]

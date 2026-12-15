@@ -155,6 +155,10 @@ fn gerar_caderno(app: &Janela, e: &mut Estado) {
                 resultado.pranchas_criadas.len(),
                 resultado.pranchas_preservadas.len()
             );
+            // R12: as de uma versão anterior do caderno ficam ao lado, e a tela avisa.
+            mensagem.push_str(&editor::aviso_de_versao_anterior(
+                resultado.pranchas_de_versao_anterior.len(),
+            ));
             if pendencias > 0 {
                 mensagem.push_str(&format!(" Há {pendencias} pendência(s) para conferir."));
             }

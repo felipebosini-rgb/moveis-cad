@@ -101,6 +101,20 @@ fn validar_laje(dados: &DadosDeLaje) -> Result<String, String> {
     Ok(nome)
 }
 
+/// R6: a faixa de espessura da laje (80 a 400 mm), a mesma do modelo (`Tx::inserir_laje` e
+/// `Projeto::lajes_fora_da_faixa`).
+fn checar_faixa_da_laje(espessura: f64) -> Result<(), String> {
+    if (modelo::ESPESSURA_LAJE_MIN_MM..=modelo::ESPESSURA_LAJE_MAX_MM).contains(&espessura) {
+        Ok(())
+    } else {
+        Err(format!(
+            "A espessura da laje precisa estar entre {:.0} e {:.0} mm.",
+            modelo::ESPESSURA_LAJE_MIN_MM,
+            modelo::ESPESSURA_LAJE_MAX_MM
+        ))
+    }
+}
+
 fn validar_pilar(dados: &DadosDePilar) -> Result<String, String> {
     let nome = nome_valido(&dados.nome, "o nome do pilar")?;
     match dados.perfil {
@@ -167,6 +181,7 @@ impl Sessao {
     /// Cria uma laje no nível indicado.
     pub fn criar_laje(&mut self, dados: DadosDeLaje) -> Result<Id<Laje>, String> {
         let nome = validar_laje(&dados)?;
+        checar_faixa_da_laje(dados.espessura)?;
         if !self.projeto.niveis().contem(dados.nivel) {
             return Err("Esse nível não existe mais.".into());
         }
@@ -198,6 +213,12 @@ impl Sessao {
         }
         if !self.projeto.lajes().contem(laje) {
             return Err("Essa laje não existe mais.".into());
+        }
+        // Uma laje antiga, fora da faixa, pode ser editada sem mudar a espessura (o aviso já saiu
+        // ao abrir); mudando a espessura, vale a faixa.
+        let espessura_atual = self.projeto.lajes().obter(laje).map(|l| l.espessura);
+        if espessura_atual != Some(dados.espessura) {
+            checar_faixa_da_laje(dados.espessura)?;
         }
         self.aplicar_no_projeto(|projeto| {
             projeto.transacao("Editar laje", |tx| {
@@ -463,6 +484,7 @@ mod testes {
     use modelo::{Comodo, LadoReferencia, Parede, Projeto};
 
     use super::*;
+    use crate::sessao::AvisoAoAbrir;
 
     fn pt(x: f64, y: f64) -> PontoPlanta {
         PontoPlanta::novo(x, y)
@@ -613,6 +635,85 @@ mod testes {
                 .is_err()
         );
         assert!(sessao.projeto().lajes().is_empty());
+    }
+
+    /// R6 (revisão do PR 130): a faixa de 80 a 400 mm vale na criação e na edição, pelo caminho do
+    /// app (`Sessao`), e não só na transação do modelo.
+    #[test]
+    fn r6_laje_recusa_espessura_fora_de_80_a_400_na_criacao_e_na_edicao() {
+        let (mut sessao, nivel, _, _) = sessao_com_sala();
+        let com = |espessura: f64| DadosDeLaje {
+            espessura,
+            ..laje(nivel, quadrado(6000.0))
+        };
+        let fina = sessao.criar_laje(com(5.0));
+        assert!(fina.is_err(), "criar 5 mm aceitou");
+        assert!(
+            sessao.criar_laje(com(3000.0)).is_err(),
+            "criar 3000 mm aceitou"
+        );
+        assert!(sessao.projeto().lajes().is_empty());
+        let id = sessao.criar_laje(com(80.0)).expect("80 mm é válida");
+        let erro = sessao.editar_laje(id, com(5.0)).unwrap_err();
+        assert!(erro.contains("80") && erro.contains("400"), "{erro}");
+        assert_eq!(sessao.projeto().lajes().obter(id).unwrap().espessura, 80.0);
+        sessao.editar_laje(id, com(400.0)).expect("400 mm é válida");
+    }
+
+    /// R6: um arquivo com laje fora da faixa abre (sem recusa) e o aviso sai ao abrir. A laje antiga
+    /// continua editável sem mudar a espessura; mudá-la exige a faixa.
+    #[test]
+    fn r6_arquivo_com_laje_fora_da_faixa_abre_com_aviso_e_nao_e_recusado() {
+        use std::collections::BTreeMap;
+        let mut projeto = Projeto::novo("Antiga");
+        let ((nivel, id), _) = projeto
+            .transacao("laje antiga", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                let id = tx.inserir(Laje {
+                    nome: "Antiga".into(),
+                    nivel,
+                    ambiente: None,
+                    material: None,
+                    contorno: quadrado(4000.0),
+                    aberturas: Vec::new(),
+                    elevacao_topo: 0.0,
+                    espessura: 5.0,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                Ok((nivel, id))
+            })
+            .unwrap();
+        let (mut sessao, avisos) = Sessao::de_arquivo(projeto, &BTreeMap::new());
+        assert!(
+            sessao.projeto().lajes().contem(id),
+            "a laje antiga some ao abrir"
+        );
+        assert!(
+            avisos
+                .iter()
+                .any(|a| matches!(a, AvisoAoAbrir::LajeForaDaFaixa { .. })),
+            "o aviso de laje fora da faixa não saiu: {avisos:?}"
+        );
+        let mantem = DadosDeLaje {
+            nome: "Antiga".into(),
+            ..laje(nivel, quadrado(4000.0))
+        };
+        assert!(
+            sessao.editar_laje(id, mantem).is_ok(),
+            "editar sem mudar a espessura devia aceitar"
+        );
+        let muda = DadosDeLaje {
+            espessura: 6.0,
+            ..laje(nivel, quadrado(4000.0))
+        };
+        assert!(sessao.editar_laje(id, muda).is_err());
     }
 
     #[test]

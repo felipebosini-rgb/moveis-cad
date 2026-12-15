@@ -119,13 +119,20 @@ impl Planta {
         }
         limites::conferir("A espessura", p.espessura, limites::ESPESSURA)?;
         limites::conferir("A altura da parede", p.altura, limites::ALTURA_DA_PAREDE)?;
-        let nivel = match self.escopo_da_tela() {
+        let nivel_do_ambiente = mundo
+            .projeto
+            .ambientes()
+            .obter(ambiente)
+            .and_then(|a| a.nivel);
+        let nivel_da_tela = match self.escopo_da_tela() {
             Some(Escopo::Nivel(n)) => n,
-            _ => mundo
-                .projeto
-                .ambientes()
-                .obter(ambiente)
-                .and_then(|a| a.nivel),
+            _ => nivel_do_ambiente,
+        };
+        // I3: a parede só grava nível próprio quando ele difere do nível do ambiente.
+        let nivel = if nivel_da_tela == nivel_do_ambiente {
+            None
+        } else {
+            nivel_da_tela
         };
         let (lado_referencia, fase) = (self.construcao.lado_referencia, self.construcao.fase);
         let n = segmentos.len();

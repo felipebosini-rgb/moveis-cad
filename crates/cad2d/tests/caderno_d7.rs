@@ -27,9 +27,8 @@ fn dir_aceite_d7() -> Option<PathBuf> {
     if std::env::var("AX_GRAVAR_ACEITE_D7").ok().as_deref() != Some("1") {
         return None;
     }
-    let dir = PathBuf::from(
-        "/working_dir/c_a714e173f3aa467d/artifacts/file_generation/ttl=63d/output/aceite-d7",
-    );
+    // B9: a pasta de aceite fica na pasta de testes do cargo, não num caminho de outra máquina.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("aceite-d7");
     std::fs::create_dir_all(&dir).expect("criar pasta aceite-d7");
     Some(dir)
 }
@@ -107,7 +106,8 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
     let mut casa = casa_d7::montar_casa_d7();
     let opcoes = OpcoesDoCaderno::default();
 
-    // 1. Pendências: 1 água sem caimento + 3 pontos sem altura = 4 CampoVazio.
+    // 1. Pendências: 1 água sem caimento + 3 pontos sem altura + 2 do Banheiro Superior sem
+    // piso e sem forro (A10: o quadro mostra "A DEFINIR" para ele, então a pendência também existe) = 6.
     let pends = pendencias(&casa.projeto);
     let vazios: Vec<_> = pends
         .iter()
@@ -115,8 +115,8 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
         .collect();
     assert_eq!(
         vazios.len(),
-        4,
-        "esperava 4 campos vazios (1 caimento + 3 alturas), vieram: {vazios:?}"
+        6,
+        "esperava 6 campos vazios (1 caimento + 3 alturas + piso e forro do Banheiro Superior), vieram: {vazios:?}"
     );
     assert!(pode_exportar_pdf_final(&casa.projeto).is_err());
 
@@ -125,10 +125,11 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
     let plano2 = gerar(&casa.projeto, &opcoes);
     assert_eq!(plano1, plano2, "gerar() deve ser puramente determinístico");
     assert!(plano1.tem_carimbo_conferir);
-    assert_eq!(plano1.pranchas.len(), 4);
+    // A8: os quadros têm prancha própria (são 5 pranchas: plantas, cortes, fachadas, cobertura e situação, quadros).
+    assert_eq!(plano1.pranchas.len(), 5);
 
     let res = aplicar(&mut casa.projeto, &plano1).expect("aplicar caderno");
-    assert_eq!(res.pranchas_criadas.len(), 4);
+    assert_eq!(res.pranchas_criadas.len(), 5);
     assert!(res.pranchas_preservadas.is_empty());
 
     // Carimbo das pranchas deve carregar CONFERIR.
@@ -164,7 +165,7 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
         exportar_pdf_caderno(&casa.projeto, &res.pranchas_criadas, &op_pr, &op_pdf, false);
     assert!(matches!(
         bloqueado,
-        Err(ErroExportacaoCaderno::PendenciasEmAberto(ref v)) if v.len() == 4
+        Err(ErroExportacaoCaderno::PendenciasEmAberto(ref v)) if v.len() == 6
     ));
 
     // 4. PDF rascunho NUNCA bloqueia e gera PDF 1.7 válido.

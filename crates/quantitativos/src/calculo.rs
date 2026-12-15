@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Fase, Forro, Id, Nivel, Parede, Piso, Projeto, TOLERANCIA_POLIGONO,
-    TipoAbertura,
+    Abertura, Ambiente, Comodo, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Fase,
+    Forro, Id, Nivel, Parede, Piso, Projeto, TOLERANCIA_POLIGONO, TipoAbertura,
 };
 
 use crate::associacao::{
@@ -173,6 +173,9 @@ pub struct LinhaEsquadria {
     pub folha: Option<TipoDeFolha>,
     pub folhas: Option<u8>,
     pub acabamento: String,
+    /// Nomes distintos, ordenados e unidos por vírgula, dos materiais do detalhe das aberturas do
+    /// grupo. Vazio quando nenhum detalhe tem material (o quadro escreve "A DEFINIR").
+    pub material: String,
     pub fase: Fase,
     pub quantidade: usize,
     pub area_unitaria_m2: f64,
@@ -181,6 +184,11 @@ pub struct LinhaEsquadria {
     pub comodos: Vec<String>,
     /// Nomes distintos, ordenados, dos ambientes das paredes.
     pub ambientes: Vec<String>,
+    /// Altura vinda do padrão do perfil e ainda não confirmada: algum vão do grupo leva a marca
+    /// "A DEFINIR: altura". O quadro escreve "A DEFINIR" no lugar da medida.
+    pub altura_a_definir: bool,
+    /// Peitoril vindo do padrão do perfil e ainda não confirmado (marca "A DEFINIR: peitoril").
+    pub peitoril_a_definir: bool,
 }
 
 /// Quadro 6: linhas fixas, todas presentes mesmo com zero.
@@ -282,6 +290,31 @@ fn folha_da_ordem(ordem: u8) -> TipoDeFolha {
         5 => TipoDeFolha::Fixa,
         _ => TipoDeFolha::Sanfonada,
     }
+}
+
+/// Nível (elevação), x e y da abertura no plano, para a numeração automática (A6). Sem parede ou
+/// nível, vale 0 (a abertura cai no começo da ordem).
+fn posicao_para_numeracao(projeto: &Projeto, a: &Abertura) -> (f64, f64, f64) {
+    let Some(parede) = projeto.obter(a.parede) else {
+        return (0.0, 0.0, 0.0);
+    };
+    let nivel = parede
+        .nivel
+        .or_else(|| projeto.obter(parede.ambiente).and_then(|amb| amb.nivel));
+    let elevacao = nivel
+        .and_then(|n| projeto.obter(n))
+        .map_or(0.0, |n| n.elevacao);
+    let (dx, dy) = (
+        parede.fim.x - parede.inicio.x,
+        parede.fim.y - parede.inicio.y,
+    );
+    let comprimento = dx.hypot(dy);
+    let t = if comprimento > 1e-9 {
+        a.posicao / comprimento
+    } else {
+        0.0
+    };
+    (elevacao, parede.inicio.x + dx * t, parede.inicio.y + dy * t)
 }
 
 type MedidasDeCodigo = (u8, i64, i64, i64, Option<u8>, Option<u8>);
@@ -396,23 +429,28 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
     let mut codigo_usuario_por_medidas: BTreeMap<MedidasDeCodigo, BTreeSet<String>> =
         BTreeMap::new();
     {
-        let medidas: BTreeSet<MedidasDeCodigo> = projeto
-            .aberturas()
-            .iter()
-            .map(|(_, a)| {
-                let m = medidas_de_codigo(a, casas_codigo);
-                if let Some(cod) = a.detalhe.as_ref().and_then(|d| d.codigo.as_ref()) {
-                    let limpo = cod.trim();
-                    if !limpo.is_empty() {
-                        codigo_usuario_por_medidas
-                            .entry(m)
-                            .or_default()
-                            .insert(limpo.to_owned());
-                    }
+        // A6: o código digitado reserva o número (a automática pula os que já existem). A ordem da
+        // numeração é a do briefing D5: nível, depois posição x e y da abertura.
+        let mut na_ordem: Vec<(f64, f64, f64, MedidasDeCodigo)> = Vec::new();
+        for (_, a) in projeto.aberturas().iter() {
+            let m = medidas_de_codigo(a, casas_codigo);
+            if let Some(cod) = a.detalhe.as_ref().and_then(|d| d.codigo.as_ref()) {
+                let limpo = cod.trim();
+                if !limpo.is_empty() {
+                    codigo_usuario_por_medidas
+                        .entry(m)
+                        .or_default()
+                        .insert(limpo.to_owned());
                 }
-                m
-            })
-            .collect();
+            }
+            let (elevacao, x, y) = posicao_para_numeracao(projeto, a);
+            na_ordem.push((elevacao, x, y, m));
+        }
+        na_ordem.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.2.total_cmp(&b.2))
+        });
         // Verifica código manual repetido em grupos distintos (QT010).
         let mut grupos_por_codigo_usuario: BTreeMap<String, usize> = BTreeMap::new();
         for cods in codigo_usuario_por_medidas.values() {
@@ -420,8 +458,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 *grupos_por_codigo_usuario.entry(c.clone()).or_insert(0) += 1;
             }
         }
-        for (cod, qtd) in grupos_por_codigo_usuario {
-            if qtd > 1 {
+        for (cod, qtd) in &grupos_por_codigo_usuario {
+            if *qtd > 1 {
                 avisos.push(AvisoQuantitativo {
                     codigo: "QT010",
                     texto: format!(
@@ -431,19 +469,32 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 });
             }
         }
+        let reservados: BTreeSet<String> = codigo_usuario_por_medidas
+            .values()
+            .flat_map(|cods| cods.iter().cloned())
+            .collect();
         let mut numero_por_tipo: BTreeMap<u8, usize> = BTreeMap::new();
-        for m in medidas {
+        for (_, _, _, m) in na_ordem {
+            if codigos_por_medidas.contains_key(&m) {
+                continue;
+            }
             if let Some(cod) = codigo_usuario_por_medidas
                 .get(&m)
                 .and_then(|s| s.iter().next())
             {
                 codigos_por_medidas.insert(m, cod.clone());
-            } else {
-                let n = numero_por_tipo.entry(m.0).or_insert(0);
-                *n += 1;
-                codigos_por_medidas
-                    .insert(m, format!("{}{}", textos.prefixo(tipo_da_ordem(m.0)), n));
+                continue;
             }
+            let prefixo = textos.prefixo(tipo_da_ordem(m.0));
+            let n = numero_por_tipo.entry(m.0).or_insert(0);
+            let codigo = loop {
+                *n += 1;
+                let candidato = format!("{prefixo}{n}");
+                if !reservados.contains(&candidato) {
+                    break candidato;
+                }
+            };
+            codigos_por_medidas.insert(m, codigo);
         }
     }
     let mut aberturas: Vec<InfoAbertura<'_>> = Vec::new();
@@ -954,6 +1005,9 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         comodos: BTreeSet<String>,
         ambientes: BTreeSet<String>,
         acabamentos: BTreeSet<String>,
+        materiais: BTreeSet<String>,
+        altura_a_definir: bool,
+        peitoril_a_definir: bool,
     }
     let mut grupos: BTreeMap<(MedidasDeCodigo, u8), (Fase, Grupo)> = BTreeMap::new();
     for i in &aberturas {
@@ -964,6 +1018,10 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             ))
             .or_insert_with(|| (i.abertura.fase, Grupo::default()));
         grupo.quantidade += 1;
+        grupo.altura_a_definir |=
+            projeto.campo_a_definir(&i.abertura.etiquetas, ETIQUETA_A_DEFINIR_ALTURA);
+        grupo.peitoril_a_definir |=
+            projeto.campo_a_definir(&i.abertura.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL);
         for (c, _) in &i.recebe {
             grupo.comodos.insert(comodos[*c].1.nome.clone());
         }
@@ -972,6 +1030,14 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             let ac = d.acabamento.trim();
             if !ac.is_empty() {
                 grupo.acabamentos.insert(ac.to_owned());
+            }
+            if let Some(nome) = d
+                .material
+                .and_then(|m| projeto.materiais().obter(m))
+                .map(|m| m.nome.trim())
+                .filter(|n| !n.is_empty())
+            {
+                grupo.materiais.insert(nome.to_owned());
             }
         }
     }
@@ -1020,12 +1086,15 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
                 folha: medidas.4.map(folha_da_ordem),
                 folhas: medidas.5,
                 acabamento: grupo.acabamentos.into_iter().collect::<Vec<_>>().join(", "),
+                material: grupo.materiais.into_iter().collect::<Vec<_>>().join(", "),
                 fase,
                 quantidade: grupo.quantidade,
                 area_unitaria_m2: unitaria,
                 area_total_m2: total,
                 comodos: grupo.comodos.into_iter().collect(),
                 ambientes: grupo.ambientes.into_iter().collect(),
+                altura_a_definir: grupo.altura_a_definir,
+                peitoril_a_definir: grupo.peitoril_a_definir,
             }
         })
         .collect();
@@ -1710,18 +1779,21 @@ mod testes {
         assert_eq!(portas.len(), 1, "{portas:?}");
         assert_eq!((portas[0].0, portas[0].1), ("P1", 4));
         // Com 3 casas, 800,0 e 800,2 continuam iguais (0,800); 804 vira outro código.
+        // A6: a numeração segue a posição (x, depois y). A porta de 804 está em x = 500, antes
+        // da porta da sala (x = 1000) e das de 800 (x = 2000 e 3500): ela leva P1.
         perfil.numeros.casas_comprimento = 3;
         let q = calcular(&s.projeto, &perfil);
-        let codigos: Vec<(&str, usize, f64)> = q
+        let mut codigos: Vec<(&str, usize, f64)> = q
             .esquadrias
             .iter()
             .filter(|e| e.tipo == TipoAbertura::Porta)
             .map(|e| (e.codigo.as_str(), e.quantidade, e.largura_m))
             .collect();
+        codigos.sort_by(|a, b| a.2.total_cmp(&b.2));
         assert_eq!(codigos.len(), 2, "{codigos:?}");
-        assert_eq!((codigos[0].0, codigos[0].1), ("P1", 3));
+        assert_eq!((codigos[0].0, codigos[0].1), ("P2", 3));
         assert_aprox(codigos[0].2, 0.8);
-        assert_eq!((codigos[1].0, codigos[1].1), ("P2", 1));
+        assert_eq!((codigos[1].0, codigos[1].1), ("P1", 1));
         assert_aprox(codigos[1].2, 0.804);
     }
 
@@ -2727,8 +2799,9 @@ mod testes {
         assert_eq!(qt003.len(), 1);
         let texto = &qt003[0].texto;
         // Nomes, nunca UUID: código da esquadria, parede e ambiente.
+        // A janela da sala (x = 4000) vem antes desta (x = 10000): esta leva J2 (A6).
         assert!(
-            texto.contains("J1") && texto.contains("Parede 5") && texto.contains("Estar"),
+            texto.contains("J2") && texto.contains("Parede 5") && texto.contains("Estar"),
             "{texto}"
         );
         assert!(texto.contains("300 mm"), "{texto}");
@@ -3300,11 +3373,14 @@ mod testes {
                 }
             }
         }
-        if a.esquadrias
-            .iter()
-            .map(|e| &e.codigo)
-            .ne(b.esquadrias.iter().map(|e| &e.codigo))
-        {
+        // A6: o número segue a posição, que gira com o projeto: compara o conjunto de códigos,
+        // não a ordem em que as esquadrias saem.
+        let cods = |q: &Quantitativos| {
+            let mut v: Vec<String> = q.esquadrias.iter().map(|e| e.codigo.clone()).collect();
+            v.sort();
+            v
+        };
+        if cods(a) != cods(b) {
             return Err("códigos de esquadria diferentes".to_owned());
         }
         // O texto dos avisos cita "Parede N", e o número depende da ordem das coordenadas, que

@@ -354,15 +354,26 @@ fn versao_futura_e_recusada_com_o_aviso_de_versao_mais_nova() {
 /// `Documento`, regrava como versão 8 e reabre igual.
 #[test]
 fn cada_versao_antiga_abre_e_regrava_como_v8() {
+    // Versões sem `exemplo-vN.axarq` na pasta de dados: a fila D4 a D7 (17, 18 e 19) não foi
+    // congelada em exemplo. Qualquer outra versão precisa ter o exemplo, e se faltar o teste
+    // falha (B9: antes o teste pulava em silêncio).
+    const VERSOES_SEM_EXEMPLO: [u32; 3] = [17, 18, 19];
     for versao in 1..VERSAO_FORMATO {
+        let origem = dados(&format!("exemplo-v{versao}.axarq"));
+        if VERSOES_SEM_EXEMPLO.contains(&versao) {
+            assert!(
+                !origem.exists(),
+                "exemplo-v{versao} apareceu: tire a versão de VERSOES_SEM_EXEMPLO"
+            );
+            continue;
+        }
+        assert!(
+            origem.exists(),
+            "falta o exemplo-v{versao}.axarq na pasta de dados"
+        );
         let pasta = PastaTemp::nova(&format!("cadeia-v{versao}"));
         let relogio = RelogioFalso::novo();
         let caminho = pasta.caminho("exemplo.axarq");
-        let origem = dados(&format!("exemplo-v{versao}.axarq"));
-        if versao >= 17 && !origem.exists() {
-            // Versões intermediárias da fila D4–D7 (17/18) ainda não congeladas em main.
-            continue;
-        }
         fs::copy(&origem, &caminho).unwrap();
         let mut cfg = configuracao(&relogio);
         cfg.conteiner = std::sync::Arc::new(ConteinerZip);

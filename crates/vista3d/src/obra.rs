@@ -2,7 +2,7 @@
 
 use modelo::{
     ApoioDoPonto, CaminhoDaEscada, Cobertura, Escada, Ponto, PontoPlanta, Projeto, TipoDeEscada,
-    Transformacao,
+    Transformacao, area_com_sinal,
 };
 
 use crate::cena::{Aparencia, CenaVista, MalhaMundo, PapelIa, ReferenciaObjeto, TipoIa};
@@ -13,6 +13,7 @@ const COR_PLATIBANDA: [u8; 4] = [212, 208, 200, 255];
 const COR_ESCADA: [u8; 4] = [196, 188, 174, 255];
 const ESPESSURA_TELHADO_MM: f64 = 120.0;
 const ESPESSURA_PLATIBANDA_MM: f64 = 150.0;
+const ESPESSURA_PATAMAR_MM: f64 = 150.0;
 const COR_PONTO: [u8; 4] = [226, 110, 40, 255];
 const LADO_MARCADOR_MM: f64 = 80.0;
 
@@ -242,9 +243,10 @@ fn malha_da_cobertura(
         return MalhaMundo::de_sopa(sopa);
     }
 
-    // Triangula o contorno uma vez em 2D; se houver águas, cada água gera sua superfície inclinada
-    // (ou plana se `caimento` for `None`). Se `aguas` estiver vazia, gera uma placa plana.
-    let tris_2d = triangular_poligono(&cob.contorno);
+    // Sem águas, uma placa plana. Com águas, cada água é a região que o modelo calcula
+    // (`Cobertura::regiao_da_agua`, esqueleto reto): a superfície sobe `caimento x distância` até a
+    // cumeeira ou o rincão, e a aresta de beiral desce para fora na mesma inclinação. Assim o 3D
+    // usa a mesma cumeeira que o corte, a fachada e o IFC.
     if cob.aguas.is_empty() {
         let m = extrudir_poligono(
             &cob.contorno,
@@ -257,26 +259,31 @@ fn malha_da_cobertura(
         }
     }
 
-    // Para cada água, eleva os vértices segundo a distância perpendicular à `aresta_baixa`
-    // (limitada à metade da profundidade quando há múltiplas águas opostas).
-    let fator_div = if cob.aguas.len() >= 2 { 0.5 } else { 1.0 };
     let centro_x = cob.contorno.iter().map(|p| p.x).sum::<f64>() / (n as f64);
     let centro_y = cob.contorno.iter().map(|p| p.y).sum::<f64>() / (n as f64);
+    let dz = v3(0.0, 0.0, ESPESSURA_TELHADO_MM);
 
-    for agua in &cob.aguas {
+    for (indice, agua) in cob.aguas.iter().enumerate() {
         let (ia, ib) = agua.aresta_baixa;
         if ia >= n || ib >= n {
             continue;
         }
+        let Some(mut regiao) = cob.regiao_da_agua(indice) else {
+            continue;
+        };
+        // Triângulos anti-horários (normal para cima na face de cima), qualquer que seja o sentido
+        // em que o contorno foi desenhado.
+        if area_com_sinal(&regiao) < 0.0 {
+            regiao.reverse();
+        }
+        // Normal da aresta de beiral apontando para dentro (direção do centroide).
         let pa = cob.contorno[ia];
         let pb = cob.contorno[ib];
-        let dx = pb.x - pa.x;
-        let dy = pb.y - pa.y;
+        let (dx, dy) = (pb.x - pa.x, pb.y - pa.y);
         let comp = dx.hypot(dy);
         if comp <= 1e-6 {
             continue;
         }
-        // Normal apontando para o interior (direção do centroide).
         let mut nx = -dy / comp;
         let mut ny = dx / comp;
         if (centro_x - pa.x) * nx + (centro_y - pa.y) * ny < 0.0 {
@@ -284,67 +291,34 @@ fn malha_da_cobertura(
             ny = -ny;
         }
         let incl = agua.caimento.unwrap_or(0.0) / 100.0;
-        let d_max = cob
-            .contorno
-            .iter()
-            .map(|p| ((p.x - pa.x) * nx + (p.y - pa.y) * ny).max(0.0))
-            .fold(0.0_f64, f64::max)
-            * fator_div;
-
-        let z_de = |p: PontoPlanta| -> f64 {
-            let d = ((p.x - pa.x) * nx + (p.y - pa.y) * ny).clamp(0.0, d_max);
-            z_base + d * incl
-        };
-
-        // Se houver múltiplas águas, gera um triângulo/trapézio por aresta baixa subindo até
-        // a linha de cumeeira (ponto médio projetado), para não sobrepor águas inteiras.
-        if cob.aguas.len() == 1 {
-            for &(i0, i1, i2) in &tris_2d {
-                let p0 = cob.contorno[i0];
-                let p1 = cob.contorno[i1];
-                let p2 = cob.contorno[i2];
-                let t0 = v3(p0.x, p0.y, z_de(p0) + ESPESSURA_TELHADO_MM);
-                let t1 = v3(p1.x, p1.y, z_de(p1) + ESPESSURA_TELHADO_MM);
-                let t2 = v3(p2.x, p2.y, z_de(p2) + ESPESSURA_TELHADO_MM);
-                let b0 = v3(p0.x, p0.y, z_de(p0));
-                let b1 = v3(p1.x, p1.y, z_de(p1));
-                let b2 = v3(p2.x, p2.y, z_de(p2));
-                sopa.push(([t0, t1, t2], COR_COBERTURA));
-                sopa.push(([b0, b2, b1], COR_COBERTURA));
+        let no_plano = |p: PontoPlanta| -> V3 {
+            let d = (p.x - pa.x) * nx + (p.y - pa.y) * ny;
+            if d.abs() < 1e-6 {
+                // Na aresta de beiral: o beiral desce para fora, no mesmo plano da água.
+                v3(
+                    p.x - nx * cob.beiral,
+                    p.y - ny * cob.beiral,
+                    z_base - cob.beiral * incl,
+                )
+            } else {
+                v3(p.x, p.y, z_base + d * incl)
             }
-        } else {
-            let z_cume = z_base + d_max * incl;
-            let cume_a = v3(pa.x + nx * d_max, pa.y + ny * d_max, z_cume);
-            let cume_b = v3(pb.x + nx * d_max, pb.y + ny * d_max, z_cume);
-            let beira_a = v3(
-                pa.x - nx * cob.beiral,
-                pa.y - ny * cob.beiral,
-                z_base - cob.beiral * incl,
-            );
-            let beira_b = v3(
-                pb.x - nx * cob.beiral,
-                pb.y - ny * cob.beiral,
-                z_base - cob.beiral * incl,
-            );
-            let dz = v3(0.0, 0.0, ESPESSURA_TELHADO_MM);
-            // Face superior e inferior da água.
-            sopa.push((
-                [somar(beira_a, dz), somar(beira_b, dz), somar(cume_b, dz)],
-                COR_COBERTURA,
-            ));
-            sopa.push((
-                [somar(beira_a, dz), somar(cume_b, dz), somar(cume_a, dz)],
-                COR_COBERTURA,
-            ));
-            sopa.push(([beira_a, cume_b, beira_b], COR_COBERTURA));
-            sopa.push(([beira_a, cume_a, cume_b], COR_COBERTURA));
+        };
+        for (i0, i1, i2) in triangular_poligono(&regiao) {
+            let a0 = no_plano(regiao[i0]);
+            let a1 = no_plano(regiao[i1]);
+            let a2 = no_plano(regiao[i2]);
+            sopa.push(([somar(a0, dz), somar(a1, dz), somar(a2, dz)], COR_COBERTURA));
+            sopa.push(([a0, a2, a1], COR_COBERTURA));
         }
     }
 
     let n_tris_cob = sopa.len();
 
-    // Platibanda ao longo de cada aresta do contorno.
+    // Platibanda ao longo de cada aresta do contorno, para dentro da planta: à esquerda da aresta
+    // quando o contorno é anti-horário, à direita quando é horário.
     if let Some(h_plat) = cob.platibanda {
+        let horario = area_com_sinal(&cob.contorno) < 0.0;
         for i in 0..n {
             let a = cob.contorno[i];
             let b = cob.contorno[(i + 1) % n];
@@ -354,9 +328,15 @@ fn malha_da_cobertura(
             if comp <= 1e-6 {
                 continue;
             }
-            let ang = dy.atan2(dx);
-            let t =
-                Transformacao::translacao(a.x, a.y, z_base).compor(&Transformacao::rotacao_z(ang));
+            // `rotacao_z` recebe graus. No horário a caixa parte de `b` e aponta para o outro lado
+            // da aresta (girada 180°).
+            let graus = dy.atan2(dx).to_degrees();
+            let t = if horario {
+                Transformacao::translacao(b.x, b.y, z_base)
+                    .compor(&Transformacao::rotacao_z(graus + 180.0))
+            } else {
+                Transformacao::translacao(a.x, a.y, z_base).compor(&Transformacao::rotacao_z(graus))
+            };
             let caixa = MalhaMundo::caixa_orientada(
                 &t,
                 comp,
@@ -395,29 +375,55 @@ fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
     let mut sopa: Vec<([V3; 3], [u8; 4])> = Vec::new();
     match esc.tipo {
         TipoDeEscada::Escada => {
+            // B1: degraus no piso calculado (comprimento útil / (degraus - 1)), medidos só pelos
+            // lances úteis; o patamar não entra no piso e ganha a sua laje.
             let degraus = esc.degraus.max(2) as usize;
             let espelho = desnivel / (degraus as f64);
-            let passo = comp_total / (degraus as f64);
-            for k in 0..degraus {
-                let d0 = (k as f64) * passo;
-                let d1 = ((k + 1) as f64) * passo;
-                let Some((p0, ang)) = ponto_no_caminho(&trechos, d0) else {
-                    continue;
+            let piso = esc.caminho.comprimento_util() / ((degraus - 1) as f64);
+            let uteis = esc.caminho.trechos_uteis();
+            if piso > 1e-6 {
+                for k in 0..(degraus - 1) {
+                    let d0 = (k as f64) * piso;
+                    let d1 = ((k + 1) as f64) * piso;
+                    let Some((p0, ang)) = ponto_no_caminho(&uteis, d0) else {
+                        continue;
+                    };
+                    let z_topo = z_saida + ((k + 1) as f64) * espelho;
+                    let altura = (z_topo - z_saida).max(espelho);
+                    let t = Transformacao::translacao(p0.x, p0.y, z_saida)
+                        .compor(&Transformacao::rotacao_z(ang))
+                        .compor(&Transformacao::translacao(0.0, -esc.largura / 2.0, 0.0));
+                    let caixa = MalhaMundo::caixa_orientada(
+                        &t,
+                        (d1 - d0).max(1.0),
+                        esc.largura,
+                        altura,
+                        COR_ESCADA,
+                    );
+                    for ti in 0..caixa.triangulos.len() {
+                        sopa.push((caixa.vertices_do_triangulo(ti), COR_ESCADA));
+                    }
+                }
+            }
+            // Patamar entre os dois lances, na altura do último degrau que chega a ele.
+            if let [primeiro, segundo] = uteis.as_slice() {
+                let comp_primeiro =
+                    (primeiro.1.x - primeiro.0.x).hypot(primeiro.1.y - primeiro.0.y);
+                let degraus_antes = if piso > 1e-6 {
+                    (comp_primeiro / piso + 1e-9).floor()
+                } else {
+                    0.0
                 };
-                let z_topo = z_saida + ((k + 1) as f64) * espelho;
-                let altura = (z_topo - z_saida).max(espelho);
-                let t = Transformacao::translacao(p0.x, p0.y, z_saida)
-                    .compor(&Transformacao::rotacao_z(ang))
-                    .compor(&Transformacao::translacao(0.0, -esc.largura / 2.0, 0.0));
-                let caixa = MalhaMundo::caixa_orientada(
-                    &t,
-                    (d1 - d0).max(1.0),
-                    esc.largura,
-                    altura,
+                let z_patamar = z_saida + degraus_antes * espelho;
+                let contorno = contorno_do_patamar(primeiro, segundo, esc.largura / 2.0);
+                let m = extrudir_poligono(
+                    &contorno,
+                    z_patamar - ESPESSURA_PATAMAR_MM,
+                    z_patamar,
                     COR_ESCADA,
                 );
-                for ti in 0..caixa.triangulos.len() {
-                    sopa.push((caixa.vertices_do_triangulo(ti), COR_ESCADA));
+                for ti in 0..m.triangulos.len() {
+                    sopa.push((m.vertices_do_triangulo(ti), COR_ESCADA));
                 }
             }
         }
@@ -457,6 +463,28 @@ fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
         }
     }
     MalhaMundo::de_sopa(sopa)
+}
+
+/// Contorno do patamar entre dois lances úteis: do fim do primeiro ao começo do segundo, com
+/// `meia_largura` para cada lado.
+fn contorno_do_patamar(
+    primeiro: &(PontoPlanta, PontoPlanta),
+    segundo: &(PontoPlanta, PontoPlanta),
+    meia_largura: f64,
+) -> Vec<PontoPlanta> {
+    let normal = |(a, b): &(PontoPlanta, PontoPlanta)| -> (f64, f64) {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let comp = dx.hypot(dy).max(1e-9);
+        (-dy / comp * meia_largura, dx / comp * meia_largura)
+    };
+    let (na, nb) = (normal(primeiro), normal(segundo));
+    let (fim, inicio) = (primeiro.1, segundo.0);
+    vec![
+        PontoPlanta::novo(fim.x + na.0, fim.y + na.1),
+        PontoPlanta::novo(fim.x - na.0, fim.y - na.1),
+        PontoPlanta::novo(inicio.x - nb.0, inicio.y - nb.1),
+        PontoPlanta::novo(inicio.x + nb.0, inicio.y + nb.1),
+    ]
 }
 
 fn trechos_do_caminho(caminho: &CaminhoDaEscada) -> Vec<(PontoPlanta, PontoPlanta)> {
@@ -719,5 +747,185 @@ mod testes_pisos_e_forros {
             != ReferenciaObjeto::Piso {
                 piso: sem_espessura
             }));
+    }
+}
+
+#[cfg(test)]
+mod testes_cobertura {
+    use modelo::{Agua, Cobertura, Fase, Id, Nivel, PontoPlanta};
+
+    use super::{ESPESSURA_TELHADO_MM, malha_da_cobertura};
+
+    fn retangulo(l: f64, p: f64) -> Vec<PontoPlanta> {
+        vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(l, 0.0),
+            PontoPlanta::novo(l, p),
+            PontoPlanta::novo(0.0, p),
+        ]
+    }
+
+    fn cobertura(contorno: Vec<PontoPlanta>, aguas: Vec<Agua>) -> Cobertura {
+        Cobertura {
+            nivel: Id::<Nivel>::novo(),
+            contorno,
+            aguas,
+            beiral: 0.0,
+            platibanda: None,
+            material: None,
+            acabamento: String::new(),
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        }
+    }
+
+    /// A4: as quatro águas de 30% num retângulo de 10 x 6 m sobem só até a cumeeira de 900 mm.
+    /// Antes, as águas de testa chegavam a 1500 mm.
+    #[test]
+    fn cobertura_de_quatro_aguas_sobe_so_ate_a_cumeeira_de_900() {
+        let aguas = (0..4)
+            .map(|i| Agua {
+                aresta_baixa: (i, (i + 1) % 4),
+                caimento: Some(30.0),
+            })
+            .collect();
+        let cob = cobertura(retangulo(10_000.0, 6_000.0), aguas);
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let zmax = (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .map(|v| v[2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (zmax - (900.0 + ESPESSURA_TELHADO_MM)).abs() < 1e-6,
+            "topo da cobertura em {zmax} mm (esperado {})",
+            900.0 + ESPESSURA_TELHADO_MM
+        );
+    }
+
+    /// B7: contorno desenhado no sentido horário. As faces de cima continuam voltadas para cima.
+    #[test]
+    fn contorno_horario_mantem_as_faces_de_cima_voltadas_para_cima() {
+        let horario = vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(0.0, 6_000.0),
+            PontoPlanta::novo(10_000.0, 6_000.0),
+            PontoPlanta::novo(10_000.0, 0.0),
+        ];
+        let cob = cobertura(
+            horario,
+            vec![Agua {
+                aresta_baixa: (0, 1),
+                caimento: None,
+            }],
+        );
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let mut vistos = 0;
+        for ti in 0..m.triangulos.len() {
+            let [a, b, c] = m.vertices_do_triangulo(ti);
+            let nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            let plana_de_cima = [a, b, c]
+                .iter()
+                .all(|v| (v[2] - ESPESSURA_TELHADO_MM).abs() < 1e-6);
+            let plana_de_baixo = [a, b, c].iter().all(|v| v[2].abs() < 1e-6);
+            if plana_de_cima {
+                vistos += 1;
+                assert!(nz > 0.0, "face de cima voltada para baixo");
+            } else if plana_de_baixo {
+                assert!(nz < 0.0, "face de baixo voltada para cima");
+            }
+        }
+        assert!(vistos > 0, "nenhuma face de cima foi gerada");
+    }
+
+    /// R1 (revisão do PR 130): o telhado de 4 águas desenhado no sentido horário tem a mesma
+    /// cumeeira de 900 mm que o anti-horário, e nenhuma água sobe fora dela.
+    #[test]
+    fn r1_quatro_aguas_horario_tem_a_mesma_cumeeira() {
+        let mut horario = retangulo(10_000.0, 6_000.0);
+        horario.reverse();
+        let aguas = (0..4)
+            .map(|i| Agua {
+                aresta_baixa: (i, (i + 1) % 4),
+                caimento: Some(30.0),
+            })
+            .collect();
+        let cob = cobertura(horario, aguas);
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let zmax = (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .map(|v| v[2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (zmax - (900.0 + ESPESSURA_TELHADO_MM)).abs() < 1e-6,
+            "topo do telhado horário em {zmax} mm (esperado {})",
+            900.0 + ESPESSURA_TELHADO_MM
+        );
+    }
+
+    /// R9 (revisão do PR 130): a platibanda fica dentro do contorno nos dois sentidos. Antes, no
+    /// horário ela saía para fora, e o ângulo era passado em radianos onde `rotacao_z` pede graus.
+    #[test]
+    fn r9_platibanda_fica_dentro_do_contorno_nos_dois_sentidos() {
+        let anti = retangulo(10_000.0, 6_000.0);
+        let mut horario = anti.clone();
+        horario.reverse();
+        for contorno in [anti, horario] {
+            let mut cob = cobertura(contorno.clone(), vec![]);
+            cob.platibanda = Some(1_000.0);
+            let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+            let (mut x_min, mut x_max, mut y_min, mut y_max) =
+                (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+            for ti in 0..m.triangulos.len() {
+                for v in m.vertices_do_triangulo(ti) {
+                    x_min = x_min.min(v[0]);
+                    x_max = x_max.max(v[0]);
+                    y_min = y_min.min(v[1]);
+                    y_max = y_max.max(v[1]);
+                }
+            }
+            assert!(
+                x_min > -1e-6 && x_max < 10_000.0 + 1e-6 && y_min > -1e-6 && y_max < 6_000.0 + 1e-6,
+                "contorno {contorno:?}: a malha sai do contorno: x [{x_min}, {x_max}], y [{y_min}, {y_max}]"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes_escada {
+    use modelo::{CaminhoDaEscada, Escada, Fase, Id, Nivel, PontoPlanta, TipoDeEscada};
+
+    use super::malha_da_escada;
+
+    /// B1: as divisas dos degraus de uma reta de 2800 mm com 16 degraus caem no piso calculado
+    /// (186,7 mm), e não no passo do comprimento total (175 mm).
+    #[test]
+    fn degraus_do_3d_seguem_o_piso_calculado() {
+        let esc = Escada {
+            nivel_saida: Id::<Nivel>::novo(),
+            nivel_chegada: Id::<Nivel>::novo(),
+            caminho: CaminhoDaEscada::Reta {
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                fim: PontoPlanta::novo(2800.0, 0.0),
+            },
+            largura: 1000.0,
+            degraus: 16,
+            tipo: TipoDeEscada::Escada,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        };
+        let m = malha_da_escada(&esc, 0.0, 2800.0);
+        let xs: Vec<f64> = (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .map(|v| v[0])
+            .collect();
+        let piso = 2800.0 / 15.0;
+        for k in 1..15 {
+            let x = f64::from(k) * piso;
+            assert!(
+                xs.iter().any(|v| (v - x).abs() < 1e-6),
+                "falta a divisa do degrau {k} em x = {x:.3}"
+            );
+        }
     }
 }

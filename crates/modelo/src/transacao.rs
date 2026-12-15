@@ -337,6 +337,25 @@ impl Tx<'_> {
         })
     }
 
+    /// Cria uma laje. Recusa espessura fora de 80 a 400 mm (`Erro::ForaDaFaixa`), que é a faixa do
+    /// briefing D4; a validação geral do projeto não repete essa regra.
+    pub fn inserir_laje(
+        &mut self,
+        laje: crate::construcao::Laje,
+    ) -> Result<Id<crate::construcao::Laje>, Erro> {
+        let id = Id::novo();
+        if !laje.espessura_na_faixa() {
+            return Err(Erro::ForaDaFaixa {
+                objeto: IdQualquer::de(id),
+                campo: "espessura".to_owned(),
+                minimo: crate::construcao::ESPESSURA_LAJE_MIN_MM,
+                maximo: crate::construcao::ESPESSURA_LAJE_MAX_MM,
+            });
+        }
+        self.inserir_com_id(id, laje)?;
+        Ok(id)
+    }
+
     /// Insere com um identificador escolhido (geração determinística, testes, colar).
     pub fn inserir_com_id<T: Objeto>(&mut self, id: Id<T>, valor: T) -> Result<(), Erro> {
         if self.projeto.obter(id).is_some() {

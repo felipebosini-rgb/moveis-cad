@@ -108,9 +108,9 @@ pub use chapa::{Chapa, Fitas, Veio};
 pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerragem};
 pub use comodo_de_paredes::detectar_contornos_de_paredes;
 pub use construcao::{
-    Agua, ApoioDoPonto, AvisoEscada, CalculoEscada, CaminhoDaEscada, Cobertura, Comodo, Escada,
-    Fase, Forro, Laje, Nivel, PerfilPilar, Pilar, Piso, Ponto, TipoDeEscada, TipoDePonto, Viga,
-    calcular_escada, ponto_no_poligono,
+    Agua, ApoioDoPonto, AvisoEscada, CalculoEscada, CaminhoDaEscada, Cobertura, Comodo,
+    ESPESSURA_LAJE_MAX_MM, ESPESSURA_LAJE_MIN_MM, Escada, Fase, Forro, Laje, Nivel, PerfilPilar,
+    Pilar, Piso, Ponto, TipoDeEscada, TipoDePonto, Viga, calcular_escada, ponto_no_poligono,
 };
 pub use desenho2d::{
     Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, Circulo,
@@ -127,8 +127,8 @@ pub use diferenca::{
 pub use erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 pub use geometria::{
     COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, TOLERANCIA_POLIGONO,
-    TOLERANCIA_ROTACAO, Transformacao, area_poligono, perimetro_poligono, poligono_contido_em,
-    poligono_simples, poligonos_se_sobrepoem,
+    TOLERANCIA_ROTACAO, Transformacao, area_com_sinal, area_poligono, perimetro_poligono,
+    poligono_contido_em, poligono_simples, poligonos_se_sobrepoem,
 };
 pub use historico::{Historico, LIMITE_BYTES_PADRAO, LIMITE_PADRAO};
 pub use id::Id;

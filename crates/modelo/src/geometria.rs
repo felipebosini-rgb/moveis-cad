@@ -110,7 +110,7 @@ fn distancia_entre_segmentos(
 ///
 /// Subtrai o primeiro ponto de todos antes de calcular: coordenadas grandes (UTM em mm) fariam
 /// cada produto perder dígitos e a soma, que se cancela quase toda, sairia com erro enorme.
-pub(crate) fn area_com_sinal(pontos: &[PontoPlanta]) -> f64 {
+pub fn area_com_sinal(pontos: &[PontoPlanta]) -> f64 {
     let n = pontos.len();
     let Some(&o) = pontos.first() else {
         return 0.0;

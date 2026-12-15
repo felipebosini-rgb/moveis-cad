@@ -410,31 +410,34 @@ pub(crate) fn planejar_esticar(
     Ok(plano)
 }
 
+/// Escreve um plano numa transação que já está aberta (o chamador decide o passo de desfazer).
+pub(crate) fn escrever_plano(tx: &mut Tx<'_>, plano: &Plano) -> Result<(), modelo::Erro> {
+    for (id, (ini, fim)) in &plano.paredes {
+        tx.alterar(*id, |w: &mut Parede| {
+            w.inicio = *ini;
+            w.fim = *fim;
+        })?;
+    }
+    for (id, pos) in &plano.aberturas {
+        tx.alterar(*id, |a: &mut Abertura| a.posicao = *pos)?;
+    }
+    for (id, pos) in &plano.pontos {
+        tx.alterar(*id, |p: &mut Ponto| {
+            if let ApoioDoPonto::Parede { posicao, .. } = &mut p.apoio {
+                *posicao = *pos;
+            }
+        })?;
+    }
+    Ok(())
+}
+
 /// Aplica um plano numa transação (um passo de desfazer). Devolve quantos objetos mudaram.
 pub(crate) fn aplicar_plano(
     mundo: &mut Mundo<'_>,
     plano: &Plano,
     nome: &str,
 ) -> Result<usize, String> {
-    mundo.transacao(nome, |tx| {
-        for (id, (ini, fim)) in &plano.paredes {
-            tx.alterar(*id, |w: &mut Parede| {
-                w.inicio = *ini;
-                w.fim = *fim;
-            })?;
-        }
-        for (id, pos) in &plano.aberturas {
-            tx.alterar(*id, |a: &mut Abertura| a.posicao = *pos)?;
-        }
-        for (id, pos) in &plano.pontos {
-            tx.alterar(*id, |p: &mut Ponto| {
-                if let ApoioDoPonto::Parede { posicao, .. } = &mut p.apoio {
-                    *posicao = *pos;
-                }
-            })?;
-        }
-        Ok(())
-    })?;
+    mundo.transacao(nome, |tx| escrever_plano(tx, plano))?;
     Ok(plano.paredes.len() + plano.aberturas.len() + plano.pontos.len())
 }
 

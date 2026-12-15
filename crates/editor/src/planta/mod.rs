@@ -59,7 +59,7 @@ mod alcas;
 mod comandos;
 pub(crate) mod construcao;
 mod entrada;
-mod objeto_do_modelo;
+pub(crate) mod objeto_do_modelo;
 mod selecionar;
 
 use cad2d::comandos::MemoriaDosComandos;

@@ -6,11 +6,23 @@
 //! objeto selecionado (apagar, mover, esticar) vem em seguida.
 
 use modelo::{
-    Abertura, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Fase, Id, LadoReferencia,
-    Parede, SentidoAbertura,
+    Abertura, ApoioDoPonto, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Fase, Id,
+    LadoReferencia, Parede, Ponto, SentidoAbertura,
 };
 
 use super::Sessao;
+use crate::planta::objeto_do_modelo::{escrever_plano, planejar_mover};
+use crate::selecao::Item;
+
+/// O centro, em mm (no eixo da parede), do corpo de uma parede de espessura `e` com o lado de
+/// referência `lado`: o eixo é a face esquerda (Esquerdo), o meio (Centro) ou a face direita.
+fn centro_do_corpo(lado: LadoReferencia, e: f64) -> f64 {
+    match lado {
+        LadoReferencia::Esquerdo => -e / 2.0,
+        LadoReferencia::Centro => 0.0,
+        LadoReferencia::Direito => e / 2.0,
+    }
+}
 
 /// Os campos de uma parede que o painel de propriedades edita.
 #[derive(Clone, Debug, PartialEq)]
@@ -164,9 +176,73 @@ impl Sessao {
         } else {
             Vec::new()
         };
+        // R7: trocar o lado de referência não move a parede física. O eixo anda pela diferença de
+        // centro do corpo (as ligadas acompanham, como num mover), e as tomadas e as portas que
+        // apontavam para a referência passam a apontar para a mesma face física.
+        let lado_mudou = valores.lado_referencia != atual.lado_referencia;
+        let andar = if lado_mudou {
+            centro_do_corpo(atual.lado_referencia, atual.espessura)
+                - centro_do_corpo(valores.lado_referencia, valores.espessura)
+        } else {
+            0.0
+        };
+        let plano = if andar.abs() > 1e-9 {
+            let (ini, fim) = (atual.inicio, atual.fim);
+            let c = (fim.x - ini.x).hypot(fim.y - ini.y);
+            let n = ((ini.y - fim.y) / c, (fim.x - ini.x) / c);
+            let d = (andar * n.0, andar * n.1);
+            Some(planejar_mover(&self.projeto, &[Item::Parede(parede)], d)?)
+        } else {
+            None
+        };
+        let referencia_antes = atual.lado_referencia != LadoReferencia::Direito;
+        let referencia_depois = valores.lado_referencia != LadoReferencia::Direito;
+        let inverter = lado_mudou && referencia_antes != referencia_depois;
+        let pontos: Vec<Id<Ponto>> = if inverter {
+            self.projeto
+                .pontos()
+                .iter()
+                .filter(|(_, p)| {
+                    matches!(p.apoio, ApoioDoPonto::Parede { parede: q, .. } if q == parede)
+                })
+                .map(|(id, _)| id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let portas: Vec<Id<Abertura>> = if inverter {
+            self.projeto
+                .aberturas()
+                .iter()
+                .filter(|(_, a)| a.parede == parede && a.sentido.is_some())
+                .map(|(id, _)| id)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let ((), registro) = self
             .projeto
             .transacao("Editar parede", |tx| {
+                if let Some(plano) = &plano {
+                    escrever_plano(tx, plano)?;
+                }
+                for id in &pontos {
+                    tx.alterar(*id, |p: &mut Ponto| {
+                        if let ApoioDoPonto::Parede {
+                            lado_referencia, ..
+                        } = &mut p.apoio
+                        {
+                            *lado_referencia = !*lado_referencia;
+                        }
+                    })?;
+                }
+                for id in &portas {
+                    tx.alterar(*id, |a: &mut Abertura| {
+                        if let Some(s) = a.sentido.as_mut() {
+                            s.abre_para_referencia = !s.abre_para_referencia;
+                        }
+                    })?;
+                }
                 tx.alterar(parede, |w| {
                     w.espessura = valores.espessura;
                     w.altura = valores.altura;

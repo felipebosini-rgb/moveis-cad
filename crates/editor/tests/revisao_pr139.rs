@@ -1,14 +1,15 @@
 //! Correções da revisão do PR 139 (editar parede e abertura na planta): R1 a R13. Cada teste
 //! observa o comportamento pela API pública da sessão (a mesma que a planta e o 3D usam).
 
-use cad2d::vistas::Escopo;
+use cad2d::exibicao::{Exibicao, OpcoesExibicao};
+use cad2d::vistas::{Escopo, ParametrosVista, gerar_planta};
 use editor::mouse::Modificadores;
 use editor::planta::{QueMostrar, TeclaDeComando};
 use editor::selecao::Item;
 use editor::{CamposADefinir, Sessao};
 use modelo::{
-    Abertura, Ambiente, Fase, Id, LadoReferencia, Nivel, Parede, Ponto2D, PontoPlanta, Projeto,
-    SentidoAbertura, TipoAbertura,
+    Abertura, Ambiente, Fase, Id, LadoReferencia, Nivel, Parede, Ponto, Ponto2D, PontoPlanta,
+    Projeto, SentidoAbertura, TipoAbertura,
 };
 
 fn pt(x: f64, y: f64) -> PontoPlanta {
@@ -52,6 +53,7 @@ fn janela(p: Id<Parede>, posicao: f64) -> Abertura {
 
 struct Sala {
     s: Sessao,
+    nivel: Id<Nivel>,
     baixo: Id<Parede>,
     direita: Id<Parede>,
     esquerda: Id<Parede>,
@@ -92,6 +94,7 @@ fn sala_com(extra: impl FnOnce(&mut modelo::Tx<'_>, Id<Ambiente>, Id<Parede>, Id
     s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel)))));
     Sala {
         s,
+        nivel,
         baixo,
         direita,
         esquerda,
@@ -509,4 +512,136 @@ fn r6_painel_recusa_abertura_acima_do_topo_e_parede_baixa_demais() {
         .expect_err("a parede baixa demais devia ser recusada");
     assert!(erro.contains("mais baixa que uma abertura"), "{erro}");
     assert_eq!(s.projeto().paredes().obter(baixo).unwrap().altura, 2700.0);
+}
+
+// ---------------------------------------------------------------- R7: lado de referência
+
+/// Os cantos e o lado de referência de uma parede: o corpo, em y (a parede da sala é horizontal),
+/// vai de `axis + f[0]` a `axis + f[1]`, com `f` conforme o lado (Esquerdo: [-e, 0]; Direito: [0, e]).
+fn corpo_em_y(s: &Sessao, id: Id<Parede>) -> (f64, f64) {
+    let w = s.projeto().paredes().obter(id).expect("parede");
+    let e = w.espessura;
+    let f = match w.lado_referencia {
+        LadoReferencia::Esquerdo => [-e, 0.0],
+        LadoReferencia::Centro => [-e / 2.0, e / 2.0],
+        LadoReferencia::Direito => [0.0, e],
+    };
+    (w.inicio.y + f[0], w.inicio.y + f[1])
+}
+
+/// O centro, em y, do símbolo de um ponto na planta gerada (a média das caixas das primitivas dele).
+fn y_do_simbolo(s: &Sessao, nivel: Id<Nivel>, ponto: Id<Ponto>) -> f64 {
+    let v = gerar_planta(
+        s.projeto(),
+        Escopo::Nivel(Some(nivel)),
+        &ParametrosVista::default(),
+    );
+    let ex = Exibicao::montar(&v.documento, &OpcoesExibicao::default());
+    let mut ys = Vec::new();
+    for p in &ex.primitivas {
+        let Some(o) = p.origem else { continue };
+        if v.origens.get(&o) != Some(&ponto.uuid()) {
+            continue;
+        }
+        if let Some((a, b)) = cad2d::selecao::caixa_da_primitiva(p) {
+            ys.push((a.y + b.y) / 2.0);
+        }
+    }
+    assert!(!ys.is_empty(), "o símbolo do ponto devia estar na planta");
+    ys.iter().sum::<f64>() / ys.len() as f64
+}
+
+/// R7: trocar o lado de referência Esquerdo -> Direito mantém a parede física no lugar: o corpo
+/// continua de y -150 a 0, a tomada continua na mesma face (o símbolo no mesmo y) e a porta continua
+/// abrindo para o mesmo lado da obra (o sentido que aponta para a referência é invertido, porque a
+/// referência mudou de face).
+#[test]
+fn r7_trocar_lado_de_referencia_mantem_parede_tomada_e_porta_no_lugar() {
+    let mut ponto = None;
+    let mut porta = None;
+    let mut sala = sala_com(|tx, amb, baixo, _| {
+        let _ = amb;
+        tx.alterar(baixo, |w| w.lado_referencia = LadoReferencia::Esquerdo)
+            .unwrap();
+        ponto = Some(tx.inserir(modelo::Ponto {
+            tipo: modelo::TipoDePonto::TomadaBaixa,
+            apoio: modelo::ApoioDoPonto::Parede {
+                parede: baixo,
+                posicao: 4000.0,
+                lado_referencia: true,
+            },
+            altura: Some(300.0),
+            circuito: None,
+            observacao: String::new(),
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        }));
+        porta = Some(tx.inserir(Abertura {
+            parede: baixo,
+            tipo: TipoAbertura::Porta,
+            posicao: 500.0,
+            largura: 900.0,
+            altura: 2100.0,
+            peitoril: 0.0,
+            sentido: Some(SentidoAbertura {
+                dobradica: modelo::LadoPorta::Esquerda,
+                abre_para_referencia: true,
+            }),
+            detalhe: None,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        }));
+    });
+    let (ponto, porta) = (ponto.expect("ponto"), porta.expect("porta"));
+    let (nivel, baixo) = (sala.nivel, sala.baixo);
+    let s = &mut sala.s;
+    let y_antes = y_do_simbolo(s, nivel, ponto);
+    assert_eq!(corpo_em_y(s, baixo), (-150.0, 0.0));
+
+    let mut w = s.propriedades_da_parede(baixo).unwrap();
+    w.lado_referencia = LadoReferencia::Direito;
+    s.editar_parede(baixo, w).unwrap();
+
+    assert_eq!(
+        corpo_em_y(s, baixo),
+        (-150.0, 0.0),
+        "o corpo da parede não anda"
+    );
+    let y_depois = y_do_simbolo(s, nivel, ponto);
+    assert!(
+        (y_antes - y_depois).abs() < 1e-6,
+        "a tomada passou de face: y {y_antes:.1} -> {y_depois:.1}"
+    );
+    let apoio = s.projeto().pontos().obter(ponto).unwrap().apoio.clone();
+    assert!(
+        matches!(
+            apoio,
+            modelo::ApoioDoPonto::Parede {
+                lado_referencia: false,
+                ..
+            }
+        ),
+        "o lado da tomada é invertido com a referência: {apoio:?}"
+    );
+    let sentido = s
+        .projeto()
+        .aberturas()
+        .obter(porta)
+        .unwrap()
+        .sentido
+        .unwrap();
+    assert!(
+        !sentido.abre_para_referencia,
+        "a porta continua abrindo para o mesmo lado da obra"
+    );
+    // Desfazer devolve a parede, a tomada e a porta.
+    s.desfazer();
+    assert_eq!(corpo_em_y(s, baixo), (-150.0, 0.0));
+    assert!(matches!(
+        s.projeto().pontos().obter(ponto).unwrap().apoio,
+        modelo::ApoioDoPonto::Parede {
+            lado_referencia: true,
+            ..
+        }
+    ));
 }

@@ -65,8 +65,10 @@ pub enum Ferramenta {
     Zoom,
 }
 
-/// Cor da caixa tracejada de um bloco isolado selecionado (ver `Sessao::anotacoes`).
-pub const COR_CAIXA_QUARENTENA_SELECIONADA: [u8; 4] = [255, 255, 255, 255];
+/// Cor da caixa tracejada de um bloco isolado selecionado (ver `Sessao::anotacoes`): a cor de seleção
+/// do resto do app (planta e prancha), que tem contraste sobre o fundo creme da vista (ver o teste),
+/// e não é a laranja da caixa de quarentena.
+pub const COR_CAIXA_QUARENTENA_SELECIONADA: [u8; 4] = crate::planta::desenho2d::AZUL_DA_SELECAO;
 
 impl Ferramenta {
     /// Se é uma das ferramentas de câmera (o botão esquerdo move a vista, não seleciona).
@@ -3315,5 +3317,41 @@ mod testes_da_largura_da_fita {
         s.guias.push(medicao([0.0, 0.0, 0.0], [900.0, 0.0, 0.0]));
         s.guias.push(medicao([0.0, 0.0, 0.0], [0.0, 0.0, 800.0]));
         assert_eq!(s.largura_da_fita(), None);
+    }
+}
+
+#[cfg(test)]
+mod testes_da_caixa_selecionada {
+    use super::*;
+
+    /// Luminância relativa de um sRGB de 8 bits (WCAG).
+    fn luminancia(c: [u8; 4]) -> f64 {
+        let lin = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+    }
+
+    fn contraste(a: [u8; 4], b: [u8; 4]) -> f64 {
+        let (la, lb) = (luminancia(a), luminancia(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[test]
+    fn caixa_do_bloco_selecionado_tem_contraste_sobre_o_fundo_creme() {
+        // O fundo da vista é `FUNDO_MAQUETE` (crates/app/src/main.rs). Branco sobre ele dava ~1,1:1.
+        let creme = [247, 242, 233, 255];
+        let contraste_selecionada = contraste(COR_CAIXA_QUARENTENA_SELECIONADA, creme);
+        assert!(
+            contraste_selecionada >= 3.0,
+            "contraste {contraste_selecionada:.2}:1 abaixo de 3:1 (texto/objeto não textual)"
+        );
+        // E continua distinta da laranja da caixa de quarentena não selecionada.
+        assert_ne!(COR_CAIXA_QUARENTENA_SELECIONADA, vista3d::COR_CAIXA_QUARENTENA);
     }
 }

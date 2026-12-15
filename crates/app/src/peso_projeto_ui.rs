@@ -3,8 +3,10 @@
 
 use std::rc::Rc;
 
+use editor::ErroQuarentena;
 use editor::peso::{
-    FaixaDePeso, LIMITE_INICIAL_LISTA, PesoDoBloco, PesoDoProjeto, formatar_mb, peso_do_projeto,
+    FaixaDePeso, LIMITE_INICIAL_LISTA, PedidoDeReducaoTexturas, PesoDoBloco, PesoDoProjeto,
+    VersaoReduzida, formatar_mb, peso_do_projeto,
 };
 use modelo::{Id, Recurso};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -126,25 +128,17 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_reduzir_texturas(move |indice| {
             ctx.com_estado_e_janela(|app, e| {
                 if let Some(recurso) = e.peso_projeto.recurso_no_indice(indice) {
-                    match e.projeto.sessao.reduzir_texturas_do_recurso(recurso) {
-                        Ok(res) => {
-                            let antes = formatar_mb(res.bytes_textura_antes);
-                            let depois = formatar_mb(res.bytes_textura_depois);
-                            e.peso_projeto.mensagem = format!(
-                                "Texturas reduzidas ({} {}): de {antes} MB para {depois} MB (original preservado; Ctrl+Z desfaz).",
-                                res.texturas_reduzidas,
-                                if res.texturas_reduzidas == 1 {
-                                    "imagem"
-                                } else {
-                                    "imagens"
+                    // A redução roda em segundo plano (ver `trabalho_de_bloco`); uma por vez.
+                    e.peso_projeto.mensagem =
+                        match crate::trabalho_de_bloco::recusa_de_novo_trabalho(e) {
+                            Some(recusa) => recusa.to_owned(),
+                            None => match crate::trabalho_de_bloco::comecar_reducao(e, recurso) {
+                                Ok(()) => {
+                                    "Reduzindo texturas… (pode levar alguns segundos)".to_owned()
                                 }
-                            );
-                        }
-                        Err(err) => {
-                            e.peso_projeto.mensagem =
-                                format!("Não foi possível reduzir texturas: {err}");
-                        }
-                    }
+                                Err(erro) => format!("Não foi possível reduzir texturas: {erro}"),
+                            },
+                        };
                     e.peso_projeto.ultima_chave = None;
                     crate::redesenhar(app, e);
                 }
@@ -257,4 +251,33 @@ fn espelhar_painel(ui: &PesoProjetoUi<'_>, peso: &PesoDoProjeto, estado: &mut Es
         });
     }
     ui.set_linhas(ModelRc::from(Rc::new(VecModel::from(linhas))));
+}
+
+/// O desfecho da redução de texturas em segundo plano: grava (a sessão recusa se um bloco mudou
+/// enquanto ela era calculada) e põe a mensagem no painel.
+pub fn concluir_reducao(
+    app: &Janela,
+    e: &mut Estado,
+    resultado: Result<(PedidoDeReducaoTexturas, VersaoReduzida), ErroQuarentena>,
+) {
+    e.peso_projeto.mensagem = match resultado
+        .and_then(|(pedido, versao)| e.projeto.sessao.aplicar_reducao_de_texturas(pedido, versao))
+    {
+        Ok(res) => {
+            let antes = formatar_mb(res.bytes_textura_antes);
+            let depois = formatar_mb(res.bytes_textura_depois);
+            format!(
+                "Texturas reduzidas ({} {}): de {antes} MB para {depois} MB (original preservado; Ctrl+Z desfaz).",
+                res.texturas_reduzidas,
+                if res.texturas_reduzidas == 1 {
+                    "imagem"
+                } else {
+                    "imagens"
+                }
+            )
+        }
+        Err(err) => format!("Não foi possível reduzir texturas: {err}"),
+    };
+    e.peso_projeto.ultima_chave = None;
+    crate::redesenhar(app, e);
 }

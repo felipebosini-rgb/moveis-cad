@@ -4,8 +4,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use editor::ErroQuarentena;
 use editor::simplificacao_bloco::{
-    NivelDeReducao, PreviaDeSimplificacao, TarefaDeSimplificacao, montar_cena_vista_de_previa,
+    NivelDeReducao, PedidoDeSimplificacao, PreviaDeSimplificacao, TarefaDeSimplificacao,
+    VersaoSimplificada, montar_cena_vista_de_previa,
 };
 use importador::Acompanhamento;
 use importador::cena::Cena;
@@ -312,36 +314,59 @@ pub fn ligar(ctx: &Ctx) {
                 };
                 let Some(recurso) = e.simplificacao.recurso else {
                     e.simplificacao.aviso_erro =
-                        "Esta versão é da importação: confirme a importação para aplicar.".to_owned();
+                        "Esta versão é da importação: confirme a importação para aplicar."
+                            .to_owned();
                     espelhar(app, e);
                     return;
                 };
-                match e
-                    .projeto
-                    .sessao
-                    .aplicar_simplificacao_do_recurso(recurso, &previa)
-                {
-                    Ok(res) => {
-                        let nome = e.simplificacao.nome_bloco.clone();
-                        e.simplificacao.aberta = false;
-                        e.simplificacao.soltar_previa();
-                        e.peso_projeto.mensagem = format!(
-                            "Bloco «{nome}» simplificado: {} → {} triângulos (erro máximo: {}; original preservado; Ctrl+Z desfaz).",
-                            triangulos_em_texto(res.triangulos_antes),
-                            triangulos_em_texto(res.triangulos_depois),
-                            previa.texto_erro_mm(),
-                        );
-                        e.peso_projeto.ultima_chave = None;
-                        espelhar(app, e);
-                        crate::redesenhar(app, e);
-                    }
-                    Err(err) => {
-                        e.simplificacao.aviso_erro = err.to_string();
-                        espelhar(app, e);
-                    }
+                // A versão limpa é calculada em segundo plano (ver `trabalho_de_bloco`); ao terminar,
+                // `concluir_aplicacao` grava e fecha a prévia. Uma aplicação por vez.
+                if let Some(recusa) = crate::trabalho_de_bloco::recusa_de_novo_trabalho(e) {
+                    e.simplificacao.aviso_erro = recusa.to_owned();
+                    espelhar(app, e);
+                    return;
                 }
+                let nome = e.simplificacao.nome_bloco.clone();
+                match crate::trabalho_de_bloco::comecar_simplificacao(e, recurso, previa) {
+                    Ok(()) => e.projeto.sessao.definir_mensagem(format!(
+                        "Aplicando a simplificação de {nome}… (pode levar alguns segundos)"
+                    )),
+                    Err(erro) => e.simplificacao.aviso_erro = erro,
+                }
+                espelhar(app, e);
             });
         });
+    }
+}
+
+/// O desfecho da aplicação da simplificação em segundo plano: grava (a sessão recusa se um bloco
+/// mudou enquanto a versão limpa era calculada), fecha a prévia e põe a mensagem no painel de peso.
+pub fn concluir_aplicacao(
+    app: &Janela,
+    e: &mut Estado,
+    texto_erro: &str,
+    resultado: Result<(PedidoDeSimplificacao, VersaoSimplificada), ErroQuarentena>,
+) {
+    let aplicado = resultado
+        .and_then(|(pedido, versao)| e.projeto.sessao.aplicar_simplificacao(pedido, versao));
+    match aplicado {
+        Ok(res) => {
+            let nome = e.simplificacao.nome_bloco.clone();
+            e.simplificacao.aberta = false;
+            e.simplificacao.soltar_previa();
+            e.peso_projeto.mensagem = format!(
+                "Bloco «{nome}» simplificado: {} → {} triângulos (erro máximo: {texto_erro}; original preservado; Ctrl+Z desfaz).",
+                triangulos_em_texto(res.triangulos_antes),
+                triangulos_em_texto(res.triangulos_depois),
+            );
+            e.peso_projeto.ultima_chave = None;
+            espelhar(app, e);
+            crate::redesenhar(app, e);
+        }
+        Err(err) => {
+            e.simplificacao.aviso_erro = err.to_string();
+            espelhar(app, e);
+        }
     }
 }
 

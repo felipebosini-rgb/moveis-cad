@@ -809,17 +809,16 @@ impl Sessao {
 
     /// Aplica a correção B11 do Q2 nas texturas de um bloco importado, regrava a versão limpa em
     /// GLB pelo Q3 e troca o recurso do bloco (guardando `recurso_original` pela Decisão 1, já que
-    /// B11 altera o aspecto visual), tudo numa operação desfazível.
+    /// B11 altera o aspecto visual), tudo numa operação desfazível. É a sequência de
+    /// [`Sessao::pedido_de_reducao_de_texturas_do_bloco`], [`PedidoDeReducaoTexturas::calcular`] e
+    /// [`Sessao::aplicar_reducao_de_texturas`].
     pub fn reduzir_texturas_do_bloco(
         &mut self,
         objeto: Id<ObjetoMalha>,
     ) -> Result<ResultadoReducaoTexturas, ErroQuarentena> {
-        let atual = self
-            .projeto()
-            .obter(objeto)
-            .ok_or(ErroQuarentena::Inexistente)?;
-        let recurso = atual.recurso;
-        self.reduzir_texturas_dos_objetos(recurso, &[objeto])
+        let pedido = self.pedido_de_reducao_de_texturas_do_bloco(objeto)?;
+        let versao = pedido.calcular()?;
+        self.aplicar_reducao_de_texturas(pedido, versao)
     }
 
     /// Aplica a correção B11 em todas as cópias que compartilham `recurso`, numa única transação
@@ -828,6 +827,29 @@ impl Sessao {
         &mut self,
         recurso: Id<Recurso>,
     ) -> Result<ResultadoReducaoTexturas, ErroQuarentena> {
+        let pedido = self.pedido_de_reducao_de_texturas_do_recurso(recurso)?;
+        let versao = pedido.calcular()?;
+        self.aplicar_reducao_de_texturas(pedido, versao)
+    }
+
+    /// O pedido de reduzir as texturas de um bloco: copia o bloco e a cena dele para o cálculo.
+    pub fn pedido_de_reducao_de_texturas_do_bloco(
+        &self,
+        objeto: Id<ObjetoMalha>,
+    ) -> Result<PedidoDeReducaoTexturas, ErroQuarentena> {
+        let recurso = self
+            .projeto()
+            .obter(objeto)
+            .ok_or(ErroQuarentena::Inexistente)?
+            .recurso;
+        self.pedido_de_reducao_de_texturas(recurso, &[objeto])
+    }
+
+    /// O pedido de reduzir as texturas de todas as cópias de `recurso`.
+    pub fn pedido_de_reducao_de_texturas_do_recurso(
+        &self,
+        recurso: Id<Recurso>,
+    ) -> Result<PedidoDeReducaoTexturas, ErroQuarentena> {
         let objetos: Vec<Id<ObjetoMalha>> = self
             .projeto()
             .malhas()
@@ -835,61 +857,88 @@ impl Sessao {
             .filter(|(_, m)| m.recurso == recurso)
             .map(|(id, _)| id)
             .collect();
-        if objetos.is_empty() {
-            return Err(ErroQuarentena::Inexistente);
-        }
-        self.reduzir_texturas_dos_objetos(recurso, &objetos)
+        self.pedido_de_reducao_de_texturas(recurso, &objetos)
     }
 
-    fn reduzir_texturas_dos_objetos(
-        &mut self,
+    fn pedido_de_reducao_de_texturas(
+        &self,
         recurso_antigo: Id<Recurso>,
         objetos: &[Id<ObjetoMalha>],
-    ) -> Result<ResultadoReducaoTexturas, ErroQuarentena> {
+    ) -> Result<PedidoDeReducaoTexturas, ErroQuarentena> {
         if self.somente_leitura() {
             return Err(ErroQuarentena::SomenteLeitura);
         }
         if objetos.is_empty() {
             return Err(ErroQuarentena::Inexistente);
         }
-        let primeiro = self
-            .projeto()
-            .obter(objetos[0])
-            .ok_or(ErroQuarentena::Inexistente)?
-            .clone();
+        let mut blocos = Vec::with_capacity(objetos.len());
+        for &id in objetos {
+            let copia = self
+                .projeto()
+                .obter(id)
+                .ok_or(ErroQuarentena::Inexistente)?
+                .clone();
+            blocos.push((id, copia));
+        }
+        let primeiro = blocos
+            .first()
+            .map(|(_, copia)| copia)
+            .ok_or(ErroQuarentena::Inexistente)?;
         let cena_original = self
             .cenas_importadas()
-            .get(&ChaveCena::do_objeto(&primeiro))
+            .get(&ChaveCena::do_objeto(primeiro))
             .ok_or_else(|| {
                 ErroQuarentena::Invalido(
                     "o modelo deste bloco não está carregado na sessão".to_owned(),
                 )
             })?
             .clone();
+        Ok(PedidoDeReducaoTexturas {
+            recurso_antigo,
+            blocos,
+            cena_original,
+        })
+    }
 
-        let regras = RegrasDeInspecao::padrao();
-        let (bytes_textura_antes, _) = inspecionar_texturas_da_cena(&cena_original, &regras);
-        let (cena_corrigida, texturas_reduzidas) = aplicar_correcao_b11(&cena_original);
-        if texturas_reduzidas == 0 {
+    /// Grava no projeto as texturas reduzidas já calculadas ([`PedidoDeReducaoTexturas::calcular`]),
+    /// numa única transação desfazível. Recusa, sem gravar nada, se algum bloco do pedido mudou
+    /// desde que o pedido começou.
+    pub fn aplicar_reducao_de_texturas(
+        &mut self,
+        pedido: PedidoDeReducaoTexturas,
+        versao: VersaoReduzida,
+    ) -> Result<ResultadoReducaoTexturas, ErroQuarentena> {
+        if self.somente_leitura() {
+            return Err(ErroQuarentena::SomenteLeitura);
+        }
+        if pedido
+            .blocos
+            .iter()
+            .any(|(id, copia)| self.projeto().obter(*id) != Some(copia))
+        {
             return Err(ErroQuarentena::Invalido(
-                "Este bloco não tem texturas acima do limite para reduzir.".to_owned(),
+                "um dos blocos mudou enquanto as texturas eram reduzidas; nada foi alterado. Tente de novo.".to_owned(),
             ));
         }
-
-        // Regrava a versão limpa em GLB compacto e determinístico (Q3).
-        let glb_bytes = importador::escrita_glb::escrever_glb(&cena_corrigida)
-            .map_err(|e| ErroQuarentena::Invalido(e.to_string()))?;
-        let cena_limpa = crate::leitura_de_modelo::ler(
-            Formato::Glb,
-            &glb_bytes,
-            &SemRecursos,
-            &Opcoes::default(),
-            &importador::Acompanhamento::default(),
-        )
-        .map_err(|e| ErroQuarentena::Invalido(format!("erro ao reler GLB limpo: {e}")))?;
-        let (bytes_textura_depois, _) = inspecionar_texturas_da_cena(&cena_limpa, &regras);
-
-        let hash = hash_sha256(&glb_bytes);
+        let PedidoDeReducaoTexturas {
+            recurso_antigo,
+            blocos,
+            ..
+        } = pedido;
+        let VersaoReduzida {
+            glb_bytes,
+            cena_limpa,
+            hash,
+            nova_chave,
+            novo_laudo,
+            texturas_reduzidas,
+            bytes_textura_antes,
+            bytes_textura_depois,
+        } = versao;
+        let primeiro = blocos
+            .first()
+            .map(|(_, copia)| copia.nome.clone())
+            .ok_or(ErroQuarentena::Inexistente)?;
         let nome_base = self
             .projeto()
             .obter(recurso_antigo)
@@ -900,16 +949,8 @@ impl Sessao {
                     .map(str::to_owned)
             })
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| primeiro.nome.clone());
+            .unwrap_or_else(|| primeiro.clone());
         let nome_glb = format!("{nome_base}.glb");
-
-        // Reexamina a cena limpa para gravar o laudo atualizado.
-        let novo_laudo = inspecao::inspecionar(&cena_limpa, &regras);
-        let nova_chave = ChaveDoLaudo {
-            hash_recurso: hash.clone(),
-            mm_por_unidade: cena_limpa.mm_por_unidade,
-            versao_regras: regras.versao,
-        };
 
         // Guarda os bytes do novo recurso GLB e do novo laudo na sessão antes da transação.
         self.registrar_arquivo_de_recurso(
@@ -931,18 +972,17 @@ impl Sessao {
             .find(|(_, r)| r.hash == hash && r.extensao == "glb")
             .map(|(id, _)| id);
 
-        let titulo = if objetos.len() == 1 {
-            format!("Reduzir texturas de {}", primeiro.nome)
+        let objetos_vec: Vec<Id<ObjetoMalha>> = blocos.iter().map(|(id, _)| *id).collect();
+        let titulo = if objetos_vec.len() == 1 {
+            format!("Reduzir texturas de {primeiro}")
         } else {
             format!(
-                "Reduzir texturas de {} ({} cópias)",
-                primeiro.nome,
-                objetos.len()
+                "Reduzir texturas de {primeiro} ({} cópias)",
+                objetos_vec.len()
             )
         };
         let nome_original_tx = nome_glb;
         let hash_tx = hash;
-        let objetos_vec = objetos.to_vec();
 
         let (novo_recurso, copias_atualizadas) =
             self.passo_unico(|sessao| -> Result<(Id<Recurso>, usize), ErroQuarentena> {
@@ -979,8 +1019,7 @@ impl Sessao {
             })?;
 
         self.definir_mensagem(format!(
-            "Texturas reduzidas em {}: {} {}",
-            primeiro.nome,
+            "Texturas reduzidas em {primeiro}: {} {}",
             texturas_reduzidas,
             if texturas_reduzidas == 1 {
                 "imagem"
@@ -993,6 +1032,74 @@ impl Sessao {
             novo_recurso,
             texturas_reduzidas,
             copias_atualizadas,
+            bytes_textura_antes,
+            bytes_textura_depois,
+        })
+    }
+}
+
+/// O pedido de reduzir texturas: a cena original, o recurso e os blocos como estavam quando o
+/// pedido começou. Não guarda referência à sessão, então o cálculo pode rodar em segundo plano.
+#[derive(Debug)]
+pub struct PedidoDeReducaoTexturas {
+    recurso_antigo: Id<Recurso>,
+    blocos: Vec<(Id<ObjetoMalha>, ObjetoMalha)>,
+    cena_original: CenaImportada,
+}
+
+/// As texturas já reduzidas: a versão limpa em GLB, a cena relida, o hash, o laudo e os números.
+#[derive(Debug)]
+pub struct VersaoReduzida {
+    glb_bytes: Vec<u8>,
+    cena_limpa: CenaImportada,
+    hash: String,
+    nova_chave: ChaveDoLaudo,
+    novo_laudo: Laudo,
+    texturas_reduzidas: u64,
+    bytes_textura_antes: u64,
+    bytes_textura_depois: u64,
+}
+
+impl PedidoDeReducaoTexturas {
+    /// Calcula a redução B11 e a versão limpa em GLB (Q3), relê e mede. Não toca na sessão.
+    pub fn calcular(&self) -> Result<VersaoReduzida, ErroQuarentena> {
+        let regras = RegrasDeInspecao::padrao();
+        let (bytes_textura_antes, _) = inspecionar_texturas_da_cena(&self.cena_original, &regras);
+        let (cena_corrigida, texturas_reduzidas) = aplicar_correcao_b11(&self.cena_original);
+        if texturas_reduzidas == 0 {
+            return Err(ErroQuarentena::Invalido(
+                "Este bloco não tem texturas acima do limite para reduzir.".to_owned(),
+            ));
+        }
+
+        // Regrava a versão limpa em GLB compacto e determinístico (Q3).
+        let glb_bytes = importador::escrita_glb::escrever_glb(&cena_corrigida)
+            .map_err(|e| ErroQuarentena::Invalido(e.to_string()))?;
+        let cena_limpa = crate::leitura_de_modelo::ler(
+            Formato::Glb,
+            &glb_bytes,
+            &SemRecursos,
+            &Opcoes::default(),
+            &importador::Acompanhamento::default(),
+        )
+        .map_err(|e| ErroQuarentena::Invalido(format!("erro ao reler GLB limpo: {e}")))?;
+        let (bytes_textura_depois, _) = inspecionar_texturas_da_cena(&cena_limpa, &regras);
+
+        let hash = hash_sha256(&glb_bytes);
+        // Reexamina a cena limpa para gravar o laudo atualizado.
+        let novo_laudo = inspecao::inspecionar(&cena_limpa, &regras);
+        let nova_chave = ChaveDoLaudo {
+            hash_recurso: hash.clone(),
+            mm_por_unidade: cena_limpa.mm_por_unidade,
+            versao_regras: regras.versao,
+        };
+        Ok(VersaoReduzida {
+            glb_bytes,
+            cena_limpa,
+            hash,
+            nova_chave,
+            novo_laudo,
+            texturas_reduzidas,
             bytes_textura_antes,
             bytes_textura_depois,
         })

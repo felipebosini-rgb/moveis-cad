@@ -138,3 +138,49 @@ fn corrigir_bloco_acerta_a_unidade_do_recurso_novo() {
         "a versão limpa é GLB em metros: a unidade antiga do OBJ não pode ficar no bloco"
     );
 }
+
+/// O cálculo do Corrigir sai da sessão: a entrada e a saída podem ir para uma thread de trabalho.
+#[test]
+fn calculo_do_corrigir_pode_ir_para_outra_thread() {
+    fn enviavel<T: Send>(_: &T) {}
+    let (s, id) = sessao_com_obj(&cubo_longe_da_origem());
+    let entrada = s.preparar_correcao_bloco(id).expect("preparar");
+    enviavel(&entrada);
+    let saida = std::thread::spawn(move || entrada.calcular())
+        .join()
+        .expect("a thread do cálculo não entrou em pânico")
+        .expect("calcular");
+    assert!(matches!(saida, editor::CalculoCorrecaoBloco::Pronto(_)));
+}
+
+/// Se o bloco mudou enquanto a correção era calculada, a aplicação recusa e não grava nada: a
+/// edição da pessoa fica, e o bloco não sai da quarentena por cima dela.
+#[test]
+fn aplicar_correcao_recusa_bloco_que_mudou_durante_o_calculo() {
+    let (mut s, id) = sessao_com_obj(&cubo_longe_da_origem());
+    let entrada = s.preparar_correcao_bloco(id).expect("preparar");
+    let saida = match entrada.calcular().expect("calcular") {
+        editor::CalculoCorrecaoBloco::Pronto(saida) => *saida,
+        editor::CalculoCorrecaoBloco::Resultado(r) => panic!("havia correção a fazer: {r:?}"),
+    };
+    // A pessoa põe o bloco em quarentena enquanto o cálculo estaria rodando.
+    s.por_em_quarentena(id, vec!["B19".into()])
+        .expect("edição do usuário");
+    let recurso_antes = s.projeto().obter(id).expect("bloco").recurso;
+
+    let r = s.aplicar_correcao_bloco(saida);
+    assert!(
+        r.is_err(),
+        "a correção calculada sobre outra versão foi aplicada"
+    );
+    let obj = s.projeto().obter(id).expect("bloco");
+    assert_eq!(
+        obj.quarentena.as_ref().map(|q| q.codigos.clone()),
+        Some(vec!["B19".to_string()]),
+        "a edição feita durante o cálculo foi sobrescrita"
+    );
+    assert_eq!(
+        obj.recurso, recurso_antes,
+        "o recurso mudou apesar da recusa"
+    );
+}

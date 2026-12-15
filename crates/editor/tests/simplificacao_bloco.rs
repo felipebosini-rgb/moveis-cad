@@ -496,3 +496,46 @@ fn simplificar_recusa_bloco_com_parte_em_quarentena_sem_soltar_a_parte() {
         "a simplificação tirou a parte da quarentena"
     );
 }
+
+/// A versão limpa calculada em segundo plano não é aplicada se o bloco mudou no meio do cálculo:
+/// a edição da pessoa fica, e o recurso do bloco não é trocado por cima dela.
+#[test]
+fn aplicar_simplificacao_recusa_bloco_que_mudou_durante_o_calculo() {
+    let cena = cena_esfera_densa(0.25, 20, 40);
+    let (mut sessao, id_recurso, objetos) = sessao_com_bloco("Esfera", &cena, 1);
+    let previa = sessao
+        .iniciar_previa_simplificacao_do_recurso(
+            id_recurso,
+            NivelDeReducao::Media50,
+            Acompanhamento::default(),
+        )
+        .expect("iniciar tarefa")
+        .aguardar()
+        .expect("prévia concluída");
+    assert!(previa.pode_aplicar());
+    let pedido = sessao
+        .pedido_de_simplificacao_do_recurso(id_recurso, previa)
+        .expect("pedido");
+    let versao = pedido.calcular().expect("versão limpa");
+
+    // A pessoa põe o bloco em quarentena enquanto a versão limpa estaria sendo calculada.
+    let id = objetos[0];
+    sessao
+        .por_em_quarentena(id, vec!["B19".into()])
+        .expect("edição do usuário");
+
+    let r = sessao.aplicar_simplificacao(pedido, versao);
+    assert!(
+        r.is_err(),
+        "a simplificação calculada sobre outra versão foi aplicada"
+    );
+    let obj = sessao.projeto().obter(id).expect("bloco");
+    assert_eq!(
+        obj.recurso, id_recurso,
+        "o recurso do bloco foi trocado apesar da recusa"
+    );
+    assert!(
+        obj.quarentena.is_some(),
+        "a edição feita durante o cálculo foi sobrescrita"
+    );
+}

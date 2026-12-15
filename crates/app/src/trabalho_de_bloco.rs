@@ -1,0 +1,257 @@
+//! O trabalho pesado de um bloco fora da thread da janela: o Corrigir do painel "Blocos com
+//! problema", a aplicação da simplificação e a redução de texturas (painel de peso). A resposta a
+//! decisões B06/B17 e a troca de unidade da tela de importação usam o mesmo [`Calculo`].
+//!
+//! É o padrão da importação em segundo plano e da prévia de simplificação: uma thread com nome, um
+//! canal para o resultado, e um tique da janela que o recebe. A thread só calcula sobre cópias do
+//! bloco (sem `&mut Sessao`); a aplicação no projeto acontece no tique, numa transação, e a sessão
+//! recusa se o bloco mudou enquanto o cálculo rodava. Só um trabalho desses roda por vez.
+
+use std::io;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
+
+use editor::{
+    CalculoCorrecaoBloco, ErroQuarentena, PedidoDeReducaoTexturas, PedidoDeSimplificacao,
+    PreviaDeSimplificacao, VersaoReduzida, VersaoSimplificada,
+};
+use modelo::{Id, ObjetoMalha, Recurso};
+
+use crate::{Estado, Janela};
+
+/// De quanto em quanto tempo a janela pergunta aos cálculos se eles terminaram (dez vezes por segundo).
+pub const TIQUE: Duration = Duration::from_millis(100);
+
+/// A mensagem quando a thread de um cálculo entra em pânico: nada foi gravado.
+pub const MENSAGEM_FALHA: &str = "Falha interna ao calcular; nada foi alterado.";
+
+/// A recusa de um trabalho novo enquanto outro roda (no bloco ou na importação).
+pub const MENSAGEM_OCUPADO: &str = "Já há um trabalho em andamento; espere ele terminar.";
+
+/// A thread de um [`Calculo`] acabou sem devolver resultado (entrou em pânico).
+#[derive(Debug, PartialEq, Eq)]
+pub struct FalhaDaThread;
+
+/// Um cálculo numa thread de trabalho com nome: a thread manda o resultado por um canal e a janela
+/// o recebe no tique, sem esperar.
+pub struct Calculo<T> {
+    resposta: Receiver<T>,
+}
+
+impl<T: Send + 'static> Calculo<T> {
+    /// Começa `calcular` numa thread chamada `nome`.
+    pub fn iniciar(nome: &str, calcular: impl FnOnce() -> T + Send + 'static) -> io::Result<Self> {
+        let (enviar, resposta) = mpsc::channel();
+        std::thread::Builder::new()
+            .name(nome.to_owned())
+            .spawn(move || {
+                // Se a janela já não espera (trocou de projeto), o resultado é descartado.
+                let _ = enviar.send(calcular());
+            })?;
+        Ok(Self { resposta })
+    }
+
+    /// `Ok(None)` enquanto o cálculo segue; `Err` se a thread terminou sem resultado.
+    pub fn receber(&self) -> Result<Option<T>, FalhaDaThread> {
+        match self.resposta.try_recv() {
+            Ok(valor) => Ok(Some(valor)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(FalhaDaThread),
+        }
+    }
+}
+
+/// O trabalho de bloco em curso. Só um por vez: o painel recusa outro enquanto este roda.
+pub enum EmCurso {
+    /// O cálculo do Corrigir (ver `Sessao::preparar_correcao_bloco`).
+    Corrigir(Calculo<Result<CalculoCorrecaoBloco, ErroQuarentena>>),
+    /// A versão limpa da simplificação, com o texto do erro máximo para a mensagem.
+    Simplificar {
+        texto_erro: String,
+        calculo: Calculo<Result<(PedidoDeSimplificacao, VersaoSimplificada), ErroQuarentena>>,
+    },
+    /// A versão limpa das texturas reduzidas.
+    Reduzir(Calculo<Result<(PedidoDeReducaoTexturas, VersaoReduzida), ErroQuarentena>>),
+}
+
+/// O que um [`EmCurso`] entregou ao terminar, pronto para a aplicação no projeto.
+pub enum Desfecho {
+    Corrigir(Result<CalculoCorrecaoBloco, ErroQuarentena>),
+    Simplificar {
+        texto_erro: String,
+        resultado: Result<(PedidoDeSimplificacao, VersaoSimplificada), ErroQuarentena>,
+    },
+    Reduzir(Result<(PedidoDeReducaoTexturas, VersaoReduzida), ErroQuarentena>),
+}
+
+impl EmCurso {
+    /// O desfecho, se o cálculo já terminou; `None` enquanto segue.
+    pub fn receber(&self) -> Option<Desfecho> {
+        match self {
+            EmCurso::Corrigir(calculo) => pronto(calculo).map(Desfecho::Corrigir),
+            EmCurso::Simplificar {
+                texto_erro,
+                calculo,
+            } => pronto(calculo).map(|resultado| Desfecho::Simplificar {
+                texto_erro: texto_erro.clone(),
+                resultado,
+            }),
+            EmCurso::Reduzir(calculo) => pronto(calculo).map(Desfecho::Reduzir),
+        }
+    }
+}
+
+/// O resultado do cálculo, se ele terminou. Uma thread que caiu vira erro com a mensagem de falha.
+fn pronto<T: Send + 'static>(
+    calculo: &Calculo<Result<T, ErroQuarentena>>,
+) -> Option<Result<T, ErroQuarentena>> {
+    match calculo.receber() {
+        Ok(None) => None,
+        Ok(Some(resultado)) => Some(resultado),
+        Err(FalhaDaThread) => Some(Err(ErroQuarentena::Invalido(MENSAGEM_FALHA.to_owned()))),
+    }
+}
+
+/// A recusa de um trabalho novo: a mensagem da barra enquanto outro bloco ou a importação roda.
+pub fn recusa_de_novo_trabalho(e: &Estado) -> Option<&'static str> {
+    let ocupado = e.trabalho_de_bloco.is_some()
+        || e.importacao.as_ref().is_some_and(|tela| tela.trabalhando());
+    ocupado.then_some(MENSAGEM_OCUPADO)
+}
+
+/// Começa em segundo plano o Corrigir do bloco `objeto` (botão Corrigir do painel).
+pub fn comecar_correcao(e: &mut Estado, objeto: Id<ObjetoMalha>) -> Result<(), String> {
+    let entrada = e
+        .projeto
+        .sessao
+        .preparar_correcao_bloco(objeto)
+        .map_err(|erro| erro.to_string())?;
+    let calculo = Calculo::iniciar("corrigir-bloco", move || entrada.calcular())
+        .map_err(|erro| erro.to_string())?;
+    e.trabalho_de_bloco = Some(EmCurso::Corrigir(calculo));
+    Ok(())
+}
+
+/// Começa em segundo plano a aplicação da simplificação `previa` às cópias do `recurso`. A recusa
+/// de quem pede (somente leitura, quarentena, pouco alívio) sai na hora, antes da thread.
+pub fn comecar_simplificacao(
+    e: &mut Estado,
+    recurso: Id<Recurso>,
+    previa: PreviaDeSimplificacao,
+) -> Result<(), String> {
+    let texto_erro = previa.texto_erro_mm();
+    let pedido = e
+        .projeto
+        .sessao
+        .pedido_de_simplificacao_do_recurso(recurso, previa)
+        .map_err(|erro| erro.to_string())?;
+    let calculo = Calculo::iniciar("aplicar-simplificacao", move || {
+        let versao = pedido.calcular()?;
+        Ok((pedido, versao))
+    })
+    .map_err(|erro| erro.to_string())?;
+    e.trabalho_de_bloco = Some(EmCurso::Simplificar {
+        texto_erro,
+        calculo,
+    });
+    Ok(())
+}
+
+/// Começa em segundo plano a redução de texturas das cópias do `recurso`.
+pub fn comecar_reducao(e: &mut Estado, recurso: Id<Recurso>) -> Result<(), String> {
+    let pedido = e
+        .projeto
+        .sessao
+        .pedido_de_reducao_de_texturas_do_recurso(recurso)
+        .map_err(|erro| erro.to_string())?;
+    let calculo = Calculo::iniciar("reduzir-texturas", move || {
+        let versao = pedido.calcular()?;
+        Ok((pedido, versao))
+    })
+    .map_err(|erro| erro.to_string())?;
+    e.trabalho_de_bloco = Some(EmCurso::Reduzir(calculo));
+    Ok(())
+}
+
+/// Solta o trabalho de bloco em curso (o projeto está sendo trocado): o resultado é descartado.
+pub fn abandonar(e: &mut Estado) {
+    e.trabalho_de_bloco = None;
+}
+
+/// O tique da janela: quando um trabalho de bloco termina, aplica o resultado no projeto e põe o
+/// aviso no painel dele; quando a resposta da importação termina, põe a importação nova no lugar.
+pub fn tique(app: &Janela, e: &mut Estado) {
+    if let Some(desfecho) = e.trabalho_de_bloco.as_ref().and_then(EmCurso::receber) {
+        e.trabalho_de_bloco = None;
+        match desfecho {
+            Desfecho::Corrigir(resultado) => {
+                crate::quarentena_ui::concluir_correcao(app, e, resultado);
+            }
+            Desfecho::Simplificar {
+                texto_erro,
+                resultado,
+            } => crate::simplificacao_ui::concluir_aplicacao(app, e, &texto_erro, resultado),
+            Desfecho::Reduzir(resultado) => {
+                crate::peso_projeto_ui::concluir_reducao(app, e, resultado);
+            }
+        }
+    }
+    if let Some(resultado) = e
+        .importacao
+        .as_mut()
+        .and_then(|tela| tela.receber_trabalho())
+    {
+        let erro = resultado.err().unwrap_or_default();
+        crate::espelhar_importacao(app, e, &erro);
+        crate::redesenhar(app, e);
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use std::time::Instant;
+
+    use super::*;
+
+    /// Espera o resultado do cálculo (no máximo 10 s).
+    fn esperar<T: Send + 'static>(calculo: &Calculo<T>) -> Result<T, FalhaDaThread> {
+        let limite = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(valor) = calculo.receber()? {
+                return Ok(valor);
+            }
+            assert!(Instant::now() < limite, "o cálculo não terminou em 10 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn o_calculo_entrega_o_resultado_pelo_canal() {
+        let calculo = Calculo::iniciar("teste-calculo", || 21 * 2).expect("thread");
+        assert_eq!(esperar(&calculo), Ok(42));
+    }
+
+    #[test]
+    fn a_thread_que_entra_em_panico_da_falha_e_nao_trava() {
+        let calculo: Calculo<u32> =
+            Calculo::iniciar("teste-panico", || panic!("erro de teste")).expect("thread");
+        assert_eq!(esperar(&calculo), Err(FalhaDaThread));
+    }
+
+    #[test]
+    fn falha_da_thread_vira_erro_de_quarentena_com_a_mensagem_de_falha() {
+        let calculo: Calculo<Result<u32, ErroQuarentena>> =
+            Calculo::iniciar("teste-panico-quarentena", || panic!("erro de teste"))
+                .expect("thread");
+        let resultado = loop {
+            if let Some(r) = pronto(&calculo) {
+                break r;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(matches!(
+            resultado,
+            Err(ErroQuarentena::Invalido(ref m)) if m == MENSAGEM_FALHA
+        ));
+    }
+}

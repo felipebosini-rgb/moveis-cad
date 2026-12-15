@@ -15,6 +15,8 @@ use editor::{ComoEntra, ErroImportar, Importacao, ResultadoDaImportacao, Sessao}
 use modelo::{ParteDaMalha, Projecao, Veio};
 use vista3d::{CameraVista, CenaVista, Linha3d};
 
+use crate::trabalho_de_bloco::{Calculo, MENSAGEM_FALHA};
+
 /// O que o detalhe diz de uma peça que não cabe na chapa inteira provisória (2750 × 1850 mm).
 const AVISO_MAIOR_QUE_A_CHAPA: &str = "Maior que a chapa provisória (2750 × 1850 mm): a verificação vai acusar. Pode marcar assim mesmo.";
 
@@ -190,6 +192,38 @@ fn formatar_cm_botao(cm: f64) -> String {
         format!("{:.1} cm", cm).replace('.', ",")
     }
 }
+/// Uma resposta a decisão (com `aplicar`) ou uma troca de unidade, como a tela pediu.
+#[derive(Clone, Copy, Debug)]
+enum PedidoDeTrabalho {
+    Decisao { indice: usize },
+    Unidade { mm: f64 },
+}
+
+/// A seleção de quando a troca de unidade começou: a peça e a identidade dela, que a troca não muda.
+#[derive(Clone, Debug, Default)]
+struct ContextoDaUnidade {
+    parte: Option<ParteDaMalha>,
+    identidade: Option<editor::IdentidadeDaParte>,
+}
+
+/// O trabalho em segundo plano da tela: o pedido, a seleção de antes e o cálculo que devolve a
+/// importação nova (ou a mensagem de recusa).
+struct Trabalho {
+    pedido: PedidoDeTrabalho,
+    contexto: ContextoDaUnidade,
+    calculo: Calculo<(Importacao, Result<(), String>)>,
+}
+
+/// A recusa de um pedido enquanto a importação está sendo recalculada em segundo plano.
+const MENSAGEM_TRABALHANDO: &str = "A importação está sendo recalculada; espere ela terminar.";
+
+/// A unidade em milímetros da posição `indice` de [`UNIDADES`].
+fn mm_da_unidade(indice: usize) -> Result<f64, ErroImportar> {
+    UNIDADES
+        .get(indice)
+        .map(|(_, mm)| *mm)
+        .ok_or(ErroImportar::UnidadeInvalida)
+}
 
 /// A importação aberta e o estado da tela dela.
 pub struct TelaDeImportacao {
@@ -218,6 +252,9 @@ pub struct TelaDeImportacao {
     /// O bloco que a confirmação troca ("Trocar por outro arquivo"), levado pela leitura do arquivo.
     /// `None` = a confirmação põe um bloco novo.
     troca: Option<modelo::Id<modelo::ObjetoMalha>>,
+    /// A resposta a uma decisão ou a troca de unidade calculando em segundo plano (ver
+    /// [`TelaDeImportacao::iniciar_decisao`]). Enquanto há um, a tela não aceita outra mudança.
+    trabalho: Option<Trabalho>,
 }
 
 impl TelaDeImportacao {
@@ -251,6 +288,7 @@ impl TelaDeImportacao {
             arrasto: None,
             pedidos_de_rolagem: 0,
             troca: None,
+            trabalho: None,
         };
         tela.refazer_previa();
         // Começa na primeira linha que é uma peça, para o detalhe não nascer vazio.
@@ -623,11 +661,19 @@ impl TelaDeImportacao {
     }
 
     /// Troca a unidade (OBJ e 3DS): relê o arquivo e refaz a prévia, mantendo a seleção na
-    /// mesma peça. `indice` é a posição em [`UNIDADES`].
+    /// mesma peça. `indice` é a posição em [`UNIDADES`]. Calcula na hora; a versão que não trava a
+    /// janela é [`TelaDeImportacao::iniciar_unidade`].
+    #[cfg(test)]
     pub fn definir_unidade(&mut self, indice: usize) -> Result<(), ErroImportar> {
-        let Some((_, mm)) = UNIDADES.get(indice) else {
-            return Err(ErroImportar::UnidadeInvalida);
-        };
+        let mm = mm_da_unidade(indice)?;
+        let contexto = self.contexto_da_unidade();
+        self.importacao.definir_unidade(mm)?;
+        self.depois_da_unidade(contexto);
+        Ok(())
+    }
+
+    /// A seleção como está agora: a peça e a identidade dela (que sobrevive à troca de unidade).
+    fn contexto_da_unidade(&self) -> ContextoDaUnidade {
         // O índice de um corpo muda com a unidade: a seleção acompanha o corpo pela identidade
         // dele (o menor triângulo), e não pela posição.
         let parte = self
@@ -637,11 +683,16 @@ impl TelaDeImportacao {
         let identidade = parte
             .filter(|p| p.corpo.is_some())
             .and_then(|p| self.importacao.identidade_da_parte(p));
-        self.importacao.definir_unidade(*mm)?;
+        ContextoDaUnidade { parte, identidade }
+    }
+
+    /// Depois da troca de unidade (já feita na importação): refaz a prévia e põe a seleção de volta
+    /// na mesma peça.
+    fn depois_da_unidade(&mut self, contexto: ContextoDaUnidade) {
         self.refazer_previa();
-        let parte = match identidade {
-            Some(id) => self.importacao.parte_da_identidade(id).or(parte),
-            None => parte,
+        let parte = match contexto.identidade {
+            Some(id) => self.importacao.parte_da_identidade(id).or(contexto.parte),
+            None => contexto.parte,
         };
         self.selecionada = parte
             .and_then(|p| self.linhas.iter().position(|l| l.parte == p))
@@ -657,7 +708,6 @@ impl TelaDeImportacao {
         self.refazer_anotacoes();
         // O tamanho mudou: o enquadramento vale de novo.
         self.zoom = 1.0;
-        Ok(())
     }
 
     /// Monta o estado completo da faixa e lista "Saúde do bloco" para a interface,
@@ -803,7 +853,8 @@ impl TelaDeImportacao {
     }
 
     /// Responde a uma decisão obrigatória (`B06`, `B17` ou `B12`) e atualiza a prévia quando
-    /// a resposta altera a geometria ou a unidade.
+    /// a resposta altera a geometria ou a unidade. Calcula na hora: a versão que não trava a janela
+    /// é [`TelaDeImportacao::iniciar_decisao`].
     pub fn responder_decisao(
         &mut self,
         indice_decisao: usize,
@@ -811,17 +862,104 @@ impl TelaDeImportacao {
     ) -> Result<(), ErroImportar> {
         self.importacao.responder_decisao(indice_decisao, aplicar)?;
         if aplicar {
-            self.refazer_previa();
-            self.selecionada = self
-                .linhas
-                .iter()
-                .position(|l| l.sugestao.is_some())
-                .or_else(|| self.linhas.iter().position(|l| l.tem_malha));
-            self.recalcular_destacados();
-            self.refazer_anotacoes();
-            self.zoom = 1.0;
+            self.depois_da_decisao();
         }
         Ok(())
+    }
+
+    fn depois_da_decisao(&mut self) {
+        self.refazer_previa();
+        self.selecionada = self
+            .linhas
+            .iter()
+            .position(|l| l.sugestao.is_some())
+            .or_else(|| self.linhas.iter().position(|l| l.tem_malha));
+        self.recalcular_destacados();
+        self.refazer_anotacoes();
+        self.zoom = 1.0;
+    }
+
+    /// Começa em segundo plano a resposta a uma decisão. Sem `aplicar` ("Manter assim") não há
+    /// trabalho pesado e a resposta sai na hora.
+    pub fn iniciar_decisao(&mut self, indice_decisao: usize, aplicar: bool) -> Result<(), String> {
+        if !aplicar {
+            return self
+                .responder_decisao(indice_decisao, false)
+                .map_err(|erro| erro.to_string());
+        }
+        self.iniciar_trabalho(
+            PedidoDeTrabalho::Decisao {
+                indice: indice_decisao,
+            },
+            ContextoDaUnidade::default(),
+        )
+    }
+
+    /// Começa em segundo plano a troca de unidade (ver [`TelaDeImportacao::definir_unidade`]).
+    pub fn iniciar_unidade(&mut self, indice: usize) -> Result<(), String> {
+        let mm = mm_da_unidade(indice).map_err(|erro| erro.to_string())?;
+        let contexto = self.contexto_da_unidade();
+        self.iniciar_trabalho(PedidoDeTrabalho::Unidade { mm }, contexto)
+    }
+
+    /// Há uma resposta ou troca de unidade calculando em segundo plano: a tela não aceita outra
+    /// mudança na importação nem a confirmação até ela terminar.
+    pub fn trabalhando(&self) -> bool {
+        self.trabalho.is_some()
+    }
+
+    fn iniciar_trabalho(
+        &mut self,
+        pedido: PedidoDeTrabalho,
+        contexto: ContextoDaUnidade,
+    ) -> Result<(), String> {
+        if self.trabalho.is_some() {
+            return Err(MENSAGEM_TRABALHANDO.to_owned());
+        }
+        // A thread calcula numa cópia: a tela segue com a importação antiga até o resultado chegar.
+        let copia = self.importacao.clone();
+        let calculo = Calculo::iniciar("importacao-decisao", move || {
+            let mut nova = copia;
+            let resultado = match pedido {
+                PedidoDeTrabalho::Decisao { indice } => nova.responder_decisao(indice, true),
+                PedidoDeTrabalho::Unidade { mm } => nova.definir_unidade(mm),
+            };
+            (nova, resultado.map_err(|erro| erro.to_string()))
+        })
+        .map_err(|erro| erro.to_string())?;
+        self.trabalho = Some(Trabalho {
+            pedido,
+            contexto,
+            calculo,
+        });
+        Ok(())
+    }
+
+    /// O resultado do trabalho em segundo plano, quando ele termina: põe a importação nova no lugar
+    /// e refaz a prévia e a seleção como a resposta síncrona faria. `None` enquanto calcula.
+    pub fn receber_trabalho(&mut self) -> Option<Result<(), String>> {
+        let recebido = match self.trabalho.as_ref()?.calculo.receber() {
+            Ok(None) => return None,
+            Ok(Some(par)) => Some(par),
+            // A thread entrou em pânico: a importação antiga segue, sem nada aplicado.
+            Err(_) => None,
+        };
+        let Trabalho {
+            pedido, contexto, ..
+        } = self.trabalho.take()?;
+        let Some((nova, resultado)) = recebido else {
+            return Some(Err(MENSAGEM_FALHA.to_owned()));
+        };
+        // Como na resposta síncrona, a importação fica com o que o editor deixou mesmo se falhar.
+        self.importacao = nova;
+        if let Err(erro) = resultado {
+            return Some(Err(erro));
+        }
+        match pedido {
+            PedidoDeTrabalho::Decisao { .. } => self.depois_da_decisao(),
+            PedidoDeTrabalho::Unidade { .. } => self.depois_da_unidade(contexto),
+        }
+        Some(Ok(()))
     }
 
     /// Põe o modelo no projeto como a pessoa escolheu.
@@ -1828,5 +1966,56 @@ mod testes {
                 "{desmarcar:?}"
             );
         }
+    }
+
+    /// Espera o trabalho em segundo plano da tela (no máximo 10 s).
+    fn esperar_trabalho(tela: &mut TelaDeImportacao) -> Result<(), String> {
+        let limite = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(resultado) = tela.receber_trabalho() {
+                return resultado;
+            }
+            assert!(
+                std::time::Instant::now() < limite,
+                "a troca de unidade não terminou em 10 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A troca de unidade em segundo plano chega ao mesmo resultado que a síncrona, sem travar a
+    /// tela: enquanto calcula, a importação antiga segue e outra mudança é recusada.
+    #[test]
+    fn trocar_a_unidade_em_segundo_plano_da_o_mesmo_que_a_sincrona() {
+        let (_, mut sincrona) = tela(&painel_e_vidro());
+        let (_, mut de_fundo) = tela(&painel_e_vidro());
+        let i = sincrona
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "Lateral")
+            .unwrap();
+        sincrona.marcar(i, false);
+        sincrona.selecionar(i);
+        de_fundo.marcar(i, false);
+        de_fundo.selecionar(i);
+
+        sincrona.definir_unidade(1).unwrap();
+
+        de_fundo.iniciar_unidade(1).expect("começar a troca");
+        assert!(de_fundo.trabalhando());
+        assert!(
+            de_fundo.iniciar_unidade(0).is_err(),
+            "com a troca em curso, outra troca é recusada"
+        );
+        assert_eq!(de_fundo.indice_da_unidade(), Some(0));
+        assert_eq!(esperar_trabalho(&mut de_fundo), Ok(()));
+        assert!(!de_fundo.trabalhando());
+        assert_eq!(de_fundo.indice_da_unidade(), Some(1));
+        assert_eq!(
+            de_fundo.importacao().tamanho_total_texto(),
+            sincrona.importacao().tamanho_total_texto()
+        );
+        assert_eq!(de_fundo.selecionada(), sincrona.selecionada());
+        assert_eq!(de_fundo.zoom(), 1.0);
     }
 }

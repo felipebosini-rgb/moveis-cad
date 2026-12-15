@@ -17,7 +17,8 @@ use std::thread::JoinHandle;
 use importador::{Acompanhamento, Cena};
 use inspecao::{Achado, Codigo, Correcao, Gravidade, Laudo, RegrasDeInspecao, ResumoDoLaudo};
 use modelo::{
-    ChaveDoLaudo, Id, ImpressaoDaParte, ObjetoMalha, ParteDaMalha, Quarentena, Recurso, Uuid,
+    ChaveDoLaudo, Id, ImpressaoDaParte, ObjetoMalha, ParteDaMalha, Quarentena, Recurso,
+    Transformacao, Uuid,
 };
 use vista3d::{
     CaixaDeQuarentena, ChaveCena, caixa_da_decoracao, impressao_confere, impressao_da_parte,
@@ -80,6 +81,145 @@ pub enum ResultadoCorrecaoBloco {
     },
     /// Não havia correção automática nem pendência aplicável.
     NadaParaCorrigir,
+}
+
+/// O que o cálculo do Corrigir precisa do bloco, copiado da sessão (ver
+/// [`Sessao::preparar_correcao_bloco`]). Não guarda referência à sessão: pode ir para uma thread de
+/// trabalho.
+#[derive(Debug)]
+pub struct EntradaCorrecaoBloco {
+    objeto: Id<ObjetoMalha>,
+    /// O bloco como estava ao começar. A aplicação só grava se ele ainda for este.
+    esperado: ObjetoMalha,
+    cena: importador::Cena,
+    laudo: Option<Laudo>,
+    tem_quarentena_ou_pendente: bool,
+}
+
+/// O resultado do cálculo do Corrigir: ou o desfecho que não muda o projeto, ou a correção pronta
+/// para [`Sessao::aplicar_correcao_bloco`].
+#[derive(Debug)]
+pub enum CalculoCorrecaoBloco {
+    Resultado(ResultadoCorrecaoBloco),
+    Pronto(Box<SaidaCorrecaoBloco>),
+}
+
+/// A correção já calculada: a versão limpa, o laudo e as partes recalculadas, prontos para gravar.
+#[derive(Debug)]
+pub struct SaidaCorrecaoBloco {
+    objeto: Id<ObjetoMalha>,
+    esperado: ObjetoMalha,
+    correcoes: usize,
+    muda_o_visual: bool,
+    nova_posicao: Option<Transformacao>,
+    novas_ocultas: Vec<ParteDaMalha>,
+    novas_impressoes: Vec<ImpressaoDaParte>,
+    nova_chave: ChaveDoLaudo,
+    novo_hash: String,
+    bytes_glb: Vec<u8>,
+    cena_limpa: importador::Cena,
+    laudo_limpo: Laudo,
+}
+
+impl EntradaCorrecaoBloco {
+    /// O cálculo da correção: inspeciona e corrige a cena; se sobrar bloqueante, devolve o aviso;
+    /// senão grava a versão limpa (GLB em metros), relê e reexamina. Não toca na sessão.
+    pub fn calcular(self) -> Result<CalculoCorrecaoBloco, ErroQuarentena> {
+        let EntradaCorrecaoBloco {
+            objeto,
+            esperado,
+            cena,
+            laudo,
+            tem_quarentena_ou_pendente,
+        } = self;
+        let regras = RegrasDeInspecao::padrao();
+        let laudo_atual = laudo.unwrap_or_else(|| {
+            inspecao::inspecionar_com_ocorrencias(&cena, &cena.ocorrencias, &regras)
+        });
+        let (cena_corrigida, feitas) = inspecao::corrigir(&cena, &laudo_atual, &regras);
+        let novo_laudo = inspecao::inspecionar_com_ocorrencias(
+            &cena_corrigida,
+            &cena_corrigida.ocorrencias,
+            &regras,
+        );
+        let bloqueantes: Vec<String> = novo_laudo
+            .achados
+            .iter()
+            .filter(|a| a.gravidade == Gravidade::Bloqueante)
+            .map(|a| a.codigo.rotulo().to_owned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !bloqueantes.is_empty() {
+            return Ok(CalculoCorrecaoBloco::Resultado(
+                ResultadoCorrecaoBloco::SobrouBloqueante {
+                    mensagem: format!(
+                        "Não foi possível corrigir {} automaticamente: ainda restam problemas bloqueantes ({}).",
+                        esperado.nome,
+                        bloqueantes.join(", ")
+                    ),
+                    codigos: bloqueantes,
+                },
+            ));
+        }
+        if feitas.is_empty() && !tem_quarentena_ou_pendente {
+            return Ok(CalculoCorrecaoBloco::Resultado(
+                ResultadoCorrecaoBloco::NadaParaCorrigir,
+            ));
+        }
+
+        let muda_o_visual = feitas.iter().any(|c| c.muda_o_visual);
+        let deslocamento_b07_mm = crate::faxina::extrair_deslocamento_b07(&feitas);
+        // Mesmo caminho da Faxina (Q8b): normaliza o eixo, grava a versão limpa GLB (em metros) e
+        // relê. A unidade e a cena guardadas são as do GLB, não as do OBJ.
+        let glb_pronto = crate::faxina::normalizar_eixo_para_glb(&cena_corrigida);
+        let bytes_glb = importador::escrita_glb::escrever_glb(&glb_pronto)
+            .map_err(|e| ErroQuarentena::Invalido(format!("falha ao gravar versão limpa: {e}")))?;
+        let cena_limpa = crate::leitura_de_modelo::ler(
+            importador::Formato::Glb,
+            &bytes_glb,
+            &importador::recursos::SemRecursos,
+            &importador::Opcoes::default(),
+            &Acompanhamento::default(),
+        )
+        .map_err(|e| ErroQuarentena::Invalido(format!("falha ao reler versão limpa: {e}")))?;
+        let novo_hash = hash_sha256(&bytes_glb);
+        // B07 recentrou a malha: a posição do objeto compensa, para o bloco não sair do lugar.
+        let nova_posicao = deslocamento_b07_mm.map(|centro_mm| {
+            crate::faxina::compensar_deslocamento_b07(&esperado.posicao, &cena, centro_mm)
+        });
+        // Partes ocultas são recalculadas contra a versão limpa (o B13/B15 pode compactar os nós).
+        let (novas_ocultas, novas_impressoes, _nao_conferiram) =
+            crate::faxina::recalcular_partes_ocultas(
+                objeto,
+                &esperado.nome,
+                &cena,
+                &cena_limpa,
+                &esperado.partes_ocultas,
+                &esperado.impressoes_das_partes,
+            );
+        let nova_chave = ChaveDoLaudo {
+            hash_recurso: novo_hash.clone(),
+            mm_por_unidade: cena_limpa.mm_por_unidade,
+            versao_regras: regras.versao,
+        };
+        let laudo_limpo =
+            inspecao::inspecionar_com_ocorrencias(&cena_limpa, &cena_limpa.ocorrencias, &regras);
+        Ok(CalculoCorrecaoBloco::Pronto(Box::new(SaidaCorrecaoBloco {
+            objeto,
+            esperado,
+            correcoes: feitas.len(),
+            muda_o_visual,
+            nova_posicao,
+            novas_ocultas,
+            novas_impressoes,
+            nova_chave,
+            novo_hash,
+            bytes_glb,
+            cena_limpa,
+            laudo_limpo,
+        })))
+    }
 }
 
 /// Luminária criada pelo programa (por exemplo via "Pôr luminária aqui" de um bloco com B14).
@@ -879,7 +1019,9 @@ impl Sessao {
         itens
     }
 
-    /// Aplica as correções automáticas do laudo ao bloco (botão **Corrigir** do painel).
+    /// Aplica as correções automáticas do laudo ao bloco (botão **Corrigir** do painel). É a
+    /// sequência de [`Sessao::preparar_correcao_bloco`], [`EntradaCorrecaoBloco::calcular`] (que
+    /// não toca na sessão e pode rodar em segundo plano) e [`Sessao::aplicar_correcao_bloco`].
     ///
     /// - Se sobrar algum achado `Bloqueante` depois da correção, devolve
     ///   [`ResultadoCorrecaoBloco::SobrouBloqueante`] avisando que não deu, sem mudar o projeto.
@@ -890,6 +1032,19 @@ impl Sessao {
         &mut self,
         objeto: Id<ObjetoMalha>,
     ) -> Result<ResultadoCorrecaoBloco, ErroQuarentena> {
+        let entrada = self.preparar_correcao_bloco(objeto)?;
+        match entrada.calcular()? {
+            CalculoCorrecaoBloco::Resultado(resultado) => Ok(resultado),
+            CalculoCorrecaoBloco::Pronto(saida) => self.aplicar_correcao_bloco(*saida),
+        }
+    }
+
+    /// Copia do bloco o que o cálculo da correção precisa. Não calcula nada, para a sessão ficar
+    /// livre enquanto [`EntradaCorrecaoBloco::calcular`] roda em segundo plano.
+    pub fn preparar_correcao_bloco(
+        &self,
+        objeto: Id<ObjetoMalha>,
+    ) -> Result<EntradaCorrecaoBloco, ErroQuarentena> {
         if self.somente_leitura {
             return Err(ErroQuarentena::SomenteLeitura);
         }
@@ -898,7 +1053,7 @@ impl Sessao {
             .obter(objeto)
             .ok_or(ErroQuarentena::Inexistente)?
             .clone();
-        let cena_atual = self
+        let cena = self
             .importadas
             .get(&ChaveCena::do_objeto(&atual))
             .cloned()
@@ -907,80 +1062,49 @@ impl Sessao {
                     "a geometria deste bloco não está carregada na sessão".into(),
                 )
             })?;
-        let regras = RegrasDeInspecao::padrao();
-        let laudo_atual = self.laudo_efetivo(objeto).unwrap_or_else(|| {
-            inspecao::inspecionar_com_ocorrencias(&cena_atual, &cena_atual.ocorrencias, &regras)
-        });
-        let (cena_corrigida, feitas) = inspecao::corrigir(&cena_atual, &laudo_atual, &regras);
-        let novo_laudo = inspecao::inspecionar_com_ocorrencias(
-            &cena_corrigida,
-            &cena_corrigida.ocorrencias,
-            &regras,
-        );
-        let bloqueantes: Vec<String> = novo_laudo
-            .achados
-            .iter()
-            .filter(|a| a.gravidade == Gravidade::Bloqueante)
-            .map(|a| a.codigo.rotulo().to_owned())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        if !bloqueantes.is_empty() {
-            return Ok(ResultadoCorrecaoBloco::SobrouBloqueante {
-                mensagem: format!(
-                    "Não foi possível corrigir {} automaticamente: ainda restam problemas bloqueantes ({}).",
-                    atual.nome,
-                    bloqueantes.join(", ")
-                ),
-                codigos: bloqueantes,
-            });
-        }
-        if feitas.is_empty()
-            && !atual.tem_quarentena()
-            && !self.laudos_pendentes.contains_key(&objeto)
-        {
-            return Ok(ResultadoCorrecaoBloco::NadaParaCorrigir);
-        }
+        Ok(EntradaCorrecaoBloco {
+            objeto,
+            tem_quarentena_ou_pendente: atual.tem_quarentena()
+                || self.laudos_pendentes.contains_key(&objeto),
+            laudo: self.laudo_efetivo(objeto),
+            cena,
+            esperado: atual,
+        })
+    }
 
-        let muda_o_visual = feitas.iter().any(|c| c.muda_o_visual);
-        let deslocamento_b07_mm = crate::faxina::extrair_deslocamento_b07(&feitas);
-        // Mesmo caminho da Faxina (Q8b): normaliza o eixo, grava a versão limpa GLB (em metros) e
-        // relê. A unidade e a cena guardadas são as do GLB, não as do OBJ.
-        let glb_pronto = crate::faxina::normalizar_eixo_para_glb(&cena_corrigida);
-        let bytes_glb = importador::escrita_glb::escrever_glb(&glb_pronto)
-            .map_err(|e| ErroQuarentena::Invalido(format!("falha ao gravar versão limpa: {e}")))?;
-        let cena_limpa = crate::leitura_de_modelo::ler(
-            importador::Formato::Glb,
-            &bytes_glb,
-            &importador::recursos::SemRecursos,
-            &importador::Opcoes::default(),
-            &Acompanhamento::default(),
-        )
-        .map_err(|e| ErroQuarentena::Invalido(format!("falha ao reler versão limpa: {e}")))?;
-        let novo_hash = hash_sha256(&bytes_glb);
-        // B07 recentrou a malha: a posição do objeto compensa, para o bloco não sair do lugar.
-        let nova_posicao = deslocamento_b07_mm.map(|centro_mm| {
-            crate::faxina::compensar_deslocamento_b07(&atual.posicao, &cena_atual, centro_mm)
-        });
-        // Partes ocultas são recalculadas contra a versão limpa (o B13/B15 pode compactar os nós).
-        let (novas_ocultas, novas_impressoes, _nao_conferiram) =
-            crate::faxina::recalcular_partes_ocultas(
-                objeto,
-                &atual.nome,
-                &cena_atual,
-                &cena_limpa,
-                &atual.partes_ocultas,
-                &atual.impressoes_das_partes,
-            );
-        let nova_chave = ChaveDoLaudo {
-            hash_recurso: novo_hash.clone(),
-            mm_por_unidade: cena_limpa.mm_por_unidade,
-            versao_regras: regras.versao,
-        };
-        let nome = atual.nome.clone();
+    /// Grava no projeto uma correção já calculada. Recusa, sem gravar nada, se o bloco não é mais o
+    /// que era quando a correção começou: a pessoa mexeu nele enquanto o cálculo rodava.
+    pub fn aplicar_correcao_bloco(
+        &mut self,
+        saida: SaidaCorrecaoBloco,
+    ) -> Result<ResultadoCorrecaoBloco, ErroQuarentena> {
+        if self.somente_leitura {
+            return Err(ErroQuarentena::SomenteLeitura);
+        }
+        if self.projeto.obter(saida.objeto) != Some(&saida.esperado) {
+            return Err(ErroQuarentena::Invalido(format!(
+                "o bloco {} mudou enquanto a correção era calculada; nada foi alterado. Tente de novo.",
+                saida.esperado.nome
+            )));
+        }
+        let SaidaCorrecaoBloco {
+            objeto,
+            esperado,
+            correcoes,
+            muda_o_visual,
+            nova_posicao,
+            novas_ocultas,
+            novas_impressoes,
+            nova_chave,
+            novo_hash,
+            bytes_glb,
+            cena_limpa,
+            laudo_limpo,
+        } = saida;
+        let nome = esperado.nome.clone();
         let nome_glb = format!("{nome}.glb");
         let nome_glb_tx = nome_glb.clone();
-        let recurso_anterior = atual.recurso;
+        let recurso_anterior = esperado.recurso;
         let recurso_existente = self
             .projeto
             .recursos()
@@ -1024,8 +1148,6 @@ impl Sessao {
             })
             .map_err(ErroQuarentena::Projeto)?;
 
-        let laudo_limpo =
-            inspecao::inspecionar_com_ocorrencias(&cena_limpa, &cena_limpa.ocorrencias, &regras);
         self.importadas
             .insert(ChaveCena::nova(novo_recurso_id, None), cena_limpa);
         let hash_rec = self
@@ -1044,7 +1166,7 @@ impl Sessao {
         self.registrar_passo(registro);
         self.invalidar_cena();
         Ok(ResultadoCorrecaoBloco::Corrigido {
-            correcoes: feitas.len(),
+            correcoes,
             saiu_da_quarentena: true,
         })
     }

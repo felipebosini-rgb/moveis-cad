@@ -101,27 +101,30 @@ pub use peca::{
     PedidoDoPainel, ResultadoDaPeca,
 };
 pub use peso::{
-    FaixaDePeso, LIMITE_INICIAL_LISTA, PesoDoBloco, PesoDoProjeto, PesoDosMoveis,
-    ResultadoReducaoTexturas, TETO_TOTAL_TRIANGULOS, peso_do_projeto,
+    FaixaDePeso, LIMITE_INICIAL_LISTA, PedidoDeReducaoTexturas, PesoDoBloco, PesoDoProjeto,
+    PesoDosMoveis, ResultadoReducaoTexturas, TETO_TOTAL_TRIANGULOS, VersaoReduzida,
+    peso_do_projeto,
 };
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::{
-    AchadoDoPainel, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela,
+    AchadoDoPainel, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela, CalculoCorrecaoBloco,
     ComodoParaRevestimento, DadosDeForro, DadosDeLaje, DadosDeNivel, DadosDePilar, DadosDePiso,
-    DadosDePonto, DadosDeViga, ElegibilidadeRevestimento, ErroDecoracao, ErroImportar,
-    ErroQuarentena, EstadoDoArremate, EstadoDoTamponamento, FOLGA_PADRAO_DO_ARREMATE_MM,
-    FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, ItemBlocoComProblema, LEITURAS_SEGUIDAS_FUSIVEL,
-    LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL, LIMITE_DE_POSICAO_MM, LaudoPendente,
-    LimitesDeDecoracao, LuminariaDaCena, ObjetoDoAcervoPreparado, PASSO_DE_GIRO_DECORACAO_GRAUS,
-    PIXELS_POR_PASSO_DE_ZOOM, POTENCIA_LUMINARIA_PADRAO_LM, PainelDoCabideiro, PedidoDeImportacao,
-    PuloDeModelo, ResultadoCorrecaoBloco, Sessao, SuspeitoDoRender, TEMPERATURA_LUMINARIA_PADRAO_K,
-    TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame, buscar_recurso_por_impressao_de_geometria,
-    deduplicar_recurso_por_geometria, estourou_limiar_fusivel,
+    DadosDePonto, DadosDeViga, ElegibilidadeRevestimento, EntradaCorrecaoBloco, ErroDecoracao,
+    ErroImportar, ErroQuarentena, EstadoDoArremate, EstadoDoTamponamento,
+    FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, ItemBlocoComProblema,
+    LEITURAS_SEGUIDAS_FUSIVEL, LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL,
+    LIMITE_DE_POSICAO_MM, LaudoPendente, LimitesDeDecoracao, LuminariaDaCena,
+    ObjetoDoAcervoPreparado, PASSO_DE_GIRO_DECORACAO_GRAUS, PIXELS_POR_PASSO_DE_ZOOM,
+    POTENCIA_LUMINARIA_PADRAO_LM, PainelDoCabideiro, PedidoDeImportacao, PuloDeModelo,
+    ResultadoCorrecaoBloco, SaidaCorrecaoBloco, Sessao, SuspeitoDoRender,
+    TEMPERATURA_LUMINARIA_PADRAO_K, TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame,
+    buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
+    estourou_limiar_fusivel,
 };
 pub use sessao::{aviso_de_versao_anterior, ler_ifc};
 pub use simplificacao_bloco::{
-    LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PreviaDeSimplificacao,
-    ResultadoSimplificacao, TarefaDeSimplificacao, calcular_previa_simplificacao, formatar_erro_mm,
-    montar_cena_vista_de_previa,
+    LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PedidoDeSimplificacao,
+    PreviaDeSimplificacao, ResultadoSimplificacao, TarefaDeSimplificacao, VersaoSimplificada,
+    calcular_previa_simplificacao, formatar_erro_mm, montar_cena_vista_de_previa,
 };
 pub use vaos_largos::{VaoLargo, vaos_largos};

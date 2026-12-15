@@ -110,8 +110,9 @@ pub use obra::{DadosDeForro, DadosDeNivel, DadosDePiso};
 pub use obra_objetos::{DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga};
 use quarentena::PassoSessao;
 pub use quarentena::{
-    AchadoDoPainel, ErroQuarentena, ItemBlocoComProblema, LaudoPendente, LuminariaDaCena,
-    POTENCIA_LUMINARIA_PADRAO_LM, ResultadoCorrecaoBloco, TEMPERATURA_LUMINARIA_PADRAO_K,
+    AchadoDoPainel, CalculoCorrecaoBloco, EntradaCorrecaoBloco, ErroQuarentena,
+    ItemBlocoComProblema, LaudoPendente, LuminariaDaCena, POTENCIA_LUMINARIA_PADRAO_LM,
+    ResultadoCorrecaoBloco, SaidaCorrecaoBloco, TEMPERATURA_LUMINARIA_PADRAO_K,
     TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame,
 };
 pub use tamponamento::{EstadoDoTamponamento, FRASE_AVANCO_FORA_DA_FAIXA};

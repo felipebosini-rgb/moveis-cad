@@ -108,9 +108,9 @@ pub use peso::{
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::{
     AchadoDoPainel, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela, CalculoCorrecaoBloco,
-    ComodoParaRevestimento, DadosDeForro, DadosDeLaje, DadosDeNivel, DadosDePilar, DadosDePiso,
-    DadosDePonto, DadosDeViga, ElegibilidadeRevestimento, EntradaCorrecaoBloco, ErroDecoracao,
-    ErroImportar, ErroQuarentena, EstadoDoArremate, EstadoDoTamponamento,
+    CamposADefinir, ComodoParaRevestimento, DadosDeForro, DadosDeLaje, DadosDeNivel, DadosDePilar,
+    DadosDePiso, DadosDePonto, DadosDeViga, ElegibilidadeRevestimento, EntradaCorrecaoBloco,
+    ErroDecoracao, ErroImportar, ErroQuarentena, EstadoDoArremate, EstadoDoTamponamento,
     FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, ItemBlocoComProblema,
     LEITURAS_SEGUIDAS_FUSIVEL, LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL,
     LIMITE_DE_POSICAO_MM, LaudoPendente, LimitesDeDecoracao, LuminariaDaCena,

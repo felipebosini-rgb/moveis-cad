@@ -16,6 +16,8 @@ export global PropriedadesObjetoUi {
     in-out property <string> altura-parede: "";
     in-out property <int> lado: 1;
     in-out property <int> fase: 0;
+    // Marca "A DEFINIR" nos campos com valor provisório (o painel mostra a marca ao lado).
+    in-out property <bool> altura-parede-a-definir: false;
     // Abertura: largura, altura, peitoril e posição (mm, ao longo da parede); sentido (0 sem
     // sentido; 1 a 4: dobradiça à esquerda ou à direita, abre para o lado de referência ou não).
     in-out property <string> largura: "";
@@ -23,6 +25,8 @@ export global PropriedadesObjetoUi {
     in-out property <string> peitoril: "";
     in-out property <string> posicao: "";
     in-out property <int> sentido: 0;
+    in-out property <bool> altura-abertura-a-definir: false;
+    in-out property <bool> peitoril-a-definir: false;
 
     callback abrir();
     callback fechar();
@@ -94,6 +98,7 @@ export component PainelPropriedadesObjeto inherits Dialogo {
                 spacing: 8px;
                 Text { text: "Altura (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
                 LineEdit { text <=> PropriedadesObjetoUi.altura-parede; }
+                if PropriedadesObjetoUi.altura-parede-a-definir: Text { text: "A DEFINIR"; width: 90px; vertical-alignment: center; font-family: Paleta.sans; font-size: 13px; font-weight: 600; color: #d97706; }
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -129,11 +134,13 @@ export component PainelPropriedadesObjeto inherits Dialogo {
                 spacing: 8px;
                 Text { text: "Altura (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
                 LineEdit { text <=> PropriedadesObjetoUi.altura-abertura; }
+                if PropriedadesObjetoUi.altura-abertura-a-definir: Text { text: "A DEFINIR"; width: 90px; vertical-alignment: center; font-family: Paleta.sans; font-size: 13px; font-weight: 600; color: #d97706; }
             }
             HorizontalLayout {
                 spacing: 8px;
                 Text { text: "Peitoril (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
                 LineEdit { text <=> PropriedadesObjetoUi.peitoril; }
+                if PropriedadesObjetoUi.peitoril-a-definir: Text { text: "A DEFINIR"; width: 90px; vertical-alignment: center; font-family: Paleta.sans; font-size: 13px; font-weight: 600; color: #d97706; }
             }
             HorizontalLayout {
                 spacing: 8px;

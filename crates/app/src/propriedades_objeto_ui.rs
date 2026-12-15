@@ -75,6 +75,10 @@ pub fn ligar(ctx: &Ctx) {
 pub fn espelhar(app: &Janela, sessao: &Sessao) {
     let ui = app.global::<PropriedadesObjetoUi>();
     MOSTRADO.set(selecionado(sessao));
+    // As marcas "A DEFINIR" dos campos: o valor provisório mostrado é o que o modelo tem.
+    ui.set_altura_parede_a_definir(false);
+    ui.set_altura_abertura_a_definir(false);
+    ui.set_peitoril_a_definir(false);
     match selecionado(sessao) {
         Some(Item::Parede(p)) => match sessao.propriedades_da_parede(p) {
             Some(v) => {
@@ -83,6 +87,7 @@ pub fn espelhar(app: &Janela, sessao: &Sessao) {
                 ui.set_altura_parede(numero_para_texto(v.altura).into());
                 ui.set_lado(indice_do_lado(v.lado_referencia));
                 ui.set_fase(indice_da_fase(v.fase));
+                ui.set_altura_parede_a_definir(sessao.campos_a_definir_da_parede(p).altura);
             }
             None => ui.set_tipo(0),
         },
@@ -94,6 +99,9 @@ pub fn espelhar(app: &Janela, sessao: &Sessao) {
                 ui.set_peitoril(numero_para_texto(v.peitoril).into());
                 ui.set_posicao(numero_para_texto(v.posicao).into());
                 ui.set_sentido(indice_do_sentido(v.sentido));
+                let marcas = sessao.campos_a_definir_da_abertura(a);
+                ui.set_altura_abertura_a_definir(marcas.altura);
+                ui.set_peitoril_a_definir(marcas.peitoril);
             }
             None => ui.set_tipo(0),
         },

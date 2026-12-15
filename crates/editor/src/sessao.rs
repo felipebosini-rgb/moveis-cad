@@ -131,7 +131,7 @@ mod obra;
 mod obra_objetos;
 mod peca;
 mod planta_modelo;
-pub use planta_modelo::{PropriedadesDaAbertura, PropriedadesDaParede};
+pub use planta_modelo::{CamposADefinir, PropriedadesDaAbertura, PropriedadesDaParede};
 mod saidas;
 pub use saidas::aviso_de_versao_anterior;
 pub use saidas::{perfis_de_ifc, perfis_de_quantitativos};

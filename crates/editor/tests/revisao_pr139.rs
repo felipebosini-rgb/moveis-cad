@@ -2,10 +2,10 @@
 //! observa o comportamento pela API pública da sessão (a mesma que a planta e o 3D usam).
 
 use cad2d::vistas::Escopo;
-use editor::Sessao;
 use editor::mouse::Modificadores;
 use editor::planta::{QueMostrar, TeclaDeComando};
 use editor::selecao::Item;
+use editor::{CamposADefinir, Sessao};
 use modelo::{
     Abertura, Ambiente, Fase, Id, LadoReferencia, Nivel, Parede, Ponto2D, PontoPlanta, Projeto,
     SentidoAbertura, TipoAbertura,
@@ -385,4 +385,94 @@ fn r4_esticar_o_inicio_mantem_a_janela_ou_recusa() {
         "recusado"
     );
     assert_eq!(s.projeto().aberturas().obter(jan).unwrap().posicao, 2500.0);
+}
+
+// ---------------------------------------------------------------- R5: marcas A DEFINIR
+
+fn etiqueta(s: &mut Sessao, nome: &str) -> Id<modelo::Etiqueta> {
+    s.aplicar_no_projeto(|p| {
+        p.transacao("etiqueta", |tx| {
+            Ok(tx.inserir(modelo::Etiqueta {
+                nome: nome.to_owned(),
+                cor: [255, 0, 0],
+                visivel: true,
+            }))
+        })
+    })
+    .unwrap()
+}
+
+/// R5: a largura provisória não confirma a altura nem o peitoril. Editar só a largura deixa as duas
+/// marcas "A DEFINIR" (o painel as mostra), e mudar a altura tira só a da altura.
+#[test]
+fn r5_editar_so_a_largura_nao_tira_a_definir_de_altura_nem_de_peitoril() {
+    let Sala {
+        mut s, janela: jan, ..
+    } = sala();
+    let ea = etiqueta(&mut s, modelo::ETIQUETA_A_DEFINIR_ALTURA);
+    let ep = etiqueta(&mut s, modelo::ETIQUETA_A_DEFINIR_PEITORIL);
+    s.aplicar_no_projeto(|p| {
+        p.transacao("marcas", |tx| {
+            tx.alterar(jan, |a| {
+                a.etiquetas.push(ea);
+                a.etiquetas.push(ep);
+            })
+        })
+    })
+    .unwrap();
+    let marcadas = CamposADefinir {
+        altura: true,
+        peitoril: true,
+    };
+    assert_eq!(s.campos_a_definir_da_abertura(jan), marcadas);
+
+    let mut v = s.propriedades_da_abertura(jan).unwrap();
+    v.largura = 1000.0;
+    s.editar_abertura(jan, v).unwrap();
+    let a = s.projeto().aberturas().obter(jan).unwrap();
+    assert_eq!(
+        (a.altura, a.peitoril),
+        (1100.0, 900.0),
+        "valores provisórios intactos"
+    );
+    assert_eq!(
+        s.campos_a_definir_da_abertura(jan),
+        marcadas,
+        "editar a largura não tira a marca da altura nem a do peitoril"
+    );
+
+    let mut v = s.propriedades_da_abertura(jan).unwrap();
+    v.altura = 1200.0;
+    s.editar_abertura(jan, v).unwrap();
+    assert_eq!(
+        s.campos_a_definir_da_abertura(jan),
+        CamposADefinir {
+            altura: false,
+            peitoril: true
+        },
+        "mudar a altura tira só a marca da altura"
+    );
+}
+
+/// R5 (parede): a espessura não tira a marca "A DEFINIR" da altura; a altura, sim.
+#[test]
+fn r5_parede_editar_a_espessura_nao_tira_a_definir_da_altura() {
+    let Sala { mut s, baixo, .. } = sala();
+    let ea = etiqueta(&mut s, modelo::ETIQUETA_A_DEFINIR_ALTURA);
+    s.aplicar_no_projeto(|p| {
+        p.transacao("marca", |tx| tx.alterar(baixo, |w| w.etiquetas.push(ea)))
+    })
+    .unwrap();
+    assert!(s.campos_a_definir_da_parede(baixo).altura);
+    let mut v = s.propriedades_da_parede(baixo).unwrap();
+    v.espessura = 200.0;
+    s.editar_parede(baixo, v).unwrap();
+    assert!(
+        s.campos_a_definir_da_parede(baixo).altura,
+        "a espessura mudou e a altura continua provisória"
+    );
+    let mut v = s.propriedades_da_parede(baixo).unwrap();
+    v.altura = 2500.0;
+    s.editar_parede(baixo, v).unwrap();
+    assert!(!s.campos_a_definir_da_parede(baixo).altura);
 }

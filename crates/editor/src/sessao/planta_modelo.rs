@@ -41,6 +41,14 @@ pub struct PropriedadesDaAbertura {
 /// Tolerância, em mm, para o que cabe ou não cabe numa parede (erro de arredondamento).
 const TOLERANCIA_MM: f64 = 0.5;
 
+/// Os campos do painel que estão marcados "A DEFINIR": o valor que está lá é provisório, e o painel
+/// mostra a marca ao lado do campo. Uma parede só tem `altura`; uma abertura, `altura` e `peitoril`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CamposADefinir {
+    pub altura: bool,
+    pub peitoril: bool,
+}
+
 fn conferir_medida(nome: &str, valor: f64, minimo: f64) -> Result<(), String> {
     if !valor.is_finite() || valor < minimo {
         return Err(if minimo > 0.0 {
@@ -53,6 +61,41 @@ fn conferir_medida(nome: &str, valor: f64, minimo: f64) -> Result<(), String> {
 }
 
 impl Sessao {
+    /// Os campos de uma parede marcados "A DEFINIR" (sem parede, nenhum).
+    pub fn campos_a_definir_da_parede(&self, parede: Id<Parede>) -> CamposADefinir {
+        self.projeto
+            .paredes()
+            .obter(parede)
+            .map(|w| self.campos_marcados(&w.etiquetas))
+            .unwrap_or_default()
+    }
+
+    /// Os campos de uma abertura marcados "A DEFINIR" (sem abertura, nenhum).
+    pub fn campos_a_definir_da_abertura(&self, abertura: Id<Abertura>) -> CamposADefinir {
+        self.projeto
+            .aberturas()
+            .obter(abertura)
+            .map(|a| self.campos_marcados(&a.etiquetas))
+            .unwrap_or_default()
+    }
+
+    fn campos_marcados(&self, etiquetas: &[Id<modelo::Etiqueta>]) -> CamposADefinir {
+        let nomes: Vec<&str> = self
+            .projeto
+            .marcas_a_definir(
+                etiquetas,
+                &[ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL],
+            )
+            .iter()
+            .filter_map(|id| self.projeto.etiquetas().obter(*id))
+            .map(|e| e.nome.as_str())
+            .collect();
+        CamposADefinir {
+            altura: nomes.contains(&ETIQUETA_A_DEFINIR_ALTURA),
+            peitoril: nomes.contains(&ETIQUETA_A_DEFINIR_PEITORIL),
+        }
+    }
+
     /// Os valores de uma parede para o painel (`None` se a parede não existe mais).
     pub fn propriedades_da_parede(&self, parede: Id<Parede>) -> Option<PropriedadesDaParede> {
         self.projeto
@@ -100,9 +143,13 @@ impl Sessao {
             .ok_or_else(|| "A parede não existe mais.".to_owned())?;
         conferir_medida("A espessura", valores.espessura, f64::MIN_POSITIVE)?;
         conferir_medida("A altura", valores.altura, f64::MIN_POSITIVE)?;
-        let marcas = self
-            .projeto
-            .marcas_a_definir(&atual.etiquetas, &[ETIQUETA_A_DEFINIR_ALTURA]);
+        // R5: a marca sai só do campo que mudou; o valor provisório que ficou não é confirmado.
+        let marcas = if valores.altura != atual.altura {
+            self.projeto
+                .marcas_a_definir(&atual.etiquetas, &[ETIQUETA_A_DEFINIR_ALTURA])
+        } else {
+            Vec::new()
+        };
         let ((), registro) = self
             .projeto
             .transacao("Editar parede", |tx| {
@@ -165,10 +212,17 @@ impl Sessao {
                 return Err("A abertura sobreporia outra da mesma parede.".to_owned());
             }
         }
-        let marcas = self.projeto.marcas_a_definir(
-            &atual.etiquetas,
-            &[ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL],
-        );
+        // R5: cada marca sai só do campo que mudou (largura não tira nenhuma).
+        let mut do_campo_mudado = Vec::new();
+        if valores.altura != atual.altura {
+            do_campo_mudado.push(ETIQUETA_A_DEFINIR_ALTURA);
+        }
+        if valores.peitoril != atual.peitoril {
+            do_campo_mudado.push(ETIQUETA_A_DEFINIR_PEITORIL);
+        }
+        let marcas = self
+            .projeto
+            .marcas_a_definir(&atual.etiquetas, &do_campo_mudado);
         let ((), registro) = self
             .projeto
             .transacao("Editar abertura", |tx| {

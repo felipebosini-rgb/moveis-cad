@@ -93,9 +93,9 @@ pub const AFASTAMENTOS_COTAS_PAPEL_MM: [f64; 3] = [8.0, 16.0, 24.0];
 // Etiquetas (altura mínima, anticolisão e interseção): ver `vistas::rotulos`.
 pub use crate::vistas::rotulos::{
     ALTURA_MINIMA_ETIQUETA_PAPEL_MM, MAX_PASSOS_ROTULO, PASSO_ROTULO_PAPEL_MM, RotuloCandidato,
-    RotuloPosicionado, caixa_texto, caixas_de_obstaculos, posicionar_rotulos_com_obstaculos,
-    posicionar_rotulos_sem_sobreposicao, verificar_sobreposicao_etiquetas,
-    verificar_sobreposicao_textos,
+    RotuloPosicionado, caixa_girada, caixa_texto, caixas_de_obstaculos,
+    posicionar_rotulos_com_obstaculos, posicionar_rotulos_sem_sobreposicao,
+    verificar_sobreposicao_etiquetas, verificar_sobreposicao_textos,
 };
 
 // ---------------------------------------------------------------------------------------
@@ -1274,7 +1274,14 @@ pub fn caixa_do_documento(doc: &Documento2D) -> Option<[f64; 4]> {
                 }
             }
             Forma2D::Texto(t) => {
-                let cx = caixa_texto((t.posicao.x, t.posicao.y), &t.valor, t.altura, 0.0);
+                // R16: o texto girado mede a caixa girada (um SOBE de 90 graus ocupa a altura em x).
+                let cx = caixa_girada(
+                    (t.posicao.x, t.posicao.y),
+                    &t.valor,
+                    t.altura,
+                    0.0,
+                    t.rotacao,
+                );
                 expandir_caixa(&mut c, cx[0], cx[1]);
                 expandir_caixa(&mut c, cx[2], cx[3]);
             }

@@ -628,3 +628,26 @@ fn r7_sobe_da_escada_no_y_sai_girado_a_90_graus() {
         sobe[0]
     );
 }
+
+/// R16: `caixa_do_documento` mede o texto girado pela caixa girada. Um texto de 90 graus ocupa a
+/// altura em X e o comprimento em Y. Antes, a caixa era a do texto sem giro (comprida em X).
+#[test]
+fn r16_caixa_do_documento_mede_texto_girado_pela_caixa_girada() {
+    use modelo::{Documento2D, Entidade2D, Texto, Vetor3D};
+    let texto = Texto {
+        posicao: Vetor3D::novo(0.0, 0.0, 0.0),
+        altura: 10.0,
+        rotacao: 90.0,
+        valor: "SOBE ESCADA".to_owned(),
+        ..Texto::default()
+    };
+    let mut doc = Documento2D::novo();
+    doc.modelo.push(Entidade2D::nova(Forma2D::Texto(texto)));
+    let c = cad2d::caderno::caixa_do_documento(&doc).expect("caixa");
+    let (largura, altura) = (c[2] - c[0], c[3] - c[1]);
+    assert!(
+        altura > largura,
+        "texto de 90 graus: a caixa é alta ({largura} x {altura})"
+    );
+    assert!(largura < 20.0, "a altura do texto fica em X: {largura}");
+}

@@ -1089,13 +1089,12 @@ fn r7_porta_de_giro_nas_seis_trocas_de_lado_fica_no_lugar() {
     }
 }
 
+/// Um segmento da planta, em mm do mundo: as duas pontas.
+type Segmento = ((f64, f64), (f64, f64));
+
 /// Os segmentos (em mm, do mundo) que um objeto desenha na planta gerada: o contorno de uma parede
 /// (a origem é o uuid da parede) ou as linhas de uma janela (a origem é o uuid da janela).
-fn segmentos_do_objeto(
-    s: &Sessao,
-    nivel: Id<Nivel>,
-    uuid: modelo::Uuid,
-) -> Vec<((f64, f64), (f64, f64))> {
+fn segmentos_do_objeto(s: &Sessao, nivel: Id<Nivel>, uuid: modelo::Uuid) -> Vec<Segmento> {
     // Sem hachura e sem cotas: o que sobra de segmento com a origem da parede é o contorno dela.
     let parametros = ParametrosVista {
         hachura: EstiloDeHachura::Nenhuma,
@@ -1118,7 +1117,7 @@ fn segmentos_do_objeto(
 }
 
 /// As pontas dos segmentos, sem repetir (cada vértice uma vez).
-fn vertices_distintos(segs: &[((f64, f64), (f64, f64))]) -> Vec<(f64, f64)> {
+fn vertices_distintos(segs: &[Segmento]) -> Vec<(f64, f64)> {
     let mut v: Vec<(f64, f64)> = Vec::new();
     for (a, b) in segs {
         for p in [*a, *b] {
@@ -1131,7 +1130,7 @@ fn vertices_distintos(segs: &[((f64, f64), (f64, f64))]) -> Vec<(f64, f64)> {
 }
 
 /// Um contorno é fechado quando cada vértice é ponta de exatamente dois segmentos.
-fn contorno_fechado(segs: &[((f64, f64), (f64, f64))]) -> bool {
+fn contorno_fechado(segs: &[Segmento]) -> bool {
     let pontas: Vec<(f64, f64)> = segs.iter().flat_map(|(a, b)| [*a, *b]).collect();
     pontas
         .iter()

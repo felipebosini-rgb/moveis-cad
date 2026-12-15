@@ -840,6 +840,32 @@ fn kb(total: u64) -> u32 {
     u32::try_from(total / 1024).unwrap_or(u32::MAX)
 }
 
+/// Na desinstalação, tira a pasta da marca (`...\Axiordos`) que fica de pé depois de sair a pasta do
+/// programa (`pasta`, `...\Axiordos\Arq`). Normalmente foi a instalação que criou a marca; uma pasta
+/// com esse nome que já existia também sai se ficar vazia (sem perda de dados). Só sai se o nome for
+/// o da marca (sem diferenciar maiúsculas), não for link e estiver vazia (`remove_dir`). O erro é
+/// ignorado: se ainda há coisa dentro, fica como está.
+///
+/// Se a marca virar link entre o `symlink_metadata` e o `remove_dir`, não tem problema: o
+/// `remove_dir` não segue link. No máximo tira o próprio link (no Windows, a junção), nunca o alvo,
+/// e pasta com conteúdo falha.
+fn tirar_pasta_da_marca_se_vazia(pasta: &Path) {
+    let Some(de_cima) = pasta.parent() else {
+        return;
+    };
+    let nome = de_cima.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if !nome.eq_ignore_ascii_case(local::PASTA_DA_MARCA) {
+        return;
+    }
+    // Um link no lugar da marca não é seguido nem apagado.
+    if let Ok(meta) = fs::symlink_metadata(de_cima)
+        && e_link(&meta)
+    {
+        return;
+    }
+    let _ = fs::remove_dir(de_cima);
+}
+
 fn executar(
     ctx: &mut Contexto,
     pasta: &Path,
@@ -929,7 +955,10 @@ fn executar(
     match &saida {
         // Só sai se estiver vazia: a desinstalação já tirou o que era dela.
         Ok(_) => {
-            let _ = fs::remove_dir(pasta);
+            let saiu = fs::remove_dir(pasta).is_ok();
+            if saiu && operacao == "desinstalar" {
+                tirar_pasta_da_marca_se_vazia(pasta);
+            }
         }
         // O desfazer não consegue tirar as pastas enquanto a trava está lá; tiram-se agora.
         Err(_) => limpar_criadas(&criadas),

@@ -338,6 +338,166 @@ fn desinstalar_apagando_configuracao_nunca_apaga_axarq() {
     sem_restos(&c);
 }
 
+/// Um cenário com a pasta do programa dentro da marca `Axiordos` (`Axiordos\Arq`), como na
+/// instalação padrão. A pasta de cima passa a ser `Axiordos`, e não a `programa` do cenário comum.
+fn cenario_na_marca() -> Cenario {
+    let mut c = Cenario::novo();
+    c.pasta = c
+        .pasta
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("Axiordos")
+        .join("Arq");
+    c
+}
+
+fn instalado_na_marca() -> Cenario {
+    let c = cenario_na_marca();
+    c.instalar(&pacote_v1(), Injecao::default())
+        .expect("instalação de teste");
+    c.colocar_arquivos_do_usuario();
+    c.colocar_configuracao();
+    c
+}
+
+#[test]
+fn desinstalar_tira_a_pasta_da_marca_quando_fica_vazia() {
+    let c = cenario_na_marca();
+    c.instalar(&pacote_v1(), Injecao::default())
+        .expect("instalação");
+    let marca = c.pasta.parent().unwrap().to_path_buf();
+    assert!(marca.is_dir(), "a instalação cria a pasta da marca");
+
+    c.desinstalar(false, Injecao::default())
+        .expect("desinstalação");
+    assert!(!c.pasta.exists(), "a pasta do programa sai");
+    assert!(
+        !marca.exists(),
+        "a marca Axiordos sai junto, porque ficou vazia"
+    );
+    sem_restos(&c);
+}
+
+#[test]
+fn desinstalar_nao_mexe_no_que_o_usuario_tem_na_marca() {
+    let c = cenario_na_marca();
+    c.instalar(&pacote_v1(), Injecao::default())
+        .expect("instalação");
+    let marca = c.pasta.parent().unwrap().to_path_buf();
+    let arquivo = marca.join("meu-arquivo.txt");
+    fs::write(&arquivo, "do usuário").unwrap();
+
+    c.desinstalar(false, Injecao::default())
+        .expect("desinstalação");
+    assert!(!c.pasta.exists(), "a pasta do programa sai");
+    assert!(marca.is_dir(), "a marca tem coisa do usuário e fica");
+    assert_eq!(fs::read_to_string(&arquivo).unwrap(), "do usuário");
+    sem_restos(&c);
+}
+
+#[test]
+fn desinstalar_deixa_a_pasta_de_cima_que_nao_e_da_marca() {
+    let c = Cenario::novo();
+    c.instalar(&pacote_v1(), Injecao::default())
+        .expect("instalação");
+    let de_cima = c.pasta.parent().unwrap().to_path_buf();
+
+    c.desinstalar(false, Injecao::default())
+        .expect("desinstalação");
+    assert!(!c.pasta.exists(), "a pasta do programa sai");
+    assert!(
+        de_cima.is_dir(),
+        "a pasta 'programa' não é da marca e continua"
+    );
+    sem_restos(&c);
+}
+
+#[test]
+fn desinstalar_tira_a_marca_em_maiusculas_quando_fica_vazia() {
+    let mut c = cenario_na_marca();
+    c.pasta = c
+        .pasta
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("AXIORDOS")
+        .join("Arq");
+    c.instalar(&pacote_v1(), Injecao::default())
+        .expect("instalação");
+    let marca = c.pasta.parent().unwrap().to_path_buf();
+    assert!(marca.is_dir(), "a instalação cria a marca em maiúsculas");
+
+    c.desinstalar(false, Injecao::default())
+        .expect("desinstalação");
+    assert!(!c.pasta.exists(), "a pasta do programa sai");
+    assert!(
+        !marca.exists(),
+        "a marca AXIORDOS sai junto, porque ficou vazia"
+    );
+    sem_restos(&c);
+}
+
+#[test]
+fn desinstalar_deixa_a_marca_quando_sobra_arquivo_do_usuario_na_pasta_do_programa() {
+    let c = cenario_na_marca();
+    c.instalar(&pacote_v1(), Injecao::default())
+        .expect("instalação");
+    let marca = c.pasta.parent().unwrap().to_path_buf();
+    let arquivo = c.caminho("projeto.axarq");
+    fs::write(&arquivo, "projeto do usuário").unwrap();
+
+    c.desinstalar(false, Injecao::default())
+        .expect("desinstalação");
+    assert!(
+        c.pasta.is_dir(),
+        "a pasta Arq fica: tem o arquivo do usuário"
+    );
+    assert!(marca.is_dir(), "a marca fica junto com a pasta Arq");
+    assert_eq!(fs::read_to_string(&arquivo).unwrap(), "projeto do usuário");
+    sem_restos(&c);
+}
+
+/// A marca é um link para uma pasta à parte, que tem o `Arq` dentro. Desinstalar não pode tirar o
+/// link nem o alvo.
+#[cfg(unix)]
+#[test]
+fn desinstalar_nao_mexe_na_marca_que_e_link() {
+    let c = cenario_na_marca();
+    c.instalar(&pacote_v1(), Injecao::default())
+        .expect("instalação");
+    let marca = c.pasta.parent().unwrap().to_path_buf();
+    let alvo = marca.parent().unwrap().join("alvo-da-marca");
+    fs::rename(&marca, &alvo).unwrap();
+    std::os::unix::fs::symlink(&alvo, &marca).unwrap();
+
+    c.desinstalar(false, Injecao::default())
+        .expect("desinstalação");
+    assert!(!c.pasta.exists(), "a pasta do programa sai");
+    assert!(
+        fs::symlink_metadata(&marca)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "o link da marca continua"
+    );
+    assert!(alvo.is_dir(), "o alvo do link continua");
+}
+
+#[test]
+fn falha_em_cada_passo_na_marca_deixa_o_disco_como_estava() {
+    let total = falhas_em_cada_passo(cenario_na_marca, |c, inj| c.instalar(&pacote_v1(), inj));
+    println!("instalação na marca: {total} passos");
+}
+
+#[test]
+fn falha_em_cada_passo_da_desinstalacao_na_marca_deixa_o_disco_como_estava() {
+    let total = falhas_em_cada_passo(instalado_na_marca, |c, inj| c.desinstalar(true, inj));
+    println!("desinstalação na marca: {total} passos");
+}
+
 #[test]
 fn desinstalar_com_o_programa_em_uso_recusa_antes_de_mexer() {
     let c = instalado_pronto();

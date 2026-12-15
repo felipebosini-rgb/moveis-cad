@@ -11,6 +11,9 @@ use crate::erro::{Codigo, Erro, Resultado};
 
 /// Nome da pasta de configuração do programa (o mesmo de `crates/app/src/configuracao_disco.rs`).
 pub const PASTA_DO_PROGRAMA: &str = "AxiordosArq";
+/// Nome da pasta da marca, em que fica a pasta do programa (`...\Axiordos\Arq`). A desinstalação
+/// tira essa pasta só se ela ficar vazia.
+pub const PASTA_DA_MARCA: &str = "Axiordos";
 /// Nome do atalho no Menu Iniciar e na área de trabalho.
 pub const NOME_ATALHO: &str = "Axiordos Arq.lnk";
 /// Folga de espaço livre exigida além do tamanho dos arquivos (64 MiB).
@@ -74,10 +77,10 @@ pub fn pasta_padrao(escopo: Escopo, ambiente: &Ambiente) -> Option<PathBuf> {
     match escopo {
         Escopo::SoParaMim => ambiente
             .caminho("LOCALAPPDATA")
-            .map(|p| p.join("Programs").join("Axiordos").join("Arq")),
+            .map(|p| p.join("Programs").join(PASTA_DA_MARCA).join("Arq")),
         Escopo::TodosUsuarios => ambiente
             .caminho("ProgramFiles")
-            .map(|p| p.join("Axiordos").join("Arq")),
+            .map(|p| p.join(PASTA_DA_MARCA).join("Arq")),
     }
 }
 

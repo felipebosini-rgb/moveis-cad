@@ -16,6 +16,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::local::PASTA_DA_MARCA;
+
 /// Opção do relançamento elevado: o filho roda a operação e abre direto na tela de andamento.
 pub const OPCAO_ELEVADO: &str = "--elevado";
 /// Opção da autocópia (desinstalar a partir de uma cópia em %TEMP%).
@@ -350,16 +352,30 @@ pub fn devolver_imagem(imagem: &mut Imagem) -> io::Result<()> {
 /// Os argumentos do `cmd.exe` que apaga o próprio executável depois de uns segundos (o `ping` faz
 /// a espera, porque o programa ainda está aberto quando a linha roda). Se o executável está numa
 /// pasta privada de desinstalação (ver [`PREFIXO_PASTA_DO_DESINSTALADOR`]), a pasta também sai
-/// (`rd` sem `/s`: só sai se estiver vazia). Vai por `raw_arg`, sem as aspas que o Rust colocaria.
-pub fn argumentos_para_apagar_depois(exe: &Path) -> String {
+/// (`rd` sem `/s`: só sai se estiver vazia). Com `tirar_marca`, e se a pasta de cima dela é a da
+/// marca (`...\Axiordos`), essa também sai, com `rd` sem `/s`. Quem chama confere que a marca não é
+/// link: no Windows, `rd` numa junção tira a junção mesmo com o alvo cheio. Vai por `raw_arg`, sem
+/// as aspas que o Rust colocaria.
+///
+/// Com `%` ou `!` no caminho, não se apaga nada, só se espera: o `cmd` expande `%VAR%` mesmo entre
+/// aspas, e o caminho sairia diferente do que o instalador tem. A cópia fica, o que é aceitável.
+/// `/v:off` desliga a expansão `!VAR!`.
+pub fn argumentos_para_apagar_depois(exe: &Path, tirar_marca: bool) -> String {
     let texto = exe.to_string_lossy();
-    let mut linha = format!("/d /c ping -n 3 127.0.0.1 >nul & del \"{texto}\"");
+    if texto.contains(['%', '!']) {
+        return "/d /v:off /c ping -n 3 127.0.0.1 >nul".to_string();
+    }
+    let mut linha = format!("/d /v:off /c ping -n 3 127.0.0.1 >nul & del \"{texto}\"");
     // Texto, e não `Path::parent`: o caminho é do Windows (`\`), também nos testes do Linux.
     if let Some((pasta, _)) = texto.rsplit_once(['\\', '/'])
-        && let Some((_, nome)) = pasta.rsplit_once(['\\', '/'])
+        && let Some((de_cima, nome)) = pasta.rsplit_once(['\\', '/'])
         && nome.starts_with(PREFIXO_PASTA_DO_DESINSTALADOR)
     {
         linha.push_str(&format!(" & rd \"{pasta}\""));
+        let nome_de_cima = de_cima.rsplit(['\\', '/']).next().unwrap_or("");
+        if tirar_marca && nome_de_cima.eq_ignore_ascii_case(PASTA_DA_MARCA) {
+            linha.push_str(&format!(" & rd \"{de_cima}\""));
+        }
     }
     linha
 }
@@ -717,14 +733,25 @@ mod windows_impl {
         )))
     }
 
+    /// Se a pasta de cima da privada (a marca, `...\Axiordos`) pode sair junto: existe, é pasta e
+    /// não é link. Um link ou junção fica como está, porque o `rd` nele tiraria só o link, e o
+    /// alvo não é do instalador.
+    fn marca_pode_sair(exe: &Path) -> bool {
+        exe.parent()
+            .and_then(Path::parent)
+            .and_then(|marca| fs::symlink_metadata(marca).ok())
+            .is_some_and(|meta| meta.is_dir() && !crate::transacao::e_link(&meta))
+    }
+
     /// Agenda o apagamento de `exe` em segundo plano (sem janela) e volta na hora. O `cmd` roda da
     /// System32: assim o `rd` da pasta privada funciona (o `cmd` não segura a pasta que apaga). Se
     /// falhar, a cópia fica em %TEMP% ou na pasta privada, o que é aceitável.
     pub fn apagar_ao_sair(exe: &Path) -> Resultado<()> {
         let sistema = pasta_do_sistema().map_err(falha_io)?;
+        let tirar_marca = marca_pode_sair(exe);
         Command::new(sistema.join("cmd.exe"))
             .current_dir(&sistema)
-            .raw_arg(argumentos_para_apagar_depois(exe))
+            .raw_arg(argumentos_para_apagar_depois(exe, tirar_marca))
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1185,12 +1212,31 @@ mod testes {
             "C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\manutencao.exe",
         );
         assert_eq!(
-            argumentos_para_apagar_depois(exe),
-            "/d /c ping -n 3 127.0.0.1 >nul & del \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\manutencao.exe\" & rd \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\""
+            argumentos_para_apagar_depois(exe, true),
+            "/d /v:off /c ping -n 3 127.0.0.1 >nul & del \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\manutencao.exe\" & rd \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\" & rd \"C:\\Program Files\\Axiordos\""
+        );
+        // Se a pasta de cima da privada não é a da marca, ela não sai.
+        let outra = Path::new("D:\\Outros\\.desinstalador-00000000000000ab\\manutencao.exe");
+        assert_eq!(
+            argumentos_para_apagar_depois(outra, true),
+            "/d /v:off /c ping -n 3 127.0.0.1 >nul & del \"D:\\Outros\\.desinstalador-00000000000000ab\\manutencao.exe\" & rd \"D:\\Outros\\.desinstalador-00000000000000ab\""
+        );
+        // A marca sai sem diferenciar maiúsculas.
+        let caixa = Path::new(
+            "C:\\Program Files\\AXIORDOS\\.desinstalador-00000000000000ab\\manutencao.exe",
+        );
+        assert!(
+            argumentos_para_apagar_depois(caixa, true)
+                .ends_with(" & rd \"C:\\Program Files\\AXIORDOS\"")
+        );
+        // Se a marca é link (`tirar_marca` false), a privada sai mas a marca não é tocada.
+        assert_eq!(
+            argumentos_para_apagar_depois(exe, false),
+            "/d /v:off /c ping -n 3 127.0.0.1 >nul & del \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\manutencao.exe\" & rd \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\""
         );
         // Uma pasta comum (ex.: %TEMP%) nunca é apagada junto.
         let temp = Path::new("C:\\Users\\ana\\AppData\\Local\\Temp\\AxiordosArq-manutencao-1.exe");
-        assert!(!argumentos_para_apagar_depois(temp).contains(" rd "));
+        assert!(!argumentos_para_apagar_depois(temp, true).contains(" rd "));
         assert_eq!(
             nome_da_pasta_do_desinstalador(0xab),
             ".desinstalador-00000000000000ab"
@@ -1215,12 +1261,31 @@ mod testes {
     fn comando_de_apagar_depois_e_nome_da_copia() {
         let exe = Path::new("C:\\Users\\ana\\AppData\\Local\\Temp\\AxiordosArq-manutencao-1.exe");
         assert_eq!(
-            argumentos_para_apagar_depois(exe),
-            "/d /c ping -n 3 127.0.0.1 >nul & del \"C:\\Users\\ana\\AppData\\Local\\Temp\\AxiordosArq-manutencao-1.exe\""
+            argumentos_para_apagar_depois(exe, true),
+            "/d /v:off /c ping -n 3 127.0.0.1 >nul & del \"C:\\Users\\ana\\AppData\\Local\\Temp\\AxiordosArq-manutencao-1.exe\""
         );
         assert_eq!(
             nome_da_copia_temporaria(0x2a),
             "AxiordosArq-manutencao-000000000000002a.exe"
+        );
+    }
+
+    #[test]
+    fn caminho_com_percentual_ou_exclamacao_so_espera() {
+        // O `cmd` expande `%VAR%` mesmo entre aspas: com `%` ou `!` no caminho não se apaga nada.
+        let com_percentual = Path::new(
+            "C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\%TEMP%\\manutencao.exe",
+        );
+        assert_eq!(
+            argumentos_para_apagar_depois(com_percentual, true),
+            "/d /v:off /c ping -n 3 127.0.0.1 >nul"
+        );
+        let com_exclamacao = Path::new(
+            "C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\a!b\\manutencao.exe",
+        );
+        assert_eq!(
+            argumentos_para_apagar_depois(com_exclamacao, false),
+            "/d /v:off /c ping -n 3 127.0.0.1 >nul"
         );
     }
 

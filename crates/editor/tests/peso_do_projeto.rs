@@ -722,3 +722,56 @@ fn bloco_inteiro_em_quarentena_nao_pesa_mesmo_sem_cena_montada() {
         antes.total_triangulos
     );
 }
+
+/// A redução de texturas calculada em segundo plano não é aplicada se um bloco mudou no meio do
+/// cálculo: a edição da pessoa fica e nenhuma cópia troca de recurso.
+#[test]
+fn reducao_de_texturas_recusa_bloco_que_mudou_durante_o_calculo() {
+    let png_gigante = png_sintetico(4100, 8);
+    let cena_grande = cena_sintetica(24, Some(png_gigante));
+    let glb = escrever_glb(&cena_grande).expect("GLB com textura gigante");
+
+    let mut projeto = projeto_de_exemplo();
+    let mut recursos = BTreeMap::new();
+    let (id_rec_orig, ids) = adicionar_bloco_glb(
+        &mut projeto,
+        &mut recursos,
+        "quadro.glb",
+        "Quadro 4K",
+        glb,
+        2,
+    );
+    let (mut sessao, _avisos) = Sessao::de_arquivo(projeto, &recursos);
+
+    let pedido = sessao
+        .pedido_de_reducao_de_texturas_do_recurso(id_rec_orig)
+        .expect("pedido");
+    let versao = pedido.calcular().expect("versão reduzida");
+
+    // A pessoa põe uma cópia em quarentena enquanto o cálculo estaria rodando.
+    sessao
+        .por_em_quarentena(ids[0], vec!["B19".into()])
+        .expect("edição do usuário");
+
+    let r = sessao.aplicar_reducao_de_texturas(pedido, versao);
+    assert!(
+        r.is_err(),
+        "a redução calculada sobre outra versão foi aplicada"
+    );
+    for &id_obj in &ids {
+        let obj = sessao.projeto().obter(id_obj).expect("objeto existe");
+        assert_eq!(
+            obj.recurso, id_rec_orig,
+            "um recurso trocou apesar da recusa"
+        );
+    }
+    assert!(
+        sessao
+            .projeto()
+            .obter(ids[0])
+            .expect("objeto")
+            .quarentena
+            .is_some(),
+        "a edição feita durante o cálculo foi sobrescrita"
+    );
+}

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
+use std::sync::Arc;
 
 use leitor_ifc::{Conversao, ErroAplicacao, OpcoesConversao, ResumoAplicacao};
 use modelo::Recurso;
@@ -103,7 +104,8 @@ impl Sessao {
             ) {
                 Ok((cenas, arquivos)) => {
                     for (unidade, cena) in cenas {
-                        self.importadas.insert(ChaveCena::nova(id, unidade), cena);
+                        self.importadas
+                            .insert(ChaveCena::nova(id, unidade), Arc::new(cena));
                     }
                     self.mudou_o_que_a_planta_le();
                     self.arquivos.entry(hash).or_insert(arquivos);

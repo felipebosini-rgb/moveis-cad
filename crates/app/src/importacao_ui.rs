@@ -15,6 +15,8 @@ use editor::{ComoEntra, ErroImportar, Importacao, ResultadoDaImportacao, Sessao}
 use modelo::{ParteDaMalha, Projecao, Veio};
 use vista3d::{CameraVista, CenaVista, Linha3d};
 
+use crate::trabalho_de_bloco::{Calculo, MENSAGEM_FALHA};
+
 /// O que o detalhe diz de uma peça que não cabe na chapa inteira provisória (2750 × 1850 mm).
 const AVISO_MAIOR_QUE_A_CHAPA: &str = "Maior que a chapa provisória (2750 × 1850 mm): a verificação vai acusar. Pode marcar assim mesmo.";
 
@@ -190,6 +192,38 @@ fn formatar_cm_botao(cm: f64) -> String {
         format!("{:.1} cm", cm).replace('.', ",")
     }
 }
+/// Uma resposta a decisão (com `aplicar`) ou uma troca de unidade, como a tela pediu.
+#[derive(Clone, Copy, Debug)]
+enum PedidoDeTrabalho {
+    Decisao { indice: usize },
+    Unidade { mm: f64 },
+}
+
+/// A seleção de quando a troca de unidade começou: a peça e a identidade dela, que a troca não muda.
+#[derive(Clone, Debug, Default)]
+struct ContextoDaUnidade {
+    parte: Option<ParteDaMalha>,
+    identidade: Option<editor::IdentidadeDaParte>,
+}
+
+/// O trabalho em segundo plano da tela: o pedido, a seleção de antes e o cálculo que devolve a
+/// importação nova (ou a mensagem de recusa).
+struct Trabalho {
+    pedido: PedidoDeTrabalho,
+    contexto: ContextoDaUnidade,
+    calculo: Calculo<(Importacao, Result<(), String>)>,
+}
+
+/// A recusa de um pedido enquanto a importação está sendo recalculada em segundo plano.
+const MENSAGEM_TRABALHANDO: &str = "A importação está sendo recalculada; espere ela terminar.";
+
+/// A unidade em milímetros da posição `indice` de [`UNIDADES`].
+fn mm_da_unidade(indice: usize) -> Result<f64, ErroImportar> {
+    UNIDADES
+        .get(indice)
+        .map(|(_, mm)| *mm)
+        .ok_or(ErroImportar::UnidadeInvalida)
+}
 
 /// A importação aberta e o estado da tela dela.
 pub struct TelaDeImportacao {
@@ -218,6 +252,9 @@ pub struct TelaDeImportacao {
     /// O bloco que a confirmação troca ("Trocar por outro arquivo"), levado pela leitura do arquivo.
     /// `None` = a confirmação põe um bloco novo.
     troca: Option<modelo::Id<modelo::ObjetoMalha>>,
+    /// A resposta a uma decisão ou a troca de unidade calculando em segundo plano (ver
+    /// [`TelaDeImportacao::iniciar_decisao`]). Enquanto há um, a tela não aceita outra mudança.
+    trabalho: Option<Trabalho>,
 }
 
 impl TelaDeImportacao {
@@ -251,6 +288,7 @@ impl TelaDeImportacao {
             arrasto: None,
             pedidos_de_rolagem: 0,
             troca: None,
+            trabalho: None,
         };
         tela.refazer_previa();
         // Começa na primeira linha que é uma peça, para o detalhe não nascer vazio.
@@ -514,77 +552,99 @@ impl TelaDeImportacao {
         self.selecionar_parte(parte)
     }
 
+    /// A recusa de qualquer mudança na importação enquanto ela é recalculada em segundo plano. O
+    /// resultado do cálculo substitui a importação inteira: uma escolha feita nesse meio tempo se
+    /// perderia em silêncio. Por isso a regra mora aqui, e não só na interface.
+    fn recusar_se_trabalhando(&self) -> Result<(), String> {
+        if self.trabalhando() {
+            Err(MENSAGEM_TRABALHANDO.to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
     /// Marca ou desmarca a sugestão de uma linha. Marcar com a opção "decoração" escolhida
-    /// passa para "chapas livres" (a pessoa só marca uma peça para virar chapa).
-    pub fn marcar(&mut self, linha: usize, marcada: bool) -> bool {
+    /// passa para "chapas livres" (a pessoa só marca uma peça para virar chapa). Recusada (`Err`)
+    /// enquanto a importação é recalculada.
+    pub fn marcar(&mut self, linha: usize, marcada: bool) -> Result<bool, String> {
+        self.recusar_se_trabalhando()?;
         let Some(alvo) = self
             .linhas
             .get(linha)
             .filter(|l| l.sugestao.is_some())
             .map(|l| l.parte)
         else {
-            return false;
+            return Ok(false);
         };
         let aceito = self.importacao.marcar(alvo, marcada);
         if aceito && marcada {
             self.como = ComoEntra::ChapasLivres;
         }
         self.refazer_anotacoes();
-        aceito
+        Ok(aceito)
     }
 
     /// Gira o veio da sugestão selecionada.
-    pub fn girar_veio(&mut self) -> bool {
+    pub fn girar_veio(&mut self) -> Result<bool, String> {
+        self.recusar_se_trabalhando()?;
         let Some(alvo) = self.sugestao_selecionada().map(|s| s.alvo) else {
-            return false;
+            return Ok(false);
         };
         let girou = self.importacao.girar_veio(alvo);
         self.refazer_anotacoes();
-        girou
+        Ok(girou)
     }
 
     /// Gira o veio de todas as peças marcadas do material da peça selecionada (pela identidade
     /// do material no modelo, não pelo nome). Devolve quantas girou.
-    pub fn girar_veio_do_material(&mut self) -> usize {
+    pub fn girar_veio_do_material(&mut self) -> Result<usize, String> {
+        self.recusar_se_trabalhando()?;
         let Some(material) = self.sugestao_selecionada().map(|s| s.indice_do_material) else {
-            return 0;
+            return Ok(0);
         };
         let girou = self.importacao.girar_veio_do_material(material);
         self.refazer_anotacoes();
-        girou
+        Ok(girou)
     }
 
     /// Marca ou desmarca todas as sugestões do modelo. Devolve quantas mudaram.
-    pub fn marcar_todas(&mut self, marcada: bool) -> usize {
+    pub fn marcar_todas(&mut self, marcada: bool) -> Result<usize, String> {
+        self.recusar_se_trabalhando()?;
         let mudaram = self.importacao.marcar_todas(marcada);
         self.refazer_anotacoes();
-        mudaram
+        Ok(mudaram)
     }
 
     /// Marca todas as sugestões do material da peça selecionada (as sem material, se ela não
     /// tem). Devolve quantas mudaram; zero se a seleção não é uma peça.
-    pub fn marcar_do_material(&mut self, marcada: bool) -> usize {
+    pub fn marcar_do_material(&mut self, marcada: bool) -> Result<usize, String> {
+        self.recusar_se_trabalhando()?;
         let Some(material) = self.material_da_selecionada() else {
-            return 0;
+            return Ok(0);
         };
         let mudaram = self.importacao.marcar_do_material(Some(material), marcada);
         self.refazer_anotacoes();
-        mudaram
+        Ok(mudaram)
     }
 
     /// Marca ou desmarca a linha selecionada e tudo que está embaixo dela na árvore. Devolve
     /// quantas sugestões mudaram.
-    pub fn marcar_do_grupo(&mut self, marcada: bool) -> usize {
+    pub fn marcar_do_grupo(&mut self, marcada: bool) -> Result<usize, String> {
+        self.recusar_se_trabalhando()?;
         let Some(parte) = self.parte_selecionada() else {
-            return 0;
+            return Ok(0);
         };
         let mudaram = self.importacao.marcar_do_ramo(parte, marcada);
         self.refazer_anotacoes();
-        mudaram
+        Ok(mudaram)
     }
 
-    /// Quais botões de marcar em lote têm efeito agora (os sem efeito ficam desabilitados).
+    /// Quais botões de marcar em lote têm efeito agora (os sem efeito ficam desabilitados). Com
+    /// um recálculo em curso, nenhum tem: todos ficam desabilitados.
     pub fn lotes(&self) -> Lotes {
+        if self.trabalhando() {
+            return Lotes::default();
+        }
         let imp = &self.importacao;
         let tem_efeito = |escopo: Option<Escopo>, marcada: bool| {
             escopo.is_some_and(|e| imp.mudariam_ao_marcar(e, marcada) > 0)
@@ -623,11 +683,19 @@ impl TelaDeImportacao {
     }
 
     /// Troca a unidade (OBJ e 3DS): relê o arquivo e refaz a prévia, mantendo a seleção na
-    /// mesma peça. `indice` é a posição em [`UNIDADES`].
+    /// mesma peça. `indice` é a posição em [`UNIDADES`]. Calcula na hora; a versão que não trava a
+    /// janela é [`TelaDeImportacao::iniciar_unidade`].
+    #[cfg(test)]
     pub fn definir_unidade(&mut self, indice: usize) -> Result<(), ErroImportar> {
-        let Some((_, mm)) = UNIDADES.get(indice) else {
-            return Err(ErroImportar::UnidadeInvalida);
-        };
+        let mm = mm_da_unidade(indice)?;
+        let contexto = self.contexto_da_unidade();
+        self.importacao.definir_unidade(mm)?;
+        self.depois_da_unidade(contexto);
+        Ok(())
+    }
+
+    /// A seleção como está agora: a peça e a identidade dela (que sobrevive à troca de unidade).
+    fn contexto_da_unidade(&self) -> ContextoDaUnidade {
         // O índice de um corpo muda com a unidade: a seleção acompanha o corpo pela identidade
         // dele (o menor triângulo), e não pela posição.
         let parte = self
@@ -637,11 +705,16 @@ impl TelaDeImportacao {
         let identidade = parte
             .filter(|p| p.corpo.is_some())
             .and_then(|p| self.importacao.identidade_da_parte(p));
-        self.importacao.definir_unidade(*mm)?;
+        ContextoDaUnidade { parte, identidade }
+    }
+
+    /// Depois da troca de unidade (já feita na importação): refaz a prévia e põe a seleção de volta
+    /// na mesma peça.
+    fn depois_da_unidade(&mut self, contexto: ContextoDaUnidade) {
         self.refazer_previa();
-        let parte = match identidade {
-            Some(id) => self.importacao.parte_da_identidade(id).or(parte),
-            None => parte,
+        let parte = match contexto.identidade {
+            Some(id) => self.importacao.parte_da_identidade(id).or(contexto.parte),
+            None => contexto.parte,
         };
         self.selecionada = parte
             .and_then(|p| self.linhas.iter().position(|l| l.parte == p))
@@ -657,7 +730,6 @@ impl TelaDeImportacao {
         self.refazer_anotacoes();
         // O tamanho mudou: o enquadramento vale de novo.
         self.zoom = 1.0;
-        Ok(())
     }
 
     /// Monta o estado completo da faixa e lista "Saúde do bloco" para a interface,
@@ -803,25 +875,116 @@ impl TelaDeImportacao {
     }
 
     /// Responde a uma decisão obrigatória (`B06`, `B17` ou `B12`) e atualiza a prévia quando
-    /// a resposta altera a geometria ou a unidade.
-    pub fn responder_decisao(
+    /// a resposta altera a geometria ou a unidade. Calcula na hora, sem a recusa de
+    /// [`TelaDeImportacao::iniciar_decisao`]: só para dentro dela (e dos testes).
+    fn responder_decisao(
         &mut self,
         indice_decisao: usize,
         aplicar: bool,
     ) -> Result<(), ErroImportar> {
         self.importacao.responder_decisao(indice_decisao, aplicar)?;
         if aplicar {
-            self.refazer_previa();
-            self.selecionada = self
-                .linhas
-                .iter()
-                .position(|l| l.sugestao.is_some())
-                .or_else(|| self.linhas.iter().position(|l| l.tem_malha));
-            self.recalcular_destacados();
-            self.refazer_anotacoes();
-            self.zoom = 1.0;
+            self.depois_da_decisao();
         }
         Ok(())
+    }
+
+    fn depois_da_decisao(&mut self) {
+        self.refazer_previa();
+        self.selecionada = self
+            .linhas
+            .iter()
+            .position(|l| l.sugestao.is_some())
+            .or_else(|| self.linhas.iter().position(|l| l.tem_malha));
+        self.recalcular_destacados();
+        self.refazer_anotacoes();
+        self.zoom = 1.0;
+    }
+
+    /// Começa em segundo plano a resposta a uma decisão. Sem `aplicar` ("Manter assim") não há
+    /// trabalho pesado e a resposta sai na hora.
+    pub fn iniciar_decisao(&mut self, indice_decisao: usize, aplicar: bool) -> Result<(), String> {
+        self.recusar_se_trabalhando()?;
+        if !aplicar {
+            return self
+                .responder_decisao(indice_decisao, false)
+                .map_err(|erro| erro.to_string());
+        }
+        self.iniciar_trabalho(
+            PedidoDeTrabalho::Decisao {
+                indice: indice_decisao,
+            },
+            ContextoDaUnidade::default(),
+        )
+    }
+
+    /// Começa em segundo plano a troca de unidade (ver [`TelaDeImportacao::definir_unidade`]).
+    pub fn iniciar_unidade(&mut self, indice: usize) -> Result<(), String> {
+        let mm = mm_da_unidade(indice).map_err(|erro| erro.to_string())?;
+        let contexto = self.contexto_da_unidade();
+        self.iniciar_trabalho(PedidoDeTrabalho::Unidade { mm }, contexto)
+    }
+
+    /// Há uma resposta ou troca de unidade calculando em segundo plano: a tela não aceita outra
+    /// mudança na importação nem a confirmação até ela terminar.
+    pub fn trabalhando(&self) -> bool {
+        self.trabalho.is_some()
+    }
+
+    fn iniciar_trabalho(
+        &mut self,
+        pedido: PedidoDeTrabalho,
+        contexto: ContextoDaUnidade,
+    ) -> Result<(), String> {
+        if self.trabalho.is_some() {
+            return Err(MENSAGEM_TRABALHANDO.to_owned());
+        }
+        // A thread calcula numa cópia: a tela segue com a importação antiga até o resultado chegar.
+        let copia = self.importacao.clone();
+        let calculo = Calculo::iniciar("importacao-decisao", move || {
+            let mut nova = copia;
+            let resultado = match pedido {
+                PedidoDeTrabalho::Decisao { indice } => nova.responder_decisao(indice, true),
+                PedidoDeTrabalho::Unidade { mm } => nova.definir_unidade(mm),
+            };
+            // A impressão da cena nova também sai aqui, e não na tela ao confirmar.
+            nova.aquecer_impressao_de_geometria();
+            (nova, resultado.map_err(|erro| erro.to_string()))
+        })
+        .map_err(|erro| erro.to_string())?;
+        self.trabalho = Some(Trabalho {
+            pedido,
+            contexto,
+            calculo,
+        });
+        Ok(())
+    }
+
+    /// O resultado do trabalho em segundo plano, quando ele termina: põe a importação nova no lugar
+    /// e refaz a prévia e a seleção como a resposta síncrona faria. `None` enquanto calcula.
+    pub fn receber_trabalho(&mut self) -> Option<Result<(), String>> {
+        let recebido = match self.trabalho.as_ref()?.calculo.receber() {
+            Ok(None) => return None,
+            Ok(Some(par)) => Some(par),
+            // A thread entrou em pânico: a importação antiga segue, sem nada aplicado.
+            Err(_) => None,
+        };
+        let Trabalho {
+            pedido, contexto, ..
+        } = self.trabalho.take()?;
+        let Some((nova, resultado)) = recebido else {
+            return Some(Err(MENSAGEM_FALHA.to_owned()));
+        };
+        // Como na resposta síncrona, a importação fica com o que o editor deixou mesmo se falhar.
+        self.importacao = nova;
+        if let Err(erro) = resultado {
+            return Some(Err(erro));
+        }
+        match pedido {
+            PedidoDeTrabalho::Decisao { .. } => self.depois_da_decisao(),
+            PedidoDeTrabalho::Unidade { .. } => self.depois_da_unidade(contexto),
+        }
+        Some(Ok(()))
     }
 
     /// Põe o modelo no projeto como a pessoa escolheu.
@@ -1212,7 +1375,7 @@ mod testes {
         let d = tela.detalhe().unwrap();
         assert!(d.travada);
         assert!(!d.motivo.is_empty());
-        assert!(!tela.marcar(i, true), "travada não marca");
+        assert!(!tela.marcar(i, true).unwrap(), "travada não marca");
         assert_eq!(tela.como(), ComoEntra::Decoracao);
     }
 
@@ -1225,14 +1388,14 @@ mod testes {
             .position(|l| l.nome == "Lateral")
             .unwrap();
         assert_eq!(tela.marcadas(), 1);
-        assert!(tela.marcar(i, false));
+        assert!(tela.marcar(i, false).unwrap());
         assert_eq!(tela.marcadas(), 0);
         assert_eq!(
             tela.como(),
             ComoEntra::Decoracao,
             "desmarcar não muda o modo"
         );
-        assert!(tela.marcar(i, true));
+        assert!(tela.marcar(i, true).unwrap());
         assert_eq!(tela.marcadas(), 1);
         assert_eq!(tela.como(), ComoEntra::ChapasLivres);
     }
@@ -1252,7 +1415,7 @@ mod testes {
             .iter()
             .position(|l| l.nome == "Lateral")
             .unwrap();
-        tela.marcar(i, false);
+        tela.marcar(i, false).unwrap();
         assert!(tela.anotacoes().len() < n, "desmarcada, perde as linhas");
     }
 
@@ -1263,13 +1426,13 @@ mod testes {
         let antes = tela.anotacoes().to_vec();
         let d0 = tela.detalhe().unwrap();
         assert!(d0.pode_girar_veio, "a lateral tem veio no modelo");
-        assert!(tela.girar_veio());
+        assert!(tela.girar_veio().unwrap());
         let d1 = tela.detalhe().unwrap();
         assert_ne!(d0.veio, d1.veio);
         assert!(d1.veio.contains("girado"));
         assert_ne!(antes, tela.anotacoes());
         // Girar de novo volta ao veio do modelo.
-        assert!(tela.girar_veio());
+        assert!(tela.girar_veio().unwrap());
         assert_eq!(tela.detalhe().unwrap().veio, d0.veio);
         assert_eq!(tela.anotacoes(), antes);
     }
@@ -1401,7 +1564,7 @@ mod testes {
         assert!(d.pode_girar_veio_do_material);
         let veio_antes = d.veio.clone();
         assert_eq!(
-            tela.girar_veio_do_material(),
+            tela.girar_veio_do_material().unwrap(),
             2,
             "A e B; o bloco está travado"
         );
@@ -1419,15 +1582,15 @@ mod testes {
             .iter()
             .position(|l| l.nome == "B")
             .unwrap();
-        assert!(tela.marcar(b, false));
-        assert_eq!(tela.girar_veio_do_material(), 1);
+        assert!(tela.marcar(b, false).unwrap());
+        assert_eq!(tela.girar_veio_do_material().unwrap(), 1);
 
         // Sem veio (glTF sem textura): o botão fica desabilitado e não gira nada.
         let (_, mut sem_veio) = tela_gltf();
         sem_veio.selecionar(1);
         let d = sem_veio.detalhe().unwrap();
         assert!(!d.pode_girar_veio && !d.pode_girar_veio_do_material);
-        assert_eq!(sem_veio.girar_veio_do_material(), 0);
+        assert_eq!(sem_veio.girar_veio_do_material().unwrap(), 0);
     }
 
     /// M1: a peça maior que a chapa inteira provisória (2750 × 1850, considerando o veio) mostra
@@ -1454,7 +1617,7 @@ mod testes {
             d.aviso
         );
         assert!(d.marcada && !d.travada, "continua marcável");
-        assert!(tela.marcar(tampo, false) && tela.marcar(tampo, true));
+        assert!(tela.marcar(tampo, false).unwrap() && tela.marcar(tampo, true).unwrap());
         let painel = linha(&tela, "Painel");
         tela.selecionar(painel);
         assert!(tela.detalhe().unwrap().aviso.is_empty());
@@ -1463,7 +1626,7 @@ mod testes {
         let tira = linha(&tela, "Tira");
         tela.selecionar(tira);
         assert!(tela.detalhe().unwrap().aviso.is_empty());
-        assert!(tela.girar_veio());
+        assert!(tela.girar_veio().unwrap());
         assert!(!tela.detalhe().unwrap().aviso.is_empty());
     }
 
@@ -1605,7 +1768,7 @@ mod testes {
             .iter()
             .position(|l| l.nome == "Lateral")
             .unwrap();
-        tela.marcar(i, false);
+        tela.marcar(i, false).unwrap();
         tela.selecionar(i);
         tela.rolar(3.0);
         // cm: o mesmo OBJ passa a valer dez vezes mais.
@@ -1670,8 +1833,8 @@ mod testes {
         };
         let c = linha_de_c(&tela, "60");
         tela.selecionar(c);
-        assert!(tela.marcar(c, false));
-        assert!(tela.girar_veio());
+        assert!(tela.marcar(c, false).unwrap());
+        assert!(tela.girar_veio().unwrap());
 
         tela.definir_unidade(1).unwrap();
         let c = linha_de_c(&tela, "600");
@@ -1739,11 +1902,15 @@ mod testes {
         );
         assert!(lotes.desmarcar_todas);
 
-        assert_eq!(tela.marcar_todas(false), 1);
+        assert_eq!(tela.marcar_todas(false).unwrap(), 1);
         assert_eq!(tela.contagem_de_marcadas(), "0 de 3 marcadas");
         let lotes = tela.lotes();
         assert!(lotes.marcar_todas && !lotes.desmarcar_todas);
-        assert_eq!(tela.marcar_todas(true), 1, "as travadas não entram");
+        assert_eq!(
+            tela.marcar_todas(true).unwrap(),
+            1,
+            "as travadas não entram"
+        );
         assert_eq!(tela.contagem_de_marcadas(), "1 de 3 marcadas");
     }
 
@@ -1758,15 +1925,15 @@ mod testes {
         let lotes = tela.lotes();
         assert!(!lotes.marcar_grupo && lotes.desmarcar_grupo);
         assert!(!lotes.marcar_material, "o armário não tem material");
-        assert_eq!(tela.marcar_do_grupo(false), 2);
+        assert_eq!(tela.marcar_do_grupo(false).unwrap(), 2);
         assert_eq!(tela.contagem_de_marcadas(), "1 de 3 marcadas");
-        assert_eq!(tela.marcar_do_grupo(false), 0, "já desmarcado");
+        assert_eq!(tela.marcar_do_grupo(false).unwrap(), 0, "já desmarcado");
         assert!(!tela.lotes().desmarcar_grupo);
 
         // O glTF não tem material: a peça não tem "este material" para marcar.
         tela.selecionar(1);
         assert!(!tela.lotes().marcar_material);
-        assert_eq!(tela.marcar_do_material(true), 0);
+        assert_eq!(tela.marcar_do_material(true).unwrap(), 0);
         assert!(tela.lotes().marcar_grupo);
     }
 
@@ -1778,13 +1945,13 @@ mod testes {
             ("C", 600.0, 400.0, 18.0),
         ]);
         tela.definir_como(ComoEntra::ChapasLivres);
-        assert!(tela.marcar(1, false));
+        assert!(tela.marcar(1, false).unwrap());
         tela.selecionar(0);
         assert!(
             tela.lotes().marcar_material,
             "B desmarcada, do mesmo material"
         );
-        assert_eq!(tela.marcar_do_material(true), 1);
+        assert_eq!(tela.marcar_do_material(true).unwrap(), 1);
         assert_eq!(tela.contagem_de_marcadas(), "3 de 3 marcadas");
         assert!(!tela.lotes().marcar_material);
     }
@@ -1806,13 +1973,13 @@ mod testes {
         assert_eq!(tela.importacao().sugestoes().len(), 20_000);
 
         let t = Instant::now();
-        assert_eq!(tela.marcar_todas(false), 20_000);
+        assert_eq!(tela.marcar_todas(false).unwrap(), 20_000);
         let linhas = tela.linhas_tela();
         let lotes = tela.lotes();
         let contagem = tela.contagem_de_marcadas();
         let desmarcar = t.elapsed();
         let t = Instant::now();
-        assert_eq!(tela.marcar_todas(true), 20_000);
+        assert_eq!(tela.marcar_todas(true).unwrap(), 20_000);
         let _ = tela.linhas_tela();
         let _ = tela.lotes();
         let marcar = t.elapsed();
@@ -1828,5 +1995,119 @@ mod testes {
                 "{desmarcar:?}"
             );
         }
+    }
+
+    /// Espera o trabalho em segundo plano da tela (no máximo 10 s).
+    fn esperar_trabalho(tela: &mut TelaDeImportacao) -> Result<(), String> {
+        let limite = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(resultado) = tela.receber_trabalho() {
+                return resultado;
+            }
+            assert!(
+                std::time::Instant::now() < limite,
+                "a troca de unidade não terminou em 10 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// A troca de unidade em segundo plano chega ao mesmo resultado que a síncrona, sem travar a
+    /// tela: enquanto calcula, a importação antiga segue e outra mudança é recusada.
+    #[test]
+    fn trocar_a_unidade_em_segundo_plano_da_o_mesmo_que_a_sincrona() {
+        let (_, mut sincrona) = tela(&painel_e_vidro());
+        let (_, mut de_fundo) = tela(&painel_e_vidro());
+        let i = sincrona
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "Lateral")
+            .unwrap();
+        sincrona.marcar(i, false).unwrap();
+        sincrona.selecionar(i);
+        de_fundo.marcar(i, false).unwrap();
+        de_fundo.selecionar(i);
+
+        sincrona.definir_unidade(1).unwrap();
+
+        de_fundo.iniciar_unidade(1).expect("começar a troca");
+        assert!(de_fundo.trabalhando());
+        assert!(
+            de_fundo.iniciar_unidade(0).is_err(),
+            "com a troca em curso, outra troca é recusada"
+        );
+        assert_eq!(de_fundo.indice_da_unidade(), Some(0));
+        assert_eq!(esperar_trabalho(&mut de_fundo), Ok(()));
+        assert!(!de_fundo.trabalhando());
+        assert_eq!(de_fundo.indice_da_unidade(), Some(1));
+        assert_eq!(
+            de_fundo.importacao().tamanho_total_texto(),
+            sincrona.importacao().tamanho_total_texto()
+        );
+        assert_eq!(de_fundo.selecionada(), sincrona.selecionada());
+        assert_eq!(de_fundo.zoom(), 1.0);
+    }
+
+    fn lateral_marcada(tela: &TelaDeImportacao) -> bool {
+        tela.linhas_tela()
+            .iter()
+            .find(|l| l.nome == "Lateral")
+            .is_some_and(|l| l.marcada)
+    }
+
+    /// Com a troca de unidade em curso, desmarcar a Lateral é recusado com o aviso; a escolha
+    /// feita antes do cálculo se mantém depois dele, como na troca síncrona. Nada se perde.
+    #[test]
+    fn desmarcar_durante_o_calculo_e_recusado_e_a_escolha_de_antes_se_mantem() {
+        let (_, mut sincrona) = tela(&painel_e_vidro());
+        let (_, mut de_fundo) = tela(&painel_e_vidro());
+        let i = sincrona
+            .linhas_tela()
+            .iter()
+            .position(|l| l.nome == "Lateral")
+            .unwrap();
+        // A escolha de antes do cálculo: a Lateral sai do projeto.
+        sincrona.marcar(i, false).unwrap();
+        de_fundo.marcar(i, false).unwrap();
+        assert!(!lateral_marcada(&de_fundo));
+
+        sincrona.definir_unidade(3).unwrap();
+        de_fundo.iniciar_unidade(3).expect("começar a troca");
+        assert!(de_fundo.trabalhando());
+
+        // Durante o cálculo, nenhuma mudança na importação entra, e a tela diz por quê.
+        assert_eq!(
+            de_fundo.marcar(i, true),
+            Err(MENSAGEM_TRABALHANDO.to_owned())
+        );
+        assert_eq!(
+            de_fundo.marcar_todas(true),
+            Err(MENSAGEM_TRABALHANDO.to_owned())
+        );
+        assert_eq!(de_fundo.girar_veio(), Err(MENSAGEM_TRABALHANDO.to_owned()));
+        assert_eq!(
+            de_fundo.iniciar_decisao(0, false),
+            Err(MENSAGEM_TRABALHANDO.to_owned())
+        );
+        assert_eq!(
+            de_fundo.lotes(),
+            Lotes::default(),
+            "sem lote enquanto recalcula"
+        );
+
+        assert_eq!(esperar_trabalho(&mut de_fundo), Ok(()));
+        assert!(!de_fundo.trabalhando());
+        assert_eq!(de_fundo.indice_da_unidade(), Some(3));
+        assert!(
+            !lateral_marcada(&de_fundo),
+            "a escolha de antes do cálculo se manteve"
+        );
+        assert_eq!(lateral_marcada(&de_fundo), lateral_marcada(&sincrona));
+        assert_eq!(
+            de_fundo.importacao().tamanho_total_texto(),
+            sincrona.importacao().tamanho_total_texto()
+        );
+        // Depois do cálculo, a mesma mudança volta a ser aceita.
+        assert!(de_fundo.marcar(i, true).is_ok());
     }
 }

@@ -186,7 +186,10 @@ fn bloco_em_quarentena_zero_triangulos_em_cena_bvh_e_caixa_laranja_selecionavel(
         .0;
 
     let mut importadas = BTreeMap::new();
-    importadas.insert(ChaveCena::nova(rec, None), cena_duas_partes(false));
+    importadas.insert(
+        ChaveCena::nova(rec, None),
+        Arc::new(cena_duas_partes(false)),
+    );
     let mut cache_tex = HashMap::new();
 
     let cena = CenaVista::montar_com_cache(&p, &importadas, &BTreeMap::new(), &mut cache_tex);
@@ -273,7 +276,10 @@ fn partes_em_quarentena_omitidas_com_caixa_laranja_da_impressao() {
         .0;
 
     let mut importadas = BTreeMap::new();
-    importadas.insert(ChaveCena::nova(rec, None), cena_duas_partes(false));
+    importadas.insert(
+        ChaveCena::nova(rec, None),
+        Arc::new(cena_duas_partes(false)),
+    );
     let mut cache_tex = HashMap::new();
 
     let cena = CenaVista::montar_com_cache(&p, &importadas, &BTreeMap::new(), &mut cache_tex);
@@ -332,7 +338,10 @@ fn vidro_b08_vira_vidro_transparente_e_sem_vidro_fica_igual() {
         .0;
 
     let mut importadas = BTreeMap::new();
-    importadas.insert(ChaveCena::nova(rec_vidro, None), cena_duas_partes(true));
+    importadas.insert(
+        ChaveCena::nova(rec_vidro, None),
+        Arc::new(cena_duas_partes(true)),
+    );
     let mut cache_tex = HashMap::new();
 
     let cena = CenaVista::montar_com_cache(&p, &importadas, &BTreeMap::new(), &mut cache_tex);
@@ -498,11 +507,14 @@ fn realista_fase_a_e_passes_ia_iguais_com_bloco_nan_e_x1000_em_quarentena() {
         .0;
 
     let mut importadas_base = BTreeMap::new();
-    importadas_base.insert(ChaveCena::nova(rec_bom, None), cena_duas_partes(false));
+    importadas_base.insert(
+        ChaveCena::nova(rec_bom, None),
+        Arc::new(cena_duas_partes(false)),
+    );
 
     let mut importadas_quar = importadas_base.clone();
-    importadas_quar.insert(ChaveCena::nova(rec_nan, None), cena_com_nan());
-    importadas_quar.insert(ChaveCena::nova(rec_x1000, None), cena_x1000());
+    importadas_quar.insert(ChaveCena::nova(rec_nan, None), Arc::new(cena_com_nan()));
+    importadas_quar.insert(ChaveCena::nova(rec_x1000, None), Arc::new(cena_x1000()));
 
     let mut cache_base = HashMap::new();
     let cena_base = Arc::new(CenaVista::montar_com_cache(

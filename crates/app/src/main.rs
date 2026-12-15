@@ -86,6 +86,7 @@ mod simplificacao_ui;
 mod tabelas_disco;
 mod teclado;
 mod tipo_de_arquivo;
+mod trabalho_de_bloco;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -184,6 +185,9 @@ struct Estado {
     /// A importação lendo em segundo plano (ver `importacao_fundo`). Enquanto há uma, o botão
     /// Importar fica desligado e o painel de progresso aparece.
     leitura_em_curso: Option<importacao_fundo::LeituraEmCurso>,
+    /// O trabalho pesado de um bloco (Corrigir, aplicar simplificação, reduzir texturas) em segundo
+    /// plano (ver `trabalho_de_bloco`). Só um por vez.
+    trabalho_de_bloco: Option<trabalho_de_bloco::EmCurso>,
     /// A abertura de um projeto lendo em segundo plano (ver `abertura_fundo`). Enquanto há uma, o
     /// painel modal de abertura está na tela e nada troca nem grava o projeto.
     abertura_em_curso: Option<abertura_fundo::AberturaEmCurso>,
@@ -957,6 +961,23 @@ fn mudar_importacao(app: &Janela, e: &mut Estado, f: impl FnOnce(&mut TelaDeImpo
     app.window().request_redraw();
 }
 
+/// Aplica `f` à tela de importação aberta, que pode recusar a mudança (a importação está sendo
+/// recalculada): a recusa vai para a faixa de erro da tela, e a tela segue como estava.
+fn mudar_importacao_recusavel(
+    app: &Janela,
+    e: &mut Estado,
+    f: impl FnOnce(&mut TelaDeImportacao) -> Result<(), String>,
+) {
+    let mut erro = String::new();
+    if let Some(tela) = e.importacao.as_mut()
+        && let Err(recusa) = f(tela)
+    {
+        erro = recusa;
+    }
+    espelhar_importacao(app, e, &erro);
+    app.window().request_redraw();
+}
+
 /// Aplica `f` à tela de importação aberta quando só a **câmera** da prévia muda (roda do mouse,
 /// reenquadrar): nada do que a tela espelha (árvore, detalhe, tamanho) muda, então só a prévia
 /// é redesenhada.
@@ -974,6 +995,14 @@ fn cancelar_importacao(app: &Janela, e: &mut Estado) {
 }
 
 fn fechar_importacao(app: &Janela, e: &mut Estado) {
+    // Fechar a tela com uma resposta ou troca de unidade calculando descarta o cálculo: a barra não
+    // pode continuar dizendo que trabalha.
+    if e.importacao
+        .as_ref()
+        .is_some_and(TelaDeImportacao::trabalhando)
+    {
+        e.projeto.sessao.definir_mensagem(String::new());
+    }
     e.importacao = None;
     e.projeto.sessao.cancelar_troca();
     e.linhas_importacao = None;
@@ -990,6 +1019,16 @@ fn confirmar_importacao(app: &Janela, e: &mut Estado) {
     let Some(tela) = e.importacao.as_ref() else {
         return;
     };
+    // A importação está sendo recalculada (uma decisão ou a unidade): confirmar agora deixaria
+    // de fora a resposta que ainda não chegou.
+    if tela.trabalhando() {
+        e.projeto.sessao.definir_mensagem(
+            "A importação está sendo recalculada; espere ela terminar e confirme depois."
+                .to_string(),
+        );
+        redesenhar(app, e);
+        return;
+    }
     // Com um bloco à espera ("Trocar por outro arquivo"), o arquivo troca o recurso dele em vez de
     // entrar como bloco novo. O alvo veio com a leitura e está na tela (não numa marca da sessão).
     let resultado = match tela.troca() {
@@ -1365,41 +1404,33 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
         mudar_importacao(&app, e, |t| t.selecionar(i.max(0) as usize));
     });
     ligar_imp!(on_marcar, |app, e, i, marcada| {
-        mudar_importacao(&app, e, |t| {
-            t.marcar(i.max(0) as usize, marcada);
-        });
+        mudar_importacao_recusavel(&app, e, |t| t.marcar(i.max(0) as usize, marcada).map(drop));
     });
     ligar_imp!(on_girar_veio, |app, e| {
-        mudar_importacao(&app, e, |t| {
-            t.girar_veio();
-        });
+        mudar_importacao_recusavel(&app, e, |t| t.girar_veio().map(drop));
     });
     ligar_imp!(on_girar_veio_do_material, |app, e| {
-        mudar_importacao(&app, e, |t| {
-            t.girar_veio_do_material();
-        });
+        mudar_importacao_recusavel(&app, e, |t| t.girar_veio_do_material().map(drop));
     });
     ligar_imp!(on_marcar_todas, |app, e, marcada| {
-        mudar_importacao(&app, e, |t| {
-            t.marcar_todas(marcada);
-        });
+        mudar_importacao_recusavel(&app, e, |t| t.marcar_todas(marcada).map(drop));
     });
     ligar_imp!(on_marcar_do_material, |app, e| {
-        mudar_importacao(&app, e, |t| {
-            t.marcar_do_material(true);
-        });
+        mudar_importacao_recusavel(&app, e, |t| t.marcar_do_material(true).map(drop));
     });
     ligar_imp!(on_marcar_do_grupo, |app, e, marcada| {
-        mudar_importacao(&app, e, |t| {
-            t.marcar_do_grupo(marcada);
-        });
+        mudar_importacao_recusavel(&app, e, |t| t.marcar_do_grupo(marcada).map(drop));
     });
     ligar_imp!(on_escolher_unidade, |app, e, i| {
+        // A troca relê o arquivo: roda em segundo plano (ver `trabalho_de_bloco`).
         let mut erro = String::new();
-        if let Some(t) = e.importacao.as_mut()
-            && let Err(falha) = t.definir_unidade(i.max(0) as usize)
-        {
-            erro = falha.to_string();
+        if let Some(t) = e.importacao.as_mut() {
+            match t.iniciar_unidade(i.max(0) as usize) {
+                Ok(()) => e.projeto.sessao.definir_mensagem(
+                    "Trocando a unidade… (pode levar alguns segundos)".to_owned(),
+                ),
+                Err(falha) => erro = falha,
+            }
         }
         espelhar_importacao(&app, e, &erro);
         app.window().request_redraw();
@@ -1434,11 +1465,17 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
                 simplificacao_ui::abrir_para_importacao(&app, e, cena, Some(mm), nome);
             }
         } else {
+            // "Aplicar" recalcula a importação em segundo plano (ver `trabalho_de_bloco`); "Manter"
+            // sai na hora.
             let mut erro = String::new();
-            if let Some(t) = e.importacao.as_mut()
-                && let Err(falha) = t.responder_decisao(indice, aplicar)
-            {
-                erro = falha.to_string();
+            if let Some(t) = e.importacao.as_mut() {
+                match t.iniciar_decisao(indice, aplicar) {
+                    Ok(()) if aplicar => e.projeto.sessao.definir_mensagem(
+                        "Aplicando a correção… (pode levar alguns segundos)".to_owned(),
+                    ),
+                    Ok(()) => {}
+                    Err(falha) => erro = falha,
+                }
             }
             espelhar_importacao(&app, e, &erro);
         }
@@ -1557,6 +1594,7 @@ fn main() {
         previa_suja: false,
         linhas_importacao: None,
         leitura_em_curso: None,
+        trabalho_de_bloco: None,
         abertura_em_curso: None,
         recuperacoes_adiadas: false,
         // O acervo é lido uma vez, aqui; quem precisa (a sessão, a planilha) pede a mesma cópia.
@@ -2125,6 +2163,19 @@ fn main() {
             simplificacao_ui::TIQUE,
             move || {
                 ctx.com_estado_e_janela(simplificacao_ui::tique);
+            },
+        );
+    }
+    // O trabalho pesado de um bloco e a resposta da importação em segundo plano: o resultado chega
+    // por este tique, sem travar a janela.
+    let tique_do_trabalho = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_do_trabalho.start(
+            slint::TimerMode::Repeated,
+            trabalho_de_bloco::TIQUE,
+            move || {
+                ctx.com_estado_e_janela(trabalho_de_bloco::tique);
             },
         );
     }

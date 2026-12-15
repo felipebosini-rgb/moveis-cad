@@ -720,6 +720,7 @@ impl Sessao {
         let cena = self
             .cenas_importadas()
             .get(&ChaveCena::do_objeto(primeiro))?
+            .as_ref()
             .clone();
         Some((cena, primeiro.mm_por_unidade, primeiro.nome.clone()))
     }
@@ -734,6 +735,7 @@ impl Sessao {
         let cena = self
             .cenas_importadas()
             .get(&ChaveCena::do_objeto(obj))?
+            .as_ref()
             .clone();
         Some((cena, obj.mm_por_unidade, obj.nome.clone()))
     }
@@ -757,6 +759,7 @@ impl Sessao {
                     "o modelo deste bloco não está carregado na sessão".to_owned(),
                 )
             })?
+            .as_ref()
             .clone();
         Ok(TarefaDeSimplificacao::iniciar(
             cena,
@@ -789,18 +792,17 @@ impl Sessao {
     /// (`escrever_glb`), troca o recurso preservando `recurso_original` (simplificar sempre conta
     /// como `muda_o_visual = true`), tudo numa única transação de desfazer/refazer.
     ///
-    /// Recusa com [`MENSAGEM_QUASE_NAO_ALIVIA`] quando `previa.quase_nao_alivia` for `true`.
+    /// Recusa com [`MENSAGEM_QUASE_NAO_ALIVIA`] quando `previa.quase_nao_alivia` for `true`. É a
+    /// sequência de [`Sessao::pedido_de_simplificacao_do_bloco`], [`PedidoDeSimplificacao::calcular`]
+    /// e [`Sessao::aplicar_simplificacao`].
     pub fn aplicar_simplificacao_do_bloco(
         &mut self,
         objeto: Id<ObjetoMalha>,
         previa: &PreviaDeSimplificacao,
     ) -> Result<ResultadoSimplificacao, ErroQuarentena> {
-        let atual = self
-            .projeto()
-            .obter(objeto)
-            .ok_or(ErroQuarentena::Inexistente)?;
-        let recurso = atual.recurso;
-        self.aplicar_simplificacao_nos_objetos(recurso, &[objeto], previa)
+        let pedido = self.pedido_de_simplificacao_do_bloco(objeto, previa.clone())?;
+        let versao = pedido.calcular()?;
+        self.aplicar_simplificacao(pedido, versao)
     }
 
     /// Aplica uma [`PreviaDeSimplificacao`] em todas as cópias que compartilham `recurso`, numa
@@ -812,6 +814,33 @@ impl Sessao {
         recurso: Id<Recurso>,
         previa: &PreviaDeSimplificacao,
     ) -> Result<ResultadoSimplificacao, ErroQuarentena> {
+        let pedido = self.pedido_de_simplificacao_do_recurso(recurso, previa.clone())?;
+        let versao = pedido.calcular()?;
+        self.aplicar_simplificacao(pedido, versao)
+    }
+
+    /// O pedido de aplicar a prévia num bloco: copia o bloco como está, para a aplicação conferir
+    /// que ele não mudou. Faz as recusas de quem pede (somente leitura, quarentena, pouco alívio).
+    pub fn pedido_de_simplificacao_do_bloco(
+        &self,
+        objeto: Id<ObjetoMalha>,
+        previa: PreviaDeSimplificacao,
+    ) -> Result<PedidoDeSimplificacao, ErroQuarentena> {
+        let recurso = self
+            .projeto()
+            .obter(objeto)
+            .ok_or(ErroQuarentena::Inexistente)?
+            .recurso;
+        self.pedido_de_simplificacao(recurso, &[objeto], previa, false)
+    }
+
+    /// O pedido de aplicar a prévia em todas as cópias de `recurso` (ver
+    /// [`Sessao::pedido_de_simplificacao_do_bloco`]).
+    pub fn pedido_de_simplificacao_do_recurso(
+        &self,
+        recurso: Id<Recurso>,
+        previa: PreviaDeSimplificacao,
+    ) -> Result<PedidoDeSimplificacao, ErroQuarentena> {
         let objetos: Vec<Id<ObjetoMalha>> = self
             .projeto()
             .malhas()
@@ -819,18 +848,16 @@ impl Sessao {
             .filter(|(_, m)| m.recurso == recurso)
             .map(|(id, _)| id)
             .collect();
-        if objetos.is_empty() {
-            return Err(ErroQuarentena::Inexistente);
-        }
-        self.aplicar_simplificacao_nos_objetos(recurso, &objetos, previa)
+        self.pedido_de_simplificacao(recurso, &objetos, previa, true)
     }
 
-    fn aplicar_simplificacao_nos_objetos(
-        &mut self,
+    fn pedido_de_simplificacao(
+        &self,
         recurso_antigo: Id<Recurso>,
         objetos: &[Id<ObjetoMalha>],
-        previa: &PreviaDeSimplificacao,
-    ) -> Result<ResultadoSimplificacao, ErroQuarentena> {
+        previa: PreviaDeSimplificacao,
+        todas_as_copias: bool,
+    ) -> Result<PedidoDeSimplificacao, ErroQuarentena> {
         if self.somente_leitura() {
             return Err(ErroQuarentena::SomenteLeitura);
         }
@@ -861,26 +888,70 @@ impl Sessao {
                 MENSAGEM_QUASE_NAO_ALIVIA.to_owned(),
             ));
         }
+        let mut blocos = Vec::with_capacity(objetos.len());
+        for &id in objetos {
+            let copia = self
+                .projeto()
+                .obter(id)
+                .ok_or(ErroQuarentena::Inexistente)?
+                .clone();
+            blocos.push((id, copia));
+        }
+        Ok(PedidoDeSimplificacao {
+            recurso_antigo,
+            blocos,
+            previa,
+            todas_as_copias,
+        })
+    }
 
-        let primeiro = self
-            .projeto()
-            .obter(objetos[0])
-            .ok_or(ErroQuarentena::Inexistente)?
-            .clone();
-
-        // Grava a versão limpa em GLB compacto e determinístico (Q3).
-        let glb_bytes = importador::escrita_glb::escrever_glb(&previa.cena_simplificada)
-            .map_err(|e| ErroQuarentena::Invalido(e.to_string()))?;
-        let cena_limpa = crate::leitura_de_modelo::ler(
-            Formato::Glb,
-            &glb_bytes,
-            &SemRecursos,
-            &Opcoes::default(),
-            &Acompanhamento::default(),
-        )
-        .map_err(|e| ErroQuarentena::Invalido(format!("erro ao reler GLB simplificado: {e}")))?;
-
-        let hash = hash_sha256(&glb_bytes);
+    /// Grava no projeto uma simplificação já calculada ([`PedidoDeSimplificacao::calcular`]), numa
+    /// única transação. Recusa, sem gravar nada, se algum bloco do pedido mudou desde que o pedido
+    /// começou: a pessoa mexeu nele enquanto o cálculo rodava.
+    pub fn aplicar_simplificacao(
+        &mut self,
+        pedido: PedidoDeSimplificacao,
+        versao: VersaoSimplificada,
+    ) -> Result<ResultadoSimplificacao, ErroQuarentena> {
+        if self.somente_leitura() {
+            return Err(ErroQuarentena::SomenteLeitura);
+        }
+        if pedido
+            .blocos
+            .iter()
+            .any(|(id, copia)| self.projeto().obter(*id) != Some(copia))
+        {
+            return Err(ErroQuarentena::Invalido(
+                "um dos blocos mudou enquanto a simplificação era calculada; nada foi alterado. Tente de novo.".to_owned(),
+            ));
+        }
+        // No pedido de todas as cópias, uma cópia criada (ou apagada) durante o cálculo não recebe o
+        // resultado: recusa, como para um bloco que mudou.
+        if pedido.todas_as_copias
+            && crate::peso::copias_do_recurso(self.projeto(), pedido.recurso_antigo)
+                != pedido.blocos.iter().map(|(id, _)| *id).collect()
+        {
+            return Err(ErroQuarentena::Invalido(
+                "as cópias do bloco mudaram enquanto a simplificação era calculada; nada foi alterado. Tente de novo.".to_owned(),
+            ));
+        }
+        let PedidoDeSimplificacao {
+            recurso_antigo,
+            blocos,
+            previa,
+            ..
+        } = pedido;
+        let VersaoSimplificada {
+            glb_bytes,
+            cena_limpa,
+            hash,
+            nova_chave,
+            novo_laudo,
+        } = versao;
+        let primeiro = blocos
+            .first()
+            .map(|(_, copia)| copia.nome.clone())
+            .ok_or(ErroQuarentena::Inexistente)?;
         let nome_base = self
             .projeto()
             .obter(recurso_antigo)
@@ -891,17 +962,8 @@ impl Sessao {
                     .map(str::to_owned)
             })
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| primeiro.nome.clone());
+            .unwrap_or_else(|| primeiro.clone());
         let nome_glb = format!("{nome_base}.glb");
-
-        // Reexamina a cena limpa para gravar o laudo atualizado.
-        let regras = RegrasDeInspecao::padrao();
-        let novo_laudo = inspecao::inspecionar(&cena_limpa, &regras);
-        let nova_chave = ChaveDoLaudo {
-            hash_recurso: hash.clone(),
-            mm_por_unidade: cena_limpa.mm_por_unidade,
-            versao_regras: regras.versao,
-        };
 
         // Guarda os bytes do novo recurso GLB e do novo laudo na sessão antes da transação.
         self.registrar_arquivo_de_recurso(
@@ -923,19 +985,18 @@ impl Sessao {
             .find(|(_, r)| r.hash == hash && r.extensao == "glb")
             .map(|(id, _)| id);
 
-        let titulo = if objetos.len() == 1 {
-            format!("Simplificar {} ({})", primeiro.nome, previa.nivel.rotulo())
+        let objetos_vec: Vec<Id<ObjetoMalha>> = blocos.iter().map(|(id, _)| *id).collect();
+        let titulo = if objetos_vec.len() == 1 {
+            format!("Simplificar {primeiro} ({})", previa.nivel.rotulo())
         } else {
             format!(
-                "Simplificar {} ({} cópias, {})",
-                primeiro.nome,
-                objetos.len(),
+                "Simplificar {primeiro} ({} cópias, {})",
+                objetos_vec.len(),
                 previa.nivel.rotulo()
             )
         };
         let nome_original_tx = nome_glb;
         let hash_tx = hash;
-        let objetos_vec = objetos.to_vec();
 
         let (novo_recurso, copias_atualizadas, partes_soltas) = self.passo_unico(
             |sessao| -> Result<(Id<Recurso>, usize, usize), ErroQuarentena> {
@@ -982,8 +1043,7 @@ impl Sessao {
         )?;
 
         let mut mensagem = format!(
-            "Bloco {} simplificado: {} → {} triângulos (erro máximo: {})",
-            primeiro.nome,
+            "Bloco {primeiro} simplificado: {} → {} triângulos (erro máximo: {})",
             previa.triangulos_antes,
             previa.triangulos_depois,
             previa.texto_erro_mm(),
@@ -1004,6 +1064,60 @@ impl Sessao {
             triangulos_depois: previa.triangulos_depois,
             reducao_real: previa.reducao_real,
             erro_maximo_mm: previa.erro_maximo_mm,
+        })
+    }
+}
+
+/// O pedido de aplicar uma prévia de simplificação: o recurso e os blocos que o usam, como estavam
+/// quando o pedido começou, e a prévia. Não guarda referência à sessão, então a versão limpa
+/// ([`PedidoDeSimplificacao::calcular`]) pode ser gerada numa thread de trabalho.
+#[derive(Debug)]
+pub struct PedidoDeSimplificacao {
+    recurso_antigo: Id<Recurso>,
+    blocos: Vec<(Id<ObjetoMalha>, ObjetoMalha)>,
+    previa: PreviaDeSimplificacao,
+    /// Pedido de todas as cópias do recurso (e não de um bloco): a aplicação confere as cópias.
+    todas_as_copias: bool,
+}
+
+/// A versão limpa de uma simplificação já calculada: o GLB, a cena relida, o hash e o laudo.
+#[derive(Debug)]
+pub struct VersaoSimplificada {
+    glb_bytes: Vec<u8>,
+    cena_limpa: Cena,
+    hash: String,
+    nova_chave: ChaveDoLaudo,
+    novo_laudo: inspecao::Laudo,
+}
+
+impl PedidoDeSimplificacao {
+    /// Gera a versão limpa: escreve a cena simplificada em GLB (Q3), relê e reexamina. Não toca na
+    /// sessão.
+    pub fn calcular(&self) -> Result<VersaoSimplificada, ErroQuarentena> {
+        let glb_bytes = importador::escrita_glb::escrever_glb(&self.previa.cena_simplificada)
+            .map_err(|e| ErroQuarentena::Invalido(e.to_string()))?;
+        let cena_limpa = crate::leitura_de_modelo::ler(
+            Formato::Glb,
+            &glb_bytes,
+            &SemRecursos,
+            &Opcoes::default(),
+            &Acompanhamento::default(),
+        )
+        .map_err(|e| ErroQuarentena::Invalido(format!("erro ao reler GLB simplificado: {e}")))?;
+        let hash = hash_sha256(&glb_bytes);
+        let regras = RegrasDeInspecao::padrao();
+        let novo_laudo = inspecao::inspecionar(&cena_limpa, &regras);
+        let nova_chave = ChaveDoLaudo {
+            hash_recurso: hash.clone(),
+            mm_por_unidade: cena_limpa.mm_por_unidade,
+            versao_regras: regras.versao,
+        };
+        Ok(VersaoSimplificada {
+            glb_bytes,
+            cena_limpa,
+            hash,
+            nova_chave,
+            novo_laudo,
         })
     }
 }

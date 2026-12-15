@@ -120,6 +120,13 @@ pub fn ligar(ctx: &Ctx) {
                 if e.faxina_projeto.tarefa.is_some() {
                     return;
                 }
+                if let Some(recusa) = crate::trabalho_de_bloco::recusa_da_faxina(
+                    crate::trabalho_de_bloco::Ocupacao::de(e),
+                ) {
+                    e.faxina_projeto.erro = recusa.to_owned();
+                    espelhar(app, e);
+                    return;
+                }
                 e.faxina_projeto.erro.clear();
                 let snapshot =
                     match preparar_snapshot_faxina(&e.projeto.sessao, RegrasDeInspecao::padrao()) {

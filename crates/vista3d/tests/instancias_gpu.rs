@@ -571,7 +571,10 @@ fn montar_agrupa_decoracoes_repetidas_em_uma_unica_malha_base() {
     )
     .expect("obj válido");
     let mut cenas = CenasImportadas::new();
-    cenas.insert(ChaveCena::nova(recurso, Some(1.0)), cena_imp);
+    cenas.insert(
+        ChaveCena::nova(recurso, Some(1.0)),
+        std::sync::Arc::new(cena_imp),
+    );
     let cena = CenaVista::montar(&projeto, &cenas);
 
     assert_eq!(cena.malhas_base.len(), 1);

@@ -300,6 +300,11 @@ pub fn executar_com_pulo(
         drop(desfecho);
         return Desfecho::Cancelada;
     }
+    // O cache de impressões de geometria do projeto aberto é preenchido aqui, em segundo plano: a
+    // primeira importação não calcula na tela as impressões de todas as malhas.
+    if let Desfecho::Pronta(projeto, _) = &desfecho {
+        projeto.sessao.aquecer_impressoes_de_geometria();
+    }
     desfecho
 }
 

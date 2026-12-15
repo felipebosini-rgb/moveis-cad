@@ -17,7 +17,8 @@ use std::thread::JoinHandle;
 use importador::{Acompanhamento, Cena};
 use inspecao::{Achado, Codigo, Correcao, Gravidade, Laudo, RegrasDeInspecao, ResumoDoLaudo};
 use modelo::{
-    ChaveDoLaudo, Id, ImpressaoDaParte, ObjetoMalha, ParteDaMalha, Quarentena, Recurso, Uuid,
+    ChaveDoLaudo, Id, ImpressaoDaParte, ObjetoMalha, ParteDaMalha, Quarentena, Recurso,
+    Transformacao, Uuid,
 };
 use vista3d::{
     CaixaDeQuarentena, ChaveCena, caixa_da_decoracao, impressao_confere, impressao_da_parte,
@@ -80,6 +81,145 @@ pub enum ResultadoCorrecaoBloco {
     },
     /// Não havia correção automática nem pendência aplicável.
     NadaParaCorrigir,
+}
+
+/// O que o cálculo do Corrigir precisa do bloco, copiado da sessão (ver
+/// [`Sessao::preparar_correcao_bloco`]). Não guarda referência à sessão: pode ir para uma thread de
+/// trabalho.
+#[derive(Debug)]
+pub struct EntradaCorrecaoBloco {
+    objeto: Id<ObjetoMalha>,
+    /// O bloco como estava ao começar. A aplicação só grava se ele ainda for este.
+    esperado: ObjetoMalha,
+    cena: importador::Cena,
+    laudo: Option<Laudo>,
+    tem_quarentena_ou_pendente: bool,
+}
+
+/// O resultado do cálculo do Corrigir: ou o desfecho que não muda o projeto, ou a correção pronta
+/// para [`Sessao::aplicar_correcao_bloco`].
+#[derive(Debug)]
+pub enum CalculoCorrecaoBloco {
+    Resultado(ResultadoCorrecaoBloco),
+    Pronto(Box<SaidaCorrecaoBloco>),
+}
+
+/// A correção já calculada: a versão limpa, o laudo e as partes recalculadas, prontos para gravar.
+#[derive(Debug)]
+pub struct SaidaCorrecaoBloco {
+    objeto: Id<ObjetoMalha>,
+    esperado: ObjetoMalha,
+    correcoes: usize,
+    muda_o_visual: bool,
+    nova_posicao: Option<Transformacao>,
+    novas_ocultas: Vec<ParteDaMalha>,
+    novas_impressoes: Vec<ImpressaoDaParte>,
+    nova_chave: ChaveDoLaudo,
+    novo_hash: String,
+    bytes_glb: Vec<u8>,
+    cena_limpa: importador::Cena,
+    laudo_limpo: Laudo,
+}
+
+impl EntradaCorrecaoBloco {
+    /// O cálculo da correção: inspeciona e corrige a cena; se sobrar bloqueante, devolve o aviso;
+    /// senão grava a versão limpa (GLB em metros), relê e reexamina. Não toca na sessão.
+    pub fn calcular(self) -> Result<CalculoCorrecaoBloco, ErroQuarentena> {
+        let EntradaCorrecaoBloco {
+            objeto,
+            esperado,
+            cena,
+            laudo,
+            tem_quarentena_ou_pendente,
+        } = self;
+        let regras = RegrasDeInspecao::padrao();
+        let laudo_atual = laudo.unwrap_or_else(|| {
+            inspecao::inspecionar_com_ocorrencias(&cena, &cena.ocorrencias, &regras)
+        });
+        let (cena_corrigida, feitas) = inspecao::corrigir(&cena, &laudo_atual, &regras);
+        let novo_laudo = inspecao::inspecionar_com_ocorrencias(
+            &cena_corrigida,
+            &cena_corrigida.ocorrencias,
+            &regras,
+        );
+        let bloqueantes: Vec<String> = novo_laudo
+            .achados
+            .iter()
+            .filter(|a| a.gravidade == Gravidade::Bloqueante)
+            .map(|a| a.codigo.rotulo().to_owned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !bloqueantes.is_empty() {
+            return Ok(CalculoCorrecaoBloco::Resultado(
+                ResultadoCorrecaoBloco::SobrouBloqueante {
+                    mensagem: format!(
+                        "Não foi possível corrigir {} automaticamente: ainda restam problemas bloqueantes ({}).",
+                        esperado.nome,
+                        bloqueantes.join(", ")
+                    ),
+                    codigos: bloqueantes,
+                },
+            ));
+        }
+        if feitas.is_empty() && !tem_quarentena_ou_pendente {
+            return Ok(CalculoCorrecaoBloco::Resultado(
+                ResultadoCorrecaoBloco::NadaParaCorrigir,
+            ));
+        }
+
+        let muda_o_visual = feitas.iter().any(|c| c.muda_o_visual);
+        let deslocamento_b07_mm = crate::faxina::extrair_deslocamento_b07(&feitas);
+        // Mesmo caminho da Faxina (Q8b): normaliza o eixo, grava a versão limpa GLB (em metros) e
+        // relê. A unidade e a cena guardadas são as do GLB, não as do OBJ.
+        let glb_pronto = crate::faxina::normalizar_eixo_para_glb(&cena_corrigida);
+        let bytes_glb = importador::escrita_glb::escrever_glb(&glb_pronto)
+            .map_err(|e| ErroQuarentena::Invalido(format!("falha ao gravar versão limpa: {e}")))?;
+        let cena_limpa = crate::leitura_de_modelo::ler(
+            importador::Formato::Glb,
+            &bytes_glb,
+            &importador::recursos::SemRecursos,
+            &importador::Opcoes::default(),
+            &Acompanhamento::default(),
+        )
+        .map_err(|e| ErroQuarentena::Invalido(format!("falha ao reler versão limpa: {e}")))?;
+        let novo_hash = hash_sha256(&bytes_glb);
+        // B07 recentrou a malha: a posição do objeto compensa, para o bloco não sair do lugar.
+        let nova_posicao = deslocamento_b07_mm.map(|centro_mm| {
+            crate::faxina::compensar_deslocamento_b07(&esperado.posicao, &cena, centro_mm)
+        });
+        // Partes ocultas são recalculadas contra a versão limpa (o B13/B15 pode compactar os nós).
+        let (novas_ocultas, novas_impressoes, _nao_conferiram) =
+            crate::faxina::recalcular_partes_ocultas(
+                objeto,
+                &esperado.nome,
+                &cena,
+                &cena_limpa,
+                &esperado.partes_ocultas,
+                &esperado.impressoes_das_partes,
+            );
+        let nova_chave = ChaveDoLaudo {
+            hash_recurso: novo_hash.clone(),
+            mm_por_unidade: cena_limpa.mm_por_unidade,
+            versao_regras: regras.versao,
+        };
+        let laudo_limpo =
+            inspecao::inspecionar_com_ocorrencias(&cena_limpa, &cena_limpa.ocorrencias, &regras);
+        Ok(CalculoCorrecaoBloco::Pronto(Box::new(SaidaCorrecaoBloco {
+            objeto,
+            esperado,
+            correcoes: feitas.len(),
+            muda_o_visual,
+            nova_posicao,
+            novas_ocultas,
+            novas_impressoes,
+            nova_chave,
+            novo_hash,
+            bytes_glb,
+            cena_limpa,
+            laudo_limpo,
+        })))
+    }
 }
 
 /// Luminária criada pelo programa (por exemplo via "Pôr luminária aqui" de um bloco com B14).
@@ -180,7 +320,8 @@ struct ItemDeExame {
     nome: String,
     hash_recurso: String,
     mm_por_unidade: f64,
-    cena: Cena,
+    /// Compartilhada com a sessão (`Arc`): montar os itens não copia a cena.
+    cena: Arc<Cena>,
     laudo_anterior: Option<Laudo>,
 }
 
@@ -344,7 +485,7 @@ impl Sessao {
     /// Registra uma cena importada na sessão para a chave dada (por exemplo, antes de chamar
     /// [`Sessao::trocar_recurso`] com um recurso limpo novo).
     pub fn registrar_cena_importada(&mut self, chave: ChaveCena, cena: Cena) {
-        self.importadas.insert(chave, cena);
+        self.importadas.insert(chave, Arc::new(cena));
         self.mudou_o_que_a_planta_le();
         self.invalidar_cena();
     }
@@ -353,33 +494,45 @@ impl Sessao {
     /// têm `laudo`, os que citam um laudo ausente/ilegível no pacote, ou os que têm `versao_regras`
     /// menor que `versao_regras_atual` (e têm cena carregada na sessão).
     pub fn objetos_para_reexaminar(&self, versao_regras_atual: u32) -> Vec<Id<ObjetoMalha>> {
-        let mut ids = Vec::new();
+        self.elegiveis_para_reexame(versao_regras_atual)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Os objetos de [`Sessao::objetos_para_reexaminar`], cada um com o laudo anterior já lido. O
+    /// JSON do laudo é lido uma vez aqui, e não de novo ao montar os itens do exame.
+    fn elegiveis_para_reexame(
+        &self,
+        versao_regras_atual: u32,
+    ) -> Vec<(Id<ObjetoMalha>, Option<Laudo>)> {
+        let mut elegiveis = Vec::new();
         for (id, objeto) in self.projeto.malhas().iter() {
             if !self.importadas.contains_key(&ChaveCena::do_objeto(objeto)) {
                 continue;
             }
+            let laudo_anterior = objeto
+                .laudo
+                .as_ref()
+                .and_then(|c| self.laudos.get(&c.nome_arquivo()))
+                .and_then(|b| serde_json::from_slice::<Laudo>(b).ok());
             let precisa = match &objeto.laudo {
                 None => true,
                 Some(chave) => {
-                    let presente = self
-                        .laudos
-                        .get(&chave.nome_arquivo())
-                        .and_then(|b| serde_json::from_slice::<Laudo>(b).ok())
-                        .is_some();
-                    !presente || chave.versao_regras < versao_regras_atual
+                    laudo_anterior.is_none() || chave.versao_regras < versao_regras_atual
                 }
             };
             if precisa {
-                ids.push(id);
+                elegiveis.push((id, laudo_anterior));
             }
         }
-        ids
+        elegiveis
     }
 
     /// Monta os itens imutáveis de exame para os objetos elegíveis.
     fn montar_itens_de_exame(&self, versao_regras_atual: u32) -> Vec<ItemDeExame> {
         let mut itens = Vec::new();
-        for id in self.objetos_para_reexaminar(versao_regras_atual) {
+        for (id, laudo_anterior) in self.elegiveis_para_reexame(versao_regras_atual) {
             let Some(objeto) = self.projeto.obter(id) else {
                 continue;
             };
@@ -389,18 +542,13 @@ impl Sessao {
             let Some(cena) = self.importadas.get(&ChaveCena::do_objeto(objeto)) else {
                 continue;
             };
-            let laudo_anterior = objeto
-                .laudo
-                .as_ref()
-                .and_then(|c| self.laudos.get(&c.nome_arquivo()))
-                .and_then(|b| serde_json::from_slice::<Laudo>(b).ok());
             let mm_por_unidade = objeto.mm_por_unidade.unwrap_or(cena.mm_por_unidade);
             itens.push(ItemDeExame {
                 objeto: id,
                 nome: objeto.nome.clone(),
                 hash_recurso: recurso.hash.clone(),
                 mm_por_unidade,
-                cena: cena.clone(),
+                cena: Arc::clone(cena),
                 laudo_anterior,
             });
         }
@@ -651,7 +799,8 @@ impl Sessao {
         };
         let nova_cena = self
             .importadas
-            .get(&ChaveCena::nova(novo_recurso, unidade_nova));
+            .get(&ChaveCena::nova(novo_recurso, unidade_nova))
+            .map(Arc::as_ref);
 
         let (novas_ocultas, novas_imp_ocultas) = filtrar_partes_por_cena(
             nova_cena,
@@ -879,7 +1028,9 @@ impl Sessao {
         itens
     }
 
-    /// Aplica as correções automáticas do laudo ao bloco (botão **Corrigir** do painel).
+    /// Aplica as correções automáticas do laudo ao bloco (botão **Corrigir** do painel). É a
+    /// sequência de [`Sessao::preparar_correcao_bloco`], [`EntradaCorrecaoBloco::calcular`] (que
+    /// não toca na sessão e pode rodar em segundo plano) e [`Sessao::aplicar_correcao_bloco`].
     ///
     /// - Se sobrar algum achado `Bloqueante` depois da correção, devolve
     ///   [`ResultadoCorrecaoBloco::SobrouBloqueante`] avisando que não deu, sem mudar o projeto.
@@ -890,6 +1041,19 @@ impl Sessao {
         &mut self,
         objeto: Id<ObjetoMalha>,
     ) -> Result<ResultadoCorrecaoBloco, ErroQuarentena> {
+        let entrada = self.preparar_correcao_bloco(objeto)?;
+        match entrada.calcular()? {
+            CalculoCorrecaoBloco::Resultado(resultado) => Ok(resultado),
+            CalculoCorrecaoBloco::Pronto(saida) => self.aplicar_correcao_bloco(*saida),
+        }
+    }
+
+    /// Copia do bloco o que o cálculo da correção precisa. Não calcula nada, para a sessão ficar
+    /// livre enquanto [`EntradaCorrecaoBloco::calcular`] roda em segundo plano.
+    pub fn preparar_correcao_bloco(
+        &self,
+        objeto: Id<ObjetoMalha>,
+    ) -> Result<EntradaCorrecaoBloco, ErroQuarentena> {
         if self.somente_leitura {
             return Err(ErroQuarentena::SomenteLeitura);
         }
@@ -898,89 +1062,58 @@ impl Sessao {
             .obter(objeto)
             .ok_or(ErroQuarentena::Inexistente)?
             .clone();
-        let cena_atual = self
+        let cena = self
             .importadas
             .get(&ChaveCena::do_objeto(&atual))
-            .cloned()
+            .map(|c| c.as_ref().clone())
             .ok_or_else(|| {
                 ErroQuarentena::Invalido(
                     "a geometria deste bloco não está carregada na sessão".into(),
                 )
             })?;
-        let regras = RegrasDeInspecao::padrao();
-        let laudo_atual = self.laudo_efetivo(objeto).unwrap_or_else(|| {
-            inspecao::inspecionar_com_ocorrencias(&cena_atual, &cena_atual.ocorrencias, &regras)
-        });
-        let (cena_corrigida, feitas) = inspecao::corrigir(&cena_atual, &laudo_atual, &regras);
-        let novo_laudo = inspecao::inspecionar_com_ocorrencias(
-            &cena_corrigida,
-            &cena_corrigida.ocorrencias,
-            &regras,
-        );
-        let bloqueantes: Vec<String> = novo_laudo
-            .achados
-            .iter()
-            .filter(|a| a.gravidade == Gravidade::Bloqueante)
-            .map(|a| a.codigo.rotulo().to_owned())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        if !bloqueantes.is_empty() {
-            return Ok(ResultadoCorrecaoBloco::SobrouBloqueante {
-                mensagem: format!(
-                    "Não foi possível corrigir {} automaticamente: ainda restam problemas bloqueantes ({}).",
-                    atual.nome,
-                    bloqueantes.join(", ")
-                ),
-                codigos: bloqueantes,
-            });
-        }
-        if feitas.is_empty()
-            && !atual.tem_quarentena()
-            && !self.laudos_pendentes.contains_key(&objeto)
-        {
-            return Ok(ResultadoCorrecaoBloco::NadaParaCorrigir);
-        }
+        Ok(EntradaCorrecaoBloco {
+            objeto,
+            tem_quarentena_ou_pendente: atual.tem_quarentena()
+                || self.laudos_pendentes.contains_key(&objeto),
+            laudo: self.laudo_efetivo(objeto),
+            cena,
+            esperado: atual,
+        })
+    }
 
-        let muda_o_visual = feitas.iter().any(|c| c.muda_o_visual);
-        let deslocamento_b07_mm = crate::faxina::extrair_deslocamento_b07(&feitas);
-        // Mesmo caminho da Faxina (Q8b): normaliza o eixo, grava a versão limpa GLB (em metros) e
-        // relê. A unidade e a cena guardadas são as do GLB, não as do OBJ.
-        let glb_pronto = crate::faxina::normalizar_eixo_para_glb(&cena_corrigida);
-        let bytes_glb = importador::escrita_glb::escrever_glb(&glb_pronto)
-            .map_err(|e| ErroQuarentena::Invalido(format!("falha ao gravar versão limpa: {e}")))?;
-        let cena_limpa = crate::leitura_de_modelo::ler(
-            importador::Formato::Glb,
-            &bytes_glb,
-            &importador::recursos::SemRecursos,
-            &importador::Opcoes::default(),
-            &Acompanhamento::default(),
-        )
-        .map_err(|e| ErroQuarentena::Invalido(format!("falha ao reler versão limpa: {e}")))?;
-        let novo_hash = hash_sha256(&bytes_glb);
-        // B07 recentrou a malha: a posição do objeto compensa, para o bloco não sair do lugar.
-        let nova_posicao = deslocamento_b07_mm.map(|centro_mm| {
-            crate::faxina::compensar_deslocamento_b07(&atual.posicao, &cena_atual, centro_mm)
-        });
-        // Partes ocultas são recalculadas contra a versão limpa (o B13/B15 pode compactar os nós).
-        let (novas_ocultas, novas_impressoes, _nao_conferiram) =
-            crate::faxina::recalcular_partes_ocultas(
-                objeto,
-                &atual.nome,
-                &cena_atual,
-                &cena_limpa,
-                &atual.partes_ocultas,
-                &atual.impressoes_das_partes,
-            );
-        let nova_chave = ChaveDoLaudo {
-            hash_recurso: novo_hash.clone(),
-            mm_por_unidade: cena_limpa.mm_por_unidade,
-            versao_regras: regras.versao,
-        };
-        let nome = atual.nome.clone();
+    /// Grava no projeto uma correção já calculada. Recusa, sem gravar nada, se o bloco não é mais o
+    /// que era quando a correção começou: a pessoa mexeu nele enquanto o cálculo rodava.
+    pub fn aplicar_correcao_bloco(
+        &mut self,
+        saida: SaidaCorrecaoBloco,
+    ) -> Result<ResultadoCorrecaoBloco, ErroQuarentena> {
+        if self.somente_leitura {
+            return Err(ErroQuarentena::SomenteLeitura);
+        }
+        if self.projeto.obter(saida.objeto) != Some(&saida.esperado) {
+            return Err(ErroQuarentena::Invalido(format!(
+                "o bloco {} mudou enquanto a correção era calculada; nada foi alterado. Tente de novo.",
+                saida.esperado.nome
+            )));
+        }
+        let SaidaCorrecaoBloco {
+            objeto,
+            esperado,
+            correcoes,
+            muda_o_visual,
+            nova_posicao,
+            novas_ocultas,
+            novas_impressoes,
+            nova_chave,
+            novo_hash,
+            bytes_glb,
+            cena_limpa,
+            laudo_limpo,
+        } = saida;
+        let nome = esperado.nome.clone();
         let nome_glb = format!("{nome}.glb");
         let nome_glb_tx = nome_glb.clone();
-        let recurso_anterior = atual.recurso;
+        let recurso_anterior = esperado.recurso;
         let recurso_existente = self
             .projeto
             .recursos()
@@ -1024,10 +1157,8 @@ impl Sessao {
             })
             .map_err(ErroQuarentena::Projeto)?;
 
-        let laudo_limpo =
-            inspecao::inspecionar_com_ocorrencias(&cena_limpa, &cena_limpa.ocorrencias, &regras);
         self.importadas
-            .insert(ChaveCena::nova(novo_recurso_id, None), cena_limpa);
+            .insert(ChaveCena::nova(novo_recurso_id, None), Arc::new(cena_limpa));
         let hash_rec = self
             .projeto
             .obter(novo_recurso_id)
@@ -1044,7 +1175,7 @@ impl Sessao {
         self.registrar_passo(registro);
         self.invalidar_cena();
         Ok(ResultadoCorrecaoBloco::Corrigido {
-            correcoes: feitas.len(),
+            correcoes,
             saiu_da_quarentena: true,
         })
     }
@@ -1096,7 +1227,9 @@ impl Sessao {
 
         // B14 da cena importada carregada (importador novo) ou do laudo; ver `fonte_do_b14`.
         let (dados, antigo) = fonte_do_b14(
-            self.importadas.get(&ChaveCena::do_objeto(&atual)),
+            self.importadas
+                .get(&ChaveCena::do_objeto(&atual))
+                .map(Arc::as_ref),
             achado_b14.dados_extras.as_ref(),
         );
         let posicao_local = dados
@@ -1107,7 +1240,7 @@ impl Sessao {
                 // Fallback para emissão no material (sem ponto de luz explícito): centro da caixa.
                 self.importadas
                     .get(&ChaveCena::do_objeto(&atual))
-                    .map(caixa_da_decoracao)
+                    .map(|c| caixa_da_decoracao(c))
                     .filter(|c| !c.e_vazia())
                     .map(|c| {
                         [
@@ -1329,4 +1462,37 @@ fn extrair_potencia_lm(dados: &serde_json::Value) -> Option<f64> {
         _ => return None,
     };
     (lm.is_finite() && lm > 0.0).then_some(lm)
+}
+
+#[cfg(test)]
+mod testes {
+    use std::sync::Arc;
+
+    use importador::recursos::SemRecursos;
+
+    use super::*;
+
+    const CUBO_OBJ: &str = "o cubo\n\
+v 0 0 0\nv 100 0 0\nv 100 100 0\nv 0 100 0\nv 0 0 100\nv 100 0 100\nv 100 100 100\nv 0 100 100\n\
+f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\nf 1 8 4\nf 2 3 7\nf 2 7 6\n";
+
+    /// O exame recebe a cena que a sessão já guarda (um `Arc` compartilhado), e não uma cópia
+    /// dela: montar os itens na thread da tela não custa a memória da cena.
+    #[test]
+    fn o_exame_compartilha_a_cena_da_sessao_e_nao_a_copia() {
+        let mut s = Sessao::nova();
+        s.importar_decoracao(CUBO_OBJ.as_bytes(), "cubo.obj", &SemRecursos)
+            .expect("importar");
+        // Uma versão de regras acima da do laudo: o objeto entra no exame.
+        let itens = s.montar_itens_de_exame(inspecao::VERSAO_REGRAS_PADRAO + 1);
+        assert_eq!(itens.len(), 1);
+        let guardada = s
+            .cenas_importadas()
+            .values()
+            .next()
+            .expect("a cena está na sessão");
+        assert!(Arc::ptr_eq(&itens[0].cena, guardada));
+        // Uma referência no mapa e uma no item: nenhuma cópia.
+        assert_eq!(Arc::strong_count(guardada), 2);
+    }
 }

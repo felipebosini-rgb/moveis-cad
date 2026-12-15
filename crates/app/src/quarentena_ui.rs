@@ -2,7 +2,10 @@
 //! transacionais de quarentena, correção, liberação, troca de recurso, exclusão e luminária B14 da
 //! [`editor::Sessao`].
 
-use editor::{ItemBlocoComProblema, ResultadoCorrecaoBloco, Sessao, TEXTO_CONFIRMACAO_LIBERAR};
+use editor::{
+    CalculoCorrecaoBloco, ErroQuarentena, ItemBlocoComProblema, ResultadoCorrecaoBloco, Sessao,
+    TEXTO_CONFIRMACAO_LIBERAR,
+};
 use modelo::{Id, ObjetoMalha, Uuid};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -36,26 +39,25 @@ pub fn ligar(ctx: &Ctx) {
                 let Some(id) = parse_id_malha(id_txt.as_str()) else {
                     return;
                 };
-                match e.projeto.sessao.corrigir_bloco(id) {
-                    Ok(ResultadoCorrecaoBloco::Corrigido { correcoes, .. }) => {
-                        app.global::<QuarentenaUi>().set_aviso(
-                            format!("Bloco corrigido ({correcoes} correção(ões) aplicada(s)).")
-                                .into(),
-                        );
+                // O cálculo roda em segundo plano (ver `trabalho_de_bloco`): o painel mostra que
+                // trabalha, e a mesma correção não começa duas vezes.
+                let aviso = match crate::trabalho_de_bloco::recusa_de_novo_trabalho(e) {
+                    Some(recusa) => recusa.to_owned(),
+                    None => {
+                        let nome = e
+                            .projeto
+                            .sessao
+                            .projeto()
+                            .obter(id)
+                            .map(|o| o.nome.clone())
+                            .unwrap_or_default();
+                        match crate::trabalho_de_bloco::comecar_correcao(e, id) {
+                            Ok(()) => format!("Corrigindo {nome}… (pode levar alguns segundos)"),
+                            Err(erro) => format!("Não foi possível corrigir: {erro}"),
+                        }
                     }
-                    Ok(ResultadoCorrecaoBloco::SobrouBloqueante { mensagem, .. }) => {
-                        app.global::<QuarentenaUi>().set_aviso(mensagem.into());
-                    }
-                    Ok(ResultadoCorrecaoBloco::NadaParaCorrigir) => {
-                        app.global::<QuarentenaUi>().set_aviso(
-                            "Nenhuma correção automática disponível para este bloco.".into(),
-                        );
-                    }
-                    Err(err) => {
-                        app.global::<QuarentenaUi>()
-                            .set_aviso(format!("Não foi possível corrigir: {err}").into());
-                    }
-                }
+                };
+                app.global::<QuarentenaUi>().set_aviso(aviso.into());
                 concluir(app, e);
             });
         });
@@ -148,6 +150,40 @@ fn concluir(app: &Janela, e: &mut Estado) {
     e.realista.luzes = e.projeto.sessao.luzes_realista();
     espelhar(app, &e.projeto.sessao);
     crate::redesenhar(app, e);
+}
+
+/// O desfecho do Corrigir em segundo plano: grava a correção calculada (a sessão recusa se o bloco
+/// mudou enquanto ela era calculada) e põe o aviso no painel.
+pub fn concluir_correcao(
+    app: &Janela,
+    e: &mut Estado,
+    resultado: Result<CalculoCorrecaoBloco, ErroQuarentena>,
+) {
+    let aviso = match resultado {
+        Ok(CalculoCorrecaoBloco::Resultado(resultado)) => aviso_do_resultado(resultado),
+        Ok(CalculoCorrecaoBloco::Pronto(saida)) => {
+            match e.projeto.sessao.aplicar_correcao_bloco(*saida) {
+                Ok(resultado) => aviso_do_resultado(resultado),
+                Err(err) => format!("Não foi possível corrigir: {err}"),
+            }
+        }
+        Err(err) => format!("Não foi possível corrigir: {err}"),
+    };
+    app.global::<QuarentenaUi>().set_aviso(aviso.into());
+    concluir(app, e);
+}
+
+/// O aviso do painel para o resultado de uma correção.
+pub fn aviso_do_resultado(resultado: ResultadoCorrecaoBloco) -> String {
+    match resultado {
+        ResultadoCorrecaoBloco::Corrigido { correcoes, .. } => {
+            format!("Bloco corrigido ({correcoes} correção(ões) aplicada(s)).")
+        }
+        ResultadoCorrecaoBloco::SobrouBloqueante { mensagem, .. } => mensagem,
+        ResultadoCorrecaoBloco::NadaParaCorrigir => {
+            "Nenhuma correção automática disponível para este bloco.".to_owned()
+        }
+    }
 }
 
 /// Espelha a contagem de blocos isolados, o rodapé da seleção isolada e a lista do painel.
@@ -283,5 +319,28 @@ mod testes {
         let mut sessao = Sessao::com_projeto(projeto);
         sessao.selecionar_bloco(id);
         assert!(sessao.selecao().contem(Item::Decoracao(id)));
+    }
+
+    /// O aviso do Corrigir diz o que aconteceu: corrigido (com a contagem), não deu, ou nada a fazer.
+    #[test]
+    fn aviso_do_corrigir_diz_o_que_aconteceu() {
+        assert_eq!(
+            aviso_do_resultado(ResultadoCorrecaoBloco::Corrigido {
+                correcoes: 2,
+                saiu_da_quarentena: true,
+            }),
+            "Bloco corrigido (2 correção(ões) aplicada(s))."
+        );
+        assert_eq!(
+            aviso_do_resultado(ResultadoCorrecaoBloco::SobrouBloqueante {
+                codigos: vec!["B01".into()],
+                mensagem: "Não foi possível corrigir X automaticamente.".into(),
+            }),
+            "Não foi possível corrigir X automaticamente."
+        );
+        assert_eq!(
+            aviso_do_resultado(ResultadoCorrecaoBloco::NadaParaCorrigir),
+            "Nenhuma correção automática disponível para este bloco."
+        );
     }
 }

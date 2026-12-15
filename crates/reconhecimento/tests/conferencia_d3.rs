@@ -611,6 +611,39 @@ fn b1_escada_recusada_volta_a_duvida_e_fica_na_lista() {
     assert_eq!(e.estado(CategoriaItem::Escada, 0), Some(EstadoItem::Aceito));
 }
 
+/// N6: o ensaio das escadas recusadas não depende da referência do DWG. Com ou sem ela, a lista é a
+/// mesma que a aplicação real dá, e o ensaio não precisa copiar o desenho de referência.
+#[test]
+fn n6_ensaio_das_escadas_nao_depende_da_referencia() {
+    let mut e = casa_com_escada();
+    e.proposta.escadas = vec![escada_reta(1, None)];
+    e.manter_referencia_dwg = true;
+    let com_referencia = e.escadas_recusadas_ao_aplicar();
+    e.manter_referencia_dwg = false;
+    let sem_referencia = e.escadas_recusadas_ao_aplicar();
+    assert_eq!(com_referencia, vec![0]);
+    assert_eq!(sem_referencia, com_referencia);
+    let mut projeto = Projeto::novo("N6");
+    let (resumo, _) = e.aplicar_no_projeto(&mut projeto).expect("aplica");
+    assert_eq!(resumo.escadas_recusadas, sem_referencia);
+}
+
+/// N6: o ensaio não chama a função que copia a referência, nem com a referência pedida pela
+/// aplicação (`manter_referencia_dwg`). Com a cópia no ensaio, a chamada aparece aqui.
+#[test]
+fn n6_ensaio_das_escadas_nao_copia_a_referencia() {
+    let mut e = casa_com_escada();
+    e.proposta.escadas = vec![escada_reta(1, None)];
+    e.manter_referencia_dwg = true;
+    let copias = std::cell::Cell::new(0);
+    let recusadas = e.escadas_recusadas_ao_aplicar_com(|original| {
+        copias.set(copias.get() + 1);
+        original.clone()
+    });
+    assert_eq!(recusadas, vec![0]);
+    assert_eq!(copias.get(), 0, "o ensaio copiou o desenho de referência");
+}
+
 /// B4: reclassificar uma camada cancelada para a conta e não muda o perfil nem a conferência.
 #[test]
 fn b4_reclassificar_cancelado_para_a_conta_e_nao_muda_nada() {

@@ -11,6 +11,7 @@ use editor::{
 use importador::candidatas::Triangulo;
 use importador::cena::{Cena, Eixo, Malha, Material, No};
 use importador::escrita_glb::escrever_glb;
+use importador::recursos::SemRecursos;
 use importador::{Acompanhamento, Formato};
 use modelo::{Id, ObjetoMalha, Recurso, Transformacao};
 use vista3d::simplificacao::{AMOSTRAS_DA_MEDIDA, medir_desvio};
@@ -495,4 +496,128 @@ fn simplificar_recusa_bloco_com_parte_em_quarentena_sem_soltar_a_parte() {
         vec![modelo::ParteDaMalha { no: 0, corpo: None }],
         "a simplificação tirou a parte da quarentena"
     );
+}
+
+/// A versão limpa calculada em segundo plano não é aplicada se o bloco mudou no meio do cálculo:
+/// a edição da pessoa fica, e o recurso do bloco não é trocado por cima dela.
+#[test]
+fn aplicar_simplificacao_recusa_bloco_que_mudou_durante_o_calculo() {
+    let cena = cena_esfera_densa(0.25, 20, 40);
+    let (mut sessao, id_recurso, objetos) = sessao_com_bloco("Esfera", &cena, 1);
+    let previa = sessao
+        .iniciar_previa_simplificacao_do_recurso(
+            id_recurso,
+            NivelDeReducao::Media50,
+            Acompanhamento::default(),
+        )
+        .expect("iniciar tarefa")
+        .aguardar()
+        .expect("prévia concluída");
+    assert!(previa.pode_aplicar());
+    let pedido = sessao
+        .pedido_de_simplificacao_do_recurso(id_recurso, previa)
+        .expect("pedido");
+    let versao = pedido.calcular().expect("versão limpa");
+
+    // A pessoa põe o bloco em quarentena enquanto a versão limpa estaria sendo calculada.
+    let id = objetos[0];
+    sessao
+        .por_em_quarentena(id, vec!["B19".into()])
+        .expect("edição do usuário");
+
+    let r = sessao.aplicar_simplificacao(pedido, versao);
+    assert!(
+        r.is_err(),
+        "a simplificação calculada sobre outra versão foi aplicada"
+    );
+    let obj = sessao.projeto().obter(id).expect("bloco");
+    assert_eq!(
+        obj.recurso, id_recurso,
+        "o recurso do bloco foi trocado apesar da recusa"
+    );
+    assert!(
+        obj.quarentena.is_some(),
+        "a edição feita durante o cálculo foi sobrescrita"
+    );
+}
+
+/// Uma esfera em OBJ (em mm, raio de 250 mm): a mesma geometria densa de `cena_esfera_densa`.
+fn esfera_obj(aneis: usize, setores: usize) -> String {
+    let mut texto = String::from("o esfera\n");
+    for i in 0..=aneis {
+        let phi = std::f64::consts::PI * i as f64 / aneis as f64;
+        for j in 0..setores {
+            let theta = 2.0 * std::f64::consts::PI * j as f64 / setores as f64;
+            texto += &format!(
+                "v {:.6} {:.6} {:.6}\n",
+                250.0 * phi.sin() * theta.cos(),
+                250.0 * phi.sin() * theta.sin(),
+                250.0 * phi.cos()
+            );
+        }
+    }
+    for i in 0..aneis {
+        for j in 0..setores {
+            let a = i * setores + j + 1;
+            let b = i * setores + (j + 1) % setores + 1;
+            let c = (i + 1) * setores + (j + 1) % setores + 1;
+            let d = (i + 1) * setores + j + 1;
+            texto += &format!("f {a} {b} {c}\nf {a} {c} {d}\n");
+        }
+    }
+    texto
+}
+
+/// Uma cópia criada durante o cálculo (importar o mesmo arquivo reaproveita o recurso, pelo hash
+/// dos bytes) não recebe o resultado: a aplicação do pedido de todas as cópias recusa e não muda
+/// nenhuma delas.
+#[test]
+fn aplicar_do_recurso_recusa_copia_criada_durante_o_calculo() {
+    let obj = esfera_obj(20, 40);
+    let mut sessao = Sessao::nova();
+    let primeira = sessao
+        .importar_decoracao(obj.as_bytes(), "esfera.obj", &SemRecursos)
+        .expect("primeira cópia");
+    let id_recurso = sessao.projeto().obter(primeira).expect("cópia").recurso;
+    let previa = sessao
+        .iniciar_previa_simplificacao_do_recurso(
+            id_recurso,
+            NivelDeReducao::Media50,
+            Acompanhamento::default(),
+        )
+        .expect("iniciar tarefa")
+        .aguardar()
+        .expect("prévia concluída");
+    let pedido = sessao
+        .pedido_de_simplificacao_do_recurso(id_recurso, previa)
+        .expect("pedido");
+    let versao = pedido.calcular().expect("versão limpa");
+
+    // Durante o cálculo, o mesmo arquivo entra de novo: surge uma cópia do recurso.
+    let segunda = sessao
+        .importar_decoracao(obj.as_bytes(), "esfera.obj", &SemRecursos)
+        .expect("segunda cópia");
+    let copias: Vec<Id<ObjetoMalha>> = sessao
+        .projeto()
+        .malhas()
+        .iter()
+        .filter(|(_, m)| m.recurso == id_recurso)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(
+        copias.len(),
+        2,
+        "a segunda importação reaproveita o recurso"
+    );
+    assert!(copias.contains(&segunda));
+
+    let r = sessao.aplicar_simplificacao(pedido, versao);
+    assert!(r.is_err(), "a cópia nova ficaria com o recurso pesado");
+    for id in copias {
+        assert_eq!(
+            sessao.projeto().obter(id).expect("cópia").recurso,
+            id_recurso,
+            "uma cópia mudou de recurso apesar da recusa"
+        );
+    }
 }

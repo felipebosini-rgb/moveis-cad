@@ -542,7 +542,11 @@ pub fn preparar_snapshot_faxina(
 
     let mut grupos = Vec::with_capacity(por_chave.len());
     for (chave, lista) in por_chave {
-        let Some(cena) = sessao.cenas_importadas().get(&chave).cloned() else {
+        let Some(cena) = sessao
+            .cenas_importadas()
+            .get(&chave)
+            .map(|c| c.as_ref().clone())
+        else {
             continue;
         };
         let Some((_, primeiro)) = lista.first() else {

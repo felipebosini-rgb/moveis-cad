@@ -55,16 +55,29 @@ pub const CAMPO_NAO_CABE: &str = "NAO_CABE";
 const MODO_CADERNO_PLANTA: &str = "planta";
 const MODO_CADERNO_PISO: &str = "piso";
 
-/// As etiquetas de cômodo que a prancha gerada pelo caderno leva. `None` se a prancha não é do
-/// caderno: a planta dela segue a regra comum (ver `prancha::etiquetas_da_vista`).
-pub fn etiquetas_da_prancha_do_caderno(prancha: &Prancha) -> Option<EtiquetasDeComodo> {
-    if prancha
-        .carimbo
+/// Prancha do caderno: a que a geração escreveu (`ETIQUETA_GERADO`) e também a que a pessoa editou
+/// depois (`ETIQUETA_EDITADO`), desde que ainda traga a impressão digital ou o modo do caderno (só a
+/// geração escreve essas chaves). A edição troca só a origem; o modo das etiquetas e as pendências
+/// continuam valendo (S1 e S2 da 2ª revisão do PR 142). Prancha feita à mão fica de fora.
+pub fn e_prancha_do_caderno(carimbo: &Carimbo) -> bool {
+    match carimbo
         .campos
         .get(CAMPO_ORIGEM_CADERNO)
         .map(String::as_str)
-        != Some(ETIQUETA_GERADO)
     {
+        Some(ETIQUETA_GERADO) => true,
+        Some(ETIQUETA_EDITADO) => {
+            carimbo.campos.contains_key(CAMPO_ASSINATURA)
+                || carimbo.campos.contains_key(CAMPO_MODO_CADERNO)
+        }
+        _ => false,
+    }
+}
+
+/// As etiquetas de cômodo que a prancha gerada pelo caderno leva. `None` se a prancha não é do
+/// caderno: a planta dela segue a regra comum (ver `prancha::etiquetas_da_vista`).
+pub fn etiquetas_da_prancha_do_caderno(prancha: &Prancha) -> Option<EtiquetasDeComodo> {
+    if !e_prancha_do_caderno(&prancha.carimbo) {
         return None;
     }
     Some(
@@ -532,12 +545,7 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
 
     // R4: prancha do caderno com vista que não cabe (marcada pela geração) é pendência.
     for (id, prancha) in projeto.pranchas().iter() {
-        let caderno = prancha
-            .carimbo
-            .campos
-            .get(CAMPO_ORIGEM_CADERNO)
-            .map(String::as_str)
-            == Some(ETIQUETA_GERADO);
+        let caderno = e_prancha_do_caderno(&prancha.carimbo);
         if let (true, Some(vista)) = (caderno, prancha.carimbo.campos.get(CAMPO_NAO_CABE)) {
             lista.push(Pendencia {
                 tipo: TipoDePendencia::VistaNaoCabe,

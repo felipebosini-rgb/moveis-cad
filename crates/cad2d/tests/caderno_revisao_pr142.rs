@@ -651,3 +651,37 @@ fn r16_caixa_do_documento_mede_texto_girado_pela_caixa_girada() {
     );
     assert!(largura < 20.0, "a altura do texto fica em X: {largura}");
 }
+
+/// R14: um caderno.json de versão anterior, sem o campo `automatico`, continua no manual de antes e
+/// avisa que o automático existe. Com o campo, é automático e sem aviso.
+#[test]
+fn r14_caderno_json_sem_automatico_fica_manual_e_avisa() {
+    let casa = casa_d7::montar_casa_d7();
+    let dir = std::env::temp_dir().join(format!("caderno_r14_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("pasta");
+    let antigo = dir.join("antigo.json");
+    std::fs::write(&antigo, r#"{"escala_planta": 100}"#).expect("escrever");
+    let opcoes = cad2d::caderno::carregar_opcoes(&antigo).expect("carregar");
+    assert!(!opcoes.automatico, "sem o campo, vale o manual de antes");
+    assert_eq!(
+        opcoes.escala_planta, 100,
+        "os valores que existem são lidos"
+    );
+    let plano = gerar(&casa.projeto, &opcoes);
+    assert!(
+        plano.avisos.iter().any(|a| a.contains("\"automatico\"")),
+        "o aviso diz que o automático existe: {:?}",
+        plano.avisos
+    );
+    let novo = dir.join("novo.json");
+    std::fs::write(&novo, r#"{"automatico": true}"#).expect("escrever");
+    let opcoes = cad2d::caderno::carregar_opcoes(&novo).expect("carregar");
+    assert!(opcoes.automatico);
+    let plano = gerar(&casa.projeto, &opcoes);
+    assert!(
+        plano.avisos.iter().all(|a| !a.contains("\"automatico\"")),
+        "com o campo, sem aviso: {:?}",
+        plano.avisos
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

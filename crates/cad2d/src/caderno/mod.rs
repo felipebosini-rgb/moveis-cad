@@ -146,6 +146,9 @@ pub const ESCALA_MINIMA_PADRAO: u32 = 100;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OpcoesDoCaderno {
+    /// Ausente no arquivo (caderno.json de versão anterior): vale o manual de antes, com aviso
+    /// (ver [`carregar_opcoes`]). O padrão de um caderno novo continua automático.
+    #[serde(default = "automatico_ausente")]
     pub automatico: bool,
     /// Lista de escalas do escritório (denominadores). Vazia = a padrão.
     pub escalas_do_escritorio: Vec<u32>,
@@ -168,6 +171,14 @@ pub struct OpcoesDoCaderno {
     pub incluir_situacao: bool,
     pub incluir_quadros: bool,
     pub modo_rascunho: bool,
+    /// Avisos de quando o arquivo foi lido (não são gravados). A geração os leva ao plano.
+    #[serde(skip)]
+    pub avisos_de_carga: Vec<String>,
+}
+
+/// Valor de `automatico` quando o campo não existe no arquivo: o manual de antes.
+fn automatico_ausente() -> bool {
+    false
 }
 
 impl Default for OpcoesDoCaderno {
@@ -189,6 +200,7 @@ impl Default for OpcoesDoCaderno {
             incluir_situacao: true,
             incluir_quadros: true,
             modo_rascunho: false,
+            avisos_de_carga: Vec::new(),
         }
     }
 }
@@ -206,7 +218,20 @@ pub fn carregar_opcoes(caminho: &Path) -> Result<OpcoesDoCaderno, String> {
     }
     let texto = std::fs::read_to_string(caminho)
         .map_err(|e| format!("Não foi possível ler opções do caderno: {e}"))?;
-    serde_json::from_str(&texto).map_err(|e| format!("JSON inválido em opções do caderno: {e}"))
+    let mut opcoes: OpcoesDoCaderno = serde_json::from_str(&texto)
+        .map_err(|e| format!("JSON inválido em opções do caderno: {e}"))?;
+    // R14: arquivo de versão anterior, sem o campo: continua no manual, e o aviso diz que o automático existe.
+    let tem_campo = serde_json::from_str::<serde_json::Value>(&texto)
+        .ok()
+        .and_then(|v| v.get("automatico").cloned())
+        .is_some();
+    if !tem_campo {
+        opcoes.avisos_de_carga.push(
+            "O caderno.json não tem o campo \"automatico\" (arquivo de versão anterior): o caderno saiu no modo manual, com as escalas e a folha fixas. O modo automático existe: inclua \"automatico\": true para usar a escala e a folha automáticas."
+                .to_owned(),
+        );
+    }
+    Ok(opcoes)
 }
 
 /// Salva as opções do caderno em formato JSON legível, criando os diretórios pais se necessário.
@@ -1751,6 +1776,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         opcoes.formato
     };
     avisos.extend(aviso_de_paginacao);
+    avisos.extend(opcoes.avisos_de_carga.iter().cloned());
     let margens = MargensDaPrancha::nbr_10068(&formato);
     let fazer_carimbo = || {
         let mut c = Carimbo::default();

@@ -188,7 +188,9 @@ fn cozinha_10_pontos_gera_planta_e_elevacao_com_a_definir() {
             Forma2D::Texto(t) => Some(t.valor.as_str()),
             _ => None,
         })
-        .filter(|t| t.contains("A DEFINIR"))
+        // A etiqueta de cômodo sem piso também diz "A DEFINIR", mas ela tem "|" (área | N.A. | piso):
+        // aqui conta-se só a do ponto, que é "sigla A DEFINIR".
+        .filter(|t| t.contains("A DEFINIR") && !t.contains('|'))
         .count();
     assert_eq!(
         n_a_definir_planta, 3,

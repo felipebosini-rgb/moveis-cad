@@ -4141,3 +4141,178 @@ como pendência, sem mudar comportamento:
 - Observações O1 a O6 estão no relatório da revisão.
 - Conferir no AutoCAD 2020 (Felipe): AUDIT dos DXF com a marca (`i4-associativo-sem-ligacao.dxf`,
   `cad22-sem-ligacoes.dxf` nas sondas da revisão), I5, arco por 3 pontos.
+
+## D7, PR 9a: núcleo do caderno de arquitetura (casa-teste, escala, cortes, cotas)
+
+Branch `claude/project-thread-p6pe8n`. Itens 8, 1, 3 e 4 do briefing da revisão (`briefing-pr9-completar-d7.md`). Os
+itens 5, 6, 2 e 7 entram em commits próprios depois destes. `VERSAO_FORMATO` (21) e `VERSAO_MOTOR` não mudaram.
+
+### Decisões
+
+- **Escala e folha pela regra do D7** (`caderno/mod.rs`, `escolher_folha_e_escalas`): cada vista usa a maior escala da
+  lista do escritório (20, 25, 50, 75, 100, 200, 500) em que a vista cabe na janela útil da folha com folga de 0,9. Planta,
+  corte e fachada usam **uma** escala comum: o maior denominador entre as três. Cobertura e situação ficam na maior escala
+  que cabe. A folha é a menor da lista (A3, A2, A1, A0, paisagem) em que todas as pranchas cabem. Se nem A0 com 1:500
+  cabe, usa A0 com 1:500 e registra aviso. O modo manual (`automatico: false`) usa `formato` e as escalas gravadas em
+  `caderno.json`. Campos novos de `OpcoesDoCaderno` têm `#[serde(default)]`: um `caderno.json` antigo continua lido.
+- **Uma vista principal por prancha**, com "Quadros" separada. Elevações pequenas em fileira ainda não existem (item 2).
+- **Cortes** (`planos_dos_cortes`): o corte AA é horizontal e passa pelo centro da maior janela do nível (empate: menor
+  Id); o corte BB é vertical e passa pelo centro da escada. Sem escada, usa a janela; sem janela, o centro da caixa.
+  **Corte do prédio inteiro não foi feito**: exigiria variante nova em `EscopoDaVista` ou `TipoDaVista`, mudança de formato
+  (`VERSAO_FORMATO`), e a regra manda parar. Fica como pendência.
+- **Cotas da planta** (`vistas/cotagem.rs`): afastamento fixo de 8 mm (detalhe), 16 mm (intermediário) e 24 mm (total)
+  medido no papel. Cada classe reserva as faixas mesmo quando vazia, para as linhas não mudarem de lugar entre plantas.
+  As outras vistas (elevação, corte, detalhe, móvel) mantêm o empilhamento compacto de antes.
+- **Vão livre dos cômodos**: largura e comprimento de face a face, só quando o cômodo é retângulo e um canto é ponta de
+  parede (`Parede{fim, face}`). Cozinha (comprimento) fica sem cota de propósito: o canto não é ponta de nenhuma parede.
+  Referência em meio de parede (`ParedeNoMeio`) foi recusada, porque a linha de extensão atravessaria o cômodo.
+- **Cotas de altura nos cortes** não entraram: a projeção de corte não liga objeto (ver `religar.rs`).
+- **`cotar_planta_arquitetura`** agora só desenha o símbolo de nível e os rótulos dos cômodos. As cotas sem vínculo
+  saíram dali (as cotas da planta vêm de `cotagem.rs`, com vínculo).
+
+### Ouros e expectativas que mudaram
+
+- `tests/ouro_dxf/prancha_ouro.dxf` **regravado** (`CAD2D_REGRAVAR_OURO=1 cargo test -p cad2d --test saida_dxf_ouro`).
+  Motivo: as cotas de parede da planta mudaram de posição pelo afastamento fixo de 8/16/24 mm (primeira diferença:
+  1257,614 → 1757,614 mm nas cotas da planta). Nenhuma outra linha do DXF mudou.
+- `tests/vistas_cotas.rs`: a linha total passou de `-75 - 2·350` para `-75 - 3·400` (afastamento fixo da planta).
+  Mesmo motivo.
+- `tests/caderno_ouro_d7.rs` (ouro novo do item 8): cotas da planta 31 → 34 no térreo e 27 → 30 no superior, por causa das
+  cotas de vão livre dos cômodos. Escala 1:50 nas pranchas de planta, corte, fachada e cobertura; situação 1:75.
+
+### Testes
+
+- `caderno_ouro_d7.rs` (item 8): invariantes da casa-teste e ouro de pranchas, escalas, cotas e pendências.
+- `caderno_escala_d7.rs` (item 1): regra da escala e da folha; folha sobe quando a maior vista não cabe (parede de 200 m
+  vai para A2 em 1:500); modo manual.
+- `caderno_cortes_d7.rs` (item 3): AA e BB passam pela escada e pela maior janela, nos dois níveis.
+- `caderno_cotas_d7.rs` (item 4): vão livre de cada cômodo; ausência da cota de comprimento da cozinha; cota total da
+  fachada sul a 24 mm da face.
+- `caderno_d7.rs`: o teste de 500 paredes e 5 000 móveis virou bench `#[ignore]`
+  (`cargo test --release -p cad2d --test caderno_d7 -- --ignored --nocapture`).
+
+### Pendências deste bloco
+
+- Corte do prédio inteiro (formato).
+- Cotas de altura nos cortes (religação de cota em corte).
+- Cômodo com canto que não é ponta de parede (Cozinha, comprimento): sem cota.
+
+### Etiquetas (item 5)
+
+- **Cômodo** (`vistas/planta.rs`, `etiquetas_do_comodo`): nome do cômodo (3,5 mm de papel, no centro) e linha
+  "área m² | N.A. nível | piso" (2,5 mm). Antes a planta escrevia só o nome do ambiente. Piso sem cadastro sai "A DEFINIR"
+  e a linha inteira sai em vermelho. Ambiente sem cômodo mantém o nome dele (decisão: quando há cômodo, o nome é o do cômodo).
+- **Abertura**: código do quantitativos (`quantitativos::codigos_das_aberturas`, a mesma numeração do quadro de
+  esquadrias: a tabela de números saiu de `calcular` para uma função própria, sem mudar a saída).
+- **Ponto** (`vistas/pontos.rs`) e **escada** (SOBE/RAMPA, `vistas/obra.rs`): entram na mesma fila de etiquetas. Altura
+  mínima de 2,5 mm (antes 1,6 mm); "A DEFINIR" em vermelho. Na elevação, a etiqueta do ponto sai depois das cotas.
+- **Anticolisão** (`vistas/rotulos.rs`, nova): textos e cotas são obstáculos (cota com folga de 3 mm de papel). Desloca
+  em passos de 2 mm de papel até 10 passos; se não couber, chamada com seta num lugar livre de até 60 passos; só então
+  empilha acima do desenho. A busca usa grade espacial (sem ela, 1 600 paredes levavam 4,4 s).
+- **Determinismo**: as etiquetas são postas em ordem de posição, não de id (o id sai diferente a cada execução e mudava
+  o resultado da escala). Sem isso, a casa saía às vezes em 1:25 e às vezes em 1:500.
+- **Cota**: a caixa da vista passa a incluir as etiquetas, então a vista é centrada com elas.
+- **Teste de interseção**: `verificar_sobreposicao_etiquetas(doc, escala)` (texto com texto e texto com cota).
+- **Altura mínima** também em `cotar_planta_arquitetura` (2,2 → 2,5 mm de papel).
+
+Ouro e expectativas que mudaram:
+
+- `tests/ouro_dxf/prancha_ouro.dxf` **regravado** (`CAD2D_REGRAVAR_OURO=1`). Motivo: as etiquetas da planta agora
+  desviam de cotas e a caixa da vista inclui as etiquetas; a vista fica centrada 75 mm de modelo mais adiante. Todas as
+  coordenadas do desenho mudaram por esse deslocamento (nenhuma outra entidade mudou).
+- `tests/vistas_cotas.rs` (propriedade "mover móvel só mexe na cota dele"): compara só as cotas, porque as etiquetas
+  mudam de lugar quando uma cota anda.
+- `tests/pontos_cozinha_d5.rs`: conta só a etiqueta de ponto ("sigla A DEFINIR"), porque o "A DEFINIR" de piso também
+  entra na planta.
+
+Fora deste item (pendências): os nomes dos móveis (`nomes_dos_moveis`, 2,0 mm) ainda estão abaixo de 2,5 mm e não
+passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais também.
+
+### Pranchas do caderno (item 2, parcial)
+
+- **Ordem da lista do D7**: situação primeiro; plantas por nível; cobertura; cortes; fachadas; forro por nível; quadros.
+  Antes a situação e a cobertura vinham no fim.
+- **Forro**: uma prancha "Forro - <nível>" por nível que tem forro (`TipoDaVista::PlantaDeForro`, sem cota). Entra na
+  escala comum das plantas. Nível sem forro não tem prancha.
+- **Piso**: a paginação de piso (`TipoDaVista::PaginacaoDePiso`) precisa de módulo largura x altura, e o modelo não guarda
+  módulo. Conforme a regra ("A DEFINIR" e lista de pendências), não sai prancha de piso; cada nível com piso entra na lista
+  como pendência `modulo_piso` (CampoVazio). Enquanto ela existir, o PDF final fica bloqueado.
+- **Não feitos neste bloco**: planta de layout (o modelo não tem o indicador de móveis em `TipoDaVista::Planta`, e isso
+  exige mudança de formato); demolir e construir (sem fase diferente de existente na casa, a prancha não tem o que mostrar,
+  mas a regra de geração não foi escrita); prancha de pontos (não existe vista só de pontos); elevações de cômodos molhados
+  (faltam o arranjo em linhas com 15 mm e a escolha dos cômodos pelo nome).
+- Ouro: `caderno_ouro_d7.rs` (15 pranchas, ordem nova, 8 pendências com 2 `modulo_piso`) e `caderno_d7.rs` (15 pranchas;
+  PDF bloqueado com 8 pendências). Nenhum DXF ou PDF de ouro mudou neste commit.
+
+### Revisão do PR 142 (R3 a R6)
+
+- **R3 (fachada de 2+ paredes)**: o lado de fora sai do centro da fachada (não da contagem de paredes vizinhas, que
+  punha a cota do recuo dentro da casa). Com 2+ paredes, o comprimento interno sai das faixas da fachada: a 2ª linha
+  (16 mm) fica só com medidas externas e o total a 24 mm. A medida interna segue na cota de vão livre do cômodo. Parede
+  sozinha fica como antes. Não foi feita a faixa interna: os rótulos eram empurrados para fora da casa e a planta térreo
+  de 1:50 passava de 211x186 para 234x201 mm de papel.
+- **R4 (avisos e vista que não cabe)**: `ResultadoAplicacao::avisos` leva os avisos do plano, e a tela os mostra. Vista
+  que não cabe nem na maior folha, na menor escala, vira pendência `VistaNaoCabe` (marca `NAO_CABE` na prancha). Com ela,
+  o PDF final é recusado.
+- **R5 e R6 (etiquetas de cômodo)**: `EtiquetasDeComodo::Ambiente` é o padrão da tela e da marcenaria. Ele volta a
+  escrever o nome do ambiente (e a área do cômodo dele) como antes do caderno, sem piso nem nível. As etiquetas novas
+  (`Caderno`, `PisoDoCaderno`) valem só nas pranchas do caderno. Planta de ambiente sem nível aceita os cômodos do
+  conjunto (R5).
+- **Ouro regravado** (`tests/ouro_dxf/prancha_ouro.dxf`): o novo ouro é byte a byte igual ao de antes do item 5 (commit
+  `8cad04f5^`). Motivo: a planta de ambiente volta ao que era, e a caixa da vista não inclui mais etiquetas novas.
+- **R8 (aceite do item 8)**: `r8_mudar_largura_de_janela_regenera_cota_quadro_codigo_e_preserva_prancha_editada` em
+  `tests/caderno_revisao_pr142.rs`. Bancada D7 (`caderno_d7::desempenho_500_paredes_e_5000_moveis_abaixo_de_5s`, gerar o
+  caderno com 500 paredes e 5000 móveis): **0,311 s em release** (`cargo test --release -p cad2d --test caderno_d7 -- --ignored --nocapture`);
+  em debug, 1,745 s medidos na revisão.
+- **R12 (correção da descrição do ouro de 8cad04f5)**: a mensagem daquele commit diz que só mudou a translação de
+  +75 mm. Na comparação entidade a entidade, além disso, o texto "Sala" saiu do meio da parede (1500, 325) e foi para
+  8 mm de papel abaixo dela (1500, 0 no quadro deslocado), porque desviou da cota de espessura, e o TEXT passou para
+  depois das DIMENSION. A mudança é a esperada (anticolisão), mas não estava descrita. O ouro foi regravado de novo no
+  commit de R5 e R6 (volta ao de antes do item 5); essas duas mudanças valem para a versão atual.
+
+### Segunda revisão do PR 142 (S6)
+
+- **S6 (código de abertura e nome do ambiente)**: `etiquetas_das_aberturas` (J1, P1) só roda nas plantas do caderno.
+  A planta da tela e a da marcenaria não levam código, como antes do PR. O nome (e a área) do ambiente no modo
+  `Ambiente` passa pela anticolisão das etiquetas, depois das cotas: não sobrepõe o texto de cota. Se não couber a até
+  30 mm, sai no lugar da âncora com o aviso `EtiquetaSemLugar`, que o teste aceita só quando o plano avisa.
+- **Ouro DXF regravado de novo** (`tests/ouro_dxf/prancha_ouro.dxf`): o nome "Sala" agora desvia pela anticolisão. A
+  caixa da vista inclui a etiqueta, então a vista inteira desloca +75 mm em y (83 coordenadas; o centro da viewport
+  +37,5 mm), e o TEXT do nome muda de posição na ordem das entidades. Motivo: a anticolisão do S6. Efeito colateral
+  registrado para decidir depois: a etiqueta entra na caixa da vista, e a caixa é o que a janela enquadra. Correção da
+  3ª revisão (T9): no DXF, o VIEWPORT vai de 325 para 400 mm junto com o conteúdo, então nada se move em relação ao
+  desenho; no papel, nada desloca. O que muda é só a posição do VIEWPORT no DXF, e a mudança de caixa continua a ser
+  decidida (ver as sobras do PR 142).
+- **R8 (planta da conferência)**: a planta do teste passa a ser a do caderno (`EtiquetasDeComodo::Caderno`), porque a
+  padrão não leva mais o código da janela. O teste completo (editar a prancha de planta) é o S8.
+- **Teste de capacidade (500 paredes)**: aceita só o aviso `EtiquetaSemLugar`. Na planta com 5 000 móveis, a etiqueta
+  "Tudo" não acha lugar a até 30 mm; qualquer outro aviso continua reprovando.
+
+### Sobras do PR 142 (R10, R13 e sobras das revisões)
+
+- **R10 (etiquetas do caderno sem texto de cota)**: resolvido na 2ª revisão (commit 4f2e7a51). Teste
+  `r10_s5_etiquetas_do_caderno_sem_texto_de_cota_a_1_50`.
+- **R13 (corte da escada segue o lance mais longo)**: resolvido (commit cbb3f4ff, ouros regravados). Na 3ª revisão, o
+  T1 cobriu reta, L e U com e sem janela (`t1_escadas_reta_l_e_u_nas_duas_orientacoes_sem_janela`), e o lado do olhar
+  dos cortes passou a seguir a maior parte do nível (T7).
+- **J1 e "DD A DEFINIR" a 1:50 (casa-teste)**: não cabem a até 30 mm de papel da âncora. Ficam na própria âncora, com
+  aviso `EtiquetaSemLugar`. A 1:20 (escala padrão atual) nenhuma fica sem lugar. Decisão aceita até o escritório
+  escolher outro tratamento (por exemplo, chamada mais longa).
+- **Efeito colateral do S6 (nome do ambiente na caixa da vista)**: a caixa da vista inclui o nome do ambiente, então um
+  nome deslocado muda a caixa. Não decidido: a caixa deve excluir etiquetas de ambiente? A regra de papel está acima.
+- **S4, pergunta ao Felipe**: o teto das plantas, cortes e fachadas (1:50 ou outro) não foi decidido. O commit segue a
+  faixa provisória de 1:50 a 1:100 para essas vistas e de 1:100 a 1:500 para a situação. A 3ª revisão mudou a folha
+  (T3, escala primeiro), mas não o teto.
+- **S7 (teste da janela)**: o cômodo de 400 x 400 mm é necessário porque, na casa-teste, as cotas dominam a caixa e a
+  etiqueta do caderno não a muda. O teste compara a janela com a caixa que a prancha aplicada desenha.
+- **S8 (tolerância do código de abertura)**: a posição da etiqueta do código é conferida com até 40 mm de papel do meio
+  do vão (2000 mm a 1:50), que é o limite da busca de lugar (30 mm) somado à âncora (3 mm).
+
+### Terceira revisão do PR 142 (T9 e S9)
+
+- Registro do que a 3ª revisão mudou, item a item, está nos commits: T1 b3ec7533 (um corte por direção em cada nível),
+  T2 a49c4e78 (etiqueta quebra em linhas antes de reduzir), T3 f7c49b4a (escala primeiro: folha pelo conjunto comum),
+  T4 15f29374 (cruzamentos do raio por par e ímpar), T5 ff9b1e4c (caderno.json lido campo a campo), T6 a8620437 e 02637a88
+  (vista que não cabe em prancha editada, e teste), T7 01742764 (olhar pela maior parte do nível), T8 2ef45c91 (porta e
+  janela do sul fora do AA), T10 6510a656 (modo manual: escala trocada com aviso, ou NAO_CABE com PDF final recusado) e S8 7ec8aa19 (etiqueta do ambiente pelo cômodo de maior área, sem depender da ordem dos Ids).
+- Correção desta nota: o efeito colateral do S6 não desloca a vista no papel (ver acima).

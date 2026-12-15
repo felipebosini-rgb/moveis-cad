@@ -410,6 +410,13 @@ impl<'a> Construtor<'a> {
         self.texto(id, centro, altura, valor, rotacao, (1, 2))
     }
 
+    /// Troca a cor (ACI) de uma entidade já desenhada, pelo id.
+    pub(crate) fn colorir(&mut self, id: Id<Entidade2D>, cor: i32) {
+        if let Some(e) = self.doc.modelo.iter_mut().rev().find(|e| e.id == id) {
+            e.comuns.cor = cor;
+        }
+    }
+
     pub(crate) fn texto(
         &mut self,
         id: Id<Entidade2D>,

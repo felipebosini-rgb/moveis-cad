@@ -45,6 +45,7 @@ mod parede;
 mod planta;
 mod pontos;
 mod religar;
+pub mod rotulos;
 mod svg;
 mod vertical;
 
@@ -123,6 +124,19 @@ impl Default for LimitesDaVista {
     }
 }
 
+/// Como a planta escreve a etiqueta de cada cômodo (D7). A planta da tela e a de marcenaria usam
+/// `Ambiente` (o de antes do caderno); só as pranchas do caderno (ver `prancha::vista`) usam as
+/// etiquetas novas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EtiquetasDeComodo {
+    /// Padrão: o nome do ambiente (e a área do cômodo dele, se houver), sem nível nem piso.
+    Ambiente,
+    /// Nome do cômodo (ou do ambiente, quando não há cômodo), área, nível e piso.
+    Caderno,
+    /// Planta de piso do caderno: só o nome do cômodo e o acabamento do piso (ou A DEFINIR).
+    PisoDoCaderno,
+}
+
 /// Parâmetros das vistas.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParametrosVista {
@@ -145,6 +159,9 @@ pub struct ParametrosVista {
     /// qualquer tipo de vista (a planta também), e o título do gerador duplicaria.
     pub titulo: bool,
     pub limites: LimitesDaVista,
+    /// Etiqueta de cada cômodo (D7). Padrão: a de antes do caderno (`Ambiente`). O caderno liga as
+    /// etiquetas novas nas pranchas dele.
+    pub etiquetas: EtiquetasDeComodo,
 }
 
 impl Default for ParametrosVista {
@@ -158,6 +175,7 @@ impl Default for ParametrosVista {
             cotas: true,
             titulo: true,
             limites: LimitesDaVista::default(),
+            etiquetas: EtiquetasDeComodo::Ambiente,
         }
     }
 }
@@ -206,6 +224,11 @@ pub enum CodigoDeAviso {
     LigacaoNaoAvaliavel,
     /// Cota que não pôde ser gerada.
     CotaNaoGerada,
+    /// Etiqueta que não coube a até 30 mm de papel da âncora: ficou no lugar, sobre o desenho (R11).
+    EtiquetaSemLugar,
+    /// Etiqueta de cômodo que não coube nem quebrada em linhas e saiu reduzida (T2 da 3ª revisão do
+    /// PR 142): diz o que ficou de fora. O "A DEFINIR" nunca sai na redução.
+    EtiquetaReduzida,
     /// A definição da vista não pode ser gerada (a elevação de uma parede paralela à direção
     /// pedida, por exemplo); a vista sai vazia.
     VistaInvalida,

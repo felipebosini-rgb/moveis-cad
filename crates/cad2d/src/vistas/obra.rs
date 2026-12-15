@@ -5,6 +5,7 @@ use modelo::{CaminhoDaEscada, Id, Nivel, PerfilPilar, PontoPlanta, Projeto, Tipo
 
 use super::construtor::{Construtor, Padrao, camadas};
 use super::geo::{P, Poligono, TOL};
+use super::rotulos::{Etiqueta, RotuloCandidato};
 
 /// Altura padrão do plano de corte em planta para interromper a escada (mm).
 const ALTURA_CORTE_ESCADA_MM: f64 = 1500.0;
@@ -52,6 +53,7 @@ pub(crate) fn desenhar_escadas_na_planta(
     c: &mut Construtor<'_>,
     projeto: &Projeto,
     nivel: Option<Id<Nivel>>,
+    etiquetas: &mut Vec<Etiqueta>,
 ) {
     let Some(id_nivel) = nivel else {
         return;
@@ -203,8 +205,21 @@ pub(crate) fn desenhar_escadas_na_planta(
                 TipoDeEscada::Escada => "SOBE",
                 TipoDeEscada::Rampa => "RAMPA",
             };
-            let ident = c.id(base, "escada.rotulo", 0);
-            c.texto_centrado(ident, meio, altura_texto, rotulo, rot);
+            // D7: o rótulo SOBE/RAMPA é etiqueta (2,5 mm de papel, girada) e desvia de textos e cotas.
+            etiquetas.push(Etiqueta {
+                base,
+                papel: "escada.rotulo",
+                indice: 0,
+                cand: RotuloCandidato {
+                    ancora: meio,
+                    texto: rotulo.to_owned(),
+                    altura_modelo: altura_texto,
+                    rotacao: rot,
+                    reduzido: None,
+                    quebra: Vec::new(),
+                },
+                vermelha: false,
+            });
         }
     }
 }

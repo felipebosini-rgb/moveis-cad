@@ -162,6 +162,11 @@ fn gerar_caderno(app: &Janela, e: &mut Estado) {
             if pendencias > 0 {
                 mensagem.push_str(&format!(" Há {pendencias} pendência(s) para conferir."));
             }
+            // R4: os avisos da geração (escala que desceu, paginação sem módulo) não são pendência,
+            // mas a pessoa precisa vê-los.
+            for aviso in &resultado.avisos {
+                mensagem.push_str(&format!(" Aviso: {aviso}"));
+            }
             e.projeto.sessao.definir_mensagem(mensagem);
         }
         Err(erro) => {

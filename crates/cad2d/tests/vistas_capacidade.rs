@@ -6,8 +6,16 @@ mod comum_vistas;
 
 use std::time::Instant;
 
-use cad2d::vistas::{Escopo, ParametrosVista, gerar_planta};
+use cad2d::vistas::{CodigoDeAviso, Escopo, ParametrosVista, gerar_planta};
 use comum_vistas::*;
+
+/// Numa planta tão densa, uma etiqueta pode não achar lugar a até 30 mm: o aviso `EtiquetaSemLugar` é
+/// o esperado. Qualquer outro aviso reprova o teste.
+fn so_etiquetas_sem_lugar(avisos: &[cad2d::vistas::AvisoDaVista]) -> bool {
+    avisos
+        .iter()
+        .all(|a| matches!(a.codigo, CodigoDeAviso::EtiquetaSemLugar))
+}
 
 /// O pico de memória residente do processo (`VmHWM`), em MiB, onde o sistema diz.
 fn pico_de_memoria_mib() -> Option<f64> {
@@ -34,7 +42,7 @@ fn planta_de_500_paredes_e_5000_moveis_cabe_e_e_deterministica() {
     let a = gerar_planta(&p, Escopo::Nivel(None), &sem_cotas);
     let t_sem = t1.elapsed();
     assert!(
-        a.avisos.is_empty(),
+        so_etiquetas_sem_lugar(&a.avisos),
         "{:?}",
         &a.avisos[..a.avisos.len().min(3)]
     );
@@ -44,7 +52,7 @@ fn planta_de_500_paredes_e_5000_moveis_cabe_e_e_deterministica() {
     let b = gerar_planta(&p, Escopo::Nivel(None), &ParametrosVista::default());
     let t_com = t2.elapsed();
     assert!(
-        b.avisos.is_empty(),
+        so_etiquetas_sem_lugar(&b.avisos),
         "{:?}",
         &b.avisos[..b.avisos.len().min(3)]
     );

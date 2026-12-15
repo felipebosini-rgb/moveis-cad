@@ -716,6 +716,95 @@ mod testes {
         assert!(sessao.editar_laje(id, muda).is_err());
     }
 
+    /// S1: arquivo antigo com cobertura em L de 6 águas abre com aviso (sem recusa). A transação da
+    /// sessão que muda o contorno dela é recusada com a mensagem de "divida em coberturas convexas".
+    #[test]
+    fn s1_cobertura_em_l_com_varias_aguas_abre_com_aviso_e_nao_muda_por_transacao() {
+        use std::collections::BTreeMap;
+        let mut projeto = Projeto::novo("S1 editor");
+        let (nivel, _) = projeto
+            .transacao("nível", |tx| {
+                Ok(tx.inserir(modelo::Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                }))
+            })
+            .unwrap();
+        let (id, _) = projeto
+            .transacao("cobertura convexa", |tx| {
+                Ok(tx.inserir(modelo::Cobertura {
+                    nivel,
+                    contorno: quadrado(4000.0),
+                    aguas: (0..4)
+                        .map(|i| modelo::Agua {
+                            aresta_baixa: (i, (i + 1) % 4),
+                            caimento: Some(30.0),
+                        })
+                        .collect(),
+                    beiral: 0.0,
+                    platibanda: None,
+                    material: None,
+                    acabamento: String::new(),
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                }))
+            })
+            .unwrap();
+        let em_l = [
+            (0.0, 0.0),
+            (10_000.0, 0.0),
+            (10_000.0, 4_000.0),
+            (4_000.0, 4_000.0),
+            (4_000.0, 10_000.0),
+            (0.0, 10_000.0),
+        ];
+        let mut json = serde_json::to_value(&projeto).unwrap();
+        let entrada = json["coberturas"][id.uuid().to_string()]
+            .as_object_mut()
+            .unwrap();
+        entrada.insert(
+            "contorno".into(),
+            serde_json::to_value(em_l.iter().map(|&(x, y)| pt(x, y)).collect::<Vec<_>>()).unwrap(),
+        );
+        entrada.insert(
+            "aguas".into(),
+            serde_json::to_value(
+                (0..6)
+                    .map(|i| modelo::Agua {
+                        aresta_baixa: (i, (i + 1) % 6),
+                        caimento: Some(30.0),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
+        );
+        let projeto: Projeto = serde_json::from_value(json).expect("arquivo antigo abre");
+        let (mut sessao, avisos) = Sessao::de_arquivo(projeto, &BTreeMap::new());
+        assert!(
+            avisos.iter().any(|a| matches!(
+                a,
+                AvisoAoAbrir::CoberturaNaoConvexaComVariasAguas { nomes } if nomes == &["Cobertura 1".to_string()]
+            )),
+            "o aviso da cobertura em L não saiu: {avisos:?}"
+        );
+        // Outro L de 6 águas (metade do tamanho): muda o contorno, então a transação recusa.
+        let em_l_menor: Vec<PontoPlanta> =
+            em_l.iter().map(|&(x, y)| pt(x / 2.0, y / 2.0)).collect();
+        let resultado = sessao.executar_transacao_peso("mudar contorno", |tx| {
+            tx.alterar(id, |c| c.contorno = em_l_menor)
+        });
+        let Err(erro) = resultado else {
+            panic!("a transação devia ser recusada");
+        };
+        assert!(
+            erro.to_string().contains("divida em coberturas convexas"),
+            "{erro}"
+        );
+    }
+
     #[test]
     fn criar_pilar_retangular_e_circular_e_recusar_medidas_zero() {
         let (mut sessao, nivel, _, _) = sessao_com_sala();

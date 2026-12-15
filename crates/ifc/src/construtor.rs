@@ -368,9 +368,14 @@ impl<'a> Construtor<'a> {
         Ok(())
     }
 
-    /// O nível de um ambiente (cria o nível implícito na primeira vez que alguém precisa).
+    /// O nível de uma parede. T5: sem nível (a parede e o ambiente), a parede é do nível mais baixo
+    /// do projeto, como na fachada e no 3D (S3). Sem níveis no projeto, o nível implícito do ambiente.
     pub fn chave_do_nivel_da_parede(&mut self, parede: &modelo::Parede) -> ChaveNivel {
-        match parede.nivel {
+        let vista = self.projeto.vista();
+        match vista
+            .nivel_da_parede(parede)
+            .or_else(|| vista.nivel_mais_baixo())
+        {
             Some(id) => ChaveNivel::Real(id),
             None => self.chave_do_nivel(parede.ambiente),
         }

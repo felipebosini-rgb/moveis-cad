@@ -141,6 +141,9 @@ fn janela_de_vista_vazia_nao_enxerga_a_vizinha() {
         150.0,
         LadoReferencia::Centro,
     );
+    // S3: sem nível é do nível mais baixo. Com um Térreo abaixo, a parede da Sala é do Térreo e o
+    // Superior (a vista vazia) continua sem nada.
+    let _terreo = nivel(&mut p, "Térreo", 0.0);
     let outro = nivel(&mut p, "Superior", 3000.0);
     let cheia = vista_nova(
         &mut p,

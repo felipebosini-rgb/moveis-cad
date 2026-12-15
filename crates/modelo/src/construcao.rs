@@ -14,7 +14,9 @@ use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::Etiqueta;
 use crate::catalogo::Material;
 use crate::comodo_de_paredes::detectar_contornos_de_paredes;
-use crate::geometria::{PontoPlanta, area_com_sinal, area_poligono, perimetro_poligono};
+use crate::geometria::{
+    PontoPlanta, area_com_sinal, area_poligono, perimetro_poligono, poligono_convexo,
+};
 use crate::id::Id;
 use crate::projeto::{Projeto, VistaProjeto};
 
@@ -209,10 +211,12 @@ impl Cobertura {
         })
     }
 
-    /// Região em planta de uma água pelo esqueleto reto: o polígono de pontos que estão mais perto
-    /// da aresta de beiral dessa água do que das arestas das outras águas. As divisas entre as
-    /// regiões são as cumeeiras e os rincões. É a mesma região para o 3D, o corte, a fachada e o
-    /// IFC. `None` se o índice não existir ou a aresta de beiral não for do contorno.
+    /// Região em planta de uma água pelo esqueleto reto: o polígono dos pontos em que a altura desta
+    /// água (caimento x distância à sua aresta de beiral) não passa da altura de nenhuma outra. As
+    /// divisas entre as regiões são as cumeeiras e os rincões, e nelas as duas águas têm a mesma
+    /// altura (S5: com caimentos diferentes a divisa não é a das distâncias iguais). É a mesma região
+    /// para o 3D, o corte, a fachada e o IFC. `None` se o índice não existir ou a aresta de beiral não
+    /// for do contorno.
     pub fn regiao_da_agua(&self, indice: usize) -> Option<Vec<PontoPlanta>> {
         let agua = self.aguas.get(indice)?;
         let k = self.indice_da_aresta(agua.aresta_baixa)?;
@@ -229,7 +233,16 @@ impl Cobertura {
                 continue;
             }
             let outro = self.lado_da_aresta(kj)?;
-            regiao = recortar_semiplano(&regiao, |p| outro.distancia(p) - minha.distancia(p));
+            // Com os dois caimentos definidos, a divisa é onde as alturas são iguais. Se uma das
+            // duas não tem caimento, vale a divisa pelas distâncias, como antes (ver `Agua::caimento`).
+            let (fator_minha, fator_outra) = match (agua.caimento, outra.caimento) {
+                (Some(cm), Some(co)) => (cm, co),
+                _ => (1.0, 1.0),
+            };
+            // Fica onde a altura desta água não passa da altura da outra: c_j d_j - c_i d_i >= 0.
+            regiao = recortar_semiplano(&regiao, |p| {
+                fator_outra * outro.distancia(p) - fator_minha * minha.distancia(p)
+            });
         }
         Some(regiao)
     }
@@ -274,6 +287,23 @@ impl Cobertura {
         (0..self.aguas.len())
             .filter_map(|i| self.altura_da_agua(i))
             .fold(0.0_f64, f64::max)
+    }
+
+    /// Telhado com 2 ou mais águas sobre contorno não convexo (S1). O esqueleto reto aqui só vale
+    /// em polígono convexo: esse caso é recusado na transação e, num arquivo antigo, sai como laje
+    /// plana na base, com a espessura do telhado, e com aviso. Nenhuma inclinação é inventada.
+    pub fn contorno_nao_convexo_com_varias_aguas(&self) -> bool {
+        self.aguas.len() >= 2 && !poligono_convexo(&self.contorno)
+    }
+
+    /// Normal horizontal, para dentro do contorno, da aresta de beiral da água `indice`: a mesma reta
+    /// que [`Cobertura::regiao_da_agua`] e [`Cobertura::altura_da_agua_em`] usam. `None` nos mesmos
+    /// casos que `regiao_da_agua`.
+    pub fn normal_da_agua(&self, indice: usize) -> Option<(f64, f64)> {
+        let agua = self.aguas.get(indice)?;
+        let k = self.indice_da_aresta(agua.aresta_baixa)?;
+        let lado = self.lado_da_aresta(k)?;
+        Some((lado.nx, lado.ny))
     }
 }
 
@@ -620,6 +650,20 @@ impl VistaProjeto<'_> {
         parede
             .nivel
             .or_else(|| self.obter(parede.ambiente).and_then(|a| a.nivel))
+    }
+
+    /// O nível mais baixo do projeto: a menor cota e, no empate, a menor ordem. É o nível do que não
+    /// tem nível (S3 e T5): a parede sem nível cai nele na planta, no corte, no 3D e no IFC. `None`
+    /// se o projeto não tem níveis.
+    pub fn nivel_mais_baixo(self) -> Option<Id<Nivel>> {
+        self.niveis()
+            .iter()
+            .min_by(|(_, a), (_, b)| {
+                a.elevacao
+                    .total_cmp(&b.elevacao)
+                    .then(a.ordem.cmp(&b.ordem))
+            })
+            .map(|(id, _)| id)
     }
 }
 

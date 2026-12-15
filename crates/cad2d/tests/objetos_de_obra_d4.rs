@@ -329,13 +329,13 @@ fn r3_corte_pela_cumeeira_mostra_o_trapezio() {
 }
 
 /// R3: a fachada (olhando para o norte) mostra a silhueta da cobertura: sobe do beiral até os
-/// 900 mm da cumeeira, com o platô entre x = 3000 e 7000 mm. Sem a espessura, como a fachada
-/// sempre fez: 3450 em x = 1500, 3900 em x = 5000 e 3450 em x = 8500 (o pé-direito é 3000).
+/// 900 mm da cumeeira, com o platô entre x = 3000 e 7000 mm. Com a espessura de 120 mm (S6, como o
+/// corte): 3570 em x = 1500, 4020 em x = 5000 e 3570 em x = 8500 (o pé-direito é 3000).
 #[test]
 fn r3_fachada_mostra_a_silhueta_e_nao_um_triangulo() {
     let p = projeto_quatro_aguas_a_30();
     let v = gerar_fachada(&p, DirecaoCardeal::Norte, &ParametrosVista::default());
-    for (x, esperado) in [(1_500.0, 3450.0), (5_000.0, 3900.0), (8_500.0, 3450.0)] {
+    for (x, esperado) in [(1_500.0, 3570.0), (5_000.0, 4020.0), (8_500.0, 3570.0)] {
         let topo = topo_da_cobertura_em(&v.documento, x);
         assert!(
             (topo - esperado).abs() < 1.0,
@@ -344,7 +344,7 @@ fn r3_fachada_mostra_a_silhueta_e_nao_um_triangulo() {
     }
     // Pelo sul a vista espelha o eixo: a abscissa do desenho é -x do modelo.
     let v = gerar_fachada(&p, DirecaoCardeal::Sul, &ParametrosVista::default());
-    for (x, esperado) in [(-1_500.0, 3450.0), (-5_000.0, 3900.0), (-8_500.0, 3450.0)] {
+    for (x, esperado) in [(-1_500.0, 3570.0), (-5_000.0, 4020.0), (-8_500.0, 3570.0)] {
         let topo = topo_da_cobertura_em(&v.documento, x);
         assert!(
             (topo - esperado).abs() < 1.0,
@@ -398,10 +398,36 @@ fn r3_duas_aguas_vistas_do_beiral_sao_um_retangulo() {
     for x in [1_000.0, 3_000.0, 5_000.0, 9_000.0] {
         let topo = topo_da_cobertura_em(&v.documento, x);
         assert!(
-            (topo - 3900.0).abs() < 1.0,
-            "2 águas vistas do beiral em x={x}: topo {topo} (esperado 3900, a cumeeira)"
+            (topo - 4020.0).abs() < 1.0,
+            "2 águas vistas do beiral em x={x}: topo {topo} (esperado 4020: a cumeeira de 3900 mais 120 de espessura)"
         );
     }
+}
+
+/// S6 (revisão 2 do PR 130): a cumeeira sai na mesma cota no corte e na fachada (3000 + 900 + 120).
+#[test]
+fn s6_cumeeira_na_mesma_cota_no_corte_e_na_fachada() {
+    let p = projeto_quatro_aguas_a_30();
+    let nivel = p.niveis().iter().next().unwrap().0;
+    let corte = gerar_corte(
+        &p,
+        Escopo::Nivel(Some(nivel)),
+        PontoPlanta::novo(-500.0, 3_000.0),
+        PontoPlanta::novo(10_500.0, 3_000.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
+    let fachada = gerar_fachada(&p, DirecaoCardeal::Norte, &ParametrosVista::default());
+    let no_corte = topo_da_cobertura_em(&corte.documento, 5_500.0);
+    let na_fachada = topo_da_cobertura_em(&fachada.documento, 5_000.0);
+    assert!(
+        (no_corte - 4020.0).abs() < 1.0,
+        "cumeeira no corte: {no_corte}"
+    );
+    assert!(
+        (no_corte - na_fachada).abs() < 1.0,
+        "cumeeira no corte ({no_corte}) e na fachada ({na_fachada}) devem ser a mesma cota"
+    );
 }
 
 /// R4 (revisão do PR 130): com o escopo sem nível (ambientes sem nível num projeto de um nível), o

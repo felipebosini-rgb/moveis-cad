@@ -672,15 +672,20 @@ impl EstadoDaPrancha {
             area_visivel: Some([area.x0, area.y0, area.x1, area.y1]),
             ..OpcoesDaPrancha::default()
         };
+        // S7: a tela mostra o mesmo selo que o PDF do editor: o da exportação, só nas pranchas do
+        // caderno, numa cópia (o projeto do usuário não muda).
+        let base: &Projeto = mundo.projeto;
+        let copia = cad2d::caderno::projeto_com_selo_da_exportacao(base, &[id]);
+        let projeto: &Projeto = copia.as_ref().unwrap_or(base);
         let exibicao = montar_prancha(
-            mundo.projeto,
+            projeto,
             id,
             VersaoDoModelo::nova(self.identidade, versao),
             &mut self.cache,
             &opcoes,
         )
         .ok()?;
-        let p = mundo.projeto.obter(id)?;
+        let p = projeto.obter(id)?;
         let tabela = resolver_tabela(p.tabela_de_penas.as_deref(), self.tabelas.da_empresa());
         let m = Arc::new(MontadaDaPrancha {
             prancha: id,
@@ -1513,5 +1518,85 @@ impl EstadoDaPrancha {
             &self.hoje.clone(),
             (pid, self.sequencia_de_impressao),
         )
+    }
+}
+
+#[cfg(test)]
+mod testes_s7 {
+    use super::*;
+    use cad2d::caderno::{OpcoesDoCaderno, aplicar, gerar};
+    use cad2d::exibicao::FormaPrimitiva;
+    use modelo::{Agua, Cobertura, Fase, Historico, Nivel, PontoPlanta};
+
+    /// S7 (revisão 2 do PR 130): a tela mostra o mesmo selo que o PDF do editor. Com pendência
+    /// aberta, a prancha do caderno mostra CONFERIR na tela, e o carimbo gravado no projeto não muda.
+    #[test]
+    fn s7_a_tela_mostra_o_selo_da_exportacao_e_o_projeto_nao_muda() {
+        let mut projeto = Projeto::novo("S7");
+        let nivel = projeto
+            .transacao("nível", |tx| {
+                Ok(tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                }))
+            })
+            .expect("nível")
+            .0;
+        let plano = gerar(&projeto, &OpcoesDoCaderno::default());
+        let res = aplicar(&mut projeto, &plano).expect("aplicar caderno");
+        let id = res.pranchas_criadas[0];
+        projeto
+            .transacao("cobertura sem caimento", |tx| {
+                tx.inserir(Cobertura {
+                    nivel,
+                    contorno: vec![
+                        PontoPlanta::novo(0.0, 0.0),
+                        PontoPlanta::novo(4000.0, 0.0),
+                        PontoPlanta::novo(4000.0, 3000.0),
+                        PontoPlanta::novo(0.0, 3000.0),
+                    ],
+                    aguas: vec![Agua {
+                        aresta_baixa: (0, 1),
+                        caimento: None,
+                    }],
+                    beiral: 0.0,
+                    platibanda: None,
+                    material: None,
+                    acabamento: String::new(),
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                Ok(())
+            })
+            .expect("cobertura");
+
+        let mut historico = Historico::default();
+        let mut mundo = Mundo::novo(&mut projeto, &mut historico);
+        let mut estado = EstadoDaPrancha::novo();
+        estado.ativar(&mut mundo, Some(id)).expect("ativar prancha");
+        let montada = estado.montar(&mundo).expect("prancha montada na tela");
+        let conferir =
+            montada.exibicao.exibicao.primitivas.iter().any(
+                |p| matches!(&p.forma, FormaPrimitiva::Texto(t) if t.texto.contains("CONFERIR")),
+            );
+        assert!(
+            conferir,
+            "a tela não mostra CONFERIR com a pendência aberta, como o PDF do editor"
+        );
+        drop(montada);
+        drop(mundo);
+
+        let gravado = projeto.obter(id).expect("prancha do caderno");
+        assert!(
+            !gravado
+                .carimbo
+                .campos
+                .values()
+                .any(|v| v.contains("CONFERIR")),
+            "a tela não pode gravar o selo no projeto"
+        );
     }
 }

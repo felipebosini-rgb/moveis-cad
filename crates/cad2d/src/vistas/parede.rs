@@ -27,6 +27,7 @@ use modelo::{
 };
 
 use super::geo::{Grade, P, TOL, cruz, dist, dot, mul, ponto_a_segmento, soma, sub};
+use super::planta::nivel_de_planta_da_parede;
 use super::{AvisoDaVista, CodigoDeAviso, LimitesDaVista};
 
 /// Distância, em mm, até a qual duas pontas (ou uma ponta e um eixo) se juntam.
@@ -105,6 +106,15 @@ fn nivel_da_parede(projeto: &Projeto, p: &Parede) -> Option<Option<Id<Nivel>>> {
     }
 }
 
+/// A parede entra na planta ou no corte do nível pedido (S3). Com nível, vale o nível de planta
+/// (sem nível próprio nem de ambiente, o nível mais baixo). Sem nível pedido, só as paredes sem nível.
+fn parede_do_nivel(projeto: &Projeto, p: &Parede, nivel: Option<Id<Nivel>>) -> bool {
+    match nivel {
+        Some(_) => nivel_de_planta_da_parede(projeto, p) == nivel,
+        None => nivel_da_parede(projeto, p) == Some(None),
+    }
+}
+
 /// As paredes do nível com corpo, em ordem de `Id`, já com as junções. `desenhadas` diz de que
 /// ambientes se desenha (as outras só entram para a junção); `None` = todas as do nível.
 ///
@@ -120,7 +130,7 @@ pub(crate) fn paredes_do_nivel(
     let mut v: Vec<ParedeGeo> = Vec::new();
     let mut cortadas = 0usize;
     for (id, p) in projeto.paredes().iter() {
-        if nivel_da_parede(projeto, p) != Some(nivel) {
+        if !parede_do_nivel(projeto, p, nivel) {
             continue;
         }
         let desenhada = desenhadas.is_none_or(|d| d.contains(&p.ambiente));

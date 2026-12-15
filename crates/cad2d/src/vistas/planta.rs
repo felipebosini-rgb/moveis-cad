@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use modelo::{
     Abertura, Ambiente, Canto, Fase, Id, IdQualquer, ImpressaoDaParte, Lado, LadoPorta, Movel,
-    Nivel, ObjetoMalha, Papel, ParteDaMalha, Passa, Projeto, Receita, TipoAbertura, TipoDeCanto,
-    Transformacao, Usinagem,
+    Nivel, ObjetoMalha, Papel, Parede, ParteDaMalha, Passa, Projeto, Receita, TipoAbertura,
+    TipoDeCanto, Transformacao, Usinagem,
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
@@ -53,10 +53,15 @@ pub(crate) fn resolver_escopo(
                     mensagem: "O nível pedido não existe no projeto.".to_owned(),
                 });
             }
+            // S3: ambiente sem nível conta como do nível mais baixo (o mesmo do forro e do R4).
+            let mais_baixo = nivel_mais_baixo(projeto);
             let ids = projeto
                 .ambientes()
                 .iter()
-                .filter(|(_, a)| a.nivel == nivel)
+                .filter(|(_, a)| {
+                    a.nivel == nivel
+                        || (a.nivel.is_none() && nivel.is_some() && nivel == mais_baixo)
+                })
                 .map(|(id, _)| id)
                 .collect();
             Ok((nivel, ids))
@@ -68,15 +73,16 @@ pub(crate) fn resolver_escopo(
 /// nível: onde a detecção de cômodos põe os cômodos dos ambientes sem nível (mesmo critério de
 /// `niveis_em_ordem_de_cota` no editor). Usado pela planta de forro, pela paginação e pelo corte.
 pub(crate) fn nivel_mais_baixo(projeto: &Projeto) -> Option<Id<Nivel>> {
+    projeto.vista().nivel_mais_baixo()
+}
+
+/// Nível de planta de uma parede (S3): o próprio ou o do ambiente, e, sem nível, o nível mais baixo
+/// do projeto (a mesma regra do forro e do R4). Sem níveis no projeto, `None`.
+pub(crate) fn nivel_de_planta_da_parede(projeto: &Projeto, p: &Parede) -> Option<Id<Nivel>> {
     projeto
-        .niveis()
-        .iter()
-        .min_by(|(_, a), (_, b)| {
-            a.elevacao
-                .total_cmp(&b.elevacao)
-                .then(a.ordem.cmp(&b.ordem))
-        })
-        .map(|(id, _)| id)
+        .vista()
+        .nivel_da_parede(p)
+        .or_else(|| nivel_mais_baixo(projeto))
 }
 
 pub(crate) fn vista_vazia(c: Construtor<'_>) -> Vista {

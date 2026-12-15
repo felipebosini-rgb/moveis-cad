@@ -244,6 +244,16 @@ impl Projeto {
             .collect()
     }
 
+    /// Coberturas com 2 ou mais águas sobre contorno não convexo (S1). Um arquivo antigo pode ter;
+    /// a tela deve avisar ao abrir, sem recusar o arquivo.
+    pub fn coberturas_nao_convexas_com_varias_aguas(&self) -> Vec<Id<Cobertura>> {
+        self.coberturas()
+            .iter()
+            .filter(|(_, c)| c.contorno_nao_convexo_com_varias_aguas())
+            .map(|(id, _)| id)
+            .collect()
+    }
+
     /// Veja [`Projeto::lajes_fora_da_faixa`].
     pub fn lajes(&self) -> &Tabela<Laje> {
         &self.dados.lajes

@@ -1935,10 +1935,12 @@ impl CenaVista {
                 LadoReferencia::Centro => -parede.espessura / 2.0,
                 LadoReferencia::Direito => 0.0,
             };
-            // I3: o nível efetivo da parede (o próprio, ou o do ambiente).
+            // I3: o nível efetivo da parede (o próprio, ou o do ambiente). T5: sem nível, é o mais
+            // baixo do projeto, como na fachada (S3).
             let z0 = projeto
                 .vista()
                 .nivel_da_parede(parede)
+                .or_else(|| projeto.vista().nivel_mais_baixo())
                 .and_then(|nid| projeto.obter(nid))
                 .map_or(0.0, |nv| nv.elevacao);
             let t = Transformacao {

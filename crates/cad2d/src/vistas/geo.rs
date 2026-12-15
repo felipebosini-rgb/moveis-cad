@@ -477,35 +477,83 @@ pub(crate) fn contorno_da_uniao(
     (saida, completo)
 }
 
-/// A parte do segmento `a`-`b` que fica dentro do polígono convexo (anti-horário), como
-/// intervalo `(t0, t1)` do parâmetro 0 a 1 (Cyrus-Beck). `None` se não entra, ou se toca só num
-/// ponto.
-pub(crate) fn intervalo_no_poligono(a: P, b: P, pol: &Poligono) -> Option<(f64, f64)> {
+/// Os trechos do segmento `a`-`b` que ficam dentro do polígono `pol`, como intervalos `(t0, t1)` do
+/// parâmetro 0 a 1, em ordem. O polígono pode ser côncavo (uma laje em L, por exemplo): o segmento
+/// pode entrar e sair mais de uma vez, e cada trecho dentro dá um intervalo. Trecho sobre uma aresta
+/// conta como dentro (a fronteira é do polígono). Vazio se o segmento não entra, ou se toca só num
+/// ponto. Os intervalos vizinhos que se encostam saem fundidos.
+pub(crate) fn intervalos_no_poligono(a: P, b: P, pol: &Poligono) -> Vec<(f64, f64)> {
     let d = sub(b, a);
-    let (mut t0, mut t1) = (0.0f64, 1.0f64);
-    for k in 0..pol.pts.len() {
-        let (c, _) = pol.aresta(k);
-        let n = pol.normal_de(k);
-        let num = dot(sub(c, a), n); // dentro: dot(p - c, n) <= 0  <=>  t*dn <= num
-        let den = dot(d, n);
-        if den.abs() <= 1e-12 {
-            if num < -TOL {
-                return None;
+    let comp = norma(d);
+    if comp <= TOL {
+        return Vec::new();
+    }
+    // Quebras: os parâmetros em que o segmento cruza uma aresta, ou em que uma aresta colinear
+    // começa ou termina. Entre duas quebras consecutivas o segmento está todo dentro ou todo fora.
+    let mut quebras = vec![0.0, 1.0];
+    let n = pol.pts.len();
+    for k in 0..n {
+        let (p, q) = pol.aresta(k);
+        let e = sub(q, p);
+        let w = sub(p, a);
+        let den = cruz(d, e);
+        if den.abs() <= 1e-12 * comp * norma(e) {
+            // Paralelas: só importam se estão na mesma reta; as pontas da aresta viram quebras.
+            if cruz(w, d).abs() <= TOL * comp {
+                for ponto in [p, q] {
+                    let t = dot(sub(ponto, a), d) / (comp * comp);
+                    if (0.0..=1.0).contains(&t) {
+                        quebras.push(t);
+                    }
+                }
             }
             continue;
         }
-        let t = num / den;
-        if den > 0.0 {
-            t1 = t1.min(t);
-        } else {
-            t0 = t0.max(t);
-        }
-        if t0 > t1 {
-            return None;
+        let t = cruz(w, e) / den;
+        let s = cruz(w, d) / den;
+        if (-1e-9..=1.0 + 1e-9).contains(&s) && (0.0..=1.0).contains(&t) {
+            quebras.push(t);
         }
     }
-    let comp = norma(d);
-    ((t1 - t0) * comp > TOL).then_some((t0, t1))
+    quebras.sort_by(f64::total_cmp);
+
+    let mut intervalos: Vec<(f64, f64)> = Vec::new();
+    for par in quebras.windows(2) {
+        let (u, v) = (par[0], par[1]);
+        if (v - u) * comp <= TOL {
+            continue;
+        }
+        let meio = soma(a, mul(d, (u + v) * 0.5));
+        if !dentro_ou_na_fronteira(pol, meio) {
+            continue;
+        }
+        match intervalos.last_mut() {
+            // Encostado no anterior (um cruzamento que passa de dentro para dentro): funde.
+            Some(ultimo) if (u - ultimo.1) * comp <= TOL => ultimo.1 = v,
+            _ => intervalos.push((u, v)),
+        }
+    }
+    intervalos
+}
+
+/// Ponto dentro do polígono (regra par-ímpar), ou sobre a fronteira dele, a até `TOL`.
+fn dentro_ou_na_fronteira(pol: &Poligono, p: P) -> bool {
+    for k in 0..pol.pts.len() {
+        let (c, e) = pol.aresta(k);
+        if ponto_a_segmento(p, c, e).0 <= TOL {
+            return true;
+        }
+    }
+    let mut dentro = false;
+    let mut j = pol.pts.len() - 1;
+    for i in 0..pol.pts.len() {
+        let ((xi, yi), (xj, yj)) = (pol.pts[i], pol.pts[j]);
+        if (yi > p.1) != (yj > p.1) && p.0 < (xj - xi) * (p.1 - yi) / (yj - yi) + xi {
+            dentro = !dentro;
+        }
+        j = i;
+    }
+    dentro
 }
 
 #[cfg(test)]
@@ -628,11 +676,68 @@ mod testes {
     #[test]
     fn intervalo_do_segmento_no_poligono() {
         let q = quadrado(0.0, 0.0, 10.0);
-        let (t0, t1) = intervalo_no_poligono((-5.0, 5.0), (15.0, 5.0), &q).unwrap();
+        let v = intervalos_no_poligono((-5.0, 5.0), (15.0, 5.0), &q);
+        assert_eq!(v.len(), 1);
+        let (t0, t1) = v[0];
         assert!((t0 - 0.25).abs() < 1e-12 && (t1 - 0.75).abs() < 1e-12);
-        assert!(intervalo_no_poligono((-5.0, 20.0), (15.0, 20.0), &q).is_none());
+        assert!(intervalos_no_poligono((-5.0, 20.0), (15.0, 20.0), &q).is_empty());
         // Segmento que só encosta num canto.
-        assert!(intervalo_no_poligono((10.0, 10.0), (20.0, 20.0), &q).is_none());
+        assert!(intervalos_no_poligono((10.0, 10.0), (20.0, 20.0), &q).is_empty());
+    }
+
+    /// T3: contorno em L (um braço a leste, y de 0 a 4000, e outro a norte, x de 0 a 4000). Um corte
+    /// que atravessa os dois braços sai nos dois: o intervalo do de cima não some.
+    #[test]
+    fn intervalos_do_corte_em_contorno_nao_convexo() {
+        let l = Poligono::novo(vec![
+            (0.0, 0.0),
+            (10_000.0, 0.0),
+            (10_000.0, 4_000.0),
+            (4_000.0, 4_000.0),
+            (4_000.0, 10_000.0),
+            (0.0, 10_000.0),
+        ])
+        .unwrap();
+        // Horizontal em y = 2000: o braço leste inteiro, de x = 0 a 10000.
+        let v = intervalos_no_poligono((-500.0, 2000.0), (10_500.0, 2000.0), &l);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(
+            (v[0].0 * 11_000.0 - 500.0).abs() < 1e-6 && (v[0].1 * 11_000.0 - 10_500.0).abs() < 1e-6,
+            "{v:?}"
+        );
+        // Vertical em x = 8000: só o braço leste, de y = 0 a 4000.
+        let v = intervalos_no_poligono((8_000.0, -500.0), (8_000.0, 10_500.0), &l);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(
+            (v[0].0 * 11_000.0 - 500.0).abs() < 1e-6 && (v[0].1 * 11_000.0 - 4_500.0).abs() < 1e-6,
+            "{v:?}"
+        );
+        // Vertical em x = 2000: os dois braços, o de baixo (y de 0 a 4000) e o de cima (y de 4000 a 10000)
+        // são um só trecho contínuo de y = 0 a 10000, porque a fronteira do L é a mesma reta.
+        let v = intervalos_no_poligono((2_000.0, -500.0), (2_000.0, 10_500.0), &l);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(
+            (v[0].0 * 11_000.0 - 500.0).abs() < 1e-6 && (v[0].1 * 11_000.0 - 10_500.0).abs() < 1e-6,
+            "{v:?}"
+        );
+    }
+
+    /// T3: um corte que entra e sai duas vezes (um U) dá dois intervalos separados.
+    #[test]
+    fn corte_que_entra_e_sai_de_um_u_da_dois_intervalos() {
+        let u = Poligono::novo(vec![
+            (0.0, 0.0),
+            (10_000.0, 0.0),
+            (10_000.0, 10_000.0),
+            (7_000.0, 10_000.0),
+            (7_000.0, 3_000.0),
+            (3_000.0, 3_000.0),
+            (3_000.0, 10_000.0),
+            (0.0, 10_000.0),
+        ])
+        .unwrap();
+        let v = intervalos_no_poligono((-1_000.0, 6_000.0), (11_000.0, 6_000.0), &u);
+        assert_eq!(v.len(), 2, "{v:?}");
     }
 
     #[test]

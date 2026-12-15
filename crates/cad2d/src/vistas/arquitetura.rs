@@ -11,6 +11,8 @@ use modelo::{
 use super::construtor::{Construtor, Padrao, camadas};
 use super::geo::{P, TOL, dist};
 use super::ids::TipoDeVista;
+use super::obra::ESPESSURA_TELHADO_MM;
+use super::planta::nivel_de_planta_da_parede;
 use super::{ParametrosVista, Vista};
 
 /// Nome da camada de referência para o terreno / lote na Planta de Situação.
@@ -108,8 +110,8 @@ pub fn gerar_fachada(
     paredes.sort_by_key(|(id, _)| *id);
 
     for (id_parede, parede) in &paredes {
-        // I3: o nível efetivo da parede (o próprio, ou o do ambiente).
-        let nivel = projeto.vista().nivel_da_parede(parede);
+        // I3: o nível efetivo da parede (o próprio, ou o do ambiente; S3: sem nível, o mais baixo).
+        let nivel = nivel_de_planta_da_parede(projeto, parede);
         let z0 = elevacao_do_nivel(projeto, nivel);
         let z1 = z0 + parede.altura;
         let h0 = proj_h(parede.inicio, u);
@@ -230,8 +232,11 @@ pub fn gerar_fachada(
         let cmin_b = cmin - cob.beiral;
         let cmax_b = cmax + cob.beiral;
         // A cumeeira é a do modelo (a mesma do 3D e do corte).
-        let max_subida = cob.altura_cumeeira();
-        let z_cumeeira = z_base + max_subida.max(120.0);
+        // S1: contorno não convexo com 2 ou mais águas sai como laje plana na base (sem cumeeira).
+        let plana = cob.contorno_nao_convexo_com_varias_aguas();
+        let max_subida = if plana { 0.0 } else { cob.altura_cumeeira() };
+        // S6: a fachada soma a espessura do telhado, como o corte: a cumeeira sai na mesma cota nos dois.
+        let z_cumeeira = z_base + max_subida + ESPESSURA_TELHADO_MM;
 
         atualizar_limites(cmin_b, z_base);
         atualizar_limites(cmax_b, z_cumeeira);
@@ -239,11 +244,15 @@ pub fn gerar_fachada(
         // R3: a silhueta do telhado (a maior altura de cada água em cada linha da vista), não um
         // triângulo com o pico no meio.
         let pts_telhado = if max_subida > TOL {
+            // T6: a silhueta prolonga-se pelo beiral com a inclinação dela na ponta, como o corte
+            // (ver `perfil_com_beiral`). O contorno fecha na base, com as bordas verticais do beiral.
+            let silhueta = super::obra::silhueta_da_cobertura(cob, u);
+            let com_beiral = super::obra::perfil_com_beiral(&silhueta, cob.beiral);
             let mut pts = vec![(cmin_b, z_base)];
             pts.extend(
-                super::obra::silhueta_da_cobertura(cob, u)
+                com_beiral
                     .into_iter()
-                    .map(|(h, z)| (h, z_base + z)),
+                    .map(|(h, z)| (h, z_base + z + ESPESSURA_TELHADO_MM)),
             );
             pts.push((cmax_b, z_base));
             pts
@@ -255,6 +264,10 @@ pub fn gerar_fachada(
                 (cmin_b, z_cumeeira),
             ]
         };
+        // T6: a ponta do beiral pode descer abaixo da base: entra nos limites do desenho.
+        for &(h, z) in &pts_telhado {
+            atualizar_limites(h, z);
+        }
         let ident = c.id(id_cob.uuid(), "fachada.cobertura", 0);
         c.polilinha(ident, camadas::COBERTURA, &pts_telhado, true);
 
@@ -379,10 +392,6 @@ pub fn gerar_fachada(
     }
 }
 
-/// Gera a **Planta de Cobertura** com contorno, beiral, platibanda, setas de caimento por água
-/// (exibindo `"i = X%"` ou `"i = A DEFINIR"` quando `caimento` for `None`) e cotas externas.
-/// Contorno afastado `d` mm para fora (beiral, B5): cada vértice sai pela bissetriz das duas
-/// arestas vizinhas, na distância que mantém `d` de cada uma. Vale para qualquer polígono simples.
 /// Caimento para o rótulo: até 2 casas, com vírgula e sem os zeros do fim ("8,33", "30", "8,5").
 /// O valor guardado não muda; só a escrita é cortada (R11).
 fn caimento_como_texto(v: f64) -> String {
@@ -391,6 +400,8 @@ fn caimento_como_texto(v: f64) -> String {
     texto.replace('.', ",")
 }
 
+/// Contorno afastado `d` mm para fora (beiral, B5): cada vértice sai pela bissetriz das duas
+/// arestas vizinhas, na distância que mantém `d` de cada uma. Vale para qualquer polígono simples.
 fn contorno_deslocado(pts: &[P], d: f64) -> Vec<P> {
     let n = pts.len();
     // Com área positiva o contorno é anti-horário: a normal que aponta para fora da aresta a→b é
@@ -423,6 +434,8 @@ fn contorno_deslocado(pts: &[P], d: f64) -> Vec<P> {
         .collect()
 }
 
+/// Gera a **Planta de Cobertura** com contorno, beiral, platibanda, setas de caimento por água
+/// (exibindo `"i = X%"` ou `"i = A DEFINIR"` quando `caimento` for `None`) e cotas externas.
 pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista {
     let mut c = Construtor::novo(parametros, TipoDeVista::Cobertura);
     let escala = parametros.escala_valida();
@@ -467,6 +480,8 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
         }
         let cx = pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64;
         let cy = pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64;
+        // S1: contorno não convexo com 2+ águas: só o contorno e o beiral, com aviso.
+        let plana = cob.contorno_nao_convexo_com_varias_aguas();
 
         // Contorno principal.
         let id_cont = c.id(id_cob.uuid(), "cobertura.contorno", 0);
@@ -485,8 +500,9 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
 
         // Espigões, cumeeira e rincões (telhados com 2+ águas): as arestas da região de cada água no
         // esqueleto reto do modelo (A4). Sem o X que ligava cada vértice ao centro (B5). Arestas
-        // repetidas (contorno e divisas entre duas águas) saem uma vez.
-        if cob.aguas.len() >= 2 {
+        // repetidas (contorno e divisas entre duas águas) saem uma vez. S1: contorno não convexo
+        // com 2+ águas não tem esqueleto; sai só o contorno, com o aviso abaixo.
+        if cob.aguas.len() >= 2 && !plana {
             let mut vistas: Vec<(P, P)> = Vec::new();
             for ai in 0..cob.aguas.len() {
                 let Some(regiao) = cob.regiao_da_agua(ai) else {
@@ -512,8 +528,13 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             }
         }
 
-        // Setas de caimento e rótulos de cada água.
-        for (ai, agua) in cob.aguas.iter().enumerate() {
+        // Setas de caimento e rótulos de cada água (não saem no contorno não convexo com 2+ águas).
+        let aguas_na_planta = if plana {
+            &cob.aguas[..0]
+        } else {
+            &cob.aguas[..]
+        };
+        for (ai, agua) in aguas_na_planta.iter().enumerate() {
             let (Some(&pa), Some(&pb)) = (
                 cob.contorno.get(agua.aresta_baixa.0),
                 cob.contorno.get(agua.aresta_baixa.1),
@@ -554,7 +575,7 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             let id_a2 = c.id(id_cob.uuid(), "cobertura.seta_a2", ai as u32);
             c.linha(id_a2, camadas::COBERTURA, p_fim, asa2);
 
-            // B5: o caimento sai com as casas dadas (8,33%), e não arredondado.
+            // B5: o caimento sai com até 2 casas, arredondado a 2 e sem zeros do fim (8,33%); ver caimento_como_texto.
             let rotulo = match agua.caimento {
                 Some(v) if v.is_finite() => format!("i = {}%", caimento_como_texto(v)),
                 _ => "i = A DEFINIR".to_owned(),
@@ -565,6 +586,16 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             );
             let id_t = c.id(id_cob.uuid(), "cobertura.caimento", ai as u32);
             c.texto_centrado(id_t, pos_txt, alt_txt, &rotulo, 0.0);
+        }
+        if plana {
+            let id_t = c.id(id_cob.uuid(), "cobertura.nao_convexa", 0);
+            c.texto_centrado(
+                id_t,
+                (cx, cy),
+                alt_txt,
+                "CONTORNO NÃO CONVEXO: CONFERIR",
+                0.0,
+            );
         }
     }
 

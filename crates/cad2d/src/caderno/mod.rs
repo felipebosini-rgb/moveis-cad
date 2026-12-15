@@ -28,7 +28,7 @@ use crate::prancha::{
     gerar_documentos_da_vista, montar_prancha,
 };
 use crate::saida::pdf::{ErroDoPdf, OpcoesDoPdf, PaginaDoPdf, SaidaDoPdf, gerar_pdf};
-use crate::vistas::{LimitesDaVista, camadas};
+use crate::vistas::{LimitesDaVista, camadas, nivel_de_planta_da_parede};
 
 /// Etiqueta que identifica itens criados pelo gerador automático do caderno.
 pub const ETIQUETA_GERADO: &str = "gerado pelo caderno";
@@ -176,7 +176,19 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     // 1. Coberturas: águas sem caimento definido.
     let mut coberturas: Vec<_> = projeto.coberturas().iter().collect();
     coberturas.sort_by_key(|(id, _)| *id);
-    for (id, cob) in coberturas {
+    for (indice, (id, cob)) in coberturas.into_iter().enumerate() {
+        // S1: contorno não convexo com 2+ águas sai plano nas vistas, no 3D e no IFC: precisa conferir.
+        if cob.contorno_nao_convexo_com_varias_aguas() {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::ItemNaoConferido,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "contorno".to_owned(),
+                descricao: format!(
+                    "Cobertura {}: contorno não convexo com várias águas, conferir",
+                    indice + 1
+                ),
+            });
+        }
         for (i, agua) in cob.aguas.iter().enumerate() {
             if agua.caimento.is_none() {
                 lista.push(Pendencia {
@@ -543,8 +555,10 @@ pub fn exportar_pdf_caderno(
     if pranchas.is_empty() {
         return Err(ErroExportacaoCaderno::SemPranchas);
     }
-    // A10: o selo é o da exportação (CONFERIR enquanto houver pendência), não o da geração.
-    let copia = projeto_com_selo(projeto, pranchas, !pends.is_empty());
+    // A10: o selo é o da exportação (CONFERIR enquanto houver pendência), não o da geração. S7: só as
+    // pranchas do caderno recebem o selo (as feitas à mão ficam como estão), o mesmo que a tela e o
+    // PDF do editor fazem; o projeto do usuário não muda.
+    let copia = projeto_com_selo_da_exportacao(projeto, pranchas);
     let projeto: &Projeto = copia.as_ref().unwrap_or(projeto);
 
     let mut cache = CacheDeVistas::novo();
@@ -779,8 +793,8 @@ pub fn cotar_planta_arquitetura(
     let mut ys_horiz: Vec<f64> = Vec::new();
 
     for (_, p) in projeto.paredes().iter() {
-        // I3: o nível efetivo da parede (o próprio, ou o do ambiente).
-        let niv = projeto.vista().nivel_da_parede(p);
+        // I3: o nível efetivo da parede (o próprio, ou o do ambiente; S3: sem nível, o mais baixo).
+        let niv = nivel_de_planta_da_parede(projeto, p);
         if niv != nivel {
             continue;
         }
@@ -1128,16 +1142,22 @@ fn desenhar_tabela_quadro(
     alt_total
 }
 
-/// Perfil de quantitativos do caderno: o padrão de fábrica (o primeiro), o mesmo que o editor
-/// oferece por padrão, para que os códigos do quadro batam com os da exportação.
-/// Chave de ordem de um código de esquadria (texto): as letras, depois o número, para que J2 venha
-/// antes de J10.
-fn chave_do_codigo(codigo: &str) -> (String, u64, String) {
-    let letras: String = codigo.chars().take_while(|c| !c.is_ascii_digit()).collect();
-    let numero = codigo[letras.len()..].parse::<u64>().unwrap_or(u64::MAX);
-    (letras, numero, codigo.to_owned())
+/// Coluna MATERIAL do quadro de esquadrias (S2, decisão provisória do Felipe): o material do detalhe;
+/// se não houver, o acabamento digitado; se não houver, em branco. Sem "A DEFINIR" e sem pendência
+/// nesta coluna, porque o programa ainda não tem tela para escolher o material da esquadria. Para
+/// trocar a regra, mexa só nesta função.
+fn material_do_quadro(linha: &quantitativos::LinhaEsquadria) -> String {
+    if !linha.material.trim().is_empty() {
+        linha.material.clone()
+    } else if !linha.acabamento.trim().is_empty() {
+        linha.acabamento.clone()
+    } else {
+        String::new()
+    }
 }
 
+/// Perfil de quantitativos do caderno: o padrão de fábrica (o primeiro), o mesmo que o editor
+/// oferece por padrão, para que os códigos do quadro batam com os da exportação.
 fn perfil_do_caderno() -> quantitativos::PerfilQuantitativos {
     quantitativos::perfis_de_fabrica()
         .into_iter()
@@ -1218,12 +1238,11 @@ pub fn gerar_quadros_arquitetura(
     // 2. Quadro de Esquadrias: as linhas do quantitativos (mesmos códigos, na mesma ordem, com
     // folha, folhas e material). "A DEFINIR" só no lugar de altura ou peitoril sem confirmar.
     let q = quantitativos::calcular(projeto, &perfil_do_caderno());
-    // R10: as linhas saem na ordem do código (J2 antes de J10), e a coluna MATERIAL é o material do
-    // detalhe ("A DEFINIR" sem ele).
-    let mut esquadrias: Vec<&quantitativos::LinhaEsquadria> = q.esquadrias.iter().collect();
-    esquadrias.sort_by_key(|e| chave_do_codigo(&e.codigo));
-    let linhas_esq: Vec<Vec<String>> = esquadrias
-        .into_iter()
+    // S9: as linhas saem na ordem que o quantitativos já dá (a do CSV): letras, depois o número.
+    // A coluna MATERIAL é `material_do_quadro`.
+    let linhas_esq: Vec<Vec<String>> = q
+        .esquadrias
+        .iter()
         .map(|e| {
             let larg_cm = cm_de_metros(e.largura_m);
             let altura = if e.altura_a_definir {
@@ -1244,11 +1263,7 @@ pub fn gerar_quadros_arquitetura(
                 altura,
                 peitoril,
                 e.quantidade.to_string(),
-                if e.material.is_empty() {
-                    "A DEFINIR".to_owned()
-                } else {
-                    e.material.clone()
-                },
+                material_do_quadro(e),
             ]
         })
         .collect();
@@ -1421,7 +1436,6 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
     let xm = (xmin + xmax) * 0.5;
     let ym = (ymin + ymax) * 0.5;
-    let vista_do_projeto = projeto.vista();
     let com_paredes: Vec<Option<Id<Nivel>>> = niveis
         .iter()
         .map(|(id, _)| *id)
@@ -1429,7 +1443,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             projeto
                 .paredes()
                 .iter()
-                .any(|(_, p)| vista_do_projeto.nivel_da_parede(p) == Some(*id))
+                .any(|(_, p)| nivel_de_planta_da_parede(projeto, p) == Some(*id))
         })
         .map(Some)
         .collect();

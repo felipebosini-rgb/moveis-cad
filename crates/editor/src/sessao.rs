@@ -471,6 +471,9 @@ pub enum AvisoAoAbrir {
     /// Lajes com espessura fora de 80 a 400 mm (um arquivo antigo, ou gravado por outra versão).
     /// O projeto abre normalmente; a espessura só muda com uma edição que respeite a faixa.
     LajeForaDaFaixa { nomes: Vec<String> },
+    /// Coberturas com 2 ou mais águas sobre contorno não convexo (um arquivo antigo). O projeto abre;
+    /// essas coberturas saem planas nas vistas, no 3D e no IFC, e o caderno pede conferência.
+    CoberturaNaoConvexaComVariasAguas { nomes: Vec<String> },
 }
 
 impl std::fmt::Display for AvisoAoAbrir {
@@ -523,6 +526,25 @@ impl std::fmt::Display for AvisoAoAbrir {
                 modelo::ESPESSURA_LAJE_MAX_MM,
                 nomes.join(", "),
             ),
+            AvisoAoAbrir::CoberturaNaoConvexaComVariasAguas { nomes } => {
+                let (sai, plana) = if nomes.len() == 1 {
+                    ("sai", "plana")
+                } else {
+                    ("saem", "planas")
+                };
+                write!(
+                    f,
+                    "{} {} com contorno não convexo e várias águas: {}. O projeto abriu normalmente; {} {sai} {plana} nas vistas, no 3D e no IFC, sem inclinação. Divida em coberturas convexas.",
+                    nomes.len(),
+                    if nomes.len() == 1 {
+                        "cobertura"
+                    } else {
+                        "coberturas"
+                    },
+                    nomes.join(", "),
+                    if nomes.len() == 1 { "ela" } else { "elas" },
+                )
+            }
         }
     }
 }
@@ -1133,6 +1155,20 @@ impl Sessao {
             .collect();
         if !fora.is_empty() {
             avisos.push(AvisoAoAbrir::LajeForaDaFaixa { nomes: fora });
+        }
+        // S1: cobertura com 2+ águas sobre contorno não convexo abre com aviso (nunca recusa).
+        let nao_convexas: Vec<String> = s
+            .projeto
+            .coberturas()
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, c))| c.contorno_nao_convexo_com_varias_aguas())
+            .map(|(i, _)| format!("Cobertura {}", i + 1))
+            .collect();
+        if !nao_convexas.is_empty() {
+            avisos.push(AvisoAoAbrir::CoberturaNaoConvexaComVariasAguas {
+                nomes: nao_convexas,
+            });
         }
         Some((s, avisos))
     }

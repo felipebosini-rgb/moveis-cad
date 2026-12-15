@@ -383,3 +383,43 @@ fn ruido_de_0_001_mm_deduplica_para_um_recurso_e_utilitarias_ignoram_original() 
     );
     assert_eq!(sessao2.deduplicar_recurso_por_geometria(&cadeira), None);
 }
+
+/// N9b: a impressão de geometria de cada malha é calculada uma vez, e não a cada consulta. Depois
+/// das importações, consultar a busca por geometria de novo não cresce o cache: ele já tem a
+/// impressão de cada malha limpa.
+#[test]
+fn impressao_de_geometria_e_guardada_por_malha_e_nao_recalculada() {
+    let glb_a = escrever_glb(&cena_cadeira_mm(0.0)).expect("escrever GLB A");
+    let glb_b = escrever_glb(&cena_cadeira_mm(0.1)).expect("escrever GLB B");
+
+    let mut sessao = Sessao::nova();
+    sessao
+        .importar_decoracao(&glb_a, "cadeira_a.glb", &SemRecursos)
+        .expect("importar A");
+    sessao
+        .importar_decoracao(&glb_b, "cadeira_b.glb", &SemRecursos)
+        .expect("importar B");
+
+    // Uma impressão que não existe no projeto: a busca percorre todas as malhas limpas.
+    let nenhuma = "0".repeat(64);
+    assert!(
+        sessao
+            .buscar_recurso_por_impressao_de_geometria(&nenhuma)
+            .is_none()
+    );
+    let guardadas = sessao.impressoes_de_geometria_em_cache();
+    assert_eq!(guardadas, 2, "uma impressão por malha limpa");
+
+    for _ in 0..3 {
+        assert!(
+            sessao
+                .buscar_recurso_por_impressao_de_geometria(&nenhuma)
+                .is_none()
+        );
+    }
+    assert_eq!(
+        sessao.impressoes_de_geometria_em_cache(),
+        guardadas,
+        "a consulta repetida recalculou ou duplicou impressões"
+    );
+}

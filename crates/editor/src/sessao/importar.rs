@@ -332,14 +332,42 @@ pub fn buscar_recurso_por_impressao_de_geometria(
     importadas: &BTreeMap<ChaveCena, importador::Cena>,
     impressao: &str,
 ) -> Option<(Id<Recurso>, Option<f64>)> {
+    buscar_com_cache(
+        projeto,
+        importadas,
+        &ImpressoesDeGeometria::default(),
+        impressao,
+    )
+}
+
+/// As impressões canônicas de geometria já calculadas, por (hash do recurso, mm por unidade da
+/// cena). Um recurso limpo tem sempre o mesmo conteúdo, e a cena dele sai dos mesmos bytes, então
+/// cada malha tem a impressão calculada uma vez: a busca não refaz o SHA-256 de todas as cenas a
+/// cada importação.
+pub(crate) type ImpressoesDeGeometria = RefCell<BTreeMap<(String, u64), String>>;
+
+/// A busca de [`buscar_recurso_por_impressao_de_geometria`] usando (e enchendo) o `cache`.
+fn buscar_com_cache(
+    projeto: &Projeto,
+    importadas: &BTreeMap<ChaveCena, importador::Cena>,
+    cache: &ImpressoesDeGeometria,
+    impressao: &str,
+) -> Option<(Id<Recurso>, Option<f64>)> {
     for (chave, cena_existente) in importadas {
         if chave.versao() != VersaoDoRecurso::Limpo {
             continue;
         }
-        if !projeto.recursos().contem(chave.recurso) {
+        let Some(recurso) = projeto.obter(chave.recurso) else {
             continue;
-        }
-        if inspecao::impressao_de_geometria(cena_existente) == impressao {
+        };
+        let mut impressoes = cache.borrow_mut();
+        let existente = impressoes
+            .entry((
+                recurso.hash.clone(),
+                cena_existente.mm_por_unidade.to_bits(),
+            ))
+            .or_insert_with(|| inspecao::impressao_de_geometria(cena_existente));
+        if existente.as_str() == impressao {
             return Some((chave.recurso, chave.mm_por_unidade()));
         }
     }
@@ -366,7 +394,12 @@ impl Sessao {
         &self,
         impressao: &str,
     ) -> Option<(Id<Recurso>, Option<f64>)> {
-        buscar_recurso_por_impressao_de_geometria(&self.projeto, &self.importadas, impressao)
+        buscar_com_cache(
+            &self.projeto,
+            &self.importadas,
+            &self.impressoes_de_geometria,
+            impressao,
+        )
     }
 
     /// Calcula a impressão canônica de geometria de `cena` e devolve `(id_recurso, mm_por_unidade)`
@@ -375,7 +408,18 @@ impl Sessao {
         &self,
         cena: &importador::Cena,
     ) -> Option<(Id<Recurso>, Option<f64>)> {
-        deduplicar_recurso_por_geometria(&self.projeto, &self.importadas, cena)
+        let impressao = inspecao::impressao_de_geometria(cena);
+        buscar_com_cache(
+            &self.projeto,
+            &self.importadas,
+            &self.impressoes_de_geometria,
+            &impressao,
+        )
+    }
+
+    /// Quantas impressões de geometria estão no cache (uma por malha limpa já comparada).
+    pub fn impressoes_de_geometria_em_cache(&self) -> usize {
+        self.impressoes_de_geometria.borrow().len()
     }
 
     /// O padrão construtivo da empresa. Por enquanto vale [`PadraoConstrutivo::default`]; a

@@ -655,6 +655,8 @@ pub struct Sessao {
     projeto: Projeto,
     historico: Historico,
     importadas: BTreeMap<ChaveCena, importador::Cena>,
+    /// A impressão de geometria de cada malha limpa já medida (ver `importar::buscar_com_cache`).
+    impressoes_de_geometria: importar::ImpressoesDeGeometria,
     /// Chave de cada imagem das decorações importadas e das fotos e mapas do catálogo, entre montagens da cena (o FNV não se refaz).
     chaves_das_texturas: vista3d::ChavesDasTexturas,
     arquivos: BTreeMap<String, ArquivosDoRecurso>,
@@ -852,6 +854,7 @@ impl Sessao {
             projeto,
             historico: Historico::default(),
             importadas: BTreeMap::new(),
+            impressoes_de_geometria: Default::default(),
             chaves_das_texturas: Default::default(),
             arquivos: BTreeMap::new(),
             laudos: BTreeMap::new(),

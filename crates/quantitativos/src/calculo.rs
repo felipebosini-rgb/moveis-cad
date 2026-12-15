@@ -174,7 +174,8 @@ pub struct LinhaEsquadria {
     pub folhas: Option<u8>,
     pub acabamento: String,
     /// Nomes distintos, ordenados e unidos por vírgula, dos materiais do detalhe das aberturas do
-    /// grupo. Vazio quando nenhum detalhe tem material (o quadro escreve "A DEFINIR").
+    /// grupo. Vazio quando nenhum detalhe tem material: o quadro do caderno então usa o acabamento
+    /// e, se também não houver, deixa a coluna em branco (sem "A DEFINIR", S2).
     pub material: String,
     pub fase: Fase,
     pub quantidade: usize,
@@ -452,6 +453,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             a.0.total_cmp(&b.0)
                 .then_with(|| a.1.total_cmp(&b.1))
                 .then_with(|| a.2.total_cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
         });
         // Verifica código manual repetido em grupos distintos (QT010).
         let mut grupos_por_codigo_usuario: BTreeMap<String, usize> = BTreeMap::new();

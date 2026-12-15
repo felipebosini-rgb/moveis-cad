@@ -156,4 +156,49 @@ mod testes {
         let depois = s.planta_com(|p, m| p.quadro(m).destacadas_do_modelo.len());
         assert_eq!(depois, 0);
     }
+
+    /// Quantos passos de desfazer a sessão tem (o que um comando da planta acrescenta).
+    fn passos(s: &Sessao) -> usize {
+        s.historico().passos_desfazer()
+    }
+
+    #[test]
+    fn delete_apaga_a_parede_e_as_aberturas_em_um_passo_so_e_o_desfazer_devolve_tudo() {
+        let (mut s, _, baixo, _, janela) = sessao_com_sala_e_janela();
+        s.planta_com(|p, m| p.clicar_em(m, q(1000.0, 75.0), Modificadores::NENHUM));
+        assert!(s.selecao().contem(Item::Parede(baixo)));
+        let antes = passos(&s);
+        s.planta_com(|p, m| p.tecla(m, crate::planta::TeclaDeComando::Delete));
+        assert!(
+            !s.projeto().paredes().contem(baixo),
+            "a parede selecionada devia sumir"
+        );
+        assert!(
+            !s.projeto().aberturas().contem(janela),
+            "a janela da parede devia ir junto, em cascata"
+        );
+        assert_eq!(passos(&s), antes + 1, "apagar é um passo só de desfazer");
+        assert!(!s.selecao().contem(Item::Parede(baixo)));
+        s.desfazer();
+        assert!(s.projeto().paredes().contem(baixo));
+        assert!(s.projeto().aberturas().contem(janela));
+    }
+
+    #[test]
+    fn delete_apaga_so_a_abertura_selecionada() {
+        let (mut s, _, baixo, _, janela) = sessao_com_sala_e_janela();
+        s.planta_com(|p, m| p.clicar_em(m, q(2450.0, 0.0), Modificadores::NENHUM));
+        assert!(s.selecao().contem(Item::Abertura(janela)));
+        s.planta_com(|p, m| p.tecla(m, crate::planta::TeclaDeComando::Delete));
+        assert!(!s.projeto().aberturas().contem(janela));
+        assert!(s.projeto().paredes().contem(baixo), "a parede fica");
+    }
+
+    #[test]
+    fn o_comando_e_apaga_o_objeto_do_modelo_selecionado() {
+        let (mut s, _, baixo, _, _) = sessao_com_sala_e_janela();
+        s.planta_com(|p, m| p.clicar_em(m, q(1000.0, 75.0), Modificadores::NENHUM));
+        s.planta_com(|p, m| p.linha_enter(m, "E"));
+        assert!(!s.projeto().paredes().contem(baixo));
+    }
 }

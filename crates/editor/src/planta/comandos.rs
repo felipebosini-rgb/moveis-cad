@@ -146,6 +146,16 @@ impl Planta {
         if !matches!(verbo, Verbo::NaoFeito(_)) {
             self.ultimo_verbo = Some(verbo);
         }
+        // Com objetos do modelo selecionados (e nada do desenho livre), o `E` apaga o que está
+        // selecionado sem pedir outra seleção, como o Delete.
+        if verbo == Verbo::Cad(cad2d::comandos::NomeDoComando::Apagar)
+            && self.maquina.is_none()
+            && self.selecao.esta_vazia()
+            && self.apagar_objetos_do_modelo(mundo)
+        {
+            self.linha.pedir("Comando:");
+            return;
+        }
         match verbo {
             Verbo::Desfazer => {
                 self.desfazer_do_projeto(mundo);
@@ -159,6 +169,7 @@ impl Planta {
                 self.selecionar_tudo(mundo);
                 self.linha.pedir("Comando:");
             }
+
             Verbo::Alternar(m) => {
                 self.alternar_modo(m, resto.as_deref());
                 self.linha.pedir("Comando:");

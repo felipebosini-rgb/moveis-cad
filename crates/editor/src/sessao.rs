@@ -3352,6 +3352,9 @@ mod testes_da_caixa_selecionada {
             "contraste {contraste_selecionada:.2}:1 abaixo de 3:1 (texto/objeto não textual)"
         );
         // E continua distinta da laranja da caixa de quarentena não selecionada.
-        assert_ne!(COR_CAIXA_QUARENTENA_SELECIONADA, vista3d::COR_CAIXA_QUARENTENA);
+        assert_ne!(
+            COR_CAIXA_QUARENTENA_SELECIONADA,
+            vista3d::COR_CAIXA_QUARENTENA
+        );
     }
 }

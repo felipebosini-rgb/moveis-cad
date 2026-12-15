@@ -555,8 +555,10 @@ pub fn exportar_pdf_caderno(
     if pranchas.is_empty() {
         return Err(ErroExportacaoCaderno::SemPranchas);
     }
-    // A10: o selo é o da exportação (CONFERIR enquanto houver pendência), não o da geração.
-    let copia = projeto_com_selo(projeto, pranchas, !pends.is_empty());
+    // A10: o selo é o da exportação (CONFERIR enquanto houver pendência), não o da geração. S7: só as
+    // pranchas do caderno recebem o selo (as feitas à mão ficam como estão), o mesmo que a tela e o
+    // PDF do editor fazem; o projeto do usuário não muda.
+    let copia = projeto_com_selo_da_exportacao(projeto, pranchas);
     let projeto: &Projeto = copia.as_ref().unwrap_or(projeto);
 
     let mut cache = CacheDeVistas::novo();

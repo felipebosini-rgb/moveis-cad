@@ -770,3 +770,125 @@ fn r9_casa_teste_avisa_os_vaos_livres_que_nao_saem() {
         v.avisos
     );
 }
+
+/// Comprimentos (mm, inteiros) de todas as cotas do documento, em ordem.
+fn comprimentos_das_cotas(doc: &modelo::Documento2D) -> Vec<i64> {
+    let mut v: Vec<i64> = doc
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Cota(c) => Some(
+                (c.ponto14.x - c.ponto13.x)
+                    .hypot(c.ponto14.y - c.ponto13.y)
+                    .round() as i64,
+            ),
+            _ => None,
+        })
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// R8 (aceite do item 8): muda a largura de uma janela e gera de novo. A cota da planta muda, o
+/// quadro muda, o código da janela muda (grupo novo), a etiqueta na planta é o código do quadro, e a
+/// prancha editada fica com o mesmo id e o mesmo conteúdo.
+#[test]
+fn r8_mudar_largura_de_janela_regenera_cota_quadro_codigo_e_preserva_prancha_editada() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let perfil = quantitativos::perfis_de_fabrica()
+        .into_iter()
+        .next()
+        .expect("perfil de fábrica");
+    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    let res1 = aplicar(&mut casa.projeto, &plano).expect("primeira aplicação");
+    let id_editada = res1.pranchas_criadas[0];
+    cad2d::caderno::marcar_prancha_editada(&mut casa.projeto, id_editada).expect("marcar");
+    let conteudo_antes =
+        serde_json::to_string(casa.projeto.obter(id_editada).expect("prancha")).expect("json");
+
+    // A janela da parede sul (a primeira, em x = 5200 de posição): J1.
+    let janela = casa
+        .projeto
+        .aberturas()
+        .iter()
+        .find(|(_, a)| a.tipo == TipoAbertura::Janela && a.posicao == 5200.0)
+        .map(|(id, _)| id)
+        .expect("janela J1");
+    let planta = |p: &Projeto| {
+        cad2d::vistas::gerar_planta(
+            p,
+            cad2d::vistas::Escopo::Nivel(Some(casa.nivel_terreo)),
+            &cad2d::vistas::ParametrosVista::default(),
+        )
+        .documento
+    };
+    let quadro = |p: &Projeto| {
+        textos_do_documento(&cad2d::caderno::gerar_quadros_arquitetura(
+            p,
+            (0.0, 0.0),
+            1.0,
+        ))
+    };
+    let cod_antes = quantitativos::codigos_das_aberturas(&casa.projeto, &perfil);
+    let quadro_antes = quadro(&casa.projeto);
+    let cotas_antes = comprimentos_das_cotas(&planta(&casa.projeto));
+
+    casa.projeto
+        .transacao("largura da J1", |tx| {
+            tx.alterar(janela, |a: &mut modelo::Abertura| a.largura = 1800.0)
+        })
+        .expect("alterar largura");
+    let plano2 = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    let res2 = aplicar(&mut casa.projeto, &plano2).expect("segunda aplicação");
+
+    assert_eq!(
+        res2.pranchas_preservadas,
+        vec![id_editada],
+        "a prancha editada fica"
+    );
+    let conteudo_depois =
+        serde_json::to_string(casa.projeto.obter(id_editada).expect("prancha")).expect("json");
+    assert_eq!(
+        conteudo_antes, conteudo_depois,
+        "a prancha editada não muda de conteúdo"
+    );
+
+    let cod_depois = quantitativos::codigos_das_aberturas(&casa.projeto, &perfil);
+    // A janela sai do grupo das de 1500 (que tinha o mesmo código) e vira grupo novo: o código dela
+    // não é mais o das outras que estavam com ela. (O número pode continuar o mesmo, porque a
+    // numeração segue a ordem dos grupos.)
+    let codigo_antes = cod_antes.get(&janela).expect("código antes").clone();
+    let irmas: Vec<_> = cod_antes
+        .iter()
+        .filter(|(id, c)| **id != janela && **c == codigo_antes)
+        .map(|(id, _)| *id)
+        .collect();
+    assert!(
+        !irmas.is_empty(),
+        "a janela dividia o código {codigo_antes} com outras"
+    );
+    for irma in irmas {
+        assert_ne!(
+            cod_depois.get(&janela),
+            cod_depois.get(&irma),
+            "a janela alterada não divide mais o código com a irmã: {cod_depois:?}"
+        );
+    }
+    let codigo = cod_depois.get(&janela).expect("código").clone();
+    let quadro_depois = quadro(&casa.projeto);
+    assert_ne!(quadro_antes, quadro_depois, "o quadro muda");
+    assert!(
+        quadro_depois.iter().any(|t| t.contains("180x120")),
+        "o quadro leva a largura nova: {quadro_depois:?}"
+    );
+    let cotas_depois = comprimentos_das_cotas(&planta(&casa.projeto));
+    assert_ne!(cotas_antes, cotas_depois, "a cota da planta muda");
+    assert!(
+        cotas_depois.contains(&1800),
+        "a cota do vão de 1800 mm sai: {cotas_depois:?}"
+    );
+    assert!(
+        textos_do_documento(&planta(&casa.projeto)).contains(&codigo),
+        "a etiqueta na planta é o código do quadro"
+    );
+}

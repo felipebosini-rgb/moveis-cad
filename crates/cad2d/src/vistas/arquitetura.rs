@@ -244,9 +244,13 @@ pub fn gerar_fachada(
         // R3: a silhueta do telhado (a maior altura de cada água em cada linha da vista), não um
         // triângulo com o pico no meio.
         let pts_telhado = if max_subida > TOL {
+            // T6: a silhueta prolonga-se pelo beiral com a inclinação dela na ponta, como o corte
+            // (ver `perfil_com_beiral`). O contorno fecha na base, com as bordas verticais do beiral.
+            let silhueta = super::obra::silhueta_da_cobertura(cob, u);
+            let com_beiral = super::obra::perfil_com_beiral(&silhueta, cob.beiral);
             let mut pts = vec![(cmin_b, z_base)];
             pts.extend(
-                super::obra::silhueta_da_cobertura(cob, u)
+                com_beiral
                     .into_iter()
                     .map(|(h, z)| (h, z_base + z + ESPESSURA_TELHADO_MM)),
             );
@@ -260,6 +264,10 @@ pub fn gerar_fachada(
                 (cmin_b, z_cumeeira),
             ]
         };
+        // T6: a ponta do beiral pode descer abaixo da base: entra nos limites do desenho.
+        for &(h, z) in &pts_telhado {
+            atualizar_limites(h, z);
+        }
         let ident = c.id(id_cob.uuid(), "fachada.cobertura", 0);
         c.polilinha(ident, camadas::COBERTURA, &pts_telhado, true);
 

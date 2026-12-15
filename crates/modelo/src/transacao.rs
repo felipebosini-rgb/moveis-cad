@@ -74,6 +74,12 @@ impl Projeto {
             tx.numerar_tocados();
         }
         tx.calcular_diferencas();
+        if numerar {
+            // T2: a regra de criação e edição vale só para a mudança do usuário. Desfazer, refazer
+            // e recuperação reaplicam um passo que já foi aceito (inclusive o "antes" de uma
+            // cobertura antiga), então não passam por aqui.
+            tx.validar_coberturas_do_usuario()?;
+        }
         tx.validar()?;
         Ok((r, tx.concluir(nome)))
         // Em qualquer `?` acima (e em pânico) o `Drop` do `Tx` reverte.
@@ -807,13 +813,11 @@ impl Tx<'_> {
         }
     }
 
-    /// Valida o projeto: as tabelas por inteiro e, dos desenhos 2D, só o que esta transação
-    /// tocou (ver [`Projeto::transacao`]). Uma referência para um objeto que esta transação
-    /// removeu vira [`Erro::ObjetoReferenciado`].
-    fn validar(&self) -> Result<(), Erro> {
-        // S1: a cobertura com 2 ou mais águas sobre contorno não convexo é recusada quando a
-        // transação a cria ou muda o contorno ou as águas. Um arquivo antigo com ela abre (sem
-        // recusa), e as outras edições dela continuam.
+    /// S1 (regra de criação e edição do usuário, T2): a cobertura com 2 ou mais águas sobre contorno
+    /// não convexo é recusada quando a transação a cria ou muda o contorno ou as águas. Um arquivo
+    /// antigo com ela abre (sem recusa), e as outras edições dela continuam. Só `Projeto::transacao`
+    /// chama isto; `Projeto::aplicar` não.
+    fn validar_coberturas_do_usuario(&self) -> Result<(), Erro> {
         for a in &self.diario {
             if let Alteracao::Coberturas(e) = a
                 && let Some(atual) = self.projeto.obter(e.id)
@@ -827,6 +831,13 @@ impl Tx<'_> {
                 });
             }
         }
+        Ok(())
+    }
+
+    /// Valida o projeto: as tabelas por inteiro e, dos desenhos 2D, só o que esta transação
+    /// tocou (ver [`Projeto::transacao`]). Uma referência para um objeto que esta transação
+    /// removeu vira [`Erro::ObjetoReferenciado`].
+    fn validar(&self) -> Result<(), Erro> {
         let mut desenhos: Vec<DesenhoTocado<'_>> = Vec::new();
         for a in &self.diario {
             match a {

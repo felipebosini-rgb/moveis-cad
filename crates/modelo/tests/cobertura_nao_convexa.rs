@@ -3,8 +3,8 @@
 //! caso, e um arquivo antigo com ela abre com aviso (nunca recusa).
 
 use modelo::{
-    Agua, Cobertura, Fase, Id, Nivel, PontoPlanta, Projeto, area_poligono, poligono_convexo,
-    ponto_no_poligono,
+    Agua, Cobertura, Fase, Historico, Id, Nivel, PontoPlanta, Projeto, area_poligono,
+    poligono_convexo, ponto_no_poligono,
 };
 
 const MENSAGEM: &str = "telhado com várias águas em contorno não convexo ainda não é suportado; divida em coberturas convexas";
@@ -279,4 +279,68 @@ fn s1_geometria_convexa_distingue_convexo_de_l() {
     ])));
     assert!(!poligono_convexo(&pts(&L)));
     assert!(!poligono_convexo(&pts(&[(0.0, 0.0), (4.0, 0.0)])));
+}
+
+// ---- T2 (revisão do PR 133): desfazer, refazer e recuperação não recusam o passo antigo -------
+
+/// T2: um arquivo antigo com a cobertura em L. Remover a cobertura é aceito; desfazer a remoção
+/// volta a criá-la, e a regra de criação não pode valer aí (é o "antes" de um passo já aceito).
+#[test]
+fn t2_desfazer_a_remocao_de_cobertura_antiga_em_l_volta_a_cobertura() {
+    let (mut p, id) = projeto_antigo(&L, &[Some(30.0); 6]);
+    let mut historico = Historico::novo(100);
+    let (_, registro) = p
+        .transacao("remover cobertura", |tx| tx.remover(id).map(|_| ()))
+        .expect("remover a cobertura antiga é aceito");
+    historico.registrar(registro);
+    assert!(!p.coberturas().contem(id));
+
+    historico
+        .desfazer(&mut p)
+        .expect("desfazer a remoção não é recusado")
+        .expect("havia um passo para desfazer");
+    let volta = p.coberturas().obter(id).expect("a cobertura voltou");
+    assert_eq!(volta.contorno.len(), 6);
+    assert_eq!(volta.aguas.len(), 6);
+
+    historico
+        .refazer(&mut p)
+        .expect("refazer a remoção não é recusado")
+        .expect("havia um passo para refazer");
+    assert!(!p.coberturas().contem(id));
+}
+
+/// T2: a redução a 1 água é aceita (é a saída que a mensagem sugere). Desfazer essa redução
+/// restaura as 6 águas da cobertura antiga, sem recusa; refazer também passa.
+#[test]
+fn t2_desfazer_a_reducao_para_uma_agua_restaura_as_seis() {
+    let (mut p, id) = projeto_antigo(&L, &[Some(30.0); 6]);
+    let mut historico = Historico::novo(100);
+    let (_, registro) = p
+        .transacao("uma água", |tx| tx.alterar(id, |c| c.aguas.truncate(1)))
+        .expect("reduzir a 1 água é aceito");
+    historico.registrar(registro);
+
+    historico
+        .desfazer(&mut p)
+        .expect("desfazer a redução não é recusado")
+        .expect("havia um passo para desfazer");
+    assert_eq!(p.coberturas().obter(id).expect("cobertura").aguas.len(), 6);
+
+    historico
+        .refazer(&mut p)
+        .expect("refazer a redução não é recusado")
+        .expect("havia um passo para refazer");
+    assert_eq!(p.coberturas().obter(id).expect("cobertura").aguas.len(), 1);
+}
+
+/// T2: a recusa continua valendo para a edição do usuário: criar a cobertura em L com 6 águas é
+/// recusado pela transação (o caminho `Projeto::transacao`, não o de reaplicar um registro).
+#[test]
+fn t2_criacao_pelo_usuario_continua_recusada() {
+    let (mut p, nivel) = projeto_com_nivel();
+    let resultado = p.transacao("cobertura", |tx| {
+        Ok(tx.inserir(cobertura(nivel, pts(&L), &[Some(30.0); 6])))
+    });
+    assert!(resultado.is_err());
 }

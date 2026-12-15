@@ -624,6 +624,60 @@ fn r6_painel_recusa_abertura_acima_do_topo_e_parede_baixa_demais() {
     assert_eq!(s.projeto().paredes().obter(baixo).unwrap().altura, 2700.0);
 }
 
+/// R6 (S7): a conferência do topo só recusa a mudança que piora. Parede de 2000 mm com porta de
+/// 2100 mm (um arquivo antigo, ou um IFC com pé-direito baixo): trocar só a fase da parede, ou só a
+/// posição da porta, é aceito, porque o topo não muda. Piorar (a parede baixa mais, ou a porta sobe)
+/// continua recusado.
+#[test]
+fn r6_so_recusa_a_mudanca_que_piora_o_topo() {
+    let mut porta = None;
+    let mut sala = sala_com(|tx, _, baixo, _| {
+        tx.alterar(baixo, |w| w.altura = 2000.0).unwrap();
+        porta = Some(tx.inserir(Abertura {
+            parede: baixo,
+            tipo: TipoAbertura::Porta,
+            posicao: 300.0,
+            largura: 900.0,
+            altura: 2100.0,
+            peitoril: 0.0,
+            sentido: None,
+            detalhe: None,
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        }));
+    });
+    let porta = porta.expect("porta");
+    let s = &mut sala.s;
+
+    let mut w = s.propriedades_da_parede(sala.baixo).unwrap();
+    w.fase = Fase::Demolir;
+    s.editar_parede(sala.baixo, w)
+        .expect("trocar só a fase de uma parede com abertura acima do topo é aceito");
+
+    let mut v = s.propriedades_da_abertura(porta).unwrap();
+    v.posicao = 3000.0;
+    s.editar_abertura(porta, v)
+        .expect("mover a porta que já passava do topo é aceito");
+    assert_eq!(
+        s.projeto().aberturas().obter(porta).unwrap().posicao,
+        3000.0
+    );
+
+    let mut w = s.propriedades_da_parede(sala.baixo).unwrap();
+    w.altura = 1900.0;
+    let erro = s
+        .editar_parede(sala.baixo, w)
+        .expect_err("baixar a parede abaixo da porta é recusado");
+    assert!(erro.contains("mais baixa que uma abertura"), "{erro}");
+
+    let mut v = s.propriedades_da_abertura(porta).unwrap();
+    v.altura = 2300.0;
+    let erro = s
+        .editar_abertura(porta, v)
+        .expect_err("subir a porta acima do topo é recusado");
+    assert!(erro.contains("passa do topo da parede"), "{erro}");
+}
+
 // ---------------------------------------------------------------- R7: lado de referência
 
 /// Os cantos e o lado de referência de uma parede: o corpo, em y (a parede da sala é horizontal),

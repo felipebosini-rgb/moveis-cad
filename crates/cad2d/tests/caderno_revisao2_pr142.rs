@@ -6,8 +6,8 @@ use cad2d::caderno::{OpcoesDoCaderno, aplicar, gerar, pendencias, pode_exportar_
 use cad2d::prancha::gerar_documentos_da_vista;
 use cad2d::vistas::LimitesDaVista;
 use modelo::{
-    Abertura, Ambiente, Fase, Forma2D, Id, LadoReferencia, Nivel, Parede, PontoPlanta, Prancha,
-    Projeto, TipoAbertura,
+    Abertura, Ambiente, Comodo, Fase, Forma2D, Id, LadoReferencia, Nivel, Parede, PontoPlanta,
+    Prancha, Projeto, TipoAbertura,
 };
 
 fn textos(doc: &modelo::Documento2D) -> Vec<String> {
@@ -541,4 +541,98 @@ fn s6_nome_do_ambiente_nao_sobrepoe_texto_de_cota() {
             "texto do desenho sobre texto de cota, sem aviso: {colisoes:?}"
         );
     }
+}
+
+/// Casa de um cômodo de 400 x 400 mm (o contorno do cômodo, 75 mm dentro das paredes). Com as
+/// etiquetas do caderno (área, N.A. e piso numa linha só) não cabem no cômodo: a etiqueta sai por
+/// uma chamada, para fora da casa, e aumenta a caixa da vista. Com as da tela (só o nome), não.
+fn casa_de_um_comodo() -> (Projeto, Id<Nivel>) {
+    let mut p = Projeto::novo("Teste S7");
+    let (n, _) = p
+        .transacao("casa S7", |tx| {
+            let n = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let amb = tx.inserir(Ambiente {
+                nome: "Casa".into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: Some(n),
+                etiquetas: vec![],
+                codigo: 1,
+            });
+            for (a, b) in [
+                ((0.0, 0.0), (400.0, 0.0)),
+                ((400.0, 0.0), (400.0, 400.0)),
+                ((400.0, 400.0), (0.0, 400.0)),
+                ((0.0, 400.0), (0.0, 0.0)),
+            ] {
+                tx.inserir(parede(amb, a, b));
+            }
+            tx.inserir(Comodo {
+                nome: "Sala".into(),
+                nivel: n,
+                ambiente: Some(amb),
+                contorno: vec![
+                    PontoPlanta::novo(75.0, 75.0),
+                    PontoPlanta::novo(325.0, 75.0),
+                    PontoPlanta::novo(325.0, 325.0),
+                    PontoPlanta::novo(75.0, 325.0),
+                ],
+                pe_direito: None,
+                etiquetas: vec![],
+            });
+            Ok(n)
+        })
+        .expect("projeto");
+    (p, n)
+}
+
+/// S7: a janela de cada vista do caderno mira o centro da caixa que a prancha desenha (com as
+/// etiquetas do caderno). Num cômodo pequeno, a etiqueta do caderno passa do contorno e muda a caixa:
+/// a janela antiga, medida com as etiquetas da tela, ficava deslocada.
+#[test]
+fn s7_janela_mira_a_caixa_com_a_etiqueta_do_caderno() {
+    use cad2d::caderno::caixa_do_documento;
+    let (mut p, _) = casa_de_um_comodo();
+    let plano = gerar(&p, &OpcoesDoCaderno::default());
+    aplicar(&mut p, &plano).expect("aplicar");
+    let mut conferidas = 0;
+    for vp in &plano.vistas {
+        let vista = vista_de(&p, &vp.definicao.nome);
+        // A caixa que a prancha do caderno desenha: as etiquetas do caderno já estão na prancha.
+        let caixa = caixa_do_documento(
+            &gerar_documentos_da_vista(&p, vista, LimitesDaVista::default()).gerada,
+        )
+        .expect("caixa da vista");
+        let centro = ((caixa[0] + caixa[2]) / 2.0, (caixa[1] + caixa[3]) / 2.0);
+        let mut janelas = Vec::new();
+        for (_, d) in p.desenhos().iter() {
+            for f in &d.documento.folhas {
+                for e in &f.entidades {
+                    if let Forma2D::Janela(j) = &e.forma
+                        && j.vista == Some(vista)
+                    {
+                        janelas.push(j.centro_vista.clone());
+                    }
+                }
+            }
+        }
+        assert_eq!(janelas.len(), 1, "uma janela para {:?}", vp.definicao.nome);
+        let j = &janelas[0];
+        assert!(
+            (j.x - centro.0).abs() < 1e-6 && (j.y - centro.1).abs() < 1e-6,
+            "{:?} ({:?}): janela em ({}, {}), caixa centrada em {centro:?}",
+            vp.definicao.nome,
+            vp.etiquetas,
+            j.x,
+            j.y
+        );
+        conferidas += 1;
+    }
+    assert!(conferidas >= 2, "vistas conferidas: {conferidas}");
 }

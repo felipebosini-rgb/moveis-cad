@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::penas::tabelas_prontas;
 use crate::prancha::{
     CacheDeVistas, ExibicaoDaPrancha, IdentidadeDoProjeto, OpcoesDaPrancha, VersaoDoModelo,
-    gerar_documentos_da_vista, gerar_documentos_da_vista_com_etiquetas, montar_prancha,
+    gerar_documentos_da_vista_com_etiquetas, montar_prancha,
 };
 use crate::saida::pdf::{ErroDoPdf, OpcoesDoPdf, PaginaDoPdf, SaidaDoPdf, gerar_pdf};
 use crate::vistas::{EtiquetasDeComodo, LimitesDaVista, camadas, nivel_de_planta_da_parede};
@@ -1998,11 +1998,20 @@ fn caixas_das_vistas_planejadas(
         }
         Ok(())
     })?;
+    // S7 (2ª revisão): medida com as etiquetas que a prancha do caderno vai usar (`vp.etiquetas`).
+    // Com as da tela, uma etiqueta do caderno que passa do contorno ficava fora da caixa.
     Ok(ids_medida
         .iter()
-        .map(|id| {
+        .zip(&plano.vistas)
+        .map(|(id, vp)| {
             caixa_do_documento(
-                &gerar_documentos_da_vista(&copia, *id, LimitesDaVista::default()).gerada,
+                &gerar_documentos_da_vista_com_etiquetas(
+                    &copia,
+                    *id,
+                    LimitesDaVista::default(),
+                    vp.etiquetas,
+                )
+                .gerada,
             )
         })
         .collect())

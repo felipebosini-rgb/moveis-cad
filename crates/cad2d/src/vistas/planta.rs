@@ -1065,6 +1065,7 @@ fn etiqueta_do_ambiente(
             altura_modelo: altura,
             rotacao: 0.0,
             reduzido: None,
+            quebra: Vec::new(),
         },
         vermelha: false,
     });
@@ -1079,6 +1080,7 @@ fn etiqueta_do_ambiente(
                 altura_modelo: 2.5 * esc,
                 rotacao: 0.0,
                 reduzido: None,
+                quebra: Vec::new(),
             },
             vermelha: false,
         });
@@ -1138,6 +1140,7 @@ fn etiquetas_do_comodo(
             altura_modelo: altura_nome,
             rotacao: 0.0,
             reduzido: None,
+            quebra: Vec::new(),
         },
         vermelha: false,
     });
@@ -1153,10 +1156,21 @@ fn etiquetas_do_comodo(
                 altura_modelo: ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc,
                 rotacao: 0.0,
                 reduzido: None,
+                quebra: Vec::new(),
             },
             vermelha: piso_a_definir,
         });
         return;
+    }
+    // T2 da 3ª revisão: se o texto cheio não cabe, quebra em linhas (área, N.A., piso). Só se reduz
+    // depois disso, e a versão reduzida leva o "A DEFINIR" (nunca some do papel, e sai com aviso).
+    let area = format!("{} m²", formatar_area(comodo.area_m2()));
+    let mut reduzido = vec![area.clone()];
+    if nivel.1 {
+        reduzido.push(format!("N.A. {}", nivel.0));
+    }
+    if piso_a_definir {
+        reduzido.push(piso_txt.clone());
     }
     saida.push(Etiqueta {
         base: cid.uuid(),
@@ -1164,15 +1178,15 @@ fn etiquetas_do_comodo(
         indice: 0,
         cand: RotuloCandidato {
             ancora: (centro.0, centro.1 - 1.8 * altura_nome),
-            texto: format!(
-                "{} m² | N.A. {} | {piso_txt}",
-                formatar_area(comodo.area_m2()),
-                nivel.0
-            ),
+            texto: format!("{area} | N.A. {} | {piso_txt}", nivel.0),
             altura_modelo: ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc,
             rotacao: 0.0,
-            // S5: sem lugar, a linha principal (só a área) ainda cabe onde o texto cheio não coube.
-            reduzido: Some(format!("{} m²", formatar_area(comodo.area_m2()))),
+            reduzido: Some(reduzido.join(" | ")),
+            quebra: vec![
+                (area.clone(), false),
+                (format!("N.A. {}", nivel.0), nivel.1),
+                (piso_txt.clone(), piso_a_definir),
+            ],
         },
         vermelha: piso_a_definir || nivel.1,
     });
@@ -1206,6 +1220,7 @@ fn etiqueta_do_ambiente_sem_comodo(
             altura_modelo: 3.5 * esc,
             rotacao: 0.0,
             reduzido: None,
+            quebra: Vec::new(),
         },
         vermelha: false,
     });
@@ -1245,6 +1260,7 @@ fn etiquetas_das_aberturas(
                     texto: codigo.clone(),
                     altura_modelo: ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc,
                     reduzido: None,
+                    quebra: Vec::new(),
                 },
                 vermelha: false,
             });

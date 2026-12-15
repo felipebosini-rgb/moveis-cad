@@ -700,6 +700,7 @@ fn r11_etiqueta_sem_lugar_a_30_mm_fica_na_ancora_e_avisa() {
         altura_modelo: 2.5 * esc,
         rotacao: 0.0,
         reduzido: None,
+        quebra: Vec::new(),
     };
     // Uma caixa grande em volta da âncora: nenhum lugar livre a até 30 mm de papel.
     let grande = [-40.0 * esc, -40.0 * esc, 40.0 * esc, 40.0 * esc];
@@ -720,6 +721,7 @@ fn r11_chamada_vai_so_ate_30_mm_de_papel() {
         altura_modelo: 2.5 * esc,
         rotacao: 0.0,
         reduzido: None,
+        quebra: Vec::new(),
     };
     // Bloqueia até 20,5 mm de papel em volta: o primeiro lugar livre é a 22 mm (chamada).
     let bloco = [-20.5 * esc, -20.5 * esc, 20.5 * esc, 20.5 * esc];

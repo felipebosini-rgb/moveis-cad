@@ -226,6 +226,9 @@ pub enum CodigoDeAviso {
     CotaNaoGerada,
     /// Etiqueta que não coube a até 30 mm de papel da âncora: ficou no lugar, sobre o desenho (R11).
     EtiquetaSemLugar,
+    /// Etiqueta de cômodo que não coube nem quebrada em linhas e saiu reduzida (T2 da 3ª revisão do
+    /// PR 142): diz o que ficou de fora. O "A DEFINIR" nunca sai na redução.
+    EtiquetaReduzida,
     /// A definição da vista não pode ser gerada (a elevação de uma parede paralela à direção
     /// pedida, por exemplo); a vista sai vazia.
     VistaInvalida,

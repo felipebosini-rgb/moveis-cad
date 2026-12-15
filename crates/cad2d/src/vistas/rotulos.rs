@@ -38,8 +38,13 @@ pub struct RotuloCandidato {
     /// Rotação do texto, em graus (0 = horizontal, como o `Texto` do modelo).
     pub rotacao: f64,
     /// Versão mais curta (a linha principal) que sai se o texto cheio não couber a até 30 mm de
-    /// papel (S5 da 2ª revisão do PR 142). `None`: não há versão mais curta.
+    /// papel (S5 da 2ª revisão do PR 142). `None`: não há versão mais curta. Só sai depois de a
+    /// quebra em linhas não caber (T2 da 3ª revisão do PR 142), e sempre com aviso.
     pub reduzido: Option<String>,
+    /// Quebra em linhas (T2 da 3ª revisão do PR 142): o texto cheio, dividido em linhas (texto e se a
+    /// linha é vermelha, "A DEFINIR"). Sai empilhada para baixo da âncora se o texto cheio não cabe
+    /// num lugar livre. Vazia: não há quebra. Só vale com rotação zero.
+    pub quebra: Vec<(String, bool)>,
 }
 
 /// Rótulo já posicionado sem colidir com os demais.
@@ -53,6 +58,9 @@ pub struct RotuloPosicionado {
     pub chamada: Option<((f64, f64), (f64, f64))>,
     /// Se verdadeiro, o texto é a versão reduzida do candidato (ver [`RotuloCandidato::reduzido`]).
     pub reduzido: bool,
+    /// Se não vazio, o rótulo sai quebrado nestas linhas (texto e vermelho), empilhadas para baixo a
+    /// partir de `posicao` (ver [`RotuloCandidato::quebra`]). `texto` é o texto cheio nesse caso.
+    pub linhas: Vec<(String, bool)>,
     /// Se verdadeiro, nenhum lugar livre a até [`DISTANCIA_MAXIMA_CHAMADA_PAPEL_MM`]: a etiqueta
     /// ficou na âncora, sobre o desenho, e a geração deve avisar.
     pub sem_lugar: bool,
@@ -245,6 +253,34 @@ impl Grade {
     }
 }
 
+/// Espaço entre as linhas de um rótulo quebrado, em alturas do texto.
+const ESPACO_ENTRE_LINHAS: f64 = 1.5;
+
+/// Posição da linha `k` de um rótulo quebrado: as linhas descem da posição do rótulo.
+fn posicao_da_linha(pos: (f64, f64), k: usize, altura: f64) -> (f64, f64) {
+    (pos.0, pos.1 - (k as f64) * ESPACO_ENTRE_LINHAS * altura)
+}
+
+/// Caixas do rótulo na posição `pos`: a do texto (girado), ou, com `linhas`, uma caixa por linha
+/// empilhada (rotação zero). Cada linha ocupa só o seu retângulo: a união seria maior que as linhas.
+fn caixas_do_rotulo(
+    pos: (f64, f64),
+    texto: &str,
+    linhas: &[(String, bool)],
+    altura: f64,
+    folga: f64,
+    rotacao: f64,
+) -> Vec<[f64; 4]> {
+    if linhas.is_empty() {
+        return vec![caixa_girada(pos, texto, altura, folga, rotacao)];
+    }
+    linhas
+        .iter()
+        .enumerate()
+        .map(|(k, (linha, _))| caixa_texto(posicao_da_linha(pos, k, altura), linha, altura, folga))
+        .collect()
+}
+
 /// Posiciona `candidatos` sem colidir entre si (ver [`posicionar_rotulos_com_obstaculos`]).
 pub fn posicionar_rotulos_sem_sobreposicao(
     candidatos: &[RotuloCandidato],
@@ -281,64 +317,123 @@ pub fn posicionar_rotulos_com_obstaculos(
     let passos_da_chamada =
         (DISTANCIA_MAXIMA_CHAMADA_PAPEL_MM / PASSO_ROTULO_PAPEL_MM).floor() as usize;
     let mut ocupadas = Grade::nova(20.0 * esc, obstaculos);
-    let mut saida: Vec<RotuloPosicionado> = Vec::with_capacity(candidatos.len());
 
-    // Um lugar livre para `texto`: a âncora; depois anéis de 1 a 10 passos (sem chamada); depois
-    // anéis até a distância máxima, com chamada. `(posição, caixa, com chamada)`.
-    let buscar = |ocupadas: &Grade, cand: &RotuloCandidato, texto: &str| {
-        let caixa_em =
-            |pos: (f64, f64)| caixa_girada(pos, texto, cand.altura_modelo, folga, cand.rotacao);
-        let cx0 = caixa_em(cand.ancora);
-        if !ocupadas.colide(cx0) {
-            return Some((cand.ancora, cx0, false));
-        }
-        for k in 1..=passos_da_chamada {
-            let r = (k as f64) * passo;
-            for &(dx, dy) in &direcoes {
-                let pos = (cand.ancora.0 + dx * r, cand.ancora.1 + dy * r);
-                let cx = caixa_em(pos);
-                if !ocupadas.colide(cx) {
-                    return Some((pos, cx, k > MAX_PASSOS_ROTULO));
+    // Um lugar livre para o rótulo (`texto`, ou o bloco de `linhas`): a âncora; depois anéis de 1 a 10
+    // passos (sem chamada); depois anéis até a distância máxima, com chamada. `(posição, caixa, com
+    // chamada)`.
+    let buscar =
+        |ocupadas: &Grade, cand: &RotuloCandidato, texto: &str, linhas: &[(String, bool)]| {
+            let caixas_em = |pos: (f64, f64)| {
+                caixas_do_rotulo(pos, texto, linhas, cand.altura_modelo, folga, cand.rotacao)
+            };
+            let livre = |cxs: &[[f64; 4]]| cxs.iter().all(|c| !ocupadas.colide(*c));
+            let cx0 = caixas_em(cand.ancora);
+            if livre(&cx0) {
+                return Some((cand.ancora, cx0, false));
+            }
+            for k in 1..=passos_da_chamada {
+                let r = (k as f64) * passo;
+                for &(dx, dy) in &direcoes {
+                    let pos = (cand.ancora.0 + dx * r, cand.ancora.1 + dy * r);
+                    let cxs = caixas_em(pos);
+                    if livre(&cxs) {
+                        return Some((pos, cxs, k > MAX_PASSOS_ROTULO));
+                    }
                 }
             }
-        }
-        None
-    };
+            None
+        };
 
-    for cand in candidatos {
-        // Texto cheio; sem lugar, a versão reduzida (se houver) com a mesma busca.
-        let reduzido_do_cand = cand.reduzido.as_deref();
-        let (pos, cx, com_chamada, texto, reduzido, sem_lugar) =
-            match buscar(&ocupadas, cand, &cand.texto) {
-                Some((pos, cx, ch)) => (pos, cx, ch, cand.texto.as_str(), false, false),
-                None => match reduzido_do_cand
-                    .and_then(|r| buscar(&ocupadas, cand, r).map(|e| (r, e)))
-                {
-                    Some((r, (pos, cx, ch))) => (pos, cx, ch, r, true, false),
-                    // Sem lugar: fica na âncora, com a versão reduzida se ela existe (o aviso diz isso).
-                    None => {
-                        let (t, red) = match reduzido_do_cand {
-                            Some(r) => (r, true),
-                            None => (cand.texto.as_str(), false),
-                        };
-                        let cx =
-                            caixa_girada(cand.ancora, t, cand.altura_modelo, folga, cand.rotacao);
-                        (cand.ancora, cx, false, t, red, true)
-                    }
-                },
-            };
-        ocupadas.inserir(cx);
-        saida.push(RotuloPosicionado {
-            texto: texto.to_owned(),
+    // Três passadas (T2 da 3ª revisão): primeiro os rótulos que cabem inteiros; depois os que não
+    // cabem e saem quebrados em linhas; por último os reduzidos (e os sem lugar). Assim um rótulo
+    // quebrado não toma o espaço que um rótulo de uma linha ainda precisa.
+    let mut colocados: Vec<Option<RotuloPosicionado>> = vec![None; candidatos.len()];
+    let mut sem_texto_cheio: Vec<usize> = Vec::new();
+    for (i, cand) in candidatos.iter().enumerate() {
+        match buscar(&ocupadas, cand, &cand.texto, &[]) {
+            Some((pos, cxs, ch)) => {
+                for cx in cxs {
+                    ocupadas.inserir(cx);
+                }
+                colocados[i] = Some(RotuloPosicionado {
+                    texto: cand.texto.clone(),
+                    posicao: pos,
+                    altura_modelo: cand.altura_modelo,
+                    rotacao: cand.rotacao,
+                    chamada: ch.then_some((cand.ancora, pos)),
+                    reduzido: false,
+                    linhas: Vec::new(),
+                    sem_lugar: false,
+                });
+            }
+            None => sem_texto_cheio.push(i),
+        }
+    }
+    let mut sem_quebra: Vec<usize> = Vec::new();
+    for i in sem_texto_cheio {
+        let cand = &candidatos[i];
+        // Quebra só com rotação zero (o rótulo empilhado segue a vertical).
+        let quebra: &[(String, bool)] = if cand.rotacao.abs() < 1e-9 {
+            &cand.quebra
+        } else {
+            &[]
+        };
+        match (!quebra.is_empty())
+            .then(|| buscar(&ocupadas, cand, "", quebra))
+            .flatten()
+        {
+            Some((pos, cxs, ch)) => {
+                for cx in cxs {
+                    ocupadas.inserir(cx);
+                }
+                colocados[i] = Some(RotuloPosicionado {
+                    texto: cand.texto.clone(),
+                    posicao: pos,
+                    altura_modelo: cand.altura_modelo,
+                    rotacao: cand.rotacao,
+                    chamada: ch.then_some((cand.ancora, pos)),
+                    reduzido: false,
+                    linhas: quebra.to_vec(),
+                    sem_lugar: false,
+                });
+            }
+            None => sem_quebra.push(i),
+        }
+    }
+    for i in sem_quebra {
+        let cand = &candidatos[i];
+        // Versão reduzida (a geração avisa), com a mesma busca; sem lugar, fica na âncora.
+        let reduzida = cand
+            .reduzido
+            .as_deref()
+            .and_then(|r| buscar(&ocupadas, cand, r, &[]).map(|(pos, cxs, ch)| (r, pos, cxs, ch)));
+        let (texto, pos, cxs, ch, reduzido, sem_lugar) = match reduzida {
+            Some((r, pos, cxs, ch)) => (r.to_owned(), pos, cxs, ch, true, false),
+            None => {
+                let (t, red) = match cand.reduzido.as_deref() {
+                    Some(r) => (r.to_owned(), true),
+                    None => (cand.texto.clone(), false),
+                };
+                let cx = caixa_girada(cand.ancora, &t, cand.altura_modelo, folga, cand.rotacao);
+                (t, cand.ancora, vec![cx], false, red, true)
+            }
+        };
+        for cx in cxs {
+            ocupadas.inserir(cx);
+        }
+        colocados[i] = Some(RotuloPosicionado {
+            texto,
             posicao: pos,
             altura_modelo: cand.altura_modelo,
             rotacao: cand.rotacao,
-            chamada: com_chamada.then_some((cand.ancora, pos)),
+            chamada: ch.then_some((cand.ancora, pos)),
             reduzido,
+            linhas: Vec::new(),
             sem_lugar,
         });
     }
-
+    let mut saida: Vec<RotuloPosicionado> = Vec::with_capacity(candidatos.len());
+    saida.extend(colocados.into_iter().flatten());
     saida
 }
 
@@ -470,12 +565,24 @@ pub(crate) fn escrever_etiquetas(c: &mut Construtor<'_>, etiquetas: &[Etiqueta])
     let posicionados = posicionar_rotulos_com_obstaculos(&candidatos, esc, &obstaculos);
     for (&i, p) in ordem.iter().zip(posicionados) {
         let e = &etiquetas[i];
-        let id = c.id(e.base, e.papel, e.indice);
-        // R7: o texto sai com a rotação do rótulo (o SOBE da escada), a mesma da caixa de anticolisão.
-        c.texto_centrado(id, p.posicao, p.altura_modelo, &p.texto, p.rotacao);
-        // A versão reduzida não leva o "A DEFINIR" (que saiu com a linha de piso): não fica vermelha.
-        if e.vermelha && !p.reduzido {
-            c.colorir(id, COR_A_DEFINIR);
+        if p.linhas.is_empty() {
+            let id = c.id(e.base, e.papel, e.indice);
+            // R7: o texto sai com a rotação do rótulo (o SOBE da escada), a mesma da caixa de anticolisão.
+            c.texto_centrado(id, p.posicao, p.altura_modelo, &p.texto, p.rotacao);
+            // Vermelho se há "A DEFINIR", também na versão reduzida: ela mantém o "A DEFINIR" (T2).
+            if e.vermelha {
+                c.colorir(id, COR_A_DEFINIR);
+            }
+        } else {
+            // T2 da 3ª revisão: a quebra em linhas. Cada linha tem a sua cor ("A DEFINIR" em vermelho).
+            for (k, (linha, vermelha)) in p.linhas.iter().enumerate() {
+                let id = c.id(e.base, "etiqueta.linha", e.indice * 8 + k as u32);
+                let pos = posicao_da_linha(p.posicao, k, p.altura_modelo);
+                c.texto_centrado(id, pos, p.altura_modelo, linha, 0.0);
+                if *vermelha {
+                    c.colorir(id, COR_A_DEFINIR);
+                }
+            }
         }
         if let Some((a, b)) = p.chamada {
             let id_chamada = c.id(e.base, "etiqueta.chamada", e.indice);
@@ -501,6 +608,17 @@ pub(crate) fn escrever_etiquetas(c: &mut Construtor<'_>, etiquetas: &[Etiqueta])
                 format!(
                     "A etiqueta \"{}\" não coube a até 30 mm de papel da sua âncora: ficou no lugar, sobre o desenho.",
                     p.texto
+                ),
+            );
+        }
+        // T2 da 3ª revisão: se a etiqueta foi reduzida, o aviso sempre sai (chega ao caderno).
+        if p.reduzido {
+            c.aviso(
+                crate::vistas::CodigoDeAviso::EtiquetaReduzida,
+                None,
+                format!(
+                    "A etiqueta \"{}\" não coube, nem quebrada em linhas: saiu reduzida para \"{}\". Confira o que ficou de fora (área, N.A. ou piso).",
+                    e.cand.texto, p.texto
                 ),
             );
         }

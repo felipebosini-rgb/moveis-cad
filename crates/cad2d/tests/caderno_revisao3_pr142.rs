@@ -5,9 +5,10 @@
 mod casa_d7;
 
 use cad2d::caderno::{OpcoesDoCaderno, PlanoDoCaderno, gerar};
+use cad2d::vistas::{Escopo, EtiquetasDeComodo, ParametrosVista, gerar_planta};
 use modelo::{
-    Abertura, Ambiente, CaminhoDaEscada, Escada, Fase, Id, LadoReferencia, Nivel, Parede,
-    PontoPlanta, Projeto, TipoAbertura, TipoDaVista, TipoDeEscada,
+    Abertura, Ambiente, CaminhoDaEscada, Comodo, Escada, Fase, Forma2D, Id, LadoReferencia, Nivel,
+    Parede, PontoPlanta, Projeto, TipoAbertura, TipoDaVista, TipoDeEscada,
 };
 
 // ---------------------------------------------------------------------------------------
@@ -377,4 +378,128 @@ fn t1_janela_perpendicular_a_escada_nao_manda_no_bb() {
         &[(0, 2000.0, 1000.0)],
         None,
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// T2: a etiqueta de cômodo quebra em linhas antes de reduzir; "A DEFINIR" nunca some
+// ---------------------------------------------------------------------------------------
+
+/// Cor do "A DEFINIR" no desenho (o índice da cor de `vistas::rotulos::COR_A_DEFINIR`, interno).
+const COR_A_DEFINIR: i32 = 1;
+
+/// Textos da vista (valor e cor) das entidades de texto.
+fn textos_da_vista(doc: &modelo::Documento2D) -> Vec<(String, i32)> {
+    doc.modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) => Some((t.valor.clone(), e.comuns.cor)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// As peças da etiqueta de um cômodo (área, N.A. e piso) saem no papel, ou o aviso da geração cita a
+/// área dele (a etiqueta foi reduzida ou ficou sem lugar). Também: o "A DEFINIR" do piso continua no
+/// papel, em vermelho.
+fn confere_etiquetas_do_nivel(p: &Projeto, nivel: Id<Nivel>, escala: f64, rotulo: &str) {
+    let v = gerar_planta(
+        p,
+        Escopo::Nivel(Some(nivel)),
+        &ParametrosVista {
+            escala,
+            etiquetas: EtiquetasDeComodo::Caderno,
+            ..Default::default()
+        },
+    );
+    let textos = textos_da_vista(&v.documento);
+    let avisos: Vec<&str> = v.avisos.iter().map(|a| a.mensagem.as_str()).collect();
+    for (id, c) in p.comodos().iter().filter(|(_, c)| c.nivel == nivel) {
+        let area = format!("{:.2}", c.area_m2()).replace('.', ",") + " m²";
+        let piso = p
+            .pisos()
+            .iter()
+            .find(|(_, pi)| pi.comodo == id)
+            .map(|(_, pi)| pi.acabamento.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let mut pecas = vec![area.clone(), "N.A.".to_owned()];
+        match &piso {
+            Some(t) => pecas.push(t.clone()),
+            None => pecas.push("A DEFINIR".to_owned()),
+        }
+        let no_papel = pecas
+            .iter()
+            .all(|pc| textos.iter().any(|(t, _)| t.contains(pc.as_str())));
+        let com_aviso = avisos.iter().any(|m| m.contains(area.as_str()));
+        assert!(
+            no_papel || com_aviso,
+            "{rotulo} 1:{escala}: a etiqueta de {} perdeu área, N.A. ou piso sem aviso: {textos:?} {avisos:?}",
+            c.nome
+        );
+        if piso.is_none() {
+            assert!(
+                textos
+                    .iter()
+                    .any(|(t, cor)| t.contains("A DEFINIR") && *cor == COR_A_DEFINIR),
+                "{rotulo} 1:{escala}: o A DEFINIR do piso de {} sumiu ou não ficou vermelho: {textos:?}",
+                c.nome
+            );
+        }
+    }
+}
+
+/// T2 (item 5 do briefing): na casa-teste, em 1:50 e em 1:20, nenhuma etiqueta de cômodo perde área,
+/// N.A. ou piso sem aviso, e o "A DEFINIR" do piso do Banheiro Superior fica no papel, vermelho.
+#[test]
+fn t2_casa_teste_etiquetas_nao_somem_sem_aviso() {
+    let casa = casa_d7::montar_casa_d7();
+    for escala in [50.0, 20.0] {
+        confere_etiquetas_do_nivel(&casa.projeto, casa.nivel_terreo, escala, "casa Térreo");
+        confere_etiquetas_do_nivel(&casa.projeto, casa.nivel_superior, escala, "casa Superior");
+    }
+}
+
+/// T2: cômodos pequenos (400 x 400 mm, 1200 x 1200 mm) em várias escalas, sem piso (A DEFINIR): a
+/// etiqueta quebra, reduz ou fica sem lugar, mas nunca some sem aviso e o A DEFINIR fica vermelho.
+#[test]
+fn t2_comodo_pequeno_reduz_com_aviso_e_mantem_a_definir() {
+    for lado in [400.0, 1200.0] {
+        let mut p = Projeto::novo("Comodos pequenos");
+        let nivel = p
+            .transacao("cômodo pequeno", |tx| {
+                let n = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                let amb = tx.inserir(Ambiente {
+                    nome: "Banheiro".into(),
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    nivel: Some(n),
+                    etiquetas: vec![],
+                    codigo: 1,
+                });
+                tx.inserir(Comodo {
+                    nome: "Lavabo".into(),
+                    nivel: n,
+                    ambiente: Some(amb),
+                    contorno: vec![
+                        PontoPlanta::novo(0.0, 0.0),
+                        PontoPlanta::novo(lado, 0.0),
+                        PontoPlanta::novo(lado, lado),
+                        PontoPlanta::novo(0.0, lado),
+                    ],
+                    pe_direito: None,
+                    etiquetas: vec![],
+                });
+                Ok(n)
+            })
+            .expect("cômodo")
+            .0;
+        for escala in [20.0, 50.0, 100.0] {
+            confere_etiquetas_do_nivel(&p, nivel, escala, &format!("lavabo {lado} mm"));
+        }
+    }
 }

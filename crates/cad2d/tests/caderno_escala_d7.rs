@@ -53,12 +53,14 @@ fn escala_e_folha_da_casa_pela_regra() {
     let mut casa = casa_d7::montar_casa_d7();
     let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
     // Avisos da casa-teste: a paginação de piso (sem módulo no modelo, R1), as cotas de vão livre que
-    // não saem (R9: as paredes não batem com o contorno de alguns cômodos) e as etiquetas sem lugar a
-    // 1:50 (S5). Nenhum aviso de escala.
+    // não saem (R9: as paredes não batem com o contorno de alguns cômodos), as etiquetas sem lugar a
+    // 1:50 (S5) e a etiqueta de cômodo reduzida depois da quebra em linhas (T2 da 3ª revisão: o
+    // Banheiro Térreo a 1:50). Nenhum aviso de escala.
     assert!(
         plano.avisos.iter().all(|a| a.contains("Paginação de piso")
             || a.contains("vão livre não saiu")
-            || a.contains("não coube a até 30 mm")),
+            || a.contains("não coube a até 30 mm")
+            || a.contains("nem quebrada em linhas")),
         "avisos inesperados: {:?}",
         plano.avisos
     );

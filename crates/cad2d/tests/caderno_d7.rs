@@ -220,6 +220,7 @@ fn rotulos_sem_sobreposicao_e_chamada_com_seta() {
             texto: format!("CÔMODO {i:02} (12,50 m²)"),
             altura_modelo: 110.0,
             reduzido: None,
+            quebra: Vec::new(),
         })
         .collect();
     let pos = posicionar_rotulos_sem_sobreposicao(&candidatos, 50.0);

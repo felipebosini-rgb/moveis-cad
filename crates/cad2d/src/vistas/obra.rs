@@ -216,6 +216,7 @@ pub(crate) fn desenhar_escadas_na_planta(
                     altura_modelo: altura_texto,
                     rotacao: rot,
                     reduzido: None,
+                    quebra: Vec::new(),
                 },
                 vermelha: false,
             });

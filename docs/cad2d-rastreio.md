@@ -4260,3 +4260,12 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   conjunto (R5).
 - **Ouro regravado** (`tests/ouro_dxf/prancha_ouro.dxf`): o novo ouro é byte a byte igual ao de antes do item 5 (commit
   `8cad04f5^`). Motivo: a planta de ambiente volta ao que era, e a caixa da vista não inclui mais etiquetas novas.
+- **R8 (aceite do item 8)**: `r8_mudar_largura_de_janela_regenera_cota_quadro_codigo_e_preserva_prancha_editada` em
+  `tests/caderno_revisao_pr142.rs`. Bancada D7 (`caderno_d7::desempenho_500_paredes_e_5000_moveis_abaixo_de_5s`, gerar o
+  caderno com 500 paredes e 5000 móveis): **0,311 s em release** (`cargo test --release -p cad2d --test caderno_d7 -- --ignored --nocapture`);
+  em debug, 1,745 s medidos na revisão.
+- **R12 (correção da descrição do ouro de 8cad04f5)**: a mensagem daquele commit diz que só mudou a translação de
+  +75 mm. Na comparação entidade a entidade, além disso, o texto "Sala" saiu do meio da parede (1500, 325) e foi para
+  8 mm de papel abaixo dela (1500, 0 no quadro deslocado), porque desviou da cota de espessura, e o TEXT passou para
+  depois das DIMENSION. A mudança é a esperada (anticolisão), mas não estava descrita. O ouro foi regravado de novo no
+  commit de R5 e R6 (volta ao de antes do item 5); essas duas mudanças valem para a versão atual.

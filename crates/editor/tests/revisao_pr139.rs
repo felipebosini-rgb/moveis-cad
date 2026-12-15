@@ -1,7 +1,7 @@
 //! Correções da revisão do PR 139 (editar parede e abertura na planta): R1 a R13. Cada teste
 //! observa o comportamento pela API pública da sessão (a mesma que a planta e o 3D usam).
 
-use cad2d::exibicao::{Exibicao, OpcoesExibicao};
+use cad2d::exibicao::{Exibicao, FormaPrimitiva, OpcoesExibicao};
 use cad2d::vistas::{Escopo, ParametrosVista, gerar_planta};
 use editor::mouse::Modificadores;
 use editor::planta::{Cardinal, QueMostrar, TeclaDeComando};
@@ -646,6 +646,279 @@ fn r7_trocar_lado_de_referencia_mantem_parede_tomada_e_porta_no_lugar() {
             ..
         }
     ));
+}
+
+/// A posição (x, y) do centro do símbolo ou da primitiva de um objeto na planta gerada.
+fn centro_do_simbolo(s: &Sessao, nivel: Id<Nivel>, uuid: modelo::Uuid) -> (f64, f64) {
+    let v = gerar_planta(
+        s.projeto(),
+        Escopo::Nivel(Some(nivel)),
+        &ParametrosVista::default(),
+    );
+    let ex = Exibicao::montar(&v.documento, &OpcoesExibicao::default());
+    let (mut sx, mut sy, mut n) = (0.0, 0.0, 0.0);
+    for p in &ex.primitivas {
+        let Some(o) = p.origem else { continue };
+        if v.origens.get(&o) != Some(&uuid) {
+            continue;
+        }
+        if let Some((a, b)) = cad2d::selecao::caixa_da_primitiva(p) {
+            sx += (a.x + b.x) / 2.0;
+            sy += (a.y + b.y) / 2.0;
+            n += 1.0;
+        }
+    }
+    assert!(n > 0.0, "o objeto devia estar na planta");
+    (sx / n, sy / n)
+}
+
+/// O desenho de uma porta de giro na planta gerada, em coordenadas do mundo: a dobradiça (o centro
+/// do arco), a ponta aberta da folha (o ponto mais longe da dobradiça) e todos os pontos das
+/// primitivas da porta.
+struct DesenhoDaPorta {
+    dobradica: (f64, f64),
+    ponta: (f64, f64),
+    pontos: Vec<(f64, f64)>,
+}
+
+fn desenho_da_porta(s: &Sessao, nivel: Id<Nivel>, uuid: modelo::Uuid) -> DesenhoDaPorta {
+    let v = gerar_planta(
+        s.projeto(),
+        Escopo::Nivel(Some(nivel)),
+        &ParametrosVista::default(),
+    );
+    let ex = Exibicao::montar(&v.documento, &OpcoesExibicao::default());
+    let mut pontos = Vec::new();
+    let mut dobradica = None;
+    for p in &ex.primitivas {
+        let Some(o) = p.origem else { continue };
+        if v.origens.get(&o) != Some(&uuid) {
+            continue;
+        }
+        match &p.forma {
+            FormaPrimitiva::Segmento { a, b } => {
+                pontos.push((a.x, a.y));
+                pontos.push((b.x, b.y));
+            }
+            FormaPrimitiva::Poligono {
+                pontos: vertices, ..
+            } => {
+                pontos.extend(vertices.iter().map(|q| (q.x, q.y)));
+            }
+            FormaPrimitiva::Arco { centro, .. } => {
+                dobradica = Some((centro.x, centro.y));
+            }
+            _ => {}
+        }
+    }
+    let dobradica = dobradica.expect("a porta de giro tem arco, com a dobradiça no centro");
+    let ponta = pontos
+        .iter()
+        .copied()
+        .max_by(|a, b| {
+            let da = (a.0 - dobradica.0).hypot(a.1 - dobradica.1);
+            let db = (b.0 - dobradica.0).hypot(b.1 - dobradica.1);
+            da.total_cmp(&db)
+        })
+        .expect("a folha tem pontos");
+    DesenhoDaPorta {
+        dobradica,
+        ponta,
+        pontos,
+    }
+}
+
+fn perto_de(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).hypot(a.1 - b.1) < 1e-6
+}
+
+/// Cada ponto de `a` tem um igual em `b` e o contrário também (os desenhos são o mesmo conjunto).
+fn mesmos_pontos(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
+    a.len() == b.len()
+        && a.iter().all(|p| b.iter().any(|q| perto_de(*p, *q)))
+        && b.iter().all(|p| a.iter().any(|q| perto_de(*p, *q)))
+}
+
+/// R7 (S1): trocar o lado de referência da parede de baixo não leva junto as divisórias em T nem as
+/// paredes ligadas. A face física delas não anda: só o eixo da parede editada se desloca, para o corpo
+/// dela ficar onde estava. Centro -> Esquerdo com a divisória encostada na face (y = 75), e
+/// Esquerdo -> Direito com a divisória no eixo (y = 0).
+#[test]
+fn r7_trocar_lado_nao_leva_a_divisoria_em_t_nem_a_ligada() {
+    use LadoReferencia::{Centro, Direito, Esquerdo};
+    for (de, para, y_do_t) in [(Centro, Esquerdo, 75.0), (Esquerdo, Direito, 0.0)] {
+        let mut divisoria = None;
+        let mut sala = sala_com(|tx, amb, baixo, _| {
+            tx.alterar(baixo, |w| w.lado_referencia = de).unwrap();
+            divisoria = Some(tx.inserir(parede(amb, pt(4000.0, y_do_t), pt(4000.0, 3000.0))));
+        });
+        let divisoria = divisoria.expect("divisória");
+        let s = &mut sala.s;
+        let corpo_antes = corpo_em_y(s, sala.baixo);
+        let div_antes = cantos(s, divisoria);
+        let ligada_antes = cantos(s, sala.direita);
+
+        let mut w = s.propriedades_da_parede(sala.baixo).unwrap();
+        w.lado_referencia = para;
+        s.editar_parede(sala.baixo, w).unwrap();
+
+        assert_eq!(
+            corpo_em_y(s, sala.baixo),
+            corpo_antes,
+            "{de:?} -> {para:?}: o corpo fica"
+        );
+        assert_eq!(
+            cantos(s, divisoria),
+            div_antes,
+            "{de:?} -> {para:?}: a divisória em T fica"
+        );
+        assert_eq!(
+            cantos(s, sala.direita),
+            ligada_antes,
+            "{de:?} -> {para:?}: a ligada fica"
+        );
+    }
+}
+
+/// R7 (S7): a fachada em dois trechos colineares (0 a 3000 e 3000 a 6000, Esquerdo). Trocar o lado
+/// do primeiro não mexe no segundo, que ninguém editou: ele fica exatamente como estava. O primeiro
+/// fica com o corpo no mesmo lugar (y de -150 a 0).
+#[test]
+fn r7_trecho_colinear_vizinho_nao_fica_torto() {
+    let mut projeto = Projeto::novo("Teste");
+    let ((nivel, a, b), _) = projeto
+        .transacao("fachada", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: Vec::new(),
+            });
+            let amb = tx.inserir(Ambiente {
+                nome: "Sala".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: Some(nivel),
+                etiquetas: Vec::new(),
+                codigo: 0,
+            });
+            let a = tx.inserir(Parede {
+                lado_referencia: LadoReferencia::Esquerdo,
+                ..parede(amb, pt(0.0, 0.0), pt(3000.0, 0.0))
+            });
+            let b = tx.inserir(Parede {
+                lado_referencia: LadoReferencia::Esquerdo,
+                ..parede(amb, pt(3000.0, 0.0), pt(6000.0, 0.0))
+            });
+            Ok((nivel, a, b))
+        })
+        .unwrap();
+    let mut s = Sessao::com_projeto(projeto);
+    s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel)))));
+    let (b_antes, corpo_b_antes) = (cantos(&s, b), corpo_em_y(&s, b));
+
+    let mut w = s.propriedades_da_parede(a).unwrap();
+    w.lado_referencia = LadoReferencia::Direito;
+    s.editar_parede(a, w).unwrap();
+
+    assert_eq!(cantos(&s, b), b_antes, "o trecho vizinho não muda");
+    assert_eq!(corpo_em_y(&s, b), corpo_b_antes);
+    assert_eq!(
+        corpo_em_y(&s, a),
+        (-150.0, 0.0),
+        "o corpo do trecho editado fica"
+    );
+    assert_eq!(
+        cantos(&s, a),
+        ((0.0, -150.0), (3000.0, -150.0)),
+        "só o eixo dele anda"
+    );
+}
+
+/// R7 (S2): a porta de giro nas seis trocas de lado da referência. Corpo, tomada, dobradiça e ponta
+/// da folha ficam no mesmo lugar da obra: a dobradiça não muda de batente e a porta não muda de lado
+/// de abertura. Compara o desenho gerado, não só a marca do sentido.
+#[test]
+fn r7_porta_de_giro_nas_seis_trocas_de_lado_fica_no_lugar() {
+    use LadoReferencia::{Centro, Direito, Esquerdo};
+    for (de, para) in [
+        (Esquerdo, Direito),
+        (Esquerdo, Centro),
+        (Centro, Direito),
+        (Direito, Esquerdo),
+        (Direito, Centro),
+        (Centro, Esquerdo),
+    ] {
+        let mut ids = None;
+        let mut sala = sala_com(|tx, amb, baixo, _| {
+            let _ = amb;
+            tx.alterar(baixo, |w| w.lado_referencia = de).unwrap();
+            let tomada = tx.inserir(modelo::Ponto {
+                tipo: modelo::TipoDePonto::TomadaBaixa,
+                apoio: modelo::ApoioDoPonto::Parede {
+                    parede: baixo,
+                    posicao: 4000.0,
+                    lado_referencia: true,
+                },
+                altura: Some(300.0),
+                circuito: None,
+                observacao: String::new(),
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            let porta = tx.inserir(Abertura {
+                parede: baixo,
+                tipo: TipoAbertura::Porta,
+                posicao: 300.0,
+                largura: 900.0,
+                altura: 2100.0,
+                peitoril: 0.0,
+                sentido: Some(SentidoAbertura {
+                    dobradica: modelo::LadoPorta::Esquerda,
+                    abre_para_referencia: true,
+                }),
+                detalhe: None,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            ids = Some((tomada, porta));
+        });
+        let (tomada, porta) = ids.expect("tomada e porta");
+        let (nivel, baixo) = (sala.nivel, sala.baixo);
+        let s = &mut sala.s;
+        let corpo_antes = corpo_em_y(s, baixo);
+        let tomada_antes = centro_do_simbolo(s, nivel, tomada.uuid());
+        let desenho_antes = desenho_da_porta(s, nivel, porta.uuid());
+
+        let mut w = s.propriedades_da_parede(baixo).unwrap();
+        w.lado_referencia = para;
+        s.editar_parede(baixo, w).unwrap();
+
+        let rotulo = format!("{de:?} -> {para:?}");
+        assert_eq!(corpo_em_y(s, baixo), corpo_antes, "{rotulo}: o corpo fica");
+        assert!(
+            perto_de(centro_do_simbolo(s, nivel, tomada.uuid()), tomada_antes),
+            "{rotulo}: a tomada fica"
+        );
+        let desenho = desenho_da_porta(s, nivel, porta.uuid());
+        assert!(
+            perto_de(desenho.dobradica, desenho_antes.dobradica),
+            "{rotulo}: a dobradiça fica no mesmo batente ({:?} -> {:?})",
+            desenho_antes.dobradica,
+            desenho.dobradica
+        );
+        assert!(
+            perto_de(desenho.ponta, desenho_antes.ponta),
+            "{rotulo}: a ponta da folha fica ({:?} -> {:?})",
+            desenho_antes.ponta,
+            desenho.ponta
+        );
+        assert!(
+            mesmos_pontos(&desenho.pontos, &desenho_antes.pontos),
+            "{rotulo}: o desenho da porta é o mesmo"
+        );
+    }
 }
 
 // ---------------------------------------------------------------- R8: referência por tipo de vista

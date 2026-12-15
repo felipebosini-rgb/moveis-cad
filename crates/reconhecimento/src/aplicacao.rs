@@ -31,6 +31,9 @@ pub const CAMADA_REFERENCIA_TERRENO: &str = "AX-REF-TERRENO";
 /// Cor das marcas "Reconhecido do DWG" (cinza) e "A DEFINIR" (laranja).
 const COR_RECONHECIDO: [u8; 3] = [120, 120, 120];
 const COR_A_DEFINIR: [u8; 3] = [230, 126, 34];
+/// Comprimento, em mm, até o qual uma parede proposta conta como de comprimento zero: o do modelo (R2),
+/// que não aceita parede assim. A proposta assim sai com aviso, sem recusar a aplicação (S9 do PR 139).
+const COMPRIMENTO_ZERO_DA_PAREDE_MM: f64 = 1e-6;
 
 /// Estado de revisão de um item proposto na tela "Conferir planta".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +78,9 @@ pub struct ResumoAplicacao {
     /// Aberturas aceitas que a aplicação recusou (não cabem na parede, passam da altura dela ou
     /// se sobrepõem a outra já aplicada): índices em `Proposta::aberturas`. Continuam como dúvida.
     pub aberturas_recusadas: Vec<usize>,
+    /// Paredes aceitas de comprimento zero, que a aplicação deixou de fora (com aviso): índices em
+    /// `Proposta::paredes`. As aberturas delas vão para `aberturas_recusadas`.
+    pub paredes_descartadas: Vec<usize>,
     /// Pavimentos aceitos que viraram `Nivel` (o Térreo reaproveita o nível de `niveis`).
     pub niveis_criados: Vec<Id<Nivel>>,
     pub escadas_criadas: Vec<Id<Escada>>,
@@ -593,6 +599,7 @@ impl EstadoConferenciaPlanta {
         let mut desenho_referencia = None;
         let mut desenho_terreno = None;
         let mut aberturas_recusadas: Vec<usize> = Vec::new();
+        let mut paredes_descartadas: Vec<usize> = Vec::new();
         let mut niveis_criados: Vec<Id<Nivel>> = Vec::new();
         let mut escadas_criadas: Vec<Id<Escada>> = Vec::new();
         let mut escadas_recusadas: Vec<usize> = Vec::new();
@@ -751,6 +758,14 @@ impl EstadoConferenciaPlanta {
                 if self.estado_paredes.get(idx).copied() != Some(EstadoItem::Aceito) {
                     continue;
                 }
+                // S9: a parede de comprimento zero não entra no modelo (R2). Sai com aviso, e as outras
+                // entram; a aplicação não é recusada por causa dela.
+                if (p.fim.x - p.inicio.x).hypot(p.fim.y - p.inicio.y)
+                    <= COMPRIMENTO_ZERO_DA_PAREDE_MM
+                {
+                    paredes_descartadas.push(idx);
+                    continue;
+                }
                 let mut etiquetas = vec![reconhecido];
                 if veio_do_perfil(&p.origem_dos_valores, "altura") {
                     etiquetas.push(etiqueta_de_nome(
@@ -789,6 +804,10 @@ impl EstadoConferenciaPlanta {
                     continue;
                 }
                 let Some(&id_parede) = mapa_paredes.get(&a.parede) else {
+                    // A abertura de uma parede descartada fica de fora, como a recusada (vira dúvida).
+                    if paredes_descartadas.contains(&a.parede) {
+                        aberturas_recusadas.push(idx);
+                    }
                     continue;
                 };
                 let Some(parede) = self.proposta.paredes.get(a.parede) else {
@@ -1037,6 +1056,7 @@ impl EstadoConferenciaPlanta {
                 duvidas_deixadas_de_fora,
                 campos_a_definir,
                 aberturas_recusadas,
+                paredes_descartadas,
                 niveis_criados,
                 escadas_criadas,
                 escadas_recusadas,

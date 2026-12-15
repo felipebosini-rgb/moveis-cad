@@ -73,8 +73,18 @@ pub(super) struct EstadoFusivelRender {
     pub(super) ultima_leitura: Option<Vec<ContadoresObjetoGpu>>,
 }
 
-/// O que aconteceu entre duas leituras acumuladas: a diferença por objeto. Se algum contador
-/// diminuiu, a conta recomeçou (a GPU zerou), e a leitura atual vale por inteiro.
+/// `tocadas` é um `u32` que só cresce na GPU e, ao passar de `u32::MAX`, volta ao começo. Só conta
+/// como volta quando o anterior está na metade alta da faixa: contagens desse tamanho não recomeçam
+/// sozinhas, e uma conta zerada pela GPU parte de um valor pequeno. Sem isso, a volta parecia um
+/// recomeço e a leitura inteira (já acumulada) entrava como se fosse a janela.
+fn tocadas_deu_a_volta(anterior: u32, atual: u32) -> bool {
+    atual < anterior && anterior > u32::MAX / 2
+}
+
+/// O que aconteceu entre duas leituras acumuladas: a diferença por objeto. Se `invalidas` ou
+/// `brilho_anomalo` diminuíram, ou `tocadas` diminuiu sem dar a volta, a conta recomeçou (a GPU
+/// zerou), e a leitura atual vale por inteiro. Uma volta de `tocadas` entra pela diferença com
+/// `wrapping_sub`.
 fn janela_entre_leituras(
     anterior: Option<&[ContadoresObjetoGpu]>,
     atual: &[ContadoresObjetoGpu],
@@ -82,9 +92,13 @@ fn janela_entre_leituras(
     let Some(anterior) = anterior else {
         return atual.to_vec();
     };
+    let par =
+        |i: usize, c: &ContadoresObjetoGpu| (anterior.get(i).copied().unwrap_or_default(), *c);
     let recomecou = atual.iter().enumerate().any(|(i, c)| {
-        let a = anterior.get(i).copied().unwrap_or_default();
-        c.invalidas < a.invalidas || c.brilho_anomalo < a.brilho_anomalo || c.tocadas < a.tocadas
+        let (a, c) = par(i, c);
+        c.invalidas < a.invalidas
+            || c.brilho_anomalo < a.brilho_anomalo
+            || (c.tocadas < a.tocadas && !tocadas_deu_a_volta(a.tocadas, c.tocadas))
     });
     if recomecou {
         return atual.to_vec();
@@ -93,11 +107,11 @@ fn janela_entre_leituras(
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            let a = anterior.get(i).copied().unwrap_or_default();
+            let (a, c) = par(i, c);
             ContadoresObjetoGpu {
                 invalidas: c.invalidas - a.invalidas,
                 brilho_anomalo: c.brilho_anomalo - a.brilho_anomalo,
-                tocadas: c.tocadas - a.tocadas,
+                tocadas: c.tocadas.wrapping_sub(a.tocadas),
             }
         })
         .collect()
@@ -334,5 +348,71 @@ impl Sessao {
         // referência e não pelo id, já que cada filtragem renumera os ids.
         let cena_exportacao = cena.sem_objetos_ids(&pontos).sem_decoracoes(&excluidos);
         (cena_exportacao, aviso)
+    }
+}
+
+#[cfg(test)]
+mod testes_da_janela {
+    use super::*;
+
+    fn c(invalidas: u32, brilho_anomalo: u32, tocadas: u32) -> ContadoresObjetoGpu {
+        ContadoresObjetoGpu {
+            invalidas,
+            brilho_anomalo,
+            tocadas,
+        }
+    }
+
+    #[test]
+    fn sem_leitura_anterior_a_janela_e_a_leitura_inteira() {
+        let atual = [c(3, 1, 40)];
+        assert_eq!(janela_entre_leituras(None, &atual), atual.to_vec());
+    }
+
+    #[test]
+    fn a_janela_e_a_diferenca_entre_leituras_acumuladas() {
+        let anterior = [c(10, 2, 1000)];
+        let atual = [c(12, 2, 1500)];
+        assert_eq!(
+            janela_entre_leituras(Some(&anterior), &atual),
+            vec![c(2, 0, 500)]
+        );
+    }
+
+    #[test]
+    fn tocadas_que_da_a_volta_nao_e_recomeco() {
+        // `tocadas` passou de u32::MAX e voltou ao começo: a janela é a diferença com wrapping
+        // (501 + 1000 = 1501), e não a leitura inteira. Sem `invalidas` novas, a janela não tem
+        // nada a acusar.
+        let anterior = [c(50, 0, u32::MAX - 500)];
+        let atual = [c(50, 0, 1000)];
+        assert_eq!(
+            janela_entre_leituras(Some(&anterior), &atual),
+            vec![c(0, 0, 1501)]
+        );
+        assert!(!estourou_limiar_fusivel(
+            janela_entre_leituras(Some(&anterior), &atual)[0]
+        ));
+    }
+
+    #[test]
+    fn tocadas_pequena_que_cai_e_recomeco_da_gpu() {
+        // Uma conta que estava baixa e caiu é a GPU zerada: a leitura atual vale inteira.
+        let anterior = [c(5, 0, 900)];
+        let atual = [c(1, 0, 10)];
+        assert_eq!(
+            janela_entre_leituras(Some(&anterior), &atual),
+            atual.to_vec()
+        );
+    }
+
+    #[test]
+    fn invalidas_que_caem_sao_recomeco_mesmo_com_tocadas_dando_a_volta() {
+        let anterior = [c(50, 0, u32::MAX - 500)];
+        let atual = [c(1, 0, 1000)];
+        assert_eq!(
+            janela_entre_leituras(Some(&anterior), &atual),
+            atual.to_vec()
+        );
     }
 }

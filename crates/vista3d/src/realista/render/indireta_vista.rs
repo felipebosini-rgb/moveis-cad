@@ -1442,6 +1442,9 @@ impl RenderRealista {
             if let Some(acc) = r.acc.as_mut() {
                 acc.zerar(&self.device, &self.queue);
             }
+            // R10: as leituras já prontas e ainda na fila são da conta de antes (outra cena ou outra
+            // chave): não podem virar a base da janela do fusível.
+            r.leituras_fusivel.clear();
             r.chave = Some(chave);
             r.lotes_recentes = HistoricoDeLotes::default();
             r.estado_do_lote = EstadoDoLote::default();

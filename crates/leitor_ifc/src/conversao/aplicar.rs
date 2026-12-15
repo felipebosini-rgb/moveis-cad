@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use modelo::{
     Abertura, Ambiente, Comodo, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha, Parede,
-    Pilar, Piso, Recurso, Tx, Viga,
+    Pilar, Piso, Recurso, TipoMaterial, Tx, Viga,
 };
 
 use super::reimportacao::{
@@ -234,11 +234,16 @@ impl Conversao {
                 mapas.materiais.insert(*id, *id);
                 continue;
             }
+            // Casa só com material do mesmo tipo (`Outro`, o do piso e do forro): um material de chapa ou
+            // fita do projeto com o mesmo nome não é o do arquivo.
             let existente = tx
                 .projeto()
                 .materiais()
                 .iter()
-                .find(|(_, outro)| outro.nome.eq_ignore_ascii_case(&mat.nome))
+                .find(|(_, outro)| {
+                    matches!(outro.tipo, TipoMaterial::Outro)
+                        && outro.nome.eq_ignore_ascii_case(&mat.nome)
+                })
                 .map(|(m_id, _)| m_id);
             let destino = match existente {
                 Some(m_id) => m_id,

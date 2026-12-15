@@ -14,8 +14,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Laje, Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso,
-    Projeto, Viga,
+    Abertura, Ambiente, Comodo, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha, Parede,
+    Pilar, Piso, Projeto, Viga,
 };
 use sha2::{Digest, Sha256};
 
@@ -441,6 +441,20 @@ impl Conversao {
         let vigas: HashSet<Id<Viga>> = c.vigas.iter().map(|(id, _)| *id).collect();
         c.lajes.retain(|(_, l)| niveis.contains(&l.nivel));
         let lajes: HashSet<Id<Laje>> = c.lajes.iter().map(|(id, _)| *id).collect();
+        // Material que nenhum objeto que sobrou usa não entra: sem isso, a reimportação parcial
+        // traria materiais órfãos dos níveis deixados de fora.
+        let mut usados: HashSet<Id<Material>> = HashSet::new();
+        usados.extend(c.pisos.iter().filter_map(|(_, p)| p.material));
+        usados.extend(c.forros.iter().filter_map(|(_, f)| f.material));
+        usados.extend(c.pilares.iter().filter_map(|(_, p)| p.material));
+        usados.extend(c.vigas.iter().filter_map(|(_, v)| v.material));
+        usados.extend(c.lajes.iter().filter_map(|(_, l)| l.material));
+        usados.extend(c.paredes.iter().flat_map(|(_, p)| {
+            [p.material_face_esquerda, p.material_face_direita]
+                .into_iter()
+                .flatten()
+        }));
+        c.materiais.retain(|(id, _)| usados.contains(id));
         c.referencias.retain(|r| ambientes.contains(&r.ambiente));
         c.paredes_sem_fase.retain(|id| paredes.contains(id));
         c.aberturas_sem_fase.retain(|id| aberturas.contains(id));

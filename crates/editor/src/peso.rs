@@ -222,7 +222,7 @@ fn calcular_peso_do_projeto(sessao: &Sessao) -> PesoDoProjeto {
                 em_quarentena = true;
             }
             if cena_representativa.is_none() {
-                cena_representativa = importadas.get(&ChaveCena::do_objeto(obj));
+                cena_representativa = importadas.get(&ChaveCena::do_objeto(obj)).map(Arc::as_ref);
             }
         }
 
@@ -892,6 +892,7 @@ impl Sessao {
                     "o modelo deste bloco não está carregado na sessão".to_owned(),
                 )
             })?
+            .as_ref()
             .clone();
         Ok(PedidoDeReducaoTexturas {
             recurso_antigo,

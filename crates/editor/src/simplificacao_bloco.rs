@@ -720,6 +720,7 @@ impl Sessao {
         let cena = self
             .cenas_importadas()
             .get(&ChaveCena::do_objeto(primeiro))?
+            .as_ref()
             .clone();
         Some((cena, primeiro.mm_por_unidade, primeiro.nome.clone()))
     }
@@ -734,6 +735,7 @@ impl Sessao {
         let cena = self
             .cenas_importadas()
             .get(&ChaveCena::do_objeto(obj))?
+            .as_ref()
             .clone();
         Some((cena, obj.mm_por_unidade, obj.nome.clone()))
     }
@@ -757,6 +759,7 @@ impl Sessao {
                     "o modelo deste bloco não está carregado na sessão".to_owned(),
                 )
             })?
+            .as_ref()
             .clone();
         Ok(TarefaDeSimplificacao::iniciar(
             cena,

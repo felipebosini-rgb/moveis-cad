@@ -107,7 +107,7 @@ impl ChaveCena {
 }
 
 /// Cenas importadas por recurso e unidade (o que o projeto não guarda).
-pub type CenasImportadas = BTreeMap<ChaveCena, CenaImportada>;
+pub type CenasImportadas = BTreeMap<ChaveCena, Arc<CenaImportada>>;
 
 /// De que objeto do projeto vem um objeto da cena.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -3815,11 +3815,14 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             .0;
         let mut cenas = CenasImportadas::new();
         // Só existe a cena de outra unidade: o objeto não a usa.
-        cenas.insert(ChaveCena::nova(recurso, None), cena_de_dois_corpos(10.0));
+        cenas.insert(
+            ChaveCena::nova(recurso, None),
+            Arc::new(cena_de_dois_corpos(10.0)),
+        );
         assert!(CenaVista::montar(&projeto, &cenas).objetos.is_empty());
         cenas.insert(
             ChaveCena::nova(recurso, Some(25.4)),
-            cena_de_dois_corpos(25.4),
+            Arc::new(cena_de_dois_corpos(25.4)),
         );
         let cena = CenaVista::montar(&projeto, &cenas);
         assert_eq!(cena.objetos.len(), 1);
@@ -3884,7 +3887,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let mut cenas = CenasImportadas::new();
         cenas.insert(
             ChaveCena::nova(recurso, Some(10.0)),
-            cena_de_dois_corpos(10.0),
+            Arc::new(cena_de_dois_corpos(10.0)),
         );
         CenaVista::montar(&projeto, &cenas).objetos[0]
             .malha
@@ -4336,7 +4339,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         let mut cenas = CenasImportadas::new();
         cenas.insert(
             ChaveCena::nova(recurso, Some(10.0)),
-            cena_de_dois_corpos(10.0),
+            Arc::new(cena_de_dois_corpos(10.0)),
         );
         let cena = CenaVista::montar(&projeto, &cenas);
         let rotulos: Vec<(&str, String)> = cena
@@ -6000,7 +6003,7 @@ mod testes_texturas_de_decoracao {
 
     fn cenas_com(recurso: Id<Recurso>, importada: CenaImportada) -> CenasImportadas {
         let mut cenas = CenasImportadas::new();
-        cenas.insert(ChaveCena::nova(recurso, None), importada);
+        cenas.insert(ChaveCena::nova(recurso, None), Arc::new(importada));
         cenas
     }
 

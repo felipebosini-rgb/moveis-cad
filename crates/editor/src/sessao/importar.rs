@@ -329,7 +329,7 @@ const _: fn() = || {
 /// estão mais no projeto (por exemplo, após desfazer).
 pub fn buscar_recurso_por_impressao_de_geometria(
     projeto: &Projeto,
-    importadas: &BTreeMap<ChaveCena, importador::Cena>,
+    importadas: &BTreeMap<ChaveCena, Arc<importador::Cena>>,
     impressao: &str,
 ) -> Option<(Id<Recurso>, Option<f64>)> {
     buscar_com_cache(
@@ -349,7 +349,7 @@ pub(crate) type ImpressoesDeGeometria = RefCell<BTreeMap<(String, u64), String>>
 /// A busca de [`buscar_recurso_por_impressao_de_geometria`] usando (e enchendo) o `cache`.
 fn buscar_com_cache(
     projeto: &Projeto,
-    importadas: &BTreeMap<ChaveCena, importador::Cena>,
+    importadas: &BTreeMap<ChaveCena, Arc<importador::Cena>>,
     cache: &ImpressoesDeGeometria,
     impressao: &str,
 ) -> Option<(Id<Recurso>, Option<f64>)> {
@@ -380,7 +380,7 @@ fn buscar_com_cache(
 /// Pronta para reutilização na importação e na Faxina do projeto (Q8b).
 pub fn deduplicar_recurso_por_geometria(
     projeto: &Projeto,
-    importadas: &BTreeMap<ChaveCena, importador::Cena>,
+    importadas: &BTreeMap<ChaveCena, Arc<importador::Cena>>,
     cena: &importador::Cena,
 ) -> Option<(Id<Recurso>, Option<f64>)> {
     let impressao = inspecao::impressao_de_geometria(cena);
@@ -522,8 +522,8 @@ impl Sessao {
                             .unwrap_or(cena_limpa.mm_por_unidade),
                         externos: BTreeMap::new(),
                         saida: SaidaDoExame {
-                            cena_limpa: cena_limpa.clone(),
-                            cena_corrigida: cena_limpa.clone(),
+                            cena_limpa: cena_limpa.as_ref().clone(),
+                            cena_corrigida: cena_limpa.as_ref().clone(),
                             bytes_limpos: arq_limpo.principal.to_vec(),
                             laudo: Some(laudo.clone()),
                             correcoes: Vec::new(),
@@ -1187,7 +1187,7 @@ impl Sessao {
                 // está na sessão (talvez a que o refazer vai reinserir) fica como está.
                 self.importadas
                     .entry(ChaveCena::nova(recurso, mm_por_unidade))
-                    .or_insert_with(|| cena.clone());
+                    .or_insert_with(|| Arc::new(cena.clone()));
                 self.arquivos
                     .entry(hash_limpo.clone())
                     .or_insert_with(|| arquivos_limpos.clone());

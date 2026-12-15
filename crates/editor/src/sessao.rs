@@ -654,7 +654,7 @@ type CaixasP99EmCache = ((u64, u64), BTreeMap<Id<modelo::ObjetoMalha>, [f64; 6]>
 pub struct Sessao {
     projeto: Projeto,
     historico: Historico,
-    importadas: BTreeMap<ChaveCena, importador::Cena>,
+    importadas: BTreeMap<ChaveCena, Arc<importador::Cena>>,
     /// A impressão de geometria de cada malha limpa já medida (ver `importar::buscar_com_cache`).
     impressoes_de_geometria: importar::ImpressoesDeGeometria,
     /// Chave de cada imagem das decorações importadas e das fotos e mapas do catálogo, entre montagens da cena (o FNV não se refaz).
@@ -1128,7 +1128,8 @@ impl Sessao {
             match lido {
                 Ok((cenas, arquivos)) => {
                     for (unidade, cena) in cenas {
-                        s.importadas.insert(ChaveCena::nova(id, unidade), cena);
+                        s.importadas
+                            .insert(ChaveCena::nova(id, unidade), Arc::new(cena));
                     }
                     s.mudou_o_que_a_planta_le();
                     s.arquivos.insert(recurso.hash.clone(), arquivos);
@@ -1368,7 +1369,7 @@ impl Sessao {
         &self.mensagem
     }
     /// As cenas importadas por recurso e unidade (o projeto só guarda o recurso).
-    pub fn cenas_importadas(&self) -> &BTreeMap<ChaveCena, importador::Cena> {
+    pub fn cenas_importadas(&self) -> &BTreeMap<ChaveCena, Arc<importador::Cena>> {
         &self.importadas
     }
 

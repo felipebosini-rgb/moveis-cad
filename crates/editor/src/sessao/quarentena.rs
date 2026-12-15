@@ -320,7 +320,8 @@ struct ItemDeExame {
     nome: String,
     hash_recurso: String,
     mm_por_unidade: f64,
-    cena: Cena,
+    /// Compartilhada com a sessão (`Arc`): montar os itens não copia a cena.
+    cena: Arc<Cena>,
     laudo_anterior: Option<Laudo>,
 }
 
@@ -484,7 +485,7 @@ impl Sessao {
     /// Registra uma cena importada na sessão para a chave dada (por exemplo, antes de chamar
     /// [`Sessao::trocar_recurso`] com um recurso limpo novo).
     pub fn registrar_cena_importada(&mut self, chave: ChaveCena, cena: Cena) {
-        self.importadas.insert(chave, cena);
+        self.importadas.insert(chave, Arc::new(cena));
         self.mudou_o_que_a_planta_le();
         self.invalidar_cena();
     }
@@ -547,7 +548,7 @@ impl Sessao {
                 nome: objeto.nome.clone(),
                 hash_recurso: recurso.hash.clone(),
                 mm_por_unidade,
-                cena: cena.clone(),
+                cena: Arc::clone(cena),
                 laudo_anterior,
             });
         }
@@ -798,7 +799,8 @@ impl Sessao {
         };
         let nova_cena = self
             .importadas
-            .get(&ChaveCena::nova(novo_recurso, unidade_nova));
+            .get(&ChaveCena::nova(novo_recurso, unidade_nova))
+            .map(Arc::as_ref);
 
         let (novas_ocultas, novas_imp_ocultas) = filtrar_partes_por_cena(
             nova_cena,
@@ -1063,7 +1065,7 @@ impl Sessao {
         let cena = self
             .importadas
             .get(&ChaveCena::do_objeto(&atual))
-            .cloned()
+            .map(|c| c.as_ref().clone())
             .ok_or_else(|| {
                 ErroQuarentena::Invalido(
                     "a geometria deste bloco não está carregada na sessão".into(),
@@ -1156,7 +1158,7 @@ impl Sessao {
             .map_err(ErroQuarentena::Projeto)?;
 
         self.importadas
-            .insert(ChaveCena::nova(novo_recurso_id, None), cena_limpa);
+            .insert(ChaveCena::nova(novo_recurso_id, None), Arc::new(cena_limpa));
         let hash_rec = self
             .projeto
             .obter(novo_recurso_id)
@@ -1225,7 +1227,9 @@ impl Sessao {
 
         // B14 da cena importada carregada (importador novo) ou do laudo; ver `fonte_do_b14`.
         let (dados, antigo) = fonte_do_b14(
-            self.importadas.get(&ChaveCena::do_objeto(&atual)),
+            self.importadas
+                .get(&ChaveCena::do_objeto(&atual))
+                .map(Arc::as_ref),
             achado_b14.dados_extras.as_ref(),
         );
         let posicao_local = dados
@@ -1236,7 +1240,7 @@ impl Sessao {
                 // Fallback para emissão no material (sem ponto de luz explícito): centro da caixa.
                 self.importadas
                     .get(&ChaveCena::do_objeto(&atual))
-                    .map(caixa_da_decoracao)
+                    .map(|c| caixa_da_decoracao(c))
                     .filter(|c| !c.e_vazia())
                     .map(|c| {
                         [
@@ -1458,4 +1462,37 @@ fn extrair_potencia_lm(dados: &serde_json::Value) -> Option<f64> {
         _ => return None,
     };
     (lm.is_finite() && lm > 0.0).then_some(lm)
+}
+
+#[cfg(test)]
+mod testes {
+    use std::sync::Arc;
+
+    use importador::recursos::SemRecursos;
+
+    use super::*;
+
+    const CUBO_OBJ: &str = "o cubo\n\
+v 0 0 0\nv 100 0 0\nv 100 100 0\nv 0 100 0\nv 0 0 100\nv 100 0 100\nv 100 100 100\nv 0 100 100\n\
+f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 4 7 3\nf 4 8 7\nf 1 5 8\nf 1 8 4\nf 2 3 7\nf 2 7 6\n";
+
+    /// O exame recebe a cena que a sessão já guarda (um `Arc` compartilhado), e não uma cópia
+    /// dela: montar os itens na thread da tela não custa a memória da cena.
+    #[test]
+    fn o_exame_compartilha_a_cena_da_sessao_e_nao_a_copia() {
+        let mut s = Sessao::nova();
+        s.importar_decoracao(CUBO_OBJ.as_bytes(), "cubo.obj", &SemRecursos)
+            .expect("importar");
+        // Uma versão de regras acima da do laudo: o objeto entra no exame.
+        let itens = s.montar_itens_de_exame(inspecao::VERSAO_REGRAS_PADRAO + 1);
+        assert_eq!(itens.len(), 1);
+        let guardada = s
+            .cenas_importadas()
+            .values()
+            .next()
+            .expect("a cena está na sessão");
+        assert!(Arc::ptr_eq(&itens[0].cena, guardada));
+        // Uma referência no mapa e uma no item: nenhuma cópia.
+        assert_eq!(Arc::strong_count(guardada), 2);
+    }
 }

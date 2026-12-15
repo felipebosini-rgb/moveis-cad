@@ -11,6 +11,7 @@ use modelo::{
 use super::construtor::{Construtor, Padrao, camadas};
 use super::geo::{P, TOL, dist};
 use super::ids::TipoDeVista;
+use super::obra::ESPESSURA_TELHADO_MM;
 use super::planta::nivel_de_planta_da_parede;
 use super::{ParametrosVista, Vista};
 
@@ -234,7 +235,8 @@ pub fn gerar_fachada(
         // S1: contorno não convexo com 2 ou mais águas sai como laje plana na base (sem cumeeira).
         let plana = cob.contorno_nao_convexo_com_varias_aguas();
         let max_subida = if plana { 0.0 } else { cob.altura_cumeeira() };
-        let z_cumeeira = z_base + max_subida.max(120.0);
+        // S6: a fachada soma a espessura do telhado, como o corte: a cumeeira sai na mesma cota nos dois.
+        let z_cumeeira = z_base + max_subida + ESPESSURA_TELHADO_MM;
 
         atualizar_limites(cmin_b, z_base);
         atualizar_limites(cmax_b, z_cumeeira);
@@ -246,7 +248,7 @@ pub fn gerar_fachada(
             pts.extend(
                 super::obra::silhueta_da_cobertura(cob, u)
                     .into_iter()
-                    .map(|(h, z)| (h, z_base + z)),
+                    .map(|(h, z)| (h, z_base + z + ESPESSURA_TELHADO_MM)),
             );
             pts.push((cmax_b, z_base));
             pts

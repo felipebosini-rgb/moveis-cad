@@ -458,7 +458,7 @@ fn a8_quadros_nao_caem_por_cima_das_janelas() {
 }
 
 /// A4: corte e fachada de uma cobertura de 4 águas (10 x 6 m, 30%) sobem à mesma cumeeira do
-/// modelo: 900 mm acima da base do telhado. O corte soma a espessura do telhado (120 mm).
+/// modelo: 900 mm acima da base do telhado. Corte e fachada somam a espessura do telhado (120 mm).
 #[test]
 fn a4_corte_e_fachada_usam_a_cumeeira_do_modelo() {
     use cad2d::vistas::{Escopo, Olhar, ParametrosVista, camadas, gerar_corte, gerar_fachada};
@@ -542,9 +542,10 @@ fn a4_corte_e_fachada_usam_a_cumeeira_do_modelo() {
         (topo_corte - (3000.0 + 900.0 + 120.0)).abs() < 1.0,
         "corte: topo do telhado em {topo_corte} mm (esperado 4020)"
     );
+    // S6: a fachada soma a espessura do telhado, como o corte: a mesma cumeeira nos dois.
     assert!(
-        (topo_fachada - (3000.0 + 900.0)).abs() < 1.0,
-        "fachada: topo do telhado em {topo_fachada} mm (esperado 3900)"
+        (topo_fachada - (3000.0 + 900.0 + 120.0)).abs() < 1.0,
+        "fachada: topo do telhado em {topo_fachada} mm (esperado 4020)"
     );
 }
 

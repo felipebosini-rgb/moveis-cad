@@ -8,7 +8,7 @@ use super::geo::{P, Poligono, TOL};
 
 /// Altura padrão do plano de corte em planta para interromper a escada (mm).
 const ALTURA_CORTE_ESCADA_MM: f64 = 1500.0;
-const ESPESSURA_TELHADO_MM: f64 = 120.0;
+pub(crate) const ESPESSURA_TELHADO_MM: f64 = 120.0;
 
 fn trechos(caminho: &CaminhoDaEscada) -> Vec<(PontoPlanta, PontoPlanta)> {
     match *caminho {

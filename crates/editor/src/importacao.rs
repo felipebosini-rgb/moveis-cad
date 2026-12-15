@@ -953,7 +953,8 @@ impl Importacao {
                 Ok(())
             }
             inspecao::Codigo::B12 => {
-                // Q8c ("Ver versão mais leve") ainda não existe; botão fica desabilitado na UI.
+                // "Ver versão mais leve" não muda a geração: a tela abre a prévia de simplificação
+                // (sem gravar nada) e a decisão segue pendente até "Manter assim".
                 Ok(())
             }
             _ => {

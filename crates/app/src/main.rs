@@ -1417,13 +1417,34 @@ fn ligar_importacao(app: &Janela, estado: &Compartilhado) {
         });
     });
     ligar_imp!(on_responder_decisao, |app, e, indice, aplicar| {
-        let mut erro = String::new();
-        if let Some(t) = e.importacao.as_mut()
-            && let Err(falha) = t.responder_decisao(indice.max(0) as usize, aplicar)
-        {
-            erro = falha.to_string();
+        let indice = indice.max(0) as usize;
+        let codigo = e
+            .importacao
+            .as_ref()
+            .and_then(|t| t.importacao().decisoes().get(indice).map(|d| d.codigo));
+        // B12 "Ver versão mais leve" abre a prévia de simplificação sobre a cena da importação; a
+        // decisão segue pendente até "Manter assim".
+        let previa_leve =
+            codigo.is_some_and(|c| importacao_ui::decisao_abre_previa_leve(c, aplicar));
+        if previa_leve {
+            if let Some(t) = e.importacao.as_ref() {
+                let imp = t.importacao();
+                let (cena, nome, mm) = (
+                    imp.cena().clone(),
+                    imp.nome().to_owned(),
+                    imp.mm_por_unidade(),
+                );
+                simplificacao_ui::abrir_para_importacao(&app, e, cena, Some(mm), nome);
+            }
+        } else {
+            let mut erro = String::new();
+            if let Some(t) = e.importacao.as_mut()
+                && let Err(falha) = t.responder_decisao(indice, aplicar)
+            {
+                erro = falha.to_string();
+            }
+            espelhar_importacao(&app, e, &erro);
         }
-        espelhar_importacao(&app, e, &erro);
         app.window().request_redraw();
     });
     ligar_imp!(on_fechar_b18, |app, e| {

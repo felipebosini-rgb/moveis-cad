@@ -738,8 +738,8 @@ impl TelaDeImportacao {
                             inspecao::Codigo::B12 => (
                                 "Ver versão mais leve".to_string(),
                                 "Manter assim".to_string(),
-                                true,
-                                "em breve".to_string(),
+                                false,
+                                String::new(),
                             ),
                             _ => (
                                 "Aplicar".to_string(),
@@ -1003,10 +1003,24 @@ pub fn abrir_para_troca(
     });
 }
 
+/// Só o B12 com "Ver versão mais leve" abre a prévia de simplificação sobre a cena da importação;
+/// os outros botões de decisão seguem para a importação como antes.
+pub fn decisao_abre_previa_leve(codigo: inspecao::Codigo, aplicar: bool) -> bool {
+    aplicar && codigo == inspecao::Codigo::B12
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
     use editor::Sessao;
+
+    #[test]
+    fn so_b12_com_ver_versao_mais_leve_abre_a_previa() {
+        assert!(decisao_abre_previa_leve(inspecao::Codigo::B12, true));
+        assert!(!decisao_abre_previa_leve(inspecao::Codigo::B12, false));
+        assert!(!decisao_abre_previa_leve(inspecao::Codigo::B06, true));
+        assert!(!decisao_abre_previa_leve(inspecao::Codigo::B17, true));
+    }
     use importador::recursos::RecursosEmMemoria;
 
     const MTL: &str = "newmtl Madeira\nKd 0.5 0.25 0.125\nmap_Kd madeira.jpg\n";

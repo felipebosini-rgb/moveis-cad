@@ -178,7 +178,29 @@ pub fn abrir_para_recurso(app: &Janela, e: &mut Estado, recurso: Id<Recurso>) {
         crate::peso_projeto_ui::espelhar(app, e);
         return;
     };
+    abrir_previa(app, e, cena, mm_por_unidade, nome, Some(recurso));
+}
 
+/// Abre a prévia sobre a cena que está sendo importada (B12 "Ver versão mais leve"). Ainda não há
+/// recurso no projeto: a prévia só mostra; "Aplicar" avisa que é preciso confirmar a importação.
+pub fn abrir_para_importacao(
+    app: &Janela,
+    e: &mut Estado,
+    cena: Cena,
+    mm_por_unidade: Option<f64>,
+    nome: String,
+) {
+    abrir_previa(app, e, cena, mm_por_unidade, nome, None);
+}
+
+fn abrir_previa(
+    app: &Janela,
+    e: &mut Estado,
+    cena: Cena,
+    mm_por_unidade: Option<f64>,
+    nome: String,
+    recurso: Option<Id<Recurso>>,
+) {
     let cena_vista_orig = Arc::new(montar_cena_vista_de_previa(&cena, mm_por_unidade));
     let tris_orig: u64 = cena_vista_orig
         .objetos
@@ -189,7 +211,7 @@ pub fn abrir_para_recurso(app: &Janela, e: &mut Estado, recurso: Id<Recurso>) {
     let s = &mut e.simplificacao;
     s.cancelar_tarefa();
     s.aberta = true;
-    s.recurso = Some(recurso);
+    s.recurso = recurso;
     s.nome_bloco = nome;
     s.cena_importada = Some(cena);
     s.mm_por_unidade = mm_por_unidade;
@@ -285,9 +307,13 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_aplicar(move || {
             ctx.com_estado_e_janela(|app, e| {
-                let (Some(recurso), Some(previa)) =
-                    (e.simplificacao.recurso, e.simplificacao.previa.clone())
-                else {
+                let Some(previa) = e.simplificacao.previa.clone() else {
+                    return;
+                };
+                let Some(recurso) = e.simplificacao.recurso else {
+                    e.simplificacao.aviso_erro =
+                        "Esta versão é da importação: confirme a importação para aplicar.".to_owned();
+                    espelhar(app, e);
                     return;
                 };
                 match e

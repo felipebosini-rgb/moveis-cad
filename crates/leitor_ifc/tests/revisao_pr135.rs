@@ -824,3 +824,37 @@ fn porta_com_operacao_nao_definida_consulta_o_tipo() {
         );
     }
 }
+
+/// S7 (revisão 2 do PR 135): a porta de correr do projeto virou porta de giro no arquivo novo (com
+/// dobradiça). Na reimportação, a folha é de giro, uma: o detalhe `Correr` do projeto não pode ficar,
+/// porque a planta desenha a porta de correr e o sentido novo não aparece.
+#[test]
+fn porta_de_correr_que_virou_de_giro_atualiza_o_detalhe() {
+    let antes = converter(ifc_parede_com_porta("SLIDING_TO_LEFT"), true);
+    let id_abertura = antes.aberturas[0].0;
+    let mut projeto = Projeto::novo("obra");
+    projeto
+        .transacao("importar", |tx| {
+            antes.aplicar(tx, &mut registrar_em_memoria).map_err(erro)
+        })
+        .unwrap();
+    let depois = converter(ifc_parede_com_porta("SINGLE_SWING_LEFT"), true);
+    projeto
+        .transacao("reimportar", |tx| {
+            depois
+                .aplicar_reimportacao(tx, &mut registrar_em_memoria)
+                .map_err(erro)
+        })
+        .unwrap();
+    let a = projeto
+        .obter(id_abertura)
+        .expect("a porta continua no projeto");
+    assert!(a.sentido.is_some(), "a dobradiça nova não entrou");
+    assert!(
+        a.detalhe
+            .as_ref()
+            .is_none_or(|d| (d.folha, d.folhas) == (TipoDeFolha::Giro, 1)),
+        "a porta de giro do arquivo ficou com o detalhe de correr do projeto: {:?}",
+        a.detalhe
+    );
+}

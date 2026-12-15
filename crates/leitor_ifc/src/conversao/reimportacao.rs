@@ -15,7 +15,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use modelo::{
     Abertura, Ambiente, Cobertura, Comodo, DetalheDaEsquadria, Escada, Forro, Id, Laje, Material,
-    Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso, Projeto, Uuid, Viga, VistaProjeto,
+    Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso, Projeto, TipoDeFolha, Uuid, Viga,
+    VistaProjeto,
 };
 use sha2::{Digest, Sha256};
 
@@ -230,6 +231,13 @@ pub(crate) fn preservar_abertura(novo: &mut Abertura, atual: &Abertura) {
             ..do_arquivo
         }),
         (Some(do_arquivo), None) => Some(do_arquivo),
+        // S7: o arquivo não traz detalhe, mas tem dobradiça (porta de giro simples): a folha é de giro,
+        // uma, e o que é da pessoa fica. Sem dobradiça no arquivo, o detalhe do projeto fica como está.
+        (None, Some(do_projeto)) if novo.sentido.is_some() => Some(DetalheDaEsquadria {
+            folha: TipoDeFolha::Giro,
+            folhas: 1,
+            ..do_projeto.clone()
+        }),
         (None, do_projeto) => do_projeto.clone(),
     };
 }

@@ -267,8 +267,12 @@ fn avisar_comodos_e_moveis(projeto: &Projeto, plano: &mut Plano) {
     }
 }
 
+/// Comprimento, em mm, até o qual uma parede conta como de comprimento zero (o do modelo, R2).
+const COMPRIMENTO_ZERO_MM: f64 = 1e-6;
+
 /// Recusa se uma parede do plano (a movida ou uma ligada) ficaria mais curta que o mínimo da parede
-/// (o do PAR) e encurtou. Uma parede de comprimento zero não existe no modelo (R2).
+/// (o do PAR) e encurtou. Uma parede de comprimento zero não existe no modelo (R2): se o plano a leva
+/// junto (um arquivo antigo, S8), recusa com a mensagem de apagá-la antes, sem o identificador.
 fn conferir_comprimentos(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
     let (minimo, _) = limites::COMPRIMENTO_DA_PAREDE;
     for (id, (ini, fim)) in &plano.paredes {
@@ -282,6 +286,9 @@ fn conferir_comprimentos(projeto: &Projeto, plano: &Plano) -> Result<(), String>
                 cad2d::comandos::numero_em_texto(nova),
                 cad2d::comandos::numero_em_texto(minimo)
             ));
+        }
+        if nova <= COMPRIMENTO_ZERO_MM {
+            return Err("há uma parede de comprimento zero ligada; apague-a primeiro".to_owned());
         }
     }
     Ok(())

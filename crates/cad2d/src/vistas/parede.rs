@@ -67,6 +67,12 @@ impl ParedeGeo {
     }
 }
 
+/// A parede de comprimento zero (as pontas no mesmo ponto, com medidas finitas): sem corpo, mas a planta
+/// marca a ponta dela para ela ser selecionada e apagada (S8 do PR 139).
+pub(crate) fn e_de_comprimento_zero(p: &Parede) -> bool {
+    defeito(p) == Some("tem comprimento zero")
+}
+
 /// Por que uma parede não tem corpo (ou não serve).
 fn defeito(p: &Parede) -> Option<&'static str> {
     let numeros = [
@@ -108,7 +114,7 @@ fn nivel_da_parede(projeto: &Projeto, p: &Parede) -> Option<Option<Id<Nivel>>> {
 
 /// A parede entra na planta ou no corte do nível pedido (S3). Com nível, vale o nível de planta
 /// (sem nível próprio nem de ambiente, o nível mais baixo). Sem nível pedido, só as paredes sem nível.
-fn parede_do_nivel(projeto: &Projeto, p: &Parede, nivel: Option<Id<Nivel>>) -> bool {
+pub(crate) fn parede_do_nivel(projeto: &Projeto, p: &Parede, nivel: Option<Id<Nivel>>) -> bool {
     match nivel {
         Some(_) => nivel_de_planta_da_parede(projeto, p) == nivel,
         None => nivel_da_parede(projeto, p) == Some(None),

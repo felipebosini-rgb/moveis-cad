@@ -1171,6 +1171,109 @@ fn r8_planta_mostra_so_a_referencia_do_nivel_da_vista() {
     assert_eq!(quantas_na_referencia(&mut s), Some(1));
 }
 
+/// Reabre a sessão como um arquivo antigo: a parede que começa em `inicio` tem a ponta final no mesmo
+/// ponto (comprimento zero). A edição do usuário não deixa isso (R2 do PR 139).
+fn reabrir_com_parede_de_comprimento_zero(
+    s: &Sessao,
+    nivel: Id<Nivel>,
+    inicio: (f64, f64),
+) -> Sessao {
+    let mut v = serde_json::to_value(s.projeto()).unwrap();
+    fn zerar(v: &mut serde_json::Value, inicio: (f64, f64)) -> bool {
+        match v {
+            serde_json::Value::Object(m) => {
+                let comeca_ali = m.get("inicio").is_some_and(|i| {
+                    i.get("x").and_then(|x| x.as_f64()) == Some(inicio.0)
+                        && i.get("y").and_then(|y| y.as_f64()) == Some(inicio.1)
+                });
+                if m.contains_key("lado_referencia") && m.contains_key("espessura") && comeca_ali {
+                    let ponta = m["inicio"].clone();
+                    m.insert("fim".into(), ponta);
+                    return true;
+                }
+                m.values_mut().any(|x| zerar(x, inicio))
+            }
+            serde_json::Value::Array(a) => a.iter_mut().any(|x| zerar(x, inicio)),
+            _ => false,
+        }
+    }
+    assert!(zerar(&mut v, inicio), "a parede está no arquivo");
+    let projeto: Projeto = serde_json::from_value(v).expect("o arquivo antigo abre");
+    let mut nova = Sessao::com_projeto(projeto);
+    nova.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel)))));
+    nova
+}
+
+/// S8: a parede de comprimento zero de um arquivo antigo não tem corpo, mas a planta marca a ponta dela,
+/// e o clique nessa marca a seleciona; o Delete a apaga. Antes ela ficava invisível e não se apagava.
+#[test]
+fn s8_parede_de_comprimento_zero_se_seleciona_e_se_apaga_na_planta() {
+    let mut zero = None;
+    let sala = sala_com(|tx, amb, _, _| {
+        zero = Some(tx.inserir(parede(amb, pt(1000.0, 1500.0), pt(1100.0, 1500.0))));
+    });
+    let zero = zero.expect("parede");
+    let mut s = reabrir_com_parede_de_comprimento_zero(&sala.s, sala.nivel, (1000.0, 1500.0));
+    assert!(
+        s.projeto()
+            .paredes()
+            .obter(zero)
+            .is_some_and(|w| w.fim == w.inicio),
+        "a parede ficou com comprimento zero"
+    );
+    clicar(&mut s, 1000.0, 1500.0);
+    assert!(
+        s.selecao().contem(Item::Parede(zero)),
+        "a parede de comprimento zero devia ser selecionável na planta: {:?}",
+        ultimas(&s)
+    );
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Delete));
+    assert!(
+        !s.projeto().paredes().contem(zero),
+        "o Delete apaga a parede de comprimento zero: {:?}",
+        ultimas(&s)
+    );
+}
+
+/// S8: mover a parede de baixo com a parede de comprimento zero ligada (no canto (6000, 3000)) é recusado
+/// com uma mensagem clara, sem o identificador (uuid) da parede; nada muda.
+#[test]
+fn s8_mover_a_vizinha_com_parede_de_comprimento_zero_ligada_da_mensagem_clara() {
+    let mut zero = None;
+    let sala = sala_com(|tx, amb, _, _| {
+        zero = Some(tx.inserir(parede(amb, pt(6000.0, 3000.0), pt(6100.0, 3000.0))));
+    });
+    let _ = zero;
+    let mut s = reabrir_com_parede_de_comprimento_zero(&sala.s, sala.nivel, (6000.0, 3000.0));
+    let antes = (
+        s.projeto().paredes().iter().count(),
+        cantos(&s, sala.direita),
+    );
+    clicar(&mut s, 6050.0, 1500.0);
+    assert!(s.selecao().contem(Item::Parede(sala.direita)));
+    mover(&mut s, "0,0", "@500,0");
+    let linha = ultimas(&s);
+    assert!(
+        linha
+            .iter()
+            .any(|l| l.contains("há uma parede de comprimento zero ligada; apague-a primeiro")),
+        "{linha:?}"
+    );
+    assert!(
+        linha.iter().all(|l| !l
+            .split_whitespace()
+            .any(|w| w.len() == 36 && w.matches('-').count() == 4)),
+        "sem o identificador (uuid) na mensagem: {linha:?}"
+    );
+    assert_eq!(
+        (
+            s.projeto().paredes().iter().count(),
+            cantos(&s, sala.direita)
+        ),
+        antes
+    );
+}
+
 // ---------------------------------------------------------------- R9: apagar só o que a tela mostra
 
 /// R9: o Delete e o E na planta só apagam o objeto do modelo que a planta gerada mostra agora. Com o

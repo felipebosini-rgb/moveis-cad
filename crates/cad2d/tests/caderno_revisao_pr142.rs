@@ -331,10 +331,10 @@ fn casa_sul_em_dois_trechos() -> (Projeto, Id<Nivel>) {
 
 /// Projeto com um nível e um ambiente, as paredes dadas e, se `janela_na` for `Some(i)`, uma janela
 /// na parede `i`.
-fn casa_de_paredes(
-    trechos: &[((f64, f64), (f64, f64))],
-    janela_na: Option<usize>,
-) -> (Projeto, Id<Nivel>) {
+/// Um trecho de parede: (início, fim) em mm de planta.
+type Trecho = ((f64, f64), (f64, f64));
+
+fn casa_de_paredes(trechos: &[Trecho], janela_na: Option<usize>) -> (Projeto, Id<Nivel>) {
     let mut p = Projeto::novo("Paredes");
     let (n, _) = p
         .transacao("paredes", |tx| {

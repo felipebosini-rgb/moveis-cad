@@ -5,6 +5,190 @@
 //! 3D, e vice-versa. Os testes aqui cobrem a seleção (clique, janela e destaque); a edição do
 //! objeto selecionado (apagar, mover, esticar) vem em seguida.
 
+use modelo::{
+    Abertura, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Fase, Id, LadoReferencia,
+    Parede, SentidoAbertura,
+};
+
+use super::Sessao;
+
+/// Os campos de uma parede que o painel de propriedades edita.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropriedadesDaParede {
+    /// Espessura, em mm (maior que zero).
+    pub espessura: f64,
+    /// Altura, em mm (maior que zero). Aplicar tira a marca "A DEFINIR: altura" da parede.
+    pub altura: f64,
+    pub lado_referencia: LadoReferencia,
+    pub fase: Fase,
+}
+
+/// Os campos de uma abertura que o painel de propriedades edita.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropriedadesDaAbertura {
+    /// Largura, em mm (maior que zero).
+    pub largura: f64,
+    /// Altura, em mm (maior que zero). Aplicar tira a marca "A DEFINIR: altura" da abertura.
+    pub altura: f64,
+    /// Altura do chão até a base da abertura, em mm (zero ou mais). Aplicar tira a marca
+    /// "A DEFINIR: peitoril" da abertura.
+    pub peitoril: f64,
+    /// Distância, ao longo da parede, do início da parede até o começo da abertura (zero ou mais).
+    pub posicao: f64,
+    pub sentido: Option<SentidoAbertura>,
+}
+
+/// Tolerância, em mm, para o que cabe ou não cabe numa parede (erro de arredondamento).
+const TOLERANCIA_MM: f64 = 0.5;
+
+fn conferir_medida(nome: &str, valor: f64, minimo: f64) -> Result<(), String> {
+    if !valor.is_finite() || valor < minimo {
+        return Err(if minimo > 0.0 {
+            format!("{nome} precisa ser um número maior que zero.")
+        } else {
+            format!("{nome} não pode ser negativo.")
+        });
+    }
+    Ok(())
+}
+
+impl Sessao {
+    /// Os valores de uma parede para o painel (`None` se a parede não existe mais).
+    pub fn propriedades_da_parede(&self, parede: Id<Parede>) -> Option<PropriedadesDaParede> {
+        self.projeto
+            .paredes()
+            .obter(parede)
+            .map(|w| PropriedadesDaParede {
+                espessura: w.espessura,
+                altura: w.altura,
+                lado_referencia: w.lado_referencia,
+                fase: w.fase,
+            })
+    }
+
+    /// Os valores de uma abertura para o painel (`None` se ela não existe mais).
+    pub fn propriedades_da_abertura(
+        &self,
+        abertura: Id<Abertura>,
+    ) -> Option<PropriedadesDaAbertura> {
+        self.projeto
+            .aberturas()
+            .obter(abertura)
+            .map(|a| PropriedadesDaAbertura {
+                largura: a.largura,
+                altura: a.altura,
+                peitoril: a.peitoril,
+                posicao: a.posicao,
+                sentido: a.sentido,
+            })
+    }
+
+    /// Aplica o painel a uma parede: espessura, altura, lado de referência e fase, numa transação
+    /// (um passo de desfazer). Valor inválido não muda nada e a mensagem diz qual.
+    pub fn editar_parede(
+        &mut self,
+        parede: Id<Parede>,
+        valores: PropriedadesDaParede,
+    ) -> Result<(), String> {
+        if self.somente_leitura {
+            return Err("O projeto está aberto somente para leitura.".to_owned());
+        }
+        let atual = self
+            .projeto
+            .paredes()
+            .obter(parede)
+            .ok_or_else(|| "A parede não existe mais.".to_owned())?;
+        conferir_medida("A espessura", valores.espessura, f64::MIN_POSITIVE)?;
+        conferir_medida("A altura", valores.altura, f64::MIN_POSITIVE)?;
+        let marcas = self
+            .projeto
+            .marcas_a_definir(&atual.etiquetas, &[ETIQUETA_A_DEFINIR_ALTURA]);
+        let ((), registro) = self
+            .projeto
+            .transacao("Editar parede", |tx| {
+                tx.alterar(parede, |w| {
+                    w.espessura = valores.espessura;
+                    w.altura = valores.altura;
+                    w.lado_referencia = valores.lado_referencia;
+                    w.fase = valores.fase;
+                    w.etiquetas.retain(|e| !marcas.contains(e));
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+        self.mensagem = "Parede editada.".to_owned();
+        Ok(())
+    }
+
+    /// Aplica o painel a uma abertura: largura, altura, peitoril, posição e sentido, numa
+    /// transação. A abertura tem de caber na parede (dentro dela e sem se sobrepor a outra da
+    /// mesma parede); se não couber, nada muda e a mensagem diz por quê.
+    pub fn editar_abertura(
+        &mut self,
+        abertura: Id<Abertura>,
+        valores: PropriedadesDaAbertura,
+    ) -> Result<(), String> {
+        if self.somente_leitura {
+            return Err("O projeto está aberto somente para leitura.".to_owned());
+        }
+        let atual = self
+            .projeto
+            .aberturas()
+            .obter(abertura)
+            .ok_or_else(|| "A abertura não existe mais.".to_owned())?;
+        conferir_medida("A largura", valores.largura, f64::MIN_POSITIVE)?;
+        conferir_medida("A altura", valores.altura, f64::MIN_POSITIVE)?;
+        conferir_medida("O peitoril", valores.peitoril, 0.0)?;
+        conferir_medida("A posição", valores.posicao, 0.0)?;
+        let parede = self
+            .projeto
+            .paredes()
+            .obter(atual.parede)
+            .ok_or_else(|| "A parede da abertura não existe mais.".to_owned())?;
+        let comprimento = (parede.fim.x - parede.inicio.x).hypot(parede.fim.y - parede.inicio.y);
+        if valores.posicao + valores.largura > comprimento + TOLERANCIA_MM {
+            return Err(format!(
+                "A abertura sairia da parede: ela iria de {:.0} a {:.0} mm e a parede tem {:.0} mm.",
+                valores.posicao,
+                valores.posicao + valores.largura,
+                comprimento
+            ));
+        }
+        for (outra_id, outra) in self.projeto.aberturas().iter() {
+            if outra_id == abertura || outra.parede != atual.parede {
+                continue;
+            }
+            let sobrepoe = valores.posicao < outra.posicao + outra.largura - TOLERANCIA_MM
+                && outra.posicao < valores.posicao + valores.largura - TOLERANCIA_MM;
+            if sobrepoe {
+                return Err("A abertura sobreporia outra da mesma parede.".to_owned());
+            }
+        }
+        let marcas = self.projeto.marcas_a_definir(
+            &atual.etiquetas,
+            &[ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL],
+        );
+        let ((), registro) = self
+            .projeto
+            .transacao("Editar abertura", |tx| {
+                tx.alterar(abertura, |a| {
+                    a.largura = valores.largura;
+                    a.altura = valores.altura;
+                    a.peitoril = valores.peitoril;
+                    a.posicao = valores.posicao;
+                    a.sentido = valores.sentido;
+                    a.etiquetas.retain(|e| !marcas.contains(e));
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+        self.mensagem = "Abertura editada.".to_owned();
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use cad2d::vistas::Escopo;
@@ -344,6 +528,89 @@ mod testes {
             cantos(&s, baixo),
             ((0.0, 0.0), (6500.0, 0.0)),
             "recusado, nada muda"
+        );
+    }
+
+    #[test]
+    fn o_painel_edita_a_parede_e_tira_a_marca_a_definir_da_altura_na_mesma_transacao() {
+        let (mut s, _, baixo, _, _) = sessao_com_sala_e_janela();
+        // A parede leva a marca "A DEFINIR: altura" (veio do padrão do escritório).
+        let marca = s
+            .projeto
+            .transacao("marca", |tx| {
+                let marca = tx.inserir(modelo::Etiqueta {
+                    nome: modelo::ETIQUETA_A_DEFINIR_ALTURA.to_owned(),
+                    cor: [255, 0, 0],
+                    visivel: true,
+                });
+                tx.alterar(baixo, |w| w.etiquetas.push(marca))?;
+                Ok(marca)
+            })
+            .unwrap()
+            .0;
+        assert!(
+            s.projeto()
+                .paredes()
+                .obter(baixo)
+                .unwrap()
+                .etiquetas
+                .contains(&marca)
+        );
+        let mut valores = s.propriedades_da_parede(baixo).unwrap();
+        valores.espessura = 200.0;
+        valores.altura = 2500.0;
+        s.editar_parede(baixo, valores).unwrap();
+        let w = s.projeto().paredes().obter(baixo).unwrap();
+        assert_eq!((w.espessura, w.altura), (200.0, 2500.0));
+        assert!(
+            !w.etiquetas.contains(&marca),
+            "aplicar a altura tira a marca A DEFINIR"
+        );
+        // Um passo de desfazer devolve a parede e a marca.
+        s.desfazer();
+        let w = s.projeto().paredes().obter(baixo).unwrap();
+        assert_eq!((w.espessura, w.altura), (150.0, 2700.0));
+        assert!(w.etiquetas.contains(&marca));
+    }
+
+    #[test]
+    fn o_painel_recusa_espessura_invalida_e_nao_muda_a_parede() {
+        let (mut s, _, baixo, _, _) = sessao_com_sala_e_janela();
+        let mut valores = s.propriedades_da_parede(baixo).unwrap();
+        valores.espessura = 0.0;
+        assert!(s.editar_parede(baixo, valores).is_err());
+        assert_eq!(s.projeto().paredes().obter(baixo).unwrap().espessura, 150.0);
+    }
+
+    #[test]
+    fn o_painel_recusa_a_abertura_que_sairia_da_parede_e_a_que_sobrepoe_outra() {
+        let (mut s, _, _, _, janela) = sessao_com_sala_e_janela();
+        let mut valores = s.propriedades_da_abertura(janela).unwrap();
+        valores.posicao = 5500.0; // 5500 + 900 passa dos 6000 mm da parede
+        let erro = s.editar_abertura(janela, valores.clone()).unwrap_err();
+        assert!(erro.contains("sairia da parede"), "{erro}");
+        assert_eq!(
+            s.projeto().aberturas().obter(janela).unwrap().posicao,
+            2000.0
+        );
+    }
+
+    #[test]
+    fn o_painel_edita_a_largura_da_abertura_num_passo_so() {
+        let (mut s, _, _, _, janela) = sessao_com_sala_e_janela();
+        let antes = passos(&s);
+        let mut valores = s.propriedades_da_abertura(janela).unwrap();
+        valores.largura = 1200.0;
+        s.editar_abertura(janela, valores).unwrap();
+        assert_eq!(
+            s.projeto().aberturas().obter(janela).unwrap().largura,
+            1200.0
+        );
+        assert_eq!(passos(&s), antes + 1);
+        s.desfazer();
+        assert_eq!(
+            s.projeto().aberturas().obter(janela).unwrap().largura,
+            900.0
         );
     }
 }

@@ -379,7 +379,10 @@ impl Planta {
             TeclaDeComando::Esc => self.esc(mundo),
             TeclaDeComando::Tab => self.dinamica.tab(),
             TeclaDeComando::Delete => {
-                if self.maquina.is_none() && !self.selecao.esta_vazia() {
+                if self.maquina.is_none()
+                    && !self.apagar_objetos_do_modelo(mundo)
+                    && !self.selecao.esta_vazia()
+                {
                     self.iniciar_verbo(
                         mundo,
                         Verbo::Cad(cad2d::comandos::NomeDoComando::Apagar),
@@ -578,6 +581,8 @@ impl Planta {
                 .map(|(_, v)| std::sync::Arc::clone(&v.exibicao)),
             desenho,
             selecionadas: self.selecao.ids().to_vec(),
+            destacadas_do_modelo: self.destacadas_do_modelo(mundo),
+            referencia: self.referencia_visivel(),
             destaque: self.destaque,
             marcador,
             elastico,

@@ -23,11 +23,17 @@ use std::sync::Arc;
 use cad2d::captura::FonteDeCaptura;
 use cad2d::exibicao::{Exibicao, OpcoesExibicao, mm_por_unidade};
 use cad2d::indice::IndiceEntidades;
+use cad2d::vistas::camadas;
 use cad2d::vistas::{
     Escopo, Olhar, ParametrosVista, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao,
     gerar_paginacao_de_piso, gerar_planta_com_caixas_p99, gerar_planta_de_forro,
 };
-use modelo::{Desenho2D, Id, Movel, ObjetoMalha, Parede, Ponto2D, PontoPlanta, Projeto};
+use modelo::{
+    Abertura, Desenho2D, Entidade2D, Escada, Id, Laje, Movel, ObjetoMalha, Parede, Pilar, Ponto,
+    Ponto2D, PontoPlanta, Projeto, Uuid, Viga,
+};
+
+use crate::selecao::Item;
 
 use super::alvo::{AlvoDaEdicao, gerada_da_vista, montar_do_alvo};
 use super::{Mundo, Planta};
@@ -157,6 +163,75 @@ pub(super) struct VistaGeradaPronta {
     pub exibicao: Arc<Exibicao>,
     pub fonte: Arc<FonteDeCaptura>,
     pub avisos: Vec<String>,
+    /// Os objetos do modelo que a vista mostra, por entidade (para selecionar clicando).
+    pub objetos: Arc<ObjetosDaVista>,
+}
+
+/// Os objetos do modelo que a vista gerada mostra. Cotas e textos não contam: uma cota de parede
+/// é do parede só como anotação, e não deve selecioná-la nem entrar na janela dela.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ObjetosDaVista {
+    /// Entidade (de cima para baixo não importa aqui) -> o objeto do modelo que a gerou.
+    pub por_entidade: BTreeMap<Id<Entidade2D>, Uuid>,
+    /// Objeto -> todas as entidades dele que a vista desenha.
+    pub entidades: BTreeMap<Uuid, Vec<Id<Entidade2D>>>,
+}
+
+impl ObjetosDaVista {
+    fn do_exibicao(exibicao: &Exibicao, origens: &BTreeMap<Id<Entidade2D>, Uuid>) -> Self {
+        let mut objetos = ObjetosDaVista::default();
+        for p in &exibicao.primitivas {
+            let Some(id) = p.origem else { continue };
+            if p.camada.as_ref() == camadas::COTA || p.camada.as_ref() == camadas::TEXTO {
+                continue;
+            }
+            let Some(uuid) = origens.get(&id).copied() else {
+                continue;
+            };
+            if objetos.por_entidade.insert(id, uuid).is_none() {
+                objetos.entidades.entry(uuid).or_default().push(id);
+            }
+        }
+        objetos
+    }
+}
+
+/// O objeto do modelo com este `uuid`, como item da seleção (`None` se o projeto não tem objeto
+/// assim).
+pub(crate) fn item_do_modelo(projeto: &Projeto, uuid: Uuid) -> Option<Item> {
+    let parede: Id<Parede> = Id::de_uuid(uuid);
+    if projeto.paredes().contem(parede) {
+        return Some(Item::Parede(parede));
+    }
+    let abertura: Id<Abertura> = Id::de_uuid(uuid);
+    if projeto.aberturas().contem(abertura) {
+        return Some(Item::Abertura(abertura));
+    }
+    let movel: Id<Movel> = Id::de_uuid(uuid);
+    if projeto.moveis().contem(movel) {
+        return Some(Item::Movel(movel));
+    }
+    let pilar: Id<Pilar> = Id::de_uuid(uuid);
+    if projeto.pilares().contem(pilar) {
+        return Some(Item::Pilar(pilar));
+    }
+    let viga: Id<Viga> = Id::de_uuid(uuid);
+    if projeto.vigas().contem(viga) {
+        return Some(Item::Viga(viga));
+    }
+    let laje: Id<Laje> = Id::de_uuid(uuid);
+    if projeto.lajes().contem(laje) {
+        return Some(Item::Laje(laje));
+    }
+    let escada: Id<Escada> = Id::de_uuid(uuid);
+    if projeto.escadas().contem(escada) {
+        return Some(Item::Escada(escada));
+    }
+    let ponto: Id<Ponto> = Id::de_uuid(uuid);
+    if projeto.pontos().contem(ponto) {
+        return Some(Item::Ponto(ponto));
+    }
+    None
 }
 
 /// O desenho livre em cache.
@@ -172,6 +247,41 @@ pub(super) type ChaveLivre = (Option<Id<Desenho2D>>, u64, u64);
 /// A vista gerada depende do que mostra, da versão do projeto, das mudanças da planta e da geração
 /// das caixas P99 (ver [`Mundo::geracao_caixas`]).
 pub(super) type ChaveGerada = (QueMostrar, u64, u64, u64);
+
+/// O escopo cujos desenhos de referência a vista mostra por trás (R8). Só a planta, o forro e a
+/// paginação de piso: as coordenadas delas são as da planta. Elevação, corte e detalhe não mostram.
+pub(super) fn escopo_da_referencia(que: QueMostrar) -> Option<Escopo> {
+    match que {
+        QueMostrar::Planta(escopo)
+        | QueMostrar::PlantaDeForro(escopo)
+        | QueMostrar::PaginacaoDePiso { escopo, .. } => Some(escopo),
+        _ => None,
+    }
+}
+
+/// As primitivas dos desenhos de referência do projeto: os de ambiente (o DWG importado pela
+/// "Conferir planta" e o terreno), que já estão na coordenada da planta, e só os dos ambientes do
+/// `escopo` (R8: o DWG de outro nível não entra na planta).
+pub(super) fn referencias_do_projeto(projeto: &Projeto, escopo: Escopo) -> Exibicao {
+    let mut exibicao = Exibicao::nova();
+    for (_, d) in projeto.desenhos().iter() {
+        let modelo::DonoDesenho::Ambiente { ambiente } = d.dono else {
+            continue;
+        };
+        let Some(amb) = projeto.ambientes().obter(ambiente) else {
+            continue;
+        };
+        let no_escopo = match escopo {
+            Escopo::Ambiente(a) => ambiente == a,
+            Escopo::Nivel(n) => amb.nivel == n,
+        };
+        if no_escopo {
+            let doc = Exibicao::montar(&d.documento, &OpcoesExibicao::default());
+            exibicao.primitivas.extend(doc.primitivas);
+        }
+    }
+    exibicao
+}
 
 /// Gera a vista do que o seletor pede. `Err` é o motivo (em português) de não haver vista.
 pub(super) fn gerar(
@@ -224,13 +334,31 @@ pub(super) fn gerar(
     let opcoes = OpcoesExibicao::default();
     let exibicao = Exibicao::montar(&vista.documento, &opcoes);
     let fonte = FonteDeCaptura::do_modelo(&vista.documento);
+    let objetos = ObjetosDaVista::do_exibicao(&exibicao, &vista.origens);
     let mut avisos: Vec<String> = vista.avisos.iter().map(|a| a.mensagem.clone()).collect();
     avisos.extend(exibicao.avisos.iter().cloned());
     Ok(VistaGeradaPronta {
         exibicao: Arc::new(exibicao),
         fonte: Arc::new(fonte),
         avisos,
+        objetos: Arc::new(objetos),
     })
+}
+
+/// O desenho de referência a mostrar por trás da vista gerada, se ele está ligado (`REF`) e a
+/// vista é a planta ou outra vista gerada do desenho livre. Só para desenhar: não entra na
+/// captura, na mira nem na seleção (que são da vista gerada).
+impl Planta {
+    pub(super) fn referencia_visivel(&self) -> Option<Arc<Exibicao>> {
+        let escopo = escopo_da_referencia(self.que_mostrar)?;
+        if !(self.mostrar_referencias && self.alvo.e_livre()) {
+            return None;
+        }
+        self.cache_referencia
+            .as_ref()
+            .filter(|((_, e), _)| *e == escopo)
+            .map(|(_, r)| Arc::clone(r))
+    }
 }
 
 /// Monta o cache do desenho livre.
@@ -355,6 +483,17 @@ impl Planta {
         } else {
             self.cache_gerada = None;
             self.erro_da_vista = None;
+        }
+        if self.mostrar_referencias
+            && self.alvo.e_livre()
+            && let Some(escopo) = escopo_da_referencia(self.que_mostrar)
+            && self
+                .cache_referencia
+                .as_ref()
+                .is_none_or(|(chave, _)| *chave != (mundo.versao, escopo))
+        {
+            let r = referencias_do_projeto(mundo.projeto, escopo);
+            self.cache_referencia = Some(((mundo.versao, escopo), Arc::new(r)));
         }
     }
 

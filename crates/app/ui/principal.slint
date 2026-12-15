@@ -30,6 +30,8 @@ import { PainelDasPortasDeCorrer, CorrerUi, OpcaoCorrerUi, FolhaCorrerUi } from 
 import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi } from "gaveteiro.slint";
 import { PainelDaDecoracao, DecoracaoUi } from "decoracao.slint";
 import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
+import { PainelPropriedadesObjeto, PropriedadesObjetoUi } from "propriedades_objeto.slint";
+export { PropriedadesObjetoUi } from "propriedades_objeto.slint";
 export { QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { TelaPesoProjeto, PesoProjetoUi, LinhaPesoUi } from "peso_projeto.slint";
 import { TelaFaxinaProjeto, FaxinaProjetoUi } from "faxina_projeto.slint";
@@ -579,6 +581,11 @@ export component Janela inherits Window {
                     MenuCab {
                         titulo: "Editar";
                         largura-menu: 240px;
+                        ItemMenu {
+                            texto: "Propriedades do objeto…";
+                            ativado => { PropriedadesObjetoUi.abrir(); }
+                        }
+                        SeparadorMenu {}
                         ItemMenu {
                             texto: "Desfazer";
                             atalho: "Ctrl+Z";
@@ -2706,4 +2713,7 @@ export component Janela inherits Window {
 
     // ---- painel Blocos com problema (quarentena Q6)
     if QuarentenaUi.aberto: PainelQuarentena { }
+
+    // ---- painel Propriedades do objeto (a parede ou a abertura selecionada na planta)
+    if PropriedadesObjetoUi.aberto: PainelPropriedadesObjeto { }
 }

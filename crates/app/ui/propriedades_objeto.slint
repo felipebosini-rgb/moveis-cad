@@ -1,0 +1,165 @@
+// Painel "Propriedades do objeto" (PR 8, item 5): edita a parede ou a abertura selecionada na
+// planta. Os valores vêm e voltam em texto e índices; a validação e a transação são do `editor`
+// (Sessao::editar_parede e Sessao::editar_abertura), que recusam valor inválido com mensagem.
+
+import { LineEdit, ComboBox, ScrollView } from "std-widgets.slint";
+import { Paleta, Botao, Dialogo } from "estilo.slint";
+
+export global PropriedadesObjetoUi {
+    in-out property <bool> aberto: false;
+    // 0: nada (ou mais de um objeto) selecionado; 1: parede; 2: abertura.
+    in-out property <int> tipo: 0;
+    in-out property <string> aviso: "";
+    // Parede: espessura e altura em mm; lado de referência (0 esquerdo, 1 centro, 2 direito);
+    // fase (0 existente, 1 demolir, 2 construir).
+    in-out property <string> espessura: "";
+    in-out property <string> altura-parede: "";
+    in-out property <int> lado: 1;
+    in-out property <int> fase: 0;
+    // Marca "A DEFINIR" nos campos com valor provisório (o painel mostra a marca ao lado).
+    in-out property <bool> altura-parede-a-definir: false;
+    // Abertura: largura, altura, peitoril e posição (mm, ao longo da parede); sentido (0 sem
+    // sentido; 1 a 4: dobradiça à esquerda ou à direita, abre para o lado de referência ou não).
+    in-out property <string> largura: "";
+    in-out property <string> altura-abertura: "";
+    in-out property <string> peitoril: "";
+    in-out property <string> posicao: "";
+    in-out property <int> sentido: 0;
+    in-out property <bool> altura-abertura-a-definir: false;
+    in-out property <bool> peitoril-a-definir: false;
+
+    callback abrir();
+    callback fechar();
+    callback aplicar-parede();
+    callback aplicar-abertura();
+}
+
+export component PainelPropriedadesObjeto inherits Dialogo {
+    largura: 560px;
+    altura: 520px;
+
+    VerticalLayout {
+        spacing: 12px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: PropriedadesObjetoUi.tipo == 1
+                    ? "Propriedades da parede"
+                    : (PropriedadesObjetoUi.tipo == 2 ? "Propriedades da abertura" : "Propriedades do objeto");
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+                vertical-alignment: center;
+            }
+            Botao {
+                texto: "Fechar";
+                clicado => {
+                    PropriedadesObjetoUi.aberto = false;
+                    PropriedadesObjetoUi.fechar();
+                }
+            }
+        }
+
+        if PropriedadesObjetoUi.aviso != "": Rectangle {
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: #d97706;
+            background: #fffbeb;
+            HorizontalLayout {
+                padding: 10px;
+                Text {
+                    text: PropriedadesObjetoUi.aviso;
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: #92400e;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if PropriedadesObjetoUi.tipo == 0: Text {
+            text: "Selecione uma parede ou uma abertura na planta (um objeto só).";
+            font-family: Paleta.sans;
+            font-size: 14px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+
+        if PropriedadesObjetoUi.tipo == 1: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Espessura (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                LineEdit { text <=> PropriedadesObjetoUi.espessura; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Altura (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                LineEdit { text <=> PropriedadesObjetoUi.altura-parede; }
+                if PropriedadesObjetoUi.altura-parede-a-definir: Text { text: "A DEFINIR"; width: 90px; vertical-alignment: center; font-family: Paleta.sans; font-size: 13px; font-weight: 600; color: #d97706; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Lado de referência"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                ComboBox {
+                    model: ["Esquerdo", "Centro", "Direito"];
+                    current-index <=> PropriedadesObjetoUi.lado;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Fase"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                ComboBox {
+                    model: ["Existente", "Demolir", "Construir"];
+                    current-index <=> PropriedadesObjetoUi.fase;
+                }
+            }
+            Botao {
+                texto: "Aplicar";
+                ativo: true;
+                clicado => { PropriedadesObjetoUi.aplicar-parede(); }
+            }
+        }
+
+        if PropriedadesObjetoUi.tipo == 2: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Largura (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                LineEdit { text <=> PropriedadesObjetoUi.largura; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Altura (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                LineEdit { text <=> PropriedadesObjetoUi.altura-abertura; }
+                if PropriedadesObjetoUi.altura-abertura-a-definir: Text { text: "A DEFINIR"; width: 90px; vertical-alignment: center; font-family: Paleta.sans; font-size: 13px; font-weight: 600; color: #d97706; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Peitoril (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                LineEdit { text <=> PropriedadesObjetoUi.peitoril; }
+                if PropriedadesObjetoUi.peitoril-a-definir: Text { text: "A DEFINIR"; width: 90px; vertical-alignment: center; font-family: Paleta.sans; font-size: 13px; font-weight: 600; color: #d97706; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Posição na parede (mm)"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                LineEdit { text <=> PropriedadesObjetoUi.posicao; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Sentido"; width: 170px; vertical-alignment: center; font-family: Paleta.sans; font-size: 14px; color: Paleta.texto; }
+                ComboBox {
+                    model: ["Sem sentido", "Dobradiça à esquerda, abre para a referência", "Dobradiça à esquerda, abre contra a referência", "Dobradiça à direita, abre para a referência", "Dobradiça à direita, abre contra a referência"];
+                    current-index <=> PropriedadesObjetoUi.sentido;
+                }
+            }
+            Botao {
+                texto: "Aplicar";
+                ativo: true;
+                clicado => { PropriedadesObjetoUi.aplicar-abertura(); }
+            }
+        }
+    }
+}

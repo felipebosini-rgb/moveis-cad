@@ -223,10 +223,12 @@ fn elevacao_de_parede_que_nao_existe_ou_sem_corpo_avisa() {
         &mut p,
         amb,
         (5.0, 5.0),
-        (5.0, 5.0),
+        (5.0, 50.0),
         150.0,
         LadoReferencia::Centro,
     );
+    // A parede de comprimento zero só existe no arquivo antigo (R2 do PR 139): o projeto abre com ela.
+    let p = com_parede_de_comprimento_zero(&p, (5.0, 5.0));
     let v = gerar_elevacao(&p, zero, Olhar::ParaEsquerda, &par);
     assert!(v.documento.modelo.is_empty());
     assert_eq!(v.avisos[0].codigo, CodigoDeAviso::ParedeSemCorpo);

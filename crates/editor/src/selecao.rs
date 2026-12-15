@@ -13,7 +13,9 @@
 
 use std::collections::BTreeSet;
 
-use modelo::{Chapa, Id, Laje, Movel, ObjetoMalha, Parede, Pilar, Viga};
+use modelo::{
+    Abertura, Chapa, Cobertura, Escada, Id, Laje, Movel, ObjetoMalha, Parede, Pilar, Ponto, Viga,
+};
 use vista3d::corte::recortar_triangulo_pelo_corte;
 use vista3d::matematica::{Mat4, recortar};
 use vista3d::{MalhaMundo, PlanoDeCorte, ReferenciaObjeto};
@@ -32,6 +34,31 @@ pub enum Item {
     Viga(Id<Viga>),
     Laje(Id<Laje>),
     Parede(Id<Parede>),
+    /// Abertura (porta, janela ou vão) de uma parede. A vista 3D não a seleciona (a parede é uma
+    /// caixa cheia); a planta seleciona e a apaga.
+    Abertura(Id<Abertura>),
+    Escada(Id<Escada>),
+    Ponto(Id<Ponto>),
+    Cobertura(Id<Cobertura>),
+}
+
+impl Item {
+    /// O `uuid` do objeto do modelo que este item é (o que as entidades geradas da planta levam),
+    /// ou `None` para o que não é objeto do modelo gerado (decoração, luminária, chapa).
+    pub fn uuid_do_modelo(&self) -> Option<modelo::Uuid> {
+        match self {
+            Item::Movel(m) => Some(m.uuid()),
+            Item::Parede(p) => Some(p.uuid()),
+            Item::Abertura(a) => Some(a.uuid()),
+            Item::Pilar(p) => Some(p.uuid()),
+            Item::Viga(v) => Some(v.uuid()),
+            Item::Laje(l) => Some(l.uuid()),
+            Item::Escada(e) => Some(e.uuid()),
+            Item::Ponto(p) => Some(p.uuid()),
+            Item::Cobertura(c) => Some(c.uuid()),
+            Item::Chapa(_) | Item::Decoracao(_) | Item::Luminaria(_) => None,
+        }
+    }
 }
 
 /// Em que nível da hierarquia a seleção está.
@@ -115,6 +142,14 @@ impl Selecao {
         self.contexto = Contexto::Raiz;
         self.itens.clear();
         self.itens.insert(item);
+    }
+
+    /// Um clique numa entidade gerada da planta: o objeto do modelo entra na seleção (`Somar`), sai
+    /// (`Tirar`) ou é o único (`Substituir`), e a seleção volta ao nível raiz (a planta não tem o
+    /// contexto de móvel da vista 3D).
+    pub fn clicar_objeto_do_modelo(&mut self, item: Item, modo: ModoSelecao) {
+        self.contexto = Contexto::Raiz;
+        self.combinar([item], modo);
     }
 
     /// Entra no contexto do móvel sem selecionar nada novo. Se já está nele, não muda nada (as

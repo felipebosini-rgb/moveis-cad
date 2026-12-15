@@ -24,6 +24,36 @@ use modelo::{
     Prancha, Projeto, Registro,
 };
 
+/// Como um registro chegou ao projeto numa chamada da planta ou da prancha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sentido {
+    /// Um passo novo (transação).
+    Novo,
+    /// Um desfazer do histórico do projeto.
+    Desfeito,
+    /// Um refazer do histórico do projeto.
+    Refeito,
+}
+
+/// Um registro que a chamada aplicou ao projeto, e como.
+#[derive(Clone, Debug)]
+pub struct Aplicado {
+    pub registro: Registro,
+    pub sentido: Sentido,
+}
+
+/// O topo das pilhas de passo da sessão que o histórico do projeto não tem: hoje, uma luminária
+/// criada no 3D. Quando ela é o passo mais recente, o Desfazer e o Refazer da planta e da prancha
+/// **pedem à sessão** ([`Mundo::pedido_da_sessao`]) em vez de desfazer o histórico por cima dela
+/// (o que tiraria a parede, que é mais antiga). Ver [`Sessao::planta_com`](crate::Sessao::planta_com).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TopoDaSessao {
+    /// O nome do passo que o Desfazer desfaz, se ele não é do histórico.
+    pub desfazer: Option<String>,
+    /// O nome do passo que o Refazer refaz, se ele não é do histórico.
+    pub refazer: Option<String>,
+}
+
 /// O projeto e o histórico emprestados à planta durante uma chamada.
 pub struct Mundo<'a> {
     pub projeto: &'a mut Projeto,
@@ -34,13 +64,22 @@ pub struct Mundo<'a> {
     /// que viu para refazer os caches. Quem monta o `Mundo` por fora da sessão mantém o número.
     pub versao: u64,
     /// Os registros que esta chamada aplicou, na ordem (transações, desfazer, refazer).
-    pub aplicados: Vec<Registro>,
+    pub aplicados: Vec<Aplicado>,
+    /// O topo das pilhas da sessão que o histórico não tem (ver [`TopoDaSessao`]).
+    pub topo_da_sessao: TopoDaSessao,
+    /// Um desfazer (`false`) ou refazer (`true`) que a chamada pediu para a sessão fazer, porque o
+    /// passo é o da pilha da sessão (a luminária). A sessão o cumpre ao fim da chamada.
+    pub pedido_da_sessao: Option<bool>,
     /// Caixa P99 (mm, no espaço da vista) dos blocos em quarentena: a planta desenha o contorno
     /// com a mesma caixa da vista 3D. Vazio quando a planta é montada fora da sessão.
     pub caixas_p99: BTreeMap<Id<ObjetoMalha>, [f64; 6]>,
     /// Geração das caixas P99 (sobe quando mudam as cenas importadas ou os laudos): a planta a põe na
     /// chave do cache da vista gerada, porque as caixas chegam sem subir `versao`.
     pub geracao_caixas: u64,
+    /// A seleção de objetos do modelo da sessão (a mesma da vista 3D). A planta grava nela o que
+    /// se clica ou se arrasta na vista gerada, e lê dela o que destacar. `None` quando a planta é
+    /// montada fora da sessão (os testes de planta): aí a seleção do modelo não se guarda.
+    pub selecao_do_modelo: Option<&'a mut crate::selecao::Selecao>,
 }
 
 impl<'a> Mundo<'a> {
@@ -53,7 +92,24 @@ impl<'a> Mundo<'a> {
             aplicados: Vec::new(),
             caixas_p99: BTreeMap::new(),
             geracao_caixas: 0,
+            selecao_do_modelo: None,
+            topo_da_sessao: TopoDaSessao::default(),
+            pedido_da_sessao: None,
         }
+    }
+
+    /// O mesmo, com o topo das pilhas da sessão (ver [`TopoDaSessao`]).
+    #[must_use]
+    pub fn com_topo_da_sessao(mut self, topo: TopoDaSessao) -> Self {
+        self.topo_da_sessao = topo;
+        self
+    }
+
+    /// O mesmo, com a seleção de objetos do modelo da sessão (ver [`Mundo::selecao_do_modelo`]).
+    #[must_use]
+    pub fn com_selecao_do_modelo(mut self, selecao: &'a mut crate::selecao::Selecao) -> Self {
+        self.selecao_do_modelo = Some(selecao);
+        self
     }
 
     /// O mesmo, com as caixas P99 dos blocos em quarentena (ver [`Mundo::caixas_p99`]).
@@ -89,7 +145,10 @@ impl<'a> Mundo<'a> {
             return;
         }
         self.historico.registrar(registro.clone());
-        self.aplicados.push(registro);
+        self.aplicados.push(Aplicado {
+            registro,
+            sentido: Sentido::Novo,
+        });
     }
 
     /// Desfaz o último passo. Devolve o nome do passo, se havia.
@@ -106,6 +165,16 @@ impl<'a> Mundo<'a> {
         if self.somente_leitura {
             return Err("O projeto está aberto somente para leitura.".to_owned());
         }
+        // O passo mais recente é o da sessão (uma luminária): a sessão o desfaz ou refaz.
+        let do_topo = if refazer {
+            self.topo_da_sessao.refazer.take()
+        } else {
+            self.topo_da_sessao.desfazer.take()
+        };
+        if let Some(nome) = do_topo {
+            self.pedido_da_sessao = Some(refazer);
+            return Ok(Some(nome));
+        }
         let r = if refazer {
             self.historico.refazer(self.projeto)
         } else {
@@ -114,7 +183,14 @@ impl<'a> Mundo<'a> {
         match r {
             Ok(Some(registro)) => {
                 let nome = registro.nome.clone();
-                self.aplicados.push(registro);
+                self.aplicados.push(Aplicado {
+                    registro,
+                    sentido: if refazer {
+                        Sentido::Refeito
+                    } else {
+                        Sentido::Desfeito
+                    },
+                });
                 Ok(Some(nome))
             }
             Ok(None) => Ok(None),

@@ -620,12 +620,14 @@ fn avisos_de_parede_e_abertura_que_nao_cabem() {
             Fase::Existente,
         ),
     );
+    // A parede de comprimento zero não pode ser criada pelo usuário (R2 do PR 139): cria-se a
+    // válida e, depois dos vãos, zera-se a ponta final, como num arquivo antigo.
     let zero = inserir(
         &mut p,
         parede(
             amb,
             (5000.0, 0.0),
-            (5000.0, 0.0),
+            (5000.0, 1000.0),
             150.0,
             2700.0,
             c,
@@ -676,6 +678,7 @@ fn avisos_de_parede_e_abertura_que_nao_cabem() {
             Fase::Existente,
         ),
     );
+    let p = com_parede_de_comprimento_zero(&p, (5000.0, 0.0));
     let (texto, e) = exportar_texto(&p, &perfil_completo());
     Step::ler(&texto).conferir_estrutura();
     let codigos: Vec<&str> = e.avisos.iter().map(|a| a.codigo).collect();

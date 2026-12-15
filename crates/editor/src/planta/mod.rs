@@ -57,8 +57,9 @@ pub mod vista;
 
 mod alcas;
 mod comandos;
-mod construcao;
+pub(crate) mod construcao;
 mod entrada;
+pub(crate) mod objeto_do_modelo;
 mod selecionar;
 
 use cad2d::comandos::MemoriaDosComandos;
@@ -70,7 +71,10 @@ pub use ferramentas::Ferramenta2D;
 pub use linha::{Linha, LinhaDeComando, TipoDeLinha};
 pub use maquina::{ParametrosDaAbertura, ParametrosDeConstrucao};
 pub use modos::{EntradaDinamica, MIRA_MAXIMA, MIRA_PADRAO, Modos, TeclaDeComando};
-pub use mundo::{DestinoDoLote, Executado, Mundo, executar_lote, executar_lote_em};
+pub use mundo::{
+    Aplicado, DestinoDoLote, Executado, Mundo, Sentido, TopoDaSessao, executar_lote,
+    executar_lote_em,
+};
 pub use quadro::{AlcaVisivel, CaixaDeSelecao, GradeVisivel, MarcadorDeCaptura, Quadro};
 pub use seletor::OpcaoDeVista;
 pub use verbos::{Analise, ModoAlternavel, Verbo, analisar};
@@ -161,6 +165,13 @@ pub struct Planta {
     /// Quantas vezes a vista gerada foi refeita (ver [`Planta::reconstrucoes_da_vista_gerada`]).
     reconstrucoes_da_vista_gerada: u64,
     cache_gerada: Option<(ChaveGerada, VistaGeradaPronta)>,
+    /// O desenho de referência do projeto (DWG e terreno), com a versão do projeto em que foi montado.
+    cache_referencia: Option<(
+        (u64, cad2d::vistas::Escopo),
+        std::sync::Arc<cad2d::exibicao::Exibicao>,
+    )>,
+    /// Mostra o desenho de referência por trás da vista gerada (comando `REF`).
+    mostrar_referencias: bool,
     erro_da_vista: Option<String>,
     /// Onde os comandos caem (o desenho livre, o papel de uma prancha ou uma vista).
     alvo: AlvoDaEdicao,
@@ -209,6 +220,8 @@ impl Planta {
             reconstrucoes_do_cache: 0,
             reconstrucoes_da_vista_gerada: 0,
             cache_gerada: None,
+            cache_referencia: None,
+            mostrar_referencias: true,
             erro_da_vista: None,
             alvo: AlvoDaEdicao::Livre,
             area_de_enquadramento: None,

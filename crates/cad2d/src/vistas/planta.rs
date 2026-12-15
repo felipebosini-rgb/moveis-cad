@@ -19,12 +19,16 @@ use super::movel::{
     CaixaDoMovel, caixa_das_chapas, caixa_do_movel, contorno_na_planta, faixa_z, gira_so_em_z,
 };
 use super::parede::{
-    ParedeGeo, Vao, intervalos_dos_vaos, paredes_do_nivel, pecas_da_parede, vaos_por_parede,
+    ParedeGeo, Vao, e_de_comprimento_zero, intervalos_dos_vaos, parede_do_nivel, paredes_do_nivel,
+    pecas_da_parede, vaos_por_parede,
 };
 use super::{AvisoDaVista, CodigoDeAviso, Escopo, EstiloDeHachura, ParametrosVista, Vista};
 
 /// Espessura da folha da porta desenhada em planta, em mm.
 const ESPESSURA_DA_FOLHA: f64 = 40.0;
+
+/// Meia medida, em mm, da cruz que marca a ponta de uma parede de comprimento zero na planta (S8).
+const MEIA_MARCA_DA_PAREDE_SEM_CORPO: f64 = 100.0;
 
 /// O nível e os ambientes desenhados (em ordem de `Id`).
 pub(crate) type EscopoResolvido = (Option<Id<Nivel>>, Vec<Id<Ambiente>>);
@@ -93,6 +97,7 @@ pub(crate) fn vista_vazia(c: Construtor<'_>) -> Vista {
         aberturas: 0,
         moveis: 0,
         cotas: 0,
+        origens: c.origens,
     }
 }
 
@@ -216,6 +221,23 @@ pub fn gerar_planta_com_caixas_p99(
             c.linha(id, camadas::EIXO, g.inicio, g.ponto(g.comprimento, 0.0));
         }
     }
+    // S8: a parede de comprimento zero (arquivo antigo) não tem corpo, mas a planta marca a ponta dela
+    // com uma cruz, com o uuid da parede, para ela ser selecionada e apagada. A cruz vai na camada de
+    // quarentena: é marca de revisão, que a tela mostra e a prancha não leva.
+    for (id, p) in projeto.paredes().iter() {
+        if !conjunto.contains(&p.ambiente)
+            || !parede_do_nivel(projeto, p, nivel)
+            || !e_de_comprimento_zero(p)
+        {
+            continue;
+        }
+        let (x, y) = (p.inicio.x, p.inicio.y);
+        let r = MEIA_MARCA_DA_PAREDE_SEM_CORPO;
+        let horizontal = c.id(id.uuid(), "parede.sem_corpo", 0);
+        c.linha(horizontal, camadas::QUARENTENA, (x - r, y), (x + r, y));
+        let vertical = c.id(id.uuid(), "parede.sem_corpo", 1);
+        c.linha(vertical, camadas::QUARENTENA, (x, y - r), (x, y + r));
+    }
     // Aberturas.
     for g in &desenhadas {
         if let Some(lista) = vaos.get(&g.id) {
@@ -248,6 +270,7 @@ pub fn gerar_planta_com_caixas_p99(
         aberturas: n_aberturas,
         moveis: n_moveis,
         cotas,
+        origens: c.origens,
     }
 }
 

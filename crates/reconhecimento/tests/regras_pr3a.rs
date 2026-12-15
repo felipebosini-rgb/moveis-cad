@@ -1672,3 +1672,48 @@ fn r6_salvar_a_abertura_com_o_mesmo_valor_confirma_a_altura() {
         Some(&reconhecimento::OrigemValor::Usuario)
     );
 }
+
+/// S9 (PR 139): uma parede proposta de comprimento zero, aceita, não recusa o Aplicar inteiro: as outras
+/// paredes entram. O reconhecimento não gera esse caso hoje (o PAR só estende), então a proposta é
+/// injetada.
+#[test]
+fn s9_parede_proposta_de_comprimento_zero_nao_recusa_o_aplicar_inteiro() {
+    let mut d = doc(4);
+    parede_h(&mut d, 0.0, 1000.0, 0.0, 150.0);
+    parede_h(&mut d, 1800.0, 3000.0, 0.0, 150.0);
+    let mut conf = EstadoConferenciaPlanta::novo(d, PerfilDeReconhecimento::padrao(), "T");
+    conf.aceitar_todas_duvidas();
+    let boas = conf.proposta.paredes.len();
+    conf.proposta.paredes.push(reconhecimento::ParedeProposta {
+        inicio: modelo::PontoPlanta::novo(500.0, 500.0),
+        fim: modelo::PontoPlanta::novo(500.0, 500.0),
+        espessura: 150.0,
+        altura: 2700.0,
+        lado_referencia: modelo::LadoReferencia::Centro,
+        fase: modelo::Fase::Existente,
+        origem: reconhecimento::Origem {
+            entidades: Vec::new(),
+            regra: "PAR-01".into(),
+        },
+        certeza: reconhecimento::Certeza::Certo,
+        motivos: Vec::new(),
+        origem_dos_valores: std::collections::BTreeMap::new(),
+    });
+    conf.estado_paredes.push(reconhecimento::EstadoItem::Aceito);
+    let mut p = modelo::Projeto::novo("T");
+    let (res, _) = conf
+        .aplicar_no_projeto(&mut p)
+        .expect("o Aplicar não recusa a planta inteira");
+    assert_eq!(res.paredes_criadas.len(), boas, "as outras paredes entram");
+    assert_eq!(
+        res.paredes_descartadas,
+        vec![boas],
+        "a degenerada sai com aviso"
+    );
+    assert!(
+        p.paredes()
+            .iter()
+            .all(|(_, w)| (w.fim.x - w.inicio.x).hypot(w.fim.y - w.inicio.y) > 0.0),
+        "nenhuma parede de comprimento zero entra"
+    );
+}

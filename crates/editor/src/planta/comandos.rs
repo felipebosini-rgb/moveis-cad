@@ -146,6 +146,29 @@ impl Planta {
         if !matches!(verbo, Verbo::NaoFeito(_)) {
             self.ultimo_verbo = Some(verbo);
         }
+        // Com objetos do modelo selecionados (e nada do desenho livre), o `E` apaga o que está
+        // selecionado sem pedir outra seleção, como o Delete.
+        if verbo == Verbo::Cad(cad2d::comandos::NomeDoComando::Apagar)
+            && self.maquina.is_none()
+            && self.selecao.esta_vazia()
+            && self.apagar_objetos_do_modelo(mundo)
+        {
+            self.linha.pedir("Comando:");
+            return;
+        }
+        // R12: COPIAR e GIRAR com objeto do modelo selecionado (e sem desenho livre selecionado) não
+        // existem para ele ainda: a planta diz isso, em vez de tratar as entidades geradas como desenho.
+        if let Verbo::Cad(
+            nome @ (cad2d::comandos::NomeDoComando::Copiar | cad2d::comandos::NomeDoComando::Girar),
+        ) = verbo
+            && self.maquina.is_none()
+            && self.selecao.esta_vazia()
+            && let Some(recusa) = self.recusa_de_copia_e_giro(mundo, nome)
+        {
+            self.linha.erro(recusa);
+            self.linha.pedir("Comando:");
+            return;
+        }
         match verbo {
             Verbo::Desfazer => {
                 self.desfazer_do_projeto(mundo);
@@ -159,8 +182,13 @@ impl Planta {
                 self.selecionar_tudo(mundo);
                 self.linha.pedir("Comando:");
             }
+
             Verbo::Alternar(m) => {
                 self.alternar_modo(m, resto.as_deref());
+                self.linha.pedir("Comando:");
+            }
+            Verbo::Referencia => {
+                self.alternar_referencias(resto.as_deref());
                 self.linha.pedir("Comando:");
             }
             Verbo::NaoFeito(nome) => {
@@ -176,15 +204,28 @@ impl Planta {
                 };
                 self.pendente.limpar();
                 self.consumiu_selecao = false;
+                // A seleção prévia é a do desenho livre; sem ela, a dos objetos do modelo (as
+                // entidades geradas deles, que o comando move ou estica como objetos do modelo).
+                let do_modelo = self.selecao.esta_vazia();
+                let ids_previa: Vec<_> = if do_modelo {
+                    self.entidades_do_modelo_selecionado(mundo)
+                } else {
+                    self.selecao.ids().to_vec()
+                };
                 let previa = maq.aceita_selecao_previa()
                     && verbo != Verbo::Selecionar
-                    && !self.selecao.esta_vazia();
+                    && !ids_previa.is_empty();
                 self.maquina = Some(maq);
                 if previa {
-                    let ids = self.selecao.ids().to_vec();
+                    let janela = if do_modelo {
+                        self.janela_do_modelo(mundo, &ids_previa)
+                    } else {
+                        None
+                    };
+                    let ids = ids_previa;
                     self.consumiu_selecao = true;
                     self.anterior.clone_from(&ids);
-                    self.alimentar(mundo, Evento::Selecionados { ids, janela: None });
+                    self.alimentar(mundo, Evento::Selecionados { ids, janela });
                 } else {
                     self.pedir_de_novo();
                 }
@@ -488,6 +529,11 @@ impl Planta {
                 }
             }
             Acao::Executar { nome, comandos } => {
+                // Mover ou esticar objetos do modelo (a seleção é da sessão): o modelo muda, não o
+                // desenho livre.
+                if self.executar_no_modelo(mundo, &comandos) {
+                    return;
+                }
                 let destino = match self.alvo {
                     AlvoDaEdicao::Livre => DestinoDoLote::Livre(self.desenho_livre(mundo.projeto)),
                     AlvoDaEdicao::Papel { desenho, folha } => {
@@ -640,6 +686,22 @@ impl Planta {
         self.linha.info(format!(
             "{}: {}.",
             m.nome(),
+            if novo { "ligado" } else { "desligado" }
+        ));
+    }
+
+    /// `REF [ON|OFF]`: liga ou desliga o desenho de referência por trás da vista gerada (sem
+    /// argumento, inverte). Só muda o que se mostra: o modelo e o desenho livre ficam como estão.
+    fn alternar_referencias(&mut self, arg: Option<&str>) {
+        let quer = arg.map(normalizar).and_then(|a| match a.as_str() {
+            "ON" | "LIG" | "LIGADO" | "LIGAR" | "S" | "SIM" | "1" => Some(true),
+            "OFF" | "DESL" | "DESLIGADO" | "DESLIGAR" | "N" | "NAO" | "0" => Some(false),
+            _ => None,
+        });
+        let novo = quer.unwrap_or(!self.mostrar_referencias);
+        self.mostrar_referencias = novo;
+        self.linha.info(format!(
+            "Desenho de referência: {}.",
             if novo { "ligado" } else { "desligado" }
         ));
     }

@@ -246,6 +246,7 @@ pub fn gerar_elevacao(
     );
     let cotas = super::cotagem::cotas_da_elevacao(&mut c, projeto, g, &lista, olhar, &mostrados);
     Vista {
+        origens: Default::default(),
         documento: c.doc,
         avisos: c.avisos,
         paredes: 1,
@@ -580,6 +581,7 @@ pub fn gerar_corte(
     let cotas =
         super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas, pe_direito_a_definir);
     Vista {
+        origens: Default::default(),
         documento: c.doc,
         avisos: c.avisos,
         paredes: desenhadas.len(),
@@ -701,6 +703,7 @@ pub fn gerar_detalhe_do_movel(
     }
     let cotas = super::cotagem::cotas_do_detalhe(&mut c, projeto, movel, &caixa, folga);
     Vista {
+        origens: Default::default(),
         documento: c.doc,
         avisos: c.avisos,
         paredes: 0,

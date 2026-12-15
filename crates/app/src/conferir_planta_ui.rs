@@ -420,6 +420,13 @@ pub fn aplicar(app: &Janela, e: &mut Estado) {
                 resumo.campos_a_definir.len(),
                 resumo.escadas_recusadas.len(),
             );
+            // S9: a parede de comprimento zero que ficou de fora diz isso, em vez de a aplicação inteira falhar.
+            if !resumo.paredes_descartadas.is_empty() {
+                e.faixa.push_str(&format!(
+                    "; {} parede(s) de comprimento zero ficaram de fora",
+                    resumo.paredes_descartadas.len()
+                ));
+            }
         }
         Err(erro) => {
             if let Some(tela) = e.planta_dwg.tela.as_mut() {

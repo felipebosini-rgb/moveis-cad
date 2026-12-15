@@ -397,6 +397,12 @@ impl Sessao {
 
     /// Aplica uma transformação provisória no projeto em memória sem registrar no histórico nem na
     /// fila de registros do arquivo.
+    ///
+    /// **Não sobe a versão do projeto** (`versao_do_projeto`): durante o arrasto a planta (que só
+    /// se refaz quando a versão muda) continua com a posição de antes, e a vista 3D já mostra a
+    /// posição nova. Ao soltar, o registro da transação final sobe a versão e a planta se refaz
+    /// com a posição certa. Escolha de revisão (M-1): aceitável, sem uma "versão de prévia" a mais
+    /// para a planta olhar durante o arrasto.
     fn aplicar_previa_decoracao(&mut self, id: Id<ObjetoMalha>, nova: Transformacao) {
         let _ = self.projeto.transacao("Prévia de arrasto", move |tx| {
             tx.alterar(id, |o| o.posicao = nova)?;

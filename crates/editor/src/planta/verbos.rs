@@ -74,6 +74,8 @@ pub enum Verbo {
     Parede,
     /// Inserir porta, janela ou vão numa parede (cria objetos do modelo).
     Abertura,
+    /// `REF`: liga ou desliga o desenho de referência (DWG importado) por trás da vista gerada.
+    Referencia,
     Alternar(ModoAlternavel),
     /// Reconhecido, mas ainda não feito (o texto é o nome do comando).
     NaoFeito(&'static str),
@@ -95,6 +97,7 @@ impl Verbo {
             Verbo::SelecionarTudo => "Selecionar tudo",
             Verbo::Parede => "Parede",
             Verbo::Abertura => "Abertura",
+            Verbo::Referencia => "Desenho de referência",
             Verbo::Alternar(m) => m.nome(),
             Verbo::NaoFeito(n) => n,
         }
@@ -116,6 +119,7 @@ impl Verbo {
             Verbo::SelecionarTudo => "SELECT ALL",
             Verbo::Parede => "PAR",
             Verbo::Abertura => "ABR",
+            Verbo::Referencia => "REF",
             Verbo::Alternar(ModoAlternavel::Ortogonal) => "ORTHO",
             Verbo::Alternar(ModoAlternavel::Polar) => "POLAR",
             Verbo::Alternar(ModoAlternavel::Captura) => "OSNAP",
@@ -281,6 +285,8 @@ pub const APELIDOS: &[(&str, Verbo)] = &[
     ("ABR", Verbo::Abertura),
     ("ABERTURA", Verbo::Abertura),
     ("OPENING", Verbo::Abertura),
+    ("REFERENCIA", Verbo::Referencia),
+    ("REF", Verbo::Referencia),
     ("ORTHO", Alternar(ModoAlternavel::Ortogonal)),
     ("ORTOGONAL", Alternar(ModoAlternavel::Ortogonal)),
     ("POLAR", Alternar(ModoAlternavel::Polar)),

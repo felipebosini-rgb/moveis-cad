@@ -515,7 +515,11 @@ impl Sessao {
                 | Item::Pilar(_)
                 | Item::Viga(_)
                 | Item::Laje(_)
-                | Item::Parede(_) => return None,
+                | Item::Parede(_)
+                | Item::Abertura(_)
+                | Item::Escada(_)
+                | Item::Ponto(_)
+                | Item::Cobertura(_) => return None,
             }
         }
         if moveis.len() == 1 {

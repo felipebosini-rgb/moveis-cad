@@ -1991,7 +1991,11 @@ fn movel_selecionado(sessao: &Sessao) -> Option<Id<Movel>> {
             | Item::Pilar(_)
             | Item::Viga(_)
             | Item::Laje(_)
-            | Item::Parede(_) => return None,
+            | Item::Parede(_)
+            | Item::Abertura(_)
+            | Item::Escada(_)
+            | Item::Ponto(_)
+            | Item::Cobertura(_) => return None,
         };
         match dono {
             None => dono = Some(este),

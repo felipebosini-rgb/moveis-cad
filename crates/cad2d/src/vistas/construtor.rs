@@ -1,7 +1,7 @@
 //! O construtor comum das vistas: o documento em montagem, as camadas, os avisos, os tetos e
 //! as funções que acrescentam cada tipo de entidade com `Id` derivado.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use modelo::{
     Bloco, COR_POR_CAMADA, Camada, Cota, Documento2D, ESPESSURA_POR_CAMADA, Entidade2D, EstiloCota,
@@ -53,6 +53,9 @@ pub(crate) struct Construtor<'a> {
     pub avisos: Vec<AvisoDaVista>,
     pub p: &'a ParametrosVista,
     ids: Ids,
+    /// De qual objeto do modelo (o `uuid` que deu o `Id`) cada entidade gerada veio. A planta usa
+    /// isso para selecionar o objeto clicando na entidade gerada (ver [`Vista::origens`]).
+    pub origens: BTreeMap<Id<Entidade2D>, Uuid>,
     entidades: usize,
     teto_avisado: bool,
     cotas: usize,
@@ -118,6 +121,7 @@ impl<'a> Construtor<'a> {
             avisos: Vec::new(),
             p,
             ids: Ids::novo(vista),
+            origens: BTreeMap::new(),
             entidades: 0,
             teto_avisado: false,
             cotas: 0,
@@ -157,7 +161,9 @@ impl<'a> Construtor<'a> {
     }
 
     pub(crate) fn id(&mut self, base: Uuid, papel: &str, indice: u32) -> Id<Entidade2D> {
-        self.ids.id(base, papel, indice)
+        let id = self.ids.id(base, papel, indice);
+        self.origens.insert(id, base);
+        id
     }
 
     /// O teto de entidades foi atingido? (avisa uma vez)

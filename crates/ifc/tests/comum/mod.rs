@@ -776,3 +776,37 @@ pub fn esperado(projeto: &Projeto, chapas_como_objetos: bool) -> serde_json::Val
     }
     serde_json::Value::Object(saida)
 }
+
+/// Um projeto como um arquivo antigo o guardou: a parede que começa em `inicio` tem a ponta final no
+/// mesmo ponto (comprimento zero). A edição do usuário não deixa isso (R2 do PR 139); um arquivo
+/// com a parede assim abre, e a exportação avisa (IF001).
+pub fn com_parede_de_comprimento_zero(p: &Projeto, inicio: (f64, f64)) -> Projeto {
+    let mut json = serde_json::to_value(p).expect("serializa");
+    assert!(
+        zerar_a_ponta_final_da_parede(&mut json, inicio),
+        "a parede não está no JSON"
+    );
+    serde_json::from_value(json).expect("o arquivo antigo abre")
+}
+
+fn zerar_a_ponta_final_da_parede(v: &mut serde_json::Value, inicio: (f64, f64)) -> bool {
+    match v {
+        serde_json::Value::Object(m) => {
+            let comeca_ali = m.get("inicio").is_some_and(|i| {
+                i.get("x").and_then(|x| x.as_f64()) == Some(inicio.0)
+                    && i.get("y").and_then(|y| y.as_f64()) == Some(inicio.1)
+            });
+            if m.contains_key("lado_referencia") && m.contains_key("espessura") && comeca_ali {
+                let ponta = m["inicio"].clone();
+                m.insert("fim".into(), ponta);
+                return true;
+            }
+            m.values_mut()
+                .any(|x| zerar_a_ponta_final_da_parede(x, inicio))
+        }
+        serde_json::Value::Array(a) => a
+            .iter_mut()
+            .any(|x| zerar_a_ponta_final_da_parede(x, inicio)),
+        _ => false,
+    }
+}

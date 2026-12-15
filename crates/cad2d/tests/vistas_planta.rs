@@ -373,7 +373,7 @@ fn parede_de_comprimento_zero_e_abertura_fora_dela_viram_aviso() {
         &mut p,
         amb,
         (100.0, 100.0),
-        (100.0, 100.0),
+        (100.0, 200.0),
         150.0,
         LadoReferencia::Centro,
     );
@@ -387,6 +387,8 @@ fn parede_de_comprimento_zero_e_abertura_fora_dela_viram_aviso() {
     );
     abertura(&mut p, boa, TipoAbertura::Porta, 2000.0, 900.0, None);
     abertura(&mut p, boa, TipoAbertura::Janela, 100.0, 0.0, None);
+    // Um arquivo com a parede de comprimento zero (o da regra antiga): ele abre e a vista avisa.
+    let p = com_parede_de_comprimento_zero(&p, (100.0, 100.0));
     let v = planta(&p, Escopo::Ambiente(amb));
     let codigos: Vec<_> = v.avisos.iter().map(|a| a.codigo).collect();
     assert_eq!(

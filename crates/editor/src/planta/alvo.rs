@@ -204,5 +204,6 @@ pub(super) fn gerada_da_vista(
         exibicao: Arc::new(exibicao),
         fonte: Arc::new(fonte),
         avisos: Vec::new(),
+        objetos: Default::default(),
     })
 }

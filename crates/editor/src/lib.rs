@@ -108,16 +108,16 @@ pub use peso::{
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
 pub use sessao::{
     AchadoDoPainel, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela, CalculoCorrecaoBloco,
-    ComodoParaRevestimento, DadosDeForro, DadosDeLaje, DadosDeNivel, DadosDePilar, DadosDePiso,
-    DadosDePonto, DadosDeViga, ElegibilidadeRevestimento, EntradaCorrecaoBloco, ErroDecoracao,
-    ErroImportar, ErroQuarentena, EstadoDoArremate, EstadoDoTamponamento,
+    CamposADefinir, ComodoParaRevestimento, DadosDeForro, DadosDeLaje, DadosDeNivel, DadosDePilar,
+    DadosDePiso, DadosDePonto, DadosDeViga, ElegibilidadeRevestimento, EntradaCorrecaoBloco,
+    ErroDecoracao, ErroImportar, ErroQuarentena, EstadoDoArremate, EstadoDoTamponamento,
     FOLGA_PADRAO_DO_ARREMATE_MM, FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, ItemBlocoComProblema,
     LEITURAS_SEGUIDAS_FUSIVEL, LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL,
     LIMITE_DE_POSICAO_MM, LaudoPendente, LimitesDeDecoracao, LuminariaDaCena,
     ObjetoDoAcervoPreparado, PASSO_DE_GIRO_DECORACAO_GRAUS, PIXELS_POR_PASSO_DE_ZOOM,
-    POTENCIA_LUMINARIA_PADRAO_LM, PainelDoCabideiro, PedidoDeImportacao, PuloDeModelo,
-    ResultadoCorrecaoBloco, SaidaCorrecaoBloco, Sessao, SuspeitoDoRender,
-    TEMPERATURA_LUMINARIA_PADRAO_K, TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame,
+    POTENCIA_LUMINARIA_PADRAO_LM, PainelDoCabideiro, PedidoDeImportacao, PropriedadesDaAbertura,
+    PropriedadesDaParede, PuloDeModelo, ResultadoCorrecaoBloco, SaidaCorrecaoBloco, Sessao,
+    SuspeitoDoRender, TEMPERATURA_LUMINARIA_PADRAO_K, TEXTO_CONFIRMACAO_LIBERAR, TarefaDeExame,
     buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
     estourou_limiar_fusivel,
 };

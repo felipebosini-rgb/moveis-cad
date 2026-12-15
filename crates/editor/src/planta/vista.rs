@@ -17,6 +17,7 @@
 //! `Mundo::versao`, o contador de mudanças da própria planta ou o seletor mudam. Mover o mouse,
 //! dar zoom e arrastar não refazem nada disso.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cad2d::captura::FonteDeCaptura;
@@ -24,9 +25,9 @@ use cad2d::exibicao::{Exibicao, OpcoesExibicao, mm_por_unidade};
 use cad2d::indice::IndiceEntidades;
 use cad2d::vistas::{
     Escopo, Olhar, ParametrosVista, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao,
-    gerar_paginacao_de_piso, gerar_planta, gerar_planta_de_forro,
+    gerar_paginacao_de_piso, gerar_planta_com_caixas_p99, gerar_planta_de_forro,
 };
-use modelo::{Desenho2D, Id, Movel, Parede, Ponto2D, PontoPlanta, Projeto};
+use modelo::{Desenho2D, Id, Movel, ObjetoMalha, Parede, Ponto2D, PontoPlanta, Projeto};
 
 use super::alvo::{AlvoDaEdicao, gerada_da_vista, montar_do_alvo};
 use super::{Mundo, Planta};
@@ -171,11 +172,17 @@ pub(super) type ChaveLivre = (Option<Id<Desenho2D>>, u64, u64);
 pub(super) type ChaveGerada = (QueMostrar, u64, u64);
 
 /// Gera a vista do que o seletor pede. `Err` é o motivo (em português) de não haver vista.
-pub(super) fn gerar(projeto: &Projeto, que: QueMostrar) -> Result<VistaGeradaPronta, String> {
+pub(super) fn gerar(
+    projeto: &Projeto,
+    que: QueMostrar,
+    caixas_p99: &BTreeMap<Id<ObjetoMalha>, [f64; 6]>,
+) -> Result<VistaGeradaPronta, String> {
     let parametros = ParametrosVista::default();
     let vista = match que {
         QueMostrar::Desenho => return Err("O seletor está em desenho livre.".to_owned()),
-        QueMostrar::Planta(escopo) => gerar_planta(projeto, escopo, &parametros),
+        QueMostrar::Planta(escopo) => {
+            gerar_planta_com_caixas_p99(projeto, escopo, &parametros, caixas_p99)
+        }
         QueMostrar::Elevacao {
             parede,
             olhando_para,
@@ -328,7 +335,7 @@ impl Planta {
         } else if self.que_mostrar.e_gerada() && self.alvo.e_livre() {
             let chave: ChaveGerada = (self.que_mostrar, mundo.versao, self.mudancas);
             if self.cache_gerada.as_ref().is_none_or(|(c, _)| *c != chave) {
-                let v = gerar(mundo.projeto, self.que_mostrar);
+                let v = gerar(mundo.projeto, self.que_mostrar, &mundo.caixas_p99);
                 self.erro_da_vista = v.as_ref().err().cloned();
                 self.cache_gerada = v.ok().map(|v| (chave, v));
             }

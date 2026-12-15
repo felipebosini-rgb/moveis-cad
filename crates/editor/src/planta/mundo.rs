@@ -13,13 +13,15 @@
 //! histórico). Um lote de vários comandos (as linhas de um `LINE` com vários segmentos) é atômico:
 //! roda sobre uma cópia do documento e só a troca pelo original se todos funcionaram.
 
+use std::collections::BTreeMap;
+
 use cad2d::GanchosCotas;
 use cad2d::comandos::{Comando, Contexto, MemoriaDosComandos, aplicar};
 use cad2d::edicao::ResultadoEdicao;
 use cad2d::prancha::{EstadoDaVista, estado_e_documentos_da_vista};
 use modelo::{
-    DefinicaoDeVista, Desenho2D, Documento2D, DonoDesenho, Entidade2D, Historico, Id, Prancha,
-    Projeto, Registro,
+    DefinicaoDeVista, Desenho2D, Documento2D, DonoDesenho, Entidade2D, Historico, Id, ObjetoMalha,
+    Prancha, Projeto, Registro,
 };
 
 /// O projeto e o histórico emprestados à planta durante uma chamada.
@@ -33,6 +35,9 @@ pub struct Mundo<'a> {
     pub versao: u64,
     /// Os registros que esta chamada aplicou, na ordem (transações, desfazer, refazer).
     pub aplicados: Vec<Registro>,
+    /// Caixa P99 (mm, no espaço da vista) dos blocos em quarentena: a planta desenha o contorno
+    /// com a mesma caixa da vista 3D. Vazio quando a planta é montada fora da sessão.
+    pub caixas_p99: BTreeMap<Id<ObjetoMalha>, [f64; 6]>,
 }
 
 impl<'a> Mundo<'a> {
@@ -43,7 +48,15 @@ impl<'a> Mundo<'a> {
             somente_leitura: false,
             versao: 0,
             aplicados: Vec::new(),
+            caixas_p99: BTreeMap::new(),
         }
+    }
+
+    /// O mesmo, com as caixas P99 dos blocos em quarentena (ver [`Mundo::caixas_p99`]).
+    #[must_use]
+    pub fn com_caixas_p99(mut self, caixas: BTreeMap<Id<ObjetoMalha>, [f64; 6]>) -> Self {
+        self.caixas_p99 = caixas;
+        self
     }
 
     /// O mesmo, com a versão do projeto que a sessão tem.

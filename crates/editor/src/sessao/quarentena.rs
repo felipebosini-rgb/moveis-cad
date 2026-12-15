@@ -738,6 +738,17 @@ impl Sessao {
         Some(vista3d::caixa_p99_no_espaco_da_vista(importada, caixa))
     }
 
+    /// Caixa P99 de cada bloco em quarentena que tem uma, no espaço da vista: a planta desenha o
+    /// contorno com a mesma caixa que a vista 3D (ver `Mundo::caixas_p99`).
+    pub fn caixas_p99_da_planta(&self) -> BTreeMap<Id<ObjetoMalha>, [f64; 6]> {
+        self.projeto
+            .malhas()
+            .iter()
+            .filter(|(_, m)| m.tem_quarentena())
+            .filter_map(|(id, _)| Some((id, self.caixa_p99_do_objeto_na_vista(id)?)))
+            .collect()
+    }
+
     /// Caixas laranja tracejadas de todos os blocos e partes em quarentena no projeto atual.
     pub fn caixas_de_quarentena(&self) -> Vec<CaixaDeQuarentena> {
         vista3d::caixas_de_quarentena(&self.projeto, |id| self.caixa_p99_do_objeto_na_vista(id))

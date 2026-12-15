@@ -185,6 +185,54 @@ fn caixa_laranja_de_bloco_y_para_cima_fica_de_pe_na_vista() {
 }
 
 #[test]
+fn planta_recebe_a_mesma_caixa_laranja_da_vista() {
+    // Mesmo bloco de Y para cima do teste da vista: o contorno da planta tem de ser a caixa da
+    // vista 3D (não a das impressões nem o cubo padrão).
+    let mut cena = cena_simples();
+    cena.eixo_para_cima = Eixo::Y;
+    let laudo = Laudo {
+        versao_das_regras: inspecao::VERSAO_REGRAS_PADRAO,
+        mm_por_unidade: 1.0,
+        achados: vec![Achado {
+            codigo: Codigo::B01,
+            gravidade: Gravidade::Bloqueante,
+            parte: None,
+            quantidade: 1,
+            medida: None,
+            correcao: Correcao::Automatica,
+            dados_extras: None,
+        }],
+        resumo: ResumoDoLaudo {
+            bloqueante: 1,
+            caixa_p99_mm: Some([-250.0, 0.0, -250.0, 250.0, 2000.0, 250.0]),
+            ..Default::default()
+        },
+    };
+    let (s, id, _, _) = sessao_com_bloco(
+        "Abajur Planta",
+        Transformacao::identidade(),
+        Some(Quarentena {
+            codigos: vec!["B01".into()],
+        }),
+        cena,
+        Some(laudo),
+    );
+    let caixa_da_vista = s.caixas_de_quarentena()[0].caixa;
+    let caixa_da_planta = s.caixas_p99_da_planta()[&id];
+    let esperada = [
+        caixa_da_vista.min[0],
+        caixa_da_vista.min[1],
+        caixa_da_vista.min[2],
+        caixa_da_vista.max[0],
+        caixa_da_vista.max[1],
+        caixa_da_vista.max[2],
+    ];
+    for (i, (a, b)) in caixa_da_planta.iter().zip(esperada).enumerate() {
+        assert!((a - b).abs() < 1e-9, "eixo {i}: planta {a} vista {b}");
+    }
+}
+
+#[test]
 fn caixa_laranja_em_anotacoes_selecionavel_e_rodape_com_achado_mais_grave() {
     let laudo = Laudo {
         versao_das_regras: inspecao::VERSAO_REGRAS_PADRAO,

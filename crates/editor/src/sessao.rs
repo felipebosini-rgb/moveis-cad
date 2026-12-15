@@ -2875,13 +2875,15 @@ impl Sessao {
     ) -> R {
         self.cancelar_arrasto_decoracao();
         let em_dia = self.planta_em_dia();
+        let caixas_p99 = self.caixas_p99_da_planta();
         let mut planta = std::mem::take(&mut self.planta);
         if let Some(e) = self.configuracao.esquema_mouse {
             planta.definir_esquema_do_mouse(e);
         }
         let mut mundo = crate::planta::Mundo::novo(&mut self.projeto, &mut self.historico)
             .com_versao(self.versao_do_projeto)
-            .somente_leitura(self.somente_leitura);
+            .somente_leitura(self.somente_leitura)
+            .com_caixas_p99(caixas_p99);
         let r = f(&mut planta, &mut mundo);
         let aplicados = std::mem::take(&mut mundo.aplicados);
         self.planta = planta;

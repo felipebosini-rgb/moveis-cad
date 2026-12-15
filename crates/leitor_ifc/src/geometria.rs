@@ -26,7 +26,7 @@ use crate::Controle;
 use crate::erro::{Erro, Limite};
 use crate::escaneio::{Escaneio, Registro, para_cada_referencia};
 use crate::formato::{conteudo_entre_parenteses, dividir_argumentos, texto_de_argumento};
-use crate::opcoes::{BYTES_POR_TRIANGULO_CONTA, Opcoes};
+use crate::opcoes::{BYTES_POR_TRIANGULO_CONTA, ITENS_MAXIMOS_DO_VAO, Opcoes};
 use crate::relatorio::{Caixa, FALHAS_DETALHADAS_MAXIMAS, FalhaDeElemento, Relatorio};
 
 /// Malha de um elemento de construção, pronta para o programa.
@@ -317,6 +317,19 @@ fn gerar_interno(
     let vazios = opcoes
         .aplicar_vazios
         .then(|| ifc_lite_geometry::void_index_from_content(texto, &mut decodificador));
+    // Hospedeiros com um vão de mais de `ITENS_MAXIMOS_DO_VAO` itens: saem sem os vazios, como os que
+    // passam do teto de aberturas (o recorte desse vão custa quase cúbico nos itens).
+    let mut hospedeiros_com_vao_pesado: HashSet<u32> = HashSet::new();
+    if let Some(indice_vazios) = &vazios {
+        for (hospedeiro, aberturas) in indice_vazios {
+            if aberturas
+                .iter()
+                .any(|&vao| itens_do_vao(&mut decodificador, vao) > ITENS_MAXIMOS_DO_VAO)
+            {
+                hospedeiros_com_vao_pesado.insert(*hospedeiro);
+            }
+        }
+    }
     let teto_saida = opcoes
         .triangulos_maximos_por_objeto
         .saturating_mul(BYTES_POR_TRIANGULO_CONTA);
@@ -358,9 +371,13 @@ fn gerar_interno(
         let aberturas = vazios
             .as_ref()
             .map_or(0, |indice| indice.get(&registro.id).map_or(0, Vec::len));
-        let sem_vazios = aberturas > opcoes.aberturas_maximas_por_hospedeiro;
+        let pesado = hospedeiros_com_vao_pesado.contains(&registro.id);
+        let sem_vazios = pesado || aberturas > opcoes.aberturas_maximas_por_hospedeiro;
         if sem_vazios {
             relatorio.elementos_sem_vazios += 1;
+            if pesado {
+                relatorio.elementos_sem_vazios_por_itens += 1;
+            }
             maior_abertura = maior_abertura.max(aberturas);
             saiu_sem_vazios.insert(registro.id);
         }
@@ -450,10 +467,17 @@ fn gerar_interno(
         relatorio.elementos_com_malha += 1;
         malhas.push(malha);
     }
-    if relatorio.elementos_sem_vazios > 0 {
+    let contados = relatorio.elementos_sem_vazios - relatorio.elementos_sem_vazios_por_itens;
+    if contados > 0 {
         relatorio.avisos.push(format!(
-            "{} elemento(s) com mais de {} aberturas saíram da malha sem os vazios (o maior tinha {maior_abertura}); a malha deles tem o corpo cheio, sem os furos.",
-            relatorio.elementos_sem_vazios, opcoes.aberturas_maximas_por_hospedeiro
+            "{contados} elemento(s) com mais de {} aberturas saíram da malha sem os vazios (o maior tinha {maior_abertura}); a malha deles tem o corpo cheio, sem os furos.",
+            opcoes.aberturas_maximas_por_hospedeiro
+        ));
+    }
+    if relatorio.elementos_sem_vazios_por_itens > 0 {
+        relatorio.avisos.push(format!(
+            "{} elemento(s) com um vão de mais de {ITENS_MAXIMOS_DO_VAO} itens saíram da malha sem os vazios; a malha deles tem o corpo cheio, sem os furos.",
+            relatorio.elementos_sem_vazios_por_itens
         ));
     }
     relatorio.triangulos_total = triangulos_total;
@@ -592,4 +616,26 @@ fn juntar(
         },
         caixa,
     ))
+}
+
+/// Itens do corpo de um vão (`IfcOpeningElement`): os itens de todas as representações do produto.
+/// Um registro que não se decodifica conta zero.
+fn itens_do_vao(decodificador: &mut EntityDecoder, vao: u32) -> usize {
+    let Ok(produto) = decodificador.decode_by_id(vao) else {
+        return 0;
+    };
+    let Some(definicao) = produto.get_ref(6) else {
+        return 0;
+    };
+    let Ok(forma) = decodificador.decode_by_id(definicao) else {
+        return 0;
+    };
+    let representacoes = forma.get_refs(2).unwrap_or_default();
+    let mut total = 0usize;
+    for rep_id in representacoes {
+        if let Ok(rep) = decodificador.decode_by_id(rep_id) {
+            total += rep.get_refs(3).map_or(0, |itens| itens.len());
+        }
+    }
+    total
 }

@@ -539,3 +539,88 @@ fn glb_citado_como_recurso_original_nao_recusa_a_reimportacao() {
     });
     assert!(r.is_ok(), "reimportação recusada: {}", r.err().unwrap());
 }
+
+/// Um vão de `3 * k` blocos que preenchem a envolvente (três regiões fatiadas em eixos diferentes), a
+/// pior forma para a checagem de cobertura por células (ver `formam_paralelepipedo`).
+fn ifc_vao_fatiado(k: usize) -> String {
+    let base = ifc_parede_com_porta("SINGLE_SWING_LEFT");
+    let mut itens = Vec::new();
+    let mut linhas = String::new();
+    let mut n = 1000usize;
+    let mut caixa = |cx: f64,
+                     cy: f64,
+                     dx: f64,
+                     dy: f64,
+                     z0: f64,
+                     dz: f64,
+                     linhas: &mut String|
+     -> usize {
+        let (sol, perf, ax2, pt2, ax3, pt3) = (n, n + 1, n + 2, n + 3, n + 4, n + 5);
+        n += 6;
+        linhas.push_str(&format!(
+            "#{sol}=IFCEXTRUDEDAREASOLID(#{perf},#{ax3},#8,{dz:.4});\n#{perf}=IFCRECTANGLEPROFILEDEF(.AREA.,$,#{ax2},{dx:.4},{dy:.4});\n#{ax2}=IFCAXIS2PLACEMENT2D(#{pt2},$);\n#{pt2}=IFCCARTESIANPOINT(({cx:.4},{cy:.4}));\n#{ax3}=IFCAXIS2PLACEMENT3D(#{pt3},#8,#9);\n#{pt3}=IFCCARTESIANPOINT((0.,0.,{z0:.4}));\n"
+        ));
+        sol
+    };
+    let kf = k as f64;
+    for i in 0..k {
+        let f = i as f64;
+        itens.push(caixa(
+            1135.0,
+            0.0,
+            270.0,
+            220.0,
+            1050.0 * f / kf,
+            1050.0 / kf,
+            &mut linhas,
+        ));
+        let dy = 220.0 / kf;
+        itens.push(caixa(
+            1400.0,
+            -110.0 + dy * (f + 0.5),
+            260.0,
+            dy,
+            0.0,
+            1050.0,
+            &mut linhas,
+        ));
+        let dx = 270.0 / kf;
+        itens.push(caixa(
+            1530.0 + dx * (f + 0.5),
+            0.0,
+            dx,
+            220.0,
+            0.0,
+            1050.0,
+            &mut linhas,
+        ));
+    }
+    let lista = itens
+        .iter()
+        .map(|i| format!("#{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    base.replace(
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34));",
+        &format!("#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',({lista}));\n{linhas}"),
+    )
+}
+
+/// S3 (revisão 2 do PR 135): o vão com 600 blocos (173 KB) levava 7,7 s em debug, e o custo cresce
+/// com quase n^4. Acima do teto de itens por vão, ele vai para referência sem percorrer a cobertura
+/// por células, e a conversão termina rápido.
+#[test]
+fn vao_com_600_blocos_vai_para_referencia_sem_custo_cubico() {
+    let texto = ifc_vao_fatiado(200);
+    let inicio = std::time::Instant::now();
+    let c = converter(texto, false);
+    let tempo = inicio.elapsed();
+    assert!(
+        c.aberturas.is_empty(),
+        "o vão de 600 blocos não devia ser nativo"
+    );
+    assert!(
+        tempo < std::time::Duration::from_secs(2),
+        "converter o vão de 600 blocos levou {tempo:?}"
+    );
+}

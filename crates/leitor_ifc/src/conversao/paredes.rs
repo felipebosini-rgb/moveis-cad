@@ -275,6 +275,11 @@ impl Contexto<'_> {
         if itens.is_empty() {
             return Err(MotivoReferencia::SemRepresentacaoDeCorpo);
         }
+        // Acima do teto, o vão vai para referência sem percorrer os itens: a cobertura por células de
+        // `formam_paralelepipedo` custa cúbico nos itens, e um arquivo hostil põe centenas num vão.
+        if itens.len() > crate::opcoes::ITENS_MAXIMOS_DO_VAO {
+            return Err(MotivoReferencia::VariosItensNoCorpo);
+        }
         let mut caixas = Vec::with_capacity(itens.len());
         let mut s0_uni = f64::INFINITY;
         let mut s1_uni = f64::NEG_INFINITY;

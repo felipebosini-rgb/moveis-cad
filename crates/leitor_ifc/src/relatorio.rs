@@ -150,6 +150,9 @@ pub struct Relatorio {
     /// Elementos com mais aberturas que [`Opcoes::aberturas_maximas_por_hospedeiro`](crate::Opcoes):
     /// saíram da malha **sem** os vazios (o aviso diz quantas aberturas o maior tinha).
     pub elementos_sem_vazios: usize,
+    /// Elementos que saíram da malha **sem** os vazios porque um vão deles tem mais itens que
+    /// `ITENS_MAXIMOS_DO_VAO` (o recorte custa quase cúbico nos itens).
+    pub elementos_sem_vazios_por_itens: usize,
     /// Triângulos somados de todos os elementos.
     pub triangulos_total: u64,
     /// Bytes guardados nas malhas (posições, normais e índices de cada `MalhaLida`).
@@ -207,6 +210,7 @@ impl Default for Relatorio {
             falhas_de_elementos_omitidas: 0,
             aberturas_nao_geradas: 0,
             elementos_sem_vazios: 0,
+            elementos_sem_vazios_por_itens: 0,
             triangulos_total: 0,
             bytes_malhas: 0,
             caixa_modelo_mm: None,

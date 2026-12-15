@@ -2961,6 +2961,50 @@ impl Sessao {
         self.geracao_caixas = self.geracao_caixas.wrapping_add(1);
     }
 
+    /// O topo das pilhas de passo da sessão que o histórico do projeto não tem (a luminária criada
+    /// no 3D, se ela é o passo mais recente de cada lado). A planta e a prancha o leem para pedir o
+    /// desfazer e o refazer à sessão na ordem certa (ver [`TopoDaSessao`](crate::planta::TopoDaSessao)).
+    fn topo_da_sessao(&self) -> crate::planta::TopoDaSessao {
+        let nome = |p: &PassoSessao| match p {
+            PassoSessao::CriarLuminaria(lum) => Some(format!("Pôr {}", lum.nome)),
+            PassoSessao::Projeto => None,
+        };
+        crate::planta::TopoDaSessao {
+            desfazer: self.passos_desfazer.last().and_then(nome),
+            refazer: self.passos_refazer.last().and_then(nome),
+        }
+    }
+
+    /// Anota nas pilhas de passo da sessão o que a planta ou a prancha aplicou ao projeto. Um passo
+    /// novo vai para o desfazer (e limpa o refazer); um desfazer ou refazer do histórico move o
+    /// passo do projeto entre as duas pilhas, como o [`Sessao::desfazer`] faz. Assim o histórico do
+    /// projeto e as pilhas ficam na mesma ordem, e o Ctrl+Z desfaz o passo mais recente de qualquer
+    /// vista (luminária, parede ou abertura).
+    fn anotar_passos_da_planta(&mut self, aplicados: Vec<crate::planta::Aplicado>) {
+        use crate::planta::Sentido;
+        for a in aplicados {
+            self.registrar_aplicado(&a.registro);
+            match a.sentido {
+                Sentido::Novo => {
+                    self.passos_desfazer.push(PassoSessao::Projeto);
+                    self.passos_refazer.clear();
+                }
+                Sentido::Desfeito => {
+                    if matches!(self.passos_desfazer.last(), Some(PassoSessao::Projeto)) {
+                        self.passos_desfazer.pop();
+                        self.passos_refazer.push(PassoSessao::Projeto);
+                    }
+                }
+                Sentido::Refeito => {
+                    if matches!(self.passos_refazer.last(), Some(PassoSessao::Projeto)) {
+                        self.passos_refazer.pop();
+                        self.passos_desfazer.push(PassoSessao::Projeto);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn planta_com<R>(
         &mut self,
         f: impl FnOnce(&mut crate::planta::Planta, &mut crate::planta::Mundo<'_>) -> R,
@@ -2973,19 +3017,23 @@ impl Sessao {
         if let Some(e) = self.configuracao.esquema_mouse {
             planta.definir_esquema_do_mouse(e);
         }
+        let topo = self.topo_da_sessao();
         let mut mundo = crate::planta::Mundo::novo(&mut self.projeto, &mut self.historico)
             .com_versao(self.versao_do_projeto)
             .somente_leitura(self.somente_leitura)
             .com_caixas_p99(caixas_p99)
             .com_geracao_das_caixas(geracao_caixas)
-            .com_selecao_do_modelo(&mut self.selecao);
+            .com_selecao_do_modelo(&mut self.selecao)
+            .com_topo_da_sessao(topo);
         let r = f(&mut planta, &mut mundo);
         let aplicados = std::mem::take(&mut mundo.aplicados);
+        let pedido = mundo.pedido_da_sessao.take();
         self.planta = planta;
+        if let Some(refazer) = pedido {
+            self.passo_do_historico(refazer);
+        }
         if !aplicados.is_empty() {
-            for registro in &aplicados {
-                self.registrar_aplicado(registro);
-            }
+            self.anotar_passos_da_planta(aplicados);
             self.invalidar_cena();
             let projeto = &self.projeto;
             let luminarias = &self.luminarias;
@@ -3032,16 +3080,20 @@ impl Sessao {
         if let Some(e) = self.configuracao.esquema_mouse {
             prancha.planta_mut().definir_esquema_do_mouse(e);
         }
+        let topo = self.topo_da_sessao();
         let mut mundo = crate::planta::Mundo::novo(&mut self.projeto, &mut self.historico)
             .com_versao(self.versao_do_projeto)
-            .somente_leitura(self.somente_leitura);
+            .somente_leitura(self.somente_leitura)
+            .com_topo_da_sessao(topo);
         let r = f(&mut prancha, &mut mundo);
         let aplicados = std::mem::take(&mut mundo.aplicados);
+        let pedido = mundo.pedido_da_sessao.take();
         self.prancha = prancha;
+        if let Some(refazer) = pedido {
+            self.passo_do_historico(refazer);
+        }
         if !aplicados.is_empty() {
-            for registro in &aplicados {
-                self.registrar_aplicado(registro);
-            }
+            self.anotar_passos_da_planta(aplicados);
             self.invalidar_cena();
             let projeto = &self.projeto;
             let luminarias = &self.luminarias;

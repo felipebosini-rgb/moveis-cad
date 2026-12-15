@@ -201,4 +201,60 @@ mod testes {
         s.planta_com(|p, m| p.linha_enter(m, "E"));
         assert!(!s.projeto().paredes().contem(baixo));
     }
+
+    /// Põe uma luminária na pilha de desfazer da sessão, como o "Pôr luminária" do 3D faz (sem o
+    /// bloco com laudo, que o teste não precisa).
+    fn por_luminaria(s: &mut Sessao) {
+        let lum = super::super::quarentena::LuminariaDaCena {
+            id: modelo::Uuid::new_v4(),
+            nome: "Luminária de teste".to_owned(),
+            luz: vista3d::realista::Luz::pontual([0.0, 0.0, 2500.0], 800.0, 3000.0),
+            bloco_origem: None,
+        };
+        s.luminarias.push(lum.clone());
+        s.passos_desfazer
+            .push(super::super::quarentena::PassoSessao::CriarLuminaria(lum));
+        s.passos_refazer.clear();
+    }
+
+    #[test]
+    fn ctrl_z_na_planta_desfaz_a_luminaria_que_e_o_passo_mais_recente_e_nao_a_parede() {
+        let (mut s, _, baixo, _, _) = sessao_com_sala_e_janela();
+        // Passo 1 (planta): apaga a parede.
+        s.planta_com(|p, m| p.clicar_em(m, q(1000.0, 75.0), Modificadores::NENHUM));
+        s.planta_com(|p, m| p.tecla(m, crate::planta::TeclaDeComando::Delete));
+        assert!(!s.projeto().paredes().contem(baixo));
+        // Passo 2 (3D): a luminária, o passo mais recente.
+        por_luminaria(&mut s);
+        // Ctrl+Z com foco na planta tira a luminária; a parede continua apagada.
+        s.planta_com(|p, m| p.tecla(m, crate::planta::TeclaDeComando::CtrlZ));
+        assert!(
+            s.luminarias.is_empty(),
+            "a luminária é o passo mais recente"
+        );
+        assert!(!s.projeto().paredes().contem(baixo));
+        // Ctrl+Z de novo tira o apagar da parede, que é o passo do projeto.
+        s.planta_com(|p, m| p.tecla(m, crate::planta::TeclaDeComando::CtrlZ));
+        assert!(s.projeto().paredes().contem(baixo));
+    }
+
+    #[test]
+    fn desfazer_do_3d_depois_de_passo_da_planta_tira_o_passo_da_planta_primeiro() {
+        let (mut s, _, baixo, _, _) = sessao_com_sala_e_janela();
+        // Luminária (3D) primeiro, depois apagar a parede (planta): o mais recente é a parede.
+        por_luminaria(&mut s);
+        s.planta_com(|p, m| p.clicar_em(m, q(1000.0, 75.0), Modificadores::NENHUM));
+        s.planta_com(|p, m| p.tecla(m, crate::planta::TeclaDeComando::Delete));
+        assert!(!s.projeto().paredes().contem(baixo));
+        s.desfazer();
+        assert!(
+            s.projeto().paredes().contem(baixo),
+            "o Ctrl+Z do 3D devia desfazer o apagar da parede (o passo mais recente)"
+        );
+        assert_eq!(
+            s.luminarias.len(),
+            1,
+            "a luminária fica até o próximo Ctrl+Z"
+        );
+    }
 }

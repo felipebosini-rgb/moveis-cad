@@ -71,7 +71,10 @@ pub use ferramentas::Ferramenta2D;
 pub use linha::{Linha, LinhaDeComando, TipoDeLinha};
 pub use maquina::{ParametrosDaAbertura, ParametrosDeConstrucao};
 pub use modos::{EntradaDinamica, MIRA_MAXIMA, MIRA_PADRAO, Modos, TeclaDeComando};
-pub use mundo::{DestinoDoLote, Executado, Mundo, executar_lote, executar_lote_em};
+pub use mundo::{
+    Aplicado, DestinoDoLote, Executado, Mundo, Sentido, TopoDaSessao, executar_lote,
+    executar_lote_em,
+};
 pub use quadro::{AlcaVisivel, CaixaDeSelecao, GradeVisivel, MarcadorDeCaptura, Quadro};
 pub use seletor::OpcaoDeVista;
 pub use verbos::{Analise, ModoAlternavel, Verbo, analisar};

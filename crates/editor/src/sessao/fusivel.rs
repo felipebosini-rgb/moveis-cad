@@ -285,7 +285,9 @@ impl Sessao {
             .filter(|o| matches!(o.referencia, ReferenciaObjeto::Ponto { .. }))
             .map(|o| o.id)
             .collect();
-        let cena_exportacao = cena.sem_decoracoes(&excluidos).sem_objetos_ids(&pontos);
+        // Primeiro os pontos (pelos ids da cena atual); depois as decorações, que se acham pela
+        // referência e não pelo id, já que cada filtragem renumera os ids.
+        let cena_exportacao = cena.sem_objetos_ids(&pontos).sem_decoracoes(&excluidos);
         (cena_exportacao, aviso)
     }
 }

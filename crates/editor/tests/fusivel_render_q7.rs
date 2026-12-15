@@ -274,6 +274,47 @@ fn exportacao_com_suspeito_nao_resolvido_sai_sem_ele_e_avisa() {
 }
 
 #[test]
+fn exportacao_sem_suspeito_e_sem_ponto_tecnico_tira_os_dois_mesmo_com_ids_renumerados() {
+    // Os pontos técnicos saem pelo id da cena atual; o suspeito, pela referência. Se o suspeito saísse
+    // primeiro (e os ids renumerassem), o ponto de id 3 ficaria e o suspeito, de id 2, já não batia.
+    let (mut sessao, _, cena, id_chapa, id_decor) = sessao_com_bloco("Lustre", false);
+    let mut contadores = vec![ContadoresObjetoGpu::default(); (id_decor as usize) + 1];
+    contadores[id_decor as usize] = ContadoresObjetoGpu {
+        invalidas: 128,
+        brilho_anomalo: 0,
+        tocadas: 200,
+    };
+    sessao.registrar_leitura_fusivel(&cena, &contadores);
+    sessao.registrar_leitura_fusivel(&cena, &contadores);
+
+    let mut com_ponto = cena.clone();
+    let id_ponto = com_ponto.adicionar(
+        vista3d::ReferenciaObjeto::Ponto {
+            ponto: modelo::Id::de_uuid(modelo::Uuid::from_u128(77)),
+        },
+        "Ponto técnico".into(),
+        vista3d::MalhaMundo::caixa_orientada(
+            &modelo::Transformacao::identidade(),
+            10.0,
+            10.0,
+            10.0,
+            [1, 2, 3, 255],
+        ),
+    );
+    let (cena_exportacao, _) = sessao.preparar_cena_para_exportacao(&com_ponto);
+    assert!(cena_exportacao.objeto_por_id(id_decor).is_none());
+    assert!(
+        cena_exportacao
+            .objetos
+            .iter()
+            .all(|o| !matches!(o.referencia, vista3d::ReferenciaObjeto::Ponto { .. }))
+    );
+    assert_eq!(cena_exportacao.objetos.len(), 1, "só a chapa fica");
+    assert!(cena_exportacao.objeto_por_id(id_chapa).is_some());
+    assert!(id_ponto > id_decor);
+}
+
+#[test]
 fn codigo_b19_tem_textos_em_portugues() {
     assert_eq!(Codigo::B19.rotulo(), "B19");
     assert!(Codigo::TODOS.contains(&Codigo::B19));

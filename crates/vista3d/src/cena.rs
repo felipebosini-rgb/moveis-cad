@@ -1427,40 +1427,21 @@ impl CenaVista {
         if excluidas.is_empty() {
             return self.clone();
         }
-        CenaVista {
-            objetos: self
-                .objetos
-                .iter()
-                .filter(|o| match o.referencia {
-                    ReferenciaObjeto::Decoracao { malha } => !excluidas.contains(&malha),
-                    _ => true,
-                })
-                .cloned()
-                .collect(),
-            aparencias: self.aparencias.clone(),
-            texturas: self.texturas.clone(),
-            dimensoes_dos_grupos: self.dimensoes_dos_grupos.clone(),
-            malhas_base: self.malhas_base.clone(),
-        }
+        // Pela `filtrada`: os ids renumeram (1..n), como a cena que a GPU e a imagem esperam.
+        self.filtrada(|o| match o.referencia {
+            ReferenciaObjeto::Decoracao { malha } => !excluidas.contains(&malha),
+            _ => true,
+        })
     }
 
-    /// Cópia da cena sem os objetos cujos `id`s estão em `excluidos`.
+    /// Cópia da cena sem os objetos cujos `id`s estão em `excluidos` (os ids da cena **antes** desta
+    /// chamada). Renumera os ids como [`filtrada`](Self::filtrada): quem encadear outra filtragem
+    /// por `id` tem de usar os ids da cena original, antes de qualquer uma delas.
     pub fn sem_objetos_ids(&self, excluidos: &BTreeSet<u32>) -> Self {
         if excluidos.is_empty() {
             return self.clone();
         }
-        CenaVista {
-            objetos: self
-                .objetos
-                .iter()
-                .filter(|o| !excluidos.contains(&o.id))
-                .cloned()
-                .collect(),
-            aparencias: self.aparencias.clone(),
-            texturas: self.texturas.clone(),
-            dimensoes_dos_grupos: self.dimensoes_dos_grupos.clone(),
-            malhas_base: self.malhas_base.clone(),
-        }
+        self.filtrada(|o| !excluidos.contains(&o.id))
     }
 
     /// Procura um objeto pelo `id` numérico usado na BVH (`TrianguloBvh::objeto`).
@@ -4714,6 +4695,33 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
         c.dimensoes_dos_grupos.insert("A".into(), [1.0, 2.0, 3.0]);
         c.dimensoes_dos_grupos.insert("C".into(), [4.0, 5.0, 6.0]);
         c
+    }
+
+    #[test]
+    fn sem_decoracoes_e_sem_objetos_ids_renumeram_os_ids_e_a_lista_de_grupos_nao_quebra() {
+        // Sem o suspeito (ou sem os pontos técnicos) a cena fica com ids 1..n. A lista de grupos
+        // (`grupos_da_cena`) indexa pelo id: com os ids antigos (1 e 3, sem o 2) dava pânico.
+        let c = cena_de_tres_caixas();
+        let excl: BTreeSet<Id<ObjetoMalha>> =
+            BTreeSet::from([Id::de_uuid(modelo::Uuid::from_u128(2))]);
+        let sem_deco = c.sem_decoracoes(&excl);
+        assert_eq!(
+            sem_deco.objetos.iter().map(|o| o.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(sem_deco.objeto(2).unwrap().nome, "caixa 2");
+        let grupos = crate::maquete::grupos_da_cena(&sem_deco);
+        assert_eq!(grupos.len(), sem_deco.objetos.len() + 1);
+        assert!(grupos[1] != 0 && grupos[2] != 0);
+
+        let sem_id = c.sem_objetos_ids(&BTreeSet::from([2u32]));
+        assert_eq!(
+            sem_id.objetos.iter().map(|o| o.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(sem_id.objeto(2).unwrap().nome, "caixa 2");
+        let grupos = crate::maquete::grupos_da_cena(&sem_id);
+        assert_eq!(grupos.len(), sem_id.objetos.len() + 1);
     }
 
     #[test]

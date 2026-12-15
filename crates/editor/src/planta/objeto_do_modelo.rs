@@ -473,8 +473,11 @@ pub(crate) fn planejar_esticar(
     Ok(plano)
 }
 
-/// Abaixo deste seno (entre a ligada e a parede trocada) a ligada é colinear, ou quase: não muda.
-const SENO_MINIMO_DA_LIGADA_NA_TROCA: f64 = 1e-3;
+/// Abaixo deste seno (entre a ligada e a parede trocada) a ligada é tratada como colinear: não muda.
+/// O deslize da ponta é `deslocamento / seno`; com 0,25 (cerca de 15 graus) ele fica em no máximo
+/// 4 vezes o deslocamento do eixo (meia espessura ou a espessura), em vez de metros numa ligada
+/// quase paralela.
+const SENO_MINIMO_DA_LIGADA_NA_TROCA: f64 = 0.25;
 
 /// R7 (troca do lado de referência): o eixo de `parede` anda `andar` mm na normal, e o corpo dela fica
 /// onde estava (o lado de referência muda, a face física não). Cada parede ligada por uma ponta à ponta

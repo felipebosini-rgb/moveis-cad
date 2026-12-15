@@ -601,3 +601,30 @@ fn r6_planta_padrao_segue_o_nome_do_ambiente_sem_piso_a_definir() {
         "sem o nome do cômodo: {textos:?}"
     );
 }
+
+/// R7 (sonda S2): o SOBE de uma escada no sentido do Y sai girado a 90 graus, como antes da etiqueta
+/// nova. Saía a 0 (horizontal) e a caixa de anticolisão reservada era a girada, não a desenhada.
+#[test]
+fn r7_sobe_da_escada_no_y_sai_girado_a_90_graus() {
+    let casa = casa_d7::montar_casa_d7();
+    let v = cad2d::vistas::gerar_planta(
+        &casa.projeto,
+        cad2d::vistas::Escopo::Nivel(Some(casa.nivel_terreo)),
+        &cad2d::vistas::ParametrosVista::default(),
+    );
+    let sobe: Vec<f64> = v
+        .documento
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) if t.valor == "SOBE" => Some(t.rotacao),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sobe.len(), 1, "um SOBE na planta do térreo");
+    assert!(
+        (sobe[0] - 90.0).abs() < 1e-6,
+        "SOBE no sentido do Y: {}",
+        sobe[0]
+    );
+}

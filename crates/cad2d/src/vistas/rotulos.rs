@@ -409,7 +409,8 @@ pub(crate) fn escrever_etiquetas(c: &mut Construtor<'_>, etiquetas: &[Etiqueta])
     for (&i, p) in ordem.iter().zip(posicionados) {
         let e = &etiquetas[i];
         let id = c.id(e.base, e.papel, e.indice);
-        c.texto_centrado(id, p.posicao, p.altura_modelo, &p.texto, 0.0);
+        // R7: o texto sai com a rotação do rótulo (o SOBE da escada), a mesma da caixa de anticolisão.
+        c.texto_centrado(id, p.posicao, p.altura_modelo, &p.texto, p.rotacao);
         if e.vermelha {
             c.colorir(id, COR_A_DEFINIR);
         }

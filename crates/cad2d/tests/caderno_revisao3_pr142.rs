@@ -910,8 +910,9 @@ fn pendencias_de_nao_cabe(p: &Projeto) -> Vec<cad2d::caderno::Pendencia> {
 }
 
 /// T6: uma prancha do caderno editada pela pessoa que tinha vista que não cabe: a pendência sai
-/// quando a vista passa a caber no conteúdo atual (aqui, a parede encurtada de 600 m para 6 m).
-/// Antes, a marca da geração prendia a pendência para sempre, mesmo com a vista cabendo.
+/// quando a vista passa a caber no conteúdo atual. Aqui, a pessoa encurta a linha do corte AA de
+/// 600 m para 6 m (a linha do corte fica guardada na vista, então encurtar a parede não basta). Antes,
+/// a marca da geração prendia a pendência para sempre, mesmo com a vista cabendo.
 #[test]
 fn t6_prancha_editada_recalcula_a_vista_que_nao_cabe() {
     let (mut p, _) = casa_de_trechos(&[((0.0, 0.0), (600_000.0, 0.0))], &[]);
@@ -926,24 +927,36 @@ fn t6_prancha_editada_recalcula_a_vista_que_nao_cabe() {
         .find(|(_, x)| {
             x.carimbo
                 .campos
-                .contains_key(cad2d::caderno::CAMPO_NAO_CABE)
+                .get(cad2d::caderno::CAMPO_NAO_CABE)
+                .map(String::as_str)
+                == Some("Corte AA")
         })
         .map(|(id, _)| id)
-        .expect("prancha marcada");
+        .expect("a prancha do Corte AA está marcada");
     p.transacao("editar a prancha", |tx| {
         cad2d::caderno::marcar_editada_na_transacao(tx, prancha)
     })
     .expect("editar");
-    assert!(
-        pendencias_de_nao_cabe(&p).len() == antes.len(),
+    assert_eq!(
+        pendencias_de_nao_cabe(&p).len(),
+        antes.len(),
         "editada, mas a vista ainda não cabe: a pendência continua"
     );
 
-    let parede = p.paredes().iter().map(|(id, _)| id).next().expect("parede");
-    p.transacao("encurtar a parede", |tx| {
-        tx.alterar(parede, |w| w.fim = modelo::PontoPlanta::novo(6000.0, 0.0))
+    let corte_aa = p
+        .vistas()
+        .iter()
+        .find(|(_, d)| d.nome == "Corte AA")
+        .map(|(id, _)| id)
+        .expect("vista Corte AA");
+    p.transacao("encurtar a linha do corte AA", |tx| {
+        tx.alterar(corte_aa, |d| {
+            if let TipoDaVista::Corte { ate, .. } = &mut d.tipo {
+                ate.x = 6500.0;
+            }
+        })
     })
-    .expect("alterar a parede");
+    .expect("alterar o corte");
 
     let da_editada: Vec<_> = pendencias_de_nao_cabe(&p)
         .into_iter()
@@ -953,8 +966,9 @@ fn t6_prancha_editada_recalcula_a_vista_que_nao_cabe() {
         da_editada.is_empty(),
         "a vista da prancha editada passou a caber e a pendência ainda aparece: {da_editada:?}"
     );
-    assert!(
-        pendencias_de_nao_cabe(&p).len() == antes.len() - 1,
+    assert_eq!(
+        pendencias_de_nao_cabe(&p).len(),
+        antes.len() - 1,
         "só a pendência da prancha editada sai; as geradas seguem marcadas até a próxima geração"
     );
 }

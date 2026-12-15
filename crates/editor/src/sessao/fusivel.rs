@@ -14,7 +14,10 @@ use super::{ErroQuarentena, Sessao};
 /// Mínimo absoluto de amostras inválidas/brilho anômalo em uma leitura para disparar o fusível.
 pub const LIMIAR_AMOSTRAS_FUSIVEL: u32 = 64;
 
-/// Percentual mínimo (1%) das amostras que tocaram um objeto para disparar o fusível.
+/// Percentual mínimo (1%) das amostras que tocaram um objeto para disparar o fusível. Desde o R4 da
+/// revisão do PR 136, "tocadas" conta só os caminhos cujo **primeiro contato** foi o objeto (antes
+/// contava cada objeto distinto que o caminho tocou). O denominador ficou menor, então a regra dispara
+/// mais fácil. O número não mudou: falta calibrar na bancada da luz indireta (sem GPU aqui).
 pub const LIMIAR_PERCENTUAL_FUSIVEL: u64 = 1;
 
 /// Número de leituras seguidas acima do limiar necessárias para promover um bloco a suspeito.

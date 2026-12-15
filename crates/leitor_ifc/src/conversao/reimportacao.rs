@@ -11,7 +11,7 @@
 //! distinguir um objeto que veio do IFC de um desenhado pela pessoa sem guardar a origem no
 //! arquivo, e essa mudança de formato ainda não foi aprovada.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use modelo::{
     Abertura, Ambiente, Cobertura, Comodo, DetalheDaEsquadria, Escada, Forro, Id, Laje, Material,
@@ -112,15 +112,79 @@ pub(crate) fn preservar_ambiente(novo: &mut Ambiente, atual: &Ambiente) {
     novo.pe_direito = atual.pe_direito;
 }
 
-/// Projeto antigo grava a parede sem nível (vale o nível mais baixo, regra do modelo). Se o arquivo
-/// põe a parede justamente no nível mais baixo, ela segue sem nível, como no projeto: não é mudança.
+/// Projeto antigo grava a parede sem nível: ela vale o nível do ambiente (ou o mais baixo, se o
+/// ambiente não tem nível). Se o arquivo põe a parede justamente nesse nível, ela segue sem nível,
+/// como no projeto: não é mudança. `efetivo` é o nível que a parede tem depois da reimportação (ver
+/// [`NiveisDepois::efetivo`]), o mesmo na prévia e na aplicação.
 pub(crate) fn preservar_nivel_da_parede(
     novo: &mut Parede,
     atual: &Parede,
-    nivel_mais_baixo: Option<Id<Nivel>>,
+    efetivo: Option<Id<Nivel>>,
 ) {
-    if atual.nivel.is_none() && novo.nivel == nivel_mais_baixo {
+    if atual.nivel.is_none() && novo.nivel == efetivo {
         novo.nivel = None;
+    }
+}
+
+/// Os níveis que valem depois da reimportação, contados antes dela e pelo que o arquivo traz: o nível
+/// mais baixo do projeto (os níveis do arquivo, com a ordem e as etiquetas do projeto, somados aos
+/// que o projeto não tem) e o nível de cada ambiente (o do arquivo, quando ele traz o ambiente; senão
+/// o do projeto). A prévia (`comparar`) e a aplicação usam esta mesma conta: antes, uma usava o nível
+/// mais baixo de antes da importação e a outra o de depois, e um subsolo no arquivo as separava.
+pub(super) struct NiveisDepois {
+    mais_baixo: Option<Id<Nivel>>,
+    ambientes: HashMap<Id<Ambiente>, Option<Id<Nivel>>>,
+}
+
+impl NiveisDepois {
+    /// Conta sobre o projeto antes da importação. Quem aplica chama antes de inserir qualquer objeto.
+    pub(super) fn calcular(conversao: &Conversao, projeto: VistaProjeto<'_>) -> Self {
+        let mut niveis: Vec<(Id<Nivel>, Nivel)> = Vec::new();
+        for (id, atual) in projeto.niveis().iter() {
+            match conversao.niveis.iter().find(|(f, _)| *f == id) {
+                Some((_, do_arquivo)) => {
+                    let mut n = do_arquivo.clone();
+                    preservar_nivel(&mut n, atual);
+                    niveis.push((id, n));
+                }
+                None => niveis.push((id, atual.clone())),
+            }
+        }
+        for (id, do_arquivo) in &conversao.niveis {
+            if projeto.obter(*id).is_none() {
+                niveis.push((*id, do_arquivo.clone()));
+            }
+        }
+        let mais_baixo = niveis
+            .iter()
+            .min_by(|(_, a), (_, b)| {
+                a.elevacao
+                    .total_cmp(&b.elevacao)
+                    .then(a.ordem.cmp(&b.ordem))
+            })
+            .map(|(id, _)| *id);
+        let mut ambientes: HashMap<Id<Ambiente>, Option<Id<Nivel>>> = projeto
+            .ambientes()
+            .iter()
+            .map(|(id, a)| (id, a.nivel))
+            .collect();
+        for (id, a) in &conversao.ambientes {
+            ambientes.insert(*id, a.nivel);
+        }
+        Self {
+            mais_baixo,
+            ambientes,
+        }
+    }
+
+    /// O nível efetivo de uma parede do projeto que não tem nível, no ambiente dado (o ambiente que ela
+    /// tem depois da reimportação, que é o do projeto).
+    pub(super) fn efetivo(&self, ambiente: Id<Ambiente>) -> Option<Id<Nivel>> {
+        self.ambientes
+            .get(&ambiente)
+            .copied()
+            .flatten()
+            .or(self.mais_baixo)
     }
 }
 
@@ -343,7 +407,7 @@ impl Conversao {
                 &mut c,
             );
         }
-        let mais_baixo = projeto.vista().nivel_mais_baixo();
+        let depois = NiveisDepois::calcular(self, projeto.vista());
         for (id, parede) in &self.paredes {
             situar(
                 projeto,
@@ -351,7 +415,7 @@ impl Conversao {
                 parede.clone(),
                 |novo, atual| {
                     preservar_parede(novo, atual);
-                    preservar_nivel_da_parede(novo, atual, mais_baixo);
+                    preservar_nivel_da_parede(novo, atual, depois.efetivo(atual.ambiente));
                     if self.paredes_sem_fase.contains(id) {
                         novo.fase = atual.fase;
                     }

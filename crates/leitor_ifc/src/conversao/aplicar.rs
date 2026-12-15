@@ -22,7 +22,7 @@ use modelo::{
 };
 
 use super::reimportacao::{
-    agregador_no_projeto, nativo_no_projeto, preservar_abertura, preservar_ambiente,
+    NiveisDepois, agregador_no_projeto, nativo_no_projeto, preservar_abertura, preservar_ambiente,
     preservar_comodo, preservar_forro, preservar_laje, preservar_malha, preservar_nivel,
     preservar_nivel_da_parede, preservar_parede, preservar_pilar, preservar_piso, preservar_viga,
 };
@@ -168,6 +168,8 @@ impl Conversao {
     ) -> Result<ResumoAplicacao, ErroAplicacao<E>> {
         let mut resumo = ResumoAplicacao::default();
         let mut mapas = Mapas::default();
+        // Antes de qualquer inserção: a mesma conta que a prévia faz sobre o projeto de antes.
+        let depois = NiveisDepois::calcular(self, tx.projeto());
 
         for (id, nivel) in &self.niveis {
             let novo = escolher(tx, reimportar, *id, Some(&nivel.nome), &mut resumo);
@@ -218,7 +220,6 @@ impl Conversao {
             resumo.comodos += 1;
         }
 
-        let mais_baixo = tx.projeto().nivel_mais_baixo();
         for (id, parede) in &self.paredes {
             let novo = escolher(tx, reimportar, *id, None, &mut resumo);
             let mut p = parede.clone();
@@ -235,7 +236,7 @@ impl Conversao {
                 reimportar,
                 |nova, atual| {
                     preservar_parede(nova, atual);
-                    preservar_nivel_da_parede(nova, atual, mais_baixo);
+                    preservar_nivel_da_parede(nova, atual, depois.efetivo(atual.ambiente));
                     if self.paredes_sem_fase.contains(id) {
                         nova.fase = atual.fase;
                     }

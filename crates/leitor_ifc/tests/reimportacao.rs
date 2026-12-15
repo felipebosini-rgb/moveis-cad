@@ -627,10 +627,11 @@ fn material_do_arquivo_nao_casa_com_material_de_outro_tipo_no_projeto() {
     );
 }
 
-/// Projeto antigo: paredes gravadas sem nível (vale o nível mais baixo). Reimportar o mesmo arquivo
-/// não as mostra todas como mudança: só mudam as que estão em outro nível.
+/// Projeto antigo: paredes gravadas sem nível. Uma parede sem nível vale o nível do seu ambiente (ou o
+/// mais baixo, se o ambiente não tem nível). Reimportar o mesmo arquivo não a mostra como mudança de
+/// nível, nem na prévia nem na aplicação, que não lhe dá nível.
 #[test]
-fn parede_sem_nivel_no_projeto_antigo_nao_conta_como_mudanca_no_nivel_mais_baixo() {
+fn parede_sem_nivel_no_projeto_antigo_nao_conta_como_mudanca_de_nivel() {
     let (c, _) = converter_exemplo(0);
     let mut projeto = Projeto::novo("teste");
     projeto
@@ -654,12 +655,6 @@ fn parede_sem_nivel_no_projeto_antigo_nao_conta_como_mudanca_no_nivel_mais_baixo
         })
         .expect("gravar as paredes sem nível");
 
-    let mais_baixo = projeto.vista().nivel_mais_baixo();
-    let esperado = c
-        .paredes
-        .iter()
-        .filter(|(_, p)| p.nivel != mais_baixo)
-        .count();
     let comparacao = c.comparar(&projeto);
     assert_eq!(
         comparacao
@@ -667,7 +662,25 @@ fn parede_sem_nivel_no_projeto_antigo_nao_conta_como_mudanca_no_nivel_mais_baixo
             .get(&TipoObjeto::Parede)
             .copied()
             .unwrap_or(0),
-        esperado,
+        0,
         "{comparacao:?}"
+    );
+
+    projeto
+        .transacao("reimportar", |tx| {
+            c.aplicar_reimportacao(tx, &mut |bytes, nome| {
+                comum::registrar_em_memoria(bytes, nome)
+            })
+            .map_err(|e| match e {
+                leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+            })
+        })
+        .expect("reimportar");
+    assert!(
+        paredes
+            .iter()
+            .all(|id| projeto.obter(*id).is_some_and(|p| p.nivel.is_none())),
+        "a reimportação deu nível às paredes que o projeto antigo deixava sem nível"
     );
 }

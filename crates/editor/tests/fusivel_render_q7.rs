@@ -119,7 +119,7 @@ fn decoracao_vira_suspeita_em_duas_leituras_seguidas_e_chapa_nunca_vira() {
     assert!(!novos2[0].ja_tinha_sido_liberado);
     assert_eq!(
         novos2[0].mensagem_barra_status(),
-        "O bloco Abajur causou erro de luz e foi deixado de fora da imagem."
+        "O bloco Abajur causou erro de luz: saiu da luz indireta da vista e fica de fora da imagem exportada."
     );
     assert_eq!(sessao.suspeitos_do_render().len(), 1);
     assert_eq!(

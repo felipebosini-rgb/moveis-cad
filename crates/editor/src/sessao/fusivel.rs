@@ -33,16 +33,18 @@ pub struct SuspeitoDoRender {
 }
 
 impl SuspeitoDoRender {
-    /// Mensagem exibida na barra de status da janela principal.
+    /// Mensagem exibida na barra de status da janela principal (enquanto a vista é a aba ativa).
+    /// Diz o que de fato acontece: na vista o bloco sai só da luz indireta (a rasterização e o
+    /// G-buffer ainda o desenham); a imagem exportada o deixa de fora por completo.
     pub fn mensagem_barra_status(&self) -> String {
         if self.ja_tinha_sido_liberado {
             format!(
-                "O bloco {} (que já tinha sido liberado) causou erro de luz e foi deixado de fora da imagem.",
+                "O bloco {} (que já tinha sido liberado) causou erro de luz: saiu da luz indireta da vista e fica de fora da imagem exportada.",
                 self.nome
             )
         } else {
             format!(
-                "O bloco {} causou erro de luz e foi deixado de fora da imagem.",
+                "O bloco {} causou erro de luz: saiu da luz indireta da vista e fica de fora da imagem exportada.",
                 self.nome
             )
         }

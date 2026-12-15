@@ -236,6 +236,10 @@ pub(crate) struct PerfilDoTelhado {
     /// `(t, altura)` em mm acima da base, do começo ao fim do corte. Nas quebras pode haver um
     /// degrau (duas águas de caimentos diferentes não se encontram).
     pub(crate) pontos: Vec<(f64, f64)>,
+    /// Caimento (fração, por exemplo 0,3) da água do primeiro e do último trecho: o beiral de cada
+    /// ponta desce com ele. Zero se a água não tem caimento definido.
+    pub(crate) caimento_inicio: f64,
+    pub(crate) caimento_fim: f64,
 }
 
 fn cruz(u: (f64, f64), v: (f64, f64)) -> f64 {
@@ -253,6 +257,8 @@ pub(crate) fn perfil_da_cobertura_no_corte(
     if cob.contorno_nao_convexo_com_varias_aguas() {
         return PerfilDoTelhado {
             pontos: vec![(t0, 0.0), (t1, 0.0)],
+            caimento_inicio: 0.0,
+            caimento_fim: 0.0,
         };
     }
     let d = (b.0 - a.0, b.1 - a.1);
@@ -283,6 +289,8 @@ pub(crate) fn perfil_da_cobertura_no_corte(
 
     let no_plano = |t: f64| PontoPlanta::novo(a.0 + t * d.0, a.1 + t * d.1);
     let mut pontos: Vec<(f64, f64)> = Vec::new();
+    // Caimento da água de cada trecho, na ordem: o primeiro e o último dão as pontas.
+    let mut caimentos: Vec<f64> = Vec::new();
     for par in quebras.windows(2) {
         let (u, v) = (par[0], par[1]);
         if v - u <= 1e-9 {
@@ -301,11 +309,20 @@ pub(crate) fn perfil_da_cobertura_no_corte(
             ),
             None => (0.0, 0.0),
         };
+        let caimento = agua
+            .and_then(|i| cob.aguas.get(i))
+            .and_then(|ag| ag.caimento)
+            .map_or(0.0, |c| c / 100.0);
+        caimentos.push(caimento);
         pontos.push((u, zu));
         pontos.push((v, zv));
     }
     pontos.dedup_by(|x, y| (x.0 - y.0).abs() < 1e-9 && (x.1 - y.1).abs() < 1e-9);
-    PerfilDoTelhado { pontos }
+    PerfilDoTelhado {
+        pontos,
+        caimento_inicio: caimentos.first().copied().unwrap_or(0.0),
+        caimento_fim: caimentos.last().copied().unwrap_or(0.0),
+    }
 }
 
 /// Silhueta da cobertura numa fachada: para cada abscissa `s` da vista (projeção sobre `u`), a
@@ -462,25 +479,37 @@ pub(crate) fn desenhar_obra_no_corte(
         let perfil = perfil_da_cobertura_no_corte(cob, a, b, t0, t1);
         let mut topo: Vec<(f64, f64)> = perfil.pontos.iter().map(|&(t, z)| (h(t), z)).collect();
         topo.sort_by(|p, q| p.0.total_cmp(&q.0));
+        // O beiral sai da ponta e desce com o caimento da água dela (z - beiral x caimento), como no 3D.
+        // A ponta de menor x é a do primeiro trecho quando `h` cresce com `t`; senão, a do último.
+        let crescente = h(t0) <= h(t1);
+        let (caimento_menor_x, caimento_maior_x) = if crescente {
+            (perfil.caimento_inicio, perfil.caimento_fim)
+        } else {
+            (perfil.caimento_fim, perfil.caimento_inicio)
+        };
         if let (Some(&(x_ini, z_ini)), Some(&(x_fim, z_fim))) = (topo.first(), topo.last()) {
-            topo.insert(0, (x_ini - cob.beiral, z_ini));
-            topo.push((x_fim + cob.beiral, z_fim));
+            topo.insert(
+                0,
+                (x_ini - cob.beiral, z_ini - cob.beiral * caimento_menor_x),
+            );
+            topo.push((x_fim + cob.beiral, z_fim - cob.beiral * caimento_maior_x));
         }
         topo.dedup_by(|p, q| (p.0 - q.0).abs() < 1e-6 && (p.1 - q.1).abs() < 1e-6);
         let z_topo_max = topo.iter().map(|p| p.1).fold(0.0_f64, f64::max);
-        // Base reta no pé-direito do nível cortado, e o telhado por cima com a espessura.
-        let (Some(&(x_ini, _)), Some(&(x_fim, _))) = (topo.first(), topo.last()) else {
+        if topo.is_empty() {
             continue;
-        };
-        let mut perfil_fechado = vec![(x_ini, z_base), (x_fim, z_base)];
-        perfil_fechado.extend(
+        }
+        // S4: a faixa do telhado: a linha de baixo (o plano da água, sobre a base) e, por cima, a
+        // mesma linha com a espessura. O desvão embaixo fica vazio.
+        let mut faixa: Vec<(f64, f64)> = topo.iter().map(|&(x, z)| (x, z_base + z)).collect();
+        faixa.extend(
             topo.iter()
                 .rev()
                 .map(|&(x, z)| (x, z_base + z + ESPESSURA_TELHADO_MM)),
         );
         z_max = z_max.max(z_base + z_topo_max + ESPESSURA_TELHADO_MM);
         let id_cob = c.id(id.uuid(), "cobertura.corte", 0);
-        c.polilinha(id_cob, camadas::COBERTURA, &perfil_fechado, true);
+        c.polilinha(id_cob, camadas::COBERTURA, &faixa, true);
 
         if let Some(h_plat) = cob.platibanda {
             let z_plat = z_base + h_plat;

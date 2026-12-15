@@ -606,9 +606,11 @@ fn a5_corte_do_superior_usa_cotas_do_nivel_cortado() {
         "a laje do superior deve ficar em -150..0 (relativa), veio {laje:?}"
     );
     let cobertura = faixa(camadas::COBERTURA);
+    // S4: o beiral desce com o caimento. Beiral de 600 mm a 30% = 180 mm abaixo do pé-direito (2800):
+    // a cobertura do superior começa em 2620, na ponta do beiral, e não no pé-direito reto.
     assert!(
-        (cobertura.0 - 2800.0).abs() < 1.0,
-        "a cobertura do superior deve começar no pé-direito (2800), veio {cobertura:?}"
+        (cobertura.0 - 2620.0).abs() < 1.0,
+        "a cobertura do superior deve começar na ponta do beiral (2800 - 180 = 2620), veio {cobertura:?}"
     );
 }
 

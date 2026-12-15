@@ -5,11 +5,11 @@
 
 use std::collections::HashMap;
 
+use modelo::MAX_PONTOS_CONTORNO;
 use modelo::{
     COORDENADA_MAXIMA, Fase, Id, Laje, MAX_ABERTURAS_POR_LAJE, PerfilPilar, Pilar, PontoPlanta,
     TOLERANCIA_POLIGONO, Viga, poligono_contido_em, poligono_simples, poligonos_se_sobrepoem,
 };
-use modelo::MAX_PONTOS_CONTORNO;
 
 use super::contexto::{Contexto, Desfecho};
 use super::geom::{
@@ -192,7 +192,11 @@ impl Contexto<'_> {
                             // O vão ainda é referência (o hospedeiro é a laje, não uma parede): sai dela.
                             if self.pendentes.iter().any(|p| p.id_express == ab_id) {
                                 self.pendentes.retain(|p| p.id_express != ab_id);
-                                self.trocar_desfecho(&ab_tipo, Desfecho::Referencia, Desfecho::Ignorado);
+                                self.trocar_desfecho(
+                                    &ab_tipo,
+                                    Desfecho::Referencia,
+                                    Desfecho::Ignorado,
+                                );
                             }
                             self.aviso(
                                 "IR024",
@@ -562,7 +566,11 @@ impl Contexto<'_> {
         let (ext_3d, furos_3d) = self.perfil_com_vazios(perfil_id)?;
         // Teto antes de qualquer conta com os vãos: o número deles e os pontos somados (a conta de
         // contenção e a de sobreposição crescem com o produto dos pontos).
-        let quantos_vaos_do_arquivo = self.relacoes.aberturas_da_parede.get(&id).map_or(0, Vec::len);
+        let quantos_vaos_do_arquivo = self
+            .relacoes
+            .aberturas_da_parede
+            .get(&id)
+            .map_or(0, Vec::len);
         if furos_3d.len() + quantos_vaos_do_arquivo > MAX_ABERTURAS_POR_LAJE {
             return Err(MotivoReferencia::AberturasDemaisNaLaje);
         }
@@ -621,7 +629,8 @@ impl Contexto<'_> {
                 let ab_z0 = ab_t.t[2];
                 let ab_z1 = ab_z0 + ab_dir_mundo[2] * ab_prof;
                 let (ab_z_min, ab_z_max) = (ab_z0.min(ab_z1), ab_z0.max(ab_z1));
-                if ab_z_max <= laje_z_min + TOLERANCIA_MM || ab_z_min >= laje_z_max - TOLERANCIA_MM {
+                if ab_z_max <= laje_z_min + TOLERANCIA_MM || ab_z_min >= laje_z_max - TOLERANCIA_MM
+                {
                     // Não cruza a laje: não é vão dela.
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
                 }

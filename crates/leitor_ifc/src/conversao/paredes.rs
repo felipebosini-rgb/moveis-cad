@@ -1111,9 +1111,8 @@ fn formam_paralelepipedo(
     envolvente: (f64, f64, f64, f64, f64, f64),
 ) -> bool {
     let sobrepoe = |a: &(f64, f64, f64, f64, f64, f64), b: &(f64, f64, f64, f64, f64, f64)| {
-        let interseciona = |a0: f64, a1: f64, b0: f64, b1: f64| {
-            a1.min(b1) - a0.max(b0) > TOLERANCIA_MM
-        };
+        let interseciona =
+            |a0: f64, a1: f64, b0: f64, b1: f64| a1.min(b1) - a0.max(b0) > TOLERANCIA_MM;
         interseciona(a.0, a.1, b.0, b.1)
             && interseciona(a.2, a.3, b.2, b.3)
             && interseciona(a.4, a.5, b.4, b.5)

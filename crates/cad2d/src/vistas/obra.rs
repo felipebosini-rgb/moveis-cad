@@ -681,15 +681,20 @@ fn contorno_do_pilar(perfil: &PerfilPilar) -> Vec<P> {
         } => {
             let (sin, cos) = angulo_graus.to_radians().sin_cos();
             let (meia_l, meia_p) = (largura / 2.0, profundidade / 2.0);
-            [(-meia_l, -meia_p), (meia_l, -meia_p), (meia_l, meia_p), (-meia_l, meia_p)]
-                .iter()
-                .map(|&(dx, dy)| {
-                    (
-                        centro.x + dx * cos - dy * sin,
-                        centro.y + dx * sin + dy * cos,
-                    )
-                })
-                .collect()
+            [
+                (-meia_l, -meia_p),
+                (meia_l, -meia_p),
+                (meia_l, meia_p),
+                (-meia_l, meia_p),
+            ]
+            .iter()
+            .map(|&(dx, dy)| {
+                (
+                    centro.x + dx * cos - dy * sin,
+                    centro.y + dx * sin + dy * cos,
+                )
+            })
+            .collect()
         }
         PerfilPilar::Circular { centro, raio } => (0..32)
             .map(|i| {

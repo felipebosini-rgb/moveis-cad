@@ -512,8 +512,14 @@ fn reimportacao_atualiza_pe_direito_do_ambiente_quando_pavimento_muda() {
         })
         .expect("reimportar")
         .0;
-    projeto.validar().expect("o projeto reimportado passa na validação");
-    assert!(resumo.avisos.iter().any(|a| a.codigo == "IR026"), "{:?}", resumo.avisos);
+    projeto
+        .validar()
+        .expect("o projeto reimportado passa na validação");
+    assert!(
+        resumo.avisos.iter().any(|a| a.codigo == "IR026"),
+        "{:?}",
+        resumo.avisos
+    );
     let id_nivel = inicial.niveis[0].0;
     assert_eq!(
         projeto.niveis().obter(id_nivel).map(|n| n.pe_direito),
@@ -539,7 +545,10 @@ fn reimportacao_atualiza_pe_direito_do_ambiente_quando_pavimento_muda() {
 #[test]
 fn recorte_por_nivel_nao_traz_material_que_so_outro_nivel_usava() {
     let (c, _) = converter_exemplo(0);
-    assert!(!c.materiais.is_empty(), "o exemplo tem materiais de piso ou forro");
+    assert!(
+        !c.materiais.is_empty(),
+        "o exemplo tem materiais de piso ou forro"
+    );
     let mut algum_recorte_perdeu_material = false;
     for (nivel, _) in &c.niveis {
         let recorte = c.so_niveis(&[*nivel]);
@@ -591,14 +600,18 @@ fn material_do_arquivo_nao_casa_com_material_de_outro_tipo_no_projeto() {
 
     projeto
         .transacao("importar", |tx| {
-            c.aplicar(tx, &mut |bytes, nome| comum::registrar_em_memoria(bytes, nome))
-                .map_err(|e| match e {
-                    leitor_ifc::ErroAplicacao::Modelo(m) => m,
-                    leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
-                })
+            c.aplicar(tx, &mut |bytes, nome| {
+                comum::registrar_em_memoria(bytes, nome)
+            })
+            .map_err(|e| match e {
+                leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+            })
         })
         .expect("importar");
-    projeto.validar().expect("o projeto importado passa na validação");
+    projeto
+        .validar()
+        .expect("o projeto importado passa na validação");
 
     let destino = projeto
         .obter(piso_id)
@@ -606,7 +619,10 @@ fn material_do_arquivo_nao_casa_com_material_de_outro_tipo_no_projeto() {
         .expect("o piso ficou com material");
     assert_ne!(destino, do_projeto_id, "casou com a fita do projeto");
     assert!(
-        matches!(projeto.obter(destino).map(|m| &m.tipo), Some(TipoMaterial::Outro)),
+        matches!(
+            projeto.obter(destino).map(|m| &m.tipo),
+            Some(TipoMaterial::Outro)
+        ),
         "o material do piso é o do arquivo (tipo Outro)"
     );
 }
@@ -619,11 +635,13 @@ fn parede_sem_nivel_no_projeto_antigo_nao_conta_como_mudanca_no_nivel_mais_baixo
     let mut projeto = Projeto::novo("teste");
     projeto
         .transacao("importar", |tx| {
-            c.aplicar(tx, &mut |bytes, nome| comum::registrar_em_memoria(bytes, nome))
-                .map_err(|e| match e {
-                    leitor_ifc::ErroAplicacao::Modelo(m) => m,
-                    leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
-                })
+            c.aplicar(tx, &mut |bytes, nome| {
+                comum::registrar_em_memoria(bytes, nome)
+            })
+            .map_err(|e| match e {
+                leitor_ifc::ErroAplicacao::Modelo(m) => m,
+                leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+            })
         })
         .expect("importar");
     let paredes: Vec<Id<Parede>> = c.paredes.iter().map(|(id, _)| *id).collect();
@@ -644,7 +662,11 @@ fn parede_sem_nivel_no_projeto_antigo_nao_conta_como_mudanca_no_nivel_mais_baixo
         .count();
     let comparacao = c.comparar(&projeto);
     assert_eq!(
-        comparacao.mudam.get(&TipoObjeto::Parede).copied().unwrap_or(0),
+        comparacao
+            .mudam
+            .get(&TipoObjeto::Parede)
+            .copied()
+            .unwrap_or(0),
         esperado,
         "{comparacao:?}"
     );

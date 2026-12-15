@@ -1,7 +1,7 @@
 //! M9: pilares e vigas do nível aparecem no corte, cortados pelo plano (camadas AX-PILAR e AX-VIGA).
 
 use cad2d::vistas::{Escopo, Olhar, ParametrosVista, gerar_corte};
-use modelo::{Fase, Nivel, PerfilPilar, PontoPlanta, Pilar, Projeto, Viga};
+use modelo::{Fase, Nivel, PerfilPilar, Pilar, PontoPlanta, Projeto, Viga};
 
 /// Um nível com um pilar quadrado de 200 mm em (1000, 1000) e uma viga de (0, 0) a (4000, 0).
 fn projeto_com_pilar_e_viga() -> (Projeto, Escopo) {
@@ -72,7 +72,11 @@ fn pilar_cortado_pelo_plano_aparece_no_corte() {
         Olhar::ParaEsquerda,
         &ParametrosVista::default(),
     );
-    assert_eq!(contar_camada(&vista, "AX-PILAR"), 1, "o pilar cortado deve sair no corte");
+    assert_eq!(
+        contar_camada(&vista, "AX-PILAR"),
+        1,
+        "o pilar cortado deve sair no corte"
+    );
 }
 
 #[test]
@@ -102,5 +106,9 @@ fn viga_cortada_pelo_plano_aparece_no_corte() {
         Olhar::ParaEsquerda,
         &ParametrosVista::default(),
     );
-    assert_eq!(contar_camada(&vista, "AX-VIGA"), 1, "a viga cortada deve sair no corte");
+    assert_eq!(
+        contar_camada(&vista, "AX-VIGA"),
+        1,
+        "a viga cortada deve sair no corte"
+    );
 }

@@ -197,7 +197,10 @@ pub(crate) fn preservar_malha(novo: &mut ObjetoMalha, atual: &ObjetoMalha) {
 /// Um pilar, viga ou laje com o Id de um objeto de malha do projeto (importação antiga do mesmo
 /// elemento) muda: a malha sai e o nativo entra no lugar (ver `aplicar::trocar_malha_por_nativo`).
 fn substitui_malha<T: Objeto>(projeto: &Projeto, id: Id<T>) -> bool {
-    projeto.obter(Id::<ObjetoMalha>::de_uuid(id.uuid())).is_some() && projeto.obter(id).is_none()
+    projeto
+        .obter(Id::<ObjetoMalha>::de_uuid(id.uuid()))
+        .is_some()
+        && projeto.obter(id).is_none()
 }
 
 /// SHA-256 do conteúdo, em hexadecimal minúsculo: o mesmo `hash` que o pacote `arquivo` grava nos

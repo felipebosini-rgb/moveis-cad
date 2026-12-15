@@ -194,7 +194,11 @@ fn rebaixo_nao_vira_furo_passante() {
         c.lajes[0].1.aberturas.is_empty(),
         "o rebaixo não pode virar furo"
     );
-    assert!(c.avisos.iter().any(|a| a.codigo == "IR024"), "{:?}", c.avisos);
+    assert!(
+        c.avisos.iter().any(|a| a.codigo == "IR024"),
+        "{:?}",
+        c.avisos
+    );
     let cont = &c.relatorio.contagens["IFCOPENINGELEMENT"];
     assert_eq!((cont.nativos, cont.ignorados), (0, 1), "{cont:?}");
 }
@@ -293,24 +297,36 @@ fn erro_da_aplicacao(e: ErroAplicacao<std::convert::Infallible>) -> modelo::Erro
 fn pilar_que_era_malha_e_reimportado_troca_a_malha_sem_duplicar() {
     let antigo = converter_texto(ifc_pavimento_com_pilar(PERFIL_I));
     assert!(antigo.pilares.is_empty(), "o perfil em I não é nativo");
-    assert_eq!(antigo.referencias.len(), 1, "o pilar vai para malha de referência");
+    assert_eq!(
+        antigo.referencias.len(),
+        1,
+        "o pilar vai para malha de referência"
+    );
     let id_da_malha = antigo.referencias[0].id;
 
     let mut projeto = Projeto::novo("obra");
     projeto
         .transacao("importar do jeito antigo", |tx| {
             antigo
-                .aplicar(tx, &mut |bytes, nome| comum::registrar_em_memoria(bytes, nome))
+                .aplicar(tx, &mut |bytes, nome| {
+                    comum::registrar_em_memoria(bytes, nome)
+                })
                 .map_err(erro_da_aplicacao)
         })
         .expect("importar o arquivo antigo");
-    projeto.validar().expect("o projeto antigo passa na validação");
+    projeto
+        .validar()
+        .expect("o projeto antigo passa na validação");
     assert!(projeto.obter(id_da_malha).is_some());
 
     let novo = converter_texto(ifc_pavimento_com_pilar(PERFIL_RETANGULAR));
     assert_eq!(novo.pilares.len(), 1, "agora o pilar é nativo");
     let id_do_pilar = novo.pilares[0].0;
-    assert_eq!(id_do_pilar.uuid(), id_da_malha.uuid(), "mesmo GlobalId, mesmo Id");
+    assert_eq!(
+        id_do_pilar.uuid(),
+        id_da_malha.uuid(),
+        "mesmo GlobalId, mesmo Id"
+    );
 
     let previa = novo.comparar(&projeto);
     assert_eq!(previa.mudam.get(&TipoObjeto::Pilar), Some(&1), "{previa:?}");
@@ -323,11 +339,23 @@ fn pilar_que_era_malha_e_reimportado_troca_a_malha_sem_duplicar() {
             .map_err(erro_da_aplicacao)
         })
         .expect("reimportar");
-    projeto.validar().expect("o projeto reimportado passa na validação");
-    assert!(projeto.obter(id_do_pilar).is_some(), "o pilar nativo entrou");
+    projeto
+        .validar()
+        .expect("o projeto reimportado passa na validação");
+    assert!(
+        projeto.obter(id_do_pilar).is_some(),
+        "o pilar nativo entrou"
+    );
     assert!(projeto.obter(id_da_malha).is_none(), "a malha saiu");
-    assert!(resumo.avisos.iter().any(|a| a.codigo == "IR025"), "{:?}", resumo.avisos);
-    assert!(novo.comparar(&projeto).nada_a_aplicar(), "segunda reimportação não muda nada");
+    assert!(
+        resumo.avisos.iter().any(|a| a.codigo == "IR025"),
+        "{:?}",
+        resumo.avisos
+    );
+    assert!(
+        novo.comparar(&projeto).nada_a_aplicar(),
+        "segunda reimportação não muda nada"
+    );
 }
 
 /// O nome que a pessoa deu ao pilar sobrevive à reimportação do mesmo arquivo (e a prévia não mostra
@@ -340,7 +368,9 @@ fn reimportacao_mantem_o_nome_renomeado_do_pilar() {
     projeto
         .transacao("importar", |tx| {
             arquivo
-                .aplicar(tx, &mut |bytes, nome| comum::registrar_em_memoria(bytes, nome))
+                .aplicar(tx, &mut |bytes, nome| {
+                    comum::registrar_em_memoria(bytes, nome)
+                })
                 .map_err(erro_da_aplicacao)
         })
         .expect("importar");
@@ -363,7 +393,9 @@ fn reimportacao_mantem_o_nome_renomeado_do_pilar() {
                 .map_err(erro_da_aplicacao)
         })
         .expect("reimportar");
-    projeto.validar().expect("o projeto reimportado passa na validação");
+    projeto
+        .validar()
+        .expect("o projeto reimportado passa na validação");
     assert_eq!(
         projeto.obter(id_do_pilar).map(|p| p.nome.as_str()),
         Some("Coluna do eixo 3")
@@ -392,7 +424,10 @@ fn vao_com_varios_itens_em_l_nao_vira_abertura_com_a_envolvente() {
     assert!(
         c.aberturas.is_empty(),
         "a envolvente de um L não é o vão: {:?}",
-        c.aberturas.iter().map(|a| (a.1.largura, a.1.altura)).collect::<Vec<_>>()
+        c.aberturas
+            .iter()
+            .map(|a| (a.1.largura, a.1.altura))
+            .collect::<Vec<_>>()
     );
 }
 
@@ -403,20 +438,33 @@ fn laje_de_cobertura_nao_vira_laje_nem_malha() {
     let texto = ifc_laje_com_vaos(&[]).replace(".FLOOR.", ".ROOF.");
     let c = converter_texto(texto);
     assert!(c.lajes.is_empty(), "cobertura virou laje");
-    assert!(c.pendentes_de_referencia.is_empty(), "cobertura virou malha");
-    assert!(c.avisos.iter().any(|a| a.codigo == "IR027"), "{:?}", c.avisos);
+    assert!(
+        c.pendentes_de_referencia.is_empty(),
+        "cobertura virou malha"
+    );
+    assert!(
+        c.avisos.iter().any(|a| a.codigo == "IR027"),
+        "{:?}",
+        c.avisos
+    );
 }
 
 /// Laje agregada a um `IfcRoof` (a cobertura do exportador) também fica de fora, mesmo com o
 /// `PredefinedType` genérico.
 #[test]
 fn laje_agregada_a_ifcroof_fica_de_fora() {
-    let texto = ifc_laje_com_vaos(&[]).replace(".FLOOR.", ".NOTDEFINED.").replace(
-        "ENDSEC;\nEND-ISO-10303-21;\n",
-        "#120=IFCROOF('0000000000000000000120',$,'Cobertura 1',$,$,#11,$,$,.FLAT_ROOF.);\n\
+    let texto = ifc_laje_com_vaos(&[])
+        .replace(".FLOOR.", ".NOTDEFINED.")
+        .replace(
+            "ENDSEC;\nEND-ISO-10303-21;\n",
+            "#120=IFCROOF('0000000000000000000120',$,'Cobertura 1',$,$,#11,$,$,.FLAT_ROOF.);\n\
 #121=IFCRELAGGREGATES('0000000000000000000121',$,$,$,#120,(#60));\nENDSEC;\nEND-ISO-10303-21;\n",
-    );
+        );
     let c = converter_texto(texto);
     assert!(c.lajes.is_empty(), "a laje da cobertura virou laje");
-    assert!(c.avisos.iter().any(|a| a.codigo == "IR027"), "{:?}", c.avisos);
+    assert!(
+        c.avisos.iter().any(|a| a.codigo == "IR027"),
+        "{:?}",
+        c.avisos
+    );
 }

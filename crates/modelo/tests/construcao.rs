@@ -1221,7 +1221,12 @@ fn laje_com_vaos_quadrados(n: usize) -> Laje {
         nivel: id(NIVEL),
         ambiente: None,
         material: None,
-        contorno: pts(&[(0.0, 0.0), (20_000.0, 0.0), (20_000.0, 20_000.0), (0.0, 20_000.0)]),
+        contorno: pts(&[
+            (0.0, 0.0),
+            (20_000.0, 0.0),
+            (20_000.0, 20_000.0),
+            (0.0, 20_000.0),
+        ]),
         aberturas: vaos,
         elevacao_topo: 2800.0,
         espessura: 120.0,
@@ -1405,5 +1410,9 @@ fn parede_de_outro_nivel_nao_divide_o_comodo() {
         })
         .expect("criar o cômodo e a parede do superior");
     let contornos = p.detectar_contornos_de_ambiente(ambiente);
-    assert_eq!(contornos.len(), 1, "a parede do superior dividiu o cômodo: {contornos:?}");
+    assert_eq!(
+        contornos.len(),
+        1,
+        "a parede do superior dividiu o cômodo: {contornos:?}"
+    );
 }

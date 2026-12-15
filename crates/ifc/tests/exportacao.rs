@@ -1271,5 +1271,8 @@ fn pilar_viga_e_laje_levam_o_material_ao_ifc() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    assert_eq!(associados, objetos, "pilar, viga e laje sem material no IFC");
+    assert_eq!(
+        associados, objetos,
+        "pilar, viga e laje sem material no IFC"
+    );
 }

@@ -166,7 +166,10 @@ pub struct Planta {
     reconstrucoes_da_vista_gerada: u64,
     cache_gerada: Option<(ChaveGerada, VistaGeradaPronta)>,
     /// O desenho de referência do projeto (DWG e terreno), com a versão do projeto em que foi montado.
-    cache_referencia: Option<(u64, std::sync::Arc<cad2d::exibicao::Exibicao>)>,
+    cache_referencia: Option<(
+        (u64, cad2d::vistas::Escopo),
+        std::sync::Arc<cad2d::exibicao::Exibicao>,
+    )>,
     /// Mostra o desenho de referência por trás da vista gerada (comando `REF`).
     mostrar_referencias: bool,
     erro_da_vista: Option<String>,

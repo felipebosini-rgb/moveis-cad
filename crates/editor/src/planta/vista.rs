@@ -248,12 +248,34 @@ pub(super) type ChaveLivre = (Option<Id<Desenho2D>>, u64, u64);
 /// das caixas P99 (ver [`Mundo::geracao_caixas`]).
 pub(super) type ChaveGerada = (QueMostrar, u64, u64, u64);
 
+/// O escopo cujos desenhos de referência a vista mostra por trás (R8). Só a planta, o forro e a
+/// paginação de piso: as coordenadas delas são as da planta. Elevação, corte e detalhe não mostram.
+pub(super) fn escopo_da_referencia(que: QueMostrar) -> Option<Escopo> {
+    match que {
+        QueMostrar::Planta(escopo)
+        | QueMostrar::PlantaDeForro(escopo)
+        | QueMostrar::PaginacaoDePiso { escopo, .. } => Some(escopo),
+        _ => None,
+    }
+}
+
 /// As primitivas dos desenhos de referência do projeto: os de ambiente (o DWG importado pela
-/// "Conferir planta" e o terreno), que já estão na coordenada da planta.
-pub(super) fn referencias_do_projeto(projeto: &Projeto) -> Exibicao {
+/// "Conferir planta" e o terreno), que já estão na coordenada da planta, e só os dos ambientes do
+/// `escopo` (R8: o DWG de outro nível não entra na planta).
+pub(super) fn referencias_do_projeto(projeto: &Projeto, escopo: Escopo) -> Exibicao {
     let mut exibicao = Exibicao::nova();
     for (_, d) in projeto.desenhos().iter() {
-        if matches!(d.dono, modelo::DonoDesenho::Ambiente { .. }) {
+        let modelo::DonoDesenho::Ambiente { ambiente } = d.dono else {
+            continue;
+        };
+        let Some(amb) = projeto.ambientes().obter(ambiente) else {
+            continue;
+        };
+        let no_escopo = match escopo {
+            Escopo::Ambiente(a) => ambiente == a,
+            Escopo::Nivel(n) => amb.nivel == n,
+        };
+        if no_escopo {
             let doc = Exibicao::montar(&d.documento, &OpcoesExibicao::default());
             exibicao.primitivas.extend(doc.primitivas);
         }
@@ -328,10 +350,14 @@ pub(super) fn gerar(
 /// captura, na mira nem na seleção (que são da vista gerada).
 impl Planta {
     pub(super) fn referencia_visivel(&self) -> Option<Arc<Exibicao>> {
-        if !(self.mostrar_referencias && self.que_mostrar.e_gerada() && self.alvo.e_livre()) {
+        let escopo = escopo_da_referencia(self.que_mostrar)?;
+        if !(self.mostrar_referencias && self.alvo.e_livre()) {
             return None;
         }
-        self.cache_referencia.as_ref().map(|(_, r)| Arc::clone(r))
+        self.cache_referencia
+            .as_ref()
+            .filter(|((_, e), _)| *e == escopo)
+            .map(|(_, r)| Arc::clone(r))
     }
 }
 
@@ -459,15 +485,15 @@ impl Planta {
             self.erro_da_vista = None;
         }
         if self.mostrar_referencias
-            && self.que_mostrar.e_gerada()
             && self.alvo.e_livre()
+            && let Some(escopo) = escopo_da_referencia(self.que_mostrar)
             && self
                 .cache_referencia
                 .as_ref()
-                .is_none_or(|(v, _)| *v != mundo.versao)
+                .is_none_or(|(chave, _)| *chave != (mundo.versao, escopo))
         {
-            let r = referencias_do_projeto(mundo.projeto);
-            self.cache_referencia = Some((mundo.versao, Arc::new(r)));
+            let r = referencias_do_projeto(mundo.projeto, escopo);
+            self.cache_referencia = Some(((mundo.versao, escopo), Arc::new(r)));
         }
     }
 

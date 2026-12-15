@@ -4,7 +4,7 @@
 use cad2d::exibicao::{Exibicao, OpcoesExibicao};
 use cad2d::vistas::{Escopo, ParametrosVista, gerar_planta};
 use editor::mouse::Modificadores;
-use editor::planta::{QueMostrar, TeclaDeComando};
+use editor::planta::{Cardinal, QueMostrar, TeclaDeComando};
 use editor::selecao::Item;
 use editor::{CamposADefinir, Sessao};
 use modelo::{
@@ -54,6 +54,7 @@ fn janela(p: Id<Parede>, posicao: f64) -> Abertura {
 struct Sala {
     s: Sessao,
     nivel: Id<Nivel>,
+    amb: Id<Ambiente>,
     baixo: Id<Parede>,
     direita: Id<Parede>,
     esquerda: Id<Parede>,
@@ -64,7 +65,7 @@ struct Sala {
 /// de 900 mm na parede de baixo (x de 2000 a 2900). `extra` insere o que o teste precisa a mais.
 fn sala_com(extra: impl FnOnce(&mut modelo::Tx<'_>, Id<Ambiente>, Id<Parede>, Id<Parede>)) -> Sala {
     let mut projeto = Projeto::novo("Teste");
-    let ((nivel, baixo, direita, esquerda, jan), _) = projeto
+    let ((nivel, amb, baixo, direita, esquerda, jan), _) = projeto
         .transacao("sala", |tx| {
             let nivel = tx.inserir(Nivel {
                 nome: "Térreo".into(),
@@ -87,7 +88,7 @@ fn sala_com(extra: impl FnOnce(&mut modelo::Tx<'_>, Id<Ambiente>, Id<Parede>, Id
             let esquerda = tx.inserir(parede(amb, pt(0.0, 3000.0), pt(0.0, 0.0)));
             let jan = tx.inserir(janela(baixo, 2000.0));
             extra(tx, amb, baixo, direita);
-            Ok((nivel, baixo, direita, esquerda, jan))
+            Ok((nivel, amb, baixo, direita, esquerda, jan))
         })
         .unwrap();
     let mut s = Sessao::com_projeto(projeto);
@@ -95,6 +96,7 @@ fn sala_com(extra: impl FnOnce(&mut modelo::Tx<'_>, Id<Ambiente>, Id<Parede>, Id
     Sala {
         s,
         nivel,
+        amb,
         baixo,
         direita,
         esquerda,
@@ -644,4 +646,92 @@ fn r7_trocar_lado_de_referencia_mantem_parede_tomada_e_porta_no_lugar() {
             ..
         }
     ));
+}
+
+// ---------------------------------------------------------------- R8: referência por tipo de vista
+
+/// Um desenho de referência (uma linha) de um ambiente, como o DWG da "Conferir planta".
+fn referencia_do_ambiente(s: &mut Sessao, amb: Id<modelo::Ambiente>) {
+    s.aplicar_no_projeto(|p| {
+        p.transacao("referência", |tx| {
+            let mut doc = modelo::Documento2D::novo();
+            doc.modelo
+                .push(modelo::Entidade2D::nova(modelo::Forma2D::Linha(
+                    modelo::Linha {
+                        inicio: modelo::Vetor3D::novo(0.0, 0.0, 0.0),
+                        fim: modelo::Vetor3D::novo(6000.0, 0.0, 0.0),
+                    },
+                )));
+            tx.inserir(modelo::Desenho2D {
+                dono: modelo::DonoDesenho::Ambiente { ambiente: amb },
+                nome: "Referência DWG".into(),
+                documento: doc,
+            });
+            Ok(())
+        })
+    })
+    .unwrap();
+}
+
+fn quantas_na_referencia(s: &mut Sessao) -> Option<usize> {
+    s.planta_com(|p, m| p.quadro(m).referencia.map(|r| r.quantidade()))
+}
+
+/// R8: a referência (coordenadas da planta) não aparece por trás da elevação, que usa outras
+/// coordenadas (x ao longo da parede, y a altura). Só a planta a mostra.
+#[test]
+fn r8_referencia_da_planta_nao_aparece_atras_da_elevacao() {
+    let Sala {
+        mut s, amb, baixo, ..
+    } = sala();
+    referencia_do_ambiente(&mut s, amb);
+    s.planta_com(|p, _| {
+        p.mostrar(QueMostrar::Elevacao {
+            parede: baixo,
+            olhando_para: Cardinal::Norte,
+        })
+    });
+    assert_eq!(quantas_na_referencia(&mut s), None);
+}
+
+/// R8: a planta mostra só a referência dos ambientes do nível da vista. Com dois níveis, cada um
+/// com o seu DWG, a planta de um nível não traz o DWG do outro.
+#[test]
+fn r8_planta_mostra_so_a_referencia_do_nivel_da_vista() {
+    let Sala {
+        mut s, amb, nivel, ..
+    } = sala();
+    referencia_do_ambiente(&mut s, amb);
+    let (nivel2, amb2) = s
+        .aplicar_no_projeto(|p| {
+            p.transacao("segundo nível", |tx| {
+                let nivel2 = tx.inserir(Nivel {
+                    nome: "Pavimento".into(),
+                    elevacao: 3000.0,
+                    pe_direito: 2700.0,
+                    ordem: 1,
+                    etiquetas: Vec::new(),
+                });
+                let amb2 = tx.inserir(Ambiente {
+                    nome: "Quarto".into(),
+                    pe_direito: 2700.0,
+                    ordem: 1,
+                    nivel: Some(nivel2),
+                    etiquetas: Vec::new(),
+                    codigo: 0,
+                });
+                Ok((nivel2, amb2))
+            })
+        })
+        .unwrap();
+    referencia_do_ambiente(&mut s, amb2);
+
+    s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel)))));
+    assert_eq!(
+        quantas_na_referencia(&mut s),
+        Some(1),
+        "a planta do térreo traz só o DWG do térreo"
+    );
+    s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel2)))));
+    assert_eq!(quantas_na_referencia(&mut s), Some(1));
 }

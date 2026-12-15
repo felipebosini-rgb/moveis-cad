@@ -1455,6 +1455,76 @@ fn vista_nao_cabe_agora(projeto: &Projeto, prancha: &Prancha, nome: &str) -> Opt
     ))
 }
 
+/// A vista cabe na janela `janela` (mm de papel) na escala `den`, sem folga. No modo manual, a
+/// conta é a da folha inteira (a folga de 10 % é só da escala automática).
+fn cabe_sem_folga(caixa: Option<[f64; 4]>, den: u32, janela: (f64, f64)) -> bool {
+    let Some(c) = caixa else {
+        return true;
+    };
+    let d = f64::from(den);
+    (c[2] - c[0]) / d <= janela.0 && (c[3] - c[1]) / d <= janela.1
+}
+
+/// T10 da 3ª revisão do PR 142: no modo manual, a escala pedida para cada vista vale enquanto ela cabe
+/// na folha das opções. Se não cabe, a vista leva a menor escala normalizada, maior que a pedida, em
+/// que cabe sem folga, com aviso (a troca aparece no plano). Se nem em 1:500 cabe, a vista leva a
+/// escala `max(pedida, 1:500)`, fica com `NAO_CABE` (pendência: o PDF final é recusado) e aparece no
+/// aviso. Cada escala é medida uma vez, para o grupo das vistas que ainda não couberam. Devolve os
+/// índices das vistas que não cabem.
+fn ajustar_escalas_do_modo_manual(
+    projeto: &Projeto,
+    vistas: &mut [VistaPlanejada],
+    folha: FormatoDaPrancha,
+    avisos: &mut Vec<String>,
+) -> Result<Vec<usize>, modelo::Erro> {
+    let janela = janela_util_da_folha(&folha);
+    let pedidas: Vec<u32> = vistas
+        .iter()
+        .map(|v| v.definicao.escala.denominador())
+        .collect();
+    let mut pendentes: Vec<usize> = (0..vistas.len()).collect();
+    // Em ordem crescente de escala: a primeira em que a vista cabe é a menor que cabe.
+    for &d in ESCALAS_NORMALIZADAS.iter() {
+        let grupo: Vec<usize> = pendentes
+            .iter()
+            .copied()
+            .filter(|&i| pedidas[i] <= d)
+            .collect();
+        if grupo.is_empty() {
+            continue;
+        }
+        let medidas = medir_vistas_em_escala(projeto, vistas, d)?;
+        for i in grupo {
+            if !cabe_sem_folga(medidas[i], d, janela) {
+                continue;
+            }
+            if d != pedidas[i] {
+                avisos.push(format!(
+                    "A escala da vista \"{}\" passou de 1:{} para 1:{}: no modo manual, em 1:{} ela não cabe na folha {}.",
+                    vistas[i].definicao.nome,
+                    pedidas[i],
+                    d,
+                    pedidas[i],
+                    folha.rotulo()
+                ));
+                vistas[i].definicao.escala =
+                    EscalaDaVista::nova(d).unwrap_or(EscalaDaVista::PADRAO);
+            }
+            pendentes.retain(|&k| k != i);
+        }
+    }
+    for &i in &pendentes {
+        let escala = pedidas[i].max(500);
+        vistas[i].definicao.escala = EscalaDaVista::nova(escala).unwrap_or(EscalaDaVista::PADRAO);
+        avisos.push(format!(
+            "A vista \"{}\" não cabe na folha {} nem em 1:500: a prancha sai cortada (pendência; o PDF final fica recusado).",
+            vistas[i].definicao.nome,
+            folha.rotulo()
+        ));
+    }
+    Ok(pendentes)
+}
+
 /// Mede a caixa de cada vista da lista na escala `den`, gerada numa cópia do projeto (o do usuário
 /// não muda). A medida é em mm do modelo: no papel, divide-se pelo denominador.
 fn medir_vistas_em_escala(
@@ -2304,6 +2374,15 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             }
         }
     } else {
+        // T10 (3ª revisão): no modo manual, a vista que não cabe na folha troca de escala (com aviso)
+        // ou vira NAO_CABE (pendência).
+        match ajustar_escalas_do_modo_manual(projeto, &mut vistas, opcoes.formato, &mut avisos) {
+            Ok(indices) => nao_cabem = indices,
+            Err(_) => avisos.push(
+                "Não foi possível medir as vistas: o caderno usou as escalas pedidas, sem conferir a folha."
+                    .to_owned(),
+            ),
+        }
         (vec![opcoes.formato; vistas.len()], opcoes.formato)
     };
     avisos.extend(aviso_de_paginacao);

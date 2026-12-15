@@ -1083,3 +1083,77 @@ fn t8_casa_teste_aa_nao_cai_sobre_batente() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// T10: modo manual com vista que não cabe na folha
+// ---------------------------------------------------------------------------------------
+
+/// T10 (sh3): no modo manual (A3, 1:50), uma parede de 600 m não cabe nem a 1:500. A vista vira
+/// `NAO_CABE` (pendência), e o PDF final fica recusado. Antes, a vista saía cortada e o PDF liberava.
+#[test]
+fn t10_manual_vista_que_nao_cabe_nem_a_1_500_recusa_o_pdf_final() {
+    let (mut p, _) = casa_de_trechos(&[((0.0, 0.0), (600_000.0, 0.0))], &[]);
+    let op = OpcoesDoCaderno {
+        automatico: false,
+        ..OpcoesDoCaderno::default()
+    };
+    let plano = gerar(&p, &op);
+    aplicar(&mut p, &plano).expect("aplicar");
+    let marcadas = p
+        .pranchas()
+        .iter()
+        .filter(|(_, x)| {
+            x.carimbo
+                .campos
+                .contains_key(cad2d::caderno::CAMPO_NAO_CABE)
+        })
+        .count();
+    assert!(
+        marcadas > 0,
+        "alguma vista do manual não cabe e fica marcada"
+    );
+    assert!(
+        cad2d::caderno::pode_exportar_pdf_final(&p).is_err(),
+        "modo manual: vista cortada e PDF final liberado: {:?}",
+        cad2d::caderno::pendencias(&p)
+    );
+}
+
+/// T10: no modo manual, uma vista que não cabe em 1:50 na folha, mas cabe em 1:100, troca de escala
+/// com aviso, e não vira pendência. A troca aparece no plano e na escala aplicada.
+#[test]
+fn t10_manual_vista_que_nao_cabe_troca_de_escala_com_aviso() {
+    // 20 m de parede: 400 mm em 1:50, mais que a janela útil da A3 (365 mm); em 1:75 (267 mm) cabe, e
+    // é a menor escala normalizada que cabe.
+    let (p, _) = casa_de_trechos(&[((0.0, 0.0), (20_000.0, 0.0))], &[]);
+    let op = OpcoesDoCaderno {
+        automatico: false,
+        ..OpcoesDoCaderno::default()
+    };
+    let plano = gerar(&p, &op);
+    let planta = plano
+        .vistas
+        .iter()
+        .find(|v| v.definicao.nome.starts_with("Planta - "))
+        .expect("planta");
+    assert_eq!(
+        planta.definicao.escala.denominador(),
+        75,
+        "a planta passou para 1:75"
+    );
+    assert!(
+        plano
+            .avisos
+            .iter()
+            .any(|a| a.contains("passou de 1:50 para 1:75")),
+        "o aviso diz a troca: {:?}",
+        plano.avisos
+    );
+    assert!(
+        plano
+            .pendencias
+            .iter()
+            .all(|x| x.tipo != cad2d::caderno::TipoDePendencia::VistaNaoCabe),
+        "a vista coube em outra escala, sem pendência"
+    );
+}

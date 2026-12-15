@@ -11,7 +11,7 @@ use crate::construcao::{ApoioDoPonto, Comodo, MAX_ABERTURAS_POR_LAJE};
 use crate::desenho2d::Documento2D;
 use crate::diferenca::AlteracaoDesenho;
 use crate::erro::Erro;
-use crate::geometria::MAX_PONTOS_CONTORNO;
+use crate::geometria::{MAX_PONTOS_CONTORNO, PontoPlanta};
 use crate::id::Id;
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};
@@ -857,9 +857,10 @@ impl Tx<'_> {
 
     /// R1 (M6, teto de vãos): a criação e a edição do usuário não passam de
     /// [`MAX_ABERTURAS_POR_LAJE`] vãos nem de [`MAX_PONTOS_CONTORNO`] pontos somados nos vãos. Abrir
-    /// arquivo não tem esse teto: um arquivo antigo com mais vãos abre, e só a transação que cria a
-    /// laje ou muda os vãos dela é recusada. Só `Projeto::transacao` chama isto; `Projeto::aplicar`
-    /// (desfazer, refazer, recuperação) não.
+    /// arquivo não tem esse teto: um arquivo antigo com mais vãos abre. A transação só é recusada quando
+    /// AUMENTA a conta de vãos ou de pontos acima do teto: tirar um vão de uma laje antiga (300 -> 299)
+    /// é permitido, e é a única saída da pessoa sem apagar a laje. Só `Projeto::transacao` chama isto;
+    /// `Projeto::aplicar` (desfazer, refazer, recuperação) não.
     fn validar_vaos_da_laje_do_usuario(&self) -> Result<(), Erro> {
         for a in &self.diario {
             if let Alteracao::Lajes(e) = a
@@ -869,15 +870,20 @@ impl Tx<'_> {
                     .is_none_or(|antes| antes.aberturas != atual.aberturas)
             {
                 let objeto = IdQualquer::de(e.id);
-                if atual.aberturas.len() > MAX_ABERTURAS_POR_LAJE {
+                let (vaos_antes, pontos_antes) = e.antes.as_ref().map_or((0, 0), |antes| {
+                    (antes.aberturas.len(), soma_pontos(&antes.aberturas))
+                });
+                let pontos = soma_pontos(&atual.aberturas);
+                if atual.aberturas.len() > MAX_ABERTURAS_POR_LAJE
+                    && atual.aberturas.len() > vaos_antes
+                {
                     return Err(Erro::ListaGrandeDemais {
                         objeto,
                         campo: "aberturas".into(),
                         maximo: MAX_ABERTURAS_POR_LAJE,
                     });
                 }
-                let pontos: usize = atual.aberturas.iter().map(Vec::len).sum();
-                if pontos > MAX_PONTOS_CONTORNO {
+                if pontos > MAX_PONTOS_CONTORNO && pontos > pontos_antes {
                     return Err(Erro::ContornoComPontosDemais {
                         objeto,
                         campo: "aberturas".into(),
@@ -978,4 +984,9 @@ fn ids_onde<'a, T: 'a>(
     iter.filter(|(_, v)| condicao(v))
         .map(|(id, _)| id)
         .collect()
+}
+
+/// Pontos somados nos vãos de uma laje.
+fn soma_pontos(vaos: &[Vec<PontoPlanta>]) -> usize {
+    vaos.iter().map(Vec::len).sum()
 }

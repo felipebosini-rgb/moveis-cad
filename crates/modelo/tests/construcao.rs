@@ -1635,3 +1635,43 @@ fn parede_de_outro_nivel_nao_divide_o_comodo() {
         "a parede do superior dividiu o cômodo: {contornos:?}"
     );
 }
+
+/// S8 (revisão 2 do PR 135): uma laje antiga com 300 vãos (gravada antes do teto) abre, e tirar um vão
+/// (300 -> 299) é permitido: a regra só recusa a transação que aumenta a conta acima do teto.
+#[test]
+fn tirar_vao_de_laje_antiga_acima_do_teto_e_permitido() {
+    let mut p = exemplo();
+    let (laje, _) = p
+        .transacao(
+            "laje vazia",
+            |tx| Ok(tx.inserir(laje_com_vaos_quadrados(0))),
+        )
+        .expect("laje sem vãos");
+    // Um arquivo gravado antes do teto: os 300 vãos entram direto no JSON.
+    let mut json = serde_json::to_value(&p).expect("json");
+    let vaos: Vec<Vec<PontoPlanta>> = (0..TETO_DE_VAOS + 44).map(vao_da_fila).collect();
+    json["lajes"][laje.uuid().to_string()]["aberturas"] =
+        serde_json::to_value(&vaos).expect("vãos");
+    let mut p: Projeto = serde_json::from_value(json).expect("o arquivo antigo abre");
+    assert_eq!(p.obter(laje).unwrap().aberturas.len(), TETO_DE_VAOS + 44);
+
+    p.transacao("tirar um vão", |tx| {
+        tx.alterar(laje, |l| {
+            l.aberturas.pop();
+        })
+        .map(drop)
+    })
+    .expect("tirar um vão da laje antiga é permitido");
+    assert_eq!(p.obter(laje).unwrap().aberturas.len(), TETO_DE_VAOS + 43);
+
+    let erro = p
+        .transacao("acrescentar um vão", |tx| {
+            tx.alterar(laje, |l| l.aberturas.push(vao_da_fila(999)))
+                .map(drop)
+        })
+        .expect_err("acrescentar vão acima do teto continua recusado");
+    assert!(
+        matches!(&erro, Erro::ListaGrandeDemais { campo, .. } if campo == "aberturas"),
+        "{erro}"
+    );
+}

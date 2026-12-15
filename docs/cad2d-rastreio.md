@@ -4227,3 +4227,19 @@ Ouro e expectativas que mudaram:
 
 Fora deste item (pendências): os nomes dos móveis (`nomes_dos_moveis`, 2,0 mm) ainda estão abaixo de 2,5 mm e não
 passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais também.
+
+### Pranchas do caderno (item 2, parcial)
+
+- **Ordem da lista do D7**: situação primeiro; plantas por nível; cobertura; cortes; fachadas; forro por nível; quadros.
+  Antes a situação e a cobertura vinham no fim.
+- **Forro**: uma prancha "Forro - <nível>" por nível que tem forro (`TipoDaVista::PlantaDeForro`, sem cota). Entra na
+  escala comum das plantas. Nível sem forro não tem prancha.
+- **Piso**: a paginação de piso (`TipoDaVista::PaginacaoDePiso`) precisa de módulo largura x altura, e o modelo não guarda
+  módulo. Conforme a regra ("A DEFINIR" e lista de pendências), não sai prancha de piso; cada nível com piso entra na lista
+  como pendência `modulo_piso` (CampoVazio). Enquanto ela existir, o PDF final fica bloqueado.
+- **Não feitos neste bloco**: planta de layout (o modelo não tem o indicador de móveis em `TipoDaVista::Planta`, e isso
+  exige mudança de formato); demolir e construir (sem fase diferente de existente na casa, a prancha não tem o que mostrar,
+  mas a regra de geração não foi escrita); prancha de pontos (não existe vista só de pontos); elevações de cômodos molhados
+  (faltam o arranjo em linhas com 15 mm e a escolha dos cômodos pelo nome).
+- Ouro: `caderno_ouro_d7.rs` (15 pranchas, ordem nova, 8 pendências com 2 `modulo_piso`) e `caderno_d7.rs` (15 pranchas;
+  PDF bloqueado com 8 pendências). Nenhum DXF ou PDF de ouro mudou neste commit.

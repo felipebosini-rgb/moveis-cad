@@ -344,6 +344,30 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
         }
     }
 
+    // 3c. D7: a paginação de piso precisa do módulo (largura x altura), que o modelo não guarda. Sem
+    // ele a prancha de piso não sai, e o nível que tem piso fica como "A DEFINIR" na lista.
+    let mut niveis_com_piso: Vec<_> = projeto.niveis().iter().collect();
+    niveis_com_piso.sort_by_key(|(id, _)| *id);
+    for (id_n, n) in niveis_com_piso {
+        let tem_piso = projeto.pisos().iter().any(|(_, p)| {
+            projeto
+                .comodos()
+                .obter(p.comodo)
+                .is_some_and(|c| c.nivel == id_n)
+        });
+        if tem_piso {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::CampoVazio,
+                objeto: Some(IdQualquer::de(id_n)),
+                campo: "modulo_piso".to_owned(),
+                descricao: format!(
+                    "Nível {}: módulo da paginação de piso A DEFINIR (a prancha de piso não sai).",
+                    n.nome
+                ),
+            });
+        }
+    }
+
     // 4. Paredes / aberturas / cômodos marcados com etiqueta de perfil ou conferência.
     for (id, p) in projeto.paredes().iter() {
         if projeto.campo_a_definir(&p.etiquetas, ETIQUETA_A_DEFINIR_ALTURA) {
@@ -1270,7 +1294,10 @@ fn medir_vistas_em_escala(
 fn e_vista_do_conjunto_comum(tipo: &TipoDaVista) -> bool {
     matches!(
         tipo,
-        TipoDaVista::Planta { .. } | TipoDaVista::Corte { .. } | TipoDaVista::Fachada { .. }
+        TipoDaVista::Planta { .. }
+            | TipoDaVista::Corte { .. }
+            | TipoDaVista::Fachada { .. }
+            | TipoDaVista::PlantaDeForro { .. }
     )
 }
 
@@ -1453,6 +1480,18 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     let tem_conferir = !pends.is_empty();
     let mut vistas: Vec<VistaPlanejada> = Vec::new();
 
+    // 0. Situação e locação vem primeiro (lista do D7).
+    if opcoes.incluir_situacao {
+        vistas.push(VistaPlanejada {
+            definicao: DefinicaoDeVista {
+                nome: "Planta de Situação".to_owned(),
+                tipo: TipoDaVista::Situacao,
+                escala: EscalaDaVista::nova(opcoes.escala_situacao)
+                    .unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
+    }
+
     // 1. Plantas por pavimento (em ordem de elevação).
     let mut niveis: Vec<_> = projeto.niveis().iter().collect();
     niveis.sort_by(|(id_a, a), (id_b, b)| {
@@ -1486,6 +1525,17 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         }
     }
 
+    // 1b. Cobertura, depois das plantas e antes dos cortes (lista do D7).
+    if opcoes.incluir_cobertura && !projeto.coberturas().is_empty() {
+        vistas.push(VistaPlanejada {
+            definicao: DefinicaoDeVista {
+                nome: "Planta de Cobertura".to_owned(),
+                tipo: TipoDaVista::Cobertura,
+                escala: EscalaDaVista::nova(opcoes.escala_cobertura)
+                    .unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
+    }
     // 2. Cortes AA (plano horizontal, sentido do X) e BB (plano vertical, sentido do Y) de cada
     // nível que tem paredes (R5). Cada par passa pela maior janela do nível e pela escada dele, se
     // houver (D7), e não pelo meio da caixa. Enquanto o corte do prédio inteiro não existe (depende
@@ -1560,26 +1610,34 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         }
     }
 
-    // 4. Cobertura e Situação.
-    if opcoes.incluir_cobertura && !projeto.coberturas().is_empty() {
-        vistas.push(VistaPlanejada {
-            definicao: DefinicaoDeVista {
-                nome: "Planta de Cobertura".to_owned(),
-                tipo: TipoDaVista::Cobertura,
-                escala: EscalaDaVista::nova(opcoes.escala_cobertura)
-                    .unwrap_or(EscalaDaVista::PADRAO),
-            },
+    // 5. Forro por nível (B5): só nos níveis que têm forro. Paginação de piso não sai (módulo A DEFINIR,
+    // ver `pendencias`).
+    let mut niveis_forro: Vec<_> = projeto.niveis().iter().collect();
+    niveis_forro.sort_by(|(id_a, a), (id_b, b)| {
+        a.elevacao
+            .total_cmp(&b.elevacao)
+            .then_with(|| a.ordem.cmp(&b.ordem))
+            .then_with(|| id_a.cmp(id_b))
+    });
+    for (id_n, n) in niveis_forro {
+        let tem_forro = projeto.forros().iter().any(|(_, f)| {
+            projeto
+                .comodos()
+                .obter(f.comodo)
+                .is_some_and(|c| c.nivel == id_n)
         });
-    }
-    if opcoes.incluir_situacao {
-        vistas.push(VistaPlanejada {
-            definicao: DefinicaoDeVista {
-                nome: "Planta de Situação".to_owned(),
-                tipo: TipoDaVista::Situacao,
-                escala: EscalaDaVista::nova(opcoes.escala_situacao)
-                    .unwrap_or(EscalaDaVista::PADRAO),
-            },
-        });
+        if tem_forro {
+            vistas.push(VistaPlanejada {
+                definicao: DefinicaoDeVista {
+                    nome: format!("Forro - {}", n.nome),
+                    tipo: TipoDaVista::PlantaDeForro {
+                        escopo: EscopoDaVista::Nivel { nivel: Some(id_n) },
+                    },
+                    escala: EscalaDaVista::nova(opcoes.escala_planta)
+                        .unwrap_or(EscalaDaVista::PADRAO),
+                },
+            });
+        }
     }
 
     // Escolha de folha e escalas (D7): automática pela regra, ou fixa pelas opções (manual).

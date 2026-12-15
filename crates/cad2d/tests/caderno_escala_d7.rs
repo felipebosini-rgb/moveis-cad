@@ -179,8 +179,14 @@ fn modo_manual_usa_folha_e_escalas_das_opcoes() {
         plano.pranchas.iter().all(|p| p.formato == a1),
         "folha das opções"
     );
+    // A situação vem primeiro (lista do D7): a planta é a primeira vista do tipo Planta.
+    let planta = plano
+        .vistas
+        .iter()
+        .find(|v| matches!(v.definicao.tipo, TipoDaVista::Planta { .. }))
+        .expect("há planta");
     assert_eq!(
-        plano.vistas[0].definicao.escala.denominador(),
+        planta.definicao.escala.denominador(),
         75,
         "escala de planta das opções"
     );

@@ -70,19 +70,21 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
     assert_eq!(
         nomes_pranchas,
         vec![
-            ("Planta - Térreo", 1, a3),
-            ("Planta - Superior", 2, a3),
-            ("Corte AA - Térreo", 3, a3),
-            ("Corte BB - Térreo", 4, a3),
-            ("Corte AA - Superior", 5, a3),
-            ("Corte BB - Superior", 6, a3),
-            ("Fachada Norte", 7, a3),
-            ("Fachada Sul", 8, a3),
-            ("Fachada Leste", 9, a3),
-            ("Fachada Oeste", 10, a3),
-            ("Planta de Cobertura", 11, a3),
-            ("Planta de Situação", 12, a3),
-            ("Quadros", 13, a3),
+            ("Planta de Situação", 1, a3),
+            ("Planta - Térreo", 2, a3),
+            ("Planta - Superior", 3, a3),
+            ("Planta de Cobertura", 4, a3),
+            ("Corte AA - Térreo", 5, a3),
+            ("Corte BB - Térreo", 6, a3),
+            ("Corte AA - Superior", 7, a3),
+            ("Corte BB - Superior", 8, a3),
+            ("Fachada Norte", 9, a3),
+            ("Fachada Sul", 10, a3),
+            ("Fachada Leste", 11, a3),
+            ("Fachada Oeste", 12, a3),
+            ("Forro - Térreo", 13, a3),
+            ("Forro - Superior", 14, a3),
+            ("Quadros", 15, a3),
         ]
     );
 
@@ -99,8 +101,10 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         vistas.push((def.nome.clone(), def.escala.denominador(), cotas));
     }
     let esperado: Vec<(&str, u32, usize)> = vec![
+        ("Planta de Situação", 75, 4),
         ("Planta - Térreo", 50, 34),
         ("Planta - Superior", 50, 30),
+        ("Planta de Cobertura", 50, 2),
         ("Corte AA - Térreo", 50, 5),
         ("Corte BB - Térreo", 50, 2),
         ("Corte AA - Superior", 50, 5),
@@ -109,8 +113,8 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         ("Fachada Sul", 50, 2),
         ("Fachada Leste", 50, 2),
         ("Fachada Oeste", 50, 2),
-        ("Planta de Cobertura", 50, 2),
-        ("Planta de Situação", 75, 4),
+        ("Forro - Térreo", 50, 0),
+        ("Forro - Superior", 50, 0),
     ];
     let obtido: Vec<(&str, u32, usize)> = vistas
         .iter()
@@ -118,7 +122,8 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         .collect();
     assert_eq!(obtido, esperado, "escalas e cotas por vista");
 
-    // Pendências: 1 caimento + 3 alturas de ponto + piso e forro do Banheiro Superior.
+    // Pendências: 1 caimento + 3 alturas de ponto + piso e forro do Banheiro Superior, e o módulo
+    // da paginação de piso de cada nível com piso (A DEFINIR: o modelo não guarda o módulo).
     let pends = pendencias(&casa.projeto);
     assert!(pends.iter().all(|p| p.tipo == TipoDePendencia::CampoVazio));
     let mut campos: Vec<&str> = pends.iter().map(|p| p.campo.as_str()).collect();
@@ -131,6 +136,8 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             "altura",
             "altura",
             "forro",
+            "modulo_piso",
+            "modulo_piso",
             "piso"
         ]
     );
@@ -145,24 +152,27 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             TipoDaVista::Fachada { .. } => "fachada",
             TipoDaVista::Cobertura => "cobertura",
             TipoDaVista::Situacao => "situacao",
+            TipoDaVista::PlantaDeForro { .. } => "forro",
             _ => "outro",
         })
         .collect();
     assert_eq!(
         tipos,
         vec![
+            "situacao",
             "planta",
             "planta",
-            "corte",
-            "corte",
-            "corte",
-            "corte",
-            "fachada",
-            "fachada",
-            "fachada",
-            "fachada",
             "cobertura",
-            "situacao"
+            "corte",
+            "corte",
+            "corte",
+            "corte",
+            "fachada",
+            "fachada",
+            "fachada",
+            "fachada",
+            "forro",
+            "forro"
         ]
     );
 }

@@ -109,10 +109,12 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
 
     // 1. Pendências: 1 água sem caimento + 3 pontos sem altura + 2 do Banheiro Superior sem
     // piso e sem forro (A10: o quadro mostra "A DEFINIR" para ele, então a pendência também existe) = 6.
+    // Os módulos de piso (um por nível com piso, a paginação não tem módulo no modelo) são outra
+    // pendência, de campo `modulo_piso`, e ficam fora desta conta.
     let pends = pendencias(&casa.projeto);
     let vazios: Vec<_> = pends
         .iter()
-        .filter(|p| p.tipo == TipoDePendencia::CampoVazio)
+        .filter(|p| p.tipo == TipoDePendencia::CampoVazio && p.campo != "modulo_piso")
         .collect();
     assert_eq!(
         vazios.len(),
@@ -127,11 +129,12 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
     assert_eq!(plano1, plano2, "gerar() deve ser puramente determinístico");
     assert!(plano1.tem_carimbo_conferir);
     // D7 (distribuição): uma vista principal por prancha, mais os quadros em prancha própria (A8):
-    // 12 vistas (2 plantas, 4 cortes, 4 fachadas, cobertura, situação) e os quadros = 13 pranchas.
-    assert_eq!(plano1.pranchas.len(), 13);
+    // 12 vistas (situação, 2 plantas, cobertura, 4 cortes, 4 fachadas), 2 plantas de forro (um por
+    // nível com forro) e os quadros = 15 pranchas.
+    assert_eq!(plano1.pranchas.len(), 15);
 
     let res = aplicar(&mut casa.projeto, &plano1).expect("aplicar caderno");
-    assert_eq!(res.pranchas_criadas.len(), 13);
+    assert_eq!(res.pranchas_criadas.len(), 15);
     assert!(res.pranchas_preservadas.is_empty());
 
     // Carimbo das pranchas deve carregar CONFERIR.
@@ -167,7 +170,7 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
         exportar_pdf_caderno(&casa.projeto, &res.pranchas_criadas, &op_pr, &op_pdf, false);
     assert!(matches!(
         bloqueado,
-        Err(ErroExportacaoCaderno::PendenciasEmAberto(ref v)) if v.len() == 6
+        Err(ErroExportacaoCaderno::PendenciasEmAberto(ref v)) if v.len() == 8
     ));
 
     // 4. PDF rascunho NUNCA bloqueia e gera PDF 1.7 válido.

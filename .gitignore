@@ -3,6 +3,8 @@ target/
 # Arquivos .skp de clientes ou de usuários (leitor_skp) nunca entram no repositório: só são lidos das pastas indicadas
 # pelas variáveis de ambiente dos testes.
 *.skp
+# Exceção: corpus de teste da SketchUp/testup-2 (MIT, Trimble), não é arquivo de cliente.
+!/crates/leitor_skp/tests/corpus/testup-2/*.skp
 /crates/leitor_skp/reais/
 /acervo/materiais/
 /acervo/ceus/

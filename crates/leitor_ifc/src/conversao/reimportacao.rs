@@ -14,8 +14,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use modelo::{
-    Abertura, Ambiente, Cobertura, Comodo, Escada, Forro, Id, Laje, Material, Nivel, Objeto,
-    ObjetoMalha, Parede, Pilar, Piso, Projeto, Viga, VistaProjeto,
+    Abertura, Ambiente, Cobertura, Comodo, DetalheDaEsquadria, Escada, Forro, Id, Laje, Material,
+    Nivel, Objeto, ObjetoMalha, Parede, Pilar, Piso, Projeto, Viga, VistaProjeto,
 };
 use sha2::{Digest, Sha256};
 
@@ -143,6 +143,18 @@ pub(crate) fn preservar_abertura(novo: &mut Abertura, atual: &Abertura) {
         novo.sentido = atual.sentido;
     }
     novo.etiquetas = atual.etiquetas.clone();
+    // O detalhe: a folha e o número de folhas vêm do arquivo; o material, o acabamento e o código são
+    // da pessoa e ficam se já existem no projeto.
+    novo.detalhe = match (novo.detalhe.take(), &atual.detalhe) {
+        (Some(do_arquivo), Some(do_projeto)) => Some(DetalheDaEsquadria {
+            material: do_projeto.material,
+            acabamento: do_projeto.acabamento.clone(),
+            codigo: do_projeto.codigo.clone(),
+            ..do_arquivo
+        }),
+        (Some(do_arquivo), None) => Some(do_arquivo),
+        (None, do_projeto) => do_projeto.clone(),
+    };
 }
 
 /// O material do piso e do forro pode ter sido escolhido no programa: se já houver no projeto,

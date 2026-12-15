@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use modelo::{
     Abertura, Ambiente, Canto, Fase, Id, IdQualquer, ImpressaoDaParte, Lado, LadoPorta, Movel,
-    Nivel, ObjetoMalha, Papel, Parede, ParteDaMalha, Passa, Projeto, Receita, TipoAbertura,
-    TipoDeCanto, Transformacao, Usinagem,
+    Nivel, ObjetoMalha, Papel, Parede, ParteDaMalha, Passa, Projeto, Receita, SentidoAbertura,
+    TipoAbertura, TipoDeCanto, TipoDeFolha, Transformacao, Usinagem, Uuid,
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
@@ -315,7 +315,9 @@ fn camada_da_estrutura_acima(f: Fase) -> &'static str {
     }
 }
 
-/// Porta (folha aberta e arco de giro), janela (três linhas) ou vão (nada além do corte).
+/// Porta (folha aberta e arco de giro), janela (três linhas) ou vão (nada além do corte). A porta com
+/// `detalhe` de correr tem folhas paralelas à parede, sem arco; com duas folhas de giro (dupla), uma em
+/// cada batente.
 fn desenhar_abertura(c: &mut Construtor<'_>, g: &ParedeGeo, v: &Vao<'_>) {
     let base = v.id.uuid();
     let ab: &Abertura = v.abertura;
@@ -328,50 +330,164 @@ fn desenhar_abertura(c: &mut Construtor<'_>, g: &ParedeGeo, v: &Vao<'_>) {
                 c.linha(id, camadas::ABERTURA, g.ponto(v.s0, f), g.ponto(v.s1, f));
             }
         }
-        TipoAbertura::Porta => {
-            // Sem sentido definido: a porta abre para o lado de referência, dobradiça à esquerda.
-            let (dobradica, para_referencia) =
-                ab.sentido.map_or((LadoPorta::Esquerda, true), |s| {
-                    (s.dobradica, s.abre_para_referencia)
-                });
-            let ref_pos = g.referencia_positiva();
-            // Quem olha do lado de referência vê o fim do eixo à sua esquerda quando esse lado é
-            // `+n` (ver a convenção em `docs/cad2d-rastreio.md`).
-            let dobradica_no_fim = (dobradica == LadoPorta::Esquerda) == ref_pos;
-            let abre_para_mais_n = para_referencia == ref_pos;
+        TipoAbertura::Porta => match &ab.detalhe {
+            Some(d) if d.folha == TipoDeFolha::Correr => {
+                desenhar_porta_de_correr(c, g, base, v, d.folhas);
+            }
+            Some(d) if d.folhas >= 2 => desenhar_porta_dupla(c, g, base, v, ab.sentido),
+            _ => desenhar_porta_de_giro(c, g, base, v, ab.sentido),
+        },
+    }
+}
+
+/// Porta de giro: uma folha com dobradiça de um lado e o arco do fechado ao aberto. Sem sentido
+/// definido, a porta abre para o lado de referência, dobradiça à esquerda.
+fn desenhar_porta_de_giro(
+    c: &mut Construtor<'_>,
+    g: &ParedeGeo,
+    base: Uuid,
+    v: &Vao<'_>,
+    sentido: Option<SentidoAbertura>,
+) {
+    let (dobradica, para_referencia) = sentido.map_or((LadoPorta::Esquerda, true), |s| {
+        (s.dobradica, s.abre_para_referencia)
+    });
+    let ref_pos = g.referencia_positiva();
+    // Quem olha do lado de referência vê o fim do eixo à sua esquerda quando esse lado é
+    // `+n` (ver a convenção em `docs/cad2d-rastreio.md`).
+    let dobradica_no_fim = (dobradica == LadoPorta::Esquerda) == ref_pos;
+    let abre_para_mais_n = para_referencia == ref_pos;
+    let sw = if abre_para_mais_n { 1.0 } else { -1.0 };
+    let (s_h, para_livre) = if dobradica_no_fim {
+        (v.s1, -1.0)
+    } else {
+        (v.s0, 1.0)
+    };
+    let largura = v.s1 - v.s0;
+    // A dobradiça fica na face do lado para onde a folha gira.
+    let f_h = if abre_para_mais_n { g.f[1] } else { g.f[0] };
+    let h = g.ponto(s_h, f_h);
+    let a = mul(g.u, para_livre); // sentido da folha fechada
+    let b = mul(g.n, sw); // sentido da folha aberta
+    folha_de_giro(c, base, 0, h, a, b, largura, true);
+}
+
+/// Porta de correr: as folhas correm paralelas à parede, sem arco. Uma folha cobre o vão; com duas, cada
+/// uma cobre a sua metade, em trilhos diferentes da espessura da parede.
+fn desenhar_porta_de_correr(
+    c: &mut Construtor<'_>,
+    g: &ParedeGeo,
+    base: Uuid,
+    v: &Vao<'_>,
+    folhas: u8,
+) {
+    let n = u32::from(folhas.clamp(1, 2));
+    let espessura_da_parede = g.f[1] - g.f[0];
+    let meio = (v.s0 + v.s1) / 2.0;
+    for k in 0..n {
+        let (s_a, s_b) = match (n, k) {
+            (1, _) => (v.s0, v.s1),
+            (_, 0) => (v.s0, meio),
+            _ => (meio, v.s1),
+        };
+        let f_a = g.f[0] + espessura_da_parede * (f64::from(k) + 0.5) / f64::from(n)
+            - ESPESSURA_DA_FOLHA / 2.0;
+        folha_na_parede(c, base, k, g, s_a, s_b, f_a);
+    }
+}
+
+/// Porta dupla: uma folha em cada batente. Com sentido, cada folha gira com o arco para o lado dado.
+/// Sem sentido (o lado de abertura não está no arquivo), as folhas ficam fechadas na parede, sem arco.
+fn desenhar_porta_dupla(
+    c: &mut Construtor<'_>,
+    g: &ParedeGeo,
+    base: Uuid,
+    v: &Vao<'_>,
+    sentido: Option<SentidoAbertura>,
+) {
+    let meio = (v.s0 + v.s1) / 2.0;
+    match sentido {
+        None => {
+            let f_a = (g.f[0] + g.f[1]) / 2.0 - ESPESSURA_DA_FOLHA / 2.0;
+            folha_na_parede(c, base, 0, g, v.s0, meio, f_a);
+            folha_na_parede(c, base, 1, g, meio, v.s1, f_a);
+        }
+        Some(s) => {
+            let abre_para_mais_n = s.abre_para_referencia == g.referencia_positiva();
             let sw = if abre_para_mais_n { 1.0 } else { -1.0 };
-            let (s_h, para_livre) = if dobradica_no_fim {
-                (v.s1, -1.0)
-            } else {
-                (v.s0, 1.0)
-            };
-            let largura = v.s1 - v.s0;
-            // A dobradiça fica na face do lado para onde a folha gira.
             let f_h = if abre_para_mais_n { g.f[1] } else { g.f[0] };
-            let h = g.ponto(s_h, f_h);
-            let a = mul(g.u, para_livre); // sentido da folha fechada
-            let b = mul(g.n, sw); // sentido da folha aberta
-            let aberta = soma(h, mul(b, largura));
-            // A folha aberta: um retângulo fino do lado do vão.
-            let folha = vec![
-                h,
-                aberta,
-                soma(aberta, mul(a, ESPESSURA_DA_FOLHA)),
-                soma(h, mul(a, ESPESSURA_DA_FOLHA)),
-            ];
-            let id = c.id(base, "folha", 0);
-            c.polilinha(id, camadas::ABERTURA, &folha, true);
-            // O arco do fechado ao aberto (anti-horário).
-            let ang = |d: P| d.1.atan2(d.0).to_degrees().rem_euclid(360.0);
-            let (ini, fim) = if cruz(a, b) > 0.0 {
-                (ang(a), ang(b))
-            } else {
-                (ang(b), ang(a))
-            };
-            let id = c.id(base, "arco", 0);
-            c.arco(id, camadas::ABERTURA, h, largura, ini, fim);
+            let comprimento = (v.s1 - v.s0) / 2.0;
+            let b = mul(g.n, sw);
+            folha_de_giro(c, base, 0, g.ponto(v.s0, f_h), g.u, b, comprimento, true);
+            folha_de_giro(
+                c,
+                base,
+                1,
+                g.ponto(v.s1, f_h),
+                mul(g.u, -1.0),
+                b,
+                comprimento,
+                true,
+            );
         }
     }
+}
+
+/// Uma folha de giro: a dobradiça em `h`, a folha fechada na direção `a` (ao longo da parede) e aberta
+/// na direção `b` (normal à parede), de `comprimento`. Com `com_arco`, o arco do fechado ao aberto.
+#[allow(clippy::too_many_arguments)]
+fn folha_de_giro(
+    c: &mut Construtor<'_>,
+    base: Uuid,
+    k: u32,
+    h: P,
+    a: P,
+    b: P,
+    comprimento: f64,
+    com_arco: bool,
+) {
+    let aberta = soma(h, mul(b, comprimento));
+    // A folha aberta: um retângulo fino do lado do vão.
+    let folha = vec![
+        h,
+        aberta,
+        soma(aberta, mul(a, ESPESSURA_DA_FOLHA)),
+        soma(h, mul(a, ESPESSURA_DA_FOLHA)),
+    ];
+    let id = c.id(base, "folha", k);
+    c.polilinha(id, camadas::ABERTURA, &folha, true);
+    if com_arco {
+        // O arco do fechado ao aberto (anti-horário).
+        let ang = |d: P| d.1.atan2(d.0).to_degrees().rem_euclid(360.0);
+        let (ini, fim) = if cruz(a, b) > 0.0 {
+            (ang(a), ang(b))
+        } else {
+            (ang(b), ang(a))
+        };
+        let id = c.id(base, "arco", k);
+        c.arco(id, camadas::ABERTURA, h, comprimento, ini, fim);
+    }
+}
+
+/// Um retângulo fino de folha na parede: de `s_a` a `s_b` ao longo do eixo, e de `f_a` por uma espessura
+/// de folha no sentido da normal.
+fn folha_na_parede(
+    c: &mut Construtor<'_>,
+    base: Uuid,
+    k: u32,
+    g: &ParedeGeo,
+    s_a: f64,
+    s_b: f64,
+    f_a: f64,
+) {
+    let folha = vec![
+        g.ponto(s_a, f_a),
+        g.ponto(s_b, f_a),
+        g.ponto(s_b, f_a + ESPESSURA_DA_FOLHA),
+        g.ponto(s_a, f_a + ESPESSURA_DA_FOLHA),
+    ];
+    let id = c.id(base, "folha", k);
+    c.polilinha(id, camadas::ABERTURA, &folha, true);
 }
 
 /// Os móveis dos ambientes: contorno, marca da frente e nome. Devolve quantos entraram.

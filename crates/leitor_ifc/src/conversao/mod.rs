@@ -301,7 +301,7 @@ fn converter_no_texto(
                     sentido: a.sentido,
                     fase: a.fase.unwrap_or(Fase::Existente),
                     etiquetas: Vec::new(),
-                    detalhe: None,
+                    detalhe: a.detalhe.clone(),
                 },
             )
         })

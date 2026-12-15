@@ -3,9 +3,12 @@
 
 mod comum;
 
-use comum::{opcoes, registrar_em_memoria};
+use comum::{aplicar_em_memoria, opcoes, registrar_em_memoria};
 use leitor_ifc::{Conversao, OpcoesConversao, TipoObjeto, converter_bytes};
-use modelo::{Cobertura, Fase, Id, ObjetoMalha, PontoPlanta, Projeto, Uuid};
+use modelo::{
+    Abertura, Cobertura, DetalheDaEsquadria, Fase, Id, ObjetoMalha, PontoPlanta, Projeto,
+    TipoDeFolha, Uuid,
+};
 
 fn opcoes_conversao() -> OpcoesConversao {
     OpcoesConversao {
@@ -143,4 +146,132 @@ fn cobertura_que_o_projeto_ja_tem_nao_ganha_malha_de_laje_de_novo() {
         )))
         .is_some()
     );
+}
+
+/// Parede de 4000 x 200 mm com uma porta de 800 x 2100 mm (`IfcDoor` `...0050`) no vão, com o
+/// `OperationType` dado (texto STEP, sem os pontos do enum).
+fn ifc_parede_com_porta(operacao: &str) -> String {
+    [
+        "ISO-10303-21;",
+        "HEADER;",
+        "FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');",
+        "FILE_NAME('p.ifc','2026-12-10T00:00:00',('a'),('o'),'x','x','');",
+        "FILE_SCHEMA(('IFC4'));",
+        "ENDSEC;",
+        "DATA;",
+        "#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,(#2),#3);",
+        "#2=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#4,$);",
+        "#3=IFCUNITASSIGNMENT((#5));",
+        "#4=IFCAXIS2PLACEMENT3D(#6,$,$);",
+        "#5=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);",
+        "#6=IFCCARTESIANPOINT((0.,0.,0.));",
+        "#7=IFCAXIS2PLACEMENT3D(#6,#8,#9);",
+        "#8=IFCDIRECTION((0.,0.,1.));",
+        "#9=IFCDIRECTION((1.,0.,0.));",
+        "#10=IFCBUILDINGSTOREY('0000000000000000000010',$,'Terreo',$,$,#11,$,$,.ELEMENT.,0.);",
+        "#11=IFCLOCALPLACEMENT($,#7);",
+        "#20=IFCWALLSTANDARDCASE('0000000000000000000020',$,'P1',$,$,#21,#22,$,.STANDARD.);",
+        "#21=IFCLOCALPLACEMENT(#11,#7);",
+        "#22=IFCPRODUCTDEFINITIONSHAPE($,$,(#23));",
+        "#23=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#24));",
+        "#24=IFCEXTRUDEDAREASOLID(#25,#7,#8,3000.);",
+        "#25=IFCRECTANGLEPROFILEDEF(.AREA.,$,#26,4000.,200.);",
+        "#26=IFCAXIS2PLACEMENT2D(#27,$);",
+        "#27=IFCCARTESIANPOINT((2000.,0.));",
+        "#28=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000028',$,$,$,(#20),#10);",
+        "#30=IFCOPENINGELEMENT('0000000000000000000030',$,'V1',$,$,#31,#32,$,.OPENING.);",
+        "#31=IFCLOCALPLACEMENT(#21,#7);",
+        "#32=IFCPRODUCTDEFINITIONSHAPE($,$,(#33));",
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34));",
+        "#34=IFCEXTRUDEDAREASOLID(#36,#7,#8,1050.);",
+        "#36=IFCRECTANGLEPROFILEDEF(.AREA.,$,#39,800.,220.);",
+        "#39=IFCAXIS2PLACEMENT2D(#41,$);",
+        "#41=IFCCARTESIANPOINT((1400.,0.));",
+        "#42=IFCRELVOIDSELEMENT('0000000000000000000042',$,$,$,#20,#30);",
+        "#50=IFCDOOR('0000000000000000000050',$,'Porta 1',$,$,#51,$,$,2100.,800.,.DOOR.,",
+    ]
+    .join("\n")
+        + &format!(
+            ".{operacao}.,$);\n{}",
+            [
+                "#51=IFCLOCALPLACEMENT(#31,#7);",
+                "#52=IFCRELFILLSELEMENT('0000000000000000000052',$,$,$,#30,#50);",
+                "ENDSEC;",
+                "END-ISO-10303-21;",
+            ]
+            .join("\n")
+        )
+}
+
+/// R4 (I5): a porta de correr do IFC tem o detalhe de folha de correr (uma folha), e sem sentido.
+#[test]
+fn porta_de_correr_do_ifc_ganha_detalhe_de_correr() {
+    let c = converter(ifc_parede_com_porta("SLIDING_TO_LEFT"), true);
+    assert_eq!(c.aberturas.len(), 1, "a porta é nativa");
+    let a: &Abertura = &c.aberturas[0].1;
+    assert_eq!(a.sentido, None, "correr não tem dobradiça");
+    let d: &DetalheDaEsquadria = a.detalhe.as_ref().expect("porta de correr sem detalhe");
+    assert_eq!((d.folha, d.folhas), (TipoDeFolha::Correr, 1));
+}
+
+/// R4 (I5): a porta dupla do IFC tem duas folhas (sem dobradiça, o sentido fica vazio).
+#[test]
+fn porta_dupla_do_ifc_ganha_duas_folhas() {
+    let c = converter(ifc_parede_com_porta("DOUBLE_DOOR_DOUBLE_SWING"), true);
+    assert_eq!(c.aberturas.len(), 1, "a porta é nativa");
+    let a: &Abertura = &c.aberturas[0].1;
+    assert_eq!(a.sentido, None);
+    let d = a.detalhe.as_ref().expect("porta dupla sem detalhe");
+    assert_eq!(d.folhas, 2);
+}
+
+/// Guarda: a porta de giro simples segue como antes, com o sentido e sem detalhe.
+#[test]
+fn porta_de_giro_simples_nao_ganha_detalhe() {
+    let c = converter(ifc_parede_com_porta("SINGLE_SWING_LEFT"), true);
+    let a: &Abertura = &c.aberturas[0].1;
+    assert!(a.sentido.is_some());
+    assert!(a.detalhe.is_none());
+}
+
+/// R4 (I5), reimportação: o código e o material que a pessoa deu ao detalhe da porta sobrevivem à
+/// reimportação do mesmo arquivo (a folha e o número de folhas vêm do arquivo).
+#[test]
+fn reimportacao_mantem_codigo_do_detalhe_da_porta() {
+    let c = converter(ifc_parede_com_porta("SLIDING_TO_LEFT"), true);
+    let mut p = Projeto::novo("obra");
+    p.transacao("importar", |tx| aplicar_em_memoria(&c, tx))
+        .expect("importar");
+    let id_abertura = c.aberturas[0].0;
+    p.transacao("codigo da pessoa", |tx| {
+        tx.alterar(id_abertura, |a| {
+            a.detalhe = Some(DetalheDaEsquadria {
+                folha: TipoDeFolha::Correr,
+                folhas: 1,
+                material: None,
+                acabamento: "Alumínio".into(),
+                codigo: Some("C-01".into()),
+            })
+        })
+        .map(drop)
+    })
+    .expect("editar");
+    p.transacao("reimportar", |tx| {
+        c.aplicar_reimportacao(tx, &mut registrar_em_memoria)
+            .map_err(erro)
+    })
+    .expect("reimportar");
+    let d = p
+        .obter(id_abertura)
+        .and_then(|a| a.detalhe.clone())
+        .expect("o detalhe sumiu na reimportação");
+    assert_eq!(d.codigo.as_deref(), Some("C-01"));
+    assert_eq!(d.acabamento, "Alumínio");
+}
+
+fn erro(e: leitor_ifc::ErroAplicacao<std::convert::Infallible>) -> modelo::Erro {
+    match e {
+        leitor_ifc::ErroAplicacao::Modelo(m) => m,
+        leitor_ifc::ErroAplicacao::Registro(nunca) => match nunca {},
+    }
 }

@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 
 use ifc_lite_core::DecodedEntity;
 use modelo::{
-    Abertura, COORDENADA_MAXIMA, Fase, Id, LadoPorta, LadoReferencia, Parede, PontoPlanta,
-    SentidoAbertura, TipoAbertura,
+    Abertura, COORDENADA_MAXIMA, DetalheDaEsquadria, Fase, Id, LadoPorta, LadoReferencia, Parede,
+    PontoPlanta, SentidoAbertura, TipoAbertura, TipoDeFolha,
 };
 
 use super::contexto::{Contexto, Desfecho, TIPOS_JANELA, TIPOS_PAREDE, TIPOS_PORTA, TIPOS_VAO};
@@ -87,6 +87,8 @@ pub(super) struct AberturaLida {
     pub altura: f64,
     pub peitoril: f64,
     pub sentido: Option<SentidoAbertura>,
+    /// Folha e número de folhas que o tipo de operação do arquivo diz (porta de correr ou dupla).
+    pub detalhe: Option<DetalheDaEsquadria>,
     pub fase: Option<Fase>,
 }
 
@@ -676,6 +678,11 @@ impl Contexto<'_> {
                         altura,
                         peitoril,
                         sentido,
+                        detalhe: if tipo_vao == TipoAbertura::Porta {
+                            preenchedor.and_then(|p| self.ler_detalhe_esquadria(p))
+                        } else {
+                            None
+                        },
                         fase,
                     });
                 }
@@ -897,6 +904,44 @@ impl Contexto<'_> {
 }
 
 impl Contexto<'_> {
+    /// O tipo de operação da porta: o do próprio elemento e, se ele não traz (`$`), o do tipo dele.
+    fn operacao_da_porta(&self, preenchedor: u32) -> Option<String> {
+        let e = self.decodificar(preenchedor)?;
+        if let Some(valor) = e.get(11).and_then(|v| v.as_enum()) {
+            return Some(valor.to_ascii_uppercase());
+        }
+        let tipo_id = *self.relacoes.tipo_do_elemento.get(&preenchedor)?;
+        let et = self.decodificar(tipo_id)?;
+        let tipo_nome = self.tipo_de(tipo_id).unwrap_or_default();
+        let idx = if tipo_nome.ends_with("STYLE") { 8 } else { 10 };
+        et.get(idx)
+            .and_then(|v| v.as_enum())
+            .map(str::to_ascii_uppercase)
+    }
+
+    /// O detalhe da esquadria que a operação diz: a porta de correr (`SLIDING_*`) tem uma folha de
+    /// correr; a dupla (`DOUBLE_*`) tem duas folhas. A porta de giro simples não tem detalhe (segue só
+    /// com o sentido).
+    fn ler_detalhe_esquadria(&self, preenchedor: u32) -> Option<DetalheDaEsquadria> {
+        let operacao = self.operacao_da_porta(preenchedor)?;
+        let correr = operacao.starts_with("SLIDING_") || operacao == "DOUBLE_DOOR_SLIDING";
+        let duas_folhas = operacao.starts_with("DOUBLE_");
+        if !correr && !duas_folhas {
+            return None;
+        }
+        Some(DetalheDaEsquadria {
+            folha: if correr {
+                TipoDeFolha::Correr
+            } else {
+                TipoDeFolha::Giro
+            },
+            folhas: if duas_folhas { 2 } else { 1 },
+            material: None,
+            acabamento: String::new(),
+            codigo: None,
+        })
+    }
+
     fn ler_sentido_abertura(
         &mut self,
         preenchedor: u32,

@@ -505,6 +505,7 @@ fn por_luminaria_aqui_b14_cria_luz_na_posicao_em_mm_do_laudo_e_desfaz_refaz() {
             correcao: Correcao::Automatica,
             dados_extras: Some(serde_json::json!({
                 "posicao_mm": [120.0, 340.0, 1850.0],
+                "eixos": "z_para_cima",
                 "tipo": "point",
             })),
         }],

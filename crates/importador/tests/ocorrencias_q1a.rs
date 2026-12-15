@@ -110,6 +110,8 @@ fn gltf_registra_luz_emissao_transparencia_e_vertice_nan() {
     // glTF é Y para cima: (1, 2, 3) m vira (1000, -3000, 2000) mm com Z para cima.
     assert_eq!(dados["posicao_mm"], json!([1000.0, -3000.0, 2000.0]));
     assert_eq!(dados["intensidade"], json!(50.0));
+    // Dado novo: a posição já sai em Z para cima, e o laudo diz isso (a marca "eixos").
+    assert_eq!(dados["eixos"], json!("z_para_cima"));
 }
 
 /// Luz de glTF sem `intensity`: o dado não traz intensidade (quem usa põe o padrão, nunca 1), e com

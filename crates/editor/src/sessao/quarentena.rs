@@ -1089,10 +1089,15 @@ impl Sessao {
                 ErroQuarentena::Invalido("este bloco não possui luz embutida (B14) no laudo".into())
             })?;
 
-        let posicao_local = achado_b14
-            .dados_extras
+        // B14 da cena importada carregada (importador novo) ou do laudo; ver `fonte_do_b14`.
+        let (dados, antigo) = fonte_do_b14(
+            self.importadas.get(&ChaveCena::do_objeto(&atual)),
+            achado_b14.dados_extras.as_ref(),
+        );
+        let posicao_local = dados
             .as_ref()
             .and_then(extrair_posicao_mm)
+            .map(|p| if antigo { de_y_para_cima(p) } else { p })
             .or_else(|| {
                 // Fallback para emissão no material (sem ponto de luz explícito): centro da caixa.
                 self.importadas
@@ -1110,14 +1115,20 @@ impl Sessao {
             .unwrap_or([0.0, 0.0, 0.0]);
         let posicao_mundo = atual.posicao.aplicar(posicao_local);
 
-        let potencia_lm = achado_b14
-            .dados_extras
+        let potencia_lm = dados
+            .as_ref()
+            .map(|d| {
+                if antigo {
+                    sem_intensidade_inventada(d)
+                } else {
+                    d.clone()
+                }
+            })
             .as_ref()
             .and_then(extrair_potencia_lm)
             .unwrap_or(POTENCIA_LUMINARIA_PADRAO_LM);
 
-        let eh_spot = achado_b14
-            .dados_extras
+        let eh_spot = dados
             .as_ref()
             .and_then(|d| d.get("tipo"))
             .and_then(serde_json::Value::as_str)
@@ -1224,6 +1235,51 @@ fn texto_por_codigos_quarentena(codigos: &[String]) -> Option<String> {
         .collect();
     let pior = achado_mais_grave(&sinteticos)?;
     Some(inspecao::textos(pior).o_que_e.to_owned())
+}
+
+/// De onde vem o B14 da luminária. A cena importada carregada (o importador novo, que já grava em Z
+/// para cima) vence; sem ela, vale o achado do laudo. Devolve `(dados, antigo)`: `antigo` é o laudo
+/// gravado antes da marca `"eixos": "z_para_cima"`, com a posição nos eixos do glTF (Y para cima).
+fn fonte_do_b14(
+    cena: Option<&Cena>,
+    achado: Option<&serde_json::Value>,
+) -> (Option<serde_json::Value>, bool) {
+    let da_cena = cena
+        .and_then(|c| {
+            c.ocorrencias.iter().find(|o| {
+                o.codigo == importador::CodigoDeOcorrencia::LuzEmbutida
+                    && o.dados.as_ref().and_then(extrair_posicao_mm).is_some()
+            })
+        })
+        .and_then(|o| o.dados.clone());
+    if da_cena.is_some() {
+        return (da_cena, false);
+    }
+    let novo = achado
+        .and_then(|d| d.get("eixos"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|e| e == importador::gltf::EIXOS_Z_PARA_CIMA);
+    (achado.cloned(), !novo)
+}
+
+/// Posição de um laudo antigo, nos eixos do glTF (Y para cima), em Z para cima.
+fn de_y_para_cima(p: [f64; 3]) -> [f64; 3] {
+    [p[0], -p[2], p[1]]
+}
+
+/// Dados de um laudo antigo sem a `intensidade` que o importador antigo inventava (1.0 quando o
+/// arquivo não dava valor): o 1.0 não se distingue de um 1 cd verdadeiro, então não vale. Cai no
+/// padrão de luminária.
+fn sem_intensidade_inventada(dados: &serde_json::Value) -> serde_json::Value {
+    let mut d = dados.clone();
+    let inventada = d
+        .get("intensidade")
+        .and_then(serde_json::Value::as_f64)
+        .is_some_and(|i| i == 1.0);
+    if inventada && let Some(mapa) = d.as_object_mut() {
+        mapa.remove("intensidade");
+    }
+    d
 }
 
 fn extrair_posicao_mm(dados: &serde_json::Value) -> Option<[f64; 3]> {

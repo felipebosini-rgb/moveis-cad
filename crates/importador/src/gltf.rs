@@ -769,9 +769,14 @@ fn para_z_para_cima(p: [f64; 3], eixo: Eixo) -> [f64; 3] {
     }
 }
 
+/// Marca dos dados de luz (`"eixos"`) que dizem que a `posicao_mm` já está em Z para cima. Laudo
+/// sem a marca é o gravado antes dela (posição nos eixos do glTF, Y para cima).
+pub const EIXOS_Z_PARA_CIMA: &str = "z_para_cima";
+
 /// Registra luzes de `KHR_lights_punctual` como ocorrências `LuzEmbutida` (sem criar luzes na cena).
 ///
-/// A posição sai em mm com Z para cima (o eixo do arquivo, ver [`para_z_para_cima`]). A intensidade
+/// A posição sai em mm com Z para cima (o eixo do arquivo, ver [`para_z_para_cima`]), com a marca
+/// [`EIXOS_Z_PARA_CIMA`]. A intensidade
 /// é a do arquivo, **sem conversão**, e só existe no dado se o arquivo a informa (candela em luz
 /// pontual e em spot; em luz direcional é lux). Quem usa decide o que fazer sem o valor. Em spot
 /// sai também o ângulo externo do cone (radianos; o padrão do glTF, `π/4`, se o arquivo não diz).
@@ -821,6 +826,7 @@ fn registrar_luzes_gltf(
             .unwrap_or("point");
         let mut dados = serde_json::json!({
             "posicao_mm": posicao_mm,
+            "eixos": EIXOS_Z_PARA_CIMA,
             "cor": cor,
             "tipo": tipo,
         });

@@ -958,3 +958,64 @@ fn t6_prancha_editada_recalcula_a_vista_que_nao_cabe() {
         "só a pendência da prancha editada sai; as geradas seguem marcadas até a próxima geração"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// T7: o corte olha para o lado onde está a maior parte do nível
+// ---------------------------------------------------------------------------------------
+
+/// Para cada corte do plano, `(nome, olhar, lado da maior parte)`: a maior parte é medida na conta da
+/// própria teste, pelo produto vetorial (a parede à esquerda da linha `de`→`ate` conta `+`).
+fn olhar_e_lado_da_maior_parte(
+    p: &Projeto,
+    plano: &PlanoDoCaderno,
+) -> Vec<(String, modelo::LadoDoOlhar, modelo::LadoDoOlhar)> {
+    let mut saida = Vec::new();
+    for v in &plano.vistas {
+        let TipoDaVista::Corte { de, ate, olhar, .. } = v.definicao.tipo else {
+            continue;
+        };
+        let dir = (ate.x - de.x, ate.y - de.y);
+        let mut saldo = 0.0;
+        for (_, w) in p.paredes().iter() {
+            let meio = ((w.inicio.x + w.fim.x) / 2.0, (w.inicio.y + w.fim.y) / 2.0);
+            let lado = dir.0 * (meio.1 - de.y) - dir.1 * (meio.0 - de.x);
+            let (ex, ey) = (w.fim.x - w.inicio.x, w.fim.y - w.inicio.y);
+            let tamanho = (ex * ex + ey * ey).sqrt();
+            if lado > 0.0 {
+                saldo += tamanho;
+            } else if lado < 0.0 {
+                saldo -= tamanho;
+            }
+        }
+        let maior = if saldo >= 0.0 {
+            modelo::LadoDoOlhar::ParaEsquerda
+        } else {
+            modelo::LadoDoOlhar::ParaDireita
+        };
+        saida.push((v.definicao.nome.clone(), olhar, maior));
+    }
+    saida
+}
+
+/// T7: nos cortes da planta em L (um nível, um ambiente), o observador olha para o lado onde está a
+/// maior parte das paredes. Antes, o olhar era sempre para a esquerda da linha.
+#[test]
+fn t7_corte_olha_para_o_lado_da_maior_parte_do_nivel() {
+    let (p, _) = casa_de_trechos(&l_com_juncao_no_raio(false), &[(0, 1000.0, 1200.0)]);
+    let plano = gerar(&p, &OpcoesDoCaderno::default());
+    let conferidos = olhar_e_lado_da_maior_parte(&p, &plano);
+    println!("cortes (nome, olhar, maior parte): {conferidos:?}");
+    assert!(!conferidos.is_empty(), "a planta em L tem cortes");
+    for (nome, olhar, maior) in &conferidos {
+        assert_eq!(
+            olhar, maior,
+            "{nome}: o corte olha para o lado errado do nível"
+        );
+    }
+    assert!(
+        conferidos
+            .iter()
+            .any(|(_, olhar, _)| *olhar == modelo::LadoDoOlhar::ParaDireita),
+        "a planta em L tem pelo menos um corte que olha para a direita da linha: {conferidos:?}"
+    );
+}

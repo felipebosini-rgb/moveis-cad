@@ -1978,6 +1978,49 @@ fn linha_pelo_ponto(p: (f64, f64), u: (f64, f64), caixa: (f64, f64, f64, f64)) -
     )
 }
 
+/// T7 da 3ª revisão do PR 142: para que lado da linha `de`→`ate` o corte olha. O observador olha para
+/// o lado onde está a maior parte do nível, medida pelo comprimento das paredes do nível de cada lado
+/// (a parede conta pelo lado do ponto médio dela). Empate, ou linha sem comprimento: para a esquerda,
+/// como antes.
+fn olhar_para_a_maior_parte(
+    projeto: &Projeto,
+    nivel: Option<Id<Nivel>>,
+    de: PontoPlanta,
+    ate: PontoPlanta,
+) -> LadoDoOlhar {
+    let (dx, dy) = (ate.x - de.x, ate.y - de.y);
+    let comprimento = (dx * dx + dy * dy).sqrt();
+    if comprimento < 1e-9 {
+        return LadoDoOlhar::ParaEsquerda;
+    }
+    // Normal à esquerda da linha: o lado `+n` é o que o observador vê quando olha para a esquerda.
+    let (nx, ny) = (-dy / comprimento, dx / comprimento);
+    let mut saldo = 0.0;
+    for (_, parede) in projeto.paredes().iter() {
+        if nivel_de_planta_da_parede(projeto, parede) != nivel {
+            continue;
+        }
+        let meio_x = (parede.inicio.x + parede.fim.x) * 0.5;
+        let meio_y = (parede.inicio.y + parede.fim.y) * 0.5;
+        let lado = (meio_x - de.x) * nx + (meio_y - de.y) * ny;
+        let (ex, ey) = (
+            parede.fim.x - parede.inicio.x,
+            parede.fim.y - parede.inicio.y,
+        );
+        let tamanho = (ex * ex + ey * ey).sqrt();
+        if lado > 0.0 {
+            saldo += tamanho;
+        } else if lado < 0.0 {
+            saldo -= tamanho;
+        }
+    }
+    if saldo >= 0.0 {
+        LadoDoOlhar::ParaEsquerda
+    } else {
+        LadoDoOlhar::ParaDireita
+    }
+}
+
 /// Os dois cortes de um nível, `(AA, BB)`, um em cada direção (T1 da 3ª revisão do PR 142).
 ///
 /// Com escada, o AA segue o lance mais longo dela, pelo meio da largura (R13 da 2ª revisão). O BB é
@@ -2145,7 +2188,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
                     de: aa_de,
                     ate: aa_ate,
-                    olhar: LadoDoOlhar::ParaEsquerda,
+                    olhar: olhar_para_a_maior_parte(projeto, nivel_corte, aa_de, aa_ate),
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
             },
@@ -2158,7 +2201,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
                     de: bb_de,
                     ate: bb_ate,
-                    olhar: LadoDoOlhar::ParaEsquerda,
+                    olhar: olhar_para_a_maior_parte(projeto, nivel_corte, bb_de, bb_ate),
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
             },

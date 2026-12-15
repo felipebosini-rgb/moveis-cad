@@ -301,9 +301,7 @@ impl Contexto<'_> {
         }
         // Com vários itens, a abertura é a caixa envolvente só se os sólidos formam essa caixa. Num vão
         // em L ou T, a envolvente sairia maior que o vão de verdade.
-        if caixas.len() > 1
-            && !formam_paralelepipedo(&caixas, (s0_uni, s1_uni, n0_uni, n1_uni, z0_uni, z1_uni))
-        {
+        if caixas.len() > 1 && !formam_paralelepipedo(&caixas) {
             return Err(MotivoReferencia::VariosItensNoCorpo);
         }
         // Dentro da espessura da parede (com tolerância): senão a abertura não está nesta parede.
@@ -1148,15 +1146,11 @@ pub(super) fn pontos_planta(pontos: &[[f64; 2]]) -> Vec<PontoPlanta> {
         .collect()
 }
 
-/// Verifica se todas as caixas `(s0, s1, n0, n1, z0, z1)` formam um único componente conexo em 3D
-/// (encostando ou se sobrepondo dentro de `tol`).
-/// Os sólidos do vão (caixas `(s0, s1, n0, n1, z0, z1)`) formam a envolvente: não se sobrepõem por
-/// dentro e os volumes somam o da envolvente.
-fn formam_paralelepipedo(
-    caixas: &[(f64, f64, f64, f64, f64, f64)],
-    envolvente: (f64, f64, f64, f64, f64, f64),
-) -> bool {
-    let sobrepoe = |a: &(f64, f64, f64, f64, f64, f64), b: &(f64, f64, f64, f64, f64, f64)| {
+/// Uma caixa do vão: `(s0, s1, n0, n1, z0, z1)`.
+type CaixaDoVao = (f64, f64, f64, f64, f64, f64);
+
+fn formam_paralelepipedo(caixas: &[CaixaDoVao]) -> bool {
+    let sobrepoe = |a: &CaixaDoVao, b: &CaixaDoVao| {
         let interseciona =
             |a0: f64, a1: f64, b0: f64, b1: f64| a1.min(b1) - a0.max(b0) > TOLERANCIA_MM;
         interseciona(a.0, a.1, b.0, b.1)
@@ -1170,13 +1164,52 @@ fn formam_paralelepipedo(
             }
         }
     }
-    let volume = |c: &(f64, f64, f64, f64, f64, f64)| (c.1 - c.0) * (c.3 - c.2) * (c.5 - c.4);
-    let soma: f64 = caixas.iter().map(volume).sum();
-    let e = envolvente;
-    let total = (e.1 - e.0) * (e.3 - e.2) * (e.5 - e.4);
-    (soma - total).abs() <= 1e-6 * total.max(1.0)
+    let cortes = |face: fn(&CaixaDoVao) -> (f64, f64)| -> Vec<f64> {
+        let mut valores: Vec<f64> = caixas
+            .iter()
+            .flat_map(|c| {
+                let (a, b) = face(c);
+                [a, b]
+            })
+            .collect();
+        valores.sort_by(f64::total_cmp);
+        let mut reunidos: Vec<f64> = Vec::new();
+        for v in valores {
+            if reunidos
+                .last()
+                .is_none_or(|ultimo| v - ultimo > TOLERANCIA_MM)
+            {
+                reunidos.push(v);
+            }
+        }
+        reunidos
+    };
+    let xs = cortes(|c| (c.0, c.1));
+    let ys = cortes(|c| (c.2, c.3));
+    let zs = cortes(|c| (c.4, c.5));
+    let tol = TOLERANCIA_MM;
+    for x in xs.windows(2) {
+        for y in ys.windows(2) {
+            for z in zs.windows(2) {
+                let coberta = caixas.iter().any(|c| {
+                    c.0 <= x[0] + tol
+                        && c.1 >= x[1] - tol
+                        && c.2 <= y[0] + tol
+                        && c.3 >= y[1] - tol
+                        && c.4 <= z[0] + tol
+                        && c.5 >= z[1] - tol
+                });
+                if !coberta {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
+/// Verifica se todas as caixas `(s0, s1, n0, n1, z0, z1)` formam um único componente conexo em 3D
+/// (encostando ou se sobrepondo dentro de `tol`).
 fn caixas_conectadas(caixas: &[(f64, f64, f64, f64, f64, f64)], tol: f64) -> bool {
     if caixas.len() <= 1 {
         return true;

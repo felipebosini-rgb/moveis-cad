@@ -340,3 +340,51 @@ fn nativo_que_vira_malha_na_reimportacao_nao_duplica() {
         "a mesma parede ficou duas vezes: nativa e como malha com o mesmo Id"
     );
 }
+
+/// R8 (M5): o vão de porta (800 x 220 x 2100 mm) feito de dois blocos empilhados com 0,05 mm de folga
+/// é um retângulo para a tolerância do leitor (0,1 mm). A checagem de volume antiga, com erro relativo
+/// de 1e-6, mandava esse vão para referência: a parede nativa ia para malha.
+#[test]
+fn vao_em_dois_blocos_com_folga_de_005_mm_continua_nativo() {
+    let texto = ifc_parede_com_porta("SINGLE_SWING_LEFT").replace(
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34));",
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34,#35));\n\
+#35=IFCEXTRUDEDAREASOLID(#36,#70,#8,1049.95);\n#70=IFCAXIS2PLACEMENT3D(#71,#8,#9);\n\
+#71=IFCCARTESIANPOINT((0.,0.,1050.05));",
+    );
+    let c = converter(texto, true);
+    assert_eq!(
+        c.aberturas.len(),
+        1,
+        "o vão de dois blocos com folga de 0,05 mm devia ser nativo"
+    );
+    assert!(
+        c.referencias.is_empty(),
+        "o vão foi para referência: {:?}",
+        c.referencias.iter().map(|r| &r.nome).collect::<Vec<_>>()
+    );
+}
+
+/// Guarda do R8: um recesso de 6 cm no canto do vão (lacuna de 60 x 60 mm, bem acima da tolerância de
+/// 0,1 mm) continua fazendo o vão ir para referência. A tolerância nova não aceita lacuna de verdade.
+#[test]
+fn vao_com_degrau_de_6_cm_no_canto_continua_em_referencia() {
+    let texto = ifc_parede_com_porta("SINGLE_SWING_LEFT").replace(
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34));",
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#80,#85));\n\
+#80=IFCEXTRUDEDAREASOLID(#36,#7,#8,2040.);\n\
+#85=IFCEXTRUDEDAREASOLID(#81,#84,#8,60.);\n#81=IFCRECTANGLEPROFILEDEF(.AREA.,$,#82,740.,220.);\n\
+#82=IFCAXIS2PLACEMENT2D(#83,$);\n#83=IFCCARTESIANPOINT((1370.,0.));\n\
+#84=IFCAXIS2PLACEMENT3D(#86,#8,#9);\n#86=IFCCARTESIANPOINT((0.,0.,2040.));",
+    );
+    let c = converter(texto, true);
+    assert!(
+        c.aberturas.is_empty(),
+        "o vão com recesso de 6 cm virou abertura retangular"
+    );
+    assert_eq!(
+        c.referencias.len(),
+        1,
+        "o vão com recesso vai para referência"
+    );
+}

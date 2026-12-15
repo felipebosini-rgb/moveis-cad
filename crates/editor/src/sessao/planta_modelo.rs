@@ -613,4 +613,79 @@ mod testes {
             900.0
         );
     }
+
+    /// Um desenho de referência (como o DWG da "Conferir planta"): duas linhas num desenho de
+    /// ambiente. Devolve o projeto e o nível da planta.
+    fn projeto_com_referencia() -> (Projeto, Id<Nivel>) {
+        use modelo::{Desenho2D, Documento2D, DonoDesenho, Entidade2D, Forma2D, Linha, Vetor3D};
+        let mut projeto = Projeto::novo("Teste");
+        let (nivel, _) = projeto
+            .transacao("referencia", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                let amb = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: Some(nivel),
+                    etiquetas: Vec::new(),
+                    codigo: 0,
+                });
+                let mut doc = Documento2D::novo();
+                for y in [0.0, 500.0] {
+                    doc.modelo.push(Entidade2D::nova(Forma2D::Linha(Linha {
+                        inicio: Vetor3D::novo(0.0, y, 0.0),
+                        fim: Vetor3D::novo(6000.0, y, 0.0),
+                    })));
+                }
+                tx.inserir(Desenho2D {
+                    dono: DonoDesenho::Ambiente { ambiente: amb },
+                    nome: "Referência DWG".into(),
+                    documento: doc,
+                });
+                Ok(nivel)
+            })
+            .unwrap();
+        (projeto, nivel)
+    }
+
+    #[test]
+    fn desenho_de_referencia_fica_por_tras_da_vista_gerada_e_o_comando_ref_desliga() {
+        let (projeto, nivel) = projeto_com_referencia();
+        let mut s = Sessao::com_projeto(projeto);
+        s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel)))));
+        let (com, fundo_com) = s.planta_com(|p, m| {
+            let q = p.quadro(m);
+            (
+                q.referencia.map(|r| r.quantidade()),
+                q.fundo.map(|f| f.quantidade()),
+            )
+        });
+        assert_eq!(
+            com,
+            Some(2),
+            "as duas linhas do DWG devem estar na referência"
+        );
+        s.planta_com(|p, m| p.linha_enter(m, "REF OFF"));
+        let (sem, fundo_sem) = s.planta_com(|p, m| {
+            let q = p.quadro(m);
+            (
+                q.referencia.map(|r| r.quantidade()),
+                q.fundo.map(|f| f.quantidade()),
+            )
+        });
+        assert_eq!(sem, None, "com REF OFF a referência sai da tela");
+        assert_eq!(
+            fundo_com, fundo_sem,
+            "ligar ou desligar a referência não muda a vista gerada (a seleção e a captura)"
+        );
+        s.planta_com(|p, m| p.linha_enter(m, "REF"));
+        let volta = s.planta_com(|p, m| p.quadro(m).referencia.map(|r| r.quantidade()));
+        assert_eq!(volta, Some(2), "REF sem argumento inverte: volta a mostrar");
+    }
 }

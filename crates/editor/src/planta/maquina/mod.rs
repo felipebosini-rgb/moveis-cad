@@ -488,6 +488,7 @@ impl Maquina {
             | Verbo::Desfazer
             | Verbo::Refazer
             | Verbo::Alternar(_)
+            | Verbo::Referencia
             | Verbo::NaoFeito(_) => Pergunta::nova(
                 Pedido::novo(TipoDePedido::Opcao, "Comando"),
                 ModoDePedido::Opcao,
@@ -524,6 +525,7 @@ impl Maquina {
             | Verbo::Desfazer
             | Verbo::Refazer
             | Verbo::Alternar(_)
+            | Verbo::Referencia
             | Verbo::NaoFeito(_) => Saida::terminar(),
         }
     }

@@ -248,6 +248,19 @@ pub(super) type ChaveLivre = (Option<Id<Desenho2D>>, u64, u64);
 /// das caixas P99 (ver [`Mundo::geracao_caixas`]).
 pub(super) type ChaveGerada = (QueMostrar, u64, u64, u64);
 
+/// As primitivas dos desenhos de referência do projeto: os de ambiente (o DWG importado pela
+/// "Conferir planta" e o terreno), que já estão na coordenada da planta.
+pub(super) fn referencias_do_projeto(projeto: &Projeto) -> Exibicao {
+    let mut exibicao = Exibicao::nova();
+    for (_, d) in projeto.desenhos().iter() {
+        if matches!(d.dono, modelo::DonoDesenho::Ambiente { .. }) {
+            let doc = Exibicao::montar(&d.documento, &OpcoesExibicao::default());
+            exibicao.primitivas.extend(doc.primitivas);
+        }
+    }
+    exibicao
+}
+
 /// Gera a vista do que o seletor pede. `Err` é o motivo (em português) de não haver vista.
 pub(super) fn gerar(
     projeto: &Projeto,
@@ -308,6 +321,18 @@ pub(super) fn gerar(
         avisos,
         objetos: Arc::new(objetos),
     })
+}
+
+/// O desenho de referência a mostrar por trás da vista gerada, se ele está ligado (`REF`) e a
+/// vista é a planta ou outra vista gerada do desenho livre. Só para desenhar: não entra na
+/// captura, na mira nem na seleção (que são da vista gerada).
+impl Planta {
+    pub(super) fn referencia_visivel(&self) -> Option<Arc<Exibicao>> {
+        if !(self.mostrar_referencias && self.que_mostrar.e_gerada() && self.alvo.e_livre()) {
+            return None;
+        }
+        self.cache_referencia.as_ref().map(|(_, r)| Arc::clone(r))
+    }
 }
 
 /// Monta o cache do desenho livre.
@@ -432,6 +457,17 @@ impl Planta {
         } else {
             self.cache_gerada = None;
             self.erro_da_vista = None;
+        }
+        if self.mostrar_referencias
+            && self.que_mostrar.e_gerada()
+            && self.alvo.e_livre()
+            && self
+                .cache_referencia
+                .as_ref()
+                .is_none_or(|(v, _)| *v != mundo.versao)
+        {
+            let r = referencias_do_projeto(mundo.projeto);
+            self.cache_referencia = Some((mundo.versao, Arc::new(r)));
         }
     }
 

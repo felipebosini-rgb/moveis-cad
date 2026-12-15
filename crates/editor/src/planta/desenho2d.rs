@@ -184,6 +184,7 @@ struct ChaveEstatica {
     esmaecer_fundo: bool,
     esmaecidas: Vec<String>,
     tem_fundo: bool,
+    tem_referencia: bool,
 }
 
 /// O que identifica o realce da seleção.
@@ -202,6 +203,7 @@ pub struct ConversorDeQuadro {
     geracao: u64,
     chave: Option<ChaveEstatica>,
     fundo: Option<Ligada>,
+    referencia: Option<Ligada>,
     livre: Option<Ligada>,
     camadas: Arc<Vec<Camada2D>>,
     realce: Option<(ChaveDoRealce, Vec<Camada2D>)>,
@@ -234,18 +236,33 @@ impl ConversorDeQuadro {
             .fundo
             .as_ref()
             .map(|f| ligar(f, nivel, self.fundo.as_ref()));
+        let referencia_novo = q
+            .referencia
+            .as_ref()
+            .map(|r| ligar(r, nivel, self.referencia.as_ref()));
         let livre_novo = ligar(&q.desenho, nivel, self.livre.as_ref());
         let chave = ChaveEstatica {
             escala_da_tela: k.to_bits(),
             esmaecer_fundo: opcoes.esmaecer_fundo,
             esmaecidas: opcoes.camadas_esmaecidas.clone(),
             tem_fundo: fundo_novo.is_some(),
+            tem_referencia: referencia_novo.is_some(),
         };
         let mudou = self.chave.as_ref() != Some(&chave)
             || !mesma(&self.fundo, &fundo_novo)
+            || !mesma(&self.referencia, &referencia_novo)
             || !mesma(&self.livre, &Some(livre_novo.clone()));
         if mudou {
             let mut camadas = Vec::new();
+            // A referência fica por trás do fundo, sempre esmaecida (é só para se orientar).
+            if let Some(r) = &referencia_novo {
+                camadas.extend(camadas_do_desenho(
+                    &r.desenho,
+                    k,
+                    OPACIDADE_ESMAECIDA,
+                    &opcoes.camadas_esmaecidas,
+                ));
+            }
             if let Some(f) = &fundo_novo {
                 let base = if opcoes.esmaecer_fundo {
                     OPACIDADE_ESMAECIDA
@@ -272,6 +289,7 @@ impl ConversorDeQuadro {
             self.realce = None;
         }
         self.fundo = fundo_novo;
+        self.referencia = referencia_novo;
         self.livre = Some(livre_novo);
 
         // 2. As dinâmicas.

@@ -174,6 +174,10 @@ impl Planta {
                 self.alternar_modo(m, resto.as_deref());
                 self.linha.pedir("Comando:");
             }
+            Verbo::Referencia => {
+                self.alternar_referencias(resto.as_deref());
+                self.linha.pedir("Comando:");
+            }
             Verbo::NaoFeito(nome) => {
                 self.linha.aviso(format!(
                     "O comando {nome} ainda não está disponível nesta versão."
@@ -669,6 +673,22 @@ impl Planta {
         self.linha.info(format!(
             "{}: {}.",
             m.nome(),
+            if novo { "ligado" } else { "desligado" }
+        ));
+    }
+
+    /// `REF [ON|OFF]`: liga ou desliga o desenho de referência por trás da vista gerada (sem
+    /// argumento, inverte). Só muda o que se mostra: o modelo e o desenho livre ficam como estão.
+    fn alternar_referencias(&mut self, arg: Option<&str>) {
+        let quer = arg.map(normalizar).and_then(|a| match a.as_str() {
+            "ON" | "LIG" | "LIGADO" | "LIGAR" | "S" | "SIM" | "1" => Some(true),
+            "OFF" | "DESL" | "DESLIGADO" | "DESLIGAR" | "N" | "NAO" | "0" => Some(false),
+            _ => None,
+        });
+        let novo = quer.unwrap_or(!self.mostrar_referencias);
+        self.mostrar_referencias = novo;
+        self.linha.info(format!(
+            "Desenho de referência: {}.",
             if novo { "ligado" } else { "desligado" }
         ));
     }

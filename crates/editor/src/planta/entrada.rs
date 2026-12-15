@@ -581,6 +581,7 @@ impl Planta {
             desenho,
             selecionadas: self.selecao.ids().to_vec(),
             destacadas_do_modelo: self.destacadas_do_modelo(mundo),
+            referencia: self.referencia_visivel(),
             destaque: self.destaque,
             marcador,
             elastico,

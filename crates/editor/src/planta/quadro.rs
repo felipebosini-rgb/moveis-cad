@@ -61,6 +61,9 @@ pub struct Quadro {
     /// A vista gerada do modelo (somente leitura), atrás do desenho livre. `None` se o seletor está
     /// em "Desenho livre".
     pub fundo: Option<Arc<Exibicao>>,
+    /// O desenho de referência (DWG importado, terreno) por trás do `fundo`, esmaecido. `None`
+    /// com `REF OFF` ou fora da vista gerada. Não é pego pela seleção nem pela captura.
+    pub referencia: Option<Arc<Exibicao>>,
     /// O desenho livre (o que se edita).
     pub desenho: Arc<Exibicao>,
     pub selecionadas: Vec<Id<Entidade2D>>,

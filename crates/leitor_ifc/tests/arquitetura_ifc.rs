@@ -108,3 +108,114 @@ fn porta_de_giro_simples_continua_com_dobradica() {
     );
     assert!(!c.avisos.iter().any(|a| a.codigo == "IR006"));
 }
+
+/// Um vão de laje: o predefinido do `IfcOpeningElement` (`.RECESS.`, `.OPENING.`), o centro do
+/// vão (mm, no plano da laje), a cota local em relação à laje (mm) e a profundidade (mm). O vão
+/// tem 800 x 800 mm.
+struct VaoDeLaje {
+    predefinido: &'static str,
+    x: f64,
+    y: f64,
+    z_local: f64,
+    profundidade: f64,
+}
+
+/// Uma laje de 5000 x 4000 x 120 mm, com a face de cima em 2800 mm (a base em 2680 mm), num
+/// pavimento em 0, com os vãos `vaos` (`IfcRelVoidsElement`).
+fn ifc_laje_com_vaos(vaos: &[VaoDeLaje]) -> String {
+    let mut texto = String::from(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');\n\
+FILE_NAME('l.ifc','2026-12-10T00:00:00',('a'),('o'),'x','x','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n\
+#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,(#2),#3);\n\
+#2=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#4,$);\n\
+#3=IFCUNITASSIGNMENT((#5));\n#4=IFCAXIS2PLACEMENT3D(#6,$,$);\n\
+#5=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n#6=IFCCARTESIANPOINT((0.,0.,0.));\n\
+#7=IFCAXIS2PLACEMENT3D(#6,#8,#9);\n#8=IFCDIRECTION((0.,0.,1.));\n#9=IFCDIRECTION((1.,0.,0.));\n\
+#10=IFCBUILDINGSTOREY('0000000000000000000010',$,'Terreo',$,$,#11,$,$,.ELEMENT.,0.);\n\
+#11=IFCLOCALPLACEMENT($,#7);\n\
+#60=IFCSLAB('0000000000000000000060',$,'Laje 1',$,$,#61,#62,$,.FLOOR.);\n\
+#61=IFCLOCALPLACEMENT(#11,#63);\n#63=IFCAXIS2PLACEMENT3D(#64,$,$);\n#64=IFCCARTESIANPOINT((0.,0.,2680.));\n\
+#62=IFCPRODUCTDEFINITIONSHAPE($,$,(#65));\n\
+#65=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#66));\n\
+#66=IFCEXTRUDEDAREASOLID(#67,#7,#8,120.);\n\
+#67=IFCRECTANGLEPROFILEDEF(.AREA.,$,#68,5000.,4000.);\n#68=IFCAXIS2PLACEMENT2D(#69,$);\n\
+#69=IFCCARTESIANPOINT((2500.,2000.));\n\
+#91=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000091',$,$,$,(#60),#10);\n",
+    );
+    for (i, v) in vaos.iter().enumerate() {
+        let k = 100 + 10 * i;
+        let rel = 9000 + i;
+        texto.push_str(&format!(
+            "#{k}=IFCOPENINGELEMENT('{k:022}',$,'Vao {i}',$,$,#{a},#{b},$,.{p}.);\n\
+#{a}=IFCLOCALPLACEMENT(#61,#{c});\n#{c}=IFCAXIS2PLACEMENT3D(#{d},$,$);\n#{d}=IFCCARTESIANPOINT(({x:.1},{y:.1},{z:.1}));\n\
+#{b}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{e}));\n\
+#{e}=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#{f}));\n\
+#{f}=IFCEXTRUDEDAREASOLID(#{g},#7,#8,{prof:.1});\n\
+#{g}=IFCRECTANGLEPROFILEDEF(.AREA.,$,#{h},800.,800.);\n#{h}=IFCAXIS2PLACEMENT2D(#{j},$);\n\
+#{j}=IFCCARTESIANPOINT((0.,0.));\n\
+#{rel}=IFCRELVOIDSELEMENT('{rel:022}',$,$,$,#60,#{k});\n",
+            a = k + 1,
+            b = k + 2,
+            c = k + 3,
+            d = k + 4,
+            e = k + 5,
+            f = k + 6,
+            g = k + 7,
+            h = k + 8,
+            j = k + 9,
+            p = v.predefinido,
+            x = v.x,
+            y = v.y,
+            z = v.z_local,
+            prof = v.profundidade,
+        ));
+    }
+    texto.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+    texto
+}
+
+/// Um rebaixo (`.RECESS.`, 60 mm do topo da laje, que não atravessa a espessura) não vira furo
+/// passante: a laje segue nativa, sem vão, e sai o aviso IR024. O rebaixo fica de fora (ignorado).
+#[test]
+fn rebaixo_nao_vira_furo_passante() {
+    let c = converter_texto(ifc_laje_com_vaos(&[VaoDeLaje {
+        predefinido: "RECESS",
+        x: 1000.0,
+        y: 1000.0,
+        z_local: 60.0,
+        profundidade: 60.0,
+    }]));
+    assert_eq!(c.lajes.len(), 1, "a laje segue nativa");
+    assert!(
+        c.lajes[0].1.aberturas.is_empty(),
+        "o rebaixo não pode virar furo"
+    );
+    assert!(c.avisos.iter().any(|a| a.codigo == "IR024"), "{:?}", c.avisos);
+    let cont = &c.relatorio.contagens["IFCOPENINGELEMENT"];
+    assert_eq!((cont.nativos, cont.ignorados), (0, 1), "{cont:?}");
+}
+
+/// Vão que atravessa a espessura inteira da laje (com o rebaixo ao lado) continua furo passante,
+/// e o rebaixo continua de fora.
+#[test]
+fn vao_que_atravessa_a_laje_vira_furo_e_o_rebaixo_fica_de_fora() {
+    let c = converter_texto(ifc_laje_com_vaos(&[
+        VaoDeLaje {
+            predefinido: "OPENING",
+            x: 3000.0,
+            y: 2000.0,
+            z_local: -80.0,
+            profundidade: 300.0,
+        },
+        VaoDeLaje {
+            predefinido: "RECESS",
+            x: 1000.0,
+            y: 1000.0,
+            z_local: 60.0,
+            profundidade: 60.0,
+        },
+    ]));
+    assert_eq!(c.lajes.len(), 1);
+    assert_eq!(c.lajes[0].1.aberturas.len(), 1, "só o vão passante");
+    assert!(c.avisos.iter().any(|a| a.codigo == "IR024"));
+}

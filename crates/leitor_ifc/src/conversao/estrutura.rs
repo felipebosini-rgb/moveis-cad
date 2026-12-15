@@ -157,10 +157,24 @@ impl Contexto<'_> {
                     Ok(LajeLida {
                         laje,
                         aberturas_consumidas,
+                        rebaixos,
                         fase_lida,
                     }) => {
                         let laje_id = self.id_novo_ou_do_guid::<Laje>(id, &guid, Some(&nome));
                         self.contar(tipo, Desfecho::Nativo);
+                        for (ab_id, ab_tipo, ab_guid, ab_nome) in rebaixos {
+                            // O vão ainda é referência (o hospedeiro é a laje, não uma parede): sai dela.
+                            if self.pendentes.iter().any(|p| p.id_express == ab_id) {
+                                self.pendentes.retain(|p| p.id_express != ab_id);
+                                self.trocar_desfecho(&ab_tipo, Desfecho::Referencia, Desfecho::Ignorado);
+                            }
+                            self.aviso(
+                                "IR024",
+                                Some(&ab_guid),
+                                Some(&ab_nome),
+                                "abertura que não atravessa a espessura da laje (rebaixo): não vira furo e fica de fora",
+                            );
+                        }
                         for (ab_id, ab_tipo) in aberturas_consumidas {
                             let era_pendente = self.pendentes.iter().any(|p| p.id_express == ab_id);
                             if era_pendente {
@@ -506,6 +520,7 @@ impl Contexto<'_> {
         // Se a laje tiver vãos em `IfcRelVoidsElement`, só aceita se forem extrusões verticais simples
         // contidas no contorno e atravessando a espessura da laje.
         let mut aberturas_consumidas = Vec::new();
+        let mut rebaixos = Vec::new();
         if let Some(ab_ids) = self.relacoes.aberturas_da_parede.get(&id).cloned() {
             for ab_id in ab_ids {
                 if self
@@ -542,10 +557,18 @@ impl Contexto<'_> {
                 }
                 let ab_z0 = ab_t.t[2];
                 let ab_z1 = ab_z0 + ab_dir_mundo[2] * ab_prof;
-                if ab_z0.max(ab_z1) <= laje_z_min + TOLERANCIA_MM
-                    || ab_z0.min(ab_z1) >= laje_z_max - TOLERANCIA_MM
-                {
+                let (ab_z_min, ab_z_max) = (ab_z0.min(ab_z1), ab_z0.max(ab_z1));
+                if ab_z_max <= laje_z_min + TOLERANCIA_MM || ab_z_min >= laje_z_max - TOLERANCIA_MM {
+                    // Não cruza a laje: não é vão dela.
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
+                }
+                if ab_z_min > laje_z_min + TOLERANCIA_MM || ab_z_max < laje_z_max - TOLERANCIA_MM {
+                    // Cruza só parte da espessura (rebaixo, `.RECESS.` ou um vão que para no meio):
+                    // não é furo passante. Fica de fora, com aviso IR024 (ver `ler_lajes`).
+                    let guid = ab_e.get_string(0).unwrap_or("").to_string();
+                    let nome = ab_e.get_string(2).unwrap_or("").to_string();
+                    rebaixos.push((ab_id, ab_tipo, guid, nome));
+                    continue;
                 }
                 let Ok(ab_pts_3d) = self.perfil(ab_perfil_id) else {
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
@@ -588,6 +611,7 @@ impl Contexto<'_> {
                 etiquetas: Vec::new(),
             },
             aberturas_consumidas,
+            rebaixos,
             fase_lida: fase_lida.is_some(),
         })
     }
@@ -596,6 +620,8 @@ impl Contexto<'_> {
 struct LajeLida {
     laje: Laje,
     aberturas_consumidas: Vec<(u32, String)>,
+    /// Vãos que cruzam só parte da espessura (rebaixos): `(id, tipo, GlobalId, nome)`. Ficam de fora.
+    rebaixos: Vec<(u32, String, String, String)>,
     fase_lida: bool,
 }
 

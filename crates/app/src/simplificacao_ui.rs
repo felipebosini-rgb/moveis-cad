@@ -132,6 +132,21 @@ impl EstadoDaSimplificacao {
         }
     }
 
+    /// Solta o que a prévia guardava: as cenas de CPU, os renderizadores (memória de GPU, que na
+    /// Intel UHD sai da RAM) e a prévia. Chamado ao fechar e ao aplicar; abrir de novo monta tudo.
+    fn soltar_previa(&mut self) {
+        self.cancelar_tarefa();
+        self.cena_importada = None;
+        self.cena_original = None;
+        self.cena_simplificada = None;
+        self.previa = None;
+        self.render_original = None;
+        self.render_simplificado = None;
+        self.versao_original_gpu = 0;
+        self.versao_simplificado_gpu = 0;
+        self.triangulos_originais = 0;
+    }
+
     fn iniciar_calculo(&mut self) {
         self.cancelar_tarefa();
         self.previa = None;
@@ -208,7 +223,7 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_fechar(move || {
             ctx.com_estado_e_janela(|app, e| {
-                e.simplificacao.cancelar_tarefa();
+                e.simplificacao.soltar_previa();
                 e.simplificacao.aberta = false;
                 espelhar(app, e);
             });
@@ -283,7 +298,7 @@ pub fn ligar(ctx: &Ctx) {
                     Ok(res) => {
                         let nome = e.simplificacao.nome_bloco.clone();
                         e.simplificacao.aberta = false;
-                        e.simplificacao.previa = None;
+                        e.simplificacao.soltar_previa();
                         e.peso_projeto.mensagem = format!(
                             "Bloco «{nome}» simplificado: {} → {} triângulos (erro máximo: {}; original preservado; Ctrl+Z desfaz).",
                             triangulos_em_texto(res.triangulos_antes),
@@ -452,4 +467,34 @@ pub fn desenhar_previas(app: &Janela, e: &mut Estado) {
     }
 
     s.suja = false;
+}
+
+#[cfg(test)]
+mod testes_de_soltura {
+    use super::*;
+
+    #[test]
+    fn soltar_previa_tira_cenas_renderizadores_e_versoes_da_gpu() {
+        let mut s = EstadoDaSimplificacao::default();
+        s.aberta = true;
+        s.cena_original = Some(Arc::new(vista3d::CenaVista::vazia()));
+        s.cena_simplificada = Some(Arc::new(vista3d::CenaVista::vazia()));
+        s.versao_original_gpu = 3;
+        s.versao_simplificado_gpu = 4;
+        s.triangulos_originais = 10;
+
+        s.soltar_previa();
+
+        assert!(
+            s.cena_original.is_none(),
+            "a cena original precisa sair da memória"
+        );
+        assert!(
+            s.cena_simplificada.is_none(),
+            "a cena simplificada precisa sair da memória"
+        );
+        assert!(s.render_original.is_none() && s.render_simplificado.is_none());
+        assert_eq!((s.versao_original_gpu, s.versao_simplificado_gpu), (0, 0));
+        assert_eq!(s.triangulos_originais, 0);
+    }
 }

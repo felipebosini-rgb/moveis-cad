@@ -39,3 +39,7 @@ Nenhuma. O pacote usa a OpenSKP (MIT) e o `importador` que já está no workspac
 - [ ] Verificar a licença dos fixtures da OpenSKP, se algum dia forem distribuídos.
 - [x] Crédito da OpenSKP no instalador (lista de créditos, licença MIT) e o `LICENSE` na pasta do programa como `LICENSE-OpenSKP.txt` (correção da revisão da etapa 2; passo 2 do README do instalador). A linha de crédito também aparece na tela Sobre, só com a feature `skp`.
 - [ ] Frase de engenharia reversa na tela Sobre: **não existe no programa**. Se for acrescentada, depende de revisão jurídica antes. Este item fica em aberto até o parecer.
+
+## Arquivos de teste da SketchUp/testup-2 (Trimble, MIT)
+
+`crates/leitor_skp/tests/corpus/testup-2/`: 8 arquivos `.skp` salvos pelo próprio SketchUp (uma era de formato por arquivo), copiados de `SketchUp/testup-2` no commit `8d9c2acdb0d4a46f5e2cddc60a2fc4a0f67a09bd`. Licença MIT, © 2014-2024 Trimble Inc., em `LICENSE` na mesma pasta, com o `README.md` de origem. O SketchCraft (MIT, Jason Sutter) é a fonte de onde vieram os arquivos; não está afiliado à Trimble. Usados por `tests/corpus_testup2.rs`.

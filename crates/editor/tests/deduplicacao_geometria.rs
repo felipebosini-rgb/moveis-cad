@@ -409,6 +409,8 @@ fn impressao_de_geometria_e_guardada_por_malha_e_nao_recalculada() {
     );
     let guardadas = sessao.impressoes_de_geometria_em_cache();
     assert_eq!(guardadas, 2, "uma impressão por malha limpa");
+    let calculos = sessao.impressoes_de_geometria_calculadas();
+    assert_eq!(calculos, 2, "a primeira busca calcula uma por malha");
 
     for _ in 0..3 {
         assert!(
@@ -420,7 +422,12 @@ fn impressao_de_geometria_e_guardada_por_malha_e_nao_recalculada() {
     assert_eq!(
         sessao.impressoes_de_geometria_em_cache(),
         guardadas,
-        "a consulta repetida recalculou ou duplicou impressões"
+        "a consulta repetida duplicou impressões"
+    );
+    assert_eq!(
+        sessao.impressoes_de_geometria_calculadas(),
+        calculos,
+        "a consulta repetida recalculou impressões já guardadas"
     );
 }
 

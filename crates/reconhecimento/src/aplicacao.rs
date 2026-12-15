@@ -259,11 +259,18 @@ impl EstadoConferenciaPlanta {
     /// subir, fora das faixas). Confere a aplicação num projeto vazio: o resultado não depende do
     /// projeto em que se aplica.
     pub fn escadas_recusadas_ao_aplicar(&self) -> Vec<usize> {
+        self.escadas_recusadas_ao_aplicar_com(|original| original.clone())
+    }
+
+    /// Como [`Self::escadas_recusadas_ao_aplicar`], com a função que levaria a referência para mm.
+    /// O ensaio nunca a chama (N6): a referência do DWG não entra nessa decisão, e copiá-la seriam
+    /// megabytes na thread da tela a cada "Aplicar".
+    pub fn escadas_recusadas_ao_aplicar_com(
+        &self,
+        referencia_em_mm: impl FnOnce(&Documento2D) -> Documento2D,
+    ) -> Vec<usize> {
         let mut ensaio = Projeto::novo("ensaio");
-        // N6: o ensaio só olha as escadas, e a referência do DWG não entra nessa decisão. Por isso
-        // ela não é copiada (são megabytes na thread da tela a cada "Aplicar").
-        match self.aplicar_com_referencia_opcional(&mut ensaio, |original| original.clone(), false)
-        {
+        match self.aplicar_com_referencia_opcional(&mut ensaio, referencia_em_mm, false) {
             Ok((resumo, _)) => resumo.escadas_recusadas,
             Err(_) => Vec::new(),
         }

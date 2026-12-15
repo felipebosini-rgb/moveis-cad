@@ -628,6 +628,22 @@ fn n6_ensaio_das_escadas_nao_depende_da_referencia() {
     assert_eq!(resumo.escadas_recusadas, sem_referencia);
 }
 
+/// N6: o ensaio não chama a função que copia a referência, nem com a referência pedida pela
+/// aplicação (`manter_referencia_dwg`). Com a cópia no ensaio, a chamada aparece aqui.
+#[test]
+fn n6_ensaio_das_escadas_nao_copia_a_referencia() {
+    let mut e = casa_com_escada();
+    e.proposta.escadas = vec![escada_reta(1, None)];
+    e.manter_referencia_dwg = true;
+    let copias = std::cell::Cell::new(0);
+    let recusadas = e.escadas_recusadas_ao_aplicar_com(|original| {
+        copias.set(copias.get() + 1);
+        original.clone()
+    });
+    assert_eq!(recusadas, vec![0]);
+    assert_eq!(copias.get(), 0, "o ensaio copiou o desenho de referência");
+}
+
 /// B4: reclassificar uma camada cancelada para a conta e não muda o perfil nem a conferência.
 #[test]
 fn b4_reclassificar_cancelado_para_a_conta_e_nao_muda_nada() {

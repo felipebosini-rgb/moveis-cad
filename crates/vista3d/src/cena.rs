@@ -2924,6 +2924,29 @@ pub fn rotacao_do_eixo_para_cima(importada: &CenaImportada) -> [[f64; 3]; 3] {
     ]
 }
 
+/// A caixa P99 do laudo (mm, no espaço **do arquivo**, com o eixo "para cima" do arquivo; num glTF,
+/// Y) levada ao espaço da vista (mm, Z para cima), que é o da malha da decoração sem a posição do
+/// objeto. Os oito cantos giram pela mesma rotação de [`rotacao_do_eixo_para_cima`] e a caixa é a
+/// envolvente deles. Com o eixo Z, a caixa não muda.
+pub fn caixa_p99_no_espaco_da_vista(importada: &CenaImportada, caixa: [f64; 6]) -> [f64; 6] {
+    let r = rotacao_do_eixo_para_cima(importada);
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for canto in 0..8usize {
+        let p = [
+            if canto & 1 == 0 { caixa[0] } else { caixa[3] },
+            if canto & 2 == 0 { caixa[1] } else { caixa[4] },
+            if canto & 4 == 0 { caixa[2] } else { caixa[5] },
+        ];
+        for (i, linha) in r.iter().enumerate() {
+            let q = linha[0] * p[0] + linha[1] * p[1] + linha[2] * p[2];
+            min[i] = min[i].min(q);
+            max[i] = max[i].max(q);
+        }
+    }
+    [min[0], min[1], min[2], max[0], max[1], max[2]]
+}
+
 /// Caixa do modelo importado, em mm com Z para cima, **sem** a posição do objeto (como ele
 /// ficaria com a transformação identidade). Serve para assentar a decoração no piso e ao
 /// lado da obra. Vazia se o modelo não tem triângulos.
@@ -5315,6 +5338,25 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             }
         }
         assert!(conferidos > 0);
+    }
+
+    #[test]
+    fn caixa_p99_de_arquivo_y_para_cima_vira_z_para_cima() {
+        // glTF (Y para cima): um abajur de 2 m em pé. No arquivo, a altura está no eixo Y.
+        let mut importada = cena_de_dois_corpos(1.0);
+        importada.eixo_para_cima = importador::cena::Eixo::Y;
+        let no_arquivo = [-250.0, 0.0, -250.0, 250.0, 2000.0, 250.0];
+        let na_vista = caixa_p99_no_espaco_da_vista(&importada, no_arquivo);
+        assert!((na_vista[2] - 0.0).abs() < 1e-9, "{na_vista:?}");
+        assert!((na_vista[5] - 2000.0).abs() < 1e-9, "{na_vista:?}");
+        assert!((na_vista[1] + 250.0).abs() < 1e-9 && (na_vista[4] - 250.0).abs() < 1e-9);
+        assert!((na_vista[0] + 250.0).abs() < 1e-9 && (na_vista[3] - 250.0).abs() < 1e-9);
+        // Com o eixo Z, a caixa fica como está.
+        importada.eixo_para_cima = importador::cena::Eixo::Z;
+        assert_eq!(
+            caixa_p99_no_espaco_da_vista(&importada, no_arquivo),
+            no_arquivo
+        );
     }
 
     #[test]

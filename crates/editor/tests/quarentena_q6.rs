@@ -143,6 +143,48 @@ fn sessao_com_bloco(
 }
 
 #[test]
+fn caixa_laranja_de_bloco_y_para_cima_fica_de_pe_na_vista() {
+    // glTF (Y para cima): o laudo guarda a P99 no arquivo, com a altura no eixo Y. A caixa da vista
+    // tem de ficar de pé: 2000 mm em Z, 500 mm em X e em Y.
+    let mut cena = cena_simples();
+    cena.eixo_para_cima = Eixo::Y;
+    let laudo = Laudo {
+        versao_das_regras: inspecao::VERSAO_REGRAS_PADRAO,
+        mm_por_unidade: 1.0,
+        achados: vec![Achado {
+            codigo: Codigo::B01,
+            gravidade: Gravidade::Bloqueante,
+            parte: None,
+            quantidade: 1,
+            medida: None,
+            correcao: Correcao::Automatica,
+            dados_extras: None,
+        }],
+        resumo: ResumoDoLaudo {
+            bloqueante: 1,
+            caixa_p99_mm: Some([-250.0, 0.0, -250.0, 250.0, 2000.0, 250.0]),
+            ..Default::default()
+        },
+    };
+    let (s, _, _, _) = sessao_com_bloco(
+        "Abajur Y",
+        Transformacao::identidade(),
+        Some(Quarentena {
+            codigos: vec!["B01".into()],
+        }),
+        cena,
+        Some(laudo),
+    );
+    let caixas = s.caixas_de_quarentena();
+    assert_eq!(caixas.len(), 1);
+    let c = caixas[0].caixa;
+    assert!(c.min[2].abs() < 1e-9, "{c:?}");
+    assert!((c.max[2] - 2000.0).abs() < 1e-9, "{c:?}");
+    assert!(((c.max[0] - c.min[0]) - 500.0).abs() < 1e-9, "{c:?}");
+    assert!(((c.max[1] - c.min[1]) - 500.0).abs() < 1e-9, "{c:?}");
+}
+
+#[test]
 fn caixa_laranja_em_anotacoes_selecionavel_e_rodape_com_achado_mais_grave() {
     let laudo = Laudo {
         versao_das_regras: inspecao::VERSAO_REGRAS_PADRAO,

@@ -727,9 +727,20 @@ impl Sessao {
         self.laudo_efetivo(objeto)?.resumo.caixa_p99_mm
     }
 
+    /// Caixa P99 do bloco no espaço da vista (mm, Z para cima). O laudo guarda a caixa no espaço do
+    /// arquivo, em que o eixo "para cima" pode ser Y (glTF): ela gira pelo mesmo eixo que a malha
+    /// desenhada. Sem a cena importada do bloco não há como girar, então não vale (a caixa cai para
+    /// as impressões ou para o cubo padrão).
+    pub fn caixa_p99_do_objeto_na_vista(&self, objeto: Id<ObjetoMalha>) -> Option<[f64; 6]> {
+        let caixa = self.caixa_p99_do_objeto(objeto)?;
+        let malha = self.projeto.malhas().obter(objeto)?;
+        let importada = self.importadas.get(&ChaveCena::do_objeto(malha))?;
+        Some(vista3d::caixa_p99_no_espaco_da_vista(importada, caixa))
+    }
+
     /// Caixas laranja tracejadas de todos os blocos e partes em quarentena no projeto atual.
     pub fn caixas_de_quarentena(&self) -> Vec<CaixaDeQuarentena> {
-        vista3d::caixas_de_quarentena(&self.projeto, |id| self.caixa_p99_do_objeto(id))
+        vista3d::caixas_de_quarentena(&self.projeto, |id| self.caixa_p99_do_objeto_na_vista(id))
     }
 
     /// Quantidade de blocos com quarentena (bloco inteiro ou partes isoladas), para a barra de

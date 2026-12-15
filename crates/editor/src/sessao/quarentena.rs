@@ -493,33 +493,45 @@ impl Sessao {
     /// têm `laudo`, os que citam um laudo ausente/ilegível no pacote, ou os que têm `versao_regras`
     /// menor que `versao_regras_atual` (e têm cena carregada na sessão).
     pub fn objetos_para_reexaminar(&self, versao_regras_atual: u32) -> Vec<Id<ObjetoMalha>> {
-        let mut ids = Vec::new();
+        self.elegiveis_para_reexame(versao_regras_atual)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Os objetos de [`Sessao::objetos_para_reexaminar`], cada um com o laudo anterior já lido. O
+    /// JSON do laudo é lido uma vez aqui, e não de novo ao montar os itens do exame.
+    fn elegiveis_para_reexame(
+        &self,
+        versao_regras_atual: u32,
+    ) -> Vec<(Id<ObjetoMalha>, Option<Laudo>)> {
+        let mut elegiveis = Vec::new();
         for (id, objeto) in self.projeto.malhas().iter() {
             if !self.importadas.contains_key(&ChaveCena::do_objeto(objeto)) {
                 continue;
             }
+            let laudo_anterior = objeto
+                .laudo
+                .as_ref()
+                .and_then(|c| self.laudos.get(&c.nome_arquivo()))
+                .and_then(|b| serde_json::from_slice::<Laudo>(b).ok());
             let precisa = match &objeto.laudo {
                 None => true,
                 Some(chave) => {
-                    let presente = self
-                        .laudos
-                        .get(&chave.nome_arquivo())
-                        .and_then(|b| serde_json::from_slice::<Laudo>(b).ok())
-                        .is_some();
-                    !presente || chave.versao_regras < versao_regras_atual
+                    laudo_anterior.is_none() || chave.versao_regras < versao_regras_atual
                 }
             };
             if precisa {
-                ids.push(id);
+                elegiveis.push((id, laudo_anterior));
             }
         }
-        ids
+        elegiveis
     }
 
     /// Monta os itens imutáveis de exame para os objetos elegíveis.
     fn montar_itens_de_exame(&self, versao_regras_atual: u32) -> Vec<ItemDeExame> {
         let mut itens = Vec::new();
-        for id in self.objetos_para_reexaminar(versao_regras_atual) {
+        for (id, laudo_anterior) in self.elegiveis_para_reexame(versao_regras_atual) {
             let Some(objeto) = self.projeto.obter(id) else {
                 continue;
             };
@@ -529,11 +541,6 @@ impl Sessao {
             let Some(cena) = self.importadas.get(&ChaveCena::do_objeto(objeto)) else {
                 continue;
             };
-            let laudo_anterior = objeto
-                .laudo
-                .as_ref()
-                .and_then(|c| self.laudos.get(&c.nome_arquivo()))
-                .and_then(|b| serde_json::from_slice::<Laudo>(b).ok());
             let mm_por_unidade = objeto.mm_por_unidade.unwrap_or(cena.mm_por_unidade);
             itens.push(ItemDeExame {
                 objeto: id,

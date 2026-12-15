@@ -100,7 +100,9 @@ fn vao_livre_de_cada_comodo_de_face_a_face() {
 #[test]
 fn linha_total_da_fachada_sul_fica_a_24_mm_de_papel_da_face() {
     // Térreo: a parede sul vai de x = 0 a 8000 no eixo (y = 0), e a face de fora fica em y = -75.
-    // A terceira linha (total) de cota fica a 24 mm de papel = 1200 mm a 1:50, abaixo da face.
+    // A terceira linha (total) de cota fica a 24 mm de papel, na escala que a planta levou (1:20 na
+    // regra "escala primeiro"): 24 x denominador, abaixo da face.
+    let den = f64::from(escala_da_planta_terreo());
     let cotas = cotas_da_planta(false);
     let total = cotas
         .iter()
@@ -115,8 +117,22 @@ fn linha_total_da_fachada_sul_fica_a_24_mm_de_papel_da_face() {
         })
         .expect("cota total da fachada sul (de x = -75 a 8075)");
     assert!(
-        (total.ponto_definicao.y - (-75.0 - 1200.0)).abs() < 1e-6,
-        "linha total em y = -1275 (24 mm de papel): {}",
+        (total.ponto_definicao.y - (-75.0 - 24.0 * den)).abs() < 1e-6,
+        "linha total 24 mm de papel abaixo da face (1:{den}): {}",
         total.ponto_definicao.y
     );
+}
+
+/// O denominador da planta do térreo que o caderno planeja para a casa-teste.
+fn escala_da_planta_terreo() -> u32 {
+    let casa = casa_d7::montar_casa_d7();
+    let plano = cad2d::caderno::gerar(&casa.projeto, &cad2d::caderno::OpcoesDoCaderno::default());
+    plano
+        .vistas
+        .iter()
+        .find(|v| v.definicao.nome == "Planta - Térreo")
+        .expect("planta do térreo")
+        .definicao
+        .escala
+        .denominador()
 }

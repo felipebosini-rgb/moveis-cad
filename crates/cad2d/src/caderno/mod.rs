@@ -120,6 +120,22 @@ pub fn folhas_do_escritorio_padrao() -> Vec<FormatoDaPrancha> {
 /// Fração da janela útil que a vista pode ocupar: 10 % de folga (D7, "com 10 % de folga").
 pub const FOLGA_DA_ESCALA_AUTOMATICA: f64 = 0.9;
 
+/// Regra de escala e folha do modo automático (D7). `EscalaPrimeiro` (padrão, decisão provisória
+/// da revisão do PR 142): a escala primeiro, e a folha depois. `MenorFolhaPrimeiro`: a regra antiga
+/// (a menor folha em que tudo cabe, e nela a maior escala que cabe), mantida para a troca ser fácil.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RegraDeEscala {
+    #[default]
+    EscalaPrimeiro,
+    MenorFolhaPrimeiro,
+}
+
+/// Menor escala aceita pela regra "escala primeiro" (denominador): padrão 100, ou seja, 1:100.
+/// Escala mais miúda que essa só entra se nem a maior folha comporta as vistas em 1:100, e aí sai
+/// um aviso.
+pub const ESCALA_MINIMA_PADRAO: u32 = 100;
+
 /// Preferências de geração do caderno de arquitetura, salvas em
 /// `<config>/AxiordosArq/caderno.json`. Automático (padrão): escala e folha pelas regras do D7 e
 /// pelas listas do escritório. Desligado, valem as escalas e a folha fixas abaixo.
@@ -131,6 +147,10 @@ pub struct OpcoesDoCaderno {
     pub escalas_do_escritorio: Vec<u32>,
     /// Lista de folhas do escritório. Vazia = a padrão.
     pub folhas_do_escritorio: Vec<FormatoDaPrancha>,
+    /// Regra do modo automático (ver [`RegraDeEscala`]).
+    pub regra_de_escala: RegraDeEscala,
+    /// Menor escala aceita pela regra "escala primeiro" (denominador). Padrão 100 = 1:100.
+    pub escala_minima_denominador: u32,
     /// Só no modo manual: a folha de todas as pranchas.
     pub formato: FormatoDaPrancha,
     /// Só no modo manual.
@@ -152,6 +172,8 @@ impl Default for OpcoesDoCaderno {
             automatico: true,
             escalas_do_escritorio: ESCALAS_DO_ESCRITORIO_PADRAO.to_vec(),
             folhas_do_escritorio: folhas_do_escritorio_padrao(),
+            regra_de_escala: RegraDeEscala::EscalaPrimeiro,
+            escala_minima_denominador: ESCALA_MINIMA_PADRAO,
             formato: FormatoDaPrancha::A3_PAISAGEM,
             escala_planta: 50,
             escala_corte: 50,
@@ -1313,7 +1335,8 @@ fn medir_vistas_em_escala(
         .collect())
 }
 
-/// Plantas, cortes e fachadas dividem a mesma escala do caderno (D7).
+/// Plantas, cortes, fachadas, forro e cobertura dividem a mesma escala do caderno (D7; a cobertura
+/// entrou na escala comum pela revisão do PR 142). A situação tem a sua.
 fn e_vista_do_conjunto_comum(tipo: &TipoDaVista) -> bool {
     matches!(
         tipo,
@@ -1321,6 +1344,7 @@ fn e_vista_do_conjunto_comum(tipo: &TipoDaVista) -> bool {
             | TipoDaVista::Corte { .. }
             | TipoDaVista::Fachada { .. }
             | TipoDaVista::PlantaDeForro { .. }
+            | TipoDaVista::Cobertura
     )
 }
 
@@ -1332,13 +1356,14 @@ fn area_da_folha(formato: &FormatoDaPrancha) -> f64 {
 
 /// Escolhe a folha e as escalas das vistas pela regra do D7, e grava a escala em cada vista.
 ///
-/// - Para cada vista, a maior escala da lista que cabe na janela útil da folha com 10 % de folga.
-/// - Plantas, cortes e fachadas usam a mesma escala: a menor que serviu para todas (o maior
-///   denominador entre as escalas delas). Cobertura e situação têm a sua.
-/// - A folha é a menor da lista em que todas as vistas couberam.
+/// Padrão (`RegraDeEscala::EscalaPrimeiro`): a escala primeiro. Cada vista usa a maior escala da
+/// lista que cabe na janela da maior folha (A0), sem ir abaixo de `escala_minima_denominador`
+/// (1:100). Plantas, cortes, fachadas, forro e cobertura usam uma escala só (a menor que serviu
+/// para todas). A folha é a menor da lista em que todas as vistas cabem nas escalas escolhidas. Só
+/// se nem A0 couber em 1:100 a escala desce, com aviso.
 ///
-/// Se nenhuma folha comporta todas, sai a maior folha na menor escala da lista, com aviso (as
-/// vistas podem sair cortadas na janela).
+/// `MenorFolhaPrimeiro` é a regra antiga: a menor folha em que todas cabem, com a maior escala que
+/// cabe nela. Nenhuma das duas, quando não há solução, deixa as vistas sem escala.
 fn escolher_folha_e_escalas(
     projeto: &Projeto,
     vistas: &mut [VistaPlanejada],
@@ -1366,57 +1391,125 @@ fn escolher_folha_e_escalas(
         .iter()
         .map(|&d| medir_vistas_em_escala(projeto, vistas, d))
         .collect::<Result<_, _>>()?;
-    let n = vistas.len();
-    let comuns: Vec<usize> = (0..n)
+    let comuns: Vec<usize> = (0..vistas.len())
         .filter(|&i| e_vista_do_conjunto_comum(&vistas[i].definicao.tipo))
         .collect();
-
-    for folha in &folhas {
-        let janela = janela_util_da_folha(folha);
-        // Índice (em `escalas`) da maior escala que cabe, por vista; `None` se alguma não cabe.
-        let Some(mut ks) = (0..n)
-            .map(|i| {
-                (0..escalas.len()).find(|&k| cabe_na_janela(medidas[k][i], escalas[k], janela))
-            })
-            .collect::<Option<Vec<usize>>>()
-        else {
-            continue;
-        };
-        let mut cabe_tudo = true;
-        // Conjunto comum: a menor escala que serviu para todas (o maior índice).
-        if let Some(kc) = comuns.iter().map(|&i| ks[i]).max() {
-            for &i in &comuns {
-                ks[i] = kc;
-                if !cabe_na_janela(medidas[kc][i], escalas[kc], janela) {
-                    cabe_tudo = false;
-                }
-            }
-        }
-        if !cabe_tudo {
-            continue;
-        }
-        for (vista, k) in vistas.iter_mut().zip(&ks) {
-            vista.definicao.escala =
-                EscalaDaVista::nova(escalas[*k]).unwrap_or(EscalaDaVista::PADRAO);
-        }
-        return Ok((*folha, Vec::new()));
-    }
-
-    // Nenhuma folha comporta tudo: maior folha, menor escala da lista, com aviso.
+    let contexto = Contexto {
+        escalas: &escalas,
+        medidas: &medidas,
+        comuns: &comuns,
+        n: vistas.len(),
+    };
     let maior = folhas
         .last()
         .copied()
         .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
-    let menor = escalas.last().copied().unwrap_or(500);
-    for vista in vistas.iter_mut() {
-        vista.definicao.escala = EscalaDaVista::nova(menor).unwrap_or(EscalaDaVista::PADRAO);
+
+    let (folha, ks, avisos) = match opcoes.regra_de_escala {
+        RegraDeEscala::EscalaPrimeiro => {
+            let janela_maxima = janela_util_da_folha(&maior);
+            let limite = opcoes.escala_minima_denominador;
+            let dentro: Vec<usize> = (0..escalas.len())
+                .filter(|&k| escalas[k] <= limite)
+                .collect();
+            let todas: Vec<usize> = (0..escalas.len()).collect();
+            if let Some(ks) = contexto.escolher(&dentro, janela_maxima) {
+                let folha = contexto.menor_folha(&folhas, &ks).unwrap_or(maior);
+                (folha, ks, Vec::new())
+            } else if let Some(ks) = contexto.escolher(&todas, janela_maxima) {
+                // Só aqui a escala desce abaixo do limite (A0 não comporta a vista em 1:100).
+                let folha = contexto.menor_folha(&folhas, &ks).unwrap_or(maior);
+                let mais_miuda = ks.iter().map(|&k| escalas[k]).max().unwrap_or(limite);
+                let aviso = format!(
+                    "Nem a maior folha comporta as vistas em 1:{limite}: a escala desceu até 1:{mais_miuda}. Confira a prancha."
+                );
+                (folha, ks, vec![aviso])
+            } else {
+                // Nem na menor escala a maior folha comporta a vista: a maior folha na menor escala.
+                let menor = escalas.len() - 1;
+                let ks = vec![menor; vistas.len()];
+                let aviso = format!(
+                    "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
+                    escalas[menor]
+                );
+                (maior, ks, vec![aviso])
+            }
+        }
+        RegraDeEscala::MenorFolhaPrimeiro => {
+            let todas: Vec<usize> = (0..escalas.len()).collect();
+            let achou = folhas.iter().find_map(|folha| {
+                let janela = janela_util_da_folha(folha);
+                contexto
+                    .escolher(&todas, janela)
+                    .filter(|ks| contexto.cabe_tudo(ks, janela))
+                    .map(|ks| (*folha, ks))
+            });
+            match achou {
+                Some((folha, ks)) => (folha, ks, Vec::new()),
+                None => {
+                    let menor = escalas.len() - 1;
+                    let ks = vec![menor; vistas.len()];
+                    let aviso = format!(
+                        "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
+                        escalas[menor]
+                    );
+                    (maior, ks, vec![aviso])
+                }
+            }
+        }
+    };
+    for (vista, k) in vistas.iter_mut().zip(&ks) {
+        vista.definicao.escala = EscalaDaVista::nova(escalas[*k]).unwrap_or(EscalaDaVista::PADRAO);
     }
-    Ok((
-        maior,
-        vec![format!(
-            "Nenhuma folha da lista comporta todas as vistas na escala 1:{menor}: a maior folha sai na menor escala e algumas vistas podem sair cortadas."
-        )],
-    ))
+    Ok((folha, avisos))
+}
+
+/// Dados da escolha de escala: as escalas (ordenadas), a caixa de cada vista em cada uma e o conjunto
+/// comum (plantas, cortes, fachadas, forro e cobertura).
+struct Contexto<'a> {
+    escalas: &'a [u32],
+    medidas: &'a [Vec<Option<[f64; 4]>>],
+    comuns: &'a [usize],
+    n: usize,
+}
+
+impl Contexto<'_> {
+    /// Índices (em `escalas`) escolhidos para cada vista, usando só as escalas `candidatas` (em
+    /// ordem crescente de denominador, ou seja, da maior escala para a menor). Cada vista leva a
+    /// maior escala candidata que cabe na `janela`; o conjunto comum leva uma escala só, a menor
+    /// que serviu para todas. `None` se alguma vista não cabe em nenhuma candidata.
+    fn escolher(&self, candidatas: &[usize], janela: (f64, f64)) -> Option<Vec<usize>> {
+        let mut ks = Vec::with_capacity(self.n);
+        for i in 0..self.n {
+            let k = *candidatas
+                .iter()
+                .find(|&&k| cabe_na_janela(self.medidas[k][i], self.escalas[k], janela))?;
+            ks.push(k);
+        }
+        if let Some(kc) = self.comuns.iter().map(|&i| ks[i]).max() {
+            for &i in self.comuns {
+                ks[i] = kc;
+            }
+            if !self.cabe_tudo(&ks, janela) {
+                // O conjunto comum não cabe na escala comum: a regra fica sem solução nestas candidatas.
+                return None;
+            }
+        }
+        Some(ks)
+    }
+
+    /// Todas as vistas cabem na `janela` nas escalas `ks`.
+    fn cabe_tudo(&self, ks: &[usize], janela: (f64, f64)) -> bool {
+        (0..self.n).all(|i| cabe_na_janela(self.medidas[ks[i]][i], self.escalas[ks[i]], janela))
+    }
+
+    /// A menor folha da lista (por área) em que todas as vistas cabem nas escalas `ks`.
+    fn menor_folha(&self, folhas: &[FormatoDaPrancha], ks: &[usize]) -> Option<FormatoDaPrancha> {
+        folhas
+            .iter()
+            .find(|f| self.cabe_tudo(ks, janela_util_da_folha(f)))
+            .copied()
+    }
 }
 
 /// A maior janela (tipo `Janela`) das paredes do nível: o centro do vão em planta e se a parede é

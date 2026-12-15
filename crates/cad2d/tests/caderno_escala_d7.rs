@@ -6,7 +6,7 @@
 mod casa_d7;
 
 use cad2d::caderno::{
-    FOLGA_DA_ESCALA_AUTOMATICA, OpcoesDoCaderno, aplicar, caixa_do_documento, gerar,
+    FOLGA_DA_ESCALA_AUTOMATICA, OpcoesDoCaderno, RegraDeEscala, aplicar, caixa_do_documento, gerar,
     janela_util_da_folha,
 };
 use cad2d::prancha::gerar_documentos_da_vista;
@@ -44,11 +44,14 @@ fn cabe(papel: (f64, f64), janela: (f64, f64)) -> bool {
         && papel.1 <= FOLGA_DA_ESCALA_AUTOMATICA * janela.1
 }
 
+/// Casa-teste na regra "escala primeiro" (padrão, revisão do PR 142): cada vista leva a maior escala
+/// da lista que cabe na maior folha (A0), sem ir abaixo de 1:100. Plantas, cortes, fachadas,
+/// cobertura e forro na mesma escala; a situação tem a sua. A folha é a menor em que tudo cabe.
 #[test]
 fn escala_e_folha_da_casa_pela_regra() {
     let mut casa = casa_d7::montar_casa_d7();
     let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
-    // Só o aviso de paginação de piso (sem módulo no modelo, R1).
+    // Só o aviso da paginação de piso (sem módulo no modelo, R1).
     assert!(
         plano.avisos.iter().all(|a| a.contains("Paginação de piso")),
         "sem aviso além da paginação de piso: {:?}",
@@ -56,67 +59,166 @@ fn escala_e_folha_da_casa_pela_regra() {
     );
     let res = aplicar(&mut casa.projeto, &plano).expect("aplicar");
 
-    // 1. Todas as pranchas com a mesma folha, e a menor da lista (A3 paisagem) porque a casa cabe nela.
+    // 1. Todas as pranchas com a mesma folha. Com 1:20 nas plantas, a situação também leva 1:20 (a
+    // maior escala da lista que cabe em A0) e ela obriga a folha a ser A0.
     let folha = plano.pranchas[0].formato;
     assert!(
         plano.pranchas.iter().all(|p| p.formato == folha),
         "mesma folha em todas"
     );
-    assert_eq!(folha, FormatoDaPrancha::A3_PAISAGEM);
+    assert_eq!(
+        folha,
+        a0(),
+        "a folha é a menor que comporta a situação em 1:20"
+    );
     let janela = janela_util_da_folha(&folha);
 
-    // 2. Maior escala que cabe, por vista (a primeira da lista, de cima para baixo, que cabe).
-    let maxima_individual = |id: modelo::Id<modelo::DefinicaoDeVista>| -> u32 {
+    // 2. Cada vista cabe com 10 % de folga na escala dela, e a escala é a maior da lista que cabe em A0.
+    let maior_em_a0 = |id: modelo::Id<modelo::DefinicaoDeVista>| -> u32 {
         *LISTA
             .iter()
-            .find(|&&d| papel_da_vista(&casa.projeto, id, d).is_none_or(|p| cabe(p, janela)))
-            .expect("alguma escala da lista cabe")
+            .find(|&&d| {
+                d <= 100
+                    && papel_da_vista(&casa.projeto, id, d)
+                        .is_none_or(|p| cabe(p, janela_util_da_folha(&a0())))
+            })
+            .expect("alguma escala até 1:100 cabe em A0")
     };
     let mut comuns: Vec<(String, u32, u32)> = Vec::new();
-    let mut proprias: Vec<(String, u32, u32)> = Vec::new();
     for (id, v) in res.vistas_criadas.iter().zip(&plano.vistas) {
         let den = casa.projeto.obter(*id).unwrap().escala.denominador();
-        let maxima = maxima_individual(*id);
-        let nome = v.definicao.nome.clone();
-        // 3. Cada vista cabe com 10 % de folga na escala dela.
         let papel = papel_da_vista(&casa.projeto, *id, den).expect("vista com desenho");
+        let nome = v.definicao.nome.clone();
         assert!(cabe(papel, janela), "{nome} cabe na escala 1:{den}");
         let comum = matches!(
             v.definicao.tipo,
-            TipoDaVista::Planta { .. } | TipoDaVista::Corte { .. } | TipoDaVista::Fachada { .. }
+            TipoDaVista::Planta { .. }
+                | TipoDaVista::Corte { .. }
+                | TipoDaVista::Fachada { .. }
+                | TipoDaVista::PlantaDeForro { .. }
+                | TipoDaVista::Cobertura
         );
         if comum {
-            comuns.push((nome, den, maxima));
+            comuns.push((nome, den, maior_em_a0(*id)));
         } else {
-            proprias.push((nome, den, maxima));
+            assert_eq!(den, maior_em_a0(*id), "{nome}: a maior escala que cabe");
         }
     }
-    // Fora do conjunto comum: a escala é a maior que cabe (a imediatamente acima não cabe).
-    for (nome, den, maxima) in &proprias {
-        assert_eq!(den, maxima, "{nome}: a escala é a maior que cabe");
-    }
-    // Plantas, cortes e fachadas: uma escala só, a menor que serviu para todas, ou seja, a maior
-    // das máximas individuais (a vista mais apertada manda na escala comum).
+    // 3. Plantas, cortes, fachadas, cobertura e forro: uma escala só, a menor que serviu para todas.
     let comum = comuns[0].1;
     assert!(
         comuns.iter().all(|(_, den, _)| *den == comum),
-        "plantas, cortes e fachadas na mesma escala"
+        "plantas, cortes, fachadas e cobertura na mesma escala"
     );
-    let mais_apertada = comuns.iter().map(|(_, _, m)| *m).max().expect("há plantas");
+    let mais_apertada = comuns.iter().map(|(_, _, m)| *m).max().expect("há vistas");
     assert_eq!(
         comum, mais_apertada,
         "escala comum = a menor que serviu para todas"
     );
-    assert_eq!(comum, 50, "a casa: 1:50 (a planta não cabe em 1:25)");
+    assert_eq!(
+        comum, 20,
+        "a casa: 1:20 (a maior da lista; nenhuma escala acima dela existe)"
+    );
+    assert!(
+        comuns.iter().any(|(n, _, _)| n == "Planta de Cobertura"),
+        "a cobertura entra na escala comum"
+    );
 }
 
+/// A regra antiga (`MenorFolhaPrimeiro`, mantida por opção): a menor folha em que tudo cabe, e nela
+/// a maior escala que cabe. Na casa-teste: A3, plantas em 1:50 e situação em 1:75.
+#[test]
+fn regra_antiga_menor_folha_primeiro_continua_por_opcao() {
+    let casa = casa_d7::montar_casa_d7();
+    let opcoes = OpcoesDoCaderno {
+        regra_de_escala: RegraDeEscala::MenorFolhaPrimeiro,
+        ..OpcoesDoCaderno::default()
+    };
+    let plano = gerar(&casa.projeto, &opcoes);
+    assert_eq!(plano.pranchas[0].formato, FormatoDaPrancha::A3_PAISAGEM);
+    let escala = |nome: &str| {
+        plano
+            .vistas
+            .iter()
+            .find(|v| v.definicao.nome == nome)
+            .map(|v| v.definicao.escala.denominador())
+            .expect("vista")
+    };
+    assert_eq!(escala("Planta - Térreo"), 50);
+    assert_eq!(escala("Corte AA - Térreo"), 50);
+    assert_eq!(
+        escala("Planta de Cobertura"),
+        50,
+        "cobertura na escala comum"
+    );
+    assert_eq!(escala("Planta de Situação"), 75);
+}
+
+/// A escala nunca fica abaixo de 1:100 (limite padrão) enquanto A0 comporta a vista. Uma parede de
+/// 200 m não cabe em A0 em 1:100 (2000 mm de papel): a escala desce até a primeira que cabe (1:200,
+/// 1000 mm), com aviso.
 #[test]
 fn folha_sobe_quando_a_maior_vista_nao_cabe_na_menor_escala() {
-    // Uma parede de 200 m não cabe na A3 nem na escala 1:500 (400 mm de papel > 331 mm da janela):
-    // a folha sobe para a A2, a menor da lista em que a vista cabe.
-    let mut projeto = Projeto::novo("Parede longa");
+    let projeto = parede_de(200_000.0);
+    let plano = gerar(&projeto, &OpcoesDoCaderno::default());
+    assert_eq!(plano.pranchas[0].formato, a0(), "a folha vai até A0");
+    assert_eq!(
+        plano.vistas[0].definicao.escala.denominador(),
+        200,
+        "a escala desce para 1:200: nem A0 comporta a parede em 1:100"
+    );
+    assert!(
+        plano.avisos.iter().any(|a| a.contains("escala desceu")),
+        "aviso de escala abaixo de 1:100: {:?}",
+        plano.avisos
+    );
+}
+
+/// O limite de escala é configurável: com 1:500 como menor escala aceita, a parede de 200 m sai em
+/// 1:200 na A0 sem aviso (a escala 1:200 já é aceita pelo limite); com o padrão, 1:100, sai o aviso.
+#[test]
+fn escala_minima_configuravel_evita_o_aviso() {
+    let projeto = parede_de(200_000.0);
+    let opcoes = OpcoesDoCaderno {
+        escala_minima_denominador: 500,
+        ..OpcoesDoCaderno::default()
+    };
+    let plano = gerar(&projeto, &opcoes);
+    assert_eq!(plano.pranchas[0].formato, a0());
+    assert_eq!(plano.vistas[0].definicao.escala.denominador(), 200);
+    assert!(
+        !plano.avisos.iter().any(|a| a.contains("escala desceu")),
+        "sem aviso de escala: {:?}",
+        plano.avisos
+    );
+}
+
+/// Exemplo da revisão: uma casa de 30 m de comprimento sai em A1 a 1:50 (1:25 não cabe em A0).
+#[test]
+fn casa_de_30_m_sai_em_a1_a_1_50() {
+    let projeto = parede_de(30_000.0);
+    let plano = gerar(&projeto, &OpcoesDoCaderno::default());
+    let a1 = FormatoDaPrancha::Normalizado {
+        serie: SerieDePapel::A1,
+        orientacao: Orientacao::Paisagem,
+    };
+    assert_eq!(plano.pranchas[0].formato, a1);
+    assert_eq!(plano.vistas[0].definicao.escala.denominador(), 50);
+}
+
+/// A folha A0 da lista padrão.
+fn a0() -> FormatoDaPrancha {
+    FormatoDaPrancha::Normalizado {
+        serie: SerieDePapel::A0,
+        orientacao: Orientacao::Paisagem,
+    }
+}
+
+/// Projeto com uma parede reta de `comprimento` mm (uma vista: a planta do nível).
+fn parede_de(comprimento: f64) -> Projeto {
+    let mut projeto = Projeto::novo("Parede");
     projeto
-        .transacao("parede longa", |tx| {
+        .transacao("parede", |tx| {
             let n = tx.inserir(Nivel {
                 nome: "Térreo".into(),
                 elevacao: 0.0,
@@ -136,7 +238,7 @@ fn folha_sobe_quando_a_maior_vista_nao_cabe_na_menor_escala() {
                 ambiente: amb,
                 nivel: None,
                 inicio: PontoPlanta::novo(0.0, 0.0),
-                fim: PontoPlanta::novo(200_000.0, 0.0),
+                fim: PontoPlanta::novo(comprimento, 0.0),
                 espessura: 150.0,
                 altura: 3000.0,
                 lado_referencia: LadoReferencia::Centro,
@@ -148,18 +250,7 @@ fn folha_sobe_quando_a_maior_vista_nao_cabe_na_menor_escala() {
             Ok(())
         })
         .expect("projeto");
-    let plano = gerar(&projeto, &OpcoesDoCaderno::default());
-    let a2 = FormatoDaPrancha::Normalizado {
-        serie: SerieDePapel::A2,
-        orientacao: Orientacao::Paisagem,
-    };
-    assert_eq!(plano.pranchas[0].formato, a2, "a folha sobe para a A2");
-    assert!(plano.avisos.is_empty());
-    assert_eq!(
-        plano.vistas[0].definicao.escala.denominador(),
-        500,
-        "planta em 1:500"
-    );
+    projeto
 }
 
 #[test]

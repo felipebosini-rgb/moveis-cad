@@ -2297,6 +2297,43 @@ pub struct RespostaDeRaio {
 mod testes {
     use super::*;
 
+    /// O shader `caminho.wgsl` lê e valida no naga (o mesmo validador que o wgpu usa), sem GPU.
+    #[test]
+    fn caminho_wgsl_valida_no_naga() {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        let modulo = wgpu::naga::front::wgsl::parse_str(SHADER).expect("o WGSL lê");
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&modulo)
+            .expect("o naga valida o shader");
+    }
+
+    /// Modelo em Rust da regra de `primeiro_toque` (caminho.wgsl): quantas vezes um caminho conta
+    /// como "tocada" para a sequência de objetos que toca (id 0 = nenhum). Um objeto conta uma vez,
+    /// a não ser que já tenha saído dos 4 últimos objetos tocados.
+    fn tocadas_do_caminho(sequencia: &[u32]) -> u32 {
+        let mut recentes = [0u32; 4];
+        let mut n = 0;
+        for &obj in sequencia {
+            if obj == 0 || recentes.contains(&obj) {
+                continue;
+            }
+            recentes = [obj, recentes[0], recentes[1], recentes[2]];
+            n += 1;
+        }
+        n
+    }
+
+    #[test]
+    fn tocada_conta_uma_vez_por_objeto_no_vai_e_volta() {
+        // Parede (1) e piso (2) rebatendo: antes contava cada troca (seis); agora, um por objeto.
+        assert_eq!(tocadas_do_caminho(&[1, 2, 1, 2, 1, 2]), 2);
+        // Um terceiro objeto no meio: a parede ainda está entre os 4 últimos, não conta de novo.
+        assert_eq!(tocadas_do_caminho(&[1, 2, 3, 1]), 3);
+        // Cinco objetos distintos: a parede saiu dos 4 últimos e conta de novo.
+        assert_eq!(tocadas_do_caminho(&[1, 2, 3, 4, 5, 1]), 6);
+        assert_eq!(tocadas_do_caminho(&[0, 0, 7]), 1);
+    }
+
     fn limites(binding: u64, buffer: u64) -> LimitesDeEnvio {
         LimitesDeEnvio { binding, buffer }
     }

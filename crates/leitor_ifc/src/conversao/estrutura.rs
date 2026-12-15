@@ -6,9 +6,10 @@
 use std::collections::HashMap;
 
 use modelo::{
-    COORDENADA_MAXIMA, Fase, Id, Laje, PerfilPilar, Pilar, PontoPlanta, TOLERANCIA_POLIGONO, Viga,
-    poligono_contido_em, poligono_simples, poligonos_se_sobrepoem,
+    COORDENADA_MAXIMA, Fase, Id, Laje, MAX_ABERTURAS_POR_LAJE, PerfilPilar, Pilar, PontoPlanta,
+    TOLERANCIA_POLIGONO, Viga, poligono_contido_em, poligono_simples, poligonos_se_sobrepoem,
 };
+use modelo::MAX_PONTOS_CONTORNO;
 
 use super::contexto::{Contexto, Desfecho};
 use super::geom::{
@@ -160,6 +161,18 @@ impl Contexto<'_> {
                         rebaixos,
                         fase_lida,
                     }) => {
+                        // Vãos que se sobrepõem: a laje vai para referência (o furo não é sem sentido).
+                        if self.aberturas_se_sobrepoem(&laje.aberturas)? {
+                            self.contar(tipo, Desfecho::Referencia);
+                            self.pendente(
+                                id,
+                                &guid,
+                                tipo,
+                                &nome,
+                                MotivoReferencia::VaoNaoNativoNaParede,
+                            );
+                            continue;
+                        }
                         let laje_id = self.id_novo_ou_do_guid::<Laje>(id, &guid, Some(&nome));
                         self.contar(tipo, Desfecho::Nativo);
                         for (ab_id, ab_tipo, ab_guid, ab_nome) in rebaixos {
@@ -199,6 +212,19 @@ impl Contexto<'_> {
             }
         }
         Ok(saida)
+    }
+
+    /// Algum par de vãos da laje se sobrepõe? Confere o tempo a cada vão.
+    fn aberturas_se_sobrepoem(&self, aberturas: &[Vec<PontoPlanta>]) -> Result<bool, Erro> {
+        for i in 0..aberturas.len() {
+            self.conferir_tempo()?;
+            for j in (i + 1)..aberturas.len() {
+                if poligonos_se_sobrepoem(&aberturas[i], &aberturas[j]) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     fn ler_extrusao_basica(
@@ -507,6 +533,16 @@ impl Contexto<'_> {
         let laje_z_max = z0.max(z1);
 
         let (ext_3d, furos_3d) = self.perfil_com_vazios(perfil_id)?;
+        // Teto antes de qualquer conta com os vãos: o número deles e os pontos somados (a conta de
+        // contenção e a de sobreposição crescem com o produto dos pontos).
+        let quantos_vaos_do_arquivo = self.relacoes.aberturas_da_parede.get(&id).map_or(0, Vec::len);
+        if furos_3d.len() + quantos_vaos_do_arquivo > MAX_ABERTURAS_POR_LAJE {
+            return Err(MotivoReferencia::AberturasDemaisNaLaje);
+        }
+        let mut pontos_nos_vaos: usize = furos_3d.iter().map(Vec::len).sum();
+        if pontos_nos_vaos > MAX_PONTOS_CONTORNO {
+            return Err(MotivoReferencia::AberturasDemaisNaLaje);
+        }
         let contorno = para_planta_verificado(&ext_3d, &t_mundo)?;
         let mut aberturas = Vec::with_capacity(furos_3d.len());
         for furo in furos_3d {
@@ -576,6 +612,10 @@ impl Contexto<'_> {
                 let Ok(ab_pts) = para_planta_verificado(&ab_pts_3d, &ab_t) else {
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
                 };
+                pontos_nos_vaos += ab_pts.len();
+                if pontos_nos_vaos > MAX_PONTOS_CONTORNO {
+                    return Err(MotivoReferencia::AberturasDemaisNaLaje);
+                }
                 if !poligono_contido_em(&ab_pts, &contorno) {
                     return Err(MotivoReferencia::VaoNaoNativoNaParede);
                 }
@@ -588,14 +628,6 @@ impl Contexto<'_> {
         if !elevacao_topo.is_finite() || elevacao_topo.abs() > COORDENADA_MAXIMA {
             return Err(MotivoReferencia::CoordenadaForaDoLimite);
         }
-        for i in 0..aberturas.len() {
-            for j in (i + 1)..aberturas.len() {
-                if poligonos_se_sobrepoem(&aberturas[i], &aberturas[j]) {
-                    return Err(MotivoReferencia::VaoNaoNativoNaParede);
-                }
-            }
-        }
-
         let fase_lida = self.fase_do_elemento(id);
         Ok(LajeLida {
             laje: Laje {

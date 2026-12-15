@@ -137,6 +137,9 @@ pub enum MotivoReferencia {
     TipoNaoConvertido(String),
     /// A parede tem mais aberturas que `aberturas_maximas_por_parede`.
     AberturasDemaisNaParede,
+    /// A laje tem mais vãos que `MAX_ABERTURAS_POR_LAJE`, ou pontos demais nos vãos (a validação
+    /// compara todos os pares de vãos, então o teto limita o custo).
+    AberturasDemaisNaLaje,
     /// A abertura está numa parede que não virou nativa.
     ParedeHospedeiraNaoNativa,
     /// A abertura sai da parede (posição, largura, altura ou peitoril fora do vão).
@@ -205,6 +208,7 @@ impl fmt::Display for MotivoReferencia {
             SemPavimento => f.write_str("fora de qualquer pavimento do arquivo"),
             TipoNaoConvertido(tipo) => write!(f, "tipo {tipo} não é convertido para objeto nativo"),
             AberturasDemaisNaParede => f.write_str("parede com aberturas demais"),
+            AberturasDemaisNaLaje => f.write_str("laje com aberturas demais"),
             ParedeHospedeiraNaoNativa => f.write_str("abertura de parede que não é nativa"),
             AberturaSaiDaParede => f.write_str("abertura sai da parede"),
             VaoNaoAtravessa => {

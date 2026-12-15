@@ -1206,3 +1206,87 @@ fn validacao_recusa_estruturais_invalidos() {
         "{e}"
     );
 }
+
+/// Uma laje de 20 m x 20 m com `n` vãos quadrados de 10 mm, em fila, sem se tocar.
+fn laje_com_vaos_quadrados(n: usize) -> Laje {
+    let vaos = (0..n)
+        .map(|i| {
+            let x = 100.0 + (i % 100) as f64 * 150.0;
+            let y = 100.0 + (i / 100) as f64 * 150.0;
+            pts(&[(x, y), (x + 10.0, y), (x + 10.0, y + 10.0), (x, y + 10.0)])
+        })
+        .collect();
+    Laje {
+        nome: "L".to_owned(),
+        nivel: id(NIVEL),
+        ambiente: None,
+        material: None,
+        contorno: pts(&[(0.0, 0.0), (20_000.0, 0.0), (20_000.0, 20_000.0), (0.0, 20_000.0)]),
+        aberturas: vaos,
+        elevacao_topo: 2800.0,
+        espessura: 120.0,
+        fase: Fase::Existente,
+        etiquetas: Vec::new(),
+    }
+}
+
+/// Um círculo de `n` pontos, centrado em (cx, cy), raio `r` (mm).
+fn circulo_em(n: usize, cx: f64, cy: f64, r: f64) -> Vec<PontoPlanta> {
+    (0..n)
+        .map(|k| {
+            let a = std::f64::consts::TAU * k as f64 / n as f64;
+            PontoPlanta::novo(cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect()
+}
+
+/// Teto de vãos por laje (igual a `MAX_ABERTURAS_POR_LAJE`, escrito aqui para o teste valer também
+/// no código anterior, sem a constante).
+const TETO_DE_VAOS: usize = 256;
+
+/// A validação compara todos os pares de vãos: a laje tem teto de `TETO_DE_VAOS` vãos
+/// (o teto passa; um a mais é recusado) e de `MAX_PONTOS_CONTORNO` pontos somados nos vãos.
+#[test]
+fn laje_com_vaos_demais_e_recusada_e_o_teto_passa() {
+    let mut p = exemplo();
+    p.transacao("no teto", |tx| {
+        tx.inserir(laje_com_vaos_quadrados(TETO_DE_VAOS));
+        Ok(())
+    })
+    .expect("no teto de vãos a laje passa");
+    p.validar().unwrap();
+
+    let mut p = exemplo();
+    let erro = p
+        .transacao("um vão a mais", |tx| {
+            tx.inserir(laje_com_vaos_quadrados(TETO_DE_VAOS + 1));
+            Ok(())
+        })
+        .expect_err("257 vãos devem ser recusados");
+    assert!(
+        matches!(&erro, Erro::ListaGrandeDemais { campo, maximo, .. }
+            if campo == "aberturas" && *maximo == TETO_DE_VAOS),
+        "{erro}"
+    );
+}
+
+#[test]
+fn laje_com_pontos_demais_nos_vaos_e_recusada() {
+    let mut p = exemplo();
+    let mut laje = laje_com_vaos_quadrados(0);
+    laje.aberturas = vec![
+        circulo_em(2600, 5_000.0, 5_000.0, 800.0),
+        circulo_em(2600, 15_000.0, 15_000.0, 800.0),
+    ];
+    let erro = p
+        .transacao("pontos demais", |tx| {
+            tx.inserir(laje);
+            Ok(())
+        })
+        .expect_err("5200 pontos somados nos vãos devem ser recusados");
+    assert!(
+        matches!(&erro, Erro::ContornoComPontosDemais { campo, quantidade, .. }
+            if campo == "aberturas" && *quantidade == 5200),
+        "{erro}"
+    );
+}

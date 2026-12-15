@@ -146,6 +146,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `MedidaAcimaDoTeto` | Espessura acima de 10 m ou altura acima de 100 m (`I4` da revisão) |
 | `SemPavimento` | Parede ou cômodo sem nível identificado |
 | `AberturasDemaisNaParede` | Parede com mais aberturas que o limite (256); a parede inteira vai para referência (`IR014`) |
+| `AberturasDemaisNaLaje` | Laje com mais vãos que `MAX_ABERTURAS_POR_LAJE` (256) ou mais de 5000 pontos somados nos vãos: a laje vai para referência (a validação compara todos os pares de vãos) |
 | `ParedeHospedeiraNaoNativa` | Vão cuja parede não virou nativa |
 | `VaoNaoAtravessa` | Vão que não atravessa a espessura inteira da parede (recesso) |
 | `VaoNaoNativoNaParede` | Parede com vão que não virou nativo: a parede vai para referência (`IR018`) |

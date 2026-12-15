@@ -21,7 +21,7 @@
 //!   invariante de que o projeto era válido antes da transação; por isso **nunca aceita o que a
 //!   completa recusa** (teste diferencial em `diferenca/testes.rs`).
 
-use crate::construcao::{ApoioDoPonto, ponto_no_poligono};
+use crate::construcao::{ApoioDoPonto, MAX_ABERTURAS_POR_LAJE, ponto_no_poligono};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ajuste::{Alvo, Mudanca, Valor};
@@ -37,7 +37,8 @@ use crate::desenho2d::{Documento2D, Entidade2D, Forma2D, mesmo_nome};
 use crate::diferenca::{AlteracaoDesenho, DiferencaDocumento, DiferencaLista};
 use crate::erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 use crate::geometria::{
-    COORDENADA_MAXIMA, DefeitoPoligono, PontoPlanta, Transformacao, poligono_simples,
+    COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, Transformacao,
+    poligono_simples,
 };
 use crate::geometria::{poligono_contido_em, poligonos_se_sobrepoem};
 use crate::id::Id;
@@ -1634,6 +1635,22 @@ impl Validador<'_> {
                         indice: i,
                     });
                 }
+            }
+            // O teto vem antes dos pares: a comparação de pares é O(A²·P²).
+            if l.aberturas.len() > MAX_ABERTURAS_POR_LAJE {
+                return Err(Erro::ListaGrandeDemais {
+                    objeto: o,
+                    campo: "aberturas".into(),
+                    maximo: MAX_ABERTURAS_POR_LAJE,
+                });
+            }
+            let pontos_nos_vaos: usize = l.aberturas.iter().map(Vec::len).sum();
+            if pontos_nos_vaos > MAX_PONTOS_CONTORNO {
+                return Err(Erro::ContornoComPontosDemais {
+                    objeto: o,
+                    campo: "aberturas".into(),
+                    quantidade: pontos_nos_vaos,
+                });
             }
             for i in 0..l.aberturas.len() {
                 for j in (i + 1)..l.aberturas.len() {

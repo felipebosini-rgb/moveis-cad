@@ -868,6 +868,11 @@ pub const ESPESSURA_LAJE_MIN_MM: f64 = 80.0;
 /// Espessura máxima de laje, em mm.
 pub const ESPESSURA_LAJE_MAX_MM: f64 = 400.0;
 
+/// Vãos (aberturas) de uma laje, no máximo. A validação compara todos os pares de vãos (O(A²·P²)), então
+/// o teto limita o custo de um arquivo hostil. Também é o teto que o leitor de IFC aplica (laje com mais
+/// vãos vai para referência).
+pub const MAX_ABERTURAS_POR_LAJE: usize = 256;
+
 impl Laje {
     /// A espessura está em 80 a 400 mm (limites incluídos). Vale na criação; a validação geral
     /// do projeto só exige espessura positiva, para não recusar um arquivo antigo.

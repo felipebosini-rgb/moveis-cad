@@ -110,14 +110,15 @@ fn porta_de_giro_simples_continua_com_dobradica() {
 }
 
 /// Um vão de laje: o predefinido do `IfcOpeningElement` (`.RECESS.`, `.OPENING.`), o centro do
-/// vão (mm, no plano da laje), a cota local em relação à laje (mm) e a profundidade (mm). O vão
-/// tem 800 x 800 mm.
+/// vão (mm, no plano da laje), a cota local em relação à laje (mm), a profundidade (mm) e o lado do
+/// vão quadrado (mm).
 struct VaoDeLaje {
     predefinido: &'static str,
     x: f64,
     y: f64,
     z_local: f64,
     profundidade: f64,
+    lado: f64,
 }
 
 /// Uma laje de 5000 x 4000 x 120 mm, com a face de cima em 2800 mm (a base em 2680 mm), num
@@ -151,7 +152,7 @@ FILE_NAME('l.ifc','2026-12-10T00:00:00',('a'),('o'),'x','x','');\nFILE_SCHEMA(('
 #{b}=IFCPRODUCTDEFINITIONSHAPE($,$,(#{e}));\n\
 #{e}=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#{f}));\n\
 #{f}=IFCEXTRUDEDAREASOLID(#{g},#7,#8,{prof:.1});\n\
-#{g}=IFCRECTANGLEPROFILEDEF(.AREA.,$,#{h},800.,800.);\n#{h}=IFCAXIS2PLACEMENT2D(#{j},$);\n\
+#{g}=IFCRECTANGLEPROFILEDEF(.AREA.,$,#{h},{lado:.1},{lado:.1});\n#{h}=IFCAXIS2PLACEMENT2D(#{j},$);\n\
 #{j}=IFCCARTESIANPOINT((0.,0.));\n\
 #{rel}=IFCRELVOIDSELEMENT('{rel:022}',$,$,$,#60,#{k});\n",
             a = k + 1,
@@ -168,6 +169,7 @@ FILE_NAME('l.ifc','2026-12-10T00:00:00',('a'),('o'),'x','x','');\nFILE_SCHEMA(('
             y = v.y,
             z = v.z_local,
             prof = v.profundidade,
+            lado = v.lado,
         ));
     }
     texto.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
@@ -184,6 +186,7 @@ fn rebaixo_nao_vira_furo_passante() {
         y: 1000.0,
         z_local: 60.0,
         profundidade: 60.0,
+        lado: 800.0,
     }]));
     assert_eq!(c.lajes.len(), 1, "a laje segue nativa");
     assert!(
@@ -206,6 +209,7 @@ fn vao_que_atravessa_a_laje_vira_furo_e_o_rebaixo_fica_de_fora() {
             y: 2000.0,
             z_local: -80.0,
             profundidade: 300.0,
+            lado: 800.0,
         },
         VaoDeLaje {
             predefinido: "RECESS",
@@ -213,9 +217,43 @@ fn vao_que_atravessa_a_laje_vira_furo_e_o_rebaixo_fica_de_fora() {
             y: 1000.0,
             z_local: 60.0,
             profundidade: 60.0,
+            lado: 800.0,
         },
     ]));
     assert_eq!(c.lajes.len(), 1);
     assert_eq!(c.lajes[0].1.aberturas.len(), 1, "só o vão passante");
     assert!(c.avisos.iter().any(|a| a.codigo == "IR024"));
+}
+
+/// `n` vãos passantes de 100 mm, em grade de 40 colunas, dentro da laje de 5 x 4 m.
+fn vaos_passantes(n: usize) -> Vec<VaoDeLaje> {
+    (0..n)
+        .map(|i| VaoDeLaje {
+            predefinido: "OPENING",
+            x: 150.0 + (i % 40) as f64 * 120.0,
+            y: 150.0 + (i / 40) as f64 * 120.0,
+            z_local: -80.0,
+            profundidade: 300.0,
+            lado: 100.0,
+        })
+        .collect()
+}
+
+/// O teto de vãos por laje (256, `MAX_ABERTURAS_POR_LAJE`): no teto a laje segue nativa com os
+/// vãos; com um a mais, a laje vai para referência (a validação do modelo recusaria o projeto).
+#[test]
+fn laje_com_vaos_demais_vai_para_referencia_e_no_teto_fica_nativa() {
+    let no_teto = converter_texto(ifc_laje_com_vaos(&vaos_passantes(256)));
+    assert_eq!(no_teto.lajes.len(), 1, "no teto, a laje é nativa");
+    assert_eq!(no_teto.lajes[0].1.aberturas.len(), 256);
+
+    let demais = converter_texto(ifc_laje_com_vaos(&vaos_passantes(257)));
+    assert!(demais.lajes.is_empty(), "257 vãos: a laje não é nativa");
+    assert!(
+        demais
+            .pendentes_de_referencia
+            .iter()
+            .any(|p| p.tipo_ifc == "IFCSLAB"),
+        "a laje vai para referência"
+    );
 }

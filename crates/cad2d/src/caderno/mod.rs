@@ -1506,8 +1506,8 @@ impl Contexto<'_> {
     /// serviu para todas. `None` se alguma vista não cabe em nenhuma candidata.
     fn escolher(&self, candidatas: &[Vec<usize>], janela: (f64, f64)) -> Option<Vec<usize>> {
         let mut ks = Vec::with_capacity(self.n);
-        for i in 0..self.n {
-            let k = *candidatas[i]
+        for (i, cands) in candidatas.iter().enumerate().take(self.n) {
+            let k = *cands
                 .iter()
                 .find(|&&k| cabe_na_janela(self.medidas[k][i], self.escalas[k], janela))?;
             ks.push(k);

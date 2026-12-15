@@ -616,22 +616,25 @@ fn cotas_dos_comodos_na_planta(
 
 /// Quantas paredes (os eixos) o raio que sai de `origem` na direção `dir` atravessa à frente. Paredes
 /// paralelas ao raio não contam. Usado para saber se uma face dá para o lado de fora (S3).
+///
+/// A contagem é a regra de par e ímpar: a parede conta quando as pontas ficam de lados opostos da
+/// reta do raio, com a ponta que cai sobre a reta contada como do lado negativo. Essa conta não
+/// depende do sentido em que a parede foi desenhada (T4 da 3ª revisão do PR 142: a junção de duas
+/// paredes sobre o raio contava 0 ou 2 vezes, conforme o sentido, e a face saía para dentro).
 fn paredes_cruzadas_pelo_raio(origem: P, dir: P, paredes: &[&ParedeGeo]) -> usize {
     paredes
         .iter()
         .filter(|g| {
             let a = g.inicio;
             let b = g.ponto(g.comprimento, 0.0);
-            let s = sub(b, a);
-            let den = cruz(dir, s);
-            if den.abs() < 1e-12 {
+            let (ca, cb) = (cruz(dir, sub(a, origem)), cruz(dir, sub(b, origem)));
+            if (ca > 0.0) == (cb > 0.0) {
                 return false;
             }
-            let ao = sub(a, origem);
-            // origem + t * dir = a + u * s, com t à frente e u no trecho [0, 1).
-            let t = cruz(ao, s) / den;
-            let u = cruz(ao, dir) / den;
-            t > 1e-9 && (0.0..1.0).contains(&u)
+            // Ponto em que a parede corta a reta do raio; conta só se ele está à frente da origem.
+            let s = ca / (ca - cb);
+            let corte = soma(a, mul(sub(b, a), s));
+            dot(dir, sub(corte, origem)) > 1e-9
         })
         .count()
 }

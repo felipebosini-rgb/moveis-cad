@@ -18,6 +18,8 @@ use modelo::{
 /// Um corte do plano: nome e os extremos `(de, ate)`.
 type Corte = (String, PontoPlanta, PontoPlanta);
 type Vetor = (f64, f64);
+/// Um trecho de parede `(início, fim)`.
+type Trecho = ((f64, f64), (f64, f64));
 
 fn cortes(plano: &PlanoDoCaderno) -> Vec<Corte> {
     plano
@@ -651,4 +653,141 @@ fn t3_situacao_que_nao_cabe_na_folha_comum_vai_para_a_menor_que_comporta() {
         "aviso da situação em outra folha: {:?}",
         plano.avisos
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// T4: contagem de cruzamentos do raio independente do sentido das paredes
+// ---------------------------------------------------------------------------------------
+
+/// Um nível com um ambiente cujas paredes são os trechos dados (espessura 150). `janelas` é
+/// `(indice da parede, posição, largura)`, todas com altura 1200 e peitoril 1000.
+fn casa_de_trechos(
+    trechos: &[Trecho],
+    janelas: &[(usize, f64, f64)],
+) -> (Projeto, modelo::Id<Nivel>) {
+    let mut p = Projeto::novo("Planta de trechos");
+    let (n, _) = p
+        .transacao("trechos", |tx| {
+            let n = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let amb = tx.inserir(Ambiente {
+                nome: "Casa".into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: Some(n),
+                etiquetas: vec![],
+                codigo: 1,
+            });
+            let mut ids = Vec::new();
+            for (a, b) in trechos {
+                ids.push(tx.inserir(Parede {
+                    ambiente: amb,
+                    nivel: None,
+                    inicio: PontoPlanta::novo(a.0, a.1),
+                    fim: PontoPlanta::novo(b.0, b.1),
+                    espessura: 150.0,
+                    altura: 2800.0,
+                    lado_referencia: LadoReferencia::Centro,
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                }));
+            }
+            for &(indice, posicao, largura) in janelas {
+                tx.inserir(Abertura {
+                    parede: ids[indice],
+                    tipo: TipoAbertura::Janela,
+                    posicao,
+                    largura,
+                    altura: 1200.0,
+                    peitoril: 1000.0,
+                    sentido: None,
+                    detalhe: None,
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                });
+            }
+            Ok(n)
+        })
+        .expect("casa de trechos");
+    (p, n)
+}
+
+/// Cotas da planta do nível, como `(x1, y1, x2, y2, posição da linha de cota)`.
+fn cotas_da_planta_do_nivel(p: &Projeto, n: modelo::Id<Nivel>) -> Vec<(f64, f64, f64, f64, f64)> {
+    let v = gerar_planta(
+        p,
+        Escopo::Nivel(Some(n)),
+        &ParametrosVista {
+            escala: 50.0,
+            ..Default::default()
+        },
+    );
+    v.documento
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Cota(c) => Some((
+                c.ponto13.x,
+                c.ponto13.y,
+                c.ponto14.x,
+                c.ponto14.y,
+                if (c.ponto13.y - c.ponto14.y).abs() < 1e-6 {
+                    c.ponto_definicao.y
+                } else {
+                    c.ponto_definicao.x
+                },
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// O L da sc3: a parede sul da reentrância parte do meio (x=12500), então a junção fica sobre o
+/// raio que sai da face y=5000. Os trechos vêm no sentido dado (`invertido` troca início e fim).
+fn l_com_juncao_no_raio(invertido: bool) -> Vec<Trecho> {
+    let trechos = [
+        ((0.0, 0.0), (12500.0, 0.0)),
+        ((20000.0, 0.0), (12500.0, 0.0)),
+        ((20000.0, 0.0), (20000.0, 5000.0)),
+        ((20000.0, 5000.0), (5000.0, 5000.0)),
+        ((5000.0, 5000.0), (5000.0, 20000.0)),
+        ((5000.0, 20000.0), (0.0, 20000.0)),
+        ((0.0, 20000.0), (0.0, 0.0)),
+    ];
+    trechos
+        .iter()
+        .map(|&(a, b)| if invertido { (b, a) } else { (a, b) })
+        .collect()
+}
+
+/// T4: a cota da face y=5000 da reentrância sai para fora da casa, nos dois sentidos das paredes.
+/// Antes, a contagem de cruzamentos dependia do sentido de cada parede e a junção sobre o raio
+/// tirava a face para dentro (sc3 da 3ª revisão).
+#[test]
+fn t4_cota_da_reentrancia_sai_por_fora_qualquer_que_seja_o_sentido_das_paredes() {
+    for invertido in [false, true] {
+        let (p, n) = casa_de_trechos(&l_com_juncao_no_raio(invertido), &[(0, 1000.0, 1200.0)]);
+        let cotas = cotas_da_planta_do_nivel(&p, n);
+        let da_reentrancia: Vec<_> = cotas
+            .iter()
+            .filter(|c| {
+                (c.1 - c.3).abs() < 1e-6 && c.0.min(c.2) >= 4900.0 && (c.1 - 5000.0).abs() < 200.0
+            })
+            .collect();
+        assert!(
+            !da_reentrancia.is_empty(),
+            "invertido={invertido}: nenhuma cota na face y=5000"
+        );
+        assert!(
+            da_reentrancia.iter().all(|c| c.4 > 5075.0),
+            "invertido={invertido}: cota da face y=5000 saiu para dentro da casa: {da_reentrancia:?}"
+        );
+    }
 }

@@ -187,15 +187,28 @@ impl Planta {
                 };
                 self.pendente.limpar();
                 self.consumiu_selecao = false;
+                // A seleção prévia é a do desenho livre; sem ela, a dos objetos do modelo (as
+                // entidades geradas deles, que o comando move ou estica como objetos do modelo).
+                let do_modelo = self.selecao.esta_vazia();
+                let ids_previa: Vec<_> = if do_modelo {
+                    self.entidades_do_modelo_selecionado(mundo)
+                } else {
+                    self.selecao.ids().to_vec()
+                };
                 let previa = maq.aceita_selecao_previa()
                     && verbo != Verbo::Selecionar
-                    && !self.selecao.esta_vazia();
+                    && !ids_previa.is_empty();
                 self.maquina = Some(maq);
                 if previa {
-                    let ids = self.selecao.ids().to_vec();
+                    let janela = if do_modelo {
+                        self.janela_do_modelo(mundo, &ids_previa)
+                    } else {
+                        None
+                    };
+                    let ids = ids_previa;
                     self.consumiu_selecao = true;
                     self.anterior.clone_from(&ids);
-                    self.alimentar(mundo, Evento::Selecionados { ids, janela: None });
+                    self.alimentar(mundo, Evento::Selecionados { ids, janela });
                 } else {
                     self.pedir_de_novo();
                 }
@@ -499,6 +512,11 @@ impl Planta {
                 }
             }
             Acao::Executar { nome, comandos } => {
+                // Mover ou esticar objetos do modelo (a seleção é da sessão): o modelo muda, não o
+                // desenho livre.
+                if self.executar_no_modelo(mundo, &comandos) {
+                    return;
+                }
                 let destino = match self.alvo {
                     AlvoDaEdicao::Livre => DestinoDoLote::Livre(self.desenho_livre(mundo.projeto)),
                     AlvoDaEdicao::Papel { desenho, folha } => {

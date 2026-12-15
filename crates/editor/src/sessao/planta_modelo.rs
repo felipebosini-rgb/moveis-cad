@@ -257,4 +257,93 @@ mod testes {
             "a luminária fica até o próximo Ctrl+Z"
         );
     }
+
+    /// A parede do projeto cujo início está em (x, y) (os cantos da sala de teste são exatos).
+    fn parede_que_comeca_em(s: &Sessao, x: f64, y: f64) -> Id<Parede> {
+        s.projeto()
+            .paredes()
+            .iter()
+            .find(|(_, w)| (w.inicio.x - x).abs() < 1e-6 && (w.inicio.y - y).abs() < 1e-6)
+            .map(|(id, _)| id)
+            .expect("parede de teste")
+    }
+
+    fn cantos(s: &Sessao, id: Id<Parede>) -> ((f64, f64), (f64, f64)) {
+        let w = s.projeto().paredes().obter(id).expect("parede");
+        ((w.inicio.x, w.inicio.y), (w.fim.x, w.fim.y))
+    }
+
+    #[test]
+    fn mover_a_parede_leva_a_parede_inteira_e_as_ligadas_acompanham_nas_pontas() {
+        let (mut s, _, baixo, _, janela) = sessao_com_sala_e_janela();
+        let direita = parede_que_comeca_em(&s, 6000.0, 0.0);
+        let esquerda_de_cima = parede_que_comeca_em(&s, 0.0, 3000.0);
+        s.planta_com(|p, m| p.clicar_em(m, q(1000.0, 75.0), Modificadores::NENHUM));
+        s.planta_com(|p, m| p.linha_enter(m, "M"));
+        s.planta_com(|p, m| p.linha_enter(m, "0,0"));
+        s.planta_com(|p, m| p.linha_enter(m, "@0,500"));
+        assert_eq!(cantos(&s, baixo), ((0.0, 500.0), (6000.0, 500.0)));
+        // As paredes que encostavam nas pontas esticam (sem buraco no canto).
+        assert_eq!(cantos(&s, direita).0, (6000.0, 500.0));
+        assert_eq!(cantos(&s, esquerda_de_cima).1, (0.0, 500.0));
+        // A janela segue a parede: a posição dela, ao longo da parede, não muda.
+        assert_eq!(
+            s.projeto().aberturas().obter(janela).unwrap().posicao,
+            2000.0
+        );
+    }
+
+    #[test]
+    fn mover_a_abertura_projeta_no_eixo_da_parede_e_nao_sai_dela() {
+        let (mut s, _, _, _, janela) = sessao_com_sala_e_janela();
+        s.planta_com(|p, m| p.clicar_em(m, q(2450.0, 0.0), Modificadores::NENHUM));
+        s.planta_com(|p, m| p.linha_enter(m, "M"));
+        s.planta_com(|p, m| p.linha_enter(m, "2450,0"));
+        // O deslocamento tem uma parte perpendicular (300): só a do eixo (-1000) conta.
+        s.planta_com(|p, m| p.linha_enter(m, "@-1000,300"));
+        assert_eq!(
+            s.projeto().aberturas().obter(janela).unwrap().posicao,
+            1000.0
+        );
+        // Um deslocamento que sairia da parede para no começop dela.
+        s.planta_com(|p, m| p.clicar_em(m, q(1450.0, 0.0), Modificadores::NENHUM));
+        s.planta_com(|p, m| p.linha_enter(m, "M"));
+        s.planta_com(|p, m| p.linha_enter(m, "1450,0"));
+        s.planta_com(|p, m| p.linha_enter(m, "@-5000,0"));
+        assert_eq!(s.projeto().aberturas().obter(janela).unwrap().posicao, 0.0);
+    }
+
+    #[test]
+    fn esticar_a_ponta_leva_a_parede_ligada_e_recusa_o_que_sairia_da_parede() {
+        let (mut s, _, baixo, _, _) = sessao_com_sala_e_janela();
+        let direita = parede_que_comeca_em(&s, 6000.0, 0.0);
+        // O `S` pede uma janela de cruzamento: a que toca só a parede de baixo (não o canto).
+        let janela = |s: &mut Sessao| {
+            s.planta_com(|p, m| p.linha_enter(m, "S"));
+            s.planta_com(|p, m| {
+                p.arrastar_de_a(
+                    m,
+                    q(5700.0, -200.0),
+                    q(5500.0, 200.0),
+                    Modificadores::NENHUM,
+                )
+            });
+            // Enter termina a seleção e o comando pede o ponto base.
+            s.planta_com(|p, m| p.tecla(m, crate::planta::TeclaDeComando::Enter));
+        };
+        janela(&mut s);
+        s.planta_com(|p, m| p.linha_enter(m, "6000,0"));
+        s.planta_com(|p, m| p.linha_enter(m, "@500,0"));
+        assert_eq!(cantos(&s, baixo), ((0.0, 0.0), (6500.0, 0.0)));
+        assert_eq!(cantos(&s, direita).0, (6500.0, 0.0));
+        // Encurtar até 500 mm: a janela (de 2000 a 2900) sairia da parede. A operação é recusada.
+        janela(&mut s);
+        s.planta_com(|p, m| p.linha_enter(m, "6500,0"));
+        s.planta_com(|p, m| p.linha_enter(m, "@-6000,0"));
+        assert_eq!(
+            cantos(&s, baixo),
+            ((0.0, 0.0), (6500.0, 0.0)),
+            "recusado, nada muda"
+        );
+    }
 }

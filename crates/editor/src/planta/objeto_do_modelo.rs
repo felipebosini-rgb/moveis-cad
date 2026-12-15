@@ -4,10 +4,281 @@
 //! A seleção do modelo vem do [`Mundo`] ([`Mundo::selecao_do_modelo`]). Só os tipos que a planta
 //! desenha e edita entram aqui; chapa, decoração e luminária (objetos do 3D) ficam para a vista 3D.
 
-use modelo::Tx;
+use std::collections::{BTreeMap, BTreeSet};
 
+use cad2d::comandos::Comando;
+use modelo::{Abertura, Entidade2D, Id, Parede, Ponto2D, PontoPlanta, Projeto, Tx};
+
+use super::vista::item_do_modelo;
 use super::{Mundo, Planta};
 use crate::selecao::Item;
+
+/// O quanto dois pontos podem estar longe (em mm) e ainda serem o mesmo ponto (a ponta de uma
+/// parede e a de outra que encosta nela).
+const TOL_MM: f64 = 1.0;
+
+/// O que uma operação da planta muda no modelo: os cantos novos de cada parede e a posição nova de
+/// cada abertura (na parede dela). Calculado antes, sem tocar no projeto; a recusa acontece aqui.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Plano {
+    pub paredes: BTreeMap<Id<Parede>, (PontoPlanta, PontoPlanta)>,
+    pub aberturas: BTreeMap<Id<Abertura>, f64>,
+    /// O que a operação deixou de fazer (um objeto que a planta não move), para a linha de comando.
+    pub avisos: Vec<String>,
+}
+
+fn igual(a: PontoPlanta, b: PontoPlanta) -> bool {
+    (a.x - b.x).hypot(a.y - b.y) <= TOL_MM
+}
+
+fn deslocado(p: PontoPlanta, d: (f64, f64)) -> PontoPlanta {
+    PontoPlanta {
+        x: p.x + d.0,
+        y: p.y + d.1,
+    }
+}
+
+fn comprimento(a: PontoPlanta, b: PontoPlanta) -> f64 {
+    (b.x - a.x).hypot(b.y - a.y)
+}
+
+/// As paredes do projeto que o `plano` altera, com os cantos já mudados.
+fn cantos_depois(
+    projeto: &Projeto,
+    plano: &Plano,
+    parede: Id<Parede>,
+) -> Option<(PontoPlanta, PontoPlanta)> {
+    if let Some(c) = plano.paredes.get(&parede) {
+        return Some(*c);
+    }
+    projeto.paredes().obter(parede).map(|w| (w.inicio, w.fim))
+}
+
+/// Confere que as aberturas de cada parede alterada cabem nela (dentro de 0 e do comprimento, sem
+/// se sobrepor). Uma que sairia da parede recusa a operação inteira, com a mensagem dizendo qual.
+fn conferir_aberturas(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
+    let paredes: BTreeSet<Id<Parede>> = plano.paredes.keys().copied().collect();
+    for (id_ab, ab) in projeto.aberturas().iter() {
+        let parede = ab.parede;
+        let (ini, fim) = match cantos_depois(projeto, plano, parede) {
+            Some(c) => c,
+            None => continue,
+        };
+        let pos = plano.aberturas.get(&id_ab).copied().unwrap_or(ab.posicao);
+        let comp = comprimento(ini, fim);
+        let mudou = paredes.contains(&parede) || plano.aberturas.contains_key(&id_ab);
+        if mudou && !(pos >= -TOL_MM && pos + ab.largura <= comp + TOL_MM) {
+            return Err(format!(
+                "A abertura sairia da parede (ela ficaria de {:.0} a {:.0} mm, a parede tem {:.0} mm). Mova a abertura antes ou escolha outro ponto.",
+                pos,
+                pos + ab.largura,
+                comp
+            ));
+        }
+    }
+    // Aberturas movidas ao longo da parede não podem se sobrepor a outra da mesma parede.
+    for (id_ab, pos) in &plano.aberturas {
+        let Some(ab) = projeto.aberturas().obter(*id_ab) else {
+            continue;
+        };
+        for (outra_id, outra) in projeto.aberturas().iter() {
+            if outra_id == *id_ab || outra.parede != ab.parede {
+                continue;
+            }
+            let pos_outra = plano
+                .aberturas
+                .get(&outra_id)
+                .copied()
+                .unwrap_or(outra.posicao);
+            let sobrepoe =
+                *pos < pos_outra + outra.largura - TOL_MM && pos_outra < pos + ab.largura - TOL_MM;
+            if sobrepoe {
+                return Err("A abertura sobreporia outra da mesma parede.".to_owned());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Mover os objetos de `itens` por `d`. A parede vai inteira; as paredes que encostavam nas pontas
+/// dela acompanham (esticam), para não abrir buraco no canto. Uma abertura da parede que não se
+/// move projeta o deslocamento no eixo da parede e fica dentro dela.
+pub(crate) fn planejar_mover(
+    projeto: &Projeto,
+    itens: &[Item],
+    d: (f64, f64),
+) -> Result<Plano, String> {
+    let mut plano = Plano::default();
+    let movidas: BTreeSet<Id<Parede>> = itens
+        .iter()
+        .filter_map(|i| match i {
+            Item::Parede(p) => Some(*p),
+            _ => None,
+        })
+        .collect();
+    let mut pontos_antigos: Vec<PontoPlanta> = Vec::new();
+    for id in &movidas {
+        let Some(w) = projeto.paredes().obter(*id) else {
+            continue;
+        };
+        pontos_antigos.push(w.inicio);
+        pontos_antigos.push(w.fim);
+        plano
+            .paredes
+            .insert(*id, (deslocado(w.inicio, d), deslocado(w.fim, d)));
+    }
+    for (id, w) in projeto.paredes().iter() {
+        if movidas.contains(&id) {
+            continue;
+        }
+        let ini = if pontos_antigos.iter().any(|p| igual(*p, w.inicio)) {
+            deslocado(w.inicio, d)
+        } else {
+            w.inicio
+        };
+        let fim = if pontos_antigos.iter().any(|p| igual(*p, w.fim)) {
+            deslocado(w.fim, d)
+        } else {
+            w.fim
+        };
+        if ini != w.inicio || fim != w.fim {
+            plano.paredes.insert(id, (ini, fim));
+        }
+    }
+    for item in itens {
+        match item {
+            Item::Parede(_) => {}
+            Item::Abertura(a) => {
+                let Some(ab) = projeto.aberturas().obter(*a) else {
+                    continue;
+                };
+                if movidas.contains(&ab.parede) {
+                    continue;
+                }
+                let Some(w) = projeto.paredes().obter(ab.parede) else {
+                    continue;
+                };
+                let comp = comprimento(w.inicio, w.fim);
+                if comp <= TOL_MM {
+                    continue;
+                }
+                let u = ((w.fim.x - w.inicio.x) / comp, (w.fim.y - w.inicio.y) / comp);
+                let t = d.0 * u.0 + d.1 * u.1;
+                let nova = (ab.posicao + t).clamp(0.0, (comp - ab.largura).max(0.0));
+                plano.aberturas.insert(*a, nova);
+            }
+            outro => plano.avisos.push(format!(
+                "{} não se move pela planta: use o painel do objeto.",
+                nome_do_tipo(*outro)
+            )),
+        }
+    }
+    conferir_aberturas(projeto, &plano)?;
+    Ok(plano)
+}
+
+/// Esticar as paredes de `itens` pela ponta mais próxima de `base`, até ela ser levada por `d`
+/// (`destino - base`). A parede ligada naquela ponta acompanha. Recusa se uma abertura sairia da
+/// parede (com a mensagem) ou se a parede ficaria sem comprimento.
+pub(crate) fn planejar_esticar(
+    projeto: &Projeto,
+    itens: &[Item],
+    base: Ponto2D,
+    destino: Ponto2D,
+) -> Result<Plano, String> {
+    let d = (destino.x - base.x, destino.y - base.y);
+    let base_p = PontoPlanta {
+        x: base.x,
+        y: base.y,
+    };
+    let mut plano = Plano::default();
+    let paredes_do_pedido: BTreeSet<Id<Parede>> = itens
+        .iter()
+        .filter_map(|i| match i {
+            Item::Parede(p) => Some(*p),
+            _ => None,
+        })
+        .collect();
+    for id in &paredes_do_pedido {
+        let Some(w) = projeto.paredes().obter(*id) else {
+            continue;
+        };
+        let na_inicio = comprimento(base_p, w.inicio) <= comprimento(base_p, w.fim);
+        let antigo = if na_inicio { w.inicio } else { w.fim };
+        let novo = deslocado(antigo, d);
+        let (ini, fim) = if na_inicio {
+            (novo, w.fim)
+        } else {
+            (w.inicio, novo)
+        };
+        if comprimento(ini, fim) <= TOL_MM {
+            return Err("A parede ficaria sem comprimento.".to_owned());
+        }
+        plano.paredes.insert(*id, (ini, fim));
+        // As paredes ligadas nessa ponta acompanham.
+        for (outra_id, outra) in projeto.paredes().iter() {
+            if outra_id == *id || paredes_do_pedido.contains(&outra_id) {
+                continue;
+            }
+            let mut ini_o = outra.inicio;
+            let mut fim_o = outra.fim;
+            let mut mudou = false;
+            if igual(outra.inicio, antigo) {
+                ini_o = novo;
+                mudou = true;
+            }
+            if igual(outra.fim, antigo) {
+                fim_o = novo;
+                mudou = true;
+            }
+            if mudou {
+                plano.paredes.insert(outra_id, (ini_o, fim_o));
+            }
+        }
+    }
+    for item in itens {
+        if let Item::Abertura(_)
+        | Item::Movel(_)
+        | Item::Pilar(_)
+        | Item::Viga(_)
+        | Item::Laje(_)
+        | Item::Escada(_)
+        | Item::Ponto(_)
+        | Item::Cobertura(_) = item
+        {
+            plano.avisos.push(format!(
+                "{} não se estica pela planta: use Mover ou o painel do objeto.",
+                nome_do_tipo(*item)
+            ));
+        }
+    }
+    if plano.paredes.is_empty() {
+        return Err("Nenhuma parede selecionada para esticar.".to_owned());
+    }
+    conferir_aberturas(projeto, &plano)?;
+    Ok(plano)
+}
+
+/// Aplica um plano numa transação (um passo de desfazer). Devolve quantos objetos mudaram.
+pub(crate) fn aplicar_plano(
+    mundo: &mut Mundo<'_>,
+    plano: &Plano,
+    nome: &str,
+) -> Result<usize, String> {
+    mundo.transacao(nome, |tx| {
+        for (id, (ini, fim)) in &plano.paredes {
+            tx.alterar(*id, |w: &mut Parede| {
+                w.inicio = *ini;
+                w.fim = *fim;
+            })?;
+        }
+        for (id, pos) in &plano.aberturas {
+            tx.alterar(*id, |a: &mut Abertura| a.posicao = *pos)?;
+        }
+        Ok(())
+    })?;
+    Ok(plano.paredes.len() + plano.aberturas.len())
+}
 
 /// Os objetos do modelo que a planta apaga (os da seleção da sessão que ela desenha).
 pub(super) fn itens_apagaveis(mundo: &Mundo<'_>) -> Vec<Item> {
@@ -90,6 +361,139 @@ impl Planta {
             Ok(()) => {
                 self.mudancas += 1;
                 self.linha.info(format!("{quantos} objeto(s) apagado(s)."));
+            }
+            Err(e) => self.linha.erro(e),
+        }
+        true
+    }
+}
+
+impl Planta {
+    /// Os itens do modelo que as entidades geradas (`ids`, da vista gerada da planta) são. `None`
+    /// se alguma não é de um objeto do modelo (aí o comando é do desenho livre).
+    fn itens_das_entidades(
+        &mut self,
+        mundo: &Mundo<'_>,
+        ids: &[Id<Entidade2D>],
+    ) -> Option<Vec<Item>> {
+        self.garantir_caches(mundo);
+        let (_, v) = self
+            .cache_gerada
+            .as_ref()
+            .filter(|_| self.e_planta_gerada())?;
+        let mut itens: Vec<Item> = Vec::new();
+        for id in ids {
+            let uuid = v.objetos.por_entidade.get(id)?;
+            let item = item_do_modelo(mundo.projeto, *uuid)?;
+            if !itens.contains(&item) {
+                itens.push(item);
+            }
+        }
+        (!itens.is_empty()).then_some(itens)
+    }
+
+    /// As entidades geradas (da vista da planta) dos objetos do modelo selecionados na sessão: é o
+    /// que um comando (`M`, `S`) recebe como seleção quando não há desenho livre selecionado.
+    pub(super) fn entidades_do_modelo_selecionado(
+        &mut self,
+        mundo: &Mundo<'_>,
+    ) -> Vec<Id<Entidade2D>> {
+        let Some(selecao) = mundo.selecao_do_modelo.as_deref() else {
+            return Vec::new();
+        };
+        let uuids: Vec<modelo::Uuid> = selecao.itens().filter_map(|i| i.uuid_do_modelo()).collect();
+        if uuids.is_empty() {
+            return Vec::new();
+        }
+        self.garantir_caches(mundo);
+        let Some((_, v)) = self
+            .cache_gerada
+            .as_ref()
+            .filter(|_| self.e_planta_gerada())
+        else {
+            return Vec::new();
+        };
+        uuids
+            .iter()
+            .filter_map(|u| v.objetos.entidades.get(u))
+            .flat_map(|es| es.iter().copied())
+            .collect()
+    }
+
+    /// A janela (em mm) que envolve as entidades geradas `ids`, em forma de cruzamento (de cima à
+    /// direita para baixo à esquerda). O `S` pede uma janela; com um objeto do modelo, ela é a do
+    /// objeto.
+    pub(super) fn janela_do_modelo(
+        &mut self,
+        mundo: &Mundo<'_>,
+        ids: &[Id<Entidade2D>],
+    ) -> Option<(Ponto2D, Ponto2D)> {
+        self.garantir_caches(mundo);
+        let (_, v) = self
+            .cache_gerada
+            .as_ref()
+            .filter(|_| self.e_planta_gerada())?;
+        let mut caixa: Option<(Ponto2D, Ponto2D)> = None;
+        for p in &v.exibicao.primitivas {
+            if !p.origem.is_some_and(|o| ids.contains(&o)) {
+                continue;
+            }
+            let Some((a, b)) = cad2d::selecao::caixa_da_primitiva(p) else {
+                continue;
+            };
+            caixa = Some(match caixa {
+                None => (a, b),
+                Some((c, d)) => (
+                    Ponto2D::novo(c.x.min(a.x).min(b.x), c.y.min(a.y).min(b.y)),
+                    Ponto2D::novo(d.x.max(a.x).max(b.x), d.y.max(a.y).max(b.y)),
+                ),
+            });
+        }
+        caixa.map(|(c, d)| (d, c))
+    }
+
+    /// Um comando de edição (`M`, `S`) cuja seleção são objetos do modelo: aplica-o ao modelo, num
+    /// passo só de desfazer, e não ao desenho livre. `false` se o comando não é desse caso.
+    pub(super) fn executar_no_modelo(
+        &mut self,
+        mundo: &mut Mundo<'_>,
+        comandos: &[Comando],
+    ) -> bool {
+        let [comando] = comandos else {
+            return false;
+        };
+        let (ids, nome) = match comando {
+            Comando::Mover { ids, .. } => (ids, "Mover"),
+            Comando::Esticar { ids, .. } => (ids, "Esticar"),
+            _ => return false,
+        };
+        let Some(itens) = self.itens_das_entidades(mundo, ids) else {
+            return false;
+        };
+        let resultado = match comando {
+            Comando::Mover { de, para, .. } => {
+                let d = (para.x - de.x, para.y - de.y);
+                planejar_mover(mundo.projeto, &itens, d).and_then(|plano| {
+                    let n = aplicar_plano(mundo, &plano, &format!("{nome} objeto do modelo"))?;
+                    Ok((n, plano.avisos))
+                })
+            }
+            Comando::Esticar { base, destino, .. } => {
+                planejar_esticar(mundo.projeto, &itens, *base, *destino).and_then(|plano| {
+                    let n = aplicar_plano(mundo, &plano, &format!("{nome} parede"))?;
+                    Ok((n, plano.avisos))
+                })
+            }
+            _ => return false,
+        };
+        match resultado {
+            Ok((n, avisos)) => {
+                self.mudancas += 1;
+                self.linha
+                    .info(format!("{n} objeto(s) do modelo alterado(s)."));
+                for a in avisos {
+                    self.linha.aviso(a);
+                }
             }
             Err(e) => self.linha.erro(e),
         }

@@ -154,6 +154,41 @@ impl Planta {
         a: Ponto2D,
         b: Ponto2D,
     ) -> Vec<Item> {
+        self.uuids_do_modelo_na_janela(mundo, a, b)
+            .into_iter()
+            .filter_map(|u| item_do_modelo(mundo.projeto, u))
+            .collect()
+    }
+
+    /// As entidades geradas (todas, de cada objeto) dos objetos do modelo que a janela pega.
+    fn entidades_do_modelo_na_janela(
+        &mut self,
+        mundo: &Mundo<'_>,
+        a: Ponto2D,
+        b: Ponto2D,
+    ) -> Vec<Id<Entidade2D>> {
+        let uuids = self.uuids_do_modelo_na_janela(mundo, a, b);
+        let Some((_, v)) = self
+            .cache_gerada
+            .as_ref()
+            .filter(|_| self.e_planta_gerada())
+        else {
+            return Vec::new();
+        };
+        uuids
+            .iter()
+            .filter_map(|u| v.objetos.entidades.get(u))
+            .flat_map(|es| es.iter().copied())
+            .collect()
+    }
+
+    /// Os `uuid` dos objetos do modelo que a janela pega na vista gerada.
+    fn uuids_do_modelo_na_janela(
+        &mut self,
+        mundo: &Mundo<'_>,
+        a: Ponto2D,
+        b: Ponto2D,
+    ) -> Vec<modelo::Uuid> {
         self.garantir_caches(mundo);
         let Some((_, v)) = self
             .cache_gerada
@@ -166,20 +201,17 @@ impl Planta {
         let pegadas: std::collections::BTreeSet<Id<Entidade2D>> =
             cenario.entidades_no_arrasto(a, b).into_iter().collect();
         let cruzada = e_cruzada(a, b);
-        let mut uuids: Vec<modelo::Uuid> = Vec::new();
-        for (uuid, entidades) in &v.objetos.entidades {
-            let pega = if cruzada {
-                entidades.iter().any(|e| pegadas.contains(e))
-            } else {
-                entidades.iter().all(|e| pegadas.contains(e))
-            };
-            if pega {
-                uuids.push(*uuid);
-            }
-        }
-        uuids
-            .into_iter()
-            .filter_map(|u| item_do_modelo(mundo.projeto, u))
+        v.objetos
+            .entidades
+            .iter()
+            .filter(|(_, entidades)| {
+                if cruzada {
+                    entidades.iter().any(|e| pegadas.contains(e))
+                } else {
+                    entidades.iter().all(|e| pegadas.contains(e))
+                }
+            })
+            .map(|(uuid, _)| *uuid)
             .collect()
     }
 
@@ -209,7 +241,7 @@ impl Planta {
     }
 
     /// Só a planta (o seletor em "Planta") gera objetos do modelo para selecionar.
-    fn e_planta_gerada(&self) -> bool {
+    pub(super) fn e_planta_gerada(&self) -> bool {
         matches!(self.que_mostrar, QueMostrar::Planta(_))
     }
 
@@ -353,7 +385,12 @@ impl Planta {
         shift: bool,
     ) -> String {
         let d = self.dados_do_cenario(mundo);
-        let ids = d.cenario(mundo).entidades_na_janela(a, b, cruzada);
+        let mut ids = d.cenario(mundo).entidades_na_janela(a, b, cruzada);
+        // Sem desenho livre na janela, pega os objetos do modelo que ela pega (a vista gerada):
+        // é assim que o `S` e o `M` escolhem uma parede ou uma abertura.
+        if ids.is_empty() && !shift && !self.pendente.removendo {
+            ids = self.entidades_do_modelo_na_janela(mundo, a, b);
+        }
         if cruzada {
             self.pendente.janela = Some((a, b));
         }

@@ -811,6 +811,22 @@ impl Tx<'_> {
     /// tocou (ver [`Projeto::transacao`]). Uma referência para um objeto que esta transação
     /// removeu vira [`Erro::ObjetoReferenciado`].
     fn validar(&self) -> Result<(), Erro> {
+        // S1: a cobertura com 2 ou mais águas sobre contorno não convexo é recusada quando a
+        // transação a cria ou muda o contorno ou as águas. Um arquivo antigo com ela abre (sem
+        // recusa), e as outras edições dela continuam.
+        for a in &self.diario {
+            if let Alteracao::Coberturas(e) = a
+                && let Some(atual) = self.projeto.obter(e.id)
+                && atual.contorno_nao_convexo_com_varias_aguas()
+                && e.antes.as_ref().is_none_or(|antes| {
+                    antes.contorno != atual.contorno || antes.aguas != atual.aguas
+                })
+            {
+                return Err(Erro::CoberturaNaoConvexaComVariasAguas {
+                    objeto: IdQualquer::de(e.id),
+                });
+            }
+        }
         let mut desenhos: Vec<DesenhoTocado<'_>> = Vec::new();
         for a in &self.diario {
             match a {

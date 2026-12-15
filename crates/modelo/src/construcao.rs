@@ -14,7 +14,9 @@ use crate::ambiente::{Ambiente, Parede};
 use crate::apresentacao::Etiqueta;
 use crate::catalogo::Material;
 use crate::comodo_de_paredes::detectar_contornos_de_paredes;
-use crate::geometria::{PontoPlanta, area_com_sinal, area_poligono, perimetro_poligono};
+use crate::geometria::{
+    PontoPlanta, area_com_sinal, area_poligono, perimetro_poligono, poligono_convexo,
+};
 use crate::id::Id;
 use crate::projeto::{Projeto, VistaProjeto};
 
@@ -274,6 +276,23 @@ impl Cobertura {
         (0..self.aguas.len())
             .filter_map(|i| self.altura_da_agua(i))
             .fold(0.0_f64, f64::max)
+    }
+
+    /// Telhado com 2 ou mais águas sobre contorno não convexo (S1). O esqueleto reto aqui só vale
+    /// em polígono convexo: esse caso é recusado na transação e, num arquivo antigo, sai como laje
+    /// plana na base, com a espessura do telhado, e com aviso. Nenhuma inclinação é inventada.
+    pub fn contorno_nao_convexo_com_varias_aguas(&self) -> bool {
+        self.aguas.len() >= 2 && !poligono_convexo(&self.contorno)
+    }
+
+    /// Normal horizontal, para dentro do contorno, da aresta de beiral da água `indice`: a mesma reta
+    /// que [`Cobertura::regiao_da_agua`] e [`Cobertura::altura_da_agua_em`] usam. `None` nos mesmos
+    /// casos que `regiao_da_agua`.
+    pub fn normal_da_agua(&self, indice: usize) -> Option<(f64, f64)> {
+        let agua = self.aguas.get(indice)?;
+        let k = self.indice_da_aresta(agua.aresta_baixa)?;
+        let lado = self.lado_da_aresta(k)?;
+        Some((lado.nx, lado.ny))
     }
 }
 

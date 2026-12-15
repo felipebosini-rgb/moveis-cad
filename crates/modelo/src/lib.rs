@@ -128,7 +128,7 @@ pub use erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 pub use geometria::{
     COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, TOLERANCIA_POLIGONO,
     TOLERANCIA_ROTACAO, Transformacao, area_com_sinal, area_poligono, perimetro_poligono,
-    poligono_contido_em, poligono_simples, poligonos_se_sobrepoem,
+    poligono_contido_em, poligono_convexo, poligono_simples, poligonos_se_sobrepoem,
 };
 pub use historico::{Historico, LIMITE_BYTES_PADRAO, LIMITE_PADRAO};
 pub use id::Id;

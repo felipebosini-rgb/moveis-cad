@@ -574,7 +574,9 @@ impl Construtor<'_> {
             let colocacao_roof = self.colocacao(Some(colocacao_do_nivel), eixo_roof);
             let nome = format!("Cobertura {}", indice + 1);
             let id_base = *id.uuid().as_bytes();
-            let tipo_roof = if cob.aguas.len() <= 1 {
+            // S1: contorno não convexo com 2+ águas sai como uma laje plana no contorno (FLAT_ROOF).
+            let plana = cob.contorno_nao_convexo_com_varias_aguas();
+            let tipo_roof = if plana || cob.aguas.len() <= 1 {
                 ".FLAT_ROOF."
             } else if cob.aguas.len() == 2 {
                 ".GABLE_ROOF."
@@ -589,14 +591,20 @@ impl Construtor<'_> {
             ));
             self.nivel(chave).contidos.push(roof);
 
-            let num_aguas = cob.aguas.len().max(1);
+            let num_aguas = if plana { 1 } else { cob.aguas.len().max(1) };
             let mut filhos = Vec::with_capacity(num_aguas);
             for k in 0..num_aguas {
                 let mut bytes_agua = id_base;
                 bytes_agua[15] = bytes_agua[15].wrapping_add((k + 1) as u8);
                 // Cada água tem o próprio plano inclinado e a própria região (a mesma do 3D e do
-                // corte). Sem águas, ou sem região válida, a laje fica plana no contorno.
-                let (colocacao_agua, perfil) = match plano_da_agua(cob, k, (origem.0, origem.1)) {
+                // corte). Sem águas, sem região válida, ou no contorno não convexo (S1), a laje fica
+                // plana no contorno.
+                let plano = if plana {
+                    None
+                } else {
+                    plano_da_agua(cob, k, (origem.0, origem.1))
+                };
+                let (colocacao_agua, perfil) = match plano {
                     Some(plano) => {
                         let eixo = self.eixo3(plano.origem, plano.normal, plano.eixo_x);
                         let colocacao = self.colocacao(Some(colocacao_roof), eixo);
@@ -1057,19 +1065,11 @@ fn plano_da_agua(cob: &Cobertura, indice: usize, origem: (f64, f64)) -> Option<P
     let pb = *cob.contorno.get(ib)?;
     let regiao = cob.regiao_da_agua(indice)?;
     let (dx, dy) = (pb.x - pa.x, pb.y - pa.y);
-    let comp = dx.hypot(dy);
-    if comp <= 1e-6 {
+    if dx.hypot(dy) <= 1e-6 {
         return None;
     }
-    // Normal horizontal da aresta de beiral, apontando para dentro do contorno.
-    let n = cob.contorno.len() as f64;
-    let cx = cob.contorno.iter().map(|p| p.x).sum::<f64>() / n;
-    let cy = cob.contorno.iter().map(|p| p.y).sum::<f64>() / n;
-    let (mut nx, mut ny) = (-dy / comp, dx / comp);
-    if (cx - pa.x) * nx + (cy - pa.y) * ny < 0.0 {
-        nx = -nx;
-        ny = -ny;
-    }
+    // Normal horizontal da aresta de beiral, para dentro do contorno: a do modelo (a mesma da região).
+    let (nx, ny) = cob.normal_da_agua(indice)?;
     let incl: f64 = agua.caimento.unwrap_or(0.0) / 100.0;
     let s = (1.0 + incl * incl).sqrt();
     // Base do plano: X ao longo do beiral; Y sobe pela água, (n, incl) / s; Z = X x Y para cima.

@@ -230,7 +230,9 @@ pub fn gerar_fachada(
         let cmin_b = cmin - cob.beiral;
         let cmax_b = cmax + cob.beiral;
         // A cumeeira é a do modelo (a mesma do 3D e do corte).
-        let max_subida = cob.altura_cumeeira();
+        // S1: contorno não convexo com 2 ou mais águas sai como laje plana na base (sem cumeeira).
+        let plana = cob.contorno_nao_convexo_com_varias_aguas();
+        let max_subida = if plana { 0.0 } else { cob.altura_cumeeira() };
         let z_cumeeira = z_base + max_subida.max(120.0);
 
         atualizar_limites(cmin_b, z_base);
@@ -467,6 +469,8 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
         }
         let cx = pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64;
         let cy = pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64;
+        // S1: contorno não convexo com 2+ águas: só o contorno e o beiral, com aviso.
+        let plana = cob.contorno_nao_convexo_com_varias_aguas();
 
         // Contorno principal.
         let id_cont = c.id(id_cob.uuid(), "cobertura.contorno", 0);
@@ -485,8 +489,9 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
 
         // Espigões, cumeeira e rincões (telhados com 2+ águas): as arestas da região de cada água no
         // esqueleto reto do modelo (A4). Sem o X que ligava cada vértice ao centro (B5). Arestas
-        // repetidas (contorno e divisas entre duas águas) saem uma vez.
-        if cob.aguas.len() >= 2 {
+        // repetidas (contorno e divisas entre duas águas) saem uma vez. S1: contorno não convexo
+        // com 2+ águas não tem esqueleto; sai só o contorno, com o aviso abaixo.
+        if cob.aguas.len() >= 2 && !plana {
             let mut vistas: Vec<(P, P)> = Vec::new();
             for ai in 0..cob.aguas.len() {
                 let Some(regiao) = cob.regiao_da_agua(ai) else {
@@ -512,8 +517,13 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             }
         }
 
-        // Setas de caimento e rótulos de cada água.
-        for (ai, agua) in cob.aguas.iter().enumerate() {
+        // Setas de caimento e rótulos de cada água (não saem no contorno não convexo com 2+ águas).
+        let aguas_na_planta = if plana {
+            &cob.aguas[..0]
+        } else {
+            &cob.aguas[..]
+        };
+        for (ai, agua) in aguas_na_planta.iter().enumerate() {
             let (Some(&pa), Some(&pb)) = (
                 cob.contorno.get(agua.aresta_baixa.0),
                 cob.contorno.get(agua.aresta_baixa.1),
@@ -565,6 +575,16 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             );
             let id_t = c.id(id_cob.uuid(), "cobertura.caimento", ai as u32);
             c.texto_centrado(id_t, pos_txt, alt_txt, &rotulo, 0.0);
+        }
+        if plana {
+            let id_t = c.id(id_cob.uuid(), "cobertura.nao_convexa", 0);
+            c.texto_centrado(
+                id_t,
+                (cx, cy),
+                alt_txt,
+                "CONTORNO NÃO CONVEXO: CONFERIR",
+                0.0,
+            );
         }
     }
 

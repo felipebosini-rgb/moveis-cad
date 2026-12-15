@@ -1,8 +1,8 @@
 //! Malhas 3D dos objetos de obra: laje, cobertura (águas planas + platibanda) e escada/rampa.
 
 use modelo::{
-    ApoioDoPonto, CaminhoDaEscada, Cobertura, Escada, Ponto, PontoPlanta, Projeto, TipoDeEscada,
-    Transformacao, area_com_sinal,
+    Agua, ApoioDoPonto, CaminhoDaEscada, Cobertura, Escada, Ponto, PontoPlanta, Projeto,
+    TipoDeEscada, Transformacao, area_com_sinal,
 };
 
 use crate::cena::{Aparencia, CenaVista, MalhaMundo, PapelIa, ReferenciaObjeto, TipoIa};
@@ -247,7 +247,11 @@ fn malha_da_cobertura(
     // (`Cobertura::regiao_da_agua`, esqueleto reto): a superfície sobe `caimento x distância` até a
     // cumeeira ou o rincão, e a aresta de beiral desce para fora na mesma inclinação. Assim o 3D
     // usa a mesma cumeeira que o corte, a fachada e o IFC.
-    if cob.aguas.is_empty() {
+    // S1: contorno não convexo com 2 ou mais águas não tem esqueleto: sai uma placa plana no contorno,
+    // com a espessura do telhado, e nenhuma água é desenhada.
+    let plana = cob.contorno_nao_convexo_com_varias_aguas();
+    let aguas: &[Agua] = if plana { &cob.aguas[..0] } else { &cob.aguas };
+    if cob.aguas.is_empty() || plana {
         let m = extrudir_poligono(
             &cob.contorno,
             z_base,
@@ -259,11 +263,9 @@ fn malha_da_cobertura(
         }
     }
 
-    let centro_x = cob.contorno.iter().map(|p| p.x).sum::<f64>() / (n as f64);
-    let centro_y = cob.contorno.iter().map(|p| p.y).sum::<f64>() / (n as f64);
     let dz = v3(0.0, 0.0, ESPESSURA_TELHADO_MM);
 
-    for (indice, agua) in cob.aguas.iter().enumerate() {
+    for (indice, agua) in aguas.iter().enumerate() {
         let (ia, ib) = agua.aresta_baixa;
         if ia >= n || ib >= n {
             continue;
@@ -276,20 +278,15 @@ fn malha_da_cobertura(
         if area_com_sinal(&regiao) < 0.0 {
             regiao.reverse();
         }
-        // Normal da aresta de beiral apontando para dentro (direção do centroide).
+        // Normal da aresta de beiral apontando para dentro: a do modelo (a mesma reta da região).
         let pa = cob.contorno[ia];
         let pb = cob.contorno[ib];
-        let (dx, dy) = (pb.x - pa.x, pb.y - pa.y);
-        let comp = dx.hypot(dy);
-        if comp <= 1e-6 {
+        if (pb.x - pa.x).hypot(pb.y - pa.y) <= 1e-6 {
             continue;
         }
-        let mut nx = -dy / comp;
-        let mut ny = dx / comp;
-        if (centro_x - pa.x) * nx + (centro_y - pa.y) * ny < 0.0 {
-            nx = -nx;
-            ny = -ny;
-        }
+        let Some((nx, ny)) = cob.normal_da_agua(indice) else {
+            continue;
+        };
         let incl = agua.caimento.unwrap_or(0.0) / 100.0;
         let no_plano = |p: PontoPlanta| -> V3 {
             let d = (p.x - pa.x) * nx + (p.y - pa.y) * ny;
@@ -888,6 +885,68 @@ mod testes_cobertura {
                 "contorno {contorno:?}: a malha sai do contorno: x [{x_min}, {x_max}], y [{y_min}, {y_max}]"
             );
         }
+    }
+
+    /// S1: contorno em L com 2 ou mais águas não tem esqueleto. A malha é uma placa plana no contorno,
+    /// com a espessura do telhado: nenhum vértice fica entre a base e a espessura.
+    #[test]
+    fn s1_contorno_em_l_com_varias_aguas_sai_placa_plana_na_espessura() {
+        let l = [
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(10_000.0, 0.0),
+            PontoPlanta::novo(10_000.0, 4_000.0),
+            PontoPlanta::novo(4_000.0, 4_000.0),
+            PontoPlanta::novo(4_000.0, 10_000.0),
+            PontoPlanta::novo(0.0, 10_000.0),
+        ];
+        let aguas = (0..6)
+            .map(|i| Agua {
+                aresta_baixa: (i, (i + 1) % 6),
+                caimento: Some(30.0),
+            })
+            .collect();
+        let cob = cobertura(l.to_vec(), aguas);
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        assert!(!m.triangulos.is_empty());
+        let zs: Vec<f64> = (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .map(|v| v[2])
+            .collect();
+        assert!(
+            zs.iter()
+                .all(|z| z.abs() < 1e-6 || (z - ESPESSURA_TELHADO_MM).abs() < 1e-6),
+            "placa com inclinação inventada: alturas {zs:?}"
+        );
+    }
+
+    /// Convexo com 2 águas de caimentos diferentes: a normal da aresta de beiral é a do modelo, então
+    /// a água sobe para dentro (o topo da malha passa de zero) e não desce.
+    #[test]
+    fn normal_da_agua_vem_do_modelo_e_sobe_para_dentro() {
+        let cob = cobertura(
+            retangulo(10_000.0, 6_000.0),
+            vec![
+                Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: Some(30.0),
+                },
+                Agua {
+                    aresta_baixa: (2, 3),
+                    caimento: Some(30.0),
+                },
+            ],
+        );
+        let (nx, ny) = cob.normal_da_agua(0).expect("normal");
+        assert!(
+            nx.abs() < 1e-9 && (ny - 1.0).abs() < 1e-9,
+            "normal da aresta y=0: ({nx}, {ny})"
+        );
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let zmax = (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .map(|v| v[2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(zmax > 1_000.0, "a água não subiu: topo em {zmax}");
     }
 }
 

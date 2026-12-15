@@ -135,6 +135,35 @@ pub fn area_poligono(pontos: &[PontoPlanta]) -> f64 {
     area_com_sinal(pontos).abs()
 }
 
+/// Seno do ângulo de virada tolerado como colinear em [`poligono_convexo`].
+const SENO_COLINEAR: f64 = 1e-9;
+
+/// Polígono convexo: em cada vértice a virada tem o mesmo sentido da área com sinal (colineares
+/// valem). Com menos de 3 pontos, `false`. Só vale para contorno simples (ver
+/// [`poligono_simples`]).
+pub fn poligono_convexo(pontos: &[PontoPlanta]) -> bool {
+    let n = pontos.len();
+    if n < 3 {
+        return false;
+    }
+    let sentido = if area_com_sinal(pontos) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    (0..n).all(|i| {
+        let (a, b, c) = (pontos[(i + n - 1) % n], pontos[i], pontos[(i + 1) % n]);
+        let (e1x, e1y) = (b.x - a.x, b.y - a.y);
+        let (e2x, e2y) = (c.x - b.x, c.y - b.y);
+        let comprimentos = e1x.hypot(e1y) * e2x.hypot(e2y);
+        if comprimentos <= 0.0 {
+            return true;
+        }
+        let seno = (e1x * e2y - e1y * e2x) / comprimentos;
+        seno * sentido >= -SENO_COLINEAR
+    })
+}
+
 /// Perímetro do polígono fechado (inclui a aresta do último ponto ao primeiro), em mm.
 pub fn perimetro_poligono(pontos: &[PontoPlanta]) -> f64 {
     let n = pontos.len();

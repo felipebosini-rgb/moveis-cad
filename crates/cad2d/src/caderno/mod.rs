@@ -176,7 +176,19 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     // 1. Coberturas: águas sem caimento definido.
     let mut coberturas: Vec<_> = projeto.coberturas().iter().collect();
     coberturas.sort_by_key(|(id, _)| *id);
-    for (id, cob) in coberturas {
+    for (indice, (id, cob)) in coberturas.into_iter().enumerate() {
+        // S1: contorno não convexo com 2+ águas sai plano nas vistas, no 3D e no IFC: precisa conferir.
+        if cob.contorno_nao_convexo_com_varias_aguas() {
+            lista.push(Pendencia {
+                tipo: TipoDePendencia::ItemNaoConferido,
+                objeto: Some(IdQualquer::de(id)),
+                campo: "contorno".to_owned(),
+                descricao: format!(
+                    "Cobertura {}: contorno não convexo com várias águas, conferir",
+                    indice + 1
+                ),
+            });
+        }
         for (i, agua) in cob.aguas.iter().enumerate() {
             if agua.caimento.is_none() {
                 lista.push(Pendencia {

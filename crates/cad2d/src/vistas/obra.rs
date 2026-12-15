@@ -249,6 +249,12 @@ pub(crate) fn perfil_da_cobertura_no_corte(
     t0: f64,
     t1: f64,
 ) -> PerfilDoTelhado {
+    // S1: contorno não convexo com 2 ou mais águas não tem inclinação calculada: sai plano na base.
+    if cob.contorno_nao_convexo_com_varias_aguas() {
+        return PerfilDoTelhado {
+            pontos: vec![(t0, 0.0), (t1, 0.0)],
+        };
+    }
     let d = (b.0 - a.0, b.1 - a.1);
     let regioes: Vec<(usize, Vec<PontoPlanta>)> = (0..cob.aguas.len())
         .filter_map(|i| cob.regiao_da_agua(i).map(|r| (i, r)))
@@ -450,6 +456,7 @@ pub(crate) fn desenhar_obra_no_corte(
 
         // R3: o perfil é o do plano cortado, com a altura de cada água no ponto (não há mais
         // triângulo até a cumeeira). O beiral prolonga as pontas na altura delas.
+        let plana = cob.contorno_nao_convexo_com_varias_aguas();
         let tem_indefinido = cob.aguas.iter().any(|ag| ag.caimento.is_none());
         let xm = (x0 + x1) * 0.5;
         let perfil = perfil_da_cobertura_no_corte(cob, a, b, t0, t1);
@@ -496,7 +503,15 @@ pub(crate) fn desenhar_obra_no_corte(
             c.polilinha(i1, camadas::COBERTURA, &p_dir, true);
         }
 
-        if tem_indefinido {
+        // S1: o aviso do contorno não convexo tem prioridade sobre o do caimento a definir.
+        let aviso = if plana {
+            Some("CONTORNO NÃO CONVEXO: CONFERIR")
+        } else if tem_indefinido {
+            Some("CAIMENTO A DEFINIR")
+        } else {
+            None
+        };
+        if let Some(texto) = aviso {
             let id_t = c.id(id.uuid(), "cobertura.indefinido", 0);
             c.texto_centrado(
                 id_t,
@@ -505,7 +520,7 @@ pub(crate) fn desenhar_obra_no_corte(
                     z_base + z_topo_max + ESPESSURA_TELHADO_MM + 3.0 * escala,
                 ),
                 2.5 * escala,
-                "CAIMENTO A DEFINIR",
+                texto,
                 0.0,
             );
         }

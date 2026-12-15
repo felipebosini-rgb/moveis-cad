@@ -397,7 +397,9 @@ pub fn aplicar(app: &Janela, e: &mut Estado) {
         return;
     }
 
-    let conferencia = tela.conferencia.clone();
+    // A conferência é lida da tela, sem copiar o desenho de referência (N6): a tela e o projeto são
+    // campos diferentes de `e`, então o empréstimo não conflita com a aplicação.
+    let conferencia = &tela.conferencia;
     let nome = tela.nome_arquivo.clone();
     let fator = conferencia.fator_para_mm();
 

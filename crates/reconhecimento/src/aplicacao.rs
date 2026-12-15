@@ -260,7 +260,10 @@ impl EstadoConferenciaPlanta {
     /// projeto em que se aplica.
     pub fn escadas_recusadas_ao_aplicar(&self) -> Vec<usize> {
         let mut ensaio = Projeto::novo("ensaio");
-        match self.aplicar_no_projeto(&mut ensaio) {
+        // N6: o ensaio só olha as escadas, e a referência do DWG não entra nessa decisão. Por isso
+        // ela não é copiada (são megabytes na thread da tela a cada "Aplicar").
+        match self.aplicar_com_referencia_opcional(&mut ensaio, |original| original.clone(), false)
+        {
             Ok((resumo, _)) => resumo.escadas_recusadas,
             Err(_) => Vec::new(),
         }
@@ -514,9 +517,20 @@ impl EstadoConferenciaPlanta {
         projeto: &mut Projeto,
         referencia_em_mm: impl FnOnce(&Documento2D) -> Documento2D,
     ) -> Result<(ResumoAplicacao, modelo::Registro), Erro> {
+        self.aplicar_com_referencia_opcional(projeto, referencia_em_mm, self.manter_referencia_dwg)
+    }
+
+    /// A aplicação de [`Self::aplicar_no_projeto_com_referencia`] com a referência pedida ou não
+    /// (`manter_referencia`). Sem ela, `referencia_em_mm` nunca é chamado.
+    fn aplicar_com_referencia_opcional(
+        &self,
+        projeto: &mut Projeto,
+        referencia_em_mm: impl FnOnce(&Documento2D) -> Documento2D,
+        manter_referencia: bool,
+    ) -> Result<(ResumoAplicacao, modelo::Registro), Erro> {
         let duvidas_deixadas_de_fora = self.total_duvidas_pendentes();
         let mut campos_a_definir = Vec::new();
-        let doc_referencia = if self.manter_referencia_dwg {
+        let doc_referencia = if manter_referencia {
             Some(montar_documento_referencia(&referencia_em_mm(
                 &self.documento,
             )))

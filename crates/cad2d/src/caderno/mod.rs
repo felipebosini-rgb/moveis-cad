@@ -28,7 +28,7 @@ use crate::prancha::{
     gerar_documentos_da_vista, montar_prancha,
 };
 use crate::saida::pdf::{ErroDoPdf, OpcoesDoPdf, PaginaDoPdf, SaidaDoPdf, gerar_pdf};
-use crate::vistas::{LimitesDaVista, camadas};
+use crate::vistas::{LimitesDaVista, camadas, nivel_de_planta_da_parede};
 
 /// Etiqueta que identifica itens criados pelo gerador automático do caderno.
 pub const ETIQUETA_GERADO: &str = "gerado pelo caderno";
@@ -791,8 +791,8 @@ pub fn cotar_planta_arquitetura(
     let mut ys_horiz: Vec<f64> = Vec::new();
 
     for (_, p) in projeto.paredes().iter() {
-        // I3: o nível efetivo da parede (o próprio, ou o do ambiente).
-        let niv = projeto.vista().nivel_da_parede(p);
+        // I3: o nível efetivo da parede (o próprio, ou o do ambiente; S3: sem nível, o mais baixo).
+        let niv = nivel_de_planta_da_parede(projeto, p);
         if niv != nivel {
             continue;
         }
@@ -1433,7 +1433,6 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
     let xm = (xmin + xmax) * 0.5;
     let ym = (ymin + ymax) * 0.5;
-    let vista_do_projeto = projeto.vista();
     let com_paredes: Vec<Option<Id<Nivel>>> = niveis
         .iter()
         .map(|(id, _)| *id)
@@ -1441,7 +1440,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             projeto
                 .paredes()
                 .iter()
-                .any(|(_, p)| vista_do_projeto.nivel_da_parede(p) == Some(*id))
+                .any(|(_, p)| nivel_de_planta_da_parede(projeto, p) == Some(*id))
         })
         .map(Some)
         .collect();

@@ -28,7 +28,8 @@ use super::parede::{
     ParedeGeo, intervalos_dos_vaos, paredes_do_nivel, pecas_da_parede, vaos_por_parede,
 };
 use super::planta::{
-    movel_na_planta, nivel_mais_baixo, padrao_da_parede, resolver_escopo, vista_vazia,
+    movel_na_planta, nivel_de_planta_da_parede, nivel_mais_baixo, padrao_da_parede,
+    resolver_escopo, vista_vazia,
 };
 use super::{CodigoDeAviso, Escopo, ParametrosVista, Vista};
 
@@ -114,7 +115,7 @@ pub fn gerar_elevacao(
         );
         return vista_vazia(c);
     };
-    let nivel = projeto.vista().nivel_da_parede(p);
+    let nivel = nivel_de_planta_da_parede(projeto, p);
     // As junções não mudam a elevação (o desenho é o da face inteira); só a geometria do eixo.
     let paredes = paredes_do_nivel(
         projeto,

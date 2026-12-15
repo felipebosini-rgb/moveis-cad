@@ -11,6 +11,7 @@ use modelo::{
 use super::construtor::{Construtor, Padrao, camadas};
 use super::geo::{P, TOL, dist};
 use super::ids::TipoDeVista;
+use super::planta::nivel_de_planta_da_parede;
 use super::{ParametrosVista, Vista};
 
 /// Nome da camada de referência para o terreno / lote na Planta de Situação.
@@ -108,8 +109,8 @@ pub fn gerar_fachada(
     paredes.sort_by_key(|(id, _)| *id);
 
     for (id_parede, parede) in &paredes {
-        // I3: o nível efetivo da parede (o próprio, ou o do ambiente).
-        let nivel = projeto.vista().nivel_da_parede(parede);
+        // I3: o nível efetivo da parede (o próprio, ou o do ambiente; S3: sem nível, o mais baixo).
+        let nivel = nivel_de_planta_da_parede(projeto, parede);
         let z0 = elevacao_do_nivel(projeto, nivel);
         let z1 = z0 + parede.altura;
         let h0 = proj_h(parede.inicio, u);

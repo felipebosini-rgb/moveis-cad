@@ -791,3 +791,108 @@ fn t4_cota_da_reentrancia_sai_por_fora_qualquer_que_seja_o_sentido_das_paredes()
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// T5: caderno.json com faixa ou lista inválida não descarta o arquivo inteiro
+// ---------------------------------------------------------------------------------------
+
+/// Grava `conteudo` num caderno.json de uma pasta temporária própria e o carrega.
+fn carregar_de_texto(nome: &str, conteudo: &str) -> cad2d::caderno::OpcoesDoCaderno {
+    let dir = std::env::temp_dir().join(format!("caderno_t5_{nome}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("pasta");
+    let caminho = dir.join("caderno.json");
+    std::fs::write(&caminho, conteudo).expect("escrever");
+    let lido = cad2d::caderno::carregar_opcoes(&caminho).expect("o arquivo lê, com avisos");
+    let _ = std::fs::remove_dir_all(&dir);
+    lido
+}
+
+/// T5: uma faixa com teto acima do piso volta ao padrão dela, com aviso; as outras faixas, a escala
+/// da planta e os demais campos ficam.
+#[test]
+fn t5_faixa_invertida_volta_ao_padrao_com_aviso_e_o_resto_fica() {
+    let lido = carregar_de_texto(
+        "invertida",
+        r#"{"automatico": true, "escala_planta": 75, "modo_rascunho": true,
+            "faixas_de_escala": {"planta": {"teto": 200, "piso": 100}, "situacao": {"teto": 100, "piso": 400}}}"#,
+    );
+    let padrao = cad2d::caderno::FaixasDeEscala::default();
+    assert_eq!(
+        lido.faixas_de_escala.planta, padrao.planta,
+        "a faixa invertida volta ao padrão"
+    );
+    assert_eq!(
+        lido.faixas_de_escala.situacao.piso, 400,
+        "a faixa válida fica"
+    );
+    assert_eq!(lido.escala_planta, 75, "os demais campos ficam");
+    assert!(lido.modo_rascunho && lido.automatico);
+    assert!(
+        lido.avisos_de_carga.iter().any(|a| a.contains("planta")),
+        "o aviso diz qual faixa: {:?}",
+        lido.avisos_de_carga
+    );
+}
+
+/// T5: uma faixa incompleta (sem o teto) usa o teto padrão, com aviso, e o piso lido fica.
+#[test]
+fn t5_faixa_incompleta_usa_o_padrao_do_campo_que_falta() {
+    let lido = carregar_de_texto(
+        "incompleta",
+        r#"{"automatico": true, "faixas_de_escala": {"corte": {"piso": 200}}}"#,
+    );
+    assert_eq!(lido.faixas_de_escala.corte.piso, 200, "o piso lido fica");
+    assert_eq!(
+        lido.faixas_de_escala.corte.teto, 50,
+        "o teto que falta vem do padrão"
+    );
+    assert!(
+        lido.avisos_de_carga
+            .iter()
+            .any(|a| a.contains("teto") && a.contains("corte")),
+        "{:?}",
+        lido.avisos_de_carga
+    );
+}
+
+/// T5: uma lista do escritório sem escala dentro de uma faixa volta à lista padrão, com aviso.
+#[test]
+fn t5_lista_sem_escala_dentro_da_faixa_volta_a_padrao() {
+    let lido = carregar_de_texto(
+        "lista",
+        r#"{"automatico": true, "escala_planta": 75, "escalas_do_escritorio": [20, 25]}"#,
+    );
+    assert_eq!(
+        lido.escalas_do_escritorio,
+        cad2d::caderno::ESCALAS_DO_ESCRITORIO_PADRAO.to_vec(),
+        "a lista sem escala na faixa da situação volta ao padrão"
+    );
+    assert_eq!(lido.escala_planta, 75, "o resto fica");
+    assert!(
+        lido.avisos_de_carga
+            .iter()
+            .any(|a| a.contains("lista de escalas")),
+        "{:?}",
+        lido.avisos_de_carga
+    );
+}
+
+/// T5: um campo com tipo errado volta ao padrão com aviso; o arquivo inteiro continua valendo.
+#[test]
+fn t5_campo_de_tipo_errado_volta_ao_padrao_e_os_demais_ficam() {
+    let lido = carregar_de_texto(
+        "tipo",
+        r#"{"automatico": true, "escala_planta": "cinquenta", "modo_rascunho": true, "escala_corte": 75}"#,
+    );
+    assert_eq!(
+        lido.escala_planta,
+        cad2d::caderno::OpcoesDoCaderno::default().escala_planta
+    );
+    assert!(lido.modo_rascunho, "o campo válido fica");
+    assert_eq!(lido.escala_corte, 75, "o campo válido fica");
+    assert!(
+        lido.avisos_de_carga
+            .iter()
+            .any(|a| a.contains("escala_planta"))
+    );
+}

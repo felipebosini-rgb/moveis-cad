@@ -271,28 +271,169 @@ pub fn caminho_padrao(dir_config: &Path) -> PathBuf {
     dir_config.join("AxiordosArq").join("caderno.json")
 }
 
+/// Lê campo a campo as opções que estão no arquivo. Um campo que não lê vira aviso e fica no padrão;
+/// os que não existem no arquivo também ficam no padrão.
+macro_rules! ler_campos_do_caderno {
+    ($objeto:expr, $opcoes:expr, $avisos:expr, $($campo:ident),+ $(,)?) => {
+        $(
+            if let Some(valor) = $objeto.get(stringify!($campo)) {
+                match serde_json::from_value(valor.clone()) {
+                    Ok(lido) => $opcoes.$campo = lido,
+                    Err(e) => $avisos.push(format!(
+                        "O campo \"{}\" do caderno.json é inválido ({e}): voltou ao padrão.",
+                        stringify!($campo)
+                    )),
+                }
+            }
+        )+
+    };
+}
+
 /// Carrega as opções do caderno a partir de um arquivo JSON. Se o arquivo não existir, devolve
 /// [`OpcoesDoCaderno::default()`].
+///
+/// Lê campo a campo (T5 da 3ª revisão do PR 142): um campo inválido, uma faixa de escala incompleta
+/// ou inválida e uma lista de escalas sem escala dentro de uma faixa voltam ao padrão, com aviso em
+/// `avisos_de_carga`, e os demais campos ficam. Só dá erro o JSON mal formado ou um arquivo que não
+/// é um objeto.
 pub fn carregar_opcoes(caminho: &Path) -> Result<OpcoesDoCaderno, String> {
     if !caminho.exists() {
         return Ok(OpcoesDoCaderno::default());
     }
     let texto = std::fs::read_to_string(caminho)
         .map_err(|e| format!("Não foi possível ler opções do caderno: {e}"))?;
-    let mut opcoes: OpcoesDoCaderno = serde_json::from_str(&texto)
+    let valor: serde_json::Value = serde_json::from_str(&texto)
         .map_err(|e| format!("JSON inválido em opções do caderno: {e}"))?;
+    let Some(objeto) = valor.as_object() else {
+        return Err("JSON inválido em opções do caderno: o arquivo não é um objeto.".to_owned());
+    };
+    let mut opcoes = OpcoesDoCaderno::default();
+    let mut avisos = Vec::new();
     // R14: arquivo de versão anterior, sem o campo: continua no manual, e o aviso diz que o automático existe.
-    let tem_campo = serde_json::from_str::<serde_json::Value>(&texto)
-        .ok()
-        .and_then(|v| v.get("automatico").cloned())
-        .is_some();
-    if !tem_campo {
-        opcoes.avisos_de_carga.push(
+    if !objeto.contains_key("automatico") {
+        opcoes.automatico = automatico_ausente();
+        avisos.push(
             "O caderno.json não tem o campo \"automatico\" (arquivo de versão anterior): o caderno saiu no modo manual, com as escalas e a folha fixas. O modo automático existe: inclua \"automatico\": true para usar a escala e a folha automáticas."
                 .to_owned(),
         );
     }
+    ler_campos_do_caderno!(
+        objeto,
+        opcoes,
+        avisos,
+        automatico,
+        escalas_do_escritorio,
+        folhas_do_escritorio,
+        regra_de_escala,
+        formato,
+        escala_planta,
+        escala_corte,
+        escala_fachada,
+        escala_cobertura,
+        escala_situacao,
+        incluir_fachadas,
+        incluir_cobertura,
+        incluir_situacao,
+        incluir_quadros,
+        modo_rascunho,
+    );
+    if let Some(faixas) = objeto.get("faixas_de_escala") {
+        opcoes.faixas_de_escala = ler_faixas_de_escala(faixas, &mut avisos);
+    }
+    // A lista do escritório é a mesma para todas as vistas: precisa ter escala dentro de cada faixa
+    // do automático (a da planta, a do corte, a da fachada, a da cobertura e a da situação).
+    let lista_lida: Option<Vec<u32>> = objeto
+        .get("escalas_do_escritorio")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    if let Some(lista) = lista_lida {
+        let escalas: Vec<u32> = lista
+            .into_iter()
+            .filter(|d| EscalaDaVista::nova(*d).is_some())
+            .collect();
+        let f = opcoes.faixas_de_escala;
+        let faixas = [
+            ("planta", f.planta),
+            ("corte", f.corte),
+            ("fachada", f.fachada),
+            ("cobertura", f.cobertura),
+            ("situação", f.situacao),
+        ];
+        let sem_escala = faixas
+            .iter()
+            .find(|(_, g)| !escalas.iter().any(|&d| g.teto <= d && d <= g.piso));
+        if let Some((nome, g)) = sem_escala.filter(|_| !escalas.is_empty()) {
+            avisos.push(format!(
+                "A lista de escalas do escritório ({escalas:?}) não tem escala dentro da faixa de {nome} (de 1:{} a 1:{}) do caderno.json: voltou à lista padrão.",
+                g.teto, g.piso
+            ));
+            opcoes.escalas_do_escritorio = ESCALAS_DO_ESCRITORIO_PADRAO.to_vec();
+        }
+    }
+    opcoes.avisos_de_carga = avisos;
     Ok(opcoes)
+}
+
+/// Lê as faixas de escala por tipo de vista. Uma faixa que não lê, ou com teto acima do piso, volta
+/// ao padrão dela, com aviso. As faixas que leem bem ficam.
+fn ler_faixas_de_escala(valor: &serde_json::Value, avisos: &mut Vec<String>) -> FaixasDeEscala {
+    let padrao = FaixasDeEscala::default();
+    let Some(objeto) = valor.as_object() else {
+        avisos.push(
+            "O campo \"faixas_de_escala\" do caderno.json não é um objeto: voltou aos padrões."
+                .to_owned(),
+        );
+        return padrao;
+    };
+    FaixasDeEscala {
+        planta: ler_faixa(objeto, "planta", padrao.planta, avisos),
+        corte: ler_faixa(objeto, "corte", padrao.corte, avisos),
+        fachada: ler_faixa(objeto, "fachada", padrao.fachada, avisos),
+        cobertura: ler_faixa(objeto, "cobertura", padrao.cobertura, avisos),
+        situacao: ler_faixa(objeto, "situacao", padrao.situacao, avisos),
+    }
+}
+
+/// Lê uma faixa (`teto` e `piso`). Um campo que falta ou não é um denominador válido vem do padrão,
+/// com aviso; uma faixa com teto acima do piso volta inteira ao padrão, com aviso.
+fn ler_faixa(
+    objeto: &serde_json::Map<String, serde_json::Value>,
+    nome: &str,
+    padrao: FaixaDeEscala,
+    avisos: &mut Vec<String>,
+) -> FaixaDeEscala {
+    let Some(faixa) = objeto.get(nome) else {
+        return padrao;
+    };
+    let Some(campos) = faixa.as_object() else {
+        avisos.push(format!(
+            "A faixa de escala da {nome} no caderno.json não é um objeto: voltou ao padrão (de 1:{} a 1:{}).",
+            padrao.teto, padrao.piso
+        ));
+        return padrao;
+    };
+    let mut ler = |campo: &str, de_padrao: u32| -> u32 {
+        let lido = campos
+            .get(campo)
+            .and_then(|v| v.as_u64())
+            .and_then(|d| u32::try_from(d).ok())
+            .filter(|d| *d >= 1);
+        lido.unwrap_or_else(|| {
+            avisos.push(format!(
+                "O {campo} da faixa de escala da {nome} no caderno.json falta ou é inválido: usa 1:{de_padrao}."
+            ));
+            de_padrao
+        })
+    };
+    let teto = ler("teto", padrao.teto);
+    let piso = ler("piso", padrao.piso);
+    if teto > piso {
+        avisos.push(format!(
+            "A faixa de escala da {nome} no caderno.json tem o teto (1:{teto}) maior que o piso (1:{piso}): voltou ao padrão (de 1:{} a 1:{}).",
+            padrao.teto, padrao.piso
+        ));
+        return padrao;
+    }
+    FaixaDeEscala { teto, piso }
 }
 
 /// Salva as opções do caderno em formato JSON legível, criando os diretórios pais se necessário.

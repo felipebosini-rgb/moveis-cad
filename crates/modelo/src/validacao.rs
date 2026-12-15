@@ -548,7 +548,6 @@ fn aparencia_do_material(o: IdQualquer, a: &AparenciaMaterial) -> R {
     Ok(())
 }
 
-/// Contorno de polígono fechado simples (ver [`poligono_simples`]).
 /// Duas aberturas de uma laje não podem se sobrepor nem se tocar. Só entram no teste os pares
 /// cujas caixas envolventes se tocam (com a margem de [`TOLERANCIA_POLIGONO`], que é a que
 /// `poligonos_se_sobrepoem` usa), por varredura em x: um arquivo com muitos vãos separados não custa
@@ -594,6 +593,7 @@ fn aberturas_nao_se_sobrepoem(objeto: IdQualquer, aberturas: &[Vec<PontoPlanta>]
     Ok(())
 }
 
+/// Contorno de polígono fechado simples (ver [`poligono_simples`]).
 fn contorno(objeto: IdQualquer, campo: &str, pontos: &[PontoPlanta]) -> R {
     let campo_proprio = campo.to_owned();
     poligono_simples(pontos).map_err(|defeito| match defeito {

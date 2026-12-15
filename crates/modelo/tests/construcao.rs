@@ -1675,3 +1675,62 @@ fn tirar_vao_de_laje_antiga_acima_do_teto_e_permitido() {
         "{erro}"
     );
 }
+
+/// Uma faixa inclinada de `n` pontos por lado, de `a` até `b` (a outra borda 40 mm acima, em y).
+fn faixa_inclinada(n: usize, a: (f64, f64), b: (f64, f64)) -> Vec<PontoPlanta> {
+    let ponto =
+        |t: f64, dy: f64| PontoPlanta::novo(a.0 + (b.0 - a.0) * t, a.1 + dy + (b.1 - a.1) * t);
+    let ida = (0..n).map(|i| ponto(i as f64 / n as f64, 0.0));
+    let volta = (0..n).map(|i| ponto(1.0 - i as f64 / n as f64, 40.0));
+    ida.chain(volta).collect()
+}
+
+/// Uma laje antiga (gravada sem a validação de vãos) com os vãos dados, aberta pelo leitor de arquivo.
+fn abrir_laje_com_vaos(vaos: &[Vec<PontoPlanta>]) -> Result<Projeto, serde_json::Error> {
+    let mut p = exemplo();
+    let (laje, _) = p
+        .transacao(
+            "laje vazia",
+            |tx| Ok(tx.inserir(laje_com_vaos_quadrados(0))),
+        )
+        .expect("laje sem vãos");
+    let mut json = serde_json::to_value(&p).expect("json");
+    json["lajes"][laje.uuid().to_string()]["aberturas"] = serde_json::to_value(vaos).expect("vãos");
+    serde_json::from_value(json)
+}
+
+/// S9 (revisão 2 do PR 135): 40 vãos inclinados de 1000 pontos, sem contato, abrem em tempo razoável. As
+/// caixas deles se cruzam, então o pré-filtro por caixa não cortava nada; a comparação era P² por par.
+#[test]
+fn vaos_inclinados_sem_contato_abrem_em_tempo_razoavel() {
+    let vaos: Vec<Vec<PontoPlanta>> = (0..40)
+        .map(|k| {
+            let y0 = 500.0 + 100.0 * k as f64;
+            faixa_inclinada(500, (500.0, y0), (19_500.0, y0 + 5_000.0))
+        })
+        .collect();
+    let inicio = std::time::Instant::now();
+    let r = abrir_laje_com_vaos(&vaos);
+    let tempo = inicio.elapsed();
+    assert!(
+        r.is_ok(),
+        "vãos sem contato recusados ao abrir: {}",
+        r.err().unwrap()
+    );
+    assert!(
+        tempo < std::time::Duration::from_secs(5),
+        "abrir 40 vãos de 1000 pontos levou {tempo:?}"
+    );
+}
+
+/// Guarda do S9: dois vãos inclinados que se cruzam no meio (longe dos cantos das caixas) continuam
+/// recusados ao abrir.
+#[test]
+fn vaos_inclinados_que_se_cruzam_continuam_recusados_ao_abrir() {
+    let a = faixa_inclinada(500, (500.0, 500.0), (19_500.0, 5_500.0));
+    let b = faixa_inclinada(500, (500.0, 5_500.0), (19_500.0, 500.0));
+    assert!(
+        abrir_laje_com_vaos(&[a, b]).is_err(),
+        "vãos que se cruzam abriram"
+    );
+}

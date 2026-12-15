@@ -1,0 +1,21 @@
+# Cópia podada do núcleo de modelagem do SketchCraft (MIT), commit fixo 93a7114.
+# Origem, poda e patches em VENDORED.md. Não editar além do registrado lá.
+[package]
+name = "sketchcraft-core"
+version = "0.3.19"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Núcleo de modelagem do SketchCraft (cópia podada), usado pelo Axiordos Arq."
+
+[lib]
+name = "sketchcraft"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1"
+earcutr = "0.5"
+geo = "0.33"
+glam = { version = "0.30", features = ["serde"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }

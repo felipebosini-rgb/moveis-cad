@@ -1,0 +1,18 @@
+# Testes de aprovação do núcleo de modelagem livre (etapa 0): solidez em peças típicas de móvel,
+# robustez (sem queda), fuzz determinístico e desempenho. Usa a cópia podada em third_party/sketchcraft-core.
+[package]
+name = "modelo_livre"
+description = "Testes de aprovação do núcleo de modelagem livre (SketchCraft podado)."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+
+[dev-dependencies]
+sketchcraft-core = { path = "../../third_party/sketchcraft-core" }
+glam = "0.30"

@@ -1,0 +1,30 @@
+//! Núcleo de modelagem do SketchCraft (cópia podada), para o Axiordos Arq.
+//! Origem: github.com/jasonsutter87/sketchcraft, commit 93a7114, MIT. Ver VENDORED.md.
+//!
+//! Só o núcleo geométrico: modelo, geometria, formas, CSG, arredondamento, espessura,
+//! loft, interseção, topologia e criação de faces. Animação, nuvem de pontos, HDRI,
+//! pranchas e fotos foram removidas; rede (plugnet, cloud) não foi trazida.
+
+pub mod builders;
+pub mod clock;
+pub mod components;
+pub mod csg;
+pub mod deadline;
+pub mod dynamic;
+pub mod edges;
+pub mod fix;
+pub mod geom;
+pub mod intersect;
+pub mod loft;
+pub mod nesting;
+pub mod makefaces;
+pub mod mesh;
+pub mod model;
+pub mod par;
+pub mod roundcorner;
+pub mod shapes;
+pub mod subd;
+pub mod text;
+pub mod thicken;
+pub mod topology;
+pub mod transform;

@@ -105,6 +105,7 @@ impl Sessao {
                     for (unidade, cena) in cenas {
                         self.importadas.insert(ChaveCena::nova(id, unidade), cena);
                     }
+                    self.mudou_o_que_a_planta_le();
                     self.arquivos.entry(hash).or_insert(arquivos);
                 }
                 Err(motivo) => erro_de_cena = Some(motivo),

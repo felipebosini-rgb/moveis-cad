@@ -767,6 +767,14 @@ pub struct Sessao {
     correr_em_cache: Option<(ChaveDoGaveteiro, crate::correr::PainelDasPortasDeCorrer)>,
     /// Contador auxiliar para invalidar o cache de peso quando mudam cenas importadas, laudos ou arquivos.
     geracao_peso_aux: u64,
+    /// Geração das caixas P99 da planta: sobe quando muda o que elas leem (cena importada carregada,
+    /// laudo gravado ou pendente). A planta refaz a vista gerada quando ela muda.
+    geracao_caixas: u64,
+    /// Caixas P99 por geração `(versao_do_projeto, geracao_caixas)`: sem isso, cada quadro da planta
+    /// desserializava os laudos de novo.
+    caixas_p99_em_cache: Option<((u64, u64), BTreeMap<Id<modelo::ObjetoMalha>, [f64; 6]>)>,
+    /// Quantas vezes as caixas P99 foram calculadas (para testar que não se recalculam a cada quadro).
+    caixas_p99_calculos: u64,
     /// Cache de [`crate::peso::PesoDoProjeto`] por geração `(versao_do_projeto, geracao_peso_aux)`.
     #[allow(clippy::type_complexity)]
     peso_em_cache: std::sync::Mutex<Option<((u64, u64), Arc<crate::peso::PesoDoProjeto>)>>,
@@ -888,6 +896,9 @@ impl Sessao {
             material_copiado: None,
             passo_em_montagem: None,
             geracao_peso_aux: 0,
+            geracao_caixas: 0,
+            caixas_p99_em_cache: None,
+            caixas_p99_calculos: 0,
             peso_em_cache: std::sync::Mutex::new(None),
             arrasto_decoracao: None,
         };
@@ -1103,6 +1114,7 @@ impl Sessao {
                     for (unidade, cena) in cenas {
                         s.importadas.insert(ChaveCena::nova(id, unidade), cena);
                     }
+                    s.mudou_o_que_a_planta_le();
                     s.arquivos.insert(recurso.hash.clone(), arquivos);
                 }
                 Err(motivo) => avisos.push(AvisoAoAbrir::DecoracaoIlegivel {
@@ -1526,6 +1538,7 @@ impl Sessao {
         self.cena = None;
         self.cena_completa = None;
         self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+        self.mudou_o_que_a_planta_le();
         // Os ids da cena mudam: a próxima leitura da GPU vira a base da conta (M4).
         self.fusivel_render.ultima_leitura = None;
     }
@@ -2900,13 +2913,42 @@ impl Sessao {
     /// operação) entram na fila de [`Sessao::tomar_registros`], o projeto passa a contar como
     /// alterado, a cena 3D é refeita e a seleção 3D perde o que sumiu. O esquema de mouse da
     /// configuração vale na planta.
+    /// As caixas P99 da planta, da cache se a versão do projeto e a geração das caixas não mudaram.
+    fn caixas_p99_em_cache(&mut self) -> BTreeMap<Id<modelo::ObjetoMalha>, [f64; 6]> {
+        let chave = (self.versao_do_projeto, self.geracao_caixas);
+        if self
+            .caixas_p99_em_cache
+            .as_ref()
+            .is_none_or(|(c, _)| *c != chave)
+        {
+            let caixas = self.caixas_p99_da_planta();
+            self.caixas_p99_em_cache = Some((chave, caixas));
+            self.caixas_p99_calculos += 1;
+        }
+        self.caixas_p99_em_cache
+            .as_ref()
+            .map(|(_, caixas)| caixas.clone())
+            .unwrap_or_default()
+    }
+
+    /// Quantas vezes as caixas P99 da planta foram calculadas desde que a sessão nasceu.
+    pub fn caixas_p99_calculos(&self) -> u64 {
+        self.caixas_p99_calculos
+    }
+
+    /// Marca que mudou o que as caixas P99 leem (cena importada, laudo gravado ou pendente).
+    fn mudou_o_que_a_planta_le(&mut self) {
+        self.geracao_caixas = self.geracao_caixas.wrapping_add(1);
+    }
+
     pub fn planta_com<R>(
         &mut self,
         f: impl FnOnce(&mut crate::planta::Planta, &mut crate::planta::Mundo<'_>) -> R,
     ) -> R {
         self.cancelar_arrasto_decoracao();
         let em_dia = self.planta_em_dia();
-        let caixas_p99 = self.caixas_p99_da_planta();
+        let caixas_p99 = self.caixas_p99_em_cache();
+        let geracao_caixas = self.geracao_caixas;
         let mut planta = std::mem::take(&mut self.planta);
         if let Some(e) = self.configuracao.esquema_mouse {
             planta.definir_esquema_do_mouse(e);
@@ -2914,7 +2956,8 @@ impl Sessao {
         let mut mundo = crate::planta::Mundo::novo(&mut self.projeto, &mut self.historico)
             .com_versao(self.versao_do_projeto)
             .somente_leitura(self.somente_leitura)
-            .com_caixas_p99(caixas_p99);
+            .com_caixas_p99(caixas_p99)
+            .com_geracao_das_caixas(geracao_caixas);
         let r = f(&mut planta, &mut mundo);
         let aplicados = std::mem::take(&mut mundo.aplicados);
         self.planta = planta;
@@ -3075,6 +3118,7 @@ impl Sessao {
                 }
             }
             self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+            self.mudou_o_que_a_planta_le();
             self.invalidar_cena();
             let projeto = &self.projeto;
             let luminarias = &self.luminarias;
@@ -3192,12 +3236,14 @@ impl Sessao {
         }
         if removidos > 0 {
             self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+            self.mudou_o_que_a_planta_le();
         }
         removidos
     }
 
     pub(crate) fn limpar_laudos_pendentes(&mut self) {
         self.laudos_pendentes.clear();
+        self.mudou_o_que_a_planta_le();
     }
 }
 

@@ -158,6 +158,8 @@ pub struct Planta {
     cache_livre: Option<(ChaveLivre, DesenhoEmCache)>,
     /// Quantas vezes o cache do desenho livre foi refeito (medida e teste).
     reconstrucoes_do_cache: u64,
+    /// Quantas vezes a vista gerada foi refeita (ver [`Planta::reconstrucoes_da_vista_gerada`]).
+    reconstrucoes_da_vista_gerada: u64,
     cache_gerada: Option<(ChaveGerada, VistaGeradaPronta)>,
     erro_da_vista: Option<String>,
     /// Onde os comandos caem (o desenho livre, o papel de uma prancha ou uma vista).
@@ -205,6 +207,7 @@ impl Planta {
             mudancas: 0,
             cache_livre: None,
             reconstrucoes_do_cache: 0,
+            reconstrucoes_da_vista_gerada: 0,
             cache_gerada: None,
             erro_da_vista: None,
             alvo: AlvoDaEdicao::Livre,

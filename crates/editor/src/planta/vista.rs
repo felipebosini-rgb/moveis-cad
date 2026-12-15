@@ -169,7 +169,9 @@ pub(super) struct DesenhoEmCache {
 }
 
 pub(super) type ChaveLivre = (Option<Id<Desenho2D>>, u64, u64);
-pub(super) type ChaveGerada = (QueMostrar, u64, u64);
+/// A vista gerada depende do que mostra, da versão do projeto, das mudanças da planta e da geração
+/// das caixas P99 (ver [`Mundo::geracao_caixas`]).
+pub(super) type ChaveGerada = (QueMostrar, u64, u64, u64);
 
 /// Gera a vista do que o seletor pede. `Err` é o motivo (em português) de não haver vista.
 pub(super) fn gerar(
@@ -326,18 +328,29 @@ impl Planta {
         }
         if let AlvoDaEdicao::Vista { vista, .. } = self.alvo {
             // Editando uma vista: o gerado dela é o fundo (e captura pontos).
-            let chave: ChaveGerada = (self.que_mostrar, mundo.versao, self.mudancas);
+            let chave: ChaveGerada = (
+                self.que_mostrar,
+                mundo.versao,
+                self.mudancas,
+                mundo.geracao_caixas,
+            );
             if self.cache_gerada.as_ref().is_none_or(|(c, _)| *c != chave) {
                 let v = gerada_da_vista(mundo.projeto, vista);
                 self.erro_da_vista = v.as_ref().err().cloned();
                 self.cache_gerada = v.ok().map(|v| (chave, v));
             }
         } else if self.que_mostrar.e_gerada() && self.alvo.e_livre() {
-            let chave: ChaveGerada = (self.que_mostrar, mundo.versao, self.mudancas);
+            let chave: ChaveGerada = (
+                self.que_mostrar,
+                mundo.versao,
+                self.mudancas,
+                mundo.geracao_caixas,
+            );
             if self.cache_gerada.as_ref().is_none_or(|(c, _)| *c != chave) {
                 let v = gerar(mundo.projeto, self.que_mostrar, &mundo.caixas_p99);
                 self.erro_da_vista = v.as_ref().err().cloned();
                 self.cache_gerada = v.ok().map(|v| (chave, v));
+                self.reconstrucoes_da_vista_gerada += 1;
             }
         } else {
             self.cache_gerada = None;
@@ -370,6 +383,12 @@ impl Planta {
              valem na Planta ou no desenho livre. Escolha uma delas no seletor.",
             self.que_mostrar.rotulo()
         ))
+    }
+
+    /// Quantas vezes a vista gerada foi refeita desde que a planta nasceu (para testar que uma mudança
+    /// das caixas P99 a refaz e que um quadro sem mudança não a refaz).
+    pub fn reconstrucoes_da_vista_gerada(&self) -> u64 {
+        self.reconstrucoes_da_vista_gerada
     }
 
     /// Quantas vezes o cache do desenho livre (a parte cara do quadro) foi refeito desde que a

@@ -307,6 +307,7 @@ impl Sessao {
 
     /// Remove uma pendência de laudo (por exemplo, depois que a pessoa aceitou ou dispensou).
     pub fn descartar_laudo_pendente(&mut self, objeto: Id<ObjetoMalha>) -> Option<LaudoPendente> {
+        self.mudou_o_que_a_planta_le();
         self.laudos_pendentes.remove(&objeto)
     }
 
@@ -329,6 +330,7 @@ impl Sessao {
         let bytes = serde_json::to_vec_pretty(laudo)?;
         self.laudos.insert(chave.nome_arquivo(), bytes);
         self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+        self.mudou_o_que_a_planta_le();
         Ok(())
     }
 
@@ -336,12 +338,14 @@ impl Sessao {
     pub fn registrar_laudo_bytes(&mut self, chave: &ChaveDoLaudo, bytes: Vec<u8>) {
         self.laudos.insert(chave.nome_arquivo(), bytes);
         self.geracao_peso_aux = self.geracao_peso_aux.wrapping_add(1);
+        self.mudou_o_que_a_planta_le();
     }
 
     /// Registra uma cena importada na sessão para a chave dada (por exemplo, antes de chamar
     /// [`Sessao::trocar_recurso`] com um recurso limpo novo).
     pub fn registrar_cena_importada(&mut self, chave: ChaveCena, cena: Cena) {
         self.importadas.insert(chave, cena);
+        self.mudou_o_que_a_planta_le();
         self.invalidar_cena();
     }
 
@@ -432,6 +436,7 @@ impl Sessao {
                 self.laudos_pendentes.insert(p.objeto, p);
             }
         }
+        self.mudou_o_que_a_planta_le();
     }
 
     /// Examina sincronamente (com as regras padrão) todos os objetos pendentes e popula

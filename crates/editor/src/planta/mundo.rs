@@ -38,6 +38,9 @@ pub struct Mundo<'a> {
     /// Caixa P99 (mm, no espaço da vista) dos blocos em quarentena: a planta desenha o contorno
     /// com a mesma caixa da vista 3D. Vazio quando a planta é montada fora da sessão.
     pub caixas_p99: BTreeMap<Id<ObjetoMalha>, [f64; 6]>,
+    /// Geração das caixas P99 (sobe quando mudam as cenas importadas ou os laudos): a planta a põe na
+    /// chave do cache da vista gerada, porque as caixas chegam sem subir `versao`.
+    pub geracao_caixas: u64,
 }
 
 impl<'a> Mundo<'a> {
@@ -49,6 +52,7 @@ impl<'a> Mundo<'a> {
             versao: 0,
             aplicados: Vec::new(),
             caixas_p99: BTreeMap::new(),
+            geracao_caixas: 0,
         }
     }
 
@@ -56,6 +60,13 @@ impl<'a> Mundo<'a> {
     #[must_use]
     pub fn com_caixas_p99(mut self, caixas: BTreeMap<Id<ObjetoMalha>, [f64; 6]>) -> Self {
         self.caixas_p99 = caixas;
+        self
+    }
+
+    /// A geração das caixas P99 com que elas foram calculadas.
+    #[must_use]
+    pub fn com_geracao_das_caixas(mut self, geracao: u64) -> Self {
+        self.geracao_caixas = geracao;
         self
     }
 

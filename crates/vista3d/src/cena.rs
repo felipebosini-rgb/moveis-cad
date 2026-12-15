@@ -26,9 +26,9 @@ use std::sync::Arc;
 
 use importador::Cena as CenaImportada;
 use modelo::{
-    Chapa, FerragemAplicada, Id, ImpressaoDaParte, LadoReferencia, Laje, Material, Medida, Movel,
-    ObjetoMalha, PadraoMaterial, Parede, ParteDaMalha, PerfilPilar, Pilar, PontoPlanta, Projeto,
-    Recurso, TipoMaterial, Transformacao, Usinagem, Veio, Viga,
+    Abertura, Chapa, FerragemAplicada, Id, ImpressaoDaParte, LadoReferencia, Laje, Material,
+    Medida, Movel, ObjetoMalha, PadraoMaterial, Parede, ParteDaMalha, PerfilPilar, Pilar,
+    PontoPlanta, Projeto, Recurso, TipoMaterial, Transformacao, Usinagem, Veio, Viga,
 };
 
 use crate::realista::texturas::{
@@ -570,6 +570,131 @@ impl MalhaMundo {
         }
     }
 
+    /// Malha de uma parede com vãos: a caixa de [`caixa_orientada_veio`](Self::caixa_orientada_veio)
+    /// (x = comprimento, y = espessura, z = altura) menos os retângulos `vaos` (`[x0, x1, z0, z1]` em
+    /// mm, no plano da parede), que furam a espessura inteira. Sem vão, é a própria caixa.
+    ///
+    /// Com vãos, a parede vira **células**: uma caixa por retângulo da grade das linhas de x e de z
+    /// dos vãos, sem as células que estão dentro de um vão. Cada célula tem os 12 triângulos de
+    /// `caixa_orientada`, na mesma ordem: nas células, o triângulo `12 * k + 4` e `+5` é a face
+    /// `y = 0` e `+6`, `+7` a face `y = l`. O UV sai no sistema da parede **inteira** (como a caixa),
+    /// então o veio segue pelos trechos. As arestas são o contorno da parede e o de cada vão.
+    pub fn caixa_com_vaos_veio(
+        t: &Transformacao,
+        c: f64,
+        l: f64,
+        e: f64,
+        vaos: &[[f64; 4]],
+        cor: [u8; 4],
+        veio: EixoLocal,
+    ) -> Self {
+        if vaos.is_empty() {
+            return Self::caixa_orientada_veio(t, c, l, e, cor, veio);
+        }
+        // Em micrômetros inteiros, para que as linhas da grade batam exatamente com as bordas dos vãos.
+        let (c_um, e_um) = (um_de_mm(c), um_de_mm(e));
+        let vaos_um: Vec<[i64; 4]> = vaos
+            .iter()
+            .map(|v| {
+                [
+                    um_de_mm(v[0].clamp(0.0, c)),
+                    um_de_mm(v[1].clamp(0.0, c)),
+                    um_de_mm(v[2].clamp(0.0, e)),
+                    um_de_mm(v[3].clamp(0.0, e)),
+                ]
+            })
+            .collect();
+        let mut xs = vec![0, c_um];
+        let mut zs = vec![0, e_um];
+        for v in &vaos_um {
+            xs.extend([v[0], v[1]]);
+            zs.extend([v[2], v[3]]);
+        }
+        xs.sort_unstable();
+        xs.dedup();
+        zs.sort_unstable();
+        zs.dedup();
+        // Mesma ordem de triângulos e de cantos de `caixa_orientada`; a normal de cada par, como
+        // em `caixa_orientada_veio`.
+        const TRIANGULOS: [[usize; 3]; 12] = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [3, 7, 6],
+            [3, 6, 2],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 2, 6],
+            [1, 6, 5],
+        ];
+        const NORMAL_DO_PAR: [usize; 6] = [2, 2, 1, 1, 0, 0];
+        let mut posicoes: Vec<V3> = Vec::new();
+        let mut indice: HashMap<[u64; 3], u32> = HashMap::new();
+        let mut triangulos: Vec<[u32; 3]> = Vec::new();
+        let mut uvs: Vec<[[f32; 2]; 3]> = Vec::new();
+        let dims = [c, l, e];
+        for zz in zs.windows(2) {
+            for xx in xs.windows(2) {
+                let (a, b) = (xx[0], xx[1]);
+                let (z0, z1) = (zz[0], zz[1]);
+                // A célula cai num vão se o vão cobre o retângulo dela.
+                if vaos_um
+                    .iter()
+                    .any(|v| v[0] <= a && b <= v[1] && v[2] <= z0 && z1 <= v[3])
+                {
+                    continue;
+                }
+                let (x0, x1) = (mm_de_um(a), mm_de_um(b));
+                let (zl, zh) = (mm_de_um(z0), mm_de_um(z1));
+                let locais: [V3; 8] = [
+                    [x0, 0.0, zl],
+                    [x1, 0.0, zl],
+                    [x1, l, zl],
+                    [x0, l, zl],
+                    [x0, 0.0, zh],
+                    [x1, 0.0, zh],
+                    [x1, l, zh],
+                    [x0, l, zh],
+                ];
+                let indices: Vec<u32> = locais
+                    .iter()
+                    .map(|p| vertice(&mut indice, &mut posicoes, t, *p))
+                    .collect();
+                for (k, tri) in TRIANGULOS.iter().enumerate() {
+                    triangulos.push(tri.map(|q| indices[q]));
+                    let n = NORMAL_DO_PAR[k / 2];
+                    uvs.push(tri.map(|q| uv_da_face(locais[q], n, dims, veio)));
+                }
+            }
+        }
+        // Arestas: o contorno da parede e o de cada vão, em y = 0 e y = l.
+        let mut arestas: Vec<[u32; 2]> = Vec::new();
+        contorno_do_retangulo(
+            t,
+            l,
+            [0, c_um, 0, e_um],
+            &mut indice,
+            &mut posicoes,
+            &mut arestas,
+        );
+        for v in &vaos_um {
+            contorno_do_retangulo(t, l, *v, &mut indice, &mut posicoes, &mut arestas);
+        }
+        arestas.sort_unstable_by_key(|a| (a[0].min(a[1]), a[0].max(a[1])));
+        arestas.dedup_by_key(|a| (a[0].min(a[1]), a[0].max(a[1])));
+        MalhaMundo {
+            cores: vec![cor; triangulos.len()],
+            aparencias: Vec::new(),
+            uvs,
+            posicoes,
+            triangulos,
+            arestas,
+        }
+    }
+
     /// Malha de uma chapa **com chanfro** (canto diagonal), por partes poligonais `poligonos` (convexas
     /// e anti-horárias, em µm no sistema local da chapa, como
     /// [`modelo::Chapa::partes_poligonais`]). Cada parte dá a face de cima e a de baixo (leque sobre
@@ -894,6 +1019,28 @@ fn vertice(
     let i = (posicoes.len() - 1) as u32;
     indice.insert(chave, i);
     i
+}
+
+/// As arestas do retângulo `[x0, x1, z0, z1]` (µm) da parede de espessura `l`, em `y = 0` e
+/// `y = l`, e as quatro quinas que ligam as duas faces.
+fn contorno_do_retangulo(
+    t: &Transformacao,
+    l: f64,
+    [x0, x1, z0, z1]: [i64; 4],
+    indice: &mut HashMap<[u64; 3], u32>,
+    posicoes: &mut Vec<V3>,
+    arestas: &mut Vec<[u32; 2]>,
+) {
+    let quinas = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)];
+    for k in 0..4 {
+        let (a, b) = quinas[k];
+        let (c2, d2) = quinas[(k + 1) % 4];
+        let mut no =
+            |x: i64, y: f64, z: i64| vertice(indice, posicoes, t, [mm_de_um(x), y, mm_de_um(z)]);
+        let (ia, ib) = (no(a, 0.0, b), no(c2, 0.0, d2));
+        let (ja, jb) = (no(a, l, b), no(c2, l, d2));
+        arestas.extend([[ia, ib], [ja, jb], [ia, ja]]);
+    }
 }
 
 /// Micrômetros inteiros de uma medida em mm. As posições das partes e da chapa são comparadas
@@ -1920,6 +2067,11 @@ impl CenaVista {
             cena.definir_dimensoes(id_objeto, [dx, dy, dz]);
         }
         // Paredes do projeto (sempre presentes para seleção 3D; faces sem material usam aparência padrão).
+        // Cada parede é a caixa menos os vãos das suas aberturas (porta, janela, vão), como na planta.
+        let mut aberturas_por_parede: HashMap<Id<Parede>, Vec<&Abertura>> = HashMap::new();
+        for (_, ab) in projeto.aberturas().iter() {
+            aberturas_por_parede.entry(ab.parede).or_default().push(ab);
+        }
         let mut aparencia_parede_padrao: Option<IdAparencia> = None;
         for (id_parede, parede) in projeto.paredes().iter() {
             let dx = parede.fim.x - parede.inicio.x;
@@ -1959,16 +2111,24 @@ impl CenaVista {
                     0.0,
                 ))
             });
-            let mut malha = MalhaMundo::caixa_orientada_veio(
+            let vaos = recortes_da_parede(
+                comprimento,
+                parede.altura,
+                aberturas_por_parede
+                    .get(&id_parede)
+                    .map_or(&[][..], Vec::as_slice),
+            );
+            let mut malha = MalhaMundo::caixa_com_vaos_veio(
                 &t,
                 comprimento,
                 parede.espessura,
                 parede.altura,
+                &vaos,
                 COR_PADRAO_PAREDE,
                 EixoLocal::X,
             )
             .com_aparencia(ap_base);
-            // Face direita (y = 0, normal -n): triângulos 4 e 5 da caixa.
+            // Face direita (y = 0, normal -n): triângulos 4 e 5 de cada caixa de 12 (uma sem vão).
             if let Some(mat_id) = parede.material_face_direita {
                 let mat = projeto.obter(mat_id);
                 let ap = *por_material.entry(mat.map(|_| mat_id)).or_insert_with(|| {
@@ -1976,12 +2136,12 @@ impl CenaVista {
                     cena.adicionar_aparencia(a)
                 });
                 let cor = cor_do_material(mat);
-                for i in [4, 5] {
+                for i in (0..malha.triangulos.len()).filter(|i| matches!(i % 12, 4 | 5)) {
                     malha.aparencias[i] = ap;
                     malha.cores[i] = cor;
                 }
             }
-            // Face esquerda (y = espessura, normal +n): triângulos 6 e 7 da caixa.
+            // Face esquerda (y = espessura, normal +n): triângulos 6 e 7 de cada caixa.
             if let Some(mat_id) = parede.material_face_esquerda {
                 let mat = projeto.obter(mat_id);
                 let ap = *por_material.entry(mat.map(|_| mat_id)).or_insert_with(|| {
@@ -1989,7 +2149,7 @@ impl CenaVista {
                     cena.adicionar_aparencia(a)
                 });
                 let cor = cor_do_material(mat);
-                for i in [6, 7] {
+                for i in (0..malha.triangulos.len()).filter(|i| matches!(i % 12, 6 | 7)) {
                     malha.aparencias[i] = ap;
                     malha.cores[i] = cor;
                 }
@@ -4924,10 +5084,298 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             assert!((i32::from(*canal) - 128).abs() <= 1, "canal {canal}");
         }
     }
+
+    // ---- Vãos nas paredes (3D): a parede é a caixa menos os vãos das aberturas.
+
+    /// Área, em mm², de um triângulo no mundo.
+    fn area_do_triangulo(p: [V3; 3]) -> f64 {
+        let c = cruz(subtrair(p[1], p[0]), subtrair(p[2], p[0]));
+        0.5 * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
+    }
+
+    fn centroide(p: [V3; 3]) -> V3 {
+        [
+            (p[0][0] + p[1][0] + p[2][0]) / 3.0,
+            (p[0][1] + p[1][1] + p[2][1]) / 3.0,
+            (p[0][2] + p[1][2] + p[2][2]) / 3.0,
+        ]
+    }
+
+    /// Os triângulos de uma face da parede: `par` = 4 (face y = 0) ou 6 (face y = espessura). Em cada
+    /// caixa de 12 triângulos, o par `par` e `par + 1` é a face.
+    fn triangulos_da_face(malha: &MalhaMundo, par: usize) -> Vec<[V3; 3]> {
+        (0..malha.triangulos.len())
+            .filter(|i| i % 12 == par || i % 12 == par + 1)
+            .map(|i| malha.vertices_do_triangulo(i))
+            .collect()
+    }
+
+    /// Projeto com uma parede de `comprimento` x `altura` (espessura 150, eixo no início, da origem
+    /// para +x, sem material) e as aberturas `(tipo, posição, largura, altura, peitoril)` nela.
+    fn projeto_com_parede_e_aberturas(
+        comprimento: f64,
+        altura: f64,
+        aberturas: &[(modelo::TipoAbertura, f64, f64, f64, f64)],
+    ) -> (Projeto, Id<Parede>) {
+        let mut projeto = Projeto::novo("paredes com vãos");
+        let (parede, _) = projeto
+            .transacao("parede com vãos", |tx| {
+                let ambiente = tx.inserir(modelo::Ambiente {
+                    codigo: 1,
+                    nome: "Sala".into(),
+                    pe_direito: altura,
+                    ordem: 1,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                let parede = tx.inserir(modelo::Parede {
+                    ambiente,
+                    nivel: None,
+                    inicio: PontoPlanta { x: 0.0, y: 0.0 },
+                    fim: PontoPlanta {
+                        x: comprimento,
+                        y: 0.0,
+                    },
+                    espessura: 150.0,
+                    altura,
+                    lado_referencia: LadoReferencia::Esquerdo,
+                    fase: modelo::Fase::Existente,
+                    etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                });
+                for &(tipo, posicao, largura, alt, peitoril) in aberturas {
+                    tx.inserir(modelo::Abertura {
+                        parede,
+                        tipo,
+                        posicao,
+                        largura,
+                        altura: alt,
+                        peitoril,
+                        sentido: None,
+                        detalhe: None,
+                        fase: modelo::Fase::Existente,
+                        etiquetas: vec![],
+                    });
+                }
+                Ok(parede)
+            })
+            .expect("transacao");
+        (projeto, parede)
+    }
+
+    fn objeto_da_parede(cena: &CenaVista, parede: Id<Parede>) -> &ObjetoVista {
+        cena.objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Parede { parede })
+            .expect("parede na cena 3D")
+    }
+
+    /// Na parede de `comprimento` x `altura`, o mundo tem x = posição ao longo do eixo e z = altura.
+    /// Um centro de triângulo dentro do vão (aberto nos dois lados) não pode existir.
+    fn sem_triangulo_dentro(faces: &[[V3; 3]], x0: f64, x1: f64, z0: f64, z1: f64) {
+        for tri in faces {
+            let c = centroide(*tri);
+            assert!(
+                !(c[0] > x0 && c[0] < x1 && c[2] > z0 && c[2] < z1),
+                "triângulo no vão: centro {c:?}"
+            );
+        }
+    }
+
+    /// Soma das áreas dos triângulos cujo centro cai no retângulo aberto `(x0, x1) x (z0, z1)`.
+    fn area_no_retangulo(faces: &[[V3; 3]], x0: f64, x1: f64, z0: f64, z1: f64) -> f64 {
+        faces
+            .iter()
+            .filter(|tri| {
+                let c = centroide(**tri);
+                c[0] > x0 && c[0] < x1 && c[2] > z0 && c[2] < z1
+            })
+            .map(|tri| area_do_triangulo(*tri))
+            .sum()
+    }
+
+    #[test]
+    fn porta_tira_a_area_do_vao_das_duas_faces_da_parede() {
+        let (projeto, parede) = projeto_com_parede_e_aberturas(
+            4000.0,
+            2700.0,
+            &[(modelo::TipoAbertura::Porta, 1000.0, 800.0, 2100.0, 0.0)],
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let obj = objeto_da_parede(&cena, parede);
+        let esperada = 4000.0 * 2700.0 - 800.0 * 2100.0;
+        for par in [4, 6] {
+            let faces = triangulos_da_face(&obj.malha, par);
+            let area: f64 = faces.iter().map(|t| area_do_triangulo(*t)).sum();
+            assert!(
+                (area - esperada).abs() < 1e-3,
+                "face {par}: {area} != {esperada}"
+            );
+            sem_triangulo_dentro(&faces, 1000.0, 1800.0, 0.0, 2100.0);
+        }
+    }
+
+    #[test]
+    fn janela_com_peitoril_deixa_peitoril_e_verga_e_o_vao_vazio() {
+        let (projeto, parede) = projeto_com_parede_e_aberturas(
+            4000.0,
+            2700.0,
+            &[(modelo::TipoAbertura::Janela, 1000.0, 1200.0, 1200.0, 1000.0)],
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let obj = objeto_da_parede(&cena, parede);
+        for par in [4, 6] {
+            let faces = triangulos_da_face(&obj.malha, par);
+            let area: f64 = faces.iter().map(|t| area_do_triangulo(*t)).sum();
+            assert!((area - (4000.0 * 2700.0 - 1200.0 * 1200.0)).abs() < 1e-3);
+            // Peitoril (0 a 1000) e verga (2200 a 2700), só no trecho da janela.
+            let peitoril = area_no_retangulo(&faces, 1000.0, 2200.0, 0.0, 1000.0);
+            assert!(
+                (peitoril - 1200.0 * 1000.0).abs() < 1e-3,
+                "peitoril {peitoril}"
+            );
+            let verga = area_no_retangulo(&faces, 1000.0, 2200.0, 2200.0, 2700.0);
+            assert!((verga - 1200.0 * 500.0).abs() < 1e-3, "verga {verga}");
+            // O vão em si não tem face.
+            sem_triangulo_dentro(&faces, 1000.0, 2200.0, 1000.0, 2200.0);
+        }
+    }
+
+    #[test]
+    fn mudanca_na_planta_aparece_na_cena_seguinte() {
+        let (mut projeto, parede) = projeto_com_parede_e_aberturas(4000.0, 2700.0, &[]);
+        let antes = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let area_cheia: f64 = triangulos_da_face(&objeto_da_parede(&antes, parede).malha, 4)
+            .iter()
+            .map(|t| area_do_triangulo(*t))
+            .sum();
+        assert!((area_cheia - 4000.0 * 2700.0).abs() < 1e-3);
+        // Abertura criada depois, como a planta faz: a cena seguinte já tem o vão.
+        projeto
+            .transacao("porta", |tx| {
+                tx.inserir(modelo::Abertura {
+                    parede,
+                    tipo: modelo::TipoAbertura::Porta,
+                    posicao: 500.0,
+                    largura: 900.0,
+                    altura: 2100.0,
+                    peitoril: 0.0,
+                    sentido: None,
+                    detalhe: None,
+                    fase: modelo::Fase::Existente,
+                    etiquetas: vec![],
+                });
+                Ok(())
+            })
+            .expect("transacao");
+        let depois = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let faces = triangulos_da_face(&objeto_da_parede(&depois, parede).malha, 4);
+        let area: f64 = faces.iter().map(|t| area_do_triangulo(*t)).sum();
+        assert!((area - (4000.0 * 2700.0 - 900.0 * 2100.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn parede_coberta_por_um_vao_so_nao_tem_triangulos_e_nao_quebra_a_cena() {
+        // Um vão que cobre a parede inteira: a parede some da malha, mas o objeto continua na cena
+        // (para a seleção de quem o tem) e a montagem não entra em pânico.
+        let (projeto, parede) = projeto_com_parede_e_aberturas(
+            4000.0,
+            2700.0,
+            &[(modelo::TipoAbertura::Vao, 0.0, 4000.0, 2700.0, 0.0)],
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let obj = objeto_da_parede(&cena, parede);
+        assert!(obj.malha.triangulos.is_empty());
+    }
+
+    #[test]
+    fn uv_da_face_com_vao_segue_pela_parede_inteira() {
+        // O veio é o do eixo da parede: o UV da face y = 0 é (x, z) em mm, em qualquer trecho.
+        let (projeto, parede) = projeto_com_parede_e_aberturas(
+            4000.0,
+            2700.0,
+            &[(modelo::TipoAbertura::Janela, 1000.0, 1200.0, 1200.0, 1000.0)],
+        );
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let malha = &objeto_da_parede(&cena, parede).malha;
+        let mut conferidos = 0;
+        for i in (0..malha.triangulos.len()).filter(|i| i % 12 == 4 || i % 12 == 5) {
+            let uvs = malha.uvs[i];
+            for (k, p) in malha.vertices_do_triangulo(i).iter().enumerate() {
+                assert!(
+                    (f64::from(uvs[k][0]) - p[0]).abs() < 1e-3,
+                    "u {uvs:?} {p:?}"
+                );
+                assert!(
+                    (f64::from(uvs[k][1]) - p[2]).abs() < 1e-3,
+                    "v {uvs:?} {p:?}"
+                );
+                conferidos += 1;
+            }
+        }
+        assert!(conferidos > 0);
+    }
+
+    #[test]
+    fn vao_sem_medida_valida_nao_recorta_e_nao_inventa() {
+        let (projeto, parede) = projeto_com_parede_e_aberturas(4000.0, 2700.0, &[]);
+        let comprimento = 4000.0;
+        let altura = projeto.paredes().obter(parede).expect("parede").altura;
+        let com = |largura: f64, alt: f64, peitoril: f64| {
+            let ab = modelo::Abertura {
+                parede,
+                tipo: modelo::TipoAbertura::Porta,
+                posicao: 500.0,
+                largura,
+                altura: alt,
+                peitoril,
+                sentido: None,
+                detalhe: None,
+                fase: modelo::Fase::Existente,
+                etiquetas: vec![],
+            };
+            recortes_da_parede(comprimento, altura, &[&ab])
+        };
+        assert!(com(900.0, f64::NAN, 0.0).is_empty());
+        assert!(com(900.0, 0.0, 0.0).is_empty());
+        assert!(com(0.0, 2100.0, 0.0).is_empty());
+        assert!(com(900.0, 2100.0, f64::INFINITY).is_empty());
+        // Peitoril acima da parede: não há o que recortar.
+        assert!(com(900.0, 2100.0, 2800.0).is_empty());
+        // Com medida, o recorte sai, cortado à parede.
+        assert_eq!(com(900.0, 2100.0, 0.0), vec![[500.0, 1400.0, 0.0, 2100.0]]);
+        assert_eq!(com(900.0, 3000.0, 0.0), vec![[500.0, 1400.0, 0.0, 2700.0]]);
+    }
 }
 
 /// As texturas de decorações importadas (a imagem do modelo, vinda do importador): uma textura por
 /// imagem, a aparência com `textura_cor`, os UV normalizados e a cor do material como reserva.
+/// Os vãos de uma parede, no plano dela, para [`MalhaMundo::caixa_com_vaos_veio`]: `[s0, s1, base,
+/// topo]`, com `s` ao longo do eixo (a partir do início) e `z` acima da base da parede, já cortados
+/// ao comprimento e à altura da parede. Abertura com número que não é finito, sem largura ou altura
+/// positivas, ou sem trecho dentro da parede, não recorta: nunca se inventa medida. A marca "A
+/// DEFINIR" de altura ou de peitoril não muda nada aqui: vale a medida gravada no modelo (a que o
+/// perfil deu, a mesma que o quantitativo usa).
+fn recortes_da_parede(comprimento: f64, altura: f64, aberturas: &[&Abertura]) -> Vec<[f64; 4]> {
+    let mut vaos = Vec::new();
+    for ab in aberturas {
+        let numeros = [ab.posicao, ab.largura, ab.altura, ab.peitoril];
+        if !numeros.iter().all(|v| v.is_finite()) || ab.largura <= 0.0 || ab.altura <= 0.0 {
+            continue;
+        }
+        let s0 = ab.posicao.max(0.0);
+        let s1 = (ab.posicao + ab.largura).min(comprimento);
+        let base = ab.peitoril.max(0.0);
+        let topo = (ab.peitoril + ab.altura).min(altura);
+        if s1 - s0 <= 1e-6 || topo - base <= 1e-6 {
+            continue;
+        }
+        vaos.push([s0, s1, base, topo]);
+    }
+    vaos
+}
+
 #[cfg(test)]
 mod testes_texturas_de_decoracao {
     use super::*;

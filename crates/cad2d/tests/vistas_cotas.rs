@@ -111,9 +111,10 @@ fn cada_cota_aponta_para_o_canto_certo_da_parede() {
     );
     assert_eq!((c.ponto13.x, c.ponto13.y), (-75.0, -75.0));
     assert_eq!((c.ponto14.x, c.ponto14.y), (4075.0, -75.0));
-    // A linha de cota fica do lado de fora (abaixo, y < -75). Camadas de 7 mm de papel (350 mm a
-    // 1:50): a primeira é o comprimento interno, a segunda (esta) o total.
-    assert_eq!(c.ponto_definicao.y, -75.0 - 2.0 * 350.0);
+    // A linha de cota fica do lado de fora (abaixo, y < -75). Planta de arquitetura (D7): detalhe a
+    // 8 mm, intermediário a 16 mm e total a 24 mm de papel (400 mm por mm de papel a 1:50). Esta
+    // parede não tem cota de detalhe, mas a faixa dela fica reservada: o total é a terceira faixa.
+    assert_eq!(c.ponto_definicao.y, -75.0 - 3.0 * 400.0);
 }
 
 #[test]

@@ -54,7 +54,8 @@ fn casa_teste_tem_o_que_o_briefing_pede() {
 /// contra a regra D7: folha A3 paisagem (a menor da lista); uma vista principal por prancha, mais
 /// os quadros; plantas, cortes, fachadas e cobertura em 1:50 (1:25 não cabe com 10 % de folga) e a
 /// situação em 1:75; cotas por vista (os BB passam agora pelo vão da maior janela, que corta menos
-/// paredes); e 6 pendências.
+/// paredes; a planta ganha as cotas de vão livre dos cômodos com canto em ponta de parede: Sala
+/// (2), Cozinha (largura), Dormitório 1 (2) e Dormitório 2 (largura)); e 6 pendências.
 #[test]
 fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
     let mut casa = casa_d7::montar_casa_d7();
@@ -98,8 +99,8 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         vistas.push((def.nome.clone(), def.escala.denominador(), cotas));
     }
     let esperado: Vec<(&str, u32, usize)> = vec![
-        ("Planta - Térreo", 50, 31),
-        ("Planta - Superior", 50, 27),
+        ("Planta - Térreo", 50, 34),
+        ("Planta - Superior", 50, 30),
         ("Corte AA - Térreo", 50, 5),
         ("Corte BB - Térreo", 50, 2),
         ("Corte AA - Superior", 50, 5),

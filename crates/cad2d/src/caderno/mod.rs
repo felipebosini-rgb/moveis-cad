@@ -12,13 +12,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use modelo::{
-    COR_POR_CAMADA, Camada, Carimbo, Cota, DefinicaoDeVista, DirecaoCardeal, Documento2D,
+    COR_POR_CAMADA, Camada, Carimbo, DefinicaoDeVista, DirecaoCardeal, Documento2D,
     ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA,
     ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO,
     ETIQUETA_A_DEFINIR_PEITORIL, Entidade2D, EscalaDaVista, EscopoDaVista, Folha, Forma2D,
     FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
     Orientacao, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel, Texto,
-    TipoAbertura, TipoCota, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
+    TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
@@ -782,23 +782,9 @@ fn nova_entidade(seed: u128, camada: &str, forma: Forma2D) -> Entidade2D {
     }
 }
 
-fn cota_arq(a: (f64, f64), b: (f64, f64), linha: (f64, f64), vertical: bool) -> Forma2D {
-    Forma2D::Cota(Cota {
-        tipo: TipoCota::Linear,
-        rotacao: if vertical { 90.0 } else { 0.0 },
-        ponto13: Vetor3D::novo(a.0, a.1, 0.0),
-        ponto14: Vetor3D::novo(b.0, b.1, 0.0),
-        ponto_definicao: Vetor3D::novo(linha.0, linha.1, 0.0),
-        estilo: crate::vistas::ESTILO_DE_COTA.to_owned(),
-        desatualizada: true,
-        ..Cota::default()
-    })
-}
-
-/// Gera as entidades complementares de cotagem arquitetônica para a planta de um nível:
-/// - 3 linhas externas de cota a `8`, `16` e `24 mm` de papel (vãos, trechos/cômodos, total);
-/// - 1 cota interna de largura e 1 de comprimento por cômodo;
-/// - símbolo de nível e rótulo sem sobreposição para cada cômodo.
+/// Rótulos e símbolos de nível de cada cômodo do nível (D7). Não gera cotas: as cotas da planta
+/// são as de `vistas::cotagem` (ligadas às faces e pontas das paredes). Cotas sem ligação a objeto
+/// não entram no caderno.
 pub fn cotar_planta_arquitetura(
     projeto: &Projeto,
     nivel: Option<Id<Nivel>>,
@@ -818,106 +804,7 @@ pub fn cotar_planta_arquitetura(
         s
     };
 
-    // Paredes do nível.
-    let mut xmin = f64::INFINITY;
-    let mut xmax = f64::NEG_INFINITY;
-    let mut ymin = f64::INFINITY;
-    let mut ymax = f64::NEG_INFINITY;
-    let mut xs_vert: Vec<f64> = Vec::new();
-    let mut ys_horiz: Vec<f64> = Vec::new();
-
-    for (_, p) in projeto.paredes().iter() {
-        // I3: o nível efetivo da parede (o próprio, ou o do ambiente; S3: sem nível, o mais baixo).
-        let niv = nivel_de_planta_da_parede(projeto, p);
-        if niv != nivel {
-            continue;
-        }
-        xmin = xmin.min(p.inicio.x).min(p.fim.x);
-        xmax = xmax.max(p.inicio.x).max(p.fim.x);
-        ymin = ymin.min(p.inicio.y).min(p.fim.y);
-        ymax = ymax.max(p.inicio.y).max(p.fim.y);
-        xs_vert.push(p.inicio.x);
-        xs_vert.push(p.fim.x);
-        ys_horiz.push(p.inicio.y);
-        ys_horiz.push(p.fim.y);
-    }
-
-    if xmin.is_finite() && xmax > xmin + 1.0 && ymin.is_finite() && ymax > ymin + 1.0 {
-        let dedup = |v: &mut Vec<f64>| {
-            v.sort_by(|a, b| a.total_cmp(b));
-            let mut out: Vec<f64> = Vec::new();
-            for x in v.drain(..) {
-                if out.last().is_none_or(|&prev| (x - prev).abs() > 50.0) {
-                    out.push(x);
-                }
-            }
-            *v = out;
-        };
-        dedup(&mut xs_vert);
-        dedup(&mut ys_horiz);
-
-        let d1 = AFASTAMENTOS_COTAS_PAPEL_MM[0] * esc;
-        let d2 = AFASTAMENTOS_COTAS_PAPEL_MM[1] * esc;
-        let d3 = AFASTAMENTOS_COTAS_PAPEL_MM[2] * esc;
-
-        // Linha 1 (8 mm): segmentos intermediários X e Y.
-        for par in xs_vert.windows(2) {
-            doc.modelo.push(nova_entidade(
-                prox_id(),
-                camadas::COTA,
-                cota_arq((par[0], ymin), (par[1], ymin), (par[0], ymin - d1), false),
-            ));
-        }
-        for par in ys_horiz.windows(2) {
-            doc.modelo.push(nova_entidade(
-                prox_id(),
-                camadas::COTA,
-                cota_arq((xmax, par[0]), (xmax, par[1]), (xmax + d1, par[0]), true),
-            ));
-        }
-
-        // Linha 2 (16 mm): vãos/eixos agrupados (extremidade ao ponto médio ou total).
-        if xs_vert.len() >= 3 {
-            let mid = xs_vert[xs_vert.len() / 2];
-            doc.modelo.push(nova_entidade(
-                prox_id(),
-                camadas::COTA,
-                cota_arq((xmin, ymin), (mid, ymin), (xmin, ymin - d2), false),
-            ));
-            doc.modelo.push(nova_entidade(
-                prox_id(),
-                camadas::COTA,
-                cota_arq((mid, ymin), (xmax, ymin), (mid, ymin - d2), false),
-            ));
-        }
-        if ys_horiz.len() >= 3 {
-            let mid = ys_horiz[ys_horiz.len() / 2];
-            doc.modelo.push(nova_entidade(
-                prox_id(),
-                camadas::COTA,
-                cota_arq((xmax, ymin), (xmax, mid), (xmax + d2, ymin), true),
-            ));
-            doc.modelo.push(nova_entidade(
-                prox_id(),
-                camadas::COTA,
-                cota_arq((xmax, mid), (xmax, ymax), (xmax + d2, mid), true),
-            ));
-        }
-
-        // Linha 3 (24 mm): totais externos.
-        doc.modelo.push(nova_entidade(
-            prox_id(),
-            camadas::COTA,
-            cota_arq((xmin, ymin), (xmax, ymin), (xmin, ymin - d3), false),
-        ));
-        doc.modelo.push(nova_entidade(
-            prox_id(),
-            camadas::COTA,
-            cota_arq((xmax, ymin), (xmax, ymax), (xmax + d3, ymin), true),
-        ));
-    }
-
-    // Cotas internas (L x C uma vez por cômodo) + símbolo de nível + rótulos sem colisão.
+    // Símbolo de nível e rótulo sem colisão de cada cômodo.
     let elev_mm = nivel
         .and_then(|id| projeto.obter(id))
         .map_or(0.0, |n| n.elevacao);
@@ -960,22 +847,6 @@ pub fn cotar_planta_arquitetura(
         }
         let cx = (cxmin + cxmax) * 0.5;
         let cy = (cymin + cymax) * 0.5;
-        let larg = cxmax - cxmin;
-        let comp = cymax - cymin;
-
-        // Cota interna largura e comprimento (uma vez cada).
-        if larg > 100.0 && comp > 100.0 {
-            doc.modelo.push(nova_entidade(
-                prox_id(),
-                camadas::COTA,
-                cota_arq((cxmin, cy), (cxmax, cy), (cxmin, cy - 3.0 * esc), false),
-            ));
-            doc.modelo.push(nova_entidade(
-                prox_id(),
-                camadas::COTA,
-                cota_arq((cx, cymin), (cx, cymax), (cx + 3.0 * esc, cymin), true),
-            ));
-        }
 
         // Símbolo de nível (cruz dentro de losango/círculo simplificado).
         let r = 1.5 * esc;

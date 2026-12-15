@@ -4141,3 +4141,58 @@ como pendência, sem mudar comportamento:
 - Observações O1 a O6 estão no relatório da revisão.
 - Conferir no AutoCAD 2020 (Felipe): AUDIT dos DXF com a marca (`i4-associativo-sem-ligacao.dxf`,
   `cad22-sem-ligacoes.dxf` nas sondas da revisão), I5, arco por 3 pontos.
+
+## D7, PR 9a: núcleo do caderno de arquitetura (casa-teste, escala, cortes, cotas)
+
+Branch `claude/project-thread-p6pe8n`. Itens 8, 1, 3 e 4 do briefing da revisão (`briefing-pr9-completar-d7.md`). Os
+itens 5, 6, 2 e 7 entram em commits próprios depois destes. `VERSAO_FORMATO` (21) e `VERSAO_MOTOR` não mudaram.
+
+### Decisões
+
+- **Escala e folha pela regra do D7** (`caderno/mod.rs`, `escolher_folha_e_escalas`): cada vista usa a maior escala da
+  lista do escritório (20, 25, 50, 75, 100, 200, 500) em que a vista cabe na janela útil da folha com folga de 0,9. Planta,
+  corte e fachada usam **uma** escala comum: o maior denominador entre as três. Cobertura e situação ficam na maior escala
+  que cabe. A folha é a menor da lista (A3, A2, A1, A0, paisagem) em que todas as pranchas cabem. Se nem A0 com 1:500
+  cabe, usa A0 com 1:500 e registra aviso. O modo manual (`automatico: false`) usa `formato` e as escalas gravadas em
+  `caderno.json`. Campos novos de `OpcoesDoCaderno` têm `#[serde(default)]`: um `caderno.json` antigo continua lido.
+- **Uma vista principal por prancha**, com "Quadros" separada. Elevações pequenas em fileira ainda não existem (item 2).
+- **Cortes** (`planos_dos_cortes`): o corte AA é horizontal e passa pelo centro da maior janela do nível (empate: menor
+  Id); o corte BB é vertical e passa pelo centro da escada. Sem escada, usa a janela; sem janela, o centro da caixa.
+  **Corte do prédio inteiro não foi feito**: exigiria variante nova em `EscopoDaVista` ou `TipoDaVista`, mudança de formato
+  (`VERSAO_FORMATO`), e a regra manda parar. Fica como pendência.
+- **Cotas da planta** (`vistas/cotagem.rs`): afastamento fixo de 8 mm (detalhe), 16 mm (intermediário) e 24 mm (total)
+  medido no papel. Cada classe reserva as faixas mesmo quando vazia, para as linhas não mudarem de lugar entre plantas.
+  As outras vistas (elevação, corte, detalhe, móvel) mantêm o empilhamento compacto de antes.
+- **Vão livre dos cômodos**: largura e comprimento de face a face, só quando o cômodo é retângulo e um canto é ponta de
+  parede (`Parede{fim, face}`). Cozinha (comprimento) fica sem cota de propósito: o canto não é ponta de nenhuma parede.
+  Referência em meio de parede (`ParedeNoMeio`) foi recusada, porque a linha de extensão atravessaria o cômodo.
+- **Cotas de altura nos cortes** não entraram: a projeção de corte não liga objeto (ver `religar.rs`).
+- **`cotar_planta_arquitetura`** agora só desenha o símbolo de nível e os rótulos dos cômodos. As cotas sem vínculo
+  saíram dali (as cotas da planta vêm de `cotagem.rs`, com vínculo).
+
+### Ouros e expectativas que mudaram
+
+- `tests/ouro_dxf/prancha_ouro.dxf` **regravado** (`CAD2D_REGRAVAR_OURO=1 cargo test -p cad2d --test saida_dxf_ouro`).
+  Motivo: as cotas de parede da planta mudaram de posição pelo afastamento fixo de 8/16/24 mm (primeira diferença:
+  1257,614 → 1757,614 mm nas cotas da planta). Nenhuma outra linha do DXF mudou.
+- `tests/vistas_cotas.rs`: a linha total passou de `-75 - 2·350` para `-75 - 3·400` (afastamento fixo da planta).
+  Mesmo motivo.
+- `tests/caderno_ouro_d7.rs` (ouro novo do item 8): cotas da planta 31 → 34 no térreo e 27 → 30 no superior, por causa das
+  cotas de vão livre dos cômodos. Escala 1:50 nas pranchas de planta, corte, fachada e cobertura; situação 1:75.
+
+### Testes
+
+- `caderno_ouro_d7.rs` (item 8): invariantes da casa-teste e ouro de pranchas, escalas, cotas e pendências.
+- `caderno_escala_d7.rs` (item 1): regra da escala e da folha; folha sobe quando a maior vista não cabe (parede de 200 m
+  vai para A2 em 1:500); modo manual.
+- `caderno_cortes_d7.rs` (item 3): AA e BB passam pela escada e pela maior janela, nos dois níveis.
+- `caderno_cotas_d7.rs` (item 4): vão livre de cada cômodo; ausência da cota de comprimento da cozinha; cota total da
+  fachada sul a 24 mm da face.
+- `caderno_d7.rs`: o teste de 500 paredes e 5 000 móveis virou bench `#[ignore]`
+  (`cargo test --release -p cad2d --test caderno_d7 -- --ignored --nocapture`).
+
+### Pendências deste bloco
+
+- Corte do prédio inteiro (formato).
+- Cotas de altura nos cortes (religação de cota em corte).
+- Cômodo com canto que não é ponta de parede (Cozinha, comprimento): sem cota.

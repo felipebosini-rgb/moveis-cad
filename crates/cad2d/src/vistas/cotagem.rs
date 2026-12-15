@@ -28,8 +28,9 @@
 use std::collections::{HashMap, HashSet};
 
 use modelo::{
-    Abertura, Ambiente, Cota, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Id,
-    IdQualquer, LigacaoObjeto, Movel, Parede, Projeto, ReferenciaObjeto, TipoCota, Uuid, Vetor3D,
+    Abertura, Ambiente, Comodo, Cota, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Id,
+    IdQualquer, LigacaoObjeto, Movel, Parede, PontoPlanta, Projeto, ReferenciaObjeto, TipoCota,
+    Uuid, Vetor3D,
 };
 
 use super::avaliador::{Avaliador, ProjecaoDaVista};
@@ -45,6 +46,32 @@ use super::vertical::Olhar;
 const RECUO: f64 = 7.0;
 /// Distância, em mm de papel, entre duas cotas empilhadas.
 const PASSO: f64 = 7.0;
+/// Como as cotas se empilham a partir da linha de referência (mm de papel).
+#[derive(Clone, Copy, Debug)]
+struct Afastamento {
+    /// Distância da linha de referência até a primeira faixa.
+    recuo: f64,
+    /// Distância entre duas faixas.
+    passo: f64,
+    /// `true`: cada classe (detalhe, intermediário, total) tem a sua faixa mesmo sem cota nela, então
+    /// a linha de cada classe fica no mesmo afastamento. `false`: as faixas são compactadas.
+    fixo: bool,
+}
+
+/// Afastamento das vistas em geral (elevação, corte, detalhe e móveis).
+const AFASTAMENTO_GERAL: Afastamento = Afastamento {
+    recuo: RECUO,
+    passo: PASSO,
+    fixo: false,
+};
+
+/// Planta de arquitetura (D7): as três linhas externas de parede ficam a 8 (detalhe), 16
+/// (intermediário) e 24 mm (total) de papel das faces.
+const AFASTAMENTO_PLANTA: Afastamento = Afastamento {
+    recuo: 8.0,
+    passo: 8.0,
+    fixo: true,
+};
 
 /// A camada de afastamento de uma cota empilhada: quanto mais ao fundo da lista, mais longe da
 /// linha de referência.
@@ -134,9 +161,14 @@ fn medida(a: P, b: P, sentido: Sentido) -> f64 {
 }
 
 /// Empilha as cotas na linha de referência e as acrescenta ao documento. Devolve quantas.
-fn empilhar(c: &mut Construtor<'_>, r: &Referencia, candidatas: &[Candidata]) -> usize {
+fn empilhar(
+    c: &mut Construtor<'_>,
+    r: &Referencia,
+    candidatas: &[Candidata],
+    afastamento: Afastamento,
+) -> usize {
     let esc = c.p.escala_valida();
-    let (recuo, passo) = (RECUO * esc, PASSO * esc);
+    let (recuo, passo) = (afastamento.recuo * esc, afastamento.passo * esc);
     let t = |p: P| dot(sub(p, r.origem), r.dir);
     let mut vivas: Vec<usize> = (0..candidatas.len())
         .filter(|&i| {
@@ -158,14 +190,15 @@ fn empilhar(c: &mut Construtor<'_>, r: &Referencia, candidatas: &[Candidata]) ->
             .then(a.1.total_cmp(&b.1))
             .then(i.cmp(&j))
     });
+    // Sub-camadas de cada classe (cotas que se sobrepõem nunca ficam na mesma faixa). Classe
+    // compactada: a faixa seguinte começa logo depois. Classe fixa: cada uma tem faixa própria
+    // (ao menos uma), na ordem detalhe, intermediário, total.
+    let classes = [Classe::Detalhe, Classe::Intermediario, Classe::Total];
     let mut camada_de: Vec<(usize, usize)> = Vec::with_capacity(vivas.len());
     let mut base_da_classe = 0usize;
-    let mut k = 0usize;
-    while k < vivas.len() {
-        let classe = candidatas[vivas[k]].classe;
+    for classe in classes {
         let mut fins: Vec<f64> = Vec::new();
-        while k < vivas.len() && candidatas[vivas[k]].classe == classe {
-            let i = vivas[k];
+        for &i in vivas.iter().filter(|&&i| candidatas[i].classe == classe) {
             let (lo, hi) = intervalo(i);
             let sub_camada = match fins.iter().position(|&f| f <= lo + TOL) {
                 Some(s) => {
@@ -178,9 +211,12 @@ fn empilhar(c: &mut Construtor<'_>, r: &Referencia, candidatas: &[Candidata]) ->
                 }
             };
             camada_de.push((i, base_da_classe + sub_camada));
-            k += 1;
         }
-        base_da_classe += fins.len();
+        if afastamento.fixo {
+            base_da_classe += fins.len().max(1);
+        } else {
+            base_da_classe += fins.len();
+        }
     }
     // Emite na ordem das candidatas (a ordem de geração), não na da pilha.
     camada_de.sort_unstable();
@@ -189,8 +225,8 @@ fn empilhar(c: &mut Construtor<'_>, r: &Referencia, candidatas: &[Candidata]) ->
         let k = &candidatas[i];
         let meio = ((k.a.p.0 + k.b.p.0) / 2.0, (k.a.p.1 + k.b.p.1) / 2.0);
         let pe = soma(r.origem, mul(r.dir, dot(sub(meio, r.origem), r.dir)));
-        let afastamento = recuo + camada as f64 * passo;
-        let linha = soma(pe, mul(r.normal, afastamento));
+        let distancia = recuo + camada as f64 * passo;
+        let linha = soma(pe, mul(r.normal, distancia));
         let mut cota = montar(k.a, k.b, linha, k.sentido);
         if let Some(texto) = k.texto {
             cota.texto = texto.to_owned();
@@ -388,6 +424,185 @@ fn fachadas(paredes: &[&ParedeGeo]) -> Vec<Fachada> {
         .collect()
 }
 
+/// Uma ponta de parede que fecha o cômodo: a parede, a face do lado do cômodo e a ponta (`fim`).
+struct ParedeDaBorda {
+    id: Id<Parede>,
+    face: u8,
+    fim: bool,
+}
+
+// A ponta escolhida tem de estar no canto do cômodo (`parede_da_borda`): sem canto, sem cota.
+
+/// O retângulo `[xmin, ymin, xmax, ymax]` do contorno, se o contorno tem quatro vértices nos cantos
+/// de um retângulo alinhado aos eixos. Outro contorno não tem cota interna (nada inventado).
+fn retangulo_do_contorno(contorno: &[PontoPlanta]) -> Option<[f64; 4]> {
+    if contorno.len() != 4 {
+        return None;
+    }
+    let xs: Vec<f64> = contorno.iter().map(|p| p.x).collect();
+    let ys: Vec<f64> = contorno.iter().map(|p| p.y).collect();
+    let (xmin, xmax) = (
+        xs.iter().copied().fold(f64::INFINITY, f64::min),
+        xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    );
+    let (ymin, ymax) = (
+        ys.iter().copied().fold(f64::INFINITY, f64::min),
+        ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    );
+    if xmax - xmin <= TOL || ymax - ymin <= TOL {
+        return None;
+    }
+    let canto = |p: &PontoPlanta| {
+        ((p.x - xmin).abs() < TOL || (p.x - xmax).abs() < TOL)
+            && ((p.y - ymin).abs() < TOL || (p.y - ymax).abs() < TOL)
+    };
+    contorno
+        .iter()
+        .all(canto)
+        .then_some([xmin, ymin, xmax, ymax])
+}
+
+/// A parede que fecha o cômodo na borda `borda` do eixo `eixo` (0: X; 1: Y), no trecho `cruzado`
+/// do outro eixo. `lado` (+1 ou -1) diz para que lado do eixo fica o cômodo: a face da parede desse
+/// lado é a que se liga. A ponta é a mais perto de `ref_outro` (a outra borda do cômodo). Empate: a
+/// parede mais perto da borda e, depois, a de menor `Id`.
+fn parede_da_borda(
+    paredes: &[&ParedeGeo],
+    eixo: usize,
+    borda: f64,
+    cruzado: f64,
+    lado: f64,
+    ref_outro: f64,
+) -> Option<ParedeDaBorda> {
+    let outro = 1 - eixo;
+    let coord = |p: P, e: usize| if e == 0 { p.0 } else { p.1 };
+    let mut melhor: Option<(f64, Id<Parede>, ParedeDaBorda)> = None;
+    for g in paredes {
+        // A parede tem de correr no sentido do outro eixo (não tem componente no eixo da cota).
+        if coord(g.u, eixo).abs() > 1e-9 {
+            continue;
+        }
+        let fim_p = g.ponto(g.comprimento, 0.0);
+        let (c0, c1) = (coord(g.inicio, outro), coord(fim_p, outro));
+        if cruzado < c0.min(c1) - TOL || cruzado > c0.max(c1) + TOL {
+            continue;
+        }
+        let pos = coord(g.inicio, eixo);
+        let dist = (pos - borda).abs();
+        if dist > g.espessura / 2.0 + 2.0 {
+            continue;
+        }
+        let meio = g.comprimento / 2.0;
+        let Some(face) =
+            (0..2usize).find(|&k| (coord(g.ponto(meio, g.f[k]), eixo) - pos) * lado > 0.0)
+        else {
+            continue;
+        };
+        let fim = (c1 - ref_outro).abs() < (c0 - ref_outro).abs();
+        // A ponta tem de estar no canto do cômodo (até meia espessura). Parede que passa do canto
+        // (a parede da cozinha vai além dela) não serve: a ponta dela não é o canto.
+        let ponta = if fim { c1 } else { c0 };
+        if (ponta - ref_outro).abs() > g.espessura / 2.0 + 2.0 {
+            continue;
+        }
+        let cand = (
+            dist,
+            g.id,
+            ParedeDaBorda {
+                id: g.id,
+                face: face as u8,
+                fim,
+            },
+        );
+        let menor = match &melhor {
+            None => true,
+            Some(m) => cand.0.total_cmp(&m.0).then(cand.1.cmp(&m.1)).is_lt(),
+        };
+        if menor {
+            melhor = Some(cand);
+        }
+    }
+    melhor.map(|(_, _, p)| p)
+}
+
+/// A ligação de uma ponta de cota à ponta da parede (com a junção de canto e a face escolhida).
+fn lig_ponta_da_parede(p: &ParedeDaBorda) -> LigacaoObjeto {
+    LigacaoObjeto {
+        objeto: IdQualquer::de(p.id),
+        referencia: ReferenciaObjeto::Parede {
+            fim: p.fim,
+            face: p.face,
+            topo: false,
+        },
+        vista: 0,
+    }
+}
+
+/// Cotas internas de cada cômodo retangular do escopo (D7): a largura e o comprimento, uma vez cada,
+/// de canto a canto, pelas pontas das paredes que fecham o cômodo. Cada cota liga-se a essas
+/// pontas, então muda junto com a parede. Cômodo que não é retângulo fechado por paredes do
+/// escopo não ganha cota.
+fn cotas_dos_comodos_na_planta(
+    c: &mut Construtor<'_>,
+    av: &mut Avaliador<'_>,
+    projeto: &Projeto,
+    paredes: &[&ParedeGeo],
+    ambientes: &HashSet<Id<Ambiente>>,
+) -> usize {
+    let esc = c.p.escala_valida();
+    let planta = ProjecaoDaVista::Planta;
+    let mut comodos: Vec<(Id<Comodo>, &Comodo)> = projeto
+        .comodos()
+        .iter()
+        .filter(|(_, co)| co.ambiente.is_some_and(|a| ambientes.contains(&a)))
+        .collect();
+    comodos.sort_by_key(|(id, _)| *id);
+    let mut feitas = 0usize;
+    for (id, comodo) in comodos {
+        let Some([xmin, ymin, xmax, ymax]) = retangulo_do_contorno(&comodo.contorno) else {
+            continue;
+        };
+        let (cx, cy) = ((xmin + xmax) / 2.0, (ymin + ymax) / 2.0);
+        // Largura: entre a parede da esquerda e a da direita, pelas pontas de baixo.
+        let esquerda = parede_da_borda(paredes, 0, xmin, cy, 1.0, ymin);
+        let direita = parede_da_borda(paredes, 0, xmax, cy, -1.0, ymin);
+        if let (Some(e), Some(d)) = (esquerda, direita) {
+            let (Some(a), Some(b)) = (
+                extremo(av, &planta, lig_ponta_da_parede(&e)),
+                extremo(av, &planta, lig_ponta_da_parede(&d)),
+            ) else {
+                continue;
+            };
+            if medida(a.p, b.p, Sentido::Horizontal) > TOL {
+                let linha = ((a.p.0 + b.p.0) / 2.0, ymin + 12.0 * esc);
+                let cota = montar(a, b, linha, Sentido::Horizontal);
+                if c.cota(id.uuid(), "cota.comodo.largura", 0, cota) {
+                    feitas += 1;
+                }
+            }
+        }
+        // Comprimento: entre a parede de baixo e a de cima, pelas pontas da esquerda.
+        let baixo = parede_da_borda(paredes, 1, ymin, cx, 1.0, xmin);
+        let cima = parede_da_borda(paredes, 1, ymax, cx, -1.0, xmin);
+        if let (Some(bx), Some(cm)) = (baixo, cima) {
+            let (Some(a), Some(b)) = (
+                extremo(av, &planta, lig_ponta_da_parede(&bx)),
+                extremo(av, &planta, lig_ponta_da_parede(&cm)),
+            ) else {
+                continue;
+            };
+            if medida(a.p, b.p, Sentido::Vertical) > TOL {
+                let linha = (xmin + 12.0 * esc, (a.p.1 + b.p.1) / 2.0);
+                let cota = montar(a, b, linha, Sentido::Vertical);
+                if c.cota(id.uuid(), "cota.comodo.comprimento", 0, cota) {
+                    feitas += 1;
+                }
+            }
+        }
+    }
+    feitas
+}
+
 /// Cota a planta: as paredes desenhadas, os móveis do escopo. Devolve quantas cotas ficaram.
 pub(crate) fn cotas_da_planta(
     c: &mut Construtor<'_>,
@@ -429,7 +644,7 @@ pub(crate) fn cotas_da_planta(
             });
         // O lado de fora é o que tem menos paredes logo ao lado; no empate, o que se afasta do
         // centro das paredes.
-        let alcance = (RECUO + 2.0 * PASSO) * esc;
+        let alcance = (AFASTAMENTO_PLANTA.recuo + 2.0 * AFASTAMENTO_PLANTA.passo) * esc;
         let mut candidatos: Vec<u32> = Vec::new();
         let mut contar = |sinal: f64| -> usize {
             let pos = if sinal > 0.0 { f.hi } else { f.lo };
@@ -581,8 +796,9 @@ pub(crate) fn cotas_da_planta(
                 "cota.fachada".to_owned(),
             ));
         }
-        empilhar(c, &referencia, &candidatas);
+        empilhar(c, &referencia, &candidatas, AFASTAMENTO_PLANTA);
     }
+    cotas_dos_comodos_na_planta(c, &mut av, projeto, paredes, ambientes);
     cotas_dos_moveis_na_planta(c, &mut av, projeto, ambientes, esc);
     c.fechar_cotas()
 }
@@ -819,7 +1035,7 @@ pub(crate) fn cotas_da_elevacao(
             "cota.comprimento".to_owned(),
         ));
     }
-    empilhar(c, &em_cima, &candidatas);
+    empilhar(c, &em_cima, &candidatas, AFASTAMENTO_GERAL);
 
     // À esquerda: soleira, altura e verga de cada vão, e a altura da parede.
     let a_esquerda = Referencia {
@@ -882,7 +1098,7 @@ pub(crate) fn cotas_da_elevacao(
             altura_parede_a_def,
         ));
     }
-    empilhar(c, &a_esquerda, &candidatas);
+    empilhar(c, &a_esquerda, &candidatas, AFASTAMENTO_GERAL);
 
     // Os móveis: largura embaixo, altura à direita.
     let embaixo = Referencia {
@@ -922,8 +1138,8 @@ pub(crate) fn cotas_da_elevacao(
             ));
         }
     }
-    empilhar(c, &embaixo, &largura);
-    empilhar(c, &a_direita, &altura);
+    empilhar(c, &embaixo, &largura, AFASTAMENTO_GERAL);
+    empilhar(c, &a_direita, &altura, AFASTAMENTO_GERAL);
     c.fechar_cotas()
 }
 
@@ -972,7 +1188,7 @@ pub(crate) fn cotas_do_corte(
         base,
         "cota.plano".to_owned(),
     ));
-    empilhar(c, &em_cima, &candidatas);
+    empilhar(c, &em_cima, &candidatas, AFASTAMENTO_GERAL);
     let a_esquerda = Referencia {
         origem: (0.0, 0.0),
         dir: (0.0, 1.0),
@@ -989,7 +1205,7 @@ pub(crate) fn cotas_do_corte(
         ),
         pe_direito_a_definir,
     )];
-    empilhar(c, &a_esquerda, &pe);
+    empilhar(c, &a_esquerda, &pe, AFASTAMENTO_GERAL);
     c.fechar_cotas()
 }
 
@@ -1084,7 +1300,7 @@ pub(crate) fn cotas_do_detalhe(
             base,
             format!("cota.{papel}.{vista}.{k}"),
         );
-        empilhar(c, &referencia, &[cand]);
+        empilhar(c, &referencia, &[cand], AFASTAMENTO_GERAL);
     }
     c.fechar_cotas()
 }

@@ -1493,3 +1493,121 @@ fn escritor_nao_desenha_o_furo_fora_do_contorno_nem_o_que_some_no_recorte() {
         saida.observacoes
     );
 }
+
+/// Rebaixo de contorno dado, na face principal, com profundidade 5,5 mm.
+fn rebaixo_principal(pontos: &[(f64, f64)]) -> Usinagem {
+    Usinagem::Rebaixo {
+        face: Face::Principal,
+        contorno: pontos
+            .iter()
+            .map(|&(x, y)| Ponto2::novo(mm(x), mm(y)))
+            .collect(),
+        profundidade: mm(5.5),
+        origem: OrigemUsinagem::Manual,
+    }
+}
+
+fn alivios(d: &Dxf) -> Vec<((f64, f64), f64)> {
+    d.de_tipo("CIRCLE")
+        .into_iter()
+        .map(|e| (centro(e), e.num(40)))
+        .collect()
+}
+
+#[test]
+fn alivio_de_canto_pe_um_circulo_do_diametro_da_fresa_em_cada_canto_interno() {
+    // Rebaixo retangular inteiro dentro do contorno: os 4 cantos são convexos para dentro dele.
+    let pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![rebaixo_principal(&[
+            (100.0, 100.0),
+            (200.0, 100.0),
+            (200.0, 200.0),
+            (100.0, 200.0),
+        ])],
+    );
+    let mut p = perfil();
+    p.usinagem.alivio_de_canto = Some(mm(3.0));
+    let d = principal(&p, &pc);
+    // CIRCLE grava o raio (código 40): o raio da fresa, 3 mm.
+    let mut cantos = alivios(&d);
+    cantos.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    assert_eq!(
+        cantos,
+        vec![
+            ((100.0, 100.0), 3.0),
+            ((100.0, 200.0), 3.0),
+            ((200.0, 100.0), 3.0),
+            ((200.0, 200.0), 3.0),
+        ]
+    );
+    // Os círculos seguem a camada do rebaixo, como qualquer outra usinagem dele.
+    let do_rebaixo = d.da_camada("REBAIXO_P5_5");
+    assert_eq!(do_rebaixo.len(), 5, "o rebaixo mais os 4 círculos");
+
+    // Sem o alívio (padrão), nenhum círculo a mais.
+    let sem = principal(&perfil(), &pc);
+    assert!(alivios(&sem).is_empty());
+}
+
+#[test]
+fn alivio_de_canto_nao_vai_para_canto_sobre_o_contorno_nem_para_canto_reentrante() {
+    // Rebaixo encostado na borda esquerda (x = 0): os dois cantos da borda ficam abertos e não
+    // ganham alívio; o canto de dentro sim.
+    let encostado = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![rebaixo_principal(&[
+            (0.0, 100.0),
+            (50.0, 100.0),
+            (50.0, 200.0),
+            (0.0, 200.0),
+        ])],
+    );
+    let mut p = perfil();
+    p.usinagem.alivio_de_canto = Some(mm(3.0));
+    let mut cantos = alivios(&principal(&p, &encostado));
+    cantos.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    assert_eq!(cantos, vec![((50.0, 100.0), 3.0), ((50.0, 200.0), 3.0)]);
+
+    // Rebaixo em L: o canto reentrante (150, 150) não é canto de alívio; os outros 5 são.
+    let em_l = peca(
+        "A-01-02",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![rebaixo_principal(&[
+            (100.0, 100.0),
+            (300.0, 100.0),
+            (300.0, 150.0),
+            (150.0, 150.0),
+            (150.0, 300.0),
+            (100.0, 300.0),
+        ])],
+    );
+    let cantos = alivios(&principal(&p, &em_l));
+    assert_eq!(cantos.len(), 5);
+    assert!(!cantos.iter().any(|(c, _)| *c == (150.0, 150.0)));
+}
+
+#[test]
+fn alivio_de_canto_zero_e_erro_de_validacao() {
+    let mut p = perfil();
+    p.usinagem.alivio_de_canto = Some(Medida::ZERO);
+    assert!(
+        p.validar()
+            .iter()
+            .any(|e| e.campo == "usinagem.alivio_de_canto")
+    );
+    p.usinagem.alivio_de_canto = Some(mm(3.0));
+    assert!(
+        !p.validar()
+            .iter()
+            .any(|e| e.campo == "usinagem.alivio_de_canto")
+    );
+}

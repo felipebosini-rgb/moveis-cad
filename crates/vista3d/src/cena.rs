@@ -637,6 +637,9 @@ impl MalhaMundo {
         let mut uvs: Vec<[[f32; 2]; 3]> = Vec::new();
         let dims = [c, l, e];
         let (nx, nz) = (xs.len() - 1, zs.len() - 1);
+        // Os lados da casca no plano: `(z, x0, x1)` (horizontais) e `(x, z0, z1)` (verticais), em µm.
+        let mut lados_z: Vec<(i64, i64, i64)> = Vec::new();
+        let mut lados_x: Vec<(i64, i64, i64)> = Vec::new();
         // Célula (i, j) = `[xs[i], xs[i+1]] × [zs[j], zs[j+1]]`: é matéria se nenhum vão a cobre.
         let materia = |i: usize, j: usize| {
             let (a, b) = (xs[i], xs[i + 1]);
@@ -694,20 +697,52 @@ impl MalhaMundo {
                     let n = NORMAL_DO_PAR[k / 2];
                     uvs.push(tri.map(|q| uv_da_face(locais[q], n, dims, veio)));
                 }
+                // Lados da casca no plano xz (para as arestas): só os que dão para fora.
+                if sai[0] {
+                    lados_z.push((zs[j], xs[i], xs[i + 1]));
+                }
+                if sai[1] {
+                    lados_z.push((zs[j + 1], xs[i], xs[i + 1]));
+                }
+                if sai[4] {
+                    lados_x.push((xs[i], zs[j], zs[j + 1]));
+                }
+                if sai[5] {
+                    lados_x.push((xs[i + 1], zs[j], zs[j + 1]));
+                }
             }
         }
-        // Arestas: o contorno da parede e o de cada vão, em y = 0 e y = l.
+        // Arestas: só o contorno da casca (sem as linhas que atravessam um vão), em y = 0 e y = l, e
+        // uma quina em cada ponta de lado. Os lados seguidos na mesma linha viram um lado só.
         let mut arestas: Vec<[u32; 2]> = Vec::new();
-        contorno_do_retangulo(
-            t,
-            l,
-            [0, c_um, 0, e_um],
-            &mut indice,
-            &mut posicoes,
-            &mut arestas,
-        );
-        for v in &vaos_um {
-            contorno_do_retangulo(t, l, *v, &mut indice, &mut posicoes, &mut arestas);
+        let lados_z = juntar_lados(lados_z);
+        let lados_x = juntar_lados(lados_x);
+        let mut quinas: BTreeSet<[i64; 2]> = BTreeSet::new();
+        for &(z, a, b) in &lados_z {
+            for y in [0.0, l] {
+                let mut no =
+                    |x: i64| vertice(&mut indice, &mut posicoes, t, [mm_de_um(x), y, mm_de_um(z)]);
+                arestas.push([no(a), no(b)]);
+            }
+            quinas.extend([[a, z], [b, z]]);
+        }
+        for &(x, a, b) in &lados_x {
+            for y in [0.0, l] {
+                let mut no =
+                    |z: i64| vertice(&mut indice, &mut posicoes, t, [mm_de_um(x), y, mm_de_um(z)]);
+                arestas.push([no(a), no(b)]);
+            }
+            quinas.extend([[x, a], [x, b]]);
+        }
+        for [x, z] in quinas {
+            let ia = vertice(
+                &mut indice,
+                &mut posicoes,
+                t,
+                [mm_de_um(x), 0.0, mm_de_um(z)],
+            );
+            let ib = vertice(&mut indice, &mut posicoes, t, [mm_de_um(x), l, mm_de_um(z)]);
+            arestas.push([ia, ib]);
         }
         arestas.sort_unstable_by_key(|a| (a[0].min(a[1]), a[0].max(a[1])));
         arestas.dedup_by_key(|a| (a[0].min(a[1]), a[0].max(a[1])));
@@ -1120,26 +1155,18 @@ fn vertice(
     i
 }
 
-/// As arestas do retângulo `[x0, x1, z0, z1]` (µm) da parede de espessura `l`, em `y = 0` e
-/// `y = l`, e as quatro quinas que ligam as duas faces.
-fn contorno_do_retangulo(
-    t: &Transformacao,
-    l: f64,
-    [x0, x1, z0, z1]: [i64; 4],
-    indice: &mut HashMap<[u64; 3], u32>,
-    posicoes: &mut Vec<V3>,
-    arestas: &mut Vec<[u32; 2]>,
-) {
-    let quinas = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)];
-    for k in 0..4 {
-        let (a, b) = quinas[k];
-        let (c2, d2) = quinas[(k + 1) % 4];
-        let mut no =
-            |x: i64, y: f64, z: i64| vertice(indice, posicoes, t, [mm_de_um(x), y, mm_de_um(z)]);
-        let (ia, ib) = (no(a, 0.0, b), no(c2, 0.0, d2));
-        let (ja, jb) = (no(a, l, b), no(c2, l, d2));
-        arestas.extend([[ia, ib], [ja, jb], [ia, ja]]);
+/// Junta os lados (`(linha, a, b)`, em µm) que estão na mesma linha e se tocam (`b` de um é `a` do
+/// outro), para que um lado inteiro seja uma aresta só.
+fn juntar_lados(mut lados: Vec<(i64, i64, i64)>) -> Vec<(i64, i64, i64)> {
+    lados.sort_unstable();
+    let mut juntados: Vec<(i64, i64, i64)> = Vec::new();
+    for (linha, a, b) in lados {
+        match juntados.last_mut() {
+            Some(ultimo) if ultimo.0 == linha && ultimo.2 == a => ultimo.2 = b,
+            _ => juntados.push((linha, a, b)),
+        }
     }
+    juntados
 }
 
 /// Micrômetros inteiros de uma medida em mm. As posições das partes e da chapa são comparadas
@@ -5517,6 +5544,71 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             (area - esperada).abs() < 1e-3 * esperada,
             "área {area:.0} mm², esperada {esperada:.0} mm² (a diferença é face interna)"
         );
+    }
+
+    #[test]
+    fn arestas_do_contorno_nao_atravessam_o_vao() {
+        // Nenhum ponto médio de aresta cai dentro de um vão, nem sobre o chão ou o teto que o vão corta
+        // (a porta no chão, o vão até o topo, os vãos sobrepostos). Com a grade antiga, a porta tinha
+        // quatro arestas no vão: a linha do chão atravessando, e as do contorno de cada vão.
+        fn arestas_no_vao(malha: &MalhaMundo, vaos: &[(f64, f64, f64, f64)], altura: f64) -> usize {
+            let tol = 1e-3;
+            malha
+                .arestas
+                .iter()
+                .filter(|a| {
+                    let (p, q) = (malha.posicoes[a[0] as usize], malha.posicoes[a[1] as usize]);
+                    let m = [
+                        (p[0] + q[0]) / 2.0,
+                        (p[1] + q[1]) / 2.0,
+                        (p[2] + q[2]) / 2.0,
+                    ];
+                    vaos.iter().any(|&(x0, x1, z0, z1)| {
+                        let no_meio = m[0] > x0 + tol && m[0] < x1 - tol;
+                        let dentro = no_meio && m[2] > z0 + tol && m[2] < z1 - tol;
+                        let chao = no_meio && m[2].abs() < tol && z0 < tol;
+                        let teto = no_meio && (m[2] - altura).abs() < tol && z1 > altura - tol;
+                        dentro || chao || teto
+                    })
+                })
+                .count()
+        }
+        let casos: [(
+            &[(modelo::TipoAbertura, f64, f64, f64, f64)],
+            Vec<(f64, f64, f64, f64)>,
+        ); 3] = [
+            // Porta no chão: 1000..1800 em x, de 0 a 2100.
+            (
+                &[(modelo::TipoAbertura::Porta, 1000.0, 800.0, 2100.0, 0.0)],
+                vec![(1000.0, 1800.0, 0.0, 2100.0)],
+            ),
+            // Janela até o teto: de 1000 a 1800 em x, de 1000 a 2700 em z.
+            (
+                &[(modelo::TipoAbertura::Janela, 1000.0, 800.0, 1700.0, 1000.0)],
+                vec![(1000.0, 1800.0, 1000.0, 2700.0)],
+            ),
+            // Duas janelas sobrepostas em x (1000..2200 e 1800..3000).
+            (
+                &[
+                    (modelo::TipoAbertura::Janela, 1000.0, 1200.0, 1200.0, 1000.0),
+                    (modelo::TipoAbertura::Janela, 1800.0, 1200.0, 800.0, 1200.0),
+                ],
+                vec![
+                    (1000.0, 2200.0, 1000.0, 2200.0),
+                    (1800.0, 3000.0, 1200.0, 2000.0),
+                ],
+            ),
+        ];
+        for (aberturas, vaos) in casos {
+            let (projeto, parede) = projeto_com_parede_e_aberturas(4000.0, 2700.0, aberturas);
+            let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+            let malha = &objeto_da_parede(&cena, parede).malha;
+            assert_eq!(
+                arestas_no_vao(malha, &vaos, 2700.0),
+                0,
+                "aberturas {aberturas:?}"
+            );
+        }
     }
 
     #[test]

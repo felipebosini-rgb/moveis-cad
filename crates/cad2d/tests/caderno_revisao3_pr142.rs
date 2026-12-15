@@ -503,3 +503,152 @@ fn t2_comodo_pequeno_reduz_com_aviso_e_mantem_a_definir() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// T3: a folha sai só do conjunto comum; a situação ganha a sua escala e, se preciso, a sua folha
+// ---------------------------------------------------------------------------------------
+
+/// Põe na casa um terreno retangular `x0..x1` por `y0..y1` (mm), na camada de referência do terreno.
+fn com_terreno(casa: &mut casa_d7::CasaD7, x0: f64, y0: f64, x1: f64, y1: f64) {
+    use cad2d::vistas::CAMADA_REF_TERRENO;
+    use modelo::{
+        COR_POR_CAMADA, Camada, Desenho2D, Documento2D, DonoDesenho, ESPESSURA_POR_CAMADA,
+        Entidade2D, Polilinha, Propriedades,
+    };
+    casa.projeto
+        .transacao("terreno", |tx| {
+            let mut doc = Documento2D::novo();
+            doc.unidade = 4;
+            doc.camadas.push(Camada::nova(CAMADA_REF_TERRENO));
+            let mut pl = Polilinha {
+                fechada: true,
+                ..Polilinha::default()
+            };
+            pl.acrescentar(x0, y0, 0.0);
+            pl.acrescentar(x1, y0, 0.0);
+            pl.acrescentar(x1, y1, 0.0);
+            pl.acrescentar(x0, y1, 0.0);
+            doc.modelo.push(Entidade2D {
+                id: modelo::Id::novo(),
+                comuns: Propriedades {
+                    camada: CAMADA_REF_TERRENO.into(),
+                    cor: COR_POR_CAMADA,
+                    espessura: ESPESSURA_POR_CAMADA,
+                    ..Propriedades::default()
+                },
+                forma: modelo::Forma2D::Polilinha(pl),
+            });
+            tx.inserir(Desenho2D {
+                nome: "Terreno".into(),
+                dono: DonoDesenho::Projeto,
+                documento: doc,
+            });
+            Ok(())
+        })
+        .expect("terreno");
+}
+
+/// Cada prancha do plano com a vista que ela mostra (vazio para os quadros) e a folha.
+fn folhas_do_plano(plano: &PlanoDoCaderno) -> Vec<(String, String, modelo::FormatoDaPrancha)> {
+    plano
+        .pranchas
+        .iter()
+        .map(|pp| {
+            let vista = pp
+                .vistas_indices
+                .first()
+                .map(|&i| plano.vistas[i].definicao.nome.clone())
+                .unwrap_or_default();
+            (pp.nome.clone(), vista, pp.formato)
+        })
+        .collect()
+}
+
+fn a3() -> modelo::FormatoDaPrancha {
+    modelo::FormatoDaPrancha::A3_PAISAGEM
+}
+
+/// T3 (decisão do coordenador, "escala primeiro"): num lote de 12 x 30 m e num de 40 x 60 m, todas
+/// as plantas, cortes, fachadas, cobertura e forro ficam em A3, como sem a situação. A situação
+/// leva a maior escala da faixa (1:100 a 1:500) que cabe em A3: 1:200 no lote menor e 1:500 no maior.
+#[test]
+fn t3_situacao_de_terreno_grande_nao_sobe_a_folha_das_plantas() {
+    for (x0, y0, x1, y1, escala_situacao) in [
+        (-2000.0, -12000.0, 10000.0, 18000.0, 200),
+        (-16000.0, -27000.0, 24000.0, 33000.0, 500),
+    ] {
+        let mut casa = casa_d7::montar_casa_d7();
+        com_terreno(&mut casa, x0, y0, x1, y1);
+        let com = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+        let sem = gerar(
+            &casa.projeto,
+            &OpcoesDoCaderno {
+                incluir_situacao: false,
+                ..OpcoesDoCaderno::default()
+            },
+        );
+        let lote = format!("lote {}x{} m", (x1 - x0) / 1000.0, (y1 - y0) / 1000.0);
+        for (nome, vista, formato) in folhas_do_plano(&com) {
+            if vista.is_empty() || vista == "Planta de Situação" {
+                continue;
+            }
+            assert_eq!(
+                formato,
+                a3(),
+                "{lote}: {nome} sai em A3, como sem a situação"
+            );
+        }
+        let sem_situacao: Vec<_> = folhas_do_plano(&sem)
+            .into_iter()
+            .map(|(_, _, f)| f)
+            .collect();
+        assert!(
+            sem_situacao.iter().all(|f| *f == a3()),
+            "{lote}: sem a situação, tudo em A3"
+        );
+        let situacao = com
+            .vistas
+            .iter()
+            .find(|v| v.definicao.nome == "Planta de Situação")
+            .expect("situação");
+        assert_eq!(
+            situacao.definicao.escala.denominador(),
+            escala_situacao,
+            "{lote}: a situação leva a maior escala da faixa que cabe na folha dela"
+        );
+    }
+}
+
+/// T3: situação de um terreno de 200 x 200 m: nem 1:500 cabe em A3, e ela vai para a menor folha que
+/// comporta (A1), com aviso. As plantas continuam em A3.
+#[test]
+fn t3_situacao_que_nao_cabe_na_folha_comum_vai_para_a_menor_que_comporta() {
+    let mut casa = casa_d7::montar_casa_d7();
+    com_terreno(&mut casa, -50000.0, -50000.0, 150000.0, 150000.0);
+    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    let mut a1_ou_maior = 0;
+    for (nome, vista, formato) in folhas_do_plano(&plano) {
+        if vista == "Planta de Situação" {
+            assert_eq!(
+                formato,
+                modelo::FormatoDaPrancha::Normalizado {
+                    serie: modelo::SerieDePapel::A1,
+                    orientacao: modelo::Orientacao::Paisagem,
+                },
+                "a situação vai para A1, a menor folha que comporta"
+            );
+            a1_ou_maior += 1;
+        } else if !vista.is_empty() {
+            assert_eq!(formato, a3(), "{nome} sai em A3");
+        }
+    }
+    assert_eq!(a1_ou_maior, 1);
+    assert!(
+        plano
+            .avisos
+            .iter()
+            .any(|a| a.contains("Planta de Situação") && a.contains("A1")),
+        "aviso da situação em outra folha: {:?}",
+        plano.avisos
+    );
+}

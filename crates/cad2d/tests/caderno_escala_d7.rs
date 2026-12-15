@@ -177,17 +177,22 @@ fn regra_antiga_menor_folha_primeiro_continua_por_opcao() {
 }
 
 /// A escala nunca fica abaixo de 1:100 (limite padrão) enquanto A0 comporta a vista. Uma parede de
-/// 200 m não cabe em A0 em 1:100 (2000 mm de papel): a escala desce até a primeira que cabe (1:200,
-/// 1000 mm), com aviso.
+/// 200 m não cabe em A0 em 1:100 (2000 mm de papel), e em 1:200 a fachada, com as cotas, passa de
+/// 1020 mm: a escala desce até a primeira que cabe (1:500), com aviso. T3 da 3ª revisão: a folha é a
+/// do conjunto comum, a menor que comporta 1:500 (A2). A situação não entra nessa conta.
 #[test]
 fn folha_sobe_quando_a_maior_vista_nao_cabe_na_menor_escala() {
     let projeto = parede_de(200_000.0);
     let plano = gerar(&projeto, &OpcoesDoCaderno::default());
-    assert_eq!(plano.pranchas[0].formato, a0(), "a folha vai até A0");
     assert_eq!(
-        plano.vistas[0].definicao.escala.denominador(),
-        200,
-        "a escala desce para 1:200: nem A0 comporta a parede em 1:100"
+        formato_da_vista(&plano, "Planta - Térreo"),
+        a2(),
+        "a planta sai na menor folha do conjunto comum"
+    );
+    assert_eq!(
+        escala_da_vista(&plano, "Planta - Térreo"),
+        500,
+        "a escala desce até a primeira que cabe: em 1:200 a fachada com as cotas não cabe em A0"
     );
     assert!(
         plano.avisos.iter().any(|a| a.contains("escala desceu")),
@@ -216,7 +221,8 @@ fn piso_configuravel_evita_o_aviso() {
         ..OpcoesDoCaderno::default()
     };
     let plano = gerar(&projeto, &opcoes);
-    assert_eq!(plano.pranchas[0].formato, a0());
+    // Com 1:500 no piso, o conjunto comum cabe em 1:500 e sai na menor folha que comporta (A2).
+    assert_eq!(formato_da_vista(&plano, "Planta - Térreo"), a2());
     let planta = plano
         .vistas
         .iter()
@@ -249,6 +255,13 @@ fn casa_de_30_m_sai_em_a1_a_1_50() {
 }
 
 /// A folha A0 da lista padrão.
+fn a2() -> FormatoDaPrancha {
+    FormatoDaPrancha::Normalizado {
+        serie: SerieDePapel::A2,
+        orientacao: Orientacao::Paisagem,
+    }
+}
+
 fn a0() -> FormatoDaPrancha {
     FormatoDaPrancha::Normalizado {
         serie: SerieDePapel::A0,
@@ -257,6 +270,33 @@ fn a0() -> FormatoDaPrancha {
 }
 
 /// Projeto com uma parede reta de `comprimento` mm (uma vista: a planta do nível).
+/// Formato da prancha que mostra a vista `nome` no plano (T3 da 3ª revisão: cada prancha tem a sua).
+fn formato_da_vista(plano: &cad2d::caderno::PlanoDoCaderno, nome: &str) -> FormatoDaPrancha {
+    let idx = plano
+        .vistas
+        .iter()
+        .position(|v| v.definicao.nome == nome)
+        .expect("vista");
+    plano
+        .pranchas
+        .iter()
+        .find(|pp| pp.vistas_indices == vec![idx])
+        .expect("prancha da vista")
+        .formato
+}
+
+/// Denominador da escala da vista `nome` no plano.
+fn escala_da_vista(plano: &cad2d::caderno::PlanoDoCaderno, nome: &str) -> u32 {
+    plano
+        .vistas
+        .iter()
+        .find(|v| v.definicao.nome == nome)
+        .expect("vista")
+        .definicao
+        .escala
+        .denominador()
+}
+
 fn parede_de(comprimento: f64) -> Projeto {
     let mut projeto = Projeto::novo("Parede");
     projeto

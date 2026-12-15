@@ -1341,14 +1341,28 @@ fn area_da_folha(formato: &FormatoDaPrancha) -> f64 {
     l * a
 }
 
+/// Folha e escalas do caderno (T3 da 3ª revisão do PR 142). A folha sai só do conjunto comum (plantas,
+/// cortes, fachadas, cobertura e forro), com uma escala só. A situação tem a sua escala: a maior da
+/// faixa dela que cabe na folha comum. Se nem a menor escala da faixa cabe nela, a situação vai para a
+/// menor folha da lista que a comporta, com aviso. As outras pranchas não mudam de folha.
+struct EscolhaDeFolhas {
+    /// Escala de cada vista, em índice de `Contexto::escalas`.
+    ks: Vec<usize>,
+    /// Folha de cada vista (na ordem de `vistas`).
+    folhas: Vec<FormatoDaPrancha>,
+    /// Folha do conjunto comum (também a dos quadros).
+    folha_comum: FormatoDaPrancha,
+    avisos: Vec<String>,
+    /// Vistas que não cabem nem na maior folha, na menor escala (R4: viram pendência).
+    nao_cabem: Vec<usize>,
+}
+
 /// Escolhe a folha e as escalas das vistas pela regra do D7, e grava a escala em cada vista.
 ///
-/// Padrão (`RegraDeEscala::EscalaPrimeiro`): a escala primeiro. Cada vista leva a maior escala da
-/// faixa do tipo dela (ver [`FaixasDeEscala`]; padrão: planta, corte, fachada e cobertura de 1:50 a
-/// 1:100, situação de 1:100 a 1:500) que cabe na janela da maior folha (A0). Plantas, cortes,
-/// fachadas, forro e cobertura usam uma escala só. A folha é a menor da lista em que todas as vistas
-/// cabem nas escalas escolhidas. Só se nem A0 couber numa vista na faixa, a escala desce abaixo do
-/// piso dela, com aviso.
+/// Padrão (`RegraDeEscala::EscalaPrimeiro`): a escala primeiro (T3 da 3ª revisão). O conjunto comum
+/// (plantas, cortes, fachadas, cobertura e forro) leva uma escala só, a maior da faixa comum que cabe
+/// na maior folha, e a folha dele é a menor da lista em que ela cabe. A situação leva a maior escala
+/// da própria faixa que cabe nessa folha; se nenhuma cabe, a menor folha da lista que a comporta.
 ///
 /// `MenorFolhaPrimeiro` é a regra antiga: a menor folha em que todas cabem, com a maior escala que
 /// cabe nela. Nenhuma das duas, quando não há solução, deixa as vistas sem escala.
@@ -1356,7 +1370,7 @@ fn escolher_folha_e_escalas(
     projeto: &Projeto,
     vistas: &mut [VistaPlanejada],
     opcoes: &OpcoesDoCaderno,
-) -> Result<(FormatoDaPrancha, Vec<String>, Vec<usize>), modelo::Erro> {
+) -> Result<EscolhaDeFolhas, modelo::Erro> {
     let mut escalas: Vec<u32> = opcoes
         .escalas_do_escritorio
         .iter()
@@ -1401,79 +1415,203 @@ fn escolher_folha_e_escalas(
         comuns: &comuns,
         n: vistas.len(),
     };
+    let nomes: Vec<String> = vistas.iter().map(|v| v.definicao.nome.clone()).collect();
+    let escolha = match opcoes.regra_de_escala {
+        RegraDeEscala::EscalaPrimeiro => {
+            escolher_escala_primeiro(&contexto, &escalas, &folhas, &faixas, &nomes)
+        }
+        RegraDeEscala::MenorFolhaPrimeiro => {
+            escolher_menor_folha_primeiro(&contexto, &escalas, &folhas)
+        }
+    };
+    for (vista, &k) in vistas.iter_mut().zip(&escolha.ks) {
+        vista.definicao.escala = EscalaDaVista::nova(escalas[k]).unwrap_or(EscalaDaVista::PADRAO);
+    }
+    Ok(escolha)
+}
+
+/// A regra "escala primeiro" (T3 da 3ª revisão): ver [`escolher_folha_e_escalas`].
+fn escolher_escala_primeiro(
+    ctx: &Contexto<'_>,
+    escalas: &[u32],
+    folhas: &[FormatoDaPrancha],
+    faixas: &[FaixaDeEscala],
+    nomes: &[String],
+) -> EscolhaDeFolhas {
+    let n = ctx.n;
     let maior = folhas
         .last()
         .copied()
         .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
+    let janela_maxima = janela_util_da_folha(&maior);
+    let menor = escalas.len() - 1;
+    let dentro: Vec<Vec<usize>> = faixas
+        .iter()
+        .map(|f| indices_na_faixa(escalas, *f))
+        .collect();
+    // Abaixo do piso: tudo a partir do teto (a escala desce só se a faixa não serve na maior folha).
+    let abaixo: Vec<Vec<usize>> = faixas
+        .iter()
+        .map(|f| indices_a_partir_do_teto(escalas, *f))
+        .collect();
+    let comuns = ctx.comuns;
+    let mut ks = vec![menor; n];
+    let mut folhas_das_vistas = vec![maior; n];
+    let mut avisos: Vec<String> = Vec::new();
+    let mut nao_cabem: Vec<usize> = Vec::new();
 
-    let (folha, ks, avisos, nao_cabem) = match opcoes.regra_de_escala {
-        RegraDeEscala::EscalaPrimeiro => {
-            let janela_maxima = janela_util_da_folha(&maior);
-            let dentro: Vec<Vec<usize>> = faixas
-                .iter()
-                .map(|f| indices_na_faixa(&escalas, *f))
-                .collect();
-            // Abaixo do piso: tudo a partir do teto (a escala de A0 só desce se a faixa não serve).
-            let abaixo_do_piso: Vec<Vec<usize>> = faixas
-                .iter()
-                .map(|f| indices_a_partir_do_teto(&escalas, *f))
-                .collect();
-            if let Some(ks) = contexto.escolher(&dentro, janela_maxima) {
-                let folha = contexto.menor_folha(&folhas, &ks).unwrap_or(maior);
-                (folha, ks, Vec::new(), Vec::new())
-            } else if let Some(ks) = contexto.escolher(&abaixo_do_piso, janela_maxima) {
-                // Só aqui a escala desce abaixo do piso (A0 não comporta a vista na faixa).
-                let folha = contexto.menor_folha(&folhas, &ks).unwrap_or(maior);
-                let mais_miuda = ks.iter().map(|&k| escalas[k]).max().unwrap_or(escalas[0]);
-                let aviso = format!(
-                    "Nem a maior folha comporta as vistas na faixa de escala automática: a escala desceu até 1:{mais_miuda}. Confira a prancha."
-                );
-                (folha, ks, vec![aviso], Vec::new())
-            } else {
-                // Nem na menor escala a maior folha comporta a vista: a maior folha na menor escala.
-                let menor = escalas.len() - 1;
-                let ks = vec![menor; vistas.len()];
-                let aviso = format!(
-                    "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
-                    escalas[menor]
-                );
-                {
-                    let nao_cabem = contexto.nao_cabem(&ks, janela_maxima);
-                    (maior, ks, vec![aviso], nao_cabem)
+    // 1. Conjunto comum: uma escala só, e a folha é a menor da lista em que ela cabe.
+    let folha_comum = if comuns.is_empty() {
+        folhas.first().copied().unwrap_or(maior)
+    } else {
+        match ctx.escolher(comuns, &dentro, janela_maxima) {
+            Some(kc) => {
+                for &i in comuns {
+                    ks[i] = kc[i];
                 }
+                ctx.menor_folha(folhas, comuns, &ks).unwrap_or(maior)
             }
-        }
-        RegraDeEscala::MenorFolhaPrimeiro => {
-            let todas: Vec<usize> = (0..escalas.len()).collect();
-            let candidatas = vec![todas; vistas.len()];
-            let achou = folhas.iter().find_map(|folha| {
-                let janela = janela_util_da_folha(folha);
-                contexto
-                    .escolher(&candidatas, janela)
-                    .filter(|ks| contexto.cabe_tudo(ks, janela))
-                    .map(|ks| (*folha, ks))
-            });
-            match achou {
-                Some((folha, ks)) => (folha, ks, Vec::new(), Vec::new()),
+            None => match ctx.escolher(comuns, &abaixo, janela_maxima) {
+                Some(kc) => {
+                    for &i in comuns {
+                        ks[i] = kc[i];
+                    }
+                    // Só aqui a escala desce abaixo do piso (A0 não comporta a vista na faixa).
+                    let mais_miuda = comuns
+                        .iter()
+                        .map(|&i| escalas[ks[i]])
+                        .max()
+                        .unwrap_or(escalas[0]);
+                    avisos.push(format!(
+                        "Nem a maior folha comporta as vistas na faixa de escala automática: a escala desceu até 1:{mais_miuda}. Confira a prancha."
+                    ));
+                    ctx.menor_folha(folhas, comuns, &ks).unwrap_or(maior)
+                }
                 None => {
-                    let menor = escalas.len() - 1;
-                    let ks = vec![menor; vistas.len()];
-                    let aviso = format!(
+                    // Nem na menor escala a maior folha comporta a vista: a maior folha na menor escala.
+                    for &i in comuns {
+                        ks[i] = menor;
+                    }
+                    avisos.push(format!(
                         "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
                         escalas[menor]
-                    );
-                    {
-                        let nao_cabem = contexto.nao_cabem(&ks, janela_util_da_folha(&maior));
-                        (maior, ks, vec![aviso], nao_cabem)
-                    }
+                    ));
+                    nao_cabem.extend(ctx.nao_cabem(comuns, &ks, janela_maxima));
+                    maior
                 }
-            }
+            },
         }
     };
-    for (vista, k) in vistas.iter_mut().zip(&ks) {
-        vista.definicao.escala = EscalaDaVista::nova(escalas[*k]).unwrap_or(EscalaDaVista::PADRAO);
+    for (i, folha) in folhas_das_vistas.iter_mut().enumerate() {
+        if comuns.contains(&i) {
+            *folha = folha_comum;
+        }
     }
-    Ok((folha, avisos, nao_cabem))
+
+    // 2. Fora do conjunto comum (a situação): a maior escala da faixa que cabe na folha comum; se não
+    // cabe, a menor folha da lista que a comporta (com aviso); se nem A0 comporta na faixa, desce a
+    // escala (aviso), e, se nem a menor escala basta, a vista sai como não cabe.
+    for i in (0..n).filter(|i| !comuns.contains(i)) {
+        let faixa = faixas[i];
+        if let Some(&k) = dentro[i]
+            .iter()
+            .find(|&&k| ctx.cabe(k, i, janela_util_da_folha(&folha_comum)))
+        {
+            ks[i] = k;
+            folhas_das_vistas[i] = folha_comum;
+            continue;
+        }
+        let achou = folhas.iter().find_map(|f| {
+            dentro[i]
+                .iter()
+                .find(|&&k| ctx.cabe(k, i, janela_util_da_folha(f)))
+                .map(|&k| (*f, k))
+        });
+        if let Some((f, k)) = achou {
+            ks[i] = k;
+            folhas_das_vistas[i] = f;
+            avisos.push(format!(
+                "{}: a folha do conjunto comum ({}) não comporta a vista na faixa de escala 1:{} a 1:{}; ela sai em {}, a menor folha da lista que a comporta.",
+                nomes[i],
+                folha_comum.rotulo(),
+                faixa.teto,
+                faixa.piso,
+                f.rotulo()
+            ));
+            continue;
+        }
+        if let Some(&k) = abaixo[i].iter().find(|&&k| ctx.cabe(k, i, janela_maxima)) {
+            ks[i] = k;
+            folhas_das_vistas[i] = maior;
+            avisos.push(format!(
+                "{}: nem a maior folha comporta a vista na faixa de escala automática: a escala desceu até 1:{}. Confira a prancha.",
+                nomes[i], escalas[k]
+            ));
+            continue;
+        }
+        ks[i] = menor;
+        folhas_das_vistas[i] = maior;
+        avisos.push(format!(
+            "{}: nenhuma folha da lista comporta a vista, nem na escala 1:{}: a vista sai na maior folha e pode sair cortada.",
+            nomes[i], escalas[menor]
+        ));
+        nao_cabem.push(i);
+    }
+    EscolhaDeFolhas {
+        ks,
+        folhas: folhas_das_vistas,
+        folha_comum,
+        avisos,
+        nao_cabem,
+    }
+}
+
+/// A regra antiga, "menor folha primeiro": a menor folha em que todas as vistas cabem, com a maior
+/// escala que cabe nela. Uma folha só para todas.
+fn escolher_menor_folha_primeiro(
+    ctx: &Contexto<'_>,
+    escalas: &[u32],
+    folhas: &[FormatoDaPrancha],
+) -> EscolhaDeFolhas {
+    let n = ctx.n;
+    let todas_as_escalas: Vec<usize> = (0..escalas.len()).collect();
+    let candidatas = vec![todas_as_escalas; n];
+    let ids: Vec<usize> = (0..n).collect();
+    let achou = folhas.iter().find_map(|folha| {
+        let janela = janela_util_da_folha(folha);
+        ctx.escolher(&ids, &candidatas, janela)
+            .filter(|ks| ctx.cabe_tudo(&ids, ks, janela))
+            .map(|ks| (*folha, ks))
+    });
+    let maior = folhas
+        .last()
+        .copied()
+        .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
+    match achou {
+        Some((folha, ks)) => EscolhaDeFolhas {
+            ks,
+            folhas: vec![folha; n],
+            folha_comum: folha,
+            avisos: Vec::new(),
+            nao_cabem: Vec::new(),
+        },
+        None => {
+            let menor = escalas.len() - 1;
+            let ks = vec![menor; n];
+            let aviso = format!(
+                "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
+                escalas[menor]
+            );
+            let nao_cabem = ctx.nao_cabem(&ids, &ks, janela_util_da_folha(&maior));
+            EscolhaDeFolhas {
+                ks,
+                folhas: vec![maior; n],
+                folha_comum: maior,
+                avisos: vec![aviso],
+                nao_cabem,
+            }
+        }
+    }
 }
 
 /// Índices (em `escalas`) das escalas que cabem na faixa `f`: `teto <= denominador <= piso`.
@@ -1500,23 +1638,30 @@ struct Contexto<'a> {
 }
 
 impl Contexto<'_> {
-    /// Índices (em `escalas`) escolhidos para cada vista. `candidatas[i]` são as escalas que a vista
-    /// `i` pode usar, em ordem crescente de denominador (da maior escala para a menor). Cada vista
-    /// leva a primeira delas que cabe na `janela`; o conjunto comum leva uma escala só, a menor que
-    /// serviu para todas. `None` se alguma vista não cabe em nenhuma candidata.
-    fn escolher(&self, candidatas: &[Vec<usize>], janela: (f64, f64)) -> Option<Vec<usize>> {
-        let mut ks = Vec::with_capacity(self.n);
-        for (i, cands) in candidatas.iter().enumerate().take(self.n) {
-            let k = *cands
-                .iter()
-                .find(|&&k| cabe_na_janela(self.medidas[k][i], self.escalas[k], janela))?;
-            ks.push(k);
+    /// Escalas (índices em `escalas`) escolhidas para as vistas `ids`. `candidatas[i]` são as escalas
+    /// que a vista `i` pode usar, da maior escala para a menor. Cada vista leva a primeira delas que
+    /// cabe na `janela`. As do conjunto comum levam uma escala só, a mais miúda das escolhidas. `None`
+    /// se alguma vista não cabe em nenhuma candidata, ou se o conjunto comum não cabe nessa escala.
+    fn escolher(
+        &self,
+        ids: &[usize],
+        candidatas: &[Vec<usize>],
+        janela: (f64, f64),
+    ) -> Option<Vec<usize>> {
+        let mut ks = vec![0; self.n];
+        for &i in ids {
+            ks[i] = *candidatas[i].iter().find(|&&k| self.cabe(k, i, janela))?;
         }
-        if let Some(kc) = self.comuns.iter().map(|&i| ks[i]).max() {
-            for &i in self.comuns {
+        let do_comum: Vec<usize> = ids
+            .iter()
+            .copied()
+            .filter(|i| self.comuns.contains(i))
+            .collect();
+        if let Some(kc) = do_comum.iter().map(|&i| ks[i]).max() {
+            for &i in &do_comum {
                 ks[i] = kc;
             }
-            if !self.cabe_tudo(&ks, janela) {
+            if !self.cabe_tudo(&do_comum, &ks, janela) {
                 // O conjunto comum não cabe na escala comum: a regra fica sem solução nestas candidatas.
                 return None;
             }
@@ -1524,23 +1669,34 @@ impl Contexto<'_> {
         Some(ks)
     }
 
-    /// Índices das vistas que não cabem na `janela` nas escalas `ks` (R4: viram pendência).
-    fn nao_cabem(&self, ks: &[usize], janela: (f64, f64)) -> Vec<usize> {
-        (0..self.n)
-            .filter(|&i| !cabe_na_janela(self.medidas[ks[i]][i], self.escalas[ks[i]], janela))
+    /// A vista `i` cabe na `janela` na escala `k`.
+    fn cabe(&self, k: usize, i: usize, janela: (f64, f64)) -> bool {
+        cabe_na_janela(self.medidas[k][i], self.escalas[k], janela)
+    }
+
+    /// As vistas `ids` que não cabem na `janela` nas escalas `ks` (R4: viram pendência).
+    fn nao_cabem(&self, ids: &[usize], ks: &[usize], janela: (f64, f64)) -> Vec<usize> {
+        ids.iter()
+            .copied()
+            .filter(|&i| !self.cabe(ks[i], i, janela))
             .collect()
     }
 
-    /// Todas as vistas cabem na `janela` nas escalas `ks`.
-    fn cabe_tudo(&self, ks: &[usize], janela: (f64, f64)) -> bool {
-        (0..self.n).all(|i| cabe_na_janela(self.medidas[ks[i]][i], self.escalas[ks[i]], janela))
+    /// Todas as vistas `ids` cabem na `janela` nas escalas `ks`.
+    fn cabe_tudo(&self, ids: &[usize], ks: &[usize], janela: (f64, f64)) -> bool {
+        ids.iter().all(|&i| self.cabe(ks[i], i, janela))
     }
 
-    /// A menor folha da lista (por área) em que todas as vistas cabem nas escalas `ks`.
-    fn menor_folha(&self, folhas: &[FormatoDaPrancha], ks: &[usize]) -> Option<FormatoDaPrancha> {
+    /// A menor folha da lista (por área) em que as vistas `ids` cabem nas escalas `ks`.
+    fn menor_folha(
+        &self,
+        folhas: &[FormatoDaPrancha],
+        ids: &[usize],
+        ks: &[usize],
+    ) -> Option<FormatoDaPrancha> {
         folhas
             .iter()
-            .find(|f| self.cabe_tudo(ks, janela_util_da_folha(f)))
+            .find(|f| self.cabe_tudo(ids, ks, janela_util_da_folha(f)))
             .copied()
     }
 }
@@ -1919,23 +2075,25 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     // Escolha de folha e escalas (D7): automática pela regra, ou fixa pelas opções (manual).
     let mut avisos: Vec<String> = Vec::new();
     let mut nao_cabem: Vec<usize> = Vec::new();
-    let formato = if opcoes.automatico {
+    // Folha de cada prancha, e a do conjunto comum (T3 da 3ª revisão: a situação pode ter a sua).
+    let (formatos, formato_comum): (Vec<FormatoDaPrancha>, FormatoDaPrancha) = if opcoes.automatico
+    {
         match escolher_folha_e_escalas(projeto, &mut vistas, opcoes) {
-            Ok((folha, av, nc)) => {
-                avisos.extend(av);
-                nao_cabem = nc;
-                folha
+            Ok(escolha) => {
+                avisos.extend(escolha.avisos);
+                nao_cabem = escolha.nao_cabem;
+                (escolha.folhas, escolha.folha_comum)
             }
             Err(_) => {
                 avisos.push(
                     "Não foi possível medir as vistas: o caderno usou a folha e as escalas fixas das opções."
                         .to_owned(),
                 );
-                opcoes.formato
+                (vec![opcoes.formato; vistas.len()], opcoes.formato)
             }
         }
     } else {
-        opcoes.formato
+        (vec![opcoes.formato; vistas.len()], opcoes.formato)
     };
     avisos.extend(aviso_de_paginacao);
     avisos.extend(opcoes.avisos_de_carga.iter().cloned());
@@ -1946,7 +2104,6 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             avisos.push("Não foi possível conferir os avisos das vistas do caderno.".to_owned())
         }
     }
-    let margens = MargensDaPrancha::nbr_10068(&formato);
     let fazer_carimbo = || {
         let mut c = Carimbo::default();
         c.campos
@@ -1977,11 +2134,12 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                 .campos
                 .insert(CAMPO_NAO_CABE.to_owned(), vp.definicao.nome.clone());
         }
+        let formato = formatos[i];
         pranchas.push(PranchaPlanejada {
             nome: vp.definicao.nome.clone(),
             numero: 0,
             formato,
-            margens,
+            margens: MargensDaPrancha::nbr_10068(&formato),
             carimbo,
             vistas_indices: vec![i],
             incluir_quadros: false,
@@ -1991,8 +2149,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         pranchas.push(PranchaPlanejada {
             nome: "Quadros".to_owned(),
             numero: 0,
-            formato,
-            margens,
+            formato: formato_comum,
+            margens: MargensDaPrancha::nbr_10068(&formato_comum),
             carimbo: fazer_carimbo(),
             vistas_indices: Vec::new(),
             incluir_quadros: true,

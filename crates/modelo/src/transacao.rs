@@ -7,10 +7,11 @@ use crate::apresentacao::{Desenho2D, DonoDesenho};
 use crate::aviso::RefObjeto;
 use crate::catalogo::ItemFerragem;
 use crate::chapa::Chapa;
-use crate::construcao::{ApoioDoPonto, Comodo};
+use crate::construcao::{ApoioDoPonto, Comodo, MAX_ABERTURAS_POR_LAJE};
 use crate::desenho2d::Documento2D;
 use crate::diferenca::AlteracaoDesenho;
 use crate::erro::Erro;
+use crate::geometria::MAX_PONTOS_CONTORNO;
 use crate::id::Id;
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};
@@ -79,6 +80,7 @@ impl Projeto {
             // e recuperação reaplicam um passo que já foi aceito (inclusive o "antes" de uma
             // cobertura antiga), então não passam por aqui.
             tx.validar_coberturas_do_usuario()?;
+            tx.validar_vaos_da_laje_do_usuario()?;
         }
         tx.validar()?;
         Ok((r, tx.concluir(nome)))
@@ -848,6 +850,40 @@ impl Tx<'_> {
                 return Err(Erro::CoberturaNaoConvexaComVariasAguas {
                     objeto: IdQualquer::de(e.id),
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// R1 (M6, teto de vãos): a criação e a edição do usuário não passam de
+    /// [`MAX_ABERTURAS_POR_LAJE`] vãos nem de [`MAX_PONTOS_CONTORNO`] pontos somados nos vãos. Abrir
+    /// arquivo não tem esse teto: um arquivo antigo com mais vãos abre, e só a transação que cria a
+    /// laje ou muda os vãos dela é recusada. Só `Projeto::transacao` chama isto; `Projeto::aplicar`
+    /// (desfazer, refazer, recuperação) não.
+    fn validar_vaos_da_laje_do_usuario(&self) -> Result<(), Erro> {
+        for a in &self.diario {
+            if let Alteracao::Lajes(e) = a
+                && let Some(atual) = self.projeto.obter(e.id)
+                && e.antes
+                    .as_ref()
+                    .is_none_or(|antes| antes.aberturas != atual.aberturas)
+            {
+                let objeto = IdQualquer::de(e.id);
+                if atual.aberturas.len() > MAX_ABERTURAS_POR_LAJE {
+                    return Err(Erro::ListaGrandeDemais {
+                        objeto,
+                        campo: "aberturas".into(),
+                        maximo: MAX_ABERTURAS_POR_LAJE,
+                    });
+                }
+                let pontos: usize = atual.aberturas.iter().map(Vec::len).sum();
+                if pontos > MAX_PONTOS_CONTORNO {
+                    return Err(Erro::ContornoComPontosDemais {
+                        objeto,
+                        campo: "aberturas".into(),
+                        quantidade: pontos,
+                    });
+                }
             }
         }
         Ok(())

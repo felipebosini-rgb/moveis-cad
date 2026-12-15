@@ -1296,6 +1296,107 @@ fn laje_com_pontos_demais_nos_vaos_e_recusada() {
     );
 }
 
+/// Um vão quadrado de 10 mm da fila da laje de `laje_com_vaos_quadrados` (o `i`-ésimo).
+fn vao_da_fila(i: usize) -> Vec<PontoPlanta> {
+    let x = 100.0 + (i % 100) as f64 * 150.0;
+    let y = 100.0 + (i / 100) as f64 * 150.0;
+    pts(&[(x, y), (x + 10.0, y), (x + 10.0, y + 10.0), (x, y + 10.0)])
+}
+
+/// Põe os vãos da laje (o objeto com `elevacao_topo` e `contorno`; sem vãos, o JSON omite
+/// `aberturas`) no JSON do projeto.
+fn trocar_aberturas_da_laje(v: &mut serde_json::Value, vaos: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Object(m) => {
+            if m.contains_key("elevacao_topo") && m.contains_key("contorno") {
+                m.insert("aberturas".into(), vaos.clone());
+                return true;
+            }
+            m.values_mut().any(|x| trocar_aberturas_da_laje(x, vaos))
+        }
+        serde_json::Value::Array(a) => a.iter_mut().any(|x| trocar_aberturas_da_laje(x, vaos)),
+        _ => false,
+    }
+}
+
+/// O JSON de um projeto com uma laje (sem vãos) cujos vãos são os dados. Os vãos entram direto no
+/// JSON, como num arquivo gravado antes do teto: a transação não deixa montar esse caso.
+fn json_com_vaos_na_laje(vaos: &[Vec<PontoPlanta>]) -> serde_json::Value {
+    let mut p = exemplo();
+    p.transacao("laje", |tx| {
+        tx.inserir(laje_com_vaos_quadrados(0));
+        Ok(())
+    })
+    .expect("laje sem vãos");
+    let mut v = serde_json::to_value(&p).expect("serializa");
+    let novos = serde_json::to_value(vaos).expect("serializa os vãos");
+    assert!(
+        trocar_aberturas_da_laje(&mut v, &novos),
+        "a laje não está no JSON"
+    );
+    v
+}
+
+/// Abre o JSON, confere e regrava: a regravação reabre igual.
+fn abre_confere_e_regrava(v: serde_json::Value) {
+    let p: Projeto = serde_json::from_value(v).expect("o arquivo abre");
+    p.validar().expect("o projeto aberto valida");
+    let texto = serde_json::to_string(&p).expect("regrava");
+    let de_novo: Projeto = serde_json::from_str(&texto).expect("o arquivo regravado reabre");
+    assert_eq!(serde_json::to_string(&de_novo).expect("serializa"), texto);
+}
+
+/// R1 (M6): o teto de 256 vãos é da criação e edição do usuário, não de abrir arquivo. Um arquivo
+/// com 257 vãos (ou o diário de recuperação com ele) abre, confere e regrava.
+#[test]
+fn arquivo_com_vaos_demais_abre_confere_e_regrava() {
+    let vaos: Vec<_> = (0..TETO_DE_VAOS + 1).map(vao_da_fila).collect();
+    abre_confere_e_regrava(json_com_vaos_na_laje(&vaos));
+}
+
+/// R1 (M6): dois vãos de 2600 pontos (cada um abaixo de `MAX_PONTOS_CONTORNO`, 5200 somados) abrem.
+#[test]
+fn arquivo_com_pontos_demais_nos_vaos_abre_confere_e_regrava() {
+    let vaos = vec![
+        circulo_em(2600, 5_000.0, 5_000.0, 800.0),
+        circulo_em(2600, 15_000.0, 15_000.0, 800.0),
+    ];
+    abre_confere_e_regrava(json_com_vaos_na_laje(&vaos));
+}
+
+/// A sobreposição de vãos continua recusada com muitos vãos (o pré-filtro por caixa envolvente não
+/// pode deixar passar um par que se cruza): o vão 200 cruza o vão 150 e é o único par.
+#[test]
+fn vao_que_cruza_outro_entre_muitos_e_recusado() {
+    let mut vaos: Vec<_> = (0..200).map(vao_da_fila).collect();
+    vaos.push(pts(&[
+        (7605.0, 255.0),
+        (7615.0, 255.0),
+        (7615.0, 265.0),
+        (7605.0, 265.0),
+    ]));
+    let mut p = exemplo();
+    let erro = p
+        .transacao("vão que cruza", |tx| {
+            let mut laje = laje_com_vaos_quadrados(0);
+            laje.aberturas = vaos;
+            tx.inserir(laje);
+            Ok(())
+        })
+        .expect_err("o vão que cruza outro deve ser recusado");
+    assert!(
+        matches!(
+            erro,
+            Erro::AberturasDaLajeSeSobrepoem {
+                primeira: 150,
+                segunda: 200,
+                ..
+            }
+        ),
+        "{erro}"
+    );
+}
+
 /// Um cômodo de 4 x 3 m, com paredes de 150 mm nos eixos do retângulo, no nível `Térreo`.
 /// Devolve o projeto e o ambiente.
 fn comodo_de_quatro_paredes() -> (Projeto, Id<Ambiente>) {

@@ -21,7 +21,7 @@
 //!   invariante de que o projeto era válido antes da transação; por isso **nunca aceita o que a
 //!   completa recusa** (teste diferencial em `diferenca/testes.rs`).
 
-use crate::construcao::{ApoioDoPonto, MAX_ABERTURAS_POR_LAJE, ponto_no_poligono};
+use crate::construcao::{ApoioDoPonto, ponto_no_poligono};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::ajuste::{Alvo, Mudanca, Valor};
@@ -37,7 +37,7 @@ use crate::desenho2d::{Documento2D, Entidade2D, Forma2D, mesmo_nome};
 use crate::diferenca::{AlteracaoDesenho, DiferencaDocumento, DiferencaLista};
 use crate::erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 use crate::geometria::{
-    COORDENADA_MAXIMA, DefeitoPoligono, MAX_PONTOS_CONTORNO, PontoPlanta, Transformacao,
+    COORDENADA_MAXIMA, DefeitoPoligono, PontoPlanta, TOLERANCIA_POLIGONO, Transformacao,
     poligono_simples,
 };
 use crate::geometria::{poligono_contido_em, poligonos_se_sobrepoem};
@@ -549,6 +549,51 @@ fn aparencia_do_material(o: IdQualquer, a: &AparenciaMaterial) -> R {
 }
 
 /// Contorno de polígono fechado simples (ver [`poligono_simples`]).
+/// Duas aberturas de uma laje não podem se sobrepor nem se tocar. Só entram no teste os pares
+/// cujas caixas envolventes se tocam (com a margem de [`TOLERANCIA_POLIGONO`], que é a que
+/// `poligonos_se_sobrepoem` usa), por varredura em x: um arquivo com muitos vãos separados não custa
+/// quadrático. Devolve o primeiro par que se sobrepõe, com `primeira < segunda`.
+fn aberturas_nao_se_sobrepoem(objeto: IdQualquer, aberturas: &[Vec<PontoPlanta>]) -> R {
+    let margem = 2.0 * TOLERANCIA_POLIGONO;
+    // [min x, min y, max x, max y]; os pontos já foram conferidos como finitos pelo `contorno`.
+    let caixas: Vec<[f64; 4]> = aberturas
+        .iter()
+        .map(|ab| {
+            ab.iter().fold(
+                [
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                ],
+                |c, p| [c[0].min(p.x), c[1].min(p.y), c[2].max(p.x), c[3].max(p.y)],
+            )
+        })
+        .collect();
+    let mut ordem: Vec<usize> = (0..aberturas.len()).collect();
+    ordem.sort_by(|&a, &b| caixas[a][0].total_cmp(&caixas[b][0]));
+    for (k, &a) in ordem.iter().enumerate() {
+        for &b in &ordem[k + 1..] {
+            // Ordenados pelo x mínimo: a partir daqui nenhum vão seguinte alcança o `a` em x.
+            if caixas[b][0] > caixas[a][2] + margem {
+                break;
+            }
+            if caixas[b][1] > caixas[a][3] + margem || caixas[a][1] > caixas[b][3] + margem {
+                continue;
+            }
+            let (primeira, segunda) = (a.min(b), a.max(b));
+            if poligonos_se_sobrepoem(&aberturas[primeira], &aberturas[segunda]) {
+                return Err(Erro::AberturasDaLajeSeSobrepoem {
+                    objeto,
+                    primeira,
+                    segunda,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn contorno(objeto: IdQualquer, campo: &str, pontos: &[PontoPlanta]) -> R {
     let campo_proprio = campo.to_owned();
     poligono_simples(pontos).map_err(|defeito| match defeito {
@@ -1636,33 +1681,9 @@ impl Validador<'_> {
                     });
                 }
             }
-            // O teto vem antes dos pares: a comparação de pares é O(A²·P²).
-            if l.aberturas.len() > MAX_ABERTURAS_POR_LAJE {
-                return Err(Erro::ListaGrandeDemais {
-                    objeto: o,
-                    campo: "aberturas".into(),
-                    maximo: MAX_ABERTURAS_POR_LAJE,
-                });
-            }
-            let pontos_nos_vaos: usize = l.aberturas.iter().map(Vec::len).sum();
-            if pontos_nos_vaos > MAX_PONTOS_CONTORNO {
-                return Err(Erro::ContornoComPontosDemais {
-                    objeto: o,
-                    campo: "aberturas".into(),
-                    quantidade: pontos_nos_vaos,
-                });
-            }
-            for i in 0..l.aberturas.len() {
-                for j in (i + 1)..l.aberturas.len() {
-                    if poligonos_se_sobrepoem(&l.aberturas[i], &l.aberturas[j]) {
-                        return Err(Erro::AberturasDaLajeSeSobrepoem {
-                            objeto: o,
-                            primeira: i,
-                            segunda: j,
-                        });
-                    }
-                }
-            }
+            // Sem teto de vãos aqui: abrir arquivo não recusa vão demais (R1). O teto da criação e
+            // da edição do usuário vale em `Projeto::transacao`.
+            aberturas_nao_se_sobrepoem(o, &l.aberturas)?;
             finito(o, "elevacao_topo", l.elevacao_topo)?;
             obra_positiva(o, "espessura", l.espessura)?;
             referencias(d, o, "etiquetas", &l.etiquetas)?;

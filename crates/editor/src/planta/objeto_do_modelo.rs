@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cad2d::comandos::Comando;
-use modelo::{Abertura, Entidade2D, Id, Parede, Ponto2D, PontoPlanta, Projeto, Tx};
+use modelo::{Abertura, ApoioDoPonto, Entidade2D, Id, Parede, Ponto2D, PontoPlanta, Projeto, Tx};
 
 use super::vista::item_do_modelo;
 use super::{Mundo, Planta};
@@ -306,6 +306,32 @@ pub(super) fn itens_apagaveis(mundo: &Mundo<'_>) -> Vec<Item> {
         .unwrap_or_default()
 }
 
+/// Tira da lista de apagar as aberturas e os pontos cuja parede também está nela. A parede leva os
+/// dois na cascata do modelo; apagá-los de novo faria a transação inteira ser recusada (R1).
+fn sem_os_que_a_parede_leva(projeto: &Projeto, itens: Vec<Item>) -> Vec<Item> {
+    let paredes: BTreeSet<Id<Parede>> = itens
+        .iter()
+        .filter_map(|i| match i {
+            Item::Parede(p) => Some(*p),
+            _ => None,
+        })
+        .collect();
+    itens
+        .into_iter()
+        .filter(|i| {
+            let parede_do_item = match i {
+                Item::Abertura(a) => projeto.aberturas().obter(*a).map(|ab| ab.parede),
+                Item::Ponto(p) => projeto.pontos().obter(*p).and_then(|pt| match pt.apoio {
+                    ApoioDoPonto::Parede { parede, .. } => Some(parede),
+                    _ => None,
+                }),
+                _ => None,
+            };
+            !parede_do_item.is_some_and(|p| paredes.contains(&p))
+        })
+        .collect()
+}
+
 /// Apaga um objeto na transação. A parede leva as aberturas e os pontos apoiados nela (cascata do
 /// modelo), e solta os móveis encostados.
 fn apagar_no_tx(tx: &mut Tx<'_>, item: Item) -> Result<(), modelo::Erro> {
@@ -343,7 +369,7 @@ impl Planta {
     /// Apaga os objetos do modelo selecionados, num passo só de desfazer. Devolve `false` se não
     /// havia nenhum (aí quem chama segue com o desenho livre).
     pub(super) fn apagar_objetos_do_modelo(&mut self, mundo: &mut Mundo<'_>) -> bool {
-        let itens = itens_apagaveis(mundo);
+        let itens = sem_os_que_a_parede_leva(mundo.projeto, itens_apagaveis(mundo));
         if itens.is_empty() {
             return false;
         }

@@ -1,0 +1,169 @@
+//! Correções da revisão do PR 139 (editar parede e abertura na planta): R1 a R13. Cada teste
+//! observa o comportamento pela API pública da sessão (a mesma que a planta e o 3D usam).
+
+use cad2d::vistas::Escopo;
+use editor::Sessao;
+use editor::mouse::Modificadores;
+use editor::planta::{QueMostrar, TeclaDeComando};
+use editor::selecao::Item;
+use modelo::{
+    Abertura, Ambiente, Fase, Id, LadoReferencia, Nivel, Parede, Ponto2D, PontoPlanta, Projeto,
+    SentidoAbertura, TipoAbertura,
+};
+
+fn pt(x: f64, y: f64) -> PontoPlanta {
+    PontoPlanta::novo(x, y)
+}
+
+fn q(x: f64, y: f64) -> Ponto2D {
+    Ponto2D { x, y }
+}
+
+fn parede(amb: Id<Ambiente>, a: PontoPlanta, b: PontoPlanta) -> Parede {
+    Parede {
+        ambiente: amb,
+        nivel: None,
+        inicio: a,
+        fim: b,
+        espessura: 150.0,
+        altura: 2700.0,
+        lado_referencia: LadoReferencia::Centro,
+        material_face_esquerda: None,
+        material_face_direita: None,
+        fase: Fase::Existente,
+        etiquetas: Vec::new(),
+    }
+}
+
+fn janela(p: Id<Parede>, posicao: f64) -> Abertura {
+    Abertura {
+        parede: p,
+        tipo: TipoAbertura::Janela,
+        posicao,
+        largura: 900.0,
+        altura: 1100.0,
+        peitoril: 900.0,
+        sentido: None::<SentidoAbertura>,
+        detalhe: None,
+        fase: Fase::Existente,
+        etiquetas: Vec::new(),
+    }
+}
+
+struct Sala {
+    s: Sessao,
+    baixo: Id<Parede>,
+    janela: Id<Abertura>,
+}
+
+/// Sala 6 x 3 m (paredes de baixo, direita, de cima, esquerda, ligadas pelas pontas) com uma janela
+/// de 900 mm na parede de baixo (x de 2000 a 2900). `extra` insere o que o teste precisa a mais.
+fn sala_com(extra: impl FnOnce(&mut modelo::Tx<'_>, Id<Ambiente>, Id<Parede>, Id<Parede>)) -> Sala {
+    let mut projeto = Projeto::novo("Teste");
+    let ((nivel, baixo, jan), _) = projeto
+        .transacao("sala", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: Vec::new(),
+            });
+            let amb = tx.inserir(Ambiente {
+                nome: "Sala".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: Some(nivel),
+                etiquetas: Vec::new(),
+                codigo: 0,
+            });
+            let baixo = tx.inserir(parede(amb, pt(0.0, 0.0), pt(6000.0, 0.0)));
+            let direita = tx.inserir(parede(amb, pt(6000.0, 0.0), pt(6000.0, 3000.0)));
+            tx.inserir(parede(amb, pt(6000.0, 3000.0), pt(0.0, 3000.0)));
+            tx.inserir(parede(amb, pt(0.0, 3000.0), pt(0.0, 0.0)));
+            let jan = tx.inserir(janela(baixo, 2000.0));
+            extra(tx, amb, baixo, direita);
+            Ok((nivel, baixo, jan))
+        })
+        .unwrap();
+    let mut s = Sessao::com_projeto(projeto);
+    s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel)))));
+    Sala {
+        s,
+        baixo,
+        janela: jan,
+    }
+}
+
+fn sala() -> Sala {
+    sala_com(|_, _, _, _| {})
+}
+
+fn clicar(s: &mut Sessao, x: f64, y: f64) {
+    s.planta_com(|p, m| p.clicar_em(m, q(x, y), Modificadores::NENHUM));
+}
+
+fn ultimas(s: &Sessao) -> Vec<String> {
+    s.planta()
+        .linha_de_comando()
+        .ultimas(4)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+// ---------------------------------------------------------------- R1: apagar
+
+/// R1: a parede e a janela dela na mesma seleção apagam juntas, num passo só. A janela de seleção
+/// que cobre a parede pega a janela também, e o clique na parede seguido do clique na janela soma
+/// as duas. Antes, a cascata da parede levava a janela e o passo seguinte, que apagava a janela de
+/// novo, era recusado: nada se apagava.
+#[test]
+fn r1_apagar_parede_com_a_propria_janela_selecionada() {
+    let Sala {
+        mut s,
+        baixo,
+        janela: jan,
+        ..
+    } = sala();
+    s.planta_com(|p, m| {
+        p.arrastar_de_a(
+            m,
+            q(-200.0, -200.0),
+            q(6200.0, 200.0),
+            Modificadores::NENHUM,
+        )
+    });
+    assert!(s.selecao().contem(Item::Parede(baixo)));
+    assert!(
+        s.selecao().contem(Item::Abertura(jan)),
+        "a janela de seleção cobre a janela também"
+    );
+    let antes = s.historico().passos_desfazer();
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Delete));
+    assert!(
+        !s.projeto().paredes().contem(baixo),
+        "a parede devia sumir: {:?}",
+        ultimas(&s)
+    );
+    assert!(!s.projeto().aberturas().contem(jan));
+    assert_eq!(s.historico().passos_desfazer(), antes + 1, "um passo só");
+
+    // Dois cliques: a parede e a janela entram na seleção da sessão.
+    let Sala {
+        mut s,
+        baixo,
+        janela: jan,
+        ..
+    } = sala();
+    clicar(&mut s, 1000.0, 75.0);
+    clicar(&mut s, 2450.0, 0.0);
+    assert!(s.selecao().contem(Item::Parede(baixo)) && s.selecao().contem(Item::Abertura(jan)));
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Delete));
+    assert!(
+        !s.projeto().paredes().contem(baixo),
+        "parede e janela selecionadas: a parede devia sumir ({:?})",
+        ultimas(&s)
+    );
+    assert!(!s.projeto().aberturas().contem(jan));
+}

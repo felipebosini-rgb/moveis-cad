@@ -379,14 +379,15 @@ impl Planta {
             TeclaDeComando::Esc => self.esc(mundo),
             TeclaDeComando::Tab => self.dinamica.tab(),
             TeclaDeComando::Delete => {
-                if self.maquina.is_none() && !self.apagar_objetos_do_modelo(mundo) {
-                    if !self.selecao.esta_vazia() {
-                        self.iniciar_verbo(
-                            mundo,
-                            Verbo::Cad(cad2d::comandos::NomeDoComando::Apagar),
-                            None,
-                        );
-                    }
+                if self.maquina.is_none()
+                    && !self.apagar_objetos_do_modelo(mundo)
+                    && !self.selecao.esta_vazia()
+                {
+                    self.iniciar_verbo(
+                        mundo,
+                        Verbo::Cad(cad2d::comandos::NomeDoComando::Apagar),
+                        None,
+                    );
                 }
             }
             TeclaDeComando::SetaCima => return self.linha.anterior().map(str::to_owned),

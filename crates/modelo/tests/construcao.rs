@@ -1290,3 +1290,120 @@ fn laje_com_pontos_demais_nos_vaos_e_recusada() {
         "{erro}"
     );
 }
+
+/// Um cômodo de 4 x 3 m, com paredes de 150 mm nos eixos do retângulo, no nível `Térreo`.
+/// Devolve o projeto e o ambiente.
+fn comodo_de_quatro_paredes() -> (Projeto, Id<Ambiente>) {
+    let mut p = Projeto::novo("comodo");
+    let (ambiente, _) = p
+        .transacao("cômodo", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "Térreo".to_owned(),
+                elevacao: 0.0,
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: Vec::new(),
+            });
+            let ambiente = tx.inserir(Ambiente {
+                nome: "Sala".to_owned(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: Some(nivel),
+                etiquetas: Vec::new(),
+                codigo: 0,
+            });
+            let lados = [
+                ((0.0, 0.0), (4000.0, 0.0)),
+                ((4000.0, 0.0), (4000.0, 3000.0)),
+                ((4000.0, 3000.0), (0.0, 3000.0)),
+                ((0.0, 3000.0), (0.0, 0.0)),
+            ];
+            for (a, b) in lados {
+                tx.inserir(Parede {
+                    ambiente,
+                    nivel: None,
+                    inicio: PontoPlanta::novo(a.0, a.1),
+                    fim: PontoPlanta::novo(b.0, b.1),
+                    espessura: 150.0,
+                    altura: 2700.0,
+                    lado_referencia: LadoReferencia::Esquerdo,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                });
+            }
+            Ok(ambiente)
+        })
+        .expect("criar o cômodo");
+    (p, ambiente)
+}
+
+/// O contorno do cômodo sai da face interna das paredes (150 mm, meia espessura para dentro): 3850 x
+/// 2850 mm = 10,9725 m², não os 12 m² do eixo.
+#[test]
+fn contorno_do_comodo_sai_da_face_interna_das_paredes() {
+    let (p, ambiente) = comodo_de_quatro_paredes();
+    let contornos = p.detectar_contornos_de_ambiente(ambiente);
+    assert_eq!(contornos.len(), 1, "{contornos:?}");
+    let area = area_poligono(&contornos[0]);
+    assert!((area - 10_972_500.0).abs() < 1.0, "área {area}");
+}
+
+/// Uma parede do outro pavimento, cruzando o cômodo do térreo, não o divide: o cômodo continua um só,
+/// do tamanho do retângulo (o cômodo é do nível dele, e a parede do superior não entra na conta).
+#[test]
+fn parede_de_outro_nivel_nao_divide_o_comodo() {
+    let mut p = Projeto::novo("comodo");
+    let ((ambiente, _superior), _) = p
+        .transacao("cômodo e parede do superior", |tx| {
+            let terreo = tx.inserir(Nivel {
+                nome: "Térreo".to_owned(),
+                elevacao: 0.0,
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: Vec::new(),
+            });
+            let superior = tx.inserir(Nivel {
+                nome: "Superior".to_owned(),
+                elevacao: 2700.0,
+                pe_direito: 2700.0,
+                ordem: 1,
+                etiquetas: Vec::new(),
+            });
+            let ambiente = tx.inserir(Ambiente {
+                nome: "Sala".to_owned(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: Some(terreo),
+                etiquetas: Vec::new(),
+                codigo: 0,
+            });
+            let lados = [
+                ((0.0, 0.0), (4000.0, 0.0), None),
+                ((4000.0, 0.0), (4000.0, 3000.0), None),
+                ((4000.0, 3000.0), (0.0, 3000.0), None),
+                ((0.0, 3000.0), (0.0, 0.0), None),
+                ((2000.0, 0.0), (2000.0, 3000.0), Some(superior)),
+            ];
+            for (a, b, nivel_da_parede) in lados {
+                tx.inserir(Parede {
+                    ambiente,
+                    nivel: nivel_da_parede,
+                    inicio: PontoPlanta::novo(a.0, a.1),
+                    fim: PontoPlanta::novo(b.0, b.1),
+                    espessura: 150.0,
+                    altura: 2700.0,
+                    lado_referencia: LadoReferencia::Esquerdo,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                });
+            }
+            Ok((ambiente, superior))
+        })
+        .expect("criar o cômodo e a parede do superior");
+    let contornos = p.detectar_contornos_de_ambiente(ambiente);
+    assert_eq!(contornos.len(), 1, "a parede do superior dividiu o cômodo: {contornos:?}");
+}

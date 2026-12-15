@@ -16,6 +16,7 @@ use crate::catalogo::Material;
 use crate::comodo_de_paredes::detectar_contornos_de_paredes;
 use crate::geometria::{
     PontoPlanta, area_com_sinal, area_poligono, perimetro_poligono, poligono_convexo,
+    poligono_simples,
 };
 use crate::id::Id;
 use crate::projeto::{Projeto, VistaProjeto};
@@ -454,6 +455,70 @@ fn distancia_planta(a: PontoPlanta, b: PontoPlanta) -> f64 {
     (b.x - a.x).hypot(b.y - a.y)
 }
 
+/// Distância de `p` à reta que passa por `a` e `b` (mm; `a != b`).
+fn distancia_a_reta(p: PontoPlanta, a: PontoPlanta, b: PontoPlanta) -> f64 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let comp = dx.hypot(dy);
+    ((p.x - a.x) * dy - (p.y - a.y) * dx).abs() / comp
+}
+
+/// Recua cada aresta do contorno (anti-horário, o interior à esquerda) para a face interna da parede
+/// que ela segue: `espessura / 2` para dentro, e cada vértice é a interseção das duas retas recuadas
+/// vizinhas. Aresta sem parede (não deveria acontecer) fica no eixo. Se o resultado não é um polígono
+/// simples (cômodo estreito demais para a espessura), volta o contorno do eixo.
+fn recuar_para_as_faces(
+    contorno: &[PontoPlanta],
+    paredes: &[(PontoPlanta, PontoPlanta, f64)],
+) -> Vec<PontoPlanta> {
+    let n = contorno.len();
+    // Meia espessura de cada aresta, pela parede mais próxima que tem a mesma reta.
+    let meias: Vec<f64> = (0..n)
+        .map(|i| {
+            let (a, b) = (contorno[i], contorno[(i + 1) % n]);
+            let meio = PontoPlanta::novo((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+            paredes
+                .iter()
+                .filter(|&&(pa, pb, _)| {
+                    distancia_a_reta(a, pa, pb) < 1.0 && distancia_a_reta(b, pa, pb) < 1.0
+                })
+                .min_by(|x, y| {
+                    distancia_a_reta(meio, x.0, x.1).total_cmp(&distancia_a_reta(meio, y.0, y.1))
+                })
+                .map_or(0.0, |&(_, _, e)| e * 0.5)
+        })
+        .collect();
+    // Reta recuada de cada aresta: ponto de partida e direção.
+    let retas: Vec<(PontoPlanta, (f64, f64))> = (0..n)
+        .map(|i| {
+            let (a, b) = (contorno[i], contorno[(i + 1) % n]);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let comp = dx.hypot(dy).max(f64::MIN_POSITIVE);
+            // Esquerda da direção (interior do contorno anti-horário).
+            let (nx, ny) = (-dy / comp, dx / comp);
+            let h = meias[i];
+            (PontoPlanta::novo(a.x + nx * h, a.y + ny * h), (dx, dy))
+        })
+        .collect();
+    let mut recuado = Vec::with_capacity(n);
+    for i in 0..n {
+        let (q1, d1) = retas[(i + n - 1) % n];
+        let (q2, d2) = retas[i];
+        let cruz = d1.0 * d2.1 - d1.1 * d2.0;
+        if cruz.abs() <= 1e-12 * d1.0.hypot(d1.1) * d2.0.hypot(d2.1) {
+            // Arestas paralelas (sem vértice de canto): o começo da aresta recuada.
+            recuado.push(q2);
+            continue;
+        }
+        let t = ((q2.x - q1.x) * d2.1 - (q2.y - q1.y) * d2.0) / cruz;
+        recuado.push(PontoPlanta::novo(q1.x + d1.0 * t, q1.y + d1.1 * t));
+    }
+    if recuado.len() >= 3 && poligono_simples(&recuado).is_ok() && area_poligono(&recuado) > 0.0 {
+        recuado
+    } else {
+        contorno.to_vec()
+    }
+}
+
 /// Ponto a `distancia` mm de `de` na direção de `para` (o próprio `de` se os dois coincidem).
 fn em_direcao(de: PontoPlanta, para: PontoPlanta, distancia: f64) -> PontoPlanta {
     let comp = distancia_planta(de, para);
@@ -627,14 +692,32 @@ impl VistaProjeto<'_> {
 
     /// Detecta os contornos fechados de cômodos delimitados pelas paredes ativas
     /// (`fase != Fase::Demolir`) de um [`Ambiente`].
+    ///
+    /// Só entram as paredes do nível do ambiente (o efetivo da parede: o próprio, ou o do ambiente, e
+    /// sem nível o mais baixo do projeto): a parede de outro pavimento não divide o cômodo. O contorno
+    /// sai da face interna das paredes (recuado meia espessura para dentro), não do eixo.
     pub fn detectar_contornos_de_ambiente(self, ambiente: Id<Ambiente>) -> Vec<Vec<PontoPlanta>> {
-        let segmentos: Vec<(PontoPlanta, PontoPlanta)> = self
+        let Some(amb) = self.obter(ambiente) else {
+            return Vec::new();
+        };
+        let mais_baixo = self.nivel_mais_baixo();
+        let nivel_do_ambiente = amb.nivel.or(mais_baixo);
+        let paredes: Vec<(PontoPlanta, PontoPlanta, f64)> = self
             .paredes()
             .iter()
-            .filter(|(_, p)| p.ambiente == ambiente && p.fase != Fase::Demolir)
-            .map(|(_, p)| (p.inicio, p.fim))
+            .filter(|(_, p)| {
+                p.ambiente == ambiente
+                    && p.fase != Fase::Demolir
+                    && self.nivel_da_parede(p).or(mais_baixo) == nivel_do_ambiente
+            })
+            .map(|(_, p)| (p.inicio, p.fim, p.espessura))
             .collect();
+        let segmentos: Vec<(PontoPlanta, PontoPlanta)> =
+            paredes.iter().map(|&(a, b, _)| (a, b)).collect();
         detectar_contornos_de_paredes(&segmentos)
+            .into_iter()
+            .map(|c| recuar_para_as_faces(&c, &paredes))
+            .collect()
     }
 
     /// Nível efetivo da parede: o próprio [`Parede::nivel`] ou, se `None`, o do seu

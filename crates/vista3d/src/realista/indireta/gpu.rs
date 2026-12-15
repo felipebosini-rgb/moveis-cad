@@ -2307,6 +2307,18 @@ mod testes {
             .expect("o naga valida o shader");
     }
 
+    /// Lê o WGSL e confere a regra da contagem "tocadas" do fusível: um único `atomicAdd` por caminho,
+    /// no primeiro contato (a flag `tocou`), e não mais o `primeiro_toque` que contava a cada objeto.
+    #[test]
+    fn caminho_wgsl_conta_tocadas_so_no_primeiro_contato() {
+        assert!(
+            !SHADER.contains("primeiro_toque"),
+            "a contagem antiga saiu do shader"
+        );
+        assert!(SHADER.contains("if (obj_acerto > 0u && !tocou) {"));
+        assert_eq!(SHADER.matches("slot_t * 3u + 2u").count(), 1);
+    }
+
     /// MODELO DE CPU (sem GPU): espelha a regra de "tocadas" de `caminho.wgsl`, que não roda aqui.
     /// Um caminho conta no máximo uma vez, no primeiro objeto que toca (id 0 = nenhum). Só o WGSL
     /// vale de fato; este modelo serve para documentar e conferir a regra escrita acima.

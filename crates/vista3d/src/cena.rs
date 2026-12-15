@@ -5438,8 +5438,6 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
     }
 }
 
-/// As texturas de decorações importadas (a imagem do modelo, vinda do importador): uma textura por
-/// imagem, a aparência com `textura_cor`, os UV normalizados e a cor do material como reserva.
 /// Os vãos de uma parede, no plano dela, para [`MalhaMundo::caixa_com_vaos_veio`]: `[s0, s1, base,
 /// topo]`, com `s` ao longo do eixo (a partir do início) e `z` acima da base da parede, já cortados
 /// ao comprimento e à altura da parede. Abertura com número que não é finito, sem largura ou altura
@@ -5465,6 +5463,8 @@ fn recortes_da_parede(comprimento: f64, altura: f64, aberturas: &[&Abertura]) ->
     vaos
 }
 
+/// As texturas de decorações importadas (a imagem do modelo, vinda do importador): uma textura por
+/// imagem, a aparência com `textura_cor`, os UV normalizados e a cor do material como reserva.
 #[cfg(test)]
 mod testes_texturas_de_decoracao {
     use super::*;

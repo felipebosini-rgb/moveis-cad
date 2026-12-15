@@ -280,3 +280,216 @@ fn r2_so_janela_na_oeste_corta_perpendicular_a_ela() {
         "BB pelo meio da caixa (x = 3000): {x_bb}"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// R3: fachada com duas ou mais paredes tem exatamente 3 linhas (8, 16 e 24 mm de papel).
+// ---------------------------------------------------------------------------------------
+
+/// Afastamentos (mm de papel, x0, x1) das cotas horizontais abaixo da face sul (y = -75) da planta,
+/// e as que estão abaixo da face recuada (y = -375), cada uma medida da face dela.
+fn afastamentos_da_fachada_sul(p: &Projeto, n: Id<Nivel>) -> Vec<(f64, f64, f64)> {
+    let den = 50.0;
+    let v = cad2d::vistas::gerar_planta(
+        p,
+        cad2d::vistas::Escopo::Nivel(Some(n)),
+        &cad2d::vistas::ParametrosVista {
+            escala: den,
+            ..cad2d::vistas::ParametrosVista::default()
+        },
+    );
+    let mut saida: Vec<(f64, f64, f64)> = v
+        .documento
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Cota(c) if c.ponto_definicao.y < -76.0 => Some((
+                ((-75.0 - c.ponto_definicao.y) / den * 10.0).round() / 10.0,
+                c.ponto13.x.min(c.ponto14.x),
+                c.ponto13.x.max(c.ponto14.x),
+            )),
+            _ => None,
+        })
+        .collect();
+    saida.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    saida
+}
+
+/// Casa de 6000 x 4000 com a parede sul em dois trechos colineares (0 a 3000 e 3000 a 6000) e uma
+/// janela no primeiro trecho (para a linha de 8 mm existir). Devolve o projeto e o nível.
+fn casa_sul_em_dois_trechos() -> (Projeto, Id<Nivel>) {
+    casa_de_paredes(
+        &[
+            ((0.0, 0.0), (3000.0, 0.0)),
+            ((3000.0, 0.0), (6000.0, 0.0)),
+            ((6000.0, 0.0), (6000.0, 4000.0)),
+            ((6000.0, 4000.0), (0.0, 4000.0)),
+            ((0.0, 4000.0), (0.0, 0.0)),
+        ],
+        Some(0),
+    )
+}
+
+/// Projeto com um nível e um ambiente, as paredes dadas e, se `janela_na` for `Some(i)`, uma janela
+/// na parede `i`.
+fn casa_de_paredes(
+    trechos: &[((f64, f64), (f64, f64))],
+    janela_na: Option<usize>,
+) -> (Projeto, Id<Nivel>) {
+    let mut p = Projeto::novo("Paredes");
+    let (n, _) = p
+        .transacao("paredes", |tx| {
+            let n = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let amb = tx.inserir(Ambiente {
+                nome: "Casa".into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: Some(n),
+                etiquetas: vec![],
+                codigo: 1,
+            });
+            let mut ids = Vec::new();
+            for (a, b) in trechos {
+                ids.push(tx.inserir(parede_reta(amb, *a, *b)));
+            }
+            if let Some(i) = janela_na {
+                tx.inserir(Abertura {
+                    parede: ids[i],
+                    tipo: TipoAbertura::Janela,
+                    posicao: 1000.0,
+                    largura: 1200.0,
+                    altura: 1200.0,
+                    peitoril: 1000.0,
+                    sentido: None,
+                    detalhe: None,
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                });
+            }
+            Ok(n)
+        })
+        .expect("paredes");
+    (p, n)
+}
+
+/// R3 (sonda S7): a fachada sul em dois trechos colineares sai em exatamente três linhas, 8, 16 e
+/// 24 mm de papel. Antes, o comprimento interno de cada parede caía na segunda linha e o total ia
+/// para 32 mm.
+#[test]
+fn r3_fachada_de_duas_paredes_tem_tres_linhas_8_16_24() {
+    let (p, n) = casa_sul_em_dois_trechos();
+    let cotas = afastamentos_da_fachada_sul(&p, n);
+    let mut distintos: Vec<f64> = cotas.iter().map(|c| c.0).collect();
+    distintos.dedup();
+    assert_eq!(
+        distintos,
+        vec![8.0, 16.0, 24.0],
+        "linhas da fachada sul: {cotas:?}"
+    );
+}
+
+/// R3: a segunda linha (16 mm) só leva medidas externas: as paredes e os encontros na face de fora
+/// (x = -75, 3000 e 6075). A linha total (24 mm) vai do canto de fora ao outro.
+#[test]
+fn r3_segunda_linha_so_com_medidas_externas() {
+    let (p, n) = casa_sul_em_dois_trechos();
+    let cotas = afastamentos_da_fachada_sul(&p, n);
+    for (_, x0, x1) in cotas.iter().filter(|c| c.0 == 16.0) {
+        for x in [*x0, *x1] {
+            assert!(
+                [-75.0, 3000.0, 6075.0].iter().any(|e| (e - x).abs() < 1e-6),
+                "a 16 mm só medidas externas: ponta em x = {x} ({cotas:?})"
+            );
+        }
+    }
+    assert!(
+        cotas
+            .iter()
+            .any(|c| c.0 == 24.0 && (c.1 + 75.0).abs() < 1e-6 && (c.2 - 6075.0).abs() < 1e-6),
+        "total de -75 a 6075 em 24 mm: {cotas:?}"
+    );
+}
+
+/// R3: reentrância (o trecho do meio da sul está 300 mm para dentro, entre x = 2000 e 4000). Cada
+/// face externa leva as suas cotas por fora: a de y = -75 (as paredes sul1 e sul3, com as três
+/// linhas a 8, 16 e 24 mm) e a do recuo (y = -375, só o total a 24 mm). Antes, as cotas de sul1 e
+/// sul3 saíam para dentro da casa (y = +475 e +1275), porque a escolha do lado de fora contava
+/// paredes vizinhas, e a do recuo contava a parede do próprio recuo.
+#[test]
+fn r3_fachada_com_reentrancia_tem_tres_linhas_por_face() {
+    let (p, n) = casa_de_paredes(
+        &[
+            ((0.0, 0.0), (2000.0, 0.0)),
+            ((2000.0, 0.0), (2000.0, -300.0)),
+            ((2000.0, -300.0), (4000.0, -300.0)),
+            ((4000.0, -300.0), (4000.0, 0.0)),
+            ((4000.0, 0.0), (6000.0, 0.0)),
+            ((6000.0, 0.0), (6000.0, 4000.0)),
+            ((6000.0, 4000.0), (0.0, 4000.0)),
+            ((0.0, 4000.0), (0.0, 0.0)),
+        ],
+        Some(0),
+    );
+    let den = 50.0;
+    let v = cad2d::vistas::gerar_planta(
+        &p,
+        cad2d::vistas::Escopo::Nivel(Some(n)),
+        &cad2d::vistas::ParametrosVista {
+            escala: den,
+            ..cad2d::vistas::ParametrosVista::default()
+        },
+    );
+    // (y, x0, x1) das cotas horizontais abaixo da casa.
+    let mut cotas: Vec<(f64, f64, f64)> = Vec::new();
+    for e in &v.documento.modelo {
+        if let Forma2D::Cota(c) = &e.forma
+            && c.ponto_definicao.y < -76.0
+        {
+            cotas.push((
+                c.ponto_definicao.y,
+                c.ponto13.x.min(c.ponto14.x),
+                c.ponto13.x.max(c.ponto14.x),
+            ));
+        }
+    }
+    // Cotas do trecho recuado (x entre 2000 e 4000 e abaixo de y = -300): medidas da face dele.
+    let (do_recuo, da_sul): (Vec<_>, Vec<_>) = cotas
+        .iter()
+        .partition(|(y, x0, x1)| *y < -376.0 && *x0 >= 1900.0 && *x1 <= 4100.0);
+    let dist = |y: f64, face: f64| ((face - y) / den * 10.0).round() / 10.0;
+    let mut recuo: Vec<f64> = do_recuo.iter().map(|(y, _, _)| dist(*y, -375.0)).collect();
+    recuo.sort_by(f64::total_cmp);
+    recuo.dedup();
+    // O recuo é parede sozinha na sua face: como antes, o comprimento interno na 2ª faixa (16 mm) e o
+    // externo no total (24 mm). Só fachada de 2+ paredes perde o interno das faixas (teste acima).
+    assert_eq!(
+        recuo,
+        vec![16.0, 24.0],
+        "parede do recuo sozinha: interno a 16 mm, externo a 24 mm: {cotas:?}"
+    );
+    // sul1 (de x = -75 a 2075) e sul3 (de 3925 a 6075) são fachadas de uma parede cada (o recuo as
+    // separa): sul1 tem a linha de vão (8 mm) e o total (24 mm); sul3 só o total. Tudo por fora, abaixo
+    // da face de y = -75 (antes saía para dentro: y = +475 e +1275).
+    let tem = |y: f64, x0: f64, x1: f64| {
+        da_sul.iter().any(|(cy, cx0, cx1)| {
+            (cy - y).abs() < 1e-6 && (cx0 - x0).abs() < 1e-6 && (cx1 - x1).abs() < 1e-6
+        })
+    };
+    assert!(
+        tem(-75.0 - 8.0 * den, -75.0, 1000.0),
+        "vão de sul1 a 8 mm por fora: {cotas:?}"
+    );
+    assert!(
+        tem(-75.0 - 24.0 * den, -75.0, 1925.0),
+        "total de sul1 a 24 mm por fora: {cotas:?}"
+    );
+    assert!(
+        tem(-75.0 - 24.0 * den, 4075.0, 6075.0),
+        "total de sul3 a 24 mm por fora: {cotas:?}"
+    );
+}

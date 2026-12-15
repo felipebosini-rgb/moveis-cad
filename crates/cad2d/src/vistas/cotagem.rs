@@ -35,9 +35,7 @@ use modelo::{
 
 use super::avaliador::{Avaliador, ProjecaoDaVista};
 use super::construtor::Construtor;
-use super::geo::{
-    Grade, P, TOL, caixa_dos_pontos, caixas_se_tocam, cruz, dist, dot, mul, soma, sub,
-};
+use super::geo::{P, TOL, caixa_dos_pontos, cruz, dist, dot, mul, soma, sub};
 use super::movel::{CaixaDoMovel, gira_so_em_z};
 use super::parede::{ParedeGeo, TOLERANCIA_DE_JUNCAO, Vao, intervalos_dos_vaos};
 use super::vertical::Olhar;
@@ -621,7 +619,6 @@ pub(crate) fn cotas_da_planta(
 
     // Para escolher o lado de fora: as caixas das paredes e o centro delas.
     let caixas: Vec<[f64; 4]> = paredes.iter().map(|g| caixa_da_parede(g)).collect();
-    let grade = Grade::nova(&caixas, 2000.0);
     let centro = {
         let (mut sx, mut sy) = (0.0, 0.0);
         for b in &caixas {
@@ -642,30 +639,8 @@ pub(crate) fn cotas_da_planta(
                 let (p, q) = (dot(g.inicio, dir), dot(g.ponto(g.comprimento, 0.0), dir));
                 (a.0.min(p.min(q)), a.1.max(p.max(q)))
             });
-        // O lado de fora é o que tem menos paredes logo ao lado; no empate, o que se afasta do
-        // centro das paredes.
-        let alcance = (AFASTAMENTO_PLANTA.recuo + 2.0 * AFASTAMENTO_PLANTA.passo) * esc;
-        let mut candidatos: Vec<u32> = Vec::new();
-        let mut contar = |sinal: f64| -> usize {
-            let pos = if sinal > 0.0 { f.hi } else { f.lo };
-            let quina = |t: f64, q: f64| soma(mul(dir, t), mul(n, q));
-            let pts = [
-                quina(t_lo + 1.0, pos + sinal),
-                quina(t_hi - 1.0, pos + sinal),
-                quina(t_hi - 1.0, pos + sinal * alcance),
-                quina(t_lo + 1.0, pos + sinal * alcance),
-            ];
-            let sonda = caixa_dos_pontos(&pts);
-            grade.candidatos(&sonda, 0.0, &mut candidatos);
-            candidatos
-                .iter()
-                .filter(|&&j| {
-                    let j = j as usize;
-                    !f.idx.contains(&j) && caixas_se_tocam(&sonda, &caixas[j], 0.0)
-                })
-                .count()
-        };
-        let (mais, menos) = (contar(1.0), contar(-1.0));
+        // O lado de fora é o do centro da fachada para fora do centro das paredes (R3, revisão PR
+        // 142): contar paredes vizinhas errava em recuos e pôs a cota de fora dentro da casa.
         let meio = dot(
             sub(
                 soma(mul(dir, (t_lo + t_hi) / 2.0), mul(n, (f.lo + f.hi) / 2.0)),
@@ -673,12 +648,7 @@ pub(crate) fn cotas_da_planta(
             ),
             n,
         );
-        let fora = match mais.cmp(&menos) {
-            std::cmp::Ordering::Less => 1.0,
-            std::cmp::Ordering::Greater => -1.0,
-            std::cmp::Ordering::Equal if meio < 0.0 => -1.0,
-            std::cmp::Ordering::Equal => 1.0,
-        };
+        let fora = if meio < 0.0 { -1.0 } else { 1.0 };
         let pos_fora = if fora > 0.0 { f.hi } else { f.lo };
         let referencia = Referencia {
             origem: mul(n, pos_fora),
@@ -768,11 +738,14 @@ pub(crate) fn cotas_da_planta(
                 g.id.uuid(),
                 "cota.externo".to_owned(),
             ));
-            // Comprimento interno: de canto a canto da face de dentro.
+            // Comprimento interno: de canto a canto da face de dentro. R3 (revisão PR 142): com duas
+            // ou mais paredes ele sai das faixas da fachada (a 2ª linha tem só medidas externas); a
+            // medida interna fica com a cota de vão livre do cômodo. Parede sozinha: como antes.
             if let (Some(d_lo), Some(d_hi)) = (
                 canto(&mut av, fim_lo, face_dentro),
                 canto(&mut av, fim_hi, face_dentro),
-            ) {
+            ) && !varias
+            {
                 candidatas.push(candidata(
                     d_lo,
                     d_hi,

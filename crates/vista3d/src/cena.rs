@@ -1156,6 +1156,9 @@ fn subtrair_intervalos(a: &[[i64; 2]], b: &[[i64; 2]]) -> Vec<[i64; 2]> {
     sobra
 }
 
+/// Os vértices, os triângulos e os UVs de uma parte da casca (ver [`Casca::em_partes`]).
+type PartesDaCasca = (Vec<V3>, Vec<[u32; 3]>, Vec<[[f32; 2]; 3]>);
+
 /// O construtor da casca de uma parede com vãos: os vértices (sem repetir posição) e os triângulos, com
 /// o UV da parede inteira.
 struct Casca<'a> {
@@ -1203,7 +1206,7 @@ impl<'a> Casca<'a> {
         }
     }
 
-    fn em_partes(self) -> (Vec<V3>, Vec<[u32; 3]>, Vec<[[f32; 2]; 3]>) {
+    fn em_partes(self) -> PartesDaCasca {
         (self.posicoes, self.triangulos, self.uvs)
     }
 }
@@ -5626,10 +5629,12 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                 })
                 .count()
         }
-        let casos: [(
-            &[(modelo::TipoAbertura, f64, f64, f64, f64)],
+        // (aberturas da parede, retângulos esperados em (x0, x1, z0, z1)).
+        type Caso<'a> = (
+            &'a [(modelo::TipoAbertura, f64, f64, f64, f64)],
             Vec<(f64, f64, f64, f64)>,
-        ); 3] = [
+        );
+        let casos: [Caso<'_>; 3] = [
             // Porta no chão: 1000..1800 em x, de 0 a 2100.
             (
                 &[(modelo::TipoAbertura::Porta, 1000.0, 800.0, 2100.0, 0.0)],

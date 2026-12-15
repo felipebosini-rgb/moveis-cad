@@ -646,6 +646,9 @@ const RAIO_DA_ALCA_PX: f64 = 14.0;
 /// Cota padrão (mm) do plano horizontal de corte da vista 3D: 1,50 m, como a planta 2D.
 pub const ALTURA_CORTE_3D_PADRAO: f64 = 1500.0;
 
+/// As caixas P99 por bloco, com a geração (versão do projeto, geração das caixas) em que foram calculadas.
+type CaixasP99EmCache = ((u64, u64), BTreeMap<Id<modelo::ObjetoMalha>, [f64; 6]>);
+
 /// A sessão de edição.
 pub struct Sessao {
     projeto: Projeto,
@@ -780,7 +783,7 @@ pub struct Sessao {
     geracao_caixas: u64,
     /// Caixas P99 por geração `(versao_do_projeto, geracao_caixas)`: sem isso, cada quadro da planta
     /// desserializava os laudos de novo.
-    caixas_p99_em_cache: Option<((u64, u64), BTreeMap<Id<modelo::ObjetoMalha>, [f64; 6]>)>,
+    caixas_p99_em_cache: Option<CaixasP99EmCache>,
     /// Quantas vezes as caixas P99 foram calculadas (para testar que não se recalculam a cada quadro).
     caixas_p99_calculos: u64,
     /// Cache de [`crate::peso::PesoDoProjeto`] por geração `(versao_do_projeto, geracao_peso_aux)`.

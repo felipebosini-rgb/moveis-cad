@@ -17,7 +17,7 @@ use vista3d::realista::luzes::Fluxo;
 fn glb_com_luz() -> Vec<u8> {
     let pos: [f32; 9] = [0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 2.0, 0.0];
     let mut bin: Vec<u8> = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     let json = format!(

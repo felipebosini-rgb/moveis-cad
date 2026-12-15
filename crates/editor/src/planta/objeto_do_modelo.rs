@@ -124,10 +124,22 @@ struct EixoMovido {
     faces: [f64; 2],
 }
 
+/// Abaixo deste seno (entre a parede em T e a parede movida) a reta da divisória não cruza a reta nova
+/// da face: a ponta não tem onde acompanhar o movimento.
+const SENO_MINIMO_DA_PONTA_EM_T: f64 = 1e-3;
+
 /// Para onde vai a ponta `p` de uma parede que não se move, quando ela encosta no meio de uma parede
-/// movida (um T): ela anda na perpendicular, com o movimento da parede movida, e continua na mesma
-/// distância do eixo ou da face. `None` se `p` não está num eixo ou numa face (com `TOL_MM`).
-fn ponta_do_t(p: PontoPlanta, d: (f64, f64), eixos: &[EixoMovido]) -> Option<PontoPlanta> {
+/// movida (um T): ela anda ao longo da própria direção (de `p` para `outro`, a outra ponta dela) até a
+/// reta nova do eixo ou da face da parede movida, e continua na mesma distância dele. A divisória não
+/// gira: o ângulo dela é o mesmo. `Ok(None)` se `p` não está num eixo ou numa face (com `TOL_MM`).
+/// Recusa se a divisória corre (quase) paralela à parede movida e ela anda: não há onde a reta nova
+/// cruzar a divisória.
+fn ponta_do_t(
+    p: PontoPlanta,
+    outro: PontoPlanta,
+    d: (f64, f64),
+    eixos: &[EixoMovido],
+) -> Result<Option<PontoPlanta>, String> {
     for e in eixos {
         let (dx, dy) = (p.x - e.a.x, p.y - e.a.y);
         let t = dx * e.u.0 + dy * e.u.1;
@@ -137,10 +149,29 @@ fn ponta_do_t(p: PontoPlanta, d: (f64, f64), eixos: &[EixoMovido]) -> Option<Pon
             distancia.abs() <= TOL_MM || e.faces.iter().any(|f| (distancia - f).abs() <= TOL_MM);
         if t >= -TOL_MM && t <= e.comprimento + TOL_MM && no_eixo_ou_na_face {
             let andou = n.0 * d.0 + n.1 * d.1;
-            return Some(deslocado(p, (n.0 * andou, n.1 * andou)));
+            let (vx, vy) = (outro.x - p.x, outro.y - p.y);
+            let c = vx.hypot(vy);
+            // Sem direção (a divisória não tem comprimento), ou sem movimento na normal: fica.
+            if c <= TOL_MM || andou.abs() <= 1e-9 {
+                return Ok(Some(p));
+            }
+            let (ux, uy) = (vx / c, vy / c);
+            // Quanto a ponta avança ao longo da divisória para cruzar a reta nova: `andou / seno`.
+            let seno = ux * n.0 + uy * n.1;
+            if seno.abs() < SENO_MINIMO_DA_PONTA_EM_T {
+                return Err(
+                    "Uma parede encostada na parede movida corre paralela a ela: a ponta dela não pode acompanhar o movimento. Mova-a antes."
+                        .to_owned(),
+                );
+            }
+            let s = andou / seno;
+            return Ok(Some(PontoPlanta {
+                x: p.x + ux * s,
+                y: p.y + uy * s,
+            }));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Onde fica uma posição (medida a partir do início) quando a parede passa de `ini..fim` para
@@ -299,15 +330,15 @@ pub(crate) fn planejar_mover(
         }
         // Uma ponta no canto da parede movida vai com ela; a que encosta no meio dela (um T) anda
         // na perpendicular (R3).
-        let ponta = |p: PontoPlanta| {
+        let ponta = |p: PontoPlanta, outro: PontoPlanta| -> Result<PontoPlanta, String> {
             if pontos_antigos.iter().any(|o| igual(*o, p)) {
-                Some(deslocado(p, d))
+                Ok(deslocado(p, d))
             } else {
-                ponta_do_t(p, d, &eixos)
+                Ok(ponta_do_t(p, outro, d, &eixos)?.unwrap_or(p))
             }
         };
-        let ini = ponta(w.inicio).unwrap_or(w.inicio);
-        let fim = ponta(w.fim).unwrap_or(w.fim);
+        let ini = ponta(w.inicio, w.fim)?;
+        let fim = ponta(w.fim, w.inicio)?;
         if ini != w.inicio || fim != w.fim {
             plano.paredes.insert(id, (ini, fim));
         }

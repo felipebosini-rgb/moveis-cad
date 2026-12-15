@@ -341,6 +341,61 @@ fn r3_t_na_face_segue_o_lado_de_referencia() {
     );
 }
 
+/// R3 (S6): a divisória inclinada em T estica ao longo da própria direção: a ponta que encosta na
+/// parede movida anda até a reta nova da face (ou do eixo), e a outra ponta fica. O ângulo não muda.
+/// Divisória (4000,0)-(5000,3000) com a ponta no eixo da parede de baixo; mover @0,-500 leva a ponta
+/// até y = -500 sobre a mesma reta: x = 4000 - 500/3 = 3833,33.
+#[test]
+fn r3_divisoria_inclinada_em_t_estica_mantendo_a_direcao() {
+    let mut divisoria = None;
+    let mut sala = sala_com(|tx, amb, _, _| {
+        divisoria = Some(tx.inserir(parede(amb, pt(4000.0, 0.0), pt(5000.0, 3000.0))));
+    });
+    let divisoria = divisoria.expect("divisória");
+    let s = &mut sala.s;
+    clicar(s, 1000.0, 75.0);
+    assert!(s.selecao().contem(Item::Parede(sala.baixo)));
+    mover(s, "0,0", "@0,-500");
+    assert_eq!(cantos(s, sala.baixo).0, (0.0, -500.0), "{:?}", ultimas(s));
+    let ((x0, y0), (x1, y1)) = cantos(s, divisoria);
+    assert!(
+        (x0 - 3833.333).abs() < 1e-2 && (y0 + 500.0).abs() < 1e-6,
+        "a ponta vai pela reta da divisória: ({x0:.3}, {y0:.3})"
+    );
+    assert_eq!((x1, y1), (5000.0, 3000.0), "a outra ponta fica");
+    // A direção continua a mesma: a razão dy/dx não muda (3000 / 1000 = 3).
+    assert!(
+        ((y1 - y0) / (x1 - x0) - 3.0).abs() < 1e-9,
+        "a divisória não gira"
+    );
+}
+
+/// R3 (S6): a divisória que corre paralela à parede movida, encostada na face dela, não tem como
+/// acompanhar (a reta nova da face não a cruza). O movimento é recusado com a mensagem, e nada muda.
+#[test]
+fn r3_divisoria_paralela_na_face_recusa_o_movimento_com_mensagem() {
+    let mut paralela = None;
+    let mut sala = sala_com(|tx, amb, _, _| {
+        paralela = Some(tx.inserir(parede(amb, pt(4000.0, 75.0), pt(5000.0, 75.0))));
+    });
+    let paralela = paralela.expect("paralela");
+    let s = &mut sala.s;
+    let antes = (cantos(s, sala.baixo), cantos(s, paralela));
+    clicar(s, 1000.0, 75.0);
+    assert!(s.selecao().contem(Item::Parede(sala.baixo)));
+    mover(s, "0,0", "@0,-500");
+    assert_eq!(
+        (cantos(s, sala.baixo), cantos(s, paralela)),
+        antes,
+        "nada muda"
+    );
+    assert!(
+        ultimas(s).iter().any(|l| l.contains("paralela")),
+        "{:?}",
+        ultimas(s)
+    );
+}
+
 // ---------------------------------------------------------------- R4: posição no início que anda
 
 /// R4: a janela de uma parede LIGADA, cujo início anda com o movimento da parede de baixo, fica no

@@ -3,11 +3,11 @@
 
 mod comum;
 
-use comum::{aplicar_em_memoria, opcoes, registrar_em_memoria};
+use comum::{aplicar_em_memoria, exportar_exemplo, opcoes, registrar_em_memoria};
 use leitor_ifc::{Conversao, OpcoesConversao, TipoObjeto, converter_bytes};
 use modelo::{
-    Abertura, Cobertura, DetalheDaEsquadria, Fase, Id, ObjetoMalha, PontoPlanta, Projeto,
-    TipoDeFolha, Uuid,
+    Abertura, CaminhoDaEscada, Cobertura, DetalheDaEsquadria, Escada, Fase, Id, ObjetoMalha,
+    PontoPlanta, Projeto, TipoDeEscada, TipoDeFolha, Uuid,
 };
 
 fn opcoes_conversao() -> OpcoesConversao {
@@ -681,5 +681,91 @@ fn parede_movida_que_vira_malha_avisa_e_a_previa_converge() {
     assert!(
         depois.comparar(&projeto).nada_a_aplicar(),
         "depois de aplicar, a prévia ainda tem o que aplicar"
+    );
+}
+
+/// Os Ids (UUID) de todos os objetos nativos de um projeto, de qualquer tipo.
+fn ids_nativos(p: &Projeto) -> std::collections::HashSet<Uuid> {
+    let mut ids = std::collections::HashSet::new();
+    ids.extend(p.paredes().iter().map(|(id, _)| id.uuid()));
+    ids.extend(p.aberturas().iter().map(|(id, _)| id.uuid()));
+    ids.extend(p.pilares().iter().map(|(id, _)| id.uuid()));
+    ids.extend(p.vigas().iter().map(|(id, _)| id.uuid()));
+    ids.extend(p.lajes().iter().map(|(id, _)| id.uuid()));
+    ids.extend(p.coberturas().iter().map(|(id, _)| id.uuid()));
+    ids.extend(p.escadas().iter().map(|(id, _)| id.uuid()));
+    ids.extend(p.comodos().iter().map(|(id, _)| id.uuid()));
+    ids.extend(p.pisos().iter().map(|(id, _)| id.uuid()));
+    ids.extend(p.forros().iter().map(|(id, _)| id.uuid()));
+    ids
+}
+
+/// S5 (revisão 2 do PR 135): a ida e volta do exportador com escada e rampa do próprio Axiordos, no
+/// projeto de exemplo (cômodos, pisos, forros, paredes e o resto). Nenhuma malha pode ter o Id de um
+/// objeto nativo do projeto. Antes, `IfcStair` e `IfcRamp` voltavam também como malha de referência.
+#[test]
+fn ida_e_volta_com_escada_e_rampa_nao_duplica_nativo() {
+    let (_, mut projeto, perfil, _) = exportar_exemplo(0);
+    let mut niveis: Vec<(Id<modelo::Nivel>, f64)> = projeto
+        .niveis()
+        .iter()
+        .map(|(id, n)| (id, n.elevacao))
+        .collect();
+    niveis.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let (saida, chegada) = (niveis[0].0, niveis[niveis.len() - 1].0);
+    projeto
+        .transacao("escada e rampa", |tx| {
+            tx.inserir(Escada {
+                nivel_saida: saida,
+                nivel_chegada: chegada,
+                caminho: CaminhoDaEscada::Reta {
+                    inicio: PontoPlanta::novo(500.0, 1000.0),
+                    fim: PontoPlanta::novo(3500.0, 1000.0),
+                },
+                largura: 1200.0,
+                degraus: 16,
+                tipo: TipoDeEscada::Escada,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            tx.inserir(Escada {
+                nivel_saida: saida,
+                nivel_chegada: chegada,
+                caminho: CaminhoDaEscada::Reta {
+                    inicio: PontoPlanta::novo(500.0, 3000.0),
+                    fim: PontoPlanta::novo(3000.0, 3000.0),
+                },
+                largura: 1500.0,
+                degraus: 2,
+                tipo: TipoDeEscada::Rampa,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            Ok(())
+        })
+        .expect("escada e rampa");
+    let exp = ifc::exportar(&projeto, &perfil, 1_765_000_000).expect("exportar");
+    let c = converter_bytes(
+        exp.arquivos["modelo.ifc"].clone(),
+        &opcoes(true),
+        &opcoes_conversao(),
+    )
+    .expect("converter");
+    projeto
+        .transacao("reimportar", |tx| {
+            c.aplicar_reimportacao(tx, &mut registrar_em_memoria)
+                .map_err(erro)
+        })
+        .expect("reimportar");
+    let nativos = ids_nativos(&projeto);
+    let duplicadas: Vec<String> = projeto
+        .malhas()
+        .iter()
+        .filter(|(id, _)| nativos.contains(&id.uuid()))
+        .map(|(_, m)| m.nome.clone())
+        .collect();
+    assert!(
+        duplicadas.is_empty(),
+        "objetos nativos que voltaram também como malha: {duplicadas:?}"
     );
 }

@@ -303,14 +303,21 @@ pub(super) fn agregador_no_projeto(projeto: VistaProjeto<'_>, agregador: Agregad
 }
 
 /// R5 (I1 ao contrário): o elemento do arquivo que o projeto já tem como nativo (parede, abertura,
-/// pilar, viga ou laje com o mesmo UUID) não entra como malha de referência. A malha teria o mesmo Id
-/// e o objeto apareceria duas vezes no 3D e na exportação. Fica o nativo (ver IR028).
+/// pilar, viga, laje, cobertura, escada, cômodo, piso ou forro com o mesmo UUID) não entra como malha
+/// de referência. A malha teria o mesmo Id e o objeto apareceria duas vezes no 3D e na exportação. Fica
+/// o nativo (ver IR028). A lista cobre todo tipo que o exportador grava com corpo: sem um deles, a ida e
+/// volta do próprio Axiordos duplicava a escada e a rampa (S5).
 pub(super) fn nativo_no_projeto(projeto: VistaProjeto<'_>, uuid: Uuid) -> bool {
     projeto.obter(Id::<Parede>::de_uuid(uuid)).is_some()
         || projeto.obter(Id::<Abertura>::de_uuid(uuid)).is_some()
         || projeto.obter(Id::<Pilar>::de_uuid(uuid)).is_some()
         || projeto.obter(Id::<Viga>::de_uuid(uuid)).is_some()
         || projeto.obter(Id::<Laje>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Cobertura>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Escada>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Comodo>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Piso>::de_uuid(uuid)).is_some()
+        || projeto.obter(Id::<Forro>::de_uuid(uuid)).is_some()
 }
 
 /// SHA-256 do conteúdo, em hexadecimal minúsculo: o mesmo `hash` que o pacote `arquivo` grava nos

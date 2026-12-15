@@ -178,6 +178,12 @@ pub(crate) fn preservar_malha(novo: &mut ObjetoMalha, atual: &ObjetoMalha) {
     novo.impressoes_das_partes = atual.impressoes_das_partes.clone();
 }
 
+/// Um pilar, viga ou laje com o Id de um objeto de malha do projeto (importação antiga do mesmo
+/// elemento) muda: a malha sai e o nativo entra no lugar (ver `aplicar::trocar_malha_por_nativo`).
+fn substitui_malha<T: Objeto>(projeto: &Projeto, id: Id<T>) -> bool {
+    projeto.obter(Id::<ObjetoMalha>::de_uuid(id.uuid())).is_some() && projeto.obter(id).is_none()
+}
+
 /// SHA-256 do conteúdo, em hexadecimal minúsculo: o mesmo `hash` que o pacote `arquivo` grava nos
 /// recursos.
 fn hash_do_conteudo(bytes: &[u8]) -> String {
@@ -346,6 +352,10 @@ impl Conversao {
             );
         }
         for (id, pilar) in &self.pilares {
+            if substitui_malha(projeto, *id) {
+                c.registrar_mudanca(TipoObjeto::Pilar);
+                continue;
+            }
             situar(
                 projeto,
                 *id,
@@ -361,6 +371,10 @@ impl Conversao {
             );
         }
         for (id, viga) in &self.vigas {
+            if substitui_malha(projeto, *id) {
+                c.registrar_mudanca(TipoObjeto::Viga);
+                continue;
+            }
             situar(
                 projeto,
                 *id,
@@ -376,6 +390,10 @@ impl Conversao {
             );
         }
         for (id, laje) in &self.lajes {
+            if substitui_malha(projeto, *id) {
+                c.registrar_mudanca(TipoObjeto::Laje);
+                continue;
+            }
             situar(
                 projeto,
                 *id,

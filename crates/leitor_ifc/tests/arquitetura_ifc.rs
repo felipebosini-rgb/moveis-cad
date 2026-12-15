@@ -5,7 +5,8 @@
 mod comum;
 
 use comum::opcoes;
-use leitor_ifc::{Conversao, OpcoesConversao, converter_bytes};
+use leitor_ifc::{Conversao, ErroAplicacao, OpcoesConversao, TipoObjeto, converter_bytes};
+use modelo::Projeto;
 
 fn opcoes_conversao() -> OpcoesConversao {
     OpcoesConversao {
@@ -256,4 +257,75 @@ fn laje_com_vaos_demais_vai_para_referencia_e_no_teto_fica_nativa() {
             .any(|p| p.tipo_ifc == "IFCSLAB"),
         "a laje vai para referência"
     );
+}
+
+/// O pavimento de `ifc_laje_com_vaos` (sem vãos) com um pilar de 2800 mm, GlobalId `...0300`, no
+/// ponto (1000, 1000), com o perfil `perfil` (entidades de perfil com os ids #307 a #309).
+fn ifc_pavimento_com_pilar(perfil: &str) -> String {
+    let base = ifc_laje_com_vaos(&[]);
+    let corpo = base.trim_end_matches("ENDSEC;\nEND-ISO-10303-21;\n");
+    format!(
+        "{corpo}#300=IFCCOLUMN('0000000000000000000300',$,'P1',$,$,#301,#302,$,.COLUMN.);\n\
+#301=IFCLOCALPLACEMENT(#11,#303);\n#303=IFCAXIS2PLACEMENT3D(#304,$,$);\n#304=IFCCARTESIANPOINT((1000.,1000.,0.));\n\
+#302=IFCPRODUCTDEFINITIONSHAPE($,$,(#305));\n#305=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#306));\n\
+#306=IFCEXTRUDEDAREASOLID(#307,#7,#8,2800.);\n{perfil}\
+#310=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000310',$,$,$,(#300),#10);\nENDSEC;\nEND-ISO-10303-21;\n"
+    )
+}
+
+const PERFIL_RETANGULAR: &str = "#307=IFCRECTANGLEPROFILEDEF(.AREA.,$,#308,300.,300.);\n\
+#308=IFCAXIS2PLACEMENT2D(#309,$);\n#309=IFCCARTESIANPOINT((0.,0.));\n";
+/// Perfil em I: o leitor não tem o pilar nativo com ele, então o pilar vai para malha de referência.
+const PERFIL_I: &str = "#307=IFCISHAPEPROFILEDEF(.AREA.,$,#308,300.,300.,10.,15.,$,$,$,$,$);\n\
+#308=IFCAXIS2PLACEMENT2D(#309,$);\n#309=IFCCARTESIANPOINT((0.,0.));\n";
+
+fn erro_da_aplicacao(e: ErroAplicacao<std::convert::Infallible>) -> modelo::Erro {
+    match e {
+        ErroAplicacao::Modelo(m) => m,
+        ErroAplicacao::Registro(nunca) => match nunca {},
+    }
+}
+
+/// Um pilar que a importação antiga trouxe como malha de referência (com o Id do GlobalId) e que a
+/// reimportação agora traz como pilar nativo: o pilar entra no lugar da malha. Não sobram duas
+/// cópias (a validação passa, mas o elemento apareceria duas vezes no 3D e na exportação).
+#[test]
+fn pilar_que_era_malha_e_reimportado_troca_a_malha_sem_duplicar() {
+    let antigo = converter_texto(ifc_pavimento_com_pilar(PERFIL_I));
+    assert!(antigo.pilares.is_empty(), "o perfil em I não é nativo");
+    assert_eq!(antigo.referencias.len(), 1, "o pilar vai para malha de referência");
+    let id_da_malha = antigo.referencias[0].id;
+
+    let mut projeto = Projeto::novo("obra");
+    projeto
+        .transacao("importar do jeito antigo", |tx| {
+            antigo
+                .aplicar(tx, &mut |bytes, nome| comum::registrar_em_memoria(bytes, nome))
+                .map_err(erro_da_aplicacao)
+        })
+        .expect("importar o arquivo antigo");
+    projeto.validar().expect("o projeto antigo passa na validação");
+    assert!(projeto.obter(id_da_malha).is_some());
+
+    let novo = converter_texto(ifc_pavimento_com_pilar(PERFIL_RETANGULAR));
+    assert_eq!(novo.pilares.len(), 1, "agora o pilar é nativo");
+    let id_do_pilar = novo.pilares[0].0;
+    assert_eq!(id_do_pilar.uuid(), id_da_malha.uuid(), "mesmo GlobalId, mesmo Id");
+
+    let previa = novo.comparar(&projeto);
+    assert_eq!(previa.mudam.get(&TipoObjeto::Pilar), Some(&1), "{previa:?}");
+
+    let (resumo, _) = projeto
+        .transacao("reimportar", |tx| {
+            novo.aplicar_reimportacao(tx, &mut |bytes, nome| {
+                comum::registrar_em_memoria(bytes, nome)
+            })
+            .map_err(erro_da_aplicacao)
+        })
+        .expect("reimportar");
+    projeto.validar().expect("o projeto reimportado passa na validação");
+    assert!(projeto.obter(id_do_pilar).is_some(), "o pilar nativo entrou");
+    assert!(projeto.obter(id_da_malha).is_none(), "a malha saiu");
+    assert!(resumo.avisos.iter().any(|a| a.codigo == "IR025"), "{:?}", resumo.avisos);
+    assert!(novo.comparar(&projeto).nada_a_aplicar(), "segunda reimportação não muda nada");
 }

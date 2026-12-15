@@ -190,6 +190,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 | `IR022` | Malha de referência sem os furos: o elemento tem mais aberturas que a malha aplica (256). Sai um aviso por elemento (com o GlobalId) e um com o relatório da geração (etapa 0), sem GlobalId. As aberturas dele saem com `IR020` |
 | `IR023` | Região do revestimento (piso ou forro) que sai do contorno do cômodo: o revestimento segue nativo com a região do arquivo, para conferir. O modelo aceita essa região (projeto antigo abre); antes, o revestimento ia para referência (`ContornoForaDoComodo`) |
 | `IR024` | Vão de laje que cruza só parte da espessura (rebaixo, `.RECESS.`): não vira furo passante; fica de fora (ignorado) e a laje segue nativa. Vão que não cruza a laje continua fazendo a laje ir para referência (`VaoNaoNativoNaParede`) |
+| `IR025` | Objeto de malha de referência com o mesmo GlobalId de um pilar, viga ou laje (importação anterior ao nativo): a malha sai na aplicação e o nativo entra no lugar; a prévia conta como mudança do tipo. O .glb da malha fica no projeto (recurso sem dono) |
 
 ## Regra de Ids
 

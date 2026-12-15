@@ -31,6 +31,29 @@ use super::tipos::{AvisoIfc, Conversao, ErroAplicacao, ResumoAplicacao};
 /// O registrador de .glb que `Conversao::aplicar` recebe: (bytes, nome do arquivo) -> `Recurso`.
 pub type Registrador<'a, E> = dyn FnMut(&[u8], &str) -> Result<Recurso, E> + 'a;
 
+/// Um objeto de malha de referência com o mesmo Id (GlobalId) de um pilar, viga ou laje é o mesmo
+/// elemento, agora nativo (a versão anterior do leitor o trazia como malha, com esse Id). A malha
+/// sai e o nativo entra no lugar, com o aviso IR025: não sobram duas cópias no 3D nem na exportação.
+fn trocar_malha_por_nativo<T: Objeto>(
+    tx: &mut Tx<'_>,
+    id: Id<T>,
+    nome: &str,
+    resumo: &mut ResumoAplicacao,
+) -> Result<(), modelo::Erro> {
+    let malha = Id::<ObjetoMalha>::de_uuid(id.uuid());
+    if tx.obter(malha).is_none() {
+        return Ok(());
+    }
+    tx.remover(malha)?;
+    resumo.avisos.push(AvisoIfc {
+        codigo: "IR025",
+        global_id: None,
+        nome: Some(nome.to_string()),
+        texto: "objeto de malha de referência com o mesmo GlobalId: saiu, e o objeto nativo entrou no lugar".into(),
+    });
+    Ok(())
+}
+
 /// Quem remapeou: o Id novo de cada objeto do arquivo, por tipo.
 #[derive(Default)]
 struct Mapas {
@@ -276,6 +299,7 @@ impl Conversao {
 
         for (id, pilar) in &self.pilares {
             let novo = escolher(tx, reimportar, *id, Some(&pilar.nome), &mut resumo);
+            trocar_malha_por_nativo(tx, novo, &pilar.nome, &mut resumo)?;
             let mut pl: Pilar = pilar.clone();
             pl.nivel = mapas.niveis.get(&pl.nivel).copied().unwrap_or(pl.nivel);
             pl.ambiente = pl
@@ -299,6 +323,7 @@ impl Conversao {
 
         for (id, viga) in &self.vigas {
             let novo = escolher(tx, reimportar, *id, Some(&viga.nome), &mut resumo);
+            trocar_malha_por_nativo(tx, novo, &viga.nome, &mut resumo)?;
             let mut v: Viga = viga.clone();
             v.nivel = mapas.niveis.get(&v.nivel).copied().unwrap_or(v.nivel);
             v.ambiente = v
@@ -322,6 +347,7 @@ impl Conversao {
 
         for (id, laje) in &self.lajes {
             let novo = escolher(tx, reimportar, *id, Some(&laje.nome), &mut resumo);
+            trocar_malha_por_nativo(tx, novo, &laje.nome, &mut resumo)?;
             let mut l: Laje = laje.clone();
             l.nivel = mapas.niveis.get(&l.nivel).copied().unwrap_or(l.nivel);
             l.ambiente = l

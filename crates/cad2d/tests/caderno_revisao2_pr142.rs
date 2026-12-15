@@ -90,7 +90,10 @@ fn parede(amb: Id<Ambiente>, a: (f64, f64), b: (f64, f64)) -> Parede {
     }
 }
 
-fn projeto_de(trechos: &[((f64, f64), (f64, f64))], janela: bool) -> (Projeto, Id<Nivel>) {
+/// Um trecho de parede: ponto inicial e final, em mm.
+type Trecho = ((f64, f64), (f64, f64));
+
+fn projeto_de(trechos: &[Trecho], janela: bool) -> (Projeto, Id<Nivel>) {
     let mut p = Projeto::novo("Teste");
     let (n, _) = p
         .transacao("paredes", |tx| {
@@ -617,7 +620,7 @@ fn s7_janela_mira_a_caixa_com_a_etiqueta_do_caderno() {
                     if let Forma2D::Janela(j) = &e.forma
                         && j.vista == Some(vista)
                     {
-                        janelas.push(j.centro_vista.clone());
+                        janelas.push(j.centro_vista);
                     }
                 }
             }

@@ -60,11 +60,7 @@ const MODO_CADERNO_PISO: &str = "piso";
 /// geração escreve essas chaves). A edição troca só a origem; o modo das etiquetas e as pendências
 /// continuam valendo (S1 e S2 da 2ª revisão do PR 142). Prancha feita à mão fica de fora.
 pub fn e_prancha_do_caderno(carimbo: &Carimbo) -> bool {
-    match carimbo
-        .campos
-        .get(CAMPO_ORIGEM_CADERNO)
-        .map(String::as_str)
-    {
+    match carimbo.campos.get(CAMPO_ORIGEM_CADERNO).map(String::as_str) {
         Some(ETIQUETA_GERADO) => true,
         Some(ETIQUETA_EDITADO) => {
             carimbo.campos.contains_key(CAMPO_ASSINATURA)

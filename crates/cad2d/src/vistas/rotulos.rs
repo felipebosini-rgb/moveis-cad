@@ -37,6 +37,9 @@ pub struct RotuloCandidato {
     pub altura_modelo: f64,
     /// Rotação do texto, em graus (0 = horizontal, como o `Texto` do modelo).
     pub rotacao: f64,
+    /// Versão mais curta (a linha principal) que sai se o texto cheio não couber a até 30 mm de
+    /// papel (S5 da 2ª revisão do PR 142). `None`: não há versão mais curta.
+    pub reduzido: Option<String>,
 }
 
 /// Rótulo já posicionado sem colidir com os demais.
@@ -48,6 +51,8 @@ pub struct RotuloPosicionado {
     pub rotacao: f64,
     /// Se `Some`, linha de chamada `(ancora, ponto_no_rotulo)` usada quando 10 passos não bastam.
     pub chamada: Option<((f64, f64), (f64, f64))>,
+    /// Se verdadeiro, o texto é a versão reduzida do candidato (ver [`RotuloCandidato::reduzido`]).
+    pub reduzido: bool,
     /// Se verdadeiro, nenhum lugar livre a até [`DISTANCIA_MAXIMA_CHAMADA_PAPEL_MM`]: a etiqueta
     /// ficou na âncora, sobre o desenho, e a geração deve avisar.
     pub sem_lugar: bool,
@@ -129,11 +134,45 @@ pub fn caixas_de_obstaculos(doc: &Documento2D, escala: f64) -> Vec<[f64; 4]> {
                 if let Some(c) = caixa_da_cota(cota, escala) {
                     caixas.push(c);
                 }
+                caixas.extend(caixas_dos_textos_da_cota(doc, cota));
             }
             _ => {}
         }
     }
     caixas
+}
+
+/// Caixas dos textos do bloco `*D` de uma cota (o número, já desenhado): a cota curta pode jogar o
+/// texto para fora das linhas de chamada, onde a caixa dos pontos que a definem não chega (R10).
+fn caixas_dos_textos_da_cota(doc: &Documento2D, cota: &modelo::Cota) -> Vec<[f64; 4]> {
+    let Some(bloco) = doc
+        .blocos
+        .iter()
+        .find(|b| b.nome.eq_ignore_ascii_case(&cota.nome_bloco))
+    else {
+        return Vec::new();
+    };
+    bloco
+        .entidades
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) => Some(caixa_girada(
+                (t.posicao.x, t.posicao.y),
+                &t.valor,
+                t.altura,
+                0.0,
+                t.rotacao,
+            )),
+            Forma2D::TextoMultilinha(t) => Some(caixa_girada(
+                (t.posicao.x, t.posicao.y),
+                &t.valor,
+                t.altura,
+                0.0,
+                t.rotacao,
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 fn escala_valida(escala: f64) -> f64 {
@@ -208,8 +247,9 @@ pub fn posicionar_rotulos_sem_sobreposicao(
 
 /// Posiciona `candidatos` sem sobreposição: tenta a âncora e depois deslocamentos em passos de
 /// `2 mm` de papel (`PASSO_ROTULO_PAPEL_MM * escala`) até `10` passos em 8 direções. Se nem assim
-/// couber, sai com linha de chamada (`chamada = Some(...)`) num lugar livre mais afastado, em anéis
-/// de até 60 passos; só se nem isso couber, empilha acima do desenho.
+/// couber, sai com linha de chamada (`chamada = Some(...)`) num lugar livre mais afastado, até 30 mm
+/// de papel. Sem lugar, tenta a versão reduzida do candidato (S5 da 2ª revisão do PR 142), com a
+/// mesma busca; se nem ela couber, fica na âncora com `sem_lugar`, e a geração avisa.
 pub fn posicionar_rotulos_com_obstaculos(
     candidatos: &[RotuloCandidato],
     escala: f64,
@@ -229,62 +269,64 @@ pub fn posicionar_rotulos_com_obstaculos(
         (d, -d),
         (-d, -d),
     ];
+    // Passos até a distância máxima da chamada (15 com 30 mm e 2 mm por passo).
+    let passos_da_chamada =
+        (DISTANCIA_MAXIMA_CHAMADA_PAPEL_MM / PASSO_ROTULO_PAPEL_MM).floor() as usize;
     let mut ocupadas = Grade::nova(20.0 * esc, obstaculos);
     let mut saida: Vec<RotuloPosicionado> = Vec::with_capacity(candidatos.len());
 
-    for cand in candidatos {
-        let caixa_em = |pos: (f64, f64)| {
-            caixa_girada(pos, &cand.texto, cand.altura_modelo, folga, cand.rotacao)
-        };
-        let mut escolhido: Option<((f64, f64), [f64; 4], bool)> = None;
-
-        // Passo 0: âncora original; depois anéis de 1 a 10 passos (2 mm de papel por passo).
+    // Um lugar livre para `texto`: a âncora; depois anéis de 1 a 10 passos (sem chamada); depois
+    // anéis até a distância máxima, com chamada. `(posição, caixa, com chamada)`.
+    let buscar = |ocupadas: &Grade, cand: &RotuloCandidato, texto: &str| {
+        let caixa_em =
+            |pos: (f64, f64)| caixa_girada(pos, texto, cand.altura_modelo, folga, cand.rotacao);
         let cx0 = caixa_em(cand.ancora);
         if !ocupadas.colide(cx0) {
-            escolhido = Some((cand.ancora, cx0, false));
+            return Some((cand.ancora, cx0, false));
         }
-        if escolhido.is_none() {
-            'busca: for k in 1..=MAX_PASSOS_ROTULO {
-                let r = (k as f64) * passo;
-                for &(dx, dy) in &direcoes {
-                    let pos = (cand.ancora.0 + dx * r, cand.ancora.1 + dy * r);
-                    let cx = caixa_em(pos);
-                    if !ocupadas.colide(cx) {
-                        escolhido = Some((pos, cx, false));
-                        break 'busca;
-                    }
+        for k in 1..=passos_da_chamada {
+            let r = (k as f64) * passo;
+            for &(dx, dy) in &direcoes {
+                let pos = (cand.ancora.0 + dx * r, cand.ancora.1 + dy * r);
+                let cx = caixa_em(pos);
+                if !ocupadas.colide(cx) {
+                    return Some((pos, cx, k > MAX_PASSOS_ROTULO));
                 }
             }
         }
-        // Não coube em 10 passos: chamada com seta, num lugar livre a até 30 mm de papel.
-        let passos_da_chamada =
-            (DISTANCIA_MAXIMA_CHAMADA_PAPEL_MM / PASSO_ROTULO_PAPEL_MM).floor() as usize;
-        if escolhido.is_none() {
-            'chamada: for k in (MAX_PASSOS_ROTULO + 1)..=passos_da_chamada {
-                let r = (k as f64) * passo;
-                for &(dx, dy) in &direcoes {
-                    let pos = (cand.ancora.0 + dx * r, cand.ancora.1 + dy * r);
-                    let cx = caixa_em(pos);
-                    if !ocupadas.colide(cx) {
-                        escolhido = Some((pos, cx, true));
-                        break 'chamada;
-                    }
-                }
-            }
-        }
-        // Sem lugar até 30 mm de papel: a etiqueta fica na âncora, sobre o desenho, com aviso (R11).
-        let (pos, cx, com_chamada, sem_lugar) = match escolhido {
-            Some((pos, cx, com_chamada)) => (pos, cx, com_chamada, false),
-            None => (cand.ancora, caixa_em(cand.ancora), false, true),
-        };
+        None
+    };
 
+    for cand in candidatos {
+        // Texto cheio; sem lugar, a versão reduzida (se houver) com a mesma busca.
+        let reduzido_do_cand = cand.reduzido.as_deref();
+        let (pos, cx, com_chamada, texto, reduzido, sem_lugar) =
+            match buscar(&ocupadas, cand, &cand.texto) {
+                Some((pos, cx, ch)) => (pos, cx, ch, cand.texto.as_str(), false, false),
+                None => match reduzido_do_cand
+                    .and_then(|r| buscar(&ocupadas, cand, r).map(|e| (r, e)))
+                {
+                    Some((r, (pos, cx, ch))) => (pos, cx, ch, r, true, false),
+                    // Sem lugar: fica na âncora, com a versão reduzida se ela existe (o aviso diz isso).
+                    None => {
+                        let (t, red) = match reduzido_do_cand {
+                            Some(r) => (r, true),
+                            None => (cand.texto.as_str(), false),
+                        };
+                        let cx =
+                            caixa_girada(cand.ancora, t, cand.altura_modelo, folga, cand.rotacao);
+                        (cand.ancora, cx, false, t, red, true)
+                    }
+                },
+            };
         ocupadas.inserir(cx);
         saida.push(RotuloPosicionado {
-            texto: cand.texto.clone(),
+            texto: texto.to_owned(),
             posicao: pos,
             altura_modelo: cand.altura_modelo,
             rotacao: cand.rotacao,
             chamada: com_chamada.then_some((cand.ancora, pos)),
+            reduzido,
             sem_lugar,
         });
     }
@@ -295,27 +337,39 @@ pub fn posicionar_rotulos_com_obstaculos(
 /// Verifica se há pares de etiquetas que se sobrepõem num documento: texto com texto, e texto com
 /// cota. Devolve os pares de índices `(i, j)` que colidem (vazio = nenhuma sobreposição).
 pub fn verificar_sobreposicao_etiquetas(doc: &Documento2D, escala: f64) -> Vec<(usize, usize)> {
+    // Uma entidade pode ter mais de uma caixa (a cota: os pontos e o texto do bloco `*D`).
     let mut caixas: Vec<(usize, [f64; 4])> = Vec::new();
     for (idx, ent) in doc.modelo.iter().enumerate() {
-        let caixa = match &ent.forma {
-            Forma2D::Texto(t) => caixa_girada(
-                (t.posicao.x, t.posicao.y),
-                &t.valor,
-                t.altura,
-                0.0,
-                t.rotacao,
-            ),
-            Forma2D::Cota(cota) => match caixa_da_cota(cota, escala) {
-                Some(c) => c,
-                None => continue,
-            },
-            _ => continue,
-        };
-        caixas.push((idx, caixa));
+        match &ent.forma {
+            Forma2D::Texto(t) => caixas.push((
+                idx,
+                caixa_girada(
+                    (t.posicao.x, t.posicao.y),
+                    &t.valor,
+                    t.altura,
+                    0.0,
+                    t.rotacao,
+                ),
+            )),
+            Forma2D::Cota(cota) => {
+                if let Some(c) = caixa_da_cota(cota, escala) {
+                    caixas.push((idx, c));
+                }
+                caixas.extend(
+                    caixas_dos_textos_da_cota(doc, cota)
+                        .into_iter()
+                        .map(|c| (idx, c)),
+                );
+            }
+            _ => {}
+        }
     }
     let mut colisoes = Vec::new();
     for i in 0..caixas.len() {
         for j in (i + 1)..caixas.len() {
+            if caixas[i].0 == caixas[j].0 {
+                continue;
+            }
             let ambas_cotas = matches!(doc.modelo[caixas[i].0].forma, Forma2D::Cota(_))
                 && matches!(doc.modelo[caixas[j].0].forma, Forma2D::Cota(_));
             if !ambas_cotas && caixas_sobrepoem(caixas[i].1, caixas[j].1) {
@@ -410,7 +464,8 @@ pub(crate) fn escrever_etiquetas(c: &mut Construtor<'_>, etiquetas: &[Etiqueta])
         let id = c.id(e.base, e.papel, e.indice);
         // R7: o texto sai com a rotação do rótulo (o SOBE da escada), a mesma da caixa de anticolisão.
         c.texto_centrado(id, p.posicao, p.altura_modelo, &p.texto, p.rotacao);
-        if e.vermelha {
+        // A versão reduzida não leva o "A DEFINIR" (que saiu com a linha de piso): não fica vermelha.
+        if e.vermelha && !p.reduzido {
             c.colorir(id, COR_A_DEFINIR);
         }
         if let Some((a, b)) = p.chamada {

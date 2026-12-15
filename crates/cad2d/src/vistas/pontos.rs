@@ -176,6 +176,7 @@ fn desenhar_simbolo(
             ancora: pt(r * 3.0, 0.0),
             texto: rotulo,
             altura_modelo: ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc,
+            reduzido: None,
         },
         vermelha: ponto.altura.is_none(),
     });

@@ -29,8 +29,10 @@ fn prancha(p: &Projeto, nome: &str) -> Id<Prancha> {
 }
 
 fn editar(p: &mut Projeto, id: Id<Prancha>) {
-    p.transacao("editar", |tx| cad2d::caderno::marcar_editada_na_transacao(tx, id))
-        .expect("editar");
+    p.transacao("editar", |tx| {
+        cad2d::caderno::marcar_editada_na_transacao(tx, id)
+    })
+    .expect("editar");
 }
 
 fn textos_da_vista(p: &Projeto, vista: Id<modelo::DefinicaoDeVista>) -> Vec<String> {
@@ -61,8 +63,14 @@ fn s1_prancha_editada_mantem_etiquetas_do_caderno() {
         let plano2 = gerar(&casa.projeto, &OpcoesDoCaderno::default());
         aplicar(&mut casa.projeto, &plano2).expect("aplicar 2");
         let regen = textos_da_vista(&casa.projeto, vista);
-        assert_eq!(depois, antes, "{nome}: a edição trocou as etiquetas de cômodo");
-        assert_eq!(regen, antes, "{nome}: a regeneração trocou as etiquetas da prancha editada");
+        assert_eq!(
+            depois, antes,
+            "{nome}: a edição trocou as etiquetas de cômodo"
+        );
+        assert_eq!(
+            regen, antes,
+            "{nome}: a regeneração trocou as etiquetas da prancha editada"
+        );
     }
 }
 
@@ -136,7 +144,11 @@ fn s2_editar_prancha_que_nao_cabe_nao_libera_pdf_final() {
     let marcadas: Vec<Id<Prancha>> = p
         .pranchas()
         .iter()
-        .filter(|(_, x)| x.carimbo.campos.contains_key(cad2d::caderno::CAMPO_NAO_CABE))
+        .filter(|(_, x)| {
+            x.carimbo
+                .campos
+                .contains_key(cad2d::caderno::CAMPO_NAO_CABE)
+        })
         .map(|(id, _)| id)
         .collect();
     assert!(!marcadas.is_empty(), "há pranchas marcadas como não cabe");
@@ -148,4 +160,75 @@ fn s2_editar_prancha_que_nao_cabe_nao_libera_pdf_final() {
         "a prancha editada com vista cortada liberou o PDF final: {:?}",
         pendencias(&p)
     );
+}
+
+/// R10 e S5: na casa-teste a 1:50, nenhuma etiqueta de cômodo do caderno sobrepõe texto de cota,
+/// contra os textos reais dos blocos `*D` depois de `atualizar_cotas`. A única etiqueta sem lugar
+/// que pode sobrar é a de abertura (sem versão reduzida), com aviso.
+#[test]
+fn r10_s5_etiquetas_do_caderno_sem_texto_de_cota_a_1_50() {
+    use cad2d::vistas::{CodigoDeAviso, Escopo, EtiquetasDeComodo, ParametrosVista, gerar_planta};
+    let casa = casa_d7::montar_casa_d7();
+    for n in [casa.nivel_terreo, casa.nivel_superior] {
+        let parametros = ParametrosVista {
+            escala: 50.0,
+            etiquetas: EtiquetasDeComodo::Caderno,
+            ..ParametrosVista::default()
+        };
+        let vista = gerar_planta(&casa.projeto, Escopo::Nivel(Some(n)), &parametros);
+        let sem_lugar: Vec<&String> = vista
+            .avisos
+            .iter()
+            .filter(|a| a.codigo == CodigoDeAviso::EtiquetaSemLugar)
+            .map(|a| &a.mensagem)
+            .collect();
+        // A linha de área tem versão reduzida: se ela não cabe, o aviso não pode citar área.
+        assert!(
+            sem_lugar.iter().all(|m| !m.contains("m²")),
+            "linha de área sem lugar mesmo reduzida: {sem_lugar:?}"
+        );
+        let mut doc = vista.documento;
+        cad2d::cotas::atualizar_cotas(&mut doc);
+        // Textos reais das cotas (blocos *D) contra os textos de cômodo (nome, área, piso).
+        let mut textos_de_cota: Vec<(String, [f64; 4])> = Vec::new();
+        for e in &doc.modelo {
+            if let Forma2D::Cota(c) = &e.forma
+                && let Some(b) = doc.blocos.iter().find(|b| b.nome == c.nome_bloco)
+            {
+                for be in &b.entidades {
+                    if let Forma2D::Texto(t) = &be.forma {
+                        let caixa = cad2d::caderno::caixa_texto(
+                            (t.posicao.x, t.posicao.y),
+                            &t.valor,
+                            t.altura,
+                            0.0,
+                        );
+                        textos_de_cota.push((t.valor.clone(), caixa));
+                    }
+                }
+            }
+        }
+        let sobre =
+            |a: [f64; 4], b: [f64; 4]| a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+        let mut colisoes = Vec::new();
+        for e in &doc.modelo {
+            if let Forma2D::Texto(t) = &e.forma {
+                let caixa = cad2d::caderno::caixa_texto(
+                    (t.posicao.x, t.posicao.y),
+                    &t.valor,
+                    t.altura,
+                    0.0,
+                );
+                for (v, c) in &textos_de_cota {
+                    if sobre(caixa, *c) {
+                        colisoes.push(format!("{:?} x cota {v:?}", t.valor));
+                    }
+                }
+            }
+        }
+        assert!(
+            colisoes.is_empty(),
+            "etiquetas sobre texto de cota a 1:50: {colisoes:?}"
+        );
+    }
 }

@@ -215,6 +215,7 @@ pub(crate) fn desenhar_escadas_na_planta(
                     texto: rotulo.to_owned(),
                     altura_modelo: altura_texto,
                     rotacao: rot,
+                    reduzido: None,
                 },
                 vermelha: false,
             });

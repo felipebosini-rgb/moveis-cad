@@ -1112,6 +1112,7 @@ fn etiquetas_do_comodo(
             texto: comodo.nome.clone(),
             altura_modelo: altura_nome,
             rotacao: 0.0,
+            reduzido: None,
         },
         vermelha: false,
     });
@@ -1126,6 +1127,7 @@ fn etiquetas_do_comodo(
                 texto: piso_txt,
                 altura_modelo: ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc,
                 rotacao: 0.0,
+                reduzido: None,
             },
             vermelha: piso_a_definir,
         });
@@ -1144,6 +1146,8 @@ fn etiquetas_do_comodo(
             ),
             altura_modelo: ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc,
             rotacao: 0.0,
+            // S5: sem lugar, a linha principal (só a área) ainda cabe onde o texto cheio não coube.
+            reduzido: Some(format!("{} m²", formatar_area(comodo.area_m2()))),
         },
         vermelha: piso_a_definir || nivel.1,
     });
@@ -1176,6 +1180,7 @@ fn etiqueta_do_ambiente_sem_comodo(
             texto: a.nome.clone(),
             altura_modelo: 3.5 * esc,
             rotacao: 0.0,
+            reduzido: None,
         },
         vermelha: false,
     });
@@ -1214,6 +1219,7 @@ fn etiquetas_das_aberturas(
                     ancora: (p.0 + g.n.0 * 3.0 * esc, p.1 + g.n.1 * 3.0 * esc),
                     texto: codigo.clone(),
                     altura_modelo: ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc,
+                    reduzido: None,
                 },
                 vermelha: false,
             });

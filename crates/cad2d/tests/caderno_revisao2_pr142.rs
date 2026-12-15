@@ -297,3 +297,110 @@ fn s4_caderno_json_antigo_le_as_faixas_padrao() {
     );
     assert_eq!(opcoes.faixas_de_escala.planta.teto, 50);
 }
+
+fn cotas_da_planta(p: &Projeto, n: Id<Nivel>) -> Vec<modelo::Cota> {
+    let v = cad2d::vistas::gerar_planta(
+        p,
+        cad2d::vistas::Escopo::Nivel(Some(n)),
+        &cad2d::vistas::ParametrosVista {
+            escala: 50.0,
+            ..Default::default()
+        },
+    );
+    v.documento
+        .modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Cota(c) => Some(c.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// S3: planta em L: as cotas das faces da reentrância saem para o lado de fora do contorno (a linha
+/// acima da face y = 5000 e à direita da face x = 5000), e não dentro da casa.
+#[test]
+fn s3_planta_em_l_cotas_da_reentrancia_saem_por_fora() {
+    let (p, n) = projeto_de(
+        &[
+            ((0.0, 0.0), (20000.0, 0.0)),
+            ((20000.0, 0.0), (20000.0, 5000.0)),
+            ((20000.0, 5000.0), (5000.0, 5000.0)),
+            ((5000.0, 5000.0), (5000.0, 20000.0)),
+            ((5000.0, 20000.0), (0.0, 20000.0)),
+            ((0.0, 20000.0), (0.0, 0.0)),
+        ],
+        false,
+    );
+    let mut conferidas = 0;
+    for c in cotas_da_planta(&p, n) {
+        let horizontal = (c.ponto13.y - c.ponto14.y).abs() < 1e-6;
+        // Face y = 5000 (x de 5000 a 20000): as faces em 4925 e 5075. A linha fica acima (y > 5075).
+        let na_face_y = horizontal
+            && (4900.0..=5100.0).contains(&c.ponto13.y)
+            && c.ponto13.x.min(c.ponto14.x) >= 4900.0;
+        if na_face_y {
+            conferidas += 1;
+            assert!(
+                c.ponto_definicao.y > 5075.0,
+                "cota da face y=5000 dentro da casa: y={}",
+                c.ponto_definicao.y
+            );
+        }
+        // Face x = 5000 (y de 5000 a 20000). A linha fica à direita (x > 5075).
+        let na_face_x = !horizontal
+            && (4900.0..=5100.0).contains(&c.ponto13.x)
+            && c.ponto13.y.min(c.ponto14.y) >= 4900.0;
+        if na_face_x {
+            conferidas += 1;
+            assert!(
+                c.ponto_definicao.x > 5075.0,
+                "cota da face x=5000 dentro da casa: x={}",
+                c.ponto_definicao.x
+            );
+        }
+    }
+    assert!(
+        conferidas >= 4,
+        "cotas das faces da reentrância: {conferidas}"
+    );
+}
+
+/// S3: planta em U (reentrância aberta para cima): as cotas do fundo da reentrância (face em y = 3000,
+/// faces em 2925 e 3075) saem para cima, dentro da reentrância, que é o lado de fora.
+#[test]
+fn s3_planta_em_u_cotas_da_reentrancia_saem_por_fora() {
+    let (p, n) = projeto_de(
+        &[
+            ((0.0, 0.0), (12000.0, 0.0)),
+            ((12000.0, 0.0), (12000.0, 10000.0)),
+            ((12000.0, 10000.0), (9000.0, 10000.0)),
+            ((9000.0, 10000.0), (9000.0, 3000.0)),
+            ((9000.0, 3000.0), (3000.0, 3000.0)),
+            ((3000.0, 3000.0), (3000.0, 10000.0)),
+            ((3000.0, 10000.0), (0.0, 10000.0)),
+            ((0.0, 10000.0), (0.0, 0.0)),
+        ],
+        false,
+    );
+    let mut conferidas = 0;
+    for c in cotas_da_planta(&p, n) {
+        let horizontal = (c.ponto13.y - c.ponto14.y).abs() < 1e-6;
+        let no_fundo = horizontal
+            && (2900.0..=3100.0).contains(&c.ponto13.y)
+            && c.ponto13.x.min(c.ponto14.x) >= 2900.0
+            && c.ponto13.x.max(c.ponto14.x) <= 9100.0;
+        if no_fundo {
+            conferidas += 1;
+            assert!(
+                c.ponto_definicao.y > 3075.0,
+                "cota do fundo da reentrância dentro da casa: y={}",
+                c.ponto_definicao.y
+            );
+        }
+    }
+    assert!(
+        conferidas >= 2,
+        "cotas do fundo da reentrância: {conferidas}"
+    );
+}

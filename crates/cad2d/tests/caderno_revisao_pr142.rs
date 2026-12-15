@@ -415,13 +415,14 @@ fn r3_segunda_linha_so_com_medidas_externas() {
     );
 }
 
-/// R3: reentrância (o trecho do meio da sul está 300 mm para dentro, entre x = 2000 e 4000). Cada
-/// face externa leva as suas cotas por fora: a de y = -75 (as paredes sul1 e sul3, com as três
-/// linhas a 8, 16 e 24 mm) e a do recuo (y = -375, só o total a 24 mm). Antes, as cotas de sul1 e
-/// sul3 saíam para dentro da casa (y = +475 e +1275), porque a escolha do lado de fora contava
-/// paredes vizinhas, e a do recuo contava a parede do próprio recuo.
+/// R3: saliência (o trecho do meio da sul sai 300 mm para fora, entre x = 2000 e 4000; a casa fica
+/// em y >= 0). Cada face externa leva as suas cotas por fora: a de y = -75 (as paredes sul1 e sul3,
+/// com as três linhas a 8, 16 e 24 mm) e a do recuo (y = -375, só o total a 24 mm). Antes, as cotas
+/// de sul1 e sul3 saíam para dentro da casa (y = +475 e +1275), porque a escolha do lado de fora
+/// contava paredes vizinhas, e a do recuo contava a parede do próprio recuo. A reentrância de
+/// verdade (planta em L e em U) tem teste próprio: `s3_*` em `caderno_revisao2_pr142.rs`.
 #[test]
-fn r3_fachada_com_reentrancia_tem_tres_linhas_por_face() {
+fn r3_fachada_com_saliencia_tem_tres_linhas_por_face() {
     let (p, n) = casa_de_paredes(
         &[
             ((0.0, 0.0), (2000.0, 0.0)),

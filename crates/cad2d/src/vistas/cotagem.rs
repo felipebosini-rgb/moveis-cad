@@ -317,15 +317,6 @@ struct Fachada {
     hi: f64,
 }
 
-fn caixa_da_parede(g: &ParedeGeo) -> [f64; 4] {
-    caixa_dos_pontos(&[
-        g.ponto(g.s_ini[0], g.f[0]),
-        g.ponto(g.s_fim[0], g.f[0]),
-        g.ponto(g.s_fim[1], g.f[1]),
-        g.ponto(g.s_ini[1], g.f[1]),
-    ])
-}
-
 /// As posições das duas faces de `g` ao longo de `n` (unitária, paralela ou antiparalela a `g.n`).
 fn faces_ao_longo(g: &ParedeGeo, n: P) -> (f64, f64) {
     let sinal = if dot(g.n, n) >= 0.0 { 1.0 } else { -1.0 };
@@ -623,6 +614,28 @@ fn cotas_dos_comodos_na_planta(
     feitas
 }
 
+/// Quantas paredes (os eixos) o raio que sai de `origem` na direção `dir` atravessa à frente. Paredes
+/// paralelas ao raio não contam. Usado para saber se uma face dá para o lado de fora (S3).
+fn paredes_cruzadas_pelo_raio(origem: P, dir: P, paredes: &[&ParedeGeo]) -> usize {
+    paredes
+        .iter()
+        .filter(|g| {
+            let a = g.inicio;
+            let b = g.ponto(g.comprimento, 0.0);
+            let s = sub(b, a);
+            let den = cruz(dir, s);
+            if den.abs() < 1e-12 {
+                return false;
+            }
+            let ao = sub(a, origem);
+            // origem + t * dir = a + u * s, com t à frente e u no trecho [0, 1).
+            let t = cruz(ao, s) / den;
+            let u = cruz(ao, dir) / den;
+            t > 1e-9 && (0.0..1.0).contains(&u)
+        })
+        .count()
+}
+
 /// Cota a planta: as paredes desenhadas, os móveis do escopo. Devolve quantas cotas ficaram.
 pub(crate) fn cotas_da_planta(
     c: &mut Construtor<'_>,
@@ -639,15 +652,16 @@ pub(crate) fn cotas_da_planta(
     let mut av = Avaliador::novo(projeto, parametros);
     let planta = ProjecaoDaVista::Planta;
 
-    // Para escolher o lado de fora: as caixas das paredes e o centro delas.
-    let caixas: Vec<[f64; 4]> = paredes.iter().map(|g| caixa_da_parede(g)).collect();
+    // Centro das paredes (pelas caixas): só para a face que não tem lado de fora decidido pela
+    // paridade (parede interna ou solta).
     let centro = {
         let (mut sx, mut sy) = (0.0, 0.0);
-        for b in &caixas {
+        for g in paredes {
+            let b = caixa_dos_pontos(&[g.inicio, g.ponto(g.comprimento, 0.0)]);
             sx += (b[0] + b[2]) / 2.0;
             sy += (b[1] + b[3]) / 2.0;
         }
-        let k = caixas.len().max(1) as f64;
+        let k = paredes.len().max(1) as f64;
         (sx / k, sy / k)
     };
 
@@ -661,16 +675,29 @@ pub(crate) fn cotas_da_planta(
                 let (p, q) = (dot(g.inicio, dir), dot(g.ponto(g.comprimento, 0.0), dir));
                 (a.0.min(p.min(q)), a.1.max(p.max(q)))
             });
-        // O lado de fora é o do centro da fachada para fora do centro das paredes (R3, revisão PR
-        // 142): contar paredes vizinhas errava em recuos e pôs a cota de fora dentro da casa.
-        let meio = dot(
-            sub(
-                soma(mul(dir, (t_lo + t_hi) / 2.0), mul(n, (f.lo + f.hi) / 2.0)),
-                centro,
-            ),
-            n,
+        // O lado de fora é o que um raio que sai da face, logo além dela, atravessa um número par de
+        // paredes (S3 da 2ª revisão do PR 142: o centro das paredes errava em planta em L e em U, e a
+        // cota da reentrância saía dentro da casa). Se só um lado tem número par, é o de fora. Se
+        // os dois são iguais (parede interna, ou parede solta), vale a regra do centro, como antes.
+        let meio_t = (t_lo + t_hi) / 2.0;
+        let cruzadas_mais =
+            paredes_cruzadas_pelo_raio(soma(mul(dir, meio_t), mul(n, f.hi + 1.0)), n, paredes);
+        let cruzadas_menos = paredes_cruzadas_pelo_raio(
+            soma(mul(dir, meio_t), mul(n, f.lo - 1.0)),
+            mul(n, -1.0),
+            paredes,
         );
-        let fora = if meio < 0.0 { -1.0 } else { 1.0 };
+        let fora = match (cruzadas_mais % 2, cruzadas_menos % 2) {
+            (0, 1) => 1.0,
+            (1, 0) => -1.0,
+            _ => {
+                let meio = dot(
+                    sub(soma(mul(dir, meio_t), mul(n, (f.lo + f.hi) / 2.0)), centro),
+                    n,
+                );
+                if meio < 0.0 { -1.0 } else { 1.0 }
+            }
+        };
         let pos_fora = if fora > 0.0 { f.hi } else { f.lo };
         let referencia = Referencia {
             origem: mul(n, pos_fora),

@@ -224,6 +224,8 @@ pub enum CodigoDeAviso {
     LigacaoNaoAvaliavel,
     /// Cota que não pôde ser gerada.
     CotaNaoGerada,
+    /// Etiqueta que não coube a até 30 mm de papel da âncora: ficou no lugar, sobre o desenho (R11).
+    EtiquetaSemLugar,
     /// A definição da vista não pode ser gerada (a elevação de uma parede paralela à direção
     /// pedida, por exemplo); a vista sai vazia.
     VistaInvalida,

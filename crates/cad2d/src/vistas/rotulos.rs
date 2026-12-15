@@ -22,6 +22,10 @@ pub const PASSO_ROTULO_PAPEL_MM: f64 = 2.0;
 /// Número máximo de passos anti-colisão antes de recorrer à linha de chamada com seta.
 pub const MAX_PASSOS_ROTULO: usize = 10;
 
+/// Distância máxima, em mm de papel, da etiqueta à âncora quando ela vai para uma posição com
+/// chamada (R11). Se nem assim cabe, a etiqueta fica no lugar e a geração avisa.
+pub const DISTANCIA_MAXIMA_CHAMADA_PAPEL_MM: f64 = 30.0;
+
 /// Folga, em mm de papel, em volta da caixa de uma cota: pega o texto que sai acima da linha dela.
 const FOLGA_DA_COTA_PAPEL_MM: f64 = 3.0;
 
@@ -44,6 +48,9 @@ pub struct RotuloPosicionado {
     pub rotacao: f64,
     /// Se `Some`, linha de chamada `(ancora, ponto_no_rotulo)` usada quando 10 passos não bastam.
     pub chamada: Option<((f64, f64), (f64, f64))>,
+    /// Se verdadeiro, nenhum lugar livre a até [`DISTANCIA_MAXIMA_CHAMADA_PAPEL_MM`]: a etiqueta
+    /// ficou na âncora, sobre o desenho, e a geração deve avisar.
+    pub sem_lugar: bool,
 }
 
 /// Caixa envolvente `[xmin, ymin, xmax, ymax]` de um texto centrado em `pos`.
@@ -249,9 +256,11 @@ pub fn posicionar_rotulos_com_obstaculos(
                 }
             }
         }
-        // Não coube em 10 passos: chamada com seta, num lugar livre mais afastado.
+        // Não coube em 10 passos: chamada com seta, num lugar livre a até 30 mm de papel.
+        let passos_da_chamada =
+            (DISTANCIA_MAXIMA_CHAMADA_PAPEL_MM / PASSO_ROTULO_PAPEL_MM).floor() as usize;
         if escolhido.is_none() {
-            'chamada: for k in (MAX_PASSOS_ROTULO + 1)..=(6 * MAX_PASSOS_ROTULO) {
+            'chamada: for k in (MAX_PASSOS_ROTULO + 1)..=passos_da_chamada {
                 let r = (k as f64) * passo;
                 for &(dx, dy) in &direcoes {
                     let pos = (cand.ancora.0 + dx * r, cand.ancora.1 + dy * r);
@@ -263,21 +272,10 @@ pub fn posicionar_rotulos_com_obstaculos(
                 }
             }
         }
-        // Último recurso: empilha acima de tudo o que já está no desenho, com chamada.
-        let (pos, cx, com_chamada) = match escolhido {
-            Some(ok) => ok,
-            None => {
-                let mut pos = (
-                    cand.ancora.0 + passo * 2.0,
-                    ocupadas.ymax.max(cand.ancora.1) + cand.altura_modelo * 1.5 + passo,
-                );
-                let mut cx = caixa_em(pos);
-                while ocupadas.colide(cx) {
-                    pos.1 += cand.altura_modelo * 1.5 + passo;
-                    cx = caixa_em(pos);
-                }
-                (pos, cx, true)
-            }
+        // Sem lugar até 30 mm de papel: a etiqueta fica na âncora, sobre o desenho, com aviso (R11).
+        let (pos, cx, com_chamada, sem_lugar) = match escolhido {
+            Some((pos, cx, com_chamada)) => (pos, cx, com_chamada, false),
+            None => (cand.ancora, caixa_em(cand.ancora), false, true),
         };
 
         ocupadas.inserir(cx);
@@ -287,6 +285,7 @@ pub fn posicionar_rotulos_com_obstaculos(
             altura_modelo: cand.altura_modelo,
             rotacao: cand.rotacao,
             chamada: com_chamada.then_some((cand.ancora, pos)),
+            sem_lugar,
         });
     }
 
@@ -417,6 +416,29 @@ pub(crate) fn escrever_etiquetas(c: &mut Construtor<'_>, etiquetas: &[Etiqueta])
         if let Some((a, b)) = p.chamada {
             let id_chamada = c.id(e.base, "etiqueta.chamada", e.indice);
             c.linha(id_chamada, camadas::TEXTO, a, b);
+            // R11: ponta de seta na âncora (duas linhas curtas, a 25 graus da chamada).
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let comp = dx.hypot(dy);
+            if comp > super::geo::TOL {
+                let (ux, uy) = (dx / comp, dy / comp);
+                let tam = 1.5 * esc;
+                let (sen, cos) = 25f64.to_radians().sin_cos();
+                for (k, sinal) in [1.0, -1.0].into_iter().enumerate() {
+                    let (rx, ry) = (ux * cos - sinal * uy * sen, ux * sinal * sen + uy * cos);
+                    let id_seta = c.id(e.base, "etiqueta.seta", (e.indice * 2) + k as u32);
+                    c.linha(id_seta, camadas::TEXTO, a, (a.0 + rx * tam, a.1 + ry * tam));
+                }
+            }
+        }
+        if p.sem_lugar {
+            c.aviso(
+                crate::vistas::CodigoDeAviso::EtiquetaSemLugar,
+                None,
+                format!(
+                    "A etiqueta \"{}\" não coube a até 30 mm de papel da sua âncora: ficou no lugar, sobre o desenho.",
+                    p.texto
+                ),
+            );
         }
     }
 }

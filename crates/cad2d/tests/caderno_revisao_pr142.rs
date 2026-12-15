@@ -685,3 +685,47 @@ fn r14_caderno_json_sem_automatico_fica_manual_e_avisa() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// R11: sem lugar livre a até 30 mm de papel, a etiqueta fica na âncora e sai com aviso. Antes ia
+/// para uma chamada de até 120 mm, ou empilhava acima de tudo.
+#[test]
+fn r11_etiqueta_sem_lugar_a_30_mm_fica_na_ancora_e_avisa() {
+    use cad2d::vistas::rotulos::{RotuloCandidato, posicionar_rotulos_com_obstaculos};
+    let esc = 50.0;
+    let ancora = (0.0, 0.0);
+    let cand = RotuloCandidato {
+        ancora,
+        texto: "Cozinha".to_owned(),
+        altura_modelo: 2.5 * esc,
+        rotacao: 0.0,
+    };
+    // Uma caixa grande em volta da âncora: nenhum lugar livre a até 30 mm de papel.
+    let grande = [-40.0 * esc, -40.0 * esc, 40.0 * esc, 40.0 * esc];
+    let p = posicionar_rotulos_com_obstaculos(std::slice::from_ref(&cand), esc, &[grande]);
+    assert!(p[0].sem_lugar, "sem lugar até 30 mm");
+    assert_eq!(p[0].posicao, ancora, "a etiqueta fica na âncora");
+    assert!(p[0].chamada.is_none(), "sem chamada");
+}
+
+/// R11: com lugar livre entre 20 e 30 mm, a etiqueta vai para a chamada, a até 30 mm.
+#[test]
+fn r11_chamada_vai_so_ate_30_mm_de_papel() {
+    use cad2d::vistas::rotulos::{RotuloCandidato, posicionar_rotulos_com_obstaculos};
+    let esc = 50.0;
+    let cand = RotuloCandidato {
+        ancora: (0.0, 0.0),
+        texto: "Cozinha".to_owned(),
+        altura_modelo: 2.5 * esc,
+        rotacao: 0.0,
+    };
+    // Bloqueia até 20,5 mm de papel em volta: o primeiro lugar livre é a 22 mm (chamada).
+    let bloco = [-20.5 * esc, -20.5 * esc, 20.5 * esc, 20.5 * esc];
+    let p = posicionar_rotulos_com_obstaculos(std::slice::from_ref(&cand), esc, &[bloco]);
+    assert!(!p[0].sem_lugar, "achou lugar");
+    let chamada = p[0].chamada.expect("com chamada");
+    let distancia = (chamada.1.0.hypot(chamada.1.1)) / esc;
+    assert!(
+        distancia <= 30.0 + 1e-9,
+        "chamada até 30 mm de papel: {distancia}"
+    );
+}

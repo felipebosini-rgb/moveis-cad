@@ -4314,5 +4314,5 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   T2 a49c4e78 (etiqueta quebra em linhas antes de reduzir), T3 f7c49b4a (escala primeiro: folha pelo conjunto comum),
   T4 15f29374 (cruzamentos do raio por par e ímpar), T5 ff9b1e4c (caderno.json lido campo a campo), T6 a8620437 e 02637a88
   (vista que não cabe em prancha editada, e teste), T7 01742764 (olhar pela maior parte do nível), T8 2ef45c91 (porta e
-  janela do sul fora do AA).
+  janela do sul fora do AA), T10 6510a656 (modo manual: escala trocada com aviso, ou NAO_CABE com PDF final recusado) e S8 7ec8aa19 (etiqueta do ambiente pelo cômodo de maior área, sem depender da ordem dos Ids).
 - Correção desta nota: o efeito colateral do S6 não desloca a vista no papel (ver acima).

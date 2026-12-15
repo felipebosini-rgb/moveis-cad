@@ -402,7 +402,7 @@ pub(crate) fn desenhar_obra_no_corte(
     a: P,
     b: P,
     h: impl Fn(f64) -> f64,
-    intervalo_no_poligono: impl Fn(P, P, &Poligono) -> Option<(f64, f64)>,
+    intervalos_no_poligono: impl Fn(P, P, &Poligono) -> Vec<(f64, f64)>,
 ) -> f64 {
     let mut z_max = 0.0_f64;
     let escala = c.p.escala_valida();
@@ -424,20 +424,26 @@ pub(crate) fn desenhar_obra_no_corte(
         let Some(pol) = Poligono::novo(pts) else {
             continue;
         };
-        let Some((t0, t1)) = intervalo_no_poligono(a, b, &pol) else {
+        let intervalos = intervalos_no_poligono(a, b, &pol);
+        if intervalos.is_empty() {
             continue;
-        };
+        }
         // B2: os furos da laje (caixas de escada, shafts) tiram o seu trecho do corte; o que sobra
-        // sai em um pedaço por lado.
-        let mut pedacos = vec![(t0, t1)];
-        for furo in &laje.aberturas {
-            let pts: Vec<P> = furo.iter().map(|p| (p.x, p.y)).collect();
-            let Some(pol_furo) = Poligono::novo(pts) else {
-                continue;
-            };
-            if let Some((f0, f1)) = intervalo_no_poligono(a, b, &pol_furo) {
-                pedacos = subtrair_intervalo(&pedacos, f0.min(f1), f0.max(f1));
+        // sai em um pedaço por lado. T3: cada trecho do corte (um contorno em L dá mais de um) sai
+        // com os seus furos.
+        let mut pedacos: Vec<(f64, f64)> = Vec::new();
+        for &(t0, t1) in &intervalos {
+            let mut sobra = vec![(t0, t1)];
+            for furo in &laje.aberturas {
+                let pts: Vec<P> = furo.iter().map(|p| (p.x, p.y)).collect();
+                let Some(pol_furo) = Poligono::novo(pts) else {
+                    continue;
+                };
+                for (f0, f1) in intervalos_no_poligono(a, b, &pol_furo) {
+                    sobra = subtrair_intervalo(&sobra, f0.min(f1), f0.max(f1));
+                }
             }
+            pedacos.extend(sobra);
         }
         let z_topo = laje.elevacao_topo;
         let z_base = z_topo - laje.espessura;
@@ -472,59 +478,67 @@ pub(crate) fn desenhar_obra_no_corte(
         let Some(pol) = Poligono::novo(pts) else {
             continue;
         };
-        let Some((t0, t1)) = intervalo_no_poligono(a, b, &pol) else {
+        let intervalos = intervalos_no_poligono(a, b, &pol);
+        if intervalos.is_empty() {
             continue;
-        };
-        let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
+        }
         // Relativa ao piso do nível cortado: a base da cobertura é o pé-direito dele.
         let z_base = nivel_cob.pe_direito;
-
         // R3: o perfil é o do plano cortado, com a altura de cada água no ponto (não há mais
         // triângulo até a cumeeira). O beiral prolonga as pontas na altura delas.
         let plana = cob.contorno_nao_convexo_com_varias_aguas();
         let tem_indefinido = cob.aguas.iter().any(|ag| ag.caimento.is_none());
-        let xm = (x0 + x1) * 0.5;
-        let perfil = perfil_da_cobertura_no_corte(cob, a, b, t0, t1);
-        let mut topo: Vec<(f64, f64)> = perfil.iter().map(|&(t, z)| (h(t), z)).collect();
-        topo.sort_by(|p, q| p.0.total_cmp(&q.0));
-        // T1: o beiral prolonga o perfil cortado na inclinação dele, não no caimento da água.
-        let mut topo = perfil_com_beiral(&topo, cob.beiral);
-        topo.dedup_by(|p, q| (p.0 - q.0).abs() < 1e-6 && (p.1 - q.1).abs() < 1e-6);
-        let z_topo_max = topo.iter().map(|p| p.1).fold(0.0_f64, f64::max);
-        if topo.is_empty() {
-            continue;
-        }
-        // S4: a faixa do telhado: a linha de baixo (o plano da água, sobre a base) e, por cima, a
-        // mesma linha com a espessura. O desvão embaixo fica vazio.
-        let mut faixa: Vec<(f64, f64)> = topo.iter().map(|&(x, z)| (x, z_base + z)).collect();
-        faixa.extend(
-            topo.iter()
-                .rev()
-                .map(|&(x, z)| (x, z_base + z + ESPESSURA_TELHADO_MM)),
-        );
-        z_max = z_max.max(z_base + z_topo_max + ESPESSURA_TELHADO_MM);
-        let id_cob = c.id(id.uuid(), "cobertura.corte", 0);
-        c.polilinha(id_cob, camadas::COBERTURA, &faixa, true);
+        // T3: cada trecho do corte sai com o seu perfil e as suas pontas (um contorno em L dá mais de
+        // um). O aviso sai uma vez, sobre o primeiro trecho desenhado.
+        let mut aviso_em: Option<(f64, f64)> = None;
+        for (k, &(t0, t1)) in intervalos.iter().enumerate() {
+            let k = k as u32;
+            let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
+            let perfil = perfil_da_cobertura_no_corte(cob, a, b, t0, t1);
+            let mut topo: Vec<(f64, f64)> = perfil.iter().map(|&(t, z)| (h(t), z)).collect();
+            topo.sort_by(|p, q| p.0.total_cmp(&q.0));
+            // T1: o beiral prolonga o perfil cortado na inclinação dele, não no caimento da água.
+            let mut topo = perfil_com_beiral(&topo, cob.beiral);
+            topo.dedup_by(|p, q| (p.0 - q.0).abs() < 1e-6 && (p.1 - q.1).abs() < 1e-6);
+            let z_topo_max = topo.iter().map(|p| p.1).fold(0.0_f64, f64::max);
+            if topo.is_empty() {
+                continue;
+            }
+            if aviso_em.is_none() {
+                aviso_em = Some(((x0 + x1) * 0.5, z_topo_max));
+            }
+            // S4: a faixa do telhado: a linha de baixo (o plano da água, sobre a base) e, por cima, a
+            // mesma linha com a espessura. O desvão embaixo fica vazio.
+            let mut faixa: Vec<(f64, f64)> = topo.iter().map(|&(x, z)| (x, z_base + z)).collect();
+            faixa.extend(
+                topo.iter()
+                    .rev()
+                    .map(|&(x, z)| (x, z_base + z + ESPESSURA_TELHADO_MM)),
+            );
+            z_max = z_max.max(z_base + z_topo_max + ESPESSURA_TELHADO_MM);
+            let id_cob = c.id(id.uuid(), "cobertura.corte", k);
+            c.polilinha(id_cob, camadas::COBERTURA, &faixa, true);
 
-        if let Some(h_plat) = cob.platibanda {
-            let z_plat = z_base + h_plat;
-            z_max = z_max.max(z_plat);
-            let p_esq = vec![
-                (x0, z_base),
-                (x0 + 150.0, z_base),
-                (x0 + 150.0, z_plat),
-                (x0, z_plat),
-            ];
-            let p_dir = vec![
-                (x1 - 150.0, z_base),
-                (x1, z_base),
-                (x1, z_plat),
-                (x1 - 150.0, z_plat),
-            ];
-            let i0 = c.id(id.uuid(), "cobertura.platibanda", 0);
-            c.polilinha(i0, camadas::COBERTURA, &p_esq, true);
-            let i1 = c.id(id.uuid(), "cobertura.platibanda", 1);
-            c.polilinha(i1, camadas::COBERTURA, &p_dir, true);
+            if let Some(h_plat) = cob.platibanda {
+                let z_plat = z_base + h_plat;
+                z_max = z_max.max(z_plat);
+                let p_esq = vec![
+                    (x0, z_base),
+                    (x0 + 150.0, z_base),
+                    (x0 + 150.0, z_plat),
+                    (x0, z_plat),
+                ];
+                let p_dir = vec![
+                    (x1 - 150.0, z_base),
+                    (x1, z_base),
+                    (x1, z_plat),
+                    (x1 - 150.0, z_plat),
+                ];
+                let i0 = c.id(id.uuid(), "cobertura.platibanda", 2 * k);
+                c.polilinha(i0, camadas::COBERTURA, &p_esq, true);
+                let i1 = c.id(id.uuid(), "cobertura.platibanda", 2 * k + 1);
+                c.polilinha(i1, camadas::COBERTURA, &p_dir, true);
+            }
         }
 
         // S1: o aviso do contorno não convexo tem prioridade sobre o do caimento a definir.
@@ -535,7 +549,7 @@ pub(crate) fn desenhar_obra_no_corte(
         } else {
             None
         };
-        if let Some(texto) = aviso {
+        if let (Some(texto), Some((xm, z_topo_max))) = (aviso, aviso_em) {
             let id_t = c.id(id.uuid(), "cobertura.indefinido", 0);
             c.texto_centrado(
                 id_t,

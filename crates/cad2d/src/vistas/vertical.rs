@@ -21,7 +21,9 @@ use std::collections::HashSet;
 use modelo::{Ambiente, Id, IdQualquer, LadoPorta, Movel, Papel, Parede, Projeto, TipoAbertura};
 
 use super::construtor::{Construtor, camadas};
-use super::geo::{P, Poligono, TOL, contorno_da_uniao, dist, dot, intervalo_no_poligono, mul, sub};
+use super::geo::{
+    P, Poligono, TOL, contorno_da_uniao, dist, dot, intervalos_no_poligono, mul, sub,
+};
 use super::ids::TipoDeVista;
 use super::movel::{caixa_do_movel, cantos_da_chapa};
 use super::parede::{
@@ -400,7 +402,7 @@ pub fn gerar_corte(
             let Some(pol) = Poligono::novo(pts) else {
                 continue;
             };
-            if let Some((t0, t1)) = intervalo_no_poligono(a, b, &pol) {
+            for (t0, t1) in intervalos_no_poligono(a, b, &pol) {
                 let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
                 if let Some(r) = Poligono::novo(retangulo(x0, 0.0, x1, g.altura).to_vec()) {
                     cortes.push(Corte {
@@ -423,19 +425,18 @@ pub fn gerar_corte(
             let Some(slot) = Poligono::novo(pts) else {
                 continue;
             };
-            let Some((t0, t1)) = intervalo_no_poligono(a, b, &slot) else {
-                continue;
-            };
-            let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
-            for (nome, z0, z1) in [("soleira", 0.0, v.base), ("verga", v.topo, g.altura)] {
-                if z1 - z0 > TOL
-                    && let Some(r) = Poligono::novo(retangulo(x0, z0, x1, z1).to_vec())
-                {
-                    cortes.push(Corte {
-                        poligono: r,
-                        parede: i,
-                        papel: format!("{nome}.{}", v.id.uuid()),
-                    });
+            for (t0, t1) in intervalos_no_poligono(a, b, &slot) {
+                let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
+                for (nome, z0, z1) in [("soleira", 0.0, v.base), ("verga", v.topo, g.altura)] {
+                    if z1 - z0 > TOL
+                        && let Some(r) = Poligono::novo(retangulo(x0, z0, x1, z1).to_vec())
+                    {
+                        cortes.push(Corte {
+                            poligono: r,
+                            parede: i,
+                            papel: format!("{nome}.{}", v.id.uuid()),
+                        });
+                    }
                 }
             }
         }
@@ -501,14 +502,17 @@ pub fn gerar_corte(
             c.avisos.truncate(n_avisos);
             continue;
         };
-        let Some((t0, t1)) = intervalo_no_poligono(a, b, &pol) else {
+        let intervalos = intervalos_no_poligono(a, b, &pol);
+        if intervalos.is_empty() {
             c.avisos.truncate(n_avisos);
             continue;
-        };
+        }
         n_moveis += 1;
-        let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
-        let ident = c.id(id.uuid(), "corte", 0);
-        c.polilinha(ident, camadas::MOVEL, &retangulo(x0, z.0, x1, z.1), true);
+        for (k, (t0, t1)) in intervalos.into_iter().enumerate() {
+            let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
+            let ident = c.id(id.uuid(), "corte", k as u32);
+            c.polilinha(ident, camadas::MOVEL, &retangulo(x0, z.0, x1, z.1), true);
+        }
     }
     // Piso e laje ao longo do plano.
     let base = modelo::Uuid::from_u128(u128::from(a.0.to_bits()) << 64 | u128::from(b.1.to_bits()));
@@ -562,7 +566,7 @@ pub fn gerar_corte(
         a,
         b,
         h,
-        intervalo_no_poligono,
+        intervalos_no_poligono,
     );
     let topo = desenhadas
         .iter()

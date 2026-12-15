@@ -774,3 +774,56 @@ fn r9_delete_e_e_nao_apagam_objeto_do_modelo_que_a_planta_nao_mostra() {
     s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Delete));
     assert!(!s.projeto().paredes().contem(baixo), "{:?}", ultimas(&s));
 }
+
+// ---------------------------------------------------------------- R10: cômodos e móveis
+
+/// R10: mover uma parede não atualiza o contorno dos cômodos nem os móveis encostados (a limitação
+/// fica documentada, sem implementar o acompanhamento). Com um cômodo no projeto, a linha de comando
+/// avisa; sem nenhum, o aviso não aparece.
+#[test]
+fn r10_mover_parede_avisa_que_comodos_e_moveis_nao_acompanham() {
+    let Sala {
+        mut s,
+        baixo,
+        nivel,
+        amb,
+        ..
+    } = sala();
+    clicar(&mut s, 1000.0, 75.0);
+    mover(&mut s, "0,0", "@0,500");
+    assert_eq!(cantos(&s, baixo), ((0.0, 500.0), (6000.0, 500.0)));
+    assert!(
+        !ultimas(&s).iter().any(|l| l.contains("não acompanham")),
+        "sem cômodo nem móvel não há o que avisar: {:?}",
+        ultimas(&s)
+    );
+
+    s.aplicar_no_projeto(|p| {
+        p.transacao("cômodo", |tx| {
+            Ok(tx.inserir(modelo::Comodo {
+                nome: "Sala".into(),
+                nivel,
+                ambiente: Some(amb),
+                contorno: vec![
+                    pt(0.0, 0.0),
+                    pt(6000.0, 0.0),
+                    pt(6000.0, 3000.0),
+                    pt(0.0, 3000.0),
+                ],
+                pe_direito: None,
+                etiquetas: Vec::new(),
+            }))
+        })
+    })
+    .unwrap();
+    clicar(&mut s, 1000.0, 575.0);
+    assert!(s.selecao().contem(Item::Parede(baixo)));
+    mover(&mut s, "0,500", "@0,500");
+    assert!(
+        ultimas(&s)
+            .iter()
+            .any(|l| l.contains("cômodos e móveis não acompanham")),
+        "{:?}",
+        ultimas(&s)
+    );
+}

@@ -214,6 +214,17 @@ fn conferir_pontos(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
     Ok(())
 }
 
+/// R10: mover ou esticar paredes não atualiza o contorno dos cômodos nem os móveis encostados. Com
+/// algum cômodo ou móvel no projeto, a operação avisa (o acompanhamento não está implementado).
+fn avisar_comodos_e_moveis(projeto: &Projeto, plano: &mut Plano) {
+    if !plano.paredes.is_empty() && (!projeto.comodos().is_empty() || !projeto.moveis().is_empty())
+    {
+        plano
+            .avisos
+            .push("cômodos e móveis não acompanham; confira.".to_owned());
+    }
+}
+
 /// Recusa se uma parede do plano (a movida ou uma ligada) ficaria mais curta que o mínimo da parede
 /// (o do PAR) e encurtou. Uma parede de comprimento zero não existe no modelo (R2).
 fn conferir_comprimentos(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
@@ -291,6 +302,7 @@ pub(crate) fn planejar_mover(
         }
     }
     compensar_inicio(projeto, &mut plano, &movidas);
+    avisar_comodos_e_moveis(projeto, &mut plano);
     for item in itens {
         match item {
             Item::Parede(_) => {}
@@ -404,6 +416,7 @@ pub(crate) fn planejar_esticar(
         return Err("Nenhuma parede selecionada para esticar.".to_owned());
     }
     compensar_inicio(projeto, &mut plano, &BTreeSet::new());
+    avisar_comodos_e_moveis(projeto, &mut plano);
     conferir_comprimentos(projeto, &plano)?;
     conferir_aberturas(projeto, &plano)?;
     conferir_pontos(projeto, &plano)?;

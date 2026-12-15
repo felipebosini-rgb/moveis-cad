@@ -814,6 +814,15 @@ impl TelaDeImportacao {
         sessao.confirmar_importacao(&self.importacao, self.como)
     }
 
+    /// Confirma a tela como troca do arquivo do bloco `bloco` ("Trocar por outro arquivo").
+    pub fn confirmar_troca(
+        &self,
+        sessao: &mut Sessao,
+        bloco: modelo::Id<modelo::ObjetoMalha>,
+    ) -> Result<(), ErroImportar> {
+        sessao.trocar_por_arquivo_importado(bloco, &self.importacao)
+    }
+
     // ------------------------------------------------------------ prévia 3D
 
     /// Os ids da cena da prévia que devem ficar destacados: os da linha selecionada e, se é
@@ -971,19 +980,27 @@ fn medidas_curtas(s: &Sugestao) -> String {
 }
 
 /// Abre o fluxo de importação para trocar o recurso de um bloco existente (botão "Trocar por outro
-/// arquivo" do painel "Blocos com problema"). Mantém posição, nome e ambiente ao aplicar
-/// `Sessao::trocar_recurso`.
+/// arquivo" do painel "Blocos com problema"). Guarda o bloco em `Estado::troca_de_bloco`; quem
+/// confirma a tela troca o arquivo dele (mantém posição, nome e ambiente).
+///
+/// Chamada de dentro de um callback que já tem o estado emprestado: o diálogo de arquivo só abre
+/// depois, num tique do laço de eventos, quando o empréstimo já acabou.
 pub fn abrir_para_troca(
-    ctx: crate::arquivo_ui::Ctx,
+    _ctx: crate::arquivo_ui::Ctx,
     app: &crate::Janela,
     e: &mut crate::Estado,
-    _alvo: modelo::Id<modelo::ObjetoMalha>,
+    alvo: modelo::Id<modelo::ObjetoMalha>,
 ) {
-    let _ = (&ctx, app);
+    e.troca_de_bloco = Some(alvo);
     e.projeto.sessao.definir_mensagem(
         "Escolha o novo arquivo 3D para substituir o bloco mantendo posição, nome e ambiente.",
     );
-    app.invoke_trazer_arquivo();
+    let janela = slint::ComponentHandle::as_weak(app);
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+        if let Some(app) = janela.upgrade() {
+            app.invoke_trazer_arquivo();
+        }
+    });
 }
 
 #[cfg(test)]

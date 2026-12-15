@@ -637,6 +637,102 @@ impl Sessao {
         resultado
     }
 
+    /// "Trocar por outro arquivo" (painel "Blocos com problema"): o arquivo importado passa a ser o
+    /// recurso do bloco `objeto`, que segue com o nome, a posição e o ambiente que tinha. A importação
+    /// cria um bloco com o recurso, a cena e o laudo do arquivo; a troca passa esses dados (recurso,
+    /// laudo, quarentena e partes) para o bloco antigo, tira o bloco novo e remove o recurso antigo se
+    /// nada mais o usa. São dois passos de desfazer ("Importar" e "Trocar arquivo de …").
+    pub fn trocar_por_arquivo_importado(
+        &mut self,
+        objeto: Id<ObjetoMalha>,
+        importacao: &Importacao,
+    ) -> Result<(), ErroImportar> {
+        if self.somente_leitura {
+            return Err(ErroImportar::SomenteLeitura);
+        }
+        let antigo = self
+            .projeto
+            .malhas()
+            .obter(objeto)
+            .cloned()
+            .ok_or(ErroImportar::Projeto(modelo::Erro::ObjetoInexistente {
+                objeto: modelo::IdQualquer::de(objeto),
+            }))?;
+        let nome = antigo.nome.clone();
+        let recurso_anterior = antigo.recurso;
+        let passo_importar = format!(
+            "Importar {} (troca de {nome})",
+            importacao.nome_do_arquivo()
+        );
+        let resultado = self.confirmar_sem_mensagem(
+            importacao,
+            ComoEntra::Decoracao,
+            None,
+            Some(&passo_importar),
+        )?;
+        let novo_id =
+            resultado
+                .decoracao
+                .ok_or(ErroImportar::Projeto(modelo::Erro::ObjetoInexistente {
+                    objeto: modelo::IdQualquer::de(objeto),
+                }))?;
+        let novo = self
+            .projeto
+            .malhas()
+            .obter(novo_id)
+            .cloned()
+            .ok_or(ErroImportar::Projeto(modelo::Erro::ObjetoInexistente {
+                objeto: modelo::IdQualquer::de(novo_id),
+            }))?;
+        let ((), registro) = self
+            .projeto
+            .transacao(&format!("Trocar arquivo de {nome}"), |tx| {
+                tx.alterar(objeto, |m| {
+                    m.recurso = novo.recurso;
+                    m.mm_por_unidade = novo.mm_por_unidade;
+                    m.recurso_original = novo.recurso_original;
+                    m.laudo = novo.laudo.clone();
+                    m.partes_ocultas = novo.partes_ocultas.clone();
+                    m.impressoes_das_partes = novo.impressoes_das_partes.clone();
+                    m.quarentena = novo.quarentena.clone();
+                    m.partes_em_quarentena = novo.partes_em_quarentena.clone();
+                    m.impressoes_das_partes_em_quarentena =
+                        novo.impressoes_das_partes_em_quarentena.clone();
+                    m.liberado_pela_pessoa = false;
+                })?;
+                tx.remover(novo_id)?;
+                if recurso_anterior != novo.recurso {
+                    let projeto = tx.projeto();
+                    let citado_por_malha = projeto.malhas().iter().any(|(_, m)| {
+                        m.recurso == recurso_anterior
+                            || m.recurso_original == Some(recurso_anterior)
+                    });
+                    let citado_por_imagem = projeto.materiais().iter().any(|(_, m)| {
+                        m.textura == Some(recurso_anterior)
+                            || m.aparencia
+                                .as_ref()
+                                .and_then(|a| a.mapas.as_ref())
+                                .is_some_and(|mapas| {
+                                    mapas.relevo == Some(recurso_anterior)
+                                        || mapas.rugosidade == Some(recurso_anterior)
+                                })
+                    });
+                    if !citado_por_malha
+                        && !citado_por_imagem
+                        && projeto.recursos().contem(recurso_anterior)
+                    {
+                        tx.remover(recurso_anterior)?;
+                    }
+                }
+                Ok(())
+            })
+            .map_err(ErroImportar::Projeto)?;
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+        self.mensagem = format!("Bloco {nome} trocado por {}.", importacao.nome_do_arquivo());
+        Ok(())
+    }
+
     /// `posicao_pedida`: se `Some`, a decoração vai com o centro da caixa do modelo na planta
     /// nesse ponto (a base no piso); se `None`, a regra da importação (ao lado da obra).
     /// `passo`: o nome do passo de desfazer; `None` = "Importar <nome>".

@@ -165,6 +165,9 @@ struct Estado {
     trava_perdida_pendente: Option<Option<String>>,
     /// A tela de importação aberta (o modelo já lido e medido; o projeto ainda não mudou).
     importacao: Option<TelaDeImportacao>,
+    /// "Trocar por outro arquivo": o bloco que recebe o arquivo escolhido (até a tela de importação
+    /// ser confirmada ou fechada). Some quando o diálogo é cancelado ou o arquivo não é um modelo 3D.
+    troca_de_bloco: Option<modelo::Id<modelo::ObjetoMalha>>,
     /// Tela dedicada B18 quando um arquivo escolhido para importar não abriu.
     arquivo_nao_abre: Option<TelaArquivoNaoAbre>,
     /// A importação de IFC (leitura em segundo plano e a tela de níveis e diferenças).
@@ -975,6 +978,7 @@ fn cancelar_importacao(app: &Janela, e: &mut Estado) {
 
 fn fechar_importacao(app: &Janela, e: &mut Estado) {
     e.importacao = None;
+    e.troca_de_bloco = None;
     e.linhas_importacao = None;
     e.versao_da_previa = 0;
     espelhar_importacao(app, e, "");
@@ -989,8 +993,14 @@ fn confirmar_importacao(app: &Janela, e: &mut Estado) {
     let Some(tela) = e.importacao.as_ref() else {
         return;
     };
-    match tela.confirmar(&mut e.projeto.sessao) {
-        Ok(_) => {
+    // Com um bloco à espera ("Trocar por outro arquivo"), o arquivo troca o recurso dele em vez de
+    // entrar como bloco novo.
+    let resultado = match e.troca_de_bloco {
+        Some(bloco) => tela.confirmar_troca(&mut e.projeto.sessao, bloco).map(drop),
+        None => tela.confirmar(&mut e.projeto.sessao).map(drop),
+    };
+    match resultado {
+        Ok(()) => {
             e.projeto.sessao.enquadrar_tudo();
             fechar_importacao(app, e);
         }
@@ -1520,6 +1530,7 @@ fn main() {
         renovada_em: Instant::now(),
         trava_perdida_pendente: None,
         importacao: None,
+        troca_de_bloco: None,
         arquivo_nao_abre: None,
         ifc: ifc_ui::EstadoIfc::default(),
         saidas: saidas_arquitetura_ui::EstadoSaidas::default(),
@@ -2219,8 +2230,19 @@ fn main() {
             let lancado = slint::spawn_local(async move {
                 let escolhido = escolher_arquivo_para_trazer().await;
                 ctx2.ocupado.set(false);
-                if let (Some(caminho), Some(app)) = (escolhido, ctx2.app.upgrade()) {
-                    trazer_para_o_projeto(&app, &mut ctx2.estado.borrow_mut(), caminho);
+                match (escolhido, ctx2.app.upgrade()) {
+                    (Some(caminho), Some(app)) => {
+                        let mut e = ctx2.estado.borrow_mut();
+                        // Só um modelo 3D pode trocar o bloco: outro arquivo cancela a troca.
+                        if !matches!(
+                            tipo_de_arquivo::tipo_do_arquivo(&caminho),
+                            Some(TipoDeArquivo::Modelo3d)
+                        ) {
+                            e.troca_de_bloco = None;
+                        }
+                        trazer_para_o_projeto(&app, &mut e, caminho);
+                    }
+                    _ => ctx2.estado.borrow_mut().troca_de_bloco = None,
                 }
             });
             if lancado.is_err() {

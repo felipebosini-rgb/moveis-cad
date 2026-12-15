@@ -840,6 +840,63 @@ fn veio_ao_longo_da_largura_quando_a_textura_corre_no_lado_curto() {
     assert_eq!(i.sugestoes()[0].veio, Veio::Largura);
 }
 
+// ---------------------------------------------------------- trocar por outro arquivo
+
+#[test]
+fn trocar_por_arquivo_mantem_o_bloco_e_troca_o_recurso_em_dois_passos_de_desfazer() {
+    let mut s = Sessao::nova();
+    let i1 = preparar(&mut s, &painel_obj());
+    let r1 = s.confirmar_importacao(&i1, ComoEntra::Decoracao).unwrap();
+    let antigo = r1.decoracao.unwrap();
+    let (recurso_antes, posicao_antes, nome_antes) = {
+        let m = s.projeto().malhas().obter(antigo).unwrap();
+        (m.recurso, m.posicao, m.nome.clone())
+    };
+
+    // Outro arquivo (um cubo de 300 mm) vai para o lugar do bloco.
+    let outro = Obj::novo()
+        .objeto("Cubo")
+        .caixa([0.0; 3], 300.0, 300.0, 300.0);
+    let i2 = preparar(&mut s, &outro);
+    s.trocar_por_arquivo_importado(antigo, &i2).unwrap();
+
+    // O bloco é o mesmo (id, nome, posição); o recurso é o do cubo; e o bloco novo saiu.
+    assert_eq!(s.projeto().malhas().len(), 1);
+    let m = s.projeto().malhas().obter(antigo).unwrap();
+    assert_eq!(m.nome, nome_antes);
+    assert_eq!(m.posicao, posicao_antes);
+    assert_ne!(m.recurso, recurso_antes, "o recurso mudou");
+    assert!(s.projeto().recursos().contem(m.recurso));
+    // O recurso da caixa antiga, sem uso, saiu do projeto.
+    assert!(!s.projeto().recursos().contem(recurso_antes));
+    // A malha da decoração agora é a do cubo (300 mm de cada lado, não os 600 x 400 x 18 de antes).
+    let pontos = vertices_de_decoracoes(&mut s);
+    let faixa = |k: usize| {
+        let (lo, hi) = pontos
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                (a.min(p[k]), b.max(p[k]))
+            });
+        hi - lo
+    };
+    for k in 0..3 {
+        assert!((faixa(k) - 300.0).abs() < 1e-3, "eixo {k}: {}", faixa(k));
+    }
+
+    // Dois passos de desfazer voltam ao bloco original, com a caixa antiga.
+    s.desfazer().unwrap();
+    assert_eq!(
+        s.projeto().malhas().len(),
+        2,
+        "o desfazer da troca devolve o bloco novo"
+    );
+    s.desfazer().unwrap();
+    assert_eq!(s.projeto().malhas().len(), 1);
+    let m = s.projeto().malhas().obter(antigo).unwrap();
+    assert_eq!(m.recurso, recurso_antes);
+    assert!(s.projeto().recursos().contem(recurso_antes));
+}
+
 // ---------------------------------------------------------------- confirmar
 
 #[test]

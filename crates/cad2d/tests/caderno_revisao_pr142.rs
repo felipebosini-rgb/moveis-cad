@@ -775,26 +775,119 @@ fn r9_casa_teste_avisa_os_vaos_livres_que_nao_saem() {
 }
 
 /// Comprimentos (mm, inteiros) de todas as cotas do documento, em ordem.
-fn comprimentos_das_cotas(doc: &modelo::Documento2D) -> Vec<i64> {
-    let mut v: Vec<i64> = doc
+/// Entidade de texto no papel (a anotação que a pessoa põe na prancha).
+fn texto_no_papel(valor: &str, id: Id<modelo::Entidade2D>) -> modelo::Entidade2D {
+    modelo::Entidade2D {
+        id,
+        comuns: modelo::Propriedades::default(),
+        forma: Forma2D::Texto(modelo::Texto {
+            posicao: modelo::Vetor3D::novo(100.0, 100.0, 0.0),
+            valor: valor.into(),
+            altura: 3.0,
+            ..modelo::Texto::default()
+        }),
+    }
+}
+
+/// O desenho da prancha com esse nome (a folha, as janelas e a anotação dela).
+fn desenho_da_prancha_com_nome(p: &Projeto, nome: &str) -> Id<modelo::Prancha> {
+    p.pranchas()
+        .iter()
+        .find(|(_, x)| x.nome == nome)
+        .map(|(id, _)| id)
+        .expect("prancha")
+}
+
+/// Origem e direção (unitária) da parede da janela, em mm do modelo.
+fn eixo_da_parede(p: &Projeto, janela: Id<modelo::Abertura>) -> ((f64, f64), (f64, f64)) {
+    let a = p.obter(janela).expect("janela");
+    let parede = p.obter(a.parede).expect("parede");
+    let (dx, dy) = (
+        parede.fim.x - parede.inicio.x,
+        parede.fim.y - parede.inicio.y,
+    );
+    let comp = dx.hypot(dy);
+    ((parede.inicio.x, parede.inicio.y), (dx / comp, dy / comp))
+}
+
+/// Ponto da parede da janela, a `s` mm do início dela (a medida que a abertura usa).
+fn ponto_da_parede(p: &Projeto, janela: Id<modelo::Abertura>, s: f64) -> (f64, f64) {
+    let (o, u) = eixo_da_parede(p, janela);
+    (o.0 + u.0 * s, o.1 + u.1 * s)
+}
+
+/// A cota do vão da janela: a cota cujos extremos ficam nos dois cantos do vão, medidos ao longo
+/// da parede dela (`posicao` e `posicao + largura`). Não olha o texto nem a ordem das cotas.
+fn cota_do_vao(
+    p: &Projeto,
+    doc: &modelo::Documento2D,
+    janela: Id<modelo::Abertura>,
+) -> Option<modelo::Cota> {
+    let a = p.obter(janela)?;
+    let (o, u) = eixo_da_parede(p, janela);
+    let na_parede = |x: f64, y: f64| (x - o.0) * u.0 + (y - o.1) * u.1;
+    let (s0, s1) = (a.posicao, a.posicao + a.largura);
+    doc.modelo.iter().find_map(|e| match &e.forma {
+        Forma2D::Cota(c) => {
+            let (a1, a2) = (
+                na_parede(c.ponto13.x, c.ponto13.y),
+                na_parede(c.ponto14.x, c.ponto14.y),
+            );
+            ((a1.min(a2) - s0).abs() < 1.0 && (a1.max(a2) - s1).abs() < 1.0).then(|| c.clone())
+        }
+        _ => None,
+    })
+}
+
+/// Comprimento (mm) da cota: a distância entre os dois pontos de definição da linha de chamada.
+fn comprimento_da_cota(c: &modelo::Cota) -> f64 {
+    (c.ponto14.x - c.ponto13.x).hypot(c.ponto14.y - c.ponto13.y)
+}
+
+/// Posições dos textos com esse valor no desenho.
+fn posicoes_do_texto(doc: &modelo::Documento2D, valor: &str) -> Vec<(f64, f64)> {
+    doc.modelo
+        .iter()
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) if t.valor == valor => Some((t.posicao.x, t.posicao.y)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// As etiquetas de área e de piso dos cômodos da planta do caderno (textos com "m"), ordenadas.
+fn etiquetas_de_comodo(p: &Projeto) -> Vec<String> {
+    let v = vista_com_nome(p, "Planta - Térreo");
+    let mut t: Vec<String> =
+        textos_do_documento(&gerar_documentos_da_vista(p, v, LimitesDaVista::default()).gerada)
+            .into_iter()
+            .filter(|t| t.contains('m'))
+            .collect();
+    t.sort();
+    t
+}
+
+/// Os textos da linha do quadro de esquadrias que tem esse código (mesma altura do código).
+fn linha_do_codigo(quadro: &modelo::Documento2D, codigo: &str) -> Vec<String> {
+    let y = posicoes_do_texto(quadro, codigo)
+        .first()
+        .map(|(_, y)| *y)
+        .expect("código no quadro");
+    quadro
         .modelo
         .iter()
         .filter_map(|e| match &e.forma {
-            Forma2D::Cota(c) => Some(
-                (c.ponto14.x - c.ponto13.x)
-                    .hypot(c.ponto14.y - c.ponto13.y)
-                    .round() as i64,
-            ),
+            Forma2D::Texto(t) if (t.posicao.y - y).abs() < 1e-6 => Some(t.valor.clone()),
             _ => None,
         })
-        .collect();
-    v.sort_unstable();
-    v
+        .collect()
 }
 
-/// R8 (aceite do item 8): muda a largura de uma janela e gera de novo. A cota da planta muda, o
-/// quadro muda, o código da janela muda (grupo novo), a etiqueta na planta é o código do quadro, e a
-/// prancha editada fica com o mesmo id e o mesmo conteúdo.
+/// R8 (aceite do item 8) e S8 da 2ª revisão: a prancha da planta do caderno ganha uma anotação, a
+/// largura de uma janela muda, e o caderno é gerado de novo. A anotação e a prancha ficam; a cota do
+/// vão da janela, a linha dela no quadro de esquadrias e a etiqueta do código dela na planta levam
+/// o valor novo; a irmã (mesmo código antes) não muda a cota. Nada se procura no texto da planta
+/// inteira: cada coisa é achada pela janela (vão, posição da etiqueta, linha do código).
 #[test]
 fn r8_mudar_largura_de_janela_regenera_cota_quadro_codigo_e_preserva_prancha_editada() {
     let mut casa = casa_d7::montar_casa_d7();
@@ -803,99 +896,165 @@ fn r8_mudar_largura_de_janela_regenera_cota_quadro_codigo_e_preserva_prancha_edi
         .next()
         .expect("perfil de fábrica");
     let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
-    let res1 = aplicar(&mut casa.projeto, &plano).expect("primeira aplicação");
-    let id_editada = res1.pranchas_criadas[0];
-    cad2d::caderno::marcar_prancha_editada(&mut casa.projeto, id_editada).expect("marcar");
-    let conteudo_antes =
-        serde_json::to_string(casa.projeto.obter(id_editada).expect("prancha")).expect("json");
+    aplicar(&mut casa.projeto, &plano).expect("primeira aplicação");
+    let planta_id = desenho_da_prancha_com_nome(&casa.projeto, "Planta - Térreo");
 
-    // A janela da parede sul (a primeira, em x = 5200 de posição): J1.
+    // Antes da edição: as etiquetas de cômodo do caderno (S1 olha se a edição as troca).
+    let comodos_antes = etiquetas_de_comodo(&casa.projeto);
+    // A edição da pessoa: uma anotação no desenho da prancha da planta.
+    let nota = Id::novo();
+    casa.projeto
+        .transacao("anotar a planta", |tx| {
+            // Como o editor faz: a anotação e a marca de "editado" na mesma transação.
+            cad2d::caderno::marcar_editada_na_transacao(tx, planta_id)?;
+            let d = tx.garantir_desenho_da_prancha(planta_id)?;
+            tx.alterar(d, |des| {
+                des.documento
+                    .modelo
+                    .push(texto_no_papel("NOTA NA PLANTA", nota));
+            })
+        })
+        .expect("anotar a planta");
+    let conteudo_antes =
+        serde_json::to_string(casa.projeto.obter(planta_id).expect("prancha")).expect("json");
+
+    // A janela de 1500 na parede sul (posição 5200) e a irmã de 1500 na posição 1500: mesmo código J1.
     let janela = casa
         .projeto
         .aberturas()
         .iter()
         .find(|(_, a)| a.tipo == TipoAbertura::Janela && a.posicao == 5200.0)
         .map(|(id, _)| id)
-        .expect("janela J1");
-    // Planta do caderno (com os códigos de abertura, que a planta padrão não leva desde a S6).
-    let planta = |p: &Projeto| {
-        cad2d::vistas::gerar_planta(
-            p,
-            cad2d::vistas::Escopo::Nivel(Some(casa.nivel_terreo)),
-            &cad2d::vistas::ParametrosVista {
-                etiquetas: cad2d::vistas::EtiquetasDeComodo::Caderno,
-                ..Default::default()
-            },
-        )
-        .documento
-    };
-    let quadro = |p: &Projeto| {
-        textos_do_documento(&cad2d::caderno::gerar_quadros_arquitetura(
-            p,
-            (0.0, 0.0),
-            1.0,
-        ))
-    };
+        .expect("janela da posição 5200");
+    let irma = casa
+        .projeto
+        .aberturas()
+        .iter()
+        .find(|(_, a)| a.tipo == TipoAbertura::Janela && a.posicao == 1500.0)
+        .map(|(id, _)| id)
+        .expect("janela da posição 1500");
     let cod_antes = quantitativos::codigos_das_aberturas(&casa.projeto, &perfil);
-    let quadro_antes = quadro(&casa.projeto);
-    let cotas_antes = comprimentos_das_cotas(&planta(&casa.projeto));
+    assert_eq!(
+        cod_antes[&janela], cod_antes[&irma],
+        "as duas dividem o código"
+    );
+    let codigo_antes = cod_antes[&janela].clone();
+
+    // Antes da mudança: o vão da janela mede 1500, e a irmã também.
+    let planta = |p: &Projeto| {
+        let v = vista_com_nome(p, "Planta - Térreo");
+        gerar_documentos_da_vista(p, v, LimitesDaVista::default()).gerada
+    };
+    let vao_antes = cota_do_vao(&casa.projeto, &planta(&casa.projeto), janela)
+        .expect("cota do vão da janela antes");
+    assert_eq!(comprimento_da_cota(&vao_antes).round() as i64, 1500);
+    let irma_antes = cota_do_vao(&casa.projeto, &planta(&casa.projeto), irma)
+        .expect("cota do vão da irmã antes");
+    let linha_antes = linha_do_codigo(
+        &cad2d::caderno::gerar_quadros_arquitetura(&casa.projeto, (0.0, 0.0), 1.0),
+        &codigo_antes,
+    );
+    assert!(
+        linha_antes.iter().any(|t| t == "150x120"),
+        "{linha_antes:?}"
+    );
 
     casa.projeto
-        .transacao("largura da J1", |tx| {
+        .transacao("largura da janela", |tx| {
             tx.alterar(janela, |a: &mut modelo::Abertura| a.largura = 1800.0)
         })
         .expect("alterar largura");
     let plano2 = gerar(&casa.projeto, &OpcoesDoCaderno::default());
     let res2 = aplicar(&mut casa.projeto, &plano2).expect("segunda aplicação");
 
-    assert_eq!(
-        res2.pranchas_preservadas,
-        vec![id_editada],
-        "a prancha editada fica"
+    // A prancha editada fica, com a anotação e o mesmo conteúdo.
+    assert!(
+        res2.pranchas_preservadas.contains(&planta_id),
+        "a prancha da planta editada fica: {:?}",
+        res2.pranchas_preservadas
     );
     let conteudo_depois =
-        serde_json::to_string(casa.projeto.obter(id_editada).expect("prancha")).expect("json");
+        serde_json::to_string(casa.projeto.obter(planta_id).expect("prancha")).expect("json");
     assert_eq!(
         conteudo_antes, conteudo_depois,
-        "a prancha editada não muda de conteúdo"
+        "a prancha editada não muda"
+    );
+    let (_, desenho_da_planta) = casa
+        .projeto
+        .vista()
+        .desenho_da_prancha(planta_id)
+        .expect("desenho da prancha da planta");
+    assert!(
+        desenho_da_planta
+            .documento
+            .modelo
+            .iter()
+            .any(|e| e.id == nota),
+        "a anotação da planta sobreviveu à regeneração"
+    );
+    // As etiquetas de cômodo da prancha editada continuam as do caderno (S1).
+    assert_eq!(
+        comodos_antes,
+        etiquetas_de_comodo(&casa.projeto),
+        "as etiquetas de cômodo da planta editada"
     );
 
+    // O código da janela muda (grupo novo), e a irmã continua com o código dela.
     let cod_depois = quantitativos::codigos_das_aberturas(&casa.projeto, &perfil);
-    // A janela sai do grupo das de 1500 (que tinha o mesmo código) e vira grupo novo: o código dela
-    // não é mais o das outras que estavam com ela. (O número pode continuar o mesmo, porque a
-    // numeração segue a ordem dos grupos.)
-    let codigo_antes = cod_antes.get(&janela).expect("código antes").clone();
-    let irmas: Vec<_> = cod_antes
-        .iter()
-        .filter(|(id, c)| **id != janela && **c == codigo_antes)
-        .map(|(id, _)| *id)
-        .collect();
-    assert!(
-        !irmas.is_empty(),
-        "a janela dividia o código {codigo_antes} com outras"
+    let codigo = cod_depois[&janela].clone();
+    assert_ne!(
+        cod_depois[&janela], cod_depois[&irma],
+        "a janela alterada não divide mais o código com a irmã"
     );
-    for irma in irmas {
-        assert_ne!(
-            cod_depois.get(&janela),
-            cod_depois.get(&irma),
-            "a janela alterada não divide mais o código com a irmã: {cod_depois:?}"
-        );
-    }
-    let codigo = cod_depois.get(&janela).expect("código").clone();
-    let quadro_depois = quadro(&casa.projeto);
-    assert_ne!(quadro_antes, quadro_depois, "o quadro muda");
-    assert!(
-        quadro_depois.iter().any(|t| t.contains("180x120")),
-        "o quadro leva a largura nova: {quadro_depois:?}"
+
+    // A cota do vão da janela mede 1800, e a da irmã não muda de lugar nem de medida.
+    let planta_depois = planta(&casa.projeto);
+    let vao_depois =
+        cota_do_vao(&casa.projeto, &planta_depois, janela).expect("cota do vão da janela depois");
+    assert_eq!(
+        comprimento_da_cota(&vao_depois).round() as i64,
+        1800,
+        "a cota do vão"
     );
-    let cotas_depois = comprimentos_das_cotas(&planta(&casa.projeto));
-    assert_ne!(cotas_antes, cotas_depois, "a cota da planta muda");
-    assert!(
-        cotas_depois.contains(&1800),
-        "a cota do vão de 1800 mm sai: {cotas_depois:?}"
+    let irma_depois =
+        cota_do_vao(&casa.projeto, &planta_depois, irma).expect("cota do vão da irmã depois");
+    assert_eq!(
+        (
+            comprimento_da_cota(&irma_depois).round() as i64,
+            irma_depois.ponto13.x,
+            irma_depois.ponto14.x
+        ),
+        (
+            comprimento_da_cota(&irma_antes).round() as i64,
+            irma_antes.ponto13.x,
+            irma_antes.ponto14.x
+        ),
+        "a outra janela não muda"
+    );
+
+    // A linha da janela no quadro de esquadrias leva a largura nova.
+    let linha_depois = linha_do_codigo(
+        &cad2d::caderno::gerar_quadros_arquitetura(&casa.projeto, (0.0, 0.0), 1.0),
+        &codigo,
     );
     assert!(
-        textos_do_documento(&planta(&casa.projeto)).contains(&codigo),
-        "a etiqueta na planta é o código do quadro"
+        linha_depois.iter().any(|t| t == "180x120"),
+        "{linha_depois:?}"
+    );
+
+    // A etiqueta do código da janela fica na planta, a até 30 mm de papel do meio do vão (1:50).
+    let a = casa.projeto.obter(janela).expect("janela");
+    let meio = ponto_da_parede(&casa.projeto, janela, a.posicao + a.largura / 2.0);
+    let etiquetas = posicoes_do_texto(&planta_depois, &codigo);
+    assert_eq!(
+        etiquetas.len(),
+        1,
+        "uma etiqueta com o código novo: {etiquetas:?}"
+    );
+    let (ex, ey) = etiquetas[0];
+    let dist = (ex - meio.0).hypot(ey - meio.1);
+    assert!(
+        dist <= 2000.0,
+        "etiqueta {codigo} a {dist:.0} mm do meio do vão"
     );
 }

@@ -153,6 +153,19 @@ impl Contexto<'_> {
                     );
                     continue;
                 }
+                // Cobertura e patamar não são laje estrutural. Viram laje do pavimento se a conversão lê
+                // mal, e como malha viram uma segunda cópia da cobertura numa reimportação do próprio
+                // Axiordos (o IfcRoof tem o Id da cobertura nativa): então ficam de fora, com aviso.
+                if self.e_cobertura_ou_patamar(id, &e) {
+                    self.contar(tipo, Desfecho::Ignorado);
+                    self.aviso(
+                        "IR027",
+                        Some(&guid),
+                        Some(&nome),
+                        "laje de cobertura ou de patamar: não é laje estrutural e a leitura nativa de cobertura ainda não existe: fica de fora",
+                    );
+                    continue;
+                }
                 let nivel_idx = self.nivel_do_elemento(id, nivel_de);
                 match self.ler_laje_nativa(id, &e, niveis, nivel_idx, &nome) {
                     Ok(LajeLida {
@@ -225,6 +238,20 @@ impl Contexto<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Laje de cobertura (`PredefinedType` `.ROOF.`, ou agregada a um `IfcRoof`) ou de patamar
+    /// (`.LANDING.`, ou agregada a escada).
+    fn e_cobertura_ou_patamar(&self, id: u32, e: &ifc_lite_core::DecodedEntity) -> bool {
+        let predefinido = e.get(8).and_then(|v| v.as_enum()).unwrap_or("");
+        if predefinido.eq_ignore_ascii_case("ROOF") || predefinido.eq_ignore_ascii_case("LANDING") {
+            return true;
+        }
+        self.relacoes
+            .agregado_em
+            .get(&id)
+            .and_then(|pai| self.tipo_de(*pai))
+            .is_some_and(|tipo| matches!(tipo.as_str(), "IFCROOF" | "IFCSTAIR" | "IFCSTAIRFLIGHT"))
     }
 
     fn ler_extrusao_basica(

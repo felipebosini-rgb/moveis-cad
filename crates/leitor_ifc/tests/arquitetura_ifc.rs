@@ -395,3 +395,28 @@ fn vao_com_varios_itens_em_l_nao_vira_abertura_com_a_envolvente() {
         c.aberturas.iter().map(|a| (a.1.largura, a.1.altura)).collect::<Vec<_>>()
     );
 }
+
+/// Laje de cobertura (`.ROOF.`) não é laje estrutural: não vira `Laje` e não vai como malha (duplicaria
+/// a cobertura numa reimportação do próprio Axiordos). Sai com o aviso IR027.
+#[test]
+fn laje_de_cobertura_nao_vira_laje_nem_malha() {
+    let texto = ifc_laje_com_vaos(&[]).replace(".FLOOR.", ".ROOF.");
+    let c = converter_texto(texto);
+    assert!(c.lajes.is_empty(), "cobertura virou laje");
+    assert!(c.pendentes_de_referencia.is_empty(), "cobertura virou malha");
+    assert!(c.avisos.iter().any(|a| a.codigo == "IR027"), "{:?}", c.avisos);
+}
+
+/// Laje agregada a um `IfcRoof` (a cobertura do exportador) também fica de fora, mesmo com o
+/// `PredefinedType` genérico.
+#[test]
+fn laje_agregada_a_ifcroof_fica_de_fora() {
+    let texto = ifc_laje_com_vaos(&[]).replace(".FLOOR.", ".NOTDEFINED.").replace(
+        "ENDSEC;\nEND-ISO-10303-21;\n",
+        "#120=IFCROOF('0000000000000000000120',$,'Cobertura 1',$,$,#11,$,$,.FLAT_ROOF.);\n\
+#121=IFCRELAGGREGATES('0000000000000000000121',$,$,$,#120,(#60));\nENDSEC;\nEND-ISO-10303-21;\n",
+    );
+    let c = converter_texto(texto);
+    assert!(c.lajes.is_empty(), "a laje da cobertura virou laje");
+    assert!(c.avisos.iter().any(|a| a.codigo == "IR027"), "{:?}", c.avisos);
+}

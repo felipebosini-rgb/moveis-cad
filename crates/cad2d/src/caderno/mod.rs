@@ -1156,14 +1156,6 @@ fn material_do_quadro(linha: &quantitativos::LinhaEsquadria) -> String {
     }
 }
 
-/// Chave de ordem de um código de esquadria (texto): as letras, depois o número, para que J2 venha
-/// antes de J10.
-fn chave_do_codigo(codigo: &str) -> (String, u64, String) {
-    let letras: String = codigo.chars().take_while(|c| !c.is_ascii_digit()).collect();
-    let numero = codigo[letras.len()..].parse::<u64>().unwrap_or(u64::MAX);
-    (letras, numero, codigo.to_owned())
-}
-
 /// Perfil de quantitativos do caderno: o padrão de fábrica (o primeiro), o mesmo que o editor
 /// oferece por padrão, para que os códigos do quadro batam com os da exportação.
 fn perfil_do_caderno() -> quantitativos::PerfilQuantitativos {
@@ -1246,11 +1238,11 @@ pub fn gerar_quadros_arquitetura(
     // 2. Quadro de Esquadrias: as linhas do quantitativos (mesmos códigos, na mesma ordem, com
     // folha, folhas e material). "A DEFINIR" só no lugar de altura ou peitoril sem confirmar.
     let q = quantitativos::calcular(projeto, &perfil_do_caderno());
-    // R10: as linhas saem na ordem do código (J2 antes de J10). A coluna MATERIAL é `material_do_quadro`.
-    let mut esquadrias: Vec<&quantitativos::LinhaEsquadria> = q.esquadrias.iter().collect();
-    esquadrias.sort_by_key(|e| chave_do_codigo(&e.codigo));
-    let linhas_esq: Vec<Vec<String>> = esquadrias
-        .into_iter()
+    // S9: as linhas saem na ordem que o quantitativos já dá (a do CSV): letras, depois o número.
+    // A coluna MATERIAL é `material_do_quadro`.
+    let linhas_esq: Vec<Vec<String>> = q
+        .esquadrias
+        .iter()
         .map(|e| {
             let larg_cm = cm_de_metros(e.largura_m);
             let altura = if e.altura_a_definir {

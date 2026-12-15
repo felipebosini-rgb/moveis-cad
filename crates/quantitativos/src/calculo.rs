@@ -446,6 +446,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             let (elevacao, x, y) = posicao_para_numeracao(projeto, a);
             na_ordem.push((elevacao, x, y, m));
         }
+        // S9: empate de posição desempata pelas medidas (não pela ordem de iteração dos ids, que
+        // muda a cada projeto): a numeração sai igual em todo cálculo do mesmo projeto.
         na_ordem.sort_by(|a, b| {
             a.0.total_cmp(&b.0)
                 .then_with(|| a.1.total_cmp(&b.1))
@@ -1061,7 +1063,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             })
             .or_insert(atual);
     }
-    let linhas_esquadrias: Vec<LinhaEsquadria> = grupos
+    let mut linhas_esquadrias: Vec<LinhaEsquadria> = grupos
         .into_iter()
         .map(|((medidas, _), (fase, grupo))| {
             // Medidas reais do código; a escrita arredonda com as casas do perfil. A área
@@ -1098,6 +1100,9 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             }
         })
         .collect();
+    // S9: as linhas saem na ordem do código (letras, depois o número: J2 antes de J10), não na das
+    // medidas. É esta a ordem do CSV e a do quadro do caderno.
+    linhas_esquadrias.sort_by_key(|e| chave_do_codigo(&e.codigo));
     // QT009: códigos diferentes que se escrevem iguais com as casas do perfil (só com 0 ou 1
     // casa; com 2 ou mais a escrita distingue o que o código distingue).
     if casas_comprimento < CASAS_MINIMAS_DO_CODIGO {
@@ -1366,6 +1371,14 @@ fn area_da_diferenca(a: &[Retangulo], b: &[Retangulo]) -> f64 {
         }
     }
     area
+}
+
+/// Chave de ordem de um código de esquadria: as letras, depois o número (J2 antes de J10), e por
+/// último o próprio texto, para a ordem ser total.
+fn chave_do_codigo(codigo: &str) -> (String, u64, String) {
+    let letras: String = codigo.chars().take_while(|c| !c.is_ascii_digit()).collect();
+    let numero = codigo[letras.len()..].parse::<u64>().unwrap_or(u64::MAX);
+    (letras, numero, codigo.to_owned())
 }
 
 #[cfg(test)]
@@ -1839,14 +1852,16 @@ mod testes {
         assert_eq!(
             resumo,
             [
+                // S9: ordem do código (letras, depois o número): J antes de P, P antes de V.
+                ("J1", Fase::Existente, 1),
                 ("P1", Fase::Existente, 1),
                 ("P1", Fase::Construir, 1),
                 ("P2", Fase::Existente, 1),
-                ("J1", Fase::Existente, 1),
                 ("V1", Fase::Existente, 1),
             ]
         );
-        let p1 = &q.esquadrias[0];
+        let p1 = &q.esquadrias[1];
+        assert_eq!(p1.codigo, "P1");
         assert_eq!(p1.tipo, TipoAbertura::Porta);
         assert_aprox(p1.largura_m, 0.8);
         assert_aprox(p1.altura_m, 2.1);
@@ -1855,7 +1870,7 @@ mod testes {
         assert_aprox(p1.area_total_m2, 1.68);
         assert_eq!(p1.comodos, vec!["Sala".to_owned()]);
         assert_eq!(p1.ambientes, vec!["Estar".to_owned()]);
-        let j1 = &q.esquadrias[3];
+        let j1 = &q.esquadrias[0];
         assert_eq!(j1.codigo, "J1");
         assert_aprox(j1.largura_m, 1.2);
         assert_aprox(j1.altura_m, 1.0);
@@ -1887,8 +1902,11 @@ mod testes {
             Fase::Existente,
         ));
         let q = calcular(&s.projeto, &perfil_exato());
-        let p1 = &q.esquadrias[0];
-        assert_eq!(p1.codigo, "P1");
+        let p1 = q
+            .esquadrias
+            .iter()
+            .find(|e| e.codigo == "P1")
+            .expect("linha P1");
         assert_eq!(p1.quantidade, 3);
         assert_aprox(p1.area_total_m2, 3.0 * 1.68);
         assert_eq!(q.esquadrias.len(), 2);
@@ -1898,8 +1916,12 @@ mod testes {
     fn medida_nova_renumera_os_codigos_seguintes() {
         let mut s = sala_simples(Contorno::NoEixo);
         let antes = calcular(&s.projeto, &perfil_exato());
-        assert_eq!(antes.esquadrias[0].codigo, "P1");
-        assert_aprox(antes.esquadrias[0].largura_m, 0.8);
+        let antes_p1 = antes
+            .esquadrias
+            .iter()
+            .find(|e| e.codigo == "P1")
+            .expect("linha P1");
+        assert_aprox(antes_p1.largura_m, 0.8);
         let oeste = s.paredes[3];
         s.inserir(abertura(
             oeste,
@@ -1921,7 +1943,7 @@ mod testes {
         let mut perfil = perfil_exato();
         perfil.textos.prefixo_porta = "PT-".to_owned();
         let q = calcular(&s.projeto, &perfil);
-        assert_eq!(q.esquadrias[0].codigo, "PT-1");
+        assert!(q.esquadrias.iter().any(|e| e.codigo == "PT-1"));
     }
 
     // ---- Quadro 3: resumo de acabamentos ---------------------------------------------------
@@ -3357,6 +3379,17 @@ mod testes {
 
     fn mesmos_numeros(a: &Quantitativos, b: &Quantitativos) -> Result<(), String> {
         let (na, nb) = (numeros(a), numeros(b));
+        // S9: as linhas saem na ordem do código, e o código depende da posição (que gira com o
+        // projeto): cada quadro é comparado como conjunto de linhas, ordenadas pelos próprios números.
+        // A chave de ordem é arredondada (1e-6): diferenças de ponto flutuante ao girar não podem
+        // trocar a ordem das linhas entre os dois projetos.
+        let ordenado = |l: &Vec<Vec<f64>>| {
+            let chave =
+                |x: &Vec<f64>| -> Vec<i64> { x.iter().map(|v| (v * 1e6).round() as i64).collect() };
+            let mut v = l.clone();
+            v.sort_by_key(|x| chave(x));
+            v
+        };
         for (quadro, (la, lb)) in na.iter().zip(&nb).enumerate() {
             if la.len() != lb.len() {
                 return Err(format!(
@@ -3365,7 +3398,8 @@ mod testes {
                     lb.len()
                 ));
             }
-            for (x, y) in la.iter().zip(lb) {
+            let (la, lb) = (ordenado(la), ordenado(lb));
+            for (x, y) in la.iter().zip(&lb) {
                 for (u, v) in x.iter().zip(y) {
                     if (u - v).abs() > 1e-6 {
                         return Err(format!("quadro {quadro}: {x:?} contra {y:?}"));

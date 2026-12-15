@@ -849,17 +849,22 @@ fn cm(metros: f64) -> i64 {
 
 /// A7: o quadro de esquadrias do caderno sai do `quantitativos`: as mesmas linhas, na mesma
 /// ordem, com código, tipo, folha, folhas, medidas, peitoril, quantidade e material. Um código
+/// Códigos do quadro da casa D7 (A7) na ordem esperada: letras, depois o número.
+const CODIGOS_DA_CASA_D7_ESQUADRIAS: &[&str] = &["J1", "J2", "J3", "P1", "P2", "P3"];
+
 /// digitado (J1) reserva o número, então a janela sem código sai J2, como na exportação.
 #[test]
 fn a7_quadro_de_esquadrias_sai_do_quantitativos() {
     let mut casa = casa_d7::montar_casa_d7();
+    // S9: a janela digitada é escolhida pela posição na parede (5200 mm, a única da casa), e não pela ordem
+    // da tabela de ids, que muda a cada projeto e trocava o agrupamento das janelas.
     let janela = casa
         .projeto
         .aberturas()
         .iter()
-        .find(|(_, a)| a.tipo == TipoAbertura::Janela)
+        .find(|(_, a)| a.tipo == TipoAbertura::Janela && a.posicao == 5200.0)
         .map(|(id, _)| id)
-        .expect("a casa de teste tem janela");
+        .expect("a casa de teste tem a janela na posição 5200 mm");
     casa.projeto
         .transacao("digitar código e folha da janela", |tx| {
             tx.alterar(janela, |a| {
@@ -887,19 +892,15 @@ fn a7_quadro_de_esquadrias_sai_do_quantitativos() {
     let perfil = quantitativos::perfis_de_fabrica().remove(0);
     let q = quantitativos::calcular(&casa.projeto, &perfil);
     assert!(q.esquadrias.iter().any(|e| e.codigo == "J1"));
-    // R10: as linhas saem na ordem do código (J2 antes de J10), não na das medidas.
-    let mut ordenadas: Vec<&quantitativos::LinhaEsquadria> = q.esquadrias.iter().collect();
-    ordenadas.sort_by_key(|e| {
-        let letras: String = e
-            .codigo
-            .chars()
-            .take_while(|c| !c.is_ascii_digit())
-            .collect();
-        let numero = e.codigo[letras.len()..].parse::<u64>().unwrap_or(u64::MAX);
-        (letras, numero)
-    });
+    // S9: a ordem é a do quantitativos (letras, depois o número). Os códigos esperados foram
+    // escritos à mão, não copiados da chave de ordenação.
+    let codigos: Vec<&str> = q.esquadrias.iter().map(|e| e.codigo.as_str()).collect();
+    assert_eq!(
+        codigos, CODIGOS_DA_CASA_D7_ESQUADRIAS,
+        "as linhas de esquadria saem na ordem do código"
+    );
     let mut esperado: Vec<String> = Vec::new();
-    for e in ordenadas {
+    for e in &q.esquadrias {
         esperado.push(e.codigo.clone());
         esperado.push(
             match e.tipo {

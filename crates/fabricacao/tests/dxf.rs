@@ -1611,3 +1611,34 @@ fn alivio_de_canto_zero_e_erro_de_validacao() {
             .any(|e| e.campo == "usinagem.alivio_de_canto")
     );
 }
+
+#[test]
+fn alivio_de_canto_nao_depende_do_sentido_do_contorno() {
+    // Mesmo rebaixo em L, descrito no sentido horário: os mesmos 5 cantos convexos.
+    let anti = [
+        (100.0, 100.0),
+        (300.0, 100.0),
+        (300.0, 150.0),
+        (150.0, 150.0),
+        (150.0, 300.0),
+        (100.0, 300.0),
+    ];
+    let horario: Vec<(f64, f64)> = anti.iter().rev().copied().collect();
+    let mut p = perfil();
+    p.usinagem.alivio_de_canto = Some(mm(3.0));
+    let pecas = |pontos: &[(f64, f64)]| {
+        peca(
+            "A-01-03",
+            (600.0, 400.0),
+            FitasDaPeca::default(),
+            0.0,
+            vec![rebaixo_principal(pontos)],
+        )
+    };
+    let mut a = alivios(&principal(&p, &pecas(&anti)));
+    let mut b = alivios(&principal(&p, &pecas(&horario)));
+    a.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+    b.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+    assert_eq!(a.len(), 5);
+    assert_eq!(a, b);
+}

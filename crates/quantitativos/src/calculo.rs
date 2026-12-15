@@ -3096,10 +3096,12 @@ mod testes {
     fn qt006_parede_de_comprimento_ou_altura_zero() {
         let mut s = sala_simples(Contorno::NoEixo);
         let a = s.ambiente;
+        // A parede de comprimento zero não pode ser criada pelo usuário (R2 do PR 139): cria-se a
+        // válida e zera-se a ponta final, como num arquivo antigo.
         let ponto_so = s.inserir(parede(
             a,
             (100.0, 100.0),
-            (100.0, 100.0),
+            (100.0, 1000.0),
             150.0,
             2700.0,
             LadoReferencia::Centro,
@@ -3123,6 +3125,7 @@ mod testes {
             0.0,
             Fase::Existente,
         ));
+        s.projeto = com_parede_de_comprimento_zero(&s.projeto, (100.0, 100.0));
         let q = calcular(&s.projeto, &perfil_exato());
         let qt006 = q.avisos.iter().filter(|a| a.codigo == "QT006").count();
         assert_eq!(qt006, 2);
@@ -3155,12 +3158,13 @@ mod testes {
         s.inserir(parede(
             a,
             (1.0, 1.0),
-            (1.0, 1.0),
+            (1.0, 50.0),
             150.0,
             2700.0,
             LadoReferencia::Centro,
             Fase::Existente,
         ));
+        s.projeto = com_parede_de_comprimento_zero(&s.projeto, (1.0, 1.0));
         let q = calcular(&s.projeto, &perfil_exato());
         let mut ordenados = q.avisos.clone();
         ordenados.sort();

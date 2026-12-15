@@ -369,3 +369,29 @@ fn reimportacao_mantem_o_nome_renomeado_do_pilar() {
         Some("Coluna do eixo 3")
     );
 }
+
+/// A porta de giro de `ifc_parede_com_porta`, com o vão em dois itens que formam um L (800 x 220 e
+/// 400 x 220 mm, com alturas de 1050 e 500 mm) em vez de um bloco.
+fn ifc_parede_com_vao_em_l() -> String {
+    let base = ifc_parede_com_porta("SINGLE_SWING_LEFT");
+    let antigo = "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34));";
+    assert!(base.contains(antigo), "a fixture mudou");
+    base.replace(
+        antigo,
+        "#33=IFCSHAPEREPRESENTATION(#2,'Body','SweptSolid',(#34,#35));\n\
+#35=IFCEXTRUDEDAREASOLID(#37,#7,#8,500.);\n#37=IFCRECTANGLEPROFILEDEF(.AREA.,$,#43,400.,220.);\n\
+#43=IFCAXIS2PLACEMENT2D(#44,$);\n#44=IFCCARTESIANPOINT((2000.,0.));",
+    )
+}
+
+/// Um vão com dois itens em L não é um bloco: a envolvente sairia maior que o vão. Não vira abertura
+/// nativa (a parede vai para referência com o vão, IR018).
+#[test]
+fn vao_com_varios_itens_em_l_nao_vira_abertura_com_a_envolvente() {
+    let c = converter_texto(ifc_parede_com_vao_em_l());
+    assert!(
+        c.aberturas.is_empty(),
+        "a envolvente de um L não é o vão: {:?}",
+        c.aberturas.iter().map(|a| (a.1.largura, a.1.altura)).collect::<Vec<_>>()
+    );
+}

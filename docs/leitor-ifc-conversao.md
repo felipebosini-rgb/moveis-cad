@@ -128,7 +128,7 @@ Cada objeto que não vira nativo entra em `pendentes_de_referencia` com um deste
 
 | Motivo | Quando |
 |---|---|
-| `VariosItensNoCorpo` / `SemRepresentacaoDeCorpo` | Representação com mais de um item, ou sem corpo |
+| `VariosItensNoCorpo` / `SemRepresentacaoDeCorpo` | Representação com mais de um item que não forma um bloco (os sólidos se sobrepõem, ou não somam a envolvente: vão em L ou T), ou sem corpo. Vão com vários itens só vira abertura pela envolvente quando é um paralelepípedo |
 | `ItemBooleano` | `IfcBooleanResult` ou `IfcBooleanClippingResult` |
 | `ItemMapeado` | `IfcMappedItem` |
 | `GeometriaNaoSuportada(tipo)` | Malha, BRep, `IfcFaceBasedSurfaceModel`... (malhas são do PR 3) |

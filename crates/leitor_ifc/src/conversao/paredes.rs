@@ -297,6 +297,13 @@ impl Contexto<'_> {
         if caixas.len() > 1 && !caixas_conectadas(&caixas, TOLERANCIA_MM) {
             return Err(MotivoReferencia::VariosItensNoCorpo);
         }
+        // Com vários itens, a abertura é a caixa envolvente só se os sólidos formam essa caixa. Num vão
+        // em L ou T, a envolvente sairia maior que o vão de verdade.
+        if caixas.len() > 1
+            && !formam_paralelepipedo(&caixas, (s0_uni, s1_uni, n0_uni, n1_uni, z0_uni, z1_uni))
+        {
+            return Err(MotivoReferencia::VariosItensNoCorpo);
+        }
         // Dentro da espessura da parede (com tolerância): senão a abertura não está nesta parede.
         if n1_uni < parede.lo - TOLERANCIA_MM || n0_uni > parede.hi + TOLERANCIA_MM {
             return Err(MotivoReferencia::AberturaSaiDaParede);
@@ -1097,6 +1104,34 @@ pub(super) fn pontos_planta(pontos: &[[f64; 2]]) -> Vec<PontoPlanta> {
 
 /// Verifica se todas as caixas `(s0, s1, n0, n1, z0, z1)` formam um único componente conexo em 3D
 /// (encostando ou se sobrepondo dentro de `tol`).
+/// Os sólidos do vão (caixas `(s0, s1, n0, n1, z0, z1)`) formam a envolvente: não se sobrepõem por
+/// dentro e os volumes somam o da envolvente.
+fn formam_paralelepipedo(
+    caixas: &[(f64, f64, f64, f64, f64, f64)],
+    envolvente: (f64, f64, f64, f64, f64, f64),
+) -> bool {
+    let sobrepoe = |a: &(f64, f64, f64, f64, f64, f64), b: &(f64, f64, f64, f64, f64, f64)| {
+        let interseciona = |a0: f64, a1: f64, b0: f64, b1: f64| {
+            a1.min(b1) - a0.max(b0) > TOLERANCIA_MM
+        };
+        interseciona(a.0, a.1, b.0, b.1)
+            && interseciona(a.2, a.3, b.2, b.3)
+            && interseciona(a.4, a.5, b.4, b.5)
+    };
+    for i in 0..caixas.len() {
+        for j in (i + 1)..caixas.len() {
+            if sobrepoe(&caixas[i], &caixas[j]) {
+                return false;
+            }
+        }
+    }
+    let volume = |c: &(f64, f64, f64, f64, f64, f64)| (c.1 - c.0) * (c.3 - c.2) * (c.5 - c.4);
+    let soma: f64 = caixas.iter().map(volume).sum();
+    let e = envolvente;
+    let total = (e.1 - e.0) * (e.3 - e.2) * (e.5 - e.4);
+    (soma - total).abs() <= 1e-6 * total.max(1.0)
+}
+
 fn caixas_conectadas(caixas: &[(f64, f64, f64, f64, f64, f64)], tol: f64) -> bool {
     if caixas.len() <= 1 {
         return true;

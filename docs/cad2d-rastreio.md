@@ -4243,3 +4243,20 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   (faltam o arranjo em linhas com 15 mm e a escolha dos cômodos pelo nome).
 - Ouro: `caderno_ouro_d7.rs` (15 pranchas, ordem nova, 8 pendências com 2 `modulo_piso`) e `caderno_d7.rs` (15 pranchas;
   PDF bloqueado com 8 pendências). Nenhum DXF ou PDF de ouro mudou neste commit.
+
+### Revisão do PR 142 (R3 a R6)
+
+- **R3 (fachada de 2+ paredes)**: o lado de fora sai do centro da fachada (não da contagem de paredes vizinhas, que
+  punha a cota do recuo dentro da casa). Com 2+ paredes, o comprimento interno sai das faixas da fachada: a 2ª linha
+  (16 mm) fica só com medidas externas e o total a 24 mm. A medida interna segue na cota de vão livre do cômodo. Parede
+  sozinha fica como antes. Não foi feita a faixa interna: os rótulos eram empurrados para fora da casa e a planta térreo
+  de 1:50 passava de 211x186 para 234x201 mm de papel.
+- **R4 (avisos e vista que não cabe)**: `ResultadoAplicacao::avisos` leva os avisos do plano, e a tela os mostra. Vista
+  que não cabe nem na maior folha, na menor escala, vira pendência `VistaNaoCabe` (marca `NAO_CABE` na prancha). Com ela,
+  o PDF final é recusado.
+- **R5 e R6 (etiquetas de cômodo)**: `EtiquetasDeComodo::Ambiente` é o padrão da tela e da marcenaria. Ele volta a
+  escrever o nome do ambiente (e a área do cômodo dele) como antes do caderno, sem piso nem nível. As etiquetas novas
+  (`Caderno`, `PisoDoCaderno`) valem só nas pranchas do caderno. Planta de ambiente sem nível aceita os cômodos do
+  conjunto (R5).
+- **Ouro regravado** (`tests/ouro_dxf/prancha_ouro.dxf`): o novo ouro é byte a byte igual ao de antes do item 5 (commit
+  `8cad04f5^`). Motivo: a planta de ambiente volta ao que era, e a caixa da vista não inclui mais etiquetas novas.

@@ -346,7 +346,7 @@ pub fn etiquetas_da_vista(projeto: &Projeto, id: Id<DefinicaoDeVista>) -> Etique
             return modo;
         }
     }
-    EtiquetasDeComodo::Caderno
+    EtiquetasDeComodo::Ambiente
 }
 
 /// A geração: `opcoes` `None` pula as primitivas (só os documentos interessam). `etiquetas` `None`

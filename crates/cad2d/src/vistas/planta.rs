@@ -266,37 +266,49 @@ pub fn gerar_planta_com_caixas_p99(
     let n_moveis = desenhar_moveis(&mut c, projeto, &conjunto);
     // Blocos e partes em quarentena: contorno tracejado laranja da projeção da caixa.
     desenhar_quarentena(&mut c, projeto, &conjunto, caixas_p99);
+    // Nome do ambiente (padrão da tela e da marcenaria): como antes das etiquetas do caderno, escrito
+    // antes das cotas. R6: sem piso "A DEFINIR" e sem o nome do cômodo gerado.
+    if parametros.etiquetas == EtiquetasDeComodo::Ambiente {
+        for &a in &ambientes {
+            nome_do_ambiente(&mut c, projeto, a, &desenhadas);
+        }
+    }
     let n_paredes = desenhadas.len();
     let cotas = super::cotagem::cotas_da_planta(&mut c, projeto, &desenhadas, &vaos, &conjunto);
-    // Etiquetas (D7): nome, área, nível e piso de cada ambiente, e o código de cada abertura. São as
-    // últimas, para desviar dos textos e das cotas que já estão no desenho.
+    // Etiquetas (D7): só as do caderno (nome do cômodo, área, nível e piso), e o código de cada
+    // abertura. São as últimas, para desviar dos textos e das cotas que já estão no desenho.
     let esc = c.p.escala_valida();
-    let nivel_txt = texto_do_nivel(projeto, nivel);
-    for (cid, comodo) in projeto.comodos().iter() {
-        if Some(comodo.nivel) != nivel {
-            continue;
+    if parametros.etiquetas != EtiquetasDeComodo::Ambiente {
+        let nivel_txt = texto_do_nivel(projeto, nivel);
+        for (cid, comodo) in projeto.comodos().iter() {
+            // R5: sem nível (planta de ambiente sem nível), vale o cômodo de qualquer nível dos
+            // ambientes do conjunto. Com nível, só o desse nível.
+            let do_nivel = nivel.is_none_or(|n| comodo.nivel == n);
+            if !do_nivel {
+                continue;
+            }
+            if comodo.ambiente.is_some_and(|a| !conjunto.contains(&a)) {
+                continue;
+            }
+            etiquetas_do_comodo(
+                projeto,
+                cid,
+                comodo,
+                esc,
+                &nivel_txt,
+                parametros.etiquetas,
+                &mut etiquetas,
+            );
         }
-        if comodo.ambiente.is_some_and(|a| !conjunto.contains(&a)) {
-            continue;
-        }
-        etiquetas_do_comodo(
-            projeto,
-            cid,
-            comodo,
-            esc,
-            &nivel_txt,
-            parametros.etiquetas,
-            &mut etiquetas,
-        );
-    }
-    // Ambiente sem cômodo: o nome dele (quando há cômodo, o nome é o do cômodo).
-    for &a in &ambientes {
-        let tem_comodo = projeto
-            .comodos()
-            .iter()
-            .any(|(_, k)| k.ambiente == Some(a) && k.contorno.iter().all(|p| p.e_finito()));
-        if !tem_comodo {
-            etiqueta_do_ambiente_sem_comodo(projeto, a, &desenhadas, esc, &mut etiquetas);
+        // Ambiente sem cômodo: o nome dele (quando há cômodo, o nome é o do cômodo).
+        for &a in &ambientes {
+            let tem_comodo = projeto
+                .comodos()
+                .iter()
+                .any(|(_, k)| k.ambiente == Some(a) && k.contorno.iter().all(|p| p.e_finito()));
+            if !tem_comodo {
+                etiqueta_do_ambiente_sem_comodo(projeto, a, &desenhadas, esc, &mut etiquetas);
+            }
         }
     }
     etiquetas_das_aberturas(projeto, &desenhadas, &vaos, esc, &mut etiquetas);
@@ -1000,6 +1012,51 @@ fn marca_da_frente(caixa: &CaixaDoMovel, fundo: [f64; 3]) -> (P, P) {
             (y1, -recuo)
         };
         ((x0, frente + dentro), (x1, frente + dentro))
+    }
+}
+
+/// O nome do ambiente (e a área do cômodo que aponta para ele), no centro do cômodo ou das
+/// paredes.
+fn nome_do_ambiente(
+    c: &mut Construtor<'_>,
+    projeto: &Projeto,
+    id: Id<Ambiente>,
+    paredes: &[&ParedeGeo],
+) {
+    let Some(a) = projeto.obter(id) else { return };
+    let comodo = projeto
+        .comodos()
+        .iter()
+        .find(|(_, k)| k.ambiente == Some(id) && k.contorno.iter().all(|p| p.e_finito()));
+    let (centro, area) = match comodo {
+        Some((_, k)) => {
+            let pts: Vec<P> = k.contorno.iter().map(|p| (p.x, p.y)).collect();
+            (
+                centroide(&pts),
+                Some(area_com_sinal(&pts).abs() / 1_000_000.0),
+            )
+        }
+        None => {
+            let pts: Vec<P> = paredes
+                .iter()
+                .filter(|g| g.ambiente == id)
+                .flat_map(|g| [g.inicio, g.ponto(g.comprimento, 0.0)])
+                .collect();
+            if pts.is_empty() {
+                return;
+            }
+            let cx = caixa_dos_pontos(&pts);
+            (((cx[0] + cx[2]) / 2.0, (cx[1] + cx[3]) / 2.0), None)
+        }
+    };
+    let altura = 3.5 * c.p.escala_valida();
+    let ident = c.id(id.uuid(), "nome", 0);
+    c.texto_centrado(ident, centro, altura, &a.nome, 0.0);
+    if let Some(m2) = area {
+        let texto = format!("{} m²", formatar_area(m2));
+        let ident = c.id(id.uuid(), "area", 0);
+        let abaixo = (centro.0, centro.1 - 1.8 * altura);
+        c.texto_centrado(ident, abaixo, 2.5 * c.p.escala_valida(), &texto, 0.0);
     }
 }
 

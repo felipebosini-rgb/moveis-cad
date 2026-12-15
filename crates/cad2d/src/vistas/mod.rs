@@ -124,10 +124,13 @@ impl Default for LimitesDaVista {
     }
 }
 
-/// Como a planta escreve a etiqueta de cada cômodo (D7). A planta da tela e a de marcenaria usam o
-/// padrão; as pranchas do caderno (ver `prancha::vista`) usam as etiquetas do caderno.
+/// Como a planta escreve a etiqueta de cada cômodo (D7). A planta da tela e a de marcenaria usam
+/// `Ambiente` (o de antes do caderno); só as pranchas do caderno (ver `prancha::vista`) usam as
+/// etiquetas novas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EtiquetasDeComodo {
+    /// Padrão: o nome do ambiente (e a área do cômodo dele, se houver), sem nível nem piso.
+    Ambiente,
     /// Nome do cômodo (ou do ambiente, quando não há cômodo), área, nível e piso.
     Caderno,
     /// Planta de piso do caderno: só o nome do cômodo e o acabamento do piso (ou A DEFINIR).
@@ -156,7 +159,8 @@ pub struct ParametrosVista {
     /// qualquer tipo de vista (a planta também), e o título do gerador duplicaria.
     pub titulo: bool,
     pub limites: LimitesDaVista,
-    /// Etiqueta de cada cômodo (D7). Padrão: a do caderno.
+    /// Etiqueta de cada cômodo (D7). Padrão: a de antes do caderno (`Ambiente`). O caderno liga as
+    /// etiquetas novas nas pranchas dele.
     pub etiquetas: EtiquetasDeComodo,
 }
 
@@ -171,7 +175,7 @@ impl Default for ParametrosVista {
             cotas: true,
             titulo: true,
             limites: LimitesDaVista::default(),
-            etiquetas: EtiquetasDeComodo::Caderno,
+            etiquetas: EtiquetasDeComodo::Ambiente,
         }
     }
 }

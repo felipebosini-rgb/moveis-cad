@@ -493,3 +493,111 @@ fn r3_fachada_com_reentrancia_tem_tres_linhas_por_face() {
         "total de sul3 a 24 mm por fora: {cotas:?}"
     );
 }
+
+/// Ambiente "Casa" (sem nível, como na marcenaria) com parede e um cômodo "Estar" no Térreo, sem piso.
+fn casa_com_comodo() -> (Projeto, Id<Ambiente>) {
+    let mut p = Projeto::novo("Comodo");
+    let (amb, _) = p
+        .transacao("casa", |tx| {
+            let n = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let amb = tx.inserir(Ambiente {
+                nome: "Casa".into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: None,
+                etiquetas: vec![],
+                codigo: 1,
+            });
+            tx.inserir(parede_reta(amb, (0.0, 0.0), (4000.0, 0.0)));
+            tx.inserir(modelo::Comodo {
+                nome: "Estar".into(),
+                nivel: n,
+                ambiente: Some(amb),
+                contorno: vec![
+                    PontoPlanta::novo(75.0, 75.0),
+                    PontoPlanta::novo(3925.0, 75.0),
+                    PontoPlanta::novo(3925.0, 3925.0),
+                    PontoPlanta::novo(75.0, 3925.0),
+                ],
+                pe_direito: None,
+                etiquetas: vec![],
+            });
+            Ok(amb)
+        })
+        .expect("casa");
+    (p, amb)
+}
+
+/// R5: planta de ambiente sem nível com cômodo detectado. Antes o laço dos cômodos pulava todos
+/// (nível None) e a planta perdia o nome e a área. Vale nas duas etiquetas.
+#[test]
+fn r5_ambiente_sem_nivel_com_comodo_mantem_nome_e_area() {
+    let (p, amb) = casa_com_comodo();
+    let par = |modo| cad2d::vistas::ParametrosVista {
+        etiquetas: modo,
+        ..cad2d::vistas::ParametrosVista::default()
+    };
+    let padrao = cad2d::vistas::gerar_planta(
+        &p,
+        cad2d::vistas::Escopo::Ambiente(amb),
+        &par(cad2d::vistas::EtiquetasDeComodo::Ambiente),
+    );
+    let textos = textos_do_documento(&padrao.documento);
+    assert!(
+        textos.iter().any(|t| t == "Casa"),
+        "nome do ambiente: {textos:?}"
+    );
+    assert!(
+        textos.iter().any(|t| t.ends_with("m²")),
+        "área do cômodo: {textos:?}"
+    );
+    let caderno = cad2d::vistas::gerar_planta(
+        &p,
+        cad2d::vistas::Escopo::Ambiente(amb),
+        &par(cad2d::vistas::EtiquetasDeComodo::Caderno),
+    );
+    let textos = textos_do_documento(&caderno.documento);
+    assert!(
+        textos.iter().any(|t| t == "Estar"),
+        "nome do cômodo no caderno: {textos:?}"
+    );
+    assert!(
+        textos
+            .iter()
+            .any(|t| t.contains("m²") && t.contains("A DEFINIR")),
+        "piso: {textos:?}"
+    );
+}
+
+/// R6: a tela e a marcenaria (padrão) seguem como antes do caderno: o nome do ambiente, sem o nome
+/// do cômodo gerado e sem a linha de piso "A DEFINIR". Só o caderno leva as etiquetas novas.
+#[test]
+fn r6_planta_padrao_segue_o_nome_do_ambiente_sem_piso_a_definir() {
+    let (p, amb) = casa_com_comodo();
+    let padrao = cad2d::vistas::gerar_planta(
+        &p,
+        cad2d::vistas::Escopo::Ambiente(amb),
+        &cad2d::vistas::ParametrosVista::default(),
+    );
+    let textos = textos_do_documento(&padrao.documento);
+    assert!(
+        textos.iter().any(|t| t == "Casa"),
+        "nome do ambiente: {textos:?}"
+    );
+    assert!(
+        textos
+            .iter()
+            .all(|t| !t.contains("A DEFINIR") && !t.contains("N.A.")),
+        "sem linha de piso nem nível: {textos:?}"
+    );
+    assert!(
+        textos.iter().all(|t| t != "Estar"),
+        "sem o nome do cômodo: {textos:?}"
+    );
+}

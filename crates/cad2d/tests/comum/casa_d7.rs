@@ -106,7 +106,7 @@ pub fn montar_casa_d7() -> CasaD7 {
                         etiquetas: vec![],
                     }
                 };
-            tx.inserir(ab(pt_sul, TipoAbertura::Porta, 1200.0, 900.0, 2100.0, 0.0));
+            tx.inserir(ab(pt_sul, TipoAbertura::Porta, 1300.0, 900.0, 2100.0, 0.0));
             tx.inserir(ab(
                 pt_sul,
                 TipoAbertura::Janela,
@@ -128,7 +128,7 @@ pub fn montar_casa_d7() -> CasaD7 {
             tx.inserir(ab(
                 ps_sul,
                 TipoAbertura::Janela,
-                1200.0,
+                1300.0,
                 1500.0,
                 1200.0,
                 1000.0,

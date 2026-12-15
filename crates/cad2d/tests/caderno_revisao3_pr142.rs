@@ -1033,3 +1033,53 @@ fn t7_corte_olha_para_o_lado_da_maior_parte_do_nivel() {
         "a planta em L tem pelo menos um corte que olha para a direita da linha: {conferidos:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// T8: o AA da casa-teste não cai sobre o batente de porta ou de janela
+// ---------------------------------------------------------------------------------------
+
+/// Batentes (x) das aberturas que o corte AA atravessa: as aberturas em parede que não é vertical
+/// (o AA é vertical, em x = 1200, pelo lance da escada). Devolve `(x do batente, abertura)`.
+fn batentes_sobre_o_aa(p: &Projeto, x_aa: f64) -> Vec<(f64, f64)> {
+    let mut sobre = Vec::new();
+    for (_, ab) in p.aberturas().iter() {
+        let Some(par) = p.paredes().obter(ab.parede) else {
+            continue;
+        };
+        let (ex, ey) = (par.fim.x - par.inicio.x, par.fim.y - par.inicio.y);
+        let comp = (ex * ex + ey * ey).sqrt();
+        if ex.abs() / comp < 1e-9 {
+            continue;
+        }
+        for t in [ab.posicao, ab.posicao + ab.largura] {
+            let x = par.inicio.x + ex / comp * t;
+            if (x - x_aa).abs() < 20.0 {
+                sobre.push((x, t));
+            }
+        }
+    }
+    sobre
+}
+
+/// T8: a porta do Térreo e a janela do Superior no sul estavam em x = 1200, o mesmo x do AA. O
+/// corte passava pelo batente em vez de pelo vão. Com 1300 mm, nenhum batente cai a menos de 20 mm
+/// do AA (o do Térreo e o do Superior).
+#[test]
+fn t8_casa_teste_aa_nao_cai_sobre_batente() {
+    let casa = casa_d7::montar_casa_d7();
+    let p = &casa.projeto;
+    let cs = cortes(&gerar(p, &OpcoesDoCaderno::default()));
+    let aas: Vec<f64> = cs
+        .iter()
+        .filter(|c| c.0.starts_with("Corte AA"))
+        .map(|c| c.1.x)
+        .collect();
+    assert!(!aas.is_empty(), "a casa-teste tem AA");
+    for x_aa in aas {
+        let sobre = batentes_sobre_o_aa(p, x_aa);
+        assert!(
+            sobre.is_empty(),
+            "batente(s) a menos de 20 mm do AA (x = {x_aa}): {sobre:?}"
+        );
+    }
+}

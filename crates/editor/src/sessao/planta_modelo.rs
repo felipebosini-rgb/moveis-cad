@@ -754,6 +754,35 @@ mod testes {
             s.projeto().aberturas().obter(janela).unwrap().posicao,
             2000.0
         );
+
+        // R13: a sobreposição é conferida de fato. Uma segunda janela em 4000 a 4900; a primeira
+        // indo para 3500 (3500 a 4400) cruza a segunda e é recusada, e nada muda.
+        let baixo = s.projeto().aberturas().obter(janela).unwrap().parede;
+        s.projeto
+            .transacao("outra janela", |tx| {
+                tx.inserir(Abertura {
+                    parede: baixo,
+                    tipo: TipoAbertura::Janela,
+                    posicao: 4000.0,
+                    largura: 900.0,
+                    altura: 1100.0,
+                    peitoril: 900.0,
+                    sentido: None::<SentidoAbertura>,
+                    detalhe: None,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                Ok(())
+            })
+            .unwrap();
+        let mut valores = s.propriedades_da_abertura(janela).unwrap();
+        valores.posicao = 3500.0;
+        let erro = s.editar_abertura(janela, valores).unwrap_err();
+        assert!(erro.contains("sobreporia"), "{erro}");
+        assert_eq!(
+            s.projeto().aberturas().obter(janela).unwrap().posicao,
+            2000.0
+        );
     }
 
     #[test]

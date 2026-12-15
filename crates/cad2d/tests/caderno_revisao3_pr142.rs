@@ -4,7 +4,7 @@
 #[path = "comum/casa_d7.rs"]
 mod casa_d7;
 
-use cad2d::caderno::{OpcoesDoCaderno, PlanoDoCaderno, gerar};
+use cad2d::caderno::{OpcoesDoCaderno, PlanoDoCaderno, aplicar, gerar};
 use cad2d::vistas::{Escopo, EtiquetasDeComodo, ParametrosVista, gerar_planta};
 use modelo::{
     Abertura, Ambiente, CaminhoDaEscada, Comodo, Escada, Fase, Forma2D, Id, LadoReferencia, Nivel,
@@ -894,5 +894,67 @@ fn t5_campo_de_tipo_errado_volta_ao_padrao_e_os_demais_ficam() {
         lido.avisos_de_carga
             .iter()
             .any(|a| a.contains("escala_planta"))
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// T6: a pendência "vista não cabe" de prancha editada é refeita com o conteúdo atual
+// ---------------------------------------------------------------------------------------
+
+/// As pendências de "vista não cabe" do projeto.
+fn pendencias_de_nao_cabe(p: &Projeto) -> Vec<cad2d::caderno::Pendencia> {
+    cad2d::caderno::pendencias(p)
+        .into_iter()
+        .filter(|x| x.tipo == cad2d::caderno::TipoDePendencia::VistaNaoCabe)
+        .collect()
+}
+
+/// T6: uma prancha do caderno editada pela pessoa que tinha vista que não cabe: a pendência sai
+/// quando a vista passa a caber no conteúdo atual (aqui, a parede encurtada de 600 m para 6 m).
+/// Antes, a marca da geração prendia a pendência para sempre, mesmo com a vista cabendo.
+#[test]
+fn t6_prancha_editada_recalcula_a_vista_que_nao_cabe() {
+    let (mut p, _) = casa_de_trechos(&[((0.0, 0.0), (600_000.0, 0.0))], &[]);
+    let plano = gerar(&p, &OpcoesDoCaderno::default());
+    aplicar(&mut p, &plano).expect("aplicar");
+    let antes = pendencias_de_nao_cabe(&p);
+    assert!(!antes.is_empty(), "com a parede de 600 m a vista não cabe");
+
+    let prancha = p
+        .pranchas()
+        .iter()
+        .find(|(_, x)| {
+            x.carimbo
+                .campos
+                .contains_key(cad2d::caderno::CAMPO_NAO_CABE)
+        })
+        .map(|(id, _)| id)
+        .expect("prancha marcada");
+    p.transacao("editar a prancha", |tx| {
+        cad2d::caderno::marcar_editada_na_transacao(tx, prancha)
+    })
+    .expect("editar");
+    assert!(
+        pendencias_de_nao_cabe(&p).len() == antes.len(),
+        "editada, mas a vista ainda não cabe: a pendência continua"
+    );
+
+    let parede = p.paredes().iter().map(|(id, _)| id).next().expect("parede");
+    p.transacao("encurtar a parede", |tx| {
+        tx.alterar(parede, |w| w.fim = modelo::PontoPlanta::novo(6000.0, 0.0))
+    })
+    .expect("alterar a parede");
+
+    let da_editada: Vec<_> = pendencias_de_nao_cabe(&p)
+        .into_iter()
+        .filter(|x| x.objeto.map(|o| o.id) == Some(prancha.uuid()))
+        .collect();
+    assert!(
+        da_editada.is_empty(),
+        "a vista da prancha editada passou a caber e a pendência ainda aparece: {da_editada:?}"
+    );
+    assert!(
+        pendencias_de_nao_cabe(&p).len() == antes.len() - 1,
+        "só a pendência da prancha editada sai; as geradas seguem marcadas até a próxima geração"
     );
 }

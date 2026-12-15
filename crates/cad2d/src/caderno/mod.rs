@@ -732,10 +732,22 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
         }
     }
 
-    // R4: prancha do caderno com vista que não cabe (marcada pela geração) é pendência.
+    // R4: prancha do caderno com vista que não cabe (marcada pela geração) é pendência. T6: numa
+    // prancha editada pela pessoa, a marca pode estar velha (a vista mudou de conteúdo, de escala
+    // ou a folha mudou), então a conta é refeita com o conteúdo atual.
     for (id, prancha) in projeto.pranchas().iter() {
         let caderno = e_prancha_do_caderno(&prancha.carimbo);
         if let (true, Some(vista)) = (caderno, prancha.carimbo.campos.get(CAMPO_NAO_CABE)) {
+            let editada = prancha
+                .carimbo
+                .campos
+                .get(CAMPO_ORIGEM_CADERNO)
+                .map(String::as_str)
+                == Some(ETIQUETA_EDITADO);
+            // Sem a vista para medir, a pendência fica (o PDF final continua recusado).
+            if editada && !vista_nao_cabe_agora(projeto, prancha, vista).unwrap_or(true) {
+                continue;
+            }
             lista.push(Pendencia {
                 tipo: TipoDePendencia::VistaNaoCabe,
                 objeto: Some(IdQualquer::de(id)),
@@ -1426,6 +1438,21 @@ fn cabe_na_janela(caixa: Option<[f64; 4]>, den: u32, janela: (f64, f64)) -> bool
     let d = f64::from(den);
     (c[2] - c[0]) / d <= FOLGA_DA_ESCALA_AUTOMATICA * janela.0
         && (c[3] - c[1]) / d <= FOLGA_DA_ESCALA_AUTOMATICA * janela.1
+}
+
+/// T6: se a vista de nome `nome` não cabe na folha atual da prancha, com o conteúdo e a escala que
+/// ela tem agora. `None` se o projeto não tem a vista.
+fn vista_nao_cabe_agora(projeto: &Projeto, prancha: &Prancha, nome: &str) -> Option<bool> {
+    let (id, definicao) = projeto.vistas().iter().find(|(_, d)| d.nome == nome)?;
+    let etiquetas = etiquetas_da_prancha_do_caderno(prancha).unwrap_or(EtiquetasDeComodo::Caderno);
+    let documento =
+        gerar_documentos_da_vista_com_etiquetas(projeto, id, LimitesDaVista::default(), etiquetas);
+    let caixa = caixa_do_documento(&documento.gerada);
+    Some(!cabe_na_janela(
+        caixa,
+        definicao.escala.denominador(),
+        janela_util_da_folha(&prancha.formato),
+    ))
 }
 
 /// Mede a caixa de cada vista da lista na escala `den`, gerada numa cópia do projeto (o do usuário

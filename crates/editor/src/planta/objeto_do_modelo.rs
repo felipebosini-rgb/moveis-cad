@@ -7,7 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cad2d::comandos::Comando;
-use modelo::{Abertura, ApoioDoPonto, Entidade2D, Id, Parede, Ponto2D, PontoPlanta, Projeto, Tx};
+use modelo::{
+    Abertura, ApoioDoPonto, Entidade2D, Id, Parede, Ponto, Ponto2D, PontoPlanta, Projeto, Tx,
+};
 
 use super::maquina::limites;
 use super::vista::item_do_modelo;
@@ -24,6 +26,8 @@ const TOL_MM: f64 = 1.0;
 pub(crate) struct Plano {
     pub paredes: BTreeMap<Id<Parede>, (PontoPlanta, PontoPlanta)>,
     pub aberturas: BTreeMap<Id<Abertura>, f64>,
+    /// A posição nova de cada ponto (na parede dele), como a das aberturas.
+    pub pontos: BTreeMap<Id<Ponto>, f64>,
     /// O que a operação deixou de fazer (um objeto que a planta não move), para a linha de comando.
     pub avisos: Vec<String>,
 }
@@ -128,6 +132,88 @@ fn ponta_do_t(p: PontoPlanta, d: (f64, f64), eixos: &[EixoMovido]) -> Option<Pon
     None
 }
 
+/// Onde fica uma posição (medida a partir do início) quando a parede passa de `ini..fim` para
+/// `ini2..fim2`: a mesma coordenada no mundo, projetada no eixo novo.
+fn posicao_no_eixo_novo(
+    pos: f64,
+    ini: PontoPlanta,
+    fim: PontoPlanta,
+    ini2: PontoPlanta,
+    fim2: PontoPlanta,
+) -> f64 {
+    let c = comprimento(ini, fim);
+    let c2 = comprimento(ini2, fim2);
+    if c <= TOL_MM || c2 <= TOL_MM {
+        return pos;
+    }
+    let x = ini.x + pos * (fim.x - ini.x) / c;
+    let y = ini.y + pos * (fim.y - ini.y) / c;
+    ((x - ini2.x) * (fim2.x - ini2.x) + (y - ini2.y) * (fim2.y - ini2.y)) / c2
+}
+
+/// R4: quando o início de uma parede do plano anda e a parede não se move inteira (uma ligada, ou a
+/// ponta inicial que o esticar leva), as posições das aberturas e dos pontos dela, medidas a partir
+/// do início, são corrigidas para ficarem no mesmo lugar da obra. Se uma sair da parede, a conferência
+/// recusa a operação depois. `inteiras` são as paredes que se movem inteiras (a posição delas não muda).
+fn compensar_inicio(projeto: &Projeto, plano: &mut Plano, inteiras: &BTreeSet<Id<Parede>>) {
+    let mut andaram = Vec::new();
+    for (id, (ini2, fim2)) in &plano.paredes {
+        if inteiras.contains(id) {
+            continue;
+        }
+        let Some(w) = projeto.paredes().obter(*id) else {
+            continue;
+        };
+        if *ini2 != w.inicio {
+            andaram.push((*id, w.inicio, w.fim, *ini2, *fim2));
+        }
+    }
+    for (parede, ini, fim, ini2, fim2) in andaram {
+        for (id_ab, ab) in projeto.aberturas().iter() {
+            if ab.parede == parede {
+                let nova = posicao_no_eixo_novo(ab.posicao, ini, fim, ini2, fim2);
+                plano.aberturas.insert(id_ab, nova);
+            }
+        }
+        for (id_pt, pt) in projeto.pontos().iter() {
+            if let ApoioDoPonto::Parede {
+                parede: apoiado,
+                posicao,
+                ..
+            } = pt.apoio
+                && apoiado == parede
+            {
+                let nova = posicao_no_eixo_novo(posicao, ini, fim, ini2, fim2);
+                plano.pontos.insert(id_pt, nova);
+            }
+        }
+    }
+}
+
+/// Recusa se um ponto do plano sairia da parede dele (a posição fora de 0 e do comprimento).
+fn conferir_pontos(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
+    for (id, pos) in &plano.pontos {
+        let Some(pt) = projeto.pontos().obter(*id) else {
+            continue;
+        };
+        let ApoioDoPonto::Parede { parede, .. } = pt.apoio else {
+            continue;
+        };
+        let Some((ini, fim)) = cantos_depois(projeto, plano, parede) else {
+            continue;
+        };
+        let comp = comprimento(ini, fim);
+        if !(*pos >= -TOL_MM && *pos <= comp + TOL_MM) {
+            return Err(format!(
+                "O ponto sairia da parede (ele ficaria a {} mm do início, e a parede tem {} mm). Mova a parede ou o ponto antes.",
+                cad2d::comandos::numero_em_texto(*pos),
+                cad2d::comandos::numero_em_texto(comp)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Recusa se uma parede do plano (a movida ou uma ligada) ficaria mais curta que o mínimo da parede
 /// (o do PAR) e encurtou. Uma parede de comprimento zero não existe no modelo (R2).
 fn conferir_comprimentos(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
@@ -204,6 +290,7 @@ pub(crate) fn planejar_mover(
             plano.paredes.insert(id, (ini, fim));
         }
     }
+    compensar_inicio(projeto, &mut plano, &movidas);
     for item in itens {
         match item {
             Item::Parede(_) => {}
@@ -214,16 +301,19 @@ pub(crate) fn planejar_mover(
                 if movidas.contains(&ab.parede) {
                     continue;
                 }
-                let Some(w) = projeto.paredes().obter(ab.parede) else {
+                // Sobre a parede já ajustada (o início que anda); a posição parte do que a
+                // compensação deu.
+                let Some((ini, fim)) = cantos_depois(projeto, &plano, ab.parede) else {
                     continue;
                 };
-                let comp = comprimento(w.inicio, w.fim);
+                let comp = comprimento(ini, fim);
                 if comp <= TOL_MM {
                     continue;
                 }
-                let u = ((w.fim.x - w.inicio.x) / comp, (w.fim.y - w.inicio.y) / comp);
+                let u = ((fim.x - ini.x) / comp, (fim.y - ini.y) / comp);
                 let t = d.0 * u.0 + d.1 * u.1;
-                let nova = (ab.posicao + t).clamp(0.0, (comp - ab.largura).max(0.0));
+                let base = plano.aberturas.get(a).copied().unwrap_or(ab.posicao);
+                let nova = (base + t).clamp(0.0, (comp - ab.largura).max(0.0));
                 plano.aberturas.insert(*a, nova);
             }
             outro => plano.avisos.push(format!(
@@ -234,6 +324,7 @@ pub(crate) fn planejar_mover(
     }
     conferir_comprimentos(projeto, &plano)?;
     conferir_aberturas(projeto, &plano)?;
+    conferir_pontos(projeto, &plano)?;
     Ok(plano)
 }
 
@@ -312,8 +403,10 @@ pub(crate) fn planejar_esticar(
     if plano.paredes.is_empty() {
         return Err("Nenhuma parede selecionada para esticar.".to_owned());
     }
+    compensar_inicio(projeto, &mut plano, &BTreeSet::new());
     conferir_comprimentos(projeto, &plano)?;
     conferir_aberturas(projeto, &plano)?;
+    conferir_pontos(projeto, &plano)?;
     Ok(plano)
 }
 
@@ -333,9 +426,16 @@ pub(crate) fn aplicar_plano(
         for (id, pos) in &plano.aberturas {
             tx.alterar(*id, |a: &mut Abertura| a.posicao = *pos)?;
         }
+        for (id, pos) in &plano.pontos {
+            tx.alterar(*id, |p: &mut Ponto| {
+                if let ApoioDoPonto::Parede { posicao, .. } = &mut p.apoio {
+                    *posicao = *pos;
+                }
+            })?;
+        }
         Ok(())
     })?;
-    Ok(plano.paredes.len() + plano.aberturas.len())
+    Ok(plano.paredes.len() + plano.aberturas.len() + plano.pontos.len())
 }
 
 /// Os objetos do modelo que a planta apaga (os da seleção da sessão que ela desenha).

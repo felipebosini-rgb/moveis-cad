@@ -282,3 +282,107 @@ fn r3_parede_em_t_acompanha_o_movimento_na_perpendicular() {
     assert_eq!(cantos(s, sala.baixo), ((0.0, 500.0), (6000.0, 500.0)));
     assert_eq!(cantos(s, divisoria).0, (4000.0, 500.0));
 }
+
+// ---------------------------------------------------------------- R4: posição no início que anda
+
+/// R4: a janela de uma parede LIGADA, cujo início anda com o movimento da parede de baixo, fica no
+/// mesmo lugar físico da obra. A posição é medida a partir do início, então ela é corrigida: a
+/// janela da direita (de y 1000 a 1900) continua de y 1000 a 1900 com o início em y 500.
+#[test]
+fn r4_janela_da_parede_ligada_fica_no_mesmo_lugar_quando_o_inicio_anda() {
+    let mut jd = None;
+    let mut sala = sala_com(|tx, _, _, direita| {
+        jd = Some(tx.inserir(janela(direita, 1000.0)));
+    });
+    let jd = jd.expect("janela");
+    let s = &mut sala.s;
+    clicar(s, 1000.0, 75.0);
+    mover(s, "0,0", "@0,500");
+    assert_eq!(cantos(s, sala.direita), ((6000.0, 500.0), (6000.0, 3000.0)));
+    assert_eq!(
+        s.projeto().aberturas().obter(jd).unwrap().posicao,
+        500.0,
+        "a janela continua de y 1000 a 1900 (500 a partir do novo início)"
+    );
+}
+
+/// R4: o mesmo com um ponto (tomada) apoiado na parede ligada: ele fica no lugar na obra.
+#[test]
+fn r4_ponto_da_parede_ligada_fica_no_mesmo_lugar_quando_o_inicio_anda() {
+    let mut ponto = None;
+    let mut sala = sala_com(|tx, _, _, direita| {
+        ponto = Some(tx.inserir(modelo::Ponto {
+            tipo: modelo::TipoDePonto::TomadaBaixa,
+            apoio: modelo::ApoioDoPonto::Parede {
+                parede: direita,
+                posicao: 1000.0,
+                lado_referencia: true,
+            },
+            altura: Some(300.0),
+            circuito: None,
+            observacao: String::new(),
+            fase: Fase::Existente,
+            etiquetas: Vec::new(),
+        }));
+    });
+    let ponto = ponto.expect("ponto");
+    let s = &mut sala.s;
+    clicar(s, 1000.0, 75.0);
+    mover(s, "0,0", "@0,500");
+    let apoio = s.projeto().pontos().obter(ponto).unwrap().apoio.clone();
+    assert!(
+        matches!(apoio, modelo::ApoioDoPonto::Parede { posicao, .. } if posicao == 500.0),
+        "a tomada continua no mesmo lugar (500 a partir do novo início): {apoio:?}"
+    );
+}
+
+/// R4 (esticar): esticar o início de 0 para 2500 mm leva a janela (de x 2000 a 2900) para fora da
+/// parede: é recusado com a mensagem, e nada muda. Esticar só um pouco (início em -500) mantém a
+/// janela no mesmo lugar, com posição 2500.
+#[test]
+fn r4_esticar_o_inicio_mantem_a_janela_ou_recusa() {
+    let Sala {
+        mut s,
+        baixo,
+        janela: jan,
+        ..
+    } = sala();
+    s.planta_com(|p, m| p.linha_enter(m, "S"));
+    s.planta_com(|p, m| {
+        p.arrastar_de_a(m, q(500.0, -200.0), q(300.0, 200.0), Modificadores::NENHUM)
+    });
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Enter));
+    s.planta_com(|p, m| p.linha_enter(m, "0,0"));
+    s.planta_com(|p, m| p.linha_enter(m, "@-500,0"));
+    assert_eq!(cantos(&s, baixo), ((-500.0, 0.0), (6000.0, 0.0)));
+    assert_eq!(
+        s.projeto().aberturas().obter(jan).unwrap().posicao,
+        2500.0,
+        "a janela continua em x 2000 a 2900"
+    );
+
+    // Agora o início vai para 2500: a janela (x 2000) sairia da parede. Recusado, nada muda.
+    s.planta_com(|p, m| p.linha_enter(m, "S"));
+    s.planta_com(|p, m| {
+        p.arrastar_de_a(
+            m,
+            q(-400.0, -200.0),
+            q(-600.0, 200.0),
+            Modificadores::NENHUM,
+        )
+    });
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Enter));
+    s.planta_com(|p, m| p.linha_enter(m, "-500,0"));
+    s.planta_com(|p, m| p.linha_enter(m, "@3000,0"));
+    assert!(
+        ultimas(&s).iter().any(|l| l.contains("sairia da parede")),
+        "{:?}",
+        ultimas(&s)
+    );
+    assert_eq!(
+        cantos(&s, baixo),
+        ((-500.0, 0.0), (6000.0, 0.0)),
+        "recusado"
+    );
+    assert_eq!(s.projeto().aberturas().obter(jan).unwrap().posicao, 2500.0);
+}

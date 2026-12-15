@@ -653,6 +653,13 @@ impl Sessao {
         self.troca_de_bloco
     }
 
+    /// Tira o bloco à espera de troca **e o devolve**: é a leitura do arquivo que o leva (o alvo vai junto
+    /// dela e depois com a tela de importação). Assim a marca não fica na sessão, onde um clique recusado
+    /// em "Trazer arquivo" a apagaria no meio da leitura (S4).
+    pub fn tomar_troca_pendente(&mut self) -> Option<Id<modelo::ObjetoMalha>> {
+        self.troca_de_bloco.take()
+    }
+
     /// Tira a marca de troca (o pedido não vai mais ter arquivo que o cumpra).
     pub fn cancelar_troca(&mut self) {
         self.troca_de_bloco = None;

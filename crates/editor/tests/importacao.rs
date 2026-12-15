@@ -920,6 +920,40 @@ fn a_marca_de_troca_sai_quando_a_troca_da_certo_e_fica_quando_falha() {
 }
 
 #[test]
+fn a_troca_levada_pela_leitura_nao_se_perde_com_um_clique_recusado() {
+    // S4: o alvo da troca vai junto da leitura do arquivo, não fica numa marca global da sessão. Depois
+    // que a leitura o leva, um cancelamento vindo de um clique recusado em "Trazer arquivo" não tem o
+    // que tirar, e a tela troca o bloco (não entra como bloco novo).
+    let mut s = Sessao::nova();
+    let i1 = preparar(&mut s, &painel_obj());
+    let antigo = s
+        .confirmar_importacao(&i1, ComoEntra::Decoracao)
+        .unwrap()
+        .decoracao
+        .unwrap();
+    let outro = Obj::novo()
+        .objeto("Cubo")
+        .caixa([0.0; 3], 300.0, 300.0, 300.0);
+    let i2 = preparar(&mut s, &outro);
+    s.pedir_troca(antigo);
+    let levada = s.tomar_troca_pendente();
+    assert_eq!(levada, Some(antigo));
+    assert_eq!(s.troca_pendente(), None, "a marca saiu da sessão");
+    assert_eq!(
+        s.tomar_troca_pendente(),
+        None,
+        "não há o que levar duas vezes"
+    );
+    // O clique recusado: não encontra marca nenhuma para apagar.
+    s.cancelar_troca();
+    let alvo = levada.expect("a leitura levou o alvo");
+    s.trocar_por_arquivo_importado(alvo, &i2, ComoEntra::Decoracao)
+        .unwrap();
+    assert_eq!(s.projeto().malhas().len(), 1, "troca, e não bloco novo");
+    assert!(s.projeto().malhas().obter(antigo).is_some());
+}
+
+#[test]
 fn cancelar_a_troca_tira_a_marca() {
     let mut s = Sessao::nova();
     let i1 = preparar(&mut s, &painel_obj());

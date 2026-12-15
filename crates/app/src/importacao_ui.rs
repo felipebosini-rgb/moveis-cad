@@ -215,9 +215,23 @@ pub struct TelaDeImportacao {
     arrasto: Option<Arrasto>,
     /// Sobe quando a linha selecionada veio de um clique no 3D: a árvore rola até ela.
     pedidos_de_rolagem: i32,
+    /// O bloco que a confirmação troca ("Trocar por outro arquivo"), levado pela leitura do arquivo.
+    /// `None` = a confirmação põe um bloco novo.
+    troca: Option<modelo::Id<modelo::ObjetoMalha>>,
 }
 
 impl TelaDeImportacao {
+    /// A tela com o bloco que a confirmação troca (ver [`TelaDeImportacao::troca`]).
+    pub fn com_troca(mut self, alvo: Option<modelo::Id<modelo::ObjetoMalha>>) -> Self {
+        self.troca = alvo;
+        self
+    }
+
+    /// O bloco que a confirmação troca, se esta tela é de "Trocar por outro arquivo".
+    pub fn troca(&self) -> Option<modelo::Id<modelo::ObjetoMalha>> {
+        self.troca
+    }
+
     pub fn nova(importacao: Importacao) -> Self {
         let mut tela = TelaDeImportacao {
             importacao,
@@ -236,6 +250,7 @@ impl TelaDeImportacao {
             anotacoes: Vec::new(),
             arrasto: None,
             pedidos_de_rolagem: 0,
+            troca: None,
         };
         tela.refazer_previa();
         // Começa na primeira linha que é uma peça, para o detalhe não nascer vazio.

@@ -991,8 +991,8 @@ fn confirmar_importacao(app: &Janela, e: &mut Estado) {
         return;
     };
     // Com um bloco à espera ("Trocar por outro arquivo"), o arquivo troca o recurso dele em vez de
-    // entrar como bloco novo.
-    let resultado = match e.projeto.sessao.troca_pendente() {
+    // entrar como bloco novo. O alvo veio com a leitura e está na tela (não numa marca da sessão).
+    let resultado = match tela.troca() {
         Some(bloco) => tela.confirmar_troca(&mut e.projeto.sessao, bloco).map(drop),
         None => tela.confirmar(&mut e.projeto.sessao).map(drop),
     };
@@ -2231,6 +2231,9 @@ fn main() {
             // Sem diálogo, a marca de "Trocar por outro arquivo" não tem arquivo que a cumpra: sai.
             // Um arquivo que não abre, uma leitura que falha ou é cancelada e um comecar recusado
             // também a tiram (em `importacao_fundo`).
+            // O bloco à espera de troca (se há) vai com o diálogo: sai da sessão aqui, e um clique recusado
+            // em "Trazer arquivo" depois não o apaga (S4). Se este pedido for recusado, o alvo some com ele.
+            let mut alvo_do_dialogo = None;
             let liberado = match ctx.estado.try_borrow_mut() {
                 Ok(mut e) => {
                     let ocupado = e.projeto.sessao.somente_leitura()
@@ -2242,6 +2245,8 @@ fn main() {
                         || e.planta_dwg.ocupado();
                     if ocupado {
                         e.projeto.sessao.cancelar_troca();
+                    } else {
+                        alvo_do_dialogo = e.projeto.sessao.tomar_troca_pendente();
                     }
                     !ocupado
                 }
@@ -2263,12 +2268,15 @@ fn main() {
                 match (escolhido, ctx2.app.upgrade()) {
                     (Some(caminho), Some(app)) => {
                         let mut e = ctx2.estado.borrow_mut();
-                        // Só um modelo 3D pode trocar o bloco: outro arquivo cancela a troca.
+                        // Só um modelo 3D pode trocar o bloco: outro arquivo cancela a troca. Um modelo 3D
+                        // leva o bloco de volta à sessão só para a leitura tomá-lo (`comecar`).
                         if !matches!(
                             tipo_de_arquivo::tipo_do_arquivo(&caminho),
                             Some(TipoDeArquivo::Modelo3d)
                         ) {
                             e.projeto.sessao.cancelar_troca();
+                        } else if let Some(bloco) = alvo_do_dialogo {
+                            e.projeto.sessao.pedir_troca(bloco);
                         }
                         trazer_para_o_projeto(&app, &mut e, caminho);
                     }

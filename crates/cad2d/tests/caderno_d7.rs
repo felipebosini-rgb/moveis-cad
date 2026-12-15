@@ -9,9 +9,9 @@ use std::time::Instant;
 use cad2d::caderno::{
     CAMPO_ORIGEM_CADERNO, CARIMBO_PENDENCIA, ETIQUETA_EDITADO, ErroExportacaoCaderno,
     OpcoesDoCaderno, RotuloCandidato, TipoDePendencia, aplicar, caminho_padrao, carregar_opcoes,
-    cotar_planta_arquitetura, exportar_pdf_caderno, gerar, gerar_quadros_arquitetura,
-    marcar_prancha_editada, pendencias, pode_exportar_pdf_final,
-    posicionar_rotulos_sem_sobreposicao, salvar_opcoes, verificar_sobreposicao_textos,
+    exportar_pdf_caderno, gerar, gerar_quadros_arquitetura, marcar_prancha_editada, pendencias,
+    pode_exportar_pdf_final, posicionar_rotulos_sem_sobreposicao, salvar_opcoes,
+    verificar_sobreposicao_textos,
 };
 use cad2d::prancha::OpcoesDaPrancha;
 use cad2d::saida::dxf::{OpcoesDoDxf, gerar_dxf_das_pranchas};
@@ -200,9 +200,9 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
 #[test]
 fn rotulos_sem_sobreposicao_e_chamada_com_seta() {
     let casa = casa_d7::montar_casa_d7();
-    let doc_cotas = cotar_planta_arquitetura(&casa.projeto, Some(casa.nivel_terreo), 50.0);
+    let doc_cotas = etiquetas_da_planta(&casa.projeto, Some(casa.nivel_terreo));
     let colisoes = verificar_sobreposicao_textos(&doc_cotas);
-    let doc_cotas_sup = cotar_planta_arquitetura(&casa.projeto, Some(casa.nivel_superior), 50.0);
+    let doc_cotas_sup = etiquetas_da_planta(&casa.projeto, Some(casa.nivel_superior));
     assert!(
         verificar_sobreposicao_textos(&doc_cotas_sup).is_empty(),
         "sem sobreposição no pavimento superior"
@@ -276,7 +276,7 @@ fn regeneracao_preserva_prancha_editada_e_opcoes_json() {
 #[ignore = "bancada de desempenho: rodar em release com --ignored --nocapture"]
 fn desempenho_500_paredes_e_5000_moveis_abaixo_de_5s() {
     let mut projeto = Projeto::novo("Desempenho D7");
-    let (nivel, _) = projeto
+    let (_nivel, _) = projeto
         .transacao("criar 500 paredes e 5000 móveis", |tx| {
             let n = tx.inserir(Nivel {
                 nome: "Térreo".into(),
@@ -332,7 +332,6 @@ fn desempenho_500_paredes_e_5000_moveis_abaixo_de_5s() {
 
     let inicio = Instant::now();
     let plano = gerar(&projeto, &OpcoesDoCaderno::default());
-    let _cotas = cotar_planta_arquitetura(&projeto, Some(nivel), 50.0);
     let _quadros = gerar_quadros_arquitetura(&projeto, (0.0, 0.0), 1.0);
     let duracao = inicio.elapsed();
     println!(
@@ -367,4 +366,20 @@ fn regeneracao_nao_falha_com_vista_que_tem_desenho_proprio() {
         casa.projeto.obter(vista).is_some(),
         "a vista anotada fica no projeto"
     );
+}
+
+/// As etiquetas de cômodo do nível (as da planta do caderno: nome, área | N.A. nível | piso).
+fn etiquetas_da_planta(
+    projeto: &modelo::Projeto,
+    nivel: Option<modelo::Id<modelo::Nivel>>,
+) -> modelo::Documento2D {
+    cad2d::vistas::gerar_planta(
+        projeto,
+        cad2d::vistas::Escopo::Nivel(nivel),
+        &cad2d::vistas::ParametrosVista {
+            etiquetas: cad2d::vistas::EtiquetasDeComodo::Caderno,
+            ..cad2d::vistas::ParametrosVista::default()
+        },
+    )
+    .documento
 }

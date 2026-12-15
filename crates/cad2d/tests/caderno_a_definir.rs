@@ -148,7 +148,6 @@ fn sem_marca_nao_ha_a_definir_nem_pendencia_de_perfil() {
 /// "A DEFINIR" em vez de um número que não veio de dado nenhum.
 #[test]
 fn b8_cota_do_nivel_a_definir_e_pendencia_e_sai_no_simbolo() {
-    use cad2d::caderno::cotar_planta_arquitetura;
     use modelo::{Comodo, ETIQUETA_A_DEFINIR_COTA, Forma2D as F, Id, PontoPlanta as P};
     let mut p = Projeto::novo("B8 cota");
     let mut nivel_id: Option<Id<Nivel>> = None;
@@ -198,7 +197,7 @@ fn b8_cota_do_nivel_a_definir_e_pendencia_e_sai_no_simbolo() {
         "a cota marcada entra nas pendências: {pends:?}"
     );
 
-    let doc = cotar_planta_arquitetura(&p, Some(nivel), 50.0);
+    let doc = etiquetas_da_planta(&p, Some(nivel));
     let textos: Vec<String> = doc
         .modelo
         .iter()
@@ -208,7 +207,7 @@ fn b8_cota_do_nivel_a_definir_e_pendencia_e_sai_no_simbolo() {
         })
         .collect();
     assert!(
-        textos.iter().any(|t| t.ends_with("A DEFINIR)")),
+        textos.iter().any(|t| t.contains("N.A. A DEFINIR")),
         "o símbolo de nível sai com A DEFINIR: {textos:?}"
     );
     assert!(
@@ -334,4 +333,20 @@ fn n3_fachada_escreve_a_definir_no_nivel_de_cota_marcada() {
         !textos.iter().any(|t| t.contains("+2,80")),
         "o número do perfil não aparece na fachada: {textos:?}"
     );
+}
+
+/// As etiquetas de cômodo do nível (as da planta do caderno: nome, área | N.A. nível | piso).
+fn etiquetas_da_planta(
+    projeto: &modelo::Projeto,
+    nivel: Option<modelo::Id<modelo::Nivel>>,
+) -> modelo::Documento2D {
+    cad2d::vistas::gerar_planta(
+        projeto,
+        cad2d::vistas::Escopo::Nivel(nivel),
+        &cad2d::vistas::ParametrosVista {
+            etiquetas: cad2d::vistas::EtiquetasDeComodo::Caderno,
+            ..cad2d::vistas::ParametrosVista::default()
+        },
+    )
+    .documento
 }

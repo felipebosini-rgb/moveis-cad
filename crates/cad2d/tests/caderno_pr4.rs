@@ -4,9 +4,7 @@
 #[path = "comum/casa_d7.rs"]
 mod casa_d7;
 
-use cad2d::caderno::{
-    OpcoesDoCaderno, aplicar, cotar_planta_arquitetura, gerar, gerar_quadros_arquitetura,
-};
+use cad2d::caderno::{OpcoesDoCaderno, aplicar, gerar, gerar_quadros_arquitetura};
 use cad2d::prancha::gerar_documentos_da_vista;
 use cad2d::vistas::LimitesDaVista;
 use cad2d::vistas::{
@@ -1058,7 +1056,7 @@ fn b6_rotulo_do_comodo_so_troca_ponto_dos_numeros() {
         })
         .expect("renomear");
 
-    let doc = cotar_planta_arquitetura(&casa.projeto, Some(nivel), 50.0);
+    let doc = etiquetas_da_planta(&casa.projeto, Some(nivel));
     let textos: Vec<String> = doc
         .modelo
         .iter()
@@ -1068,7 +1066,7 @@ fn b6_rotulo_do_comodo_so_troca_ponto_dos_numeros() {
         })
         .collect();
     assert!(
-        textos.iter().any(|t| t.starts_with("Sr. N.A. (")),
+        textos.iter().any(|t| t == "Sr. N.A."),
         "o nome deve sair como digitado: {textos:?}"
     );
     assert!(
@@ -1078,7 +1076,7 @@ fn b6_rotulo_do_comodo_so_troca_ponto_dos_numeros() {
         "abreviação não pode virar vírgula: {textos:?}"
     );
     assert!(
-        textos.iter().any(|t| t.contains("m² | N.A. ±0,00)")),
+        textos.iter().any(|t| t.contains("m² | N.A. ±0,00 |")),
         "o número da área usa vírgula e o nível sai como antes: {textos:?}"
     );
 }
@@ -1617,4 +1615,20 @@ fn s2_material_cai_no_acabamento_e_depois_em_branco_sem_pendencia() {
         colunas_material.iter().all(|t| *t != "A DEFINIR"),
         "A DEFINIR na coluna MATERIAL: {colunas_material:?}"
     );
+}
+
+/// As etiquetas de cômodo do nível (as da planta do caderno: nome, área | N.A. nível | piso).
+fn etiquetas_da_planta(
+    projeto: &modelo::Projeto,
+    nivel: Option<modelo::Id<modelo::Nivel>>,
+) -> modelo::Documento2D {
+    cad2d::vistas::gerar_planta(
+        projeto,
+        cad2d::vistas::Escopo::Nivel(nivel),
+        &cad2d::vistas::ParametrosVista {
+            etiquetas: cad2d::vistas::EtiquetasDeComodo::Caderno,
+            ..cad2d::vistas::ParametrosVista::default()
+        },
+    )
+    .documento
 }

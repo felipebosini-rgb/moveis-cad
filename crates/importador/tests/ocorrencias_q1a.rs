@@ -107,8 +107,61 @@ fn gltf_registra_luz_emissao_transparencia_e_vertice_nan() {
         .unwrap();
     assert_eq!(luz.no, Some(1));
     let dados = luz.dados.as_ref().unwrap();
-    assert_eq!(dados["posicao_mm"], json!([1000.0, 2000.0, 3000.0]));
+    // glTF é Y para cima: (1, 2, 3) m vira (1000, -3000, 2000) mm com Z para cima.
+    assert_eq!(dados["posicao_mm"], json!([1000.0, -3000.0, 2000.0]));
     assert_eq!(dados["intensidade"], json!(50.0));
+}
+
+/// Luz de glTF sem `intensity`: o dado não traz intensidade (quem usa põe o padrão, nunca 1), e com
+/// `axiordos.eixo_para_cima = "z"` a posição sai como está.
+fn gltf_com_luz_sem_intensidade(eixo: Option<&str>) -> serde_json::Value {
+    let mut asset = json!({ "version": "2.0" });
+    if let Some(e) = eixo {
+        asset["extras"] = json!({ "axiordos": { "eixo_para_cima": e } });
+    }
+    json!({
+        "asset": asset,
+        "extensionsUsed": ["KHR_lights_punctual"],
+        "extensions": { "KHR_lights_punctual": { "lights": [{ "type": "spot", "spot": {} }] } },
+        "scene": 0,
+        "scenes": [{ "nodes": [0, 1] }],
+        "nodes": [
+            { "mesh": 0 },
+            {
+                "translation": [1.0, 2.0, 3.0],
+                "extensions": { "KHR_lights_punctual": { "light": 0 } }
+            }
+        ],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+        "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+        "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": 36 }],
+        "buffers": [{ "byteLength": 36 }]
+    })
+}
+
+#[test]
+fn gltf_luz_sem_intensidade_nao_grava_valor_e_eixo_z_nao_gira() {
+    let mut bin = Vec::new();
+    for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    let dados_de = |eixo: Option<&str>| {
+        let glb = montar_glb(&gltf_com_luz_sem_intensidade(eixo), Some(&bin));
+        let cena = ler_glb(&glb, &Opcoes::default()).unwrap();
+        cena.ocorrencias
+            .iter()
+            .find(|o| o.codigo == CodigoDeOcorrencia::LuzEmbutida)
+            .and_then(|o| o.dados.clone())
+            .expect("luz registrada")
+    };
+    // Y para cima (padrão do glTF): (1, 2, 3) m vira (1000, -3000, 2000) mm.
+    let y = dados_de(None);
+    assert_eq!(y["posicao_mm"], json!([1000.0, -3000.0, 2000.0]));
+    assert!(y.get("intensidade").is_none(), "{y}");
+    assert_eq!(y["angulo_externo_rad"], json!(std::f64::consts::FRAC_PI_4));
+    // Z para cima (exportado pelo Axiordos): a posição não gira.
+    let z = dados_de(Some("z"));
+    assert_eq!(z["posicao_mm"], json!([1000.0, 2000.0, 3000.0]));
 }
 
 #[test]

@@ -1224,6 +1224,11 @@ fn extrair_posicao_mm(dados: &serde_json::Value) -> Option<[f64; 3]> {
     p.iter().all(|v| v.is_finite()).then_some(p)
 }
 
+/// Potência da luminária em lúmens, a partir do dado B14 do arquivo. `potencia_lm` já vem em lúmens.
+/// `intensidade` é a do arquivo, em candela na luz pontual e no spot (glTF): a pontual emite I × 4π
+/// lm; o spot, I × 2π(1 − cos θ) lm, com θ o ângulo externo do cone (`angulo_externo_rad`, padrão
+/// do glTF π/4). Luz direcional (lux) e dado sem valor utilizável dão `None`: a luminária leva o
+/// padrão. Nunca se usa o número cru como lúmen.
 fn extrair_potencia_lm(dados: &serde_json::Value) -> Option<f64> {
     if let Some(lm) = dados.get("potencia_lm").and_then(serde_json::Value::as_f64)
         && lm.is_finite()
@@ -1231,11 +1236,25 @@ fn extrair_potencia_lm(dados: &serde_json::Value) -> Option<f64> {
     {
         return Some(lm);
     }
-    if let Some(i) = dados.get("intensidade").and_then(serde_json::Value::as_f64)
-        && i.is_finite()
-        && i > 0.0
-    {
-        return Some(i);
-    }
-    None
+    let i = dados
+        .get("intensidade")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|i| i.is_finite() && *i > 0.0)?;
+    let tipo = dados
+        .get("tipo")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("point");
+    let lm = match tipo {
+        "point" => 4.0 * std::f64::consts::PI * i,
+        "spot" => {
+            let theta = dados
+                .get("angulo_externo_rad")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|t| t.is_finite() && *t > 0.0 && *t <= std::f64::consts::PI)
+                .unwrap_or(std::f64::consts::FRAC_PI_4);
+            2.0 * std::f64::consts::PI * (1.0 - theta.cos()) * i
+        }
+        _ => return None,
+    };
+    (lm.is_finite() && lm > 0.0).then_some(lm)
 }

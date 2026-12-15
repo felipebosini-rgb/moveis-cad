@@ -352,6 +352,68 @@ fn painel_blocos_com_problema_acoes_transacionais_liberar_trocar_excluir_corrigi
     assert!(s_troca.projeto().obter(id_malha).is_none());
 }
 
+/// Potência (lm) da luminária criada a partir de um B14 com `dados` (o que o importador grava).
+fn fluxo_da_luminaria_b14(dados: serde_json::Value) -> Fluxo {
+    let laudo = Laudo {
+        versao_das_regras: inspecao::VERSAO_REGRAS_PADRAO,
+        mm_por_unidade: 1.0,
+        achados: vec![Achado {
+            codigo: Codigo::B14,
+            gravidade: Gravidade::Atencao,
+            parte: None,
+            quantidade: 1,
+            medida: None,
+            correcao: Correcao::Automatica,
+            dados_extras: Some(dados),
+        }],
+        resumo: ResumoDoLaudo {
+            atencao: 1,
+            ..Default::default()
+        },
+    };
+    let (mut s, id_malha, _, _) = sessao_com_bloco(
+        "Luz do arquivo",
+        Transformacao::identidade(),
+        None,
+        cena_simples(),
+        Some(laudo),
+    );
+    s.por_luminaria_do_bloco(id_malha)
+        .expect("cria luminária")
+        .luz
+        .fluxo
+}
+
+#[test]
+fn luminaria_do_arquivo_converte_candela_e_nunca_vira_1_lumen() {
+    let pi = std::f64::consts::PI;
+    // Luz pontual: 50 cd em todas as direções = 50 × 4π lm.
+    let pontual = fluxo_da_luminaria_b14(serde_json::json!({
+        "posicao_mm": [0.0, 0.0, 1000.0], "tipo": "point", "intensidade": 50.0,
+    }));
+    assert_eq!(pontual, Fluxo::Lumens(50.0 * 4.0 * pi));
+    // Spot: 50 cd dentro de um cone de 45° = 50 × 2π(1 − cos 45°) lm.
+    let spot = fluxo_da_luminaria_b14(serde_json::json!({
+        "posicao_mm": [0.0, 0.0, 1000.0], "tipo": "spot", "intensidade": 50.0,
+        "angulo_externo_rad": pi / 4.0,
+    }));
+    let esperado_spot = 50.0 * 2.0 * pi * (1.0 - (pi / 4.0).cos());
+    match spot {
+        Fluxo::Lumens(v) => assert!((v - esperado_spot).abs() < 1e-6, "{v}"),
+        outro => panic!("spot devia ser em lúmens: {outro:?}"),
+    }
+    // Sem intensidade no arquivo: o padrão de 800 lm.
+    let sem = fluxo_da_luminaria_b14(serde_json::json!({
+        "posicao_mm": [0.0, 0.0, 1000.0], "tipo": "point",
+    }));
+    assert_eq!(sem, Fluxo::Lumens(POTENCIA_LUMINARIA_PADRAO_LM));
+    // Luz direcional (lux, sem conversão): também o padrão, nunca o número cru.
+    let direcional = fluxo_da_luminaria_b14(serde_json::json!({
+        "posicao_mm": [0.0, 0.0, 1000.0], "tipo": "directional", "intensidade": 1.0,
+    }));
+    assert_eq!(direcional, Fluxo::Lumens(POTENCIA_LUMINARIA_PADRAO_LM));
+}
+
 #[test]
 fn por_luminaria_aqui_b14_cria_luz_na_posicao_em_mm_do_laudo_e_desfaz_refaz() {
     let laudo_b14 = Laudo {

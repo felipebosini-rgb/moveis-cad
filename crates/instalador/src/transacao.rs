@@ -849,7 +849,7 @@ fn kb(total: u64) -> u32 {
 /// Se a marca virar link entre o `symlink_metadata` e o `remove_dir`, não tem problema: o
 /// `remove_dir` não segue link. No máximo tira o próprio link (no Windows, a junção), nunca o alvo,
 /// e pasta com conteúdo falha.
-fn tirar_pasta_da_marca_se_vazia(pasta: &Path) {
+pub(crate) fn tirar_pasta_da_marca_se_vazia(pasta: &Path) {
     let Some(de_cima) = pasta.parent() else {
         return;
     };

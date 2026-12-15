@@ -36,6 +36,7 @@ use instalador::fluxo::Operacao;
 use instalador::local::{self, Ambiente, Escopo};
 use instalador::pacote::{COMPONENTE_ACERVO, COMPONENTE_CYCLES, NOME_INSTALACAO};
 use instalador::processo;
+use instalador::registro_de_eventos;
 use instalador::sistema;
 use instalador::transacao::{
     Andamento, Contexto, Injecao, PedidoAtualizar, PedidoDesinstalar, PedidoInstalar,
@@ -528,6 +529,48 @@ fn conferir_processo_elevado(
     )
 }
 
+/// Recupera o que uma desinstalação elevada deixou para trás (ver
+/// `processo::recuperar_desinstalador_esquecido`). Só na linha de comando, no processo elevado ou
+/// administrador, depois de conferir a pasta, e só nos comandos que mexem numa instalação que já
+/// existe: `desinstalar`, `reparar` e `atualizar`. Com a janela (`modo_janela`), quem recupera é
+/// `telas::iniciar_operacao`, então não roda duas vezes. A pasta é a que `pasta_da_janela` dá, a mesma
+/// que a conferência acabou de aprovar. Antes, `recuperar_se_preciso` desfaz o diário de uma operação
+/// que caiu; se isso falha, o desinstalador não é mexido. Os avisos vão para o registro de eventos.
+fn recuperar_desinstalador(o: &Opcoes, administrador: bool) {
+    if o.modo_janela()
+        || !(o.elevado || administrador)
+        || !matches!(
+            o.comando.as_deref(),
+            Some("desinstalar" | "reparar" | "atualizar")
+        )
+    {
+        return;
+    }
+    let Some(pasta) = pasta_da_janela(o, administrador) else {
+        return;
+    };
+    let mut avisos = Vec::new();
+    match instalador::transacao::recuperar_se_preciso(&pasta) {
+        Ok(recuperado) => {
+            if recuperado {
+                avisos.push(format!(
+                    "Diário de uma operação anterior recuperado em {}.",
+                    pasta.display()
+                ));
+            }
+            avisos.extend(processo::recuperar_desinstalador_esquecido(
+                &pasta,
+                processo::pasta_privada_atual().as_deref(),
+            ));
+        }
+        Err(erro) => avisos.push(format!(
+            "Não recuperei a operação anterior em {}: {erro}. O desinstalador esquecido ficou para depois.",
+            pasta.display()
+        )),
+    }
+    registro_de_eventos::gravar_avisos("recuperacao", &avisos);
+}
+
 fn main() -> ExitCode {
     // Antes de qualquer DLL: só System32 para as cargas dinâmicas (B2).
     processo::endurecer_busca_de_dlls();
@@ -546,6 +589,7 @@ fn main() -> ExitCode {
         processo::mostrar_erro(&erro.detalhes());
         return ExitCode::FAILURE;
     }
+    recuperar_desinstalador(&opcoes, administrador);
     if opcoes.modo_janela() {
         return match inicio_da_janela(&opcoes, administrador) {
             Ok(inicio) => {

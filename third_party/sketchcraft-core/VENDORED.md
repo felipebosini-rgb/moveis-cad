@@ -58,6 +58,7 @@ Qualquer mudança além da poda está listada aqui:
 7. **`vet_face_data`:** continua apagando dados de face ruins, mas sem o aviso (`safety::note_skipped` foi retirado).
 8. **Retirada de campos e funções de papel/foto/nuvem/HDRI** em `model.rs` (ver a poda).
 9. **`src/lib.rs`, atributo `#![allow(...)]`:** o código podado deixa itens sem uso, importações e variáveis sobrando. O atributo silencia só esses avisos e o clippy, para o CI (`clippy -D warnings`) não barrar a cópia. Nenhum arquivo de `src/` foi reescrito por isso. Quem mudar a cópia deve tirar o atributo e limpar os avisos.
+   Junto, `rustfmt.toml` com `disable_all_formatting` (como o openskp) deixa `cargo fmt --check` de fora desta pasta, e o `.github/workflows/ci.yml` exclui `sketchcraft-core` do clippy. Se a cópia for limpa e formatada um dia, tirar as três coisas juntas.
 
 ## Dependências
 

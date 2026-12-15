@@ -910,8 +910,12 @@ impl Contexto<'_> {
     /// O tipo de operação da porta: o do próprio elemento e, se ele não traz (`$`), o do tipo dele.
     fn operacao_da_porta(&self, preenchedor: u32) -> Option<String> {
         let e = self.decodificar(preenchedor)?;
+        // `NOTDEFINED` e `USERDEFINED` no elemento não dizem a operação: vale a do tipo, como sem valor.
         if let Some(valor) = e.get(11).and_then(|v| v.as_enum()) {
-            return Some(valor.to_ascii_uppercase());
+            let valor = valor.to_ascii_uppercase();
+            if valor != "NOTDEFINED" && valor != "USERDEFINED" {
+                return Some(valor);
+            }
         }
         let tipo_id = *self.relacoes.tipo_do_elemento.get(&preenchedor)?;
         let et = self.decodificar(tipo_id)?;
@@ -922,13 +926,13 @@ impl Contexto<'_> {
             .map(str::to_ascii_uppercase)
     }
 
-    /// O detalhe da esquadria que a operação diz: a porta de correr (`SLIDING_*`) tem uma folha de
-    /// correr; a dupla (`DOUBLE_*`) tem duas folhas. A porta de giro simples não tem detalhe (segue só
-    /// com o sentido).
+    /// O detalhe da esquadria que a operação diz: a porta de correr (`SLIDING_*`, `DOUBLE_DOOR_SLIDING`)
+    /// tem uma folha de correr; a dupla (`DOUBLE_DOOR_*`) tem duas folhas. `DOUBLE_SWING_*` é o
+    /// vai-e-vem de uma folha, não dupla. A porta de giro simples não tem detalhe (segue só com o sentido).
     fn ler_detalhe_esquadria(&self, preenchedor: u32) -> Option<DetalheDaEsquadria> {
         let operacao = self.operacao_da_porta(preenchedor)?;
         let correr = operacao.starts_with("SLIDING_") || operacao == "DOUBLE_DOOR_SLIDING";
-        let duas_folhas = operacao.starts_with("DOUBLE_");
+        let duas_folhas = operacao.starts_with("DOUBLE_DOOR_");
         if !correr && !duas_folhas {
             return None;
         }

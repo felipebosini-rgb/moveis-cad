@@ -769,3 +769,58 @@ fn ida_e_volta_com_escada_e_rampa_nao_duplica_nativo() {
         "objetos nativos que voltaram também como malha: {duplicadas:?}"
     );
 }
+
+/// A mesma porta de `ifc_parede_com_porta`, com um `IfcDoorType` (`#60`) de `OperationType` dado,
+/// ligado ao elemento por um `IfcRelDefinesByType`.
+fn ifc_porta_com_tipo(operacao_do_elemento: &str, operacao_do_tipo: &str) -> String {
+    ifc_parede_com_porta(operacao_do_elemento).replace(
+        "ENDSEC;\nEND-ISO-10303-21;",
+        &format!(
+            "#60=IFCDOORTYPE('0000000000000000000060',$,'Tipo',$,$,$,$,$,$,.DOOR.,.{operacao_do_tipo}.,$);\n\
+#61=IFCRELDEFINESBYTYPE('0000000000000000000061',$,$,$,(#50),#60);\nENDSEC;\nEND-ISO-10303-21;"
+        ),
+    )
+}
+
+/// S6 (revisão 2 do PR 135): `DOUBLE_SWING_LEFT` e `DOUBLE_SWING_RIGHT` são porta de vai-e-vem de UMA
+/// folha. Não podem virar porta de duas folhas (o leitor usava `starts_with("DOUBLE_")`).
+#[test]
+fn porta_vai_e_vem_do_ifc_nao_e_porta_de_duas_folhas() {
+    for operacao in ["DOUBLE_SWING_LEFT", "DOUBLE_SWING_RIGHT"] {
+        let c = converter(ifc_parede_com_porta(operacao), true);
+        assert_eq!(c.aberturas.len(), 1, "{operacao}: a porta é nativa");
+        let a: &Abertura = &c.aberturas[0].1;
+        assert!(
+            a.detalhe.as_ref().is_none_or(|d| d.folhas == 1),
+            "{operacao} virou porta de {} folhas",
+            a.detalhe.as_ref().map_or(0, |d| d.folhas)
+        );
+    }
+}
+
+/// S6 (revisão 2 do PR 135): com `OperationType` `NOTDEFINED` (ou `USERDEFINED`) no elemento, a
+/// operação vem do tipo (`IfcDoorType`), como para o elemento sem valor. Antes o valor do elemento
+/// ganhava, e a porta de correr do tipo saía sem detalhe, com arco de giro.
+#[test]
+fn porta_com_operacao_nao_definida_consulta_o_tipo() {
+    for valor_do_elemento in ["NOTDEFINED", "USERDEFINED"] {
+        let c = converter(
+            ifc_porta_com_tipo(valor_do_elemento, "SLIDING_TO_LEFT"),
+            true,
+        );
+        assert_eq!(
+            c.aberturas.len(),
+            1,
+            "{valor_do_elemento}: a porta é nativa"
+        );
+        let a: &Abertura = &c.aberturas[0].1;
+        let d = a.detalhe.as_ref().unwrap_or_else(|| {
+            panic!("{valor_do_elemento}: a porta do tipo de correr saiu sem detalhe")
+        });
+        assert_eq!(
+            (d.folha, d.folhas),
+            (TipoDeFolha::Correr, 1),
+            "{valor_do_elemento}: o tipo diz correr"
+        );
+    }
+}

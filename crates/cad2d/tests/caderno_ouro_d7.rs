@@ -60,6 +60,11 @@ fn casa_teste_tem_o_que_o_briefing_pede() {
 /// linhas de cota são fixas em mm de papel). Pendências: 1 caimento + 3 alturas de ponto + piso e forro
 /// do Banheiro Superior (sem módulo de piso, R1). Antes desta regra: A3, 1:50 e situação 1:75 (a regra
 /// antiga continua em `RegraDeEscala::MenorFolhaPrimeiro`).
+///
+/// T1 da 3ª revisão do PR 142: o BB de cada nível passa a ser horizontal, pelo meio do lance da escada
+/// (a casa não tem janela numa parede paralela à escada). Corta as três paredes de divisa do nível
+/// (espessura de cada uma), o comprimento total e a altura: 5 cotas (antes, 2, pelo corte vertical que
+/// passava pela janela sul).
 #[test]
 fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
     let mut casa = casa_d7::montar_casa_d7();
@@ -115,9 +120,9 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         ("Planta - Superior", 50, 30),
         ("Planta de Cobertura", 50, 2),
         ("Corte AA - Térreo", 50, 4),
-        ("Corte BB - Térreo", 50, 2),
+        ("Corte BB - Térreo", 50, 5),
         ("Corte AA - Superior", 50, 4),
-        ("Corte BB - Superior", 50, 2),
+        ("Corte BB - Superior", 50, 5),
         ("Fachada Norte", 50, 2),
         ("Fachada Sul", 50, 2),
         ("Fachada Leste", 50, 2),

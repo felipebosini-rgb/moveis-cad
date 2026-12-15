@@ -1545,13 +1545,14 @@ impl Contexto<'_> {
     }
 }
 
-/// A maior janela (tipo `Janela`) das paredes do nível: o centro do vão em planta e se a parede é
-/// no sentido do X. Empate de largura: a de menor `Id`. `None` se o nível não tem janela.
-fn maior_janela_do_nivel(
+/// A maior janela (tipo `Janela`) do nível numa parede cuja direção unitária `(ux, uy)` passa em
+/// `aceita`: o centro do vão em planta e a direção da parede. Empate de largura: a de menor `Id`.
+/// `None` se nenhuma janela serve.
+fn maior_janela_onde(
     projeto: &Projeto,
     nivel: Option<Id<Nivel>>,
-    sentido_x: Option<bool>,
-) -> Option<(PontoPlanta, bool)> {
+    aceita: impl Fn(f64, f64) -> bool,
+) -> Option<(PontoPlanta, (f64, f64))> {
     let mut janelas: Vec<_> = projeto
         .aberturas()
         .iter()
@@ -1574,15 +1575,27 @@ fn maior_janela_do_nivel(
             continue;
         }
         let (ux, uy) = (dx / comprimento, dy / comprimento);
-        let no_x = ux.abs() >= uy.abs();
-        if sentido_x.is_some_and(|s| s != no_x) {
+        if !aceita(ux, uy) {
             continue;
         }
         let t = ab.posicao + ab.largura * 0.5;
         let centro = PontoPlanta::novo(parede.inicio.x + ux * t, parede.inicio.y + uy * t);
-        return Some((centro, no_x));
+        return Some((centro, (ux, uy)));
     }
     None
+}
+
+/// A maior janela do nível numa parede no sentido do X (`true`) ou do Y (`false`); `None` aceita
+/// qualquer sentido. Devolve o centro do vão e se a parede é no sentido do X.
+fn maior_janela_do_nivel(
+    projeto: &Projeto,
+    nivel: Option<Id<Nivel>>,
+    sentido_x: Option<bool>,
+) -> Option<(PontoPlanta, bool)> {
+    maior_janela_onde(projeto, nivel, |ux, uy| {
+        sentido_x.is_none_or(|s| s == (ux.abs() >= uy.abs()))
+    })
+    .map(|(centro, (ux, uy))| (centro, ux.abs() >= uy.abs()))
 }
 
 /// O eixo do lance mais longo da escada que liga o nível (de saída ou de chegada): um ponto dele e a
@@ -1641,12 +1654,17 @@ fn linha_pelo_ponto(p: (f64, f64), u: (f64, f64), caixa: (f64, f64, f64, f64)) -
     )
 }
 
-/// Os dois cortes de um nível, `(AA, BB)`. Cada um passa pela maior janela do nível (perpendicular à
-/// parede dela) ou pela escada: o corte da escada corre ao longo do lance mais longo, pelo meio da
-/// largura (R13), para mostrar os degraus. Se há escada, ela manda no corte que falta. Sem escada, o
-/// outro corte vem da janela da parede do outro sentido, e, se não há, do meio da caixa do modelo.
-/// Nenhum corte corre ao longo da parede da janela (R2). Sem janela, a escada dá os dois: o primeiro
-/// segue o lance, e o segundo o cruza no meio dele.
+/// Os dois cortes de um nível, `(AA, BB)`, um em cada direção (T1 da 3ª revisão do PR 142).
+///
+/// Com escada, o AA segue o lance mais longo dela, pelo meio da largura (R13 da 2ª revisão). O BB é
+/// perpendicular ao lance, e passa pela maior janela do nível numa parede paralela ao lance (o vão
+/// é o que a casa mostra por dentro). Sem essa janela, o BB cruza o meio do lance. Janela
+/// perpendicular à escada não manda no BB.
+///
+/// Sem escada, a janela decide: o corte que atravessa a maior janela é perpendicular à parede dela
+/// (R2: nenhum corte corre ao longo da parede da janela). O outro vem da janela da parede do outro
+/// sentido, e, se não há, do meio da caixa do modelo. Sem janela nem escada, horizontal e vertical
+/// pelo meio da caixa.
 fn planos_dos_cortes(
     projeto: &Projeto,
     nivel: Option<Id<Nivel>>,
@@ -1665,41 +1683,37 @@ fn planos_dos_cortes(
             PontoPlanta::novo(x, ymax + 500.0),
         )
     };
-    let escada = eixo_do_lance_da_escada(projeto, nivel);
     let meio_y = || (ymin + ymax) * 0.5;
     let meio_x = || (xmin + xmax) * 0.5;
+    if let Some((p, u)) = eixo_do_lance_da_escada(projeto, nivel) {
+        // BB: perpendicular ao lance, pelo centro da maior janela paralela a ele (|cruz| ~ 0).
+        let paralela = |ux: f64, uy: f64| (ux * u.1 - uy * u.0).abs() <= 1e-9;
+        let por_onde_passa_bb =
+            maior_janela_onde(projeto, nivel, paralela).map_or(p, |(c, _)| (c.x, c.y));
+        return (
+            linha_pelo_ponto(p, u, caixa),
+            linha_pelo_ponto(por_onde_passa_bb, (-u.1, u.0), caixa),
+        );
+    }
     match maior_janela_do_nivel(projeto, nivel, None) {
-        // Janela na parede no sentido do X: o BB corta o vão, perpendicular a ela. O AA vem da escada,
-        // ou da janela da parede no sentido do Y (perpendicular a ela também), ou do meio da caixa.
+        // Janela na parede no sentido do X: o BB corta o vão, perpendicular a ela. O AA vem da janela
+        // da parede no sentido do Y (perpendicular a ela também), ou do meio da caixa.
         Some((vao, true)) => {
-            let aa = match escada {
-                Some((p, u)) => linha_pelo_ponto(p, u, caixa),
-                None => horizontal(
-                    maior_janela_do_nivel(projeto, nivel, Some(false))
-                        .map_or_else(meio_y, |(v, _)| v.y),
-                ),
-            };
+            let aa = horizontal(
+                maior_janela_do_nivel(projeto, nivel, Some(false))
+                    .map_or_else(meio_y, |(v, _)| v.y),
+            );
             (aa, vertical(vao.x))
         }
-        // Janela na parede no sentido do Y: o AA corta o vão. O BB vem da escada, ou da janela da
-        // parede no sentido do X, ou do meio da caixa.
+        // Janela na parede no sentido do Y: o AA corta o vão. O BB vem da janela da parede no sentido
+        // do X, ou do meio da caixa.
         Some((vao, false)) => {
-            let bb = match escada {
-                Some((p, u)) => linha_pelo_ponto(p, u, caixa),
-                None => vertical(
-                    maior_janela_do_nivel(projeto, nivel, Some(true))
-                        .map_or_else(meio_x, |(v, _)| v.x),
-                ),
-            };
+            let bb = vertical(
+                maior_janela_do_nivel(projeto, nivel, Some(true)).map_or_else(meio_x, |(v, _)| v.x),
+            );
             (horizontal(vao.y), bb)
         }
-        None => match escada {
-            Some((p, u)) => (
-                linha_pelo_ponto(p, u, caixa),
-                linha_pelo_ponto(p, (-u.1, u.0), caixa),
-            ),
-            None => (horizontal(meio_y()), vertical(meio_x())),
-        },
+        None => (horizontal(meio_y()), vertical(meio_x())),
     }
 }
 
@@ -1769,11 +1783,11 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             },
         });
     }
-    // 2. Cortes AA e BB de cada nível que tem paredes (R5). Cada par passa pela maior janela do nível
-    // e pela escada dele, se houver (D7), e não pelo meio da caixa. O corte da escada segue o lance
-    // mais longo dela (R13 da 2ª revisão): pode ser horizontal ou vertical, conforme a escada. Enquanto o corte do prédio inteiro não existe (depende
-    // de variante nova do formato), cada nível tem o seu par. Sem paredes em nenhum nível, fica o
-    // corte do mais baixo.
+    // 2. Cortes AA e BB de cada nível que tem paredes (R5). Cada par passa pela escada e pela janela
+    // do nível, se houver (D7), e não pelo meio da caixa; um corte segue o lance da escada e o outro
+    // é perpendicular a ele (T1 da 3ª revisão, ver `planos_dos_cortes`). Enquanto o corte do prédio
+    // inteiro não existe (depende de variante nova do formato), cada nível tem o seu par. Sem paredes
+    // em nenhum nível, fica o corte do mais baixo.
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
     let com_paredes: Vec<Option<Id<Nivel>>> = niveis
         .iter()

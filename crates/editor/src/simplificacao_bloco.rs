@@ -831,7 +831,7 @@ impl Sessao {
             .obter(objeto)
             .ok_or(ErroQuarentena::Inexistente)?
             .recurso;
-        self.pedido_de_simplificacao(recurso, &[objeto], previa)
+        self.pedido_de_simplificacao(recurso, &[objeto], previa, false)
     }
 
     /// O pedido de aplicar a prévia em todas as cópias de `recurso` (ver
@@ -848,7 +848,7 @@ impl Sessao {
             .filter(|(_, m)| m.recurso == recurso)
             .map(|(id, _)| id)
             .collect();
-        self.pedido_de_simplificacao(recurso, &objetos, previa)
+        self.pedido_de_simplificacao(recurso, &objetos, previa, true)
     }
 
     fn pedido_de_simplificacao(
@@ -856,6 +856,7 @@ impl Sessao {
         recurso_antigo: Id<Recurso>,
         objetos: &[Id<ObjetoMalha>],
         previa: PreviaDeSimplificacao,
+        todas_as_copias: bool,
     ) -> Result<PedidoDeSimplificacao, ErroQuarentena> {
         if self.somente_leitura() {
             return Err(ErroQuarentena::SomenteLeitura);
@@ -900,6 +901,7 @@ impl Sessao {
             recurso_antigo,
             blocos,
             previa,
+            todas_as_copias,
         })
     }
 
@@ -923,10 +925,21 @@ impl Sessao {
                 "um dos blocos mudou enquanto a simplificação era calculada; nada foi alterado. Tente de novo.".to_owned(),
             ));
         }
+        // No pedido de todas as cópias, uma cópia criada (ou apagada) durante o cálculo não recebe o
+        // resultado: recusa, como para um bloco que mudou.
+        if pedido.todas_as_copias
+            && crate::peso::copias_do_recurso(self.projeto(), pedido.recurso_antigo)
+                != pedido.blocos.iter().map(|(id, _)| *id).collect()
+        {
+            return Err(ErroQuarentena::Invalido(
+                "as cópias do bloco mudaram enquanto a simplificação era calculada; nada foi alterado. Tente de novo.".to_owned(),
+            ));
+        }
         let PedidoDeSimplificacao {
             recurso_antigo,
             blocos,
             previa,
+            ..
         } = pedido;
         let VersaoSimplificada {
             glb_bytes,
@@ -1063,6 +1076,8 @@ pub struct PedidoDeSimplificacao {
     recurso_antigo: Id<Recurso>,
     blocos: Vec<(Id<ObjetoMalha>, ObjetoMalha)>,
     previa: PreviaDeSimplificacao,
+    /// Pedido de todas as cópias do recurso (e não de um bloco): a aplicação confere as cópias.
+    todas_as_copias: bool,
 }
 
 /// A versão limpa de uma simplificação já calculada: o GLB, a cena relida, o hash e o laudo.

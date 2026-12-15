@@ -15,7 +15,7 @@ use importador::cena::Cena as CenaImportada;
 use importador::recursos::SemRecursos;
 use importador::{Formato, Opcoes};
 use inspecao::{Achado, Codigo, Correcao, Gravidade, Laudo, RegrasDeInspecao, ResumoDoLaudo};
-use modelo::{ChaveDoLaudo, Id, ObjetoMalha, Recurso};
+use modelo::{ChaveDoLaudo, Id, ObjetoMalha, Projeto, Recurso};
 use vista3d::{
     CenaVista, ChaveCena, ReferenciaObjeto, partes_em_quarentena_validas, partes_ocultas_validas,
 };
@@ -842,7 +842,7 @@ impl Sessao {
             .obter(objeto)
             .ok_or(ErroQuarentena::Inexistente)?
             .recurso;
-        self.pedido_de_reducao_de_texturas(recurso, &[objeto])
+        self.pedido_de_reducao_de_texturas(recurso, &[objeto], false)
     }
 
     /// O pedido de reduzir as texturas de todas as cópias de `recurso`.
@@ -857,13 +857,14 @@ impl Sessao {
             .filter(|(_, m)| m.recurso == recurso)
             .map(|(id, _)| id)
             .collect();
-        self.pedido_de_reducao_de_texturas(recurso, &objetos)
+        self.pedido_de_reducao_de_texturas(recurso, &objetos, true)
     }
 
     fn pedido_de_reducao_de_texturas(
         &self,
         recurso_antigo: Id<Recurso>,
         objetos: &[Id<ObjetoMalha>],
+        todas_as_copias: bool,
     ) -> Result<PedidoDeReducaoTexturas, ErroQuarentena> {
         if self.somente_leitura() {
             return Err(ErroQuarentena::SomenteLeitura);
@@ -898,6 +899,7 @@ impl Sessao {
             recurso_antigo,
             blocos,
             cena_original,
+            todas_as_copias,
         })
     }
 
@@ -919,6 +921,16 @@ impl Sessao {
         {
             return Err(ErroQuarentena::Invalido(
                 "um dos blocos mudou enquanto as texturas eram reduzidas; nada foi alterado. Tente de novo.".to_owned(),
+            ));
+        }
+        // No pedido de todas as cópias, uma cópia criada (ou apagada) durante o cálculo não recebe o
+        // resultado: recusa, como para um bloco que mudou.
+        if pedido.todas_as_copias
+            && copias_do_recurso(self.projeto(), pedido.recurso_antigo)
+                != pedido.blocos.iter().map(|(id, _)| *id).collect()
+        {
+            return Err(ErroQuarentena::Invalido(
+                "as cópias do bloco mudaram enquanto as texturas eram reduzidas; nada foi alterado. Tente de novo.".to_owned(),
             ));
         }
         let PedidoDeReducaoTexturas {
@@ -1046,6 +1058,21 @@ pub struct PedidoDeReducaoTexturas {
     recurso_antigo: Id<Recurso>,
     blocos: Vec<(Id<ObjetoMalha>, ObjetoMalha)>,
     cena_original: CenaImportada,
+    /// Pedido de todas as cópias do recurso (e não de um bloco): a aplicação confere as cópias.
+    todas_as_copias: bool,
+}
+
+/// Os objetos do projeto que usam `recurso`.
+pub(crate) fn copias_do_recurso(
+    projeto: &Projeto,
+    recurso: Id<Recurso>,
+) -> BTreeSet<Id<ObjetoMalha>> {
+    projeto
+        .malhas()
+        .iter()
+        .filter(|(_, m)| m.recurso == recurso)
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// As texturas já reduzidas: a versão limpa em GLB, a cena relida, o hash, o laudo e os números.

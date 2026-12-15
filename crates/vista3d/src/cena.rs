@@ -27,7 +27,7 @@ use std::sync::Arc;
 use importador::Cena as CenaImportada;
 use modelo::{
     Abertura, Chapa, FerragemAplicada, Id, ImpressaoDaParte, LadoReferencia, Laje, Material,
-    Medida, Movel, ObjetoMalha, PadraoMaterial, Parede, ParteDaMalha, PerfilPilar, Pilar,
+    Medida, Movel, ObjetoMalha, PadraoMaterial, Papel, Parede, ParteDaMalha, PerfilPilar, Pilar,
     PontoPlanta, Projeto, Recurso, TipoMaterial, Transformacao, Usinagem, Veio, Viga,
 };
 
@@ -1002,6 +1002,70 @@ impl MalhaMundo {
     }
 }
 
+/// Para que lado do trecho fica a frente (a bancada avança por ali). Sem frente, é `MenosY`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LadoDaFrente {
+    MenosX,
+    MaisX,
+    MenosY,
+    MaisY,
+}
+
+/// O lado da frente de um trecho: a frente (a caixa das frentes) é a parte mais fina do trecho no
+/// plano; o lado é o do centro dela em relação ao centro do trecho (com as frentes).
+fn lado_da_frente(caixa: &Caixa3, frentes: Option<&Caixa3>) -> LadoDaFrente {
+    let Some(f) = frentes.filter(|f| !f.e_vazia()) else {
+        return LadoDaFrente::MenosY;
+    };
+    let eixo = if f.max[0] - f.min[0] <= f.max[1] - f.min[1] {
+        0
+    } else {
+        1
+    };
+    let deslocamento = (f.min[eixo] + f.max[eixo]) - (caixa.min[eixo] + caixa.max[eixo]);
+    match (eixo, deslocamento >= 0.0) {
+        (0, false) => LadoDaFrente::MenosX,
+        (0, true) => LadoDaFrente::MaisX,
+        (_, false) => LadoDaFrente::MenosY,
+        (_, true) => LadoDaFrente::MaisY,
+    }
+}
+
+/// O retângulo `r` (`[x0, x1, y0, y1]`) menos as placas `postas`, em retângulos sem sobreposição.
+fn subtrair_de_placas(r: [f64; 4], postas: &[[f64; 4]]) -> Vec<[f64; 4]> {
+    let mut restos = vec![r];
+    for p in postas {
+        restos = restos
+            .iter()
+            .flat_map(|q| subtrair_retangulo(*q, *p))
+            .collect();
+    }
+    restos
+}
+
+/// `r` menos `p` (retângulos alinhados aos eixos), em até quatro retângulos disjuntos.
+fn subtrair_retangulo(r: [f64; 4], p: [f64; 4]) -> Vec<[f64; 4]> {
+    let (ix0, ix1) = (r[0].max(p[0]), r[1].min(p[1]));
+    let (iy0, iy1) = (r[2].max(p[2]), r[3].min(p[3]));
+    if ix0 >= ix1 || iy0 >= iy1 {
+        return vec![r];
+    }
+    let mut sobra = Vec::new();
+    if r[0] < ix0 {
+        sobra.push([r[0], ix0, r[2], r[3]]);
+    }
+    if ix1 < r[1] {
+        sobra.push([ix1, r[1], r[2], r[3]]);
+    }
+    if r[2] < iy0 {
+        sobra.push([ix0, ix1, r[2], iy0]);
+    }
+    if iy1 < r[3] {
+        sobra.push([ix0, ix1, iy1, r[3]]);
+    }
+    sobra
+}
+
 /// O índice do vértice de posição local `local` (no sistema da chapa) em `posicoes`, criando-o
 /// com `t` se ainda não existe. Vértices de mesma posição local são o mesmo vértice.
 fn vertice(
@@ -1833,6 +1897,8 @@ impl CenaVista {
         let mut caixas_dos_moveis: HashMap<Id<Movel>, Caixa3> = HashMap::new();
         // Caixa de cada trecho do móvel (pela chave da chapa), para a bancada de móvel em L/U.
         let mut caixas_dos_trechos: HashMap<(Id<Movel>, u8), Caixa3> = HashMap::new();
+        // Caixa das frentes de cada trecho: diz de que lado do trecho fica a frente (a bancada avança por ali).
+        let mut frentes_dos_trechos: HashMap<(Id<Movel>, u8), Caixa3> = HashMap::new();
         let mut moveis_com_chapa_sem_trecho: HashSet<Id<Movel>> = HashSet::new();
         for (id_chapa, chapa) in projeto.chapas().iter() {
             let Some(movel) = projeto.obter(chapa.movel) else {
@@ -1996,6 +2062,17 @@ impl CenaVista {
                     for canto in &cantos {
                         caixa_trecho.incluir(chapa.posicao.aplicar(*canto));
                     }
+                    if matches!(
+                        chapa.papel,
+                        Papel::Porta | Papel::FrenteGaveta | Papel::FrenteFixa
+                    ) {
+                        let caixa_frentes = frentes_dos_trechos
+                            .entry((chapa.movel, chave.trecho))
+                            .or_insert(Caixa3::VAZIA);
+                        for canto in &cantos {
+                            caixa_frentes.incluir(chapa.posicao.aplicar(*canto));
+                        }
+                    }
                 }
                 None => {
                     moveis_com_chapa_sem_trecho.insert(chapa.movel);
@@ -2026,64 +2103,85 @@ impl CenaVista {
             };
             // Móvel em L ou U (mais de um trecho, todos com chave): uma placa por trecho, para
             // não cobrir o vazio interno. Os demais continuam com a caixa envolvente.
-            let mut trechos_do_movel: Vec<(u8, Caixa3)> = caixas_dos_trechos
+            let mut trechos_do_movel: Vec<(u8, Caixa3, Option<Caixa3>)> = caixas_dos_trechos
                 .iter()
                 .filter(|((m, _), _)| *m == id_movel)
-                .map(|((_, trecho), caixa)| (*trecho, *caixa))
+                .map(|((_, trecho), caixa)| {
+                    (
+                        *trecho,
+                        *caixa,
+                        frentes_dos_trechos.get(&(id_movel, *trecho)).copied(),
+                    )
+                })
                 .collect();
-            trechos_do_movel.sort_by_key(|(trecho, _)| *trecho);
-            let caixas_locais: Vec<Caixa3> =
+            trechos_do_movel.sort_by_key(|(trecho, _, _)| *trecho);
+            let caixas_locais: Vec<(Caixa3, Option<Caixa3>)> =
                 if trechos_do_movel.len() > 1 && !moveis_com_chapa_sem_trecho.contains(&id_movel) {
                     trechos_do_movel
                         .into_iter()
-                        .map(|(_, caixa)| caixa)
+                        .map(|(_, caixa, frentes)| (caixa, frentes))
                         .collect()
                 } else {
-                    vec![*caixa_geral]
+                    vec![(*caixa_geral, None)]
                 };
-            for caixa_local in &caixas_locais {
+            // Placas já postas neste móvel, em [x0, x1, y0, y1] no sistema do móvel: cada placa nova
+            // é cortada onde encontra uma delas (uma termina na face da outra, sem sobrepor no canto).
+            let mut postas: Vec<[f64; 4]> = Vec::new();
+            for (caixa_local, frentes) in &caixas_locais {
                 if caixa_local.e_vazia() {
                     continue;
                 }
-                let dx = caixa_local.max[0] - caixa_local.min[0];
-                let dy = (caixa_local.max[1] - caixa_local.min[1]) + bancada.avanco_frontal_mm;
-                let dz = bancada.espessura_mm;
-                if !(dx > 1e-6 && dy > 1e-6 && dz > 1e-6) {
-                    continue;
-                }
-                let origem_local = Transformacao::translacao(
+                let av = bancada.avanco_frontal_mm;
+                let [x0, x1, y0, y1] = [
                     caixa_local.min[0],
-                    caixa_local.min[1] - bancada.avanco_frontal_mm,
-                    caixa_local.max[2],
-                );
-                let t = movel.posicao.compor(&origem_local);
-                let mat = projeto.obter(bancada.material);
-                let cor = cor_do_material(mat);
-                let aparencia = *por_material
-                    .entry(mat.map(|_| bancada.material))
-                    .or_insert_with(|| {
-                        let a = aparencia_do_material(&mut cena, mat, imagens, chaves);
-                        cena.adicionar_aparencia(a)
-                    });
-                let malha = MalhaMundo::caixa_orientada_veio(&t, dx, dy, dz, cor, EixoLocal::X)
-                    .com_aparencia(aparencia);
-                let id_objeto = cena.adicionar(
-                    ReferenciaObjeto::Bancada { movel: id_movel },
-                    format!("Bancada — {}", movel.nome),
-                    malha,
-                );
-                let rotulo = rotulos_dos_moveis
-                    .get(&id_movel)
-                    .cloned()
-                    .unwrap_or_else(|| rotulo_unico(&movel.nome, "Móvel", &mut rotulos_usados));
-                cena.definir_papel(
-                    id_objeto,
-                    PapelIa {
-                        grupo: rotulo,
-                        tipo: TipoIa::Chapa,
-                    },
-                );
-                cena.definir_dimensoes(id_objeto, [dx, dy, dz]);
+                    caixa_local.max[0],
+                    caixa_local.min[1],
+                    caixa_local.max[1],
+                ];
+                // A placa avança pelo lado da frente do trecho (o avanço não vai para a ponta).
+                let inteira = match lado_da_frente(caixa_local, frentes.as_ref()) {
+                    LadoDaFrente::MenosY => [x0, x1, y0 - av, y1],
+                    LadoDaFrente::MaisY => [x0, x1, y0, y1 + av],
+                    LadoDaFrente::MenosX => [x0 - av, x1, y0, y1],
+                    LadoDaFrente::MaisX => [x0, x1 + av, y0, y1],
+                };
+                let dz = bancada.espessura_mm;
+                for [px0, px1, py0, py1] in subtrair_de_placas(inteira, &postas) {
+                    let (dx, dy) = (px1 - px0, py1 - py0);
+                    if !(dx > 1e-6 && dy > 1e-6 && dz > 1e-6) {
+                        continue;
+                    }
+                    postas.push([px0, px1, py0, py1]);
+                    let origem_local = Transformacao::translacao(px0, py0, caixa_local.max[2]);
+                    let t = movel.posicao.compor(&origem_local);
+                    let mat = projeto.obter(bancada.material);
+                    let cor = cor_do_material(mat);
+                    let aparencia = *por_material
+                        .entry(mat.map(|_| bancada.material))
+                        .or_insert_with(|| {
+                            let a = aparencia_do_material(&mut cena, mat, imagens, chaves);
+                            cena.adicionar_aparencia(a)
+                        });
+                    let malha = MalhaMundo::caixa_orientada_veio(&t, dx, dy, dz, cor, EixoLocal::X)
+                        .com_aparencia(aparencia);
+                    let id_objeto = cena.adicionar(
+                        ReferenciaObjeto::Bancada { movel: id_movel },
+                        format!("Bancada — {}", movel.nome),
+                        malha,
+                    );
+                    let rotulo = rotulos_dos_moveis
+                        .get(&id_movel)
+                        .cloned()
+                        .unwrap_or_else(|| rotulo_unico(&movel.nome, "Móvel", &mut rotulos_usados));
+                    cena.definir_papel(
+                        id_objeto,
+                        PapelIa {
+                            grupo: rotulo,
+                            tipo: TipoIa::Chapa,
+                        },
+                    );
+                    cena.definir_dimensoes(id_objeto, [dx, dy, dz]);
+                }
             }
         }
         // Paredes do projeto (sempre presentes para seleção 3D; faces sem material usam aparência padrão).

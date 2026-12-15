@@ -223,6 +223,10 @@ impl Model {
     }
 
     fn duplicate_with(&mut self, ids: &[Id], by: DVec3, look: &mut crate::model::Lookup, index: &mut crate::model::CopyIndex) -> Result<Vec<Id>> {
+        // PATCH Axiordos (ver VENDORED.md): um deslocamento NaN ou infinito entrava nos vértices e nas matrizes das cópias
+        if !crate::model::sane3(by) {
+            bail!("the copy's offset has a number that isn't finite");
+        }
         self.check_room(self.copy_cost(ids))?;
         let mut out = Vec::new();
         let mut loose = Vec::new();

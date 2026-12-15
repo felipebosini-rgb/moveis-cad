@@ -50,10 +50,10 @@ Conforme a decisão aprovada, e o que mais ficou de fora porque o núcleo não p
 Qualquer mudança além da poda está listada aqui:
 
 1. **`model.rs`, `pushpull`:** guarda `if !sane(d) { bail!(...) }` no início. Antes, uma distância NaN, infinita ou enorme era aceita e deixava o modelo com números inválidos (achado do teste `puxar_com_valor_ruim_nao_quebra`).
-2. **`model.rs`, `shapes.rs`, `transform.rs`: entradas não finitas recusadas na fronteira.** `offset` recusa distância inválida; `follow_me` recusa caminho com NaN ou infinito; `transform` (base de mover, girar e escalar) recusa matriz com número inválido. Antes, esses números chegavam ao modelo.
+2. **`shapes.rs`, `transform.rs`: entradas não finitas recusadas na fronteira.** `offset` recusa distância inválida; `follow_me` recusa caminho com NaN ou infinito; `transform` (base de mover, girar e escalar) recusa matriz com número inválido; `duplicate` (e `array`, que o usa) recusa deslocamento inválido. Antes, esses números chegavam ao modelo.
 3. **`shapes.rs`, busca do ponto mais próximo em `follow_me`:** `partial_cmp(..).unwrap()` virou `total_cmp`, para um NaN não causar pânico.
 4. **`loft.rs`, `loft_command`:** refazer um loft já feito (que dependia de receita) retorna erro `changing a loft after it is made is not in this build yet`. A criação de loft segue por `loft_make`; `refresh` e `force` ficaram sem uso nesse caminho.
-5. **`components.rs`, `topology.rs`, `transform.rs`, `model.rs`:** chamadas a `note_remap` e `follow_recipes` removidas (eram só para âncoras de papel e receitas).
+5. **`components.rs`, `topology.rs`, `transform.rs`:** chamadas a `note_remap` e `follow_recipes` removidas (eram só para âncoras de papel e receitas).
 6. **`fix.rs`:** merge de arestas sem o estilo por aresta (`Edge.draft`, retirado com as pranchas).
 7. **`vet_face_data`:** continua apagando dados de face ruins, mas sem o aviso (`safety::note_skipped` foi retirado).
 8. **Retirada de campos e funções de papel/foto/nuvem/HDRI** em `model.rs` (ver a poda).
@@ -78,8 +78,12 @@ Crates usadas por esta cópia (todas permissivas):
 
 ## Lacunas conhecidas (fora dos testes de aprovação desta etapa)
 
-- `round_corner` (arredondar e chanfrar), `thicken`, `loft` e `follow_me` estão no núcleo, mas não têm teste de solidez. Só recebem testes de entrada ruim.
-- Os testes de integração do upstream que dependem de comandos (`Engine`) não foram trazidos.
+- `round_corner` (arredondar e chanfrar), `thicken` e `loft` estão no núcleo, mas **não têm nenhum teste** (nem de solidez, nem de entrada ruim). `follow_me` e `offset` têm só teste de entrada ruim.
+- `transform` confere se a matriz é finita, mas **não confere o resultado**: escalas repetidas podem levar as coordenadas a passar de `MAX_COORD` ou a infinito.
+- `rotate_array` com ângulo inválido deixa as cópias já feitas no modelo, porque o upstream desfazia pelo `Engine`, que não foi trazido.
+- O upstream protegia o modelo com `check_sane` mais desfazer, dentro do `Engine` (comandos JSON). O `Engine` não foi trazido, então chamadas diretas à API não têm essa rede.
+- Os testes de integração do upstream que dependem de comandos (`Engine`) não foram trazidos. O único teste de integração do upstream copiado é `tests/csg_depth.rs`.
+- O teste de prazo mostra que uma união é cortada no meio (prazo de 2 ms, parou em cerca de 2 ms), mas a mensagem é a mesma nos dois caminhos (entrada e meio da conta).
 
 ## Como atualizar
 

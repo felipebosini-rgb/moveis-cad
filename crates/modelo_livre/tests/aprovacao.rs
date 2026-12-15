@@ -123,7 +123,7 @@ fn porta_com_furo_passante_e_solida() {
 }
 
 #[test]
-fn tampo_com_rebaixo_para_cuba_e_solido() {
+fn tampo_com_recorte_passante_para_cuba_e_solido() {
     // tampo 1,20 x 0,60 x 0,03 = 0,0216 m³; cuba 0,40 x 0,30 x 0,03 dentro do tampo = 0,0036 m³
     let tampo = caixa(0.0, 0.0, 0.0, 1.20, 0.60, 0.03);
     let cuba = caixa(0.40, 0.15, -0.01, 0.40, 0.30, 0.05);
@@ -249,10 +249,20 @@ fn offset_caminho_e_escala_com_numero_ruim_dao_erro() {
         "caminho infinito"
     );
     let mut c = m.clone();
-    let _ = sem_panico(|| c.transform(&[f], glam::DMat4::from_scale(DVec3::splat(f64::NAN))));
+    let r = sem_panico(|| c.transform(&[f], glam::DMat4::from_scale(DVec3::splat(f64::NAN))));
+    assert!(r.is_err(), "escala NaN tem de dar erro");
     assert!(
         c.check_sane().is_ok(),
         "escala NaN deixou o modelo inválido"
+    );
+    let mut d = m.clone();
+    assert!(
+        sem_panico(|| d.duplicate(&[f], p(f64::INFINITY, 0.0, 0.0))).is_err(),
+        "cópia com deslocamento infinito"
+    );
+    assert!(
+        d.check_sane().is_ok(),
+        "cópia infinita deixou o modelo inválido"
     );
 }
 
@@ -265,8 +275,8 @@ fn operacao_sem_operandos_da_erro() {
 
 #[test]
 fn prazo_do_modelo_corta_uniao_pesada_e_sem_prazo_ela_termina() {
-    // 12 caixas sobrepostas em grupos: com prazo zero a união tem de parar com a mensagem de tempo;
-    // sem prazo, a mesma união termina e dá um sólido.
+    // 12 caixas sobrepostas em grupos: com prazo zero a união para logo na entrada; com prazo de 2 ms
+    // ela tem de parar pelo prazo, em tempo curto; sem prazo, a mesma união termina e dá um sólido.
     let mut m = Model::default();
     let mut gids = Vec::new();
     for i in 0..12 {
@@ -278,6 +288,20 @@ fn prazo_do_modelo_corta_uniao_pesada_e_sem_prazo_ela_termina() {
     });
     let err = parado.expect_err("com prazo zero a união tem de parar");
     assert!(err.to_string().contains("too long"), "mensagem: {err}");
+
+    let t1 = Instant::now();
+    let curto = m.with_deadline(Some(Duration::from_millis(2)), |m| {
+        csg::solid(m, "union", &gids)
+    });
+    let dt1 = t1.elapsed();
+    eprintln!(
+        "união com prazo de 2 ms: {dt1:?}, resultado: {}",
+        if curto.is_ok() { "terminou" } else { "parou" }
+    );
+    assert!(
+        dt1 < Duration::from_secs(20),
+        "o prazo de 2 ms não cortou a união: {dt1:?}"
+    );
 
     let t0 = Instant::now();
     let pronto = csg::solid(&mut m, "union", &gids).expect("sem prazo a união termina");

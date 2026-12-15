@@ -21,6 +21,12 @@
 //!    fica com o resultado de menos chapas (empate: menos área consumida pelas faixas, que deixa
 //!    mais sobra reaproveitável na última chapa; novo empate: faixas ao longo do comprimento).
 //!
+//! Uma segunda heurística, a **guilhotina pelo melhor lado curto** ([`melhor_lado_curto`]), roda
+//! também: as peças vão em ordem de área decrescente, cada uma no retângulo livre de sobra
+//! mínima no lado curto (depois no lado longo), e o corte que sobra passa de ponta a ponta pelo
+//! eixo de menor sobra. Só substitui o plano de faixas se gastar **menos chapas**. As orientações
+//! permitidas são as mesmas nas duas, então o veio de cada peça vale nas duas.
+//!
 //! Tudo é inteiro em micrômetros e determinístico: mesmas entradas, mesmo plano. Não reaproveita a
 //! sobra acima das peças mais baixas de uma faixa: é uma heurística simples, não um otimizador.
 //! A peça que não cabe na área útil (com o veio) já é o erro `FB002` das travas; as duas usam a
@@ -358,7 +364,7 @@ pub(crate) fn empacotar(
 ) -> Result<Vec<Vec<Colocada>>, usize> {
     let normal = passada(util_c, util_l, serra, itens, false);
     let transposta = passada(util_c, util_l, serra, itens, true);
-    match (normal, transposta) {
+    let faixas = match (normal, transposta) {
         (Ok(a), Ok(b)) => {
             let melhor = (b.0.len(), b.1) < (a.0.len(), a.1);
             Ok(if melhor { b.0 } else { a.0 })
@@ -366,7 +372,192 @@ pub(crate) fn empacotar(
         (Ok(a), Err(_)) => Ok(a.0),
         (Err(_), Ok(b)) => Ok(b.0),
         (Err(i), Err(_)) => Err(i),
+    }?;
+    // A guilhotina pelo melhor lado curto só troca o plano de faixas se gasta menos chapas.
+    Ok(match melhor_lado_curto(util_c, util_l, serra, itens) {
+        Ok(g) if g.len() < faixas.len() => g,
+        _ => faixas,
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// Segunda heurística: guilhotina pelo melhor lado curto
+// ---------------------------------------------------------------------------------------
+
+/// Retângulo livre de uma chapa, em coordenadas da área útil (origem no canto inferior esquerdo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Livre {
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+}
+
+/// Onde a peça cai num retângulo livre: a serra gasta de cada lado e a sobra que fica.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Encaixe {
+    /// Serra gasta (0 se a sobra desse eixo é zero ou se a sobra cai fora da área útil).
+    kx: i64,
+    ky: i64,
+    /// Sobra que fica ao lado da peça e acima dela, depois da serra.
+    dw: i64,
+    dh: i64,
+}
+
+/// Um eixo: quanto de sobra a peça deixa até a borda do retângulo, e se essa borda é a da área
+/// útil. Sobra zero não tem corte. Sobra menor que a serra só cabe se a borda é a da área útil
+/// (o corte cai no refilo e a sobra é perdida); senão, a peça não entra.
+fn corte_no_eixo(sobra: i64, na_borda_da_chapa: bool, serra: i64) -> Option<(i64, i64)> {
+    if sobra == 0 {
+        Some((0, 0))
+    } else if sobra >= serra {
+        Some((serra, sobra - serra))
+    } else if na_borda_da_chapa {
+        Some((0, 0))
+    } else {
+        None
     }
+}
+
+/// Onde a peça (candidata) cai no retângulo livre `r`, com o canto inferior esquerdo da peça no
+/// canto do retângulo. `None` se não cabe com a serra.
+fn encaixe(r: &Livre, c: &Candidata, util_c: i64, util_l: i64, serra: i64) -> Option<Encaixe> {
+    if c.w > r.w || c.h > r.h {
+        return None;
+    }
+    let (kx, dw) = corte_no_eixo(r.w - c.w, r.x + r.w == util_c, serra)?;
+    let (ky, dh) = corte_no_eixo(r.h - c.h, r.y + r.h == util_l, serra)?;
+    Some(Encaixe { kx, ky, dw, dh })
+}
+
+/// Coloca a peça no melhor retângulo livre da chapa (menor lado curto da sobra, depois menor lado
+/// longo, depois a ordem dos retângulos e das orientações) e corta o resto em dois retângulos
+/// livres. Guilhotina: o corte passa de ponta a ponta do retângulo, pelo eixo de menor sobra.
+/// `false` se a peça não cabe em nenhum retângulo desta chapa.
+fn colocar_na_chapa(
+    livres: &mut Vec<Livre>,
+    pecas: &mut Vec<Colocada>,
+    item: usize,
+    cands: &[Candidata],
+    util_c: i64,
+    util_l: i64,
+    serra: i64,
+) -> bool {
+    // (lado curto, lado longo, retângulo, orientação, encaixe)
+    let mut melhor: Option<(i64, i64, usize, usize, Encaixe)> = None;
+    for (ri, r) in livres.iter().enumerate() {
+        for (ci, c) in cands.iter().enumerate() {
+            let Some(e) = encaixe(r, c, util_c, util_l, serra) else {
+                continue;
+            };
+            let chave = (e.dw.min(e.dh), e.dw.max(e.dh), ri, ci);
+            if melhor.as_ref().is_none_or(|m| chave < (m.0, m.1, m.2, m.3)) {
+                melhor = Some((chave.0, chave.1, ri, ci, e));
+            }
+        }
+    }
+    let Some((_, _, ri, ci, e)) = melhor else {
+        return false;
+    };
+    let r = livres.remove(ri);
+    let c = cands[ci];
+    pecas.push(Colocada {
+        item,
+        x: r.x,
+        y: r.y,
+        w: c.w,
+        h: c.h,
+        girada: c.girada,
+    });
+    // Corte de ponta a ponta pelo eixo de menor sobra: à direita da peça (vertical) ou acima
+    // dela (horizontal). Só entra o retângulo que tem área.
+    let direita_x = r.x + c.w + e.kx;
+    let acima_y = r.y + c.h + e.ky;
+    let novos = if e.dw >= e.dh {
+        [
+            Livre {
+                x: direita_x,
+                y: r.y,
+                w: e.dw,
+                h: r.h,
+            },
+            Livre {
+                x: r.x,
+                y: acima_y,
+                w: c.w,
+                h: e.dh,
+            },
+        ]
+    } else {
+        [
+            Livre {
+                x: r.x,
+                y: acima_y,
+                w: r.w,
+                h: e.dh,
+            },
+            Livre {
+                x: direita_x,
+                y: r.y,
+                w: e.dw,
+                h: c.h,
+            },
+        ]
+    };
+    livres.extend(novos.into_iter().filter(|l| l.w > 0 && l.h > 0));
+    true
+}
+
+/// Distribui os itens em chapas com a guilhotina pelo melhor lado curto: peças da maior área
+/// para a menor (empate: maior lado, depois posição), cada uma na primeira chapa em que cabe,
+/// no melhor retângulo livre dela (ver [`colocar_na_chapa`]). Mesmas orientações permitidas que
+/// [`passada`], então o veio de cada peça vale aqui também. `Err(i)` = o item `i` não cabe nem
+/// sozinho.
+pub(crate) fn melhor_lado_curto(
+    util_c: i64,
+    util_l: i64,
+    serra: i64,
+    itens: &[Item],
+) -> Result<Vec<Vec<Colocada>>, usize> {
+    let mut ordem: Vec<(usize, Vec<Candidata>)> = Vec::with_capacity(itens.len());
+    for (i, item) in itens.iter().enumerate() {
+        let c = candidatas(item, false, util_c, util_l);
+        if c.is_empty() {
+            return Err(i);
+        }
+        ordem.push((i, c));
+    }
+    ordem.sort_by_key(|(i, _)| {
+        let it = &itens[*i];
+        let area = i128::from(it.comprimento) * i128::from(it.largura);
+        let lado = it.comprimento.max(it.largura);
+        (std::cmp::Reverse(area), std::cmp::Reverse(lado), *i)
+    });
+
+    let mut chapas: Vec<(Vec<Livre>, Vec<Colocada>)> = Vec::new();
+    for (i, cands) in &ordem {
+        let mut colocada = false;
+        for (livres, pecas) in &mut chapas {
+            if colocar_na_chapa(livres, pecas, *i, cands, util_c, util_l, serra) {
+                colocada = true;
+                break;
+            }
+        }
+        if !colocada {
+            let mut livres = vec![Livre {
+                x: 0,
+                y: 0,
+                w: util_c,
+                h: util_l,
+            }];
+            let mut pecas = Vec::new();
+            if !colocar_na_chapa(&mut livres, &mut pecas, *i, cands, util_c, util_l, serra) {
+                return Err(*i);
+            }
+            chapas.push((livres, pecas));
+        }
+    }
+    Ok(chapas.into_iter().map(|(_, pecas)| pecas).collect())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -588,6 +779,73 @@ mod testes {
             Orientacao::Fixa { girada: false } => em_pe,
             Orientacao::Fixa { girada: true } => girada,
             Orientacao::Livre => em_pe || girada,
+        }
+    }
+
+    /// Caso achado numa busca aleatória: com faixas (a heurística antiga) sobram 3 chapas; a
+    /// guilhotina pelo melhor lado curto cabe em 2, e o plano escolhido é o de 2.
+    #[test]
+    fn melhor_lado_curto_gasta_menos_chapas_que_as_faixas() {
+        let itens = [
+            item(59, 34, Orientacao::Livre),
+            item(80, 4, Orientacao::Livre),
+            item(125, 96, Orientacao::Livre),
+            item(42, 73, Orientacao::Livre),
+            item(117, 128, Orientacao::Livre),
+            item(158, 220, Orientacao::Livre),
+            item(138, 325, Orientacao::Livre),
+            item(41, 87, Orientacao::Livre),
+        ];
+        let (uc, ul, serra) = (220 * MM, 340 * MM, 2 * MM);
+        let faixas = empacotar_so_faixas(uc, ul, serra, &itens);
+        assert_eq!(faixas.len(), 3);
+        let g = melhor_lado_curto(uc, ul, serra, &itens).expect("cabe");
+        assert_eq!(g.len(), 2);
+        conferir(uc, ul, serra, &itens, &g).expect("guilhotina válida");
+        let plano = empacotar(uc, ul, serra, &itens).expect("cabe");
+        assert_eq!(plano.len(), 2);
+    }
+
+    /// Só as duas passadas de faixas, como [`empacotar`] fazia antes da guilhotina.
+    fn empacotar_so_faixas(uc: i64, ul: i64, serra: i64, itens: &[Item]) -> Vec<Vec<Colocada>> {
+        let a = passada(uc, ul, serra, itens, false).expect("cabe").0;
+        let b = passada(uc, ul, serra, itens, true).expect("cabe").0;
+        if b.len() < a.len() { b } else { a }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1500))]
+
+        /// A guilhotina pelo melhor lado curto sozinha respeita as mesmas regras (veio, serra,
+        /// área útil, guilhotina), e o [`empacotar`] nunca gasta mais chapas que ela.
+        #[test]
+        fn melhor_lado_curto_respeita_as_regras(
+            util_c in 300_000i64..3_100_000,
+            util_l in 300_000i64..2_200_000,
+            serra in 0i64..=20_000,
+            partes in proptest::collection::vec(
+                (1i64..3_200_000, 1i64..2_300_000, orientacao()), 0..60),
+        ) {
+            let itens: Vec<Item> = partes
+                .iter()
+                .map(|&(c, l, o)| Item { comprimento: c, largura: l, orientacao: o })
+                .collect();
+            let todos_cabem = itens.iter().all(|it| cabe(it, util_c, util_l));
+            let g = melhor_lado_curto(util_c, util_l, serra, &itens);
+            match &g {
+                Err(i) => {
+                    prop_assert!(!todos_cabem);
+                    prop_assert!(!cabe(&itens[*i], util_c, util_l));
+                }
+                Ok(plano) => {
+                    prop_assert!(todos_cabem);
+                    conferir(util_c, util_l, serra, &itens, plano)?;
+                    if let Ok(final_) = empacotar(util_c, util_l, serra, &itens) {
+                        prop_assert!(final_.len() <= plano.len());
+                    }
+                }
+            }
+            prop_assert_eq!(&g, &melhor_lado_curto(util_c, util_l, serra, &itens));
         }
     }
 

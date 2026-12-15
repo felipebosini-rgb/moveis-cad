@@ -477,6 +477,12 @@ pub struct ConfigUsinagem {
     /// uma segunda vez). Ausente no JSON vale `true`.
     #[serde(default = "verdadeiro")]
     pub contorno_no_verso: bool,
+    /// Raio da fresa, para o alívio de canto (dogbone). Com ele, cada canto interno de rebaixo,
+    /// recorte e rasgo de fresa que cai dentro do contorno ganha um círculo do diâmetro da fresa
+    /// no próprio canto, na camada da usinagem: o canto sai vivo, sem o arredondamento do raio
+    /// da fresa (ver [`crate::dxf`]). Ausente ou vazio = sem alívio (o padrão).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alivio_de_canto: Option<Medida>,
 }
 
 /// Etiquetas de peça: o formato do papel e o que aparece em cada etiqueta.
@@ -1016,6 +1022,14 @@ impl Perfil {
                 "diâmetro de broca precisa ser maior que zero",
             ));
         }
+        if let Some(r) = u.alivio_de_canto
+            && r <= Medida::ZERO
+        {
+            erros.push(erro(
+                "usinagem.alivio_de_canto",
+                "raio da fresa precisa ser maior que zero (ou vazio, sem alívio de canto)",
+            ));
+        }
         if let Some(p) = u.profundidade_maxima
             && p <= Medida::ZERO
         {
@@ -1493,6 +1507,7 @@ fn usinagem_de_fabrica() -> ConfigUsinagem {
         virar_em_torno_de: LadoDaPeca::Largura,
         arquivo_por: ArquivoPor::Peca,
         contorno_no_verso: true,
+        alivio_de_canto: None,
     }
 }
 

@@ -64,6 +64,15 @@
 //! verso (a coordenada `y` da face da borda no modelo). Ele fica sempre no arquivo principal.
 //! Rasgo e rebaixo só existem nas faces principal e verso; os de borda não são desenhados.
 //!
+//! # Alívio de canto (dogbone)
+//!
+//! Com `usinagem.alivio_de_canto` (raio da fresa) preenchido, cada canto **convexo para dentro**
+//! da área removida de um rebaixo, recorte ou rasgo de fresa (polígono) ganha um `CIRCLE` do
+//! diâmetro da fresa centrado no canto, na mesma camada da usinagem. A fresa arredonda o canto
+//! interno pelo próprio raio; o círculo o deixa vivo, para a peça de encaixe entrar. Canto que
+//! cai sobre o contorno da peça não recebe alívio (já está aberto), nem canto reentrante (em L).
+//! Vazio (padrão) não desenha nada a mais.
+//!
 //! O nome da camada vem do modelo do perfil com as variáveis `{diametro}`, `{profundidade}`,
 //! `{face}`, `{largura}` (do rasgo), `{altura}` (do eixo do furo de borda), `{ferramenta}` (`BROCA`, `SERRA` ou `FRESA`) e
 //! `{passante}`. Em R12 o nome tem de ser válido (maiúsculas, até 31 caracteres): um nome
@@ -433,6 +442,20 @@ pub(crate) fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfD
                     (&princ, &mut camadas_p, &mut ents_p)
                 };
                 ents.push(entidade(cfg, d, &desenhada, camadas)?);
+                if let (Some(raio), Forma::Poligono(pontos)) =
+                    (cfg.alivio_de_canto, &desenhada.forma)
+                {
+                    for centro in cantos_de_alivio(pontos, d.q.comp, d.q.larg) {
+                        let alivio = Desenhada {
+                            forma: Forma::Circulo {
+                                centro,
+                                diametro: 2 * i64::from(raio.um()),
+                            },
+                            ..desenhada.clone()
+                        };
+                        ents.push(entidade(cfg, d, &alivio, camadas)?);
+                    }
+                }
             }
         }
     }
@@ -457,6 +480,37 @@ pub(crate) fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfD
         verso: verso_bytes,
         observacoes: obs,
     })
+}
+
+/// Cantos de alívio (dogbone) de uma área removida, polígono fechado em `pontos`: os vértices
+/// convexos para dentro dela (o mesmo sentido da área do polígono) que não estão sobre o
+/// contorno da peça (`comp` x `larg`). Canto sobre a borda da peça já está aberto para fora, e
+/// um polígono sem área não tem canto.
+fn cantos_de_alivio(pontos: &[P], comp: i64, larg: i64) -> Vec<P> {
+    let n = pontos.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let cruz = |a: P, b: P, c: P| {
+        i128::from(b.0 - a.0) * i128::from(c.1 - b.1)
+            - i128::from(b.1 - a.1) * i128::from(c.0 - b.0)
+    };
+    let area2: i128 = (0..n)
+        .map(|i| {
+            let (a, b) = (pontos[i], pontos[(i + 1) % n]);
+            i128::from(a.0) * i128::from(b.1) - i128::from(b.0) * i128::from(a.1)
+        })
+        .sum();
+    if area2 == 0 {
+        return Vec::new();
+    }
+    (0..n)
+        .filter_map(|i| {
+            let (a, b, c) = (pontos[(i + n - 1) % n], pontos[i], pontos[(i + 1) % n]);
+            let sobre_o_contorno = b.0 <= 0 || b.0 >= comp || b.1 <= 0 || b.1 >= larg;
+            (cruz(a, b, c).signum() == area2.signum() && !sobre_o_contorno).then_some(b)
+        })
+        .collect()
 }
 
 /// A entidade R12 de uma usinagem decidida por [`planejar`].

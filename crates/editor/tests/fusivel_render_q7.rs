@@ -1,7 +1,8 @@
 //! Testes de aceite do fusível do render (Q7) no `editor` e `inspecao`:
 //!
-//! 1. Objeto decorativo com >= 64 inválidas/brilho anômalo ou >= 1% das tocadas vira suspeito em
-//!    2 leituras seguidas; nenhuma chapa ou ferragem vira suspeita (apenas log de diagnóstico).
+//! 1. Objeto decorativo com >= 64 inválidas/brilho anômalo vira suspeito em 2 leituras seguidas
+//!    (a regra de 1% das tocadas está desligada até a calibração); nenhuma chapa ou ferragem vira
+//!    suspeita (apenas log de diagnóstico).
 //! 2. Blocos `liberado_pela_pessoa` também podem virar suspeitos, com mensagem específica.
 //! 3. "Isolar" grava quarentena com código `B19` e entra no desfazer/refazer; "Ignorar" volta a
 //!    renderizar com ele e não sugere de novo na sessão.
@@ -162,14 +163,38 @@ fn decoracao_vira_suspeita_em_duas_leituras_seguidas_e_chapa_nunca_vira() {
 }
 
 #[test]
-fn regra_de_um_por_cento_e_bloco_ja_liberado_pela_pessoa() {
+fn objeto_pequeno_com_razao_alta_e_menos_de_64_anomalias_nao_vira_suspeito() {
+    // S2: a regra de 1 % está desligada até a calibração na bancada b3-desempenho2. Só o limite
+    // absoluto de 64 vale: 10 anomalias em 100 amostras tocadas (10 %) em duas leituras não bastam.
+    let (mut sessao, _id_bloco, cena, _id_chapa, id_decor) = sessao_com_bloco("Miniatura", false);
+
+    let mut contadores = vec![ContadoresObjetoGpu::default(); (id_decor as usize) + 1];
+    contadores[id_decor as usize] = ContadoresObjetoGpu {
+        invalidas: 6,
+        brilho_anomalo: 4,
+        tocadas: 100,
+    };
+
+    for vezes in 1..=3 {
+        assert!(
+            sessao
+                .registrar_leitura_fusivel(&cena, &acumulado(&contadores, vezes))
+                .is_empty(),
+            "leitura {vezes}: razão alta com menos de 64 anomalias não pode virar suspeito"
+        );
+    }
+    assert!(sessao.suspeitos_do_render().is_empty());
+}
+
+#[test]
+fn bloco_ja_liberado_pela_pessoa_tambem_vira_suspeito() {
     let (mut sessao, id_bloco, cena, _id_chapa, id_decor) = sessao_com_bloco("Luminária", true);
 
     let mut contadores = vec![ContadoresObjetoGpu::default(); (id_decor as usize) + 1];
-    // Apenas 2 ocorrências de brilho anômalo em 100 tocadas (2% >= 1%, embora < 64).
+    // 64 ocorrências de brilho anômalo por janela: o limite absoluto dispara nas duas leituras.
     contadores[id_decor as usize] = ContadoresObjetoGpu {
         invalidas: 0,
-        brilho_anomalo: 2,
+        brilho_anomalo: 64,
         tocadas: 100,
     };
 

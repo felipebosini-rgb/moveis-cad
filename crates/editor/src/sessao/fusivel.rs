@@ -14,11 +14,15 @@ use super::{ErroQuarentena, Sessao};
 /// Mínimo absoluto de amostras inválidas/brilho anômalo em uma leitura para disparar o fusível.
 pub const LIMIAR_AMOSTRAS_FUSIVEL: u32 = 64;
 
-/// Percentual mínimo (1%) das amostras que tocaram um objeto para disparar o fusível. Desde o R4 da
-/// revisão do PR 136, "tocadas" conta só os caminhos cujo **primeiro contato** foi o objeto (antes
-/// contava cada objeto distinto que o caminho tocou). O denominador ficou menor, então a regra dispara
-/// mais fácil. O número não mudou: falta calibrar na bancada da luz indireta (sem GPU aqui).
-pub const LIMIAR_PERCENTUAL_FUSIVEL: u64 = 1;
+/// Percentual mínimo das amostras que tocaram um objeto para disparar o fusível pela razão.
+///
+/// **Desligado por padrão (`None`).** Só o limite absoluto (`LIMIAR_AMOSTRAS_FUSIVEL`) vale até a
+/// calibração. Motivo (S2 da revisão do PR 136): "tocadas" passou a contar o primeiro contato do
+/// caminho, que costuma ser o objeto visto no pixel, e as anomalias continuam atribuídas ao objeto
+/// do último rebatimento. Um objeto pequeno na tela e muito atingido por rebatimentos fica com a
+/// razão inflada e vira suspeito com poucas anomalias. Ligar (`Some(percentual)`) somente depois de
+/// calibrar na bancada b3-desempenho2.
+pub const LIMIAR_PERCENTUAL_FUSIVEL: Option<u64> = None;
 
 /// Número de leituras seguidas acima do limiar necessárias para promover um bloco a suspeito.
 pub const LEITURAS_SEGUIDAS_FUSIVEL: u32 = 2;
@@ -117,8 +121,8 @@ fn janela_entre_leituras(
         .collect()
 }
 
-/// Regra do limiar por leitura: `>= 64` ocorrências (inválidas + brilho anômalo) **ou**
-/// `>= 1%` das amostras que tocaram o objeto.
+/// Regra do limiar por leitura: `>= 64` ocorrências (inválidas + brilho anômalo). A razão sobre as
+/// amostras tocadas só entra se `LIMIAR_PERCENTUAL_FUSIVEL` estiver ligada (hoje desligada).
 pub fn estourou_limiar_fusivel(c: ContadoresObjetoGpu) -> bool {
     let anomalias = c.anomalias();
     if anomalias == 0 {
@@ -127,7 +131,12 @@ pub fn estourou_limiar_fusivel(c: ContadoresObjetoGpu) -> bool {
     if anomalias >= LIMIAR_AMOSTRAS_FUSIVEL {
         return true;
     }
-    c.tocadas > 0 && u64::from(anomalias) * 100 >= u64::from(c.tocadas) * LIMIAR_PERCENTUAL_FUSIVEL
+    match LIMIAR_PERCENTUAL_FUSIVEL {
+        Some(percentual) => {
+            c.tocadas > 0 && u64::from(anomalias) * 100 >= u64::from(c.tocadas) * percentual
+        }
+        None => false,
+    }
 }
 
 impl Sessao {

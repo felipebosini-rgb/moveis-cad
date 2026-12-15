@@ -17,8 +17,8 @@
 use std::collections::HashMap;
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha, Parede,
-    Pilar, Piso, Recurso, TipoMaterial, Tx, Viga,
+    Abertura, Ambiente, Comodo, Etiqueta, Forro, Id, Laje, Material, Nivel, Objeto, ObjetoMalha,
+    Parede, Pilar, Piso, Recurso, TipoMaterial, Tx, Viga,
 };
 
 use super::reimportacao::{
@@ -34,24 +34,45 @@ pub type Registrador<'a, E> = dyn FnMut(&[u8], &str) -> Result<Recurso, E> + 'a;
 /// Um objeto de malha de referência com o mesmo Id (GlobalId) de um pilar, viga ou laje é o mesmo
 /// elemento, agora nativo (a versão anterior do leitor o trazia como malha, com esse Id). A malha
 /// sai e o nativo entra no lugar, com o aviso IR025: não sobram duas cópias no 3D nem na exportação.
+/// Devolve a malha que saiu, para o nativo herdar o que a pessoa deu a ela (ver `herdar_da_malha`).
+/// O .glb dela sai junto, se nenhuma outra malha o cita: senão ficaria sem dono até a Faxina.
 fn trocar_malha_por_nativo<T: Objeto>(
     tx: &mut Tx<'_>,
     id: Id<T>,
-    nome: &str,
     resumo: &mut ResumoAplicacao,
-) -> Result<(), modelo::Erro> {
-    let malha = Id::<ObjetoMalha>::de_uuid(id.uuid());
-    if tx.obter(malha).is_none() {
-        return Ok(());
+) -> Result<Option<ObjetoMalha>, modelo::Erro> {
+    let malha_id = Id::<ObjetoMalha>::de_uuid(id.uuid());
+    let Some(malha) = tx.obter(malha_id).cloned() else {
+        return Ok(None);
+    };
+    tx.remover(malha_id)?;
+    let recurso_citado = tx
+        .projeto()
+        .malhas_ativas()
+        .any(|(_, outra)| outra.recurso == malha.recurso);
+    if !recurso_citado {
+        tx.remover(malha.recurso)?;
     }
-    tx.remover(malha)?;
     resumo.avisos.push(AvisoIfc {
         codigo: "IR025",
         global_id: None,
-        nome: Some(nome.to_string()),
+        nome: Some(malha.nome.clone()),
         texto: "objeto de malha de referência com o mesmo GlobalId: saiu, e o objeto nativo entrou no lugar".into(),
     });
-    Ok(())
+    Ok(Some(malha))
+}
+
+/// O nativo que toma o lugar de uma malha herda o que a pessoa deu a ela: nome, etiquetas e ambiente
+/// (o mesmo que `preservar_pilar` faz quando o nativo já existe no projeto).
+fn herdar_da_malha(
+    malha: &ObjetoMalha,
+    nome: &mut String,
+    etiquetas: &mut Vec<Id<Etiqueta>>,
+    ambiente: &mut Option<Id<Ambiente>>,
+) {
+    *nome = malha.nome.clone();
+    *etiquetas = malha.etiquetas.clone();
+    *ambiente = Some(malha.ambiente);
 }
 
 /// Quem remapeou: o Id novo de cada objeto do arquivo, por tipo.
@@ -320,12 +341,15 @@ impl Conversao {
 
         for (id, pilar) in &self.pilares {
             let novo = escolher(tx, reimportar, *id, Some(&pilar.nome), &mut resumo);
-            trocar_malha_por_nativo(tx, novo, &pilar.nome, &mut resumo)?;
+            let troca = trocar_malha_por_nativo(tx, novo, &mut resumo)?;
             let mut pl: Pilar = pilar.clone();
             pl.nivel = mapas.niveis.get(&pl.nivel).copied().unwrap_or(pl.nivel);
             pl.ambiente = pl
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
+            if let Some(malha) = &troca {
+                herdar_da_malha(malha, &mut pl.nome, &mut pl.etiquetas, &mut pl.ambiente);
+            }
             gravar(
                 tx,
                 novo,
@@ -344,12 +368,15 @@ impl Conversao {
 
         for (id, viga) in &self.vigas {
             let novo = escolher(tx, reimportar, *id, Some(&viga.nome), &mut resumo);
-            trocar_malha_por_nativo(tx, novo, &viga.nome, &mut resumo)?;
+            let troca = trocar_malha_por_nativo(tx, novo, &mut resumo)?;
             let mut v: Viga = viga.clone();
             v.nivel = mapas.niveis.get(&v.nivel).copied().unwrap_or(v.nivel);
             v.ambiente = v
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
+            if let Some(malha) = &troca {
+                herdar_da_malha(malha, &mut v.nome, &mut v.etiquetas, &mut v.ambiente);
+            }
             gravar(
                 tx,
                 novo,
@@ -368,12 +395,15 @@ impl Conversao {
 
         for (id, laje) in &self.lajes {
             let novo = escolher(tx, reimportar, *id, Some(&laje.nome), &mut resumo);
-            trocar_malha_por_nativo(tx, novo, &laje.nome, &mut resumo)?;
+            let troca = trocar_malha_por_nativo(tx, novo, &mut resumo)?;
             let mut l: Laje = laje.clone();
             l.nivel = mapas.niveis.get(&l.nivel).copied().unwrap_or(l.nivel);
             l.ambiente = l
                 .ambiente
                 .map(|a| mapas.ambientes.get(&a).copied().unwrap_or(a));
+            if let Some(malha) = &troca {
+                herdar_da_malha(malha, &mut l.nome, &mut l.etiquetas, &mut l.ambiente);
+            }
             gravar(
                 tx,
                 novo,

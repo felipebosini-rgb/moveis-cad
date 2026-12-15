@@ -6,7 +6,7 @@ mod comum;
 
 use comum::opcoes;
 use leitor_ifc::{Conversao, ErroAplicacao, OpcoesConversao, TipoObjeto, converter_bytes};
-use modelo::Projeto;
+use modelo::{Etiqueta, Projeto};
 
 fn opcoes_conversao() -> OpcoesConversao {
     OpcoesConversao {
@@ -474,4 +474,83 @@ fn laje_agregada_a_ifcroof_vai_como_malha_com_aviso() {
         "{:?}",
         c.avisos
     );
+}
+
+/// R7 (I1, lado da malha): quando a malha trocada por pilar nativo tem nome e etiquetas dados pela
+/// pessoa, eles passam ao pilar, e o .glb da malha não fica no projeto sem quem o cite. O aviso IR025
+/// traz o nome do projeto, não o do arquivo.
+#[test]
+fn troca_de_malha_por_nativo_leva_nome_e_etiquetas_e_tira_o_glb() {
+    let antigo = converter_texto(ifc_pavimento_com_pilar(PERFIL_I));
+    let id_da_malha = antigo.referencias[0].id;
+    let mut projeto = Projeto::novo("obra");
+    projeto
+        .transacao("importar do jeito antigo", |tx| {
+            antigo
+                .aplicar(tx, &mut |bytes, nome| {
+                    comum::registrar_em_memoria(bytes, nome)
+                })
+                .map_err(erro_da_aplicacao)
+        })
+        .expect("importar o arquivo antigo");
+    assert_eq!(
+        projeto.recursos().iter().count(),
+        1,
+        "a malha tem o seu .glb"
+    );
+
+    projeto
+        .transacao("renomear a malha e etiquetar", |tx| {
+            let etiqueta = tx.inserir(Etiqueta {
+                nome: "Estrutura".into(),
+                cor: [200, 0, 0],
+                visivel: true,
+            });
+            let mut malha = tx.obter(id_da_malha).cloned().expect("a malha do pilar");
+            malha.nome = "Pilar do eixo 3 (renomeado)".into();
+            malha.etiquetas = vec![etiqueta];
+            tx.substituir(id_da_malha, malha)
+        })
+        .expect("renomear a malha");
+
+    let novo = converter_texto(ifc_pavimento_com_pilar(PERFIL_RETANGULAR));
+    let id_do_pilar = novo.pilares[0].0;
+    let (resumo, _) = projeto
+        .transacao("reimportar", |tx| {
+            novo.aplicar_reimportacao(tx, &mut |bytes, nome| {
+                comum::registrar_em_memoria(bytes, nome)
+            })
+            .map_err(erro_da_aplicacao)
+        })
+        .expect("reimportar");
+
+    let pilar = projeto.obter(id_do_pilar).expect("o pilar nativo entrou");
+    assert_eq!(
+        pilar.nome, "Pilar do eixo 3 (renomeado)",
+        "o nome da pessoa se perdeu"
+    );
+    assert_eq!(
+        pilar.etiquetas.len(),
+        1,
+        "as etiquetas da malha se perderam"
+    );
+    assert_eq!(
+        projeto.obter(pilar.etiquetas[0]).map(|e| e.nome.as_str()),
+        Some("Estrutura")
+    );
+    assert!(
+        resumo.avisos.iter().any(
+            |a| a.codigo == "IR025" && a.nome.as_deref() == Some("Pilar do eixo 3 (renomeado)")
+        ),
+        "{:?}",
+        resumo.avisos
+    );
+    assert_eq!(
+        projeto.recursos().iter().count(),
+        0,
+        "o .glb da malha trocada ficou sem dono no projeto"
+    );
+    projeto
+        .validar()
+        .expect("o projeto reimportado passa na validação");
 }

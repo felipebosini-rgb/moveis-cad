@@ -48,11 +48,13 @@ pub const CAMPO_ORIGEM_CADERNO: &str = "ORIGEM_CADERNO";
 /// Distâncias das três linhas externas de cotagem arquitetônica, em mm de papel.
 pub const AFASTAMENTOS_COTAS_PAPEL_MM: [f64; 3] = [8.0, 16.0, 24.0];
 
-/// Passo de deslocamento anti-colisão de rótulos, em mm de papel.
-pub const PASSO_ROTULO_PAPEL_MM: f64 = 2.0;
-
-/// Número máximo de passos anti-colisão antes de recorrer à linha de chamada com seta.
-pub const MAX_PASSOS_ROTULO: usize = 10;
+// Etiquetas (altura mínima, anticolisão e interseção): ver `vistas::rotulos`.
+pub use crate::vistas::rotulos::{
+    ALTURA_MINIMA_ETIQUETA_PAPEL_MM, MAX_PASSOS_ROTULO, PASSO_ROTULO_PAPEL_MM, RotuloCandidato,
+    RotuloPosicionado, caixa_texto, caixas_de_obstaculos, posicionar_rotulos_com_obstaculos,
+    posicionar_rotulos_sem_sobreposicao, verificar_sobreposicao_etiquetas,
+    verificar_sobreposicao_textos,
+};
 
 // ---------------------------------------------------------------------------------------
 // Opções e persistência (`<config>/AxiordosArq/caderno.json`)
@@ -623,149 +625,6 @@ pub fn exportar_pdf_caderno(
 }
 
 // ---------------------------------------------------------------------------------------
-// Anti-colisão de rótulos (passos de 2 mm de papel até 10 passos; senão chamada com seta)
-// ---------------------------------------------------------------------------------------
-
-/// Rótulo candidato ao posicionamento sem sobreposição.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RotuloCandidato {
-    pub ancora: (f64, f64),
-    pub texto: String,
-    pub altura_modelo: f64,
-}
-
-/// Rótulo já posicionado sem colidir com os demais.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RotuloPosicionado {
-    pub texto: String,
-    pub posicao: (f64, f64),
-    pub altura_modelo: f64,
-    /// Se `Some`, linha de chamada `(ancora, ponto_no_rotulo)` usada quando 10 passos não bastam.
-    pub chamada: Option<((f64, f64), (f64, f64))>,
-}
-
-/// Caixa envolvente `[xmin, ymin, xmax, ymax]` de um texto centrado em `pos`.
-fn caixa_texto(pos: (f64, f64), texto: &str, altura: f64, folga: f64) -> [f64; 4] {
-    let chars = texto.chars().count().max(1) as f64;
-    let meia_l = (chars * altura * 0.62) * 0.5 + folga;
-    let meia_a = (altura * 1.25) * 0.5 + folga;
-    [
-        pos.0 - meia_l,
-        pos.1 - meia_a,
-        pos.0 + meia_l,
-        pos.1 + meia_a,
-    ]
-}
-
-fn caixas_sobrepoem(a: [f64; 4], b: [f64; 4]) -> bool {
-    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
-}
-
-/// Posiciona `candidatos` sem sobreposição: tenta a âncora e depois deslocamentos em passos de
-/// `2 mm` de papel (`PASSO_ROTULO_PAPEL_MM * escala`) até `10` passos em 8 direções; se todas
-/// colidirem, desloca para fora do aglomerado com linha de chamada (`chamada = Some(...)`).
-pub fn posicionar_rotulos_sem_sobreposicao(
-    candidatos: &[RotuloCandidato],
-    escala: f64,
-) -> Vec<RotuloPosicionado> {
-    let esc = if escala.is_finite() && escala > 0.0 {
-        escala
-    } else {
-        50.0
-    };
-    let passo = PASSO_ROTULO_PAPEL_MM * esc;
-    let folga = 0.5 * esc;
-    let d = std::f64::consts::FRAC_1_SQRT_2;
-    let direcoes: [(f64, f64); 8] = [
-        (0.0, 1.0),
-        (0.0, -1.0),
-        (1.0, 0.0),
-        (-1.0, 0.0),
-        (d, d),
-        (-d, d),
-        (d, -d),
-        (-d, -d),
-    ];
-
-    let mut ocupadas: Vec<[f64; 4]> = Vec::with_capacity(candidatos.len());
-    let mut saida: Vec<RotuloPosicionado> = Vec::with_capacity(candidatos.len());
-
-    for cand in candidatos {
-        let mut escolhido: Option<((f64, f64), [f64; 4], bool)> = None;
-
-        // Passo 0: âncora original.
-        let cx0 = caixa_texto(cand.ancora, &cand.texto, cand.altura_modelo, folga);
-        if !ocupadas.iter().any(|&o| caixas_sobrepoem(cx0, o)) {
-            escolhido = Some((cand.ancora, cx0, false));
-        }
-
-        // Passos 1..=10 em espiral determinística (2 mm de papel por passo).
-        if escolhido.is_none() {
-            'busca: for k in 1..=MAX_PASSOS_ROTULO {
-                let r = (k as f64) * passo;
-                for &(dx, dy) in &direcoes {
-                    let pos = (cand.ancora.0 + dx * r, cand.ancora.1 + dy * r);
-                    let cx = caixa_texto(pos, &cand.texto, cand.altura_modelo, folga);
-                    if !ocupadas.iter().any(|&o| caixas_sobrepoem(cx, o)) {
-                        escolhido = Some((pos, cx, false));
-                        break 'busca;
-                    }
-                }
-            }
-        }
-
-        // Fallback: fora das caixas ocupadas com linha de chamada.
-        let (pos, cx, com_chamada) = match escolhido {
-            Some(ok) => ok,
-            None => {
-                let ymax = ocupadas.iter().map(|c| c[3]).fold(cand.ancora.1, f64::max);
-                let mut pos = (
-                    cand.ancora.0 + passo * 2.0,
-                    ymax + cand.altura_modelo * 1.5 + passo,
-                );
-                let mut cx = caixa_texto(pos, &cand.texto, cand.altura_modelo, folga);
-                while ocupadas.iter().any(|&o| caixas_sobrepoem(cx, o)) {
-                    pos.1 += cand.altura_modelo * 1.5 + passo;
-                    cx = caixa_texto(pos, &cand.texto, cand.altura_modelo, folga);
-                }
-                (pos, cx, true)
-            }
-        };
-
-        ocupadas.push(cx);
-        saida.push(RotuloPosicionado {
-            texto: cand.texto.clone(),
-            posicao: pos,
-            altura_modelo: cand.altura_modelo,
-            chamada: com_chamada.then_some((cand.ancora, pos)),
-        });
-    }
-
-    saida
-}
-
-/// Verifica se há pares de entidades `Texto` com caixas envolventes sobrepostas num documento.
-/// Devolve os pares de índices `(i, j)` que colidem (vazio = nenhuma sobreposição).
-pub fn verificar_sobreposicao_textos(doc: &Documento2D) -> Vec<(usize, usize)> {
-    let mut caixas: Vec<(usize, [f64; 4])> = Vec::new();
-    for (idx, ent) in doc.modelo.iter().enumerate() {
-        if let Forma2D::Texto(t) = &ent.forma {
-            let cx = caixa_texto((t.posicao.x, t.posicao.y), &t.valor, t.altura, 0.0);
-            caixas.push((idx, cx));
-        }
-    }
-    let mut colisoes = Vec::new();
-    for i in 0..caixas.len() {
-        for j in (i + 1)..caixas.len() {
-            if caixas_sobrepoem(caixas[i].1, caixas[j].1) {
-                colisoes.push((caixas[i].0, caixas[j].0));
-            }
-        }
-    }
-    colisoes
-}
-
-// ---------------------------------------------------------------------------------------
 // Cotagem arquitetônica (3 linhas externas a 8, 16, 24 mm + internas + nível de cômodo)
 // ---------------------------------------------------------------------------------------
 
@@ -873,6 +732,7 @@ pub fn cotar_planta_arquitetura(
         let rotulo = format!("{} ({area_txt} m² | N.A. {txt_nivel})", comodo.nome);
         candidatos.push(RotuloCandidato {
             ancora: (cx, cy + 2.0 * esc),
+            rotacao: 0.0,
             texto: rotulo,
             altura_modelo: alt_txt,
         });

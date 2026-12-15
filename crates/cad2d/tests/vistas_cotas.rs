@@ -877,10 +877,21 @@ mod propriedades {
                 mover_movel(&mut p, m, dx, 0.0);
             }
             let c = planta(&p, amb);
-            prop_assert_eq!(a.documento.modelo.len(), c.documento.modelo.len());
-            for (x, y) in a.documento.modelo.iter().zip(&c.documento.modelo) {
-                prop_assert_eq!(x.id, y.id);
-                if let (Forma2D::Cota(cx), Forma2D::Cota(cy)) = (&x.forma, &y.forma) {
+            // As etiquetas (textos e linhas de chamada) desviam das cotas, então mudam de lugar
+            // quando uma cota anda; a propriedade vale para as cotas.
+            let so_cotas = |v: &Vista| -> Vec<(modelo::Id<modelo::Entidade2D>, Forma2D)> {
+                v.documento
+                    .modelo
+                    .iter()
+                    .filter(|e| matches!(e.forma, Forma2D::Cota(_)))
+                    .map(|e| (e.id, e.forma.clone()))
+                    .collect()
+            };
+            let (ca, cc) = (so_cotas(&a), so_cotas(&c));
+            prop_assert_eq!(ca.len(), cc.len());
+            for (x, y) in ca.iter().zip(&cc) {
+                prop_assert_eq!(x.0, y.0);
+                if let (Forma2D::Cota(cx), Forma2D::Cota(cy)) = (&x.1, &y.1) {
                     let do_movel = cx.ligacoes[0]
                         .objeto
                         .is_some_and(|l| l.objeto.tabela == NomeTabela::Moveis);

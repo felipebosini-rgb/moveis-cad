@@ -212,6 +212,7 @@ fn rotulos_sem_sobreposicao_e_chamada_com_seta() {
     // Teste de estresse com 15 rótulos na mesma âncora: 0 sobreposições e chamada ativada.
     let candidatos: Vec<RotuloCandidato> = (0..15)
         .map(|i| RotuloCandidato {
+            rotacao: 0.0,
             ancora: (1000.0, 1000.0),
             texto: format!("CÔMODO {i:02} (12,50 m²)"),
             altura_modelo: 110.0,

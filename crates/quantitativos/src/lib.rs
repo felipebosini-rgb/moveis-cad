@@ -53,6 +53,7 @@ pub use associacao::{EixoDeParede, SENO_MAXIMO_PARALELISMO, largura_recebida, tr
 pub use calculo::{
     AvisoQuantitativo, LinhaAcabamento, LinhaArea, LinhaEsquadria, LinhaParede, LinhaReforma,
     LinhaResumoAcabamento, Quantitativos, Unidade, arredondar_unidades, calcular,
+    codigos_das_aberturas,
 };
 pub use csv::{FIM_DE_LINHA, escapar_campo, escrever_csv, formatar_unidades, proteger_formula};
 pub use exportar::{

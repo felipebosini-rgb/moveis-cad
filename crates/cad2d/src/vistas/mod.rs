@@ -45,6 +45,7 @@ mod parede;
 mod planta;
 mod pontos;
 mod religar;
+pub mod rotulos;
 mod svg;
 mod vertical;
 

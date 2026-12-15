@@ -10,6 +10,7 @@ use modelo::{ApoioDoPonto, Id, Nivel, Parede, Ponto, Projeto, TipoDePonto};
 
 use super::construtor::{Construtor, camadas};
 use super::parede::ParedeGeo;
+use super::rotulos::{ALTURA_MINIMA_ETIQUETA_PAPEL_MM, Etiqueta, RotuloCandidato};
 use super::vertical::Olhar;
 
 /// Texto da altura: em cm quando informada, ou `"A DEFINIR"` quando ausente.
@@ -48,6 +49,7 @@ fn desenhar_simbolo(
     ponto: &Ponto,
     centro: (f64, f64),
     dir: (f64, f64),
+    etiquetas: &mut Vec<Etiqueta>,
 ) {
     let esc = c.p.escala_valida();
     let r = 1.6 * esc; // ~80 mm em 1:50
@@ -163,10 +165,20 @@ fn desenhar_simbolo(
 
     // Rótulo com sigla + altura em cm ou "A DEFINIR".
     let rotulo = format!("{} {}", ponto.tipo.sigla(), texto_altura(ponto.altura));
-    let alt_txt = 1.6 * esc;
-    let pos_txt = pt(r * 3.0, 0.0);
-    let id_txt = c.id(base, "ponto.texto", 0);
-    c.texto_centrado(id_txt, pos_txt, alt_txt, &rotulo, 0.0);
+    // D7: a etiqueta vai para o fim da vista, para desviar de textos e cotas (rotulos.rs). Altura
+    // mínima de 2,5 mm de papel; "A DEFINIR" sai em vermelho.
+    etiquetas.push(Etiqueta {
+        base,
+        papel: "ponto.texto",
+        indice: 0,
+        cand: RotuloCandidato {
+            rotacao: 0.0,
+            ancora: pt(r * 3.0, 0.0),
+            texto: rotulo,
+            altura_modelo: ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc,
+        },
+        vermelha: ponto.altura.is_none(),
+    });
 }
 
 /// Desenha todos os pontos do nível na planta.
@@ -175,6 +187,7 @@ pub(crate) fn desenhar_pontos_na_planta(
     projeto: &Projeto,
     nivel: Option<Id<Nivel>>,
     desenhadas: &[&ParedeGeo],
+    etiquetas: &mut Vec<Etiqueta>,
 ) {
     let por_parede: HashMap<Id<Parede>, &ParedeGeo> =
         desenhadas.iter().map(|g| (g.id, *g)).collect();
@@ -194,7 +207,7 @@ pub(crate) fn desenhar_pontos_na_planta(
                 let f_face = if para_mais_n { g.f[1] } else { g.f[0] };
                 let dir = if para_mais_n { g.n } else { (-g.n.0, -g.n.1) };
                 let centro = g.ponto(posicao, f_face);
-                desenhar_simbolo(c, id.uuid(), ponto, centro, dir);
+                desenhar_simbolo(c, id.uuid(), ponto, centro, dir, etiquetas);
             }
             ApoioDoPonto::Forro { comodo, ponto: pt }
             | ApoioDoPonto::Piso { comodo, ponto: pt } => {
@@ -206,7 +219,7 @@ pub(crate) fn desenhar_pontos_na_planta(
                 {
                     continue;
                 }
-                desenhar_simbolo(c, id.uuid(), ponto, (pt.x, pt.y), (0.0, 1.0));
+                desenhar_simbolo(c, id.uuid(), ponto, (pt.x, pt.y), (0.0, 1.0), etiquetas);
             }
         }
     }
@@ -223,6 +236,7 @@ pub(crate) fn desenhar_pontos_na_elevacao(
     projeto: &Projeto,
     g: &ParedeGeo,
     olhar: Olhar,
+    etiquetas: &mut Vec<Etiqueta>,
 ) {
     let l = g.comprimento;
     let h = |s: f64| olhar.h(s, l);
@@ -241,6 +255,6 @@ pub(crate) fn desenhar_pontos_na_elevacao(
             Some(mm) if mm.is_finite() => mm,
             _ => FAIXA_A_DEFINIR_MM,
         };
-        desenhar_simbolo(c, id.uuid(), ponto, (x, z), (0.0, 1.0));
+        desenhar_simbolo(c, id.uuid(), ponto, (x, z), (0.0, 1.0), etiquetas);
     }
 }

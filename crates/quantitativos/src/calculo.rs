@@ -21,7 +21,7 @@ use modelo::{
 use crate::associacao::{
     EixoDeParede, cobertura_do_contorno_com_altura, largura_recebida, trecho_da_abertura,
 };
-use crate::perfil::{AlturaParedeAcabamento, PerfilQuantitativos, TipoRevestimento};
+use crate::perfil::{AlturaParedeAcabamento, PerfilQuantitativos, Textos, TipoRevestimento};
 
 const MM_POR_M: f64 = 1_000.0;
 const MM2_POR_M2: f64 = 1_000_000.0;
@@ -358,74 +358,14 @@ fn soma_estavel(valores: impl IntoIterator<Item = f64>) -> f64 {
     v.iter().fold(0.0, |a, b| a + b)
 }
 
-/// Calcula os seis quadros e os avisos do projeto, conforme o perfil.
-///
-/// O perfil não é validado aqui (quem exporta valida antes). Quantidades em `f64`, em m, m²
-/// e m³; o arredondamento é só da saída.
-pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativos {
-    let regras = &perfil.regras;
-    let textos = &perfil.textos;
-    let mut avisos: Vec<AvisoQuantitativo> = Vec::new();
-
-    // ---- Ordenações -----------------------------------------------------------------------
-    let mut niveis: Vec<(Id<Nivel>, &Nivel)> = projeto.niveis().iter().collect();
-    niveis.sort_by(|a, b| {
-        a.1.ordem
-            .cmp(&b.1.ordem)
-            .then_with(|| a.1.nome.cmp(&b.1.nome))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    let posicao_do_nivel: BTreeMap<Id<Nivel>, usize> = niveis
-        .iter()
-        .enumerate()
-        .map(|(i, (id, _))| (*id, i))
-        .collect();
-    let posicao = |nivel: Id<Nivel>| posicao_do_nivel.get(&nivel).copied().unwrap_or(usize::MAX);
-    let nome_do_nivel =
-        |nivel: Id<Nivel>| nome_ou_vazio(projeto.obter(nivel).map(|n| n.nome.as_str()));
-
-    let mut comodos: Vec<(Id<Comodo>, &Comodo)> = projeto.comodos().iter().collect();
-    comodos.sort_by(|a, b| {
-        posicao(a.1.nivel)
-            .cmp(&posicao(b.1.nivel))
-            .then_with(|| a.1.nome.cmp(&b.1.nome))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-
-    // Paredes: (ordem do ambiente, nome do ambiente, ambiente, inicio.x, inicio.y, fim.x,
-    // fim.y, id). O identificador do ambiente entra depois do nome só para que dois ambientes
-    // com o mesmo nome não misturem a numeração "Parede N".
-    let chave_do_ambiente = |id: Id<Ambiente>| -> (u32, String) {
-        projeto
-            .obter(id)
-            .map_or((u32::MAX, String::new()), |a| (a.ordem, a.nome.clone()))
-    };
-    let mut paredes: Vec<(Id<Parede>, &Parede)> = projeto.paredes().iter().collect();
-    paredes.sort_by(|a, b| {
-        let (pa, pb) = (a.1, b.1);
-        chave_do_ambiente(pa.ambiente)
-            .cmp(&chave_do_ambiente(pb.ambiente))
-            .then_with(|| pa.ambiente.cmp(&pb.ambiente))
-            .then_with(|| pa.inicio.x.total_cmp(&pb.inicio.x))
-            .then_with(|| pa.inicio.y.total_cmp(&pb.inicio.y))
-            .then_with(|| pa.fim.x.total_cmp(&pb.fim.x))
-            .then_with(|| pa.fim.y.total_cmp(&pb.fim.y))
-            .then_with(|| a.0.cmp(&b.0))
-    });
-    let mut rotulos: BTreeMap<Id<Parede>, String> = BTreeMap::new();
-    let mut contagem_no_ambiente: BTreeMap<Id<Ambiente>, usize> = BTreeMap::new();
-    for (id, p) in &paredes {
-        let n = contagem_no_ambiente.entry(p.ambiente).or_insert(0);
-        *n += 1;
-        rotulos.insert(*id, textos.rotulo_da_parede(*n));
-    }
-    let rotulo_da_parede = |id: Id<Parede>| rotulos.get(&id).cloned().unwrap_or_default();
-    let nome_do_ambiente =
-        |id: Id<Ambiente>| nome_ou_vazio(projeto.obter(id).map(|a| a.nome.as_str()));
-
-    // ---- Aberturas: trecho, cômodos que recebem e código ----------------------------------
-    let casas_comprimento = perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA);
-    let casas_codigo = casas_comprimento.max(CASAS_MINIMAS_DO_CODIGO);
+/// Numeração das esquadrias (A6, S9): o código de cada grupo de medidas. Código digitado no
+/// detalhe reserva o número; a automática pula os que já existem.
+fn numerar_codigos(
+    projeto: &Projeto,
+    textos: &Textos,
+    casas_codigo: u8,
+    avisos: &mut Vec<AvisoQuantitativo>,
+) -> BTreeMap<MedidasDeCodigo, String> {
     let mut codigos_por_medidas: BTreeMap<MedidasDeCodigo, String> = BTreeMap::new();
     let mut codigo_usuario_por_medidas: BTreeMap<MedidasDeCodigo, BTreeSet<String>> =
         BTreeMap::new();
@@ -501,6 +441,99 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             codigos_por_medidas.insert(m, codigo);
         }
     }
+    codigos_por_medidas
+}
+
+/// Código de cada abertura do projeto, do jeito que o quadro de esquadrias o escreve (mesma
+/// numeração de [`calcular`]). Abertura sem parede também entra.
+pub fn codigos_das_aberturas(
+    projeto: &Projeto,
+    perfil: &PerfilQuantitativos,
+) -> BTreeMap<Id<Abertura>, String> {
+    let casas_comprimento = perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA);
+    let casas_codigo = casas_comprimento.max(CASAS_MINIMAS_DO_CODIGO);
+    let mut avisos: Vec<AvisoQuantitativo> = Vec::new();
+    let por_medidas = numerar_codigos(projeto, &perfil.textos, casas_codigo, &mut avisos);
+    projeto
+        .aberturas()
+        .iter()
+        .filter_map(|(id, a)| {
+            por_medidas
+                .get(&medidas_de_codigo(a, casas_codigo))
+                .map(|cod| (id, cod.clone()))
+        })
+        .collect()
+}
+
+/// Calcula os seis quadros e os avisos do projeto, conforme o perfil.
+///
+/// O perfil não é validado aqui (quem exporta valida antes). Quantidades em `f64`, em m, m²
+/// e m³; o arredondamento é só da saída.
+pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativos {
+    let regras = &perfil.regras;
+    let textos = &perfil.textos;
+    let mut avisos: Vec<AvisoQuantitativo> = Vec::new();
+
+    // ---- Ordenações -----------------------------------------------------------------------
+    let mut niveis: Vec<(Id<Nivel>, &Nivel)> = projeto.niveis().iter().collect();
+    niveis.sort_by(|a, b| {
+        a.1.ordem
+            .cmp(&b.1.ordem)
+            .then_with(|| a.1.nome.cmp(&b.1.nome))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let posicao_do_nivel: BTreeMap<Id<Nivel>, usize> = niveis
+        .iter()
+        .enumerate()
+        .map(|(i, (id, _))| (*id, i))
+        .collect();
+    let posicao = |nivel: Id<Nivel>| posicao_do_nivel.get(&nivel).copied().unwrap_or(usize::MAX);
+    let nome_do_nivel =
+        |nivel: Id<Nivel>| nome_ou_vazio(projeto.obter(nivel).map(|n| n.nome.as_str()));
+
+    let mut comodos: Vec<(Id<Comodo>, &Comodo)> = projeto.comodos().iter().collect();
+    comodos.sort_by(|a, b| {
+        posicao(a.1.nivel)
+            .cmp(&posicao(b.1.nivel))
+            .then_with(|| a.1.nome.cmp(&b.1.nome))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    // Paredes: (ordem do ambiente, nome do ambiente, ambiente, inicio.x, inicio.y, fim.x,
+    // fim.y, id). O identificador do ambiente entra depois do nome só para que dois ambientes
+    // com o mesmo nome não misturem a numeração "Parede N".
+    let chave_do_ambiente = |id: Id<Ambiente>| -> (u32, String) {
+        projeto
+            .obter(id)
+            .map_or((u32::MAX, String::new()), |a| (a.ordem, a.nome.clone()))
+    };
+    let mut paredes: Vec<(Id<Parede>, &Parede)> = projeto.paredes().iter().collect();
+    paredes.sort_by(|a, b| {
+        let (pa, pb) = (a.1, b.1);
+        chave_do_ambiente(pa.ambiente)
+            .cmp(&chave_do_ambiente(pb.ambiente))
+            .then_with(|| pa.ambiente.cmp(&pb.ambiente))
+            .then_with(|| pa.inicio.x.total_cmp(&pb.inicio.x))
+            .then_with(|| pa.inicio.y.total_cmp(&pb.inicio.y))
+            .then_with(|| pa.fim.x.total_cmp(&pb.fim.x))
+            .then_with(|| pa.fim.y.total_cmp(&pb.fim.y))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let mut rotulos: BTreeMap<Id<Parede>, String> = BTreeMap::new();
+    let mut contagem_no_ambiente: BTreeMap<Id<Ambiente>, usize> = BTreeMap::new();
+    for (id, p) in &paredes {
+        let n = contagem_no_ambiente.entry(p.ambiente).or_insert(0);
+        *n += 1;
+        rotulos.insert(*id, textos.rotulo_da_parede(*n));
+    }
+    let rotulo_da_parede = |id: Id<Parede>| rotulos.get(&id).cloned().unwrap_or_default();
+    let nome_do_ambiente =
+        |id: Id<Ambiente>| nome_ou_vazio(projeto.obter(id).map(|a| a.nome.as_str()));
+
+    // ---- Aberturas: trecho, cômodos que recebem e código ----------------------------------
+    let casas_comprimento = perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA);
+    let casas_codigo = casas_comprimento.max(CASAS_MINIMAS_DO_CODIGO);
+    let codigos_por_medidas = numerar_codigos(projeto, textos, casas_codigo, &mut avisos);
     let mut aberturas: Vec<InfoAbertura<'_>> = Vec::new();
     for (_, a) in projeto.aberturas().iter() {
         let Some(parede) = projeto.obter(a.parede) else {

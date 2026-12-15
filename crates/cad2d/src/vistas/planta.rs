@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use modelo::{
-    Abertura, Ambiente, Canto, Fase, Id, IdQualquer, ImpressaoDaParte, Lado, LadoPorta, Movel,
-    Nivel, ObjetoMalha, Papel, Parede, ParteDaMalha, Passa, Projeto, Receita, SentidoAbertura,
-    TipoAbertura, TipoDeCanto, TipoDeFolha, Transformacao, Usinagem, Uuid,
+    Abertura, Ambiente, Canto, Comodo, ETIQUETA_A_DEFINIR_COTA, Fase, Id, IdQualquer,
+    ImpressaoDaParte, Lado, LadoPorta, Movel, Nivel, ObjetoMalha, Papel, Parede, ParteDaMalha,
+    Passa, Projeto, Receita, SentidoAbertura, TipoAbertura, TipoDeCanto, TipoDeFolha,
+    Transformacao, Usinagem, Uuid,
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
@@ -21,6 +22,9 @@ use super::movel::{
 use super::parede::{
     ParedeGeo, Vao, e_de_comprimento_zero, intervalos_dos_vaos, parede_do_nivel, paredes_do_nivel,
     pecas_da_parede, vaos_por_parede,
+};
+use super::rotulos::{
+    ALTURA_MINIMA_ETIQUETA_PAPEL_MM, Etiqueta, RotuloCandidato, escrever_etiquetas,
 };
 use super::{AvisoDaVista, CodigoDeAviso, Escopo, EstiloDeHachura, ParametrosVista, Vista};
 
@@ -249,20 +253,44 @@ pub fn gerar_planta_com_caixas_p99(
     }
     // Objetos estruturais (pilares, vigas e lajes).
     desenhar_estruturais(&mut c, projeto, nivel);
+    // Etiquetas da vista (D7): escritas por último, para desviar de textos e cotas já desenhados.
+    let mut etiquetas: Vec<Etiqueta> = Vec::new();
     // Escadas e rampas.
-    super::obra::desenhar_escadas_na_planta(&mut c, projeto, nivel);
+    super::obra::desenhar_escadas_na_planta(&mut c, projeto, nivel, &mut etiquetas);
     // Pontos de instalação (NBR 5444).
-    super::pontos::desenhar_pontos_na_planta(&mut c, projeto, nivel, &desenhadas);
+    // Os símbolos dos pontos saem já; as etiquetas dos pontos vão para o fim (ver abaixo).
+    super::pontos::desenhar_pontos_na_planta(&mut c, projeto, nivel, &desenhadas, &mut etiquetas);
     // Móveis.
     let n_moveis = desenhar_moveis(&mut c, projeto, &conjunto);
     // Blocos e partes em quarentena: contorno tracejado laranja da projeção da caixa.
     desenhar_quarentena(&mut c, projeto, &conjunto, caixas_p99);
-    // Nomes dos ambientes.
-    for &a in &ambientes {
-        nome_do_ambiente(&mut c, projeto, a, &desenhadas);
-    }
     let n_paredes = desenhadas.len();
     let cotas = super::cotagem::cotas_da_planta(&mut c, projeto, &desenhadas, &vaos, &conjunto);
+    // Etiquetas (D7): nome, área, nível e piso de cada ambiente, e o código de cada abertura. São as
+    // últimas, para desviar dos textos e das cotas que já estão no desenho.
+    let esc = c.p.escala_valida();
+    let nivel_txt = texto_do_nivel(projeto, nivel);
+    for (cid, comodo) in projeto.comodos().iter() {
+        if Some(comodo.nivel) != nivel {
+            continue;
+        }
+        if comodo.ambiente.is_some_and(|a| !conjunto.contains(&a)) {
+            continue;
+        }
+        etiquetas_do_comodo(projeto, cid, comodo, esc, &nivel_txt, &mut etiquetas);
+    }
+    // Ambiente sem cômodo: o nome dele (quando há cômodo, o nome é o do cômodo).
+    for &a in &ambientes {
+        let tem_comodo = projeto
+            .comodos()
+            .iter()
+            .any(|(_, k)| k.ambiente == Some(a) && k.contorno.iter().all(|p| p.e_finito()));
+        if !tem_comodo {
+            etiqueta_do_ambiente_sem_comodo(projeto, a, &desenhadas, esc, &mut etiquetas);
+        }
+    }
+    etiquetas_das_aberturas(projeto, &desenhadas, &vaos, esc, &mut etiquetas);
+    escrever_etiquetas(&mut c, &etiquetas);
     Vista {
         documento: c.doc,
         avisos: c.avisos,
@@ -965,48 +993,147 @@ fn marca_da_frente(caixa: &CaixaDoMovel, fundo: [f64; 3]) -> (P, P) {
     }
 }
 
-/// O nome do ambiente (e a área do cômodo que aponta para ele), no centro do cômodo ou das
-/// paredes.
-fn nome_do_ambiente(
-    c: &mut Construtor<'_>,
+/// Nível de um cômodo ou ambiente como a planta escreve: "±0,00", "+2,80" ou "A DEFINIR".
+fn texto_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> (String, bool) {
+    let Some(n) = nivel.and_then(|id| projeto.obter(id)) else {
+        return ("±0,00".to_owned(), false);
+    };
+    if projeto.campo_a_definir(&n.etiquetas, ETIQUETA_A_DEFINIR_COTA) {
+        return ("A DEFINIR".to_owned(), true);
+    }
+    let m = n.elevacao / 1000.0;
+    if m.abs() < 0.0005 {
+        ("±0,00".to_owned(), false)
+    } else {
+        (format!("{m:+.2}").replace('.', ","), false)
+    }
+}
+
+/// As etiquetas de um cômodo (D7): o nome (3,5 mm de papel, no centro) e a linha de área, nível e
+/// piso (2,5 mm, embaixo do nome). Piso sem cadastro é "A DEFINIR", e a linha sai em vermelho.
+fn etiquetas_do_comodo(
+    projeto: &Projeto,
+    cid: Id<Comodo>,
+    comodo: &Comodo,
+    esc: f64,
+    nivel: &(String, bool),
+    saida: &mut Vec<Etiqueta>,
+) {
+    if comodo.contorno.len() < 3 || !comodo.contorno.iter().all(|p| p.e_finito()) {
+        return;
+    }
+    let pts: Vec<P> = comodo.contorno.iter().map(|p| (p.x, p.y)).collect();
+    let centro = centroide(&pts);
+    let piso = projeto
+        .pisos()
+        .iter()
+        .find(|(_, p)| p.comodo == cid)
+        .map(|(_, p)| p.acabamento.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let (piso_txt, piso_a_definir) = match piso {
+        Some(t) => (t, false),
+        None => ("A DEFINIR".to_owned(), true),
+    };
+    let altura_nome = 3.5 * esc;
+    saida.push(Etiqueta {
+        base: cid.uuid(),
+        papel: "nome",
+        indice: 0,
+        cand: RotuloCandidato {
+            ancora: centro,
+            texto: comodo.nome.clone(),
+            altura_modelo: altura_nome,
+            rotacao: 0.0,
+        },
+        vermelha: false,
+    });
+    saida.push(Etiqueta {
+        base: cid.uuid(),
+        papel: "area",
+        indice: 0,
+        cand: RotuloCandidato {
+            ancora: (centro.0, centro.1 - 1.8 * altura_nome),
+            texto: format!(
+                "{} m² | N.A. {} | {piso_txt}",
+                formatar_area(comodo.area_m2()),
+                nivel.0
+            ),
+            altura_modelo: ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc,
+            rotacao: 0.0,
+        },
+        vermelha: piso_a_definir || nivel.1,
+    });
+}
+
+/// O nome de um ambiente que não tem cômodo (o nome da parede, no centro das paredes dele).
+fn etiqueta_do_ambiente_sem_comodo(
     projeto: &Projeto,
     id: Id<Ambiente>,
     paredes: &[&ParedeGeo],
+    esc: f64,
+    saida: &mut Vec<Etiqueta>,
 ) {
     let Some(a) = projeto.obter(id) else { return };
-    let comodo = projeto
-        .comodos()
+    let pts: Vec<P> = paredes
         .iter()
-        .find(|(_, k)| k.ambiente == Some(id) && k.contorno.iter().all(|p| p.e_finito()));
-    let (centro, area) = match comodo {
-        Some((_, k)) => {
-            let pts: Vec<P> = k.contorno.iter().map(|p| (p.x, p.y)).collect();
-            (
-                centroide(&pts),
-                Some(area_com_sinal(&pts).abs() / 1_000_000.0),
-            )
+        .filter(|g| g.ambiente == id)
+        .flat_map(|g| [g.inicio, g.ponto(g.comprimento, 0.0)])
+        .collect();
+    if pts.is_empty() {
+        return;
+    }
+    let cx = caixa_dos_pontos(&pts);
+    saida.push(Etiqueta {
+        base: id.uuid(),
+        papel: "nome",
+        indice: 0,
+        cand: RotuloCandidato {
+            ancora: ((cx[0] + cx[2]) / 2.0, (cx[1] + cx[3]) / 2.0),
+            texto: a.nome.clone(),
+            altura_modelo: 3.5 * esc,
+            rotacao: 0.0,
+        },
+        vermelha: false,
+    });
+}
+
+/// O código de cada abertura desenhada (o do quantitativos), do lado de fora da parede.
+fn etiquetas_das_aberturas(
+    projeto: &Projeto,
+    paredes: &[&ParedeGeo],
+    vaos: &HashMap<Id<Parede>, Vec<Vao<'_>>>,
+    esc: f64,
+    saida: &mut Vec<Etiqueta>,
+) {
+    let codigos = quantitativos::perfis_de_fabrica()
+        .into_iter()
+        .next()
+        .map(|perfil| quantitativos::codigos_das_aberturas(projeto, &perfil))
+        .unwrap_or_default();
+    for g in paredes {
+        let Some(lista) = vaos.get(&g.id) else {
+            continue;
+        };
+        for vao in lista {
+            let Some(codigo) = codigos.get(&vao.id) else {
+                continue;
+            };
+            let meio_s = (vao.s0 + vao.s1) / 2.0;
+            let meio_f = (g.f[0] + g.f[1]) / 2.0;
+            let p = g.ponto(meio_s, meio_f);
+            saida.push(Etiqueta {
+                base: vao.id.uuid(),
+                papel: "codigo",
+                indice: 0,
+                cand: RotuloCandidato {
+                    rotacao: 0.0,
+                    ancora: (p.0 + g.n.0 * 3.0 * esc, p.1 + g.n.1 * 3.0 * esc),
+                    texto: codigo.clone(),
+                    altura_modelo: ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc,
+                },
+                vermelha: false,
+            });
         }
-        None => {
-            let pts: Vec<P> = paredes
-                .iter()
-                .filter(|g| g.ambiente == id)
-                .flat_map(|g| [g.inicio, g.ponto(g.comprimento, 0.0)])
-                .collect();
-            if pts.is_empty() {
-                return;
-            }
-            let cx = caixa_dos_pontos(&pts);
-            (((cx[0] + cx[2]) / 2.0, (cx[1] + cx[3]) / 2.0), None)
-        }
-    };
-    let altura = 3.5 * c.p.escala_valida();
-    let ident = c.id(id.uuid(), "nome", 0);
-    c.texto_centrado(ident, centro, altura, &a.nome, 0.0);
-    if let Some(m2) = area {
-        let texto = format!("{} m²", formatar_area(m2));
-        let ident = c.id(id.uuid(), "area", 0);
-        let abaixo = (centro.0, centro.1 - 1.8 * altura);
-        c.texto_centrado(ident, abaixo, 2.5 * c.p.escala_valida(), &texto, 0.0);
     }
 }
 

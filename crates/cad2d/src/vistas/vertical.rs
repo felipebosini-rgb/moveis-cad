@@ -236,7 +236,15 @@ pub fn gerar_elevacao(
         }
     }
     // Pontos de instalação na parede.
-    super::pontos::desenhar_pontos_na_elevacao(&mut c, projeto, g, olhar);
+    // As etiquetas dos pontos saem depois das cotas, para desviar delas (D7).
+    let mut etiquetas_dos_pontos = Vec::new();
+    super::pontos::desenhar_pontos_na_elevacao(
+        &mut c,
+        projeto,
+        g,
+        olhar,
+        &mut etiquetas_dos_pontos,
+    );
     texto_do_titulo(
         &mut c,
         base,
@@ -245,6 +253,7 @@ pub fn gerar_elevacao(
         "ELEVAÇÃO",
     );
     let cotas = super::cotagem::cotas_da_elevacao(&mut c, projeto, g, &lista, olhar, &mostrados);
+    super::rotulos::escrever_etiquetas(&mut c, &etiquetas_dos_pontos);
     Vista {
         origens: Default::default(),
         documento: c.doc,

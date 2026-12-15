@@ -4196,3 +4196,34 @@ itens 5, 6, 2 e 7 entram em commits próprios depois destes. `VERSAO_FORMATO` (2
 - Corte do prédio inteiro (formato).
 - Cotas de altura nos cortes (religação de cota em corte).
 - Cômodo com canto que não é ponta de parede (Cozinha, comprimento): sem cota.
+
+### Etiquetas (item 5)
+
+- **Cômodo** (`vistas/planta.rs`, `etiquetas_do_comodo`): nome do cômodo (3,5 mm de papel, no centro) e linha
+  "área m² | N.A. nível | piso" (2,5 mm). Antes a planta escrevia só o nome do ambiente. Piso sem cadastro sai "A DEFINIR"
+  e a linha inteira sai em vermelho. Ambiente sem cômodo mantém o nome dele (decisão: quando há cômodo, o nome é o do cômodo).
+- **Abertura**: código do quantitativos (`quantitativos::codigos_das_aberturas`, a mesma numeração do quadro de
+  esquadrias: a tabela de números saiu de `calcular` para uma função própria, sem mudar a saída).
+- **Ponto** (`vistas/pontos.rs`) e **escada** (SOBE/RAMPA, `vistas/obra.rs`): entram na mesma fila de etiquetas. Altura
+  mínima de 2,5 mm (antes 1,6 mm); "A DEFINIR" em vermelho. Na elevação, a etiqueta do ponto sai depois das cotas.
+- **Anticolisão** (`vistas/rotulos.rs`, nova): textos e cotas são obstáculos (cota com folga de 3 mm de papel). Desloca
+  em passos de 2 mm de papel até 10 passos; se não couber, chamada com seta num lugar livre de até 60 passos; só então
+  empilha acima do desenho. A busca usa grade espacial (sem ela, 1 600 paredes levavam 4,4 s).
+- **Determinismo**: as etiquetas são postas em ordem de posição, não de id (o id sai diferente a cada execução e mudava
+  o resultado da escala). Sem isso, a casa saía às vezes em 1:25 e às vezes em 1:500.
+- **Cota**: a caixa da vista passa a incluir as etiquetas, então a vista é centrada com elas.
+- **Teste de interseção**: `verificar_sobreposicao_etiquetas(doc, escala)` (texto com texto e texto com cota).
+- **Altura mínima** também em `cotar_planta_arquitetura` (2,2 → 2,5 mm de papel).
+
+Ouro e expectativas que mudaram:
+
+- `tests/ouro_dxf/prancha_ouro.dxf` **regravado** (`CAD2D_REGRAVAR_OURO=1`). Motivo: as etiquetas da planta agora
+  desviam de cotas e a caixa da vista inclui as etiquetas; a vista fica centrada 75 mm de modelo mais adiante. Todas as
+  coordenadas do desenho mudaram por esse deslocamento (nenhuma outra entidade mudou).
+- `tests/vistas_cotas.rs` (propriedade "mover móvel só mexe na cota dele"): compara só as cotas, porque as etiquetas
+  mudam de lugar quando uma cota anda.
+- `tests/pontos_cozinha_d5.rs`: conta só a etiqueta de ponto ("sigla A DEFINIR"), porque o "A DEFINIR" de piso também
+  entra na planta.
+
+Fora deste item (pendências): os nomes dos móveis (`nomes_dos_moveis`, 2,0 mm) ainda estão abaixo de 2,5 mm e não
+passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais também.

@@ -851,3 +851,29 @@ fn r11_mover_abertura_alem_da_parede_e_recusado() {
         ultimas(&s)
     );
 }
+
+// ---------------------------------------------------------------- R12: copiar e girar
+
+/// R12: COPIAR e GIRAR com a parede do modelo selecionada não fazem nada no modelo, e a planta diz
+/// que o comando ainda não existe para ela (use mover). Antes, a parede virava entidade do desenho
+/// livre, e o comando terminava com "Esta entidade não está no modelo nem numa folha".
+#[test]
+fn r12_copiar_e_girar_com_parede_do_modelo_dao_mensagem_clara() {
+    for (cmd, acao) in [("CO", "Copiar"), ("RO", "Girar")] {
+        let Sala { mut s, baixo, .. } = sala();
+        clicar(&mut s, 1000.0, 75.0);
+        assert!(s.selecao().contem(Item::Parede(baixo)));
+        let antes = cantos(&s, baixo);
+        let passos = s.historico().passos_desfazer();
+        s.planta_com(|p, m| p.linha_enter(m, cmd));
+        let linha = ultimas(&s);
+        assert!(
+            linha
+                .iter()
+                .any(|l| l.contains(&format!("{acao} parede ainda não existe; use mover"))),
+            "{cmd}: {linha:?}"
+        );
+        assert_eq!(cantos(&s, baixo), antes, "{cmd}: a parede não muda");
+        assert_eq!(s.historico().passos_desfazer(), passos, "{cmd}: sem passo");
+    }
+}

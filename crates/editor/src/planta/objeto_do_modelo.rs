@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cad2d::comandos::Comando;
+use cad2d::comandos::{Comando, NomeDoComando};
 use modelo::{
     Abertura, ApoioDoPonto, Entidade2D, Id, Parede, Ponto, Ponto2D, PontoPlanta, Projeto, Tx,
 };
@@ -559,6 +559,31 @@ impl Planta {
                     .is_some_and(|u| v.objetos.entidades.contains_key(&u))
             })
             .collect()
+    }
+
+    /// R12: COPIAR e GIRAR ainda não existem para objetos do modelo (a planta só move e estica). Com
+    /// objeto do modelo visível e selecionado, devolve a recusa com a mensagem; `None` se não é o caso.
+    pub(super) fn recusa_de_copia_e_giro(
+        &mut self,
+        mundo: &Mundo<'_>,
+        verbo: NomeDoComando,
+    ) -> Option<String> {
+        let acao = match verbo {
+            NomeDoComando::Copiar => "Copiar",
+            NomeDoComando::Girar => "Girar",
+            _ => return None,
+        };
+        let itens = self.itens_apagaveis_visiveis(mundo);
+        let primeiro = *itens.first()?;
+        let tipo = if itens
+            .iter()
+            .all(|i| nome_do_tipo(*i) == nome_do_tipo(primeiro))
+        {
+            nome_do_tipo(primeiro)
+        } else {
+            "objetos"
+        };
+        Some(format!("{acao} {tipo} ainda não existe; use mover."))
     }
 
     /// Apaga os objetos do modelo selecionados, num passo só de desfazer. Devolve `false` se não

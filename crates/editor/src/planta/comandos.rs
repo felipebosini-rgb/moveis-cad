@@ -156,6 +156,19 @@ impl Planta {
             self.linha.pedir("Comando:");
             return;
         }
+        // R12: COPIAR e GIRAR com objeto do modelo selecionado (e sem desenho livre selecionado) não
+        // existem para ele ainda: a planta diz isso, em vez de tratar as entidades geradas como desenho.
+        if let Verbo::Cad(
+            nome @ (cad2d::comandos::NomeDoComando::Copiar | cad2d::comandos::NomeDoComando::Girar),
+        ) = verbo
+            && self.maquina.is_none()
+            && self.selecao.esta_vazia()
+            && let Some(recusa) = self.recusa_de_copia_e_giro(mundo, nome)
+        {
+            self.linha.erro(recusa);
+            self.linha.pedir("Comando:");
+            return;
+        }
         match verbo {
             Verbo::Desfazer => {
                 self.desfazer_do_projeto(mundo);

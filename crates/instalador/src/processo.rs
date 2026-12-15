@@ -16,6 +16,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::diario::{Trava, caminho_do_diario};
+use crate::instalacao::{ArquivoInstalado, Instalacao};
+use crate::local::PASTA_DA_MARCA;
+use crate::pacote::{NOME_INSTALACAO, NOME_INSTALADOR, sha256_de_arquivo};
+use crate::transacao::{e_link, tirar_pasta_da_marca_se_vazia};
+
 /// Opção do relançamento elevado: o filho roda a operação e abre direto na tela de andamento.
 pub const OPCAO_ELEVADO: &str = "--elevado";
 /// Opção da autocópia (desinstalar a partir de uma cópia em %TEMP%).
@@ -350,18 +356,230 @@ pub fn devolver_imagem(imagem: &mut Imagem) -> io::Result<()> {
 /// Os argumentos do `cmd.exe` que apaga o próprio executável depois de uns segundos (o `ping` faz
 /// a espera, porque o programa ainda está aberto quando a linha roda). Se o executável está numa
 /// pasta privada de desinstalação (ver [`PREFIXO_PASTA_DO_DESINSTALADOR`]), a pasta também sai
-/// (`rd` sem `/s`: só sai se estiver vazia). Vai por `raw_arg`, sem as aspas que o Rust colocaria.
-pub fn argumentos_para_apagar_depois(exe: &Path) -> String {
+/// (`rd` sem `/s`: só sai se estiver vazia). Com `tirar_marca`, e se a pasta de cima dela é a da
+/// marca (`...\Axiordos`), essa também sai, com `rd` sem `/s`. Quem chama confere que a marca não é
+/// link: no Windows, `rd` numa junção tira a junção mesmo com o alvo cheio. Vai por `raw_arg`, sem
+/// as aspas que o Rust colocaria.
+///
+/// Com `%` ou `!` no caminho, não se apaga nada, só se espera: o `cmd` expande `%VAR%` mesmo entre
+/// aspas, e o caminho sairia diferente do que o instalador tem. A cópia fica, o que é aceitável.
+/// `/v:off` desliga a expansão `!VAR!`.
+pub fn argumentos_para_apagar_depois(exe: &Path, tirar_marca: bool) -> String {
     let texto = exe.to_string_lossy();
-    let mut linha = format!("/d /c ping -n 3 127.0.0.1 >nul & del \"{texto}\"");
+    if texto.contains(['%', '!']) {
+        return "/d /v:off /c ping -n 3 127.0.0.1 >nul".to_string();
+    }
+    let mut linha = format!("/d /v:off /c ping -n 3 127.0.0.1 >nul & del \"{texto}\"");
     // Texto, e não `Path::parent`: o caminho é do Windows (`\`), também nos testes do Linux.
     if let Some((pasta, _)) = texto.rsplit_once(['\\', '/'])
-        && let Some((_, nome)) = pasta.rsplit_once(['\\', '/'])
+        && let Some((de_cima, nome)) = pasta.rsplit_once(['\\', '/'])
         && nome.starts_with(PREFIXO_PASTA_DO_DESINSTALADOR)
     {
         linha.push_str(&format!(" & rd \"{pasta}\""));
+        let nome_de_cima = de_cima.rsplit(['\\', '/']).next().unwrap_or("");
+        if tirar_marca && nome_de_cima.eq_ignore_ascii_case(PASTA_DA_MARCA) {
+            linha.push_str(&format!(" & rd \"{de_cima}\""));
+        }
     }
     linha
+}
+
+/// Recupera o que uma desinstalação elevada que morreu no meio (queda de energia, travamento)
+/// deixou para trás. Antes da transação, `mover_para_privada` tira o `manutencao.exe` da pasta da
+/// instalação para `marca\.desinstalador-<hex>\`. Se o processo morre antes de devolver ou apagar,
+/// sobra um de dois casos:
+///
+/// - (A) a instalação ainda existe (`instalacao.json`), mas sem `manutencao.exe`: a órfã cujo
+///   executável confere com o registro (tamanho e SHA-256) volta para a pasta, e a órfã sai;
+/// - (B) a instalação já saiu, ou já tem `manutencao.exe`: as órfãs que sobraram são apagadas.
+///
+/// `pasta` é a pasta da instalação (`...\Axiordos\Arq`). `propria` é a pasta privada do próprio
+/// processo, se ele já se moveu: essa nunca é tocada. Não entra em pânico nem devolve erro: cada
+/// falha vira um aviso no retorno. Com a trava da pasta tomada por outra operação, não faz nada.
+/// Só sai o que é do desinstalador: `remove_file` no executável e `remove_dir` (pasta vazia), nunca
+/// `remove_dir_all`. Se a pasta da instalação saiu, tira a marca junto, se ficou vazia.
+///
+/// Só age se a pasta de cima de `pasta` é a marca `Axiordos` (sem diferenciar maiúsculas); outra
+/// pasta de cima não é mexida. Com diário pendente (uma operação que caiu e não foi recuperada),
+/// também não mexe em nada: quem chama recupera o diário antes, com `transacao::recuperar_se_preciso`.
+pub fn recuperar_desinstalador_esquecido(pasta: &Path, propria: Option<&Path>) -> Vec<String> {
+    let mut avisos = Vec::new();
+    let Some(marca) = pasta.parent() else {
+        return avisos;
+    };
+    let e_a_marca = marca
+        .file_name()
+        .and_then(|nome| nome.to_str())
+        .is_some_and(|nome| nome.eq_ignore_ascii_case(PASTA_DA_MARCA));
+    if !e_a_marca {
+        return avisos;
+    }
+    // A marca que não existe, não é pasta ou é link não é mexida.
+    if !fs::symlink_metadata(marca).is_ok_and(|meta| meta.is_dir() && !e_link(&meta)) {
+        return avisos;
+    }
+    let existe = match fs::symlink_metadata(pasta) {
+        Ok(meta) if e_link(&meta) => {
+            avisos.push(format!(
+                "Não recuperei o desinstalador: a pasta {} é um link.",
+                pasta.display()
+            ));
+            return avisos;
+        }
+        Ok(_) => true,
+        Err(_) => false,
+    };
+    // A trava segura a pasta até o fim: outra operação nela espera, e aqui nada é mexido.
+    let _trava = if existe {
+        match Trava::tomar(pasta) {
+            Ok(trava) => Some(trava),
+            Err(erro) => {
+                avisos.push(format!("Não recuperei o desinstalador esquecido: {erro}"));
+                return avisos;
+            }
+        }
+    } else {
+        None
+    };
+    // Com diário, a operação que caiu ainda não foi recuperada: a instalação e a órfã podem estar no
+    // meio de uma transação, e a órfã pode ser a única cópia do que o desfazer repõe. Nada é mexido.
+    if fs::symlink_metadata(caminho_do_diario(pasta)).is_ok() {
+        avisos.push(format!(
+            "Não recuperei o desinstalador esquecido em {}: há um diário de operação ainda não recuperada.",
+            pasta.display()
+        ));
+        return avisos;
+    }
+    let mut orfas = match orfas_do_desinstalador(marca, propria, &mut avisos) {
+        Ok(orfas) => orfas,
+        Err(erro) => {
+            avisos.push(format!(
+                "Não consegui ver as pastas .desinstalador em {}: {erro}",
+                marca.display()
+            ));
+            return avisos;
+        }
+    };
+    let instalacao_existe = fs::symlink_metadata(pasta.join(NOME_INSTALACAO)).is_ok();
+    let exe_existe = fs::symlink_metadata(pasta.join(NOME_INSTALADOR)).is_ok();
+    if existe && instalacao_existe && !exe_existe {
+        // Caso A. Sem registro legível não há como conferir a órfã: nada é apagado.
+        let registro = match Instalacao::ler(pasta) {
+            Ok(Some(registro)) => registro,
+            _ => {
+                avisos.push(format!(
+                    "A instalação está sem o desinstalador e o registro não se lê; não mexi nas pastas .desinstalador em {}.",
+                    marca.display()
+                ));
+                return avisos;
+            }
+        };
+        let esperado = registro
+            .arquivos
+            .iter()
+            .find(|a| a.caminho == NOME_INSTALADOR);
+        let achada = esperado.and_then(|e| {
+            orfas
+                .iter()
+                .position(|(_, exe)| confere_com_o_registro(exe, e))
+        });
+        // Sem cópia que confira, pode ser a única: nenhuma órfã é apagada.
+        let Some(indice) = achada else {
+            avisos.push(format!(
+                "A instalação está sem o desinstalador e nenhuma pasta .desinstalador em {} confere com o registro; não apaguei nada.",
+                marca.display()
+            ));
+            return avisos;
+        };
+        let (pasta_orfa, exe) = orfas.remove(indice);
+        if let Err(erro) = fs::rename(&exe, pasta.join(NOME_INSTALADOR)) {
+            avisos.push(format!(
+                "Não devolvi o desinstalador para {}: {erro}",
+                pasta.display()
+            ));
+            return avisos;
+        }
+        if let Err(erro) = fs::remove_dir(&pasta_orfa) {
+            avisos.push(format!(
+                "Não apaguei a pasta {}: {erro}",
+                pasta_orfa.display()
+            ));
+        }
+    }
+    // Caso B, ou o caso A já resolvido: o que sobrou é de uma desinstalação que não chegou a apagar.
+    for (pasta_orfa, exe) in orfas {
+        if let Err(erro) = fs::remove_file(&exe) {
+            avisos.push(format!("Não apaguei {}: {erro}", exe.display()));
+            continue;
+        }
+        if let Err(erro) = fs::remove_dir(&pasta_orfa) {
+            avisos.push(format!(
+                "Não apaguei a pasta {}: {erro}",
+                pasta_orfa.display()
+            ));
+        }
+    }
+    if fs::symlink_metadata(pasta).is_err() {
+        tirar_pasta_da_marca_se_vazia(pasta);
+    }
+    avisos
+}
+
+/// As pastas `.desinstalador-<hex>` da marca que são de verdade (não links) e têm um
+/// `manutencao.exe` que é arquivo comum, com o caminho dos dois, em ordem. A pasta `propria` fica de
+/// fora. Uma entrada que não se lê é ignorada. Um executável que não abre para escrita está em uso
+/// (no Windows, uma imagem em execução não é renomeada nem apagada): não entra na lista, e há um aviso.
+/// Abrir não trunca nem escreve; só se confere.
+fn orfas_do_desinstalador(
+    marca: &Path,
+    propria: Option<&Path>,
+    avisos: &mut Vec<String>,
+) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+    let mut orfas = Vec::new();
+    for entrada in fs::read_dir(marca)? {
+        let Ok(entrada) = entrada else {
+            continue;
+        };
+        let nome = entrada.file_name();
+        let Some(texto) = nome.to_str() else {
+            continue;
+        };
+        if !texto.starts_with(PREFIXO_PASTA_DO_DESINSTALADOR) {
+            continue;
+        }
+        let pasta_orfa = entrada.path();
+        if propria.is_some_and(|p| p == pasta_orfa || p.file_name() == Some(nome.as_os_str())) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&pasta_orfa) else {
+            continue;
+        };
+        if !meta.is_dir() || e_link(&meta) {
+            continue;
+        }
+        let exe = pasta_orfa.join(NOME_INSTALADOR);
+        if !fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file() && !e_link(&m)) {
+            continue;
+        }
+        if fs::OpenOptions::new().write(true).open(&exe).is_err() {
+            avisos.push(format!(
+                "Não mexi em {}: o desinstalador está em uso ou sem permissão de escrita.",
+                pasta_orfa.display()
+            ));
+            continue;
+        }
+        orfas.push((pasta_orfa, exe));
+    }
+    orfas.sort();
+    Ok(orfas)
+}
+
+/// `true` se o arquivo tem o tamanho e o SHA-256 que o registro dá ao `manutencao.exe` instalado.
+fn confere_com_o_registro(exe: &Path, esperado: &ArquivoInstalado) -> bool {
+    matches!(
+        sha256_de_arquivo(exe),
+        Ok((tamanho, sha256)) if tamanho == esperado.tamanho && sha256 == esperado.sha256
+    )
 }
 
 /// O que o processo faz ao fim de uma operação que pediu para abrir o programa instalado.
@@ -665,6 +883,17 @@ mod windows_impl {
         Ok(())
     }
 
+    /// A pasta privada onde está a imagem deste processo, se ela foi movida para lá. `None` se a
+    /// imagem está no lugar ou já voltou. Quem chama passa para `recuperar_desinstalador_esquecido`,
+    /// que nunca toca nessa pasta.
+    pub fn pasta_privada_atual() -> Option<PathBuf> {
+        estado()
+            .imagem
+            .as_ref()
+            .filter(|imagem| imagem.movida())
+            .and_then(|imagem| imagem.privada.clone())
+    }
+
     /// Marca que a desinstalação terminou com sucesso (quem chama é a janela, no `Evento::Concluido`).
     pub fn registrar_desinstalacao_concluida() {
         estado().concluiu = true;
@@ -717,14 +946,25 @@ mod windows_impl {
         )))
     }
 
+    /// Se a pasta de cima da privada (a marca, `...\Axiordos`) pode sair junto: existe, é pasta e
+    /// não é link. Um link ou junção fica como está, porque o `rd` nele tiraria só o link, e o
+    /// alvo não é do instalador.
+    fn marca_pode_sair(exe: &Path) -> bool {
+        exe.parent()
+            .and_then(Path::parent)
+            .and_then(|marca| fs::symlink_metadata(marca).ok())
+            .is_some_and(|meta| meta.is_dir() && !crate::transacao::e_link(&meta))
+    }
+
     /// Agenda o apagamento de `exe` em segundo plano (sem janela) e volta na hora. O `cmd` roda da
     /// System32: assim o `rd` da pasta privada funciona (o `cmd` não segura a pasta que apaga). Se
     /// falhar, a cópia fica em %TEMP% ou na pasta privada, o que é aceitável.
     pub fn apagar_ao_sair(exe: &Path) -> Resultado<()> {
         let sistema = pasta_do_sistema().map_err(falha_io)?;
+        let tirar_marca = marca_pode_sair(exe);
         Command::new(sistema.join("cmd.exe"))
             .current_dir(&sistema)
-            .raw_arg(argumentos_para_apagar_depois(exe))
+            .raw_arg(argumentos_para_apagar_depois(exe, tirar_marca))
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -893,8 +1133,8 @@ mod windows_impl {
 pub use windows_impl::{
     abrir_programa, anexar_ao_terminal, apagar_ao_sair, apagar_copia_movida, copiar_texto,
     devolver_copia_movida, endurecer_busca_de_dlls, iniciar_copia_temporaria, mostrar_erro,
-    mover_para_privada, reduzir_movimento, registrar_desinstalacao_concluida, relancar_elevado,
-    sou_administrador, suporte_grafico,
+    mover_para_privada, pasta_privada_atual, reduzir_movimento, registrar_desinstalacao_concluida,
+    relancar_elevado, sou_administrador, suporte_grafico,
 };
 
 #[cfg(not(windows))]
@@ -939,6 +1179,12 @@ pub fn devolver_copia_movida() -> Resultado<()> {
 /// Stub fora do Windows: não há estado de desinstalação a registrar.
 #[cfg(not(windows))]
 pub fn registrar_desinstalacao_concluida() {}
+
+/// Stub fora do Windows: a imagem nunca sai da pasta, então não há pasta privada.
+#[cfg(not(windows))]
+pub fn pasta_privada_atual() -> Option<PathBuf> {
+    None
+}
 
 /// Stub fora do Windows: não há cópia movida para apagar.
 #[cfg(not(windows))]
@@ -1185,12 +1431,31 @@ mod testes {
             "C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\manutencao.exe",
         );
         assert_eq!(
-            argumentos_para_apagar_depois(exe),
-            "/d /c ping -n 3 127.0.0.1 >nul & del \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\manutencao.exe\" & rd \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\""
+            argumentos_para_apagar_depois(exe, true),
+            "/d /v:off /c ping -n 3 127.0.0.1 >nul & del \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\manutencao.exe\" & rd \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\" & rd \"C:\\Program Files\\Axiordos\""
+        );
+        // Se a pasta de cima da privada não é a da marca, ela não sai.
+        let outra = Path::new("D:\\Outros\\.desinstalador-00000000000000ab\\manutencao.exe");
+        assert_eq!(
+            argumentos_para_apagar_depois(outra, true),
+            "/d /v:off /c ping -n 3 127.0.0.1 >nul & del \"D:\\Outros\\.desinstalador-00000000000000ab\\manutencao.exe\" & rd \"D:\\Outros\\.desinstalador-00000000000000ab\""
+        );
+        // A marca sai sem diferenciar maiúsculas.
+        let caixa = Path::new(
+            "C:\\Program Files\\AXIORDOS\\.desinstalador-00000000000000ab\\manutencao.exe",
+        );
+        assert!(
+            argumentos_para_apagar_depois(caixa, true)
+                .ends_with(" & rd \"C:\\Program Files\\AXIORDOS\"")
+        );
+        // Se a marca é link (`tirar_marca` false), a privada sai mas a marca não é tocada.
+        assert_eq!(
+            argumentos_para_apagar_depois(exe, false),
+            "/d /v:off /c ping -n 3 127.0.0.1 >nul & del \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\manutencao.exe\" & rd \"C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\""
         );
         // Uma pasta comum (ex.: %TEMP%) nunca é apagada junto.
         let temp = Path::new("C:\\Users\\ana\\AppData\\Local\\Temp\\AxiordosArq-manutencao-1.exe");
-        assert!(!argumentos_para_apagar_depois(temp).contains(" rd "));
+        assert!(!argumentos_para_apagar_depois(temp, true).contains(" rd "));
         assert_eq!(
             nome_da_pasta_do_desinstalador(0xab),
             ".desinstalador-00000000000000ab"
@@ -1215,12 +1480,31 @@ mod testes {
     fn comando_de_apagar_depois_e_nome_da_copia() {
         let exe = Path::new("C:\\Users\\ana\\AppData\\Local\\Temp\\AxiordosArq-manutencao-1.exe");
         assert_eq!(
-            argumentos_para_apagar_depois(exe),
-            "/d /c ping -n 3 127.0.0.1 >nul & del \"C:\\Users\\ana\\AppData\\Local\\Temp\\AxiordosArq-manutencao-1.exe\""
+            argumentos_para_apagar_depois(exe, true),
+            "/d /v:off /c ping -n 3 127.0.0.1 >nul & del \"C:\\Users\\ana\\AppData\\Local\\Temp\\AxiordosArq-manutencao-1.exe\""
         );
         assert_eq!(
             nome_da_copia_temporaria(0x2a),
             "AxiordosArq-manutencao-000000000000002a.exe"
+        );
+    }
+
+    #[test]
+    fn caminho_com_percentual_ou_exclamacao_so_espera() {
+        // O `cmd` expande `%VAR%` mesmo entre aspas: com `%` ou `!` no caminho não se apaga nada.
+        let com_percentual = Path::new(
+            "C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\%TEMP%\\manutencao.exe",
+        );
+        assert_eq!(
+            argumentos_para_apagar_depois(com_percentual, true),
+            "/d /v:off /c ping -n 3 127.0.0.1 >nul"
+        );
+        let com_exclamacao = Path::new(
+            "C:\\Program Files\\Axiordos\\.desinstalador-00000000000000ab\\a!b\\manutencao.exe",
+        );
+        assert_eq!(
+            argumentos_para_apagar_depois(com_exclamacao, false),
+            "/d /v:off /c ping -n 3 127.0.0.1 >nul"
         );
     }
 

@@ -11,6 +11,9 @@ use crate::erro::{Codigo, Erro, Resultado};
 
 /// Nome da pasta de configuração do programa (o mesmo de `crates/app/src/configuracao_disco.rs`).
 pub const PASTA_DO_PROGRAMA: &str = "AxiordosArq";
+/// Nome da pasta da marca, em que fica a pasta do programa (`...\Axiordos\Arq`). A desinstalação
+/// tira essa pasta só se ela ficar vazia.
+pub const PASTA_DA_MARCA: &str = "Axiordos";
 /// Nome do atalho no Menu Iniciar e na área de trabalho.
 pub const NOME_ATALHO: &str = "Axiordos Arq.lnk";
 /// Folga de espaço livre exigida além do tamanho dos arquivos (64 MiB).
@@ -74,10 +77,10 @@ pub fn pasta_padrao(escopo: Escopo, ambiente: &Ambiente) -> Option<PathBuf> {
     match escopo {
         Escopo::SoParaMim => ambiente
             .caminho("LOCALAPPDATA")
-            .map(|p| p.join("Programs").join("Axiordos").join("Arq")),
+            .map(|p| p.join("Programs").join(PASTA_DA_MARCA).join("Arq")),
         Escopo::TodosUsuarios => ambiente
             .caminho("ProgramFiles")
-            .map(|p| p.join("Axiordos").join("Arq")),
+            .map(|p| p.join(PASTA_DA_MARCA).join("Arq")),
     }
 }
 
@@ -122,6 +125,8 @@ pub fn validar_pasta(pasta: &Path, ambiente: &Ambiente) -> Resultado<()> {
         return Err(recusa("o caminho precisa ser completo, com a unidade"));
     }
     let resto = if com_unidade { &s[3..] } else { &s[1..] };
+    // Segmento vazio (barra repetida) é ignorado: instalações feitas pela linha de comando podem
+    // ter caminho assim gravado, e precisam continuar desinstalando.
     let segmentos: Vec<&str> = resto.split('\\').filter(|x| !x.is_empty()).collect();
     if segmentos.is_empty() {
         return Err(recusa("é a raiz de uma unidade"));
@@ -193,16 +198,19 @@ pub fn validar_pasta(pasta: &Path, ambiente: &Ambiente) -> Resultado<()> {
 }
 
 /// `true` se a pasta fica estritamente dentro de `%ProgramFiles%` (a própria pasta não conta).
-/// Sem a variável, `false`. Não diferencia maiúsculas nem barras, como o resto deste módulo.
+/// Sem a variável, `false`. Não diferencia maiúsculas nem barras, como o resto deste módulo. Segmento
+/// vazio (barra repetida) é ignorado, como em `validar_pasta`; `.` e `..` não podem aparecer.
 pub fn dentro_de_arquivos_de_programas(pasta: &Path, ambiente: &Ambiente) -> bool {
     let (Some(base), Some(atual)) = (ambiente.valor("ProgramFiles"), pasta.to_str()) else {
         return false;
     };
     let limite = format!("{}\\", chave(base));
     let atual = chave(atual);
-    atual.starts_with(&limite)
-        && atual.len() > limite.len()
-        && !atual.split('\\').any(|segmento| segmento == "..")
+    let Some(resto) = atual.strip_prefix(&limite) else {
+        return false;
+    };
+    let segmentos: Vec<&str> = resto.split('\\').filter(|x| !x.is_empty()).collect();
+    !segmentos.is_empty() && !segmentos.iter().any(|x| *x == "." || *x == "..")
 }
 
 /// Recusa a pasta que o escopo não aceita. Para "Todos os usuários" ela tem de ficar dentro de
@@ -408,6 +416,51 @@ mod testes {
             let erro =
                 conferir_pasta_do_escopo(Path::new(p), Escopo::TodosUsuarios, &amb()).expect_err(p);
             assert_eq!(erro.codigo, Codigo::PastaNaoPermitida, "{p}");
+        }
+    }
+
+    #[test]
+    fn recusa_ponto_na_escolha_da_pasta_e_aceita_barra_repetida() {
+        for p in [
+            "D:\\Marcenaria\\.",
+            "D:\\Marcenaria\\Programa\\.",
+            "D:\\Marcenaria\\.\\Programa",
+        ] {
+            let erro = validar_pasta(Path::new(p), &amb()).expect_err(p);
+            assert_eq!(erro.codigo, Codigo::PastaNaoPermitida, "{p}");
+        }
+        // Barra repetida vinda da linha de comando (instalações antigas) é ignorada, não recusada.
+        for p in [
+            "D:\\Marcenaria\\\\Programa",
+            "D:\\Marcenaria\\Programa\\\\",
+            "D:\\Marcenaria\\Programa\\",
+        ] {
+            assert!(validar_pasta(Path::new(p), &amb()).is_ok(), "{p}");
+        }
+    }
+
+    #[test]
+    fn dentro_de_arquivos_de_programas_recusa_ponto_e_aceita_barra_repetida() {
+        for p in [
+            "C:\\Program Files\\.",
+            "C:\\Program Files\\Axiordos\\.",
+            "C:\\Program Files\\.\\Axiordos",
+            "C:\\Program Files\\Axiordos\\..\\Users",
+        ] {
+            assert!(
+                !dentro_de_arquivos_de_programas(Path::new(p), &amb()),
+                "{p}"
+            );
+            assert!(
+                conferir_pasta_do_escopo(Path::new(p), Escopo::TodosUsuarios, &amb()).is_err(),
+                "{p}"
+            );
+        }
+        for p in [
+            "C:\\Program Files\\\\Axiordos",
+            "C:\\Program Files\\Axiordos\\Arq\\",
+        ] {
+            assert!(dentro_de_arquivos_de_programas(Path::new(p), &amb()), "{p}");
         }
     }
 

@@ -255,6 +255,8 @@ pub fn tique(app: &Janela, e: &mut Estado) {
         .as_mut()
         .and_then(|tela| tela.receber_trabalho())
     {
+        // Acabou (com sucesso ou não): a barra deixa de dizer "Trocando a unidade…" ou "Aplicando…".
+        e.projeto.sessao.definir_mensagem(String::new());
         let erro = resultado.err().unwrap_or_default();
         crate::espelhar_importacao(app, e, &erro);
         crate::redesenhar(app, e);

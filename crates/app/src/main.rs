@@ -995,6 +995,14 @@ fn cancelar_importacao(app: &Janela, e: &mut Estado) {
 }
 
 fn fechar_importacao(app: &Janela, e: &mut Estado) {
+    // Fechar a tela com uma resposta ou troca de unidade calculando descarta o cálculo: a barra não
+    // pode continuar dizendo que trabalha.
+    if e.importacao
+        .as_ref()
+        .is_some_and(TelaDeImportacao::trabalhando)
+    {
+        e.projeto.sessao.definir_mensagem(String::new());
+    }
     e.importacao = None;
     e.projeto.sessao.cancelar_troca();
     e.linhas_importacao = None;

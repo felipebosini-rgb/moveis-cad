@@ -101,11 +101,11 @@ pub struct PedidoDeAplicacao {
 }
 
 impl EstadoDaSimplificacao {
-    /// Conclui, no estado da prévia, a aplicação do bloco de `pedido`. A prévia só fecha se é a do
-    /// mesmo bloco: a aberta agora pode ser a de outro. Uma recusa vai para o aviso dessa prévia (se
-    /// é a do bloco) e volta como texto para a barra de status, que o chamador põe, com a prévia
-    /// aberta ou fechada. Sucesso devolve `None`.
-    pub fn concluir(&mut self, pedido: &PedidoDeAplicacao, recusa: Option<&str>) -> Option<String> {
+    /// Conclui, no estado da prévia, a aplicação do bloco de `pedido`, e devolve o texto da barra de
+    /// status (que troca a mensagem "Aplicando…" do começo). A prévia só fecha se é a do mesmo bloco:
+    /// a aberta agora pode ser a de outro. Uma recusa vai para o aviso dessa prévia (se é a do bloco) e
+    /// para a barra, com a prévia aberta ou fechada. Sucesso devolve a barra vazia.
+    pub fn concluir(&mut self, pedido: &PedidoDeAplicacao, recusa: Option<&str>) -> String {
         let e_a_do_bloco = self.aberta && self.recurso == Some(pedido.recurso);
         match recusa {
             None => {
@@ -113,16 +113,16 @@ impl EstadoDaSimplificacao {
                     self.aberta = false;
                     self.soltar_previa();
                 }
-                None
+                String::new()
             }
             Some(erro) => {
                 if e_a_do_bloco {
                     self.aviso_erro = erro.to_owned();
                 }
-                Some(format!(
+                format!(
                     "Não foi possível aplicar a simplificação de «{}»: {erro}",
                     pedido.nome
-                ))
+                )
             }
         }
     }
@@ -394,7 +394,9 @@ pub fn concluir_aplicacao(
     });
     match aplicado {
         Ok(res) => {
-            e.simplificacao.concluir(&pedido, None);
+            // A barra deixa de dizer que aplica.
+            let barra = e.simplificacao.concluir(&pedido, None);
+            e.projeto.sessao.definir_mensagem(barra);
             e.peso_projeto.mensagem = format!(
                 "Bloco «{}» simplificado: {} → {} triângulos (erro máximo: {}; original preservado; Ctrl+Z desfaz).",
                 pedido.nome,
@@ -409,9 +411,8 @@ pub fn concluir_aplicacao(
         Err(err) => {
             // A recusa aparece na barra de status mesmo com a prévia fechada.
             let erro = err.to_string();
-            if let Some(barra) = e.simplificacao.concluir(&pedido, Some(&erro)) {
-                e.projeto.sessao.definir_mensagem(barra);
-            }
+            let barra = e.simplificacao.concluir(&pedido, Some(&erro));
+            e.projeto.sessao.definir_mensagem(barra);
             espelhar(app, e);
             crate::redesenhar(app, e);
         }
@@ -626,7 +627,7 @@ mod testes_de_conclusao {
     fn a_aplicacao_do_bloco_fecha_a_previa_dele() {
         let a = Id::novo();
         let mut s = previa_aberta_de(a);
-        assert_eq!(s.concluir(&pedido(a, "Lateral"), None), None);
+        assert_eq!(s.concluir(&pedido(a, "Lateral"), None), "");
         assert!(!s.aberta);
     }
 
@@ -637,7 +638,7 @@ mod testes_de_conclusao {
         let a = Id::novo();
         let b = Id::novo();
         let mut s = previa_aberta_de(a);
-        assert_eq!(s.concluir(&pedido(b, "Tampo"), None), None);
+        assert_eq!(s.concluir(&pedido(b, "Tampo"), None), "");
         assert!(s.aberta);
         assert_eq!(s.recurso, Some(a));
         assert!(s.aviso_erro.is_empty());
@@ -648,9 +649,7 @@ mod testes_de_conclusao {
     fn a_recusa_aparece_na_barra_mesmo_com_a_previa_fechada() {
         let a = Id::novo();
         let mut s = EstadoDaSimplificacao::default();
-        let barra = s
-            .concluir(&pedido(a, "Lateral"), Some("um dos blocos mudou"))
-            .expect("a recusa vai para a barra");
+        let barra = s.concluir(&pedido(a, "Lateral"), Some("um dos blocos mudou"));
         assert!(barra.contains("«Lateral»"), "{barra}");
         assert!(barra.contains("um dos blocos mudou"), "{barra}");
         assert!(s.aviso_erro.is_empty());
@@ -663,7 +662,7 @@ mod testes_de_conclusao {
         let b = Id::novo();
         let mut s = previa_aberta_de(a);
         let barra = s.concluir(&pedido(b, "Tampo"), Some("um dos blocos mudou"));
-        assert!(barra.is_some_and(|t| t.contains("«Tampo»")));
+        assert!(barra.contains("«Tampo»"));
         assert!(s.aviso_erro.is_empty());
         assert!(s.aberta);
     }
@@ -673,7 +672,7 @@ mod testes_de_conclusao {
     fn a_recusa_do_proprio_bloco_vai_para_o_aviso_da_previa_e_para_a_barra() {
         let a = Id::novo();
         let mut s = previa_aberta_de(a);
-        assert!(s.concluir(&pedido(a, "Lateral"), Some("mudou")).is_some());
+        assert!(!s.concluir(&pedido(a, "Lateral"), Some("mudou")).is_empty());
         assert_eq!(s.aviso_erro, "mudou");
         assert!(s.aberta);
     }

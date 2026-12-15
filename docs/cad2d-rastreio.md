@@ -4269,3 +4269,18 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   8 mm de papel abaixo dela (1500, 0 no quadro deslocado), porque desviou da cota de espessura, e o TEXT passou para
   depois das DIMENSION. A mudança é a esperada (anticolisão), mas não estava descrita. O ouro foi regravado de novo no
   commit de R5 e R6 (volta ao de antes do item 5); essas duas mudanças valem para a versão atual.
+
+### Segunda revisão do PR 142 (S6)
+
+- **S6 (código de abertura e nome do ambiente)**: `etiquetas_das_aberturas` (J1, P1) só roda nas plantas do caderno.
+  A planta da tela e a da marcenaria não levam código, como antes do PR. O nome (e a área) do ambiente no modo
+  `Ambiente` passa pela anticolisão das etiquetas, depois das cotas: não sobrepõe o texto de cota. Se não couber a até
+  30 mm, sai no lugar da âncora com o aviso `EtiquetaSemLugar`, que o teste aceita só quando o plano avisa.
+- **Ouro DXF regravado de novo** (`tests/ouro_dxf/prancha_ouro.dxf`): o nome "Sala" agora desvia pela anticolisão. A
+  caixa da vista inclui a etiqueta, então a vista inteira desloca +75 mm em y (83 coordenadas; o centro da viewport
+  +37,5 mm), e o TEXT do nome muda de posição na ordem das entidades. Motivo: a anticolisão do S6. Efeito colateral
+  registrado para decidir depois: etiqueta fora da caixa desloca a vista no papel.
+- **R8 (planta da conferência)**: a planta do teste passa a ser a do caderno (`EtiquetasDeComodo::Caderno`), porque a
+  padrão não leva mais o código da janela. O teste completo (editar a prancha de planta) é o S8.
+- **Teste de capacidade (500 paredes)**: aceita só o aviso `EtiquetaSemLugar`. Na planta com 5 000 móveis, a etiqueta
+  "Tudo" não acha lugar a até 30 mm; qualquer outro aviso continua reprovando.

@@ -817,11 +817,15 @@ fn r8_mudar_largura_de_janela_regenera_cota_quadro_codigo_e_preserva_prancha_edi
         .find(|(_, a)| a.tipo == TipoAbertura::Janela && a.posicao == 5200.0)
         .map(|(id, _)| id)
         .expect("janela J1");
+    // Planta do caderno (com os códigos de abertura, que a planta padrão não leva desde a S6).
     let planta = |p: &Projeto| {
         cad2d::vistas::gerar_planta(
             p,
             cad2d::vistas::Escopo::Nivel(Some(casa.nivel_terreo)),
-            &cad2d::vistas::ParametrosVista::default(),
+            &cad2d::vistas::ParametrosVista {
+                etiquetas: cad2d::vistas::EtiquetasDeComodo::Caderno,
+                ..Default::default()
+            },
         )
         .documento
     };

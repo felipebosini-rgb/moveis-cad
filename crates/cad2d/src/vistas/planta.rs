@@ -266,18 +266,19 @@ pub fn gerar_planta_com_caixas_p99(
     let n_moveis = desenhar_moveis(&mut c, projeto, &conjunto);
     // Blocos e partes em quarentena: contorno tracejado laranja da projeção da caixa.
     desenhar_quarentena(&mut c, projeto, &conjunto, caixas_p99);
-    // Nome do ambiente (padrão da tela e da marcenaria): como antes das etiquetas do caderno, escrito
-    // antes das cotas. R6: sem piso "A DEFINIR" e sem o nome do cômodo gerado.
-    if parametros.etiquetas == EtiquetasDeComodo::Ambiente {
-        for &a in &ambientes {
-            nome_do_ambiente(&mut c, projeto, a, &desenhadas);
-        }
-    }
     let n_paredes = desenhadas.len();
     let cotas = super::cotagem::cotas_da_planta(&mut c, projeto, &desenhadas, &vaos, &conjunto);
     // Etiquetas (D7): só as do caderno (nome do cômodo, área, nível e piso), e o código de cada
     // abertura. São as últimas, para desviar dos textos e das cotas que já estão no desenho.
     let esc = c.p.escala_valida();
+    // Padrão da tela e da marcenaria: o nome (e a área) do ambiente, com anticolisão como as demais
+    // etiquetas, para não cair sobre o texto das cotas (S6). R6: sem piso "A DEFINIR" e sem o nome do
+    // cômodo gerado.
+    if parametros.etiquetas == EtiquetasDeComodo::Ambiente {
+        for &a in &ambientes {
+            etiqueta_do_ambiente(projeto, a, &desenhadas, esc, &mut etiquetas);
+        }
+    }
     if parametros.etiquetas != EtiquetasDeComodo::Ambiente {
         let nivel_txt = texto_do_nivel(projeto, nivel);
         for (cid, comodo) in projeto.comodos().iter() {
@@ -311,7 +312,11 @@ pub fn gerar_planta_com_caixas_p99(
             }
         }
     }
-    etiquetas_das_aberturas(projeto, &desenhadas, &vaos, esc, &mut etiquetas);
+    // Código de cada abertura (J1, P1): só nas plantas do caderno. A planta da tela e a da
+    // marcenaria não o levam, como antes do PR (S6).
+    if parametros.etiquetas != EtiquetasDeComodo::Ambiente {
+        etiquetas_das_aberturas(projeto, &desenhadas, &vaos, esc, &mut etiquetas);
+    }
     escrever_etiquetas(&mut c, &etiquetas);
     Vista {
         documento: c.doc,
@@ -1015,13 +1020,13 @@ fn marca_da_frente(caixa: &CaixaDoMovel, fundo: [f64; 3]) -> (P, P) {
     }
 }
 
-/// O nome do ambiente (e a área do cômodo que aponta para ele), no centro do cômodo ou das
-/// paredes.
-fn nome_do_ambiente(
-    c: &mut Construtor<'_>,
+/// Nome (e área, se há cômodo) do ambiente, como etiquetas: passam pela anticolisão de `escrever_etiquetas`.
+fn etiqueta_do_ambiente(
     projeto: &Projeto,
     id: Id<Ambiente>,
     paredes: &[&ParedeGeo],
+    esc: f64,
+    saida: &mut Vec<Etiqueta>,
 ) {
     let Some(a) = projeto.obter(id) else { return };
     let comodo = projeto
@@ -1049,14 +1054,34 @@ fn nome_do_ambiente(
             (((cx[0] + cx[2]) / 2.0, (cx[1] + cx[3]) / 2.0), None)
         }
     };
-    let altura = 3.5 * c.p.escala_valida();
-    let ident = c.id(id.uuid(), "nome", 0);
-    c.texto_centrado(ident, centro, altura, &a.nome, 0.0);
+    let altura = 3.5 * esc;
+    saida.push(Etiqueta {
+        base: id.uuid(),
+        papel: "nome",
+        indice: 0,
+        cand: RotuloCandidato {
+            ancora: centro,
+            texto: a.nome.clone(),
+            altura_modelo: altura,
+            rotacao: 0.0,
+            reduzido: None,
+        },
+        vermelha: false,
+    });
     if let Some(m2) = area {
-        let texto = format!("{} m²", formatar_area(m2));
-        let ident = c.id(id.uuid(), "area", 0);
-        let abaixo = (centro.0, centro.1 - 1.8 * altura);
-        c.texto_centrado(ident, abaixo, 2.5 * c.p.escala_valida(), &texto, 0.0);
+        saida.push(Etiqueta {
+            base: id.uuid(),
+            papel: "area",
+            indice: 0,
+            cand: RotuloCandidato {
+                ancora: (centro.0, centro.1 - 1.8 * altura),
+                texto: format!("{} m²", formatar_area(m2)),
+                altura_modelo: 2.5 * esc,
+                rotacao: 0.0,
+                reduzido: None,
+            },
+            vermelha: false,
+        });
     }
 }
 

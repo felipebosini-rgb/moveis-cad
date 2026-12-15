@@ -433,3 +433,112 @@ fn r9_s5_avisos_das_vistas_chegam_ao_plano_e_ao_resultado() {
         "o resultado da aplicação leva o aviso de vão livre"
     );
 }
+
+/// Textos com a forma de código de abertura (J1, P2): antes do PR a planta da tela não os levava.
+fn tem_codigo_de_abertura(textos: &[String]) -> bool {
+    textos.iter().any(|x| {
+        (x.starts_with('J') || x.starts_with('P'))
+            && x.chars().nth(1).is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+/// S6: a planta padrão (tela e marcenaria, sem o caderno) não leva código de abertura (J1, P1).
+#[test]
+fn s6_planta_padrao_sem_codigo_de_abertura() {
+    let (p, n) = projeto_de(
+        &[
+            ((0.0, 0.0), (6000.0, 0.0)),
+            ((6000.0, 0.0), (6000.0, 4000.0)),
+            ((6000.0, 4000.0), (0.0, 4000.0)),
+            ((0.0, 4000.0), (0.0, 0.0)),
+        ],
+        true,
+    );
+    let v = cad2d::vistas::gerar_planta(
+        &p,
+        cad2d::vistas::Escopo::Nivel(Some(n)),
+        &cad2d::vistas::ParametrosVista::default(),
+    );
+    let t = textos(&v.documento);
+    assert!(
+        !tem_codigo_de_abertura(&t),
+        "código de abertura na planta padrão: {t:?}"
+    );
+}
+
+/// S6: na planta padrão (com a cota de vão livre), nenhum texto do desenho sobrepõe o texto real de
+/// uma cota (os textos dos blocos `*D`, depois de `atualizar_cotas`), na casa-teste.
+#[test]
+fn s6_nome_do_ambiente_nao_sobrepoe_texto_de_cota() {
+    let casa = casa_d7::montar_casa_d7();
+    for n in [casa.nivel_terreo, casa.nivel_superior] {
+        let vista = cad2d::vistas::gerar_planta(
+            &casa.projeto,
+            cad2d::vistas::Escopo::Nivel(Some(n)),
+            &cad2d::vistas::ParametrosVista::default(),
+        );
+        let avisos: Vec<String> = vista.avisos.iter().map(|a| a.mensagem.clone()).collect();
+        let mut doc = vista.documento;
+        cad2d::cotas::atualizar_cotas(&mut doc);
+        let mut etiquetas: Vec<(String, [f64; 4])> = Vec::new();
+        for e in &doc.modelo {
+            if let Forma2D::Texto(t) = &e.forma {
+                let caixa = cad2d::caderno::caixa_texto(
+                    (t.posicao.x, t.posicao.y),
+                    &t.valor,
+                    t.altura,
+                    0.0,
+                );
+                etiquetas.push((t.valor.clone(), caixa));
+            }
+        }
+        let mut textos_de_cota: Vec<(String, [f64; 4])> = Vec::new();
+        for e in &doc.modelo {
+            if let Forma2D::Cota(c) = &e.forma
+                && let Some(b) = doc.blocos.iter().find(|b| b.nome == c.nome_bloco)
+            {
+                for be in &b.entidades {
+                    match &be.forma {
+                        Forma2D::Texto(t) => textos_de_cota.push((
+                            t.valor.clone(),
+                            cad2d::caderno::caixa_texto(
+                                (t.posicao.x, t.posicao.y),
+                                &t.valor,
+                                t.altura,
+                                0.0,
+                            ),
+                        )),
+                        Forma2D::TextoMultilinha(t) => textos_de_cota.push((
+                            t.valor.clone(),
+                            cad2d::caderno::caixa_texto(
+                                (c.ponto_texto.x, c.ponto_texto.y),
+                                &t.valor,
+                                t.altura,
+                                0.0,
+                            ),
+                        )),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let sobre =
+            |a: [f64; 4], b: [f64; 4]| a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+        // Sobreposição só é aceita se o próprio plano avisa que a etiqueta não coube (S5).
+        let mut colisoes = Vec::new();
+        for (nome, e) in &etiquetas {
+            let avisada = avisos
+                .iter()
+                .any(|m| m.contains(&format!("\"{nome}\"")) && m.contains("não coube"));
+            for (v, c) in &textos_de_cota {
+                if sobre(*e, *c) && !avisada {
+                    colisoes.push(format!("{nome:?} x cota {v:?}"));
+                }
+            }
+        }
+        assert!(
+            colisoes.is_empty(),
+            "texto do desenho sobre texto de cota, sem aviso: {colisoes:?}"
+        );
+    }
+}

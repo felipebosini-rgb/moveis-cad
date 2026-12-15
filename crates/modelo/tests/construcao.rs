@@ -1397,9 +1397,12 @@ fn vao_que_cruza_outro_entre_muitos_e_recusado() {
     );
 }
 
-/// Um cômodo de 4 x 3 m, com paredes de 150 mm nos eixos do retângulo, no nível `Térreo`.
-/// Devolve o projeto e o ambiente.
-fn comodo_de_quatro_paredes() -> (Projeto, Id<Ambiente>) {
+/// Parede de teste: o eixo de `a` até `b`, a espessura e o lado de referência.
+type ParedeDeTeste = ((f64, f64), (f64, f64), f64, LadoReferencia);
+
+/// Um cômodo com as paredes dadas (eixo de `a` até `b`, espessura e lado de referência), no nível
+/// `Térreo`. Devolve o projeto e o ambiente.
+fn sala_com_paredes(paredes: &[ParedeDeTeste]) -> (Projeto, Id<Ambiente>) {
     let mut p = Projeto::novo("comodo");
     let (ambiente, _) = p
         .transacao("cômodo", |tx| {
@@ -1418,21 +1421,15 @@ fn comodo_de_quatro_paredes() -> (Projeto, Id<Ambiente>) {
                 etiquetas: Vec::new(),
                 codigo: 0,
             });
-            let lados = [
-                ((0.0, 0.0), (4000.0, 0.0)),
-                ((4000.0, 0.0), (4000.0, 3000.0)),
-                ((4000.0, 3000.0), (0.0, 3000.0)),
-                ((0.0, 3000.0), (0.0, 0.0)),
-            ];
-            for (a, b) in lados {
+            for &(a, b, espessura, lado) in paredes {
                 tx.inserir(Parede {
                     ambiente,
                     nivel: None,
                     inicio: PontoPlanta::novo(a.0, a.1),
                     fim: PontoPlanta::novo(b.0, b.1),
-                    espessura: 150.0,
+                    espessura,
                     altura: 2700.0,
-                    lado_referencia: LadoReferencia::Esquerdo,
+                    lado_referencia: lado,
                     fase: Fase::Existente,
                     etiquetas: Vec::new(),
                     material_face_esquerda: None,
@@ -1445,15 +1442,136 @@ fn comodo_de_quatro_paredes() -> (Projeto, Id<Ambiente>) {
     (p, ambiente)
 }
 
-/// O contorno do cômodo sai da face interna das paredes (150 mm, meia espessura para dentro): 3850 x
-/// 2850 mm = 10,9725 m², não os 12 m² do eixo.
-#[test]
-fn contorno_do_comodo_sai_da_face_interna_das_paredes() {
-    let (p, ambiente) = comodo_de_quatro_paredes();
+/// Um cômodo de 4 x 3 m com paredes de 150 mm e o `lado` dado. As paredes seguem o contorno
+/// anti-horário (o cômodo à esquerda de cada uma), ou o sentido horário se `horario`.
+fn comodo_com_paredes(lado: LadoReferencia, horario: bool) -> (Projeto, Id<Ambiente>) {
+    let eixos = [
+        ((0.0, 0.0), (4000.0, 0.0)),
+        ((4000.0, 0.0), (4000.0, 3000.0)),
+        ((4000.0, 3000.0), (0.0, 3000.0)),
+        ((0.0, 3000.0), (0.0, 0.0)),
+    ];
+    let paredes: Vec<_> = eixos
+        .iter()
+        .map(|&(a, b)| {
+            if horario {
+                (b, a, 150.0, lado)
+            } else {
+                (a, b, 150.0, lado)
+            }
+        })
+        .collect();
+    sala_com_paredes(&paredes)
+}
+
+/// Área do único contorno do cômodo, em mm².
+fn area_do_comodo(p: &Projeto, ambiente: Id<Ambiente>) -> f64 {
     let contornos = p.detectar_contornos_de_ambiente(ambiente);
     assert_eq!(contornos.len(), 1, "{contornos:?}");
-    let area = area_poligono(&contornos[0]);
-    assert!((area - 10_972_500.0).abs() < 1.0, "área {area}");
+    area_poligono(&contornos[0])
+}
+
+/// O contorno do cômodo sai da face interna das paredes. Com `Esquerdo` e as paredes no sentido
+/// anti-horário, o eixo já é a face interna (o cômodo é o retângulo do eixo, 12 m²). Antes o recuo
+/// era sempre meia espessura, e o teste gravava 10,9725 m² para esse caso: o erro estava no ouro.
+#[test]
+fn contorno_do_comodo_sai_da_face_interna_das_paredes() {
+    let (p, ambiente) = comodo_com_paredes(LadoReferencia::Esquerdo, false);
+    let area = area_do_comodo(&p, ambiente);
+    assert!(
+        (area - 12_000_000.0).abs() < 1.0,
+        "Esquerdo: área {area} (o eixo é a face interna: 12 m²)"
+    );
+}
+
+/// R3 (I6b): o recuo da face interna respeita o `lado_referencia`. `Centro` tira meia espessura de
+/// cada lado (3850 x 2850 mm = 10,9725 m²); `Direito` tira a espessura inteira (3700 x 2700 mm =
+/// 9,99 m²); `Esquerdo` não tira nada (12 m²).
+#[test]
+fn face_interna_respeita_lado_referencia() {
+    let casos = [
+        (LadoReferencia::Centro, 10_972_500.0),
+        (LadoReferencia::Esquerdo, 12_000_000.0),
+        (LadoReferencia::Direito, 9_990_000.0),
+    ];
+    for (lado, esperado) in casos {
+        let (p, ambiente) = comodo_com_paredes(lado, false);
+        let area = area_do_comodo(&p, ambiente);
+        assert!(
+            (area - esperado).abs() < 1.0,
+            "{lado:?}: área {area}, esperado {esperado}"
+        );
+    }
+}
+
+/// R3: o sentido em que a parede foi desenhada não muda a face do lado de referência. Com as paredes
+/// no sentido horário (o cômodo à direita de cada uma), o `Esquerdo` fica do lado de fora do cômodo:
+/// tira a espessura inteira (9,99 m²), e o `Direito` não tira nada (12 m²).
+#[test]
+fn sentido_da_parede_nao_muda_a_face_do_lado_de_referencia() {
+    let (p, ambiente) = comodo_com_paredes(LadoReferencia::Esquerdo, true);
+    let area = area_do_comodo(&p, ambiente);
+    assert!(
+        (area - 9_990_000.0).abs() < 1.0,
+        "Esquerdo horário: área {area}"
+    );
+    let (p, ambiente) = comodo_com_paredes(LadoReferencia::Direito, true);
+    let area = area_do_comodo(&p, ambiente);
+    assert!(
+        (area - 12_000_000.0).abs() < 1.0,
+        "Direito horário: área {area}"
+    );
+}
+
+/// R3 (I6b): paredes colineares de espessuras diferentes (150 e 250 mm, `Centro`) são uma aresta só no
+/// contorno. A face de baixo tem um degrau onde a parede muda (y = 75 até x = 2000, depois y = 125),
+/// então a área é 3850 x 2850 menos 1925 x 50 = 10,87625 m². Com um recuo só para a aresta inteira,
+/// dava 10,78 m² (a espessura do primeiro trecho nos dois).
+#[test]
+fn trechos_colineares_de_espessuras_diferentes_tem_degrau_na_face() {
+    let (p, ambiente) = sala_com_paredes(&[
+        ((0.0, 0.0), (2000.0, 0.0), 150.0, LadoReferencia::Centro),
+        ((2000.0, 0.0), (4000.0, 0.0), 250.0, LadoReferencia::Centro),
+        (
+            (4000.0, 0.0),
+            (4000.0, 3000.0),
+            150.0,
+            LadoReferencia::Centro,
+        ),
+        (
+            (4000.0, 3000.0),
+            (0.0, 3000.0),
+            150.0,
+            LadoReferencia::Centro,
+        ),
+        ((0.0, 3000.0), (0.0, 0.0), 150.0, LadoReferencia::Centro),
+    ]);
+    let area = area_do_comodo(&p, ambiente);
+    assert!((area - 10_876_250.0).abs() < 1.0, "área {area}");
+}
+
+/// R3: espessuras diferentes nos quatro lados (100, 150, 200 e 250 mm, `Centro`): cada face recuada na
+/// sua espessura, 3800 x 2850 mm = 10,83 m².
+#[test]
+fn espessuras_diferentes_nos_cantos_recuam_cada_face() {
+    let (p, ambiente) = sala_com_paredes(&[
+        ((0.0, 0.0), (4000.0, 0.0), 100.0, LadoReferencia::Centro),
+        (
+            (4000.0, 0.0),
+            (4000.0, 3000.0),
+            150.0,
+            LadoReferencia::Centro,
+        ),
+        (
+            (4000.0, 3000.0),
+            (0.0, 3000.0),
+            200.0,
+            LadoReferencia::Centro,
+        ),
+        ((0.0, 3000.0), (0.0, 0.0), 250.0, LadoReferencia::Centro),
+    ]);
+    let area = area_do_comodo(&p, ambiente);
+    assert!((area - 10_830_000.0).abs() < 1.0, "área {area}");
 }
 
 /// Uma parede do outro pavimento, cruzando o cômodo do térreo, não o divide: o cômodo continua um só,

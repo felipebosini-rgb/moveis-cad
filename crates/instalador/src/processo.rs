@@ -16,7 +16,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::diario::{Trava, caminho_do_diario};
+use crate::instalacao::{ArquivoInstalado, Instalacao};
 use crate::local::PASTA_DA_MARCA;
+use crate::pacote::{NOME_INSTALACAO, NOME_INSTALADOR, sha256_de_arquivo};
+use crate::transacao::{e_link, tirar_pasta_da_marca_se_vazia};
 
 /// Opção do relançamento elevado: o filho roda a operação e abre direto na tela de andamento.
 pub const OPCAO_ELEVADO: &str = "--elevado";
@@ -380,6 +384,204 @@ pub fn argumentos_para_apagar_depois(exe: &Path, tirar_marca: bool) -> String {
     linha
 }
 
+/// Recupera o que uma desinstalação elevada que morreu no meio (queda de energia, travamento)
+/// deixou para trás. Antes da transação, `mover_para_privada` tira o `manutencao.exe` da pasta da
+/// instalação para `marca\.desinstalador-<hex>\`. Se o processo morre antes de devolver ou apagar,
+/// sobra um de dois casos:
+///
+/// - (A) a instalação ainda existe (`instalacao.json`), mas sem `manutencao.exe`: a órfã cujo
+///   executável confere com o registro (tamanho e SHA-256) volta para a pasta, e a órfã sai;
+/// - (B) a instalação já saiu, ou já tem `manutencao.exe`: as órfãs que sobraram são apagadas.
+///
+/// `pasta` é a pasta da instalação (`...\Axiordos\Arq`). `propria` é a pasta privada do próprio
+/// processo, se ele já se moveu: essa nunca é tocada. Não entra em pânico nem devolve erro: cada
+/// falha vira um aviso no retorno. Com a trava da pasta tomada por outra operação, não faz nada.
+/// Só sai o que é do desinstalador: `remove_file` no executável e `remove_dir` (pasta vazia), nunca
+/// `remove_dir_all`. Se a pasta da instalação saiu, tira a marca junto, se ficou vazia.
+///
+/// Só age se a pasta de cima de `pasta` é a marca `Axiordos` (sem diferenciar maiúsculas); outra
+/// pasta de cima não é mexida. Com diário pendente (uma operação que caiu e não foi recuperada),
+/// também não mexe em nada: quem chama recupera o diário antes, com `transacao::recuperar_se_preciso`.
+pub fn recuperar_desinstalador_esquecido(pasta: &Path, propria: Option<&Path>) -> Vec<String> {
+    let mut avisos = Vec::new();
+    let Some(marca) = pasta.parent() else {
+        return avisos;
+    };
+    let e_a_marca = marca
+        .file_name()
+        .and_then(|nome| nome.to_str())
+        .is_some_and(|nome| nome.eq_ignore_ascii_case(PASTA_DA_MARCA));
+    if !e_a_marca {
+        return avisos;
+    }
+    // A marca que não existe, não é pasta ou é link não é mexida.
+    if !fs::symlink_metadata(marca).is_ok_and(|meta| meta.is_dir() && !e_link(&meta)) {
+        return avisos;
+    }
+    let existe = match fs::symlink_metadata(pasta) {
+        Ok(meta) if e_link(&meta) => {
+            avisos.push(format!(
+                "Não recuperei o desinstalador: a pasta {} é um link.",
+                pasta.display()
+            ));
+            return avisos;
+        }
+        Ok(_) => true,
+        Err(_) => false,
+    };
+    // A trava segura a pasta até o fim: outra operação nela espera, e aqui nada é mexido.
+    let _trava = if existe {
+        match Trava::tomar(pasta) {
+            Ok(trava) => Some(trava),
+            Err(erro) => {
+                avisos.push(format!("Não recuperei o desinstalador esquecido: {erro}"));
+                return avisos;
+            }
+        }
+    } else {
+        None
+    };
+    // Com diário, a operação que caiu ainda não foi recuperada: a instalação e a órfã podem estar no
+    // meio de uma transação, e a órfã pode ser a única cópia do que o desfazer repõe. Nada é mexido.
+    if fs::symlink_metadata(caminho_do_diario(pasta)).is_ok() {
+        avisos.push(format!(
+            "Não recuperei o desinstalador esquecido em {}: há um diário de operação ainda não recuperada.",
+            pasta.display()
+        ));
+        return avisos;
+    }
+    let mut orfas = match orfas_do_desinstalador(marca, propria, &mut avisos) {
+        Ok(orfas) => orfas,
+        Err(erro) => {
+            avisos.push(format!(
+                "Não consegui ver as pastas .desinstalador em {}: {erro}",
+                marca.display()
+            ));
+            return avisos;
+        }
+    };
+    let instalacao_existe = fs::symlink_metadata(pasta.join(NOME_INSTALACAO)).is_ok();
+    let exe_existe = fs::symlink_metadata(pasta.join(NOME_INSTALADOR)).is_ok();
+    if existe && instalacao_existe && !exe_existe {
+        // Caso A. Sem registro legível não há como conferir a órfã: nada é apagado.
+        let registro = match Instalacao::ler(pasta) {
+            Ok(Some(registro)) => registro,
+            _ => {
+                avisos.push(format!(
+                    "A instalação está sem o desinstalador e o registro não se lê; não mexi nas pastas .desinstalador em {}.",
+                    marca.display()
+                ));
+                return avisos;
+            }
+        };
+        let esperado = registro
+            .arquivos
+            .iter()
+            .find(|a| a.caminho == NOME_INSTALADOR);
+        let achada = esperado.and_then(|e| {
+            orfas
+                .iter()
+                .position(|(_, exe)| confere_com_o_registro(exe, e))
+        });
+        // Sem cópia que confira, pode ser a única: nenhuma órfã é apagada.
+        let Some(indice) = achada else {
+            avisos.push(format!(
+                "A instalação está sem o desinstalador e nenhuma pasta .desinstalador em {} confere com o registro; não apaguei nada.",
+                marca.display()
+            ));
+            return avisos;
+        };
+        let (pasta_orfa, exe) = orfas.remove(indice);
+        if let Err(erro) = fs::rename(&exe, pasta.join(NOME_INSTALADOR)) {
+            avisos.push(format!(
+                "Não devolvi o desinstalador para {}: {erro}",
+                pasta.display()
+            ));
+            return avisos;
+        }
+        if let Err(erro) = fs::remove_dir(&pasta_orfa) {
+            avisos.push(format!(
+                "Não apaguei a pasta {}: {erro}",
+                pasta_orfa.display()
+            ));
+        }
+    }
+    // Caso B, ou o caso A já resolvido: o que sobrou é de uma desinstalação que não chegou a apagar.
+    for (pasta_orfa, exe) in orfas {
+        if let Err(erro) = fs::remove_file(&exe) {
+            avisos.push(format!("Não apaguei {}: {erro}", exe.display()));
+            continue;
+        }
+        if let Err(erro) = fs::remove_dir(&pasta_orfa) {
+            avisos.push(format!(
+                "Não apaguei a pasta {}: {erro}",
+                pasta_orfa.display()
+            ));
+        }
+    }
+    if fs::symlink_metadata(pasta).is_err() {
+        tirar_pasta_da_marca_se_vazia(pasta);
+    }
+    avisos
+}
+
+/// As pastas `.desinstalador-<hex>` da marca que são de verdade (não links) e têm um
+/// `manutencao.exe` que é arquivo comum, com o caminho dos dois, em ordem. A pasta `propria` fica de
+/// fora. Uma entrada que não se lê é ignorada. Um executável que não abre para escrita está em uso
+/// (no Windows, uma imagem em execução não é renomeada nem apagada): não entra na lista, e há um aviso.
+/// Abrir não trunca nem escreve; só se confere.
+fn orfas_do_desinstalador(
+    marca: &Path,
+    propria: Option<&Path>,
+    avisos: &mut Vec<String>,
+) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+    let mut orfas = Vec::new();
+    for entrada in fs::read_dir(marca)? {
+        let Ok(entrada) = entrada else {
+            continue;
+        };
+        let nome = entrada.file_name();
+        let Some(texto) = nome.to_str() else {
+            continue;
+        };
+        if !texto.starts_with(PREFIXO_PASTA_DO_DESINSTALADOR) {
+            continue;
+        }
+        let pasta_orfa = entrada.path();
+        if propria.is_some_and(|p| p == pasta_orfa || p.file_name() == Some(nome.as_os_str())) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&pasta_orfa) else {
+            continue;
+        };
+        if !meta.is_dir() || e_link(&meta) {
+            continue;
+        }
+        let exe = pasta_orfa.join(NOME_INSTALADOR);
+        if !fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file() && !e_link(&m)) {
+            continue;
+        }
+        if fs::OpenOptions::new().write(true).open(&exe).is_err() {
+            avisos.push(format!(
+                "Não mexi em {}: o desinstalador está em uso ou sem permissão de escrita.",
+                pasta_orfa.display()
+            ));
+            continue;
+        }
+        orfas.push((pasta_orfa, exe));
+    }
+    orfas.sort();
+    Ok(orfas)
+}
+
+/// `true` se o arquivo tem o tamanho e o SHA-256 que o registro dá ao `manutencao.exe` instalado.
+fn confere_com_o_registro(exe: &Path, esperado: &ArquivoInstalado) -> bool {
+    matches!(
+        sha256_de_arquivo(exe),
+        Ok((tamanho, sha256)) if tamanho == esperado.tamanho && sha256 == esperado.sha256
+    )
+}
+
 /// O que o processo faz ao fim de uma operação que pediu para abrir o programa instalado.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AberturaDoPrograma {
@@ -681,6 +883,17 @@ mod windows_impl {
         Ok(())
     }
 
+    /// A pasta privada onde está a imagem deste processo, se ela foi movida para lá. `None` se a
+    /// imagem está no lugar ou já voltou. Quem chama passa para `recuperar_desinstalador_esquecido`,
+    /// que nunca toca nessa pasta.
+    pub fn pasta_privada_atual() -> Option<PathBuf> {
+        estado()
+            .imagem
+            .as_ref()
+            .filter(|imagem| imagem.movida())
+            .and_then(|imagem| imagem.privada.clone())
+    }
+
     /// Marca que a desinstalação terminou com sucesso (quem chama é a janela, no `Evento::Concluido`).
     pub fn registrar_desinstalacao_concluida() {
         estado().concluiu = true;
@@ -920,8 +1133,8 @@ mod windows_impl {
 pub use windows_impl::{
     abrir_programa, anexar_ao_terminal, apagar_ao_sair, apagar_copia_movida, copiar_texto,
     devolver_copia_movida, endurecer_busca_de_dlls, iniciar_copia_temporaria, mostrar_erro,
-    mover_para_privada, reduzir_movimento, registrar_desinstalacao_concluida, relancar_elevado,
-    sou_administrador, suporte_grafico,
+    mover_para_privada, pasta_privada_atual, reduzir_movimento, registrar_desinstalacao_concluida,
+    relancar_elevado, sou_administrador, suporte_grafico,
 };
 
 #[cfg(not(windows))]
@@ -966,6 +1179,12 @@ pub fn devolver_copia_movida() -> Resultado<()> {
 /// Stub fora do Windows: não há estado de desinstalação a registrar.
 #[cfg(not(windows))]
 pub fn registrar_desinstalacao_concluida() {}
+
+/// Stub fora do Windows: a imagem nunca sai da pasta, então não há pasta privada.
+#[cfg(not(windows))]
+pub fn pasta_privada_atual() -> Option<PathBuf> {
+    None
+}
 
 /// Stub fora do Windows: não há cópia movida para apagar.
 #[cfg(not(windows))]

@@ -25,6 +25,7 @@ use instalador::processo::{
     self, AberturaDoPrograma, CODIGO_CONCLUIDO_ABRIR_PROGRAMA, CODIGO_ERRO,
     CODIGO_FECHADO_SEM_CONCLUIR, ErroProcesso, FimDoFilho,
 };
+use instalador::registro_de_eventos;
 use instalador::sistema::{self, Sistema};
 use instalador::transacao::{self, Andamento, Contexto, Injecao, Relatorio};
 use instalador::{Codigo, Erro};
@@ -853,6 +854,35 @@ fn iniciar_operacao(comando: Comando) {
     {
         falha(erro);
         return;
+    }
+    // Uma desinstalação elevada que morreu no meio deixa o `manutencao.exe` fora da pasta, ou uma
+    // pasta `.desinstalador-` órfã. Antes de mexer numa instalação que já existe, recupera o diário
+    // (`recuperar_se_preciso`) e, se isso deu certo, o desinstalador (R1); os avisos vão para o
+    // registro de eventos, sem erro na tela. Instalar não tem o que recuperar.
+    if elevado
+        && !matches!(&comando, Comando::Instalar(_))
+        && let Some(pasta) = comando.pasta()
+    {
+        let mut avisos = Vec::new();
+        match transacao::recuperar_se_preciso(pasta) {
+            Ok(recuperado) => {
+                if recuperado {
+                    avisos.push(format!(
+                        "Diário de uma operação anterior recuperado em {}.",
+                        pasta.display()
+                    ));
+                }
+                avisos.extend(processo::recuperar_desinstalador_esquecido(
+                    pasta,
+                    processo::pasta_privada_atual().as_deref(),
+                ));
+            }
+            Err(erro) => avisos.push(format!(
+                "Não recuperei a operação anterior em {}: {erro}. O desinstalador esquecido ficou para depois.",
+                pasta.display()
+            )),
+        }
+        registro_de_eventos::gravar_avisos("recuperacao", &avisos);
     }
     if let Comando::Desinstalar(pedido) = &comando
         && !inicio.copia()

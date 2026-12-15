@@ -13,6 +13,18 @@ pub struct RegistroDeEventos {
     arquivo: Option<File>,
 }
 
+/// Grava avisos de uma operação à parte (`AxiordosArq-instalador-<operacao>-...log`, na pasta
+/// temporária). Sem aviso, não cria arquivo nenhum.
+pub fn gravar_avisos(operacao: &str, avisos: &[String]) {
+    if avisos.is_empty() {
+        return;
+    }
+    let mut registro = RegistroDeEventos::abrir(&std::env::temp_dir(), operacao);
+    for aviso in avisos {
+        registro.escrever(aviso);
+    }
+}
+
 impl RegistroDeEventos {
     /// Abre o registro na pasta dada, com o nome da operação e a data e hora.
     pub fn abrir(pasta: &Path, operacao: &str) -> Self {

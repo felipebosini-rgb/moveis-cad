@@ -112,11 +112,63 @@ fn pronto<T: Send + 'static>(
     }
 }
 
-/// A recusa de um trabalho novo: a mensagem da barra enquanto outro bloco ou a importação roda.
-pub fn recusa_de_novo_trabalho(e: &Estado) -> Option<&'static str> {
-    let ocupado = e.trabalho_de_bloco.is_some()
-        || e.importacao.as_ref().is_some_and(|tela| tela.trabalhando());
+/// A mensagem de quem tenta abrir um projeto enquanto um trabalho de bloco roda.
+pub const MENSAGEM_ABRIR_COM_TRABALHO: &str =
+    "Espere o trabalho do bloco terminar antes de abrir outro projeto.";
+
+/// A mensagem de quem tenta começar a Faxina enquanto um trabalho de bloco roda.
+pub const MENSAGEM_FAXINA_COM_TRABALHO: &str =
+    "Espere o trabalho do bloco terminar antes de começar a Faxina.";
+
+/// O que está em curso na janela e pesa numa recusa: um trabalho de bloco, a importação sendo
+/// recalculada, uma abertura de projeto ou a Faxina.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ocupacao {
+    pub trabalho_de_bloco: bool,
+    pub importacao: bool,
+    pub abertura: bool,
+    pub faxina: bool,
+}
+
+impl Ocupacao {
+    /// A ocupação da janela agora.
+    pub fn de(e: &Estado) -> Self {
+        Self {
+            trabalho_de_bloco: e.trabalho_de_bloco.is_some(),
+            importacao: e.importacao.as_ref().is_some_and(|tela| tela.trabalhando()),
+            abertura: e.abertura_em_curso.is_some(),
+            faxina: e.faxina_projeto.calculando(),
+        }
+    }
+}
+
+/// A recusa de um trabalho de bloco novo: com outro bloco, a importação, uma abertura ou a Faxina em
+/// curso, nada começa. Um resultado nunca cai no meio de outra operação que troca o projeto.
+pub fn recusa_de(ocupacao: Ocupacao) -> Option<&'static str> {
+    let ocupado =
+        ocupacao.trabalho_de_bloco || ocupacao.importacao || ocupacao.abertura || ocupacao.faxina;
     ocupado.then_some(MENSAGEM_OCUPADO)
+}
+
+/// A recusa de um trabalho de bloco novo, lida da janela (ver [`recusa_de`]).
+pub fn recusa_de_novo_trabalho(e: &Estado) -> Option<&'static str> {
+    recusa_de(Ocupacao::de(e))
+}
+
+/// A recusa de abrir um projeto: um trabalho de bloco em curso aplicaria o resultado no projeto
+/// que está saindo.
+pub fn recusa_de_abrir(ocupacao: Ocupacao) -> Option<&'static str> {
+    ocupacao
+        .trabalho_de_bloco
+        .then_some(MENSAGEM_ABRIR_COM_TRABALHO)
+}
+
+/// A recusa de começar a Faxina: o plano seria calculado sobre um projeto que um bloco muda, e
+/// depois recusado.
+pub fn recusa_da_faxina(ocupacao: Ocupacao) -> Option<&'static str> {
+    ocupacao
+        .trabalho_de_bloco
+        .then_some(MENSAGEM_FAXINA_COM_TRABALHO)
 }
 
 /// Começa em segundo plano o Corrigir do bloco `objeto` (botão Corrigir do painel).
@@ -214,6 +266,50 @@ mod testes {
     use std::time::Instant;
 
     use super::*;
+
+    /// Uma ocupação só com o que está marcado.
+    fn so(trabalho_de_bloco: bool, importacao: bool, abertura: bool, faxina: bool) -> Ocupacao {
+        Ocupacao {
+            trabalho_de_bloco,
+            importacao,
+            abertura,
+            faxina,
+        }
+    }
+
+    #[test]
+    fn trabalho_novo_de_bloco_espera_qualquer_outro_trabalho_em_curso() {
+        assert_eq!(recusa_de(so(false, false, false, false)), None);
+        assert_eq!(
+            recusa_de(so(true, false, false, false)),
+            Some(MENSAGEM_OCUPADO)
+        );
+        assert_eq!(
+            recusa_de(so(false, true, false, false)),
+            Some(MENSAGEM_OCUPADO)
+        );
+        // Uma abertura de projeto no meio não recebe o resultado de um bloco.
+        assert_eq!(
+            recusa_de(so(false, false, true, false)),
+            Some(MENSAGEM_OCUPADO)
+        );
+        assert_eq!(
+            recusa_de(so(false, false, false, true)),
+            Some(MENSAGEM_OCUPADO)
+        );
+    }
+
+    #[test]
+    fn abrir_projeto_e_faxina_esperam_o_trabalho_de_bloco() {
+        let bloco = so(true, false, false, false);
+        assert_eq!(recusa_de_abrir(bloco), Some(MENSAGEM_ABRIR_COM_TRABALHO));
+        assert_eq!(recusa_da_faxina(bloco), Some(MENSAGEM_FAXINA_COM_TRABALHO));
+        assert_eq!(recusa_de_abrir(so(false, false, false, false)), None);
+        assert_eq!(recusa_da_faxina(so(false, false, false, false)), None);
+        // Só o trabalho de bloco segura abrir e a Faxina: a importação tem a recusa dela.
+        assert_eq!(recusa_de_abrir(so(false, true, false, false)), None);
+        assert_eq!(recusa_da_faxina(so(false, true, false, false)), None);
+    }
 
     /// Espera o resultado do cálculo (no máximo 10 s).
     fn esperar<T: Send + 'static>(calculo: &Calculo<T>) -> Result<T, FalhaDaThread> {

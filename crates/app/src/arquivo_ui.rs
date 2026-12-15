@@ -562,6 +562,12 @@ fn comecar_abertura(app: &Janela, e: &mut Estado, tarefa: Tarefa, ao_abrir: AoAb
     if e.abertura_em_curso.is_some() {
         e.faixa = TEXTO_ABERTURA_EM_CURSO.into();
         devolver_recuperacao(app, e, tarefa, &ao_abrir, None);
+    } else if let Some(recusa) =
+        crate::trabalho_de_bloco::recusa_de_abrir(crate::trabalho_de_bloco::Ocupacao::de(e))
+    {
+        // Um bloco ainda calculando aplicaria o resultado no projeto que está saindo.
+        e.faixa = recusa.into();
+        devolver_recuperacao(app, e, tarefa, &ao_abrir, None);
     } else if e.leitura_em_curso.is_some() || e.ifc.ocupado() || e.planta_dwg.ocupado() {
         e.faixa = "Espere a importação terminar ou cancele-a antes de abrir um projeto.".into();
         devolver_recuperacao(app, e, tarefa, &ao_abrir, None);

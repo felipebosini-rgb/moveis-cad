@@ -307,6 +307,7 @@ pub fn texto_do_painel(nome: &str, progresso: &Progresso) -> String {
 pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
     if let Some(recusa) = recusa_de_nova_importacao(e.leitura_em_curso.as_ref()) {
         e.projeto.sessao.definir_mensagem(recusa.to_string());
+        e.projeto.sessao.cancelar_troca();
         redesenhar(app, e);
         return;
     }
@@ -314,6 +315,7 @@ pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
         e.projeto.sessao.definir_mensagem(
             "Há um projeto abrindo; espere ele abrir ou cancele a abertura.".to_string(),
         );
+        e.projeto.sessao.cancelar_troca();
         redesenhar(app, e);
         return;
     }
@@ -336,10 +338,12 @@ pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
                 .definir_mensagem(format!("Importando {nome}…"));
             e.leitura_em_curso = Some(leitura);
         }
-        Err(mensagem) => e
-            .projeto
-            .sessao
-            .definir_mensagem(format!("Não foi possível importar {nome}: {mensagem}")),
+        Err(mensagem) => {
+            e.projeto
+                .sessao
+                .definir_mensagem(format!("Não foi possível importar {nome}: {mensagem}"));
+            e.projeto.sessao.cancelar_troca();
+        }
     }
     redesenhar(app, e);
 }
@@ -440,6 +444,7 @@ pub fn tique(app: &Janela, e: &mut Estado) {
             e.leitura_em_curso = None;
             app.set_importando(false);
             e.importacao = None;
+            e.projeto.sessao.cancelar_troca();
             e.arquivo_nao_abre = Some(TelaArquivoNaoAbre::de_laudo(nome, &laudo));
             espelhar_importacao(app, e, "");
             redesenhar(app, e);
@@ -464,6 +469,7 @@ pub fn tique(app: &Janela, e: &mut Estado) {
             e.leitura_em_curso = None;
             app.set_importando(false);
             e.projeto.sessao.definir_mensagem(mensagem.clone());
+            e.projeto.sessao.cancelar_troca();
             if do_acervo {
                 e.acervo.mostrar_aviso(mensagem);
                 crate::acervo_ui::atualizar(app, e);

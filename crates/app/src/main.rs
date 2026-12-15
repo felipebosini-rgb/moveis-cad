@@ -165,9 +165,6 @@ struct Estado {
     trava_perdida_pendente: Option<Option<String>>,
     /// A tela de importação aberta (o modelo já lido e medido; o projeto ainda não mudou).
     importacao: Option<TelaDeImportacao>,
-    /// "Trocar por outro arquivo": o bloco que recebe o arquivo escolhido (até a tela de importação
-    /// ser confirmada ou fechada). Some quando o diálogo é cancelado ou o arquivo não é um modelo 3D.
-    troca_de_bloco: Option<modelo::Id<modelo::ObjetoMalha>>,
     /// Tela dedicada B18 quando um arquivo escolhido para importar não abriu.
     arquivo_nao_abre: Option<TelaArquivoNaoAbre>,
     /// A importação de IFC (leitura em segundo plano e a tela de níveis e diferenças).
@@ -978,7 +975,7 @@ fn cancelar_importacao(app: &Janela, e: &mut Estado) {
 
 fn fechar_importacao(app: &Janela, e: &mut Estado) {
     e.importacao = None;
-    e.troca_de_bloco = None;
+    e.projeto.sessao.cancelar_troca();
     e.linhas_importacao = None;
     e.versao_da_previa = 0;
     espelhar_importacao(app, e, "");
@@ -995,7 +992,7 @@ fn confirmar_importacao(app: &Janela, e: &mut Estado) {
     };
     // Com um bloco à espera ("Trocar por outro arquivo"), o arquivo troca o recurso dele em vez de
     // entrar como bloco novo.
-    let resultado = match e.troca_de_bloco {
+    let resultado = match e.projeto.sessao.troca_pendente() {
         Some(bloco) => tela.confirmar_troca(&mut e.projeto.sessao, bloco).map(drop),
         None => tela.confirmar(&mut e.projeto.sessao).map(drop),
     };
@@ -1551,7 +1548,6 @@ fn main() {
         renovada_em: Instant::now(),
         trava_perdida_pendente: None,
         importacao: None,
-        troca_de_bloco: None,
         arquivo_nao_abre: None,
         ifc: ifc_ui::EstadoIfc::default(),
         saidas: saidas_arquitetura_ui::EstadoSaidas::default(),
@@ -2232,19 +2228,32 @@ fn main() {
     {
         let ctx = ctx.clone();
         app.on_trazer_arquivo(move || {
-            if ctx
-                .com_estado(|e| {
-                    e.projeto.sessao.somente_leitura()
+            // Sem diálogo, a marca de "Trocar por outro arquivo" não tem arquivo que a cumpra: sai.
+            // Um arquivo que não abre, uma leitura que falha ou é cancelada e um comecar recusado
+            // também a tiram (em `importacao_fundo`).
+            let liberado = match ctx.estado.try_borrow_mut() {
+                Ok(mut e) => {
+                    let ocupado = e.projeto.sessao.somente_leitura()
                         || e.dialogo.is_some()
                         || e.importacao.is_some()
                         || e.leitura_em_curso.is_some()
                         || e.abertura_em_curso.is_some()
                         || e.ifc.ocupado()
-                        || e.planta_dwg.ocupado()
-                })
-                .unwrap_or(true)
-                || ctx.ocupado.replace(true)
-            {
+                        || e.planta_dwg.ocupado();
+                    if ocupado {
+                        e.projeto.sessao.cancelar_troca();
+                    }
+                    !ocupado
+                }
+                Err(_) => false,
+            };
+            if !liberado {
+                return;
+            }
+            if ctx.ocupado.replace(true) {
+                if let Ok(mut e) = ctx.estado.try_borrow_mut() {
+                    e.projeto.sessao.cancelar_troca();
+                }
                 return;
             }
             let ctx2 = ctx.clone();
@@ -2259,11 +2268,11 @@ fn main() {
                             tipo_de_arquivo::tipo_do_arquivo(&caminho),
                             Some(TipoDeArquivo::Modelo3d)
                         ) {
-                            e.troca_de_bloco = None;
+                            e.projeto.sessao.cancelar_troca();
                         }
                         trazer_para_o_projeto(&app, &mut e, caminho);
                     }
-                    _ => ctx2.estado.borrow_mut().troca_de_bloco = None,
+                    _ => ctx2.estado.borrow_mut().projeto.sessao.cancelar_troca(),
                 }
             });
             if lancado.is_err() {

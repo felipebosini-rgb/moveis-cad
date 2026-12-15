@@ -867,6 +867,73 @@ fn troca_com_chapas_livres_e_recusada_e_nao_deixa_nada_solto() {
 }
 
 #[test]
+fn a_marca_de_troca_nao_sobrevive_a_importacao_comum() {
+    // "Trocar por outro arquivo" deixa o bloco à espera; uma importação comum que chega antes da
+    // troca entra como bloco novo, não troca o bloco em quarentena, e tira a marca.
+    let mut s = Sessao::nova();
+    let i1 = preparar(&mut s, &painel_obj());
+    let antigo = s
+        .confirmar_importacao(&i1, ComoEntra::Decoracao)
+        .unwrap()
+        .decoracao
+        .unwrap();
+    assert_eq!(s.troca_pendente(), None);
+    s.pedir_troca(antigo);
+    assert_eq!(s.troca_pendente(), Some(antigo));
+    let outro = Obj::novo()
+        .objeto("Cubo")
+        .caixa([0.0; 3], 300.0, 300.0, 300.0);
+    let i2 = preparar(&mut s, &outro);
+    let recurso_antes = s.projeto().malhas().obter(antigo).unwrap().recurso;
+    s.confirmar_importacao(&i2, ComoEntra::Decoracao).unwrap();
+    assert_eq!(s.troca_pendente(), None);
+    assert_eq!(s.projeto().malhas().len(), 2);
+    assert_eq!(
+        s.projeto().malhas().obter(antigo).unwrap().recurso,
+        recurso_antes
+    );
+}
+
+#[test]
+fn a_marca_de_troca_sai_quando_a_troca_da_certo_e_fica_quando_falha() {
+    let mut s = Sessao::nova();
+    let i1 = preparar(&mut s, &painel_obj());
+    let antigo = s
+        .confirmar_importacao(&i1, ComoEntra::Decoracao)
+        .unwrap()
+        .decoracao
+        .unwrap();
+    let outro = Obj::novo()
+        .objeto("Cubo")
+        .caixa([0.0; 3], 300.0, 300.0, 300.0);
+    let i2 = preparar(&mut s, &outro);
+    s.pedir_troca(antigo);
+    // Recusada (chapas livres): a tela continua aberta com o erro, então a marca fica.
+    assert!(
+        s.trocar_por_arquivo_importado(antigo, &i2, ComoEntra::ChapasLivres)
+            .is_err()
+    );
+    assert_eq!(s.troca_pendente(), Some(antigo));
+    s.trocar_por_arquivo_importado(antigo, &i2, ComoEntra::Decoracao)
+        .unwrap();
+    assert_eq!(s.troca_pendente(), None);
+}
+
+#[test]
+fn cancelar_a_troca_tira_a_marca() {
+    let mut s = Sessao::nova();
+    let i1 = preparar(&mut s, &painel_obj());
+    let antigo = s
+        .confirmar_importacao(&i1, ComoEntra::Decoracao)
+        .unwrap()
+        .decoracao
+        .unwrap();
+    s.pedir_troca(antigo);
+    s.cancelar_troca();
+    assert_eq!(s.troca_pendente(), None);
+}
+
+#[test]
 fn trocar_por_arquivo_mantem_o_bloco_e_troca_o_recurso_em_dois_passos_de_desfazer() {
     let mut s = Sessao::nova();
     let i1 = preparar(&mut s, &painel_obj());

@@ -980,7 +980,7 @@ fn medidas_curtas(s: &Sugestao) -> String {
 }
 
 /// Abre o fluxo de importação para trocar o recurso de um bloco existente (botão "Trocar por outro
-/// arquivo" do painel "Blocos com problema"). Guarda o bloco em `Estado::troca_de_bloco`; quem
+/// arquivo" do painel "Blocos com problema"). Guarda o bloco na sessão (`Sessao::pedir_troca`); quem
 /// confirma a tela troca o arquivo dele (mantém posição, nome e ambiente).
 ///
 /// Chamada de dentro de um callback que já tem o estado emprestado: o diálogo de arquivo só abre
@@ -991,7 +991,7 @@ pub fn abrir_para_troca(
     e: &mut crate::Estado,
     alvo: modelo::Id<modelo::ObjetoMalha>,
 ) {
-    e.troca_de_bloco = Some(alvo);
+    e.projeto.sessao.pedir_troca(alvo);
     e.projeto.sessao.definir_mensagem(
         "Escolha o novo arquivo 3D para substituir o bloco mantendo posição, nome e ambiente.",
     );

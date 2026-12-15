@@ -613,6 +613,8 @@ impl Sessao {
         importacao: &Importacao,
         como: ComoEntra,
     ) -> Result<ResultadoDaImportacao, ErroImportar> {
+        // Uma importação comum nunca substitui o bloco que estava à espera de troca.
+        self.troca_de_bloco = None;
         let nome_arquivo = importacao.nome_do_arquivo().to_owned();
         let resultado = self.confirmar_sem_mensagem(importacao, como, None, None);
         match &resultado {
@@ -637,6 +639,25 @@ impl Sessao {
         resultado
     }
 
+    /// "Trocar por outro arquivo" (painel "Blocos com problema"): marca `bloco` como à espera do próximo
+    /// arquivo 3D. Só vale para essa escolha: a tela que a confirma usa [`Sessao::troca_pendente`]; um
+    /// arquivo que não abre, uma leitura que falha ou é cancelada, um diálogo que não abre por outra
+    /// importação em curso, e a importação comum ([`Sessao::confirmar_importacao`]) limpam a marca com
+    /// [`Sessao::cancelar_troca`]. Trocar de projeto troca a sessão, e a marca vai junto.
+    pub fn pedir_troca(&mut self, bloco: Id<modelo::ObjetoMalha>) {
+        self.troca_de_bloco = Some(bloco);
+    }
+
+    /// O bloco à espera de troca, se há um pedido de [`Sessao::pedir_troca`] em curso.
+    pub fn troca_pendente(&self) -> Option<Id<modelo::ObjetoMalha>> {
+        self.troca_de_bloco
+    }
+
+    /// Tira a marca de troca (o pedido não vai mais ter arquivo que o cumpra).
+    pub fn cancelar_troca(&mut self) {
+        self.troca_de_bloco = None;
+    }
+
     /// "Trocar por outro arquivo" (painel "Blocos com problema"): o arquivo importado passa a ser o
     /// recurso do bloco `objeto`, que segue com o nome, a posição e o ambiente que tinha. A importação
     /// cria um bloco com o recurso, a cena e o laudo do arquivo; a troca passa esses dados (recurso,
@@ -652,7 +673,11 @@ impl Sessao {
         importacao: &Importacao,
         como: ComoEntra,
     ) -> Result<(), ErroImportar> {
-        self.trocar_por_arquivo_importado_com(objeto, importacao, como, |_| Ok(()))
+        let feito = self.trocar_por_arquivo_importado_com(objeto, importacao, como, |_| Ok(()));
+        if feito.is_ok() {
+            self.troca_de_bloco = None;
+        }
+        feito
     }
 
     /// O núcleo de [`Sessao::trocar_por_arquivo_importado`]. `ultimo_passo` roda dentro da transação

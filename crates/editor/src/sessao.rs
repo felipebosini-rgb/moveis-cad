@@ -764,6 +764,9 @@ pub struct Sessao {
     /// Os registros de um passo que está sendo montado por [`Sessao::passo_unico`]: já aplicados ao
     /// projeto, mas ainda fora do histórico (entram num passo só se a ação der certo). `None` fora dele.
     passo_em_montagem: Option<Vec<Registro>>,
+    /// O bloco à espera de "Trocar por outro arquivo" (ver [`Sessao::pedir_troca`]). `None` fora desse
+    /// pedido. Fica na sessão, e não na tela, para que só o próximo arquivo 3D escolhido o use.
+    troca_de_bloco: Option<Id<modelo::ObjetoMalha>>,
     /// O painel do gaveteiro já montado, com a chave `(versão do projeto, móvel, item)`: o
     /// motor roda uma vez por mudança, não por quadro.
     gaveteiro_em_cache: Option<(ChaveDoGaveteiro, crate::gaveteiro::PainelDoGaveteiro)>,
@@ -900,6 +903,7 @@ impl Sessao {
             correr_em_cache: None,
             material_copiado: None,
             passo_em_montagem: None,
+            troca_de_bloco: None,
             geracao_peso_aux: 0,
             geracao_caixas: 0,
             caixas_p99_em_cache: None,

@@ -10,11 +10,12 @@ use modelo::*;
 fn zera_a_parede(v: &mut serde_json::Value) -> bool {
     match v {
         serde_json::Value::Object(m) => {
-            if m.contains_key("lado_referencia") && m.contains_key("espessura") {
-                if let Some(inicio) = m.get("inicio").cloned() {
-                    m.insert("fim".into(), inicio);
-                    return true;
-                }
+            if m.contains_key("lado_referencia")
+                && m.contains_key("espessura")
+                && let Some(inicio) = m.get("inicio").cloned()
+            {
+                m.insert("fim".into(), inicio);
+                return true;
             }
             m.values_mut().any(zera_a_parede)
         }

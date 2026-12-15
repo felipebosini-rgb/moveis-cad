@@ -630,7 +630,7 @@ impl Construtor<'_> {
             bytes_rel[14] = bytes_rel[14].wrapping_add(1);
             let lista_filhos = crate::construtor::lista(&filhos);
             self.e.nova(format!(
-                "IFCRELAGGREGATES('{}',{},$,$,{roof},{lista_filhos})",
+                "IFCRELAGGREGATES('{}',{},$,$,{roof},({lista_filhos}))",
                 guid_ifc(bytes_rel),
                 self.dono,
             ));

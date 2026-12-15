@@ -388,3 +388,74 @@ fn vao_com_degrau_de_6_cm_no_canto_continua_em_referencia() {
         "o vão com recesso vai para referência"
     );
 }
+
+/// S1 (revisão 2 do PR 135): ida e volta com o exportador real. Um telhado de 2 águas do Axiordos,
+/// exportado e reimportado no mesmo projeto, não ganha malha de água ao lado da cobertura nativa. O
+/// `IfcRelAggregates` saía sem parênteses, e a 2ª água não era lida como filha da cobertura.
+#[test]
+fn cobertura_de_duas_aguas_faz_ida_e_volta_sem_malha_de_agua() {
+    let mut projeto = Projeto::novo("Casa");
+    projeto
+        .transacao("nível e cobertura de duas águas", |tx| {
+            let superior = tx.inserir(modelo::Nivel {
+                nome: "Superior".into(),
+                elevacao: 3000.0,
+                pe_direito: 2800.0,
+                ordem: 1,
+                etiquetas: Vec::new(),
+            });
+            tx.inserir(Cobertura {
+                nivel: superior,
+                contorno: vec![
+                    PontoPlanta::novo(0.0, 0.0),
+                    PontoPlanta::novo(6000.0, 0.0),
+                    PontoPlanta::novo(6000.0, 4000.0),
+                    PontoPlanta::novo(0.0, 4000.0),
+                ],
+                aguas: vec![
+                    modelo::Agua {
+                        aresta_baixa: (0, 1),
+                        caimento: Some(30.0),
+                    },
+                    modelo::Agua {
+                        aresta_baixa: (2, 3),
+                        caimento: Some(30.0),
+                    },
+                ],
+                beiral: 500.0,
+                platibanda: None,
+                material: None,
+                acabamento: "Telha".into(),
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+            Ok(())
+        })
+        .expect("projeto com a cobertura");
+    let perfil = &ifc::perfis_de_fabrica()[0];
+    let exp = ifc::exportar(&projeto, perfil, 1_765_000_000).expect("exportar");
+    let c = converter_bytes(
+        exp.arquivos["modelo.ifc"].clone(),
+        &opcoes(true),
+        &opcoes_conversao(),
+    )
+    .expect("converter");
+    let previa = c.comparar(&projeto);
+    assert_eq!(
+        previa.entram.get(&TipoObjeto::Referencia),
+        None,
+        "a prévia manda as malhas das águas entrarem de novo"
+    );
+    projeto
+        .transacao("reimportar", |tx| {
+            c.aplicar_reimportacao(tx, &mut registrar_em_memoria)
+                .map_err(erro)
+        })
+        .expect("reimportar");
+    assert_eq!(
+        projeto.malhas().iter().count(),
+        0,
+        "entrou malha de água ao lado da cobertura nativa"
+    );
+    assert_eq!(projeto.coberturas().iter().count(), 1);
+}

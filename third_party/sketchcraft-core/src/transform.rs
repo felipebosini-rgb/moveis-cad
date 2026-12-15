@@ -15,6 +15,10 @@ impl Model {
     /// Apply `t` to everything named in `ids`. Returns how many vertices and
     /// instances moved.
     pub fn transform(&mut self, ids: &[Id], t: DMat4) -> Result<usize> {
+        // PATCH Axiordos (ver VENDORED.md): uma matriz com NaN ou infinito deixava coordenadas inválidas no modelo
+        if !t.to_cols_array().iter().all(|&x| crate::model::sane(x)) {
+            bail!("the move, turn or scale has a number that isn't finite");
+        }
         self.check_unlocked(ids)?;
         // a group carries the components placed inside it
         let mut ids = ids.to_vec();

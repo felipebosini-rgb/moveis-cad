@@ -161,6 +161,9 @@ impl Model {
     /// Offset a face's outline: positive = inward (a new face inside it, like
     /// a window frame), negative = outward (a ring around it, like a curb).
     pub fn offset(&mut self, fid: Id, d: f64) -> Result<Id> {
+        if !crate::model::sane(d) {
+            bail!("the offset distance must be a normal number, not {d}");
+        }
         if d.abs() < MIN_SIZE {
             bail!("too small: below 0.01 mm");
         }
@@ -227,6 +230,10 @@ impl Model {
     }
 
     pub fn follow_me(&mut self, fid: Id, path: &[DVec3], closed: bool) -> Result<Vec<Id>> {
+        // PATCH Axiordos (ver VENDORED.md): caminho com NaN ou infinito não pode chegar à conta
+        if !path.iter().all(|p| crate::model::sane3(*p)) {
+            bail!("the path has a number that isn't finite");
+        }
         let f = self.face(fid)?.clone();
         let mut w: Vec<DVec3> = path.to_vec();
         w.dedup_by(|a, b| a.distance(*b) < 1e-9);
@@ -245,7 +252,7 @@ impl Model {
         let pc = geom::centroid(&prof);
         if closed {
             // start at the path corner nearest the profile, heading the way it faces
-            let i0 = (0..w.len()).min_by(|&i, &j| w[i].distance(pc).partial_cmp(&w[j].distance(pc)).unwrap()).unwrap();
+            let i0 = (0..w.len()).min_by(|&i, &j| w[i].distance(pc).total_cmp(&w[j].distance(pc))).unwrap();
             w.rotate_left(i0);
             let fwd = (w[1] - w[0]).normalize();
             let back = (w[w.len() - 1] - w[0]).normalize();

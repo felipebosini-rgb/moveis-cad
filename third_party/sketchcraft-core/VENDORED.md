@@ -49,28 +49,37 @@ Conforme a decisão aprovada, e o que mais ficou de fora porque o núcleo não p
 
 Qualquer mudança além da poda está listada aqui:
 
-1. **`model.rs`, `pushpull`:** guarda `if !sane(d) { bail!(...) }` no início. Antes, uma distância NaN, infinita ou enorme era aceita e deixava o modelo com números inválidos (achado do teste `puxar_com_valor_ruim_nao_quebra`). Esse é o único patch de comportamento.
-2. **`loft.rs`, `loft_command`:** refazer um loft existente (que dependia de receita) retorna erro "não está nesta versão ainda". A criação de loft segue igual (`loft_make`).
-3. **`components.rs`, `topology.rs`, `transform.rs`, `model.rs`:** chamadas a `note_remap` e `follow_recipes` removidas (eram só para âncoras de papel e receitas).
-4. **Retirada de campos e funções de papel/foto/nuvem/HDRI** em `model.rs` (ver a poda). Não há outra mudança de lógica.
+1. **`model.rs`, `pushpull`:** guarda `if !sane(d) { bail!(...) }` no início. Antes, uma distância NaN, infinita ou enorme era aceita e deixava o modelo com números inválidos (achado do teste `puxar_com_valor_ruim_nao_quebra`).
+2. **`model.rs`, `shapes.rs`, `transform.rs`: entradas não finitas recusadas na fronteira.** `offset` recusa distância inválida; `follow_me` recusa caminho com NaN ou infinito; `transform` (base de mover, girar e escalar) recusa matriz com número inválido. Antes, esses números chegavam ao modelo.
+3. **`shapes.rs`, busca do ponto mais próximo em `follow_me`:** `partial_cmp(..).unwrap()` virou `total_cmp`, para um NaN não causar pânico.
+4. **`loft.rs`, `loft_command`:** refazer um loft já feito (que dependia de receita) retorna erro `changing a loft after it is made is not in this build yet`. A criação de loft segue por `loft_make`; `refresh` e `force` ficaram sem uso nesse caminho.
+5. **`components.rs`, `topology.rs`, `transform.rs`, `model.rs`:** chamadas a `note_remap` e `follow_recipes` removidas (eram só para âncoras de papel e receitas).
+6. **`fix.rs`:** merge de arestas sem o estilo por aresta (`Edge.draft`, retirado com as pranchas).
+7. **`vet_face_data`:** continua apagando dados de face ruins, mas sem o aviso (`safety::note_skipped` foi retirado).
+8. **Retirada de campos e funções de papel/foto/nuvem/HDRI** em `model.rs` (ver a poda).
 
 ## Dependências
 
 Crates usadas por esta cópia (todas permissivas):
 
 - Já existentes no `Cargo.lock` do projeto: `anyhow`, `glam` 0.30, `serde`, `serde_json`, `earcutr` 0.5.
-- **Novas no lock (precisam de aprovação do Felipe):** `geo` 0.33 e a árvore dela (`geo-types`, `geographiclib-rs`, `i_overlay`, `i_float`, `i_shape`, `i_key_sort`, `i_tree`, `robust`, `rstar`, `spade`, `sif-itree`, `hash32`, `heapless`, `rand_pcg`, `float_next_after`, `earcut`). O `geo` é usado no recorte de faces (`carve_apart`, `poly2d`) em `model.rs` e em `geom.rs`.
+- **Troca de versão:** `earcutr` 0.5 (o upstream usa 0.4), que já estava no lock do projeto.
+- **Novas no lock (precisam de aprovação do Felipe; pedido aberto por card):** `geo` 0.33 e a árvore dela (`geo-types`, `geographiclib-rs`, `i_overlay`, `i_float`, `i_shape`, `i_key_sort`, `i_tree`, `robust`, `rstar`, `spade`, `sif-itree`, `hash32`, `heapless`, `rand_pcg`, `float_next_after`, `earcut`). O `geo` é usado no recorte de faces (`carve_apart`, `poly2d`) em `model.rs` e em `geom.rs`.
 
 ## Testes
 
 - **Inline do upstream** (`cargo test -p sketchcraft-core`): 9 testes passam (`deadline`, `model`, `par`).
 - **Integração do upstream** `tests/csg_depth.rs` (kernel-only, copiado sem mudança): 1 teste passa.
-- **Aprovação, nossos** (`crates/modelo_livre/tests/aprovacao.rs`):
-  - solidez e volumes de peças típicas de móvel (painel lateral, carcaça, gaveta, prateleira, porta com furo, tampo com cuba, edifício de 12 peças);
-  - robustez (entradas inválidas, NaN, face inexistente, operação sem operandos, prazo do modelo);
-  - fuzz determinístico (200 sequências, semente fixa, sem pânico);
-  - desempenho (união de 20 peças; fuzz longo marcado `#[ignore]`).
-  - Release: `cargo test -p modelo_livre --release -- --include-ignored` passa (39 s no total, incluindo compilação).
+- **Aprovação, nossos** (`crates/modelo_livre/tests/aprovacao.rs`, 14 testes + 1 `#[ignore]`):
+  - solidez e volume de peças típicas, em grupo no modelo (`everything_is_solid` e `solid_info`), com volumes calculados à mão na tabela de cada teste: carcaça, gaveta com cavidade aberta, prateleira cruzando lateral, porta com furo, tampo com cuba, doze peças separadas, peça girada;
+  - robustez: entradas inválidas, distância de puxar NaN/infinita/enorme, offset, caminho e escala com NaN, operação sem operandos, prazo do modelo que corta união pesada (com prazo zero a união para com a mensagem de tempo; sem prazo, termina);
+  - fuzz determinístico: 120 sequências de até 10 passos (caixas, uniões, subtrações, interseções, giros), semente fixa; checa que nada entra em pânico e que o modelo não fica com número inválido depois de cada passo;
+  - desempenho: união de 12 caixas sobrepostas; teste de 3000 caixas `#[ignore]`, rodar com `--release -- --ignored`.
+
+## Lacunas conhecidas (fora dos testes de aprovação desta etapa)
+
+- `round_corner` (arredondar e chanfrar), `thicken`, `loft` e `follow_me` estão no núcleo, mas não têm teste de solidez. Só recebem testes de entrada ruim.
+- Os testes de integração do upstream que dependem de comandos (`Engine`) não foram trazidos.
 
 ## Como atualizar
 

@@ -85,7 +85,7 @@ pub const GRUPO_PADRAO: (u32, u32) = (8, 8);
 /// `B3a` (antes): 4 cópias da travessia, pilha de 96 níveis zerada a cada travessia, duas passadas
 /// de `peso_da_luz` por luz. O **any-hit** nas sombras e o **filho mais perto primeiro** já eram do
 /// B3a: não são mudança do B3.
-pub const VERSAO_DO_SHADER: &str = "B3 (travessia única, escolha da luz uma vez por ponto, pilha de 64 em memória de grupo sem zerar, entradas separadas da vista e da câmera, faixas)";
+pub const VERSAO_DO_SHADER: &str = "B3 (travessia única, escolha da luz uma vez por ponto, pilha de 64 em memória de grupo sem zerar, entradas separadas da vista e da câmera, faixas, tocadas do fusível só no primeiro contato do caminho)";
 
 /// Onde mora a pilha da travessia e quantos níveis ela tem (I4 da revisão do PR 51). A GPU de
 /// verdade decide qual serve: a pilha em memória de grupo limita quantos grupos ficam residentes
@@ -600,7 +600,7 @@ pub struct ContadoresObjetoGpu {
     pub invalidas: u32,
     /// Ocorrências de brilho anômalo (> 10× o teto de brilho) cortadas num acerto deste objeto.
     pub brilho_anomalo: u32,
-    /// Amostras (caminhos) que tocaram este objeto.
+    /// Caminhos cujo primeiro contato foi este objeto (no máximo um por caminho; ver `caminho.wgsl`).
     pub tocadas: u32,
 }
 
@@ -2307,31 +2307,21 @@ mod testes {
             .expect("o naga valida o shader");
     }
 
-    /// Modelo em Rust da regra de `primeiro_toque` (caminho.wgsl): quantas vezes um caminho conta
-    /// como "tocada" para a sequência de objetos que toca (id 0 = nenhum). Um objeto conta uma vez,
-    /// a não ser que já tenha saído dos 4 últimos objetos tocados.
-    fn tocadas_do_caminho(sequencia: &[u32]) -> u32 {
-        let mut recentes = [0u32; 4];
-        let mut n = 0;
-        for &obj in sequencia {
-            if obj == 0 || recentes.contains(&obj) {
-                continue;
-            }
-            recentes = [obj, recentes[0], recentes[1], recentes[2]];
-            n += 1;
-        }
-        n
+    /// MODELO DE CPU (sem GPU): espelha a regra de "tocadas" de `caminho.wgsl`, que não roda aqui.
+    /// Um caminho conta no máximo uma vez, no primeiro objeto que toca (id 0 = nenhum). Só o WGSL
+    /// vale de fato; este modelo serve para documentar e conferir a regra escrita acima.
+    fn tocadas_do_caminho_modelo_de_cpu(sequencia: &[u32]) -> u32 {
+        u32::from(sequencia.iter().any(|&obj| obj > 0))
     }
 
     #[test]
-    fn tocada_conta_uma_vez_por_objeto_no_vai_e_volta() {
-        // Parede (1) e piso (2) rebatendo: antes contava cada troca (seis); agora, um por objeto.
-        assert_eq!(tocadas_do_caminho(&[1, 2, 1, 2, 1, 2]), 2);
-        // Um terceiro objeto no meio: a parede ainda está entre os 4 últimos, não conta de novo.
-        assert_eq!(tocadas_do_caminho(&[1, 2, 3, 1]), 3);
-        // Cinco objetos distintos: a parede saiu dos 4 últimos e conta de novo.
-        assert_eq!(tocadas_do_caminho(&[1, 2, 3, 4, 5, 1]), 6);
-        assert_eq!(tocadas_do_caminho(&[0, 0, 7]), 1);
+    fn modelo_de_cpu_tocada_conta_so_o_primeiro_contato_do_caminho() {
+        // Parede (1) e piso (2) rebatendo: o caminho conta uma vez, no primeiro contato.
+        assert_eq!(tocadas_do_caminho_modelo_de_cpu(&[1, 2, 1, 2, 1, 2]), 1);
+        assert_eq!(tocadas_do_caminho_modelo_de_cpu(&[1, 2, 3, 4, 5, 1]), 1);
+        // Sem objeto antes do primeiro contato: o primeiro objeto tocado é o que conta.
+        assert_eq!(tocadas_do_caminho_modelo_de_cpu(&[0, 0, 7]), 1);
+        assert_eq!(tocadas_do_caminho_modelo_de_cpu(&[0, 0]), 0);
     }
 
     fn limites(binding: u64, buffer: u64) -> LimitesDeEnvio {

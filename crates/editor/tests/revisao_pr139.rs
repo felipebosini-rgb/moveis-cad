@@ -253,3 +253,32 @@ fn r2_esticar_que_deixaria_parede_ligada_com_comprimento_zero_e_recusado() {
     assert_eq!(cantos(&s, baixo), antes_b);
     assert_eq!(cantos(&s, direita), antes_d);
 }
+
+// ---------------------------------------------------------------- R3: parede em T
+
+/// R3: uma parede que encosta no MEIO da parede movida (um T, não um canto) acompanha o movimento na
+/// perpendicular. Mover a parede de baixo 500 mm para fora leva a divisória junto, sem vão; para
+/// dentro, a divisória também acompanha (não atravessa a parede).
+#[test]
+fn r3_parede_em_t_acompanha_o_movimento_na_perpendicular() {
+    let mut divisoria = None;
+    let mut sala = sala_com(|tx, amb, _, _| {
+        divisoria = Some(tx.inserir(parede(amb, pt(4000.0, 0.0), pt(4000.0, 3000.0))));
+    });
+    let divisoria = divisoria.expect("divisória");
+    let s = &mut sala.s;
+    clicar(s, 1000.0, 75.0);
+    assert!(s.selecao().contem(Item::Parede(sala.baixo)));
+    mover(s, "0,0", "@0,-500");
+    assert_eq!(cantos(s, sala.baixo), ((0.0, -500.0), (6000.0, -500.0)));
+    assert_eq!(
+        cantos(s, divisoria),
+        ((4000.0, -500.0), (4000.0, 3000.0)),
+        "a divisória em T acompanha a parede movida"
+    );
+    // Para dentro: a divisória sobe junto (a ponta acompanha a parede, não a atravessa).
+    clicar(s, 1000.0, -575.0);
+    mover(s, "0,-500", "@0,1000");
+    assert_eq!(cantos(s, sala.baixo), ((0.0, 500.0), (6000.0, 500.0)));
+    assert_eq!(cantos(s, divisoria).0, (4000.0, 500.0));
+}

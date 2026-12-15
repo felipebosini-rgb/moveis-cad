@@ -101,6 +101,33 @@ fn conferir_aberturas(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
     Ok(())
 }
 
+/// Uma parede movida, antes do movimento: o eixo (início, unidade e comprimento) e a espessura.
+struct EixoMovido {
+    a: PontoPlanta,
+    u: (f64, f64),
+    comprimento: f64,
+    espessura: f64,
+}
+
+/// Para onde vai a ponta `p` de uma parede que não se move, quando ela encosta no meio de uma parede
+/// movida (um T): ela anda na perpendicular, com o movimento da parede movida, e continua na mesma
+/// distância do eixo ou da face. `None` se `p` não está num eixo ou numa face (com `TOL_MM`).
+fn ponta_do_t(p: PontoPlanta, d: (f64, f64), eixos: &[EixoMovido]) -> Option<PontoPlanta> {
+    for e in eixos {
+        let (dx, dy) = (p.x - e.a.x, p.y - e.a.y);
+        let t = dx * e.u.0 + dy * e.u.1;
+        let n = (-e.u.1, e.u.0);
+        let distancia = dx * n.0 + dy * n.1;
+        let no_eixo_ou_na_face =
+            distancia.abs() <= TOL_MM || (distancia.abs() - e.espessura / 2.0).abs() <= TOL_MM;
+        if t >= -TOL_MM && t <= e.comprimento + TOL_MM && no_eixo_ou_na_face {
+            let andou = n.0 * d.0 + n.1 * d.1;
+            return Some(deslocado(p, (n.0 * andou, n.1 * andou)));
+        }
+    }
+    None
+}
+
 /// Recusa se uma parede do plano (a movida ou uma ligada) ficaria mais curta que o mínimo da parede
 /// (o do PAR) e encurtou. Uma parede de comprimento zero não existe no modelo (R2).
 fn conferir_comprimentos(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
@@ -138,12 +165,22 @@ pub(crate) fn planejar_mover(
         })
         .collect();
     let mut pontos_antigos: Vec<PontoPlanta> = Vec::new();
+    let mut eixos: Vec<EixoMovido> = Vec::new();
     for id in &movidas {
         let Some(w) = projeto.paredes().obter(*id) else {
             continue;
         };
         pontos_antigos.push(w.inicio);
         pontos_antigos.push(w.fim);
+        let c = comprimento(w.inicio, w.fim);
+        if c > TOL_MM {
+            eixos.push(EixoMovido {
+                a: w.inicio,
+                u: ((w.fim.x - w.inicio.x) / c, (w.fim.y - w.inicio.y) / c),
+                comprimento: c,
+                espessura: w.espessura,
+            });
+        }
         plano
             .paredes
             .insert(*id, (deslocado(w.inicio, d), deslocado(w.fim, d)));
@@ -152,16 +189,17 @@ pub(crate) fn planejar_mover(
         if movidas.contains(&id) {
             continue;
         }
-        let ini = if pontos_antigos.iter().any(|p| igual(*p, w.inicio)) {
-            deslocado(w.inicio, d)
-        } else {
-            w.inicio
+        // Uma ponta no canto da parede movida vai com ela; a que encosta no meio dela (um T) anda
+        // na perpendicular (R3).
+        let ponta = |p: PontoPlanta| {
+            if pontos_antigos.iter().any(|o| igual(*o, p)) {
+                Some(deslocado(p, d))
+            } else {
+                ponta_do_t(p, d, &eixos)
+            }
         };
-        let fim = if pontos_antigos.iter().any(|p| igual(*p, w.fim)) {
-            deslocado(w.fim, d)
-        } else {
-            w.fim
-        };
+        let ini = ponta(w.inicio).unwrap_or(w.inicio);
+        let fim = ponta(w.fim).unwrap_or(w.fim);
         if ini != w.inicio || fim != w.fim {
             plano.paredes.insert(id, (ini, fim));
         }

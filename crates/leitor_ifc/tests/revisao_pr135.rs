@@ -319,9 +319,14 @@ fn nativo_que_vira_malha_na_reimportacao_nao_duplica() {
         "a prévia conta a malha como entrada, mas ela não entra"
     );
     assert_eq!(
-        previa.mudam.get(&TipoObjeto::Referencia),
+        previa.conflitos.get(&TipoObjeto::Referencia),
         Some(&1),
-        "a prévia não mostra a troca de nativo por malha"
+        "a prévia não mostra o conflito de nativo com malha"
+    );
+    assert_eq!(
+        previa.mudam.get(&TipoObjeto::Referencia),
+        None,
+        "o conflito não é mudança que se aplica"
     );
 
     p.transacao("reimportar", |tx| {
@@ -622,5 +627,59 @@ fn vao_com_600_blocos_vai_para_referencia_sem_custo_cubico() {
     assert!(
         tempo < std::time::Duration::from_secs(2),
         "converter o vão de 600 blocos levou {tempo:?}"
+    );
+}
+
+/// S4 (revisão 2 do PR 135): a parede foi movida 1 m no arquivo novo e o vão virou L (malha). O projeto
+/// fica com a parede nativa (sem duplicar), mas a prévia não a conta como mudança que se aplica (ela
+/// fica como conflito, e `nada_a_aplicar` fica verdadeiro depois de aplicar), e o IR028 diz que a
+/// geometria do arquivo foi descartada e qual objeto é.
+#[test]
+fn parede_movida_que_vira_malha_avisa_e_a_previa_converge() {
+    let antes = converter(ifc_parede_com_porta("SINGLE_SWING_LEFT"), true);
+    let id_parede = antes.paredes[0].0;
+    let mut projeto = Projeto::novo("obra");
+    projeto
+        .transacao("importar", |tx| {
+            antes.aplicar(tx, &mut registrar_em_memoria).map_err(erro)
+        })
+        .unwrap();
+    let texto = ifc_parede_com_vao_em_l().replace(
+        "#21=IFCLOCALPLACEMENT(#11,#7);",
+        "#21=IFCLOCALPLACEMENT(#11,#200);\n#200=IFCAXIS2PLACEMENT3D(#201,#8,#9);\n#201=IFCCARTESIANPOINT((0.,1000.,0.));",
+    );
+    let depois = converter(texto, true);
+    let previa = depois.comparar(&projeto);
+    assert_eq!(
+        previa.mudam.get(&TipoObjeto::Referencia),
+        None,
+        "a prévia conta como mudança a que não se aplica"
+    );
+    assert_eq!(
+        previa.conflitos.get(&TipoObjeto::Referencia),
+        Some(&1),
+        "o conflito (malha onde o projeto tem nativo) não aparece na prévia"
+    );
+    let (resumo, _) = projeto
+        .transacao("reimportar", |tx| {
+            depois
+                .aplicar_reimportacao(tx, &mut registrar_em_memoria)
+                .map_err(erro)
+        })
+        .unwrap();
+    let aviso = resumo
+        .avisos
+        .iter()
+        .find(|a| a.codigo == "IR028")
+        .expect("o IR028 sai quando a malha colide com o nativo");
+    assert!(
+        aviso.texto.contains("descartad"),
+        "o IR028 não diz que a geometria do arquivo foi descartada: {}",
+        aviso.texto
+    );
+    assert!(projeto.obter(id_parede).is_some(), "a parede nativa sumiu");
+    assert!(
+        depois.comparar(&projeto).nada_a_aplicar(),
+        "depois de aplicar, a prévia ainda tem o que aplicar"
     );
 }

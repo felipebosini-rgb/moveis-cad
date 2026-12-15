@@ -75,8 +75,16 @@ pub fn textos(nome: &str, conversao: &Conversao, comparacao: &Comparacao) -> Tex
         conversao.referencias.len(),
     );
     let diferencas = if reimportacao {
+        let conflitos = if comparacao.total_conflitos() > 0 {
+            format!(
+                "\nConflitos (ficam como estão, a geometria do arquivo não é aplicada): {}",
+                lista_por_tipo(&comparacao.conflitos),
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "Entram: {}\nMudam: {}\nIguais: {}\nO que está no projeto e não está no arquivo fica como está.",
+            "Entram: {}\nMudam: {}\nIguais: {}{conflitos}\nO que está no projeto e não está no arquivo fica como está.",
             lista_por_tipo(&comparacao.entram),
             lista_por_tipo(&comparacao.mudam),
             comparacao.mantidos,

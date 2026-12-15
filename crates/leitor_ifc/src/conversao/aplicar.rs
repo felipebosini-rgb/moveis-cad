@@ -458,13 +458,16 @@ impl Conversao {
                 continue;
             }
             // R5: o elemento é nativo no projeto (importação anterior). A malha com o mesmo Id seria uma
-            // segunda cópia dele; fica o nativo, e a prévia conta isso como mudança.
+            // segunda cópia dele; fica o nativo, e a prévia conta isso como conflito.
             if reimportar && nativo_no_projeto(tx.projeto(), r.id.uuid()) {
                 resumo.avisos.push(AvisoIfc {
                     codigo: "IR028",
                     global_id: Some(r.global_id.clone()),
                     nome: Some(r.nome.clone()),
-                    texto: "o arquivo traz o elemento como malha de referência, mas o projeto o tem como nativo: fica o nativo, a malha não entra".into(),
+                    texto: format!(
+                        "o arquivo traz '{}' como malha de referência, mas o projeto o tem como nativo: a geometria do arquivo foi descartada (não aplicada). O objeto do projeto pode estar desatualizado; para trazer a versão do arquivo, apague o objeto e reimporte",
+                        r.nome
+                    ),
                 });
                 continue;
             }

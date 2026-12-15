@@ -67,6 +67,10 @@ pub struct Comparacao {
     pub mudam: BTreeMap<TipoObjeto, usize>,
     /// Objetos que existem no projeto e não mudaram (de todos os tipos).
     pub mantidos: usize,
+    /// Conflitos: o arquivo traz como malha de referência o que o projeto tem como nativo. O projeto
+    /// fica como está (a malha não entra e a geometria do arquivo não é aplicada), então isto não conta
+    /// como algo a aplicar: não entra em `nada_a_aplicar`.
+    pub conflitos: BTreeMap<TipoObjeto, usize>,
 }
 
 impl Comparacao {
@@ -80,6 +84,11 @@ impl Comparacao {
         self.mudam.values().sum()
     }
 
+    /// Quantos conflitos (malha no arquivo onde o projeto tem nativo), somando os tipos.
+    pub fn total_conflitos(&self) -> usize {
+        self.conflitos.values().sum()
+    }
+
     /// Não há nada a aplicar: nenhum objeto entra nem muda.
     pub fn nada_a_aplicar(&self) -> bool {
         self.total_entram() == 0 && self.total_mudam() == 0
@@ -91,6 +100,10 @@ impl Comparacao {
 
     fn registrar_mudanca(&mut self, tipo: TipoObjeto) {
         *self.mudam.entry(tipo).or_default() += 1;
+    }
+
+    fn registrar_conflito(&mut self, tipo: TipoObjeto) {
+        *self.conflitos.entry(tipo).or_default() += 1;
     }
 }
 
@@ -533,8 +546,10 @@ impl Conversao {
             {
                 continue;
             }
+            // R5: o nativo fica; a malha não entra e a geometria do arquivo não é aplicada. Conta como
+            // conflito, não como mudança: aplicar não muda nada, e a prévia converge.
             if nativo_no_projeto(projeto.vista(), referencia.id.uuid()) {
-                c.registrar_mudanca(TipoObjeto::Referencia);
+                c.registrar_conflito(TipoObjeto::Referencia);
                 continue;
             }
             situar_malha(projeto, referencia, &mut c);

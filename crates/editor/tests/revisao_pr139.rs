@@ -288,6 +288,59 @@ fn r3_parede_em_t_acompanha_o_movimento_na_perpendicular() {
     assert_eq!(cantos(s, divisoria).0, (4000.0, 500.0));
 }
 
+/// R3 (S5): a face em T é a da parede pelo lado de referência, e não só a meia espessura. Parede de
+/// baixo Direito (corpo de y 0 a 150): a divisória encostada na face de dentro (y = 150) acompanha o
+/// movimento. Parede de baixo Esquerdo (corpo de y -150 a 0): a divisória encostada na face de fora
+/// (y = -150) acompanha, e a ponta a 75 mm do eixo, do lado sem corpo, não é uma face: não anda.
+#[test]
+fn r3_t_na_face_segue_o_lado_de_referencia() {
+    let mut divisoria = None;
+    let mut sala = sala_com(|tx, amb, baixo, _| {
+        tx.alterar(baixo, |w| w.lado_referencia = LadoReferencia::Direito)
+            .unwrap();
+        divisoria = Some(tx.inserir(parede(amb, pt(4000.0, 150.0), pt(4000.0, 3000.0))));
+    });
+    let divisoria = divisoria.expect("divisória");
+    let s = &mut sala.s;
+    clicar(s, 1000.0, 150.0);
+    assert!(s.selecao().contem(Item::Parede(sala.baixo)));
+    mover(s, "0,0", "@0,-500");
+    assert_eq!(cantos(s, sala.baixo).0, (0.0, -500.0), "{:?}", ultimas(s));
+    assert_eq!(
+        cantos(s, divisoria),
+        ((4000.0, -350.0), (4000.0, 3000.0)),
+        "Direito: a divisória na face de dentro acompanha"
+    );
+
+    let mut fora = None;
+    let mut livre = None;
+    let mut sala = sala_com(|tx, amb, baixo, _| {
+        tx.alterar(baixo, |w| w.lado_referencia = LadoReferencia::Esquerdo)
+            .unwrap();
+        fora = Some(tx.inserir(parede(amb, pt(4000.0, -150.0), pt(4000.0, -3000.0))));
+        livre = Some(tx.inserir(parede(amb, pt(5000.0, 75.0), pt(5000.0, 3000.0))));
+    });
+    let (fora, livre) = (
+        fora.expect("divisória de fora"),
+        livre.expect("divisória livre"),
+    );
+    let s = &mut sala.s;
+    clicar(s, 1000.0, -150.0);
+    assert!(s.selecao().contem(Item::Parede(sala.baixo)));
+    mover(s, "0,0", "@0,-500");
+    assert_eq!(cantos(s, sala.baixo).0, (0.0, -500.0), "{:?}", ultimas(s));
+    assert_eq!(
+        cantos(s, fora).0,
+        (4000.0, -650.0),
+        "Esquerdo: a divisória na face de fora acompanha"
+    );
+    assert_eq!(
+        cantos(s, livre),
+        ((5000.0, 75.0), (5000.0, 3000.0)),
+        "Esquerdo: a ponta a 75 mm do lado sem corpo não é face e não anda"
+    );
+}
+
 // ---------------------------------------------------------------- R4: posição no início que anda
 
 /// R4: a janela de uma parede LIGADA, cujo início anda com o movimento da parede de baixo, fica no

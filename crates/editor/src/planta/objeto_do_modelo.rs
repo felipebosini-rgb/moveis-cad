@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cad2d::comandos::{Comando, NomeDoComando};
 use modelo::{
-    Abertura, ApoioDoPonto, Entidade2D, Id, Parede, Ponto, Ponto2D, PontoPlanta, Projeto, Tx,
+    Abertura, ApoioDoPonto, Entidade2D, Id, LadoReferencia, Parede, Ponto, Ponto2D, PontoPlanta,
+    Projeto, Tx,
 };
 
 use super::maquina::limites;
@@ -105,12 +106,22 @@ fn conferir_aberturas(projeto: &Projeto, plano: &Plano) -> Result<(), String> {
     Ok(())
 }
 
-/// Uma parede movida, antes do movimento: o eixo (início, unidade e comprimento) e a espessura.
+/// As faces do corpo de uma parede, em mm a partir do eixo, no sentido da normal `n`, pelo lado de
+/// referência: Esquerdo [-e, 0], Centro [-e/2, e/2], Direito [0, e] (a mesma conta de `cad2d`).
+fn faces_do_corpo(lado: LadoReferencia, espessura: f64) -> [f64; 2] {
+    match lado {
+        LadoReferencia::Esquerdo => [-espessura, 0.0],
+        LadoReferencia::Centro => [-espessura / 2.0, espessura / 2.0],
+        LadoReferencia::Direito => [0.0, espessura],
+    }
+}
+
+/// Uma parede movida, antes do movimento: o eixo (início, unidade e comprimento) e as faces do corpo.
 struct EixoMovido {
     a: PontoPlanta,
     u: (f64, f64),
     comprimento: f64,
-    espessura: f64,
+    faces: [f64; 2],
 }
 
 /// Para onde vai a ponta `p` de uma parede que não se move, quando ela encosta no meio de uma parede
@@ -123,7 +134,7 @@ fn ponta_do_t(p: PontoPlanta, d: (f64, f64), eixos: &[EixoMovido]) -> Option<Pon
         let n = (-e.u.1, e.u.0);
         let distancia = dx * n.0 + dy * n.1;
         let no_eixo_ou_na_face =
-            distancia.abs() <= TOL_MM || (distancia.abs() - e.espessura / 2.0).abs() <= TOL_MM;
+            distancia.abs() <= TOL_MM || e.faces.iter().any(|f| (distancia - f).abs() <= TOL_MM);
         if t >= -TOL_MM && t <= e.comprimento + TOL_MM && no_eixo_ou_na_face {
             let andou = n.0 * d.0 + n.1 * d.1;
             return Some(deslocado(p, (n.0 * andou, n.1 * andou)));
@@ -275,7 +286,7 @@ pub(crate) fn planejar_mover(
                 a: w.inicio,
                 u: ((w.fim.x - w.inicio.x) / c, (w.fim.y - w.inicio.y) / c),
                 comprimento: c,
-                espessura: w.espessura,
+                faces: faces_do_corpo(w.lado_referencia, w.espessura),
             });
         }
         plano

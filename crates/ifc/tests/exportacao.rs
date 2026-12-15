@@ -42,9 +42,10 @@ fn arquivo_completo_e_bem_formado_e_confere_com_as_contagens() {
     assert_eq!(step.contar("IFCPROJECT"), 1);
     assert_eq!(step.contar("IFCSITE"), 1);
     assert_eq!(step.contar("IFCBUILDING"), 1);
-    // Dois níveis do projeto e o implícito da área de serviço.
-    assert_eq!(c.niveis, 3);
-    assert_eq!(step.contar("IFCBUILDINGSTOREY"), 3);
+    // Dois níveis do projeto. As paredes sem nível da área de serviço são do nível mais baixo (T5),
+    // então não há nível implícito.
+    assert_eq!(c.niveis, 2);
+    assert_eq!(step.contar("IFCBUILDINGSTOREY"), 2);
     assert_eq!(c.paredes, projeto.paredes().len());
     assert_eq!(step.contar("IFCWALL"), 9);
     assert_eq!(step.contar("IFCDOOR"), c.portas);
@@ -68,10 +69,10 @@ fn arquivo_completo_e_bem_formado_e_confere_com_as_contagens() {
     assert_eq!(c.chapas, projeto.chapas().len());
     assert_eq!(c.entidades, step.entidades.len());
     assert!(texto.contains("FILE_SCHEMA(('IFC4'));"));
-    // Os avisos: o forro de espessura zero e o ambiente sem nível num projeto com níveis.
+    // Os avisos: só o forro de espessura zero. O ambiente sem nível não vai mais para um nível
+    // implícito (T5: a parede dele é do nível mais baixo), então não há o aviso IF006.
     let codigos: Vec<&str> = e.avisos.iter().map(|a| a.codigo).collect();
-    assert_eq!(codigos, vec!["IF004", "IF006"], "{:?}", e.avisos);
-    assert!(e.avisos[1].mensagem.contains("Área de serviço"));
+    assert_eq!(codigos, vec!["IF004"], "{:?}", e.avisos);
 }
 
 #[test]
@@ -429,9 +430,11 @@ fn comodos_carregam_area_e_pe_direito_e_cobertura_aponta_para_o_comodo() {
 
 #[test]
 fn nivel_implicito_so_existe_quando_alguem_precisa() {
+    // T5: a parede sem nível da área de serviço é do nível mais baixo, então o projeto completo não
+    // tem nível implícito.
     let projeto = projeto_completo();
     let (texto, _) = exportar_texto(&projeto, &perfil_completo());
-    assert!(texto.contains("'Sem n\\X2\\00ED\\X0\\vel (eleva\\X2\\00E700E3\\X0\\o 0)'"));
+    assert!(!texto.contains("'Sem n\\X2\\00ED\\X0\\vel (eleva\\X2\\00E700E3\\X0\\o 0)'"));
 
     // Sem o ambiente sem nível, não há nível implícito.
     let mut p = Projeto::novo("Só térreo");
@@ -453,10 +456,29 @@ fn nivel_implicito_so_existe_quando_alguem_precisa() {
     assert_eq!(e.contagens.niveis, 1);
     assert_eq!(Step::ler(&texto).contar("IFCBUILDINGSTOREY"), 1);
 
-    // O nome do nível implícito vem do perfil.
+    // O nome do nível implícito vem do perfil. Um móvel num ambiente sem nível o cria (as paredes
+    // sem nível não criam mais: T5).
+    let mut p = Projeto::novo("Móvel sem nível");
+    inserir(&mut p, nivel("Térreo", 0, 0.0, 2700.0));
+    let amb = inserir(&mut p, ambiente("Depósito", 0, None));
+    p.transacao("móvel", |tx| {
+        Ok(tx.inserir_movel(Movel {
+            proximo_numero_peca: 1,
+            ambiente: amb,
+            nome: "Estante".into(),
+            posicao: Transformacao::identidade(),
+            receita: None,
+            ajustes: vec![],
+            encostado_em: None,
+            etiquetas: vec![],
+            numero: 0,
+            bancada: None,
+        }))
+    })
+    .unwrap();
     let mut perfil = perfil_completo();
     perfil.nomes.nivel_implicito = "Fora de nível".into();
-    let (texto, _) = exportar_texto(&projeto, &perfil);
+    let (texto, _) = exportar_texto(&p, &perfil);
     assert!(texto.contains("'Fora de n\\X2\\00ED\\X0\\vel'"));
 }
 

@@ -73,15 +73,7 @@ pub(crate) fn resolver_escopo(
 /// nível: onde a detecção de cômodos põe os cômodos dos ambientes sem nível (mesmo critério de
 /// `niveis_em_ordem_de_cota` no editor). Usado pela planta de forro, pela paginação e pelo corte.
 pub(crate) fn nivel_mais_baixo(projeto: &Projeto) -> Option<Id<Nivel>> {
-    projeto
-        .niveis()
-        .iter()
-        .min_by(|(_, a), (_, b)| {
-            a.elevacao
-                .total_cmp(&b.elevacao)
-                .then(a.ordem.cmp(&b.ordem))
-        })
-        .map(|(id, _)| id)
+    projeto.vista().nivel_mais_baixo()
 }
 
 /// Nível de planta de uma parede (S3): o próprio ou o do ambiente, e, sem nível, o nível mais baixo

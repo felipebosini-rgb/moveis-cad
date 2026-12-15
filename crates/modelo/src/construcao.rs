@@ -651,6 +651,20 @@ impl VistaProjeto<'_> {
             .nivel
             .or_else(|| self.obter(parede.ambiente).and_then(|a| a.nivel))
     }
+
+    /// O nível mais baixo do projeto: a menor cota e, no empate, a menor ordem. É o nível do que não
+    /// tem nível (S3 e T5): a parede sem nível cai nele na planta, no corte, no 3D e no IFC. `None`
+    /// se o projeto não tem níveis.
+    pub fn nivel_mais_baixo(self) -> Option<Id<Nivel>> {
+        self.niveis()
+            .iter()
+            .min_by(|(_, a), (_, b)| {
+                a.elevacao
+                    .total_cmp(&b.elevacao)
+                    .then(a.ordem.cmp(&b.ordem))
+            })
+            .map(|(id, _)| id)
+    }
 }
 
 impl Projeto {

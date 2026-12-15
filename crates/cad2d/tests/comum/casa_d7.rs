@@ -16,6 +16,8 @@ use modelo::{
     Projeto, Propriedades, TipoAbertura, TipoDeEscada, TipoDePonto,
 };
 
+// Cada teste usa só parte da casa: os níveis nem sempre são lidos.
+#[allow(dead_code)]
 pub struct CasaD7 {
     pub projeto: Projeto,
     pub nivel_terreo: Id<Nivel>,

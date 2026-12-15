@@ -51,8 +51,9 @@ fn casa_teste_tem_o_que_o_briefing_pede() {
 }
 
 /// Ouro da saída do caderno na casa-teste. Valores lidos da própria geração e conferidos à mão
-/// contra as regras (`docs` D7): folha A3 paisagem, 5 pranchas (plantas, cortes, fachadas,
-/// cobertura e situação, quadros), escalas e cotas por vista, e 6 pendências.
+/// contra a regra D7: folha A3 paisagem (a menor da lista); uma vista principal por prancha, mais
+/// os quadros; plantas, cortes, fachadas e cobertura em 1:50 (1:25 não cabe com 10 % de folga) e a
+/// situação em 1:75; cotas por vista; e 6 pendências.
 #[test]
 fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
     let mut casa = casa_d7::montar_casa_d7();
@@ -63,14 +64,23 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         .iter()
         .map(|pp| (pp.nome.as_str(), pp.numero, pp.formato))
         .collect();
+    let a3 = FormatoDaPrancha::A3_PAISAGEM;
     assert_eq!(
         nomes_pranchas,
         vec![
-            ("Plantas Baixas", 1, FormatoDaPrancha::A3_PAISAGEM),
-            ("Cortes", 2, FormatoDaPrancha::A3_PAISAGEM),
-            ("Fachadas", 3, FormatoDaPrancha::A3_PAISAGEM),
-            ("Cobertura e Situação", 4, FormatoDaPrancha::A3_PAISAGEM),
-            ("Quadros", 5, FormatoDaPrancha::A3_PAISAGEM),
+            ("Planta - Térreo", 1, a3),
+            ("Planta - Superior", 2, a3),
+            ("Corte AA - Térreo", 3, a3),
+            ("Corte BB - Térreo", 4, a3),
+            ("Corte AA - Superior", 5, a3),
+            ("Corte BB - Superior", 6, a3),
+            ("Fachada Norte", 7, a3),
+            ("Fachada Sul", 8, a3),
+            ("Fachada Leste", 9, a3),
+            ("Fachada Oeste", 10, a3),
+            ("Planta de Cobertura", 11, a3),
+            ("Planta de Situação", 12, a3),
+            ("Quadros", 13, a3),
         ]
     );
 
@@ -89,16 +99,16 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
     let esperado: Vec<(&str, u32, usize)> = vec![
         ("Planta - Térreo", 50, 31),
         ("Planta - Superior", 50, 27),
-        ("Corte AA - Térreo", 75, 5),
+        ("Corte AA - Térreo", 50, 5),
         ("Corte BB - Térreo", 50, 4),
-        ("Corte AA - Superior", 75, 5),
-        ("Corte BB - Superior", 75, 4),
-        ("Fachada Norte", 75, 2),
-        ("Fachada Sul", 75, 2),
-        ("Fachada Leste", 75, 2),
-        ("Fachada Oeste", 75, 2),
-        ("Planta de Cobertura", 100, 2),
-        ("Planta de Situação", 200, 4),
+        ("Corte AA - Superior", 50, 5),
+        ("Corte BB - Superior", 50, 4),
+        ("Fachada Norte", 50, 2),
+        ("Fachada Sul", 50, 2),
+        ("Fachada Leste", 50, 2),
+        ("Fachada Oeste", 50, 2),
+        ("Planta de Cobertura", 50, 2),
+        ("Planta de Situação", 75, 4),
     ];
     let obtido: Vec<(&str, u32, usize)> = vistas
         .iter()

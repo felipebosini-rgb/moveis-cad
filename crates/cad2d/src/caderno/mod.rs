@@ -17,8 +17,8 @@ use modelo::{
     ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO,
     ETIQUETA_A_DEFINIR_PEITORIL, Entidade2D, EscalaDaVista, EscopoDaVista, Folha, Forma2D,
     FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
-    Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, Texto, TipoAbertura, TipoCota,
-    TipoDaVista, Uuid, Vetor3D, VistaProjeto,
+    Orientacao, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel, Texto,
+    TipoAbertura, TipoCota, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
@@ -58,11 +58,42 @@ pub const MAX_PASSOS_ROTULO: usize = 10;
 // Opções e persistência (`<config>/AxiordosArq/caderno.json`)
 // ---------------------------------------------------------------------------------------
 
+/// Escalas do escritório por padrão (1:20 a 1:500), em denominadores.
+pub const ESCALAS_DO_ESCRITORIO_PADRAO: [u32; 7] = [20, 25, 50, 75, 100, 200, 500];
+
+/// Folhas do escritório por padrão: A3, A2, A1 e A0 em paisagem (da menor para a maior).
+pub fn folhas_do_escritorio_padrao() -> Vec<FormatoDaPrancha> {
+    [
+        SerieDePapel::A3,
+        SerieDePapel::A2,
+        SerieDePapel::A1,
+        SerieDePapel::A0,
+    ]
+    .into_iter()
+    .map(|serie| FormatoDaPrancha::Normalizado {
+        serie,
+        orientacao: Orientacao::Paisagem,
+    })
+    .collect()
+}
+
+/// Fração da janela útil que a vista pode ocupar: 10 % de folga (D7, "com 10 % de folga").
+pub const FOLGA_DA_ESCALA_AUTOMATICA: f64 = 0.9;
+
 /// Preferências de geração do caderno de arquitetura, salvas em
-/// `<config>/AxiordosArq/caderno.json`.
+/// `<config>/AxiordosArq/caderno.json`. Automático (padrão): escala e folha pelas regras do D7 e
+/// pelas listas do escritório. Desligado, valem as escalas e a folha fixas abaixo.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct OpcoesDoCaderno {
+    pub automatico: bool,
+    /// Lista de escalas do escritório (denominadores). Vazia = a padrão.
+    pub escalas_do_escritorio: Vec<u32>,
+    /// Lista de folhas do escritório. Vazia = a padrão.
+    pub folhas_do_escritorio: Vec<FormatoDaPrancha>,
+    /// Só no modo manual: a folha de todas as pranchas.
     pub formato: FormatoDaPrancha,
+    /// Só no modo manual.
     pub escala_planta: u32,
     pub escala_corte: u32,
     pub escala_fachada: u32,
@@ -78,6 +109,9 @@ pub struct OpcoesDoCaderno {
 impl Default for OpcoesDoCaderno {
     fn default() -> Self {
         OpcoesDoCaderno {
+            automatico: true,
+            escalas_do_escritorio: ESCALAS_DO_ESCRITORIO_PADRAO.to_vec(),
+            folhas_do_escritorio: folhas_do_escritorio_padrao(),
             formato: FormatoDaPrancha::A3_PAISAGEM,
             escala_planta: 50,
             escala_corte: 50,
@@ -1354,6 +1388,8 @@ pub struct PlanoDoCaderno {
     pub pranchas: Vec<PranchaPlanejada>,
     pub pendencias: Vec<Pendencia>,
     pub tem_carimbo_conferir: bool,
+    /// Avisos da geração que não são pendência (ex.: nenhuma folha da lista comporta a vista).
+    pub avisos: Vec<String>,
 }
 
 /// Resultado de [`aplicar`].
@@ -1387,6 +1423,221 @@ fn caixa_modelo_xy(projeto: &Projeto) -> (f64, f64, f64, f64) {
     }
 }
 
+/// Expande a caixa `[xmin, ymin, xmax, ymax]` para incluir o ponto `(x, y)`.
+fn expandir_caixa(c: &mut [f64; 4], x: f64, y: f64) {
+    c[0] = c[0].min(x);
+    c[1] = c[1].min(y);
+    c[2] = c[2].max(x);
+    c[3] = c[3].max(y);
+}
+
+/// Caixa `[xmin, ymin, xmax, ymax]` (mm do modelo) de tudo que o documento desenha: linhas,
+/// polilinhas, pontos, textos (caixa aproximada), cotas (pelos pontos que as definem), círculos e
+/// arcos. `None` se o documento não tem nada. É o que a folha precisa para a vista caber.
+pub fn caixa_do_documento(doc: &Documento2D) -> Option<[f64; 4]> {
+    let mut c = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for e in &doc.modelo {
+        match &e.forma {
+            Forma2D::Linha(l) => {
+                expandir_caixa(&mut c, l.inicio.x, l.inicio.y);
+                expandir_caixa(&mut c, l.fim.x, l.fim.y);
+            }
+            Forma2D::Polilinha(p) => {
+                for v in &p.vertices {
+                    expandir_caixa(&mut c, v.x, v.y);
+                }
+            }
+            Forma2D::Texto(t) => {
+                let cx = caixa_texto((t.posicao.x, t.posicao.y), &t.valor, t.altura, 0.0);
+                expandir_caixa(&mut c, cx[0], cx[1]);
+                expandir_caixa(&mut c, cx[2], cx[3]);
+            }
+            Forma2D::TextoMultilinha(t) => {
+                expandir_caixa(&mut c, t.posicao.x, t.posicao.y);
+                expandir_caixa(
+                    &mut c,
+                    t.posicao.x + t.largura_caixa,
+                    t.posicao.y + t.altura,
+                );
+            }
+            Forma2D::Cota(cota) => {
+                for p in [cota.ponto13, cota.ponto14, cota.ponto_definicao] {
+                    expandir_caixa(&mut c, p.x, p.y);
+                }
+            }
+            Forma2D::Circulo(ci) => {
+                expandir_caixa(&mut c, ci.centro.x - ci.raio, ci.centro.y - ci.raio);
+                expandir_caixa(&mut c, ci.centro.x + ci.raio, ci.centro.y + ci.raio);
+            }
+            Forma2D::Arco(a) => {
+                expandir_caixa(&mut c, a.centro.x - a.raio, a.centro.y - a.raio);
+                expandir_caixa(&mut c, a.centro.x + a.raio, a.centro.y + a.raio);
+            }
+            Forma2D::Ponto(pt) => expandir_caixa(&mut c, pt.posicao.x, pt.posicao.y),
+            _ => {}
+        }
+    }
+    c[0].is_finite().then_some(c)
+}
+
+/// Janela útil de uma prancha, em mm de papel: a área entre as margens, o carimbo e o espaço do
+/// título embaixo da vista. É a mesma conta de `celulas_da_prancha` para uma vista só.
+pub fn janela_util_da_folha(formato: &FormatoDaPrancha) -> (f64, f64) {
+    let (larg, alt) = formato.dimensoes();
+    let m = MargensDaPrancha::nbr_10068(formato);
+    (
+        (larg - m.esquerda - m.direita - 20.0).max(30.0),
+        (alt - m.superior - m.inferior - 68.0).max(30.0),
+    )
+}
+
+/// A vista cabe na janela `janela` (mm de papel) na escala `den`, com a folga de 10 %. Vista sem
+/// desenho (`None`) cabe em qualquer escala.
+fn cabe_na_janela(caixa: Option<[f64; 4]>, den: u32, janela: (f64, f64)) -> bool {
+    let Some(c) = caixa else {
+        return true;
+    };
+    let d = f64::from(den);
+    (c[2] - c[0]) / d <= FOLGA_DA_ESCALA_AUTOMATICA * janela.0
+        && (c[3] - c[1]) / d <= FOLGA_DA_ESCALA_AUTOMATICA * janela.1
+}
+
+/// Mede a caixa de cada vista da lista na escala `den`, gerada numa cópia do projeto (o do usuário
+/// não muda). A medida é em mm do modelo: no papel, divide-se pelo denominador.
+fn medir_vistas_em_escala(
+    projeto: &Projeto,
+    vistas: &[VistaPlanejada],
+    den: u32,
+) -> Result<Vec<Option<[f64; 4]>>, modelo::Erro> {
+    let ids: Vec<Id<DefinicaoDeVista>> = vistas.iter().map(|_| Id::novo()).collect();
+    let escala = EscalaDaVista::nova(den).unwrap_or(EscalaDaVista::PADRAO);
+    let mut copia = projeto.clone();
+    copia.transacao("medir vistas do caderno", |tx| {
+        for (id, vp) in ids.iter().zip(vistas) {
+            let mut definicao = vp.definicao.clone();
+            definicao.escala = escala;
+            tx.inserir_com_id(*id, definicao)?;
+        }
+        Ok(())
+    })?;
+    Ok(ids
+        .iter()
+        .map(|id| {
+            caixa_do_documento(
+                &gerar_documentos_da_vista(&copia, *id, LimitesDaVista::default()).gerada,
+            )
+        })
+        .collect())
+}
+
+/// Plantas, cortes e fachadas dividem a mesma escala do caderno (D7).
+fn e_vista_do_conjunto_comum(tipo: &TipoDaVista) -> bool {
+    matches!(
+        tipo,
+        TipoDaVista::Planta { .. } | TipoDaVista::Corte { .. } | TipoDaVista::Fachada { .. }
+    )
+}
+
+/// Área de uma folha, em mm² (para ordenar a lista do escritório da menor para a maior).
+fn area_da_folha(formato: &FormatoDaPrancha) -> f64 {
+    let (l, a) = formato.dimensoes();
+    l * a
+}
+
+/// Escolhe a folha e as escalas das vistas pela regra do D7, e grava a escala em cada vista.
+///
+/// - Para cada vista, a maior escala da lista que cabe na janela útil da folha com 10 % de folga.
+/// - Plantas, cortes e fachadas usam a mesma escala: a menor que serviu para todas (o maior
+///   denominador entre as escalas delas). Cobertura e situação têm a sua.
+/// - A folha é a menor da lista em que todas as vistas couberam.
+///
+/// Se nenhuma folha comporta todas, sai a maior folha na menor escala da lista, com aviso (as
+/// vistas podem sair cortadas na janela).
+fn escolher_folha_e_escalas(
+    projeto: &Projeto,
+    vistas: &mut [VistaPlanejada],
+    opcoes: &OpcoesDoCaderno,
+) -> Result<(FormatoDaPrancha, Vec<String>), modelo::Erro> {
+    let mut escalas: Vec<u32> = opcoes
+        .escalas_do_escritorio
+        .iter()
+        .copied()
+        .filter(|d| EscalaDaVista::nova(*d).is_some())
+        .collect();
+    escalas.sort_unstable();
+    escalas.dedup();
+    if escalas.is_empty() {
+        escalas = ESCALAS_DO_ESCRITORIO_PADRAO.to_vec();
+    }
+    let mut folhas = opcoes.folhas_do_escritorio.clone();
+    if folhas.is_empty() {
+        folhas = folhas_do_escritorio_padrao();
+    }
+    folhas.sort_by(|a, b| area_da_folha(a).total_cmp(&area_da_folha(b)));
+
+    // medidas[k][i]: caixa da vista i na escala escalas[k]. Não depende da folha: mede uma vez.
+    let medidas: Vec<Vec<Option<[f64; 4]>>> = escalas
+        .iter()
+        .map(|&d| medir_vistas_em_escala(projeto, vistas, d))
+        .collect::<Result<_, _>>()?;
+    let n = vistas.len();
+    let comuns: Vec<usize> = (0..n)
+        .filter(|&i| e_vista_do_conjunto_comum(&vistas[i].definicao.tipo))
+        .collect();
+
+    for folha in &folhas {
+        let janela = janela_util_da_folha(folha);
+        // Índice (em `escalas`) da maior escala que cabe, por vista; `None` se alguma não cabe.
+        let Some(mut ks) = (0..n)
+            .map(|i| {
+                (0..escalas.len()).find(|&k| cabe_na_janela(medidas[k][i], escalas[k], janela))
+            })
+            .collect::<Option<Vec<usize>>>()
+        else {
+            continue;
+        };
+        let mut cabe_tudo = true;
+        // Conjunto comum: a menor escala que serviu para todas (o maior índice).
+        if let Some(kc) = comuns.iter().map(|&i| ks[i]).max() {
+            for &i in &comuns {
+                ks[i] = kc;
+                if !cabe_na_janela(medidas[kc][i], escalas[kc], janela) {
+                    cabe_tudo = false;
+                }
+            }
+        }
+        if !cabe_tudo {
+            continue;
+        }
+        for (vista, k) in vistas.iter_mut().zip(&ks) {
+            vista.definicao.escala =
+                EscalaDaVista::nova(escalas[*k]).unwrap_or(EscalaDaVista::PADRAO);
+        }
+        return Ok((*folha, Vec::new()));
+    }
+
+    // Nenhuma folha comporta tudo: maior folha, menor escala da lista, com aviso.
+    let maior = folhas
+        .last()
+        .copied()
+        .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
+    let menor = escalas.last().copied().unwrap_or(500);
+    for vista in vistas.iter_mut() {
+        vista.definicao.escala = EscalaDaVista::nova(menor).unwrap_or(EscalaDaVista::PADRAO);
+    }
+    Ok((
+        maior,
+        vec![format!(
+            "Nenhuma folha da lista comporta todas as vistas na escala 1:{menor}: a maior folha sai na menor escala e algumas vistas podem sair cortadas."
+        )],
+    ))
+}
+
 /// Gera o [`PlanoDoCaderno`] de forma pura e determinística sem alterar o projeto.
 pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     let pends = pendencias(projeto);
@@ -1401,10 +1652,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             .then_with(|| a.ordem.cmp(&b.ordem))
             .then_with(|| id_a.cmp(id_b))
     });
-
-    let mut indices_plantas = Vec::new();
     if niveis.is_empty() {
-        indices_plantas.push(vistas.len());
         vistas.push(VistaPlanejada {
             definicao: DefinicaoDeVista {
                 nome: "Planta Baixa".to_owned(),
@@ -1416,7 +1664,6 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         });
     } else {
         for (id_n, n) in &niveis {
-            indices_plantas.push(vistas.len());
             vistas.push(VistaPlanejada {
                 definicao: DefinicaoDeVista {
                     nome: format!("Planta - {}", n.nome),
@@ -1453,13 +1700,11 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         com_paredes
     };
     let varios_niveis = niveis.len() > 1;
-    let mut indices_cortes = Vec::new();
     for nivel_corte in niveis_dos_cortes {
         let sufixo = match nivel_corte.and_then(|id| projeto.obter(id)) {
             Some(n) if varios_niveis => format!(" - {}", n.nome),
             _ => String::new(),
         };
-        indices_cortes.push(vistas.len());
         vistas.push(VistaPlanejada {
             definicao: DefinicaoDeVista {
                 nome: format!("Corte AA{sufixo}"),
@@ -1472,7 +1717,6 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                 escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
             },
         });
-        indices_cortes.push(vistas.len());
         vistas.push(VistaPlanejada {
             definicao: DefinicaoDeVista {
                 nome: format!("Corte BB{sufixo}"),
@@ -1488,7 +1732,6 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     }
 
     // 3. Fachadas (N, S, L, O).
-    let mut indices_fachadas = Vec::new();
     if opcoes.incluir_fachadas {
         for (dir, nome) in [
             (DirecaoCardeal::Norte, "Fachada Norte"),
@@ -1496,7 +1739,6 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             (DirecaoCardeal::Leste, "Fachada Leste"),
             (DirecaoCardeal::Oeste, "Fachada Oeste"),
         ] {
-            indices_fachadas.push(vistas.len());
             vistas.push(VistaPlanejada {
                 definicao: DefinicaoDeVista {
                     nome: nome.to_owned(),
@@ -1509,9 +1751,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     }
 
     // 4. Cobertura e Situação.
-    let mut indices_implantacao = Vec::new();
     if opcoes.incluir_cobertura && !projeto.coberturas().is_empty() {
-        indices_implantacao.push(vistas.len());
         vistas.push(VistaPlanejada {
             definicao: DefinicaoDeVista {
                 nome: "Planta de Cobertura".to_owned(),
@@ -1522,7 +1762,6 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         });
     }
     if opcoes.incluir_situacao {
-        indices_implantacao.push(vistas.len());
         vistas.push(VistaPlanejada {
             definicao: DefinicaoDeVista {
                 nome: "Planta de Situação".to_owned(),
@@ -1533,8 +1772,26 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         });
     }
 
-    // Monta pranchas agrupando vistas de forma limpa.
-    let margens = MargensDaPrancha::nbr_10068(&opcoes.formato);
+    // Escolha de folha e escalas (D7): automática pela regra, ou fixa pelas opções (manual).
+    let mut avisos: Vec<String> = Vec::new();
+    let formato = if opcoes.automatico {
+        match escolher_folha_e_escalas(projeto, &mut vistas, opcoes) {
+            Ok((folha, av)) => {
+                avisos.extend(av);
+                folha
+            }
+            Err(_) => {
+                avisos.push(
+                    "Não foi possível medir as vistas: o caderno usou a folha e as escalas fixas das opções."
+                        .to_owned(),
+                );
+                opcoes.formato
+            }
+        }
+    } else {
+        opcoes.formato
+    };
+    let margens = MargensDaPrancha::nbr_10068(&formato);
     let fazer_carimbo = || {
         let mut c = Carimbo::default();
         c.campos
@@ -1551,68 +1808,33 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         c
     };
 
-    let mut pranchas = Vec::new();
-    let mut num = 1u32;
-
-    if !indices_plantas.is_empty() {
+    // Distribuição (D7): uma vista principal por prancha, centrada, na ordem da lista. Os
+    // quadros têm prancha própria (A8), para não caírem por cima das janelas das vistas.
+    let mut pranchas: Vec<PranchaPlanejada> = Vec::new();
+    for (i, vp) in vistas.iter().enumerate() {
         pranchas.push(PranchaPlanejada {
-            nome: "Plantas Baixas".to_owned(),
-            numero: num,
-            formato: opcoes.formato,
+            nome: vp.definicao.nome.clone(),
+            numero: 0,
+            formato,
             margens,
             carimbo: fazer_carimbo(),
-            vistas_indices: indices_plantas,
+            vistas_indices: vec![i],
             incluir_quadros: false,
         });
-        num += 1;
     }
-    if !indices_cortes.is_empty() {
-        pranchas.push(PranchaPlanejada {
-            nome: "Cortes".to_owned(),
-            numero: num,
-            formato: opcoes.formato,
-            margens,
-            carimbo: fazer_carimbo(),
-            vistas_indices: indices_cortes,
-            incluir_quadros: false,
-        });
-        num += 1;
-    }
-    if !indices_fachadas.is_empty() {
-        pranchas.push(PranchaPlanejada {
-            nome: "Fachadas".to_owned(),
-            numero: num,
-            formato: opcoes.formato,
-            margens,
-            carimbo: fazer_carimbo(),
-            vistas_indices: indices_fachadas,
-            incluir_quadros: false,
-        });
-        num += 1;
-    }
-    if !indices_implantacao.is_empty() {
-        pranchas.push(PranchaPlanejada {
-            nome: "Cobertura e Situação".to_owned(),
-            numero: num,
-            formato: opcoes.formato,
-            margens,
-            carimbo: fazer_carimbo(),
-            vistas_indices: indices_implantacao,
-            incluir_quadros: false,
-        });
-        num += 1;
-    }
-    // A8: os quadros têm prancha própria, para não caírem por cima das janelas das vistas.
     if opcoes.incluir_quadros {
         pranchas.push(PranchaPlanejada {
             nome: "Quadros".to_owned(),
-            numero: num,
-            formato: opcoes.formato,
+            numero: 0,
+            formato,
             margens,
             carimbo: fazer_carimbo(),
             vistas_indices: Vec::new(),
             incluir_quadros: true,
         });
+    }
+    for (k, pp) in pranchas.iter_mut().enumerate() {
+        pp.numero = k as u32 + 1;
     }
 
     PlanoDoCaderno {
@@ -1620,6 +1842,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         pranchas,
         pendencias: pends,
         tem_carimbo_conferir: tem_conferir,
+        avisos,
     }
 }
 
@@ -1666,37 +1889,6 @@ fn celulas_da_prancha(pp: &PranchaPlanejada) -> Vec<CelulaDaJanela> {
         .collect()
 }
 
-/// Caixa `[xmin, ymin, xmax, ymax]` (mm do modelo) das linhas e polilinhas de um documento.
-fn caixa_do_desenho(doc: &Documento2D) -> Option<[f64; 4]> {
-    let mut c = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    let mut incluir = |x: f64, y: f64| {
-        c[0] = c[0].min(x);
-        c[1] = c[1].min(y);
-        c[2] = c[2].max(x);
-        c[3] = c[3].max(y);
-    };
-    for e in &doc.modelo {
-        match &e.forma {
-            Forma2D::Linha(l) => {
-                incluir(l.inicio.x, l.inicio.y);
-                incluir(l.fim.x, l.fim.y);
-            }
-            Forma2D::Polilinha(p) => {
-                for v in &p.vertices {
-                    incluir(v.x, v.y);
-                }
-            }
-            _ => {}
-        }
-    }
-    c[0].is_finite().then_some(c)
-}
-
 /// Caixa do desenho gerado de cada vista planejada, medida numa cópia do projeto (o projeto de
 /// quem chama não muda). As vistas entram na cópia com ids novos: a medição não depende do id, e
 /// assim não colide com as vistas automáticas que ainda existem na cópia e saem na regeneração
@@ -1717,7 +1909,7 @@ fn caixas_das_vistas_planejadas(
     Ok(ids_medida
         .iter()
         .map(|id| {
-            caixa_do_desenho(
+            caixa_do_documento(
                 &gerar_documentos_da_vista(&copia, *id, LimitesDaVista::default()).gerada,
             )
         })

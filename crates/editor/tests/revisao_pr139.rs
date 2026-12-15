@@ -2,7 +2,7 @@
 //! observa o comportamento pela API pública da sessão (a mesma que a planta e o 3D usam).
 
 use cad2d::exibicao::{Exibicao, FormaPrimitiva, OpcoesExibicao};
-use cad2d::vistas::{Escopo, ParametrosVista, gerar_planta};
+use cad2d::vistas::{Escopo, EstiloDeHachura, ParametrosVista, gerar_planta};
 use editor::mouse::Modificadores;
 use editor::planta::{Cardinal, QueMostrar, TeclaDeComando};
 use editor::selecao::Item;
@@ -901,14 +901,18 @@ fn mesmos_pontos(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
         && b.iter().all(|p| a.iter().any(|q| perto_de(*p, *q)))
 }
 
-/// R7 (S1): trocar o lado de referência da parede de baixo não leva junto as divisórias em T nem as
-/// paredes ligadas. A face física delas não anda: só o eixo da parede editada se desloca, para o corpo
-/// dela ficar onde estava. Centro -> Esquerdo com a divisória encostada na face (y = 75), e
-/// Esquerdo -> Direito com a divisória no eixo (y = 0).
+/// R7 (S1): trocar o lado de referência da parede de baixo não leva junto as divisórias em T. A face
+/// física delas não anda: a divisória fica como está. A ligada no canto (a parede da direita, que
+/// encosta na ponta de baixo) só tem a ponta que encosta deslizada até o eixo novo (R1); o resto dela
+/// fica. Centro -> Esquerdo com a divisória encostada na face (y = 75; o eixo novo fica em y = 75), e
+/// Esquerdo -> Direito com a divisória no eixo (y = 0; o eixo novo fica em y = -150).
 #[test]
-fn r7_trocar_lado_nao_leva_a_divisoria_em_t_nem_a_ligada() {
+fn r7_trocar_lado_nao_leva_a_divisoria_em_t_so_desliza_a_ponta_da_ligada() {
     use LadoReferencia::{Centro, Direito, Esquerdo};
-    for (de, para, y_do_t) in [(Centro, Esquerdo, 75.0), (Esquerdo, Direito, 0.0)] {
+    for (de, para, y_do_t, y_eixo_novo) in [
+        (Centro, Esquerdo, 75.0, 75.0),
+        (Esquerdo, Direito, 0.0, -150.0),
+    ] {
         let mut divisoria = None;
         let mut sala = sala_com(|tx, amb, baixo, _| {
             tx.alterar(baixo, |w| w.lado_referencia = de).unwrap();
@@ -934,10 +938,12 @@ fn r7_trocar_lado_nao_leva_a_divisoria_em_t_nem_a_ligada() {
             div_antes,
             "{de:?} -> {para:?}: a divisória em T fica"
         );
+        // A ligada da direita começa no canto de baixo: a ponta que encosta vai até o eixo novo; a
+        // outra ponta fica.
         assert_eq!(
             cantos(s, sala.direita),
-            ligada_antes,
-            "{de:?} -> {para:?}: a ligada fica"
+            ((6000.0, y_eixo_novo), ligada_antes.1),
+            "{de:?} -> {para:?}: a ponta da ligada desliza até o eixo novo, a outra fica"
         );
     }
 }
@@ -1079,6 +1085,270 @@ fn r7_porta_de_giro_nas_seis_trocas_de_lado_fica_no_lugar() {
         assert!(
             mesmos_pontos(&desenho.pontos, &desenho_antes.pontos),
             "{rotulo}: o desenho da porta é o mesmo"
+        );
+    }
+}
+
+/// Os segmentos (em mm, do mundo) que um objeto desenha na planta gerada: o contorno de uma parede
+/// (a origem é o uuid da parede) ou as linhas de uma janela (a origem é o uuid da janela).
+fn segmentos_do_objeto(
+    s: &Sessao,
+    nivel: Id<Nivel>,
+    uuid: modelo::Uuid,
+) -> Vec<((f64, f64), (f64, f64))> {
+    // Sem hachura e sem cotas: o que sobra de segmento com a origem da parede é o contorno dela.
+    let parametros = ParametrosVista {
+        hachura: EstiloDeHachura::Nenhuma,
+        cotas: false,
+        ..ParametrosVista::default()
+    };
+    let v = gerar_planta(s.projeto(), Escopo::Nivel(Some(nivel)), &parametros);
+    let ex = Exibicao::montar(&v.documento, &OpcoesExibicao::default());
+    let mut segs = Vec::new();
+    for p in &ex.primitivas {
+        let Some(o) = p.origem else { continue };
+        if v.origens.get(&o) != Some(&uuid) {
+            continue;
+        }
+        if let FormaPrimitiva::Segmento { a, b } = &p.forma {
+            segs.push(((a.x, a.y), (b.x, b.y)));
+        }
+    }
+    segs
+}
+
+/// As pontas dos segmentos, sem repetir (cada vértice uma vez).
+fn vertices_distintos(segs: &[((f64, f64), (f64, f64))]) -> Vec<(f64, f64)> {
+    let mut v: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in segs {
+        for p in [*a, *b] {
+            if !v.iter().any(|q| perto_de(*q, p)) {
+                v.push(p);
+            }
+        }
+    }
+    v
+}
+
+/// Um contorno é fechado quando cada vértice é ponta de exatamente dois segmentos.
+fn contorno_fechado(segs: &[((f64, f64), (f64, f64))]) -> bool {
+    let pontas: Vec<(f64, f64)> = segs.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    pontas
+        .iter()
+        .all(|p| pontas.iter().filter(|q| perto_de(**q, *p)).count() == 2)
+}
+
+/// Canto em L (R7, troca de lado): a parede `a` vai de (3000,0) a (0,0) e a `b` de (3000,0) a
+/// (3000,`fim_b`), as duas Centro de 150 mm, com o canto no início das duas. Uma janela de 900 mm,
+/// de 1000 a 1900 mm do início, está em cada uma. `lado_a` é o lado de referência inicial de `a`.
+struct Canto {
+    s: Sessao,
+    nivel: Id<Nivel>,
+    a: Id<Parede>,
+    b: Id<Parede>,
+    janela_a: Id<Abertura>,
+    janela_b: Id<Abertura>,
+}
+
+fn canto_em_l(fim_b: f64, lado_a: LadoReferencia) -> Canto {
+    let mut projeto = Projeto::novo("Teste");
+    let ((nivel, a, b, janela_a, janela_b), _) = projeto
+        .transacao("canto", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: Vec::new(),
+            });
+            let amb = tx.inserir(Ambiente {
+                nome: "Sala".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: Some(nivel),
+                etiquetas: Vec::new(),
+                codigo: 0,
+            });
+            let a = tx.inserir(Parede {
+                lado_referencia: lado_a,
+                ..parede(amb, pt(3000.0, 0.0), pt(0.0, 0.0))
+            });
+            let b = tx.inserir(parede(amb, pt(3000.0, 0.0), pt(3000.0, fim_b)));
+            let janela_a = tx.inserir(janela(a, 1000.0));
+            let janela_b = tx.inserir(janela(b, 1000.0));
+            Ok((nivel, a, b, janela_a, janela_b))
+        })
+        .unwrap();
+    Canto {
+        s: Sessao::com_projeto(projeto),
+        nivel,
+        a,
+        b,
+        janela_a,
+        janela_b,
+    }
+}
+
+/// O que a troca de lado não pode mudar na planta: o contorno das duas paredes (os vértices, e se ele
+/// fecha) e as linhas das duas janelas.
+struct FotoDoCanto {
+    vertices: Vec<(f64, f64)>,
+    fechado: bool,
+    janelas: Vec<(f64, f64)>,
+}
+
+fn foto_do_canto(c: &Canto) -> FotoDoCanto {
+    let mut contorno = segmentos_do_objeto(&c.s, c.nivel, c.a.uuid());
+    contorno.extend(segmentos_do_objeto(&c.s, c.nivel, c.b.uuid()));
+    let mut janelas = segmentos_do_objeto(&c.s, c.nivel, c.janela_a.uuid());
+    janelas.extend(segmentos_do_objeto(&c.s, c.nivel, c.janela_b.uuid()));
+    FotoDoCanto {
+        vertices: vertices_distintos(&contorno),
+        fechado: contorno_fechado(&contorno),
+        janelas: vertices_distintos(&janelas),
+    }
+}
+
+/// Posição do canto e das janelas (o estado que um desfazer tem de devolver).
+type EstadoDoCanto = (((f64, f64), (f64, f64)), ((f64, f64), (f64, f64)), f64, f64);
+
+fn estado_do_canto(c: &Canto) -> EstadoDoCanto {
+    let pos = |j: Id<Abertura>| c.s.projeto().aberturas().obter(j).unwrap().posicao;
+    (
+        cantos(&c.s, c.a),
+        cantos(&c.s, c.b),
+        pos(c.janela_a),
+        pos(c.janela_b),
+    )
+}
+
+/// R7 (S6 / R1, R4): canto em L com as duas paredes Centro de 150 mm. Trocar o lado de referência de
+/// uma delas (Centro -> Esquerdo -> Direito) desliza a ponta da outra até o eixo novo, e:
+/// (a) os eixos continuam se encontrando no canto (distância < 0,01 mm);
+/// (b) o contorno das paredes continua fechado e com os mesmos vértices do mundo, inclusive as
+///     esquadrias externa (3075, -75) e interna (2925, 75);
+/// (c) as janelas das duas paredes não mudam de lugar no mundo;
+/// e o desfazer de cada troca volta tudo num passo só. Vale trocar a parede `a` ou a `b`.
+#[test]
+fn r7_troca_de_lado_num_canto_em_l_mantem_o_canto_a_janela_e_o_contorno() {
+    use LadoReferencia::{Centro, Direito, Esquerdo};
+    for editar_b in [false, true] {
+        let mut c = canto_em_l(3000.0, Centro);
+        let rotulo = |passo: u32| {
+            format!(
+                "trocando a parede {} (passo {passo})",
+                if editar_b { "b" } else { "a" }
+            )
+        };
+        let antes = foto_do_canto(&c);
+        let inicial = estado_do_canto(&c);
+        assert!(antes.fechado, "o canto de partida já devia estar fechado");
+        assert!(
+            antes.vertices.iter().any(|v| perto_de(*v, (3075.0, -75.0)))
+                && antes.vertices.iter().any(|v| perto_de(*v, (2925.0, 75.0))),
+            "o canto de partida devia ter as esquadrias (3075, -75) e (2925, 75)"
+        );
+
+        let x = if editar_b { c.b } else { c.a };
+        let trocar = |c: &mut Canto, lado: LadoReferencia| {
+            let mut w = c.s.propriedades_da_parede(x).unwrap();
+            w.lado_referencia = lado;
+            c.s.editar_parede(x, w).unwrap();
+        };
+        let mut depois_do_passo = Vec::new();
+        for (passo, lado) in [(1, Esquerdo), (2, Direito)] {
+            trocar(&mut c, lado);
+            let r = rotulo(passo);
+
+            // (a) os eixos continuam se encontrando no canto.
+            let ((ai, _), (bi, _)) = (cantos(&c.s, c.a), cantos(&c.s, c.b));
+            assert!(
+                (ai.0 - bi.0).hypot(ai.1 - bi.1) < 0.01,
+                "{r}: o canto abriu: a {ai:?}, b {bi:?}"
+            );
+            // (b) o contorno continua fechado, com os mesmos vértices, e as esquadrias do canto.
+            let depois = foto_do_canto(&c);
+            assert!(depois.fechado, "{r}: o contorno das paredes abriu");
+            assert!(
+                mesmos_pontos(&depois.vertices, &antes.vertices),
+                "{r}: os vértices do contorno mudaram: {:?} -> {:?}",
+                antes.vertices,
+                depois.vertices
+            );
+            // (c) as janelas das duas paredes não mudam de lugar no mundo.
+            assert!(
+                mesmos_pontos(&depois.janelas, &antes.janelas),
+                "{r}: uma janela mudou de lugar no mundo"
+            );
+            depois_do_passo.push(estado_do_canto(&c));
+        }
+
+        // O desfazer da última troca volta ao estado do passo 1; o próximo, ao inicial.
+        c.s.desfazer();
+        assert_eq!(
+            estado_do_canto(&c),
+            depois_do_passo[0],
+            "{}: um desfazer não voltou ao passo 1",
+            rotulo(2)
+        );
+        c.s.desfazer();
+        assert_eq!(
+            estado_do_canto(&c),
+            inicial,
+            "{}: dois desfazeres não voltaram ao inicio",
+            rotulo(2)
+        );
+    }
+}
+
+/// R1 (recusa): a ligada que ficaria abaixo do mínimo (10 mm) ou invertida recusa a troca com a
+/// mensagem, e nada muda. A parede `a` começa Esquerdo; trocá-la para Centro leva o eixo a y = 75,
+/// e a ponta da `b` (que vai de y 0 a `fim_b`) iria para y = 75: com `fim_b` = 80 sobram 5 mm; com
+/// `fim_b` = 50 ela inverte.
+#[test]
+fn r7_troca_de_lado_que_encurta_a_ligada_abaixo_do_minimo_e_recusada() {
+    use LadoReferencia::{Centro, Esquerdo};
+    for fim_b in [80.0, 50.0] {
+        let mut projeto = Projeto::novo("Teste");
+        let ((nivel, a, b), _) = projeto
+            .transacao("canto curto", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                let amb = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: Some(nivel),
+                    etiquetas: Vec::new(),
+                    codigo: 0,
+                });
+                let a = tx.inserir(Parede {
+                    lado_referencia: Esquerdo,
+                    ..parede(amb, pt(3000.0, 0.0), pt(0.0, 0.0))
+                });
+                let b = tx.inserir(parede(amb, pt(3000.0, 0.0), pt(3000.0, fim_b)));
+                Ok((nivel, a, b))
+            })
+            .unwrap();
+        let mut s = Sessao::com_projeto(projeto);
+        s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel)))));
+        let antes = (cantos(&s, a), cantos(&s, b));
+
+        let mut w = s.propriedades_da_parede(a).unwrap();
+        w.lado_referencia = Centro;
+        let erro = s
+            .editar_parede(a, w)
+            .expect_err("a troca encurtaria a ligada abaixo do mínimo");
+        assert!(erro.contains("precisa ter pelo menos 10 mm"), "{erro}");
+        assert_eq!((cantos(&s, a), cantos(&s, b)), antes, "recusada: nada muda");
+        assert_eq!(
+            s.projeto().paredes().obter(a).unwrap().lado_referencia,
+            Esquerdo
         );
     }
 }

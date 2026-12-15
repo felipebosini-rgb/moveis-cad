@@ -473,6 +473,96 @@ pub(crate) fn planejar_esticar(
     Ok(plano)
 }
 
+/// Abaixo deste seno (entre a ligada e a parede trocada) a ligada é colinear, ou quase: não muda.
+const SENO_MINIMO_DA_LIGADA_NA_TROCA: f64 = 1e-3;
+
+/// R7 (troca do lado de referência): o eixo de `parede` anda `andar` mm na normal, e o corpo dela fica
+/// onde estava (o lado de referência muda, a face física não). Cada parede ligada por uma ponta à ponta
+/// antiga dela (a até `TOL_MM`) e não colinear tem essa ponta deslizada ao longo da própria direção até
+/// a reta nova do eixo (R1): a direção e o lado de referência dela não mudam, só o comprimento. As
+/// colineares e as que encostam no meio do eixo (T) não mudam. As aberturas e os pontos da ligada
+/// acompanham a ponta que anda (R4). Recusa se uma ligada ficaria abaixo do mínimo ou invertida.
+pub(crate) fn planejar_troca_de_lado(
+    projeto: &Projeto,
+    parede: Id<Parede>,
+    andar: f64,
+) -> Result<Plano, String> {
+    let w = projeto
+        .paredes()
+        .obter(parede)
+        .ok_or_else(|| "A parede não existe mais.".to_owned())?;
+    let c = comprimento(w.inicio, w.fim);
+    if c <= TOL_MM {
+        return Err(
+            "A parede não tem comprimento: apague-a antes de trocar o lado de referência."
+                .to_owned(),
+        );
+    }
+    let u = ((w.fim.x - w.inicio.x) / c, (w.fim.y - w.inicio.y) / c);
+    let n = (-u.1, u.0);
+    let d = (andar * n.0, andar * n.1);
+    let minimo = limites::COMPRIMENTO_DA_PAREDE.0;
+    let mut plano = Plano::default();
+    plano
+        .paredes
+        .insert(parede, (deslocado(w.inicio, d), deslocado(w.fim, d)));
+    for (id, outra) in projeto.paredes().iter() {
+        let c_outra = comprimento(outra.inicio, outra.fim);
+        if id == parede || c_outra <= TOL_MM {
+            continue;
+        }
+        let uo = (
+            (outra.fim.x - outra.inicio.x) / c_outra,
+            (outra.fim.y - outra.inicio.y) / c_outra,
+        );
+        if (u.0 * uo.1 - u.1 * uo.0).abs() < SENO_MINIMO_DA_LIGADA_NA_TROCA {
+            continue;
+        }
+        let (mut ini, mut fim, mut mudou) = (outra.inicio, outra.fim, false);
+        for no_inicio in [true, false] {
+            // `p` é a ponta que encosta no eixo; `q` a outra; `dir` vai de `p` para `q`.
+            let (p, q, dir) = if no_inicio {
+                (outra.inicio, outra.fim, uo)
+            } else {
+                (outra.fim, outra.inicio, (-uo.0, -uo.1))
+            };
+            if !igual(p, w.inicio) && !igual(p, w.fim) {
+                continue;
+            }
+            // Onde a reta da ligada (de `p`, na direção `dir`) cruza a reta nova do eixo. `dir · n` é o
+            // seno (em módulo), que já passou do mínimo, então a divisão é segura.
+            let distancia = (p.x - w.inicio.x - d.0) * n.0 + (p.y - w.inicio.y - d.1) * n.1;
+            let t = -distancia / (dir.0 * n.0 + dir.1 * n.1);
+            let x = PontoPlanta {
+                x: p.x + dir.0 * t,
+                y: p.y + dir.1 * t,
+            };
+            // O que sobra da ligada, de `x` até `q`, no sentido de `dir`: negativo se ela inverteria.
+            let sobra = (q.x - x.x) * dir.0 + (q.y - x.y) * dir.1;
+            if sobra < minimo && sobra < comprimento(p, q) {
+                return Err(format!(
+                    "A troca deixaria uma parede ligada com {} mm: precisa ter pelo menos {} mm.",
+                    cad2d::comandos::numero_em_texto(sobra.max(0.0)),
+                    cad2d::comandos::numero_em_texto(minimo)
+                ));
+            }
+            if no_inicio {
+                ini = x;
+            } else {
+                fim = x;
+            }
+            mudou = true;
+        }
+        if mudou {
+            plano.paredes.insert(id, (ini, fim));
+        }
+    }
+    compensar_inicio(projeto, &mut plano, &BTreeSet::from([parede]));
+    conferir_aberturas(projeto, &plano)?;
+    conferir_pontos(projeto, &plano)?;
+    Ok(plano)
+}
+
 /// Escreve um plano numa transação que já está aberta (o chamador decide o passo de desfazer).
 pub(crate) fn escrever_plano(tx: &mut Tx<'_>, plano: &Plano) -> Result<(), modelo::Erro> {
     for (id, (ini, fim)) in &plano.paredes {

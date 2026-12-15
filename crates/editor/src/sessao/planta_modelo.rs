@@ -7,10 +7,11 @@
 
 use modelo::{
     Abertura, ApoioDoPonto, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Fase, Id,
-    LadoPorta, LadoReferencia, Parede, Ponto, PontoPlanta, SentidoAbertura,
+    LadoPorta, LadoReferencia, Parede, Ponto, SentidoAbertura,
 };
 
 use super::Sessao;
+use crate::planta::objeto_do_modelo::{escrever_plano, planejar_troca_de_lado};
 
 /// O centro, em mm (no eixo da parede), do corpo de uma parede de espessura `e` com o lado de
 /// referência `lado`: o eixo é a face esquerda (Esquerdo), o meio (Centro) ou a face direita.
@@ -177,10 +178,10 @@ impl Sessao {
         } else {
             Vec::new()
         };
-        // R7: trocar o lado de referência não move a parede física. Só o eixo da própria parede anda
-        // (pela diferença dos centros do corpo), para o corpo ficar onde estava. As paredes ligadas e
-        // as em T não andam: a face física delas não andou. As tomadas e as portas que apontavam para
-        // a referência passam a apontar para a mesma face física.
+        // R7: trocar o lado de referência não move a parede física. O eixo da própria parede anda pela
+        // diferença dos centros do corpo, para o corpo ficar onde estava. As ligadas por uma ponta
+        // acompanham (a ponta que encosta desliza até o eixo novo); as em T e as colineares não mudam.
+        // As tomadas e as portas que apontavam para a referência passam a apontar para a mesma face.
         let lado_mudou = valores.lado_referencia != atual.lado_referencia;
         let andar = if lado_mudou {
             centro_do_corpo(atual.lado_referencia, atual.espessura)
@@ -188,18 +189,11 @@ impl Sessao {
         } else {
             0.0
         };
-        let (inicio, fim) = if andar.abs() > 1e-9 {
-            let (ini, fim) = (atual.inicio, atual.fim);
-            let c = (fim.x - ini.x).hypot(fim.y - ini.y);
-            let n = ((ini.y - fim.y) / c, (fim.x - ini.x) / c);
-            let (dx, dy) = (andar * n.0, andar * n.1);
-            let desloca = |p: PontoPlanta| PontoPlanta {
-                x: p.x + dx,
-                y: p.y + dy,
-            };
-            (desloca(ini), desloca(fim))
+        // A conta e a recusa (uma ligada que ficaria curta demais) saem antes de qualquer mudança.
+        let plano = if andar.abs() > 1e-9 {
+            Some(planejar_troca_de_lado(&self.projeto, parede, andar)?)
         } else {
-            (atual.inicio, atual.fim)
+            None
         };
         let referencia_antes = atual.lado_referencia != LadoReferencia::Direito;
         let referencia_depois = valores.lado_referencia != LadoReferencia::Direito;
@@ -229,6 +223,9 @@ impl Sessao {
         let ((), registro) = self
             .projeto
             .transacao("Editar parede", |tx| {
+                if let Some(plano) = &plano {
+                    escrever_plano(tx, plano)?;
+                }
                 for id in &pontos {
                     tx.alterar(*id, |p: &mut Ponto| {
                         if let ApoioDoPonto::Parede {
@@ -253,8 +250,6 @@ impl Sessao {
                     })?;
                 }
                 tx.alterar(parede, |w| {
-                    w.inicio = inicio;
-                    w.fim = fim;
                     w.espessura = valores.espessura;
                     w.altura = valores.altura;
                     w.lado_referencia = valores.lado_referencia;

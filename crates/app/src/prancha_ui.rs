@@ -1619,6 +1619,7 @@ impl EstadoDaAbaPrancha {
         };
         let dxf = self.exportar.como_dxf;
         let hoje = data_de_hoje();
+        let logotipo = logotipo_do_escritorio(sessao);
         let r = sessao.prancha_com(|e, m| {
             e.definir_hoje(&hoje);
             if dxf {
@@ -1627,7 +1628,7 @@ impl EstadoDaAbaPrancha {
                     avisos: s.avisos,
                 })
             } else {
-                e.exportar(m, quais, como)
+                e.exportar_com_logotipo(m, quais, como, logotipo.as_deref())
             }
         });
         match r {
@@ -1731,9 +1732,10 @@ impl EstadoDaAbaPrancha {
         };
         let hoje = data_de_hoje();
         self.sequencia_de_impressao = self.sequencia_de_impressao.wrapping_add(1);
+        let logotipo = logotipo_do_escritorio(sessao);
         let r = sessao.prancha_com(|e, m| {
             e.definir_hoje(&hoje);
-            e.imprimir(m, std::process::id())
+            e.imprimir_com_logotipo(m, std::process::id(), logotipo.as_deref())
         });
         match r {
             Ok(impressao) => {
@@ -3300,4 +3302,11 @@ fn importar_ctb(ctx: &Ctx, nome_digitado: String) {
     if lancado.is_err() {
         ctx.ocupado.set(false);
     }
+}
+
+/// O caminho do logotipo de Dados do escritório (PR 9b, item B); `None` se não há. O carimbo de
+/// arquitetura só o desenha se o arquivo abre (ver `gerar_pdfs`).
+fn logotipo_do_escritorio(sessao: &Sessao) -> Option<std::path::PathBuf> {
+    let texto = sessao.configuracao().dados_do_escritorio().logotipo.trim();
+    (!texto.is_empty()).then(|| std::path::PathBuf::from(texto))
 }

@@ -73,7 +73,9 @@
 //! - **Versão 1.7**, tabela de referência cruzada comum (a que todo leitor e validador aceita),
 //!   objetos legíveis (o `pdf-writer` com a escrita "bonita", que custa pouco: o peso do arquivo
 //!   está nos fluxos).
-//! - **Sem imagens, sem fontes embutidas, sem transparência, sem PDF/A.** [CONFERIR: se a gráfica
+//! - **Imagens**: só as que a chamada dá (o logotipo do carimbo de arquitetura, [`ImagemDaPagina`]),
+//!   como XObject RGB de 8 bits, comprimido com `FlateDecode`. Sem imagem, o PDF sai igual ao de
+//!   antes. **Sem fontes embutidas, sem transparência, sem PDF/A.** [CONFERIR: se a gráfica
 //!   ou a prefeitura pedir PDF/A, é outra etapa.]
 //!
 //! # Limites
@@ -194,6 +196,18 @@ pub struct PaginaDoPdf<'a> {
     pub tabela: &'a TabelaDePenas,
 }
 
+/// Uma imagem raster posta na página (o logotipo do carimbo de arquitetura, PR 9b item B). A caixa
+/// é em mm de papel (`x0, y0, x1, y1`, a origem no canto inferior esquerdo, como a prancha); os
+/// pixels vêm em RGB de 8 bits, sem alfa, por linha de cima para baixo, `largura_px * altura_px * 3`
+/// bytes. A imagem é esticada na caixa: quem a monta põe a caixa com a proporção dela.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImagemDaPagina {
+    pub caixa: [f64; 4],
+    pub largura_px: u32,
+    pub altura_px: u32,
+    pub rgb: Vec<u8>,
+}
+
 /// Um aviso da geração do PDF.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AvisoDoPdf {
@@ -256,12 +270,30 @@ pub fn gerar_pdf(
     paginas: &[PaginaDoPdf<'_>],
     opcoes: &OpcoesDoPdf,
 ) -> Result<SaidaDoPdf, ErroDoPdf> {
+    gerar_pdf_com_imagens(paginas, &[], opcoes)
+}
+
+/// Como [`gerar_pdf`], com imagens por página: `imagens[i]` são as da página `i` (lista menor ou
+/// vazia: a página sem imagem sai como sai sem elas). Sem imagem nenhuma, o PDF é igual ao de
+/// [`gerar_pdf`].
+///
+/// # Erros
+///
+/// Os mesmos de [`gerar_pdf`].
+pub fn gerar_pdf_com_imagens(
+    paginas: &[PaginaDoPdf<'_>],
+    imagens: &[Vec<ImagemDaPagina>],
+    opcoes: &OpcoesDoPdf,
+) -> Result<SaidaDoPdf, ErroDoPdf> {
     if paginas.is_empty() {
         return Err(ErroDoPdf::SemPaginas);
     }
     validar_folhas(paginas)?;
     let indexadas: Vec<(usize, PaginaDoPdf<'_>)> = paginas.iter().copied().enumerate().collect();
-    Ok(montar(&indexadas, opcoes))
+    let das_paginas: Vec<&[ImagemDaPagina]> = (0..paginas.len())
+        .map(|i| imagens.get(i).map_or(&[][..], Vec::as_slice))
+        .collect();
+    Ok(montar(&indexadas, &das_paginas, opcoes))
 }
 
 /// Um PDF **por prancha** (na ordem dada), cada um só com as camadas dela. Nos avisos, `pagina`
@@ -274,6 +306,19 @@ pub fn gerar_pdfs_separados(
     paginas: &[PaginaDoPdf<'_>],
     opcoes: &OpcoesDoPdf,
 ) -> Result<Vec<SaidaDoPdf>, ErroDoPdf> {
+    gerar_pdfs_separados_com_imagens(paginas, &[], opcoes)
+}
+
+/// Como [`gerar_pdfs_separados`], com as imagens de cada página (ver [`gerar_pdf_com_imagens`]).
+///
+/// # Erros
+///
+/// Os mesmos de [`gerar_pdfs_separados`].
+pub fn gerar_pdfs_separados_com_imagens(
+    paginas: &[PaginaDoPdf<'_>],
+    imagens: &[Vec<ImagemDaPagina>],
+    opcoes: &OpcoesDoPdf,
+) -> Result<Vec<SaidaDoPdf>, ErroDoPdf> {
     if paginas.is_empty() {
         return Err(ErroDoPdf::SemPaginas);
     }
@@ -282,7 +327,10 @@ pub fn gerar_pdfs_separados(
         .iter()
         .copied()
         .enumerate()
-        .map(|(i, p)| montar(&[(i, p)], opcoes))
+        .map(|(i, p)| {
+            let das_paginas = [imagens.get(i).map_or(&[][..], Vec::as_slice)];
+            montar(&[(i, p)], &das_paginas, opcoes)
+        })
         .collect())
 }
 
@@ -307,7 +355,11 @@ fn quatro_casas(x: f64) -> f32 {
     ((x * 1e4).round() / 1e4) as f32
 }
 
-fn montar(paginas: &[(usize, PaginaDoPdf<'_>)], opcoes: &OpcoesDoPdf) -> SaidaDoPdf {
+fn montar(
+    paginas: &[(usize, PaginaDoPdf<'_>)],
+    imagens: &[&[ImagemDaPagina]],
+    opcoes: &OpcoesDoPdf,
+) -> SaidaDoPdf {
     let mut avisos: Vec<AvisoDoPdf> = Vec::new();
     let mut camadas = Camadas::default();
     let mut glifos = Glifos::default();
@@ -351,7 +403,22 @@ fn montar(paginas: &[(usize, PaginaDoPdf<'_>)], opcoes: &OpcoesDoPdf) -> SaidaDo
     let ref_ocg = |k: usize| Ref::new(PRIMEIRO_ID_LIVRE + k as i32);
     let n_glifos = glifos.quantas();
     let ref_glifo = |k: usize| Ref::new(PRIMEIRO_ID_LIVRE + n_ocgs as i32 + k as i32);
-    let primeira_pagina = PRIMEIRO_ID_LIVRE + (n_ocgs + n_glifos) as i32;
+    // As imagens (logotipos) vêm depois das formas das letras; a numeração global segue a ordem
+    // das páginas. Sem imagem, nenhum id muda.
+    let imagens_por_pagina: Vec<Vec<usize>> = {
+        let mut proxima = 0usize;
+        (0..paginas.len())
+            .map(|k| {
+                let quantas = imagens.get(k).map_or(0, |v| v.len());
+                let ids = (proxima..proxima + quantas).collect();
+                proxima += quantas;
+                ids
+            })
+            .collect()
+    };
+    let n_imagens: usize = imagens_por_pagina.iter().map(Vec::len).sum();
+    let ref_imagem = |k: usize| Ref::new(PRIMEIRO_ID_LIVRE + (n_ocgs + n_glifos + k) as i32);
+    let primeira_pagina = PRIMEIRO_ID_LIVRE + (n_ocgs + n_glifos + n_imagens) as i32;
     let ref_pagina = |k: usize| Ref::new(primeira_pagina + 2 * k as i32);
     let ref_conteudo = |k: usize| Ref::new(primeira_pagina + 2 * k as i32 + 1);
 
@@ -449,9 +516,55 @@ fn montar(paginas: &[(usize, PaginaDoPdf<'_>)], opcoes: &OpcoesDoPdf) -> SaidaDo
         forma.matrix([0.001, 0.0, 0.0, 0.001, 0.0, 0.0]);
     }
 
+    // As imagens (XObject RGB de 8 bits, comprimido se o PDF comprime).
+    for (k, img) in imagens_por_pagina
+        .iter()
+        .flatten()
+        .zip(imagens.iter().flat_map(|v| v.iter()))
+    {
+        let dados;
+        let bytes: &[u8] = if opcoes.comprimir {
+            dados = compress_to_vec_zlib(&img.rgb, 6);
+            &dados
+        } else {
+            &img.rgb
+        };
+        let mut x = pdf.image_xobject(ref_imagem(*k), bytes);
+        x.width(img.largura_px as i32);
+        x.height(img.altura_px as i32);
+        x.color_space().device_rgb();
+        x.bits_per_component(8);
+        if opcoes.comprimir {
+            x.filter(Filter::FlateDecode);
+        }
+    }
+
     // As páginas.
     for (k, (&(_, p), g)) in paginas.iter().zip(&geradas).enumerate() {
         let (l, a) = p.prancha.papel;
+        // O conteúdo da página, com as imagens dela no fim (`q ... cm ... Do Q`). Sem imagem, é o
+        // mesmo conteúdo de antes, sem cópia.
+        let com_imagens: Vec<u8>;
+        let conteudo: &[u8] = if imagens_por_pagina[k].is_empty() {
+            &g.conteudo
+        } else {
+            let mut c = g.conteudo.clone();
+            for (&j, img) in imagens_por_pagina[k].iter().zip(imagens[k]) {
+                let [x0, y0, x1, y1] = img.caixa;
+                let (w, h) = (x1 - x0, y1 - y0);
+                let ops = format!(
+                    "q {} 0 0 {} {} {} cm /Im{} Do Q\n",
+                    quatro_casas(w * PONTOS_POR_MM),
+                    quatro_casas(h * PONTOS_POR_MM),
+                    quatro_casas(x0 * PONTOS_POR_MM),
+                    quatro_casas(y0 * PONTOS_POR_MM),
+                    j
+                );
+                c.extend_from_slice(ops.as_bytes());
+            }
+            com_imagens = c;
+            &com_imagens
+        };
         {
             let mut pg = pdf.page(ref_pagina(k));
             pg.parent(REF_PAGINAS);
@@ -464,11 +577,15 @@ fn montar(paginas: &[(usize, PaginaDoPdf<'_>)], opcoes: &OpcoesDoPdf) -> SaidaDo
             pg.contents(ref_conteudo(k));
             let mut recursos = pg.resources();
             recursos.fonts().pair(Name(NOME_DA_FONTE), REF_FONTE);
-            if !g.glifos.is_empty() {
+            if !g.glifos.is_empty() || !imagens_por_pagina[k].is_empty() {
                 let mut formas = recursos.x_objects();
                 for &i in &g.glifos {
                     let nome = format!("G{i}");
                     formas.pair(Name(nome.as_bytes()), ref_glifo(i));
+                }
+                for &j in &imagens_por_pagina[k] {
+                    let nome = format!("Im{j}");
+                    formas.pair(Name(nome.as_bytes()), ref_imagem(j));
                 }
             }
             if !g.camadas.is_empty() {
@@ -480,10 +597,10 @@ fn montar(paginas: &[(usize, PaginaDoPdf<'_>)], opcoes: &OpcoesDoPdf) -> SaidaDo
             }
         }
         if opcoes.comprimir {
-            let z = compress_to_vec_zlib(&g.conteudo, 6);
+            let z = compress_to_vec_zlib(conteudo, 6);
             pdf.stream(ref_conteudo(k), &z).filter(Filter::FlateDecode);
         } else {
-            pdf.stream(ref_conteudo(k), &g.conteudo);
+            pdf.stream(ref_conteudo(k), conteudo);
         }
     }
 

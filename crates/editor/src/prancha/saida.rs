@@ -40,7 +40,8 @@ use cad2d::penas::{OrigemDaTabela, TabelaDePenas, resolver_tabela};
 use cad2d::prancha::{CacheDeVistas, OpcoesDaPrancha, VersaoDoModelo, montar_prancha};
 use cad2d::saida::dxf::{ErroDoDxf, OpcoesDoDxf, gerar_dxf_das_pranchas};
 use cad2d::saida::pdf::{
-    MetadadosDoPdf, OpcoesDoPdf, PaginaDoPdf, gerar_pdf, gerar_pdfs_separados,
+    ImagemDaPagina, MetadadosDoPdf, OpcoesDoPdf, PaginaDoPdf, gerar_pdf_com_imagens,
+    gerar_pdfs_separados_com_imagens,
 };
 use modelo::{Id, Prancha, Projeto, data_valida};
 
@@ -250,12 +251,42 @@ fn opcoes_do_pdf(projeto: &Projeto, assunto: Option<String>) -> OpcoesDoPdf {
 /// # Erros
 ///
 /// Sem pranchas para exportar; data de hoje inválida; folha de tamanho inválido (o PDF recusa).
+/// As imagens do logotipo (Dados do escritório) de cada prancha montada, na mesma ordem. Sem
+/// logotipo, nenhuma. Logotipo que não abre vira aviso e a célula do carimbo fica vazia.
+fn imagens_do_logotipo_das_pranchas(
+    projeto: &Projeto,
+    montadas: &[Montada],
+    logotipo: Option<&Path>,
+    avisos: &mut Vec<AvisoDaSaida>,
+) -> Vec<Vec<ImagemDaPagina>> {
+    let Some(caminho) = logotipo else {
+        return Vec::new();
+    };
+    match cad2d::caderno::carregar_logotipo(caminho) {
+        Ok(logo) => {
+            let pranchas: Vec<Id<Prancha>> = montadas.iter().map(|m| m.id).collect();
+            cad2d::caderno::imagens_do_logotipo(projeto, &pranchas, &logo)
+        }
+        Err(erro) => {
+            avisos.push(AvisoDaSaida {
+                prancha: None,
+                origem: OrigemDoAviso::Pdf,
+                mensagem: format!(
+                    "Logotipo não desenhado: {erro}. A célula do carimbo ficou vazia."
+                ),
+            });
+            Vec::new()
+        }
+    }
+}
+
 pub fn gerar_pdfs(
     projeto: &Projeto,
     versao: VersaoDoModelo,
     cache: &mut CacheDeVistas,
     empresa: &[TabelaDePenas],
     pedido: &PedidoDeExportacao,
+    logotipo: Option<&Path>,
 ) -> Result<SaidaDePdfs, String> {
     confere_hoje(&pedido.hoje)?;
     let em_ordem = projeto.vista().pranchas_em_ordem();
@@ -287,6 +318,10 @@ pub fn gerar_pdfs(
             tabela: &m.tabela,
         })
         .collect();
+    // PR 9b, item B: o logotipo do escritório vai à célula do carimbo de arquitetura. Logotipo que não
+    // abre não para a exportação: a célula fica vazia e o aviso diz por quê.
+    let imagens_do_logo =
+        imagens_do_logotipo_das_pranchas(projeto, &montadas, logotipo, &mut avisos);
     let mut arquivos = Vec::new();
     let mut do_pdf = |pagina: Option<usize>, ids_da_saida: &[usize], mensagem: String| {
         avisos.push(AvisoDaSaida {
@@ -301,7 +336,8 @@ pub fn gerar_pdfs(
     match pedido.como {
         ComoSai::UmPdf => {
             let saida =
-                gerar_pdf(&paginas, &opcoes_do_pdf(projeto, None)).map_err(|e| e.to_string())?;
+                gerar_pdf_com_imagens(&paginas, &imagens_do_logo, &opcoes_do_pdf(projeto, None))
+                    .map_err(|e| e.to_string())?;
             let todas: Vec<usize> = (0..montadas.len()).collect();
             for a in saida.avisos {
                 do_pdf(a.pagina, &todas, a.mensagem);
@@ -316,8 +352,12 @@ pub fn gerar_pdfs(
             });
         }
         ComoSai::UmPorPrancha => {
-            let saidas = gerar_pdfs_separados(&paginas, &opcoes_do_pdf(projeto, None))
-                .map_err(|e| e.to_string())?;
+            let saidas = gerar_pdfs_separados_com_imagens(
+                &paginas,
+                &imagens_do_logo,
+                &opcoes_do_pdf(projeto, None),
+            )
+            .map_err(|e| e.to_string())?;
             for (i, saida) in saidas.into_iter().enumerate() {
                 for a in saida.avisos {
                     do_pdf(a.pagina, &[i], a.mensagem);
@@ -457,6 +497,7 @@ pub fn gerar_dxfs(projeto: &Projeto, pedido: &PedidoDeExportacao) -> Result<Said
 /// Prepara a impressão da prancha `prancha`: o PDF (no tamanho da folha), o nome do temporário e o
 /// aviso de tamanho real. `(pid, sequencia)`: `sequencia` é um número que muda a cada impressão do programa (um
 /// contador); junto do `pid` do processo, o nome do temporário é único.
+#[allow(clippy::too_many_arguments)]
 pub fn preparar_impressao(
     projeto: &Projeto,
     versao: VersaoDoModelo,
@@ -465,6 +506,7 @@ pub fn preparar_impressao(
     prancha: Id<Prancha>,
     hoje: &str,
     (pid, sequencia): (u32, u64),
+    logotipo: Option<&Path>,
 ) -> Result<Impressao, String> {
     confere_hoje(hoje)?;
     let p = projeto
@@ -487,8 +529,14 @@ pub fn preparar_impressao(
             tabela: &m.tabela,
         })
         .collect();
-    let saida = gerar_pdf(&paginas, &opcoes_do_pdf(projeto, Some(p.nome.clone())))
-        .map_err(|e| e.to_string())?;
+    let imagens_do_logo =
+        imagens_do_logotipo_das_pranchas(projeto, &montadas, logotipo, &mut avisos);
+    let saida = gerar_pdf_com_imagens(
+        &paginas,
+        &imagens_do_logo,
+        &opcoes_do_pdf(projeto, Some(p.nome.clone())),
+    )
+    .map_err(|e| e.to_string())?;
     for a in saida.avisos {
         avisos.push(AvisoDaSaida {
             prancha: Some(prancha),
@@ -806,5 +854,117 @@ mod testes {
         if !cfg!(windows) {
             assert!(comando_de_abrir(SistemaDeAbrir::Linux, Path::new("/tmp/a\nb.pdf")).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod testes_logotipo {
+    use super::*;
+    use cad2d::caderno::{OpcoesDoCaderno, aplicar, gerar};
+    use cad2d::prancha::IdentidadeDoProjeto;
+    use modelo::{Nivel, Projeto};
+
+    /// Um projeto com o caderno gerado (as pranchas do carimbo de arquitetura).
+    fn projeto_com_caderno() -> Projeto {
+        let mut projeto = Projeto::novo("Logotipo");
+        projeto
+            .transacao("nível", |tx| {
+                tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                Ok(())
+            })
+            .expect("nível");
+        let plano = gerar(&projeto, &OpcoesDoCaderno::default());
+        aplicar(&mut projeto, &plano).expect("aplicar caderno");
+        projeto
+    }
+
+    /// Um PNG de 4 x 2 px (cor azul-escura), gravado numa pasta temporária. O editor não tem o crate
+    /// `image` (quem decodifica é o `cad2d`): o arquivo vem escrito aqui.
+    fn png_de_teste() -> std::path::PathBuf {
+        const PNG: [u8; 73] = [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x02, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0xf0, 0xca, 0xea, 0x34, 0x00, 0x00, 0x00, 0x10, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0x90, 0xb3, 0x89, 0x82, 0x23, 0x06, 0x64, 0x0e, 0x00, 0x47, 0x5a, 0x05,
+            0xa1, 0x63, 0x07, 0xa2, 0x97, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+            0x42, 0x60, 0x82,
+        ];
+        let pasta =
+            std::env::temp_dir().join(format!("axiordos-logotipo-saida-{}", std::process::id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let caminho = pasta.join("logo.png");
+        std::fs::write(&caminho, PNG).unwrap();
+        caminho
+    }
+
+    fn pedido() -> PedidoDeExportacao {
+        PedidoDeExportacao {
+            quais: Quais::Todas,
+            como: ComoSai::UmPdf,
+            hoje: "2026-12-16".into(),
+        }
+    }
+
+    fn exportar(projeto: &Projeto, logotipo: Option<&Path>) -> SaidaDePdfs {
+        let mut cache = CacheDeVistas::novo();
+        let versao = VersaoDoModelo {
+            projeto: IdentidadeDoProjeto::de_numero(1),
+            numero: 1,
+        };
+        gerar_pdfs(projeto, versao, &mut cache, &[], &pedido(), logotipo)
+            .expect("o PDF do caderno sai")
+    }
+
+    #[test]
+    fn logotipo_sai_no_pdf_do_caderno_como_imagem_e_sem_ele_nao() {
+        let projeto = projeto_com_caderno();
+        let logo = png_de_teste();
+        let com = exportar(&projeto, Some(&logo));
+        let sem = exportar(&projeto, None);
+        let com_bytes = &com.arquivos[0].bytes;
+        assert!(
+            com_bytes
+                .windows(b"/Subtype /Image".len())
+                .any(|w| w == b"/Subtype /Image"),
+            "o PDF com logotipo traz o XObject de imagem"
+        );
+        assert!(
+            !sem.arquivos[0]
+                .bytes
+                .windows(b"/Image".len())
+                .any(|w| w == b"/Image"),
+            "sem logotipo, o PDF não tem imagem"
+        );
+        assert_ne!(com_bytes, &sem.arquivos[0].bytes);
+    }
+
+    #[test]
+    fn logotipo_que_nao_abre_deixa_a_celula_vazia_com_aviso() {
+        let projeto = projeto_com_caderno();
+        let inexistente = std::env::temp_dir().join("axiordos-logotipo-que-nao-existe-saida.png");
+        let com_erro = exportar(&projeto, Some(&inexistente));
+        let sem = exportar(&projeto, None);
+        assert_eq!(
+            com_erro.arquivos[0].bytes, sem.arquivos[0].bytes,
+            "o PDF sai igual ao sem logotipo"
+        );
+        assert!(
+            com_erro
+                .avisos
+                .iter()
+                .any(|a| a.mensagem.starts_with("Logotipo não desenhado")),
+            "o aviso diz que o logotipo não foi desenhado"
+        );
+        assert!(
+            sem.avisos
+                .iter()
+                .all(|a| !a.mensagem.starts_with("Logotipo"))
+        );
     }
 }

@@ -14,6 +14,8 @@ serde_json.workspace = true
 ttf-parser.workspace = true
 miniz_oxide.workspace = true
 pdf-writer.workspace = true
+# O logotipo do carimbo de arquitetura (PNG e JPEG, reduzido antes de embutir): o crate do workspace.
+image.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

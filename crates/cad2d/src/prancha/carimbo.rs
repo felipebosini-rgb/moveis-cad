@@ -657,7 +657,8 @@ pub const LARGURA_DO_CARIMBO_ARQUITETURA: f64 = 175.0;
 
 /// As linhas do carimbo de arquitetura, de cima para baixo: altura da linha, altura do valor e as
 /// células `(etiqueta, legenda, largura)`. `None` na etiqueta é a célula do logotipo (sem atributo:
-/// o retângulo fica reservado, vazio). As larguras de cada linha somam
+/// o retângulo fica reservado; no PDF, o logotipo do escritório vai dentro dele, ver
+/// `caderno::carregar_logotipo`). As larguras de cada linha somam
 /// [`LARGURA_DO_CARIMBO_ARQUITETURA`].
 type LinhaDoCarimboArquitetura = (
     f64,
@@ -723,6 +724,17 @@ const LINHAS_ARQUITETURA: [LinhaDoCarimboArquitetura; 6] = [
 /// A altura total do carimbo de arquitetura, em mm.
 pub fn altura_do_carimbo_arquitetura() -> f64 {
     LINHAS_ARQUITETURA.iter().map(|l| l.0).sum()
+}
+
+/// A célula do logotipo no carimbo de arquitetura, em mm do bloco (`x0, y0, x1, y1`; o bloco tem o
+/// canto inferior esquerdo na origem): a primeira célula da primeira linha, com 2 mm de margem em
+/// volta. É a mesma caixa que o desenho do bloco reserva (o retângulo vazio).
+pub fn retangulo_do_logotipo_arquitetura() -> [f64; 4] {
+    let altura = altura_do_carimbo_arquitetura();
+    let (h, _, celulas) = LINHAS_ARQUITETURA[0];
+    let (_, _, w) = celulas[0];
+    let base = altura - h;
+    [2.0, base + 2.0, w - 2.0, altura - 5.0]
 }
 
 /// O carimbo de arquitetura como bloco com atributos: o quadro de [`LARGURA_DO_CARIMBO_ARQUITETURA`]

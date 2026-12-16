@@ -1467,6 +1467,18 @@ impl EstadoDaPrancha {
         quais: Quais,
         como: ComoSai,
     ) -> Result<SaidaDePdfs, String> {
+        self.exportar_com_logotipo(mundo, quais, como, None)
+    }
+
+    /// Como [`exportar`](Self::exportar), com o logotipo do escritório no carimbo de arquitetura (PR
+    /// 9b, item B). `None` não põe logotipo; o caminho que não abre vira aviso.
+    pub fn exportar_com_logotipo(
+        &mut self,
+        mundo: &Mundo<'_>,
+        quais: Quais,
+        como: ComoSai,
+        logotipo: Option<&std::path::Path>,
+    ) -> Result<SaidaDePdfs, String> {
         self.sincronizar(mundo);
         let versao = self.versao_do_modelo(mundo);
         gerar_pdfs(
@@ -1479,6 +1491,7 @@ impl EstadoDaPrancha {
                 como,
                 hoje: self.hoje.clone(),
             },
+            logotipo,
         )
     }
 
@@ -1505,6 +1518,16 @@ impl EstadoDaPrancha {
     /// Prepara a impressão da prancha ativa (pelo PDF). `pid` é o número do processo (para o nome
     /// do temporário); a sequência é do estado.
     pub fn imprimir(&mut self, mundo: &Mundo<'_>, pid: u32) -> Result<Impressao, String> {
+        self.imprimir_com_logotipo(mundo, pid, None)
+    }
+
+    /// Como [`imprimir`](Self::imprimir), com o logotipo do escritório (PR 9b, item B).
+    pub fn imprimir_com_logotipo(
+        &mut self,
+        mundo: &Mundo<'_>,
+        pid: u32,
+        logotipo: Option<&std::path::Path>,
+    ) -> Result<Impressao, String> {
         self.sincronizar(mundo);
         let prancha = self.prancha.ok_or("Abra uma prancha para imprimir.")?;
         self.sequencia_de_impressao += 1;
@@ -1517,6 +1540,7 @@ impl EstadoDaPrancha {
             prancha,
             &self.hoje.clone(),
             (pid, self.sequencia_de_impressao),
+            logotipo,
         )
     }
 }

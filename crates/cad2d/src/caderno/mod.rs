@@ -34,6 +34,11 @@ use crate::vistas::{
 };
 
 mod carimbo;
+mod logotipo;
+pub use logotipo::{
+    ImagemDoLogotipo, LADO_MAXIMO_DO_LOGOTIPO_PX, caixa_do_logotipo_no_papel, carregar_logotipo,
+    imagens_do_logotipo,
+};
 
 pub use carimbo::{CAMPO_DO_CADERNO, CarimboPlanejado, DadosDoCarimboDoCaderno};
 use carimbo::{

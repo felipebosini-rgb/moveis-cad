@@ -393,9 +393,7 @@ fn motivo_da_falha(falha: FalhaDaProjecao) -> &'static str {
             "o contorno das paredes não fecha (há uma folga entre elas)"
         }
         FalhaDaProjecao::Corte => "o nível tem paredes demais para a conta da área",
-        FalhaDaProjecao::LimiteDeTrabalho => {
-            "o contorno das paredes passou do limite de cálculo"
-        }
+        FalhaDaProjecao::LimiteDeTrabalho => "o contorno das paredes passou do limite de cálculo",
     }
 }
 

@@ -166,7 +166,10 @@ fn s2_revisao_e_data_editadas_nao_duplicam_a_prancha() {
     };
     let rev = com(&nome_rev);
     assert_eq!(rev.len(), 1);
-    assert_eq!(rev[0].carimbo.revisao, "R01", "a revisão editada não foi levada");
+    assert_eq!(
+        rev[0].carimbo.revisao, "R01",
+        "a revisão editada não foi levada"
+    );
     let dat = com(&nome_data);
     assert_eq!(dat.len(), 1);
     assert_eq!(
@@ -434,7 +437,9 @@ fn s5_contorno_aberto_cai_para_os_comodos_com_aviso() {
         .unwrap();
     casa.projeto
         .transacao("encurtar", |tx| {
-            tx.alterar(leste, |p: &mut Parede| p.fim = PontoPlanta::novo(8000.0, 5800.0))
+            tx.alterar(leste, |p: &mut Parede| {
+                p.fim = PontoPlanta::novo(8000.0, 5800.0)
+            })
         })
         .unwrap();
     assert_eq!(area_construida(&casa.projeto), "98,12 m²");

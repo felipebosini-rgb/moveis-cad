@@ -825,7 +825,10 @@ mod testes_do_contorno_externo {
 
     #[test]
     fn um_laco_de_fora_da_a_area_do_quadrado() {
-        assert_eq!(area_dos_lacos_de_fora(&quadrado_ccw(0.0, 0.0, 10.0)), (100.0, 0));
+        assert_eq!(
+            area_dos_lacos_de_fora(&quadrado_ccw(0.0, 0.0, 10.0)),
+            (100.0, 0)
+        );
     }
 
     /// Anel: o quadrado de fora (positivo) com um furo de 4 x 4 (sentido horário, negativo). Só o de

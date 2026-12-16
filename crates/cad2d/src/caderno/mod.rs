@@ -12,14 +12,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use modelo::{
-    ApoioDoPonto, Bloco, COR_POR_CAMADA, Camada, Carimbo, Comodo, ConteudoDaPlanta, DefinicaoDeVista,
-    Desenho2D, DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA,
-    ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
-    ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
-    Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Fase, Folha, Forma2D, FormatoDaPrancha, Id,
-    IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, ModeloDoCarimbo, Nivel, Orientacao,
-    Parede, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel, Texto,
-    TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
+    ApoioDoPonto, Bloco, COR_POR_CAMADA, Camada, Carimbo, Comodo, ConteudoDaPlanta,
+    DefinicaoDeVista, Desenho2D, DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS,
+    ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA,
+    ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO,
+    ETIQUETA_A_DEFINIR_PEITORIL, Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Fase, Folha,
+    Forma2D, FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha,
+    ModeloDoCarimbo, Nivel, Orientacao, Parede, Polilinha, PontoPlanta, Prancha, Projeto,
+    Propriedades, SerieDePapel, Texto, TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
@@ -40,11 +40,11 @@ pub use logotipo::{
     imagens_do_logotipo, logotipo_e_do_escritorio, pode_decodificar,
 };
 
+use crate::prancha::carimbo::NOME_DO_BLOCO_ARQUITETURA;
 use carimbo::{
     AlturaDoCarimbo, atualizar_campos_do_caderno, campos_do_caderno, modelo_do_carimbo,
     pacote_de_arquitetura, registro_do_caderno, registro_dos_campos,
 };
-use crate::prancha::carimbo::NOME_DO_BLOCO_ARQUITETURA;
 pub use carimbo::{
     CAMPO_DO_CADERNO, CarimboPlanejado, DadosDoCarimboDoCaderno, fase_das_pranchas_do_caderno,
 };
@@ -1436,7 +1436,10 @@ fn projeto_com_selo(
         .filter_map(|&id| {
             projeto.obter(id).map(|p| {
                 let sem_observacoes = bloco_da_empresa_sem_observacoes(projeto, id, p);
-                (id, selo_da_exportacao(&p.carimbo, com_pendencia, sem_observacoes))
+                (
+                    id,
+                    selo_da_exportacao(&p.carimbo, com_pendencia, sem_observacoes),
+                )
             })
         })
         .collect();
@@ -4142,8 +4145,7 @@ fn edicoes_a_mao(carimbo: &Carimbo) -> EdicoesDoCarimbo {
     let sem_registro = registro.is_none();
     let gravados = registro.unwrap_or_default();
     let mut edicoes = EdicoesDoCarimbo {
-        revisao: (carimbo.revisao != Carimbo::default().revisao)
-            .then(|| carimbo.revisao.clone()),
+        revisao: (carimbo.revisao != Carimbo::default().revisao).then(|| carimbo.revisao.clone()),
         data: carimbo.data.clone(),
         ..EdicoesDoCarimbo::default()
     };
@@ -4240,9 +4242,7 @@ fn classificar_pranchas(projeto: VistaProjeto<'_>) -> Vec<(Id<Prancha>, u32, boo
                     FormatoDaImpressao::DeAntesDaP5,
                 ]
                 .into_iter()
-                .any(|f| {
-                    impressao_digital(projeto, id, f).as_deref() == Some(gravada.as_str())
-                }),
+                .any(|f| impressao_digital(projeto, id, f).as_deref() == Some(gravada.as_str())),
                 // Prancha do caderno sem impressão digital (gerada por versão anterior): não dá
                 // para saber se foi editada, então ela é preservada.
                 None => false,
@@ -4354,14 +4354,13 @@ pub fn aplicar_com_registro(
         plano.pranchas.iter().map(|pp| pp.nome.clone()).collect();
     let (pranchas_que_saem, vistas_que_saem) = ids_que_saem(projeto, &nomes_do_plano);
     // P5: as edições à mão de cada prancha que sai, para a prancha nova de mesmo nome.
-    let edicoes_do_plano: std::collections::BTreeMap<String, EdicoesDoCarimbo> =
-        pranchas_que_saem
-            .iter()
-            .filter_map(|(nome, id)| {
-                let edicoes = edicoes_a_mao(&projeto.pranchas().obter(*id)?.carimbo);
-                (!edicoes.nenhuma()).then(|| (nome.clone(), edicoes))
-            })
-            .collect();
+    let edicoes_do_plano: std::collections::BTreeMap<String, EdicoesDoCarimbo> = pranchas_que_saem
+        .iter()
+        .filter_map(|(nome, id)| {
+            let edicoes = edicoes_a_mao(&projeto.pranchas().obter(*id)?.carimbo);
+            (!edicoes.nenhuma()).then(|| (nome.clone(), edicoes))
+        })
+        .collect();
     let mut vistas_livres = vistas_que_saem;
     let ids_vistas: Vec<Id<DefinicaoDeVista>> = plano
         .vistas

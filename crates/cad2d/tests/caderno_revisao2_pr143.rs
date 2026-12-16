@@ -1,0 +1,217 @@
+//! Caderno, 2ª revisão do PR 143 (D7, parte 2): um bloco de testes por achado (S1 a S5). Cada
+//! achado tem teste que falha antes da correção e passa depois. As sondas do revisor
+//! (`sonda_pr143b.rs`) viraram testes aqui.
+
+use cad2d::vistas::{Escopo, Olhar, ParametrosVista, Vista, gerar_corte};
+use modelo::{
+    Abertura, Ambiente, Comodo, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PE_DIREITO,
+    ETIQUETA_A_DEFINIR_PEITORIL, Etiqueta, Fase, Forma2D, Id, LadoReferencia, Nivel, Parede,
+    PontoPlanta, Projeto, TipoAbertura,
+};
+
+const TOL: f64 = 1e-6;
+
+fn parede(amb: Id<Ambiente>, a: (f64, f64), b: (f64, f64), altura: f64) -> Parede {
+    Parede {
+        ambiente: amb,
+        nivel: None,
+        inicio: PontoPlanta::novo(a.0, a.1),
+        fim: PontoPlanta::novo(b.0, b.1),
+        espessura: 150.0,
+        altura,
+        lado_referencia: LadoReferencia::Centro,
+        material_face_esquerda: None,
+        material_face_direita: None,
+        fase: Fase::Existente,
+        etiquetas: vec![],
+    }
+}
+
+fn etiqueta(nome: &str) -> Etiqueta {
+    Etiqueta {
+        nome: nome.to_owned(),
+        cor: [230, 126, 34],
+        visivel: false,
+    }
+}
+
+/// Uma cota vertical de uma vista: a linha no `x` do desenho, de `z0` a `z1` (mm), com a medida e
+/// o texto que sai no lugar do número.
+#[derive(Debug)]
+struct CotaVertical {
+    x: f64,
+    z0: f64,
+    z1: f64,
+    medida: f64,
+    texto: String,
+}
+
+fn verticais(v: &Vista) -> Vec<CotaVertical> {
+    let mut out = Vec::new();
+    for e in &v.documento.modelo {
+        if let Forma2D::Cota(c) = &e.forma {
+            let (a, b) = (c.ponto13, c.ponto14);
+            if (a.x - b.x).abs() < TOL && (a.y - b.y).abs() > TOL {
+                out.push(CotaVertical {
+                    x: c.ponto_definicao.x,
+                    z0: a.y.min(b.y),
+                    z1: a.y.max(b.y),
+                    medida: c.medida,
+                    texto: c.texto.clone(),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.z0.total_cmp(&b.z0)));
+    out
+}
+
+/// Sala 4000 x 3000 com paredes de 2700 e pé-direito do ambiente marcado "A DEFINIR". A janela da
+/// parede sul vai de x 1000 a 2200, com peitoril 900 e altura 1100 (verga de 2000 a 2700). As
+/// `marcas_da_janela` são etiquetas da janela. Com `forro`, uma laje de topo nessa altura cobre a sala.
+fn sala(forro: Option<f64>, marcas_da_janela: &[&str]) -> (Projeto, Id<Nivel>) {
+    let mut p = Projeto::novo("Sala");
+    let n = p
+        .transacao("sala", |tx| {
+            let pe = tx.inserir(etiqueta(ETIQUETA_A_DEFINIR_PE_DIREITO));
+            let marcas: Vec<Id<Etiqueta>> = marcas_da_janela
+                .iter()
+                .map(|nome| tx.inserir(etiqueta(nome)))
+                .collect();
+            let n = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2700.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let amb = tx.inserir(Ambiente {
+                nome: "Sala".into(),
+                pe_direito: 2700.0,
+                ordem: 0,
+                nivel: Some(n),
+                etiquetas: vec![pe],
+                codigo: 1,
+            });
+            let sul = tx.inserir(parede(amb, (0.0, 0.0), (4000.0, 0.0), 2700.0));
+            tx.inserir(parede(amb, (4000.0, 0.0), (4000.0, 3000.0), 2700.0));
+            tx.inserir(parede(amb, (4000.0, 3000.0), (0.0, 3000.0), 2700.0));
+            tx.inserir(parede(amb, (0.0, 3000.0), (0.0, 0.0), 2700.0));
+            tx.inserir(Abertura {
+                parede: sul,
+                tipo: TipoAbertura::Janela,
+                posicao: 1000.0,
+                largura: 1200.0,
+                altura: 1100.0,
+                peitoril: 900.0,
+                sentido: None,
+                detalhe: None,
+                fase: Fase::Existente,
+                etiquetas: marcas,
+            });
+            if let Some(h) = forro {
+                tx.inserir(Comodo {
+                    nome: "Sala".into(),
+                    nivel: n,
+                    ambiente: Some(amb),
+                    contorno: vec![
+                        PontoPlanta::novo(0.0, 0.0),
+                        PontoPlanta::novo(4000.0, 0.0),
+                        PontoPlanta::novo(4000.0, 3000.0),
+                        PontoPlanta::novo(0.0, 3000.0),
+                    ],
+                    pe_direito: None,
+                    etiquetas: vec![],
+                });
+                tx.inserir(modelo::Laje {
+                    nome: "Laje do teto".into(),
+                    nivel: n,
+                    ambiente: None,
+                    material: None,
+                    contorno: vec![
+                        PontoPlanta::novo(0.0, 0.0),
+                        PontoPlanta::novo(4000.0, 0.0),
+                        PontoPlanta::novo(4000.0, 3000.0),
+                        PontoPlanta::novo(0.0, 3000.0),
+                    ],
+                    aberturas: vec![],
+                    elevacao_topo: h,
+                    espessura: 120.0,
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                });
+            }
+            Ok(n)
+        })
+        .expect("sala")
+        .0;
+    (p, n)
+}
+
+/// O corte de nível da sala em x = 1600: atravessa a janela (x 1000..2200) e o forro.
+fn corte_da_sala(p: &Projeto, n: Id<Nivel>) -> Vista {
+    gerar_corte(
+        p,
+        Escopo::Nivel(Some(n)),
+        PontoPlanta::novo(1600.0, -1000.0),
+        PontoPlanta::novo(1600.0, 4000.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    )
+}
+
+// ---------------------------------------------------------------------------------------
+// S1 (IMPORTANTE): peitoril e verga de abertura marcada "A DEFINIR" saem como "A DEFINIR" no
+// corte (e na tela, que usa o mesmo `gerar_corte`), como a elevação. Nunca o número do perfil.
+// ---------------------------------------------------------------------------------------
+
+/// O peitoril (0 a 900) de uma janela com a marca de peitoril sai "A DEFINIR", não o número 900.
+#[test]
+fn s1_peitoril_a_definir_sai_como_a_definir_no_corte() {
+    let (p, n) = sala(None, &[ETIQUETA_A_DEFINIR_PEITORIL]);
+    let vs = verticais(&corte_da_sala(&p, n));
+    let peitoril: Vec<_> = vs
+        .iter()
+        .filter(|c| c.z0.abs() < TOL && (c.z1 - 900.0).abs() < TOL)
+        .collect();
+    assert!(!peitoril.is_empty(), "sem cota de peitoril: {vs:?}");
+    assert!(
+        peitoril.iter().all(|c| c.texto == "A DEFINIR"),
+        "peitoril do perfil sai com número no corte: {peitoril:?}"
+    );
+}
+
+/// A verga (2000 a 2700) de uma janela com a marca de altura sai "A DEFINIR".
+#[test]
+fn s1_verga_a_definir_sai_como_a_definir_no_corte() {
+    let (p, n) = sala(None, &[ETIQUETA_A_DEFINIR_ALTURA]);
+    let vs = verticais(&corte_da_sala(&p, n));
+    let verga: Vec<_> = vs
+        .iter()
+        .filter(|c| (c.z0 - 2000.0).abs() < TOL && (c.z1 - 2700.0).abs() < TOL)
+        .collect();
+    assert!(!verga.is_empty(), "sem cota de verga: {vs:?}");
+    assert!(
+        verga.iter().all(|c| c.texto == "A DEFINIR"),
+        "verga do perfil sai com número no corte: {verga:?}"
+    );
+}
+
+/// Controle: sem marca, o peitoril e a verga saem com o número (medida 900 e 700), não com o texto.
+#[test]
+fn s1_controle_sem_marca_peitoril_e_verga_saem_com_o_numero() {
+    let (p, n) = sala(None, &[]);
+    let vs = verticais(&corte_da_sala(&p, n));
+    let peitoril = vs
+        .iter()
+        .find(|c| c.z0.abs() < TOL && (c.z1 - 900.0).abs() < TOL)
+        .expect("cota de peitoril");
+    let verga = vs
+        .iter()
+        .find(|c| (c.z0 - 2000.0).abs() < TOL && (c.z1 - 2700.0).abs() < TOL)
+        .expect("cota de verga");
+    assert_eq!(peitoril.texto, "", "peitoril sem marca leva o número");
+    assert!((peitoril.medida - 900.0).abs() < 0.5, "{peitoril:?}");
+    assert_eq!(verga.texto, "", "verga sem marca leva o número");
+    assert!((verga.medida - 700.0).abs() < 0.5, "{verga:?}");
+}

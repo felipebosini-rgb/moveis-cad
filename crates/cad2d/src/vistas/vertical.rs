@@ -687,6 +687,13 @@ pub fn gerar_corte(
                     id: v.id,
                     piso_z: g.cota_base,
                     topo_z: g.cota_base + g.altura,
+                    // S1: as mesmas marcas que a elevação usa (peitoril na soleira, altura na verga).
+                    peitoril_a_definir: projeto.campo_a_definir(
+                        &v.abertura.etiquetas,
+                        modelo::ETIQUETA_A_DEFINIR_PEITORIL,
+                    ),
+                    verga_a_definir: projeto
+                        .campo_a_definir(&v.abertura.etiquetas, modelo::ETIQUETA_A_DEFINIR_ALTURA),
                 });
             }
         }

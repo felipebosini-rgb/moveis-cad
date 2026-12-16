@@ -1323,6 +1323,10 @@ pub(crate) struct AberturaNoCorte {
     /// Cotas (no desenho do corte) do piso e do topo da parede onde a abertura está.
     pub piso_z: f64,
     pub topo_z: f64,
+    /// S1 (revisão 2 do PR 143): peitoril ou altura da abertura "A DEFINIR". A cota sai com o texto,
+    /// como na elevação, e nunca com o número do perfil.
+    pub peitoril_a_definir: bool,
+    pub verga_a_definir: bool,
 }
 
 /// Um nível do corte, para o símbolo de nível e a cota de pé-direito (item 2 do formato 22).
@@ -1423,33 +1427,39 @@ pub(crate) fn cotas_de_altura_do_corte(
         };
         // Peitoril e verga: a cota fica no canto inicial da abertura (sobre a linha do canto ligado).
         let x = p_base.0;
-        esquerda.push(candidata(
-            Extremo {
-                p: (x, ab.piso_z),
-                lig: None,
-            },
-            Extremo {
-                p: p_base,
-                lig: Some(canto(false)),
-            },
-            Classe::Detalhe,
-            Sentido::Vertical,
-            base,
-            format!("cota.peitoril.{}", ab.id.uuid()),
+        esquerda.push(a_definir(
+            candidata(
+                Extremo {
+                    p: (x, ab.piso_z),
+                    lig: None,
+                },
+                Extremo {
+                    p: p_base,
+                    lig: Some(canto(false)),
+                },
+                Classe::Detalhe,
+                Sentido::Vertical,
+                base,
+                format!("cota.peitoril.{}", ab.id.uuid()),
+            ),
+            ab.peitoril_a_definir,
         ));
-        esquerda.push(candidata(
-            Extremo {
-                p: p_topo,
-                lig: Some(canto(true)),
-            },
-            Extremo {
-                p: (x, ab.topo_z),
-                lig: None,
-            },
-            Classe::Detalhe,
-            Sentido::Vertical,
-            base,
-            format!("cota.verga.{}", ab.id.uuid()),
+        esquerda.push(a_definir(
+            candidata(
+                Extremo {
+                    p: p_topo,
+                    lig: Some(canto(true)),
+                },
+                Extremo {
+                    p: (x, ab.topo_z),
+                    lig: None,
+                },
+                Classe::Detalhe,
+                Sentido::Vertical,
+                base,
+                format!("cota.verga.{}", ab.id.uuid()),
+            ),
+            ab.verga_a_definir,
         ));
     }
     for f in &alturas.forros {

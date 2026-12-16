@@ -1,0 +1,15 @@
+[package]
+name = "vista_corte"
+description = "Vista 2D do corte 3D com linhas ocultas (SketchCraft podado, em third_party): contorno cortado e saída em linhas do cad2d."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cad2d.workspace = true
+modelo.workspace = true
+# Cópia podada do núcleo do SketchCraft (MIT): `draft::hidden` (linhas ocultas). Ver third_party/sketchcraft-core/VENDORED.md.
+sketchcraft-core = { path = "../../third_party/sketchcraft-core" }
+# Mesma versão que a `sketchcraft-core` e o `modelo_livre` já usam (já está no Cargo.lock).
+glam = "0.30"

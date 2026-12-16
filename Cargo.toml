@@ -23,6 +23,7 @@ members = [
     "crates/acervo",
     "crates/reconhecimento",
     "crates/modelo_livre",
+    "crates/vista_corte",
 ]
 # Ferramenta de avaliação de leitores 3DM e STEP (fora do programa, com workspace próprio): não
 # entra no `cargo build --workspace` nem puxa os codecs do cadmpeg para o programa.

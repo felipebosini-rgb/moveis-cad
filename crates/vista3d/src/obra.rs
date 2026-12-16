@@ -1336,10 +1336,7 @@ mod testes_cobertura {
 mod testes_agua_a_definir {
     use modelo::{Agua, Cobertura, Fase, Id, Nivel, PontoPlanta, Projeto};
 
-    use super::{
-        COR_AGUA_A_DEFINIR, acrescentar_objetos_de_obra, cobertura_para_o_desenho,
-        triangular_poligono,
-    };
+    use super::{COR_AGUA_A_DEFINIR, cobertura_para_o_desenho, triangular_poligono};
     use crate::cena::{CenaVista, CenasImportadas, IdAparencia, ReferenciaObjeto};
 
     /// Telhado de 2 águas, 8000 x 6000 com beiral 600: a sul (aresta 0) com `caimento_sul`, a norte com

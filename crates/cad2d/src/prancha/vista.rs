@@ -195,6 +195,7 @@ fn gerar(
                 de,
                 ate,
                 olhar: olhar(lado),
+                predio: matches!(escopo(e), Escopo::Predio),
             },
         ),
         TipoDaVista::Detalhe { movel } => (

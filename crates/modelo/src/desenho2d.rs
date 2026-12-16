@@ -861,6 +861,19 @@ pub enum ReferenciaObjeto {
         y_max: bool,
         z_max: bool,
     },
+    /// Nível (formato 22, item 2 do caderno D7): a cota do piso (`topo`: falso) ou a do topo do
+    /// pé-direito (piso + pé-direito). Não tem posição no plano: a ponta vai ao começo do plano de
+    /// corte (`fim`: falso, em `de`) ou ao fim dele (`fim`: verdadeiro, em `ate`). Só vale no corte.
+    Nivel { topo: bool, fim: bool },
+    /// Laje (formato 22): a face de cima (`topo`) ou a de baixo (cima menos a espessura), na
+    /// ponta `fim` do corte. Cota relativa ao piso do nível da laje. Só vale no corte.
+    Laje { topo: bool, fim: bool },
+    /// Forro de um cômodo (formato 22): a face de baixo (`topo` falso: a altura do forro) ou a de
+    /// cima (altura mais a espessura), na ponta `fim` do corte. Só vale no corte.
+    Forro { topo: bool, fim: bool },
+    /// Cobertura (formato 22): a base do telhado (pé-direito do nível, `topo` falso) ou a cumeeira
+    /// (topo da maior água mais a espessura do telhado), na ponta `fim` do corte. Só vale no corte.
+    Cobertura { topo: bool, fim: bool },
 }
 
 /// A ligação de uma ponta de cota a um ponto de um objeto do projeto.

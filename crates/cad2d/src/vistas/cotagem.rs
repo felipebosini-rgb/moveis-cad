@@ -28,9 +28,9 @@
 use std::collections::{HashMap, HashSet};
 
 use modelo::{
-    Abertura, Ambiente, Comodo, Cota, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PEITORIL, Id,
-    IdQualquer, LigacaoObjeto, Movel, Parede, PontoPlanta, Projeto, ReferenciaObjeto, TipoCota,
-    Uuid, Vetor3D,
+    Abertura, Ambiente, Cobertura, Comodo, Cota, ETIQUETA_A_DEFINIR_ALTURA,
+    ETIQUETA_A_DEFINIR_PEITORIL, Forro, Id, IdQualquer, Laje, LigacaoObjeto, Movel, Nivel, Parede,
+    PontoPlanta, Projeto, ReferenciaObjeto, TipoCota, Uuid, Vetor3D,
 };
 
 use super::avaliador::{Avaliador, ProjecaoDaVista};
@@ -1340,34 +1340,82 @@ pub(crate) struct AberturaNoCorte {
 
 /// Um nível do corte, para o símbolo de nível e a cota de pé-direito (item 2 do formato 22).
 pub(crate) struct NivelNoCorte {
+    pub id: Id<Nivel>,
     pub nome: String,
     /// Cota do piso no desenho do corte, e cota absoluta (mm) para o símbolo.
     pub piso_z: f64,
     pub cota_absoluta: f64,
-    pub pe_direito: f64,
     /// A cota do piso ou o pé-direito falta no perfil: "A DEFINIR" no lugar do valor.
     pub a_definir_cota: bool,
     pub a_definir_pe: bool,
 }
 
-/// As cotas de altura do corte: peitoril e verga de cada abertura cortada (ligadas à abertura pelo
-/// avaliador, que dá o canto dela no desenho), e para cada nível o símbolo com a cota absoluta do
-/// piso e a cota do pé-direito, do lado direito. As cotas entram no `Construtor` e são contadas no
-/// fechamento das cotas do corte.
+/// Um objeto de nível cortado (forro, laje): a cota dele mede a partir do piso do nível `nivel`.
+pub(crate) struct NoNivel<T> {
+    pub id: Id<T>,
+    pub nivel: Id<Nivel>,
+}
+
+/// Uma cobertura cortada. `a_definir`: alguma água não tem caimento, então a cumeeira é "A DEFINIR".
+pub(crate) struct CoberturaNoCorte {
+    pub id: Id<Cobertura>,
+    pub nivel: Id<Nivel>,
+    pub a_definir: bool,
+}
+
+/// Os objetos de altura do corte (item 2 do formato 22), todos já cortados pelo plano.
+#[derive(Default)]
+pub(crate) struct AlturasDoCorte {
+    pub aberturas: Vec<AberturaNoCorte>,
+    pub niveis: Vec<NivelNoCorte>,
+    pub forros: Vec<NoNivel<Forro>>,
+    pub lajes: Vec<NoNivel<Laje>>,
+    pub coberturas: Vec<CoberturaNoCorte>,
+}
+
+/// Ligação de um objeto de nível (nível, laje, forro, cobertura) a uma ponta do corte.
+fn lig_de_nivel<T: modelo::Objeto>(id: Id<T>, referencia: ReferenciaObjeto) -> LigacaoObjeto {
+    LigacaoObjeto {
+        objeto: IdQualquer::de(id),
+        referencia,
+        vista: 0,
+    }
+}
+
+/// Uma cota vertical entre duas pontas ligadas (ou `None` se alguma ponta não sai no desenho).
+fn cota_de_altura(
+    av: &mut Avaliador<'_>,
+    projecao: &ProjecaoDaVista,
+    a: LigacaoObjeto,
+    b: LigacaoObjeto,
+    base: Uuid,
+    papel: String,
+    classe: Classe,
+) -> Option<Candidata> {
+    let a = extremo(av, projecao, a)?;
+    let b = extremo(av, projecao, b)?;
+    Some(candidata(a, b, classe, Sentido::Vertical, base, papel))
+}
+
+/// As cotas de altura do corte: peitoril e verga das aberturas cortadas, forro e laje do lado
+/// esquerdo, e para cada nível o símbolo com a cota absoluta do piso e a cota do pé-direito, e a
+/// cumeeira das coberturas, do lado direito. Cada ponta que segue um objeto é ligada a ele pelo
+/// avaliador (o piso e o topo de um nível, a face de um forro ou de uma laje, a cumeeira de uma
+/// cobertura), então a cota anda com o modelo quando ele muda. As cotas entram no `Construtor` e
+/// são contadas no fechamento das cotas do corte.
 pub(crate) fn cotas_de_altura_do_corte(
     c: &mut Construtor<'_>,
     base: Uuid,
     av: &mut Avaliador<'_>,
     projecao: &ProjecaoDaVista,
     comprimento: f64,
-    aberturas: &[AberturaNoCorte],
-    niveis: &[NivelNoCorte],
+    alturas: &AlturasDoCorte,
 ) {
     let escala = c.p.escala_valida();
-    // Peitoril e verga: a cota fica no canto inicial da abertura (sobre a linha do canto ligado).
-    let mut peitoris: Vec<Candidata> = Vec::new();
-    let mut vergas: Vec<Candidata> = Vec::new();
-    for ab in aberturas {
+    // Do lado esquerdo, uma só pilha (peitoril, verga, forro e laje): as que se cruzam nunca ficam na
+    // mesma faixa.
+    let mut esquerda: Vec<Candidata> = Vec::new();
+    for ab in &alturas.aberturas {
         let canto = |fim_topo: bool| LigacaoObjeto {
             objeto: IdQualquer::de(ab.id),
             referencia: ReferenciaObjeto::Abertura {
@@ -1383,8 +1431,9 @@ pub(crate) fn cotas_de_altura_do_corte(
         let Some(p_topo) = av.no_desenho(projecao, &canto(true)) else {
             continue;
         };
+        // Peitoril e verga: a cota fica no canto inicial da abertura (sobre a linha do canto ligado).
         let x = p_base.0;
-        peitoris.push(candidata(
+        esquerda.push(candidata(
             Extremo {
                 p: (x, ab.piso_z),
                 lig: None,
@@ -1398,7 +1447,7 @@ pub(crate) fn cotas_de_altura_do_corte(
             base,
             format!("cota.peitoril.{}", ab.id.uuid()),
         ));
-        vergas.push(candidata(
+        esquerda.push(candidata(
             Extremo {
                 p: p_topo,
                 lig: Some(canto(true)),
@@ -1413,22 +1462,72 @@ pub(crate) fn cotas_de_altura_do_corte(
             format!("cota.verga.{}", ab.id.uuid()),
         ));
     }
+    for f in &alturas.forros {
+        let piso = lig_de_nivel(
+            f.nivel,
+            ReferenciaObjeto::Nivel {
+                topo: false,
+                fim: false,
+            },
+        );
+        let alto = lig_de_nivel(
+            f.id,
+            ReferenciaObjeto::Forro {
+                topo: false,
+                fim: false,
+            },
+        );
+        esquerda.extend(cota_de_altura(
+            av,
+            projecao,
+            piso,
+            alto,
+            base,
+            format!("cota.forro.{}", f.id.uuid()),
+            Classe::Intermediario,
+        ));
+    }
+    for l in &alturas.lajes {
+        let piso = lig_de_nivel(
+            l.nivel,
+            ReferenciaObjeto::Nivel {
+                topo: false,
+                fim: false,
+            },
+        );
+        let alto = lig_de_nivel(
+            l.id,
+            ReferenciaObjeto::Laje {
+                topo: true,
+                fim: false,
+            },
+        );
+        esquerda.extend(cota_de_altura(
+            av,
+            projecao,
+            piso,
+            alto,
+            base,
+            format!("cota.laje.{}", l.id.uuid()),
+            Classe::Intermediario,
+        ));
+    }
     let a_esquerda = Referencia {
         origem: (0.0, 0.0),
         dir: (0.0, 1.0),
         normal: (-1.0, 0.0),
     };
-    empilhar(c, &a_esquerda, &peitoris, AFASTAMENTO_GERAL);
-    empilhar(c, &a_esquerda, &vergas, AFASTAMENTO_GERAL);
+    empilhar(c, &a_esquerda, &esquerda, AFASTAMENTO_GERAL);
 
-    // Nível: o pé-direito do lado direito, com o símbolo (nome e cota absoluta do piso) junto ao piso.
+    // Do lado direito: o pé-direito de cada nível (com o símbolo, nome e cota absoluta do piso, junto
+    // ao piso) e a cumeeira de cada cobertura, medida do piso do nível dela.
     let a_direita = Referencia {
         origem: (comprimento, 0.0),
         dir: (0.0, 1.0),
         normal: (1.0, 0.0),
     };
-    let mut pes: Vec<Candidata> = Vec::new();
-    for (k, n) in niveis.iter().enumerate() {
+    let mut direita: Vec<Candidata> = Vec::new();
+    for (k, n) in alturas.niveis.iter().enumerate() {
         let texto_cota = if n.a_definir_cota {
             "A DEFINIR".to_owned()
         } else {
@@ -1443,24 +1542,60 @@ pub(crate) fn cotas_de_altura_do_corte(
             0.0,
             (2, 0),
         );
-        let topo_z = n.piso_z + n.pe_direito;
-        pes.push(a_definir(
-            candidata(
-                Extremo {
-                    p: (comprimento, n.piso_z),
-                    lig: None,
-                },
-                Extremo {
-                    p: (comprimento, topo_z),
-                    lig: None,
-                },
-                Classe::Total,
-                Sentido::Vertical,
+        let piso = lig_de_nivel(
+            n.id,
+            ReferenciaObjeto::Nivel {
+                topo: false,
+                fim: true,
+            },
+        );
+        let topo = lig_de_nivel(
+            n.id,
+            ReferenciaObjeto::Nivel {
+                topo: true,
+                fim: true,
+            },
+        );
+        direita.extend(
+            cota_de_altura(
+                av,
+                projecao,
+                piso,
+                topo,
                 base,
                 format!("cota.pe_direito.{k}"),
-            ),
-            n.a_definir_pe,
-        ));
+                Classe::Total,
+            )
+            .map(|cand| a_definir(cand, n.a_definir_pe)),
+        );
     }
-    empilhar(c, &a_direita, &pes, AFASTAMENTO_GERAL);
+    for cob in &alturas.coberturas {
+        let piso = lig_de_nivel(
+            cob.nivel,
+            ReferenciaObjeto::Nivel {
+                topo: false,
+                fim: true,
+            },
+        );
+        let cumeeira = lig_de_nivel(
+            cob.id,
+            ReferenciaObjeto::Cobertura {
+                topo: true,
+                fim: true,
+            },
+        );
+        direita.extend(
+            cota_de_altura(
+                av,
+                projecao,
+                piso,
+                cumeeira,
+                base,
+                format!("cota.cumeeira.{}", cob.id.uuid()),
+                Classe::Total,
+            )
+            .map(|cand| a_definir(cand, cob.a_definir)),
+        );
+    }
+    empilhar(c, &a_direita, &direita, AFASTAMENTO_GERAL);
 }

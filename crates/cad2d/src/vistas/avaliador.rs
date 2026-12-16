@@ -8,13 +8,15 @@
 use std::collections::HashMap;
 
 use modelo::{
-    Abertura, DirecaoCardeal, Id, LigacaoObjeto, Movel, Nivel, NomeTabela, Parede, PontoPlanta,
-    Projeto, ReferenciaObjeto,
+    Abertura, Ambiente, Cobertura, DirecaoCardeal, Forro, Id, Laje, LigacaoObjeto, Movel, Nivel,
+    NomeTabela, Parede, PontoPlanta, Projeto, ReferenciaObjeto,
 };
 
 use super::geo::{P, TOL, dist, dot, sub};
 use super::movel::{CaixaDoMovel, caixa_do_movel};
+use super::obra::ESPESSURA_TELHADO_MM;
 use super::parede::{ParedeGeo, Vao, paredes_do_nivel, vaos_por_parede};
+use super::planta::{nivel_de_planta_da_parede, nivel_mais_baixo};
 use super::vertical::Olhar;
 use super::{AvisoDaVista, ParametrosVista};
 
@@ -26,11 +28,14 @@ pub enum ProjecaoDaVista {
     /// Elevação de uma parede: `h` ao longo do eixo (espelhado se `olhar` é `ParaDireita`) e a
     /// altura `z`.
     Elevacao { parede: Id<Parede>, olhar: Olhar },
-    /// Corte pelo plano vertical que passa por `de` e `ate`.
+    /// Corte pelo plano vertical que passa por `de` e `ate`. `predio`: o corte do prédio, em que a
+    /// altura de cada objeto soma a cota do piso do nível dele; no corte de um nível, a altura é a
+    /// do próprio nível (o piso dele é o zero).
     Corte {
         de: PontoPlanta,
         ate: PontoPlanta,
         olhar: Olhar,
+        predio: bool,
     },
     /// Detalhe de móvel: frontal (vista 0), superior (1) e lateral esquerda (2), no sistema do
     /// próprio móvel.
@@ -48,11 +53,50 @@ pub enum ProjecaoDaVista {
 }
 
 /// Um ponto de objeto: no sistema do ambiente (`mundo`) e no do próprio objeto (`local`, que no
-/// móvel é o sistema dele e, na parede e na abertura, é igual ao `mundo`).
+/// móvel é o sistema dele e, na parede e na abertura, é igual ao `mundo`). A altura (`z`) é sempre
+/// relativa ao piso do nível do objeto; `piso` é a cota absoluta desse piso (mm), que o corte do
+/// prédio soma.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Ponto3 {
     pub mundo: [f64; 3],
     pub local: [f64; 3],
+    pub piso: f64,
+}
+
+/// A cota do piso do nível do ambiente (o nível mais baixo, se ele não tem nível: S3). Zero se o
+/// ambiente ou o nível não existem.
+pub(crate) fn cota_do_ambiente(projeto: &Projeto, ambiente: Id<Ambiente>) -> f64 {
+    projeto
+        .obter(ambiente)
+        .and_then(|a| a.nivel.or_else(|| nivel_mais_baixo(projeto)))
+        .and_then(|n| projeto.obter(n))
+        .map_or(0.0, |n| n.elevacao)
+}
+
+/// A cota do piso do nível de uma parede (S3: o nível de planta dela). Zero sem nível.
+fn piso_da_parede(projeto: &Projeto, id: Id<Parede>) -> f64 {
+    projeto
+        .obter(id)
+        .and_then(|p| nivel_de_planta_da_parede(projeto, p))
+        .and_then(|n| projeto.obter(n))
+        .map_or(0.0, |n| n.elevacao)
+}
+
+/// A cota do piso de um nível (zero se ele não existe).
+fn piso_do_nivel(projeto: &Projeto, nivel: Id<Nivel>) -> f64 {
+    projeto.obter(nivel).map_or(0.0, |n| n.elevacao)
+}
+
+/// Para as referências de nível, laje, forro e cobertura (só valem no corte): a ponta fica no fim
+/// (`true`) ou no começo (`false`) do plano de corte. `None` para as demais.
+fn ponta_do_corte(referencia: ReferenciaObjeto) -> Option<bool> {
+    match referencia {
+        ReferenciaObjeto::Nivel { fim, .. }
+        | ReferenciaObjeto::Laje { fim, .. }
+        | ReferenciaObjeto::Forro { fim, .. }
+        | ReferenciaObjeto::Cobertura { fim, .. } => Some(fim),
+        _ => None,
+    }
 }
 
 /// O resultado de avaliar uma ligação num desenho.
@@ -160,21 +204,24 @@ impl<'a> Avaliador<'a> {
     /// O ponto que a ligação segue, ou `None` se o objeto não existe mais (ou não tem corpo, ou a
     /// referência não combina com a tabela dele).
     pub(crate) fn ponto(&mut self, l: &LigacaoObjeto) -> Option<Ponto3> {
+        let projeto = self.projeto;
         let uuid = l.objeto.id;
-        let ponto = match (l.referencia, l.objeto.tabela) {
+        let (ponto, piso) = match (l.referencia, l.objeto.tabela) {
             (ReferenciaObjeto::Parede { fim, face, topo }, NomeTabela::Paredes) => {
-                let g = self.parede(Id::de_uuid(uuid))?;
+                let id: Id<Parede> = Id::de_uuid(uuid);
+                let g = self.parede(id)?;
                 let (s, f) = ponta_da_parede(g, fim, face)?;
                 let q = g.ponto(s, f);
                 let z = if topo { g.altura } else { 0.0 };
-                [q.0, q.1, z]
+                ([q.0, q.1, z], piso_da_parede(projeto, id))
             }
             (ReferenciaObjeto::ParedeNoMeio { face }, NomeTabela::Paredes) => {
-                let g = self.parede(Id::de_uuid(uuid))?;
+                let id: Id<Parede> = Id::de_uuid(uuid);
+                let g = self.parede(id)?;
                 let k = usize::from(face);
                 let f = *g.f.get(k)?;
                 let q = g.ponto(g.comprimento / 2.0, f);
-                [q.0, q.1, 0.0]
+                ([q.0, q.1, 0.0], piso_da_parede(projeto, id))
             }
             (ReferenciaObjeto::Abertura { fim, face, topo }, NomeTabela::Aberturas) => {
                 let id: Id<Abertura> = Id::de_uuid(uuid);
@@ -182,7 +229,8 @@ impl<'a> Avaliador<'a> {
                 let (_, f) = ponta_da_parede(&g, false, face)?;
                 let s = if fim { v.s1 } else { v.s0 };
                 let q = g.ponto(s, f);
-                [q.0, q.1, if topo { v.topo } else { v.base }]
+                let piso = piso_da_parede(projeto, projeto.obter(id)?.parede);
+                ([q.0, q.1, if topo { v.topo } else { v.base }], piso)
             }
             (
                 ReferenciaObjeto::Movel {
@@ -193,17 +241,65 @@ impl<'a> Avaliador<'a> {
                 NomeTabela::Moveis,
             ) => {
                 let id: Id<Movel> = Id::de_uuid(uuid);
-                let m = self.projeto.obter(id)?;
+                let m = projeto.obter(id)?;
                 let caixa = self.caixa(id)?;
                 let local = caixa.canto([x_max, y_max, z_max]);
                 let mundo = m.posicao.aplicar(local);
-                return (mundo.iter().all(|v| v.is_finite())).then_some(Ponto3 { mundo, local });
+                let piso = cota_do_ambiente(projeto, m.ambiente);
+                return (mundo.iter().all(|v| v.is_finite()) && piso.is_finite())
+                    .then_some(Ponto3 { mundo, local, piso });
+            }
+            // Nível, laje, forro e cobertura: sem posição no plano (a ponta vai ao começo ou ao fim
+            // do corte, na projeção); a altura é relativa ao piso do nível do objeto.
+            (ReferenciaObjeto::Nivel { topo, .. }, NomeTabela::Niveis) => {
+                let n = projeto.obter(Id::<Nivel>::de_uuid(uuid))?;
+                let z = if topo { n.pe_direito } else { 0.0 };
+                ([0.0, 0.0, z], n.elevacao)
+            }
+            (ReferenciaObjeto::Laje { topo, .. }, NomeTabela::Lajes) => {
+                let laje = projeto.obter(Id::<Laje>::de_uuid(uuid))?;
+                let z = if topo {
+                    laje.elevacao_topo
+                } else {
+                    laje.elevacao_topo - laje.espessura
+                };
+                ([0.0, 0.0, z], piso_do_nivel(projeto, laje.nivel))
+            }
+            (ReferenciaObjeto::Forro { topo, .. }, NomeTabela::Forros) => {
+                let forro = projeto.obter(Id::<Forro>::de_uuid(uuid))?;
+                let nivel = projeto.obter(forro.comodo)?.nivel;
+                let z = if topo {
+                    forro.altura + forro.espessura
+                } else {
+                    forro.altura
+                };
+                ([0.0, 0.0, z], piso_do_nivel(projeto, nivel))
+            }
+            (ReferenciaObjeto::Cobertura { topo, .. }, NomeTabela::Coberturas) => {
+                let cob = projeto.obter(Id::<Cobertura>::de_uuid(uuid))?;
+                let nivel = projeto.obter(cob.nivel)?;
+                // A base é o pé-direito do nível; a cumeeira, a maior água mais a espessura do telhado
+                // (a mesma conta do corte e da fachada: sem cumeeira no contorno não convexo com 2+ águas).
+                let altura = if cob.contorno_nao_convexo_com_varias_aguas() {
+                    0.0
+                } else {
+                    cob.altura_cumeeira()
+                };
+                let base = nivel.pe_direito;
+                let z = if topo {
+                    base + altura + ESPESSURA_TELHADO_MM
+                } else {
+                    base
+                };
+                ([0.0, 0.0, z], nivel.elevacao)
             }
             _ => return None,
         };
-        (ponto.iter().all(|v| v.is_finite())).then_some(Ponto3 {
+        let finito = ponto.iter().all(|v| v.is_finite()) && piso.is_finite();
+        finito.then_some(Ponto3 {
             mundo: ponto,
             local: ponto,
+            piso,
         })
     }
 
@@ -237,6 +333,11 @@ impl<'a> Avaliador<'a> {
         l: &LigacaoObjeto,
         p: &Ponto3,
     ) -> Option<P> {
+        // A ponta de nível, laje, forro e cobertura só existe no corte (ela não tem posição no plano).
+        let fim_do_corte = ponta_do_corte(l.referencia);
+        if fim_do_corte.is_some() && !matches!(projecao, ProjecaoDaVista::Corte { .. }) {
+            return None;
+        }
         let r = match *projecao {
             ProjecaoDaVista::Planta
             | ProjecaoDaVista::Cobertura
@@ -257,15 +358,32 @@ impl<'a> Avaliador<'a> {
                 let s = dot(sub((p.mundo[0], p.mundo[1]), g.inicio), g.u);
                 (olhar.h(s, g.comprimento), p.mundo[2])
             }
-            ProjecaoDaVista::Corte { de, ate, olhar } => {
+            ProjecaoDaVista::Corte {
+                de,
+                ate,
+                olhar,
+                predio,
+            } => {
                 let (a, b) = ((de.x, de.y), (ate.x, ate.y));
                 let comp = dist(a, b);
                 if comp.is_nan() || comp <= TOL {
                     return None;
                 }
-                let u = ((b.0 - a.0) / comp, (b.1 - a.1) / comp);
-                let s = dot(sub((p.mundo[0], p.mundo[1]), a), u);
-                (olhar.h(s, comp), p.mundo[2])
+                let s = match fim_do_corte {
+                    Some(fim) => {
+                        if fim {
+                            comp
+                        } else {
+                            0.0
+                        }
+                    }
+                    None => {
+                        let u = ((b.0 - a.0) / comp, (b.1 - a.1) / comp);
+                        dot(sub((p.mundo[0], p.mundo[1]), a), u)
+                    }
+                };
+                let piso = if predio { p.piso } else { 0.0 };
+                (olhar.h(s, comp), p.mundo[2] + piso)
             }
             ProjecaoDaVista::Detalhe => {
                 let id: Id<Movel> = Id::de_uuid(l.objeto.id);

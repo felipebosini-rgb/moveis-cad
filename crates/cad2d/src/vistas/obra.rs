@@ -419,6 +419,16 @@ pub(crate) enum AlcanceDoCorte {
     Predio,
 }
 
+/// Cota do piso do nível de um objeto no corte: a absoluta no corte do prédio. No corte de um nível o
+/// piso dele é o zero, e as alturas do objeto são relativas a ele.
+fn cota_do_nivel_no_corte(projeto: &Projeto, nivel: Id<Nivel>, predio: bool) -> f64 {
+    if predio {
+        projeto.obter(nivel).map_or(0.0, |n| n.elevacao)
+    } else {
+        0.0
+    }
+}
+
 pub(crate) fn desenhar_obra_no_corte(
     c: &mut Construtor<'_>,
     projeto: &Projeto,
@@ -473,7 +483,7 @@ pub(crate) fn desenhar_obra_no_corte(
             }
             pedacos.extend(sobra);
         }
-        let z_topo = laje.elevacao_topo;
+        let z_topo = cota_do_nivel_no_corte(projeto, laje.nivel, predio) + laje.elevacao_topo;
         let z_base = z_topo - laje.espessura;
         z_max = z_max.max(z_topo);
 
@@ -505,7 +515,7 @@ pub(crate) fn desenhar_obra_no_corte(
         let Some(pol) = Poligono::novo(contorno) else {
             continue;
         };
-        let z0 = pilar.elevacao_base;
+        let z0 = cota_do_nivel_no_corte(projeto, pilar.nivel, predio) + pilar.elevacao_base;
         let z1 = z0 + pilar.altura;
         z_max = z_max.max(z1);
         for (k, (p0, p1)) in intervalos_no_poligono(a, b, &pol).into_iter().enumerate() {
@@ -525,7 +535,7 @@ pub(crate) fn desenhar_obra_no_corte(
         let Some(pol) = Poligono::novo(contorno) else {
             continue;
         };
-        let z0 = viga.elevacao_base;
+        let z0 = cota_do_nivel_no_corte(projeto, viga.nivel, predio) + viga.elevacao_base;
         let z1 = z0 + viga.altura;
         z_max = z_max.max(z1);
         for (k, (p0, p1)) in intervalos_no_poligono(a, b, &pol).into_iter().enumerate() {

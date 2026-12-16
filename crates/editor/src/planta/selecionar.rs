@@ -98,13 +98,14 @@ impl Pendente {
 /// Se `p` cai no corpo da parede: entre as pontas do eixo e entre as duas faces (conforme o lado de
 /// referência), com a folga `tol` (a meia caixa da mira). É a mesma regra de faces de
 /// `encaixe::eixo`.
-/// Prioridade de seleção na planta (R3): menor é mais forte. Abertura 0; ponto, pilar, móvel, escada e
-/// viga 1; parede 2; laje e o resto (forro, piso, cômodo, cota) 3.
+/// Prioridade de seleção na planta (R3): menor é mais forte. Abertura 0; ponto, pilar, móvel e escada 1;
+/// parede e viga 2 (S3: a viga é estrutura acima, na classe da parede; empatadas, vale a de cima, que é
+/// a viga, desenhada depois da parede); laje e o resto (forro, piso, cômodo, cota) 3.
 fn classe_de_selecao(item: &Item) -> u8 {
     match item {
         Item::Abertura(_) => 0,
-        Item::Ponto(_) | Item::Pilar(_) | Item::Movel(_) | Item::Escada(_) | Item::Viga(_) => 1,
-        Item::Parede(_) => 2,
+        Item::Ponto(_) | Item::Pilar(_) | Item::Movel(_) | Item::Escada(_) => 1,
+        Item::Parede(_) | Item::Viga(_) => 2,
         _ => 3,
     }
 }
@@ -198,7 +199,7 @@ impl Planta {
     // ------------------------------------------------------------------ seleção prévia
 
     /// O objeto do modelo que a vista gerada (só a planta) mostra sob a mira em `p`. Abertura, depois
-    /// ponto/pilar/móvel/escada/viga, depois parede ganham da laje e do cômodo: o contorno da laje ou do
+    /// ponto/pilar/móvel/escada, depois parede e viga ganham da laje e do cômodo: o contorno da laje ou do
     /// cômodo costuma cair no eixo da parede externa e, sem isso, o clique selecionaria o contorno inteiro
     /// (R3, por classe). Um clique no corpo de uma parede (entre as linhas da hachura) seleciona essa
     /// parede, se nenhum objeto de classe mais forte estiver sob a mira.

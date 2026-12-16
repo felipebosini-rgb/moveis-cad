@@ -1067,4 +1067,50 @@ mod testes {
         );
         assert_eq!(s.selecao().len(), 1);
     }
+
+    /// S3: a viga é da classe da parede (2), mais fraca que o pilar (1). Pilar 300 x 150 centrado em
+    /// (1500, 0) e viga de 150 de largura de x 1000 a 2000: a borda de cima do pilar (y = 75) é a da
+    /// viga também. Antes a viga era da classe 1 e, por ser desenhada depois do pilar, ganhava o clique.
+    #[test]
+    fn s3_pilar_sobre_a_viga_seleciona_o_pilar() {
+        let mut id_pilar = None;
+        let (mut s, _) = sessao_da_casa_com(|tx, nivel, amb, _| {
+            id_pilar = Some(tx.inserir(modelo::Pilar {
+                nome: "P1".into(),
+                nivel,
+                ambiente: Some(amb),
+                material: None,
+                perfil: modelo::PerfilPilar::Retangular {
+                    centro: pt(1500.0, 0.0),
+                    largura: 300.0,
+                    profundidade: 150.0,
+                    angulo_graus: 0.0,
+                },
+                elevacao_base: 0.0,
+                altura: 3000.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            }));
+            tx.inserir(modelo::Viga {
+                nome: "V1".into(),
+                nivel,
+                ambiente: Some(amb),
+                material: None,
+                inicio: pt(1000.0, 0.0),
+                fim: pt(2000.0, 0.0),
+                largura: 150.0,
+                altura: 300.0,
+                elevacao_base: 2700.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+        });
+        let pilar = id_pilar.expect("pilar");
+        s.planta_com(|p, m| p.clicar_em(m, q(1500.0, 75.0), Modificadores::NENHUM));
+        assert!(
+            s.selecao().contem(Item::Pilar(pilar)),
+            "o pilar sobre a viga devia ser selecionado (viga e pilar: o pilar é mais forte)"
+        );
+        assert_eq!(s.selecao().len(), 1);
+    }
 }

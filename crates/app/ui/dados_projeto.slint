@@ -1,0 +1,98 @@
+// Painel "Dados do projeto" (PR 9b, item 3): nome, cliente, endereço da obra e responsável técnico, que o
+// carimbo das pranchas leva. São os campos da `Meta` do projeto; a gravação é do Rust
+// (`dados_projeto_ui.rs`) e passa pelo `editor` (`Sessao::editar_dados_do_projeto`), com desfazer.
+
+import { LineEdit } from "std-widgets.slint";
+import { Paleta, Botao, Dialogo } from "estilo.slint";
+
+export global DadosProjetoUi {
+    in-out property <bool> aberto: false;
+    in-out property <string> aviso: "";
+    in-out property <string> nome: "";
+    in-out property <string> cliente: "";
+    in-out property <string> endereco: "";
+    in-out property <string> responsavel: "";
+
+    callback abrir();
+    callback fechar();
+    callback gravar();
+}
+
+component CampoDoProjeto inherits HorizontalLayout {
+    in property <string> rotulo;
+    in-out property <string> valor;
+    spacing: 8px;
+    Text {
+        text: root.rotulo;
+        width: 150px;
+        vertical-alignment: center;
+        font-family: Paleta.sans;
+        font-size: 14px;
+        color: Paleta.texto;
+    }
+    LineEdit { text <=> root.valor; }
+}
+
+export component PainelDadosProjeto inherits Dialogo {
+    largura: 560px;
+    altura: 400px;
+
+    VerticalLayout {
+        spacing: 12px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: "Dados do projeto";
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+                vertical-alignment: center;
+            }
+            Botao {
+                texto: "Fechar";
+                clicado => {
+                    DadosProjetoUi.aberto = false;
+                    DadosProjetoUi.fechar();
+                }
+            }
+        }
+
+        Text {
+            text: "Estes dados saem no carimbo de cada prancha. Campo vazio fica em branco e o caderno avisa.";
+            font-family: Paleta.sans;
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+
+        if DadosProjetoUi.aviso != "": Rectangle {
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: #d97706;
+            background: #fffbeb;
+            HorizontalLayout {
+                padding: 10px;
+                Text {
+                    text: DadosProjetoUi.aviso;
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: #92400e;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        CampoDoProjeto { rotulo: "Nome da obra"; valor <=> DadosProjetoUi.nome; }
+        CampoDoProjeto { rotulo: "Cliente"; valor <=> DadosProjetoUi.cliente; }
+        CampoDoProjeto { rotulo: "Endereço da obra"; valor <=> DadosProjetoUi.endereco; }
+        CampoDoProjeto { rotulo: "Responsável técnico"; valor <=> DadosProjetoUi.responsavel; }
+
+        Botao {
+            texto: "Gravar";
+            ativo: true;
+            clicado => { DadosProjetoUi.gravar(); }
+        }
+    }
+}

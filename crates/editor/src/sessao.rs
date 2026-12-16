@@ -95,6 +95,7 @@ pub use aparencia::{
 };
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
+pub use dados_do_projeto::DadosDoProjeto;
 pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM, PASSO_DE_GIRO_DECORACAO_GRAUS};
 use fusivel::EstadoFusivelRender;
 pub use fusivel::{
@@ -120,6 +121,7 @@ mod arquitetura;
 mod arremate;
 mod ceu;
 mod correr;
+mod dados_do_projeto;
 mod decoracao;
 mod elevacao;
 mod fusivel;

@@ -311,8 +311,10 @@ impl Cobertura {
     /// na aresta de beiral desta água descem para fora, `beiral` mm; os outros voltam iguais. Num canto
     /// do contorno, o ponto vai para a esquadria: a interseção das duas retas de beiral deslocadas para
     /// fora (a desta água e a da aresta vizinha do contorno), para que as águas vizinhas se encontrem no
-    /// mesmo ponto. Esquadria longe demais (mais de 4 x `beiral`, canto agudo) ou quase colinear cai na
-    /// normal da própria água. `None` nos mesmos casos que `normal_da_agua`.
+    /// mesmo ponto. Só vale se a aresta vizinha também é beira baixa de alguma água (R1): no canto de uma
+    /// empena, sem água do outro lado, o ponto segue a normal, para a empena não ficar torta. Esquadria
+    /// longe demais (mais de 4 x `beiral`, canto agudo) ou quase colinear cai na normal da própria água.
+    /// `None` nos mesmos casos que `normal_da_agua`.
     pub fn ponto_do_beiral(&self, indice: usize, p: PontoPlanta) -> Option<PontoPlanta> {
         let agua = self.aguas.get(indice)?;
         let k = self.indice_da_aresta(agua.aresta_baixa)?;
@@ -333,6 +335,15 @@ impl Cobertura {
         } else {
             return Some(pela_normal);
         };
+        // R1: a esquadria só vale quando a aresta vizinha também é beira baixa de alguma água. Num
+        // canto de empena (a aresta vizinha não tem água), o ponto segue a normal, como antes.
+        let vizinha_tem_agua = self
+            .aguas
+            .iter()
+            .any(|a| self.indice_da_aresta(a.aresta_baixa) == Some(vizinha));
+        if !vizinha_tem_agua {
+            return Some(pela_normal);
+        }
         let Some(outra) = self.lado_da_aresta(vizinha) else {
             return Some(pela_normal);
         };

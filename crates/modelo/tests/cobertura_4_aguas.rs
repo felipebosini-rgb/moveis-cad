@@ -208,3 +208,68 @@ fn i5_canto_agudo_com_esquadria_longa_cai_na_normal() {
         p.y
     );
 }
+
+/// R1 (revisão do PR 144): empena sem água vizinha no canto não vai para a esquadria. Com uma água só,
+/// na aresta sul (y = 0), os cantos dela caem na normal: (0, -600) e (8000, -600). A borda lateral
+/// (x = 0 e x = 8000) continua reta, e as outras arestas não se movem.
+#[test]
+fn r1_uma_agua_com_empena_no_canto_cai_na_normal_e_nao_na_esquadria() {
+    let mut cob = cobertura(
+        retangulo(8_000.0, 6_000.0),
+        vec![Agua {
+            aresta_baixa: (0, 1),
+            caimento: Some(30.0),
+        }],
+    );
+    cob.beiral = 600.0;
+    for (x, y, x_esperado, y_esperado) in [(0.0, 0.0, 0.0, -600.0), (8_000.0, 0.0, 8_000.0, -600.0)]
+    {
+        let p = cob
+            .ponto_do_beiral(0, PontoPlanta::novo(x, y))
+            .expect("canto da água");
+        assert!(
+            (p.x - x_esperado).abs() < 1e-6 && (p.y - y_esperado).abs() < 1e-6,
+            "canto ({x}, {y}) foi para ({}, {}) (esperado ({x_esperado}, {y_esperado}))",
+            p.x,
+            p.y
+        );
+    }
+}
+
+/// R1: duas águas (arestas sul e norte, empenas a leste e a oeste): nenhum canto de empena vai para a
+/// esquadria. Os pontos da empena seguem em x = 0 e x = 8000, e o beiral fica em (0, -600) e
+/// (8000, -600) no sul, e em (0, 6600) e (8000, 6600) no norte.
+#[test]
+fn r1_duas_aguas_com_empenas_nao_movem_os_cantos_para_a_esquadria() {
+    let mut cob = cobertura(
+        retangulo(8_000.0, 6_000.0),
+        vec![
+            Agua {
+                aresta_baixa: (0, 1),
+                caimento: Some(30.0),
+            },
+            Agua {
+                aresta_baixa: (2, 3),
+                caimento: Some(30.0),
+            },
+        ],
+    );
+    cob.beiral = 600.0;
+    let casos = [
+        (0, 0.0, 0.0, 0.0, -600.0),
+        (0, 8_000.0, 0.0, 8_000.0, -600.0),
+        (1, 8_000.0, 6_000.0, 8_000.0, 6_600.0),
+        (1, 0.0, 6_000.0, 0.0, 6_600.0),
+    ];
+    for (agua, x, y, x_esperado, y_esperado) in casos {
+        let p = cob
+            .ponto_do_beiral(agua, PontoPlanta::novo(x, y))
+            .expect("canto da água");
+        assert!(
+            (p.x - x_esperado).abs() < 1e-6 && (p.y - y_esperado).abs() < 1e-6,
+            "água {agua}, canto ({x}, {y}) foi para ({}, {}) (esperado ({x_esperado}, {y_esperado}))",
+            p.x,
+            p.y
+        );
+    }
+}

@@ -1010,6 +1010,92 @@ mod testes_cobertura {
         }
     }
 
+    /// Todos os vértices da malha (as duas faces de cada triângulo), como lista de [x, y, z].
+    fn vertices_da_malha(m: &crate::cena::MalhaMundo) -> Vec<[f64; 3]> {
+        (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .collect()
+    }
+
+    /// R1 (revisão do PR 144): telhado de 1 água com empena: a aresta sul é o beiral e as laterais (x = 0
+    /// e x = 8000) são empenas, sem água do outro lado. Os cantos do beiral caem na normal, (0, -600) e
+    /// (8000, -600), e nada sai da faixa x em [0, 8000]. Antes, o canto ia para (-600, -600).
+    #[test]
+    fn r1_uma_agua_com_empena_nao_sai_da_largura_do_telhado() {
+        let mut cob = cobertura(
+            retangulo(8_000.0, 6_000.0),
+            vec![Agua {
+                aresta_baixa: (0, 1),
+                caimento: Some(30.0),
+            }],
+        );
+        cob.beiral = 600.0;
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let vs = vertices_da_malha(&m);
+        let (xmin, xmax) = vs
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v[0]), hi.max(v[0]))
+            });
+        assert!(
+            xmin > -0.01 && xmax < 8_000.01,
+            "a água de 1 aresta sai da largura do telhado: x de {xmin} a {xmax} (esperado 0 a 8000)"
+        );
+        for (x, y) in [(0.0, -600.0), (8_000.0, -600.0)] {
+            assert!(
+                vs.iter().any(|v| (v[0] - x).abs() < 0.01
+                    && (v[1] - y).abs() < 0.01
+                    && (v[2] + 180.0).abs() < 0.01),
+                "canto do beiral ({x}, {y}, -180) não está na malha"
+            );
+        }
+    }
+
+    /// R1: telhado de 2 águas (beiral sul e norte, empenas a leste e a oeste). As empenas não se movem: a
+    /// faixa em x continua em [0, 8000], e os cantos do beiral ficam na normal, (0, -600), (8000, -600),
+    /// (0, 6600) e (8000, 6600), na altura -180 (beiral x 30%).
+    #[test]
+    fn r1_duas_aguas_com_empenas_nao_sai_da_largura_do_telhado() {
+        let mut cob = cobertura(
+            retangulo(8_000.0, 6_000.0),
+            vec![
+                Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: Some(30.0),
+                },
+                Agua {
+                    aresta_baixa: (2, 3),
+                    caimento: Some(30.0),
+                },
+            ],
+        );
+        cob.beiral = 600.0;
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let vs = vertices_da_malha(&m);
+        let (xmin, xmax) = vs
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v[0]), hi.max(v[0]))
+            });
+        assert!(
+            xmin > -0.01 && xmax < 8_000.01,
+            "as empenas de 2 águas saíram da largura do telhado: x de {xmin} a {xmax}"
+        );
+        for (x, y) in [
+            (0.0, -600.0),
+            (8_000.0, -600.0),
+            (0.0, 6_600.0),
+            (8_000.0, 6_600.0),
+        ] {
+            assert!(
+                vs.iter().any(|v| (v[0] - x).abs() < 0.01
+                    && (v[1] - y).abs() < 0.01
+                    && (v[2] + 180.0).abs() < 0.01),
+                "canto do beiral ({x}, {y}, -180) não está na malha"
+            );
+        }
+    }
+
     /// I5: a área projetada das águas (só as faces de cima, que têm sentido anti-horário) é a do
     /// contorno afastado 600 mm: 9200 x 7200. Fenda diminui a área; sobreposição aumenta.
     #[test]

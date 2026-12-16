@@ -13,24 +13,32 @@ use std::path::{Path, PathBuf};
 
 use modelo::{
     ApoioDoPonto, COR_POR_CAMADA, Camada, Carimbo, Comodo, ConteudoDaPlanta, DefinicaoDeVista,
-    DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA,
+    Desenho2D, DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA,
     ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
     ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
     ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Fase, Folha,
-    Forma2D, FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
-    Orientacao, Parede, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel,
-    Texto, TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
+    Forma2D, FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha,
+    ModeloDoCarimbo, Nivel, Orientacao, Parede, Polilinha, PontoPlanta, Prancha, Projeto,
+    Propriedades, SerieDePapel, Texto, TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::penas::tabelas_prontas;
 use crate::prancha::{
     CacheDeVistas, ExibicaoDaPrancha, IdentidadeDoProjeto, OpcoesDaPrancha, VersaoDoModelo,
-    gerar_documentos_da_vista_com_etiquetas, montar_prancha,
+    gerar_documentos_da_vista_com_etiquetas, incorporar_carimbo, montar_prancha,
 };
 use crate::saida::pdf::{ErroDoPdf, OpcoesDoPdf, PaginaDoPdf, SaidaDoPdf, gerar_pdf};
 use crate::vistas::{
     EtiquetasDeComodo, LimitesDaVista, camadas, nivel_de_planta_da_parede, pontos_do_nivel,
+};
+
+mod carimbo;
+
+pub use carimbo::{CAMPO_DO_CADERNO, CarimboPlanejado, DadosDoCarimboDoCaderno};
+use carimbo::{
+    atualizar_campos_do_caderno, campos_do_caderno, modelo_do_carimbo, pacote_de_arquitetura,
+    registro_do_caderno, registro_dos_campos,
 };
 
 /// Etiqueta que identifica itens criados pelo gerador automático do caderno.
@@ -44,6 +52,8 @@ pub const CARIMBO_PENDENCIA: &str = "CONFERIR";
 pub const CAMPO_FASE_CADERNO: &str = "FASE";
 /// Fase do carimbo quando não há pendência.
 const FASE_PADRAO_CADERNO: &str = "Projeto Executivo";
+/// Tamanho máximo da fase escolhida: o mesmo teto dos demais valores copiados para o carimbo.
+const MAX_CARACTERES_DA_FASE: usize = carimbo::MAX_CARACTERES_DO_VALOR_DO_CARIMBO;
 
 /// Nome da chave no `Carimbo::campos` que registra a origem da prancha.
 pub const CAMPO_ORIGEM_CADERNO: &str = "ORIGEM_CADERNO";
@@ -377,6 +387,10 @@ pub struct OpcoesDoCaderno {
     /// ambiente, sem diferenciar maiúsculas e acentos, por palavra inteira (ver [`e_comodo_molhado`]).
     /// Ausente no arquivo: a lista padrão.
     pub comodos_molhados: Vec<String>,
+    /// A fase do projeto que o carimbo de cada prancha leva (`FASE`): texto livre, com sugestões na
+    /// tela (Estudo preliminar, Anteprojeto, Projeto legal, Projeto executivo). Ausente no arquivo:
+    /// "Projeto Executivo".
+    pub fase: String,
     /// Avisos de quando o arquivo foi lido (não são gravados). A geração os leva ao plano.
     #[serde(skip)]
     pub avisos_de_carga: Vec<String>,
@@ -404,6 +418,7 @@ impl Default for OpcoesDoCaderno {
             incluir_quadros: true,
             modo_rascunho: false,
             comodos_molhados: comodos_molhados_padrao(),
+            fase: FASE_PADRAO_CADERNO.to_owned(),
             avisos_de_carga: Vec::new(),
         }
     }
@@ -488,7 +503,20 @@ pub fn carregar_opcoes(caminho: &Path) -> Result<OpcoesDoCaderno, String> {
         incluir_quadros,
         modo_rascunho,
         comodos_molhados,
+        fase,
     );
+    // A fase vai para o carimbo de cada prancha: vazia, com controle ou grande demais volta ao padrão.
+    opcoes.fase = opcoes.fase.trim().to_owned();
+    if opcoes.fase.is_empty()
+        || opcoes.fase.chars().count() > MAX_CARACTERES_DA_FASE
+        || opcoes.fase.chars().any(char::is_control)
+    {
+        avisos.push(
+            "A fase do caderno.json está vazia, tem caracteres de controle ou é grande demais: voltou ao padrão (Projeto Executivo)."
+                .to_owned(),
+        );
+        opcoes.fase = FASE_PADRAO_CADERNO.to_owned();
+    }
     if let Some(faixas) = objeto.get("faixas_de_escala") {
         opcoes.faixas_de_escala = ler_faixas_de_escala(faixas, &mut avisos);
     }
@@ -1868,6 +1896,8 @@ pub struct PlanoDoCaderno {
     pub pranchas: Vec<PranchaPlanejada>,
     pub pendencias: Vec<Pendencia>,
     pub tem_carimbo_conferir: bool,
+    /// O bloco e os valores dos campos que cada prancha do plano leva no carimbo (PR 9b, item 4).
+    pub carimbo: CarimboPlanejado,
     /// Avisos da geração que não são pendência (ex.: nenhuma folha da lista comporta a vista).
     pub avisos: Vec<String>,
 }
@@ -2873,6 +2903,17 @@ fn planos_dos_cortes(
 
 /// Gera o [`PlanoDoCaderno`] de forma pura e determinística sem alterar o projeto.
 pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
+    gerar_com_dados(projeto, opcoes, &DadosDoCarimboDoCaderno::default())
+}
+
+/// Como [`gerar`], com os dados do escritório e o carimbo da empresa que vão no carimbo de cada prancha
+/// (PR 9b, item 4). Sem eles, as pranchas saem com o bloco de arquitetura e os campos do escritório em
+/// branco.
+pub fn gerar_com_dados(
+    projeto: &Projeto,
+    opcoes: &OpcoesDoCaderno,
+    dados: &DadosDoCarimboDoCaderno,
+) -> PlanoDoCaderno {
     let pends = pendencias(projeto);
     let tem_conferir = !pends.is_empty();
     let mut vistas: Vec<VistaPlanejada> = Vec::new();
@@ -3173,18 +3214,29 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             avisos.push("Não foi possível conferir os avisos das vistas do caderno.".to_owned())
         }
     }
+    // PR 9b, item 4: os campos do escritório, do projeto e das áreas, e a FASE escolhida no caderno,
+    // saem em cada prancha; o registro deles vai junto, para a regeneração saber o que a pessoa mudou.
+    let (campos_do_carimbo, avisos_do_carimbo) = campos_do_caderno(projeto, &opcoes.fase, dados);
+    avisos.extend(avisos_do_carimbo);
+    let carimbo_planejado = CarimboPlanejado {
+        de_arquitetura: dados.carimbo_da_empresa.is_none(),
+        pacote: dados
+            .carimbo_da_empresa
+            .clone()
+            .unwrap_or_else(pacote_de_arquitetura),
+        campos: campos_do_carimbo,
+    };
+    let registro = registro_dos_campos(&carimbo_planejado.campos);
     let fazer_carimbo = || {
         let mut c = Carimbo::default();
         c.campos
             .insert(CAMPO_ORIGEM_CADERNO.to_owned(), ETIQUETA_GERADO.to_owned());
+        c.campos.extend(carimbo_planejado.campos.clone());
+        c.campos
+            .insert(CAMPO_DO_CADERNO.to_owned(), registro.clone());
         if tem_conferir {
             c.campos
                 .insert("OBSERVACOES".to_owned(), CARIMBO_PENDENCIA.to_owned());
-            c.campos
-                .insert("FASE".to_owned(), CARIMBO_PENDENCIA.to_owned());
-        } else {
-            c.campos
-                .insert("FASE".to_owned(), "Projeto Executivo".to_owned());
         }
         c
     };
@@ -3277,6 +3329,15 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             em_linhas: false,
         });
     }
+    for pp in pranchas.iter_mut() {
+        pp.carimbo.modelo = modelo_do_carimbo(&carimbo_planejado, &pp.formato, &pp.margens);
+        if !matches!(pp.carimbo.modelo, ModeloDoCarimbo::Bloco { .. }) {
+            avisos.push(format!(
+                "A folha da prancha «{}» é pequena demais para o carimbo de arquitetura: saiu com o carimbo padrão antigo.",
+                pp.nome
+            ));
+        }
+    }
     for (k, pp) in pranchas.iter_mut().enumerate() {
         pp.numero = k as u32 + 1;
     }
@@ -3287,6 +3348,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         pranchas,
         pendencias,
         tem_carimbo_conferir: tem_conferir,
+        carimbo: carimbo_planejado,
         avisos,
     }
 }
@@ -3831,6 +3893,7 @@ fn assinatura_da_prancha(projeto: VistaProjeto<'_>, id_pr: Id<Prancha>) -> Optio
     carimbo.campos.remove(CAMPO_ORIGEM_CADERNO);
     carimbo.campos.remove(CAMPO_MODO_CADERNO);
     carimbo.campos.remove(CAMPO_ASSINATURA);
+    carimbo.campos.remove(CAMPO_DO_CADERNO);
     let texto = serde_json::to_string(&(
         &prancha.nome,
         prancha.numero,
@@ -4107,6 +4170,19 @@ pub fn aplicar_com_registro(
             })?;
         }
 
+        // PR 9b, item 4: nas pranchas preservadas, os campos que o caderno escreveu recebem os valores
+        // novos, menos os que a pessoa mudou à mão (ver `atualizar_campos_do_caderno`).
+        for id in &preservadas {
+            let tem_registro = tx
+                .projeto()
+                .obter(*id)
+                .is_some_and(|p| registro_do_caderno(&p.carimbo).is_some());
+            if tem_registro {
+                tx.alterar(*id, |p: &mut Prancha| {
+                    atualizar_campos_do_caderno(&mut p.carimbo, &plano.carimbo.campos);
+                })?;
+            }
+        }
         let vistas_por_prancha = vistas_das_pranchas(tx.projeto());
         let mut vistas_em_preservadas = std::collections::HashSet::new();
         let mut vistas_em_removidas = std::collections::BTreeSet::new();
@@ -4188,6 +4264,17 @@ pub fn aplicar_com_registro(
                 None => tx.criar_prancha(prancha)?,
             };
             let id_des = tx.garantir_desenho_da_prancha(id_pr)?;
+            if let ModeloDoCarimbo::Bloco { .. } = pp.carimbo.modelo {
+                // O bloco entra na tabela de blocos do desenho da prancha (o desenho é novo, sem conflito).
+                let nome_do_bloco = tx.alterar(id_des, |des: &mut Desenho2D| {
+                    incorporar_carimbo(&mut des.documento, &plano.carimbo.pacote).nome_do_bloco
+                })?;
+                tx.alterar(id_pr, |p: &mut Prancha| {
+                    p.carimbo.modelo = ModeloDoCarimbo::Bloco {
+                        nome: nome_do_bloco,
+                    };
+                })?;
+            }
 
             let celulas = celulas_da_prancha(pp, &caixas, &plano.vistas);
 

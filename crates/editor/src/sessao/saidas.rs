@@ -41,7 +41,22 @@ impl Sessao {
         &mut self,
         opcoes: &OpcoesDoCaderno,
     ) -> Result<ResultadoAplicacao, String> {
-        let plano = caderno::gerar(self.projeto(), opcoes);
+        // PR 9b, item 4: o carimbo de cada prancha leva os dados do escritório (configuração do usuário)
+        // e, se a empresa tem carimbo configurado, o dela.
+        let escritorio = self.configuracao().dados_do_escritorio().clone();
+        let dados = caderno::DadosDoCarimboDoCaderno {
+            escritorio: escritorio.nome,
+            arquiteto: escritorio.arquiteto,
+            registro: escritorio.registro,
+            telefone: escritorio.telefone,
+            email: escritorio.email,
+            site: escritorio.site,
+            carimbo_da_empresa: self
+                .prancha()
+                .carimbo_da_empresa()
+                .map(|c| c.pacote().clone()),
+        };
+        let plano = caderno::gerar_com_dados(self.projeto(), opcoes, &dados);
         let resultado =
             self.aplicar_no_projeto(|projeto| caderno::aplicar_com_registro(projeto, &plano))?;
         self.mensagem = format!(
@@ -149,6 +164,33 @@ mod testes {
             Some("Gerar caderno de arquitetura")
         );
         assert_eq!(sessao.projeto().pranchas().len(), antes);
+    }
+
+    #[test]
+    fn caderno_copia_os_dados_do_escritorio_para_o_carimbo_de_cada_prancha() {
+        let mut sessao = sessao_com_nivel();
+        sessao.escolher_dados_do_escritorio(crate::configuracao::DadosDoEscritorio {
+            nome: "  Atelier Sessão  ".to_owned(),
+            registro: "CAU 7".to_owned(),
+            ..Default::default()
+        });
+        sessao
+            .gerar_caderno_arquitetura(&OpcoesDoCaderno::default())
+            .expect("o caderno gera do modelo");
+        let pranchas: Vec<_> = sessao.projeto().pranchas().iter().collect();
+        assert!(!pranchas.is_empty(), "o caderno gera pranchas");
+        for (_, p) in pranchas {
+            assert_eq!(
+                p.carimbo.campos.get("ESCRITORIO").map(String::as_str),
+                Some("Atelier Sessão"),
+                "prancha {} leva o escritório (aparado)",
+                p.nome
+            );
+            assert_eq!(
+                p.carimbo.campos.get("REGISTRO").map(String::as_str),
+                Some("CAU 7")
+            );
+        }
     }
 
     #[test]

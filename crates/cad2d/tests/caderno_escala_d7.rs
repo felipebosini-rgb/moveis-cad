@@ -60,7 +60,10 @@ fn escala_e_folha_da_casa_pela_regra() {
         plano.avisos.iter().all(|a| a.contains("Paginação de piso")
             || a.contains("vão livre não saiu")
             || a.contains("não coube a até 30 mm")
-            || a.contains("nem quebrada em linhas")),
+            || a.contains("nem quebrada em linhas")
+            // PR 9b, item 4: a casa-teste não tem cliente nem endereço da obra (aviso, não pendência).
+            || a.contains("não tem cliente")
+            || a.contains("não tem endereço da obra")),
         "avisos inesperados: {:?}",
         plano.avisos
     );

@@ -417,8 +417,14 @@ fn carimbo_de_bloco(
         ));
     }
     let posicao = Vetor3D::novo(x1 - caixa.max.x, y0 - caixa.min.y, 0.0);
+    // O valor que não cabe na célula (a largura é a até a divisão à direita) diminui ou sai com
+    // `...`, como no carimbo padrão: o bloco do carimbo não tem como escapar da célula.
     let atributos = atributos_da_insercao(&bloco, posicao, 1.0, |def| {
-        valor_do_campo(prancha, valores, &def.etiqueta).map(|v| (v, None))
+        valor_do_campo(prancha, valores, &def.etiqueta).map(|v| {
+            let largura = largura_livre_do_atributo(&bloco, def);
+            let (texto, altura) = ajustar_texto(&v, def.texto.altura, largura);
+            (texto, Some(altura))
+        })
     });
     let mut insercao = Insercao {
         nome_bloco: bloco.nome.clone(),
@@ -641,4 +647,251 @@ fn carimbo_padrao_em_bloco(
         atributos,
     };
     b.empurrar(CAMADA_CARIMBO, Forma2D::Insercao(insercao));
+}
+
+/// O nome do bloco do carimbo de arquitetura embutido (o caderno o põe em cada prancha que gera).
+pub const NOME_DO_BLOCO_ARQUITETURA: &str = "AX-CARIMBO-ARQ";
+
+/// Largura do carimbo de arquitetura, em mm (a do carimbo da NBR 10068: cabe em A4 e nas maiores).
+pub const LARGURA_DO_CARIMBO_ARQUITETURA: f64 = 175.0;
+
+/// As linhas do carimbo de arquitetura, de cima para baixo: altura da linha, altura do valor e as
+/// células `(etiqueta, legenda, largura)`. `None` na etiqueta é a célula do logotipo (sem atributo:
+/// o retângulo fica reservado, vazio). As larguras de cada linha somam
+/// [`LARGURA_DO_CARIMBO_ARQUITETURA`].
+type LinhaDoCarimboArquitetura = (
+    f64,
+    f64,
+    &'static [(Option<&'static str>, &'static str, f64)],
+);
+
+const LINHAS_ARQUITETURA: [LinhaDoCarimboArquitetura; 6] = [
+    (
+        16.0,
+        5.0,
+        &[
+            (None, "Logotipo", 40.0),
+            (Some("PROJETO"), "Projeto", 135.0),
+        ],
+    ),
+    (
+        12.0,
+        3.5,
+        &[
+            (Some("CLIENTE"), "Cliente", 70.0),
+            (Some("ENDERECO"), "Endereço da obra", 105.0),
+        ],
+    ),
+    (
+        16.0,
+        5.0,
+        &[
+            (Some("TITULO"), "Título da prancha", 110.0),
+            (Some("ESCRITORIO"), "Escritório", 65.0),
+        ],
+    ),
+    (
+        12.0,
+        3.5,
+        &[
+            (Some("ARQUITETO"), "Arquiteto responsável", 70.0),
+            (Some("REGISTRO"), "Registro profissional", 50.0),
+            (Some("CONTATO"), "Contato", 55.0),
+        ],
+    ),
+    (
+        12.0,
+        3.5,
+        &[
+            (Some("FASE"), "Fase", 50.0),
+            (Some("DATA"), "Data", 30.0),
+            (Some("ESCALA"), "Escala", 30.0),
+            (Some("FOLHA"), "Folha", 30.0),
+            (Some("REVISAO"), "Revisão", 35.0),
+        ],
+    ),
+    (
+        12.0,
+        3.5,
+        &[
+            (Some("AREA_TERRENO"), "Área do terreno", 87.5),
+            (Some("AREA_CONSTRUIDA"), "Área construída", 87.5),
+        ],
+    ),
+];
+
+/// A altura total do carimbo de arquitetura, em mm.
+pub fn altura_do_carimbo_arquitetura() -> f64 {
+    LINHAS_ARQUITETURA.iter().map(|l| l.0).sum()
+}
+
+/// O carimbo de arquitetura como bloco com atributos: o quadro de [`LARGURA_DO_CARIMBO_ARQUITETURA`]
+/// mm de largura com o canto inferior esquerdo na origem, as divisões (todas em `Linha`, para o
+/// ajuste de texto achar a largura de cada célula) e um ATTDEF por campo. Os campos automáticos
+/// (`PROJETO`, `TITULO`, `CLIENTE`, `ENDERECO`, `DATA`, `ESCALA`, `FOLHA`, `REVISAO`) saem do projeto;
+/// os do escritório e as áreas (`ESCRITORIO`, `ARQUITETO`, `REGISTRO`, `CONTATO`, `FASE`,
+/// `AREA_TERRENO`, `AREA_CONSTRUIDA`) são copiados para `Carimbo::campos` pelo caderno.
+pub fn bloco_do_carimbo_arquitetura() -> Bloco {
+    let mut bloco = Bloco::novo(NOME_DO_BLOCO_ARQUITETURA);
+    bloco.descricao = "Carimbo de arquitetura padrão (caderno)".to_owned();
+    let mut n: u128 = 0;
+    let mut nova = |forma: Forma2D, camada: &str| {
+        n += 1;
+        Entidade2D {
+            id: Id::de_uuid(Uuid::from_u128(
+                0xA714_0000_0000_0000_0000_0000_0000_0000 + n,
+            )),
+            comuns: Propriedades {
+                camada: camada.to_owned(),
+                cor: COR_POR_CAMADA,
+                espessura: ESPESSURA_POR_CAMADA,
+                ..Propriedades::default()
+            },
+            forma,
+        }
+    };
+    let altura = altura_do_carimbo_arquitetura();
+    let linha = |a: (f64, f64), b: (f64, f64)| {
+        Forma2D::Linha(Linha {
+            inicio: Vetor3D::novo(a.0, a.1, 0.0),
+            fim: Vetor3D::novo(b.0, b.1, 0.0),
+        })
+    };
+    let l = LARGURA_DO_CARIMBO_ARQUITETURA;
+    // O quadro externo, em quatro linhas.
+    for (a, b) in [
+        ((0.0, 0.0), (l, 0.0)),
+        ((l, 0.0), (l, altura)),
+        ((l, altura), (0.0, altura)),
+        ((0.0, altura), (0.0, 0.0)),
+    ] {
+        let e = nova(linha(a, b), CAMADA_CARIMBO);
+        bloco.entidades.push(e);
+    }
+    let mut topo = altura;
+    for (h, altura_do_valor, celulas) in LINHAS_ARQUITETURA {
+        let base = topo - h;
+        if base > 1e-9 {
+            let e = nova(linha((0.0, base), (l, base)), CAMADA_CARIMBO);
+            bloco.entidades.push(e);
+        }
+        let mut x = 0.0;
+        for (k, (etiqueta, legenda, w)) in celulas.iter().enumerate() {
+            if k > 0 {
+                let e = nova(linha((x, base), (x, topo)), CAMADA_CARIMBO);
+                bloco.entidades.push(e);
+            }
+            let p = Vetor3D::novo(x + 1.0, topo - 1.0 - ALTURA_DA_LEGENDA, 0.0);
+            let texto_legenda = Texto {
+                posicao: p,
+                ponto_alinhamento: p,
+                altura: ALTURA_DA_LEGENDA,
+                valor: (*legenda).to_owned(),
+                ..Texto::default()
+            };
+            let e = nova(Forma2D::Texto(texto_legenda), CAMADA_CARIMBO_TEXTO);
+            bloco.entidades.push(e);
+            match etiqueta {
+                Some(etiqueta) => {
+                    let p = Vetor3D::novo(x + 1.0, base + 2.0, 0.0);
+                    let definicao = DefinicaoAtributo {
+                        texto: Texto {
+                            posicao: p,
+                            ponto_alinhamento: p,
+                            altura: altura_do_valor,
+                            valor: String::new(),
+                            ..Texto::default()
+                        },
+                        etiqueta: (*etiqueta).to_owned(),
+                        opcoes: 0,
+                        pergunta: (*legenda).to_owned(),
+                    };
+                    let e = nova(Forma2D::DefinicaoAtributo(definicao), CAMADA_CARIMBO_TEXTO);
+                    bloco.entidades.push(e);
+                }
+                None => {
+                    // O logotipo: um retângulo reservado dentro da célula, sem nada dentro.
+                    let (x0, y0, x1, y1) = (x + 2.0, base + 2.0, x + w - 2.0, topo - 5.0);
+                    for (a, b) in [
+                        ((x0, y0), (x1, y0)),
+                        ((x1, y0), (x1, y1)),
+                        ((x1, y1), (x0, y1)),
+                        ((x0, y1), (x0, y0)),
+                    ] {
+                        let e = nova(linha(a, b), CAMADA_CARIMBO);
+                        bloco.entidades.push(e);
+                    }
+                }
+            }
+            x += w;
+        }
+        topo = base;
+    }
+    bloco
+}
+
+/// A largura, em mm, de que o valor do atributo dispõe na célula: até a divisão (linha vertical) que
+/// fica à direita dele, menos uma folga de 2 mm. Sem divisão à direita, o valor não é apertado
+/// (infinito). Só conta a linha que cobre a altura do texto.
+fn largura_livre_do_atributo(bloco: &Bloco, def: &DefinicaoAtributo) -> f64 {
+    let x = def.texto.posicao.x;
+    let y0 = def.texto.posicao.y;
+    let y1 = y0 + def.texto.altura;
+    let mut direita = f64::INFINITY;
+    for e in &bloco.entidades {
+        let Forma2D::Linha(l) = &e.forma else {
+            continue;
+        };
+        if (l.inicio.x - l.fim.x).abs() > 1e-9 {
+            continue;
+        }
+        let (ya, yb) = (l.inicio.y.min(l.fim.y), l.inicio.y.max(l.fim.y));
+        if ya > y0 + 1e-6 || yb < y1 - 1e-6 {
+            continue;
+        }
+        if l.inicio.x > x + 1e-6 {
+            direita = direita.min(l.inicio.x);
+        }
+    }
+    direita - x - 2.0
+}
+
+#[cfg(test)]
+mod testes_do_carimbo_de_arquitetura {
+    use super::*;
+
+    /// A célula do ESCRITORIO começa em x = 110 (a do TITULO tem 110 mm); o texto entra em x = 111 e a
+    /// divisão da direita é a borda do quadro, em 175. Sobram 175 - 111 - 2 = 62 mm.
+    #[test]
+    fn largura_livre_vai_ate_a_divisao_da_direita() {
+        let bloco = bloco_do_carimbo_arquitetura();
+        let def = bloco
+            .entidades
+            .iter()
+            .find_map(|e| match &e.forma {
+                Forma2D::DefinicaoAtributo(d) if d.etiqueta == "ESCRITORIO" => Some(d.clone()),
+                _ => None,
+            })
+            .expect("ATTDEF ESCRITORIO");
+        let largura = largura_livre_do_atributo(&bloco, &def);
+        assert!((largura - 62.0).abs() < 1e-6, "largura livre {largura}");
+    }
+
+    /// A célula da FASE (x = 0 a 50, na linha de baixo do bloco) tem a divisão em 50 mm à direita: a
+    /// largura livre é 50 - 1 - 2 = 47 mm. As divisões seguintes (80, 110, 140) e a borda não contam,
+    /// porque a de 50 é a primeira.
+    #[test]
+    fn largura_livre_para_na_divisoria_da_propria_linha() {
+        let bloco = bloco_do_carimbo_arquitetura();
+        let def = bloco
+            .entidades
+            .iter()
+            .find_map(|e| match &e.forma {
+                Forma2D::DefinicaoAtributo(d) if d.etiqueta == "FASE" => Some(d.clone()),
+                _ => None,
+            })
+            .expect("ATTDEF FASE");
+        let largura = largura_livre_do_atributo(&bloco, &def);
+        assert!((largura - 47.0).abs() < 1e-6, "largura livre {largura}");
+    }
 }

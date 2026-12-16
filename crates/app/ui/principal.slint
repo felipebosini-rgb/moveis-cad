@@ -1861,7 +1861,7 @@ export component Janela inherits Window {
                     if root.em-realista: HorizontalLayout {
                         width: self.preferred-width;
                         height: 32px;
-                        x: parent.width - self.width - 12px;
+                        x: max(12px, parent.width - self.width - 12px);
                         y: 44px;
                         spacing: 4px;
                         Text {
@@ -1899,7 +1899,15 @@ export component Janela inherits Window {
                             min-width: 44px;
                         }
                         Botao { altura: 32px; texto: "+"; clicado => { root.ajustar-norte(15); } }
-                        Rectangle { width: 10px; }
+                    }
+                    // R10: compatibilidade, luz indireta, relevo e exportar ficam numa terceira linha (y 124),
+                    // para a primeira (hora e norte) caber numa vista de 1000 px ou menos sem sair pela esquerda.
+                    if root.em-realista: HorizontalLayout {
+                        width: self.preferred-width;
+                        height: 32px;
+                        x: max(12px, parent.width - self.width - 12px);
+                        y: 124px;
+                        spacing: 4px;
                         Botao {
                             altura: 32px;
                             texto: root.realista-compat;
@@ -1929,7 +1937,7 @@ export component Janela inherits Window {
                     if root.em-realista: HorizontalLayout {
                         width: self.preferred-width;
                         height: 32px;
-                        x: parent.width - self.width - 12px;
+                        x: max(12px, parent.width - self.width - 12px);
                         y: 84px;
                         spacing: 4px;
                         RotuloSobreAVista { texto: "Céu"; }

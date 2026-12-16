@@ -16,10 +16,10 @@ use modelo::{
     Desenho2D, DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA,
     ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
     ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
-    ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Fase, Folha,
-    Forma2D, FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha,
-    ModeloDoCarimbo, Nivel, Orientacao, Parede, Polilinha, PontoPlanta, Prancha, Projeto,
-    Propriedades, SerieDePapel, Texto, TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
+    Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Fase, Folha, Forma2D, FormatoDaPrancha, Id,
+    IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, ModeloDoCarimbo, Nivel, Orientacao,
+    Parede, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel, Texto,
+    TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
@@ -781,7 +781,7 @@ pub struct Pendencia {
     pub objeto: Option<IdQualquer>,
     pub campo: String,
     pub descricao: String,
-    /// Por que a pendência existe: o padrão do perfil sem confirmação, a marca "Reconhecido do DWG",
+    /// Por que a pendência existe: o padrão do perfil sem confirmação,
     /// o campo em branco que um quadro precisa, o caimento não definido, o contorno côncavo.
     pub motivo: String,
     /// Onde o valor aparece no caderno: os nomes das pranchas do plano do caderno.
@@ -789,7 +789,6 @@ pub struct Pendencia {
 }
 
 const MOTIVO_PERFIL: &str = "valor do padrão do perfil, ainda não confirmado";
-const MOTIVO_DWG: &str = "valor reconhecido do DWG, ainda não confirmado";
 const MOTIVO_QUADRO: &str = "campo em branco que o quadro precisa";
 const MOTIVO_CAIMENTO: &str = "caimento da água não definido";
 const MOTIVO_CONCAVO: &str = "contorno côncavo: o telhado precisa de conferência";
@@ -878,10 +877,10 @@ fn pendencias_nas_pranchas_do_plano(
 pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     let mut lista = Vec::new();
 
-    // Mapa de etiquetas especiais (valor do perfil / dúvida / a conferir / reconhecido do DWG).
+    // Mapa de etiquetas especiais (valor do perfil, dúvida, a conferir). A marca "Reconhecido do DWG"
+    // é só de origem: não gera pendência (decisão do Felipe, 16/12).
     let mut et_perfil: Vec<Id<Etiqueta>> = Vec::new();
     let mut et_conferir: Vec<Id<Etiqueta>> = Vec::new();
-    let mut et_dwg: Vec<Id<Etiqueta>> = Vec::new();
     for (id, et) in projeto.etiquetas().iter() {
         let nome = et.nome.trim().to_ascii_lowercase();
         if nome.contains("perfil") {
@@ -889,14 +888,11 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
         } else if nome.contains("conferir") || nome.contains("duvida") || nome.contains("dúvida") {
             et_conferir.push(id);
         }
-        if et.nome.trim() == ETIQUETA_RECONHECIDO_DO_DWG {
-            et_dwg.push(id);
-        }
     }
     let marcado =
         |etiquetas: &[Id<Etiqueta>], de: &[Id<Etiqueta>]| etiquetas.iter().any(|e| de.contains(e));
 
-    // 1. Coberturas: contorno côncavo, águas sem caimento, valores do perfil e do DWG.
+    // 1. Coberturas: contorno côncavo, águas sem caimento e valores do perfil.
     let mut coberturas: Vec<_> = projeto.coberturas().iter().collect();
     coberturas.sort_by_key(|(id, _)| *id);
     for (indice, (id, cob)) in coberturas.into_iter().enumerate() {
@@ -962,19 +958,9 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 "Cobertura marcada para conferência.",
             ));
         }
-        if marcado(&cob.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "cobertura",
-                MOTIVO_DWG,
-                PRANCHA_COBERTURA,
-                "Cobertura com valores reconhecidos do DWG, não confirmados.",
-            ));
-        }
     }
 
-    // 2. Pontos de instalação: altura em branco, e os valores do perfil, do DWG e de conferência.
+    // 2. Pontos de instalação: altura em branco, e os valores do perfil e de conferência.
     let mut pontos: Vec<_> = projeto.pontos().iter().collect();
     pontos.sort_by_key(|(id, _)| *id);
     for (id, pt) in pontos {
@@ -1026,16 +1012,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 "Ponto marcado para conferência.",
             ));
         }
-        if marcado(&pt.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "ponto",
-                MOTIVO_DWG,
-                prancha,
-                "Ponto com valores reconhecidos do DWG, não confirmados.",
-            ));
-        }
     }
 
     // 3. Pisos e forros sem acabamento descrito (o quadro de acabamentos escreve "A DEFINIR").
@@ -1062,16 +1038,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 "Piso está sem descrição de acabamento (A DEFINIR).",
             ));
         }
-        if marcado(&piso.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                IdQualquer::de(id),
-                "piso",
-                MOTIVO_DWG,
-                prancha,
-                "Piso com valores reconhecidos do DWG, não confirmados.",
-            ));
-        }
     }
     let mut forros: Vec<_> = projeto.forros().iter().collect();
     forros.sort_by_key(|(id, _)| *id);
@@ -1090,20 +1056,10 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 "Forro está sem descrição de acabamento (A DEFINIR).",
             ));
         }
-        if marcado(&forro.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                IdQualquer::de(id),
-                "forro",
-                MOTIVO_DWG,
-                prancha,
-                "Forro com valores reconhecidos do DWG, não confirmados.",
-            ));
-        }
     }
 
     // 3b. A10: cômodo sem piso (ou forro) cadastrado. O quadro de acabamentos mostra "A DEFINIR" nesse
-    // caso, então a pendência também precisa existir. Cômodo com valores do DWG entra aqui também.
+    // caso, então a pendência também precisa existir.
     let mut comodos: Vec<_> = projeto.comodos().iter().collect();
     comodos.sort_by_key(|(id, _)| *id);
     for (id_c, c) in comodos {
@@ -1131,22 +1087,9 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 format!("Cômodo {}: sem forro cadastrado (A DEFINIR).", c.nome),
             ));
         }
-        if marcado(&c.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "comodo",
-                MOTIVO_DWG,
-                PRANCHA_QUADROS,
-                format!(
-                    "Cômodo {}: valores reconhecidos do DWG, não confirmados.",
-                    c.nome
-                ),
-            ));
-        }
     }
 
-    // 4. Paredes, aberturas: altura e peitoril do perfil, e as marcas do perfil, de conferência e do DWG.
+    // 4. Paredes, aberturas: altura e peitoril do perfil, e as marcas do perfil e de conferência.
     for (id, p) in projeto.paredes().iter() {
         let obj = IdQualquer::de(id);
         let prancha_parede = prancha_da_planta(projeto, nivel_de_planta_da_parede(projeto, p));
@@ -1178,16 +1121,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 MOTIVO_CONFERIR,
                 prancha_parede.clone(),
                 "Parede marcada como dúvida / a conferir.",
-            ));
-        }
-        if marcado(&p.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "parede",
-                MOTIVO_DWG,
-                format!("{prancha_parede}, {PRANCHA_CORTES}"),
-                "Parede com dimensão reconhecida do DWG, não confirmada.",
             ));
         }
     }
@@ -1234,16 +1167,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 "Abertura marcada como dúvida / a conferir.",
             ));
         }
-        if marcado(&ab.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "abertura",
-                MOTIVO_DWG,
-                PRANCHA_QUADROS,
-                "Abertura com medida reconhecida do DWG, não confirmada.",
-            ));
-        }
         // Folha e folhas do quadro de esquadrias saem do detalhe da abertura. Sem ele, a coluna fica em
         // branco, SEM pendência (P2 da revisão do PR 143): o programa ainda não tem tela para preencher
         // o detalhe, e a pendência travaria o PDF final para sempre. Igual ao material (S2).
@@ -1270,19 +1193,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 MOTIVO_PERFIL,
                 PRANCHA_CORTES,
                 "Pé-direito do nível vem do padrão do perfil (A DEFINIR).",
-            ));
-        }
-        if marcado(&nivel.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "nivel",
-                MOTIVO_DWG,
-                PRANCHA_CORTES,
-                format!(
-                    "Nível {}: cota ou pé-direito reconhecidos do DWG, não confirmados.",
-                    nivel.nome
-                ),
             ));
         }
     }
@@ -1313,33 +1223,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 MOTIVO_PERFIL,
                 prancha.clone(),
                 "Patamar da escada vem do padrão do perfil (A DEFINIR).",
-            ));
-        }
-        if marcado(&escada.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "escada",
-                MOTIVO_DWG,
-                prancha,
-                "Escada com valores reconhecidos do DWG, não confirmados.",
-            ));
-        }
-    }
-
-    // 6b. Lajes com valores reconhecidos do DWG.
-    for (id, laje) in projeto.lajes().iter() {
-        if marcado(&laje.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                IdQualquer::de(id),
-                "laje",
-                MOTIVO_DWG,
-                PRANCHA_CORTES,
-                format!(
-                    "Laje {}: valores reconhecidos do DWG, não confirmados.",
-                    laje.nome
-                ),
             ));
         }
     }

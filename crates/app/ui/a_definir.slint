@@ -1,7 +1,6 @@
 // Painel "A DEFINIR" (PR 9b, item 6): as pendências do caderno por objeto, com o campo, o motivo e
 // a prancha. Ver na planta seleciona o objeto e o enquadra; Propriedades abre o painel do objeto
-// (altura e peitoril de parede ou abertura); Conferido e Conferir nível inteiro tiram a marca
-// "Reconhecido do DWG". A conta e as transações são do `editor` (Sessao::*_a_definir).
+// (altura e peitoril de parede ou abertura). A conta é do `editor` (Sessao::linhas_a_definir).
 
 import { Paleta, Botao, Dialogo } from "estilo.slint";
 import { ScrollView } from "std-widgets.slint";
@@ -9,11 +8,8 @@ import { ScrollView } from "std-widgets.slint";
 export struct LinhaADefinirUi {
     descricao: string,
     detalhe: string,
-    nivel: string,
     pode-ver: bool,
     pode-propriedades: bool,
-    pode-conferir: bool,
-    pode-nivel: bool,
 }
 
 export global ADefinirUi {
@@ -25,8 +21,6 @@ export global ADefinirUi {
     callback fechar();
     callback ver(int);
     callback propriedades(int);
-    callback conferir(int);
-    callback conferir-nivel(int);
 }
 
 export component PainelADefinir inherits Dialogo {
@@ -73,14 +67,6 @@ export component PainelADefinir inherits Dialogo {
                         if linha.pode-propriedades: Botao {
                             texto: "Propriedades";
                             clicado => { ADefinirUi.propriedades(i); }
-                        }
-                        if linha.pode-conferir: Botao {
-                            texto: "Conferido";
-                            clicado => { ADefinirUi.conferir(i); }
-                        }
-                        if linha.pode-nivel: Botao {
-                            texto: "Conferir nível inteiro (" + linha.nivel + ")";
-                            clicado => { ADefinirUi.conferir-nivel(i); }
                         }
                     }
                 }

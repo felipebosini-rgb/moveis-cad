@@ -883,14 +883,14 @@ fn r7_pendencia_de_caimento_sem_cobertura_nao_aponta_planta_de_cobertura() {
     assert_eq!(caimento.prancha, "Corte AA, Corte BB");
 }
 
-/// R7: projeto sem nenhum nível (a planta baixa é "Planta Baixa"): a pendência de parede do DWG
-/// aponta essa prancha, e não "Plantas" nem "Planta - sem nível".
+/// R7: projeto sem nenhum nível (a planta baixa é "Planta Baixa"): a pendência de parede com valor do
+/// perfil aponta essa prancha, e não "Plantas" nem "Planta - sem nível".
 #[test]
 fn r7_projeto_sem_nivel_aponta_a_planta_baixa_real() {
     let mut p = Projeto::novo("Sem níveis");
     p.transacao("casa", |tx| {
         let et = tx.inserir(modelo::Etiqueta {
-            nome: modelo::ETIQUETA_RECONHECIDO_DO_DWG.into(),
+            nome: "Valor do perfil".into(),
             cor: [0, 128, 255],
             visivel: true,
         });
@@ -910,12 +910,12 @@ fn r7_projeto_sem_nivel_aponta_a_planta_baixa_real() {
     })
     .expect("projeto");
     let plano = gerar(&p, &OpcoesDoCaderno::default());
-    let dwg = plano
+    let perfil = plano
         .pendencias
         .iter()
-        .find(|x| x.motivo.contains("DWG"))
-        .expect("a parede do DWG vira pendência");
-    assert_eq!(dwg.prancha, "Planta Baixa, Corte AA, Corte BB", "{dwg:?}");
+        .find(|x| x.campo == "parede")
+        .expect("a parede com valor do perfil vira pendência");
+    assert_eq!(perfil.prancha, "Planta Baixa", "{perfil:?}");
 }
 
 /// R7: em casas com as opções padrão e com cobertura desligada, toda prancha citada numa pendência do

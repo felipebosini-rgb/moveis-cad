@@ -354,9 +354,7 @@ fn modo_manual_usa_folha_e_escalas_das_opcoes() {
         orientacao: Orientacao::Paisagem,
     };
     let opcoes = OpcoesDoCaderno {
-        automatico: false,
-        formato: a1,
-        escala_planta: 75,
+        vistas: cad2d::caderno::ConfiguracaoDasVistas::todas_fixas(a1, 75, 50, 50, 100, 200),
         ..OpcoesDoCaderno::default()
     };
     let plano = gerar(&casa.projeto, &opcoes);

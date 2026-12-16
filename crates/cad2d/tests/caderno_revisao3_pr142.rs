@@ -813,7 +813,7 @@ fn carregar_de_texto(nome: &str, conteudo: &str) -> cad2d::caderno::OpcoesDoCade
 fn t5_faixa_invertida_volta_ao_padrao_com_aviso_e_o_resto_fica() {
     let lido = carregar_de_texto(
         "invertida",
-        r#"{"automatico": true, "escala_planta": 75, "modo_rascunho": true,
+        r#"{"vistas": {"planta": {"escala": 75}}, "modo_rascunho": true,
             "faixas_de_escala": {"planta": {"teto": 200, "piso": 100}, "situacao": {"teto": 100, "piso": 400}}}"#,
     );
     let padrao = cad2d::caderno::FaixasDeEscala::default();
@@ -825,8 +825,12 @@ fn t5_faixa_invertida_volta_ao_padrao_com_aviso_e_o_resto_fica() {
         lido.faixas_de_escala.situacao.piso, 400,
         "a faixa válida fica"
     );
-    assert_eq!(lido.escala_planta, 75, "os demais campos ficam");
-    assert!(lido.modo_rascunho && lido.automatico);
+    assert_eq!(
+        lido.vistas.planta.escala,
+        cad2d::caderno::EscalaPedida::Fixa(75),
+        "os demais campos ficam"
+    );
+    assert!(lido.modo_rascunho);
     assert!(
         lido.avisos_de_carga.iter().any(|a| a.contains("planta")),
         "o aviso diz qual faixa: {:?}",
@@ -860,14 +864,18 @@ fn t5_faixa_incompleta_usa_o_padrao_do_campo_que_falta() {
 fn t5_lista_sem_escala_dentro_da_faixa_volta_a_padrao() {
     let lido = carregar_de_texto(
         "lista",
-        r#"{"automatico": true, "escala_planta": 75, "escalas_do_escritorio": [20, 25]}"#,
+        r#"{"vistas": {"planta": {"escala": 75}}, "escalas_do_escritorio": [20, 25]}"#,
     );
     assert_eq!(
         lido.escalas_do_escritorio,
         cad2d::caderno::ESCALAS_DO_ESCRITORIO_PADRAO.to_vec(),
         "a lista sem escala na faixa da situação volta ao padrão"
     );
-    assert_eq!(lido.escala_planta, 75, "o resto fica");
+    assert_eq!(
+        lido.vistas.planta.escala,
+        cad2d::caderno::EscalaPedida::Fixa(75),
+        "o resto fica"
+    );
     assert!(
         lido.avisos_de_carga
             .iter()
@@ -882,19 +890,20 @@ fn t5_lista_sem_escala_dentro_da_faixa_volta_a_padrao() {
 fn t5_campo_de_tipo_errado_volta_ao_padrao_e_os_demais_ficam() {
     let lido = carregar_de_texto(
         "tipo",
-        r#"{"automatico": true, "escala_planta": "cinquenta", "modo_rascunho": true, "escala_corte": 75}"#,
+        r#"{"vistas": {"planta": {"escala": "cinquenta"}, "corte": {"escala": 75}}, "modo_rascunho": true}"#,
     );
     assert_eq!(
-        lido.escala_planta,
-        cad2d::caderno::OpcoesDoCaderno::default().escala_planta
+        lido.vistas.planta,
+        cad2d::caderno::ConfigDaVista::default(),
+        "a escala que não lê volta a automática"
     );
     assert!(lido.modo_rascunho, "o campo válido fica");
-    assert_eq!(lido.escala_corte, 75, "o campo válido fica");
-    assert!(
-        lido.avisos_de_carga
-            .iter()
-            .any(|a| a.contains("escala_planta"))
+    assert_eq!(
+        lido.vistas.corte.escala,
+        cad2d::caderno::EscalaPedida::Fixa(75),
+        "o campo válido fica"
     );
+    assert!(lido.avisos_de_carga.iter().any(|a| a.contains("planta")));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1094,7 +1103,14 @@ fn t8_casa_teste_aa_nao_cai_sobre_batente() {
 fn t10_manual_vista_que_nao_cabe_nem_a_1_500_recusa_o_pdf_final() {
     let (mut p, _) = casa_de_trechos(&[((0.0, 0.0), (600_000.0, 0.0))], &[]);
     let op = OpcoesDoCaderno {
-        automatico: false,
+        vistas: cad2d::caderno::ConfiguracaoDasVistas::todas_fixas(
+            modelo::FormatoDaPrancha::A3_PAISAGEM,
+            50,
+            50,
+            50,
+            100,
+            200,
+        ),
         ..OpcoesDoCaderno::default()
     };
     let plano = gerar(&p, &op);
@@ -1119,15 +1135,21 @@ fn t10_manual_vista_que_nao_cabe_nem_a_1_500_recusa_o_pdf_final() {
     );
 }
 
-/// T10: no modo manual, uma vista que não cabe em 1:50 na folha, mas cabe em 1:100, troca de escala
-/// com aviso, e não vira pendência. A troca aparece no plano e na escala aplicada.
+/// T10 (PR 9b, item 1): com a escala fixa, uma vista que não cabe na folha NÃO troca de escala. Fica em
+/// 1:50 e vira `NAO_CABE` (pendência), com aviso. Antes, trocava para 1:75 com aviso.
 #[test]
-fn t10_manual_vista_que_nao_cabe_troca_de_escala_com_aviso() {
-    // 20 m de parede: 400 mm em 1:50, mais que a janela útil da A3 (365 mm); em 1:75 (267 mm) cabe, e
-    // é a menor escala normalizada que cabe.
+fn t10_escala_fixa_que_nao_cabe_fica_na_escala_e_vira_pendencia() {
+    // 20 m de parede: 400 mm em 1:50, mais que a janela útil da A3 (365 mm).
     let (p, _) = casa_de_trechos(&[((0.0, 0.0), (20_000.0, 0.0))], &[]);
     let op = OpcoesDoCaderno {
-        automatico: false,
+        vistas: cad2d::caderno::ConfiguracaoDasVistas::todas_fixas(
+            modelo::FormatoDaPrancha::A3_PAISAGEM,
+            50,
+            50,
+            50,
+            100,
+            200,
+        ),
         ..OpcoesDoCaderno::default()
     };
     let plano = gerar(&p, &op);
@@ -1138,23 +1160,23 @@ fn t10_manual_vista_que_nao_cabe_troca_de_escala_com_aviso() {
         .expect("planta");
     assert_eq!(
         planta.definicao.escala.denominador(),
-        75,
-        "a planta passou para 1:75"
+        50,
+        "a escala fixa não muda"
     );
     assert!(
         plano
             .avisos
             .iter()
-            .any(|a| a.contains("passou de 1:50 para 1:75")),
-        "o aviso diz a troca: {:?}",
+            .any(|a| a.contains("Planta - Térreo") && a.contains("não cabe")),
+        "o aviso diz que a vista não cabe: {:?}",
         plano.avisos
     );
     assert!(
-        plano
-            .pendencias
-            .iter()
-            .all(|x| x.tipo != cad2d::caderno::TipoDePendencia::VistaNaoCabe),
-        "a vista coube em outra escala, sem pendência"
+        plano.pranchas.iter().any(|pr| pr
+            .carimbo
+            .campos
+            .contains_key(cad2d::caderno::CAMPO_NAO_CABE)),
+        "a prancha leva NAO_CABE"
     );
 }
 

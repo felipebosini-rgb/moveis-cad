@@ -203,16 +203,162 @@ impl FaixasDeEscala {
     }
 }
 
+/// Escala de um tipo de vista no caderno: `Automatica` (a regra do D7 e as faixas) ou um denominador
+/// fixo (`Fixa(50)` = 1:50). No arquivo, `"automatica"` ou o número.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscalaPedida {
+    Automatica,
+    Fixa(u32),
+}
+
+/// Folha de um tipo de vista: `Automatica` (a menor da lista em que a vista cabe) ou um formato fixo.
+/// No arquivo, `"automatica"` ou o formato.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FolhaPedida {
+    Automatica,
+    Fixa(FormatoDaPrancha),
+}
+
+impl Serialize for EscalaPedida {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            EscalaPedida::Automatica => s.serialize_str("automatica"),
+            EscalaPedida::Fixa(d) => s.serialize_u32(*d),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for EscalaPedida {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let valor = serde_json::Value::deserialize(d)?;
+        match &valor {
+            serde_json::Value::String(texto) if texto == "automatica" => {
+                Ok(EscalaPedida::Automatica)
+            }
+            serde_json::Value::Number(n) => n
+                .as_u64()
+                .and_then(|x| u32::try_from(x).ok())
+                .filter(|x| EscalaDaVista::nova(*x).is_some())
+                .map(EscalaPedida::Fixa)
+                .ok_or_else(|| D::Error::custom("escala fora das normalizadas")),
+            _ => Err(D::Error::custom(
+                "escala: use \"automatica\" ou um denominador",
+            )),
+        }
+    }
+}
+
+impl Serialize for FolhaPedida {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            FolhaPedida::Automatica => s.serialize_str("automatica"),
+            FolhaPedida::Fixa(f) => f.serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FolhaPedida {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let valor = serde_json::Value::deserialize(d)?;
+        if valor.as_str() == Some("automatica") {
+            return Ok(FolhaPedida::Automatica);
+        }
+        serde_json::from_value::<FormatoDaPrancha>(valor)
+            .map(FolhaPedida::Fixa)
+            .map_err(|_| D::Error::custom("folha: use \"automatica\" ou um formato"))
+    }
+}
+
+/// A configuração de um tipo de vista: a escala e a folha pedidas. O padrão é tudo automático.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfigDaVista {
+    pub escala: EscalaPedida,
+    pub folha: FolhaPedida,
+}
+
+impl Default for ConfigDaVista {
+    fn default() -> Self {
+        ConfigDaVista {
+            escala: EscalaPedida::Automatica,
+            folha: FolhaPedida::Automatica,
+        }
+    }
+}
+
+impl ConfigDaVista {
+    /// Escala com que a vista entra no plano antes da escolha: a fixa, ou `base` no automático.
+    pub fn escala_inicial(&self, base: u32) -> u32 {
+        match self.escala {
+            EscalaPedida::Fixa(d) => d,
+            EscalaPedida::Automatica => base,
+        }
+    }
+}
+
+/// Escala e folha de cada tipo de vista do caderno (PR 9b, item 1). Planta cobre as plantas de
+/// layout, demolir e construir, piso, forro e pontos; corte, fachada, cobertura e situação são os
+/// seus; elevação, as elevações dos cômodos molhados.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ConfiguracaoDasVistas {
+    pub planta: ConfigDaVista,
+    pub corte: ConfigDaVista,
+    pub fachada: ConfigDaVista,
+    pub cobertura: ConfigDaVista,
+    pub situacao: ConfigDaVista,
+    pub elevacao: ConfigDaVista,
+}
+
+impl ConfiguracaoDasVistas {
+    /// Todos os tipos com a mesma folha fixa, e a escala de cada tipo fixa (o modo manual de antes).
+    pub fn todas_fixas(
+        folha: FormatoDaPrancha,
+        planta: u32,
+        corte: u32,
+        fachada: u32,
+        cobertura: u32,
+        situacao: u32,
+    ) -> Self {
+        let folha = FolhaPedida::Fixa(folha);
+        let cfg = |d: u32| ConfigDaVista {
+            escala: EscalaPedida::Fixa(d),
+            folha,
+        };
+        ConfiguracaoDasVistas {
+            planta: cfg(planta),
+            corte: cfg(corte),
+            fachada: cfg(fachada),
+            cobertura: cfg(cobertura),
+            situacao: cfg(situacao),
+            elevacao: cfg(fachada),
+        }
+    }
+
+    /// A configuração que vale para a vista `tipo`.
+    pub fn de_tipo(&self, tipo: &TipoDaVista) -> ConfigDaVista {
+        match tipo {
+            TipoDaVista::Corte { .. } => self.corte,
+            TipoDaVista::Fachada { .. } => self.fachada,
+            TipoDaVista::Cobertura => self.cobertura,
+            TipoDaVista::Situacao => self.situacao,
+            TipoDaVista::Elevacao { .. } => self.elevacao,
+            _ => self.planta,
+        }
+    }
+}
+
 /// Preferências de geração do caderno de arquitetura, salvas em
-/// `<config>/AxiordosArq/caderno.json`. Automático (padrão): escala e folha pelas regras do D7 e
-/// pelas listas do escritório. Desligado, valem as escalas e a folha fixas abaixo.
+/// `<config>/AxiordosArq/caderno.json`. Cada tipo de vista tem a sua escala e a sua folha (ver
+/// [`ConfiguracaoDasVistas`]); o padrão é tudo automático, pelas regras do D7 e pelas listas do
+/// escritório.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OpcoesDoCaderno {
-    /// Ausente no arquivo (caderno.json de versão anterior): vale o manual de antes, com aviso
-    /// (ver [`carregar_opcoes`]). O padrão de um caderno novo continua automático.
-    #[serde(default = "automatico_ausente")]
-    pub automatico: bool,
+    /// Escala e folha de cada tipo de vista.
+    pub vistas: ConfiguracaoDasVistas,
     /// Lista de escalas do escritório (denominadores). Vazia = a padrão.
     pub escalas_do_escritorio: Vec<u32>,
     /// Lista de folhas do escritório. Vazia = a padrão.
@@ -222,14 +368,6 @@ pub struct OpcoesDoCaderno {
     /// Faixas de escala do automático por tipo de vista (regra "escala primeiro"). Ausentes no
     /// arquivo: os padrões (ver [`FaixasDeEscala`]).
     pub faixas_de_escala: FaixasDeEscala,
-    /// Só no modo manual: a folha de todas as pranchas.
-    pub formato: FormatoDaPrancha,
-    /// Só no modo manual.
-    pub escala_planta: u32,
-    pub escala_corte: u32,
-    pub escala_fachada: u32,
-    pub escala_cobertura: u32,
-    pub escala_situacao: u32,
     pub incluir_fachadas: bool,
     pub incluir_cobertura: bool,
     pub incluir_situacao: bool,
@@ -252,25 +390,14 @@ pub fn comodos_molhados_padrao() -> Vec<String> {
         .collect()
 }
 
-/// Valor de `automatico` quando o campo não existe no arquivo: o manual de antes.
-fn automatico_ausente() -> bool {
-    false
-}
-
 impl Default for OpcoesDoCaderno {
     fn default() -> Self {
         OpcoesDoCaderno {
-            automatico: true,
+            vistas: ConfiguracaoDasVistas::default(),
             escalas_do_escritorio: ESCALAS_DO_ESCRITORIO_PADRAO.to_vec(),
             folhas_do_escritorio: folhas_do_escritorio_padrao(),
             regra_de_escala: RegraDeEscala::EscalaPrimeiro,
             faixas_de_escala: FaixasDeEscala::default(),
-            formato: FormatoDaPrancha::A3_PAISAGEM,
-            escala_planta: 50,
-            escala_corte: 50,
-            escala_fachada: 50,
-            escala_cobertura: 100,
-            escala_situacao: 200,
             incluir_fachadas: true,
             incluir_cobertura: true,
             incluir_situacao: true,
@@ -325,28 +452,36 @@ pub fn carregar_opcoes(caminho: &Path) -> Result<OpcoesDoCaderno, String> {
     };
     let mut opcoes = OpcoesDoCaderno::default();
     let mut avisos = Vec::new();
-    // R14: arquivo de versão anterior, sem o campo: continua no manual, e o aviso diz que o automático existe.
-    if !objeto.contains_key("automatico") {
-        opcoes.automatico = automatico_ausente();
-        avisos.push(
-            "O caderno.json não tem o campo \"automatico\" (arquivo de versão anterior): o caderno saiu no modo manual, com as escalas e a folha fixas. O modo automático existe: inclua \"automatico\": true para usar a escala e a folha automáticas."
-                .to_owned(),
-        );
+    // Escala e folha por tipo de vista: o campo "vistas" (formato atual). Sem ele, o arquivo de antes:
+    // "automatico": false é o manual (tudo fixo, com as escalas e a folha do arquivo); "automatico": true é o
+    // automático. Sem o campo "automatico" também é o manual de antes, com aviso (R14).
+    match objeto.get("vistas") {
+        Some(valor) => opcoes.vistas = ler_vistas(valor, &mut avisos),
+        None => match objeto.get("automatico") {
+            Some(valor) => match valor.as_bool() {
+                Some(false) => opcoes.vistas = ler_vistas_de_antes(objeto, &mut avisos),
+                Some(true) => {}
+                None => avisos.push(
+                    "O campo \"automatico\" do caderno.json é inválido: voltou ao padrão (automático)."
+                        .to_owned(),
+                ),
+            },
+            None => {
+                opcoes.vistas = ler_vistas_de_antes(objeto, &mut avisos);
+                avisos.push(
+                    "O caderno.json não tem \"vistas\" nem \"automatico\" (arquivo de versão anterior): a escala e a folha ficaram fixas, com as do arquivo. Para a escala e a folha automáticas, use \"vistas\" com \"automatica\"."
+                        .to_owned(),
+                );
+            }
+        },
     }
     ler_campos_do_caderno!(
         objeto,
         opcoes,
         avisos,
-        automatico,
         escalas_do_escritorio,
         folhas_do_escritorio,
         regra_de_escala,
-        formato,
-        escala_planta,
-        escala_corte,
-        escala_fachada,
-        escala_cobertura,
-        escala_situacao,
         incluir_fachadas,
         incluir_cobertura,
         incluir_situacao,
@@ -388,6 +523,101 @@ pub fn carregar_opcoes(caminho: &Path) -> Result<OpcoesDoCaderno, String> {
     }
     opcoes.avisos_de_carga = avisos;
     Ok(opcoes)
+}
+
+/// Lê a escala e a folha de cada tipo de vista (`"vistas"`). Campo que não lê volta ao automático, com
+/// aviso; os demais ficam (como o T5).
+fn ler_vistas(valor: &serde_json::Value, avisos: &mut Vec<String>) -> ConfiguracaoDasVistas {
+    let Some(objeto) = valor.as_object() else {
+        avisos.push(
+            "O campo \"vistas\" do caderno.json não é um objeto: voltou ao padrão (tudo automático)."
+                .to_owned(),
+        );
+        return ConfiguracaoDasVistas::default();
+    };
+    ConfiguracaoDasVistas {
+        planta: ler_config_da_vista(objeto, "planta", avisos),
+        corte: ler_config_da_vista(objeto, "corte", avisos),
+        fachada: ler_config_da_vista(objeto, "fachada", avisos),
+        cobertura: ler_config_da_vista(objeto, "cobertura", avisos),
+        situacao: ler_config_da_vista(objeto, "situacao", avisos),
+        elevacao: ler_config_da_vista(objeto, "elevacao", avisos),
+    }
+}
+
+/// Lê a escala e a folha de um tipo de vista (`"escala"` e `"folha"`). Campo inválido: automático, com aviso.
+fn ler_config_da_vista(
+    objeto: &serde_json::Map<String, serde_json::Value>,
+    nome: &str,
+    avisos: &mut Vec<String>,
+) -> ConfigDaVista {
+    let mut cfg = ConfigDaVista::default();
+    let Some(campos) = objeto.get(nome) else {
+        return cfg;
+    };
+    let Some(campos) = campos.as_object() else {
+        avisos.push(format!(
+            "A configuração da vista \"{nome}\" no caderno.json não é um objeto: voltou ao automático."
+        ));
+        return cfg;
+    };
+    if let Some(valor) = campos.get("escala") {
+        match serde_json::from_value::<EscalaPedida>(valor.clone()) {
+            Ok(escala) => cfg.escala = escala,
+            Err(e) => avisos.push(format!(
+                "A escala de \"{nome}\" no caderno.json é inválida ({e}): voltou a automática."
+            )),
+        }
+    }
+    if let Some(valor) = campos.get("folha") {
+        match serde_json::from_value::<FolhaPedida>(valor.clone()) {
+            Ok(folha) => cfg.folha = folha,
+            Err(e) => avisos.push(format!(
+                "A folha de \"{nome}\" no caderno.json é inválida ({e}): voltou a automática."
+            )),
+        }
+    }
+    cfg
+}
+
+/// O manual de antes (`"automatico": false`, ou sem o campo): todos os tipos com a folha `"formato"` e
+/// as escalas `"escala_planta"`, `"escala_corte"`, `"escala_fachada"`, `"escala_cobertura"` e
+/// `"escala_situacao"` do arquivo, fixas. A elevação segue a fachada, como era. Campo inválido volta
+/// ao padrão de antes, com aviso.
+fn ler_vistas_de_antes(
+    objeto: &serde_json::Map<String, serde_json::Value>,
+    avisos: &mut Vec<String>,
+) -> ConfiguracaoDasVistas {
+    let formato = match objeto.get("formato") {
+        None => FormatoDaPrancha::A3_PAISAGEM,
+        Some(valor) => serde_json::from_value(valor.clone()).unwrap_or_else(|e| {
+            avisos.push(format!(
+                "O campo \"formato\" do caderno.json é inválido ({e}): voltou ao padrão."
+            ));
+            FormatoDaPrancha::A3_PAISAGEM
+        }),
+    };
+    let escala = |campo: &str, padrao: u32, avisos: &mut Vec<String>| -> u32 {
+        match objeto.get(campo) {
+            None => padrao,
+            Some(valor) => valor
+                .as_u64()
+                .and_then(|d| u32::try_from(d).ok())
+                .filter(|d| EscalaDaVista::nova(*d).is_some())
+                .unwrap_or_else(|| {
+                    avisos.push(format!(
+                        "O campo \"{campo}\" do caderno.json é inválido: voltou ao padrão (1:{padrao})."
+                    ));
+                    padrao
+                }),
+        }
+    };
+    let planta = escala("escala_planta", 50, avisos);
+    let corte = escala("escala_corte", 50, avisos);
+    let fachada = escala("escala_fachada", 50, avisos);
+    let cobertura = escala("escala_cobertura", 100, avisos);
+    let situacao = escala("escala_situacao", 200, avisos);
+    ConfiguracaoDasVistas::todas_fixas(formato, planta, corte, fachada, cobertura, situacao)
 }
 
 /// Lê as faixas de escala por tipo de vista. Uma faixa que não lê, ou com teto acima do piso, volta
@@ -1792,66 +2022,6 @@ fn cabe_sem_folga(caixa: Option<[f64; 4]>, den: u32, janela: (f64, f64)) -> bool
     (c[2] - c[0]) / d <= janela.0 && (c[3] - c[1]) / d <= janela.1
 }
 
-/// T10 da 3ª revisão do PR 142: no modo manual, a escala pedida para cada vista vale enquanto ela cabe
-/// na folha das opções. Se não cabe, a vista leva a menor escala normalizada, maior que a pedida, em
-/// que cabe sem folga, com aviso (a troca aparece no plano). Se nem em 1:500 cabe, a vista leva a
-/// escala `max(pedida, 1:500)`, fica com `NAO_CABE` (pendência: o PDF final é recusado) e aparece no
-/// aviso. Cada escala é medida uma vez, para o grupo das vistas que ainda não couberam. Devolve os
-/// índices das vistas que não cabem.
-fn ajustar_escalas_do_modo_manual(
-    projeto: &Projeto,
-    vistas: &mut [VistaPlanejada],
-    folha: FormatoDaPrancha,
-    avisos: &mut Vec<String>,
-) -> Result<Vec<usize>, modelo::Erro> {
-    let janela = janela_util_da_folha(&folha);
-    let pedidas: Vec<u32> = vistas
-        .iter()
-        .map(|v| v.definicao.escala.denominador())
-        .collect();
-    let mut pendentes: Vec<usize> = (0..vistas.len()).collect();
-    // Em ordem crescente de escala: a primeira em que a vista cabe é a menor que cabe.
-    for &d in ESCALAS_NORMALIZADAS.iter() {
-        let grupo: Vec<usize> = pendentes
-            .iter()
-            .copied()
-            .filter(|&i| pedidas[i] <= d)
-            .collect();
-        if grupo.is_empty() {
-            continue;
-        }
-        let medidas = medir_vistas_em_escala(projeto, vistas, d)?;
-        for i in grupo {
-            if !cabe_sem_folga(medidas[i], d, janela) {
-                continue;
-            }
-            if d != pedidas[i] {
-                avisos.push(format!(
-                    "A escala da vista \"{}\" passou de 1:{} para 1:{}: no modo manual, em 1:{} ela não cabe na folha {}.",
-                    vistas[i].definicao.nome,
-                    pedidas[i],
-                    d,
-                    pedidas[i],
-                    folha.rotulo()
-                ));
-                vistas[i].definicao.escala =
-                    EscalaDaVista::nova(d).unwrap_or(EscalaDaVista::PADRAO);
-            }
-            pendentes.retain(|&k| k != i);
-        }
-    }
-    for &i in &pendentes {
-        let escala = pedidas[i].max(500);
-        vistas[i].definicao.escala = EscalaDaVista::nova(escala).unwrap_or(EscalaDaVista::PADRAO);
-        avisos.push(format!(
-            "A vista \"{}\" não cabe na folha {} nem em 1:500: a prancha sai cortada (pendência; o PDF final fica recusado).",
-            vistas[i].definicao.nome,
-            folha.rotulo()
-        ));
-    }
-    Ok(pendentes)
-}
-
 /// Mede a caixa de cada vista da lista na escala `den`, gerada numa cópia do projeto (o do usuário
 /// não muda). A medida é em mm do modelo: no papel, divide-se pelo denominador.
 fn medir_vistas_em_escala(
@@ -1912,8 +2082,6 @@ fn area_da_folha(formato: &FormatoDaPrancha) -> f64 {
 /// faixa dela que cabe na folha comum. Se nem a menor escala da faixa cabe nela, a situação vai para a
 /// menor folha da lista que a comporta, com aviso. As outras pranchas não mudam de folha.
 struct EscolhaDeFolhas {
-    /// Escala de cada vista, em índice de `Contexto::escalas`.
-    ks: Vec<usize>,
     /// Folha de cada vista (na ordem de `vistas`).
     folhas: Vec<FormatoDaPrancha>,
     /// Folha do conjunto comum (também a dos quadros).
@@ -1937,31 +2105,76 @@ fn caixas_nas_escalas(ctx: &Contexto<'_>, ks: &[usize]) -> Vec<Option<[f64; 4]>>
         .collect()
 }
 
-/// Escolhe a folha e as escalas das vistas pela regra do D7, e grava a escala em cada vista.
+/// Grupo automático (vistas de escala e folha automáticas que dividem uma escolha) já escolhido.
+struct GrupoEscolhido {
+    /// Escala de cada vista do grupo (índice em `escalas`); as de fora do grupo ainda não têm.
+    ks: Vec<usize>,
+    /// Folha do grupo.
+    folha: FormatoDaPrancha,
+    avisos: Vec<String>,
+    /// Vistas do grupo que não cabem nem na maior folha, na menor escala.
+    nao_cabem: Vec<usize>,
+}
+
+/// A escolha de uma vista fora do grupo automático: escala, folha e o que dizer dela.
+struct EscolhaAvulsa {
+    k: usize,
+    folha: FormatoDaPrancha,
+    aviso: Option<String>,
+    nao_cabe: bool,
+}
+
+/// Escolhe a folha e as escalas das vistas, por tipo de vista (PR 9b, item 1), e grava a escala em cada
+/// vista.
 ///
-/// Padrão (`RegraDeEscala::EscalaPrimeiro`): a escala primeiro (T3 da 3ª revisão). O conjunto comum
-/// (plantas, cortes, fachadas, cobertura e forro) leva uma escala só, a maior da faixa comum que cabe
-/// na maior folha, e a folha dele é a menor da lista em que ela cabe. A situação leva a maior escala
-/// da própria faixa que cabe nessa folha; se nenhuma cabe, a menor folha da lista que a comporta.
+/// Escala fixa: a vista leva a escala pedida, sempre. Se ela não cabe na folha (a fixa, ou a menor da lista
+/// em que cabe, sem folga), a vista sai `NAO_CABE` (pendência, o PDF final é recusado) com aviso: a escala
+/// não muda em silêncio. Folha fixa: a vista sai nela.
 ///
-/// `MenorFolhaPrimeiro` é a regra antiga: a menor folha em que todas cabem, com a maior escala que
-/// cabe nela. Nenhuma das duas, quando não há solução, deixa as vistas sem escala.
+/// Escala automática: entra na regra do D7. Padrão (`RegraDeEscala::EscalaPrimeiro`): a escala primeiro. As
+/// vistas automáticas do conjunto comum (plantas, cortes, fachadas, cobertura e forro, de folha automática)
+/// levam uma escala só, a maior da faixa comum que cabe na maior folha, e a folha delas é a menor da lista em
+/// que ela cabe. A situação e as elevações levam a maior escala da faixa delas que cabe na folha delas; se
+/// nenhuma cabe, a menor folha da lista que a comporta.
+///
+/// `MenorFolhaPrimeiro` é a regra antiga: a menor folha em que todas as vistas automáticas cabem, com a maior
+/// escala que cabe nela. Sem solução, as vistas automáticas saem na maior folha, na menor escala, com
+/// `NAO_CABE`.
 fn escolher_folha_e_escalas(
     projeto: &Projeto,
     vistas: &mut [VistaPlanejada],
     opcoes: &OpcoesDoCaderno,
 ) -> Result<EscolhaDeFolhas, modelo::Erro> {
+    let n = vistas.len();
+    let configs: Vec<ConfigDaVista> = vistas
+        .iter()
+        .map(|v| {
+            let cfg = opcoes.vistas.de_tipo(&v.definicao.tipo);
+            match cfg.escala {
+                EscalaPedida::Fixa(d) if EscalaDaVista::nova(d).is_none() => ConfigDaVista {
+                    escala: EscalaPedida::Automatica,
+                    ..cfg
+                },
+                _ => cfg,
+            }
+        })
+        .collect();
+    // As escalas medidas: a lista do escritório e as fixas (mesmo as que não estão na lista).
     let mut escalas: Vec<u32> = opcoes
         .escalas_do_escritorio
         .iter()
         .copied()
         .filter(|d| EscalaDaVista::nova(*d).is_some())
         .collect();
-    escalas.sort_unstable();
-    escalas.dedup();
     if escalas.is_empty() {
         escalas = ESCALAS_DO_ESCRITORIO_PADRAO.to_vec();
     }
+    escalas.extend(configs.iter().filter_map(|c| match c.escala {
+        EscalaPedida::Fixa(d) => Some(d),
+        EscalaPedida::Automatica => None,
+    }));
+    escalas.sort_unstable();
+    escalas.dedup();
     let mut folhas = opcoes.folhas_do_escritorio.clone();
     if folhas.is_empty() {
         folhas = folhas_do_escritorio_padrao();
@@ -1973,58 +2186,135 @@ fn escolher_folha_e_escalas(
         .iter()
         .map(|&d| medir_vistas_em_escala(projeto, vistas, d))
         .collect::<Result<_, _>>()?;
-    let comuns: Vec<usize> = (0..vistas.len())
+    let fixa_k: Vec<Option<usize>> = configs
+        .iter()
+        .map(|c| match c.escala {
+            EscalaPedida::Fixa(d) => escalas.binary_search(&d).ok(),
+            EscalaPedida::Automatica => None,
+        })
+        .collect();
+    let comuns: Vec<usize> = (0..n)
         .filter(|&i| e_vista_do_conjunto_comum(&vistas[i].definicao.tipo))
         .collect();
-    // Faixa de cada vista. O conjunto comum divide uma escala: a faixa dele é a interseção.
+    // O grupo: as vistas de escala e folha automáticas que dividem a escolha. Na regra "escala primeiro",
+    // só as do conjunto comum; na "menor folha primeiro", todas.
+    let primeiro_a_escala = opcoes.regra_de_escala == RegraDeEscala::EscalaPrimeiro;
+    let grupo: Vec<usize> = (0..n)
+        .filter(|&i| {
+            configs[i].escala == EscalaPedida::Automatica
+                && configs[i].folha == FolhaPedida::Automatica
+                && (!primeiro_a_escala || comuns.contains(&i))
+        })
+        .collect();
+    // Faixa de cada vista. O conjunto comum do grupo divide uma escala: a faixa dele é a interseção.
     let mut faixas: Vec<FaixaDeEscala> = vistas
         .iter()
         .map(|v| opcoes.faixas_de_escala.da_vista(&v.definicao.tipo))
         .collect();
+    let do_grupo_comum: Vec<usize> = grupo
+        .iter()
+        .copied()
+        .filter(|i| comuns.contains(i))
+        .collect();
     if let (Some(teto), Some(piso)) = (
-        comuns.iter().map(|&i| faixas[i].teto).max(),
-        comuns.iter().map(|&i| faixas[i].piso).min(),
+        do_grupo_comum.iter().map(|&i| faixas[i].teto).max(),
+        do_grupo_comum.iter().map(|&i| faixas[i].piso).min(),
     ) {
-        for &i in &comuns {
+        for &i in &do_grupo_comum {
             faixas[i] = FaixaDeEscala { teto, piso };
         }
     }
     let contexto = Contexto {
         escalas: &escalas,
         medidas: &medidas,
-        comuns: &comuns,
-        n: vistas.len(),
+        comuns: &do_grupo_comum,
+        n,
     };
     let nomes: Vec<String> = vistas.iter().map(|v| v.definicao.nome.clone()).collect();
-    let escolha = match opcoes.regra_de_escala {
-        RegraDeEscala::EscalaPrimeiro => {
-            escolher_escala_primeiro(&contexto, &escalas, &folhas, &faixas, &nomes)
-        }
-        RegraDeEscala::MenorFolhaPrimeiro => {
-            escolher_menor_folha_primeiro(&contexto, &escalas, &folhas)
-        }
+    let grupo_escolhido = if primeiro_a_escala {
+        escolher_grupo_escala_primeiro(&contexto, &grupo, &faixas, &folhas)
+    } else {
+        escolher_grupo_menor_folha(&contexto, &grupo, &folhas)
     };
-    for (vista, &k) in vistas.iter_mut().zip(&escolha.ks) {
+    // Sem grupo automático (todo o conjunto comum com folha fixa), a folha comum (a dos quadros) é a
+    // primeira folha fixa do conjunto comum; sem nenhuma, a menor da lista.
+    let folha_comum = if grupo.is_empty() {
+        comuns
+            .iter()
+            .find_map(|&i| match configs[i].folha {
+                FolhaPedida::Fixa(f) => Some(f),
+                FolhaPedida::Automatica => None,
+            })
+            .unwrap_or(grupo_escolhido.folha)
+    } else {
+        grupo_escolhido.folha
+    };
+    let mut avisos = grupo_escolhido.avisos;
+    let mut nao_cabem = grupo_escolhido.nao_cabem;
+    let mut ks = grupo_escolhido.ks;
+    let mut folhas_das_vistas = vec![folha_comum; n];
+
+    // Vistas fora do grupo (escala ou folha fixa, situação, elevações): uma a uma.
+    for i in (0..n).filter(|i| !grupo.contains(i)) {
+        let escolha = escolher_vista_avulsa(
+            &contexto,
+            i,
+            &nomes[i],
+            configs[i],
+            fixa_k[i],
+            faixas[i],
+            &folhas,
+            folha_comum,
+        );
+        ks[i] = escolha.k;
+        folhas_das_vistas[i] = escolha.folha;
+        if let Some(aviso) = escolha.aviso {
+            avisos.push(aviso);
+        }
+        if escolha.nao_cabe {
+            nao_cabem.push(i);
+        }
+    }
+    for (vista, &k) in vistas.iter_mut().zip(&ks) {
         vista.definicao.escala = EscalaDaVista::nova(escalas[k]).unwrap_or(EscalaDaVista::PADRAO);
     }
-    Ok(escolha)
+    Ok(EscolhaDeFolhas {
+        caixas: caixas_nas_escalas(&contexto, &ks),
+        folhas: folhas_das_vistas,
+        folha_comum,
+        avisos,
+        nao_cabem,
+    })
 }
 
-/// A regra "escala primeiro" (T3 da 3ª revisão): ver [`escolher_folha_e_escalas`].
-fn escolher_escala_primeiro(
+/// O grupo na regra "escala primeiro" (T3 da 3ª revisão): uma escala só para as vistas do conjunto comum,
+/// a maior da faixa comum que cabe na maior folha, e a folha é a menor da lista em que ela cabe. Sem
+/// solução, a escala desce (com aviso) ou a vista sai como não cabe.
+fn escolher_grupo_escala_primeiro(
     ctx: &Contexto<'_>,
-    escalas: &[u32],
-    folhas: &[FormatoDaPrancha],
+    grupo: &[usize],
     faixas: &[FaixaDeEscala],
-    nomes: &[String],
-) -> EscolhaDeFolhas {
+    folhas: &[FormatoDaPrancha],
+) -> GrupoEscolhido {
     let n = ctx.n;
+    let escalas = ctx.escalas;
     let maior = folhas
         .last()
         .copied()
         .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
+    let menor = escalas.len().saturating_sub(1);
+    let mut ks = vec![menor; n];
+    let mut avisos: Vec<String> = Vec::new();
+    let mut nao_cabem: Vec<usize> = Vec::new();
+    if grupo.is_empty() {
+        return GrupoEscolhido {
+            ks,
+            folha: folhas.first().copied().unwrap_or(maior),
+            avisos,
+            nao_cabem,
+        };
+    }
     let janela_maxima = janela_util_da_folha(&maior);
-    let menor = escalas.len() - 1;
     let dentro: Vec<Vec<usize>> = faixas
         .iter()
         .map(|f| indices_na_faixa(escalas, *f))
@@ -2034,134 +2324,66 @@ fn escolher_escala_primeiro(
         .iter()
         .map(|f| indices_a_partir_do_teto(escalas, *f))
         .collect();
-    let comuns = ctx.comuns;
-    let mut ks = vec![menor; n];
-    let mut folhas_das_vistas = vec![maior; n];
-    let mut avisos: Vec<String> = Vec::new();
-    let mut nao_cabem: Vec<usize> = Vec::new();
-
-    // 1. Conjunto comum: uma escala só, e a folha é a menor da lista em que ela cabe.
-    let folha_comum = if comuns.is_empty() {
-        folhas.first().copied().unwrap_or(maior)
-    } else {
-        match ctx.escolher(comuns, &dentro, janela_maxima) {
+    let folha = match ctx.escolher(grupo, &dentro, janela_maxima) {
+        Some(kc) => {
+            for &i in grupo {
+                ks[i] = kc[i];
+            }
+            ctx.menor_folha(folhas, grupo, &ks).unwrap_or(maior)
+        }
+        None => match ctx.escolher(grupo, &abaixo, janela_maxima) {
             Some(kc) => {
-                for &i in comuns {
+                for &i in grupo {
                     ks[i] = kc[i];
                 }
-                ctx.menor_folha(folhas, comuns, &ks).unwrap_or(maior)
+                // Só aqui a escala desce abaixo do piso (A0 não comporta a vista na faixa).
+                let mais_miuda = grupo
+                    .iter()
+                    .map(|&i| escalas[ks[i]])
+                    .max()
+                    .unwrap_or(escalas[0]);
+                avisos.push(format!(
+                    "Nem a maior folha comporta as vistas na faixa de escala automática: a escala desceu até 1:{mais_miuda}. Confira a prancha."
+                ));
+                ctx.menor_folha(folhas, grupo, &ks).unwrap_or(maior)
             }
-            None => match ctx.escolher(comuns, &abaixo, janela_maxima) {
-                Some(kc) => {
-                    for &i in comuns {
-                        ks[i] = kc[i];
-                    }
-                    // Só aqui a escala desce abaixo do piso (A0 não comporta a vista na faixa).
-                    let mais_miuda = comuns
-                        .iter()
-                        .map(|&i| escalas[ks[i]])
-                        .max()
-                        .unwrap_or(escalas[0]);
-                    avisos.push(format!(
-                        "Nem a maior folha comporta as vistas na faixa de escala automática: a escala desceu até 1:{mais_miuda}. Confira a prancha."
-                    ));
-                    ctx.menor_folha(folhas, comuns, &ks).unwrap_or(maior)
+            None => {
+                // Nem na menor escala a maior folha comporta a vista: a maior folha na menor escala.
+                for &i in grupo {
+                    ks[i] = menor;
                 }
-                None => {
-                    // Nem na menor escala a maior folha comporta a vista: a maior folha na menor escala.
-                    for &i in comuns {
-                        ks[i] = menor;
-                    }
-                    avisos.push(format!(
-                        "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
-                        escalas[menor]
-                    ));
-                    nao_cabem.extend(ctx.nao_cabem(comuns, &ks, janela_maxima));
-                    maior
-                }
-            },
-        }
+                avisos.push(format!(
+                    "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
+                    escalas[menor]
+                ));
+                nao_cabem.extend(ctx.nao_cabem(grupo, &ks, janela_maxima));
+                maior
+            }
+        },
     };
-    for (i, folha) in folhas_das_vistas.iter_mut().enumerate() {
-        if comuns.contains(&i) {
-            *folha = folha_comum;
-        }
-    }
-
-    // 2. Fora do conjunto comum (a situação): a maior escala da faixa que cabe na folha comum; se não
-    // cabe, a menor folha da lista que a comporta (com aviso); se nem A0 comporta na faixa, desce a
-    // escala (aviso), e, se nem a menor escala basta, a vista sai como não cabe.
-    for i in (0..n).filter(|i| !comuns.contains(i)) {
-        let faixa = faixas[i];
-        if let Some(&k) = dentro[i]
-            .iter()
-            .find(|&&k| ctx.cabe(k, i, janela_util_da_folha(&folha_comum)))
-        {
-            ks[i] = k;
-            folhas_das_vistas[i] = folha_comum;
-            continue;
-        }
-        let achou = folhas.iter().find_map(|f| {
-            dentro[i]
-                .iter()
-                .find(|&&k| ctx.cabe(k, i, janela_util_da_folha(f)))
-                .map(|&k| (*f, k))
-        });
-        if let Some((f, k)) = achou {
-            ks[i] = k;
-            folhas_das_vistas[i] = f;
-            avisos.push(format!(
-                "{}: a folha do conjunto comum ({}) não comporta a vista na faixa de escala 1:{} a 1:{}; ela sai em {}, a menor folha da lista que a comporta.",
-                nomes[i],
-                folha_comum.rotulo(),
-                faixa.teto,
-                faixa.piso,
-                f.rotulo()
-            ));
-            continue;
-        }
-        if let Some(&k) = abaixo[i].iter().find(|&&k| ctx.cabe(k, i, janela_maxima)) {
-            ks[i] = k;
-            folhas_das_vistas[i] = maior;
-            avisos.push(format!(
-                "{}: nem a maior folha comporta a vista na faixa de escala automática: a escala desceu até 1:{}. Confira a prancha.",
-                nomes[i], escalas[k]
-            ));
-            continue;
-        }
-        ks[i] = menor;
-        folhas_das_vistas[i] = maior;
-        avisos.push(format!(
-            "{}: nenhuma folha da lista comporta a vista, nem na escala 1:{}: a vista sai na maior folha e pode sair cortada.",
-            nomes[i], escalas[menor]
-        ));
-        nao_cabem.push(i);
-    }
-    EscolhaDeFolhas {
-        caixas: caixas_nas_escalas(ctx, &ks),
+    GrupoEscolhido {
         ks,
-        folhas: folhas_das_vistas,
-        folha_comum,
+        folha,
         avisos,
         nao_cabem,
     }
 }
 
-/// A regra antiga, "menor folha primeiro": a menor folha em que todas as vistas cabem, com a maior
-/// escala que cabe nela. Uma folha só para todas.
-fn escolher_menor_folha_primeiro(
+/// O grupo na regra antiga, "menor folha primeiro": a menor folha em que todas as vistas do grupo cabem,
+/// com a maior escala que cabe nela. Uma folha só para o grupo.
+fn escolher_grupo_menor_folha(
     ctx: &Contexto<'_>,
-    escalas: &[u32],
+    grupo: &[usize],
     folhas: &[FormatoDaPrancha],
-) -> EscolhaDeFolhas {
+) -> GrupoEscolhido {
     let n = ctx.n;
+    let escalas = ctx.escalas;
     let todas_as_escalas: Vec<usize> = (0..escalas.len()).collect();
     let candidatas = vec![todas_as_escalas; n];
-    let ids: Vec<usize> = (0..n).collect();
     let achou = folhas.iter().find_map(|folha| {
         let janela = janela_util_da_folha(folha);
-        ctx.escolher(&ids, &candidatas, janela)
-            .filter(|ks| ctx.cabe_tudo(&ids, ks, janela))
+        ctx.escolher(grupo, &candidatas, janela)
+            .filter(|ks| ctx.cabe_tudo(grupo, ks, janela))
             .map(|ks| (*folha, ks))
     });
     let maior = folhas
@@ -2169,29 +2391,178 @@ fn escolher_menor_folha_primeiro(
         .copied()
         .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
     match achou {
-        Some((folha, ks)) => EscolhaDeFolhas {
-            caixas: caixas_nas_escalas(ctx, &ks),
+        Some((folha, ks)) => GrupoEscolhido {
             ks,
-            folhas: vec![folha; n],
-            folha_comum: folha,
+            folha,
             avisos: Vec::new(),
             nao_cabem: Vec::new(),
         },
         None => {
-            let menor = escalas.len() - 1;
+            let menor = escalas.len().saturating_sub(1);
             let ks = vec![menor; n];
             let aviso = format!(
                 "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
                 escalas[menor]
             );
-            let nao_cabem = ctx.nao_cabem(&ids, &ks, janela_util_da_folha(&maior));
-            EscolhaDeFolhas {
-                caixas: caixas_nas_escalas(ctx, &ks),
+            let nao_cabem = ctx.nao_cabem(grupo, &ks, janela_util_da_folha(&maior));
+            GrupoEscolhido {
                 ks,
-                folhas: vec![maior; n],
-                folha_comum: maior,
+                folha: maior,
                 avisos: vec![aviso],
                 nao_cabem,
+            }
+        }
+    }
+}
+
+/// Escolha de uma vista fora do grupo automático (ver [`escolher_folha_e_escalas`]). Com escala fixa, ela
+/// fica com essa escala e a folha é a fixa, ou a comum (se ela cabe sem folga), ou a menor da lista que
+/// cabe; se não cabe, `NAO_CABE`. Com escala automática, a faixa do tipo dá as candidatas, na folha fixa ou,
+/// no automático, na folha do conjunto comum antes das outras.
+#[allow(clippy::too_many_arguments)]
+fn escolher_vista_avulsa(
+    ctx: &Contexto<'_>,
+    i: usize,
+    nome: &str,
+    cfg: ConfigDaVista,
+    k_fixa: Option<usize>,
+    faixa: FaixaDeEscala,
+    folhas: &[FormatoDaPrancha],
+    folha_comum: FormatoDaPrancha,
+) -> EscolhaAvulsa {
+    let escalas = ctx.escalas;
+    let maior = folhas
+        .last()
+        .copied()
+        .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
+    let menor = escalas.len().saturating_sub(1);
+    if let Some(k) = k_fixa {
+        let caixa = ctx.medidas[k][i];
+        let folha = match cfg.folha {
+            FolhaPedida::Fixa(f) => f,
+            FolhaPedida::Automatica => {
+                let cabe_sem = |f: &FormatoDaPrancha| {
+                    cabe_sem_folga(caixa, escalas[k], janela_util_da_folha(f))
+                };
+                if cabe_sem(&folha_comum) {
+                    folha_comum
+                } else {
+                    folhas
+                        .iter()
+                        .find(|f| cabe_sem(f))
+                        .copied()
+                        .unwrap_or(maior)
+                }
+            }
+        };
+        if cabe_sem_folga(caixa, escalas[k], janela_util_da_folha(&folha)) {
+            return EscolhaAvulsa {
+                k,
+                folha,
+                aviso: None,
+                nao_cabe: false,
+            };
+        }
+        return EscolhaAvulsa {
+            k,
+            folha,
+            aviso: Some(format!(
+                "{nome}: a escala fixa 1:{} não cabe na folha {} (sem folga): a prancha sairia cortada. A escala pedida fica; troque a escala ou a folha.",
+                escalas[k],
+                folha.rotulo()
+            )),
+            nao_cabe: true,
+        };
+    }
+    // Escala automática: as escalas da faixa do tipo; abaixo do piso só se a faixa não serve.
+    let dentro = indices_na_faixa(escalas, faixa);
+    let abaixo = indices_a_partir_do_teto(escalas, faixa);
+    match cfg.folha {
+        FolhaPedida::Fixa(f) => {
+            let janela = janela_util_da_folha(&f);
+            if let Some(&k) = dentro.iter().find(|&&k| ctx.cabe(k, i, janela)) {
+                return EscolhaAvulsa {
+                    k,
+                    folha: f,
+                    aviso: None,
+                    nao_cabe: false,
+                };
+            }
+            if let Some(&k) = abaixo.iter().find(|&&k| ctx.cabe(k, i, janela)) {
+                return EscolhaAvulsa {
+                    k,
+                    folha: f,
+                    aviso: Some(format!(
+                        "{nome}: a folha fixa {} não comporta a vista na faixa de escala automática: a escala desceu até 1:{}. Confira a prancha.",
+                        f.rotulo(),
+                        escalas[k]
+                    )),
+                    nao_cabe: false,
+                };
+            }
+            EscolhaAvulsa {
+                k: menor,
+                folha: f,
+                aviso: Some(format!(
+                    "{nome}: a folha fixa {} não comporta a vista, nem na escala 1:{}: a vista sai cortada.",
+                    f.rotulo(),
+                    escalas[menor]
+                )),
+                nao_cabe: true,
+            }
+        }
+        FolhaPedida::Automatica => {
+            if let Some(&k) = dentro
+                .iter()
+                .find(|&&k| ctx.cabe(k, i, janela_util_da_folha(&folha_comum)))
+            {
+                return EscolhaAvulsa {
+                    k,
+                    folha: folha_comum,
+                    aviso: None,
+                    nao_cabe: false,
+                };
+            }
+            let achou = folhas.iter().find_map(|f| {
+                dentro
+                    .iter()
+                    .find(|&&k| ctx.cabe(k, i, janela_util_da_folha(f)))
+                    .map(|&k| (*f, k))
+            });
+            if let Some((f, k)) = achou {
+                return EscolhaAvulsa {
+                    k,
+                    folha: f,
+                    aviso: Some(format!(
+                        "{nome}: a folha do conjunto comum ({}) não comporta a vista na faixa de escala 1:{} a 1:{}; ela sai em {}, a menor folha da lista que a comporta.",
+                        folha_comum.rotulo(),
+                        faixa.teto,
+                        faixa.piso,
+                        f.rotulo()
+                    )),
+                    nao_cabe: false,
+                };
+            }
+            let janela_maxima = janela_util_da_folha(&maior);
+            if let Some(&k) = abaixo.iter().find(|&&k| ctx.cabe(k, i, janela_maxima)) {
+                return EscolhaAvulsa {
+                    k,
+                    folha: maior,
+                    aviso: Some(format!(
+                        "{nome}: nem a maior folha comporta a vista na faixa de escala automática: a escala desceu até 1:{}. Confira a prancha.",
+                        escalas[k]
+                    )),
+                    nao_cabe: false,
+                };
+            }
+            EscolhaAvulsa {
+                k: menor,
+                folha: maior,
+                aviso: Some(format!(
+                    "{nome}: nenhuma folha da lista comporta a vista, nem na escala 1:{}: a vista sai na maior folha e pode sair cortada.",
+                    escalas[menor]
+                )),
+                nao_cabe: true,
             }
         }
     }
@@ -2513,7 +2884,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             definicao: DefinicaoDeVista {
                 nome: "Planta de Situação".to_owned(),
                 tipo: TipoDaVista::Situacao,
-                escala: EscalaDaVista::nova(opcoes.escala_situacao)
+                escala: EscalaDaVista::nova(opcoes.vistas.situacao.escala_inicial(200))
                     .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
@@ -2538,7 +2909,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     escopo: EscopoDaVista::Nivel { nivel: None },
                     conteudo: ConteudoDaPlanta::SemMoveis,
                 },
-                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+                escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
+                    .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
     } else {
@@ -2551,7 +2923,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                         escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
                         conteudo: ConteudoDaPlanta::SemMoveis,
                     },
-                    escala: EscalaDaVista::nova(opcoes.escala_planta)
+                    escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
                         .unwrap_or(EscalaDaVista::PADRAO),
                 },
             });
@@ -2579,7 +2951,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                 tipo: TipoDaVista::Planta {
                     escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
                 },
-                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+                escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
+                    .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
     }
@@ -2597,7 +2970,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
                     conteudo: ConteudoDaPlanta::DemolirEConstruir,
                 },
-                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+                escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
+                    .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
     }
@@ -2609,7 +2983,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             definicao: DefinicaoDeVista {
                 nome: "Planta de Cobertura".to_owned(),
                 tipo: TipoDaVista::Cobertura,
-                escala: EscalaDaVista::nova(opcoes.escala_cobertura)
+                escala: EscalaDaVista::nova(opcoes.vistas.cobertura.escala_inicial(100))
                     .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
@@ -2637,7 +3011,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     ate,
                     olhar: olhar_para_a_maior_parte(projeto, None, de, ate, true),
                 },
-                escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
+                escala: EscalaDaVista::nova(opcoes.vistas.corte.escala_inicial(50))
+                    .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
     }
@@ -2655,7 +3030,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                 definicao: DefinicaoDeVista {
                     nome: nome.to_owned(),
                     tipo: TipoDaVista::Fachada { olhando_para: dir },
-                    escala: EscalaDaVista::nova(opcoes.escala_fachada)
+                    escala: EscalaDaVista::nova(opcoes.vistas.fachada.escala_inicial(50))
                         .unwrap_or(EscalaDaVista::PADRAO),
                 },
             });
@@ -2677,7 +3052,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                         escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
                         conteudo: ConteudoDaPlanta::SemMoveis,
                     },
-                    escala: EscalaDaVista::nova(opcoes.escala_planta)
+                    escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
                         .unwrap_or(EscalaDaVista::PADRAO),
                 },
             });
@@ -2712,7 +3087,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     tipo: TipoDaVista::PlantaDeForro {
                         escopo: EscopoDaVista::Nivel { nivel: Some(id_n) },
                     },
-                    escala: EscalaDaVista::nova(opcoes.escala_planta)
+                    escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
                         .unwrap_or(EscalaDaVista::PADRAO),
                 },
             });
@@ -2733,7 +3108,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
                     conteudo: ConteudoDaPlanta::Pontos,
                 },
-                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+                escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
+                    .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
     }
@@ -2753,7 +3129,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     parede,
                     olhando_para,
                 },
-                escala: EscalaDaVista::nova(opcoes.escala_fachada).unwrap_or(EscalaDaVista::PADRAO),
+                escala: EscalaDaVista::nova(opcoes.vistas.elevacao.escala_inicial(50))
+                    .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
     }
@@ -2764,8 +3141,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     // Folha de cada prancha, e a do conjunto comum (T3 da 3ª revisão: a situação pode ter a sua).
     // R9: as caixas das vistas na escala escolhida, medidas na escolha (quando houve), não de novo.
     let mut caixas_medidas: Option<Vec<Option<[f64; 4]>>> = None;
-    let (formatos, formato_comum): (Vec<FormatoDaPrancha>, FormatoDaPrancha) = if opcoes.automatico
-    {
+    let (formatos, formato_comum): (Vec<FormatoDaPrancha>, FormatoDaPrancha) =
         match escolher_folha_e_escalas(projeto, &mut vistas, opcoes) {
             Ok(escolha) => {
                 avisos.extend(escolha.avisos);
@@ -2775,24 +3151,19 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             }
             Err(_) => {
                 avisos.push(
-                    "Não foi possível medir as vistas: o caderno usou a folha e as escalas fixas das opções."
+                    "Não foi possível medir as vistas: o caderno usou as folhas e as escalas pedidas, sem conferir o encaixe."
                         .to_owned(),
                 );
-                (vec![opcoes.formato; vistas.len()], opcoes.formato)
+                let folhas = vistas
+                    .iter()
+                    .map(|v| match opcoes.vistas.de_tipo(&v.definicao.tipo).folha {
+                        FolhaPedida::Fixa(f) => f,
+                        FolhaPedida::Automatica => FormatoDaPrancha::A3_PAISAGEM,
+                    })
+                    .collect();
+                (folhas, FormatoDaPrancha::A3_PAISAGEM)
             }
-        }
-    } else {
-        // T10 (3ª revisão): no modo manual, a vista que não cabe na folha troca de escala (com aviso)
-        // ou vira NAO_CABE (pendência).
-        match ajustar_escalas_do_modo_manual(projeto, &mut vistas, opcoes.formato, &mut avisos) {
-            Ok(indices) => nao_cabem = indices,
-            Err(_) => avisos.push(
-                "Não foi possível medir as vistas: o caderno usou as escalas pedidas, sem conferir a folha."
-                    .to_owned(),
-            ),
-        }
-        (vec![opcoes.formato; vistas.len()], opcoes.formato)
-    };
+        };
     avisos.extend(aviso_de_paginacao);
     avisos.extend(opcoes.avisos_de_carga.iter().cloned());
     // R9 e S5: os avisos de cada vista (na escala que ela leva, com as etiquetas dela) chegam ao plano.
@@ -2854,12 +3225,17 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         None => caixas_das_vistas_planejadas(projeto, &vistas)
             .unwrap_or_else(|_| vec![None; vistas.len()]),
     };
+    // As elevações saem na folha delas, se a folha é fixa; senão, na folha comum.
+    let folha_das_elevacoes = match opcoes.vistas.elevacao.folha {
+        FolhaPedida::Fixa(f) => f,
+        FolhaPedida::Automatica => formato_comum,
+    };
     let grupos = agrupar_elevacoes(
         &caixas_das_elevacoes,
         &vistas,
         &formatos,
         &indices_elevacoes,
-        formato_comum,
+        folha_das_elevacoes,
     );
     let total_grupos = grupos.len();
     for (k, (folha, grupo)) in grupos.into_iter().enumerate() {

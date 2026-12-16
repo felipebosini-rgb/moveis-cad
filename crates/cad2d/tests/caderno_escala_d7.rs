@@ -153,7 +153,8 @@ fn escala_e_folha_da_casa_pela_regra() {
 }
 
 /// A regra antiga (`MenorFolhaPrimeiro`, mantida por opção): a menor folha em que tudo cabe, e nela
-/// a maior escala que cabe. Na casa-teste: A3, plantas em 1:50 e situação em 1:75.
+/// a maior escala que cabe. Na casa-teste: A3, plantas em 1:75 (R1: com o carimbo de 80 mm, 1:50 não cabe
+/// na A3) e situação em 1:75.
 #[test]
 fn regra_antiga_menor_folha_primeiro_continua_por_opcao() {
     let casa = casa_d7::montar_casa_d7();
@@ -163,8 +164,7 @@ fn regra_antiga_menor_folha_primeiro_continua_por_opcao() {
     };
     let plano = gerar(&casa.projeto, &opcoes);
     // R1: o carimbo de arquitetura (80 mm) tira 26 mm da grade, e o 1:50 das plantas não cabe na A3. A regra
-    // antiga pega a A3 e a maior escala que cabe nela: 1:75, a escala fixa da situação, que entra na
-    // escolha automática (R7 corrige isso e volta a escolha para 1:100).
+    // antiga pega a A3 e a maior escala da lista do escritório que cabe nela: 1:75 (a lista padrão tem 75).
     assert_eq!(plano.pranchas[0].formato, FormatoDaPrancha::A3_PAISAGEM);
     let escala = |nome: &str| {
         plano

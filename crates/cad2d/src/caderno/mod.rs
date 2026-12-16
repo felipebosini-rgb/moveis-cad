@@ -2248,12 +2248,21 @@ fn escolher_folha_e_escalas(
     if escalas.is_empty() {
         escalas = ESCALAS_DO_ESCRITORIO_PADRAO.to_vec();
     }
+    // R7: a escolha automática usa só a lista do escritório; a escala fixa de uma vista (fora dela) entra
+    // na lista só para essa vista e não vira candidata das outras.
+    let da_lista: Vec<u32> = escalas.clone();
     escalas.extend(configs.iter().filter_map(|c| match c.escala {
         EscalaPedida::Fixa(d) => Some(d),
         EscalaPedida::Automatica => None,
     }));
     escalas.sort_unstable();
     escalas.dedup();
+    let automaticas: Vec<usize> = escalas
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| da_lista.contains(d))
+        .map(|(k, _)| k)
+        .collect();
     let mut folhas = opcoes.folhas_do_escritorio.clone();
     if folhas.is_empty() {
         folhas = folhas_do_escritorio_padrao();
@@ -2305,6 +2314,7 @@ fn escolher_folha_e_escalas(
     }
     let contexto = Contexto {
         escalas: &escalas,
+        automaticas: &automaticas,
         medidas: &medidas,
         comuns: &do_grupo_comum,
         n,
@@ -2382,7 +2392,7 @@ fn escolher_grupo_escala_primeiro(
         .last()
         .copied()
         .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
-    let menor = escalas.len().saturating_sub(1);
+    let menor = ctx.menor_automatica();
     let mut ks = vec![menor; n];
     let mut avisos: Vec<String> = Vec::new();
     let mut nao_cabem: Vec<usize> = Vec::new();
@@ -2397,12 +2407,12 @@ fn escolher_grupo_escala_primeiro(
     let janela_maxima = ctx.janela(&maior);
     let dentro: Vec<Vec<usize>> = faixas
         .iter()
-        .map(|f| indices_na_faixa(escalas, *f))
+        .map(|f| indices_na_faixa(escalas, ctx.automaticas, *f))
         .collect();
     // Abaixo do piso: tudo a partir do teto (a escala desce só se a faixa não serve na maior folha).
     let abaixo: Vec<Vec<usize>> = faixas
         .iter()
-        .map(|f| indices_a_partir_do_teto(escalas, *f))
+        .map(|f| indices_a_partir_do_teto(escalas, ctx.automaticas, *f))
         .collect();
     let folha = match ctx.escolher(grupo, &dentro, janela_maxima) {
         Some(kc) => {
@@ -2458,7 +2468,7 @@ fn escolher_grupo_menor_folha(
 ) -> GrupoEscolhido {
     let n = ctx.n;
     let escalas = ctx.escalas;
-    let todas_as_escalas: Vec<usize> = (0..escalas.len()).collect();
+    let todas_as_escalas: Vec<usize> = ctx.automaticas.to_vec();
     let candidatas = vec![todas_as_escalas; n];
     let achou = folhas.iter().find_map(|folha| {
         let janela = ctx.janela(folha);
@@ -2478,7 +2488,7 @@ fn escolher_grupo_menor_folha(
             nao_cabem: Vec::new(),
         },
         None => {
-            let menor = escalas.len().saturating_sub(1);
+            let menor = ctx.menor_automatica();
             let ks = vec![menor; n];
             let aviso = format!(
                 "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
@@ -2515,7 +2525,7 @@ fn escolher_vista_avulsa(
         .last()
         .copied()
         .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
-    let menor = escalas.len().saturating_sub(1);
+    let menor = ctx.menor_automatica();
     if let Some(k) = k_fixa {
         let caixa = ctx.medidas[k][i];
         let folha = match cfg.folha {
@@ -2554,8 +2564,8 @@ fn escolher_vista_avulsa(
         };
     }
     // Escala automática: as escalas da faixa do tipo; abaixo do piso só se a faixa não serve.
-    let dentro = indices_na_faixa(escalas, faixa);
-    let abaixo = indices_a_partir_do_teto(escalas, faixa);
+    let dentro = indices_na_faixa(escalas, ctx.automaticas, faixa);
+    let abaixo = indices_a_partir_do_teto(escalas, ctx.automaticas, faixa);
     match cfg.folha {
         FolhaPedida::Fixa(f) => {
             let janela = ctx.janela(&f);
@@ -2648,15 +2658,23 @@ fn escolher_vista_avulsa(
 }
 
 /// Índices (em `escalas`) das escalas que cabem na faixa `f`: `teto <= denominador <= piso`.
-fn indices_na_faixa(escalas: &[u32], f: FaixaDeEscala) -> Vec<usize> {
-    (0..escalas.len())
+fn indices_na_faixa(escalas: &[u32], automaticas: &[usize], f: FaixaDeEscala) -> Vec<usize> {
+    automaticas
+        .iter()
+        .copied()
         .filter(|&k| f.teto <= escalas[k] && escalas[k] <= f.piso)
         .collect()
 }
 
 /// Índices das escalas a partir do teto de `f` (a faixa e tudo abaixo do piso), em ordem crescente.
-fn indices_a_partir_do_teto(escalas: &[u32], f: FaixaDeEscala) -> Vec<usize> {
-    (0..escalas.len())
+fn indices_a_partir_do_teto(
+    escalas: &[u32],
+    automaticas: &[usize],
+    f: FaixaDeEscala,
+) -> Vec<usize> {
+    automaticas
+        .iter()
+        .copied()
         .filter(|&k| f.teto <= escalas[k])
         .collect()
 }
@@ -2665,6 +2683,8 @@ fn indices_a_partir_do_teto(escalas: &[u32], f: FaixaDeEscala) -> Vec<usize> {
 /// comum (plantas, cortes, fachadas, forro e cobertura).
 struct Contexto<'a> {
     escalas: &'a [u32],
+    /// Os índices de `escalas` que a escolha automática pode usar (a lista do escritório, em ordem).
+    automaticas: &'a [usize],
     medidas: &'a [Vec<Option<[f64; 4]>>],
     comuns: &'a [usize],
     n: usize,
@@ -2673,6 +2693,14 @@ struct Contexto<'a> {
 }
 
 impl Contexto<'_> {
+    /// A menor escala automática (a última da lista do escritório): a queda de último recurso.
+    fn menor_automatica(&self) -> usize {
+        self.automaticas
+            .last()
+            .copied()
+            .unwrap_or_else(|| self.escalas.len().saturating_sub(1))
+    }
+
     /// A janela útil da folha `f` com o carimbo do plano.
     fn janela(&self, f: &FormatoDaPrancha) -> (f64, f64) {
         janela_util_em(f, self.reserva)

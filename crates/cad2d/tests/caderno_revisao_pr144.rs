@@ -412,3 +412,94 @@ fn p5_campo_do_carimbo_editado_nao_duplica_a_prancha() {
         "o campo editado à mão vai para a prancha regenerada"
     );
 }
+
+/// Um projeto com uma parede de `comprimento` mm e uma janela, num nível com um ambiente (a planta e os cortes
+/// saem com a escala automática).
+fn parede_de(comprimento: f64) -> Projeto {
+    use modelo::{Abertura, Ambiente, LadoReferencia, Parede, TipoAbertura};
+    let mut p = Projeto::novo("Parede");
+    p.transacao("parede", |tx| {
+        let n = tx.inserir(Nivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2800.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let amb = tx.inserir(Ambiente {
+            nome: "Sala".into(),
+            pe_direito: 2800.0,
+            ordem: 0,
+            nivel: Some(n),
+            etiquetas: vec![],
+            codigo: 1,
+        });
+        let parede = tx.inserir(Parede {
+            ambiente: amb,
+            nivel: None,
+            inicio: PontoPlanta::novo(0.0, 0.0),
+            fim: PontoPlanta::novo(comprimento, 0.0),
+            espessura: 150.0,
+            altura: 2800.0,
+            lado_referencia: LadoReferencia::Centro,
+            material_face_esquerda: None,
+            material_face_direita: None,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        });
+        tx.inserir(Abertura {
+            parede,
+            tipo: TipoAbertura::Janela,
+            posicao: comprimento / 2.0,
+            largura: 1000.0,
+            altura: 1200.0,
+            peitoril: 1000.0,
+            sentido: None,
+            detalhe: None,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        });
+        Ok(())
+    })
+    .expect("projeto");
+    p
+}
+
+/// R7 (IMPORTANTE, sonda S4): a escala fixa de uma vista (1:75, fora da lista do escritório) não entra na
+/// escolha automática das outras vistas. Controle: sem a fixa, tudo sai em 1:100 (a lista é 25, 50, 100...).
+#[test]
+fn r7_escala_fixa_fora_da_lista_nao_contamina_o_automatico() {
+    let p = parede_de(60_000.0);
+    let mut op = OpcoesDoCaderno {
+        escalas_do_escritorio: vec![25, 50, 100, 200, 500],
+        ..OpcoesDoCaderno::default()
+    };
+    let controle = gerar(&p, &op);
+    op.vistas.situacao.escala = cad2d::caderno::EscalaPedida::Fixa(75);
+    let com_fixa = gerar(&p, &op);
+    let usa_75 = com_fixa
+        .vistas
+        .iter()
+        .filter(|v| v.definicao.nome != "Planta de Situação")
+        .any(|v| v.definicao.escala.denominador() == 75);
+    assert!(
+        !usa_75,
+        "uma vista automática pegou 1:75, que não está na lista do escritório"
+    );
+    // A fixa continua na situação.
+    assert!(com_fixa.vistas.iter().any(
+        |v| v.definicao.nome == "Planta de Situação" && v.definicao.escala.denominador() == 75
+    ));
+    // O controle (sem a fixa) e a versão com a fixa dão a mesma escala para as automáticas.
+    let escala_da = |plano: &cad2d::caderno::PlanoDoCaderno, nome: &str| {
+        plano
+            .vistas
+            .iter()
+            .find(|v| v.definicao.nome == nome)
+            .map(|v| v.definicao.escala.denominador())
+    };
+    assert_eq!(
+        escala_da(&controle, "Corte AA"),
+        escala_da(&com_fixa, "Corte AA")
+    );
+}

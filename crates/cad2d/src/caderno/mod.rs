@@ -3030,6 +3030,9 @@ fn dentro_do_contorno(contorno: &[PontoPlanta], x: f64, y: f64) -> bool {
     dentro
 }
 
+/// Uma elevação de cômodo molhado: o nome da vista, a parede e o lado de onde se olha.
+type ElevacaoMolhada = (String, Id<Parede>, DirecaoCardeal);
+
 /// As elevações dos cômodos molhados (D7 item 6): uma por parede do cômodo, com o nome e a direção
 /// do olhar. Parede do cômodo é a do mesmo nível que tem trecho sobre uma aresta do contorno do
 /// cômodo, no eixo da parede ou numa das faces (R3 da revisão do PR 143: o contorno detectado pelo
@@ -3040,7 +3043,7 @@ fn dentro_do_contorno(contorno: &[PontoPlanta], x: f64, y: f64) -> bool {
 fn elevacoes_dos_comodos_molhados(
     projeto: &Projeto,
     termos: &[String],
-) -> (Vec<(String, Id<Parede>, DirecaoCardeal)>, Vec<String>) {
+) -> (Vec<ElevacaoMolhada>, Vec<String>) {
     const TOL: f64 = 1.0;
     // Folga para a aresta casar com a face: além da meia espessura, o arredondamento do contorno.
     const TOL_FACE: f64 = 20.0;

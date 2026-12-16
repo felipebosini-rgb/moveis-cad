@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use modelo::{
-    ApoioDoPonto, COR_POR_CAMADA, Camada, Carimbo, Comodo, ConteudoDaPlanta, DefinicaoDeVista,
+    ApoioDoPonto, Bloco, COR_POR_CAMADA, Camada, Carimbo, Comodo, ConteudoDaPlanta, DefinicaoDeVista,
     Desenho2D, DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA,
     ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
     ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
@@ -44,6 +44,7 @@ use carimbo::{
     AlturaDoCarimbo, atualizar_campos_do_caderno, campos_do_caderno, modelo_do_carimbo,
     pacote_de_arquitetura, registro_do_caderno, registro_dos_campos,
 };
+use crate::prancha::carimbo::NOME_DO_BLOCO_ARQUITETURA;
 pub use carimbo::{
     CAMPO_DO_CADERNO, CarimboPlanejado, DadosDoCarimboDoCaderno, fase_das_pranchas_do_caderno,
 };
@@ -1339,12 +1340,40 @@ pub enum ErroExportacaoCaderno {
     Pdf(ErroDoPdf),
 }
 
+/// O bloco tem o atributo `etiqueta` (um ATTDEF com essa etiqueta).
+fn bloco_tem_atributo(bloco: &Bloco, etiqueta: &str) -> bool {
+    bloco
+        .entidades
+        .iter()
+        .any(|e| matches!(&e.forma, Forma2D::DefinicaoAtributo(d) if d.etiqueta == etiqueta))
+}
+
+/// S4 (2ª revisão): a prancha leva um carimbo da empresa cujo bloco não tem OBSERVACOES, onde o selo CONFERIR
+/// iria. Pelo bloco no desenho da prancha; `false` se o bloco não está lá (fica como antes).
+fn bloco_da_empresa_sem_observacoes(projeto: &Projeto, id: Id<Prancha>, prancha: &Prancha) -> bool {
+    let ModeloDoCarimbo::Bloco { nome } = &prancha.carimbo.modelo else {
+        return false;
+    };
+    if nome == NOME_DO_BLOCO_ARQUITETURA {
+        return false;
+    }
+    projeto
+        .vista()
+        .desenho_da_prancha(id)
+        .and_then(|(_, des)| des.documento.bloco(nome))
+        .is_some_and(|bloco| !bloco_tem_atributo(bloco, "OBSERVACOES"))
+}
+
 /// O selo do carimbo na exportação (A10): CONFERIR enquanto houver pendência e a fase padrão
 /// quando não houver. Só troca o que o caderno escreveu; o que a pessoa digitou fica.
-fn selo_da_exportacao(carimbo: &Carimbo, com_pendencia: bool) -> Carimbo {
+/// S4: com o carimbo da empresa sem OBSERVACOES (`sem_observacoes`), o selo vai na FASE, qualquer que seja a fase.
+fn selo_da_exportacao(carimbo: &Carimbo, com_pendencia: bool, sem_observacoes: bool) -> Carimbo {
     let mut c = carimbo.clone();
     let fase = c.campos.get(CAMPO_FASE_CADERNO).cloned();
-    if com_pendencia {
+    if com_pendencia && sem_observacoes {
+        c.campos
+            .insert(CAMPO_FASE_CADERNO.to_owned(), CARIMBO_PENDENCIA.to_owned());
+    } else if com_pendencia {
         if fase.as_deref() == Some(FASE_PADRAO_CADERNO) {
             c.campos
                 .insert(CAMPO_FASE_CADERNO.to_owned(), CARIMBO_PENDENCIA.to_owned());
@@ -1392,6 +1421,7 @@ pub fn selo_da_prancha_na_exportacao(projeto: &Projeto, prancha: Id<Prancha>) ->
     Some(selo_da_exportacao(
         &p.carimbo,
         !pendencias(projeto).is_empty(),
+        bloco_da_empresa_sem_observacoes(projeto, prancha, p),
     ))
 }
 
@@ -1404,9 +1434,10 @@ fn projeto_com_selo(
     let ajuste: Vec<(Id<Prancha>, Carimbo)> = pranchas
         .iter()
         .filter_map(|&id| {
-            projeto
-                .obter(id)
-                .map(|p| (id, selo_da_exportacao(&p.carimbo, com_pendencia)))
+            projeto.obter(id).map(|p| {
+                let sem_observacoes = bloco_da_empresa_sem_observacoes(projeto, id, p);
+                (id, selo_da_exportacao(&p.carimbo, com_pendencia, sem_observacoes))
+            })
         })
         .collect();
     let mut copia = projeto.clone();
@@ -3241,6 +3272,17 @@ pub fn gerar_com_dados(
     // saem em cada prancha; o registro deles vai junto, para a regeneração saber o que a pessoa mudou.
     let (campos_do_carimbo, avisos_do_carimbo) = campos_do_caderno(projeto, &opcoes.fase, dados);
     avisos.extend(avisos_do_carimbo);
+    // S4 (2ª revisão): o carimbo da empresa sem FASE nem OBSERVACOES não tem onde pôr o selo CONFERIR.
+    if let Some(pacote) = &dados.carimbo_da_empresa
+        && !bloco_tem_atributo(&pacote.bloco, "FASE")
+        && !bloco_tem_atributo(&pacote.bloco, "OBSERVACOES")
+    {
+        avisos.push(
+            "O carimbo da empresa não tem campo para o selo CONFERIR (nem FASE nem OBSERVACOES): \
+             as pranchas com pendência saem sem ele."
+                .to_owned(),
+        );
+    }
     let carimbo_planejado = CarimboPlanejado {
         de_arquitetura: dados.carimbo_da_empresa.is_none(),
         pacote: dados

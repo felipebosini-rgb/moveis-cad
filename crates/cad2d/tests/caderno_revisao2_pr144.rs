@@ -4,8 +4,16 @@
 #[path = "comum/casa_d7.rs"]
 mod casa_d7;
 
-use cad2d::caderno::{DadosDoCarimboDoCaderno, OpcoesDoCaderno, aplicar, gerar, gerar_com_dados};
-use modelo::{Ambiente, Fase, Id, LadoReferencia, Parede, PontoPlanta, Prancha, Projeto};
+use cad2d::caderno::{
+    CARIMBO_PENDENCIA, DadosDoCarimboDoCaderno, OpcoesDoCaderno, aplicar, exportar_pdf_caderno,
+    gerar, gerar_com_dados, selo_da_prancha_na_exportacao,
+};
+use cad2d::prancha::{OpcoesDaPrancha, PacoteDoCarimbo};
+use cad2d::saida::pdf::OpcoesDoPdf;
+use modelo::{
+    Agua, Ambiente, Bloco, Cobertura, DefinicaoAtributo, Entidade2D, Fase, Forma2D, Id,
+    LadoReferencia, Nivel, Parede, PontoPlanta, Prancha, Projeto, Propriedades, Texto, Vetor3D,
+};
 
 /// FNV-1a de 64 bits, igual ao do caderno (a impressão digital gravada em `ASSINATURA_CADERNO`).
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -231,5 +239,163 @@ fn s3_parede_sem_nivel_conta_uma_vez_na_area_construida() {
     assert_eq!(
         sem_nivel, com_nivel,
         "a parede de ambiente sem nível contou duas vezes"
+    );
+}
+
+/// Os fluxos do PDF descompactados (o texto das pranchas fica neles).
+fn conteudo_descompactado(pdf: &[u8]) -> Vec<u8> {
+    let mut saida = Vec::new();
+    let mut i = 0;
+    while let Some(pos) = pdf[i..].windows(7).position(|w| w == b"stream\n") {
+        let inicio = i + pos + 7;
+        let Some(fim_rel) = pdf[inicio..].windows(9).position(|w| w == b"endstream") else {
+            break;
+        };
+        let fim = inicio + fim_rel;
+        if let Ok(bytes) = miniz_oxide::inflate::decompress_to_vec_zlib(&pdf[inicio..fim]) {
+            saida.extend_from_slice(&bytes);
+            saida.push(b'\n');
+        }
+        i = fim + 9;
+    }
+    saida
+}
+
+/// Um projeto com uma pendência (cobertura sem caimento): o caderno gera o selo CONFERIR.
+fn projeto_com_pendencia() -> Projeto {
+    let mut projeto = Projeto::novo("S4");
+    projeto
+        .transacao("nível e cobertura sem caimento", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            tx.inserir(Cobertura {
+                nivel,
+                contorno: vec![
+                    PontoPlanta::novo(0.0, 0.0),
+                    PontoPlanta::novo(4000.0, 0.0),
+                    PontoPlanta::novo(4000.0, 3000.0),
+                    PontoPlanta::novo(0.0, 3000.0),
+                ],
+                aguas: vec![Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: None,
+                }],
+                beiral: 0.0,
+                platibanda: None,
+                material: None,
+                acabamento: String::new(),
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .unwrap();
+    projeto
+}
+
+/// Um bloco de carimbo da empresa com os atributos dados (um por etiqueta, na linha de baixo).
+fn bloco_da_empresa(etiquetas: &[&str]) -> Bloco {
+    let attdef = |etiqueta: &str, x: f64| Entidade2D {
+        id: Id::novo(),
+        comuns: Propriedades::default(),
+        forma: Forma2D::DefinicaoAtributo(DefinicaoAtributo {
+            texto: Texto {
+                posicao: Vetor3D::novo(x, 5.0, 0.0),
+                ponto_alinhamento: Vetor3D::novo(x, 5.0, 0.0),
+                altura: 3.0,
+                ..Texto::default()
+            },
+            etiqueta: etiqueta.to_owned(),
+            opcoes: 0,
+            pergunta: String::new(),
+        }),
+    };
+    let mut b = Bloco::novo("CARIMBO_DA_EMPRESA");
+    b.entidades = etiquetas
+        .iter()
+        .enumerate()
+        .map(|(i, e)| attdef(e, 10.0 + 40.0 * i as f64))
+        .collect();
+    b
+}
+
+fn pacote_da_empresa(bloco: Bloco) -> PacoteDoCarimbo {
+    PacoteDoCarimbo {
+        bloco,
+        dependencias: vec![],
+        camadas: vec![],
+        tipos_linha: vec![],
+        estilos_texto: vec![],
+    }
+}
+
+/// S4 (2ª revisão, regressão do R2): com pendência, o carimbo da empresa sem OBSERVACOES leva o selo CONFERIR na
+/// FASE, qualquer que seja a fase (como na main). Antes, só a fase padrão tinha o selo; nas outras ele
+/// sumia do PDF rascunho.
+#[test]
+fn s4_selo_conferir_no_carimbo_da_empresa_sem_observacoes() {
+    let bloco = bloco_da_empresa(&["FOLHA", "FASE"]);
+    for fase in ["Projeto Executivo", "Anteprojeto"] {
+        let mut projeto = projeto_com_pendencia();
+        let opcoes = OpcoesDoCaderno {
+            fase: fase.to_owned(),
+            ..OpcoesDoCaderno::default()
+        };
+        let dados = DadosDoCarimboDoCaderno {
+            carimbo_da_empresa: Some(pacote_da_empresa(bloco.clone())),
+            ..DadosDoCarimboDoCaderno::default()
+        };
+        let plano = gerar_com_dados(&projeto, &opcoes, &dados);
+        assert!(
+            !plano.avisos.iter().any(|a| a.contains("não tem campo")),
+            "bloco com FASE não deve avisar: {:?}",
+            plano.avisos
+        );
+        let res = aplicar(&mut projeto, &plano).expect("aplicar");
+        let id = res.pranchas_criadas[0];
+        let selo = selo_da_prancha_na_exportacao(&projeto, id).expect("selo");
+        assert_eq!(
+            selo.campos.get("FASE").map(String::as_str),
+            Some(CARIMBO_PENDENCIA),
+            "fase «{fase}»: o selo CONFERIR não foi para a FASE"
+        );
+        let pdf = exportar_pdf_caderno(
+            &projeto,
+            &[id],
+            &OpcoesDaPrancha::default(),
+            &OpcoesDoPdf::default(),
+            true,
+        )
+        .expect("pdf rascunho");
+        assert!(
+            conteudo_descompactado(&pdf.bytes)
+                .windows(8)
+                .any(|w| w == b"CONFERIR"),
+            "fase «{fase}»: o PDF rascunho sai sem CONFERIR"
+        );
+    }
+}
+
+/// S4: o carimbo da empresa sem FASE nem OBSERVACOES não tem onde pôr o selo: o caderno avisa.
+#[test]
+fn s4_carimbo_da_empresa_sem_campo_para_o_selo_avisa() {
+    let projeto = projeto_com_pendencia();
+    let dados = DadosDoCarimboDoCaderno {
+        carimbo_da_empresa: Some(pacote_da_empresa(bloco_da_empresa(&["FOLHA"]))),
+        ..DadosDoCarimboDoCaderno::default()
+    };
+    let plano = gerar_com_dados(&projeto, &OpcoesDoCaderno::default(), &dados);
+    assert!(
+        plano
+            .avisos
+            .iter()
+            .any(|a| a.contains("carimbo da empresa não tem campo para o selo CONFERIR")),
+        "avisos: {:?}",
+        plano.avisos
     );
 }

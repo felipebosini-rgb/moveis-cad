@@ -5,11 +5,12 @@
 mod casa_d7;
 mod comum_prancha;
 
-use cad2d::caderno::{OpcoesDoCaderno, aplicar, gerar};
+use cad2d::caderno::{OpcoesDoCaderno, aplicar, exportar_pdf_caderno, gerar};
 use cad2d::exibicao::FormaPrimitiva;
 use cad2d::prancha::{CacheDeVistas, OpcoesDaPrancha, montar_prancha};
-use comum_prancha::versao;
-use modelo::{Forma2D, ModeloDoCarimbo};
+use cad2d::saida::pdf::OpcoesDoPdf;
+use comum_prancha::{textos, versao};
+use modelo::{Agua, Cobertura, Fase, Forma2D, ModeloDoCarimbo, Nivel, PontoPlanta, Projeto};
 
 /// Largura e altura do bloco de arquitetura (AX-CARIMBO-ARQ), em mm de papel.
 const LARGURA: f64 = 175.0;
@@ -94,5 +95,115 @@ fn r1_janelas_e_desenho_ficam_fora_do_carimbo_de_arquitetura() {
     assert!(
         pranchas_com_bloco > 0,
         "a casa-teste deveria ter pranchas com o bloco de arquitetura"
+    );
+}
+
+/// Um projeto com uma pendência (cobertura sem caimento): o caderno gera o selo CONFERIR.
+fn projeto_com_pendencia() -> Projeto {
+    let mut projeto = Projeto::novo("R2");
+    projeto
+        .transacao("nível e cobertura sem caimento", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            tx.inserir(Cobertura {
+                nivel,
+                contorno: vec![
+                    PontoPlanta::novo(0.0, 0.0),
+                    PontoPlanta::novo(4000.0, 0.0),
+                    PontoPlanta::novo(4000.0, 3000.0),
+                    PontoPlanta::novo(0.0, 3000.0),
+                ],
+                aguas: vec![Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: None,
+                }],
+                beiral: 0.0,
+                platibanda: None,
+                material: None,
+                acabamento: String::new(),
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .unwrap();
+    projeto
+}
+
+/// Os fluxos do PDF descompactados (o texto das pranchas fica neles, em fontes simples).
+fn conteudo_descompactado(pdf: &[u8]) -> Vec<u8> {
+    let mut saida = Vec::new();
+    let mut i = 0;
+    while let Some(pos) = pdf[i..].windows(7).position(|w| w == b"stream\n") {
+        let inicio = i + pos + 7;
+        let Some(fim_rel) = pdf[inicio..].windows(9).position(|w| w == b"endstream") else {
+            break;
+        };
+        let fim = inicio + fim_rel;
+        if let Ok(bytes) = miniz_oxide::inflate::decompress_to_vec_zlib(&pdf[inicio..fim]) {
+            saida.extend_from_slice(&bytes);
+            saida.push(b'\n');
+        }
+        i = fim + 9;
+    }
+    saida
+}
+
+/// R2 (BLOQUEANTE): com pendência, o selo CONFERIR sai na tela e no PDF rascunho em qualquer fase. Antes,
+/// só a fase padrão "Projeto Executivo" tinha o selo: o bloco de arquitetura não tinha o campo OBSERVACOES,
+/// que é onde o selo vai nas outras fases.
+#[test]
+fn r2_selo_conferir_em_toda_fase_com_pendencia() {
+    let mut resultados = Vec::new();
+    for fase in [
+        "Projeto Executivo",
+        "Projeto executivo",
+        "Anteprojeto",
+        "Estudo preliminar",
+    ] {
+        let mut projeto = projeto_com_pendencia();
+        let opcoes = OpcoesDoCaderno {
+            fase: fase.to_owned(),
+            ..OpcoesDoCaderno::default()
+        };
+        let plano = gerar(&projeto, &opcoes);
+        assert!(plano.tem_carimbo_conferir, "há pendência");
+        let res = aplicar(&mut projeto, &plano).expect("aplicar");
+        let id = res.pranchas_criadas[0];
+        // A tela mostra a prancha como o editor a monta: numa cópia com o selo da exportação.
+        let com_selo = cad2d::caderno::projeto_com_selo_da_exportacao(&projeto, &[id])
+            .expect("cópia com o selo");
+        let tela = montar_prancha(
+            &com_selo,
+            id,
+            versao(1),
+            &mut CacheDeVistas::novo(),
+            &OpcoesDaPrancha::default(),
+        )
+        .unwrap();
+        let na_tela = textos(&tela.exibicao)
+            .iter()
+            .any(|t| t.contains("CONFERIR"));
+        let pdf = exportar_pdf_caderno(
+            &projeto,
+            &[id],
+            &OpcoesDaPrancha::default(),
+            &OpcoesDoPdf::default(),
+            true,
+        )
+        .expect("pdf rascunho");
+        let no_pdf = conteudo_descompactado(&pdf.bytes)
+            .windows(8)
+            .any(|w| w == b"CONFERIR");
+        resultados.push((fase, na_tela, no_pdf));
+    }
+    assert!(
+        resultados.iter().all(|(_, tela, pdf)| *tela && *pdf),
+        "selo CONFERIR (tela, PDF rascunho) por fase: {resultados:?}"
     );
 }

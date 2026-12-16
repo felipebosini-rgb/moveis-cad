@@ -715,8 +715,10 @@ const LINHAS_ARQUITETURA: [LinhaDoCarimboArquitetura; 6] = [
         12.0,
         3.5,
         &[
-            (Some("AREA_TERRENO"), "Área do terreno", 87.5),
-            (Some("AREA_CONSTRUIDA"), "Área construída", 87.5),
+            (Some("AREA_TERRENO"), "Área do terreno", 60.0),
+            (Some("AREA_CONSTRUIDA"), "Área construída", 60.0),
+            // R2: o selo CONFERIR das pranchas com pendência vai aqui (ou na FASE, na fase padrão).
+            (Some("OBSERVACOES"), "Observações", 55.0),
         ],
     ),
 ];

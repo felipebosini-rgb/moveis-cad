@@ -13,7 +13,7 @@ use modelo::{ModeloDoCarimbo, Projeto};
 const NOME_DO_BLOCO: &str = "AX-CARIMBO-ARQ";
 
 /// Os atributos que o bloco de arquitetura precisa ter, na ordem do pedido (PR 9b, item 4).
-const ATRIBUTOS: [&str; 15] = [
+const ATRIBUTOS: [&str; 16] = [
     "PROJETO",
     "CLIENTE",
     "ENDERECO",
@@ -29,6 +29,8 @@ const ATRIBUTOS: [&str; 15] = [
     "REVISAO",
     "AREA_TERRENO",
     "AREA_CONSTRUIDA",
+    // R2 (revisão do PR 144): o selo CONFERIR das pranchas com pendência.
+    "OBSERVACOES",
 ];
 
 /// Gera e aplica o caderno da casa-teste e devolve o projeto com as pranchas criadas.

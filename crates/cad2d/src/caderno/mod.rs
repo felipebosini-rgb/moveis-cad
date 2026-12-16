@@ -18,8 +18,8 @@ use modelo::{
     ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
     ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Fase, Folha,
     Forma2D, FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
-    Orientacao, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel, Texto,
-    TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
+    Orientacao, Parede, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel,
+    Texto, TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
@@ -235,9 +235,21 @@ pub struct OpcoesDoCaderno {
     pub incluir_situacao: bool,
     pub incluir_quadros: bool,
     pub modo_rascunho: bool,
+    /// Cômodos molhados (D7 item 6): ganham uma elevação por parede. Vale o nome do cômodo ou o do
+    /// ambiente, sem diferenciar maiúsculas e acentos, por palavra inteira (ver [`e_comodo_molhado`]).
+    /// Ausente no arquivo: a lista padrão.
+    pub comodos_molhados: Vec<String>,
     /// Avisos de quando o arquivo foi lido (não são gravados). A geração os leva ao plano.
     #[serde(skip)]
     pub avisos_de_carga: Vec<String>,
+}
+
+/// Os cômodos molhados do padrão (D7 item 6).
+pub fn comodos_molhados_padrao() -> Vec<String> {
+    ["Cozinha", "Banheiro", "Lavanderia", "Área de serviço"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
 }
 
 /// Valor de `automatico` quando o campo não existe no arquivo: o manual de antes.
@@ -264,6 +276,7 @@ impl Default for OpcoesDoCaderno {
             incluir_situacao: true,
             incluir_quadros: true,
             modo_rascunho: false,
+            comodos_molhados: comodos_molhados_padrao(),
             avisos_de_carga: Vec::new(),
         }
     }
@@ -339,6 +352,7 @@ pub fn carregar_opcoes(caminho: &Path) -> Result<OpcoesDoCaderno, String> {
         incluir_situacao,
         incluir_quadros,
         modo_rascunho,
+        comodos_molhados,
     );
     if let Some(faixas) = objeto.get("faixas_de_escala") {
         opcoes.faixas_de_escala = ler_faixas_de_escala(faixas, &mut avisos);
@@ -1575,6 +1589,9 @@ pub struct PranchaPlanejada {
     pub vistas_indices: Vec<usize>,
     /// Se verdadeiro, insere os quadros `AX-QUADRO` diretamente no papel desta prancha.
     pub incluir_quadros: bool,
+    /// Se verdadeiro, as vistas (elevações dos molhados) vão em linhas da esquerda para a direita,
+    /// de cima para baixo, com 15 mm de papel entre elas, em vez da grade (ver `janelas_em_linhas`).
+    pub em_linhas: bool,
 }
 
 /// Plano completo gerado por [`gerar`] antes de ser aplicado ao projeto.
@@ -2654,6 +2671,26 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         });
     }
 
+    // 5c. Elevações dos cômodos molhados (D7 item 6): uma por parede do cômodo, depois dos pontos. A
+    // prancha delas é montada depois da escolha de folhas (ver `agrupar_elevacoes`).
+    let mut indices_elevacoes: Vec<usize> = Vec::new();
+    for (nome, parede, olhando_para) in
+        elevacoes_dos_comodos_molhados(projeto, &opcoes.comodos_molhados)
+    {
+        indices_elevacoes.push(vistas.len());
+        vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
+            definicao: DefinicaoDeVista {
+                nome,
+                tipo: TipoDaVista::Elevacao {
+                    parede,
+                    olhando_para,
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_fachada).unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
+    }
+
     // Escolha de folha e escalas (D7): automática pela regra, ou fixa pelas opções (manual).
     let mut avisos: Vec<String> = Vec::new();
     let mut nao_cabem: Vec<usize> = Vec::new();
@@ -2715,6 +2752,9 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     // quadros têm prancha própria (A8), para não caírem por cima das janelas das vistas.
     let mut pranchas: Vec<PranchaPlanejada> = Vec::new();
     for (i, vp) in vistas.iter().enumerate() {
+        if indices_elevacoes.contains(&i) {
+            continue;
+        }
         let mut carimbo = fazer_carimbo();
         carimbo.campos.insert(
             CAMPO_MODO_CADERNO.to_owned(),
@@ -2734,6 +2774,43 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             carimbo,
             vistas_indices: vec![i],
             incluir_quadros: false,
+            em_linhas: false,
+        });
+    }
+    // As elevações dos molhados: arrumadas em linhas na folha comum, com quebra quando não cabe.
+    let grupos = agrupar_elevacoes(
+        projeto,
+        &vistas,
+        &formatos,
+        &indices_elevacoes,
+        formato_comum,
+    );
+    let total_grupos = grupos.len();
+    for (k, (folha, grupo)) in grupos.into_iter().enumerate() {
+        let mut carimbo = fazer_carimbo();
+        carimbo.campos.insert(
+            CAMPO_MODO_CADERNO.to_owned(),
+            texto_do_modo(EtiquetasDeComodo::Caderno).to_owned(),
+        );
+        if let Some(&i) = grupo.iter().find(|i| nao_cabem.contains(i)) {
+            carimbo
+                .campos
+                .insert(CAMPO_NAO_CABE.to_owned(), vistas[i].definicao.nome.clone());
+        }
+        let nome = if total_grupos > 1 {
+            format!("Elevações dos molhados {}/{total_grupos}", k + 1)
+        } else {
+            "Elevações dos molhados".to_owned()
+        };
+        pranchas.push(PranchaPlanejada {
+            nome,
+            numero: 0,
+            formato: folha,
+            margens: MargensDaPrancha::nbr_10068(&folha),
+            carimbo,
+            vistas_indices: grupo,
+            incluir_quadros: false,
+            em_linhas: true,
         });
     }
     if opcoes.incluir_quadros {
@@ -2745,6 +2822,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             carimbo: fazer_carimbo(),
             vistas_indices: Vec::new(),
             incluir_quadros: true,
+            em_linhas: false,
         });
     }
     for (k, pp) in pranchas.iter_mut().enumerate() {
@@ -2818,6 +2896,175 @@ fn nivel_tem_movel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> bool {
     })
 }
 
+/// A chave de comparação de um nome: minúsculas, sem acento e com espaços simples.
+fn chave_de_nome(texto: &str) -> String {
+    let sem_acento: String = texto
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            outro => outro,
+        })
+        .collect();
+    sem_acento.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Se o nome (do cômodo ou do ambiente) é de um dos cômodos molhados da lista (D7 item 6). A
+/// comparação ignora maiúsculas e acentos, e o termo vale por palavra inteira: "Banheiro Térreo" é
+/// "banheiro", "Área de Serviço" é "area de servico". Termo vazio não casa com nada.
+pub fn e_comodo_molhado(nome: &str, termos: &[String]) -> bool {
+    let nome = chave_de_nome(nome);
+    termos
+        .iter()
+        .map(|t| chave_de_nome(t))
+        .filter(|t| !t.is_empty())
+        .any(|termo| {
+            let mut inicio = 0;
+            while let Some(pos) = nome[inicio..].find(&termo) {
+                let a = inicio + pos;
+                let b = a + termo.len();
+                let antes = a == 0 || nome[..a].ends_with(' ');
+                let depois = b == nome.len() || nome[b..].starts_with(' ');
+                if antes && depois {
+                    return true;
+                }
+                inicio = b;
+            }
+            false
+        })
+}
+
+/// Se o ponto está dentro do contorno (regra de paridade; a borda conta como o que o teste der).
+fn dentro_do_contorno(contorno: &[PontoPlanta], x: f64, y: f64) -> bool {
+    let mut dentro = false;
+    let n = contorno.len();
+    for i in 0..n {
+        let (a, b) = (contorno[i], contorno[(i + n - 1) % n]);
+        if (a.y > y) != (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x {
+            dentro = !dentro;
+        }
+    }
+    dentro
+}
+
+/// As elevações dos cômodos molhados (D7 item 6): uma por parede do cômodo, com o nome e a direção
+/// do olhar. Parede do cômodo é a do mesmo nível que tem trecho sobre uma aresta do contorno do
+/// cômodo; o observador fica do lado de dentro do cômodo. A ordem é a dos cômodos (cota, nome e
+/// contorno) e a das paredes (coordenadas), para o mesmo projeto sair sempre igual.
+fn elevacoes_dos_comodos_molhados(
+    projeto: &Projeto,
+    termos: &[String],
+) -> Vec<(String, Id<Parede>, DirecaoCardeal)> {
+    const TOL: f64 = 1.0;
+    let mut comodos: Vec<&Comodo> = projeto
+        .comodos()
+        .iter()
+        .map(|(_, c)| c)
+        .filter(|c| {
+            c.contorno.len() >= 3
+                && c.contorno.iter().all(|p| p.e_finito())
+                && (e_comodo_molhado(&c.nome, termos)
+                    || c.ambiente
+                        .and_then(|a| projeto.ambientes().obter(a))
+                        .is_some_and(|a| e_comodo_molhado(&a.nome, termos)))
+        })
+        .collect();
+    let elevacao_do = |c: &Comodo| projeto.niveis().obter(c.nivel).map_or(0.0, |n| n.elevacao);
+    comodos.sort_by(|a, b| {
+        elevacao_do(a)
+            .total_cmp(&elevacao_do(b))
+            .then_with(|| a.nome.cmp(&b.nome))
+            .then_with(|| {
+                let (pa, pb) = (a.contorno[0], b.contorno[0]);
+                pa.x.total_cmp(&pb.x).then_with(|| pa.y.total_cmp(&pb.y))
+            })
+    });
+    let mut paredes: Vec<(Id<Parede>, &Parede)> = projeto.paredes().iter().collect();
+    paredes.sort_by(|(_, a), (_, b)| {
+        a.inicio
+            .x
+            .total_cmp(&b.inicio.x)
+            .then_with(|| a.inicio.y.total_cmp(&b.inicio.y))
+            .then_with(|| a.fim.x.total_cmp(&b.fim.x))
+            .then_with(|| a.fim.y.total_cmp(&b.fim.y))
+    });
+    let mut saida = Vec::new();
+    for c in comodos {
+        let mut k = 0usize;
+        for (id, w) in &paredes {
+            if projeto.niveis().obter(c.nivel).is_none()
+                || nivel_de_planta_da_parede(projeto, w) != Some(c.nivel)
+            {
+                continue;
+            }
+            let (ax, ay) = (w.inicio.x, w.inicio.y);
+            let (dx, dy) = (w.fim.x - ax, w.fim.y - ay);
+            let comprimento = dx.hypot(dy);
+            if !comprimento.is_finite() || comprimento <= TOL {
+                continue;
+            }
+            let (ux, uy) = (dx / comprimento, dy / comprimento);
+            // Maior trecho da parede sobre uma aresta do contorno (aresta colinear, a menos de TOL).
+            let mut melhor: Option<(f64, f64)> = None;
+            let n = c.contorno.len();
+            for i in 0..n {
+                let (p, q) = (c.contorno[i], c.contorno[(i + 1) % n]);
+                let cruz = |pt: PontoPlanta| (pt.x - ax) * uy - (pt.y - ay) * ux;
+                if cruz(p).abs() > TOL || cruz(q).abs() > TOL {
+                    continue;
+                }
+                let tp = (p.x - ax) * ux + (p.y - ay) * uy;
+                let tq = (q.x - ax) * ux + (q.y - ay) * uy;
+                let (lo, hi) = (tp.min(tq).max(0.0), tp.max(tq).min(comprimento));
+                if hi - lo > TOL && melhor.is_none_or(|(l, h)| hi - lo > h - l) {
+                    melhor = Some((lo, hi));
+                }
+            }
+            let Some((lo, hi)) = melhor else {
+                continue;
+            };
+            let t = (lo + hi) * 0.5;
+            let (mx, my) = (ax + ux * t, ay + uy * t);
+            // Normal à parede (para a esquerda do traçado). O lado em que fica o cômodo dá o olhar.
+            let (nx, ny) = (-uy, ux);
+            let olhando_para = if dentro_do_contorno(&c.contorno, mx + nx * 10.0, my + ny * 10.0) {
+                cardeal(-nx, -ny)
+            } else if dentro_do_contorno(&c.contorno, mx - nx * 10.0, my - ny * 10.0) {
+                cardeal(nx, ny)
+            } else {
+                continue;
+            };
+            k += 1;
+            saida.push((
+                format!("Elevação - {} - parede {k}", c.nome),
+                *id,
+                olhando_para,
+            ));
+        }
+    }
+    saida
+}
+
+/// A direção cardeal mais próxima do vetor (`Norte` = +Y, como nas vistas).
+fn cardeal(x: f64, y: f64) -> DirecaoCardeal {
+    let opcoes = [
+        (DirecaoCardeal::Norte, 0.0, 1.0),
+        (DirecaoCardeal::Sul, 0.0, -1.0),
+        (DirecaoCardeal::Leste, 1.0, 0.0),
+        (DirecaoCardeal::Oeste, -1.0, 0.0),
+    ];
+    opcoes
+        .iter()
+        .max_by(|a, b| (a.1 * x + a.2 * y).total_cmp(&(b.1 * x + b.2 * y)))
+        .map(|o| o.0)
+        .unwrap_or(DirecaoCardeal::Norte)
+}
+
 /// Uma célula de janela na prancha: a posição no papel e o tamanho (mm de papel) de uma vista.
 struct CelulaDaJanela {
     /// Posição da vista em [`PranchaPlanejada::vistas_indices`].
@@ -2832,33 +3079,176 @@ struct CelulaDaJanela {
 
 /// Distribui as vistas de uma prancha em grade (duas colunas quando há mais de uma vista), na
 /// área útil que sobra do carimbo.
-fn celulas_da_prancha(pp: &PranchaPlanejada) -> Vec<CelulaDaJanela> {
-    let (larg_f, alt_f) = pp.formato.dimensoes();
-    let x0 = pp.margens.esquerda + 5.0;
-    let y0 = pp.margens.inferior + 45.0;
-    let x1 = (larg_f - pp.margens.direita - 5.0).max(x0 + 50.0);
-    let y1 = (alt_f - pp.margens.superior - 5.0).max(y0 + 50.0);
-    let n_vistas = pp.vistas_indices.len();
-    let cols = if n_vistas <= 1 { 1 } else { 2 };
-    let rows = n_vistas.div_ceil(cols).max(1);
-    let cell_w = (x1 - x0) / (cols as f64);
-    let cell_h = (y1 - y0) / (rows as f64);
+fn celulas_da_prancha(
+    pp: &PranchaPlanejada,
+    caixas: &[Option<[f64; 4]>],
+    vistas: &[VistaPlanejada],
+) -> Vec<CelulaDaJanela> {
+    if pp.em_linhas {
+        let tamanhos: Option<Vec<(f64, f64)>> = pp
+            .vistas_indices
+            .iter()
+            .map(|&i| tamanho_no_papel(caixas, vistas, i))
+            .collect();
+        if let Some(janelas) =
+            tamanhos.and_then(|t| janelas_em_linhas(&pp.formato, &pp.margens, &t))
+        {
+            return pp
+                .vistas_indices
+                .iter()
+                .zip(janelas)
+                .enumerate()
+                .map(|(k, (&v_idx, (cx, cy, jw, jh)))| CelulaDaJanela {
+                    k,
+                    v_idx,
+                    cx,
+                    cy,
+                    jw,
+                    jh,
+                })
+                .collect();
+        }
+    }
+    let janelas = janelas_da_grade(&pp.formato, &pp.margens, pp.vistas_indices.len());
     pp.vistas_indices
         .iter()
+        .zip(janelas)
         .enumerate()
-        .map(|(k, &v_idx)| {
-            let col = k % cols;
-            let row = k / cols;
-            CelulaDaJanela {
-                k,
-                v_idx,
-                cx: x0 + (col as f64 + 0.5) * cell_w,
-                cy: y1 - (row as f64 + 0.5) * cell_h,
-                jw: (cell_w - 10.0).max(30.0),
-                jh: (cell_h - 18.0).max(30.0),
-            }
+        .map(|(k, (&v_idx, (cx, cy, jw, jh)))| CelulaDaJanela {
+            k,
+            v_idx,
+            cx,
+            cy,
+            jw,
+            jh,
         })
         .collect()
+}
+
+/// As janelas de `n` vistas na área útil da folha, em mm de papel: (centro x, centro y, largura,
+/// altura). Duas colunas quando há mais de uma vista, da esquerda para a direita e de cima para
+/// baixo.
+fn janelas_da_grade(
+    formato: &FormatoDaPrancha,
+    margens: &MargensDaPrancha,
+    n: usize,
+) -> Vec<(f64, f64, f64, f64)> {
+    let (larg_f, alt_f) = formato.dimensoes();
+    let x0 = margens.esquerda + 5.0;
+    let y0 = margens.inferior + 45.0;
+    let x1 = (larg_f - margens.direita - 5.0).max(x0 + 50.0);
+    let y1 = (alt_f - margens.superior - 5.0).max(y0 + 50.0);
+    let cols = if n <= 1 { 1 } else { 2 };
+    let rows = n.div_ceil(cols).max(1);
+    let cell_w = (x1 - x0) / (cols as f64);
+    let cell_h = (y1 - y0) / (rows as f64);
+    (0..n)
+        .map(|k| {
+            let col = k % cols;
+            let row = k / cols;
+            (
+                x0 + (col as f64 + 0.5) * cell_w,
+                y1 - (row as f64 + 0.5) * cell_h,
+                (cell_w - 10.0).max(30.0),
+                (cell_h - 18.0).max(30.0),
+            )
+        })
+        .collect()
+}
+
+/// Tamanho no papel (mm) da vista `i` do plano, na escala que ela leva. `None` sem caixa.
+fn tamanho_no_papel(
+    caixas: &[Option<[f64; 4]>],
+    vistas: &[VistaPlanejada],
+    i: usize,
+) -> Option<(f64, f64)> {
+    let c = caixas.get(i).copied().flatten()?;
+    let d = f64::from(vistas.get(i)?.definicao.escala.denominador());
+    Some(((c[2] - c[0]) / d, (c[3] - c[1]) / d))
+}
+
+/// Espaço entre duas vistas em linha, e do título embaixo de cada uma, em mm de papel (D7 item 6).
+const ESPACO_ENTRE_VISTAS_MM: f64 = 15.0;
+const ESPACO_DO_TITULO_MM: f64 = 18.0;
+
+/// As janelas das vistas de tamanhos `tamanhos` (mm de papel) arrumadas em linhas: da esquerda para a
+/// direita e de cima para baixo, com 15 mm entre elas e 18 mm de título embaixo de cada uma. `None`
+/// se não cabem na folha (uma vista mais larga que a área útil, ou a linha que passa do fundo).
+fn janelas_em_linhas(
+    formato: &FormatoDaPrancha,
+    margens: &MargensDaPrancha,
+    tamanhos: &[(f64, f64)],
+) -> Option<Vec<(f64, f64, f64, f64)>> {
+    let (larg_f, alt_f) = formato.dimensoes();
+    let x0 = margens.esquerda + 5.0;
+    let x1 = larg_f - margens.direita - 5.0;
+    let fundo = margens.inferior + 45.0;
+    let mut topo = alt_f - margens.superior - 5.0;
+    let mut x = x0;
+    let mut altura_da_linha = 0.0_f64;
+    let mut janelas = Vec::with_capacity(tamanhos.len());
+    for &(w, h) in tamanhos {
+        if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) || w > x1 - x0 {
+            return None;
+        }
+        if x > x0 && x + w > x1 {
+            topo -= altura_da_linha + ESPACO_ENTRE_VISTAS_MM;
+            x = x0;
+            altura_da_linha = 0.0;
+        }
+        if topo - h - ESPACO_DO_TITULO_MM < fundo {
+            return None;
+        }
+        // Um centésimo de folga: a janela tem de caber a vista na escala dela, sem trocar de escala.
+        janelas.push((x + w * 0.5, topo - h * 0.5, w + 0.01, h + 0.01));
+        x += w + ESPACO_ENTRE_VISTAS_MM;
+        altura_da_linha = altura_da_linha.max(h + ESPACO_DO_TITULO_MM);
+    }
+    Some(janelas)
+}
+
+/// Agrupa as elevações dos cômodos molhados em pranchas (D7 item 6). Na ordem, cada uma entra na
+/// prancha da folha comum enquanto o grupo cabe na grade; a que não cabe abre outra prancha. Elevação
+/// que não sai na folha comum (ou não tem caixa) sai sozinha, na folha dela.
+fn agrupar_elevacoes(
+    projeto: &Projeto,
+    vistas: &[VistaPlanejada],
+    formatos: &[FormatoDaPrancha],
+    indices: &[usize],
+    folha_comum: FormatoDaPrancha,
+) -> Vec<(FormatoDaPrancha, Vec<usize>)> {
+    if indices.is_empty() {
+        return Vec::new();
+    }
+    let caixas =
+        caixas_das_vistas_planejadas(projeto, vistas).unwrap_or_else(|_| vec![None; vistas.len()]);
+    let tamanho = |i: usize| tamanho_no_papel(&caixas, vistas, i);
+    let mut grupos: Vec<(FormatoDaPrancha, Vec<usize>)> = Vec::new();
+    let mut atual: Vec<usize> = Vec::new();
+    for &i in indices {
+        if formatos[i] != folha_comum || tamanho(i).is_none() {
+            if !atual.is_empty() {
+                grupos.push((folha_comum, std::mem::take(&mut atual)));
+            }
+            grupos.push((formatos[i], vec![i]));
+            continue;
+        }
+        let mut candidato = atual.clone();
+        candidato.push(i);
+        let tamanhos: Vec<(f64, f64)> = candidato.iter().filter_map(|&k| tamanho(k)).collect();
+        let margens = MargensDaPrancha::nbr_10068(&folha_comum);
+        let cabe = janelas_em_linhas(&folha_comum, &margens, &tamanhos).is_some();
+        if atual.is_empty() || cabe {
+            atual = candidato;
+        } else {
+            grupos.push((folha_comum, std::mem::take(&mut atual)));
+            atual.push(i);
+        }
+    }
+    if !atual.is_empty() {
+        grupos.push((folha_comum, atual));
+    }
+    grupos
 }
 
 /// Caixa do desenho gerado de cada vista planejada, medida numa cópia do projeto (o projeto de
@@ -2868,12 +3258,12 @@ fn celulas_da_prancha(pp: &PranchaPlanejada) -> Vec<CelulaDaJanela> {
 /// erro, não vira "sem caixa".
 fn caixas_das_vistas_planejadas(
     projeto: &Projeto,
-    plano: &PlanoDoCaderno,
+    vistas: &[VistaPlanejada],
 ) -> Result<Vec<Option<[f64; 4]>>, modelo::Erro> {
-    let ids_medida: Vec<Id<DefinicaoDeVista>> = plano.vistas.iter().map(|_| Id::novo()).collect();
+    let ids_medida: Vec<Id<DefinicaoDeVista>> = vistas.iter().map(|_| Id::novo()).collect();
     let mut copia = projeto.clone();
     copia.transacao("medir vistas do caderno", |tx| {
-        for (id, vp) in ids_medida.iter().zip(&plano.vistas) {
+        for (id, vp) in ids_medida.iter().zip(vistas) {
             tx.inserir_com_id(*id, vp.definicao.clone())?;
         }
         Ok(())
@@ -2882,7 +3272,7 @@ fn caixas_das_vistas_planejadas(
     // Com as da tela, uma etiqueta do caderno que passa do contorno ficava fora da caixa.
     Ok(ids_medida
         .iter()
-        .zip(&plano.vistas)
+        .zip(vistas)
         .map(|(id, vp)| {
             caixa_do_documento(
                 &gerar_documentos_da_vista_com_etiquetas(
@@ -3200,10 +3590,10 @@ pub fn aplicar_com_registro(
             }
         })
         .collect();
-    let caixas = caixas_das_vistas_planejadas(projeto, plano)?;
+    let caixas = caixas_das_vistas_planejadas(projeto, &plano.vistas)?;
     let mut enquadramentos: Vec<Option<((f64, f64), u32)>> = vec![None; plano.vistas.len()];
     for pp in &plano.pranchas {
-        for celula in celulas_da_prancha(pp) {
+        for celula in celulas_da_prancha(pp, &caixas, &plano.vistas) {
             let Some(caixa) = caixas.get(celula.v_idx).copied().flatten() else {
                 continue;
             };
@@ -3326,7 +3716,7 @@ pub fn aplicar_com_registro(
             };
             let id_des = tx.garantir_desenho_da_prancha(id_pr)?;
 
-            let celulas = celulas_da_prancha(pp);
+            let celulas = celulas_da_prancha(pp, &caixas, &plano.vistas);
 
             tx.alterar(id_des, |des| {
                 if des.documento.folhas.is_empty() {
@@ -3420,4 +3810,59 @@ pub fn aplicar_com_registro(
         },
         registro,
     ))
+}
+
+#[cfg(test)]
+mod testes_das_linhas {
+    use super::*;
+
+    /// Janelas que não se sobrepõem, dentro da área útil, com 15 mm entre vistas na mesma linha.
+    #[test]
+    fn vistas_em_linhas_nao_se_sobrepoem_e_ficam_na_folha() {
+        let folha = FormatoDaPrancha::A3_PAISAGEM;
+        let m = MargensDaPrancha::nbr_10068(&folha);
+        // Duas linhas: 140 + 90 e 133 + 180 (com 15 mm entre elas), e o título de 18 mm embaixo.
+        let tamanhos = vec![(140.0, 74.0), (90.0, 74.0), (133.0, 77.0), (180.0, 74.0)];
+        let janelas = janelas_em_linhas(&folha, &m, &tamanhos).expect("cabem numa folha A3");
+        assert_eq!(janelas.len(), tamanhos.len());
+        let (larg, alt) = folha.dimensoes();
+        for (i, a) in janelas.iter().enumerate() {
+            // Dentro da folha, com o título embaixo (18 mm) e sem passar do carimbo.
+            assert!(
+                a.0 - a.2 / 2.0 >= m.esquerda,
+                "janela {i} sai pela esquerda"
+            );
+            assert!(
+                a.0 + a.2 / 2.0 <= larg - m.direita,
+                "janela {i} sai pela direita"
+            );
+            assert!(
+                a.1 + a.3 / 2.0 <= alt - m.superior,
+                "janela {i} sai pelo topo"
+            );
+            assert!(
+                a.1 - a.3 / 2.0 - 18.0 >= m.inferior + 45.0,
+                "janela {i} entra no carimbo"
+            );
+            for (j, b) in janelas.iter().enumerate().skip(i + 1) {
+                let separadas_em_x = (a.0 - b.0).abs() >= (a.2 + b.2) / 2.0;
+                let separadas_em_y = (a.1 - b.1).abs() >= (a.3 + b.3) / 2.0 + 18.0;
+                assert!(
+                    separadas_em_x || separadas_em_y,
+                    "janelas {i} e {j} se sobrepõem"
+                );
+            }
+        }
+    }
+
+    /// Vista que não cabe mais na folha: `None` (a quebra abre outra prancha).
+    #[test]
+    fn vistas_que_nao_cabem_na_folha_dao_none() {
+        let folha = FormatoDaPrancha::A3_PAISAGEM;
+        let m = MargensDaPrancha::nbr_10068(&folha);
+        let muitas = vec![(140.0, 74.0); 40];
+        assert!(janelas_em_linhas(&folha, &m, &muitas).is_none());
+        let larga = vec![(900.0, 74.0)];
+        assert!(janelas_em_linhas(&folha, &m, &larga).is_none());
+    }
 }

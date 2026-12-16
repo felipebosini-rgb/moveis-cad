@@ -98,7 +98,10 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             ("Forro - Superior", 14, a3),
             ("Pontos - Térreo", 15, a3),
             ("Pontos - Superior", 16, a3),
-            ("Quadros", 17, a3),
+            ("Elevações dos molhados 1/3", 17, a3),
+            ("Elevações dos molhados 2/3", 18, a3),
+            ("Elevações dos molhados 3/3", 19, a3),
+            ("Quadros", 20, a3),
         ]
     );
 
@@ -133,6 +136,18 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         ("Forro - Superior", 50, 0),
         ("Pontos - Térreo", 50, 34),
         ("Pontos - Superior", 50, 30),
+        ("Elevação - Banheiro Térreo - parede 1", 50, 7),
+        ("Elevação - Banheiro Térreo - parede 2", 50, 7),
+        ("Elevação - Banheiro Térreo - parede 3", 50, 2),
+        ("Elevação - Banheiro Térreo - parede 4", 50, 8),
+        ("Elevação - Cozinha - parede 1", 50, 12),
+        ("Elevação - Cozinha - parede 2", 50, 7),
+        ("Elevação - Cozinha - parede 3", 50, 7),
+        ("Elevação - Cozinha - parede 4", 50, 2),
+        ("Elevação - Banheiro Superior - parede 1", 50, 7),
+        ("Elevação - Banheiro Superior - parede 2", 50, 2),
+        ("Elevação - Banheiro Superior - parede 3", 50, 2),
+        ("Elevação - Banheiro Superior - parede 4", 50, 8),
     ];
     let obtido: Vec<(&str, u32, usize)> = vistas
         .iter()
@@ -177,6 +192,7 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             TipoDaVista::Cobertura => "cobertura",
             TipoDaVista::Situacao => "situacao",
             TipoDaVista::PlantaDeForro { .. } => "forro",
+            TipoDaVista::Elevacao { .. } => "elevacao",
             _ => "outro",
         })
         .collect();
@@ -199,7 +215,19 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             "forro",
             "forro",
             "planta",
-            "planta"
+            "planta",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao"
         ]
     );
 }

@@ -592,8 +592,8 @@ fn vertical_por_dois_pontos_dos_dois_lados() {
         "esquerdo, z {z:?}"
     );
 
-    // Lado direito (-y): a caixa de y -400..-200 fica. Visto de +y, o x sai espelhado (-800..-200), como
-    // combinado no quadro absoluto do corte vertical (R6, para o PR 2).
+    // Lado direito (-y): a caixa de y -400..-200 fica. A horizontal conta do `b` (como o `Olhar::ParaDireita` do
+    // cad2d, h = comprimento - distância), então x sai de 200 a 800, sem espelhar e sem negativo (R6).
     let dir = Plano::vertical_por_dois_pontos(a, b, false).unwrap();
     let v = gerar(
         &[caixa(200.0, 800.0, -400.0, -200.0, 0.0, 600.0)],
@@ -602,13 +602,82 @@ fn vertical_por_dois_pontos_dos_dois_lados() {
     );
     let (x, z) = limites(&linhas(&v, CAMADA_VISTA));
     assert!(
-        (x.0 + 800.0).abs() <= TOL && (x.1 + 200.0).abs() <= TOL,
+        (x.0 - 200.0).abs() <= TOL && (x.1 - 800.0).abs() <= TOL,
         "direito, x {x:?}"
     );
     assert!(
         (z.0 - 0.0).abs() <= TOL && (z.1 - 600.0).abs() <= TOL,
         "direito, z {z:?}"
     );
+}
+
+#[test]
+fn corte_vertical_conta_h_da_origem_do_plano_longe_da_origem_do_modelo() {
+    // O mesmo corte de `vertical_por_dois_pontos_dos_dois_lados`, deslocado 5 km em x: o quadro sai igual.
+    let d = 5_000_000.0;
+    let (a, b) = ([d, 0.0, 0.0], [d + 1000.0, 0.0, 0.0]);
+    let esq = Plano::vertical_por_dois_pontos(a, b, true).unwrap();
+    let v = gerar(
+        &[caixa(d + 200.0, d + 800.0, 200.0, 400.0, 0.0, 600.0)],
+        &esq,
+        false,
+    );
+    let (x, _) = limites(&linhas(&v, CAMADA_VISTA));
+    assert!(
+        (x.0 - 200.0).abs() <= TOL && (x.1 - 800.0).abs() <= TOL,
+        "esquerdo, x {x:?}"
+    );
+
+    let dir = Plano::vertical_por_dois_pontos(a, b, false).unwrap();
+    let v = gerar(
+        &[caixa(d + 200.0, d + 800.0, -400.0, -200.0, 0.0, 600.0)],
+        &dir,
+        false,
+    );
+    let (x, _) = limites(&linhas(&v, CAMADA_VISTA));
+    assert!(
+        (x.0 - 200.0).abs() <= TOL && (x.1 - 800.0).abs() <= TOL,
+        "direito, x {x:?}"
+    );
+}
+
+#[test]
+fn corte_vertical_conta_z_a_partir_do_piso() {
+    // Com o piso em 1000 mm, a caixa de z 1000..1600 sai de 0 a 600 (como o `gerar_corte`, que conta do piso do nível).
+    let (a, b) = ([0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]);
+    let esq = Plano::vertical_por_dois_pontos(a, b, true).unwrap();
+    let opcoes = OpcoesCorte {
+        piso_mm: 1000.0,
+        ..OpcoesCorte::default()
+    };
+    let v = gerar_vista_corte(
+        &[caixa(200.0, 800.0, 200.0, 400.0, 1000.0, 1600.0)],
+        &esq,
+        &opcoes,
+    )
+    .expect("a vista deveria sair");
+    let (_, z) = limites(&linhas(&v, CAMADA_VISTA));
+    assert!(
+        (z.0 - 0.0).abs() <= TOL && (z.1 - 600.0).abs() <= TOL,
+        "z {z:?}"
+    );
+}
+
+#[test]
+fn piso_infinito_da_erro_claro() {
+    let (a, b) = ([0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]);
+    let esq = Plano::vertical_por_dois_pontos(a, b, true).unwrap();
+    let opcoes = OpcoesCorte {
+        piso_mm: f64::INFINITY,
+        ..OpcoesCorte::default()
+    };
+    let erro = gerar_vista_corte(
+        &[caixa(200.0, 800.0, 200.0, 400.0, 0.0, 600.0)],
+        &esq,
+        &opcoes,
+    )
+    .expect_err("piso infinito não sai");
+    assert!(matches!(erro, ErroCorte::NumeroInvalido(_)), "{erro:?}");
 }
 
 #[test]

@@ -2,15 +2,27 @@
 //! `VENDORED.md` de lá, seção do corte 3D).
 //!
 //! Entra a cena em milímetros (malhas com triângulos e arestas de contorno, como a `MalhaMundo` da vista 3D) e
-//! o plano de corte. Sai uma vista do `cad2d` (entidades de linha) em mm do projeto, com as coordenadas do próprio
-//! modelo (sem deslocar a origem), em três camadas:
+//! o plano de corte. Sai uma vista do `cad2d` (entidades de linha) em mm, em três camadas:
 //! - `CORTE-VISTA`: as linhas visíveis;
 //! - `CORTE-OCULTA` (tracejada): os trechos tapados, só com `beyond`;
 //! - `CORTE-CORTADO` (grossa): o contorno cortado (interseção do plano com os triângulos).
 //!
+//! As coordenadas: no corte horizontal (planta), as do próprio projeto. No corte vertical por dois pontos, como
+//! em `cad2d::vistas::gerar_corte`: `h` (horizontal) a partir do `a` (ou do `b`, no lado direito) e `z` a partir
+//! do piso (`OpcoesCorte::piso_mm`).
+//!
 //! O que fica do lado retirado do plano não entra no desenho (como no corte da vista 3D). Sem GPU: este crate
-//! não depende de `vista3d`. A conversão da `CenaVista` para `MalhaCorte` fica no app (PR 2).
+//! não depende de `vista3d`. A conversão da `CenaVista` para `MalhaCorte` fica no editor.
 //! O prazo é o de `sketchcraft::deadline`: se ele passa antes do fim, sai `ErroCorte::Cancelado`.
+//!
+//! # Limitação conhecida (R2 da revisão do PR 145)
+//!
+//! O interior de um sólido cortado **não é tampado**. O `hidden` desenha o que está atrás do plano, e o
+//! contorno cortado sai em segmentos por triângulo, sem encadear em laços. Assim, dentro de um corpo cortado
+//! (um tronco de pirâmide ao meio, por exemplo) aparecem as arestas do interior (em chapas, só linhas duplicadas
+//! sobre o contorno). A solução prevista é encadear o contorno em laços fechados e pôr uma hachura sólida neles
+//! (`Forma2D::Hachura`), por cima das linhas. Não entrou neste PR: passa do limite de um ajuste pequeno, e falta
+//! confirmar no montador do `cad2d` que o preenchimento tapa as linhas de trás.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -65,6 +77,9 @@ pub struct OpcoesCorte {
     /// Teto de entidades da vista (o das vistas do cad2d por padrão). Passando dele, o desenho sai parcial com
     /// um aviso `LimiteDeEntidades`; a ordem de corte é o cortado, depois as visíveis e por último as ocultas.
     pub max_entidades: usize,
+    /// Cota do piso (mm), de onde a vertical do corte vertical conta (como o piso do nível no `cad2d`). Só vale no
+    /// corte vertical; no horizontal (planta) não entra. Padrão 0.
+    pub piso_mm: f64,
 }
 
 impl Default for OpcoesCorte {
@@ -75,6 +90,7 @@ impl Default for OpcoesCorte {
             cover: true,
             data_hora: String::new(),
             max_entidades: LimitesDaVista::default().max_entidades,
+            piso_mm: 0.0,
         }
     }
 }
@@ -133,14 +149,21 @@ pub fn gerar_vista_corte(
             opcoes.escala
         )));
     }
+    if !opcoes.piso_mm.is_finite() {
+        return Err(ErroCorte::NumeroInvalido(
+            "a cota do piso não é um número finito".to_owned(),
+        ));
+    }
     let escala = opcoes.escala;
     let nome = format!("Corte 3D ({})", opcoes.data_hora);
     let malha = unir(malhas)?;
     let mut documento = documento(f64::from(escala));
     let mut avisos = Vec::new();
     if malha.posicoes.iter().any(|p| plano.fica(*p)) {
+        let quadro = oculta::Quadro::novo(plano, opcoes.piso_mm);
         // Linhas ocultas e visíveis, pelo `hidden` do SketchCraft.
-        let trechos = oculta::desenhar(&malha, plano, escala, opcoes.beyond, opcoes.cover)?;
+        let trechos =
+            oculta::desenhar(&malha, plano, &quadro, escala, opcoes.beyond, opcoes.cover)?;
         let visiveis = trechos
             .iter()
             .filter(|t| !t.oculta)
@@ -153,12 +176,7 @@ pub fn gerar_vista_corte(
             .collect::<Vec<_>>();
         let visiveis = emenda::emendar(&visiveis);
         let ocultas = emenda::emendar(&ocultas);
-        // Contorno cortado, no mesmo quadro (mm do projeto).
-        let (direita, cima) = oculta::quadro(plano);
-        let no_quadro = |p: V3| {
-            let p = glam::DVec3::from_array(p);
-            [p.dot(direita), p.dot(cima)]
-        };
+        // Contorno cortado, no mesmo quadro que as linhas do `hidden`.
         let triangulos: Vec<[V3; 3]> = malha
             .triangulos
             .iter()
@@ -166,7 +184,7 @@ pub fn gerar_vista_corte(
             .collect();
         let cortado: Vec<emenda::Traco> = contorno::segmentos_do_corte(&triangulos, plano)
             .into_iter()
-            .map(|(a, b)| [no_quadro(a), no_quadro(b)])
+            .map(|(a, b)| [quadro.saida(a), quadro.saida(b)])
             .collect();
         let cortado = emenda::emendar(&cortado);
 

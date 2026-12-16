@@ -31,6 +31,7 @@ import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, Fre
 import { PainelDaDecoracao, DecoracaoUi } from "decoracao.slint";
 import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { PainelPropriedadesObjeto, PropriedadesObjetoUi } from "propriedades_objeto.slint";
+import { PainelADefinir, ADefinirUi, LinhaADefinirUi } from "a_definir.slint";
 import { PainelDadosEscritorio, DadosEscritorioUi } from "dados_escritorio.slint";
 import { PainelDadosProjeto, DadosProjetoUi } from "dados_projeto.slint";
 export { DadosProjetoUi } from "dados_projeto.slint";
@@ -49,7 +50,7 @@ export { DecoracaoUi }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi }
 export { SimplificacaoUi }
 export { ObraUi, NivelObraUi, ComodoObraUi, ItemDeObraUi }
-export { SaidasArquitetura, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
+export { SaidasArquitetura, ADefinirUi, LinhaADefinirUi, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
 export { PranchaUi, LinhaPranchaUi, LinhaVistaUi, CampoCarimboUi, LinhaTabelaUi, LinhaPenaUi, LinhaMarcaUi, LinhaCampoImportadoUi }
 
 export struct CampoUi {
@@ -2731,6 +2732,7 @@ export component Janela inherits Window {
 
     // ---- painel Propriedades do objeto (a parede ou a abertura selecionada na planta)
     if PropriedadesObjetoUi.aberto: PainelPropriedadesObjeto { }
+    if ADefinirUi.aberto: PainelADefinir { }
     if DadosEscritorioUi.aberto: PainelDadosEscritorio { }
     if DadosProjetoUi.aberto: PainelDadosProjeto { }
 }

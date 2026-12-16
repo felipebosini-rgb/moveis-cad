@@ -87,6 +87,7 @@ pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 /// largura horizontal de um vão.
 const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
+mod a_definir;
 mod aparencia;
 mod cabideiro;
 use crate::materiais_do_acervo;
@@ -135,6 +136,7 @@ mod peca;
 mod planta_modelo;
 pub use planta_modelo::{CamposADefinir, PropriedadesDaAbertura, PropriedadesDaParede};
 mod saidas;
+pub use a_definir::LinhaADefinir;
 pub use saidas::aviso_de_versao_anterior;
 pub use saidas::{LinhaDaPrevia, PreviaDoCaderno};
 pub use saidas::{perfis_de_ifc, perfis_de_quantitativos};

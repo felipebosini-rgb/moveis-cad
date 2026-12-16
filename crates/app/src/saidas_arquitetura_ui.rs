@@ -408,7 +408,7 @@ fn atualizar_previa(e: &mut Estado) {
 }
 
 /// Fecha a tela sem exportar nada.
-fn fechar(app: &Janela, e: &mut Estado) {
+pub(crate) fn fechar(app: &Janela, e: &mut Estado) {
     e.saidas.tela = None;
     espelhar(app, e);
 }
@@ -683,6 +683,16 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         g.on_aplicar_caderno(move || {
             ctx.com_estado_e_janela(aplicar_caderno);
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        // PR 9b, item 6: o painel A DEFINIR abre no lugar do caderno (a tela do caderno fecha).
+        g.on_abrir_a_definir(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                fechar(app, e);
+                crate::a_definir_ui::abrir(app, e);
+            });
         });
     }
     {

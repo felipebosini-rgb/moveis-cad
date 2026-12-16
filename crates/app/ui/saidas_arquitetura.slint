@@ -34,6 +34,7 @@ export global SaidasArquitetura {
     callback escolher-folha(int, int);
     callback editar-fase(string);
     callback aplicar-caderno();
+    callback abrir-a-definir();
     callback escolher-perfil(int);
     callback editar-autor(string);
     callback editar-escritorio(string);
@@ -207,6 +208,10 @@ export component TelaCadernoArquitetura inherits Dialogo {
                 ativo: true;
                 habilitado: SaidasArquitetura.pode-gerar;
                 clicado => { SaidasArquitetura.aplicar-caderno(); }
+            }
+            Botao {
+                texto: "Pendências (A DEFINIR)";
+                clicado => { SaidasArquitetura.abrir-a-definir(); }
             }
             Botao { texto: "Fechar"; clicado => { SaidasArquitetura.fechar(); } }
         }

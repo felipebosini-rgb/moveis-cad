@@ -809,6 +809,21 @@ impl Planta {
             .collect()
     }
 
+    /// Enquadra na planta os objetos do modelo selecionados que a vista gerada mostra (o painel
+    /// A DEFINIR, PR 9b item 6). `false` se nenhum deles aparece na vista atual (outro nível ou
+    /// outro seletor da planta), e nada muda.
+    pub fn enquadrar_objetos_do_modelo(&mut self, mundo: &Mundo<'_>) -> bool {
+        let ids = self.entidades_do_modelo_selecionado(mundo);
+        if ids.is_empty() {
+            return false;
+        }
+        let Some(caixa) = self.janela_do_modelo(mundo, &ids) else {
+            return false;
+        };
+        self.visao_mut().enquadrar(caixa);
+        true
+    }
+
     /// A janela (em mm) que envolve as entidades geradas `ids`, em forma de cruzamento (de cima à
     /// direita para baixo à esquerda). O `S` pede uma janela; com um objeto do modelo, ela é a do
     /// objeto.

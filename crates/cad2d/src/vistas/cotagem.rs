@@ -1329,3 +1329,138 @@ pub(crate) fn cotas_do_detalhe(
     }
     c.fechar_cotas()
 }
+
+/// Uma abertura cortada pelo plano, para as cotas de peitoril e verga do corte (item 2 do formato 22).
+pub(crate) struct AberturaNoCorte {
+    pub id: Id<Abertura>,
+    /// Cotas (no desenho do corte) do piso e do topo da parede onde a abertura está.
+    pub piso_z: f64,
+    pub topo_z: f64,
+}
+
+/// Um nível do corte, para o símbolo de nível e a cota de pé-direito (item 2 do formato 22).
+pub(crate) struct NivelNoCorte {
+    pub nome: String,
+    /// Cota do piso no desenho do corte, e cota absoluta (mm) para o símbolo.
+    pub piso_z: f64,
+    pub cota_absoluta: f64,
+    pub pe_direito: f64,
+    /// A cota do piso ou o pé-direito falta no perfil: "A DEFINIR" no lugar do valor.
+    pub a_definir_cota: bool,
+    pub a_definir_pe: bool,
+}
+
+/// As cotas de altura do corte: peitoril e verga de cada abertura cortada (ligadas à abertura pelo
+/// avaliador, que dá o canto dela no desenho), e para cada nível o símbolo com a cota absoluta do
+/// piso e a cota do pé-direito, do lado direito. As cotas entram no `Construtor` e são contadas no
+/// fechamento das cotas do corte.
+pub(crate) fn cotas_de_altura_do_corte(
+    c: &mut Construtor<'_>,
+    base: Uuid,
+    av: &mut Avaliador<'_>,
+    projecao: &ProjecaoDaVista,
+    comprimento: f64,
+    aberturas: &[AberturaNoCorte],
+    niveis: &[NivelNoCorte],
+) {
+    let escala = c.p.escala_valida();
+    // Peitoril e verga: a cota fica no canto inicial da abertura (sobre a linha do canto ligado).
+    let mut peitoris: Vec<Candidata> = Vec::new();
+    let mut vergas: Vec<Candidata> = Vec::new();
+    for ab in aberturas {
+        let canto = |fim_topo: bool| LigacaoObjeto {
+            objeto: IdQualquer::de(ab.id),
+            referencia: ReferenciaObjeto::Abertura {
+                fim: false,
+                face: 0,
+                topo: fim_topo,
+            },
+            vista: 0,
+        };
+        let Some(p_base) = av.no_desenho(projecao, &canto(false)) else {
+            continue;
+        };
+        let Some(p_topo) = av.no_desenho(projecao, &canto(true)) else {
+            continue;
+        };
+        let x = p_base.0;
+        peitoris.push(candidata(
+            Extremo {
+                p: (x, ab.piso_z),
+                lig: None,
+            },
+            Extremo {
+                p: p_base,
+                lig: Some(canto(false)),
+            },
+            Classe::Detalhe,
+            Sentido::Vertical,
+            base,
+            format!("cota.peitoril.{}", ab.id.uuid()),
+        ));
+        vergas.push(candidata(
+            Extremo {
+                p: p_topo,
+                lig: Some(canto(true)),
+            },
+            Extremo {
+                p: (x, ab.topo_z),
+                lig: None,
+            },
+            Classe::Detalhe,
+            Sentido::Vertical,
+            base,
+            format!("cota.verga.{}", ab.id.uuid()),
+        ));
+    }
+    let a_esquerda = Referencia {
+        origem: (0.0, 0.0),
+        dir: (0.0, 1.0),
+        normal: (-1.0, 0.0),
+    };
+    empilhar(c, &a_esquerda, &peitoris, AFASTAMENTO_GERAL);
+    empilhar(c, &a_esquerda, &vergas, AFASTAMENTO_GERAL);
+
+    // Nível: o pé-direito do lado direito, com o símbolo (nome e cota absoluta do piso) junto ao piso.
+    let a_direita = Referencia {
+        origem: (comprimento, 0.0),
+        dir: (0.0, 1.0),
+        normal: (1.0, 0.0),
+    };
+    let mut pes: Vec<Candidata> = Vec::new();
+    for (k, n) in niveis.iter().enumerate() {
+        let texto_cota = if n.a_definir_cota {
+            "A DEFINIR".to_owned()
+        } else {
+            super::arquitetura::formatar_cota_nivel(n.cota_absoluta)
+        };
+        let id_t = c.id(base, "nivel.texto", k as u32);
+        c.texto(
+            id_t,
+            (-6.0 * escala, n.piso_z + 1.5 * escala),
+            2.5 * escala,
+            &format!("{} ({texto_cota})", n.nome),
+            0.0,
+            (2, 0),
+        );
+        let topo_z = n.piso_z + n.pe_direito;
+        pes.push(a_definir(
+            candidata(
+                Extremo {
+                    p: (comprimento, n.piso_z),
+                    lig: None,
+                },
+                Extremo {
+                    p: (comprimento, topo_z),
+                    lig: None,
+                },
+                Classe::Total,
+                Sentido::Vertical,
+                base,
+                format!("cota.pe_direito.{k}"),
+            ),
+            n.a_definir_pe,
+        ));
+    }
+    empilhar(c, &a_direita, &pes, AFASTAMENTO_GERAL);
+}

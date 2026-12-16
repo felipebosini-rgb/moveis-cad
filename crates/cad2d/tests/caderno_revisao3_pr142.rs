@@ -237,22 +237,22 @@ fn confere_par_da_escada(
 fn t1_casa_teste_tem_um_corte_em_cada_direcao_por_nivel() {
     let casa = casa_d7::montar_casa_d7();
     let cs = cortes(&gerar(&casa.projeto, &OpcoesDoCaderno::default()));
-    for sufixo in ["prédio"] {
-        let aa = corte(&cs, &"Corte AA".to_owned());
-        let bb = corte(&cs, &"Corte BB".to_owned());
+    {
+        let aa = corte(&cs, "Corte AA");
+        let bb = corte(&cs, "Corte BB");
         assert_eq!(
             (aa.1.x, aa.2.x),
             (1200.0, 1200.0),
-            "{sufixo}: AA segue a escada (x = 1200)"
+            "prédio: AA segue a escada (x = 1200)"
         );
         assert_eq!(
             (bb.1.y, bb.2.y),
             (3250.0, 3250.0),
-            "{sufixo}: BB cruza o meio do lance (y = 3250)"
+            "prédio: BB cruza o meio do lance (y = 3250)"
         );
         assert!(
             perpendiculares(direcao(aa), direcao(bb)),
-            "{sufixo}: AA e BB não estão um em cada direção: {aa:?} {bb:?}"
+            "prédio: AA e BB não estão um em cada direção: {aa:?} {bb:?}"
         );
     }
 }

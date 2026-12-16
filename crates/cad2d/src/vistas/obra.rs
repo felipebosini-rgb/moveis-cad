@@ -412,16 +412,26 @@ pub(crate) fn silhueta_da_cobertura(cob: &modelo::Cobertura, u: P) -> Vec<(f64, 
 /// No corte do prédio (`predio`, formato 22) o nível não filtra: lajes, pilares, vigas, coberturas
 /// e escadas de todos os níveis entram, na cota absoluta (a cobertura sobe com a cota do nível dela).
 /// Só saem as lajes e as coberturas desse nível, e só as escadas que ligam ao nível.
+/// O que o corte mostra da obra: um nível (com o nível de referência) ou o prédio inteiro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AlcanceDoCorte {
+    Nivel(Option<Id<Nivel>>),
+    Predio,
+}
+
 pub(crate) fn desenhar_obra_no_corte(
     c: &mut Construtor<'_>,
     projeto: &Projeto,
-    nivel: Option<Id<Nivel>>,
-    predio: bool,
+    alcance: AlcanceDoCorte,
     a: P,
     b: P,
     h: impl Fn(f64) -> f64,
     intervalos_no_poligono: impl Fn(P, P, &Poligono) -> Vec<(f64, f64)>,
 ) -> f64 {
+    let (nivel, predio) = match alcance {
+        AlcanceDoCorte::Nivel(n) => (n, false),
+        AlcanceDoCorte::Predio => (None, true),
+    };
     let mut z_max = 0.0_f64;
     let escala = c.p.escala_valida();
     let dx_ab = b.0 - a.0;

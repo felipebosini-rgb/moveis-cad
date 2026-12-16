@@ -351,6 +351,23 @@ fn frentes_na_elevacao(
 /// Gera o corte simples pelo plano vertical que passa por `de` e `ate` (na planta), no escopo
 /// dado, olhando para o lado `olhar`. Plano de dois pontos iguais (ou que não são finitos) dá um
 /// documento vazio com aviso.
+/// O nível do corte: o nome, a cota do piso no desenho e a cota absoluta, com a marca "A DEFINIR" do
+/// perfil para a cota e para o pé-direito.
+fn nivel_no_corte(
+    projeto: &Projeto,
+    n: &modelo::Nivel,
+    piso_z: f64,
+) -> super::cotagem::NivelNoCorte {
+    super::cotagem::NivelNoCorte {
+        nome: n.nome.clone(),
+        piso_z,
+        cota_absoluta: n.elevacao,
+        pe_direito: n.pe_direito,
+        a_definir_cota: projeto.campo_a_definir(&n.etiquetas, modelo::ETIQUETA_A_DEFINIR_COTA),
+        a_definir_pe: projeto.campo_a_definir(&n.etiquetas, modelo::ETIQUETA_A_DEFINIR_PE_DIREITO),
+    }
+}
+
 /// A cota do piso do nível do ambiente (o nível mais baixo, se ele não tem nível: S3). Zero se o
 /// ambiente ou o nível não existem.
 fn cota_do_ambiente(projeto: &Projeto, ambiente: Id<Ambiente>) -> f64 {
@@ -624,11 +641,15 @@ pub fn gerar_corte(
     // R4: sem nível (ambientes sem nível), as lajes, coberturas e escadas do corte são as do nível
     // mais baixo, como na planta de forro (PR 129). As paredes seguem o escopo.
     let nivel_da_obra = nivel.or_else(|| nivel_mais_baixo(projeto));
+    let alcance = if predio {
+        super::obra::AlcanceDoCorte::Predio
+    } else {
+        super::obra::AlcanceDoCorte::Nivel(nivel_da_obra)
+    };
     let z_obra = super::obra::desenhar_obra_no_corte(
         &mut c,
         projeto,
-        nivel_da_obra,
-        predio,
+        alcance,
         a,
         b,
         h,
@@ -643,6 +664,47 @@ pub fn gerar_corte(
         .iter()
         .filter_map(|&x| projeto.obter(x))
         .any(|x| projeto.campo_a_definir(&x.etiquetas, modelo::ETIQUETA_A_DEFINIR_PE_DIREITO));
+    // Cotas de altura (item 2, formato 22): peitoril e verga das aberturas cortadas, ligadas a elas
+    // pelo avaliador, e o símbolo com a cota absoluta do piso de cada nível, com o pé-direito.
+    // (Feitas antes de `cotas_do_corte`, que fecha e conta todas as cotas do corte.)
+    if parametros.cotas {
+        let mut av = super::avaliador::Avaliador::novo(projeto, parametros);
+        let projecao = super::avaliador::ProjecaoDaVista::Corte { de, ate, olhar };
+        let mut aberturas_do_corte = Vec::new();
+        for g in &desenhadas {
+            for v in vaos.get(&g.id).map(Vec::as_slice).unwrap_or(&[]) {
+                aberturas_do_corte.push(super::cotagem::AberturaNoCorte {
+                    id: v.id,
+                    piso_z: g.cota_base,
+                    topo_z: g.cota_base + g.altura,
+                });
+            }
+        }
+        // No prédio, cada nível pela sua cota absoluta; no corte de um nível, o piso dele é o zero.
+        let niveis_do_corte: Vec<super::cotagem::NivelNoCorte> = if predio {
+            projeto
+                .niveis()
+                .iter()
+                .map(|(_, n)| (n, n.elevacao))
+                .map(|(n, piso_z)| nivel_no_corte(projeto, n, piso_z))
+                .collect()
+        } else {
+            nivel_da_obra
+                .and_then(|id| projeto.obter(id))
+                .map(|n| nivel_no_corte(projeto, n, 0.0))
+                .into_iter()
+                .collect()
+        };
+        super::cotagem::cotas_de_altura_do_corte(
+            &mut c,
+            base,
+            &mut av,
+            &projecao,
+            comp,
+            &aberturas_do_corte,
+            &niveis_do_corte,
+        );
+    }
     let cotas =
         super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas, pe_direito_a_definir);
     Vista {

@@ -39,26 +39,26 @@ fn cortes_da_casa_um_em_cada_direcao_com_a_escada_e_o_meio_do_lance() {
     // Escada reta em Y, em x = 1200, de y = 1500 a 5000 (1000 mm de largura). A casa não tem janela
     // numa parede paralela a ela (as janelas estão nas fachadas sul e norte, no sentido do X), então
     // o BB cruza o meio do lance: horizontal, em y = 3250. O AA segue a escada, em x = 1200.
-    for sufixo in ["prédio"] {
-        let aa = ache(&"Corte AA".to_owned());
-        let bb = ache(&"Corte BB".to_owned());
+    {
+        let aa = ache("Corte AA");
+        let bb = ache("Corte BB");
         assert_eq!(
             (aa.1, aa.3),
             (1200.0, 1200.0),
-            "AA do {sufixo} segue a escada: {aa:?}"
+            "AA do prédio segue a escada: {aa:?}"
         );
         assert!(
             aa.2.min(aa.4) <= 1500.0 && aa.2.max(aa.4) >= 5000.0,
-            "AA do {sufixo} atravessa a escada inteira: {aa:?}"
+            "AA do prédio atravessa a escada inteira: {aa:?}"
         );
         assert_eq!(
             (bb.2, bb.4),
             (3250.0, 3250.0),
-            "BB do {sufixo} cruza o meio do lance: {bb:?}"
+            "BB do prédio cruza o meio do lance: {bb:?}"
         );
         assert!(
             bb.1.min(bb.3) < 0.0 && bb.1.max(bb.3) > 6000.0,
-            "BB do {sufixo} atravessa o prédio: {bb:?}"
+            "BB do prédio atravessa o prédio: {bb:?}"
         );
     }
 }

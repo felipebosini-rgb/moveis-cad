@@ -54,7 +54,7 @@ fn pe_direito_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> f64 {
         .map_or(2800.0, |n| n.pe_direito)
 }
 
-fn formatar_cota_nivel(mm: f64) -> String {
+pub(crate) fn formatar_cota_nivel(mm: f64) -> String {
     let m = mm / 1000.0;
     if m.abs() < 0.0005 {
         "±0,00".to_owned()

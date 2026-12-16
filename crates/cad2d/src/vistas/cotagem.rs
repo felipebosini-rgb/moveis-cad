@@ -1175,15 +1175,16 @@ pub(crate) fn cotas_da_elevacao(
 // Corte
 // ---------------------------------------------------------------------------------------
 
-/// Cota o corte: a largura de cada parede cortada (`pecas`, em `h`), o comprimento do plano e o
-/// pé-direito. Sem ligação ao projeto (ver o módulo).
+/// Cota o corte: a largura de cada parede cortada (`pecas`, em `h`) e o comprimento do plano. O
+/// pé-direito total do corte por nível sai na pilha da esquerda (`cotas_de_altura_do_corte`), não
+/// aqui: uma pilha só, para as faixas não se sobreporem (R4 da revisão do PR 143). Sem ligação ao
+/// projeto (ver o módulo).
 pub(crate) fn cotas_do_corte(
     c: &mut Construtor<'_>,
     base: Uuid,
     comprimento: f64,
     altura: f64,
     pecas: &[(f64, f64)],
-    pe_direito_a_definir: bool,
 ) -> usize {
     if !c.p.cotas {
         return 0;
@@ -1217,23 +1218,6 @@ pub(crate) fn cotas_do_corte(
         "cota.plano".to_owned(),
     ));
     empilhar(c, &em_cima, &candidatas, AFASTAMENTO_GERAL);
-    let a_esquerda = Referencia {
-        origem: (0.0, 0.0),
-        dir: (0.0, 1.0),
-        normal: (-1.0, 0.0),
-    };
-    let pe = vec![a_definir(
-        candidata(
-            solto((0.0, 0.0)),
-            solto((0.0, altura)),
-            Classe::Total,
-            Sentido::Vertical,
-            base,
-            "cota.pe_direito".to_owned(),
-        ),
-        pe_direito_a_definir,
-    )];
-    empilhar(c, &a_esquerda, &pe, AFASTAMENTO_GERAL);
     c.fechar_cotas()
 }
 
@@ -1374,6 +1358,9 @@ pub(crate) struct AlturasDoCorte {
     pub forros: Vec<NoNivel<Forro>>,
     pub lajes: Vec<NoNivel<Laje>>,
     pub coberturas: Vec<CoberturaNoCorte>,
+    /// Pé-direito total do corte por nível: (alto do corte, "A DEFINIR"). `None` no corte do prédio,
+    /// que tem o pé-direito de cada nível à direita (R4 da revisão do PR 143).
+    pub pe_direito_total: Option<(f64, bool)>,
 }
 
 /// Ligação de um objeto de nível (nível, laje, forro, cobertura) a uma ponta do corte.
@@ -1514,6 +1501,24 @@ pub(crate) fn cotas_de_altura_do_corte(
             format!("cota.laje.{}", l.id.uuid()),
             Classe::Intermediario,
         ));
+    }
+    // O pé-direito total do corte por nível (0 ao alto do corte) é a cota mais externa da mesma pilha.
+    if let Some((alto, a_definir_pe_total)) = alturas.pe_direito_total {
+        let pe = candidata(
+            Extremo {
+                p: (0.0, 0.0),
+                lig: None,
+            },
+            Extremo {
+                p: (0.0, alto),
+                lig: None,
+            },
+            Classe::Total,
+            Sentido::Vertical,
+            base,
+            "cota.pe_direito".to_owned(),
+        );
+        esquerda.push(a_definir(pe, a_definir_pe_total));
     }
     let a_esquerda = Referencia {
         origem: (0.0, 0.0),

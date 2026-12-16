@@ -371,3 +371,91 @@ fn r3_contorno_afastado_das_paredes_nao_gera_elevacao() {
     let elev = elevacoes_do_caderno(&p);
     assert!(elev.is_empty(), "contorno afastado não é parede do cômodo: {elev:?}");
 }
+
+// ---------------------------------------------------------------------------------------
+// R4 (IMPORTANTE): cotas verticais do corte sem sobreposição, e sem a cota "pé-direito" de 0 ao topo
+// no corte do prédio (os pés-direitos certos saem à direita, por nível).
+// ---------------------------------------------------------------------------------------
+
+/// Cotas verticais de um corte: (x da linha de cota, z0, z1, medida). O corte de um plano vertical
+/// tem as cotas verticais em x fixo; as de altura saem em duas pilhas (esquerda e direita).
+fn verticais(v: &Vista) -> Vec<(f64, f64, f64, f64)> {
+    let mut out = Vec::new();
+    for e in &v.documento.modelo {
+        if let Forma2D::Cota(c) = &e.forma {
+            let (a, b) = (c.ponto13, c.ponto14);
+            if (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() > 1e-6 {
+                out.push((c.ponto_definicao.x, a.y.min(b.y), a.y.max(b.y), c.medida));
+            }
+        }
+    }
+    out
+}
+
+/// Quantos pares de cotas verticais na mesma linha (mesmo x) têm faixas que se cruzam.
+fn pares_sobrepostos(vs: &[(f64, f64, f64, f64)]) -> Vec<String> {
+    let mut achados = Vec::new();
+    for i in 0..vs.len() {
+        for j in (i + 1)..vs.len() {
+            let (p, q) = (vs[i], vs[j]);
+            if (p.0 - q.0).abs() < 1e-6 && p.1 < q.2 - 1e-6 && q.1 < p.2 - 1e-6 {
+                achados.push(format!("{p:?} e {q:?}"));
+            }
+        }
+    }
+    achados
+}
+
+/// S9 (o caso do revisor): o corte do prédio da casa completa, em x = 2400. As cotas verticais de
+/// cada lado não se sobrepõem.
+#[test]
+fn r4_cotas_verticais_do_corte_do_predio_nao_se_sobrepoem() {
+    let casa = casa_d7::montar_casa_d7_completa();
+    let v = corte_do_predio(
+        &casa.projeto,
+        PontoPlanta::novo(2400.0, -1000.0),
+        PontoPlanta::novo(2400.0, 7000.0),
+    );
+    let vs = verticais(&v);
+    let sobrepostos = pares_sobrepostos(&vs);
+    assert!(sobrepostos.is_empty(), "cotas verticais sobrepostas: {sobrepostos:?}");
+}
+
+/// R4: o corte por nível do Superior, na mesma linha, também não tem cotas verticais sobrepostas.
+#[test]
+fn r4_cotas_verticais_do_corte_por_nivel_nao_se_sobrepoem() {
+    let casa = casa_d7::montar_casa_d7_completa();
+    let v = gerar_corte(
+        &casa.projeto,
+        Escopo::Nivel(Some(casa.nivel_superior)),
+        PontoPlanta::novo(2400.0, -1000.0),
+        PontoPlanta::novo(2400.0, 7000.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
+    let vs = verticais(&v);
+    let sobrepostos = pares_sobrepostos(&vs);
+    assert!(sobrepostos.is_empty(), "cotas verticais sobrepostas: {sobrepostos:?}");
+}
+
+/// R4: no corte do prédio, nenhuma cota vertical do lado esquerdo vai de 0 a mais de 3000 mm. A
+/// cota "pé-direito" antiga ia de 0 ao alto do prédio (6640 na casa completa) e não é pé-direito; os
+/// pés-direitos (3000 e 2800) saem à direita, por nível. As cotas de peitoril de 0 a 1000 continuam.
+#[test]
+fn r4_corte_do_predio_sem_cota_de_zero_ao_topo_do_lado_esquerdo() {
+    let casa = casa_d7::montar_casa_d7_completa();
+    let v = corte_do_predio(
+        &casa.projeto,
+        PontoPlanta::novo(2400.0, -1000.0),
+        PontoPlanta::novo(2400.0, 7000.0),
+    );
+    let lado_esquerdo = verticais(&v)
+        .into_iter()
+        .filter(|(x, _, _, _)| *x < 0.0)
+        .collect::<Vec<_>>();
+    let longas: Vec<_> = lado_esquerdo
+        .iter()
+        .filter(|(_, z0, _, medida)| z0.abs() < 1e-6 && *medida > 3000.0)
+        .collect();
+    assert!(longas.is_empty(), "cota de 0 ao topo do lado esquerdo: {longas:?}");
+}

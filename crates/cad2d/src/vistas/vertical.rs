@@ -760,11 +760,11 @@ pub fn gerar_corte(
                 forros,
                 lajes,
                 coberturas,
+                pe_direito_total: (!predio).then_some((topo, pe_direito_a_definir)),
             },
         );
     }
-    let cotas =
-        super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas, pe_direito_a_definir);
+    let cotas = super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas);
     Vista {
         origens: Default::default(),
         documento: c.doc,

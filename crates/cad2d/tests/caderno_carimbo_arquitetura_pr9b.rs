@@ -5,7 +5,9 @@
 #[path = "comum/casa_d7.rs"]
 mod casa_d7;
 
-use cad2d::caderno::{OpcoesDoCaderno, aplicar, carregar_opcoes, gerar, salvar_opcoes};
+use cad2d::caderno::{
+    OpcoesDoCaderno, aplicar, carregar_opcoes, gerar, normalizar_fase, salvar_opcoes,
+};
 use modelo::{ModeloDoCarimbo, Projeto};
 
 const NOME_DO_BLOCO: &str = "AX-CARIMBO-ARQ";
@@ -439,4 +441,11 @@ fn valor_longo_do_escritorio_nao_passa_do_teto_do_carimbo() {
     );
     // O projeto continua válido (o validador recusa valor acima de 2000 caracteres).
     casa.projeto.validar().expect("o projeto continua válido");
+}
+
+#[test]
+fn normalizar_fase_tira_espacos_e_controle_e_vazia_vale_a_padrao() {
+    assert_eq!(normalizar_fase("  Anteprojeto \n"), "Anteprojeto");
+    assert_eq!(normalizar_fase("   "), "Projeto Executivo");
+    assert_eq!(normalizar_fase(&"f".repeat(500)).chars().count(), 100);
 }

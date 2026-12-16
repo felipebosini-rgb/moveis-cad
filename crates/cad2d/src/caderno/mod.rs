@@ -447,6 +447,19 @@ macro_rules! ler_campos_do_caderno {
     };
 }
 
+/// A fase que vai ao carimbo de cada prancha: sem caracteres de controle nem espaço nas pontas, no
+/// teto de [`MAX_CARACTERES_DA_FASE`]; vazia vale a padrão ("Projeto Executivo").
+pub fn normalizar_fase(texto: &str) -> String {
+    let limpa: String = texto.chars().filter(|c| !c.is_control()).collect();
+    let cortada: String = limpa.trim().chars().take(MAX_CARACTERES_DA_FASE).collect();
+    let cortada = cortada.trim();
+    if cortada.is_empty() {
+        FASE_PADRAO_CADERNO.to_owned()
+    } else {
+        cortada.to_owned()
+    }
+}
+
 /// Carrega as opções do caderno a partir de um arquivo JSON. Se o arquivo não existir, devolve
 /// [`OpcoesDoCaderno::default()`].
 ///

@@ -1,13 +1,20 @@
-//! As saídas do Modo Arquitetura pela janela (B4): gerar o caderno de pranchas do modelo, exportar
-//! os quantitativos e exportar o IFC4. A conta mora no `editor` (`Sessao::gerar_caderno_arquitetura`,
-//! `exportar_quantitativos`, `exportar_ifc`); aqui ficam a tela (perfil, autor e escritório), a
-//! pasta de destino (o diálogo do sistema, sem travar a janela) e as mensagens. A tela fica em
+//! As saídas do Modo Arquitetura pela janela (B4): o caderno de pranchas do modelo, a exportação dos
+//! quantitativos e a exportação do IFC4. A conta mora no `editor` (`Sessao::gerar_caderno_arquitetura`,
+//! `previa_do_caderno`, `exportar_quantitativos`, `exportar_ifc`); aqui ficam as telas, a pasta de
+//! destino (o diálogo do sistema, sem travar a janela) e as mensagens. As telas ficam em
 //! `ui/saidas_arquitetura.slint`.
+//!
+//! O caderno (PR 9b, item 5) abre uma tela com a escala e a folha de cada tipo de vista (`Automático`
+//! ou um valor fixo), a FASE do carimbo e a prévia das pranchas que saem, sem mudar o projeto. Aplicar
+//! grava o `caderno.json` (a escolha fica para a próxima vez) e gera o caderno.
 
 use std::path::Path;
 
+use cad2d::caderno::{self, ConfigDaVista, EscalaPedida, FolhaPedida, OpcoesDoCaderno};
 use editor::sessao::{perfis_de_ifc, perfis_de_quantitativos};
+use editor::{LinhaDaPrevia, PreviaDoCaderno};
 use ifc::PerfilIfc;
+use modelo::FormatoDaPrancha;
 use quantitativos::PerfilQuantitativos;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -21,17 +28,40 @@ use crate::{
 pub enum Saida {
     Quantitativos,
     Ifc,
+    Caderno,
 }
 
+/// Os tipos de vista na ordem dos seletores da tela do caderno.
+pub const TIPOS_DA_TELA: [&str; 6] = [
+    "Plantas",
+    "Cortes",
+    "Fachadas",
+    "Cobertura",
+    "Situação",
+    "Elevações dos molhados",
+];
+
+/// As fases sugeridas na tela do caderno (texto livre: a pessoa pode digitar outra).
+pub const FASES_SUGERIDAS: [&str; 4] = [
+    "Estudo preliminar",
+    "Anteprojeto",
+    "Projeto legal",
+    "Projeto executivo",
+];
+
 /// A tela aberta: a saída, o perfil escolhido (índice na lista de fábrica) e, no IFC, o autor e o
-/// escritório que vão no cabeçalho do arquivo.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// escritório que vão no cabeçalho do arquivo. No caderno, as opções (escala, folha e fase) e a prévia.
+#[derive(Clone, Debug, PartialEq)]
 pub struct TelaSaidas {
     pub saida: Saida,
     pub perfil: usize,
     pub autor: String,
     pub escritorio: String,
     pub mensagem: String,
+    /// As opções do caderno que a tela edita (só o caderno usa).
+    pub opcoes: OpcoesDoCaderno,
+    /// A prévia das pranchas com as opções da tela (só o caderno usa).
+    pub previa: PreviaDoCaderno,
 }
 
 impl TelaSaidas {
@@ -39,7 +69,7 @@ impl TelaSaidas {
     /// o padrão do perfil, para a pessoa ver e trocar.
     pub fn nova(saida: Saida) -> Self {
         let (autor, escritorio) = match saida {
-            Saida::Quantitativos => (String::new(), String::new()),
+            Saida::Quantitativos | Saida::Caderno => (String::new(), String::new()),
             Saida::Ifc => {
                 let padrao = perfis_de_ifc().swap_remove(0).autoria;
                 (padrao.autor, padrao.organizacao)
@@ -51,6 +81,17 @@ impl TelaSaidas {
             autor,
             escritorio,
             mensagem: String::new(),
+            opcoes: OpcoesDoCaderno::default(),
+            previa: PreviaDoCaderno::default(),
+        }
+    }
+
+    /// A tela do caderno com estas opções (a prévia vem depois, com o projeto).
+    pub fn caderno(opcoes: OpcoesDoCaderno) -> Self {
+        Self {
+            saida: Saida::Caderno,
+            opcoes,
+            ..Self::nova(Saida::Caderno)
         }
     }
 
@@ -65,6 +106,7 @@ impl TelaSaidas {
                 .iter()
                 .map(|p| p.identificacao.nome.clone())
                 .collect(),
+            Saida::Caderno => Vec::new(),
         }
     }
 
@@ -94,6 +136,7 @@ impl TelaSaidas {
         match self.saida {
             Saida::Quantitativos => "Exportar quantitativos",
             Saida::Ifc => "Exportar IFC4",
+            Saida::Caderno => "Caderno de pranchas",
         }
     }
 
@@ -107,9 +150,206 @@ impl TelaSaidas {
                 "Gera o arquivo IFC4 do projeto para o arquiteto conferir no modelo dele. Autor e \
                  escritório vão no cabeçalho do arquivo."
             }
+            Saida::Caderno => {
+                "Escolha a escala e a folha de cada tipo de vista (Automático segue a regra do \
+                 caderno). A prévia mostra as pranchas que saem; nada muda no projeto até Aplicar."
+            }
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Caderno: escala, folha e fase (lógica pura, sem a tela)
+// ---------------------------------------------------------------------------------------------
+
+/// A configuração de cada tipo de vista, na ordem de [`TIPOS_DA_TELA`].
+fn configs(opcoes: &OpcoesDoCaderno) -> [ConfigDaVista; 6] {
+    let v = &opcoes.vistas;
+    [
+        v.planta,
+        v.corte,
+        v.fachada,
+        v.cobertura,
+        v.situacao,
+        v.elevacao,
+    ]
+}
+
+/// A configuração do tipo `tipo` (índice em [`TIPOS_DA_TELA`]); `None` se o índice não existe.
+fn config_do_tipo(opcoes: &mut OpcoesDoCaderno, tipo: usize) -> Option<&mut ConfigDaVista> {
+    let v = &mut opcoes.vistas;
+    match tipo {
+        0 => Some(&mut v.planta),
+        1 => Some(&mut v.corte),
+        2 => Some(&mut v.fachada),
+        3 => Some(&mut v.cobertura),
+        4 => Some(&mut v.situacao),
+        5 => Some(&mut v.elevacao),
+        _ => None,
+    }
+}
+
+/// Os denominadores do seletor de escala: os do escritório mais os fixos que já estão em uso (para
+/// o seletor mostrar o que está na configuração), em ordem, sem repetir.
+pub fn denominadores_da_tela(opcoes: &OpcoesDoCaderno) -> Vec<u32> {
+    let mut lista = opcoes.escalas_do_escritorio.clone();
+    for c in configs(opcoes) {
+        if let EscalaPedida::Fixa(d) = c.escala {
+            lista.push(d);
+        }
+    }
+    lista.sort_unstable();
+    lista.dedup();
+    lista
+}
+
+/// As folhas do seletor de folha: as do escritório mais as fixas em uso, sem repetir.
+pub fn folhas_da_tela(opcoes: &OpcoesDoCaderno) -> Vec<FormatoDaPrancha> {
+    let mut lista = opcoes.folhas_do_escritorio.clone();
+    for c in configs(opcoes) {
+        if let FolhaPedida::Fixa(f) = c.folha
+            && !lista.contains(&f)
+        {
+            lista.push(f);
+        }
+    }
+    lista
+}
+
+/// Os textos do seletor de escala: `Automático` e depois `1:50`...
+pub fn opcoes_de_escala(opcoes: &OpcoesDoCaderno) -> Vec<String> {
+    std::iter::once("Automático".to_owned())
+        .chain(
+            denominadores_da_tela(opcoes)
+                .into_iter()
+                .map(|d| format!("1:{d}")),
+        )
+        .collect()
+}
+
+/// Os textos do seletor de folha: `Automática` e depois os formatos (`A3 paisagem`...).
+pub fn opcoes_de_folha(opcoes: &OpcoesDoCaderno) -> Vec<String> {
+    std::iter::once("Automática".to_owned())
+        .chain(folhas_da_tela(opcoes).iter().map(FormatoDaPrancha::rotulo))
+        .collect()
+}
+
+/// O índice do seletor de escala que mostra a escala `pedida`.
+fn indice_da_escala(pedida: EscalaPedida, opcoes: &OpcoesDoCaderno) -> i32 {
+    let i = match pedida {
+        EscalaPedida::Automatica => 0,
+        EscalaPedida::Fixa(d) => denominadores_da_tela(opcoes)
+            .iter()
+            .position(|x| *x == d)
+            .map_or(0, |p| p + 1),
+    };
+    i32::try_from(i).unwrap_or(0)
+}
+
+/// O índice do seletor de folha que mostra a folha `pedida`.
+fn indice_da_folha(pedida: FolhaPedida, opcoes: &OpcoesDoCaderno) -> i32 {
+    let i = match pedida {
+        FolhaPedida::Automatica => 0,
+        FolhaPedida::Fixa(f) => folhas_da_tela(opcoes)
+            .iter()
+            .position(|x| *x == f)
+            .map_or(0, |p| p + 1),
+    };
+    i32::try_from(i).unwrap_or(0)
+}
+
+/// Troca a escala do tipo `tipo` pelo item `indice` do seletor. `false` se o tipo ou o índice não
+/// existe (nada muda).
+pub fn escolher_escala(opcoes: &mut OpcoesDoCaderno, tipo: usize, indice: usize) -> bool {
+    let escolha = if indice == 0 {
+        EscalaPedida::Automatica
+    } else {
+        match denominadores_da_tela(opcoes).get(indice - 1) {
+            Some(d) => EscalaPedida::Fixa(*d),
+            None => return false,
+        }
+    };
+    match config_do_tipo(opcoes, tipo) {
+        Some(c) => {
+            c.escala = escolha;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Troca a folha do tipo `tipo` pelo item `indice` do seletor. `false` se o tipo ou o índice não
+/// existe (nada muda).
+pub fn escolher_folha(opcoes: &mut OpcoesDoCaderno, tipo: usize, indice: usize) -> bool {
+    let escolha = if indice == 0 {
+        FolhaPedida::Automatica
+    } else {
+        match folhas_da_tela(opcoes).get(indice - 1) {
+            Some(f) => FolhaPedida::Fixa(*f),
+            None => return false,
+        }
+    };
+    match config_do_tipo(opcoes, tipo) {
+        Some(c) => {
+            c.folha = escolha;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Uma linha da prévia: `nome · folha · escala · N vista(s) · pendências · NÃO CABE`.
+fn linha_da_previa(l: &LinhaDaPrevia) -> String {
+    let escala = if l.escala.is_empty() {
+        "—".to_owned()
+    } else {
+        l.escala.clone()
+    };
+    let mut texto = format!(
+        "{} · {} · {} · {} vista(s)",
+        l.nome, l.folha, escala, l.vistas
+    );
+    if l.pendencias > 0 {
+        texto.push_str(&format!(" · {} pendência(s)", l.pendencias));
+    }
+    if l.nao_cabe {
+        texto.push_str(" · NÃO CABE na folha");
+    }
+    texto
+}
+
+/// As linhas da prévia da tela: uma por prancha, e depois os avisos da geração.
+pub fn linhas_da_previa(previa: &PreviaDoCaderno) -> Vec<String> {
+    let mut linhas: Vec<String> = previa.pranchas.iter().map(linha_da_previa).collect();
+    linhas.extend(previa.avisos.iter().map(|a| format!("Aviso: {a}")));
+    linhas
+}
+
+/// As opções do disco (o `caderno.json` da configuração) e a mensagem de quando não deu para ler.
+fn opcoes_do_disco() -> (OpcoesDoCaderno, String) {
+    let Some(caminho) =
+        configuracao_disco::pasta_de_configuracao().map(|dir| caderno::caminho_padrao(&dir))
+    else {
+        return (
+            OpcoesDoCaderno::default(),
+            "Sem pasta de configuração: o caderno sai com o padrão.".to_owned(),
+        );
+    };
+    match caderno::carregar_opcoes(&caminho) {
+        Ok(opcoes) => {
+            let aviso = opcoes.avisos_de_carga.join(" ");
+            (opcoes, aviso)
+        }
+        Err(erro) => (
+            OpcoesDoCaderno::default(),
+            format!("O caderno.json não foi lido ({erro}): o caderno sai com o padrão."),
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Estado da janela e telas
+// ---------------------------------------------------------------------------------------------
 
 /// O que a janela guarda das saídas: a tela aberta, se houver.
 #[derive(Default)]
@@ -134,49 +374,66 @@ fn abrir(app: &Janela, e: &mut Estado, saida: Saida) {
     redesenhar(app, e);
 }
 
-/// Fecha a tela sem exportar nada.
-fn fechar(app: &Janela, e: &mut Estado) {
-    e.saidas.tela = None;
+/// Abre a tela do caderno: as opções do `caderno.json` e a prévia delas.
+fn abrir_caderno(app: &Janela, e: &mut Estado) {
+    let (opcoes, aviso) = opcoes_do_disco();
+    let mut tela = TelaSaidas::caderno(opcoes);
+    tela.mensagem = aviso;
+    e.saidas.tela = Some(tela);
+    atualizar_previa(e);
     espelhar(app, e);
     redesenhar(app, e);
 }
 
-/// Gera o caderno de pranchas do modelo (o caderno.json da configuração, se houver, ou o padrão).
-fn gerar_caderno(app: &Janela, e: &mut Estado) {
-    let opcoes = configuracao_disco::pasta_de_configuracao()
-        .map(|dir| cad2d::caderno::caminho_padrao(&dir))
-        .and_then(|caminho| cad2d::caderno::carregar_opcoes(&caminho).ok())
-        .unwrap_or_default();
-    match e.projeto.sessao.gerar_caderno_arquitetura(&opcoes) {
-        Ok(resultado) => {
-            let pendencias = resultado.pendencias.len();
-            let mut mensagem = format!(
-                "Caderno gerado: {} prancha(s) nova(s), {} preservada(s).",
-                resultado.pranchas_criadas.len(),
-                resultado.pranchas_preservadas.len()
-            );
-            // R12: as de uma versão anterior do caderno ficam ao lado, e a tela avisa.
-            mensagem.push_str(&editor::aviso_de_versao_anterior(
-                resultado.pranchas_de_versao_anterior.len(),
-            ));
-            if pendencias > 0 {
-                mensagem.push_str(&format!(" Há {pendencias} pendência(s) para conferir."));
-            }
-            // R4: os avisos da geração (escala que desceu, paginação sem módulo) não são pendência,
-            // mas a pessoa precisa vê-los.
-            for aviso in &resultado.avisos {
-                mensagem.push_str(&format!(" Aviso: {aviso}"));
-            }
-            e.projeto.sessao.definir_mensagem(mensagem);
-        }
+/// Recalcula a prévia do caderno com as opções da tela. Não muda o projeto (a prévia sai de uma cópia).
+fn atualizar_previa(e: &mut Estado) {
+    let Some(tela) = e.saidas.tela.as_ref() else {
+        return;
+    };
+    if tela.saida != Saida::Caderno {
+        return;
+    }
+    let opcoes = tela.opcoes.clone();
+    let resultado = e.projeto.sessao.previa_do_caderno(&opcoes);
+    let Some(tela) = e.saidas.tela.as_mut() else {
+        return;
+    };
+    match resultado {
+        Ok(previa) => tela.previa = previa,
         Err(erro) => {
-            e.projeto
-                .sessao
-                .definir_mensagem(format!("Caderno não gerado: {erro}"));
+            tela.previa = PreviaDoCaderno::default();
+            tela.mensagem = format!("Prévia não calculada: {erro}");
         }
     }
-    sincronizar(app, e);
+}
+
+/// Fecha a tela sem exportar nada.
+fn fechar(app: &Janela, e: &mut Estado) {
+    e.saidas.tela = None;
+    espelhar(app, e);
+}
+
+/// Muda as opções do caderno da tela e atualiza a prévia.
+fn mudar_caderno(app: &Janela, e: &mut Estado, mudanca: impl FnOnce(&mut OpcoesDoCaderno)) {
+    if let Some(tela) = e.saidas.tela.as_mut()
+        && tela.saida == Saida::Caderno
+    {
+        mudanca(&mut tela.opcoes);
+        tela.mensagem.clear();
+    }
+    atualizar_previa(e);
+    espelhar(app, e);
     redesenhar(app, e);
+}
+
+/// Troca a fase da tela (texto livre; vai ao carimbo de cada prancha na aplicação).
+fn editar_fase(app: &Janela, e: &mut Estado, fase: String) {
+    if let Some(tela) = e.saidas.tela.as_mut()
+        && tela.saida == Saida::Caderno
+    {
+        tela.opcoes.fase = fase;
+    }
+    espelhar(app, e);
 }
 
 /// Escolhe o perfil da tela (o índice vem do combo).
@@ -201,6 +458,64 @@ fn editar(app: &Janela, e: &mut Estado, autor: Option<String>, escritorio: Optio
     espelhar(app, e);
 }
 
+/// Aplica o caderno: grava o `caderno.json` com as opções da tela (a escolha fica para a próxima vez)
+/// e gera o caderno. Gerado, a tela fecha e a mensagem vai para a janela principal; se não gerou,
+/// a tela fica aberta com o motivo.
+fn aplicar_caderno(app: &Janela, e: &mut Estado) {
+    let Some(tela) = e.saidas.tela.as_mut() else {
+        return;
+    };
+    if tela.saida != Saida::Caderno {
+        return;
+    }
+    tela.opcoes.fase = caderno::normalizar_fase(&tela.opcoes.fase);
+    let opcoes = tela.opcoes.clone();
+    let aviso_de_gravacao = match configuracao_disco::pasta_de_configuracao()
+        .map(|dir| caderno::caminho_padrao(&dir))
+    {
+        Some(caminho) => caderno::salvar_opcoes(&caminho, &opcoes)
+            .err()
+            .map(|erro| format!(" Não gravado no caderno.json: {erro}.")),
+        None => Some(" Sem pasta de configuração: a escolha não foi gravada.".to_owned()),
+    };
+    match e.projeto.sessao.gerar_caderno_arquitetura(&opcoes) {
+        Ok(resultado) => {
+            let pendencias = resultado.pendencias.len();
+            let mut mensagem = format!(
+                "Caderno gerado: {} prancha(s) nova(s), {} preservada(s).",
+                resultado.pranchas_criadas.len(),
+                resultado.pranchas_preservadas.len()
+            );
+            // R12: as de uma versão anterior do caderno ficam ao lado, e a tela avisa.
+            mensagem.push_str(&editor::aviso_de_versao_anterior(
+                resultado.pranchas_de_versao_anterior.len(),
+            ));
+            if pendencias > 0 {
+                mensagem.push_str(&format!(" Há {pendencias} pendência(s) para conferir."));
+            }
+            // R4: os avisos da geração (escala que desceu, paginação sem módulo) não são pendência,
+            // mas a pessoa precisa vê-los.
+            for aviso in &resultado.avisos {
+                mensagem.push_str(&format!(" Aviso: {aviso}"));
+            }
+            if let Some(aviso) = aviso_de_gravacao {
+                mensagem.push_str(&aviso);
+            }
+            e.saidas.tela = None;
+            e.projeto.sessao.definir_mensagem(mensagem);
+        }
+        Err(erro) => {
+            let texto = format!("Caderno não gerado: {erro}");
+            if let Some(tela) = e.saidas.tela.as_mut() {
+                tela.mensagem = texto;
+            }
+        }
+    }
+    sincronizar(app, e);
+    espelhar(app, e);
+    redesenhar(app, e);
+}
+
 /// Grava a saída na pasta escolhida: uma pasta nova dentro dela. A mensagem da tela diz onde saiu
 /// ou por que não saiu.
 fn exportar(app: &Janela, e: &mut Estado, destino: &Path) {
@@ -221,6 +536,8 @@ fn exportar(app: &Janela, e: &mut Estado, destino: &Path) {
             let agora = chrono::Utc::now().timestamp();
             e.projeto.sessao.exportar_ifc(&perfil, agora, destino)
         }
+        // O caderno não exporta para uma pasta: aplica-se na própria janela.
+        Saida::Caderno => return,
     };
     tela.mensagem = match resultado {
         Ok(pasta) => format!("Exportado em {}", pasta.display()),
@@ -229,17 +546,57 @@ fn exportar(app: &Janela, e: &mut Estado, destino: &Path) {
     espelhar(app, e);
 }
 
+/// Um vetor de textos para o modelo da tela.
+fn textos(v: Vec<String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(
+        v.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+    ))
+}
+
 /// Manda o estado das saídas para a tela.
 fn espelhar(app: &Janela, e: &Estado) {
     let ui = app.global::<SaidasArquitetura>();
     let Some(tela) = e.saidas.tela.as_ref() else {
         ui.set_aberta(false);
+        ui.set_caderno_aberto(false);
         return;
     };
+    if tela.saida == Saida::Caderno {
+        ui.set_aberta(false);
+        ui.set_caderno_aberto(true);
+        ui.set_nomes_tipos(textos(
+            TIPOS_DA_TELA.iter().map(|s| (*s).to_owned()).collect(),
+        ));
+        ui.set_opcoes_escala(textos(opcoes_de_escala(&tela.opcoes)));
+        ui.set_opcoes_folha(textos(opcoes_de_folha(&tela.opcoes)));
+        let vistas = configs(&tela.opcoes);
+        ui.set_indices_escala(ModelRc::new(VecModel::from(
+            vistas
+                .iter()
+                .map(|c| indice_da_escala(c.escala, &tela.opcoes))
+                .collect::<Vec<i32>>(),
+        )));
+        ui.set_indices_folha(ModelRc::new(VecModel::from(
+            vistas
+                .iter()
+                .map(|c| indice_da_folha(c.folha, &tela.opcoes))
+                .collect::<Vec<i32>>(),
+        )));
+        ui.set_fase(SharedString::from(tela.opcoes.fase.as_str()));
+        ui.set_fases_sugeridas(textos(
+            FASES_SUGERIDAS.iter().map(|f| (*f).to_owned()).collect(),
+        ));
+        ui.set_previa(textos(linhas_da_previa(&tela.previa)));
+        ui.set_mensagem(SharedString::from(tela.mensagem.as_str()));
+        ui.set_pode_gerar(true);
+        return;
+    }
     ui.set_aberta(true);
+    ui.set_caderno_aberto(false);
     ui.set_tipo(match tela.saida {
         Saida::Quantitativos => 0,
         Saida::Ifc => 1,
+        Saida::Caderno => 2,
     });
     ui.set_titulo(SharedString::from(tela.titulo()));
     ui.set_descricao(SharedString::from(tela.descricao()));
@@ -288,8 +645,44 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
-        g.on_gerar_caderno(move || {
-            ctx.com_estado_e_janela(gerar_caderno);
+        g.on_abrir_caderno(move || {
+            ctx.com_estado_e_janela(abrir_caderno);
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        g.on_escolher_escala(move |tipo, indice| {
+            let tipo = usize::try_from(tipo).unwrap_or(usize::MAX);
+            let indice = usize::try_from(indice).unwrap_or(usize::MAX);
+            ctx.com_estado_e_janela(|app, e| {
+                mudar_caderno(app, e, |o| {
+                    escolher_escala(o, tipo, indice);
+                });
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        g.on_escolher_folha(move |tipo, indice| {
+            let tipo = usize::try_from(tipo).unwrap_or(usize::MAX);
+            let indice = usize::try_from(indice).unwrap_or(usize::MAX);
+            ctx.com_estado_e_janela(|app, e| {
+                mudar_caderno(app, e, |o| {
+                    escolher_folha(o, tipo, indice);
+                });
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        g.on_editar_fase(move |t| {
+            ctx.com_estado_e_janela(|app, e| editar_fase(app, e, t.to_string()));
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        g.on_aplicar_caderno(move || {
+            ctx.com_estado_e_janela(aplicar_caderno);
         });
     }
     {
@@ -341,6 +734,7 @@ pub fn ligar(ctx: &Ctx) {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use cad2d::caderno::{EscalaPedida, FolhaPedida};
 
     #[test]
     fn tela_nova_comeca_no_perfil_de_fabrica() {
@@ -353,11 +747,9 @@ mod testes {
     #[test]
     fn ifc_leva_autor_e_escritorio_para_o_perfil() {
         let tela = TelaSaidas {
-            saida: Saida::Ifc,
-            perfil: 0,
             autor: "Arquiteta".into(),
             escritorio: "Escritorio".into(),
-            mensagem: String::new(),
+            ..TelaSaidas::nova(Saida::Ifc)
         };
         let perfil = tela.perfil_de_ifc();
         assert_eq!(perfil.autoria.autor, "Arquiteta");
@@ -389,5 +781,98 @@ mod testes {
             tela.perfil_de_quantitativos().identificacao.nome,
             perfis_de_quantitativos()[n - 1].identificacao.nome
         );
+    }
+
+    #[test]
+    fn escala_automatico_e_fixa_pelo_seletor() {
+        let mut opcoes = OpcoesDoCaderno::default();
+        // Índice 0 é Automático; os demais são os denominadores do escritório, em ordem.
+        assert_eq!(opcoes_de_escala(&opcoes)[0], "Automático");
+        assert_eq!(opcoes_de_escala(&opcoes)[1], "1:20");
+        assert!(escolher_escala(&mut opcoes, 0, 3));
+        assert_eq!(opcoes.vistas.planta.escala, EscalaPedida::Fixa(50));
+        assert_eq!(indice_da_escala(EscalaPedida::Fixa(50), &opcoes), 3);
+        assert!(escolher_escala(&mut opcoes, 0, 0));
+        assert_eq!(opcoes.vistas.planta.escala, EscalaPedida::Automatica);
+        assert_eq!(
+            opcoes.vistas.corte.escala,
+            EscalaPedida::Automatica,
+            "só o tipo escolhido muda"
+        );
+    }
+
+    #[test]
+    fn folha_automatica_e_fixa_pelo_seletor() {
+        let mut opcoes = OpcoesDoCaderno::default();
+        assert_eq!(opcoes_de_folha(&opcoes)[0], "Automática");
+        assert!(escolher_folha(&mut opcoes, 4, 1));
+        let primeira = folhas_da_tela(&OpcoesDoCaderno::default())[0];
+        assert_eq!(opcoes.vistas.situacao.folha, FolhaPedida::Fixa(primeira));
+        assert_eq!(indice_da_folha(FolhaPedida::Fixa(primeira), &opcoes), 1);
+    }
+
+    #[test]
+    fn tipo_ou_indice_fora_da_lista_nao_muda_nada() {
+        let antes = OpcoesDoCaderno::default();
+        let mut opcoes = antes.clone();
+        assert!(!escolher_escala(&mut opcoes, 9, 1));
+        assert!(!escolher_escala(&mut opcoes, 0, 999));
+        assert!(!escolher_folha(&mut opcoes, 0, 999));
+        assert_eq!(opcoes, antes);
+    }
+
+    #[test]
+    fn escala_fixa_do_arquivo_aparece_no_seletor_mesmo_fora_do_escritorio() {
+        let mut opcoes = OpcoesDoCaderno::default();
+        opcoes.vistas.planta.escala = EscalaPedida::Fixa(100);
+        opcoes.escalas_do_escritorio = vec![20, 50];
+        // 1:100 não está na lista do escritório, mas tem de aparecer para o seletor mostrar o uso.
+        assert!(opcoes_de_escala(&opcoes).contains(&"1:100".to_owned()));
+        assert_eq!(indice_da_escala(EscalaPedida::Fixa(100), &opcoes), 3);
+    }
+
+    #[test]
+    fn linhas_da_previa_mostram_pranchas_avisos_e_nao_cabe() {
+        let previa = PreviaDoCaderno {
+            pranchas: vec![
+                LinhaDaPrevia {
+                    nome: "Planta - Térreo".into(),
+                    folha: "A3 paisagem".into(),
+                    escala: "1:50".into(),
+                    vistas: 1,
+                    pendencias: 2,
+                    nao_cabe: true,
+                },
+                LinhaDaPrevia {
+                    nome: "Quadros".into(),
+                    folha: "A3 paisagem".into(),
+                    escala: String::new(),
+                    vistas: 0,
+                    pendencias: 0,
+                    nao_cabe: false,
+                },
+            ],
+            avisos: vec!["Escala desceu".into()],
+            pendencias: 2,
+        };
+        let linhas = linhas_da_previa(&previa);
+        assert_eq!(
+            linhas[0],
+            "Planta - Térreo · A3 paisagem · 1:50 · 1 vista(s) · 2 pendência(s) · NÃO CABE na folha"
+        );
+        assert_eq!(linhas[1], "Quadros · A3 paisagem · — · 0 vista(s)");
+        assert_eq!(linhas[2], "Aviso: Escala desceu");
+    }
+
+    #[test]
+    fn caderno_novo_leva_as_opcoes_da_tela() {
+        let opcoes = OpcoesDoCaderno {
+            fase: "Anteprojeto".into(),
+            ..OpcoesDoCaderno::default()
+        };
+        let tela = TelaSaidas::caderno(opcoes.clone());
+        assert_eq!(tela.saida, Saida::Caderno);
+        assert_eq!(tela.opcoes, opcoes);
+        assert_eq!(tela.titulo(), "Caderno de pranchas");
     }
 }

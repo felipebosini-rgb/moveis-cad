@@ -12,7 +12,7 @@ import { Exportacao, TelaExportacao } from "exportacao.slint";
 export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
 import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi } from "importacao.slint";
 import { TelaIfc, IfcUi, NivelIfcUi } from "ifc.slint";
-import { TelaSaidasArquitetura, SaidasArquitetura } from "saidas_arquitetura.slint";
+import { TelaSaidasArquitetura, TelaCadernoArquitetura, SaidasArquitetura } from "saidas_arquitetura.slint";
 import { TelaConferirPlanta, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi } from "conferir_planta.slint";
 import { TelaCatalogo, CatalogoUi, LinhaCatUi } from "catalogo.slint";
 import { TelaInserir, InserirUi, CampoInserirUi } from "inserir.slint";
@@ -771,7 +771,7 @@ export component Janela inherits Window {
                         ItemMenu {
                             texto: "Gerar caderno de pranchas do modelo";
                             habilitado: !root.somente-leitura && !root.importando;
-                            ativado => { SaidasArquitetura.gerar-caderno(); }
+                            ativado => { SaidasArquitetura.abrir-caderno(); }
                         }
                         ItemMenu {
                             texto: "Exportar quantitativos…";
@@ -2724,6 +2724,7 @@ export component Janela inherits Window {
 
     // ---- saídas da arquitetura (quantitativos e IFC4; o caderno é direto pelo menu)
     if SaidasArquitetura.aberta: TelaSaidasArquitetura { }
+    if SaidasArquitetura.caderno-aberto: TelaCadernoArquitetura { }
 
     // ---- painel Blocos com problema (quarentena Q6)
     if QuarentenaUi.aberto: PainelQuarentena { }

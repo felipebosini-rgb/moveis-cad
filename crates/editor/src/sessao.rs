@@ -136,6 +136,7 @@ mod planta_modelo;
 pub use planta_modelo::{CamposADefinir, PropriedadesDaAbertura, PropriedadesDaParede};
 mod saidas;
 pub use saidas::aviso_de_versao_anterior;
+pub use saidas::{LinhaDaPrevia, PreviaDoCaderno};
 pub use saidas::{perfis_de_ifc, perfis_de_quantitativos};
 pub(crate) mod quarentena;
 mod tamponamento;

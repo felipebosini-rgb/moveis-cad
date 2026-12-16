@@ -121,7 +121,7 @@ pub use sessao::{
     buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
     estourou_limiar_fusivel,
 };
-pub use sessao::{aviso_de_versao_anterior, ler_ifc};
+pub use sessao::{LinhaDaPrevia, PreviaDoCaderno, aviso_de_versao_anterior, ler_ifc};
 pub use simplificacao_bloco::{
     LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PedidoDeSimplificacao,
     PreviaDeSimplificacao, ResultadoSimplificacao, TarefaDeSimplificacao, VersaoSimplificada,

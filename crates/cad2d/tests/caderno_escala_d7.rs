@@ -163,8 +163,10 @@ fn regra_antiga_menor_folha_primeiro_continua_por_opcao() {
         ..OpcoesDoCaderno::default()
     };
     let plano = gerar(&casa.projeto, &opcoes);
-    // R1: o carimbo de arquitetura (80 mm) tira 26 mm da grade, e o 1:50 das plantas não cabe na A3. A regra
-    // antiga pega a A3 e a maior escala da lista do escritório que cabe nela: 1:75 (a lista padrão tem 75).
+    // R1: o carimbo de arquitetura tira a altura real dele da grade, e o 1:50 das plantas não cabe na A3. A
+    // regra antiga pega a A3 e a maior escala da lista do escritório que cabe nela: 1:75 (a lista padrão tem 75).
+    // R10: com o carimbo de 90 mm, a janela da A3 perdeu 10 mm; a Planta de Situação (a que ainda cabia a
+    // 1:75) desce para 1:100. As plantas, o corte e a cobertura continuam em 1:75.
     assert_eq!(plano.pranchas[0].formato, FormatoDaPrancha::A3_PAISAGEM);
     let escala = |nome: &str| {
         plano
@@ -181,7 +183,7 @@ fn regra_antiga_menor_folha_primeiro_continua_por_opcao() {
         75,
         "cobertura na escala comum"
     );
-    assert_eq!(escala("Planta de Situação"), 75);
+    assert_eq!(escala("Planta de Situação"), 100);
 }
 
 /// A escala nunca fica abaixo de 1:100 (limite padrão) enquanto A0 comporta a vista. Uma parede de

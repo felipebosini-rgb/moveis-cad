@@ -19,7 +19,7 @@ use modelo::{
 
 /// Largura e altura do bloco de arquitetura (AX-CARIMBO-ARQ), em mm de papel.
 const LARGURA: f64 = 175.0;
-const ALTURA: f64 = 80.0;
+const ALTURA: f64 = 90.0;
 
 /// Área de sobreposição de dois retângulos `[x0, y0, x1, y1]`.
 fn sobrepoe(a: [f64; 4], b: [f64; 4]) -> f64 {
@@ -339,6 +339,46 @@ fn r3_endereco_e_escritorio_cabem_reduzindo_o_texto() {
         t.iter().any(|s| s == escritorio),
         "escritório cortado: {t:?}"
     );
+}
+
+/// R10 (S8): o contato (75 caracteres) e o endereço da obra (94) saem inteiros no carimbo de arquitetura,
+/// sem `...`: cabem na célula a 1,8 mm, que é o mínimo antes do corte.
+#[test]
+fn r10_contato_e_endereco_longos_saem_inteiros() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let endereco = "Rua Professor Doutor Antônio de Almeida Prado, 1234, apto 56 - Jardim Paulistano, São Paulo/SP";
+    let contato = "(11) 98765-4321 · contato@atelierexemplo.com.br · www.atelierexemplo.com.br";
+    casa.projeto
+        .transacao("meta", |tx| {
+            tx.alterar_meta(|m| {
+                m.endereco = Some(endereco.into());
+            });
+            Ok(())
+        })
+        .unwrap();
+    let dados = DadosDoCarimboDoCaderno {
+        escritorio: "Atelier Exemplo Arquitetura e Interiores".into(),
+        arquiteto: "Ana Carolina de Souza Ferreira".into(),
+        registro: "CAU A123456-7".into(),
+        telefone: "(11) 98765-4321".into(),
+        email: "contato@atelierexemplo.com.br".into(),
+        site: "www.atelierexemplo.com.br".into(),
+        carimbo_da_empresa: None,
+    };
+    let plano = gerar_com_dados(&casa.projeto, &OpcoesDoCaderno::default(), &dados);
+    let res = aplicar(&mut casa.projeto, &plano).unwrap();
+    let id = res.pranchas_criadas[1];
+    let ex = montar_prancha(
+        &casa.projeto,
+        id,
+        versao(1),
+        &mut CacheDeVistas::novo(),
+        &OpcoesDaPrancha::default(),
+    )
+    .unwrap();
+    let t = textos(&ex.exibicao);
+    assert!(t.iter().any(|s| s == endereco), "endereço cortado: {t:?}");
+    assert!(t.iter().any(|s| s == contato), "contato cortado: {t:?}");
 }
 
 /// R4 (revisão do PR 144): as chaves que o caderno usa para si não são campos livres (o painel da prancha

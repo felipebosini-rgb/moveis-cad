@@ -4476,7 +4476,8 @@ mod testes_das_linhas {
         let folha = FormatoDaPrancha::A3_PAISAGEM;
         let m = MargensDaPrancha::nbr_10068(&folha);
         // Duas linhas: 140 + 90 e 133 + 180 (com 15 mm entre elas), e o título de 18 mm embaixo.
-        let tamanhos = vec![(140.0, 74.0), (90.0, 74.0), (133.0, 77.0), (180.0, 74.0)];
+        // R10: o carimbo cresceu para 90 mm; as janelas perdem os mesmos 10 mm de altura.
+        let tamanhos = vec![(140.0, 64.0), (90.0, 64.0), (133.0, 67.0), (180.0, 64.0)];
         let janelas = janelas_em_linhas(
             &folha,
             &m,

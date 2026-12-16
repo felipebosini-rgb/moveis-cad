@@ -139,13 +139,13 @@ fn logotipo_fica_na_celula_reservada_com_a_proporcao_da_imagem() {
         }
     );
     let [_, ay0, ax1, _] = prancha.area_util();
-    // A célula do logotipo: a primeira da primeira linha do carimbo (40 x 16 mm), com 2 mm de
-    // margem; o carimbo encosta no canto inferior direito da área útil.
+    // A célula do logotipo: a primeira da primeira linha do carimbo (40 x 16 mm, no topo de um carimbo
+    // de 90 mm, R10), com 2 mm de margem; o carimbo encosta no canto inferior direito da área útil.
     let (cx0, cy0, cx1, cy1) = (
         ax1 - 175.0 + 2.0,
-        ay0 + 66.0,
+        ay0 + 76.0,
         ax1 - 175.0 + 38.0,
-        ay0 + 75.0,
+        ay0 + 85.0,
     );
     // Imagem 3:1 numa célula de 36 x 9 mm: a altura manda, a largura é 27 mm.
     let caixa = caixa_do_logotipo_no_papel(prancha, 300, 100).expect("tem caixa");

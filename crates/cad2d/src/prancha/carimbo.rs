@@ -698,7 +698,7 @@ type LinhaDoCarimboArquitetura = (
     &'static [(Option<&'static str>, &'static str, f64)],
 );
 
-const LINHAS_ARQUITETURA: [LinhaDoCarimboArquitetura; 6] = [
+const LINHAS_ARQUITETURA: [LinhaDoCarimboArquitetura; 7] = [
     (
         16.0,
         5.0,
@@ -708,15 +708,7 @@ const LINHAS_ARQUITETURA: [LinhaDoCarimboArquitetura; 6] = [
         ],
     ),
     (
-        12.0,
-        3.5,
-        &[
-            (Some("CLIENTE"), "Cliente", 70.0),
-            (Some("ENDERECO"), "Endereço da obra", 105.0),
-        ],
-    ),
-    (
-        16.0,
+        14.0,
         5.0,
         &[
             (Some("TITULO"), "Título da prancha", 110.0),
@@ -727,20 +719,18 @@ const LINHAS_ARQUITETURA: [LinhaDoCarimboArquitetura; 6] = [
         12.0,
         3.5,
         &[
+            (Some("CLIENTE"), "Cliente", 70.0),
             (Some("ARQUITETO"), "Arquiteto responsável", 70.0),
-            (Some("REGISTRO"), "Registro profissional", 50.0),
-            (Some("CONTATO"), "Contato", 55.0),
+            (Some("REGISTRO"), "Registro profissional", 35.0),
         ],
     ),
+    (12.0, 3.5, &[(Some("ENDERECO"), "Endereço da obra", 175.0)]),
     (
         12.0,
         3.5,
         &[
             (Some("FASE"), "Fase", 50.0),
-            (Some("DATA"), "Data", 30.0),
-            (Some("ESCALA"), "Escala", 30.0),
-            (Some("FOLHA"), "Folha", 30.0),
-            (Some("REVISAO"), "Revisão", 35.0),
+            (Some("CONTATO"), "Contato", 125.0),
         ],
     ),
     (
@@ -749,13 +739,23 @@ const LINHAS_ARQUITETURA: [LinhaDoCarimboArquitetura; 6] = [
         &[
             (Some("AREA_TERRENO"), "Área do terreno", 60.0),
             (Some("AREA_CONSTRUIDA"), "Área construída", 60.0),
+            (Some("REVISAO"), "Revisão", 55.0),
+        ],
+    ),
+    (
+        12.0,
+        3.5,
+        &[
+            (Some("DATA"), "Data", 30.0),
+            (Some("ESCALA"), "Escala", 30.0),
+            (Some("FOLHA"), "Folha", 30.0),
             // R2: o selo CONFERIR das pranchas com pendência vai aqui (ou na FASE, na fase padrão).
-            (Some("OBSERVACOES"), "Observações", 55.0),
+            (Some("OBSERVACOES"), "Observações", 85.0),
         ],
     ),
 ];
 
-/// A altura total do carimbo de arquitetura, em mm.
+/// A altura total do carimbo de arquitetura, em mm (90 no máximo: R10 da revisão do PR 144).
 pub fn altura_do_carimbo_arquitetura() -> f64 {
     LINHAS_ARQUITETURA.iter().map(|l| l.0).sum()
 }

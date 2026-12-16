@@ -10,8 +10,8 @@ use crate::exibicao::{Exibicao, OpcoesExibicao};
 use crate::vistas::{
     AvisoDaVista, CodigoDeAviso, Escopo, EtiquetasDeComodo, LimitesDaVista, Olhar, ParametrosVista,
     ProjecaoDaVista, Vista, gerar_cobertura, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao,
-    gerar_fachada, gerar_paginacao_de_piso, gerar_planta, gerar_planta_de_forro, gerar_situacao,
-    preparar_desenho_da_vista, religar_cotas,
+    gerar_fachada, gerar_paginacao_de_piso, gerar_planta, gerar_planta_de_forro,
+    gerar_planta_do_caderno, gerar_situacao, preparar_desenho_da_vista, religar_cotas,
 };
 
 /// Como se resolveu a vista.
@@ -99,6 +99,7 @@ fn escopo(e: EscopoDaVista) -> Escopo {
     match e {
         EscopoDaVista::Ambiente { ambiente } => Escopo::Ambiente(ambiente),
         EscopoDaVista::Nivel { nivel } => Escopo::Nivel(nivel),
+        EscopoDaVista::Predio => Escopo::Predio,
     }
 }
 
@@ -179,6 +180,18 @@ fn gerar(
             sem_quarentena(gerar_planta(projeto, escopo(e), parametros)),
             ProjecaoDaVista::Planta,
         ),
+        TipoDaVista::PlantaDoCaderno {
+            escopo: e,
+            conteudo,
+        } => (
+            sem_quarentena(gerar_planta_do_caderno(
+                projeto,
+                escopo(e),
+                conteudo,
+                parametros,
+            )),
+            ProjecaoDaVista::Planta,
+        ),
         TipoDaVista::Elevacao {
             parede,
             olhando_para,
@@ -194,6 +207,7 @@ fn gerar(
                 de,
                 ate,
                 olhar: olhar(lado),
+                predio: matches!(escopo(e), Escopo::Predio),
             },
         ),
         TipoDaVista::Detalhe { movel } => (

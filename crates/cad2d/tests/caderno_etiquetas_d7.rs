@@ -24,7 +24,11 @@ fn plantas_da_casa(projeto: &mut Projeto) -> Vec<(u32, Documento2D)> {
         .filter_map(|id| {
             let d = projeto.obter(*id)?;
             // Só as plantas dos níveis: a planta de piso (R1) tem outras etiquetas.
-            if !matches!(d.tipo, TipoDaVista::Planta { .. }) || !d.nome.starts_with("Planta - ") {
+            if !matches!(
+                d.tipo,
+                TipoDaVista::Planta { .. } | TipoDaVista::PlantaDoCaderno { .. }
+            ) || !d.nome.starts_with("Planta - ")
+            {
                 return None;
             }
             let den = d.escala.denominador();

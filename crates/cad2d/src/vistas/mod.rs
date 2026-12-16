@@ -55,7 +55,7 @@ pub use construtor::{ESTILO_DE_COTA, camadas};
 // tabela de penas "Axiordos ABNT" conferir que elas já estão na série da NBR 8403.
 #[cfg(test)]
 pub(crate) use construtor::CAMADAS as CAMADAS_DAS_VISTAS;
-pub(crate) use planta::nivel_de_planta_da_parede;
+pub(crate) use planta::{nivel_de_planta_da_parede, pontos_do_nivel};
 
 use modelo::{Ambiente, Documento2D, Entidade2D, Id, IdQualquer, Nivel};
 
@@ -68,7 +68,7 @@ pub use edicao::{
 pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
 pub use forro_piso::{gerar_paginacao_de_piso, gerar_planta_de_forro, grade_no_poligono};
 pub use parede::TOLERANCIA_DE_JUNCAO;
-pub use planta::{gerar_planta, gerar_planta_com_caixas_p99};
+pub use planta::{gerar_planta, gerar_planta_com_caixas_p99, gerar_planta_do_caderno};
 pub use religar::religar_cotas;
 pub use svg::para_svg;
 pub use vertical::{Olhar, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao};
@@ -82,6 +82,9 @@ pub enum Escopo {
     Ambiente(Id<Ambiente>),
     /// Um nível inteiro (`None` = o nível implícito, dos ambientes sem nível).
     Nivel(Option<Id<Nivel>>),
+    /// O prédio inteiro (corte do prédio, D7): paredes, lajes e móveis de todos os níveis, cada um
+    /// na sua cota absoluta. Só o corte aceita este escopo.
+    Predio,
 }
 
 /// Como se hachura a parede cortada.
@@ -152,6 +155,10 @@ pub struct ParametrosVista {
     pub eixos: bool,
     /// Escreve o nome do móvel dentro do contorno dele.
     pub nomes_dos_moveis: bool,
+    /// Desenha os móveis do escopo. Padrão: sim. A planta baixa do caderno sai sem eles (D7).
+    pub moveis: bool,
+    /// Legenda da planta do caderno (D7, itens 4 e 5): o que ela lista. `None` = sem legenda.
+    pub legenda: Option<modelo::ConteudoDaPlanta>,
     /// Gera as cotas automáticas (camada `AX-COTA`, ligadas aos objetos do projeto).
     pub cotas: bool,
     /// Escreve o título ("ELEVAÇÃO" e "ESC. 1:n") dentro do desenho das vistas verticais. A
@@ -172,6 +179,8 @@ impl Default for ParametrosVista {
             hachura: EstiloDeHachura::Diagonal,
             eixos: false,
             nomes_dos_moveis: true,
+            moveis: true,
+            legenda: None,
             cotas: true,
             titulo: true,
             limites: LimitesDaVista::default(),

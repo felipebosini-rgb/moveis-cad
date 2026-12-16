@@ -9,7 +9,7 @@ use modelo::{
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
-use super::geo::{P, TOL, dist};
+use super::geo::{P, TOL, area_com_sinal, dist, mul, norma, ponto_a_segmento, soma, sub};
 use super::ids::TipoDeVista;
 use super::obra::ESPESSURA_TELHADO_MM;
 use super::planta::nivel_de_planta_da_parede;
@@ -42,6 +42,98 @@ fn proj_h(p: PontoPlanta, u: P) -> f64 {
     p.x * u.0 + p.y * u.1
 }
 
+/// Um retângulo no plano da fachada: (h mínimo, z mínimo, h máximo, z máximo).
+type Rect = (f64, f64, f64, f64);
+
+/// O retângulo `r` menos `s`, em até quatro pedaços (esquerda, direita, embaixo e em cima de `s`).
+fn subtrair(r: Rect, s: Rect) -> Vec<Rect> {
+    let (rh0, rz0, rh1, rz1) = r;
+    let (sh0, sz0, sh1, sz1) = s;
+    if sh1 <= rh0 || sh0 >= rh1 || sz1 <= rz0 || sz0 >= rz1 {
+        return vec![r];
+    }
+    let (h0, h1) = (rh0.max(sh0), rh1.min(sh1));
+    let mut pedacos = Vec::new();
+    if sh0 > rh0 {
+        pedacos.push((rh0, rz0, sh0.min(rh1), rz1));
+    }
+    if sh1 < rh1 {
+        pedacos.push((sh1.max(rh0), rz0, rh1, rz1));
+    }
+    if sz0 > rz0 {
+        pedacos.push((h0, rz0, h1, sz0.min(rz1)));
+    }
+    if sz1 < rz1 {
+        pedacos.push((h0, sz1.max(rz0), h1, rz1));
+    }
+    pedacos.retain(|p| p.2 - p.0 > TOL && p.3 - p.1 > TOL);
+    pedacos
+}
+
+/// A parte de `r` que nenhum retângulo de `tapam` cobre.
+fn visivel(r: Rect, tapam: &[Rect]) -> Vec<Rect> {
+    let mut pedacos = vec![r];
+    for &s in tapam {
+        pedacos = pedacos.iter().flat_map(|&p| subtrair(p, s)).collect();
+    }
+    pedacos
+}
+
+/// O contorno de um retângulo (h, z) em quatro pontos, para a polilinha.
+fn retangulo_hz(r: Rect) -> [(f64, f64); 4] {
+    let (h0, z0, h1, z1) = r;
+    [(h0, z0), (h1, z0), (h1, z1), (h0, z1)]
+}
+
+/// Ponto dentro do contorno (regra do cruzamento de arestas).
+fn ponto_no_contorno(q: PontoPlanta, pts: &[PontoPlanta]) -> bool {
+    let n = pts.len();
+    if n < 3 {
+        return false;
+    }
+    let mut dentro = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[j]);
+        if (a.y > q.y) != (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x {
+            dentro = !dentro;
+        }
+        j = i;
+    }
+    dentro
+}
+
+/// Parede externa: um dos dois lados dela cai fora dos cômodos do mesmo nível (sem cômodo nenhum no
+/// nível, toda parede conta como externa). Paredes livres (sem cômodo dos dois lados) também contam.
+fn parede_externa(projeto: &Projeto, p: &Parede) -> bool {
+    let nivel = nivel_de_planta_da_parede(projeto, p);
+    let comodos: Vec<&[PontoPlanta]> = projeto
+        .comodos()
+        .iter()
+        .filter(|(_, c)| nivel == Some(c.nivel))
+        .map(|(_, c)| c.contorno.as_slice())
+        .collect();
+    if comodos.is_empty() {
+        return true;
+    }
+    let (dx, dy) = (p.fim.x - p.inicio.x, p.fim.y - p.inicio.y);
+    let comp = dx.hypot(dy);
+    if comp <= TOL {
+        return false;
+    }
+    let normal = (-dy / comp, dx / comp);
+    let meio = ((p.inicio.x + p.fim.x) / 2.0, (p.inicio.y + p.fim.y) / 2.0);
+    let folga = p.espessura / 2.0 + 10.0;
+    let dentro = |sinal: f64| {
+        let q = PontoPlanta::novo(
+            meio.0 + normal.0 * sinal * folga,
+            meio.1 + normal.1 * sinal * folga,
+        );
+        comodos.iter().any(|c| ponto_no_contorno(q, c))
+    };
+    !(dentro(1.0) && dentro(-1.0))
+}
+
 fn elevacao_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> f64 {
     nivel
         .and_then(|id| projeto.obter(id))
@@ -54,7 +146,7 @@ fn pe_direito_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> f64 {
         .map_or(2800.0, |n| n.pe_direito)
 }
 
-fn formatar_cota_nivel(mm: f64) -> String {
+pub(crate) fn formatar_cota_nivel(mm: f64) -> String {
     let m = mm / 1000.0;
     if m.abs() < 0.0005 {
         "±0,00".to_owned()
@@ -105,11 +197,27 @@ pub fn gerar_fachada(
         }
     };
 
-    // 1. Paredes de todos os níveis em ordem determinística de Id.
+    // 1. Paredes externas de todos os níveis, em ordem determinística de Id, e as aberturas delas. Só
+    // essas entram (as paredes internas não). O que fica atrás de uma parede mais próxima, vista desta
+    // direção, não aparece: cada parede e cada abertura sai só nos pedaços que nenhuma parede externa
+    // mais próxima cobre (linhas escondidas).
     let mut paredes: Vec<(Id<Parede>, &Parede)> = projeto.paredes().iter().collect();
     paredes.sort_by_key(|(id, _)| *id);
+    let d = eixos_fachada(olhando_para).1;
+    let profundidade = |p: PontoPlanta| -(p.x * d.0 + p.y * d.1);
 
-    for (id_parede, parede) in &paredes {
+    // Cada parede externa com o seu retângulo (h, z) e a profundidade do ponto médio.
+    struct ParedeVisivel {
+        id: Id<Parede>,
+        parede: usize,
+        rect: Rect,
+        profundidade: f64,
+    }
+    let mut externas: Vec<ParedeVisivel> = Vec::new();
+    for (k, (id_parede, parede)) in paredes.iter().enumerate() {
+        if !parede_externa(projeto, parede) {
+            continue;
+        }
         // I3: o nível efetivo da parede (o próprio, ou o do ambiente; S3: sem nível, o mais baixo).
         let nivel = nivel_de_planta_da_parede(projeto, parede);
         let z0 = elevacao_do_nivel(projeto, nivel);
@@ -122,23 +230,47 @@ pub fn gerar_fachada(
         let (ha, hb) = if h0 <= h1 { (h0, h1) } else { (h1, h0) };
         atualizar_limites(ha, z0);
         atualizar_limites(hb, z1);
+        let meio = PontoPlanta::novo(
+            (parede.inicio.x + parede.fim.x) / 2.0,
+            (parede.inicio.y + parede.fim.y) / 2.0,
+        );
+        externas.push(ParedeVisivel {
+            id: *id_parede,
+            parede: k,
+            rect: (ha, z0, hb, z1),
+            profundidade: profundidade(meio),
+        });
+    }
 
-        let ret = [(ha, z0), (hb, z0), (hb, z1), (ha, z1)];
-        let ident = c.id(id_parede.uuid(), "fachada.parede", 0);
-        c.polilinha(ident, camadas::PAREDE, &ret, true);
-        paredes_desenhadas += 1;
+    for w in externas.iter() {
+        // As paredes externas mais perto do observador (profundidade estritamente maior).
+        let mais_perto: Vec<Rect> = externas
+            .iter()
+            .filter(|v| v.profundidade > w.profundidade + TOL)
+            .map(|v| v.rect)
+            .collect();
+        let (_, parede) = paredes[w.parede];
+        let ret_parede = visivel(w.rect, &mais_perto);
+        for (k, r) in ret_parede.iter().enumerate() {
+            let ident = c.id(w.id.uuid(), "fachada.parede", k as u32);
+            c.polilinha(ident, camadas::PAREDE, &retangulo_hz(*r), true);
+        }
+        if !ret_parede.is_empty() {
+            paredes_desenhadas += 1;
+        }
 
-        // Aberturas pertencentes a esta parede.
+        // Aberturas dessa parede (o vão na parede, na própria face: só as mais perto a escondem).
         let dx = parede.fim.x - parede.inicio.x;
         let dy = parede.fim.y - parede.inicio.y;
         let comp = dx.hypot(dy);
         if comp <= TOL {
             continue;
         }
+        let z0 = w.rect.1;
         let mut aberturas_da_parede: Vec<_> = projeto
             .aberturas()
             .iter()
-            .filter(|(_, ab)| ab.parede == *id_parede)
+            .filter(|(_, ab)| ab.parede == w.id)
             .collect();
         aberturas_da_parede.sort_by_key(|(id, _)| *id);
 
@@ -155,26 +287,33 @@ pub fn gerar_fachada(
             let (xa, xb) = if ah0 <= ah1 { (ah0, ah1) } else { (ah1, ah0) };
             let za = z0 + ab.peitoril;
             let zb = za + ab.altura;
-            let rect_ab = [(xa, za), (xb, za), (xb, zb), (xa, zb)];
-            let id_ent = c.id(id_ab.uuid(), "fachada.abertura", 0);
-            c.polilinha(id_ent, camadas::ABERTURA, &rect_ab, true);
-
-            // Detalhe interno: folha/batente para porta ou montante central para janela.
-            match ab.tipo {
-                TipoAbertura::Janela => {
-                    let xm = (xa + xb) * 0.5;
-                    let id_m = c.id(id_ab.uuid(), "fachada.janela.montante", 0);
-                    c.linha(id_m, camadas::ABERTURA, (xm, za), (xm, zb));
-                }
-                TipoAbertura::Porta => {
-                    let xm = xa + (xb - xa) * 0.85;
-                    let zm = za + (zb - za) * 0.48;
-                    let id_m = c.id(id_ab.uuid(), "fachada.porta.macaneta", 0);
-                    c.linha(id_m, camadas::ABERTURA, (xm, zm - 40.0), (xm, zm + 40.0));
-                }
-                TipoAbertura::Vao => {}
+            let rect_ab: Rect = (xa, za, xb, zb);
+            let visiveis = visivel(rect_ab, &mais_perto);
+            let inteira = visiveis.len() == 1 && visiveis[0] == rect_ab;
+            for (k, r) in visiveis.iter().enumerate() {
+                let id_ent = c.id(id_ab.uuid(), "fachada.abertura", k as u32);
+                c.polilinha(id_ent, camadas::ABERTURA, &retangulo_hz(*r), true);
             }
-            aberturas_desenhadas += 1;
+            // O detalhe interno (folha, batente, montante) só sai quando a abertura inteira aparece.
+            if inteira {
+                match ab.tipo {
+                    TipoAbertura::Janela => {
+                        let xm = (xa + xb) * 0.5;
+                        let id_m = c.id(id_ab.uuid(), "fachada.janela.montante", 0);
+                        c.linha(id_m, camadas::ABERTURA, (xm, za), (xm, zb));
+                    }
+                    TipoAbertura::Porta => {
+                        let xm = xa + (xb - xa) * 0.85;
+                        let zm = za + (zb - za) * 0.48;
+                        let id_m = c.id(id_ab.uuid(), "fachada.porta.macaneta", 0);
+                        c.linha(id_m, camadas::ABERTURA, (xm, zm - 40.0), (xm, zm + 40.0));
+                    }
+                    TipoAbertura::Vao => {}
+                }
+            }
+            if !visiveis.is_empty() {
+                aberturas_desenhadas += 1;
+            }
         }
     }
 
@@ -647,14 +786,82 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
     }
 }
 
+/// Quatro cantos (mm) da face externa de uma parede: o retângulo da espessura, com as pontas
+/// estendidas de meia espessura para fechar os cantos entre paredes. `None` sem comprimento.
+fn face_da_parede(p: &Parede) -> Option<[P; 4]> {
+    let a = (p.inicio.x, p.inicio.y);
+    let b = (p.fim.x, p.fim.y);
+    let comprimento = dist(a, b);
+    if comprimento <= TOL {
+        return None;
+    }
+    let h = p.espessura / 2.0;
+    let d = mul(sub(b, a), 1.0 / comprimento);
+    let n = (-d.1, d.0);
+    let a0 = sub(a, mul(d, h));
+    let b0 = soma(b, mul(d, h));
+    Some([
+        soma(a0, mul(n, h)),
+        soma(b0, mul(n, h)),
+        sub(b0, mul(n, h)),
+        sub(a0, mul(n, h)),
+    ])
+}
+
+/// Par mais próximo entre um retângulo (convexo) e o trecho `a`-`b` da divisa: a distância, o
+/// ponto do retângulo (canto da face externa ou ponto da aresta) e o ponto da divisa (o pé da
+/// perpendicular quando cai dentro do trecho; a ponta do trecho, se não cair).
+fn mais_perto(quad: &[P; 4], a: P, b: P) -> (f64, P, P) {
+    let mut melhor = (f64::INFINITY, quad[0], a);
+    for &c in quad {
+        let (d, t) = ponto_a_segmento(c, a, b);
+        if d < melhor.0 {
+            melhor = (d, c, soma(a, mul(sub(b, a), t)));
+        }
+    }
+    for e in [a, b] {
+        for i in 0..4 {
+            let (r0, r1) = (quad[i], quad[(i + 1) % 4]);
+            let (d, t) = ponto_a_segmento(e, r0, r1);
+            if d < melhor.0 {
+                melhor = (d, soma(r0, mul(sub(r1, r0), t)), e);
+            }
+        }
+    }
+    melhor
+}
+
+/// Cota alinhada entre `a` e `b`, com a linha de cota passando por `linha`.
+fn cota_alinhada_simples(a: P, b: P, linha: P) -> Cota {
+    Cota {
+        tipo: TipoCota::Alinhada,
+        ponto13: Vetor3D::novo(a.0, a.1, 0.0),
+        ponto14: Vetor3D::novo(b.0, b.1, 0.0),
+        ponto_definicao: Vetor3D::novo(linha.0, linha.1, 0.0),
+        ..Cota::default()
+    }
+}
+
 /// Gera a **Planta de Situação** (locação da edificação no lote): lê o contorno do terreno na
 /// camada `AX-REF-TERRENO` dos desenhos do projeto (se houver), hachura a projeção da edificação,
-/// cota os recuos e desenha a seta de Norte.
+/// cota os lados do terreno, os recuos e as medidas do prédio, e desenha a seta de Norte.
+///
+/// Os recuos saem da face externa das paredes externas até cada divisa do terreno, medidos
+/// perpendicularmente à divisa (também quando ela é inclinada). O terreno é o maior polígono
+/// fechado da camada; sem ele não há recuos.
 pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista {
     let mut c = Construtor::novo(parametros, TipoDeVista::Situacao);
     let escala = parametros.escala_valida();
 
-    // 1. Caixa da edificação (paredes e coberturas).
+    // 1. Faces externas das paredes externas (base dos recuos e da projeção).
+    let mut paredes: Vec<_> = projeto.paredes().iter().collect();
+    paredes.sort_by_key(|(id, _)| *id);
+    let faces: Vec<[P; 4]> = paredes
+        .iter()
+        .filter(|(_, p)| parede_externa(projeto, p))
+        .filter_map(|(_, p)| face_da_parede(p))
+        .collect();
+
     let mut ed_xmin = f64::INFINITY;
     let mut ed_xmax = f64::NEG_INFINITY;
     let mut ed_ymin = f64::INFINITY;
@@ -667,12 +874,10 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
             ed_ymax = ed_ymax.max(p.1);
         }
     };
-
-    let mut paredes: Vec<_> = projeto.paredes().iter().collect();
-    paredes.sort_by_key(|(id, _)| *id);
-    for (_, p) in &paredes {
-        marcar_ed((p.inicio.x, p.inicio.y));
-        marcar_ed((p.fim.x, p.fim.y));
+    for quad in &faces {
+        for &p in quad {
+            marcar_ed(p);
+        }
     }
     for (_, cob) in projeto.coberturas().iter() {
         for &p in &cob.contorno {
@@ -687,6 +892,8 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
     let mut ter_ymax = f64::NEG_INFINITY;
     let mut tem_terreno = false;
     let mut idx_ter = 0u32;
+    // O terreno para as cotas: o maior polígono fechado da camada.
+    let mut terreno: Option<Vec<P>> = None;
 
     let mut desenhos: Vec<_> = projeto.desenhos().iter().collect();
     desenhos.sort_by_key(|(id, _)| *id);
@@ -717,6 +924,15 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
                         ter_ymax = ter_ymax.max(y);
                     }
                     tem_terreno = true;
+                    if pl.fechada && pts.len() >= 3 {
+                        let maior = match &terreno {
+                            Some(atual) => area_com_sinal(&pts).abs() > area_com_sinal(atual).abs(),
+                            None => true,
+                        };
+                        if maior {
+                            terreno = Some(pts.clone());
+                        }
+                    }
                     let id_e = c.id(id_des.uuid(), "situacao.terreno", idx_ter);
                     c.polilinha(id_e, camadas::PISO, &pts, pl.fechada);
                     idx_ter += 1;
@@ -726,7 +942,7 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
         }
     }
 
-    // 3. Projeção da edificação (contorno + hachura diagonal).
+    // 3. Projeção da edificação (contorno + hachura diagonal), suas medidas e os recuos.
     if ed_xmin.is_finite() && ed_xmax.is_finite() && ed_ymin.is_finite() && ed_ymax.is_finite() {
         let proj = vec![
             (ed_xmin, ed_ymin),
@@ -757,58 +973,32 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
             0.0,
         );
 
-        // Cotas de recuos quando há terreno.
-        if tem_terreno && parametros.cotas {
-            let ym = (ed_ymin + ed_ymax) * 0.5;
+        if parametros.cotas {
+            // Medidas do prédio pelas faces externas.
             let xm = (ed_xmin + ed_xmax) * 0.5;
-            if ed_xmin - ter_xmin > TOL {
+            let ym = (ed_ymin + ed_ymax) * 0.5;
+            if ed_xmax - ed_xmin > TOL {
                 c.cota(
-                    Uuid::from_u128(0x5170_0010),
-                    "situacao.recuo.esq",
+                    Uuid::from_u128(0x5170_0014),
+                    "situacao.predio.largura",
                     0,
                     cota_linear_simples(
-                        (ter_xmin, ym),
-                        (ed_xmin, ym),
-                        (ter_xmin, ym + 4.0 * escala),
+                        (ed_xmin, ed_ymin),
+                        (ed_xmax, ed_ymin),
+                        (xm, ed_ymin - 4.0 * escala),
                         false,
                     ),
                 );
             }
-            if ter_xmax - ed_xmax > TOL {
+            if ed_ymax - ed_ymin > TOL {
                 c.cota(
-                    Uuid::from_u128(0x5170_0011),
-                    "situacao.recuo.dir",
+                    Uuid::from_u128(0x5170_0015),
+                    "situacao.predio.profundidade",
                     0,
                     cota_linear_simples(
-                        (ed_xmax, ym),
-                        (ter_xmax, ym),
-                        (ed_xmax, ym + 4.0 * escala),
-                        false,
-                    ),
-                );
-            }
-            if ed_ymin - ter_ymin > TOL {
-                c.cota(
-                    Uuid::from_u128(0x5170_0012),
-                    "situacao.recuo.frente",
-                    0,
-                    cota_linear_simples(
-                        (xm, ter_ymin),
-                        (xm, ed_ymin),
-                        (xm + 4.0 * escala, ter_ymin),
-                        true,
-                    ),
-                );
-            }
-            if ter_ymax - ed_ymax > TOL {
-                c.cota(
-                    Uuid::from_u128(0x5170_0013),
-                    "situacao.recuo.fundos",
-                    0,
-                    cota_linear_simples(
-                        (xm, ed_ymax),
-                        (xm, ter_ymax),
-                        (xm + 4.0 * escala, ed_ymax),
+                        (ed_xmin, ed_ymin),
+                        (ed_xmin, ed_ymax),
+                        (ed_xmin - 4.0 * escala, ym),
                         true,
                     ),
                 );
@@ -816,7 +1006,54 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
         }
     }
 
-    // 4. Seta de Norte e título.
+    // Lados do terreno e recuos, com o terreno fechado.
+    if let Some(pts) = terreno.as_ref().filter(|_| parametros.cotas) {
+        let n = pts.len();
+        // Lado de fora de cada divisa: a normal aponta para fora conforme o sentido do polígono.
+        let sinal = if area_com_sinal(pts) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        for i in 0..n {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            let d = sub(b, a);
+            let comp = norma(d);
+            if comp <= TOL {
+                continue;
+            }
+            let meio = mul(soma(a, b), 0.5);
+            let fora = (d.1 / comp * sinal, -d.0 / comp * sinal);
+
+            // Medida do lado do terreno, cotada por fora do lote.
+            let id_lado = Uuid::from_u128(0x5170_0016);
+            c.cota(
+                id_lado,
+                "situacao.terreno.lado",
+                i as u32,
+                cota_alinhada_simples(a, b, soma(meio, mul(fora, 4.0 * escala))),
+            );
+
+            // Recuo: a menor distância perpendicular da face externa das paredes a esta divisa.
+            let melhor = faces
+                .iter()
+                .map(|quad| mais_perto(quad, a, b))
+                .min_by(|x, y| x.0.total_cmp(&y.0));
+            if let Some((dist_min, de, ate)) = melhor.filter(|m| m.0 > TOL) {
+                let u = mul(sub(ate, de), 1.0 / dist_min);
+                let perp = (-u.1, u.0);
+                let meio_recuo = mul(soma(de, ate), 0.5);
+                c.cota(
+                    Uuid::from_u128(0x5170_0010),
+                    "situacao.recuo",
+                    i as u32,
+                    cota_alinhada_simples(de, ate, soma(meio_recuo, mul(perp, 4.0 * escala))),
+                );
+            }
+        }
+    }
+
+    // Seta de Norte e título.
     let (bx_min, bx_max, by_min, by_max) = if tem_terreno {
         (ter_xmin, ter_xmax, ter_ymin, ter_ymax)
     } else {

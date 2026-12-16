@@ -7,9 +7,10 @@ mod casa_d7;
 
 use cad2d::prancha::gerar_documentos_da_vista;
 use cad2d::vistas::LimitesDaVista;
-use modelo::{EscopoDaVista, Forma2D, TipoDaVista};
+use modelo::{ConteudoDaPlanta, EscopoDaVista, Forma2D, TipoDaVista};
 
-/// As cotas da planta de um nível da casa, geradas pelo caderno (escala 1:50).
+/// As cotas da planta de um nível da casa, geradas pelo caderno (escala 1:50). A planta baixa do
+/// caderno é a planta do caderno sem móveis (P4 da revisão do PR 143).
 fn cotas_da_planta(superior: bool) -> Vec<modelo::Cota> {
     let casa = casa_d7::montar_casa_d7();
     let mut projeto = casa.projeto.clone();
@@ -28,8 +29,9 @@ fn cotas_da_planta(superior: bool) -> Vec<modelo::Cota> {
             projeto.obter(*id).is_some_and(|d| {
                 matches!(
                     d.tipo,
-                    TipoDaVista::Planta {
-                        escopo: EscopoDaVista::Nivel { nivel: Some(n) }
+                    TipoDaVista::PlantaDoCaderno {
+                        escopo: EscopoDaVista::Nivel { nivel: Some(n) },
+                        conteudo: ConteudoDaPlanta::SemMoveis,
                     } if n == nivel
                 )
             })

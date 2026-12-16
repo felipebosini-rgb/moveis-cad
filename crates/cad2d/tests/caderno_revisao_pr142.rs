@@ -121,15 +121,22 @@ fn r1_paginacao_sem_modulo_vira_aviso() {
     );
 }
 
-/// Confere que o tipo de vista da planta de piso é o de planta (o caderno não cria tipo novo).
+/// Confere que a planta de piso é uma planta do caderno sem móveis (P4 da revisão do PR 143: antes era
+/// a planta comum, com os móveis; o tipo de planta do caderno já existe, não se cria tipo novo).
 #[test]
-fn r1_planta_de_piso_e_planta_comum() {
+fn r1_planta_de_piso_e_planta_do_caderno_sem_moveis() {
     let mut casa = casa_d7::montar_casa_d7();
     let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
     aplicar(&mut casa.projeto, &plano).expect("aplicar caderno");
     let id = vista_com_nome(&casa.projeto, "Planta de piso - Térreo");
     let def = casa.projeto.obter(id).expect("vista");
-    assert!(matches!(def.tipo, TipoDaVista::Planta { .. }));
+    assert!(matches!(
+        def.tipo,
+        TipoDaVista::PlantaDoCaderno {
+            conteudo: modelo::ConteudoDaPlanta::SemMoveis,
+            ..
+        }
+    ));
 }
 
 // ---------------------------------------------------------------------------------------

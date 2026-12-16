@@ -118,6 +118,7 @@ fn escala_e_folha_da_casa_pela_regra() {
         let comum = matches!(
             v.definicao.tipo,
             TipoDaVista::Planta { .. }
+                | TipoDaVista::PlantaDoCaderno { .. }
                 | TipoDaVista::Corte { .. }
                 | TipoDaVista::Fachada { .. }
                 | TipoDaVista::PlantaDeForro { .. }
@@ -167,7 +168,7 @@ fn regra_antiga_menor_folha_primeiro_continua_por_opcao() {
             .expect("vista")
     };
     assert_eq!(escala("Planta - Térreo"), 50);
-    assert_eq!(escala("Corte AA - Térreo"), 50);
+    assert_eq!(escala("Corte AA"), 50);
     assert_eq!(
         escala("Planta de Cobertura"),
         50,
@@ -226,7 +227,12 @@ fn piso_configuravel_evita_o_aviso() {
     let planta = plano
         .vistas
         .iter()
-        .find(|v| matches!(v.definicao.tipo, TipoDaVista::Planta { .. }))
+        .find(|v| {
+            matches!(
+                v.definicao.tipo,
+                TipoDaVista::Planta { .. } | TipoDaVista::PlantaDoCaderno { .. }
+            )
+        })
         .expect("há planta");
     assert_eq!(planta.definicao.escala.denominador(), 500);
     assert!(
@@ -249,7 +255,12 @@ fn casa_de_30_m_sai_em_a1_a_1_50() {
     let planta = plano
         .vistas
         .iter()
-        .find(|v| matches!(v.definicao.tipo, TipoDaVista::Planta { .. }))
+        .find(|v| {
+            matches!(
+                v.definicao.tipo,
+                TipoDaVista::Planta { .. } | TipoDaVista::PlantaDoCaderno { .. }
+            )
+        })
         .expect("há planta");
     assert_eq!(planta.definicao.escala.denominador(), 50);
 }
@@ -357,7 +368,12 @@ fn modo_manual_usa_folha_e_escalas_das_opcoes() {
     let planta = plano
         .vistas
         .iter()
-        .find(|v| matches!(v.definicao.tipo, TipoDaVista::Planta { .. }))
+        .find(|v| {
+            matches!(
+                v.definicao.tipo,
+                TipoDaVista::Planta { .. } | TipoDaVista::PlantaDoCaderno { .. }
+            )
+        })
         .expect("há planta");
     assert_eq!(
         planta.definicao.escala.denominador(),

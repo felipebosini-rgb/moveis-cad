@@ -374,6 +374,7 @@ fn religar_com_projecao_que_nao_vale_mantem_as_ligacoes_e_avisa() {
             de: modelo::PontoPlanta::novo(100.0, 100.0),
             ate: modelo::PontoPlanta::novo(100.0, 100.0),
             olhar: Olhar::ParaEsquerda,
+            predio: false,
         },
     ];
     for projecao in &projecoes {

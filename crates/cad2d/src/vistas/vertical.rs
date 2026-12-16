@@ -18,8 +18,12 @@
 
 use std::collections::HashSet;
 
-use modelo::{Ambiente, Id, IdQualquer, LadoPorta, Movel, Papel, Parede, Projeto, TipoAbertura};
+use modelo::{
+    Ambiente, Forro, Id, IdQualquer, LadoPorta, Laje, Movel, Nivel, Papel, Parede, PontoPlanta,
+    Projeto, TipoAbertura,
+};
 
+use super::avaliador::cota_do_ambiente;
 use super::construtor::{Construtor, camadas};
 use super::geo::{
     P, Poligono, TOL, contorno_da_uniao, dist, dot, intervalos_no_poligono, mul, sub,
@@ -27,7 +31,8 @@ use super::geo::{
 use super::ids::TipoDeVista;
 use super::movel::{caixa_do_movel, cantos_da_chapa};
 use super::parede::{
-    ParedeGeo, intervalos_dos_vaos, paredes_do_nivel, pecas_da_parede, vaos_por_parede,
+    ParedeGeo, Vao, intervalos_dos_vaos, paredes_do_nivel, paredes_do_predio, pecas_da_parede,
+    vaos_por_parede,
 };
 use super::planta::{
     movel_na_planta, nivel_de_planta_da_parede, nivel_mais_baixo, padrao_da_parede,
@@ -345,9 +350,38 @@ fn frentes_na_elevacao(
 // Corte simples
 // ---------------------------------------------------------------------------------------
 
+/// O vão da abertura no plano da parede, em planta: o retângulo do trecho `[s0, s1]` ao longo da
+/// parede, entre as faces. É onde o plano de corte pode cortar a abertura.
+fn poligono_do_vao(g: &ParedeGeo, v: &Vao<'_>) -> Option<Poligono> {
+    Poligono::novo(vec![
+        g.ponto(v.s0, g.f[0]),
+        g.ponto(v.s1, g.f[0]),
+        g.ponto(v.s1, g.f[1]),
+        g.ponto(v.s0, g.f[1]),
+    ])
+}
+
 /// Gera o corte simples pelo plano vertical que passa por `de` e `ate` (na planta), no escopo
 /// dado, olhando para o lado `olhar`. Plano de dois pontos iguais (ou que não são finitos) dá um
 /// documento vazio com aviso.
+/// O nível do corte: o nome, a cota do piso no desenho e a cota absoluta, com a marca "A DEFINIR" do
+/// perfil para a cota e para o pé-direito.
+fn nivel_no_corte(
+    projeto: &Projeto,
+    id: Id<Nivel>,
+    n: &modelo::Nivel,
+    piso_z: f64,
+) -> super::cotagem::NivelNoCorte {
+    super::cotagem::NivelNoCorte {
+        id,
+        nome: n.nome.clone(),
+        piso_z,
+        cota_absoluta: n.elevacao,
+        a_definir_cota: projeto.campo_a_definir(&n.etiquetas, modelo::ETIQUETA_A_DEFINIR_COTA),
+        a_definir_pe: projeto.campo_a_definir(&n.etiquetas, modelo::ETIQUETA_A_DEFINIR_PE_DIREITO),
+    }
+}
+
 pub fn gerar_corte(
     projeto: &Projeto,
     escopo: Escopo,
@@ -373,21 +407,31 @@ pub fn gerar_corte(
         );
         return vista_vazia(c);
     }
-    let (nivel, ambientes) = match resolver_escopo(projeto, escopo) {
-        Ok(r) => r,
-        Err(av) => {
-            c.avisos.push(av);
-            return vista_vazia(c);
+    // O corte do prédio (formato 22) pega todos os níveis e todos os ambientes, cada um na sua cota.
+    let predio = escopo == Escopo::Predio;
+    let (nivel, ambientes): (Option<Id<Nivel>>, Vec<Id<Ambiente>>) = if predio {
+        (None, projeto.ambientes().iter().map(|(id, _)| id).collect())
+    } else {
+        match resolver_escopo(projeto, escopo) {
+            Ok(r) => r,
+            Err(av) => {
+                c.avisos.push(av);
+                return vista_vazia(c);
+            }
         }
     };
     let conjunto: HashSet<Id<Ambiente>> = ambientes.iter().copied().collect();
-    let todas = paredes_do_nivel(
-        projeto,
-        nivel,
-        Some(&ambientes),
-        &parametros.limites,
-        &mut c.avisos,
-    );
+    let todas = if predio {
+        paredes_do_predio(projeto, &parametros.limites, &mut c.avisos)
+    } else {
+        paredes_do_nivel(
+            projeto,
+            nivel,
+            Some(&ambientes),
+            &parametros.limites,
+            &mut c.avisos,
+        )
+    };
     let desenhadas: Vec<&ParedeGeo> = todas
         .iter()
         .filter(|g| conjunto.contains(&g.ambiente))
@@ -414,7 +458,9 @@ pub fn gerar_corte(
             };
             for (t0, t1) in intervalos_no_poligono(a, b, &pol) {
                 let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
-                if let Some(r) = Poligono::novo(retangulo(x0, 0.0, x1, g.altura).to_vec()) {
+                if let Some(r) =
+                    Poligono::novo(retangulo(x0, g.cota_base, x1, g.cota_base + g.altura).to_vec())
+                {
                     cortes.push(Corte {
                         poligono: r,
                         parede: i,
@@ -426,18 +472,15 @@ pub fn gerar_corte(
         for v in lista {
             // O vão atravessado pelo plano deixa a soleira (do piso à base) e a verga (do topo ao
             // alto da parede).
-            let pts = vec![
-                g.ponto(v.s0, g.f[0]),
-                g.ponto(v.s1, g.f[0]),
-                g.ponto(v.s1, g.f[1]),
-                g.ponto(v.s0, g.f[1]),
-            ];
-            let Some(slot) = Poligono::novo(pts) else {
+            let Some(slot) = poligono_do_vao(g, v) else {
                 continue;
             };
             for (t0, t1) in intervalos_no_poligono(a, b, &slot) {
                 let (x0, x1) = (h(t0).min(h(t1)), h(t0).max(h(t1)));
-                for (nome, z0, z1) in [("soleira", 0.0, v.base), ("verga", v.topo, g.altura)] {
+                for (nome, z0, z1) in [
+                    ("soleira", g.cota_base, g.cota_base + v.base),
+                    ("verga", g.cota_base + v.topo, g.cota_base + g.altura),
+                ] {
                     if z1 - z0 > TOL
                         && let Some(r) = Poligono::novo(retangulo(x0, z0, x1, z1).to_vec())
                     {
@@ -508,6 +551,13 @@ pub fn gerar_corte(
         let Some((cantos, _, z)) = movel_na_planta(&mut c, projeto, id, m) else {
             continue;
         };
+        // No prédio, o móvel sobe com a cota do piso do nível do ambiente dele.
+        let z = if predio {
+            let dz = cota_do_ambiente(projeto, m.ambiente);
+            (z.0 + dz, z.1 + dz)
+        } else {
+            z
+        };
         let Some(pol) = Poligono::novo(cantos.to_vec()) else {
             c.avisos.truncate(n_avisos);
             continue;
@@ -527,17 +577,37 @@ pub fn gerar_corte(
     // Piso e laje ao longo do plano.
     let base = modelo::Uuid::from_u128(u128::from(a.0.to_bits()) << 64 | u128::from(b.1.to_bits()));
     let folga = 6.0 * parametros.escala_valida();
-    let id = c.id(base, "piso", 0);
-    c.linha(id, camadas::PISO, (-folga, 0.0), (comp + folga, 0.0));
     let pe = ambientes
         .iter()
         .filter_map(|&x| projeto.obter(x))
         .map(|x| x.pe_direito)
         .filter(|v| v.is_finite())
         .fold(0.0f64, f64::max);
-    if pe > TOL {
-        let id = c.id(base, "laje", 0);
-        c.linha(id, camadas::LAJE, (-folga, pe), (comp + folga, pe));
+    // Sem o prédio: um piso no zero e a laje no pé-direito do escopo. No prédio: um par piso e
+    // laje por nível, na cota dele (formato 22).
+    let pisos: Vec<(f64, f64)> = if predio && !projeto.niveis().is_empty() {
+        projeto
+            .niveis()
+            .iter()
+            .map(|(_, n)| (n.elevacao, n.pe_direito))
+            .filter(|(e, p)| e.is_finite() && p.is_finite())
+            .collect()
+    } else {
+        vec![(0.0, pe)]
+    };
+    for (i, (cota, altura)) in pisos.into_iter().enumerate() {
+        let k = u32::try_from(i).unwrap_or(u32::MAX);
+        let id = c.id(base, "piso", k);
+        c.linha(id, camadas::PISO, (-folga, cota), (comp + folga, cota));
+        if altura > TOL {
+            let id = c.id(base, "laje", k);
+            c.linha(
+                id,
+                camadas::LAJE,
+                (-folga, cota + altura),
+                (comp + folga, cota + altura),
+            );
+        }
     }
     texto_do_titulo(
         &mut c,
@@ -569,10 +639,15 @@ pub fn gerar_corte(
     // R4: sem nível (ambientes sem nível), as lajes, coberturas e escadas do corte são as do nível
     // mais baixo, como na planta de forro (PR 129). As paredes seguem o escopo.
     let nivel_da_obra = nivel.or_else(|| nivel_mais_baixo(projeto));
+    let alcance = if predio {
+        super::obra::AlcanceDoCorte::Predio
+    } else {
+        super::obra::AlcanceDoCorte::Nivel(nivel_da_obra)
+    };
     let z_obra = super::obra::desenhar_obra_no_corte(
         &mut c,
         projeto,
-        nivel_da_obra,
+        alcance,
         a,
         b,
         h,
@@ -587,8 +662,116 @@ pub fn gerar_corte(
         .iter()
         .filter_map(|&x| projeto.obter(x))
         .any(|x| projeto.campo_a_definir(&x.etiquetas, modelo::ETIQUETA_A_DEFINIR_PE_DIREITO));
-    let cotas =
-        super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas, pe_direito_a_definir);
+    // Cotas de altura (item 2, formato 22): peitoril e verga das aberturas cortadas, ligadas a elas
+    // pelo avaliador, e o símbolo com a cota absoluta do piso de cada nível, com o pé-direito.
+    // (Feitas antes de `cotas_do_corte`, que fecha e conta todas as cotas do corte.)
+    if parametros.cotas {
+        let mut av = super::avaliador::Avaliador::novo(projeto, parametros);
+        let projecao = super::avaliador::ProjecaoDaVista::Corte {
+            de,
+            ate,
+            olhar,
+            predio,
+        };
+        let mut aberturas_do_corte = Vec::new();
+        for g in &desenhadas {
+            for v in vaos.get(&g.id).map(Vec::as_slice).unwrap_or(&[]) {
+                // R2 (revisão do PR 143): só a abertura que o plano atravessa ganha peitoril e verga.
+                // O mesmo critério que deixa o vão no corte (`intervalos_no_poligono`).
+                let atravessada = poligono_do_vao(g, v)
+                    .is_some_and(|pol| !intervalos_no_poligono(a, b, &pol).is_empty());
+                if !atravessada {
+                    continue;
+                }
+                aberturas_do_corte.push(super::cotagem::AberturaNoCorte {
+                    id: v.id,
+                    piso_z: g.cota_base,
+                    topo_z: g.cota_base + g.altura,
+                    // S1: as mesmas marcas que a elevação usa (peitoril na soleira, altura na verga).
+                    peitoril_a_definir: projeto.campo_a_definir(
+                        &v.abertura.etiquetas,
+                        modelo::ETIQUETA_A_DEFINIR_PEITORIL,
+                    ),
+                    verga_a_definir: projeto
+                        .campo_a_definir(&v.abertura.etiquetas, modelo::ETIQUETA_A_DEFINIR_ALTURA),
+                });
+            }
+        }
+        // No prédio, cada nível pela sua cota absoluta; no corte de um nível, o piso dele é o zero.
+        let niveis_do_corte: Vec<super::cotagem::NivelNoCorte> = if predio {
+            projeto
+                .niveis()
+                .iter()
+                .map(|(id, n)| nivel_no_corte(projeto, id, n, n.elevacao))
+                .collect()
+        } else {
+            nivel_da_obra
+                .and_then(|id| projeto.obter(id).map(|n| (id, n)))
+                .map(|(id, n)| nivel_no_corte(projeto, id, n, 0.0))
+                .into_iter()
+                .collect()
+        };
+        // Forros, lajes e coberturas cortados pelo plano, do nível do corte (no prédio, de todos): as
+        // cotas deles seguem o objeto. Um corte de nível não leva os de outro nível.
+        let do_nivel = |n: Id<Nivel>| predio || nivel_da_obra == Some(n);
+        let cortado = |contorno: &[PontoPlanta]| {
+            let pts: Vec<P> = contorno.iter().map(|p| (p.x, p.y)).collect();
+            Poligono::novo(pts).is_some_and(|pol| !intervalos_no_poligono(a, b, &pol).is_empty())
+        };
+        let forros: Vec<super::cotagem::NoNivel<Forro>> = projeto
+            .forros()
+            .iter()
+            .filter_map(|(id, f)| {
+                let comodo = projeto.obter(f.comodo)?;
+                let contorno = f.contorno.as_deref().unwrap_or(&comodo.contorno);
+                (do_nivel(comodo.nivel) && cortado(contorno)).then_some(super::cotagem::NoNivel {
+                    id,
+                    nivel: comodo.nivel,
+                })
+            })
+            .collect();
+        let lajes: Vec<super::cotagem::NoNivel<Laje>> = projeto
+            .lajes()
+            .iter()
+            .filter_map(|(id, laje)| {
+                (do_nivel(laje.nivel) && cortado(&laje.contorno)).then_some(
+                    super::cotagem::NoNivel {
+                        id,
+                        nivel: laje.nivel,
+                    },
+                )
+            })
+            .collect();
+        let coberturas: Vec<super::cotagem::CoberturaNoCorte> = projeto
+            .coberturas()
+            .iter()
+            .filter_map(|(id, cob)| {
+                (do_nivel(cob.nivel) && cortado(&cob.contorno)).then_some(
+                    super::cotagem::CoberturaNoCorte {
+                        id,
+                        nivel: cob.nivel,
+                        a_definir: !cob.aguas_a_definir().is_empty(),
+                    },
+                )
+            })
+            .collect();
+        super::cotagem::cotas_de_altura_do_corte(
+            &mut c,
+            base,
+            &mut av,
+            &projecao,
+            comp,
+            &super::cotagem::AlturasDoCorte {
+                aberturas: aberturas_do_corte,
+                niveis: niveis_do_corte,
+                forros,
+                lajes,
+                coberturas,
+                pe_direito_total: (!predio).then_some((topo, pe_direito_a_definir)),
+            },
+        );
+    }
+    let cotas = super::cotagem::cotas_do_corte(&mut c, base, comp, topo, &pecas);
     Vista {
         origens: Default::default(),
         documento: c.doc,

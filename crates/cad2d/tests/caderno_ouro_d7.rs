@@ -67,7 +67,7 @@ fn casa_teste_tem_o_que_o_briefing_pede() {
 /// passava pela janela sul).
 #[test]
 fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
-    let mut casa = casa_d7::montar_casa_d7();
+    let mut casa = casa_d7::montar_casa_d7_completa();
     let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
 
     let nomes_pranchas: Vec<(&str, u32, FormatoDaPrancha)> = plano
@@ -79,26 +79,34 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         serie: modelo::SerieDePapel::A3,
         orientacao: modelo::Orientacao::Paisagem,
     };
+    // Ordem da regra do D7 (lista de pranchas): situação, plantas, layout, demolir e construir,
+    // cobertura, cortes, fachadas, piso, forro, pontos, elevações dos molhados e quadros.
     assert_eq!(
         nomes_pranchas,
         vec![
             ("Planta de Situação", 1, a3),
             ("Planta - Térreo", 2, a3),
             ("Planta - Superior", 3, a3),
-            ("Planta de Cobertura", 4, a3),
-            ("Corte AA - Térreo", 5, a3),
-            ("Corte BB - Térreo", 6, a3),
-            ("Corte AA - Superior", 7, a3),
-            ("Corte BB - Superior", 8, a3),
-            ("Fachada Norte", 9, a3),
-            ("Fachada Sul", 10, a3),
-            ("Fachada Leste", 11, a3),
-            ("Fachada Oeste", 12, a3),
-            ("Planta de piso - Térreo", 13, a3),
-            ("Planta de piso - Superior", 14, a3),
-            ("Forro - Térreo", 15, a3),
-            ("Forro - Superior", 16, a3),
-            ("Quadros", 17, a3),
+            ("Layout - Térreo", 4, a3),
+            ("Layout - Superior", 5, a3),
+            ("Demolir e construir - Térreo", 6, a3),
+            ("Planta de Cobertura", 7, a3),
+            ("Corte AA", 8, a3),
+            ("Corte BB", 9, a3),
+            ("Fachada Norte", 10, a3),
+            ("Fachada Sul", 11, a3),
+            ("Fachada Leste", 12, a3),
+            ("Fachada Oeste", 13, a3),
+            ("Planta de piso - Térreo", 14, a3),
+            ("Planta de piso - Superior", 15, a3),
+            ("Forro - Térreo", 16, a3),
+            ("Forro - Superior", 17, a3),
+            ("Pontos - Térreo", 18, a3),
+            ("Pontos - Superior", 19, a3),
+            ("Elevações dos molhados 1/3", 20, a3),
+            ("Elevações dos molhados 2/3", 21, a3),
+            ("Elevações dos molhados 3/3", 22, a3),
+            ("Quadros", 23, a3),
         ]
     );
 
@@ -114,23 +122,41 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             .count();
         vistas.push((def.nome.clone(), def.escala.denominador(), cotas));
     }
+    // Situação (D7 item 8): 4 lados do terreno, 4 recuos (cada divisa, da face externa à divisa,
+    // perpendicular) e 2 medidas do prédio (largura e profundidade): antes eram só os 4 recuos.
     let esperado: Vec<(&str, u32, usize)> = vec![
-        ("Planta de Situação", 100, 4),
+        ("Planta de Situação", 100, 10),
         ("Planta - Térreo", 50, 34),
         ("Planta - Superior", 50, 30),
+        ("Layout - Térreo", 50, 38),
+        ("Layout - Superior", 50, 32),
+        ("Demolir e construir - Térreo", 50, 34),
         ("Planta de Cobertura", 50, 2),
-        ("Corte AA - Térreo", 50, 4),
-        ("Corte BB - Térreo", 50, 5),
-        ("Corte AA - Superior", 50, 4),
-        ("Corte BB - Superior", 50, 5),
+        ("Corte AA", 50, 8),
+        ("Corte BB", 50, 10),
         ("Fachada Norte", 50, 2),
         ("Fachada Sul", 50, 2),
         ("Fachada Leste", 50, 2),
         ("Fachada Oeste", 50, 2),
+        // A planta de piso sai sem móveis, como a planta baixa do caderno (P4 da revisão do PR 143).
         ("Planta de piso - Térreo", 50, 34),
         ("Planta de piso - Superior", 50, 30),
         ("Forro - Térreo", 50, 0),
         ("Forro - Superior", 50, 0),
+        ("Pontos - Térreo", 50, 34),
+        ("Pontos - Superior", 50, 30),
+        ("Elevação - Banheiro Térreo - parede 1", 50, 7),
+        ("Elevação - Banheiro Térreo - parede 2", 50, 7),
+        ("Elevação - Banheiro Térreo - parede 3", 50, 2),
+        ("Elevação - Banheiro Térreo - parede 4", 50, 8),
+        ("Elevação - Cozinha - parede 1", 50, 12),
+        ("Elevação - Cozinha - parede 2", 50, 7),
+        ("Elevação - Cozinha - parede 3", 50, 7),
+        ("Elevação - Cozinha - parede 4", 50, 2),
+        ("Elevação - Banheiro Superior - parede 1", 50, 7),
+        ("Elevação - Banheiro Superior - parede 2", 50, 2),
+        ("Elevação - Banheiro Superior - parede 3", 50, 2),
+        ("Elevação - Banheiro Superior - parede 4", 50, 8),
     ];
     let obtido: Vec<(&str, u32, usize)> = vistas
         .iter()
@@ -140,6 +166,7 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
 
     // Pendências: 1 caimento + 3 alturas de ponto + piso e forro do Banheiro Superior. Sem
     // pendência de módulo de piso (R1: o modelo não guarda o módulo, e a paginação sai como aviso).
+    // Sem pendência de detalhe da esquadria (R1 e P2 da revisão do PR 143: a folha fica em branco).
     let pends = pendencias(&casa.projeto);
     assert!(pends.iter().all(|p| p.tipo == TipoDePendencia::CampoVazio));
     let mut campos: Vec<&str> = pends.iter().map(|p| p.campo.as_str()).collect();
@@ -161,25 +188,28 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         .vistas
         .iter()
         .map(|v| match v.definicao.tipo {
-            TipoDaVista::Planta { .. } => "planta",
+            TipoDaVista::Planta { .. } | TipoDaVista::PlantaDoCaderno { .. } => "planta",
             TipoDaVista::Corte { .. } => "corte",
             TipoDaVista::Fachada { .. } => "fachada",
             TipoDaVista::Cobertura => "cobertura",
             TipoDaVista::Situacao => "situacao",
             TipoDaVista::PlantaDeForro { .. } => "forro",
+            TipoDaVista::Elevacao { .. } => "elevacao",
             _ => "outro",
         })
         .collect();
-    // (A planta de piso é planta: mesmo tipo, outra etiqueta.)
+    // (A planta de piso, o layout, a de demolir e construir e a de pontos são plantas: mesmo tipo,
+    // outra etiqueta ou outro conteúdo.)
     assert_eq!(
         tipos,
         vec![
             "situacao",
             "planta",
             "planta",
+            "planta",
+            "planta",
+            "planta",
             "cobertura",
-            "corte",
-            "corte",
             "corte",
             "corte",
             "fachada",
@@ -189,7 +219,59 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             "planta",
             "planta",
             "forro",
-            "forro"
+            "forro",
+            "planta",
+            "planta",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
+            "elevacao",
         ]
     );
+}
+
+/// A casa-teste completa (D7, item 10) tem o que o ouro confere: móveis nos dois níveis, uma parede a
+/// demolir e o terreno com a divisa norte inclinada (o vértice do canto noroeste sai da reta).
+#[test]
+fn casa_completa_tem_moveis_demolir_e_divisa_inclinada() {
+    let casa = casa_d7::montar_casa_d7_completa();
+    let p: &Projeto = &casa.projeto;
+    assert_eq!(
+        p.moveis().iter().count(),
+        3,
+        "3 móveis (2 no Térreo, 1 no Superior)"
+    );
+    assert_eq!(
+        p.paredes()
+            .iter()
+            .filter(|(_, w)| w.fase == modelo::Fase::Demolir)
+            .count(),
+        1,
+        "uma parede a demolir"
+    );
+    let terreno = p
+        .desenhos()
+        .iter()
+        .find(|(_, d)| d.nome == "Terreno")
+        .expect("terreno");
+    let Forma2D::Polilinha(pl) = &terreno.1.documento.modelo[0].forma else {
+        panic!("o terreno é uma polilinha");
+    };
+    let canto_nw = pl
+        .vertices
+        .iter()
+        .find(|v| v.x == -3000.0 && v.y > 0.0)
+        .expect("canto noroeste");
+    assert_eq!(canto_nw.y, 7500.0, "divisa norte inclinada");
+    // Os 12 pontos e as 8 aberturas são os da base.
+    assert_eq!(p.pontos().iter().count(), 12);
+    assert_eq!(p.aberturas().iter().count(), 8);
 }

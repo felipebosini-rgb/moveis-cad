@@ -8,17 +8,18 @@
 //! Todas as rotinas geométricas e de planejamento são **puras e determinísticas**: a mesma
 //! entrada produz sempre o mesmo plano e o mesmo desenho, sem relógio nem sorteio.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use modelo::{
-    COR_POR_CAMADA, Camada, Carimbo, DefinicaoDeVista, DirecaoCardeal, Documento2D,
-    ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA,
-    ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO,
-    ETIQUETA_A_DEFINIR_PEITORIL, Entidade2D, EscalaDaVista, EscopoDaVista, Folha, Forma2D,
-    FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
-    Orientacao, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel, Texto,
-    TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
+    ApoioDoPonto, COR_POR_CAMADA, Camada, Carimbo, Comodo, ConteudoDaPlanta, DefinicaoDeVista,
+    DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA,
+    ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
+    ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
+    ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Fase, Folha,
+    Forma2D, FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
+    Orientacao, Parede, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel,
+    Texto, TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +29,9 @@ use crate::prancha::{
     gerar_documentos_da_vista_com_etiquetas, montar_prancha,
 };
 use crate::saida::pdf::{ErroDoPdf, OpcoesDoPdf, PaginaDoPdf, SaidaDoPdf, gerar_pdf};
-use crate::vistas::{EtiquetasDeComodo, LimitesDaVista, camadas, nivel_de_planta_da_parede};
+use crate::vistas::{
+    EtiquetasDeComodo, LimitesDaVista, camadas, nivel_de_planta_da_parede, pontos_do_nivel,
+};
 
 /// Etiqueta que identifica itens criados pelo gerador automático do caderno.
 pub const ETIQUETA_GERADO: &str = "gerado pelo caderno";
@@ -232,9 +235,21 @@ pub struct OpcoesDoCaderno {
     pub incluir_situacao: bool,
     pub incluir_quadros: bool,
     pub modo_rascunho: bool,
+    /// Cômodos molhados (D7 item 6): ganham uma elevação por parede. Vale o nome do cômodo ou o do
+    /// ambiente, sem diferenciar maiúsculas e acentos, por palavra inteira (ver [`e_comodo_molhado`]).
+    /// Ausente no arquivo: a lista padrão.
+    pub comodos_molhados: Vec<String>,
     /// Avisos de quando o arquivo foi lido (não são gravados). A geração os leva ao plano.
     #[serde(skip)]
     pub avisos_de_carga: Vec<String>,
+}
+
+/// Os cômodos molhados do padrão (D7 item 6).
+pub fn comodos_molhados_padrao() -> Vec<String> {
+    ["Cozinha", "Banheiro", "Lavanderia", "Área de serviço"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
 }
 
 /// Valor de `automatico` quando o campo não existe no arquivo: o manual de antes.
@@ -261,6 +276,7 @@ impl Default for OpcoesDoCaderno {
             incluir_situacao: true,
             incluir_quadros: true,
             modo_rascunho: false,
+            comodos_molhados: comodos_molhados_padrao(),
             avisos_de_carga: Vec::new(),
         }
     }
@@ -336,6 +352,7 @@ pub fn carregar_opcoes(caminho: &Path) -> Result<OpcoesDoCaderno, String> {
         incluir_situacao,
         incluir_quadros,
         modo_rascunho,
+        comodos_molhados,
     );
     if let Some(faixas) = objeto.get("faixas_de_escala") {
         opcoes.faixas_de_escala = ler_faixas_de_escala(faixas, &mut avisos);
@@ -467,32 +484,114 @@ pub enum TipoDePendencia {
 }
 
 /// Uma pendência aberta no projeto que impede a emissão do PDF final (mas permite rascunho com
-/// carimbo `"CONFERIR"`).
+/// carimbo `"CONFERIR"`). Diz o objeto, o campo, o motivo e a prancha onde o valor aparece.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pendencia {
     pub tipo: TipoDePendencia,
     pub objeto: Option<IdQualquer>,
     pub campo: String,
     pub descricao: String,
+    /// Por que a pendência existe: o padrão do perfil sem confirmação, a marca "Reconhecido do DWG",
+    /// o campo em branco que um quadro precisa, o caimento não definido, o contorno côncavo.
+    pub motivo: String,
+    /// Onde o valor aparece no caderno: os nomes das pranchas do plano do caderno.
+    pub prancha: String,
 }
 
-/// Pendência de um campo que veio do padrão do perfil e ainda não foi confirmado.
-fn pendencia_a_definir(objeto: IdQualquer, campo: &str, descricao: &str) -> Pendencia {
+const MOTIVO_PERFIL: &str = "valor do padrão do perfil, ainda não confirmado";
+const MOTIVO_DWG: &str = "valor reconhecido do DWG, ainda não confirmado";
+const MOTIVO_QUADRO: &str = "campo em branco que o quadro precisa";
+const MOTIVO_CAIMENTO: &str = "caimento da água não definido";
+const MOTIVO_CONCAVO: &str = "contorno côncavo: o telhado precisa de conferência";
+const MOTIVO_CONFERIR: &str = "marcado para conferência";
+
+const PRANCHA_CORTES: &str = "Corte AA, Corte BB";
+const PRANCHA_QUADROS: &str = "Quadros";
+const PRANCHA_COBERTURA: &str = "Planta de Cobertura, Corte AA, Corte BB";
+
+/// Uma pendência do objeto, com o campo, o motivo, a prancha e a descrição.
+fn pendencia(
+    tipo: TipoDePendencia,
+    objeto: IdQualquer,
+    campo: &str,
+    motivo: &str,
+    prancha: impl Into<String>,
+    descricao: impl Into<String>,
+) -> Pendencia {
     Pendencia {
-        tipo: TipoDePendencia::ValorDoPerfil,
+        tipo,
         objeto: Some(objeto),
         campo: campo.to_owned(),
-        descricao: descricao.to_owned(),
+        descricao: descricao.into(),
+        motivo: motivo.to_owned(),
+        prancha: prancha.into(),
     }
+}
+
+/// Nome do nível, ou "sem nível" se ele não existe no projeto.
+fn nome_do_nivel(projeto: &Projeto, nivel: Id<Nivel>) -> String {
+    projeto
+        .obter(nivel)
+        .map_or_else(|| "sem nível".to_owned(), |n| n.nome.clone())
+}
+
+/// Nome da prancha da planta de um nível, como o `gerar` a nomeia: "Planta - {nível}", e "Planta
+/// Baixa" quando o projeto não tem nível (R7 da revisão do PR 143).
+fn prancha_da_planta(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> String {
+    match nivel {
+        Some(n) if projeto.niveis().iter().next().is_some() => {
+            format!("Planta - {}", nome_do_nivel(projeto, n))
+        }
+        _ => "Planta Baixa".to_owned(),
+    }
+}
+
+/// Nome da prancha dos pontos de um nível, como o `gerar` a nomeia: "Pontos - {nível}", e "Pontos"
+/// sem nível. Quando o nível não tem prancha de pontos, cita a planta do nível (S4 da revisão 2 do PR
+/// 143: a pendência do ponto aponta para a prancha em que ele aparece, e não para uma planta sem
+/// nome real).
+fn prancha_dos_pontos(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> String {
+    if projeto.niveis().iter().next().is_none() {
+        return "Pontos".to_owned();
+    }
+    match nivel.filter(|n| projeto.obter(*n).is_some()) {
+        Some(n) => format!("Pontos - {}", nome_do_nivel(projeto, n)),
+        None => prancha_da_planta(projeto, nivel),
+    }
+}
+
+/// O campo `prancha` das pendências diz só as pranchas que o plano tem, pelo nome (R7 da revisão do
+/// PR 143): tira o que o plano não gera (cobertura desligada, quadros desligados). Se nenhuma sobrar,
+/// fica como estava.
+fn pendencias_nas_pranchas_do_plano(
+    pendencias: Vec<Pendencia>,
+    pranchas: &[PranchaPlanejada],
+) -> Vec<Pendencia> {
+    let nomes: HashSet<&str> = pranchas.iter().map(|p| p.nome.as_str()).collect();
+    pendencias
+        .into_iter()
+        .map(|mut p| {
+            let reais: Vec<&str> = p
+                .prancha
+                .split(", ")
+                .filter(|trecho| nomes.contains(trecho))
+                .collect();
+            if !reais.is_empty() {
+                p.prancha = reais.join(", ");
+            }
+            p
+        })
+        .collect()
 }
 
 /// Percorre o projeto e devolve a lista determinística de pendências em aberto.
 pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     let mut lista = Vec::new();
 
-    // Mapa de etiquetas especiais (valor do perfil / dúvida / a conferir).
-    let mut et_perfil = Vec::new();
-    let mut et_conferir = Vec::new();
+    // Mapa de etiquetas especiais (valor do perfil / dúvida / a conferir / reconhecido do DWG).
+    let mut et_perfil: Vec<Id<Etiqueta>> = Vec::new();
+    let mut et_conferir: Vec<Id<Etiqueta>> = Vec::new();
+    let mut et_dwg: Vec<Id<Etiqueta>> = Vec::new();
     for (id, et) in projeto.etiquetas().iter() {
         let nome = et.nome.trim().to_ascii_lowercase();
         if nome.contains("perfil") {
@@ -500,66 +599,113 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
         } else if nome.contains("conferir") || nome.contains("duvida") || nome.contains("dúvida") {
             et_conferir.push(id);
         }
+        if et.nome.trim() == ETIQUETA_RECONHECIDO_DO_DWG {
+            et_dwg.push(id);
+        }
     }
+    let marcado =
+        |etiquetas: &[Id<Etiqueta>], de: &[Id<Etiqueta>]| etiquetas.iter().any(|e| de.contains(e));
 
-    // 1. Coberturas: águas sem caimento definido.
+    // 1. Coberturas: contorno côncavo, águas sem caimento, valores do perfil e do DWG.
     let mut coberturas: Vec<_> = projeto.coberturas().iter().collect();
     coberturas.sort_by_key(|(id, _)| *id);
     for (indice, (id, cob)) in coberturas.into_iter().enumerate() {
+        let obj = IdQualquer::de(id);
         // S1: contorno não convexo com 2+ águas sai plano nas vistas, no 3D e no IFC: precisa conferir.
         if cob.contorno_nao_convexo_com_varias_aguas() {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ItemNaoConferido,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "contorno".to_owned(),
-                descricao: format!(
+            lista.push(pendencia(
+                TipoDePendencia::ItemNaoConferido,
+                obj,
+                "contorno",
+                MOTIVO_CONCAVO,
+                PRANCHA_COBERTURA,
+                format!(
                     "Cobertura {}: contorno não convexo com várias águas, conferir",
                     indice + 1
                 ),
-            });
+            ));
+        } else if cob.aguas.len() < 2 && !modelo::poligono_convexo(&cob.contorno) {
+            lista.push(pendencia(
+                TipoDePendencia::ItemNaoConferido,
+                obj,
+                "contorno",
+                MOTIVO_CONCAVO,
+                PRANCHA_COBERTURA,
+                format!(
+                    "Cobertura {}: contorno côncavo, conferir o caimento e o desenho da água",
+                    indice + 1
+                ),
+            ));
         }
         for (i, agua) in cob.aguas.iter().enumerate() {
             if agua.caimento.is_none() {
-                lista.push(Pendencia {
-                    tipo: TipoDePendencia::CampoVazio,
-                    objeto: Some(IdQualquer::de(id)),
-                    campo: format!("aguas[{i}].caimento"),
-                    descricao: format!(
+                lista.push(pendencia(
+                    TipoDePendencia::CampoVazio,
+                    obj,
+                    &format!("aguas[{i}].caimento"),
+                    MOTIVO_CAIMENTO,
+                    PRANCHA_COBERTURA,
+                    format!(
                         "Cobertura: água {} está sem caimento definido (A DEFINIR).",
                         i + 1
                     ),
-                });
+                ));
             }
         }
-        if cob.etiquetas.iter().any(|e| et_perfil.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ValorDoPerfil,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "cobertura".to_owned(),
-                descricao: "Cobertura usa valores padrão do perfil e precisa de confirmação."
-                    .to_owned(),
-            });
+        if marcado(&cob.etiquetas, &et_perfil) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "cobertura",
+                MOTIVO_PERFIL,
+                PRANCHA_COBERTURA,
+                "Cobertura usa valores padrão do perfil e precisa de confirmação.",
+            ));
         }
-        if cob.etiquetas.iter().any(|e| et_conferir.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ItemNaoConferido,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "cobertura".to_owned(),
-                descricao: "Cobertura marcada para conferência.".to_owned(),
-            });
+        if marcado(&cob.etiquetas, &et_conferir) {
+            lista.push(pendencia(
+                TipoDePendencia::ItemNaoConferido,
+                obj,
+                "cobertura",
+                MOTIVO_CONFERIR,
+                PRANCHA_COBERTURA,
+                "Cobertura marcada para conferência.",
+            ));
+        }
+        if marcado(&cob.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "cobertura",
+                MOTIVO_DWG,
+                PRANCHA_COBERTURA,
+                "Cobertura com valores reconhecidos do DWG, não confirmados.",
+            ));
         }
     }
 
-    // 2. Pontos de instalação: altura None.
+    // 2. Pontos de instalação: altura em branco, e os valores do perfil, do DWG e de conferência.
     let mut pontos: Vec<_> = projeto.pontos().iter().collect();
     pontos.sort_by_key(|(id, _)| *id);
     for (id, pt) in pontos {
+        let obj = IdQualquer::de(id);
+        let nivel = match pt.apoio {
+            ApoioDoPonto::Parede { parede, .. } => projeto
+                .obter(parede)
+                .and_then(|p| nivel_de_planta_da_parede(projeto, p)),
+            ApoioDoPonto::Forro { comodo, .. } | ApoioDoPonto::Piso { comodo, .. } => {
+                projeto.obter(comodo).map(|c| c.nivel)
+            }
+        };
+        let prancha = prancha_dos_pontos(projeto, nivel);
         if pt.altura.is_none() {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::CampoVazio,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "altura".to_owned(),
-                descricao: format!(
+            lista.push(pendencia(
+                TipoDePendencia::CampoVazio,
+                obj,
+                "altura",
+                "altura da instalação em branco (A DEFINIR)",
+                prancha.clone(),
+                format!(
                     "Ponto {:?} ({}) está sem altura definida (A DEFINIR).",
                     pt.tipo,
                     if pt.observacao.is_empty() {
@@ -568,166 +714,342 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                         &pt.observacao
                     }
                 ),
-            });
+            ));
         }
-        if pt.etiquetas.iter().any(|e| et_perfil.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ValorDoPerfil,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "ponto".to_owned(),
-                descricao: "Ponto usa valor padrão do perfil.".to_owned(),
-            });
+        if marcado(&pt.etiquetas, &et_perfil) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "ponto",
+                MOTIVO_PERFIL,
+                prancha.clone(),
+                "Ponto usa valor padrão do perfil.",
+            ));
         }
-        if pt.etiquetas.iter().any(|e| et_conferir.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ItemNaoConferido,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "ponto".to_owned(),
-                descricao: "Ponto marcado para conferência.".to_owned(),
-            });
+        if marcado(&pt.etiquetas, &et_conferir) {
+            lista.push(pendencia(
+                TipoDePendencia::ItemNaoConferido,
+                obj,
+                "ponto",
+                MOTIVO_CONFERIR,
+                prancha.clone(),
+                "Ponto marcado para conferência.",
+            ));
+        }
+        if marcado(&pt.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "ponto",
+                MOTIVO_DWG,
+                prancha,
+                "Ponto com valores reconhecidos do DWG, não confirmados.",
+            ));
         }
     }
 
-    // 3. Pisos e forros sem acabamento descrito.
+    // 3. Pisos e forros sem acabamento descrito (o quadro de acabamentos escreve "A DEFINIR").
+    let nivel_do_comodo = |id_c: Id<Comodo>| -> String {
+        projeto.obter(id_c).map_or_else(
+            || "sem nível".to_owned(),
+            |c| nome_do_nivel(projeto, c.nivel),
+        )
+    };
     let mut pisos: Vec<_> = projeto.pisos().iter().collect();
     pisos.sort_by_key(|(id, _)| *id);
     for (id, piso) in pisos {
+        let prancha = format!(
+            "{PRANCHA_QUADROS}, Planta de piso - {}",
+            nivel_do_comodo(piso.comodo)
+        );
         if piso.acabamento.trim().is_empty() {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::CampoVazio,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "acabamento".to_owned(),
-                descricao: "Piso está sem descrição de acabamento (A DEFINIR).".to_owned(),
-            });
+            lista.push(pendencia(
+                TipoDePendencia::CampoVazio,
+                IdQualquer::de(id),
+                "acabamento",
+                MOTIVO_QUADRO,
+                prancha.clone(),
+                "Piso está sem descrição de acabamento (A DEFINIR).",
+            ));
+        }
+        if marcado(&piso.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                IdQualquer::de(id),
+                "piso",
+                MOTIVO_DWG,
+                prancha,
+                "Piso com valores reconhecidos do DWG, não confirmados.",
+            ));
         }
     }
     let mut forros: Vec<_> = projeto.forros().iter().collect();
     forros.sort_by_key(|(id, _)| *id);
     for (id, forro) in forros {
+        let prancha = format!(
+            "{PRANCHA_QUADROS}, Forro - {}",
+            nivel_do_comodo(forro.comodo)
+        );
         if forro.acabamento.trim().is_empty() {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::CampoVazio,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "acabamento".to_owned(),
-                descricao: "Forro está sem descrição de acabamento (A DEFINIR).".to_owned(),
-            });
+            lista.push(pendencia(
+                TipoDePendencia::CampoVazio,
+                IdQualquer::de(id),
+                "acabamento",
+                MOTIVO_QUADRO,
+                prancha.clone(),
+                "Forro está sem descrição de acabamento (A DEFINIR).",
+            ));
+        }
+        if marcado(&forro.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                IdQualquer::de(id),
+                "forro",
+                MOTIVO_DWG,
+                prancha,
+                "Forro com valores reconhecidos do DWG, não confirmados.",
+            ));
         }
     }
 
-    // 3b. A10: cômodo sem piso (ou forro) cadastrado. O quadro de acabamentos mostra "A DEFINIR"
-    // nesse caso, então a pendência também precisa existir.
-    let mut comodos_sem_acabamento: Vec<_> = projeto.comodos().iter().collect();
-    comodos_sem_acabamento.sort_by_key(|(id, _)| *id);
-    for (id_c, c) in comodos_sem_acabamento {
+    // 3b. A10: cômodo sem piso (ou forro) cadastrado. O quadro de acabamentos mostra "A DEFINIR" nesse
+    // caso, então a pendência também precisa existir. Cômodo com valores do DWG entra aqui também.
+    let mut comodos: Vec<_> = projeto.comodos().iter().collect();
+    comodos.sort_by_key(|(id, _)| *id);
+    for (id_c, c) in comodos {
+        let obj = IdQualquer::de(id_c);
         if !projeto.pisos().iter().any(|(_, p)| p.comodo == id_c) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::CampoVazio,
-                objeto: Some(IdQualquer::de(id_c)),
-                campo: "piso".to_owned(),
-                descricao: format!("Cômodo {}: sem piso cadastrado (A DEFINIR).", c.nome),
-            });
+            lista.push(pendencia(
+                TipoDePendencia::CampoVazio,
+                obj,
+                "piso",
+                MOTIVO_QUADRO,
+                format!(
+                    "{PRANCHA_QUADROS}, Planta de piso - {}",
+                    nivel_do_comodo(id_c)
+                ),
+                format!("Cômodo {}: sem piso cadastrado (A DEFINIR).", c.nome),
+            ));
         }
         if !projeto.forros().iter().any(|(_, f)| f.comodo == id_c) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::CampoVazio,
-                objeto: Some(IdQualquer::de(id_c)),
-                campo: "forro".to_owned(),
-                descricao: format!("Cômodo {}: sem forro cadastrado (A DEFINIR).", c.nome),
-            });
+            lista.push(pendencia(
+                TipoDePendencia::CampoVazio,
+                obj,
+                "forro",
+                MOTIVO_QUADRO,
+                format!("{PRANCHA_QUADROS}, Forro - {}", nivel_do_comodo(id_c)),
+                format!("Cômodo {}: sem forro cadastrado (A DEFINIR).", c.nome),
+            ));
+        }
+        if marcado(&c.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "comodo",
+                MOTIVO_DWG,
+                PRANCHA_QUADROS,
+                format!(
+                    "Cômodo {}: valores reconhecidos do DWG, não confirmados.",
+                    c.nome
+                ),
+            ));
         }
     }
 
-    // 4. Paredes / aberturas / cômodos marcados com etiqueta de perfil ou conferência.
+    // 4. Paredes, aberturas: altura e peitoril do perfil, e as marcas do perfil, de conferência e do DWG.
     for (id, p) in projeto.paredes().iter() {
+        let obj = IdQualquer::de(id);
+        let prancha_parede = prancha_da_planta(projeto, nivel_de_planta_da_parede(projeto, p));
         if projeto.campo_a_definir(&p.etiquetas, ETIQUETA_A_DEFINIR_ALTURA) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "altura",
+                MOTIVO_PERFIL,
+                PRANCHA_CORTES,
                 "Altura da parede vem do padrão do perfil (A DEFINIR).",
             ));
         }
-        if p.etiquetas.iter().any(|e| et_perfil.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ValorDoPerfil,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "parede".to_owned(),
-                descricao: "Parede com dimensão vinda do perfil do escritório.".to_owned(),
-            });
+        if marcado(&p.etiquetas, &et_perfil) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "parede",
+                MOTIVO_PERFIL,
+                prancha_parede.clone(),
+                "Parede com dimensão vinda do perfil do escritório.",
+            ));
         }
-        if p.etiquetas.iter().any(|e| et_conferir.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ItemNaoConferido,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "parede".to_owned(),
-                descricao: "Parede marcada como dúvida / a conferir.".to_owned(),
-            });
+        if marcado(&p.etiquetas, &et_conferir) {
+            lista.push(pendencia(
+                TipoDePendencia::ItemNaoConferido,
+                obj,
+                "parede",
+                MOTIVO_CONFERIR,
+                prancha_parede.clone(),
+                "Parede marcada como dúvida / a conferir.",
+            ));
+        }
+        if marcado(&p.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "parede",
+                MOTIVO_DWG,
+                format!("{prancha_parede}, {PRANCHA_CORTES}"),
+                "Parede com dimensão reconhecida do DWG, não confirmada.",
+            ));
         }
     }
     for (id, ab) in projeto.aberturas().iter() {
+        let obj = IdQualquer::de(id);
+        let prancha = format!("{PRANCHA_CORTES}, {PRANCHA_QUADROS}");
         if projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_ALTURA) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "altura",
+                MOTIVO_PERFIL,
+                prancha.clone(),
                 "Altura da abertura vem do padrão do perfil (A DEFINIR).",
             ));
         }
         if projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "peitoril",
+                MOTIVO_PERFIL,
+                prancha.clone(),
                 "Peitoril da abertura vem do padrão do perfil (A DEFINIR).",
             ));
         }
-        if ab.etiquetas.iter().any(|e| et_perfil.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ValorDoPerfil,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "abertura".to_owned(),
-                descricao: "Abertura com medida vinda do perfil do escritório.".to_owned(),
-            });
+        if marcado(&ab.etiquetas, &et_perfil) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "abertura",
+                MOTIVO_PERFIL,
+                PRANCHA_QUADROS,
+                "Abertura com medida vinda do perfil do escritório.",
+            ));
         }
-        if ab.etiquetas.iter().any(|e| et_conferir.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ItemNaoConferido,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "abertura".to_owned(),
-                descricao: "Abertura marcada como dúvida / a conferir.".to_owned(),
-            });
+        if marcado(&ab.etiquetas, &et_conferir) {
+            lista.push(pendencia(
+                TipoDePendencia::ItemNaoConferido,
+                obj,
+                "abertura",
+                MOTIVO_CONFERIR,
+                PRANCHA_QUADROS,
+                "Abertura marcada como dúvida / a conferir.",
+            ));
         }
+        if marcado(&ab.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "abertura",
+                MOTIVO_DWG,
+                PRANCHA_QUADROS,
+                "Abertura com medida reconhecida do DWG, não confirmada.",
+            ));
+        }
+        // Folha e folhas do quadro de esquadrias saem do detalhe da abertura. Sem ele, a coluna fica em
+        // branco, SEM pendência (P2 da revisão do PR 143): o programa ainda não tem tela para preencher
+        // o detalhe, e a pendência travaria o PDF final para sempre. Igual ao material (S2).
     }
 
     // 5. Níveis com cota ou pé-direito vindos do padrão do perfil (B8: a cota também conta).
     for (id, nivel) in projeto.niveis().iter() {
+        let obj = IdQualquer::de(id);
         if projeto.campo_a_definir(&nivel.etiquetas, ETIQUETA_A_DEFINIR_COTA) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "cota",
+                MOTIVO_PERFIL,
+                PRANCHA_CORTES,
                 "Cota do nível vem do padrão do perfil (A DEFINIR).",
             ));
         }
         if projeto.campo_a_definir(&nivel.etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "pe_direito",
+                MOTIVO_PERFIL,
+                PRANCHA_CORTES,
                 "Pé-direito do nível vem do padrão do perfil (A DEFINIR).",
+            ));
+        }
+        if marcado(&nivel.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "nivel",
+                MOTIVO_DWG,
+                PRANCHA_CORTES,
+                format!(
+                    "Nível {}: cota ou pé-direito reconhecidos do DWG, não confirmados.",
+                    nivel.nome
+                ),
             ));
         }
     }
 
     // 6. Escadas com nível de chegada ou patamar vindos do padrão do perfil (B8).
     for (id, escada) in projeto.escadas().iter() {
+        let obj = IdQualquer::de(id);
+        let prancha = format!(
+            "{}, {}",
+            prancha_da_planta(projeto, Some(escada.nivel_saida)),
+            prancha_da_planta(projeto, Some(escada.nivel_chegada))
+        );
         if projeto.campo_a_definir(&escada.etiquetas, ETIQUETA_A_DEFINIR_NIVEL) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "nivel",
+                MOTIVO_PERFIL,
+                prancha.clone(),
                 "Nível de chegada da escada vem do padrão do perfil (A DEFINIR).",
             ));
         }
         if projeto.campo_a_definir(&escada.etiquetas, ETIQUETA_A_DEFINIR_PATAMAR) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "patamar",
+                MOTIVO_PERFIL,
+                prancha.clone(),
                 "Patamar da escada vem do padrão do perfil (A DEFINIR).",
+            ));
+        }
+        if marcado(&escada.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "escada",
+                MOTIVO_DWG,
+                prancha,
+                "Escada com valores reconhecidos do DWG, não confirmados.",
+            ));
+        }
+    }
+
+    // 6b. Lajes com valores reconhecidos do DWG.
+    for (id, laje) in projeto.lajes().iter() {
+        if marcado(&laje.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                IdQualquer::de(id),
+                "laje",
+                MOTIVO_DWG,
+                PRANCHA_CORTES,
+                format!(
+                    "Laje {}: valores reconhecidos do DWG, não confirmados.",
+                    laje.nome
+                ),
             ));
         }
     }
@@ -735,27 +1057,29 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     // R4: prancha do caderno com vista que não cabe (marcada pela geração) é pendência. T6: numa
     // prancha editada pela pessoa, a marca pode estar velha (a vista mudou de conteúdo, de escala
     // ou a folha mudou), então a conta é refeita com o conteúdo atual.
-    for (id, prancha) in projeto.pranchas().iter() {
-        let caderno = e_prancha_do_caderno(&prancha.carimbo);
-        if let (true, Some(vista)) = (caderno, prancha.carimbo.campos.get(CAMPO_NAO_CABE)) {
-            let editada = prancha
+    for (id, prancha_obj) in projeto.pranchas().iter() {
+        let caderno = e_prancha_do_caderno(&prancha_obj.carimbo);
+        if let (true, Some(vista)) = (caderno, prancha_obj.carimbo.campos.get(CAMPO_NAO_CABE)) {
+            let editada = prancha_obj
                 .carimbo
                 .campos
                 .get(CAMPO_ORIGEM_CADERNO)
                 .map(String::as_str)
                 == Some(ETIQUETA_EDITADO);
             // Sem a vista para medir, a pendência fica (o PDF final continua recusado).
-            if editada && !vista_nao_cabe_agora(projeto, prancha, vista).unwrap_or(true) {
+            if editada && !vista_nao_cabe_agora(projeto, prancha_obj, vista).unwrap_or(true) {
                 continue;
             }
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::VistaNaoCabe,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "escala".to_owned(),
-                descricao: format!(
+            lista.push(pendencia(
+                TipoDePendencia::VistaNaoCabe,
+                IdQualquer::de(id),
+                "escala",
+                "a vista não cabe na maior folha nem na menor escala",
+                prancha_obj.nome.clone(),
+                format!(
                     "A vista \"{vista}\" não cabe na maior folha nem na menor escala: a prancha sairia cortada."
                 ),
-            });
+            ));
         }
     }
     lista.sort_by(|a, b| {
@@ -1302,6 +1626,9 @@ pub struct PranchaPlanejada {
     pub vistas_indices: Vec<usize>,
     /// Se verdadeiro, insere os quadros `AX-QUADRO` diretamente no papel desta prancha.
     pub incluir_quadros: bool,
+    /// Se verdadeiro, as vistas (elevações dos molhados) vão em linhas da esquerda para a direita,
+    /// de cima para baixo, com 15 mm de papel entre elas, em vez da grade (ver `janelas_em_linhas`).
+    pub em_linhas: bool,
 }
 
 /// Plano completo gerado por [`gerar`] antes de ser aplicado ao projeto.
@@ -1566,6 +1893,7 @@ fn e_vista_do_conjunto_comum(tipo: &TipoDaVista) -> bool {
     matches!(
         tipo,
         TipoDaVista::Planta { .. }
+            | TipoDaVista::PlantaDoCaderno { .. }
             | TipoDaVista::Corte { .. }
             | TipoDaVista::Fachada { .. }
             | TipoDaVista::PlantaDeForro { .. }
@@ -1593,6 +1921,20 @@ struct EscolhaDeFolhas {
     avisos: Vec<String>,
     /// Vistas que não cabem nem na maior folha, na menor escala (R4: viram pendência).
     nao_cabem: Vec<usize>,
+    /// Caixa de cada vista na escala escolhida (R9: medida uma vez, na escolha; as elevações a reusam).
+    caixas: Vec<Option<[f64; 4]>>,
+}
+
+/// Caixa de cada vista na escala que ela leva (`ks[i]`), tirada das medidas já feitas na escolha.
+/// Equivale a medir de novo as vistas com a escala gravada (R9: sem outra passada completa).
+fn caixas_nas_escalas(ctx: &Contexto<'_>, ks: &[usize]) -> Vec<Option<[f64; 4]>> {
+    (0..ctx.n)
+        .map(|i| {
+            ctx.medidas
+                .get(ks[i])
+                .and_then(|m| m.get(i).copied().flatten())
+        })
+        .collect()
 }
 
 /// Escolhe a folha e as escalas das vistas pela regra do D7, e grava a escala em cada vista.
@@ -1796,6 +2138,7 @@ fn escolher_escala_primeiro(
         nao_cabem.push(i);
     }
     EscolhaDeFolhas {
+        caixas: caixas_nas_escalas(ctx, &ks),
         ks,
         folhas: folhas_das_vistas,
         folha_comum,
@@ -1827,6 +2170,7 @@ fn escolher_menor_folha_primeiro(
         .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
     match achou {
         Some((folha, ks)) => EscolhaDeFolhas {
+            caixas: caixas_nas_escalas(ctx, &ks),
             ks,
             folhas: vec![folha; n],
             folha_comum: folha,
@@ -1842,6 +2186,7 @@ fn escolher_menor_folha_primeiro(
             );
             let nao_cabem = ctx.nao_cabem(&ids, &ks, janela_util_da_folha(&maior));
             EscolhaDeFolhas {
+                caixas: caixas_nas_escalas(ctx, &ks),
                 ks,
                 folhas: vec![maior; n],
                 folha_comum: maior,
@@ -2057,6 +2402,7 @@ fn olhar_para_a_maior_parte(
     nivel: Option<Id<Nivel>>,
     de: PontoPlanta,
     ate: PontoPlanta,
+    todos_os_niveis: bool,
 ) -> LadoDoOlhar {
     let (dx, dy) = (ate.x - de.x, ate.y - de.y);
     let comprimento = (dx * dx + dy * dy).sqrt();
@@ -2067,7 +2413,7 @@ fn olhar_para_a_maior_parte(
     let (nx, ny) = (-dy / comprimento, dx / comprimento);
     let mut saldo = 0.0;
     for (_, parede) in projeto.paredes().iter() {
-        if nivel_de_planta_da_parede(projeto, parede) != nivel {
+        if !todos_os_niveis && nivel_de_planta_da_parede(projeto, parede) != nivel {
             continue;
         }
         let meio_x = (parede.inicio.x + parede.fim.x) * 0.5;
@@ -2181,13 +2527,16 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             .then_with(|| a.ordem.cmp(&b.ordem))
             .then_with(|| id_a.cmp(id_b))
     });
+    // A planta baixa sai sem móveis (D7, item 3); os móveis vão na planta de layout, só dos níveis
+    // que os têm.
     if niveis.is_empty() {
         vistas.push(VistaPlanejada {
             etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
                 nome: "Planta Baixa".to_owned(),
-                tipo: TipoDaVista::Planta {
+                tipo: TipoDaVista::PlantaDoCaderno {
                     escopo: EscopoDaVista::Nivel { nivel: None },
+                    conteudo: ConteudoDaPlanta::SemMoveis,
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
             },
@@ -2198,14 +2547,59 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                 etiquetas: EtiquetasDeComodo::Caderno,
                 definicao: DefinicaoDeVista {
                     nome: format!("Planta - {}", n.nome),
-                    tipo: TipoDaVista::Planta {
+                    tipo: TipoDaVista::PlantaDoCaderno {
                         escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
+                        conteudo: ConteudoDaPlanta::SemMoveis,
                     },
                     escala: EscalaDaVista::nova(opcoes.escala_planta)
                         .unwrap_or(EscalaDaVista::PADRAO),
                 },
             });
         }
+    }
+    // As plantas por nível (layout, demolir e construir, pontos) saem por escopo: cada nível nomeado,
+    // ou, sem nenhum nível no projeto, um escopo só com `nivel: None` (R5 da revisão do PR 143), como
+    // a planta baixa. O nome leva o sufixo do nível ("- Térreo"), e não leva nada sem nível.
+    let escopos_de_planta: Vec<(Option<Id<Nivel>>, String)> = if niveis.is_empty() {
+        vec![(None, String::new())]
+    } else {
+        niveis
+            .iter()
+            .map(|(id, n)| (Some(*id), format!(" - {}", n.nome)))
+            .collect()
+    };
+    for (nivel_opt, sufixo) in &escopos_de_planta {
+        if !nivel_tem_movel(projeto, *nivel_opt) {
+            continue;
+        }
+        vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
+            definicao: DefinicaoDeVista {
+                nome: format!("Layout{sufixo}"),
+                tipo: TipoDaVista::Planta {
+                    escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
+    }
+
+    // 1a. Demolir e construir (D7 item 4): uma planta por nível que tem objeto fora da fase existente.
+    for (nivel_opt, sufixo) in &escopos_de_planta {
+        if !nivel_tem_fase_diferente(projeto, *nivel_opt) {
+            continue;
+        }
+        vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
+            definicao: DefinicaoDeVista {
+                nome: format!("Demolir e construir{sufixo}"),
+                tipo: TipoDaVista::PlantaDoCaderno {
+                    escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
+                    conteudo: ConteudoDaPlanta::DemolirEConstruir,
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
     }
 
     // 1b. Cobertura, depois das plantas e antes dos cortes (lista do D7).
@@ -2220,58 +2614,28 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             },
         });
     }
-    // 2. Cortes AA e BB de cada nível que tem paredes (R5). Cada par passa pela escada e pela janela
-    // do nível, se houver (D7), e não pelo meio da caixa; um corte segue o lance da escada e o outro
-    // é perpendicular a ele (T1 da 3ª revisão, ver `planos_dos_cortes`). Enquanto o corte do prédio
-    // inteiro não existe (depende de variante nova do formato), cada nível tem o seu par. Sem paredes
-    // em nenhum nível, fica o corte do mais baixo.
+    // 2. Cortes AA e BB do prédio inteiro (D7, formato 22): um par só, com todos os níveis em cota
+    // absoluta. O par segue a escada e a janela do nível de referência (o primeiro, pela cota, que
+    // tem escada; senão o mais baixo), e uma linha é perpendicular à outra (ver `planos_dos_cortes`).
+    // A direção do olhar conta as paredes de todos os níveis. Sem paredes, fica o par vazio.
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
-    let com_paredes: Vec<Option<Id<Nivel>>> = niveis
+    let nivel_de_referencia = niveis
         .iter()
-        .map(|(id, _)| *id)
-        .filter(|id| {
-            projeto
-                .paredes()
-                .iter()
-                .any(|(_, p)| nivel_de_planta_da_parede(projeto, p) == Some(*id))
-        })
-        .map(Some)
-        .collect();
-    let niveis_dos_cortes = if com_paredes.is_empty() {
-        vec![niveis.first().map(|(id, _)| *id)]
-    } else {
-        com_paredes
-    };
-    let varios_niveis = niveis.len() > 1;
-    for nivel_corte in niveis_dos_cortes {
-        let sufixo = match nivel_corte.and_then(|id| projeto.obter(id)) {
-            Some(n) if varios_niveis => format!(" - {}", n.nome),
-            _ => String::new(),
-        };
-        let ((aa_de, aa_ate), (bb_de, bb_ate)) =
-            planos_dos_cortes(projeto, nivel_corte, (xmin, xmax, ymin, ymax));
+        .map(|(id, _)| Some(*id))
+        .find(|n| eixo_do_lance_da_escada(projeto, *n).is_some())
+        .unwrap_or_else(|| niveis.first().map(|(id, _)| *id));
+    let ((aa_de, aa_ate), (bb_de, bb_ate)) =
+        planos_dos_cortes(projeto, nivel_de_referencia, (xmin, xmax, ymin, ymax));
+    for (nome, de, ate) in [("Corte AA", aa_de, aa_ate), ("Corte BB", bb_de, bb_ate)] {
         vistas.push(VistaPlanejada {
             etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
-                nome: format!("Corte AA{sufixo}"),
+                nome: nome.to_owned(),
                 tipo: TipoDaVista::Corte {
-                    escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
-                    de: aa_de,
-                    ate: aa_ate,
-                    olhar: olhar_para_a_maior_parte(projeto, nivel_corte, aa_de, aa_ate),
-                },
-                escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
-            },
-        });
-        vistas.push(VistaPlanejada {
-            etiquetas: EtiquetasDeComodo::Caderno,
-            definicao: DefinicaoDeVista {
-                nome: format!("Corte BB{sufixo}"),
-                tipo: TipoDaVista::Corte {
-                    escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
-                    de: bb_de,
-                    ate: bb_ate,
-                    olhar: olhar_para_a_maior_parte(projeto, nivel_corte, bb_de, bb_ate),
+                    escopo: EscopoDaVista::Predio,
+                    de,
+                    ate,
+                    olhar: olhar_para_a_maior_parte(projeto, None, de, ate, true),
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
             },
@@ -2300,7 +2664,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
 
     // 4b. Planta de piso por nível (D7, "piso"): o acabamento de piso escrito em cada cômodo, e
     // A DEFINIR onde falta. A paginação de piso (módulo da peça) não sai: o modelo não guarda o
-    // módulo, então o motivo vira aviso, sem pendência que nunca se resolve (R1).
+    // módulo, então o motivo vira aviso, sem pendência que nunca se resolve (R1). Sai sem móveis, como
+    // a planta baixa (P4 da revisão do PR 143).
     for (id_n, n) in &niveis {
         let tem_comodo = projeto.comodos().iter().any(|(_, c)| c.nivel == *id_n);
         if tem_comodo {
@@ -2308,8 +2673,9 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                 etiquetas: EtiquetasDeComodo::PisoDoCaderno,
                 definicao: DefinicaoDeVista {
                     nome: format!("Planta de piso - {}", n.nome),
-                    tipo: TipoDaVista::Planta {
+                    tipo: TipoDaVista::PlantaDoCaderno {
                         escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
+                        conteudo: ConteudoDaPlanta::SemMoveis,
                     },
                     escala: EscalaDaVista::nova(opcoes.escala_planta)
                         .unwrap_or(EscalaDaVista::PADRAO),
@@ -2353,16 +2719,58 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         }
     }
 
+    // 5b. Pontos elétricos e hidráulicos (D7 item 5): uma planta por nível que tem ponto, com a
+    // etiqueta de altura (ou A DEFINIR) e a legenda dos tipos.
+    for (nivel_opt, sufixo) in &escopos_de_planta {
+        if pontos_do_nivel(projeto, *nivel_opt).is_empty() {
+            continue;
+        }
+        vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
+            definicao: DefinicaoDeVista {
+                nome: format!("Pontos{sufixo}"),
+                tipo: TipoDaVista::PlantaDoCaderno {
+                    escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
+                    conteudo: ConteudoDaPlanta::Pontos,
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
+    }
+
+    // 5c. Elevações dos cômodos molhados (D7 item 6): uma por parede do cômodo, depois dos pontos. A
+    // prancha delas é montada depois da escolha de folhas (ver `agrupar_elevacoes`).
+    let mut indices_elevacoes: Vec<usize> = Vec::new();
+    let (elevacoes_molhados, avisos_das_elevacoes) =
+        elevacoes_dos_comodos_molhados(projeto, &opcoes.comodos_molhados);
+    for (nome, parede, olhando_para) in elevacoes_molhados {
+        indices_elevacoes.push(vistas.len());
+        vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
+            definicao: DefinicaoDeVista {
+                nome,
+                tipo: TipoDaVista::Elevacao {
+                    parede,
+                    olhando_para,
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_fachada).unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
+    }
+
     // Escolha de folha e escalas (D7): automática pela regra, ou fixa pelas opções (manual).
-    let mut avisos: Vec<String> = Vec::new();
+    let mut avisos: Vec<String> = avisos_das_elevacoes;
     let mut nao_cabem: Vec<usize> = Vec::new();
     // Folha de cada prancha, e a do conjunto comum (T3 da 3ª revisão: a situação pode ter a sua).
+    // R9: as caixas das vistas na escala escolhida, medidas na escolha (quando houve), não de novo.
+    let mut caixas_medidas: Option<Vec<Option<[f64; 4]>>> = None;
     let (formatos, formato_comum): (Vec<FormatoDaPrancha>, FormatoDaPrancha) = if opcoes.automatico
     {
         match escolher_folha_e_escalas(projeto, &mut vistas, opcoes) {
             Ok(escolha) => {
                 avisos.extend(escolha.avisos);
                 nao_cabem = escolha.nao_cabem;
+                caixas_medidas = Some(escolha.caixas);
                 (escolha.folhas, escolha.folha_comum)
             }
             Err(_) => {
@@ -2414,6 +2822,9 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     // quadros têm prancha própria (A8), para não caírem por cima das janelas das vistas.
     let mut pranchas: Vec<PranchaPlanejada> = Vec::new();
     for (i, vp) in vistas.iter().enumerate() {
+        if indices_elevacoes.contains(&i) {
+            continue;
+        }
         let mut carimbo = fazer_carimbo();
         carimbo.campos.insert(
             CAMPO_MODO_CADERNO.to_owned(),
@@ -2433,6 +2844,49 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             carimbo,
             vistas_indices: vec![i],
             incluir_quadros: false,
+            em_linhas: false,
+        });
+    }
+    // As elevações dos molhados: arrumadas em linhas na folha comum, com quebra quando não cabe.
+    let caixas_das_elevacoes = match caixas_medidas {
+        Some(caixas) => caixas,
+        None if indices_elevacoes.is_empty() => Vec::new(),
+        None => caixas_das_vistas_planejadas(projeto, &vistas)
+            .unwrap_or_else(|_| vec![None; vistas.len()]),
+    };
+    let grupos = agrupar_elevacoes(
+        &caixas_das_elevacoes,
+        &vistas,
+        &formatos,
+        &indices_elevacoes,
+        formato_comum,
+    );
+    let total_grupos = grupos.len();
+    for (k, (folha, grupo)) in grupos.into_iter().enumerate() {
+        let mut carimbo = fazer_carimbo();
+        carimbo.campos.insert(
+            CAMPO_MODO_CADERNO.to_owned(),
+            texto_do_modo(EtiquetasDeComodo::Caderno).to_owned(),
+        );
+        if let Some(&i) = grupo.iter().find(|i| nao_cabem.contains(i)) {
+            carimbo
+                .campos
+                .insert(CAMPO_NAO_CABE.to_owned(), vistas[i].definicao.nome.clone());
+        }
+        let nome = if total_grupos > 1 {
+            format!("Elevações dos molhados {}/{total_grupos}", k + 1)
+        } else {
+            "Elevações dos molhados".to_owned()
+        };
+        pranchas.push(PranchaPlanejada {
+            nome,
+            numero: 0,
+            formato: folha,
+            margens: MargensDaPrancha::nbr_10068(&folha),
+            carimbo,
+            vistas_indices: grupo,
+            incluir_quadros: false,
+            em_linhas: true,
         });
     }
     if opcoes.incluir_quadros {
@@ -2444,19 +2898,270 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             carimbo: fazer_carimbo(),
             vistas_indices: Vec::new(),
             incluir_quadros: true,
+            em_linhas: false,
         });
     }
     for (k, pp) in pranchas.iter_mut().enumerate() {
         pp.numero = k as u32 + 1;
     }
 
+    let pendencias = pendencias_nas_pranchas_do_plano(pends, &pranchas);
     PlanoDoCaderno {
         vistas,
         pranchas,
-        pendencias: pends,
+        pendencias,
         tem_carimbo_conferir: tem_conferir,
         avisos,
     }
+}
+
+/// Se o nível tem algum objeto que não está na fase existente (parede, abertura, estrutura, laje,
+/// escada, piso, forro, cobertura ou ponto). É o que põe a prancha de demolir e construir (D7, item 4).
+fn nivel_tem_fase_diferente(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> bool {
+    let fora = |f: Fase| f != Fase::Existente;
+    // Objeto com nível próprio conta só no nível dele (sem nível no projeto, não há nenhum).
+    let no_nivel = |n: Id<Nivel>| nivel == Some(n);
+    projeto
+        .paredes()
+        .iter()
+        .any(|(_, p)| fora(p.fase) && nivel_de_planta_da_parede(projeto, p) == nivel)
+        || projeto.aberturas().iter().any(|(_, a)| {
+            fora(a.fase)
+                && projeto
+                    .obter(a.parede)
+                    .is_some_and(|p| nivel_de_planta_da_parede(projeto, p) == nivel)
+        })
+        || projeto
+            .pilares()
+            .iter()
+            .any(|(_, x)| fora(x.fase) && no_nivel(x.nivel))
+        || projeto
+            .vigas()
+            .iter()
+            .any(|(_, x)| fora(x.fase) && no_nivel(x.nivel))
+        || projeto
+            .lajes()
+            .iter()
+            .any(|(_, x)| fora(x.fase) && no_nivel(x.nivel))
+        || projeto
+            .escadas()
+            .iter()
+            .any(|(_, x)| fora(x.fase) && (no_nivel(x.nivel_saida) || no_nivel(x.nivel_chegada)))
+        || projeto
+            .coberturas()
+            .iter()
+            .any(|(_, x)| fora(x.fase) && no_nivel(x.nivel))
+        || projeto.pisos().iter().any(|(_, x)| {
+            fora(x.fase) && projeto.obter(x.comodo).is_some_and(|c| no_nivel(c.nivel))
+        })
+        || projeto.forros().iter().any(|(_, x)| {
+            fora(x.fase) && projeto.obter(x.comodo).is_some_and(|c| no_nivel(c.nivel))
+        })
+        || pontos_do_nivel(projeto, nivel)
+            .iter()
+            .any(|pt| fora(pt.fase))
+}
+
+/// Se o nível (`None` = o projeto sem nível nenhum) tem móvel: o móvel de um ambiente desse nível. Um
+/// ambiente sem nível conta no nível mais baixo, como em `resolver_escopo` (S3; R5 da revisão do PR 143).
+/// A planta de layout (D7, item 3) só sai nesses níveis.
+fn nivel_tem_movel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> bool {
+    let mais_baixo = projeto.vista().nivel_mais_baixo();
+    projeto.moveis().iter().any(|(_, m)| {
+        projeto.ambientes().obter(m.ambiente).is_some_and(|a| {
+            a.nivel == nivel || (a.nivel.is_none() && nivel.is_some() && nivel == mais_baixo)
+        })
+    })
+}
+
+/// A chave de comparação de um nome: minúsculas, sem acento e com espaços simples.
+fn chave_de_nome(texto: &str) -> String {
+    let sem_acento: String = texto
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            outro => outro,
+        })
+        .collect();
+    sem_acento.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Se o nome (do cômodo ou do ambiente) é de um dos cômodos molhados da lista (D7 item 6). A
+/// comparação ignora maiúsculas e acentos, e o termo vale por palavra inteira: "Banheiro Térreo" é
+/// "banheiro", "Área de Serviço" é "area de servico". Termo vazio não casa com nada.
+pub fn e_comodo_molhado(nome: &str, termos: &[String]) -> bool {
+    let nome = chave_de_nome(nome);
+    termos
+        .iter()
+        .map(|t| chave_de_nome(t))
+        .filter(|t| !t.is_empty())
+        .any(|termo| {
+            let mut inicio = 0;
+            while let Some(pos) = nome[inicio..].find(&termo) {
+                let a = inicio + pos;
+                let b = a + termo.len();
+                let antes = a == 0 || nome[..a].ends_with(' ');
+                let depois = b == nome.len() || nome[b..].starts_with(' ');
+                if antes && depois {
+                    return true;
+                }
+                inicio = b;
+            }
+            false
+        })
+}
+
+/// Se o ponto está dentro do contorno (regra de paridade; a borda conta como o que o teste der).
+fn dentro_do_contorno(contorno: &[PontoPlanta], x: f64, y: f64) -> bool {
+    let mut dentro = false;
+    let n = contorno.len();
+    for i in 0..n {
+        let (a, b) = (contorno[i], contorno[(i + n - 1) % n]);
+        if (a.y > y) != (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x {
+            dentro = !dentro;
+        }
+    }
+    dentro
+}
+
+/// Uma elevação de cômodo molhado: o nome da vista, a parede e o lado de onde se olha.
+type ElevacaoMolhada = (String, Id<Parede>, DirecaoCardeal);
+
+/// As elevações dos cômodos molhados (D7 item 6): uma por parede do cômodo, com o nome e a direção
+/// do olhar. Parede do cômodo é a do mesmo nível que tem trecho sobre uma aresta do contorno do
+/// cômodo, no eixo da parede ou numa das faces (R3 da revisão do PR 143: o contorno detectado pelo
+/// programa e o da regra COM-01 ficam nas faces). O observador fica do lado de dentro do cômodo. A
+/// ordem é a dos cômodos (cota, nome e contorno) e a das paredes (coordenadas), para o mesmo projeto
+/// sair sempre igual. Uma parede do cômodo que casa com a aresta e não tem lado do cômodo não sai em
+/// silêncio: vai para os avisos (S3 da revisão 2 do PR 143).
+fn elevacoes_dos_comodos_molhados(
+    projeto: &Projeto,
+    termos: &[String],
+) -> (Vec<ElevacaoMolhada>, Vec<String>) {
+    const TOL: f64 = 1.0;
+    // Folga para a aresta casar com a face: além da meia espessura, o arredondamento do contorno.
+    const TOL_FACE: f64 = 20.0;
+    let mut comodos: Vec<&Comodo> = projeto
+        .comodos()
+        .iter()
+        .map(|(_, c)| c)
+        .filter(|c| {
+            c.contorno.len() >= 3
+                && c.contorno.iter().all(|p| p.e_finito())
+                && (e_comodo_molhado(&c.nome, termos)
+                    || c.ambiente
+                        .and_then(|a| projeto.ambientes().obter(a))
+                        .is_some_and(|a| e_comodo_molhado(&a.nome, termos)))
+        })
+        .collect();
+    let elevacao_do = |c: &Comodo| projeto.niveis().obter(c.nivel).map_or(0.0, |n| n.elevacao);
+    comodos.sort_by(|a, b| {
+        elevacao_do(a)
+            .total_cmp(&elevacao_do(b))
+            .then_with(|| a.nome.cmp(&b.nome))
+            .then_with(|| {
+                let (pa, pb) = (a.contorno[0], b.contorno[0]);
+                pa.x.total_cmp(&pb.x).then_with(|| pa.y.total_cmp(&pb.y))
+            })
+    });
+    let mut paredes: Vec<(Id<Parede>, &Parede)> = projeto.paredes().iter().collect();
+    paredes.sort_by(|(_, a), (_, b)| {
+        a.inicio
+            .x
+            .total_cmp(&b.inicio.x)
+            .then_with(|| a.inicio.y.total_cmp(&b.inicio.y))
+            .then_with(|| a.fim.x.total_cmp(&b.fim.x))
+            .then_with(|| a.fim.y.total_cmp(&b.fim.y))
+    });
+    let mut saida = Vec::new();
+    let mut avisos = Vec::new();
+    for c in comodos {
+        let mut k = 0usize;
+        for (id, w) in &paredes {
+            if projeto.niveis().obter(c.nivel).is_none()
+                || nivel_de_planta_da_parede(projeto, w) != Some(c.nivel)
+            {
+                continue;
+            }
+            let (ax, ay) = (w.inicio.x, w.inicio.y);
+            let (dx, dy) = (w.fim.x - ax, w.fim.y - ay);
+            let comprimento = dx.hypot(dy);
+            if !comprimento.is_finite() || comprimento <= TOL {
+                continue;
+            }
+            let (ux, uy) = (dx / comprimento, dy / comprimento);
+            // Meia espessura: a face fica a esse afastamento do eixo.
+            let meia = w.espessura.max(0.0) / 2.0;
+            // Maior trecho da parede sobre uma aresta do contorno: aresta colinear com o eixo ou com
+            // uma face (a distância ao eixo até a meia espessura, com a folga TOL_FACE).
+            let mut melhor: Option<(f64, f64)> = None;
+            let n = c.contorno.len();
+            for i in 0..n {
+                let (p, q) = (c.contorno[i], c.contorno[(i + 1) % n]);
+                let cruz = |pt: PontoPlanta| (pt.x - ax) * uy - (pt.y - ay) * ux;
+                if cruz(p).abs() > meia + TOL_FACE || cruz(q).abs() > meia + TOL_FACE {
+                    continue;
+                }
+                let tp = (p.x - ax) * ux + (p.y - ay) * uy;
+                let tq = (q.x - ax) * ux + (q.y - ay) * uy;
+                let (lo, hi) = (tp.min(tq).max(0.0), tp.max(tq).min(comprimento));
+                if hi - lo > TOL && melhor.is_none_or(|(l, h)| hi - lo > h - l) {
+                    melhor = Some((lo, hi));
+                }
+            }
+            let Some((lo, hi)) = melhor else {
+                continue;
+            };
+            let t = (lo + hi) * 0.5;
+            let (mx, my) = (ax + ux * t, ay + uy * t);
+            // Normal à parede (para a esquerda do traçado). O lado em que fica o cômodo dá o olhar. O
+            // teste do lado usa a mesma tolerância da aresta (meia espessura + TOL_FACE, S3 da revisão 2
+            // do PR 143): o contorno que casou com a aresta fica dentro dessa faixa, então um ponto
+            // mais longe que ela cai no cômodo.
+            let (nx, ny) = (-uy, ux);
+            let folga = meia + TOL_FACE;
+            let olhando_para = if dentro_do_contorno(&c.contorno, mx + nx * folga, my + ny * folga)
+            {
+                cardeal(-nx, -ny)
+            } else if dentro_do_contorno(&c.contorno, mx - nx * folga, my - ny * folga) {
+                cardeal(nx, ny)
+            } else {
+                avisos.push(format!(
+                    "Elevação da parede de {} ({:.0}, {:.0} a {:.0}, {:.0} mm) não gerada: o contorno do cômodo não fica de nenhum lado dela. Conferir o contorno do cômodo.",
+                    c.nome, ax, ay, w.fim.x, w.fim.y
+                ));
+                continue;
+            };
+            k += 1;
+            saida.push((
+                format!("Elevação - {} - parede {k}", c.nome),
+                *id,
+                olhando_para,
+            ));
+        }
+    }
+    (saida, avisos)
+}
+
+/// A direção cardeal mais próxima do vetor (`Norte` = +Y, como nas vistas).
+fn cardeal(x: f64, y: f64) -> DirecaoCardeal {
+    let opcoes = [
+        (DirecaoCardeal::Norte, 0.0, 1.0),
+        (DirecaoCardeal::Sul, 0.0, -1.0),
+        (DirecaoCardeal::Leste, 1.0, 0.0),
+        (DirecaoCardeal::Oeste, -1.0, 0.0),
+    ];
+    opcoes
+        .iter()
+        .max_by(|a, b| (a.1 * x + a.2 * y).total_cmp(&(b.1 * x + b.2 * y)))
+        .map(|o| o.0)
+        .unwrap_or(DirecaoCardeal::Norte)
 }
 
 /// Uma célula de janela na prancha: a posição no papel e o tamanho (mm de papel) de uma vista.
@@ -2473,33 +3178,174 @@ struct CelulaDaJanela {
 
 /// Distribui as vistas de uma prancha em grade (duas colunas quando há mais de uma vista), na
 /// área útil que sobra do carimbo.
-fn celulas_da_prancha(pp: &PranchaPlanejada) -> Vec<CelulaDaJanela> {
-    let (larg_f, alt_f) = pp.formato.dimensoes();
-    let x0 = pp.margens.esquerda + 5.0;
-    let y0 = pp.margens.inferior + 45.0;
-    let x1 = (larg_f - pp.margens.direita - 5.0).max(x0 + 50.0);
-    let y1 = (alt_f - pp.margens.superior - 5.0).max(y0 + 50.0);
-    let n_vistas = pp.vistas_indices.len();
-    let cols = if n_vistas <= 1 { 1 } else { 2 };
-    let rows = n_vistas.div_ceil(cols).max(1);
-    let cell_w = (x1 - x0) / (cols as f64);
-    let cell_h = (y1 - y0) / (rows as f64);
+fn celulas_da_prancha(
+    pp: &PranchaPlanejada,
+    caixas: &[Option<[f64; 4]>],
+    vistas: &[VistaPlanejada],
+) -> Vec<CelulaDaJanela> {
+    if pp.em_linhas {
+        let tamanhos: Option<Vec<(f64, f64)>> = pp
+            .vistas_indices
+            .iter()
+            .map(|&i| tamanho_no_papel(caixas, vistas, i))
+            .collect();
+        if let Some(janelas) =
+            tamanhos.and_then(|t| janelas_em_linhas(&pp.formato, &pp.margens, &t))
+        {
+            return pp
+                .vistas_indices
+                .iter()
+                .zip(janelas)
+                .enumerate()
+                .map(|(k, (&v_idx, (cx, cy, jw, jh)))| CelulaDaJanela {
+                    k,
+                    v_idx,
+                    cx,
+                    cy,
+                    jw,
+                    jh,
+                })
+                .collect();
+        }
+    }
+    let janelas = janelas_da_grade(&pp.formato, &pp.margens, pp.vistas_indices.len());
     pp.vistas_indices
         .iter()
+        .zip(janelas)
         .enumerate()
-        .map(|(k, &v_idx)| {
-            let col = k % cols;
-            let row = k / cols;
-            CelulaDaJanela {
-                k,
-                v_idx,
-                cx: x0 + (col as f64 + 0.5) * cell_w,
-                cy: y1 - (row as f64 + 0.5) * cell_h,
-                jw: (cell_w - 10.0).max(30.0),
-                jh: (cell_h - 18.0).max(30.0),
-            }
+        .map(|(k, (&v_idx, (cx, cy, jw, jh)))| CelulaDaJanela {
+            k,
+            v_idx,
+            cx,
+            cy,
+            jw,
+            jh,
         })
         .collect()
+}
+
+/// As janelas de `n` vistas na área útil da folha, em mm de papel: (centro x, centro y, largura,
+/// altura). Duas colunas quando há mais de uma vista, da esquerda para a direita e de cima para
+/// baixo.
+fn janelas_da_grade(
+    formato: &FormatoDaPrancha,
+    margens: &MargensDaPrancha,
+    n: usize,
+) -> Vec<(f64, f64, f64, f64)> {
+    let (larg_f, alt_f) = formato.dimensoes();
+    let x0 = margens.esquerda + 5.0;
+    let y0 = margens.inferior + 45.0;
+    let x1 = (larg_f - margens.direita - 5.0).max(x0 + 50.0);
+    let y1 = (alt_f - margens.superior - 5.0).max(y0 + 50.0);
+    let cols = if n <= 1 { 1 } else { 2 };
+    let rows = n.div_ceil(cols).max(1);
+    let cell_w = (x1 - x0) / (cols as f64);
+    let cell_h = (y1 - y0) / (rows as f64);
+    (0..n)
+        .map(|k| {
+            let col = k % cols;
+            let row = k / cols;
+            (
+                x0 + (col as f64 + 0.5) * cell_w,
+                y1 - (row as f64 + 0.5) * cell_h,
+                (cell_w - 10.0).max(30.0),
+                (cell_h - 18.0).max(30.0),
+            )
+        })
+        .collect()
+}
+
+/// Tamanho no papel (mm) da vista `i` do plano, na escala que ela leva. `None` sem caixa.
+fn tamanho_no_papel(
+    caixas: &[Option<[f64; 4]>],
+    vistas: &[VistaPlanejada],
+    i: usize,
+) -> Option<(f64, f64)> {
+    let c = caixas.get(i).copied().flatten()?;
+    let d = f64::from(vistas.get(i)?.definicao.escala.denominador());
+    Some(((c[2] - c[0]) / d, (c[3] - c[1]) / d))
+}
+
+/// Espaço entre duas vistas em linha, e do título embaixo de cada uma, em mm de papel (D7 item 6).
+const ESPACO_ENTRE_VISTAS_MM: f64 = 15.0;
+const ESPACO_DO_TITULO_MM: f64 = 18.0;
+
+/// As janelas das vistas de tamanhos `tamanhos` (mm de papel) arrumadas em linhas: da esquerda para a
+/// direita e de cima para baixo, com 15 mm entre elas e 18 mm de título embaixo de cada uma. `None`
+/// se não cabem na folha (uma vista mais larga que a área útil, ou a linha que passa do fundo).
+fn janelas_em_linhas(
+    formato: &FormatoDaPrancha,
+    margens: &MargensDaPrancha,
+    tamanhos: &[(f64, f64)],
+) -> Option<Vec<(f64, f64, f64, f64)>> {
+    let (larg_f, alt_f) = formato.dimensoes();
+    let x0 = margens.esquerda + 5.0;
+    let x1 = larg_f - margens.direita - 5.0;
+    let fundo = margens.inferior + 45.0;
+    let mut topo = alt_f - margens.superior - 5.0;
+    let mut x = x0;
+    let mut altura_da_linha = 0.0_f64;
+    let mut janelas = Vec::with_capacity(tamanhos.len());
+    for &(w, h) in tamanhos {
+        if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) || w > x1 - x0 {
+            return None;
+        }
+        if x > x0 && x + w > x1 {
+            topo -= altura_da_linha + ESPACO_ENTRE_VISTAS_MM;
+            x = x0;
+            altura_da_linha = 0.0;
+        }
+        if topo - h - ESPACO_DO_TITULO_MM < fundo {
+            return None;
+        }
+        // Um centésimo de folga: a janela tem de caber a vista na escala dela, sem trocar de escala.
+        janelas.push((x + w * 0.5, topo - h * 0.5, w + 0.01, h + 0.01));
+        x += w + ESPACO_ENTRE_VISTAS_MM;
+        altura_da_linha = altura_da_linha.max(h + ESPACO_DO_TITULO_MM);
+    }
+    Some(janelas)
+}
+
+/// Agrupa as elevações dos cômodos molhados em pranchas (D7 item 6). Na ordem, cada uma entra na
+/// prancha da folha comum enquanto o grupo cabe na grade; a que não cabe abre outra prancha. Elevação
+/// que não sai na folha comum (ou não tem caixa) sai sozinha, na folha dela.
+fn agrupar_elevacoes(
+    caixas: &[Option<[f64; 4]>],
+    vistas: &[VistaPlanejada],
+    formatos: &[FormatoDaPrancha],
+    indices: &[usize],
+    folha_comum: FormatoDaPrancha,
+) -> Vec<(FormatoDaPrancha, Vec<usize>)> {
+    if indices.is_empty() {
+        return Vec::new();
+    }
+    let tamanho = |i: usize| tamanho_no_papel(caixas, vistas, i);
+    let mut grupos: Vec<(FormatoDaPrancha, Vec<usize>)> = Vec::new();
+    let mut atual: Vec<usize> = Vec::new();
+    for &i in indices {
+        if formatos[i] != folha_comum || tamanho(i).is_none() {
+            if !atual.is_empty() {
+                grupos.push((folha_comum, std::mem::take(&mut atual)));
+            }
+            grupos.push((formatos[i], vec![i]));
+            continue;
+        }
+        let mut candidato = atual.clone();
+        candidato.push(i);
+        let tamanhos: Vec<(f64, f64)> = candidato.iter().filter_map(|&k| tamanho(k)).collect();
+        let margens = MargensDaPrancha::nbr_10068(&folha_comum);
+        let cabe = janelas_em_linhas(&folha_comum, &margens, &tamanhos).is_some();
+        if atual.is_empty() || cabe {
+            atual = candidato;
+        } else {
+            grupos.push((folha_comum, std::mem::take(&mut atual)));
+            atual.push(i);
+        }
+    }
+    if !atual.is_empty() {
+        grupos.push((folha_comum, atual));
+    }
+    grupos
 }
 
 /// Caixa do desenho gerado de cada vista planejada, medida numa cópia do projeto (o projeto de
@@ -2509,12 +3355,12 @@ fn celulas_da_prancha(pp: &PranchaPlanejada) -> Vec<CelulaDaJanela> {
 /// erro, não vira "sem caixa".
 fn caixas_das_vistas_planejadas(
     projeto: &Projeto,
-    plano: &PlanoDoCaderno,
+    vistas: &[VistaPlanejada],
 ) -> Result<Vec<Option<[f64; 4]>>, modelo::Erro> {
-    let ids_medida: Vec<Id<DefinicaoDeVista>> = plano.vistas.iter().map(|_| Id::novo()).collect();
+    let ids_medida: Vec<Id<DefinicaoDeVista>> = vistas.iter().map(|_| Id::novo()).collect();
     let mut copia = projeto.clone();
     copia.transacao("medir vistas do caderno", |tx| {
-        for (id, vp) in ids_medida.iter().zip(&plano.vistas) {
+        for (id, vp) in ids_medida.iter().zip(vistas) {
             tx.inserir_com_id(*id, vp.definicao.clone())?;
         }
         Ok(())
@@ -2523,7 +3369,7 @@ fn caixas_das_vistas_planejadas(
     // Com as da tela, uma etiqueta do caderno que passa do contorno ficava fora da caixa.
     Ok(ids_medida
         .iter()
-        .zip(&plano.vistas)
+        .zip(vistas)
         .map(|(id, vp)| {
             caixa_do_documento(
                 &gerar_documentos_da_vista_com_etiquetas(
@@ -2841,10 +3687,10 @@ pub fn aplicar_com_registro(
             }
         })
         .collect();
-    let caixas = caixas_das_vistas_planejadas(projeto, plano)?;
+    let caixas = caixas_das_vistas_planejadas(projeto, &plano.vistas)?;
     let mut enquadramentos: Vec<Option<((f64, f64), u32)>> = vec![None; plano.vistas.len()];
     for pp in &plano.pranchas {
-        for celula in celulas_da_prancha(pp) {
+        for celula in celulas_da_prancha(pp, &caixas, &plano.vistas) {
             let Some(caixa) = caixas.get(celula.v_idx).copied().flatten() else {
                 continue;
             };
@@ -2967,7 +3813,7 @@ pub fn aplicar_com_registro(
             };
             let id_des = tx.garantir_desenho_da_prancha(id_pr)?;
 
-            let celulas = celulas_da_prancha(pp);
+            let celulas = celulas_da_prancha(pp, &caixas, &plano.vistas);
 
             tx.alterar(id_des, |des| {
                 if des.documento.folhas.is_empty() {
@@ -3061,4 +3907,59 @@ pub fn aplicar_com_registro(
         },
         registro,
     ))
+}
+
+#[cfg(test)]
+mod testes_das_linhas {
+    use super::*;
+
+    /// Janelas que não se sobrepõem, dentro da área útil, com 15 mm entre vistas na mesma linha.
+    #[test]
+    fn vistas_em_linhas_nao_se_sobrepoem_e_ficam_na_folha() {
+        let folha = FormatoDaPrancha::A3_PAISAGEM;
+        let m = MargensDaPrancha::nbr_10068(&folha);
+        // Duas linhas: 140 + 90 e 133 + 180 (com 15 mm entre elas), e o título de 18 mm embaixo.
+        let tamanhos = vec![(140.0, 74.0), (90.0, 74.0), (133.0, 77.0), (180.0, 74.0)];
+        let janelas = janelas_em_linhas(&folha, &m, &tamanhos).expect("cabem numa folha A3");
+        assert_eq!(janelas.len(), tamanhos.len());
+        let (larg, alt) = folha.dimensoes();
+        for (i, a) in janelas.iter().enumerate() {
+            // Dentro da folha, com o título embaixo (18 mm) e sem passar do carimbo.
+            assert!(
+                a.0 - a.2 / 2.0 >= m.esquerda,
+                "janela {i} sai pela esquerda"
+            );
+            assert!(
+                a.0 + a.2 / 2.0 <= larg - m.direita,
+                "janela {i} sai pela direita"
+            );
+            assert!(
+                a.1 + a.3 / 2.0 <= alt - m.superior,
+                "janela {i} sai pelo topo"
+            );
+            assert!(
+                a.1 - a.3 / 2.0 - 18.0 >= m.inferior + 45.0,
+                "janela {i} entra no carimbo"
+            );
+            for (j, b) in janelas.iter().enumerate().skip(i + 1) {
+                let separadas_em_x = (a.0 - b.0).abs() >= (a.2 + b.2) / 2.0;
+                let separadas_em_y = (a.1 - b.1).abs() >= (a.3 + b.3) / 2.0 + 18.0;
+                assert!(
+                    separadas_em_x || separadas_em_y,
+                    "janelas {i} e {j} se sobrepõem"
+                );
+            }
+        }
+    }
+
+    /// Vista que não cabe mais na folha: `None` (a quebra abre outra prancha).
+    #[test]
+    fn vistas_que_nao_cabem_na_folha_dao_none() {
+        let folha = FormatoDaPrancha::A3_PAISAGEM;
+        let m = MargensDaPrancha::nbr_10068(&folha);
+        let muitas = vec![(140.0, 74.0); 40];
+        assert!(janelas_em_linhas(&folha, &m, &muitas).is_none());
+        let larga = vec![(900.0, 74.0)];
+        assert!(janelas_em_linhas(&folha, &m, &larga).is_none());
+    }
 }

@@ -191,8 +191,8 @@ fn centro_do_vao(indice: usize, posicao: f64, largura: f64) -> PontoPlanta {
 fn aa_e_bb_do_terreo(p: &Projeto) -> (Corte, Corte) {
     let cs = cortes(&gerar(p, &OpcoesDoCaderno::default()));
     (
-        corte(&cs, "Corte AA - Térreo").clone(),
-        corte(&cs, "Corte BB - Térreo").clone(),
+        corte(&cs, "Corte AA").clone(),
+        corte(&cs, "Corte BB").clone(),
     )
 }
 
@@ -237,22 +237,22 @@ fn confere_par_da_escada(
 fn t1_casa_teste_tem_um_corte_em_cada_direcao_por_nivel() {
     let casa = casa_d7::montar_casa_d7();
     let cs = cortes(&gerar(&casa.projeto, &OpcoesDoCaderno::default()));
-    for sufixo in ["Térreo", "Superior"] {
-        let aa = corte(&cs, &format!("Corte AA - {sufixo}"));
-        let bb = corte(&cs, &format!("Corte BB - {sufixo}"));
+    {
+        let aa = corte(&cs, "Corte AA");
+        let bb = corte(&cs, "Corte BB");
         assert_eq!(
             (aa.1.x, aa.2.x),
             (1200.0, 1200.0),
-            "{sufixo}: AA segue a escada (x = 1200)"
+            "prédio: AA segue a escada (x = 1200)"
         );
         assert_eq!(
             (bb.1.y, bb.2.y),
             (3250.0, 3250.0),
-            "{sufixo}: BB cruza o meio do lance (y = 3250)"
+            "prédio: BB cruza o meio do lance (y = 3250)"
         );
         assert!(
             perpendiculares(direcao(aa), direcao(bb)),
-            "{sufixo}: AA e BB não estão um em cada direção: {aa:?} {bb:?}"
+            "prédio: AA e BB não estão um em cada direção: {aa:?} {bb:?}"
         );
     }
 }

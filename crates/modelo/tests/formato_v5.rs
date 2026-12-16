@@ -945,6 +945,11 @@ fn exemplo_v5_tem_todas_as_variantes() {
             largura_mm: 600.0,
             altura_mm: 600.0,
         } => TipoDaVista::PaginacaoDePiso { .. },
+        // Formato 22: fica de fora deste exemplo v5 (ver o filtro abaixo), como `Predio`.
+        TipoDaVista::PlantaDoCaderno {
+            escopo: EscopoDaVista::Nivel { nivel: None },
+            conteudo: ConteudoDaPlanta::SemMoveis,
+        } => TipoDaVista::PlantaDoCaderno { .. },
     ]
     .into_iter()
     .filter(|v| {
@@ -955,10 +960,13 @@ fn exemplo_v5_tem_todas_as_variantes() {
                 | TipoDaVista::Situacao
                 | TipoDaVista::PlantaDeForro { .. }
                 | TipoDaVista::PaginacaoDePiso { .. }
+                | TipoDaVista::PlantaDoCaderno { .. }
         )
     })
     .collect();
     conferir(&a, &mut falta, &["vistas.tipo"], tipos_vista_v5);
+    // `Predio` (formato 22) tem teste próprio em `modelo/tests/vista_predio.rs`: fica de fora deste
+    // exemplo v5, como as vistas novas de `tipos_vista_v5`.
     conferir(
         &a,
         &mut falta,
@@ -966,7 +974,11 @@ fn exemplo_v5_tem_todas_as_variantes() {
         variantes![EscopoDaVista:
             EscopoDaVista::Ambiente { ambiente: id(1) } => EscopoDaVista::Ambiente { .. },
             EscopoDaVista::Nivel { nivel: None } => EscopoDaVista::Nivel { .. },
-        ],
+            EscopoDaVista::Predio => EscopoDaVista::Predio,
+        ]
+        .into_iter()
+        .filter(|e| !matches!(e, EscopoDaVista::Predio))
+        .collect(),
     );
     conferir(
         &a,
@@ -1337,11 +1349,13 @@ fn toda_variante_dos_tipos_novos_faz_ida_e_volta() {
         EscopoDaVista::Ambiente { ambiente: id(1) },
         EscopoDaVista::Nivel { nivel: None },
         EscopoDaVista::Nivel { nivel: Some(id(2)) },
+        EscopoDaVista::Predio,
     ] {
         let json = volta(e);
         let esperado = match e {
             EscopoDaVista::Ambiente { .. } => "ambiente",
             EscopoDaVista::Nivel { .. } => "nivel",
+            EscopoDaVista::Predio => "predio",
         };
         assert_eq!(json["tipo"], esperado);
     }
@@ -1374,6 +1388,12 @@ fn toda_variante_dos_tipos_novos_faz_ida_e_volta() {
             largura_mm: 600.0,
             altura_mm: 600.0,
         },
+        // Formato 22 (ainda não lançado): a planta do caderno não está no exemplo v5, mas o tipo
+        // de cada uma das suas etiquetas sai igual.
+        TipoDaVista::PlantaDoCaderno {
+            escopo: EscopoDaVista::Nivel { nivel: None },
+            conteudo: ConteudoDaPlanta::Pontos,
+        },
     ] {
         let json = volta(t);
         let esperado = match t {
@@ -1386,6 +1406,7 @@ fn toda_variante_dos_tipos_novos_faz_ida_e_volta() {
             TipoDaVista::Situacao => "situacao",
             TipoDaVista::PlantaDeForro { .. } => "planta_de_forro",
             TipoDaVista::PaginacaoDePiso { .. } => "paginacao_de_piso",
+            TipoDaVista::PlantaDoCaderno { .. } => "planta_do_caderno",
         };
         assert_eq!(json["tipo"], esperado);
     }

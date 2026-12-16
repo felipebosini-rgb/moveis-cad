@@ -42,7 +42,9 @@ fn vistas_arquitetonicas_fachada_cobertura_situacao_e_determinismo() {
     let mut fach1 = gerar_fachada(&casa.projeto, DirecaoCardeal::Norte, &p);
     let fach2 = gerar_fachada(&casa.projeto, DirecaoCardeal::Norte, &p);
     assert_eq!(fach1.documento, fach2.documento, "fachada determinística");
-    assert!(fach1.paredes >= 4, "deve projetar paredes da fachada");
+    // Só as paredes externas que se veem do norte: a face sul do térreo e a do superior (a face norte
+    // fica atrás delas, e as divisórias internas não entram na fachada).
+    assert_eq!(fach1.paredes, 2, "paredes externas visíveis da fachada");
     assert!(fach1.aberturas >= 2, "deve projetar aberturas na fachada");
     assert!(
         fach1
@@ -108,9 +110,10 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
     let opcoes = OpcoesDoCaderno::default();
 
     // 1. Pendências: 1 água sem caimento + 3 pontos sem altura + 2 do Banheiro Superior sem
-    // piso e sem forro (A10: o quadro mostra "A DEFINIR" para ele, então a pendência também existe) = 6.
-    // Os módulos de piso (um por nível com piso, a paginação não tem módulo no modelo) são outra
-    // pendência, de campo `modulo_piso`, e ficam fora desta conta.
+    // piso e sem forro (A10: o quadro mostra "A DEFINIR" para ele, então a pendência também existe)
+    // = 6. As 8 esquadrias sem detalhe NÃO entram (P2 da revisão do PR 143: a folha fica em branco
+    // no quadro, sem pendência). Os módulos de piso (um por nível com piso, a paginação não tem
+    // módulo no modelo) são outra pendência, de campo `modulo_piso`, e ficam fora desta conta.
     let pends = pendencias(&casa.projeto);
     let vazios: Vec<_> = pends
         .iter()
@@ -129,12 +132,14 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
     assert_eq!(plano1, plano2, "gerar() deve ser puramente determinístico");
     assert!(plano1.tem_carimbo_conferir);
     // D7 (distribuição): uma vista principal por prancha, mais os quadros em prancha própria (A8):
-    // 12 vistas (situação, 2 plantas, cobertura, 4 cortes, 4 fachadas), 2 plantas de piso (R1, um
-    // por nível com cômodo), 2 plantas de forro (um por nível com forro) e os quadros = 17 pranchas.
-    assert_eq!(plano1.pranchas.len(), 17);
+    // 10 vistas (situação, 2 plantas, cobertura, 2 cortes do prédio AA e BB, 4 fachadas), 2 plantas de
+    // piso (R1, um por nível com cômodo), 2 plantas de forro (um por nível com forro) e os quadros =
+    // 15 pranchas, mais 2 plantas de pontos (D7 item 5: uma por nível com ponto) = 17, mais 3 de
+    // elevações dos molhados (D7 item 6: 12 elevações em linhas, 3 pranchas) = 20.
+    assert_eq!(plano1.pranchas.len(), 20);
 
     let res = aplicar(&mut casa.projeto, &plano1).expect("aplicar caderno");
-    assert_eq!(res.pranchas_criadas.len(), 17);
+    assert_eq!(res.pranchas_criadas.len(), 20);
     assert!(res.pranchas_preservadas.is_empty());
 
     // Carimbo das pranchas deve carregar CONFERIR.

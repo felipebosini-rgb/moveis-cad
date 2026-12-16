@@ -150,3 +150,60 @@ fn gravar_ouro_da_ligacao_a_objeto() {
     texto.push('\n');
     std::fs::write(destino, texto).unwrap();
 }
+
+/// As referências de nível, laje, forro e cobertura (formato 22, item 2 do D7) vão e voltam pelo
+/// JSON como as de parede, abertura e móvel, com o nome da tabela do objeto.
+#[test]
+fn referencias_de_nivel_laje_forro_e_cobertura_vao_e_voltam_pelo_json() {
+    let casos = [
+        (
+            NomeTabela::Niveis,
+            ReferenciaObjeto::Nivel {
+                topo: true,
+                fim: false,
+            },
+            "nivel",
+        ),
+        (
+            NomeTabela::Lajes,
+            ReferenciaObjeto::Laje {
+                topo: false,
+                fim: true,
+            },
+            "laje",
+        ),
+        (
+            NomeTabela::Forros,
+            ReferenciaObjeto::Forro {
+                topo: true,
+                fim: true,
+            },
+            "forro",
+        ),
+        (
+            NomeTabela::Coberturas,
+            ReferenciaObjeto::Cobertura {
+                topo: true,
+                fim: false,
+            },
+            "cobertura",
+        ),
+    ];
+    for (tabela, referencia, tipo) in casos {
+        let ligacao = LigacaoObjeto {
+            objeto: IdQualquer {
+                tabela,
+                id: Uuid::from_u128(0xc1),
+            },
+            referencia,
+            vista: 0,
+        };
+        let texto = serde_json::to_string(&ligacao).expect("ligação grava");
+        assert!(
+            texto.contains(&format!("\"tipo\":\"{tipo}\"")),
+            "{tipo}: {texto}"
+        );
+        let volta: LigacaoObjeto = serde_json::from_str(&texto).expect("ligação lê");
+        assert_eq!(volta, ligacao, "{tipo} não voltou igual: {texto}");
+    }
+}

@@ -684,9 +684,7 @@ fn corte_aa(p: &Projeto) -> (PontoPlanta, PontoPlanta) {
         .vistas
         .iter()
         .find_map(|v| match &v.definicao.tipo {
-            modelo::TipoDaVista::Corte { de, ate, .. }
-                if v.definicao.nome == "Corte AA - Térreo" =>
-            {
+            modelo::TipoDaVista::Corte { de, ate, .. } if v.definicao.nome == "Corte AA" => {
                 Some((*de, *ate))
             }
             _ => None,

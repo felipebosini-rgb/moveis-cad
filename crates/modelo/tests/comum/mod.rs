@@ -72,11 +72,11 @@ pub fn projeto_v6_para_v7(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v7_para_v16(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 7, "não é um projeto v7");
     v["meta"]["versao_formato"] = serde_json::json!(8);
-    projeto_v20_para_v21(projeto_v19_para_v20(projeto_v18_para_v19(
-        projeto_v17_para_v18(projeto_v16_para_v17(projeto_v15_para_v16(
-            projeto_v14_para_v15(projeto_v13_para_v14(projeto_v12_para_v13(
-                projeto_v11_para_v12(projeto_v10_para_v11(projeto_v9_para_v10(
-                    projeto_v8_para_v9(v),
+    projeto_v21_para_v22(projeto_v20_para_v21(projeto_v19_para_v20(
+        projeto_v18_para_v19(projeto_v17_para_v18(projeto_v16_para_v17(
+            projeto_v15_para_v16(projeto_v14_para_v15(projeto_v13_para_v14(
+                projeto_v12_para_v13(projeto_v11_para_v12(projeto_v10_para_v11(
+                    projeto_v9_para_v10(projeto_v8_para_v9(v)),
                 ))),
             ))),
         ))),
@@ -193,6 +193,14 @@ pub fn projeto_v18_para_v19(mut v: serde_json::Value) -> serde_json::Value {
 pub fn projeto_v19_para_v20(mut v: serde_json::Value) -> serde_json::Value {
     assert_eq!(v["meta"]["versao_formato"], 19, "não é um projeto v19");
     v["meta"]["versao_formato"] = serde_json::json!(20);
+    v
+}
+
+/// 21 → 22 sobre o JSON de um projeto: variante aditiva `Predio` de `EscopoDaVista` (corte do
+/// prédio) e versão 22. Nenhum dado existente muda.
+pub fn projeto_v21_para_v22(mut v: serde_json::Value) -> serde_json::Value {
+    assert_eq!(v["meta"]["versao_formato"], 21, "não é um projeto v21");
+    v["meta"]["versao_formato"] = serde_json::json!(22);
     v
 }
 
@@ -377,12 +385,18 @@ pub fn registro_v15_para_v16(v: serde_json::Value) -> serde_json::Value {
     registro_subir_versao(
         registro_subir_versao(
             registro_subir_versao(
-                registro_subir_versao(registro_subir_versao(registro_subir_versao(v, 15), 16), 17),
-                18,
+                registro_subir_versao(
+                    registro_subir_versao(
+                        registro_subir_versao(registro_subir_versao(v, 15), 16),
+                        17,
+                    ),
+                    18,
+                ),
+                19,
             ),
-            19,
+            20,
         ),
-        20,
+        21,
     )
 }
 

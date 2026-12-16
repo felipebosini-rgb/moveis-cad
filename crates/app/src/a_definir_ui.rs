@@ -50,12 +50,49 @@ pub fn resumo(quantas: usize) -> String {
     }
 }
 
+/// O campo como a tela mostra. A chave interna (`Pendencia::campo`) não muda: o editor compara
+/// "altura" e "peitoril" por ela. Aqui a chave vira um nome que a pessoa lê. A água é contada a
+/// partir de 1, como na descrição ("água 4"). Chave que a lista não conhece sai como veio.
+pub fn rotulo_do_campo(campo: &str) -> String {
+    if let Some((indice, parte)) = campo
+        .strip_prefix("aguas[")
+        .and_then(|resto| resto.split_once("]."))
+        .and_then(|(indice, parte)| Some((indice.parse::<usize>().ok()?, parte)))
+    {
+        return match parte {
+            "caimento" => format!("caimento da água {}", indice + 1),
+            _ => campo.to_owned(),
+        };
+    }
+    let rotulo = match campo {
+        "abertura" => "abertura",
+        "acabamento" => "acabamento",
+        "altura" => "altura",
+        "cobertura" => "cobertura",
+        "contorno" => "contorno",
+        "cota" => "cota",
+        "escala" => "escala",
+        "forro" => "forro",
+        "nivel" => "nível",
+        "parede" => "parede",
+        "patamar" => "patamar",
+        "pe_direito" => "pé-direito",
+        "peitoril" => "peitoril",
+        "piso" => "piso",
+        "ponto" => "ponto",
+        outro => outro,
+    };
+    rotulo.to_owned()
+}
+
 /// A linha como a tela a desenha.
 fn linha_da_tela(linha: &LinhaADefinir) -> LinhaADefinirUi {
     let acoes = acoes_da_linha(linha);
     let detalhe = format!(
         "Campo: {} · Motivo: {} · Prancha: {}",
-        linha.pendencia.campo, linha.pendencia.motivo, linha.pendencia.prancha
+        rotulo_do_campo(&linha.pendencia.campo),
+        linha.pendencia.motivo,
+        linha.pendencia.prancha
     );
     LinhaADefinirUi {
         descricao: SharedString::from(linha.pendencia.descricao.as_str()),
@@ -225,6 +262,46 @@ mod testes {
                 propriedades: false,
             }
         );
+    }
+
+    #[test]
+    fn campo_vira_rotulo_legivel_e_a_agua_conta_a_partir_de_1() {
+        assert_eq!(rotulo_do_campo("aguas[3].caimento"), "caimento da água 4");
+        assert_eq!(rotulo_do_campo("aguas[0].caimento"), "caimento da água 1");
+        assert_eq!(rotulo_do_campo("pe_direito"), "pé-direito");
+        assert_eq!(rotulo_do_campo("nivel"), "nível");
+        assert_eq!(rotulo_do_campo("altura"), "altura");
+        assert_eq!(rotulo_do_campo("peitoril"), "peitoril");
+        // Chave que a lista não conhece sai como veio.
+        assert_eq!(rotulo_do_campo("campo_novo"), "campo_novo");
+    }
+
+    #[test]
+    fn nenhum_campo_conhecido_aparece_com_chave_interna() {
+        for campo in [
+            "abertura",
+            "acabamento",
+            "altura",
+            "cobertura",
+            "contorno",
+            "cota",
+            "escala",
+            "forro",
+            "nivel",
+            "parede",
+            "patamar",
+            "pe_direito",
+            "peitoril",
+            "piso",
+            "ponto",
+            "aguas[2].caimento",
+        ] {
+            let rotulo = rotulo_do_campo(campo);
+            assert!(
+                !rotulo.contains('_') && !rotulo.contains('[') && !rotulo.contains('.'),
+                "{campo} saiu como {rotulo}"
+            );
+        }
     }
 
     #[test]

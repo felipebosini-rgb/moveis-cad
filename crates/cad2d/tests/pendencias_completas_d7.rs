@@ -105,3 +105,25 @@ fn cobertura_concava_com_uma_agua_e_pendencia_de_conferencia() {
     assert_eq!(concava[0].tipo, TipoDePendencia::ItemNaoConferido);
     assert!(concava[0].prancha.contains("Planta de Cobertura"));
 }
+
+#[test]
+fn ponto_sem_altura_diz_o_tipo_pelo_nome_legivel_e_nao_pela_variante() {
+    let casa = casa_d7::montar_casa_d7();
+    let pends = pendencias(&casa.projeto);
+    let alturas: Vec<&Pendencia> = pends.iter().filter(|p| p.campo == "altura").collect();
+    // A coifa é TomadaAlta: a pessoa lê "Tomada alta", não o nome da variante.
+    let coifa = alturas
+        .iter()
+        .find(|p| p.descricao.contains("(Coifa)"))
+        .expect("a coifa da casa-teste está sem altura");
+    assert_eq!(
+        coifa.descricao,
+        "Ponto Tomada alta (Coifa) está sem altura definida (A DEFINIR)."
+    );
+    assert!(
+        alturas
+            .iter()
+            .all(|p| !p.descricao.contains("TomadaAlta") && !p.descricao.contains("TomadaDe")),
+        "nenhuma descrição usa o nome da variante: {alturas:?}"
+    );
+}

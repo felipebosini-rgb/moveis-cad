@@ -133,7 +133,7 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         ("Demolir e construir - Térreo", 50, 34),
         ("Planta de Cobertura", 50, 2),
         ("Corte AA", 50, 8),
-        ("Corte BB", 50, 12),
+        ("Corte BB", 50, 10),
         ("Fachada Norte", 50, 2),
         ("Fachada Sul", 50, 2),
         ("Fachada Leste", 50, 2),

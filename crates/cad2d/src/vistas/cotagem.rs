@@ -1520,6 +1520,20 @@ pub(crate) fn cotas_de_altura_do_corte(
         );
         esquerda.push(a_definir(pe, a_definir_pe_total));
     }
+    // R6 (revisão do PR 143): o mesmo intervalo (z0, z1) escrito duas vezes (peitoris iguais de duas
+    // janelas, forros da mesma altura no mesmo piso) é a mesma medida. Fica a primeira; a pilha não
+    // repete a cota em faixas diferentes.
+    let mut intervalos_ja_escritos: Vec<(f64, f64)> = Vec::new();
+    esquerda.retain(|k| {
+        let (lo, hi) = (k.a.p.1.min(k.b.p.1), k.a.p.1.max(k.b.p.1));
+        let repetido = intervalos_ja_escritos
+            .iter()
+            .any(|&(l, h)| (l - lo).abs() <= TOL && (h - hi).abs() <= TOL);
+        if !repetido {
+            intervalos_ja_escritos.push((lo, hi));
+        }
+        !repetido
+    });
     let a_esquerda = Referencia {
         origem: (0.0, 0.0),
         dir: (0.0, 1.0),

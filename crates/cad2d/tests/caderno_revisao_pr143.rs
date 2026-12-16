@@ -650,3 +650,54 @@ fn r5_ambiente_sem_nivel_entra_no_layout_do_nivel_mais_baixo() {
         "os móveis do Térreo (ambiente sem nível) precisam do layout do Térreo: {plantas:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// R6 (MENOR): cotas verticais repetidas. Duas cotas com o mesmo intervalo (z0, z1) e a mesma classe
+// na mesma pilha são a mesma medida escrita duas vezes.
+// ---------------------------------------------------------------------------------------
+
+/// Cotas verticais do lado esquerdo do corte (a pilha de peitoril, verga, forro e laje) que repetem o
+/// mesmo intervalo (z0, z1) em faixas diferentes. A pilha fica em x < 0 nos cortes do prédio.
+fn intervalos_repetidos(v: &Vista) -> Vec<(f64, f64, f64, f64)> {
+    let vs: Vec<_> = verticais(v).into_iter().filter(|c| c.0 < 0.0).collect();
+    let mut repetidos = Vec::new();
+    for i in 0..vs.len() {
+        for j in (i + 1)..vs.len() {
+            let (p, q) = (vs[i], vs[j]);
+            if (p.1 - q.1).abs() < 1e-6 && (p.2 - q.2).abs() < 1e-6 {
+                repetidos.push(p);
+            }
+        }
+    }
+    repetidos
+}
+
+/// R6: nos cortes da casa completa (do prédio em x = 2000, 5000, 6000, 7000 e y = 1000, 3000, e os do
+/// caderno), nenhum intervalo (z0, z1) sai duas vezes na pilha da esquerda. Dois forros de 2600 no
+/// Térreo e dois peitoris de 1000 viravam duas cotas iguais em faixas diferentes.
+#[test]
+fn r6_cotas_verticais_iguais_saem_uma_vez_so() {
+    let casa = casa_d7::montar_casa_d7_completa();
+    let p = &casa.projeto;
+    let mut cortes = Vec::new();
+    for x in [2000.0, 5000.0, 6000.0, 7000.0] {
+        cortes.push(corte_do_predio(p, PontoPlanta::novo(x, -1000.0), PontoPlanta::novo(x, 7000.0)));
+    }
+    for y in [1000.0, 3000.0] {
+        cortes.push(corte_do_predio(p, PontoPlanta::novo(-1000.0, y), PontoPlanta::novo(9000.0, y)));
+    }
+    let plano = gerar(p, &OpcoesDoCaderno::default());
+    for v in &plano.vistas {
+        if let TipoDaVista::Corte { de, ate, olhar, .. } = v.definicao.tipo {
+            let olhar = match olhar {
+                LadoDoOlhar::ParaEsquerda => Olhar::ParaEsquerda,
+                LadoDoOlhar::ParaDireita => Olhar::ParaDireita,
+            };
+            cortes.push(gerar_corte(p, Escopo::Predio, de, ate, olhar, &ParametrosVista::default()));
+        }
+    }
+    for v in &cortes {
+        let rep = intervalos_repetidos(v);
+        assert!(rep.is_empty(), "intervalos de cota repetidos na pilha da esquerda (x, z0, z1): {rep:?}");
+    }
+}

@@ -191,8 +191,8 @@ fn centro_do_vao(indice: usize, posicao: f64, largura: f64) -> PontoPlanta {
 fn aa_e_bb_do_terreo(p: &Projeto) -> (Corte, Corte) {
     let cs = cortes(&gerar(p, &OpcoesDoCaderno::default()));
     (
-        corte(&cs, "Corte AA - Térreo").clone(),
-        corte(&cs, "Corte BB - Térreo").clone(),
+        corte(&cs, "Corte AA").clone(),
+        corte(&cs, "Corte BB").clone(),
     )
 }
 
@@ -237,9 +237,9 @@ fn confere_par_da_escada(
 fn t1_casa_teste_tem_um_corte_em_cada_direcao_por_nivel() {
     let casa = casa_d7::montar_casa_d7();
     let cs = cortes(&gerar(&casa.projeto, &OpcoesDoCaderno::default()));
-    for sufixo in ["Térreo", "Superior"] {
-        let aa = corte(&cs, &format!("Corte AA - {sufixo}"));
-        let bb = corte(&cs, &format!("Corte BB - {sufixo}"));
+    for sufixo in ["prédio"] {
+        let aa = corte(&cs, &"Corte AA".to_owned());
+        let bb = corte(&cs, &"Corte BB".to_owned());
         assert_eq!(
             (aa.1.x, aa.2.x),
             (1200.0, 1200.0),

@@ -53,6 +53,12 @@ pub(crate) fn resolver_escopo(
                 mensagem: "O ambiente pedido não existe no projeto.".to_owned(),
             }),
         },
+        Escopo::Predio => Err(AvisoDaVista {
+            codigo: CodigoDeAviso::VistaInvalida,
+            objeto: None,
+            mensagem: "O prédio inteiro só tem corte; a planta pede um nível ou um ambiente."
+                .to_owned(),
+        }),
         Escopo::Nivel(nivel) => {
             if let Some(n) = nivel
                 && projeto.obter(n).is_none()

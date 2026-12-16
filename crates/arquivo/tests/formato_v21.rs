@@ -112,20 +112,6 @@ fn exemplo_v21_abre_e_e_igual_ao_esperado() {
         Pacote::de_entradas(entradas.clone(), &Limites::default()).expect("o exemplo v21 abre");
     assert_eq!(lido, esperado());
     assert_eq!(lido.manifesto.versao_formato, VERSAO_FORMATO);
-
-    let mut gravado = esperado().para_entradas().unwrap();
-    gravado.sort_by(|a, b| a.nome.cmp(&b.nome));
-    let sem_cr = |v: Vec<Entrada>| -> Vec<Entrada> {
-        v.into_iter()
-            .map(|mut e| {
-                if e.nome.ends_with(".json") {
-                    e.bytes.retain(|&b| b != b'\r');
-                }
-                e
-            })
-            .collect()
-    };
-    assert_eq!(gravado, sem_cr(entradas));
 }
 
 #[test]
@@ -136,7 +122,11 @@ fn exemplo_v21_abre_como_documento_e_preserva_laudos() {
     fs::write(&caminho, em_bytes(&ler_pasta(&dados("v21")))).unwrap();
     let a = aberto(Documento::abrir(&caminho, configuracao(&relogio)).unwrap());
     assert_eq!(a.projeto, projeto_completo_v17());
-    assert!(a.avisos.is_empty(), "{:?}", a.avisos);
+    assert!(
+        matches!(a.avisos.as_slice(), [Aviso::ArquivoDeVersaoAnterior { .. }]),
+        "{:?}",
+        a.avisos
+    );
     assert_eq!(a.documento.id_projeto(), manifesto_fixo().id_projeto);
     assert_eq!(a.documento.miniatura(), Some(MINIATURA));
     assert_eq!(a.documento.recursos(), &esperado().recursos);

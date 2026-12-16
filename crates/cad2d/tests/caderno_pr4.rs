@@ -119,11 +119,11 @@ fn r2_segunda_geracao_tambem_enquadra_o_desenho() {
     assert!(problemas.is_empty(), "{problemas:#?}");
 }
 
-/// R5 (revisão do PR 130): enquanto o corte do prédio inteiro não existe (PR 9), o caderno gera o
-/// par AA e BB de cada nível que tem paredes, com o nível no nome. No sobrado da casa D7, a
-/// cobertura do Superior sai no corte do Superior, e não no do Térreo.
+/// R5 (revisão do PR 130), no corte do prédio (formato 22, D7): o caderno gera um par AA e BB do
+/// prédio inteiro. A cobertura do Superior sai no corte, na cota absoluta do piso dele (3000 mm) mais
+/// o pé-direito (2800 mm), ou seja, acima de 5800 mm.
 #[test]
-fn r5_caderno_gera_corte_por_nivel_e_a_cobertura_sai_no_superior() {
+fn r5_caderno_gera_corte_do_predio_e_a_cobertura_do_superior_fica_na_cota_absoluta() {
     let mut casa = casa_d7::montar_casa_d7();
     let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
     let cortes: Vec<&str> = plano
@@ -132,15 +132,7 @@ fn r5_caderno_gera_corte_por_nivel_e_a_cobertura_sai_no_superior() {
         .map(|v| v.definicao.nome.as_str())
         .filter(|n| n.starts_with("Corte"))
         .collect();
-    assert_eq!(
-        cortes,
-        [
-            "Corte AA - Térreo",
-            "Corte BB - Térreo",
-            "Corte AA - Superior",
-            "Corte BB - Superior"
-        ]
-    );
+    assert_eq!(cortes, ["Corte AA", "Corte BB"]);
     let res = aplicar(&mut casa.projeto, &plano).expect("aplicar caderno");
     let cobertura_do = |nome: &str| {
         let id = res
@@ -156,12 +148,8 @@ fn r5_caderno_gera_corte_por_nivel_e_a_cobertura_sai_no_superior() {
             .any(|e| e.comuns.camada == cad2d::vistas::camadas::COBERTURA)
     };
     assert!(
-        cobertura_do("Corte AA - Superior"),
-        "o corte do Superior devia mostrar a cobertura do Superior"
-    );
-    assert!(
-        !cobertura_do("Corte AA - Térreo"),
-        "o corte do Térreo não mostra a cobertura do Superior"
+        cobertura_do("Corte AA"),
+        "o corte do prédio devia mostrar a cobertura do Superior"
     );
 }
 

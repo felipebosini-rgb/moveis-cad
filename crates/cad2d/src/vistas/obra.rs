@@ -409,11 +409,14 @@ pub(crate) fn silhueta_da_cobertura(cob: &modelo::Cobertura, u: P) -> Vec<(f64, 
 /// Retorna a maior cota `z` desenhada para ajustar o teto das cotas do corte.
 ///
 /// A5: o corte é de um nível (`nivel`), e as cotas são relativas ao piso dele, como as paredes.
+/// No corte do prédio (`predio`, formato 22) o nível não filtra: lajes, pilares, vigas, coberturas
+/// e escadas de todos os níveis entram, na cota absoluta (a cobertura sobe com a cota do nível dela).
 /// Só saem as lajes e as coberturas desse nível, e só as escadas que ligam ao nível.
 pub(crate) fn desenhar_obra_no_corte(
     c: &mut Construtor<'_>,
     projeto: &Projeto,
     nivel: Option<Id<Nivel>>,
+    predio: bool,
     a: P,
     b: P,
     h: impl Fn(f64) -> f64,
@@ -432,7 +435,7 @@ pub(crate) fn desenhar_obra_no_corte(
 
     // 1. Lajes cortadas pelo plano (com hachura de concreto).
     for (id, laje) in projeto.lajes().iter() {
-        if nivel != Some(laje.nivel) {
+        if !predio && nivel != Some(laje.nivel) {
             continue;
         }
         let pts: Vec<P> = laje.contorno.iter().map(|p| (p.x, p.y)).collect();
@@ -485,7 +488,7 @@ pub(crate) fn desenhar_obra_no_corte(
     // com o contorno em planta (pilar circular aproximado por um polígono de 32 lados). Só o contorno
     // do corte: o material não entra no desenho.
     for (id, pilar) in projeto.pilares().iter() {
-        if nivel != Some(pilar.nivel) {
+        if !predio && nivel != Some(pilar.nivel) {
             continue;
         }
         let contorno = contorno_do_pilar(&pilar.perfil);
@@ -503,7 +506,7 @@ pub(crate) fn desenhar_obra_no_corte(
         }
     }
     for (id, viga) in projeto.vigas().iter() {
-        if nivel != Some(viga.nivel) {
+        if !predio && nivel != Some(viga.nivel) {
             continue;
         }
         let Some(contorno) = contorno_da_viga(viga.inicio, viga.fim, viga.largura) else {
@@ -525,7 +528,7 @@ pub(crate) fn desenhar_obra_no_corte(
 
     // 2. Coberturas cortadas pelo plano.
     for (id, cob) in projeto.coberturas().iter() {
-        if nivel != Some(cob.nivel) {
+        if !predio && nivel != Some(cob.nivel) {
             continue;
         }
         let Some(nivel_cob) = projeto.obter(cob.nivel) else {
@@ -540,7 +543,9 @@ pub(crate) fn desenhar_obra_no_corte(
             continue;
         }
         // Relativa ao piso do nível cortado: a base da cobertura é o pé-direito dele.
-        let z_base = nivel_cob.pe_direito;
+        // No prédio, a base da cobertura é a cota absoluta do piso do nível dela mais o pé-direito.
+        let cota_do_nivel = if predio { nivel_cob.elevacao } else { 0.0 };
+        let z_base = cota_do_nivel + nivel_cob.pe_direito;
         // R3: o perfil é o do plano cortado, com a altura de cada água no ponto (não há mais
         // triângulo até a cumeeira). O beiral prolonga as pontas na altura delas.
         let plana = cob.contorno_nao_convexo_com_varias_aguas();
@@ -622,11 +627,18 @@ pub(crate) fn desenhar_obra_no_corte(
     }
 
     // 3. Escadas e rampas projetadas sobre o plano de corte.
-    let elevacao_do_corte = nivel
-        .and_then(|n| projeto.obter(n))
-        .map_or(0.0, |n| n.elevacao);
+    let elevacao_do_corte = if predio {
+        0.0
+    } else {
+        nivel
+            .and_then(|n| projeto.obter(n))
+            .map_or(0.0, |n| n.elevacao)
+    };
     for (id, esc) in projeto.escadas().iter() {
-        if nivel.is_none() || (nivel != Some(esc.nivel_saida) && nivel != Some(esc.nivel_chegada)) {
+        if !predio
+            && (nivel.is_none()
+                || (nivel != Some(esc.nivel_saida) && nivel != Some(esc.nivel_chegada)))
+        {
             continue;
         }
         let (Some(n_saida), Some(n_chegada)) = (

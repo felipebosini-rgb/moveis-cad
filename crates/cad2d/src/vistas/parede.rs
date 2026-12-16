@@ -44,6 +44,9 @@ pub(crate) struct ParedeGeo {
     pub comprimento: f64,
     pub espessura: f64,
     pub altura: f64,
+    /// Cota do piso do nível da parede (0 nas vistas de um nível; a cota absoluta no corte do
+    /// prédio, formato 22).
+    pub cota_base: f64,
     /// As duas faces ao longo de `n`, `f[0] < f[1]` (ou iguais, sem corpo).
     pub f: [f64; 2],
     /// Onde cada face começa e termina ao longo do eixo (o padrão é `0` e `comprimento`; a junção
@@ -121,6 +124,32 @@ pub(crate) fn parede_do_nivel(projeto: &Projeto, p: &Parede, nivel: Option<Id<Ni
     }
 }
 
+/// As paredes de todos os níveis, para o corte do prédio (formato 22). Cada nível sai pelo seu
+/// escopo de planta (uma parede de ambiente sem nível conta como do nível mais baixo, S3), e cada
+/// parede leva a cota do piso do nível dela em `cota_base`. Sem níveis, as do nível implícito.
+pub(crate) fn paredes_do_predio(
+    projeto: &Projeto,
+    limites: &LimitesDaVista,
+    avisos: &mut Vec<AvisoDaVista>,
+) -> Vec<ParedeGeo> {
+    let niveis: Vec<Option<Id<Nivel>>> = if projeto.niveis().is_empty() {
+        vec![None]
+    } else {
+        projeto.niveis().iter().map(|(id, _)| Some(id)).collect()
+    };
+    let mut v = Vec::new();
+    for nivel in niveis {
+        let cota = nivel
+            .and_then(|id| projeto.obter(id))
+            .map_or(0.0, |n| n.elevacao);
+        for mut g in paredes_do_nivel(projeto, nivel, None, limites, avisos) {
+            g.cota_base = cota;
+            v.push(g);
+        }
+    }
+    v
+}
+
 /// As paredes do nível com corpo, em ordem de `Id`, já com as junções. `desenhadas` diz de que
 /// ambientes se desenha (as outras só entram para a junção); `None` = todas as do nível.
 ///
@@ -176,6 +205,7 @@ pub(crate) fn paredes_do_nivel(
             comprimento: c,
             espessura: e,
             altura: p.altura,
+            cota_base: 0.0,
             f,
             s_ini: [0.0, 0.0],
             s_fim: [c, c],

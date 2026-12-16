@@ -99,6 +99,9 @@ pub enum EscopoDaVista {
     Ambiente { ambiente: Id<Ambiente> },
     /// Um nível inteiro (`None` = o nível implícito, dos ambientes sem nível).
     Nivel { nivel: Option<Id<Nivel>> },
+    /// O prédio inteiro (formato 22, corte do prédio do D7): paredes, lajes e móveis de todos os
+    /// níveis, cada um na sua cota absoluta. Só o corte aceita este escopo.
+    Predio,
 }
 
 /// Uma direção da bússola da planta (Norte = +Y do desenho). Espelha o `Cardinal` do seletor

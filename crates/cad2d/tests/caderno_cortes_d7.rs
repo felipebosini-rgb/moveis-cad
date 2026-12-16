@@ -28,7 +28,7 @@ fn cortes_da_casa_um_em_cada_direcao_com_a_escada_e_o_meio_do_lance() {
     let casa = casa_d7::montar_casa_d7();
     let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
     let cs = cortes(&plano);
-    assert_eq!(cs.len(), 4, "AA e BB em cada um dos 2 níveis: {cs:?}");
+    assert_eq!(cs.len(), 2, "AA e BB do prédio inteiro: {cs:?}");
 
     let ache = |nome: &str| {
         cs.iter()
@@ -39,9 +39,9 @@ fn cortes_da_casa_um_em_cada_direcao_com_a_escada_e_o_meio_do_lance() {
     // Escada reta em Y, em x = 1200, de y = 1500 a 5000 (1000 mm de largura). A casa não tem janela
     // numa parede paralela a ela (as janelas estão nas fachadas sul e norte, no sentido do X), então
     // o BB cruza o meio do lance: horizontal, em y = 3250. O AA segue a escada, em x = 1200.
-    for sufixo in ["Térreo", "Superior"] {
-        let aa = ache(&format!("Corte AA - {sufixo}"));
-        let bb = ache(&format!("Corte BB - {sufixo}"));
+    for sufixo in ["prédio"] {
+        let aa = ache(&"Corte AA".to_owned());
+        let bb = ache(&"Corte BB".to_owned());
         assert_eq!(
             (aa.1, aa.3),
             (1200.0, 1200.0),

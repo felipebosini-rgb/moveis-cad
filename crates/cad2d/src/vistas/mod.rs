@@ -82,6 +82,9 @@ pub enum Escopo {
     Ambiente(Id<Ambiente>),
     /// Um nível inteiro (`None` = o nível implícito, dos ambientes sem nível).
     Nivel(Option<Id<Nivel>>),
+    /// O prédio inteiro (corte do prédio, D7): paredes, lajes e móveis de todos os níveis, cada um
+    /// na sua cota absoluta. Só o corte aceita este escopo.
+    Predio,
 }
 
 /// Como se hachura a parede cortada.

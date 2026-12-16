@@ -2057,6 +2057,7 @@ fn olhar_para_a_maior_parte(
     nivel: Option<Id<Nivel>>,
     de: PontoPlanta,
     ate: PontoPlanta,
+    todos_os_niveis: bool,
 ) -> LadoDoOlhar {
     let (dx, dy) = (ate.x - de.x, ate.y - de.y);
     let comprimento = (dx * dx + dy * dy).sqrt();
@@ -2067,7 +2068,7 @@ fn olhar_para_a_maior_parte(
     let (nx, ny) = (-dy / comprimento, dx / comprimento);
     let mut saldo = 0.0;
     for (_, parede) in projeto.paredes().iter() {
-        if nivel_de_planta_da_parede(projeto, parede) != nivel {
+        if !todos_os_niveis && nivel_de_planta_da_parede(projeto, parede) != nivel {
             continue;
         }
         let meio_x = (parede.inicio.x + parede.fim.x) * 0.5;
@@ -2220,58 +2221,28 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             },
         });
     }
-    // 2. Cortes AA e BB de cada nível que tem paredes (R5). Cada par passa pela escada e pela janela
-    // do nível, se houver (D7), e não pelo meio da caixa; um corte segue o lance da escada e o outro
-    // é perpendicular a ele (T1 da 3ª revisão, ver `planos_dos_cortes`). Enquanto o corte do prédio
-    // inteiro não existe (depende de variante nova do formato), cada nível tem o seu par. Sem paredes
-    // em nenhum nível, fica o corte do mais baixo.
+    // 2. Cortes AA e BB do prédio inteiro (D7, formato 22): um par só, com todos os níveis em cota
+    // absoluta. O par segue a escada e a janela do nível de referência (o primeiro, pela cota, que
+    // tem escada; senão o mais baixo), e uma linha é perpendicular à outra (ver `planos_dos_cortes`).
+    // A direção do olhar conta as paredes de todos os níveis. Sem paredes, fica o par vazio.
     let (xmin, xmax, ymin, ymax) = caixa_modelo_xy(projeto);
-    let com_paredes: Vec<Option<Id<Nivel>>> = niveis
+    let nivel_de_referencia = niveis
         .iter()
-        .map(|(id, _)| *id)
-        .filter(|id| {
-            projeto
-                .paredes()
-                .iter()
-                .any(|(_, p)| nivel_de_planta_da_parede(projeto, p) == Some(*id))
-        })
-        .map(Some)
-        .collect();
-    let niveis_dos_cortes = if com_paredes.is_empty() {
-        vec![niveis.first().map(|(id, _)| *id)]
-    } else {
-        com_paredes
-    };
-    let varios_niveis = niveis.len() > 1;
-    for nivel_corte in niveis_dos_cortes {
-        let sufixo = match nivel_corte.and_then(|id| projeto.obter(id)) {
-            Some(n) if varios_niveis => format!(" - {}", n.nome),
-            _ => String::new(),
-        };
-        let ((aa_de, aa_ate), (bb_de, bb_ate)) =
-            planos_dos_cortes(projeto, nivel_corte, (xmin, xmax, ymin, ymax));
+        .map(|(id, _)| Some(*id))
+        .find(|n| eixo_do_lance_da_escada(projeto, *n).is_some())
+        .unwrap_or_else(|| niveis.first().map(|(id, _)| *id));
+    let ((aa_de, aa_ate), (bb_de, bb_ate)) =
+        planos_dos_cortes(projeto, nivel_de_referencia, (xmin, xmax, ymin, ymax));
+    for (nome, de, ate) in [("Corte AA", aa_de, aa_ate), ("Corte BB", bb_de, bb_ate)] {
         vistas.push(VistaPlanejada {
             etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
-                nome: format!("Corte AA{sufixo}"),
+                nome: nome.to_owned(),
                 tipo: TipoDaVista::Corte {
-                    escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
-                    de: aa_de,
-                    ate: aa_ate,
-                    olhar: olhar_para_a_maior_parte(projeto, nivel_corte, aa_de, aa_ate),
-                },
-                escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
-            },
-        });
-        vistas.push(VistaPlanejada {
-            etiquetas: EtiquetasDeComodo::Caderno,
-            definicao: DefinicaoDeVista {
-                nome: format!("Corte BB{sufixo}"),
-                tipo: TipoDaVista::Corte {
-                    escopo: EscopoDaVista::Nivel { nivel: nivel_corte },
-                    de: bb_de,
-                    ate: bb_ate,
-                    olhar: olhar_para_a_maior_parte(projeto, nivel_corte, bb_de, bb_ate),
+                    escopo: EscopoDaVista::Predio,
+                    de,
+                    ate,
+                    olhar: olhar_para_a_maior_parte(projeto, None, de, ate, true),
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
             },

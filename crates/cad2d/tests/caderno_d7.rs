@@ -129,12 +129,13 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
     assert_eq!(plano1, plano2, "gerar() deve ser puramente determinístico");
     assert!(plano1.tem_carimbo_conferir);
     // D7 (distribuição): uma vista principal por prancha, mais os quadros em prancha própria (A8):
-    // 12 vistas (situação, 2 plantas, cobertura, 4 cortes, 4 fachadas), 2 plantas de piso (R1, um
-    // por nível com cômodo), 2 plantas de forro (um por nível com forro) e os quadros = 17 pranchas.
-    assert_eq!(plano1.pranchas.len(), 17);
+    // 10 vistas (situação, 2 plantas, cobertura, 2 cortes do prédio AA e BB, 4 fachadas), 2 plantas de
+    // piso (R1, um por nível com cômodo), 2 plantas de forro (um por nível com forro) e os quadros =
+    // 15 pranchas.
+    assert_eq!(plano1.pranchas.len(), 15);
 
     let res = aplicar(&mut casa.projeto, &plano1).expect("aplicar caderno");
-    assert_eq!(res.pranchas_criadas.len(), 17);
+    assert_eq!(res.pranchas_criadas.len(), 15);
     assert!(res.pranchas_preservadas.is_empty());
 
     // Carimbo das pranchas deve carregar CONFERIR.

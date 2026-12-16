@@ -123,11 +123,20 @@ fn comodos_do_escopo(
     projeto: &Projeto,
     escopo: Escopo,
 ) -> Result<Vec<(Id<Comodo>, &Comodo)>, AvisoDaVista> {
+    // O prédio inteiro só tem corte: forro e paginação pedem um nível ou um ambiente.
+    if escopo == Escopo::Predio {
+        return Err(AvisoDaVista {
+            codigo: CodigoDeAviso::VistaInvalida,
+            objeto: None,
+            mensagem: "O prédio inteiro só tem corte; o forro e a paginação de piso pedem um nível ou um ambiente."
+                .to_owned(),
+        });
+    }
     // Escopo sem nível (ambientes sem nível no projeto de um nível só): vale o nível mais baixo.
     let nivel = match escopo {
         Escopo::Nivel(Some(n)) => Some(n),
         Escopo::Nivel(None) => nivel_mais_baixo(projeto),
-        Escopo::Ambiente(_) => None,
+        Escopo::Ambiente(_) | Escopo::Predio => None,
     };
     let mut ids: Vec<(Id<Comodo>, &Comodo)> = projeto
         .comodos()
@@ -135,6 +144,7 @@ fn comodos_do_escopo(
         .filter(|(_, c)| match escopo {
             Escopo::Ambiente(a) => c.ambiente == Some(a),
             Escopo::Nivel(_) => nivel == Some(c.nivel),
+            Escopo::Predio => false,
         })
         .collect();
     ids.sort_by_key(|(id, _)| *id);

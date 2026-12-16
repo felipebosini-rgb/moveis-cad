@@ -167,7 +167,7 @@ fn regra_antiga_menor_folha_primeiro_continua_por_opcao() {
             .expect("vista")
     };
     assert_eq!(escala("Planta - Térreo"), 50);
-    assert_eq!(escala("Corte AA - Térreo"), 50);
+    assert_eq!(escala("Corte AA"), 50);
     assert_eq!(
         escala("Planta de Cobertura"),
         50,

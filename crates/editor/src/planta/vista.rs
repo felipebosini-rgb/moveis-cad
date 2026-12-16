@@ -274,6 +274,7 @@ pub(super) fn referencias_do_projeto(projeto: &Projeto, escopo: Escopo) -> Exibi
         let no_escopo = match escopo {
             Escopo::Ambiente(a) => ambiente == a,
             Escopo::Nivel(n) => amb.nivel == n,
+            Escopo::Predio => false,
         };
         if no_escopo {
             let doc = Exibicao::montar(&d.documento, &OpcoesExibicao::default());

@@ -99,6 +99,7 @@ fn escopo(e: EscopoDaVista) -> Escopo {
     match e {
         EscopoDaVista::Ambiente { ambiente } => Escopo::Ambiente(ambiente),
         EscopoDaVista::Nivel { nivel } => Escopo::Nivel(nivel),
+        EscopoDaVista::Predio => Escopo::Predio,
     }
 }
 

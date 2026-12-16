@@ -537,6 +537,7 @@ fn escopo_para_modelo(e: Escopo) -> EscopoDaVista {
     match e {
         Escopo::Ambiente(ambiente) => EscopoDaVista::Ambiente { ambiente },
         Escopo::Nivel(nivel) => EscopoDaVista::Nivel { nivel },
+        Escopo::Predio => EscopoDaVista::Predio,
     }
 }
 

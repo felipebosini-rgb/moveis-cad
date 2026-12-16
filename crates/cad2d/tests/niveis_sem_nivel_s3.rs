@@ -86,6 +86,18 @@ fn paredes_da_planta(p: &Projeto, nivel: Option<Id<Nivel>>) -> usize {
     gerar_planta(p, Escopo::Nivel(nivel), &ParametrosVista::default()).paredes
 }
 
+fn paredes_do_corte_predio(p: &Projeto) -> usize {
+    gerar_corte(
+        p,
+        Escopo::Predio,
+        PontoPlanta::novo(-500.0, 2_000.0),
+        PontoPlanta::novo(6_500.0, 2_000.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    )
+    .paredes
+}
+
 fn paredes_do_corte(p: &Projeto, nivel: Option<Id<Nivel>>) -> usize {
     gerar_corte(
         p,
@@ -120,22 +132,23 @@ fn s3_corte_do_termeo_tem_as_paredes_sem_nivel() {
 
 #[test]
 fn s3_caderno_tem_corte_do_termeo_com_as_paredes() {
-    let (p, terreo, _) = projeto_com_niveis_e_paredes_sem_nivel();
+    let (p, _, _) = projeto_com_niveis_e_paredes_sem_nivel();
     let plano = gerar(&p, &OpcoesDoCaderno::default());
-    let corte_terreo = plano
+    let corte_aa = plano
         .vistas
         .iter()
-        .find(|v| v.definicao.nome == "Corte AA - Térreo")
-        .expect("o caderno gera o corte AA do Térreo");
+        .find(|v| v.definicao.nome == "Corte AA")
+        .expect("o caderno gera o corte AA do prédio");
     let TipoDaVista::Corte {
-        escopo: EscopoDaVista::Nivel { nivel },
+        escopo: EscopoDaVista::Predio,
         ..
-    } = &corte_terreo.definicao.tipo
+    } = &corte_aa.definicao.tipo
     else {
-        panic!("o corte AA do Térreo não é um corte de nível");
+        panic!("o corte AA do caderno não é o do prédio inteiro");
     };
-    assert_eq!(*nivel, Some(terreo));
-    assert_eq!(paredes_do_corte(&p, *nivel), 4);
+    // O prédio leva as paredes do Térreo (as sem nível entram como do mais baixo, S3) e as do
+    // Superior: 4 + 1.
+    assert_eq!(paredes_do_corte_predio(&p), 5);
     let planta_terreo = plano
         .vistas
         .iter()

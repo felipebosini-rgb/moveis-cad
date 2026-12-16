@@ -113,6 +113,8 @@ pub fn paredes_do_escopo(projeto: &Projeto, escopo: Escopo) -> Vec<(Id<Parede>, 
         .filter(|(_, p)| match escopo {
             Escopo::Ambiente(a) => p.ambiente == a,
             Escopo::Nivel(n) => projeto.vista().nivel_da_parede(p) == n,
+            // O prédio inteiro não é escolhido na planta da tela: nenhuma parede dele entra aqui.
+            Escopo::Predio => false,
         })
         .collect()
 }

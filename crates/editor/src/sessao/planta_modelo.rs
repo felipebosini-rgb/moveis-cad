@@ -1039,4 +1039,32 @@ mod testes {
         );
         assert_eq!(s.selecao().len(), 1);
     }
+    /// R5 (revisão do PR 144): clicar no vão de uma porta, no corpo da parede sul (vão entre x = 3550 e
+    /// x = 4450), devolve a abertura, e não a parede. No vão não há traço da porta sob a mira, só o corpo
+    /// da parede.
+    #[test]
+    fn r5_clique_no_vao_da_abertura_no_corpo_da_parede_seleciona_a_abertura() {
+        let mut id_porta = None;
+        let (mut s, _) = sessao_da_casa_com(|tx, _, _, sul| {
+            id_porta = Some(tx.inserir(modelo::Abertura {
+                parede: sul,
+                tipo: modelo::TipoAbertura::Porta,
+                posicao: 3550.0,
+                largura: 900.0,
+                altura: 2100.0,
+                peitoril: 0.0,
+                sentido: None,
+                detalhe: None,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            }));
+        });
+        let porta = id_porta.expect("porta");
+        s.planta_com(|p, m| p.clicar_em(m, q(4000.0, 0.0), Modificadores::NENHUM));
+        assert!(
+            s.selecao().contem(Item::Abertura(porta)),
+            "o vão da porta devia selecionar a abertura, não a parede"
+        );
+        assert_eq!(s.selecao().len(), 1);
+    }
 }

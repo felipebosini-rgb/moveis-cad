@@ -9,7 +9,7 @@ use std::sync::Arc;
 use cad2d::exibicao::Exibicao;
 use cad2d::indice::IndiceEntidades;
 use cad2d::selecao::{Cenario, e_cruzada};
-use modelo::{Desenho2D, Entidade2D, Id, LadoReferencia, Parede, Ponto2D};
+use modelo::{Abertura, Desenho2D, Entidade2D, Id, LadoReferencia, Parede, Ponto2D, Projeto};
 
 use super::maquina::Evento;
 use super::verbos::normalizar;
@@ -107,6 +107,32 @@ fn classe_de_selecao(item: &Item) -> u8 {
         Item::Parede(_) => 2,
         _ => 3,
     }
+}
+
+/// R5: a abertura de `parede_id` cujo vão (de `posicao` a `posicao + largura`, ao longo do eixo da
+/// parede) contém `p`, se houver.
+fn abertura_no_vao(
+    projeto: &Projeto,
+    parede_id: Id<Parede>,
+    parede: &Parede,
+    p: Ponto2D,
+) -> Option<Id<Abertura>> {
+    let (dx, dy) = (
+        parede.fim.x - parede.inicio.x,
+        parede.fim.y - parede.inicio.y,
+    );
+    let comprimento = dx.hypot(dy);
+    if !comprimento.is_finite() || comprimento <= 1e-9 {
+        return None;
+    }
+    let ao_longo = ((p.x - parede.inicio.x) * dx + (p.y - parede.inicio.y) * dy) / comprimento;
+    projeto
+        .aberturas()
+        .iter()
+        .find(|(_, a)| {
+            a.parede == parede_id && ao_longo >= a.posicao && ao_longo <= a.posicao + a.largura
+        })
+        .map(|(id, _)| id)
 }
 
 fn corpo_da_parede_cobre(parede: &Parede, p: Ponto2D, tol: f64) -> bool {
@@ -208,7 +234,12 @@ impl Planta {
         let no_corpo = mundo.projeto.paredes().iter().find(|(id, parede)| {
             v.objetos.entidades.contains_key(&id.uuid()) && corpo_da_parede_cobre(parede, p, tol)
         });
-        if let Some((id, _)) = no_corpo {
+        if let Some((id, parede)) = no_corpo {
+            // R5: no vão de uma abertura desta parede, o clique devolve a abertura (no vão não há traço
+            // dela sob a mira, só o corpo da parede).
+            if let Some(abertura) = abertura_no_vao(mundo.projeto, id, parede, p) {
+                return Some(Item::Abertura(abertura));
+            }
             return Some(Item::Parede(id));
         }
         itens.first().copied()

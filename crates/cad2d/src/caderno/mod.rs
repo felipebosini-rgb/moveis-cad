@@ -44,7 +44,9 @@ use carimbo::{
     AlturaDoCarimbo, atualizar_campos_do_caderno, campos_do_caderno, modelo_do_carimbo,
     pacote_de_arquitetura, registro_do_caderno, registro_dos_campos,
 };
-pub use carimbo::{CAMPO_DO_CADERNO, CarimboPlanejado, DadosDoCarimboDoCaderno};
+pub use carimbo::{
+    CAMPO_DO_CADERNO, CarimboPlanejado, DadosDoCarimboDoCaderno, fase_das_pranchas_do_caderno,
+};
 
 /// Etiqueta que identifica itens criados pelo gerador automático do caderno.
 pub const ETIQUETA_GERADO: &str = "gerado pelo caderno";

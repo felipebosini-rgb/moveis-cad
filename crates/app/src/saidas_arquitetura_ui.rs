@@ -46,7 +46,8 @@ pub const FASES_SUGERIDAS: [&str; 4] = [
     "Estudo preliminar",
     "Anteprojeto",
     "Projeto legal",
-    "Projeto executivo",
+    // A grafia do padrão do caderno (R2 e R12 da revisão do PR 144): a mesma de `FASE_PADRAO_CADERNO`.
+    "Projeto Executivo",
 ];
 
 /// A tela aberta: a saída, o perfil escolhido (índice na lista de fábrica) e, no IFC, o autor e o
@@ -374,9 +375,13 @@ fn abrir(app: &Janela, e: &mut Estado, saida: Saida) {
     redesenhar(app, e);
 }
 
-/// Abre a tela do caderno: as opções do `caderno.json` e a prévia delas.
+/// Abre a tela do caderno: as opções do `caderno.json` e a prévia delas. A FASE é a das pranchas do caderno
+/// do projeto, se houver (R12 da revisão do PR 144); senão, a do `caderno.json`.
 fn abrir_caderno(app: &Janela, e: &mut Estado) {
-    let (opcoes, aviso) = opcoes_do_disco();
+    let (mut opcoes, aviso) = opcoes_do_disco();
+    if let Some(fase) = caderno::fase_das_pranchas_do_caderno(e.projeto.sessao.projeto()) {
+        opcoes.fase = fase;
+    }
     let mut tela = TelaSaidas::caderno(opcoes);
     tela.mensagem = aviso;
     e.saidas.tela = Some(tela);

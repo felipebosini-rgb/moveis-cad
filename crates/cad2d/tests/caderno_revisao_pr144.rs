@@ -6,8 +6,8 @@ mod casa_d7;
 mod comum_prancha;
 
 use cad2d::caderno::{
-    DadosDoCarimboDoCaderno, OpcoesDoCaderno, aplicar, carregar_opcoes, exportar_pdf_caderno,
-    gerar, gerar_com_dados, salvar_opcoes,
+    self as caderno, DadosDoCarimboDoCaderno, OpcoesDoCaderno, aplicar, carregar_opcoes,
+    exportar_pdf_caderno, gerar, gerar_com_dados, salvar_opcoes,
 };
 use cad2d::exibicao::FormaPrimitiva;
 use cad2d::prancha::{CacheDeVistas, OpcoesDaPrancha, montar_prancha};
@@ -492,6 +492,24 @@ fn r11_caderno_json_grava_automatico_para_o_programa_de_antes() {
     );
     let lido = carregar_opcoes(&caminho).expect("lê");
     assert_eq!(lido.vistas, fixa.vistas, "a escala fixa volta igual");
+}
+
+/// R12 (revisão do PR 144): a FASE da tela é a das pranchas do caderno do projeto. Sem prancha de
+/// caderno, não há FASE do projeto (a tela usa a do caderno.json).
+#[test]
+fn r12_fase_da_tela_e_a_das_pranchas_do_caderno_do_projeto() {
+    let mut casa = casa_d7::montar_casa_d7();
+    assert_eq!(caderno::fase_das_pranchas_do_caderno(&casa.projeto), None);
+    let opcoes = OpcoesDoCaderno {
+        fase: "Anteprojeto".into(),
+        ..OpcoesDoCaderno::default()
+    };
+    let plano = gerar(&casa.projeto, &opcoes);
+    aplicar(&mut casa.projeto, &plano).expect("aplicar");
+    assert_eq!(
+        caderno::fase_das_pranchas_do_caderno(&casa.projeto).as_deref(),
+        Some("Anteprojeto")
+    );
 }
 
 /// R4 (revisão do PR 144): as chaves que o caderno usa para si não são campos livres (o painel da prancha

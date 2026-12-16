@@ -4,8 +4,8 @@
 #[path = "comum/casa_d7.rs"]
 mod casa_d7;
 
-use cad2d::caderno::{OpcoesDoCaderno, aplicar, gerar};
-use modelo::{Id, Prancha, Projeto};
+use cad2d::caderno::{DadosDoCarimboDoCaderno, OpcoesDoCaderno, aplicar, gerar, gerar_com_dados};
+use modelo::{Ambiente, Fase, Id, LadoReferencia, Parede, PontoPlanta, Prancha, Projeto};
 
 /// FNV-1a de 64 bits, igual ao do caderno (a impressão digital gravada em `ASSINATURA_CADERNO`).
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -165,5 +165,71 @@ fn s2_revisao_e_data_editadas_nao_duplicam_a_prancha() {
         dat[0].carimbo.data.as_deref(),
         Some("2026-12-01"),
         "a data editada não foi levada"
+    );
+}
+
+/// Casa D7 com uma edícula de 3 x 3 m (eixo) num ambiente, com nível (o Térreo) ou sem nível.
+fn com_edicula(sem_nivel: bool) -> Projeto {
+    let mut casa = casa_d7::montar_casa_d7();
+    let nivel_t = casa.nivel_terreo;
+    casa.projeto
+        .transacao("edícula", |tx| {
+            let amb = tx.inserir(Ambiente {
+                nome: "Edícula".into(),
+                pe_direito: 2800.0,
+                ordem: 2,
+                nivel: if sem_nivel { None } else { Some(nivel_t) },
+                etiquetas: vec![],
+                codigo: 3,
+            });
+            let parede = |a: (f64, f64), b: (f64, f64)| Parede {
+                ambiente: amb,
+                nivel: None,
+                inicio: PontoPlanta::novo(a.0, a.1),
+                fim: PontoPlanta::novo(b.0, b.1),
+                espessura: 150.0,
+                altura: 2800.0,
+                lado_referencia: LadoReferencia::Centro,
+                material_face_esquerda: None,
+                material_face_direita: None,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            };
+            tx.inserir(parede((12000.0, 0.0), (15000.0, 0.0)));
+            tx.inserir(parede((15000.0, 0.0), (15000.0, 3000.0)));
+            tx.inserir(parede((15000.0, 3000.0), (12000.0, 3000.0)));
+            tx.inserir(parede((12000.0, 3000.0), (12000.0, 0.0)));
+            Ok(())
+        })
+        .unwrap();
+    casa.projeto
+}
+
+/// A área construída que o carimbo do caderno mostra.
+fn area_construida(p: &Projeto) -> String {
+    let plano = gerar_com_dados(
+        p,
+        &OpcoesDoCaderno::default(),
+        &DadosDoCarimboDoCaderno::default(),
+    );
+    plano
+        .carimbo
+        .campos
+        .get("AREA_CONSTRUIDA")
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// S3 (2ª revisão): a parede de um ambiente sem nível, num projeto com níveis, entra na área construída uma só
+/// vez (no nível mais baixo, como na planta). Esperado: 100,245 m² do Térreo e do Superior (casa D7) mais a
+/// edícula de 3,15 x 3,15 m (9,9225 m²), 110,17 m².
+#[test]
+fn s3_parede_sem_nivel_conta_uma_vez_na_area_construida() {
+    let com_nivel = area_construida(&com_edicula(false));
+    let sem_nivel = area_construida(&com_edicula(true));
+    assert_eq!(com_nivel, "110,17 m²");
+    assert_eq!(
+        sem_nivel, com_nivel,
+        "a parede de ambiente sem nível contou duas vezes"
     );
 }

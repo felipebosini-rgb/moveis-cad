@@ -315,12 +315,14 @@ pub fn area_construida_m2(projeto: &Projeto) -> (Option<f64>, Vec<String>) {
     let mut total_mm2 = 0.0;
     let mut tem = false;
     let mut avisos = Vec::new();
-    let niveis = projeto
-        .niveis()
-        .iter()
-        .map(|(id, _)| Some(id))
-        .chain(std::iter::once(None));
-    for nivel in niveis.collect::<Vec<Option<Id<Nivel>>>>() {
+    // S3 (2ª revisão): com níveis, o "sem nível" não entra à parte. A parede de ambiente sem nível já conta no
+    // nível mais baixo (`nivel_de_planta_da_parede`); contá-la de novo duplicava a projeção dela.
+    let niveis: Vec<Option<Id<Nivel>>> = if projeto.niveis().is_empty() {
+        vec![None]
+    } else {
+        projeto.niveis().iter().map(|(id, _)| Some(id)).collect()
+    };
+    for nivel in niveis {
         if let Some(mm2) = area_da_projecao_das_paredes(projeto, nivel) {
             total_mm2 += mm2;
             tem = true;

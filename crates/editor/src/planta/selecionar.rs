@@ -98,6 +98,17 @@ impl Pendente {
 /// Se `p` cai no corpo da parede: entre as pontas do eixo e entre as duas faces (conforme o lado de
 /// referência), com a folga `tol` (a meia caixa da mira). É a mesma regra de faces de
 /// `encaixe::eixo`.
+/// Prioridade de seleção na planta (R3): menor é mais forte. Abertura 0; ponto, pilar, móvel, escada e
+/// viga 1; parede 2; laje e o resto (forro, piso, cômodo, cota) 3.
+fn classe_de_selecao(item: &Item) -> u8 {
+    match item {
+        Item::Abertura(_) => 0,
+        Item::Ponto(_) | Item::Pilar(_) | Item::Movel(_) | Item::Escada(_) | Item::Viga(_) => 1,
+        Item::Parede(_) => 2,
+        _ => 3,
+    }
+}
+
 fn corpo_da_parede_cobre(parede: &Parede, p: Ponto2D, tol: f64) -> bool {
     let (dx, dy) = (
         parede.fim.x - parede.inicio.x,
@@ -160,10 +171,11 @@ impl Planta {
 
     // ------------------------------------------------------------------ seleção prévia
 
-    /// O objeto do modelo que a vista gerada (só a planta) mostra sob a mira em `p`. Parede e
-    /// abertura ganham de qualquer outro objeto (laje, cômodo...): o contorno da laje ou do cômodo
-    /// costuma cair no eixo da parede externa e, sem isso, o clique selecionaria o contorno inteiro.
-    /// Um clique no corpo de uma parede (entre as linhas da hachura) também seleciona essa parede.
+    /// O objeto do modelo que a vista gerada (só a planta) mostra sob a mira em `p`. Abertura, depois
+    /// ponto/pilar/móvel/escada/viga, depois parede ganham da laje e do cômodo: o contorno da laje ou do
+    /// cômodo costuma cair no eixo da parede externa e, sem isso, o clique selecionaria o contorno inteiro
+    /// (R3, por classe). Um clique no corpo de uma parede (entre as linhas da hachura) seleciona essa
+    /// parede, se nenhum objeto de classe mais forte estiver sob a mira.
     pub(super) fn objeto_do_modelo_em(&mut self, mundo: &Mundo<'_>, p: Ponto2D) -> Option<Item> {
         self.garantir_caches(mundo);
         let (_, v) = self
@@ -177,10 +189,14 @@ impl Planta {
             .filter_map(|id| v.objetos.por_entidade.get(&id).copied())
             .filter_map(|uuid| item_do_modelo(mundo.projeto, uuid))
             .collect();
+        // R3: a classe mais forte ganha (`classe_de_selecao`; empatados, o de cima, pelo `min_by_key`
+        // estável). Se só sobra laje ou superfície (classe 3), vale o corpo da parede e, por fim, o
+        // primeiro item da lista.
         if let Some(item) = itens
             .iter()
             .copied()
-            .find(|item| matches!(item, Item::Parede(_) | Item::Abertura(_)))
+            .min_by_key(classe_de_selecao)
+            .filter(|item| classe_de_selecao(item) < 3)
         {
             return Some(item);
         }

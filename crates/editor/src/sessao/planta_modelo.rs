@@ -892,6 +892,14 @@ mod testes {
     /// contorno `(0,0)-(4500,6000)` no eixo delas e a laje do piso com o contorno da casa inteira,
     /// como na casa-teste D7. Devolve a sessão e a parede externa de baixo (sul).
     fn sessao_com_comodo_no_eixo_da_parede_externa() -> (Sessao, Id<Parede>) {
+        sessao_da_casa_com(|_, _, _, _| {})
+    }
+
+    /// A casa de [`sessao_com_comodo_no_eixo_da_parede_externa`], com objetos extras (`extra` recebe a
+    /// transação, o nível, o ambiente e a parede sul).
+    fn sessao_da_casa_com(
+        extra: impl FnOnce(&mut modelo::Tx<'_>, Id<Nivel>, Id<Ambiente>, Id<Parede>),
+    ) -> (Sessao, Id<Parede>) {
         use modelo::{Comodo, Laje};
         let mut projeto = Projeto::novo("Teste");
         let ((nivel, sul), _) = projeto
@@ -945,6 +953,7 @@ mod testes {
                     fase: Fase::Existente,
                     etiquetas: Vec::new(),
                 });
+                extra(tx, nivel, amb, sul);
                 Ok((nivel, sul))
             })
             .unwrap();
@@ -968,5 +977,66 @@ mod testes {
             1,
             "um clique numa parede externa seleciona só ela, não o contorno inteiro"
         );
+    }
+    /// R3 (revisão do PR 144): um pilar embutido na parede se seleciona pela borda, e não é engolido
+    /// pelo corpo da parede. Pilar 300 x 150 no eixo da parede sul, em (4000, 0): a borda esquerda é
+    /// x = 3850.
+    #[test]
+    fn r3_borda_do_pilar_embutido_na_parede_seleciona_o_pilar() {
+        let mut id_pilar = None;
+        let (mut s, _) = sessao_da_casa_com(|tx, nivel, amb, _| {
+            id_pilar = Some(tx.inserir(modelo::Pilar {
+                nome: "P1".into(),
+                nivel,
+                ambiente: Some(amb),
+                material: None,
+                perfil: modelo::PerfilPilar::Retangular {
+                    centro: pt(4000.0, 0.0),
+                    largura: 300.0,
+                    profundidade: 150.0,
+                    angulo_graus: 0.0,
+                },
+                elevacao_base: 0.0,
+                altura: 3000.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            }));
+        });
+        let pilar = id_pilar.expect("pilar");
+        s.planta_com(|p, m| p.clicar_em(m, q(3850.0, 30.0), Modificadores::NENHUM));
+        assert!(
+            s.selecao().contem(Item::Pilar(pilar)),
+            "a borda do pilar embutido devia selecionar o pilar, não a parede"
+        );
+        assert_eq!(s.selecao().len(), 1);
+    }
+
+    /// R3: uma tomada na face da parede sul (x = 6000, face em y = 75) se seleciona pelo clique na face,
+    /// e não a parede. Fora da caixa da parede mais a folga, a tomada já era o item de cima.
+    #[test]
+    fn r3_tomada_na_face_da_parede_seleciona_o_ponto() {
+        let mut id_ponto = None;
+        let (mut s, _) = sessao_da_casa_com(|tx, _, _, sul| {
+            id_ponto = Some(tx.inserir(modelo::Ponto {
+                tipo: modelo::TipoDePonto::TomadaBaixa,
+                apoio: modelo::ApoioDoPonto::Parede {
+                    parede: sul,
+                    posicao: 6000.0,
+                    lado_referencia: true,
+                },
+                altura: None,
+                circuito: None,
+                observacao: String::new(),
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            }));
+        });
+        let ponto = id_ponto.expect("tomada");
+        s.planta_com(|p, m| p.clicar_em(m, q(6000.0, 75.0), Modificadores::NENHUM));
+        assert!(
+            s.selecao().contem(Item::Ponto(ponto)),
+            "a tomada na face da parede devia ser selecionada, não a parede"
+        );
+        assert_eq!(s.selecao().len(), 1);
     }
 }

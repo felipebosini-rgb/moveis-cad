@@ -123,6 +123,8 @@ export component TelaCadernoArquitetura inherits Dialogo {
     largura: 700px;
     altura: 640px;
     VerticalLayout {
+        // Enche o cartão: sem isso o `Dialogo` (alinhamento start) dá ao meio só a altura mínima.
+        height: root.altura-util;
         spacing: 8px;
         Text {
             text: "Caderno de pranchas";

@@ -42,7 +42,9 @@ fn vistas_arquitetonicas_fachada_cobertura_situacao_e_determinismo() {
     let mut fach1 = gerar_fachada(&casa.projeto, DirecaoCardeal::Norte, &p);
     let fach2 = gerar_fachada(&casa.projeto, DirecaoCardeal::Norte, &p);
     assert_eq!(fach1.documento, fach2.documento, "fachada determinística");
-    assert!(fach1.paredes >= 4, "deve projetar paredes da fachada");
+    // Só as paredes externas que se veem do norte: a face sul do térreo e a do superior (a face norte
+    // fica atrás delas, e as divisórias internas não entram na fachada).
+    assert_eq!(fach1.paredes, 2, "paredes externas visíveis da fachada");
     assert!(fach1.aberturas >= 2, "deve projetar aberturas na fachada");
     assert!(
         fach1

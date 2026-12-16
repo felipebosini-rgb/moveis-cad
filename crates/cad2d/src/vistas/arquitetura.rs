@@ -42,6 +42,98 @@ fn proj_h(p: PontoPlanta, u: P) -> f64 {
     p.x * u.0 + p.y * u.1
 }
 
+/// Um retângulo no plano da fachada: (h mínimo, z mínimo, h máximo, z máximo).
+type Rect = (f64, f64, f64, f64);
+
+/// O retângulo `r` menos `s`, em até quatro pedaços (esquerda, direita, embaixo e em cima de `s`).
+fn subtrair(r: Rect, s: Rect) -> Vec<Rect> {
+    let (rh0, rz0, rh1, rz1) = r;
+    let (sh0, sz0, sh1, sz1) = s;
+    if sh1 <= rh0 || sh0 >= rh1 || sz1 <= rz0 || sz0 >= rz1 {
+        return vec![r];
+    }
+    let (h0, h1) = (rh0.max(sh0), rh1.min(sh1));
+    let mut pedacos = Vec::new();
+    if sh0 > rh0 {
+        pedacos.push((rh0, rz0, sh0.min(rh1), rz1));
+    }
+    if sh1 < rh1 {
+        pedacos.push((sh1.max(rh0), rz0, rh1, rz1));
+    }
+    if sz0 > rz0 {
+        pedacos.push((h0, rz0, h1, sz0.min(rz1)));
+    }
+    if sz1 < rz1 {
+        pedacos.push((h0, sz1.max(rz0), h1, rz1));
+    }
+    pedacos.retain(|p| p.2 - p.0 > TOL && p.3 - p.1 > TOL);
+    pedacos
+}
+
+/// A parte de `r` que nenhum retângulo de `tapam` cobre.
+fn visivel(r: Rect, tapam: &[Rect]) -> Vec<Rect> {
+    let mut pedacos = vec![r];
+    for &s in tapam {
+        pedacos = pedacos.iter().flat_map(|&p| subtrair(p, s)).collect();
+    }
+    pedacos
+}
+
+/// O contorno de um retângulo (h, z) em quatro pontos, para a polilinha.
+fn retangulo_hz(r: Rect) -> [(f64, f64); 4] {
+    let (h0, z0, h1, z1) = r;
+    [(h0, z0), (h1, z0), (h1, z1), (h0, z1)]
+}
+
+/// Ponto dentro do contorno (regra do cruzamento de arestas).
+fn ponto_no_contorno(q: PontoPlanta, pts: &[PontoPlanta]) -> bool {
+    let n = pts.len();
+    if n < 3 {
+        return false;
+    }
+    let mut dentro = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[j]);
+        if (a.y > q.y) != (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x {
+            dentro = !dentro;
+        }
+        j = i;
+    }
+    dentro
+}
+
+/// Parede externa: um dos dois lados dela cai fora dos cômodos do mesmo nível (sem cômodo nenhum no
+/// nível, toda parede conta como externa). Paredes livres (sem cômodo dos dois lados) também contam.
+fn parede_externa(projeto: &Projeto, p: &Parede) -> bool {
+    let nivel = nivel_de_planta_da_parede(projeto, p);
+    let comodos: Vec<&[PontoPlanta]> = projeto
+        .comodos()
+        .iter()
+        .filter(|(_, c)| nivel == Some(c.nivel))
+        .map(|(_, c)| c.contorno.as_slice())
+        .collect();
+    if comodos.is_empty() {
+        return true;
+    }
+    let (dx, dy) = (p.fim.x - p.inicio.x, p.fim.y - p.inicio.y);
+    let comp = dx.hypot(dy);
+    if comp <= TOL {
+        return false;
+    }
+    let normal = (-dy / comp, dx / comp);
+    let meio = ((p.inicio.x + p.fim.x) / 2.0, (p.inicio.y + p.fim.y) / 2.0);
+    let folga = p.espessura / 2.0 + 10.0;
+    let dentro = |sinal: f64| {
+        let q = PontoPlanta::novo(
+            meio.0 + normal.0 * sinal * folga,
+            meio.1 + normal.1 * sinal * folga,
+        );
+        comodos.iter().any(|c| ponto_no_contorno(q, c))
+    };
+    !(dentro(1.0) && dentro(-1.0))
+}
+
 fn elevacao_do_nivel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> f64 {
     nivel
         .and_then(|id| projeto.obter(id))
@@ -105,11 +197,27 @@ pub fn gerar_fachada(
         }
     };
 
-    // 1. Paredes de todos os níveis em ordem determinística de Id.
+    // 1. Paredes externas de todos os níveis, em ordem determinística de Id, e as aberturas delas. Só
+    // essas entram (as paredes internas não). O que fica atrás de uma parede mais próxima, vista desta
+    // direção, não aparece: cada parede e cada abertura sai só nos pedaços que nenhuma parede externa
+    // mais próxima cobre (linhas escondidas).
     let mut paredes: Vec<(Id<Parede>, &Parede)> = projeto.paredes().iter().collect();
     paredes.sort_by_key(|(id, _)| *id);
+    let d = eixos_fachada(olhando_para).1;
+    let profundidade = |p: PontoPlanta| -(p.x * d.0 + p.y * d.1);
 
-    for (id_parede, parede) in &paredes {
+    // Cada parede externa com o seu retângulo (h, z) e a profundidade do ponto médio.
+    struct ParedeVisivel {
+        id: Id<Parede>,
+        parede: usize,
+        rect: Rect,
+        profundidade: f64,
+    }
+    let mut externas: Vec<ParedeVisivel> = Vec::new();
+    for (k, (id_parede, parede)) in paredes.iter().enumerate() {
+        if !parede_externa(projeto, parede) {
+            continue;
+        }
         // I3: o nível efetivo da parede (o próprio, ou o do ambiente; S3: sem nível, o mais baixo).
         let nivel = nivel_de_planta_da_parede(projeto, parede);
         let z0 = elevacao_do_nivel(projeto, nivel);
@@ -122,23 +230,47 @@ pub fn gerar_fachada(
         let (ha, hb) = if h0 <= h1 { (h0, h1) } else { (h1, h0) };
         atualizar_limites(ha, z0);
         atualizar_limites(hb, z1);
+        let meio = PontoPlanta::novo(
+            (parede.inicio.x + parede.fim.x) / 2.0,
+            (parede.inicio.y + parede.fim.y) / 2.0,
+        );
+        externas.push(ParedeVisivel {
+            id: *id_parede,
+            parede: k,
+            rect: (ha, z0, hb, z1),
+            profundidade: profundidade(meio),
+        });
+    }
 
-        let ret = [(ha, z0), (hb, z0), (hb, z1), (ha, z1)];
-        let ident = c.id(id_parede.uuid(), "fachada.parede", 0);
-        c.polilinha(ident, camadas::PAREDE, &ret, true);
-        paredes_desenhadas += 1;
+    for w in externas.iter() {
+        // As paredes externas mais perto do observador (profundidade estritamente maior).
+        let mais_perto: Vec<Rect> = externas
+            .iter()
+            .filter(|v| v.profundidade > w.profundidade + TOL)
+            .map(|v| v.rect)
+            .collect();
+        let (_, parede) = paredes[w.parede];
+        let ret_parede = visivel(w.rect, &mais_perto);
+        for (k, r) in ret_parede.iter().enumerate() {
+            let ident = c.id(w.id.uuid(), "fachada.parede", k as u32);
+            c.polilinha(ident, camadas::PAREDE, &retangulo_hz(*r), true);
+        }
+        if !ret_parede.is_empty() {
+            paredes_desenhadas += 1;
+        }
 
-        // Aberturas pertencentes a esta parede.
+        // Aberturas dessa parede (o vão na parede, na própria face: só as mais perto a escondem).
         let dx = parede.fim.x - parede.inicio.x;
         let dy = parede.fim.y - parede.inicio.y;
         let comp = dx.hypot(dy);
         if comp <= TOL {
             continue;
         }
+        let z0 = w.rect.1;
         let mut aberturas_da_parede: Vec<_> = projeto
             .aberturas()
             .iter()
-            .filter(|(_, ab)| ab.parede == *id_parede)
+            .filter(|(_, ab)| ab.parede == w.id)
             .collect();
         aberturas_da_parede.sort_by_key(|(id, _)| *id);
 
@@ -155,26 +287,33 @@ pub fn gerar_fachada(
             let (xa, xb) = if ah0 <= ah1 { (ah0, ah1) } else { (ah1, ah0) };
             let za = z0 + ab.peitoril;
             let zb = za + ab.altura;
-            let rect_ab = [(xa, za), (xb, za), (xb, zb), (xa, zb)];
-            let id_ent = c.id(id_ab.uuid(), "fachada.abertura", 0);
-            c.polilinha(id_ent, camadas::ABERTURA, &rect_ab, true);
-
-            // Detalhe interno: folha/batente para porta ou montante central para janela.
-            match ab.tipo {
-                TipoAbertura::Janela => {
-                    let xm = (xa + xb) * 0.5;
-                    let id_m = c.id(id_ab.uuid(), "fachada.janela.montante", 0);
-                    c.linha(id_m, camadas::ABERTURA, (xm, za), (xm, zb));
-                }
-                TipoAbertura::Porta => {
-                    let xm = xa + (xb - xa) * 0.85;
-                    let zm = za + (zb - za) * 0.48;
-                    let id_m = c.id(id_ab.uuid(), "fachada.porta.macaneta", 0);
-                    c.linha(id_m, camadas::ABERTURA, (xm, zm - 40.0), (xm, zm + 40.0));
-                }
-                TipoAbertura::Vao => {}
+            let rect_ab: Rect = (xa, za, xb, zb);
+            let visiveis = visivel(rect_ab, &mais_perto);
+            let inteira = visiveis.len() == 1 && visiveis[0] == rect_ab;
+            for (k, r) in visiveis.iter().enumerate() {
+                let id_ent = c.id(id_ab.uuid(), "fachada.abertura", k as u32);
+                c.polilinha(id_ent, camadas::ABERTURA, &retangulo_hz(*r), true);
             }
-            aberturas_desenhadas += 1;
+            // O detalhe interno (folha, batente, montante) só sai quando a abertura inteira aparece.
+            if inteira {
+                match ab.tipo {
+                    TipoAbertura::Janela => {
+                        let xm = (xa + xb) * 0.5;
+                        let id_m = c.id(id_ab.uuid(), "fachada.janela.montante", 0);
+                        c.linha(id_m, camadas::ABERTURA, (xm, za), (xm, zb));
+                    }
+                    TipoAbertura::Porta => {
+                        let xm = xa + (xb - xa) * 0.85;
+                        let zm = za + (zb - za) * 0.48;
+                        let id_m = c.id(id_ab.uuid(), "fachada.porta.macaneta", 0);
+                        c.linha(id_m, camadas::ABERTURA, (xm, zm - 40.0), (xm, zm + 40.0));
+                    }
+                    TipoAbertura::Vao => {}
+                }
+            }
+            if !visiveis.is_empty() {
+                aberturas_desenhadas += 1;
+            }
         }
     }
 

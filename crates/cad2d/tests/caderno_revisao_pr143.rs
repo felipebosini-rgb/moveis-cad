@@ -264,14 +264,13 @@ fn r2_corte_que_atravessa_a_janela_do_superior_cota_1100_e_700() {
     );
 }
 
-/// R2 nos cortes do caderno da casa completa (AA e BB, todos do prédio): as aberturas com cota de
-/// peitoril ou verga são exatamente as que o plano atravessa.
-#[test]
-fn r2_cortes_do_caderno_cotam_so_as_aberturas_atravessadas() {
-    let casa = casa_d7::montar_casa_d7_completa();
-    let p = &casa.projeto;
+/// Confere as cotas de abertura de cada corte do caderno (todos do prédio): as aberturas com cota de
+/// peitoril ou verga são exatamente as que o plano atravessa. Devolve (cortes conferidos, cortes que
+/// atravessam ao menos uma abertura).
+fn conferir_cortes_do_caderno(p: &Projeto) -> (usize, usize) {
     let plano = gerar(p, &OpcoesDoCaderno::default());
     let mut conferidos = 0;
+    let mut com_abertura = 0;
     for v in &plano.vistas {
         if let TipoDaVista::Corte { de, ate, olhar, .. } = v.definicao.tipo {
             let olhar = match olhar {
@@ -296,12 +295,68 @@ fn r2_cortes_do_caderno_cotam_so_as_aberturas_atravessadas() {
                 "corte \"{}\": cotas de abertura {com_cota:?} e aberturas cortadas {cortadas:?}",
                 v.definicao.nome
             );
+            if !cortadas.is_empty() {
+                com_abertura += 1;
+            }
             conferidos += 1;
         }
     }
+    (conferidos, com_abertura)
+}
+
+/// Uma sala 6000 x 4000 com uma janela na parede sul (x 1000..2200), sem escada. Sem escada, o corte
+/// BB do caderno passa pelo centro da janela: é o caso em que um corte do caderno atravessa abertura.
+fn sala_com_janela_no_sul() -> Projeto {
+    let mut p = Projeto::novo("Sala");
+    p.transacao("sala", |tx| {
+        let n = tx.inserir(Nivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2800.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let amb = tx.inserir(Ambiente {
+            nome: "Sala".into(),
+            pe_direito: 2800.0,
+            ordem: 0,
+            nivel: Some(n),
+            etiquetas: vec![],
+            codigo: 1,
+        });
+        let sul = tx.inserir(parede(amb, (0.0, 0.0), (6000.0, 0.0)));
+        tx.inserir(parede(amb, (6000.0, 0.0), (6000.0, 4000.0)));
+        tx.inserir(parede(amb, (6000.0, 4000.0), (0.0, 4000.0)));
+        tx.inserir(parede(amb, (0.0, 4000.0), (0.0, 0.0)));
+        tx.inserir(janela(sul, 1000.0, 1000.0));
+        Ok(())
+    })
+    .expect("sala");
+    p
+}
+
+/// R2 nos cortes do caderno (AA e BB, todos do prédio): as aberturas com cota de peitoril ou verga
+/// são exatamente as que o plano atravessa. S5 (revisão 2 do PR 143): os cortes da casa completa não
+/// atravessam abertura nenhuma, então a igualdade ali compara dois conjuntos vazios. O caso positivo
+/// é a sala com janela, cujo corte do caderno tem de atravessar a janela e cotá-la.
+#[test]
+fn r2_cortes_do_caderno_cotam_so_as_aberturas_atravessadas() {
+    let casa = casa_d7::montar_casa_d7_completa();
+    let (conferidos, _) = conferir_cortes_do_caderno(&casa.projeto);
     assert!(
         conferidos >= 2,
         "o caderno tem cortes do prédio: {conferidos}"
+    );
+
+    let sala = sala_com_janela_no_sul();
+    let (conferidos_sala, com_abertura) = conferir_cortes_do_caderno(&sala);
+    assert!(
+        conferidos_sala >= 2,
+        "a sala tem cortes do caderno: {conferidos_sala}"
+    );
+    assert!(
+        com_abertura >= 1,
+        "nenhum corte do caderno atravessa a janela da sala: {com_abertura} de {conferidos_sala}"
     );
 }
 

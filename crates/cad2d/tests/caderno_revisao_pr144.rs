@@ -674,3 +674,63 @@ fn r7_escala_fixa_fora_da_lista_nao_contamina_o_automatico() {
         escala_da(&com_fixa, "Corte AA")
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// R15 (a): o motivo do "não cabe" é do tipo da escala
+// ---------------------------------------------------------------------------------------
+
+/// As pendências de "vista não cabe" do projeto.
+fn pendencias_de_nao_cabe(p: &Projeto) -> Vec<cad2d::caderno::Pendencia> {
+    cad2d::caderno::pendencias(p)
+        .into_iter()
+        .filter(|x| x.tipo == cad2d::caderno::TipoDePendencia::VistaNaoCabe)
+        .collect()
+}
+
+/// R15 (a): com escala fixa, o "não cabe" diz a folha e a escala escolhidas (a conta é outra: a escala
+/// não desce). A frase "maior folha nem menor escala" só vale na escala automática.
+#[test]
+fn r15_nao_cabe_com_escala_fixa_diz_a_folha_e_a_escala() {
+    let mut p = parede_de(600_000.0);
+    let mut op = OpcoesDoCaderno::default();
+    op.vistas.planta.escala = cad2d::caderno::EscalaPedida::Fixa(50);
+    op.vistas.planta.folha = cad2d::caderno::FolhaPedida::Fixa(modelo::FormatoDaPrancha::A3_PAISAGEM);
+    let plano = gerar(&p, &op);
+    aplicar(&mut p, &plano).expect("aplicar");
+    // Só a planta (fixa); o corte, automático, tem o próprio texto.
+    let fixas: Vec<_> = pendencias_de_nao_cabe(&p)
+        .into_iter()
+        .filter(|x| x.descricao.starts_with("A vista \"Planta - "))
+        .collect();
+    assert!(!fixas.is_empty(), "a planta fixa que não cabe é pendência");
+    for x in &fixas {
+        assert!(
+            x.descricao.contains("não cabe na folha A3") && x.descricao.contains("1:50"),
+            "motivo da escala fixa: {}",
+            x.descricao
+        );
+        assert!(
+            !x.descricao.contains("menor escala"),
+            "a escala fixa não desce: {}",
+            x.descricao
+        );
+    }
+}
+
+/// R15 (a): na escala automática, o texto continua o da maior folha e da menor escala.
+#[test]
+fn r15_nao_cabe_automatico_mantem_o_texto_da_maior_folha() {
+    let p = parede_de(600_000.0);
+    let mut projeto = p.clone();
+    let plano = gerar(&projeto, &OpcoesDoCaderno::default());
+    aplicar(&mut projeto, &plano).expect("aplicar");
+    let nao_cabe = pendencias_de_nao_cabe(&projeto);
+    assert!(!nao_cabe.is_empty());
+    assert!(
+        nao_cabe
+            .iter()
+            .all(|x| x.descricao.contains("maior folha nem na menor escala")),
+        "{:?}",
+        nao_cabe.iter().map(|x| &x.descricao).collect::<Vec<_>>()
+    );
+}

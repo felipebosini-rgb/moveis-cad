@@ -73,6 +73,11 @@ pub const CAMPO_MODO_CADERNO: &str = "MODO_CADERNO";
 /// na menor escala (R4): o valor é o nome da vista. Vira pendência, e a exportação final é recusada.
 pub const CAMPO_NAO_CABE: &str = "NAO_CABE";
 
+/// Chave do `Carimbo::campos` que vai junto de `NAO_CABE` quando a escala da vista é fixa (pedida nas
+/// opções). Com ela, a pendência diz a folha e a escala escolhidas, não que a vista não cabe na maior folha
+/// nem na menor escala (R15 da revisão do PR 144). Prancha sem a chave: o texto de antes.
+pub const CAMPO_NAO_CABE_FIXA: &str = "NAO_CABE_FIXA";
+
 /// Se a chave do carimbo é do caderno (a origem, o modo, a assinatura, o que não coube e o registro dos
 /// campos que ele escreveu). Não se mostram nem se editam à mão: apagar uma delas muda o que o caderno
 /// entende da prancha (a regeneração e a pendência de "não cabe"). R4 da revisão do PR 144.
@@ -82,6 +87,7 @@ pub fn e_campo_interno_do_caderno(etiqueta: &str) -> bool {
         CAMPO_ORIGEM_CADERNO
             | CAMPO_MODO_CADERNO
             | CAMPO_NAO_CABE
+            | CAMPO_NAO_CABE_FIXA
             | CAMPO_ASSINATURA
             | CAMPO_DO_CADERNO
     )
@@ -1274,15 +1280,35 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
             {
                 continue;
             }
+            // R15: com escala fixa, a escala não desce: o motivo é a folha e a escala escolhidas.
+            let fixa = prancha_obj.carimbo.campos.contains_key(CAMPO_NAO_CABE_FIXA);
+            let escala = projeto
+                .vistas()
+                .iter()
+                .find(|(_, d)| d.nome == *vista)
+                .map(|(_, d)| d.escala.denominador());
+            let (motivo, descricao) = match (fixa, escala) {
+                (true, Some(den)) => (
+                    "a vista não cabe na folha com a escala escolhida".to_owned(),
+                    format!(
+                        "A vista \"{vista}\" não cabe na folha {} a 1:{den} escolhida; aumente a folha ou mude a escala.",
+                        prancha_obj.formato.rotulo()
+                    ),
+                ),
+                _ => (
+                    "a vista não cabe na maior folha nem na menor escala".to_owned(),
+                    format!(
+                        "A vista \"{vista}\" não cabe na maior folha nem na menor escala: a prancha sairia cortada."
+                    ),
+                ),
+            };
             lista.push(pendencia(
                 TipoDePendencia::VistaNaoCabe,
                 IdQualquer::de(id),
                 "escala",
-                "a vista não cabe na maior folha nem na menor escala",
+                &motivo,
                 prancha_obj.nome.clone(),
-                format!(
-                    "A vista \"{vista}\" não cabe na maior folha nem na menor escala: a prancha sairia cortada."
-                ),
+                descricao,
             ));
         }
     }
@@ -3254,6 +3280,14 @@ pub fn gerar_com_dados(
             carimbo
                 .campos
                 .insert(CAMPO_NAO_CABE.to_owned(), vp.definicao.nome.clone());
+            if matches!(
+                opcoes.vistas.de_tipo(&vp.definicao.tipo).escala,
+                EscalaPedida::Fixa(_)
+            ) {
+                carimbo
+                    .campos
+                    .insert(CAMPO_NAO_CABE_FIXA.to_owned(), "sim".to_owned());
+            }
         }
         let formato = formatos[i];
         pranchas.push(PranchaPlanejada {
@@ -3298,6 +3332,11 @@ pub fn gerar_com_dados(
             carimbo
                 .campos
                 .insert(CAMPO_NAO_CABE.to_owned(), vistas[i].definicao.nome.clone());
+            if matches!(opcoes.vistas.elevacao.escala, EscalaPedida::Fixa(_)) {
+                carimbo
+                    .campos
+                    .insert(CAMPO_NAO_CABE_FIXA.to_owned(), "sim".to_owned());
+            }
         }
         let nome = if total_grupos > 1 {
             format!("Elevações dos molhados {}/{total_grupos}", k + 1)

@@ -194,6 +194,15 @@ pub fn logotipo_e_do_escritorio(prancha: &Prancha, escritorio_da_configuracao: &
         .is_some_and(|gravado| normal(gravado) == da_configuracao)
 }
 
+/// S7 (2ª revisão): se a prancha usa o carimbo de arquitetura, o único que leva o logotipo. O aviso "sem nome
+/// do escritório" só vale para elas.
+pub fn usa_carimbo_de_arquitetura(prancha: &Prancha) -> bool {
+    matches!(
+        &prancha.carimbo.modelo,
+        ModeloDoCarimbo::Bloco { nome } if nome == NOME_DO_BLOCO_ARQUITETURA
+    )
+}
+
 /// A caixa do logotipo no papel da prancha (mm, `x0, y0, x1, y1`): a célula reservada do carimbo de
 /// arquitetura, com a proporção da imagem (`largura_px` por `altura_px`) e centrada nela. `None` se a
 /// prancha não tem o carimbo de arquitetura (o da empresa, o padrão antigo ou um bloco editado).

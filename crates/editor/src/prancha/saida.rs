@@ -272,12 +272,21 @@ fn imagens_do_logotipo_das_pranchas(
         return Vec::new();
     };
     if l.escritorio.trim().is_empty() {
-        avisos.push(AvisoDaSaida {
-            prancha: None,
-            origem: OrigemDoAviso::Pdf,
-            mensagem: "Logotipo não desenhado: Dados do escritório está sem o nome do escritório."
-                .to_owned(),
-        });
+        // S7 (2ª revisão): o logotipo só ocupa a célula do carimbo de arquitetura; o aviso sai só se alguma
+        // prancha montada usa esse carimbo.
+        let usa_arquitetura = montadas
+            .iter()
+            .filter_map(|m| projeto.obter(m.id))
+            .any(cad2d::caderno::usa_carimbo_de_arquitetura);
+        if usa_arquitetura {
+            avisos.push(AvisoDaSaida {
+                prancha: None,
+                origem: OrigemDoAviso::Pdf,
+                mensagem:
+                    "Logotipo não desenhado: Dados do escritório está sem o nome do escritório."
+                        .to_owned(),
+            });
+        }
         return Vec::new();
     }
     match cad2d::caderno::carregar_logotipo(l.caminho) {

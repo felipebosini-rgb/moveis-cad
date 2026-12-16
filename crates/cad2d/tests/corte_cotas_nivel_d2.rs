@@ -68,8 +68,18 @@ fn perto(a: f64, b: f64) -> bool {
 
 #[test]
 fn corte_do_predio_mede_cada_peitoril_pela_janela_dela() {
+    // R2 (revisão do PR 143): o corte tem de atravessar as janelas que mede. O corte vertical em
+    // x = 2000 atravessa a janela do Térreo na parede sul (peitoril 1000, em y = 0) e a janela norte do
+    // Superior (peitoril 1100, em y = 6000). O corte do meio (y = 3000) não corta janela nenhuma.
     let casa = casa_d7::montar_casa_d7();
-    let vista = corte(&casa.projeto, Escopo::Predio);
+    let vista = gerar_corte(
+        &casa.projeto,
+        Escopo::Predio,
+        PontoPlanta::novo(2000.0, -1000.0),
+        PontoPlanta::novo(2000.0, 7000.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
     let mut conferidas = 0;
     for c in cotas(&vista) {
         for l in c.ligacoes.iter().filter_map(|l| l.objeto) {

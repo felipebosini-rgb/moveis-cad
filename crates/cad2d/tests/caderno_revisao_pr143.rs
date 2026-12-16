@@ -6,10 +6,12 @@
 mod casa_d7;
 
 use cad2d::caderno::{OpcoesDoCaderno, gerar, pendencias, pode_exportar_pdf_final};
+use cad2d::vistas::{Escopo, Olhar, ParametrosVista, Vista, gerar_corte};
 use modelo::{
-    Abertura, Ambiente, Comodo, Fase, Forro, Id, LadoReferencia, Nivel, Parede, Piso, PontoPlanta,
-    Projeto, TipoAbertura,
+    Abertura, Ambiente, Comodo, Fase, Forma2D, Forro, Id, LadoDoOlhar, LadoReferencia,
+    NomeTabela, Nivel, Parede, Piso, PontoPlanta, Projeto, TipoAbertura, TipoDaVista, Uuid,
 };
+use std::collections::HashSet;
 
 fn parede(amb: Id<Ambiente>, a: (f64, f64), b: (f64, f64)) -> Parede {
     Parede {
@@ -136,3 +138,133 @@ fn r1_casa_teste_sem_pendencia_de_detalhe() {
     // A geração do caderno continua sem erro.
     let _ = gerar(&casa.projeto, &OpcoesDoCaderno::default());
 }
+
+// ---------------------------------------------------------------------------------------
+// R2 (BLOQUEANTE): peitoril e verga só das aberturas que o plano de corte atravessa.
+// ---------------------------------------------------------------------------------------
+
+/// As cotas do corte que seguem uma abertura: (uuid da abertura, medida).
+fn cotas_de_abertura(v: &Vista) -> Vec<(Uuid, f64)> {
+    let mut out = Vec::new();
+    for e in &v.documento.modelo {
+        if let Forma2D::Cota(c) = &e.forma {
+            for l in &c.ligacoes {
+                if let Some(o) = &l.objeto
+                    && o.objeto.tabela == NomeTabela::Aberturas
+                {
+                    out.push((o.objeto.id, c.medida));
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn cruz(a: (f64, f64), b: (f64, f64)) -> f64 {
+    a.0 * b.1 - a.1 * b.0
+}
+
+/// A abertura cruza o segmento do plano `a`-`b`: o eixo da abertura (do início ao fim do vão, no
+/// eixo da parede) atravessa o segmento de corte dentro dos dois. Parede e corte são retos.
+fn cruza_o_plano(p: &Projeto, ab: &Abertura, a: PontoPlanta, b: PontoPlanta) -> bool {
+    let Some(par) = p.obter(ab.parede) else {
+        return false;
+    };
+    let (dx, dy) = (par.fim.x - par.inicio.x, par.fim.y - par.inicio.y);
+    let comp = dx.hypot(dy);
+    let (ux, uy) = (dx / comp, dy / comp);
+    let fim = (ab.posicao + ab.largura).min(comp);
+    let q0 = (par.inicio.x + ux * ab.posicao, par.inicio.y + uy * ab.posicao);
+    let q1 = (par.inicio.x + ux * fim, par.inicio.y + uy * fim);
+    let e = (q1.0 - q0.0, q1.1 - q0.1);
+    let c = (b.x - a.x, b.y - a.y);
+    let den = cruz(c, e);
+    if den.abs() < 1e-9 {
+        return false;
+    }
+    let w = (q0.0 - a.x, q0.1 - a.y);
+    let t = cruz(w, e) / den; // parâmetro sobre o corte
+    let r = cruz(w, c) / den; // parâmetro sobre o vão
+    (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&r)
+}
+
+/// As aberturas do projeto que o plano atravessa, pelo id.
+fn cortadas_pelo_plano(p: &Projeto, a: PontoPlanta, b: PontoPlanta) -> HashSet<Uuid> {
+    p.aberturas()
+        .iter()
+        .filter(|(_, ab)| cruza_o_plano(p, ab, a, b))
+        .map(|(id, _)| id.uuid())
+        .collect()
+}
+
+fn corte_do_predio(p: &Projeto, a: PontoPlanta, b: PontoPlanta) -> Vista {
+    gerar_corte(p, Escopo::Predio, a, b, Olhar::ParaEsquerda, &ParametrosVista::default())
+}
+
+/// S1 (o caso do revisor): o corte do prédio em y = 3000 não atravessa nenhuma das 8 aberturas da
+/// casa-teste. Não pode sair cota de peitoril nem de verga ligada a abertura.
+#[test]
+fn r2_corte_que_nao_atravessa_abertura_nao_cota_peitoril_nem_verga() {
+    let casa = casa_d7::montar_casa_d7();
+    let p = &casa.projeto;
+    let a = PontoPlanta::novo(-1000.0, 3000.0);
+    let b = PontoPlanta::novo(9000.0, 3000.0);
+    assert!(cortadas_pelo_plano(p, a, b).is_empty(), "o plano y=3000 não corta abertura");
+    let v = corte_do_predio(p, a, b);
+    let cotas = cotas_de_abertura(&v);
+    assert!(cotas.is_empty(), "sem abertura cortada, sem cota de abertura: {cotas:?}");
+}
+
+/// S2 (controle): o corte do prédio em x = 2400 atravessa a janela norte do Superior (peitoril 1100,
+/// altura 1000 numa parede de 2800: verga 700). As medidas saem exatas e ligadas a ela.
+#[test]
+fn r2_corte_que_atravessa_a_janela_do_superior_cota_1100_e_700() {
+    let casa = casa_d7::montar_casa_d7();
+    let p = &casa.projeto;
+    let (id_jan, _) = p
+        .aberturas()
+        .iter()
+        .find(|(_, a)| a.peitoril == 1100.0)
+        .expect("janela do Superior");
+    let a = PontoPlanta::novo(2400.0, -1000.0);
+    let b = PontoPlanta::novo(2400.0, 7000.0);
+    assert!(cortadas_pelo_plano(p, a, b).contains(&id_jan.uuid()));
+    let v = corte_do_predio(p, a, b);
+    let medidas: Vec<f64> = cotas_de_abertura(&v)
+        .into_iter()
+        .filter(|(id, _)| *id == id_jan.uuid())
+        .map(|(_, m)| m)
+        .collect();
+    assert!(medidas.iter().any(|m| (m - 1100.0).abs() < 0.5), "peitoril 1100: {medidas:?}");
+    assert!(medidas.iter().any(|m| (m - 700.0).abs() < 0.5), "verga 700: {medidas:?}");
+}
+
+/// R2 nos cortes do caderno da casa completa (AA e BB, todos do prédio): as aberturas com cota de
+/// peitoril ou verga são exatamente as que o plano atravessa.
+#[test]
+fn r2_cortes_do_caderno_cotam_so_as_aberturas_atravessadas() {
+    let casa = casa_d7::montar_casa_d7_completa();
+    let p = &casa.projeto;
+    let plano = gerar(p, &OpcoesDoCaderno::default());
+    let mut conferidos = 0;
+    for v in &plano.vistas {
+        if let TipoDaVista::Corte { de, ate, olhar, .. } = v.definicao.tipo {
+            let olhar = match olhar {
+                LadoDoOlhar::ParaEsquerda => Olhar::ParaEsquerda,
+                LadoDoOlhar::ParaDireita => Olhar::ParaDireita,
+            };
+            let vista = gerar_corte(p, Escopo::Predio, de, ate, olhar, &ParametrosVista::default());
+            let com_cota: HashSet<Uuid> = cotas_de_abertura(&vista).into_iter().map(|(id, _)| id).collect();
+            let cortadas = cortadas_pelo_plano(p, de, ate);
+            assert_eq!(
+                com_cota, cortadas,
+                "corte \"{}\": cotas de abertura {com_cota:?} e aberturas cortadas {cortadas:?}",
+                v.definicao.nome
+            );
+            conferidos += 1;
+        }
+    }
+    assert!(conferidos >= 2, "o caderno tem cortes do prédio: {conferidos}");
+}
+

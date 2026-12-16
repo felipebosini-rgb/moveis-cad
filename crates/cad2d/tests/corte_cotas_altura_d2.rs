@@ -49,29 +49,71 @@ fn textos(vista: &Vista) -> Vec<String> {
         .collect()
 }
 
-/// Quantas cotas do corte seguem um objeto (a ligação é do ponto dela, não do texto).
-fn cotas_ligadas_a_objeto(vista: &Vista) -> usize {
-    vista
+/// Cotas de peitoril e verga ligadas a uma abertura: medidas.
+fn medidas_da_abertura(vista: &Vista, id: modelo::Uuid) -> Vec<f64> {
+    let mut out = Vec::new();
+    for e in &vista.documento.modelo {
+        if let Forma2D::Cota(c) = &e.forma {
+            for l in &c.ligacoes {
+                if let Some(o) = &l.objeto
+                    && o.objeto.id == id
+                {
+                    out.push(c.medida);
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// R2 (revisão do PR 143): o corte em x = 2400 atravessa a janela norte do Superior (peitoril 1100,
+/// altura 1000 numa parede de 2800, verga 700). As cotas dela saem com essas medidas exatas.
+#[test]
+fn corte_do_predio_cota_o_peitoril_e_a_verga_da_janela_cortada() {
+    let casa = casa_d7::montar_casa_d7();
+    let p = &casa.projeto;
+    let (id_jan, _) = p
+        .aberturas()
+        .iter()
+        .find(|(_, a)| a.peitoril == 1100.0)
+        .expect("janela do Superior");
+    let vista = gerar_corte(
+        p,
+        Escopo::Predio,
+        PontoPlanta::novo(2400.0, -1000.0),
+        PontoPlanta::novo(2400.0, 7000.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
+    let medidas = medidas_da_abertura(&vista, id_jan.uuid());
+    assert_eq!(medidas.len(), 2, "peitoril e verga da janela: {medidas:?}");
+    assert!(medidas.iter().any(|m| (m - 1100.0).abs() < 0.5), "peitoril 1100: {medidas:?}");
+    assert!(medidas.iter().any(|m| (m - 700.0).abs() < 0.5), "verga 700: {medidas:?}");
+}
+
+/// R2: o corte em y = 3000 não atravessa nenhuma das 8 aberturas da casa-teste. Não pode sair cota
+/// de peitoril nem de verga ligada a abertura (o teste antigo afirmava o contrário).
+#[test]
+fn corte_que_nao_atravessa_abertura_nao_cota_peitoril_nem_verga() {
+    let casa = casa_d7::montar_casa_d7();
+    let vista = corte(&casa.projeto, Escopo::Predio);
+    // Só as cotas ligadas a ABERTURA (as de forro, laje e nível não contam aqui).
+    let ligadas_a_abertura = vista
         .documento
         .modelo
         .iter()
         .filter(|e| match &e.forma {
-            Forma2D::Cota(c) => c.ligacoes.iter().any(|l| l.objeto.is_some()),
+            Forma2D::Cota(c) => c
+                .ligacoes
+                .iter()
+                .any(|l| l.objeto.as_ref().is_some_and(|o| o.objeto.tabela == modelo::NomeTabela::Aberturas)),
             _ => false,
         })
-        .count()
-}
-
-#[test]
-fn corte_do_predio_liga_peitoril_e_verga_das_aberturas_cortadas() {
-    let casa = casa_d7::montar_casa_d7();
-    let vista = corte(&casa.projeto, Escopo::Predio);
-    let ligadas = cotas_ligadas_a_objeto(&vista);
-    // Peitoril e verga de cada abertura cortada, ligadas ao canto dela. Peitoril zero (porta) e verga
-    // zero (vão até o topo) não viram cota: são de comprimento zero. Por isso não há paridade fixa.
-    assert!(
-        ligadas >= 2,
-        "poucas cotas de peitoril e verga ligadas às aberturas: {ligadas}"
+        .count();
+    assert_eq!(
+        ligadas_a_abertura, 0,
+        "o corte do meio não corta abertura: {ligadas_a_abertura} cotas de abertura"
     );
 }
 

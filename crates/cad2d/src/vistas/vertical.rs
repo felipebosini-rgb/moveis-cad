@@ -31,7 +31,7 @@ use super::geo::{
 use super::ids::TipoDeVista;
 use super::movel::{caixa_do_movel, cantos_da_chapa};
 use super::parede::{
-    ParedeGeo, intervalos_dos_vaos, paredes_do_nivel, paredes_do_predio, pecas_da_parede,
+    ParedeGeo, Vao, intervalos_dos_vaos, paredes_do_nivel, paredes_do_predio, pecas_da_parede,
     vaos_por_parede,
 };
 use super::planta::{
@@ -350,6 +350,17 @@ fn frentes_na_elevacao(
 // Corte simples
 // ---------------------------------------------------------------------------------------
 
+/// O vão da abertura no plano da parede, em planta: o retângulo do trecho `[s0, s1]` ao longo da
+/// parede, entre as faces. É onde o plano de corte pode cortar a abertura.
+fn poligono_do_vao(g: &ParedeGeo, v: &Vao<'_>) -> Option<Poligono> {
+    Poligono::novo(vec![
+        g.ponto(v.s0, g.f[0]),
+        g.ponto(v.s1, g.f[0]),
+        g.ponto(v.s1, g.f[1]),
+        g.ponto(v.s0, g.f[1]),
+    ])
+}
+
 /// Gera o corte simples pelo plano vertical que passa por `de` e `ate` (na planta), no escopo
 /// dado, olhando para o lado `olhar`. Plano de dois pontos iguais (ou que não são finitos) dá um
 /// documento vazio com aviso.
@@ -461,13 +472,7 @@ pub fn gerar_corte(
         for v in lista {
             // O vão atravessado pelo plano deixa a soleira (do piso à base) e a verga (do topo ao
             // alto da parede).
-            let pts = vec![
-                g.ponto(v.s0, g.f[0]),
-                g.ponto(v.s1, g.f[0]),
-                g.ponto(v.s1, g.f[1]),
-                g.ponto(v.s0, g.f[1]),
-            ];
-            let Some(slot) = Poligono::novo(pts) else {
+            let Some(slot) = poligono_do_vao(g, v) else {
                 continue;
             };
             for (t0, t1) in intervalos_no_poligono(a, b, &slot) {
@@ -671,6 +676,13 @@ pub fn gerar_corte(
         let mut aberturas_do_corte = Vec::new();
         for g in &desenhadas {
             for v in vaos.get(&g.id).map(Vec::as_slice).unwrap_or(&[]) {
+                // R2 (revisão do PR 143): só a abertura que o plano atravessa ganha peitoril e verga.
+                // O mesmo critério que deixa o vão no corte (`intervalos_no_poligono`).
+                let atravessada = poligono_do_vao(g, v)
+                    .is_some_and(|pol| !intervalos_no_poligono(a, b, &pol).is_empty());
+                if !atravessada {
+                    continue;
+                }
                 aberturas_do_corte.push(super::cotagem::AberturaNoCorte {
                     id: v.id,
                     piso_z: g.cota_base,

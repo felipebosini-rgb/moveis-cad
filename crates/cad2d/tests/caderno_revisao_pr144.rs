@@ -367,3 +367,48 @@ fn r4_campos_internos_do_caderno_sao_so_as_de_controle() {
         );
     }
 }
+
+/// P5 (decisão do Felipe): editar só campos do carimbo de uma prancha do caderno não a torna "editada". A
+/// regeneração a substitui (sem prancha duplicada) e leva o campo editado à mão para a nova.
+#[test]
+fn p5_campo_do_carimbo_editado_nao_duplica_a_prancha() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    let res = aplicar(&mut casa.projeto, &plano).expect("aplicar");
+    let id = res.pranchas_criadas[1];
+    let total = casa.projeto.pranchas().iter().count();
+    let nome = casa.projeto.obter(id).expect("prancha").nome.clone();
+    casa.projeto
+        .transacao("campo do carimbo", |tx| {
+            tx.alterar(id, |p: &mut Prancha| {
+                p.carimbo
+                    .campos
+                    .insert("DESENHISTA".to_owned(), "Ana".to_owned());
+            })
+        })
+        .expect("editar campo");
+    let plano2 = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    aplicar(&mut casa.projeto, &plano2).expect("regenerar");
+    assert_eq!(
+        casa.projeto.pranchas().iter().count(),
+        total,
+        "a regeneração não pode duplicar a prancha editada só no carimbo"
+    );
+    let com_nome: Vec<&Prancha> = casa
+        .projeto
+        .pranchas()
+        .iter()
+        .map(|(_, p)| p)
+        .filter(|p| p.nome == nome)
+        .collect();
+    assert_eq!(com_nome.len(), 1, "uma prancha «{nome}»");
+    assert_eq!(
+        com_nome[0]
+            .carimbo
+            .campos
+            .get("DESENHISTA")
+            .map(String::as_str),
+        Some("Ana"),
+        "o campo editado à mão vai para a prancha regenerada"
+    );
+}

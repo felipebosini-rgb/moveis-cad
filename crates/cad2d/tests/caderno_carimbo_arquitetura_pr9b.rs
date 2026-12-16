@@ -287,11 +287,17 @@ fn regenerar_atualiza_o_escritorio_e_guarda_o_campo_editado_a_mao() {
         Some("Atelier Dois"),
         "o campo que a pessoa não mexeu é atualizado"
     );
-    // As pranchas geradas de novo saem com os dados novos.
+    // As pranchas geradas de novo saem com os dados novos. P5 (revisão do PR 144): a prancha que tinha
+    // só o campo editado à mão é substituída, e a nova leva o REGISTRO da pessoa (o campo não é apagado).
     for id in novas {
+        let esperado = if id == editada {
+            "CAU MANUAL"
+        } else {
+            "CAU B999"
+        };
         assert_eq!(
             campo(&casa.projeto, id, "REGISTRO").as_deref(),
-            Some("CAU B999")
+            Some(esperado)
         );
     }
     assert!(

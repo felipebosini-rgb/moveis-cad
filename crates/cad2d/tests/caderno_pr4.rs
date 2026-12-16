@@ -299,14 +299,15 @@ fn a2_anotacao_do_usuario_na_prancha_gerada_sobrevive_a_regeneracao() {
     }
 }
 
-/// A2: uma mudança só no carimbo de uma prancha gerada também a torna "editado".
+/// A2, revisto pela P5 (revisão do PR 144): uma mudança só num campo do carimbo de uma prancha gerada não a
+/// torna "editado". A regeneração a substitui (sem prancha duplicada) e leva o campo editado à mão.
 #[test]
-fn a2_carimbo_mudado_na_prancha_gerada_e_preservado() {
-    use cad2d::caderno::ETIQUETA_EDITADO;
+fn a2_carimbo_mudado_na_prancha_gerada_e_substituido_com_o_campo() {
     let mut casa = casa_d7::montar_casa_d7();
     let op = OpcoesDoCaderno::default();
     let res1 = gerar_e_aplicar(&mut casa.projeto, &op);
     let id_pr = res1.pranchas_criadas[0];
+    let total = casa.projeto.pranchas().iter().count();
     casa.projeto
         .transacao("editar carimbo", |tx| {
             tx.alterar(id_pr, |p| {
@@ -317,10 +318,22 @@ fn a2_carimbo_mudado_na_prancha_gerada_e_preservado() {
 
     let res2 = gerar_e_aplicar(&mut casa.projeto, &op);
 
-    assert!(res2.pranchas_preservadas.contains(&id_pr));
+    assert!(!res2.pranchas_preservadas.contains(&id_pr));
     assert_eq!(
+        casa.projeto.pranchas().iter().count(),
+        total,
+        "sem duplicata"
+    );
+    assert_eq!(
+        casa.projeto
+            .obter(id_pr)
+            .and_then(|p| p.carimbo.campos.get("DESENHISTA").cloned())
+            .as_deref(),
+        Some("Ana")
+    );
+    assert_ne!(
         origem_da_prancha(&casa.projeto, id_pr).as_deref(),
-        Some(ETIQUETA_EDITADO)
+        Some(cad2d::caderno::ETIQUETA_EDITADO)
     );
 }
 

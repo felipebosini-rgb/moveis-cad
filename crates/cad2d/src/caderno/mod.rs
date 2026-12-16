@@ -3963,19 +3963,38 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Impressão digital da prancha: nome, número, formato, margens, carimbo e desenho, sem os campos
-/// que o próprio caderno escreve (origem e assinatura). Muda com qualquer edição feita na prancha.
+/// Impressão digital da prancha: nome, número, formato, margens, modelo do carimbo e desenho. Não entram os
+/// campos do carimbo (P5 da revisão do PR 144): editar só um campo não torna a prancha "editada", e a
+/// regeneração a substitui, levando o campo editado (ver [`edicoes_a_mao`]). Muda com qualquer outra edição.
 fn assinatura_da_prancha(projeto: VistaProjeto<'_>, id_pr: Id<Prancha>) -> Option<String> {
+    impressao_digital(projeto, id_pr, false)
+}
+
+/// A impressão digital como o caderno a gravava antes da P5 (com os campos do carimbo, menos os internos).
+/// Confere as pranchas gravadas por essa versão, para que elas não pareçam mudadas só por isso.
+fn assinatura_da_prancha_anterior(projeto: VistaProjeto<'_>, id_pr: Id<Prancha>) -> Option<String> {
+    impressao_digital(projeto, id_pr, true)
+}
+
+fn impressao_digital(
+    projeto: VistaProjeto<'_>,
+    id_pr: Id<Prancha>,
+    com_campos: bool,
+) -> Option<String> {
     let prancha = projeto.obter(id_pr)?;
     let (_, desenho) = projeto
         .desenhos()
         .iter()
         .find(|(_, d)| d.dono == modelo::DonoDesenho::Prancha { prancha: id_pr })?;
     let mut carimbo = prancha.carimbo.clone();
-    carimbo.campos.remove(CAMPO_ORIGEM_CADERNO);
-    carimbo.campos.remove(CAMPO_MODO_CADERNO);
-    carimbo.campos.remove(CAMPO_ASSINATURA);
-    carimbo.campos.remove(CAMPO_DO_CADERNO);
+    if com_campos {
+        carimbo.campos.remove(CAMPO_ORIGEM_CADERNO);
+        carimbo.campos.remove(CAMPO_MODO_CADERNO);
+        carimbo.campos.remove(CAMPO_ASSINATURA);
+        carimbo.campos.remove(CAMPO_DO_CADERNO);
+    } else {
+        carimbo.campos.clear();
+    }
     let texto = serde_json::to_string(&(
         &prancha.nome,
         prancha.numero,
@@ -4016,6 +4035,7 @@ fn vistas_das_pranchas(
 #[allow(clippy::type_complexity)]
 fn ids_que_saem(
     projeto: &Projeto,
+    nomes_do_plano: &std::collections::BTreeSet<String>,
 ) -> (
     Vec<(String, Id<Prancha>)>,
     Vec<(String, Id<DefinicaoDeVista>)>,
@@ -4026,12 +4046,13 @@ fn ids_que_saem(
     let mut preservadas: std::collections::HashSet<Id<DefinicaoDeVista>> =
         std::collections::HashSet::new();
     for (id, _num, automatica, mudou) in classificar_pranchas(vista) {
-        if automatica && !mudou {
-            if let Some(p) = projeto.pranchas().obter(id) {
+        match projeto.pranchas().obter(id) {
+            Some(p) if sai_na_regeneracao(p, automatica, mudou, nomes_do_plano) => {
                 pranchas.push((p.nome.clone(), id));
             }
-        } else {
-            preservadas.extend(vistas_por_prancha.get(&id).into_iter().flatten().copied());
+            _ => {
+                preservadas.extend(vistas_por_prancha.get(&id).into_iter().flatten().copied());
+            }
         }
     }
     let com_desenho_proprio: std::collections::HashSet<Id<DefinicaoDeVista>> = vista
@@ -4059,6 +4080,63 @@ fn ids_que_saem(
     (pranchas, vistas)
 }
 
+/// P5: as edições que a pessoa fez à mão nos campos do carimbo de uma prancha do caderno, para levá-las à
+/// prancha que a regeneração põe no lugar dela: `(campo, Some(valor))` para o valor novo, `(campo, None)`
+/// para o campo apagado. O que o caderno escreve (o registro, os internos e o selo CONFERIR gerado) não
+/// entra: o plano novo decide esses campos.
+fn edicoes_a_mao(carimbo: &Carimbo) -> Vec<(String, Option<String>)> {
+    let gravados = registro_do_caderno(carimbo).unwrap_or_default();
+    let mut edicoes = Vec::new();
+    for (chave, valor) in &carimbo.campos {
+        if e_campo_interno_do_caderno(chave)
+            || (chave == "OBSERVACOES" && valor == CARIMBO_PENDENCIA)
+        {
+            continue;
+        }
+        if gravados.get(chave) != Some(valor) {
+            edicoes.push((chave.clone(), Some(valor.clone())));
+        }
+    }
+    for chave in gravados.keys() {
+        if !carimbo.campos.contains_key(chave) {
+            edicoes.push((chave.clone(), None));
+        }
+    }
+    edicoes
+}
+
+/// P5: a prancha automática que não mudou além dos campos do carimbo sai na regeneração. Se ela tem campos
+/// editados à mão, sai só quando o plano tem uma prancha do mesmo nome para levá-los; senão fica no projeto.
+fn sai_na_regeneracao(
+    prancha: &Prancha,
+    automatica: bool,
+    mudou: bool,
+    nomes_do_plano: &std::collections::BTreeSet<String>,
+) -> bool {
+    automatica
+        && !mudou
+        && (edicoes_a_mao(&prancha.carimbo).is_empty() || nomes_do_plano.contains(&prancha.nome))
+}
+
+/// P5: o carimbo da prancha nova, com as edições à mão da prancha que ela substitui (ver [`edicoes_a_mao`]).
+fn carimbo_com_edicoes(
+    carimbo: &Carimbo,
+    edicoes: Option<&Vec<(String, Option<String>)>>,
+) -> Carimbo {
+    let mut c = carimbo.clone();
+    for (chave, valor) in edicoes.into_iter().flatten() {
+        match valor {
+            Some(v) => {
+                c.campos.insert(chave.clone(), v.clone());
+            }
+            None => {
+                c.campos.remove(chave);
+            }
+        }
+    }
+    c
+}
+
 /// Classifica as pranchas para a regeneração: `(id, número, é do caderno, foi mudada)`. Mudada é
 /// a prancha do caderno cuja impressão digital não confere (ou que não tem uma), ou que mostra
 /// uma vista com desenho livre.
@@ -4084,7 +4162,9 @@ fn classificar_pranchas(projeto: VistaProjeto<'_>) -> Vec<(Id<Prancha>, u32, boo
                 == Some(ETIQUETA_GERADO);
             let assinatura_confere = match p.carimbo.campos.get(CAMPO_ASSINATURA) {
                 Some(gravada) => {
-                    assinatura_da_prancha(projeto, id).as_deref() == Some(gravada.as_str())
+                    let gravada = Some(gravada.as_str());
+                    assinatura_da_prancha(projeto, id).as_deref() == gravada
+                        || assinatura_da_prancha_anterior(projeto, id).as_deref() == gravada
                 }
                 // Prancha do caderno sem impressão digital (gerada por versão anterior): não dá
                 // para saber se foi editada, então ela é preservada.
@@ -4193,7 +4273,18 @@ pub fn aplicar_com_registro(
     // desenho de cada uma e a escala que a faz caber na célula da prancha.
     // B8: a vista planejada com o nome de uma vista automática que sai na regeneração herda o id
     // dela, para o id não mudar a cada geração.
-    let (pranchas_que_saem, vistas_que_saem) = ids_que_saem(projeto);
+    let nomes_do_plano: std::collections::BTreeSet<String> =
+        plano.pranchas.iter().map(|pp| pp.nome.clone()).collect();
+    let (pranchas_que_saem, vistas_que_saem) = ids_que_saem(projeto, &nomes_do_plano);
+    // P5: as edições à mão de cada prancha que sai, para a prancha nova de mesmo nome.
+    let edicoes_do_plano: std::collections::BTreeMap<String, Vec<(String, Option<String>)>> =
+        pranchas_que_saem
+            .iter()
+            .filter_map(|(nome, id)| {
+                let edicoes = edicoes_a_mao(&projeto.pranchas().obter(*id)?.carimbo);
+                (!edicoes.is_empty()).then(|| (nome.clone(), edicoes))
+            })
+            .collect();
     let mut vistas_livres = vistas_que_saem;
     let ids_vistas: Vec<Id<DefinicaoDeVista>> = plano
         .vistas
@@ -4236,12 +4327,19 @@ pub fn aplicar_com_registro(
         let mut marcar_editadas = Vec::new();
         let mut numeros_ocupados = std::collections::HashSet::new();
         for (id, num, automatica, mudou) in classificar_pranchas(tx.projeto()) {
-            if automatica && !mudou {
+            let sai = tx
+                .projeto()
+                .pranchas()
+                .obter(id)
+                .is_some_and(|p| sai_na_regeneracao(p, automatica, mudou, &nomes_do_plano));
+            if sai {
                 removidas.push(id);
             } else {
                 preservadas.push(id);
                 numeros_ocupados.insert(num);
-                if mudou {
+                // Mudada, ou automática com campos editados sem prancha no plano que os leve (P5): fica
+                // como editada.
+                if automatica {
                     marcar_editadas.push(id);
                 }
             }
@@ -4331,7 +4429,7 @@ pub fn aplicar_com_registro(
                 numero,
                 formato: pp.formato,
                 margens: pp.margens,
-                carimbo: pp.carimbo.clone(),
+                carimbo: carimbo_com_edicoes(&pp.carimbo, edicoes_do_plano.get(&pp.nome)),
                 tabela_de_penas: None,
             };
             // B8: a prancha automática de mesmo nome que saiu leva o seu id.

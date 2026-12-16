@@ -198,6 +198,48 @@ fn responsavel_do_projeto_vence_o_arquiteto_do_escritorio() {
         campo(&casa.projeto, pranchas[0], "ARQUITETO").as_deref(),
         Some("Bia Lima")
     );
+    // R5: o CAU do escritório não vai para o carimbo de outra pessoa: o registro sai em branco.
+    assert_eq!(
+        campo(&casa.projeto, pranchas[0], "REGISTRO").as_deref(),
+        Some(""),
+        "o registro do escritório não acompanha um responsável de outra pessoa"
+    );
+}
+
+/// R5: o registro é do escritório quando o arquiteto da prancha é o dele: sem o responsável, ou com o
+/// responsável igual ao arquiteto do escritório (sem diferença de caixa nem de espaços).
+#[test]
+fn registro_e_do_escritorio_so_quando_o_arquiteto_e_o_mesmo() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let pranchas = aplicar_com(
+        &mut casa.projeto,
+        &OpcoesDoCaderno::default(),
+        &dados_do_escritorio("Atelier Um", "CAU A12345"),
+    );
+    assert_eq!(
+        campo(&casa.projeto, pranchas[0], "REGISTRO").as_deref(),
+        Some("CAU A12345"),
+        "sem responsável, o arquiteto é o do escritório"
+    );
+    casa.projeto
+        .transacao("responsável igual", |tx| {
+            tx.alterar_meta(|m| m.responsavel = Some("  ana  SOUZA ".to_owned()));
+            Ok(())
+        })
+        .expect("responsável");
+    let pranchas = aplicar_com(
+        &mut casa.projeto,
+        &OpcoesDoCaderno::default(),
+        &DadosDoCarimboDoCaderno {
+            arquiteto: "Ana Souza".into(),
+            ..dados_do_escritorio("Atelier Um", "CAU A12345")
+        },
+    );
+    assert_eq!(
+        campo(&casa.projeto, pranchas[0], "REGISTRO").as_deref(),
+        Some("CAU A12345"),
+        "o mesmo arquiteto, com caixa e espaços diferentes, leva o registro"
+    );
 }
 
 #[test]

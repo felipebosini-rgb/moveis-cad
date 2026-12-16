@@ -43,6 +43,18 @@ pub const VALOR_A_DEFINIR: &str = "A DEFINIR";
 pub const MAX_CARACTERES_DO_VALOR_DO_CARIMBO: usize = 100;
 
 /// Tira os caracteres de controle (viram espaço), os espaços das pontas e corta no teto.
+/// Se dois nomes são a mesma pessoa, para o carimbo: sem diferença de caixa nem de espaços.
+fn mesmo_nome(a: &str, b: &str) -> bool {
+    let normal = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let (a, b) = (normal(a), normal(b));
+    !a.is_empty() && a == b
+}
+
 fn limpar(texto: &str) -> String {
     texto
         .chars()
@@ -365,10 +377,19 @@ pub fn campos_do_caderno(
     let mut avisos = Vec::new();
     let texto = |v: Option<&str>| v.map(limpar).unwrap_or_default();
     let responsavel = texto(meta.responsavel.as_deref());
+    // R5 (revisão do PR 144): o registro (CAU ou CREA) é do escritório só quando o arquiteto da prancha é
+    // o dele. Um responsável técnico de outra pessoa sai sem registro, em branco, sem pendência.
+    let registro_do_escritorio =
+        responsavel.is_empty() || mesmo_nome(&responsavel, &dados.arquiteto);
     let arquiteto = if responsavel.is_empty() {
         limpar(&dados.arquiteto)
     } else {
         responsavel
+    };
+    let registro = if registro_do_escritorio {
+        limpar(&dados.registro)
+    } else {
+        String::new()
     };
     let contato: Vec<String> = [&dados.telefone, &dados.email, &dados.site]
         .iter()
@@ -378,7 +399,7 @@ pub fn campos_do_caderno(
     let mut campos = BTreeMap::new();
     campos.insert("ESCRITORIO".to_owned(), limpar(&dados.escritorio));
     campos.insert("ARQUITETO".to_owned(), arquiteto);
-    campos.insert("REGISTRO".to_owned(), limpar(&dados.registro));
+    campos.insert("REGISTRO".to_owned(), registro);
     campos.insert("CONTATO".to_owned(), contato.join(" · "));
     campos.insert("FASE".to_owned(), limpar(fase));
     campos.insert(

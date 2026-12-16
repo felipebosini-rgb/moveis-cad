@@ -28,6 +28,7 @@ Módulos do núcleo (`src/`), todos do commit `93a7114`, com a poda e os patches
 | `fix.rs` | verificação de sólido (`is_solid`, `everything_is_solid`) e conserto |
 | `components.rs`, `dynamic.rs`, `builders.rs`, `transform.rs`, `nesting.rs`, `subd.rs` | dependências do núcleo: componentes, mover/escalar/girar, limite de aninhamento, subdivisão |
 | `mesh.rs`, `edges.rs`, `par.rs`, `text.rs`, `clock.rs`, `deadline.rs` | malha, arestas, paralelismo, texto, relógio e prazo de operação |
+| `pt.rs` (só a BVH), `draft/` (`hidden`, `ir`, e `cache` só com o `World`) | linhas ocultas do corte 3D (seção própria, mais abaixo) |
 
 `lib.rs` lista só esses módulos. O crate compila sem o programa inteiro.
 
@@ -38,12 +39,12 @@ Conforme a decisão aprovada, e o que mais ficou de fora porque o núcleo não p
 - **Animação:** `anim`, `animate`, `animrender`, `timeline`, `flipbook`. Campos `anim` e `timeline` do modelo saíram.
 - **Nuvem de pontos:** `cloud`. Campo `clouds` saiu.
 - **HDRI:** `hdri`, tipo `Hdri` e campo `hdri`.
-- **Pranchas (desenho em papel):** `drafting`, `draft/`, `callouts`, `layout`, `anchors`. Saíram `sheets`, `sheet_items`, `title_blocks`, `drafting`, o estilo de linha por aresta (`Edge.draft`, `EdgeDraft`), e as âncoras de cota (`Annotation::Dimension.anchors`, `is_attached`, `remaps`).
+- **Pranchas (desenho em papel):** `drafting`, `draft/` (exceto o que o corte 3D usa, ver a seção própria), `callouts`, `layout`, `anchors`. Saíram `sheets`, `sheet_items`, `title_blocks`, `drafting`, o estilo de linha por aresta (`Edge.draft`, `EdgeDraft`), e as âncoras de cota (`Annotation::Dimension.anchors`, `is_attached`, `remaps`).
 - **Fotos:** `photomodel`, `photoproject`, `matchphoto`. Saíram `photo_points`, `photo_edges`, `photo_guides` e `View.photo`.
 - **Receitas e corte:** `recipe`, `cutplan`. Saíram `Group.recipe` e `cut_stock`. O loft não guarda mais receita: refazer um loft já feito retorna erro nesta cópia.
 - **Segurança de imagem:** `safety` (checagem de dimensões de imagem por decodificação, com a crate `image`). Saíram `vet_pictures`, `drop_oversize_pictures*` e a checagem de imagens grandes. A checagem de entrada de imagens fica na camada de importação do Axiordos.
 - **Rede:** `plugnet`, `cloud`, `http`, `mcp`, `webexport`. Nada de rede foi trazido.
-- **Comandos e I/O:** `commands`, `library`, `policy`, `live`, `scene`, `render`, `export*`, `import`, `skp*`, `fbx*`, `dxf`, `dwg`, `ifc*`, `blender`, `texmap`, `texpaint`, `pt`, `plugins`, `format`, `environment`, `history`, `backups`, `warehouse`, `print`, `sandbox` etc. Os testes de integração do upstream que dependem de `Engine` (comandos JSON) não foram copiados.
+- **Comandos e I/O:** `commands`, `library`, `policy`, `live`, `scene`, `render`, `export*`, `import`, `skp*`, `fbx*`, `dxf`, `dwg`, `ifc*`, `blender`, `texmap`, `texpaint`, `plugins`, `format`, `environment`, `history`, `backups`, `warehouse`, `print`, `sandbox` etc. Os testes de integração do upstream que dependem de `Engine` (comandos JSON) não foram copiados.
 
 ## Patches (registrados)
 
@@ -87,6 +88,63 @@ Crates usadas por esta cópia (todas permissivas):
 - Os testes de integração do upstream que dependem de comandos (`Engine`) não foram trazidos. O único teste de integração do upstream copiado é `tests/csg_depth.rs`.
 - O teste de prazo mostra que uma união é cortada no meio (prazo de 2 ms, parou em cerca de 2 ms), mas a mensagem é a mesma nos dois caminhos (entrada e meio da conta).
 
+## Corte 3D: linhas ocultas (PR 1, `crates/vista_corte`)
+
+Entrou para gerar a vista 2D do corte 3D (decisão do Felipe, cards de 2026-12-16): o `draft/hidden.rs` do upstream
+(cópia quase integral), a BVH do `pt.rs` e o que o `hidden` usa de `draft/ir.rs` e `draft/cache.rs`. O algoritmo não
+foi reescrito. Origem: os mesmos arquivos do commit fixo `93a7114` (`core/src/pt.rs` e `core/src/draft/{hidden,ir,cache,mod}.rs`).
+
+| Arquivo | Upstream (linhas) | Cópia (linhas) | Conteúdo |
+|---|---|---|---|
+| `draft/hidden.rs` | 386 | 385 | integral; 3 linhas mudadas (patches 11) |
+| `pt.rs` | 1148 | 257 | 247 linhas da BVH sem mudança, 5 retiradas (patch 13), cabeçalho novo |
+| `draft/ir.rs` | 690 | 230 | 167 linhas sem mudança; o resto é cabeçalho e os tipos de `Pens` e `Prim` com a poda (patch 12) |
+| `draft/cache.rs` | 516 | 57 | 36 linhas do `World` sem mudança, mais o construtor `pronto` (patch 10) |
+| `draft/mod.rs` | 23 | 7 | só `cache`, `hidden` e `ir` |
+
+Os comentários de código do upstream ficam em inglês, sem tradução (é cópia). Os comentários novos (cabeçalhos e o
+adaptador `crates/vista_corte`) estão em português.
+
+**Patches** (a numeração continua a da lista acima):
+
+10. `draft/cache.rs`: `World::pronto(tris, edges)` preenche os triângulos e as arestas do mundo sem um `Model` do
+    SketchCraft. Sem isso não há entrada pronta, porque os campos do `World` são privados. A cena do Axiordos não vira
+    `Model`, para não juntar as faces de chapas encostadas (a geometria "grudenta").
+11. `draft/hidden.rs`: (a) sai `let styles = &self.m.drafting;` (o `Model` desta cópia não tem `drafting`); (b) as duas
+    chamadas `self.pens.for_tag(styles, we.tag, we.draft, ...)` viram `base_ink.clone()` e `base_ghost.clone()` (o
+    `WEdge` desta cópia não tem `draft`, e o estilo por tag saiu). Nada mais mudou no algoritmo.
+12. `draft/ir.rs`, poda: `Pens` sem `hatches`, `section`, `for_cut`, `for_tag` e `parse_hex` (o estilo por tag e por
+    aresta saiu com o `drafting`); `Prim` sem `Image` e `Hatch` (puxam a crate `image` e o módulo `hatch`); saem `Page`,
+    `Doc`, `Cv`, `cull`, `pack`, `expanded`, os métodos de `Lines`, `PT` e `NO_EDGE`, que o `hidden` não usa.
+13. `pt.rs`: a função `hit` (vizinho mais próximo, só do path tracer) saiu. `Aabb::hit` e `hit_from` ficam, porque
+    `blocked` usa.
+14. `src/lib.rs`: `pub mod draft;` e `pub mod pt;`.
+
+**Dependências:** nenhuma crate nova. O `Cargo.toml` desta cópia não mudou; no `Cargo.lock` entrou só o pacote do
+crate `vista_corte`.
+
+**Adaptador** (`crates/vista_corte`, sem GPU; não depende do `vista3d`, que puxa wgpu, obvhs e image):
+- Entrada: `MalhaCorte` (posições, triângulos e arestas, em mm) e `Plano` (mm, mesmo critério do `PlanoDeCorte` da
+  vista 3D: fica o lado da normal). A conversão da `CenaVista` fica no app (PR 2).
+- Unidades: o `hidden` trabalha em metros (÷ 1000). `k = 1000 / E` mm de papel por metro, `c = 0`, e a âncora na origem
+  do modelo. A saída já sai em mm do projeto: `x_mm = x_papel · E` e `y_mm = -y_papel · E`. Assim a resolução (0,05 mm) e
+  a amostra (0,5 mm) valem no papel da escala.
+- Contorno cortado: interseção do plano com os triângulos, no mesmo quadro (`contorno.rs`).
+- Camadas: `CORTE-VISTA`, `CORTE-OCULTA` (tracejada, `DASHED`) e `CORTE-CORTADO` (0,5 mm). A vista sai como `cad2d::vistas::Vista`, com o nome "Corte 3D (data/hora)".
+
+**Testes** (`crates/vista_corte/tests/corte.rs`): duas caixas (arestas de trás somem no trecho tapado, tolerância
+2,5 mm); plano cortando caixa (contorno retangular exato, nada do lado descartado); `cover` ligado e desligado (desenho
+igual, 1e-9); cena vazia, plano sem nada e malha com NaN; ocultas tracejadas com `beyond`; e o de desempenho
+(`#[ignore]`, rodar em release). Nos cinco arquivos do upstream não há testes inline (`#[cfg(test)]`), então não há o que
+trazer. O upstream testa o cover em `tests/`, que não foi copiado.
+
+**Desempenho medido:** cozinha de 200 peças (balcão e aéreo), 1:50, com ocultas, release: 0,016 s (1600 linhas). Limite do
+roteiro: 2 s.
+
+**Lacunas:** o cancelamento (`deadline`) só vale quando o app define um prazo (PR 2). O `World` não calcula as faces (não
+são usadas). As entidades da vista saem com `Id` aleatório (`Entidade2D::nova`), porque a vista não é regerada nesta etapa.
+
 ## Como atualizar
 
-Qualquer nova cópia do upstream deve partir do commit fixo, refazer a poda e reaplicar os patches acima, e atualizar este arquivo com o novo commit.
+Qualquer nova cópia do upstream deve partir do commit fixo, refazer a poda e reaplicar os patches de todas as seções
+acima (incluindo a do corte 3D), e atualizar este arquivo com o novo commit.

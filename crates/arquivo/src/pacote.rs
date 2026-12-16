@@ -595,6 +595,58 @@ pub fn montar_entradas(
     Ok(entradas)
 }
 
+/// Quanto de JSON um desenho novo ocupa no arquivo, e quanto o projeto passa a ocupar com ele (o JSON que
+/// [`montar_entradas`] grava, por entrada e no total). Não mexe no projeto: serve para conferir **antes** de o
+/// desenho entrar, contra [`Limites::max_entrada_json`] (o desenho) e [`Limites::max_total_json`] (o total).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OcupacaoJson {
+    /// O JSON do desenho novo, em bytes (a entrada `desenhos/<id>.json`).
+    pub desenho: u64,
+    /// O JSON de todas as entradas JSON do projeto com o desenho novo, em bytes. O manifesto não entra como
+    /// foi montado aqui: conta-se [`RESERVA_DO_MANIFESTO`] no lugar dele.
+    pub total: u64,
+}
+
+/// Bytes reservados para o `manifesto.json` (o real tem umas poucas centenas de bytes).
+pub const RESERVA_DO_MANIFESTO: u64 = 4096;
+
+/// Mede [`OcupacaoJson`] de `desenho` como um desenho a mais do `projeto`.
+pub fn ocupacao_json_com_desenho(
+    projeto: &Projeto,
+    desenho: &modelo::Desenho2D,
+) -> Result<OcupacaoJson, ErroPacote> {
+    let nome = format!("{PASTA_DESENHOS}novo.json");
+    let do_desenho = para_json(&nome, desenho)?.len() as u64;
+    // Um manifesto qualquer só para montar as entradas do projeto (o tamanho dele não entra).
+    let manifesto = Manifesto {
+        formato: NOME_FORMATO.into(),
+        versao_formato: modelo::VERSAO_FORMATO,
+        versao_programa: String::new(),
+        criado_em: DataHora::de_segundos(0),
+        gravado_em: DataHora::de_segundos(0),
+        id_projeto: Uuid::nil(),
+        id_gravacao: Uuid::nil(),
+    };
+    let entradas = montar_entradas(
+        &manifesto,
+        projeto,
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )?;
+    let do_projeto: u64 = entradas
+        .iter()
+        .filter(|e| e.nome != NOME_MANIFESTO && Limites::e_json(&e.nome))
+        .map(|e| e.bytes.len() as u64)
+        .sum();
+    Ok(OcupacaoJson {
+        desenho: do_desenho,
+        total: do_projeto
+            .saturating_add(do_desenho)
+            .saturating_add(RESERVA_DO_MANIFESTO),
+    })
+}
+
 /// Confere quantidade, nomes, repetição e tamanhos (de novo, mesmo que o contêiner já tenha
 /// conferido: as entradas podem vir de qualquer lugar).
 fn conferir_limites(entradas: &[Entrada], limites: &Limites) -> Result<(), ErroPacote> {

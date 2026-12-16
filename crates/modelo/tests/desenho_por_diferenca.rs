@@ -43,6 +43,7 @@ fn projeto_com_desenho(n: u128) -> (Projeto, Id<Desenho2D>) {
                 dono: DonoDesenho::Projeto,
                 nome: "Planta".into(),
                 documento: doc,
+                origem: modelo::OrigemDesenho::Livre,
             }))
         })
         .unwrap();
@@ -151,6 +152,7 @@ fn desenho_inserido_e_removido_continua_com_o_desenho_inteiro() {
                 dono: DonoDesenho::Projeto,
                 nome: "A".into(),
                 documento: Documento2D::novo(),
+                origem: modelo::OrigemDesenho::Livre,
             }))
         })
         .unwrap();
@@ -477,6 +479,7 @@ fn varios_desenhos_na_mesma_transacao_e_so_o_tocado_e_validado() {
                 dono: DonoDesenho::Projeto,
                 nome: "Outro".into(),
                 documento: Documento2D::novo(),
+                origem: modelo::OrigemDesenho::Livre,
             }))
         })
         .unwrap();
@@ -519,6 +522,7 @@ fn dono_apagado_ainda_e_recusado_mesmo_sem_tocar_no_desenho() {
                 dono: DonoDesenho::Ambiente { ambiente: amb },
                 nome: "D".into(),
                 documento: Documento2D::novo(),
+                origem: modelo::OrigemDesenho::Livre,
             }))
         })
         .unwrap();
@@ -627,6 +631,7 @@ fn alterado_que_troca_o_id_em_bloco_e_folha_e_recusado() {
                 dono: DonoDesenho::Projeto,
                 nome: "D".into(),
                 documento: doc,
+                origem: modelo::OrigemDesenho::Livre,
             }))
         })
         .unwrap();
@@ -684,6 +689,7 @@ fn alterado_que_troca_o_nome_da_camada_e_recusado() {
                 dono: DonoDesenho::Projeto,
                 nome: "D".into(),
                 documento: doc,
+                origem: modelo::OrigemDesenho::Livre,
             }))
         })
         .unwrap();

@@ -3,22 +3,62 @@
 //! 2 s em cena grande) roda numa thread da janela; o resultado vira desenho 2D próprio (ver
 //! `Sessao::guardar_vista_de_corte`).
 
-use vista_corte::{ErroCorte, MalhaCorte, OpcoesCorte, Plano, VistaDeCorte, gerar_vista_corte};
-use vista3d::{CenaVista, PlanoDeCorte};
+use std::time::Duration;
 
-/// As malhas da cena, em mm, para o `vista_corte`: uma por objeto (chapa, ferragem, decoração...). A malha de cada
-/// objeto já está no mundo, com a transformação das decorações instanciadas aplicada (ver
-/// `CenaVista::adicionar_instancia_decoracao`), então elas entram como as outras. Os triângulos e as arestas
-/// seguem os índices da própria malha.
-pub fn malhas_da_cena(cena: &CenaVista) -> Vec<MalhaCorte> {
-    cena.objetos
+use cad2d::vistas::{AvisoDaVista, CodigoDeAviso};
+use vista_corte::{
+    ErroCorte, MalhaCorte, OpcoesCorte, Plano, VistaDeCorte, gerar_vista_corte,
+    gerar_vista_corte_com_prazo,
+};
+use vista3d::{CenaVista, PlanoDeCorte, ReferenciaObjeto};
+
+/// As malhas da cena para o `vista_corte`, em mm, e os nomes dos objetos que ficaram de fora.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MalhasDaCena {
+    /// Uma malha por objeto (chapa, ferragem, decoração...), já no mundo: a malha de cada decoração instanciada
+    /// tem a transformação aplicada (ver `CenaVista::adicionar_instancia_decoracao`). Os índices seguem a malha.
+    pub malhas: Vec<MalhaCorte>,
+    /// Os objetos cuja malha não serve (um número que não é finito, ou um índice fora da lista de posições). Não
+    /// derrubam a vista: cada um sai com um aviso que dá o nome dele.
+    pub ignoradas: Vec<String>,
+}
+
+/// As malhas da cena para o corte. Pontos técnicos (tomada, interruptor, ponto de água) são marcadores só de vista:
+/// não entram, como não entram na exportação (R7).
+pub fn malhas_da_cena(cena: &CenaVista) -> MalhasDaCena {
+    let mut saida = MalhasDaCena::default();
+    for objeto in &cena.objetos {
+        if matches!(objeto.referencia, ReferenciaObjeto::Ponto { .. }) {
+            continue;
+        }
+        let malha = MalhaCorte {
+            posicoes: objeto.malha.posicoes.clone(),
+            triangulos: objeto.malha.triangulos.clone(),
+            arestas: objeto.malha.arestas.clone(),
+        };
+        if malha_servível(&malha) {
+            saida.malhas.push(malha);
+        } else {
+            saida.ignoradas.push(objeto.nome.clone());
+        }
+    }
+    saida
+}
+
+/// Uma malha serve se as posições são finitas e os índices (de triângulos e de arestas) apontam para elas.
+fn malha_servível(malha: &MalhaCorte) -> bool {
+    let n = malha.posicoes.len();
+    let finitas = malha
+        .posicoes
         .iter()
-        .map(|o| MalhaCorte {
-            posicoes: o.malha.posicoes.clone(),
-            triangulos: o.malha.triangulos.clone(),
-            arestas: o.malha.arestas.clone(),
-        })
-        .collect()
+        .all(|p| p.iter().all(|v| v.is_finite()));
+    let indices_ok = malha
+        .triangulos
+        .iter()
+        .flatten()
+        .chain(malha.arestas.iter().flatten())
+        .all(|&k| (k as usize) < n);
+    finitas && indices_ok
 }
 
 /// O plano horizontal do corte 3D, no formato do `vista_corte` (o mesmo critério: a normal aponta para o lado que
@@ -33,12 +73,42 @@ pub struct PedidoDeVistaDeCorte {
     pub malhas: Vec<MalhaCorte>,
     pub plano: Plano,
     pub opcoes: OpcoesCorte,
+    /// Os objetos que ficaram de fora (ver [`MalhasDaCena::ignoradas`]): cada um vira um aviso da vista.
+    pub ignoradas: Vec<String>,
 }
 
 impl PedidoDeVistaDeCorte {
     /// Calcula a vista. Cena vazia ou plano sem peças sai uma vista sem linhas (não é erro).
     pub fn calcular(&self) -> Result<VistaDeCorte, ErroCorte> {
-        gerar_vista_corte(&self.malhas, &self.plano, &self.opcoes)
+        self.com_avisos(gerar_vista_corte(&self.malhas, &self.plano, &self.opcoes))
+    }
+
+    /// Calcula a vista com um prazo de segurança: passado `prazo`, sai `ErroCorte::Cancelado`.
+    pub fn calcular_com_prazo(&self, prazo: Duration) -> Result<VistaDeCorte, ErroCorte> {
+        self.com_avisos(gerar_vista_corte_com_prazo(
+            &self.malhas,
+            &self.plano,
+            &self.opcoes,
+            prazo,
+        ))
+    }
+
+    /// Acrescenta à vista um aviso por objeto que ficou de fora.
+    fn com_avisos(
+        &self,
+        resultado: Result<VistaDeCorte, ErroCorte>,
+    ) -> Result<VistaDeCorte, ErroCorte> {
+        let mut vista = resultado?;
+        for nome in &self.ignoradas {
+            vista.vista.avisos.push(AvisoDaVista {
+                codigo: CodigoDeAviso::MalhaIgnorada,
+                objeto: None,
+                mensagem: format!(
+                    "O objeto «{nome}» ficou de fora da vista: a malha dele tem um número que não é finito ou um índice fora da lista."
+                ),
+            });
+        }
+        Ok(vista)
     }
 }
 
@@ -60,6 +130,22 @@ mod testes {
         }
     }
 
+    /// Uma malha com um ponto que não é número (NaN): não serve para o corte.
+    fn triangulo_com_nan() -> MalhaMundo {
+        let mut m = triangulo(0.0);
+        m.posicoes[1][0] = f64::NAN;
+        m
+    }
+
+    fn pedido(malhas: Vec<MalhaCorte>, ignoradas: Vec<String>) -> PedidoDeVistaDeCorte {
+        PedidoDeVistaDeCorte {
+            malhas,
+            plano: plano_do_corte(&PlanoDeCorte::horizontal(1500.0)).unwrap(),
+            opcoes: OpcoesCorte::default(),
+            ignoradas,
+        }
+    }
+
     #[test]
     fn malhas_da_cena_levam_as_chapas_como_estao() {
         let mut cena = CenaVista::vazia();
@@ -69,10 +155,11 @@ mod testes {
             triangulo(1000.0),
         );
         let malhas = malhas_da_cena(&cena);
-        assert_eq!(malhas.len(), 1);
-        assert_eq!(malhas[0].posicoes[0], [1000.0, 0.0, 0.0]);
-        assert_eq!(malhas[0].triangulos, vec![[0, 1, 2]]);
-        assert_eq!(malhas[0].arestas.len(), 3);
+        assert_eq!(malhas.malhas.len(), 1);
+        assert!(malhas.ignoradas.is_empty());
+        assert_eq!(malhas.malhas[0].posicoes[0], [1000.0, 0.0, 0.0]);
+        assert_eq!(malhas.malhas[0].triangulos, vec![[0, 1, 2]]);
+        assert_eq!(malhas.malhas[0].arestas.len(), 3);
     }
 
     #[test]
@@ -91,11 +178,64 @@ mod testes {
             base,
             transformacao,
         );
-        let malhas = malhas_da_cena(&cena);
+        let malhas = malhas_da_cena(&cena).malhas;
         assert_eq!(malhas.len(), 1);
         assert_eq!(malhas[0].posicoes[0], [5000.0, 2000.0, 300.0]);
         assert_eq!(malhas[0].posicoes[1], [5100.0, 2000.0, 300.0]);
         assert_eq!(malhas[0].posicoes[2], [5000.0, 2100.0, 300.0]);
+    }
+
+    #[test]
+    fn ponto_tecnico_nao_entra_no_corte() {
+        // Tomada e chapa: só a chapa vai para o corte (R7, como a exportação).
+        let mut cena = CenaVista::vazia();
+        cena.adicionar(
+            ReferenciaObjeto::Ponto { ponto: Id::novo() },
+            "Tomada".into(),
+            triangulo(0.0),
+        );
+        cena.adicionar(
+            ReferenciaObjeto::Bancada { movel: Id::novo() },
+            "bancada".into(),
+            triangulo(1000.0),
+        );
+        let malhas = malhas_da_cena(&cena);
+        assert_eq!(malhas.malhas.len(), 1);
+        assert_eq!(malhas.malhas[0].posicoes[0], [1000.0, 0.0, 0.0]);
+        assert!(malhas.ignoradas.is_empty());
+    }
+
+    #[test]
+    fn malha_com_nan_fica_de_fora_com_o_nome_do_objeto_e_o_resto_sai() {
+        // R6: a malha com NaN não derruba a vista; o aviso dá o nome do objeto (não o índice interno).
+        let mut cena = CenaVista::vazia();
+        cena.adicionar(
+            ReferenciaObjeto::Bancada { movel: Id::novo() },
+            "Lateral do armário".into(),
+            triangulo_com_nan(),
+        );
+        cena.adicionar(
+            ReferenciaObjeto::Bancada { movel: Id::novo() },
+            "bancada".into(),
+            triangulo(1000.0),
+        );
+        let malhas = malhas_da_cena(&cena);
+        assert_eq!(malhas.malhas.len(), 1);
+        assert_eq!(malhas.ignoradas, vec!["Lateral do armário".to_owned()]);
+        let vista = pedido(malhas.malhas, malhas.ignoradas)
+            .calcular()
+            .expect("a vista sai");
+        let aviso = vista
+            .vista
+            .avisos
+            .iter()
+            .find(|a| a.codigo == CodigoDeAviso::MalhaIgnorada)
+            .expect("aviso da malha ignorada");
+        assert!(
+            aviso.mensagem.contains("«Lateral do armário»"),
+            "{}",
+            aviso.mensagem
+        );
     }
 
     #[test]
@@ -112,14 +252,17 @@ mod testes {
     }
 
     #[test]
-    fn pedido_com_cena_vazia_sai_sem_linhas() {
-        let pedido = PedidoDeVistaDeCorte {
-            malhas: malhas_da_cena(&CenaVista::vazia()),
-            plano: plano_do_corte(&PlanoDeCorte::horizontal(1500.0)).unwrap(),
-            opcoes: OpcoesCorte::default(),
-        };
+    fn pedido_com_cena_vazia_sai_sem_linhas_e_com_aviso() {
+        let pedido = pedido(malhas_da_cena(&CenaVista::vazia()).malhas, Vec::new());
         let vista = pedido.calcular().expect("cena vazia não é erro");
         assert!(vista.vista.documento.modelo.is_empty());
         assert_eq!(vista.nome, "Corte 3D ()");
+        assert!(
+            vista
+                .vista
+                .avisos
+                .iter()
+                .any(|a| a.codigo == CodigoDeAviso::VistaVazia)
+        );
     }
 }

@@ -846,6 +846,7 @@ mod testes {
                     dono: DonoDesenho::Ambiente { ambiente: amb },
                     nome: "Referência DWG".into(),
                     documento: doc,
+                    origem: modelo::OrigemDesenho::Livre,
                 });
                 Ok(nivel)
             })

@@ -244,6 +244,11 @@ pub enum CodigoDeAviso {
     /// A definição da vista não pode ser gerada (a elevação de uma parede paralela à direção
     /// pedida, por exemplo); a vista sai vazia.
     VistaInvalida,
+    /// A vista do corte 3D saiu sem nenhuma linha (nada do lado que fica do plano).
+    VistaVazia,
+    /// Um objeto do corte 3D ficou de fora da vista (a malha dele não serve: número que não é finito, índice fora
+    /// da lista). O aviso dá o nome do objeto; o resto da vista sai.
+    MalhaIgnorada,
 }
 
 /// Um aviso estruturado da geração de uma vista.

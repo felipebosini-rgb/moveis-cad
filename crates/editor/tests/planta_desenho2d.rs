@@ -582,6 +582,7 @@ fn desempenho_cem_mil_linhas_do_quadro_a_textura() {
                 dono: DonoDesenho::Projeto,
                 nome: "Carga".into(),
                 documento: doc,
+                origem: modelo::OrigemDesenho::Livre,
             }))
         })
         .unwrap();

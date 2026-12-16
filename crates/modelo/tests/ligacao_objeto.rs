@@ -131,6 +131,7 @@ fn ligacao_a_objeto_que_nao_existe_e_aceita_pelo_modelo() {
             dono: DonoDesenho::Projeto,
             nome: "Planta".into(),
             documento: doc,
+            origem: modelo::OrigemDesenho::Livre,
         });
         Ok(())
     })

@@ -8,7 +8,7 @@ use modelo::Forma2D;
 use sketchcraft::deadline;
 use vista_corte::{
     CAMADA_CORTADO, CAMADA_OCULTA, CAMADA_VISTA, ErroCorte, MalhaCorte, OpcoesCorte, Plano,
-    VistaDeCorte, gerar_vista_corte,
+    TETO_DE_ENTIDADES_PADRAO, VistaDeCorte, gerar_vista_corte, gerar_vista_corte_com_prazo,
 };
 
 /// Tolerância do roteiro: escala x 0,05 mm (no papel), com a escala padrão 1:50, são 2,5 mm do modelo.
@@ -593,16 +593,17 @@ fn vertical_por_dois_pontos_dos_dois_lados() {
     );
 
     // Lado direito (-y): a caixa de y -400..-200 fica. A horizontal conta do `b` (como o `Olhar::ParaDireita` do
-    // cad2d, h = comprimento - distância), então x sai de 200 a 800, sem espelhar e sem negativo (R6).
+    // cad2d, h = comprimento - distância). Caixa ASSIMÉTRICA (x 100..300 de uma reta de 0 a 1000): h sai 700..900.
+    // A caixa simétrica (200..800) não separa h = c - s de h = s espelhado, por isso esta é a que vale (R4).
     let dir = Plano::vertical_por_dois_pontos(a, b, false).unwrap();
     let v = gerar(
-        &[caixa(200.0, 800.0, -400.0, -200.0, 0.0, 600.0)],
+        &[caixa(100.0, 300.0, -400.0, -200.0, 0.0, 600.0)],
         &dir,
         false,
     );
     let (x, z) = limites(&linhas(&v, CAMADA_VISTA));
     assert!(
-        (x.0 - 200.0).abs() <= TOL && (x.1 - 800.0).abs() <= TOL,
+        (x.0 - 700.0).abs() <= TOL && (x.1 - 900.0).abs() <= TOL,
         "direito, x {x:?}"
     );
     assert!(
@@ -698,4 +699,81 @@ fn caminho_paralelo_com_mais_de_2000_arestas_desenha_tudo() {
         "visível {total} mm, esperado {}",
         600.0 * 400.0
     );
+}
+
+#[test]
+fn corte_invertido_sai_com_x_e_y_do_projeto_como_a_planta() {
+    // Caixa ASSIMÉTRICA: x 1000..2000 (largura 1000) e y 0..500, no alto do modelo (z 1600..2400). A planta corta
+    // em 1500 e fica com a caixa de baixo; o invertido corta no mesmo 1500 e fica com a de cima, olhando para
+    // cima. Sem a correção do sinal do x, o invertido sairia espelhado em x -2000..-1000.
+    let alta = caixa(1000.0, 2000.0, 0.0, 500.0, 1600.0, 2400.0);
+    let invertido = Plano::novo([0.0, 0.0, 1.0], [0.0, 0.0, 1500.0]).unwrap();
+    let v = gerar(std::slice::from_ref(&alta), &invertido, false);
+    let (x, y) = limites(&linhas(&v, CAMADA_VISTA));
+    assert!(
+        (x.0 - 1000.0).abs() <= TOL && (x.1 - 2000.0).abs() <= TOL,
+        "invertido, x {x:?}"
+    );
+    assert!(
+        (y.0 - 0.0).abs() <= TOL && (y.1 - 500.0).abs() <= TOL,
+        "invertido, y {y:?}"
+    );
+
+    // A mesma caixa, cortada pela planta (fica embaixo), tem a mesma coordenada: a planta de forro é a refletida,
+    // mas o x e o y são os do projeto nos dois casos.
+    let baixa = caixa(1000.0, 2000.0, 0.0, 500.0, 0.0, 900.0);
+    let v = gerar(&[baixa], &Plano::horizontal(1500.0).unwrap(), false);
+    let (xp, yp) = limites(&linhas(&v, CAMADA_VISTA));
+    assert!(
+        (xp.0 - x.0).abs() <= TOL && (xp.1 - x.1).abs() <= TOL,
+        "planta x {xp:?} != invertido x {x:?}"
+    );
+    assert!(
+        (yp.0 - y.0).abs() <= TOL && (yp.1 - y.1).abs() <= TOL,
+        "planta y {yp:?} != invertido y {y:?}"
+    );
+}
+
+#[test]
+fn teto_padrao_cabe_no_arquivo_e_e_de_80_mil() {
+    // Cerca de 650 bytes por linha no .axarq e 64 MiB por entrada JSON: o padrão fica bem abaixo de 100 mil.
+    assert_eq!(TETO_DE_ENTIDADES_PADRAO, 80_000);
+    assert_eq!(
+        OpcoesCorte::default().max_entidades,
+        TETO_DE_ENTIDADES_PADRAO
+    );
+}
+
+#[test]
+fn vista_sem_nada_do_lado_que_fica_avisa() {
+    // Cena vazia e plano de frente sem peças do lado que fica: sai sem linhas, com o aviso de vista vazia.
+    let v = gerar(&[], &frente_sem_corte(), false);
+    assert!(linhas(&v, CAMADA_VISTA).is_empty());
+    assert_eq!(v.vista.avisos.len(), 1);
+    assert_eq!(v.vista.avisos[0].codigo, CodigoDeAviso::VistaVazia);
+    // Com linhas, não há aviso.
+    let v = gerar(
+        &[caixa(0.0, 1000.0, 0.0, 500.0, 0.0, 900.0)],
+        &Plano::horizontal(1500.0).unwrap(),
+        false,
+    );
+    assert!(v.vista.avisos.is_empty(), "{:?}", v.vista.avisos);
+}
+
+#[test]
+fn gerar_com_prazo_zerado_cancela_e_com_prazo_folgado_sai() {
+    let r = gerar_vista_corte_com_prazo(
+        &duas_caixas(),
+        &frente_sem_corte(),
+        &opcoes(false),
+        Duration::ZERO,
+    );
+    assert_eq!(r.unwrap_err(), ErroCorte::Cancelado);
+    let r = gerar_vista_corte_com_prazo(
+        &duas_caixas(),
+        &frente_sem_corte(),
+        &opcoes(false),
+        Duration::from_secs(60),
+    );
+    assert!(r.is_ok());
 }

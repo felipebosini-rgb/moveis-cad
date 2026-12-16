@@ -798,6 +798,7 @@ fn edicao_de_desenho_grande_grava_so_a_diferenca_no_diario() {
                 dono: DonoDesenho::Projeto,
                 nome: "Planta".into(),
                 documento: doc,
+                origem: modelo::OrigemDesenho::Livre,
             }))
         })
         .unwrap();

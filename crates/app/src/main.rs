@@ -583,6 +583,8 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     peso_projeto_ui::espelhar(app, e);
     faxina_projeto_ui::espelhar(app, e);
     simplificacao_ui::espelhar(app, e);
+    // O diálogo da vista 2D: ao trocar de projeto, ele sai de "calculando" junto com o cálculo solto (R1).
+    vista_corte_ui::espelhar(app, e);
     quarentena_ui::espelhar(app, &e.projeto.sessao);
     arquivo_ui::espelhar(app, e);
 }
@@ -1979,6 +1981,14 @@ fn main() {
             return;
         }
         e.planta.escolher_vista(&mut e.projeto.sessao, i);
+        app.window().request_redraw();
+    });
+    // O seletor de desenho da Planta: o desenho livre ou uma vista de corte gravada.
+    ligar!(on_planta_escolher_desenho, |app, e, i| {
+        if na_prancha(e) {
+            return;
+        }
+        e.planta.escolher_desenho(&mut e.projeto.sessao, i);
         app.window().request_redraw();
     });
     ligar!(on_planta_enquadrar, |app, e| {

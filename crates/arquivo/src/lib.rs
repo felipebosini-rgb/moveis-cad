@@ -206,8 +206,9 @@ pub use erro::{
 };
 pub use pacote::{
     Conteiner, Destino, Entrada, EntradasLidas, Limites, Manifesto, NOME_FORMATO, NOME_MANIFESTO,
-    NOME_MINIATURA, NOME_PROJETO, Origem, PASTA_DESENHOS, PASTA_LAUDOS, PASTA_RECURSOS, Pacote,
-    montar_entradas, validar_nome,
+    NOME_MINIATURA, NOME_PROJETO, OcupacaoJson, Origem, PASTA_DESENHOS, PASTA_LAUDOS,
+    PASTA_RECURSOS, Pacote, RESERVA_DO_MANIFESTO, montar_entradas, ocupacao_json_com_desenho,
+    validar_nome,
 };
 pub use recuperacao::{
     FORMATO_RECUPERACAO, ListagemSemArquivo, ProblemaRecuperacao, SituacaoRecuperacao,

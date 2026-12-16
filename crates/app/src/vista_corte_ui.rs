@@ -1,12 +1,15 @@
 //! O diálogo "Gerar vista 2D do corte" (PR 2 das linhas ocultas), menu Exibir, com o corte 3D ligado: a escala
 //! (1:E, padrão 1:50) e a caixa "Mostrar ocultas tracejadas" (padrão desligada). O cálculo roda numa thread fora da
-//! janela, com o tempo decorrido no diálogo e Cancelar. Ao terminar, a vista vira um desenho 2D do projeto e abre na
-//! Planta; os avisos da vista (teto de entidades) vão para a barra de mensagens.
+//! janela, com o tempo decorrido no diálogo e Cancelar. Ao terminar, a vista vira um desenho 2D do projeto (que a
+//! Planta abre pelo seletor, sem trocar o desenho livre); os avisos da vista (teto de entidades, objetos de fora)
+//! vão para a barra de mensagens.
 //!
 //! Segue o padrão da Faxina: o estado fica em `Estado`, o cálculo é um [`Calculo`] (o mesmo do trabalho de bloco) e
 //! o tique da janela recebe o resultado. Cancelar não interrompe a thread (o cálculo do upstream só para por prazo
-//! da própria thread): o `Calculo` é solto e o resultado que chegar depois é descartado. O cálculo leva 1 a 2 s em
-//! cena grande, e a thread termina sozinha.
+//! da própria thread): o cálculo cancelado fica guardado até a thread terminar, o resultado dele é descartado, e
+//! nenhuma vista nova começa antes disso (não se empilham threads). Trocar de projeto faz o mesmo. O prazo de
+//! segurança ([`PRAZO_DO_CALCULO`]) garante que a thread termina, e um cálculo que passa dele vira mensagem de tempo
+//! esgotado.
 
 use std::time::{Duration, Instant};
 
@@ -21,12 +24,28 @@ use crate::{Estado, Janela, VistaCorteUi};
 /// De quanto em quanto tempo o diálogo atualiza o tempo decorrido do cálculo.
 pub const TIQUE: Duration = Duration::from_millis(200);
 
+/// O prazo de segurança de um cálculo: passado, ele é cancelado (sem desenho gravado) e o diálogo diz que o tempo
+/// esgotou. O cálculo de uma cena grande leva 1 a 2 s, então dois minutos sobram.
+pub const PRAZO_DO_CALCULO: Duration = Duration::from_secs(120);
+
 /// A mensagem quando a thread do cálculo entra em pânico: nada foi gravado.
 const FALHA_INTERNA: &str = "Falha interna ao calcular a vista do corte; nada foi alterado.";
 
 /// A mensagem quando o usuário cancela: o resultado que ainda chegar é descartado.
-const CANCELADO_PELO_USUARIO: &str = "Cancelado. O cálculo que já tinha começado termina em segundo plano, \
-     e o resultado é descartado.";
+const CANCELADO_PELO_USUARIO: &str = "Cancelado. O cálculo que já começou termina em segundo plano, e o resultado \
+     é descartado. Gere de novo quando ele terminar.";
+
+/// A mensagem de quem tenta gerar enquanto o cálculo cancelado ainda roda (não se empilham threads).
+const CANCELADO_AINDA_RODANDO: &str = "A vista cancelada ainda está terminando em segundo plano; espere um instante e \
+     gere de novo.";
+
+/// A mensagem quando o cálculo passa do prazo de segurança: nada foi gravado.
+fn mensagem_de_tempo_esgotado() -> String {
+    format!(
+        "A vista passou de {} s e foi cancelada por tempo esgotado; nada foi alterado.",
+        PRAZO_DO_CALCULO.as_secs()
+    )
+}
 
 /// Um cálculo em curso: a escala (para o estilo de cota) e quando começou (para o tempo no diálogo).
 struct Tarefa {
@@ -40,22 +59,52 @@ struct Tarefa {
 #[derive(Default)]
 pub struct EstadoDaVistaCorte {
     pub aberta: bool,
-    /// A mensagem de erro do diálogo (escala inválida, corte desligado, falha, cancelado).
+    /// A mensagem de erro do diálogo (escala inválida, corte desligado, falha, cancelado, tempo esgotado).
     pub erro: String,
     tarefa: Option<Tarefa>,
+    /// Um cálculo que foi cancelado (ou que era de um projeto que saiu) e ainda roda. O resultado dele nunca vai
+    /// para o projeto. Enquanto ele existe, nenhuma vista nova começa. Nunca coexiste com `tarefa`.
+    cancelado: Option<Calculo<Result<VistaDeCorte, ErroCorte>>>,
 }
 
 impl EstadoDaVistaCorte {
-    fn calculando(&self) -> bool {
+    pub(crate) fn calculando(&self) -> bool {
         self.tarefa.is_some()
     }
 }
 
-/// Solta o cálculo em curso e fecha o diálogo. Chamado quando o projeto muda: o resultado é do projeto que sai.
+/// Cancela o cálculo em curso: a thread fica guardada até terminar, e o resultado dela é descartado.
+fn cancelar(vista: &mut EstadoDaVistaCorte) {
+    if let Some(tarefa) = vista.tarefa.take() {
+        vista.cancelado = Some(tarefa.calculo);
+        vista.erro = CANCELADO_PELO_USUARIO.to_owned();
+    }
+}
+
+/// Solta o diálogo ao trocar de projeto: o cálculo em curso vira "cancelado" (a thread termina sozinha, e o resultado
+/// dela não entra no projeto novo).
 pub fn abandonar(vista: &mut EstadoDaVistaCorte) {
-    vista.tarefa = None;
+    if let Some(tarefa) = vista.tarefa.take() {
+        vista.cancelado = Some(tarefa.calculo);
+    }
     vista.aberta = false;
     vista.erro.clear();
+}
+
+/// Confere se um cálculo cancelado já terminou; se terminou, ele sai (e o resultado é jogado fora).
+fn ver_cancelado(vista: &mut EstadoDaVistaCorte) {
+    let terminou = vista
+        .cancelado
+        .as_ref()
+        .is_some_and(|calculo| !matches!(calculo.receber(), Ok(None)));
+    if terminou {
+        vista.cancelado = None;
+    }
+}
+
+/// A recusa de começar uma vista nova: enquanto a anterior cancelada roda, nada começa.
+fn recusa_de_comecar(vista: &EstadoDaVistaCorte) -> Option<&'static str> {
+    vista.cancelado.is_some().then_some(CANCELADO_AINDA_RODANDO)
 }
 
 /// Põe o estado no diálogo `VistaCorteUi`. Não mexe na escala nem na caixa das ocultas (são do usuário).
@@ -124,10 +173,7 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_cancelar(move || {
             ctx.com_estado_e_janela(|app, e| {
-                if e.vista_corte.calculando() {
-                    e.vista_corte.tarefa = None;
-                    e.vista_corte.erro = CANCELADO_PELO_USUARIO.to_owned();
-                }
+                cancelar(&mut e.vista_corte);
                 espelhar(app, e);
             });
         });
@@ -149,10 +195,13 @@ pub fn ligar(ctx: &Ctx) {
 }
 
 /// Começa o cálculo da vista com a escala e a caixa dadas. Erro (escala inválida, corte desligado, outro trabalho
-/// em curso, projeto só para leitura) sai na hora, sem thread, e fica no diálogo.
+/// em curso, projeto só para leitura, cálculo cancelado ainda rodando) sai na hora, sem thread, e fica no diálogo.
 fn comecar(e: &mut Estado, texto: &str, ocultas: bool) -> Result<(), String> {
     if e.vista_corte.calculando() {
         return Ok(());
+    }
+    if let Some(recusa) = recusa_de_comecar(&e.vista_corte) {
+        return Err(recusa.to_owned());
     }
     if let Some(recusa) = crate::trabalho_de_bloco::recusa_de_novo_trabalho(e) {
         return Err(recusa.to_owned());
@@ -163,8 +212,10 @@ fn comecar(e: &mut Estado, texto: &str, ocultas: bool) -> Result<(), String> {
         .projeto
         .sessao
         .preparar_vista_de_corte(escala, ocultas, &data_hora)?;
-    let calculo = Calculo::iniciar("vista-corte", move || pedido.calcular())
-        .map_err(|erro| erro.to_string())?;
+    let calculo = Calculo::iniciar("vista-corte", move || {
+        pedido.calcular_com_prazo(PRAZO_DO_CALCULO)
+    })
+    .map_err(|erro| erro.to_string())?;
     e.vista_corte.erro.clear();
     e.vista_corte.tarefa = Some(Tarefa {
         calculo,
@@ -175,9 +226,10 @@ fn comecar(e: &mut Estado, texto: &str, ocultas: bool) -> Result<(), String> {
 }
 
 /// Chamado pelo timer da janela: atualiza o tempo decorrido e, quando o cálculo termina, guarda a vista como desenho
-/// do projeto e a abre na Planta (ou põe o erro no diálogo).
+/// do projeto (ou põe o erro no diálogo). O cálculo cancelado só é visto para saber se já terminou.
 pub fn tique(ctx: &Ctx) {
     ctx.com_estado_e_janela(|app, e| {
+        ver_cancelado(&mut e.vista_corte);
         let Some((escala, recebido)) = e
             .vista_corte
             .tarefa
@@ -202,8 +254,9 @@ pub fn tique(ctx: &Ctx) {
                     Ok((_, avisos)) => {
                         e.vista_corte.aberta = false;
                         e.vista_corte.erro.clear();
-                        let mut mensagem =
-                            format!("Vista 2D guardada como «{nome}» e aberta na Planta.");
+                        let mut mensagem = format!(
+                            "Vista 2D guardada como «{nome}». Abra-a pelo seletor da Planta; o desenho livre não muda."
+                        );
                         for aviso in avisos {
                             mensagem.push(' ');
                             mensagem.push_str(&aviso);
@@ -214,6 +267,8 @@ pub fn tique(ctx: &Ctx) {
                     Err(erro) => e.vista_corte.erro = erro,
                 }
             }
+            // Cancelado chega aqui só pelo prazo: o cancelamento do usuário descarta o resultado antes.
+            Err(ErroCorte::Cancelado) => e.vista_corte.erro = mensagem_de_tempo_esgotado(),
             Err(erro) => e.vista_corte.erro = erro.to_string(),
         }
         espelhar(app, e);
@@ -223,6 +278,7 @@ pub fn tique(ctx: &Ctx) {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use std::sync::mpsc;
 
     #[test]
     fn escala_aceita_inteiro_com_ou_sem_o_um_dois_pontos() {
@@ -237,15 +293,50 @@ mod testes {
     }
 
     #[test]
-    fn abandonar_solta_o_calculo_e_fecha_o_dialogo() {
+    fn abandonar_solta_o_dialogo_e_guarda_o_calculo_ate_ele_acabar() {
         let mut vista = EstadoDaVistaCorte {
             aberta: true,
             erro: "antigo".into(),
-            tarefa: None,
+            ..EstadoDaVistaCorte::default()
         };
         abandonar(&mut vista);
         assert!(!vista.aberta);
         assert!(vista.erro.is_empty());
         assert!(!vista.calculando());
+    }
+
+    #[test]
+    fn cancelado_que_ainda_roda_recusa_a_vista_nova_ate_terminar() {
+        // Um cálculo que só termina quando o teste manda (no lugar do cálculo de verdade).
+        let (soltar, esperar) = mpsc::channel::<()>();
+        let calculo = Calculo::iniciar("teste-cancelado", move || {
+            let _ = esperar.recv();
+            Err(ErroCorte::Cancelado)
+        })
+        .expect("a thread de teste");
+        let mut vista = EstadoDaVistaCorte {
+            cancelado: Some(calculo),
+            ..EstadoDaVistaCorte::default()
+        };
+        assert_eq!(recusa_de_comecar(&vista), Some(CANCELADO_AINDA_RODANDO));
+        ver_cancelado(&mut vista);
+        assert!(vista.cancelado.is_some(), "a thread ainda espera");
+        soltar.send(()).expect("solta a thread");
+        for _ in 0..500 {
+            ver_cancelado(&mut vista);
+            if vista.cancelado.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(vista.cancelado.is_none(), "o cancelado sai quando termina");
+        assert_eq!(recusa_de_comecar(&vista), None);
+    }
+
+    #[test]
+    fn tempo_esgotado_diz_o_prazo() {
+        let msg = mensagem_de_tempo_esgotado();
+        assert!(msg.contains("120 s"), "{msg}");
+        assert!(msg.contains("tempo esgotado"), "{msg}");
     }
 }

@@ -203,6 +203,10 @@ export component Janela inherits Window {
     in property <image> prancha-textura;
     in property <[string]> planta-opcoes;
     in property <int> planta-vista;
+    // O seletor de desenho da Planta: "Desenho livre" e as vistas de corte gravadas (só aparece com alguma vista).
+    in property <[string]> planta-desenhos;
+    in property <int> planta-desenho-atual;
+    callback planta-escolher-desenho(int);
     in property <string> planta-escala;
     in property <string> planta-cursor;
     in property <string> planta-aviso;
@@ -1567,6 +1571,11 @@ export component Janela inherits Window {
                             opcoes: root.planta-opcoes;
                             atual: root.planta-vista;
                             escolhida(i) => { root.planta-escolher-vista(i); }
+                        }
+                        if root.planta-desenhos.length > 1: SeletorDeVista {
+                            opcoes: root.planta-desenhos;
+                            atual: root.planta-desenho-atual;
+                            escolhida(i) => { root.planta-escolher-desenho(i); }
                         }
                         Botao {
                             altura: 36px;

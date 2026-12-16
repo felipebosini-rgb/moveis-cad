@@ -1370,6 +1370,7 @@ fn referencia_do_ambiente(s: &mut Sessao, amb: Id<modelo::Ambiente>) {
                 dono: modelo::DonoDesenho::Ambiente { ambiente: amb },
                 nome: "Referência DWG".into(),
                 documento: doc,
+                origem: modelo::OrigemDesenho::Livre,
             });
             Ok(())
         })

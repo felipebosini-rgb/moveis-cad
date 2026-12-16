@@ -40,15 +40,20 @@ pub(crate) struct Trecho {
     pub oculta: bool,
 }
 
-/// O quadro da saída: a base da vista (eixos unitários, no sistema do modelo) e o deslocamento, em mm, que se
-/// subtrai das coordenadas absolutas. A vista olha na direção da normal do plano (do lado que fica): corte
-/// horizontal = planta cortada, em coordenadas do projeto (sem deslocamento); corte vertical = a horizontal
-/// conta da origem do plano e a vertical do piso, como `cad2d::vistas::gerar_corte` (R6). Sem espelhamento:
-/// o lado direito sai com x de 0 para a frente, nunca negativo.
+/// O quadro da saída: a base da vista (eixos unitários, no sistema do modelo), o deslocamento, em mm, que se
+/// subtrai das coordenadas absolutas, e o sinal do x. A vista olha na direção da normal do plano (do lado que
+/// fica): corte horizontal = planta cortada, em coordenadas do projeto (sem deslocamento); corte vertical = a
+/// horizontal conta da origem do plano e a vertical do piso, como `cad2d::vistas::gerar_corte` (R6).
+///
+/// No horizontal olhando para cima (corte invertido, normal +Z), o `Proj` do upstream tem `right = −X`: sem
+/// correção a planta sairia espelhada, com x negativo. Por isso o x sai com o sinal do projeto (x = X e y = Y,
+/// a planta de forro refletida, igual à planta). No vertical o sinal é sempre `+1`: o lado direito sai com x de
+/// 0 para a frente, nunca negativo (R6).
 pub(crate) struct Quadro {
     right: DVec3,
     up: DVec3,
     desloc: [f64; 2],
+    sinal_x: f64,
 }
 
 impl Quadro {
@@ -56,14 +61,16 @@ impl Quadro {
         let n = plano.normal();
         let proj = Proj::new(DVec3::ZERO, DVec3::from_array(n), 1.0, [0.0, 0.0]);
         // No vertical o `up` é o Z (ver `Plano::vertical_por_dois_pontos`): a cota do piso desce a vista.
-        let desloc = match plano.origem_h() {
-            Some(origem) => [DVec3::from_array(origem).dot(proj.right), piso_mm],
-            None => [0.0, 0.0],
+        let (desloc, sinal_x) = match plano.origem_h() {
+            Some(origem) => ([DVec3::from_array(origem).dot(proj.right), piso_mm], 1.0),
+            // Horizontal: o `right` é ±X. Olhando para cima ele sai −X, e o sinal o devolve para +X.
+            None => ([0.0, 0.0], if proj.right.x < 0.0 { -1.0 } else { 1.0 }),
         };
         Quadro {
             right: proj.right,
             up: proj.up,
             desloc,
+            sinal_x,
         }
     }
 
@@ -73,9 +80,13 @@ impl Quadro {
         self.ajustar([p.dot(self.right), p.dot(self.up)])
     }
 
-    /// O deslocamento aplicado a uma coordenada absoluta (mm), como a que sai do `hidden`.
+    /// A coordenada de saída (mm) a partir de uma coordenada absoluta (mm, no `right`/`up` do upstream): aplica o
+    /// sinal do x e tira o deslocamento. É o caminho de `saida` e o das linhas do `hidden`.
     pub(crate) fn ajustar(&self, absoluta: [f64; 2]) -> [f64; 2] {
-        [absoluta[0] - self.desloc[0], absoluta[1] - self.desloc[1]]
+        [
+            self.sinal_x * absoluta[0] - self.desloc[0],
+            absoluta[1] - self.desloc[1],
+        ]
     }
 }
 

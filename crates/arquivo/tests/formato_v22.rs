@@ -104,6 +104,7 @@ pub fn projeto_completo_v22() -> Projeto {
                 dono: DonoDesenho::Vista { vista: fixo(0x500) },
                 nome: "Cotas do corte AA".into(),
                 documento,
+                origem: modelo::OrigemDesenho::Livre,
             },
         )?;
         Ok(())

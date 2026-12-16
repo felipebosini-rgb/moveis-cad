@@ -290,6 +290,7 @@ fn desenho_grande_pesa_na_ordem_do_desenho() {
                 dono: DonoDesenho::Projeto,
                 nome: "d".into(),
                 documento: doc,
+                origem: modelo::OrigemDesenho::Livre,
             });
             Ok(())
         })

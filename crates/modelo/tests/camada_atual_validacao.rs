@@ -14,6 +14,7 @@ fn inserir(documento: Documento2D) -> Result<(), Erro> {
                 dono: DonoDesenho::Projeto,
                 nome: "Planta".into(),
                 documento,
+                origem: modelo::OrigemDesenho::Livre,
             });
             Ok(())
         })

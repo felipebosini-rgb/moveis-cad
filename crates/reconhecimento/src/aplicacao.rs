@@ -1026,6 +1026,7 @@ impl EstadoConferenciaPlanta {
                     dono: DonoDesenho::Ambiente { ambiente: id_amb },
                     nome: "Referência DWG".to_string(),
                     documento: doc_ref,
+                    origem: modelo::OrigemDesenho::Livre,
                 });
                 desenho_referencia = Some(id_des);
             }
@@ -1036,6 +1037,7 @@ impl EstadoConferenciaPlanta {
                     dono: DonoDesenho::Ambiente { ambiente: id_amb },
                     nome: "Referência Terreno".to_string(),
                     documento: doc_ter,
+                    origem: modelo::OrigemDesenho::Livre,
                 });
                 desenho_terreno = Some(id_ter);
             }

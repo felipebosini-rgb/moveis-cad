@@ -27,11 +27,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use cad2d::vistas::{AvisoDaVista, CodigoDeAviso, LimitesDaVista, Vista};
+use std::time::Duration;
+
+use cad2d::vistas::{AvisoDaVista, CodigoDeAviso, Vista};
 use modelo::{
     COR_POR_CAMADA, Camada, Documento2D, ESPESSURA_POR_CAMADA, Entidade2D, Forma2D, Linha,
     Propriedades, TipoLinha, Vetor3D,
 };
+use sketchcraft::deadline;
 
 pub mod contorno;
 mod emenda;
@@ -54,6 +57,11 @@ pub const ESCALA_MAXIMA: u32 = 1000;
 
 const TRACEJADO: &str = "DASHED";
 
+/// Teto de entidades da vista por padrão. Uma linha de desenho ocupa cerca de 650 bytes de JSON no `.axarq` e o
+/// limite de uma entrada JSON é 64 MiB: passando de ~100 mil entidades o projeto deixa de gravar. Com 80 mil há
+/// folga, e o editor ainda mede o JSON antes de guardar a vista (o total do arquivo).
+pub const TETO_DE_ENTIDADES_PADRAO: usize = 80_000;
+
 /// Uma malha da cena, em milímetros (Z para cima). Triângulos e arestas indexam `posicoes`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MalhaCorte {
@@ -74,7 +82,7 @@ pub struct OpcoesCorte {
     pub cover: bool,
     /// Data e hora do desenho, para o nome da vista ("Corte 3D (data_hora)").
     pub data_hora: String,
-    /// Teto de entidades da vista (o das vistas do cad2d por padrão). Passando dele, o desenho sai parcial com
+    /// Teto de entidades da vista ([`TETO_DE_ENTIDADES_PADRAO`], 80 mil, por padrão: cabe no `.axarq`). Passando dele, o desenho sai parcial com
     /// um aviso `LimiteDeEntidades`; a ordem de corte é o cortado, depois as visíveis e por último as ocultas.
     pub max_entidades: usize,
     /// Cota do piso (mm), de onde a vertical do corte vertical conta (como o piso do nível no `cad2d`). Só vale no
@@ -89,7 +97,7 @@ impl Default for OpcoesCorte {
             beyond: false,
             cover: true,
             data_hora: String::new(),
-            max_entidades: LimitesDaVista::default().max_entidades,
+            max_entidades: TETO_DE_ENTIDADES_PADRAO,
             piso_mm: 0.0,
         }
     }
@@ -137,7 +145,19 @@ pub(crate) struct Malha {
     pub arestas: Vec<[u32; 2]>,
 }
 
-/// Gera a vista 2D do corte. Sem nada do lado que fica (cena vazia, plano sem peças), sai uma vista sem linhas.
+/// Gera a vista 2D do corte com um prazo: passado `prazo` (contado a partir daqui), sai `ErroCorte::Cancelado`. É o
+/// prazo de segurança da janela (o cálculo de uma cena grande leva segundos, e uma thread não pode ficar sem fim).
+pub fn gerar_vista_corte_com_prazo(
+    malhas: &[MalhaCorte],
+    plano: &Plano,
+    opcoes: &OpcoesCorte,
+    prazo: Duration,
+) -> Result<VistaDeCorte, ErroCorte> {
+    deadline::scope(prazo, || gerar_vista_corte(malhas, plano, opcoes))
+}
+
+/// Gera a vista 2D do corte. Sem nada do lado que fica (cena vazia, plano sem peças), sai uma vista sem linhas
+/// e com o aviso `VistaVazia`.
 pub fn gerar_vista_corte(
     malhas: &[MalhaCorte],
     plano: &Plano,
@@ -212,6 +232,13 @@ pub fn gerar_vista_corte(
                 ),
             });
         }
+    }
+    if documento.modelo.is_empty() {
+        avisos.push(AvisoDaVista {
+            codigo: CodigoDeAviso::VistaVazia,
+            objeto: None,
+            mensagem: "A vista saiu sem linhas: não há nada do lado que fica do plano.".to_owned(),
+        });
     }
     Ok(VistaDeCorte {
         nome,

@@ -671,6 +671,7 @@ impl Tx<'_> {
             dono: DonoDesenho::Vista { vista },
             nome,
             documento: Documento2D::novo(),
+            origem: crate::OrigemDesenho::Livre,
         }))
     }
 
@@ -688,6 +689,7 @@ impl Tx<'_> {
             dono: DonoDesenho::Prancha { prancha },
             nome: p.nome.clone(),
             documento: p.documento_inicial(),
+            origem: crate::OrigemDesenho::Livre,
         }))
     }
 

@@ -649,12 +649,18 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
                 let Some(regiao) = cob.regiao_da_agua(ai) else {
                     continue;
                 };
-                let n = regiao.len();
+                // I5: os espigões e rincões saem da esquadria do beiral (o mesmo ponto do 3D e do IFC), e
+                // não do canto cru do contorno, que fica `beiral` mm para dentro do contorno afastado.
+                let pts: Vec<P> = regiao
+                    .iter()
+                    .map(|p| {
+                        let q = cob.ponto_do_beiral(ai, *p).unwrap_or(*p);
+                        (q.x, q.y)
+                    })
+                    .collect();
+                let n = pts.len();
                 for i in 0..n {
-                    let (a, b) = (
-                        (regiao[i].x, regiao[i].y),
-                        (regiao[(i + 1) % n].x, regiao[(i + 1) % n].y),
-                    );
+                    let (a, b) = (pts[i], pts[(i + 1) % n]);
                     let repetida = vistas.iter().any(|&(p, q)| {
                         (dist(p, a) < TOL && dist(q, b) < TOL)
                             || (dist(p, b) < TOL && dist(q, a) < TOL)

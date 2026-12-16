@@ -306,6 +306,52 @@ impl Cobertura {
         let lado = self.lado_da_aresta(k)?;
         Some((lado.nx, lado.ny))
     }
+
+    /// Posição em planta de um ponto `p` da região da água `indice`, com o beiral (I5). Só os pontos
+    /// na aresta de beiral desta água descem para fora, `beiral` mm; os outros voltam iguais. Num canto
+    /// do contorno, o ponto vai para a esquadria: a interseção das duas retas de beiral deslocadas para
+    /// fora (a desta água e a da aresta vizinha do contorno), para que as águas vizinhas se encontrem no
+    /// mesmo ponto. Esquadria longe demais (mais de 4 x `beiral`, canto agudo) ou quase colinear cai na
+    /// normal da própria água. `None` nos mesmos casos que `normal_da_agua`.
+    pub fn ponto_do_beiral(&self, indice: usize, p: PontoPlanta) -> Option<PontoPlanta> {
+        let agua = self.aguas.get(indice)?;
+        let k = self.indice_da_aresta(agua.aresta_baixa)?;
+        let minha = self.lado_da_aresta(k)?;
+        if minha.distancia(p).abs() >= 1e-6 {
+            return Some(p);
+        }
+        let pela_normal =
+            PontoPlanta::novo(p.x - minha.nx * self.beiral, p.y - minha.ny * self.beiral);
+        if self.beiral <= 1e-9 {
+            return Some(pela_normal);
+        }
+        let n = self.contorno.len();
+        let vizinha = if distancia_planta(p, self.contorno[k]) < 1e-6 {
+            (k + n - 1) % n
+        } else if distancia_planta(p, self.contorno[(k + 1) % n]) < 1e-6 {
+            (k + 1) % n
+        } else {
+            return Some(pela_normal);
+        };
+        let Some(outra) = self.lado_da_aresta(vizinha) else {
+            return Some(pela_normal);
+        };
+        // Retas deslocadas para fora: n · q = n · origem - beiral, para as duas arestas.
+        let c1 = minha.nx * minha.origem.x + minha.ny * minha.origem.y - self.beiral;
+        let c2 = outra.nx * outra.origem.x + outra.ny * outra.origem.y - self.beiral;
+        let det = minha.nx * outra.ny - minha.ny * outra.nx;
+        if det.abs() < 1e-9 {
+            return Some(pela_normal);
+        }
+        let esquadria = PontoPlanta::novo(
+            (c1 * outra.ny - minha.ny * c2) / det,
+            (minha.nx * c2 - c1 * outra.nx) / det,
+        );
+        if distancia_planta(esquadria, p) > 4.0 * self.beiral {
+            return Some(pela_normal);
+        }
+        Some(esquadria)
+    }
 }
 
 /// Reta de uma aresta de beiral, com a normal para dentro do contorno.

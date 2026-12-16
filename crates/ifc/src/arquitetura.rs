@@ -1094,10 +1094,9 @@ fn plano_da_agua(cob: &Cobertura, indice: usize, origem: (f64, f64)) -> Option<P
     ];
     let mut contorno = Vec::with_capacity(regiao.len());
     for p in &regiao {
-        // Pontos da aresta de beiral descem para fora (`-beiral` na normal), como no 3D.
-        let d = (p.x - pa.x) * nx + (p.y - pa.y) * ny;
-        let recuo = if d.abs() < 1e-6 { cob.beiral } else { 0.0 };
-        let (qx, qy) = (p.x - nx * recuo, p.y - ny * recuo);
+        // Pontos da aresta de beiral descem para fora, como no 3D (canto: esquadria, I5).
+        let q = cob.ponto_do_beiral(indice, *p).unwrap_or(*p);
+        let (qx, qy) = (q.x, q.y);
         let d = (qx - pa.x) * nx + (qy - pa.y) * ny;
         let (ux, uy) = (qx - pa.x, qy - pa.y);
         let x = ux * eixo_x[0] + uy * eixo_x[1];

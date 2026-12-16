@@ -288,18 +288,12 @@ fn malha_da_cobertura(
             continue;
         };
         let incl = agua.caimento.unwrap_or(0.0) / 100.0;
+        // Na aresta de beiral o ponto desce para fora (canto: esquadria, ver `ponto_do_beiral`), e a
+        // altura sai do plano da própria água: `z = z_base + d * incl`, com d = -beiral na borda.
         let no_plano = |p: PontoPlanta| -> V3 {
-            let d = (p.x - pa.x) * nx + (p.y - pa.y) * ny;
-            if d.abs() < 1e-6 {
-                // Na aresta de beiral: o beiral desce para fora, no mesmo plano da água.
-                v3(
-                    p.x - nx * cob.beiral,
-                    p.y - ny * cob.beiral,
-                    z_base - cob.beiral * incl,
-                )
-            } else {
-                v3(p.x, p.y, z_base + d * incl)
-            }
+            let q = cob.ponto_do_beiral(indice, p).unwrap_or(p);
+            let d = (q.x - pa.x) * nx + (q.y - pa.y) * ny;
+            v3(q.x, q.y, z_base + d * incl)
         };
         for (i0, i1, i2) in triangular_poligono(&regiao) {
             let a0 = no_plano(regiao[i0]);
@@ -947,6 +941,68 @@ mod testes_cobertura {
             .map(|v| v[2])
             .fold(f64::NEG_INFINITY, f64::max);
         assert!(zmax > 1_000.0, "a água não subiu: topo em {zmax}");
+    }
+
+    /// I5: telhado de 4 águas (8000 x 6000, caimento 30%, beiral 600). Antes, cada água empurrava o
+    /// canto do beiral só na própria normal: a sul punha o canto em (0, -600) e a oeste em (-600, 0),
+    /// e abria uma fenda ao longo de cada espigão. Agora os cantos vão para a esquadria, (-600, -600).
+    #[test]
+    fn i5_beiral_de_4_aguas_fecha_nos_cantos() {
+        let aguas = (0..4)
+            .map(|i| Agua {
+                aresta_baixa: (i, (i + 1) % 4),
+                caimento: Some(30.0),
+            })
+            .collect();
+        let mut cob = cobertura(retangulo(8_000.0, 6_000.0), aguas);
+        cob.beiral = 600.0;
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        // Pontos da borda de beiral: a base da placa desce `beiral x caimento` = 180 mm.
+        let z_beiral = -600.0 * 0.30;
+        let na_borda: Vec<[f64; 3]> = (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .filter(|v| (v[2] - z_beiral).abs() < 1e-6)
+            .collect();
+        for (x, y) in [
+            (-600.0, -600.0),
+            (8_600.0, -600.0),
+            (8_600.0, 6_600.0),
+            (-600.0, 6_600.0),
+        ] {
+            assert!(
+                na_borda
+                    .iter()
+                    .any(|v| (v[0] - x).abs() < 0.01 && (v[1] - y).abs() < 0.01),
+                "canto do beiral ({x}, {y}) não está na malha: as águas vizinhas se separam"
+            );
+        }
+    }
+
+    /// I5: a área projetada das águas (só as faces de cima, que têm sentido anti-horário) é a do
+    /// contorno afastado 600 mm: 9200 x 7200. Fenda diminui a área; sobreposição aumenta.
+    #[test]
+    fn i5_area_projetada_das_aguas_e_o_contorno_expandido_pelo_beiral() {
+        let aguas = (0..4)
+            .map(|i| Agua {
+                aresta_baixa: (i, (i + 1) % 4),
+                caimento: Some(30.0),
+            })
+            .collect();
+        let mut cob = cobertura(retangulo(8_000.0, 6_000.0), aguas);
+        cob.beiral = 600.0;
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let area_do_topo: f64 = (0..m.triangulos.len())
+            .map(|ti| {
+                let [a, b, c] = m.vertices_do_triangulo(ti);
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0
+            })
+            .filter(|area| *area > 0.0)
+            .sum();
+        let esperada = 9_200.0 * 7_200.0;
+        assert!(
+            (area_do_topo - esperada).abs() < 1.0,
+            "área projetada {area_do_topo} mm² (esperado {esperada} mm²)"
+        );
     }
 }
 

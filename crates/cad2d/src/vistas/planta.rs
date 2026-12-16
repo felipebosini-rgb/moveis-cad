@@ -12,7 +12,7 @@ use modelo::{
 
 use super::construtor::{Construtor, Padrao, camadas};
 use super::geo::{
-    P, Poligono, TOL, area_com_sinal, caixa_dos_pontos, contorno_da_uniao,
+    P, Poligono, TOL, area_com_sinal, area_dos_lacos_de_fora, caixa_dos_pontos, contorno_da_uniao,
     contorno_da_uniao_retangular, cruz, dist, dot, mul, norma, soma, sub,
 };
 use super::ids::TipoDeVista;
@@ -386,6 +386,33 @@ pub(crate) fn pontos_do_nivel(
 /// Legenda da planta do caderno (D7, itens 4 e 5): uma linha por item, com um trecho na camada do
 /// item e o texto ao lado. Fica à direita das paredes do nível, de cima para baixo, em mm de papel
 /// (o tamanho do texto é o mínimo de 2,5 mm de papel).
+/// A área, em mm², da projeção das paredes de um nível no piso (R6 da revisão do PR 144): a união das
+/// peças de cada parede, sem os vãos, com as junções cortadas como na planta; a soma dos laços de fora
+/// (o contorno externo, sem os cômodos). `None` se o nível não tem parede, ou se o corte passou do teto
+/// de trabalho (o carimbo então usa os cômodos, com aviso).
+pub(crate) fn area_da_projecao_das_paredes(
+    projeto: &Projeto,
+    nivel: Option<Id<Nivel>>,
+) -> Option<f64> {
+    let limites = super::LimitesDaVista::default();
+    let mut avisos = Vec::new();
+    let paredes = paredes_do_nivel(projeto, nivel, None, &limites, &mut avisos);
+    let polis: Vec<Poligono> = paredes
+        .iter()
+        .flat_map(|g| pecas_da_parede(g, &[]))
+        .filter_map(Poligono::novo)
+        .collect();
+    if polis.is_empty() {
+        return None;
+    }
+    let mut trabalho = limites.max_trabalho;
+    let (pedacos, completo) = contorno_da_uniao(&polis, &mut trabalho, 2000.0);
+    if !completo {
+        return None;
+    }
+    Some(area_dos_lacos_de_fora(&pedacos))
+}
+
 fn desenhar_legenda_da_planta(
     c: &mut Construtor<'_>,
     projeto: &Projeto,

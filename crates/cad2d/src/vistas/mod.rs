@@ -55,7 +55,9 @@ pub use construtor::{ESTILO_DE_COTA, camadas};
 // tabela de penas "Axiordos ABNT" conferir que elas já estão na série da NBR 8403.
 #[cfg(test)]
 pub(crate) use construtor::CAMADAS as CAMADAS_DAS_VISTAS;
-pub(crate) use planta::{nivel_de_planta_da_parede, pontos_do_nivel};
+pub(crate) use planta::{
+    area_da_projecao_das_paredes, nivel_de_planta_da_parede, nivel_mais_baixo, pontos_do_nivel,
+};
 
 use modelo::{Ambiente, Documento2D, Entidade2D, Id, IdQualquer, Nivel};
 

@@ -381,6 +381,88 @@ fn r10_contato_e_endereco_longos_saem_inteiros() {
     assert!(t.iter().any(|s| s == contato), "contato cortado: {t:?}");
 }
 
+/// Os dados do escritório de teste (os do carimbo, sem nada que a área mexa).
+fn dados_de_teste() -> DadosDoCarimboDoCaderno {
+    DadosDoCarimboDoCaderno {
+        escritorio: "Atelier Exemplo".into(),
+        arquiteto: "Ana".into(),
+        registro: "CAU A1".into(),
+        telefone: String::new(),
+        email: String::new(),
+        site: String::new(),
+        carimbo_da_empresa: None,
+    }
+}
+
+/// O valor de AREA_CONSTRUIDA no carimbo da primeira prancha do caderno, e os avisos do plano.
+fn area_construida_do_caderno(projeto: &mut Projeto) -> (String, Vec<String>) {
+    let plano = gerar_com_dados(projeto, &OpcoesDoCaderno::default(), &dados_de_teste());
+    let avisos = plano.avisos.iter().map(|a| a.to_string()).collect();
+    let res = aplicar(projeto, &plano).unwrap();
+    let valor = projeto
+        .obter(res.pranchas_criadas[0])
+        .and_then(|p| p.carimbo.campos.get("AREA_CONSTRUIDA").cloned())
+        .unwrap_or_default();
+    (valor, avisos)
+}
+
+/// R6: a área construída é a projeção das paredes por nível. A casa D7 tem dois pavimentos, cada um
+/// com as paredes externas de 150 mm centradas em 8000 x 6000: o contorno externo é 8150 x 6150 mm,
+/// ou 50,1225 m². Conta: 2 x 50,1225 = 100,245 m², que sai 100,25 (e não 96,00, a soma dos cômodos).
+#[test]
+fn r6_area_construida_e_a_projecao_das_paredes_por_nivel() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let (valor, avisos) = area_construida_do_caderno(&mut casa.projeto);
+    assert_eq!(valor, "100,25 m²");
+    assert!(
+        avisos.iter().all(|a| !a.contains("não tem parede")),
+        "{avisos:?}"
+    );
+}
+
+/// R6: um nível sem paredes soma os cômodos dele, com aviso. Sem as paredes do Superior, a área é a
+/// projeção do Térreo (50,1225 m²) mais os 48,00 m² dos cômodos do Superior (24 m² do dormitório 1,
+/// 15,20 m² e 8,80 m² das duas peças da direita): 98,1225, que sai 98,12.
+#[test]
+fn r6_nivel_sem_paredes_soma_os_comodos_com_aviso() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let amb_s = casa
+        .projeto
+        .ambientes()
+        .iter()
+        .find(|(_, a)| a.nome == "Pavimento Superior")
+        .map(|(id, _)| id)
+        .expect("o ambiente do Superior");
+    let paredes_do_superior: Vec<Id<modelo::Parede>> = casa
+        .projeto
+        .paredes()
+        .iter()
+        .filter(|(_, p)| p.ambiente == amb_s)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(
+        paredes_do_superior.len(),
+        6,
+        "a casa D7 tem seis paredes no Superior"
+    );
+    casa.projeto
+        .transacao("tirar as paredes do Superior", |tx| {
+            for id in &paredes_do_superior {
+                tx.remover_parede_em_cascata(*id)?;
+            }
+            Ok(())
+        })
+        .expect("as paredes saem");
+    let (valor, avisos) = area_construida_do_caderno(&mut casa.projeto);
+    assert_eq!(valor, "98,12 m²");
+    assert!(
+        avisos
+            .iter()
+            .any(|a| a.contains("O nível Superior não tem parede")),
+        "{avisos:?}"
+    );
+}
+
 /// R4 (revisão do PR 144): as chaves que o caderno usa para si não são campos livres (o painel da prancha
 /// e a edição à mão as recusam). Os campos que a pessoa preenche continuam livres.
 #[test]

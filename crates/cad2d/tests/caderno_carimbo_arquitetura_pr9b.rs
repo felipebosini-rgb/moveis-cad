@@ -172,15 +172,11 @@ fn dados_do_escritorio_e_das_areas_vao_para_o_carimbo_de_cada_prancha() {
         campo(&casa.projeto, id, "AREA_TERRENO").as_deref(),
         Some("168,00 m²")
     );
-    let area_construida: f64 = casa
-        .projeto
-        .comodos()
-        .iter()
-        .map(|(_, c)| c.area_m2())
-        .sum();
+    // R6 (revisão do PR 144): a área construída é a projeção das paredes por nível, não a soma dos
+    // cômodos (96,00 m²). Dois pavimentos de 8150 x 6150 mm de contorno externo: 2 x 50,1225 m².
     assert_eq!(
         campo(&casa.projeto, id, "AREA_CONSTRUIDA"),
-        Some(format!("{area_construida:.2} m²").replace('.', ",")),
+        Some("100,25 m²".to_owned()),
     );
 }
 

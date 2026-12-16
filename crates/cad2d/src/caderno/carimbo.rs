@@ -17,8 +17,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use modelo::{
-    Bloco, Camada, Carimbo, Documento2D, Entidade2D, Forma2D, FormatoDaPrancha, Id, Insercao,
-    MargensDaPrancha, ModeloDoCarimbo, PontoPlanta, Prancha, Projeto, Propriedades, Uuid,
+    Bloco, Camada, Carimbo, Comodo, Documento2D, Entidade2D, Forma2D, FormatoDaPrancha, Id,
+    Insercao, MargensDaPrancha, ModeloDoCarimbo, Nivel, Polilinha, PontoPlanta, Prancha, Projeto,
+    Propriedades, Uuid,
 };
 
 use crate::prancha::PacoteDoCarimbo;
@@ -27,7 +28,7 @@ use crate::prancha::carimbo::{
     NOME_DO_BLOCO_ARQUITETURA, altura_do_carimbo, altura_do_carimbo_arquitetura,
     bloco_do_carimbo_arquitetura,
 };
-use crate::vistas::CAMADA_REF_TERRENO;
+use crate::vistas::{CAMADA_REF_TERRENO, area_da_projecao_das_paredes, nivel_mais_baixo};
 
 /// A chave do `Carimbo::campos` com o registro (JSON) dos campos que o caderno escreveu na prancha.
 pub const CAMPO_DO_CADERNO: &str = "CAMPOS_DO_CADERNO";
@@ -214,7 +215,8 @@ fn altura_do_pacote(pacote: &PacoteDoCarimbo) -> Option<f64> {
 }
 
 /// A área do terreno em m²: o maior polígono fechado da camada `AX-REF-TERRENO` (o contorno do
-/// lote, em qualquer desenho do projeto). `None` se o projeto não tem contorno fechado.
+/// lote, em qualquer desenho do projeto). `None` se o projeto não tem contorno fechado. Fechada é a
+/// polilinha marcada como fechada ou que repete o primeiro ponto no fim (R6 da revisão do PR 144).
 pub fn area_do_terreno_m2(projeto: &Projeto) -> Option<f64> {
     let mut maior: Option<f64> = None;
     for (_, des) in projeto.desenhos().iter() {
@@ -225,14 +227,12 @@ pub fn area_do_terreno_m2(projeto: &Projeto) -> Option<f64> {
             let Forma2D::Polilinha(pl) = &ent.forma else {
                 continue;
             };
-            if !pl.fechada || pl.vertices.len() < 3 {
+            let Some(pontos) = contorno_fechado_da_polilinha(pl) else {
+                continue;
+            };
+            if pontos.len() < 3 {
                 continue;
             }
-            let pontos: Vec<PontoPlanta> = pl
-                .vertices
-                .iter()
-                .map(|v| PontoPlanta::novo(v.x, v.y))
-                .collect();
             let area = modelo::area_com_sinal(&pontos).abs();
             if maior.is_none_or(|m| area > m) {
                 maior = Some(area);
@@ -242,15 +242,108 @@ pub fn area_do_terreno_m2(projeto: &Projeto) -> Option<f64> {
     maior.map(|mm2| mm2 / 1_000_000.0)
 }
 
-/// A área construída em m²: a soma das áreas dos cômodos (todos os pavimentos). `None` sem cômodo.
-pub fn area_construida_m2(projeto: &Projeto) -> Option<f64> {
-    let mut total = 0.0;
-    let mut tem = false;
-    for (_, c) in projeto.comodos().iter() {
-        total += c.area_m2();
-        tem = true;
+/// Os pontos do contorno de uma polilinha, com os arcos (bojo) aproximados por segmentos. `None` se a
+/// polilinha não fecha: nem marcada como fechada, nem repetindo o primeiro ponto no fim.
+fn contorno_fechado_da_polilinha(pl: &Polilinha) -> Option<Vec<PontoPlanta>> {
+    let v = &pl.vertices;
+    // Dois vértices bastam quando um arco fecha a figura (um meio disco).
+    if v.len() < 2 {
+        return None;
     }
-    tem.then_some(total)
+    let (primeiro, ultimo) = (v[0], v[v.len() - 1]);
+    let repete =
+        (primeiro.x - ultimo.x).hypot(primeiro.y - ultimo.y) <= modelo::TOLERANCIA_POLIGONO;
+    let n = if pl.fechada {
+        v.len()
+    } else if repete {
+        v.len() - 1
+    } else {
+        return None;
+    };
+    let mut pontos = Vec::new();
+    for i in 0..n {
+        let a = PontoPlanta::novo(v[i].x, v[i].y);
+        let w = v[(i + 1) % v.len()];
+        let b = PontoPlanta::novo(w.x, w.y);
+        pontos.extend(pontos_do_segmento(a, b, v[i].bojo));
+    }
+    Some(pontos)
+}
+
+/// Os pontos de um trecho de `a` até `b` (sem `b`, que é o início do trecho seguinte). Um trecho com
+/// bojo `k` é um arco de ângulo incluído `4 * atan(k)`, com o centro do lado esquerdo do trecho se
+/// `k > 0`; o arco vira segmentos de no máximo `360 / 96` graus.
+fn pontos_do_segmento(a: PontoPlanta, b: PontoPlanta, bojo: f64) -> Vec<PontoPlanta> {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let corda = dx.hypot(dy);
+    if bojo.abs() < 1e-12 || corda <= modelo::TOLERANCIA_POLIGONO {
+        return vec![a];
+    }
+    let theta = 4.0 * bojo.atan();
+    let d = (corda / 2.0) * (1.0 - bojo * bojo) / (2.0 * bojo);
+    let (mx, my) = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+    let (cx, cy) = (mx - dy / corda * d, my + dx / corda * d);
+    let r = (a.x - cx).hypot(a.y - cy);
+    let inicio = (a.y - cy).atan2(a.x - cx);
+    let passos = ((theta.abs() / std::f64::consts::TAU) * 96.0)
+        .ceil()
+        .max(2.0) as usize;
+    (0..passos)
+        .map(|k| {
+            let t = inicio + theta * k as f64 / passos as f64;
+            PontoPlanta::novo(cx + r * t.cos(), cy + r * t.sin())
+        })
+        .collect()
+}
+
+/// A área construída em m² (R6 da revisão do PR 144): por nível, a área do contorno externo das paredes
+/// no piso (a projeção, com a espessura, sem os vãos). Um nível sem parede soma a área dos cômodos dele,
+/// com aviso. `None` se o projeto não tem nem parede nem cômodo. Devolve também os avisos.
+pub fn area_construida_m2(projeto: &Projeto) -> (Option<f64>, Vec<String>) {
+    let mut total_mm2 = 0.0;
+    let mut tem = false;
+    let mut avisos = Vec::new();
+    let niveis = projeto
+        .niveis()
+        .iter()
+        .map(|(id, _)| Some(id))
+        .chain(std::iter::once(None));
+    for nivel in niveis.collect::<Vec<Option<Id<Nivel>>>>() {
+        if let Some(mm2) = area_da_projecao_das_paredes(projeto, nivel) {
+            total_mm2 += mm2;
+            tem = true;
+            continue;
+        }
+        let areas: Vec<f64> = projeto
+            .comodos()
+            .iter()
+            .filter(|(_, c)| nivel_do_comodo(projeto, c) == nivel)
+            .map(|(_, c)| c.area_m2())
+            .collect();
+        if areas.is_empty() {
+            continue;
+        }
+        total_mm2 += areas.iter().sum::<f64>() * 1_000_000.0;
+        tem = true;
+        let quem = match nivel.and_then(|id| projeto.obter(id)) {
+            Some(n) => format!("O nível {}", n.nome),
+            None => "Os cômodos sem nível".to_owned(),
+        };
+        avisos.push(format!(
+            "{quem} não tem parede: a área construída dele soma os cômodos, sem a espessura das paredes."
+        ));
+    }
+    (tem.then(|| total_mm2 / 1_000_000.0), avisos)
+}
+
+/// O nível de um cômodo para a área: o do ambiente, e o mais baixo se o ambiente não tem nível (a mesma
+/// regra da planta para as paredes).
+fn nivel_do_comodo(projeto: &Projeto, comodo: &Comodo) -> Option<Id<Nivel>> {
+    comodo
+        .ambiente
+        .and_then(|a| projeto.obter(a))
+        .and_then(|a| a.nivel)
+        .or_else(|| nivel_mais_baixo(projeto))
 }
 
 /// O valor de uma área no carimbo: `200,00 m²`, ou `A DEFINIR` se o modelo não tem o dado.
@@ -292,10 +385,9 @@ pub fn campos_do_caderno(
         "AREA_TERRENO".to_owned(),
         texto_da_area(area_do_terreno_m2(projeto)),
     );
-    campos.insert(
-        "AREA_CONSTRUIDA".to_owned(),
-        texto_da_area(area_construida_m2(projeto)),
-    );
+    let (area_construida, avisos_da_area) = area_construida_m2(projeto);
+    campos.insert("AREA_CONSTRUIDA".to_owned(), texto_da_area(area_construida));
+    avisos.extend(avisos_da_area);
     if limpar(meta.cliente.as_deref().unwrap_or("")).is_empty() {
         avisos.push(
             "O projeto não tem cliente: o carimbo das pranchas do caderno sai com CLIENTE em branco."
@@ -393,5 +485,70 @@ mod testes {
     fn area_a_definir_sem_dado() {
         assert_eq!(texto_da_area(None), "A DEFINIR");
         assert_eq!(texto_da_area(Some(168.0)), "168,00 m²");
+    }
+
+    fn vertice(x: f64, y: f64, bojo: f64) -> modelo::VerticePoli {
+        modelo::VerticePoli::novo(x, y, bojo)
+    }
+
+    fn polilinha(vertices: Vec<modelo::VerticePoli>, fechada: bool) -> Polilinha {
+        Polilinha {
+            vertices,
+            fechada,
+            largura_constante: 0.0,
+            elevacao: 0.0,
+        }
+    }
+
+    /// A área (mm²) do contorno de uma polilinha, ou `None` se ela não fecha.
+    fn area_da_polilinha(pl: &Polilinha) -> Option<f64> {
+        contorno_fechado_da_polilinha(pl).map(|p| modelo::area_com_sinal(&p).abs())
+    }
+
+    /// R6: uma polilinha que repete o primeiro ponto no fim (sem a marca de fechada) é um contorno fechado.
+    #[test]
+    fn terreno_fechado_por_repeticao_do_primeiro_ponto() {
+        let pl = polilinha(
+            vec![
+                vertice(0.0, 0.0, 0.0),
+                vertice(4000.0, 0.0, 0.0),
+                vertice(4000.0, 3000.0, 0.0),
+                vertice(0.0, 3000.0, 0.0),
+                vertice(0.0, 0.0, 0.0),
+            ],
+            false,
+        );
+        assert_eq!(area_da_polilinha(&pl), Some(12_000_000.0));
+    }
+
+    /// R6: uma polilinha aberta (sem marca e sem repetição) não é contorno do terreno.
+    #[test]
+    fn terreno_aberto_nao_e_contorno() {
+        let pl = polilinha(
+            vec![
+                vertice(0.0, 0.0, 0.0),
+                vertice(4000.0, 0.0, 0.0),
+                vertice(4000.0, 3000.0, 0.0),
+            ],
+            false,
+        );
+        assert_eq!(area_da_polilinha(&pl), None);
+    }
+
+    /// R6: um arco (bojo 1) é um semicírculo: um meio disco de raio 1000 mm tem π/2 m² (1,57). Os 96
+    /// segmentos por volta dão um erro de menos de 0,1 %.
+    #[test]
+    fn terreno_com_arco_e_aproximado_por_segmentos() {
+        let pl = polilinha(
+            vec![vertice(-1000.0, 0.0, 1.0), vertice(1000.0, 0.0, 0.0)],
+            true,
+        );
+        let esperado = std::f64::consts::PI * 1000.0 * 1000.0 / 2.0;
+        let obtido = area_da_polilinha(&pl).expect("fechada");
+        assert!(
+            (obtido - esperado).abs() / esperado < 1e-3,
+            "obtido {obtido}, esperado {esperado}"
+        );
+        assert_eq!(texto_da_area(Some(obtido / 1_000_000.0)), "1,57 m²");
     }
 }

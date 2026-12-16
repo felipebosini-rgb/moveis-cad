@@ -16,7 +16,7 @@ use editor::{LinhaDaPrevia, PreviaDoCaderno};
 use ifc::PerfilIfc;
 use modelo::FormatoDaPrancha;
 use quantitativos::PerfilQuantitativos;
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, TimerMode, VecModel};
 
 use crate::arquivo_ui::Ctx;
 use crate::{
@@ -352,10 +352,38 @@ fn opcoes_do_disco() -> (OpcoesDoCaderno, String) {
 // Estado da janela e telas
 // ---------------------------------------------------------------------------------------------
 
-/// O que a janela guarda das saídas: a tela aberta, se houver.
+/// O que a janela guarda das saídas: a tela aberta, se houver, e o adiamento da prévia (R14 da revisão
+/// do PR 144).
 #[derive(Default)]
 pub struct EstadoSaidas {
     pub tela: Option<TelaSaidas>,
+    /// O relógio que recalcula a prévia depois da última troca de escala ou folha.
+    pub previa_adiada: slint::Timer,
+    pub adiamento: Adiamento,
+}
+
+/// O atraso da prévia depois da última troca de escala ou folha: ela recalcula uma vez, quando a pessoa
+/// para de trocar (R14 da revisão do PR 144). Trocar o combo de novo antes disso reinicia o atraso.
+pub const ATRASO_DA_PREVIA: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// O número da última troca: cada troca ganha um número novo, e a prévia só recalcula para a troca que
+/// ainda é a última. Uma troca antiga não recalcula, mesmo que o relógio dela dispare.
+#[derive(Default)]
+pub struct Adiamento {
+    ultima: u64,
+}
+
+impl Adiamento {
+    /// Uma troca nova: devolve o número dela.
+    pub fn nova_troca(&mut self) -> u64 {
+        self.ultima += 1;
+        self.ultima
+    }
+
+    /// Se a troca `numero` ainda é a última.
+    pub fn e_a_ultima(&self, numero: u64) -> bool {
+        numero == self.ultima
+    }
 }
 
 /// Abre a tela de uma saída, com o perfil de fábrica padrão.
@@ -418,13 +446,35 @@ pub(crate) fn fechar(app: &Janela, e: &mut Estado) {
     espelhar(app, e);
 }
 
-/// Muda as opções do caderno da tela e atualiza a prévia.
-fn mudar_caderno(app: &Janela, e: &mut Estado, mudanca: impl FnOnce(&mut OpcoesDoCaderno)) {
+/// Muda as opções do caderno da tela. A prévia recalcula `ATRASO_DA_PREVIA` depois da última troca, não a
+/// cada uma (R14 da revisão do PR 144).
+fn mudar_caderno(
+    app: &Janela,
+    e: &mut Estado,
+    ctx: &Ctx,
+    mudanca: impl FnOnce(&mut OpcoesDoCaderno),
+) {
     if let Some(tela) = e.saidas.tela.as_mut()
         && tela.saida == Saida::Caderno
     {
         mudanca(&mut tela.opcoes);
         tela.mensagem.clear();
+    }
+    let numero = e.saidas.adiamento.nova_troca();
+    let ctx = ctx.clone();
+    e.saidas
+        .previa_adiada
+        .start(TimerMode::SingleShot, ATRASO_DA_PREVIA, move || {
+            ctx.com_estado_e_janela(|app, e| previa_adiada(app, e, numero));
+        });
+    espelhar(app, e);
+    redesenhar(app, e);
+}
+
+/// A prévia do atraso: recalcula só se a troca dela ainda é a última.
+fn previa_adiada(app: &Janela, e: &mut Estado, numero: u64) {
+    if !e.saidas.adiamento.e_a_ultima(numero) {
+        return;
     }
     atualizar_previa(e);
     espelhar(app, e);
@@ -660,7 +710,7 @@ pub fn ligar(ctx: &Ctx) {
             let tipo = usize::try_from(tipo).unwrap_or(usize::MAX);
             let indice = usize::try_from(indice).unwrap_or(usize::MAX);
             ctx.com_estado_e_janela(|app, e| {
-                mudar_caderno(app, e, |o| {
+                mudar_caderno(app, e, &ctx, |o| {
                     escolher_escala(o, tipo, indice);
                 });
             });
@@ -672,7 +722,7 @@ pub fn ligar(ctx: &Ctx) {
             let tipo = usize::try_from(tipo).unwrap_or(usize::MAX);
             let indice = usize::try_from(indice).unwrap_or(usize::MAX);
             ctx.com_estado_e_janela(|app, e| {
-                mudar_caderno(app, e, |o| {
+                mudar_caderno(app, e, &ctx, |o| {
                     escolher_folha(o, tipo, indice);
                 });
             });
@@ -750,6 +800,19 @@ pub fn ligar(ctx: &Ctx) {
 mod testes {
     use super::*;
     use cad2d::caderno::{EscalaPedida, FolhaPedida};
+
+    /// R14: só a última troca de escala ou folha recalcula a prévia; uma troca antiga não.
+    #[test]
+    fn so_a_ultima_troca_recalcula_a_previa() {
+        let mut adiamento = Adiamento::default();
+        let primeira = adiamento.nova_troca();
+        let segunda = adiamento.nova_troca();
+        let terceira = adiamento.nova_troca();
+        assert!(!adiamento.e_a_ultima(primeira));
+        assert!(!adiamento.e_a_ultima(segunda));
+        assert!(adiamento.e_a_ultima(terceira));
+        assert_eq!(ATRASO_DA_PREVIA, std::time::Duration::from_millis(500));
+    }
 
     #[test]
     fn tela_nova_comeca_no_perfil_de_fabrica() {

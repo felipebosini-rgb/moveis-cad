@@ -5,7 +5,9 @@ use modelo::{
     TipoDeEscada, Transformacao, area_com_sinal,
 };
 
-use crate::cena::{Aparencia, CenaVista, MalhaMundo, PapelIa, ReferenciaObjeto, TipoIa};
+use crate::cena::{
+    Aparencia, CenaVista, IdAparencia, MalhaMundo, PapelIa, ReferenciaObjeto, TipoIa,
+};
 use crate::matematica::V3;
 use crate::quarentena::COR_CAIXA_QUARENTENA;
 
@@ -261,14 +263,16 @@ fn cobertura_para_o_desenho(cob: &Cobertura) -> Cobertura {
 fn malha_da_cobertura(
     cob: &Cobertura,
     z_base: f64,
-    ap_cob: crate::cena::IdAparencia,
-    ap_plat: crate::cena::IdAparencia,
-    ap_a_definir: crate::cena::IdAparencia,
+    ap_cob: IdAparencia,
+    ap_plat: IdAparencia,
+    ap_a_definir: IdAparencia,
 ) -> MalhaMundo {
-    let mut sopa: Vec<([V3; 3], [u8; 4])> = Vec::new();
+    // S1: cada triângulo leva a sua aparência já na sopa. Assim a malha não depende da posição dos
+    // triângulos depois de `de_sopa_com_aparencia` descartar os degenerados.
+    let mut sopa: Vec<([V3; 3], [u8; 4], IdAparencia)> = Vec::new();
     let n = cob.contorno.len();
     if n < 3 {
-        return MalhaMundo::de_sopa(sopa);
+        return MalhaMundo::de_sopa_com_aparencia(sopa);
     }
 
     // Sem águas, uma placa plana. Com águas, cada água é a região que o modelo calcula
@@ -293,7 +297,7 @@ fn malha_da_cobertura(
             COR_COBERTURA,
         );
         for ti in 0..m.triangulos.len() {
-            sopa.push((m.vertices_do_triangulo(ti), COR_COBERTURA));
+            sopa.push((m.vertices_do_triangulo(ti), COR_COBERTURA, ap_cob));
         }
     }
 
@@ -334,16 +338,19 @@ fn malha_da_cobertura(
             let d = (q.x - pa.x) * nx + (q.y - pa.y) * ny;
             v3(q.x, q.y, z_base + d * incl)
         };
+        let ap = if cor == COR_AGUA_A_DEFINIR {
+            ap_a_definir
+        } else {
+            ap_cob
+        };
         for (i0, i1, i2) in triangular_poligono(&regiao) {
             let a0 = no_plano(regiao[i0]);
             let a1 = no_plano(regiao[i1]);
             let a2 = no_plano(regiao[i2]);
-            sopa.push(([somar(a0, dz), somar(a1, dz), somar(a2, dz)], cor));
-            sopa.push(([a0, a2, a1], cor));
+            sopa.push(([somar(a0, dz), somar(a1, dz), somar(a2, dz)], cor, ap));
+            sopa.push(([a0, a2, a1], cor, ap));
         }
     }
-
-    let n_tris_cob = sopa.len();
 
     // Platibanda ao longo de cada aresta do contorno, para dentro da planta: à esquerda da aresta
     // quando o contorno é anti-horário, à direita quando é horário.
@@ -375,22 +382,12 @@ fn malha_da_cobertura(
                 COR_PLATIBANDA,
             );
             for ti in 0..caixa.triangulos.len() {
-                sopa.push((caixa.vertices_do_triangulo(ti), COR_PLATIBANDA));
+                sopa.push((caixa.vertices_do_triangulo(ti), COR_PLATIBANDA, ap_plat));
             }
         }
     }
 
-    let mut malha = MalhaMundo::de_sopa(sopa).com_aparencia(ap_cob);
-    // R6: os triângulos da água A DEFINIR (cor de alerta) levam a aparência laranja própria.
-    for i in 0..n_tris_cob {
-        if malha.cores[i] == COR_AGUA_A_DEFINIR {
-            malha.aparencias[i] = ap_a_definir;
-        }
-    }
-    for ap in malha.aparencias.iter_mut().skip(n_tris_cob) {
-        *ap = ap_plat;
-    }
-    malha
+    MalhaMundo::de_sopa_com_aparencia(sopa)
 }
 
 /// Gera a malha 3D de uma escada (degraus ao longo dos trechos) ou rampa inclinada.
@@ -791,8 +788,8 @@ mod testes_cobertura {
     use modelo::{Agua, Cobertura, Fase, Id, Nivel, PontoPlanta};
 
     use super::{
-        COR_COBERTURA as COR_COBERTURA_DO_TESTE, ESPESSURA_TELHADO_MM, malha_da_cobertura,
-        triangular_poligono,
+        COR_AGUA_A_DEFINIR, COR_COBERTURA as COR_COBERTURA_DO_TESTE, COR_PLATIBANDA,
+        ESPESSURA_TELHADO_MM, malha_da_cobertura, triangular_poligono,
     };
 
     fn retangulo(l: f64, p: f64) -> Vec<PontoPlanta> {
@@ -1241,6 +1238,88 @@ mod testes_cobertura {
                 .iter()
                 .all(|c| *c == crate::quarentena::COR_CAIXA_QUARENTENA)
         );
+    }
+
+    /// Retângulo `l x p` girado `graus` (sentido anti-horário) e deslocado para `(ox, oy)`.
+    fn retangulo_girado(l: f64, p: f64, graus: f64, ox: f64, oy: f64) -> Vec<PontoPlanta> {
+        let (seno, cosseno) = graus.to_radians().sin_cos();
+        [(0.0, 0.0), (l, 0.0), (l, p), (0.0, p)]
+            .into_iter()
+            .map(|(x, y)| {
+                PontoPlanta::novo(ox + x * cosseno - y * seno, oy + x * seno + y * cosseno)
+            })
+            .collect()
+    }
+
+    /// S1 (revisão da 2ª rodada): telhados de 4 águas com coordenadas não inteiras ou giradas. Antes, a
+    /// malha dava pânico ao dar a aparência "Água A DEFINIR" pelo índice da sopa, porque `de_sopa` descarta
+    /// triângulos degenerados. Agora a aparência de cada triângulo bate com a cor dele, sem pânico.
+    #[test]
+    fn s1_quatro_aguas_nao_inteiras_montam_sem_panico_e_aparencia_bate_com_a_cor() {
+        let formas: [(&str, Vec<PontoPlanta>); 3] = [
+            (
+                "quadrado 8000 na origem (1234,567; 987,654)",
+                retangulo_girado(8_000.0, 8_000.0, 0.0, 1_234.567, 987.654),
+            ),
+            (
+                "retângulo 8000x6000 girado 12,5°",
+                retangulo_girado(8_000.0, 6_000.0, 12.5, 0.0, 0.0),
+            ),
+            (
+                "quadrado 8000 girado 30°",
+                retangulo_girado(8_000.0, 8_000.0, 30.0, 0.0, 0.0),
+            ),
+        ];
+        let (ap_cob, ap_plat, ap_a_definir) = (1, 2, 3);
+        for (nome, contorno) in formas {
+            for platibanda in [None, Some(300.0)] {
+                for com_a_definir in [false, true] {
+                    let aguas: Vec<Agua> = (0..4)
+                        .map(|i| Agua {
+                            aresta_baixa: (i, (i + 1) % 4),
+                            caimento: if com_a_definir && i == 0 {
+                                None
+                            } else {
+                                Some(30.0)
+                            },
+                        })
+                        .collect();
+                    let mut cob = cobertura(contorno.clone(), aguas);
+                    cob.beiral = 600.0;
+                    cob.platibanda = platibanda;
+                    let m = malha_da_cobertura(&cob, 0.0, ap_cob, ap_plat, ap_a_definir);
+                    let caso = format!(
+                        "{nome}, platibanda {platibanda:?}, água A DEFINIR {com_a_definir}"
+                    );
+                    let mut com_aparencia_a_definir = 0;
+                    for i in 0..m.triangulos.len() {
+                        let cor = m.cores[i];
+                        let esperada = if cor == COR_AGUA_A_DEFINIR {
+                            com_aparencia_a_definir += 1;
+                            ap_a_definir
+                        } else if cor == COR_PLATIBANDA {
+                            ap_plat
+                        } else {
+                            assert_eq!(
+                                cor, COR_COBERTURA_DO_TESTE,
+                                "{caso}: cor {i} fora do padrão"
+                            );
+                            ap_cob
+                        };
+                        assert_eq!(
+                            m.aparencia_do_triangulo(i),
+                            esperada,
+                            "{caso}: triângulo {i}"
+                        );
+                    }
+                    assert_eq!(
+                        com_aparencia_a_definir > 0,
+                        com_a_definir,
+                        "{caso}: água A DEFINIR com a aparência própria"
+                    );
+                }
+            }
+        }
     }
 }
 

@@ -268,3 +268,106 @@ fn r2_cortes_do_caderno_cotam_so_as_aberturas_atravessadas() {
     assert!(conferidos >= 2, "o caderno tem cortes do prédio: {conferidos}");
 }
 
+// ---------------------------------------------------------------------------------------
+// R3 (IMPORTANTE): elevações dos molhados com o contorno do cômodo nas faces das paredes.
+// ---------------------------------------------------------------------------------------
+
+/// Uma cozinha 4000 x 3000 com quatro paredes de 150 mm no eixo de (0,0) a (4000,3000).
+fn cozinha_com_paredes(
+    contorno_do_comodo: impl FnOnce(&Projeto, Id<Ambiente>) -> Vec<PontoPlanta>,
+) -> (Projeto, Id<Nivel>, usize) {
+    let mut p = Projeto::novo("Cozinha");
+    let (amb, n) = p
+        .transacao("casa", |tx| {
+            let n = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let amb = tx.inserir(Ambiente {
+                nome: "Casa".into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: Some(n),
+                etiquetas: vec![],
+                codigo: 1,
+            });
+            tx.inserir(parede(amb, (0.0, 0.0), (4000.0, 0.0)));
+            tx.inserir(parede(amb, (4000.0, 0.0), (4000.0, 3000.0)));
+            tx.inserir(parede(amb, (4000.0, 3000.0), (0.0, 3000.0)));
+            tx.inserir(parede(amb, (0.0, 3000.0), (0.0, 0.0)));
+            Ok((amb, n))
+        })
+        .expect("projeto")
+        .0;
+    let contorno = contorno_do_comodo(&p, amb);
+    p.transacao("cômodo molhado", |tx| {
+        tx.inserir(Comodo {
+            nome: "Cozinha".into(),
+            nivel: n,
+            ambiente: Some(amb),
+            contorno,
+            pe_direito: None,
+            etiquetas: vec![],
+        });
+        Ok(())
+    })
+    .expect("cômodo");
+    (p, n, 4)
+}
+
+fn elevacoes_do_caderno(p: &Projeto) -> Vec<String> {
+    gerar(p, &OpcoesDoCaderno::default())
+        .vistas
+        .iter()
+        .filter(|v| matches!(v.definicao.tipo, TipoDaVista::Elevacao { .. }))
+        .map(|v| v.definicao.nome.clone())
+        .collect()
+}
+
+/// S5 (o caso real do COM-01 e da detecção): o contorno que o próprio programa detecta fica nas
+/// faces internas das paredes. Tem de sair uma elevação por parede da cozinha (eram zero).
+#[test]
+fn r3_molhado_com_contorno_nas_faces_gera_uma_elevacao_por_parede() {
+    let (p, _, paredes) = cozinha_com_paredes(|p, amb| {
+        let contornos = p.detectar_contornos_de_ambiente(amb);
+        assert_eq!(contornos.len(), 1, "um cômodo detectado: {contornos:?}");
+        contornos[0].clone()
+    });
+    let elev = elevacoes_do_caderno(&p);
+    assert_eq!(elev.len(), paredes, "uma elevação por parede da cozinha: {elev:?}");
+}
+
+/// Controle (o caso do eixo, que já funcionava): contorno sobre o eixo das paredes continua gerando
+/// uma elevação por parede.
+#[test]
+fn r3_molhado_com_contorno_no_eixo_continua_gerando_uma_elevacao_por_parede() {
+    let (p, _, paredes) = cozinha_com_paredes(|_, _| {
+        vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(4000.0, 0.0),
+            PontoPlanta::novo(4000.0, 3000.0),
+            PontoPlanta::novo(0.0, 3000.0),
+        ]
+    });
+    let elev = elevacoes_do_caderno(&p);
+    assert_eq!(elev.len(), paredes, "uma elevação por parede: {elev:?}");
+}
+
+/// Limite: um contorno afastado 300 mm das paredes (bem além da face de 75 mm) não é "contorno da
+/// parede" e não gera elevação.
+#[test]
+fn r3_contorno_afastado_das_paredes_nao_gera_elevacao() {
+    let (p, _, _) = cozinha_com_paredes(|_, _| {
+        vec![
+            PontoPlanta::novo(300.0, 300.0),
+            PontoPlanta::novo(3700.0, 300.0),
+            PontoPlanta::novo(3700.0, 2700.0),
+            PontoPlanta::novo(300.0, 2700.0),
+        ]
+    });
+    let elev = elevacoes_do_caderno(&p);
+    assert!(elev.is_empty(), "contorno afastado não é parede do cômodo: {elev:?}");
+}

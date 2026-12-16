@@ -2945,13 +2945,17 @@ fn dentro_do_contorno(contorno: &[PontoPlanta], x: f64, y: f64) -> bool {
 
 /// As elevações dos cômodos molhados (D7 item 6): uma por parede do cômodo, com o nome e a direção
 /// do olhar. Parede do cômodo é a do mesmo nível que tem trecho sobre uma aresta do contorno do
-/// cômodo; o observador fica do lado de dentro do cômodo. A ordem é a dos cômodos (cota, nome e
-/// contorno) e a das paredes (coordenadas), para o mesmo projeto sair sempre igual.
+/// cômodo, no eixo da parede ou numa das faces (R3 da revisão do PR 143: o contorno detectado pelo
+/// programa e o da regra COM-01 ficam nas faces). O observador fica do lado de dentro do cômodo. A
+/// ordem é a dos cômodos (cota, nome e contorno) e a das paredes (coordenadas), para o mesmo projeto
+/// sair sempre igual.
 fn elevacoes_dos_comodos_molhados(
     projeto: &Projeto,
     termos: &[String],
 ) -> Vec<(String, Id<Parede>, DirecaoCardeal)> {
     const TOL: f64 = 1.0;
+    // Folga para a aresta casar com a face: além da meia espessura, o arredondamento do contorno.
+    const TOL_FACE: f64 = 20.0;
     let mut comodos: Vec<&Comodo> = projeto
         .comodos()
         .iter()
@@ -3000,13 +3004,16 @@ fn elevacoes_dos_comodos_molhados(
                 continue;
             }
             let (ux, uy) = (dx / comprimento, dy / comprimento);
-            // Maior trecho da parede sobre uma aresta do contorno (aresta colinear, a menos de TOL).
+            // Meia espessura: a face fica a esse afastamento do eixo.
+            let meia = w.espessura.max(0.0) / 2.0;
+            // Maior trecho da parede sobre uma aresta do contorno: aresta colinear com o eixo ou com
+            // uma face (a distância ao eixo até a meia espessura, com a folga TOL_FACE).
             let mut melhor: Option<(f64, f64)> = None;
             let n = c.contorno.len();
             for i in 0..n {
                 let (p, q) = (c.contorno[i], c.contorno[(i + 1) % n]);
                 let cruz = |pt: PontoPlanta| (pt.x - ax) * uy - (pt.y - ay) * ux;
-                if cruz(p).abs() > TOL || cruz(q).abs() > TOL {
+                if cruz(p).abs() > meia + TOL_FACE || cruz(q).abs() > meia + TOL_FACE {
                     continue;
                 }
                 let tp = (p.x - ax) * ux + (p.y - ay) * uy;
@@ -3021,11 +3028,13 @@ fn elevacoes_dos_comodos_molhados(
             };
             let t = (lo + hi) * 0.5;
             let (mx, my) = (ax + ux * t, ay + uy * t);
-            // Normal à parede (para a esquerda do traçado). O lado em que fica o cômodo dá o olhar.
+            // Normal à parede (para a esquerda do traçado). O lado em que fica o cômodo dá o olhar. O
+            // teste do lado fica a meia espessura + 10 mm do eixo, como `parede_externa` (arquitetura).
             let (nx, ny) = (-uy, ux);
-            let olhando_para = if dentro_do_contorno(&c.contorno, mx + nx * 10.0, my + ny * 10.0) {
+            let folga = meia + 10.0;
+            let olhando_para = if dentro_do_contorno(&c.contorno, mx + nx * folga, my + ny * folga) {
                 cardeal(-nx, -ny)
-            } else if dentro_do_contorno(&c.contorno, mx - nx * 10.0, my - ny * 10.0) {
+            } else if dentro_do_contorno(&c.contorno, mx - nx * folga, my - ny * folga) {
                 cardeal(nx, ny)
             } else {
                 continue;

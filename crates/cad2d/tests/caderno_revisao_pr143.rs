@@ -8,8 +8,10 @@ mod casa_d7;
 use cad2d::caderno::{OpcoesDoCaderno, gerar, pendencias, pode_exportar_pdf_final};
 use cad2d::vistas::{Escopo, Olhar, ParametrosVista, Vista, gerar_corte};
 use modelo::{
-    Abertura, Ambiente, Comodo, Fase, Forma2D, Forro, Id, LadoDoOlhar, LadoReferencia,
-    NomeTabela, Nivel, Parede, Piso, PontoPlanta, Projeto, TipoAbertura, TipoDaVista, Uuid,
+    Abertura, ApoioDoPonto, Ambiente, Chapa, Comodo, ConteudoDaPlanta, EscopoDaVista, Fase,
+    Fitas, Forma2D, Forro, Id, LadoDoOlhar, LadoReferencia, Material, Medida, Movel, NomeTabela,
+    Nivel, Origem, Papel, Parede, Piso, Ponto, PontoPlanta, Projeto, TipoAbertura, TipoDaVista,
+    TipoDePonto, TipoMaterial, Transformacao, Uuid, Veio,
 };
 use std::collections::HashSet;
 
@@ -458,4 +460,193 @@ fn r4_corte_do_predio_sem_cota_de_zero_ao_topo_do_lado_esquerdo() {
         .filter(|(_, z0, _, medida)| z0.abs() < 1e-6 && *medida > 3000.0)
         .collect();
     assert!(longas.is_empty(), "cota de 0 ao topo do lado esquerdo: {longas:?}");
+}
+
+// ---------------------------------------------------------------------------------------
+// R5 (IMPORTANTE): móveis, demolir e pontos saem por escopo, também sem nível.
+// ---------------------------------------------------------------------------------------
+
+/// Insere um móvel simples (base e tampo) no ambiente.
+fn inserir_movel(tx: &mut modelo::Tx<'_>, amb: Id<Ambiente>) {
+    let mat = tx.inserir(Material {
+        nome: "MDF 18".into(),
+        codigo: "MDF-18".into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Chapa {
+            espessura: Medida::de_mm(18.0).unwrap(),
+            comprimento: Medida::de_mm(2750.0).unwrap(),
+            largura: Medida::de_mm(1850.0).unwrap(),
+            tem_veio: false,
+            refilo: Medida::de_mm(0.0).unwrap(),
+        },
+        cor: None,
+        textura: None,
+        aparencia: None,
+    });
+    let movel = tx.inserir(Movel {
+        ambiente: amb,
+        nome: "Armário".into(),
+        posicao: Transformacao::translacao(500.0, 500.0, 0.0),
+        receita: None,
+        ajustes: vec![],
+        encostado_em: None,
+        etiquetas: vec![],
+        numero: 0,
+        proximo_numero_peca: 1,
+        bancada: None,
+    });
+    for (papel, z) in [(Papel::Base, 0.0), (Papel::Tampo, 882.0)] {
+        tx.inserir(Chapa {
+            movel,
+            nome: None,
+            origem: Origem::Manual,
+            papel,
+            comprimento: Medida::de_mm(1800.0).unwrap(),
+            largura: Medida::de_mm(600.0).unwrap(),
+            espessura: Medida::de_mm(18.0).unwrap(),
+            material: mat,
+            veio: Veio::Indiferente,
+            fitas: Fitas::default(),
+            usinagens: vec![],
+            posicao: Transformacao {
+                translacao: [0.0, 0.0, z],
+                rotacao: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            },
+            etiquetas: vec![],
+            numero: 0,
+        });
+    }
+}
+
+/// As plantas por nível do caderno: (nome, nível do escopo, se é de layout, demolir ou pontos).
+fn plantas_por_nivel(p: &Projeto) -> Vec<(String, Option<Id<Nivel>>)> {
+    gerar(p, &OpcoesDoCaderno::default())
+        .vistas
+        .iter()
+        .filter_map(|v| {
+            let escopo = match &v.definicao.tipo {
+                TipoDaVista::Planta { escopo } => *escopo,
+                TipoDaVista::PlantaDoCaderno { escopo, .. } => *escopo,
+                _ => return None,
+            };
+            match escopo {
+                EscopoDaVista::Nivel { nivel } => Some((v.definicao.nome.clone(), nivel)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// S4a (o caso do móvel de marcenaria): projeto sem nenhum nível, com um móvel. A planta de layout
+/// sai com o escopo sem nível, e o móvel aparece no caderno.
+#[test]
+fn r5_sem_niveis_o_movel_sai_no_layout() {
+    let mut p = Projeto::novo("Sem níveis");
+    p.transacao("casa", |tx| {
+        let amb = tx.inserir(Ambiente {
+            nome: "Cozinha".into(),
+            pe_direito: 2800.0,
+            ordem: 0,
+            nivel: None,
+            etiquetas: vec![],
+            codigo: 1,
+        });
+        tx.inserir(parede(amb, (0.0, 0.0), (4000.0, 0.0)));
+        tx.inserir(parede(amb, (4000.0, 0.0), (4000.0, 3000.0)));
+        tx.inserir(parede(amb, (4000.0, 3000.0), (0.0, 3000.0)));
+        tx.inserir(parede(amb, (0.0, 3000.0), (0.0, 0.0)));
+        inserir_movel(tx, amb);
+        Ok(())
+    })
+    .expect("projeto");
+    let plantas = plantas_por_nivel(&p);
+    assert!(
+        plantas.iter().any(|(n, nivel)| n == "Layout" && nivel.is_none()),
+        "layout sem nível: {plantas:?}"
+    );
+    let pranchas: Vec<String> = gerar(&p, &OpcoesDoCaderno::default())
+        .pranchas
+        .iter()
+        .map(|x| x.nome.clone())
+        .collect();
+    assert!(pranchas.iter().any(|n| n.starts_with("Layout")), "prancha de layout: {pranchas:?}");
+}
+
+/// R5: no mesmo projeto sem nível, a demolir e construir e os pontos também saem, com o escopo sem
+/// nível (uma parede a demolir e um ponto nela).
+#[test]
+fn r5_sem_niveis_demolir_e_pontos_saem_no_escopo_sem_nivel() {
+    let mut p = Projeto::novo("Sem níveis");
+    p.transacao("casa", |tx| {
+        let amb = tx.inserir(Ambiente {
+            nome: "Cozinha".into(),
+            pe_direito: 2800.0,
+            ordem: 0,
+            nivel: None,
+            etiquetas: vec![],
+            codigo: 1,
+        });
+        tx.inserir(parede(amb, (0.0, 0.0), (4000.0, 0.0)));
+        tx.inserir(parede(amb, (4000.0, 0.0), (4000.0, 3000.0)));
+        tx.inserir(parede(amb, (4000.0, 3000.0), (0.0, 3000.0)));
+        let a_demolir = tx.inserir(Parede {
+            fase: Fase::Demolir,
+            ..parede(amb, (0.0, 3000.0), (0.0, 0.0))
+        });
+        tx.inserir(Ponto {
+            tipo: TipoDePonto::TomadaBaixa,
+            apoio: ApoioDoPonto::Parede {
+                parede: a_demolir,
+                posicao: 1000.0,
+                lado_referencia: true,
+            },
+            altura: Some(300.0),
+            circuito: None,
+            observacao: String::new(),
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        });
+        Ok(())
+    })
+    .expect("projeto");
+    let plantas = plantas_por_nivel(&p);
+    let sem_nivel = |nome: &str| plantas.iter().any(|(n, nivel)| n == nome && nivel.is_none());
+    assert!(sem_nivel("Demolir e construir"), "demolir sem nível: {plantas:?}");
+    assert!(sem_nivel("Pontos"), "pontos sem nível: {plantas:?}");
+    let plano = gerar(&p, &OpcoesDoCaderno::default());
+    assert!(
+        plano.vistas.iter().any(|v| matches!(
+            v.definicao.tipo,
+            TipoDaVista::PlantaDoCaderno { conteudo: ConteudoDaPlanta::DemolirEConstruir, .. }
+        )),
+        "a planta de demolir e construir existe"
+    );
+}
+
+/// S4b: casa completa com o ambiente do Térreo sem nível. "Sem nível" conta como o nível mais baixo
+/// (decisão do Felipe, S3): os móveis desse ambiente saem no layout do Térreo.
+#[test]
+fn r5_ambiente_sem_nivel_entra_no_layout_do_nivel_mais_baixo() {
+    let mut casa = casa_d7::montar_casa_d7_completa();
+    let amb_t = casa
+        .projeto
+        .ambientes()
+        .iter()
+        .find(|(_, a)| a.nome == "Pavimento Térreo")
+        .map(|(id, _)| id)
+        .expect("ambiente do Térreo");
+    casa.projeto
+        .transacao("sem nível", |tx| {
+            tx.alterar(amb_t, |a: &mut Ambiente| a.nivel = None)?;
+            Ok(())
+        })
+        .expect("alterar");
+    let plantas = plantas_por_nivel(&casa.projeto);
+    assert!(
+        plantas
+            .iter()
+            .any(|(n, nivel)| n == "Layout - Térreo" && *nivel == Some(casa.nivel_terreo)),
+        "os móveis do Térreo (ambiente sem nível) precisam do layout do Térreo: {plantas:?}"
+    );
 }

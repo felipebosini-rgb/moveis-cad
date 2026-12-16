@@ -2494,16 +2494,27 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             });
         }
     }
-    for (id_n, n) in &niveis {
-        if !nivel_tem_movel(projeto, Some(*id_n)) {
+    // As plantas por nível (layout, demolir e construir, pontos) saem por escopo: cada nível nomeado,
+    // ou, sem nenhum nível no projeto, um escopo só com `nivel: None` (R5 da revisão do PR 143), como
+    // a planta baixa. O nome leva o sufixo do nível ("- Térreo"), e não leva nada sem nível.
+    let escopos_de_planta: Vec<(Option<Id<Nivel>>, String)> = if niveis.is_empty() {
+        vec![(None, String::new())]
+    } else {
+        niveis
+            .iter()
+            .map(|(id, n)| (Some(*id), format!(" - {}", n.nome)))
+            .collect()
+    };
+    for (nivel_opt, sufixo) in &escopos_de_planta {
+        if !nivel_tem_movel(projeto, *nivel_opt) {
             continue;
         }
         vistas.push(VistaPlanejada {
             etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
-                nome: format!("Layout - {}", n.nome),
+                nome: format!("Layout{sufixo}"),
                 tipo: TipoDaVista::Planta {
-                    escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
+                    escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
             },
@@ -2511,16 +2522,16 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     }
 
     // 1a. Demolir e construir (D7 item 4): uma planta por nível que tem objeto fora da fase existente.
-    for (id_n, n) in &niveis {
-        if !nivel_tem_fase_diferente(projeto, *id_n) {
+    for (nivel_opt, sufixo) in &escopos_de_planta {
+        if !nivel_tem_fase_diferente(projeto, *nivel_opt) {
             continue;
         }
         vistas.push(VistaPlanejada {
             etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
-                nome: format!("Demolir e construir - {}", n.nome),
+                nome: format!("Demolir e construir{sufixo}"),
                 tipo: TipoDaVista::PlantaDoCaderno {
-                    escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
+                    escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
                     conteudo: ConteudoDaPlanta::DemolirEConstruir,
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
@@ -2645,16 +2656,16 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
 
     // 5b. Pontos elétricos e hidráulicos (D7 item 5): uma planta por nível que tem ponto, com a
     // etiqueta de altura (ou A DEFINIR) e a legenda dos tipos.
-    for (id_n, n) in &niveis {
-        if pontos_do_nivel(projeto, Some(*id_n)).is_empty() {
+    for (nivel_opt, sufixo) in &escopos_de_planta {
+        if pontos_do_nivel(projeto, *nivel_opt).is_empty() {
             continue;
         }
         vistas.push(VistaPlanejada {
             etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
-                nome: format!("Pontos - {}", n.nome),
+                nome: format!("Pontos{sufixo}"),
                 tipo: TipoDaVista::PlantaDoCaderno {
-                    escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
+                    escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
                     conteudo: ConteudoDaPlanta::Pontos,
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
@@ -2831,59 +2842,62 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
 
 /// Se o nível tem algum objeto que não está na fase existente (parede, abertura, estrutura, laje,
 /// escada, piso, forro, cobertura ou ponto). É o que põe a prancha de demolir e construir (D7, item 4).
-fn nivel_tem_fase_diferente(projeto: &Projeto, nivel: Id<Nivel>) -> bool {
+fn nivel_tem_fase_diferente(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> bool {
     let fora = |f: Fase| f != Fase::Existente;
+    // Objeto com nível próprio conta só no nível dele (sem nível no projeto, não há nenhum).
+    let no_nivel = |n: Id<Nivel>| nivel == Some(n);
     projeto
         .paredes()
         .iter()
-        .any(|(_, p)| fora(p.fase) && nivel_de_planta_da_parede(projeto, p) == Some(nivel))
+        .any(|(_, p)| fora(p.fase) && nivel_de_planta_da_parede(projeto, p) == nivel)
         || projeto.aberturas().iter().any(|(_, a)| {
             fora(a.fase)
                 && projeto
                     .obter(a.parede)
-                    .is_some_and(|p| nivel_de_planta_da_parede(projeto, p) == Some(nivel))
+                    .is_some_and(|p| nivel_de_planta_da_parede(projeto, p) == nivel)
         })
         || projeto
             .pilares()
             .iter()
-            .any(|(_, x)| fora(x.fase) && x.nivel == nivel)
+            .any(|(_, x)| fora(x.fase) && no_nivel(x.nivel))
         || projeto
             .vigas()
             .iter()
-            .any(|(_, x)| fora(x.fase) && x.nivel == nivel)
+            .any(|(_, x)| fora(x.fase) && no_nivel(x.nivel))
         || projeto
             .lajes()
             .iter()
-            .any(|(_, x)| fora(x.fase) && x.nivel == nivel)
+            .any(|(_, x)| fora(x.fase) && no_nivel(x.nivel))
         || projeto
             .escadas()
             .iter()
-            .any(|(_, x)| fora(x.fase) && (x.nivel_saida == nivel || x.nivel_chegada == nivel))
+            .any(|(_, x)| fora(x.fase) && (no_nivel(x.nivel_saida) || no_nivel(x.nivel_chegada)))
         || projeto
             .coberturas()
             .iter()
-            .any(|(_, x)| fora(x.fase) && x.nivel == nivel)
+            .any(|(_, x)| fora(x.fase) && no_nivel(x.nivel))
         || projeto
             .pisos()
             .iter()
-            .any(|(_, x)| fora(x.fase) && projeto.obter(x.comodo).is_some_and(|c| c.nivel == nivel))
+            .any(|(_, x)| fora(x.fase) && projeto.obter(x.comodo).is_some_and(|c| no_nivel(c.nivel)))
         || projeto
             .forros()
             .iter()
-            .any(|(_, x)| fora(x.fase) && projeto.obter(x.comodo).is_some_and(|c| c.nivel == nivel))
-        || pontos_do_nivel(projeto, Some(nivel))
+            .any(|(_, x)| fora(x.fase) && projeto.obter(x.comodo).is_some_and(|c| no_nivel(c.nivel)))
+        || pontos_do_nivel(projeto, nivel)
             .iter()
             .any(|pt| fora(pt.fase))
 }
 
-/// Se o nível (`None` = o implícito, dos ambientes sem nível) tem móvel: o móvel de um ambiente
-/// desse nível. A planta de layout (D7, item 3) só sai nesses níveis.
+/// Se o nível (`None` = o projeto sem nível nenhum) tem móvel: o móvel de um ambiente desse nível. Um
+/// ambiente sem nível conta no nível mais baixo, como em `resolver_escopo` (S3; R5 da revisão do PR 143).
+/// A planta de layout (D7, item 3) só sai nesses níveis.
 fn nivel_tem_movel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> bool {
+    let mais_baixo = projeto.vista().nivel_mais_baixo();
     projeto.moveis().iter().any(|(_, m)| {
-        projeto
-            .ambientes()
-            .obter(m.ambiente)
-            .is_some_and(|a| a.nivel == nivel)
+        projeto.ambientes().obter(m.ambiente).is_some_and(|a| {
+            a.nivel == nivel || (a.nivel.is_none() && nivel.is_some() && nivel == mais_baixo)
+        })
     })
 }
 

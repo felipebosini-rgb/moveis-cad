@@ -6,7 +6,9 @@
 //! Arquivo que não existe, não é PNG/JPEG ou passa dos limites não é erro: `carregar_logotipo` devolve
 //! `Err` com a razão, e quem chama deixa a célula vazia e avisa.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use modelo::{Id, ModeloDoCarimbo, Prancha, Projeto};
 
@@ -18,10 +20,27 @@ use crate::saida::pdf::ImagemDaPagina;
 /// O lado maior do logotipo embutido, em pixels (a imagem é reduzida antes, com a proporção).
 pub const LADO_MAXIMO_DO_LOGOTIPO_PX: u32 = 600;
 
-/// Limite do arquivo lido: lado de até 10 000 px e 256 MB de memória para decodificar. Um arquivo
-/// maior que isso é recusado com aviso (não derruba o programa).
-const LADO_MAXIMO_DA_ENTRADA_PX: u32 = 10_000;
-const MEMORIA_MAXIMA_DA_ENTRADA: u64 = 256 * 1024 * 1024;
+/// Limite do arquivo lido (R9 da revisão do PR 144): 4096 px de lado e 64 MB descomprimidos (4 bytes por
+/// pixel). Passa disso, o arquivo é recusado com aviso antes de decodificar: as dimensões vêm do cabeçalho.
+const LADO_MAXIMO_DA_ENTRADA_PX: u32 = 4096;
+const MEMORIA_MAXIMA_DA_ENTRADA: u64 = 64 * 1024 * 1024;
+
+/// A identidade do arquivo do logotipo: caminho, data de modificação e tamanho. Enquanto ela não muda, o
+/// logotipo já lido serve de novo (a exportação não decodifica o mesmo arquivo a cada vez).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChaveDoArquivo {
+    caminho: PathBuf,
+    modificado: Option<SystemTime>,
+    tamanho: u64,
+}
+
+/// O último logotipo lido e a chave dele (um só, o do escritório da configuração).
+static CACHE: Mutex<Option<(ChaveDoArquivo, ImagemDoLogotipo)>> = Mutex::new(None);
+
+/// Quantas vezes o arquivo foi decodificado (só nos testes: o cache tem de evitar as repetições).
+#[cfg(test)]
+pub(crate) static DECODIFICACOES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// Um logotipo lido e reduzido: RGB de 8 bits, sem alfa (a transparência vai sobre branco), por
 /// linha de cima para baixo.
@@ -33,16 +52,72 @@ pub struct ImagemDoLogotipo {
 }
 
 /// Lê o logotipo de `caminho` (PNG ou JPEG), reduz o lado maior a [`LADO_MAXIMO_DO_LOGOTIPO_PX`] e
-/// tira o alfa sobre branco.
+/// tira o alfa sobre branco. O resultado fica em cache enquanto o arquivo não muda de caminho, data ou
+/// tamanho (R9).
 ///
 /// # Erros
 ///
-/// Arquivo inexistente, ilegível, que não é PNG nem JPEG, maior que o limite de entrada ou vazio.
+/// Arquivo inexistente, ilegível, que não é PNG nem JPEG, grande demais (ver [`pode_decodificar`]) ou
+/// vazio.
 pub fn carregar_logotipo(caminho: &Path) -> Result<ImagemDoLogotipo, String> {
     let nome = caminho.display();
-    let mut leitor = image::ImageReader::open(caminho)
-        .and_then(|l| l.with_guessed_format())
+    let metadados = std::fs::metadata(caminho)
         .map_err(|e| format!("o logotipo «{nome}» não pôde ser aberto: {e}"))?;
+    let chave = ChaveDoArquivo {
+        caminho: caminho.to_path_buf(),
+        modificado: metadados.modified().ok(),
+        tamanho: metadados.len(),
+    };
+    if let Ok(guarda) = CACHE.lock() {
+        if let Some((chave_guardada, imagem)) = guarda.as_ref() {
+            if *chave_guardada == chave {
+                return Ok(imagem.clone());
+            }
+        }
+    }
+    let imagem = decodificar_logotipo(caminho)?;
+    if let Ok(mut guarda) = CACHE.lock() {
+        *guarda = Some((chave, imagem.clone()));
+    }
+    Ok(imagem)
+}
+
+/// Os limites de um logotipo, pelas dimensões do cabeçalho: lado de até 4096 px e 64 MB descomprimidos.
+/// `Err` com o motivo (a frase vai depois do nome do arquivo no aviso).
+pub fn pode_decodificar(largura: u32, altura: u32) -> Result<(), String> {
+    if largura == 0 || altura == 0 {
+        return Err("está vazio".to_owned());
+    }
+    let bytes = u64::from(largura) * u64::from(altura) * 4;
+    if largura > LADO_MAXIMO_DA_ENTRADA_PX
+        || altura > LADO_MAXIMO_DA_ENTRADA_PX
+        || bytes > MEMORIA_MAXIMA_DA_ENTRADA
+    {
+        return Err(format!(
+            "tem {largura} x {altura} px: passa do limite de {LADO_MAXIMO_DA_ENTRADA_PX} px de lado \
+             ou de {} MB descomprimidos, e não é desenhado",
+            MEMORIA_MAXIMA_DA_ENTRADA / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
+/// Decodifica o arquivo (sem cache): lê as dimensões do cabeçalho, recusa o que passa dos limites e só
+/// então decodifica, com os mesmos limites no decodificador.
+fn decodificar_logotipo(caminho: &Path) -> Result<ImagemDoLogotipo, String> {
+    #[cfg(test)]
+    DECODIFICACOES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let nome = caminho.display();
+    let abrir = || {
+        image::ImageReader::open(caminho)
+            .and_then(|l| l.with_guessed_format())
+            .map_err(|e| format!("o logotipo «{nome}» não pôde ser aberto: {e}"))
+    };
+    let (largura, altura) = abrir()?
+        .into_dimensions()
+        .map_err(|e| format!("o logotipo «{nome}» não é um PNG ou JPEG legível: {e}"))?;
+    pode_decodificar(largura, altura).map_err(|motivo| format!("o logotipo «{nome}» {motivo}"))?;
+    let mut leitor = abrir()?;
     let mut limites = image::Limits::default();
     limites.max_image_width = Some(LADO_MAXIMO_DA_ENTRADA_PX);
     limites.max_image_height = Some(LADO_MAXIMO_DA_ENTRADA_PX);
@@ -77,6 +152,22 @@ pub fn carregar_logotipo(caminho: &Path) -> Result<ImagemDoLogotipo, String> {
     })
 }
 
+/// O logotipo sai na prancha só se ela foi gravada com o escritório da configuração (R8): o `ESCRITORIO`
+/// do carimbo é igual ao nome do escritório da configuração, sem contar espaços repetidos nem nas bordas.
+/// Um nome vazio na configuração não põe logotipo.
+pub fn logotipo_e_do_escritorio(prancha: &Prancha, escritorio_da_configuracao: &str) -> bool {
+    let normal = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let da_configuracao = normal(escritorio_da_configuracao);
+    if da_configuracao.is_empty() {
+        return false;
+    }
+    prancha
+        .carimbo
+        .campos
+        .get("ESCRITORIO")
+        .is_some_and(|gravado| normal(gravado) == da_configuracao)
+}
+
 /// A caixa do logotipo no papel da prancha (mm, `x0, y0, x1, y1`): a célula reservada do carimbo de
 /// arquitetura, com a proporção da imagem (`largura_px` por `altura_px`) e centrada nela. `None` se a
 /// prancha não tem o carimbo de arquitetura (o da empresa, o padrão antigo ou um bloco editado).
@@ -104,17 +195,20 @@ pub fn caixa_do_logotipo_no_papel(
 }
 
 /// O logotipo de cada prancha da lista, na mesma ordem: uma imagem para cada prancha com o carimbo
-/// de arquitetura, nenhuma para as outras. Para o PDF (ver `gerar_pdf_com_imagens`).
+/// de arquitetura gravada com o escritório da configuração (R8), nenhuma para as outras. Para o PDF
+/// (ver `gerar_pdf_com_imagens`).
 pub fn imagens_do_logotipo(
     projeto: &Projeto,
     pranchas: &[Id<Prancha>],
     logotipo: &ImagemDoLogotipo,
+    escritorio_da_configuracao: &str,
 ) -> Vec<Vec<ImagemDaPagina>> {
     pranchas
         .iter()
         .map(|id| {
             projeto
                 .obter(*id)
+                .filter(|p| logotipo_e_do_escritorio(p, escritorio_da_configuracao))
                 .and_then(|p| {
                     caixa_do_logotipo_no_papel(p, logotipo.largura_px, logotipo.altura_px)
                 })
@@ -129,4 +223,53 @@ pub fn imagens_do_logotipo(
                 .unwrap_or_default()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn png(nome: &str, largura: u32, altura: u32) -> PathBuf {
+        let pasta =
+            std::env::temp_dir().join(format!("axiordos-cache-logotipo-{}", std::process::id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let caminho = pasta.join(format!("{nome}.png"));
+        image::RgbaImage::from_pixel(largura, altura, image::Rgba([10, 20, 30, 255]))
+            .save(&caminho)
+            .unwrap();
+        caminho
+    }
+
+    #[test]
+    fn limites_pelas_dimensoes_do_cabecalho() {
+        assert!(pode_decodificar(4096, 4096).is_ok(), "64 MB exatos entram");
+        assert!(pode_decodificar(4097, 1).is_err());
+        assert!(pode_decodificar(1, 4097).is_err());
+        assert!(pode_decodificar(0, 10).is_err());
+        assert!(pode_decodificar(1000, 100).is_ok());
+    }
+
+    /// R9: o logotipo já lido vem do cache enquanto o arquivo tem o mesmo caminho, data e tamanho; quando o
+    /// arquivo muda, ele é lido de novo. Um só teste, porque o contador de leituras é global.
+    #[test]
+    fn logotipo_fica_em_cache_ate_o_arquivo_mudar() {
+        let caminho = png("cache", 20, 10);
+        let antes = DECODIFICACOES.load(Ordering::SeqCst);
+        let primeiro = carregar_logotipo(&caminho).expect("carrega");
+        let segundo = carregar_logotipo(&caminho).expect("carrega de novo");
+        assert_eq!(primeiro, segundo);
+        assert_eq!(
+            DECODIFICACOES.load(Ordering::SeqCst) - antes,
+            1,
+            "a segunda leitura vem do cache"
+        );
+        // Outro arquivo no mesmo caminho, com outro tamanho: a chave muda e o logotipo é lido de novo.
+        image::RgbaImage::from_pixel(40, 10, image::Rgba([200, 0, 0, 255]))
+            .save(&caminho)
+            .unwrap();
+        let depois = carregar_logotipo(&caminho).expect("carrega o novo");
+        assert_eq!((depois.largura_px, depois.altura_px), (40, 10));
+        assert_eq!(DECODIFICACOES.load(Ordering::SeqCst) - antes, 2);
+    }
 }

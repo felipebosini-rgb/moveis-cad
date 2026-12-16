@@ -37,7 +37,7 @@ mod carimbo;
 mod logotipo;
 pub use logotipo::{
     ImagemDoLogotipo, LADO_MAXIMO_DO_LOGOTIPO_PX, caixa_do_logotipo_no_papel, carregar_logotipo,
-    imagens_do_logotipo,
+    imagens_do_logotipo, logotipo_e_do_escritorio, pode_decodificar,
 };
 
 use carimbo::{

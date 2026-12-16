@@ -1477,7 +1477,7 @@ impl EstadoDaPrancha {
         mundo: &Mundo<'_>,
         quais: Quais,
         como: ComoSai,
-        logotipo: Option<&std::path::Path>,
+        logotipo: Option<super::saida::LogotipoDoEscritorio<'_>>,
     ) -> Result<SaidaDePdfs, String> {
         self.sincronizar(mundo);
         let versao = self.versao_do_modelo(mundo);
@@ -1526,7 +1526,7 @@ impl EstadoDaPrancha {
         &mut self,
         mundo: &Mundo<'_>,
         pid: u32,
-        logotipo: Option<&std::path::Path>,
+        logotipo: Option<super::saida::LogotipoDoEscritorio<'_>>,
     ) -> Result<Impressao, String> {
         self.sincronizar(mundo);
         let prancha = self.prancha.ok_or("Abra uma prancha para imprimir.")?;

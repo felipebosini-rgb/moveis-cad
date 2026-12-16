@@ -41,8 +41,8 @@ use editor::prancha::operacoes::{
     self, EscopoDoCarimbo, janelas_da_prancha, linhas_das_pranchas, linhas_das_vistas,
 };
 use editor::prancha::saida::{
-    ComoSai, Impressao, PedidoDeExportacao, Quais, SaidaDeDxfs, SaidaDePdfs, SistemaDeAbrir,
-    gerar_dxfs, nome_de_arquivo_seguro,
+    ComoSai, Impressao, LogotipoDoEscritorio, PedidoDeExportacao, Quais, SaidaDeDxfs, SaidaDePdfs,
+    SistemaDeAbrir, gerar_dxfs, nome_de_arquivo_seguro,
 };
 use editor::prancha::tabelas::{
     MudancaDePena, TipoDeTabela, cor_de_texto, espessura_de_texto, rgb_do_aci, texto_da_cor,
@@ -1632,7 +1632,7 @@ impl EstadoDaAbaPrancha {
                     avisos: s.avisos,
                 })
             } else {
-                e.exportar_com_logotipo(m, quais, como, logotipo.as_deref())
+                e.exportar_com_logotipo(m, quais, como, com_logotipo(&logotipo))
             }
         });
         match r {
@@ -1739,7 +1739,7 @@ impl EstadoDaAbaPrancha {
         let logotipo = logotipo_do_escritorio(sessao);
         let r = sessao.prancha_com(|e, m| {
             e.definir_hoje(&hoje);
-            e.imprimir_com_logotipo(m, std::process::id(), logotipo.as_deref())
+            e.imprimir_com_logotipo(m, std::process::id(), com_logotipo(&logotipo))
         });
         match r {
             Ok(impressao) => {
@@ -3308,9 +3308,20 @@ fn importar_ctb(ctx: &Ctx, nome_digitado: String) {
     }
 }
 
-/// O caminho do logotipo de Dados do escritório (PR 9b, item B); `None` se não há. O carimbo de
+/// O caminho do logotipo de Dados do escritório (PR 9b, item B) e o nome do escritório da configuração
+/// (R8: o logotipo só sai nas pranchas gravadas com ele); `None` se não há caminho. O carimbo de
 /// arquitetura só o desenha se o arquivo abre (ver `gerar_pdfs`).
-fn logotipo_do_escritorio(sessao: &Sessao) -> Option<std::path::PathBuf> {
-    let texto = sessao.configuracao().dados_do_escritorio().logotipo.trim();
-    (!texto.is_empty()).then(|| std::path::PathBuf::from(texto))
+fn logotipo_do_escritorio(sessao: &Sessao) -> Option<(std::path::PathBuf, String)> {
+    let dados = sessao.configuracao().dados_do_escritorio();
+    let texto = dados.logotipo.trim();
+    (!texto.is_empty()).then(|| (std::path::PathBuf::from(texto), dados.nome.clone()))
+}
+
+/// O logotipo de [`logotipo_do_escritorio`] na forma que a exportação recebe.
+fn com_logotipo(logo: &Option<(std::path::PathBuf, String)>) -> Option<LogotipoDoEscritorio<'_>> {
+    logo.as_ref()
+        .map(|(caminho, escritorio)| LogotipoDoEscritorio {
+            caminho,
+            escritorio,
+        })
 }

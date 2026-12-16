@@ -7,8 +7,8 @@
 mod casa_d7;
 
 use cad2d::caderno::{
-    OpcoesDoCaderno, aplicar, caixa_do_logotipo_no_papel, carregar_logotipo, gerar,
-    imagens_do_logotipo,
+    DadosDoCarimboDoCaderno, OpcoesDoCaderno, aplicar, caixa_do_logotipo_no_papel,
+    carregar_logotipo, gerar, gerar_com_dados, imagens_do_logotipo, logotipo_e_do_escritorio,
 };
 use cad2d::exibicao::{CorExibicao, Exibicao, FormaPrimitiva, Primitiva};
 use cad2d::penas::{NOME_ABNT, resolver_tabela};
@@ -210,15 +210,34 @@ fn logotipo_inexistente_ou_invalido_da_erro_sem_panico() {
     assert!(carregar_logotipo(&lixo).is_err());
 }
 
+/// O caderno da casa D7 gravado com o escritório `escritorio` (o `ESCRITORIO` das pranchas).
+fn caderno_com_escritorio(
+    casa: &mut casa_d7::CasaD7,
+    escritorio: &str,
+) -> Vec<modelo::Id<Prancha>> {
+    let dados = DadosDoCarimboDoCaderno {
+        escritorio: escritorio.into(),
+        arquiteto: "Ana".into(),
+        registro: "CAU A1".into(),
+        telefone: String::new(),
+        email: String::new(),
+        site: String::new(),
+        carimbo_da_empresa: None,
+    };
+    let plano = gerar_com_dados(&casa.projeto, &OpcoesDoCaderno::default(), &dados);
+    aplicar(&mut casa.projeto, &plano)
+        .expect("aplicar caderno")
+        .pranchas_criadas
+}
+
 #[test]
 fn imagens_do_logotipo_so_nas_pranchas_de_arquitetura_e_na_ordem_dada() {
     let mut casa = casa_d7::montar_casa_d7();
-    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
-    let res = aplicar(&mut casa.projeto, &plano).expect("aplicar caderno");
+    let pranchas = caderno_com_escritorio(&mut casa, "Atelier Exemplo");
     let caminho = png_de_teste("logo-ordem", 300, 100);
     let logo = carregar_logotipo(&caminho).expect("o PNG carrega");
-    let por_prancha = imagens_do_logotipo(&casa.projeto, &res.pranchas_criadas, &logo);
-    assert_eq!(por_prancha.len(), res.pranchas_criadas.len());
+    let por_prancha = imagens_do_logotipo(&casa.projeto, &pranchas, &logo, "Atelier Exemplo");
+    assert_eq!(por_prancha.len(), pranchas.len());
     for lista in &por_prancha {
         assert_eq!(
             lista.len(),
@@ -227,4 +246,37 @@ fn imagens_do_logotipo_so_nas_pranchas_de_arquitetura_e_na_ordem_dada() {
         );
         assert_eq!((lista[0].largura_px, lista[0].altura_px), (300, 100));
     }
+}
+
+/// R8: o logotipo de um escritório não sai nas pranchas gravadas com outro: a célula fica vazia, e o
+/// nome do escritório é comparado sem os espaços repetidos.
+#[test]
+fn logotipo_so_sai_nas_pranchas_do_escritorio_da_configuracao() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let pranchas = caderno_com_escritorio(&mut casa, "Atelier  Exemplo ");
+    let caminho = png_de_teste("logo-escritorio", 300, 100);
+    let logo = carregar_logotipo(&caminho).expect("o PNG carrega");
+    let do_outro = imagens_do_logotipo(&casa.projeto, &pranchas, &logo, "Outro Escritório");
+    assert!(
+        do_outro.iter().all(|l| l.is_empty()),
+        "nenhuma prancha de outro escritório leva o logotipo"
+    );
+    let do_mesmo = imagens_do_logotipo(&casa.projeto, &pranchas, &logo, "Atelier Exemplo");
+    assert!(
+        do_mesmo.iter().all(|l| l.len() == 1),
+        "o nome igual, com espaços diferentes, leva o logotipo"
+    );
+    let prancha = casa.projeto.obter(pranchas[0]).expect("prancha");
+    assert!(logotipo_e_do_escritorio(prancha, "  Atelier Exemplo "));
+    assert!(!logotipo_e_do_escritorio(prancha, ""), "sem nome, não sai");
+}
+
+/// R9: um logotipo com lado maior que 4096 px é recusado com aviso, sem decodificar (as dimensões vêm do
+/// cabeçalho do arquivo).
+#[test]
+fn logotipo_acima_do_limite_e_recusado_com_aviso() {
+    let caminho = png_de_teste("lado-demais", 4097, 1);
+    let erro = carregar_logotipo(&caminho).expect_err("recusado");
+    assert!(erro.contains("4096 px"), "{erro}");
+    assert!(erro.contains("4097 x 1"), "{erro}");
 }

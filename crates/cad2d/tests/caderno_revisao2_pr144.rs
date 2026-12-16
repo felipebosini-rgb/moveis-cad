@@ -399,3 +399,77 @@ fn s4_carimbo_da_empresa_sem_campo_para_o_selo_avisa() {
         plano.avisos
     );
 }
+
+/// Os avisos do plano do caderno (sem a área construída, que é de `area_construida`).
+fn avisos_do_caderno(p: &Projeto) -> Vec<String> {
+    gerar_com_dados(
+        p,
+        &OpcoesDoCaderno::default(),
+        &DadosDoCarimboDoCaderno::default(),
+    )
+    .avisos
+}
+
+/// S5 (2ª revisão): um contorno externo aberto (folga entre paredes) não reduz a área em silêncio. A casa D7 com a
+/// parede leste do Térreo encurtada 200 mm (folga no canto) cai, no Térreo, para a soma dos cômodos (48,00 m²),
+/// com aviso: 50,1225 do Superior mais 48,00, 98,12 m². Antes: 92,34 m², sem aviso.
+#[test]
+fn s5_contorno_aberto_cai_para_os_comodos_com_aviso() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let amb_t = casa
+        .projeto
+        .ambientes()
+        .iter()
+        .find(|(_, a)| a.nome == "Pavimento Térreo")
+        .map(|(id, _)| id)
+        .unwrap();
+    let leste = casa
+        .projeto
+        .paredes()
+        .iter()
+        .find(|(_, p)| {
+            p.ambiente == amb_t && p.inicio.x == 8000.0 && p.fim.x == 8000.0 && p.inicio.y == 0.0
+        })
+        .map(|(id, _)| id)
+        .unwrap();
+    casa.projeto
+        .transacao("encurtar", |tx| {
+            tx.alterar(leste, |p: &mut Parede| p.fim = PontoPlanta::novo(8000.0, 5800.0))
+        })
+        .unwrap();
+    assert_eq!(area_construida(&casa.projeto), "98,12 m²");
+    let avisos = avisos_do_caderno(&casa.projeto);
+    assert!(
+        avisos
+            .iter()
+            .any(|a| a.starts_with("O nível Térreo") && a.contains("não fecha")),
+        "o contorno aberto saiu sem aviso: {avisos:?}"
+    );
+}
+
+/// S5: a parede da fase Demolir não conta na área construída: a edícula demolida sai da conta.
+#[test]
+fn s5_parede_demolir_nao_conta_na_area() {
+    let base = area_construida(&casa_d7::montar_casa_d7().projeto);
+    let mut p = com_edicula(false);
+    let edicula = p
+        .ambientes()
+        .iter()
+        .find(|(_, a)| a.nome == "Edícula")
+        .map(|(id, _)| id)
+        .unwrap();
+    let paredes: Vec<Id<Parede>> = p
+        .paredes()
+        .iter()
+        .filter(|(_, w)| w.ambiente == edicula)
+        .map(|(id, _)| id)
+        .collect();
+    p.transacao("demolir a edícula", |tx| {
+        for id in &paredes {
+            tx.alterar(*id, |w: &mut Parede| w.fase = Fase::Demolir)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(area_construida(&p), base, "a parede demolida ainda conta");
+}

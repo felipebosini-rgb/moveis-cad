@@ -28,7 +28,10 @@ use crate::prancha::carimbo::{
     NOME_DO_BLOCO_ARQUITETURA, altura_do_carimbo, altura_do_carimbo_arquitetura,
     bloco_do_carimbo_arquitetura,
 };
-use crate::vistas::{CAMADA_REF_TERRENO, area_da_projecao_das_paredes, nivel_mais_baixo};
+use crate::vistas::{
+    CAMADA_REF_TERRENO, FalhaDaProjecao, LimitesDaVista, area_da_projecao_das_paredes,
+    nivel_mais_baixo,
+};
 
 /// A chave do `Carimbo::campos` com o registro (JSON) dos campos que o caderno escreveu na prancha.
 pub const CAMPO_DO_CADERNO: &str = "CAMPOS_DO_CADERNO";
@@ -308,10 +311,19 @@ fn pontos_do_segmento(a: PontoPlanta, b: PontoPlanta, bojo: f64) -> Vec<PontoPla
         .collect()
 }
 
-/// A área construída em m² (R6 da revisão do PR 144): por nível, a área do contorno externo das paredes
-/// no piso (a projeção, com a espessura, sem os vãos). Um nível sem parede soma a área dos cômodos dele,
-/// com aviso. `None` se o projeto não tem nem parede nem cômodo. Devolve também os avisos.
+/// A área construída em m² (R6 da revisão do PR 144): por nível, a área do contorno externo das paredes no
+/// piso (a projeção, com a espessura, sem os vãos). Um nível sem parede soma a área dos cômodos dele, com aviso;
+/// o mesmo vale quando a projeção não serviria (contorno aberto, corte de paredes, orçamento estourado: S5 da
+/// 2ª revisão). Se o nível não tem como ser medido nem pelos cômodos, a área é `None` (A DEFINIR). `None`
+/// também se o projeto não tem nem parede nem cômodo. Devolve também os avisos.
 pub fn area_construida_m2(projeto: &Projeto) -> (Option<f64>, Vec<String>) {
+    area_construida_com_limites(projeto, &LimitesDaVista::default())
+}
+
+fn area_construida_com_limites(
+    projeto: &Projeto,
+    limites: &LimitesDaVista,
+) -> (Option<f64>, Vec<String>) {
     let mut total_mm2 = 0.0;
     let mut tem = false;
     let mut avisos = Vec::new();
@@ -323,31 +335,68 @@ pub fn area_construida_m2(projeto: &Projeto) -> (Option<f64>, Vec<String>) {
         projeto.niveis().iter().map(|(id, _)| Some(id)).collect()
     };
     for nivel in niveis {
-        if let Some(mm2) = area_da_projecao_das_paredes(projeto, nivel) {
-            total_mm2 += mm2;
-            tem = true;
-            continue;
-        }
+        let quem = match nivel.and_then(|id| projeto.obter(id)) {
+            Some(n) => format!("O nível {}", n.nome),
+            None => "Os cômodos sem nível".to_owned(),
+        };
         let areas: Vec<f64> = projeto
             .comodos()
             .iter()
             .filter(|(_, c)| nivel_do_comodo(projeto, c) == nivel)
             .map(|(_, c)| c.area_m2())
             .collect();
-        if areas.is_empty() {
-            continue;
-        }
-        total_mm2 += areas.iter().sum::<f64>() * 1_000_000.0;
-        tem = true;
-        let quem = match nivel.and_then(|id| projeto.obter(id)) {
-            Some(n) => format!("O nível {}", n.nome),
-            None => "Os cômodos sem nível".to_owned(),
+        let comodos_mm2 = areas.iter().sum::<f64>() * 1_000_000.0;
+        let falha = match area_da_projecao_das_paredes(projeto, nivel, limites) {
+            // Os cômodos cabem dentro do contorno: uma projeção menor que eles está errada (S5).
+            Ok(Some(mm2)) if mm2 + 1.0 >= comodos_mm2 => {
+                total_mm2 += mm2;
+                tem = true;
+                continue;
+            }
+            Ok(Some(_)) => Some(FalhaDaProjecao::MenorQueOsComodos),
+            Ok(None) => None,
+            Err(falha) => Some(falha),
         };
+        let Some(falha) = falha else {
+            // Sem parede no nível: a área é a dos cômodos, como antes (com aviso, se há cômodo).
+            if areas.is_empty() {
+                continue;
+            }
+            total_mm2 += comodos_mm2;
+            tem = true;
+            avisos.push(format!(
+                "{quem} não tem parede: a área construída dele soma os cômodos, sem a espessura das paredes."
+            ));
+            continue;
+        };
+        // S5: a projeção não serve. Sem cômodo para somar, não há número certo para o nível: A DEFINIR.
+        let motivo = motivo_da_falha(falha);
+        if areas.is_empty() {
+            avisos.push(format!(
+                "{quem}: {motivo}, e não há cômodos para somar: a área construída fica A DEFINIR."
+            ));
+            return (None, avisos);
+        }
+        total_mm2 += comodos_mm2;
+        tem = true;
         avisos.push(format!(
-            "{quem} não tem parede: a área construída dele soma os cômodos, sem a espessura das paredes."
+            "{quem}: {motivo}. A área dele soma os cômodos, sem a espessura das paredes."
         ));
     }
     (tem.then(|| total_mm2 / 1_000_000.0), avisos)
+}
+
+/// O motivo, no aviso da área construída, de a projeção das paredes de um nível não servir.
+fn motivo_da_falha(falha: FalhaDaProjecao) -> &'static str {
+    match falha {
+        FalhaDaProjecao::ContornoAberto | FalhaDaProjecao::MenorQueOsComodos => {
+            "o contorno das paredes não fecha (há uma folga entre elas)"
+        }
+        FalhaDaProjecao::Corte => "o nível tem paredes demais para a conta da área",
+        FalhaDaProjecao::LimiteDeTrabalho => {
+            "o contorno das paredes passou do limite de cálculo"
+        }
+    }
 }
 
 /// O nível de um cômodo para a área: o do ambiente, e o mais baixo se o ambiente não tem nível (a mesma
@@ -590,5 +639,95 @@ mod testes {
             "obtido {obtido}, esperado {esperado}"
         );
         assert_eq!(texto_da_area(Some(obtido / 1_000_000.0)), "1,57 m²");
+    }
+
+    /// Um projeto com um nível, um ambiente nele e as paredes dadas (início, fim), todas do ambiente.
+    fn projeto_com_paredes(paredes: &[((f64, f64), (f64, f64))]) -> Projeto {
+        use modelo::{Ambiente, Fase, LadoReferencia, Parede, PontoPlanta};
+        let mut projeto = Projeto::novo("S5");
+        projeto
+            .transacao("paredes", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                let amb = tx.inserir(Ambiente {
+                    nome: "Sala".into(),
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    nivel: Some(nivel),
+                    etiquetas: vec![],
+                    codigo: 1,
+                });
+                for (a, b) in paredes {
+                    tx.inserir(Parede {
+                        ambiente: amb,
+                        nivel: None,
+                        inicio: PontoPlanta::novo(a.0, a.1),
+                        fim: PontoPlanta::novo(b.0, b.1),
+                        espessura: 150.0,
+                        altura: 2800.0,
+                        lado_referencia: LadoReferencia::Centro,
+                        material_face_esquerda: None,
+                        material_face_direita: None,
+                        fase: Fase::Existente,
+                        etiquetas: vec![],
+                    });
+                }
+                Ok(())
+            })
+            .unwrap();
+        projeto
+    }
+
+    /// Um retângulo de 4 000 x 3 000 mm de paredes (eixo), fechado.
+    fn retangulo_de_paredes() -> Vec<((f64, f64), (f64, f64))> {
+        vec![
+            ((0.0, 0.0), (4000.0, 0.0)),
+            ((4000.0, 0.0), (4000.0, 3000.0)),
+            ((4000.0, 3000.0), (0.0, 3000.0)),
+            ((0.0, 3000.0), (0.0, 0.0)),
+        ]
+    }
+
+    /// S5 (2ª revisão): mais paredes que o teto da vista não saem da conta em silêncio. Sem cômodo para somar, a
+    /// área do nível fica A DEFINIR, com aviso que diz o corte.
+    #[test]
+    fn s5_corte_de_paredes_nao_sai_em_silencio() {
+        let projeto = projeto_com_paredes(&retangulo_de_paredes());
+        let limites = LimitesDaVista {
+            max_paredes: 3,
+            ..LimitesDaVista::default()
+        };
+        let (area, avisos) = area_construida_com_limites(&projeto, &limites);
+        assert_eq!(area, None, "o corte saiu com uma área");
+        assert!(
+            avisos.iter().any(|a| a.contains("paredes demais")),
+            "o corte saiu sem aviso: {avisos:?}"
+        );
+    }
+
+    /// S5 (2ª revisão): o limite de trabalho da união tem aviso próprio, que não diz "não tem parede". Sem cômodo, a
+    /// área fica A DEFINIR.
+    #[test]
+    fn s5_limite_de_trabalho_tem_aviso_proprio() {
+        let projeto = projeto_com_paredes(&retangulo_de_paredes());
+        let limites = LimitesDaVista {
+            max_trabalho: 1,
+            ..LimitesDaVista::default()
+        };
+        let (area, avisos) = area_construida_com_limites(&projeto, &limites);
+        assert_eq!(area, None);
+        assert!(
+            avisos.iter().any(|a| a.contains("limite de cálculo")),
+            "sem aviso do limite: {avisos:?}"
+        );
+        assert!(
+            !avisos.iter().any(|a| a.contains("não tem parede")),
+            "o aviso do limite diz «não tem parede»: {avisos:?}"
+        );
     }
 }

@@ -383,36 +383,62 @@ pub(crate) fn pontos_do_nivel(
         .collect()
 }
 
-/// Legenda da planta do caderno (D7, itens 4 e 5): uma linha por item, com um trecho na camada do
-/// item e o texto ao lado. Fica à direita das paredes do nível, de cima para baixo, em mm de papel
-/// (o tamanho do texto é o mínimo de 2,5 mm de papel).
+/// Por que a projeção das paredes de um nível não serve de área (S5 da 2ª revisão do PR 144). Quem chama usa a
+/// soma dos cômodos do nível, com aviso.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FalhaDaProjecao {
+    /// O nível tem mais paredes que o teto da vista: algumas ficariam de fora da conta.
+    Corte,
+    /// O contorno externo não fecha (uma folga entre paredes): um laço ficou de fora.
+    ContornoAberto,
+    /// A área das paredes sai menor que a soma dos cômodos do nível, que cabem dentro do contorno: a união
+    /// saiu errada (uma folga entre paredes, que o fechamento dos laços não pega).
+    MenorQueOsComodos,
+    /// A união passou do orçamento de trabalho: o contorno não foi fechado.
+    LimiteDeTrabalho,
+}
+
 /// A área, em mm², da projeção das paredes de um nível no piso (R6 da revisão do PR 144): a união das
-/// peças de cada parede, sem os vãos, com as junções cortadas como na planta; a soma dos laços de fora
-/// (o contorno externo, sem os cômodos). `None` se o nível não tem parede, ou se o corte passou do teto
-/// de trabalho (o carimbo então usa os cômodos, com aviso).
+/// peças de cada parede, sem os vãos e sem as de fase Demolir, com as junções cortadas como na planta; a soma
+/// dos laços de fora (o contorno externo, sem os cômodos). `Ok(None)` se o nível não tem parede (que conta).
+/// `Err` com o motivo se a área não sairia certa: corte de paredes, contorno aberto ou orçamento estourado.
 pub(crate) fn area_da_projecao_das_paredes(
     projeto: &Projeto,
     nivel: Option<Id<Nivel>>,
-) -> Option<f64> {
-    let limites = super::LimitesDaVista::default();
+    limites: &super::LimitesDaVista,
+) -> Result<Option<f64>, FalhaDaProjecao> {
     let mut avisos = Vec::new();
-    let paredes = paredes_do_nivel(projeto, nivel, None, &limites, &mut avisos);
+    let paredes = paredes_do_nivel(projeto, nivel, None, limites, &mut avisos);
+    if avisos
+        .iter()
+        .any(|a| matches!(a.codigo, CodigoDeAviso::LimiteDeObjetos))
+    {
+        return Err(FalhaDaProjecao::Corte);
+    }
     let polis: Vec<Poligono> = paredes
         .iter()
+        .filter(|g| g.fase != Fase::Demolir)
         .flat_map(|g| pecas_da_parede(g, &[]))
         .filter_map(Poligono::novo)
         .collect();
     if polis.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut trabalho = limites.max_trabalho;
     let (pedacos, completo) = contorno_da_uniao(&polis, &mut trabalho, 2000.0);
     if !completo {
-        return None;
+        return Err(FalhaDaProjecao::LimiteDeTrabalho);
     }
-    Some(area_dos_lacos_de_fora(&pedacos))
+    let (area, abertos) = area_dos_lacos_de_fora(&pedacos);
+    if abertos > 0 {
+        return Err(FalhaDaProjecao::ContornoAberto);
+    }
+    Ok(Some(area))
 }
 
+/// Legenda da planta do caderno (D7, itens 4 e 5): uma linha por item, com um trecho na camada do
+/// item e o texto ao lado. Fica à direita das paredes do nível, de cima para baixo, em mm de papel
+/// (o tamanho do texto é o mínimo de 2,5 mm de papel).
 fn desenhar_legenda_da_planta(
     c: &mut Construtor<'_>,
     projeto: &Projeto,

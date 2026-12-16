@@ -909,17 +909,8 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
             ));
         }
         // Folha e folhas do quadro de esquadrias saem do detalhe da abertura. Sem ele, a coluna fica em
-        // branco (o material não entra aqui: ele cai no acabamento, S2).
-        if matches!(ab.tipo, TipoAbertura::Porta | TipoAbertura::Janela) && ab.detalhe.is_none() {
-            lista.push(pendencia(
-                TipoDePendencia::CampoVazio,
-                obj,
-                "detalhe",
-                MOTIVO_QUADRO,
-                PRANCHA_QUADROS,
-                "Esquadria sem detalhe: folha e folhas em branco no quadro de esquadrias.",
-            ));
-        }
+        // branco, SEM pendência (P2 da revisão do PR 143): o programa ainda não tem tela para preencher
+        // o detalhe, e a pendência travaria o PDF final para sempre. Igual ao material (S2).
     }
 
     // 5. Níveis com cota ou pé-direito vindos do padrão do perfil (B8: a cota também conta).

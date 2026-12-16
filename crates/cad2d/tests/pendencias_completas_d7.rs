@@ -1,6 +1,6 @@
 //! Pendências completas (D7, item 9): cada uma diz o objeto, o campo, o motivo e a prancha; a marca
-//! "Reconhecido do DWG" e a cobertura côncava também geram pendência; as esquadrias sem detalhe
-//! (folha e folhas que o quadro precisa) também.
+//! "Reconhecido do DWG" e a cobertura côncava também geram pendência. A esquadria sem detalhe não gera
+//! pendência (P2 da revisão do PR 143): a folha fica em branco no quadro, como o material.
 
 #[path = "comum/casa_d7.rs"]
 mod casa_d7;
@@ -19,13 +19,11 @@ fn toda_pendencia_diz_objeto_campo_motivo_e_prancha() {
         assert!(!p.motivo.trim().is_empty(), "sem motivo: {p:?}");
         assert!(!p.prancha.trim().is_empty(), "sem prancha: {p:?}");
     }
-    // A esquadria sem detalhe diz a prancha do quadro, e o motivo é o campo em branco do quadro.
-    let folha = pends
-        .iter()
-        .find(|p| p.campo == "detalhe")
-        .expect("esquadria sem detalhe");
-    assert_eq!(folha.prancha, "Quadros");
-    assert!(folha.motivo.contains("quadro"), "{folha:?}");
+    // A esquadria sem detalhe não tem pendência: a folha do quadro fica em branco (P2, R1).
+    assert!(
+        !pends.iter().any(|p| p.campo == "detalhe"),
+        "esquadria sem detalhe não bloqueia: {pends:?}"
+    );
 }
 
 fn com_marca_dwg_na_primeira_parede(casa: &mut casa_d7::CasaD7) -> Id<Parede> {

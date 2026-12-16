@@ -166,6 +166,7 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
 
     // Pendências: 1 caimento + 3 alturas de ponto + piso e forro do Banheiro Superior. Sem
     // pendência de módulo de piso (R1: o modelo não guarda o módulo, e a paginação sai como aviso).
+    // Sem pendência de detalhe da esquadria (R1 e P2 da revisão do PR 143: a folha fica em branco).
     let pends = pendencias(&casa.projeto);
     assert!(pends.iter().all(|p| p.tipo == TipoDePendencia::CampoVazio));
     let mut campos: Vec<&str> = pends.iter().map(|p| p.campo.as_str()).collect();
@@ -177,14 +178,6 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             "altura",
             "altura",
             "altura",
-            "detalhe",
-            "detalhe",
-            "detalhe",
-            "detalhe",
-            "detalhe",
-            "detalhe",
-            "detalhe",
-            "detalhe",
             "forro",
             "piso"
         ]

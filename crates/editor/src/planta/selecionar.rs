@@ -95,12 +95,10 @@ impl Pendente {
     }
 }
 
-/// Se `p` cai no corpo da parede: entre as pontas do eixo e entre as duas faces (conforme o lado de
-/// referência), com a folga `tol` (a meia caixa da mira). É a mesma regra de faces de
-/// `encaixe::eixo`.
 /// Prioridade de seleção na planta (R3): menor é mais forte. Abertura 0; ponto, pilar, móvel e escada 1;
 /// parede e viga 2 (S3: a viga é estrutura acima, na classe da parede; empatadas, vale a de cima, que é
-/// a viga, desenhada depois da parede); laje e o resto (forro, piso, cômodo, cota) 3.
+/// a viga, desenhada depois da parede); laje 3. `item_do_modelo` só devolve laje nessa classe: forro,
+/// piso, cômodo e cota não viram `Item`.
 fn classe_de_selecao(item: &Item) -> u8 {
     match item {
         Item::Abertura(_) => 0,
@@ -136,6 +134,8 @@ fn abertura_no_vao(
         .map(|(id, _)| id)
 }
 
+/// Se `p` cai no corpo da parede: entre as pontas do eixo e entre as duas faces (conforme o lado de
+/// referência), com a folga `tol` (a meia caixa da mira). É a mesma regra de faces de `encaixe::eixo`.
 fn corpo_da_parede_cobre(parede: &Parede, p: Ponto2D, tol: f64) -> bool {
     let (dx, dy) = (
         parede.fim.x - parede.inicio.x,

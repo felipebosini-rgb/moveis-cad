@@ -390,8 +390,9 @@ pub(super) fn montar_livre(projeto: &Projeto, desenho: Option<Id<Desenho2D>>) ->
 }
 
 impl Planta {
-    /// O desenho livre que se edita: o escolhido, ou o primeiro desenho do projeto (dono projeto)
-    /// por `Id`. `None` se o projeto não tem desenho (o primeiro comando de criação cria um) ou
+    /// O desenho livre que se edita: o escolhido no seletor, ou o primeiro desenho livre do projeto (dono projeto e
+    /// origem `Livre`) por `Id`. As vistas de corte não entram aqui: só se abrem pelo seletor.
+    /// `None` se o projeto não tem desenho livre (o primeiro comando de criação cria um) ou
     /// se a vista na tela não aceita edição ([`QueMostrar::permite_edicao`]): há **um** desenho
     /// livre só, em coordenadas da planta, e ele só aparece (e só se edita) com o desenho livre
     /// ou a planta na tela.
@@ -414,17 +415,41 @@ impl Planta {
         {
             return Some(id);
         }
+        // O primeiro desenho livre por `Id` (ordem determinística). As vistas de corte (origem `VistaDeCorte`)
+        // ficam de fora: só o seletor da Planta as abre.
         projeto
             .desenhos()
             .iter()
-            .find(|(_, d)| matches!(d.dono, modelo::DonoDesenho::Projeto))
+            .find(|(_, d)| {
+                matches!(d.dono, modelo::DonoDesenho::Projeto)
+                    && d.origem == modelo::OrigemDesenho::Livre
+            })
             .map(|(id, _)| id)
     }
 
-    /// Escolhe outro desenho livre para editar.
+    /// Escolhe outro desenho para editar: uma vista de corte gravada, ou `None` para o desenho livre.
     pub fn escolher_desenho(&mut self, desenho: Option<Id<Desenho2D>>) {
         self.desenho_escolhido = desenho;
         self.invalidar();
+    }
+
+    /// O desenho escolhido com [`escolher_desenho`](Self::escolher_desenho), se foi escolhido um (`None` = o
+    /// desenho livre).
+    pub fn desenho_escolhido(&self) -> Option<Id<Desenho2D>> {
+        self.desenho_escolhido
+    }
+
+    /// As vistas 2D do corte 3D gravadas no projeto, na ordem do nome (e do identificador, em caso de empate). É o
+    /// que o seletor da Planta lista depois do desenho livre.
+    pub fn vistas_de_corte(projeto: &Projeto) -> Vec<(Id<Desenho2D>, String)> {
+        let mut vistas: Vec<(Id<Desenho2D>, String)> = projeto
+            .desenhos()
+            .iter()
+            .filter(|(_, d)| d.origem == modelo::OrigemDesenho::VistaDeCorte)
+            .map(|(id, d)| (id, d.nome.clone()))
+            .collect();
+        vistas.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.uuid().cmp(&b.0.uuid())));
+        vistas
     }
 
     /// O que o seletor mostra.

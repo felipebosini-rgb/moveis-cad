@@ -175,6 +175,7 @@ pub fn projeto_com(documento: Documento2D) -> (Projeto, Id<Desenho2D>) {
                 dono: DonoDesenho::Projeto,
                 nome: "Planta".into(),
                 documento,
+                origem: modelo::OrigemDesenho::Livre,
             }))
         })
         .expect("inserir o desenho");

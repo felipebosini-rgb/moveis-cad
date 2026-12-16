@@ -1433,6 +1433,7 @@ fn caso_a13_auditar_nao_muda_e_consertar_tem_um_unico_desfazer() {
                 dono: DonoDesenho::Projeto,
                 nome: "Planta".into(),
                 documento: original.clone(),
+                origem: modelo::OrigemDesenho::Livre,
             }))
         })
         .unwrap();

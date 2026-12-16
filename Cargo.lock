@@ -294,6 +294,7 @@ dependencies = [
  "slint",
  "slint-build",
  "vista3d",
+ "vista_corte",
 ]
 
 [[package]]
@@ -1481,6 +1482,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "vista3d",
+ "vista_corte",
 ]
 
 [[package]]

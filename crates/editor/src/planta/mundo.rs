@@ -410,6 +410,7 @@ pub fn executar_lote_em(
                     dono: dono_novo,
                     nome: nome_novo,
                     documento,
+                    origem: modelo::OrigemDesenho::Livre,
                 }))
             })?;
             *memoria = mem;

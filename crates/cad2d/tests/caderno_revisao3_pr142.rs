@@ -544,6 +544,7 @@ fn com_terreno(casa: &mut casa_d7::CasaD7, x0: f64, y0: f64, x1: f64, y1: f64) {
                 nome: "Terreno".into(),
                 dono: DonoDesenho::Projeto,
                 documento: doc,
+                origem: modelo::OrigemDesenho::Livre,
             });
             Ok(())
         })

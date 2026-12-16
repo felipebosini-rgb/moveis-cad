@@ -481,6 +481,7 @@ fn desenho_de(dono: DonoDesenho) -> Desenho2D {
         dono,
         nome: "d".into(),
         documento: Documento2D::novo(),
+        origem: modelo::OrigemDesenho::Livre,
     }
 }
 

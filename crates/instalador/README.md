@@ -59,6 +59,9 @@ ordem importa: primeiro o pacote, depois o instalador.
    pasta com o nome `LICENSE-OpenSKP.txt`. É ele que leva o aviso de copyright e o texto da licença
    junto com o programa (a MIT exige isso nas cópias). Sem o arquivo, o empacotador recusa a pasta
    e não gera o pacote.
+   **Licença do SketchCraft (vista 2D do corte 3D, MIT):** copie também
+   `third_party\sketchcraft-core\LICENSE` para a pasta com o nome `LICENSE-SketchCraft.txt`. Vale o
+   mesmo: sem o arquivo, a pasta do programa é recusada.
 
 3. Gerar o pacote (use caminhos absolutos):
 

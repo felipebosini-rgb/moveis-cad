@@ -2636,6 +2636,7 @@ impl EstadoDaAbaPrancha {
                         cursor_px: cursor
                             .map(|c| quadro.visao.para_tela(mapa(c)))
                             .map(|(x, y)| (x.round() as i32, y.round() as i32)),
+                        ..DadosDosRotulos::default()
                     },
                 );
                 (cena, janela, rotulos)

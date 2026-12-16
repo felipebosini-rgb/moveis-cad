@@ -311,6 +311,7 @@ fn executar_transacao(p: &mut Projeto, op: &Op) -> Option<Registro> {
                 dono: DonoDesenho::Projeto,
                 nome: nome.clone(),
                 documento: Documento2D::novo(),
+                origem: modelo::OrigemDesenho::Livre,
             });
             Ok(())
         }),

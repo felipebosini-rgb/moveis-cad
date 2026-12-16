@@ -40,6 +40,7 @@ export { PropriedadesObjetoUi } from "propriedades_objeto.slint";
 export { QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { TelaPesoProjeto, PesoProjetoUi, LinhaPesoUi } from "peso_projeto.slint";
 import { TelaFaxinaProjeto, FaxinaProjetoUi } from "faxina_projeto.slint";
+import { TelaVistaCorte, VistaCorteUi } from "vista_corte.slint";
 import { TelaSimplificacao, SimplificacaoUi } from "simplificacao.slint";
 import { PainelDeObra, ObraUi, NivelObraUi, ComodoObraUi, ItemDeObraUi } from "obra.slint";
 
@@ -47,7 +48,7 @@ import { PainelDeObra, ObraUi, NivelObraUi, ComodoObraUi, ItemDeObraUi } from "o
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
 export { DecoracaoUi }
-export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi }
+export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi, VistaCorteUi }
 export { SimplificacaoUi }
 export { ObraUi, NivelObraUi, ComodoObraUi, ItemDeObraUi }
 export { SaidasArquitetura, ADefinirUi, LinhaADefinirUi, IfcUi, NivelIfcUi, ConferirPlantaUi, CamadaPlantaUi, ItemPlantaUi, PecaUi, OpcaoPecaUi, CampoPecaUi, InserirUi, CampoInserirUi, ImportacaoUi, LinhaImpUi, CatalogoUi, LinhaCatUi, AcervoUi, ItemAcervoUi, DetalheAcervoUi, CreditosUi, LinhaCreditoUi, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi }
@@ -202,6 +203,10 @@ export component Janela inherits Window {
     in property <image> prancha-textura;
     in property <[string]> planta-opcoes;
     in property <int> planta-vista;
+    // O seletor de desenho da Planta: "Desenho livre" e as vistas de corte gravadas (só aparece com alguma vista).
+    in property <[string]> planta-desenhos;
+    in property <int> planta-desenho-atual;
+    callback planta-escolher-desenho(int);
     in property <string> planta-escala;
     in property <string> planta-cursor;
     in property <string> planta-aviso;
@@ -678,6 +683,11 @@ export component Janela inherits Window {
                             texto: "Inverter lado do corte";
                             habilitado: root.corte-ligado;
                             ativado => { root.inverter-corte(); }
+                        }
+                        ItemMenu {
+                            texto: "Gerar vista 2D do corte";
+                            habilitado: root.corte-ligado;
+                            ativado => { VistaCorteUi.abrir-tela(); }
                         }
                         SeparadorMenu {}
                         ItemMenu {
@@ -1562,6 +1572,11 @@ export component Janela inherits Window {
                             atual: root.planta-vista;
                             escolhida(i) => { root.planta-escolher-vista(i); }
                         }
+                        if root.planta-desenhos.length > 1: SeletorDeVista {
+                            opcoes: root.planta-desenhos;
+                            atual: root.planta-desenho-atual;
+                            escolhida(i) => { root.planta-escolher-desenho(i); }
+                        }
                         Botao {
                             altura: 36px;
                             texto: "Enquadrar tudo";
@@ -2431,6 +2446,7 @@ export component Janela inherits Window {
     if AcervoUi.aberta: TelaAcervo { }
     if PesoProjetoUi.aberta: TelaPesoProjeto { }
     if FaxinaProjetoUi.aberta: TelaFaxinaProjeto { }
+    if VistaCorteUi.aberta: TelaVistaCorte { }
     if SimplificacaoUi.aberta: TelaSimplificacao { }
 
     // ---- diálogos da aba Prancha (nova prancha, exportar PDF, imprimir, tabelas de penas)
@@ -2623,7 +2639,7 @@ export component Janela inherits Window {
     if root.mostrar-sobre: Dialogo {
         largura: 480px;
         // Com o leitor de .skp, a linha de crédito da OpenSKP e o AboutSlint pedem mais altura.
-        altura: root.leitor-skp-presente ? 540px : 500px;
+        altura: root.leitor-skp-presente ? 600px : 560px;
         Text {
             text: "Axiordos Arq";
             font-family: Paleta.titulo;
@@ -2639,6 +2655,12 @@ export component Janela inherits Window {
         }
         if root.leitor-skp-presente: Text {
             text: "Leitura de arquivos .skp pela biblioteca OpenSKP (Ahsan Mehmood), licença MIT.";
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "Corte 3D (vista 2D com linhas ocultas) pela biblioteca SketchCraft (Jason Sutter), licença MIT.";
             font-size: 13px;
             color: Paleta.texto-suave;
             wrap: word-wrap;

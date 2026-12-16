@@ -120,14 +120,20 @@ pub const MENSAGEM_ABRIR_COM_TRABALHO: &str =
 pub const MENSAGEM_FAXINA_COM_TRABALHO: &str =
     "Espere o trabalho do bloco terminar antes de começar a Faxina.";
 
+/// A mensagem de quem tenta começar a Faxina enquanto a vista 2D do corte é calculada: a vista, gravada no meio
+/// da Faxina, faria o plano da Faxina ser recusado (o projeto muda).
+pub const MENSAGEM_FAXINA_COM_VISTA: &str =
+    "Espere a vista 2D do corte terminar antes de começar a Faxina.";
+
 /// O que está em curso na janela e pesa numa recusa: um trabalho de bloco, a importação sendo
-/// recalculada, uma abertura de projeto ou a Faxina.
+/// recalculada, uma abertura de projeto, a Faxina ou a vista 2D do corte sendo calculada.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ocupacao {
     pub trabalho_de_bloco: bool,
     pub importacao: bool,
     pub abertura: bool,
     pub faxina: bool,
+    pub vista_de_corte: bool,
 }
 
 impl Ocupacao {
@@ -138,15 +144,20 @@ impl Ocupacao {
             importacao: e.importacao.as_ref().is_some_and(|tela| tela.trabalhando()),
             abertura: e.abertura_em_curso.is_some(),
             faxina: e.faxina_projeto.calculando(),
+            vista_de_corte: e.vista_corte.calculando(),
         }
     }
 }
 
-/// A recusa de um trabalho de bloco novo: com outro bloco, a importação, uma abertura ou a Faxina em
-/// curso, nada começa. Um resultado nunca cai no meio de outra operação que troca o projeto.
+/// A recusa de um trabalho de bloco novo (e da vista 2D do corte): com outro trabalho desses em curso, a
+/// importação, uma abertura ou a Faxina, nada começa. Um resultado nunca cai no meio de outra operação que troca
+/// o projeto.
 pub fn recusa_de(ocupacao: Ocupacao) -> Option<&'static str> {
-    let ocupado =
-        ocupacao.trabalho_de_bloco || ocupacao.importacao || ocupacao.abertura || ocupacao.faxina;
+    let ocupado = ocupacao.trabalho_de_bloco
+        || ocupacao.importacao
+        || ocupacao.abertura
+        || ocupacao.faxina
+        || ocupacao.vista_de_corte;
     ocupado.then_some(MENSAGEM_OCUPADO)
 }
 
@@ -166,9 +177,10 @@ pub fn recusa_de_abrir(ocupacao: Ocupacao) -> Option<&'static str> {
 /// A recusa de começar a Faxina: o plano seria calculado sobre um projeto que um bloco muda, e
 /// depois recusado.
 pub fn recusa_da_faxina(ocupacao: Ocupacao) -> Option<&'static str> {
-    ocupacao
-        .trabalho_de_bloco
-        .then_some(MENSAGEM_FAXINA_COM_TRABALHO)
+    if ocupacao.trabalho_de_bloco {
+        return Some(MENSAGEM_FAXINA_COM_TRABALHO);
+    }
+    ocupacao.vista_de_corte.then_some(MENSAGEM_FAXINA_COM_VISTA)
 }
 
 /// Começa em segundo plano o Corrigir do bloco `objeto` (botão Corrigir do painel).
@@ -276,7 +288,22 @@ mod testes {
             importacao,
             abertura,
             faxina,
+            vista_de_corte: false,
         }
+    }
+
+    #[test]
+    fn vista_em_calculo_espera_a_faxina_e_o_trabalho_de_bloco() {
+        // R10: a vista gravada no meio da Faxina faria o plano da Faxina ser recusado. A Faxina não começa com a
+        // vista em cálculo, e a vista não começa com a Faxina (ou um bloco) em curso.
+        let vista = Ocupacao {
+            vista_de_corte: true,
+            ..Ocupacao::default()
+        };
+        assert_eq!(recusa_da_faxina(vista), Some(MENSAGEM_FAXINA_COM_VISTA));
+        assert_eq!(recusa_de(vista), Some(MENSAGEM_OCUPADO));
+        assert_eq!(recusa_de_abrir(vista), None);
+        assert_eq!(recusa_de(Ocupacao::default()), None);
     }
 
     #[test]

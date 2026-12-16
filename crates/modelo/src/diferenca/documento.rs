@@ -487,10 +487,12 @@ pub struct AlteracaoDesenho {
 impl AlteracaoDesenho {
     /// A alteração de `antes` para `depois`.
     pub fn calcular(id: Id<Desenho2D>, antes: &Desenho2D, depois: &Desenho2D) -> Self {
+        // A origem não muda depois de criado o desenho (é só do que o gerou): a diferença não a guarda.
         let Desenho2D {
             dono,
             nome,
             documento,
+            origem: _,
         } = antes;
         AlteracaoDesenho {
             id,

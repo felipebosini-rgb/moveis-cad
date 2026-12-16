@@ -84,6 +84,27 @@ pub enum DonoDesenho {
     },
 }
 
+/// De onde vem um desenho do projeto de dono `Projeto`. A Planta escolhe o **desenho livre** (o que o usuário
+/// desenha) entre os desenhos `Livre`: uma vista 2D gerada do corte 3D é `VistaDeCorte` e nunca toma o lugar dele.
+/// É um marcador aditivo: sem o campo (arquivos anteriores), o desenho é `Livre`, e os desenhos `Livre` não o
+/// gravam, então o JSON deles fica como era.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrigemDesenho {
+    /// O desenho livre do projeto (o que o usuário desenha na Planta).
+    #[default]
+    Livre,
+    /// A vista 2D gerada do corte 3D (o seletor da Planta abre e fecha; o desenho livre não a escolhe).
+    VistaDeCorte,
+}
+
+impl OrigemDesenho {
+    /// `true` para `Livre`: o campo não entra no JSON (desenho antigo e desenho livre ficam iguais).
+    pub fn e_livre(&self) -> bool {
+        *self == OrigemDesenho::Livre
+    }
+}
+
 /// Desenho 2D no estilo DXF (camadas, entidades, cotas, folhas).
 ///
 /// O conteúdo é um [`Documento2D`]: tabelas, entidades do modelo, blocos e folhas do papel
@@ -95,4 +116,41 @@ pub struct Desenho2D {
     pub dono: DonoDesenho,
     pub nome: String,
     pub documento: Documento2D,
+    /// A origem (ver [`OrigemDesenho`]). Ausente nos arquivos anteriores: `Livre`.
+    #[serde(default, skip_serializing_if = "OrigemDesenho::e_livre")]
+    pub origem: OrigemDesenho,
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::desenho2d::Documento2D;
+
+    fn desenho(origem: OrigemDesenho) -> Desenho2D {
+        Desenho2D {
+            dono: DonoDesenho::Projeto,
+            nome: "Planta".into(),
+            documento: Documento2D::novo(),
+            origem,
+        }
+    }
+
+    #[test]
+    fn desenho_livre_nao_grava_a_origem_e_o_antigo_abre_como_livre() {
+        // O desenho livre sai do mesmo jeito de antes (sem o campo): arquivo antigo e novo ficam iguais.
+        let json = serde_json::to_value(desenho(OrigemDesenho::Livre)).unwrap();
+        assert!(json.get("origem").is_none(), "{json}");
+        // Um desenho sem o campo (arquivo anterior) abre como livre.
+        let antigo: Desenho2D = serde_json::from_value(json).unwrap();
+        assert_eq!(antigo.origem, OrigemDesenho::Livre);
+    }
+
+    #[test]
+    fn vista_de_corte_grava_a_origem_e_volta_igual() {
+        let vista = desenho(OrigemDesenho::VistaDeCorte);
+        let json = serde_json::to_value(&vista).unwrap();
+        assert_eq!(json["origem"], "vista_de_corte");
+        let volta: Desenho2D = serde_json::from_value(json).unwrap();
+        assert_eq!(volta, vista);
+    }
 }

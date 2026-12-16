@@ -100,6 +100,24 @@ pub fn rotulo_do_cursor(cursor: Option<Ponto2D>) -> String {
     }
 }
 
+/// O seletor de desenho da Planta: os nomes ("Desenho livre" e as vistas de corte gravadas, na ordem de
+/// `Planta::vistas_de_corte`) e a posição do escolhido. Sem vista gravada, a lista sai vazia e o seletor não aparece.
+pub fn seletor_de_desenhos(sessao: &Sessao) -> (Vec<String>, i32) {
+    let vistas = editor::planta::Planta::vistas_de_corte(sessao.projeto());
+    if vistas.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let atual = sessao
+        .planta()
+        .desenho_escolhido()
+        .and_then(|id| vistas.iter().position(|(v, _)| *v == id))
+        .map_or(0, |i| i + 1);
+    let nomes = std::iter::once("Desenho livre".to_owned())
+        .chain(vistas.into_iter().map(|(_, nome)| nome))
+        .collect();
+    (nomes, atual as i32)
+}
+
 /// Escreve na janela o que mudou desde `anterior`: a barra de baixo, a linha de comando, os modos,
 /// os botões e os campos da entrada dinâmica. As listas só são trocadas quando mudam (trocar o
 /// modelo recria os itens).
@@ -118,6 +136,16 @@ pub fn espelhar(
         };
     }
     se_mudou!(opcao, app.set_planta_vista(r.opcao));
+    se_mudou!(
+        desenhos,
+        app.set_planta_desenhos(ModelRc::new(VecModel::from(
+            r.desenhos
+                .iter()
+                .map(|n| SharedString::from(n.as_str()))
+                .collect::<Vec<_>>(),
+        )))
+    );
+    se_mudou!(desenho_atual, app.set_planta_desenho_atual(r.desenho_atual));
     se_mudou!(escala, app.set_planta_escala(r.escala.as_str().into()));
     se_mudou!(cursor, app.set_planta_cursor(r.cursor.as_str().into()));
     se_mudou!(aviso, app.set_planta_aviso(r.aviso.as_str().into()));
@@ -249,6 +277,10 @@ pub struct Rotulos {
     pub desenhados: Vec<EstadoDoBotao>,
     /// Os botões da faixa PLANTA 2D ([`planta_botoes::extras`]).
     pub extras: Vec<EstadoDoBotao>,
+    /// O seletor de desenho: "Desenho livre" e as vistas de corte gravadas (vazio quando não há vista, e o
+    /// seletor não aparece). `desenho_atual` é a posição na lista (0 = o desenho livre).
+    pub desenhos: Vec<String>,
+    pub desenho_atual: i32,
     /// A entrada dinâmica: os campos junto do cursor.
     pub campos: Vec<CampoDaTela>,
     /// Onde o cursor está, em pixels físicos da área (para posicionar os campos).
@@ -266,6 +298,9 @@ pub struct DadosDosRotulos {
     /// Os campos da entrada dinâmica do quadro (só valem com ponto de partida).
     pub campos: Vec<editor::planta::modos::CampoDinamico>,
     pub cursor_px: Option<(i32, i32)>,
+    /// O seletor de desenho (ver [`Rotulos::desenhos`]).
+    pub desenhos: Vec<String>,
+    pub desenho_atual: i32,
 }
 
 /// Os rótulos que a janela mostra, de uma [`Planta`] (a linha de comando, os modos, os botões).
@@ -302,6 +337,8 @@ pub fn rotulos_da_planta(
             Vec::new()
         },
         cursor_px: d.cursor_px,
+        desenhos: d.desenhos,
+        desenho_atual: d.desenho_atual,
     }
 }
 
@@ -360,6 +397,25 @@ impl EstadoDaPlanta {
     /// gancho de teste de tela (`AXIORDOS_TESTE_PLANTA_VISTA`) usa.
     pub fn pedir_vista_inicial(&mut self, indice: i32) {
         self.vista_pedida = Some(indice);
+    }
+
+    /// Escolhe um desenho no seletor da Planta: 0 é o desenho livre; de 1 em diante, a vista de corte gravada de
+    /// mesma posição na lista (ver [`seletor_de_desenhos`]). A vista abre mostrada, no modo do desenho.
+    pub fn escolher_desenho(&mut self, sessao: &mut Sessao, indice: i32) {
+        let vistas = editor::planta::Planta::vistas_de_corte(sessao.projeto());
+        let escolhido = usize::try_from(indice)
+            .ok()
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| vistas.get(i))
+            .map(|(id, _)| *id);
+        sessao.planta_com(|p, _| {
+            if escolhido.is_some() {
+                p.mostrar(editor::planta::QueMostrar::Desenho);
+            }
+            p.escolher_desenho(escolhido);
+        });
+        self.aviso.clear();
+        self.suja = true;
     }
 
     /// Escolhe uma opção do seletor. O erro (em português) vai para o aviso da tela.
@@ -587,6 +643,7 @@ impl EstadoDaPlanta {
             self.aviso.clone()
         };
         let planta = sessao.planta();
+        let (desenhos, desenho_atual) = seletor_de_desenhos(sessao);
         let rotulos = rotulos_da_planta(
             planta,
             sessao.somente_leitura(),
@@ -596,6 +653,8 @@ impl EstadoDaPlanta {
                 cursor: rotulo_do_cursor(quadro.cursor),
                 aviso,
                 campos: quadro.campos.clone(),
+                desenhos,
+                desenho_atual,
                 cursor_px: quadro
                     .cursor
                     .map(|c| quadro.visao.para_tela(c))
@@ -1224,5 +1283,33 @@ mod testes {
             OpcaoDeVista::de(&s.planta().que_mostrar()),
             OpcaoDeVista::Planta
         );
+    }
+
+    #[test]
+    fn seletor_de_desenho_lista_o_livre_e_as_vistas_e_some_sem_vista() {
+        // R-seletor (O1): sem vista gravada, o seletor não aparece; com uma, a lista é "Desenho livre" e a vista.
+        let mut s = Sessao::com_projeto(editor::exemplo::projeto_de_exemplo());
+        assert_eq!(seletor_de_desenhos(&s), (Vec::new(), 0));
+        s.alternar_corte_3d();
+        let vista = s
+            .preparar_vista_de_corte(50, false, "16/12/2026 10:00")
+            .expect("pedido")
+            .calcular()
+            .expect("vista");
+        let (id, _) = s.guardar_vista_de_corte(vista, 50).expect("gravação");
+        let (nomes, atual) = seletor_de_desenhos(&s);
+        assert_eq!(
+            nomes,
+            vec![
+                "Desenho livre".to_owned(),
+                "Corte 3D (16/12/2026 10:00)".to_owned()
+            ]
+        );
+        assert_eq!(atual, 0, "a Planta segue no desenho livre");
+        // Escolher a vista (posição 1) põe o id dela; o desenho livre (0) limpa a escolha.
+        s.planta_com(|p, _| p.escolher_desenho(Some(id)));
+        assert_eq!(seletor_de_desenhos(&s).1, 1);
+        s.planta_com(|p, _| p.escolher_desenho(None));
+        assert_eq!(seletor_de_desenhos(&s).1, 0);
     }
 }

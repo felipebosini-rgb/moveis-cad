@@ -1213,6 +1213,7 @@ pub fn exemplo() -> Projeto {
                 },
                 nome: "Planta da cozinha".into(),
                 documento: Documento2D::novo(),
+                origem: modelo::OrigemDesenho::Livre,
             },
         )?;
         tx.inserir_com_id(
@@ -1221,6 +1222,7 @@ pub fn exemplo() -> Projeto {
                 dono: DonoDesenho::Projeto,
                 nome: "Folha A3".into(),
                 documento: documento_2d(),
+                origem: modelo::OrigemDesenho::Livre,
             },
         )?;
         tx.inserir_com_id(id(CENA), cena())?;

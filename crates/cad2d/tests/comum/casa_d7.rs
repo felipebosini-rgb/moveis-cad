@@ -482,6 +482,7 @@ fn desenho_do_terreno(vertices: [(f64, f64); 4]) -> Desenho2D {
         nome: "Terreno".into(),
         dono: DonoDesenho::Projeto,
         documento: doc_lote,
+        origem: modelo::OrigemDesenho::Livre,
     }
 }
 

@@ -32,8 +32,7 @@ pub const TEXTO_LEMBRETE_MOUSE: &str = "Na primeira abertura, você escolhe como
 pub const TEXTO_APAGAR_CONFIG: &str = "Apagar também minhas configurações";
 pub const NOTA_APAGAR_CONFIG: &str = "Esquema de mouse, penas da empresa, perfis de fornecedor e catálogo. Deixe desmarcado se vai reinstalar.";
 pub const TEXTO_RODAPE_BOASVINDAS: &str = "Windows 10 ou 11, 64 bits";
-pub const TEXTO_RODAPE_CREDITOS: &str =
-    "As licenças vêm na pasta do programa (LICENSE-OpenSKP.txt e acervo/LICENCAS/)";
+pub const TEXTO_RODAPE_CREDITOS: &str = "As licenças vêm na pasta do programa (LICENSE-OpenSKP.txt, LICENSE-SketchCraft.txt e acervo/LICENCAS/)";
 pub const TEXTO_RODAPE_ANDAMENTO: &str = "Pode continuar usando o computador.";
 pub const TITULO_ERRO: &str = "A instalação não terminou";
 pub const TITULO_MANUTENCAO: &str = "O que você quer fazer?";
@@ -67,7 +66,7 @@ pub struct Credito {
 }
 
 /// Os créditos, na ordem do desenho (incluindo as fontes CC0 do acervo de materiais).
-pub const CREDITOS: [Credito; 10] = [
+pub const CREDITOS: [Credito; 11] = [
     Credito {
         nome: "Slint",
         uso: "Telas e janelas",
@@ -101,6 +100,11 @@ pub const CREDITOS: [Credito; 10] = [
     Credito {
         nome: "OpenSKP",
         uso: "Leitura de .skp",
+        licenca: "MIT",
+    },
+    Credito {
+        nome: "SketchCraft",
+        uso: "Vista 2D do corte 3D",
         licenca: "MIT",
     },
     Credito {
@@ -1754,17 +1758,20 @@ mod testes {
     #[test]
     fn creditos_tem_os_do_desenho_e_do_acervo() {
         // Confere a lista de dados; a tela mostra todos (a captura `03-licenca-creditos` confere).
-        assert_eq!(CREDITOS.len(), 10);
+        assert_eq!(CREDITOS.len(), 11);
         assert_eq!(CREDITOS[0].nome, "Slint");
         assert_eq!(CREDITOS[5].nome, "serde_json");
         assert_eq!(CREDITOS[6].nome, "OpenSKP");
         assert_eq!(CREDITOS[6].licenca, "MIT");
-        assert_eq!(CREDITOS[7].nome, "Poly Haven");
-        assert_eq!(CREDITOS[7].licenca, "CC0-1.0");
-        assert_eq!(CREDITOS[8].nome, "ambientCG");
+        // O SketchCraft (MIT) entra logo depois da OpenSKP: o corte 3D tem a licença no pacote do programa (R9).
+        assert_eq!(CREDITOS[7].nome, "SketchCraft");
+        assert_eq!(CREDITOS[7].licenca, "MIT");
+        assert_eq!(CREDITOS[8].nome, "Poly Haven");
         assert_eq!(CREDITOS[8].licenca, "CC0-1.0");
-        assert_eq!(CREDITOS[9].nome, "Physically Based");
+        assert_eq!(CREDITOS[9].nome, "ambientCG");
         assert_eq!(CREDITOS[9].licenca, "CC0-1.0");
+        assert_eq!(CREDITOS[10].nome, "Physically Based");
+        assert_eq!(CREDITOS[10].licenca, "CC0-1.0");
     }
 
     #[test]

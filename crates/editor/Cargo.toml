@@ -18,6 +18,10 @@ leitor_ifc.workspace = true
 catalogo.workspace = true
 vista3d.workspace = true
 cad2d.workspace = true
+# Vista 2D do corte 3D (linhas ocultas, PR 2): o cálculo e a saída em vista do cad2d.
+vista_corte = { path = "../vista_corte" }
+# Conferência do JSON antes de guardar uma vista 2D do corte (os limites do .axarq, sem gravar nada).
+arquivo.workspace = true
 # Saídas da arquitetura (B4): quantitativos e IFC4 do projeto, lidos do modelo.
 quantitativos.workspace = true
 ifc.workspace = true
@@ -34,8 +38,6 @@ default = ["skp"]
 skp = ["dep:leitor_skp"]
 
 [dev-dependencies]
-# Só no teste do peso estimado contra o tamanho real do .axarq gravado.
-arquivo.workspace = true
 # Só no teste de GPU das imagens de comparação (`tests/imagens_maquete.rs`).
 pollster.workspace = true
 # Só nos testes do .skp: gera um .skp pequeno em memória (o escritor da OpenSKP).

@@ -127,6 +127,7 @@ fn exemplo_e_registro() -> (Projeto, Registro) {
                     },
                     nome: "Elevação parede sul".into(),
                     documento,
+                    origem: modelo::OrigemDesenho::Livre,
                 },
             )?;
 
@@ -182,6 +183,7 @@ fn exemplo_e_registro() -> (Projeto, Registro) {
                     },
                     nome: "Cozinha".into(),
                     documento,
+                    origem: modelo::OrigemDesenho::Livre,
                 },
             )?;
 

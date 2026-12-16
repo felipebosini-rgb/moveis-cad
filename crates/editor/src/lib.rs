@@ -54,6 +54,7 @@ pub mod medida;
 pub mod mouse;
 pub mod movel;
 pub mod peca;
+pub mod pedido_de_corte;
 pub mod peso;
 pub mod planta;
 pub mod portas_na_vista;

@@ -1054,6 +1054,7 @@ pub fn projeto_completo_v4() -> Projeto {
                 dono: DonoDesenho::Vista { vista: fixo(0x401) },
                 nome: "Elevação sul".into(),
                 documento: anotacoes,
+                origem: modelo::OrigemDesenho::Livre,
             },
         )?;
         let mut prancha = Prancha::nova("Cozinha", 1, FormatoDaPrancha::A3_PAISAGEM);
@@ -1079,6 +1080,7 @@ pub fn projeto_completo_v4() -> Projeto {
                 },
                 nome: "Cozinha".into(),
                 documento,
+                origem: modelo::OrigemDesenho::Livre,
             },
         )?;
         let mut p2 = Prancha::nova(
@@ -1298,6 +1300,7 @@ pub fn novo_desenho(p: &mut Projeto, nome: &str) -> Registro {
                 })));
                 d
             },
+            origem: modelo::OrigemDesenho::Livre,
         });
         Ok(())
     })

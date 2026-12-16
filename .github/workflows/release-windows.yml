@@ -110,6 +110,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $prog | Out-Null
           Copy-Item "target\release\axiordos-arq.exe" (Join-Path $prog "axiordos-arq.exe")
           Copy-Item "third_party\openskp\LICENSE" (Join-Path $prog "LICENSE-OpenSKP.txt")
+          Copy-Item "third_party\sketchcraft-core\LICENSE" (Join-Path $prog "LICENSE-SketchCraft.txt")
 
       - name: Configurar Python 3.12 (para baixar o acervo)
         if: ${{ github.event_name == 'push' || inputs.incluir_acervo }}

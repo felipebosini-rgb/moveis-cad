@@ -24,6 +24,8 @@ editor = { path = "../editor", default-features = false }
 modelo.workspace = true
 arquivo.workspace = true
 vista3d.workspace = true
+# Vista 2D do corte 3D (PR 2): o diálogo de gerar a vista e o tipo do resultado.
+vista_corte = { path = "../vista_corte" }
 importador.workspace = true
 inspecao.workspace = true
 catalogo.workspace = true

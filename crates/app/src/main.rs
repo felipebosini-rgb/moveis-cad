@@ -93,6 +93,7 @@ mod tabelas_disco;
 mod teclado;
 mod tipo_de_arquivo;
 mod trabalho_de_bloco;
+mod vista_corte_ui;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -213,6 +214,8 @@ struct Estado {
     /// O painel "Peso do projeto" (etapa Q8a).
     peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto,
     faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto,
+    /// O diálogo "Gerar vista 2D do corte" (menu Exibir, com o corte 3D ligado).
+    vista_corte: vista_corte_ui::EstadoDaVistaCorte,
     /// A janela de prévia de simplificação de blocos (etapa Q8c).
     simplificacao: simplificacao_ui::EstadoDaSimplificacao,
     /// O painel "Gaveteiro" (medidas de construção das gavetas e a prévia 3D).
@@ -580,6 +583,8 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     peso_projeto_ui::espelhar(app, e);
     faxina_projeto_ui::espelhar(app, e);
     simplificacao_ui::espelhar(app, e);
+    // O diálogo da vista 2D: ao trocar de projeto, ele sai de "calculando" junto com o cálculo solto (R1).
+    vista_corte_ui::espelhar(app, e);
     quarentena_ui::espelhar(app, &e.projeto.sessao);
     arquivo_ui::espelhar(app, e);
 }
@@ -1617,6 +1622,7 @@ fn main() {
         painel_peca: peca_ui::EstadoDaPeca::default(),
         peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto::default(),
         faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto::default(),
+        vista_corte: vista_corte_ui::EstadoDaVistaCorte::default(),
         simplificacao: simplificacao_ui::EstadoDaSimplificacao::default(),
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         correr: correr_ui::EstadoDoCorrer::default(),
@@ -1748,6 +1754,7 @@ fn main() {
     imagem_ui::ligar(&ctx);
     peso_projeto_ui::ligar(&ctx);
     faxina_projeto_ui::ligar(&ctx);
+    vista_corte_ui::ligar(&ctx);
     obra_ui::ligar(&ctx);
     simplificacao_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
@@ -1976,6 +1983,14 @@ fn main() {
         e.planta.escolher_vista(&mut e.projeto.sessao, i);
         app.window().request_redraw();
     });
+    // O seletor de desenho da Planta: o desenho livre ou uma vista de corte gravada.
+    ligar!(on_planta_escolher_desenho, |app, e, i| {
+        if na_prancha(e) {
+            return;
+        }
+        e.planta.escolher_desenho(&mut e.projeto.sessao, i);
+        app.window().request_redraw();
+    });
     ligar!(on_planta_enquadrar, |app, e| {
         if na_prancha(e) {
             e.prancha.ajustar_a_tela(&mut e.projeto.sessao);
@@ -2163,6 +2178,18 @@ fn main() {
             faxina_projeto_ui::TIQUE,
             move || {
                 faxina_projeto_ui::tique(&ctx);
+            },
+        );
+    }
+    // A vista 2D do corte (PR 2): o tempo do cálculo e a entrega do desenho chegam por este tique.
+    let tique_da_vista_corte = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_da_vista_corte.start(
+            slint::TimerMode::Repeated,
+            vista_corte_ui::TIQUE,
+            move || {
+                vista_corte_ui::tique(&ctx);
             },
         );
     }

@@ -75,6 +75,7 @@ fn antes() -> Desenho2D {
         dono: DonoDesenho::Projeto,
         nome: "Planta".into(),
         documento: d,
+        origem: modelo::OrigemDesenho::Livre,
     }
 }
 

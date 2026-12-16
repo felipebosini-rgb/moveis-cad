@@ -103,6 +103,7 @@ fn desenho_com(doc: Documento2D) -> Desenho2D {
         dono: DonoDesenho::Projeto,
         nome: "Planta".into(),
         documento: doc,
+        origem: crate::OrigemDesenho::Livre,
     }
 }
 

@@ -28,6 +28,7 @@ fn banca_com(n_colunas: usize, n_linhas: usize) -> Banca {
                 dono: DonoDesenho::Projeto,
                 nome: "Carga".into(),
                 documento: doc,
+                origem: modelo::OrigemDesenho::Livre,
             }))
         })
         .unwrap();

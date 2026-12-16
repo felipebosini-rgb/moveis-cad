@@ -79,6 +79,7 @@ fn casa_com_terreno_inclinado() -> Projeto {
                 nome: "Terreno".into(),
                 dono: DonoDesenho::Projeto,
                 documento: doc,
+                origem: modelo::OrigemDesenho::Livre,
             });
             Ok(())
         })

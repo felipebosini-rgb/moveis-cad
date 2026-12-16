@@ -10,6 +10,9 @@ pub type V3 = [f64; 3];
 pub struct Plano {
     normal: V3,
     ponto: V3,
+    /// Só no corte vertical por dois pontos: de onde a horizontal da vista conta (o `a` quando fica o lado
+    /// esquerdo, o `b` quando fica o direito), como em `cad2d::vistas::gerar_corte`. `None` no horizontal.
+    origem_h: Option<V3>,
 }
 
 impl Plano {
@@ -29,6 +32,7 @@ impl Plano {
                 normal[2] / tamanho,
             ],
             ponto,
+            origem_h: None,
         })
     }
 
@@ -48,7 +52,13 @@ impl Plano {
         }
         // A esquerda da direção (dx, dy) é (-dy, dx).
         let s = if lado_esquerdo { 1.0 } else { -1.0 };
-        Plano::novo([-dy * s, dx * s, 0.0], [a[0], a[1], 0.0])
+        // A horizontal do quadro conta do `a` (lado esquerdo, olhando na direção de `a` para `b`) ou do `b`
+        // (lado direito, olhando para trás), como `Olhar::ParaEsquerda` e `Olhar::ParaDireita` do cad2d.
+        let origem_h = if lado_esquerdo { a } else { b };
+        Plano::novo([-dy * s, dx * s, 0.0], [a[0], a[1], 0.0]).map(|p| Plano {
+            origem_h: Some([origem_h[0], origem_h[1], 0.0]),
+            ..p
+        })
     }
 
     /// A normal unitária, apontando para o lado que fica.
@@ -59,6 +69,11 @@ impl Plano {
     /// Um ponto do plano (mm).
     pub fn ponto(&self) -> V3 {
         self.ponto
+    }
+
+    /// A origem da horizontal no corte vertical (ver o campo). `None` no plano horizontal.
+    pub fn origem_h(&self) -> Option<V3> {
+        self.origem_h
     }
 
     /// Distância (mm) do ponto ao plano, positiva do lado que fica.
@@ -104,5 +119,15 @@ mod testes {
         assert!(
             Plano::vertical_por_dois_pontos([5.0, 5.0, 0.0], [5.0, 5.0, 900.0], true).is_none()
         );
+    }
+
+    #[test]
+    fn origem_da_horizontal_e_o_a_ou_o_b_conforme_o_lado() {
+        let (a, b) = ([100.0, 0.0, 0.0], [1100.0, 0.0, 0.0]);
+        let esq = Plano::vertical_por_dois_pontos(a, b, true).unwrap();
+        assert_eq!(esq.origem_h(), Some([100.0, 0.0, 0.0]));
+        let dir = Plano::vertical_por_dois_pontos(a, b, false).unwrap();
+        assert_eq!(dir.origem_h(), Some([1100.0, 0.0, 0.0]));
+        assert_eq!(Plano::horizontal(1500.0).unwrap().origem_h(), None);
     }
 }

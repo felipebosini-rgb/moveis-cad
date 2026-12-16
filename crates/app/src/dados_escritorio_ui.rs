@@ -69,6 +69,20 @@ fn dados_da_tela(app: &Janela) -> DadosDoEscritorio {
     }
 }
 
+/// O aviso de quando não há arquivo de configuração: os dados valem só nesta sessão (R15 (b)).
+const AVISO_SEM_ARQUIVO: &str = "Os dados não foram gravados no disco: o programa não tem onde guardar a configuração deste computador, então eles valem só até fechar o programa.";
+
+/// Grava a configuração se há arquivo de configuração. `Ok(true)`: gravada. `Ok(false)`: sem arquivo, nada
+/// foi para o disco. `Err`: o motivo do erro de disco.
+fn gravar_no_disco(caminho: Option<&Path>, configuracao: &Configuracao) -> Result<bool, String> {
+    match caminho {
+        None => Ok(false),
+        Some(caminho) => configuracao_disco::gravar(caminho, configuracao)
+            .map(|()| true)
+            .map_err(|erro| erro.to_string()),
+    }
+}
+
 /// Grava os dados e fecha o painel. Um logotipo que não existe no computador não impede a gravação:
 /// o painel fica aberto com o aviso, e o carimbo só deixa de desenhá-lo (ver o caderno).
 fn gravar(app: &Janela, e: &mut Estado) {
@@ -77,11 +91,17 @@ fn gravar(app: &Janela, e: &mut Estado) {
         !dados.logotipo.trim().is_empty() && !Path::new(dados.logotipo.trim()).is_file();
     let configuracao = e.projeto.sessao.escolher_dados_do_escritorio(dados).clone();
     let ui = app.global::<DadosEscritorioUi>();
-    if let Some(caminho) = &e.arquivo_de_configuracao
-        && let Err(erro) = configuracao_disco::gravar(caminho, &configuracao)
-    {
-        ui.set_aviso(format!("Não foi possível gravar os dados do escritório: {erro}").into());
-        return;
+    match gravar_no_disco(e.arquivo_de_configuracao.as_deref(), &configuracao) {
+        Err(erro) => {
+            ui.set_aviso(format!("Não foi possível gravar os dados do escritório: {erro}").into());
+            return;
+        }
+        // R15 (b): sem arquivo de configuração, nada vai para o disco. O painel fica aberto, com o aviso.
+        Ok(false) => {
+            ui.set_aviso(AVISO_SEM_ARQUIVO.into());
+            return;
+        }
+        Ok(true) => {}
     }
     if logotipo_faltando {
         ui.set_aviso(
@@ -94,4 +114,49 @@ fn gravar(app: &Janela, e: &mut Estado) {
     e.projeto
         .sessao
         .definir_mensagem("Dados do escritório gravados.".to_owned());
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// Uma pasta de teste só deste processo, apagada no fim.
+    fn pasta_de_teste(nome: &str) -> std::path::PathBuf {
+        let pasta = std::env::temp_dir().join(format!(
+            "axiordos-teste-dados-escritorio-{nome}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&pasta);
+        std::fs::create_dir_all(&pasta).expect("pasta de teste");
+        pasta
+    }
+
+    #[test]
+    fn sem_arquivo_de_configuracao_nao_grava_nada() {
+        let resultado = gravar_no_disco(None, &Configuracao::default());
+        assert_eq!(resultado, Ok(false));
+    }
+
+    #[test]
+    fn com_arquivo_de_configuracao_grava_no_disco() {
+        let pasta = pasta_de_teste("grava");
+        let caminho = pasta.join("configuracao.json");
+        let resultado = gravar_no_disco(Some(&caminho), &Configuracao::default());
+        assert_eq!(resultado, Ok(true));
+        assert!(caminho.is_file(), "o arquivo foi escrito");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn erro_de_disco_volta_com_o_motivo() {
+        let pasta = pasta_de_teste("erro");
+        // A "pasta" do arquivo é um arquivo comum: não dá para criá-la.
+        let bloqueio = pasta.join("bloqueio");
+        std::fs::write(&bloqueio, "x").expect("arquivo de bloqueio");
+        let caminho = bloqueio.join("configuracao.json");
+        let resultado = gravar_no_disco(Some(&caminho), &Configuracao::default());
+        assert!(resultado.is_err(), "{resultado:?}");
+        assert!(!resultado.unwrap_err().is_empty());
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
 }

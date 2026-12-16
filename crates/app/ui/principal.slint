@@ -1902,12 +1902,21 @@ export component Janela inherits Window {
                     }
                     // R10: compatibilidade, luz indireta, relevo e exportar ficam numa terceira linha (y 124),
                     // para a primeira (hora e norte) caber numa vista de 1000 px ou menos sem sair pela esquerda.
+                    // S2: com `x` limitado em 12 px, a linha que estoura corta pela direita. Por isso "Exportar
+                    // imagem" (único ponto de entrada de `imagem-abrir`) é o primeiro item, à esquerda.
                     if root.em-realista: HorizontalLayout {
                         width: self.preferred-width;
                         height: 32px;
                         x: max(12px, parent.width - self.width - 12px);
                         y: 124px;
                         spacing: 4px;
+                        Botao {
+                            altura: 32px;
+                            texto: "Exportar imagem";
+                            habilitado: !root.imagem-exportando;
+                            clicado => { root.imagem-abrir(); }
+                        }
+                        Rectangle { width: 4px; }
                         Botao {
                             altura: 32px;
                             texto: root.realista-compat;
@@ -1924,13 +1933,6 @@ export component Janela inherits Window {
                             altura: 32px;
                             texto: root.realista-relevo;
                             clicado => { root.alternar-relevo(); }
-                        }
-                        Rectangle { width: 4px; }
-                        Botao {
-                            altura: 32px;
-                            texto: "Exportar imagem";
-                            habilitado: !root.imagem-exportando;
-                            clicado => { root.imagem-abrir(); }
                         }
                     }
                     // O céu do Realista escolhido do acervo e o giro dele: a segunda linha, sob a da hora e do norte.

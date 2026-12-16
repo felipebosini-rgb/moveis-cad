@@ -4331,3 +4331,22 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   não deve ser usado sobre um caderno.json gravado pelo novo.
 - No sentido contrário (caderno.json de antes lido pelo programa novo), a leitura segue como antes: `"automatico"`
   sem `"vistas"` vira escala fixa com as do arquivo, ou o automático, com aviso.
+
+### Decisões da revisão (R5 a R15)
+
+- **Marca "Reconhecido do DWG" (decisão do Felipe, 16/12):** é só de origem. Não cria pendência nem bloqueia o PDF
+  final (substitui o R13). O conferir do painel A DEFINIR saiu junto (2cf47725).
+- **Registro (R5):** o REGISTRO do carimbo sai do escritório só quando o responsável do projeto está vazio ou é o
+  mesmo arquiteto do escritório (nome sem diferença de maiúsculas e espaços). Senão, sai em branco.
+- **Área construída (R6):** a projeção das paredes por nível (mm² a m², duas casas). Nível sem paredes soma os
+  cômodos e avisa. Terreno: aceita polilinha que repete o primeiro ponto e arco (bulge).
+- **Logotipo (R8 e R9):** limite de 4096 px por lado e 64 MiB de memória na decodificação; o logotipo só sai nas
+  pranchas do escritório da configuração; cache de uma entrada por caminho, mtime e tamanho.
+- **Logotipo, carimbo (R10):** o bloco de arquitetura tem 90 mm (7 linhas) para CONTATO e ENDEREÇO caberem inteiros.
+- **FASE (R12):** a tela do caderno mostra a FASE das pranchas do caderno do projeto, se houver; senão, a do
+  caderno.json. Sugestão com a grafia "Projeto Executivo".
+- **Prévia (R14):** a troca de escala ou folha agenda o recálculo para 500 ms depois; só a última troca recalcula.
+- **Motivo do "não cabe" (R15 a):** com escala fixa, a prancha leva `NAO_CABE_FIXA` e a pendência diz a folha e a
+  escala escolhidas. Pranchas sem a marca mantêm o texto de antes.
+- **Dados do escritório (R15 b):** sem arquivo de configuração, o painel fica aberto com o aviso de que os dados
+  valem só até fechar o programa; "gravados" só sai quando foi para o disco.

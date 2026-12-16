@@ -240,8 +240,6 @@ fn posicao_do_ponto(projeto: &Projeto, ponto: &Ponto) -> Option<(PontoPlanta, f6
     }
 }
 
-/// Gera a malha 3D de uma cobertura: cada água é uma placa inclinada (ou plana quando `caimento`
-/// é `None`) apoiada na sua `aresta_baixa`, mais a platibanda no contorno quando presente.
 /// Cópia da cobertura só para o desenho 3D (I6): cada água sem caimento passa a ter a média dos
 /// caimentos definidos das outras águas. Sem nenhum caimento definido, a cópia é igual ao modelo (as
 /// águas sem caimento saem planas, como antes). O modelo não muda.
@@ -258,6 +256,8 @@ fn cobertura_para_o_desenho(cob: &Cobertura) -> Cobertura {
     desenho
 }
 
+/// Gera a malha 3D de uma cobertura: cada água é uma placa inclinada (ou plana quando `caimento`
+/// é `None`) apoiada na sua `aresta_baixa`, mais a platibanda no contorno quando presente.
 fn malha_da_cobertura(
     cob: &Cobertura,
     z_base: f64,

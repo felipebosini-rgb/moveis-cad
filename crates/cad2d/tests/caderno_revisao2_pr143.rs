@@ -2,11 +2,12 @@
 //! achado tem teste que falha antes da correção e passa depois. As sondas do revisor
 //! (`sonda_pr143b.rs`) viraram testes aqui.
 
+use cad2d::caderno::{OpcoesDoCaderno, gerar};
 use cad2d::vistas::{Escopo, Olhar, ParametrosVista, Vista, gerar_corte};
 use modelo::{
     Abertura, Ambiente, Comodo, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PE_DIREITO,
     ETIQUETA_A_DEFINIR_PEITORIL, Etiqueta, Fase, Forma2D, Id, LadoReferencia, Nivel, Parede,
-    PontoPlanta, Projeto, TipoAbertura,
+    PontoPlanta, Projeto, TipoAbertura, TipoDaVista,
 };
 
 const TOL: f64 = 1e-6;
@@ -256,5 +257,168 @@ fn s2_laje_no_topo_nao_engole_o_a_definir_do_pe_direito() {
     assert_eq!(
         no_intervalo[0].texto, "A DEFINIR",
         "a cota que ficou perdeu o A DEFINIR do pé-direito: {vs:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// S3 (MENOR): o teste de lado do cômodo nas elevações usa a mesma tolerância da aresta (meia
+// espessura + 20 mm). Se mesmo assim uma parede do cômodo molhado não gera elevação, sai aviso, que
+// chega ao caderno.
+// ---------------------------------------------------------------------------------------
+
+/// Casa com quatro paredes de 150 mm no eixo de (0,0) a (4000,3000), e um cômodo molhado
+/// "Cozinha" cujo contorno fica a `recuo` mm do eixo de cada parede (dentro da face, na faixa que a
+/// aresta aceita: meia espessura + 20 mm). `contorno` pode trocar o contorno do cômodo.
+fn casa_com_comodo_molhado(contorno: Vec<PontoPlanta>, nome: &str) -> Projeto {
+    let mut p = Projeto::novo("Cozinha");
+    p.transacao("casa", |tx| {
+        let n = tx.inserir(Nivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2800.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let amb = tx.inserir(Ambiente {
+            nome: "Casa".into(),
+            pe_direito: 2800.0,
+            ordem: 0,
+            nivel: Some(n),
+            etiquetas: vec![],
+            codigo: 1,
+        });
+        tx.inserir(parede(amb, (0.0, 0.0), (4000.0, 0.0), 2800.0));
+        tx.inserir(parede(amb, (4000.0, 0.0), (4000.0, 3000.0), 2800.0));
+        tx.inserir(parede(amb, (4000.0, 3000.0), (0.0, 3000.0), 2800.0));
+        tx.inserir(parede(amb, (0.0, 3000.0), (0.0, 0.0), 2800.0));
+        tx.inserir(Comodo {
+            nome: nome.into(),
+            nivel: n,
+            ambiente: Some(amb),
+            contorno,
+            pe_direito: None,
+            etiquetas: vec![],
+        });
+        Ok(())
+    })
+    .expect("casa");
+    p
+}
+
+fn contorno_a_recuo(recuo: f64) -> Vec<PontoPlanta> {
+    vec![
+        PontoPlanta::novo(recuo, recuo),
+        PontoPlanta::novo(4000.0 - recuo, recuo),
+        PontoPlanta::novo(4000.0 - recuo, 3000.0 - recuo),
+        PontoPlanta::novo(recuo, 3000.0 - recuo),
+    ]
+}
+
+/// Avisos do caderno que falam de elevação de parede.
+fn avisos_de_elevacao(plano: &cad2d::caderno::PlanoDoCaderno) -> Vec<&String> {
+    plano
+        .avisos
+        .iter()
+        .filter(|a| {
+            let minusculas = a.to_lowercase();
+            minusculas.contains("elevação") && minusculas.contains("parede")
+        })
+        .collect()
+}
+
+/// O contorno do cômodo a 75, 84, 86 e 90 mm do eixo (dentro da faixa que a aresta aceita): as
+/// quatro paredes saem em elevação, sem aviso. Antes, de 86 mm para cima o teste de lado (meia + 10
+/// = 85) caía fora do contorno e nenhuma elevação saía, em silêncio.
+#[test]
+fn s3_contorno_na_faixa_da_aresta_gera_as_quatro_elevacoes() {
+    for recuo in [75.0, 84.0, 86.0, 90.0] {
+        let p = casa_com_comodo_molhado(contorno_a_recuo(recuo), "Cozinha");
+        let plano = gerar(&p, &OpcoesDoCaderno::default());
+        let elevacoes = plano
+            .vistas
+            .iter()
+            .filter(|v| matches!(v.definicao.tipo, TipoDaVista::Elevacao { .. }))
+            .count();
+        assert_eq!(elevacoes, 4, "recuo {recuo} mm: elevações {elevacoes}");
+        assert!(
+            avisos_de_elevacao(&plano).is_empty(),
+            "recuo {recuo} mm: aviso sem motivo: {:?}",
+            plano.avisos
+        );
+    }
+}
+
+/// Na borda exata da tolerância (contorno a 95 mm = meia + 20), o ponto do teste de lado cai sobre
+/// o contorno e pode não sair elevação. Então cada parede tem de sair em elevação ou ter aviso: a
+/// soma dá as 4 paredes, e nenhuma some em silêncio.
+#[test]
+fn s3_contorno_na_borda_da_tolerancia_nao_some_sem_aviso() {
+    let p = casa_com_comodo_molhado(contorno_a_recuo(95.0), "Cozinha");
+    let plano = gerar(&p, &OpcoesDoCaderno::default());
+    let elevacoes = plano
+        .vistas
+        .iter()
+        .filter(|v| matches!(v.definicao.tipo, TipoDaVista::Elevacao { .. }))
+        .count();
+    let avisos = avisos_de_elevacao(&plano).len();
+    assert_eq!(
+        elevacoes + avisos,
+        4,
+        "elevações {elevacoes} e avisos {avisos}: uma parede sumiu sem aviso: {:?}",
+        plano.avisos
+    );
+}
+
+/// Um cômodo molhado cujo contorno cola na parede por dentro, mas só 7 mm de largura: nenhum dos
+/// dois lados do eixo fica dentro dele a meia + 20 mm. A aresta casa com a parede, então ela é do
+/// cômodo, e a elevação não pode sumir sem aviso.
+#[test]
+fn s3_parede_do_comodo_sem_lado_que_cabe_vira_aviso() {
+    let mut p = Projeto::novo("Faixa");
+    p.transacao("faixa", |tx| {
+        let n = tx.inserir(Nivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2800.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let amb = tx.inserir(Ambiente {
+            nome: "Casa".into(),
+            pe_direito: 2800.0,
+            ordem: 0,
+            nivel: Some(n),
+            etiquetas: vec![],
+            codigo: 1,
+        });
+        tx.inserir(parede(amb, (0.0, 0.0), (4000.0, 0.0), 2800.0));
+        tx.inserir(Comodo {
+            nome: "Banheiro".into(),
+            nivel: n,
+            ambiente: Some(amb),
+            contorno: vec![
+                PontoPlanta::novo(0.0, 85.0),
+                PontoPlanta::novo(4000.0, 85.0),
+                PontoPlanta::novo(4000.0, 92.0),
+                PontoPlanta::novo(0.0, 92.0),
+            ],
+            pe_direito: None,
+            etiquetas: vec![],
+        });
+        Ok(())
+    })
+    .expect("faixa");
+    let plano = gerar(&p, &OpcoesDoCaderno::default());
+    let elevacoes = plano
+        .vistas
+        .iter()
+        .filter(|v| matches!(v.definicao.tipo, TipoDaVista::Elevacao { .. }))
+        .count();
+    assert_eq!(elevacoes, 0, "a faixa não tem lado: nenhuma elevação");
+    assert_eq!(
+        avisos_de_elevacao(&plano).len(),
+        1,
+        "a parede do cômodo sem elevação tem de avisar: {:?}",
+        plano.avisos
     );
 }

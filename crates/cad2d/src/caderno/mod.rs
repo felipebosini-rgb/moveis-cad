@@ -2726,9 +2726,9 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     // 5c. Elevações dos cômodos molhados (D7 item 6): uma por parede do cômodo, depois dos pontos. A
     // prancha delas é montada depois da escolha de folhas (ver `agrupar_elevacoes`).
     let mut indices_elevacoes: Vec<usize> = Vec::new();
-    for (nome, parede, olhando_para) in
-        elevacoes_dos_comodos_molhados(projeto, &opcoes.comodos_molhados)
-    {
+    let (elevacoes_molhados, avisos_das_elevacoes) =
+        elevacoes_dos_comodos_molhados(projeto, &opcoes.comodos_molhados);
+    for (nome, parede, olhando_para) in elevacoes_molhados {
         indices_elevacoes.push(vistas.len());
         vistas.push(VistaPlanejada {
             etiquetas: EtiquetasDeComodo::Caderno,
@@ -2744,7 +2744,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     }
 
     // Escolha de folha e escalas (D7): automática pela regra, ou fixa pelas opções (manual).
-    let mut avisos: Vec<String> = Vec::new();
+    let mut avisos: Vec<String> = avisos_das_elevacoes;
     let mut nao_cabem: Vec<usize> = Vec::new();
     // Folha de cada prancha, e a do conjunto comum (T3 da 3ª revisão: a situação pode ter a sua).
     // R9: as caixas das vistas na escala escolhida, medidas na escolha (quando houve), não de novo.
@@ -3020,11 +3020,12 @@ fn dentro_do_contorno(contorno: &[PontoPlanta], x: f64, y: f64) -> bool {
 /// cômodo, no eixo da parede ou numa das faces (R3 da revisão do PR 143: o contorno detectado pelo
 /// programa e o da regra COM-01 ficam nas faces). O observador fica do lado de dentro do cômodo. A
 /// ordem é a dos cômodos (cota, nome e contorno) e a das paredes (coordenadas), para o mesmo projeto
-/// sair sempre igual.
+/// sair sempre igual. Uma parede do cômodo que casa com a aresta e não tem lado do cômodo não sai em
+/// silêncio: vai para os avisos (S3 da revisão 2 do PR 143).
 fn elevacoes_dos_comodos_molhados(
     projeto: &Projeto,
     termos: &[String],
-) -> Vec<(String, Id<Parede>, DirecaoCardeal)> {
+) -> (Vec<(String, Id<Parede>, DirecaoCardeal)>, Vec<String>) {
     const TOL: f64 = 1.0;
     // Folga para a aresta casar com a face: além da meia espessura, o arredondamento do contorno.
     const TOL_FACE: f64 = 20.0;
@@ -3061,6 +3062,7 @@ fn elevacoes_dos_comodos_molhados(
             .then_with(|| a.fim.y.total_cmp(&b.fim.y))
     });
     let mut saida = Vec::new();
+    let mut avisos = Vec::new();
     for c in comodos {
         let mut k = 0usize;
         for (id, w) in &paredes {
@@ -3101,15 +3103,21 @@ fn elevacoes_dos_comodos_molhados(
             let t = (lo + hi) * 0.5;
             let (mx, my) = (ax + ux * t, ay + uy * t);
             // Normal à parede (para a esquerda do traçado). O lado em que fica o cômodo dá o olhar. O
-            // teste do lado fica a meia espessura + 10 mm do eixo, como `parede_externa` (arquitetura).
+            // teste do lado usa a mesma tolerância da aresta (meia espessura + TOL_FACE, S3 da revisão 2
+            // do PR 143): o contorno que casou com a aresta fica dentro dessa faixa, então um ponto
+            // mais longe que ela cai no cômodo.
             let (nx, ny) = (-uy, ux);
-            let folga = meia + 10.0;
+            let folga = meia + TOL_FACE;
             let olhando_para = if dentro_do_contorno(&c.contorno, mx + nx * folga, my + ny * folga)
             {
                 cardeal(-nx, -ny)
             } else if dentro_do_contorno(&c.contorno, mx - nx * folga, my - ny * folga) {
                 cardeal(nx, ny)
             } else {
+                avisos.push(format!(
+                    "Elevação da parede de {} ({:.0}, {:.0} a {:.0}, {:.0} mm) não gerada: o contorno do cômodo não fica de nenhum lado dela. Conferir o contorno do cômodo.",
+                    c.nome, ax, ay, w.fim.x, w.fim.y
+                ));
                 continue;
             };
             k += 1;
@@ -3120,7 +3128,7 @@ fn elevacoes_dos_comodos_molhados(
             ));
         }
     }
-    saida
+    (saida, avisos)
 }
 
 /// A direção cardeal mais próxima do vetor (`Norte` = +Y, como nas vistas).

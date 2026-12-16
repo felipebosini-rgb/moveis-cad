@@ -1,6 +1,7 @@
-//! Pendências completas (D7, item 9): cada uma diz o objeto, o campo, o motivo e a prancha; a marca
-//! "Reconhecido do DWG" e a cobertura côncava também geram pendência. A esquadria sem detalhe não gera
-//! pendência (P2 da revisão do PR 143): a folha fica em branco no quadro, como o material.
+//! Pendências completas (D7, item 9): cada uma diz o objeto, o campo, o motivo e a prancha; a cobertura
+//! côncava também gera pendência. A marca "Reconhecido do DWG" é só de origem: não gera pendência nem
+//! bloqueia o PDF final (decisão do Felipe, 16/12). A esquadria sem detalhe não gera pendência (P2 da
+//! revisão do PR 143): a folha fica em branco no quadro, como o material.
 
 #[path = "comum/casa_d7.rs"]
 mod casa_d7;
@@ -48,23 +49,20 @@ fn com_marca_dwg_na_primeira_parede(casa: &mut casa_d7::CasaD7) -> Id<Parede> {
     parede
 }
 
-fn da_marca_dwg(pends: &[Pendencia]) -> Vec<&Pendencia> {
-    pends
-        .iter()
-        .filter(|p| p.tipo == TipoDePendencia::ValorDoPerfil && p.motivo.contains("DWG"))
-        .collect()
-}
-
 #[test]
-fn reconhecido_do_dwg_vira_pendencia_de_valor_nao_confirmado() {
+fn reconhecido_do_dwg_nao_vira_pendencia_nem_bloqueia_o_pdf() {
     let mut casa = casa_d7::montar_casa_d7();
-    assert!(da_marca_dwg(&pendencias(&casa.projeto)).is_empty());
-    let parede = com_marca_dwg_na_primeira_parede(&mut casa);
-    let pends = pendencias(&casa.projeto);
-    let achadas = da_marca_dwg(&pends);
-    assert_eq!(achadas.len(), 1, "{achadas:?}");
-    assert_eq!(achadas[0].campo, "parede");
-    assert_eq!(achadas[0].objeto.map(|o| o.id), Some(parede.uuid()));
+    let antes = pendencias(&casa.projeto);
+    let _parede = com_marca_dwg_na_primeira_parede(&mut casa);
+    let depois = pendencias(&casa.projeto);
+    assert_eq!(
+        antes, depois,
+        "a marca do DWG não muda a lista de pendências"
+    );
+    assert!(
+        depois.iter().all(|p| !p.motivo.contains("DWG")),
+        "nenhuma pendência fala do DWG: {depois:?}"
+    );
 }
 
 #[test]

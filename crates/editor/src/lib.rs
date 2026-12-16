@@ -67,7 +67,7 @@ mod vaos_largos;
 
 pub use abas::{Aba, AreaDeVistas};
 pub use camera::{Camera, TipoProjecao, VistaPronta};
-pub use configuracao::{Configuracao, ModoDeTrabalho};
+pub use configuracao::{Configuracao, DadosDoEscritorio, ModoDeTrabalho};
 pub use correr::{
     CorrerRef, FolhaNoPainel, ItemDoPainel, PainelDasPortasDeCorrer, ResultadoDoCorrer,
     ler_largura_da_folha,
@@ -121,7 +121,9 @@ pub use sessao::{
     buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
     estourou_limiar_fusivel,
 };
-pub use sessao::{aviso_de_versao_anterior, ler_ifc};
+pub use sessao::{
+    LinhaADefinir, LinhaDaPrevia, PreviaDoCaderno, aviso_de_versao_anterior, ler_ifc,
+};
 pub use simplificacao_bloco::{
     LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PedidoDeSimplificacao,
     PreviaDeSimplificacao, ResultadoSimplificacao, TarefaDeSimplificacao, VersaoSimplificada,

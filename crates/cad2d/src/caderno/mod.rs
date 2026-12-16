@@ -12,25 +12,41 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use modelo::{
-    ApoioDoPonto, COR_POR_CAMADA, Camada, Carimbo, Comodo, ConteudoDaPlanta, DefinicaoDeVista,
-    DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA,
-    ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
-    ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
-    ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Fase, Folha,
-    Forma2D, FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
-    Orientacao, Parede, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel,
-    Texto, TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
+    ApoioDoPonto, Bloco, COR_POR_CAMADA, Camada, Carimbo, Comodo, ConteudoDaPlanta,
+    DefinicaoDeVista, Desenho2D, DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS,
+    ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA,
+    ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO,
+    ETIQUETA_A_DEFINIR_PEITORIL, Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Fase, Folha,
+    Forma2D, FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha,
+    ModeloDoCarimbo, Nivel, Orientacao, Parede, Polilinha, PontoPlanta, Prancha, Projeto,
+    Propriedades, SerieDePapel, Texto, TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::penas::tabelas_prontas;
 use crate::prancha::{
     CacheDeVistas, ExibicaoDaPrancha, IdentidadeDoProjeto, OpcoesDaPrancha, VersaoDoModelo,
-    gerar_documentos_da_vista_com_etiquetas, montar_prancha,
+    gerar_documentos_da_vista_com_etiquetas, incorporar_carimbo, montar_prancha,
 };
 use crate::saida::pdf::{ErroDoPdf, OpcoesDoPdf, PaginaDoPdf, SaidaDoPdf, gerar_pdf};
 use crate::vistas::{
     EtiquetasDeComodo, LimitesDaVista, camadas, nivel_de_planta_da_parede, pontos_do_nivel,
+};
+
+mod carimbo;
+mod logotipo;
+pub use logotipo::{
+    ImagemDoLogotipo, LADO_MAXIMO_DO_LOGOTIPO_PX, caixa_do_logotipo_no_papel, carregar_logotipo,
+    imagens_do_logotipo, logotipo_e_do_escritorio, pode_decodificar, usa_carimbo_de_arquitetura,
+};
+
+use crate::prancha::carimbo::NOME_DO_BLOCO_ARQUITETURA;
+use carimbo::{
+    AlturaDoCarimbo, atualizar_campos_do_caderno, campos_do_caderno, modelo_do_carimbo,
+    pacote_de_arquitetura, registro_do_caderno, registro_dos_campos,
+};
+pub use carimbo::{
+    CAMPO_DO_CADERNO, CarimboPlanejado, DadosDoCarimboDoCaderno, fase_das_pranchas_do_caderno,
 };
 
 /// Etiqueta que identifica itens criados pelo gerador automático do caderno.
@@ -44,6 +60,8 @@ pub const CARIMBO_PENDENCIA: &str = "CONFERIR";
 pub const CAMPO_FASE_CADERNO: &str = "FASE";
 /// Fase do carimbo quando não há pendência.
 const FASE_PADRAO_CADERNO: &str = "Projeto Executivo";
+/// Tamanho máximo da fase escolhida: o mesmo teto dos demais valores copiados para o carimbo.
+const MAX_CARACTERES_DA_FASE: usize = carimbo::MAX_CARACTERES_DO_VALOR_DO_CARIMBO;
 
 /// Nome da chave no `Carimbo::campos` que registra a origem da prancha.
 pub const CAMPO_ORIGEM_CADERNO: &str = "ORIGEM_CADERNO";
@@ -55,6 +73,26 @@ pub const CAMPO_MODO_CADERNO: &str = "MODO_CADERNO";
 /// Chave do `Carimbo::campos` que marca a prancha do caderno cuja vista não cabe nem na maior folha
 /// na menor escala (R4): o valor é o nome da vista. Vira pendência, e a exportação final é recusada.
 pub const CAMPO_NAO_CABE: &str = "NAO_CABE";
+
+/// Chave do `Carimbo::campos` que vai junto de `NAO_CABE` quando a escala da vista é fixa (pedida nas
+/// opções). Com ela, a pendência diz a folha e a escala escolhidas, não que a vista não cabe na maior folha
+/// nem na menor escala (R15 da revisão do PR 144). Prancha sem a chave: o texto de antes.
+pub const CAMPO_NAO_CABE_FIXA: &str = "NAO_CABE_FIXA";
+
+/// Se a chave do carimbo é do caderno (a origem, o modo, a assinatura, o que não coube e o registro dos
+/// campos que ele escreveu). Não se mostram nem se editam à mão: apagar uma delas muda o que o caderno
+/// entende da prancha (a regeneração e a pendência de "não cabe"). R4 da revisão do PR 144.
+pub fn e_campo_interno_do_caderno(etiqueta: &str) -> bool {
+    matches!(
+        etiqueta,
+        CAMPO_ORIGEM_CADERNO
+            | CAMPO_MODO_CADERNO
+            | CAMPO_NAO_CABE
+            | CAMPO_NAO_CABE_FIXA
+            | CAMPO_ASSINATURA
+            | CAMPO_DO_CADERNO
+    )
+}
 const MODO_CADERNO_PLANTA: &str = "planta";
 const MODO_CADERNO_PISO: &str = "piso";
 
@@ -203,16 +241,177 @@ impl FaixasDeEscala {
     }
 }
 
+/// Escala de um tipo de vista no caderno: `Automatica` (a regra do D7 e as faixas) ou um denominador
+/// fixo (`Fixa(50)` = 1:50). No arquivo, `"automatica"` ou o número.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscalaPedida {
+    Automatica,
+    Fixa(u32),
+}
+
+/// Folha de um tipo de vista: `Automatica` (a menor da lista em que a vista cabe) ou um formato fixo.
+/// No arquivo, `"automatica"` ou o formato.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FolhaPedida {
+    Automatica,
+    Fixa(FormatoDaPrancha),
+}
+
+impl Serialize for EscalaPedida {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            EscalaPedida::Automatica => s.serialize_str("automatica"),
+            EscalaPedida::Fixa(d) => s.serialize_u32(*d),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for EscalaPedida {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let valor = serde_json::Value::deserialize(d)?;
+        match &valor {
+            serde_json::Value::String(texto) if texto == "automatica" => {
+                Ok(EscalaPedida::Automatica)
+            }
+            serde_json::Value::Number(n) => n
+                .as_u64()
+                .and_then(|x| u32::try_from(x).ok())
+                .filter(|x| EscalaDaVista::nova(*x).is_some())
+                .map(EscalaPedida::Fixa)
+                .ok_or_else(|| D::Error::custom("escala fora das normalizadas")),
+            _ => Err(D::Error::custom(
+                "escala: use \"automatica\" ou um denominador",
+            )),
+        }
+    }
+}
+
+impl Serialize for FolhaPedida {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            FolhaPedida::Automatica => s.serialize_str("automatica"),
+            FolhaPedida::Fixa(f) => f.serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FolhaPedida {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let valor = serde_json::Value::deserialize(d)?;
+        if valor.as_str() == Some("automatica") {
+            return Ok(FolhaPedida::Automatica);
+        }
+        serde_json::from_value::<FormatoDaPrancha>(valor)
+            .map(FolhaPedida::Fixa)
+            .map_err(|_| D::Error::custom("folha: use \"automatica\" ou um formato"))
+    }
+}
+
+/// A configuração de um tipo de vista: a escala e a folha pedidas. O padrão é tudo automático.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfigDaVista {
+    pub escala: EscalaPedida,
+    pub folha: FolhaPedida,
+}
+
+impl Default for ConfigDaVista {
+    fn default() -> Self {
+        ConfigDaVista {
+            escala: EscalaPedida::Automatica,
+            folha: FolhaPedida::Automatica,
+        }
+    }
+}
+
+impl ConfigDaVista {
+    /// Escala com que a vista entra no plano antes da escolha: a fixa, ou `base` no automático.
+    pub fn escala_inicial(&self, base: u32) -> u32 {
+        match self.escala {
+            EscalaPedida::Fixa(d) => d,
+            EscalaPedida::Automatica => base,
+        }
+    }
+}
+
+/// Escala e folha de cada tipo de vista do caderno (PR 9b, item 1). Planta cobre as plantas de
+/// layout, demolir e construir, piso, forro e pontos; corte, fachada, cobertura e situação são os
+/// seus; elevação, as elevações dos cômodos molhados.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ConfiguracaoDasVistas {
+    pub planta: ConfigDaVista,
+    pub corte: ConfigDaVista,
+    pub fachada: ConfigDaVista,
+    pub cobertura: ConfigDaVista,
+    pub situacao: ConfigDaVista,
+    pub elevacao: ConfigDaVista,
+}
+
+impl ConfiguracaoDasVistas {
+    /// Se todos os tipos estão em automático (escala e folha). É o valor de `"automatico"` que o caderno.json
+    /// grava para o programa de antes (R11 da revisão do PR 144).
+    pub fn todas_automaticas(&self) -> bool {
+        [
+            self.planta,
+            self.corte,
+            self.fachada,
+            self.cobertura,
+            self.situacao,
+            self.elevacao,
+        ]
+        .iter()
+        .all(|c| c.escala == EscalaPedida::Automatica && c.folha == FolhaPedida::Automatica)
+    }
+
+    /// Todos os tipos com a mesma folha fixa, e a escala de cada tipo fixa (o modo manual de antes).
+    pub fn todas_fixas(
+        folha: FormatoDaPrancha,
+        planta: u32,
+        corte: u32,
+        fachada: u32,
+        cobertura: u32,
+        situacao: u32,
+    ) -> Self {
+        let folha = FolhaPedida::Fixa(folha);
+        let cfg = |d: u32| ConfigDaVista {
+            escala: EscalaPedida::Fixa(d),
+            folha,
+        };
+        ConfiguracaoDasVistas {
+            planta: cfg(planta),
+            corte: cfg(corte),
+            fachada: cfg(fachada),
+            cobertura: cfg(cobertura),
+            situacao: cfg(situacao),
+            elevacao: cfg(fachada),
+        }
+    }
+
+    /// A configuração que vale para a vista `tipo`.
+    pub fn de_tipo(&self, tipo: &TipoDaVista) -> ConfigDaVista {
+        match tipo {
+            TipoDaVista::Corte { .. } => self.corte,
+            TipoDaVista::Fachada { .. } => self.fachada,
+            TipoDaVista::Cobertura => self.cobertura,
+            TipoDaVista::Situacao => self.situacao,
+            TipoDaVista::Elevacao { .. } => self.elevacao,
+            _ => self.planta,
+        }
+    }
+}
+
 /// Preferências de geração do caderno de arquitetura, salvas em
-/// `<config>/AxiordosArq/caderno.json`. Automático (padrão): escala e folha pelas regras do D7 e
-/// pelas listas do escritório. Desligado, valem as escalas e a folha fixas abaixo.
+/// `<config>/AxiordosArq/caderno.json`. Cada tipo de vista tem a sua escala e a sua folha (ver
+/// [`ConfiguracaoDasVistas`]); o padrão é tudo automático, pelas regras do D7 e pelas listas do
+/// escritório.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OpcoesDoCaderno {
-    /// Ausente no arquivo (caderno.json de versão anterior): vale o manual de antes, com aviso
-    /// (ver [`carregar_opcoes`]). O padrão de um caderno novo continua automático.
-    #[serde(default = "automatico_ausente")]
-    pub automatico: bool,
+    /// Escala e folha de cada tipo de vista.
+    pub vistas: ConfiguracaoDasVistas,
     /// Lista de escalas do escritório (denominadores). Vazia = a padrão.
     pub escalas_do_escritorio: Vec<u32>,
     /// Lista de folhas do escritório. Vazia = a padrão.
@@ -222,14 +421,6 @@ pub struct OpcoesDoCaderno {
     /// Faixas de escala do automático por tipo de vista (regra "escala primeiro"). Ausentes no
     /// arquivo: os padrões (ver [`FaixasDeEscala`]).
     pub faixas_de_escala: FaixasDeEscala,
-    /// Só no modo manual: a folha de todas as pranchas.
-    pub formato: FormatoDaPrancha,
-    /// Só no modo manual.
-    pub escala_planta: u32,
-    pub escala_corte: u32,
-    pub escala_fachada: u32,
-    pub escala_cobertura: u32,
-    pub escala_situacao: u32,
     pub incluir_fachadas: bool,
     pub incluir_cobertura: bool,
     pub incluir_situacao: bool,
@@ -239,6 +430,10 @@ pub struct OpcoesDoCaderno {
     /// ambiente, sem diferenciar maiúsculas e acentos, por palavra inteira (ver [`e_comodo_molhado`]).
     /// Ausente no arquivo: a lista padrão.
     pub comodos_molhados: Vec<String>,
+    /// A fase do projeto que o carimbo de cada prancha leva (`FASE`): texto livre, com sugestões na
+    /// tela (Estudo preliminar, Anteprojeto, Projeto legal, Projeto executivo). Ausente no arquivo:
+    /// "Projeto Executivo".
+    pub fase: String,
     /// Avisos de quando o arquivo foi lido (não são gravados). A geração os leva ao plano.
     #[serde(skip)]
     pub avisos_de_carga: Vec<String>,
@@ -252,31 +447,21 @@ pub fn comodos_molhados_padrao() -> Vec<String> {
         .collect()
 }
 
-/// Valor de `automatico` quando o campo não existe no arquivo: o manual de antes.
-fn automatico_ausente() -> bool {
-    false
-}
-
 impl Default for OpcoesDoCaderno {
     fn default() -> Self {
         OpcoesDoCaderno {
-            automatico: true,
+            vistas: ConfiguracaoDasVistas::default(),
             escalas_do_escritorio: ESCALAS_DO_ESCRITORIO_PADRAO.to_vec(),
             folhas_do_escritorio: folhas_do_escritorio_padrao(),
             regra_de_escala: RegraDeEscala::EscalaPrimeiro,
             faixas_de_escala: FaixasDeEscala::default(),
-            formato: FormatoDaPrancha::A3_PAISAGEM,
-            escala_planta: 50,
-            escala_corte: 50,
-            escala_fachada: 50,
-            escala_cobertura: 100,
-            escala_situacao: 200,
             incluir_fachadas: true,
             incluir_cobertura: true,
             incluir_situacao: true,
             incluir_quadros: true,
             modo_rascunho: false,
             comodos_molhados: comodos_molhados_padrao(),
+            fase: FASE_PADRAO_CADERNO.to_owned(),
             avisos_de_carga: Vec::new(),
         }
     }
@@ -305,6 +490,19 @@ macro_rules! ler_campos_do_caderno {
     };
 }
 
+/// A fase que vai ao carimbo de cada prancha: sem caracteres de controle nem espaço nas pontas, no
+/// teto de [`MAX_CARACTERES_DA_FASE`]; vazia vale a padrão ("Projeto Executivo").
+pub fn normalizar_fase(texto: &str) -> String {
+    let limpa: String = texto.chars().filter(|c| !c.is_control()).collect();
+    let cortada: String = limpa.trim().chars().take(MAX_CARACTERES_DA_FASE).collect();
+    let cortada = cortada.trim();
+    if cortada.is_empty() {
+        FASE_PADRAO_CADERNO.to_owned()
+    } else {
+        cortada.to_owned()
+    }
+}
+
 /// Carrega as opções do caderno a partir de um arquivo JSON. Se o arquivo não existir, devolve
 /// [`OpcoesDoCaderno::default()`].
 ///
@@ -325,35 +523,56 @@ pub fn carregar_opcoes(caminho: &Path) -> Result<OpcoesDoCaderno, String> {
     };
     let mut opcoes = OpcoesDoCaderno::default();
     let mut avisos = Vec::new();
-    // R14: arquivo de versão anterior, sem o campo: continua no manual, e o aviso diz que o automático existe.
-    if !objeto.contains_key("automatico") {
-        opcoes.automatico = automatico_ausente();
-        avisos.push(
-            "O caderno.json não tem o campo \"automatico\" (arquivo de versão anterior): o caderno saiu no modo manual, com as escalas e a folha fixas. O modo automático existe: inclua \"automatico\": true para usar a escala e a folha automáticas."
-                .to_owned(),
-        );
+    // Escala e folha por tipo de vista: o campo "vistas" (formato atual). Sem ele, o arquivo de antes:
+    // "automatico": false é o manual (tudo fixo, com as escalas e a folha do arquivo); "automatico": true é o
+    // automático. Sem o campo "automatico" também é o manual de antes, com aviso (R14).
+    match objeto.get("vistas") {
+        Some(valor) => opcoes.vistas = ler_vistas(valor, &mut avisos),
+        None => match objeto.get("automatico") {
+            Some(valor) => match valor.as_bool() {
+                Some(false) => opcoes.vistas = ler_vistas_de_antes(objeto, &mut avisos),
+                Some(true) => {}
+                None => avisos.push(
+                    "O campo \"automatico\" do caderno.json é inválido: voltou ao padrão (automático)."
+                        .to_owned(),
+                ),
+            },
+            None => {
+                opcoes.vistas = ler_vistas_de_antes(objeto, &mut avisos);
+                avisos.push(
+                    "O caderno.json não tem \"vistas\" nem \"automatico\" (arquivo de versão anterior): a escala e a folha ficaram fixas, com as do arquivo. Para a escala e a folha automáticas, use \"vistas\" com \"automatica\"."
+                        .to_owned(),
+                );
+            }
+        },
     }
     ler_campos_do_caderno!(
         objeto,
         opcoes,
         avisos,
-        automatico,
         escalas_do_escritorio,
         folhas_do_escritorio,
         regra_de_escala,
-        formato,
-        escala_planta,
-        escala_corte,
-        escala_fachada,
-        escala_cobertura,
-        escala_situacao,
         incluir_fachadas,
         incluir_cobertura,
         incluir_situacao,
         incluir_quadros,
         modo_rascunho,
         comodos_molhados,
+        fase,
     );
+    // A fase vai para o carimbo de cada prancha: vazia, com controle ou grande demais volta ao padrão.
+    opcoes.fase = opcoes.fase.trim().to_owned();
+    if opcoes.fase.is_empty()
+        || opcoes.fase.chars().count() > MAX_CARACTERES_DA_FASE
+        || opcoes.fase.chars().any(char::is_control)
+    {
+        avisos.push(
+            "A fase do caderno.json está vazia, tem caracteres de controle ou é grande demais: voltou ao padrão (Projeto Executivo)."
+                .to_owned(),
+        );
+        opcoes.fase = FASE_PADRAO_CADERNO.to_owned();
+    }
     if let Some(faixas) = objeto.get("faixas_de_escala") {
         opcoes.faixas_de_escala = ler_faixas_de_escala(faixas, &mut avisos);
     }
@@ -388,6 +607,101 @@ pub fn carregar_opcoes(caminho: &Path) -> Result<OpcoesDoCaderno, String> {
     }
     opcoes.avisos_de_carga = avisos;
     Ok(opcoes)
+}
+
+/// Lê a escala e a folha de cada tipo de vista (`"vistas"`). Campo que não lê volta ao automático, com
+/// aviso; os demais ficam (como o T5).
+fn ler_vistas(valor: &serde_json::Value, avisos: &mut Vec<String>) -> ConfiguracaoDasVistas {
+    let Some(objeto) = valor.as_object() else {
+        avisos.push(
+            "O campo \"vistas\" do caderno.json não é um objeto: voltou ao padrão (tudo automático)."
+                .to_owned(),
+        );
+        return ConfiguracaoDasVistas::default();
+    };
+    ConfiguracaoDasVistas {
+        planta: ler_config_da_vista(objeto, "planta", avisos),
+        corte: ler_config_da_vista(objeto, "corte", avisos),
+        fachada: ler_config_da_vista(objeto, "fachada", avisos),
+        cobertura: ler_config_da_vista(objeto, "cobertura", avisos),
+        situacao: ler_config_da_vista(objeto, "situacao", avisos),
+        elevacao: ler_config_da_vista(objeto, "elevacao", avisos),
+    }
+}
+
+/// Lê a escala e a folha de um tipo de vista (`"escala"` e `"folha"`). Campo inválido: automático, com aviso.
+fn ler_config_da_vista(
+    objeto: &serde_json::Map<String, serde_json::Value>,
+    nome: &str,
+    avisos: &mut Vec<String>,
+) -> ConfigDaVista {
+    let mut cfg = ConfigDaVista::default();
+    let Some(campos) = objeto.get(nome) else {
+        return cfg;
+    };
+    let Some(campos) = campos.as_object() else {
+        avisos.push(format!(
+            "A configuração da vista \"{nome}\" no caderno.json não é um objeto: voltou ao automático."
+        ));
+        return cfg;
+    };
+    if let Some(valor) = campos.get("escala") {
+        match serde_json::from_value::<EscalaPedida>(valor.clone()) {
+            Ok(escala) => cfg.escala = escala,
+            Err(e) => avisos.push(format!(
+                "A escala de \"{nome}\" no caderno.json é inválida ({e}): voltou a automática."
+            )),
+        }
+    }
+    if let Some(valor) = campos.get("folha") {
+        match serde_json::from_value::<FolhaPedida>(valor.clone()) {
+            Ok(folha) => cfg.folha = folha,
+            Err(e) => avisos.push(format!(
+                "A folha de \"{nome}\" no caderno.json é inválida ({e}): voltou a automática."
+            )),
+        }
+    }
+    cfg
+}
+
+/// O manual de antes (`"automatico": false`, ou sem o campo): todos os tipos com a folha `"formato"` e
+/// as escalas `"escala_planta"`, `"escala_corte"`, `"escala_fachada"`, `"escala_cobertura"` e
+/// `"escala_situacao"` do arquivo, fixas. A elevação segue a fachada, como era. Campo inválido volta
+/// ao padrão de antes, com aviso.
+fn ler_vistas_de_antes(
+    objeto: &serde_json::Map<String, serde_json::Value>,
+    avisos: &mut Vec<String>,
+) -> ConfiguracaoDasVistas {
+    let formato = match objeto.get("formato") {
+        None => FormatoDaPrancha::A3_PAISAGEM,
+        Some(valor) => serde_json::from_value(valor.clone()).unwrap_or_else(|e| {
+            avisos.push(format!(
+                "O campo \"formato\" do caderno.json é inválido ({e}): voltou ao padrão."
+            ));
+            FormatoDaPrancha::A3_PAISAGEM
+        }),
+    };
+    let escala = |campo: &str, padrao: u32, avisos: &mut Vec<String>| -> u32 {
+        match objeto.get(campo) {
+            None => padrao,
+            Some(valor) => valor
+                .as_u64()
+                .and_then(|d| u32::try_from(d).ok())
+                .filter(|d| EscalaDaVista::nova(*d).is_some())
+                .unwrap_or_else(|| {
+                    avisos.push(format!(
+                        "O campo \"{campo}\" do caderno.json é inválido: voltou ao padrão (1:{padrao})."
+                    ));
+                    padrao
+                }),
+        }
+    };
+    let planta = escala("escala_planta", 50, avisos);
+    let corte = escala("escala_corte", 50, avisos);
+    let fachada = escala("escala_fachada", 50, avisos);
+    let cobertura = escala("escala_cobertura", 100, avisos);
+    let situacao = escala("escala_situacao", 200, avisos);
+    ConfiguracaoDasVistas::todas_fixas(formato, planta, corte, fachada, cobertura, situacao)
 }
 
 /// Lê as faixas de escala por tipo de vista. Uma faixa que não lê, ou com teto acima do piso, volta
@@ -459,7 +773,18 @@ pub fn salvar_opcoes(caminho: &Path, opcoes: &OpcoesDoCaderno) -> Result<(), Str
         std::fs::create_dir_all(pai)
             .map_err(|e| format!("Não foi possível criar pasta de configuração: {e}"))?;
     }
-    let json = serde_json::to_string_pretty(opcoes)
+    let mut valor = serde_json::to_value(opcoes)
+        .map_err(|e| format!("Falha ao serializar opções do caderno: {e}"))?;
+    // R11 (revisão do PR 144): o programa de antes lê "automatico" (true é o automático; sem o campo, ele
+    // toma o caderno por manual, A3 e 1:50). Grava o valor que ele entende: true quando tudo é automático.
+    // O programa de antes não lê "vistas", então com uma escala fixa ele usa as dele (ver docs/cad2d-rastreio.md).
+    if let Some(objeto) = valor.as_object_mut() {
+        objeto.insert(
+            "automatico".to_owned(),
+            serde_json::Value::Bool(opcoes.vistas.todas_automaticas()),
+        );
+    }
+    let json = serde_json::to_string_pretty(&valor)
         .map_err(|e| format!("Falha ao serializar opções do caderno: {e}"))?;
     std::fs::write(caminho, json)
         .map_err(|e| format!("Não foi possível gravar opções do caderno: {e}"))
@@ -491,7 +816,7 @@ pub struct Pendencia {
     pub objeto: Option<IdQualquer>,
     pub campo: String,
     pub descricao: String,
-    /// Por que a pendência existe: o padrão do perfil sem confirmação, a marca "Reconhecido do DWG",
+    /// Por que a pendência existe: o padrão do perfil sem confirmação,
     /// o campo em branco que um quadro precisa, o caimento não definido, o contorno côncavo.
     pub motivo: String,
     /// Onde o valor aparece no caderno: os nomes das pranchas do plano do caderno.
@@ -499,7 +824,6 @@ pub struct Pendencia {
 }
 
 const MOTIVO_PERFIL: &str = "valor do padrão do perfil, ainda não confirmado";
-const MOTIVO_DWG: &str = "valor reconhecido do DWG, ainda não confirmado";
 const MOTIVO_QUADRO: &str = "campo em branco que o quadro precisa";
 const MOTIVO_CAIMENTO: &str = "caimento da água não definido";
 const MOTIVO_CONCAVO: &str = "contorno côncavo: o telhado precisa de conferência";
@@ -588,10 +912,10 @@ fn pendencias_nas_pranchas_do_plano(
 pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     let mut lista = Vec::new();
 
-    // Mapa de etiquetas especiais (valor do perfil / dúvida / a conferir / reconhecido do DWG).
+    // Mapa de etiquetas especiais (valor do perfil, dúvida, a conferir). A marca "Reconhecido do DWG"
+    // é só de origem: não gera pendência (decisão do Felipe, 16/12).
     let mut et_perfil: Vec<Id<Etiqueta>> = Vec::new();
     let mut et_conferir: Vec<Id<Etiqueta>> = Vec::new();
-    let mut et_dwg: Vec<Id<Etiqueta>> = Vec::new();
     for (id, et) in projeto.etiquetas().iter() {
         let nome = et.nome.trim().to_ascii_lowercase();
         if nome.contains("perfil") {
@@ -599,14 +923,11 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
         } else if nome.contains("conferir") || nome.contains("duvida") || nome.contains("dúvida") {
             et_conferir.push(id);
         }
-        if et.nome.trim() == ETIQUETA_RECONHECIDO_DO_DWG {
-            et_dwg.push(id);
-        }
     }
     let marcado =
         |etiquetas: &[Id<Etiqueta>], de: &[Id<Etiqueta>]| etiquetas.iter().any(|e| de.contains(e));
 
-    // 1. Coberturas: contorno côncavo, águas sem caimento, valores do perfil e do DWG.
+    // 1. Coberturas: contorno côncavo, águas sem caimento e valores do perfil.
     let mut coberturas: Vec<_> = projeto.coberturas().iter().collect();
     coberturas.sort_by_key(|(id, _)| *id);
     for (indice, (id, cob)) in coberturas.into_iter().enumerate() {
@@ -672,19 +993,9 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 "Cobertura marcada para conferência.",
             ));
         }
-        if marcado(&cob.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "cobertura",
-                MOTIVO_DWG,
-                PRANCHA_COBERTURA,
-                "Cobertura com valores reconhecidos do DWG, não confirmados.",
-            ));
-        }
     }
 
-    // 2. Pontos de instalação: altura em branco, e os valores do perfil, do DWG e de conferência.
+    // 2. Pontos de instalação: altura em branco, e os valores do perfil e de conferência.
     let mut pontos: Vec<_> = projeto.pontos().iter().collect();
     pontos.sort_by_key(|(id, _)| *id);
     for (id, pt) in pontos {
@@ -736,16 +1047,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 "Ponto marcado para conferência.",
             ));
         }
-        if marcado(&pt.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "ponto",
-                MOTIVO_DWG,
-                prancha,
-                "Ponto com valores reconhecidos do DWG, não confirmados.",
-            ));
-        }
     }
 
     // 3. Pisos e forros sem acabamento descrito (o quadro de acabamentos escreve "A DEFINIR").
@@ -772,16 +1073,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 "Piso está sem descrição de acabamento (A DEFINIR).",
             ));
         }
-        if marcado(&piso.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                IdQualquer::de(id),
-                "piso",
-                MOTIVO_DWG,
-                prancha,
-                "Piso com valores reconhecidos do DWG, não confirmados.",
-            ));
-        }
     }
     let mut forros: Vec<_> = projeto.forros().iter().collect();
     forros.sort_by_key(|(id, _)| *id);
@@ -800,20 +1091,10 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 "Forro está sem descrição de acabamento (A DEFINIR).",
             ));
         }
-        if marcado(&forro.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                IdQualquer::de(id),
-                "forro",
-                MOTIVO_DWG,
-                prancha,
-                "Forro com valores reconhecidos do DWG, não confirmados.",
-            ));
-        }
     }
 
     // 3b. A10: cômodo sem piso (ou forro) cadastrado. O quadro de acabamentos mostra "A DEFINIR" nesse
-    // caso, então a pendência também precisa existir. Cômodo com valores do DWG entra aqui também.
+    // caso, então a pendência também precisa existir.
     let mut comodos: Vec<_> = projeto.comodos().iter().collect();
     comodos.sort_by_key(|(id, _)| *id);
     for (id_c, c) in comodos {
@@ -841,22 +1122,9 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 format!("Cômodo {}: sem forro cadastrado (A DEFINIR).", c.nome),
             ));
         }
-        if marcado(&c.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "comodo",
-                MOTIVO_DWG,
-                PRANCHA_QUADROS,
-                format!(
-                    "Cômodo {}: valores reconhecidos do DWG, não confirmados.",
-                    c.nome
-                ),
-            ));
-        }
     }
 
-    // 4. Paredes, aberturas: altura e peitoril do perfil, e as marcas do perfil, de conferência e do DWG.
+    // 4. Paredes, aberturas: altura e peitoril do perfil, e as marcas do perfil e de conferência.
     for (id, p) in projeto.paredes().iter() {
         let obj = IdQualquer::de(id);
         let prancha_parede = prancha_da_planta(projeto, nivel_de_planta_da_parede(projeto, p));
@@ -888,16 +1156,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 MOTIVO_CONFERIR,
                 prancha_parede.clone(),
                 "Parede marcada como dúvida / a conferir.",
-            ));
-        }
-        if marcado(&p.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "parede",
-                MOTIVO_DWG,
-                format!("{prancha_parede}, {PRANCHA_CORTES}"),
-                "Parede com dimensão reconhecida do DWG, não confirmada.",
             ));
         }
     }
@@ -944,16 +1202,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 "Abertura marcada como dúvida / a conferir.",
             ));
         }
-        if marcado(&ab.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "abertura",
-                MOTIVO_DWG,
-                PRANCHA_QUADROS,
-                "Abertura com medida reconhecida do DWG, não confirmada.",
-            ));
-        }
         // Folha e folhas do quadro de esquadrias saem do detalhe da abertura. Sem ele, a coluna fica em
         // branco, SEM pendência (P2 da revisão do PR 143): o programa ainda não tem tela para preencher
         // o detalhe, e a pendência travaria o PDF final para sempre. Igual ao material (S2).
@@ -980,19 +1228,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 MOTIVO_PERFIL,
                 PRANCHA_CORTES,
                 "Pé-direito do nível vem do padrão do perfil (A DEFINIR).",
-            ));
-        }
-        if marcado(&nivel.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "nivel",
-                MOTIVO_DWG,
-                PRANCHA_CORTES,
-                format!(
-                    "Nível {}: cota ou pé-direito reconhecidos do DWG, não confirmados.",
-                    nivel.nome
-                ),
             ));
         }
     }
@@ -1025,33 +1260,6 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 "Patamar da escada vem do padrão do perfil (A DEFINIR).",
             ));
         }
-        if marcado(&escada.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                obj,
-                "escada",
-                MOTIVO_DWG,
-                prancha,
-                "Escada com valores reconhecidos do DWG, não confirmados.",
-            ));
-        }
-    }
-
-    // 6b. Lajes com valores reconhecidos do DWG.
-    for (id, laje) in projeto.lajes().iter() {
-        if marcado(&laje.etiquetas, &et_dwg) {
-            lista.push(pendencia(
-                TipoDePendencia::ValorDoPerfil,
-                IdQualquer::de(id),
-                "laje",
-                MOTIVO_DWG,
-                PRANCHA_CORTES,
-                format!(
-                    "Laje {}: valores reconhecidos do DWG, não confirmados.",
-                    laje.nome
-                ),
-            ));
-        }
     }
 
     // R4: prancha do caderno com vista que não cabe (marcada pela geração) é pendência. T6: numa
@@ -1067,18 +1275,41 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 .map(String::as_str)
                 == Some(ETIQUETA_EDITADO);
             // Sem a vista para medir, a pendência fica (o PDF final continua recusado).
-            if editada && !vista_nao_cabe_agora(projeto, prancha_obj, vista).unwrap_or(true) {
+            let reserva = AlturaDoCarimbo::da_prancha(projeto, id, prancha_obj);
+            if editada
+                && !vista_nao_cabe_agora(projeto, prancha_obj, reserva, vista).unwrap_or(true)
+            {
                 continue;
             }
+            // R15: com escala fixa, a escala não desce: o motivo é a folha e a escala escolhidas.
+            let fixa = prancha_obj.carimbo.campos.contains_key(CAMPO_NAO_CABE_FIXA);
+            let escala = projeto
+                .vistas()
+                .iter()
+                .find(|(_, d)| d.nome == *vista)
+                .map(|(_, d)| d.escala.denominador());
+            let (motivo, descricao) = match (fixa, escala) {
+                (true, Some(den)) => (
+                    "a vista não cabe na folha com a escala escolhida".to_owned(),
+                    format!(
+                        "A vista \"{vista}\" não cabe na folha {} a 1:{den} escolhida; aumente a folha ou mude a escala.",
+                        prancha_obj.formato.rotulo()
+                    ),
+                ),
+                _ => (
+                    "a vista não cabe na maior folha nem na menor escala".to_owned(),
+                    format!(
+                        "A vista \"{vista}\" não cabe na maior folha nem na menor escala: a prancha sairia cortada."
+                    ),
+                ),
+            };
             lista.push(pendencia(
                 TipoDePendencia::VistaNaoCabe,
                 IdQualquer::de(id),
                 "escala",
-                "a vista não cabe na maior folha nem na menor escala",
+                &motivo,
                 prancha_obj.nome.clone(),
-                format!(
-                    "A vista \"{vista}\" não cabe na maior folha nem na menor escala: a prancha sairia cortada."
-                ),
+                descricao,
             ));
         }
     }
@@ -1109,12 +1340,40 @@ pub enum ErroExportacaoCaderno {
     Pdf(ErroDoPdf),
 }
 
+/// O bloco tem o atributo `etiqueta` (um ATTDEF com essa etiqueta).
+fn bloco_tem_atributo(bloco: &Bloco, etiqueta: &str) -> bool {
+    bloco
+        .entidades
+        .iter()
+        .any(|e| matches!(&e.forma, Forma2D::DefinicaoAtributo(d) if d.etiqueta == etiqueta))
+}
+
+/// S4 (2ª revisão): a prancha leva um carimbo da empresa cujo bloco não tem OBSERVACOES, onde o selo CONFERIR
+/// iria. Pelo bloco no desenho da prancha; `false` se o bloco não está lá (fica como antes).
+fn bloco_da_empresa_sem_observacoes(projeto: &Projeto, id: Id<Prancha>, prancha: &Prancha) -> bool {
+    let ModeloDoCarimbo::Bloco { nome } = &prancha.carimbo.modelo else {
+        return false;
+    };
+    if nome == NOME_DO_BLOCO_ARQUITETURA {
+        return false;
+    }
+    projeto
+        .vista()
+        .desenho_da_prancha(id)
+        .and_then(|(_, des)| des.documento.bloco(nome))
+        .is_some_and(|bloco| !bloco_tem_atributo(bloco, "OBSERVACOES"))
+}
+
 /// O selo do carimbo na exportação (A10): CONFERIR enquanto houver pendência e a fase padrão
 /// quando não houver. Só troca o que o caderno escreveu; o que a pessoa digitou fica.
-fn selo_da_exportacao(carimbo: &Carimbo, com_pendencia: bool) -> Carimbo {
+/// S4: com o carimbo da empresa sem OBSERVACOES (`sem_observacoes`), o selo vai na FASE, qualquer que seja a fase.
+fn selo_da_exportacao(carimbo: &Carimbo, com_pendencia: bool, sem_observacoes: bool) -> Carimbo {
     let mut c = carimbo.clone();
     let fase = c.campos.get(CAMPO_FASE_CADERNO).cloned();
-    if com_pendencia {
+    if com_pendencia && sem_observacoes {
+        c.campos
+            .insert(CAMPO_FASE_CADERNO.to_owned(), CARIMBO_PENDENCIA.to_owned());
+    } else if com_pendencia {
         if fase.as_deref() == Some(FASE_PADRAO_CADERNO) {
             c.campos
                 .insert(CAMPO_FASE_CADERNO.to_owned(), CARIMBO_PENDENCIA.to_owned());
@@ -1162,6 +1421,7 @@ pub fn selo_da_prancha_na_exportacao(projeto: &Projeto, prancha: Id<Prancha>) ->
     Some(selo_da_exportacao(
         &p.carimbo,
         !pendencias(projeto).is_empty(),
+        bloco_da_empresa_sem_observacoes(projeto, prancha, p),
     ))
 }
 
@@ -1174,9 +1434,13 @@ fn projeto_com_selo(
     let ajuste: Vec<(Id<Prancha>, Carimbo)> = pranchas
         .iter()
         .filter_map(|&id| {
-            projeto
-                .obter(id)
-                .map(|p| (id, selo_da_exportacao(&p.carimbo, com_pendencia)))
+            projeto.obter(id).map(|p| {
+                let sem_observacoes = bloco_da_empresa_sem_observacoes(projeto, id, p);
+                (
+                    id,
+                    selo_da_exportacao(&p.carimbo, com_pendencia, sem_observacoes),
+                )
+            })
         })
         .collect();
     let mut copia = projeto.clone();
@@ -1638,6 +1902,8 @@ pub struct PlanoDoCaderno {
     pub pranchas: Vec<PranchaPlanejada>,
     pub pendencias: Vec<Pendencia>,
     pub tem_carimbo_conferir: bool,
+    /// O bloco e os valores dos campos que cada prancha do plano leva no carimbo (PR 9b, item 4).
+    pub carimbo: CarimboPlanejado,
     /// Avisos da geração que não são pendência (ex.: nenhuma folha da lista comporta a vista).
     pub avisos: Vec<String>,
 }
@@ -1745,14 +2011,22 @@ pub fn caixa_do_documento(doc: &Documento2D) -> Option<[f64; 4]> {
     c[0].is_finite().then_some(c)
 }
 
-/// Janela útil de uma prancha, em mm de papel: a área entre as margens, o carimbo e o espaço do
-/// título embaixo da vista. É a mesma conta de `celulas_da_prancha` para uma vista só.
+/// Janela útil de uma prancha com o carimbo de arquitetura (o caso do caderno sem carimbo da empresa),
+/// em mm de papel. É a mesma conta de `celulas_da_prancha` para uma vista só.
 pub fn janela_util_da_folha(formato: &FormatoDaPrancha) -> (f64, f64) {
+    janela_util_em(formato, AlturaDoCarimbo::Arquitetura)
+}
+
+/// Janela útil da folha `formato` com o carimbo `carimbo` embaixo (mm de papel): a área entre as margens,
+/// menos o carimbo e os 16 mm da grade (5 mm de borda em cima, 18 mm do título). Com o carimbo padrão de
+/// 52 mm, dá a altura de antes (68 mm reservados).
+fn janela_util_em(formato: &FormatoDaPrancha, carimbo: AlturaDoCarimbo) -> (f64, f64) {
     let (larg, alt) = formato.dimensoes();
     let m = MargensDaPrancha::nbr_10068(formato);
+    let reservado = carimbo.para_folha(formato) + 16.0;
     (
         (larg - m.esquerda - m.direita - 20.0).max(30.0),
-        (alt - m.superior - m.inferior - 68.0).max(30.0),
+        (alt - m.superior - m.inferior - reservado).max(30.0),
     )
 }
 
@@ -1769,7 +2043,12 @@ fn cabe_na_janela(caixa: Option<[f64; 4]>, den: u32, janela: (f64, f64)) -> bool
 
 /// T6: se a vista de nome `nome` não cabe na folha atual da prancha, com o conteúdo e a escala que
 /// ela tem agora. `None` se o projeto não tem a vista.
-fn vista_nao_cabe_agora(projeto: &Projeto, prancha: &Prancha, nome: &str) -> Option<bool> {
+fn vista_nao_cabe_agora(
+    projeto: &Projeto,
+    prancha: &Prancha,
+    reserva: AlturaDoCarimbo,
+    nome: &str,
+) -> Option<bool> {
     let (id, definicao) = projeto.vistas().iter().find(|(_, d)| d.nome == nome)?;
     let etiquetas = etiquetas_da_prancha_do_caderno(prancha).unwrap_or(EtiquetasDeComodo::Caderno);
     let documento =
@@ -1778,7 +2057,7 @@ fn vista_nao_cabe_agora(projeto: &Projeto, prancha: &Prancha, nome: &str) -> Opt
     Some(!cabe_na_janela(
         caixa,
         definicao.escala.denominador(),
-        janela_util_da_folha(&prancha.formato),
+        janela_util_em(&prancha.formato, reserva),
     ))
 }
 
@@ -1790,66 +2069,6 @@ fn cabe_sem_folga(caixa: Option<[f64; 4]>, den: u32, janela: (f64, f64)) -> bool
     };
     let d = f64::from(den);
     (c[2] - c[0]) / d <= janela.0 && (c[3] - c[1]) / d <= janela.1
-}
-
-/// T10 da 3ª revisão do PR 142: no modo manual, a escala pedida para cada vista vale enquanto ela cabe
-/// na folha das opções. Se não cabe, a vista leva a menor escala normalizada, maior que a pedida, em
-/// que cabe sem folga, com aviso (a troca aparece no plano). Se nem em 1:500 cabe, a vista leva a
-/// escala `max(pedida, 1:500)`, fica com `NAO_CABE` (pendência: o PDF final é recusado) e aparece no
-/// aviso. Cada escala é medida uma vez, para o grupo das vistas que ainda não couberam. Devolve os
-/// índices das vistas que não cabem.
-fn ajustar_escalas_do_modo_manual(
-    projeto: &Projeto,
-    vistas: &mut [VistaPlanejada],
-    folha: FormatoDaPrancha,
-    avisos: &mut Vec<String>,
-) -> Result<Vec<usize>, modelo::Erro> {
-    let janela = janela_util_da_folha(&folha);
-    let pedidas: Vec<u32> = vistas
-        .iter()
-        .map(|v| v.definicao.escala.denominador())
-        .collect();
-    let mut pendentes: Vec<usize> = (0..vistas.len()).collect();
-    // Em ordem crescente de escala: a primeira em que a vista cabe é a menor que cabe.
-    for &d in ESCALAS_NORMALIZADAS.iter() {
-        let grupo: Vec<usize> = pendentes
-            .iter()
-            .copied()
-            .filter(|&i| pedidas[i] <= d)
-            .collect();
-        if grupo.is_empty() {
-            continue;
-        }
-        let medidas = medir_vistas_em_escala(projeto, vistas, d)?;
-        for i in grupo {
-            if !cabe_sem_folga(medidas[i], d, janela) {
-                continue;
-            }
-            if d != pedidas[i] {
-                avisos.push(format!(
-                    "A escala da vista \"{}\" passou de 1:{} para 1:{}: no modo manual, em 1:{} ela não cabe na folha {}.",
-                    vistas[i].definicao.nome,
-                    pedidas[i],
-                    d,
-                    pedidas[i],
-                    folha.rotulo()
-                ));
-                vistas[i].definicao.escala =
-                    EscalaDaVista::nova(d).unwrap_or(EscalaDaVista::PADRAO);
-            }
-            pendentes.retain(|&k| k != i);
-        }
-    }
-    for &i in &pendentes {
-        let escala = pedidas[i].max(500);
-        vistas[i].definicao.escala = EscalaDaVista::nova(escala).unwrap_or(EscalaDaVista::PADRAO);
-        avisos.push(format!(
-            "A vista \"{}\" não cabe na folha {} nem em 1:500: a prancha sai cortada (pendência; o PDF final fica recusado).",
-            vistas[i].definicao.nome,
-            folha.rotulo()
-        ));
-    }
-    Ok(pendentes)
 }
 
 /// Mede a caixa de cada vista da lista na escala `den`, gerada numa cópia do projeto (o do usuário
@@ -1912,8 +2131,6 @@ fn area_da_folha(formato: &FormatoDaPrancha) -> f64 {
 /// faixa dela que cabe na folha comum. Se nem a menor escala da faixa cabe nela, a situação vai para a
 /// menor folha da lista que a comporta, com aviso. As outras pranchas não mudam de folha.
 struct EscolhaDeFolhas {
-    /// Escala de cada vista, em índice de `Contexto::escalas`.
-    ks: Vec<usize>,
     /// Folha de cada vista (na ordem de `vistas`).
     folhas: Vec<FormatoDaPrancha>,
     /// Folha do conjunto comum (também a dos quadros).
@@ -1937,31 +2154,86 @@ fn caixas_nas_escalas(ctx: &Contexto<'_>, ks: &[usize]) -> Vec<Option<[f64; 4]>>
         .collect()
 }
 
-/// Escolhe a folha e as escalas das vistas pela regra do D7, e grava a escala em cada vista.
+/// Grupo automático (vistas de escala e folha automáticas que dividem uma escolha) já escolhido.
+struct GrupoEscolhido {
+    /// Escala de cada vista do grupo (índice em `escalas`); as de fora do grupo ainda não têm.
+    ks: Vec<usize>,
+    /// Folha do grupo.
+    folha: FormatoDaPrancha,
+    avisos: Vec<String>,
+    /// Vistas do grupo que não cabem nem na maior folha, na menor escala.
+    nao_cabem: Vec<usize>,
+}
+
+/// A escolha de uma vista fora do grupo automático: escala, folha e o que dizer dela.
+struct EscolhaAvulsa {
+    k: usize,
+    folha: FormatoDaPrancha,
+    aviso: Option<String>,
+    nao_cabe: bool,
+}
+
+/// Escolhe a folha e as escalas das vistas, por tipo de vista (PR 9b, item 1), e grava a escala em cada
+/// vista.
 ///
-/// Padrão (`RegraDeEscala::EscalaPrimeiro`): a escala primeiro (T3 da 3ª revisão). O conjunto comum
-/// (plantas, cortes, fachadas, cobertura e forro) leva uma escala só, a maior da faixa comum que cabe
-/// na maior folha, e a folha dele é a menor da lista em que ela cabe. A situação leva a maior escala
-/// da própria faixa que cabe nessa folha; se nenhuma cabe, a menor folha da lista que a comporta.
+/// Escala fixa: a vista leva a escala pedida, sempre. Se ela não cabe na folha (a fixa, ou a menor da lista
+/// em que cabe, sem folga), a vista sai `NAO_CABE` (pendência, o PDF final é recusado) com aviso: a escala
+/// não muda em silêncio. Folha fixa: a vista sai nela.
 ///
-/// `MenorFolhaPrimeiro` é a regra antiga: a menor folha em que todas cabem, com a maior escala que
-/// cabe nela. Nenhuma das duas, quando não há solução, deixa as vistas sem escala.
+/// Escala automática: entra na regra do D7. Padrão (`RegraDeEscala::EscalaPrimeiro`): a escala primeiro. As
+/// vistas automáticas do conjunto comum (plantas, cortes, fachadas, cobertura e forro, de folha automática)
+/// levam uma escala só, a maior da faixa comum que cabe na maior folha, e a folha delas é a menor da lista em
+/// que ela cabe. A situação e as elevações levam a maior escala da faixa delas que cabe na folha delas; se
+/// nenhuma cabe, a menor folha da lista que a comporta.
+///
+/// `MenorFolhaPrimeiro` é a regra antiga: a menor folha em que todas as vistas automáticas cabem, com a maior
+/// escala que cabe nela. Sem solução, as vistas automáticas saem na maior folha, na menor escala, com
+/// `NAO_CABE`.
 fn escolher_folha_e_escalas(
     projeto: &Projeto,
     vistas: &mut [VistaPlanejada],
     opcoes: &OpcoesDoCaderno,
+    reserva: AlturaDoCarimbo,
 ) -> Result<EscolhaDeFolhas, modelo::Erro> {
+    let n = vistas.len();
+    let configs: Vec<ConfigDaVista> = vistas
+        .iter()
+        .map(|v| {
+            let cfg = opcoes.vistas.de_tipo(&v.definicao.tipo);
+            match cfg.escala {
+                EscalaPedida::Fixa(d) if EscalaDaVista::nova(d).is_none() => ConfigDaVista {
+                    escala: EscalaPedida::Automatica,
+                    ..cfg
+                },
+                _ => cfg,
+            }
+        })
+        .collect();
+    // As escalas medidas: a lista do escritório e as fixas (mesmo as que não estão na lista).
     let mut escalas: Vec<u32> = opcoes
         .escalas_do_escritorio
         .iter()
         .copied()
         .filter(|d| EscalaDaVista::nova(*d).is_some())
         .collect();
-    escalas.sort_unstable();
-    escalas.dedup();
     if escalas.is_empty() {
         escalas = ESCALAS_DO_ESCRITORIO_PADRAO.to_vec();
     }
+    // R7: a escolha automática usa só a lista do escritório; a escala fixa de uma vista (fora dela) entra
+    // na lista só para essa vista e não vira candidata das outras.
+    let da_lista: Vec<u32> = escalas.clone();
+    escalas.extend(configs.iter().filter_map(|c| match c.escala {
+        EscalaPedida::Fixa(d) => Some(d),
+        EscalaPedida::Automatica => None,
+    }));
+    escalas.sort_unstable();
+    escalas.dedup();
+    let automaticas: Vec<usize> = escalas
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| da_lista.contains(d))
+        .map(|(k, _)| k)
+        .collect();
     let mut folhas = opcoes.folhas_do_escritorio.clone();
     if folhas.is_empty() {
         folhas = folhas_do_escritorio_padrao();
@@ -1973,195 +2245,206 @@ fn escolher_folha_e_escalas(
         .iter()
         .map(|&d| medir_vistas_em_escala(projeto, vistas, d))
         .collect::<Result<_, _>>()?;
-    let comuns: Vec<usize> = (0..vistas.len())
+    let fixa_k: Vec<Option<usize>> = configs
+        .iter()
+        .map(|c| match c.escala {
+            EscalaPedida::Fixa(d) => escalas.binary_search(&d).ok(),
+            EscalaPedida::Automatica => None,
+        })
+        .collect();
+    let comuns: Vec<usize> = (0..n)
         .filter(|&i| e_vista_do_conjunto_comum(&vistas[i].definicao.tipo))
         .collect();
-    // Faixa de cada vista. O conjunto comum divide uma escala: a faixa dele é a interseção.
+    // O grupo: as vistas de escala e folha automáticas que dividem a escolha. Na regra "escala primeiro",
+    // só as do conjunto comum; na "menor folha primeiro", todas.
+    let primeiro_a_escala = opcoes.regra_de_escala == RegraDeEscala::EscalaPrimeiro;
+    let grupo: Vec<usize> = (0..n)
+        .filter(|&i| {
+            configs[i].escala == EscalaPedida::Automatica
+                && configs[i].folha == FolhaPedida::Automatica
+                && (!primeiro_a_escala || comuns.contains(&i))
+        })
+        .collect();
+    // Faixa de cada vista. O conjunto comum do grupo divide uma escala: a faixa dele é a interseção.
     let mut faixas: Vec<FaixaDeEscala> = vistas
         .iter()
         .map(|v| opcoes.faixas_de_escala.da_vista(&v.definicao.tipo))
         .collect();
+    let do_grupo_comum: Vec<usize> = grupo
+        .iter()
+        .copied()
+        .filter(|i| comuns.contains(i))
+        .collect();
     if let (Some(teto), Some(piso)) = (
-        comuns.iter().map(|&i| faixas[i].teto).max(),
-        comuns.iter().map(|&i| faixas[i].piso).min(),
+        do_grupo_comum.iter().map(|&i| faixas[i].teto).max(),
+        do_grupo_comum.iter().map(|&i| faixas[i].piso).min(),
     ) {
-        for &i in &comuns {
+        for &i in &do_grupo_comum {
             faixas[i] = FaixaDeEscala { teto, piso };
         }
     }
     let contexto = Contexto {
         escalas: &escalas,
+        automaticas: &automaticas,
         medidas: &medidas,
-        comuns: &comuns,
-        n: vistas.len(),
+        comuns: &do_grupo_comum,
+        n,
+        reserva,
     };
     let nomes: Vec<String> = vistas.iter().map(|v| v.definicao.nome.clone()).collect();
-    let escolha = match opcoes.regra_de_escala {
-        RegraDeEscala::EscalaPrimeiro => {
-            escolher_escala_primeiro(&contexto, &escalas, &folhas, &faixas, &nomes)
-        }
-        RegraDeEscala::MenorFolhaPrimeiro => {
-            escolher_menor_folha_primeiro(&contexto, &escalas, &folhas)
-        }
+    let grupo_escolhido = if primeiro_a_escala {
+        escolher_grupo_escala_primeiro(&contexto, &grupo, &faixas, &folhas)
+    } else {
+        escolher_grupo_menor_folha(&contexto, &grupo, &folhas)
     };
-    for (vista, &k) in vistas.iter_mut().zip(&escolha.ks) {
+    // Sem grupo automático (todo o conjunto comum com folha fixa), a folha comum (a dos quadros) é a
+    // primeira folha fixa do conjunto comum; sem nenhuma, a menor da lista.
+    let folha_comum = if grupo.is_empty() {
+        comuns
+            .iter()
+            .find_map(|&i| match configs[i].folha {
+                FolhaPedida::Fixa(f) => Some(f),
+                FolhaPedida::Automatica => None,
+            })
+            .unwrap_or(grupo_escolhido.folha)
+    } else {
+        grupo_escolhido.folha
+    };
+    let mut avisos = grupo_escolhido.avisos;
+    let mut nao_cabem = grupo_escolhido.nao_cabem;
+    let mut ks = grupo_escolhido.ks;
+    let mut folhas_das_vistas = vec![folha_comum; n];
+
+    // Vistas fora do grupo (escala ou folha fixa, situação, elevações): uma a uma.
+    for i in (0..n).filter(|i| !grupo.contains(i)) {
+        let escolha = escolher_vista_avulsa(
+            &contexto,
+            i,
+            &nomes[i],
+            configs[i],
+            fixa_k[i],
+            faixas[i],
+            &folhas,
+            folha_comum,
+        );
+        ks[i] = escolha.k;
+        folhas_das_vistas[i] = escolha.folha;
+        if let Some(aviso) = escolha.aviso {
+            avisos.push(aviso);
+        }
+        if escolha.nao_cabe {
+            nao_cabem.push(i);
+        }
+    }
+    for (vista, &k) in vistas.iter_mut().zip(&ks) {
         vista.definicao.escala = EscalaDaVista::nova(escalas[k]).unwrap_or(EscalaDaVista::PADRAO);
     }
-    Ok(escolha)
+    Ok(EscolhaDeFolhas {
+        caixas: caixas_nas_escalas(&contexto, &ks),
+        folhas: folhas_das_vistas,
+        folha_comum,
+        avisos,
+        nao_cabem,
+    })
 }
 
-/// A regra "escala primeiro" (T3 da 3ª revisão): ver [`escolher_folha_e_escalas`].
-fn escolher_escala_primeiro(
+/// O grupo na regra "escala primeiro" (T3 da 3ª revisão): uma escala só para as vistas do conjunto comum,
+/// a maior da faixa comum que cabe na maior folha, e a folha é a menor da lista em que ela cabe. Sem
+/// solução, a escala desce (com aviso) ou a vista sai como não cabe.
+fn escolher_grupo_escala_primeiro(
     ctx: &Contexto<'_>,
-    escalas: &[u32],
-    folhas: &[FormatoDaPrancha],
+    grupo: &[usize],
     faixas: &[FaixaDeEscala],
-    nomes: &[String],
-) -> EscolhaDeFolhas {
+    folhas: &[FormatoDaPrancha],
+) -> GrupoEscolhido {
     let n = ctx.n;
+    let escalas = ctx.escalas;
     let maior = folhas
         .last()
         .copied()
         .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
-    let janela_maxima = janela_util_da_folha(&maior);
-    let menor = escalas.len() - 1;
+    let menor = ctx.menor_automatica();
+    let mut ks = vec![menor; n];
+    let mut avisos: Vec<String> = Vec::new();
+    let mut nao_cabem: Vec<usize> = Vec::new();
+    if grupo.is_empty() {
+        return GrupoEscolhido {
+            ks,
+            folha: folhas.first().copied().unwrap_or(maior),
+            avisos,
+            nao_cabem,
+        };
+    }
+    let janela_maxima = ctx.janela(&maior);
     let dentro: Vec<Vec<usize>> = faixas
         .iter()
-        .map(|f| indices_na_faixa(escalas, *f))
+        .map(|f| indices_na_faixa(escalas, ctx.automaticas, *f))
         .collect();
     // Abaixo do piso: tudo a partir do teto (a escala desce só se a faixa não serve na maior folha).
     let abaixo: Vec<Vec<usize>> = faixas
         .iter()
-        .map(|f| indices_a_partir_do_teto(escalas, *f))
+        .map(|f| indices_a_partir_do_teto(escalas, ctx.automaticas, *f))
         .collect();
-    let comuns = ctx.comuns;
-    let mut ks = vec![menor; n];
-    let mut folhas_das_vistas = vec![maior; n];
-    let mut avisos: Vec<String> = Vec::new();
-    let mut nao_cabem: Vec<usize> = Vec::new();
-
-    // 1. Conjunto comum: uma escala só, e a folha é a menor da lista em que ela cabe.
-    let folha_comum = if comuns.is_empty() {
-        folhas.first().copied().unwrap_or(maior)
-    } else {
-        match ctx.escolher(comuns, &dentro, janela_maxima) {
+    let folha = match ctx.escolher(grupo, &dentro, janela_maxima) {
+        Some(kc) => {
+            for &i in grupo {
+                ks[i] = kc[i];
+            }
+            ctx.menor_folha(folhas, grupo, &ks).unwrap_or(maior)
+        }
+        None => match ctx.escolher(grupo, &abaixo, janela_maxima) {
             Some(kc) => {
-                for &i in comuns {
+                for &i in grupo {
                     ks[i] = kc[i];
                 }
-                ctx.menor_folha(folhas, comuns, &ks).unwrap_or(maior)
+                // Só aqui a escala desce abaixo do piso (A0 não comporta a vista na faixa).
+                let mais_miuda = grupo
+                    .iter()
+                    .map(|&i| escalas[ks[i]])
+                    .max()
+                    .unwrap_or(escalas[0]);
+                avisos.push(format!(
+                    "Nem a maior folha comporta as vistas na faixa de escala automática: a escala desceu até 1:{mais_miuda}. Confira a prancha."
+                ));
+                ctx.menor_folha(folhas, grupo, &ks).unwrap_or(maior)
             }
-            None => match ctx.escolher(comuns, &abaixo, janela_maxima) {
-                Some(kc) => {
-                    for &i in comuns {
-                        ks[i] = kc[i];
-                    }
-                    // Só aqui a escala desce abaixo do piso (A0 não comporta a vista na faixa).
-                    let mais_miuda = comuns
-                        .iter()
-                        .map(|&i| escalas[ks[i]])
-                        .max()
-                        .unwrap_or(escalas[0]);
-                    avisos.push(format!(
-                        "Nem a maior folha comporta as vistas na faixa de escala automática: a escala desceu até 1:{mais_miuda}. Confira a prancha."
-                    ));
-                    ctx.menor_folha(folhas, comuns, &ks).unwrap_or(maior)
+            None => {
+                // Nem na menor escala a maior folha comporta a vista: a maior folha na menor escala.
+                for &i in grupo {
+                    ks[i] = menor;
                 }
-                None => {
-                    // Nem na menor escala a maior folha comporta a vista: a maior folha na menor escala.
-                    for &i in comuns {
-                        ks[i] = menor;
-                    }
-                    avisos.push(format!(
-                        "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
-                        escalas[menor]
-                    ));
-                    nao_cabem.extend(ctx.nao_cabem(comuns, &ks, janela_maxima));
-                    maior
-                }
-            },
-        }
+                avisos.push(format!(
+                    "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
+                    escalas[menor]
+                ));
+                nao_cabem.extend(ctx.nao_cabem(grupo, &ks, janela_maxima));
+                maior
+            }
+        },
     };
-    for (i, folha) in folhas_das_vistas.iter_mut().enumerate() {
-        if comuns.contains(&i) {
-            *folha = folha_comum;
-        }
-    }
-
-    // 2. Fora do conjunto comum (a situação): a maior escala da faixa que cabe na folha comum; se não
-    // cabe, a menor folha da lista que a comporta (com aviso); se nem A0 comporta na faixa, desce a
-    // escala (aviso), e, se nem a menor escala basta, a vista sai como não cabe.
-    for i in (0..n).filter(|i| !comuns.contains(i)) {
-        let faixa = faixas[i];
-        if let Some(&k) = dentro[i]
-            .iter()
-            .find(|&&k| ctx.cabe(k, i, janela_util_da_folha(&folha_comum)))
-        {
-            ks[i] = k;
-            folhas_das_vistas[i] = folha_comum;
-            continue;
-        }
-        let achou = folhas.iter().find_map(|f| {
-            dentro[i]
-                .iter()
-                .find(|&&k| ctx.cabe(k, i, janela_util_da_folha(f)))
-                .map(|&k| (*f, k))
-        });
-        if let Some((f, k)) = achou {
-            ks[i] = k;
-            folhas_das_vistas[i] = f;
-            avisos.push(format!(
-                "{}: a folha do conjunto comum ({}) não comporta a vista na faixa de escala 1:{} a 1:{}; ela sai em {}, a menor folha da lista que a comporta.",
-                nomes[i],
-                folha_comum.rotulo(),
-                faixa.teto,
-                faixa.piso,
-                f.rotulo()
-            ));
-            continue;
-        }
-        if let Some(&k) = abaixo[i].iter().find(|&&k| ctx.cabe(k, i, janela_maxima)) {
-            ks[i] = k;
-            folhas_das_vistas[i] = maior;
-            avisos.push(format!(
-                "{}: nem a maior folha comporta a vista na faixa de escala automática: a escala desceu até 1:{}. Confira a prancha.",
-                nomes[i], escalas[k]
-            ));
-            continue;
-        }
-        ks[i] = menor;
-        folhas_das_vistas[i] = maior;
-        avisos.push(format!(
-            "{}: nenhuma folha da lista comporta a vista, nem na escala 1:{}: a vista sai na maior folha e pode sair cortada.",
-            nomes[i], escalas[menor]
-        ));
-        nao_cabem.push(i);
-    }
-    EscolhaDeFolhas {
-        caixas: caixas_nas_escalas(ctx, &ks),
+    GrupoEscolhido {
         ks,
-        folhas: folhas_das_vistas,
-        folha_comum,
+        folha,
         avisos,
         nao_cabem,
     }
 }
 
-/// A regra antiga, "menor folha primeiro": a menor folha em que todas as vistas cabem, com a maior
-/// escala que cabe nela. Uma folha só para todas.
-fn escolher_menor_folha_primeiro(
+/// O grupo na regra antiga, "menor folha primeiro": a menor folha em que todas as vistas do grupo cabem,
+/// com a maior escala que cabe nela. Uma folha só para o grupo.
+fn escolher_grupo_menor_folha(
     ctx: &Contexto<'_>,
-    escalas: &[u32],
+    grupo: &[usize],
     folhas: &[FormatoDaPrancha],
-) -> EscolhaDeFolhas {
+) -> GrupoEscolhido {
     let n = ctx.n;
-    let todas_as_escalas: Vec<usize> = (0..escalas.len()).collect();
+    let escalas = ctx.escalas;
+    let todas_as_escalas: Vec<usize> = ctx.automaticas.to_vec();
     let candidatas = vec![todas_as_escalas; n];
-    let ids: Vec<usize> = (0..n).collect();
     let achou = folhas.iter().find_map(|folha| {
-        let janela = janela_util_da_folha(folha);
-        ctx.escolher(&ids, &candidatas, janela)
-            .filter(|ks| ctx.cabe_tudo(&ids, ks, janela))
+        let janela = ctx.janela(folha);
+        ctx.escolher(grupo, &candidatas, janela)
+            .filter(|ks| ctx.cabe_tudo(grupo, ks, janela))
             .map(|ks| (*folha, ks))
     });
     let maior = folhas
@@ -2169,27 +2452,23 @@ fn escolher_menor_folha_primeiro(
         .copied()
         .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
     match achou {
-        Some((folha, ks)) => EscolhaDeFolhas {
-            caixas: caixas_nas_escalas(ctx, &ks),
+        Some((folha, ks)) => GrupoEscolhido {
             ks,
-            folhas: vec![folha; n],
-            folha_comum: folha,
+            folha,
             avisos: Vec::new(),
             nao_cabem: Vec::new(),
         },
         None => {
-            let menor = escalas.len() - 1;
+            let menor = ctx.menor_automatica();
             let ks = vec![menor; n];
             let aviso = format!(
                 "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
                 escalas[menor]
             );
-            let nao_cabem = ctx.nao_cabem(&ids, &ks, janela_util_da_folha(&maior));
-            EscolhaDeFolhas {
-                caixas: caixas_nas_escalas(ctx, &ks),
+            let nao_cabem = ctx.nao_cabem(grupo, &ks, ctx.janela(&maior));
+            GrupoEscolhido {
                 ks,
-                folhas: vec![maior; n],
-                folha_comum: maior,
+                folha: maior,
                 avisos: vec![aviso],
                 nao_cabem,
             }
@@ -2197,16 +2476,176 @@ fn escolher_menor_folha_primeiro(
     }
 }
 
+/// Escolha de uma vista fora do grupo automático (ver [`escolher_folha_e_escalas`]). Com escala fixa, ela
+/// fica com essa escala e a folha é a fixa, ou a comum (se ela cabe sem folga), ou a menor da lista que
+/// cabe; se não cabe, `NAO_CABE`. Com escala automática, a faixa do tipo dá as candidatas, na folha fixa ou,
+/// no automático, na folha do conjunto comum antes das outras.
+#[allow(clippy::too_many_arguments)]
+fn escolher_vista_avulsa(
+    ctx: &Contexto<'_>,
+    i: usize,
+    nome: &str,
+    cfg: ConfigDaVista,
+    k_fixa: Option<usize>,
+    faixa: FaixaDeEscala,
+    folhas: &[FormatoDaPrancha],
+    folha_comum: FormatoDaPrancha,
+) -> EscolhaAvulsa {
+    let escalas = ctx.escalas;
+    let maior = folhas
+        .last()
+        .copied()
+        .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
+    let menor = ctx.menor_automatica();
+    if let Some(k) = k_fixa {
+        let caixa = ctx.medidas[k][i];
+        let folha = match cfg.folha {
+            FolhaPedida::Fixa(f) => f,
+            FolhaPedida::Automatica => {
+                let cabe_sem =
+                    |f: &FormatoDaPrancha| cabe_sem_folga(caixa, escalas[k], ctx.janela(f));
+                if cabe_sem(&folha_comum) {
+                    folha_comum
+                } else {
+                    folhas
+                        .iter()
+                        .find(|f| cabe_sem(f))
+                        .copied()
+                        .unwrap_or(maior)
+                }
+            }
+        };
+        if cabe_sem_folga(caixa, escalas[k], ctx.janela(&folha)) {
+            return EscolhaAvulsa {
+                k,
+                folha,
+                aviso: None,
+                nao_cabe: false,
+            };
+        }
+        return EscolhaAvulsa {
+            k,
+            folha,
+            aviso: Some(format!(
+                "{nome}: a escala fixa 1:{} não cabe na folha {} (sem folga): a prancha sairia cortada. A escala pedida fica; troque a escala ou a folha.",
+                escalas[k],
+                folha.rotulo()
+            )),
+            nao_cabe: true,
+        };
+    }
+    // Escala automática: as escalas da faixa do tipo; abaixo do piso só se a faixa não serve.
+    let dentro = indices_na_faixa(escalas, ctx.automaticas, faixa);
+    let abaixo = indices_a_partir_do_teto(escalas, ctx.automaticas, faixa);
+    match cfg.folha {
+        FolhaPedida::Fixa(f) => {
+            let janela = ctx.janela(&f);
+            if let Some(&k) = dentro.iter().find(|&&k| ctx.cabe(k, i, janela)) {
+                return EscolhaAvulsa {
+                    k,
+                    folha: f,
+                    aviso: None,
+                    nao_cabe: false,
+                };
+            }
+            if let Some(&k) = abaixo.iter().find(|&&k| ctx.cabe(k, i, janela)) {
+                return EscolhaAvulsa {
+                    k,
+                    folha: f,
+                    aviso: Some(format!(
+                        "{nome}: a folha fixa {} não comporta a vista na faixa de escala automática: a escala desceu até 1:{}. Confira a prancha.",
+                        f.rotulo(),
+                        escalas[k]
+                    )),
+                    nao_cabe: false,
+                };
+            }
+            EscolhaAvulsa {
+                k: menor,
+                folha: f,
+                aviso: Some(format!(
+                    "{nome}: a folha fixa {} não comporta a vista, nem na escala 1:{}: a vista sai cortada.",
+                    f.rotulo(),
+                    escalas[menor]
+                )),
+                nao_cabe: true,
+            }
+        }
+        FolhaPedida::Automatica => {
+            if let Some(&k) = dentro
+                .iter()
+                .find(|&&k| ctx.cabe(k, i, ctx.janela(&folha_comum)))
+            {
+                return EscolhaAvulsa {
+                    k,
+                    folha: folha_comum,
+                    aviso: None,
+                    nao_cabe: false,
+                };
+            }
+            let achou = folhas.iter().find_map(|f| {
+                dentro
+                    .iter()
+                    .find(|&&k| ctx.cabe(k, i, ctx.janela(f)))
+                    .map(|&k| (*f, k))
+            });
+            if let Some((f, k)) = achou {
+                return EscolhaAvulsa {
+                    k,
+                    folha: f,
+                    aviso: Some(format!(
+                        "{nome}: a folha do conjunto comum ({}) não comporta a vista na faixa de escala 1:{} a 1:{}; ela sai em {}, a menor folha da lista que a comporta.",
+                        folha_comum.rotulo(),
+                        faixa.teto,
+                        faixa.piso,
+                        f.rotulo()
+                    )),
+                    nao_cabe: false,
+                };
+            }
+            let janela_maxima = ctx.janela(&maior);
+            if let Some(&k) = abaixo.iter().find(|&&k| ctx.cabe(k, i, janela_maxima)) {
+                return EscolhaAvulsa {
+                    k,
+                    folha: maior,
+                    aviso: Some(format!(
+                        "{nome}: nem a maior folha comporta a vista na faixa de escala automática: a escala desceu até 1:{}. Confira a prancha.",
+                        escalas[k]
+                    )),
+                    nao_cabe: false,
+                };
+            }
+            EscolhaAvulsa {
+                k: menor,
+                folha: maior,
+                aviso: Some(format!(
+                    "{nome}: nenhuma folha da lista comporta a vista, nem na escala 1:{}: a vista sai na maior folha e pode sair cortada.",
+                    escalas[menor]
+                )),
+                nao_cabe: true,
+            }
+        }
+    }
+}
+
 /// Índices (em `escalas`) das escalas que cabem na faixa `f`: `teto <= denominador <= piso`.
-fn indices_na_faixa(escalas: &[u32], f: FaixaDeEscala) -> Vec<usize> {
-    (0..escalas.len())
+fn indices_na_faixa(escalas: &[u32], automaticas: &[usize], f: FaixaDeEscala) -> Vec<usize> {
+    automaticas
+        .iter()
+        .copied()
         .filter(|&k| f.teto <= escalas[k] && escalas[k] <= f.piso)
         .collect()
 }
 
 /// Índices das escalas a partir do teto de `f` (a faixa e tudo abaixo do piso), em ordem crescente.
-fn indices_a_partir_do_teto(escalas: &[u32], f: FaixaDeEscala) -> Vec<usize> {
-    (0..escalas.len())
+fn indices_a_partir_do_teto(
+    escalas: &[u32],
+    automaticas: &[usize],
+    f: FaixaDeEscala,
+) -> Vec<usize> {
+    automaticas
+        .iter()
+        .copied()
         .filter(|&k| f.teto <= escalas[k])
         .collect()
 }
@@ -2215,12 +2654,29 @@ fn indices_a_partir_do_teto(escalas: &[u32], f: FaixaDeEscala) -> Vec<usize> {
 /// comum (plantas, cortes, fachadas, forro e cobertura).
 struct Contexto<'a> {
     escalas: &'a [u32],
+    /// Os índices de `escalas` que a escolha automática pode usar (a lista do escritório, em ordem).
+    automaticas: &'a [usize],
     medidas: &'a [Vec<Option<[f64; 4]>>],
     comuns: &'a [usize],
     n: usize,
+    /// O carimbo que cada folha leva embaixo (a janela útil desconta a altura dele).
+    reserva: AlturaDoCarimbo,
 }
 
 impl Contexto<'_> {
+    /// A menor escala automática (a última da lista do escritório): a queda de último recurso.
+    fn menor_automatica(&self) -> usize {
+        self.automaticas
+            .last()
+            .copied()
+            .unwrap_or_else(|| self.escalas.len().saturating_sub(1))
+    }
+
+    /// A janela útil da folha `f` com o carimbo do plano.
+    fn janela(&self, f: &FormatoDaPrancha) -> (f64, f64) {
+        janela_util_em(f, self.reserva)
+    }
+
     /// Escalas (índices em `escalas`) escolhidas para as vistas `ids`. `candidatas[i]` são as escalas
     /// que a vista `i` pode usar, da maior escala para a menor. Cada vista leva a primeira delas que
     /// cabe na `janela`. As do conjunto comum levam uma escala só, a mais miúda das escolhidas. `None`
@@ -2279,7 +2735,7 @@ impl Contexto<'_> {
     ) -> Option<FormatoDaPrancha> {
         folhas
             .iter()
-            .find(|f| self.cabe_tudo(ids, ks, janela_util_da_folha(f)))
+            .find(|f| self.cabe_tudo(ids, ks, self.janela(f)))
             .copied()
     }
 }
@@ -2502,6 +2958,17 @@ fn planos_dos_cortes(
 
 /// Gera o [`PlanoDoCaderno`] de forma pura e determinística sem alterar o projeto.
 pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
+    gerar_com_dados(projeto, opcoes, &DadosDoCarimboDoCaderno::default())
+}
+
+/// Como [`gerar`], com os dados do escritório e o carimbo da empresa que vão no carimbo de cada prancha
+/// (PR 9b, item 4). Sem eles, as pranchas saem com o bloco de arquitetura e os campos do escritório em
+/// branco.
+pub fn gerar_com_dados(
+    projeto: &Projeto,
+    opcoes: &OpcoesDoCaderno,
+    dados: &DadosDoCarimboDoCaderno,
+) -> PlanoDoCaderno {
     let pends = pendencias(projeto);
     let tem_conferir = !pends.is_empty();
     let mut vistas: Vec<VistaPlanejada> = Vec::new();
@@ -2513,7 +2980,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             definicao: DefinicaoDeVista {
                 nome: "Planta de Situação".to_owned(),
                 tipo: TipoDaVista::Situacao,
-                escala: EscalaDaVista::nova(opcoes.escala_situacao)
+                escala: EscalaDaVista::nova(opcoes.vistas.situacao.escala_inicial(200))
                     .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
@@ -2538,7 +3005,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     escopo: EscopoDaVista::Nivel { nivel: None },
                     conteudo: ConteudoDaPlanta::SemMoveis,
                 },
-                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+                escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
+                    .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
     } else {
@@ -2551,7 +3019,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                         escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
                         conteudo: ConteudoDaPlanta::SemMoveis,
                     },
-                    escala: EscalaDaVista::nova(opcoes.escala_planta)
+                    escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
                         .unwrap_or(EscalaDaVista::PADRAO),
                 },
             });
@@ -2579,7 +3047,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                 tipo: TipoDaVista::Planta {
                     escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
                 },
-                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+                escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
+                    .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
     }
@@ -2597,7 +3066,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
                     conteudo: ConteudoDaPlanta::DemolirEConstruir,
                 },
-                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+                escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
+                    .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
     }
@@ -2609,7 +3079,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             definicao: DefinicaoDeVista {
                 nome: "Planta de Cobertura".to_owned(),
                 tipo: TipoDaVista::Cobertura,
-                escala: EscalaDaVista::nova(opcoes.escala_cobertura)
+                escala: EscalaDaVista::nova(opcoes.vistas.cobertura.escala_inicial(100))
                     .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
@@ -2637,7 +3107,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     ate,
                     olhar: olhar_para_a_maior_parte(projeto, None, de, ate, true),
                 },
-                escala: EscalaDaVista::nova(opcoes.escala_corte).unwrap_or(EscalaDaVista::PADRAO),
+                escala: EscalaDaVista::nova(opcoes.vistas.corte.escala_inicial(50))
+                    .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
     }
@@ -2655,7 +3126,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                 definicao: DefinicaoDeVista {
                     nome: nome.to_owned(),
                     tipo: TipoDaVista::Fachada { olhando_para: dir },
-                    escala: EscalaDaVista::nova(opcoes.escala_fachada)
+                    escala: EscalaDaVista::nova(opcoes.vistas.fachada.escala_inicial(50))
                         .unwrap_or(EscalaDaVista::PADRAO),
                 },
             });
@@ -2677,7 +3148,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                         escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
                         conteudo: ConteudoDaPlanta::SemMoveis,
                     },
-                    escala: EscalaDaVista::nova(opcoes.escala_planta)
+                    escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
                         .unwrap_or(EscalaDaVista::PADRAO),
                 },
             });
@@ -2712,7 +3183,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     tipo: TipoDaVista::PlantaDeForro {
                         escopo: EscopoDaVista::Nivel { nivel: Some(id_n) },
                     },
-                    escala: EscalaDaVista::nova(opcoes.escala_planta)
+                    escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
                         .unwrap_or(EscalaDaVista::PADRAO),
                 },
             });
@@ -2733,7 +3204,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     escopo: EscopoDaVista::Nivel { nivel: *nivel_opt },
                     conteudo: ConteudoDaPlanta::Pontos,
                 },
-                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+                escala: EscalaDaVista::nova(opcoes.vistas.planta.escala_inicial(50))
+                    .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
     }
@@ -2753,7 +3225,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                     parede,
                     olhando_para,
                 },
-                escala: EscalaDaVista::nova(opcoes.escala_fachada).unwrap_or(EscalaDaVista::PADRAO),
+                escala: EscalaDaVista::nova(opcoes.vistas.elevacao.escala_inicial(50))
+                    .unwrap_or(EscalaDaVista::PADRAO),
             },
         });
     }
@@ -2761,12 +3234,13 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     // Escolha de folha e escalas (D7): automática pela regra, ou fixa pelas opções (manual).
     let mut avisos: Vec<String> = avisos_das_elevacoes;
     let mut nao_cabem: Vec<usize> = Vec::new();
+    // R1: a altura do carimbo que cada folha leva embaixo (o de arquitetura, o padrão ou o da empresa).
+    let reserva = AlturaDoCarimbo::do_plano(dados.carimbo_da_empresa.as_ref());
     // Folha de cada prancha, e a do conjunto comum (T3 da 3ª revisão: a situação pode ter a sua).
     // R9: as caixas das vistas na escala escolhida, medidas na escolha (quando houve), não de novo.
     let mut caixas_medidas: Option<Vec<Option<[f64; 4]>>> = None;
-    let (formatos, formato_comum): (Vec<FormatoDaPrancha>, FormatoDaPrancha) = if opcoes.automatico
-    {
-        match escolher_folha_e_escalas(projeto, &mut vistas, opcoes) {
+    let (formatos, formato_comum): (Vec<FormatoDaPrancha>, FormatoDaPrancha) =
+        match escolher_folha_e_escalas(projeto, &mut vistas, opcoes, reserva) {
             Ok(escolha) => {
                 avisos.extend(escolha.avisos);
                 nao_cabem = escolha.nao_cabem;
@@ -2775,24 +3249,19 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             }
             Err(_) => {
                 avisos.push(
-                    "Não foi possível medir as vistas: o caderno usou a folha e as escalas fixas das opções."
+                    "Não foi possível medir as vistas: o caderno usou as folhas e as escalas pedidas, sem conferir o encaixe."
                         .to_owned(),
                 );
-                (vec![opcoes.formato; vistas.len()], opcoes.formato)
+                let folhas = vistas
+                    .iter()
+                    .map(|v| match opcoes.vistas.de_tipo(&v.definicao.tipo).folha {
+                        FolhaPedida::Fixa(f) => f,
+                        FolhaPedida::Automatica => FormatoDaPrancha::A3_PAISAGEM,
+                    })
+                    .collect();
+                (folhas, FormatoDaPrancha::A3_PAISAGEM)
             }
-        }
-    } else {
-        // T10 (3ª revisão): no modo manual, a vista que não cabe na folha troca de escala (com aviso)
-        // ou vira NAO_CABE (pendência).
-        match ajustar_escalas_do_modo_manual(projeto, &mut vistas, opcoes.formato, &mut avisos) {
-            Ok(indices) => nao_cabem = indices,
-            Err(_) => avisos.push(
-                "Não foi possível medir as vistas: o caderno usou as escalas pedidas, sem conferir a folha."
-                    .to_owned(),
-            ),
-        }
-        (vec![opcoes.formato; vistas.len()], opcoes.formato)
-    };
+        };
     avisos.extend(aviso_de_paginacao);
     avisos.extend(opcoes.avisos_de_carga.iter().cloned());
     // R9 e S5: os avisos de cada vista (na escala que ela leva, com as etiquetas dela) chegam ao plano.
@@ -2802,18 +3271,40 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             avisos.push("Não foi possível conferir os avisos das vistas do caderno.".to_owned())
         }
     }
+    // PR 9b, item 4: os campos do escritório, do projeto e das áreas, e a FASE escolhida no caderno,
+    // saem em cada prancha; o registro deles vai junto, para a regeneração saber o que a pessoa mudou.
+    let (campos_do_carimbo, avisos_do_carimbo) = campos_do_caderno(projeto, &opcoes.fase, dados);
+    avisos.extend(avisos_do_carimbo);
+    // S4 (2ª revisão): o carimbo da empresa sem FASE nem OBSERVACOES não tem onde pôr o selo CONFERIR.
+    if let Some(pacote) = &dados.carimbo_da_empresa
+        && !bloco_tem_atributo(&pacote.bloco, "FASE")
+        && !bloco_tem_atributo(&pacote.bloco, "OBSERVACOES")
+    {
+        avisos.push(
+            "O carimbo da empresa não tem campo para o selo CONFERIR (nem FASE nem OBSERVACOES): \
+             as pranchas com pendência saem sem ele."
+                .to_owned(),
+        );
+    }
+    let carimbo_planejado = CarimboPlanejado {
+        de_arquitetura: dados.carimbo_da_empresa.is_none(),
+        pacote: dados
+            .carimbo_da_empresa
+            .clone()
+            .unwrap_or_else(pacote_de_arquitetura),
+        campos: campos_do_carimbo,
+    };
+    let registro = registro_dos_campos(&carimbo_planejado.campos);
     let fazer_carimbo = || {
         let mut c = Carimbo::default();
         c.campos
             .insert(CAMPO_ORIGEM_CADERNO.to_owned(), ETIQUETA_GERADO.to_owned());
+        c.campos.extend(carimbo_planejado.campos.clone());
+        c.campos
+            .insert(CAMPO_DO_CADERNO.to_owned(), registro.clone());
         if tem_conferir {
             c.campos
                 .insert("OBSERVACOES".to_owned(), CARIMBO_PENDENCIA.to_owned());
-            c.campos
-                .insert("FASE".to_owned(), CARIMBO_PENDENCIA.to_owned());
-        } else {
-            c.campos
-                .insert("FASE".to_owned(), "Projeto Executivo".to_owned());
         }
         c
     };
@@ -2834,6 +3325,14 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             carimbo
                 .campos
                 .insert(CAMPO_NAO_CABE.to_owned(), vp.definicao.nome.clone());
+            if matches!(
+                opcoes.vistas.de_tipo(&vp.definicao.tipo).escala,
+                EscalaPedida::Fixa(_)
+            ) {
+                carimbo
+                    .campos
+                    .insert(CAMPO_NAO_CABE_FIXA.to_owned(), "sim".to_owned());
+            }
         }
         let formato = formatos[i];
         pranchas.push(PranchaPlanejada {
@@ -2854,12 +3353,18 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         None => caixas_das_vistas_planejadas(projeto, &vistas)
             .unwrap_or_else(|_| vec![None; vistas.len()]),
     };
+    // As elevações saem na folha delas, se a folha é fixa; senão, na folha comum.
+    let folha_das_elevacoes = match opcoes.vistas.elevacao.folha {
+        FolhaPedida::Fixa(f) => f,
+        FolhaPedida::Automatica => formato_comum,
+    };
     let grupos = agrupar_elevacoes(
+        reserva,
         &caixas_das_elevacoes,
         &vistas,
         &formatos,
         &indices_elevacoes,
-        formato_comum,
+        folha_das_elevacoes,
     );
     let total_grupos = grupos.len();
     for (k, (folha, grupo)) in grupos.into_iter().enumerate() {
@@ -2872,6 +3377,11 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             carimbo
                 .campos
                 .insert(CAMPO_NAO_CABE.to_owned(), vistas[i].definicao.nome.clone());
+            if matches!(opcoes.vistas.elevacao.escala, EscalaPedida::Fixa(_)) {
+                carimbo
+                    .campos
+                    .insert(CAMPO_NAO_CABE_FIXA.to_owned(), "sim".to_owned());
+            }
         }
         let nome = if total_grupos > 1 {
             format!("Elevações dos molhados {}/{total_grupos}", k + 1)
@@ -2901,6 +3411,15 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             em_linhas: false,
         });
     }
+    for pp in pranchas.iter_mut() {
+        pp.carimbo.modelo = modelo_do_carimbo(&carimbo_planejado, &pp.formato, &pp.margens);
+        if !matches!(pp.carimbo.modelo, ModeloDoCarimbo::Bloco { .. }) {
+            avisos.push(format!(
+                "A folha da prancha «{}» é pequena demais para o carimbo de arquitetura: saiu com o carimbo padrão antigo.",
+                pp.nome
+            ));
+        }
+    }
     for (k, pp) in pranchas.iter_mut().enumerate() {
         pp.numero = k as u32 + 1;
     }
@@ -2911,6 +3430,7 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         pranchas,
         pendencias,
         tem_carimbo_conferir: tem_conferir,
+        carimbo: carimbo_planejado,
         avisos,
     }
 }
@@ -3182,15 +3702,17 @@ fn celulas_da_prancha(
     pp: &PranchaPlanejada,
     caixas: &[Option<[f64; 4]>],
     vistas: &[VistaPlanejada],
+    reserva: AlturaDoCarimbo,
 ) -> Vec<CelulaDaJanela> {
+    let altura_do_carimbo = reserva.para_folha(&pp.formato);
     if pp.em_linhas {
         let tamanhos: Option<Vec<(f64, f64)>> = pp
             .vistas_indices
             .iter()
             .map(|&i| tamanho_no_papel(caixas, vistas, i))
             .collect();
-        if let Some(janelas) =
-            tamanhos.and_then(|t| janelas_em_linhas(&pp.formato, &pp.margens, &t))
+        if let Some(janelas) = tamanhos
+            .and_then(|t| janelas_em_linhas(&pp.formato, &pp.margens, altura_do_carimbo, &t))
         {
             return pp
                 .vistas_indices
@@ -3208,7 +3730,12 @@ fn celulas_da_prancha(
                 .collect();
         }
     }
-    let janelas = janelas_da_grade(&pp.formato, &pp.margens, pp.vistas_indices.len());
+    let janelas = janelas_da_grade(
+        &pp.formato,
+        &pp.margens,
+        altura_do_carimbo,
+        pp.vistas_indices.len(),
+    );
     pp.vistas_indices
         .iter()
         .zip(janelas)
@@ -3224,17 +3751,25 @@ fn celulas_da_prancha(
         .collect()
 }
 
+/// A altura, em mm de papel, em que a grade das vistas acaba embaixo: 7 mm abaixo do topo do carimbo, o
+/// que deixa a janela de baixo 2 mm acima dele (com o carimbo padrão de 52 mm, é o 45 mm de antes).
+/// R1: o carimbo de arquitetura tem 90 mm, e a grade antiga subia até 26 mm por cima do topo dele.
+fn fundo_da_grade(margens: &MargensDaPrancha, altura_do_carimbo: f64) -> f64 {
+    margens.inferior + altura_do_carimbo - 7.0
+}
+
 /// As janelas de `n` vistas na área útil da folha, em mm de papel: (centro x, centro y, largura,
 /// altura). Duas colunas quando há mais de uma vista, da esquerda para a direita e de cima para
 /// baixo.
 fn janelas_da_grade(
     formato: &FormatoDaPrancha,
     margens: &MargensDaPrancha,
+    altura_do_carimbo: f64,
     n: usize,
 ) -> Vec<(f64, f64, f64, f64)> {
     let (larg_f, alt_f) = formato.dimensoes();
     let x0 = margens.esquerda + 5.0;
-    let y0 = margens.inferior + 45.0;
+    let y0 = fundo_da_grade(margens, altura_do_carimbo);
     let x1 = (larg_f - margens.direita - 5.0).max(x0 + 50.0);
     let y1 = (alt_f - margens.superior - 5.0).max(y0 + 50.0);
     let cols = if n <= 1 { 1 } else { 2 };
@@ -3266,6 +3801,11 @@ fn tamanho_no_papel(
     Some(((c[2] - c[0]) / d, (c[3] - c[1]) / d))
 }
 
+/// A reserva de carimbo de um plano já feito (a mesma que o planejamento usou).
+fn reserva_do_plano(carimbo: &CarimboPlanejado) -> AlturaDoCarimbo {
+    AlturaDoCarimbo::do_plano((!carimbo.de_arquitetura).then_some(&carimbo.pacote))
+}
+
 /// Espaço entre duas vistas em linha, e do título embaixo de cada uma, em mm de papel (D7 item 6).
 const ESPACO_ENTRE_VISTAS_MM: f64 = 15.0;
 const ESPACO_DO_TITULO_MM: f64 = 18.0;
@@ -3276,12 +3816,13 @@ const ESPACO_DO_TITULO_MM: f64 = 18.0;
 fn janelas_em_linhas(
     formato: &FormatoDaPrancha,
     margens: &MargensDaPrancha,
+    altura_do_carimbo: f64,
     tamanhos: &[(f64, f64)],
 ) -> Option<Vec<(f64, f64, f64, f64)>> {
     let (larg_f, alt_f) = formato.dimensoes();
     let x0 = margens.esquerda + 5.0;
     let x1 = larg_f - margens.direita - 5.0;
-    let fundo = margens.inferior + 45.0;
+    let fundo = fundo_da_grade(margens, altura_do_carimbo);
     let mut topo = alt_f - margens.superior - 5.0;
     let mut x = x0;
     let mut altura_da_linha = 0.0_f64;
@@ -3310,6 +3851,7 @@ fn janelas_em_linhas(
 /// prancha da folha comum enquanto o grupo cabe na grade; a que não cabe abre outra prancha. Elevação
 /// que não sai na folha comum (ou não tem caixa) sai sozinha, na folha dela.
 fn agrupar_elevacoes(
+    reserva: AlturaDoCarimbo,
     caixas: &[Option<[f64; 4]>],
     vistas: &[VistaPlanejada],
     formatos: &[FormatoDaPrancha],
@@ -3334,7 +3876,8 @@ fn agrupar_elevacoes(
         candidato.push(i);
         let tamanhos: Vec<(f64, f64)> = candidato.iter().filter_map(|&k| tamanho(k)).collect();
         let margens = MargensDaPrancha::nbr_10068(&folha_comum);
-        let cabe = janelas_em_linhas(&folha_comum, &margens, &tamanhos).is_some();
+        let altura = reserva.para_folha(&folha_comum);
+        let cabe = janelas_em_linhas(&folha_comum, &margens, altura, &tamanhos).is_some();
         if atual.is_empty() || cabe {
             atual = candidato;
         } else {
@@ -3443,18 +3986,51 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Impressão digital da prancha: nome, número, formato, margens, carimbo e desenho, sem os campos
-/// que o próprio caderno escreve (origem e assinatura). Muda com qualquer edição feita na prancha.
+/// Como a impressão digital da prancha é calculada. A de agora ([`Self::Atual`]) deixa de fora os campos do
+/// carimbo, a revisão e a data (S2 da 2ª revisão do PR 144): editar um deles não torna a prancha editada, e a
+/// regeneração a substitui, levando o que a pessoa mudou (ver [`edicoes_a_mao`]). As outras duas conferem
+/// as pranchas gravadas pelas versões anteriores, para que elas não pareçam mudadas só por isso.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormatoDaImpressao {
+    /// Sem os campos, a revisão nem a data (S2).
+    Atual,
+    /// Sem os campos, com a revisão e a data (P5 da 1ª revisão, branch).
+    DaP5,
+    /// Com os campos do carimbo, menos os internos (antes da P5).
+    DeAntesDaP5,
+}
+
+/// Impressão digital da prancha: nome, número, formato, margens, modelo do carimbo e desenho. Muda com
+/// qualquer outra edição.
 fn assinatura_da_prancha(projeto: VistaProjeto<'_>, id_pr: Id<Prancha>) -> Option<String> {
+    impressao_digital(projeto, id_pr, FormatoDaImpressao::Atual)
+}
+
+fn impressao_digital(
+    projeto: VistaProjeto<'_>,
+    id_pr: Id<Prancha>,
+    formato: FormatoDaImpressao,
+) -> Option<String> {
     let prancha = projeto.obter(id_pr)?;
     let (_, desenho) = projeto
         .desenhos()
         .iter()
         .find(|(_, d)| d.dono == modelo::DonoDesenho::Prancha { prancha: id_pr })?;
     let mut carimbo = prancha.carimbo.clone();
-    carimbo.campos.remove(CAMPO_ORIGEM_CADERNO);
-    carimbo.campos.remove(CAMPO_MODO_CADERNO);
-    carimbo.campos.remove(CAMPO_ASSINATURA);
+    match formato {
+        FormatoDaImpressao::Atual => {
+            carimbo.campos.clear();
+            carimbo.revisao.clear();
+            carimbo.data = None;
+        }
+        FormatoDaImpressao::DaP5 => carimbo.campos.clear(),
+        FormatoDaImpressao::DeAntesDaP5 => {
+            carimbo.campos.remove(CAMPO_ORIGEM_CADERNO);
+            carimbo.campos.remove(CAMPO_MODO_CADERNO);
+            carimbo.campos.remove(CAMPO_ASSINATURA);
+            carimbo.campos.remove(CAMPO_DO_CADERNO);
+        }
+    }
     let texto = serde_json::to_string(&(
         &prancha.nome,
         prancha.numero,
@@ -3495,6 +4071,7 @@ fn vistas_das_pranchas(
 #[allow(clippy::type_complexity)]
 fn ids_que_saem(
     projeto: &Projeto,
+    nomes_do_plano: &std::collections::BTreeSet<String>,
 ) -> (
     Vec<(String, Id<Prancha>)>,
     Vec<(String, Id<DefinicaoDeVista>)>,
@@ -3505,12 +4082,13 @@ fn ids_que_saem(
     let mut preservadas: std::collections::HashSet<Id<DefinicaoDeVista>> =
         std::collections::HashSet::new();
     for (id, _num, automatica, mudou) in classificar_pranchas(vista) {
-        if automatica && !mudou {
-            if let Some(p) = projeto.pranchas().obter(id) {
+        match projeto.pranchas().obter(id) {
+            Some(p) if sai_na_regeneracao(p, automatica, mudou, nomes_do_plano) => {
                 pranchas.push((p.nome.clone(), id));
             }
-        } else {
-            preservadas.extend(vistas_por_prancha.get(&id).into_iter().flatten().copied());
+            _ => {
+                preservadas.extend(vistas_por_prancha.get(&id).into_iter().flatten().copied());
+            }
         }
     }
     let com_desenho_proprio: std::collections::HashSet<Id<DefinicaoDeVista>> = vista
@@ -3538,6 +4116,102 @@ fn ids_que_saem(
     (pranchas, vistas)
 }
 
+/// S1 (2ª revisão): as FASEs que o caderno antigo, sem o registro dos campos, gravava numa prancha. Numa
+/// prancha sem registro, a FASE com um desses valores é do caderno, não uma edição à mão.
+const FASES_DO_CADERNO_ANTIGO: [&str; 2] = [FASE_PADRAO_CADERNO, CARIMBO_PENDENCIA];
+
+/// As edições à mão de uma prancha do caderno que a regeneração leva à prancha nova (P5 e S2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct EdicoesDoCarimbo {
+    /// Os campos: `(campo, Some(valor))` para o valor novo, `(campo, None)` para o campo apagado.
+    campos: Vec<(String, Option<String>)>,
+    /// A revisão, se é diferente da que o caderno escreve (`R00`).
+    revisao: Option<String>,
+    /// A data, se a pessoa a escolheu (o caderno a deixa em branco).
+    data: Option<String>,
+}
+
+impl EdicoesDoCarimbo {
+    fn nenhuma(&self) -> bool {
+        self.campos.is_empty() && self.revisao.is_none() && self.data.is_none()
+    }
+}
+
+/// P5 e S2: as edições que a pessoa fez à mão no carimbo de uma prancha do caderno (campos, revisão e
+/// data), para levá-las à prancha que a regeneração põe no lugar dela. O que o caderno escreve (o registro,
+/// os internos, o selo CONFERIR gerado, a revisão `R00` e a data em branco) não entra: o plano novo decide.
+fn edicoes_a_mao(carimbo: &Carimbo) -> EdicoesDoCarimbo {
+    let registro = registro_do_caderno(carimbo);
+    let sem_registro = registro.is_none();
+    let gravados = registro.unwrap_or_default();
+    let mut edicoes = EdicoesDoCarimbo {
+        revisao: (carimbo.revisao != Carimbo::default().revisao).then(|| carimbo.revisao.clone()),
+        data: carimbo.data.clone(),
+        ..EdicoesDoCarimbo::default()
+    };
+    for (chave, valor) in &carimbo.campos {
+        if e_campo_interno_do_caderno(chave)
+            || (chave == "OBSERVACOES" && valor == CARIMBO_PENDENCIA)
+        {
+            continue;
+        }
+        // S1: a prancha de antes do registro traz a FASE que o caderno antigo gravou; não é edição à mão.
+        if sem_registro
+            && chave == CAMPO_FASE_CADERNO
+            && FASES_DO_CADERNO_ANTIGO.contains(&valor.as_str())
+        {
+            continue;
+        }
+        if gravados.get(chave) != Some(valor) {
+            edicoes.campos.push((chave.clone(), Some(valor.clone())));
+        }
+    }
+    for chave in gravados.keys() {
+        if !carimbo.campos.contains_key(chave) {
+            edicoes.campos.push((chave.clone(), None));
+        }
+    }
+    edicoes
+}
+
+/// P5: a prancha automática que não mudou além dos campos do carimbo sai na regeneração. Se ela tem campos
+/// editados à mão, sai só quando o plano tem uma prancha do mesmo nome para levá-los; senão fica no projeto.
+fn sai_na_regeneracao(
+    prancha: &Prancha,
+    automatica: bool,
+    mudou: bool,
+    nomes_do_plano: &std::collections::BTreeSet<String>,
+) -> bool {
+    automatica
+        && !mudou
+        && (edicoes_a_mao(&prancha.carimbo).nenhuma() || nomes_do_plano.contains(&prancha.nome))
+}
+
+/// P5 e S2: o carimbo da prancha nova, com as edições à mão da prancha que ela substitui (ver [`edicoes_a_mao`]).
+fn carimbo_com_edicoes(carimbo: &Carimbo, edicoes: Option<&EdicoesDoCarimbo>) -> Carimbo {
+    let mut c = carimbo.clone();
+    let Some(edicoes) = edicoes else {
+        return c;
+    };
+    for (chave, valor) in &edicoes.campos {
+        match valor {
+            Some(v) => {
+                c.campos.insert(chave.clone(), v.clone());
+            }
+            None => {
+                c.campos.remove(chave);
+            }
+        }
+    }
+    if let Some(revisao) = &edicoes.revisao {
+        c.revisao = revisao.clone();
+    }
+    if let Some(data) = &edicoes.data {
+        c.data = Some(data.clone());
+    }
+    c
+}
+
 /// Classifica as pranchas para a regeneração: `(id, número, é do caderno, foi mudada)`. Mudada é
 /// a prancha do caderno cuja impressão digital não confere (ou que não tem uma), ou que mostra
 /// uma vista com desenho livre.
@@ -3562,9 +4236,13 @@ fn classificar_pranchas(projeto: VistaProjeto<'_>) -> Vec<(Id<Prancha>, u32, boo
                 .map(String::as_str)
                 == Some(ETIQUETA_GERADO);
             let assinatura_confere = match p.carimbo.campos.get(CAMPO_ASSINATURA) {
-                Some(gravada) => {
-                    assinatura_da_prancha(projeto, id).as_deref() == Some(gravada.as_str())
-                }
+                Some(gravada) => [
+                    FormatoDaImpressao::Atual,
+                    FormatoDaImpressao::DaP5,
+                    FormatoDaImpressao::DeAntesDaP5,
+                ]
+                .into_iter()
+                .any(|f| impressao_digital(projeto, id, f).as_deref() == Some(gravada.as_str())),
                 // Prancha do caderno sem impressão digital (gerada por versão anterior): não dá
                 // para saber se foi editada, então ela é preservada.
                 None => false,
@@ -3672,7 +4350,17 @@ pub fn aplicar_com_registro(
     // desenho de cada uma e a escala que a faz caber na célula da prancha.
     // B8: a vista planejada com o nome de uma vista automática que sai na regeneração herda o id
     // dela, para o id não mudar a cada geração.
-    let (pranchas_que_saem, vistas_que_saem) = ids_que_saem(projeto);
+    let nomes_do_plano: std::collections::BTreeSet<String> =
+        plano.pranchas.iter().map(|pp| pp.nome.clone()).collect();
+    let (pranchas_que_saem, vistas_que_saem) = ids_que_saem(projeto, &nomes_do_plano);
+    // P5: as edições à mão de cada prancha que sai, para a prancha nova de mesmo nome.
+    let edicoes_do_plano: std::collections::BTreeMap<String, EdicoesDoCarimbo> = pranchas_que_saem
+        .iter()
+        .filter_map(|(nome, id)| {
+            let edicoes = edicoes_a_mao(&projeto.pranchas().obter(*id)?.carimbo);
+            (!edicoes.nenhuma()).then(|| (nome.clone(), edicoes))
+        })
+        .collect();
     let mut vistas_livres = vistas_que_saem;
     let ids_vistas: Vec<Id<DefinicaoDeVista>> = plano
         .vistas
@@ -3690,7 +4378,9 @@ pub fn aplicar_com_registro(
     let caixas = caixas_das_vistas_planejadas(projeto, &plano.vistas)?;
     let mut enquadramentos: Vec<Option<((f64, f64), u32)>> = vec![None; plano.vistas.len()];
     for pp in &plano.pranchas {
-        for celula in celulas_da_prancha(pp, &caixas, &plano.vistas) {
+        for celula in
+            celulas_da_prancha(pp, &caixas, &plano.vistas, reserva_do_plano(&plano.carimbo))
+        {
             let Some(caixa) = caixas.get(celula.v_idx).copied().flatten() else {
                 continue;
             };
@@ -3713,12 +4403,19 @@ pub fn aplicar_com_registro(
         let mut marcar_editadas = Vec::new();
         let mut numeros_ocupados = std::collections::HashSet::new();
         for (id, num, automatica, mudou) in classificar_pranchas(tx.projeto()) {
-            if automatica && !mudou {
+            let sai = tx
+                .projeto()
+                .pranchas()
+                .obter(id)
+                .is_some_and(|p| sai_na_regeneracao(p, automatica, mudou, &nomes_do_plano));
+            if sai {
                 removidas.push(id);
             } else {
                 preservadas.push(id);
                 numeros_ocupados.insert(num);
-                if mudou {
+                // Mudada, ou automática com campos editados sem prancha no plano que os leve (P5): fica
+                // como editada.
+                if automatica {
                     marcar_editadas.push(id);
                 }
             }
@@ -3731,6 +4428,19 @@ pub fn aplicar_com_registro(
             })?;
         }
 
+        // PR 9b, item 4: nas pranchas preservadas, os campos que o caderno escreveu recebem os valores
+        // novos, menos os que a pessoa mudou à mão (ver `atualizar_campos_do_caderno`).
+        for id in &preservadas {
+            let tem_registro = tx
+                .projeto()
+                .obter(*id)
+                .is_some_and(|p| registro_do_caderno(&p.carimbo).is_some());
+            if tem_registro {
+                tx.alterar(*id, |p: &mut Prancha| {
+                    atualizar_campos_do_caderno(&mut p.carimbo, &plano.carimbo.campos);
+                })?;
+            }
+        }
         let vistas_por_prancha = vistas_das_pranchas(tx.projeto());
         let mut vistas_em_preservadas = std::collections::HashSet::new();
         let mut vistas_em_removidas = std::collections::BTreeSet::new();
@@ -3795,7 +4505,7 @@ pub fn aplicar_com_registro(
                 numero,
                 formato: pp.formato,
                 margens: pp.margens,
-                carimbo: pp.carimbo.clone(),
+                carimbo: carimbo_com_edicoes(&pp.carimbo, edicoes_do_plano.get(&pp.nome)),
                 tabela_de_penas: None,
             };
             // B8: a prancha automática de mesmo nome que saiu leva o seu id.
@@ -3812,8 +4522,20 @@ pub fn aplicar_com_registro(
                 None => tx.criar_prancha(prancha)?,
             };
             let id_des = tx.garantir_desenho_da_prancha(id_pr)?;
+            if let ModeloDoCarimbo::Bloco { .. } = pp.carimbo.modelo {
+                // O bloco entra na tabela de blocos do desenho da prancha (o desenho é novo, sem conflito).
+                let nome_do_bloco = tx.alterar(id_des, |des: &mut Desenho2D| {
+                    incorporar_carimbo(&mut des.documento, &plano.carimbo.pacote).nome_do_bloco
+                })?;
+                tx.alterar(id_pr, |p: &mut Prancha| {
+                    p.carimbo.modelo = ModeloDoCarimbo::Bloco {
+                        nome: nome_do_bloco,
+                    };
+                })?;
+            }
 
-            let celulas = celulas_da_prancha(pp, &caixas, &plano.vistas);
+            let celulas =
+                celulas_da_prancha(pp, &caixas, &plano.vistas, reserva_do_plano(&plano.carimbo));
 
             tx.alterar(id_des, |des| {
                 if des.documento.folhas.is_empty() {
@@ -3919,8 +4641,15 @@ mod testes_das_linhas {
         let folha = FormatoDaPrancha::A3_PAISAGEM;
         let m = MargensDaPrancha::nbr_10068(&folha);
         // Duas linhas: 140 + 90 e 133 + 180 (com 15 mm entre elas), e o título de 18 mm embaixo.
-        let tamanhos = vec![(140.0, 74.0), (90.0, 74.0), (133.0, 77.0), (180.0, 74.0)];
-        let janelas = janelas_em_linhas(&folha, &m, &tamanhos).expect("cabem numa folha A3");
+        // R10: o carimbo cresceu para 90 mm; as janelas perdem os mesmos 10 mm de altura.
+        let tamanhos = vec![(140.0, 64.0), (90.0, 64.0), (133.0, 67.0), (180.0, 64.0)];
+        let janelas = janelas_em_linhas(
+            &folha,
+            &m,
+            AlturaDoCarimbo::Arquitetura.para_folha(&folha),
+            &tamanhos,
+        )
+        .expect("cabem numa folha A3");
         assert_eq!(janelas.len(), tamanhos.len());
         let (larg, alt) = folha.dimensoes();
         for (i, a) in janelas.iter().enumerate() {
@@ -3937,8 +4666,9 @@ mod testes_das_linhas {
                 a.1 + a.3 / 2.0 <= alt - m.superior,
                 "janela {i} sai pelo topo"
             );
+            // R1: a janela (e o título de 18 mm embaixo dela) fica acima do topo do carimbo de arquitetura.
             assert!(
-                a.1 - a.3 / 2.0 - 18.0 >= m.inferior + 45.0,
+                a.1 - a.3 / 2.0 >= m.inferior + AlturaDoCarimbo::Arquitetura.para_folha(&folha),
                 "janela {i} entra no carimbo"
             );
             for (j, b) in janelas.iter().enumerate().skip(i + 1) {
@@ -3958,8 +4688,24 @@ mod testes_das_linhas {
         let folha = FormatoDaPrancha::A3_PAISAGEM;
         let m = MargensDaPrancha::nbr_10068(&folha);
         let muitas = vec![(140.0, 74.0); 40];
-        assert!(janelas_em_linhas(&folha, &m, &muitas).is_none());
+        assert!(
+            janelas_em_linhas(
+                &folha,
+                &m,
+                AlturaDoCarimbo::Arquitetura.para_folha(&folha),
+                &muitas
+            )
+            .is_none()
+        );
         let larga = vec![(900.0, 74.0)];
-        assert!(janelas_em_linhas(&folha, &m, &larga).is_none());
+        assert!(
+            janelas_em_linhas(
+                &folha,
+                &m,
+                AlturaDoCarimbo::Arquitetura.para_folha(&folha),
+                &larga
+            )
+            .is_none()
+        );
     }
 }

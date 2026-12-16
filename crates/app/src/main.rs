@@ -17,6 +17,7 @@
 // No Windows, a versão de release é um programa de janela (sem a janela de console atrás).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod a_definir_ui;
 mod abertura_fundo;
 mod abertura_gpu;
 #[cfg(test)]
@@ -40,6 +41,10 @@ mod ceu_ui;
 mod conferir_planta_ui;
 mod configuracao_disco;
 mod correr_ui;
+#[cfg(test)]
+mod dados_escritorio_teste;
+mod dados_escritorio_ui;
+mod dados_projeto_ui;
 mod decoracao_ui;
 mod edicao_movel_ui;
 mod exportacao_ui;
@@ -172,6 +177,7 @@ struct Estado {
     /// A importação de IFC (leitura em segundo plano e a tela de níveis e diferenças).
     ifc: ifc_ui::EstadoIfc,
     saidas: saidas_arquitetura_ui::EstadoSaidas,
+    a_definir: a_definir_ui::EstadoADefinir,
     planta_dwg: conferir_planta_ui::EstadoPlantaDwg,
     /// O segundo `Renderizador`, o da prévia 3D da tela de importação.
     render_previa: Option<Renderizador>,
@@ -1590,6 +1596,7 @@ fn main() {
         arquivo_nao_abre: None,
         ifc: ifc_ui::EstadoIfc::default(),
         saidas: saidas_arquitetura_ui::EstadoSaidas::default(),
+        a_definir: a_definir_ui::EstadoADefinir::default(),
         planta_dwg: conferir_planta_ui::EstadoPlantaDwg::default(),
         render_previa: None,
         versao_da_previa: 0,
@@ -1735,6 +1742,8 @@ fn main() {
     decoracao_ui::ligar(&ctx);
     quarentena_ui::ligar(&ctx);
     propriedades_objeto_ui::ligar(&ctx);
+    dados_escritorio_ui::ligar(&ctx);
+    dados_projeto_ui::ligar(&ctx);
     ceu_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     peso_projeto_ui::ligar(&ctx);
@@ -2423,6 +2432,7 @@ fn main() {
     });
     exportacao_ui::ligar(&ctx);
     saidas_arquitetura_ui::ligar(&ctx);
+    a_definir_ui::ligar(&ctx);
     {
         let ctx = ctx.clone();
         app.on_sair(move || arquivo_ui::pedir(&ctx, arquivo_ui::Depois::Sair));

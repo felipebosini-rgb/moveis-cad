@@ -1,0 +1,87 @@
+// Painel "A DEFINIR" (PR 9b, item 6): as pendências do caderno por objeto, com o campo, o motivo e
+// a prancha. Ver na planta seleciona o objeto e o enquadra; Propriedades abre o painel do objeto
+// (altura e peitoril de parede ou abertura). A conta é do `editor` (Sessao::linhas_a_definir).
+
+import { Paleta, Botao, Dialogo } from "estilo.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export struct LinhaADefinirUi {
+    descricao: string,
+    detalhe: string,
+    pode-ver: bool,
+    pode-propriedades: bool,
+}
+
+export global ADefinirUi {
+    in property <bool> aberto: false;
+    in property <[LinhaADefinirUi]> linhas;
+    in property <string> resumo;
+    in property <string> mensagem;
+    callback abrir();
+    callback fechar();
+    callback ver(int);
+    callback propriedades(int);
+}
+
+export component PainelADefinir inherits Dialogo {
+    largura: 720px;
+    altura: 600px;
+    VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: "A DEFINIR";
+            font-size: 18px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+        }
+        Text {
+            text: ADefinirUi.resumo;
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        ScrollView {
+            height: 360px;
+            VerticalLayout {
+                spacing: 10px;
+                for linha[i] in ADefinirUi.linhas: VerticalLayout {
+                    spacing: 3px;
+                    Text {
+                        text: linha.descricao;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: linha.detalhe;
+                        font-size: 12px;
+                        color: Paleta.rotulo;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        if linha.pode-ver: Botao {
+                            texto: "Ver na planta";
+                            clicado => { ADefinirUi.ver(i); }
+                        }
+                        if linha.pode-propriedades: Botao {
+                            texto: "Propriedades";
+                            clicado => { ADefinirUi.propriedades(i); }
+                        }
+                    }
+                }
+            }
+        }
+        Text {
+            text: ADefinirUi.mensagem;
+            font-size: 13px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Botao { texto: "Fechar"; clicado => { ADefinirUi.fechar(); } }
+        }
+    }
+}

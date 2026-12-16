@@ -457,3 +457,30 @@ fn exportar_dxf_um_por_prancha_nomeia_e_numera_os_arquivos() {
     };
     assert!(gerar_dxfs(&projeto, &ruim).is_err());
 }
+
+/// R4 (revisão do PR 144): os campos internos do caderno (origem, modo, assinatura, não coube e o registro)
+/// não se editam à mão, nem para preencher nem para apagar; um campo livre continua editável.
+#[test]
+fn r4_campos_internos_do_caderno_nao_se_editam_a_mao() {
+    let (mut projeto, mut historico, ids) = projeto_com_pranchas(1);
+    let prancha = ids[0];
+    let mut m = Mundo::novo(&mut projeto, &mut historico);
+    for chave in [
+        "ORIGEM_CADERNO",
+        "MODO_CADERNO",
+        "NAO_CABE",
+        "ASSINATURA_CADERNO",
+        "CAMPOS_DO_CADERNO",
+    ] {
+        assert!(
+            operacoes::definir_campo_do_carimbo(&mut m, prancha, chave, "").is_err(),
+            "apagar {chave} deveria ser recusado"
+        );
+        assert!(
+            operacoes::definir_campo_do_carimbo(&mut m, prancha, chave, "outro").is_err(),
+            "editar {chave} deveria ser recusado"
+        );
+    }
+    operacoes::definir_campo_do_carimbo(&mut m, prancha, "DESENHISTA", "Ana")
+        .expect("campo livre editável");
+}

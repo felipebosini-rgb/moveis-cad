@@ -1,0 +1,105 @@
+// Painel "Dados do escritório" (PR 9b, item 2): nome do escritório, arquiteto responsável, registro
+// profissional (CAU ou CREA, texto livre), telefone, e-mail, site e caminho do logotipo. Vão para a
+// configuração do usuário (fora do projeto) e o caderno copia para o carimbo de cada prancha. A
+// gravação e a conferência do logotipo são do Rust (`dados_escritorio_ui.rs`).
+
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Paleta, Botao, Dialogo } from "estilo.slint";
+
+export global DadosEscritorioUi {
+    in-out property <bool> aberto: false;
+    in-out property <string> aviso: "";
+    in-out property <string> nome: "";
+    in-out property <string> arquiteto: "";
+    in-out property <string> registro: "";
+    in-out property <string> telefone: "";
+    in-out property <string> email: "";
+    in-out property <string> site: "";
+    in-out property <string> logotipo: "";
+
+    callback abrir();
+    callback fechar();
+    callback gravar();
+}
+
+component CampoDoEscritorio inherits HorizontalLayout {
+    in property <string> rotulo;
+    in-out property <string> valor;
+    spacing: 8px;
+    Text {
+        text: root.rotulo;
+        width: 190px;
+        vertical-alignment: center;
+        font-family: Paleta.sans;
+        font-size: 14px;
+        color: Paleta.texto;
+    }
+    LineEdit { text <=> root.valor; }
+}
+
+export component PainelDadosEscritorio inherits Dialogo {
+    largura: 620px;
+    altura: 560px;
+
+    VerticalLayout {
+        spacing: 12px;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: "Dados do escritório";
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+                vertical-alignment: center;
+            }
+            Botao {
+                texto: "Fechar";
+                clicado => {
+                    DadosEscritorioUi.aberto = false;
+                    DadosEscritorioUi.fechar();
+                }
+            }
+        }
+
+        Text {
+            text: "Estes dados ficam no seu computador, fora dos projetos. Ao gerar o caderno, cada prancha sai com eles no carimbo. Campo vazio fica em branco.";
+            font-family: Paleta.sans;
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+
+        if DadosEscritorioUi.aviso != "": Rectangle {
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: #d97706;
+            background: #fffbeb;
+            HorizontalLayout {
+                padding: 10px;
+                Text {
+                    text: DadosEscritorioUi.aviso;
+                    font-family: Paleta.sans;
+                    font-size: 13px;
+                    color: #92400e;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        CampoDoEscritorio { rotulo: "Nome do escritório"; valor <=> DadosEscritorioUi.nome; }
+        CampoDoEscritorio { rotulo: "Arquiteto responsável"; valor <=> DadosEscritorioUi.arquiteto; }
+        CampoDoEscritorio { rotulo: "Registro (CAU/CREA)"; valor <=> DadosEscritorioUi.registro; }
+        CampoDoEscritorio { rotulo: "Telefone"; valor <=> DadosEscritorioUi.telefone; }
+        CampoDoEscritorio { rotulo: "E-mail"; valor <=> DadosEscritorioUi.email; }
+        CampoDoEscritorio { rotulo: "Site"; valor <=> DadosEscritorioUi.site; }
+        CampoDoEscritorio { rotulo: "Logotipo (caminho do arquivo)"; valor <=> DadosEscritorioUi.logotipo; }
+
+        Botao {
+            texto: "Gravar";
+            ativo: true;
+            clicado => { DadosEscritorioUi.gravar(); }
+        }
+    }
+}

@@ -670,10 +670,10 @@ fn r14_caderno_json_sem_automatico_fica_manual_e_avisa() {
     let antigo = dir.join("antigo.json");
     std::fs::write(&antigo, r#"{"escala_planta": 100}"#).expect("escrever");
     let opcoes = cad2d::caderno::carregar_opcoes(&antigo).expect("carregar");
-    assert!(!opcoes.automatico, "sem o campo, vale o manual de antes");
     assert_eq!(
-        opcoes.escala_planta, 100,
-        "os valores que existem são lidos"
+        opcoes.vistas.planta.escala,
+        cad2d::caderno::EscalaPedida::Fixa(100),
+        "sem o campo, vale o manual de antes, e a escala que existe é lida"
     );
     let plano = gerar(&casa.projeto, &opcoes);
     assert!(
@@ -684,7 +684,10 @@ fn r14_caderno_json_sem_automatico_fica_manual_e_avisa() {
     let novo = dir.join("novo.json");
     std::fs::write(&novo, r#"{"automatico": true}"#).expect("escrever");
     let opcoes = cad2d::caderno::carregar_opcoes(&novo).expect("carregar");
-    assert!(opcoes.automatico);
+    assert_eq!(
+        opcoes.vistas.planta.escala,
+        cad2d::caderno::EscalaPedida::Automatica
+    );
     let plano = gerar(&casa.projeto, &opcoes);
     assert!(
         plano.avisos.iter().all(|a| !a.contains("\"automatico\"")),

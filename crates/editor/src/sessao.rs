@@ -87,6 +87,7 @@ pub const PIXELS_POR_PASSO_DE_ZOOM: f64 = 40.0;
 /// largura horizontal de um vão.
 const TOLERANCIA_DO_EIXO: f64 = 0.05;
 
+mod a_definir;
 mod aparencia;
 mod cabideiro;
 use crate::materiais_do_acervo;
@@ -95,6 +96,7 @@ pub use aparencia::{
 };
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
+pub use dados_do_projeto::DadosDoProjeto;
 pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM, PASSO_DE_GIRO_DECORACAO_GRAUS};
 use fusivel::EstadoFusivelRender;
 pub use fusivel::{
@@ -120,6 +122,7 @@ mod arquitetura;
 mod arremate;
 mod ceu;
 mod correr;
+mod dados_do_projeto;
 mod decoracao;
 mod elevacao;
 mod fusivel;
@@ -133,7 +136,9 @@ mod peca;
 mod planta_modelo;
 pub use planta_modelo::{CamposADefinir, PropriedadesDaAbertura, PropriedadesDaParede};
 mod saidas;
+pub use a_definir::LinhaADefinir;
 pub use saidas::aviso_de_versao_anterior;
+pub use saidas::{LinhaDaPrevia, PreviaDoCaderno};
 pub use saidas::{perfis_de_ifc, perfis_de_quantitativos};
 pub(crate) mod quarentena;
 mod tamponamento;
@@ -1309,6 +1314,17 @@ impl Sessao {
             // Piso e forro entram ou saem da cena conforme o modo: a cena montada não serve mais.
             self.invalidar_cena();
         }
+        &self.configuracao
+    }
+
+    /// Troca os dados do escritório (aparados) e devolve a configuração para o programa gravar. Não
+    /// mexe no projeto: os dados são da pessoa, e o carimbo os copia só quando o caderno é gerado.
+    pub fn escolher_dados_do_escritorio(
+        &mut self,
+        dados: crate::configuracao::DadosDoEscritorio,
+    ) -> &Configuracao {
+        self.configuracao
+            .escolher_dados_do_escritorio(dados.aparados());
         &self.configuracao
     }
 

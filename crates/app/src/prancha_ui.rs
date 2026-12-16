@@ -41,8 +41,8 @@ use editor::prancha::operacoes::{
     self, EscopoDoCarimbo, janelas_da_prancha, linhas_das_pranchas, linhas_das_vistas,
 };
 use editor::prancha::saida::{
-    ComoSai, Impressao, PedidoDeExportacao, Quais, SaidaDeDxfs, SaidaDePdfs, SistemaDeAbrir,
-    gerar_dxfs, nome_de_arquivo_seguro,
+    ComoSai, Impressao, LogotipoDoEscritorio, PedidoDeExportacao, Quais, SaidaDeDxfs, SaidaDePdfs,
+    SistemaDeAbrir, gerar_dxfs, nome_de_arquivo_seguro,
 };
 use editor::prancha::tabelas::{
     MudancaDePena, TipoDeTabela, cor_de_texto, espessura_de_texto, rgb_do_aci, texto_da_cor,
@@ -243,6 +243,7 @@ fn etiquetas_livres_do_bloco(
     let mut livres: Vec<String> = Vec::new();
     for etiqueta in etiquetas_do_bloco(projeto, prancha, nome) {
         if CampoAutomatico::da_etiqueta(&etiqueta).is_none()
+            && !cad2d::caderno::e_campo_interno_do_caderno(&etiqueta)
             && !etiqueta.trim().is_empty()
             && !livres.contains(&etiqueta)
         {
@@ -376,7 +377,10 @@ pub fn calcular_paineis(sessao: &Sessao, ui: &EstadoDaAbaPrancha) -> Paineis {
                 // não tem (sobra de outro carimbo).
                 let mut livres: Vec<String> = etiquetas_livres_do_bloco(projeto, id, &x.carimbo);
                 for etiqueta in x.carimbo.campos.keys() {
-                    if !livres.contains(etiqueta) {
+                    // R4: os campos internos do caderno não aparecem como campos livres.
+                    if !livres.contains(etiqueta)
+                        && !cad2d::caderno::e_campo_interno_do_caderno(etiqueta)
+                    {
                         livres.push(etiqueta.clone());
                     }
                 }
@@ -1619,6 +1623,7 @@ impl EstadoDaAbaPrancha {
         };
         let dxf = self.exportar.como_dxf;
         let hoje = data_de_hoje();
+        let logotipo = logotipo_do_escritorio(sessao);
         let r = sessao.prancha_com(|e, m| {
             e.definir_hoje(&hoje);
             if dxf {
@@ -1627,7 +1632,7 @@ impl EstadoDaAbaPrancha {
                     avisos: s.avisos,
                 })
             } else {
-                e.exportar(m, quais, como)
+                e.exportar_com_logotipo(m, quais, como, com_logotipo(&logotipo))
             }
         });
         match r {
@@ -1731,9 +1736,10 @@ impl EstadoDaAbaPrancha {
         };
         let hoje = data_de_hoje();
         self.sequencia_de_impressao = self.sequencia_de_impressao.wrapping_add(1);
+        let logotipo = logotipo_do_escritorio(sessao);
         let r = sessao.prancha_com(|e, m| {
             e.definir_hoje(&hoje);
-            e.imprimir(m, std::process::id())
+            e.imprimir_com_logotipo(m, std::process::id(), com_logotipo(&logotipo))
         });
         match r {
             Ok(impressao) => {
@@ -3300,4 +3306,22 @@ fn importar_ctb(ctx: &Ctx, nome_digitado: String) {
     if lancado.is_err() {
         ctx.ocupado.set(false);
     }
+}
+
+/// O caminho do logotipo de Dados do escritório (PR 9b, item B) e o nome do escritório da configuração
+/// (R8: o logotipo só sai nas pranchas gravadas com ele); `None` se não há caminho. O carimbo de
+/// arquitetura só o desenha se o arquivo abre (ver `gerar_pdfs`).
+fn logotipo_do_escritorio(sessao: &Sessao) -> Option<(std::path::PathBuf, String)> {
+    let dados = sessao.configuracao().dados_do_escritorio();
+    let texto = dados.logotipo.trim();
+    (!texto.is_empty()).then(|| (std::path::PathBuf::from(texto), dados.nome.clone()))
+}
+
+/// O logotipo de [`logotipo_do_escritorio`] na forma que a exportação recebe.
+fn com_logotipo(logo: &Option<(std::path::PathBuf, String)>) -> Option<LogotipoDoEscritorio<'_>> {
+    logo.as_ref()
+        .map(|(caminho, escritorio)| LogotipoDoEscritorio {
+            caminho,
+            escritorio,
+        })
 }

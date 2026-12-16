@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cad2d::caderno::{self, OpcoesDoCaderno, ResultadoAplicacao};
+use cad2d::caderno::{self, DadosDoCarimboDoCaderno, OpcoesDoCaderno, ResultadoAplicacao};
 use ifc::PerfilIfc;
 use quantitativos::PerfilQuantitativos;
 
@@ -34,6 +34,98 @@ fn nome_da_obra(sessao: &Sessao) -> String {
     }
 }
 
+/// Uma linha da prévia do caderno: uma prancha que a geração criaria (PR 9b, item 5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinhaDaPrevia {
+    pub nome: String,
+    /// O formato da folha, como `A3 paisagem`.
+    pub folha: String,
+    /// A escala das vistas da prancha: `1:50`, ou `Indicadas` se há mais de uma.
+    pub escala: String,
+    /// Quantas vistas a prancha mostra.
+    pub vistas: usize,
+    /// Quantas pendências aparecem nela (o selo CONFERIR).
+    pub pendencias: usize,
+    /// Se uma vista de escala fixa não cabe na folha (a pendência bloqueia o PDF final).
+    pub nao_cabe: bool,
+}
+
+/// A prévia do caderno: as pranchas que a geração criaria, com os avisos e a quantidade de
+/// pendências. Sai de uma cópia do projeto: a prévia não muda o projeto.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct PreviaDoCaderno {
+    pub pranchas: Vec<LinhaDaPrevia>,
+    /// Avisos da geração que não são pendência (escala que desceu, cliente vazio...).
+    pub avisos: Vec<String>,
+    /// Pendências no total (as que bloqueiam o PDF final, entre elas a vista que não cabe).
+    pub pendencias: usize,
+}
+
+impl Sessao {
+    /// Os dados do carimbo que o caderno põe em cada prancha: o escritório (da configuração do
+    /// usuário) e o carimbo da empresa, se há.
+    fn dados_do_carimbo_do_caderno(&self) -> DadosDoCarimboDoCaderno {
+        let escritorio = self.configuracao().dados_do_escritorio().clone();
+        DadosDoCarimboDoCaderno {
+            escritorio: escritorio.nome,
+            arquiteto: escritorio.arquiteto,
+            registro: escritorio.registro,
+            telefone: escritorio.telefone,
+            email: escritorio.email,
+            site: escritorio.site,
+            carimbo_da_empresa: self
+                .prancha()
+                .carimbo_da_empresa()
+                .map(|c| c.pacote().clone()),
+        }
+    }
+
+    /// A prévia do caderno com estas opções: as pranchas que a geração criaria, com nome, folha,
+    /// escala, vistas e pendências. Aplica o plano numa **cópia** do projeto, então a escala e a
+    /// folha são as que saem de fato (inclusive o enquadramento), e o projeto não muda.
+    pub fn previa_do_caderno(&self, opcoes: &OpcoesDoCaderno) -> Result<PreviaDoCaderno, String> {
+        let dados = self.dados_do_carimbo_do_caderno();
+        let mut copia = self.projeto().clone();
+        let plano = caderno::gerar_com_dados(&copia, opcoes, &dados);
+        let resultado = caderno::aplicar(&mut copia, &plano)?;
+        let mut pranchas = Vec::with_capacity(resultado.pranchas_criadas.len());
+        for (k, id) in resultado.pranchas_criadas.iter().enumerate() {
+            let Some(prancha) = copia.obter(*id) else {
+                continue;
+            };
+            let planejada = plano.pranchas.get(k);
+            // A escala que o carimbo mostra (a de depois do enquadramento). A data não entra aqui.
+            let escala = modelo::valores_automaticos(copia.vista(), *id, "")
+                .and_then(|campos| {
+                    campos
+                        .into_iter()
+                        .find(|(c, _)| *c == modelo::CampoAutomatico::EscalaDasVistas)
+                        .map(|(_, v)| v)
+                })
+                .unwrap_or_default();
+            let nome = prancha.nome.clone();
+            let pendencias = plano
+                .pendencias
+                .iter()
+                .filter(|p| p.prancha.split(", ").any(|n| n == nome))
+                .count();
+            pranchas.push(LinhaDaPrevia {
+                folha: prancha.formato.rotulo(),
+                escala,
+                vistas: planejada.map_or(0, |pp| pp.vistas_indices.len()),
+                pendencias,
+                nao_cabe: prancha.carimbo.campos.contains_key(caderno::CAMPO_NAO_CABE),
+                nome,
+            });
+        }
+        Ok(PreviaDoCaderno {
+            pranchas,
+            avisos: resultado.avisos,
+            pendencias: plano.pendencias.len(),
+        })
+    }
+}
+
 impl Sessao {
     /// Gera o caderno de pranchas de arquitetura a partir do modelo, num passo só. As pranchas
     /// editadas pela pessoa são preservadas (ver [`caderno::aplicar_com_registro`]).
@@ -41,7 +133,10 @@ impl Sessao {
         &mut self,
         opcoes: &OpcoesDoCaderno,
     ) -> Result<ResultadoAplicacao, String> {
-        let plano = caderno::gerar(self.projeto(), opcoes);
+        // PR 9b, item 4: o carimbo de cada prancha leva os dados do escritório e o carimbo da
+        // empresa, se há.
+        let dados = self.dados_do_carimbo_do_caderno();
+        let plano = caderno::gerar_com_dados(self.projeto(), opcoes, &dados);
         let resultado =
             self.aplicar_no_projeto(|projeto| caderno::aplicar_com_registro(projeto, &plano))?;
         self.mensagem = format!(
@@ -149,6 +244,86 @@ mod testes {
             Some("Gerar caderno de arquitetura")
         );
         assert_eq!(sessao.projeto().pranchas().len(), antes);
+    }
+
+    #[test]
+    fn previa_lista_as_pranchas_que_a_geracao_cria_sem_mudar_o_projeto() {
+        let sessao = sessao_com_nivel();
+        let antes = sessao.projeto().pranchas().len();
+        let previa = sessao
+            .previa_do_caderno(&OpcoesDoCaderno::default())
+            .expect("prévia do caderno");
+        assert_eq!(
+            sessao.projeto().pranchas().len(),
+            antes,
+            "a prévia não muda o projeto"
+        );
+        assert!(!sessao.pode_desfazer(), "a prévia não entra no desfazer");
+        assert!(!previa.pranchas.is_empty());
+
+        // A geração de verdade cria as mesmas pranchas, com o mesmo nome e a mesma folha.
+        let mut gerada = sessao_com_nivel();
+        let res = gerada
+            .gerar_caderno_arquitetura(&OpcoesDoCaderno::default())
+            .expect("o caderno gera do modelo");
+        assert_eq!(previa.pranchas.len(), res.pranchas_criadas.len());
+        for (linha, id) in previa.pranchas.iter().zip(res.pranchas_criadas) {
+            let p = gerada.projeto().obter(id).expect("prancha gerada");
+            assert_eq!(linha.nome, p.nome);
+            assert_eq!(linha.folha, p.formato.rotulo());
+            // A prancha de Quadros não mostra vista; as demais mostram ao menos uma.
+            if linha.nome != "Quadros" {
+                assert!(
+                    linha.vistas >= 1,
+                    "{} mostra ao menos uma vista",
+                    linha.nome
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn previa_mostra_a_escala_fixa_pedida() {
+        let sessao = sessao_com_nivel();
+        let mut opcoes = OpcoesDoCaderno::default();
+        opcoes.vistas.planta.escala = cad2d::caderno::EscalaPedida::Fixa(50);
+        let previa = sessao.previa_do_caderno(&opcoes).expect("prévia");
+        let plantas: Vec<_> = previa
+            .pranchas
+            .iter()
+            .filter(|l| l.nome.starts_with("Planta - "))
+            .collect();
+        assert!(!plantas.is_empty(), "o modelo tem plantas");
+        for linha in plantas {
+            assert_eq!(linha.escala, "1:50", "{} sai em 1:50", linha.nome);
+        }
+    }
+
+    #[test]
+    fn caderno_copia_os_dados_do_escritorio_para_o_carimbo_de_cada_prancha() {
+        let mut sessao = sessao_com_nivel();
+        sessao.escolher_dados_do_escritorio(crate::configuracao::DadosDoEscritorio {
+            nome: "  Atelier Sessão  ".to_owned(),
+            registro: "CAU 7".to_owned(),
+            ..Default::default()
+        });
+        sessao
+            .gerar_caderno_arquitetura(&OpcoesDoCaderno::default())
+            .expect("o caderno gera do modelo");
+        let pranchas: Vec<_> = sessao.projeto().pranchas().iter().collect();
+        assert!(!pranchas.is_empty(), "o caderno gera pranchas");
+        for (_, p) in pranchas {
+            assert_eq!(
+                p.carimbo.campos.get("ESCRITORIO").map(String::as_str),
+                Some("Atelier Sessão"),
+                "prancha {} leva o escritório (aparado)",
+                p.nome
+            );
+            assert_eq!(
+                p.carimbo.campos.get("REGISTRO").map(String::as_str),
+                Some("CAU 7")
+            );
+        }
     }
 
     #[test]

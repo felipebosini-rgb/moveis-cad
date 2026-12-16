@@ -135,11 +135,11 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
     // 10 vistas (situação, 2 plantas, cobertura, 2 cortes do prédio AA e BB, 4 fachadas), 2 plantas de
     // piso (R1, um por nível com cômodo), 2 plantas de forro (um por nível com forro) e os quadros =
     // 15 pranchas, mais 2 plantas de pontos (D7 item 5: uma por nível com ponto) = 17, mais 3 de
-    // elevações dos molhados (D7 item 6: 12 elevações em linhas, 3 pranchas) = 20.
-    assert_eq!(plano1.pranchas.len(), 20);
+    // elevações dos molhados (D7 item 6: 12 elevações em linhas, 2 pranchas em A2, R1) = 19.
+    assert_eq!(plano1.pranchas.len(), 19);
 
     let res = aplicar(&mut casa.projeto, &plano1).expect("aplicar caderno");
-    assert_eq!(res.pranchas_criadas.len(), 20);
+    assert_eq!(res.pranchas_criadas.len(), 19);
     assert!(res.pranchas_preservadas.is_empty());
 
     // Carimbo das pranchas deve carregar CONFERIR.
@@ -265,11 +265,11 @@ fn regeneracao_preserva_prancha_editada_e_opcoes_json() {
     let tmp = std::env::temp_dir().join("axiordos_d7_teste_opcoes");
     let arq = caminho_padrao(&tmp);
     assert!(arq.ends_with("AxiordosArq/caderno.json"));
-    let custom = OpcoesDoCaderno {
-        escala_planta: 75,
+    let mut custom = OpcoesDoCaderno {
         modo_rascunho: true,
         ..OpcoesDoCaderno::default()
     };
+    custom.vistas.planta.escala = cad2d::caderno::EscalaPedida::Fixa(75);
     salvar_opcoes(&arq, &custom).expect("salvar opcoes");
     let lidas = carregar_opcoes(&arq).expect("carregar opcoes");
     assert_eq!(lidas, custom);

@@ -129,3 +129,21 @@ fn desenhar_na_folha_da_prancha_manual_nao_ganha_a_marca() {
     }
     assert_eq!(origem(&c.projeto, c.prancha), None);
 }
+
+/// S2 (2ª revisão): campo, revisão e data do carimbo não marcam a prancha gerada como editada. A P5 leva essas
+/// edições à prancha nova na regeneração; marcar a prancha faria a regeneração preservá-la e criar outra ao lado.
+#[test]
+fn campo_revisao_e_data_do_carimbo_na_prancha_gerada_nao_marcam_como_editada() {
+    let mut c = cenario(true);
+    {
+        let mut m = Mundo::novo(&mut c.projeto, &mut c.historico);
+        operacoes::definir_campo_do_carimbo(&mut m, c.prancha, "DESENHISTA", "Ana").unwrap();
+        operacoes::definir_revisao(&mut m, c.prancha, "R01").unwrap();
+        operacoes::definir_data_do_carimbo(&mut m, c.prancha, Some("2026-12-01")).unwrap();
+    }
+    assert_eq!(
+        origem(&c.projeto, c.prancha).as_deref(),
+        Some(ETIQUETA_GERADO),
+        "uma edição do carimbo marcou a prancha gerada como editada"
+    );
+}

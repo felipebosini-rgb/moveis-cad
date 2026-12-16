@@ -21,6 +21,40 @@ pub enum ModoDeTrabalho {
     Arquitetura,
 }
 
+/// Dados do escritório (PR 9b, item 2): quem assina as pranchas, com o registro profissional e o
+/// contato. Ficam na configuração do usuário, fora do projeto: o carimbo copia estes campos para cada
+/// prancha quando o caderno é gerado (ver `cad2d::caderno`). Campo vazio é "não preenchido".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DadosDoEscritorio {
+    /// Nome do escritório.
+    pub nome: String,
+    /// Arquiteto responsável.
+    pub arquiteto: String,
+    /// Registro profissional (CAU ou CREA), em texto livre.
+    pub registro: String,
+    pub telefone: String,
+    pub email: String,
+    pub site: String,
+    /// Caminho do arquivo do logotipo no computador (opcional; vazio = sem logotipo).
+    pub logotipo: String,
+}
+
+impl DadosDoEscritorio {
+    /// Os mesmos dados com os espaços das pontas tirados de cada campo: é o que se grava.
+    pub fn aparados(&self) -> Self {
+        DadosDoEscritorio {
+            nome: self.nome.trim().to_owned(),
+            arquiteto: self.arquiteto.trim().to_owned(),
+            registro: self.registro.trim().to_owned(),
+            telefone: self.telefone.trim().to_owned(),
+            email: self.email.trim().to_owned(),
+            site: self.site.trim().to_owned(),
+            logotipo: self.logotipo.trim().to_owned(),
+        }
+    }
+}
+
 /// Configuração do usuário.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Configuracao {
@@ -34,6 +68,9 @@ pub struct Configuracao {
     /// marcenaria, como sempre foram.
     #[serde(default)]
     pub modo_de_trabalho: ModoDeTrabalho,
+    /// Dados do escritório para o carimbo das pranchas (ausentes no arquivo: tudo vazio).
+    #[serde(default)]
+    pub escritorio: DadosDoEscritorio,
 }
 
 fn versao_atual() -> u32 {
@@ -53,7 +90,18 @@ impl Configuracao {
             versao: versao_atual(),
             esquema_mouse: None,
             modo_de_trabalho: ModoDeTrabalho::Marcenaria,
+            escritorio: DadosDoEscritorio::default(),
         }
+    }
+
+    /// Os dados do escritório em uso.
+    pub fn dados_do_escritorio(&self) -> &DadosDoEscritorio {
+        &self.escritorio
+    }
+
+    /// Troca os dados do escritório (já aparados por quem chama).
+    pub fn escolher_dados_do_escritorio(&mut self, dados: DadosDoEscritorio) {
+        self.escritorio = dados;
     }
 
     /// O modo de trabalho em uso.
@@ -123,6 +171,7 @@ mod testes {
                     versao: 1,
                     esquema_mouse: esquema,
                     modo_de_trabalho: modo,
+                    escritorio: DadosDoEscritorio::default(),
                 };
                 assert_eq!(Configuracao::de_texto(&c.para_texto()).unwrap(), c);
             }
@@ -174,5 +223,52 @@ mod testes {
         assert!(Configuracao::de_texto("").is_err());
         assert!(Configuracao::de_texto("{esquema").is_err());
         assert!(Configuracao::de_texto(r#"{"esquema_mouse":"blender"}"#).is_err());
+    }
+
+    #[test]
+    fn dados_do_escritorio_vao_e_voltam_pelo_texto() {
+        let mut c = Configuracao::primeira_abertura();
+        c.escolher_dados_do_escritorio(DadosDoEscritorio {
+            nome: "Atelier Exemplo".into(),
+            arquiteto: "Ana Exemplo".into(),
+            registro: "CAU A12345-6".into(),
+            telefone: "(11) 5555-0000".into(),
+            email: "contato@exemplo.test".into(),
+            site: "exemplo.test".into(),
+            logotipo: "/tmp/logo.png".into(),
+        });
+        let volta = Configuracao::de_texto(&c.para_texto()).unwrap();
+        assert_eq!(volta.dados_do_escritorio(), c.dados_do_escritorio());
+        assert!(
+            c.e_primeira_abertura(),
+            "os dados do escritório não escolhem o esquema"
+        );
+    }
+
+    #[test]
+    fn arquivo_sem_escritorio_fica_tudo_vazio() {
+        let antiga = Configuracao::de_texto(r#"{"versao":1,"esquema_mouse":"promob"}"#).unwrap();
+        assert_eq!(antiga.dados_do_escritorio(), &DadosDoEscritorio::default());
+        assert_eq!(antiga.esquema(), EsquemaMouse::Promob);
+    }
+
+    #[test]
+    fn campo_do_escritorio_que_falta_fica_vazio() {
+        let c = Configuracao::de_texto(r#"{"escritorio":{"nome":"Atelier"}}"#).unwrap();
+        assert_eq!(c.dados_do_escritorio().nome, "Atelier");
+        assert_eq!(c.dados_do_escritorio().registro, "");
+    }
+
+    #[test]
+    fn aparados_tira_espacos_das_pontas() {
+        let d = DadosDoEscritorio {
+            nome: "  Atelier  ".into(),
+            registro: " CREA 123 ".into(),
+            ..DadosDoEscritorio::default()
+        };
+        let a = d.aparados();
+        assert_eq!(a.nome, "Atelier");
+        assert_eq!(a.registro, "CREA 123");
+        assert_eq!(a.telefone, "");
     }
 }

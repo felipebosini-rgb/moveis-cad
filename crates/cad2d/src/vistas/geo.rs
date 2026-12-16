@@ -556,6 +556,48 @@ fn dentro_ou_na_fronteira(pol: &Poligono, p: P) -> bool {
     dentro
 }
 
+/// A área, em mm², dos laços de fora da união (o prédio no piso, sem os furos), e quantos laços não fecharam.
+/// Encadeia as peças da borda em laços pelos pontos de encontro (com a tolerância da planta); cada peça tem a
+/// parede à esquerda, então o laço de fora dá área positiva e o furo (um cômodo cercado), negativa: só os
+/// positivos entram. Um laço que não fecha (ponto de encontro sem par, uma folga entre paredes) não entra na
+/// área e conta em `abertos`: quem usa a área decide o que fazer com ele (S5 da 2ª revisão do PR 144).
+pub(crate) fn area_dos_lacos_de_fora(pedacos: &[Pedaco]) -> (f64, usize) {
+    let mut usado = vec![false; pedacos.len()];
+    let mut total = 0.0;
+    let mut abertos = 0;
+    for inicio in 0..pedacos.len() {
+        if usado[inicio] {
+            continue;
+        }
+        usado[inicio] = true;
+        let mut laco = vec![pedacos[inicio].a];
+        let mut atual = inicio;
+        let fechou = loop {
+            let p = pedacos[atual].b;
+            if dist(p, laco[0]) <= TOL {
+                break true;
+            }
+            laco.push(p);
+            match (0..pedacos.len()).find(|&j| !usado[j] && dist(pedacos[j].a, p) <= TOL) {
+                Some(j) => {
+                    usado[j] = true;
+                    atual = j;
+                }
+                None => break false,
+            }
+        };
+        if fechou {
+            let area = area_com_sinal(&laco);
+            if area > 0.0 {
+                total += area;
+            }
+        } else {
+            abertos += 1;
+        }
+    }
+    (total, abertos)
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -753,5 +795,61 @@ mod testes {
         assert_eq!(v, vec![0, 2]);
         g.candidatos(&[5005.0, 5005.0, 5006.0, 5006.0], 0.0, &mut v);
         assert_eq!(v, vec![1, 2]);
+    }
+}
+
+#[cfg(test)]
+mod testes_do_contorno_externo {
+    use super::*;
+
+    fn peca(a: P, b: P) -> Pedaco {
+        Pedaco {
+            a,
+            b,
+            poligono: 0,
+            aresta: 0,
+            parte: 0,
+        }
+    }
+
+    /// Um quadrado de `lado` com a borda em sentido anti-horário (a parede à esquerda).
+    fn quadrado_ccw(x0: f64, y0: f64, lado: f64) -> Vec<Pedaco> {
+        let (x1, y1) = (x0 + lado, y0 + lado);
+        vec![
+            peca((x0, y0), (x1, y0)),
+            peca((x1, y0), (x1, y1)),
+            peca((x1, y1), (x0, y1)),
+            peca((x0, y1), (x0, y0)),
+        ]
+    }
+
+    #[test]
+    fn um_laco_de_fora_da_a_area_do_quadrado() {
+        assert_eq!(
+            area_dos_lacos_de_fora(&quadrado_ccw(0.0, 0.0, 10.0)),
+            (100.0, 0)
+        );
+    }
+
+    /// Anel: o quadrado de fora (positivo) com um furo de 4 x 4 (sentido horário, negativo). Só o de
+    /// fora conta: 100, e não 100 - 16.
+    #[test]
+    fn furo_nao_entra_na_area_de_fora() {
+        let mut pecas = quadrado_ccw(0.0, 0.0, 10.0);
+        // O furo com a parede à esquerda: no sentido horário.
+        pecas.extend([
+            peca((3.0, 3.0), (3.0, 7.0)),
+            peca((3.0, 7.0), (7.0, 7.0)),
+            peca((7.0, 7.0), (7.0, 3.0)),
+            peca((7.0, 3.0), (3.0, 3.0)),
+        ]);
+        assert_eq!(area_dos_lacos_de_fora(&pecas), (100.0, 0));
+    }
+
+    /// Um laço que não fecha (uma peça sem par) não entra na área e conta como aberto (S5).
+    #[test]
+    fn laco_aberto_nao_entra() {
+        let pecas = vec![peca((0.0, 0.0), (5.0, 0.0)), peca((5.0, 0.0), (5.0, 5.0))];
+        assert_eq!(area_dos_lacos_de_fora(&pecas), (0.0, 1));
     }
 }

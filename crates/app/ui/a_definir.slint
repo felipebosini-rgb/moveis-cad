@@ -40,8 +40,10 @@ export component PainelADefinir inherits Dialogo {
             color: Paleta.texto-suave;
             wrap: word-wrap;
         }
+        // A lista ocupa o que sobra do cartão (que já é limitado à altura da janela), para o botão
+        // Fechar ficar sempre dentro da caixa.
         ScrollView {
-            height: 360px;
+            vertical-stretch: 1;
             VerticalLayout {
                 spacing: 10px;
                 for linha[i] in ADefinirUi.linhas: VerticalLayout {

@@ -525,3 +525,75 @@ fn s6_1_50_cabe_a3_sem_folga_e_nao_com_a_folga_da_automatica() {
         "a escala automática pôs 1:50 com a folga de 10%"
     );
 }
+
+/// CRC-32 (IEEE) de um trecho, para montar o cabeçalho de um PNG de teste.
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for b in bytes {
+        crc ^= u32::from(*b);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// Um trecho de PNG (tipo e dados) com o seu tamanho e CRC.
+fn trecho_png(tipo: &[u8; 4], dados: &[u8]) -> Vec<u8> {
+    let mut td = tipo.to_vec();
+    td.extend_from_slice(dados);
+    let mut saida = u32::try_from(dados.len()).unwrap().to_be_bytes().to_vec();
+    saida.extend_from_slice(&td);
+    saida.extend_from_slice(&crc32(&td).to_be_bytes());
+    saida
+}
+
+/// Um PNG só com o IHDR (largura, altura, 16 bits, RGBA) e um IDAT de mentira: o cabeçalho diz o tamanho e o
+/// formato, e o leitor chega até o IDAT sem decodificar. Basta para a conta de memória do logotipo.
+fn png_so_cabecalho_16_bits(largura: u32, altura: u32) -> Vec<u8> {
+    let mut ihdr = largura.to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&altura.to_be_bytes());
+    ihdr.extend_from_slice(&[16, 6, 0, 0, 0]);
+    let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    png.extend(trecho_png(b"IHDR", &ihdr));
+    png.extend(trecho_png(
+        b"IDAT",
+        &[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01],
+    ));
+    png.extend(trecho_png(b"IEND", &[]));
+    png
+}
+
+/// S7 (2ª revisão): um PNG de 16 bits por canal grande demais recebe a frase que diz o formato e o que fazer.
+/// Antes, a conta usava 4 bytes por pixel e o erro era "não é um PNG ou JPEG legível: Memory limit exceeded".
+#[test]
+fn s7_png_de_16_bits_grande_demais_tem_mensagem_propria() {
+    let pasta = std::env::temp_dir().join(format!("axiordos-rev2-s7-{}", std::process::id()));
+    std::fs::create_dir_all(&pasta).unwrap();
+    let caminho = pasta.join("rgba16_grande.png");
+    std::fs::write(&caminho, png_so_cabecalho_16_bits(3000, 3000)).unwrap();
+    let erro = cad2d::caderno::carregar_logotipo(&caminho).expect_err("16 bits grande não é lido");
+    assert!(
+        erro.contains("formato de imagem não suportado: PNG de 16 bits; salve em 8 bits"),
+        "mensagem: {erro}"
+    );
+}
+
+/// S7: um PNG de 16 bits pequeno continua sendo lido (o crate o reduz a 8 bits).
+#[test]
+fn s7_png_de_16_bits_pequeno_continua_lido() {
+    let pasta = std::env::temp_dir().join(format!("axiordos-rev2-s7-ok-{}", std::process::id()));
+    std::fs::create_dir_all(&pasta).unwrap();
+    let caminho = pasta.join("rgba16_pequeno.png");
+    let img: image::ImageBuffer<image::Rgba<u16>, Vec<u16>> =
+        image::ImageBuffer::from_pixel(8, 8, image::Rgba([60000u16, 0, 0, 65535]));
+    image::DynamicImage::ImageRgba16(img)
+        .save(&caminho)
+        .unwrap();
+    let logo = cad2d::caderno::carregar_logotipo(&caminho).expect("16 bits pequeno é lido");
+    assert_eq!((logo.largura_px, logo.altura_px), (8, 8));
+}

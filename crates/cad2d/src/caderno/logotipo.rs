@@ -84,10 +84,15 @@ pub fn carregar_logotipo(caminho: &Path) -> Result<ImagemDoLogotipo, String> {
 /// Os limites de um logotipo, pelas dimensões do cabeçalho: lado de até 4096 px e 64 MB descomprimidos.
 /// `Err` com o motivo (a frase vai depois do nome do arquivo no aviso).
 pub fn pode_decodificar(largura: u32, altura: u32) -> Result<(), String> {
+    pode_decodificar_com(largura, altura, 4)
+}
+
+/// Como [`pode_decodificar`], com os bytes por pixel do decodificado (8 para PNG RGBA de 16 bits).
+fn pode_decodificar_com(largura: u32, altura: u32, bytes_por_pixel: u64) -> Result<(), String> {
     if largura == 0 || altura == 0 {
         return Err("está vazio".to_owned());
     }
-    let bytes = u64::from(largura) * u64::from(altura) * 4;
+    let bytes = u64::from(largura) * u64::from(altura) * bytes_por_pixel;
     if largura > LADO_MAXIMO_DA_ENTRADA_PX
         || altura > LADO_MAXIMO_DA_ENTRADA_PX
         || bytes > MEMORIA_MAXIMA_DA_ENTRADA
@@ -112,10 +117,32 @@ fn decodificar_logotipo(caminho: &Path) -> Result<ImagemDoLogotipo, String> {
             .and_then(|l| l.with_guessed_format())
             .map_err(|e| format!("o logotipo «{nome}» não pôde ser aberto: {e}"))
     };
-    let (largura, altura) = abrir()?
-        .into_dimensions()
+    let leitor = abrir()?;
+    let formato = leitor.format();
+    let decodificador = leitor
+        .into_decoder()
         .map_err(|e| format!("o logotipo «{nome}» não é um PNG ou JPEG legível: {e}"))?;
-    pode_decodificar(largura, altura).map_err(|motivo| format!("o logotipo «{nome}» {motivo}"))?;
+    // S7 (2ª revisão): a conta de memória usa os bytes por pixel do arquivo (8 no PNG RGBA de 16 bits). Um de 16
+    // bits grande demais recebe a frase que diz o formato e o que fazer, em vez do "Memory limit exceeded" do
+    // decodificador. Um de 16 bits que cabe é lido (o crate reduz a 8 bits).
+    let cor = image::ImageDecoder::color_type(&decodificador);
+    let bits_por_canal = cor.bits_per_pixel() / u16::from(cor.channel_count().max(1));
+    let (largura, altura) = image::ImageDecoder::dimensions(&decodificador);
+    let limite = pode_decodificar_com(largura, altura, u64::from(cor.bytes_per_pixel()).max(4));
+    if let Err(motivo) = limite {
+        if bits_por_canal > 8 {
+            let nome_do_formato = match formato {
+                Some(image::ImageFormat::Png) => "PNG",
+                Some(image::ImageFormat::Jpeg) => "JPEG",
+                _ => "imagem",
+            };
+            return Err(format!(
+                "o logotipo «{nome}»: formato de imagem não suportado: {nome_do_formato} de {bits_por_canal} bits; salve em 8 bits ({largura} x {altura} px com 16 bits passa do limite de {LADO_MAXIMO_DA_ENTRADA_PX} px de lado ou de {} MB descomprimidos)",
+                MEMORIA_MAXIMA_DA_ENTRADA / (1024 * 1024)
+            ));
+        }
+        return Err(format!("o logotipo «{nome}» {motivo}"));
+    }
     let mut leitor = abrir()?;
     let mut limites = image::Limits::default();
     limites.max_image_width = Some(LADO_MAXIMO_DA_ENTRADA_PX);

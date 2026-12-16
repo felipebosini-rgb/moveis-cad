@@ -1094,10 +1094,9 @@ fn plano_da_agua(cob: &Cobertura, indice: usize, origem: (f64, f64)) -> Option<P
     ];
     let mut contorno = Vec::with_capacity(regiao.len());
     for p in &regiao {
-        // Pontos da aresta de beiral descem para fora (`-beiral` na normal), como no 3D.
-        let d = (p.x - pa.x) * nx + (p.y - pa.y) * ny;
-        let recuo = if d.abs() < 1e-6 { cob.beiral } else { 0.0 };
-        let (qx, qy) = (p.x - nx * recuo, p.y - ny * recuo);
+        // Pontos da aresta de beiral descem para fora, como no 3D (canto: esquadria, I5).
+        let q = cob.ponto_do_beiral(indice, *p).unwrap_or(*p);
+        let (qx, qy) = (q.x, q.y);
         let d = (qx - pa.x) * nx + (qy - pa.y) * ny;
         let (ux, uy) = (qx - pa.x, qy - pa.y);
         let x = ux * eixo_x[0] + uy * eixo_x[1];
@@ -1125,5 +1124,88 @@ mod testes {
         let (o, p) = contorno_local(&c);
         assert_eq!(o, (1000.0, 2000.0));
         assert_eq!(p, vec![(0.0, 0.0), (3000.0, 0.0), (3000.0, 1500.0)]);
+    }
+
+    /// Cobertura de retângulo 8000 x 6000 com beiral de 600 mm e as águas dadas (caimento 30%).
+    fn cobertura_com_aguas(aresta_baixa: &[usize]) -> Cobertura {
+        let aguas = aresta_baixa
+            .iter()
+            .map(|&i| modelo::Agua {
+                aresta_baixa: (i, (i + 1) % 4),
+                caimento: Some(30.0),
+            })
+            .collect();
+        Cobertura {
+            nivel: modelo::Id::<modelo::Nivel>::novo(),
+            contorno: vec![
+                PontoPlanta::novo(0.0, 0.0),
+                PontoPlanta::novo(8_000.0, 0.0),
+                PontoPlanta::novo(8_000.0, 6_000.0),
+                PontoPlanta::novo(0.0, 6_000.0),
+            ],
+            aguas,
+            beiral: 600.0,
+            platibanda: None,
+            material: None,
+            acabamento: String::new(),
+            fase: modelo::Fase::Existente,
+            etiquetas: vec![],
+        }
+    }
+
+    /// Vértices da região de uma água no mundo (x, y, z), como o IFC os escreve: no plano da água, o
+    /// ponto (x, y) vira `origem + x * eixo_x + d * n` no chão, com `z = d * caimento` e `d = y / s`.
+    fn vertices_no_mundo(cob: &Cobertura, indice: usize) -> Vec<[f64; 3]> {
+        let plano = plano_da_agua(cob, indice, (0.0, 0.0)).expect("plano da água");
+        let (nx, ny) = cob.normal_da_agua(indice).expect("normal");
+        let incl = cob.aguas[indice].caimento.unwrap_or(0.0) / 100.0;
+        let s = (1.0 + incl * incl).sqrt();
+        plano
+            .contorno
+            .iter()
+            .map(|&(x, y)| {
+                let d = y / s;
+                [
+                    plano.origem[0] + x * plano.eixo_x[0] + d * nx,
+                    plano.origem[1] + x * plano.eixo_x[1] + d * ny,
+                    d * incl,
+                ]
+            })
+            .collect()
+    }
+
+    /// R9 (revisão do PR 144): o canto do beiral (-600, -600, -180) é o mesmo nas duas águas que se
+    /// encontram nele (sul e oeste, de 4 águas). Cada água tem de conter o ponto; não basta uma só.
+    #[test]
+    fn r9_canto_do_beiral_e_o_mesmo_nas_duas_aguas_vizinhas() {
+        let cob = cobertura_com_aguas(&[0, 1, 2, 3]);
+        for indice in [0, 3] {
+            let vs = vertices_no_mundo(&cob, indice);
+            assert!(
+                vs.iter().any(|v| (v[0] + 600.0).abs() < 0.01
+                    && (v[1] + 600.0).abs() < 0.01
+                    && (v[2] + 180.0).abs() < 0.01),
+                "a água {indice} não tem o canto do beiral (-600, -600, -180): {vs:?}"
+            );
+        }
+    }
+
+    /// R1: telhado de 2 águas com empenas (leste e oeste sem água): a água sul não sai da faixa x em
+    /// [0, 8000] e tem os cantos de empena do beiral na normal, (0, -600) e (8000, -600).
+    #[test]
+    fn r1_duas_aguas_com_empena_nao_sai_da_faixa_da_empena() {
+        let cob = cobertura_com_aguas(&[0, 2]);
+        let vs = vertices_no_mundo(&cob, 0);
+        assert!(
+            vs.iter().all(|v| v[0] > -0.01 && v[0] < 8_000.01),
+            "a água sul sai da faixa da empena: {vs:?}"
+        );
+        for (x, y) in [(0.0, -600.0), (8_000.0, -600.0)] {
+            assert!(
+                vs.iter()
+                    .any(|v| (v[0] - x).abs() < 0.01 && (v[1] - y).abs() < 0.01),
+                "a água sul não tem o canto ({x}, {y}): {vs:?}"
+            );
+        }
     }
 }

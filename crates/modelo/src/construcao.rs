@@ -306,6 +306,68 @@ impl Cobertura {
         let lado = self.lado_da_aresta(k)?;
         Some((lado.nx, lado.ny))
     }
+
+    /// Posição em planta de um ponto `p` da região da água `indice`, com o beiral (I5). Só os pontos
+    /// na aresta de beiral desta água descem para fora, `beiral` mm; os outros voltam iguais. Num canto
+    /// do contorno, o ponto vai para a esquadria: a interseção das duas retas de beiral deslocadas para
+    /// fora (a desta água e a da aresta vizinha do contorno), para que as águas vizinhas se encontrem no
+    /// mesmo ponto. Só vale se a aresta vizinha também é beira baixa de alguma água (R1): no canto de uma
+    /// empena, sem água do outro lado, o ponto segue a normal, para a empena não ficar torta. Esquadria
+    /// longe demais (mais de 4 x `beiral`, canto agudo) ou quase colinear cai na normal da própria água.
+    /// `None` nos mesmos casos que `normal_da_agua`.
+    ///
+    /// Limitação conhecida (R2), não resolvida: com caimentos diferentes nas duas águas do canto, o (x, y)
+    /// é o mesmo, mas a altura de cada água sai do próprio plano e as duas não batem (30% e 50%: -180 e
+    /// -300 no canto). Sobra uma fresta em cunha ao longo do espigão. Ver o teste
+    /// `r2_canto_com_caimentos_de_30_e_50_tem_mesmo_xy_e_z_diferente` em `cobertura_caimentos.rs`.
+    pub fn ponto_do_beiral(&self, indice: usize, p: PontoPlanta) -> Option<PontoPlanta> {
+        let agua = self.aguas.get(indice)?;
+        let k = self.indice_da_aresta(agua.aresta_baixa)?;
+        let minha = self.lado_da_aresta(k)?;
+        if minha.distancia(p).abs() >= 1e-6 {
+            return Some(p);
+        }
+        let pela_normal =
+            PontoPlanta::novo(p.x - minha.nx * self.beiral, p.y - minha.ny * self.beiral);
+        if self.beiral <= 1e-9 {
+            return Some(pela_normal);
+        }
+        let n = self.contorno.len();
+        let vizinha = if distancia_planta(p, self.contorno[k]) < 1e-6 {
+            (k + n - 1) % n
+        } else if distancia_planta(p, self.contorno[(k + 1) % n]) < 1e-6 {
+            (k + 1) % n
+        } else {
+            return Some(pela_normal);
+        };
+        // R1: a esquadria só vale quando a aresta vizinha também é beira baixa de alguma água. Num
+        // canto de empena (a aresta vizinha não tem água), o ponto segue a normal, como antes.
+        let vizinha_tem_agua = self
+            .aguas
+            .iter()
+            .any(|a| self.indice_da_aresta(a.aresta_baixa) == Some(vizinha));
+        if !vizinha_tem_agua {
+            return Some(pela_normal);
+        }
+        let Some(outra) = self.lado_da_aresta(vizinha) else {
+            return Some(pela_normal);
+        };
+        // Retas deslocadas para fora: n · q = n · origem - beiral, para as duas arestas.
+        let c1 = minha.nx * minha.origem.x + minha.ny * minha.origem.y - self.beiral;
+        let c2 = outra.nx * outra.origem.x + outra.ny * outra.origem.y - self.beiral;
+        let det = minha.nx * outra.ny - minha.ny * outra.nx;
+        if det.abs() < 1e-9 {
+            return Some(pela_normal);
+        }
+        let esquadria = PontoPlanta::novo(
+            (c1 * outra.ny - minha.ny * c2) / det,
+            (minha.nx * c2 - c1 * outra.nx) / det,
+        );
+        if distancia_planta(esquadria, p) > 4.0 * self.beiral {
+            return Some(pela_normal);
+        }
+        Some(esquadria)
+    }
 }
 
 /// Reta de uma aresta de beiral, com a normal para dentro do contorno.

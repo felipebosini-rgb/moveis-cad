@@ -115,10 +115,16 @@ export component TelaSaidasArquitetura inherits Dialogo {
 
 // O caderno de pranchas (PR 9b, item 5): escala e folha por tipo de vista (`Automático` é o padrão), a
 // fase do carimbo e a prévia das pranchas que saem. Nada muda no projeto até Aplicar.
+//
+// Altura: título, texto, mensagem e botões ficam sempre dentro do cartão; o meio (tabela de escalas,
+// fase e prévia) rola quando não cabe (janela de 1280x720 ou menor). O cartão já é limitado à altura
+// da janela pelo `Dialogo`.
 export component TelaCadernoArquitetura inherits Dialogo {
     largura: 700px;
     altura: 640px;
     VerticalLayout {
+        // Enche o cartão: sem isso o `Dialogo` (alinhamento start) dá ao meio só a altura mínima.
+        height: root.altura-util;
         spacing: 8px;
         Text {
             text: "Caderno de pranchas";
@@ -132,65 +138,68 @@ export component TelaCadernoArquitetura inherits Dialogo {
             color: Paleta.texto-suave;
             wrap: word-wrap;
         }
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "Tipo de vista"; width: 170px; font-size: 13px; font-weight: 600; color: Paleta.rotulo; }
-            Text { text: "Escala"; width: 130px; font-size: 13px; font-weight: 600; color: Paleta.rotulo; }
-            Text { text: "Folha"; font-size: 13px; font-weight: 600; color: Paleta.rotulo; }
-        }
-        for nome[i] in SaidasArquitetura.nomes-tipos: HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: nome;
-                width: 170px;
-                font-size: 14px;
-                vertical-alignment: center;
-            }
-            ComboBox {
-                width: 130px;
-                model: SaidasArquitetura.opcoes-escala;
-                current-index: SaidasArquitetura.indices-escala[i];
-                selected(valor) => { SaidasArquitetura.escolher-escala(i, self.current-index); }
-            }
-            ComboBox {
-                model: SaidasArquitetura.opcoes-folha;
-                current-index: SaidasArquitetura.indices-folha[i];
-                selected(valor) => { SaidasArquitetura.escolher-folha(i, self.current-index); }
-            }
-        }
-        Text {
-            text: "Fase (vai ao carimbo de cada prancha)";
-            font-size: 13px;
-            font-weight: 600;
-            color: Paleta.rotulo;
-        }
-        LineEdit {
-            text <=> SaidasArquitetura.fase;
-            font-size: 14px;
-            edited(texto) => { SaidasArquitetura.editar-fase(texto); }
-        }
-        HorizontalLayout {
-            spacing: 6px;
-            alignment: start;
-            for sugestao in SaidasArquitetura.fases-sugeridas: Botao {
-                texto: sugestao;
-                clicado => { SaidasArquitetura.editar-fase(sugestao); }
-            }
-        }
-        Text {
-            text: "Prévia: pranchas que saem";
-            font-size: 13px;
-            font-weight: 600;
-            color: Paleta.rotulo;
-        }
         ScrollView {
-            height: 200px;
+            vertical-stretch: 1;
             VerticalLayout {
-                spacing: 3px;
-                for linha in SaidasArquitetura.previa: Text {
-                    text: linha;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Tipo de vista"; width: 170px; font-size: 13px; font-weight: 600; color: Paleta.rotulo; }
+                    Text { text: "Escala"; width: 130px; font-size: 13px; font-weight: 600; color: Paleta.rotulo; }
+                    Text { text: "Folha"; font-size: 13px; font-weight: 600; color: Paleta.rotulo; }
+                }
+                for nome[i] in SaidasArquitetura.nomes-tipos: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: nome;
+                        width: 170px;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        width: 130px;
+                        model: SaidasArquitetura.opcoes-escala;
+                        current-index: SaidasArquitetura.indices-escala[i];
+                        selected(valor) => { SaidasArquitetura.escolher-escala(i, self.current-index); }
+                    }
+                    ComboBox {
+                        model: SaidasArquitetura.opcoes-folha;
+                        current-index: SaidasArquitetura.indices-folha[i];
+                        selected(valor) => { SaidasArquitetura.escolher-folha(i, self.current-index); }
+                    }
+                }
+                Text {
+                    text: "Fase (vai ao carimbo de cada prancha)";
                     font-size: 13px;
-                    wrap: word-wrap;
+                    font-weight: 600;
+                    color: Paleta.rotulo;
+                }
+                LineEdit {
+                    text <=> SaidasArquitetura.fase;
+                    font-size: 14px;
+                    edited(texto) => { SaidasArquitetura.editar-fase(texto); }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for sugestao in SaidasArquitetura.fases-sugeridas: Botao {
+                        texto: sugestao;
+                        clicado => { SaidasArquitetura.editar-fase(sugestao); }
+                    }
+                }
+                Text {
+                    text: "Prévia: pranchas que saem";
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Paleta.rotulo;
+                }
+                VerticalLayout {
+                    spacing: 3px;
+                    for linha in SaidasArquitetura.previa: Text {
+                        text: linha;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
                 }
             }
         }

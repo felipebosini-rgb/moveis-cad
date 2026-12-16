@@ -772,7 +772,8 @@ export component Janela inherits Window {
                     }
                     if root.modo-trabalho == 1: MenuCab {
                         titulo: "Arquitetura";
-                        largura-menu: 300px;
+                        // Cabe o texto mais longo ("Trazer planta, IFC ou modelo 3D…") sem cortar.
+                        largura-menu: 420px;
                         ItemMenu {
                             texto: "Trazer planta, IFC ou modelo 3D para este projeto…";
                             habilitado: !root.somente-leitura && !root.importando;
@@ -1869,13 +1870,14 @@ export component Janela inherits Window {
                             clicado => { root.escolher-modo(6); }
                         }
                     }
-                    // Controles mínimos do Realista: hora do sol e norte do projeto. A vista estreita
-                    // (a dividida) desce a linha, como nas variantes do Maquete.
+                    // Controles mínimos do Realista: hora do sol e norte do projeto. Ficam sempre abaixo
+                    // da linha dos selos (câmera e seleção), que é a do canto superior esquerdo: na
+                    // vista larga eles não podem subir para a mesma altura e embaralhar o texto.
                     if root.em-realista: HorizontalLayout {
                         width: self.preferred-width;
                         height: 32px;
-                        x: parent.width - self.width - 12px;
-                        y: parent.width < 760px ? 44px : 8px;
+                        x: max(12px, parent.width - self.width - 12px);
+                        y: 44px;
                         spacing: 4px;
                         Text {
                             text: "Hora";
@@ -1912,7 +1914,24 @@ export component Janela inherits Window {
                             min-width: 44px;
                         }
                         Botao { altura: 32px; texto: "+"; clicado => { root.ajustar-norte(15); } }
-                        Rectangle { width: 10px; }
+                    }
+                    // R10: compatibilidade, luz indireta, relevo e exportar ficam numa terceira linha (y 124),
+                    // para a primeira (hora e norte) caber numa vista de 1000 px ou menos sem sair pela esquerda.
+                    // S2: com `x` limitado em 12 px, a linha que estoura corta pela direita. Por isso "Exportar
+                    // imagem" (único ponto de entrada de `imagem-abrir`) é o primeiro item, à esquerda.
+                    if root.em-realista: HorizontalLayout {
+                        width: self.preferred-width;
+                        height: 32px;
+                        x: max(12px, parent.width - self.width - 12px);
+                        y: 124px;
+                        spacing: 4px;
+                        Botao {
+                            altura: 32px;
+                            texto: "Exportar imagem";
+                            habilitado: !root.imagem-exportando;
+                            clicado => { root.imagem-abrir(); }
+                        }
+                        Rectangle { width: 4px; }
                         Botao {
                             altura: 32px;
                             texto: root.realista-compat;
@@ -1930,20 +1949,13 @@ export component Janela inherits Window {
                             texto: root.realista-relevo;
                             clicado => { root.alternar-relevo(); }
                         }
-                        Rectangle { width: 4px; }
-                        Botao {
-                            altura: 32px;
-                            texto: "Exportar imagem";
-                            habilitado: !root.imagem-exportando;
-                            clicado => { root.imagem-abrir(); }
-                        }
                     }
                     // O céu do Realista escolhido do acervo e o giro dele: a segunda linha, sob a da hora e do norte.
                     if root.em-realista: HorizontalLayout {
                         width: self.preferred-width;
                         height: 32px;
-                        x: parent.width - self.width - 12px;
-                        y: parent.width < 760px ? 84px : 46px;
+                        x: max(12px, parent.width - self.width - 12px);
+                        y: 84px;
                         spacing: 4px;
                         RotuloSobreAVista { texto: "Céu"; }
                         Botao { altura: 32px; texto: root.realista-ceu; clicado => { root.ciclar-ceu(); } }

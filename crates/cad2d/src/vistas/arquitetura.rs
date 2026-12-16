@@ -543,6 +543,7 @@ fn caimento_como_texto(v: f64) -> String {
 
 /// Contorno afastado `d` mm para fora (beiral, B5): cada vértice sai pela bissetriz das duas
 /// arestas vizinhas, na distância que mantém `d` de cada uma. Vale para qualquer polígono simples.
+/// Canto agudo com a ponta a mais de 4 x `d` (R8): chanfro, dois pontos à distância `d` de cada aresta.
 fn contorno_deslocado(pts: &[P], d: f64) -> Vec<P> {
     let n = pts.len();
     // Com área positiva o contorno é anti-horário: a normal que aponta para fora da aresta a→b é
@@ -559,20 +560,30 @@ fn contorno_deslocado(pts: &[P], d: f64) -> Vec<P> {
         let comp = dx.hypot(dy).max(1e-12);
         (sinal * dy / comp, -sinal * dx / comp)
     };
-    (0..n)
-        .map(|i| {
-            let v = pts[i];
-            let n1 = normal(pts[(i + n - 1) % n], v);
-            let n2 = normal(v, pts[(i + 1) % n]);
-            let denom = 1.0 + n1.0 * n2.0 + n1.1 * n2.1;
-            if denom.abs() < 1e-9 {
-                // Aresta que volta sobre si mesma: usa só a normal da aresta de entrada.
-                return (v.0 + n1.0 * d, v.1 + n1.1 * d);
-            }
-            let k = d / denom;
-            (v.0 + (n1.0 + n2.0) * k, v.1 + (n1.1 + n2.1) * k)
-        })
-        .collect()
+    // R8: a bissetriz (esquadria) só vale até 4 x `d` do vértice, o mesmo limite de `ponto_do_beiral`
+    // (modelo). Acima disso, num canto agudo, a ponta sai muito longe: corta-se com um chanfro, que
+    // são os dois pontos à distância `d` de cada aresta vizinha.
+    let mut saida = Vec::with_capacity(n + 2);
+    for i in 0..n {
+        let v = pts[i];
+        let n1 = normal(pts[(i + n - 1) % n], v);
+        let n2 = normal(v, pts[(i + 1) % n]);
+        let denom = 1.0 + n1.0 * n2.0 + n1.1 * n2.1;
+        if denom.abs() < 1e-9 {
+            // Aresta que volta sobre si mesma: usa só a normal da aresta de entrada.
+            saida.push((v.0 + n1.0 * d, v.1 + n1.1 * d));
+            continue;
+        }
+        let k = d / denom;
+        let deslocamento = ((n1.0 + n2.0) * k, (n1.1 + n2.1) * k);
+        if deslocamento.0.hypot(deslocamento.1) > 4.0 * d {
+            saida.push((v.0 + n1.0 * d, v.1 + n1.1 * d));
+            saida.push((v.0 + n2.0 * d, v.1 + n2.1 * d));
+        } else {
+            saida.push((v.0 + deslocamento.0, v.1 + deslocamento.1));
+        }
+    }
+    saida
 }
 
 /// Gera a **Planta de Cobertura** com contorno, beiral, platibanda, setas de caimento por água
@@ -649,12 +660,18 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
                 let Some(regiao) = cob.regiao_da_agua(ai) else {
                     continue;
                 };
-                let n = regiao.len();
+                // I5: os espigões e rincões saem da esquadria do beiral (o mesmo ponto do 3D e do IFC), e
+                // não do canto cru do contorno, que fica `beiral` mm para dentro do contorno afastado.
+                let pts: Vec<P> = regiao
+                    .iter()
+                    .map(|p| {
+                        let q = cob.ponto_do_beiral(ai, *p).unwrap_or(*p);
+                        (q.x, q.y)
+                    })
+                    .collect();
+                let n = pts.len();
                 for i in 0..n {
-                    let (a, b) = (
-                        (regiao[i].x, regiao[i].y),
-                        (regiao[(i + 1) % n].x, regiao[(i + 1) % n].y),
-                    );
+                    let (a, b) = (pts[i], pts[(i + 1) % n]);
                     let repetida = vistas.iter().any(|&(p, q)| {
                         (dist(p, a) < TOL && dist(q, b) < TOL)
                             || (dist(p, b) < TOL && dist(q, a) < TOL)
@@ -1097,5 +1114,31 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
         cotas,
 
         origens: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod testes_do_beiral {
+    use super::*;
+
+    /// R8: canto agudo (triângulo de 11° no vértice (0, 0)). A bissetriz do beiral iria a dezenas de
+    /// vezes o beiral do canto; o contorno afastado tem de cortar a ponta, e nenhum vértice do beiral
+    /// pode ficar a mais de 4 x `d` do vértice de onde saiu.
+    #[test]
+    fn r8_contorno_afastado_corta_a_ponta_do_canto_agudo() {
+        let contorno: [P; 3] = [(0.0, 0.0), (10_000.0, 0.0), (10_000.0, 300.0)];
+        let d = 600.0;
+        let beiral = contorno_deslocado(&contorno, d);
+        for q in &beiral {
+            let mais_perto = contorno
+                .iter()
+                .map(|v| dist(*v, *q))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                mais_perto <= 4.0 * d + 1e-6,
+                "vértice do beiral {q:?} a {mais_perto} mm do canto (limite 4 x {d} = {})",
+                4.0 * d
+            );
+        }
     }
 }

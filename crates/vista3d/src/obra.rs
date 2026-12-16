@@ -5,10 +5,16 @@ use modelo::{
     TipoDeEscada, Transformacao, area_com_sinal,
 };
 
-use crate::cena::{Aparencia, CenaVista, MalhaMundo, PapelIa, ReferenciaObjeto, TipoIa};
+use crate::cena::{
+    Aparencia, CenaVista, IdAparencia, MalhaMundo, PapelIa, ReferenciaObjeto, TipoIa,
+};
 use crate::matematica::V3;
+use crate::quarentena::COR_CAIXA_QUARENTENA;
 
 const COR_COBERTURA: [u8; 4] = [155, 86, 62, 255];
+/// Água sem caimento ("A DEFINIR") no 3D: laranja de alerta, a mesma da quarentena (I6). No Realista, a
+/// aparência própria "Água A DEFINIR" (opaca, laranja) é que aparece: a cor do vértice só vale fora dela (R6).
+const COR_AGUA_A_DEFINIR: [u8; 4] = COR_CAIXA_QUARENTENA;
 const COR_PLATIBANDA: [u8; 4] = [212, 208, 200, 255];
 const COR_ESCADA: [u8; 4] = [196, 188, 174, 255];
 const ESPESSURA_TELHADO_MM: f64 = 120.0;
@@ -25,12 +31,26 @@ pub(crate) fn acrescentar_objetos_de_obra(cena: &mut CenaVista, projeto: &Projet
             cena.adicionar_aparencia(Aparencia::opaca("Cobertura", [155, 86, 62], 0.78, 0.0));
         let ap_platibanda =
             cena.adicionar_aparencia(Aparencia::opaca("Platibanda", [212, 208, 200], 0.82, 0.0));
+        // R6: a água sem caimento sai com aparência própria, laranja, para aparecer no Realista. S6: só
+        // existe quando alguma água do projeto não tem caimento; sem ela a cena não ganha aparência sem uso.
+        let tem_agua_a_definir = projeto
+            .coberturas()
+            .iter()
+            .any(|(_, cob)| cob.aguas.iter().any(|a| a.caimento.is_none()));
+        let ap_a_definir = tem_agua_a_definir.then(|| {
+            cena.adicionar_aparencia(Aparencia::opaca(
+                "Água A DEFINIR",
+                [235, 115, 20],
+                0.78,
+                0.0,
+            ))
+        });
         for (id, cob) in projeto.coberturas().iter() {
             let Some(nivel) = projeto.obter(cob.nivel) else {
                 continue;
             };
             let z_base = nivel.elevacao + nivel.pe_direito;
-            let malha = malha_da_cobertura(cob, z_base, ap_cobertura, ap_platibanda);
+            let malha = malha_da_cobertura(cob, z_base, ap_cobertura, ap_platibanda, ap_a_definir);
             if malha.triangulos.is_empty() {
                 continue;
             }
@@ -229,18 +249,39 @@ fn posicao_do_ponto(projeto: &Projeto, ponto: &Ponto) -> Option<(PontoPlanta, f6
     }
 }
 
-/// Gera a malha 3D de uma cobertura: cada água é uma placa inclinada (ou plana quando `caimento`
-/// é `None`) apoiada na sua `aresta_baixa`, mais a platibanda no contorno quando presente.
+/// Cópia da cobertura só para o desenho 3D (I6): cada água sem caimento passa a ter a média dos
+/// caimentos definidos das outras águas. Sem nenhum caimento definido, a cópia é igual ao modelo (as
+/// águas sem caimento saem planas, como antes). O modelo não muda.
+fn cobertura_para_o_desenho(cob: &Cobertura) -> Cobertura {
+    let mut desenho = cob.clone();
+    let definidos: Vec<f64> = cob.aguas.iter().filter_map(|a| a.caimento).collect();
+    if definidos.is_empty() {
+        return desenho;
+    }
+    let media = definidos.iter().sum::<f64>() / definidos.len() as f64;
+    for agua in desenho.aguas.iter_mut().filter(|a| a.caimento.is_none()) {
+        agua.caimento = Some(media);
+    }
+    desenho
+}
+
+/// Gera a malha 3D de uma cobertura: cada água é uma placa inclinada apoiada na sua `aresta_baixa`,
+/// mais a platibanda no contorno quando presente. Água sem caimento ("A DEFINIR") usa a média dos
+/// caimentos definidos das outras águas e sai com a aparência "Água A DEFINIR" (`ap_a_definir`, que
+/// existe quando há alguma água sem caimento); só fica plana quando nenhuma água tem caimento (I6).
 fn malha_da_cobertura(
     cob: &Cobertura,
     z_base: f64,
-    ap_cob: crate::cena::IdAparencia,
-    ap_plat: crate::cena::IdAparencia,
+    ap_cob: IdAparencia,
+    ap_plat: IdAparencia,
+    ap_a_definir: Option<IdAparencia>,
 ) -> MalhaMundo {
-    let mut sopa: Vec<([V3; 3], [u8; 4])> = Vec::new();
+    // S1: cada triângulo leva a sua aparência já na sopa. Assim a malha não depende da posição dos
+    // triângulos depois de `de_sopa_com_aparencia` descartar os degenerados.
+    let mut sopa: Vec<([V3; 3], [u8; 4], IdAparencia)> = Vec::new();
     let n = cob.contorno.len();
     if n < 3 {
-        return MalhaMundo::de_sopa(sopa);
+        return MalhaMundo::de_sopa_com_aparencia(sopa);
     }
 
     // Sem águas, uma placa plana. Com águas, cada água é a região que o modelo calcula
@@ -250,7 +291,13 @@ fn malha_da_cobertura(
     // S1: contorno não convexo com 2 ou mais águas não tem esqueleto: sai uma placa plana no contorno,
     // com a espessura do telhado, e nenhuma água é desenhada.
     let plana = cob.contorno_nao_convexo_com_varias_aguas();
-    let aguas: &[Agua] = if plana { &cob.aguas[..0] } else { &cob.aguas };
+    // I6: as regiões, normais e caimentos saem da cópia de desenho (água sem caimento com a média).
+    let desenho = cobertura_para_o_desenho(cob);
+    let aguas: &[Agua] = if plana {
+        &desenho.aguas[..0]
+    } else {
+        &desenho.aguas
+    };
     if cob.aguas.is_empty() || plana {
         let m = extrudir_poligono(
             &cob.contorno,
@@ -259,7 +306,7 @@ fn malha_da_cobertura(
             COR_COBERTURA,
         );
         for ti in 0..m.triangulos.len() {
-            sopa.push((m.vertices_do_triangulo(ti), COR_COBERTURA));
+            sopa.push((m.vertices_do_triangulo(ti), COR_COBERTURA, ap_cob));
         }
     }
 
@@ -270,7 +317,7 @@ fn malha_da_cobertura(
         if ia >= n || ib >= n {
             continue;
         }
-        let Some(mut regiao) = cob.regiao_da_agua(indice) else {
+        let Some(mut regiao) = desenho.regiao_da_agua(indice) else {
             continue;
         };
         // Triângulos anti-horários (normal para cima na face de cima), qualquer que seja o sentido
@@ -284,33 +331,35 @@ fn malha_da_cobertura(
         if (pb.x - pa.x).hypot(pb.y - pa.y) <= 1e-6 {
             continue;
         }
-        let Some((nx, ny)) = cob.normal_da_agua(indice) else {
+        let Some((nx, ny)) = desenho.normal_da_agua(indice) else {
             continue;
         };
         let incl = agua.caimento.unwrap_or(0.0) / 100.0;
+        let cor = if cob.aguas[indice].caimento.is_none() {
+            COR_AGUA_A_DEFINIR
+        } else {
+            COR_COBERTURA
+        };
+        // Na aresta de beiral o ponto desce para fora (canto: esquadria, ver `ponto_do_beiral`), e a
+        // altura sai do plano da própria água: `z = z_base + d * incl`, com d = -beiral na borda.
         let no_plano = |p: PontoPlanta| -> V3 {
-            let d = (p.x - pa.x) * nx + (p.y - pa.y) * ny;
-            if d.abs() < 1e-6 {
-                // Na aresta de beiral: o beiral desce para fora, no mesmo plano da água.
-                v3(
-                    p.x - nx * cob.beiral,
-                    p.y - ny * cob.beiral,
-                    z_base - cob.beiral * incl,
-                )
-            } else {
-                v3(p.x, p.y, z_base + d * incl)
-            }
+            let q = desenho.ponto_do_beiral(indice, p).unwrap_or(p);
+            let d = (q.x - pa.x) * nx + (q.y - pa.y) * ny;
+            v3(q.x, q.y, z_base + d * incl)
+        };
+        let ap = if cor == COR_AGUA_A_DEFINIR {
+            ap_a_definir.unwrap_or(ap_cob)
+        } else {
+            ap_cob
         };
         for (i0, i1, i2) in triangular_poligono(&regiao) {
             let a0 = no_plano(regiao[i0]);
             let a1 = no_plano(regiao[i1]);
             let a2 = no_plano(regiao[i2]);
-            sopa.push(([somar(a0, dz), somar(a1, dz), somar(a2, dz)], COR_COBERTURA));
-            sopa.push(([a0, a2, a1], COR_COBERTURA));
+            sopa.push(([somar(a0, dz), somar(a1, dz), somar(a2, dz)], cor, ap));
+            sopa.push(([a0, a2, a1], cor, ap));
         }
     }
-
-    let n_tris_cob = sopa.len();
 
     // Platibanda ao longo de cada aresta do contorno, para dentro da planta: à esquerda da aresta
     // quando o contorno é anti-horário, à direita quando é horário.
@@ -342,16 +391,12 @@ fn malha_da_cobertura(
                 COR_PLATIBANDA,
             );
             for ti in 0..caixa.triangulos.len() {
-                sopa.push((caixa.vertices_do_triangulo(ti), COR_PLATIBANDA));
+                sopa.push((caixa.vertices_do_triangulo(ti), COR_PLATIBANDA, ap_plat));
             }
         }
     }
 
-    let mut malha = MalhaMundo::de_sopa(sopa).com_aparencia(ap_cob);
-    for ap in malha.aparencias.iter_mut().skip(n_tris_cob) {
-        *ap = ap_plat;
-    }
-    malha
+    MalhaMundo::de_sopa_com_aparencia(sopa)
 }
 
 /// Gera a malha 3D de uma escada (degraus ao longo dos trechos) ou rampa inclinada.
@@ -751,7 +796,10 @@ mod testes_pisos_e_forros {
 mod testes_cobertura {
     use modelo::{Agua, Cobertura, Fase, Id, Nivel, PontoPlanta};
 
-    use super::{ESPESSURA_TELHADO_MM, malha_da_cobertura};
+    use super::{
+        COR_AGUA_A_DEFINIR, COR_COBERTURA as COR_COBERTURA_DO_TESTE, COR_PLATIBANDA,
+        ESPESSURA_TELHADO_MM, malha_da_cobertura, triangular_poligono,
+    };
 
     fn retangulo(l: f64, p: f64) -> Vec<PontoPlanta> {
         vec![
@@ -787,7 +835,7 @@ mod testes_cobertura {
             })
             .collect();
         let cob = cobertura(retangulo(10_000.0, 6_000.0), aguas);
-        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
         let zmax = (0..m.triangulos.len())
             .flat_map(|ti| m.vertices_do_triangulo(ti))
             .map(|v| v[2])
@@ -815,7 +863,7 @@ mod testes_cobertura {
                 caimento: None,
             }],
         );
-        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
         let mut vistos = 0;
         for ti in 0..m.triangulos.len() {
             let [a, b, c] = m.vertices_do_triangulo(ti);
@@ -847,7 +895,7 @@ mod testes_cobertura {
             })
             .collect();
         let cob = cobertura(horario, aguas);
-        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
         let zmax = (0..m.triangulos.len())
             .flat_map(|ti| m.vertices_do_triangulo(ti))
             .map(|v| v[2])
@@ -869,7 +917,7 @@ mod testes_cobertura {
         for contorno in [anti, horario] {
             let mut cob = cobertura(contorno.clone(), vec![]);
             cob.platibanda = Some(1_000.0);
-            let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+            let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
             let (mut x_min, mut x_max, mut y_min, mut y_max) =
                 (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
             for ti in 0..m.triangulos.len() {
@@ -906,7 +954,7 @@ mod testes_cobertura {
             })
             .collect();
         let cob = cobertura(l.to_vec(), aguas);
-        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
         assert!(!m.triangulos.is_empty());
         let zs: Vec<f64> = (0..m.triangulos.len())
             .flat_map(|ti| m.vertices_do_triangulo(ti))
@@ -941,12 +989,456 @@ mod testes_cobertura {
             nx.abs() < 1e-9 && (ny - 1.0).abs() < 1e-9,
             "normal da aresta y=0: ({nx}, {ny})"
         );
-        let m = malha_da_cobertura(&cob, 0.0, 0, 0);
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
         let zmax = (0..m.triangulos.len())
             .flat_map(|ti| m.vertices_do_triangulo(ti))
             .map(|v| v[2])
             .fold(f64::NEG_INFINITY, f64::max);
         assert!(zmax > 1_000.0, "a água não subiu: topo em {zmax}");
+    }
+
+    /// I5: telhado de 4 águas (8000 x 6000, caimento 30%, beiral 600). Antes, cada água empurrava o
+    /// canto do beiral só na própria normal: a sul punha o canto em (0, -600) e a oeste em (-600, 0),
+    /// e abria uma fenda ao longo de cada espigão. Agora os cantos vão para a esquadria, (-600, -600).
+    /// R9: a conferência é por água, sem `any` na malha inteira. A malha sai com as águas em ordem, cada
+    /// uma com 2 triângulos por triângulo da sua região; cada água tem de ter os dois cantos da sua
+    /// aresta de beiral na própria faixa, na altura -180 (beiral x 30%).
+    #[test]
+    fn i5_beiral_de_4_aguas_fecha_nos_cantos() {
+        let aguas = (0..4)
+            .map(|i| Agua {
+                aresta_baixa: (i, (i + 1) % 4),
+                caimento: Some(30.0),
+            })
+            .collect();
+        let mut cob = cobertura(retangulo(8_000.0, 6_000.0), aguas);
+        cob.beiral = 600.0;
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
+        // Cantos do beiral de cada água, em ordem: sul, leste, norte e oeste.
+        let cantos_de_cada_agua = [
+            [(-600.0, -600.0), (8_600.0, -600.0)],
+            [(8_600.0, -600.0), (8_600.0, 6_600.0)],
+            [(8_600.0, 6_600.0), (-600.0, 6_600.0)],
+            [(-600.0, 6_600.0), (-600.0, -600.0)],
+        ];
+        let z_beiral = -600.0 * 0.30;
+        let mut inicio = 0;
+        for (i, cantos) in cantos_de_cada_agua.iter().enumerate() {
+            let fim = inicio + 2 * triangular_poligono(&cob.regiao_da_agua(i).unwrap()).len();
+            let da_agua: Vec<[f64; 3]> = (inicio..fim)
+                .flat_map(|ti| m.vertices_do_triangulo(ti))
+                .collect();
+            inicio = fim;
+            for &(x, y) in cantos {
+                assert!(
+                    da_agua.iter().any(|v| (v[0] - x).abs() < 0.01
+                        && (v[1] - y).abs() < 0.01
+                        && (v[2] - z_beiral).abs() < 0.01),
+                    "a água {i} não tem o canto do beiral ({x}, {y}, {z_beiral}) na própria faixa: \
+                     as águas vizinhas se separam"
+                );
+            }
+        }
+        assert_eq!(
+            inicio,
+            m.triangulos.len(),
+            "sobram triângulos fora das faixas das águas"
+        );
+    }
+
+    /// Todos os vértices da malha (as duas faces de cada triângulo), como lista de [x, y, z].
+    fn vertices_da_malha(m: &crate::cena::MalhaMundo) -> Vec<[f64; 3]> {
+        (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .collect()
+    }
+
+    /// R1 (revisão do PR 144): telhado de 1 água com empena: a aresta sul é o beiral e as laterais (x = 0
+    /// e x = 8000) são empenas, sem água do outro lado. Os cantos do beiral caem na normal, (0, -600) e
+    /// (8000, -600), e nada sai da faixa x em [0, 8000]. Antes, o canto ia para (-600, -600).
+    #[test]
+    fn r1_uma_agua_com_empena_nao_sai_da_largura_do_telhado() {
+        let mut cob = cobertura(
+            retangulo(8_000.0, 6_000.0),
+            vec![Agua {
+                aresta_baixa: (0, 1),
+                caimento: Some(30.0),
+            }],
+        );
+        cob.beiral = 600.0;
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
+        let vs = vertices_da_malha(&m);
+        let (xmin, xmax) = vs
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v[0]), hi.max(v[0]))
+            });
+        assert!(
+            xmin > -0.01 && xmax < 8_000.01,
+            "a água de 1 aresta sai da largura do telhado: x de {xmin} a {xmax} (esperado 0 a 8000)"
+        );
+        for (x, y) in [(0.0, -600.0), (8_000.0, -600.0)] {
+            assert!(
+                vs.iter().any(|v| (v[0] - x).abs() < 0.01
+                    && (v[1] - y).abs() < 0.01
+                    && (v[2] + 180.0).abs() < 0.01),
+                "canto do beiral ({x}, {y}, -180) não está na malha"
+            );
+        }
+    }
+
+    /// R1: telhado de 2 águas (beiral sul e norte, empenas a leste e a oeste). As empenas não se movem: a
+    /// faixa em x continua em [0, 8000], e os cantos do beiral ficam na normal, (0, -600), (8000, -600),
+    /// (0, 6600) e (8000, 6600), na altura -180 (beiral x 30%).
+    #[test]
+    fn r1_duas_aguas_com_empenas_nao_sai_da_largura_do_telhado() {
+        let mut cob = cobertura(
+            retangulo(8_000.0, 6_000.0),
+            vec![
+                Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: Some(30.0),
+                },
+                Agua {
+                    aresta_baixa: (2, 3),
+                    caimento: Some(30.0),
+                },
+            ],
+        );
+        cob.beiral = 600.0;
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
+        let vs = vertices_da_malha(&m);
+        let (xmin, xmax) = vs
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v[0]), hi.max(v[0]))
+            });
+        assert!(
+            xmin > -0.01 && xmax < 8_000.01,
+            "as empenas de 2 águas saíram da largura do telhado: x de {xmin} a {xmax}"
+        );
+        for (x, y) in [
+            (0.0, -600.0),
+            (8_000.0, -600.0),
+            (0.0, 6_600.0),
+            (8_000.0, 6_600.0),
+        ] {
+            assert!(
+                vs.iter().any(|v| (v[0] - x).abs() < 0.01
+                    && (v[1] - y).abs() < 0.01
+                    && (v[2] + 180.0).abs() < 0.01),
+                "canto do beiral ({x}, {y}, -180) não está na malha"
+            );
+        }
+    }
+
+    /// I5: a área projetada das águas (só as faces de cima, que têm sentido anti-horário) é a do
+    /// contorno afastado 600 mm: 9200 x 7200. Fenda diminui a área; sobreposição aumenta.
+    #[test]
+    fn i5_area_projetada_das_aguas_e_o_contorno_expandido_pelo_beiral() {
+        let aguas = (0..4)
+            .map(|i| Agua {
+                aresta_baixa: (i, (i + 1) % 4),
+                caimento: Some(30.0),
+            })
+            .collect();
+        let mut cob = cobertura(retangulo(8_000.0, 6_000.0), aguas);
+        cob.beiral = 600.0;
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
+        let area_do_topo: f64 = (0..m.triangulos.len())
+            .map(|ti| {
+                let [a, b, c] = m.vertices_do_triangulo(ti);
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0
+            })
+            .filter(|area| *area > 0.0)
+            .sum();
+        let esperada = 9_200.0 * 7_200.0;
+        assert!(
+            (area_do_topo - esperada).abs() < 1.0,
+            "área projetada {area_do_topo} mm² (esperado {esperada} mm²)"
+        );
+    }
+
+    fn quatro_aguas_com_caimento(caimento_sul: Option<f64>) -> Cobertura {
+        let mut aguas: Vec<Agua> = (0..4)
+            .map(|i| Agua {
+                aresta_baixa: (i, (i + 1) % 4),
+                caimento: Some(30.0),
+            })
+            .collect();
+        aguas[0].caimento = caimento_sul;
+        cobertura(retangulo(8_000.0, 6_000.0), aguas)
+    }
+
+    /// I6: água sem caimento ("A DEFINIR") usa a média dos caimentos das outras águas no 3D. Com
+    /// todas as outras a 30%, a média é 30%: a malha tem exatamente os mesmos vértices que a versão
+    /// com 30% na água sul, então ela encontra as vizinhas nos mesmos pontos (espigão e cumeeira).
+    #[test]
+    fn i6_agua_sem_caimento_usa_a_media_e_encontra_as_vizinhas() {
+        let a_definir = malha_da_cobertura(&quatro_aguas_com_caimento(None), 0.0, 0, 0, None);
+        let definida = malha_da_cobertura(&quatro_aguas_com_caimento(Some(30.0)), 0.0, 0, 0, None);
+        let vertices = |m: &crate::cena::MalhaMundo| -> Vec<[i64; 3]> {
+            let mut v: Vec<[i64; 3]> = (0..m.triangulos.len())
+                .flat_map(|ti| m.vertices_do_triangulo(ti))
+                .map(|p| {
+                    [
+                        (p[0] * 100.0).round() as i64,
+                        (p[1] * 100.0).round() as i64,
+                        (p[2] * 100.0).round() as i64,
+                    ]
+                })
+                .collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        assert_eq!(
+            vertices(&a_definir),
+            vertices(&definida),
+            "a água sem caimento não encontra as vizinhas no espigão"
+        );
+    }
+
+    /// I6: a água sem caimento sai em laranja de alerta; as outras águas seguem na cor da cobertura.
+    #[test]
+    fn i6_agua_sem_caimento_sai_em_laranja_so_ela() {
+        let m = malha_da_cobertura(&quatro_aguas_com_caimento(None), 0.0, 0, 0, None);
+        let laranja = crate::quarentena::COR_CAIXA_QUARENTENA;
+        let mut laranjas = 0;
+        for ti in 0..m.triangulos.len() {
+            let cor = m.cores[ti];
+            if cor == laranja {
+                laranjas += 1;
+                let [a, b, c] = m.vertices_do_triangulo(ti);
+                let y_medio = (a[1] + b[1] + c[1]) / 3.0;
+                assert!(
+                    y_medio < 3_000.0,
+                    "faixa laranja fora da água sul: y {y_medio}"
+                );
+            } else {
+                assert_eq!(
+                    cor, COR_COBERTURA_DO_TESTE,
+                    "cor fora do padrão na água com caimento"
+                );
+            }
+        }
+        assert!(laranjas > 0, "a água sem caimento não saiu em laranja");
+    }
+
+    /// I6: sem nenhum caimento definido na cobertura, a água sem caimento segue plana (como antes),
+    /// só que em laranja.
+    #[test]
+    fn i6_sem_nenhum_caimento_definido_sai_plana_e_laranja() {
+        let mut cob = quatro_aguas_com_caimento(None);
+        for agua in cob.aguas.iter_mut() {
+            agua.caimento = None;
+        }
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
+        let zmax = (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .map(|v| v[2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (zmax - ESPESSURA_TELHADO_MM).abs() < 1e-6,
+            "água plana subiu: topo em {zmax}"
+        );
+        assert!(
+            m.cores
+                .iter()
+                .all(|c| *c == crate::quarentena::COR_CAIXA_QUARENTENA)
+        );
+    }
+
+    /// Retângulo `l x p` girado `graus` (sentido anti-horário) e deslocado para `(ox, oy)`.
+    fn retangulo_girado(l: f64, p: f64, graus: f64, ox: f64, oy: f64) -> Vec<PontoPlanta> {
+        let (seno, cosseno) = graus.to_radians().sin_cos();
+        [(0.0, 0.0), (l, 0.0), (l, p), (0.0, p)]
+            .into_iter()
+            .map(|(x, y)| {
+                PontoPlanta::novo(ox + x * cosseno - y * seno, oy + x * seno + y * cosseno)
+            })
+            .collect()
+    }
+
+    /// S1 (revisão da 2ª rodada): telhados de 4 águas com coordenadas não inteiras ou giradas. Antes, a
+    /// malha dava pânico ao dar a aparência "Água A DEFINIR" pelo índice da sopa, porque `de_sopa` descarta
+    /// triângulos degenerados. Agora a aparência de cada triângulo bate com a cor dele, sem pânico.
+    #[test]
+    fn s1_quatro_aguas_nao_inteiras_montam_sem_panico_e_aparencia_bate_com_a_cor() {
+        let formas: [(&str, Vec<PontoPlanta>); 3] = [
+            (
+                "quadrado 8000 na origem (1234,567; 987,654)",
+                retangulo_girado(8_000.0, 8_000.0, 0.0, 1_234.567, 987.654),
+            ),
+            (
+                "retângulo 8000x6000 girado 12,5°",
+                retangulo_girado(8_000.0, 6_000.0, 12.5, 0.0, 0.0),
+            ),
+            (
+                "quadrado 8000 girado 30°",
+                retangulo_girado(8_000.0, 8_000.0, 30.0, 0.0, 0.0),
+            ),
+        ];
+        let (ap_cob, ap_plat, ap_a_definir) = (1, 2, 3);
+        for (nome, contorno) in formas {
+            for platibanda in [None, Some(300.0)] {
+                for com_a_definir in [false, true] {
+                    let aguas: Vec<Agua> = (0..4)
+                        .map(|i| Agua {
+                            aresta_baixa: (i, (i + 1) % 4),
+                            caimento: if com_a_definir && i == 0 {
+                                None
+                            } else {
+                                Some(30.0)
+                            },
+                        })
+                        .collect();
+                    let mut cob = cobertura(contorno.clone(), aguas);
+                    cob.beiral = 600.0;
+                    cob.platibanda = platibanda;
+                    let m = malha_da_cobertura(&cob, 0.0, ap_cob, ap_plat, Some(ap_a_definir));
+                    let caso = format!(
+                        "{nome}, platibanda {platibanda:?}, água A DEFINIR {com_a_definir}"
+                    );
+                    let mut com_aparencia_a_definir = 0;
+                    for i in 0..m.triangulos.len() {
+                        let cor = m.cores[i];
+                        let esperada = if cor == COR_AGUA_A_DEFINIR {
+                            com_aparencia_a_definir += 1;
+                            ap_a_definir
+                        } else if cor == COR_PLATIBANDA {
+                            ap_plat
+                        } else {
+                            assert_eq!(
+                                cor, COR_COBERTURA_DO_TESTE,
+                                "{caso}: cor {i} fora do padrão"
+                            );
+                            ap_cob
+                        };
+                        assert_eq!(
+                            m.aparencia_do_triangulo(i),
+                            esperada,
+                            "{caso}: triângulo {i}"
+                        );
+                    }
+                    assert_eq!(
+                        com_aparencia_a_definir > 0,
+                        com_a_definir,
+                        "{caso}: água A DEFINIR com a aparência própria"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes_agua_a_definir {
+    use modelo::{Agua, Cobertura, Fase, Id, Nivel, PontoPlanta, Projeto};
+
+    use super::{COR_AGUA_A_DEFINIR, cobertura_para_o_desenho, triangular_poligono};
+    use crate::cena::{CenaVista, CenasImportadas, IdAparencia, ReferenciaObjeto};
+
+    /// Telhado de 2 águas, 8000 x 6000 com beiral 600: a sul (aresta 0) com `caimento_sul`, a norte com
+    /// 30%.
+    fn projeto_de_dois_aguas(caimento_sul: Option<f64>) -> (Projeto, Id<Cobertura>) {
+        let mut projeto = Projeto::novo("A DEFINIR");
+        let (cob_id, _) = projeto
+            .transacao("telhado", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 3000.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                Ok(tx.inserir(Cobertura {
+                    nivel,
+                    contorno: vec![
+                        PontoPlanta::novo(0.0, 0.0),
+                        PontoPlanta::novo(8_000.0, 0.0),
+                        PontoPlanta::novo(8_000.0, 6_000.0),
+                        PontoPlanta::novo(0.0, 6_000.0),
+                    ],
+                    aguas: vec![
+                        Agua {
+                            aresta_baixa: (0, 1),
+                            caimento: caimento_sul,
+                        },
+                        Agua {
+                            aresta_baixa: (2, 3),
+                            caimento: Some(30.0),
+                        },
+                    ],
+                    beiral: 600.0,
+                    platibanda: None,
+                    material: None,
+                    acabamento: String::new(),
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                }))
+            })
+            .expect("telhado");
+        (projeto, cob_id)
+    }
+
+    /// R6 (revisão do PR 144): a água sem caimento tem aparência própria, "Água A DEFINIR", opaca e
+    /// laranja. Sem ela, o Realista desenha a aparência da cobertura (terracota) e a água A DEFINIR não
+    /// aparece nas imagens. Telhado de 2 águas: a sul é A DEFINIR (aresta 0), a norte tem 30%.
+    #[test]
+    fn r6_agua_a_definir_tem_aparencia_laranja_propria_no_realista() {
+        let (projeto, cob_id) = projeto_de_dois_aguas(None);
+        let cob = projeto.obter(cob_id).expect("cobertura").clone();
+        // S7: a cena já traz a cobertura (`CenaVista::montar` chama `acrescentar_objetos_de_obra`).
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        let obj = cena
+            .objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Cobertura { cobertura: cob_id })
+            .expect("cobertura na cena");
+        let pos = cena
+            .aparencias
+            .iter()
+            .position(|a| a.nome == "Água A DEFINIR")
+            .expect("aparência própria da água A DEFINIR");
+        let id_ap = (pos + 1) as IdAparencia;
+        let com_a_definir: Vec<usize> = (0..obj.malha.aparencias.len())
+            .filter(|&i| obj.malha.aparencias[i] == id_ap)
+            .collect();
+        // A faixa da água A DEFINIR: 2 triângulos (topo e base) por triângulo da sua região no desenho.
+        let regiao = cobertura_para_o_desenho(&cob)
+            .regiao_da_agua(0)
+            .expect("região da água A DEFINIR");
+        let esperados = 2 * triangular_poligono(&regiao).len();
+        assert_eq!(
+            com_a_definir.len(),
+            esperados,
+            "os triângulos da água A DEFINIR devem ter a aparência própria"
+        );
+        assert!(
+            com_a_definir
+                .iter()
+                .all(|&i| obj.malha.cores[i] == COR_AGUA_A_DEFINIR),
+            "a aparência é laranja, e a cor do vértice também"
+        );
+        let aparencia = &cena.aparencias[pos];
+        assert_eq!(aparencia.cor_base, [235, 115, 20, 255]);
+    }
+
+    /// S6: a aparência "Água A DEFINIR" só entra na cena quando há água sem caimento. Telhado com todos
+    /// os caimentos definidos não ganha uma aparência sem uso (e os ids das outras não mudam).
+    #[test]
+    fn s6_sem_agua_a_definir_a_cena_nao_ganha_a_aparencia() {
+        let (projeto, _) = projeto_de_dois_aguas(Some(30.0));
+        let cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+        assert!(
+            cena.aparencias.iter().all(|a| a.nome != "Água A DEFINIR"),
+            "sem água A DEFINIR não há aparência própria: {:?}",
+            cena.aparencias
+                .iter()
+                .map(|a| a.nome.as_str())
+                .collect::<Vec<_>>()
+        );
     }
 }
 

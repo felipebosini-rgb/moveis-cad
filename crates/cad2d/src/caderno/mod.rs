@@ -1017,8 +1017,8 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 "altura da instalação em branco (A DEFINIR)",
                 prancha.clone(),
                 format!(
-                    "Ponto {:?} ({}) está sem altura definida (A DEFINIR).",
-                    pt.tipo,
+                    "Ponto {} ({}) está sem altura definida (A DEFINIR).",
+                    pt.tipo.nome(),
                     if pt.observacao.is_empty() {
                         "sem observação"
                     } else {

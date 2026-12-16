@@ -1118,3 +1118,64 @@ fn u_com_arremate_lateral_em_todos_os_lados_permitidos_nao_muda_a_folga_nem_o_en
         assert!(perto(a.posicao.translacao[1], b.posicao.translacao[1]));
     }
 }
+
+/// S3: um móvel encostado na parede se seleciona pela face interna onde ele encosta (o fundo está na
+/// face de dentro da parede); no meio da espessura da parede, seleciona a parede.
+#[test]
+fn s3_movel_encostado_na_parede_clique_na_face_seleciona_o_movel_e_no_meio_a_parede() {
+    use cad2d::vistas::Escopo;
+    use editor::mouse::Modificadores;
+    use editor::planta::QueMostrar;
+    use editor::selecao::Item;
+    use modelo::Ponto2D;
+
+    let mut s = sala_mista();
+    let m = s
+        .inserir_movel_de_partida(&pedido(PontoDePartida::Balcao), &catalogo())
+        .unwrap();
+    encaixar_na_lista(&mut s, m, 0).unwrap();
+    let amb = s
+        .projeto()
+        .ambientes()
+        .iter()
+        .next()
+        .map(|(id, _)| id)
+        .unwrap();
+    let parede_de_baixo = parede_entre(&s, (0.0, 0.0), (3000.0, 0.0));
+    s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Ambiente(amb))));
+
+    // A face de dentro (y = 0) onde o balcão encosta, no meio do balcão.
+    let (x0, x1, y0, _) = caixa_no_mundo(&s, m);
+    let face = Ponto2D {
+        x: (x0 + x1) / 2.0,
+        y: y0,
+    };
+    s.planta_com(|p, mundo| p.clicar_em(mundo, face, Modificadores::NENHUM));
+    assert!(
+        s.selecao().contem(Item::Movel(m)),
+        "a face interna onde o móvel encosta devia selecionar o móvel"
+    );
+    assert!(!s.selecao().contem(Item::Parede(parede_de_baixo)));
+
+    // Um clique no vazio limpa a seleção; depois, o meio da espessura da parede (y = -75), longe do móvel.
+    s.planta_com(|p, mundo| {
+        p.clicar_em(
+            mundo,
+            Ponto2D {
+                x: -5000.0,
+                y: -5000.0,
+            },
+            Modificadores::NENHUM,
+        )
+    });
+    let meio = Ponto2D {
+        x: 1500.0,
+        y: -75.0,
+    };
+    s.planta_com(|p, mundo| p.clicar_em(mundo, meio, Modificadores::NENHUM));
+    assert!(
+        s.selecao().contem(Item::Parede(parede_de_baixo)),
+        "o meio da parede devia selecionar a parede"
+    );
+    assert!(!s.selecao().contem(Item::Movel(m)));
+}

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use cad2d::exibicao::Exibicao;
 use cad2d::indice::IndiceEntidades;
 use cad2d::selecao::{Cenario, e_cruzada};
-use modelo::{Desenho2D, Entidade2D, Id, Ponto2D};
+use modelo::{Abertura, Desenho2D, Entidade2D, Id, LadoReferencia, Parede, Ponto2D, Projeto};
 
 use super::maquina::Evento;
 use super::verbos::normalizar;
@@ -95,6 +95,73 @@ impl Pendente {
     }
 }
 
+/// Prioridade de seleção na planta (R3): menor é mais forte. Abertura 0; ponto, pilar, móvel e escada 1;
+/// parede e viga 2 (S3: a viga é estrutura acima, na classe da parede; empatadas, vale a de cima, que é
+/// a viga, desenhada depois da parede); laje 3. `item_do_modelo` só devolve laje nessa classe: forro,
+/// piso, cômodo e cota não viram `Item`.
+fn classe_de_selecao(item: &Item) -> u8 {
+    match item {
+        Item::Abertura(_) => 0,
+        Item::Ponto(_) | Item::Pilar(_) | Item::Movel(_) | Item::Escada(_) => 1,
+        Item::Parede(_) | Item::Viga(_) => 2,
+        _ => 3,
+    }
+}
+
+/// R5: a abertura de `parede_id` cujo vão (de `posicao` a `posicao + largura`, ao longo do eixo da
+/// parede) contém `p`, se houver.
+fn abertura_no_vao(
+    projeto: &Projeto,
+    parede_id: Id<Parede>,
+    parede: &Parede,
+    p: Ponto2D,
+) -> Option<Id<Abertura>> {
+    let (dx, dy) = (
+        parede.fim.x - parede.inicio.x,
+        parede.fim.y - parede.inicio.y,
+    );
+    let comprimento = dx.hypot(dy);
+    if !comprimento.is_finite() || comprimento <= 1e-9 {
+        return None;
+    }
+    let ao_longo = ((p.x - parede.inicio.x) * dx + (p.y - parede.inicio.y) * dy) / comprimento;
+    projeto
+        .aberturas()
+        .iter()
+        .find(|(_, a)| {
+            a.parede == parede_id && ao_longo >= a.posicao && ao_longo <= a.posicao + a.largura
+        })
+        .map(|(id, _)| id)
+}
+
+/// Se `p` cai no corpo da parede: entre as pontas do eixo e entre as duas faces (conforme o lado de
+/// referência), com a folga `tol` (a meia caixa da mira). É a mesma regra de faces de `encaixe::eixo`.
+fn corpo_da_parede_cobre(parede: &Parede, p: Ponto2D, tol: f64) -> bool {
+    let (dx, dy) = (
+        parede.fim.x - parede.inicio.x,
+        parede.fim.y - parede.inicio.y,
+    );
+    let comprimento = dx.hypot(dy);
+    if !comprimento.is_finite() || comprimento <= 1e-9 {
+        return false;
+    }
+    let (ux, uy) = (dx / comprimento, dy / comprimento);
+    let (rx, ry) = (p.x - parede.inicio.x, p.y - parede.inicio.y);
+    let ao_longo = rx * ux + ry * uy;
+    // Normal à direção da parede: (-uy, ux).
+    let ao_lado = -rx * uy + ry * ux;
+    let e = parede.espessura;
+    let (face_a, face_b) = match parede.lado_referencia {
+        LadoReferencia::Centro => (-e / 2.0, e / 2.0),
+        LadoReferencia::Esquerdo => (-e, 0.0),
+        LadoReferencia::Direito => (0.0, e),
+    };
+    ao_longo >= -tol
+        && ao_longo <= comprimento + tol
+        && ao_lado >= face_a - tol
+        && ao_lado <= face_b + tol
+}
+
 impl Planta {
     pub(super) fn dados_do_cenario(&mut self, mundo: &Mundo<'_>) -> DadosDoCenario {
         self.garantir_caches(mundo);
@@ -131,7 +198,15 @@ impl Planta {
 
     // ------------------------------------------------------------------ seleção prévia
 
-    /// O objeto do modelo que a vista gerada (só a planta) mostra sob a mira em `p`.
+    /// O objeto do modelo que a vista gerada (só a planta) mostra sob a mira em `p`. Abertura, depois
+    /// ponto/pilar/móvel/escada, depois parede e viga ganham da laje e do cômodo: o contorno da laje ou do
+    /// cômodo costuma cair no eixo da parede externa e, sem isso, o clique selecionaria o contorno inteiro
+    /// (R3, por classe). Um clique no corpo de uma parede (entre as linhas da hachura) seleciona essa
+    /// parede, se nenhum objeto de classe mais forte estiver sob a mira.
+    ///
+    /// Limitação (R4): a laje que fica toda sob as paredes (o contorno no eixo delas) não se seleciona
+    /// pelo clique, porque a parede sempre ganha. A seleção por janela ou cruzamento ainda a pega. Um
+    /// segundo clique passando ao próximo candidato ficou para depois.
     pub(super) fn objeto_do_modelo_em(&mut self, mundo: &Mundo<'_>, p: Ponto2D) -> Option<Item> {
         self.garantir_caches(mundo);
         let (_, v) = self
@@ -139,11 +214,36 @@ impl Planta {
             .as_ref()
             .filter(|_| self.e_planta_gerada())?;
         let cenario = Cenario::sem_camadas(&v.exibicao);
-        let uuid = cenario
+        let itens: Vec<Item> = cenario
             .candidatas_na_mira(p, self.meio_lado())
             .into_iter()
-            .find_map(|id| v.objetos.por_entidade.get(&id).copied())?;
-        item_do_modelo(mundo.projeto, uuid)
+            .filter_map(|id| v.objetos.por_entidade.get(&id).copied())
+            .filter_map(|uuid| item_do_modelo(mundo.projeto, uuid))
+            .collect();
+        // R3: a classe mais forte ganha (`classe_de_selecao`; empatados, o de cima, pelo `min_by_key`
+        // estável). Se só sobra laje ou superfície (classe 3), vale o corpo da parede e, por fim, o
+        // primeiro item da lista.
+        if let Some(item) = itens
+            .iter()
+            .copied()
+            .min_by_key(classe_de_selecao)
+            .filter(|item| classe_de_selecao(item) < 3)
+        {
+            return Some(item);
+        }
+        let tol = self.meio_lado();
+        let no_corpo = mundo.projeto.paredes().iter().find(|(id, parede)| {
+            v.objetos.entidades.contains_key(&id.uuid()) && corpo_da_parede_cobre(parede, p, tol)
+        });
+        if let Some((id, parede)) = no_corpo {
+            // R5: no vão de uma abertura desta parede, o clique devolve a abertura (no vão não há traço
+            // dela sob a mira, só o corpo da parede).
+            if let Some(abertura) = abertura_no_vao(mundo.projeto, id, parede, p) {
+                return Some(Item::Abertura(abertura));
+            }
+            return Some(Item::Parede(id));
+        }
+        itens.first().copied()
     }
 
     /// Os objetos do modelo que a janela (ou o cruzamento) de `a` a `b` pega na vista gerada.

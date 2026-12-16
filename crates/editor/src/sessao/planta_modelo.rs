@@ -888,4 +888,230 @@ mod testes {
         let volta = s.planta_com(|p, m| p.quadro(m).referencia.map(|r| r.quantidade()));
         assert_eq!(volta, Some(2), "REF sem argumento inverte: volta a mostrar");
     }
+
+    /// Uma casa de 8 m x 6 m com as paredes externas no eixo (0,0)-(8000,6000), a Sala com o
+    /// contorno `(0,0)-(4500,6000)` no eixo delas e a laje do piso com o contorno da casa inteira,
+    /// como na casa-teste D7. Devolve a sessão e a parede externa de baixo (sul).
+    fn sessao_com_comodo_no_eixo_da_parede_externa() -> (Sessao, Id<Parede>) {
+        sessao_da_casa_com(|_, _, _, _| {})
+    }
+
+    /// A casa de [`sessao_com_comodo_no_eixo_da_parede_externa`], com objetos extras (`extra` recebe a
+    /// transação, o nível, o ambiente e a parede sul).
+    fn sessao_da_casa_com(
+        extra: impl FnOnce(&mut modelo::Tx<'_>, Id<Nivel>, Id<Ambiente>, Id<Parede>),
+    ) -> (Sessao, Id<Parede>) {
+        use modelo::{Comodo, Laje};
+        let mut projeto = Projeto::novo("Teste");
+        let ((nivel, sul), _) = projeto
+            .transacao("casa", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 3000.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                let amb = tx.inserir(Ambiente {
+                    nome: "Pavimento Térreo".into(),
+                    pe_direito: 3000.0,
+                    ordem: 0,
+                    nivel: Some(nivel),
+                    etiquetas: Vec::new(),
+                    codigo: 1,
+                });
+                let sul = tx.inserir(parede(amb, pt(0.0, 0.0), pt(8000.0, 0.0)));
+                tx.inserir(parede(amb, pt(8000.0, 0.0), pt(8000.0, 6000.0)));
+                tx.inserir(parede(amb, pt(8000.0, 6000.0), pt(0.0, 6000.0)));
+                tx.inserir(parede(amb, pt(0.0, 6000.0), pt(0.0, 0.0)));
+                tx.inserir(Comodo {
+                    nome: "Sala".into(),
+                    nivel,
+                    ambiente: Some(amb),
+                    contorno: vec![
+                        pt(0.0, 0.0),
+                        pt(4500.0, 0.0),
+                        pt(4500.0, 6000.0),
+                        pt(0.0, 6000.0),
+                    ],
+                    pe_direito: None,
+                    etiquetas: Vec::new(),
+                });
+                tx.inserir(Laje {
+                    nome: "Laje Térreo".into(),
+                    nivel,
+                    ambiente: None,
+                    material: None,
+                    contorno: vec![
+                        pt(0.0, 0.0),
+                        pt(8000.0, 0.0),
+                        pt(8000.0, 6000.0),
+                        pt(0.0, 6000.0),
+                    ],
+                    aberturas: Vec::new(),
+                    elevacao_topo: 0.0,
+                    espessura: 150.0,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                extra(tx, nivel, amb, sul);
+                Ok((nivel, sul))
+            })
+            .unwrap();
+        let mut s = Sessao::com_projeto(projeto);
+        s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel)))));
+        (s, sul)
+    }
+
+    #[test]
+    fn clicar_na_parede_externa_com_comodo_no_eixo_seleciona_so_a_parede() {
+        let (mut s, sul) = sessao_com_comodo_no_eixo_da_parede_externa();
+        // Meio da parede sul, num traço da laje (o contorno tracejado da laje passa no eixo da
+        // parede externa e fica por cima da parede na vista gerada).
+        s.planta_com(|p, m| p.clicar_em(m, q(1900.0, 0.0), Modificadores::NENHUM));
+        assert!(
+            s.selecao().contem(Item::Parede(sul)),
+            "a parede externa clicada devia entrar na seleção"
+        );
+        assert_eq!(
+            s.selecao().len(),
+            1,
+            "um clique numa parede externa seleciona só ela, não o contorno inteiro"
+        );
+    }
+    /// R3 (revisão do PR 144): um pilar embutido na parede se seleciona pela borda, e não é engolido
+    /// pelo corpo da parede. Pilar 300 x 150 no eixo da parede sul, em (4000, 0): a borda esquerda é
+    /// x = 3850.
+    #[test]
+    fn r3_borda_do_pilar_embutido_na_parede_seleciona_o_pilar() {
+        let mut id_pilar = None;
+        let (mut s, _) = sessao_da_casa_com(|tx, nivel, amb, _| {
+            id_pilar = Some(tx.inserir(modelo::Pilar {
+                nome: "P1".into(),
+                nivel,
+                ambiente: Some(amb),
+                material: None,
+                perfil: modelo::PerfilPilar::Retangular {
+                    centro: pt(4000.0, 0.0),
+                    largura: 300.0,
+                    profundidade: 150.0,
+                    angulo_graus: 0.0,
+                },
+                elevacao_base: 0.0,
+                altura: 3000.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            }));
+        });
+        let pilar = id_pilar.expect("pilar");
+        s.planta_com(|p, m| p.clicar_em(m, q(3850.0, 30.0), Modificadores::NENHUM));
+        assert!(
+            s.selecao().contem(Item::Pilar(pilar)),
+            "a borda do pilar embutido devia selecionar o pilar, não a parede"
+        );
+        assert_eq!(s.selecao().len(), 1);
+    }
+
+    /// R3: uma tomada na face da parede sul (x = 6000, face em y = 75) se seleciona pelo clique na face,
+    /// e não a parede. Fora da caixa da parede mais a folga, a tomada já era o item de cima.
+    #[test]
+    fn r3_tomada_na_face_da_parede_seleciona_o_ponto() {
+        let mut id_ponto = None;
+        let (mut s, _) = sessao_da_casa_com(|tx, _, _, sul| {
+            id_ponto = Some(tx.inserir(modelo::Ponto {
+                tipo: modelo::TipoDePonto::TomadaBaixa,
+                apoio: modelo::ApoioDoPonto::Parede {
+                    parede: sul,
+                    posicao: 6000.0,
+                    lado_referencia: true,
+                },
+                altura: None,
+                circuito: None,
+                observacao: String::new(),
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            }));
+        });
+        let ponto = id_ponto.expect("tomada");
+        s.planta_com(|p, m| p.clicar_em(m, q(6000.0, 75.0), Modificadores::NENHUM));
+        assert!(
+            s.selecao().contem(Item::Ponto(ponto)),
+            "a tomada na face da parede devia ser selecionada, não a parede"
+        );
+        assert_eq!(s.selecao().len(), 1);
+    }
+    /// R5 (revisão do PR 144): clicar no vão de uma porta, no corpo da parede sul (vão entre x = 3550 e
+    /// x = 4450), devolve a abertura, e não a parede. No vão não há traço da porta sob a mira, só o corpo
+    /// da parede.
+    #[test]
+    fn r5_clique_no_vao_da_abertura_no_corpo_da_parede_seleciona_a_abertura() {
+        let mut id_porta = None;
+        let (mut s, _) = sessao_da_casa_com(|tx, _, _, sul| {
+            id_porta = Some(tx.inserir(modelo::Abertura {
+                parede: sul,
+                tipo: modelo::TipoAbertura::Porta,
+                posicao: 3550.0,
+                largura: 900.0,
+                altura: 2100.0,
+                peitoril: 0.0,
+                sentido: None,
+                detalhe: None,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            }));
+        });
+        let porta = id_porta.expect("porta");
+        s.planta_com(|p, m| p.clicar_em(m, q(4000.0, 0.0), Modificadores::NENHUM));
+        assert!(
+            s.selecao().contem(Item::Abertura(porta)),
+            "o vão da porta devia selecionar a abertura, não a parede"
+        );
+        assert_eq!(s.selecao().len(), 1);
+    }
+
+    /// S3: a viga é da classe da parede (2), mais fraca que o pilar (1). Pilar 300 x 150 centrado em
+    /// (1500, 0) e viga de 150 de largura de x 1000 a 2000: a borda de cima do pilar (y = 75) é a da
+    /// viga também. Antes a viga era da classe 1 e, por ser desenhada depois do pilar, ganhava o clique.
+    #[test]
+    fn s3_pilar_sobre_a_viga_seleciona_o_pilar() {
+        let mut id_pilar = None;
+        let (mut s, _) = sessao_da_casa_com(|tx, nivel, amb, _| {
+            id_pilar = Some(tx.inserir(modelo::Pilar {
+                nome: "P1".into(),
+                nivel,
+                ambiente: Some(amb),
+                material: None,
+                perfil: modelo::PerfilPilar::Retangular {
+                    centro: pt(1500.0, 0.0),
+                    largura: 300.0,
+                    profundidade: 150.0,
+                    angulo_graus: 0.0,
+                },
+                elevacao_base: 0.0,
+                altura: 3000.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            }));
+            tx.inserir(modelo::Viga {
+                nome: "V1".into(),
+                nivel,
+                ambiente: Some(amb),
+                material: None,
+                inicio: pt(1000.0, 0.0),
+                fim: pt(2000.0, 0.0),
+                largura: 150.0,
+                altura: 300.0,
+                elevacao_base: 2700.0,
+                fase: Fase::Existente,
+                etiquetas: Vec::new(),
+            });
+        });
+        let pilar = id_pilar.expect("pilar");
+        s.planta_com(|p, m| p.clicar_em(m, q(1500.0, 75.0), Modificadores::NENHUM));
+        assert!(
+            s.selecao().contem(Item::Pilar(pilar)),
+            "o pilar sobre a viga devia ser selecionado (viga e pilar: o pilar é mais forte)"
+        );
+        assert_eq!(s.selecao().len(), 1);
+    }
 }

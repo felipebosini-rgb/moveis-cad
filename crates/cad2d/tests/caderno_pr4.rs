@@ -1633,3 +1633,42 @@ fn etiquetas_da_planta(
     )
     .documento
 }
+
+/// R1 (revisão do PR 144): planta de cobertura de 2 águas (empenas a leste e a oeste) não tem linha
+/// diagonal. Os cantos da empena ficam na normal, (0, -600) e (8000, -600), e as arestas dos espigões
+/// (aqui, só a cumeeira e as empenas) saem retas, sem ligar o canto da esquadria ao vértice da cumeeira.
+#[test]
+fn r1_planta_de_cobertura_de_2_aguas_nao_tem_diagonal_falsa() {
+    let retangulo = [(0.0, 0.0), (8000.0, 0.0), (8000.0, 6000.0), (0.0, 6000.0)];
+    let aguas = vec![
+        Agua {
+            aresta_baixa: (0, 1),
+            caimento: Some(30.0),
+        },
+        Agua {
+            aresta_baixa: (2, 3),
+            caimento: Some(30.0),
+        },
+    ];
+    let p = projeto_com_cobertura(&retangulo, aguas, 600.0);
+    let vista = gerar_cobertura(&p, &ParametrosVista::default());
+    let diagonais: Vec<((f64, f64), (f64, f64))> = vista
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == "AX-COBERTURA")
+        .filter_map(|e| match &e.forma {
+            Forma2D::Linha(l) => Some(((l.inicio.x, l.inicio.y), (l.fim.x, l.fim.y))),
+            _ => None,
+        })
+        // As setas de caimento também são linhas da camada (~150 mm, com ponta); os espigões e a
+        // cumeeira são bem mais longos. Só as linhas longas contam.
+        .filter(|&((ax, ay), (bx, by))| {
+            (ax - bx).abs() > 1e-6 && (ay - by).abs() > 1e-6 && (ax - bx).hypot(ay - by) > 500.0
+        })
+        .collect();
+    assert!(
+        diagonais.is_empty(),
+        "a planta de 2 águas tem linhas diagonais (espigões falsos): {diagonais:?}"
+    );
+}

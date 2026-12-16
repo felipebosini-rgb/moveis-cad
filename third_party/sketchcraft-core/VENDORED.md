@@ -141,6 +141,10 @@ crate `vista_corte`.
 - Erros do `hidden`: `deadline::poll` sai por unwind e um operário pode falhar. O adaptador põe `catch_unwind` em volta
   de `View::lines()`: prazo estourado (`deadline::is_exceeded`, ou erro com o prazo já passado) vira `Cancelado`; o
   resto vira `Falha` com mensagem em português. O prazo é o de quem chama (`deadline::scope`); o app (PR 2) define o dele.
+- **Quadro da saída (`oculta.rs`, `Quadro`, R6):** no horizontal (planta), as coordenadas do projeto (sem deslocamento).
+  No corte vertical por dois pontos, como `cad2d::vistas::gerar_corte`: a horizontal conta do `a` (lado esquerdo) ou do
+  `b` (lado direito, olhando para trás), e a vertical do piso (`OpcoesCorte::piso_mm`, padrão 0). Sem espelhamento e sem
+  x negativo no lado direito. A conta é só a subtração do deslocamento sobre a coordenada absoluta do `hidden`.
 - Contorno cortado (`contorno.rs`): interseção do plano com os triângulos, no mesmo quadro. Tolerância de 1e-6 mm: um
   vértice a até isso do plano está no plano; o triângulo só corta com vértices **estritamente** dos dois lados; segmento
   de comprimento menor que isso é descartado. Antes, o vértice no plano contava como "fica", e um aéreo apoiado em 1500
@@ -158,7 +162,8 @@ nada do lado descartado); `cover` ligado e desligado (desenho igual, 1e-9); cena
 ocultas tracejadas com `beyond`; placa na frente de carcaça a 0, 5 km e em UTM (2720 mm, só a porta); aéreo apoiado em
 1500 não gera cortado; vértice no plano não gera traço nulo; prazo zerado vira `Cancelado` nos caminhos sequencial e
 paralelo; escala fora de 1..1000 dá erro; teto de entidades corta e avisa; planta com x e y do projeto; vertical por dois
-pontos dos dois lados (o lado direito sai com x espelhado e negativo, como o desenho visto daquele lado); caminho
+pontos dos dois lados (o lado direito sai com x de 200 a 800, contado do `b`); o mesmo corte 5 km longe da origem;
+piso de 1000 mm (z de 0 a 600); piso infinito dá erro; caminho
 paralelo com 2400 arestas. O de desempenho (`#[ignore]`) roda em release. Nos cinco arquivos do upstream não há testes
 inline (`#[cfg(test)]`), então não há o que trazer. O upstream testa o cover em `tests/`, que não foi copiado.
 
@@ -179,9 +184,15 @@ emenda; o relatório do revisor mediu 1600 antes da emenda, com 0,016 s). Limite
 **Lacunas:** o `World` não calcula as faces (não são usadas). As entidades da vista saem com `Id` aleatório
 (`Entidade2D::nova`), porque a vista não é regerada nesta etapa. O cancelamento (`Cancelado`) só acontece quando quem chama
 define um prazo com `deadline::scope`; o app (PR 2) precisa ligar isso ao botão Cancelar (o prazo do upstream é por
-thread, então a tela não cancela "já" por fora). Decisões deixadas para o PR 2 (revisão, R2, R6, R10): tampa ou hachura do
-interior cortado; quadro do corte vertical alinhado ao do `cad2d::vistas::vertical`; licença MIT no instalador e crédito
-na tela Sobre.
+thread, então a tela não cancela "já" por fora). Decisões do PR 2:
+- **R6 (feito):** quadro do corte vertical alinhado ao do `cad2d::vistas::vertical` (ver "Quadro da saída").
+- **R2 (não feito, documentado):** tampa ou hachura do interior cortado. O contorno sai em segmentos por triângulo, sem
+  laços; encadear e pôr hachura sólida por cima das linhas passa do ajuste pequeno, e falta confirmar no montador do
+  `cad2d` que a hachura tapa as linhas de trás. Registrado no módulo `lib.rs`.
+- **Cancelar (feito, sem interromper a thread):** o app solta o `Calculo` e descarta o resultado. O prazo do upstream é
+  por thread, então não dá para parar o cálculo por fora: a thread termina sozinha (1 a 2 s em cena grande).
+- **Licença e crédito (feitos):** `LICENSE-SketchCraft.txt` é exigido no pacote do programa (`empacotar.rs`, junto com o
+  da OpenSKP) e copiado pelo workflow de release; a tela Sobre credita o SketchCraft (MIT, Jason Sutter).
 
 ## Como atualizar
 

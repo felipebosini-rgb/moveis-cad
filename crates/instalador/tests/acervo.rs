@@ -16,8 +16,8 @@ use std::path::Path;
 
 use comum::{Cenario, sem_andamento};
 use instalador::empacotar::{
-    LICENCAS_ACERVO_OBRIGATORIAS, NOME_LICENCA_OPENSKP, NOME_MANIFESTO_ACERVO, OrigemDeComponente,
-    anexar_pacote_em_executavel, empacotar_em_arquivo,
+    LICENCAS_ACERVO_OBRIGATORIAS, NOME_LICENCA_OPENSKP, NOME_LICENCA_SKETCHCRAFT,
+    NOME_MANIFESTO_ACERVO, OrigemDeComponente, anexar_pacote_em_executavel, empacotar_em_arquivo,
 };
 use instalador::instalacao::Instalacao;
 use instalador::local::Escopo;
@@ -38,13 +38,18 @@ fn gravar(raiz: &Path, relativo: &str, conteudo: &[u8]) {
     fs::write(caminho, conteudo).unwrap();
 }
 
-/// Monta uma pasta sintética do programa (com `axiordos-arq.exe` e `LICENSE-OpenSKP.txt`).
+/// Monta uma pasta sintética do programa (com `axiordos-arq.exe` e as licenças de terceiros dele).
 fn criar_pasta_programa(dir: &Path, versao: &str) {
     gravar(dir, NOME_PROGRAMA, format!("EXE {versao}").as_bytes());
     gravar(
         dir,
         NOME_LICENCA_OPENSKP,
         b"MIT License - OpenSKP (teste sintetico)\n",
+    );
+    gravar(
+        dir,
+        NOME_LICENCA_SKETCHCRAFT,
+        b"MIT License - SketchCraft (teste sintetico)\n",
     );
 }
 

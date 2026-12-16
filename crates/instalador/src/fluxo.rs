@@ -32,8 +32,7 @@ pub const TEXTO_LEMBRETE_MOUSE: &str = "Na primeira abertura, você escolhe como
 pub const TEXTO_APAGAR_CONFIG: &str = "Apagar também minhas configurações";
 pub const NOTA_APAGAR_CONFIG: &str = "Esquema de mouse, penas da empresa, perfis de fornecedor e catálogo. Deixe desmarcado se vai reinstalar.";
 pub const TEXTO_RODAPE_BOASVINDAS: &str = "Windows 10 ou 11, 64 bits";
-pub const TEXTO_RODAPE_CREDITOS: &str =
-    "As licenças vêm na pasta do programa (LICENSE-OpenSKP.txt e acervo/LICENCAS/)";
+pub const TEXTO_RODAPE_CREDITOS: &str = "As licenças vêm na pasta do programa (LICENSE-OpenSKP.txt, LICENSE-SketchCraft.txt e acervo/LICENCAS/)";
 pub const TEXTO_RODAPE_ANDAMENTO: &str = "Pode continuar usando o computador.";
 pub const TITULO_ERRO: &str = "A instalação não terminou";
 pub const TITULO_MANUTENCAO: &str = "O que você quer fazer?";

@@ -2,8 +2,9 @@
 //!
 //! O mesmo `validar_manifesto` do leitor confere o resultado, então o empacotador nunca gera um
 //! pacote que o instalador recusaria. Os arquivos do componente `programa` precisam incluir o
-//! `axiordos-arq.exe` (confere o `validar_manifesto`) e o `LICENSE-OpenSKP.txt` (confere só este
-//! empacotador: pacotes antigos sem ele continuam sendo lidos pelo instalador). O componente
+//! `axiordos-arq.exe` (confere o `validar_manifesto`) e as licenças de terceiros do programa,
+//! `LICENSE-OpenSKP.txt` e `LICENSE-SketchCraft.txt` (confere só este empacotador: pacotes antigos sem elas
+//! continuam sendo lidos pelo instalador). O componente
 //! `acervo` leva a pasta montada pelo `baixar_pacote.py --zip` para dentro de `acervo/` no pacote
 //! e exige `acervo.json` e os textos das licenças em `LICENCAS/`.
 //!
@@ -28,6 +29,25 @@ use crate::pacote::{
 /// O arquivo com a licença MIT da OpenSKP (leitura de .skp), que vai junto do programa: a MIT pede
 /// o aviso de copyright e o texto nas cópias. A pasta do programa sem ele não vira pacote.
 pub const NOME_LICENCA_OPENSKP: &str = "LICENSE-OpenSKP.txt";
+
+/// O arquivo com a licença MIT do SketchCraft (a vista 2D do corte 3D, PR 2 das linhas ocultas), que também vai junto
+/// do programa pelo mesmo motivo: a MIT pede o aviso de copyright e o texto nas cópias.
+pub const NOME_LICENCA_SKETCHCRAFT: &str = "LICENSE-SketchCraft.txt";
+
+/// As licenças de terceiros que a pasta do programa precisa ter: o arquivo no pacote, o motivo (para a mensagem) e
+/// de onde copiar, no repositório.
+pub const LICENCAS_DO_PROGRAMA: [(&str, &str, &str); 2] = [
+    (
+        NOME_LICENCA_OPENSKP,
+        "a licença MIT da OpenSKP, leitura de .skp",
+        "third_party\\openskp\\LICENSE",
+    ),
+    (
+        NOME_LICENCA_SKETCHCRAFT,
+        "a licença MIT do SketchCraft, vista 2D do corte 3D",
+        "third_party\\sketchcraft-core\\LICENSE",
+    ),
+];
 
 /// Manifesto obrigatório dentro do componente `acervo`.
 pub const NOME_MANIFESTO_ACERVO: &str = "acervo/acervo.json";
@@ -225,18 +245,18 @@ fn empacotar_em_escritor<W: Write + Seek>(
             caminhos_no_pacote.push((caminho_no_pacote, caminho_no_disco));
         }
 
-        if origem.id == COMPONENTE_OBRIGATORIO
-            && !caminhos_no_pacote
-                .iter()
-                .any(|(r, _)| r == NOME_LICENCA_OPENSKP)
-        {
-            return Err(Erro::new(
-                Codigo::PacoteInvalido,
-                format!(
-                    "a pasta do programa precisa ter {NOME_LICENCA_OPENSKP} (a licença MIT da OpenSKP, \
-                     leitura de .skp): copie third_party\\openskp\\LICENSE para ela com esse nome"
-                ),
-            ));
+        if origem.id == COMPONENTE_OBRIGATORIO {
+            for (nome, motivo, de_onde) in LICENCAS_DO_PROGRAMA {
+                if !caminhos_no_pacote.iter().any(|(r, _)| r == nome) {
+                    return Err(Erro::new(
+                        Codigo::PacoteInvalido,
+                        format!(
+                            "a pasta do programa precisa ter {nome} ({motivo}): copie {de_onde} \
+                             para ela com esse nome"
+                        ),
+                    ));
+                }
+            }
         }
 
         if origem.id == COMPONENTE_ACERVO {
@@ -440,12 +460,23 @@ mod testes {
     use crate::erro::Codigo;
     use tempfile::TempDir;
 
-    /// Uma pasta de programa com o `axiordos-arq.exe` e, se `com_licenca`, o `LICENSE-OpenSKP.txt`.
+    /// Uma pasta de programa com o `axiordos-arq.exe` e, se `com_licenca`, as licenças de terceiros dela.
     fn pasta_do_programa(com_licenca: bool) -> TempDir {
+        let dir = pasta_do_programa_com_licencas(&[]);
+        if com_licenca {
+            for (nome, _, _) in LICENCAS_DO_PROGRAMA {
+                std::fs::write(dir.path().join(nome), b"MIT").unwrap();
+            }
+        }
+        dir
+    }
+
+    /// Uma pasta de programa com o `axiordos-arq.exe` e só as licenças dadas.
+    fn pasta_do_programa_com_licencas(licencas: &[&str]) -> TempDir {
         let dir = TempDir::new().expect("pasta temporária");
         std::fs::write(dir.path().join("axiordos-arq.exe"), b"EXE").unwrap();
-        if com_licenca {
-            std::fs::write(dir.path().join(NOME_LICENCA_OPENSKP), b"MIT").unwrap();
+        for nome in licencas {
+            std::fs::write(dir.path().join(nome), b"MIT").unwrap();
         }
         dir
     }
@@ -492,7 +523,20 @@ mod testes {
     }
 
     #[test]
-    fn pasta_do_programa_com_licenca_openskp_leva_o_arquivo_no_pacote() {
+    fn pasta_do_programa_sem_licenca_sketchcraft_nao_vira_pacote() {
+        // Com a OpenSKP e sem a do SketchCraft, a recusa nomeia a do SketchCraft.
+        let dir = pasta_do_programa_com_licencas(&[NOME_LICENCA_OPENSKP]);
+        let e = empacotar("1.0.0", &origem(&dir)).expect_err("devia recusar a pasta");
+        assert_eq!(e.codigo, Codigo::PacoteInvalido);
+        assert!(
+            e.mensagem.contains(NOME_LICENCA_SKETCHCRAFT),
+            "{}",
+            e.mensagem
+        );
+    }
+
+    #[test]
+    fn pasta_do_programa_com_licencas_leva_os_arquivos_no_pacote() {
         let dir = pasta_do_programa(true);
         let bytes = empacotar("1.0.0", &origem(&dir)).expect("devia empacotar");
         let pacote = Pacote::abrir(bytes).expect("o pacote tem de abrir");
@@ -502,13 +546,12 @@ mod testes {
             .iter()
             .find(|c| c.id == COMPONENTE_OBRIGATORIO)
             .expect("componente programa");
-        assert!(
-            programa
-                .arquivos
-                .iter()
-                .any(|a| a.caminho == NOME_LICENCA_OPENSKP),
-            "a licença tem de estar no componente programa"
-        );
+        for (nome, _, _) in LICENCAS_DO_PROGRAMA {
+            assert!(
+                programa.arquivos.iter().any(|a| a.caminho == nome),
+                "a licença {nome} tem de estar no componente programa"
+            );
+        }
     }
 
     #[test]

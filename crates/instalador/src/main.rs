@@ -943,14 +943,15 @@ mod testes {
 
     fn pacote_de_teste(com_acervo: bool, com_cycles: bool) -> Pacote {
         use instalador::empacotar::{
-            LICENCAS_ACERVO_OBRIGATORIAS, NOME_LICENCA_OPENSKP, NOME_MANIFESTO_ACERVO,
-            OrigemDeComponente, empacotar,
+            LICENCAS_ACERVO_OBRIGATORIAS, NOME_LICENCA_OPENSKP, NOME_LICENCA_SKETCHCRAFT,
+            NOME_MANIFESTO_ACERVO, OrigemDeComponente, empacotar,
         };
         let tmp = tempfile::tempdir().unwrap();
         let prog = tmp.path().join("prog");
         std::fs::create_dir_all(&prog).unwrap();
         std::fs::write(prog.join("axiordos-arq.exe"), b"EXE").unwrap();
         std::fs::write(prog.join(NOME_LICENCA_OPENSKP), b"MIT").unwrap();
+        std::fs::write(prog.join(NOME_LICENCA_SKETCHCRAFT), b"MIT").unwrap();
         let mut origens = vec![OrigemDeComponente {
             id: instalador::pacote::COMPONENTE_OBRIGATORIO.to_string(),
             obrigatorio: true,

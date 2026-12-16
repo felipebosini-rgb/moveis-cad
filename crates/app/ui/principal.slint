@@ -31,6 +31,8 @@ import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, Fre
 import { PainelDaDecoracao, DecoracaoUi } from "decoracao.slint";
 import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { PainelPropriedadesObjeto, PropriedadesObjetoUi } from "propriedades_objeto.slint";
+import { PainelDadosEscritorio, DadosEscritorioUi } from "dados_escritorio.slint";
+export { DadosEscritorioUi } from "dados_escritorio.slint";
 export { PropriedadesObjetoUi } from "propriedades_objeto.slint";
 export { QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { TelaPesoProjeto, PesoProjetoUi, LinhaPesoUi } from "peso_projeto.slint";
@@ -778,6 +780,11 @@ export component Janela inherits Window {
                             texto: "Exportar IFC4…";
                             habilitado: !root.importando;
                             ativado => { SaidasArquitetura.abrir-ifc(); }
+                        }
+                        SeparadorMenu {}
+                        ItemMenu {
+                            texto: "Dados do escritório…";
+                            ativado => { DadosEscritorioUi.abrir(); }
                         }
                         SeparadorMenu {}
                         ItemMenu { texto: "Níveis, cômodos, pisos e forros: painel à direita"; habilitado: false; }
@@ -2716,4 +2723,5 @@ export component Janela inherits Window {
 
     // ---- painel Propriedades do objeto (a parede ou a abertura selecionada na planta)
     if PropriedadesObjetoUi.aberto: PainelPropriedadesObjeto { }
+    if DadosEscritorioUi.aberto: PainelDadosEscritorio { }
 }

@@ -67,7 +67,7 @@ mod vaos_largos;
 
 pub use abas::{Aba, AreaDeVistas};
 pub use camera::{Camera, TipoProjecao, VistaPronta};
-pub use configuracao::{Configuracao, ModoDeTrabalho};
+pub use configuracao::{Configuracao, DadosDoEscritorio, ModoDeTrabalho};
 pub use correr::{
     CorrerRef, FolhaNoPainel, ItemDoPainel, PainelDasPortasDeCorrer, ResultadoDoCorrer,
     ler_largura_da_folha,

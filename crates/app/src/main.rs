@@ -40,6 +40,9 @@ mod ceu_ui;
 mod conferir_planta_ui;
 mod configuracao_disco;
 mod correr_ui;
+#[cfg(test)]
+mod dados_escritorio_teste;
+mod dados_escritorio_ui;
 mod decoracao_ui;
 mod edicao_movel_ui;
 mod exportacao_ui;
@@ -1735,6 +1738,7 @@ fn main() {
     decoracao_ui::ligar(&ctx);
     quarentena_ui::ligar(&ctx);
     propriedades_objeto_ui::ligar(&ctx);
+    dados_escritorio_ui::ligar(&ctx);
     ceu_ui::ligar(&ctx);
     imagem_ui::ligar(&ctx);
     peso_projeto_ui::ligar(&ctx);

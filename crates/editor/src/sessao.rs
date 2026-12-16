@@ -1312,6 +1312,17 @@ impl Sessao {
         &self.configuracao
     }
 
+    /// Troca os dados do escritório (aparados) e devolve a configuração para o programa gravar. Não
+    /// mexe no projeto: os dados são da pessoa, e o carimbo os copia só quando o caderno é gerado.
+    pub fn escolher_dados_do_escritorio(
+        &mut self,
+        dados: crate::configuracao::DadosDoEscritorio,
+    ) -> &Configuracao {
+        self.configuracao
+            .escolher_dados_do_escritorio(dados.aparados());
+        &self.configuracao
+    }
+
     // ------------------------------------------------------------ leitura
 
     pub fn projeto(&self) -> &Projeto {

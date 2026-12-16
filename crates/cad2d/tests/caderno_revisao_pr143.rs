@@ -701,3 +701,100 @@ fn r6_cotas_verticais_iguais_saem_uma_vez_so() {
         assert!(rep.is_empty(), "intervalos de cota repetidos na pilha da esquerda (x, z0, z1): {rep:?}");
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// R7 (MENOR): o campo `prancha` da pendência diz pranchas que existem no plano.
+// ---------------------------------------------------------------------------------------
+
+/// Cada prancha citada numa pendência do plano existe no plano (pelo nome).
+fn pranchas_citadas_que_nao_existem(p: &Projeto, opcoes: &OpcoesDoCaderno) -> Vec<String> {
+    let plano = gerar(p, opcoes);
+    let nomes: Vec<&str> = plano.pranchas.iter().map(|x| x.nome.as_str()).collect();
+    let mut faltam = Vec::new();
+    for pend in &plano.pendencias {
+        for trecho in pend.prancha.split(", ") {
+            if !nomes.contains(&trecho) {
+                faltam.push(format!("{} -> {trecho:?}", pend.campo));
+            }
+        }
+    }
+    faltam
+}
+
+/// R7 (o caso do revisor): com `incluir_cobertura = false` não há prancha de cobertura, e a
+/// pendência de caimento não pode apontar "Planta de Cobertura".
+#[test]
+fn r7_pendencia_de_caimento_sem_cobertura_nao_aponta_planta_de_cobertura() {
+    let casa = casa_d7::montar_casa_d7_completa();
+    let opcoes = OpcoesDoCaderno {
+        incluir_cobertura: false,
+        ..OpcoesDoCaderno::default()
+    };
+    let plano = gerar(&casa.projeto, &opcoes);
+    let caimento = plano
+        .pendencias
+        .iter()
+        .find(|p| p.campo.ends_with(".caimento"))
+        .expect("a casa tem uma água sem caimento");
+    assert!(
+        !caimento.prancha.contains("Planta de Cobertura"),
+        "sem prancha de cobertura: {:?}",
+        caimento.prancha
+    );
+    assert_eq!(caimento.prancha, "Corte AA, Corte BB");
+}
+
+/// R7: projeto sem nenhum nível (a planta baixa é "Planta Baixa"): a pendência de parede do DWG
+/// aponta essa prancha, e não "Plantas" nem "Planta - sem nível".
+#[test]
+fn r7_projeto_sem_nivel_aponta_a_planta_baixa_real() {
+    let mut p = Projeto::novo("Sem níveis");
+    p.transacao("casa", |tx| {
+        let et = tx.inserir(modelo::Etiqueta {
+            nome: modelo::ETIQUETA_RECONHECIDO_DO_DWG.into(),
+            cor: [0, 128, 255],
+            visivel: true,
+        });
+        let amb = tx.inserir(Ambiente {
+            nome: "Cozinha".into(),
+            pe_direito: 2800.0,
+            ordem: 0,
+            nivel: None,
+            etiquetas: vec![],
+            codigo: 1,
+        });
+        let mut w = parede(amb, (0.0, 0.0), (4000.0, 0.0));
+        w.etiquetas = vec![et];
+        tx.inserir(w);
+        tx.inserir(parede(amb, (4000.0, 0.0), (4000.0, 3000.0)));
+        Ok(())
+    })
+    .expect("projeto");
+    let plano = gerar(&p, &OpcoesDoCaderno::default());
+    let dwg = plano
+        .pendencias
+        .iter()
+        .find(|x| x.motivo.contains("DWG"))
+        .expect("a parede do DWG vira pendência");
+    assert_eq!(dwg.prancha, "Planta Baixa, Corte AA, Corte BB", "{dwg:?}");
+}
+
+/// R7: em casas com as opções padrão e com cobertura desligada, toda prancha citada numa pendência do
+/// plano é uma prancha do plano.
+#[test]
+fn r7_toda_prancha_citada_existe_no_plano() {
+    let casa = casa_d7::montar_casa_d7_completa();
+    let padrao = OpcoesDoCaderno::default();
+    let sem_cobertura = OpcoesDoCaderno {
+        incluir_cobertura: false,
+        ..OpcoesDoCaderno::default()
+    };
+    let sem_quadros = OpcoesDoCaderno {
+        incluir_quadros: false,
+        ..OpcoesDoCaderno::default()
+    };
+    for opcoes in [&padrao, &sem_cobertura, &sem_quadros] {
+        let faltam = pranchas_citadas_que_nao_existem(&casa.projeto, opcoes);
+        assert!(faltam.is_empty(), "pranchas citadas que o plano não tem: {faltam:?}");
+    }
+}

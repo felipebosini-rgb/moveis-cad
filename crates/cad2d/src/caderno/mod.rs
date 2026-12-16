@@ -8,7 +8,7 @@
 //! Todas as rotinas geométricas e de planejamento são **puras e determinísticas**: a mesma
 //! entrada produz sempre o mesmo plano e o mesmo desenho, sem relógio nem sorteio.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use modelo::{
@@ -535,6 +535,41 @@ fn nome_do_nivel(projeto: &Projeto, nivel: Id<Nivel>) -> String {
         .map_or_else(|| "sem nível".to_owned(), |n| n.nome.clone())
 }
 
+/// Nome da prancha da planta de um nível, como o `gerar` a nomeia: "Planta - {nível}", e "Planta
+/// Baixa" quando o projeto não tem nível (R7 da revisão do PR 143).
+fn prancha_da_planta(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> String {
+    match nivel {
+        Some(n) if projeto.niveis().iter().next().is_some() => {
+            format!("Planta - {}", nome_do_nivel(projeto, n))
+        }
+        _ => "Planta Baixa".to_owned(),
+    }
+}
+
+/// O campo `prancha` das pendências diz só as pranchas que o plano tem, pelo nome (R7 da revisão do
+/// PR 143): tira o que o plano não gera (cobertura desligada, quadros desligados). Se nenhuma sobrar,
+/// fica como estava.
+fn pendencias_nas_pranchas_do_plano(
+    pendencias: Vec<Pendencia>,
+    pranchas: &[PranchaPlanejada],
+) -> Vec<Pendencia> {
+    let nomes: HashSet<&str> = pranchas.iter().map(|p| p.nome.as_str()).collect();
+    pendencias
+        .into_iter()
+        .map(|mut p| {
+            let reais: Vec<&str> = p
+                .prancha
+                .split(", ")
+                .filter(|trecho| nomes.contains(trecho))
+                .collect();
+            if !reais.is_empty() {
+                p.prancha = reais.join(", ");
+            }
+            p
+        })
+        .collect()
+}
+
 /// Percorre o projeto e devolve a lista determinística de pendências em aberto.
 pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     let mut lista = Vec::new();
@@ -647,10 +682,7 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
             ApoioDoPonto::Forro { comodo, .. } => projeto.obter(comodo).map(|c| c.nivel),
             _ => None,
         };
-        let prancha = nivel.map_or_else(
-            || "Plantas".to_owned(),
-            |n| format!("Planta - {}", nome_do_nivel(projeto, n)),
-        );
+        let prancha = prancha_da_planta(projeto, nivel);
         if pt.altura.is_none() {
             lista.push(pendencia(
                 TipoDePendencia::CampoVazio,
@@ -812,8 +844,7 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     // 4. Paredes, aberturas: altura e peitoril do perfil, e as marcas do perfil, de conferência e do DWG.
     for (id, p) in projeto.paredes().iter() {
         let obj = IdQualquer::de(id);
-        let nivel = nivel_de_planta_da_parede(projeto, p)
-            .map_or_else(|| "sem nível".to_owned(), |n| nome_do_nivel(projeto, n));
+        let prancha_parede = prancha_da_planta(projeto, nivel_de_planta_da_parede(projeto, p));
         if projeto.campo_a_definir(&p.etiquetas, ETIQUETA_A_DEFINIR_ALTURA) {
             lista.push(pendencia(
                 TipoDePendencia::ValorDoPerfil,
@@ -830,7 +861,7 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 obj,
                 "parede",
                 MOTIVO_PERFIL,
-                format!("Planta - {nivel}"),
+                prancha_parede.clone(),
                 "Parede com dimensão vinda do perfil do escritório.",
             ));
         }
@@ -840,7 +871,7 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 obj,
                 "parede",
                 MOTIVO_CONFERIR,
-                format!("Planta - {nivel}"),
+                prancha_parede.clone(),
                 "Parede marcada como dúvida / a conferir.",
             ));
         }
@@ -850,7 +881,7 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 obj,
                 "parede",
                 MOTIVO_DWG,
-                format!("Planta - {nivel}, {PRANCHA_CORTES}"),
+                format!("{prancha_parede}, {PRANCHA_CORTES}"),
                 "Parede com dimensão reconhecida do DWG, não confirmada.",
             ));
         }
@@ -955,9 +986,9 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     for (id, escada) in projeto.escadas().iter() {
         let obj = IdQualquer::de(id);
         let prancha = format!(
-            "Planta - {}, Planta - {}",
-            nome_do_nivel(projeto, escada.nivel_saida),
-            nome_do_nivel(projeto, escada.nivel_chegada)
+            "{}, {}",
+            prancha_da_planta(projeto, Some(escada.nivel_saida)),
+            prancha_da_planta(projeto, Some(escada.nivel_chegada))
         );
         if projeto.campo_a_definir(&escada.etiquetas, ETIQUETA_A_DEFINIR_NIVEL) {
             lista.push(pendencia(
@@ -2831,10 +2862,11 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         pp.numero = k as u32 + 1;
     }
 
+    let pendencias = pendencias_nas_pranchas_do_plano(pends, &pranchas);
     PlanoDoCaderno {
         vistas,
         pranchas,
-        pendencias: pends,
+        pendencias,
         tem_carimbo_conferir: tem_conferir,
         avisos,
     }

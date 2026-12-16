@@ -138,7 +138,7 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         ("Fachada Sul", 50, 2),
         ("Fachada Leste", 50, 2),
         ("Fachada Oeste", 50, 2),
-        // A planta de piso leva os móveis (só a planta baixa do caderno sai sem eles).
+        // A planta de piso sai sem móveis, como a planta baixa do caderno (P4 da revisão do PR 143).
         ("Planta de piso - Térreo", 50, 34),
         ("Planta de piso - Superior", 50, 30),
         ("Forro - Térreo", 50, 0),

@@ -156,6 +156,22 @@ fn largura_unitaria(texto: &str) -> f64 {
 /// O texto e a altura com que `valor` cabe em `largura` mm: a altura diminui até 55% da `altura`
 /// pedida; se ainda não cabe, o texto é cortado e termina em `...`. Quebra de linha vira espaço.
 pub(crate) fn ajustar_texto(valor: &str, altura: f64, largura: f64) -> (String, f64) {
+    ajustar_texto_ate(valor, altura, largura, altura * 0.55, true)
+}
+
+/// Altura mínima do valor de um atributo do bloco de arquitetura antes do corte, em mm (R3 da revisão do
+/// PR 144): o texto encolhe até aqui, e só então, se os campos que podem ser cortados ainda não cabem, sai com `...`.
+pub(crate) const ALTURA_MINIMA_DO_VALOR: f64 = 1.8;
+
+/// Como [`ajustar_texto`], com a altura mínima `minima` e, se `cortar` é falso, sem corte: o valor sai inteiro
+/// na altura mínima, mesmo que passe da célula.
+fn ajustar_texto_ate(
+    valor: &str,
+    altura: f64,
+    largura: f64,
+    minima: f64,
+    cortar: bool,
+) -> (String, f64) {
     let limpo: String = valor
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -168,9 +184,11 @@ pub(crate) fn ajustar_texto(valor: &str, altura: f64, largura: f64) -> (String, 
     if w1 * altura <= largura {
         return (limpo, altura);
     }
-    let minima = altura * 0.55;
     if w1 * minima <= largura {
         return (limpo, largura / w1);
+    }
+    if !cortar {
+        return (limpo, minima);
     }
     // Corta por busca binária no número de letras.
     let letras: Vec<char> = limpo.chars().collect();
@@ -419,10 +437,24 @@ fn carimbo_de_bloco(
     let posicao = Vetor3D::novo(x1 - caixa.max.x, y0 - caixa.min.y, 0.0);
     // O valor que não cabe na célula (a largura é a até a divisão à direita) diminui ou sai com
     // `...`, como no carimbo padrão: o bloco do carimbo não tem como escapar da célula.
+    // R3 (revisão do PR 144): só o bloco de arquitetura encolhe e corta os valores. O carimbo da empresa
+    // sai como antes (valor inteiro, na altura dele), porque o desenho é dele e não se corta o que o
+    // usuário pôs. No de arquitetura, FOLHA, ESCALA, REVISAO e DATA nunca são cortadas.
+    let arquitetura = nome == NOME_DO_BLOCO_ARQUITETURA;
     let atributos = atributos_da_insercao(&bloco, posicao, 1.0, |def| {
         valor_do_campo(prancha, valores, &def.etiqueta).map(|v| {
+            if !arquitetura {
+                return (v, None);
+            }
             let largura = largura_livre_do_atributo(&bloco, def);
-            let (texto, altura) = ajustar_texto(&v, def.texto.altura, largura);
+            let cortar = !CAMPOS_QUE_NAO_SE_CORTAM.contains(&def.etiqueta.as_str());
+            let (texto, altura) = ajustar_texto_ate(
+                &v,
+                def.texto.altura,
+                largura,
+                ALTURA_MINIMA_DO_VALOR,
+                cortar,
+            );
             (texto, Some(altura))
         })
     });
@@ -844,13 +876,22 @@ pub fn bloco_do_carimbo_arquitetura() -> Bloco {
     bloco
 }
 
-/// A largura, em mm, de que o valor do atributo dispõe na célula: até a divisão (linha vertical) que
-/// fica à direita dele, menos uma folga de 2 mm. Sem divisão à direita, o valor não é apertado
-/// (infinito). Só conta a linha que cobre a altura do texto.
+/// Os campos do bloco de arquitetura que nunca são cortados com `...` (encolhem até 1,8 mm e ficam inteiros).
+const CAMPOS_QUE_NAO_SE_CORTAM: [&str; 4] = ["FOLHA", "ESCALA", "REVISAO", "DATA"];
+
+/// A largura, em mm, de que o valor do atributo dispõe na célula: a faixa entre as divisões (linhas
+/// verticais) que ficam à esquerda e à direita do ponto de alinhamento do texto, menos 2 mm de folga. O
+/// alinhamento horizontal conta: à esquerda, o texto vai até a divisão da direita; à direita, até a da
+/// esquerda; ao centro, até a mais próxima das duas. Sem divisão, a largura é infinita (o valor não é
+/// apertado). Só conta a linha que cobre a altura do texto. Texto girado não entra no ajuste (infinito).
 fn largura_livre_do_atributo(bloco: &Bloco, def: &DefinicaoAtributo) -> f64 {
+    if def.texto.rotacao.abs() > 1e-9 {
+        return f64::INFINITY;
+    }
     let x = def.texto.posicao.x;
     let y0 = def.texto.posicao.y;
     let y1 = y0 + def.texto.altura;
+    let mut esquerda = f64::NEG_INFINITY;
     let mut direita = f64::INFINITY;
     for e in &bloco.entidades {
         let Forma2D::Linha(l) = &e.forma else {
@@ -865,9 +906,18 @@ fn largura_livre_do_atributo(bloco: &Bloco, def: &DefinicaoAtributo) -> f64 {
         }
         if l.inicio.x > x + 1e-6 {
             direita = direita.min(l.inicio.x);
+        } else if l.inicio.x < x - 1e-6 {
+            esquerda = esquerda.max(l.inicio.x);
         }
     }
-    direita - x - 2.0
+    match def.texto.alinhamento_h {
+        // Direita: o texto termina em x.
+        2 => x - esquerda - 2.0,
+        // Centro: o texto cresce para os dois lados de x.
+        1 => 2.0 * (x - esquerda).min(direita - x) - 2.0,
+        // Esquerda (e os demais alinhamentos, tratados como à esquerda): o texto começa em x.
+        _ => direita - x - 2.0,
+    }
 }
 
 #[cfg(test)]

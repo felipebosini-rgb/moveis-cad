@@ -5,12 +5,17 @@
 mod casa_d7;
 mod comum_prancha;
 
-use cad2d::caderno::{OpcoesDoCaderno, aplicar, exportar_pdf_caderno, gerar};
+use cad2d::caderno::{
+    DadosDoCarimboDoCaderno, OpcoesDoCaderno, aplicar, exportar_pdf_caderno, gerar, gerar_com_dados,
+};
 use cad2d::exibicao::FormaPrimitiva;
 use cad2d::prancha::{CacheDeVistas, OpcoesDaPrancha, montar_prancha};
 use cad2d::saida::pdf::OpcoesDoPdf;
-use comum_prancha::{textos, versao};
-use modelo::{Agua, Cobertura, Fase, Forma2D, ModeloDoCarimbo, Nivel, PontoPlanta, Projeto};
+use comum_prancha::{criar_prancha, textos, versao};
+use modelo::{
+    Agua, Bloco, Cobertura, DefinicaoAtributo, Desenho2D, Entidade2D, Fase, Forma2D, Id, Linha,
+    ModeloDoCarimbo, Nivel, PontoPlanta, Prancha, Projeto, Propriedades, Texto, Vetor3D,
+};
 
 /// Largura e altura do bloco de arquitetura (AX-CARIMBO-ARQ), em mm de papel.
 const LARGURA: f64 = 175.0;
@@ -205,5 +210,133 @@ fn r2_selo_conferir_em_toda_fase_com_pendencia() {
     assert!(
         resultados.iter().all(|(_, tela, pdf)| *tela && *pdf),
         "selo CONFERIR (tela, PDF rascunho) por fase: {resultados:?}"
+    );
+}
+
+/// Um bloco com linhas (a divisão de 60 mm, o quadro de 100 x 30) e dois atributos: FOLHA alinhada à
+/// direita junto da borda e PROJETO centrado numa célula de 60 mm (o jeito comum de pôr o número da folha).
+fn bloco_de_empresa_alinhado() -> Bloco {
+    let linha = |a: (f64, f64), b: (f64, f64)| Entidade2D {
+        id: Id::novo(),
+        comuns: Propriedades::default(),
+        forma: Forma2D::Linha(Linha {
+            inicio: Vetor3D::novo(a.0, a.1, 0.0),
+            fim: Vetor3D::novo(b.0, b.1, 0.0),
+        }),
+    };
+    let attdef = |etiqueta: &str, p: (f64, f64), alinhamento_h: i32| Entidade2D {
+        id: Id::novo(),
+        comuns: Propriedades::default(),
+        forma: Forma2D::DefinicaoAtributo(DefinicaoAtributo {
+            texto: Texto {
+                posicao: Vetor3D::novo(p.0, p.1, 0.0),
+                ponto_alinhamento: Vetor3D::novo(p.0, p.1, 0.0),
+                altura: 3.0,
+                alinhamento_h,
+                valor: String::new(),
+                ..Texto::default()
+            },
+            etiqueta: etiqueta.to_owned(),
+            opcoes: 0,
+            pergunta: String::new(),
+        }),
+    };
+    let mut b = Bloco::novo("CARIMBO_ALINHADO");
+    b.entidades = vec![
+        linha((0.0, 0.0), (100.0, 0.0)),
+        linha((100.0, 0.0), (100.0, 30.0)),
+        linha((100.0, 30.0), (0.0, 30.0)),
+        linha((0.0, 30.0), (0.0, 0.0)),
+        linha((60.0, 0.0), (60.0, 30.0)),
+        attdef("FOLHA", (99.0, 5.0), 2),
+        attdef("PROJETO", (30.0, 20.0), 1),
+    ];
+    b
+}
+
+/// R3 (IMPORTANTE): o carimbo da EMPRESA não corta nem encolhe os valores (sai como antes do PR 9b): FOLHA
+/// alinhada à direita continua na prancha e PROJETO centrado sai inteiro. Antes, a largura era medida até a
+/// próxima divisão à direita, sem olhar o alinhamento: a FOLHA sumia e o PROJETO saía "Residência Tavares Exe...".
+#[test]
+fn r3_carimbo_da_empresa_sai_inteiro_com_alinhamento() {
+    let mut p = Projeto::novo("Residência Tavares Exemplo Longo");
+    let (pr, d) = criar_prancha(&mut p, "Planta", 1);
+    p.transacao("bloco", |tx| {
+        tx.alterar(d, |x: &mut Desenho2D| {
+            x.documento.blocos.push(bloco_de_empresa_alinhado())
+        })?;
+        tx.alterar(pr, |x: &mut Prancha| {
+            x.carimbo.modelo = ModeloDoCarimbo::Bloco {
+                nome: "CARIMBO_ALINHADO".to_owned(),
+            };
+        })
+    })
+    .unwrap();
+    let r = montar_prancha(
+        &p,
+        pr,
+        versao(1),
+        &mut CacheDeVistas::novo(),
+        &OpcoesDaPrancha {
+            hoje: "2026-12-16".into(),
+            ..OpcoesDaPrancha::default()
+        },
+    )
+    .unwrap();
+    let t = textos(&r.exibicao);
+    assert!(
+        t.iter().any(|s| s == "1 de 1"),
+        "FOLHA alinhada à direita sumiu do carimbo da empresa: {t:?}"
+    );
+    assert!(
+        t.iter().any(|s| s == "Residência Tavares Exemplo Longo"),
+        "PROJETO do carimbo da empresa saiu cortado: {t:?}"
+    );
+}
+
+/// R3 (S8, parte de arquitetura): com valores típicos, o escritório e o cliente cabem reduzindo o texto (até
+/// 1,8 mm), sem `...`. O endereço longo e o contato não cabem nem a 1,8 mm: são o R10 (redistribuição).
+#[test]
+fn r3_endereco_e_escritorio_cabem_reduzindo_o_texto() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let endereco = "Rua Professor Doutor Antônio de Almeida Prado, 1234, apto 56 - Jardim Paulistano, São Paulo/SP";
+    casa.projeto
+        .transacao("meta", |tx| {
+            tx.alterar_meta(|m| {
+                m.cliente = Some("Maria Aparecida dos Santos Oliveira".into());
+                m.endereco = Some(endereco.into());
+            });
+            Ok(())
+        })
+        .unwrap();
+    let escritorio = "Atelier Exemplo Arquitetura e Interiores";
+    let dados = DadosDoCarimboDoCaderno {
+        escritorio: escritorio.into(),
+        arquiteto: "Ana Carolina de Souza Ferreira".into(),
+        registro: "CAU A123456-7".into(),
+        telefone: "(11) 98765-4321".into(),
+        email: "contato@atelierexemplo.com.br".into(),
+        site: "www.atelierexemplo.com.br".into(),
+        carimbo_da_empresa: None,
+    };
+    let plano = gerar_com_dados(&casa.projeto, &OpcoesDoCaderno::default(), &dados);
+    let res = aplicar(&mut casa.projeto, &plano).unwrap();
+    let id = res.pranchas_criadas[1];
+    let ex = montar_prancha(
+        &casa.projeto,
+        id,
+        versao(1),
+        &mut CacheDeVistas::novo(),
+        &OpcoesDaPrancha::default(),
+    )
+    .unwrap();
+    let t = textos(&ex.exibicao);
+    assert!(
+        t.iter().any(|s| s == "Maria Aparecida dos Santos Oliveira"),
+        "cliente cortado: {t:?}"
+    );
+    assert!(
+        t.iter().any(|s| s == escritorio),
+        "escritório cortado: {t:?}"
     );
 }

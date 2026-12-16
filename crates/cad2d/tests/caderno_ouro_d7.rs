@@ -96,7 +96,9 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             ("Planta de piso - Superior", 12, a3),
             ("Forro - Térreo", 13, a3),
             ("Forro - Superior", 14, a3),
-            ("Quadros", 15, a3),
+            ("Pontos - Térreo", 15, a3),
+            ("Pontos - Superior", 16, a3),
+            ("Quadros", 17, a3),
         ]
     );
 
@@ -129,6 +131,8 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         ("Planta de piso - Superior", 50, 30),
         ("Forro - Térreo", 50, 0),
         ("Forro - Superior", 50, 0),
+        ("Pontos - Térreo", 50, 34),
+        ("Pontos - Superior", 50, 30),
     ];
     let obtido: Vec<(&str, u32, usize)> = vistas
         .iter()
@@ -193,7 +197,9 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             "planta",
             "planta",
             "forro",
-            "forro"
+            "forro",
+            "planta",
+            "planta"
         ]
     );
 }

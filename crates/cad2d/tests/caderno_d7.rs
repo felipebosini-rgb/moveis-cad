@@ -134,11 +134,11 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
     // D7 (distribuição): uma vista principal por prancha, mais os quadros em prancha própria (A8):
     // 10 vistas (situação, 2 plantas, cobertura, 2 cortes do prédio AA e BB, 4 fachadas), 2 plantas de
     // piso (R1, um por nível com cômodo), 2 plantas de forro (um por nível com forro) e os quadros =
-    // 15 pranchas.
-    assert_eq!(plano1.pranchas.len(), 15);
+    // 15 pranchas, mais 2 plantas de pontos (D7 item 5: uma por nível com ponto) = 17.
+    assert_eq!(plano1.pranchas.len(), 17);
 
     let res = aplicar(&mut casa.projeto, &plano1).expect("aplicar caderno");
-    assert_eq!(res.pranchas_criadas.len(), 15);
+    assert_eq!(res.pranchas_criadas.len(), 17);
     assert!(res.pranchas_preservadas.is_empty());
 
     // Carimbo das pranchas deve carregar CONFERIR.

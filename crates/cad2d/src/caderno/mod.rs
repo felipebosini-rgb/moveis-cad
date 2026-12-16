@@ -2635,6 +2635,25 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         }
     }
 
+    // 5b. Pontos elétricos e hidráulicos (D7 item 5): uma planta por nível que tem ponto, com a
+    // etiqueta de altura (ou A DEFINIR) e a legenda dos tipos.
+    for (id_n, n) in &niveis {
+        if pontos_do_nivel(projeto, Some(*id_n)).is_empty() {
+            continue;
+        }
+        vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
+            definicao: DefinicaoDeVista {
+                nome: format!("Pontos - {}", n.nome),
+                tipo: TipoDaVista::PlantaDoCaderno {
+                    escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
+                    conteudo: ConteudoDaPlanta::Pontos,
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
+    }
+
     // Escolha de folha e escalas (D7): automática pela regra, ou fixa pelas opções (manual).
     let mut avisos: Vec<String> = Vec::new();
     let mut nao_cabem: Vec<usize> = Vec::new();

@@ -12,13 +12,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use modelo::{
-    COR_POR_CAMADA, Camada, Carimbo, DefinicaoDeVista, DirecaoCardeal, Documento2D,
-    ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA,
-    ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO,
-    ETIQUETA_A_DEFINIR_PEITORIL, Entidade2D, EscalaDaVista, EscopoDaVista, Folha, Forma2D,
-    FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
-    Orientacao, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel, Texto,
-    TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
+    ApoioDoPonto, COR_POR_CAMADA, Camada, Carimbo, Comodo, DefinicaoDeVista, DirecaoCardeal,
+    Documento2D, ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA,
+    ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR,
+    ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL, ETIQUETA_RECONHECIDO_DO_DWG,
+    Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Folha, Forma2D, FormatoDaPrancha, Id,
+    IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel, Orientacao, Polilinha,
+    PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel, Texto, TipoAbertura, TipoDaVista,
+    Uuid, Vetor3D, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
@@ -467,32 +468,65 @@ pub enum TipoDePendencia {
 }
 
 /// Uma pendência aberta no projeto que impede a emissão do PDF final (mas permite rascunho com
-/// carimbo `"CONFERIR"`).
+/// carimbo `"CONFERIR"`). Diz o objeto, o campo, o motivo e a prancha onde o valor aparece.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pendencia {
     pub tipo: TipoDePendencia,
     pub objeto: Option<IdQualquer>,
     pub campo: String,
     pub descricao: String,
+    /// Por que a pendência existe: o padrão do perfil sem confirmação, a marca "Reconhecido do DWG",
+    /// o campo em branco que um quadro precisa, o caimento não definido, o contorno côncavo.
+    pub motivo: String,
+    /// Onde o valor aparece no caderno: os nomes das pranchas do plano do caderno.
+    pub prancha: String,
 }
 
-/// Pendência de um campo que veio do padrão do perfil e ainda não foi confirmado.
-fn pendencia_a_definir(objeto: IdQualquer, campo: &str, descricao: &str) -> Pendencia {
+const MOTIVO_PERFIL: &str = "valor do padrão do perfil, ainda não confirmado";
+const MOTIVO_DWG: &str = "valor reconhecido do DWG, ainda não confirmado";
+const MOTIVO_QUADRO: &str = "campo em branco que o quadro precisa";
+const MOTIVO_CAIMENTO: &str = "caimento da água não definido";
+const MOTIVO_CONCAVO: &str = "contorno côncavo: o telhado precisa de conferência";
+const MOTIVO_CONFERIR: &str = "marcado para conferência";
+
+const PRANCHA_CORTES: &str = "Corte AA, Corte BB";
+const PRANCHA_QUADROS: &str = "Quadros";
+const PRANCHA_COBERTURA: &str = "Planta de Cobertura, Corte AA, Corte BB";
+
+/// Uma pendência do objeto, com o campo, o motivo, a prancha e a descrição.
+fn pendencia(
+    tipo: TipoDePendencia,
+    objeto: IdQualquer,
+    campo: &str,
+    motivo: &str,
+    prancha: impl Into<String>,
+    descricao: impl Into<String>,
+) -> Pendencia {
     Pendencia {
-        tipo: TipoDePendencia::ValorDoPerfil,
+        tipo,
         objeto: Some(objeto),
         campo: campo.to_owned(),
-        descricao: descricao.to_owned(),
+        descricao: descricao.into(),
+        motivo: motivo.to_owned(),
+        prancha: prancha.into(),
     }
+}
+
+/// Nome do nível, ou "sem nível" se ele não existe no projeto.
+fn nome_do_nivel(projeto: &Projeto, nivel: Id<Nivel>) -> String {
+    projeto
+        .obter(nivel)
+        .map_or_else(|| "sem nível".to_owned(), |n| n.nome.clone())
 }
 
 /// Percorre o projeto e devolve a lista determinística de pendências em aberto.
 pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     let mut lista = Vec::new();
 
-    // Mapa de etiquetas especiais (valor do perfil / dúvida / a conferir).
-    let mut et_perfil = Vec::new();
-    let mut et_conferir = Vec::new();
+    // Mapa de etiquetas especiais (valor do perfil / dúvida / a conferir / reconhecido do DWG).
+    let mut et_perfil: Vec<Id<Etiqueta>> = Vec::new();
+    let mut et_conferir: Vec<Id<Etiqueta>> = Vec::new();
+    let mut et_dwg: Vec<Id<Etiqueta>> = Vec::new();
     for (id, et) in projeto.etiquetas().iter() {
         let nome = et.nome.trim().to_ascii_lowercase();
         if nome.contains("perfil") {
@@ -500,66 +534,115 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
         } else if nome.contains("conferir") || nome.contains("duvida") || nome.contains("dúvida") {
             et_conferir.push(id);
         }
+        if et.nome.trim() == ETIQUETA_RECONHECIDO_DO_DWG {
+            et_dwg.push(id);
+        }
     }
+    let marcado =
+        |etiquetas: &[Id<Etiqueta>], de: &[Id<Etiqueta>]| etiquetas.iter().any(|e| de.contains(e));
 
-    // 1. Coberturas: águas sem caimento definido.
+    // 1. Coberturas: contorno côncavo, águas sem caimento, valores do perfil e do DWG.
     let mut coberturas: Vec<_> = projeto.coberturas().iter().collect();
     coberturas.sort_by_key(|(id, _)| *id);
     for (indice, (id, cob)) in coberturas.into_iter().enumerate() {
+        let obj = IdQualquer::de(id);
         // S1: contorno não convexo com 2+ águas sai plano nas vistas, no 3D e no IFC: precisa conferir.
         if cob.contorno_nao_convexo_com_varias_aguas() {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ItemNaoConferido,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "contorno".to_owned(),
-                descricao: format!(
+            lista.push(pendencia(
+                TipoDePendencia::ItemNaoConferido,
+                obj,
+                "contorno",
+                MOTIVO_CONCAVO,
+                PRANCHA_COBERTURA,
+                format!(
                     "Cobertura {}: contorno não convexo com várias águas, conferir",
                     indice + 1
                 ),
-            });
+            ));
+        } else if cob.aguas.len() < 2 && !modelo::poligono_convexo(&cob.contorno) {
+            lista.push(pendencia(
+                TipoDePendencia::ItemNaoConferido,
+                obj,
+                "contorno",
+                MOTIVO_CONCAVO,
+                PRANCHA_COBERTURA,
+                format!(
+                    "Cobertura {}: contorno côncavo, conferir o caimento e o desenho da água",
+                    indice + 1
+                ),
+            ));
         }
         for (i, agua) in cob.aguas.iter().enumerate() {
             if agua.caimento.is_none() {
-                lista.push(Pendencia {
-                    tipo: TipoDePendencia::CampoVazio,
-                    objeto: Some(IdQualquer::de(id)),
-                    campo: format!("aguas[{i}].caimento"),
-                    descricao: format!(
+                lista.push(pendencia(
+                    TipoDePendencia::CampoVazio,
+                    obj,
+                    &format!("aguas[{i}].caimento"),
+                    MOTIVO_CAIMENTO,
+                    PRANCHA_COBERTURA,
+                    format!(
                         "Cobertura: água {} está sem caimento definido (A DEFINIR).",
                         i + 1
                     ),
-                });
+                ));
             }
         }
-        if cob.etiquetas.iter().any(|e| et_perfil.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ValorDoPerfil,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "cobertura".to_owned(),
-                descricao: "Cobertura usa valores padrão do perfil e precisa de confirmação."
-                    .to_owned(),
-            });
+        if marcado(&cob.etiquetas, &et_perfil) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "cobertura",
+                MOTIVO_PERFIL,
+                PRANCHA_COBERTURA,
+                "Cobertura usa valores padrão do perfil e precisa de confirmação.",
+            ));
         }
-        if cob.etiquetas.iter().any(|e| et_conferir.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ItemNaoConferido,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "cobertura".to_owned(),
-                descricao: "Cobertura marcada para conferência.".to_owned(),
-            });
+        if marcado(&cob.etiquetas, &et_conferir) {
+            lista.push(pendencia(
+                TipoDePendencia::ItemNaoConferido,
+                obj,
+                "cobertura",
+                MOTIVO_CONFERIR,
+                PRANCHA_COBERTURA,
+                "Cobertura marcada para conferência.",
+            ));
+        }
+        if marcado(&cob.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "cobertura",
+                MOTIVO_DWG,
+                PRANCHA_COBERTURA,
+                "Cobertura com valores reconhecidos do DWG, não confirmados.",
+            ));
         }
     }
 
-    // 2. Pontos de instalação: altura None.
+    // 2. Pontos de instalação: altura em branco, e os valores do perfil, do DWG e de conferência.
     let mut pontos: Vec<_> = projeto.pontos().iter().collect();
     pontos.sort_by_key(|(id, _)| *id);
     for (id, pt) in pontos {
+        let obj = IdQualquer::de(id);
+        let nivel = match pt.apoio {
+            ApoioDoPonto::Parede { parede, .. } => projeto
+                .obter(parede)
+                .and_then(|p| nivel_de_planta_da_parede(projeto, p)),
+            ApoioDoPonto::Forro { comodo, .. } => projeto.obter(comodo).map(|c| c.nivel),
+            _ => None,
+        };
+        let prancha = nivel.map_or_else(
+            || "Plantas".to_owned(),
+            |n| format!("Planta - {}", nome_do_nivel(projeto, n)),
+        );
         if pt.altura.is_none() {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::CampoVazio,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "altura".to_owned(),
-                descricao: format!(
+            lista.push(pendencia(
+                TipoDePendencia::CampoVazio,
+                obj,
+                "altura",
+                "altura da instalação em branco (A DEFINIR)",
+                prancha.clone(),
+                format!(
                     "Ponto {:?} ({}) está sem altura definida (A DEFINIR).",
                     pt.tipo,
                     if pt.observacao.is_empty() {
@@ -568,166 +651,352 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                         &pt.observacao
                     }
                 ),
-            });
+            ));
         }
-        if pt.etiquetas.iter().any(|e| et_perfil.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ValorDoPerfil,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "ponto".to_owned(),
-                descricao: "Ponto usa valor padrão do perfil.".to_owned(),
-            });
+        if marcado(&pt.etiquetas, &et_perfil) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "ponto",
+                MOTIVO_PERFIL,
+                prancha.clone(),
+                "Ponto usa valor padrão do perfil.",
+            ));
         }
-        if pt.etiquetas.iter().any(|e| et_conferir.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ItemNaoConferido,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "ponto".to_owned(),
-                descricao: "Ponto marcado para conferência.".to_owned(),
-            });
+        if marcado(&pt.etiquetas, &et_conferir) {
+            lista.push(pendencia(
+                TipoDePendencia::ItemNaoConferido,
+                obj,
+                "ponto",
+                MOTIVO_CONFERIR,
+                prancha.clone(),
+                "Ponto marcado para conferência.",
+            ));
+        }
+        if marcado(&pt.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "ponto",
+                MOTIVO_DWG,
+                prancha,
+                "Ponto com valores reconhecidos do DWG, não confirmados.",
+            ));
         }
     }
 
-    // 3. Pisos e forros sem acabamento descrito.
+    // 3. Pisos e forros sem acabamento descrito (o quadro de acabamentos escreve "A DEFINIR").
+    let nivel_do_comodo = |id_c: Id<Comodo>| -> String {
+        projeto.obter(id_c).map_or_else(
+            || "sem nível".to_owned(),
+            |c| nome_do_nivel(projeto, c.nivel),
+        )
+    };
     let mut pisos: Vec<_> = projeto.pisos().iter().collect();
     pisos.sort_by_key(|(id, _)| *id);
     for (id, piso) in pisos {
+        let prancha = format!(
+            "{PRANCHA_QUADROS}, Planta de piso - {}",
+            nivel_do_comodo(piso.comodo)
+        );
         if piso.acabamento.trim().is_empty() {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::CampoVazio,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "acabamento".to_owned(),
-                descricao: "Piso está sem descrição de acabamento (A DEFINIR).".to_owned(),
-            });
+            lista.push(pendencia(
+                TipoDePendencia::CampoVazio,
+                IdQualquer::de(id),
+                "acabamento",
+                MOTIVO_QUADRO,
+                prancha.clone(),
+                "Piso está sem descrição de acabamento (A DEFINIR).",
+            ));
+        }
+        if marcado(&piso.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                IdQualquer::de(id),
+                "piso",
+                MOTIVO_DWG,
+                prancha,
+                "Piso com valores reconhecidos do DWG, não confirmados.",
+            ));
         }
     }
     let mut forros: Vec<_> = projeto.forros().iter().collect();
     forros.sort_by_key(|(id, _)| *id);
     for (id, forro) in forros {
+        let prancha = format!(
+            "{PRANCHA_QUADROS}, Forro - {}",
+            nivel_do_comodo(forro.comodo)
+        );
         if forro.acabamento.trim().is_empty() {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::CampoVazio,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "acabamento".to_owned(),
-                descricao: "Forro está sem descrição de acabamento (A DEFINIR).".to_owned(),
-            });
+            lista.push(pendencia(
+                TipoDePendencia::CampoVazio,
+                IdQualquer::de(id),
+                "acabamento",
+                MOTIVO_QUADRO,
+                prancha.clone(),
+                "Forro está sem descrição de acabamento (A DEFINIR).",
+            ));
+        }
+        if marcado(&forro.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                IdQualquer::de(id),
+                "forro",
+                MOTIVO_DWG,
+                prancha,
+                "Forro com valores reconhecidos do DWG, não confirmados.",
+            ));
         }
     }
 
-    // 3b. A10: cômodo sem piso (ou forro) cadastrado. O quadro de acabamentos mostra "A DEFINIR"
-    // nesse caso, então a pendência também precisa existir.
-    let mut comodos_sem_acabamento: Vec<_> = projeto.comodos().iter().collect();
-    comodos_sem_acabamento.sort_by_key(|(id, _)| *id);
-    for (id_c, c) in comodos_sem_acabamento {
+    // 3b. A10: cômodo sem piso (ou forro) cadastrado. O quadro de acabamentos mostra "A DEFINIR" nesse
+    // caso, então a pendência também precisa existir. Cômodo com valores do DWG entra aqui também.
+    let mut comodos: Vec<_> = projeto.comodos().iter().collect();
+    comodos.sort_by_key(|(id, _)| *id);
+    for (id_c, c) in comodos {
+        let obj = IdQualquer::de(id_c);
         if !projeto.pisos().iter().any(|(_, p)| p.comodo == id_c) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::CampoVazio,
-                objeto: Some(IdQualquer::de(id_c)),
-                campo: "piso".to_owned(),
-                descricao: format!("Cômodo {}: sem piso cadastrado (A DEFINIR).", c.nome),
-            });
+            lista.push(pendencia(
+                TipoDePendencia::CampoVazio,
+                obj,
+                "piso",
+                MOTIVO_QUADRO,
+                format!(
+                    "{PRANCHA_QUADROS}, Planta de piso - {}",
+                    nivel_do_comodo(id_c)
+                ),
+                format!("Cômodo {}: sem piso cadastrado (A DEFINIR).", c.nome),
+            ));
         }
         if !projeto.forros().iter().any(|(_, f)| f.comodo == id_c) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::CampoVazio,
-                objeto: Some(IdQualquer::de(id_c)),
-                campo: "forro".to_owned(),
-                descricao: format!("Cômodo {}: sem forro cadastrado (A DEFINIR).", c.nome),
-            });
+            lista.push(pendencia(
+                TipoDePendencia::CampoVazio,
+                obj,
+                "forro",
+                MOTIVO_QUADRO,
+                format!("{PRANCHA_QUADROS}, Forro - {}", nivel_do_comodo(id_c)),
+                format!("Cômodo {}: sem forro cadastrado (A DEFINIR).", c.nome),
+            ));
+        }
+        if marcado(&c.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "comodo",
+                MOTIVO_DWG,
+                PRANCHA_QUADROS,
+                format!(
+                    "Cômodo {}: valores reconhecidos do DWG, não confirmados.",
+                    c.nome
+                ),
+            ));
         }
     }
 
-    // 4. Paredes / aberturas / cômodos marcados com etiqueta de perfil ou conferência.
+    // 4. Paredes, aberturas: altura e peitoril do perfil, e as marcas do perfil, de conferência e do DWG.
     for (id, p) in projeto.paredes().iter() {
+        let obj = IdQualquer::de(id);
+        let nivel = nivel_de_planta_da_parede(projeto, p)
+            .map_or_else(|| "sem nível".to_owned(), |n| nome_do_nivel(projeto, n));
         if projeto.campo_a_definir(&p.etiquetas, ETIQUETA_A_DEFINIR_ALTURA) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "altura",
+                MOTIVO_PERFIL,
+                PRANCHA_CORTES,
                 "Altura da parede vem do padrão do perfil (A DEFINIR).",
             ));
         }
-        if p.etiquetas.iter().any(|e| et_perfil.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ValorDoPerfil,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "parede".to_owned(),
-                descricao: "Parede com dimensão vinda do perfil do escritório.".to_owned(),
-            });
+        if marcado(&p.etiquetas, &et_perfil) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "parede",
+                MOTIVO_PERFIL,
+                format!("Planta - {nivel}"),
+                "Parede com dimensão vinda do perfil do escritório.",
+            ));
         }
-        if p.etiquetas.iter().any(|e| et_conferir.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ItemNaoConferido,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "parede".to_owned(),
-                descricao: "Parede marcada como dúvida / a conferir.".to_owned(),
-            });
+        if marcado(&p.etiquetas, &et_conferir) {
+            lista.push(pendencia(
+                TipoDePendencia::ItemNaoConferido,
+                obj,
+                "parede",
+                MOTIVO_CONFERIR,
+                format!("Planta - {nivel}"),
+                "Parede marcada como dúvida / a conferir.",
+            ));
+        }
+        if marcado(&p.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "parede",
+                MOTIVO_DWG,
+                format!("Planta - {nivel}, {PRANCHA_CORTES}"),
+                "Parede com dimensão reconhecida do DWG, não confirmada.",
+            ));
         }
     }
     for (id, ab) in projeto.aberturas().iter() {
+        let obj = IdQualquer::de(id);
+        let prancha = format!("{PRANCHA_CORTES}, {PRANCHA_QUADROS}");
         if projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_ALTURA) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "altura",
+                MOTIVO_PERFIL,
+                prancha.clone(),
                 "Altura da abertura vem do padrão do perfil (A DEFINIR).",
             ));
         }
         if projeto.campo_a_definir(&ab.etiquetas, ETIQUETA_A_DEFINIR_PEITORIL) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "peitoril",
+                MOTIVO_PERFIL,
+                prancha.clone(),
                 "Peitoril da abertura vem do padrão do perfil (A DEFINIR).",
             ));
         }
-        if ab.etiquetas.iter().any(|e| et_perfil.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ValorDoPerfil,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "abertura".to_owned(),
-                descricao: "Abertura com medida vinda do perfil do escritório.".to_owned(),
-            });
+        if marcado(&ab.etiquetas, &et_perfil) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "abertura",
+                MOTIVO_PERFIL,
+                PRANCHA_QUADROS,
+                "Abertura com medida vinda do perfil do escritório.",
+            ));
         }
-        if ab.etiquetas.iter().any(|e| et_conferir.contains(e)) {
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::ItemNaoConferido,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "abertura".to_owned(),
-                descricao: "Abertura marcada como dúvida / a conferir.".to_owned(),
-            });
+        if marcado(&ab.etiquetas, &et_conferir) {
+            lista.push(pendencia(
+                TipoDePendencia::ItemNaoConferido,
+                obj,
+                "abertura",
+                MOTIVO_CONFERIR,
+                PRANCHA_QUADROS,
+                "Abertura marcada como dúvida / a conferir.",
+            ));
+        }
+        if marcado(&ab.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "abertura",
+                MOTIVO_DWG,
+                PRANCHA_QUADROS,
+                "Abertura com medida reconhecida do DWG, não confirmada.",
+            ));
+        }
+        // Folha e folhas do quadro de esquadrias saem do detalhe da abertura. Sem ele, a coluna fica em
+        // branco (o material não entra aqui: ele cai no acabamento, S2).
+        if matches!(ab.tipo, TipoAbertura::Porta | TipoAbertura::Janela) && ab.detalhe.is_none() {
+            lista.push(pendencia(
+                TipoDePendencia::CampoVazio,
+                obj,
+                "detalhe",
+                MOTIVO_QUADRO,
+                PRANCHA_QUADROS,
+                "Esquadria sem detalhe: folha e folhas em branco no quadro de esquadrias.",
+            ));
         }
     }
 
     // 5. Níveis com cota ou pé-direito vindos do padrão do perfil (B8: a cota também conta).
     for (id, nivel) in projeto.niveis().iter() {
+        let obj = IdQualquer::de(id);
         if projeto.campo_a_definir(&nivel.etiquetas, ETIQUETA_A_DEFINIR_COTA) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "cota",
+                MOTIVO_PERFIL,
+                PRANCHA_CORTES,
                 "Cota do nível vem do padrão do perfil (A DEFINIR).",
             ));
         }
         if projeto.campo_a_definir(&nivel.etiquetas, ETIQUETA_A_DEFINIR_PE_DIREITO) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "pe_direito",
+                MOTIVO_PERFIL,
+                PRANCHA_CORTES,
                 "Pé-direito do nível vem do padrão do perfil (A DEFINIR).",
+            ));
+        }
+        if marcado(&nivel.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "nivel",
+                MOTIVO_DWG,
+                PRANCHA_CORTES,
+                format!(
+                    "Nível {}: cota ou pé-direito reconhecidos do DWG, não confirmados.",
+                    nivel.nome
+                ),
             ));
         }
     }
 
     // 6. Escadas com nível de chegada ou patamar vindos do padrão do perfil (B8).
     for (id, escada) in projeto.escadas().iter() {
+        let obj = IdQualquer::de(id);
+        let prancha = format!(
+            "Planta - {}, Planta - {}",
+            nome_do_nivel(projeto, escada.nivel_saida),
+            nome_do_nivel(projeto, escada.nivel_chegada)
+        );
         if projeto.campo_a_definir(&escada.etiquetas, ETIQUETA_A_DEFINIR_NIVEL) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "nivel",
+                MOTIVO_PERFIL,
+                prancha.clone(),
                 "Nível de chegada da escada vem do padrão do perfil (A DEFINIR).",
             ));
         }
         if projeto.campo_a_definir(&escada.etiquetas, ETIQUETA_A_DEFINIR_PATAMAR) {
-            lista.push(pendencia_a_definir(
-                IdQualquer::de(id),
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
                 "patamar",
+                MOTIVO_PERFIL,
+                prancha.clone(),
                 "Patamar da escada vem do padrão do perfil (A DEFINIR).",
+            ));
+        }
+        if marcado(&escada.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                obj,
+                "escada",
+                MOTIVO_DWG,
+                prancha,
+                "Escada com valores reconhecidos do DWG, não confirmados.",
+            ));
+        }
+    }
+
+    // 6b. Lajes com valores reconhecidos do DWG.
+    for (id, laje) in projeto.lajes().iter() {
+        if marcado(&laje.etiquetas, &et_dwg) {
+            lista.push(pendencia(
+                TipoDePendencia::ValorDoPerfil,
+                IdQualquer::de(id),
+                "laje",
+                MOTIVO_DWG,
+                PRANCHA_CORTES,
+                format!(
+                    "Laje {}: valores reconhecidos do DWG, não confirmados.",
+                    laje.nome
+                ),
             ));
         }
     }
@@ -735,27 +1004,29 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     // R4: prancha do caderno com vista que não cabe (marcada pela geração) é pendência. T6: numa
     // prancha editada pela pessoa, a marca pode estar velha (a vista mudou de conteúdo, de escala
     // ou a folha mudou), então a conta é refeita com o conteúdo atual.
-    for (id, prancha) in projeto.pranchas().iter() {
-        let caderno = e_prancha_do_caderno(&prancha.carimbo);
-        if let (true, Some(vista)) = (caderno, prancha.carimbo.campos.get(CAMPO_NAO_CABE)) {
-            let editada = prancha
+    for (id, prancha_obj) in projeto.pranchas().iter() {
+        let caderno = e_prancha_do_caderno(&prancha_obj.carimbo);
+        if let (true, Some(vista)) = (caderno, prancha_obj.carimbo.campos.get(CAMPO_NAO_CABE)) {
+            let editada = prancha_obj
                 .carimbo
                 .campos
                 .get(CAMPO_ORIGEM_CADERNO)
                 .map(String::as_str)
                 == Some(ETIQUETA_EDITADO);
             // Sem a vista para medir, a pendência fica (o PDF final continua recusado).
-            if editada && !vista_nao_cabe_agora(projeto, prancha, vista).unwrap_or(true) {
+            if editada && !vista_nao_cabe_agora(projeto, prancha_obj, vista).unwrap_or(true) {
                 continue;
             }
-            lista.push(Pendencia {
-                tipo: TipoDePendencia::VistaNaoCabe,
-                objeto: Some(IdQualquer::de(id)),
-                campo: "escala".to_owned(),
-                descricao: format!(
+            lista.push(pendencia(
+                TipoDePendencia::VistaNaoCabe,
+                IdQualquer::de(id),
+                "escala",
+                "a vista não cabe na maior folha nem na menor escala",
+                prancha_obj.nome.clone(),
+                format!(
                     "A vista \"{vista}\" não cabe na maior folha nem na menor escala: a prancha sairia cortada."
                 ),
-            });
+            ));
         }
     }
     lista.sort_by(|a, b| {

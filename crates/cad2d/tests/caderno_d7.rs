@@ -108,7 +108,8 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
     let opcoes = OpcoesDoCaderno::default();
 
     // 1. Pendências: 1 água sem caimento + 3 pontos sem altura + 2 do Banheiro Superior sem
-    // piso e sem forro (A10: o quadro mostra "A DEFINIR" para ele, então a pendência também existe) = 6.
+    // piso e sem forro (A10: o quadro mostra "A DEFINIR" para ele, então a pendência também existe)
+    // + 8 esquadrias sem detalhe (folha e folhas em branco no quadro de esquadrias) = 14.
     // Os módulos de piso (um por nível com piso, a paginação não tem módulo no modelo) são outra
     // pendência, de campo `modulo_piso`, e ficam fora desta conta.
     let pends = pendencias(&casa.projeto);
@@ -118,8 +119,8 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
         .collect();
     assert_eq!(
         vazios.len(),
-        6,
-        "esperava 6 campos vazios (1 caimento + 3 alturas + piso e forro do Banheiro Superior), vieram: {vazios:?}"
+        14,
+        "esperava 14 campos vazios (1 caimento + 3 alturas + piso e forro do Banheiro Superior + 8 folhas de esquadria), vieram: {vazios:?}"
     );
     assert!(pode_exportar_pdf_final(&casa.projeto).is_err());
 
@@ -171,7 +172,7 @@ fn caderno_completo_pendencias_bloqueio_pdf_e_exportacao_dxf() {
         exportar_pdf_caderno(&casa.projeto, &res.pranchas_criadas, &op_pr, &op_pdf, false);
     assert!(matches!(
         bloqueado,
-        Err(ErroExportacaoCaderno::PendenciasEmAberto(ref v)) if v.len() == 6
+        Err(ErroExportacaoCaderno::PendenciasEmAberto(ref v)) if v.len() == 14
     ));
 
     // 4. PDF rascunho NUNCA bloqueia e gera PDF 1.7 válido.

@@ -147,6 +147,14 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             "altura",
             "altura",
             "altura",
+            "detalhe",
+            "detalhe",
+            "detalhe",
+            "detalhe",
+            "detalhe",
+            "detalhe",
+            "detalhe",
+            "detalhe",
             "forro",
             "piso"
         ]

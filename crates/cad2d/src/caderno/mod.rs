@@ -4058,16 +4058,29 @@ fn ids_que_saem(
     (pranchas, vistas)
 }
 
+/// S1 (2ª revisão): as FASEs que o caderno antigo, sem o registro dos campos, gravava numa prancha. Numa
+/// prancha sem registro, a FASE com um desses valores é do caderno, não uma edição à mão.
+const FASES_DO_CADERNO_ANTIGO: [&str; 2] = [FASE_PADRAO_CADERNO, CARIMBO_PENDENCIA];
+
 /// P5: as edições que a pessoa fez à mão nos campos do carimbo de uma prancha do caderno, para levá-las à
 /// prancha que a regeneração põe no lugar dela: `(campo, Some(valor))` para o valor novo, `(campo, None)`
 /// para o campo apagado. O que o caderno escreve (o registro, os internos e o selo CONFERIR gerado) não
 /// entra: o plano novo decide esses campos.
 fn edicoes_a_mao(carimbo: &Carimbo) -> Vec<(String, Option<String>)> {
-    let gravados = registro_do_caderno(carimbo).unwrap_or_default();
+    let registro = registro_do_caderno(carimbo);
+    let sem_registro = registro.is_none();
+    let gravados = registro.unwrap_or_default();
     let mut edicoes = Vec::new();
     for (chave, valor) in &carimbo.campos {
         if e_campo_interno_do_caderno(chave)
             || (chave == "OBSERVACOES" && valor == CARIMBO_PENDENCIA)
+        {
+            continue;
+        }
+        // S1: a prancha de antes do registro traz a FASE que o caderno antigo gravou; não é edição à mão.
+        if sem_registro
+            && chave == CAMPO_FASE_CADERNO
+            && FASES_DO_CADERNO_ANTIGO.contains(&valor.as_str())
         {
             continue;
         }

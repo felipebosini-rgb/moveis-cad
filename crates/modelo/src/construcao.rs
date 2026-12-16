@@ -315,6 +315,11 @@ impl Cobertura {
     /// empena, sem água do outro lado, o ponto segue a normal, para a empena não ficar torta. Esquadria
     /// longe demais (mais de 4 x `beiral`, canto agudo) ou quase colinear cai na normal da própria água.
     /// `None` nos mesmos casos que `normal_da_agua`.
+    ///
+    /// Limitação conhecida (R2), não resolvida: com caimentos diferentes nas duas águas do canto, o (x, y)
+    /// é o mesmo, mas a altura de cada água sai do próprio plano e as duas não batem (30% e 50%: -180 e
+    /// -300 no canto). Sobra uma fresta em cunha ao longo do espigão. Ver o teste
+    /// `r2_canto_com_caimentos_de_30_e_50_tem_mesmo_xy_e_z_diferente` em `cobertura_caimentos.rs`.
     pub fn ponto_do_beiral(&self, indice: usize, p: PontoPlanta) -> Option<PontoPlanta> {
         let agua = self.aguas.get(indice)?;
         let k = self.indice_da_aresta(agua.aresta_baixa)?;

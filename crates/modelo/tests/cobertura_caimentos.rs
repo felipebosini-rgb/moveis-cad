@@ -117,3 +117,39 @@ fn s5_quatro_aguas_de_caimentos_diferentes_seguem_o_envelope_de_baixo() {
     }
     assert!(conferidos > 300, "amostra pequena: {conferidos}");
 }
+
+/// R2 (revisão do PR 144): limitação conhecida, documentada e NÃO corrigida nesta rodada. Com caimentos
+/// diferentes, o canto do beiral tem o mesmo (x, y) nas duas águas vizinhas (a esquadria só depende da
+/// planta), mas a altura de cada água sai do próprio plano: a sul (30%) põe o canto em z = -180 e a
+/// oeste (50%) em z = -300. Sobra uma fresta em cunha ao longo do espigão. Quando isso for resolvido
+/// (região sobre o contorno afastado, ver a revisão), este teste tem de mudar.
+#[test]
+fn r2_canto_com_caimentos_de_30_e_50_tem_mesmo_xy_e_z_diferente() {
+    // Retângulo 8000 x 6000, beiral 600. Água sul (aresta 0) a 30%, água oeste (aresta 3) a 50%.
+    let retangulo = vec![
+        PontoPlanta::novo(0.0, 0.0),
+        PontoPlanta::novo(8_000.0, 0.0),
+        PontoPlanta::novo(8_000.0, 6_000.0),
+        PontoPlanta::novo(0.0, 6_000.0),
+    ];
+    let mut cob = cobertura(retangulo, &[(0, 30.0), (3, 50.0)]);
+    cob.beiral = 600.0;
+    let canto = PontoPlanta::novo(0.0, 0.0);
+    let no_sul = cob.ponto_do_beiral(0, canto).expect("canto da água sul");
+    let no_oeste = cob.ponto_do_beiral(1, canto).expect("canto da água oeste");
+    // Índices: a água 0 é a da aresta 0 (sul) e a água 1 é a da aresta 3 (oeste).
+    assert!(
+        (no_sul.x - no_oeste.x).abs() < 1e-6 && (no_sul.y - no_oeste.y).abs() < 1e-6,
+        "o canto da planta é o mesmo nas duas águas: ({}, {}) e ({}, {})",
+        no_sul.x,
+        no_sul.y,
+        no_oeste.x,
+        no_oeste.y
+    );
+    let z_sul = cob.altura_da_agua_em(0, no_sul).expect("altura sul");
+    let z_oeste = cob.altura_da_agua_em(1, no_oeste).expect("altura oeste");
+    assert!(
+        (z_sul + 180.0).abs() < 1e-6 && (z_oeste + 300.0).abs() < 1e-6,
+        "z do canto: sul {z_sul} (esperado -180), oeste {z_oeste} (esperado -300)"
+    );
+}

@@ -639,8 +639,11 @@ mod testes {
         assert_eq!(texto_da_area(Some(obtido / 1_000_000.0)), "1,57 m²");
     }
 
+    /// Um trecho de parede: (início, fim), em mm.
+    type Trecho = ((f64, f64), (f64, f64));
+
     /// Um projeto com um nível, um ambiente nele e as paredes dadas (início, fim), todas do ambiente.
-    fn projeto_com_paredes(paredes: &[((f64, f64), (f64, f64))]) -> Projeto {
+    fn projeto_com_paredes(paredes: &[Trecho]) -> Projeto {
         use modelo::{Ambiente, Fase, LadoReferencia, Parede, PontoPlanta};
         let mut projeto = Projeto::novo("S5");
         projeto
@@ -682,7 +685,7 @@ mod testes {
     }
 
     /// Um retângulo de 4 000 x 3 000 mm de paredes (eixo), fechado.
-    fn retangulo_de_paredes() -> Vec<((f64, f64), (f64, f64))> {
+    fn retangulo_de_paredes() -> Vec<Trecho> {
         vec![
             ((0.0, 0.0), (4000.0, 0.0)),
             ((4000.0, 0.0), (4000.0, 3000.0)),

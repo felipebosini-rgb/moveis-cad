@@ -215,3 +215,46 @@ fn s1_controle_sem_marca_peitoril_e_verga_saem_com_o_numero() {
     assert_eq!(verga.texto, "", "verga sem marca leva o número");
     assert!((verga.medida - 700.0).abs() < 0.5, "{verga:?}");
 }
+
+// ---------------------------------------------------------------------------------------
+// S2 (MENOR): a deduplicação de cotas verticais iguais (R6) nunca descarta um "A DEFINIR". Se
+// qualquer das cotas iguais tem a marca, a que fica leva a marca.
+// ---------------------------------------------------------------------------------------
+
+/// Controle: sem laje, o pé-direito "A DEFINIR" (0 a 2700) sai no corte.
+#[test]
+fn s2_controle_sem_laje_pe_direito_a_definir_aparece() {
+    let (p, n) = sala(None, &[]);
+    let vs = verticais(&corte_da_sala(&p, n));
+    // A pilha da esquerda (x < 0) é a do pé-direito total; a do nível fica à direita.
+    let pe: Vec<_> = vs
+        .iter()
+        .filter(|c| c.x < 0.0 && c.z0.abs() < TOL && (c.z1 - 2700.0).abs() < TOL)
+        .collect();
+    assert!(
+        pe.iter().any(|c| c.texto == "A DEFINIR"),
+        "pé-direito A DEFINIR sem laje: {vs:?}"
+    );
+}
+
+/// Uma laje de topo 2700 (o mesmo intervalo 0 a 2700 do pé-direito) vem antes na pilha. A
+/// deduplicação fica com a cota da laje, e o "A DEFINIR" do pé-direito tem de sobreviver nela.
+#[test]
+fn s2_laje_no_topo_nao_engole_o_a_definir_do_pe_direito() {
+    let (p, n) = sala(Some(2700.0), &[]);
+    let vs = verticais(&corte_da_sala(&p, n));
+    // Só a pilha da esquerda (x < 0): a cota do nível, à direita, tem o mesmo intervalo por outro motivo.
+    let no_intervalo: Vec<_> = vs
+        .iter()
+        .filter(|c| c.x < 0.0 && c.z0.abs() < TOL && (c.z1 - 2700.0).abs() < TOL)
+        .collect();
+    assert_eq!(
+        no_intervalo.len(),
+        1,
+        "o intervalo 0 a 2700 sai uma vez só: {vs:?}"
+    );
+    assert_eq!(
+        no_intervalo[0].texto, "A DEFINIR",
+        "a cota que ficou perdeu o A DEFINIR do pé-direito: {vs:?}"
+    );
+}

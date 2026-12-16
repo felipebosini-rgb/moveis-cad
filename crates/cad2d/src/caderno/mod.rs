@@ -1906,6 +1906,20 @@ struct EscolhaDeFolhas {
     avisos: Vec<String>,
     /// Vistas que não cabem nem na maior folha, na menor escala (R4: viram pendência).
     nao_cabem: Vec<usize>,
+    /// Caixa de cada vista na escala escolhida (R9: medida uma vez, na escolha; as elevações a reusam).
+    caixas: Vec<Option<[f64; 4]>>,
+}
+
+/// Caixa de cada vista na escala que ela leva (`ks[i]`), tirada das medidas já feitas na escolha.
+/// Equivale a medir de novo as vistas com a escala gravada (R9: sem outra passada completa).
+fn caixas_nas_escalas(ctx: &Contexto<'_>, ks: &[usize]) -> Vec<Option<[f64; 4]>> {
+    (0..ctx.n)
+        .map(|i| {
+            ctx.medidas
+                .get(ks[i])
+                .and_then(|m| m.get(i).copied().flatten())
+        })
+        .collect()
 }
 
 /// Escolhe a folha e as escalas das vistas pela regra do D7, e grava a escala em cada vista.
@@ -2109,6 +2123,7 @@ fn escolher_escala_primeiro(
         nao_cabem.push(i);
     }
     EscolhaDeFolhas {
+        caixas: caixas_nas_escalas(ctx, &ks),
         ks,
         folhas: folhas_das_vistas,
         folha_comum,
@@ -2140,6 +2155,7 @@ fn escolher_menor_folha_primeiro(
         .unwrap_or(FormatoDaPrancha::A3_PAISAGEM);
     match achou {
         Some((folha, ks)) => EscolhaDeFolhas {
+            caixas: caixas_nas_escalas(ctx, &ks),
             ks,
             folhas: vec![folha; n],
             folha_comum: folha,
@@ -2155,6 +2171,7 @@ fn escolher_menor_folha_primeiro(
             );
             let nao_cabem = ctx.nao_cabem(&ids, &ks, janela_util_da_folha(&maior));
             EscolhaDeFolhas {
+                caixas: caixas_nas_escalas(ctx, &ks),
                 ks,
                 folhas: vec![maior; n],
                 folha_comum: maior,
@@ -2730,12 +2747,15 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
     let mut avisos: Vec<String> = Vec::new();
     let mut nao_cabem: Vec<usize> = Vec::new();
     // Folha de cada prancha, e a do conjunto comum (T3 da 3ª revisão: a situação pode ter a sua).
+    // R9: as caixas das vistas na escala escolhida, medidas na escolha (quando houve), não de novo.
+    let mut caixas_medidas: Option<Vec<Option<[f64; 4]>>> = None;
     let (formatos, formato_comum): (Vec<FormatoDaPrancha>, FormatoDaPrancha) = if opcoes.automatico
     {
         match escolher_folha_e_escalas(projeto, &mut vistas, opcoes) {
             Ok(escolha) => {
                 avisos.extend(escolha.avisos);
                 nao_cabem = escolha.nao_cabem;
+                caixas_medidas = Some(escolha.caixas);
                 (escolha.folhas, escolha.folha_comum)
             }
             Err(_) => {
@@ -2813,8 +2833,14 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         });
     }
     // As elevações dos molhados: arrumadas em linhas na folha comum, com quebra quando não cabe.
+    let caixas_das_elevacoes = match caixas_medidas {
+        Some(caixas) => caixas,
+        None if indices_elevacoes.is_empty() => Vec::new(),
+        None => caixas_das_vistas_planejadas(projeto, &vistas)
+            .unwrap_or_else(|_| vec![None; vistas.len()]),
+    };
     let grupos = agrupar_elevacoes(
-        projeto,
+        &caixas_das_elevacoes,
         &vistas,
         &formatos,
         &indices_elevacoes,
@@ -2910,14 +2936,12 @@ fn nivel_tem_fase_diferente(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> bool
             .coberturas()
             .iter()
             .any(|(_, x)| fora(x.fase) && no_nivel(x.nivel))
-        || projeto
-            .pisos()
-            .iter()
-            .any(|(_, x)| fora(x.fase) && projeto.obter(x.comodo).is_some_and(|c| no_nivel(c.nivel)))
-        || projeto
-            .forros()
-            .iter()
-            .any(|(_, x)| fora(x.fase) && projeto.obter(x.comodo).is_some_and(|c| no_nivel(c.nivel)))
+        || projeto.pisos().iter().any(|(_, x)| {
+            fora(x.fase) && projeto.obter(x.comodo).is_some_and(|c| no_nivel(c.nivel))
+        })
+        || projeto.forros().iter().any(|(_, x)| {
+            fora(x.fase) && projeto.obter(x.comodo).is_some_and(|c| no_nivel(c.nivel))
+        })
         || pontos_do_nivel(projeto, nivel)
             .iter()
             .any(|pt| fora(pt.fase))
@@ -3080,7 +3104,8 @@ fn elevacoes_dos_comodos_molhados(
             // teste do lado fica a meia espessura + 10 mm do eixo, como `parede_externa` (arquitetura).
             let (nx, ny) = (-uy, ux);
             let folga = meia + 10.0;
-            let olhando_para = if dentro_do_contorno(&c.contorno, mx + nx * folga, my + ny * folga) {
+            let olhando_para = if dentro_do_contorno(&c.contorno, mx + nx * folga, my + ny * folga)
+            {
                 cardeal(-nx, -ny)
             } else if dentro_do_contorno(&c.contorno, mx - nx * folga, my - ny * folga) {
                 cardeal(nx, ny)
@@ -3259,7 +3284,7 @@ fn janelas_em_linhas(
 /// prancha da folha comum enquanto o grupo cabe na grade; a que não cabe abre outra prancha. Elevação
 /// que não sai na folha comum (ou não tem caixa) sai sozinha, na folha dela.
 fn agrupar_elevacoes(
-    projeto: &Projeto,
+    caixas: &[Option<[f64; 4]>],
     vistas: &[VistaPlanejada],
     formatos: &[FormatoDaPrancha],
     indices: &[usize],
@@ -3268,9 +3293,7 @@ fn agrupar_elevacoes(
     if indices.is_empty() {
         return Vec::new();
     }
-    let caixas =
-        caixas_das_vistas_planejadas(projeto, vistas).unwrap_or_else(|_| vec![None; vistas.len()]);
-    let tamanho = |i: usize| tamanho_no_papel(&caixas, vistas, i);
+    let tamanho = |i: usize| tamanho_no_papel(caixas, vistas, i);
     let mut grupos: Vec<(FormatoDaPrancha, Vec<usize>)> = Vec::new();
     let mut atual: Vec<usize> = Vec::new();
     for &i in indices {

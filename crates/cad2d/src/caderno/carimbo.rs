@@ -17,14 +17,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use modelo::{
-    Camada, Carimbo, Forma2D, FormatoDaPrancha, MargensDaPrancha, ModeloDoCarimbo, PontoPlanta,
-    Projeto,
+    Bloco, Camada, Carimbo, Documento2D, Entidade2D, Forma2D, FormatoDaPrancha, Id, Insercao,
+    MargensDaPrancha, ModeloDoCarimbo, PontoPlanta, Prancha, Projeto, Propriedades, Uuid,
 };
 
 use crate::prancha::PacoteDoCarimbo;
 use crate::prancha::carimbo::{
     CAMADA_CARIMBO, CAMADA_CARIMBO_TEXTO, LARGURA_DO_CARIMBO_ARQUITETURA,
-    altura_do_carimbo_arquitetura, bloco_do_carimbo_arquitetura,
+    NOME_DO_BLOCO_ARQUITETURA, altura_do_carimbo, altura_do_carimbo_arquitetura,
+    bloco_do_carimbo_arquitetura,
 };
 use crate::vistas::CAMADA_REF_TERRENO;
 
@@ -129,6 +130,87 @@ pub fn cabe_o_bloco_de_arquitetura(formato: &FormatoDaPrancha, margens: &Margens
     let lu = largura - margens.esquerda - margens.direita;
     let au = altura - margens.superior - margens.inferior;
     lu + 1e-9 >= LARGURA_DO_CARIMBO_ARQUITETURA && au + 1e-9 >= altura_do_carimbo_arquitetura()
+}
+
+/// Qual carimbo leva embaixo a prancha do caderno, para reservar a altura certa na grade das vistas
+/// (R1 da revisão do PR 144): o de arquitetura (80 mm), o padrão antigo (52 mm) ou o da empresa
+/// (a altura da caixa do bloco dele).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum AlturaDoCarimbo {
+    /// O bloco de arquitetura, ou o padrão antigo se a folha é pequena demais para ele.
+    Arquitetura,
+    /// O carimbo padrão antigo, sem bloco (prancha que já saiu assim).
+    Padrao,
+    /// O carimbo da empresa, com a altura dada (mm).
+    Empresa(f64),
+}
+
+impl AlturaDoCarimbo {
+    /// A reserva do plano: o carimbo da empresa, se há, ou o de arquitetura.
+    pub(crate) fn do_plano(empresa: Option<&PacoteDoCarimbo>) -> Self {
+        match empresa {
+            Some(pacote) => Self::Empresa(altura_do_pacote(pacote).unwrap_or(altura_do_carimbo())),
+            None => Self::Arquitetura,
+        }
+    }
+
+    /// A reserva de uma prancha que já existe no projeto: o modelo do carimbo dela e, se for bloco da
+    /// empresa, a altura da caixa desse bloco no desenho da prancha.
+    pub(crate) fn da_prancha(projeto: &Projeto, id: Id<Prancha>, prancha: &Prancha) -> Self {
+        match &prancha.carimbo.modelo {
+            ModeloDoCarimbo::AxiordosPadrao => Self::Padrao,
+            ModeloDoCarimbo::Bloco { nome } if nome == NOME_DO_BLOCO_ARQUITETURA => {
+                Self::Arquitetura
+            }
+            ModeloDoCarimbo::Bloco { nome } => {
+                let altura = projeto
+                    .vista()
+                    .desenho_da_prancha(id)
+                    .and_then(|(_, d)| altura_do_bloco_nomeado(&d.documento.blocos, nome));
+                Self::Empresa(altura.unwrap_or(altura_do_carimbo()))
+            }
+        }
+    }
+
+    /// A altura (mm) reservada embaixo da folha `formato`, com as margens dela.
+    pub(crate) fn para_folha(self, formato: &FormatoDaPrancha) -> f64 {
+        match self {
+            Self::Empresa(altura) => altura,
+            Self::Padrao => altura_do_carimbo(),
+            Self::Arquitetura => {
+                let margens = MargensDaPrancha::nbr_10068(formato);
+                if cabe_o_bloco_de_arquitetura(formato, &margens) {
+                    altura_do_carimbo_arquitetura()
+                } else {
+                    altura_do_carimbo()
+                }
+            }
+        }
+    }
+}
+
+/// A altura da caixa do bloco `nome` (inserido na origem) entre os blocos `blocos`. `None` se o bloco
+/// não existe ou está vazio.
+fn altura_do_bloco_nomeado(blocos: &[Bloco], nome: &str) -> Option<f64> {
+    let mut medida = Documento2D::novo();
+    medida.blocos = blocos.to_vec();
+    medida.modelo.push(Entidade2D {
+        id: Id::de_uuid(Uuid::from_u128(1)),
+        comuns: Propriedades::default(),
+        forma: Forma2D::Insercao(Insercao {
+            nome_bloco: nome.to_owned(),
+            ..Insercao::default()
+        }),
+    });
+    let caixa = crate::documento::limites(&medida)?;
+    Some(caixa.max.y - caixa.min.y)
+}
+
+/// A altura da caixa do bloco do pacote da empresa (com os blocos que ele insere).
+fn altura_do_pacote(pacote: &PacoteDoCarimbo) -> Option<f64> {
+    let mut blocos = pacote.dependencias.clone();
+    blocos.push(pacote.bloco.clone());
+    altura_do_bloco_nomeado(&blocos, pacote.bloco.nome.as_str())
 }
 
 /// A área do terreno em m²: o maior polígono fechado da camada `AX-REF-TERRENO` (o contorno do

@@ -566,12 +566,16 @@ fn folhas_do_plano(plano: &PlanoDoCaderno) -> Vec<(String, String, modelo::Forma
         .collect()
 }
 
-fn a3() -> modelo::FormatoDaPrancha {
-    modelo::FormatoDaPrancha::A3_PAISAGEM
+fn a2() -> modelo::FormatoDaPrancha {
+    modelo::FormatoDaPrancha::Normalizado {
+        serie: modelo::SerieDePapel::A2,
+        orientacao: modelo::Orientacao::Paisagem,
+    }
 }
 
 /// T3 (decisão do coordenador, "escala primeiro"): num lote de 12 x 30 m e num de 40 x 60 m, todas
-/// as plantas, cortes, fachadas, cobertura e forro ficam em A3, como sem a situação. A situação
+/// as plantas, cortes, fachadas, cobertura e forro ficam em A2 (R1: o carimbo de arquitetura tem 80 mm,
+/// então a A3 não comporta 1:50 acima dele), como sem a situação. A situação
 /// leva a maior escala da faixa (1:100 a 1:500) que cabe em A3: 1:200 no lote menor e 1:500 no maior.
 #[test]
 fn t3_situacao_de_terreno_grande_nao_sobe_a_folha_das_plantas() {
@@ -596,8 +600,8 @@ fn t3_situacao_de_terreno_grande_nao_sobe_a_folha_das_plantas() {
             }
             assert_eq!(
                 formato,
-                a3(),
-                "{lote}: {nome} sai em A3, como sem a situação"
+                a2(),
+                "{lote}: {nome} sai em A2, como sem a situação"
             );
         }
         let sem_situacao: Vec<_> = folhas_do_plano(&sem)
@@ -605,8 +609,8 @@ fn t3_situacao_de_terreno_grande_nao_sobe_a_folha_das_plantas() {
             .map(|(_, _, f)| f)
             .collect();
         assert!(
-            sem_situacao.iter().all(|f| *f == a3()),
-            "{lote}: sem a situação, tudo em A3"
+            sem_situacao.iter().all(|f| *f == a2()),
+            "{lote}: sem a situação, tudo em A2"
         );
         let situacao = com
             .vistas
@@ -641,7 +645,7 @@ fn t3_situacao_que_nao_cabe_na_folha_comum_vai_para_a_menor_que_comporta() {
             );
             a1_ou_maior += 1;
         } else if !vista.is_empty() {
-            assert_eq!(formato, a3(), "{nome} sai em A3");
+            assert_eq!(formato, a2(), "{nome} sai em A2 (R1: carimbo de 80 mm)");
         }
     }
     assert_eq!(a1_ou_maior, 1);

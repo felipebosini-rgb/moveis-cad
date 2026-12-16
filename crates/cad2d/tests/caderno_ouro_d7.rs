@@ -75,8 +75,9 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         .iter()
         .map(|pp| (pp.nome.as_str(), pp.numero, pp.formato))
         .collect();
-    let a3 = FormatoDaPrancha::Normalizado {
-        serie: modelo::SerieDePapel::A3,
+    // R1 (revisão do PR 144): o carimbo de arquitetura tem 80 mm; as plantas de 1:50 saem em A2.
+    let a2 = FormatoDaPrancha::Normalizado {
+        serie: modelo::SerieDePapel::A2,
         orientacao: modelo::Orientacao::Paisagem,
     };
     // Ordem da regra do D7 (lista de pranchas): situação, plantas, layout, demolir e construir,
@@ -84,29 +85,28 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
     assert_eq!(
         nomes_pranchas,
         vec![
-            ("Planta de Situação", 1, a3),
-            ("Planta - Térreo", 2, a3),
-            ("Planta - Superior", 3, a3),
-            ("Layout - Térreo", 4, a3),
-            ("Layout - Superior", 5, a3),
-            ("Demolir e construir - Térreo", 6, a3),
-            ("Planta de Cobertura", 7, a3),
-            ("Corte AA", 8, a3),
-            ("Corte BB", 9, a3),
-            ("Fachada Norte", 10, a3),
-            ("Fachada Sul", 11, a3),
-            ("Fachada Leste", 12, a3),
-            ("Fachada Oeste", 13, a3),
-            ("Planta de piso - Térreo", 14, a3),
-            ("Planta de piso - Superior", 15, a3),
-            ("Forro - Térreo", 16, a3),
-            ("Forro - Superior", 17, a3),
-            ("Pontos - Térreo", 18, a3),
-            ("Pontos - Superior", 19, a3),
-            ("Elevações dos molhados 1/3", 20, a3),
-            ("Elevações dos molhados 2/3", 21, a3),
-            ("Elevações dos molhados 3/3", 22, a3),
-            ("Quadros", 23, a3),
+            ("Planta de Situação", 1, a2),
+            ("Planta - Térreo", 2, a2),
+            ("Planta - Superior", 3, a2),
+            ("Layout - Térreo", 4, a2),
+            ("Layout - Superior", 5, a2),
+            ("Demolir e construir - Térreo", 6, a2),
+            ("Planta de Cobertura", 7, a2),
+            ("Corte AA", 8, a2),
+            ("Corte BB", 9, a2),
+            ("Fachada Norte", 10, a2),
+            ("Fachada Sul", 11, a2),
+            ("Fachada Leste", 12, a2),
+            ("Fachada Oeste", 13, a2),
+            ("Planta de piso - Térreo", 14, a2),
+            ("Planta de piso - Superior", 15, a2),
+            ("Forro - Térreo", 16, a2),
+            ("Forro - Superior", 17, a2),
+            ("Pontos - Térreo", 18, a2),
+            ("Pontos - Superior", 19, a2),
+            ("Elevações dos molhados 1/2", 20, a2),
+            ("Elevações dos molhados 2/2", 21, a2),
+            ("Quadros", 22, a2),
         ]
     );
 

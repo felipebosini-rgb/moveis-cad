@@ -40,11 +40,11 @@ pub use logotipo::{
     imagens_do_logotipo,
 };
 
-pub use carimbo::{CAMPO_DO_CADERNO, CarimboPlanejado, DadosDoCarimboDoCaderno};
 use carimbo::{
-    atualizar_campos_do_caderno, campos_do_caderno, modelo_do_carimbo, pacote_de_arquitetura,
-    registro_do_caderno, registro_dos_campos,
+    AlturaDoCarimbo, atualizar_campos_do_caderno, campos_do_caderno, modelo_do_carimbo,
+    pacote_de_arquitetura, registro_do_caderno, registro_dos_campos,
 };
+pub use carimbo::{CAMPO_DO_CADERNO, CarimboPlanejado, DadosDoCarimboDoCaderno};
 
 /// Etiqueta que identifica itens criados pelo gerador automático do caderno.
 pub const ETIQUETA_GERADO: &str = "gerado pelo caderno";
@@ -1343,7 +1343,10 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
                 .map(String::as_str)
                 == Some(ETIQUETA_EDITADO);
             // Sem a vista para medir, a pendência fica (o PDF final continua recusado).
-            if editada && !vista_nao_cabe_agora(projeto, prancha_obj, vista).unwrap_or(true) {
+            let reserva = AlturaDoCarimbo::da_prancha(projeto, id, prancha_obj);
+            if editada
+                && !vista_nao_cabe_agora(projeto, prancha_obj, reserva, vista).unwrap_or(true)
+            {
                 continue;
             }
             lista.push(pendencia(
@@ -2023,14 +2026,22 @@ pub fn caixa_do_documento(doc: &Documento2D) -> Option<[f64; 4]> {
     c[0].is_finite().then_some(c)
 }
 
-/// Janela útil de uma prancha, em mm de papel: a área entre as margens, o carimbo e o espaço do
-/// título embaixo da vista. É a mesma conta de `celulas_da_prancha` para uma vista só.
+/// Janela útil de uma prancha com o carimbo de arquitetura (o caso do caderno sem carimbo da empresa),
+/// em mm de papel. É a mesma conta de `celulas_da_prancha` para uma vista só.
 pub fn janela_util_da_folha(formato: &FormatoDaPrancha) -> (f64, f64) {
+    janela_util_em(formato, AlturaDoCarimbo::Arquitetura)
+}
+
+/// Janela útil da folha `formato` com o carimbo `carimbo` embaixo (mm de papel): a área entre as margens,
+/// menos o carimbo e os 16 mm da grade (5 mm de borda em cima, 18 mm do título). Com o carimbo padrão de
+/// 52 mm, dá a altura de antes (68 mm reservados).
+fn janela_util_em(formato: &FormatoDaPrancha, carimbo: AlturaDoCarimbo) -> (f64, f64) {
     let (larg, alt) = formato.dimensoes();
     let m = MargensDaPrancha::nbr_10068(formato);
+    let reservado = carimbo.para_folha(formato) + 16.0;
     (
         (larg - m.esquerda - m.direita - 20.0).max(30.0),
-        (alt - m.superior - m.inferior - 68.0).max(30.0),
+        (alt - m.superior - m.inferior - reservado).max(30.0),
     )
 }
 
@@ -2047,7 +2058,12 @@ fn cabe_na_janela(caixa: Option<[f64; 4]>, den: u32, janela: (f64, f64)) -> bool
 
 /// T6: se a vista de nome `nome` não cabe na folha atual da prancha, com o conteúdo e a escala que
 /// ela tem agora. `None` se o projeto não tem a vista.
-fn vista_nao_cabe_agora(projeto: &Projeto, prancha: &Prancha, nome: &str) -> Option<bool> {
+fn vista_nao_cabe_agora(
+    projeto: &Projeto,
+    prancha: &Prancha,
+    reserva: AlturaDoCarimbo,
+    nome: &str,
+) -> Option<bool> {
     let (id, definicao) = projeto.vistas().iter().find(|(_, d)| d.nome == nome)?;
     let etiquetas = etiquetas_da_prancha_do_caderno(prancha).unwrap_or(EtiquetasDeComodo::Caderno);
     let documento =
@@ -2056,7 +2072,7 @@ fn vista_nao_cabe_agora(projeto: &Projeto, prancha: &Prancha, nome: &str) -> Opt
     Some(!cabe_na_janela(
         caixa,
         definicao.escala.denominador(),
-        janela_util_da_folha(&prancha.formato),
+        janela_util_em(&prancha.formato, reserva),
     ))
 }
 
@@ -2192,6 +2208,7 @@ fn escolher_folha_e_escalas(
     projeto: &Projeto,
     vistas: &mut [VistaPlanejada],
     opcoes: &OpcoesDoCaderno,
+    reserva: AlturaDoCarimbo,
 ) -> Result<EscolhaDeFolhas, modelo::Erro> {
     let n = vistas.len();
     let configs: Vec<ConfigDaVista> = vistas
@@ -2277,6 +2294,7 @@ fn escolher_folha_e_escalas(
         medidas: &medidas,
         comuns: &do_grupo_comum,
         n,
+        reserva,
     };
     let nomes: Vec<String> = vistas.iter().map(|v| v.definicao.nome.clone()).collect();
     let grupo_escolhido = if primeiro_a_escala {
@@ -2362,7 +2380,7 @@ fn escolher_grupo_escala_primeiro(
             nao_cabem,
         };
     }
-    let janela_maxima = janela_util_da_folha(&maior);
+    let janela_maxima = ctx.janela(&maior);
     let dentro: Vec<Vec<usize>> = faixas
         .iter()
         .map(|f| indices_na_faixa(escalas, *f))
@@ -2429,7 +2447,7 @@ fn escolher_grupo_menor_folha(
     let todas_as_escalas: Vec<usize> = (0..escalas.len()).collect();
     let candidatas = vec![todas_as_escalas; n];
     let achou = folhas.iter().find_map(|folha| {
-        let janela = janela_util_da_folha(folha);
+        let janela = ctx.janela(folha);
         ctx.escolher(grupo, &candidatas, janela)
             .filter(|ks| ctx.cabe_tudo(grupo, ks, janela))
             .map(|ks| (*folha, ks))
@@ -2452,7 +2470,7 @@ fn escolher_grupo_menor_folha(
                 "Nenhuma folha da lista comporta todas as vistas na escala 1:{}: a maior folha sai na menor escala e algumas vistas podem sair cortadas.",
                 escalas[menor]
             );
-            let nao_cabem = ctx.nao_cabem(grupo, &ks, janela_util_da_folha(&maior));
+            let nao_cabem = ctx.nao_cabem(grupo, &ks, ctx.janela(&maior));
             GrupoEscolhido {
                 ks,
                 folha: maior,
@@ -2489,9 +2507,8 @@ fn escolher_vista_avulsa(
         let folha = match cfg.folha {
             FolhaPedida::Fixa(f) => f,
             FolhaPedida::Automatica => {
-                let cabe_sem = |f: &FormatoDaPrancha| {
-                    cabe_sem_folga(caixa, escalas[k], janela_util_da_folha(f))
-                };
+                let cabe_sem =
+                    |f: &FormatoDaPrancha| cabe_sem_folga(caixa, escalas[k], ctx.janela(f));
                 if cabe_sem(&folha_comum) {
                     folha_comum
                 } else {
@@ -2503,7 +2520,7 @@ fn escolher_vista_avulsa(
                 }
             }
         };
-        if cabe_sem_folga(caixa, escalas[k], janela_util_da_folha(&folha)) {
+        if cabe_sem_folga(caixa, escalas[k], ctx.janela(&folha)) {
             return EscolhaAvulsa {
                 k,
                 folha,
@@ -2527,7 +2544,7 @@ fn escolher_vista_avulsa(
     let abaixo = indices_a_partir_do_teto(escalas, faixa);
     match cfg.folha {
         FolhaPedida::Fixa(f) => {
-            let janela = janela_util_da_folha(&f);
+            let janela = ctx.janela(&f);
             if let Some(&k) = dentro.iter().find(|&&k| ctx.cabe(k, i, janela)) {
                 return EscolhaAvulsa {
                     k,
@@ -2562,7 +2579,7 @@ fn escolher_vista_avulsa(
         FolhaPedida::Automatica => {
             if let Some(&k) = dentro
                 .iter()
-                .find(|&&k| ctx.cabe(k, i, janela_util_da_folha(&folha_comum)))
+                .find(|&&k| ctx.cabe(k, i, ctx.janela(&folha_comum)))
             {
                 return EscolhaAvulsa {
                     k,
@@ -2574,7 +2591,7 @@ fn escolher_vista_avulsa(
             let achou = folhas.iter().find_map(|f| {
                 dentro
                     .iter()
-                    .find(|&&k| ctx.cabe(k, i, janela_util_da_folha(f)))
+                    .find(|&&k| ctx.cabe(k, i, ctx.janela(f)))
                     .map(|&k| (*f, k))
             });
             if let Some((f, k)) = achou {
@@ -2591,7 +2608,7 @@ fn escolher_vista_avulsa(
                     nao_cabe: false,
                 };
             }
-            let janela_maxima = janela_util_da_folha(&maior);
+            let janela_maxima = ctx.janela(&maior);
             if let Some(&k) = abaixo.iter().find(|&&k| ctx.cabe(k, i, janela_maxima)) {
                 return EscolhaAvulsa {
                     k,
@@ -2637,9 +2654,16 @@ struct Contexto<'a> {
     medidas: &'a [Vec<Option<[f64; 4]>>],
     comuns: &'a [usize],
     n: usize,
+    /// O carimbo que cada folha leva embaixo (a janela útil desconta a altura dele).
+    reserva: AlturaDoCarimbo,
 }
 
 impl Contexto<'_> {
+    /// A janela útil da folha `f` com o carimbo do plano.
+    fn janela(&self, f: &FormatoDaPrancha) -> (f64, f64) {
+        janela_util_em(f, self.reserva)
+    }
+
     /// Escalas (índices em `escalas`) escolhidas para as vistas `ids`. `candidatas[i]` são as escalas
     /// que a vista `i` pode usar, da maior escala para a menor. Cada vista leva a primeira delas que
     /// cabe na `janela`. As do conjunto comum levam uma escala só, a mais miúda das escolhidas. `None`
@@ -2698,7 +2722,7 @@ impl Contexto<'_> {
     ) -> Option<FormatoDaPrancha> {
         folhas
             .iter()
-            .find(|f| self.cabe_tudo(ids, ks, janela_util_da_folha(f)))
+            .find(|f| self.cabe_tudo(ids, ks, self.janela(f)))
             .copied()
     }
 }
@@ -3197,11 +3221,13 @@ pub fn gerar_com_dados(
     // Escolha de folha e escalas (D7): automática pela regra, ou fixa pelas opções (manual).
     let mut avisos: Vec<String> = avisos_das_elevacoes;
     let mut nao_cabem: Vec<usize> = Vec::new();
+    // R1: a altura do carimbo que cada folha leva embaixo (o de arquitetura, o padrão ou o da empresa).
+    let reserva = AlturaDoCarimbo::do_plano(dados.carimbo_da_empresa.as_ref());
     // Folha de cada prancha, e a do conjunto comum (T3 da 3ª revisão: a situação pode ter a sua).
     // R9: as caixas das vistas na escala escolhida, medidas na escolha (quando houve), não de novo.
     let mut caixas_medidas: Option<Vec<Option<[f64; 4]>>> = None;
     let (formatos, formato_comum): (Vec<FormatoDaPrancha>, FormatoDaPrancha) =
-        match escolher_folha_e_escalas(projeto, &mut vistas, opcoes) {
+        match escolher_folha_e_escalas(projeto, &mut vistas, opcoes, reserva) {
             Ok(escolha) => {
                 avisos.extend(escolha.avisos);
                 nao_cabem = escolha.nao_cabem;
@@ -3301,6 +3327,7 @@ pub fn gerar_com_dados(
         FolhaPedida::Automatica => formato_comum,
     };
     let grupos = agrupar_elevacoes(
+        reserva,
         &caixas_das_elevacoes,
         &vistas,
         &formatos,
@@ -3638,15 +3665,17 @@ fn celulas_da_prancha(
     pp: &PranchaPlanejada,
     caixas: &[Option<[f64; 4]>],
     vistas: &[VistaPlanejada],
+    reserva: AlturaDoCarimbo,
 ) -> Vec<CelulaDaJanela> {
+    let altura_do_carimbo = reserva.para_folha(&pp.formato);
     if pp.em_linhas {
         let tamanhos: Option<Vec<(f64, f64)>> = pp
             .vistas_indices
             .iter()
             .map(|&i| tamanho_no_papel(caixas, vistas, i))
             .collect();
-        if let Some(janelas) =
-            tamanhos.and_then(|t| janelas_em_linhas(&pp.formato, &pp.margens, &t))
+        if let Some(janelas) = tamanhos
+            .and_then(|t| janelas_em_linhas(&pp.formato, &pp.margens, altura_do_carimbo, &t))
         {
             return pp
                 .vistas_indices
@@ -3664,7 +3693,12 @@ fn celulas_da_prancha(
                 .collect();
         }
     }
-    let janelas = janelas_da_grade(&pp.formato, &pp.margens, pp.vistas_indices.len());
+    let janelas = janelas_da_grade(
+        &pp.formato,
+        &pp.margens,
+        altura_do_carimbo,
+        pp.vistas_indices.len(),
+    );
     pp.vistas_indices
         .iter()
         .zip(janelas)
@@ -3680,17 +3714,25 @@ fn celulas_da_prancha(
         .collect()
 }
 
+/// A altura, em mm de papel, em que a grade das vistas acaba embaixo: 7 mm abaixo do topo do carimbo, o
+/// que deixa a janela de baixo 2 mm acima dele (com o carimbo padrão de 52 mm, é o 45 mm de antes).
+/// R1: o carimbo de arquitetura tem 80 mm, e a grade antiga subia até 26 mm por cima do topo dele.
+fn fundo_da_grade(margens: &MargensDaPrancha, altura_do_carimbo: f64) -> f64 {
+    margens.inferior + altura_do_carimbo - 7.0
+}
+
 /// As janelas de `n` vistas na área útil da folha, em mm de papel: (centro x, centro y, largura,
 /// altura). Duas colunas quando há mais de uma vista, da esquerda para a direita e de cima para
 /// baixo.
 fn janelas_da_grade(
     formato: &FormatoDaPrancha,
     margens: &MargensDaPrancha,
+    altura_do_carimbo: f64,
     n: usize,
 ) -> Vec<(f64, f64, f64, f64)> {
     let (larg_f, alt_f) = formato.dimensoes();
     let x0 = margens.esquerda + 5.0;
-    let y0 = margens.inferior + 45.0;
+    let y0 = fundo_da_grade(margens, altura_do_carimbo);
     let x1 = (larg_f - margens.direita - 5.0).max(x0 + 50.0);
     let y1 = (alt_f - margens.superior - 5.0).max(y0 + 50.0);
     let cols = if n <= 1 { 1 } else { 2 };
@@ -3722,6 +3764,11 @@ fn tamanho_no_papel(
     Some(((c[2] - c[0]) / d, (c[3] - c[1]) / d))
 }
 
+/// A reserva de carimbo de um plano já feito (a mesma que o planejamento usou).
+fn reserva_do_plano(carimbo: &CarimboPlanejado) -> AlturaDoCarimbo {
+    AlturaDoCarimbo::do_plano((!carimbo.de_arquitetura).then_some(&carimbo.pacote))
+}
+
 /// Espaço entre duas vistas em linha, e do título embaixo de cada uma, em mm de papel (D7 item 6).
 const ESPACO_ENTRE_VISTAS_MM: f64 = 15.0;
 const ESPACO_DO_TITULO_MM: f64 = 18.0;
@@ -3732,12 +3779,13 @@ const ESPACO_DO_TITULO_MM: f64 = 18.0;
 fn janelas_em_linhas(
     formato: &FormatoDaPrancha,
     margens: &MargensDaPrancha,
+    altura_do_carimbo: f64,
     tamanhos: &[(f64, f64)],
 ) -> Option<Vec<(f64, f64, f64, f64)>> {
     let (larg_f, alt_f) = formato.dimensoes();
     let x0 = margens.esquerda + 5.0;
     let x1 = larg_f - margens.direita - 5.0;
-    let fundo = margens.inferior + 45.0;
+    let fundo = fundo_da_grade(margens, altura_do_carimbo);
     let mut topo = alt_f - margens.superior - 5.0;
     let mut x = x0;
     let mut altura_da_linha = 0.0_f64;
@@ -3766,6 +3814,7 @@ fn janelas_em_linhas(
 /// prancha da folha comum enquanto o grupo cabe na grade; a que não cabe abre outra prancha. Elevação
 /// que não sai na folha comum (ou não tem caixa) sai sozinha, na folha dela.
 fn agrupar_elevacoes(
+    reserva: AlturaDoCarimbo,
     caixas: &[Option<[f64; 4]>],
     vistas: &[VistaPlanejada],
     formatos: &[FormatoDaPrancha],
@@ -3790,7 +3839,8 @@ fn agrupar_elevacoes(
         candidato.push(i);
         let tamanhos: Vec<(f64, f64)> = candidato.iter().filter_map(|&k| tamanho(k)).collect();
         let margens = MargensDaPrancha::nbr_10068(&folha_comum);
-        let cabe = janelas_em_linhas(&folha_comum, &margens, &tamanhos).is_some();
+        let altura = reserva.para_folha(&folha_comum);
+        let cabe = janelas_em_linhas(&folha_comum, &margens, altura, &tamanhos).is_some();
         if atual.is_empty() || cabe {
             atual = candidato;
         } else {
@@ -4147,7 +4197,9 @@ pub fn aplicar_com_registro(
     let caixas = caixas_das_vistas_planejadas(projeto, &plano.vistas)?;
     let mut enquadramentos: Vec<Option<((f64, f64), u32)>> = vec![None; plano.vistas.len()];
     for pp in &plano.pranchas {
-        for celula in celulas_da_prancha(pp, &caixas, &plano.vistas) {
+        for celula in
+            celulas_da_prancha(pp, &caixas, &plano.vistas, reserva_do_plano(&plano.carimbo))
+        {
             let Some(caixa) = caixas.get(celula.v_idx).copied().flatten() else {
                 continue;
             };
@@ -4294,7 +4346,8 @@ pub fn aplicar_com_registro(
                 })?;
             }
 
-            let celulas = celulas_da_prancha(pp, &caixas, &plano.vistas);
+            let celulas =
+                celulas_da_prancha(pp, &caixas, &plano.vistas, reserva_do_plano(&plano.carimbo));
 
             tx.alterar(id_des, |des| {
                 if des.documento.folhas.is_empty() {
@@ -4401,7 +4454,13 @@ mod testes_das_linhas {
         let m = MargensDaPrancha::nbr_10068(&folha);
         // Duas linhas: 140 + 90 e 133 + 180 (com 15 mm entre elas), e o título de 18 mm embaixo.
         let tamanhos = vec![(140.0, 74.0), (90.0, 74.0), (133.0, 77.0), (180.0, 74.0)];
-        let janelas = janelas_em_linhas(&folha, &m, &tamanhos).expect("cabem numa folha A3");
+        let janelas = janelas_em_linhas(
+            &folha,
+            &m,
+            AlturaDoCarimbo::Arquitetura.para_folha(&folha),
+            &tamanhos,
+        )
+        .expect("cabem numa folha A3");
         assert_eq!(janelas.len(), tamanhos.len());
         let (larg, alt) = folha.dimensoes();
         for (i, a) in janelas.iter().enumerate() {
@@ -4418,8 +4477,9 @@ mod testes_das_linhas {
                 a.1 + a.3 / 2.0 <= alt - m.superior,
                 "janela {i} sai pelo topo"
             );
+            // R1: a janela (e o título de 18 mm embaixo dela) fica acima do topo do carimbo de arquitetura.
             assert!(
-                a.1 - a.3 / 2.0 - 18.0 >= m.inferior + 45.0,
+                a.1 - a.3 / 2.0 >= m.inferior + AlturaDoCarimbo::Arquitetura.para_folha(&folha),
                 "janela {i} entra no carimbo"
             );
             for (j, b) in janelas.iter().enumerate().skip(i + 1) {
@@ -4439,8 +4499,24 @@ mod testes_das_linhas {
         let folha = FormatoDaPrancha::A3_PAISAGEM;
         let m = MargensDaPrancha::nbr_10068(&folha);
         let muitas = vec![(140.0, 74.0); 40];
-        assert!(janelas_em_linhas(&folha, &m, &muitas).is_none());
+        assert!(
+            janelas_em_linhas(
+                &folha,
+                &m,
+                AlturaDoCarimbo::Arquitetura.para_folha(&folha),
+                &muitas
+            )
+            .is_none()
+        );
         let larga = vec![(900.0, 74.0)];
-        assert!(janelas_em_linhas(&folha, &m, &larga).is_none());
+        assert!(
+            janelas_em_linhas(
+                &folha,
+                &m,
+                AlturaDoCarimbo::Arquitetura.para_folha(&folha),
+                &larga
+            )
+            .is_none()
+        );
     }
 }

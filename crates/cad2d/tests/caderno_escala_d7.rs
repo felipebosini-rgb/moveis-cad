@@ -77,7 +77,8 @@ fn escala_e_folha_da_casa_pela_regra() {
     );
     let res = aplicar(&mut casa.projeto, &plano).expect("aplicar");
 
-    // 1. Todas as pranchas com a mesma folha: A3 (a situação em 1:100 e as plantas em 1:50 cabem nela).
+    // 1. Todas as pranchas com a mesma folha: A2. R1: o carimbo de arquitetura tem 80 mm e as plantas em
+    // 1:50 não cabem na A3 acima dele (a grade reserva a altura real); a A2 é a menor que comporta.
     let folha = plano.pranchas[0].formato;
     assert!(
         plano.pranchas.iter().all(|p| p.formato == folha),
@@ -86,7 +87,7 @@ fn escala_e_folha_da_casa_pela_regra() {
     assert_eq!(
         folha,
         FormatoDaPrancha::Normalizado {
-            serie: SerieDePapel::A3,
+            serie: SerieDePapel::A2,
             orientacao: Orientacao::Paisagem,
         },
         "a menor folha que comporta as vistas nas escalas da faixa"
@@ -161,6 +162,9 @@ fn regra_antiga_menor_folha_primeiro_continua_por_opcao() {
         ..OpcoesDoCaderno::default()
     };
     let plano = gerar(&casa.projeto, &opcoes);
+    // R1: o carimbo de arquitetura (80 mm) tira 26 mm da grade, e o 1:50 das plantas não cabe na A3. A regra
+    // antiga pega a A3 e a maior escala que cabe nela: 1:75, a escala fixa da situação, que entra na
+    // escolha automática (R7 corrige isso e volta a escolha para 1:100).
     assert_eq!(plano.pranchas[0].formato, FormatoDaPrancha::A3_PAISAGEM);
     let escala = |nome: &str| {
         plano
@@ -170,11 +174,11 @@ fn regra_antiga_menor_folha_primeiro_continua_por_opcao() {
             .map(|v| v.definicao.escala.denominador())
             .expect("vista")
     };
-    assert_eq!(escala("Planta - Térreo"), 50);
-    assert_eq!(escala("Corte AA"), 50);
+    assert_eq!(escala("Planta - Térreo"), 75);
+    assert_eq!(escala("Corte AA"), 75);
     assert_eq!(
         escala("Planta de Cobertura"),
-        50,
+        75,
         "cobertura na escala comum"
     );
     assert_eq!(escala("Planta de Situação"), 75);

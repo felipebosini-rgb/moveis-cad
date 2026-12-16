@@ -75,7 +75,7 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         .iter()
         .map(|pp| (pp.nome.as_str(), pp.numero, pp.formato))
         .collect();
-    // R1 (revisão do PR 144): o carimbo de arquitetura tem 80 mm; as plantas de 1:50 saem em A2.
+    // R1 (revisão do PR 144): o carimbo de arquitetura tem 90 mm; as plantas de 1:50 saem em A2.
     let a2 = FormatoDaPrancha::Normalizado {
         serie: modelo::SerieDePapel::A2,
         orientacao: modelo::Orientacao::Paisagem,

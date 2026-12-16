@@ -30,7 +30,7 @@ fn sobrepoe(a: [f64; 4], b: [f64; 4]) -> f64 {
 }
 
 /// R1 (BLOQUEANTE): nenhuma janela de vista nem desenho da vista entra no carimbo de arquitetura
-/// (175 x 80 mm, no canto inferior direito da área útil), em nenhuma prancha da casa-teste.
+/// (175 x 90 mm, no canto inferior direito da área útil), em nenhuma prancha da casa-teste.
 #[test]
 fn r1_janelas_e_desenho_ficam_fora_do_carimbo_de_arquitetura() {
     let mut casa = casa_d7::montar_casa_d7();

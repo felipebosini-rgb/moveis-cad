@@ -5,14 +5,16 @@
 mod casa_d7;
 
 use cad2d::caderno::{
-    CARIMBO_PENDENCIA, DadosDoCarimboDoCaderno, OpcoesDoCaderno, aplicar, exportar_pdf_caderno,
-    gerar, gerar_com_dados, selo_da_prancha_na_exportacao,
+    CAMPO_NAO_CABE, CARIMBO_PENDENCIA, ConfigDaVista, DadosDoCarimboDoCaderno, EscalaPedida,
+    FolhaPedida, OpcoesDoCaderno, aplicar, exportar_pdf_caderno, gerar, gerar_com_dados,
+    selo_da_prancha_na_exportacao,
 };
 use cad2d::prancha::{OpcoesDaPrancha, PacoteDoCarimbo};
 use cad2d::saida::pdf::OpcoesDoPdf;
 use modelo::{
-    Agua, Ambiente, Bloco, Cobertura, DefinicaoAtributo, Entidade2D, Fase, Forma2D, Id,
-    LadoReferencia, Nivel, Parede, PontoPlanta, Prancha, Projeto, Propriedades, Texto, Vetor3D,
+    Agua, Ambiente, Bloco, Cobertura, DefinicaoAtributo, Entidade2D, Fase, Forma2D,
+    FormatoDaPrancha, Id, LadoReferencia, Nivel, Parede, PontoPlanta, Prancha, Projeto,
+    Propriedades, Texto, Vetor3D,
 };
 
 /// FNV-1a de 64 bits, igual ao do caderno (a impressão digital gravada em `ASSINATURA_CADERNO`).
@@ -477,4 +479,49 @@ fn s5_parede_demolir_nao_conta_na_area() {
     })
     .unwrap();
     assert_eq!(area_construida(&p), base, "a parede demolida ainda conta");
+}
+
+/// S6 (2ª revisão): o que os comentários dizem sobre o 1:50 na A3 é verdade. A planta da casa D7 em 1:50, com a
+/// escala fixa, cabe na A3 paisagem sem folga; com a folga de 10% da escala automática, não cabe, e a
+/// automática escolhe outra escala.
+#[test]
+fn s6_1_50_cabe_a3_sem_folga_e_nao_com_a_folga_da_automatica() {
+    let a3 = FormatoDaPrancha::A3_PAISAGEM;
+    let mut casa = casa_d7::montar_casa_d7();
+    let mut op = OpcoesDoCaderno::default();
+    op.vistas.planta = ConfigDaVista {
+        escala: EscalaPedida::Fixa(50),
+        folha: FolhaPedida::Fixa(a3),
+    };
+    let plano = gerar(&casa.projeto, &op);
+    let res = aplicar(&mut casa.projeto, &plano).unwrap();
+    let planta = res
+        .pranchas_criadas
+        .iter()
+        .find(|id| casa.projeto.obter(**id).unwrap().nome == "Planta - Térreo")
+        .copied()
+        .expect("prancha da planta do Térreo");
+    assert!(
+        !casa
+            .projeto
+            .obter(planta)
+            .unwrap()
+            .carimbo
+            .campos
+            .contains_key(CAMPO_NAO_CABE),
+        "o 1:50 fixo não cabe na A3 sem folga"
+    );
+
+    op.vistas.planta.escala = EscalaPedida::Automatica;
+    let plano2 = gerar(&casa.projeto, &op);
+    let escala = plano2
+        .vistas
+        .iter()
+        .find(|v| v.definicao.nome == "Planta - Térreo")
+        .map(|v| v.definicao.escala.denominador())
+        .expect("vista da planta do Térreo");
+    assert_ne!(
+        escala, 50,
+        "a escala automática pôs 1:50 com a folga de 10%"
+    );
 }

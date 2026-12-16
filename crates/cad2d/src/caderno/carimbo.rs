@@ -149,7 +149,7 @@ pub fn cabe_o_bloco_de_arquitetura(formato: &FormatoDaPrancha, margens: &Margens
 }
 
 /// Qual carimbo leva embaixo a prancha do caderno, para reservar a altura certa na grade das vistas
-/// (R1 da revisão do PR 144): o de arquitetura (80 mm), o padrão antigo (52 mm) ou o da empresa
+/// (R1 da revisão do PR 144): o de arquitetura (90 mm), o padrão antigo (52 mm) ou o da empresa
 /// (a altura da caixa do bloco dele).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum AlturaDoCarimbo {

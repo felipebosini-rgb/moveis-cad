@@ -3753,7 +3753,7 @@ fn celulas_da_prancha(
 
 /// A altura, em mm de papel, em que a grade das vistas acaba embaixo: 7 mm abaixo do topo do carimbo, o
 /// que deixa a janela de baixo 2 mm acima dele (com o carimbo padrão de 52 mm, é o 45 mm de antes).
-/// R1: o carimbo de arquitetura tem 80 mm, e a grade antiga subia até 26 mm por cima do topo dele.
+/// R1: o carimbo de arquitetura tem 90 mm, e a grade antiga subia até 26 mm por cima do topo dele.
 fn fundo_da_grade(margens: &MargensDaPrancha, altura_do_carimbo: f64) -> f64 {
     margens.inferior + altura_do_carimbo - 7.0
 }

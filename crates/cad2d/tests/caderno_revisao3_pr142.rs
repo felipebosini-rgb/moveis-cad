@@ -574,8 +574,8 @@ fn a2() -> modelo::FormatoDaPrancha {
 }
 
 /// T3 (decisão do coordenador, "escala primeiro"): num lote de 12 x 30 m e num de 40 x 60 m, todas
-/// as plantas, cortes, fachadas, cobertura e forro ficam em A2 (R1: o carimbo de arquitetura tem 80 mm,
-/// então a A3 não comporta 1:50 acima dele), como sem a situação. A situação
+/// as plantas, cortes, fachadas, cobertura e forro ficam em A2 (R1: o carimbo de arquitetura tem 90 mm,
+/// então a A3 não comporta 1:50 acima dele com a folga da escala automática), como sem a situação. A situação
 /// leva a maior escala da faixa (1:100 a 1:500) que cabe em A3: 1:200 no lote menor e 1:500 no maior.
 #[test]
 fn t3_situacao_de_terreno_grande_nao_sobe_a_folha_das_plantas() {
@@ -645,7 +645,7 @@ fn t3_situacao_que_nao_cabe_na_folha_comum_vai_para_a_menor_que_comporta() {
             );
             a1_ou_maior += 1;
         } else if !vista.is_empty() {
-            assert_eq!(formato, a2(), "{nome} sai em A2 (R1: carimbo de 80 mm)");
+            assert_eq!(formato, a2(), "{nome} sai em A2 (R1: carimbo de 90 mm)");
         }
     }
     assert_eq!(a1_ou_maior, 1);

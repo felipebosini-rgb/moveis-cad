@@ -340,3 +340,30 @@ fn r3_endereco_e_escritorio_cabem_reduzindo_o_texto() {
         "escritório cortado: {t:?}"
     );
 }
+
+/// R4 (revisão do PR 144): as chaves que o caderno usa para si não são campos livres (o painel da prancha
+/// e a edição à mão as recusam). Os campos que a pessoa preenche continuam livres.
+#[test]
+fn r4_campos_internos_do_caderno_sao_so_as_de_controle() {
+    for chave in [
+        "ORIGEM_CADERNO",
+        "MODO_CADERNO",
+        "NAO_CABE",
+        "ASSINATURA_CADERNO",
+        "CAMPOS_DO_CADERNO",
+    ] {
+        assert!(cad2d::caderno::e_campo_interno_do_caderno(chave), "{chave}");
+    }
+    for chave in [
+        "FASE",
+        "OBSERVACOES",
+        "ESCRITORIO",
+        "DESENHISTA",
+        "REGISTRO",
+    ] {
+        assert!(
+            !cad2d::caderno::e_campo_interno_do_caderno(chave),
+            "{chave}"
+        );
+    }
+}

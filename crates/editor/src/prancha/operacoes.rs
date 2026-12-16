@@ -353,6 +353,12 @@ pub fn definir_campo_do_carimbo(
             "O campo {etiqueta} é automático: o valor sai do projeto e não se edita aqui."
         ));
     }
+    // R4: os campos que o caderno usa para si (origem, modo, assinatura, não coube) não se editam à mão.
+    if cad2d::caderno::e_campo_interno_do_caderno(etiqueta) {
+        return Err(format!(
+            "O campo {etiqueta} é do caderno e não se edita à mão: ele diz ao caderno o que a prancha é."
+        ));
+    }
     let etiqueta = etiqueta.to_owned();
     let valor = valor.trim().to_owned();
     transacao_das_pranchas(mundo, &[prancha], "Campo do carimbo", |tx| {

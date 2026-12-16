@@ -70,6 +70,20 @@ pub const CAMPO_MODO_CADERNO: &str = "MODO_CADERNO";
 /// Chave do `Carimbo::campos` que marca a prancha do caderno cuja vista não cabe nem na maior folha
 /// na menor escala (R4): o valor é o nome da vista. Vira pendência, e a exportação final é recusada.
 pub const CAMPO_NAO_CABE: &str = "NAO_CABE";
+
+/// Se a chave do carimbo é do caderno (a origem, o modo, a assinatura, o que não coube e o registro dos
+/// campos que ele escreveu). Não se mostram nem se editam à mão: apagar uma delas muda o que o caderno
+/// entende da prancha (a regeneração e a pendência de "não cabe"). R4 da revisão do PR 144.
+pub fn e_campo_interno_do_caderno(etiqueta: &str) -> bool {
+    matches!(
+        etiqueta,
+        CAMPO_ORIGEM_CADERNO
+            | CAMPO_MODO_CADERNO
+            | CAMPO_NAO_CABE
+            | CAMPO_ASSINATURA
+            | CAMPO_DO_CADERNO
+    )
+}
 const MODO_CADERNO_PLANTA: &str = "planta";
 const MODO_CADERNO_PISO: &str = "piso";
 

@@ -243,6 +243,7 @@ fn etiquetas_livres_do_bloco(
     let mut livres: Vec<String> = Vec::new();
     for etiqueta in etiquetas_do_bloco(projeto, prancha, nome) {
         if CampoAutomatico::da_etiqueta(&etiqueta).is_none()
+            && !cad2d::caderno::e_campo_interno_do_caderno(&etiqueta)
             && !etiqueta.trim().is_empty()
             && !livres.contains(&etiqueta)
         {
@@ -376,7 +377,10 @@ pub fn calcular_paineis(sessao: &Sessao, ui: &EstadoDaAbaPrancha) -> Paineis {
                 // não tem (sobra de outro carimbo).
                 let mut livres: Vec<String> = etiquetas_livres_do_bloco(projeto, id, &x.carimbo);
                 for etiqueta in x.carimbo.campos.keys() {
-                    if !livres.contains(etiqueta) {
+                    // R4: os campos internos do caderno não aparecem como campos livres.
+                    if !livres.contains(etiqueta)
+                        && !cad2d::caderno::e_campo_interno_do_caderno(etiqueta)
+                    {
                         livres.push(etiqueta.clone());
                     }
                 }

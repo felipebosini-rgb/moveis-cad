@@ -777,6 +777,7 @@ mod testes_cobertura {
 
     use super::{
         COR_COBERTURA as COR_COBERTURA_DO_TESTE, ESPESSURA_TELHADO_MM, malha_da_cobertura,
+        triangular_poligono,
     };
 
     fn retangulo(l: f64, p: f64) -> Vec<PontoPlanta> {
@@ -978,6 +979,9 @@ mod testes_cobertura {
     /// I5: telhado de 4 águas (8000 x 6000, caimento 30%, beiral 600). Antes, cada água empurrava o
     /// canto do beiral só na própria normal: a sul punha o canto em (0, -600) e a oeste em (-600, 0),
     /// e abria uma fenda ao longo de cada espigão. Agora os cantos vão para a esquadria, (-600, -600).
+    /// R9: a conferência é por água, sem `any` na malha inteira. A malha sai com as águas em ordem, cada
+    /// uma com 2 triângulos por triângulo da sua região; cada água tem de ter os dois cantos da sua
+    /// aresta de beiral na própria faixa, na altura -180 (beiral x 30%).
     #[test]
     fn i5_beiral_de_4_aguas_fecha_nos_cantos() {
         let aguas = (0..4)
@@ -989,25 +993,36 @@ mod testes_cobertura {
         let mut cob = cobertura(retangulo(8_000.0, 6_000.0), aguas);
         cob.beiral = 600.0;
         let m = malha_da_cobertura(&cob, 0.0, 0, 0);
-        // Pontos da borda de beiral: a base da placa desce `beiral x caimento` = 180 mm.
+        // Cantos do beiral de cada água, em ordem: sul, leste, norte e oeste.
+        let cantos_de_cada_agua = [
+            [(-600.0, -600.0), (8_600.0, -600.0)],
+            [(8_600.0, -600.0), (8_600.0, 6_600.0)],
+            [(8_600.0, 6_600.0), (-600.0, 6_600.0)],
+            [(-600.0, 6_600.0), (-600.0, -600.0)],
+        ];
         let z_beiral = -600.0 * 0.30;
-        let na_borda: Vec<[f64; 3]> = (0..m.triangulos.len())
-            .flat_map(|ti| m.vertices_do_triangulo(ti))
-            .filter(|v| (v[2] - z_beiral).abs() < 1e-6)
-            .collect();
-        for (x, y) in [
-            (-600.0, -600.0),
-            (8_600.0, -600.0),
-            (8_600.0, 6_600.0),
-            (-600.0, 6_600.0),
-        ] {
-            assert!(
-                na_borda
-                    .iter()
-                    .any(|v| (v[0] - x).abs() < 0.01 && (v[1] - y).abs() < 0.01),
-                "canto do beiral ({x}, {y}) não está na malha: as águas vizinhas se separam"
-            );
+        let mut inicio = 0;
+        for (i, cantos) in cantos_de_cada_agua.iter().enumerate() {
+            let fim = inicio + 2 * triangular_poligono(&cob.regiao_da_agua(i).unwrap()).len();
+            let da_agua: Vec<[f64; 3]> = (inicio..fim)
+                .flat_map(|ti| m.vertices_do_triangulo(ti))
+                .collect();
+            inicio = fim;
+            for &(x, y) in cantos {
+                assert!(
+                    da_agua.iter().any(|v| (v[0] - x).abs() < 0.01
+                        && (v[1] - y).abs() < 0.01
+                        && (v[2] - z_beiral).abs() < 0.01),
+                    "a água {i} não tem o canto do beiral ({x}, {y}, {z_beiral}) na própria faixa: \
+                     as águas vizinhas se separam"
+                );
+            }
         }
+        assert_eq!(
+            inicio,
+            m.triangulos.len(),
+            "sobram triângulos fora das faixas das águas"
+        );
     }
 
     /// Todos os vértices da malha (as duas faces de cada triângulo), como lista de [x, y, z].

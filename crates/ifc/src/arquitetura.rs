@@ -1174,6 +1174,22 @@ mod testes {
             .collect()
     }
 
+    /// R9 (revisão do PR 144): o canto do beiral (-600, -600, -180) é o mesmo nas duas águas que se
+    /// encontram nele (sul e oeste, de 4 águas). Cada água tem de conter o ponto; não basta uma só.
+    #[test]
+    fn r9_canto_do_beiral_e_o_mesmo_nas_duas_aguas_vizinhas() {
+        let cob = cobertura_com_aguas(&[0, 1, 2, 3]);
+        for indice in [0, 3] {
+            let vs = vertices_no_mundo(&cob, indice);
+            assert!(
+                vs.iter().any(|v| (v[0] + 600.0).abs() < 0.01
+                    && (v[1] + 600.0).abs() < 0.01
+                    && (v[2] + 180.0).abs() < 0.01),
+                "a água {indice} não tem o canto do beiral (-600, -600, -180): {vs:?}"
+            );
+        }
+    }
+
     /// R1: telhado de 2 águas com empenas (leste e oeste sem água): a água sul não sai da faixa x em
     /// [0, 8000] e tem os cantos de empena do beiral na normal, (0, -600) e (8000, -600).
     #[test]

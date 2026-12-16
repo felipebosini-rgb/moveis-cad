@@ -136,6 +136,7 @@ mod peca;
 mod planta_modelo;
 pub use planta_modelo::{CamposADefinir, PropriedadesDaAbertura, PropriedadesDaParede};
 mod saidas;
+mod vista_de_corte;
 pub use a_definir::LinhaADefinir;
 pub use saidas::aviso_de_versao_anterior;
 pub use saidas::{LinhaDaPrevia, PreviaDoCaderno};

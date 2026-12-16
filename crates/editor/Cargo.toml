@@ -18,6 +18,8 @@ leitor_ifc.workspace = true
 catalogo.workspace = true
 vista3d.workspace = true
 cad2d.workspace = true
+# Vista 2D do corte 3D (linhas ocultas, PR 2): o cálculo e a saída em vista do cad2d.
+vista_corte = { path = "../vista_corte" }
 # Saídas da arquitetura (B4): quantitativos e IFC4 do projeto, lidos do modelo.
 quantitativos.workspace = true
 ifc.workspace = true

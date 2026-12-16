@@ -294,6 +294,7 @@ dependencies = [
  "slint",
  "slint-build",
  "vista3d",
+ "vista_corte",
 ]
 
 [[package]]

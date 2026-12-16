@@ -1,0 +1,104 @@
+// Diálogo "Gerar vista 2D do corte" (PR 2 das linhas ocultas): a escala (1:E, de 1 a 1000) e a caixa "Mostrar
+// ocultas tracejadas". O cálculo roda fora da janela; ao terminar, o desenho vira um desenho 2D do projeto e abre
+// na Planta. Cancelar descarta o resultado (o cálculo que já começou termina em segundo plano).
+
+import { Paleta, Botao, Dialogo, RotuloGrupo } from "estilo.slint";
+import { CheckBox, LineEdit } from "std-widgets.slint";
+
+export global VistaCorteUi {
+    in property <bool> aberta: false;
+    in property <bool> calculando: false;
+    // Os dois campos são do usuário: o Rust só os preenche ao abrir o diálogo.
+    in-out property <string> escala-texto: "50";
+    in-out property <bool> ocultas: false;
+    in property <string> rotulo-progresso: "";
+    in property <string> erro-mensagem: "";
+
+    callback abrir-tela();
+    callback gerar(string, bool);
+    callback cancelar();
+    callback fechar();
+}
+
+export component TelaVistaCorte inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: #14191e78;
+
+    TouchArea {
+        clicked => {
+            if (!VistaCorteUi.calculando) {
+                VistaCorteUi.fechar();
+            }
+        }
+    }
+
+    Dialogo {
+        largura: 480px;
+        altura: 340px;
+
+        Text {
+            text: "Gerar vista 2D do corte";
+            font-family: Paleta.titulo;
+            font-size: 20px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+        }
+
+        Text {
+            text: "Gera a planta cortada pelo corte 3D como um desenho 2D do projeto, e o abre no CAD 2D.";
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            RotuloGrupo { text: "Escala 1:"; }
+            LineEdit {
+                width: 96px;
+                font-size: 13px;
+                text <=> VistaCorteUi.escala-texto;
+                enabled: !VistaCorteUi.calculando;
+            }
+        }
+
+        CheckBox {
+            text: "Mostrar ocultas tracejadas";
+            checked <=> VistaCorteUi.ocultas;
+            enabled: !VistaCorteUi.calculando;
+        }
+
+        if VistaCorteUi.calculando: Text {
+            text: VistaCorteUi.rotulo-progresso;
+            font-size: 13px;
+            color: Paleta.petroleo;
+            wrap: word-wrap;
+        }
+
+        if VistaCorteUi.erro-mensagem != "": Text {
+            text: VistaCorteUi.erro-mensagem;
+            font-size: 13px;
+            color: Paleta.erro-texto;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            if !VistaCorteUi.calculando: Botao {
+                texto: "Fechar";
+                clicado => { VistaCorteUi.fechar(); }
+            }
+            if !VistaCorteUi.calculando: Botao {
+                texto: "Gerar";
+                clicado => { VistaCorteUi.gerar(VistaCorteUi.escala-texto, VistaCorteUi.ocultas); }
+            }
+            if VistaCorteUi.calculando: Botao {
+                texto: "Cancelar";
+                clicado => { VistaCorteUi.cancelar(); }
+            }
+        }
+    }
+}

@@ -93,6 +93,7 @@ mod tabelas_disco;
 mod teclado;
 mod tipo_de_arquivo;
 mod trabalho_de_bloco;
+mod vista_corte_ui;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -213,6 +214,8 @@ struct Estado {
     /// O painel "Peso do projeto" (etapa Q8a).
     peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto,
     faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto,
+    /// O diálogo "Gerar vista 2D do corte" (menu Exibir, com o corte 3D ligado).
+    vista_corte: vista_corte_ui::EstadoDaVistaCorte,
     /// A janela de prévia de simplificação de blocos (etapa Q8c).
     simplificacao: simplificacao_ui::EstadoDaSimplificacao,
     /// O painel "Gaveteiro" (medidas de construção das gavetas e a prévia 3D).
@@ -1617,6 +1620,7 @@ fn main() {
         painel_peca: peca_ui::EstadoDaPeca::default(),
         peso_projeto: peso_projeto_ui::EstadoDoPesoProjeto::default(),
         faxina_projeto: faxina_projeto_ui::EstadoDaFaxinaProjeto::default(),
+        vista_corte: vista_corte_ui::EstadoDaVistaCorte::default(),
         simplificacao: simplificacao_ui::EstadoDaSimplificacao::default(),
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         correr: correr_ui::EstadoDoCorrer::default(),
@@ -1748,6 +1752,7 @@ fn main() {
     imagem_ui::ligar(&ctx);
     peso_projeto_ui::ligar(&ctx);
     faxina_projeto_ui::ligar(&ctx);
+    vista_corte_ui::ligar(&ctx);
     obra_ui::ligar(&ctx);
     simplificacao_ui::ligar(&ctx);
     ligar!(on_ponteiro, |app,
@@ -2163,6 +2168,18 @@ fn main() {
             faxina_projeto_ui::TIQUE,
             move || {
                 faxina_projeto_ui::tique(&ctx);
+            },
+        );
+    }
+    // A vista 2D do corte (PR 2): o tempo do cálculo e a entrega do desenho chegam por este tique.
+    let tique_da_vista_corte = slint::Timer::default();
+    {
+        let ctx = ctx.clone();
+        tique_da_vista_corte.start(
+            slint::TimerMode::Repeated,
+            vista_corte_ui::TIQUE,
+            move || {
+                vista_corte_ui::tique(&ctx);
             },
         );
     }

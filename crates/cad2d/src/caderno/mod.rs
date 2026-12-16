@@ -342,6 +342,21 @@ pub struct ConfiguracaoDasVistas {
 }
 
 impl ConfiguracaoDasVistas {
+    /// Se todos os tipos estão em automático (escala e folha). É o valor de `"automatico"` que o caderno.json
+    /// grava para o programa de antes (R11 da revisão do PR 144).
+    pub fn todas_automaticas(&self) -> bool {
+        [
+            self.planta,
+            self.corte,
+            self.fachada,
+            self.cobertura,
+            self.situacao,
+            self.elevacao,
+        ]
+        .iter()
+        .all(|c| c.escala == EscalaPedida::Automatica && c.folha == FolhaPedida::Automatica)
+    }
+
     /// Todos os tipos com a mesma folha fixa, e a escala de cada tipo fixa (o modo manual de antes).
     pub fn todas_fixas(
         folha: FormatoDaPrancha,
@@ -749,7 +764,18 @@ pub fn salvar_opcoes(caminho: &Path, opcoes: &OpcoesDoCaderno) -> Result<(), Str
         std::fs::create_dir_all(pai)
             .map_err(|e| format!("Não foi possível criar pasta de configuração: {e}"))?;
     }
-    let json = serde_json::to_string_pretty(opcoes)
+    let mut valor = serde_json::to_value(opcoes)
+        .map_err(|e| format!("Falha ao serializar opções do caderno: {e}"))?;
+    // R11 (revisão do PR 144): o programa de antes lê "automatico" (true é o automático; sem o campo, ele
+    // toma o caderno por manual, A3 e 1:50). Grava o valor que ele entende: true quando tudo é automático.
+    // O programa de antes não lê "vistas", então com uma escala fixa ele usa as dele (ver docs/cad2d-rastreio.md).
+    if let Some(objeto) = valor.as_object_mut() {
+        objeto.insert(
+            "automatico".to_owned(),
+            serde_json::Value::Bool(opcoes.vistas.todas_automaticas()),
+        );
+    }
+    let json = serde_json::to_string_pretty(&valor)
         .map_err(|e| format!("Falha ao serializar opções do caderno: {e}"))?;
     std::fs::write(caminho, json)
         .map_err(|e| format!("Não foi possível gravar opções do caderno: {e}"))

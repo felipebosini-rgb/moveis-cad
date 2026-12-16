@@ -4316,3 +4316,18 @@ passam pela anticolisão; o título "ELEVAÇÃO"/"ESC." das vistas verticais tam
   (vista que não cabe em prancha editada, e teste), T7 01742764 (olhar pela maior parte do nível), T8 2ef45c91 (porta e
   janela do sul fora do AA), T10 6510a656 (modo manual: escala trocada com aviso, ou NAO_CABE com PDF final recusado) e S8 7ec8aa19 (etiqueta do ambiente pelo cômodo de maior área, sem depender da ordem dos Ids).
 - Correção desta nota: o efeito colateral do S6 não desloca a vista no papel (ver acima).
+
+## D7, PR 9b: revisão do PR 144 (R1 a R15)
+
+### Compatibilidade do caderno.json (R11)
+
+- O programa novo grava `"vistas"` (escala e folha de cada tipo) e, desde a R11, também `"automatico"`: `true` quando
+  as seis vistas estão em automático, `false` com alguma escala ou folha fixa.
+- O programa de antes lê `"automatico"`: `true` é o automático; `false` é o manual, e sem o campo ele toma o caderno
+  por manual (A3, 1:50, com aviso). Por isso o campo sai sempre.
+- Limite: o programa de antes não lê `"vistas"`. Com uma escala fixa, `"automatico": false` faz ele usar as escalas
+  dele, não as do arquivo. Se ele regravar o caderno.json, o `"vistas"` some (é campo que ele não conhece): a escala e a
+  folha por tipo voltam ao que ele grava. Não há como evitar isso sem tirar o campo novo, então o programa de antes
+  não deve ser usado sobre um caderno.json gravado pelo novo.
+- No sentido contrário (caderno.json de antes lido pelo programa novo), a leitura segue como antes: `"automatico"`
+  sem `"vistas"` vira escala fixa com as do arquivo, ou o automático, com aviso.

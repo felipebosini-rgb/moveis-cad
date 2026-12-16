@@ -6,7 +6,8 @@ mod casa_d7;
 mod comum_prancha;
 
 use cad2d::caderno::{
-    DadosDoCarimboDoCaderno, OpcoesDoCaderno, aplicar, exportar_pdf_caderno, gerar, gerar_com_dados,
+    DadosDoCarimboDoCaderno, OpcoesDoCaderno, aplicar, carregar_opcoes, exportar_pdf_caderno,
+    gerar, gerar_com_dados, salvar_opcoes,
 };
 use cad2d::exibicao::FormaPrimitiva;
 use cad2d::prancha::{CacheDeVistas, OpcoesDaPrancha, montar_prancha};
@@ -461,6 +462,36 @@ fn r6_nivel_sem_paredes_soma_os_comodos_com_aviso() {
             .any(|a| a.contains("O nível Superior não tem parede")),
         "{avisos:?}"
     );
+}
+
+/// R11 (revisão do PR 144): o caderno.json grava `"automatico"` para o programa de antes: `true` quando
+/// todas as vistas estão em automático, `false` com uma escala fixa. E volta igual quando lido de novo.
+#[test]
+fn r11_caderno_json_grava_automatico_para_o_programa_de_antes() {
+    let dir = std::env::temp_dir().join(format!("r11-automatico-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let caminho = dir.join("caderno.json");
+    let automatico = OpcoesDoCaderno::default();
+    salvar_opcoes(&caminho, &automatico).expect("grava");
+    let texto = std::fs::read_to_string(&caminho).unwrap();
+    let valor: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    assert_eq!(
+        valor["automatico"],
+        serde_json::Value::Bool(true),
+        "{texto}"
+    );
+    let mut fixa = OpcoesDoCaderno::default();
+    fixa.vistas.planta.escala = cad2d::caderno::EscalaPedida::Fixa(50);
+    salvar_opcoes(&caminho, &fixa).expect("grava");
+    let texto = std::fs::read_to_string(&caminho).unwrap();
+    let valor: serde_json::Value = serde_json::from_str(&texto).unwrap();
+    assert_eq!(
+        valor["automatico"],
+        serde_json::Value::Bool(false),
+        "{texto}"
+    );
+    let lido = carregar_opcoes(&caminho).expect("lê");
+    assert_eq!(lido.vistas, fixa.vistas, "a escala fixa volta igual");
 }
 
 /// R4 (revisão do PR 144): as chaves que o caderno usa para si não são campos livres (o painel da prancha

@@ -328,6 +328,9 @@ pub fn gerar_planta_com_caixas_p99(
         etiquetas_das_aberturas(projeto, &desenhadas, &vaos, esc, &mut etiquetas);
     }
     escrever_etiquetas(&mut c, &etiquetas);
+    if let Some(conteudo) = parametros.legenda {
+        desenhar_legenda_da_planta(&mut c, projeto, nivel, conteudo);
+    }
     Vista {
         documento: c.doc,
         avisos: c.avisos,
@@ -339,21 +342,114 @@ pub fn gerar_planta_com_caixas_p99(
     }
 }
 
-/// A planta do caderno (D7): a planta do escopo sem os móveis, com o que `conteudo` pede. O
-/// conteúdo de demolir e construir e o de pontos entram nos itens seguintes; por ora as três saem
-/// como a planta baixa.
+/// A planta do caderno (D7): a planta do escopo sem os móveis. Demolir e construir e pontos levam a
+/// legenda da fase e dos tipos de ponto (`legenda`), e as cores das fases são as da planta.
 pub fn gerar_planta_do_caderno(
     projeto: &Projeto,
     escopo: Escopo,
     conteudo: modelo::ConteudoDaPlanta,
     parametros: &ParametrosVista,
 ) -> Vista {
-    let _ = conteudo;
-    let sem_moveis = ParametrosVista {
+    let do_caderno = ParametrosVista {
         moveis: false,
+        legenda: match conteudo {
+            modelo::ConteudoDaPlanta::SemMoveis => None,
+            outro => Some(outro),
+        },
         ..parametros.clone()
     };
-    gerar_planta(projeto, escopo, &sem_moveis)
+    gerar_planta(projeto, escopo, &do_caderno)
+}
+
+/// Os pontos do nível (`None` = o implícito), como a planta os desenha: os apoiados numa parede do
+/// nível, e os de forro ou de piso de um cômodo do nível.
+pub(crate) fn pontos_do_nivel(
+    projeto: &Projeto,
+    nivel: Option<Id<modelo::Nivel>>,
+) -> Vec<&modelo::Ponto> {
+    projeto
+        .pontos()
+        .iter()
+        .filter(|(_, pt)| match pt.apoio {
+            modelo::ApoioDoPonto::Parede { parede, .. } => projeto
+                .obter(parede)
+                .is_some_and(|p| nivel_de_planta_da_parede(projeto, p) == nivel),
+            modelo::ApoioDoPonto::Forro { comodo, .. }
+            | modelo::ApoioDoPonto::Piso { comodo, .. } => projeto
+                .obter(comodo)
+                .is_some_and(|c| nivel.is_none_or(|n| c.nivel == n)),
+        })
+        .map(|(_, pt)| pt)
+        .collect()
+}
+
+/// Legenda da planta do caderno (D7, itens 4 e 5): uma linha por item, com um trecho na camada do
+/// item e o texto ao lado. Fica à direita das paredes do nível, de cima para baixo, em mm de papel
+/// (o tamanho do texto é o mínimo de 2,5 mm de papel).
+fn desenhar_legenda_da_planta(
+    c: &mut Construtor<'_>,
+    projeto: &Projeto,
+    nivel: Option<Id<modelo::Nivel>>,
+    conteudo: modelo::ConteudoDaPlanta,
+) {
+    let itens: Vec<(&str, String)> = match conteudo {
+        modelo::ConteudoDaPlanta::SemMoveis => return,
+        modelo::ConteudoDaPlanta::DemolirEConstruir => vec![
+            (camadas::PAREDE, "Existente".to_owned()),
+            (camadas::PAREDE_DEMOLIR, "Demolir".to_owned()),
+            (camadas::PAREDE_CONSTRUIR, "Construir".to_owned()),
+        ],
+        modelo::ConteudoDaPlanta::Pontos => {
+            let mut tipos: Vec<(&str, &str)> = pontos_do_nivel(projeto, nivel)
+                .iter()
+                .map(|pt| (pt.tipo.sigla(), pt.tipo.nome()))
+                .collect();
+            // Ordem fixa (a da sigla): a tabela de pontos não tem ordem estável entre execuções.
+            tipos.sort_unstable();
+            tipos.dedup();
+            tipos
+                .into_iter()
+                .map(|(sigla, nome)| (camadas::PONTOS, format!("{sigla} - {nome}")))
+                .collect()
+        }
+    };
+    if itens.is_empty() {
+        return;
+    }
+    let esc = c.p.escala_valida();
+    let altura = super::rotulos::ALTURA_MINIMA_ETIQUETA_PAPEL_MM * esc;
+    let passo = altura * 2.0;
+    let comprimento = altura * 6.0;
+    let mut x_max = f64::NEG_INFINITY;
+    let mut y_max = f64::NEG_INFINITY;
+    for (_, p) in projeto.paredes().iter() {
+        if nivel_de_planta_da_parede(projeto, p) != nivel {
+            continue;
+        }
+        for q in [p.inicio, p.fim] {
+            x_max = x_max.max(q.x);
+            y_max = y_max.max(q.y);
+        }
+    }
+    if !x_max.is_finite() || !y_max.is_finite() {
+        (x_max, y_max) = (0.0, 0.0);
+    }
+    let x0 = x_max + 30.0 * esc;
+    let base = nivel.map_or_else(modelo::Uuid::nil, |n| n.uuid());
+    for (k, (camada, texto)) in itens.iter().enumerate() {
+        let y = y_max - (k as f64) * passo;
+        let amostra = c.id(base, "legenda.amostra", k as u32);
+        c.linha(amostra, camada, (x0, y), (x0 + comprimento, y));
+        let rotulo = c.id(base, "legenda.texto", k as u32);
+        c.texto(
+            rotulo,
+            (x0 + comprimento + altura, y),
+            altura,
+            texto,
+            0.0,
+            (0, 2),
+        );
+    }
 }
 
 /// Desenha pilares, vigas e lajes do nível em planta.

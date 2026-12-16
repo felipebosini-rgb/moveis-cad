@@ -55,7 +55,7 @@ pub use construtor::{ESTILO_DE_COTA, camadas};
 // tabela de penas "Axiordos ABNT" conferir que elas já estão na série da NBR 8403.
 #[cfg(test)]
 pub(crate) use construtor::CAMADAS as CAMADAS_DAS_VISTAS;
-pub(crate) use planta::nivel_de_planta_da_parede;
+pub(crate) use planta::{nivel_de_planta_da_parede, pontos_do_nivel};
 
 use modelo::{Ambiente, Documento2D, Entidade2D, Id, IdQualquer, Nivel};
 
@@ -157,6 +157,8 @@ pub struct ParametrosVista {
     pub nomes_dos_moveis: bool,
     /// Desenha os móveis do escopo. Padrão: sim. A planta baixa do caderno sai sem eles (D7).
     pub moveis: bool,
+    /// Legenda da planta do caderno (D7, itens 4 e 5): o que ela lista. `None` = sem legenda.
+    pub legenda: Option<modelo::ConteudoDaPlanta>,
     /// Gera as cotas automáticas (camada `AX-COTA`, ligadas aos objetos do projeto).
     pub cotas: bool,
     /// Escreve o título ("ELEVAÇÃO" e "ESC. 1:n") dentro do desenho das vistas verticais. A
@@ -178,6 +180,7 @@ impl Default for ParametrosVista {
             eixos: false,
             nomes_dos_moveis: true,
             moveis: true,
+            legenda: None,
             cotas: true,
             titulo: true,
             limites: LimitesDaVista::default(),

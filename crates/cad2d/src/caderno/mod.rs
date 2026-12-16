@@ -16,7 +16,7 @@ use modelo::{
     DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA,
     ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
     ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
-    ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Folha,
+    ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Fase, Folha,
     Forma2D, FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
     Orientacao, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel, Texto,
     TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
@@ -29,7 +29,9 @@ use crate::prancha::{
     gerar_documentos_da_vista_com_etiquetas, montar_prancha,
 };
 use crate::saida::pdf::{ErroDoPdf, OpcoesDoPdf, PaginaDoPdf, SaidaDoPdf, gerar_pdf};
-use crate::vistas::{EtiquetasDeComodo, LimitesDaVista, camadas, nivel_de_planta_da_parede};
+use crate::vistas::{
+    EtiquetasDeComodo, LimitesDaVista, camadas, nivel_de_planta_da_parede, pontos_do_nivel,
+};
 
 /// Etiqueta que identifica itens criados pelo gerador automático do caderno.
 pub const ETIQUETA_GERADO: &str = "gerado pelo caderno";
@@ -2500,6 +2502,24 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         });
     }
 
+    // 1a. Demolir e construir (D7 item 4): uma planta por nível que tem objeto fora da fase existente.
+    for (id_n, n) in &niveis {
+        if !nivel_tem_fase_diferente(projeto, *id_n) {
+            continue;
+        }
+        vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
+            definicao: DefinicaoDeVista {
+                nome: format!("Demolir e construir - {}", n.nome),
+                tipo: TipoDaVista::PlantaDoCaderno {
+                    escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
+                    conteudo: ConteudoDaPlanta::DemolirEConstruir,
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
+    }
+
     // 1b. Cobertura, depois das plantas e antes dos cortes (lista do D7).
     if opcoes.incluir_cobertura && !projeto.coberturas().is_empty() {
         vistas.push(VistaPlanejada {
@@ -2719,6 +2739,53 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         tem_carimbo_conferir: tem_conferir,
         avisos,
     }
+}
+
+/// Se o nível tem algum objeto que não está na fase existente (parede, abertura, estrutura, laje,
+/// escada, piso, forro, cobertura ou ponto). É o que põe a prancha de demolir e construir (D7, item 4).
+fn nivel_tem_fase_diferente(projeto: &Projeto, nivel: Id<Nivel>) -> bool {
+    let fora = |f: Fase| f != Fase::Existente;
+    projeto
+        .paredes()
+        .iter()
+        .any(|(_, p)| fora(p.fase) && nivel_de_planta_da_parede(projeto, p) == Some(nivel))
+        || projeto.aberturas().iter().any(|(_, a)| {
+            fora(a.fase)
+                && projeto
+                    .obter(a.parede)
+                    .is_some_and(|p| nivel_de_planta_da_parede(projeto, p) == Some(nivel))
+        })
+        || projeto
+            .pilares()
+            .iter()
+            .any(|(_, x)| fora(x.fase) && x.nivel == nivel)
+        || projeto
+            .vigas()
+            .iter()
+            .any(|(_, x)| fora(x.fase) && x.nivel == nivel)
+        || projeto
+            .lajes()
+            .iter()
+            .any(|(_, x)| fora(x.fase) && x.nivel == nivel)
+        || projeto
+            .escadas()
+            .iter()
+            .any(|(_, x)| fora(x.fase) && (x.nivel_saida == nivel || x.nivel_chegada == nivel))
+        || projeto
+            .coberturas()
+            .iter()
+            .any(|(_, x)| fora(x.fase) && x.nivel == nivel)
+        || projeto
+            .pisos()
+            .iter()
+            .any(|(_, x)| fora(x.fase) && projeto.obter(x.comodo).is_some_and(|c| c.nivel == nivel))
+        || projeto
+            .forros()
+            .iter()
+            .any(|(_, x)| fora(x.fase) && projeto.obter(x.comodo).is_some_and(|c| c.nivel == nivel))
+        || pontos_do_nivel(projeto, Some(nivel))
+            .iter()
+            .any(|pt| fora(pt.fase))
 }
 
 /// Se o nível (`None` = o implícito, dos ambientes sem nível) tem móvel: o móvel de um ambiente

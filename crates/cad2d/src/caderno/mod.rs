@@ -2632,7 +2632,8 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
 
     // 4b. Planta de piso por nível (D7, "piso"): o acabamento de piso escrito em cada cômodo, e
     // A DEFINIR onde falta. A paginação de piso (módulo da peça) não sai: o modelo não guarda o
-    // módulo, então o motivo vira aviso, sem pendência que nunca se resolve (R1).
+    // módulo, então o motivo vira aviso, sem pendência que nunca se resolve (R1). Sai sem móveis, como
+    // a planta baixa (P4 da revisão do PR 143).
     for (id_n, n) in &niveis {
         let tem_comodo = projeto.comodos().iter().any(|(_, c)| c.nivel == *id_n);
         if tem_comodo {
@@ -2640,8 +2641,9 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                 etiquetas: EtiquetasDeComodo::PisoDoCaderno,
                 definicao: DefinicaoDeVista {
                     nome: format!("Planta de piso - {}", n.nome),
-                    tipo: TipoDaVista::Planta {
+                    tipo: TipoDaVista::PlantaDoCaderno {
                         escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
+                        conteudo: ConteudoDaPlanta::SemMoveis,
                     },
                     escala: EscalaDaVista::nova(opcoes.escala_planta)
                         .unwrap_or(EscalaDaVista::PADRAO),

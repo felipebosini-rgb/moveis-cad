@@ -798,3 +798,53 @@ fn r7_toda_prancha_citada_existe_no_plano() {
         assert!(faltam.is_empty(), "pranchas citadas que o plano não tem: {faltam:?}");
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// P4 (decisão do Felipe): a planta de piso do caderno sai sem móveis, como a planta baixa.
+// ---------------------------------------------------------------------------------------
+
+/// Cotas de uma vista do caderno aplicado, pelo nome.
+fn cotas_da_vista_do_caderno(p: &Projeto, id: Id<modelo::DefinicaoDeVista>) -> usize {
+    cad2d::prancha::gerar_documentos_da_vista(p, id, cad2d::vistas::LimitesDaVista::default())
+        .gerada
+        .modelo
+        .iter()
+        .filter(|e| matches!(e.forma, Forma2D::Cota(_)))
+        .count()
+}
+
+/// P4: a "Planta de piso - Térreo" é uma planta do caderno sem móveis, e tem as mesmas cotas da
+/// "Planta - Térreo" (mesmas paredes e aberturas; os móveis trazem cotas próprias e não entram).
+#[test]
+fn p4_planta_de_piso_do_caderno_sai_sem_moveis() {
+    let mut casa = casa_d7::montar_casa_d7_completa();
+    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    let res = cad2d::caderno::aplicar(&mut casa.projeto, &plano).expect("aplicar");
+    let mut achadas: Vec<(String, Id<modelo::DefinicaoDeVista>)> = Vec::new();
+    for id in &res.vistas_criadas {
+        let def = casa.projeto.obter(*id).expect("vista criada");
+        if def.nome == "Planta de piso - Térreo" || def.nome == "Planta - Térreo" {
+            achadas.push((def.nome.clone(), *id));
+        }
+    }
+    assert_eq!(achadas.len(), 2, "as duas plantas do Térreo existem: {achadas:?}");
+    let piso = achadas.iter().find(|(n, _)| n.starts_with("Planta de piso")).unwrap().1;
+    let baixa = achadas.iter().find(|(n, _)| !n.starts_with("Planta de piso")).unwrap().1;
+    let tipo_piso = casa.projeto.obter(piso).unwrap().tipo;
+    assert!(
+        matches!(
+            tipo_piso,
+            TipoDaVista::PlantaDoCaderno {
+                conteudo: ConteudoDaPlanta::SemMoveis,
+                ..
+            }
+        ),
+        "a planta de piso é do caderno, sem móveis: {tipo_piso:?}"
+    );
+    let cotas_piso = cotas_da_vista_do_caderno(&casa.projeto, piso);
+    let cotas_baixa = cotas_da_vista_do_caderno(&casa.projeto, baixa);
+    assert_eq!(
+        cotas_piso, cotas_baixa,
+        "a planta de piso tem as cotas da planta baixa, sem as dos móveis"
+    );
+}

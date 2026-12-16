@@ -887,4 +887,86 @@ mod testes {
         let volta = s.planta_com(|p, m| p.quadro(m).referencia.map(|r| r.quantidade()));
         assert_eq!(volta, Some(2), "REF sem argumento inverte: volta a mostrar");
     }
+
+    /// Uma casa de 8 m x 6 m com as paredes externas no eixo (0,0)-(8000,6000), a Sala com o
+    /// contorno `(0,0)-(4500,6000)` no eixo delas e a laje do piso com o contorno da casa inteira,
+    /// como na casa-teste D7. Devolve a sessão e a parede externa de baixo (sul).
+    fn sessao_com_comodo_no_eixo_da_parede_externa() -> (Sessao, Id<Parede>) {
+        use modelo::{Comodo, Laje};
+        let mut projeto = Projeto::novo("Teste");
+        let ((nivel, sul), _) = projeto
+            .transacao("casa", |tx| {
+                let nivel = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 3000.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                });
+                let amb = tx.inserir(Ambiente {
+                    nome: "Pavimento Térreo".into(),
+                    pe_direito: 3000.0,
+                    ordem: 0,
+                    nivel: Some(nivel),
+                    etiquetas: Vec::new(),
+                    codigo: 1,
+                });
+                let sul = tx.inserir(parede(amb, pt(0.0, 0.0), pt(8000.0, 0.0)));
+                tx.inserir(parede(amb, pt(8000.0, 0.0), pt(8000.0, 6000.0)));
+                tx.inserir(parede(amb, pt(8000.0, 6000.0), pt(0.0, 6000.0)));
+                tx.inserir(parede(amb, pt(0.0, 6000.0), pt(0.0, 0.0)));
+                tx.inserir(Comodo {
+                    nome: "Sala".into(),
+                    nivel,
+                    ambiente: Some(amb),
+                    contorno: vec![
+                        pt(0.0, 0.0),
+                        pt(4500.0, 0.0),
+                        pt(4500.0, 6000.0),
+                        pt(0.0, 6000.0),
+                    ],
+                    pe_direito: None,
+                    etiquetas: Vec::new(),
+                });
+                tx.inserir(Laje {
+                    nome: "Laje Térreo".into(),
+                    nivel,
+                    ambiente: None,
+                    material: None,
+                    contorno: vec![
+                        pt(0.0, 0.0),
+                        pt(8000.0, 0.0),
+                        pt(8000.0, 6000.0),
+                        pt(0.0, 6000.0),
+                    ],
+                    aberturas: Vec::new(),
+                    elevacao_topo: 0.0,
+                    espessura: 150.0,
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                });
+                Ok((nivel, sul))
+            })
+            .unwrap();
+        let mut s = Sessao::com_projeto(projeto);
+        s.planta_com(|p, _| p.mostrar(QueMostrar::Planta(Escopo::Nivel(Some(nivel)))));
+        (s, sul)
+    }
+
+    #[test]
+    fn clicar_na_parede_externa_com_comodo_no_eixo_seleciona_so_a_parede() {
+        let (mut s, sul) = sessao_com_comodo_no_eixo_da_parede_externa();
+        // Meio da parede sul, num traço da laje (o contorno tracejado da laje passa no eixo da
+        // parede externa e fica por cima da parede na vista gerada).
+        s.planta_com(|p, m| p.clicar_em(m, q(1900.0, 0.0), Modificadores::NENHUM));
+        assert!(
+            s.selecao().contem(Item::Parede(sul)),
+            "a parede externa clicada devia entrar na seleção"
+        );
+        assert_eq!(
+            s.selecao().len(),
+            1,
+            "um clique numa parede externa seleciona só ela, não o contorno inteiro"
+        );
+    }
 }

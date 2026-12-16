@@ -9,7 +9,7 @@ use std::sync::Arc;
 use cad2d::exibicao::Exibicao;
 use cad2d::indice::IndiceEntidades;
 use cad2d::selecao::{Cenario, e_cruzada};
-use modelo::{Desenho2D, Entidade2D, Id, Ponto2D};
+use modelo::{Desenho2D, Entidade2D, Id, LadoReferencia, Parede, Ponto2D};
 
 use super::maquina::Evento;
 use super::verbos::normalizar;
@@ -95,6 +95,35 @@ impl Pendente {
     }
 }
 
+/// Se `p` cai no corpo da parede: entre as pontas do eixo e entre as duas faces (conforme o lado de
+/// referência), com a folga `tol` (a meia caixa da mira). É a mesma regra de faces de
+/// `encaixe::eixo`.
+fn corpo_da_parede_cobre(parede: &Parede, p: Ponto2D, tol: f64) -> bool {
+    let (dx, dy) = (
+        parede.fim.x - parede.inicio.x,
+        parede.fim.y - parede.inicio.y,
+    );
+    let comprimento = dx.hypot(dy);
+    if !comprimento.is_finite() || comprimento <= 1e-9 {
+        return false;
+    }
+    let (ux, uy) = (dx / comprimento, dy / comprimento);
+    let (rx, ry) = (p.x - parede.inicio.x, p.y - parede.inicio.y);
+    let ao_longo = rx * ux + ry * uy;
+    // Normal à direção da parede: (-uy, ux).
+    let ao_lado = -rx * uy + ry * ux;
+    let e = parede.espessura;
+    let (face_a, face_b) = match parede.lado_referencia {
+        LadoReferencia::Centro => (-e / 2.0, e / 2.0),
+        LadoReferencia::Esquerdo => (-e, 0.0),
+        LadoReferencia::Direito => (0.0, e),
+    };
+    ao_longo >= -tol
+        && ao_longo <= comprimento + tol
+        && ao_lado >= face_a - tol
+        && ao_lado <= face_b + tol
+}
+
 impl Planta {
     pub(super) fn dados_do_cenario(&mut self, mundo: &Mundo<'_>) -> DadosDoCenario {
         self.garantir_caches(mundo);
@@ -131,7 +160,10 @@ impl Planta {
 
     // ------------------------------------------------------------------ seleção prévia
 
-    /// O objeto do modelo que a vista gerada (só a planta) mostra sob a mira em `p`.
+    /// O objeto do modelo que a vista gerada (só a planta) mostra sob a mira em `p`. Parede e
+    /// abertura ganham de qualquer outro objeto (laje, cômodo...): o contorno da laje ou do cômodo
+    /// costuma cair no eixo da parede externa e, sem isso, o clique selecionaria o contorno inteiro.
+    /// Um clique no corpo de uma parede (entre as linhas da hachura) também seleciona essa parede.
     pub(super) fn objeto_do_modelo_em(&mut self, mundo: &Mundo<'_>, p: Ponto2D) -> Option<Item> {
         self.garantir_caches(mundo);
         let (_, v) = self
@@ -139,11 +171,27 @@ impl Planta {
             .as_ref()
             .filter(|_| self.e_planta_gerada())?;
         let cenario = Cenario::sem_camadas(&v.exibicao);
-        let uuid = cenario
+        let itens: Vec<Item> = cenario
             .candidatas_na_mira(p, self.meio_lado())
             .into_iter()
-            .find_map(|id| v.objetos.por_entidade.get(&id).copied())?;
-        item_do_modelo(mundo.projeto, uuid)
+            .filter_map(|id| v.objetos.por_entidade.get(&id).copied())
+            .filter_map(|uuid| item_do_modelo(mundo.projeto, uuid))
+            .collect();
+        if let Some(item) = itens
+            .iter()
+            .copied()
+            .find(|item| matches!(item, Item::Parede(_) | Item::Abertura(_)))
+        {
+            return Some(item);
+        }
+        let tol = self.meio_lado();
+        let no_corpo = mundo.projeto.paredes().iter().find(|(id, parede)| {
+            v.objetos.entidades.contains_key(&id.uuid()) && corpo_da_parede_cobre(parede, p, tol)
+        });
+        if let Some((id, _)) = no_corpo {
+            return Some(Item::Parede(id));
+        }
+        itens.first().copied()
     }
 
     /// Os objetos do modelo que a janela (ou o cruzamento) de `a` a `b` pega na vista gerada.

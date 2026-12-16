@@ -9,7 +9,7 @@ use modelo::{
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
-use super::geo::{P, TOL, dist};
+use super::geo::{P, TOL, area_com_sinal, dist, mul, norma, ponto_a_segmento, soma, sub};
 use super::ids::TipoDeVista;
 use super::obra::ESPESSURA_TELHADO_MM;
 use super::planta::nivel_de_planta_da_parede;
@@ -786,14 +786,82 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
     }
 }
 
+/// Quatro cantos (mm) da face externa de uma parede: o retângulo da espessura, com as pontas
+/// estendidas de meia espessura para fechar os cantos entre paredes. `None` sem comprimento.
+fn face_da_parede(p: &Parede) -> Option<[P; 4]> {
+    let a = (p.inicio.x, p.inicio.y);
+    let b = (p.fim.x, p.fim.y);
+    let comprimento = dist(a, b);
+    if comprimento <= TOL {
+        return None;
+    }
+    let h = p.espessura / 2.0;
+    let d = mul(sub(b, a), 1.0 / comprimento);
+    let n = (-d.1, d.0);
+    let a0 = sub(a, mul(d, h));
+    let b0 = soma(b, mul(d, h));
+    Some([
+        soma(a0, mul(n, h)),
+        soma(b0, mul(n, h)),
+        sub(b0, mul(n, h)),
+        sub(a0, mul(n, h)),
+    ])
+}
+
+/// Par mais próximo entre um retângulo (convexo) e o trecho `a`-`b` da divisa: a distância, o
+/// ponto do retângulo (canto da face externa ou ponto da aresta) e o ponto da divisa (o pé da
+/// perpendicular quando cai dentro do trecho; a ponta do trecho, se não cair).
+fn mais_perto(quad: &[P; 4], a: P, b: P) -> (f64, P, P) {
+    let mut melhor = (f64::INFINITY, quad[0], a);
+    for &c in quad {
+        let (d, t) = ponto_a_segmento(c, a, b);
+        if d < melhor.0 {
+            melhor = (d, c, soma(a, mul(sub(b, a), t)));
+        }
+    }
+    for e in [a, b] {
+        for i in 0..4 {
+            let (r0, r1) = (quad[i], quad[(i + 1) % 4]);
+            let (d, t) = ponto_a_segmento(e, r0, r1);
+            if d < melhor.0 {
+                melhor = (d, soma(r0, mul(sub(r1, r0), t)), e);
+            }
+        }
+    }
+    melhor
+}
+
+/// Cota alinhada entre `a` e `b`, com a linha de cota passando por `linha`.
+fn cota_alinhada_simples(a: P, b: P, linha: P) -> Cota {
+    Cota {
+        tipo: TipoCota::Alinhada,
+        ponto13: Vetor3D::novo(a.0, a.1, 0.0),
+        ponto14: Vetor3D::novo(b.0, b.1, 0.0),
+        ponto_definicao: Vetor3D::novo(linha.0, linha.1, 0.0),
+        ..Cota::default()
+    }
+}
+
 /// Gera a **Planta de Situação** (locação da edificação no lote): lê o contorno do terreno na
 /// camada `AX-REF-TERRENO` dos desenhos do projeto (se houver), hachura a projeção da edificação,
-/// cota os recuos e desenha a seta de Norte.
+/// cota os lados do terreno, os recuos e as medidas do prédio, e desenha a seta de Norte.
+///
+/// Os recuos saem da face externa das paredes externas até cada divisa do terreno, medidos
+/// perpendicularmente à divisa (também quando ela é inclinada). O terreno é o maior polígono
+/// fechado da camada; sem ele não há recuos.
 pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista {
     let mut c = Construtor::novo(parametros, TipoDeVista::Situacao);
     let escala = parametros.escala_valida();
 
-    // 1. Caixa da edificação (paredes e coberturas).
+    // 1. Faces externas das paredes externas (base dos recuos e da projeção).
+    let mut paredes: Vec<_> = projeto.paredes().iter().collect();
+    paredes.sort_by_key(|(id, _)| *id);
+    let faces: Vec<[P; 4]> = paredes
+        .iter()
+        .filter(|(_, p)| parede_externa(projeto, p))
+        .filter_map(|(_, p)| face_da_parede(p))
+        .collect();
+
     let mut ed_xmin = f64::INFINITY;
     let mut ed_xmax = f64::NEG_INFINITY;
     let mut ed_ymin = f64::INFINITY;
@@ -806,12 +874,10 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
             ed_ymax = ed_ymax.max(p.1);
         }
     };
-
-    let mut paredes: Vec<_> = projeto.paredes().iter().collect();
-    paredes.sort_by_key(|(id, _)| *id);
-    for (_, p) in &paredes {
-        marcar_ed((p.inicio.x, p.inicio.y));
-        marcar_ed((p.fim.x, p.fim.y));
+    for quad in &faces {
+        for &p in quad {
+            marcar_ed(p);
+        }
     }
     for (_, cob) in projeto.coberturas().iter() {
         for &p in &cob.contorno {
@@ -826,6 +892,8 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
     let mut ter_ymax = f64::NEG_INFINITY;
     let mut tem_terreno = false;
     let mut idx_ter = 0u32;
+    // O terreno para as cotas: o maior polígono fechado da camada.
+    let mut terreno: Option<Vec<P>> = None;
 
     let mut desenhos: Vec<_> = projeto.desenhos().iter().collect();
     desenhos.sort_by_key(|(id, _)| *id);
@@ -856,6 +924,15 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
                         ter_ymax = ter_ymax.max(y);
                     }
                     tem_terreno = true;
+                    if pl.fechada && pts.len() >= 3 {
+                        let maior = match &terreno {
+                            Some(atual) => area_com_sinal(&pts).abs() > area_com_sinal(atual).abs(),
+                            None => true,
+                        };
+                        if maior {
+                            terreno = Some(pts.clone());
+                        }
+                    }
                     let id_e = c.id(id_des.uuid(), "situacao.terreno", idx_ter);
                     c.polilinha(id_e, camadas::PISO, &pts, pl.fechada);
                     idx_ter += 1;
@@ -865,7 +942,7 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
         }
     }
 
-    // 3. Projeção da edificação (contorno + hachura diagonal).
+    // 3. Projeção da edificação (contorno + hachura diagonal), suas medidas e os recuos.
     if ed_xmin.is_finite() && ed_xmax.is_finite() && ed_ymin.is_finite() && ed_ymax.is_finite() {
         let proj = vec![
             (ed_xmin, ed_ymin),
@@ -896,58 +973,32 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
             0.0,
         );
 
-        // Cotas de recuos quando há terreno.
-        if tem_terreno && parametros.cotas {
-            let ym = (ed_ymin + ed_ymax) * 0.5;
+        if parametros.cotas {
+            // Medidas do prédio pelas faces externas.
             let xm = (ed_xmin + ed_xmax) * 0.5;
-            if ed_xmin - ter_xmin > TOL {
+            let ym = (ed_ymin + ed_ymax) * 0.5;
+            if ed_xmax - ed_xmin > TOL {
                 c.cota(
-                    Uuid::from_u128(0x5170_0010),
-                    "situacao.recuo.esq",
+                    Uuid::from_u128(0x5170_0014),
+                    "situacao.predio.largura",
                     0,
                     cota_linear_simples(
-                        (ter_xmin, ym),
-                        (ed_xmin, ym),
-                        (ter_xmin, ym + 4.0 * escala),
+                        (ed_xmin, ed_ymin),
+                        (ed_xmax, ed_ymin),
+                        (xm, ed_ymin - 4.0 * escala),
                         false,
                     ),
                 );
             }
-            if ter_xmax - ed_xmax > TOL {
+            if ed_ymax - ed_ymin > TOL {
                 c.cota(
-                    Uuid::from_u128(0x5170_0011),
-                    "situacao.recuo.dir",
+                    Uuid::from_u128(0x5170_0015),
+                    "situacao.predio.profundidade",
                     0,
                     cota_linear_simples(
-                        (ed_xmax, ym),
-                        (ter_xmax, ym),
-                        (ed_xmax, ym + 4.0 * escala),
-                        false,
-                    ),
-                );
-            }
-            if ed_ymin - ter_ymin > TOL {
-                c.cota(
-                    Uuid::from_u128(0x5170_0012),
-                    "situacao.recuo.frente",
-                    0,
-                    cota_linear_simples(
-                        (xm, ter_ymin),
-                        (xm, ed_ymin),
-                        (xm + 4.0 * escala, ter_ymin),
-                        true,
-                    ),
-                );
-            }
-            if ter_ymax - ed_ymax > TOL {
-                c.cota(
-                    Uuid::from_u128(0x5170_0013),
-                    "situacao.recuo.fundos",
-                    0,
-                    cota_linear_simples(
-                        (xm, ed_ymax),
-                        (xm, ter_ymax),
-                        (xm + 4.0 * escala, ed_ymax),
+                        (ed_xmin, ed_ymin),
+                        (ed_xmin, ed_ymax),
+                        (ed_xmin - 4.0 * escala, ym),
                         true,
                     ),
                 );
@@ -955,7 +1006,54 @@ pub fn gerar_situacao(projeto: &Projeto, parametros: &ParametrosVista) -> Vista 
         }
     }
 
-    // 4. Seta de Norte e título.
+    // Lados do terreno e recuos, com o terreno fechado.
+    if let Some(pts) = terreno.as_ref().filter(|_| parametros.cotas) {
+        let n = pts.len();
+        // Lado de fora de cada divisa: a normal aponta para fora conforme o sentido do polígono.
+        let sinal = if area_com_sinal(pts) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        for i in 0..n {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            let d = sub(b, a);
+            let comp = norma(d);
+            if comp <= TOL {
+                continue;
+            }
+            let meio = mul(soma(a, b), 0.5);
+            let fora = (d.1 / comp * sinal, -d.0 / comp * sinal);
+
+            // Medida do lado do terreno, cotada por fora do lote.
+            let id_lado = Uuid::from_u128(0x5170_0016);
+            c.cota(
+                id_lado,
+                "situacao.terreno.lado",
+                i as u32,
+                cota_alinhada_simples(a, b, soma(meio, mul(fora, 4.0 * escala))),
+            );
+
+            // Recuo: a menor distância perpendicular da face externa das paredes a esta divisa.
+            let melhor = faces
+                .iter()
+                .map(|quad| mais_perto(quad, a, b))
+                .min_by(|x, y| x.0.total_cmp(&y.0));
+            if let Some((dist_min, de, ate)) = melhor.filter(|m| m.0 > TOL) {
+                let u = mul(sub(ate, de), 1.0 / dist_min);
+                let perp = (-u.1, u.0);
+                let meio_recuo = mul(soma(de, ate), 0.5);
+                c.cota(
+                    Uuid::from_u128(0x5170_0010),
+                    "situacao.recuo",
+                    i as u32,
+                    cota_alinhada_simples(de, ate, soma(meio_recuo, mul(perp, 4.0 * escala))),
+                );
+            }
+        }
+    }
+
+    // Seta de Norte e título.
     let (bx_min, bx_max, by_min, by_max) = if tem_terreno {
         (ter_xmin, ter_xmax, ter_ymin, ter_ymax)
     } else {

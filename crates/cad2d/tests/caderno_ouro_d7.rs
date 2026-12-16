@@ -112,8 +112,10 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
             .count();
         vistas.push((def.nome.clone(), def.escala.denominador(), cotas));
     }
+    // Situação (D7 item 8): 4 lados do terreno, 4 recuos (cada divisa, da face externa à divisa,
+    // perpendicular) e 2 medidas do prédio (largura e profundidade): antes eram só os 4 recuos.
     let esperado: Vec<(&str, u32, usize)> = vec![
-        ("Planta de Situação", 100, 4),
+        ("Planta de Situação", 100, 10),
         ("Planta - Térreo", 50, 34),
         ("Planta - Superior", 50, 30),
         ("Planta de Cobertura", 50, 2),

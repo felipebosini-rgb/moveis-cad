@@ -176,6 +176,10 @@ impl Planta {
     /// cômodo costuma cair no eixo da parede externa e, sem isso, o clique selecionaria o contorno inteiro
     /// (R3, por classe). Um clique no corpo de uma parede (entre as linhas da hachura) seleciona essa
     /// parede, se nenhum objeto de classe mais forte estiver sob a mira.
+    ///
+    /// Limitação (R4): a laje que fica toda sob as paredes (o contorno no eixo delas) não se seleciona
+    /// pelo clique, porque a parede sempre ganha. A seleção por janela ou cruzamento ainda a pega. Um
+    /// segundo clique passando ao próximo candidato ficou para depois.
     pub(super) fn objeto_do_modelo_em(&mut self, mundo: &Mundo<'_>, p: Ponto2D) -> Option<Item> {
         self.garantir_caches(mundo);
         let (_, v) = self

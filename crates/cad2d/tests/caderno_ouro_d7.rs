@@ -167,7 +167,7 @@ fn ouro_pranchas_escalas_cotas_e_pendencias_da_casa() {
         .vistas
         .iter()
         .map(|v| match v.definicao.tipo {
-            TipoDaVista::Planta { .. } => "planta",
+            TipoDaVista::Planta { .. } | TipoDaVista::PlantaDoCaderno { .. } => "planta",
             TipoDaVista::Corte { .. } => "corte",
             TipoDaVista::Fachada { .. } => "fachada",
             TipoDaVista::Cobertura => "cobertura",

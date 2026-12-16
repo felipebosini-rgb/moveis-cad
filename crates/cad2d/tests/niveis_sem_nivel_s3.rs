@@ -154,8 +154,9 @@ fn s3_caderno_tem_corte_do_termeo_com_as_paredes() {
         .iter()
         .find(|v| v.definicao.nome == "Planta - Térreo")
         .expect("planta do Térreo");
-    let TipoDaVista::Planta {
+    let TipoDaVista::PlantaDoCaderno {
         escopo: EscopoDaVista::Nivel { nivel },
+        ..
     } = &planta_terreo.definicao.tipo
     else {
         panic!("planta do Térreo com escopo errado");

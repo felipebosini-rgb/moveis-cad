@@ -269,7 +269,11 @@ pub fn gerar_planta_com_caixas_p99(
     // Os símbolos dos pontos saem já; as etiquetas dos pontos vão para o fim (ver abaixo).
     super::pontos::desenhar_pontos_na_planta(&mut c, projeto, nivel, &desenhadas, &mut etiquetas);
     // Móveis.
-    let n_moveis = desenhar_moveis(&mut c, projeto, &conjunto);
+    let n_moveis = if parametros.moveis {
+        desenhar_moveis(&mut c, projeto, &conjunto)
+    } else {
+        0
+    };
     // Blocos e partes em quarentena: contorno tracejado laranja da projeção da caixa.
     desenhar_quarentena(&mut c, projeto, &conjunto, caixas_p99);
     let n_paredes = desenhadas.len();
@@ -333,6 +337,23 @@ pub fn gerar_planta_com_caixas_p99(
         cotas,
         origens: c.origens,
     }
+}
+
+/// A planta do caderno (D7): a planta do escopo sem os móveis, com o que `conteudo` pede. O
+/// conteúdo de demolir e construir e o de pontos entram nos itens seguintes; por ora as três saem
+/// como a planta baixa.
+pub fn gerar_planta_do_caderno(
+    projeto: &Projeto,
+    escopo: Escopo,
+    conteudo: modelo::ConteudoDaPlanta,
+    parametros: &ParametrosVista,
+) -> Vista {
+    let _ = conteudo;
+    let sem_moveis = ParametrosVista {
+        moveis: false,
+        ..parametros.clone()
+    };
+    gerar_planta(projeto, escopo, &sem_moveis)
 }
 
 /// Desenha pilares, vigas e lajes do nível em planta.

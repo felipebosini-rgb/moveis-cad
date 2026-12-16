@@ -68,7 +68,7 @@ pub use edicao::{
 pub use estilo::{desenho_da_vista_preparado, papel_para_modelo, preparar_desenho_da_vista};
 pub use forro_piso::{gerar_paginacao_de_piso, gerar_planta_de_forro, grade_no_poligono};
 pub use parede::TOLERANCIA_DE_JUNCAO;
-pub use planta::{gerar_planta, gerar_planta_com_caixas_p99};
+pub use planta::{gerar_planta, gerar_planta_com_caixas_p99, gerar_planta_do_caderno};
 pub use religar::religar_cotas;
 pub use svg::para_svg;
 pub use vertical::{Olhar, gerar_corte, gerar_detalhe_do_movel, gerar_elevacao};
@@ -155,6 +155,8 @@ pub struct ParametrosVista {
     pub eixos: bool,
     /// Escreve o nome do móvel dentro do contorno dele.
     pub nomes_dos_moveis: bool,
+    /// Desenha os móveis do escopo. Padrão: sim. A planta baixa do caderno sai sem eles (D7).
+    pub moveis: bool,
     /// Gera as cotas automáticas (camada `AX-COTA`, ligadas aos objetos do projeto).
     pub cotas: bool,
     /// Escreve o título ("ELEVAÇÃO" e "ESC. 1:n") dentro do desenho das vistas verticais. A
@@ -175,6 +177,7 @@ impl Default for ParametrosVista {
             hachura: EstiloDeHachura::Diagonal,
             eixos: false,
             nomes_dos_moveis: true,
+            moveis: true,
             cotas: true,
             titulo: true,
             limites: LimitesDaVista::default(),

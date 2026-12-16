@@ -163,6 +163,26 @@ pub enum TipoDaVista {
         largura_mm: f64,
         altura_mm: f64,
     },
+    /// Planta do caderno (D7): a planta do escopo sem os móveis, com o que `conteudo` pede (ver
+    /// [`ConteudoDaPlanta`]). A planta da tela e a de layout seguem como [`TipoDaVista::Planta`].
+    /// Formato 22 (ainda não lançado): a variante entra nele sem nova subida.
+    PlantaDoCaderno {
+        escopo: EscopoDaVista,
+        conteudo: ConteudoDaPlanta,
+    },
+}
+
+/// O que a planta do caderno leva além das paredes, aberturas, lajes e pontos (D7). Todas saem sem
+/// os móveis; a planta de layout é a [`TipoDaVista::Planta`] comum, com eles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConteudoDaPlanta {
+    /// Planta baixa do caderno: sem móveis.
+    SemMoveis,
+    /// Demolir e construir: cada objeto na cor e na pena da fase, com a legenda das fases.
+    DemolirEConstruir,
+    /// Pontos elétricos e hidráulicos: com a legenda dos tipos de ponto.
+    Pontos,
 }
 
 impl TipoDaVista {
@@ -178,6 +198,7 @@ impl TipoDaVista {
             TipoDaVista::Situacao => "Situação",
             TipoDaVista::PlantaDeForro { .. } => "Planta de forro",
             TipoDaVista::PaginacaoDePiso { .. } => "Paginação de piso",
+            TipoDaVista::PlantaDoCaderno { .. } => "Planta do caderno",
         }
     }
 }

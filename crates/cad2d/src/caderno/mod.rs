@@ -12,14 +12,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use modelo::{
-    ApoioDoPonto, COR_POR_CAMADA, Camada, Carimbo, Comodo, DefinicaoDeVista, DirecaoCardeal,
-    Documento2D, ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA, ETIQUETA_A_DEFINIR_ALTURA,
-    ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL, ETIQUETA_A_DEFINIR_PATAMAR,
-    ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL, ETIQUETA_RECONHECIDO_DO_DWG,
-    Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Folha, Forma2D, FormatoDaPrancha, Id,
-    IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel, Orientacao, Polilinha,
-    PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel, Texto, TipoAbertura, TipoDaVista,
-    Uuid, Vetor3D, VistaProjeto,
+    ApoioDoPonto, COR_POR_CAMADA, Camada, Carimbo, Comodo, ConteudoDaPlanta, DefinicaoDeVista,
+    DirecaoCardeal, Documento2D, ESCALAS_NORMALIZADAS, ESPESSURA_POR_CAMADA,
+    ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_COTA, ETIQUETA_A_DEFINIR_NIVEL,
+    ETIQUETA_A_DEFINIR_PATAMAR, ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL,
+    ETIQUETA_RECONHECIDO_DO_DWG, Entidade2D, EscalaDaVista, EscopoDaVista, Etiqueta, Folha,
+    Forma2D, FormatoDaPrancha, Id, IdQualquer, Janela, LadoDoOlhar, Linha, MargensDaPrancha, Nivel,
+    Orientacao, Polilinha, PontoPlanta, Prancha, Projeto, Propriedades, SerieDePapel, Texto,
+    TipoAbertura, TipoDaVista, Uuid, Vetor3D, VistaProjeto,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1837,6 +1837,7 @@ fn e_vista_do_conjunto_comum(tipo: &TipoDaVista) -> bool {
     matches!(
         tipo,
         TipoDaVista::Planta { .. }
+            | TipoDaVista::PlantaDoCaderno { .. }
             | TipoDaVista::Corte { .. }
             | TipoDaVista::Fachada { .. }
             | TipoDaVista::PlantaDeForro { .. }
@@ -2453,13 +2454,16 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
             .then_with(|| a.ordem.cmp(&b.ordem))
             .then_with(|| id_a.cmp(id_b))
     });
+    // A planta baixa sai sem móveis (D7, item 3); os móveis vão na planta de layout, só dos níveis
+    // que os têm.
     if niveis.is_empty() {
         vistas.push(VistaPlanejada {
             etiquetas: EtiquetasDeComodo::Caderno,
             definicao: DefinicaoDeVista {
                 nome: "Planta Baixa".to_owned(),
-                tipo: TipoDaVista::Planta {
+                tipo: TipoDaVista::PlantaDoCaderno {
                     escopo: EscopoDaVista::Nivel { nivel: None },
+                    conteudo: ConteudoDaPlanta::SemMoveis,
                 },
                 escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
             },
@@ -2470,14 +2474,30 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
                 etiquetas: EtiquetasDeComodo::Caderno,
                 definicao: DefinicaoDeVista {
                     nome: format!("Planta - {}", n.nome),
-                    tipo: TipoDaVista::Planta {
+                    tipo: TipoDaVista::PlantaDoCaderno {
                         escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
+                        conteudo: ConteudoDaPlanta::SemMoveis,
                     },
                     escala: EscalaDaVista::nova(opcoes.escala_planta)
                         .unwrap_or(EscalaDaVista::PADRAO),
                 },
             });
         }
+    }
+    for (id_n, n) in &niveis {
+        if !nivel_tem_movel(projeto, Some(*id_n)) {
+            continue;
+        }
+        vistas.push(VistaPlanejada {
+            etiquetas: EtiquetasDeComodo::Caderno,
+            definicao: DefinicaoDeVista {
+                nome: format!("Layout - {}", n.nome),
+                tipo: TipoDaVista::Planta {
+                    escopo: EscopoDaVista::Nivel { nivel: Some(*id_n) },
+                },
+                escala: EscalaDaVista::nova(opcoes.escala_planta).unwrap_or(EscalaDaVista::PADRAO),
+            },
+        });
     }
 
     // 1b. Cobertura, depois das plantas e antes dos cortes (lista do D7).
@@ -2699,6 +2719,17 @@ pub fn gerar(projeto: &Projeto, opcoes: &OpcoesDoCaderno) -> PlanoDoCaderno {
         tem_carimbo_conferir: tem_conferir,
         avisos,
     }
+}
+
+/// Se o nível (`None` = o implícito, dos ambientes sem nível) tem móvel: o móvel de um ambiente
+/// desse nível. A planta de layout (D7, item 3) só sai nesses níveis.
+fn nivel_tem_movel(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> bool {
+    projeto.moveis().iter().any(|(_, m)| {
+        projeto
+            .ambientes()
+            .obter(m.ambiente)
+            .is_some_and(|a| a.nivel == nivel)
+    })
 }
 
 /// Uma célula de janela na prancha: a posição no papel e o tamanho (mm de papel) de uma vista.

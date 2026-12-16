@@ -604,6 +604,7 @@ pub fn tipo_da_vista_do_seletor(que: &QueMostrar) -> Option<TipoDaVista> {
 pub fn escala_padrao_da_vista(tipo: &TipoDaVista) -> EscalaDaVista {
     let d = match tipo {
         TipoDaVista::Planta { .. }
+        | TipoDaVista::PlantaDoCaderno { .. }
         | TipoDaVista::PlantaDeForro { .. }
         | TipoDaVista::PaginacaoDePiso { .. } => 50,
         TipoDaVista::Elevacao { .. } | TipoDaVista::Corte { .. } => 25,
@@ -619,6 +620,7 @@ pub fn escala_padrao_da_vista(tipo: &TipoDaVista) -> EscalaDaVista {
 pub fn nome_padrao_da_vista(projeto: &Projeto, tipo: &TipoDaVista) -> String {
     let base = match tipo {
         TipoDaVista::Planta { .. } => "Planta baixa".to_owned(),
+        TipoDaVista::PlantaDoCaderno { .. } => "Planta do caderno".to_owned(),
         TipoDaVista::PlantaDeForro { .. } => "Planta de forro".to_owned(),
         TipoDaVista::PaginacaoDePiso { .. } => "Paginação de piso".to_owned(),
         TipoDaVista::Elevacao { olhando_para, .. } => format!(

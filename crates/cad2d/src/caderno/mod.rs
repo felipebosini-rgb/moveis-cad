@@ -546,6 +546,20 @@ fn prancha_da_planta(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> String {
     }
 }
 
+/// Nome da prancha dos pontos de um nível, como o `gerar` a nomeia: "Pontos - {nível}", e "Pontos"
+/// sem nível. Quando o nível não tem prancha de pontos, cita a planta do nível (S4 da revisão 2 do PR
+/// 143: a pendência do ponto aponta para a prancha em que ele aparece, e não para uma planta sem
+/// nome real).
+fn prancha_dos_pontos(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> String {
+    if projeto.niveis().iter().next().is_none() {
+        return "Pontos".to_owned();
+    }
+    match nivel.filter(|n| projeto.obter(*n).is_some()) {
+        Some(n) => format!("Pontos - {}", nome_do_nivel(projeto, n)),
+        None => prancha_da_planta(projeto, nivel),
+    }
+}
+
 /// O campo `prancha` das pendências diz só as pranchas que o plano tem, pelo nome (R7 da revisão do
 /// PR 143): tira o que o plano não gera (cobertura desligada, quadros desligados). Se nenhuma sobrar,
 /// fica como estava.
@@ -679,10 +693,11 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
             ApoioDoPonto::Parede { parede, .. } => projeto
                 .obter(parede)
                 .and_then(|p| nivel_de_planta_da_parede(projeto, p)),
-            ApoioDoPonto::Forro { comodo, .. } => projeto.obter(comodo).map(|c| c.nivel),
-            _ => None,
+            ApoioDoPonto::Forro { comodo, .. } | ApoioDoPonto::Piso { comodo, .. } => {
+                projeto.obter(comodo).map(|c| c.nivel)
+            }
         };
-        let prancha = prancha_da_planta(projeto, nivel);
+        let prancha = prancha_dos_pontos(projeto, nivel);
         if pt.altura.is_none() {
             lista.push(pendencia(
                 TipoDePendencia::CampoVazio,

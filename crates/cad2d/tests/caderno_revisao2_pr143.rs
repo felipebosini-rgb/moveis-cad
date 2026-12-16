@@ -2,12 +2,16 @@
 //! achado tem teste que falha antes da correção e passa depois. As sondas do revisor
 //! (`sonda_pr143b.rs`) viraram testes aqui.
 
+#[path = "comum/casa_d7.rs"]
+mod casa_d7;
+
 use cad2d::caderno::{OpcoesDoCaderno, gerar};
 use cad2d::vistas::{Escopo, Olhar, ParametrosVista, Vista, gerar_corte};
 use modelo::{
-    Abertura, Ambiente, Comodo, ETIQUETA_A_DEFINIR_ALTURA, ETIQUETA_A_DEFINIR_PE_DIREITO,
-    ETIQUETA_A_DEFINIR_PEITORIL, Etiqueta, Fase, Forma2D, Id, LadoReferencia, Nivel, Parede,
-    PontoPlanta, Projeto, TipoAbertura, TipoDaVista,
+    Abertura, Ambiente, ApoioDoPonto, Comodo, ETIQUETA_A_DEFINIR_ALTURA,
+    ETIQUETA_A_DEFINIR_PE_DIREITO, ETIQUETA_A_DEFINIR_PEITORIL, Etiqueta, Fase, Forma2D, Id,
+    IdQualquer, LadoReferencia, Nivel, Parede, Ponto, PontoPlanta, Projeto, TipoAbertura,
+    TipoDaVista, TipoDePonto,
 };
 
 const TOL: f64 = 1e-6;
@@ -421,4 +425,81 @@ fn s3_parede_do_comodo_sem_lado_que_cabe_vira_aviso() {
         "a parede do cômodo sem elevação tem de avisar: {:?}",
         plano.avisos
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// S4 (MENOR): a pendência de ponto apoiado no piso cita a prancha real ("Pontos - <nível>" quando
+// existe; senão a planta do nível), inclusive a pendência de altura do ponto.
+// ---------------------------------------------------------------------------------------
+
+/// A casa completa com um ponto apoiado no piso, no centro do primeiro cômodo, sem altura. Devolve o
+/// projeto, o id do ponto e o nome do nível do cômodo.
+fn casa_com_ponto_no_piso() -> (Projeto, Id<Ponto>, String) {
+    let casa = casa_d7::montar_casa_d7_completa();
+    let mut p = casa.projeto.clone();
+    let (comodo, centro, nivel) = {
+        let (id, c) = p.comodos().iter().next().expect("um cômodo");
+        let k = c.contorno.len() as f64;
+        let x = c.contorno.iter().map(|q| q.x).sum::<f64>() / k;
+        let y = c.contorno.iter().map(|q| q.y).sum::<f64>() / k;
+        (id, PontoPlanta::novo(x, y), c.nivel)
+    };
+    let nome = p.obter(nivel).expect("nível do cômodo").nome.clone();
+    let ponto = p
+        .transacao("ponto no piso", |tx| {
+            Ok(tx.inserir(Ponto {
+                tipo: TipoDePonto::TomadaBaixa,
+                apoio: ApoioDoPonto::Piso {
+                    comodo,
+                    ponto: centro,
+                },
+                altura: None,
+                circuito: None,
+                observacao: "ralo".into(),
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            }))
+        })
+        .expect("ponto")
+        .0;
+    (p, ponto, nome)
+}
+
+/// A pendência de altura do ponto no piso cita "Pontos - <nível>", a prancha em que o ponto aparece.
+/// Antes, o piso não tinha braço no `match` do nível, e a pendência citava "Planta Baixa", que a casa
+/// com níveis não tem.
+#[test]
+fn s4_pendencia_de_altura_do_ponto_no_piso_cita_os_pontos_do_nivel() {
+    let (p, ponto, nivel) = casa_com_ponto_no_piso();
+    let plano = gerar(&p, &OpcoesDoCaderno::default());
+    let altura: Vec<_> = plano
+        .pendencias
+        .iter()
+        .filter(|pd| pd.campo == "altura" && pd.objeto == Some(IdQualquer::de(ponto)))
+        .collect();
+    assert_eq!(altura.len(), 1, "uma pendência de altura: {altura:?}");
+    assert_eq!(altura[0].prancha, format!("Pontos - {nivel}"), "{altura:?}");
+}
+
+/// Toda prancha citada nas pendências do ponto no piso é uma prancha que o plano tem.
+#[test]
+fn s4_pendencias_do_ponto_no_piso_citam_pranchas_do_plano() {
+    let (p, ponto, _) = casa_com_ponto_no_piso();
+    let plano = gerar(&p, &OpcoesDoCaderno::default());
+    let nomes: Vec<&str> = plano.pranchas.iter().map(|x| x.nome.as_str()).collect();
+    let do_ponto: Vec<_> = plano
+        .pendencias
+        .iter()
+        .filter(|pd| pd.objeto == Some(IdQualquer::de(ponto)))
+        .collect();
+    assert!(!do_ponto.is_empty(), "o ponto tem pendência de altura");
+    for pd in do_ponto {
+        for trecho in pd.prancha.split(", ") {
+            assert!(
+                nomes.contains(&trecho),
+                "{} cita {trecho}, que o plano não tem: {nomes:?}",
+                pd.campo
+            );
+        }
+    }
 }

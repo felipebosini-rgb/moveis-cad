@@ -10,10 +10,11 @@
 
 use cad2d::vistas::CAMADA_REF_TERRENO;
 use modelo::{
-    Abertura, Agua, Ambiente, ApoioDoPonto, COR_POR_CAMADA, Camada, CaminhoDaEscada, Cobertura,
-    Comodo, Desenho2D, Documento2D, DonoDesenho, ESPESSURA_POR_CAMADA, Entidade2D, Escada, Fase,
-    Forma2D, Forro, Id, LadoReferencia, Laje, Nivel, Parede, Piso, Polilinha, Ponto, PontoPlanta,
-    Projeto, Propriedades, TipoAbertura, TipoDeEscada, TipoDePonto,
+    Abertura, Agua, Ambiente, ApoioDoPonto, COR_POR_CAMADA, Camada, CaminhoDaEscada, Chapa,
+    Cobertura, Comodo, Desenho2D, Documento2D, DonoDesenho, ESPESSURA_POR_CAMADA, Entidade2D,
+    Escada, Fase, Fitas, Forma2D, Forro, Id, LadoReferencia, Laje, Material, Medida, Movel, Nivel,
+    Origem, Papel, Parede, Piso, Polilinha, Ponto, PontoPlanta, Projeto, Propriedades,
+    TipoAbertura, TipoDeEscada, TipoDePonto, TipoMaterial, Transformacao, Veio,
 };
 
 // Cada teste usa só parte da casa: os níveis nem sempre são lidos.
@@ -436,32 +437,12 @@ pub fn montar_casa_d7() -> CasaD7 {
             }
 
             // Lote / terreno na camada AX-REF-TERRENO (14 m x 12 m envolvendo a casa com recuos).
-            let mut doc_lote = Documento2D::novo();
-            doc_lote.unidade = 4;
-            doc_lote.camadas.push(Camada::nova(CAMADA_REF_TERRENO));
-            let mut pl = Polilinha {
-                fechada: true,
-                ..Polilinha::default()
-            };
-            pl.acrescentar(-3000.0, -3000.0, 0.0);
-            pl.acrescentar(11000.0, -3000.0, 0.0);
-            pl.acrescentar(11000.0, 9000.0, 0.0);
-            pl.acrescentar(-3000.0, 9000.0, 0.0);
-            doc_lote.modelo.push(Entidade2D {
-                id: Id::novo(),
-                comuns: Propriedades {
-                    camada: CAMADA_REF_TERRENO.into(),
-                    cor: COR_POR_CAMADA,
-                    espessura: ESPESSURA_POR_CAMADA,
-                    ..Propriedades::default()
-                },
-                forma: Forma2D::Polilinha(pl),
-            });
-            tx.inserir(Desenho2D {
-                nome: "Terreno".into(),
-                dono: DonoDesenho::Projeto,
-                documento: doc_lote,
-            });
+            tx.inserir(desenho_do_terreno([
+                (-3000.0, -3000.0),
+                (11000.0, -3000.0),
+                (11000.0, 9000.0),
+                (-3000.0, 9000.0),
+            ]));
 
             Ok((terreo, superior))
         })
@@ -472,4 +453,147 @@ pub fn montar_casa_d7() -> CasaD7 {
         nivel_terreo,
         nivel_superior,
     }
+}
+
+/// O terreno (camada `AX-REF-TERRENO`) como desenho do projeto, com os vértices dados em mm.
+#[allow(dead_code)]
+fn desenho_do_terreno(vertices: [(f64, f64); 4]) -> Desenho2D {
+    let mut doc_lote = Documento2D::novo();
+    doc_lote.unidade = 4;
+    doc_lote.camadas.push(Camada::nova(CAMADA_REF_TERRENO));
+    let mut pl = Polilinha {
+        fechada: true,
+        ..Polilinha::default()
+    };
+    for (x, y) in vertices {
+        pl.acrescentar(x, y, 0.0);
+    }
+    doc_lote.modelo.push(Entidade2D {
+        id: Id::novo(),
+        comuns: Propriedades {
+            camada: CAMADA_REF_TERRENO.into(),
+            cor: COR_POR_CAMADA,
+            espessura: ESPESSURA_POR_CAMADA,
+            ..Propriedades::default()
+        },
+        forma: Forma2D::Polilinha(pl),
+    });
+    Desenho2D {
+        nome: "Terreno".into(),
+        dono: DonoDesenho::Projeto,
+        documento: doc_lote,
+    }
+}
+
+/// Casa-teste completa (D7, item 10): a casa base mais o que o ouro do caderno cobre a mais. Três
+/// móveis (dois no Térreo, um no Superior, cada um com base e tampo), um objeto a demolir (a parede
+/// de divisa entre a Cozinha e o Banheiro Térreo) e o terreno com divisa inclinada (a divisa norte
+/// sobe de (-3000, 7500) até (11000, 9000)). Os 12 pontos e as 8 aberturas são os da base.
+#[allow(dead_code)]
+pub fn montar_casa_d7_completa() -> CasaD7 {
+    let mut casa = montar_casa_d7();
+    let p = &mut casa.projeto;
+    let amb_t = ambiente_com_nome(p, "Pavimento Térreo");
+    let amb_s = ambiente_com_nome(p, "Pavimento Superior");
+    let divisa = parede_com_trecho(p, amb_t, (4500.0, 3500.0), (8000.0, 3500.0));
+    let terreno = p
+        .desenhos()
+        .iter()
+        .find(|(_, d)| d.nome == "Terreno")
+        .map(|(id, _)| id)
+        .expect("terreno da casa-teste");
+    p.transacao("completar casa-teste D7", |tx| {
+        tx.alterar(divisa, |w: &mut Parede| w.fase = Fase::Demolir)?;
+        tx.remover(terreno)?;
+        tx.inserir(desenho_do_terreno([
+            (-3000.0, -3000.0),
+            (11000.0, -3000.0),
+            (11000.0, 9000.0),
+            (-3000.0, 7500.0),
+        ]));
+        let mat = tx.inserir(Material {
+            nome: "MDF 18".into(),
+            codigo: "MDF-18".into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Chapa {
+                espessura: Medida::de_mm(18.0).expect("medida"),
+                comprimento: Medida::de_mm(2750.0).expect("medida"),
+                largura: Medida::de_mm(1850.0).expect("medida"),
+                tem_veio: false,
+                refilo: Medida::de_mm(0.0).expect("medida"),
+            },
+            cor: None,
+            textura: None,
+            aparencia: None,
+        });
+        // (ambiente, nome, posição (x, y) no ambiente, medidas (largura, profundidade, altura)).
+        for (amb, nome, (x, y), (w, d, h)) in [
+            (amb_t, "Balcão", (300.0, 5000.0), (1800.0, 600.0, 900.0)),
+            (amb_t, "Armário", (4600.0, 2800.0), (2000.0, 600.0, 2200.0)),
+            (amb_s, "Cama", (500.0, 4500.0), (1600.0, 2000.0, 500.0)),
+        ] {
+            let movel = tx.inserir(Movel {
+                ambiente: amb,
+                nome: nome.into(),
+                posicao: Transformacao::translacao(x, y, 0.0),
+                receita: None,
+                ajustes: vec![],
+                encostado_em: None,
+                etiquetas: vec![],
+                numero: 0,
+                proximo_numero_peca: 1,
+                bancada: None,
+            });
+            // Base e tampo (duas chapas de 18 mm): o contorno do móvel na planta.
+            for (papel, z) in [(Papel::Base, 0.0), (Papel::Tampo, h - 18.0)] {
+                tx.inserir(Chapa {
+                    movel,
+                    nome: None,
+                    origem: Origem::Manual,
+                    papel,
+                    comprimento: Medida::de_mm(w).expect("medida"),
+                    largura: Medida::de_mm(d).expect("medida"),
+                    espessura: Medida::de_mm(18.0).expect("medida"),
+                    material: mat,
+                    veio: Veio::Indiferente,
+                    fitas: Fitas::default(),
+                    usinagens: vec![],
+                    posicao: Transformacao {
+                        translacao: [0.0, 0.0, z],
+                        rotacao: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                    },
+                    etiquetas: vec![],
+                    numero: 0,
+                });
+            }
+        }
+        Ok(())
+    })
+    .expect("casa-teste completa");
+    casa
+}
+
+#[allow(dead_code)]
+fn ambiente_com_nome(p: &Projeto, nome: &str) -> Id<Ambiente> {
+    p.ambientes()
+        .iter()
+        .find(|(_, a)| a.nome == nome)
+        .map(|(id, _)| id)
+        .expect("ambiente da casa-teste")
+}
+
+/// A parede do ambiente que vai de `a` até `b` (a ordem dos pontos não importa).
+#[allow(dead_code)]
+fn parede_com_trecho(p: &Projeto, amb: Id<Ambiente>, a: (f64, f64), b: (f64, f64)) -> Id<Parede> {
+    let mesmo = |q: PontoPlanta, (x, y): (f64, f64)| q.x == x && q.y == y;
+    p.paredes()
+        .iter()
+        .find(|(_, w)| {
+            w.ambiente == amb
+                && ((mesmo(w.inicio, a) && mesmo(w.fim, b))
+                    || (mesmo(w.inicio, b) && mesmo(w.fim, a)))
+        })
+        .map(|(id, _)| id)
+        .expect("parede da casa-teste")
 }

@@ -90,3 +90,37 @@ fn planta_baixa_sai_sem_moveis_e_o_layout_com_eles() {
         "layout com o balcão"
     );
 }
+
+/// Cotas da planta baixa de um nível (`Planta - Térreo`) numa casa aplicada.
+fn cotas_da_planta_terreo(casa: &mut casa_d7::CasaD7) -> usize {
+    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    let res = aplicar(&mut casa.projeto, &plano).expect("aplicar caderno");
+    let id = res
+        .vistas_criadas
+        .iter()
+        .copied()
+        .find(|id| {
+            casa.projeto
+                .obter(*id)
+                .is_some_and(|d| d.nome == "Planta - Térreo")
+        })
+        .expect("planta baixa do Térreo");
+    gerar_vista(
+        &casa.projeto,
+        id,
+        LimitesDaVista::default(),
+        &OpcoesExibicao::default(),
+    )
+    .cotas
+}
+
+#[test]
+fn planta_baixa_sem_moveis_nao_cota_os_moveis() {
+    // A planta baixa é a mesma, com ou sem o balcão: as cotas dela não mudam.
+    let mut sem = casa_d7::montar_casa_d7();
+    let mut com = casa_com_movel_no_terreo();
+    assert_eq!(
+        cotas_da_planta_terreo(&mut com),
+        cotas_da_planta_terreo(&mut sem)
+    );
+}

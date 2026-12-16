@@ -824,7 +824,10 @@ pub(crate) fn cotas_da_planta(
         empilhar(c, &referencia, &candidatas, AFASTAMENTO_PLANTA);
     }
     cotas_dos_comodos_na_planta(c, &mut av, projeto, paredes, ambientes);
-    cotas_dos_moveis_na_planta(c, &mut av, projeto, ambientes, esc);
+    // A planta sem móveis (planta baixa do caderno, D7 item 3) não cota os móveis.
+    if c.p.moveis {
+        cotas_dos_moveis_na_planta(c, &mut av, projeto, ambientes, esc);
+    }
     c.fechar_cotas()
 }
 

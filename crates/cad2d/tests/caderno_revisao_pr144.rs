@@ -694,7 +694,8 @@ fn r15_nao_cabe_com_escala_fixa_diz_a_folha_e_a_escala() {
     let mut p = parede_de(600_000.0);
     let mut op = OpcoesDoCaderno::default();
     op.vistas.planta.escala = cad2d::caderno::EscalaPedida::Fixa(50);
-    op.vistas.planta.folha = cad2d::caderno::FolhaPedida::Fixa(modelo::FormatoDaPrancha::A3_PAISAGEM);
+    op.vistas.planta.folha =
+        cad2d::caderno::FolhaPedida::Fixa(modelo::FormatoDaPrancha::A3_PAISAGEM);
     let plano = gerar(&p, &op);
     aplicar(&mut p, &plano).expect("aplicar");
     // Só a planta (fixa); o corte, automático, tem o próprio texto.

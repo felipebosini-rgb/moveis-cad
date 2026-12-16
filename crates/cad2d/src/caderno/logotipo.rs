@@ -68,12 +68,11 @@ pub fn carregar_logotipo(caminho: &Path) -> Result<ImagemDoLogotipo, String> {
         modificado: metadados.modified().ok(),
         tamanho: metadados.len(),
     };
-    if let Ok(guarda) = CACHE.lock() {
-        if let Some((chave_guardada, imagem)) = guarda.as_ref() {
-            if *chave_guardada == chave {
-                return Ok(imagem.clone());
-            }
-        }
+    if let Ok(guarda) = CACHE.lock()
+        && let Some((chave_guardada, imagem)) = guarda.as_ref()
+        && *chave_guardada == chave
+    {
+        return Ok(imagem.clone());
     }
     let imagem = decodificar_logotipo(caminho)?;
     if let Ok(mut guarda) = CACHE.lock() {

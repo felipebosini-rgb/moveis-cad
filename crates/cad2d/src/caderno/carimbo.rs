@@ -433,13 +433,17 @@ pub fn registro_dos_campos(campos: &BTreeMap<String, String>) -> String {
 /// caderno gerou, na ordem das pranchas (a primeira que tem). `None` se o projeto não tem prancha do
 /// caderno; a tela usa então a do caderno.json.
 pub fn fase_das_pranchas_do_caderno(projeto: &Projeto) -> Option<String> {
-    projeto.vista().pranchas_em_ordem().into_iter().find_map(|(_, p)| {
-        let registro = registro_do_caderno(&p.carimbo)?;
-        registro
-            .get(crate::caderno::CAMPO_FASE_CADERNO)
-            .filter(|f| !f.trim().is_empty())
-            .cloned()
-    })
+    projeto
+        .vista()
+        .pranchas_em_ordem()
+        .into_iter()
+        .find_map(|(_, p)| {
+            let registro = registro_do_caderno(&p.carimbo)?;
+            registro
+                .get(crate::caderno::CAMPO_FASE_CADERNO)
+                .filter(|f| !f.trim().is_empty())
+                .cloned()
+        })
 }
 
 /// Os campos que o caderno escreveu numa prancha, pelo registro dela. `None` se a prancha não tem

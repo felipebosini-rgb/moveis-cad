@@ -22,9 +22,9 @@ use std::path::Path;
 use arquivo::*;
 use comum::*;
 use modelo::{
-    Cota, ConteudoDaPlanta, DefinicaoDeVista, Desenho2D, DonoDesenho, Documento2D, Entidade2D,
+    ConteudoDaPlanta, Cota, DefinicaoDeVista, Desenho2D, Documento2D, DonoDesenho, Entidade2D,
     EscalaDaVista, EscopoDaVista, Forma2D, Id, IdQualquer, LadoDoOlhar, LigacaoObjeto, NomeTabela,
-    PontoPlanta, Projeto, ReferenciaObjeto, TipoCota, TipoDaVista, Uuid, Vetor3D, VERSAO_FORMATO,
+    PontoPlanta, Projeto, ReferenciaObjeto, TipoCota, TipoDaVista, Uuid, VERSAO_FORMATO, Vetor3D,
 };
 
 fn fixo<T>(n: u128) -> Id<T> {

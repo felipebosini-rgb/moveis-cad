@@ -3,9 +3,7 @@
 //! formato gravado no `.axarq`: só com nova versão e conversor. O exemplo `exemplo-v22.axarq` (no
 //! `arquivo`) congela o restante.
 
-use modelo::{
-    ConteudoDaPlanta, EscopoDaVista, Id, Nivel, ReferenciaObjeto, TipoDaVista, Uuid,
-};
+use modelo::{ConteudoDaPlanta, EscopoDaVista, Id, Nivel, ReferenciaObjeto, TipoDaVista, Uuid};
 
 #[test]
 fn escopo_predio_tem_o_json_fixo_do_formato_22() {
@@ -56,7 +54,10 @@ fn referencias_de_nivel_laje_forro_e_cobertura_tem_o_json_fixo() {
     ];
     for (referencia, texto) in casos {
         let json = serde_json::to_value(referencia).unwrap();
-        assert_eq!(json, serde_json::from_str::<serde_json::Value>(texto).unwrap());
+        assert_eq!(
+            json,
+            serde_json::from_str::<serde_json::Value>(texto).unwrap()
+        );
         let lido: ReferenciaObjeto = serde_json::from_str(texto).unwrap();
         assert_eq!(lido, referencia, "o JSON fixo volta para a mesma variante");
     }

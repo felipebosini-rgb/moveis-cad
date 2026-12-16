@@ -8,9 +8,9 @@ mod casa_d7;
 use cad2d::caderno::{OpcoesDoCaderno, gerar, pendencias, pode_exportar_pdf_final};
 use cad2d::vistas::{Escopo, Olhar, ParametrosVista, Vista, gerar_corte};
 use modelo::{
-    Abertura, ApoioDoPonto, Ambiente, Chapa, Comodo, ConteudoDaPlanta, EscopoDaVista, Fase,
-    Fitas, Forma2D, Forro, Id, LadoDoOlhar, LadoReferencia, Material, Medida, Movel, NomeTabela,
-    Nivel, Origem, Papel, Parede, Piso, Ponto, PontoPlanta, Projeto, TipoAbertura, TipoDaVista,
+    Abertura, Ambiente, ApoioDoPonto, Chapa, Comodo, ConteudoDaPlanta, EscopoDaVista, Fase, Fitas,
+    Forma2D, Forro, Id, LadoDoOlhar, LadoReferencia, Material, Medida, Movel, Nivel, NomeTabela,
+    Origem, Papel, Parede, Piso, Ponto, PontoPlanta, Projeto, TipoAbertura, TipoDaVista,
     TipoDePonto, TipoMaterial, Transformacao, Uuid, Veio,
 };
 use std::collections::HashSet;
@@ -177,7 +177,10 @@ fn cruza_o_plano(p: &Projeto, ab: &Abertura, a: PontoPlanta, b: PontoPlanta) -> 
     let comp = dx.hypot(dy);
     let (ux, uy) = (dx / comp, dy / comp);
     let fim = (ab.posicao + ab.largura).min(comp);
-    let q0 = (par.inicio.x + ux * ab.posicao, par.inicio.y + uy * ab.posicao);
+    let q0 = (
+        par.inicio.x + ux * ab.posicao,
+        par.inicio.y + uy * ab.posicao,
+    );
     let q1 = (par.inicio.x + ux * fim, par.inicio.y + uy * fim);
     let e = (q1.0 - q0.0, q1.1 - q0.1);
     let c = (b.x - a.x, b.y - a.y);
@@ -201,7 +204,14 @@ fn cortadas_pelo_plano(p: &Projeto, a: PontoPlanta, b: PontoPlanta) -> HashSet<U
 }
 
 fn corte_do_predio(p: &Projeto, a: PontoPlanta, b: PontoPlanta) -> Vista {
-    gerar_corte(p, Escopo::Predio, a, b, Olhar::ParaEsquerda, &ParametrosVista::default())
+    gerar_corte(
+        p,
+        Escopo::Predio,
+        a,
+        b,
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    )
 }
 
 /// S1 (o caso do revisor): o corte do prédio em y = 3000 não atravessa nenhuma das 8 aberturas da
@@ -212,10 +222,16 @@ fn r2_corte_que_nao_atravessa_abertura_nao_cota_peitoril_nem_verga() {
     let p = &casa.projeto;
     let a = PontoPlanta::novo(-1000.0, 3000.0);
     let b = PontoPlanta::novo(9000.0, 3000.0);
-    assert!(cortadas_pelo_plano(p, a, b).is_empty(), "o plano y=3000 não corta abertura");
+    assert!(
+        cortadas_pelo_plano(p, a, b).is_empty(),
+        "o plano y=3000 não corta abertura"
+    );
     let v = corte_do_predio(p, a, b);
     let cotas = cotas_de_abertura(&v);
-    assert!(cotas.is_empty(), "sem abertura cortada, sem cota de abertura: {cotas:?}");
+    assert!(
+        cotas.is_empty(),
+        "sem abertura cortada, sem cota de abertura: {cotas:?}"
+    );
 }
 
 /// S2 (controle): o corte do prédio em x = 2400 atravessa a janela norte do Superior (peitoril 1100,
@@ -238,8 +254,14 @@ fn r2_corte_que_atravessa_a_janela_do_superior_cota_1100_e_700() {
         .filter(|(id, _)| *id == id_jan.uuid())
         .map(|(_, m)| m)
         .collect();
-    assert!(medidas.iter().any(|m| (m - 1100.0).abs() < 0.5), "peitoril 1100: {medidas:?}");
-    assert!(medidas.iter().any(|m| (m - 700.0).abs() < 0.5), "verga 700: {medidas:?}");
+    assert!(
+        medidas.iter().any(|m| (m - 1100.0).abs() < 0.5),
+        "peitoril 1100: {medidas:?}"
+    );
+    assert!(
+        medidas.iter().any(|m| (m - 700.0).abs() < 0.5),
+        "verga 700: {medidas:?}"
+    );
 }
 
 /// R2 nos cortes do caderno da casa completa (AA e BB, todos do prédio): as aberturas com cota de
@@ -256,8 +278,18 @@ fn r2_cortes_do_caderno_cotam_so_as_aberturas_atravessadas() {
                 LadoDoOlhar::ParaEsquerda => Olhar::ParaEsquerda,
                 LadoDoOlhar::ParaDireita => Olhar::ParaDireita,
             };
-            let vista = gerar_corte(p, Escopo::Predio, de, ate, olhar, &ParametrosVista::default());
-            let com_cota: HashSet<Uuid> = cotas_de_abertura(&vista).into_iter().map(|(id, _)| id).collect();
+            let vista = gerar_corte(
+                p,
+                Escopo::Predio,
+                de,
+                ate,
+                olhar,
+                &ParametrosVista::default(),
+            );
+            let com_cota: HashSet<Uuid> = cotas_de_abertura(&vista)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
             let cortadas = cortadas_pelo_plano(p, de, ate);
             assert_eq!(
                 com_cota, cortadas,
@@ -267,7 +299,10 @@ fn r2_cortes_do_caderno_cotam_so_as_aberturas_atravessadas() {
             conferidos += 1;
         }
     }
-    assert!(conferidos >= 2, "o caderno tem cortes do prédio: {conferidos}");
+    assert!(
+        conferidos >= 2,
+        "o caderno tem cortes do prédio: {conferidos}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------
@@ -339,7 +374,11 @@ fn r3_molhado_com_contorno_nas_faces_gera_uma_elevacao_por_parede() {
         contornos[0].clone()
     });
     let elev = elevacoes_do_caderno(&p);
-    assert_eq!(elev.len(), paredes, "uma elevação por parede da cozinha: {elev:?}");
+    assert_eq!(
+        elev.len(),
+        paredes,
+        "uma elevação por parede da cozinha: {elev:?}"
+    );
 }
 
 /// Controle (o caso do eixo, que já funcionava): contorno sobre o eixo das paredes continua gerando
@@ -371,7 +410,10 @@ fn r3_contorno_afastado_das_paredes_nao_gera_elevacao() {
         ]
     });
     let elev = elevacoes_do_caderno(&p);
-    assert!(elev.is_empty(), "contorno afastado não é parede do cômodo: {elev:?}");
+    assert!(
+        elev.is_empty(),
+        "contorno afastado não é parede do cômodo: {elev:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------
@@ -420,7 +462,10 @@ fn r4_cotas_verticais_do_corte_do_predio_nao_se_sobrepoem() {
     );
     let vs = verticais(&v);
     let sobrepostos = pares_sobrepostos(&vs);
-    assert!(sobrepostos.is_empty(), "cotas verticais sobrepostas: {sobrepostos:?}");
+    assert!(
+        sobrepostos.is_empty(),
+        "cotas verticais sobrepostas: {sobrepostos:?}"
+    );
 }
 
 /// R4: o corte por nível do Superior, na mesma linha, também não tem cotas verticais sobrepostas.
@@ -437,7 +482,10 @@ fn r4_cotas_verticais_do_corte_por_nivel_nao_se_sobrepoem() {
     );
     let vs = verticais(&v);
     let sobrepostos = pares_sobrepostos(&vs);
-    assert!(sobrepostos.is_empty(), "cotas verticais sobrepostas: {sobrepostos:?}");
+    assert!(
+        sobrepostos.is_empty(),
+        "cotas verticais sobrepostas: {sobrepostos:?}"
+    );
 }
 
 /// R4: no corte do prédio, nenhuma cota vertical do lado esquerdo vai de 0 a mais de 3000 mm. A
@@ -459,7 +507,10 @@ fn r4_corte_do_predio_sem_cota_de_zero_ao_topo_do_lado_esquerdo() {
         .iter()
         .filter(|(_, z0, _, medida)| z0.abs() < 1e-6 && *medida > 3000.0)
         .collect();
-    assert!(longas.is_empty(), "cota de 0 ao topo do lado esquerdo: {longas:?}");
+    assert!(
+        longas.is_empty(),
+        "cota de 0 ao topo do lado esquerdo: {longas:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------
@@ -562,7 +613,9 @@ fn r5_sem_niveis_o_movel_sai_no_layout() {
     .expect("projeto");
     let plantas = plantas_por_nivel(&p);
     assert!(
-        plantas.iter().any(|(n, nivel)| n == "Layout" && nivel.is_none()),
+        plantas
+            .iter()
+            .any(|(n, nivel)| n == "Layout" && nivel.is_none()),
         "layout sem nível: {plantas:?}"
     );
     let pranchas: Vec<String> = gerar(&p, &OpcoesDoCaderno::default())
@@ -570,7 +623,10 @@ fn r5_sem_niveis_o_movel_sai_no_layout() {
         .iter()
         .map(|x| x.nome.clone())
         .collect();
-    assert!(pranchas.iter().any(|n| n.starts_with("Layout")), "prancha de layout: {pranchas:?}");
+    assert!(
+        pranchas.iter().any(|n| n.starts_with("Layout")),
+        "prancha de layout: {pranchas:?}"
+    );
 }
 
 /// R5: no mesmo projeto sem nível, a demolir e construir e os pontos também saem, com o escopo sem
@@ -611,14 +667,24 @@ fn r5_sem_niveis_demolir_e_pontos_saem_no_escopo_sem_nivel() {
     })
     .expect("projeto");
     let plantas = plantas_por_nivel(&p);
-    let sem_nivel = |nome: &str| plantas.iter().any(|(n, nivel)| n == nome && nivel.is_none());
-    assert!(sem_nivel("Demolir e construir"), "demolir sem nível: {plantas:?}");
+    let sem_nivel = |nome: &str| {
+        plantas
+            .iter()
+            .any(|(n, nivel)| n == nome && nivel.is_none())
+    };
+    assert!(
+        sem_nivel("Demolir e construir"),
+        "demolir sem nível: {plantas:?}"
+    );
     assert!(sem_nivel("Pontos"), "pontos sem nível: {plantas:?}");
     let plano = gerar(&p, &OpcoesDoCaderno::default());
     assert!(
         plano.vistas.iter().any(|v| matches!(
             v.definicao.tipo,
-            TipoDaVista::PlantaDoCaderno { conteudo: ConteudoDaPlanta::DemolirEConstruir, .. }
+            TipoDaVista::PlantaDoCaderno {
+                conteudo: ConteudoDaPlanta::DemolirEConstruir,
+                ..
+            }
         )),
         "a planta de demolir e construir existe"
     );
@@ -681,10 +747,18 @@ fn r6_cotas_verticais_iguais_saem_uma_vez_so() {
     let p = &casa.projeto;
     let mut cortes = Vec::new();
     for x in [2000.0, 5000.0, 6000.0, 7000.0] {
-        cortes.push(corte_do_predio(p, PontoPlanta::novo(x, -1000.0), PontoPlanta::novo(x, 7000.0)));
+        cortes.push(corte_do_predio(
+            p,
+            PontoPlanta::novo(x, -1000.0),
+            PontoPlanta::novo(x, 7000.0),
+        ));
     }
     for y in [1000.0, 3000.0] {
-        cortes.push(corte_do_predio(p, PontoPlanta::novo(-1000.0, y), PontoPlanta::novo(9000.0, y)));
+        cortes.push(corte_do_predio(
+            p,
+            PontoPlanta::novo(-1000.0, y),
+            PontoPlanta::novo(9000.0, y),
+        ));
     }
     let plano = gerar(p, &OpcoesDoCaderno::default());
     for v in &plano.vistas {
@@ -693,12 +767,22 @@ fn r6_cotas_verticais_iguais_saem_uma_vez_so() {
                 LadoDoOlhar::ParaEsquerda => Olhar::ParaEsquerda,
                 LadoDoOlhar::ParaDireita => Olhar::ParaDireita,
             };
-            cortes.push(gerar_corte(p, Escopo::Predio, de, ate, olhar, &ParametrosVista::default()));
+            cortes.push(gerar_corte(
+                p,
+                Escopo::Predio,
+                de,
+                ate,
+                olhar,
+                &ParametrosVista::default(),
+            ));
         }
     }
     for v in &cortes {
         let rep = intervalos_repetidos(v);
-        assert!(rep.is_empty(), "intervalos de cota repetidos na pilha da esquerda (x, z0, z1): {rep:?}");
+        assert!(
+            rep.is_empty(),
+            "intervalos de cota repetidos na pilha da esquerda (x, z0, z1): {rep:?}"
+        );
     }
 }
 
@@ -795,7 +879,10 @@ fn r7_toda_prancha_citada_existe_no_plano() {
     };
     for opcoes in [&padrao, &sem_cobertura, &sem_quadros] {
         let faltam = pranchas_citadas_que_nao_existem(&casa.projeto, opcoes);
-        assert!(faltam.is_empty(), "pranchas citadas que o plano não tem: {faltam:?}");
+        assert!(
+            faltam.is_empty(),
+            "pranchas citadas que o plano não tem: {faltam:?}"
+        );
     }
 }
 
@@ -827,9 +914,21 @@ fn p4_planta_de_piso_do_caderno_sai_sem_moveis() {
             achadas.push((def.nome.clone(), *id));
         }
     }
-    assert_eq!(achadas.len(), 2, "as duas plantas do Térreo existem: {achadas:?}");
-    let piso = achadas.iter().find(|(n, _)| n.starts_with("Planta de piso")).unwrap().1;
-    let baixa = achadas.iter().find(|(n, _)| !n.starts_with("Planta de piso")).unwrap().1;
+    assert_eq!(
+        achadas.len(),
+        2,
+        "as duas plantas do Térreo existem: {achadas:?}"
+    );
+    let piso = achadas
+        .iter()
+        .find(|(n, _)| n.starts_with("Planta de piso"))
+        .unwrap()
+        .1;
+    let baixa = achadas
+        .iter()
+        .find(|(n, _)| !n.starts_with("Planta de piso"))
+        .unwrap()
+        .1;
     let tipo_piso = casa.projeto.obter(piso).unwrap().tipo;
     assert!(
         matches!(

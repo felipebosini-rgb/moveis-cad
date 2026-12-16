@@ -88,8 +88,14 @@ fn corte_do_predio_cota_o_peitoril_e_a_verga_da_janela_cortada() {
     );
     let medidas = medidas_da_abertura(&vista, id_jan.uuid());
     assert_eq!(medidas.len(), 2, "peitoril e verga da janela: {medidas:?}");
-    assert!(medidas.iter().any(|m| (m - 1100.0).abs() < 0.5), "peitoril 1100: {medidas:?}");
-    assert!(medidas.iter().any(|m| (m - 700.0).abs() < 0.5), "verga 700: {medidas:?}");
+    assert!(
+        medidas.iter().any(|m| (m - 1100.0).abs() < 0.5),
+        "peitoril 1100: {medidas:?}"
+    );
+    assert!(
+        medidas.iter().any(|m| (m - 700.0).abs() < 0.5),
+        "verga 700: {medidas:?}"
+    );
 }
 
 /// R2: o corte em y = 3000 não atravessa nenhuma das 8 aberturas da casa-teste. Não pode sair cota
@@ -104,10 +110,11 @@ fn corte_que_nao_atravessa_abertura_nao_cota_peitoril_nem_verga() {
         .modelo
         .iter()
         .filter(|e| match &e.forma {
-            Forma2D::Cota(c) => c
-                .ligacoes
-                .iter()
-                .any(|l| l.objeto.as_ref().is_some_and(|o| o.objeto.tabela == modelo::NomeTabela::Aberturas)),
+            Forma2D::Cota(c) => c.ligacoes.iter().any(|l| {
+                l.objeto
+                    .as_ref()
+                    .is_some_and(|o| o.objeto.tabela == modelo::NomeTabela::Aberturas)
+            }),
             _ => false,
         })
         .count();

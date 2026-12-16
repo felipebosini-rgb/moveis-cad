@@ -1,25 +1,37 @@
-//! Adaptador para o `hidden` do SketchCraft (cópia podada em third_party). A cena entra em milímetros, como
-//! o upstream pede em metros: aqui se converte (÷ 1000) e o desenho volta em mm do projeto. Quem enxerga o quê
-//! é o `hidden`, sem mudança de algoritmo.
+//! Adaptador para o `hidden` do SketchCraft (cópia podada em third_party). A cena entra em milímetros, como o
+//! upstream pede em metros: aqui se converte (÷ 1000) e o desenho volta em mm do projeto. Quem enxerga o quê é o
+//! `hidden`, sem mudança de algoritmo.
 //!
-//! Escala: `k = 1000 / E` mm de papel por metro (1:E). A amostra (0,5 mm) e a resolução (0,05 mm) são do
-//! papel, então valem `E` vezes mais no modelo. O papel tem origem no centro da vista (`c = 0`) e y para
-//! baixo; na volta, `x_mm = x_papel · E` e `y_mm = -y_papel · E`.
+//! Escala: `k = 1000 / E` mm de papel por metro (1:E). A amostra (0,5 mm) e a resolução (0,05 mm) são do papel.
+//!
+//! Âncora: o `hidden` guarda os triângulos em f32 relativos à âncora, então a âncora tem de ficar perto da cena.
+//! Ela é o centro da caixa dos pontos do lado que fica. Se fosse a origem do modelo, um projeto a 5 km (ou em UTM,
+//! ~7,4e9 mm) perderia a precisão e as linhas ocultas sairiam visíveis. O papel não muda: com
+//! `c = [âncora·direita·k, −âncora·cima·k]`, a coordenada do papel é a mesma de sempre, e na volta
+//! `x_mm = x_papel·E` e `y_mm = −y_papel·E`.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use glam::DVec3;
 use sketchcraft::components::WEdge;
+use sketchcraft::deadline;
 use sketchcraft::draft::cache::World;
 use sketchcraft::draft::hidden::{Proj, View};
 use sketchcraft::draft::ir::{Pens, Prim, Seg};
 use sketchcraft::model::Model;
 
-use crate::Malha;
 use crate::plano::Plano;
+use crate::{ErroCorte, Malha};
 
 /// Folga (mm de papel) em volta do desenho dentro do retângulo de visão.
 const MARGEM_PAPEL: f64 = 1.0;
+
+/// Mensagem (em português) para quando um operário do `hidden` para sem o prazo ter passado.
+const MSG_OPERARIO: &str =
+    "o cálculo das linhas ocultas parou antes de terminar, então o desenho ficaria incompleto";
+/// Mensagem (em português) para um erro interno do `hidden`.
+const MSG_INTERNO: &str = "erro interno no cálculo das linhas ocultas; o desenho não foi gerado";
 
 /// Um trecho de linha da vista, em mm do projeto. `oculta` é `true` para o trecho tapado (tracejado).
 pub(crate) struct Trecho {
@@ -37,42 +49,73 @@ pub(crate) fn quadro(plano: &Plano) -> (DVec3, DVec3) {
     (proj.right, proj.up)
 }
 
-/// Os trechos visíveis (e, com `beyond`, os tapados) da malha vista pelo plano. Malha vazia ou que não tem
-/// nada do lado que fica: nenhum trecho.
+/// Os trechos visíveis (e, com `beyond`, os tapados) da malha vista pelo plano. Nada do lado que fica: nenhum
+/// trecho. Prazo estourado (`sketchcraft::deadline`): `Cancelado`. Outra falha: `Falha`, sem pânico.
 pub(crate) fn desenhar(
     malha: &Malha,
     plano: &Plano,
-    escala: f64,
+    escala: u32,
     beyond: bool,
     cover: bool,
-) -> Result<Vec<Trecho>, String> {
-    if malha.posicoes.is_empty() {
+) -> Result<Vec<Trecho>, ErroCorte> {
+    let escala = f64::from(escala);
+    let fica: Vec<bool> = malha.posicoes.iter().map(|p| plano.fica(*p)).collect();
+    if !fica.iter().any(|f| *f) {
         return Ok(Vec::new());
     }
     let look = DVec3::from_array(plano.normal());
-    // Metros, como o upstream trabalha. A origem do modelo é o ponto âncora (fica no centro do papel).
+    // Metros, como o upstream trabalha.
     let pontos: Vec<DVec3> = malha
         .posicoes
         .iter()
         .map(|p| DVec3::from_array(*p) / 1000.0)
         .collect();
-    let proj = Proj::new(DVec3::ZERO, look, 1000.0 / escala, [0.0, 0.0]);
 
-    // O retângulo de visão: tudo o que a malha põe no papel, com uma folga.
-    let mut lo = [f64::MAX; 2];
-    let mut hi = [f64::MIN; 2];
-    for p in &pontos {
-        let q = proj.xy(*p);
+    // Âncora: centro da caixa dos pontos do lado que fica (metros).
+    let (lo, hi) = pontos.iter().zip(&fica).filter(|(_, f)| **f).fold(
+        (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)),
+        |(lo, hi), (p, _)| (lo.min(*p), hi.max(*p)),
+    );
+    let ancora = (lo + hi) * 0.5;
+    let k = 1000.0 / escala;
+    let mut proj = Proj::new(ancora, look, k, [0.0, 0.0]);
+    proj.c = [ancora.dot(proj.right) * k, -ancora.dot(proj.up) * k];
+
+    // Retângulo de visão: só o que fica do plano. Os pontos são os vértices do lado que fica e os pontos onde
+    // as arestas (dos triângulos e as de contorno) cruzam o plano, que são o que sobra do lado que fica.
+    let mut no_quadro: Vec<[f64; 2]> = pontos
+        .iter()
+        .zip(&fica)
+        .filter(|(_, f)| **f)
+        .map(|(p, _)| proj.xy(*p))
+        .collect();
+    let distancias: Vec<f64> = malha.posicoes.iter().map(|p| plano.distancia(*p)).collect();
+    let mut arestas_da_malha: Vec<(usize, usize)> = Vec::new();
+    for t in &malha.triangulos {
+        let t = t.map(|k| k as usize);
+        arestas_da_malha.extend([(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]);
+    }
+    arestas_da_malha.extend(malha.arestas.iter().map(|e| (e[0] as usize, e[1] as usize)));
+    for (a, b) in arestas_da_malha {
+        if (distancias[a] >= 0.0) != (distancias[b] >= 0.0) {
+            let f = distancias[a] / (distancias[a] - distancias[b]);
+            let c = pontos[a] + (pontos[b] - pontos[a]) * f;
+            no_quadro.push(proj.xy(c));
+        }
+    }
+    let mut lo2 = [f64::MAX; 2];
+    let mut hi2 = [f64::MIN; 2];
+    for q in &no_quadro {
         for i in 0..2 {
-            lo[i] = lo[i].min(q[i]);
-            hi[i] = hi[i].max(q[i]);
+            lo2[i] = lo2[i].min(q[i]);
+            hi2[i] = hi2[i].max(q[i]);
         }
     }
     let rect = [
-        lo[0] - MARGEM_PAPEL,
-        lo[1] - MARGEM_PAPEL,
-        hi[0] - lo[0] + 2.0 * MARGEM_PAPEL,
-        hi[1] - lo[1] + 2.0 * MARGEM_PAPEL,
+        lo2[0] - MARGEM_PAPEL,
+        lo2[1] - MARGEM_PAPEL,
+        hi2[0] - lo2[0] + 2.0 * MARGEM_PAPEL,
+        hi2[1] - lo2[1] + 2.0 * MARGEM_PAPEL,
     ];
 
     // O mundo entra pronto (`Pens.world`): o upstream não precisa de um `Model` com essa geometria.
@@ -109,7 +152,15 @@ pub(crate) fn desenhar(
         inject_panic: false,
         cover,
     };
-    let prims = vista.lines().map_err(|e| e.to_string())?;
+    // O `hidden` sai por unwind quando o prazo estoura (`deadline::poll`) e pode falhar num operário. Nada disso
+    // pode escapar pela API.
+    let prims = match std::panic::catch_unwind(AssertUnwindSafe(|| vista.lines())) {
+        Ok(Ok(prims)) => prims,
+        Ok(Err(_)) if deadline::over() => return Err(ErroCorte::Cancelado),
+        Ok(Err(_)) => return Err(ErroCorte::Falha(MSG_OPERARIO.to_owned())),
+        Err(payload) if deadline::is_exceeded(&*payload) => return Err(ErroCorte::Cancelado),
+        Err(_) => return Err(ErroCorte::Falha(MSG_INTERNO.to_owned())),
+    };
 
     let mut saida = Vec::with_capacity(prims.len());
     for prim in &prims {
@@ -128,7 +179,7 @@ pub(crate) fn desenhar(
     Ok(saida)
 }
 
-/// Ponto do papel (centro na origem, y para baixo, mm) para mm do projeto (y para cima).
+/// Ponto do papel (mm, y para baixo) para mm do projeto (y para cima).
 fn papel_para_mm(p: [f64; 2], escala: f64) -> [f64; 2] {
     [p[0] * escala, -p[1] * escala]
 }

@@ -2,25 +2,27 @@
 //! `VENDORED.md` de lá, seção do corte 3D).
 //!
 //! Entra a cena em milímetros (malhas com triângulos e arestas de contorno, como a `MalhaMundo` da vista 3D) e
-//! o plano de corte. Sai uma vista do `cad2d` (entidades de linha), em mm do projeto, com origem na origem do
-//! modelo, o eixo horizontal e o vertical do plano de visão, em três camadas:
+//! o plano de corte. Sai uma vista do `cad2d` (entidades de linha) em mm do projeto, com as coordenadas do próprio
+//! modelo (sem deslocar a origem), em três camadas:
 //! - `CORTE-VISTA`: as linhas visíveis;
 //! - `CORTE-OCULTA` (tracejada): os trechos tapados, só com `beyond`;
 //! - `CORTE-CORTADO` (grossa): o contorno cortado (interseção do plano com os triângulos).
 //!
 //! O que fica do lado retirado do plano não entra no desenho (como no corte da vista 3D). Sem GPU: este crate
 //! não depende de `vista3d`. A conversão da `CenaVista` para `MalhaCorte` fica no app (PR 2).
+//! O prazo é o de `sketchcraft::deadline`: se ele passa antes do fim, sai `ErroCorte::Cancelado`.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use cad2d::vistas::Vista;
+use cad2d::vistas::{AvisoDaVista, CodigoDeAviso, LimitesDaVista, Vista};
 use modelo::{
     COR_POR_CAMADA, Camada, Documento2D, ESPESSURA_POR_CAMADA, Entidade2D, Forma2D, Linha,
     Propriedades, TipoLinha, Vetor3D,
 };
 
 pub mod contorno;
+mod emenda;
 mod oculta;
 mod plano;
 
@@ -33,8 +35,10 @@ pub const CAMADA_OCULTA: &str = "CORTE-OCULTA";
 /// Camada do contorno cortado (grosso).
 pub const CAMADA_CORTADO: &str = "CORTE-CORTADO";
 
-/// Escala padrão do desenho (1:50), usada quando o valor dado não é finito nem positivo.
-pub const ESCALA_PADRAO: f64 = 50.0;
+/// Escala padrão do desenho (1:50).
+pub const ESCALA_PADRAO: u32 = 50;
+/// Maior denominador de escala aceito (1:1000). Fora de 1 a 1000 o desenho não sai (`EscalaInvalida`).
+pub const ESCALA_MAXIMA: u32 = 1000;
 
 const TRACEJADO: &str = "DASHED";
 
@@ -50,14 +54,17 @@ pub struct MalhaCorte {
 /// Opções do desenho da vista.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpcoesCorte {
-    /// Denominador da escala (50 = 1:50). Valor que não é finito ou não é positivo vale 50.
-    pub escala: f64,
+    /// Denominador da escala (50 = 1:50), de 1 a `ESCALA_MAXIMA`.
+    pub escala: u32,
     /// Desenha os trechos tapados, tracejados (camada `CORTE-OCULTA`).
     pub beyond: bool,
     /// Usa a cobertura do `hidden` para responder "tapado" mais depressa (o desenho é o mesmo). Para testes.
     pub cover: bool,
     /// Data e hora do desenho, para o nome da vista ("Corte 3D (data_hora)").
     pub data_hora: String,
+    /// Teto de entidades da vista (o das vistas do cad2d por padrão). Passando dele, o desenho sai parcial com
+    /// um aviso `LimiteDeEntidades`; a ordem de corte é o cortado, depois as visíveis e por último as ocultas.
+    pub max_entidades: usize,
 }
 
 impl Default for OpcoesCorte {
@@ -67,6 +74,7 @@ impl Default for OpcoesCorte {
             beyond: false,
             cover: true,
             data_hora: String::new(),
+            max_entidades: LimitesDaVista::default().max_entidades,
         }
     }
 }
@@ -83,14 +91,23 @@ pub struct VistaDeCorte {
 pub enum ErroCorte {
     /// Uma posição não é finita, ou um índice aponta fora da lista de posições.
     NumeroInvalido(String),
-    /// O algoritmo das linhas ocultas parou (um operário falhou ou o prazo estourou).
+    /// A escala não está entre 1 e `ESCALA_MAXIMA`.
+    EscalaInvalida(String),
+    /// O cálculo das linhas ocultas parou sem terminar (erro interno ou de um operário).
     Falha(String),
+    /// O prazo da operação (`sketchcraft::deadline`) passou antes de o desenho terminar.
+    Cancelado,
 }
 
 impl fmt::Display for ErroCorte {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ErroCorte::NumeroInvalido(m) | ErroCorte::Falha(m) => f.write_str(m),
+            ErroCorte::NumeroInvalido(m) | ErroCorte::EscalaInvalida(m) | ErroCorte::Falha(m) => {
+                f.write_str(m)
+            }
+            ErroCorte::Cancelado => {
+                f.write_str("a vista do corte foi cancelada porque passou do prazo")
+            }
         }
     }
 }
@@ -110,47 +127,79 @@ pub fn gerar_vista_corte(
     plano: &Plano,
     opcoes: &OpcoesCorte,
 ) -> Result<VistaDeCorte, ErroCorte> {
-    let escala = if opcoes.escala.is_finite() && opcoes.escala > 0.0 {
-        opcoes.escala
-    } else {
-        ESCALA_PADRAO
-    };
+    if !(1..=ESCALA_MAXIMA).contains(&opcoes.escala) {
+        return Err(ErroCorte::EscalaInvalida(format!(
+            "a escala 1:{} não existe: use de 1:1 a 1:{ESCALA_MAXIMA}",
+            opcoes.escala
+        )));
+    }
+    let escala = opcoes.escala;
     let nome = format!("Corte 3D ({})", opcoes.data_hora);
     let malha = unir(malhas)?;
-    let mut documento = documento(escala);
-    let tem_do_lado_que_fica = malha.posicoes.iter().any(|p| plano.fica(*p));
-    if tem_do_lado_que_fica {
+    let mut documento = documento(f64::from(escala));
+    let mut avisos = Vec::new();
+    if malha.posicoes.iter().any(|p| plano.fica(*p)) {
         // Linhas ocultas e visíveis, pelo `hidden` do SketchCraft.
-        let trechos = oculta::desenhar(&malha, plano, escala, opcoes.beyond, opcoes.cover)
-            .map_err(ErroCorte::Falha)?;
-        for t in &trechos {
-            let camada = if t.oculta {
-                CAMADA_OCULTA
-            } else {
-                CAMADA_VISTA
-            };
-            linha(&mut documento, camada, t.a, t.b);
-        }
+        let trechos = oculta::desenhar(&malha, plano, escala, opcoes.beyond, opcoes.cover)?;
+        let visiveis = trechos
+            .iter()
+            .filter(|t| !t.oculta)
+            .map(|t| [t.a, t.b])
+            .collect::<Vec<_>>();
+        let ocultas = trechos
+            .iter()
+            .filter(|t| t.oculta)
+            .map(|t| [t.a, t.b])
+            .collect::<Vec<_>>();
+        let visiveis = emenda::emendar(&visiveis);
+        let ocultas = emenda::emendar(&ocultas);
         // Contorno cortado, no mesmo quadro (mm do projeto).
         let (direita, cima) = oculta::quadro(plano);
+        let no_quadro = |p: V3| {
+            let p = glam::DVec3::from_array(p);
+            [p.dot(direita), p.dot(cima)]
+        };
         let triangulos: Vec<[V3; 3]> = malha
             .triangulos
             .iter()
             .map(|t| t.map(|k| malha.posicoes[k as usize]))
             .collect();
-        for (a, b) in contorno::segmentos_do_corte(&triangulos, plano) {
-            let quadro = |p: V3| {
-                let p = glam::DVec3::from_array(p);
-                [p.dot(direita), p.dot(cima)]
-            };
-            linha(&mut documento, CAMADA_CORTADO, quadro(a), quadro(b));
+        let cortado: Vec<emenda::Traco> = contorno::segmentos_do_corte(&triangulos, plano)
+            .into_iter()
+            .map(|(a, b)| [no_quadro(a), no_quadro(b)])
+            .collect();
+        let cortado = emenda::emendar(&cortado);
+
+        // Teto de entidades: cortado, depois visíveis, depois ocultas.
+        let total = cortado.len() + visiveis.len() + ocultas.len();
+        let mut restam = opcoes.max_entidades;
+        for (camada, grupo) in [
+            (CAMADA_CORTADO, &cortado),
+            (CAMADA_VISTA, &visiveis),
+            (CAMADA_OCULTA, &ocultas),
+        ] {
+            let k = grupo.len().min(restam);
+            for t in &grupo[..k] {
+                linha(&mut documento, camada, t[0], t[1]);
+            }
+            restam -= k;
+        }
+        if total > opcoes.max_entidades {
+            avisos.push(AvisoDaVista {
+                codigo: CodigoDeAviso::LimiteDeEntidades,
+                objeto: None,
+                mensagem: format!(
+                    "A vista chegou ao teto de {} entidades; o resto não foi desenhado.",
+                    opcoes.max_entidades
+                ),
+            });
         }
     }
     Ok(VistaDeCorte {
         nome,
         vista: Vista {
             documento,
-            avisos: Vec::new(),
+            avisos,
             paredes: 0,
             aberturas: 0,
             moveis: 0,

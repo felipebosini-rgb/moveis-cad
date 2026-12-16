@@ -39,11 +39,6 @@ impl World {
     }
 }
 
-// ---- hatches ----------------------------------------------------------------------------------------------
-
-/// Generated hatches, by region and `HatchUse` (design §3.3: "cached per (region hash, HatchUse)"). The region is
-/// its rings on the page (paper mm), so the same wall drawn again in the same place reuses its lines.
-
 // PATCH Axiordos (ver VENDORED.md, patch 10): um mundo já pronto, com os triângulos e as arestas dados. Entra pelo
 // `Pens.world` sem um `Model` do SketchCraft: a cena do Axiordos não vira `Model`, porque a geometria "grudenta"
 // juntaria faces de chapas encostadas. As faces (`faces`) ficam por calcular; o `hidden` não as usa.

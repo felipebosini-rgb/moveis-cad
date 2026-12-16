@@ -1,9 +1,11 @@
 //! Testes obrigatórios da vista 2D do corte 3D (roteiro das linhas ocultas, PR 1, itens 1 a 6).
 //! As coordenadas são em mm do projeto; na vista de frente o eixo horizontal é X e o vertical é Z.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use cad2d::vistas::CodigoDeAviso;
 use modelo::Forma2D;
+use sketchcraft::deadline;
 use vista_corte::{
     CAMADA_CORTADO, CAMADA_OCULTA, CAMADA_VISTA, ErroCorte, MalhaCorte, OpcoesCorte, Plano,
     VistaDeCorte, gerar_vista_corte,
@@ -357,5 +359,274 @@ fn cozinha_tipica_1_50_abaixo_de_2_segundos() {
     assert!(
         segundos < 2.0,
         "levou {segundos:.3} s (limite 2 s em release)"
+    );
+}
+
+/// Desloca a malha (mm) em x e y.
+fn deslocar(mut m: MalhaCorte, dx: f64, dy: f64) -> MalhaCorte {
+    for p in &mut m.posicoes {
+        p[0] += dx;
+        p[1] += dy;
+    }
+    m
+}
+
+/// Uma chapa vertical (no plano y = `y`) de x0..x1 e z0..z1: dois triângulos e as 4 arestas.
+fn chapa(x0: f64, x1: f64, z0: f64, z1: f64, y: f64) -> MalhaCorte {
+    MalhaCorte {
+        posicoes: vec![[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]],
+        triangulos: vec![[0, 1, 2], [0, 2, 3]],
+        arestas: vec![[0, 1], [1, 2], [2, 3], [3, 0]],
+    }
+}
+
+/// Os limites (x e y, ou x e z, como o desenho) das linhas de uma camada.
+fn limites(ls: &[[[f64; 2]; 2]]) -> ((f64, f64), (f64, f64)) {
+    let pts: Vec<[f64; 2]> = ls.iter().flat_map(|l| [l[0], l[1]]).collect();
+    let f = |i: usize, g: fn(f64, f64) -> f64, ini: f64| pts.iter().map(|p| p[i]).fold(ini, g);
+    (
+        (
+            f(0, f64::min, f64::INFINITY),
+            f(0, f64::max, f64::NEG_INFINITY),
+        ),
+        (
+            f(1, f64::min, f64::INFINITY),
+            f(1, f64::max, f64::NEG_INFINITY),
+        ),
+    )
+}
+
+fn comprimento_das_linhas(ls: &[[[f64; 2]; 2]]) -> f64 {
+    ls.iter()
+        .map(|l| ((l[0][0] - l[1][0]).powi(2) + (l[0][1] - l[1][1]).powi(2)).sqrt())
+        .sum()
+}
+
+#[test]
+fn placa_na_frente_continua_tapando_longe_da_origem() {
+    // Carcaça (600 x 720 mm) com uma porta fina na frente (620 x 740 mm, de frente). De frente só o contorno da
+    // porta aparece: 4 lados, 2720 mm. Com a âncora na origem, a 5 km e em UTM (7,4e9 mm) a carcaça vazava.
+    for (ox, oy) in [
+        (0.0, 0.0),
+        (5_000_000.0, 0.0),
+        (0.0, 5_000_000.0),
+        (0.0, 7_400_000_000.0),
+    ] {
+        let cena = [
+            deslocar(caixa(0.0, 600.0, 20.0, 580.0, 0.0, 720.0), ox, oy),
+            deslocar(caixa(-10.0, 610.0, 0.0, 18.0, -10.0, 730.0), ox, oy),
+        ];
+        let plano = Plano::novo([0.0, 1.0, 0.0], [0.0, oy - 10_000.0, 0.0]).unwrap();
+        let v = gerar_vista_corte(
+            &cena,
+            &plano,
+            &OpcoesCorte {
+                beyond: true,
+                ..OpcoesCorte::default()
+            },
+        )
+        .expect("a vista deveria sair");
+        let visiveis = linhas(&v, CAMADA_VISTA);
+        let total = comprimento_das_linhas(&visiveis);
+        assert!(
+            (total - 2720.0).abs() <= 2.0 * TOL,
+            "em ({ox}, {oy}) o visível mede {total} mm ({} traços), esperado 2720 (só a porta)",
+            visiveis.len()
+        );
+        let (x, z) = limites(&visiveis);
+        // As coordenadas são as do projeto (absolutas): a porta vai de ox - 10 a ox + 610, e de -10 a 730 em z.
+        assert!(
+            (x.0 - (ox - 10.0)).abs() <= TOL && (x.1 - (ox + 610.0)).abs() <= TOL,
+            "em ({ox}, {oy}) x da porta: {x:?}"
+        );
+        assert!(
+            (z.0 + 10.0).abs() <= TOL && (z.1 - 730.0).abs() <= TOL,
+            "em ({ox}, {oy}) z da porta: {z:?}"
+        );
+        // A carcaça atrás existe: com `beyond` ela aparece tracejada.
+        assert!(
+            !linhas(&v, CAMADA_OCULTA).is_empty(),
+            "em ({ox}, {oy}) a carcaça deveria aparecer como oculta"
+        );
+    }
+}
+
+#[test]
+fn aereo_apoiado_no_corte_de_1500_nao_gera_cortado() {
+    // Aéreo de z 1500 a 2200 com o corte no padrão do app (1500 mm): a base está no plano, o resto está do lado
+    // retirado. Não corta nada; antes o vértice no plano virava corte e saíam 8 traços grossos.
+    let v = gerar(
+        &[caixa(0.0, 560.0, 0.0, 330.0, 1500.0, 2200.0)],
+        &Plano::horizontal(1500.0).unwrap(),
+        false,
+    );
+    let cortado = linhas(&v, CAMADA_CORTADO);
+    assert!(cortado.is_empty(), "cortado indevido: {cortado:?}");
+}
+
+#[test]
+fn triangulo_com_vertice_no_plano_nao_gera_traco_nulo() {
+    // Um vértice no plano (z 1500) e os outros dois do lado retirado (z 2000): o triângulo não corta nada.
+    let tri = MalhaCorte {
+        posicoes: vec![
+            [0.0, 0.0, 1500.0],
+            [500.0, 0.0, 2000.0],
+            [0.0, 500.0, 2000.0],
+        ],
+        triangulos: vec![[0, 1, 2]],
+        arestas: vec![],
+    };
+    let v = gerar(&[tri], &Plano::horizontal(1500.0).unwrap(), false);
+    let cortado = linhas(&v, CAMADA_CORTADO);
+    assert!(cortado.is_empty(), "traço indevido no corte: {cortado:?}");
+}
+
+#[test]
+fn prazo_zerado_vira_cancelado_sem_panico_nos_dois_caminhos() {
+    // Caminho sequencial (duas caixas, poucas arestas).
+    let r = deadline::scope(Duration::ZERO, || {
+        gerar_vista_corte(&duas_caixas(), &frente_sem_corte(), &opcoes(true))
+    });
+    assert_eq!(r.unwrap_err(), ErroCorte::Cancelado);
+
+    // Caminho paralelo (mais de 2000 arestas): o primeiro `poll` do laço das arestas já estoura.
+    let cena: Vec<MalhaCorte> = (0..600)
+        .map(|i| {
+            let x = i as f64 * 200.0;
+            chapa(x, x + 100.0, 0.0, 100.0, 0.0)
+        })
+        .collect();
+    let r = deadline::scope(Duration::ZERO, || {
+        gerar_vista_corte(&cena, &frente_sem_corte(), &opcoes(false))
+    });
+    assert_eq!(r.unwrap_err(), ErroCorte::Cancelado);
+}
+
+#[test]
+fn escala_fora_de_1_a_1000_da_erro_claro() {
+    let cena = [caixa(0.0, 1000.0, 0.0, 600.0, 0.0, 800.0)];
+    for escala in [0u32, 1001, 50_000] {
+        let r = gerar_vista_corte(
+            &cena,
+            &frente_sem_corte(),
+            &OpcoesCorte {
+                escala,
+                ..OpcoesCorte::default()
+            },
+        );
+        assert!(
+            matches!(r, Err(ErroCorte::EscalaInvalida(_))),
+            "escala {escala}: {r:?}"
+        );
+    }
+    for escala in [1u32, 50, 1000] {
+        let r = gerar_vista_corte(
+            &cena,
+            &frente_sem_corte(),
+            &OpcoesCorte {
+                escala,
+                ..OpcoesCorte::default()
+            },
+        );
+        assert!(r.is_ok(), "escala {escala} deveria valer: {r:?}");
+    }
+}
+
+#[test]
+fn teto_de_entidades_corta_o_desenho_e_avisa() {
+    let v = gerar_vista_corte(
+        &duas_caixas(),
+        &frente_sem_corte(),
+        &OpcoesCorte {
+            beyond: true,
+            max_entidades: 5,
+            ..OpcoesCorte::default()
+        },
+    )
+    .unwrap();
+    let total: usize = [CAMADA_VISTA, CAMADA_OCULTA, CAMADA_CORTADO]
+        .iter()
+        .map(|c| linhas(&v, c).len())
+        .sum();
+    assert_eq!(total, 5);
+    assert_eq!(v.vista.avisos.len(), 1);
+    assert_eq!(v.vista.avisos[0].codigo, CodigoDeAviso::LimiteDeEntidades);
+}
+
+#[test]
+fn planta_sai_com_x_e_y_do_projeto() {
+    // Caixa x 1000..2000, y 0..500, z 0..900, cortada em 1500 (fica tudo): a planta tem x e y iguais aos do projeto.
+    let v = gerar(
+        &[caixa(1000.0, 2000.0, 0.0, 500.0, 0.0, 900.0)],
+        &Plano::horizontal(1500.0).unwrap(),
+        false,
+    );
+    let (x, y) = limites(&linhas(&v, CAMADA_VISTA));
+    assert!(
+        (x.0 - 1000.0).abs() <= TOL && (x.1 - 2000.0).abs() <= TOL,
+        "x {x:?}"
+    );
+    assert!(
+        (y.0 - 0.0).abs() <= TOL && (y.1 - 500.0).abs() <= TOL,
+        "y {y:?}"
+    );
+}
+
+#[test]
+fn vertical_por_dois_pontos_dos_dois_lados() {
+    // Reta de (0,0) a (1000,0). Lado esquerdo (+y): a caixa de y 200..400 fica, visto de -y com x para a direita.
+    let (a, b) = ([0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]);
+    let esq = Plano::vertical_por_dois_pontos(a, b, true).unwrap();
+    let v = gerar(
+        &[caixa(200.0, 800.0, 200.0, 400.0, 0.0, 600.0)],
+        &esq,
+        false,
+    );
+    let (x, z) = limites(&linhas(&v, CAMADA_VISTA));
+    assert!(
+        (x.0 - 200.0).abs() <= TOL && (x.1 - 800.0).abs() <= TOL,
+        "esquerdo, x {x:?}"
+    );
+    assert!(
+        (z.0 - 0.0).abs() <= TOL && (z.1 - 600.0).abs() <= TOL,
+        "esquerdo, z {z:?}"
+    );
+
+    // Lado direito (-y): a caixa de y -400..-200 fica. Visto de +y, o x sai espelhado (-800..-200), como
+    // combinado no quadro absoluto do corte vertical (R6, para o PR 2).
+    let dir = Plano::vertical_por_dois_pontos(a, b, false).unwrap();
+    let v = gerar(
+        &[caixa(200.0, 800.0, -400.0, -200.0, 0.0, 600.0)],
+        &dir,
+        false,
+    );
+    let (x, z) = limites(&linhas(&v, CAMADA_VISTA));
+    assert!(
+        (x.0 + 800.0).abs() <= TOL && (x.1 + 200.0).abs() <= TOL,
+        "direito, x {x:?}"
+    );
+    assert!(
+        (z.0 - 0.0).abs() <= TOL && (z.1 - 600.0).abs() <= TOL,
+        "direito, z {z:?}"
+    );
+}
+
+#[test]
+fn caminho_paralelo_com_mais_de_2000_arestas_desenha_tudo() {
+    // 600 chapas (100 x 100 mm) lado a lado, no mesmo plano, sem tapar umas às outras: 2400 arestas (o caminho
+    // paralelo do `hidden` começa em 2000). Visto de frente, o visível soma 600 contornos de 400 mm. Com um
+    // único núcleo disponível o desenho sai pelo caminho sequencial, mas o resultado é o mesmo.
+    let cena: Vec<MalhaCorte> = (0..600)
+        .map(|i| {
+            let x = i as f64 * 200.0;
+            chapa(x, x + 100.0, 0.0, 100.0, 0.0)
+        })
+        .collect();
+    let v = gerar_vista_corte(&cena, &frente_sem_corte(), &opcoes(false)).expect("deveria sair");
+    let total = comprimento_das_linhas(&linhas(&v, CAMADA_VISTA));
+    assert!(
+        (total - 600.0 * 400.0).abs() <= 2.0 * TOL,
+        "visível {total} mm, esperado {}",
+        600.0 * 400.0
     );
 }

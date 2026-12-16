@@ -361,7 +361,8 @@ pub fn definir_campo_do_carimbo(
     }
     let etiqueta = etiqueta.to_owned();
     let valor = valor.trim().to_owned();
-    transacao_das_pranchas(mundo, &[prancha], "Campo do carimbo", |tx| {
+    // S2: campo do carimbo não marca a prancha como editada (a regeneração leva o campo à prancha nova).
+    mundo.transacao("Campo do carimbo", |tx| {
         tx.alterar(prancha, |p: &mut Prancha| {
             if valor.is_empty() {
                 p.carimbo.campos.remove(&etiqueta);
@@ -384,7 +385,8 @@ pub fn definir_revisao(
             "A revisão precisa ter de 1 a {MAX_CARACTERES_DA_REVISAO} caracteres."
         ));
     }
-    transacao_das_pranchas(mundo, &[prancha], "Revisão do carimbo", |tx| {
+    // S2: a revisão não marca a prancha como editada (a regeneração a leva à prancha nova).
+    mundo.transacao("Revisão do carimbo", |tx| {
         tx.alterar(prancha, |p: &mut Prancha| p.carimbo.revisao = revisao)
     })
 }
@@ -402,7 +404,8 @@ pub fn definir_data_do_carimbo(
         return Err(format!("«{d}» não é uma data válida (use AAAA-MM-DD)."));
     }
     let data = data.map(str::to_owned);
-    transacao_das_pranchas(mundo, &[prancha], "Data do carimbo", |tx| {
+    // S2: a data não marca a prancha como editada (a regeneração a leva à prancha nova).
+    mundo.transacao("Data do carimbo", |tx| {
         tx.alterar(prancha, |p: &mut Prancha| p.carimbo.data = data)
     })
 }

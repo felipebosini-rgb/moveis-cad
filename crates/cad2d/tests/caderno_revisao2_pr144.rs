@@ -113,3 +113,57 @@ fn s1_fase_gravada_pelo_caderno_antigo_nao_vira_edicao_a_mao() {
         );
     }
 }
+
+/// S2 (2ª revisão, P5 incompleta): editar só a revisão ou a data do carimbo não preserva a prancha inteira. A
+/// regeneração a substitui pela nova, com a revisão e a data editadas. As pranchas que conferem (as
+/// gravadas pela versão da P5, sem edição) continuam conferindo: nenhuma é preservada.
+#[test]
+fn s2_revisao_e_data_editadas_nao_duplicam_a_prancha() {
+    let mut casa = casa_d7::montar_casa_d7();
+    let plano = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    let res = aplicar(&mut casa.projeto, &plano).unwrap();
+    let total = casa.projeto.pranchas().iter().count();
+    let id_rev = res.pranchas_criadas[1];
+    let id_data = res.pranchas_criadas[2];
+    let nome_rev = casa.projeto.obter(id_rev).unwrap().nome.clone();
+    let nome_data = casa.projeto.obter(id_data).unwrap().nome.clone();
+    casa.projeto
+        .transacao("revisão e data", |tx| {
+            tx.alterar(id_rev, |p: &mut Prancha| p.carimbo.revisao = "R01".into())?;
+            tx.alterar(id_data, |p: &mut Prancha| {
+                p.carimbo.data = Some("2026-12-01".into())
+            })
+        })
+        .unwrap();
+
+    let plano2 = gerar(&casa.projeto, &OpcoesDoCaderno::default());
+    let res2 = aplicar(&mut casa.projeto, &plano2).unwrap();
+    assert!(
+        res2.pranchas_preservadas.is_empty(),
+        "editar revisão ou data preservou pranchas: {:?}",
+        res2.pranchas_preservadas
+    );
+    assert_eq!(
+        casa.projeto.pranchas().iter().count(),
+        total,
+        "a revisão e a data editadas duplicaram pranchas"
+    );
+    let com = |nome: &str| {
+        casa.projeto
+            .pranchas()
+            .iter()
+            .filter(|(_, p)| p.nome == nome)
+            .map(|(_, p)| p.clone())
+            .collect::<Vec<_>>()
+    };
+    let rev = com(&nome_rev);
+    assert_eq!(rev.len(), 1);
+    assert_eq!(rev[0].carimbo.revisao, "R01", "a revisão editada não foi levada");
+    let dat = com(&nome_data);
+    assert_eq!(dat.len(), 1);
+    assert_eq!(
+        dat[0].carimbo.data.as_deref(),
+        Some("2026-12-01"),
+        "a data editada não foi levada"
+    );
+}

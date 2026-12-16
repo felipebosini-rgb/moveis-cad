@@ -3,7 +3,6 @@
 
 #[path = "comum/casa_d7.rs"]
 mod casa_d7;
-#[allow(dead_code)]
 mod comum_vistas;
 
 use cad2d::caderno::{OpcoesDoCaderno, gerar};

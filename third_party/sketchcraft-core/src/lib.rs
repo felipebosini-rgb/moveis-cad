@@ -29,6 +29,7 @@ pub mod model;
 pub mod par;
 pub mod pt;
 pub mod roundcorner;
+pub mod section;
 pub mod shapes;
 pub mod subd;
 pub mod text;

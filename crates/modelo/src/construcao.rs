@@ -240,16 +240,32 @@ impl Cobertura {
                 continue;
             }
             if eave_antes != eave_depois {
-                // Canto de empena: a aresta com água desce pela normal.
-                let k = if eave_antes { anterior } else { v };
-                if let Some(lado) = self.lado_da_aresta(k) {
-                    saida.push(PontoPlanta::novo(
-                        p.x - lado.nx * self.beiral,
-                        p.y - lado.ny * self.beiral,
-                    ));
+                // Canto de empena: a aresta com água desce, e a empena continua na sua própria reta. O
+                // ponto é a interseção da reta de beiral afastada com a reta da empena (se a empena é
+                // perpendicular ao beiral, é a normal; se é oblíqua, o ponto anda ao longo dela).
+                let (k, g) = if eave_antes {
+                    (anterior, v)
                 } else {
+                    (v, anterior)
+                };
+                let Some(lado) = self.lado_da_aresta(k) else {
                     saida.push(p);
-                }
+                    continue;
+                };
+                let (ga, gb) = (self.contorno[g], self.contorno[(g + 1) % n]);
+                let (gx, gy) = (gb.x - ga.x, gb.y - ga.y);
+                let ng = lado.nx * gx + lado.ny * gy;
+                let ponto = if ng.abs() < 1e-9 {
+                    None
+                } else {
+                    // A reta de beiral: `lado.distancia(q) = -beiral`. Com q = p + t g, e distância(p) = 0.
+                    let t = -self.beiral / ng;
+                    let q = PontoPlanta::novo(p.x + t * gx, p.y + t * gy);
+                    (distancia_planta(q, p) <= 4.0 * self.beiral).then_some(q)
+                };
+                saida.push(ponto.unwrap_or_else(|| {
+                    PontoPlanta::novo(p.x - lado.nx * self.beiral, p.y - lado.ny * self.beiral)
+                }));
                 continue;
             }
             // Canto entre duas arestas com água.

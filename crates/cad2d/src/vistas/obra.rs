@@ -327,7 +327,8 @@ pub(crate) fn silhueta_da_cobertura(cob: &modelo::Cobertura, u: P) -> Vec<(f64, 
     let regioes: Vec<(usize, Vec<PontoPlanta>)> = (0..cob.aguas.len())
         .filter_map(|i| cob.regiao_da_agua(i).map(|r| (i, r)))
         .collect();
-    let mut quebras: Vec<f64> = cob.contorno.iter().map(|&p| proj(p)).collect();
+    // As quebras são as do contorno afastado (o beiral), que é onde a silhueta muda de plano.
+    let mut quebras: Vec<f64> = cob.contorno_afastado().iter().map(|&p| proj(p)).collect();
     for (_, reg) in &regioes {
         quebras.extend(reg.iter().map(|&p| proj(p)));
     }
@@ -539,7 +540,7 @@ pub(crate) fn desenhar_obra_no_corte(
         let cota_do_nivel = if predio { nivel_cob.elevacao } else { 0.0 };
         let z_base = cota_do_nivel + nivel_cob.pe_direito;
         // R3: o perfil é o do plano cortado, com a altura de cada água no ponto (não há mais
-        // triângulo até a cumeeira). O beiral prolonga as pontas na altura delas.
+        // triângulo até a cumeeira). O beiral já está nas regiões (R2), então não prolonga as pontas.
         let plana = cob.contorno_nao_convexo_com_varias_aguas();
         let tem_indefinido = cob.aguas.iter().any(|ag| ag.caimento.is_none());
         // T3: cada trecho do corte sai com o seu perfil e as suas pontas (um contorno em L dá mais de

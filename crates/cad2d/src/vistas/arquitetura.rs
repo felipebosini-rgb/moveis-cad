@@ -395,16 +395,21 @@ pub fn gerar_fachada(
         // R3: a silhueta do telhado (a maior altura de cada água em cada linha da vista), não um
         // triângulo com o pico no meio.
         let pts_telhado = if max_subida > TOL {
-            // T6: a silhueta já traz o beiral: as regiões são do contorno afastado (R2), e a silhueta
-            // cobre exatamente esse contorno. O contorno fecha na base, com as bordas verticais.
+            // T6 (R2): a silhueta já traz o beiral, porque as regiões são do contorno afastado.
             let silhueta = super::obra::silhueta_da_cobertura(cob, u);
-            let mut pts = vec![(cmin_b, z_base)];
+            // O contorno da fachada vai pela silhueta por cima (com a espessura) e volta por baixo. Por
+            // baixo, o telhado fica na base, e na ponta do beiral (que desce abaixo dela) fica na própria
+            // face de baixo da ponta. Assim o polígono não se cruza quando o beiral desce abaixo da base.
+            let mut pts: Vec<(f64, f64)> = silhueta
+                .iter()
+                .map(|&(h, z)| (h, z_base + z + ESPESSURA_TELHADO_MM))
+                .collect();
             pts.extend(
                 silhueta
-                    .into_iter()
-                    .map(|(h, z)| (h, z_base + z + ESPESSURA_TELHADO_MM)),
+                    .iter()
+                    .rev()
+                    .map(|&(h, z)| (h, z_base + z.min(0.0))),
             );
-            pts.push((cmax_b, z_base));
             pts
         } else {
             vec![

@@ -229,3 +229,35 @@ fn area_do_poligono(p: &[PontoPlanta]) -> f64 {
         .sum();
     soma.abs() / 2.0
 }
+
+/// R1/R2: numa empena oblíqua (trapézio, uma água só no lado y = 0), o canto do beiral com a empena
+/// fica na reta da própria empena: a interseção da reta de beiral afastada (y = -600) com a reta da
+/// empena, de (10000, 0) para (8000, 6000). Esse ponto é (10200, -600). A parede não sai do telhado.
+#[test]
+fn r1_empena_oblqua_segue_a_reta_da_empena() {
+    let trapezio = vec![
+        PontoPlanta::novo(0.0, 0.0),
+        PontoPlanta::novo(10_000.0, 0.0),
+        PontoPlanta::novo(8_000.0, 6_000.0),
+        PontoPlanta::novo(2_000.0, 6_000.0),
+    ];
+    let mut cob = cobertura(trapezio, &[(0, 30.0)]);
+    cob.beiral = 600.0;
+    let afastado = cob.contorno_afastado();
+    let tem = |p: PontoPlanta| {
+        afastado
+            .iter()
+            .any(|q| (q.x - p.x).abs() < 1e-6 && (q.y - p.y).abs() < 1e-6)
+    };
+    assert!(
+        tem(PontoPlanta::novo(10_200.0, -600.0)),
+        "canto da empena direita: {afastado:?}"
+    );
+    assert!(
+        tem(PontoPlanta::novo(-200.0, -600.0)),
+        "canto da empena esquerda: {afastado:?}"
+    );
+    // Os cantos sem água (de cima) ficam onde estavam.
+    assert!(tem(PontoPlanta::novo(8_000.0, 6_000.0)));
+    assert!(tem(PontoPlanta::novo(2_000.0, 6_000.0)));
+}

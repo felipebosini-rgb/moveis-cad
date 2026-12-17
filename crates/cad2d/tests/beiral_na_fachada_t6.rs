@@ -1,6 +1,6 @@
-//! T6 (revisão do PR 133): a fachada e o corte dão o mesmo beiral. Na fachada a silhueta do telhado
-//! prolonga-se pelo beiral com a inclinação dela na ponta (a mesma regra do corte, T1), e não sai
-//! numa cunha que começa na base do beiral.
+//! T6 (revisão do PR 133): a fachada e o corte dão o mesmo beiral. A silhueta do telhado já traz o
+//! beiral na sua própria inclinação (as regiões são do contorno afastado, R2), então a ponta da fachada
+//! e a do corte são a mesma, e a silhueta não sai numa cunha que começa na base do beiral.
 
 use cad2d::vistas::{Escopo, Olhar, ParametrosVista, camadas, gerar_corte, gerar_fachada};
 use modelo::{

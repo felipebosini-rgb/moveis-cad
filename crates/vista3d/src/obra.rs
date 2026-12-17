@@ -331,21 +331,21 @@ fn malha_da_cobertura(
         if (pb.x - pa.x).hypot(pb.y - pa.y) <= 1e-6 {
             continue;
         }
-        let Some((nx, ny)) = desenho.normal_da_agua(indice) else {
+        if desenho.normal_da_agua(indice).is_none() {
             continue;
-        };
-        let incl = agua.caimento.unwrap_or(0.0) / 100.0;
+        }
         let cor = if cob.aguas[indice].caimento.is_none() {
             COR_AGUA_A_DEFINIR
         } else {
             COR_COBERTURA
         };
-        // Na aresta de beiral o ponto desce para fora (canto: esquadria, ver `ponto_do_beiral`), e a
-        // altura sai do plano da própria água: `z = z_base + d * incl`, com d = -beiral na borda.
+        // Na aresta de beiral o ponto desce para fora (canto: esquadria, ver `ponto_do_beiral`). A altura
+        // vem do modelo (`altura_do_beiral`): fora do canto é a da própria água, e no canto é a mesma
+        // para as duas águas vizinhas (R2), então não sobra degrau.
         let no_plano = |p: PontoPlanta| -> V3 {
             let q = desenho.ponto_do_beiral(indice, p).unwrap_or(p);
-            let d = (q.x - pa.x) * nx + (q.y - pa.y) * ny;
-            v3(q.x, q.y, z_base + d * incl)
+            let z = desenho.altura_do_beiral(indice, p).unwrap_or(0.0);
+            v3(q.x, q.y, z_base + z)
         };
         let ap = if cor == COR_AGUA_A_DEFINIR {
             ap_a_definir.unwrap_or(ap_cob)
@@ -1246,6 +1246,42 @@ mod testes_cobertura {
             m.cores
                 .iter()
                 .all(|c| *c == crate::quarentena::COR_CAIXA_QUARENTENA)
+        );
+    }
+
+    /// R2: no canto de duas águas de caimentos diferentes (30% e 50%, beiral de 600 mm), todos os vértices
+    /// da malha no mesmo (x, y) do canto têm a mesma altura. Antes, sobravam -180 e -300 mm, um degrau em z.
+    /// A única diferença permitida é a espessura do telhado (a face de cima e a de baixo).
+    #[test]
+    fn r2_canto_de_caimentos_diferentes_nao_tem_degrau_no_3d() {
+        let mut cob = cobertura(
+            retangulo(8_000.0, 6_000.0),
+            vec![
+                Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: Some(30.0),
+                },
+                Agua {
+                    aresta_baixa: (3, 0),
+                    caimento: Some(50.0),
+                },
+            ],
+        );
+        cob.beiral = 600.0;
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
+        // Esquadria do canto (0, 0): as duas retas de beiral deslocadas 600 mm para fora.
+        let canto: Vec<f64> = vertices_da_malha(&m)
+            .into_iter()
+            .filter(|v| (v[0] + 600.0).abs() < 1e-6 && (v[1] + 600.0).abs() < 1e-6)
+            .map(|v| v[2])
+            .collect();
+        assert!(!canto.is_empty(), "o canto não aparece na malha");
+        // Média de -180 e -300: -240 na face de baixo e -240 + espessura na de cima.
+        assert!(
+            canto.iter().all(
+                |z| (z + 240.0).abs() < 1e-6 || (z + 240.0 - ESPESSURA_TELHADO_MM).abs() < 1e-6
+            ),
+            "alturas do canto: {canto:?}"
         );
     }
 

@@ -316,10 +316,8 @@ impl Cobertura {
     /// longe demais (mais de 4 x `beiral`, canto agudo) ou quase colinear cai na normal da própria água.
     /// `None` nos mesmos casos que `normal_da_agua`.
     ///
-    /// Limitação conhecida (R2), não resolvida: com caimentos diferentes nas duas águas do canto, o (x, y)
-    /// é o mesmo, mas a altura de cada água sai do próprio plano e as duas não batem (30% e 50%: -180 e
-    /// -300 no canto). Sobra uma fresta em cunha ao longo do espigão. Ver o teste
-    /// `r2_canto_com_caimentos_de_30_e_50_tem_mesmo_xy_e_z_diferente` em `cobertura_caimentos.rs`.
+    /// O (x, y) do canto é o mesmo para as duas águas vizinhas; a altura do canto é a de
+    /// [`Cobertura::altura_do_beiral`], que também é a mesma para as duas (R2).
     pub fn ponto_do_beiral(&self, indice: usize, p: PontoPlanta) -> Option<PontoPlanta> {
         let agua = self.aguas.get(indice)?;
         let k = self.indice_da_aresta(agua.aresta_baixa)?;
@@ -367,6 +365,50 @@ impl Cobertura {
             return Some(pela_normal);
         }
         Some(esquadria)
+    }
+
+    /// Altura, em mm acima do plano da cobertura, do ponto `p` da região da água `indice` com o beiral
+    /// (o mesmo `p` de [`Cobertura::ponto_do_beiral`]). Fora do canto é a altura da própria água: a
+    /// distância do ponto à aresta de beiral x caimento (o beiral dá -`beiral` x caimento).
+    ///
+    /// No canto da esquadria, as duas águas vizinhas usam o mesmo valor: a média das alturas que cada
+    /// uma daria no canto (R2). Sem isso, com caimentos de 30% e 50%, o canto sairia em -180 mm numa
+    /// água e -300 mm na outra, e sobraria um degrau em z ao longo do espigão. A média não tem lado: a
+    /// água A calcula o mesmo número que a água B. Por isso o canto é um ponto só no 3D, e os
+    /// triângulos das duas águas se encontram nele. O (x, y) continua vindo de `ponto_do_beiral`.
+    ///
+    /// Os pontos sem esquadria (sem água vizinha no canto, canto agudo longe demais, ou aresta
+    /// colinear) não têm par: a altura é a da própria água. `None` nos mesmos casos que
+    /// `ponto_do_beiral`.
+    pub fn altura_do_beiral(&self, indice: usize, p: PontoPlanta) -> Option<f64> {
+        let agua = self.aguas.get(indice)?;
+        let k = self.indice_da_aresta(agua.aresta_baixa)?;
+        let minha = self.lado_da_aresta(k)?;
+        let q = self.ponto_do_beiral(indice, p)?;
+        let propria = minha.distancia(q) * agua.caimento.unwrap_or(0.0) / 100.0;
+        // Só o canto tem par: o ponto está na aresta de beiral desta água e o beiral desceu para a
+        // esquadria (não a normal). A outra água é a que também tem esse mesmo ponto no beiral.
+        let na_aresta = minha.distancia(p).abs() < 1e-6;
+        let pela_normal =
+            PontoPlanta::novo(p.x - minha.nx * self.beiral, p.y - minha.ny * self.beiral);
+        if !na_aresta || distancia_planta(q, pela_normal) < 1e-6 {
+            return Some(propria);
+        }
+        let par = (0..self.aguas.len()).find(|&j| {
+            j != indice
+                && self
+                    .ponto_do_beiral(j, p)
+                    .is_some_and(|qj| distancia_planta(qj, q) < 1e-6)
+        });
+        let Some(j) = par else {
+            return Some(propria);
+        };
+        let outra = &self.aguas[j];
+        let kj = self.indice_da_aresta(outra.aresta_baixa)?;
+        let lado_outra = self.lado_da_aresta(kj)?;
+        let qj = self.ponto_do_beiral(j, p)?;
+        let propria_outra = lado_outra.distancia(qj) * outra.caimento.unwrap_or(0.0) / 100.0;
+        Some((propria + propria_outra) / 2.0)
     }
 }
 

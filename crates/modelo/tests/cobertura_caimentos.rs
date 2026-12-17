@@ -118,13 +118,12 @@ fn s5_quatro_aguas_de_caimentos_diferentes_seguem_o_envelope_de_baixo() {
     assert!(conferidos > 300, "amostra pequena: {conferidos}");
 }
 
-/// R2 (revisão do PR 144): limitação conhecida, documentada e NÃO corrigida nesta rodada. Com caimentos
-/// diferentes, o canto do beiral tem o mesmo (x, y) nas duas águas vizinhas (a esquadria só depende da
-/// planta), mas a altura de cada água sai do próprio plano: a sul (30%) põe o canto em z = -180 e a
-/// oeste (50%) em z = -300. Sobra uma fresta em cunha ao longo do espigão. Quando isso for resolvido
-/// (região sobre o contorno afastado, ver a revisão), este teste tem de mudar.
+/// R2: com caimentos de 30% e 50% no mesmo canto, o canto do beiral tem o mesmo (x, y) nas duas águas e
+/// agora também a mesma altura. Cada água daria um valor (sul: -180; oeste: -300), e a altura compartilhada
+/// é a média deles, -240. Assim não sobra degrau ao longo do espigão. Fora do canto, cada água segue a
+/// própria altura (o teste de cima já confere isso).
 #[test]
-fn r2_canto_com_caimentos_de_30_e_50_tem_mesmo_xy_e_z_diferente() {
+fn r2_canto_com_caimentos_de_30_e_50_tem_mesmo_xy_e_mesma_altura() {
     // Retângulo 8000 x 6000, beiral 600. Água sul (aresta 0) a 30%, água oeste (aresta 3) a 50%.
     let retangulo = vec![
         PontoPlanta::novo(0.0, 0.0),
@@ -146,10 +145,37 @@ fn r2_canto_com_caimentos_de_30_e_50_tem_mesmo_xy_e_z_diferente() {
         no_oeste.x,
         no_oeste.y
     );
-    let z_sul = cob.altura_da_agua_em(0, no_sul).expect("altura sul");
-    let z_oeste = cob.altura_da_agua_em(1, no_oeste).expect("altura oeste");
+    // Cada água, sozinha, daria -180 (sul) e -300 (oeste). O modelo dá a mesma altura para as duas.
+    let z_sul = cob.altura_do_beiral(0, canto).expect("altura sul");
+    let z_oeste = cob.altura_do_beiral(1, canto).expect("altura oeste");
     assert!(
-        (z_sul + 180.0).abs() < 1e-6 && (z_oeste + 300.0).abs() < 1e-6,
-        "z do canto: sul {z_sul} (esperado -180), oeste {z_oeste} (esperado -300)"
+        (z_sul + 240.0).abs() < 1e-6 && (z_oeste + 240.0).abs() < 1e-6,
+        "z do canto: sul {z_sul}, oeste {z_oeste} (esperado -240 nas duas)"
+    );
+}
+
+/// R2: a altura do canto é a mesma se quem pergunta é a água sul ou a oeste (a média não tem lado), e
+/// um ponto do beiral fora do canto segue a própria água: -600 x 30% = -180 na sul.
+#[test]
+fn r2_altura_do_canto_nao_depende_de_qual_agua_pergunta_e_fora_dele_segue_a_agua() {
+    let retangulo = vec![
+        PontoPlanta::novo(0.0, 0.0),
+        PontoPlanta::novo(8_000.0, 0.0),
+        PontoPlanta::novo(8_000.0, 6_000.0),
+        PontoPlanta::novo(0.0, 6_000.0),
+    ];
+    let mut cob = cobertura(retangulo, &[(0, 30.0), (3, 50.0)]);
+    cob.beiral = 600.0;
+    let canto = PontoPlanta::novo(0.0, 0.0);
+    let meio_do_beiral_sul = PontoPlanta::novo(4_000.0, 0.0);
+    let z_sul_no_canto = cob.altura_do_beiral(0, canto).expect("canto pela sul");
+    let z_oeste_no_canto = cob.altura_do_beiral(1, canto).expect("canto pela oeste");
+    assert!((z_sul_no_canto - z_oeste_no_canto).abs() < 1e-6);
+    let z_meio = cob
+        .altura_do_beiral(0, meio_do_beiral_sul)
+        .expect("meio do beiral sul");
+    assert!(
+        (z_meio + 180.0).abs() < 1e-6,
+        "meio do beiral sul: {z_meio} (esperado -180)"
     );
 }

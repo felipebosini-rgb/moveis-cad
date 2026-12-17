@@ -52,8 +52,9 @@ fn polilinhas_do_corte(p: &Projeto) -> Vec<Vec<(f64, f64)>> {
     let v = gerar_corte(
         p,
         Escopo::Nivel(Some(nivel)),
-        PontoPlanta::novo(-500.0, 3_000.0),
-        PontoPlanta::novo(10_500.0, 3_000.0),
+        // De ponta a ponta do beiral (-600 e 10600): o corte precisa cruzar a faixa até a ponta (R2).
+        PontoPlanta::novo(-600.0, 3_000.0),
+        PontoPlanta::novo(10_600.0, 3_000.0),
         Olhar::ParaEsquerda,
         &ParametrosVista::default(),
     );

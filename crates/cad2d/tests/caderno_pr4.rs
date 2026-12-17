@@ -558,8 +558,10 @@ fn a5_corte_do_superior_usa_cotas_do_nivel_cortado() {
     let v = gerar_corte(
         &casa.projeto,
         Escopo::Nivel(Some(casa.nivel_superior)),
-        PontoPlanta::novo(-500.0, 3000.0),
-        PontoPlanta::novo(8500.0, 3000.0),
+        // Vai de ponta a ponta do beiral (-600 e 8600 = contorno +- 600): o corte só mostra o telhado que
+        // ele cruza, e a ponta do beiral da água de 30% fica em 8600 (R2).
+        PontoPlanta::novo(-600.0, 3000.0),
+        PontoPlanta::novo(8600.0, 3000.0),
         Olhar::ParaEsquerda,
         &ParametrosVista::default(),
     );

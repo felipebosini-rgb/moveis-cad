@@ -248,37 +248,6 @@ fn cruz(u: (f64, f64), v: (f64, f64)) -> f64 {
     u.0 * v.1 - u.1 * v.0
 }
 
-/// Inclinação `dz/dx` do perfil numa das pontas: a do primeiro trecho (`inicio`) ou a do último.
-/// `perfil` é `(x, altura)` em ordem crescente de `x`. Pula os pares de mesma abscissa (um degrau
-/// bem na ponta). Zero se não há trecho com largura.
-fn inclinacao_na_ponta(perfil: &[(f64, f64)], inicio: bool) -> f64 {
-    let inclinacao = |par: &[(f64, f64)]| {
-        let dx = par[1].0 - par[0].0;
-        (dx.abs() > 1e-9).then(|| (par[1].1 - par[0].1) / dx)
-    };
-    if inicio {
-        perfil.windows(2).find_map(inclinacao)
-    } else {
-        perfil.windows(2).rev().find_map(inclinacao)
-    }
-    .unwrap_or(0.0)
-}
-
-/// Beiral de uma ponta do corte: o perfil prolongado `beiral` mm para fora, com a inclinação dele
-/// na ponta. Assim o beiral desce `beiral` vezes a inclinação do próprio perfil, sem olhar o
-/// caimento da água: perpendicular à aresta de beiral desce `beiral` x caimento, e paralelo a ela
-/// (empena de telhado de 2 águas) fica na horizontal.
-pub(crate) fn perfil_com_beiral(perfil: &[(f64, f64)], beiral: f64) -> Vec<(f64, f64)> {
-    let mut com_beiral = perfil.to_vec();
-    if let (Some(&(x_ini, z_ini)), Some(&(x_fim, z_fim))) = (perfil.first(), perfil.last()) {
-        let s_ini = inclinacao_na_ponta(perfil, true);
-        let s_fim = inclinacao_na_ponta(perfil, false);
-        com_beiral.insert(0, (x_ini - beiral, z_ini - beiral * s_ini));
-        com_beiral.push((x_fim + beiral, z_fim + beiral * s_fim));
-    }
-    com_beiral
-}
-
 /// Perfil da cobertura ao longo do plano de corte `a -> b`, entre os parâmetros `t0` e `t1` (fração
 /// de `a -> b`). Devolve `(t, altura)` em mm acima da base, do começo ao fim do corte. Os pontos são
 /// os de quebra: onde o plano cruza uma aresta de região de água. Entre duas quebras a altura é
@@ -358,7 +327,8 @@ pub(crate) fn silhueta_da_cobertura(cob: &modelo::Cobertura, u: P) -> Vec<(f64, 
     let regioes: Vec<(usize, Vec<PontoPlanta>)> = (0..cob.aguas.len())
         .filter_map(|i| cob.regiao_da_agua(i).map(|r| (i, r)))
         .collect();
-    let mut quebras: Vec<f64> = cob.contorno.iter().map(|&p| proj(p)).collect();
+    // As quebras são as do contorno afastado (o beiral), que é onde a silhueta muda de plano.
+    let mut quebras: Vec<f64> = cob.contorno_afastado().iter().map(|&p| proj(p)).collect();
     for (_, reg) in &regioes {
         quebras.extend(reg.iter().map(|&p| proj(p)));
     }
@@ -376,7 +346,9 @@ pub(crate) fn silhueta_da_cobertura(cob: &modelo::Cobertura, u: P) -> Vec<(f64, 
     amostras
         .into_iter()
         .map(|s| {
-            let mut z = 0.0_f64;
+            // R2: a região já vem com o beiral, e o beiral desce abaixo da base (altura negativa). Por
+            // isso a silhueta começa em -infinito, e só fica em 0 onde nenhuma região cobre a linha.
+            let mut z = f64::NEG_INFINITY;
             for (i, reg) in &regioes {
                 let i = *i;
                 let n = reg.len();
@@ -400,7 +372,7 @@ pub(crate) fn silhueta_da_cobertura(cob: &modelo::Cobertura, u: P) -> Vec<(f64, 
                     }
                 }
             }
-            (s, z)
+            (s, if z.is_finite() { z } else { 0.0 })
         })
         .collect()
 }
@@ -554,7 +526,8 @@ pub(crate) fn desenhar_obra_no_corte(
         let Some(nivel_cob) = projeto.obter(cob.nivel) else {
             continue;
         };
-        let pts: Vec<P> = cob.contorno.iter().map(|p| (p.x, p.y)).collect();
+        // O corte cruza o contorno afastado (com o beiral das águas, R2), não o contorno cru.
+        let pts: Vec<P> = cob.contorno_afastado().iter().map(|p| (p.x, p.y)).collect();
         let Some(pol) = Poligono::novo(pts) else {
             continue;
         };
@@ -567,7 +540,7 @@ pub(crate) fn desenhar_obra_no_corte(
         let cota_do_nivel = if predio { nivel_cob.elevacao } else { 0.0 };
         let z_base = cota_do_nivel + nivel_cob.pe_direito;
         // R3: o perfil é o do plano cortado, com a altura de cada água no ponto (não há mais
-        // triângulo até a cumeeira). O beiral prolonga as pontas na altura delas.
+        // triângulo até a cumeeira). O beiral já está nas regiões (R2), então não prolonga as pontas.
         let plana = cob.contorno_nao_convexo_com_varias_aguas();
         let tem_indefinido = cob.aguas.iter().any(|ag| ag.caimento.is_none());
         // T3: cada trecho do corte sai com o seu perfil e as suas pontas (um contorno em L dá mais de
@@ -579,8 +552,8 @@ pub(crate) fn desenhar_obra_no_corte(
             let perfil = perfil_da_cobertura_no_corte(cob, a, b, t0, t1);
             let mut topo: Vec<(f64, f64)> = perfil.iter().map(|&(t, z)| (h(t), z)).collect();
             topo.sort_by(|p, q| p.0.total_cmp(&q.0));
-            // T1: o beiral prolonga o perfil cortado na inclinação dele, não no caimento da água.
-            let mut topo = perfil_com_beiral(&topo, cob.beiral);
+            // R2: o perfil já vem do contorno afastado (o beiral desce nas regiões), então não se
+            // prolonga de novo: o corte segue o mesmo plano do 3D, até a borda do beiral.
             topo.dedup_by(|p, q| (p.0 - q.0).abs() < 1e-6 && (p.1 - q.1).abs() < 1e-6);
             let z_topo_max = topo.iter().map(|p| p.1).fold(0.0_f64, f64::max);
             if topo.is_empty() {

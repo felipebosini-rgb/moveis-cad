@@ -368,12 +368,24 @@ pub fn gerar_fachada(
         if cmax - cmin <= TOL {
             continue;
         }
-        let cmin_b = cmin - cob.beiral;
-        let cmax_b = cmax + cob.beiral;
         // A cumeeira é a do modelo (a mesma do 3D e do corte).
         // S1: contorno não convexo com 2 ou mais águas sai como laje plana na base (sem cumeeira).
         let plana = cob.contorno_nao_convexo_com_varias_aguas();
         let max_subida = if plana { 0.0 } else { cob.altura_cumeeira() };
+        // Com águas, as bordas do desenho são as do contorno afastado (o beiral já está nas regiões, R2).
+        // Sem águas, a laje plana sai `beiral` para fora de cada lado, como antes.
+        let (cmin_b, cmax_b) = if max_subida > TOL {
+            let mut amin = f64::INFINITY;
+            let mut amax = f64::NEG_INFINITY;
+            for p in cob.contorno_afastado() {
+                let h = proj_h(p, u);
+                amin = amin.min(h);
+                amax = amax.max(h);
+            }
+            (amin, amax)
+        } else {
+            (cmin - cob.beiral, cmax + cob.beiral)
+        };
         // S6: a fachada soma a espessura do telhado, como o corte: a cumeeira sai na mesma cota nos dois.
         let z_cumeeira = z_base + max_subida + ESPESSURA_TELHADO_MM;
 
@@ -383,17 +395,21 @@ pub fn gerar_fachada(
         // R3: a silhueta do telhado (a maior altura de cada água em cada linha da vista), não um
         // triângulo com o pico no meio.
         let pts_telhado = if max_subida > TOL {
-            // T6: a silhueta prolonga-se pelo beiral com a inclinação dela na ponta, como o corte
-            // (ver `perfil_com_beiral`). O contorno fecha na base, com as bordas verticais do beiral.
+            // T6 (R2): a silhueta já traz o beiral, porque as regiões são do contorno afastado.
             let silhueta = super::obra::silhueta_da_cobertura(cob, u);
-            let com_beiral = super::obra::perfil_com_beiral(&silhueta, cob.beiral);
-            let mut pts = vec![(cmin_b, z_base)];
+            // O contorno da fachada vai pela silhueta por cima (com a espessura) e volta por baixo. Por
+            // baixo, o telhado fica na base, e na ponta do beiral (que desce abaixo dela) fica na própria
+            // face de baixo da ponta. Assim o polígono não se cruza quando o beiral desce abaixo da base.
+            let mut pts: Vec<(f64, f64)> = silhueta
+                .iter()
+                .map(|&(h, z)| (h, z_base + z + ESPESSURA_TELHADO_MM))
+                .collect();
             pts.extend(
-                com_beiral
-                    .into_iter()
-                    .map(|(h, z)| (h, z_base + z + ESPESSURA_TELHADO_MM)),
+                silhueta
+                    .iter()
+                    .rev()
+                    .map(|&(h, z)| (h, z_base + z.min(0.0))),
             );
-            pts.push((cmax_b, z_base));
             pts
         } else {
             vec![
@@ -660,15 +676,9 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
                 let Some(regiao) = cob.regiao_da_agua(ai) else {
                     continue;
                 };
-                // I5: os espigões e rincões saem da esquadria do beiral (o mesmo ponto do 3D e do IFC), e
-                // não do canto cru do contorno, que fica `beiral` mm para dentro do contorno afastado.
-                let pts: Vec<P> = regiao
-                    .iter()
-                    .map(|p| {
-                        let q = cob.ponto_do_beiral(ai, *p).unwrap_or(*p);
-                        (q.x, q.y)
-                    })
-                    .collect();
+                // I5: os espigões e rincões saem do contorno já com o beiral (`contorno_afastado`), o mesmo
+                // ponto do 3D e do IFC; não do canto cru do contorno, que fica `beiral` mm para dentro.
+                let pts: Vec<P> = regiao.iter().map(|p| (p.x, p.y)).collect();
                 let n = pts.len();
                 for i in 0..n {
                     let (a, b) = (pts[i], pts[(i + 1) % n]);

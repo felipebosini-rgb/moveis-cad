@@ -340,12 +340,12 @@ fn malha_da_cobertura(
         } else {
             COR_COBERTURA
         };
-        // Na aresta de beiral o ponto desce para fora (canto: esquadria, ver `ponto_do_beiral`), e a
-        // altura sai do plano da própria água: `z = z_base + d * incl`, com d = -beiral na borda.
+        // A região já vem com o beiral (`contorno_afastado`): cada ponto dela é o (x, y) final, e a
+        // altura sai do plano da própria água: `z = z_base + d * incl`, com d a distância à reta de
+        // beiral (negativa na borda, onde o beiral desceu). Todo ponto da região está nesse plano.
         let no_plano = |p: PontoPlanta| -> V3 {
-            let q = desenho.ponto_do_beiral(indice, p).unwrap_or(p);
-            let d = (q.x - pa.x) * nx + (q.y - pa.y) * ny;
-            v3(q.x, q.y, z_base + d * incl)
+            let d = (p.x - pa.x) * nx + (p.y - pa.y) * ny;
+            v3(p.x, p.y, z_base + d * incl)
         };
         let ap = if cor == COR_AGUA_A_DEFINIR {
             ap_a_definir.unwrap_or(ap_cob)
@@ -1247,6 +1247,40 @@ mod testes_cobertura {
                 .iter()
                 .all(|c| *c == crate::quarentena::COR_CAIXA_QUARENTENA)
         );
+    }
+
+    /// R2: no canto de duas águas de caimentos diferentes (30% e 50%, beiral 600), todo vértice da malha
+    /// está no plano mais baixo entre as águas: a face de baixo tem `z` = mínimo dos planos, e a de cima é
+    /// essa mais a espessura. Se algum vértice saísse do próprio plano, a água dobraria. Antes, o canto
+    /// tinha dois valores (-180 e -300) e sobrava degrau.
+    #[test]
+    fn r2_malha_do_telhado_segue_o_envelope_dos_planos() {
+        let mut cob = cobertura(
+            retangulo(8_000.0, 6_000.0),
+            vec![
+                Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: Some(30.0),
+                },
+                Agua {
+                    aresta_baixa: (3, 0),
+                    caimento: Some(50.0),
+                },
+            ],
+        );
+        cob.beiral = 600.0;
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
+        let vertices = vertices_da_malha(&m);
+        assert!(!vertices.is_empty());
+        for v in vertices {
+            let q = PontoPlanta::novo(v[0], v[1]);
+            let envelope = (0..cob.aguas.len())
+                .map(|j| cob.altura_da_agua_em(j, q).expect("altura"))
+                .fold(f64::INFINITY, f64::min);
+            let embaixo = (v[2] - envelope).abs() < 1e-6;
+            let em_cima = (v[2] - envelope - ESPESSURA_TELHADO_MM).abs() < 1e-6;
+            assert!(embaixo || em_cima, "vértice {v:?}: envelope {envelope}");
+        }
     }
 
     /// Retângulo `l x p` girado `graus` (sentido anti-horário) e deslocado para `(ox, oy)`.

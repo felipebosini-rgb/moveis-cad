@@ -118,14 +118,13 @@ fn s5_quatro_aguas_de_caimentos_diferentes_seguem_o_envelope_de_baixo() {
     assert!(conferidos > 300, "amostra pequena: {conferidos}");
 }
 
-/// R2 (revisão do PR 144): limitação conhecida, documentada e NÃO corrigida nesta rodada. Com caimentos
-/// diferentes, o canto do beiral tem o mesmo (x, y) nas duas águas vizinhas (a esquadria só depende da
-/// planta), mas a altura de cada água sai do próprio plano: a sul (30%) põe o canto em z = -180 e a
-/// oeste (50%) em z = -300. Sobra uma fresta em cunha ao longo do espigão. Quando isso for resolvido
-/// (região sobre o contorno afastado, ver a revisão), este teste tem de mudar.
+/// R2: caimentos de 30% (sul) e 50% (oeste) no mesmo canto, beiral de 600 mm. Cada água, sozinha, daria
+/// no canto -180 (sul) e -300 (oeste). A região é recortada do contorno já com o beiral, e a divisa
+/// (espigão) é onde as duas alturas batem. Ela chega à reta de beiral da sul em (-360, -600), onde as
+/// duas dão -180. O canto (-600, -600) é da oeste, a mais inclinada, e vale -300. Assim não há degrau:
+/// cada água é plana, e as duas se encontram num ponto só da divisa.
 #[test]
-fn r2_canto_com_caimentos_de_30_e_50_tem_mesmo_xy_e_z_diferente() {
-    // Retângulo 8000 x 6000, beiral 600. Água sul (aresta 0) a 30%, água oeste (aresta 3) a 50%.
+fn r2_espigao_chega_a_reta_de_beiral_onde_as_alturas_batem() {
     let retangulo = vec![
         PontoPlanta::novo(0.0, 0.0),
         PontoPlanta::novo(8_000.0, 0.0),
@@ -134,22 +133,131 @@ fn r2_canto_com_caimentos_de_30_e_50_tem_mesmo_xy_e_z_diferente() {
     ];
     let mut cob = cobertura(retangulo, &[(0, 30.0), (3, 50.0)]);
     cob.beiral = 600.0;
-    let canto = PontoPlanta::novo(0.0, 0.0);
-    let no_sul = cob.ponto_do_beiral(0, canto).expect("canto da água sul");
-    let no_oeste = cob.ponto_do_beiral(1, canto).expect("canto da água oeste");
-    // Índices: a água 0 é a da aresta 0 (sul) e a água 1 é a da aresta 3 (oeste).
+    let regiao_sul = cob.regiao_da_agua(0).expect("região sul");
+    let regiao_oeste = cob.regiao_da_agua(1).expect("região oeste");
+    let encontro = PontoPlanta::novo(-360.0, -600.0);
+    let tem = |r: &[PontoPlanta], p: PontoPlanta| {
+        r.iter()
+            .any(|q| (q.x - p.x).abs() < 1e-3 && (q.y - p.y).abs() < 1e-3)
+    };
     assert!(
-        (no_sul.x - no_oeste.x).abs() < 1e-6 && (no_sul.y - no_oeste.y).abs() < 1e-6,
-        "o canto da planta é o mesmo nas duas águas: ({}, {}) e ({}, {})",
-        no_sul.x,
-        no_sul.y,
-        no_oeste.x,
-        no_oeste.y
+        tem(&regiao_sul, encontro),
+        "a sul tem o ponto de encontro: {regiao_sul:?}"
     );
-    let z_sul = cob.altura_da_agua_em(0, no_sul).expect("altura sul");
-    let z_oeste = cob.altura_da_agua_em(1, no_oeste).expect("altura oeste");
     assert!(
-        (z_sul + 180.0).abs() < 1e-6 && (z_oeste + 300.0).abs() < 1e-6,
-        "z do canto: sul {z_sul} (esperado -180), oeste {z_oeste} (esperado -300)"
+        tem(&regiao_oeste, encontro),
+        "a oeste tem o ponto de encontro: {regiao_oeste:?}"
     );
+    let z_sul = cob.altura_da_agua_em(0, encontro).expect("altura sul");
+    let z_oeste = cob.altura_da_agua_em(1, encontro).expect("altura oeste");
+    assert!(
+        (z_sul + 180.0).abs() < 1e-6 && (z_oeste + 180.0).abs() < 1e-6,
+        "no encontro as duas dão -180: sul {z_sul}, oeste {z_oeste}"
+    );
+    // O canto da esquadria é da oeste (a de 50%, que desce mais), não da sul.
+    let canto = cob
+        .ponto_do_beiral(0, PontoPlanta::novo(0.0, 0.0))
+        .expect("canto");
+    assert!(!tem(&regiao_sul, canto), "o canto não é da sul");
+    assert!(tem(&regiao_oeste, canto), "o canto é da oeste");
+    let z_canto = cob.altura_da_agua_em(1, canto).expect("altura do canto");
+    assert!(
+        (z_canto + 300.0).abs() < 1e-6,
+        "canto da oeste: {z_canto} (esperado -300)"
+    );
+}
+
+/// R2: em qualquer cobertura, cada ponto de cada região tem a altura do plano mais baixo entre as águas
+/// (a superfície é o mínimo dos planos). Se um ponto ficasse fora do próprio plano (como a versão que
+/// mexia só no canto), este teste pega. Vale com caimentos diferentes e com quatro águas.
+#[test]
+fn r2_todo_ponto_da_regiao_esta_no_envelope_dos_planos() {
+    type Caso = (Vec<PontoPlanta>, Vec<(usize, f64)>, f64);
+    let casos: Vec<Caso> = vec![
+        (
+            vec![
+                PontoPlanta::novo(0.0, 0.0),
+                PontoPlanta::novo(8_000.0, 0.0),
+                PontoPlanta::novo(8_000.0, 6_000.0),
+                PontoPlanta::novo(0.0, 6_000.0),
+            ],
+            vec![(0, 30.0), (3, 50.0)],
+            600.0,
+        ),
+        (
+            retangulo(8_000.0, 6_000.0),
+            vec![(0, 20.0), (1, 45.0), (2, 30.0), (3, 60.0)],
+            500.0,
+        ),
+    ];
+    for (contorno, aguas, beiral) in casos {
+        let mut cob = cobertura(contorno, &aguas);
+        cob.beiral = beiral;
+        // As regiões cobrem o contorno afastado sem sobrepor (a soma das áreas é a dele).
+        let soma: f64 = (0..aguas.len())
+            .map(|i| area_do_poligono(&cob.regiao_da_agua(i).expect("região")))
+            .sum();
+        let total = area_do_poligono(&cob.contorno_afastado());
+        assert!(
+            (soma - total).abs() < 1.0,
+            "soma {soma} mm², contorno afastado {total} mm²"
+        );
+        for i in 0..aguas.len() {
+            let regiao = cob.regiao_da_agua(i).expect("região");
+            for q in &regiao {
+                let minimo = (0..aguas.len())
+                    .map(|j| cob.altura_da_agua_em(j, *q).expect("altura"))
+                    .fold(f64::INFINITY, f64::min);
+                let mine = cob.altura_da_agua_em(i, *q).expect("altura própria");
+                assert!(
+                    (mine - minimo).abs() < 1e-6,
+                    "água {i} no ponto {q:?}: {mine} (mínimo dos planos {minimo})"
+                );
+            }
+        }
+    }
+}
+
+/// Área (mm²) de um polígono, pela fórmula de Gauss em valor absoluto.
+fn area_do_poligono(p: &[PontoPlanta]) -> f64 {
+    let n = p.len();
+    let soma: f64 = (0..n)
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % n]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum();
+    soma.abs() / 2.0
+}
+
+/// R1/R2: numa empena oblíqua (trapézio, uma água só no lado y = 0), o canto do beiral com a empena
+/// fica na reta da própria empena: a interseção da reta de beiral afastada (y = -600) com a reta da
+/// empena, de (10000, 0) para (8000, 6000). Esse ponto é (10200, -600). A parede não sai do telhado.
+#[test]
+fn r1_empena_oblqua_segue_a_reta_da_empena() {
+    let trapezio = vec![
+        PontoPlanta::novo(0.0, 0.0),
+        PontoPlanta::novo(10_000.0, 0.0),
+        PontoPlanta::novo(8_000.0, 6_000.0),
+        PontoPlanta::novo(2_000.0, 6_000.0),
+    ];
+    let mut cob = cobertura(trapezio, &[(0, 30.0)]);
+    cob.beiral = 600.0;
+    let afastado = cob.contorno_afastado();
+    let tem = |p: PontoPlanta| {
+        afastado
+            .iter()
+            .any(|q| (q.x - p.x).abs() < 1e-6 && (q.y - p.y).abs() < 1e-6)
+    };
+    assert!(
+        tem(PontoPlanta::novo(10_200.0, -600.0)),
+        "canto da empena direita: {afastado:?}"
+    );
+    assert!(
+        tem(PontoPlanta::novo(-200.0, -600.0)),
+        "canto da empena esquerda: {afastado:?}"
+    );
+    // Os cantos sem água (de cima) ficam onde estavam.
+    assert!(tem(PontoPlanta::novo(8_000.0, 6_000.0)));
+    assert!(tem(PontoPlanta::novo(2_000.0, 6_000.0)));
 }

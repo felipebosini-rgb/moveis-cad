@@ -212,17 +212,108 @@ impl Cobertura {
         })
     }
 
+    /// Contorno da cobertura já com o beiral: os pontos da aresta de beiral de alguma água descem
+    /// para fora (`ponto_do_beiral`), e os cantos ficam na esquadria. É o polígono onde as águas
+    /// são recortadas. Como ele é do próprio beiral, a aresta de cada água começa e termina na
+    /// reta de beiral, e a divisa entre duas águas (espigão, rincão) pode chegar até ela num ponto
+    /// diferente do canto do contorno quando os caimentos são diferentes (R2).
+    ///
+    /// Canto entre duas arestas com água: a esquadria. Se o canto agudo estiver longe demais (mais
+    /// de 4 x `beiral`), ou as duas arestas forem colineares, entram os pontos de cada aresta pela
+    /// normal (um chanfro, ou um ponto só). Canto de empena (sem água do outro lado): a normal da
+    /// aresta com água. Sem água no canto: o próprio ponto.
+    pub fn contorno_afastado(&self) -> Vec<PontoPlanta> {
+        let n = self.contorno.len();
+        let com_agua = |k: usize| {
+            self.aguas
+                .iter()
+                .any(|a| self.indice_da_aresta(a.aresta_baixa) == Some(k))
+        };
+        let mut saida = Vec::with_capacity(n + 2);
+        for v in 0..n {
+            let anterior = (v + n - 1) % n;
+            let eave_antes = com_agua(anterior);
+            let eave_depois = com_agua(v);
+            let p = self.contorno[v];
+            if !eave_antes && !eave_depois {
+                saida.push(p);
+                continue;
+            }
+            if eave_antes != eave_depois {
+                // Canto de empena: a aresta com água desce, e a empena continua na sua própria reta. O
+                // ponto é a interseção da reta de beiral afastada com a reta da empena (se a empena é
+                // perpendicular ao beiral, é a normal; se é oblíqua, o ponto anda ao longo dela).
+                let (k, g) = if eave_antes {
+                    (anterior, v)
+                } else {
+                    (v, anterior)
+                };
+                let Some(lado) = self.lado_da_aresta(k) else {
+                    saida.push(p);
+                    continue;
+                };
+                let (ga, gb) = (self.contorno[g], self.contorno[(g + 1) % n]);
+                let (gx, gy) = (gb.x - ga.x, gb.y - ga.y);
+                let ng = lado.nx * gx + lado.ny * gy;
+                let ponto = if ng.abs() < 1e-9 {
+                    None
+                } else {
+                    // A reta de beiral: `lado.distancia(q) = -beiral`. Com q = p + t g, e distância(p) = 0.
+                    let t = -self.beiral / ng;
+                    let q = PontoPlanta::novo(p.x + t * gx, p.y + t * gy);
+                    (distancia_planta(q, p) <= 4.0 * self.beiral).then_some(q)
+                };
+                saida.push(ponto.unwrap_or_else(|| {
+                    PontoPlanta::novo(p.x - lado.nx * self.beiral, p.y - lado.ny * self.beiral)
+                }));
+                continue;
+            }
+            // Canto entre duas arestas com água.
+            let (Some(a), Some(b)) = (self.lado_da_aresta(anterior), self.lado_da_aresta(v)) else {
+                saida.push(p);
+                continue;
+            };
+            let normal_a = PontoPlanta::novo(p.x - a.nx * self.beiral, p.y - a.ny * self.beiral);
+            let normal_b = PontoPlanta::novo(p.x - b.nx * self.beiral, p.y - b.ny * self.beiral);
+            if distancia_planta(normal_a, normal_b) < 1e-6 {
+                saida.push(normal_a);
+                continue;
+            }
+            let c1 = a.nx * a.origem.x + a.ny * a.origem.y - self.beiral;
+            let c2 = b.nx * b.origem.x + b.ny * b.origem.y - self.beiral;
+            let det = a.nx * b.ny - a.ny * b.nx;
+            let esquadria = if det.abs() < 1e-9 {
+                None
+            } else {
+                Some(PontoPlanta::novo(
+                    (c1 * b.ny - a.ny * c2) / det,
+                    (a.nx * c2 - c1 * b.nx) / det,
+                ))
+            };
+            match esquadria {
+                Some(e) if distancia_planta(e, p) <= 4.0 * self.beiral => saida.push(e),
+                _ => {
+                    saida.push(normal_a);
+                    saida.push(normal_b);
+                }
+            }
+        }
+        saida
+    }
+
     /// Região em planta de uma água pelo esqueleto reto: o polígono dos pontos em que a altura desta
-    /// água (caimento x distância à sua aresta de beiral) não passa da altura de nenhuma outra. As
-    /// divisas entre as regiões são as cumeeiras e os rincões, e nelas as duas águas têm a mesma
-    /// altura (S5: com caimentos diferentes a divisa não é a das distâncias iguais). É a mesma região
-    /// para o 3D, o corte, a fachada e o IFC. `None` se o índice não existir ou a aresta de beiral não
-    /// for do contorno.
+    /// água (caimento x distância à sua aresta de beiral) não passa da altura de nenhuma outra. A
+    /// região é recortada do contorno já com o beiral ([`Cobertura::contorno_afastado`]), e a altura
+    /// de cada ponto é a da sua própria água: `altura_da_agua_em`. Assim todo ponto da região fica no
+    /// plano da água e a divisa é onde as duas alturas são iguais (S5). Por isso o canto do beiral é
+    /// um ponto só para as duas águas (R2): a divisa chega à reta de beiral onde as alturas batem.
+    /// É a mesma região para o 3D, o corte, a fachada e o IFC. `None` se o índice não existir ou a
+    /// aresta de beiral não for do contorno.
     pub fn regiao_da_agua(&self, indice: usize) -> Option<Vec<PontoPlanta>> {
         let agua = self.aguas.get(indice)?;
         let k = self.indice_da_aresta(agua.aresta_baixa)?;
         let minha = self.lado_da_aresta(k)?;
-        let mut regiao = self.contorno.clone();
+        let mut regiao = self.contorno_afastado();
         for (j, outra) in self.aguas.iter().enumerate() {
             if j == indice {
                 continue;
@@ -245,7 +336,7 @@ impl Cobertura {
                 fator_outra * outro.distancia(p) - fator_minha * minha.distancia(p)
             });
         }
-        Some(regiao)
+        Some(sem_repetidos(regiao))
     }
 
     /// Distância perpendicular máxima, em mm, da aresta de beiral de uma água até o ponto mais
@@ -316,10 +407,9 @@ impl Cobertura {
     /// longe demais (mais de 4 x `beiral`, canto agudo) ou quase colinear cai na normal da própria água.
     /// `None` nos mesmos casos que `normal_da_agua`.
     ///
-    /// Limitação conhecida (R2), não resolvida: com caimentos diferentes nas duas águas do canto, o (x, y)
-    /// é o mesmo, mas a altura de cada água sai do próprio plano e as duas não batem (30% e 50%: -180 e
-    /// -300 no canto). Sobra uma fresta em cunha ao longo do espigão. Ver o teste
-    /// `r2_canto_com_caimentos_de_30_e_50_tem_mesmo_xy_e_z_diferente` em `cobertura_caimentos.rs`.
+    /// Usado por [`Cobertura::contorno_afastado`] para montar o contorno com o beiral. Com caimentos
+    /// diferentes, o canto tem o mesmo (x, y) nas duas águas; a região não usa a altura desse canto
+    /// (R2): ver `contorno_afastado` e o teste `r2_espigao_chega_a_reta_de_beiral_onde_as_alturas_batem`.
     pub fn ponto_do_beiral(&self, indice: usize, p: PontoPlanta) -> Option<PontoPlanta> {
         let agua = self.aguas.get(indice)?;
         let k = self.indice_da_aresta(agua.aresta_baixa)?;
@@ -368,6 +458,23 @@ impl Cobertura {
         }
         Some(esquadria)
     }
+}
+
+/// Tira vértices repetidos (a menos de 1e-6 mm) de um polígono recortado. Ao recortar por várias
+/// divisas que se cruzam no mesmo ponto (espigão de caimentos iguais, canto de quatro águas), sai o
+/// mesmo vértice mais de uma vez, com ruído de ponto flutuante. Esses quase-repetidos dão triângulos
+/// de área zero, e a triangulação pode perder a água inteira.
+fn sem_repetidos(poligono: Vec<PontoPlanta>) -> Vec<PontoPlanta> {
+    let mut saida: Vec<PontoPlanta> = Vec::with_capacity(poligono.len());
+    for p in poligono {
+        if saida.last().is_none_or(|q| distancia_planta(*q, p) > 1e-6) {
+            saida.push(p);
+        }
+    }
+    while saida.len() > 1 && distancia_planta(saida[0], saida[saida.len() - 1]) <= 1e-6 {
+        saida.pop();
+    }
+    saida
 }
 
 /// Reta de uma aresta de beiral, com a normal para dentro do contorno.

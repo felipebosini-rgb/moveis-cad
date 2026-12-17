@@ -383,10 +383,11 @@ pub fn gerar_fachada(
         // R3: a silhueta do telhado (a maior altura de cada água em cada linha da vista), não um
         // triângulo com o pico no meio.
         let pts_telhado = if max_subida > TOL {
-            // T6: a silhueta prolonga-se pelo beiral com a inclinação dela na ponta, como o corte
-            // (ver `perfil_com_beiral`). O contorno fecha na base, com as bordas verticais do beiral.
+            // T6: a silhueta já traz o beiral: as regiões são do contorno afastado (R2), então a ponta
+            // desce `beiral` com a inclinação da água, sem prolongar de novo (o corte prolonga, porque
+            // o seu perfil só cobre o contorno). O contorno fecha na base, com as bordas verticais.
             let silhueta = super::obra::silhueta_da_cobertura(cob, u);
-            let com_beiral = super::obra::perfil_com_beiral(&silhueta, cob.beiral);
+            let com_beiral = silhueta;
             let mut pts = vec![(cmin_b, z_base)];
             pts.extend(
                 com_beiral
@@ -660,15 +661,9 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
                 let Some(regiao) = cob.regiao_da_agua(ai) else {
                     continue;
                 };
-                // I5: os espigões e rincões saem da esquadria do beiral (o mesmo ponto do 3D e do IFC), e
-                // não do canto cru do contorno, que fica `beiral` mm para dentro do contorno afastado.
-                let pts: Vec<P> = regiao
-                    .iter()
-                    .map(|p| {
-                        let q = cob.ponto_do_beiral(ai, *p).unwrap_or(*p);
-                        (q.x, q.y)
-                    })
-                    .collect();
+                // I5: os espigões e rincões saem do contorno já com o beiral (`contorno_afastado`), o mesmo
+                // ponto do 3D e do IFC; não do canto cru do contorno, que fica `beiral` mm para dentro.
+                let pts: Vec<P> = regiao.iter().map(|p| (p.x, p.y)).collect();
                 let n = pts.len();
                 for i in 0..n {
                     let (a, b) = (pts[i], pts[(i + 1) % n]);

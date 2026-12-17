@@ -376,7 +376,9 @@ pub(crate) fn silhueta_da_cobertura(cob: &modelo::Cobertura, u: P) -> Vec<(f64, 
     amostras
         .into_iter()
         .map(|s| {
-            let mut z = 0.0_f64;
+            // R2: a região já vem com o beiral, e o beiral desce abaixo da base (altura negativa). Por
+            // isso a silhueta começa em -infinito, e só fica em 0 onde nenhuma região cobre a linha.
+            let mut z = f64::NEG_INFINITY;
             for (i, reg) in &regioes {
                 let i = *i;
                 let n = reg.len();
@@ -400,7 +402,7 @@ pub(crate) fn silhueta_da_cobertura(cob: &modelo::Cobertura, u: P) -> Vec<(f64, 
                     }
                 }
             }
-            (s, z)
+            (s, if z.is_finite() { z } else { 0.0 })
         })
         .collect()
 }

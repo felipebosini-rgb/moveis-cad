@@ -118,13 +118,13 @@ fn s5_quatro_aguas_de_caimentos_diferentes_seguem_o_envelope_de_baixo() {
     assert!(conferidos > 300, "amostra pequena: {conferidos}");
 }
 
-/// R2: com caimentos de 30% e 50% no mesmo canto, o canto do beiral tem o mesmo (x, y) nas duas águas e
-/// agora também a mesma altura. Cada água daria um valor (sul: -180; oeste: -300), e a altura compartilhada
-/// é a média deles, -240. Assim não sobra degrau ao longo do espigão. Fora do canto, cada água segue a
-/// própria altura (o teste de cima já confere isso).
+/// R2: caimentos de 30% (sul) e 50% (oeste) no mesmo canto, beiral de 600 mm. Cada água, sozinha, daria
+/// no canto -180 (sul) e -300 (oeste). A região é recortada do contorno já com o beiral, e a divisa
+/// (espigão) é onde as duas alturas batem. Ela chega à reta de beiral da sul em (-360, -600), onde as
+/// duas dão -180. O canto (-600, -600) é da oeste, a mais inclinada, e vale -300. Assim não há degrau:
+/// cada água é plana, e as duas se encontram num ponto só da divisa.
 #[test]
-fn r2_canto_com_caimentos_de_30_e_50_tem_mesmo_xy_e_mesma_altura() {
-    // Retângulo 8000 x 6000, beiral 600. Água sul (aresta 0) a 30%, água oeste (aresta 3) a 50%.
+fn r2_espigao_chega_a_reta_de_beiral_onde_as_alturas_batem() {
     let retangulo = vec![
         PontoPlanta::novo(0.0, 0.0),
         PontoPlanta::novo(8_000.0, 0.0),
@@ -133,49 +133,77 @@ fn r2_canto_com_caimentos_de_30_e_50_tem_mesmo_xy_e_mesma_altura() {
     ];
     let mut cob = cobertura(retangulo, &[(0, 30.0), (3, 50.0)]);
     cob.beiral = 600.0;
-    let canto = PontoPlanta::novo(0.0, 0.0);
-    let no_sul = cob.ponto_do_beiral(0, canto).expect("canto da água sul");
-    let no_oeste = cob.ponto_do_beiral(1, canto).expect("canto da água oeste");
-    // Índices: a água 0 é a da aresta 0 (sul) e a água 1 é a da aresta 3 (oeste).
+    let regiao_sul = cob.regiao_da_agua(0).expect("região sul");
+    let regiao_oeste = cob.regiao_da_agua(1).expect("região oeste");
+    let encontro = PontoPlanta::novo(-360.0, -600.0);
+    let tem = |r: &[PontoPlanta], p: PontoPlanta| {
+        r.iter()
+            .any(|q| (q.x - p.x).abs() < 1e-3 && (q.y - p.y).abs() < 1e-3)
+    };
     assert!(
-        (no_sul.x - no_oeste.x).abs() < 1e-6 && (no_sul.y - no_oeste.y).abs() < 1e-6,
-        "o canto da planta é o mesmo nas duas águas: ({}, {}) e ({}, {})",
-        no_sul.x,
-        no_sul.y,
-        no_oeste.x,
-        no_oeste.y
+        tem(&regiao_sul, encontro),
+        "a sul tem o ponto de encontro: {regiao_sul:?}"
     );
-    // Cada água, sozinha, daria -180 (sul) e -300 (oeste). O modelo dá a mesma altura para as duas.
-    let z_sul = cob.altura_do_beiral(0, canto).expect("altura sul");
-    let z_oeste = cob.altura_do_beiral(1, canto).expect("altura oeste");
     assert!(
-        (z_sul + 240.0).abs() < 1e-6 && (z_oeste + 240.0).abs() < 1e-6,
-        "z do canto: sul {z_sul}, oeste {z_oeste} (esperado -240 nas duas)"
+        tem(&regiao_oeste, encontro),
+        "a oeste tem o ponto de encontro: {regiao_oeste:?}"
+    );
+    let z_sul = cob.altura_da_agua_em(0, encontro).expect("altura sul");
+    let z_oeste = cob.altura_da_agua_em(1, encontro).expect("altura oeste");
+    assert!(
+        (z_sul + 180.0).abs() < 1e-6 && (z_oeste + 180.0).abs() < 1e-6,
+        "no encontro as duas dão -180: sul {z_sul}, oeste {z_oeste}"
+    );
+    // O canto da esquadria é da oeste (a de 50%, que desce mais), não da sul.
+    let canto = cob
+        .ponto_do_beiral(0, PontoPlanta::novo(0.0, 0.0))
+        .expect("canto");
+    assert!(!tem(&regiao_sul, canto), "o canto não é da sul");
+    assert!(tem(&regiao_oeste, canto), "o canto é da oeste");
+    let z_canto = cob.altura_da_agua_em(1, canto).expect("altura do canto");
+    assert!(
+        (z_canto + 300.0).abs() < 1e-6,
+        "canto da oeste: {z_canto} (esperado -300)"
     );
 }
 
-/// R2: a altura do canto é a mesma se quem pergunta é a água sul ou a oeste (a média não tem lado), e
-/// um ponto do beiral fora do canto segue a própria água: -600 x 30% = -180 na sul.
+/// R2: em qualquer cobertura, cada ponto de cada região tem a altura do plano mais baixo entre as águas
+/// (a superfície é o mínimo dos planos). Se um ponto ficasse fora do próprio plano (como a versão que
+/// mexia só no canto), este teste pega. Vale com caimentos diferentes e com quatro águas.
 #[test]
-fn r2_altura_do_canto_nao_depende_de_qual_agua_pergunta_e_fora_dele_segue_a_agua() {
-    let retangulo = vec![
-        PontoPlanta::novo(0.0, 0.0),
-        PontoPlanta::novo(8_000.0, 0.0),
-        PontoPlanta::novo(8_000.0, 6_000.0),
-        PontoPlanta::novo(0.0, 6_000.0),
+fn r2_todo_ponto_da_regiao_esta_no_envelope_dos_planos() {
+    let casos: Vec<(Vec<PontoPlanta>, Vec<(usize, f64)>, f64)> = vec![
+        (
+            vec![
+                PontoPlanta::novo(0.0, 0.0),
+                PontoPlanta::novo(8_000.0, 0.0),
+                PontoPlanta::novo(8_000.0, 6_000.0),
+                PontoPlanta::novo(0.0, 6_000.0),
+            ],
+            vec![(0, 30.0), (3, 50.0)],
+            600.0,
+        ),
+        (
+            retangulo(8_000.0, 6_000.0),
+            vec![(0, 20.0), (1, 45.0), (2, 30.0), (3, 60.0)],
+            500.0,
+        ),
     ];
-    let mut cob = cobertura(retangulo, &[(0, 30.0), (3, 50.0)]);
-    cob.beiral = 600.0;
-    let canto = PontoPlanta::novo(0.0, 0.0);
-    let meio_do_beiral_sul = PontoPlanta::novo(4_000.0, 0.0);
-    let z_sul_no_canto = cob.altura_do_beiral(0, canto).expect("canto pela sul");
-    let z_oeste_no_canto = cob.altura_do_beiral(1, canto).expect("canto pela oeste");
-    assert!((z_sul_no_canto - z_oeste_no_canto).abs() < 1e-6);
-    let z_meio = cob
-        .altura_do_beiral(0, meio_do_beiral_sul)
-        .expect("meio do beiral sul");
-    assert!(
-        (z_meio + 180.0).abs() < 1e-6,
-        "meio do beiral sul: {z_meio} (esperado -180)"
-    );
+    for (contorno, aguas, beiral) in casos {
+        let mut cob = cobertura(contorno, &aguas);
+        cob.beiral = beiral;
+        for i in 0..aguas.len() {
+            let regiao = cob.regiao_da_agua(i).expect("região");
+            for q in &regiao {
+                let minimo = (0..aguas.len())
+                    .map(|j| cob.altura_da_agua_em(j, *q).expect("altura"))
+                    .fold(f64::INFINITY, f64::min);
+                let mine = cob.altura_da_agua_em(i, *q).expect("altura própria");
+                assert!(
+                    (mine - minimo).abs() < 1e-6,
+                    "água {i} no ponto {q:?}: {mine} (mínimo dos planos {minimo})"
+                );
+            }
+        }
+    }
 }

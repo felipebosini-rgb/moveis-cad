@@ -13,3 +13,5 @@ modelo.workspace = true
 sketchcraft-core = { path = "../../third_party/sketchcraft-core" }
 # Mesma versão que a `sketchcraft-core` e o `modelo_livre` já usam (já está no Cargo.lock).
 glam = "0.30"
+# Mesma versão que a `sketchcraft-core` já usa (já está no Cargo.lock): o corte de traços pela tampa.
+geo = "0.33"

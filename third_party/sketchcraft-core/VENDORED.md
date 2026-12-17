@@ -29,6 +29,7 @@ Módulos do núcleo (`src/`), todos do commit `93a7114`, com a poda e os patches
 | `components.rs`, `dynamic.rs`, `builders.rs`, `transform.rs`, `nesting.rs`, `subd.rs` | dependências do núcleo: componentes, mover/escalar/girar, limite de aninhamento, subdivisão |
 | `mesh.rs`, `edges.rs`, `par.rs`, `text.rs`, `clock.rs`, `deadline.rs` | malha, arestas, paralelismo, texto, relógio e prazo de operação |
 | `pt.rs` (só a BVH), `draft/` (`hidden`, `ir`, e `cache` só com o `World`) | linhas ocultas do corte 3D (seção própria, mais abaixo) |
+| `section.rs` (só o corte em laços; sem `drafting`) | tampa do corte 3D: laços fechados com furos por dono, para a hachura sólida (seção própria, mais abaixo) |
 
 `lib.rs` lista só esses módulos. O crate compila sem o programa inteiro.
 
@@ -193,6 +194,48 @@ thread, então a tela não cancela "já" por fora). Decisões do PR 2:
   por thread, então não dá para parar o cálculo por fora: a thread termina sozinha (1 a 2 s em cena grande).
 - **Licença e crédito (feitos):** `LICENSE-SketchCraft.txt` é exigido no pacote do programa (`empacotar.rs`, junto com o
   da OpenSKP) e copiado pelo workflow de release; a tela Sobre credita o SketchCraft (MIT, Jason Sutter).
+
+## Tampa do corte (`section.rs`, PR 2 do corte 3D)
+
+Entrou para pintar o interior cortado do corte 3D (R2 do PR 145), decisão do Felipe em 2026-12-17 (card "Copiar já,
+PR pequeno"). Origem: `core/src/section.rs` do commit fixo `93a7114` (390 linhas, MIT, Jason Sutter), copiado com a
+poda abaixo.
+
+- **Usado por:** `crates/vista_corte/src/tampa.rs`, que chama `Model::default().section_of(faces, origem, normal)` e
+  pega `Cut::regions` (contorno de fora e furos de cada dono). Cada região vira uma hachura sólida no desenho.
+- **Poda:** saíram `Model::section` e `Model::section_styled` (usam `world_faces` e `drafting`), a resolução de
+  prioridades por tag (`resolve_priorities`, `priorities_in_use`, `priority_of`, `SLIVER_AREA`), que usa `geo` e
+  `drafting::Drafting`. `Cut::svg` e `Cut::dxf` ficaram (não dependem da poda). `Region.tag` ficou (vem de `WFace.tag`).
+- **Patch 15 (`section.rs`, `section_of`):** a assinatura perdeu o parâmetro `drafting`, e o corte das regiões não passa
+  mais por prioridades de tag (sem `drafting`, todas as regiões saem como no encadeamento). O corpo do encadeamento e
+  o aninhamento (contorno ou furo pela profundidade, por dono) estão como no upstream.
+- **Sem dependência nova:** `geo` e a árvore dela já estavam no lock (vêm do `model.rs`); nenhum pacote entrou.
+- **Ajuste do adaptador (fora da cópia):** o dono de cada triângulo é a componente ligada por vértice compartilhado
+  (uma peça na cena). Peça que só encosta no plano (sem vértice dos dois lados) não gera tampa. O cálculo roda em torno
+  do centro da caixa da cena (como o `hidden`), para coordenadas grandes (UTM) não perderem a precisão.
+- **Unidades:** o `tampa.rs` passa mm ao `section`, e não metros como no upstream. As tolerâncias dele (chave de 1e-6,
+  `ON` de 1e-9, área mínima de 1e-10) ficam em mm, o que é mais fino que no upstream. Medido pelo revisor (PR 2 do
+  corte): 5683 peças com rotação e inclinação aleatórias, cortes horizontais e verticais, origem, 5e5 e 7,4e6 mm, sem
+  tampa perdida. Decisão registrada aqui; se a cópia mudar, voltar a metros (÷ 1000, como o `oculta.rs`).
+- **Limite conhecido (encadeamento por vértice):** o dono é a componente de vértices. Dentro de um dono, o encadeamento
+  pega, num vértice com mais de dois segmentos, o primeiro segmento livre. Com a malha de cada peça em blocos contínuos
+  (como a cena e as peças geradas) não há falha. Com os triângulos embaralhados e peças que se tocam só na quina ou
+  numa face, o revisor mediu perda de área em parte dos casos (e laço em "8" descartado), e um sólido dentro de outro no
+  mesmo dono vira furo. O efeito é a tampa sumir ou sair menor, sem aviso. Correção prevista: ligar os triângulos por
+  aresta de exatamente dois triângulos (não por vértice) e testar com malhas com vértice em T.
+- **Prazo e pânico:** o `section_of` não consulta o prazo (não há `deadline::poll` nele). O `tampa.rs` roda dentro de
+  `catch_unwind` (pânico vira `Falha`, prazo estourado vira `Cancelado`) e o prazo é conferido logo depois. Num dono só
+  com N laços o custo é quadrático (medido: 2000 laços num dono 151 ms; 10000 laços, 2,7 s); peças separadas são
+  lineares (10000 laços, 246 ms).
+- **Traços sob a tampa:** os traços visíveis e ocultos que caem dentro de uma tampa saem do desenho (`lib.rs`,
+  `tirar_o_que_esta_sob_as_tampas`, com `geo::BooleanOps::clip`). Sem isso a tela, que pinta o preenchimento antes dos
+  traços, mostraria as linhas de trás por cima da tampa. A `geo` já estava no lock (vem do `model.rs`); a `vista_corte` só
+  passou a declarar a dependência direta, mesma versão.
+- **Colineares:** os pontos no meio de trechos retos saem da tampa (`sem_colineares`), para não pesar no arquivo.
+- **Testes:** `crates/vista_corte/tests/tampa.rs` (12): caixa, tubo com furo, peça só encostada, plano longe, peças
+  separadas que se sobrepõem (uma tampa cada), móvel típico (3 de 4 peças cortadas), caixa girada na origem e em UTM, ordem de desenho
+  (ocultas, visíveis, tampa, cortado), traço de trás sob a tampa some (com mutante confirmado: sem o recorte o teste
+  falha), teto que guarda o contorno antes da tampa, e ida e volta pelo DXF (HATCH lido de volta).
 
 ## Como atualizar
 

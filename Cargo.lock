@@ -6151,6 +6151,7 @@ name = "vista_corte"
 version = "0.1.0"
 dependencies = [
  "cad2d",
+ "geo",
  "glam 0.30.10",
  "modelo",
  "sketchcraft-core",

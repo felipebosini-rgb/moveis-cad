@@ -172,7 +172,8 @@ fn r2_espigao_chega_a_reta_de_beiral_onde_as_alturas_batem() {
 /// mexia só no canto), este teste pega. Vale com caimentos diferentes e com quatro águas.
 #[test]
 fn r2_todo_ponto_da_regiao_esta_no_envelope_dos_planos() {
-    let casos: Vec<(Vec<PontoPlanta>, Vec<(usize, f64)>, f64)> = vec![
+    type Caso = (Vec<PontoPlanta>, Vec<(usize, f64)>, f64);
+    let casos: Vec<Caso> = vec![
         (
             vec![
                 PontoPlanta::novo(0.0, 0.0),
@@ -192,6 +193,15 @@ fn r2_todo_ponto_da_regiao_esta_no_envelope_dos_planos() {
     for (contorno, aguas, beiral) in casos {
         let mut cob = cobertura(contorno, &aguas);
         cob.beiral = beiral;
+        // As regiões cobrem o contorno afastado sem sobrepor (a soma das áreas é a dele).
+        let soma: f64 = (0..aguas.len())
+            .map(|i| area_do_poligono(&cob.regiao_da_agua(i).expect("região")))
+            .sum();
+        let total = area_do_poligono(&cob.contorno_afastado());
+        assert!(
+            (soma - total).abs() < 1.0,
+            "soma {soma} mm², contorno afastado {total} mm²"
+        );
         for i in 0..aguas.len() {
             let regiao = cob.regiao_da_agua(i).expect("região");
             for q in &regiao {
@@ -206,4 +216,16 @@ fn r2_todo_ponto_da_regiao_esta_no_envelope_dos_planos() {
             }
         }
     }
+}
+
+/// Área (mm²) de um polígono, pela fórmula de Gauss em valor absoluto.
+fn area_do_poligono(p: &[PontoPlanta]) -> f64 {
+    let n = p.len();
+    let soma: f64 = (0..n)
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % n]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum();
+    soma.abs() / 2.0
 }

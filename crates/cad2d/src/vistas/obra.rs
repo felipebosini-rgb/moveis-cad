@@ -248,37 +248,6 @@ fn cruz(u: (f64, f64), v: (f64, f64)) -> f64 {
     u.0 * v.1 - u.1 * v.0
 }
 
-/// Inclinação `dz/dx` do perfil numa das pontas: a do primeiro trecho (`inicio`) ou a do último.
-/// `perfil` é `(x, altura)` em ordem crescente de `x`. Pula os pares de mesma abscissa (um degrau
-/// bem na ponta). Zero se não há trecho com largura.
-fn inclinacao_na_ponta(perfil: &[(f64, f64)], inicio: bool) -> f64 {
-    let inclinacao = |par: &[(f64, f64)]| {
-        let dx = par[1].0 - par[0].0;
-        (dx.abs() > 1e-9).then(|| (par[1].1 - par[0].1) / dx)
-    };
-    if inicio {
-        perfil.windows(2).find_map(inclinacao)
-    } else {
-        perfil.windows(2).rev().find_map(inclinacao)
-    }
-    .unwrap_or(0.0)
-}
-
-/// Beiral de uma ponta do corte: o perfil prolongado `beiral` mm para fora, com a inclinação dele
-/// na ponta. Assim o beiral desce `beiral` vezes a inclinação do próprio perfil, sem olhar o
-/// caimento da água: perpendicular à aresta de beiral desce `beiral` x caimento, e paralelo a ela
-/// (empena de telhado de 2 águas) fica na horizontal.
-pub(crate) fn perfil_com_beiral(perfil: &[(f64, f64)], beiral: f64) -> Vec<(f64, f64)> {
-    let mut com_beiral = perfil.to_vec();
-    if let (Some(&(x_ini, z_ini)), Some(&(x_fim, z_fim))) = (perfil.first(), perfil.last()) {
-        let s_ini = inclinacao_na_ponta(perfil, true);
-        let s_fim = inclinacao_na_ponta(perfil, false);
-        com_beiral.insert(0, (x_ini - beiral, z_ini - beiral * s_ini));
-        com_beiral.push((x_fim + beiral, z_fim + beiral * s_fim));
-    }
-    com_beiral
-}
-
 /// Perfil da cobertura ao longo do plano de corte `a -> b`, entre os parâmetros `t0` e `t1` (fração
 /// de `a -> b`). Devolve `(t, altura)` em mm acima da base, do começo ao fim do corte. Os pontos são
 /// os de quebra: onde o plano cruza uma aresta de região de água. Entre duas quebras a altura é
@@ -556,7 +525,8 @@ pub(crate) fn desenhar_obra_no_corte(
         let Some(nivel_cob) = projeto.obter(cob.nivel) else {
             continue;
         };
-        let pts: Vec<P> = cob.contorno.iter().map(|p| (p.x, p.y)).collect();
+        // O corte cruza o contorno afastado (com o beiral das águas, R2), não o contorno cru.
+        let pts: Vec<P> = cob.contorno_afastado().iter().map(|p| (p.x, p.y)).collect();
         let Some(pol) = Poligono::novo(pts) else {
             continue;
         };
@@ -581,8 +551,8 @@ pub(crate) fn desenhar_obra_no_corte(
             let perfil = perfil_da_cobertura_no_corte(cob, a, b, t0, t1);
             let mut topo: Vec<(f64, f64)> = perfil.iter().map(|&(t, z)| (h(t), z)).collect();
             topo.sort_by(|p, q| p.0.total_cmp(&q.0));
-            // T1: o beiral prolonga o perfil cortado na inclinação dele, não no caimento da água.
-            let mut topo = perfil_com_beiral(&topo, cob.beiral);
+            // R2: o perfil já vem do contorno afastado (o beiral desce nas regiões), então não se
+            // prolonga de novo: o corte segue o mesmo plano do 3D, até a borda do beiral.
             topo.dedup_by(|p, q| (p.0 - q.0).abs() < 1e-6 && (p.1 - q.1).abs() < 1e-6);
             let z_topo_max = topo.iter().map(|p| p.1).fold(0.0_f64, f64::max);
             if topo.is_empty() {

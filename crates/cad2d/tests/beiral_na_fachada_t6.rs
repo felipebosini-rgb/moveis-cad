@@ -105,7 +105,8 @@ fn t6_fachada_do_beiral_desce_como_o_corte() {
     );
 }
 
-/// O corte perpendicular aos beirais (y = 3000) dá a mesma ponta: fachada e corte concordam.
+/// O corte perpendicular aos beirais (y = 3000) dá a mesma ponta: fachada e corte concordam. O corte vai
+/// de -600 a 10600, o contorno com o beiral: fora desse trecho o telhado não existe.
 #[test]
 fn t6_corte_e_fachada_dao_o_mesmo_beiral() {
     let p = projeto_cumeeira_em_y();
@@ -113,8 +114,8 @@ fn t6_corte_e_fachada_dao_o_mesmo_beiral() {
     let corte = gerar_corte(
         &p,
         Escopo::Nivel(Some(nivel)),
-        PontoPlanta::novo(-500.0, 3_000.0),
-        PontoPlanta::novo(10_500.0, 3_000.0),
+        PontoPlanta::novo(-600.0, 3_000.0),
+        PontoPlanta::novo(10_600.0, 3_000.0),
         Olhar::ParaEsquerda,
         &ParametrosVista::default(),
     );

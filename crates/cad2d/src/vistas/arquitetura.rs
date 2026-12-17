@@ -368,12 +368,24 @@ pub fn gerar_fachada(
         if cmax - cmin <= TOL {
             continue;
         }
-        let cmin_b = cmin - cob.beiral;
-        let cmax_b = cmax + cob.beiral;
         // A cumeeira é a do modelo (a mesma do 3D e do corte).
         // S1: contorno não convexo com 2 ou mais águas sai como laje plana na base (sem cumeeira).
         let plana = cob.contorno_nao_convexo_com_varias_aguas();
         let max_subida = if plana { 0.0 } else { cob.altura_cumeeira() };
+        // Com águas, as bordas do desenho são as do contorno afastado (o beiral já está nas regiões, R2).
+        // Sem águas, a laje plana sai `beiral` para fora de cada lado, como antes.
+        let (cmin_b, cmax_b) = if max_subida > TOL {
+            let mut amin = f64::INFINITY;
+            let mut amax = f64::NEG_INFINITY;
+            for p in cob.contorno_afastado() {
+                let h = proj_h(p, u);
+                amin = amin.min(h);
+                amax = amax.max(h);
+            }
+            (amin, amax)
+        } else {
+            (cmin - cob.beiral, cmax + cob.beiral)
+        };
         // S6: a fachada soma a espessura do telhado, como o corte: a cumeeira sai na mesma cota nos dois.
         let z_cumeeira = z_base + max_subida + ESPESSURA_TELHADO_MM;
 
@@ -383,14 +395,12 @@ pub fn gerar_fachada(
         // R3: a silhueta do telhado (a maior altura de cada água em cada linha da vista), não um
         // triângulo com o pico no meio.
         let pts_telhado = if max_subida > TOL {
-            // T6: a silhueta já traz o beiral: as regiões são do contorno afastado (R2), então a ponta
-            // desce `beiral` com a inclinação da água, sem prolongar de novo (o corte prolonga, porque
-            // o seu perfil só cobre o contorno). O contorno fecha na base, com as bordas verticais.
+            // T6: a silhueta já traz o beiral: as regiões são do contorno afastado (R2), e a silhueta
+            // cobre exatamente esse contorno. O contorno fecha na base, com as bordas verticais.
             let silhueta = super::obra::silhueta_da_cobertura(cob, u);
-            let com_beiral = silhueta;
             let mut pts = vec![(cmin_b, z_base)];
             pts.extend(
-                com_beiral
+                silhueta
                     .into_iter()
                     .map(|(h, z)| (h, z_base + z + ESPESSURA_TELHADO_MM)),
             );

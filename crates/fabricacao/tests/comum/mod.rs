@@ -398,3 +398,101 @@ pub fn exemplo() -> Exemplo {
         balcao: ids.3,
     }
 }
+
+/// Cadastro de máquina dos testes de trajetória: fresa de contorno (6 mm), brocas de 5 e 8 mm,
+/// fresa de furo de 12 mm (serve a furos maiores que ela, em hélice) e o corte.
+pub fn cadastro_de_maquina() -> fabricacao::ConfigMaquina {
+    use fabricacao::maquina::{
+        ConfigCorte, ConfigMaquina, EixoDaMesa, Ferramenta, Mesa, SentidoDoCorte, TipoFerramenta,
+        UsoDaFresa, ZeroZ,
+    };
+    use fabricacao::perfil::Canto;
+    let ferramenta =
+        |posicao: u32, nome: &str, tipo, diametro: f64, usos: Vec<UsoDaFresa>| Ferramenta {
+            posicao,
+            nome: nome.into(),
+            tipo,
+            diametro: mm(diametro),
+            comprimento_util: mm(20.0),
+            profundidade_por_passada: mm(5.0),
+            avanco_de_entrada: 3_000,
+            avanco_de_corte: 6_000,
+            rotacao: 18_000,
+            usos,
+        };
+    ConfigMaquina {
+        mesa: Mesa {
+            tamanho_x: mm(2_440.0),
+            tamanho_y: mm(1_220.0),
+            origem: Canto::InferiorEsquerdo,
+            comprimento_da_chapa_em: EixoDaMesa::X,
+            zero_z: ZeroZ::TopoDaChapa,
+            altura_segura: mm(10.0),
+            entrada_maxima_na_mesa: mm(0.5),
+        },
+        troca_automatica: true,
+        ferramentas: vec![
+            ferramenta(
+                1,
+                "Fresa 6",
+                TipoFerramenta::Fresa,
+                6.0,
+                vec![UsoDaFresa::Contorno],
+            ),
+            ferramenta(2, "Broca 8", TipoFerramenta::Broca, 8.0, vec![]),
+            ferramenta(3, "Broca 5", TipoFerramenta::Broca, 5.0, vec![]),
+            ferramenta(
+                4,
+                "Fresa 12",
+                TipoFerramenta::Fresa,
+                12.0,
+                vec![UsoDaFresa::Furo],
+            ),
+        ],
+        corte: Some(ConfigCorte {
+            passar_da_chapa: mm(0.5),
+            comprimento_da_rampa: mm(20.0),
+            passo_lateral: 20,
+            sentido: SentidoDoCorte::Concordante,
+            area_da_peca_pequena: 0,
+            pele: mm(0.0),
+        }),
+    }
+}
+
+/// Um projeto com uma peça só (chapa de MDF de `espessura`, `comprimento` por `largura`) com as
+/// `usinagens` dela. A peça é a única da chapa: a posição dela no plano é a do canto da área útil.
+pub fn projeto_de_uma_peca(
+    usinagens: Vec<Usinagem>,
+    comprimento: f64,
+    largura: f64,
+    espessura: f64,
+) -> Projeto {
+    let mut p = Projeto::novo("Trajetória");
+    p.transacao("uma peça", |tx| {
+        let mdf = tx.inserir(chapa_mat("MDF Branco 18", espessura));
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 1,
+            nivel: None,
+            nome: "Sala".into(),
+            pe_direito: 2600.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let movel = tx.inserir_movel(movel(ambiente, "Armário"));
+        let peca = chapa(
+            movel,
+            Papel::Base,
+            "Base",
+            (comprimento, largura, espessura),
+            mdf,
+            Veio::Indiferente,
+            so(None, None, None, None),
+            usinagens,
+        );
+        tx.inserir(peca);
+        Ok(())
+    })
+    .expect("montar o projeto de teste");
+    p
+}

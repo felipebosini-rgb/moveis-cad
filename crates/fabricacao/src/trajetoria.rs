@@ -6,6 +6,20 @@
 //!
 //! Unidades: micrômetros inteiros (`i64`) na chapa inteira, como no DXF por chapa (X ao longo do
 //! comprimento, vista de cima). Z = 0 no topo da chapa, negativo para dentro.
+//!
+//! Só a face principal entra aqui: verso, faces de borda e furo de borda precisam de virar a chapa
+//! ou de furar depois do corte, e isso é outro PR. Essas usinagens ficam fora da trajetória.
+
+mod furo;
+
+use modelo::{Face, Medida, Projeto, Usinagem};
+
+use crate::maquina::{ConfigCorte, ConfigMaquina};
+use crate::peca::PecaFabricacao;
+use crate::perfil::Perfil;
+use crate::plano_corte::{PecaPosicionada, Plano, planejar};
+use crate::plano_dxf::{P, Quadro, ponto_na_chapa, quadro, um};
+use crate::verificacao::{Nivel, Verificacao, achado_da_trajetoria};
 
 /// Chapa de um plano com a sua trajetória. `chapa` é o índice em [`Plano::chapas`](crate::plano_corte::Plano).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,4 +70,193 @@ pub enum Movimento {
         horario: bool,
         avanco: u32,
     },
+}
+
+/// Resultado de [`trajetorias_do_projeto`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trajetorias {
+    /// O plano de corte usado. `None` quando nem o plano sai (ver `verificacoes`).
+    pub plano: Option<Plano>,
+    /// Uma entrada por chapa do plano, na ordem dele. Vazio quando algum achado bloqueia a
+    /// trajetória (ver `verificacoes`).
+    pub chapas: Vec<TrajetoriaDaChapa>,
+    /// As travas `FB001`..`FB017` (com a chapa ligada) e as novas `FB018`..`FB021`.
+    pub verificacoes: Vec<Verificacao>,
+}
+
+/// Por que uma trajetória não se monta. Vira achado `FB018` quando falta ferramenta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ErroTrajetoria {
+    /// O cadastro da máquina não tem `corte`: sem ele não há trajetória.
+    SemCorte,
+    /// Nenhuma ferramenta do cadastro serve à operação (`FB018`).
+    SemFerramenta {
+        peca: String,
+        operacao: String,
+        motivo: String,
+    },
+}
+
+/// Contexto comum às operações de uma peça.
+#[derive(Clone, Copy)]
+pub(crate) struct Ctx<'a> {
+    pub maquina: &'a ConfigMaquina,
+    pub corte: &'a ConfigCorte,
+    /// Espessura da chapa, em micrômetros.
+    pub espessura: i64,
+    /// Altura segura acima do topo, em micrômetros.
+    pub altura_segura: i64,
+}
+
+impl Ctx<'_> {
+    /// Quanto o passante desce além do fundo, em micrômetros.
+    pub fn passar(&self) -> i64 {
+        i64::from(self.corte.passar_da_chapa.um())
+    }
+}
+
+/// Uma peça já posicionada na chapa, com o quadro dela (medidas de corte) para levar os pontos
+/// da usinagem até a chapa inteira. É a mesma conta que o DXF da chapa usa.
+pub(crate) struct Colocada<'a> {
+    pub peca: &'a PecaFabricacao,
+    pub posicao: &'a PecaPosicionada,
+    pub quadro: Quadro,
+    pub refilo: Medida,
+}
+
+impl Colocada<'_> {
+    /// Ponto de uma usinagem da face principal (coordenadas de corte da peça) na chapa inteira.
+    pub fn na_chapa(&self, x: Medida, y: Medida) -> P {
+        let p = (um(x) + self.quadro.soma.0, um(y) + self.quadro.soma.1);
+        ponto_na_chapa(&self.quadro, self.posicao, self.refilo, p)
+    }
+}
+
+/// Monta a colocada de uma peça da chapa.
+pub(crate) fn colocar<'a>(
+    perfil: &Perfil,
+    peca: &'a PecaFabricacao,
+    posicao: &'a PecaPosicionada,
+    refilo: Medida,
+) -> Colocada<'a> {
+    Colocada {
+        peca,
+        posicao,
+        quadro: quadro(perfil, peca),
+        refilo,
+    }
+}
+
+/// Monta a trajetória de todas as chapas do projeto.
+///
+/// Esta versão monta só os furos da face principal; as demais operações (rasgos, rebaixos,
+/// contornos, recortes e alívio) entram nas próximas partes.
+pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias {
+    let Some(corte) = perfil.maquina.as_ref().and_then(|m| m.corte.as_ref()) else {
+        return Trajetorias {
+            plano: None,
+            chapas: Vec::new(),
+            verificacoes: vec![achado_da_trajetoria(
+                "FB018",
+                "falta `maquina.corte` no cadastro da máquina: sem ele não há trajetória"
+                    .to_owned(),
+            )],
+        };
+    };
+    let maquina = perfil.maquina.as_ref().expect("maquina conferida acima");
+    let pecas = crate::peca::pecas_do_projeto(projeto, perfil);
+    let plano = match planejar(projeto, perfil, &pecas) {
+        Ok(plano) => plano,
+        Err(_) => {
+            return Trajetorias {
+                plano: None,
+                chapas: Vec::new(),
+                verificacoes: Vec::new(),
+            };
+        }
+    };
+    let altura_segura = i64::from(maquina.mesa.altura_segura.um());
+    let mut chapas = Vec::new();
+    let mut verificacoes = Vec::new();
+    for (indice, chapa) in plano.chapas.iter().enumerate() {
+        let mut operacoes = Vec::new();
+        for posicao in &chapa.pecas {
+            let peca = &pecas[posicao.indice];
+            let colocada = colocar(perfil, peca, posicao, chapa.refilo);
+            let ctx = Ctx {
+                maquina,
+                corte,
+                espessura: i64::from(peca.espessura.um()),
+                altura_segura,
+            };
+            match furos_da_peca(&ctx, &colocada) {
+                Ok(mut ops) => operacoes.append(&mut ops),
+                Err(erro) => verificacoes.push(achado_de(&erro)),
+            }
+        }
+        chapas.push(TrajetoriaDaChapa {
+            chapa: indice,
+            operacoes,
+        });
+    }
+    if verificacoes.iter().any(|v| v.nivel == Nivel::Erro) {
+        chapas.clear();
+    }
+    Trajetorias {
+        plano: Some(plano),
+        chapas,
+        verificacoes,
+    }
+}
+
+/// O achado (`FB018`) de um erro da trajetória.
+fn achado_de(erro: &ErroTrajetoria) -> Verificacao {
+    match erro {
+        ErroTrajetoria::SemCorte => achado_da_trajetoria(
+            "FB018",
+            "falta `maquina.corte` no cadastro da máquina: sem ele não há trajetória".to_owned(),
+        ),
+        ErroTrajetoria::SemFerramenta {
+            peca,
+            operacao,
+            motivo,
+        } => achado_da_trajetoria("FB018", format!("peça {peca}, {operacao}: {motivo}")),
+    }
+}
+
+/// Os furos da face principal de uma peça, na ordem da peça.
+fn furos_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajetoria> {
+    let mut ops = Vec::new();
+    for u in &c.peca.usinagens {
+        let Usinagem::Furo {
+            face,
+            x,
+            y,
+            diametro,
+            profundidade,
+            passante,
+            ..
+        } = u
+        else {
+            continue;
+        };
+        if *face != Face::Principal {
+            continue;
+        }
+        // Passante desce até a espessura mais o passar da chapa; o resto, até a profundidade.
+        let prof = if *passante {
+            ctx.espessura + ctx.passar()
+        } else {
+            i64::from(profundidade.um())
+        };
+        let centro = c.na_chapa(*x, *y);
+        ops.push(furo::operacao(
+            ctx,
+            &c.peca.numero,
+            centro,
+            i64::from(diametro.um()),
+            prof,
+        )?);
+    }
+    Ok(ops)
 }

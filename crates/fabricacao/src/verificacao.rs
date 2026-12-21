@@ -191,6 +191,12 @@ impl Verificacao {
     }
 }
 
+/// Achado da trajetória (`FB018`..`FB021`): erro que bloqueia só a trajetória, e não as saídas de
+/// arquivo. Quem decide se a chapa sai com trajetória é [`crate::trajetoria`].
+pub(crate) fn achado_da_trajetoria(codigo: &'static str, mensagem: String) -> Verificacao {
+    Verificacao::nova(codigo, Nivel::Erro, mensagem).bloqueando(Saidas::NENHUMA)
+}
+
 /// O que o conjunto de verificações bloqueia: a união do `bloqueia` de cada erro.
 pub fn saidas_bloqueadas(verificacoes: &[Verificacao]) -> Saidas {
     verificacoes

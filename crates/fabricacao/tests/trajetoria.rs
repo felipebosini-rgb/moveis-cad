@@ -1,0 +1,237 @@
+//! Trajetória dos furos da face principal, provada pelo simulador de remoção: o furo sai no
+//! diâmetro e na profundidade pedidos, nada sai fora dele, e a ferramenta é a do cadastro.
+
+mod comum;
+
+use comum::simulador::Grade;
+use comum::{cadastro_de_maquina, mm, projeto_de_uma_peca};
+
+/// Micrômetros de uma medida em mm (o simulador e a trajetória usam `i64`).
+fn um(v: f64) -> i64 {
+    (v * 1000.0).round() as i64
+}
+use fabricacao::trajetoria::{
+    Movimento, Operacao, TipoDeOperacao, Trajetorias, trajetorias_do_projeto,
+};
+use fabricacao::verificacao::Nivel;
+use fabricacao::{Perfil, perfis_de_fabrica};
+use modelo::{Face, OrigemUsinagem, Projeto, Usinagem};
+
+fn perfil() -> Perfil {
+    let mut p = perfis_de_fabrica().remove(2);
+    p.maquina = Some(cadastro_de_maquina());
+    p
+}
+
+fn furo(x: f64, y: f64, diametro: f64, profundidade: f64, passante: bool) -> Usinagem {
+    Usinagem::Furo {
+        face: Face::Principal,
+        x: mm(x),
+        y: mm(y),
+        diametro: mm(diametro),
+        profundidade: mm(profundidade),
+        passante,
+        escareado: false,
+        origem: OrigemUsinagem::Manual,
+    }
+}
+
+fn trajetoria(projeto: &Projeto) -> Trajetorias {
+    trajetorias_do_projeto(projeto, &perfil())
+}
+
+fn erros(t: &Trajetorias) -> Vec<&str> {
+    t.verificacoes
+        .iter()
+        .filter(|v| v.nivel == Nivel::Erro)
+        .map(|v| v.codigo)
+        .collect()
+}
+
+/// Operações de todas as chapas, na ordem delas.
+fn operacoes(t: &Trajetorias) -> Vec<&Operacao> {
+    t.chapas.iter().flat_map(|c| c.operacoes.iter()).collect()
+}
+
+/// Centro do furo: o centro dos arcos, se a operação tem arcos (hélice); senão, o ponto de entrada
+/// do mergulho, que é o próprio centro.
+fn centro(op: &Operacao) -> (i64, i64) {
+    if let Some(Movimento::Arco { cx, cy, .. }) = op
+        .movimentos
+        .iter()
+        .find(|m| matches!(m, Movimento::Arco { .. }))
+    {
+        return (*cx, *cy);
+    }
+    match op.movimentos[0] {
+        Movimento::Rapido { x, y, .. } => (x, y),
+        outro => panic!("a operação começa com {outro:?}"),
+    }
+}
+
+/// Profundidade do movimento mais fundo, em micrômetros (negativa).
+fn fundo_da_operacao(op: &Operacao) -> i64 {
+    op.movimentos
+        .iter()
+        .map(|m| match *m {
+            Movimento::Rapido { z, .. }
+            | Movimento::Corte { z, .. }
+            | Movimento::Arco { z, .. } => z,
+        })
+        .min()
+        .expect("há movimentos")
+}
+
+/// Simula só o furo `op` numa janela de `lado` mm em volta do centro, com célula de 0,5 mm.
+fn simular(op: &Operacao, diametro: f64, lado: f64) -> (Grade, (i64, i64)) {
+    let (cx, cy) = centro(op);
+    let meia = um(lado / 2.0);
+    let mut g = Grade::janela(cx - meia, cy - meia, 2 * meia, 2 * meia, um(0.5));
+    g.executar(&op.movimentos, um(diametro));
+    (g, (cx, cy))
+}
+
+fn dist(p: (i64, i64), c: (i64, i64)) -> f64 {
+    ((p.0 - c.0) as f64).hypot((p.1 - c.1) as f64)
+}
+
+#[test]
+fn broca_de_8_mm_faz_o_furo_ate_a_profundidade() {
+    let projeto = projeto_de_uma_peca(vec![furo(50.0, 60.0, 8.0, 12.0, false)], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ops = operacoes(&t);
+    assert_eq!(ops.len(), 1);
+    let op = ops[0];
+    assert_eq!(op.tipo, TipoDeOperacao::Furo);
+    assert_eq!(op.ferramenta, 2, "a broca de 8 mm é a posição 2");
+    assert_eq!(fundo_da_operacao(op), um(-12.0));
+    let (g, c) = simular(op, 8.0, 30.0);
+    let r = um(4.0) as f64;
+    let falta = g.faltou(|x, y| dist((x, y), c) <= r - 500.0, um(-12.0), um(0.5));
+    assert!(falta.is_empty(), "o furo não saiu até o fundo: {falta:?}");
+    let fora = g.cortes_fora_do_permitido(|x, y| dist((x, y), c) <= r + 250.0);
+    assert!(fora.is_empty(), "cortou fora do furo: {fora:?}");
+    assert!(g.abaixo_de(um(-12.0) - 500).is_empty(), "passou do fundo");
+}
+
+#[test]
+fn furo_passante_desce_a_espessura_mais_o_passar() {
+    let projeto = projeto_de_uma_peca(vec![furo(50.0, 60.0, 5.0, 10.0, true)], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let op = operacoes(&t)[0];
+    assert_eq!(op.ferramenta, 3, "a broca de 5 mm é a posição 3");
+    assert_eq!(
+        fundo_da_operacao(op),
+        um(-18.5),
+        "18 mm mais 0,5 mm de passar"
+    );
+    let (g, c) = simular(op, 5.0, 24.0);
+    let falta = g.faltou(|x, y| dist((x, y), c) <= 2_000.0, um(-18.5), um(0.5));
+    assert!(falta.is_empty(), "{falta:?}");
+}
+
+#[test]
+fn furo_maior_que_a_fresa_sai_em_helice_ate_o_diametro_pedido() {
+    // 35 mm sem broca: a fresa de 12 mm (uso furo) anda em círculos dentro do furo.
+    let projeto = projeto_de_uma_peca(
+        vec![furo(60.0, 60.0, 35.0, 12.0, false)],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let op = operacoes(&t)[0];
+    assert_eq!(op.ferramenta, 4, "a fresa de 12 mm é a posição 4");
+    assert_eq!(fundo_da_operacao(op), um(-12.0));
+    let (g, c) = simular(op, 12.0, 50.0);
+    let raio_do_furo = 17.5;
+    let falta = g.faltou(
+        |x, y| dist((x, y), c) <= um(raio_do_furo - 1.5) as f64,
+        um(-12.0),
+        um(0.5),
+    );
+    assert!(
+        falta.is_empty(),
+        "miolo do furo não chegou ao fundo: {}",
+        falta.len()
+    );
+    let fora = g.cortes_fora_do_permitido(|x, y| dist((x, y), c) <= um(raio_do_furo + 0.25) as f64);
+    assert!(fora.is_empty(), "a fresa saiu do diâmetro: {}", fora.len());
+}
+
+#[test]
+fn furo_sem_ferramenta_e_fb018_e_a_trajetoria_fica_vazia() {
+    // 4 mm: nenhuma broca de 4 mm e nenhuma fresa de furo que caiba nele.
+    let projeto = projeto_de_uma_peca(vec![furo(50.0, 60.0, 4.0, 10.0, false)], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert_eq!(erros(&t), ["FB018"]);
+    assert!(t.chapas.is_empty());
+}
+
+#[test]
+fn furo_mais_fundo_que_as_ferramentas_e_fb018() {
+    // 8 mm com 25 mm de profundidade: a broca tem 20 mm de comprimento útil.
+    let projeto = projeto_de_uma_peca(vec![furo(50.0, 60.0, 8.0, 25.0, false)], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert_eq!(erros(&t), ["FB018"]);
+    assert!(t.chapas.is_empty());
+}
+
+#[test]
+fn furo_do_verso_nao_entra_na_trajetoria() {
+    let verso = Usinagem::Furo {
+        face: Face::Verso,
+        x: mm(50.0),
+        y: mm(60.0),
+        diametro: mm(8.0),
+        profundidade: mm(12.0),
+        passante: false,
+        escareado: false,
+        origem: OrigemUsinagem::Manual,
+    };
+    let projeto = projeto_de_uma_peca(vec![verso], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert!(operacoes(&t).is_empty());
+}
+
+#[test]
+fn operacao_do_furo_comeca_e_termina_na_altura_segura() {
+    let projeto = projeto_de_uma_peca(
+        vec![furo(50.0, 60.0, 35.0, 12.0, false)],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetoria(&projeto);
+    let op = operacoes(&t)[0];
+    let topo = um(10.0);
+    assert!(matches!(op.movimentos.first(), Some(Movimento::Rapido { z, .. }) if *z == topo));
+    assert!(matches!(op.movimentos.last(), Some(Movimento::Rapido { z, .. }) if *z == topo));
+}
+
+#[test]
+fn a_mesma_entrada_da_a_mesma_trajetoria() {
+    let projeto = projeto_de_uma_peca(
+        vec![
+            furo(50.0, 60.0, 8.0, 12.0, false),
+            furo(90.0, 60.0, 35.0, 12.0, false),
+        ],
+        200.0,
+        150.0,
+        18.0,
+    );
+    assert_eq!(trajetoria(&projeto).chapas, trajetoria(&projeto).chapas);
+}
+
+#[test]
+fn sem_corte_no_cadastro_nao_ha_trajetoria() {
+    let projeto = projeto_de_uma_peca(vec![furo(50.0, 60.0, 8.0, 12.0, false)], 200.0, 150.0, 18.0);
+    let mut p = perfil();
+    p.maquina.as_mut().expect("maquina").corte = None;
+    let t = trajetorias_do_projeto(&projeto, &p);
+    assert_eq!(erros(&t), ["FB018"]);
+    assert!(t.chapas.is_empty());
+}

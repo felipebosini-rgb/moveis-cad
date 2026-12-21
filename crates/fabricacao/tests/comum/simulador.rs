@@ -12,6 +12,9 @@ use fabricacao::trajetoria::Movimento;
 /// Grade de alturas de uma chapa, em micrômetros. `passo` é o lado da célula.
 pub struct Grade {
     passo: i64,
+    /// Canto inferior esquerdo da janela, em micrômetros da chapa.
+    x0: i64,
+    y0: i64,
     nx: usize,
     ny: usize,
     /// Menor z que a ferramenta alcançou em cada célula (0 = intacta). Índice `j * nx + i`.
@@ -21,10 +24,18 @@ pub struct Grade {
 impl Grade {
     /// Grade para uma chapa de `comprimento` (X) por `largura` (Y), em micrômetros.
     pub fn nova(comprimento: i64, largura: i64, passo: i64) -> Self {
+        Self::janela(0, 0, comprimento, largura, passo)
+    }
+
+    /// Grade só da janela de `comprimento` por `largura` a partir de `(x0, y0)`: para simular um
+    /// trecho da chapa sem alocar a chapa inteira. Movimentos fora da janela não contam.
+    pub fn janela(x0: i64, y0: i64, comprimento: i64, largura: i64, passo: i64) -> Self {
         let nx = ((comprimento + passo - 1) / passo) as usize;
         let ny = ((largura + passo - 1) / passo) as usize;
         Grade {
             passo,
+            x0,
+            y0,
             nx,
             ny,
             fundo: vec![0; nx * ny],
@@ -38,18 +49,19 @@ impl Grade {
     /// Centro (x, y) da célula `(i, j)`, em micrômetros.
     pub fn centro(&self, i: usize, j: usize) -> (i64, i64) {
         (
-            i as i64 * self.passo + self.passo / 2,
-            j as i64 * self.passo + self.passo / 2,
+            self.x0 + i as i64 * self.passo + self.passo / 2,
+            self.y0 + j as i64 * self.passo + self.passo / 2,
         )
     }
 
     /// Executa os movimentos em sequência. O ponto inicial é o do primeiro movimento.
     pub fn executar(&mut self, movimentos: &[Movimento], diametro: i64) {
+        let (ox, oy) = (self.x0 as f64, self.y0 as f64);
         let mut atual: Option<(f64, f64, f64)> = None;
         for m in movimentos {
             match *m {
                 Movimento::Rapido { x, y, z } | Movimento::Corte { x, y, z, .. } => {
-                    let fim = (x as f64, y as f64, z as f64);
+                    let fim = (x as f64 - ox, y as f64 - oy, z as f64);
                     let ini = atual.unwrap_or(fim);
                     self.linha(ini, fim, diametro);
                     atual = Some(fim);
@@ -63,9 +75,15 @@ impl Grade {
                     horario,
                     ..
                 } => {
-                    let fim = (x as f64, y as f64, z as f64);
+                    let fim = (x as f64 - ox, y as f64 - oy, z as f64);
                     let ini = atual.unwrap_or(fim);
-                    self.arco(ini, fim, (cx as f64, cy as f64), horario, diametro);
+                    self.arco(
+                        ini,
+                        fim,
+                        (cx as f64 - ox, cy as f64 - oy),
+                        horario,
+                        diametro,
+                    );
                     atual = Some(fim);
                 }
             }
@@ -136,6 +154,7 @@ impl Grade {
         }
         let raio = diametro as f64 / 2.0;
         let passo = self.passo as f64;
+        // Coordenadas locais: `carimba` recebe o ponto já descontado da origem da janela.
         let i_lo = ((px - raio) / passo - 0.5).ceil().max(0.0) as usize;
         let i_hi = ((px + raio) / passo - 0.5)
             .floor()
@@ -150,8 +169,11 @@ impl Grade {
         let z = pz.round() as i64;
         for j in j_lo..=(j_hi as usize) {
             for i in i_lo..=(i_hi as usize) {
-                let (cx, cy) = self.centro(i, j);
-                let (dx, dy) = (cx as f64 - px, cy as f64 - py);
+                let (cx, cy) = (
+                    i as f64 * passo + passo / 2.0,
+                    j as f64 * passo + passo / 2.0,
+                );
+                let (dx, dy) = (cx - px, cy - py);
                 if dx * dx + dy * dy <= raio * raio {
                     let idx = j * self.nx + i;
                     if z < self.fundo[idx] {
@@ -164,8 +186,8 @@ impl Grade {
 
     /// Menor z alcançado no centro da célula que contém `(x, y)`.
     pub fn fundo_em(&self, x: i64, y: i64) -> i64 {
-        let i = (x.div_euclid(self.passo)).clamp(0, self.nx as i64 - 1) as usize;
-        let j = (y.div_euclid(self.passo)).clamp(0, self.ny as i64 - 1) as usize;
+        let i = ((x - self.x0).div_euclid(self.passo)).clamp(0, self.nx as i64 - 1) as usize;
+        let j = ((y - self.y0).div_euclid(self.passo)).clamp(0, self.ny as i64 - 1) as usize;
         self.fundo[j * self.nx + i]
     }
 

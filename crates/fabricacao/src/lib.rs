@@ -15,6 +15,7 @@
 //! - [`etiquetas`]: `etiquetas.pdf` (uma por peça física, croqui, Code 128), com PDF e Code 128
 //!   escritos pelo pacote (módulos internos `pdf` e `code128`).
 //! - [`plano_corte`]: plano de corte por faixas (guilhotina) e o `plano.pdf` (módulo interno `plano_pdf`).
+//! - [`nesting`] (interno): arranjo livre das peças na chapa, com a fresa de contorno e a folga.
 //! - [`perfis_da_empresa`]: catálogo de perfis (de fábrica + da empresa, em disco).
 //! - [`sessao_de_exportacao`]: a lógica da tela de exportação.
 //! - [`exportar`]: roda as travas, gera os arquivos e grava a pasta sem sobrescrever.
@@ -25,6 +26,7 @@ pub mod etiquetas;
 pub mod exportar;
 pub mod lista;
 pub mod maquina;
+pub(crate) mod nesting;
 pub(crate) mod pdf;
 pub mod peca;
 pub mod perfil;
@@ -52,12 +54,13 @@ pub use peca::{
     pecas_do_projeto, usinagem_em_coordenadas_de_corte,
 };
 pub use perfil::{
-    CamposDaEtiqueta, ConfigEtiquetas, ConfigPlano, ErroPerfil, FormatoEtiqueta, MomentoDaUsinagem,
-    NumeroDoGrupo, Perfil, SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis,
-    perfis_de_fabrica, renderizar_camada, renderizar_camada_para, validar_nome_de_camada,
+    CamposDaEtiqueta, ConfigEtiquetas, ConfigNesting, ConfigPlano, ErroPerfil, FormatoEtiqueta,
+    MomentoDaUsinagem, NumeroDoGrupo, Perfil, SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL,
+    Variaveis, perfis_de_fabrica, renderizar_camada, renderizar_camada_para,
+    validar_nome_de_camada,
 };
 pub use plano_corte::{
-    ChapaDoPlano, ErroPlano, PecaPosicionada, Plano, ResumoDoMaterial, planejar,
+    ChapaDoPlano, ErroPlano, NestingUsado, PecaPosicionada, Plano, ResumoDoMaterial, planejar,
 };
 pub use resumo::{DadosDoResumo, escrever_resumo, sha256_do_perfil, sha256_hex};
 pub use verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas};

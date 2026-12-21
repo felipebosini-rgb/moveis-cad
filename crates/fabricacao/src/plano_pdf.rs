@@ -876,6 +876,7 @@ mod testes {
             })
             .collect();
         let plano = Plano {
+            nesting: None,
             serra: med(4.0),
             chapas: Vec::new(),
             por_material: linhas,

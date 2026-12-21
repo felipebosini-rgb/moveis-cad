@@ -66,9 +66,16 @@ pub struct Mesa {
     pub tamanho_x: Medida,
     /// Curso útil ao longo do Y da máquina.
     pub tamanho_y: Medida,
-    /// Onde fica o zero da máquina na mesa.
+    /// Canto da mesa onde fica o zero. A mesa é vista de cima, com o X da máquina para a direita
+    /// e o Y para o fundo (para cima no desenho); isso nunca muda, então o programa nunca espelha
+    /// a chapa. Com zero no canto inferior esquerdo toda coordenada é positiva; no inferior
+    /// direito o X fica negativo; no superior esquerdo o Y fica negativo; no superior direito,
+    /// os dois. Não é a `usinagem.origem` do DXF por peça, que mede a partir do canto da peça e
+    /// pode espelhar o desenho.
     pub origem: Canto,
-    /// Por qual eixo da mesa corre o comprimento da chapa. Ausente no JSON vale `x`.
+    /// Eixo da mesa ao longo do qual corre o comprimento da chapa. `y` gira a chapa 90 graus no
+    /// sentido anti-horário sobre a mesa (vista de cima): é um giro da chapa, os eixos da máquina
+    /// não trocam de lugar. Ausente no JSON vale `x`.
     #[serde(default)]
     pub comprimento_da_chapa_em: EixoDaMesa,
     /// Altura do zero do Z: topo da chapa ou face da mesa de sacrifício.
@@ -110,8 +117,11 @@ pub struct Ferramenta {
     /// Comprimento que corta: a maior profundidade que a ferramenta alcança.
     pub comprimento_util: Medida,
     pub profundidade_por_passada: Medida,
-    /// mm/min (inteiro).
+    /// mm/min (inteiro). Velocidade ao entrar no material. Na broca é com este avanço que ela
+    /// desce (furação).
     pub avanco_de_entrada: u32,
+    /// mm/min (inteiro). Velocidade de corte. A broca não usa este campo: ela desce com
+    /// `avanco_de_entrada`.
     pub avanco_de_corte: u32,
     /// Rotações por minuto.
     pub rotacao: u32,

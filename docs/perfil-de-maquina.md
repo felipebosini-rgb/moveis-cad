@@ -32,11 +32,32 @@ O perfil tem dois cadastros de usinagem, e nenhum substitui o outro por enquanto
 | --- | --- | --- | --- | --- |
 | `tamanho_x` | medida | mm | Curso útil da máquina ao longo do X | mais que 0 e até 20 000 mm |
 | `tamanho_y` | medida | mm | Curso útil da máquina ao longo do Y | mais que 0 e até 20 000 mm |
-| `origem` | canto | | Canto da mesa onde fica o zero da máquina (`inferior_esquerdo`, `inferior_direito`, `superior_esquerdo`, `superior_direito`) | um dos quatro |
-| `comprimento_da_chapa_em` | eixo | | Eixo da mesa ao longo do qual corre o comprimento da chapa (`x` ou `y`). Ausente vale `x` | `x` ou `y` |
+| `origem` | canto | | Canto da mesa onde fica o zero (`inferior_esquerdo`, `inferior_direito`, `superior_esquerdo`, `superior_direito`). Os eixos não mudam: ver a seção seguinte | um dos quatro |
+| `comprimento_da_chapa_em` | eixo | | Eixo da mesa ao longo do qual corre o comprimento da chapa (`x` ou `y`). `y` gira a chapa 90 graus (ver a seção seguinte). Ausente vale `x` | `x` ou `y` |
 | `zero_z` | texto | | Altura do zero do Z: `topo_da_chapa` ou `mesa_de_sacrificio` (face da mesa) | um dos dois |
 | `altura_segura` | medida | mm | Altura acima do topo da chapa em que a ferramenta anda rápido sem tocar em nada | mais que 0 e até 500 mm |
 | `entrada_maxima_na_mesa` | medida | mm | Quanto a ferramenta pode entrar na mesa de sacrifício ao cortar passante. Zero = não entra | de 0 a 5 mm (acima disso é engano de unidade) |
+
+## Origem e eixos da mesa
+
+A mesa é vista **de cima**: o X da máquina cresce para a direita e o Y cresce para o fundo (para
+cima no desenho). Essa direção nunca muda. Os eixos de uma máquina formam sempre um sistema direto,
+então o programa nunca espelha a chapa.
+
+`origem` diz só em que canto da mesa fica o zero:
+
+- `inferior_esquerdo`: toda coordenada na mesa é positiva.
+- `inferior_direito`: o X fica negativo (vai de menos o curso até 0).
+- `superior_esquerdo`: o Y fica negativo.
+- `superior_direito`: X e Y ficam negativos.
+
+Isto é diferente de `usinagem.origem` do DXF por peça (`OrigemPeca`). Aquele mede distâncias a partir
+de um canto da peça, para dentro dela, e pode escolher qual lado da peça corre no X, o que espelha o
+desenho. `maquina.mesa.origem` não desenha nada: descreve onde está o zero da mesa.
+
+`comprimento_da_chapa_em = y` gira a chapa 90 graus no sentido anti-horário sobre a mesa, vista de
+cima, e o comprimento da chapa passa a correr no Y. É um giro da chapa, não uma troca de eixos: X
+continua X e Y continua Y.
 
 ## Troca automática (`maquina.troca_automatica`)
 
@@ -49,6 +70,9 @@ O perfil tem dois cadastros de usinagem, e nenhum substitui o outro por enquanto
 Lista **em ordem de preferência**: a primeira que serve é a usada. Precisa ter pelo menos uma
 ferramenta. Não é exigida uma fresa de contorno (uma furadeira CNC só tem brocas).
 
+**Broca:** desce com `avanco_de_entrada`. O `avanco_de_corte` não é usado pela broca: o campo continua
+obrigatório e validado, mas a broca não o lê.
+
 | Campo | Tipo | Unidade | O que significa | Aceito |
 | --- | --- | --- | --- | --- |
 | `posicao` | inteiro | | Posição no magazine (T1 = 1), ou número que o operador reconhece sem troca automática. Não pode repetir | 1 ou mais, sem repetição |
@@ -57,12 +81,22 @@ ferramenta. Não é exigida uma fresa de contorno (uma furadeira CNC só tem bro
 | `diametro` | medida | mm | Diâmetro da ferramenta. Broca: o diâmetro que a consulta `broca_para` procura | mais que 0 e até 200 mm |
 | `comprimento_util` | medida | mm | Comprimento que corta: a maior profundidade que a ferramenta alcança | mais que 0 e até 500 mm |
 | `profundidade_por_passada` | medida | mm | Profundidade de cada passada | mais que 0 e no máximo o `comprimento_util` |
-| `avanco_de_entrada` | inteiro | mm/min | Velocidade ao entrar no material | de 1 a 100 000; na fresa não passa do `avanco_de_corte` |
-| `avanco_de_corte` | inteiro | mm/min | Velocidade de corte | de 1 a 100 000 |
+| `avanco_de_entrada` | inteiro | mm/min | Velocidade ao entrar no material. Na broca é com este que ela desce | de 1 a 100 000; na fresa não passa do `avanco_de_corte` |
+| `avanco_de_corte` | inteiro | mm/min | Velocidade de corte. A broca não usa este campo | de 1 a 100 000 |
 | `rotacao` | inteiro | rpm | Rotações por minuto da ferramenta | de 1 a 60 000 |
 | `usos` | lista | | Para que a fresa serve: `contorno`, `rasgo`, `rebaixo`, `furo`. Ausente ou vazia = serve a tudo. Não é escrita quando vazia | só para fresa; broca com `usos` é erro |
 
 Mensagens de erro dizem o campo (por exemplo `maquina.ferramentas[2].diametro`) e a faixa aceita.
+
+## Chaves desconhecidas
+
+`maquina`, a mesa e cada ferramenta recusam chave que não existe no modelo, e o erro diz qual é (por
+exemplo: `unknown field "uso"`). Uma letra trocada não vira um cadastro silencioso.
+
+Custo: uma versão antiga do programa recusa um cadastro que tenha campo novo, em vez de ignorar o campo.
+
+Atenção: isso vale dentro de `maquina`. Uma chave errada no nível do perfil (por exemplo `Maquina` em
+vez de `maquina`) é ignorada, como as outras chaves do perfil, e o cadastro some na próxima gravação.
 
 ## Consultas (para os próximos PRs)
 

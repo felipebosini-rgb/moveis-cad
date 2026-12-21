@@ -39,14 +39,17 @@ jobs:
   # Os testes de GPU do vista3d pulam (com aviso) quando não há adaptador. Aqui o lavapipe
   # (Vulkan por software) dá um, e AXIORDOS_EXIGIR_GPU=1 faz a falta dele ser falha.
   vista3d-gpu:
-    runs-on: ubuntu-latest
+    # Imagem 24.04 e Rust 1.97, como o resto do CI: o lavapipe de outra versão do Mesa dá resultado
+    # diferente nos raios de casos hostis (a conferência GPU x CPU falha só no runner novo).
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Instala o Rust estável
+      - name: Instala o Rust 1.97
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+          rustc --version
       - name: Instala o lavapipe e o que o build pede
         run: |
           sudo apt-get update

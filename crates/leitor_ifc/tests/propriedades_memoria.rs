@@ -2,6 +2,11 @@
 //! usa, então o pico cresce com objetos e propriedades somados, não com o produto dos dois (antes
 //! cada objeto recebia uma cópia do conjunto inteiro). Fica num binário com um único teste: o pico
 //! (VmHWM) é do processo.
+//!
+//! Só Linux: a medida vem de `/proc/self/status`, que Windows e macOS não têm. Fora do Linux o
+//! binário fica vazio (o `cfg` do crate tira também o `mod comum`, sem aviso de código morto).
+
+#![cfg(target_os = "linux")]
 
 mod comum;
 

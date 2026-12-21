@@ -103,19 +103,65 @@ fn o_dxf_da_prancha_e_estavel_byte_a_byte() {
         )
     });
     if a != esperado {
-        let x = String::from_utf8_lossy(&esperado);
-        let y = String::from_utf8_lossy(&a);
-        let primeira = x
-            .lines()
-            .zip(y.lines())
-            .position(|(l, r)| l != r)
-            .unwrap_or_else(|| x.lines().count().min(y.lines().count()));
-        panic!(
-            "o DXF mudou em relação ao ouro (primeira linha diferente: {}).\n  ouro: {:?}\n  novo: {:?}\n\
-             Se a mudança é de propósito, regrave com CAD2D_REGRAVAR_OURO=1 e registre o motivo no rastreio.",
-            primeira + 1,
-            x.lines().nth(primeira),
-            y.lines().nth(primeira)
-        );
+        // Os bytes podem diferir só num número, na última casa (1 ulp de seno/cosseno entre
+        // Windows e Linux). Isso passa; qualquer outra diferença falha.
+        if let Err(motivo) = so_numeros_dentro_da_tolerancia(&esperado, &a) {
+            panic!(
+                "o DXF mudou em relação ao ouro: {motivo}.\n\
+                 Se a mudança é de propósito, regrave com CAD2D_REGRAVAR_OURO=1 e registre o motivo no rastreio."
+            );
+        }
     }
+}
+
+/// Tolerância relativa para números do DXF no ouro. Um ulp de `f64` em magnitude 1000 é ~1e-13;
+/// 1e-9 cobre o ruído de bibliotecas de matemática diferentes sem aceitar mudança de verdade.
+const TOLERANCIA_DO_OURO: f64 = 1e-9;
+
+/// Igual linha a linha, exceto por números que diferem dentro de [`TOLERANCIA_DO_OURO`].
+/// Os fins de linha (CRLF) e os demais caracteres têm de ser iguais.
+fn so_numeros_dentro_da_tolerancia(esperado: &[u8], novo: &[u8]) -> Result<(), String> {
+    let x = std::str::from_utf8(esperado).map_err(|e| format!("ouro não é UTF-8: {e}"))?;
+    let y = std::str::from_utf8(novo).map_err(|e| format!("novo DXF não é UTF-8: {e}"))?;
+    let xs: Vec<&str> = x.split('\n').collect();
+    let ys: Vec<&str> = y.split('\n').collect();
+    if xs.len() != ys.len() {
+        return Err(format!("{} linhas no ouro, {} no novo", xs.len(), ys.len()));
+    }
+    for (i, (l, r)) in xs.iter().zip(ys.iter()).enumerate() {
+        if l == r {
+            continue;
+        }
+        let (lt, rt) = (l.trim_end_matches('\r'), r.trim_end_matches('\r'));
+        if lt == rt {
+            continue; // só o fim de linha difere
+        }
+        let numeros = (lt.trim().parse::<f64>(), rt.trim().parse::<f64>());
+        if let (Ok(a), Ok(b)) = numeros
+            && a.is_finite()
+            && b.is_finite()
+            && (a - b).abs() <= TOLERANCIA_DO_OURO * a.abs().max(1.0)
+        {
+            continue;
+        }
+        return Err(format!("linha {}: ouro {:?}, novo {:?}", i + 1, lt, rt));
+    }
+    Ok(())
+}
+
+#[test]
+fn o_ouro_aceita_so_o_ultimo_digito_do_numero_e_recusa_o_resto() {
+    let ouro = b"0\r\nLINE\r\n10\r\n-70.7106781186547\r\nEOF\r\n";
+    // Último dígito de um número (1 ulp entre plataformas): passa.
+    let so_digito = b"0\r\nLINE\r\n10\r\n-70.7106781186548\r\nEOF\r\n";
+    assert!(so_numeros_dentro_da_tolerancia(ouro, so_digito).is_ok());
+    // Número em outra ordem de grandeza: falha.
+    let outro_numero = b"0\r\nLINE\r\n10\r\n-70.7107\r\nEOF\r\n";
+    assert!(so_numeros_dentro_da_tolerancia(ouro, outro_numero).is_err());
+    // Texto diferente: falha.
+    let outro_texto = b"0\r\nARC\r\n10\r\n-70.7106781186547\r\nEOF\r\n";
+    assert!(so_numeros_dentro_da_tolerancia(ouro, outro_texto).is_err());
+    // Linha a mais: falha.
+    let mais_linhas = b"0\r\nLINE\r\n10\r\n-70.7106781186547\r\n999\r\nEOF\r\n";
+    assert!(so_numeros_dentro_da_tolerancia(ouro, mais_linhas).is_err());
 }

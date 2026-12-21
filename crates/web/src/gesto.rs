@@ -279,9 +279,17 @@ mod testes {
         g.pressionar(1, p(0.0, 100.0), Vista::AJUSTADA);
         g.pressionar(2, p(100.0, 100.0), Vista::AJUSTADA);
         g.pressionar(3, p(500.0, 500.0), Vista::AJUSTADA);
-        let v = g.mover(1, p(0.0, 100.0), 1000.0, 1000.0).expect("vista");
-        // Dedos 1 e 2 continuam a 100 um do outro: zoom 1 (AJUSTADA), sem deslocamento.
-        assert!(perto(v.zoom, 1.0));
+        // O dedo 3 se afasta muito: a vista é a mesma de antes (zoom 1, sem deslocamento). Se o
+        // gesto usasse o 3 no lugar do 2, o zoom mudaria aqui.
+        let antes = g.mover(1, p(0.0, 100.0), 1000.0, 1000.0).expect("vista");
+        let depois = g.mover(3, p(900.0, 900.0), 1000.0, 1000.0).expect("vista");
+        assert!(perto(depois.zoom, 1.0));
+        assert!(perto(depois.x, antes.x) && perto(depois.y, antes.y));
+        // Agora o dedo 2 se afasta: o zoom segue só os dedos 1 e 2 (de 100 para 300 px: zoom 3).
+        let com_dois = g
+            .mover(2, p(300.0, 100.0), 1000.0, 1000.0)
+            .expect("vista do pinça");
+        assert!(perto(com_dois.zoom, 3.0));
     }
 
     #[test]

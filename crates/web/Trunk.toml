@@ -1,0 +1,12 @@
+# Configuração do trunk do PWA (crates/web). Build: `trunk build --release` nesta pasta.
+
+[build]
+# Caminhos relativos: o build também funciona numa subpasta do servidor (por exemplo /arq/).
+public_url = "./"
+
+# Depois do build, escreve no sw.js do dist a versão do cache e a lista dos arquivos do build,
+# para o service worker abrir sem internet (ver gerar-sw.sh).
+[[hooks]]
+stage = "post_build"
+command = "sh"
+command_arguments = ["gerar-sw.sh"]

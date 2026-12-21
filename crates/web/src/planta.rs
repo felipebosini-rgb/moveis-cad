@@ -23,15 +23,21 @@ impl SemPlanta {
     }
 }
 
-/// A planta pronta: o SVG e quantas formas de desenho ele tem (para conferir que não saiu vazio).
+/// Nome que a tela mostra para os ambientes que não estão em nível nenhum.
+pub const SEM_NIVEL: &str = "Sem nível";
+
+/// A planta pronta: o SVG, quantas formas de desenho ele tem (para conferir que não saiu vazio)
+/// e o nome do nível que ela mostra, para a pessoa saber qual planta está vendo.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlantaSvg {
     pub svg: String,
     pub formas: usize,
+    pub nivel: String,
 }
 
 /// Gera a planta do primeiro nível com paredes, na ordem que o usuário vê (`ordem` do nível e,
-/// no empate, a cota). Um projeto sem níveis usa os ambientes sem nível. Assim o exemplo, cujo
+/// no empate, a cota). Os ambientes sem nível entram por último, como candidatos: um projeto
+/// sem níveis, ou cujas paredes estão todas sem nível, mostra essa planta. Assim o exemplo, cujo
 /// subsolo (o de cota mais baixa) está vazio, mostra o térreo.
 pub fn gerar(projeto: &Projeto) -> Result<PlantaSvg, SemPlanta> {
     let mut niveis: Vec<(Id<Nivel>, &Nivel)> = projeto.niveis().iter().collect();
@@ -40,17 +46,21 @@ pub fn gerar(projeto: &Projeto) -> Result<PlantaSvg, SemPlanta> {
             .cmp(&b.ordem)
             .then(a.elevacao.total_cmp(&b.elevacao))
     });
-    let candidatos: Vec<Option<Id<Nivel>>> = if niveis.is_empty() {
-        vec![None]
-    } else {
-        niveis.iter().map(|(id, _)| Some(*id)).collect()
-    };
-    for nivel in candidatos {
+    let mut candidatos: Vec<(Option<Id<Nivel>>, &str)> = niveis
+        .iter()
+        .map(|(id, nivel)| (Some(*id), nivel.nome.as_str()))
+        .collect();
+    candidatos.push((None, SEM_NIVEL));
+    for (nivel, nome) in candidatos {
         let mut vista = gerar_planta(projeto, Escopo::Nivel(nivel), &ParametrosVista::default());
         if vista.paredes > 0 {
             let svg = para_svg(&mut vista.documento, ESCALA);
             let formas = contar_formas(&svg);
-            return Ok(PlantaSvg { svg, formas });
+            return Ok(PlantaSvg {
+                svg,
+                formas,
+                nivel: nome.to_owned(),
+            });
         }
     }
     Err(SemPlanta::SemParedes)
@@ -117,5 +127,16 @@ mod testes {
         let planta = gerar(&aberto.projeto).expect("o exemplo tem paredes");
         assert!(planta.svg.starts_with("<svg"));
         assert!(planta.formas > 0);
+        // O nome mostrado é o de um nível do projeto (aqui, o térreo, que tem as paredes).
+        assert!(
+            aberto
+                .projeto
+                .niveis()
+                .iter()
+                .any(|(_, nivel)| nivel.nome == planta.nivel),
+            "nível mostrado: {}",
+            planta.nivel
+        );
+        assert_ne!(planta.nivel, SEM_NIVEL);
     }
 }

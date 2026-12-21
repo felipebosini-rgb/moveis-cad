@@ -13,6 +13,26 @@ use modelo::Projeto;
 /// Nome-base do documento dentro do armazenamento em memória (o arquivo vira `projeto.axarq`).
 pub const BASE: &str = "projeto";
 
+const MIB: u64 = 1 << 20;
+
+/// Os limites do iPad. O `arquivo` abre o que o desktop abre (1 GiB no total); a aba do Safari
+/// no iPad morre bem antes disso, e o `.axarq` pode chegar por mensagem, então o teto é menor:
+/// - 256 MiB no total descompactado: o `importar` descompacta tudo para validar e o `abrir`
+///   descompacta de novo; com 256 MiB o pico fica na ordem de algumas centenas de MiB no wasm.
+/// - 64 MiB por recurso (textura, malha): um recurso maior que isso não cabe com folga no aparelho.
+/// - 32 MiB por JSON e 64 MiB de JSON no total: o JSON vira uma árvore `serde_json::Value`, que
+///   ocupa várias vezes o tamanho do texto. Projeto de marcenaria, mesmo grande, fica bem abaixo.
+/// - 10 000 entradas, como no desktop (o `max_arquivo` do `arquivo` soma isso ao tamanho).
+///
+/// Com estes valores o maior arquivo aceito (o `max_arquivo` do `arquivo`) passa de 280 MiB.
+pub const LIMITES_IPAD: Limites = Limites {
+    max_entrada: 64 * MIB,
+    max_entrada_json: 32 * MIB,
+    max_total_json: 64 * MIB,
+    max_total: 256 * MIB,
+    max_entradas: 10_000,
+};
+
 /// O projeto aberto e os avisos do que o `arquivo` precisou corrigir ou deixou de fora.
 #[derive(Debug)]
 pub struct Aberto {
@@ -20,18 +40,40 @@ pub struct Aberto {
     pub avisos: Vec<String>,
 }
 
-/// Abre o `.axarq` de `bytes`. O erro já vem como texto para a tela (o `Display` do `arquivo`).
+/// Confere o tamanho do arquivo escolhido antes de ler um byte dele (`File.size()` no navegador).
+/// A mensagem diz o tamanho em MiB, arredondado para cima, para a pessoa saber que é grande demais.
+pub fn verificar_tamanho(tamanho: u64, limites: &Limites) -> Result<(), String> {
+    if tamanho <= limites.max_arquivo() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Arquivo grande demais para abrir no iPad ({} MB).",
+            tamanho.div_ceil(MIB)
+        ))
+    }
+}
+
+/// Abre o `.axarq` de `bytes` com os limites do iPad. O erro já vem como texto para a tela.
 pub fn abrir_bytes(bytes: &[u8], relogio: Arc<dyn Relogio>) -> Result<Aberto, String> {
+    abrir_bytes_com(bytes, relogio, LIMITES_IPAD)
+}
+
+/// Abre o `.axarq` de `bytes` com os `limites` dados (o iPad usa [`LIMITES_IPAD`]).
+pub fn abrir_bytes_com(
+    bytes: &[u8],
+    relogio: Arc<dyn Relogio>,
+    limites: Limites,
+) -> Result<Aberto, String> {
     let documento = DocumentoLocal::importar(
         ArmazenamentoMemoria::default(),
         BASE,
         bytes,
         Arc::clone(&relogio),
-        Limites::default(),
+        limites,
     )
     .map_err(|erro| erro.to_string())?;
     let armazenamento = documento.into_armazenamento();
-    match DocumentoLocal::abrir(armazenamento, BASE, relogio, Limites::default())
+    match DocumentoLocal::abrir(armazenamento, BASE, relogio, limites)
         .map_err(|erro| erro.to_string())?
     {
         AberturaLocal::Pronto(pronto) => Ok(Aberto {
@@ -92,6 +134,39 @@ mod testes {
     fn arquivo_truncado_viram_erro_e_nao_panico() {
         let metade = &EXEMPLO[..EXEMPLO.len() / 2];
         assert!(abrir_bytes(metade, relogio()).is_err());
+    }
+
+    #[test]
+    fn recurso_acima_do_limite_do_ipad_volta_erro() {
+        // O exemplo tem entradas de algumas centenas de bytes: com um teto de 10 bytes por
+        // entrada, a abertura tem de recusar, e a mensagem vem do `arquivo`.
+        let apertado = Limites {
+            max_entrada: 10,
+            ..LIMITES_IPAD
+        };
+        assert!(abrir_bytes_com(EXEMPLO, relogio(), apertado).is_err());
+        assert!(abrir_bytes_com(EXEMPLO, relogio(), LIMITES_IPAD).is_ok());
+    }
+
+    #[test]
+    fn arquivo_grande_demais_e_recusado_antes_de_ler() {
+        assert!(verificar_tamanho(1_000, &LIMITES_IPAD).is_ok());
+        assert!(verificar_tamanho(LIMITES_IPAD.max_arquivo(), &LIMITES_IPAD).is_ok());
+        let grande = LIMITES_IPAD.max_arquivo() + 1;
+        let erro = verificar_tamanho(grande, &LIMITES_IPAD).expect_err("grande demais");
+        assert!(erro.starts_with("Arquivo grande demais para abrir no iPad ("));
+        assert!(erro.ends_with(" MB)."));
+        // Um arquivo de 2 GiB (o caso que trava o iPad) é recusado sem ser lido.
+        assert!(verificar_tamanho(2 << 30, &LIMITES_IPAD).is_err());
+    }
+
+    #[test]
+    fn limites_do_ipad_ficam_abaixo_do_desktop() {
+        let desktop = Limites::default();
+        assert!(LIMITES_IPAD.max_total < desktop.max_total);
+        assert!(LIMITES_IPAD.max_entrada <= desktop.max_entrada);
+        assert!(LIMITES_IPAD.max_entrada_json < desktop.max_entrada_json);
+        assert!(LIMITES_IPAD.max_arquivo() < 300 * MIB);
     }
 
     #[test]

@@ -21,12 +21,24 @@ pub mod tela;
 
 use wasm_bindgen::prelude::*;
 
-/// Ponto de entrada no navegador: liga o gancho de pânico para o erro aparecer no console e
-/// monta a tela na página.
+/// Ponto de entrada no navegador: liga o gancho de pânico (o erro vai ao console e a página
+/// mostra uma mensagem, em vez de ficar parada) e monta a tela na página.
 #[wasm_bindgen(start)]
 pub fn iniciar() {
     std::panic::set_hook(Box::new(|informacao| {
         web_sys::console::error_1(&JsValue::from_str(&informacao.to_string()));
+        mostrar_erro_interno();
     }));
     leptos::mount::mount_to_body(tela::App);
+}
+
+/// Troca a tela pela mensagem de erro interno. Sem isto, depois de um pânico a página ficaria em
+/// "Abrindo o projeto…" para sempre, e a pessoa não saberia o que fazer.
+fn mostrar_erro_interno() {
+    let corpo = web_sys::window()
+        .and_then(|janela| janela.document())
+        .and_then(|documento| documento.body());
+    if let Some(corpo) = corpo {
+        corpo.set_inner_text("Ocorreu um erro interno. Recarregue a página.");
+    }
 }

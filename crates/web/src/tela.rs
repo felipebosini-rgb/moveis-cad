@@ -4,7 +4,7 @@
 //! Os alvos de toque têm pelo menos 44 px. A área da planta é a única com `touch-action: none`
 //! (o CSS está em `index.html`), para a página não rolar nem dar zoom enquanto se desenha.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Element, PointerEvent};
 
-use crate::abrir::{Aberto, abrir_bytes};
+use crate::abrir::{Aberto, LIMITES_IPAD, abrir_bytes, verificar_tamanho};
 use crate::gesto::{Gestos, Ponto, Vista};
 use crate::planta::{self, PlantaSvg};
 use crate::relogio::RelogioNavegador;
@@ -73,17 +73,33 @@ fn ponto_na_area(el: &Element, ev: &PointerEvent) -> Ponto {
 #[component]
 pub fn App() -> impl IntoView {
     let estado = RwSignal::new(Estado::Inicial);
+    // Cada escolha ganha um número. Um resultado só vale se ainda for da última escolha: se a
+    // pessoa escolheu outro arquivo depois, a abertura antiga que terminar por último é ignorada.
+    let geracao = Rc::new(Cell::new(0_u64));
 
     let ao_escolher = move |ev: web_sys::Event| {
-        let arquivo = ev
+        let Some(entrada) = ev
             .target()
             .and_then(|alvo| alvo.dyn_into::<web_sys::HtmlInputElement>().ok())
-            .and_then(|entrada| entrada.files())
-            .and_then(|lista| lista.get(0));
+        else {
+            return;
+        };
+        let arquivo = entrada.files().and_then(|lista| lista.get(0));
+        // Limpa a escolha (o `File` já está na mão): assim o mesmo arquivo pode ser escolhido de
+        // novo, porque o `change` não dispara para um valor que não mudou.
+        entrada.set_value("");
         let Some(arquivo) = arquivo else {
             return;
         };
+        let minha = geracao.get() + 1;
+        geracao.set(minha);
+        // Antes de ler o arquivo: um `.axarq` de vários GB não vira memória nenhuma.
+        if let Err(motivo) = verificar_tamanho(arquivo.size().max(0.0) as u64, &LIMITES_IPAD) {
+            estado.set(Estado::Erro(motivo));
+            return;
+        }
         estado.set(Estado::Carregando);
+        let geracao = Rc::clone(&geracao);
         spawn_local(async move {
             let nova = match ler_bytes(&arquivo).await {
                 Ok(bytes) => match abrir_bytes(&bytes, Arc::new(RelogioNavegador)) {
@@ -92,7 +108,9 @@ pub fn App() -> impl IntoView {
                 },
                 Err(motivo) => Estado::Erro(motivo),
             };
-            estado.set(nova);
+            if geracao.get() == minha {
+                estado.set(nova);
+            }
         });
     };
 
@@ -169,6 +187,9 @@ fn Planta(planta: PlantaSvg) -> impl IntoView {
     let gestos = Rc::new(RefCell::new(Gestos::default()));
     let url = planta::url_do_svg(&planta.svg);
     let formas = planta.formas.to_string();
+    // A pessoa precisa saber qual nível está vendo (o subsolo, se for ele, não é o térreo).
+    let rotulo = format!("Planta: {}", planta.nivel);
+    let alternativo = rotulo.clone();
 
     let g_pressionar = Rc::clone(&gestos);
     let ao_pressionar = move |ev: PointerEvent| {
@@ -220,6 +241,7 @@ fn Planta(planta: PlantaSvg) -> impl IntoView {
 
     view! {
         <section class="planta-secao">
+            <h2 class="planta-nivel">{rotulo}</h2>
             <div class="planta-barra">
                 <p class="dica">"Arraste com o dedo ou a caneta. Pince com dois dedos para ampliar."</p>
                 <button class="botao secundario" on:click=move |_| vista.set(Vista::AJUSTADA)>
@@ -237,7 +259,7 @@ fn Planta(planta: PlantaSvg) -> impl IntoView {
                     <img
                         class="planta-img"
                         src=url
-                        alt="Planta do primeiro nível"
+                        alt=alternativo
                         draggable="false"
                         data-formas=formas
                     />

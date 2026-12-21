@@ -86,6 +86,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # si segue o layout plano próprio (ver `realista/indireta`), o mesmo que o compute da GPU lerá. FIXADA
 # na 0.4.0: biblioteca jovem; subir de versão é uma decisão. Aprovada pelo Felipe.
 obvhs = "0.4.0"
+# Offset (compensação de contorno) e operações booleanas de polilinhas, em f64 (MIT/Apache-2.0, sem
+# features extras). Só a trajetória de corte (`fabricacao::trajetoria`) a usa, e converte para µm na saída.
+cavalier_contours = "0.9"
 
 # ATENÇÃO: slint FIXADO em `~1.19` (aceita só 1.19.x). A feature `unstable-wgpu-30` é instável e
 # NÃO segue semver: um 1.20 pode trocá-la ou removê-la, e um `cargo update` quebraria o build.

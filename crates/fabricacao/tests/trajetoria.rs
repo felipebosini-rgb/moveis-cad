@@ -53,6 +53,14 @@ fn operacoes(t: &Trajetorias) -> Vec<&Operacao> {
     t.chapas.iter().flat_map(|c| c.operacoes.iter()).collect()
 }
 
+/// Só os furos (as operações de furo), na ordem.
+fn furos(t: &Trajetorias) -> Vec<&Operacao> {
+    operacoes(t)
+        .into_iter()
+        .filter(|o| o.tipo == TipoDeOperacao::Furo)
+        .collect()
+}
+
 /// Centro do furo: o centro dos arcos, se a operação tem arcos (hélice); senão, o ponto de entrada
 /// do mergulho, que é o próprio centro.
 fn centro(op: &Operacao) -> (i64, i64) {
@@ -100,7 +108,7 @@ fn broca_de_8_mm_faz_o_furo_ate_a_profundidade() {
     let projeto = projeto_de_uma_peca(vec![furo(50.0, 60.0, 8.0, 12.0, false)], 200.0, 150.0, 18.0);
     let t = trajetoria(&projeto);
     assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
-    let ops = operacoes(&t);
+    let ops = furos(&t);
     assert_eq!(ops.len(), 1);
     let op = ops[0];
     assert_eq!(op.tipo, TipoDeOperacao::Furo);
@@ -194,7 +202,7 @@ fn furo_do_verso_nao_entra_na_trajetoria() {
     };
     let projeto = projeto_de_uma_peca(vec![verso], 200.0, 150.0, 18.0);
     let t = trajetoria(&projeto);
-    assert!(operacoes(&t).is_empty());
+    assert!(furos(&t).is_empty());
 }
 
 #[test]
@@ -234,4 +242,175 @@ fn sem_corte_no_cadastro_nao_ha_trajetoria() {
     let t = trajetorias_do_projeto(&projeto, &p);
     assert_eq!(erros(&t), ["FB018"]);
     assert!(t.chapas.is_empty());
+}
+
+/// Distância de um ponto ao retângulo `(x0, y0, x1, y1)` (zero dentro), em micrômetros.
+fn dist_ao_retangulo(p: (i64, i64), r: (i64, i64, i64, i64)) -> f64 {
+    let dx = (r.0 - p.0).max(p.0 - r.2).max(0) as f64;
+    let dy = (r.1 - p.1).max(p.1 - r.3).max(0) as f64;
+    dx.hypot(dy)
+}
+
+/// Retângulo da peça na chapa, do plano: canto inferior esquerdo e ocupação.
+fn um_medida(m: modelo::Medida) -> i64 {
+    i64::from(m.um())
+}
+
+fn retangulo_no_plano(t: &Trajetorias) -> (i64, i64, i64, i64) {
+    let plano = t.plano.as_ref().expect("plano");
+    let chapa = &plano.chapas[0];
+    let p = &chapa.pecas[0];
+    let (x0, y0) = (
+        um_medida(chapa.refilo) + um_medida(p.x),
+        um_medida(chapa.refilo) + um_medida(p.y),
+    );
+    (
+        x0,
+        y0,
+        x0 + um_medida(p.comprimento),
+        y0 + um_medida(p.largura),
+    )
+}
+
+/// Caixa (x0, y0, x1, y1) de todos os pontos de uma operação, com `margem` em volta.
+fn caixa_da_operacao(op: &Operacao, margem: i64) -> (i64, i64, i64, i64) {
+    let mut c = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    for m in &op.movimentos {
+        let (x, y) = match *m {
+            Movimento::Rapido { x, y, .. }
+            | Movimento::Corte { x, y, .. }
+            | Movimento::Arco { x, y, .. } => (x, y),
+        };
+        c = (c.0.min(x), c.1.min(y), c.2.max(x), c.3.max(y));
+    }
+    (c.0 - margem, c.1 - margem, c.2 + margem, c.3 + margem)
+}
+
+#[test]
+fn contorno_corta_so_fora_da_peca_e_passa_do_fundo() {
+    let projeto = projeto_de_uma_peca(vec![], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ops = operacoes(&t);
+    assert_eq!(ops.len(), 1, "um contorno");
+    let op = ops[0];
+    assert_eq!(op.tipo, TipoDeOperacao::Contorno);
+    assert_eq!(op.ferramenta, 1, "a fresa de 6 mm é a posição 1");
+    // Passante: 18 mm mais 0,5 mm de passar.
+    assert_eq!(fundo_da_operacao(op), um(-18.5));
+    let peca = retangulo_no_plano(&t);
+    let janela = (
+        peca.0 - um(10.0),
+        peca.1 - um(10.0),
+        peca.2 + um(10.0),
+        peca.3 + um(10.0),
+    );
+    let mut g = Grade::janela(
+        janela.0,
+        janela.1,
+        janela.2 - janela.0,
+        janela.3 - janela.1,
+        um(0.5),
+    );
+    g.executar(&op.movimentos, um(6.0));
+    let dentro_recuado = |x: i64, y: i64| {
+        x >= peca.0 + um(0.25)
+            && x <= peca.2 - um(0.25)
+            && y >= peca.1 + um(0.25)
+            && y <= peca.3 - um(0.25)
+    };
+    let cortou_dentro = g.cortes_fora_do_permitido(|x, y| !dentro_recuado(x, y));
+    assert!(
+        cortou_dentro.is_empty(),
+        "cortou dentro da peça: {:?}",
+        &cortou_dentro[..cortou_dentro.len().min(5)]
+    );
+    let faltou = g.faltou(
+        |x, y| {
+            let d = dist_ao_retangulo((x, y), peca);
+            d > 0.0 && d <= um(2.25) as f64
+        },
+        um(-18.5),
+        um(0.5),
+    );
+    assert!(
+        faltou.is_empty(),
+        "faltou na faixa de corte: {}",
+        faltou.len()
+    );
+    assert!(
+        g.abaixo_de(um(-18.5) - um(0.5)).is_empty(),
+        "passou do fundo"
+    );
+}
+
+#[test]
+fn contorno_de_560_tem_o_centro_da_fresa_um_raio_para_fora() {
+    let projeto = projeto_de_uma_peca(vec![], 560.0, 400.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let op = operacoes(&t)[0];
+    let peca = retangulo_no_plano(&t);
+    let (x0, _, x1, _) = caixa_da_operacao(op, 0);
+    assert_eq!(x0, peca.0 - um(3.0), "centro a 3 mm da borda, para fora");
+    assert_eq!(x1, peca.2 + um(3.0));
+}
+
+#[test]
+fn peca_pequena_com_pele_deixa_fundo_e_solta_numa_volta_leve() {
+    let projeto = projeto_de_uma_peca(vec![], 200.0, 150.0, 18.0);
+    let mut p = perfil();
+    {
+        let c = p
+            .maquina
+            .as_mut()
+            .expect("maquina")
+            .corte
+            .as_mut()
+            .expect("corte");
+        // 300 cm² de peça: pequena com o limite de 400 cm²; pele de 1 mm.
+        c.area_da_peca_pequena = 400;
+        c.pele = mm(1.0);
+    }
+    let t = trajetorias_do_projeto(&projeto, &p);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ops = operacoes(&t);
+    assert_eq!(ops.len(), 2, "contorno e soltar a pele");
+    assert_eq!(ops[0].tipo, TipoDeOperacao::Contorno);
+    assert_eq!(ops[1].tipo, TipoDeOperacao::SoltarPele);
+    assert_eq!(fundo_da_operacao(ops[0]), um(-17.5), "a pele fica de 1 mm");
+    assert_eq!(
+        fundo_da_operacao(ops[1]),
+        um(-18.5),
+        "a volta leve chega ao fundo"
+    );
+}
+
+#[test]
+fn sentido_concordante_faz_o_contorno_externo_no_sentido_horario() {
+    let projeto = projeto_de_uma_peca(vec![], 200.0, 150.0, 18.0);
+    for (sentido, esperado) in [
+        (fabricacao::maquina::SentidoDoCorte::Concordante, true),
+        (fabricacao::maquina::SentidoDoCorte::Discordante, false),
+    ] {
+        let mut p = perfil();
+        p.maquina
+            .as_mut()
+            .expect("maquina")
+            .corte
+            .as_mut()
+            .expect("corte")
+            .sentido = sentido;
+        let t = trajetorias_do_projeto(&projeto, &p);
+        let op = operacoes(&t)[0];
+        let primeiro_arco = op
+            .movimentos
+            .iter()
+            .find_map(|m| match m {
+                Movimento::Arco { horario, .. } => Some(*horario),
+                _ => None,
+            })
+            .expect("o contorno tem cantos arredondados (arcos)");
+        assert_eq!(primeiro_arco, esperado, "{sentido:?}");
+    }
 }

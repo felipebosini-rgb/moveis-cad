@@ -10,16 +10,18 @@
 //! Só a face principal entra aqui: verso, faces de borda e furo de borda precisam de virar a chapa
 //! ou de furar depois do corte, e isso é outro PR. Essas usinagens ficam fora da trajetória.
 
+mod contorno;
 mod furo;
 
 use modelo::{Face, Medida, Projeto, Usinagem};
 
-use crate::maquina::{ConfigCorte, ConfigMaquina};
+use crate::maquina::{ConfigCorte, ConfigMaquina, SentidoDoCorte, UsoDaFresa};
 use crate::peca::PecaFabricacao;
 use crate::perfil::Perfil;
 use crate::plano_corte::{PecaPosicionada, Plano, planejar};
 use crate::plano_dxf::{P, Quadro, ponto_na_chapa, quadro, um};
 use crate::verificacao::{Nivel, Verificacao, achado_da_trajetoria};
+use contorno::mm;
 
 /// Chapa de um plano com a sua trajetória. `chapa` é o índice em [`Plano::chapas`](crate::plano_corte::Plano).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +97,8 @@ pub enum ErroTrajetoria {
         operacao: String,
         motivo: String,
     },
+    /// A geometria do caminho não sai (`FB019`): a fresa não cabe ou a peça se divide.
+    Geometria { peca: String, motivo: String },
 }
 
 /// Contexto comum às operações de uma peça.
@@ -106,6 +110,8 @@ pub(crate) struct Ctx<'a> {
     pub espessura: i64,
     /// Altura segura acima do topo, em micrômetros.
     pub altura_segura: i64,
+    /// Maior diâmetro de fresa de contorno (o do nesting, se houver), em micrômetros.
+    pub fresa_de_contorno_maxima: i64,
 }
 
 impl Ctx<'_> {
@@ -127,7 +133,11 @@ pub(crate) struct Colocada<'a> {
 impl Colocada<'_> {
     /// Ponto de uma usinagem da face principal (coordenadas de corte da peça) na chapa inteira.
     pub fn na_chapa(&self, x: Medida, y: Medida) -> P {
-        let p = (um(x) + self.quadro.soma.0, um(y) + self.quadro.soma.1);
+        self.na_chapa_de_quadro((um(x) + self.quadro.soma.0, um(y) + self.quadro.soma.1))
+    }
+
+    /// Ponto do quadro da peça (medidas de corte, em micrômetros) na chapa inteira.
+    pub fn na_chapa_de_quadro(&self, p: P) -> P {
         ponto_na_chapa(&self.quadro, self.posicao, self.refilo, p)
     }
 }
@@ -176,6 +186,9 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
         }
     };
     let altura_segura = i64::from(maquina.mesa.altura_segura.um());
+    let fresa_de_contorno_maxima = perfil
+        .fresa_do_nesting()
+        .map_or(i64::MAX, |m| i64::from(m.um()));
     let mut chapas = Vec::new();
     let mut verificacoes = Vec::new();
     for (indice, chapa) in plano.chapas.iter().enumerate() {
@@ -188,8 +201,15 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
                 corte,
                 espessura: i64::from(peca.espessura.um()),
                 altura_segura,
+                fresa_de_contorno_maxima,
             };
-            match furos_da_peca(&ctx, &colocada) {
+            let ops = furos_da_peca(&ctx, &colocada).and_then(|mut ops| {
+                Ok({
+                    ops.append(&mut contorno_da_peca(&ctx, &colocada)?);
+                    ops
+                })
+            });
+            match ops {
                 Ok(mut ops) => operacoes.append(&mut ops),
                 Err(erro) => verificacoes.push(achado_de(&erro)),
             }
@@ -221,6 +241,75 @@ fn achado_de(erro: &ErroTrajetoria) -> Verificacao {
             operacao,
             motivo,
         } => achado_da_trajetoria("FB018", format!("peça {peca}, {operacao}: {motivo}")),
+        ErroTrajetoria::Geometria { peca, motivo } => {
+            achado_da_trajetoria("FB019", format!("peça {peca}: {motivo}"))
+        }
+    }
+}
+
+/// O contorno da peça: uma operação, ou duas quando a peça pequena tem pele (a primeira deixa a
+/// pele, a segunda a solta).
+fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajetoria> {
+    let prof = ctx.espessura + ctx.passar();
+    let pele = i64::from(ctx.corte.pele.um());
+    let area_cm2 = c.quadro.comp as f64 * c.quadro.larg as f64 / 1e8;
+    let pequena =
+        ctx.corte.area_da_peca_pequena > 0 && area_cm2 < f64::from(ctx.corte.area_da_peca_pequena);
+    let peca = c.peca.numero.clone();
+    let ferramenta = ctx
+        .maquina
+        .fresas_para(UsoDaFresa::Contorno)
+        .find(|f| {
+            i64::from(f.diametro.um()) <= ctx.fresa_de_contorno_maxima
+                && i64::from(f.comprimento_util.um()) >= prof
+        })
+        .ok_or_else(|| ErroTrajetoria::SemFerramenta {
+            peca: peca.clone(),
+            operacao: "contorno".to_owned(),
+            motivo: format!(
+                "nenhuma fresa de contorno do cadastro serve (diâmetro até o do nesting, comprimento para {} mm)",
+                mm(prof)
+            ),
+        })?;
+    let raio = mm(i64::from(ferramenta.diametro.um())) / 2.0;
+    let horario = ctx.corte.sentido == SentidoDoCorte::Concordante;
+    let laco = contorno::caminho_externo(&contorno::retangulo_da_peca(c), raio, horario)
+        .ok_or_else(|| ErroTrajetoria::Geometria {
+            peca: peca.clone(),
+            motivo: "o contorno da peça não sai como uma peça só com a fresa do cadastro"
+                .to_owned(),
+        })?;
+    if pequena && pele > 0 {
+        Ok(vec![
+            contorno::operacao(
+                ctx,
+                TipoDeOperacao::Contorno,
+                ferramenta,
+                &peca,
+                &laco,
+                0,
+                prof - pele,
+            ),
+            contorno::operacao(
+                ctx,
+                TipoDeOperacao::SoltarPele,
+                ferramenta,
+                &peca,
+                &laco,
+                prof - pele,
+                prof,
+            ),
+        ])
+    } else {
+        Ok(vec![contorno::operacao(
+            ctx,
+            TipoDeOperacao::Contorno,
+            ferramenta,
+            &peca,
+            &laco,
+            0,
+            prof,
+        )])
     }
 }
 

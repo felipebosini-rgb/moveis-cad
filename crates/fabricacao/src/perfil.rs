@@ -1065,7 +1065,10 @@ impl Perfil {
                 }
             }
         }
-        if u.versao_dxf == VersaoDxf::R2000 && self.identificacao.saidas.dxf {
+        // O escritor só grava R12: a trava vale para o DXF por peça e para o DXF por chapa.
+        if u.versao_dxf == VersaoDxf::R2000
+            && (self.identificacao.saidas.dxf || self.identificacao.saidas.chapas)
+        {
             erros.push(erro(
                 "usinagem.versao_dxf",
                 "R2000 ainda não suportado: use R12 (o escritor de DXF só grava R12)",
@@ -1107,6 +1110,12 @@ impl Perfil {
             self.validar_nesting(nesting, erros);
         }
         if self.identificacao.saidas.chapas {
+            if self.usinagem.rasgo == FerramentaRasgo::Serra {
+                erros.push(erro(
+                    "usinagem.rasgo",
+                    "o disco da serra é redondo: para chegar ao fundo na ponta do rasgo ele passa dela, e na chapa arranjada marcaria a peça vizinha. Use fresa no rasgo ou desligue o DXF por chapa",
+                ));
+            }
             if self.plano.nesting.is_none() {
                 erros.push(erro(
                     "identificacao.saidas.chapas",
@@ -2278,5 +2287,44 @@ mod testes {
         assert!(p.validar().is_empty());
         p.usinagem.faces_usinadas = vec![Face::Verso];
         assert_eq!(campos(&p.validar()), ["usinagem.faces_usinadas"]);
+    }
+
+    #[test]
+    fn r2000_com_so_as_chapas_ligadas_tambem_e_recusado() {
+        // A trava do R2000 vale para o DXF por chapa, não só para o DXF por peça: sem ela o
+        // perfil passaria na validação e as chapas só falhariam depois de gravar a pasta.
+        let mut p = com_nesting(Some(mm(6.0)), Medida::ZERO);
+        p.identificacao.saidas.dxf = false;
+        p.identificacao.saidas.chapas = true;
+        p.usinagem.versao_dxf = VersaoDxf::R2000;
+        let erros = p.validar();
+        assert_eq!(campos(&erros), ["usinagem.versao_dxf"]);
+        assert!(erros[0].mensagem.contains("R2000 ainda não suportado"));
+        // Sem nenhuma saída de usinagem ligada, o R2000 não é usado: nada a recusar.
+        p.identificacao.saidas.chapas = false;
+        assert!(p.validar().is_empty());
+    }
+
+    #[test]
+    fn chapas_com_rasgo_de_serra_e_erro_no_rasgo() {
+        // O disco da serra é redondo: para chegar ao fundo na ponta do rasgo ele passa da ponta,
+        // e na chapa arranjada marcaria a peça vizinha. Com a fresa não há o que temer.
+        let mut p = com_nesting(Some(mm(6.0)), Medida::ZERO);
+        p.identificacao.saidas.chapas = true;
+        p.usinagem.rasgo = FerramentaRasgo::Serra;
+        let erros = p.validar();
+        assert_eq!(campos(&erros), ["usinagem.rasgo"]);
+        assert!(erros[0].mensagem.contains("fresa"), "{}", erros[0].mensagem);
+        assert!(
+            erros[0].mensagem.contains("DXF por chapa"),
+            "{}",
+            erros[0].mensagem
+        );
+        p.usinagem.rasgo = FerramentaRasgo::Fresa;
+        assert!(p.validar().is_empty());
+        // Sem as chapas, a serra no rasgo continua como era (o DXF por peça não muda).
+        p.identificacao.saidas.chapas = false;
+        p.usinagem.rasgo = FerramentaRasgo::Serra;
+        assert!(p.validar().is_empty());
     }
 }

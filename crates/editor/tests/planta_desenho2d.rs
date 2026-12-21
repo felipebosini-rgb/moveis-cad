@@ -344,7 +344,9 @@ fn a_planta_aparece_com_paredes_hachura_e_o_papel_no_resto() {
     // Onde fica a parede sul (y de -150 a 0) no meio do comprimento: tem tinta.
     let sul = q.visao.para_tela(Ponto2D::novo(1500.0, -75.0));
     let (sx, sy) = (sul.0 as u32, sul.1 as u32);
-    let na_parede = tinta_em(&img, sx - 10, sy - 6, sx + 10, sy + 6);
+    // A caixa cobre a espessura inteira da parede (150 mm, ~19 px nesta escala). Com 12 px de
+    // altura a contagem caía na fase da hachura: 24 no lavapipe, abaixo do limiar de 25.
+    let na_parede = tinta_em(&img, sx - 10, sy - 12, sx + 10, sy + 12);
     // Um canto da sala sem móvel, cota nem texto: papel.
     let meio = q.visao.para_tela(Ponto2D::novo(800.0, 2300.0));
     let (mx, my) = (meio.0 as u32, meio.1 as u32);

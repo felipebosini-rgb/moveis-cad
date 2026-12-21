@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use modelo::Uuid;
 
+use crate::armazenamento::OperacaoArmazenamento;
 use crate::trava::{DadosTrava, TravaAlheia};
 
 /// Operação de disco que falhou.
@@ -303,6 +304,21 @@ pub enum Erro {
     RecuperacaoInvalida { caminho: PathBuf, motivo: String },
     /// A recuperação de projeto sem arquivo está em uso por outra janela.
     RecuperacaoEmUso { caminho: PathBuf },
+    /// Falha do armazenamento trocável (documento local: OPFS, memória, pasta). `nome` é o
+    /// arquivo; `mensagem` o motivo do armazenamento.
+    Armazenamento {
+        operacao: OperacaoArmazenamento,
+        nome: String,
+        mensagem: String,
+    },
+    /// Já existe um arquivo com este nome no armazenamento (criar ou importar não sobrescreve).
+    JaExiste { nome: String },
+    /// Depois de montado, o arquivo não relê igual ao projeto que se queria gravar. Nada foi
+    /// trocado no armazenamento.
+    ReleituraDiferente { nome: String },
+    /// Um passo da recuperação não aplicou ao projeto (`passo` contado de 1). Nada foi
+    /// trocado: a recuperação continua disponível para descartar.
+    RecuperacaoNaoAplicou { passo: usize, motivo: String },
 }
 
 impl Erro {
@@ -396,6 +412,20 @@ impl fmt::Display for Erro {
                 f,
                 "arquivo de recuperação inválido {}: {motivo}",
                 caminho.display()
+            ),
+            Erro::Armazenamento {
+                operacao,
+                nome,
+                mensagem,
+            } => write!(f, "não foi possível {operacao} {nome}: {mensagem}"),
+            Erro::JaExiste { nome } => write!(f, "já existe {nome}"),
+            Erro::ReleituraDiferente { nome } => write!(
+                f,
+                "o arquivo {nome} não relê igual ao projeto gravado; nada foi trocado"
+            ),
+            Erro::RecuperacaoNaoAplicou { passo, motivo } => write!(
+                f,
+                "o passo {passo} da recuperação não aplicou ({motivo}); nada foi trocado"
             ),
         }
     }

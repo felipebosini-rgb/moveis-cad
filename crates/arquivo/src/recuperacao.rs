@@ -109,9 +109,9 @@ impl Cabecalho {
 }
 
 #[derive(Serialize, Deserialize)]
-struct LinhaPasso {
-    seq: u64,
-    registro: Registro,
+pub(crate) struct LinhaPasso {
+    pub(crate) seq: u64,
+    pub(crate) registro: Registro,
 }
 
 /// Situação da recuperação encontrada ao abrir.
@@ -165,7 +165,7 @@ pub(crate) struct Lida {
 const TAMANHO_FIM: usize = 18;
 
 /// Codifica uma linha (com o `\n`).
-fn codificar<T: Serialize>(valor: &T) -> io::Result<Vec<u8>> {
+pub(crate) fn codificar<T: Serialize>(valor: &T) -> io::Result<Vec<u8>> {
     let json = serde_json::to_vec(valor).map_err(io::Error::other)?;
     if json.len() < 2 || json.last() != Some(&b'}') {
         return Err(io::Error::other("linha de recuperação precisa ser objeto"));

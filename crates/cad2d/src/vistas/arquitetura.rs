@@ -368,12 +368,16 @@ pub fn gerar_fachada(
         if cmax - cmin <= TOL {
             continue;
         }
-        // A cumeeira é a do modelo (a mesma do 3D e do corte).
-        // S1: contorno não convexo com 2 ou mais águas sai como laje plana na base (sem cumeeira).
-        let plana = cob.contorno_nao_convexo_com_varias_aguas();
-        let max_subida = if plana { 0.0 } else { cob.altura_cumeeira() };
+        // A cumeeira é a do desenho (a mesma do 3D e do corte): a água A DEFINIR entra com a média.
+        // S1 ou S6 (telhado sem esqueleto reto) sai como laje plana na base (sem cumeeira).
+        let plana = cob.telhado_sem_esqueleto();
+        let max_subida = if plana {
+            0.0
+        } else {
+            cob.para_o_desenho().altura_cumeeira()
+        };
         // Com águas, as bordas do desenho são as do contorno afastado (o beiral já está nas regiões, R2).
-        // Sem águas, a laje sai com o beiral de todas as arestas (`contorno_sem_aguas`). Plana (S1): ±beiral.
+        // Sem águas, a laje sai com o beiral de todas as arestas (`contorno_sem_aguas`). Plana (S1 ou S6): ±beiral.
         let (cmin_b, cmax_b) = if max_subida > TOL || (!plana && cob.aguas.is_empty()) {
             let mut amin = f64::INFINITY;
             let mut amax = f64::NEG_INFINITY;
@@ -648,8 +652,8 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
         }
         let cx = pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64;
         let cy = pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64;
-        // S1: contorno não convexo com 2+ águas: só o contorno e o beiral, com aviso.
-        let plana = cob.contorno_nao_convexo_com_varias_aguas();
+        // S1 ou S6: telhado sem esqueleto reto, só o contorno e o beiral, com aviso.
+        let plana = cob.telhado_sem_esqueleto();
 
         // Contorno principal.
         let id_cont = c.id(id_cob.uuid(), "cobertura.contorno", 0);
@@ -668,12 +672,14 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
 
         // Espigões, cumeeira e rincões (telhados com 2+ águas): as arestas da região de cada água no
         // esqueleto reto do modelo (A4). Sem o X que ligava cada vértice ao centro (B5). Arestas
-        // repetidas (contorno e divisas entre duas águas) saem uma vez. S1: contorno não convexo
-        // com 2+ águas não tem esqueleto; sai só o contorno, com o aviso abaixo.
+        // repetidas (contorno e divisas entre duas águas) saem uma vez. S1 ou S6: sem esqueleto reto,
+        // sai só o contorno, com o aviso abaixo.
         if cob.aguas.len() >= 2 && !plana {
+            // As regiões saem do desenho: a água A DEFINIR entra com a média (decisão de 21/12/2026).
+            let desenho = cob.para_o_desenho();
             let mut vistas: Vec<(P, P)> = Vec::new();
             for ai in 0..cob.aguas.len() {
-                let Some(regiao) = cob.regiao_da_agua(ai) else {
+                let Some(regiao) = desenho.regiao_da_agua(ai) else {
                     continue;
                 };
                 // I5: os espigões e rincões saem do contorno já com o beiral (`contorno_afastado`), o mesmo
@@ -756,14 +762,14 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             c.texto_centrado(id_t, pos_txt, alt_txt, &rotulo, 0.0);
         }
         if plana {
+            // S1 mantém o texto de sempre; S6 (beira que corta o contorno) tem o seu.
+            let texto = if cob.contorno_nao_convexo_com_varias_aguas() {
+                "CONTORNO NÃO CONVEXO: CONFERIR"
+            } else {
+                "BEIRA CORTA O CONTORNO: CONFERIR"
+            };
             let id_t = c.id(id_cob.uuid(), "cobertura.nao_convexa", 0);
-            c.texto_centrado(
-                id_t,
-                (cx, cy),
-                alt_txt,
-                "CONTORNO NÃO CONVEXO: CONFERIR",
-                0.0,
-            );
+            c.texto_centrado(id_t, (cx, cy), alt_txt, texto, 0.0);
         }
     }
 

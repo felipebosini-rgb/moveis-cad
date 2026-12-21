@@ -280,10 +280,11 @@ impl<'a> Avaliador<'a> {
                 let nivel = projeto.obter(cob.nivel)?;
                 // A base é o pé-direito do nível; a cumeeira, a maior água mais a espessura do telhado
                 // (a mesma conta do corte e da fachada: sem cumeeira no contorno não convexo com 2+ águas).
-                let altura = if cob.contorno_nao_convexo_com_varias_aguas() {
+                let altura = if cob.telhado_sem_esqueleto() {
                     0.0
                 } else {
-                    cob.altura_cumeeira()
+                    // A cumeeira é a do desenho (água A DEFINIR com a média, decisão de 21/12/2026).
+                    cob.para_o_desenho().altura_cumeeira()
                 };
                 let base = nivel.pe_direito;
                 let z = if topo {

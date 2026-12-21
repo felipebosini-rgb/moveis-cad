@@ -260,13 +260,15 @@ pub(crate) fn perfil_da_cobertura_no_corte(
     t0: f64,
     t1: f64,
 ) -> Vec<(f64, f64)> {
-    // S1: contorno não convexo com 2 ou mais águas não tem inclinação calculada: sai plano na base.
-    if cob.contorno_nao_convexo_com_varias_aguas() {
+    // S1 ou S6 (telhado sem esqueleto reto): não tem inclinação calculada, sai plano na base.
+    if cob.telhado_sem_esqueleto() {
         return vec![(t0, 0.0), (t1, 0.0)];
     }
+    // A geometria sai da cópia de desenho: a água A DEFINIR entra com a média (decisão de 21/12/2026).
+    let desenho = cob.para_o_desenho();
     let d = (b.0 - a.0, b.1 - a.1);
-    let regioes: Vec<(usize, Vec<PontoPlanta>)> = (0..cob.aguas.len())
-        .filter_map(|i| cob.regiao_da_agua(i).map(|r| (i, r)))
+    let regioes: Vec<(usize, Vec<PontoPlanta>)> = (0..desenho.aguas.len())
+        .filter_map(|i| desenho.regiao_da_agua(i).map(|r| (i, r)))
         .collect();
     // Quebras: o corte cruza uma aresta de região (a + t d = p + s e, com s no segmento da aresta).
     let mut quebras = vec![t0, t1];
@@ -305,8 +307,8 @@ pub(crate) fn perfil_da_cobertura_no_corte(
             .map(|(i, _)| *i);
         let (zu, zv) = match agua {
             Some(i) => (
-                cob.altura_da_agua_em(i, no_plano(u)).unwrap_or(0.0),
-                cob.altura_da_agua_em(i, no_plano(v)).unwrap_or(0.0),
+                desenho.altura_da_agua_em(i, no_plano(u)).unwrap_or(0.0),
+                desenho.altura_da_agua_em(i, no_plano(v)).unwrap_or(0.0),
             ),
             None => (0.0, 0.0),
         };
@@ -324,8 +326,10 @@ pub(crate) fn perfil_da_cobertura_no_corte(
 pub(crate) fn silhueta_da_cobertura(cob: &modelo::Cobertura, u: P) -> Vec<(f64, f64)> {
     const SUBDIVISOES: usize = 16;
     let proj = |p: PontoPlanta| p.x * u.0 + p.y * u.1;
-    let regioes: Vec<(usize, Vec<PontoPlanta>)> = (0..cob.aguas.len())
-        .filter_map(|i| cob.regiao_da_agua(i).map(|r| (i, r)))
+    // A geometria sai da cópia de desenho: a água A DEFINIR entra com a média (decisão de 21/12/2026).
+    let desenho = cob.para_o_desenho();
+    let regioes: Vec<(usize, Vec<PontoPlanta>)> = (0..desenho.aguas.len())
+        .filter_map(|i| desenho.regiao_da_agua(i).map(|r| (i, r)))
         .collect();
     // As quebras são as do contorno afastado (o beiral), que é onde a silhueta muda de plano.
     let mut quebras: Vec<f64> = cob.contorno_afastado().iter().map(|&p| proj(p)).collect();
@@ -366,7 +370,7 @@ pub(crate) fn silhueta_da_cobertura(cob: &modelo::Cobertura, u: P) -> Vec<(f64, 
                         ));
                     }
                     for ponto in pontos_na_linha {
-                        if let Some(h) = cob.altura_da_agua_em(i, ponto) {
+                        if let Some(h) = desenho.altura_da_agua_em(i, ponto) {
                             z = z.max(h);
                         }
                     }
@@ -545,7 +549,7 @@ pub(crate) fn desenhar_obra_no_corte(
         let z_base = cota_do_nivel + nivel_cob.pe_direito;
         // R3: o perfil é o do plano cortado, com a altura de cada água no ponto (não há mais
         // triângulo até a cumeeira). O beiral já está nas regiões (R2), então não prolonga as pontas.
-        let plana = cob.contorno_nao_convexo_com_varias_aguas();
+        let plana = cob.telhado_sem_esqueleto();
         let tem_indefinido = cob.aguas.iter().any(|ag| ag.caimento.is_none());
         // T3: cada trecho do corte sai com o seu perfil e as suas pontas (um contorno em L dá mais de
         // um). O aviso sai uma vez, sobre o primeiro trecho desenhado.
@@ -600,9 +604,14 @@ pub(crate) fn desenhar_obra_no_corte(
             }
         }
 
-        // S1: o aviso do contorno não convexo tem prioridade sobre o do caimento a definir.
+        // S1 e S6: o aviso do contorno não convexo (ou da beira cortando) tem prioridade sobre o do caimento a definir.
         let aviso = if plana {
-            Some("CONTORNO NÃO CONVEXO: CONFERIR")
+            // S1 mantém o texto de sempre; S6 (beira que corta o contorno) tem o seu.
+            Some(if cob.contorno_nao_convexo_com_varias_aguas() {
+                "CONTORNO NÃO CONVEXO: CONFERIR"
+            } else {
+                "BEIRA CORTA O CONTORNO: CONFERIR"
+            })
         } else if tem_indefinido {
             Some("CAIMENTO A DEFINIR")
         } else {
@@ -744,4 +753,196 @@ fn contorno_da_viga(inicio: PontoPlanta, fim: PontoPlanta, largura: f64) -> Opti
         (fim.x - nx, fim.y - ny),
         (inicio.x - nx, inicio.y - ny),
     ])
+}
+
+#[cfg(test)]
+mod testes_perfil_reentrante {
+    use modelo::{Agua, Cobertura, Fase, Id, Nivel, PontoPlanta};
+
+    use super::perfil_da_cobertura_no_corte;
+
+    /// L no sentido anti-horário, com o reentrante em (4000, 4000), e uma água na aresta de baixo
+    /// (0, 0) -> (10000, 0), beiral 600 mm, caimento 30%.
+    fn cobertura_em_l() -> Cobertura {
+        let contorno: Vec<PontoPlanta> = [
+            (0.0, 0.0),
+            (10_000.0, 0.0),
+            (10_000.0, 4_000.0),
+            (4_000.0, 4_000.0),
+            (4_000.0, 10_000.0),
+            (0.0, 10_000.0),
+        ]
+        .iter()
+        .map(|&(x, y)| PontoPlanta::novo(x, y))
+        .collect();
+        Cobertura {
+            nivel: Id::<Nivel>::novo(),
+            contorno,
+            aguas: vec![Agua {
+                aresta_baixa: (0, 1),
+                caimento: Some(30.0),
+            }],
+            beiral: 600.0,
+            platibanda: None,
+            material: None,
+            acabamento: String::new(),
+            fase: Fase::Construir,
+            etiquetas: vec![],
+        }
+    }
+
+    /// Altura do perfil (pontos `(x, altura)` em ordem de x) na abscissa `x`, por interpolação
+    /// linear entre as quebras. Fora do intervalo do perfil, zero.
+    fn altura_em(perfil: &[(f64, f64)], x: f64) -> f64 {
+        perfil
+            .windows(2)
+            .find(|w| x >= w[0].0 && x <= w[1].0)
+            .map_or(0.0, |w| {
+                let (x0, z0) = w[0];
+                let (x1, z1) = w[1];
+                if (x1 - x0).abs() < 1e-12 {
+                    z1
+                } else {
+                    z0 + (z1 - z0) * (x - x0) / (x1 - x0)
+                }
+            })
+    }
+
+    /// Corte horizontal y = 7000 de x = -1000 a x = 11000 no L: a altura é 7000 x 30% = 2100 mm
+    /// só entre x = 0 e x = 4000 (dentro da região da água), e zero no vão do L (x de 4000 a
+    /// 11000). Amostras fora das quebras, em x = -950 + 100 k.
+    #[test]
+    fn corte_no_l_so_tem_altura_dentro_da_regiao() {
+        let cob = cobertura_em_l();
+        let (a, b) = ((-1_000.0, 7_000.0), (11_000.0, 7_000.0));
+        let perfil_t = perfil_da_cobertura_no_corte(&cob, a, b, 0.0, 1.0);
+        // Converte a fração do corte em x (o corte é horizontal, então x = a.x + t (b.x - a.x)).
+        let perfil: Vec<(f64, f64)> = perfil_t
+            .iter()
+            .map(|&(t, z)| (a.0 + t * (b.0 - a.0), z))
+            .collect();
+        let mut dentro = 0;
+        for k in 0..=120 {
+            let x = -950.0 + 100.0 * f64::from(k);
+            if x > 11_000.0 {
+                break;
+            }
+            let z = altura_em(&perfil, x);
+            if x > 0.0 && x < 4_000.0 {
+                assert!((z - 2_100.0).abs() < 1e-6, "x = {x}: altura {z}");
+                dentro += 1;
+            } else {
+                assert!(z.abs() < 1e-9, "x = {x}: altura {z} fora da região");
+            }
+        }
+        assert!(dentro >= 40, "amostras dentro da região: {dentro}");
+    }
+
+    /// S6: a aresta de beiral (10000, 4000) -> (4000, 4000) corta o contorno (a coluna do L fica do
+    /// lado de fora da reta). Telhado sem esqueleto: o corte sai plano, com altura zero em todo o
+    /// perfil, e não sobe a água.
+    #[test]
+    fn corte_com_beira_cortando_o_contorno_sai_plano() {
+        let mut cob = cobertura_em_l();
+        cob.aguas[0].aresta_baixa = (2, 3);
+        assert!(cob.beira_corta_o_contorno());
+        let (a, b) = ((-1_000.0, 7_000.0), (11_000.0, 7_000.0));
+        let perfil = perfil_da_cobertura_no_corte(&cob, a, b, 0.0, 1.0);
+        assert!(!perfil.is_empty());
+        for &(t, z) in &perfil {
+            assert!(
+                z.abs() < 1e-9,
+                "t = {t}: altura {z} num telhado sem esqueleto"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes_agua_a_definir {
+    use modelo::{Agua, Cobertura, Fase, Id, Nivel, PontoPlanta};
+
+    use super::{perfil_da_cobertura_no_corte, silhueta_da_cobertura};
+
+    /// Retângulo de 10 x 6 m com quatro águas: sul a 20% (aresta 0), leste a 30% (1), norte a 40% (2)
+    /// e oeste A DEFINIR (3). Com os três definidos, a média é 30%, e é a que a água oeste usa.
+    fn cobertura_com_a_definir() -> Cobertura {
+        let contorno = vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(10_000.0, 0.0),
+            PontoPlanta::novo(10_000.0, 6_000.0),
+            PontoPlanta::novo(0.0, 6_000.0),
+        ];
+        let caimentos = [Some(20.0), Some(30.0), Some(40.0), None];
+        Cobertura {
+            nivel: Id::<Nivel>::novo(),
+            contorno,
+            aguas: caimentos
+                .iter()
+                .enumerate()
+                .map(|(i, &caimento)| Agua {
+                    aresta_baixa: (i, (i + 1) % 4),
+                    caimento,
+                })
+                .collect(),
+            beiral: 600.0,
+            platibanda: None,
+            material: None,
+            acabamento: String::new(),
+            fase: Fase::Construir,
+            etiquetas: vec![],
+        }
+    }
+
+    /// Altura do perfil (pontos `(t, altura)` em ordem de t) no parâmetro `t`, por interpolação linear.
+    fn altura_em(perfil: &[(f64, f64)], t: f64) -> f64 {
+        perfil
+            .windows(2)
+            .find(|w| t >= w[0].0 && t <= w[1].0)
+            .map_or(0.0, |w| {
+                let (t0, z0) = w[0];
+                let (t1, z1) = w[1];
+                if (t1 - t0).abs() < 1e-12 {
+                    z1
+                } else {
+                    z0 + (z1 - z0) * (t - t0) / (t1 - t0)
+                }
+            })
+    }
+
+    /// Corte em y = 3000 de x = -1000 a x = 11000. No trecho da água oeste (de x = -600 até a divisa
+    /// com a sul, em x = 2000) a altura é 30% da distância à aresta oeste: em x = 1000, 300 mm. Antes, a
+    /// água A DEFINIR dava 0 nesse trecho (sem a média).
+    #[test]
+    fn corte_da_agua_a_definir_sobe_com_a_media_e_nao_fica_em_zero() {
+        let cob = cobertura_com_a_definir();
+        let (a, b) = ((-1_000.0, 3_000.0), (11_000.0, 3_000.0));
+        let perfil = perfil_da_cobertura_no_corte(&cob, a, b, 0.0, 1.0);
+        // t é a fração de a -> b: x = -1000 + 12000 t, então x = 1000 cai em t = 1/6.
+        let z = altura_em(&perfil, 1.0 / 6.0);
+        assert!(
+            (z - 300.0).abs() < 1e-6,
+            "altura da água A DEFINIR em x = 1000: {z}"
+        );
+    }
+
+    /// Fachada (projeção sobre x): a silhueta em x = 1000 é a da água oeste, 300 mm, e não zero. A
+    /// silhueta é linear entre as amostras desse trecho, então a interpolação é exata.
+    #[test]
+    fn silhueta_da_agua_a_definir_sobe_com_a_media() {
+        let cob = cobertura_com_a_definir();
+        let silhueta = silhueta_da_cobertura(&cob, (1.0, 0.0));
+        // A silhueta é indexada por s (a abscissa), não por t: interpola-se no trecho que contém x = 1000.
+        let z_em_1000 = silhueta
+            .windows(2)
+            .find(|w| 1_000.0 >= w[0].0 && 1_000.0 <= w[1].0)
+            .map_or(f64::NAN, |w| {
+                let ((s0, z0), (s1, z1)) = (w[0], w[1]);
+                z0 + (z1 - z0) * (1_000.0 - s0) / (s1 - s0)
+            });
+        assert!(
+            (z_em_1000 - 300.0).abs() < 1e-6,
+            "silhueta da água A DEFINIR em x = 1000: {z_em_1000}"
+        );
+    }
 }

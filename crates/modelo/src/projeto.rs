@@ -254,6 +254,19 @@ impl Projeto {
             .collect()
     }
 
+    /// Coberturas com a beira de uma água cortando o contorno (S6) que não são S1 (esses já estão em
+    /// [`Projeto::coberturas_nao_convexas_com_varias_aguas`]). Um arquivo antigo pode ter; a tela deve
+    /// avisar ao abrir, sem recusar o arquivo.
+    pub fn coberturas_com_beira_cortando_o_contorno(&self) -> Vec<Id<Cobertura>> {
+        self.coberturas()
+            .iter()
+            .filter(|(_, c)| {
+                c.beira_corta_o_contorno() && !c.contorno_nao_convexo_com_varias_aguas()
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
     /// Veja [`Projeto::lajes_fora_da_faixa`].
     pub fn lajes(&self) -> &Tabela<Laje> {
         &self.dados.lajes

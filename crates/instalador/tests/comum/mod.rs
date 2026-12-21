@@ -177,6 +177,13 @@ fn recolher(dir: &Path, base: &Path, saida: &mut Arvore) {
         if p.is_dir() {
             saida.insert(rel, None);
             recolher(&p, base, saida);
+        } else if p
+            .file_name()
+            .is_some_and(|n| n == instalador::diario::NOME_TRAVA)
+        {
+            // A trava é um bloqueio do sistema: o teste a segura, e no Windows ela não pode ser
+            // lida enquanto isso. Conta só que existe; o conteúdo nunca é gravado.
+            saida.insert(rel, Some(Vec::new()));
         } else {
             saida.insert(rel, Some(fs::read(&p).unwrap()));
         }

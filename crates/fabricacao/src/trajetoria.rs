@@ -325,10 +325,7 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
         }
         let fundo = -(i64::from(chapa.espessura.um()) + corte_passar(corte));
         if let Some(motivo) = conferir(&operacoes, fundo, altura_segura) {
-            verificacoes.push(achado_da_trajetoria(
-                "FB019",
-                format!("erro interno na chapa {}: {motivo}", indice + 1),
-            ));
+            verificacoes.push(achado_interno(indice, &motivo));
         }
         chapas.push(TrajetoriaDaChapa {
             chapa: indice,
@@ -493,6 +490,19 @@ fn conferir(ops: &[Operacao], fundo: i64, altura_segura: i64) -> Option<String> 
         }
     }
     None
+}
+
+/// O achado de um erro interno: a conferência final da trajetória achou um movimento que não podia
+/// sair. Não é uma trava de cadastro nem de geometria (`FB019`): é um defeito do programa, e a
+/// trajetória não sai (`IN001`).
+fn achado_interno(indice: usize, motivo: &str) -> Verificacao {
+    achado_da_trajetoria(
+        "IN001",
+        format!(
+            "erro interno na chapa {}: {motivo}. A trajetória não sai; é defeito do programa, não do cadastro",
+            indice + 1
+        ),
+    )
 }
 
 /// O achado (`FB018`) de um erro da trajetória.
@@ -887,6 +897,27 @@ fn furos_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajetori
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn erro_interno_da_conferencia_e_in001_e_nao_fb019() {
+        let fora = Operacao {
+            tipo: TipoDeOperacao::Contorno,
+            ferramenta: 1,
+            peca: "A".to_owned(),
+            movimentos: vec![Movimento::Corte {
+                x: 0,
+                y: 0,
+                z: -30_000,
+                avanco: 1_000,
+            }],
+        };
+        let motivo = conferir(&[fora], -18_500, 10_000).expect("o movimento fundo passa do fundo");
+        let achado = achado_interno(0, &motivo);
+        assert_eq!(achado.codigo, "IN001");
+        assert_eq!(achado.nivel, Nivel::Erro);
+        assert_eq!(achado.bloqueia, crate::verificacao::Saidas::NENHUMA);
+        assert!(achado.mensagem.contains("chapa 1"), "{}", achado.mensagem);
+    }
 
     fn furo_em(x: i64, y: i64) -> Operacao {
         Operacao {

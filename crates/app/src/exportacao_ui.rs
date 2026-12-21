@@ -229,6 +229,7 @@ pub fn descrever_saidas(s: Saidas) -> String {
         (s.etiquetas, "etiquetas"),
         (s.dxf, "DXF"),
         (s.plano, "plano de corte"),
+        (s.chapas, "DXF por chapa"),
     ] {
         if ligada {
             nomes.push(nome);

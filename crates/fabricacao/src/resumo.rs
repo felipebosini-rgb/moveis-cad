@@ -57,6 +57,12 @@ pub struct ResumoPlano {
     pub linhas: Vec<String>,
 }
 
+/// O que o resumo diz das chapas (um DXF por chapa do arranjo): as linhas prontas, o cabeçalho
+/// incluído. Só existe com a saída de chapas ligada no perfil.
+pub struct ResumoChapas {
+    pub linhas: Vec<String>,
+}
+
 /// Tudo que o resumo registra.
 pub struct DadosDoResumo<'a> {
     pub obra: &'a str,
@@ -84,6 +90,8 @@ pub struct DadosDoResumo<'a> {
     pub etiquetas: Option<&'a ResumoEtiquetas>,
     /// Plano de corte gerado (`None` = plano não gerado).
     pub plano: Option<&'a ResumoPlano>,
+    /// Chapas (`None` = a saída de chapas não está ligada no perfil).
+    pub chapas: Option<&'a ResumoChapas>,
     /// Arquivos gerados (caminho relativo e conteúdo), sem o próprio resumo.
     pub arquivos: &'a BTreeMap<String, Vec<u8>>,
 }
@@ -250,6 +258,12 @@ pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
             let _ = writeln!(t, "{linha}");
         }
     }
+    if let Some(chapas) = d.chapas {
+        let _ = writeln!(t);
+        for linha in &chapas.linhas {
+            let _ = writeln!(t, "{linha}");
+        }
+    }
     let _ = writeln!(t);
     let _ = writeln!(
         t,
@@ -299,6 +313,7 @@ mod testes {
                 dxf: None,
                 etiquetas: None,
                 plano: None,
+                chapas: None,
                 arquivos: &arquivos,
             };
             String::from_utf8(escrever_resumo(&d)).unwrap()

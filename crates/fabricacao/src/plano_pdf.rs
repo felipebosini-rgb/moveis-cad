@@ -11,7 +11,7 @@
 //! em páginas de continuação ("Legenda da chapa n de N (continuação)").
 //!
 use crate::pdf::{Documento, Fonte, Pagina, largura_do_texto};
-use crate::plano_corte::{ChapaDoPlano, Plano};
+use crate::plano_corte::{ChapaDoPlano, NestingUsado, Plano};
 
 const PT: f64 = 72.0 / 25.4;
 const LARGURA_MM: f64 = 297.0;
@@ -42,13 +42,43 @@ fn mm(m: modelo::Medida) -> String {
     format!("{}", m.mm()).replace('.', ",")
 }
 
-/// Escreve o `plano.pdf` (ver o módulo).
-pub(crate) fn gerar_plano_pdf(obra: &str, perfil: &str, plano: &Plano) -> Vec<u8> {
-    monta_documento(obra, perfil, plano).para_bytes()
+/// Escreve o `plano.pdf` (ver o módulo). `arquivos` são os `chapas/chapa-NN.dxf` do plano, um por
+/// chapa, quando a saída de chapas saiu (a página de cada chapa diz qual é o seu).
+pub(crate) fn gerar_plano_pdf(
+    obra: &str,
+    perfil: &str,
+    plano: &Plano,
+    arquivos: Option<&[String]>,
+) -> Vec<u8> {
+    monta_documento(obra, perfil, plano, arquivos).para_bytes()
 }
 
-fn monta_documento(obra: &str, perfil: &str, plano: &Plano) -> Documento {
-    let mut doc = Documento::novo(&format!("Plano de corte - {obra}"));
+/// O título do plano: "Plano de nesting" com o arranjo livre, "Plano de corte" com a serra.
+fn titulo(plano: &Plano) -> &'static str {
+    if plano.nesting.is_some() {
+        "Plano de nesting"
+    } else {
+        "Plano de corte"
+    }
+}
+
+/// A fresa e o espaço entre peças do arranjo livre: o texto que substitui a serra.
+fn fresa_e_espaco(n: NestingUsado) -> String {
+    let espaco = modelo::Medida::de_um(n.diametro_da_fresa.um() + n.folga.um());
+    format!(
+        "fresa de {} mm, espaço de {} mm entre peças",
+        mm(n.diametro_da_fresa),
+        mm(espaco)
+    )
+}
+
+fn monta_documento(
+    obra: &str,
+    perfil: &str,
+    plano: &Plano,
+    arquivos: Option<&[String]>,
+) -> Documento {
+    let mut doc = Documento::novo(&format!("{} - {obra}", titulo(plano)));
     let total = plano.chapas.len();
     let mut paginas: Vec<Pagina> = Vec::new();
     for (k, linhas) in plano
@@ -77,10 +107,20 @@ fn monta_documento(obra: &str, perfil: &str, plano: &Plano) -> Documento {
             .find(|(a, n)| i >= *a && i < a + n)
             .unwrap_or((0, total));
         let mut p = Pagina::nova(LARGURA_MM * PT, ALTURA_MM * PT);
-        let continuacao = pagina_da_chapa(&mut p, obra, plano, chapa, i - primeira + 1, quantas);
+        let arquivo = arquivos.and_then(|a| a.get(i)).map(String::as_str);
+        let continuacao = pagina_da_chapa(
+            &mut p,
+            obra,
+            plano,
+            chapa,
+            i - primeira + 1,
+            quantas,
+            arquivo,
+        );
         paginas.push(p);
         paginas.extend(paginas_de_continuacao(
             obra,
+            titulo(plano),
             chapa,
             i - primeira + 1,
             quantas,
@@ -127,8 +167,12 @@ fn resumo(
         (topo - 5.0) * PT,
         Fonte::Negrito,
         14.0,
-        &limitar(Fonte::Negrito, 14.0, &format!("Plano de corte - {obra}")),
+        &limitar(Fonte::Negrito, 14.0, &format!("{} - {obra}", titulo(plano))),
     );
+    let disposicao = match plano.nesting {
+        Some(n) => fresa_e_espaco(n),
+        None => format!("serra de {} mm", mm(plano.serra)),
+    };
     p.texto(
         MARGEM * PT,
         (topo - 11.0) * PT,
@@ -137,7 +181,7 @@ fn resumo(
         &limitar(
             Fonte::Normal,
             9.0,
-            &format!("Perfil: {perfil} - serra de {} mm", mm(plano.serra)),
+            &format!("Perfil: {perfil} - {disposicao}"),
         ),
     );
     let colunas = [10.0, 108.0, 133.0, 190.0, 210.0, 232.0];
@@ -192,7 +236,14 @@ fn resumo(
             (y - 6.0) * PT,
             Fonte::Normal,
             8.0,
-            "Aproveitamento = área das peças dividida pela área útil (chapa inteira menos o refilo). Plano por faixas, não ótimo.",
+            &format!(
+                "Aproveitamento = área das peças dividida pela área útil (chapa inteira menos o refilo). {}",
+                if plano.nesting.is_some() {
+                    "Arranjo livre, não ótimo."
+                } else {
+                    "Plano por faixas, não ótimo."
+                }
+            ),
         );
     }
 }
@@ -305,6 +356,7 @@ fn pagina_da_chapa(
     c: &ChapaDoPlano,
     n: usize,
     de: usize,
+    arquivo: Option<&str>,
 ) -> Vec<Vec<String>> {
     let topo = ALTURA_MM - MARGEM;
     p.texto(
@@ -312,7 +364,7 @@ fn pagina_da_chapa(
         (topo - 5.0) * PT,
         Fonte::Negrito,
         12.0,
-        &limitar(Fonte::Negrito, 12.0, &format!("Plano de corte - {obra}")),
+        &limitar(Fonte::Negrito, 12.0, &format!("{} - {obra}", titulo(plano))),
     );
     p.texto(
         MARGEM * PT,
@@ -323,13 +375,16 @@ fn pagina_da_chapa(
             Fonte::Normal,
             9.0,
             &format!(
-                "Material: {} - espessura {} mm - chapa inteira {} x {} mm - refilo {} mm - serra {} mm",
+                "Material: {} - espessura {} mm - chapa inteira {} x {} mm - refilo {} mm - {}",
                 c.nome_material,
                 mm(c.espessura),
                 mm(c.comprimento),
                 mm(c.largura),
                 mm(c.refilo),
-                mm(plano.serra)
+                match plano.nesting {
+                    Some(n) => fresa_e_espaco(n),
+                    None => format!("serra {} mm", mm(plano.serra)),
+                }
             ),
         ),
     );
@@ -354,6 +409,19 @@ fn pagina_da_chapa(
         ),
     );
 
+    if let Some(arquivo) = arquivo {
+        p.texto(
+            MARGEM * PT,
+            (topo - 23.0) * PT,
+            Fonte::Normal,
+            9.0,
+            &limitar(
+                Fonte::Normal,
+                9.0,
+                &format!("Arquivo DXF desta chapa: {arquivo}"),
+            ),
+        );
+    }
     let area_w = LARGURA_MM - 2.0 * MARGEM - LEGENDA_LARGURA;
     let area_h = ALTURA_MM - MARGEM - CABECALHO - RODAPE;
     let (esc, _linhas, rotulos) = planejar_rotulos(c, area_w, area_h);
@@ -504,6 +572,7 @@ fn pagina_da_chapa(
 /// Páginas "Legenda da chapa n de N (continuação)" com o que não coube na página da chapa.
 fn paginas_de_continuacao(
     obra: &str,
+    titulo: &str,
     c: &ChapaDoPlano,
     n: usize,
     de: usize,
@@ -524,7 +593,7 @@ fn paginas_de_continuacao(
             (topo - 5.0) * PT,
             Fonte::Negrito,
             12.0,
-            &limitar(Fonte::Negrito, 12.0, &format!("Plano de corte - {obra}")),
+            &limitar(Fonte::Negrito, 12.0, &format!("{titulo} - {obra}")),
         );
         let parte = if total > 1 {
             format!(" - parte {} de {total}", k + 1)
@@ -706,7 +775,7 @@ mod testes {
             c.inserir(ch);
         }
         let plano = plano_de(&c);
-        let doc = monta_documento("Obra", "Perfil", &plano);
+        let doc = monta_documento("Obra", "Perfil", &plano, None);
         conferir_identificacao(&plano, &doc);
         let todos: Vec<String> = doc.paginas.iter().flat_map(textos).collect();
         // A peça de 6 mm sai com índice fora, linha de chamada e posição na legenda.
@@ -735,7 +804,7 @@ mod testes {
         }
         let plano = plano_de(&c);
         assert_eq!(plano.chapas.len(), 1);
-        let doc = monta_documento("Obra", "Perfil", &plano);
+        let doc = monta_documento("Obra", "Perfil", &plano, None);
         conferir_identificacao(&plano, &doc);
         let todos: Vec<String> = doc.paginas.iter().flat_map(textos).collect();
         assert!(!todos.iter().any(|t| t.contains("ver lista")), "{todos:?}");
@@ -771,7 +840,7 @@ mod testes {
             c.inserir(ch);
         }
         let plano = plano_de(&c);
-        let doc = monta_documento("Obra", "Perfil", &plano);
+        let doc = monta_documento("Obra", "Perfil", &plano, None);
         let paginas = por_chapa(&doc);
         for (chapa, (pagina, continuacao)) in plano.chapas.iter().zip(&paginas) {
             let legenda: Vec<&String> = pagina.iter().chain(continuacao).collect();
@@ -809,7 +878,7 @@ mod testes {
         }
         let plano = plano_de(&c);
         assert_eq!(plano.chapas.len(), 2);
-        let doc = monta_documento("Obra", "Perfil", &plano);
+        let doc = monta_documento("Obra", "Perfil", &plano, None);
         let todos: Vec<String> = doc.paginas.iter().flat_map(textos).collect();
         assert!(todos.iter().any(|t| t.starts_with("Chapa 1 de 2 ")));
         assert!(todos.iter().any(|t| t.starts_with("Chapa 2 de 2 ")));
@@ -825,9 +894,67 @@ mod testes {
         let mut c = cena();
         let ch = c.chapa(1, 500.0, 300.0, 18.0, Fitas::default());
         c.inserir(ch);
-        let doc = monta_documento("Obra", "Perfil", &plano_de(&c));
+        let doc = monta_documento("Obra", "Perfil", &plano_de(&c), None);
         let todos: Vec<String> = doc.paginas.iter().flat_map(textos).collect();
         assert!(!todos.iter().any(|t| t.contains("veio")));
+    }
+
+    #[test]
+    fn plano_de_nesting_diz_fresa_espaco_e_o_arquivo_de_cada_chapa() {
+        let mut c = cena();
+        let ch = c.chapa(1, 900.0, 600.0, 18.0, Fitas::default());
+        c.inserir(ch);
+        let mut perfil = perfis_de_fabrica().remove(2);
+        perfil.plano.nesting = Some(crate::perfil::ConfigNesting {
+            diametro_da_fresa: Some(med(6.0)),
+            folga: med(0.5),
+        });
+        let pecas = pecas_do_projeto(&c.projeto, &perfil);
+        let plano = planejar(&c.projeto, &perfil, &pecas).expect("plano");
+        let nomes: Vec<String> = (0..plano.chapas.len())
+            .map(|i| format!("chapas/chapa-{:02}.dxf", i + 1))
+            .collect();
+        let todos =
+            |doc: &Documento| -> Vec<String> { doc.paginas.iter().flat_map(textos).collect() };
+        let com = todos(&monta_documento("Obra", "Perfil X", &plano, Some(&nomes)));
+        assert!(
+            com.iter().any(|t| t == "Plano de nesting - Obra"),
+            "{com:?}"
+        );
+        assert!(
+            com.iter()
+                .any(|t| t.contains("fresa de 6 mm, espaço de 6,5 mm entre peças")),
+            "{com:?}"
+        );
+        assert!(!com.iter().any(|t| t.contains("serra")), "{com:?}");
+        assert!(
+            com.iter().any(|t| t.contains("Arranjo livre, não ótimo.")),
+            "{com:?}"
+        );
+        assert!(
+            com.iter()
+                .any(|t| t == "Arquivo DXF desta chapa: chapas/chapa-01.dxf"),
+            "{com:?}"
+        );
+        // Sem os arquivos (saída de chapas desligada): nada disso na página da chapa.
+        let sem = todos(&monta_documento("Obra", "Perfil X", &plano, None));
+        assert!(!sem.iter().any(|t| t.starts_with("Arquivo DXF")), "{sem:?}");
+        // O plano de serra continua com o título e o texto de hoje.
+        let serra = todos(&monta_documento("Obra", "Perfil X", &plano_de(&c), None));
+        assert!(
+            serra.iter().any(|t| t == "Plano de corte - Obra"),
+            "{serra:?}"
+        );
+        assert!(
+            serra.iter().any(|t| t.contains("serra de 4 mm")),
+            "{serra:?}"
+        );
+        assert!(
+            serra
+                .iter()
+                .any(|t| t.contains("Plano por faixas, não ótimo.")),
+            "{serra:?}"
+        );
     }
 
     #[test]
@@ -838,7 +965,7 @@ mod testes {
         let mut plano = plano_de(&c);
         plano.chapas[0].nome_material = "M".repeat(400);
         let obra = "Obra ".repeat(80);
-        let doc = monta_documento(&obra, &"P".repeat(300), &plano);
+        let doc = monta_documento(&obra, &"P".repeat(300), &plano, None);
         let largura = (LARGURA_MM - 2.0 * MARGEM) * PT;
         for pagina in &doc.paginas {
             for t in textos(pagina) {
@@ -882,7 +1009,7 @@ mod testes {
             por_material: linhas,
             aproveitamento_total: 0.0,
         };
-        let doc = monta_documento("Obra", "Perfil", &plano);
+        let doc = monta_documento("Obra", "Perfil", &plano, None);
         assert_eq!(doc.paginas.len(), 2);
         let primeira = textos(&doc.paginas[0]);
         let segunda = textos(&doc.paginas[1]);

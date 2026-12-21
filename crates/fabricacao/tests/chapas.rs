@@ -166,3 +166,16 @@ fn chapas_sem_nesting_nao_passam_na_validacao() {
     let e = comum::exemplo();
     assert!(exportar(&e.projeto, &p, DATA, &BTreeSet::new()).is_err());
 }
+
+#[test]
+fn resumo_lista_cada_chapa_com_arquivo_material_e_pecas() {
+    let p = perfil_de_chapas();
+    let x = exportar_com_ciencia(&p);
+    let resumo = String::from_utf8(x.arquivos["resumo.txt"].clone()).expect("texto");
+    assert!(resumo.contains("arquivo(s) em chapas/"), "{resumo}");
+    assert!(
+        resumo.contains("- chapas/chapa-01.dxf: material "),
+        "{resumo}"
+    );
+    assert!(x.arquivos.contains_key("plano.pdf"));
+}

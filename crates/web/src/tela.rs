@@ -1201,6 +1201,8 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
     // A órbita e a cena 3D são do projeto aberto: voltar à aba 3D mostra a mesma vista, sem montar
     // a cena de novo.
     let orbita = RwSignal::new(Orbita::INICIAL);
+    // Fora do wasm `Cena3d` é `()` (não há vista 3D): o clippy nativo acusaria `unit_arg`.
+    #[allow(clippy::unit_arg)]
     let cena3d = StoredValue::new_local(Cena3d::default());
     view! {
         <section class="acoes-projeto" class:oculto=move || aba.get() == Aba::Tres>

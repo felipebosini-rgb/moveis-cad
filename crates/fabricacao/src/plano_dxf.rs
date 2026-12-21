@@ -20,6 +20,7 @@ use crate::peca::PecaFabricacao;
 use crate::perfil::{
     Camadas, ConfigUsinagem, FerramentaRasgo, MomentoDaUsinagem, Perfil, SobraSaiEm, Variaveis,
 };
+use crate::plano_corte::PecaPosicionada;
 use crate::verificacao::nome_face;
 
 pub(crate) type P = (i64, i64);
@@ -102,6 +103,24 @@ pub(crate) fn quadro(perfil: &Perfil, peca: &PecaFabricacao) -> Quadro {
             espessura,
         },
     }
+}
+
+/// Leva um ponto do quadro da peça (medidas de corte, ver [`quadro`]) para a chapa inteira, a
+/// **única** conta de posição na chapa (o DXF da chapa e os próximos PRs usam esta). A origem é o
+/// canto inferior esquerdo da chapa inteira (soma o refilo), e X corre ao longo do comprimento
+/// dela. Peça não girada: o ponto só anda com a posição dela. Peça girada: gira 90 graus no sentido
+/// anti-horário, `(largura - y, x)`. Nunca a transposição `(y, x)`: ela espelha a peça, e os furos
+/// sairiam do lado errado.
+// Usada pelo DXF da chapa (a parte seguinte); até lá só os testes a chamam.
+#[allow(dead_code)]
+pub(crate) fn ponto_na_chapa(q: &Quadro, peca: &PecaPosicionada, refilo: Medida, (px, py): P) -> P {
+    let (cx, cy) = if peca.girada {
+        (q.larg - py, px)
+    } else {
+        (px, py)
+    };
+    let r = um(refilo);
+    (cx + um(peca.x) + r, cy + um(peca.y) + r)
 }
 
 /// Por que uma usinagem não vai ao DXF.
@@ -682,6 +701,86 @@ fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem) -> Destino {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    /// Quadro de uma peça de corte de 1000 x 500, com origem no canto da peça.
+    fn quadro_de_1000_por_500() -> Quadro {
+        quadro(1_000, 500)
+    }
+
+    /// Peça posicionada em (x, y) na área útil, sem girar ou girada (só o que o teste lê).
+    fn posicionada(x: i64, y: i64, girada: bool) -> crate::plano_corte::PecaPosicionada {
+        crate::plano_corte::PecaPosicionada {
+            indice: 0,
+            numero: "A-01-01".to_owned(),
+            x: Medida::de_um(x as i32),
+            y: Medida::de_um(y as i32),
+            comprimento: Medida::de_um(if girada { 500 } else { 1_000 }),
+            largura: Medida::de_um(if girada { 1_000 } else { 500 }),
+            girada,
+        }
+    }
+
+    #[test]
+    fn ponto_sem_giro_soma_a_posicao_e_o_refilo() {
+        let q = quadro_de_1000_por_500();
+        let p = posicionada(100, 200, false);
+        assert_eq!(
+            ponto_na_chapa(&q, &p, Medida::de_um(10), (30, 40)),
+            (140, 250)
+        );
+    }
+
+    #[test]
+    fn ponto_girado_gira_90_graus_anti_horario() {
+        let q = quadro_de_1000_por_500();
+        // (x, y) do quadro vai a (largura - y, x): o canto (0, 0) da peça vai ao canto inferior
+        // direito da peça girada, e (comprimento, 0) vai ao canto superior direito.
+        let p = posicionada(100, 200, true);
+        assert_eq!(
+            ponto_na_chapa(&q, &p, Medida::de_um(10), (0, 0)),
+            (100 + 500 + 10, 200 + 10)
+        );
+        assert_eq!(
+            ponto_na_chapa(&q, &p, Medida::de_um(10), (1_000, 0)),
+            (100 + 500 + 10, 200 + 1_000 + 10)
+        );
+    }
+
+    #[test]
+    fn giro_nao_espelha_a_peca_assimetrica() {
+        // Furo perto de um só canto (100, 80) numa peça de 1000 x 500. Três pontos não
+        // coincidentes: o sentido (sinal da área orientada) se conserva no giro, e a
+        // transposição (y, x), que espelha, o inverte. Sem o giro, a mesma conta não bate.
+        let q = quadro_de_1000_por_500();
+        let pontos = [(100, 80), (0, 0), (1_000, 500)];
+        let sinal = |a: P, b: P, c: P| {
+            let cruz = i128::from(b.0 - a.0) * i128::from(c.1 - a.1)
+                - i128::from(b.1 - a.1) * i128::from(c.0 - a.0);
+            cruz.signum()
+        };
+        let original = sinal(pontos[0], pontos[1], pontos[2]);
+        assert_ne!(original, 0);
+        let refilo = Medida::de_um(0);
+        let girada = posicionada(0, 0, true);
+        let girados: Vec<P> = pontos
+            .iter()
+            .map(|&pt| ponto_na_chapa(&q, &girada, refilo, pt))
+            .collect();
+        assert_eq!(sinal(girados[0], girados[1], girados[2]), original);
+        // A transposição espelharia: sinal trocado.
+        let transpostos: Vec<P> = pontos.iter().map(|&(x, y)| (y, x)).collect();
+        assert_eq!(
+            sinal(transpostos[0], transpostos[1], transpostos[2]),
+            -original
+        );
+        // O furo da peça girada cai dentro da pegada dela: 500 de largura (x) e 1000 de altura (y).
+        let furo = ponto_na_chapa(&q, &girada, refilo, (100, 80));
+        assert!(
+            (0..=500).contains(&furo.0) && (0..=1_000).contains(&furo.1),
+            "{furo:?}"
+        );
+        assert_eq!(furo, (500 - 80, 100));
+    }
 
     #[test]
     fn retangulo_de_rasgo_horizontal() {

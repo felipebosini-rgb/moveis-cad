@@ -19,6 +19,9 @@ pub struct Grade {
     ny: usize,
     /// Menor z que a ferramenta alcançou em cada célula (0 = intacta). Índice `j * nx + i`.
     fundo: Vec<i64>,
+    /// Amostras de rápidos que entraram em material (o disco da ferramenta encontrou uma célula
+    /// com o topo acima da ponta): `(x, y, z)` em micrômetros da chapa. Vazio é o certo.
+    rapidos_em_material: Vec<(i64, i64, i64)>,
 }
 
 impl Grade {
@@ -39,6 +42,7 @@ impl Grade {
             nx,
             ny,
             fundo: vec![0; nx * ny],
+            rapidos_em_material: Vec::new(),
         }
     }
 
@@ -60,7 +64,14 @@ impl Grade {
         let mut atual: Option<(f64, f64, f64)> = None;
         for m in movimentos {
             match *m {
-                Movimento::Rapido { x, y, z } | Movimento::Corte { x, y, z, .. } => {
+                Movimento::Rapido { x, y, z } => {
+                    let fim = (x as f64 - ox, y as f64 - oy, z as f64);
+                    let ini = atual.unwrap_or(fim);
+                    self.conferir_rapido(ini, fim, diametro);
+                    self.linha(ini, fim, diametro);
+                    atual = Some(fim);
+                }
+                Movimento::Corte { x, y, z, .. } => {
                     let fim = (x as f64 - ox, y as f64 - oy, z as f64);
                     let ini = atual.unwrap_or(fim);
                     self.linha(ini, fim, diametro);
@@ -85,6 +96,52 @@ impl Grade {
                         diametro,
                     );
                     atual = Some(fim);
+                }
+            }
+        }
+    }
+
+    /// Os rápidos que entraram em material (ver o campo). Vazio é o certo: nenhum rápido passa
+    /// dentro de material.
+    pub fn rapidos_em_material(&self) -> &[(i64, i64, i64)] {
+        &self.rapidos_em_material
+    }
+
+    /// Confere um rápido: se alguma amostra dele, com o disco da ferramenta, bate numa célula cujo
+    /// topo (o `fundo` dela) está acima da ponta, o rápido passa dentro de material.
+    fn conferir_rapido(&mut self, ini: (f64, f64, f64), fim: (f64, f64, f64), diametro: i64) {
+        let (dx, dy, dz) = (fim.0 - ini.0, fim.1 - ini.1, fim.2 - ini.2);
+        let comprimento = (dx * dx + dy * dy + dz * dz).sqrt();
+        let n = (comprimento / self.amostra()).ceil().max(1.0) as usize;
+        let raio = diametro as f64 / 2.0;
+        let passo = self.passo as f64;
+        for k in 0..=n {
+            let t = k as f64 / n as f64;
+            let (px, py, pz) = (ini.0 + dx * t, ini.1 + dy * t, ini.2 + dz * t);
+            let z = pz.round() as i64;
+            let i_lo = ((px - raio) / passo - 0.5).ceil().max(0.0) as usize;
+            let i_hi = ((px + raio) / passo - 0.5)
+                .floor()
+                .min((self.nx - 1) as f64);
+            let j_lo = ((py - raio) / passo - 0.5).ceil().max(0.0) as usize;
+            let j_hi = ((py + raio) / passo - 0.5)
+                .floor()
+                .min((self.ny - 1) as f64);
+            if i_hi < 0.0 || j_hi < 0.0 {
+                continue;
+            }
+            for j in j_lo..=(j_hi as usize) {
+                for i in i_lo..=(i_hi as usize) {
+                    let (cx, cy) = (
+                        i as f64 * passo + passo / 2.0,
+                        j as f64 * passo + passo / 2.0,
+                    );
+                    let (ex, ey) = (cx - px, cy - py);
+                    if ex * ex + ey * ey <= raio * raio && z < self.fundo[j * self.nx + i] {
+                        self.rapidos_em_material
+                            .push((px.round() as i64, py.round() as i64, z));
+                        return;
+                    }
                 }
             }
         }

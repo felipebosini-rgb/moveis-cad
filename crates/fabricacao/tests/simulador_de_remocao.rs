@@ -229,3 +229,87 @@ fn circulo_inteiro_corta_so_o_anel() {
     assert_eq!(g.fundo_em(c.0 + mm(10.0), c.1), 0, "meio do raio");
     assert_eq!(g.fundo_em(c.0 + mm(30.0), c.1), 0, "fora do anel");
 }
+
+#[test]
+fn rapido_dentro_de_material_e_acusado_pelo_simulador() {
+    // Chapa intacta: um rápido a 1 mm abaixo do topo (dentro do material) passa por ela e é acusado.
+    let mut g = grade();
+    g.executar(
+        &[
+            Movimento::Rapido {
+                x: mm(10.0),
+                y: mm(10.0),
+                z: mm(-1.0),
+            },
+            Movimento::Rapido {
+                x: mm(190.0),
+                y: mm(10.0),
+                z: mm(-1.0),
+            },
+        ],
+        mm(6.0),
+    );
+    assert!(!g.rapidos_em_material().is_empty());
+}
+
+#[test]
+fn rapido_acima_da_chapa_ou_sobre_o_corte_nao_e_acusado() {
+    // Acima da chapa inteira (10 mm), o rápido não acusa nada.
+    let mut g = grade();
+    g.executar(
+        &[
+            Movimento::Rapido {
+                x: mm(10.0),
+                y: mm(10.0),
+                z: mm(10.0),
+            },
+            Movimento::Rapido {
+                x: mm(190.0),
+                y: mm(10.0),
+                z: mm(10.0),
+            },
+        ],
+        mm(6.0),
+    );
+    assert!(g.rapidos_em_material().is_empty());
+    // Depois de uma ranhura de 6 mm cortada a -5 mm, o rápido a -2 mm corre sobre o fundo dela,
+    // pelo meio, sem tocar o material ao lado: também não acusa.
+    let mut g = grade();
+    g.executar(
+        &[
+            Movimento::Rapido {
+                x: mm(10.0),
+                y: mm(100.0),
+                z: mm(10.0),
+            },
+            Movimento::Corte {
+                x: mm(10.0),
+                y: mm(100.0),
+                z: mm(-5.0),
+                avanco: 3_000,
+            },
+            Movimento::Corte {
+                x: mm(150.0),
+                y: mm(100.0),
+                z: mm(-5.0),
+                avanco: 3_000,
+            },
+            Movimento::Rapido {
+                x: mm(150.0),
+                y: mm(100.0),
+                z: mm(-2.0),
+            },
+            Movimento::Rapido {
+                x: mm(50.0),
+                y: mm(100.0),
+                z: mm(-2.0),
+            },
+        ],
+        mm(6.0),
+    );
+    assert!(
+        g.rapidos_em_material().is_empty(),
+        "{:?}",
+        g.rapidos_em_material()
+    );
+}

@@ -8,6 +8,7 @@ use comum::{
     cadastro_de_maquina, mm, projeto_com_ferragem, projeto_de_pecas_com_usinagens,
     projeto_de_uma_peca,
 };
+use std::f64::consts::PI;
 
 /// Micrômetros de uma medida em mm (o simulador e a trajetória usam `i64`).
 fn um(v: f64) -> i64 {
@@ -460,11 +461,94 @@ fn poligono_da_peca(t: &Trajetorias, pontos: &[(f64, f64)]) -> Vec<(i64, i64)> {
     pontos.iter().map(|&p| na_chapa_da_peca(t, p)).collect()
 }
 
-/// Perto de um vértice do polígono (menos de um raio de fresa de 6 mm): ali a fresa redonda não
-/// alcança o canto, e o resíduo (que o alívio de canto tira) fica fora da conta do teste.
-fn perto_de_vertice(p: (i64, i64), poli: &[(i64, i64)]) -> bool {
-    poli.iter()
-        .any(|&v| ((p.0 - v.0) as f64).hypot((p.1 - v.1) as f64) < um(3.0) as f64)
+/// Cantos onde a fresa redonda deixa resíduo ao cortar a região de `poli` (na chapa, em µm): cada
+/// vértice cuja região cortada tem ângulo `a` menor que π. `por_dentro` é a região de dentro do
+/// polígono (rebaixo, recorte interno); senão, a de fora (entalhe na borda). Vértice sobre a borda
+/// da peça (`caixa`, a da peça na chapa) não deixa resíduo: a fresa passa da borda. Devolve
+/// `(vértice, a)`.
+fn cantos_do_residuo(
+    poli: &[(i64, i64)],
+    por_dentro: bool,
+    caixa: (i64, i64, i64, i64),
+) -> Vec<((i64, i64), f64)> {
+    let n = poli.len();
+    let dobro_area: f64 = (0..n)
+        .map(|i| {
+            let (a, b) = (poli[i], poli[(i + 1) % n]);
+            (a.0 as f64) * (b.1 as f64) - (b.0 as f64) * (a.1 as f64)
+        })
+        .sum();
+    let sentido = if dobro_area > 0.0 { 1.0 } else { -1.0 };
+    (0..n)
+        .filter_map(|i| {
+            let (p, c, q) = (poli[(i + n - 1) % n], poli[i], poli[(i + 1) % n]);
+            let (ax, ay) = ((c.0 - p.0) as f64, (c.1 - p.1) as f64);
+            let (bx, by) = ((q.0 - c.0) as f64, (q.1 - c.1) as f64);
+            // Giro positivo = volta à esquerda, convexa para um polígono anti-horário.
+            let giro = sentido * (ax * by - ay * bx).atan2(ax * bx + ay * by);
+            let interno = PI - giro;
+            let a = if por_dentro {
+                interno
+            } else {
+                2.0 * PI - interno
+            };
+            let na_borda = c.0 == caixa.0 || c.0 == caixa.2 || c.1 == caixa.1 || c.1 == caixa.3;
+            (a < PI - 1e-9 && !na_borda).then_some((c, a))
+        })
+        .collect()
+}
+
+/// Resíduo previsto, em mm²: `r²·(cot(a/2) − (π−a)/2)` por canto de ângulo `a` (a fórmula da
+/// abertura, ver `varredura.rs`).
+fn residuo_previsto(cantos: &[((i64, i64), f64)], raio_mm: f64) -> f64 {
+    cantos
+        .iter()
+        .map(|&(_, a)| raio_mm * raio_mm * (1.0 / (a / 2.0).tan() - (PI - a) / 2.0))
+        .sum()
+}
+
+/// Prova o resíduo de uma região. As células que deviam ter saído (`deve`, e não chegaram a `ate`
+/// com a `tolerancia`) só podem estar perto dos cantos previstos, a até `r / sen(a/2)` do vértice,
+/// e a área delas não passa da fórmula, mais 1 mm² e 0,5 mm² por canto (folga da grade de 0,5 mm).
+/// Com o alívio de canto ligado, o resíduo previsto é zero.
+fn provar_residuo(
+    g: &Grade,
+    deve: impl Fn(i64, i64) -> bool,
+    ate: i64,
+    tolerancia: i64,
+    cantos: &[((i64, i64), f64)],
+    raio_mm: f64,
+    alivio: bool,
+) {
+    let sobra = g.faltou(deve, ate, tolerancia);
+    let raio = um(raio_mm) as f64;
+    let na_zona = |p: (i64, i64)| {
+        cantos
+            .iter()
+            .any(|&(c, a)| dist(p, c) <= raio / (a / 2.0).sin())
+    };
+    let fora: Vec<_> = sobra
+        .iter()
+        .filter(|&&(x, y, _)| !na_zona((x, y)))
+        .collect();
+    assert!(
+        fora.is_empty(),
+        "resíduo fora dos cantos previstos: {:?}",
+        &fora[..fora.len().min(5)]
+    );
+    let passo_mm = g.passo() as f64 / 1_000.0;
+    let area = sobra.len() as f64 * passo_mm * passo_mm;
+    let previsto = if alivio {
+        0.0
+    } else {
+        residuo_previsto(cantos, raio_mm)
+    };
+    let folga = 1.0 + 0.5 * cantos.len() as f64;
+    assert!(
+        area <= previsto + folga,
+        "resíduo de {area:.2} mm², a fórmula prevê {previsto:.2} mm² ({} cantos)",
+        cantos.len()
+    );
 }
 
 /// Dentro do polígono (regra de cruzamentos).
@@ -551,12 +635,11 @@ fn entalhe_na_borda_entra_no_contorno_e_o_caminho_contorna_ele() {
     // A faixa fora da linha, até 2,25 mm dela, sai toda até o fundo.
     let faixa = |x: i64, y: i64| {
         let p = (x, y);
-        !dentro_do_poligono(p, &linha)
-            && dist_a_borda(p, &linha) <= um(2.25) as f64
-            && !perto_de_vertice(p, &linha)
+        !dentro_do_poligono(p, &linha) && dist_a_borda(p, &linha) <= um(2.25) as f64
     };
-    let falta = g.faltou(faixa, um(-18.5), um(0.5));
-    assert!(falta.is_empty(), "faltou a faixa de corte: {}", falta.len());
+    // O canto do entalhe (reentrante na peça) é o único que deixa resíduo: 90°, raio de 3 mm.
+    let cantos = cantos_do_residuo(&linha, false, retangulo_no_plano(&t));
+    provar_residuo(&g, faixa, um(-18.5), um(0.5), &cantos, 3.0, false);
 }
 
 #[test]
@@ -600,16 +683,10 @@ fn recorte_interno_sai_com_caminho_para_dentro_do_miolo() {
     // O anel dentro do furo, até 2,25 mm da borda dele, sai até o fundo.
     let anel = |x: i64, y: i64| {
         let p = (x, y);
-        dentro_do_poligono(p, &furo)
-            && dist_a_borda(p, &furo) <= um(2.25) as f64
-            && !perto_de_vertice(p, &furo)
+        dentro_do_poligono(p, &furo) && dist_a_borda(p, &furo) <= um(2.25) as f64
     };
-    let falta = g.faltou(anel, um(-18.5), um(0.5));
-    assert!(
-        falta.is_empty(),
-        "o anel do recorte não saiu: {}",
-        falta.len()
-    );
+    let cantos = cantos_do_residuo(&furo, true, retangulo_no_plano(&t));
+    provar_residuo(&g, anel, um(-18.5), um(0.5), &cantos, 3.0, false);
 }
 
 #[test]
@@ -713,12 +790,16 @@ fn rasgo_de_ponta_a_ponta_sai_com_a_largura_e_passa_das_bordas() {
         &t,
         &[(0.5, 70.5), (199.5, 70.5), (199.5, 79.5), (0.5, 79.5)],
     );
-    let faltou = g.faltou(
-        |x, y| dentro_do_poligono((x, y), &miolo) && !perto_de_vertice((x, y), &vertices),
+    let cantos = cantos_do_residuo(&vertices, true, retangulo_no_plano(&t));
+    provar_residuo(
+        &g,
+        |x, y| dentro_do_poligono((x, y), &miolo),
         um(-5.0),
         um(0.5),
+        &cantos,
+        4.0,
+        false,
     );
-    assert!(faltou.is_empty(), "faltou no rasgo: {}", faltou.len());
     assert!(
         g.abaixo_de(um(-5.0) - um(0.5)).is_empty(),
         "passou da profundidade"
@@ -759,12 +840,16 @@ fn rasgo_da_largura_da_fresa_sai_pelo_eixo_sem_sobrar_parede() {
         &t,
         &[(30.5, 71.5), (169.5, 71.5), (169.5, 78.5), (30.5, 78.5)],
     );
-    let faltou = g.faltou(
-        |x, y| dentro_do_poligono((x, y), &miolo) && !perto_de_vertice((x, y), &vertices),
+    let cantos = cantos_do_residuo(&vertices, true, retangulo_no_plano(&t));
+    provar_residuo(
+        &g,
+        |x, y| dentro_do_poligono((x, y), &miolo),
         um(-5.0),
         um(0.5),
+        &cantos,
+        4.0,
+        false,
     );
-    assert!(faltou.is_empty(), "faltou no rasgo: {}", faltou.len());
 }
 
 #[test]
@@ -804,12 +889,16 @@ fn rebaixo_no_meio_da_peca_sai_ate_a_profundidade_e_nao_passa_da_parede() {
         &t,
         &[(70.5, 55.5), (129.5, 55.5), (129.5, 94.5), (70.5, 94.5)],
     );
-    let faltou = g.faltou(
-        |x, y| dentro_do_poligono((x, y), &miolo) && !perto_de_vertice((x, y), &vertices),
+    let cantos = cantos_do_residuo(&vertices, true, retangulo_no_plano(&t));
+    provar_residuo(
+        &g,
+        |x, y| dentro_do_poligono((x, y), &miolo),
         um(-5.0),
         um(0.5),
+        &cantos,
+        4.0,
+        false,
     );
-    assert!(faltou.is_empty(), "faltou no rebaixo: {}", faltou.len());
 }
 
 #[test]
@@ -834,15 +923,15 @@ fn rebaixo_aberto_na_borda_nao_deixa_resto_na_ponta() {
     );
     let vertices = poligono_da_peca(&t, &pontos);
     let miolo = poligono_da_peca(&t, &[(0.5, 40.5), (59.5, 40.5), (59.5, 79.5), (0.5, 79.5)]);
-    let faltou = g.faltou(
-        |x, y| dentro_do_poligono((x, y), &miolo) && !perto_de_vertice((x, y), &vertices),
+    let cantos = cantos_do_residuo(&vertices, true, retangulo_no_plano(&t));
+    provar_residuo(
+        &g,
+        |x, y| dentro_do_poligono((x, y), &miolo),
         um(-5.0),
         um(0.5),
-    );
-    assert!(
-        faltou.is_empty(),
-        "sobrou material na borda: {}",
-        faltou.len()
+        &cantos,
+        4.0,
+        false,
     );
 }
 
@@ -892,12 +981,16 @@ fn recorte_interno_pequeno_e_varrido_e_nao_sobra_miolo() {
         &t,
         &[(90.5, 65.5), (109.5, 65.5), (109.5, 84.5), (90.5, 84.5)],
     );
-    let faltou = g.faltou(
-        |x, y| dentro_do_poligono((x, y), &interior) && !perto_de_vertice((x, y), &vertices),
+    let cantos = cantos_do_residuo(&vertices, true, retangulo_no_plano(&t));
+    provar_residuo(
+        &g,
+        |x, y| dentro_do_poligono((x, y), &interior),
         um(-18.5),
         um(0.5),
+        &cantos,
+        3.0,
+        false,
     );
-    assert!(faltou.is_empty(), "sobrou miolo: {}", faltou.len());
 }
 
 #[test]
@@ -1323,4 +1416,114 @@ fn furo_escareado_sai_reto_e_tem_um_aviso_fb022_por_peca() {
     for op in furos(&t) {
         assert_eq!(fundo_da_operacao(op), um(-12.0));
     }
+}
+
+#[test]
+fn alivio_de_canto_tira_o_residuo_do_entalhe() {
+    // O entalhe da prova do contorno, com o alívio ligado: o canto reentrante também é alcançado
+    // pela fresa, e a faixa não tem resíduo além da folga da grade.
+    let entalhe = recorte(&[
+        (160.0, 100.0),
+        (200.0, 100.0),
+        (200.0, 150.0),
+        (160.0, 150.0),
+    ]);
+    let projeto = projeto_de_uma_peca(vec![entalhe], 200.0, 150.0, 18.0);
+    let mut com_alivio = perfil();
+    com_alivio.usinagem.alivio_de_canto = Some(mm(6.0));
+    let t = trajetorias_do_projeto(&projeto, &com_alivio);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let op = operacoes(&t)[0];
+    let linha = poligono_da_peca(
+        &t,
+        &[
+            (0.0, 0.0),
+            (200.0, 0.0),
+            (200.0, 100.0),
+            (160.0, 100.0),
+            (160.0, 150.0),
+            (0.0, 150.0),
+        ],
+    );
+    let peca = retangulo_no_plano(&t);
+    let mut g = Grade::janela(
+        peca.0 - um(10.0),
+        peca.1 - um(10.0),
+        um(220.0),
+        um(220.0),
+        um(0.5),
+    );
+    g.executar(&op.movimentos, um(6.0));
+    let faixa = |x: i64, y: i64| {
+        let p = (x, y);
+        !dentro_do_poligono(p, &linha) && dist_a_borda(p, &linha) <= um(2.25) as f64
+    };
+    let cantos = cantos_do_residuo(&linha, false, peca);
+    provar_residuo(&g, faixa, um(-18.5), um(0.5), &cantos, 3.0, true);
+}
+
+#[test]
+fn alivio_de_canto_tira_o_residuo_do_recorte_interno() {
+    // O miolo de 20 x 20 mm pelo caminho (não pela varredura): com o alívio, os quatro cantos dele
+    // são alcançados e não sobra resíduo além da folga da grade.
+    let miolo_pontos = [(90.0, 65.0), (110.0, 65.0), (110.0, 85.0), (90.0, 85.0)];
+    let projeto = projeto_de_uma_peca(vec![recorte(&miolo_pontos)], 200.0, 150.0, 18.0);
+    let mut com_alivio = perfil();
+    com_alivio.usinagem.alivio_de_canto = Some(mm(6.0));
+    let t = trajetorias_do_projeto(&projeto, &com_alivio);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ops = do_tipo(&t, TipoDeOperacao::Recorte);
+    assert_eq!(ops.len(), 1, "um recorte");
+    let g = simular_na_peca(&t, ops[0], 6.0);
+    let miolo = poligono_da_peca(&t, &miolo_pontos);
+    let anel = |x: i64, y: i64| {
+        let p = (x, y);
+        dentro_do_poligono(p, &miolo) && dist_a_borda(p, &miolo) <= um(2.25) as f64
+    };
+    let cantos = cantos_do_residuo(&miolo, true, retangulo_no_plano(&t));
+    provar_residuo(&g, anel, um(-18.5), um(0.5), &cantos, 3.0, true);
+}
+
+#[test]
+fn nenhum_rapido_passa_dentro_de_material_em_toda_a_peca() {
+    // Furo, rasgo, rebaixo e recorte numa peça só, na ordem da chapa, e depois o contorno: a chapa
+    // vai sendo cortada operação por operação, e nenhum rápido passa dentro do material que sobrou.
+    let projeto = projeto_de_uma_peca(
+        vec![
+            furo(20.0, 20.0, 8.0, 10.0, false),
+            rasgo((30.0, 75.0), (90.0, 75.0), 10.0, 5.0),
+            rebaixo(
+                &[(110.0, 40.0), (150.0, 40.0), (150.0, 70.0), (110.0, 70.0)],
+                5.0,
+            ),
+            recorte(&[(60.0, 110.0), (80.0, 110.0), (80.0, 130.0), (60.0, 130.0)]),
+        ],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ferramentas = perfil().maquina.expect("maquina").ferramentas;
+    let r = retangulo_no_plano(&t);
+    let m = um(10.0);
+    let mut g = Grade::janela(
+        r.0 - m,
+        r.1 - m,
+        r.2 - r.0 + 2 * m,
+        r.3 - r.1 + 2 * m,
+        um(0.5),
+    );
+    for op in operacoes(&t) {
+        let f = ferramentas
+            .iter()
+            .find(|f| f.posicao == op.ferramenta)
+            .expect("a ferramenta da operação está no cadastro");
+        g.executar(&op.movimentos, i64::from(f.diametro.um()));
+    }
+    assert!(
+        g.rapidos_em_material().is_empty(),
+        "rápido dentro de material: {:?}",
+        &g.rapidos_em_material()[..g.rapidos_em_material().len().min(5)]
+    );
 }

@@ -20,6 +20,13 @@
 //! | FB015 | Chapa com veio cadastrada com comprimento menor que a largura (o veio corre ao longo do comprimento: provável cadastro com as medidas trocadas) | Aviso |
 //! | FB016 | Peça com fitas inclinadas (arestas de recorte com fita, o canto diagonal) de materiais diferentes: o orçamento conta só a de maior comprimento | Aviso |
 //! | FB017 | Com o DXF por chapa: usinagem do verso e furo de borda que não vão ao DXF da chapa (se fazem depois do corte), uma por peça | Aviso |
+//! | FB018 | Falta ferramenta para a operação: sem fresa de contorno, rasgo, rebaixo ou furo que sirva (diâmetro, uso ou comprimento), ou falta `maquina.corte` | Erro (só a trajetória) |
+//! | FB019 | Fresa grande demais ou geometria que não sai: fresa mais larga que o rasgo, rebaixo ou recorte, raio maior que o espaço entre peças numa ponta aberta na borda, recorte que divide a peça, ou erro interno da conferência final | Erro (só a trajetória) |
+//! | FB020 | Peça pequena (menos de `area_da_peca_pequena` cm²) sem pele: o vácuo segura pouco, uma por peça | Aviso |
+//! | FB021 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só a trajetória) |
+//!
+//! A conferência final da trajetória (nenhum movimento abaixo de espessura mais passar, nenhum rápido
+//! abaixo da altura segura) não é uma trava de cadastro: um desvio é erro interno, e vira `FB019`.
 //!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
 //! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na
@@ -195,6 +202,11 @@ impl Verificacao {
 /// arquivo. Quem decide se a chapa sai com trajetória é [`crate::trajetoria`].
 pub(crate) fn achado_da_trajetoria(codigo: &'static str, mensagem: String) -> Verificacao {
     Verificacao::nova(codigo, Nivel::Erro, mensagem).bloqueando(Saidas::NENHUMA)
+}
+
+/// Aviso da trajetória (`FB020`): pede ciência, não bloqueia a trajetória.
+pub(crate) fn aviso_da_trajetoria(codigo: &'static str, mensagem: String) -> Verificacao {
+    Verificacao::nova(codigo, Nivel::Aviso, mensagem)
 }
 
 /// O que o conjunto de verificações bloqueia: a união do `bloqueia` de cada erro.

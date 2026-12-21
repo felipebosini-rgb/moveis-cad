@@ -555,8 +555,10 @@ fn recorte_interno_sai_com_caminho_para_dentro_do_miolo() {
     let t = trajetoria(&projeto);
     assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
     let ops = operacoes(&t);
-    assert_eq!(ops.len(), 2, "o contorno e o recorte");
-    assert_eq!(ops[1].tipo, TipoDeOperacao::Recorte);
+    assert_eq!(ops.len(), 2, "o recorte e o contorno");
+    // Recortes vêm antes dos contornos na chapa.
+    assert_eq!(ops[0].tipo, TipoDeOperacao::Recorte);
+    assert_eq!(ops[1].tipo, TipoDeOperacao::Contorno);
     let peca = retangulo_no_plano(&t);
     let retangulo = poligono_da_peca(
         &t,
@@ -573,7 +575,7 @@ fn recorte_interno_sai_com_caminho_para_dentro_do_miolo() {
         um(220.0),
         um(0.5),
     );
-    g.executar(&ops[1].movimentos, um(6.0));
+    g.executar(&ops[0].movimentos, um(6.0));
     // Material (dentro do retângulo e fora do furo, a 0,25 mm das bordas): nada sai.
     let material = |p: (i64, i64)| {
         dentro_do_poligono(p, &retangulo)
@@ -918,4 +920,84 @@ fn alivio_de_canto_deixa_os_cantos_do_rebaixo_vivos() {
         "sobrou resíduo no canto: {}",
         faltou.len()
     );
+}
+
+#[test]
+fn ordem_da_chapa_e_furo_depois_rasgo_depois_contorno() {
+    let projeto = projeto_de_uma_peca(
+        vec![
+            rasgo((30.0, 75.0), (170.0, 75.0), 10.0, 5.0),
+            furo(20.0, 20.0, 8.0, 10.0, false),
+        ],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let tipos: Vec<TipoDeOperacao> = operacoes(&t).iter().map(|o| o.tipo).collect();
+    assert_eq!(
+        tipos,
+        vec![
+            TipoDeOperacao::Furo,
+            TipoDeOperacao::Rasgo,
+            TipoDeOperacao::Contorno
+        ]
+    );
+}
+
+#[test]
+fn peca_pequena_sem_pele_tem_aviso_fb020_e_a_trajetoria_sai() {
+    let projeto = projeto_de_uma_peca(vec![], 20.0, 20.0, 18.0);
+    let mut p = perfil();
+    if let Some(corte) = p.maquina.as_mut().and_then(|m| m.corte.as_mut()) {
+        corte.area_da_peca_pequena = 10;
+    }
+    let t = trajetorias_do_projeto(&projeto, &p);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    assert!(
+        t.verificacoes
+            .iter()
+            .any(|v| v.codigo == "FB020" && v.nivel == Nivel::Aviso),
+        "{:?}",
+        t.verificacoes
+    );
+    assert!(!t.chapas.is_empty(), "o aviso não bloqueia");
+}
+
+#[test]
+fn chapa_maior_que_a_mesa_e_fb021_sem_trajetoria() {
+    let projeto = projeto_de_uma_peca(vec![], 200.0, 150.0, 18.0);
+    let mut p = perfil();
+    if let Some(m) = p.maquina.as_mut() {
+        m.mesa.tamanho_x = mm(100.0);
+    }
+    let t = trajetorias_do_projeto(&projeto, &p);
+    assert_eq!(erros(&t), vec!["FB021"], "{:?}", t.verificacoes);
+    assert!(t.chapas.is_empty());
+}
+
+#[test]
+fn duzentas_pecas_saem_sem_erro_em_poucos_segundos_e_iguais_nas_duas_vezes() {
+    let projeto = comum::projeto_de_pecas(200, 150.0, 100.0, 18.0);
+    let inicio = std::time::Instant::now();
+    let t = trajetoria(&projeto);
+    let decorrido = inicio.elapsed();
+    assert!(
+        erros(&t).is_empty(),
+        "{:?}",
+        &t.verificacoes[..t.verificacoes.len().min(3)]
+    );
+    assert!(!t.chapas.is_empty());
+    let pecas_com_contorno = operacoes(&t)
+        .iter()
+        .filter(|o| o.tipo == TipoDeOperacao::Contorno)
+        .count();
+    assert_eq!(pecas_com_contorno, 200, "um contorno por peça");
+    assert!(
+        decorrido.as_secs_f64() < 10.0,
+        "200 peças levaram {decorrido:?} em debug"
+    );
+    let outra = trajetoria(&projeto);
+    assert_eq!(t, outra, "a mesma entrada dá a mesma trajetória");
 }

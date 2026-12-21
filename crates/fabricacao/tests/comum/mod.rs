@@ -422,8 +422,8 @@ pub fn cadastro_de_maquina() -> fabricacao::ConfigMaquina {
         };
     ConfigMaquina {
         mesa: Mesa {
-            tamanho_x: mm(2_440.0),
-            tamanho_y: mm(1_220.0),
+            tamanho_x: mm(2_750.0),
+            tamanho_y: mm(1_850.0),
             origem: Canto::InferiorEsquerdo,
             comprimento_da_chapa_em: EixoDaMesa::X,
             zero_z: ZeroZ::TopoDaChapa,
@@ -498,6 +498,40 @@ pub fn projeto_de_uma_peca(
             usinagens,
         );
         tx.inserir(peca);
+        Ok(())
+    })
+    .expect("montar o projeto de teste");
+    p
+}
+
+/// Um projeto com `n` peças iguais (`comprimento` por `largura`, espessura `espessura`), cada uma
+/// sem usinagem, todas no mesmo móvel: para medir a montagem de muitas peças.
+pub fn projeto_de_pecas(n: usize, comprimento: f64, largura: f64, espessura: f64) -> Projeto {
+    let mut p = Projeto::novo("Muitas peças");
+    p.transacao("muitas peças", |tx| {
+        let mdf = tx.inserir(chapa_mat("MDF Branco 18", espessura));
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 1,
+            nivel: None,
+            nome: "Sala".into(),
+            pe_direito: 2600.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let movel = tx.inserir_movel(movel(ambiente, "Armário"));
+        for i in 0..n {
+            let peca = chapa(
+                movel,
+                Papel::Base,
+                &format!("Peça {i}"),
+                (comprimento, largura, espessura),
+                mdf,
+                Veio::Indiferente,
+                so(None, None, None, None),
+                vec![],
+            );
+            tx.inserir(peca);
+        }
         Ok(())
     })
     .expect("montar o projeto de teste");

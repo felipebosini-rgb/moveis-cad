@@ -19,11 +19,12 @@ use varredura::Varredura;
 use modelo::{Face, Medida, Ponto2, Projeto, Usinagem};
 
 use crate::maquina::{ConfigCorte, ConfigMaquina, Ferramenta, SentidoDoCorte, UsoDaFresa};
+use crate::maquina::{EixoDaMesa, Mesa};
 use crate::peca::PecaFabricacao;
 use crate::perfil::Perfil;
 use crate::plano_corte::{PecaPosicionada, Plano, planejar};
 use crate::plano_dxf::{P, Quadro, ponto_na_chapa, quadro, um};
-use crate::verificacao::{Nivel, Verificacao, achado_da_trajetoria};
+use crate::verificacao::{Nivel, Verificacao, achado_da_trajetoria, aviso_da_trajetoria};
 use cavalier_contours::polyline::PlineSource;
 use contorno::{Ponto, mm};
 
@@ -205,8 +206,29 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
     });
     let mut chapas = Vec::new();
     let mut verificacoes = Vec::new();
+    let mesa = &maquina.mesa;
     for (indice, chapa) in plano.chapas.iter().enumerate() {
-        let mut operacoes = Vec::new();
+        let (cx, cy) = match mesa.comprimento_da_chapa_em {
+            EixoDaMesa::X => (chapa.comprimento, chapa.largura),
+            _ => (chapa.largura, chapa.comprimento),
+        };
+        if i64::from(cx.um()) > i64::from(mesa.tamanho_x.um())
+            || i64::from(cy.um()) > i64::from(mesa.tamanho_y.um())
+        {
+            verificacoes.push(achado_da_trajetoria(
+                "FB021",
+                format!(
+                    "a chapa {} ({} x {} mm) não cabe na mesa ({} x {} mm)",
+                    indice + 1,
+                    mm(i64::from(cx.um())),
+                    mm(i64::from(cy.um())),
+                    mm(i64::from(mesa.tamanho_x.um())),
+                    mm(i64::from(mesa.tamanho_y.um())),
+                ),
+            ));
+            continue;
+        }
+        let mut marcadas: Vec<Marcada> = Vec::new();
         for posicao in &chapa.pecas {
             let peca = &pecas[posicao.indice];
             let colocada = colocar(perfil, peca, posicao, chapa.refilo);
@@ -219,15 +241,53 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
                 espaco_entre_pecas,
                 alivio_de_canto: perfil.usinagem.alivio_de_canto.is_some(),
             };
+            let area = colocada.quadro.comp * colocada.quadro.larg;
             let ops = furos_da_peca(&ctx, &colocada).and_then(|mut ops| {
                 ops.append(&mut rebaixos_e_rasgos_da_peca(&ctx, &colocada)?);
-                ops.append(&mut contorno_da_peca(&ctx, &colocada)?);
-                Ok(ops)
+                let (mut contorno, pequena_sem_pele) = contorno_da_peca(&ctx, &colocada)?;
+                ops.append(&mut contorno);
+                Ok((ops, pequena_sem_pele))
             });
             match ops {
-                Ok(mut ops) => operacoes.append(&mut ops),
+                Ok((ops, pequena_sem_pele)) => {
+                    if pequena_sem_pele {
+                        verificacoes.push(aviso_da_trajetoria(
+                            "FB020",
+                            format!(
+                                "peça {}: pequena (menos de {} cm²) e sem pele: o vácuo segura pouco e a peça pode sair do lugar ao soltar o contorno",
+                                peca.numero, corte.area_da_peca_pequena
+                            ),
+                        ));
+                    }
+                    let com_pele = ops.iter().any(|o| o.tipo == TipoDeOperacao::SoltarPele);
+                    for op in ops {
+                        marcadas.push(Marcada {
+                            fase: fase_da_operacao(op.tipo, com_pele),
+                            ferramenta: op.ferramenta,
+                            area,
+                            op,
+                        });
+                    }
+                }
                 Err(erro) => verificacoes.push(achado_de(&erro)),
             }
+        }
+        // Ordem da chapa: fase (furos, rasgos e rebaixos, recortes, contornos), por ferramenta, e
+        // dentro da fase a peça menor antes. Empate mantém a ordem das peças (estável).
+        marcadas.sort_by_key(|m| (m.fase, m.ferramenta, m.area));
+        let operacoes: Vec<Operacao> = marcadas.into_iter().map(|m| m.op).collect();
+        if let Some(motivo) = fora_da_mesa(&operacoes, mesa) {
+            verificacoes.push(achado_da_trajetoria(
+                "FB021",
+                format!("chapa {}: {motivo}", indice + 1),
+            ));
+        }
+        let fundo = -(i64::from(chapa.espessura.um()) + corte_passar(corte));
+        if let Some(motivo) = conferir(&operacoes, fundo, altura_segura) {
+            verificacoes.push(achado_da_trajetoria(
+                "FB019",
+                format!("erro interno na chapa {}: {motivo}", indice + 1),
+            ));
         }
         chapas.push(TrajetoriaDaChapa {
             chapa: indice,
@@ -242,6 +302,87 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
         chapas,
         verificacoes,
     }
+}
+
+/// Uma operação com a chave de ordem da chapa.
+struct Marcada {
+    fase: (u8, u8),
+    ferramenta: u32,
+    area: i64,
+    op: Operacao,
+}
+
+/// Fase da operação na chapa: furos (0), rasgos e rebaixos (1), recortes (2) e contornos (3).
+/// Na fase de contorno, a peça pequena com pele vem antes (0), depois a volta que solta a pele
+/// (1), e as demais (2).
+fn fase_da_operacao(tipo: TipoDeOperacao, com_pele: bool) -> (u8, u8) {
+    match tipo {
+        TipoDeOperacao::Furo => (0, 0),
+        TipoDeOperacao::Rasgo | TipoDeOperacao::Rebaixo => (1, 0),
+        TipoDeOperacao::Recorte => (2, 0),
+        TipoDeOperacao::SoltarPele => (3, 1),
+        TipoDeOperacao::Contorno => (3, if com_pele { 0 } else { 2 }),
+    }
+}
+
+/// Quanto a fresa passa da chapa, em micrômetros.
+fn corte_passar(corte: &ConfigCorte) -> i64 {
+    i64::from(corte.passar_da_chapa.um())
+}
+
+/// O primeiro movimento que tira a fresa da mesa (o centro fora de `0..tamanho`), em mm na chapa.
+fn fora_da_mesa(ops: &[Operacao], mesa: &Mesa) -> Option<String> {
+    let (tx, ty) = (
+        i64::from(mesa.tamanho_x.um()),
+        i64::from(mesa.tamanho_y.um()),
+    );
+    for op in ops {
+        for m in &op.movimentos {
+            let (x, y) = match *m {
+                Movimento::Rapido { x, y, .. }
+                | Movimento::Corte { x, y, .. }
+                | Movimento::Arco { x, y, .. } => (x, y),
+            };
+            if x < 0 || y < 0 || x > tx || y > ty {
+                return Some(format!(
+                    "a fresa sai da mesa na peça {} ({} x {} mm): aumente o refilo, que é menor que o raio da fresa",
+                    op.peca,
+                    mm(x),
+                    mm(y)
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Conferência final de uma chapa: nenhum movimento abaixo de `fundo` (µm), e nenhum rápido abaixo
+/// da altura segura. Um desvio é erro interno: a trajetória não sai.
+fn conferir(ops: &[Operacao], fundo: i64, altura_segura: i64) -> Option<String> {
+    for op in ops {
+        for m in &op.movimentos {
+            let z = match *m {
+                Movimento::Rapido { z, .. } => {
+                    if z < altura_segura {
+                        return Some(format!(
+                            "rápido abaixo da altura segura na peça {}",
+                            op.peca
+                        ));
+                    }
+                    z
+                }
+                Movimento::Corte { z, .. } | Movimento::Arco { z, .. } => z,
+            };
+            if z < fundo {
+                return Some(format!(
+                    "movimento a {} mm, abaixo do fundo, na peça {}",
+                    mm(z),
+                    op.peca
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// O achado (`FB018`) de um erro da trajetória.
@@ -308,7 +449,7 @@ fn recortes_da_peca(c: &Colocada) -> Vec<Vec<Ponto>> {
 /// O contorno da peça e os recortes internos. O contorno é o retângulo menos os recortes de borda
 /// (booleana), deslocado um raio para fora. Cada recorte interno tem o próprio caminho, um raio
 /// para dentro dele. Peça pequena com pele: o contorno deixa a pele e uma volta leve a solta.
-fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajetoria> {
+fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<(Vec<Operacao>, bool), ErroTrajetoria> {
     let prof = ctx.espessura + ctx.passar();
     let pele = i64::from(ctx.corte.pele.um());
     let peca = c.peca.numero.clone();
@@ -411,7 +552,7 @@ fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajet
             prof,
         ));
     }
-    Ok(ops)
+    Ok((ops, pequena && pele == 0))
 }
 
 /// Ponto da peça (mm) levado à chapa inteira, em mm.

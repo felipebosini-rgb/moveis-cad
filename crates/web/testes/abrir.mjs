@@ -1,6 +1,7 @@
 // Teste de navegador do PWA: serve o dist do trunk, abre a página num iPad (1180x820, com toque) e
 // confere: a tela, o .axarq de exemplo (resumo e planta), a recusa de arquivo inválido e de arquivo
-// grande demais, o console, e o service worker. Também confere que o app abre SEM internet depois
+// grande demais, o console, e o service worker. (A guarda do projeto no iPad, a lista e a
+// recuperação ficam em opfs.mjs.) Também confere que o app abre SEM internet depois
 // da primeira visita, e que um build novo troca o cache (o cache do build antigo some).
 //
 // Uso (depois de `trunk build --release` em crates/web):
@@ -131,9 +132,20 @@ async function abrirExemplo(pagina) {
   return abrirArquivo(pagina, EXEMPLO);
 }
 
-// Envia um .axarq (o caminho dado) e devolve o resumo depois da planta carregar.
+// Importa um .axarq (o caminho dado) para o iPad, abre o projeto que acabou de entrar na lista e
+// devolve o resumo depois da planta carregar. (T0-c3: escolher o arquivo só guarda o projeto.)
 async function abrirArquivo(pagina, caminho) {
+  // Com um projeto aberto, volta à lista ("Projetos") antes de importar: a importação aparece lá.
+  const voltar = pagina.locator('button:has-text("Projetos")').first();
+  if (await voltar.isVisible().catch(() => false)) await voltar.click();
+  try {
+    await pagina.waitForSelector('h2:has-text("Projetos neste iPad")', { timeout: 30_000 });
+  } catch (erro) {
+    const texto = await pagina.innerText('body').catch(() => '(sem corpo)');
+    throw new Error(`a lista de projetos não apareceu; a tela mostra: "${texto.slice(0, 300)}"`);
+  }
   await pagina.setInputFiles('input[type=file]', caminho);
+  await pagina.locator('article.projeto').first().getByRole('button', { name: 'Abrir' }).click({ timeout: 30_000 });
   await pagina.waitForSelector('.resumo', { timeout: 30_000 });
   await pagina.waitForFunction(() => document.querySelector('img.planta-img')?.complete, null, {
     timeout: 30_000,

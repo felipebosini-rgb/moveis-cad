@@ -1,4 +1,4 @@
-//! Casca do PWA do Axiordos Arq no iPad (T0-c1): abre um `.axarq` e mostra o resumo e a planta.
+//! Casca do PWA do Axiordos Arq no iPad (T0-c1 a T0-c3): abre, guarda e mostra o projeto.
 //!
 //! - [`abrir`]: os bytes do `.axarq` viram o projeto (pelo `arquivo`, em memória).
 //! - [`resumo`]: os números do projeto para a tela.
@@ -8,16 +8,23 @@
 //! - [`relogio`]: o relógio do navegador para o `arquivo`.
 //! - [`vista_3d`]: a vista 3D com WebGPU num canvas (só no alvo do navegador).
 //! - [`tela`]: as telas em Leptos (só montam na página do navegador).
+//! - [`projetos`]: nomes dos projetos guardados (nome base seguro, nome livre).
+//! - [`guarda`]: o espelho em memória e a fila de gravação (sem web_sys).
+//! - [`opfs`]: o armazenamento do iPad, ligado ao worker `opfs-worker.js` (só no navegador).
 //!
-//! Só a lógica das cinco primeiras roda fora do navegador; o `cargo test -p web` cobre essa parte.
-//! Nada é gravado no aparelho nesta etapa: o projeto fica na memória da aba.
+//! Só a lógica roda fora do navegador (`abrir`, `gesto`, `orbita`, `planta`, `projetos`, `guarda`,
+//! `resumo`); o `cargo test -p web` cobre essa parte. Os projetos ficam guardados no OPFS do
+//! aparelho (T0-c3); o espelho em memória da aba é o que as telas leem.
 
 #![forbid(unsafe_code)]
 
 pub mod abrir;
 pub mod gesto;
+pub mod guarda;
+pub mod opfs;
 pub mod orbita;
 pub mod planta;
+pub mod projetos;
 pub mod relogio;
 pub mod resumo;
 pub mod tela;

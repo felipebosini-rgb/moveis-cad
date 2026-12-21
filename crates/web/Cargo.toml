@@ -21,6 +21,7 @@ js-sys.workspace = true
 # Só as features que o código usa (o resto fica desligado).
 web-sys = { workspace = true, features = [
     "Blob",
+    "BlobPropertyBag",
     "console",
     "Document",
     "DomRect",
@@ -29,15 +30,22 @@ web-sys = { workspace = true, features = [
     "EventTarget",
     "File",
     "FileList",
+    "FilePropertyBag",
+    "HtmlAnchorElement",
     "HtmlCanvasElement",
     "HtmlElement",
     "HtmlInputElement",
+    "MessageEvent",
     "MouseEvent",
     "Navigator",
     "Performance",
     "PointerEvent",
     "ResizeObserver",
+    "ShareData",
+    "StorageManager",
+    "Url",
     "Window",
+    "Worker",
 ] }
 
 # Vista 3D (T0-c2): só no alvo do navegador (o mesmo `cfg(target_arch = "wasm32")` do código). O `vista3d` vem

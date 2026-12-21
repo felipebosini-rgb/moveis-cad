@@ -240,8 +240,11 @@ fn validar_ferramenta(i: usize, f: &Ferramenta, erros: &mut Vec<ErroPerfil>) {
             format!("use mais que 0 e até {COMPRIMENTO_UTIL_MAXIMO_MM} mm"),
         ));
     }
-    if !(f.profundidade_por_passada.mm() > 0.0 && f.profundidade_por_passada <= f.comprimento_util)
-    {
+    // A passada só se compara com o comprimento útil quando ele mesmo está na faixa.
+    let comprimento_valido = faixa_mm(f.comprimento_util, COMPRIMENTO_UTIL_MAXIMO_MM);
+    let passada_valida = f.profundidade_por_passada.mm() > 0.0
+        && (!comprimento_valido || f.profundidade_por_passada <= f.comprimento_util);
+    if !passada_valida {
         erros.push(erro(
             &campo("profundidade_por_passada"),
             format!(
@@ -261,7 +264,13 @@ fn validar_ferramenta(i: usize, f: &Ferramenta, erros: &mut Vec<ErroPerfil>) {
             ));
         }
     }
-    if f.tipo == TipoFerramenta::Fresa && f.avanco_de_entrada > f.avanco_de_corte {
+    // O avanço de entrada só se compara com o de corte quando os dois estão na faixa.
+    let na_faixa = |a: u32| (1..=AVANCO_MAXIMO).contains(&a);
+    if f.tipo == TipoFerramenta::Fresa
+        && na_faixa(f.avanco_de_entrada)
+        && na_faixa(f.avanco_de_corte)
+        && f.avanco_de_entrada > f.avanco_de_corte
+    {
         erros.push(erro(
             &campo("avanco_de_entrada"),
             format!(
@@ -600,6 +609,40 @@ mod testes {
         c.ferramentas[0].avanco_de_entrada = 3_000;
         c.ferramentas[0].avanco_de_corte = 0;
         assert!(tem_campo(&c, "maquina.ferramentas[0].avanco_de_corte"));
+    }
+
+    #[test]
+    fn passada_nao_e_comparada_com_comprimento_util_invalido() {
+        // Comprimento útil zero: o erro é dele, não da passada, que está certa.
+        let mut c = base();
+        c.ferramentas[0].comprimento_util = um(0);
+        c.ferramentas[0].profundidade_por_passada = um(5_000);
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].comprimento_util"]);
+        // Passada zero ou negativa continua erro, com comprimento útil válido ou não.
+        c.ferramentas[0].profundidade_por_passada = um(0);
+        assert!(tem_campo(
+            &c,
+            "maquina.ferramentas[0].profundidade_por_passada"
+        ));
+        c.ferramentas[0].comprimento_util = um(22_000);
+        c.ferramentas[0].profundidade_por_passada = um(-1);
+        assert_eq!(
+            campos_de(&c),
+            ["maquina.ferramentas[0].profundidade_por_passada"]
+        );
+    }
+
+    #[test]
+    fn avanco_de_entrada_nao_e_comparado_com_corte_fora_da_faixa() {
+        // Corte zero: o erro é do corte. Não se manda mexer na entrada, que está certa.
+        let mut c = base();
+        c.ferramentas[0].avanco_de_entrada = 3_000;
+        c.ferramentas[0].avanco_de_corte = 0;
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].avanco_de_corte"]);
+        // Entrada fora da faixa já tem o próprio aviso: não ganha um segundo por comparação.
+        c.ferramentas[0].avanco_de_corte = 6_000;
+        c.ferramentas[0].avanco_de_entrada = 100_001;
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].avanco_de_entrada"]);
     }
 
     #[test]

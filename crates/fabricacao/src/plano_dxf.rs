@@ -111,8 +111,6 @@ pub(crate) fn quadro(perfil: &Perfil, peca: &PecaFabricacao) -> Quadro {
 /// dela. Peça não girada: o ponto só anda com a posição dela. Peça girada: gira 90 graus no sentido
 /// anti-horário, `(largura - y, x)`. Nunca a transposição `(y, x)`: ela espelha a peça, e os furos
 /// sairiam do lado errado.
-// Usada pelo DXF da chapa (a parte seguinte); até lá só os testes a chamam.
-#[allow(dead_code)]
 pub(crate) fn ponto_na_chapa(q: &Quadro, peca: &PecaPosicionada, refilo: Medida, (px, py): P) -> P {
     let (cx, cy) = if peca.girada {
         (q.larg - py, px)
@@ -121,6 +119,12 @@ pub(crate) fn ponto_na_chapa(q: &Quadro, peca: &PecaPosicionada, refilo: Medida,
     };
     let r = um(refilo);
     (cx + um(peca.x) + r, cy + um(peca.y) + r)
+}
+
+/// Furo de borda (furo horizontal, na face da borda da peça): o DXF da peça o leva no arquivo
+/// principal, mas na chapa a peça está cercada de material e o furo se faz depois do corte.
+pub(crate) fn furo_de_borda(u: &Usinagem) -> bool {
+    matches!(u, Usinagem::Furo { face, .. } if face.borda().is_some())
 }
 
 /// Por que uma usinagem não vai ao DXF.

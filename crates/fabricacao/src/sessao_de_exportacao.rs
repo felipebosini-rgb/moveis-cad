@@ -365,7 +365,7 @@ impl SessaoDeExportacao {
         let pasta = gravar_pasta(destino, &projeto.meta().nome, &self.perfil, data, &e)
             .map_err(|e| ErroDaSessao::Gravacao(e.to_string()))?;
         let ligadas = saidas_ligadas(&self.perfil);
-        let falhas = [e.erro_dxf, e.erro_etiquetas, e.erro_plano]
+        let falhas = [e.erro_dxf, e.erro_etiquetas, e.erro_plano, e.erro_chapas]
             .into_iter()
             .flatten()
             .collect();

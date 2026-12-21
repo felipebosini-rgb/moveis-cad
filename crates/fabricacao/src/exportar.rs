@@ -27,7 +27,9 @@
 //!
 //! Os caminhos são relativos e usam `/`: `lista.csv` (se o perfil liga a lista),
 //! `orcamento.csv` (se liga o orçamento) e `resumo.txt` (sempre). `dxf/<número>.dxf` e `dxf/<número>_verso.dxf` (se o perfil liga o DXF e nenhum erro de
-//! usinagem o bloqueia; ver [`crate::dxf`]). `etiquetas.pdf` (se o perfil liga as etiquetas e
+//! usinagem o bloqueia; ver [`crate::dxf`]). `chapas/chapa-NN.dxf`, um por chapa do plano (se o
+//! perfil liga `chapas` e nenhum erro de usinagem o bloqueia): as peças arranjadas na chapa
+//! inteira, com a face principal para cima. `etiquetas.pdf` (se o perfil liga as etiquetas e
 //! nenhum erro geral as bloqueia; ver [`crate::etiquetas`]): os furos só são marcados se a
 //! furação na etiqueta está liberada, senão a etiqueta sai sem furos e com o aviso
 //! "furação não liberada". `plano.pdf` (se o perfil liga o plano e nenhum erro geral o bloqueia; ver [`crate::plano_corte`]): não depende da
@@ -41,7 +43,7 @@ use std::path::{Component, Path, PathBuf};
 
 use modelo::Projeto;
 
-use crate::dxf::gerar_dxf;
+use crate::dxf::{gerar_dxf, gerar_dxf_chapas};
 use crate::etiquetas::gerar_etiquetas;
 use crate::lista::{escrever_lista, escrever_orcamento, linhas_da_lista, linhas_do_orcamento};
 use crate::peca::{FerragemAgregada, PecaFabricacao, ferragens_do_projeto, pecas_do_projeto};
@@ -76,6 +78,10 @@ pub struct Exportacao {
     /// Por que o plano de corte não saiu, se estava livre mas não foi possível montá-lo (por
     /// exemplo, material que não é chapa). Só o plano cai: o resto sai.
     pub erro_plano: Option<String>,
+    /// Por que as chapas (`chapas/chapa-NN.dxf`) não saíram, se estavam livres mas algo não
+    /// coube (nome de camada inválido, ou o plano não saiu: as chapas saem do mesmo plano). Só as
+    /// chapas caem: o resto sai.
+    pub erro_chapas: Option<String>,
 }
 
 /// Por que a exportação não saiu.
@@ -338,14 +344,14 @@ pub fn exportar(
     }
 
     // O plano de corte não depende da usinagem: só os erros gerais (que bloqueiam `plano`) o seguram.
+    // As chapas saem do mesmo plano: se ele não sai, elas também não saem.
+    let planejado = (livres.plano || livres.chapas).then(|| planejar(projeto, perfil, &pecas));
     let mut resumo_plano = None;
     let mut erro_plano = None;
-    if livres.plano {
-        match saida_do_plano(
-            planejar(projeto, perfil, &pecas),
-            &projeto.meta().nome,
-            &perfil.identificacao.nome,
-        ) {
+    if livres.plano
+        && let Some(resultado) = planejado.clone()
+    {
+        match saida_do_plano(resultado, &projeto.meta().nome, &perfil.identificacao.nome) {
             Ok((pdf, resumo)) => {
                 arquivos.insert("plano.pdf".to_owned(), pdf);
                 resumo_plano = Some(resumo);
@@ -355,6 +361,24 @@ pub fn exportar(
                 livres.plano = false;
                 bloqueadas_no_resumo.plano = true;
                 erro_plano = Some(mensagem);
+            }
+        }
+    }
+
+    // Um DXF por chapa do plano. Se o plano não saiu, as chapas também não saem.
+    let mut erro_chapas = None;
+    if livres.chapas {
+        let gerados = match &planejado {
+            Some(Ok(plano)) => gerar_dxf_chapas(perfil, &plano.chapas, &pecas),
+            Some(Err(e)) => Err(format!("o plano de corte não foi gerado: {e}")),
+            None => Err("o plano de corte não foi gerado".to_owned()),
+        };
+        match gerados {
+            Ok(chapas) => arquivos.extend(chapas),
+            Err(mensagem) => {
+                livres.chapas = false;
+                bloqueadas_no_resumo.chapas = true;
+                erro_chapas = Some(mensagem);
             }
         }
     }
@@ -383,6 +407,7 @@ pub fn exportar(
         erro_dxf,
         erro_etiquetas,
         erro_plano,
+        erro_chapas,
     })
 }
 
@@ -677,6 +702,7 @@ mod testes {
             erro_dxf: None,
             erro_etiquetas: None,
             erro_plano: None,
+            erro_chapas: None,
         };
         let mut p = perfil();
         p.identificacao.nome = longo.clone();
@@ -713,6 +739,7 @@ mod testes {
             erro_dxf: None,
             erro_etiquetas: None,
             erro_plano: None,
+            erro_chapas: None,
         };
         let p = perfil();
         let a = gravar_pasta(&raiz, "Obra: X", &p, "2026-12-04", &e).expect("1");
@@ -751,6 +778,7 @@ mod testes {
                 erro_dxf: None,
                 erro_etiquetas: None,
                 erro_plano: None,
+                erro_chapas: None,
             };
             let r = gravar_pasta(&raiz, "o", &perfil(), "d", &e);
             assert_eq!(r.expect_err(ruim).kind(), io::ErrorKind::InvalidInput);

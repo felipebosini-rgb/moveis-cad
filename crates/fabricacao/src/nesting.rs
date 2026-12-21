@@ -287,9 +287,15 @@ fn dispor(
         .collect())
 }
 
+/// Um arranjo: as chapas, cada uma com as peças colocadas.
+type Arranjo = Vec<Vec<Colocada>>;
+
+/// Chave de comparação de um arranjo (ver [`chave_do_arranjo`]).
+type ChaveDoArranjo = (usize, i128);
+
 /// Chave de comparação de um arranjo: número de chapas, depois o retângulo ocupado na última (a
 /// caixa do canto até a peça mais distante). Menor é melhor.
-fn chave_do_arranjo(folhas: &[Vec<Colocada>]) -> (usize, i128) {
+fn chave_do_arranjo(folhas: &[Vec<Colocada>]) -> ChaveDoArranjo {
     let ocupado = folhas.last().map_or(0, |f| {
         let x = f.iter().map(|c| c.x + c.w).max().unwrap_or(0);
         let y = f.iter().map(|c| c.y + c.h).max().unwrap_or(0);
@@ -327,7 +333,7 @@ pub(crate) fn arranjar(
         cands.push(v);
     }
     // Fica com a primeira combinação de menor chave (a ordem das combinações é fixa).
-    let mut melhor: Option<((usize, i128), Vec<Vec<Colocada>>)> = None;
+    let mut melhor: Option<(ChaveDoArranjo, Arranjo)> = None;
     for ordem in ORDENS {
         let seq = sequencia(ordem, itens);
         for lugar in LUGARES {

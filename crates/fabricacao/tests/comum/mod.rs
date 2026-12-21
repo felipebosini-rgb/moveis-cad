@@ -537,3 +537,70 @@ pub fn projeto_de_pecas(n: usize, comprimento: f64, largura: f64, espessura: f64
     .expect("montar o projeto de teste");
     p
 }
+
+/// Um projeto com uma peça só cujo furo é de um puxador (regra de uma peça), que vem `conferida` ou
+/// não do catálogo (sem conferência, o `FB009` segura a usinagem).
+pub fn projeto_com_ferragem(conferida: bool) -> Projeto {
+    let mut p = Projeto::novo("Ferragem");
+    p.transacao("ferragem", |tx| {
+        let mdf = tx.inserir(chapa_mat("MDF Branco 18", 18.0));
+        let puxador = tx.inserir(ItemFerragem {
+            conferido_em: conferida.then(|| Conferencia {
+                data: "2026-01-02".into(),
+                por: "Teste".into(),
+            }),
+            ..item(
+                "Puxador barra",
+                "PUX-BARRA",
+                "puxador",
+                RegraFuracao::puxador(),
+            )
+        });
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 1,
+            nivel: None,
+            nome: "Sala".into(),
+            pe_direito: 2600.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let movel = tx.inserir_movel(movel(ambiente, "Armário"));
+        let peca = chapa(
+            movel,
+            Papel::Base,
+            "Base",
+            (200.0, 150.0, 18.0),
+            mdf,
+            Veio::Indiferente,
+            so(None, None, None, None),
+            vec![],
+        );
+        let peca = tx.inserir(peca);
+        let aplicada = tx.inserir(FerragemAplicada {
+            movel,
+            item: puxador,
+            origem: Origem::Manual,
+            chapas: vec![peca],
+            posicao: Medida::ZERO,
+            afastamento: None,
+            comprimento_nominal: None,
+            etiquetas: vec![],
+        });
+        tx.alterar(peca, |ch: &mut Chapa| {
+            ch.usinagens = vec![Usinagem::Furo {
+                face: modelo::Face::Principal,
+                x: mm(50.0),
+                y: mm(60.0),
+                diametro: mm(5.0),
+                profundidade: mm(10.0),
+                passante: false,
+                escareado: false,
+                origem: OrigemUsinagem::Ferragem(aplicada),
+            }];
+        })
+        .expect("usinagem da peça");
+        Ok(())
+    })
+    .expect("montar o projeto de teste");
+    p
+}

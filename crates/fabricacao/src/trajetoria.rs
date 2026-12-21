@@ -18,6 +18,7 @@ use varredura::Varredura;
 
 use modelo::{Face, Medida, Ponto2, Projeto, Usinagem};
 
+use crate::exportar::verificar_exportacao;
 use crate::maquina::{ConfigCorte, ConfigMaquina, Ferramenta, SentidoDoCorte, UsoDaFresa};
 use crate::maquina::{EixoDaMesa, Mesa};
 use crate::peca::PecaFabricacao;
@@ -94,8 +95,6 @@ pub struct Trajetorias {
 /// Por que uma trajetória não se monta. Vira achado `FB018` quando falta ferramenta.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ErroTrajetoria {
-    /// O cadastro da máquina não tem `corte`: sem ele não há trajetória.
-    SemCorte,
     /// Nenhuma ferramenta do cadastro serve à operação (`FB018`).
     SemFerramenta {
         peca: String,
@@ -169,43 +168,75 @@ pub(crate) fn colocar<'a>(
 
 /// Monta a trajetória de todas as chapas do projeto.
 ///
-/// Esta versão monta só os furos da face principal; as demais operações (rasgos, rebaixos,
-/// contornos, recortes e alívio) entram nas próximas partes.
+/// Antes de montar, valida o perfil (perfil inválido não gera) e roda as travas da exportação
+/// (`FB001`..`FB017` e `CH`) como se a saída de chapas estivesse ligada: a mesma função de
+/// [`verificar_exportacao`], sem copiar regra. Sai trajetória só se nenhum erro bloqueia a
+/// usinagem, o plano ou a própria trajetória; senão `chapas` vem vazio e as verificações dizem por
+/// quê. Os avisos entram no retorno.
 pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias {
+    let erros_do_perfil = perfil.validar();
+    if !erros_do_perfil.is_empty() {
+        return Trajetorias {
+            plano: None,
+            chapas: Vec::new(),
+            verificacoes: erros_do_perfil
+                .iter()
+                .map(|e| achado_da_trajetoria("PF001", e.to_string()))
+                .collect(),
+        };
+    }
+    let mut com_chapas = perfil.clone();
+    com_chapas.identificacao.saidas.chapas = true;
+    let mut verificacoes = verificar_exportacao(projeto, &com_chapas);
+    let pecas = crate::peca::pecas_do_projeto(projeto, perfil);
+    let plano = match planejar(projeto, perfil, &pecas) {
+        Ok(plano) => plano,
+        Err(erro) => {
+            verificacoes.push(achado_da_trajetoria(
+                "PF002",
+                format!("o plano de corte não sai, e sem ele não há trajetória: {erro}"),
+            ));
+            return Trajetorias {
+                plano: None,
+                chapas: Vec::new(),
+                verificacoes,
+            };
+        }
+    };
     let (Some(maquina), Some(corte)) = (
         perfil.maquina.as_ref(),
         perfil.maquina.as_ref().and_then(|m| m.corte.as_ref()),
     ) else {
+        verificacoes.push(achado_da_trajetoria(
+            "PF002",
+            "falta `maquina.corte` no cadastro da máquina: sem ele não há trajetória".to_owned(),
+        ));
         return Trajetorias {
-            plano: None,
+            plano: Some(plano),
             chapas: Vec::new(),
-            verificacoes: vec![achado_da_trajetoria(
-                "FB018",
-                "falta `maquina.corte` no cadastro da máquina: sem ele não há trajetória"
-                    .to_owned(),
-            )],
+            verificacoes,
         };
     };
-    let pecas = crate::peca::pecas_do_projeto(projeto, perfil);
-    let plano = match planejar(projeto, perfil, &pecas) {
-        Ok(plano) => plano,
-        Err(_) => {
-            return Trajetorias {
-                plano: None,
-                chapas: Vec::new(),
-                verificacoes: Vec::new(),
-            };
-        }
+    // Sem arranjo livre não há espaço de fresa entre as peças: o plano de serra não serve à
+    // trajetória (a serra não tem diâmetro).
+    let Some(nesting) = plano.nesting else {
+        verificacoes.push(achado_da_trajetoria(
+            "PF002",
+            "o plano é de serra (sem `plano.nesting`): a trajetória precisa do espaço da fresa entre as peças".to_owned(),
+        ));
+        return Trajetorias {
+            plano: Some(plano),
+            chapas: Vec::new(),
+            verificacoes,
+        };
     };
+    let mut chapas = Vec::new();
     let altura_segura = i64::from(maquina.mesa.altura_segura.um());
     let fresa_de_contorno_maxima = perfil
         .fresa_do_nesting()
         .map_or(i64::MAX, |m| i64::from(m.um()));
-    let espaco_entre_pecas = plano.nesting.map_or(i64::from(plano.serra.um()), |n| {
-        i64::from(n.diametro_da_fresa.um()) + i64::from(n.folga.um())
-    });
-    let mut chapas = Vec::new();
-    let mut verificacoes = Vec::new();
+    let espaco_entre_pecas =
+        i64::from(nesting.diametro_da_fresa.um()) + i64::from(nesting.folga.um());
     let mesa = &maquina.mesa;
     for (indice, chapa) in plano.chapas.iter().enumerate() {
         let (cx, cy) = match mesa.comprimento_da_chapa_em {
@@ -294,7 +325,11 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
             operacoes,
         });
     }
-    if verificacoes.iter().any(|v| v.nivel == Nivel::Erro) {
+    // Sai trajetória só sem erro que bloqueie a usinagem, o plano ou a própria trajetória.
+    let bloqueada = verificacoes.iter().any(|v| {
+        v.nivel == Nivel::Erro && (v.bloqueia.chapas || v.bloqueia.plano || v.bloqueia.e_vazia())
+    });
+    if bloqueada {
         chapas.clear();
     }
     Trajetorias {
@@ -388,10 +423,6 @@ fn conferir(ops: &[Operacao], fundo: i64, altura_segura: i64) -> Option<String> 
 /// O achado (`FB018`) de um erro da trajetória.
 fn achado_de(erro: &ErroTrajetoria) -> Verificacao {
     match erro {
-        ErroTrajetoria::SemCorte => achado_da_trajetoria(
-            "FB018",
-            "falta `maquina.corte` no cadastro da máquina: sem ele não há trajetória".to_owned(),
-        ),
         ErroTrajetoria::SemFerramenta {
             peca,
             operacao,

@@ -4,12 +4,13 @@
 mod comum;
 
 use comum::simulador::Grade;
-use comum::{cadastro_de_maquina, mm, projeto_de_uma_peca};
+use comum::{cadastro_de_maquina, mm, projeto_com_ferragem, projeto_de_uma_peca};
 
 /// Micrômetros de uma medida em mm (o simulador e a trajetória usam `i64`).
 fn um(v: f64) -> i64 {
     (v * 1000.0).round() as i64
 }
+use fabricacao::perfil::ConfigNesting;
 use fabricacao::trajetoria::{
     Movimento, Operacao, TipoDeOperacao, Trajetorias, trajetorias_do_projeto,
 };
@@ -17,9 +18,15 @@ use fabricacao::verificacao::Nivel;
 use fabricacao::{Perfil, perfis_de_fabrica};
 use modelo::{Face, OrigemUsinagem, Projeto, Usinagem};
 
+/// Perfil dos testes: o de furos com o cadastro de máquina e o arranjo livre (nesting) da fresa de
+/// contorno do cadastro, sem folga. Sem nesting não há trajetória.
 fn perfil() -> Perfil {
     let mut p = perfis_de_fabrica().remove(2);
     p.maquina = Some(cadastro_de_maquina());
+    p.plano.nesting = Some(ConfigNesting {
+        diametro_da_fresa: None,
+        folga: mm(0.0),
+    });
     p
 }
 
@@ -181,8 +188,9 @@ fn furo_sem_ferramenta_e_fb018_e_a_trajetoria_fica_vazia() {
 
 #[test]
 fn furo_mais_fundo_que_as_ferramentas_e_fb018() {
-    // 8 mm com 25 mm de profundidade: a broca tem 20 mm de comprimento útil.
-    let projeto = projeto_de_uma_peca(vec![furo(50.0, 60.0, 8.0, 25.0, false)], 200.0, 150.0, 18.0);
+    // 8 mm com 25 mm de profundidade: a broca tem 20 mm de comprimento útil. A peça tem 30 mm, para
+    // o furo caber nela (furo mais fundo que a peça é erro da chapa, CH002).
+    let projeto = projeto_de_uma_peca(vec![furo(50.0, 60.0, 8.0, 25.0, false)], 200.0, 150.0, 30.0);
     let t = trajetoria(&projeto);
     assert_eq!(erros(&t), ["FB018"]);
     assert!(t.chapas.is_empty());
@@ -240,7 +248,7 @@ fn sem_corte_no_cadastro_nao_ha_trajetoria() {
     let mut p = perfil();
     p.maquina.as_mut().expect("maquina").corte = None;
     let t = trajetorias_do_projeto(&projeto, &p);
-    assert_eq!(erros(&t), ["FB018"]);
+    assert_eq!(erros(&t), ["PF002"], "{:?}", t.verificacoes);
     assert!(t.chapas.is_empty());
 }
 
@@ -1000,4 +1008,59 @@ fn duzentas_pecas_saem_sem_erro_em_poucos_segundos_e_iguais_nas_duas_vezes() {
     );
     let outra = trajetoria(&projeto);
     assert_eq!(t, outra, "a mesma entrada dá a mesma trajetória");
+}
+
+#[test]
+fn fb009_ferragem_nao_conferida_segura_a_trajetoria() {
+    let t = trajetoria(&projeto_com_ferragem(false));
+    assert_eq!(erros(&t), ["FB009"], "{:?}", t.verificacoes);
+    assert!(t.chapas.is_empty(), "o FB009 segura a trajetória");
+    let t = trajetoria(&projeto_com_ferragem(true));
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    assert!(!t.chapas.is_empty());
+}
+
+#[test]
+fn fb017_aparece_na_trajetoria_e_nao_bloqueia() {
+    let verso = Usinagem::Furo {
+        face: Face::Verso,
+        x: mm(50.0),
+        y: mm(60.0),
+        diametro: mm(8.0),
+        profundidade: mm(12.0),
+        passante: false,
+        escareado: false,
+        origem: OrigemUsinagem::Manual,
+    };
+    let projeto = projeto_de_uma_peca(vec![verso], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert!(
+        t.verificacoes
+            .iter()
+            .any(|v| v.codigo == "FB017" && v.nivel == Nivel::Aviso),
+        "{:?}",
+        t.verificacoes
+    );
+    assert!(!t.chapas.is_empty(), "o aviso não bloqueia a trajetória");
+}
+
+#[test]
+fn perfil_invalido_nao_gera_trajetoria() {
+    let projeto = projeto_de_uma_peca(vec![furo(50.0, 60.0, 8.0, 12.0, false)], 200.0, 150.0, 18.0);
+    let mut p = perfil();
+    p.medidas.casas_decimais = 9;
+    let t = trajetorias_do_projeto(&projeto, &p);
+    assert!(erros(&t).contains(&"PF001"), "{:?}", t.verificacoes);
+    assert!(t.chapas.is_empty());
+    assert!(t.plano.is_none(), "o perfil inválido nem monta o plano");
+}
+
+#[test]
+fn plano_de_serra_sem_nesting_nao_gera_trajetoria() {
+    let projeto = projeto_de_uma_peca(vec![furo(50.0, 60.0, 8.0, 12.0, false)], 200.0, 150.0, 18.0);
+    let mut p = perfil();
+    p.plano.nesting = None;
+    let t = trajetorias_do_projeto(&projeto, &p);
+    assert_eq!(erros(&t), ["PF002"], "{:?}", t.verificacoes);
+    assert!(t.chapas.is_empty());
 }

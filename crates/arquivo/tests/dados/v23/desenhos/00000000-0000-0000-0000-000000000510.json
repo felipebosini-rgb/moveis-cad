@@ -1,0 +1,240 @@
+{
+  "documento": {
+    "blocos": [],
+    "camadas": [
+      {
+        "congelada": false,
+        "cor": 7,
+        "cor_rgb": null,
+        "espessura": -3,
+        "imprime": true,
+        "ligada": true,
+        "nome": "0",
+        "tipo_linha": "Continuous",
+        "travada": false
+      }
+    ],
+    "escala_tipos_linha": 1.0,
+    "estilos_cota": [
+      {
+        "nome": "Standard",
+        "variaveis": [
+          {
+            "codigo": 73,
+            "valor": "0"
+          },
+          {
+            "codigo": 74,
+            "valor": "0"
+          },
+          {
+            "codigo": 77,
+            "valor": "1"
+          },
+          {
+            "codigo": 41,
+            "valor": "2.5"
+          },
+          {
+            "codigo": 42,
+            "valor": "0.625"
+          },
+          {
+            "codigo": 44,
+            "valor": "1.25"
+          },
+          {
+            "codigo": 78,
+            "valor": "8"
+          },
+          {
+            "codigo": 140,
+            "valor": "2.5"
+          },
+          {
+            "codigo": 147,
+            "valor": "0.625"
+          },
+          {
+            "codigo": 271,
+            "valor": "2"
+          },
+          {
+            "codigo": 278,
+            "valor": "46"
+          }
+        ]
+      }
+    ],
+    "estilos_texto": [
+      {
+        "altura": 0.0,
+        "fator_largura": 1.0,
+        "fonte": "arial.ttf",
+        "fonte_grande": "",
+        "geracao": 0,
+        "inclinacao": 0.0,
+        "nome": "Standard",
+        "ultima_altura": 2.5
+      }
+    ],
+    "folha_ativa": null,
+    "folhas": [],
+    "modelo": [
+      {
+        "ajustes": [],
+        "anexo": 5,
+        "comprimento_guia": 0.0,
+        "comuns": {
+          "camada": "AX-COTA",
+          "cor": 256,
+          "cor_rgb": null,
+          "escala_tipo": 1.0,
+          "espessura": -1,
+          "extrusao": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": 1.0
+          },
+          "invisivel": false,
+          "tipo_linha": ""
+        },
+        "desatualizada": false,
+        "estilo": "AX-COTA",
+        "forma": "cota",
+        "id": "00000000-0000-0000-0000-000000000511",
+        "ligacao_espaco": 0,
+        "ligacao_rotacao": 0,
+        "ligacoes": [
+          {
+            "entidade": null,
+            "marcador": 0,
+            "objeto": {
+              "objeto": {
+                "id": "00000000-0000-0000-0000-000000000021",
+                "tabela": "niveis"
+              },
+              "referencia": {
+                "fim": false,
+                "tipo": "nivel",
+                "topo": false
+              }
+            },
+            "osnap": 0,
+            "parametro": 0.0,
+            "ponto": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "subentidade": 0,
+            "ultimo": 0
+          },
+          {
+            "entidade": null,
+            "marcador": 0,
+            "objeto": {
+              "objeto": {
+                "id": "00000000-0000-0000-0000-000000000021",
+                "tabela": "niveis"
+              },
+              "referencia": {
+                "fim": false,
+                "tipo": "nivel",
+                "topo": true
+              }
+            },
+            "osnap": 0,
+            "parametro": 0.0,
+            "ponto": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "subentidade": 0,
+            "ultimo": 0
+          },
+          {
+            "entidade": null,
+            "marcador": 0,
+            "osnap": 0,
+            "parametro": 0.0,
+            "ponto": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "subentidade": 0,
+            "ultimo": 0
+          },
+          {
+            "entidade": null,
+            "marcador": 0,
+            "osnap": 0,
+            "parametro": 0.0,
+            "ponto": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "subentidade": 0,
+            "ultimo": 0
+          }
+        ],
+        "medida": 0.0,
+        "nome_bloco": "",
+        "ordenada_em_x": false,
+        "ponto13": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "ponto14": {
+          "x": 0.0,
+          "y": 2800.0,
+          "z": 0.0
+        },
+        "ponto15": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "ponto16": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "ponto_definicao": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "ponto_texto": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "rotacao": 0.0,
+        "rotacao_texto": 0.0,
+        "texto": "",
+        "texto_movido": false,
+        "tipo": "linear"
+      }
+    ],
+    "tem_associacao": false,
+    "tipos_linha": [
+      {
+        "descricao": "Solid line",
+        "elementos": [],
+        "nome": "Continuous"
+      }
+    ],
+    "unidade": 4,
+    "versao_lida": ""
+  },
+  "dono": {
+    "tipo": "vista",
+    "vista": "00000000-0000-0000-0000-000000000500"
+  },
+  "nome": "Cotas do corte AA"
+}

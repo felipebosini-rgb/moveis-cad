@@ -212,6 +212,26 @@ pub enum Erro {
         campo: String,
         maximo: usize,
     },
+    /// Modelo livre cuja geometria tem `formato` que este programa não conhece (`esperado` é o atual).
+    FormatoDeGeometriaDesconhecido {
+        objeto: IdQualquer,
+        formato: u32,
+        esperado: u32,
+    },
+    /// Geometria de modelo livre com mais elementos que o teto (`maximo`).
+    GeometriaComElementosDemais {
+        objeto: IdQualquer,
+        quantidade: usize,
+        maximo: usize,
+    },
+    /// Geometria de modelo livre com mais bytes de JSON que o teto (`maximo`).
+    GeometriaComBytesDemais {
+        objeto: IdQualquer,
+        bytes: usize,
+        maximo: usize,
+    },
+    /// Geometria de modelo livre com um valor mais fundo que o teto (`maximo`).
+    GeometriaComProfundidadeDemais { objeto: IdQualquer, maximo: usize },
     /// Lista com um elemento repetido (um índice que aparece duas vezes, por exemplo).
     ElementoRepetido { objeto: IdQualquer, campo: String },
     /// Lista que precisa estar ordenada (por exemplo `partes_em_quarentena` ou `quarentena.codigos`).
@@ -762,6 +782,34 @@ impl fmt::Display for Erro {
             Erro::ElementoRepetido { objeto, campo } => {
                 write!(f, "{objeto}: a lista {campo} tem um elemento repetido")
             }
+            Erro::FormatoDeGeometriaDesconhecido {
+                objeto,
+                formato,
+                esperado,
+            } => write!(
+                f,
+                "{objeto}: a geometria está no formato {formato}, e este programa lê o formato {esperado}"
+            ),
+            Erro::GeometriaComElementosDemais {
+                objeto,
+                quantidade,
+                maximo,
+            } => write!(
+                f,
+                "{objeto}: a geometria tem {quantidade} elementos (no máximo {maximo})"
+            ),
+            Erro::GeometriaComBytesDemais {
+                objeto,
+                bytes,
+                maximo,
+            } => write!(
+                f,
+                "{objeto}: a geometria ocupa {bytes} bytes de JSON (no máximo {maximo})"
+            ),
+            Erro::GeometriaComProfundidadeDemais { objeto, maximo } => write!(
+                f,
+                "{objeto}: a geometria tem níveis de aninhamento demais (no máximo {maximo})"
+            ),
             Erro::ListaForaDeOrdem { objeto, campo } => {
                 write!(f, "{objeto}: a lista {campo} precisa estar ordenada")
             }

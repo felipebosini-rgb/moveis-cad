@@ -67,6 +67,7 @@ mod erro;
 mod geometria;
 mod historico;
 mod id;
+mod livre;
 mod malha;
 mod medida;
 mod movel;
@@ -122,8 +123,8 @@ pub use desenho2d::{
     VariavelCota, VerticePoli, Vetor3D, mesmo_nome,
 };
 pub use diferenca::{
-    AlteracaoDesenho, Alterado, DeltaBloco, DeltaFolha, DiferencaDocumento, DiferencaLista,
-    Elemento, Inserido, Removido, Troca,
+    AlteracaoDesenho, AlteracaoModeloLivre, Alterado, Celula, DeltaBloco, DeltaFolha,
+    DiferencaDocumento, DiferencaLista, Elemento, Inserido, Removido, SecaoInteira, Troca,
 };
 pub use erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 pub use geometria::{
@@ -133,6 +134,11 @@ pub use geometria::{
 };
 pub use historico::{Historico, LIMITE_BYTES_PADRAO, LIMITE_PADRAO};
 pub use id::Id;
+pub use livre::{
+    FORMATO_GEOMETRIA_LIVRE, GeometriaLivre, MAX_BYTES_DO_MODELO_LIVRE,
+    MAX_ELEMENTOS_DO_MODELO_LIVRE, MAX_PROFUNDIDADE_DO_MODELO_LIVRE, ObjetoLivre, Secao,
+    ValorLivre,
+};
 pub use malha::{
     ChaveDoLaudo, DicasChapa, Eixo, ImpressaoDaParte, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS,
     MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha, ParteDaMalha, Quarentena, Recurso,

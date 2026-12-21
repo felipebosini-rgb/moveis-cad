@@ -13,6 +13,7 @@ use crate::chapa::Chapa;
 use crate::construcao::{Cobertura, Comodo, Escada, Forro, Laje, Nivel, Pilar, Piso, Ponto, Viga};
 use crate::erro::Erro;
 use crate::id::Id;
+use crate::livre::ObjetoLivre;
 use crate::malha::{ObjetoMalha, Recurso};
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::{IdQualquer, Objeto};
@@ -24,7 +25,7 @@ use crate::vista::DefinicaoDeVista;
 
 /// Versão do formato que este programa grava e abre. Sobe a cada mudança de estrutura; a
 /// conversão de arquivos antigos é do pacote `arquivo`, antes de chegar ao modelo.
-pub const VERSAO_FORMATO: u32 = 22;
+pub const VERSAO_FORMATO: u32 = 23;
 
 /// Dados gerais do projeto.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -135,6 +136,9 @@ pub struct Dados {
     pub(crate) avisos_aceitos: Tabela<AvisoAceito>,
     pub(crate) vistas: Tabela<DefinicaoDeVista>,
     pub(crate) pranchas: Tabela<Prancha>,
+    /// Modelos livres (ver [`ObjetoLivre`]). Ausente no JSON vale vazia; vazia não é gravada.
+    #[serde(default, skip_serializing_if = "Tabela::is_empty")]
+    pub(crate) modelos_livres: Tabela<ObjetoLivre>,
 }
 
 /// O projeto: uma obra inteira, com todas as tabelas de objetos.
@@ -193,6 +197,7 @@ impl Projeto {
                 avisos_aceitos: Tabela::default(),
                 vistas: Tabela::default(),
                 pranchas: Tabela::default(),
+                modelos_livres: Tabela::default(),
             },
         }
     }
@@ -350,6 +355,10 @@ impl Projeto {
     }
     pub fn pranchas(&self) -> &Tabela<Prancha> {
         &self.dados.pranchas
+    }
+    /// Os modelos livres do projeto.
+    pub fn modelos_livres(&self) -> &Tabela<ObjetoLivre> {
+        &self.dados.modelos_livres
     }
 
     /// A tabela de um tipo, de forma genérica (`projeto.tabela::<Chapa>()`).
@@ -525,6 +534,7 @@ impl<'a> VistaProjeto<'a> {
             avisos_aceitos: _,
             vistas: _,
             pranchas: _,
+            modelos_livres: _,
         } = self.dados;
 
         let mut citados = BTreeSet::new();
@@ -623,6 +633,10 @@ impl<'a> VistaProjeto<'a> {
     }
     pub fn pranchas(self) -> &'a Tabela<Prancha> {
         &self.dados.pranchas
+    }
+    /// Os modelos livres do projeto.
+    pub fn modelos_livres(self) -> &'a Tabela<ObjetoLivre> {
+        &self.dados.modelos_livres
     }
 
     /// O desenho livre da vista (o de dono [`DonoDesenho::Vista`](crate::DonoDesenho::Vista)),

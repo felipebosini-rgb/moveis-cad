@@ -11,6 +11,7 @@
 //! | `manifesto.json` | [`Manifesto`] |
 //! | `projeto.json` | O [`Projeto`] sem a tabela `desenhos` |
 //! | `desenhos/<id>.json` | Um por desenho 2D, em ordem de identificador |
+//! | `modelos_livres/<id>.json` | A geometria de cada modelo livre (a tabela dele fica no `projeto.json`, sem ela) |
 //! | `miniatura.png` | Opcional |
 //! | `recursos/<hash>.<ext>` | Texturas e malhas que a tabela `recursos` cita, em ordem de nome |
 //!
@@ -36,6 +37,9 @@ pub const NOME_MANIFESTO: &str = "manifesto.json";
 pub const NOME_PROJETO: &str = "projeto.json";
 /// Prefixo das entradas de desenho (`desenhos/<id>.json`).
 pub const PASTA_DESENHOS: &str = "desenhos/";
+/// Prefixo das entradas de geometria de modelo livre (`modelos_livres/<id>.json`): a geometria
+/// sai do `projeto.json` para a entrada própria, que cabe no limite de JSON por entrada.
+pub const PASTA_MODELOS_LIVRES: &str = "modelos_livres/";
 pub const NOME_MINIATURA: &str = "miniatura.png";
 /// Prefixo das entradas de recurso (`recursos/<hash>.<ext>`).
 pub const PASTA_RECURSOS: &str = "recursos/";
@@ -361,6 +365,7 @@ impl Pacote {
         let projeto = ler_json(NOME_PROJETO, &projeto_bytes)?;
 
         let mut desenhos = Map::new();
+        let mut geometrias = Map::new();
         let mut miniatura = None;
         let mut recursos_brutos = Vec::new();
         let mut laudos_brutos = Vec::new();
@@ -375,6 +380,16 @@ impl Pacote {
                         })?;
                 let valor = ler_json(&nome, &bytes)?;
                 desenhos.insert(id.to_owned(), valor);
+            } else if let Some(resto) = nome.strip_prefix(PASTA_MODELOS_LIVRES) {
+                let id =
+                    resto
+                        .strip_suffix(".json")
+                        .ok_or_else(|| ErroPacote::ModeloLivreInvalido {
+                            entrada: nome.clone(),
+                            motivo: "o nome precisa terminar em .json".into(),
+                        })?;
+                let valor = ler_json(&nome, &bytes)?;
+                geometrias.insert(id.to_owned(), valor);
             } else if let Some(resto) = nome.strip_prefix(PASTA_RECURSOS) {
                 recursos_brutos.push((resto.to_owned(), bytes));
             } else if let Some(resto) = nome.strip_prefix(PASTA_LAUDOS) {
@@ -411,6 +426,7 @@ impl Pacote {
             });
         }
         objeto.insert("desenhos".into(), Value::Object(tabela));
+        juntar_geometrias(objeto, geometrias)?;
 
         let manifesto: Manifesto = serde_json::from_value(manifesto).map_err(|e| {
             ErroPacote::NaoEProjeto(MotivoNaoProjeto::ManifestoInvalido {
@@ -550,6 +566,7 @@ pub fn montar_entradas(
         .ok_or_else(|| ErroPacote::ProjetoInvalido {
             detalhe: "projeto sem tabela de desenhos".into(),
         })?;
+    let geometrias = separar_geometrias(&mut projeto)?;
     entradas.push(Entrada {
         nome: NOME_PROJETO.into(),
         bytes: para_json(NOME_PROJETO, &projeto)?,
@@ -564,6 +581,13 @@ pub fn montar_entradas(
                 nome,
             });
         }
+    }
+    for (id, geometria) in &geometrias {
+        let nome = format!("{PASTA_MODELOS_LIVRES}{id}.json");
+        entradas.push(Entrada {
+            bytes: para_json(&nome, geometria)?,
+            nome,
+        });
     }
     if let Some(m) = miniatura {
         entradas.push(Entrada {
@@ -600,7 +624,8 @@ pub fn montar_entradas(
 /// desenho entrar, contra [`Limites::max_entrada_json`] (o desenho) e [`Limites::max_total_json`] (o total).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OcupacaoJson {
-    /// O JSON do desenho novo, em bytes (a entrada `desenhos/<id>.json`).
+    /// O JSON da entrada nova, em bytes: o desenho (`desenhos/<id>.json`) ou a geometria de um modelo
+    /// livre (`modelos_livres/<id>.json`).
     pub desenho: u64,
     /// O JSON de todas as entradas JSON do projeto com o desenho novo, em bytes. O manifesto não entra como
     /// foi montado aqui: conta-se [`RESERVA_DO_MANIFESTO`] no lugar dele.
@@ -749,6 +774,135 @@ fn recompor_desenhos(desenhos: Map<String, Value>) -> Result<Map<String, Value>,
         }
     }
     Ok(desenhos)
+}
+
+/// Tira a geometria de cada modelo livre do `projeto.json` (a chave `geometria` do objeto) e devolve
+/// as geometrias pelo identificador, para a entrada própria `modelos_livres/<id>.json`.
+fn separar_geometrias(projeto: &mut Value) -> Result<Map<String, Value>, ErroPacote> {
+    let mut geometrias = Map::new();
+    let Some(objeto) = projeto.as_object_mut() else {
+        return Ok(geometrias);
+    };
+    if let Some(Value::Object(tabela)) = objeto.get_mut("modelos_livres") {
+        for (id, modelo) in tabela.iter_mut() {
+            let geometria = modelo
+                .as_object_mut()
+                .and_then(|m| m.remove("geometria"))
+                .ok_or_else(|| ErroPacote::ProjetoInvalido {
+                    detalhe: format!("o modelo livre {id} não tem geometria"),
+                })?;
+            geometrias.insert(id.clone(), geometria);
+        }
+    }
+    Ok(geometrias)
+}
+
+/// Põe de volta, em cada objeto da tabela `modelos_livres` do projeto, a geometria da entrada
+/// própria. Confere: o identificador é canônico (o do objeto), cada objeto tem a sua entrada, e
+/// nenhuma entrada sobra (órfã). Geometria que veio dentro do `projeto.json` é recusada: ela fica
+/// nas entradas próprias.
+fn juntar_geometrias(
+    projeto: &mut Map<String, Value>,
+    mut geometrias: Map<String, Value>,
+) -> Result<(), ErroPacote> {
+    if let Some(tabela) = projeto.get_mut("modelos_livres") {
+        let Value::Object(tabela) = tabela else {
+            return Err(ErroPacote::ModeloLivreInvalido {
+                entrada: NOME_PROJETO.into(),
+                motivo: "a tabela de modelos livres não é um objeto JSON".into(),
+            });
+        };
+        for (id, modelo) in tabela.iter_mut() {
+            conferir_id_canonico(id, &format!("{PASTA_MODELOS_LIVRES}{id}.json"))?;
+            let entrada = format!("{PASTA_MODELOS_LIVRES}{id}.json");
+            let objeto = modelo
+                .as_object_mut()
+                .ok_or_else(|| ErroPacote::ModeloLivreInvalido {
+                    entrada: NOME_PROJETO.into(),
+                    motivo: format!("o modelo livre {id} não é um objeto JSON"),
+                })?;
+            if objeto.contains_key("geometria") {
+                return Err(ErroPacote::ModeloLivreInvalido {
+                    entrada: NOME_PROJETO.into(),
+                    motivo: "a geometria fica em entrada própria, não no projeto".into(),
+                });
+            }
+            let geometria = geometrias
+                .remove(id)
+                .ok_or(ErroPacote::EntradaAusente { nome: entrada })?;
+            objeto.insert("geometria".into(), geometria);
+        }
+    }
+    if let Some((id, _)) = geometrias.into_iter().next() {
+        return Err(ErroPacote::ModeloLivreInvalido {
+            entrada: format!("{PASTA_MODELOS_LIVRES}{id}.json"),
+            motivo: "a entrada não tem modelo livre no projeto (órfã)".into(),
+        });
+    }
+    Ok(())
+}
+
+/// Confere que o identificador da entrada é um UUID na forma canônica (para regravar igual).
+fn conferir_id_canonico(id: &str, entrada: &str) -> Result<(), ErroPacote> {
+    let canonico = Uuid::parse_str(id)
+        .ok()
+        .is_some_and(|u| u.hyphenated().to_string() == id);
+    if canonico {
+        Ok(())
+    } else {
+        Err(ErroPacote::ModeloLivreInvalido {
+            entrada: entrada.to_owned(),
+            motivo: "o nome precisa ser o identificador do modelo livre (UUID em minúsculas)"
+                .into(),
+        })
+    }
+}
+
+/// Mede [`OcupacaoJson`] de um modelo livre novo: a entrada `modelos_livres/<id>.json` (a geometria)
+/// e o `projeto.json` com o objeto a mais (sem a geometria). Como [`ocupacao_json_com_desenho`]: não
+/// mexe no projeto, e serve para conferir antes de o objeto entrar.
+pub fn ocupacao_json_com_modelo_livre(
+    projeto: &Projeto,
+    objeto: &modelo::ObjetoLivre,
+) -> Result<OcupacaoJson, ErroPacote> {
+    let nome = format!("{PASTA_MODELOS_LIVRES}novo.json");
+    let da_geometria = para_json(&nome, &objeto.geometria)?.len() as u64;
+    let mut sem_geometria =
+        serde_json::to_value(objeto).map_err(|e| ErroPacote::ProjetoInvalido {
+            detalhe: e.to_string(),
+        })?;
+    if let Some(o) = sem_geometria.as_object_mut() {
+        o.remove("geometria");
+    }
+    let do_objeto = para_json(NOME_PROJETO, &sem_geometria)?.len() as u64;
+    let manifesto = Manifesto {
+        formato: NOME_FORMATO.into(),
+        versao_formato: modelo::VERSAO_FORMATO,
+        versao_programa: String::new(),
+        criado_em: DataHora::de_segundos(0),
+        gravado_em: DataHora::de_segundos(0),
+        id_projeto: Uuid::nil(),
+        id_gravacao: Uuid::nil(),
+    };
+    let entradas = montar_entradas(
+        &manifesto,
+        projeto,
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )?;
+    let do_projeto: u64 = entradas
+        .iter()
+        .filter(|e| e.nome != NOME_MANIFESTO && Limites::e_json(&e.nome))
+        .map(|e| e.bytes.len() as u64)
+        .sum();
+    Ok(OcupacaoJson {
+        desenho: da_geometria,
+        total: do_projeto
+            .saturating_add(do_objeto)
+            .saturating_add(da_geometria)
+            .saturating_add(RESERVA_DO_MANIFESTO),
+    })
 }
 
 /// JSON indentado com quebra de linha no fim.

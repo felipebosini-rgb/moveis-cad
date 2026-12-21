@@ -4020,6 +4020,7 @@ name = "modelo_livre"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arquivo",
  "glam 0.30.10",
  "modelo",
  "serde_json",

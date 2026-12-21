@@ -1,0 +1,162 @@
+{
+  "active_group": null,
+  "definitions": {
+    "11": {
+      "attrs": {},
+      "cuts": false,
+      "face_me": false,
+      "model": {
+        "next_id": 1
+      },
+      "name": "peca",
+      "source": null
+    }
+  },
+  "edges": {
+    "9": {
+      "a": 1,
+      "b": 2,
+      "group": 5,
+      "soft": false
+    }
+  },
+  "faces": {
+    "10": {
+      "group": 5,
+      "holes": [
+        [
+          5,
+          6,
+          7,
+          8
+        ]
+      ],
+      "material": "madeira",
+      "outer": [
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  },
+  "formato": 1,
+  "groups": {
+    "5": {
+      "axes": null,
+      "hidden": false,
+      "locked": false,
+      "name": "tampo",
+      "parent": null,
+      "tag": null
+    }
+  },
+  "instances": {
+    "12": {
+      "attrs": {},
+      "def": 11,
+      "hidden": false,
+      "name": "peca-1",
+      "parent": null,
+      "tag": null,
+      "transform": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    }
+  },
+  "materials": {
+    "madeira": {
+      "color": [
+        0.6,
+        0.4,
+        0.2
+      ],
+      "opacity": 1.0,
+      "roughness": null,
+      "texture": null
+    }
+  },
+  "next_id": 13,
+  "units": "m",
+  "vertices": {
+    "1": {
+      "group": null,
+      "p": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "2": {
+      "group": 5,
+      "p": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    "3": {
+      "group": 5,
+      "p": [
+        1.0,
+        1.0,
+        0.0
+      ]
+    },
+    "4": {
+      "group": 5,
+      "p": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    "5": {
+      "group": 5,
+      "p": [
+        0.25,
+        0.25,
+        0.0
+      ]
+    },
+    "6": {
+      "group": 5,
+      "p": [
+        0.75,
+        0.25,
+        0.0
+      ]
+    },
+    "7": {
+      "group": 5,
+      "p": [
+        0.75,
+        0.75,
+        0.0
+      ]
+    },
+    "8": {
+      "group": 5,
+      "p": [
+        0.25,
+        0.75,
+        0.0
+      ]
+    }
+  }
+}

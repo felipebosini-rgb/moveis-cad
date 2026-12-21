@@ -42,6 +42,10 @@ use crate::geometria::{
 };
 use crate::geometria::{poligono_contido_em, poligonos_se_sobrepoem};
 use crate::id::Id;
+use crate::livre::{
+    FORMATO_GEOMETRIA_LIVRE, MAX_BYTES_DO_MODELO_LIVRE, MAX_ELEMENTOS_DO_MODELO_LIVRE,
+    MAX_PROFUNDIDADE_DO_MODELO_LIVRE, ObjetoLivre,
+};
 use crate::malha::{
     ChaveDoLaudo, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO,
     MM_POR_UNIDADE_MINIMO, ObjetoMalha, Quarentena,
@@ -82,18 +86,34 @@ pub(crate) struct DesenhoTocado<'a> {
     pub mudanca: Option<&'a AlteracaoDesenho>,
 }
 
+/// Um modelo livre que a transação tocou: o objeto é conferido por inteiro, com o tamanho da
+/// geometria e a profundidade (as contas caras), que nos objetos que a transação não tocou ficam
+/// para a validação completa ([`Projeto::validar`](crate::Projeto::validar)) e para abrir o arquivo.
+pub(crate) struct ModeloLivreTocado {
+    pub id: Id<ObjetoLivre>,
+}
+
 /// Validação completa: o projeto inteiro, inclusive o documento de cada desenho 2D.
 pub(crate) fn validar(d: &Dados) -> R {
-    validar_com(d, None)
+    validar_com(d, None, None)
 }
 
 /// Validação de uma transação: as tabelas por inteiro; dos desenhos 2D, o dono de todos e o
-/// documento só dos `tocados` (por inteiro os novos, só o que mudou nos alterados).
-pub(crate) fn validar_incremental(d: &Dados, tocados: &[DesenhoTocado<'_>]) -> R {
-    validar_com(d, Some(tocados))
+/// documento só dos `tocados` (por inteiro os novos, só o que mudou nos alterados); dos modelos
+/// livres, o tamanho e a profundidade só dos `livres` tocados.
+pub(crate) fn validar_incremental(
+    d: &Dados,
+    tocados: &[DesenhoTocado<'_>],
+    livres: &[ModeloLivreTocado],
+) -> R {
+    validar_com(d, Some(tocados), Some(livres))
 }
 
-fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
+fn validar_com(
+    d: &Dados,
+    tocados: Option<&[DesenhoTocado<'_>]>,
+    livres: Option<&[ModeloLivreTocado]>,
+) -> R {
     if d.meta.versao_formato != VERSAO_FORMATO {
         return Err(Erro::VersaoDeFormato {
             encontrada: d.meta.versao_formato,
@@ -104,6 +124,7 @@ fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
     let v = Validador {
         d,
         tocados: tocados.map(|t| t.iter().map(|x| (x.id, x.mudanca)).collect()),
+        livres: livres.map(|l| l.iter().map(|x| x.id).collect()),
     };
     v.niveis()?;
     v.ambientes()?;
@@ -122,6 +143,7 @@ fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
     v.chapas()?;
     v.ferragens()?;
     v.malhas()?;
+    v.modelos_livres()?;
     v.materiais()?;
     v.itens_ferragem()?;
     v.recursos()?;
@@ -172,6 +194,8 @@ struct Validador<'a> {
     d: &'a Dados,
     /// `None`: validação completa. `Some`: só estes desenhos têm o documento conferido.
     tocados: Option<HashMap<Id<Desenho2D>, Option<&'a AlteracaoDesenho>>>,
+    /// `None`: validação completa (tamanho e profundidade de todo modelo livre). `Some`: só estes.
+    livres: Option<HashSet<Id<ObjetoLivre>>>,
 }
 
 fn referencia<T: Objeto>(d: &Dados, objeto: IdQualquer, campo: &str, alvo: Id<T>) -> R {
@@ -2551,6 +2575,53 @@ impl Validador<'_> {
                 obra(o, "dicas.espessura", dicas.espessura)?;
             }
             referencias(d, o, "etiquetas", &m.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    /// Os modelos livres: referências, posição, nome e formato em todos; o tamanho da geometria
+    /// (elementos, bytes JSON) e a profundidade só nos tocados (ver [`ModeloLivreTocado`]). A
+    /// geometria em si (se o núcleo a aceita) é do `modelo_livre`, não daqui.
+    fn modelos_livres(&self) -> R {
+        let d = self.d;
+        for (id, m) in d.modelos_livres.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "ambiente", m.ambiente)?;
+            transformacao(o, "posicao", &m.posicao)?;
+            texto(o, "nome", &m.nome, MAX_CARACTERES_DO_NOME, true, false)?;
+            referencias(d, o, "etiquetas", &m.etiquetas)?;
+            if m.geometria.formato != FORMATO_GEOMETRIA_LIVRE {
+                return Err(Erro::FormatoDeGeometriaDesconhecido {
+                    objeto: o,
+                    formato: m.geometria.formato,
+                    esperado: FORMATO_GEOMETRIA_LIVRE,
+                });
+            }
+            if self.livres.as_ref().is_some_and(|t| !t.contains(&id)) {
+                continue;
+            }
+            let elementos = m.geometria.elementos();
+            if elementos > MAX_ELEMENTOS_DO_MODELO_LIVRE {
+                return Err(Erro::GeometriaComElementosDemais {
+                    objeto: o,
+                    quantidade: elementos,
+                    maximo: MAX_ELEMENTOS_DO_MODELO_LIVRE,
+                });
+            }
+            let bytes = m.geometria.bytes_json();
+            if bytes > MAX_BYTES_DO_MODELO_LIVRE {
+                return Err(Erro::GeometriaComBytesDemais {
+                    objeto: o,
+                    bytes,
+                    maximo: MAX_BYTES_DO_MODELO_LIVRE,
+                });
+            }
+            if m.geometria.passa_da_profundidade() {
+                return Err(Erro::GeometriaComProfundidadeDemais {
+                    objeto: o,
+                    maximo: MAX_PROFUNDIDADE_DO_MODELO_LIVRE,
+                });
+            }
         }
         Ok(())
     }

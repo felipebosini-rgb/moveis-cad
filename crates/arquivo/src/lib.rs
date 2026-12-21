@@ -12,8 +12,9 @@
 //! | Entrada | Conteúdo |
 //! | --- | --- |
 //! | `manifesto.json` | [`Manifesto`]: formato, versão do formato, versão do programa, datas, identificadores |
-//! | `projeto.json` | O projeto sem a tabela `desenhos` |
+//! | `projeto.json` | O projeto sem a tabela `desenhos` e sem a geometria dos modelos livres |
 //! | `desenhos/<id>.json` | Um por desenho 2D |
+//! | `modelos_livres/<id>.json` | A geometria de cada modelo livre (o objeto fica no `projeto.json`) |
 //! | `miniatura.png` | Opcional |
 //! | `recursos/<hash>.<ext>` | Texturas e malhas, uma vez só cada (ver "Recursos") |
 //!
@@ -116,7 +117,7 @@
 //! O manifesto guarda a versão ([`modelo::VERSAO_FORMATO`] ao gravar). Versões antigas são
 //! convertidas ao abrir ([`conversao::CONVERSOES`]); versão mais nova que a do programa é
 //! recusada ([`ErroPacote::VersaoMaisNova`]). Um arquivo real de cada versão fica guardado em
-//! `tests/dados/` (`exemplo-v1.axarq` até `exemplo-v6.axarq`) e nunca é regravado. A conversão
+//! `tests/dados/` (`exemplo-v1.axarq` até `exemplo-v23.axarq`) e nunca é regravado. A conversão
 //! 1 → 2 acrescenta os objetos de construção do Modo Arquitetura; a 2 → 3 troca o `conteudo`
 //! (texto opaco) do desenho 2D pelo `documento` do CAD 2D, guardando o texto antigo, se havia,
 //! em `legado_texto`; a 3 → 4 acrescenta as tabelas de vistas nomeadas e de pranchas (vazias);
@@ -124,7 +125,8 @@
 //! `pistao` da frente e a `folga_de_encaixe` do padrão) só sobe a versão, porque tudo o que a
 //! versão 5 acrescenta é aditivo; a 5 → 6 põe a lista `trechos` nas receitas dos móveis (a
 //! caixa, o interior e as frentes de antes viram o trecho A), no projeto e nas alterações do
-//! diário (`meta` e `moveis`). Um arquivo da versão 1 passa por todas elas. Um arquivo de
+//! diário (`meta` e `moveis`). A 22 → 23 (modelo livre, etapa 1B) só sobe a versão: a tabela
+//! `modelos_livres` é nova e ausente nos arquivos antigos. Um arquivo da versão 1 passa por todas elas. Um arquivo de
 //! versão mais nova que a do programa (por exemplo, a 6 aberta por quem só conhece até a 5) é
 //! recusado com o aviso de versão mais nova, sem tocar no arquivo.
 //!
@@ -220,8 +222,8 @@ pub use local::{
 pub use pacote::{
     Conteiner, Destino, Entrada, EntradasLidas, Limites, Manifesto, NOME_FORMATO, NOME_MANIFESTO,
     NOME_MINIATURA, NOME_PROJETO, OcupacaoJson, Origem, PASTA_DESENHOS, PASTA_LAUDOS,
-    PASTA_RECURSOS, Pacote, RESERVA_DO_MANIFESTO, montar_entradas, ocupacao_json_com_desenho,
-    validar_nome,
+    PASTA_MODELOS_LIVRES, PASTA_RECURSOS, Pacote, RESERVA_DO_MANIFESTO, montar_entradas,
+    ocupacao_json_com_desenho, ocupacao_json_com_modelo_livre, validar_nome,
 };
 pub use recuperacao::{
     FORMATO_RECUPERACAO, ListagemSemArquivo, ProblemaRecuperacao, SituacaoRecuperacao,

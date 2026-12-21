@@ -119,6 +119,9 @@ pub enum ErroLivre {
     GrandeDemais { entidades: usize, limite: usize },
     /// Referência quebrada, contador de ids baixo, canto repetido ou estrutura que o núcleo não aceita; o detalhe diz qual.
     Inconsistente(String),
+    /// A geometria guardada no projeto não se lê como modelo do núcleo (formato desconhecido, seção que não confere);
+    /// o detalhe diz qual. Vem de `geometria::de_geometria`.
+    Geometria(String),
 }
 
 impl ErroLivre {
@@ -185,6 +188,10 @@ impl ErroLivre {
             ErroLivre::Inconsistente(motivo) => format!(
                 "o modelo {} inconsistente ({motivo})",
                 if abrir { "está" } else { "ficaria" }
+            ),
+            ErroLivre::Geometria(detalhe) => write!(
+                f,
+                "a geometria guardada não se lê como modelo livre ({detalhe})"
             ),
         }
     }

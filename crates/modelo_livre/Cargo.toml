@@ -17,6 +17,8 @@ sketchcraft-core = { path = "../../third_party/sketchcraft-core" }
 # Mesmas versões que a `sketchcraft-core` já usa (já estão no Cargo.lock).
 glam = "0.30"
 anyhow = "1"
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+# O `.axarq` da ponta a ponta: o pacote e o contêiner ZIP do arquivo (só para os testes).
+arquivo.workspace = true

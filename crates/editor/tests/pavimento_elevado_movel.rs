@@ -340,7 +340,7 @@ fn clicar_na_vista_3d_no_movel_do_pavimento_elevado_seleciona_o_movel() {
     );
 
     // Clique no centro da chapa: pela identidade do objeto na cena e pelo pixel dele.
-    let (id, centro) = {
+    let (id, centro, minimo, maximo) = {
         let cena = elevado.cena();
         let o = cena
             .objetos
@@ -352,19 +352,60 @@ fn clicar_na_vista_3d_no_movel_do_pavimento_elevado_seleciona_o_movel() {
             (o.caixa.min[1] + o.caixa.max[1]) / 2.0,
             (o.caixa.min[2] + o.caixa.max[2]) / 2.0,
         ];
-        (o.id, c)
+        (o.id, c, o.caixa.min, o.caixa.max)
     };
     elevado.definir_viewport(800.0, 600.0);
     let cam = elevado.camera_vista();
     let (px, py, _) = cam
         .projetar(centro, 800.0, 600.0)
         .expect("centro da chapa visível");
+    // O raio que sai desse pixel (o que o clique usa, em `Sessao::clicar_em`) tem de cruzar a caixa da
+    // chapa a 2800. No app, o `id` vem da leitura do buffer de seleção da GPU, que não roda aqui: o id
+    // vem da cena, e o raio prova que o pixel está sobre a chapa.
+    let raio = cam
+        .raio_do_pixel(px, py, 800.0, 600.0)
+        .expect("raio do pixel");
+    assert!(
+        raio_cruza_caixa(raio.origem, raio.direcao, minimo, maximo),
+        "o raio do pixel {px:.1},{py:.1} não cruza a chapa: origem {:?}, direção {:?}, caixa {minimo:?} a {maximo:?}",
+        raio.origem,
+        raio.direcao
+    );
     elevado.clicar_em(id, px, py, Modificadores::default());
     assert!(
         elevado.selecao().contem(Item::Movel(me)),
         "o clique no móvel de 2800 seleciona o móvel: {:?}",
         elevado.selecao().itens().collect::<Vec<_>>()
     );
+}
+
+/// O raio `origem + t * direcao` (t >= 0) cruza a caixa `[minimo, maximo]`? Método dos eixos (slabs).
+fn raio_cruza_caixa(
+    origem: [f64; 3],
+    direcao: [f64; 3],
+    minimo: [f64; 3],
+    maximo: [f64; 3],
+) -> bool {
+    let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
+    for i in 0..3 {
+        if direcao[i].abs() < 1e-12 {
+            if origem[i] < minimo[i] || origem[i] > maximo[i] {
+                return false;
+            }
+            continue;
+        }
+        let inverso = 1.0 / direcao[i];
+        let (mut a, mut b) = (
+            (minimo[i] - origem[i]) * inverso,
+            (maximo[i] - origem[i]) * inverso,
+        );
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        t0 = t0.max(a);
+        t1 = t1.min(b);
+    }
+    t0 <= t1
 }
 
 /// O menor Z da caixa 3D de uma chapa do móvel, em mm.

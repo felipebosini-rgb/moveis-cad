@@ -121,10 +121,9 @@ const TOLERANCIA_DO_OURO: f64 = 1e-9;
 /// Igual linha a linha, exceto por números que diferem dentro de [`TOLERANCIA_DO_OURO`].
 /// Os fins de linha (CRLF) e os demais caracteres têm de ser iguais.
 fn so_numeros_dentro_da_tolerancia(esperado: &[u8], novo: &[u8]) -> Result<(), String> {
-    let x = std::str::from_utf8(esperado).map_err(|e| format!("ouro não é UTF-8: {e}"))?;
-    let y = std::str::from_utf8(novo).map_err(|e| format!("novo DXF não é UTF-8: {e}"))?;
-    let xs: Vec<&str> = x.split('\n').collect();
-    let ys: Vec<&str> = y.split('\n').collect();
+    // O DXF sai em cp1252 (acentos não são UTF-8), então a comparação é por bytes de linha.
+    let xs: Vec<&[u8]> = esperado.split(|&b| b == b'\n').collect();
+    let ys: Vec<&[u8]> = novo.split(|&b| b == b'\n').collect();
     if xs.len() != ys.len() {
         return Err(format!("{} linhas no ouro, {} no novo", xs.len(), ys.len()));
     }
@@ -132,21 +131,34 @@ fn so_numeros_dentro_da_tolerancia(esperado: &[u8], novo: &[u8]) -> Result<(), S
         if l == r {
             continue;
         }
-        let (lt, rt) = (l.trim_end_matches('\r'), r.trim_end_matches('\r'));
+        let (lt, rt) = (trim_fim_de_linha(l), trim_fim_de_linha(r));
         if lt == rt {
             continue; // só o fim de linha difere
         }
-        let numeros = (lt.trim().parse::<f64>(), rt.trim().parse::<f64>());
-        if let (Ok(a), Ok(b)) = numeros
-            && a.is_finite()
-            && b.is_finite()
+        let numeros = (numero_de_linha(lt), numero_de_linha(rt));
+        if let (Some(a), Some(b)) = numeros
             && (a - b).abs() <= TOLERANCIA_DO_OURO * a.abs().max(1.0)
         {
             continue;
         }
-        return Err(format!("linha {}: ouro {:?}, novo {:?}", i + 1, lt, rt));
+        return Err(format!(
+            "linha {}: ouro {:?}, novo {:?}",
+            i + 1,
+            String::from_utf8_lossy(lt),
+            String::from_utf8_lossy(rt)
+        ));
     }
     Ok(())
+}
+
+fn trim_fim_de_linha(linha: &[u8]) -> &[u8] {
+    linha.strip_suffix(b"\r").unwrap_or(linha)
+}
+
+/// O número da linha, se ela for só um número finito.
+fn numero_de_linha(linha: &[u8]) -> Option<f64> {
+    let texto = std::str::from_utf8(linha).ok()?.trim();
+    texto.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 #[test]

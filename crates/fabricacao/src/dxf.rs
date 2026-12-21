@@ -843,6 +843,27 @@ mod testes {
     }
 
     #[test]
+    fn furo_que_sai_do_contorno_nao_vai_a_chapa_e_o_bom_da_mesma_peca_vai() {
+        // Segunda defesa (o FB014 bloqueia antes de chegar aqui): o furo que sai do contorno de
+        // corte furaria a peça vizinha na chapa arranjada, então não é desenhado. O furo bom da
+        // mesma peça segue.
+        let (c, perfil) = cena_de_chapas(vec![
+            furo_em(Face::Principal, 100.0, 100.0),
+            furo_em(Face::Principal, 2.0, 200.0),
+        ]);
+        let pecas = crate::peca::pecas_do_projeto(&c.projeto, &perfil);
+        let plano = crate::plano_corte::planejar(&c.projeto, &perfil, &pecas).expect("plano");
+        let arquivos = gerar_dxf_chapas(&perfil, &plano.chapas, &pecas).expect("chapas");
+        let texto = String::from_utf8(arquivos["chapas/chapa-01.dxf"].clone()).expect("texto");
+        let furos = centros(&texto);
+        assert_eq!(furos.len(), 1, "{furos:?}");
+        assert!(
+            furos[0].0 > 50.0,
+            "o furo que sobrou é o de x = 100: {furos:?}"
+        );
+    }
+
+    #[test]
     fn numeros_em_formato_fixo() {
         let mm = UnidadeDxf::Milimetro;
         assert_eq!(numero(mm, 100_000, 1), "100.0");

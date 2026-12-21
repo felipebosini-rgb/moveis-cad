@@ -141,7 +141,7 @@ impl Saidas {
 /// Um achado do relatório de fabricação (`FB...`) ou uma verificação `CH` do pacote `chapas`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verificacao {
-    /// `FB001`..`FB016`, ou `CH001`.. para as do pacote `chapas`.
+    /// `FB001`..`FB017`, ou `CH001`.. para as do pacote `chapas`.
     pub codigo: &'static str,
     pub nivel: Nivel,
     /// Diz o que está errado e o que fazer, com as medidas no texto.
@@ -259,7 +259,7 @@ fn medidas_enviadas(peca: &PecaFabricacao, perfil: &Perfil) -> (Medida, Medida) 
     }
 }
 
-/// Roda as verificações `FB001`..`FB016` do perfil sobre as peças e o projeto. A saída é
+/// Roda as verificações `FB001`..`FB017` do perfil sobre as peças e o projeto. A saída é
 /// determinística: por código e, dentro do código, na ordem das peças.
 pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -> Vec<Verificacao> {
     let mut v = Vec::new();
@@ -1848,6 +1848,21 @@ mod testes {
         assert_eq!(com_codigo(&rodar(&c, &sem_dxf), "FB014").len(), 1);
         sem_dxf.etiquetas.campos.croqui = false;
         assert!(com_codigo(&rodar(&c, &sem_dxf), "FB014").is_empty());
+    }
+
+    #[test]
+    fn fb014_so_com_as_chapas_ligadas_roda_e_bloqueia_as_chapas() {
+        // Sem DXF por peça e sem etiquetas, só o DXF por chapa liga o FB014: o furo fora do
+        // contorno tem de travar as chapas (sem `chapas` no gatilho ele passaria).
+        let c = cena_com(true, vec![Cena::furo(0.5, 100.0, 8.0, 10.0)]);
+        let mut p = perfil_dxf();
+        p.identificacao.saidas.dxf = false;
+        p.identificacao.saidas.etiquetas = false;
+        p.identificacao.saidas.chapas = true;
+        let r = rodar(&c, &p);
+        assert_eq!(com_codigo(&r, "FB014").len(), 1, "{r:?}");
+        // Só as saídas de usinagem: lista, orçamento e plano continuam livres.
+        assert_eq!(saidas_bloqueadas(&r), Saidas::SO_USINAGEM);
     }
 
     #[test]

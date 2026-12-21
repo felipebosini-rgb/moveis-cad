@@ -56,6 +56,50 @@ pub struct ConfigMaquina {
     pub troca_automatica: bool,
     /// Em ordem de preferência: a primeira que serve é a usada.
     pub ferramentas: Vec<Ferramenta>,
+    /// Como a fresa corta a chapa (ver [`crate::trajetoria`]). Ausente = sem trajetória: o programa
+    /// não inventa valores para isso.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corte: Option<ConfigCorte>,
+}
+
+/// Maior distância horizontal da rampa de entrada, em mm.
+pub const COMPRIMENTO_DA_RAMPA_MAXIMO_MM: f64 = 500.0;
+/// Menor passo lateral da varredura, em % do diâmetro da fresa.
+pub const PASSO_LATERAL_MINIMO: u8 = 5;
+/// Maior passo lateral da varredura, em % do diâmetro da fresa: acima disso sobra miolo.
+pub const PASSO_LATERAL_MAXIMO: u8 = 50;
+/// Maior pele, em mm.
+pub const PELE_MAXIMA_MM: f64 = 5.0;
+
+/// Como a fresa corta: a parte do cadastro que a trajetória lê (ver [`crate::trajetoria`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigCorte {
+    /// Quanto o corte passante desce além do fundo da chapa. De 0 até `mesa.entrada_maxima_na_mesa`.
+    pub passar_da_chapa: Medida,
+    /// Distância horizontal em que a fresa desce uma passada inteira, andando sobre o próprio
+    /// caminho. Mais que zero, até 500 mm.
+    pub comprimento_da_rampa: Medida,
+    /// Passo entre voltas da varredura, em % do diâmetro: de 5 a 50 (acima de 50 pode sobrar
+    /// miolo sem cortar).
+    pub passo_lateral: u8,
+    pub sentido: SentidoDoCorte,
+    /// Peça (ou miolo de recorte) com área menor que esta é pequena: o vácuo segura pouco. Em
+    /// cm²; zero = nenhuma peça é pequena.
+    pub area_da_peca_pequena: u32,
+    /// Fundo que fica na primeira passagem do contorno da peça pequena e sai numa volta final
+    /// leve. Zero = sem pele; até 5 mm.
+    pub pele: Medida,
+}
+
+/// Sentido de corte, visto de cima com a fresa girando no sentido horário (M3). Concordante: o
+/// contorno externo anda no sentido horário e o corte interno no anti-horário; discordante, o
+/// contrário.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SentidoDoCorte {
+    Concordante,
+    Discordante,
 }
 
 /// A mesa da máquina e onde ficam o zero e o comprimento da chapa.
@@ -183,6 +227,9 @@ fn erro(campo: &str, mensagem: impl Into<String>) -> ErroPerfil {
 /// `maquina.ferramentas[2].diametro`).
 pub(crate) fn validar(cfg: &ConfigMaquina, erros: &mut Vec<ErroPerfil>) {
     validar_mesa(&cfg.mesa, erros);
+    if let Some(corte) = &cfg.corte {
+        validar_corte(corte, &cfg.mesa, erros);
+    }
     if cfg.ferramentas.is_empty() {
         erros.push(erro(
             "maquina.ferramentas",
@@ -227,6 +274,40 @@ fn validar_mesa(m: &Mesa, erros: &mut Vec<ErroPerfil>) {
                 "use de 0 a {ENTRADA_MAXIMA_NA_MESA_MM} mm (zero = a ferramenta não entra na mesa; \
                  mais que isso é engano de unidade)"
             ),
+        ));
+    }
+}
+
+fn validar_corte(c: &ConfigCorte, mesa: &Mesa, erros: &mut Vec<ErroPerfil>) {
+    if c.passar_da_chapa.e_negativa() || c.passar_da_chapa > mesa.entrada_maxima_na_mesa {
+        erros.push(erro(
+            "maquina.corte.passar_da_chapa",
+            format!(
+                "use de 0 até a entrada máxima na mesa ({} mm): passar além disso bate na mesa",
+                mesa.entrada_maxima_na_mesa.mm()
+            ),
+        ));
+    }
+    if !(c.comprimento_da_rampa.mm() > 0.0
+        && c.comprimento_da_rampa.mm() <= COMPRIMENTO_DA_RAMPA_MAXIMO_MM)
+    {
+        erros.push(erro(
+            "maquina.corte.comprimento_da_rampa",
+            format!("use mais que 0 e até {COMPRIMENTO_DA_RAMPA_MAXIMO_MM} mm"),
+        ));
+    }
+    if !(PASSO_LATERAL_MINIMO..=PASSO_LATERAL_MAXIMO).contains(&c.passo_lateral) {
+        erros.push(erro(
+            "maquina.corte.passo_lateral",
+            format!(
+                "use de {PASSO_LATERAL_MINIMO} a {PASSO_LATERAL_MAXIMO} (% do diâmetro da fresa)"
+            ),
+        ));
+    }
+    if !(0.0..=PELE_MAXIMA_MM).contains(&c.pele.mm()) {
+        erros.push(erro(
+            "maquina.corte.pele",
+            format!("use de 0 (sem pele) a {PELE_MAXIMA_MM} mm"),
         ));
     }
 }
@@ -371,6 +452,7 @@ mod testes {
             },
             troca_automatica: true,
             ferramentas,
+            corte: None,
         }
     }
 
@@ -892,5 +974,101 @@ mod testes {
         ] {
             assert!(DOCUMENTO.contains(campo), "falta {campo} no documento");
         }
+    }
+
+    fn corte_base() -> ConfigCorte {
+        ConfigCorte {
+            passar_da_chapa: um(0),
+            comprimento_da_rampa: mm(20.0),
+            passo_lateral: 20,
+            sentido: SentidoDoCorte::Concordante,
+            area_da_peca_pequena: 0,
+            pele: um(0),
+        }
+    }
+
+    fn com_corte(c: ConfigCorte) -> ConfigMaquina {
+        let mut m = base();
+        m.corte = Some(c);
+        m
+    }
+
+    #[test]
+    fn corte_ausente_nao_vai_ao_json_e_json_antigo_abre() {
+        let json = serde_json::to_value(base()).expect("serializar");
+        assert!(json.get("corte").is_none(), "{json}");
+        let antigo: ConfigMaquina = serde_json::from_value(json).expect("abrir");
+        assert!(antigo.corte.is_none());
+    }
+
+    #[test]
+    fn corte_faz_ida_e_volta_no_json() {
+        let mut c = corte_base();
+        c.sentido = SentidoDoCorte::Discordante;
+        c.passar_da_chapa = um(1_000);
+        c.pele = mm(1.5);
+        c.area_da_peca_pequena = 400;
+        let cfg = com_corte(c.clone());
+        let json = serde_json::to_value(&cfg).expect("serializar");
+        assert_eq!(json["corte"]["sentido"], serde_json::json!("discordante"));
+        assert_eq!(json["corte"]["passo_lateral"], serde_json::json!(20));
+        let volta: ConfigMaquina = serde_json::from_value(json).expect("abrir");
+        assert_eq!(volta.corte, Some(c));
+    }
+
+    #[test]
+    fn chave_desconhecida_no_corte_e_recusada() {
+        let mut json = serde_json::to_value(com_corte(corte_base())).expect("serializar");
+        json["corte"]["gira"] = serde_json::json!(true);
+        let erro = serde_json::from_value::<ConfigMaquina>(json).expect_err("tem de recusar");
+        assert!(erro.to_string().contains("gira"), "{erro}");
+    }
+
+    #[test]
+    fn passar_da_chapa_de_zero_ate_a_entrada_na_mesa() {
+        let mut m = com_corte(corte_base());
+        m.mesa.entrada_maxima_na_mesa = um(5_000);
+        assert!(aceita(&m));
+        m.corte.as_mut().unwrap().passar_da_chapa = um(5_000);
+        assert!(aceita(&m), "igual à entrada na mesa é o limite");
+        m.corte.as_mut().unwrap().passar_da_chapa = um(5_001);
+        assert_eq!(campos_de(&m), ["maquina.corte.passar_da_chapa"]);
+        m.corte.as_mut().unwrap().passar_da_chapa = um(-1);
+        assert_eq!(campos_de(&m), ["maquina.corte.passar_da_chapa"]);
+    }
+
+    #[test]
+    fn comprimento_da_rampa_de_mais_de_zero_ate_500_mm() {
+        let mut m = com_corte(corte_base());
+        m.corte.as_mut().unwrap().comprimento_da_rampa = mm(500.0);
+        assert!(aceita(&m));
+        m.corte.as_mut().unwrap().comprimento_da_rampa = mm(500.001);
+        assert_eq!(campos_de(&m), ["maquina.corte.comprimento_da_rampa"]);
+        m.corte.as_mut().unwrap().comprimento_da_rampa = um(0);
+        assert_eq!(campos_de(&m), ["maquina.corte.comprimento_da_rampa"]);
+    }
+
+    #[test]
+    fn passo_lateral_de_5_a_50_por_cento() {
+        let mut m = com_corte(corte_base());
+        for ok in [5u8, 50] {
+            m.corte.as_mut().unwrap().passo_lateral = ok;
+            assert!(aceita(&m), "{ok} é o limite");
+        }
+        for ruim in [4u8, 51, 0, 255] {
+            m.corte.as_mut().unwrap().passo_lateral = ruim;
+            assert_eq!(campos_de(&m), ["maquina.corte.passo_lateral"], "{ruim}");
+        }
+    }
+
+    #[test]
+    fn pele_de_zero_ate_5_mm() {
+        let mut m = com_corte(corte_base());
+        m.corte.as_mut().unwrap().pele = mm(5.0);
+        assert!(aceita(&m));
+        m.corte.as_mut().unwrap().pele = mm(5.1);
+        assert_eq!(campos_de(&m), ["maquina.corte.pele"]);
+        m.corte.as_mut().unwrap().pele = mm(-0.1);
+        assert_eq!(campos_de(&m), ["maquina.corte.pele"]);
     }
 }

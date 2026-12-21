@@ -21,9 +21,14 @@ use slint::{
 };
 
 use crate::acervo_app;
-use crate::acervo_tela::{self, Aba, EstadoDosCreditos, Miniatura, NOTA_DA_TROCA, TextoDeLicenca};
+use crate::acervo_tela::{
+    self, Aba, EstadoDosCreditos, FiltroDeObjeto, Miniatura, NOTA_DA_TROCA, TextoDeLicenca,
+};
 use crate::arquivo_ui::Ctx;
-use crate::{AcervoUi, CreditosUi, DetalheAcervoUi, Estado, ItemAcervoUi, Janela, LinhaCreditoUi};
+use crate::{
+    AcervoUi, ChipDeFiltroUi, CreditosUi, DetalheAcervoUi, Estado, ItemAcervoUi, Janela,
+    LinhaCreditoUi,
+};
 
 /// Quantas miniaturas cabem numa linha da grade (a largura da grade na tela).
 const COLUNAS: usize = 4;
@@ -40,6 +45,10 @@ pub struct EstadoDoAcervo {
     pub aberta: bool,
     aba: Aba,
     busca: String,
+    /// O filtro de subcategoria da aba Objetos (volta a "Todos" ao trocar de aba ou abrir a tela).
+    filtro: FiltroDeObjeto,
+    /// Os filtros que a linha mostra agora, na ordem; a posição é o índice que a tela devolve no clique.
+    filtros_na_tela: Vec<FiltroDeObjeto>,
     selecionado: Option<String>,
     mensagem: String,
     mensagem_aviso: bool,
@@ -78,6 +87,8 @@ impl Default for EstadoDoAcervo {
             aberta: false,
             aba: Aba::TODAS[0],
             busca: String::new(),
+            filtro: FiltroDeObjeto::Todos,
+            filtros_na_tela: Vec::new(),
             selecionado: None,
             mensagem: String::new(),
             mensagem_aviso: false,
@@ -106,6 +117,7 @@ impl EstadoDoAcervo {
     fn abrir(&mut self) {
         self.aberta = true;
         self.busca.clear();
+        self.filtro = FiltroDeObjeto::Todos;
         self.selecionado = None;
         self.mensagem.clear();
         self.mensagem_aviso = false;
@@ -222,6 +234,23 @@ pub fn ligar(ctx: &Ctx) {
                     && e.acervo.aba != aba
                 {
                     e.acervo.aba = aba;
+                    e.acervo.selecionado = None;
+                    // Trocar de aba volta o filtro de subcategoria para "Todos".
+                    e.acervo.filtro = FiltroDeObjeto::Todos;
+                }
+                atualizar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_escolher_filtro(move |indice| {
+            ctx.com_estado_e_janela(|app, e| {
+                if let Some(filtro) = usize::try_from(indice)
+                    .ok()
+                    .and_then(|i| e.acervo.filtros_na_tela.get(i).copied())
+                {
+                    e.acervo.filtro = filtro;
                     e.acervo.selecionado = None;
                 }
                 atualizar(app, e);
@@ -776,12 +805,40 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
 
     let acervo = acervo_app::instalado();
     let motivo = acervo_app::motivo_sem_acervo();
-    let tela = acervo_tela::estado_da_tela(acervo.as_deref(), motivo.as_deref(), e.aba, &e.busca);
+    let tela = acervo_tela::estado_da_tela(
+        acervo.as_deref(),
+        motivo.as_deref(),
+        e.aba,
+        &e.busca,
+        e.filtro,
+    );
     ui.set_instalado(tela.instalado);
     ui.set_cabecalho(acervo_tela::texto_do_cabecalho(e.aba).into());
     ui.set_titulo_sem_acervo(tela.titulo.as_str().into());
     ui.set_motivo(tela.motivo.as_str().into());
     ui.set_resumo(tela.resumo.as_str().into());
+    ui.set_texto_vazio(tela.texto_vazio.as_str().into());
+    // A linha de filtros (só na aba Objetos): até duas faixas, com o índice de cada filtro na lista toda.
+    e.filtros_na_tela = tela.filtros.clone();
+    e.filtro = tela.filtro;
+    let chip = |filtro: &FiltroDeObjeto| {
+        let indice = tela.filtros.iter().position(|f| f == filtro).unwrap_or(0);
+        ChipDeFiltroUi {
+            rotulo: filtro.rotulo().into(),
+            indice: indice as i32,
+            ativo: *filtro == tela.filtro,
+        }
+    };
+    let faixas = acervo_tela::linhas_de_filtros(&tela.filtros);
+    let primeira: Vec<ChipDeFiltroUi> = faixas
+        .first()
+        .map_or_else(Vec::new, |f| f.iter().map(chip).collect());
+    let segunda: Vec<ChipDeFiltroUi> = faixas
+        .get(1)
+        .map_or_else(Vec::new, |f| f.iter().map(chip).collect());
+    ui.set_mostra_filtros(!tela.filtros.is_empty());
+    ui.set_filtros_linha_1(ModelRc::new(VecModel::from(primeira)));
+    ui.set_filtros_linha_2(ModelRc::new(VecModel::from(segunda)));
     let comodos = sessao.comodos_para_revestimento();
     let comodo_selecionado_id = sessao.comodo_selecionado();
     e.comodos_na_tela = comodos.iter().map(|c| c.comodo).collect();
@@ -876,6 +933,7 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
 
 /// O que o painel do item escolhido mostra.
 fn detalhe_de(item: &Item) -> DetalheAcervoUi {
+    let e_objeto = item.categoria == Categoria::Objeto;
     DetalheAcervoUi {
         nome: item.nome.as_str().into(),
         fonte: item.fonte.as_str().into(),
@@ -885,5 +943,10 @@ fn detalhe_de(item: &Item) -> DetalheAcervoUi {
         tamanho: acervo_tela::tamanho_do_item(item)
             .unwrap_or_else(|| "sem tamanho físico".to_owned())
             .into(),
+        e_objeto,
+        medidas: acervo_tela::medidas_do_objeto(item)
+            .unwrap_or_else(|| "não informadas".to_owned())
+            .into(),
+        apoio: acervo_tela::apoio_do_item(item).into(),
     }
 }

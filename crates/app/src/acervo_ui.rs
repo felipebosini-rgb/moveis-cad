@@ -262,6 +262,16 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_buscar(move |texto: SharedString| {
             ctx.com_estado_e_janela(|app, e| {
                 e.acervo.busca = texto.to_string();
+                // Busca que esconde o item escolhido limpa a escolha, como o filtro faz.
+                if let Some(acervo) = acervo_app::instalado() {
+                    e.acervo.selecionado = acervo_tela::escolha_depois_da_busca(
+                        &acervo,
+                        e.acervo.aba,
+                        &e.acervo.busca,
+                        e.acervo.filtro,
+                        e.acervo.selecionado.as_deref(),
+                    );
+                }
                 atualizar(app, e);
             });
         });

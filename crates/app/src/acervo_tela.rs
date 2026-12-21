@@ -265,6 +265,22 @@ pub fn itens_da_aba<'a>(acervo: &'a Acervo, aba: Aba, busca: &str) -> Vec<&'a It
     itens_da_tela(acervo, aba, busca, FiltroDeObjeto::Todos)
 }
 
+/// A escolha que sobra depois de mudar a busca: o item escolhido continua só se a busca e o filtro ainda o
+/// deixam na grade. Busca que o esconde limpa a escolha, como o filtro faz.
+pub fn escolha_depois_da_busca(
+    acervo: &Acervo,
+    aba: Aba,
+    busca: &str,
+    filtro: FiltroDeObjeto,
+    escolhido: Option<&str>,
+) -> Option<String> {
+    let id = escolhido?;
+    itens_da_tela(acervo, aba, busca, filtro)
+        .iter()
+        .any(|item| item.id == id)
+        .then(|| id.to_owned())
+}
+
 /// Uma linha da lista de créditos: o que o crédito de um item exige.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinhaDeCredito {
@@ -1212,6 +1228,34 @@ mod testes {
         assert_eq!(
             ids(&itens_da_aba(&acervo, Aba::Objetos, "parede")),
             vec!["quaternius/Quadro01"]
+        );
+    }
+
+    #[test]
+    fn busca_que_esconde_o_item_escolhido_limpa_a_escolha() {
+        let pasta = PastaDeTeste::nova("escolha");
+        let acervo = montar_acervo_de_teste(&pasta.caminho().join("acervo"));
+        let cadeira = Some("quaternius/Cadeira01");
+        // A busca que ainda mostra a cadeira mantém a escolha.
+        assert_eq!(
+            escolha_depois_da_busca(&acervo, Aba::Objetos, "cadeira", FiltroDeObjeto::Todos, cadeira),
+            Some("quaternius/Cadeira01".to_owned())
+        );
+        // "mesa zzz" esconde a cadeira: a escolha sai (e "Inserir no projeto" some com ela).
+        assert_eq!(
+            escolha_depois_da_busca(&acervo, Aba::Objetos, "mesa zzz", FiltroDeObjeto::Todos, cadeira),
+            None
+        );
+        // O filtro de mesas também esconde a cadeira.
+        let mesas = FiltroDeObjeto::Subcategoria(Subcategoria::Mesa);
+        assert_eq!(
+            escolha_depois_da_busca(&acervo, Aba::Objetos, "", mesas, cadeira),
+            None
+        );
+        // Sem escolha, não há o que limpar.
+        assert_eq!(
+            escolha_depois_da_busca(&acervo, Aba::Objetos, "mesa zzz", FiltroDeObjeto::Todos, None),
+            None
         );
     }
 

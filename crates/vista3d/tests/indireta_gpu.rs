@@ -2126,10 +2126,15 @@ fn a_amostra_em_curso_nao_entra_no_acumulador_ate_a_ultima_linha() {
     assert_eq!(c.acc.amostras, 1, "a amostra em curso ainda não conta");
     assert_eq!(c.acc.linhas_feitas, A / 2);
     let meio = c.acc.ler(&aberto.dispositivo, &aberto.fila).expect("lê");
+    // A soma não mudou. Os contadores por objeto NÃO entram aqui: são diagnóstico e fusível, e as
+    // faixas os somam na hora (ver `AcumuladorGpu`), então `tocadas` e as inválidas das linhas feitas
+    // já contam antes da amostra fechar.
     assert_eq!(
-        meio, uma,
+        meio.indireta, uma.indireta,
         "o acumulador não mudou com a amostra pela metade"
     );
+    assert_eq!(meio.ceu_visivel, uma.ceu_visivel);
+    assert_eq!(meio.amostras, uma.amostras);
 
     somar_linhas(caminho, &mut c, A - A / 2);
     assert_eq!((c.acc.amostras, c.acc.linhas_feitas), (2, 0));
@@ -2170,9 +2175,16 @@ fn zerar_no_meio_de_uma_amostra_descarta_as_linhas_ja_feitas() {
 fn a_memoria_da_amostra_em_curso_so_existe_depois_da_primeira_faixa() {
     let (_g, aberto, caminho) = precisa_de_compute!();
     let mut c = cena_de_medida(aberto);
-    let base = c.acc.bytes();
-    assert_eq!(base, AcumuladorGpu::bytes_de(L, A) + 4);
+    // Antes de qualquer passada: um objeto (capacidade mínima) de contadores por objeto.
+    assert_eq!(
+        c.acc.bytes(),
+        AcumuladorGpu::bytes_de(L, A) + AcumuladorGpu::bytes_invalidas(1)
+    );
+    // A primeira passada dimensiona os contadores para os objetos da cena: isso é antes da linha de
+    // base, porque não é a amostra em curso.
     somar(caminho, &mut c, 2);
+    let base = c.acc.bytes();
+    somar(caminho, &mut c, 1);
     assert_eq!(c.acc.bytes(), base, "passadas inteiras não alocam nada");
     somar_linhas(caminho, &mut c, 3);
     assert_eq!(

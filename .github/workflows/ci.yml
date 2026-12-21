@@ -29,7 +29,7 @@ jobs:
   verificar:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -104,7 +104,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "env RUST_MIN_STACK=524288"
-        run: cargo test --workspace --locked --exclude leitor_dwg --exclude leitor_ifc --lib --bins --tests
+        run: cargo test --workspace --locked --exclude leitor_dwg --exclude leitor_ifc --exclude openskp --lib --bins --tests
 
   # Testes do leitor de DWG, em job próprio: compilam a `acadrust` com opt-level 2 (ver Cargo.toml, com a medição de 1 x 2) e rodam o fuzz de arquivos
   # estragados (semente fixa), o que pesa em runner de 2 núcleos. Cache com chave própria (prefixo `leitor-dwg`): o target

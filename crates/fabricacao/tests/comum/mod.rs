@@ -604,3 +604,42 @@ pub fn projeto_com_ferragem(conferida: bool) -> Projeto {
     .expect("montar o projeto de teste");
     p
 }
+
+/// Um projeto com uma peça por lista de `usinagens` (cada peça com as da lista dela), todas de
+/// `comprimento` por `largura` e espessura `espessura`, no mesmo móvel.
+pub fn projeto_de_pecas_com_usinagens(
+    usinagens: Vec<Vec<Usinagem>>,
+    comprimento: f64,
+    largura: f64,
+    espessura: f64,
+) -> Projeto {
+    let mut p = Projeto::novo("Peças com usinagem");
+    p.transacao("peças com usinagem", |tx| {
+        let mdf = tx.inserir(chapa_mat("MDF Branco 18", espessura));
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 1,
+            nivel: None,
+            nome: "Sala".into(),
+            pe_direito: 2600.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let movel = tx.inserir_movel(movel(ambiente, "Armário"));
+        for (i, da_peca) in usinagens.into_iter().enumerate() {
+            let peca = chapa(
+                movel,
+                Papel::Base,
+                &format!("Peça {i}"),
+                (comprimento, largura, espessura),
+                mdf,
+                Veio::Indiferente,
+                so(None, None, None, None),
+                da_peca,
+            );
+            tx.inserir(peca);
+        }
+        Ok(())
+    })
+    .expect("montar o projeto de teste");
+    p
+}

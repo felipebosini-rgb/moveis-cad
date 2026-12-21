@@ -4,7 +4,10 @@
 mod comum;
 
 use comum::simulador::Grade;
-use comum::{cadastro_de_maquina, mm, projeto_com_ferragem, projeto_de_uma_peca};
+use comum::{
+    cadastro_de_maquina, mm, projeto_com_ferragem, projeto_de_pecas_com_usinagens,
+    projeto_de_uma_peca,
+};
 
 /// Micrômetros de uma medida em mm (o simulador e a trajetória usam `i64`).
 fn um(v: f64) -> i64 {
@@ -1263,5 +1266,61 @@ fn furos_da_mesma_ferramenta_seguem_o_vizinho_mais_proximo() {
             "o furo {c:?} não é o mais perto de {atual:?} entre os que faltam: {ordem:?}"
         );
         atual = *c;
+    }
+}
+
+/// Furo escareado na face principal (`escareado: true`).
+fn furo_escareado(x: f64, y: f64) -> Usinagem {
+    Usinagem::Furo {
+        face: Face::Principal,
+        x: mm(x),
+        y: mm(y),
+        diametro: mm(8.0),
+        profundidade: mm(12.0),
+        passante: false,
+        escareado: true,
+        origem: OrigemUsinagem::Manual,
+    }
+}
+
+#[test]
+fn furo_escareado_sai_reto_e_tem_um_aviso_fb022_por_peca() {
+    // Peça A com dois escareados e um furo comum; peça B com um escareado. Um aviso por peça, com
+    // a quantidade de escareados dela.
+    let projeto = projeto_de_pecas_com_usinagens(
+        vec![
+            vec![
+                furo_escareado(50.0, 60.0),
+                furo_escareado(90.0, 60.0),
+                furo(120.0, 60.0, 8.0, 12.0, false),
+            ],
+            vec![furo_escareado(50.0, 60.0)],
+        ],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    assert!(!t.chapas.is_empty(), "o aviso não bloqueia");
+    let fb022: Vec<&str> = t
+        .verificacoes
+        .iter()
+        .filter(|v| v.codigo == "FB022")
+        .inspect(|v| assert_eq!(v.nivel, Nivel::Aviso))
+        .map(|v| v.mensagem.as_str())
+        .collect();
+    assert_eq!(fb022.len(), 2, "{:?}", t.verificacoes);
+    assert!(
+        fb022.iter().any(|m| m.contains("2 furo(s) escareado(s)")),
+        "{fb022:?}"
+    );
+    assert!(
+        fb022.iter().any(|m| m.contains("1 furo(s) escareado(s)")),
+        "{fb022:?}"
+    );
+    // Os escareados saem retos, como o furo comum: até o fundo pedido.
+    for op in furos(&t) {
+        assert_eq!(fundo_da_operacao(op), um(-12.0));
     }
 }

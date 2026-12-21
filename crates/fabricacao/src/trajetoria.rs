@@ -273,6 +273,16 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
                 alivio_de_canto: perfil.usinagem.alivio_de_canto.is_some(),
             };
             let area = colocada.quadro.comp * colocada.quadro.larg;
+            let escareados = escareados_da_peca(peca);
+            if escareados > 0 {
+                verificacoes.push(aviso_da_trajetoria(
+                    "FB022",
+                    format!(
+                        "peça {}: {escareados} furo(s) escareado(s) saem retos na trajetória: o escareado é de bancada",
+                        peca.numero
+                    ),
+                ));
+            }
             let ops = furos_da_peca(&ctx, &colocada).and_then(|mut ops| {
                 ops.append(&mut rebaixos_e_rasgos_da_peca(&ctx, &colocada)?);
                 let (mut contorno, pequena_sem_pele) = contorno_da_peca(&ctx, &colocada)?;
@@ -817,6 +827,24 @@ fn rebaixos_e_rasgos_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, E
         }
     }
     Ok(ops)
+}
+
+/// Quantos furos escareados a face principal da peça tem. A trajetória os faz retos (o escareado é
+/// de bancada), e o `FB022` avisa uma vez por peça.
+fn escareados_da_peca(peca: &PecaFabricacao) -> usize {
+    peca.usinagens
+        .iter()
+        .filter(|u| {
+            matches!(
+                u,
+                Usinagem::Furo {
+                    face: Face::Principal,
+                    escareado: true,
+                    ..
+                }
+            )
+        })
+        .count()
 }
 
 /// Os furos da face principal de uma peça, na ordem da peça.

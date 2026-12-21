@@ -984,6 +984,11 @@ fn contorno_do_patamar_em_l(
     let (meio, meia) = (patamar / 2.0, largura / 2.0);
     // Cruzado dos dois lances: positivo na curva à esquerda, negativo na curva à direita.
     let giro = u1.0 * u2.1 - u1.1 * u2.0;
+    // Mais de 150 graus de giro: os lances quase se voltam, e a ponta do patamar cresce sem limite
+    // (M-1). Sem patamar, como um lance que volta sobre si mesmo.
+    if u1.0 * u2.0 + u1.1 * u2.1 < 150f64.to_radians().cos() {
+        return None;
+    }
     if giro.abs() < 1e-9 {
         // Lances em linha reta: o patamar é o quadrilátero entre os dois cortes. Um lance que
         // volta sobre o outro não tem patamar.
@@ -2046,6 +2051,37 @@ mod testes_contorno_do_patamar {
                 }
             }
         }
+    }
+
+    #[test]
+    fn l_com_volta_quase_completa_nao_tem_patamar() {
+        // M-1: a ponta do patamar cresce sem limite quando o lance volta quase sobre si mesmo (5,7 m a
+        // 170 graus, 57 m a 179). Acima de 150 graus de giro, não há patamar; a 140 graus ainda há.
+        for fim_angulo in [170.0f64, 179.0] {
+            for sinal in [1.0f64, -1.0] {
+                let (s, c) = (sinal * fim_angulo).to_radians().sin_cos();
+                let fim = p(3000.0 + 3000.0 * c, 3000.0 * s);
+                for patamar in [400.0, 1000.0] {
+                    let caminho = em_l(p(0.0, 0.0), p(3000.0, 0.0), fim, patamar);
+                    assert!(
+                        caminho.contorno_do_patamar(1000.0).is_none(),
+                        "{fim_angulo} graus, lado {sinal}, patamar {patamar}: tem patamar"
+                    );
+                }
+            }
+        }
+        let (s, c) = (140.0f64).to_radians().sin_cos();
+        let aberta = em_l(
+            p(0.0, 0.0),
+            p(3000.0, 0.0),
+            p(3000.0 + 3000.0 * c, 3000.0 * s),
+            1000.0,
+        );
+        let v = contorno_valido(&aberta, 1000.0);
+        assert!(
+            v.iter().all(|q| q.x.hypot(q.y) < 10_000.0),
+            "a ponta de 140 graus não pode passar de 10 m: {v:?}"
+        );
     }
 
     #[test]

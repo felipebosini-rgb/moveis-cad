@@ -414,3 +414,196 @@ fn sentido_concordante_faz_o_contorno_externo_no_sentido_horario() {
         assert_eq!(primeiro_arco, esperado, "{sentido:?}");
     }
 }
+
+/// Recorte (passante) de contorno `pontos`, em mm, na face principal.
+fn recorte(pontos: &[(f64, f64)]) -> Usinagem {
+    Usinagem::Recorte {
+        contorno: pontos
+            .iter()
+            .map(|&(x, y)| modelo::Ponto2::novo(mm(x), mm(y)))
+            .collect(),
+        origem: OrigemUsinagem::Manual,
+        fita: None,
+    }
+}
+
+/// Ponto de uma peça (em mm, coordenadas de corte) na chapa inteira, em micrômetros, conforme o
+/// plano: a peça pode ter sido girada.
+fn na_chapa_da_peca(t: &Trajetorias, (px, py): (f64, f64)) -> (i64, i64) {
+    let plano = t.plano.as_ref().expect("plano");
+    let chapa = &plano.chapas[0];
+    let p = &chapa.pecas[0];
+    let refilo = um_medida(chapa.refilo);
+    let (ox, oy) = (refilo + um_medida(p.x), refilo + um_medida(p.y));
+    let (px, py) = (um(px), um(py));
+    if p.girada {
+        (ox + um_medida(p.comprimento) - py, oy + px)
+    } else {
+        (ox + px, oy + py)
+    }
+}
+
+/// Polígono de pontos (mm, da peça) levado para a chapa, em micrômetros.
+fn poligono_da_peca(t: &Trajetorias, pontos: &[(f64, f64)]) -> Vec<(i64, i64)> {
+    pontos.iter().map(|&p| na_chapa_da_peca(t, p)).collect()
+}
+
+/// Perto de um vértice do polígono (menos de um raio de fresa de 6 mm): ali a fresa redonda não
+/// alcança o canto, e o resíduo (que o alívio de canto tira) fica fora da conta do teste.
+fn perto_de_vertice(p: (i64, i64), poli: &[(i64, i64)]) -> bool {
+    poli.iter()
+        .any(|&v| ((p.0 - v.0) as f64).hypot((p.1 - v.1) as f64) < um(3.0) as f64)
+}
+
+/// Dentro do polígono (regra de cruzamentos).
+fn dentro_do_poligono(p: (i64, i64), poli: &[(i64, i64)]) -> bool {
+    let mut dentro = false;
+    let n = poli.len();
+    for i in 0..n {
+        let (a, b) = (poli[i], poli[(i + 1) % n]);
+        if (a.1 > p.1) != (b.1 > p.1) {
+            let x = a.0 as f64 + (p.1 - a.1) as f64 * (b.0 - a.0) as f64 / (b.1 - a.1) as f64;
+            if (p.0 as f64) < x {
+                dentro = !dentro;
+            }
+        }
+    }
+    dentro
+}
+
+/// Distância do ponto à borda do polígono, em micrômetros.
+fn dist_a_borda(p: (i64, i64), poli: &[(i64, i64)]) -> f64 {
+    let n = poli.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (poli[i], poli[(i + 1) % n]);
+            let (ax, ay, bx, by) = (a.0 as f64, a.1 as f64, b.0 as f64, b.1 as f64);
+            let (dx, dy) = (bx - ax, by - ay);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 0.0 {
+                (((p.0 as f64 - ax) * dx + (p.1 as f64 - ay) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (p.0 as f64 - (ax + t * dx)).hypot(p.1 as f64 - (ay + t * dy))
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+#[test]
+fn entalhe_na_borda_entra_no_contorno_e_o_caminho_contorna_ele() {
+    // Entalhe de 40 x 50 mm no canto (160, 100) a (200, 150): toca a borda, então não é furo.
+    let entalhe = recorte(&[
+        (160.0, 100.0),
+        (200.0, 100.0),
+        (200.0, 150.0),
+        (160.0, 150.0),
+    ]);
+    let projeto = projeto_de_uma_peca(vec![entalhe], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ops = operacoes(&t);
+    assert_eq!(ops.len(), 1, "só o contorno: o entalhe é parte da linha");
+    let op = ops[0];
+    assert_eq!(op.tipo, TipoDeOperacao::Contorno);
+    // A linha da peça (retângulo menos o entalhe), na chapa.
+    let linha = poligono_da_peca(
+        &t,
+        &[
+            (0.0, 0.0),
+            (200.0, 0.0),
+            (200.0, 100.0),
+            (160.0, 100.0),
+            (160.0, 150.0),
+            (0.0, 150.0),
+        ],
+    );
+    let peca = retangulo_no_plano(&t);
+    let mut g = Grade::janela(
+        peca.0 - um(10.0),
+        peca.1 - um(10.0),
+        um(220.0),
+        um(220.0),
+        um(0.5),
+    );
+    g.executar(&op.movimentos, um(6.0));
+    // Dentro da linha (a 0,25 mm da borda): nada sai.
+    let dentro_recuado =
+        |p: (i64, i64)| dentro_do_poligono(p, &linha) && dist_a_borda(p, &linha) >= um(0.25) as f64;
+    let cortou = g.cortes_fora_do_permitido(|x, y| !dentro_recuado((x, y)));
+    assert!(
+        cortou.is_empty(),
+        "cortou dentro da peça: {:?}",
+        &cortou[..cortou.len().min(4)]
+    );
+    // A faixa fora da linha, até 2,25 mm dela, sai toda até o fundo.
+    let faixa = |x: i64, y: i64| {
+        let p = (x, y);
+        !dentro_do_poligono(p, &linha)
+            && dist_a_borda(p, &linha) <= um(2.25) as f64
+            && !perto_de_vertice(p, &linha)
+    };
+    let falta = g.faltou(faixa, um(-18.5), um(0.5));
+    assert!(falta.is_empty(), "faltou a faixa de corte: {}", falta.len());
+}
+
+#[test]
+fn recorte_interno_sai_com_caminho_para_dentro_do_miolo() {
+    // Furo quadrado de 30 mm, todo dentro da peça.
+    let miolo = recorte(&[(50.0, 50.0), (80.0, 50.0), (80.0, 80.0), (50.0, 80.0)]);
+    let projeto = projeto_de_uma_peca(vec![miolo], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ops = operacoes(&t);
+    assert_eq!(ops.len(), 2, "o contorno e o recorte");
+    assert_eq!(ops[1].tipo, TipoDeOperacao::Recorte);
+    let peca = retangulo_no_plano(&t);
+    let retangulo = poligono_da_peca(
+        &t,
+        &[(0.0, 0.0), (200.0, 0.0), (200.0, 150.0), (0.0, 150.0)],
+    );
+    let furo = poligono_da_peca(
+        &t,
+        &[(50.0, 50.0), (80.0, 50.0), (80.0, 80.0), (50.0, 80.0)],
+    );
+    let mut g = Grade::janela(
+        peca.0 - um(10.0),
+        peca.1 - um(10.0),
+        um(220.0),
+        um(220.0),
+        um(0.5),
+    );
+    g.executar(&ops[1].movimentos, um(6.0));
+    // Material (dentro do retângulo e fora do furo, a 0,25 mm das bordas): nada sai.
+    let material = |p: (i64, i64)| {
+        dentro_do_poligono(p, &retangulo)
+            && dist_a_borda(p, &retangulo) >= um(0.25) as f64
+            && !dentro_do_poligono(p, &furo)
+            && dist_a_borda(p, &furo) >= um(0.25) as f64
+    };
+    let cortou = g.cortes_fora_do_permitido(|x, y| !material((x, y)));
+    assert!(cortou.is_empty(), "cortou o material: {}", cortou.len());
+    // O anel dentro do furo, até 2,25 mm da borda dele, sai até o fundo.
+    let anel = |x: i64, y: i64| {
+        let p = (x, y);
+        dentro_do_poligono(p, &furo)
+            && dist_a_borda(p, &furo) <= um(2.25) as f64
+            && !perto_de_vertice(p, &furo)
+    };
+    let falta = g.faltou(anel, um(-18.5), um(0.5));
+    assert!(
+        falta.is_empty(),
+        "o anel do recorte não saiu: {}",
+        falta.len()
+    );
+}
+
+#[test]
+fn recorte_de_borda_que_divide_a_peca_e_fb019() {
+    // Faixa de ponta a ponta: divide a peça em duas.
+    let faixa = recorte(&[(0.0, 70.0), (200.0, 70.0), (200.0, 80.0), (0.0, 80.0)]);
+    let projeto = projeto_de_uma_peca(vec![faixa], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert_eq!(erros(&t), ["FB019"], "{:?}", t.verificacoes);
+    assert!(t.chapas.is_empty());
+}

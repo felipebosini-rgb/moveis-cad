@@ -165,10 +165,8 @@ impl Laco {
     }
 }
 
-/// Caminho da fresa para o contorno externo de uma peça: o retângulo de corte (quadro da peça na
-/// chapa) deslocado um raio para fora. `pontos` é o retângulo no sentido anti-horário, em mm.
-/// `None` se o deslocamento não sai uma peça só (ver o chamador: é o `FB019`).
-pub(crate) fn caminho_externo(pontos: &[Ponto], raio: f64, horario: bool) -> Option<Laco> {
+/// Polilinha fechada, no sentido anti-horário, a partir de pontos em mm.
+pub(crate) fn poligono(pontos: &[Ponto]) -> Polyline<f64> {
     let mut pl = Polyline::new_closed();
     for &(x, y) in pontos {
         pl.add(x, y, 0.0);
@@ -176,21 +174,48 @@ pub(crate) fn caminho_externo(pontos: &[Ponto], raio: f64, horario: bool) -> Opt
     if pl.orientation() == PlineOrientation::Clockwise {
         pl.invert_direction_mut();
     }
-    // Positivo desloca para a esquerda do sentido (dentro, num anti-horário); negativo é para fora.
-    let saidas = pl.parallel_offset(-raio);
+    pl
+}
+
+/// Laço de uma polilinha fechada, no sentido pedido (`horario`: visto de cima).
+pub(crate) fn laco_de(mut pl: Polyline<f64>, horario: bool) -> Option<Laco> {
+    let atual_horario = pl.orientation() == PlineOrientation::Clockwise;
+    if atual_horario != horario {
+        pl.invert_direction_mut();
+    }
+    Laco::novo(trechos_da_polilinha(&pl))
+}
+
+/// Caminho da fresa para a polilinha deslocada `deslocamento` mm: negativo sai para fora de uma
+/// polilinha anti-horária (é o contorno da peça), positivo entra (é o miolo de um recorte). É a
+/// maior das partes que sai; `None` se nenhuma sai (é o `FB019`).
+pub(crate) fn caminho_de_offset(
+    pl: &Polyline<f64>,
+    deslocamento: f64,
+    horario: bool,
+) -> Option<Laco> {
+    // O deslocamento só vale num anti-horário (positivo entra, negativo sai): a polilinha de uma
+    // booleana pode vir no sentido horário, então normaliza antes.
+    let mut ccw = pl.clone();
+    if ccw.orientation() == PlineOrientation::Clockwise {
+        ccw.invert_direction_mut();
+    }
     let mut melhor: Option<(f64, Polyline<f64>)> = None;
-    for s in saidas {
+    for s in ccw.parallel_offset(deslocamento) {
         let area = s.area().abs();
         if melhor.as_ref().is_none_or(|(a, _)| area > *a) {
             melhor = Some((area, s));
         }
     }
-    let (_, mut caminho) = melhor?;
-    let atual_horario = caminho.orientation() == PlineOrientation::Clockwise;
-    if atual_horario != horario {
-        caminho.invert_direction_mut();
-    }
-    Laco::novo(trechos_da_polilinha(&caminho))
+    let (_, caminho) = melhor?;
+    laco_de(caminho, horario)
+}
+
+/// Caminho da fresa para o contorno externo de uma peça: o retângulo (anti-horário, em mm)
+/// deslocado um raio para fora. `None` se o deslocamento não sai (ver o chamador).
+#[cfg(test)]
+pub(crate) fn caminho_externo(pontos: &[Ponto], raio: f64, horario: bool) -> Option<Laco> {
+    caminho_de_offset(&poligono(pontos), -raio, horario)
 }
 
 /// Milímetros a partir de micrômetros.

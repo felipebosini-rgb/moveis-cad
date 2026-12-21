@@ -12,16 +12,18 @@
 
 mod contorno;
 mod furo;
+mod recorte;
 
 use modelo::{Face, Medida, Projeto, Usinagem};
 
-use crate::maquina::{ConfigCorte, ConfigMaquina, SentidoDoCorte, UsoDaFresa};
+use crate::maquina::{ConfigCorte, ConfigMaquina, Ferramenta, SentidoDoCorte, UsoDaFresa};
 use crate::peca::PecaFabricacao;
 use crate::perfil::Perfil;
 use crate::plano_corte::{PecaPosicionada, Plano, planejar};
 use crate::plano_dxf::{P, Quadro, ponto_na_chapa, quadro, um};
 use crate::verificacao::{Nivel, Verificacao, achado_da_trajetoria};
-use contorno::mm;
+use cavalier_contours::polyline::PlineSource;
+use contorno::{Ponto, mm};
 
 /// Chapa de um plano com a sua trajetória. `chapa` é o índice em [`Plano::chapas`](crate::plano_corte::Plano).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,40 +249,78 @@ fn achado_de(erro: &ErroTrajetoria) -> Verificacao {
     }
 }
 
-/// O contorno da peça: uma operação, ou duas quando a peça pequena tem pele (a primeira deixa a
-/// pele, a segunda a solta).
-fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajetoria> {
-    let prof = ctx.espessura + ctx.passar();
-    let pele = i64::from(ctx.corte.pele.um());
-    let area_cm2 = c.quadro.comp as f64 * c.quadro.larg as f64 / 1e8;
-    let pequena =
-        ctx.corte.area_da_peca_pequena > 0 && area_cm2 < f64::from(ctx.corte.area_da_peca_pequena);
-    let peca = c.peca.numero.clone();
-    let ferramenta = ctx
-        .maquina
+/// Fresa do contorno e dos recortes internos: a primeira de contorno que serve (diâmetro até o do
+/// nesting, comprimento para a profundidade). Sem nenhuma, `FB018`.
+fn fresa_de_contorno<'a>(
+    ctx: &Ctx<'a>,
+    prof: i64,
+    peca: &str,
+) -> Result<&'a Ferramenta, ErroTrajetoria> {
+    ctx.maquina
         .fresas_para(UsoDaFresa::Contorno)
         .find(|f| {
             i64::from(f.diametro.um()) <= ctx.fresa_de_contorno_maxima
                 && i64::from(f.comprimento_util.um()) >= prof
         })
         .ok_or_else(|| ErroTrajetoria::SemFerramenta {
-            peca: peca.clone(),
+            peca: peca.to_owned(),
             operacao: "contorno".to_owned(),
             motivo: format!(
                 "nenhuma fresa de contorno do cadastro serve (diâmetro até o do nesting, comprimento para {} mm)",
                 mm(prof)
             ),
-        })?;
+        })
+}
+
+/// Os recortes da peça na chapa inteira, em mm.
+fn recortes_da_peca(c: &Colocada) -> Vec<Vec<Ponto>> {
+    c.peca
+        .usinagens
+        .iter()
+        .filter_map(|u| match u {
+            Usinagem::Recorte { contorno, .. } => Some(
+                contorno
+                    .iter()
+                    .map(|p| {
+                        let (x, y) = c.na_chapa(p.x, p.y);
+                        (mm(x), mm(y))
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// O contorno da peça e os recortes internos. O contorno é o retângulo menos os recortes de borda
+/// (booleana), deslocado um raio para fora. Cada recorte interno tem o próprio caminho, um raio
+/// para dentro dele. Peça pequena com pele: o contorno deixa a pele e uma volta leve a solta.
+fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajetoria> {
+    let prof = ctx.espessura + ctx.passar();
+    let pele = i64::from(ctx.corte.pele.um());
+    let peca = c.peca.numero.clone();
+    let ferramenta = fresa_de_contorno(ctx, prof, &peca)?;
     let raio = mm(i64::from(ferramenta.diametro.um())) / 2.0;
-    let horario = ctx.corte.sentido == SentidoDoCorte::Concordante;
-    let laco = contorno::caminho_externo(&contorno::retangulo_da_peca(c), raio, horario)
-        .ok_or_else(|| ErroTrajetoria::Geometria {
-            peca: peca.clone(),
-            motivo: "o contorno da peça não sai como uma peça só com a fresa do cadastro"
-                .to_owned(),
-        })?;
-    if pequena && pele > 0 {
-        Ok(vec![
+    let horario_externo = ctx.corte.sentido == SentidoDoCorte::Concordante;
+    let geometria = |motivo: String| ErroTrajetoria::Geometria {
+        peca: peca.clone(),
+        motivo,
+    };
+
+    let retangulo = contorno::retangulo_da_peca(c);
+    let (de_borda, internos): (Vec<_>, Vec<_>) = recortes_da_peca(c)
+        .into_iter()
+        .partition(|r| recorte::toca_a_borda(r, &retangulo));
+    let linha = recorte::contorno_menos_recortes(&retangulo, &de_borda).map_err(geometria)?;
+    let area_cm2 = linha.area().abs() / 100.0;
+    let laco = contorno::caminho_de_offset(&linha, -raio, horario_externo).ok_or_else(|| {
+        geometria("o contorno da peça não sai como uma peça só com a fresa do cadastro".to_owned())
+    })?;
+
+    let pequena =
+        ctx.corte.area_da_peca_pequena > 0 && area_cm2 < f64::from(ctx.corte.area_da_peca_pequena);
+    let mut ops = if pequena && pele > 0 {
+        vec![
             contorno::operacao(
                 ctx,
                 TipoDeOperacao::Contorno,
@@ -299,9 +339,9 @@ fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajet
                 prof - pele,
                 prof,
             ),
-        ])
+        ]
     } else {
-        Ok(vec![contorno::operacao(
+        vec![contorno::operacao(
             ctx,
             TipoDeOperacao::Contorno,
             ferramenta,
@@ -309,8 +349,27 @@ fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajet
             &laco,
             0,
             prof,
-        )])
+        )]
+    };
+    for interno in &internos {
+        let caminho =
+            contorno::caminho_de_offset(&contorno::poligono(interno), raio, !horario_externo)
+                .ok_or_else(|| {
+                    geometria(
+                        "um recorte interno não tem caminho de fresa (o miolo some)".to_owned(),
+                    )
+                })?;
+        ops.push(contorno::operacao(
+            ctx,
+            TipoDeOperacao::Recorte,
+            ferramenta,
+            &peca,
+            &caminho,
+            0,
+            prof,
+        ));
     }
+    Ok(ops)
 }
 
 /// Os furos da face principal de uma peça, na ordem da peça.

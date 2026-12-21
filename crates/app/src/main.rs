@@ -1568,6 +1568,15 @@ fn main() {
     projeto.sessao.definir_configuracao(configuracao);
 
     let app = Janela::new().expect("Não foi possível criar a janela");
+    // A janela nasce no tamanho preferido (1440×900 lógicos), sem ser centralizada. Em tela com
+    // escala de 125% ela já passa da área de trabalho e parece solta. Maximizada, o sistema a põe
+    // na área útil do monitor, desde que ela comporte o tamanho mínimo (1360×720 lógicos). Não vale
+    // para a captura de testes (AXIORDOS_TESTE_JANELA), que fixa o tamanho sob Xvfb.
+    let captura_com_tamanho_fixo =
+        cfg!(debug_assertions) && std::env::var_os("AXIORDOS_TESTE_JANELA").is_some();
+    if !captura_com_tamanho_fixo {
+        app.window().set_maximized(true);
+    }
     // A tela Sobre põe o crédito da OpenSKP só quando o programa leva o leitor de .skp.
     app.set_leitor_skp_presente(cfg!(feature = "skp"));
     let estado: Compartilhado = Rc::new(RefCell::new(Estado {

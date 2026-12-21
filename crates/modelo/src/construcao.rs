@@ -273,17 +273,7 @@ impl Cobertura {
                     saida.push(p);
                     continue;
                 };
-                let (ga, gb) = (self.contorno[g], self.contorno[(g + 1) % n]);
-                let (gx, gy) = (gb.x - ga.x, gb.y - ga.y);
-                let ng = lado.nx * gx + lado.ny * gy;
-                let ponto = if ng.abs() < 1e-9 {
-                    None
-                } else {
-                    // A reta de beiral: `lado.distancia(q) = -beiral`. Com q = p + t g, e distância(p) = 0.
-                    let t = -self.beiral / ng;
-                    let q = PontoPlanta::novo(p.x + t * gx, p.y + t * gy);
-                    (distancia_planta(q, p) <= 4.0 * self.beiral).then_some(q)
-                };
+                let ponto = self.ponto_do_canto_de_empena(p, &lado, g);
                 saida.push(ponto.unwrap_or_else(|| {
                     PontoPlanta::novo(p.x - lado.nx * self.beiral, p.y - lado.ny * self.beiral)
                 }));
@@ -316,11 +306,41 @@ impl Cobertura {
         }
     }
 
+    /// Ponto do canto de empena `p` entre a aresta `lado` (com água, beira) e a aresta `g` (sem água,
+    /// empena crua): a interseção da reta de beiral com a reta da empena, se fica a até 4 x beiral de
+    /// `p`. `None` se as retas são paralelas ou a interseção está longe demais: o caminho normal usa
+    /// então a normal da beira, e a conta por semiplanos corta o canto (ver
+    /// [`Cobertura::contorno_afastado_por_semiplanos`]).
+    fn ponto_do_canto_de_empena(
+        &self,
+        p: PontoPlanta,
+        lado: &LadoDaAresta,
+        g: usize,
+    ) -> Option<PontoPlanta> {
+        let n = self.contorno.len();
+        let (ga, gb) = (self.contorno[g], self.contorno[(g + 1) % n]);
+        let (gx, gy) = (gb.x - ga.x, gb.y - ga.y);
+        let ng = lado.nx * gx + lado.ny * gy;
+        if ng.abs() < 1e-9 {
+            return None;
+        }
+        // A reta de beiral: `lado.distancia(q) = -beiral`. Com q = p + t g, e distância(p) = 0.
+        let t = -self.beiral / ng;
+        let q = PontoPlanta::novo(p.x + t * gx, p.y + t * gy);
+        (distancia_planta(q, p) <= 4.0 * self.beiral).then_some(q)
+    }
+
     /// Contorno afastado de um contorno convexo por interseção de semiplanos. Começa por um quadrado
     /// grande (a caixa do contorno mais 10 x beiral + 1000 mm) e recorta por: (a) cada aresta do
     /// contorno cru, deslocada `beiral` para fora se a aresta é beira de alguma água, senão a reta
     /// crua (a empena); (b) cada chanfro que `cantos_entre_arestas` geraria entre duas águas, a reta
-    /// pelos dois pontos das normais, mantendo o lado de dentro. `None` se a região não tem área.
+    /// pelos dois pontos das normais, mantendo o lado de dentro; (c) em cada canto beira/empena que o
+    /// caminho normal limitaria (ver `ponto_do_canto_de_empena`), a reta perpendicular à beira pelo
+    /// ponto da normal, mantendo o lado em que o contorno cru segue. Sem (c), o canto agudo deixa um
+    /// espinho até a caixa. A saída sai no sentido do contorno cru.
+    ///
+    /// `None` se a região sai degenerada (menos de três vértices, ou sem área), ou se algum vértice
+    /// cai a menos de 1 mm da borda da caixa (a conta não fechou): quem chama volta ao contorno cru.
     fn contorno_afastado_por_semiplanos(&self) -> Option<Vec<PontoPlanta>> {
         let n = self.contorno.len();
         let com_agua = |k: usize| {
@@ -381,7 +401,63 @@ impl Cobertura {
                 sinal * (dx * (q.y - pa.y) - dy * (q.x - pa.x)) / comprimento
             });
         }
-        Some(sem_repetidos(regiao))
+        // (c) Cantos beira/empena que o caminho normal limita: a beira afastada termina na normal do
+        // vértice `p` (o ponto `N`), e a reta de corte passa por `N` perpendicular à beira, isto é, pelo
+        // próprio `p`. Fica o lado em que a beira segue (o outro ponto da aresta de beira). Se algum
+        // vértice cru ficasse do outro lado, o corte tiraria contorno: nesse caso não corta (é o caso
+        // de beira colinear com a empena, em que o caminho normal já está certo).
+        for v in 0..n {
+            let anterior = (v + n - 1) % n;
+            let (eave_antes, eave_depois) = (com_agua(anterior), com_agua(v));
+            if eave_antes == eave_depois {
+                continue;
+            }
+            let p = self.contorno[v];
+            let (k, g, outro) = if eave_antes {
+                (anterior, v, anterior)
+            } else {
+                (v, anterior, (v + 1) % n)
+            };
+            let Some(lado) = self.lado_da_aresta(k) else {
+                continue;
+            };
+            if self.ponto_do_canto_de_empena(p, &lado, g).is_some() {
+                continue;
+            }
+            let normal =
+                PontoPlanta::novo(p.x - lado.nx * self.beiral, p.y - lado.ny * self.beiral);
+            let (ex, ey) = (self.contorno[outro].x - p.x, self.contorno[outro].y - p.y);
+            let comprimento = ex.hypot(ey);
+            if comprimento <= 1e-9 {
+                continue;
+            }
+            let fora = self
+                .contorno
+                .iter()
+                .any(|c| ex * (c.x - p.x) + ey * (c.y - p.y) < -1e-6 * comprimento);
+            if fora {
+                continue;
+            }
+            regiao = recortar_semiplano(&regiao, |q| {
+                (ex * (q.x - normal.x) + ey * (q.y - normal.y)) / comprimento
+            });
+        }
+        // Garantia: um vértice colado na caixa é espinho que escapou. A conta não fechou.
+        let na_borda = regiao
+            .iter()
+            .any(|q| q.x - x0 < 1.0 || x1 - q.x < 1.0 || q.y - y0 < 1.0 || y1 - q.y < 1.0);
+        if na_borda {
+            return None;
+        }
+        let mut saida = sem_repetidos(regiao);
+        if saida.len() < 3 || area_com_sinal(&saida).abs() < 1e-6 {
+            return None;
+        }
+        // O recorte sai no sentido anti-horário (a caixa é anti-horária); o contorno cru pode ser horário.
+        if area_com_sinal(&self.contorno) < 0.0 {
+            saida.reverse();
+        }
+        Some(saida)
     }
 
     /// Contorno com o beiral numa cobertura sem águas (laje plana): cada aresta sai `beiral` mm para

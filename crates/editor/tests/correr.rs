@@ -1102,3 +1102,61 @@ fn vista_ocultar_tira_o_puxador_desenhado_junto_com_as_folhas() {
     let obra = s.cena_da_obra();
     assert!(puxadores_desenhados(&s, &obra, m) > 0);
 }
+
+#[test]
+fn portas_de_correr_abertas_num_piso_elevado_andam_como_no_terreo() {
+    // I2: o roupeiro sem nível cai no nível mais baixo. Com o único nível do projeto a 2800 mm, a
+    // cena da obra põe o móvel 2800 mm acima, e as folhas abertas andam o mesmo que no térreo.
+    let (mut s, m, _) = com_roupeiro();
+    let fechado_no_terreo = editor::portas_na_vista::aplicar(
+        s.cena_da_obra().so_do_movel(m),
+        s.projeto(),
+        m,
+        false,
+        false,
+    );
+    let aberto_no_terreo = editor::portas_na_vista::aplicar(
+        s.cena_da_obra().so_do_movel(m),
+        s.projeto(),
+        m,
+        true,
+        false,
+    );
+    s.criar_nivel(editor::DadosDeNivel {
+        nome: "Piso 1".into(),
+        elevacao: 2800.0,
+        pe_direito: 2700.0,
+    })
+    .expect("nível");
+    let aberto_no_piso = editor::portas_na_vista::aplicar(
+        s.cena_da_obra().so_do_movel(m),
+        s.projeto(),
+        m,
+        true,
+        false,
+    );
+    assert_eq!(aberto_no_terreo.objetos.len(), aberto_no_piso.objetos.len());
+    // Abrir de fato mexe em alguma folha (senão o teste não diz nada).
+    let abriu = fechado_no_terreo
+        .objetos
+        .iter()
+        .zip(&aberto_no_terreo.objetos)
+        .any(|(f, a)| (f.caixa.min[0] - a.caixa.min[0]).abs() > 1.0);
+    assert!(abriu, "nenhuma folha andou ao abrir");
+    for (a, b) in aberto_no_terreo.objetos.iter().zip(&aberto_no_piso.objetos) {
+        assert_eq!(a.id, b.id);
+        for k in 0..2 {
+            assert!(
+                (a.caixa.min[k] - b.caixa.min[k]).abs() < 1e-6
+                    && (a.caixa.max[k] - b.caixa.max[k]).abs() < 1e-6,
+                "{}: planta mudou no eixo {k}",
+                a.nome
+            );
+        }
+        assert!(
+            (b.caixa.min[2] - a.caixa.min[2] - 2800.0).abs() < 1e-6,
+            "{}: a base não subiu os 2800 mm",
+            a.nome
+        );
+    }
+}

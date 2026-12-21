@@ -15,10 +15,11 @@ use crate::apresentacao::Etiqueta;
 use crate::catalogo::Material;
 use crate::comodo_de_paredes::detectar_contornos_de_paredes;
 use crate::geometria::{
-    PontoPlanta, TOLERANCIA_POLIGONO, area_com_sinal, area_poligono, perimetro_poligono,
-    poligono_convexo, poligono_simples,
+    PontoPlanta, TOLERANCIA_POLIGONO, Transformacao, area_com_sinal, area_poligono,
+    perimetro_poligono, poligono_convexo, poligono_simples,
 };
 use crate::id::Id;
+use crate::movel::Movel;
 use crate::projeto::{Projeto, VistaProjeto};
 
 /// Mil milímetros por metro, ao quadrado: mm² em um m².
@@ -1416,6 +1417,23 @@ impl VistaProjeto<'_> {
             .or_else(|| self.obter(parede.ambiente).and_then(|a| a.nivel))
     }
 
+    /// Cota do piso do nível do ambiente, em mm: o nível dele, ou o mais baixo do projeto se ele
+    /// não tem nível (S3), ou zero se o ambiente ou o nível não existem.
+    pub fn cota_do_ambiente(self, ambiente: Id<Ambiente>) -> f64 {
+        self.obter(ambiente)
+            .and_then(|a| a.nivel.or_else(|| self.nivel_mais_baixo()))
+            .and_then(|n| self.obter(n))
+            .map_or(0.0, |n| n.elevacao)
+    }
+
+    /// Posição do móvel na obra, em mm: a [`Movel::posicao`], que é relativa ao piso do nível do
+    /// ambiente dele, com a cota desse piso somada em Z. A `posicao` guardada não muda.
+    pub fn posicao_do_movel_na_obra(self, movel: &Movel) -> Transformacao {
+        let mut t = movel.posicao;
+        t.translacao[2] += self.cota_do_ambiente(movel.ambiente);
+        t
+    }
+
     /// O nível mais baixo do projeto: a menor cota e, no empate, a menor ordem. É o nível do que não
     /// tem nível (S3 e T5): a parede sem nível cai nele na planta, no corte, no 3D e no IFC. `None`
     /// se o projeto não tem níveis.
@@ -1461,6 +1479,17 @@ impl Projeto {
     /// [`VistaProjeto::detectar_contornos_de_ambiente`]).
     pub fn detectar_contornos_de_ambiente(&self, ambiente: Id<Ambiente>) -> Vec<Vec<PontoPlanta>> {
         self.vista().detectar_contornos_de_ambiente(ambiente)
+    }
+
+    /// Cota do piso do nível do ambiente, em mm (ver [`VistaProjeto::cota_do_ambiente`]).
+    pub fn cota_do_ambiente(&self, ambiente: Id<Ambiente>) -> f64 {
+        self.vista().cota_do_ambiente(ambiente)
+    }
+
+    /// Posição do móvel na obra, com a cota do piso do ambiente (ver
+    /// [`VistaProjeto::posicao_do_movel_na_obra`]).
+    pub fn posicao_do_movel_na_obra(&self, movel: &Movel) -> Transformacao {
+        self.vista().posicao_do_movel_na_obra(movel)
     }
 
     /// Nível efetivo da parede (ver [`VistaProjeto::nivel_efetivo_parede`]).
@@ -2022,5 +2051,105 @@ mod testes_contorno_do_patamar {
             patamar: 1500.0,
         };
         assert!((area_poligono(&contorno_valido(&c, 1000.0)) - 4_500_000.0).abs() < 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod testes_cota_do_movel {
+    use super::*;
+    use crate::movel::Movel;
+
+    fn movel_no(ambiente: Id<Ambiente>, posicao: Transformacao) -> Movel {
+        Movel {
+            proximo_numero_peca: 1,
+            ambiente,
+            nome: "Balcão".into(),
+            posicao,
+            receita: None,
+            ajustes: vec![],
+            encostado_em: None,
+            etiquetas: vec![],
+            numero: 0,
+            bancada: None,
+        }
+    }
+
+    fn nivel(nome: &str, elevacao: f64, ordem: u32) -> Nivel {
+        Nivel {
+            nome: nome.into(),
+            elevacao,
+            pe_direito: 2800.0,
+            ordem,
+            etiquetas: vec![],
+        }
+    }
+
+    #[test]
+    fn movel_de_ambiente_com_nivel_sobe_a_cota_do_piso_e_a_posicao_guardada_nao_muda() {
+        let mut projeto = Projeto::novo("Teste");
+        let ((ambiente, movel), _) = projeto
+            .transacao("Montar", |tx| {
+                tx.inserir(nivel("Térreo", 0.0, 0));
+                let piso = tx.inserir(nivel("Piso 1", 2800.0, 1));
+                let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
+                    nome: "Quarto".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: Some(piso),
+                    etiquetas: vec![],
+                });
+                let movel = tx.inserir(movel_no(
+                    ambiente,
+                    Transformacao::translacao(10.0, 20.0, 300.0),
+                ));
+                Ok((ambiente, movel))
+            })
+            .expect("montar");
+        let m = projeto.obter(movel).expect("móvel").clone();
+        assert_eq!(projeto.cota_do_ambiente(ambiente), 2800.0);
+        let na_obra = projeto.posicao_do_movel_na_obra(&m);
+        assert_eq!(na_obra.translacao, [10.0, 20.0, 3100.0]);
+        assert_eq!(m.posicao.translacao, [10.0, 20.0, 300.0]);
+    }
+
+    #[test]
+    fn ambiente_sem_nivel_usa_o_nivel_mais_baixo_do_projeto() {
+        let mut projeto = Projeto::novo("Teste");
+        let (ambiente, _) = projeto
+            .transacao("Montar", |tx| {
+                tx.inserir(nivel("Subsolo", -1000.0, 0));
+                tx.inserir(nivel("Térreo", 0.0, 1));
+                let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
+                    nome: "Depósito".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                Ok(ambiente)
+            })
+            .expect("montar");
+        assert_eq!(projeto.cota_do_ambiente(ambiente), -1000.0);
+    }
+
+    #[test]
+    fn sem_ambiente_ou_sem_nivel_a_cota_e_zero() {
+        let mut projeto = Projeto::novo("Teste");
+        let (sem_nivel, _) = projeto
+            .transacao("Montar", |tx| {
+                Ok(tx.inserir(Ambiente {
+                    codigo: 0,
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                }))
+            })
+            .expect("montar");
+        assert_eq!(projeto.cota_do_ambiente(sem_nivel), 0.0);
+        assert_eq!(projeto.cota_do_ambiente(Id::novo()), 0.0);
     }
 }

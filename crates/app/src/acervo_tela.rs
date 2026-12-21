@@ -659,8 +659,13 @@ pub fn detalhe_do_item(item: &Item) -> String {
 
 /// O tamanho físico de um item, em milímetros, para a tela (`None` se o item não tem).
 pub fn tamanho_do_item(item: &Item) -> Option<String> {
-    item.tamanho_mm
-        .map(|[largura, altura]| format!("{:.0} × {:.0} mm", largura, altura))
+    item.tamanho_mm.map(|[largura, altura]| {
+        format!(
+            "{} × {} mm",
+            milhar(largura.round() as u64),
+            milhar(altura.round() as u64)
+        )
+    })
 }
 
 /// Se a tela oferece "Inserir no projeto": só na aba dos objetos, com um objeto escolhido (a
@@ -1048,7 +1053,7 @@ mod testes {
         let acervo = montar_acervo_de_teste(&pasta.caminho().join("acervo"));
         let madeira = acervo.item("ambientcg/Wood049").unwrap();
         assert_eq!(detalhe_do_item(madeira), "Madeira · ambientCG");
-        assert_eq!(tamanho_do_item(madeira).as_deref(), Some("2750 × 1850 mm"));
+        assert_eq!(tamanho_do_item(madeira).as_deref(), Some("2.750 × 1.850 mm"));
         let cadeira = acervo.item("quaternius/Cadeira01").unwrap();
         assert_eq!(tamanho_do_item(cadeira), None);
         assert_eq!(detalhe_do_item(cadeira), "450 × 500 × 900 mm");

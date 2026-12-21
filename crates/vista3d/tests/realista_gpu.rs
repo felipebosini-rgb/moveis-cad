@@ -605,7 +605,7 @@ fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
         // Por baixo, o que o próprio renderizador soma dos descritores que criou.
         assert_eq!(rastreada, estimada);
         assert!(rastreada.total() > 1_000_000);
-        // O que o driver reservou de fato (Vulkan).
+        // O que o driver reservou de fato (Vulkan e DX12).
         match alocado_pelo_driver(&device) {
             Some((d, n)) => {
                 confere_grupo("alvos", estimada.alvos, d.alvos, n.alvos);

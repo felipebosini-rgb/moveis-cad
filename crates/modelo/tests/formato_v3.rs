@@ -69,12 +69,13 @@ fn registro_v3_abre_e_e_igual_ao_esperado() {
     let do_arquivo: serde_json::Value = registro_v3_para_v16(serde_json::from_str(&texto).unwrap());
     assert_json_com_folga(&gravado_hoje, &do_arquivo);
 
-    // O registro lido se aplica ao exemplo e o inverso volta.
-    let mut p: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
+    // O registro lido se aplica ao exemplo e o inverso volta (exato: os dois vêm dos arquivos).
+    let original: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
+    let mut p = original.clone();
     p.aplicar(&lido).unwrap();
-    assert_ne!(p, esperado());
+    assert_ne!(p, original);
     p.aplicar(&lido.inverso()).unwrap();
-    assert_igual_com_folga(&p, &esperado());
+    assert_eq!(p, original);
 }
 
 /// A forma nova do registro (etapa 4A): o desenho 2D alterado por diferença, não o desenho
@@ -93,7 +94,8 @@ fn registro_v3_por_diferenca_abre_e_e_igual_ao_esperado() {
         "o desenho 2D tem de estar por diferença"
     );
 
-    let mut p: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
+    let original: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
+    let mut p = original.clone();
     p.aplicar(&lido).unwrap();
     // O mesmo projeto que a forma antiga dá. O registro antigo vem do arquivo, como o projeto: o
     // calculado pode ter 1 ulp de diferença no Windows e não conferir com o que o projeto guarda.
@@ -101,9 +103,9 @@ fn registro_v3_por_diferenca_abre_e_e_igual_ao_esperado() {
     q.aplicar(&registro_de_json_v3(&ler("registro-v3.json")))
         .unwrap();
     assert_eq!(p, q);
-    assert_ne!(p, esperado());
+    assert_ne!(p, original);
     p.aplicar(&lido.inverso()).unwrap();
-    assert_igual_com_folga(&p, &esperado());
+    assert_eq!(p, original);
 }
 
 #[test]

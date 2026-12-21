@@ -79,8 +79,10 @@ jobs:
 
       # O `leitor_dwg` e o `leitor_ifc` rodam nos jobs próprios (abaixo): os testes do `leitor_dwg` compilam a `acadrust` otimizada e levaram 12 min de
       # compilação só no Windows, o que levava este job a 27 min de 30. O clippy acima continua cobrindo os dois pacotes.
+      # `--no-fail-fast`: o cargo segue para os outros binários de teste quando um falha, e o log lista todas as falhas de uma vez
+      # (sem ele, uma falha no `modelo` escondia as do `vista3d` no Windows).
       - name: Testes
-        run: cargo test --workspace --locked --exclude leitor_dwg --exclude leitor_ifc
+        run: cargo test --workspace --locked --no-fail-fast --exclude leitor_dwg --exclude leitor_ifc
 
       - name: Python 3.12 (para o ezdxf)
         if: runner.os == 'Linux'

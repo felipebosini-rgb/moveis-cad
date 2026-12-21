@@ -79,6 +79,11 @@ const ESCADA_INICIO: [f64; 2] = [4000.0, -3000.0];
 const ESCADA_GRAUS: f64 = 60.0;
 const ESCADA_COMPRIMENTO: f64 = 2600.0;
 const ESCADA_LARGURA: f64 = 1000.0;
+/// Topo da escada no 3D. São 16 espelhos e 15 pisos (`degraus: 16`): o último espelho sobe do 15.º
+/// piso (15 x 175 = 2625) até a laje de chegada, que é outro objeto. Então o degrau acaba em
+/// 2800 x 15 / 16, e não em 2800. O IFC segue outra conta: é um prisma cheio com a altura do desnível
+/// (`ifc/src/arquitetura.rs`, `escadas`), e fica em `COTA_SUPERIOR`.
+const ESCADA_TOPO_3D: f64 = COTA_SUPERIOR * 15.0 / 16.0;
 
 /// O móvel: a origem dele está em (`MOVEL_X`, `MOVEL_Y`), girado 90 graus, a 300 mm do piso.
 const MOVEL_X: f64 = -600.0;
@@ -1052,7 +1057,14 @@ fn obra_girada_e_fora_do_zero_ocupa_o_mesmo_lugar_em_todas_as_vistas() {
     ];
     for (nome, caixa) in caixas_3d {
         match caixa {
-            Some(c) => conferir(&mut erros, nome, "3D", &c, &esperado[nome].seis()),
+            Some(c) => {
+                let mut esperada = esperado[nome].seis();
+                if nome == "escada" {
+                    // `zmax` (índice 5): o topo do degrau, não o do prisma do IFC (ver ESCADA_TOPO_3D).
+                    esperada[5] = ESCADA_TOPO_3D;
+                }
+                conferir(&mut erros, nome, "3D", &c, &esperada);
+            }
             None => erros.push(format!("{nome}: a cena 3D não tem o objeto")),
         }
     }
@@ -1166,8 +1178,8 @@ fn obra_girada_e_fora_do_zero_ocupa_o_mesmo_lugar_em_todas_as_vistas() {
 
     // Escada: o corte sai ao longo da corrida (uma linha perpendicular não corta a escada: a
     // vista só desenha o que tem comprimento sobre a linha). Conferido: o trecho que a escada ocupa
-    // na corrida. A altura do corte não é conferida aqui: é o erro conhecido I6 (PR 3). Por isso
-    // também não entra a faixa de altura da escada na comparação com o 3D e o IFC.
+    // na corrida. A altura do corte não é conferida aqui: é o erro conhecido I6 (PR 3). A altura da
+    // escada é conferida no 3D e no IFC (ver `esperados`).
     let fim = fim_da_escada();
     let comp = (fim[0] - ESCADA_INICIO[0]).hypot(fim[1] - ESCADA_INICIO[1]);
     let v = corte(p, meio_de(ESCADA_INICIO, fim), dir_de(ESCADA_GRAUS));

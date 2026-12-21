@@ -82,11 +82,30 @@ Crates usadas por esta cópia (todas permissivas):
 
 ## Lacunas conhecidas (fora dos testes de aprovação desta etapa)
 
-- `round_corner` (arredondar e chanfrar), `thicken` e `loft` estão no núcleo, mas **não têm nenhum teste** (nem de solidez, nem de entrada ruim). `follow_me` e `offset` têm só teste de entrada ruim.
-- `transform` confere se a matriz é finita, mas **não confere o resultado**: escalas repetidas podem levar as coordenadas a passar de `MAX_COORD` ou a infinito.
-- `rotate_array` com ângulo inválido deixa as cópias já feitas no modelo, porque o upstream desfazia pelo `Engine`, que não foi trazido.
-- O upstream protegia o modelo com `check_sane` mais desfazer, dentro do `Engine` (comandos JSON). O `Engine` não foi trazido, então chamadas diretas à API não têm essa rede.
+Fechadas na etapa 1A (testes em `crates/modelo_livre/tests/lacunas.rs` e `seguro.rs`, todos pela porta
+`ModeloLivre::operar`, que faz o papel do `Engine` do upstream: checagens, desfazer e prazo):
+
+- `round_corner` (chanfro e arco com n trechos), `thicken`, `joint_push_pull` e `loft`: volume conferido com conta à mão
+  e entradas ruins (NaN, zero, enorme, perfil inválido).
+- `transform`/`scale`: o resultado é conferido (coordenada fora de ±1000 m e sólido que abre são recusados). Escala
+  repetida para no último estado bom; espelho mantém sólido e volume.
+- `rotate_array` com ângulo NaN ou infinito: a porta desfaz as cópias já feitas (antes ficavam no modelo).
+- Rede do `check_sane` e do desfazer: a porta faz as duas coisas, mais o pânico e o prazo.
+
+Ainda abertas:
+
+- `round_corner` com raio maior que a peça **não é recusado**: o núcleo reduz o raio ao que as faces ao lado da aresta
+  aceitam e avisa (`RoundReport.clamped`). A porta deixa passar; o teste confere o volume com o raio reduzido. Decisão
+  de produto pendente (recusar ou aceitar a redução).
+- Escala que deixa um eixo com fator 1e-9 (espessura de 0,7 µm): o sólido continua fechado e passa na porta, mas
+  `solid_info` devolve `None` (o volume não é calculado). Causa não investigada; suspeita: a soldagem de 1e-6 m.
+- `fold` dentro de `transform` **apaga em silêncio** as faces que colapsam numa escala achatada, sem erro. A porta
+  recusa a casca aberta que sobra (`SolidoAberto`), mas chamadas diretas ao núcleo continuam sujeitas a isso.
+- `subd.rs`, grade de soldagem: tem o mesmo `c + 1` que estourava em `csg.rs` (patch 16). Não corrigido: a porta não
+  chega a essa função hoje.
+- `follow_me` e `offset`: só têm teste de entrada ruim (`aprovacao.rs`), sem teste de volume ou de solidez.
 - Os testes de integração do upstream que dependem de comandos (`Engine`) não foram trazidos. O único teste de integração do upstream copiado é `tests/csg_depth.rs`.
+- As mensagens do núcleo continuam em inglês; a porta as guarda como detalhe (`Operacao`, `Interno`).
 - O teste de prazo mostra que uma união é cortada no meio (prazo de 2 ms, parou em cerca de 2 ms), mas a mensagem é a mesma nos dois caminhos (entrada e meio da conta).
 
 ## Corte 3D: linhas ocultas (PR 1, `crates/vista_corte`)
@@ -236,6 +255,14 @@ poda abaixo.
   separadas que se sobrepõem (uma tampa cada), móvel típico (3 de 4 peças cortadas), caixa girada na origem e em UTM, ordem de desenho
   (ocultas, visíveis, tampa, cortado), traço de trás sob a tampa some (com mutante confirmado: sem o recorte o teste
   falha), teto que guarda o contorno antes da tampa, e ida e volta pelo DXF (HATCH lido de volta).
+
+## Patches da etapa 1A (modelo livre seguro)
+
+16. **`csg.rs`, `to_group` (vizinhança da grade de soldagem):** `c.0 + dx`, `c.1 + dy` e `c.2 + dz` viraram
+    `saturating_add`. Um ponto de coordenada enorme (1e300 m) põe a célula em `i64::MAX`, e somar 1 estourava (pânico
+    em depuração; em release dava a volta em silêncio). Agora a operação termina e a porta recusa a coordenada
+    (`ForaDoLimite`). Teste: `ponto_enorme_no_to_group_da_erro_de_limite_e_nao_panico` (`crates/modelo_livre/tests/lacunas.rs`).
+    O mesmo padrão está em `subd.rs` (vizinhança da grade, linha ~224) e não foi corrigido, por estar fora do alcance da porta.
 
 ## Como atualizar
 

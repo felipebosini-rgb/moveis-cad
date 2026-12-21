@@ -792,7 +792,8 @@ pub fn to_group(m: &mut Model, polys: &[Poly], name: &str) -> Result<Id> {
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
-                    if let Some(&i) = grid.get(&(c.0 + dx, c.1 + dy, c.2 + dz)).and_then(|v| v.iter().find(|&&i| pts[i].distance(p) <= WELD_TOL)) {
+                    // PATCH Axiordos (ver VENDORED.md): célula de um ponto enorme satura em i64::MAX; somar 1 estourava (pânico em depuração)
+                    if let Some(&i) = grid.get(&(c.0.saturating_add(dx), c.1.saturating_add(dy), c.2.saturating_add(dz))).and_then(|v| v.iter().find(|&&i| pts[i].distance(p) <= WELD_TOL)) {
                         return i;
                     }
                 }

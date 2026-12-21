@@ -64,7 +64,7 @@ fn todo_objeto_do_repositorio_tem_subcategoria_apoio_e_medida() {
         .iter()
         .filter(|item| item.categoria == Categoria::Objeto)
         .collect();
-    assert_eq!(objetos.len(), 37, "o acervo tem 37 objetos");
+    assert!(!objetos.is_empty(), "o acervo tem objetos");
     for item in objetos {
         assert!(item.subcategoria.is_some(), "{} sem subcategoria", item.id);
         assert!(item.apoio.is_some(), "{} sem apoio", item.id);

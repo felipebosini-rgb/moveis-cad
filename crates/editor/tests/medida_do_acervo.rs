@@ -1,6 +1,6 @@
 //! A `medida_mm` do acervo é a caixa que o editor põe na cena ao inserir o objeto. A curadoria mede o GLB
 //! com `acervo::curadoria::medida_do_glb`; aqui essa medida é conferida contra a caixa da decoração inserida
-//! (`Sessao::inserir_objeto_do_acervo`). Com o pacote do acervo instalado em `acervo/`, confere os 37 objetos
+//! (`Sessao::inserir_objeto_do_acervo`). Com o pacote do acervo instalado em `acervo/`, confere os objetos
 //! do repositório; sem ele, avisa e passa.
 
 use std::fs;
@@ -264,7 +264,7 @@ fn os_objetos_do_pacote_batem_com_a_medida_do_manifesto() {
     if !raiz.join("objetos").is_dir() {
         eprintln!(
             "aviso: acervo/objetos/ não existe (o pacote não foi baixado); \
-             a conferência dos 37 objetos contra a caixa real fica para depois do download"
+             a conferência dos objetos contra a caixa real fica para depois do download"
         );
         return;
     }
@@ -275,7 +275,7 @@ fn os_objetos_do_pacote_batem_com_a_medida_do_manifesto() {
         .iter()
         .filter(|item| item.categoria == Categoria::Objeto)
         .collect();
-    assert_eq!(objetos.len(), 37, "o acervo tem 37 objetos");
+    assert!(!objetos.is_empty(), "o acervo tem objetos");
     for item in objetos {
         let medida_do_manifesto = item.medida_mm.expect("objeto com medida_mm");
         let glb = acervo

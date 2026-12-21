@@ -17,7 +17,8 @@
 //!    melhor área ou mais baixo à esquerda. Cada peça vai para a primeira chapa em que cabe; se
 //!    nenhuma, abre outra. São 4 x 4 combinações; fica com a de menos chapas, depois com a de
 //!    menor retângulo ocupado na última chapa (a caixa do canto até a peça mais distante), depois
-//!    com a primeira combinação na ordem fixa.
+//!    com a primeira combinação na ordem fixa. Acima de `PECAS_PARA_TODAS_AS_COMBINACOES` peças
+//!    de um material, só a ordem por área (4 combinações), para o custo ficar em segundos.
 //! 4. **Guilhotina como alternativa.** A [`empacotar`] (faixas e melhor lado curto) roda com o
 //!    mesmo espaçamento no lugar da serra. Ela só substitui o arranjo livre se gastar menos
 //!    chapas, ou o mesmo número e ocupar menos na última. Assim nunca gasta mais chapas que ela.
@@ -55,6 +56,12 @@ const ORDENS: [Ordem; 4] = [
     Ordem::LadoMenor,
     Ordem::Perimetro,
 ];
+
+/// Até este número de peças de um material, o arranjo tenta as 16 combinações (4 ordens x 4 lugares)
+/// e fica com a melhor. Acima dele, só a ordem por área, com os 4 lugares: a poda dos retângulos
+/// livres é quadrática e as 16 combinações de 400 peças pequenas passavam de 5 s em debug. A
+/// guilhotina continua sendo a alternativa, então o resultado nunca gasta mais chapas que ela.
+const PECAS_PARA_TODAS_AS_COMBINACOES: usize = 100;
 
 const LUGARES: [Lugar; 4] = [
     Lugar::MelhorLadoCurto,
@@ -332,9 +339,15 @@ pub(crate) fn arranjar(
         }
         cands.push(v);
     }
-    // Fica com a primeira combinação de menor chave (a ordem das combinações é fixa).
+    // Fica com a primeira combinação de menor chave (a ordem das combinações é fixa). Com muitas
+    // peças, só a ordem por área (a primeira de `ORDENS`), ver `PECAS_PARA_TODAS_AS_COMBINACOES`.
+    let ordens: &[Ordem] = if itens.len() <= PECAS_PARA_TODAS_AS_COMBINACOES {
+        &ORDENS
+    } else {
+        &ORDENS[..1]
+    };
     let mut melhor: Option<(ChaveDoArranjo, Arranjo)> = None;
-    for ordem in ORDENS {
+    for &ordem in ordens {
         let seq = sequencia(ordem, itens);
         for lugar in LUGARES {
             let folhas = dispor(util_c, util_l, espacamento, &cands, &seq, lugar)?;
@@ -535,6 +548,47 @@ mod testes {
         let plano = arranjar(2730 * MM, 1830 * MM, 6 * MM, &itens).expect("cabe");
         let total: usize = plano.iter().map(Vec::len).sum();
         assert_eq!(total, 400);
+    }
+
+    #[test]
+    fn quatrocentas_pecas_pequenas_arranjam_validas_e_todas_entram() {
+        // O caso que mais custava (peças de 20 a 80 mm): 400 entram, o arranjo é válido e não gasta
+        // mais chapas que a guilhotina.
+        let itens: Vec<Item> = (0..400)
+            .map(|k| {
+                item(
+                    (20 + (k * 97) % 60) * MM,
+                    (20 + (k * 61) % 60) * MM,
+                    Orientacao::Livre,
+                )
+            })
+            .collect();
+        let (uc, ul, s) = (2730 * MM, 1830 * MM, 6 * MM + 500);
+        let plano = arranjar(uc, ul, s, &itens).expect("cabe");
+        assert!(conferir(uc, ul, s, &itens, &plano).is_ok());
+        let g = empacotar(uc, ul, s, &itens).expect("cabe");
+        assert!(plano.len() <= g.len());
+    }
+
+    #[test]
+    fn acima_do_limite_de_combinacoes_o_arranjo_segue_valido_e_nao_gasta_mais_chapas() {
+        // Acima de PECAS_PARA_TODAS_AS_COMBINACOES só a ordem por área roda: o arranjo continua
+        // valido e nunca gasta mais chapas que a guilhotina.
+        let n = PECAS_PARA_TODAS_AS_COMBINACOES as i64 + 60;
+        let itens: Vec<Item> = (0..n)
+            .map(|k| {
+                item(
+                    (150 + (k * 97) % 600) * MM,
+                    (120 + (k * 61) % 400) * MM,
+                    Orientacao::Livre,
+                )
+            })
+            .collect();
+        let (uc, ul, s) = (2730 * MM, 1830 * MM, 6 * MM);
+        let plano = arranjar(uc, ul, s, &itens).expect("cabe");
+        assert!(conferir(uc, ul, s, &itens, &plano).is_ok());
+        let g = empacotar(uc, ul, s, &itens).expect("cabe");
+        assert!(plano.len() <= g.len());
     }
 
     proptest! {

@@ -143,6 +143,10 @@ export component Janela inherits Window {
     in property <int> modo-vista;
     // Corte 3D: ligado, e a cota (mm) do plano horizontal como texto digitado.
     in property <bool> corte-ligado;
+    // Barra estreita: botões com folga menor, para caber sem rolar. A barra larga precisa de ~1432
+    // lógicos (~1755 com o corte 3D ligado). Os limiares (1500 e 1800) têm folga de ~70 e ~45 px
+    // sobre essas medidas; abaixo deles a barra fica compacta.
+    property <bool> barra-compacta: root.width < (root.corte-ligado ? 1800px : 1500px);
     in property <string> altura-corte-texto: "1500";
     // Realista: hora local do sol ("15:30") e ângulo do norte do projeto ("90°").
     in property <string> realista-hora: "15:00";
@@ -867,10 +871,11 @@ export component Janela inherits Window {
                     padding-right: 16px;
                     padding-top: 8px;
                     padding-bottom: 9px;
-                    spacing: 10px;
+                    spacing: root.barra-compacta ? 4px : 10px;
                     HorizontalLayout {
                         spacing: 2px;
                         Ferr {
+                            compacto: root.barra-compacta;
                             icone: @image-url("../icones/desfazer.svg");
                             titulo: "Desfazer (Ctrl+Z)";
                             habilitada: root.pode-desfazer;
@@ -878,6 +883,7 @@ export component Janela inherits Window {
                             clicado => { root.desfazer(); }
                         }
                         Ferr {
+                            compacto: root.barra-compacta;
                             icone: @image-url("../icones/refazer.svg");
                             titulo: "Refazer (Ctrl+Y)";
                             habilitada: root.pode-refazer;
@@ -889,6 +895,7 @@ export component Janela inherits Window {
                     HorizontalLayout {
                         spacing: 2px;
                         Ferr {
+                            compacto: root.barra-compacta;
                             icone: @image-url("../icones/orbitar.svg");
                             titulo: "Orbitar (O)";
                             ativa: root.ferramenta-id == "orbitar";
@@ -896,6 +903,7 @@ export component Janela inherits Window {
                             clicado => { root.escolher-ferramenta("orbitar"); }
                         }
                         Ferr {
+                            compacto: root.barra-compacta;
                             icone: @image-url("../icones/panoramica.svg");
                             titulo: "Panorâmica (H)";
                             ativa: root.ferramenta-id == "panoramica";
@@ -903,6 +911,7 @@ export component Janela inherits Window {
                             clicado => { root.escolher-ferramenta("panoramica"); }
                         }
                         Ferr {
+                            compacto: root.barra-compacta;
                             icone: @image-url("../icones/zoom.svg");
                             titulo: "Zoom (Z)";
                             ativa: root.ferramenta-id == "zoom";
@@ -910,6 +919,7 @@ export component Janela inherits Window {
                             clicado => { root.escolher-ferramenta("zoom"); }
                         }
                         Ferr {
+                            compacto: root.barra-compacta;
                             icone: @image-url("../icones/extensoes.svg");
                             titulo: "Zoom extensões (Shift+Z)";
                             dica-abaixo: true;
@@ -918,32 +928,32 @@ export component Janela inherits Window {
                     }
                     Divisor { }
                     HorizontalLayout {
-                        spacing: 6px;
+                        spacing: root.barra-compacta ? 4px : 6px;
                         RotuloGrupo { text: "VISTA"; letter-spacing: 0.96px; }
-                        Botao { texto: "Iso"; clicado => { root.escolher-vista(5); } }
-                        Botao { texto: "Topo"; clicado => { root.escolher-vista(0); } }
-                        Botao { texto: "Frente"; clicado => { root.escolher-vista(1); } }
-                        Botao { texto: "Trás"; clicado => { root.escolher-vista(2); } }
-                        Botao { texto: "Esquerda"; clicado => { root.escolher-vista(3); } }
-                        Botao { texto: "Direita"; clicado => { root.escolher-vista(4); } }
+                        Botao { compacto: root.barra-compacta; texto: "Iso"; clicado => { root.escolher-vista(5); } }
+                        Botao { compacto: root.barra-compacta; texto: "Topo"; clicado => { root.escolher-vista(0); } }
+                        Botao { compacto: root.barra-compacta; texto: "Frente"; clicado => { root.escolher-vista(1); } }
+                        Botao { compacto: root.barra-compacta; texto: "Trás"; clicado => { root.escolher-vista(2); } }
+                        Botao { compacto: root.barra-compacta; texto: "Esquerda"; texto-curto: "Esq."; clicado => { root.escolher-vista(3); } }
+                        Botao { compacto: root.barra-compacta; texto: "Direita"; texto-curto: "Dir."; clicado => { root.escolher-vista(4); } }
                     }
                     Divisor { }
                     HorizontalLayout {
-                        spacing: 6px;
+                        spacing: root.barra-compacta ? 4px : 6px;
                         RotuloGrupo { text: "ESTILO"; letter-spacing: 0.96px; }
-                        Botao { texto: "Raio X"; ativo: root.modo-vista == 2; clicado => { root.escolher-modo(2); } }
-                        Botao { texto: "Sombreado"; ativo: root.modo-vista == 0; clicado => { root.escolher-modo(0); } }
-                        Botao { texto: "Arestas"; ativo: root.modo-vista == 1; clicado => { root.escolher-modo(1); } }
-                        Botao { texto: "Só arestas"; ativo: root.modo-vista == 3; clicado => { root.escolher-modo(3); } }
-                        Botao { texto: "Maquete"; ativo: root.em-maquete; clicado => { root.escolher-modo(root.em-maquete ? root.modo-vista : 4); } }
-                        Botao { texto: "Realista"; ativo: root.em-realista; clicado => { root.escolher-modo(7); } }
+                        Botao { compacto: root.barra-compacta; texto: "Raio X"; ativo: root.modo-vista == 2; clicado => { root.escolher-modo(2); } }
+                        Botao { compacto: root.barra-compacta; texto: "Sombreado"; ativo: root.modo-vista == 0; clicado => { root.escolher-modo(0); } }
+                        Botao { compacto: root.barra-compacta; texto: "Arestas"; ativo: root.modo-vista == 1; clicado => { root.escolher-modo(1); } }
+                        Botao { compacto: root.barra-compacta; texto: "Só arestas"; ativo: root.modo-vista == 3; clicado => { root.escolher-modo(3); } }
+                        Botao { compacto: root.barra-compacta; texto: "Maquete"; ativo: root.em-maquete; clicado => { root.escolher-modo(root.em-maquete ? root.modo-vista : 4); } }
+                        Botao { compacto: root.barra-compacta; texto: "Realista"; ativo: root.em-realista; clicado => { root.escolher-modo(7); } }
                     }
                     // Corte 3D: com ele ligado, a cota do plano horizontal (mm) digitada aqui.
                     if root.corte-ligado: HorizontalLayout {
-                        spacing: 6px;
+                        spacing: root.barra-compacta ? 4px : 6px;
                         RotuloGrupo { text: "CORTE (mm)"; letter-spacing: 0.96px; }
                         LineEdit {
-                            width: 96px;
+                            width: root.barra-compacta ? 72px : 96px;
                             font-size: 13px;
                             text: root.altura-corte-texto;
                             accepted(texto) => { root.definir-altura-corte(texto); }

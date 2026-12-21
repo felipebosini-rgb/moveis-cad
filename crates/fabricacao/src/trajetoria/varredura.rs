@@ -1,0 +1,323 @@
+//! Varredura de área: rebaixo, rasgo e miolo pequeno de recorte. A fresa corta a área inteira em
+//! voltas deslocadas para dentro: a primeira volta é a mais interna, e a última (com a fresa
+//! encostada na parede) acaba a parede. Cada passada desce do topo da passada à profundidade dela.
+//!
+//! Entre voltas, a ligação é reta no fundo quando vai até o ponto mais próximo da volta seguinte
+//! e tem até dois passos de comprimento; senão a fresa sobe à altura segura e entra de novo.
+//!
+//! Área aberta na borda da peça: a aresta que está sobre a borda é estendida um raio para fora,
+//! para a fresa cortar a ponta inteira (sem isso sobram os cantos arredondados). Por isso raio
+//! maior que o espaço entre peças é erro (`FB019`): a fresa atingiria a vizinha.
+//!
+//! Largura igual à da fresa: a área não tem interior para voltas. A parede vai 10 µm para dentro,
+//! e as duas paredes deixam uma volta só, pelo meio do rasgo, que corta a largura toda.
+
+use super::contorno::{self, AREA_MINIMA_MM2, Laco, Ponto, mm, percorrer, um};
+use super::{Ctx, ErroTrajetoria, Movimento, Operacao, TipoDeOperacao, recorte};
+use crate::maquina::Ferramenta;
+use cavalier_contours::polyline::{BooleanOp, PlineSource, Polyline};
+
+/// Quanto a parede pode recuar (mm) para a volta caber numa área da largura da fresa: 10 µm.
+pub(crate) const TOLERANCIA_MM: f64 = 0.01;
+
+/// Limite de voltas, por segurança: uma área maior que isso não é de peça.
+const VOLTAS_MAXIMAS: usize = 100_000;
+
+/// Passo entre voltas, em mm: o percentual do cadastro sobre o diâmetro da fresa.
+pub(crate) fn passo(ctx: &Ctx, f: &Ferramenta) -> f64 {
+    mm(i64::from(f.diametro.um())) * f64::from(ctx.corte.passo_lateral) / 100.0
+}
+
+/// Voltas de uma área (mm), de dentro para fora. A parede fica a `raio` da borda da área; se nem
+/// uma volta cabe assim e a área tem a largura da fresa, a parede vai `TOLERANCIA_MM` para dentro.
+/// Vazio se a área não tem interior para a fresa.
+pub(crate) fn voltas(area: &Polyline<f64>, raio: f64, passo: f64, horario: bool) -> Vec<Laco> {
+    for parede in [raio, raio - TOLERANCIA_MM] {
+        let niveis = niveis(area, parede, passo, horario);
+        if !niveis.is_empty() {
+            return niveis;
+        }
+    }
+    Vec::new()
+}
+
+/// Os anéis de cada nível (parede mais `k` passos), do mais interno para a parede.
+fn niveis(area: &Polyline<f64>, parede: f64, passo: f64, horario: bool) -> Vec<Laco> {
+    let mut por_nivel: Vec<Vec<Laco>> = Vec::new();
+    for k in 0..VOLTAS_MAXIMAS {
+        let anel = contorno::caminhos_do_deslocamento(area, parede + k as f64 * passo, horario);
+        if anel.is_empty() {
+            break;
+        }
+        por_nivel.push(anel);
+    }
+    por_nivel.into_iter().rev().flatten().collect()
+}
+
+/// Movimentos da varredura: `n` passadas iguais, de cima para baixo, até `prof` (µm). Cada passada
+/// percorre as voltas de dentro para fora. A primeira volta desce pela rampa; as demais ficam na
+/// profundidade da passada. Começa e termina na altura segura.
+pub(crate) fn movimentos(ctx: &Ctx, f: &Ferramenta, voltas: &[Laco], prof: i64) -> Vec<Movimento> {
+    let passo = passo(ctx, f);
+    let rampa = mm(i64::from(ctx.corte.comprimento_da_rampa.um()));
+    let topo = ctx.altura_segura;
+    let (entrada, corte) = (f.avanco_de_entrada, f.avanco_de_corte);
+    let n = super::furo::passadas(prof, i64::from(f.profundidade_por_passada.um()));
+    let mut m: Vec<Movimento> = Vec::new();
+    let mut pos: Option<Ponto> = None;
+    for k in 0..n {
+        let z_de = -mm(prof * k / n);
+        let z_para = -mm(prof * (k + 1) / n);
+        for (i, laco) in voltas.iter().enumerate() {
+            if i == 0 {
+                let ini = laco.inicio();
+                if let Some(p) = pos {
+                    m.push(Movimento::Rapido {
+                        x: um(p.0),
+                        y: um(p.1),
+                        z: topo,
+                    });
+                }
+                m.push(Movimento::Rapido {
+                    x: um(ini.0),
+                    y: um(ini.1),
+                    z: topo,
+                });
+                m.push(Movimento::Corte {
+                    x: um(ini.0),
+                    y: um(ini.1),
+                    z: um(z_de),
+                    avanco: entrada,
+                });
+                let (mv, fim) = percorrer(
+                    laco,
+                    z_de,
+                    z_para,
+                    rampa,
+                    contorno::distancia_da_volta(laco, rampa),
+                    entrada,
+                    corte,
+                );
+                m.extend(mv);
+                pos = Some(fim);
+            } else {
+                let p = pos.unwrap_or_else(|| laco.inicio());
+                let (ti, s, d) = laco.mais_proximo(p, passo / 4.0);
+                let girado = laco.comecando_em(ti, s);
+                let q = girado.inicio();
+                if d <= 2.0 * passo {
+                    m.push(Movimento::Corte {
+                        x: um(q.0),
+                        y: um(q.1),
+                        z: um(z_para),
+                        avanco: corte,
+                    });
+                } else {
+                    m.push(Movimento::Rapido {
+                        x: um(p.0),
+                        y: um(p.1),
+                        z: topo,
+                    });
+                    m.push(Movimento::Rapido {
+                        x: um(q.0),
+                        y: um(q.1),
+                        z: topo,
+                    });
+                    m.push(Movimento::Corte {
+                        x: um(q.0),
+                        y: um(q.1),
+                        z: um(z_para),
+                        avanco: entrada,
+                    });
+                }
+                let (mv, fim) =
+                    percorrer(&girado, z_para, z_para, 0.0, girado.perimetro, corte, corte);
+                m.extend(mv);
+                pos = Some(fim);
+            }
+        }
+    }
+    // A rampa de cada passada só chega ao fundo no fim dela: a primeira volta é percorrida de novo
+    // na profundidade final, para o trecho da rampa não ficar raso.
+    if let (Some(laco), true) = (voltas.first(), rampa > 0.0) {
+        let z_fundo = -mm(prof);
+        let ini = laco.inicio();
+        if let Some(p) = pos {
+            m.push(Movimento::Rapido {
+                x: um(p.0),
+                y: um(p.1),
+                z: topo,
+            });
+        }
+        m.push(Movimento::Rapido {
+            x: um(ini.0),
+            y: um(ini.1),
+            z: topo,
+        });
+        m.push(Movimento::Corte {
+            x: um(ini.0),
+            y: um(ini.1),
+            z: um(z_fundo),
+            avanco: entrada,
+        });
+        let (mv, fim) = percorrer(
+            laco,
+            z_fundo,
+            z_fundo,
+            rampa,
+            contorno::distancia_da_volta(laco, rampa),
+            corte,
+            corte,
+        );
+        m.extend(mv);
+        pos = Some(fim);
+    }
+    if let Some(p) = pos {
+        m.push(Movimento::Rapido {
+            x: um(p.0),
+            y: um(p.1),
+            z: topo,
+        });
+    }
+    m
+}
+
+/// A direção para fora da borda se a aresta `a`-`b` está sobre um lado do retângulo `borda`
+/// (mm); `None` se não está.
+fn para_fora_da_borda(a: Ponto, b: Ponto, borda: (f64, f64, f64, f64)) -> Option<(f64, f64)> {
+    const EPS: f64 = 1e-6;
+    let (x0, y0, x1, y1) = borda;
+    if (a.0 - b.0).abs() < EPS {
+        if (a.0 - x0).abs() < EPS {
+            return Some((-1.0, 0.0));
+        }
+        if (a.0 - x1).abs() < EPS {
+            return Some((1.0, 0.0));
+        }
+    } else if (a.1 - b.1).abs() < EPS {
+        if (a.1 - y0).abs() < EPS {
+            return Some((0.0, -1.0));
+        }
+        if (a.1 - y1).abs() < EPS {
+            return Some((0.0, 1.0));
+        }
+    }
+    None
+}
+
+/// Caixa (x0, y0, x1, y1) de um conjunto de pontos.
+fn caixa(pontos: &[Ponto]) -> (f64, f64, f64, f64) {
+    pontos.iter().fold(
+        (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+        |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)),
+    )
+}
+
+/// Estende a área (mm) um `raio` para fora em cada aresta que está sobre a borda `retangulo`.
+/// `None` se a união não dá uma área só.
+pub(crate) fn estender_nas_bordas(
+    area: &[Ponto],
+    retangulo: &[Ponto],
+    raio: f64,
+) -> Option<Vec<Ponto>> {
+    let borda = caixa(retangulo);
+    let mut atual = contorno::poligono(area);
+    let n = area.len();
+    for i in 0..n {
+        let (a, b) = (area[i], area[(i + 1) % n]);
+        let Some((ox, oy)) = para_fora_da_borda(a, b, borda) else {
+            continue;
+        };
+        // A faixa entra 10 µm na área: aresta coincidente faz a booleana falhar.
+        let entra = TOLERANCIA_MM;
+        let faixa = contorno::poligono(&[
+            (a.0 - ox * entra, a.1 - oy * entra),
+            (b.0 - ox * entra, b.1 - oy * entra),
+            (b.0 + ox * raio, b.1 + oy * raio),
+            (a.0 + ox * raio, a.1 + oy * raio),
+        ]);
+        let uniao = atual.boolean(&faixa, BooleanOp::Or);
+        if uniao.pos_plines.len() != 1 || !uniao.neg_plines.is_empty() {
+            return None;
+        }
+        atual = uniao.pos_plines[0].pline.clone();
+    }
+    Some(atual.vertex_data.iter().map(|v| (v.x, v.y)).collect())
+}
+
+/// O retângulo de um rasgo de `largura` (mm) entre `de` e `ate` (mm, da peça), sem estender nas
+/// pontas: a extensão na borda é feita depois, na chapa.
+pub(crate) fn retangulo_do_rasgo(de: Ponto, ate: Ponto, largura: f64) -> Vec<Ponto> {
+    let (dx, dy) = (ate.0 - de.0, ate.1 - de.1);
+    let comp = dx.hypot(dy);
+    let (ux, uy) = (dx / comp, dy / comp);
+    let (nx, ny) = (-uy * largura / 2.0, ux * largura / 2.0);
+    vec![
+        (de.0 + nx, de.1 + ny),
+        (ate.0 + nx, ate.1 + ny),
+        (ate.0 - nx, ate.1 - ny),
+        (de.0 - nx, de.1 - ny),
+    ]
+}
+
+/// O que varrer: a área (mm, na chapa) e a peça na chapa, a profundidade (µm) e o sentido das
+/// voltas (`horario`, visto de cima).
+pub(crate) struct Varredura<'a> {
+    pub tipo: TipoDeOperacao,
+    pub peca: &'a str,
+    pub area: &'a [Ponto],
+    pub retangulo: &'a [Ponto],
+    pub prof: i64,
+    pub horario: bool,
+}
+
+/// Operação de varredura com a fresa `f`.
+///
+/// `FB019` (`Geometria`) se a área não tem interior para a fresa, ou se a borda pede um raio
+/// maior que o espaço entre peças.
+pub(crate) fn operacao(
+    ctx: &Ctx,
+    f: &Ferramenta,
+    v: Varredura,
+) -> Result<Operacao, ErroTrajetoria> {
+    let peca = v.peca;
+    let geometria = |motivo: String| ErroTrajetoria::Geometria {
+        peca: peca.to_owned(),
+        motivo,
+    };
+    let raio = mm(i64::from(f.diametro.um())) / 2.0;
+    let toca_borda = recorte::toca_a_borda(v.area, v.retangulo);
+    let espaco = mm(ctx.espaco_entre_pecas);
+    if toca_borda && raio > espaco {
+        return Err(geometria(format!(
+            "a fresa de {} mm passa do espaço de {} mm entre peças numa ponta aberta na borda",
+            raio * 2.0,
+            espaco
+        )));
+    }
+    let area = if toca_borda {
+        estender_nas_bordas(v.area, v.retangulo, raio)
+            .ok_or_else(|| geometria("a área não estende na borda como uma peça só".to_owned()))?
+    } else {
+        v.area.to_vec()
+    };
+    let pl = contorno::poligono(&area);
+    if pl.area().abs() < AREA_MINIMA_MM2 {
+        return Err(geometria(
+            "a área não tem superfície para varrer".to_owned(),
+        ));
+    }
+    let voltas = voltas(&pl, raio, passo(ctx, f), v.horario);
+    if voltas.is_empty() {
+        return Err(geometria(format!(
+            "a fresa de {} mm é maior que a área a varrer",
+            raio * 2.0
+        )));
+    }
+    Ok(Operacao {
+        tipo: v.tipo,
+        ferramenta: f.posicao,
+        peca: peca.to_owned(),
+        movimentos: movimentos(ctx, f, &voltas, v.prof),
+    })
+}

@@ -13,8 +13,10 @@
 mod contorno;
 mod furo;
 mod recorte;
+mod varredura;
+use varredura::Varredura;
 
-use modelo::{Face, Medida, Projeto, Usinagem};
+use modelo::{Face, Medida, Ponto2, Projeto, Usinagem};
 
 use crate::maquina::{ConfigCorte, ConfigMaquina, Ferramenta, SentidoDoCorte, UsoDaFresa};
 use crate::peca::PecaFabricacao;
@@ -114,6 +116,9 @@ pub(crate) struct Ctx<'a> {
     pub altura_segura: i64,
     /// Maior diâmetro de fresa de contorno (o do nesting, se houver), em micrômetros.
     pub fresa_de_contorno_maxima: i64,
+    /// Espaço entre duas peças da chapa (fresa mais folga no nesting, serra no plano de serra), em
+    /// micrômetros.
+    pub espaco_entre_pecas: i64,
 }
 
 impl Ctx<'_> {
@@ -164,7 +169,10 @@ pub(crate) fn colocar<'a>(
 /// Esta versão monta só os furos da face principal; as demais operações (rasgos, rebaixos,
 /// contornos, recortes e alívio) entram nas próximas partes.
 pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias {
-    let Some(corte) = perfil.maquina.as_ref().and_then(|m| m.corte.as_ref()) else {
+    let (Some(maquina), Some(corte)) = (
+        perfil.maquina.as_ref(),
+        perfil.maquina.as_ref().and_then(|m| m.corte.as_ref()),
+    ) else {
         return Trajetorias {
             plano: None,
             chapas: Vec::new(),
@@ -175,7 +183,6 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
             )],
         };
     };
-    let maquina = perfil.maquina.as_ref().expect("maquina conferida acima");
     let pecas = crate::peca::pecas_do_projeto(projeto, perfil);
     let plano = match planejar(projeto, perfil, &pecas) {
         Ok(plano) => plano,
@@ -191,6 +198,9 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
     let fresa_de_contorno_maxima = perfil
         .fresa_do_nesting()
         .map_or(i64::MAX, |m| i64::from(m.um()));
+    let espaco_entre_pecas = plano.nesting.map_or(i64::from(plano.serra.um()), |n| {
+        i64::from(n.diametro_da_fresa.um()) + i64::from(n.folga.um())
+    });
     let mut chapas = Vec::new();
     let mut verificacoes = Vec::new();
     for (indice, chapa) in plano.chapas.iter().enumerate() {
@@ -204,12 +214,12 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
                 espessura: i64::from(peca.espessura.um()),
                 altura_segura,
                 fresa_de_contorno_maxima,
+                espaco_entre_pecas,
             };
             let ops = furos_da_peca(&ctx, &colocada).and_then(|mut ops| {
-                Ok({
-                    ops.append(&mut contorno_da_peca(&ctx, &colocada)?);
-                    ops
-                })
+                ops.append(&mut rebaixos_e_rasgos_da_peca(&ctx, &colocada)?);
+                ops.append(&mut contorno_da_peca(&ctx, &colocada)?);
+                Ok(ops)
             });
             match ops {
                 Ok(mut ops) => operacoes.append(&mut ops),
@@ -352,6 +362,25 @@ fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajet
         )]
     };
     for interno in &internos {
+        let area_miolo_cm2 = contorno::poligono(interno).area().abs() / 100.0;
+        if ctx.corte.area_da_peca_pequena > 0
+            && area_miolo_cm2 < f64::from(ctx.corte.area_da_peca_pequena)
+        {
+            // Miolo pequeno: a varredura tira o miolo inteiro, para não sobrar peça solta.
+            ops.push(varredura::operacao(
+                ctx,
+                ferramenta,
+                Varredura {
+                    tipo: TipoDeOperacao::Recorte,
+                    peca: &peca,
+                    area: interno,
+                    retangulo: &retangulo,
+                    prof,
+                    horario: !horario_externo,
+                },
+            )?);
+            continue;
+        }
         let caminho =
             contorno::caminho_de_offset(&contorno::poligono(interno), raio, !horario_externo)
                 .ok_or_else(|| {
@@ -368,6 +397,135 @@ fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajet
             0,
             prof,
         ));
+    }
+    Ok(ops)
+}
+
+/// Ponto da peça (mm) levado à chapa inteira, em mm.
+fn na_chapa_mm(c: &Colocada, (x, y): Ponto) -> Ponto {
+    let quadro = (
+        contorno::um(x) + c.quadro.soma.0,
+        contorno::um(y) + c.quadro.soma.1,
+    );
+    let (x, y) = c.na_chapa_de_quadro(quadro);
+    (mm(x), mm(y))
+}
+
+/// A fresa de uma área (rasgo ou rebaixo): a primeira do uso que cabe na área (diâmetro até
+/// `largura`, em mm) e tem comprimento para a profundidade. Sem fresa do uso, `FB018`; se todas
+/// são mais largas que a área, `FB019`.
+fn fresa_de_area<'a>(
+    ctx: &Ctx<'a>,
+    uso: UsoDaFresa,
+    largura: f64,
+    prof: i64,
+    peca: &str,
+    nome: &str,
+) -> Result<&'a Ferramenta, ErroTrajetoria> {
+    let fresas: Vec<&Ferramenta> = ctx.maquina.fresas_para(uso).collect();
+    if fresas.is_empty() {
+        return Err(ErroTrajetoria::SemFerramenta {
+            peca: peca.to_owned(),
+            operacao: nome.to_owned(),
+            motivo: "nenhuma fresa do cadastro serve a este uso".to_owned(),
+        });
+    }
+    let cabem: Vec<&Ferramenta> = fresas
+        .into_iter()
+        .filter(|f| mm(i64::from(f.diametro.um())) <= largura + varredura::TOLERANCIA_MM)
+        .collect();
+    if cabem.is_empty() {
+        return Err(ErroTrajetoria::Geometria {
+            peca: peca.to_owned(),
+            motivo: format!(
+                "nenhuma fresa cabe no {nome} de {:.3} mm: todas são mais largas",
+                largura
+            ),
+        });
+    }
+    cabem
+        .into_iter()
+        .find(|f| i64::from(f.comprimento_util.um()) >= prof)
+        .ok_or_else(|| ErroTrajetoria::SemFerramenta {
+            peca: peca.to_owned(),
+            operacao: nome.to_owned(),
+            motivo: format!(
+                "nenhuma fresa do {nome} tem comprimento para {} mm",
+                mm(prof)
+            ),
+        })
+}
+
+/// Os rasgos e rebaixos da face principal de uma peça, na ordem da peça. Os de outras faces ficam
+/// para a virada da chapa (outro PR).
+fn rebaixos_e_rasgos_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajetoria> {
+    let peca = c.peca.numero.clone();
+    let retangulo = contorno::retangulo_da_peca(c);
+    let horario = ctx.corte.sentido != SentidoDoCorte::Concordante;
+    let ponto_mm = |p: &Ponto2| (mm(i64::from(p.x.um())), mm(i64::from(p.y.um())));
+    let mut ops = Vec::new();
+    for u in &c.peca.usinagens {
+        match u {
+            Usinagem::Rasgo {
+                face,
+                de,
+                ate,
+                largura,
+                profundidade,
+                ..
+            } if *face == Face::Principal => {
+                let prof = i64::from(profundidade.um());
+                let larg = mm(i64::from(largura.um()));
+                let ferramenta = fresa_de_area(ctx, UsoDaFresa::Rasgo, larg, prof, &peca, "rasgo")?;
+                let area: Vec<Ponto> =
+                    varredura::retangulo_do_rasgo(ponto_mm(de), ponto_mm(ate), larg)
+                        .into_iter()
+                        .map(|p| na_chapa_mm(c, p))
+                        .collect();
+                ops.push(varredura::operacao(
+                    ctx,
+                    ferramenta,
+                    Varredura {
+                        tipo: TipoDeOperacao::Rasgo,
+                        peca: &peca,
+                        area: &area,
+                        retangulo: &retangulo,
+                        prof,
+                        horario,
+                    },
+                )?);
+            }
+            Usinagem::Rebaixo {
+                face,
+                contorno: pontos,
+                profundidade,
+                ..
+            } if *face == Face::Principal => {
+                let prof = i64::from(profundidade.um());
+                let da_peca: Vec<Ponto> = pontos.iter().map(ponto_mm).collect();
+                let (x0, y0, x1, y1) = da_peca.iter().fold(
+                    (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+                    |(a, b, cc, d), &(x, y)| (a.min(x), b.min(y), cc.max(x), d.max(y)),
+                );
+                let menor_lado = (x1 - x0).min(y1 - y0);
+                let ferramenta =
+                    fresa_de_area(ctx, UsoDaFresa::Rebaixo, menor_lado, prof, &peca, "rebaixo")?;
+                let area: Vec<Ponto> = da_peca.into_iter().map(|p| na_chapa_mm(c, p)).collect();
+                ops.push(varredura::operacao(
+                    ctx,
+                    ferramenta,
+                    Varredura {
+                        tipo: TipoDeOperacao::Rebaixo,
+                        peca: &peca,
+                        area: &area,
+                        retangulo: &retangulo,
+                        prof,
+                        horario,
+                    },
+                )?);
+            }
+            _ => {}
+        }
     }
     Ok(ops)
 }

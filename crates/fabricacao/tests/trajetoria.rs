@@ -607,3 +607,281 @@ fn recorte_de_borda_que_divide_a_peca_e_fb019() {
     assert_eq!(erros(&t), ["FB019"], "{:?}", t.verificacoes);
     assert!(t.chapas.is_empty());
 }
+
+/// Rasgo na face principal, de `de` a `ate` (mm, da peça), com `largura` e `profundidade`.
+fn rasgo(de: (f64, f64), ate: (f64, f64), largura: f64, profundidade: f64) -> Usinagem {
+    Usinagem::Rasgo {
+        face: Face::Principal,
+        de: modelo::Ponto2::novo(mm(de.0), mm(de.1)),
+        ate: modelo::Ponto2::novo(mm(ate.0), mm(ate.1)),
+        largura: mm(largura),
+        profundidade: mm(profundidade),
+        origem: OrigemUsinagem::Manual,
+    }
+}
+
+/// Rebaixo na face principal: a área fechada por `pontos` (mm, da peça), escavada `profundidade`.
+fn rebaixo(pontos: &[(f64, f64)], profundidade: f64) -> Usinagem {
+    Usinagem::Rebaixo {
+        face: Face::Principal,
+        contorno: pontos
+            .iter()
+            .map(|&(x, y)| modelo::Ponto2::novo(mm(x), mm(y)))
+            .collect(),
+        profundidade: mm(profundidade),
+        origem: OrigemUsinagem::Manual,
+    }
+}
+
+/// Operações de um tipo, na ordem delas.
+fn do_tipo(t: &Trajetorias, tipo: TipoDeOperacao) -> Vec<&Operacao> {
+    operacoes(t)
+        .into_iter()
+        .filter(|o| o.tipo == tipo)
+        .collect()
+}
+
+/// Simula `op` com fresa de `diametro` mm na chapa inteira da peça (margem de 10 mm, célula de
+/// 0,5 mm).
+fn simular_na_peca(t: &Trajetorias, op: &Operacao, diametro: f64) -> Grade {
+    let r = retangulo_no_plano(t);
+    let m = um(10.0);
+    let mut g = Grade::janela(
+        r.0 - m,
+        r.1 - m,
+        r.2 - r.0 + 2 * m,
+        r.3 - r.1 + 2 * m,
+        um(0.5),
+    );
+    g.executar(&op.movimentos, um(diametro));
+    g
+}
+
+/// Dentro do polígono (da peça, em mm) ou a até 0,25 mm da borda dele: a folga de corte.
+fn na_area_com_folga(t: &Trajetorias, pontos: &[(f64, f64)]) -> impl Fn(i64, i64) -> bool {
+    let poli = poligono_da_peca(t, pontos);
+    move |x, y| dentro_do_poligono((x, y), &poli) || dist_a_borda((x, y), &poli) <= um(0.25) as f64
+}
+
+#[test]
+fn rasgo_de_ponta_a_ponta_sai_com_a_largura_e_passa_das_bordas() {
+    // Rasgo de 10 mm (fresa de 8) de uma borda à outra da peça de 200 x 150 mm.
+    let projeto = projeto_de_uma_peca(
+        vec![rasgo((0.0, 75.0), (200.0, 75.0), 10.0, 5.0)],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ops = do_tipo(&t, TipoDeOperacao::Rasgo);
+    assert_eq!(ops.len(), 1, "um rasgo");
+    let op = ops[0];
+    assert_eq!(op.ferramenta, 5, "a fresa de 8 mm de rasgo");
+    assert_eq!(fundo_da_operacao(op), um(-5.0));
+    let g = simular_na_peca(&t, op, 8.0);
+    // Fora do rasgo só a folga de um raio além de cada ponta, que é o que a borda pede.
+    let ponta = na_area_com_folga(
+        &t,
+        &[(-4.0, 70.0), (204.0, 70.0), (204.0, 80.0), (-4.0, 80.0)],
+    );
+    let cortou_fora = g.cortes_fora_do_permitido(ponta);
+    assert!(
+        cortou_fora.is_empty(),
+        "cortou fora do rasgo: {:?}",
+        &cortou_fora[..cortou_fora.len().min(5)]
+    );
+    let vertices = poligono_da_peca(
+        &t,
+        &[(0.0, 70.0), (200.0, 70.0), (200.0, 80.0), (0.0, 80.0)],
+    );
+    let miolo = poligono_da_peca(
+        &t,
+        &[(0.5, 70.5), (199.5, 70.5), (199.5, 79.5), (0.5, 79.5)],
+    );
+    let faltou = g.faltou(
+        |x, y| dentro_do_poligono((x, y), &miolo) && !perto_de_vertice((x, y), &vertices),
+        um(-5.0),
+        um(0.5),
+    );
+    assert!(faltou.is_empty(), "faltou no rasgo: {}", faltou.len());
+    assert!(
+        g.abaixo_de(um(-5.0) - um(0.5)).is_empty(),
+        "passou da profundidade"
+    );
+}
+
+#[test]
+fn rasgo_da_largura_da_fresa_sai_pelo_eixo_sem_sobrar_parede() {
+    // Rasgo de 8 mm, igual à fresa: não há área para voltas, a fresa corre pelo eixo.
+    let projeto = projeto_de_uma_peca(
+        vec![rasgo((30.0, 75.0), (170.0, 75.0), 8.0, 5.0)],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ops = do_tipo(&t, TipoDeOperacao::Rasgo);
+    assert_eq!(ops.len(), 1);
+    let op = ops[0];
+    assert_eq!(fundo_da_operacao(op), um(-5.0));
+    let g = simular_na_peca(&t, op, 8.0);
+    let area = na_area_com_folga(
+        &t,
+        &[(30.0, 71.0), (170.0, 71.0), (170.0, 79.0), (30.0, 79.0)],
+    );
+    let cortou_fora = g.cortes_fora_do_permitido(area);
+    assert!(
+        cortou_fora.is_empty(),
+        "cortou fora do rasgo: {:?}",
+        &cortou_fora[..cortou_fora.len().min(5)]
+    );
+    let vertices = poligono_da_peca(
+        &t,
+        &[(30.0, 71.0), (170.0, 71.0), (170.0, 79.0), (30.0, 79.0)],
+    );
+    let miolo = poligono_da_peca(
+        &t,
+        &[(30.5, 71.5), (169.5, 71.5), (169.5, 78.5), (30.5, 78.5)],
+    );
+    let faltou = g.faltou(
+        |x, y| dentro_do_poligono((x, y), &miolo) && !perto_de_vertice((x, y), &vertices),
+        um(-5.0),
+        um(0.5),
+    );
+    assert!(faltou.is_empty(), "faltou no rasgo: {}", faltou.len());
+}
+
+#[test]
+fn rebaixo_no_meio_da_peca_sai_ate_a_profundidade_e_nao_passa_da_parede() {
+    let projeto = projeto_de_uma_peca(
+        vec![rebaixo(
+            &[(70.0, 55.0), (130.0, 55.0), (130.0, 95.0), (70.0, 95.0)],
+            5.0,
+        )],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ops = do_tipo(&t, TipoDeOperacao::Rebaixo);
+    assert_eq!(ops.len(), 1, "um rebaixo");
+    let op = ops[0];
+    assert_eq!(op.ferramenta, 5);
+    assert_eq!(fundo_da_operacao(op), um(-5.0));
+    let g = simular_na_peca(&t, op, 8.0);
+    let area = na_area_com_folga(
+        &t,
+        &[(70.0, 55.0), (130.0, 55.0), (130.0, 95.0), (70.0, 95.0)],
+    );
+    let cortou_fora = g.cortes_fora_do_permitido(area);
+    assert!(
+        cortou_fora.is_empty(),
+        "cortou fora do rebaixo: {:?}",
+        &cortou_fora[..cortou_fora.len().min(5)]
+    );
+    let vertices = poligono_da_peca(
+        &t,
+        &[(70.0, 55.0), (130.0, 55.0), (130.0, 95.0), (70.0, 95.0)],
+    );
+    let miolo = poligono_da_peca(
+        &t,
+        &[(70.5, 55.5), (129.5, 55.5), (129.5, 94.5), (70.5, 94.5)],
+    );
+    let faltou = g.faltou(
+        |x, y| dentro_do_poligono((x, y), &miolo) && !perto_de_vertice((x, y), &vertices),
+        um(-5.0),
+        um(0.5),
+    );
+    assert!(faltou.is_empty(), "faltou no rebaixo: {}", faltou.len());
+}
+
+#[test]
+fn rebaixo_aberto_na_borda_nao_deixa_resto_na_ponta() {
+    // Rebaixo que encosta na borda esquerda: o raio a mais para fora tira a ponta inteira.
+    let pontos = [(0.0, 40.0), (60.0, 40.0), (60.0, 80.0), (0.0, 80.0)];
+    let projeto = projeto_de_uma_peca(vec![rebaixo(&pontos, 5.0)], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ops = do_tipo(&t, TipoDeOperacao::Rebaixo);
+    assert_eq!(ops.len(), 1);
+    let g = simular_na_peca(&t, ops[0], 8.0);
+    let area = na_area_com_folga(
+        &t,
+        &[(-4.0, 40.0), (60.0, 40.0), (60.0, 80.0), (-4.0, 80.0)],
+    );
+    let cortou_fora = g.cortes_fora_do_permitido(area);
+    assert!(
+        cortou_fora.is_empty(),
+        "cortou fora: {:?}",
+        &cortou_fora[..cortou_fora.len().min(5)]
+    );
+    let vertices = poligono_da_peca(&t, &pontos);
+    let miolo = poligono_da_peca(&t, &[(0.5, 40.5), (59.5, 40.5), (59.5, 79.5), (0.5, 79.5)]);
+    let faltou = g.faltou(
+        |x, y| dentro_do_poligono((x, y), &miolo) && !perto_de_vertice((x, y), &vertices),
+        um(-5.0),
+        um(0.5),
+    );
+    assert!(
+        faltou.is_empty(),
+        "sobrou material na borda: {}",
+        faltou.len()
+    );
+}
+
+#[test]
+fn rasgo_mais_largo_que_so_a_fresa_de_menor_diametro_e_fb019() {
+    // Rasgo de 6 mm: a única fresa de rasgo tem 8 mm.
+    let projeto = projeto_de_uma_peca(
+        vec![rasgo((30.0, 75.0), (170.0, 75.0), 6.0, 5.0)],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetoria(&projeto);
+    assert_eq!(erros(&t), vec!["FB019"], "{:?}", t.verificacoes);
+    assert!(t.chapas.is_empty());
+}
+
+#[test]
+fn recorte_interno_pequeno_e_varrido_e_nao_sobra_miolo() {
+    // Miolo de 20 x 20 mm (4 cm²) com área de peça pequena de 10 cm²: a varredura tira tudo.
+    let miolo_contorno = [(90.0, 65.0), (110.0, 65.0), (110.0, 85.0), (90.0, 85.0)];
+    let projeto = projeto_de_uma_peca(vec![recorte(&miolo_contorno)], 200.0, 150.0, 18.0);
+    let mut perfil_pequeno = perfil();
+    if let Some(corte) = perfil_pequeno
+        .maquina
+        .as_mut()
+        .and_then(|m| m.corte.as_mut())
+    {
+        corte.area_da_peca_pequena = 10;
+    }
+    let t = trajetorias_do_projeto(&projeto, &perfil_pequeno);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ops = do_tipo(&t, TipoDeOperacao::Recorte);
+    assert_eq!(ops.len(), 1, "um recorte");
+    let op = ops[0];
+    assert_eq!(fundo_da_operacao(op), um(-18.5));
+    let g = simular_na_peca(&t, op, 6.0);
+    let dentro = na_area_com_folga(&t, &miolo_contorno);
+    let cortou_fora = g.cortes_fora_do_permitido(dentro);
+    assert!(
+        cortou_fora.is_empty(),
+        "cortou fora do miolo: {:?}",
+        &cortou_fora[..cortou_fora.len().min(5)]
+    );
+    let vertices = poligono_da_peca(&t, &miolo_contorno);
+    let interior = poligono_da_peca(
+        &t,
+        &[(90.5, 65.5), (109.5, 65.5), (109.5, 84.5), (90.5, 84.5)],
+    );
+    let faltou = g.faltou(
+        |x, y| dentro_do_poligono((x, y), &interior) && !perto_de_vertice((x, y), &vertices),
+        um(-18.5),
+        um(0.5),
+    );
+    assert!(faltou.is_empty(), "sobrou miolo: {}", faltou.len());
+}

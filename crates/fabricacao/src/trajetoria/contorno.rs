@@ -124,10 +124,11 @@ impl Laco {
         let perimetro: f64 = trechos.iter().map(Trecho::comprimento).sum();
         let mut maior: Option<(usize, f64)> = None;
         for (i, t) in trechos.iter().enumerate() {
-            if let Trecho::Reta { comprimento, .. } = t {
-                if maior.is_none_or(|(_, c)| *comprimento > c) {
-                    maior = Some((i, *comprimento));
-                }
+            let Trecho::Reta { comprimento, .. } = t else {
+                continue;
+            };
+            if maior.is_none_or(|(_, c)| *comprimento > c) {
+                maior = Some((i, *comprimento));
             }
         }
         let trechos = match maior {
@@ -162,6 +163,93 @@ impl Laco {
     /// Ponto de partida (e de chegada) do laço.
     pub(crate) fn inicio(&self) -> Ponto {
         self.trechos[0].ponto(0.0)
+    }
+}
+
+/// Área (mm²) abaixo da qual um caminho de deslocamento é resto, não volta.
+pub(crate) const AREA_MINIMA_MM2: f64 = 1e-6;
+
+impl Trecho {
+    /// Divide o trecho em `s` milímetros do início: o da frente e o de trás.
+    pub(crate) fn dividir(&self, s: f64) -> (Trecho, Trecho) {
+        match *self {
+            Trecho::Reta { a, b, comprimento } => {
+                let p = self.ponto(s);
+                (
+                    Trecho::Reta {
+                        a,
+                        b: p,
+                        comprimento: s,
+                    },
+                    Trecho::Reta {
+                        a: p,
+                        b,
+                        comprimento: comprimento - s,
+                    },
+                )
+            }
+            Trecho::Arco {
+                centro,
+                raio,
+                horario,
+                ang_a,
+                comprimento,
+            } => {
+                let sinal = if horario { -1.0 } else { 1.0 };
+                let ang_m = ang_a + sinal * s / raio;
+                (
+                    Trecho::Arco {
+                        centro,
+                        raio,
+                        horario,
+                        ang_a,
+                        comprimento: s,
+                    },
+                    Trecho::Arco {
+                        centro,
+                        raio,
+                        horario,
+                        ang_a: ang_m,
+                        comprimento: comprimento - s,
+                    },
+                )
+            }
+        }
+    }
+}
+
+impl Laco {
+    /// O mesmo laço, começando no ponto `s` milímetros do início do trecho `i`.
+    pub(crate) fn comecando_em(&self, i: usize, s: f64) -> Laco {
+        let n = self.trechos.len();
+        let (antes, depois) = self.trechos[i].dividir(s);
+        let mut trechos = Vec::with_capacity(n + 1);
+        trechos.push(depois);
+        trechos.extend((1..n).map(|k| self.trechos[(i + k) % n]));
+        trechos.push(antes);
+        Laco {
+            trechos,
+            perimetro: self.perimetro,
+        }
+    }
+
+    /// O ponto do laço mais próximo de `p`, amostrando cada trecho a cada `passo` mm. Devolve o
+    /// índice do trecho, a distância dele ao início e a distância de `p` até ali (mm).
+    pub(crate) fn mais_proximo(&self, p: Ponto, passo: f64) -> (usize, f64, f64) {
+        let mut melhor = (0usize, 0.0f64, f64::MAX);
+        for (i, t) in self.trechos.iter().enumerate() {
+            let l = t.comprimento();
+            let n = ((l / passo).ceil() as usize).max(1);
+            for k in 0..=n {
+                let s = l * k as f64 / n as f64;
+                let q = t.ponto(s);
+                let d = (q.0 - p.0).hypot(q.1 - p.1);
+                if d < melhor.2 {
+                    melhor = (i, s, d);
+                }
+            }
+        }
+        melhor
     }
 }
 
@@ -209,6 +297,24 @@ pub(crate) fn caminho_de_offset(
     }
     let (_, caminho) = melhor?;
     laco_de(caminho, horario)
+}
+
+/// Todos os caminhos (um laço por parte) da polilinha deslocada `deslocamento` mm, no sentido
+/// pedido. Vazio se o deslocamento não deixa nada.
+pub(crate) fn caminhos_do_deslocamento(
+    pl: &Polyline<f64>,
+    deslocamento: f64,
+    horario: bool,
+) -> Vec<Laco> {
+    let mut ccw = pl.clone();
+    if ccw.orientation() == PlineOrientation::Clockwise {
+        ccw.invert_direction_mut();
+    }
+    ccw.parallel_offset(deslocamento)
+        .into_iter()
+        .filter(|s| s.area().abs() > AREA_MINIMA_MM2)
+        .filter_map(|s| laco_de(s, horario))
+        .collect()
 }
 
 /// Caminho da fresa para o contorno externo de uma peça: o retângulo (anti-horário, em mm)

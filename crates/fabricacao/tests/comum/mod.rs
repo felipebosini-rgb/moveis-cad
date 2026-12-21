@@ -448,6 +448,13 @@ pub fn cadastro_de_maquina() -> fabricacao::ConfigMaquina {
                 12.0,
                 vec![UsoDaFresa::Furo],
             ),
+            ferramenta(
+                5,
+                "Fresa 8",
+                TipoFerramenta::Fresa,
+                8.0,
+                vec![UsoDaFresa::Rasgo, UsoDaFresa::Rebaixo],
+            ),
         ],
         corte: Some(ConfigCorte {
             passar_da_chapa: mm(0.5),

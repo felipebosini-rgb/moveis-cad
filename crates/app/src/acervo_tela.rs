@@ -1069,7 +1069,10 @@ mod testes {
         let acervo = montar_acervo_de_teste(&pasta.caminho().join("acervo"));
         let madeira = acervo.item("ambientcg/Wood049").unwrap();
         assert_eq!(detalhe_do_item(madeira), "Madeira · ambientCG");
-        assert_eq!(tamanho_do_item(madeira).as_deref(), Some("2.750 × 1.850 mm"));
+        assert_eq!(
+            tamanho_do_item(madeira).as_deref(),
+            Some("2.750 × 1.850 mm")
+        );
         let cadeira = acervo.item("quaternius/Cadeira01").unwrap();
         assert_eq!(tamanho_do_item(cadeira), None);
         assert_eq!(detalhe_do_item(cadeira), "450 × 500 × 900 mm");
@@ -1211,8 +1214,18 @@ mod testes {
             )
         };
         let itens = [
-            objeto("quaternius/Vaso02", "Vaso de sala", "bancada", "objetos/Vaso02.glb"),
-            objeto("quaternius/Quadro01", "Quadro de sala", "parede", "objetos/Quadro01.glb"),
+            objeto(
+                "quaternius/Vaso02",
+                "Vaso de sala",
+                "bancada",
+                "objetos/Vaso02.glb",
+            ),
+            objeto(
+                "quaternius/Quadro01",
+                "Quadro de sala",
+                "parede",
+                "objetos/Quadro01.glb",
+            ),
         ];
         let manifesto = format!(
             r#"{{"formato":1,"versao":"acervo-v1","itens":[{}]}}"#,
@@ -1238,12 +1251,24 @@ mod testes {
         let cadeira = Some("quaternius/Cadeira01");
         // A busca que ainda mostra a cadeira mantém a escolha.
         assert_eq!(
-            escolha_depois_da_busca(&acervo, Aba::Objetos, "cadeira", FiltroDeObjeto::Todos, cadeira),
+            escolha_depois_da_busca(
+                &acervo,
+                Aba::Objetos,
+                "cadeira",
+                FiltroDeObjeto::Todos,
+                cadeira
+            ),
             Some("quaternius/Cadeira01".to_owned())
         );
         // "mesa zzz" esconde a cadeira: a escolha sai (e "Inserir no projeto" some com ela).
         assert_eq!(
-            escolha_depois_da_busca(&acervo, Aba::Objetos, "mesa zzz", FiltroDeObjeto::Todos, cadeira),
+            escolha_depois_da_busca(
+                &acervo,
+                Aba::Objetos,
+                "mesa zzz",
+                FiltroDeObjeto::Todos,
+                cadeira
+            ),
             None
         );
         // O filtro de mesas também esconde a cadeira.
@@ -1254,7 +1279,13 @@ mod testes {
         );
         // Sem escolha, não há o que limpar.
         assert_eq!(
-            escolha_depois_da_busca(&acervo, Aba::Objetos, "mesa zzz", FiltroDeObjeto::Todos, None),
+            escolha_depois_da_busca(
+                &acervo,
+                Aba::Objetos,
+                "mesa zzz",
+                FiltroDeObjeto::Todos,
+                None
+            ),
             None
         );
     }
@@ -1271,7 +1302,11 @@ mod testes {
             "Nada encontrado com \"zzz\" nesta aba."
         );
         assert_eq!(
-            texto_de_vazio(Aba::Categoria(Categoria::Madeira), " zzz ", FiltroDeObjeto::Todos),
+            texto_de_vazio(
+                Aba::Categoria(Categoria::Madeira),
+                " zzz ",
+                FiltroDeObjeto::Todos
+            ),
             "Nada encontrado com \"zzz\" nesta aba."
         );
         assert_eq!(

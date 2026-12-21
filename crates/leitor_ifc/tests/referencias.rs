@@ -601,9 +601,10 @@ fn referencia_nomeada<'a>(c: &'a Conversao, nome: &str) -> &'a ReferenciaLida {
 #[test]
 fn referencia_sem_pavimento_com_pavimentos_fora_do_zero_mantem_a_cota_do_mundo() {
     // Pavimentos a 1000 e 3000 mm, e um cubo de 500 mm sem pavimento, na origem do mundo: a base dele
-    // está em 0 e o centro em 250. O ambiente do elemento não tem nível, então a cota dele no modelo é
-    // a do nível mais baixo do projeto (1000 mm, S3). A `posicao` tem de ser 250 - 1000 = -750, para que
-    // a cota na obra (posição + cota do piso) volte a dar 250.
+    // está em 0 e o centro em 250. O ambiente do elemento não tem nível. A `posicao` da referência é a
+    // cota do mundo do arquivo (250): a aplicação a põe relativa ao piso do ambiente final, que é o
+    // nível mais baixo do projeto (1000 mm aqui, S3), e a cota na obra volta a dar 250 (ver
+    // `referencia_sem_pavimento_sai_na_cota_do_arquivo_com_qualquer_nivel_no_projeto`).
     let ifc = ifc_de_pavimentos(
         500.0,
         &[("Térreo", 1000.0), ("Superior", 3000.0)],
@@ -621,19 +622,18 @@ fn referencia_sem_pavimento_com_pavimentos_fora_do_zero_mantem_a_cota_do_mundo()
         nivel_do_ambiente(&c, solto.ambiente).is_none(),
         "o ambiente do elemento sem pavimento não tem nível"
     );
-    let cota_do_mais_baixo = 1000.0;
-    let no_mundo = solto.posicao.translacao[2] + cota_do_mais_baixo;
     assert!(
-        (no_mundo - 250.0).abs() < TOLERANCIA_MM,
-        "centro do cubo na obra: {no_mundo} (posição z = {})",
+        (solto.posicao.translacao[2] - 250.0).abs() < TOLERANCIA_MM,
+        "centro do cubo na cota do mundo: {}",
         solto.posicao.translacao[2]
     );
 }
 
 #[test]
 fn cota_da_referencia_e_relativa_ao_nivel_do_ambiente() {
-    // O cubo do pavimento de 3000 mm tem a cota do mundo em 3000 mm, e `posicao.z` em 0: relativa
-    // ao nível, como o `Movel`. Somada a elevação do nível, a caixa cai na cota certa.
+    // O cubo do pavimento de 3000 mm tem a cota do mundo em 3000 mm, e o leitor a entrega assim. Depois
+    // de aplicada, a `posicao` guardada é relativa ao nível, como a do `Movel`: 250 mm, e a obra põe a
+    // base em 3000 mm.
     let ifc = ifc_de_pavimentos(
         500.0,
         &[("Térreo", 0.0), ("Superior", 3000.0)],
@@ -652,29 +652,155 @@ fn cota_da_referencia_e_relativa_ao_nivel_do_ambiente() {
         (elevacao - 3000.0).abs() < TOLERANCIA_MM,
         "elevação {elevacao}"
     );
-    // A `posicao` é o centro da malha: o cubo de 500 mm, com a base no piso do pavimento, tem o centro
-    // em z = 250 mm relativo ao nível (e x = 1000 + 250).
-    let t = superior.posicao.translacao;
+    // Do leitor: a cota do mundo (centro em 3250) e x = 1000 + 250.
     assert!(
-        (t[2] - 250.0).abs() < TOLERANCIA_MM,
-        "cota relativa ao nível: z = {}",
-        t[2]
+        (superior.posicao.translacao[2] - 3250.0).abs() < TOLERANCIA_MM,
+        "cota do mundo: z = {}",
+        superior.posicao.translacao[2]
     );
-    assert!((t[0] - 1250.0).abs() < TOLERANCIA_MM, "x = {}", t[0]);
-    // A base do cubo, relativa ao nível, está em 0; no mundo, com a elevação do nível, em 3000 mm.
+    assert!((superior.posicao.translacao[0] - 1250.0).abs() < TOLERANCIA_MM);
     let (minimo, _) = caixa_lida(superior);
     assert!(
-        minimo[2].abs() < TOLERANCIA_MM,
-        "base relativa: {}",
+        (minimo[2] - 3000.0).abs() < TOLERANCIA_MM,
+        "no mundo, a base do cubo está em 3000 mm: {}",
         minimo[2]
     );
+    // Depois de aplicada, a posição guardada é relativa ao nível: z = 250, e a obra põe o centro em
+    // 3250 mm.
+    let mut projeto = Projeto::novo("teste");
+    aplicar_no_projeto(&mut projeto, &c);
+    let malha = projeto.obter(superior.id).expect("a malha entrou");
     assert!(
-        (minimo[2] + elevacao - 3000.0).abs() < TOLERANCIA_MM,
-        "no mundo, a base do cubo está em 3000 mm: {}",
-        minimo[2] + elevacao
+        (malha.posicao.translacao[2] - 250.0).abs() < TOLERANCIA_MM,
+        "relativa ao nível: z = {}",
+        malha.posicao.translacao[2]
     );
+    assert!((projeto.posicao_da_malha_na_obra(malha).translacao[2] - 3250.0).abs() < TOLERANCIA_MM);
     // O térreo, na elevação zero, não muda (centro em 250 mm).
     assert!((referencia_nomeada(&c, "Terreo").posicao.translacao[2] - 250.0).abs() < TOLERANCIA_MM);
+}
+
+/// Aplica a conversão no projeto (a importação comum), como a aplicação do app.
+fn aplicar_no_projeto(projeto: &mut Projeto, c: &Conversao) {
+    projeto
+        .transacao("importar IFC", |tx| {
+            c.aplicar(tx, &mut |bytes, nome| registrar_em_memoria(bytes, nome))
+                .map_err(|e| match e {
+                    ErroAplicacao::Modelo(m) => m,
+                    ErroAplicacao::Registro(nunca) => match nunca {},
+                })
+        })
+        .expect("aplicar a importação");
+}
+
+/// Reimporta a conversão sobre o projeto que já a tem.
+fn reimportar_no_projeto(projeto: &mut Projeto, c: &Conversao) {
+    projeto
+        .transacao("reimportar IFC", |tx| {
+            c.aplicar_reimportacao(tx, &mut |bytes, nome| registrar_em_memoria(bytes, nome))
+                .map_err(|e| match e {
+                    ErroAplicacao::Modelo(m) => m,
+                    ErroAplicacao::Registro(nunca) => match nunca {},
+                })
+        })
+        .expect("reimportar o IFC");
+}
+
+/// Um projeto com um só pavimento, `nome` a `elevacao` mm.
+fn projeto_com_nivel(nome: &str, elevacao: f64) -> Projeto {
+    let mut projeto = Projeto::novo("teste");
+    projeto
+        .transacao("pavimento do projeto", |tx| {
+            tx.inserir(Nivel {
+                nome: nome.into(),
+                elevacao,
+                pe_direito: 2600.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .expect("pavimento");
+    projeto
+}
+
+#[test]
+fn referencia_sem_pavimento_sai_na_cota_do_arquivo_com_qualquer_nivel_no_projeto() {
+    // I-2, a tabela da revisão: o cubo sem pavimento tem a base em 0 no arquivo, e o centro em 250.
+    // Qualquer que seja o nível mais baixo do projeto e o do arquivo, ele sai em 250 na obra, e a
+    // prévia não acusa mudança depois de aplicar.
+    for (do_projeto, do_arquivo) in [(-3000.0, 0.0), (-3000.0, 1000.0), (0.0, 1000.0), (0.0, 0.0)] {
+        let caso = format!("projeto em {do_projeto}, arquivo em {do_arquivo}");
+        let ifc = ifc_de_pavimentos(
+            500.0,
+            &[("Térreo", do_arquivo)],
+            false,
+            &[objeto(
+                "Solto",
+                "IFCBUILDINGELEMENTPROXY",
+                SEM_PAVIMENTO,
+                [0.0, 0.0, 0.0],
+            )],
+        );
+        let c = converter_bytes(ifc, &opcoes(false), &opcoes_conversao()).expect("converter");
+        let mut projeto = projeto_com_nivel("Subsolo", do_projeto);
+        aplicar_no_projeto(&mut projeto, &c);
+        let malha = projeto
+            .obter(referencia_nomeada(&c, "Solto").id)
+            .expect("a malha entrou");
+        let na_obra = projeto.posicao_da_malha_na_obra(malha);
+        assert!(
+            (na_obra.translacao[2] - 250.0).abs() < 1e-6,
+            "{caso}: centro na obra em {}",
+            na_obra.translacao[2]
+        );
+        assert!(
+            c.comparar(&projeto).nada_a_aplicar(),
+            "{caso}: a prévia acusa mudança depois de aplicar"
+        );
+    }
+}
+
+#[test]
+fn reimportacao_com_ambiente_de_outro_nivel_no_projeto_mantem_a_altura_do_arquivo() {
+    // I-2, a outra raiz: a reimportação mantém o ambiente do projeto (`preservar_malha`). A malha
+    // levada para uma sala do pavimento Superior (3000 mm) tem de continuar na altura que o arquivo
+    // diz (centro em 250 mm, do pavimento Térreo), e não 3000 mm acima.
+    let ifc = ifc_de_pavimentos(
+        500.0,
+        &[("Térreo", 0.0), ("Superior", 3000.0)],
+        false,
+        &[
+            objeto("Cubo", "IFCBUILDINGELEMENTPROXY", 0, [0.0, 0.0, 0.0]),
+            objeto("Outro", "IFCBUILDINGELEMENTPROXY", 1, [1000.0, 0.0, 0.0]),
+        ],
+    );
+    let c = converter_bytes(ifc, &opcoes(false), &opcoes_conversao()).expect("converter");
+    let mut projeto = Projeto::novo("teste");
+    aplicar_no_projeto(&mut projeto, &c);
+    let id = referencia_nomeada(&c, "Cubo").id;
+    let sala = referencia_nomeada(&c, "Outro").ambiente;
+    projeto
+        .transacao("levar o cubo para a sala do Superior", |tx| {
+            tx.alterar(id, |o| o.ambiente = sala)
+        })
+        .expect("mudar de ambiente");
+    reimportar_no_projeto(&mut projeto, &c);
+    let malha = projeto.obter(id).expect("a malha continua no projeto");
+    assert_eq!(
+        malha.ambiente, sala,
+        "a reimportação mantém o ambiente do projeto"
+    );
+    let na_obra = projeto.posicao_da_malha_na_obra(malha);
+    assert!(
+        (na_obra.translacao[2] - 250.0).abs() < 1e-6,
+        "centro na obra em {} (o do arquivo é 250)",
+        na_obra.translacao[2]
+    );
+    assert!(
+        c.comparar(&projeto).nada_a_aplicar(),
+        "reimportar o mesmo arquivo não pode acusar mudança"
+    );
 }
 
 #[test]
@@ -702,8 +828,8 @@ fn elemento_agregado_sobe_ao_pavimento_do_pai() {
         nivel_do_ambiente(&c, montante.ambiente).expect("o montante agregado tem pavimento");
     assert_eq!(nivel, id_do_nivel(&c, "Superior"));
     assert!((elevacao - 3000.0).abs() < TOLERANCIA_MM);
-    // Centro do montante de 500 mm no pavimento: x = 500 + 250, z = 250 (relativos ao nível).
-    assert!((montante.posicao.translacao[2] - 250.0).abs() < TOLERANCIA_MM);
+    // Centro do montante de 500 mm no pavimento: x = 500 + 250, z = 3000 + 250 (cota do mundo).
+    assert!((montante.posicao.translacao[2] - 3250.0).abs() < TOLERANCIA_MM);
     assert!((montante.posicao.translacao[0] - 750.0).abs() < TOLERANCIA_MM);
 }
 

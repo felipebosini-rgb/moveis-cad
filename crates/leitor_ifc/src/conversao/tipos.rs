@@ -302,7 +302,7 @@ pub struct RelatorioConversao {
 }
 
 /// Um objeto de referência pronto para virar `ObjetoMalha`: o Id (do GlobalId), o nome, o ambiente,
-/// a posição (translação em mm, relativa ao nível do ambiente) e o .glb da malha. O .glb é compartilhado: dois
+/// a posição (translação em mm, cota do mundo do arquivo) e o .glb da malha. O .glb é compartilhado: dois
 /// objetos com o mesmo conteúdo (mesma malha e mesmo nome) apontam para o mesmo `Arc`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReferenciaLida {
@@ -316,8 +316,9 @@ pub struct ReferenciaLida {
     pub global_id: String,
     /// Ambiente: o do cômodo que contém o elemento, senão o "Importado do IFC" do pavimento.
     pub ambiente: Id<Ambiente>,
-    /// Posição: a translação da malha (a malha guarda as coordenadas locais), relativa ao nível do
-    /// ambiente (o z é a cota do mundo menos a elevação desse nível, como no `Movel`). Rotação identidade.
+    /// Posição: a translação da malha (a malha guarda as coordenadas locais), com o z na cota do mundo
+    /// do arquivo. A aplicação a põe relativa ao piso do ambiente final (ver `Conversao::aplicar`).
+    /// Rotação identidade.
     pub posicao: Transformacao,
     /// O .glb da malha, em coordenadas locais, compartilhado pelo conteúdo.
     pub glb: Arc<[u8]>,

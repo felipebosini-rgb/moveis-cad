@@ -500,6 +500,16 @@ impl Conversao {
                 .get(&r.ambiente)
                 .copied()
                 .unwrap_or(r.ambiente);
+            // A posição do arquivo é a cota do mundo. Sai relativa ao piso do ambiente que a malha vai
+            // ter (o do projeto, se a reimportação já tem a malha: `preservar_malha`), com os níveis já
+            // inseridos no projeto. Assim, a altura na obra não depende de qual nível o projeto tem
+            // (I-2).
+            let ambiente_final = match tx.obter(novo) {
+                Some(atual) if reimportar => atual.ambiente,
+                _ => ambiente,
+            };
+            let mut posicao = r.posicao;
+            posicao.translacao[2] -= tx.projeto().cota_do_ambiente(ambiente_final);
             gravar(
                 tx,
                 novo,
@@ -507,7 +517,7 @@ impl Conversao {
                     ambiente,
                     recurso,
                     nome: r.nome.clone(),
-                    posicao: r.posicao,
+                    posicao,
                     dicas: None,
                     etiquetas: Vec::new(),
                     partes_ocultas: Vec::new(),

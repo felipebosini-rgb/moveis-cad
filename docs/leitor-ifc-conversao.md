@@ -281,11 +281,11 @@ cancelamento e teto de 800 MB da leitura. Os nativos não pedem geometria.
   zero vertical).
 - A translação do objeto (`ObjetoMalha::posicao.translacao`, em mm do programa) é esse centro. A malha guarda só as posições
   relativas a ele, em mm do IFC (Z para cima), convertidas para o glTF. A rotação de `posicao` é a identidade.
-- **Cota relativa ao nível do ambiente** (decisão tomada, como o `Movel`): `posicao.z` = cota do mundo (sem o zero vertical) menos a
-  elevação do nível do ambiente do objeto. Ambiente sem nível: elevação zero. O exportador põe o móvel dentro do placement do
-  pavimento, que está na elevação do nível (`IfcBuildingStorey` em `[0, 0, elevacao]`), então a conta é a mesma nos dois sentidos.
-  Quem quer a cota do mundo soma a elevação do nível do ambiente. Um cubo com a base no pavimento de 3000 mm tem `posicao.z` = 250
-  (o centro, de 500 mm) e a caixa, relativa ao nível, em 0.
+- **Cota relativa ao piso do ambiente** (decisão tomada, como o `Movel`): o leitor entrega `ReferenciaLida::posicao.z` na cota do
+  mundo (sem o zero vertical). Quem aplica grava `posicao.z` = essa cota menos `VistaProjeto::cota_do_ambiente` do ambiente final,
+  já com os níveis do arquivo inseridos (I-2). Ambiente sem nível: a cota é a do nível mais baixo do projeto (S3), ou zero. Assim
+  a altura na obra não depende do nível mais baixo do arquivo, e a reimportação, que mantém o ambiente do projeto, cai na mesma
+  conta. Um cubo com a base no pavimento de 3000 mm tem `posicao.z` = 3250 no leitor e 250 gravado (o centro, de 500 mm).
 - O .glb é em metros, com Y para cima: `(x, y, z) mm -> (x, z, -y) / 1000`, a mesma passagem de `render-cena` (`para_gltf`). O
   `importador` faz a volta pela matriz de `vista3d` (`matriz_de_unidade_e_eixo`, eixo Y) e aplica a posição depois.
 - Precisão: as posições locais saem numa grade de 0,01 mm antes do f32 (erro de até 0,005 mm). Medido em

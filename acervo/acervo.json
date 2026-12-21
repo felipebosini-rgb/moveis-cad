@@ -4935,7 +4935,7 @@
         1797.8,
         499.7
       ],
-      "apoio": "bancada"
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/modern_ceiling_lamp_01",
@@ -5199,7 +5199,7 @@
         }
       ],
       "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
-      "subcategoria": "louca",
+      "subcategoria": "decoracao",
       "medida_mm": [
         918.5,
         483.9,
@@ -5226,7 +5226,7 @@
         }
       ],
       "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
-      "subcategoria": "louca",
+      "subcategoria": "decoracao",
       "medida_mm": [
         313.1,
         309.1,
@@ -5253,7 +5253,7 @@
         }
       ],
       "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
-      "subcategoria": "louca",
+      "subcategoria": "decoracao",
       "medida_mm": [
         275.3,
         167.5,

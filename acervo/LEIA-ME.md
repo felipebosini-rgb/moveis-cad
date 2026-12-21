@@ -64,7 +64,7 @@ cargo run -p acervo --release --features curadoria --bin curadoria-acervo -- <li
 
 ## Baixar o pacote
 
-Como o repositório é **privado**, baixar a release exige autenticação. Há duas formas:
+O repositório hoje é público e o script baixa a release sem autenticação. Se ele voltar a ser **privado**, há duas formas:
 
 1. **Com token do GitHub no ambiente** (`GH_TOKEN` tem prioridade; `GITHUB_TOKEN` funciona como alternativa):
 

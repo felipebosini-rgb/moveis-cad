@@ -1136,3 +1136,94 @@ fn rebaixo_em_l_comum_passa() {
     assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
     assert_eq!(do_tipo(&t, TipoDeOperacao::Rebaixo).len(), 1);
 }
+
+/// O perfil dos testes com uma só fresa de rasgo, de `diametro` mm (as outras fresas do uso saem do
+/// cadastro, para o rasgo não cair numa fresa menor que a dele).
+fn perfil_com_fresa_de_rasgo(diametro: f64) -> Perfil {
+    let mut p = perfil();
+    let maquina = p.maquina.as_mut().expect("maquina");
+    maquina
+        .ferramentas
+        .retain(|f| !f.usos.contains(&UsoDaFresa::Rasgo));
+    maquina.ferramentas.push(Ferramenta {
+        posicao: 6,
+        nome: format!("Fresa {diametro} rasgo"),
+        tipo: TipoFerramenta::Fresa,
+        diametro: mm(diametro),
+        comprimento_util: mm(20.0),
+        profundidade_por_passada: mm(5.0),
+        avanco_de_entrada: 3_000,
+        avanco_de_corte: 6_000,
+        rotacao: 18_000,
+        usos: vec![UsoDaFresa::Rasgo],
+    });
+    p
+}
+
+#[test]
+fn rasgo_aberto_com_raio_maior_que_o_espaco_entre_pecas_e_fb019() {
+    // O espaço entre peças é a fresa de contorno de 6 mm, sem folga: raio 7 mm passa dele na ponta
+    // aberta, e a fresa atingiria a peça vizinha.
+    let projeto = projeto_de_uma_peca(
+        vec![rasgo((0.0, 75.0), (200.0, 75.0), 14.0, 5.0)],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetorias_do_projeto(&projeto, &perfil_com_fresa_de_rasgo(14.0));
+    assert_eq!(erros(&t), ["FB019"], "{:?}", t.verificacoes);
+    assert!(t.chapas.is_empty());
+}
+
+#[test]
+fn rasgo_aberto_com_raio_igual_ao_espaco_entre_pecas_passa_e_um_micrometro_a_mais_nao() {
+    // Raio igual ao espaço (6 mm) é aceito; 1 µm a mais, não.
+    let igual = projeto_de_uma_peca(
+        vec![rasgo((0.0, 75.0), (200.0, 75.0), 12.0, 5.0)],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetorias_do_projeto(&igual, &perfil_com_fresa_de_rasgo(12.0));
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    assert_eq!(do_tipo(&t, TipoDeOperacao::Rasgo).len(), 1);
+    let mais = projeto_de_uma_peca(
+        vec![rasgo((0.0, 75.0), (200.0, 75.0), 12.002, 5.0)],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetorias_do_projeto(&mais, &perfil_com_fresa_de_rasgo(12.002));
+    assert_eq!(erros(&t), ["FB019"], "{:?}", t.verificacoes);
+}
+
+#[test]
+fn folga_do_nesting_entra_no_espaco_e_o_limite_sobe() {
+    // Com 1 mm de folga o espaço é 7 mm: a fresa de 14 (raio 7, exato) passa.
+    let projeto = projeto_de_uma_peca(
+        vec![rasgo((0.0, 75.0), (200.0, 75.0), 14.0, 5.0)],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let mut p = perfil_com_fresa_de_rasgo(14.0);
+    p.plano.nesting = Some(ConfigNesting {
+        diametro_da_fresa: None,
+        folga: mm(1.0),
+    });
+    let t = trajetorias_do_projeto(&projeto, &p);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+}
+
+#[test]
+fn rasgo_fechado_com_raio_maior_que_o_espaco_nao_e_fb019() {
+    // Sem a ponta na borda, a fresa não atinge a peça vizinha: o limite é só para a ponta aberta.
+    let projeto = projeto_de_uma_peca(
+        vec![rasgo((50.0, 75.0), (150.0, 75.0), 14.0, 5.0)],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetorias_do_projeto(&projeto, &perfil_com_fresa_de_rasgo(14.0));
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+}

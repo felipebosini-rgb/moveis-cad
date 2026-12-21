@@ -32,7 +32,9 @@ pub const ARQUIVOS_MAXIMOS: usize = 2000;
 const TAMANHO_MM_MINIMO: f64 = 10.0;
 const TAMANHO_MM_MAXIMO: f64 = 20_000.0;
 /// Menor lado da caixa de um objeto (`medida_mm`): 1 mm. Um objeto de 10 mm (um botão) é aceito.
-const MEDIDA_OBJETO_MM_MINIMO: f64 = 1.0;
+pub(crate) const MEDIDA_OBJETO_MM_MINIMO: f64 = 1.0;
+/// Maior lado da caixa de um objeto (`medida_mm`): 20 m. Também usado pela curadoria.
+pub(crate) const MEDIDA_OBJETO_MM_MAXIMO: f64 = 20_000.0;
 
 /// Manifesto inteiro: formato, versão do acervo e os itens.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -469,11 +471,11 @@ fn validar_campos_de_objeto(item: &Item) -> Result<(), String> {
     }
     if let Some(medida) = item.medida_mm {
         for lado in medida {
-            let valido =
-                lado.is_finite() && (MEDIDA_OBJETO_MM_MINIMO..=TAMANHO_MM_MAXIMO).contains(&lado);
+            let valido = lado.is_finite()
+                && (MEDIDA_OBJETO_MM_MINIMO..=MEDIDA_OBJETO_MM_MAXIMO).contains(&lado);
             if !valido {
                 return Err(format!(
-                    "medida_mm {lado} fora da faixa [{MEDIDA_OBJETO_MM_MINIMO}, {TAMANHO_MM_MAXIMO}] mm"
+                    "medida_mm {lado} fora da faixa [{MEDIDA_OBJETO_MM_MINIMO}, {MEDIDA_OBJETO_MM_MAXIMO}] mm"
                 ));
             }
         }

@@ -71,8 +71,8 @@ use sha2::{Digest, Sha256};
 use crate::erro::ErroAcervo;
 use crate::manifesto::{
     ARQUIVO_MAXIMO_BYTES, Apoio, ArquivoDoItem, Categoria, FORMATO, Item, MANIFESTO_MAXIMO_BYTES,
-    Manifesto, Papel, Subcategoria, Valores, hexadecimal, sha256_hex, validar_caminho_arquivo,
-    validar_id, validar_manifesto,
+    MEDIDA_OBJETO_MM_MAXIMO, MEDIDA_OBJETO_MM_MINIMO, Manifesto, Papel, Subcategoria, Valores,
+    hexadecimal, sha256_hex, validar_caminho_arquivo, validar_id, validar_manifesto,
 };
 use crate::pasta::caminho_no_disco;
 use importador::cena::Eixo;
@@ -89,8 +89,6 @@ const OBJETO_MAXIMO_BYTES: u64 = 3 * 1024 * 1024;
 /// Tolerância da medida da lista contra a calculada: o maior entre 5 mm e 2% do valor da lista.
 const TOLERANCIA_MM_MINIMA: f64 = 5.0;
 const TOLERANCIA_FRACAO: f64 = 0.02;
-const MEDIDA_OBJETO_MM_MINIMO: f64 = 1.0;
-const MEDIDA_OBJETO_MM_MAXIMO: f64 = 20_000.0;
 /// `valores.json` tem o mesmo limite do `acervo.json`.
 const VALORES_MAXIMO_BYTES: u64 = MANIFESTO_MAXIMO_BYTES as u64;
 

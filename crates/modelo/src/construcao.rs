@@ -283,16 +283,35 @@ impl Cobertura {
     /// agudo passa de 4 x beiral). Sem beiral, é o próprio contorno. Usado pelo 3D, pelo corte, pela
     /// fachada e pelo IFC, para que as quatro vistas tenham o mesmo beiral.
     pub fn contorno_sem_aguas(&self) -> Vec<PontoPlanta> {
-        let n = self.contorno.len();
+        // Vértices repetidos (aresta de comprimento zero) saem antes: ela não tem reta para afastar.
+        let mut base: Vec<PontoPlanta> = Vec::with_capacity(self.contorno.len());
+        for &p in &self.contorno {
+            if base.last().is_none_or(|q| distancia_planta(*q, p) > 1e-6) {
+                base.push(p);
+            }
+        }
+        while base.len() > 1 && distancia_planta(base[0], base[base.len() - 1]) <= 1e-6 {
+            base.pop();
+        }
+        let base = Cobertura {
+            contorno: base,
+            ..self.clone()
+        };
+        let n = base.contorno.len();
         let mut saida = Vec::with_capacity(n + 2);
         for v in 0..n {
-            let p = self.contorno[v];
+            let p = base.contorno[v];
             let anterior = (v + n - 1) % n;
-            let (Some(a), Some(b)) = (self.lado_da_aresta(anterior), self.lado_da_aresta(v)) else {
+            let (Some(a), Some(b)) = (base.lado_da_aresta(anterior), base.lado_da_aresta(v)) else {
                 saida.push(p);
                 continue;
             };
-            saida.extend(self.cantos_entre_arestas(p, &a, &b));
+            saida.extend(base.cantos_entre_arestas(p, &a, &b));
+        }
+        // Uma fenda mais estreita que 2 x beiral faz as duas paredes se cruzarem depois de afastadas, e
+        // o polígono sai com arestas sobrepostas. Nesse caso, a laje fica no contorno cru (como no S1).
+        if poligono_simples(&saida).is_err() {
+            return self.contorno.clone();
         }
         saida
     }

@@ -103,6 +103,7 @@ pub use fusivel::{
     LEITURAS_SEGUIDAS_FUSIVEL, LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL,
     SuspeitoDoRender, estourou_limiar_fusivel,
 };
+#[cfg(feature = "ifc_leitura")]
 pub use ifc::ler_ifc;
 pub use importar::{
     ObjetoDoAcervoPreparado, PedidoDeImportacao, buscar_recurso_por_impressao_de_geometria,
@@ -127,6 +128,7 @@ mod decoracao;
 mod elevacao;
 mod fusivel;
 mod gaveteiro;
+#[cfg(feature = "ifc_leitura")]
 mod ifc;
 mod importar;
 mod movel;

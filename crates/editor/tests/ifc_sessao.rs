@@ -1,3 +1,4 @@
+#![cfg(feature = "ifc_leitura")]
 //! A importação de IFC na sessão (etapa 2 do leitor de IFC): o IFC do nosso exportador entra
 //! numa transação só (um desfazer), a reimportação não duplica nada, e as malhas de referência
 //! ganham a cena para a vista 3D.

@@ -50,7 +50,12 @@ type Matriz = [[f64; 3]; 3];
 pub(super) struct ArrastoDeDecoracao {
     id: Id<ObjetoMalha>,
     nome: String,
+    /// A transformação na obra de antes do arrasto (para os cálculos da prévia).
     posicao_original: Transformacao,
+    /// A `posicao` guardada (relativa ao piso) de antes do arrasto. Volta **como está** ao cancelar
+    /// ou soltar sem mover: somar e subtrair a cota não devolve o mesmo número em `f64`, e o desfazer
+    /// exige igualdade exata.
+    posicao_guardada: Transformacao,
     centro: [f64; 3],
     x_inicial: f64,
     y_inicial: f64,
@@ -212,6 +217,7 @@ impl Sessao {
             .ok_or(ErroDecoracao::SemModelo)?;
         let nome = objeto.nome.clone();
         let posicao_original = self.projeto.posicao_da_malha_na_obra(objeto);
+        let posicao_guardada = objeto.posicao;
         let centro = centro_de_referencia(cena);
         let p = posicao_original.aplicar(centro);
         let giro_inicial = angulo_em_z(&posicao_original.rotacao);
@@ -232,6 +238,7 @@ impl Sessao {
             id,
             nome: nome.clone(),
             posicao_original,
+            posicao_guardada,
             centro,
             x_inicial: p[0],
             y_inicial: p[1],
@@ -355,8 +362,8 @@ impl Sessao {
             return Ok(false);
         };
         // Volta o projeto para a posição exata de antes do arrasto (sem histórico), para que a
-        // transação abaixo gere um único Registro com `antes = posicao_original` e `depois = nova`.
-        self.aplicar_previa_decoracao(arrasto.id, arrasto.posicao_original);
+        // transação abaixo gere um único Registro com `antes = posicao_guardada` e `depois = nova`.
+        self.gravar_previa_decoracao(arrasto.id, arrasto.posicao_guardada);
 
         let sem_mudanca = (arrasto.x_atual - arrasto.x_inicial).abs() <= TOLERANCIA_MM
             && (arrasto.y_atual - arrasto.y_inicial).abs() <= TOLERANCIA_MM
@@ -394,7 +401,7 @@ impl Sessao {
         let Some(arrasto) = self.arrasto_decoracao.take() else {
             return false;
         };
-        self.aplicar_previa_decoracao(arrasto.id, arrasto.posicao_original);
+        self.gravar_previa_decoracao(arrasto.id, arrasto.posicao_guardada);
         self.mensagem = "Arrasto cancelado.".into();
         true
     }
@@ -409,8 +416,14 @@ impl Sessao {
     /// para a planta olhar durante o arrasto.
     fn aplicar_previa_decoracao(&mut self, id: Id<ObjetoMalha>, nova: Transformacao) {
         let cota = self.cota_da_decoracao(id);
+        self.gravar_previa_decoracao(id, relativa_ao_piso(nova, cota));
+    }
+
+    /// Grava a `posicao` (já relativa ao piso) como prévia, sem histórico. Usada também para restaurar
+    /// a posição guardada de antes do arrasto, sem conta nenhuma.
+    fn gravar_previa_decoracao(&mut self, id: Id<ObjetoMalha>, posicao: Transformacao) {
         let _ = self.projeto.transacao("Prévia de arrasto", move |tx| {
-            tx.alterar(id, |o| o.posicao = relativa_ao_piso(nova, cota))?;
+            tx.alterar(id, |o| o.posicao = posicao)?;
             Ok(())
         });
         self.invalidar_cena();

@@ -631,6 +631,15 @@ fn posicao_e_giro_apos_arrasto_sobrevivem_a_salvar_e_reabrir() {
 /// Um projeto com um único pavimento, a `elevacao` mm (e o ambiente dele, o que a importação escolhe),
 /// e a mesa importada nele. Na obra, a base da mesa está no piso desse pavimento.
 fn sessao_com_mesa_no_piso_elevado(elevacao: f64) -> (Sessao, Id<ObjetoMalha>) {
+    sessao_com_mesa_no_piso_elevado_com_fundo(elevacao, 0.0)
+}
+
+/// Como [`sessao_com_mesa_no_piso_elevado`], com a mesa deslocada `fundo` metros dentro do arquivo (o
+/// fundo dela fica fora do zero, em mm não redondos).
+fn sessao_com_mesa_no_piso_elevado_com_fundo(
+    elevacao: f64,
+    fundo: f64,
+) -> (Sessao, Id<ObjetoMalha>) {
     let mut projeto = Projeto::novo("Teste");
     projeto
         .transacao("Pavimento", |tx| {
@@ -652,7 +661,7 @@ fn sessao_com_mesa_no_piso_elevado(elevacao: f64) -> (Sessao, Id<ObjetoMalha>) {
             Ok(())
         })
         .expect("pavimento");
-    let glb = glb_caixa(1.0, 0.5, 0.4, [0.0, 0.0, 0.0]);
+    let glb = glb_caixa(1.0, 0.5, 0.4, [0.0, fundo, 0.0]);
     let mut s = Sessao::com_projeto(projeto);
     let id = s
         .importar_decoracao(&glb, "mesa.glb", &SemRecursos)
@@ -771,4 +780,61 @@ fn caixa_de_quarentena_da_decoracao_no_piso_elevado_apoia_no_piso() {
         "base da caixa: {}",
         caixa.caixa.min[2]
     );
+}
+
+/// B-1: uma decoração importada com o fundo fora do zero, num piso elevado, que não sai do lugar
+/// (soltar sem mover, ou Esc no meio do arrasto) deixa a `posicao` guardada exatamente como estava.
+/// Antes, a volta passava por "somar a cota e subtrair a cota", e em ponto flutuante a sobra de
+/// ~1e-13 mm recusava o desfazer depois (e o registro não se reaplicava no projeto de antes).
+#[test]
+fn arrasto_sem_sair_do_lugar_ou_cancelado_nao_mexe_na_posicao_guardada() {
+    for elevacao in [0.0, 150.0, 2800.0, 2950.0] {
+        for fundo in [0.1234567, 0.0654321] {
+            let (mut s, id) = sessao_com_mesa_no_piso_elevado_com_fundo(elevacao, fundo);
+            s.definir_viewport(1200.0, 800.0);
+            s.enquadrar_tudo();
+            let id_cena = id_da_decoracao_na_cena(&mut s, id);
+            s.clicar(id_cena, Modificadores::NENHUM);
+            s.tomar_registros();
+            let antes = s.projeto().clone();
+            let guardada_antes = antes.obter(id).unwrap().posicao;
+            let (x, y, base, _) = s.posicao_da_decoracao(id).expect("posição");
+            let caso = format!("piso {elevacao}, fundo {fundo}");
+            let p0 = pixel_do_ponto(&mut s, [x, y, base]);
+            let p1 = pixel_do_ponto(&mut s, [x + 500.0, y + 300.0, base]);
+
+            // Solta sem mover: nenhum passo, e a posição guardada é a mesma (igualdade exata).
+            s.iniciar_arrasto_decoracao(id, p0.0, p0.1).unwrap();
+            assert!(s.atualizar_arrasto_decoracao(p0.0, p0.1), "{caso}");
+            assert!(!s.finalizar_arrasto_decoracao().unwrap(), "{caso}");
+            assert_eq!(
+                s.projeto().obter(id).unwrap().posicao,
+                guardada_antes,
+                "{caso}"
+            );
+            assert_eq!(*s.projeto(), antes, "{caso}");
+            assert!(s.tomar_registros().is_empty(), "{caso}");
+
+            // Esc no meio do arrasto: o projeto volta exato.
+            s.iniciar_arrasto_decoracao(id, p0.0, p0.1).unwrap();
+            assert!(s.atualizar_arrasto_decoracao(p1.0, p1.1), "{caso}");
+            s.tecla_esc();
+            assert_eq!(*s.projeto(), antes, "{caso}");
+            assert!(s.tomar_registros().is_empty(), "{caso}");
+
+            // Arrasto de verdade: o registro se reaplica no projeto de antes e o desfazer volta exato.
+            s.iniciar_arrasto_decoracao(id, p0.0, p0.1).unwrap();
+            assert!(s.atualizar_arrasto_decoracao(p1.0, p1.1), "{caso}");
+            assert!(s.finalizar_arrasto_decoracao().unwrap(), "{caso}");
+            let registros = s.tomar_registros();
+            assert_eq!(registros.len(), 1, "{caso}");
+            let mut do_disco = antes.clone();
+            do_disco
+                .aplicar(&registros[0])
+                .unwrap_or_else(|e| panic!("{caso}: o registro não se reaplica: {e:?}"));
+            assert_eq!(do_disco, *s.projeto(), "{caso}");
+            assert_eq!(s.desfazer().as_deref(), Some("Mover mesa"), "{caso}");
+            assert_eq!(*s.projeto(), antes, "{caso}");
+        }
+    }
 }

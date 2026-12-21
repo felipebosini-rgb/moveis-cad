@@ -9,7 +9,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use acervo::{Acervo, Categoria, Item, Papel, Subcategoria};
+use acervo::{Acervo, Apoio, Categoria, Item, Papel, Subcategoria};
 use vista3d::realista::texturas::imagem::{ImagemRgba8, decodificar};
 
 /// Maior lado da miniatura, em pixels (a do arquivo ou a reduzida da cor).
@@ -208,14 +208,21 @@ fn sem_acento(c: char) -> char {
     }
 }
 
-/// Os campos em que a busca procura, já normalizados: nome, id, e o rótulo da subcategoria e do apoio.
+/// Os campos em que a busca procura, já normalizados: nome, id, e o rótulo da subcategoria e do apoio (no
+/// apoio bancada, a palavra é só "bancada", ver a nota no corpo).
 fn campos_de_busca(item: &Item) -> Vec<String> {
     let mut campos = vec![normalizar_busca(&item.nome), normalizar_busca(&item.id)];
     if let Some(sub) = item.subcategoria {
         campos.push(normalizar_busca(sub.rotulo()));
     }
     if let Some(apoio) = item.apoio {
-        campos.push(normalizar_busca(apoio.rotulo()));
+        // O rótulo da tela é "Bancada ou mesa", mas na busca a bancada só casa com "bancada": senão "mesa"
+        // traria todo objeto que fica sobre a bancada (vasos, livros, castiçais).
+        let termo = match apoio {
+            Apoio::Bancada => "bancada",
+            outro => outro.rotulo(),
+        };
+        campos.push(normalizar_busca(termo));
     }
     campos
 }
@@ -1151,6 +1158,55 @@ mod testes {
         assert_eq!(
             ids(&itens_da_aba(&acervo, Aba::Objetos, "cadeira")),
             vec!["quaternius/Cadeira01"]
+        );
+    }
+
+    #[test]
+    fn busca_de_bancada_so_acha_bancada_e_nao_todo_objeto_com_mesa() {
+        // O rótulo da tela é "Bancada ou mesa", mas a busca de apoio bancada só casa com "bancada": "mesa"
+        // não acha vaso nem livro que fica sobre a bancada. "Parede" continua valendo.
+        let pasta = PastaDeTeste::nova("bancada");
+        let raiz = pasta.caminho().join("acervo");
+        fs::create_dir_all(raiz.join("LICENCAS")).unwrap();
+        fs::write(
+            raiz.join("LICENCAS/CC0-1.0.txt"),
+            include_bytes!("../../../acervo/LICENCAS/CC0-1.0.txt"),
+        )
+        .unwrap();
+        fs::write(
+            raiz.join("LICENCAS/Apache-2.0.txt"),
+            include_bytes!("../../../acervo/LICENCAS/Apache-2.0.txt"),
+        )
+        .unwrap();
+        // Cada objeto tem o seu GLB (o arquivo principal é conferido ao abrir o acervo).
+        let objeto = |id: &str, nome: &str, apoio: &str, arquivo: &str| {
+            let glb = b"modelo de teste";
+            fs::create_dir_all(raiz.join("objetos")).unwrap();
+            fs::write(raiz.join(arquivo), glb).unwrap();
+            let sha = acervo::sha256_hex(glb);
+            format!(
+                r#"{{"id":"{id}","revisao":1,"nome":"{nome}","categoria":"objeto","fonte":"Quaternius","url":"https://exemplo.invalido/{id}","autor":"Quaternius","licenca":"CC0-1.0","obtido_em":"2026-12-05","arquivos":[{{"caminho":"{arquivo}","papel":"objeto","sha256":"{sha}","bytes":{}}}],"alterado":"sem alteração","apoio":"{apoio}"}}"#,
+                glb.len()
+            )
+        };
+        let itens = [
+            objeto("quaternius/Vaso02", "Vaso de sala", "bancada", "objetos/Vaso02.glb"),
+            objeto("quaternius/Quadro01", "Quadro de sala", "parede", "objetos/Quadro01.glb"),
+        ];
+        let manifesto = format!(
+            r#"{{"formato":1,"versao":"acervo-v1","itens":[{}]}}"#,
+            itens.join(",")
+        );
+        fs::write(raiz.join("acervo.json"), manifesto).unwrap();
+        let acervo = Acervo::abrir(&raiz).expect("o acervo de teste abre");
+        assert!(itens_da_aba(&acervo, Aba::Objetos, "mesa").is_empty());
+        assert_eq!(
+            ids(&itens_da_aba(&acervo, Aba::Objetos, "bancada")),
+            vec!["quaternius/Vaso02"]
+        );
+        assert_eq!(
+            ids(&itens_da_aba(&acervo, Aba::Objetos, "parede")),
+            vec!["quaternius/Quadro01"]
         );
     }
 

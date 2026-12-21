@@ -37,10 +37,10 @@ impl Drop for Pasta {
     }
 }
 
-/// Um `.glb` mínimo: uma caixa de `c` x `l` x `e` **metros** (canto na origem, Y para cima), com a
-/// translação dada. Na cena, a caixa é X = c, Y = e e Z = l, em mm.
-fn glb_caixa(c: f64, l: f64, e: f64, translacao: [f64; 3]) -> Vec<u8> {
-    let posicoes = [
+/// Os 8 vértices e os 36 índices (12 triângulos) de uma caixa de `c` x `l` x `e` metros, com o canto na
+/// origem e Y para cima (glTF).
+fn caixa_malha(c: f64, l: f64, e: f64) -> (Vec<[f64; 3]>, Vec<u16>) {
+    let posicoes = vec![
         [0.0, 0.0, 0.0],
         [c, 0.0, 0.0],
         [c, l, 0.0],
@@ -50,35 +50,53 @@ fn glb_caixa(c: f64, l: f64, e: f64, translacao: [f64; 3]) -> Vec<u8> {
         [c, l, e],
         [0.0, l, e],
     ];
-    let indices: [u16; 36] = [
+    let indices = vec![
         0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3,
         1, 2, 6, 1, 6, 5,
     ];
+    (posicoes, indices)
+}
+
+/// Um `.glb` mínimo com a malha dada (posições em metros, Y para cima) e a lista de nós da cena (o nó 0
+/// é o da cena). Os índices são de `u16`, e a malha tem um só primitivo.
+fn glb_de_malha(posicoes: &[[f64; 3]], indices: &[u16], nos: Value) -> Vec<u8> {
     let mut bin = Vec::new();
     for p in posicoes {
         for v in p {
-            bin.extend((v as f32).to_le_bytes());
+            bin.extend((*v as f32).to_le_bytes());
         }
     }
+    let inicio_dos_indices = bin.len();
     for i in indices {
         bin.extend(i.to_le_bytes());
     }
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let minimo: [f64; 3] =
+        std::array::from_fn(|k| posicoes.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min));
+    let maximo: [f64; 3] = std::array::from_fn(|k| {
+        posicoes
+            .iter()
+            .map(|p| p[k])
+            .fold(f64::NEG_INFINITY, f64::max)
+    });
     let raiz = json!({
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
-        "nodes": [{"mesh": 0, "translation": translacao}],
+        "nodes": nos,
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
         "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": 8, "type": "VEC3",
-             "min": [0.0, 0.0, 0.0], "max": [c, l, e]},
-            {"bufferView": 1, "componentType": 5123, "count": 36, "type": "SCALAR"}
+            {"bufferView": 0, "componentType": 5126, "count": posicoes.len(), "type": "VEC3",
+             "min": minimo, "max": maximo},
+            {"bufferView": 1, "componentType": 5123, "count": indices.len(), "type": "SCALAR"}
         ],
         "bufferViews": [
-            {"buffer": 0, "byteOffset": 0, "byteLength": 96},
-            {"buffer": 0, "byteOffset": 96, "byteLength": 72}
+            {"buffer": 0, "byteOffset": 0, "byteLength": inicio_dos_indices},
+            {"buffer": 0, "byteOffset": inicio_dos_indices, "byteLength": indices.len() * 2}
         ],
-        "buffers": [{"byteLength": 168}]
+        "buffers": [{"byteLength": bin.len()}]
     });
     let mut texto = serde_json::to_vec(&raiz).unwrap();
     while !texto.len().is_multiple_of(4) {
@@ -97,6 +115,17 @@ fn glb_caixa(c: f64, l: f64, e: f64, translacao: [f64; 3]) -> Vec<u8> {
     arquivo.extend(((12 + blocos.len()) as u32).to_le_bytes());
     arquivo.extend(blocos);
     arquivo
+}
+
+/// Um `.glb` mínimo: uma caixa de `c` x `l` x `e` **metros** (canto na origem, Y para cima), com a
+/// translação dada. Na cena, a caixa é X = c, Y = e e Z = l, em mm.
+fn glb_caixa(c: f64, l: f64, e: f64, translacao: [f64; 3]) -> Vec<u8> {
+    let (posicoes, indices) = caixa_malha(c, l, e);
+    glb_de_malha(
+        &posicoes,
+        &indices,
+        json!([{"mesh": 0, "translation": translacao}]),
+    )
 }
 
 fn registro(caminho: &str, papel: &str, bytes: &[u8]) -> Value {
@@ -169,6 +198,27 @@ fn caixa_inserida(acervo: &Acervo, id: &str) -> ([f64; 3], [f64; 3]) {
         .find(|o| o.referencia == ReferenciaObjeto::Decoracao { malha })
         .expect("a decoração está na cena");
     (objeto.caixa.min, objeto.caixa.max)
+}
+
+/// Confere um `.glb`: a medida da curadoria é a caixa que o editor põe na cena, e as duas são `esperada` (mm).
+fn conferir_medida_e_caixa(glb: &[u8], esperada: [f64; 3]) {
+    let (_pasta, acervo) = acervo_de_teste("conferir", glb);
+    let dims = dimensoes(caixa_inserida(&acervo, OBJETO));
+    let medida = acervo::curadoria::medida_do_glb(glb).expect("mede o GLB");
+    for k in 0..3 {
+        assert!(
+            (dims[k] - esperada[k]).abs() < 1e-3,
+            "lado {k}: a cena tem {} e o esperado é {}",
+            dims[k],
+            esperada[k]
+        );
+        assert!(
+            (dims[k] - medida[k]).abs() < 1e-6,
+            "lado {k}: a curadoria mede {} e a cena tem {}",
+            medida[k],
+            dims[k]
+        );
+    }
 }
 
 fn dimensoes(caixa: ([f64; 3], [f64; 3])) -> [f64; 3] {
@@ -251,4 +301,34 @@ fn os_objetos_do_pacote_batem_com_a_medida_do_manifesto() {
             );
         }
     }
+}
+
+#[test]
+fn a_medida_ignora_triangulo_sem_area_como_a_caixa_do_editor() {
+    // A caixa de 1000 x 400 x 500 mm, com dois triângulos sem área longe dela (sobra de modelo da internet):
+    // três índices iguais em (5, 5, 5) m, e três vértices em linha de (5, 5, 5) a (6, 6, 6) m.
+    let (mut posicoes, mut indices) = caixa_malha(1.0, 0.5, 0.4);
+    posicoes.extend([
+        [5.0, 5.0, 5.0],
+        [5.0, 5.0, 5.0],
+        [5.5, 5.5, 5.5],
+        [6.0, 6.0, 6.0],
+    ]);
+    indices.extend([8, 8, 8, 9, 10, 11]);
+    let glb = glb_de_malha(&posicoes, &indices, json!([{"mesh": 0}]));
+    conferir_medida_e_caixa(&glb, [1000.0, 400.0, 500.0]);
+}
+
+#[test]
+fn a_medida_segue_a_hierarquia_girada_espelhada_e_escalada() {
+    // Caixa de 1,0 x 0,4 x 0,5 m num nó filho, dentro de um pai girado 90 graus em torno de Y, com escala
+    // 2 e espelhado em X. Em mm, os lados ficam X = 800, Y = 2000 e Z = 1000.
+    let (posicoes, indices) = caixa_malha(1.0, 0.5, 0.4);
+    let meia_volta = std::f64::consts::FRAC_1_SQRT_2;
+    let nos = json!([
+        {"rotation": [0.0, meia_volta, 0.0, meia_volta], "scale": [-2.0, 2.0, 2.0], "children": [1]},
+        {"mesh": 0, "translation": [2.0, -1.0, 0.3]}
+    ]);
+    let glb = glb_de_malha(&posicoes, &indices, nos);
+    conferir_medida_e_caixa(&glb, [800.0, 2000.0, 1000.0]);
 }

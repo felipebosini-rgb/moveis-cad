@@ -502,8 +502,9 @@ pub fn medir_pasta(pasta: &Path) -> Result<Vec<(String, [f64; 3])>, ErroAcervo> 
     Ok(medidas)
 }
 
-/// Caixa (mínimo e máximo) de todos os vértices da cena, em mm com Z para cima. Cada triângulo de cada
-/// nó com malha passa pela matriz do eixo e da unidade, e depois pela matriz global do nó.
+/// Caixa (mínimo e máximo) dos vértices dos triângulos da cena, em mm com Z para cima. Cada triângulo de cada
+/// nó com malha passa pela matriz do eixo e da unidade, e depois pela matriz global do nó. Triângulo que o
+/// editor descarta (coordenada não finita ou sem área) fica fora, como em `vista3d::caixa_da_decoracao`.
 fn caixa_do_modelo(cena: &Cena) -> Option<([f64; 3], [f64; 3])> {
     let eixo = matriz_de_unidade_e_eixo(cena);
     let mut min = [f64::INFINITY; 3];
@@ -515,17 +516,36 @@ fn caixa_do_modelo(cena: &Cena) -> Option<([f64; 3], [f64; 3])> {
         };
         let matriz = multiplicar(&eixo, &no.matriz_global);
         for triangulo in &malha.triangulos {
-            for posicao in triangulo.posicoes {
-                let ponto = transformar_ponto(&matriz, posicao);
+            let tri = triangulo.posicoes.map(|p| transformar_ponto(&matriz, p));
+            if triangulo_descartavel(&tri) {
+                continue;
+            }
+            for ponto in tri {
                 for (k, valor) in ponto.into_iter().enumerate() {
                     min[k] = min[k].min(valor);
                     max[k] = max[k].max(valor);
                 }
-                algum = true;
             }
+            algum = true;
         }
     }
     algum.then_some((min, max))
+}
+
+/// Triângulo que o editor não põe na cena: alguma coordenada não finita, ou sem área (o produto vetorial
+/// das duas arestas tem quadrado menor que 1e-12). É o mesmo critério de `vista3d` (`de_sopa_alinhada`).
+fn triangulo_descartavel(tri: &[[f64; 3]; 3]) -> bool {
+    if tri.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
+        return true;
+    }
+    let u = [0, 1, 2].map(|k| tri[1][k] - tri[0][k]);
+    let v = [0, 1, 2].map(|k| tri[2][k] - tri[0][k]);
+    let n = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    n.iter().map(|c| c * c).sum::<f64>() < 1e-12
 }
 
 /// Matriz (coluna-maior, 4x4) que leva o espaço do arquivo a mm com Z para cima. Igual à de

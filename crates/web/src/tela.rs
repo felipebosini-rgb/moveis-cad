@@ -9,13 +9,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use leptos::prelude::*;
+use leptos::reactive::owner::LocalStorage;
 use leptos::task::spawn_local;
+use modelo::Projeto;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Element, PointerEvent};
 
 use crate::abrir::{Aberto, LIMITES_IPAD, abrir_bytes, verificar_tamanho};
 use crate::gesto::{Gestos, Ponto, Vista};
+use crate::orbita::Orbita;
 use crate::planta::{self, PlantaSvg};
 use crate::relogio::RelogioNavegador;
 use crate::resumo::Resumo;
@@ -29,12 +32,14 @@ enum Estado {
     Erro(String),
 }
 
-/// Um projeto aberto, já convertido em texto e em planta para a tela.
+/// Um projeto aberto, já convertido em texto e em planta para a tela. O projeto fica guardado
+/// (em `Arc`) para a vista 3D, que monta a cena dele quando a aba é escolhida.
 #[derive(Clone, Debug)]
 struct Visto {
     resumo: Resumo,
     planta: Result<PlantaSvg, String>,
     avisos: Vec<String>,
+    projeto: Arc<Projeto>,
 }
 
 impl Visto {
@@ -43,8 +48,56 @@ impl Visto {
             resumo: Resumo::de(&aberto.projeto),
             planta: planta::gerar(&aberto.projeto).map_err(|motivo| motivo.mensagem().to_owned()),
             avisos: aberto.avisos,
+            projeto: Arc::new(aberto.projeto),
         }
     }
+}
+
+/// Qual vista do projeto aberto está na tela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Aba {
+    Planta,
+    Tres,
+}
+
+/// A marca de `aria-selected` de uma aba.
+fn marca(selecionada: bool) -> &'static str {
+    if selecionada { "true" } else { "false" }
+}
+
+/// A cena 3D do projeto aberto: montada na primeira ida à aba 3D e guardada até o projeto ser
+/// fechado (não se remonta a cada volta). Fora do navegador não há vista 3D, então não há cena.
+#[cfg(target_arch = "wasm32")]
+type Cena3d = Option<crate::vista_3d::CenaDaVista>;
+#[cfg(not(target_arch = "wasm32"))]
+type Cena3d = ();
+
+/// O corpo da vista 3D: no navegador, o canvas com WebGPU, com a cena e a órbita guardadas no
+/// projeto aberto; fora dele (só nos testes do Linux), uma frase no lugar.
+#[cfg(target_arch = "wasm32")]
+fn corpo_3d(
+    projeto: &Projeto,
+    cena: StoredValue<Cena3d, LocalStorage>,
+    orbita: RwSignal<Orbita>,
+) -> AnyView {
+    let pronta = match cena.get_value() {
+        Some(pronta) => pronta,
+        None => {
+            let nova = crate::vista_3d::CenaDaVista::montar(projeto);
+            cena.set_value(Some(nova.clone()));
+            nova
+        }
+    };
+    view! { <crate::vista_3d::Vista3d cena=pronta orbita=orbita /> }.into_any()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn corpo_3d(
+    _projeto: &Projeto,
+    _cena: StoredValue<Cena3d, LocalStorage>,
+    _orbita: RwSignal<Orbita>,
+) -> AnyView {
+    view! { <p class="aviso">"A vista 3D só existe no navegador."</p> }.into_any()
 }
 
 /// Lê os bytes de um arquivo escolhido (o `File` do navegador).
@@ -145,13 +198,20 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// O resumo, os avisos e a planta de um projeto aberto.
+/// O resumo, os avisos e a escolha entre a planta e a vista 3D de um projeto aberto.
 #[component]
 fn ProjetoAberto(visto: Visto) -> impl IntoView {
     let linhas = visto.resumo.linhas();
     let avisos = visto.avisos;
+    let planta = visto.planta;
+    let projeto = visto.projeto;
+    let aba = RwSignal::new(Aba::Planta);
+    // A órbita e a cena 3D são do projeto aberto: voltar à aba 3D mostra a mesma vista, sem montar
+    // a cena de novo.
+    let orbita = RwSignal::new(Orbita::INICIAL);
+    let cena3d = StoredValue::new_local(Cena3d::default());
     view! {
-        <section class="resumo">
+        <section class="resumo" class:oculto=move || aba.get() == Aba::Tres>
             <h2>"Resumo"</h2>
             <dl>
                 {linhas
@@ -169,12 +229,35 @@ fn ProjetoAberto(visto: Visto) -> impl IntoView {
         </section>
         {(!avisos.is_empty()).then(|| {
             view! {
-                <p class="avisos">{avisos.join(" ")}</p>
+                <p class="avisos" class:oculto=move || aba.get() == Aba::Tres>{avisos.join(" ")}</p>
             }
         })}
-        {match visto.planta {
-            Ok(planta) => view! { <Planta planta=planta /> }.into_any(),
-            Err(motivo) => view! { <p class="aviso">{motivo}</p> }.into_any(),
+        <nav class="abas" role="tablist" aria-label="Vista do projeto">
+            <button
+                type="button"
+                role="tab"
+                class="aba"
+                aria-selected=move || marca(aba.get() == Aba::Planta)
+                on:click=move |_| aba.set(Aba::Planta)
+            >
+                "Planta"
+            </button>
+            <button
+                type="button"
+                role="tab"
+                class="aba"
+                aria-selected=move || marca(aba.get() == Aba::Tres)
+                on:click=move |_| aba.set(Aba::Tres)
+            >
+                "3D"
+            </button>
+        </nav>
+        {move || match aba.get() {
+            Aba::Planta => match planta.clone() {
+                Ok(planta) => view! { <Planta planta=planta /> }.into_any(),
+                Err(motivo) => view! { <p class="aviso">{motivo}</p> }.into_any(),
+            },
+            Aba::Tres => corpo_3d(&projeto, cena3d, orbita),
         }}
     }
 }

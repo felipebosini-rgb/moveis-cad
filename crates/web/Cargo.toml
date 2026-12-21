@@ -29,10 +29,20 @@ web-sys = { workspace = true, features = [
     "EventTarget",
     "File",
     "FileList",
+    "HtmlCanvasElement",
     "HtmlElement",
     "HtmlInputElement",
     "MouseEvent",
+    "Navigator",
     "Performance",
     "PointerEvent",
+    "ResizeObserver",
     "Window",
 ] }
+
+# Vista 3D (T0-c2): só no alvo do navegador (o mesmo `cfg(target_arch = "wasm32")` do código). O `vista3d` vem
+# sem as features extras (como no app) e o `wgpu` do workspace já traz a feature `webgpu` por padrão; no alvo
+# wasm ela é a que desenha no canvas.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+vista3d.workspace = true
+wgpu.workspace = true

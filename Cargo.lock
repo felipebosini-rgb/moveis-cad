@@ -7215,9 +7215,11 @@ dependencies = [
  "js-sys",
  "leptos",
  "modelo",
+ "vista3d",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "wgpu",
 ]
 
 [[package]]

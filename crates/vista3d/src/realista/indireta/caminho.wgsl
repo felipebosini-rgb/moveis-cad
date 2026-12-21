@@ -52,8 +52,8 @@ fn dim_do_ponto_da_luz(c: u32) -> u32 {
 }
 
 // Constantes de pipeline (o Rust as passa ao criar o pipeline; ver `gpu.rs`). O grupo de trabalho é
-// `LADO_X x LADO_Y` (medido no B3: 8 x 8, 8 x 4 e 16 x 8). `DOIS_BINDINGS` falso tira o desvio de
-// `tri_em` (a BVH cabe num binding só); o padrão (verdadeiro) serve as entradas de teste.
+// `LADO_X x LADO_Y` (medido no B3: 8 x 8, 8 x 4 e 16 x 8). `DOIS_BINDINGS` não é usada no shader
+// (ver `tri_em`); fica declarada porque o Rust a passa a cada pipeline.
 override LADO_X: u32 = 8;
 override LADO_Y: u32 = 8;
 override DOIS_BINDINGS: bool = true;
@@ -288,19 +288,16 @@ fn densidade_do_cosseno(n_l: f32) -> f32 {
 
 // ---- Travessia da BVH (bvh.rs) ----
 
-// Com a BVH num binding só (`DOIS_BINDINGS` falso) não há comparação nem desvio.
-//
-// Os dois `if` aninhados, e não a condição com `||` (constante negada ou `i < P.cfg.w`): o naga
-// troca a constante de pipeline pelo literal e o `||` vira `if (true) { c = i < w; } else { c = true; }`,
-// que sai errado no DX12 do Windows (visto no WARP; o FXC ou o próprio WARP): com a BVH em dois
-// bindings a imagem da luz indireta saía zerada.
+// Uma comparação só, sem a constante `DOIS_BINDINGS`: com a BVH num binding só, `P.cfg.w` é o
+// total de triângulos e o desvio vai sempre para `tris_a`. A constante ficava aqui para tirar a
+// comparação nesse caso, mas no DX12 do Windows (visto no WARP), com ela verdadeira, a imagem da
+// BVH em dois bindings saía zerada, tanto com `!DOIS_BINDINGS || i < w` quanto com dois `if`
+// aninhados; sem ela, a imagem bate com a da BVH inteira.
 fn tri_em(i: u32) -> Tri {
-    if (DOIS_BINDINGS) {
-        if (i >= P.cfg.w) {
-            return tris_b[i - P.cfg.w];
-        }
+    if (i < P.cfg.w) {
+        return tris_a[i];
     }
-    return tris_a[i];
+    return tris_b[i - P.cfg.w];
 }
 
 // `seguro`: componente nulo vira um número minúsculo (com o sinal, inclusive -0.0).

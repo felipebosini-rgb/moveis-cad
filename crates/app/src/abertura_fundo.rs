@@ -331,7 +331,7 @@ fn da_recuperacao(
 #[cfg(test)]
 mod testes {
     use std::path::Path;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
     use importador::recursos::SemRecursos;
@@ -822,36 +822,27 @@ mod testes {
             p.encerrar(false).unwrap();
         }
 
-        let abertura = AberturaEmCurso::iniciar(
-            "dois-modelos.axarq".into(),
-            Tarefa::Abrir(destino.clone()),
-            AoAbrir::Abrir {
-                caminho: destino,
-                descartar: false,
-            },
-            pasta.cfg(),
-        )
-        .unwrap_or_else(|falha| panic!("a thread de abertura: {}", falha.erro));
-
-        let limite = Instant::now() + Duration::from_secs(10);
-        let mut pediu_pulo = false;
-        let desfecho = loop {
-            match abertura.passo() {
-                Evento::Fim(d) => break d,
-                Evento::Progresso {
-                    texto, pode_pular, ..
-                } => {
-                    if pode_pular && texto.contains("grande.obj") && !pediu_pulo {
-                        abertura.pular_modelo();
-                        pediu_pulo = true;
-                    }
+        // O pedido de pulo sai do próprio leitor: a primeira consulta de cancelamento feita com o rótulo
+        // do modelo grande (todo leitor consulta enquanto lê) já pede o pulo. Assim a leitura dele ainda
+        // está em curso, sem depender do relógio. O modelo pequeno não entra nesse caso.
+        let pular = PuloDeModelo::novo();
+        let acomp = Acompanhamento::default();
+        let pediu = Arc::new(AtomicBool::new(false));
+        {
+            let pular = pular.clone();
+            let pediu = Arc::clone(&pediu);
+            acomp.definir_gancho_de_consultas(move |progresso| {
+                if progresso.rotulo.contains("grande.obj") && !pediu.swap(true, Ordering::SeqCst) {
+                    pular.pular_atual();
                 }
-            }
-            assert!(Instant::now() < limite, "a abertura não terminou em 10 s");
-            std::thread::sleep(Duration::from_millis(1));
-        };
-        assert!(pediu_pulo, "não ofereceu pular o modelo grande");
-
+            });
+        }
+        let desfecho =
+            executar_com_pulo(Tarefa::Abrir(destino), &pasta.cfg(), &acomp, Some(&pular));
+        assert!(
+            pediu.load(Ordering::SeqCst),
+            "nenhuma leitura consultou o cancelamento com o modelo grande"
+        );
         let (mut p, textos) = pronta(desfecho);
         assert_eq!(decoracoes(&mut p), 1, "só o modelo pequeno devia abrir");
         assert!(

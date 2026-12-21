@@ -1,0 +1,405 @@
+// Ponte com o armazenamento privado do navegador (OPFS) para o PWA do iPad (T0-c3).
+//
+// Roda num Web Worker: só ali existe `createSyncAccessHandle` (no Safari, desde 15.2). A página
+// mantém um espelho em memória (crates/web/src/guarda.rs) só dos projetos que tem em posse, e manda
+// cada gravação para cá, em ordem. Este worker aplica as operações UMA A UMA (uma fila de promessas)
+// e responde com o número de cada uma, para a página saber o que já está no aparelho.
+//
+// Mensagens que chegam da página (as que têm `id` recebem resposta com o mesmo `id`):
+//   {tipo:"listar", id}                       -> {tipo:"listado", id, arquivos:[{nome, data}]}
+//   {tipo:"posse", id, base, carregar}        -> {tipo:"posse", id, ok, arquivos:[{nome, data, bytes?}], promovidos}
+//                                                ok: esta aba ganhou o projeto (Web Locks). Com carregar,
+//                                                os bytes dos arquivos do projeto vêm junto (lidos agora,
+//                                                depois da posse). Sem posse, a lista vem e ok é false.
+//                                                promovidos: os nomes que viraram o definitivo (temporário).
+//   {tipo:"reservar", id, candidatos:[...]}   -> {tipo:"reservado", id, base}  (base null se nenhum livre)
+//                                                Escolhe o primeiro nome sem arquivos no OPFS (sem
+//                                                diferenciar maiúsculas) e pega a posse dele.
+//   {tipo:"ler", id, nome}                    -> {tipo:"lido", id, bytes}  (bytes null se não existe)
+//   {tipo:"sincronizar", id}                  -> {tipo:"sincronizado", id, quebrada}
+//                                                Responde depois de todas as operações anteriores.
+//   {tipo:"soltar", base}                     solta a posse do projeto (depois das operações pendentes)
+//   {tipo:"op", n, operacao, nome, bytes}     -> {tipo:"feito", n}  ou  {tipo:"erro", n, mensagem}
+//                                                operacao: "gravar" (tudo-ou-nada), "acrescentar" (no
+//                                                fim), "apagar" (inexistente não é erro).
+//   Depois da primeira falha, toda operação seguinte vem como {tipo:"recusada", n}: o disco fica
+//   num prefixo das operações, e a página não aceita mais gravações até ser recarregada.
+//   Falha num pedido com `id` volta como {tipo:"falha", id, mensagem}.
+//
+// Mensagem de teste (só a página de teste a manda, nunca a casca): {tipo:"teste", atrasoMs,
+// falharProxima, falharMove, falharPosse, morrer}. Sem ela, nada disto acontece.
+//
+// Os arquivos ficam em <origem>/projetos/. Um projeto são os arquivos `<base>.axarq`,
+// `<base>.recuperacao...` e os temporários `<arquivo>.tmp` de uma troca (do `.axarq` e do diário).
+// Com a posse de escrita e `carregar`, um temporário cujo definitivo falta vira o definitivo antes
+// de qualquer leitura (ver `promoverTemporarios`).
+"use strict";
+
+const PASTA = "projetos";
+const SUFIXO_TEMPORARIO = ".tmp";
+const TENTATIVAS_DE_LEITURA = 3;
+
+let pastaDosProjetos = null;
+let filaDeOperacoes = Promise.resolve();
+// Posses desta aba: chave (base em minúsculas) -> função que solta o lock do projeto.
+const posses = new Map();
+// Projetos que este worker soltou há pouco: o navegador pode demorar a liberar o lock.
+const recemSoltadas = new Set();
+// Depois da primeira falha de gravação, o disco fica num prefixo das operações.
+let quebrada = false;
+// Só para os testes do navegador (ver o cabeçalho): desligadas por padrão.
+const teste = { atrasoMs: 0, falharProxima: 0, falharMove: 0, falharPosse: 0 };
+
+function esperar(ms) {
+  return new Promise((ok) => setTimeout(ok, ms));
+}
+
+function textoDo(erro) {
+  return String((erro && erro.message) || erro);
+}
+
+function pastaDoProjeto() {
+  if (!pastaDosProjetos) {
+    pastaDosProjetos = navigator.storage
+      .getDirectory()
+      .then((raiz) => raiz.getDirectoryHandle(PASTA, { create: true }));
+  }
+  return pastaDosProjetos;
+}
+
+function ignorarSeAusente(erro) {
+  if (erro && erro.name === "NotFoundError") return;
+  throw erro;
+}
+
+// `true` se o arquivo `nome` é do projeto `base` (o .axarq, o diário e as cópias dele).
+function ehDoProjeto(base, nome) {
+  return nome === base + ".axarq" || nome.startsWith(base + ".");
+}
+
+function chaveDe(base) {
+  return base.toLowerCase();
+}
+
+// Lê o arquivo inteiro. `null` se ele não existe. Tenta de novo algumas vezes: um sync access
+// handle aberto por outra operação pode fazer a leitura recusar por um instante.
+async function lerArquivo(dir, nome) {
+  let erro = null;
+  for (let tentativa = 0; tentativa < TENTATIVAS_DE_LEITURA; tentativa++) {
+    try {
+      const arquivo = await (await dir.getFileHandle(nome)).getFile();
+      return { bytes: await arquivo.arrayBuffer(), data: arquivo.lastModified };
+    } catch (e) {
+      if (e && e.name === "NotFoundError") return null;
+      erro = e;
+      await esperar(50);
+    }
+  }
+  throw erro;
+}
+
+// A data (ms) da última gravação do arquivo; 0 se não dá para ler.
+async function dataDe(dir, nome) {
+  try {
+    return (await (await dir.getFileHandle(nome)).getFile()).lastModified;
+  } catch (_) {
+    return 0;
+  }
+}
+
+// Escreve os bytes inteiros no handle e fecha. O sync access handle só existe enquanto está aberto;
+// `close()` é o que libera o arquivo para o próximo passo.
+async function escreverInteiro(handle, bytes) {
+  const acesso = await handle.createSyncAccessHandle();
+  try {
+    acesso.truncate(0);
+    acesso.write(bytes, { at: 0 });
+    acesso.flush();
+  } finally {
+    acesso.close();
+  }
+}
+
+// `true` se o arquivo `nome` existe na pasta.
+async function existe(dir, nome) {
+  try {
+    await dir.getFileHandle(nome);
+    return true;
+  } catch (erro) {
+    if (erro && erro.name === "NotFoundError") return false;
+    throw erro;
+  }
+}
+
+// Troca o temporário pelo definitivo (`move`, que substitui o arquivo). Se o `move` recusar, apaga o
+// definitivo e tenta de novo: o temporário já tem o conteúdo novo inteiro (na abertura, a página usa
+// esse temporário se o definitivo faltar ou não abrir). Mas se o temporário já não existe, o `move`
+// chegou a trocar antes de falhar: o definitivo é o novo, e não pode ser apagado.
+async function trocar(dir, origem, destino) {
+  const mover = async () => {
+    const handle = await dir.getFileHandle(origem);
+    if (teste.falharMove > 0) {
+      teste.falharMove -= 1;
+      throw new Error("move recusado pelo teste");
+    }
+    await handle.move(destino);
+  };
+  try {
+    await mover();
+  } catch (_) {
+    if (!(await existe(dir, origem))) return;
+    await dir.removeEntry(destino).catch(ignorarSeAusente);
+    await mover();
+  }
+}
+
+// Os nomes dos arquivos do projeto `base`, em ordem (o `.axarq`, o diário, as cópias e os temporários).
+async function nomesDoProjeto(dir, base) {
+  const nomes = [];
+  for await (const entrada of dir.values()) {
+    if (entrada.kind === "file" && ehDoProjeto(base, entrada.name)) nomes.push(entrada.name);
+  }
+  return nomes.sort();
+}
+
+// Uma troca que parou depois de escrever o temporário e antes do `move` deixa o conteúdo novo só nele
+// (o `.axarq` ou o diário). Com a posse, cada `X.tmp` cujo `X` falta vira `X`, antes de qualquer
+// leitura: assim o diário recuperável aparece, e não um diário vazio que apagaria os passos. Sem
+// `move`, nada muda. Um erro deixa o temporário como está: ele continua inteiro, e a próxima abertura
+// tenta de novo. Devolve os nomes definitivos promovidos (a página avisa quando o `.axarq` foi).
+async function promoverTemporarios(dir, base) {
+  const nomes = await nomesDoProjeto(dir, base);
+  const promovidos = [];
+  for (const nome of nomes) {
+    if (!nome.endsWith(SUFIXO_TEMPORARIO)) continue;
+    const definitivo = nome.slice(0, -SUFIXO_TEMPORARIO.length);
+    if (nomes.includes(definitivo)) continue;
+    try {
+      const handle = await dir.getFileHandle(nome);
+      if (typeof handle.move !== "function") continue;
+      await handle.move(definitivo);
+      promovidos.push(definitivo);
+    } catch (_) {
+      // Fica o temporário, com os bytes inteiros.
+    }
+  }
+  return promovidos;
+}
+
+// Gravação atômica: o conteúdo novo vai para `<nome>.tmp` inteiro, e só então o temporário recebe o
+// nome definitivo. Uma queda antes da troca deixa o conteúdo antigo; depois dela, o novo. Sem `move`
+// (navegador anterior ao Safari 15.2), o definitivo é escrito direto, e o `.tmp` fica como cópia de
+// reserva até a próxima abertura; aí uma queda no meio pode deixar o definitivo cortado.
+async function gravarAtomico(dir, nome, bytes) {
+  const temporario = nome + SUFIXO_TEMPORARIO;
+  await escreverInteiro(await dir.getFileHandle(temporario, { create: true }), bytes);
+  const sabeMover = typeof (await dir.getFileHandle(temporario)).move === "function";
+  if (sabeMover) {
+    await trocar(dir, temporario, nome);
+    return;
+  }
+  await escreverInteiro(await dir.getFileHandle(nome, { create: true }), bytes);
+}
+
+async function acrescentar(dir, nome, bytes) {
+  const arquivo = await dir.getFileHandle(nome, { create: true });
+  const acesso = await arquivo.createSyncAccessHandle();
+  try {
+    acesso.write(bytes, { at: acesso.getSize() });
+    acesso.flush();
+  } finally {
+    acesso.close();
+  }
+}
+
+async function apagar(dir, nome) {
+  await dir.removeEntry(nome).catch(ignorarSeAusente);
+}
+
+// Pede o lock do projeto (um só dono no navegador inteiro). Sem lock, `false`: a outra aba o tem.
+async function pedirLock(chave) {
+  if (posses.has(chave)) return true;
+  const tentativas = recemSoltadas.has(chave) ? 40 : 1;
+  for (let i = 0; i < tentativas; i++) {
+    const ok = await new Promise((resolver) => {
+      navigator.locks.request("axiordos:" + chave, { ifAvailable: true }, (lock) => {
+        if (!lock) {
+          resolver(false);
+          return undefined;
+        }
+        // Segura o lock até `soltarBase` (ou até o worker morrer com a aba).
+        return new Promise((liberar) => {
+          posses.set(chave, liberar);
+          recemSoltadas.delete(chave);
+          resolver(true);
+        });
+      });
+    });
+    if (ok) return true;
+    if (i + 1 < tentativas) await esperar(25);
+  }
+  return false;
+}
+
+// Solta só a posse deste projeto. As outras continuam com esta aba.
+function soltarBase(base) {
+  const chave = chaveDe(base);
+  const liberar = posses.get(chave);
+  if (!liberar) return;
+  posses.delete(chave);
+  recemSoltadas.add(chave);
+  liberar();
+}
+
+// Há algum arquivo com este nome base, sem diferenciar maiúsculas (num sistema que não as distingue,
+// "Obra" e "obra" são o mesmo projeto).
+async function existeAlgumDoProjeto(dir, base) {
+  const chave = chaveDe(base);
+  for await (const entrada of dir.values()) {
+    if (ehDoProjeto(chave, entrada.name.toLowerCase())) return true;
+  }
+  return false;
+}
+
+async function tratarOp(mensagem) {
+  const n = mensagem.n;
+  if (quebrada) {
+    self.postMessage({ tipo: "recusada", n });
+    return;
+  }
+  try {
+    if (teste.atrasoMs > 0) await esperar(teste.atrasoMs);
+    if (teste.falharProxima > 0) {
+      teste.falharProxima -= 1;
+      if (teste.falharProxima === 0) throw new Error("falha provocada pelo teste");
+    }
+    const dir = await pastaDoProjeto();
+    if (mensagem.operacao === "gravar") {
+      await gravarAtomico(dir, mensagem.nome, mensagem.bytes);
+    } else if (mensagem.operacao === "acrescentar") {
+      await acrescentar(dir, mensagem.nome, mensagem.bytes);
+    } else if (mensagem.operacao === "apagar") {
+      await apagar(dir, mensagem.nome);
+    } else {
+      throw new Error("operação desconhecida: " + mensagem.operacao);
+    }
+    self.postMessage({ tipo: "feito", n });
+  } catch (erro) {
+    quebrada = true;
+    self.postMessage({ tipo: "erro", n, mensagem: textoDo(erro) });
+  }
+}
+
+async function tratar(mensagem) {
+  const id = mensagem.id;
+  try {
+    switch (mensagem.tipo) {
+      case "listar": {
+        const dir = await pastaDoProjeto();
+        const arquivos = [];
+        for await (const entrada of dir.values()) {
+          if (entrada.kind !== "file") continue;
+          arquivos.push({ nome: entrada.name, data: await dataDe(dir, entrada.name) });
+        }
+        self.postMessage({ tipo: "listado", id, arquivos });
+        return;
+      }
+      case "posse": {
+        const chave = chaveDe(mensagem.base);
+        const jaTinha = posses.has(chave);
+        const ok = await pedirLock(chave);
+        try {
+          if (teste.falharPosse > 0) {
+            teste.falharPosse -= 1;
+            throw new Error("posse recusada pelo teste");
+          }
+          const dir = await pastaDoProjeto();
+          const promovidos =
+            ok && mensagem.carregar ? await promoverTemporarios(dir, mensagem.base) : [];
+          const arquivos = [];
+          const transferir = [];
+          for (const nome of await nomesDoProjeto(dir, mensagem.base)) {
+            if (!mensagem.carregar) {
+              arquivos.push({ nome, data: await dataDe(dir, nome) });
+              continue;
+            }
+            const lido = await lerArquivo(dir, nome);
+            if (!lido) continue;
+            transferir.push(lido.bytes);
+            arquivos.push({ nome, data: lido.data, bytes: lido.bytes });
+          }
+          self.postMessage({ tipo: "posse", id, ok, arquivos, promovidos }, transferir);
+        } catch (erro) {
+          // A posse foi concedida agora e a página não vai usá-la: o lock não fica preso nesta aba.
+          if (ok && !jaTinha) soltarBase(mensagem.base);
+          throw erro;
+        }
+        return;
+      }
+      case "reservar": {
+        const dir = await pastaDoProjeto();
+        let escolhida = null;
+        for (const base of mensagem.candidatos) {
+          const chave = chaveDe(base);
+          if (posses.has(chave)) continue;
+          if (!(await pedirLock(chave))) continue;
+          if (await existeAlgumDoProjeto(dir, base)) {
+            soltarBase(base);
+            continue;
+          }
+          escolhida = base;
+          break;
+        }
+        self.postMessage({ tipo: "reservado", id, base: escolhida });
+        return;
+      }
+      case "ler": {
+        const dir = await pastaDoProjeto();
+        const lido = await lerArquivo(dir, mensagem.nome);
+        self.postMessage({ tipo: "lido", id, bytes: lido ? lido.bytes : null }, lido ? [lido.bytes] : []);
+        return;
+      }
+      case "sincronizar": {
+        self.postMessage({ tipo: "sincronizado", id, quebrada });
+        return;
+      }
+      case "soltar": {
+        soltarBase(mensagem.base);
+        return;
+      }
+      case "op": {
+        await tratarOp(mensagem);
+        return;
+      }
+      default:
+        return;
+    }
+  } catch (erro) {
+    if (id !== undefined) {
+      self.postMessage({ tipo: "falha", id, mensagem: textoDo(erro) });
+    }
+  }
+}
+
+function configurarTeste(mensagem) {
+  if ("atrasoMs" in mensagem) teste.atrasoMs = mensagem.atrasoMs;
+  if ("falharProxima" in mensagem) teste.falharProxima = mensagem.falharProxima;
+  if ("falharMove" in mensagem) teste.falharMove = mensagem.falharMove;
+  if ("falharPosse" in mensagem) teste.falharPosse = mensagem.falharPosse;
+  if (mensagem.morrer) {
+    setTimeout(() => {
+      throw new Error("morte provocada pelo teste");
+    }, 0);
+  }
+}
+
+// Uma mensagem por vez, na ordem em que chegaram: é isso que mantém as gravações em ordem. As de
+// teste não entram na fila (valem já para as operações que vierem).
+self.onmessage = (evento) => {
+  const mensagem = evento.data;
+  if (mensagem && mensagem.tipo === "teste") {
+    configurarTeste(mensagem);
+    return;
+  }
+  filaDeOperacoes = filaDeOperacoes.then(() => tratar(mensagem));
+};

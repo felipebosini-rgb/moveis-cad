@@ -19,6 +19,8 @@
 
     <link data-trunk rel="copy-file" href="manifest.webmanifest">
     <link data-trunk rel="copy-file" href="sw.js">
+    <!-- Ponte com o OPFS (T0-c3): o worker aplica as gravações em ordem (ver opfs-worker.js). -->
+    <link data-trunk rel="copy-file" href="opfs-worker.js">
     <link data-trunk rel="copy-dir" href="icones">
     <!-- Perfil `web-release` (Cargo.toml da raiz): LTO e tamanho mínimo, só para o PWA. -->
     <link data-trunk rel="rust" data-cargo-profile="web-release" data-wasm-opt="z">
@@ -111,6 +113,20 @@
             font-size: 18px;
             line-height: 1.4;
         }
+        .erro-forte {
+            margin: 0;
+            padding: 16px;
+            border: 2px solid #b3261e;
+            border-radius: 8px;
+            background: #fff;
+            color: #7a1712;
+            font-size: 18px;
+            line-height: 1.4;
+        }
+        .erro-forte h2 { font-size: 22px; margin: 0 0 8px; }
+        .erro-forte p { margin: 0 0 12px; }
+        .erro-forte .acoes { display: flex; flex-wrap: wrap; gap: 10px; }
+        button:disabled { opacity: 0.45; }
         .avisos { margin: 0; font-size: 15px; color: #5a5a55; }
         .resumo h2 { font-size: 20px; margin: 0 0 8px; }
         .resumo dl { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }
@@ -179,6 +195,40 @@
         }
         /* Na vista 3D o palco ocupa o que sobra da tela (sem o mínimo de 320 px da planta). */
         .vista3d-secao .palco { min-height: 0; }
+        /* Projetos guardados no iPad (T0-c3): a lista, as ações e a recuperação. */
+        .projetos { display: flex; flex-direction: column; gap: 12px; }
+        .projetos h2, .recuperacao h2 { font-size: 20px; margin: 0; }
+        .projeto {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 12px 14px;
+            background: #fff;
+            border: 1px solid #d8d2c4;
+            border-radius: 10px;
+        }
+        .projeto-texto { min-width: 0; flex: 1 1 14em; }
+        .projeto h3 { margin: 0; font-size: 19px; overflow-wrap: anywhere; }
+        .projeto .dica { margin: 2px 0 0; }
+        .acoes, .acoes-projeto { display: flex; flex-wrap: wrap; gap: 8px; }
+        .confirmar { flex: 1 1 100%; display: flex; flex-direction: column; gap: 8px; }
+        .confirmar p { margin: 0; font-size: 17px; }
+        .recuperacao { display: flex; flex-direction: column; gap: 12px; }
+        .recuperacao p { margin: 0; font-size: 18px; line-height: 1.4; }
+        .renomear { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+        .rotulo-campo { display: flex; flex-direction: column; gap: 4px; font-size: 16px; color: #5a5a55; flex: 1 1 14em; }
+        .campo {
+            min-height: 44px;
+            padding: 0 12px;
+            border: 2px solid var(--azul);
+            border-radius: 10px;
+            font: inherit;
+            font-size: 18px;
+            color: var(--texto);
+            background: #fff;
+        }
         .rodape {
             position: fixed;
             left: 0;

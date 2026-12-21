@@ -37,6 +37,7 @@ mod cabideiro_teste;
 mod capturas_canto_teste;
 mod carimbo_disco;
 mod catalogo_ui;
+mod centralizacao_janela;
 mod ceu_ui;
 mod conferir_planta_ui;
 mod configuracao_disco;
@@ -1576,6 +1577,8 @@ fn main() {
         cfg!(debug_assertions) && std::env::var_os("AXIORDOS_TESTE_JANELA").is_some();
     if !captura_com_tamanho_fixo {
         app.window().set_maximized(true);
+        // Depois de restaurada pela primeira vez, a janela é centralizada (uma única vez).
+        centralizacao_janela::ligar(app.window());
     }
     // A tela Sobre põe o crédito da OpenSKP só quando o programa leva o leitor de .skp.
     app.set_leitor_skp_presente(cfg!(feature = "skp"));
@@ -2507,6 +2510,13 @@ fn main() {
     // planta (para capturar a tela sob Xvfb, sem clicar).
     if cfg!(debug_assertions) {
         let mut e = estado.borrow_mut();
+        // `AXIORDOS_TESTE_CORTE=1` liga o corte 3D (o campo CORTE (mm) aparece na barra) para a captura.
+        // Só liga: se o corte já estiver ligado, não o alterna.
+        if std::env::var_os("AXIORDOS_TESTE_CORTE").is_some_and(|v| !v.is_empty())
+            && e.projeto.sessao.corte_3d().is_none()
+        {
+            e.projeto.sessao.alternar_corte_3d();
+        }
         match std::env::var("AXIORDOS_TESTE_ABA").as_deref() {
             Ok("planta") => e.projeto.sessao.abas_mut().selecionar(editor::Aba::Planta),
             Ok("prancha") => {

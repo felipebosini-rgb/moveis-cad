@@ -50,16 +50,19 @@ export global Dica {
     in-out property <length> y;
 }
 
-// Botão de ícone de 44 × 44 (paleta de ferramentas e barra de câmera).
+// Botão de ícone de 44 × 44 (paleta de ferramentas e barra de câmera). Com `compacto`, 36 × 36,
+// para a barra caber em janelas estreitas (abaixo da meta de 44 px de toque; ver `Janela` em
+// principal.slint).
 export component Ferr inherits Rectangle {
     in property <image> icone;
     in property <string> titulo;
     in property <bool> ativa: false;
     in property <bool> habilitada: true;
     in property <bool> dica-abaixo: false;
+    in property <bool> compacto: false;
     callback clicado();
-    width: 44px;
-    height: 44px;
+    width: root.compacto ? 36px : 44px;
+    height: root.compacto ? 36px : 44px;
     border-radius: 6px;
     border-width: 1px;
     border-color: root.ativa ? Paleta.petroleo : transparent;
@@ -101,14 +104,18 @@ export component Ferr inherits Rectangle {
     }
 }
 
-// Botão de texto de 44 px (VISTA, ESTILO, diálogos).
+// Botão de texto de 44 px (VISTA, ESTILO, diálogos). Na barra estreita (`compacto`) a folga
+// lateral é menor e `texto-curto`, se houver, substitui o rótulo; o nome completo continua no
+// `accessible-label`.
 export component Botao inherits Rectangle {
     in property <string> texto;
+    in property <string> texto-curto;
     in property <bool> ativo: false;
     in property <bool> habilitado: true;
+    in property <bool> compacto: false;
     in property <length> altura: 44px;
     callback clicado();
-    preferred-width: rotulo.preferred-width + 28px;
+    preferred-width: rotulo.preferred-width + (root.compacto ? 14px : 28px);
     min-width: self.preferred-width;
     height: root.altura;
     border-radius: 6px;
@@ -118,7 +125,7 @@ export component Botao inherits Rectangle {
     accessible-role: button;
     accessible-label: root.texto;
     rotulo := Text {
-        text: root.texto;
+        text: (root.compacto && root.texto-curto != "") ? root.texto-curto : root.texto;
         font-family: Paleta.sans;
         font-size: 14px;
         font-weight: 500;

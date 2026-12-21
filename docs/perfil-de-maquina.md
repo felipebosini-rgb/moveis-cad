@@ -142,8 +142,10 @@ alternativa, então o resultado nunca gasta mais chapas que ela.
 
 ## Corte (`maquina.corte`)
 
-Sem este bloco o perfil não monta a trajetória de corte: sai `FB018`. Cada campo é uma escolha de
-processo, não um número de máquina. Os valores acima são ilustrativos.
+Sem este bloco o perfil não monta a trajetória de corte: sai `PF002` (erro de cadastro, não de
+ferramenta). A trajetória também precisa do arranjo livre (`plano.nesting`): sem ele o plano é de serra,
+que não tem espaço de fresa, e sai `PF002`. Cada campo é uma escolha de processo, não um número de
+máquina. Os valores abaixo são ilustrativos.
 
 | Campo | Unidade | Para que serve | Faixa aceita |
 |---|---|---|---|
@@ -154,6 +156,14 @@ processo, não um número de máquina. Os valores acima são ilustrativos.
 | `area_da_peca_pequena` | cm² | Peça (ou miolo de recorte) menor que isto é pequena: o vácuo segura pouco. Miolo pequeno é varrido inteiro, para não virar peça solta. `0` desliga | 0 ou mais |
 | `pele` | mm | Peça pequena deixa esta espessura presa à chapa no contorno, e uma volta leve a solta no fim. `0` não deixa pele: sai o aviso `FB020` | de 0 a 5 |
 
+Códigos da trajetória (além das travas `FB001`..`FB017` e `CH`, que rodam com a saída de chapas ligada):
+`FB018` falta ferramenta; `FB019` geometria que a fresa não faz (fresa larga demais, gargalo, raio
+maior que o espaço entre peças na ponta aberta, recorte que divide a peça); `FB020` peça pequena sem
+pele (aviso); `FB021` chapa ou fresa fora da mesa; `FB022` escareado de bancada (aviso); `PF001` perfil
+inválido; `PF002` cadastro ou plano que a trajetória não tem (sem `corte`, sem nesting, plano que não sai);
+`IN001` erro interno da conferência final (defeito do programa, não do cadastro). `FB018`, `FB019`, `FB021`,
+`PF001`, `PF002` e `IN001` bloqueiam só a trajetória, não os arquivos de saída; `FB020` e `FB022` são avisos.
+
 Regras de geometria que a trajetória aplica:
 
 - O contorno da peça é o retângulo de corte menos os recortes que tocam a borda (uma booleana), deslocado
@@ -162,11 +172,21 @@ Regras de geometria que a trajetória aplica:
   do rebaixo que está sobre a borda da peça é estendida um raio para fora, para não sobrar canto
   arredondado. Por isso um raio maior que o espaço entre peças é `FB019`.
 - Rasgo da largura exata da fresa corre pelo eixo (a parede vai 10 µm para dentro para a volta caber).
+- Área que a fresa alcança (`FB019`): antes de varrer, a área pedida é comparada com a que a fresa
+  alcança, que é a abertura (erosão pelo raio, depois dilatação pelo raio). A diferença só pode ser o
+  canto convexo que a fresa redonda deixa, `r²·(tan(d/2) − d/2)` com `d` o giro do canto (quatro cantos
+  de 90° deixam `4·r²·(1 − π/4)`), mais uma folga de 1 mm² e o recuo da parede (10 µm) ao longo do
+  perímetro. Um gargalo mais estreito que a fresa (haltere, por exemplo) fica de fora e recusa a fresa.
+  Rasgo e rebaixo tentam a próxima fresa do uso (na ordem do cadastro) antes de recusar.
 - Alívio de canto (`usinagem.alivio_de_canto` preenchido): em cada canto vivo da parede, a fresa vai pela
   bissetriz até tocar o vértice do desenho e volta. O valor do perfil só liga ou desliga; a fresa é a
   do cadastro. Diferença para o DXF: o DXF desenha um círculo do diâmetro da fresa em cada canto interno
   de rebaixo, recorte e rasgo (fora o canto sobre o contorno e o reentrante em L). A trajetória corta de
   fato esse canto com a fresa, e também alivia o canto reentrante do contorno (o entalhe na borda).
+- Furos da mesma ferramenta: vizinho mais próximo, partindo do canto do zero da chapa; empate de
+  distância vai pelo menor x e depois pelo menor y. A ordem não depende da entrada.
+- Escareado na face principal sai reto, como o furo comum, e o `FB022` avisa (um por peça, com a
+  quantidade): o escareado é de bancada.
 - Ordem da chapa: furos, rasgos e rebaixos, recortes, e só então os contornos. Os contornos saem primeiro
   os de peça pequena com pele, depois a volta que solta a pele, e por último as demais, da menor para a
   maior. Peça solta não é mais usinada.

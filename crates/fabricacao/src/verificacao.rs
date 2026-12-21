@@ -20,13 +20,18 @@
 //! | FB015 | Chapa com veio cadastrada com comprimento menor que a largura (o veio corre ao longo do comprimento: provável cadastro com as medidas trocadas) | Aviso |
 //! | FB016 | Peça com fitas inclinadas (arestas de recorte com fita, o canto diagonal) de materiais diferentes: o orçamento conta só a de maior comprimento | Aviso |
 //! | FB017 | Com o DXF por chapa: usinagem do verso e furo de borda que não vão ao DXF da chapa (se fazem depois do corte), uma por peça | Aviso |
-//! | FB018 | Falta ferramenta para a operação: sem fresa de contorno, rasgo, rebaixo ou furo que sirva (diâmetro, uso ou comprimento), ou falta `maquina.corte` | Erro (só a trajetória) |
-//! | FB019 | Fresa grande demais ou geometria que não sai: fresa mais larga que o rasgo, rebaixo ou recorte, raio maior que o espaço entre peças numa ponta aberta na borda, recorte que divide a peça, ou erro interno da conferência final | Erro (só a trajetória) |
+//! | FB018 | Falta ferramenta para a operação: nenhuma broca ou fresa do uso serve (diâmetro, uso ou comprimento para a profundidade) | Erro (só a trajetória) |
+//! | FB019 | Geometria que a fresa não faz: fresa mais larga que o rasgo, rebaixo ou recorte; gargalo que a fresa não alcança (a área pedida é comparada com a abertura da fresa, ver `trajetoria/varredura.rs`); raio maior que o espaço entre peças numa ponta aberta na borda; recorte que divide a peça | Erro (só a trajetória) |
 //! | FB020 | Peça pequena (menos de `area_da_peca_pequena` cm²) sem pele: o vácuo segura pouco, uma por peça | Aviso |
 //! | FB021 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só a trajetória) |
+//! | FB022 | Furo escareado na face principal: a trajetória faz reto (o escareado é de bancada), uma vez por peça, com a quantidade | Aviso |
+//! | PF001 | Perfil inválido (`Perfil::validar`): a trajetória não monta; a mensagem diz o campo | Erro (só a trajetória) |
+//! | PF002 | Cadastro ou plano que a trajetória não tem: sem `maquina.corte`, sem arranjo livre (`plano.nesting`, a serra não tem espaço de fresa), ou plano de corte que não sai | Erro (só a trajetória) |
+//! | IN001 | Erro interno: a conferência final da trajetória achou um movimento abaixo de `-(espessura + passar)` ou um rápido abaixo da altura segura. É defeito do programa, não do cadastro; a trajetória não sai | Erro (só a trajetória) |
 //!
+//! `PF001` e `PF002` (e `FB018` a `FB021`, `IN001`) bloqueiam só a trajetória, nunca as saídas de arquivo.
 //! A conferência final da trajetória (nenhum movimento abaixo de espessura mais passar, nenhum rápido
-//! abaixo da altura segura) não é uma trava de cadastro: um desvio é erro interno, e vira `FB019`.
+//! abaixo da altura segura) não é uma trava de cadastro: um desvio é erro interno, `IN001`.
 //!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
 //! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na

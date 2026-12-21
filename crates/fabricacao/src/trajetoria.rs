@@ -88,7 +88,8 @@ pub struct Trajetorias {
     /// Uma entrada por chapa do plano, na ordem dele. Vazio quando algum achado bloqueia a
     /// trajetória (ver `verificacoes`).
     pub chapas: Vec<TrajetoriaDaChapa>,
-    /// As travas `FB001`..`FB017` (com a chapa ligada) e as novas `FB018`..`FB021`.
+    /// As travas `FB001`..`FB017` e `CH` (com a chapa ligada, como na exportação), e as da trajetória:
+    /// `FB018`..`FB022`, `PF001`, `PF002` e `IN001` (ver o módulo de [`verificacao`](crate::verificacao)).
     pub verificacoes: Vec<Verificacao>,
 }
 

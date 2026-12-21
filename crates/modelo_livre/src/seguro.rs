@@ -1,18 +1,23 @@
 //! Porta segura de alteração do modelo livre.
 //!
 //! O núcleo SketchCraft opera direto no `Model`: se uma operação falha no meio, o modelo fica pela metade. Aqui a
-//! alteração acontece num rascunho (clone). Só se a operação terminar, o rascunho passar nas checagens de
-//! `verificar` e nenhum erro, pânico ou prazo tiver acontecido, o rascunho toma o lugar do original. Qualquer outro
-//! caso deixa o original idêntico, inclusive o contador de ids (`next_id`).
+//! alteração acontece num rascunho (clone). Só se a operação terminar, a limpeza e as checagens de `verificar` passarem
+//! e nenhum erro, pânico ou prazo tiver acontecido, o rascunho toma o lugar do original. Qualquer outro caso deixa o
+//! original idêntico, inclusive o contador de ids (`next_id`).
 //!
 //! Duas portas, com a mesma regra:
 //! - `operar`: a alteração livre (Borracha, Grupo, Pintar, apagar). Pode abrir um sólido de propósito.
 //! - `operar_mantendo_solido`: Puxar, Mover, Girar e Escala. `f` roda dentro de `Model::keep_closed`, e uma casca
 //!   fechada que fica do avesso também é recusada (`SolidoAvesso`).
 //!
+//! Limpeza (antes de `verificar`, na porta e na abertura): canto repetido em seguida e espora (`a, b, a` vira `a`)
+//! saem da face; furo sem área sai; face com menos de três cantos sai; aresta que falta entre dois pontos de uma face
+//! é criada. Isso não muda a geometria (cantos repetidos e espora têm área zero), só a forma como ela está escrita.
+//!
 //! Para confirmar uma ação (soltar o mouse, apertar um botão). Não chame a cada quadro de um arraste: cada chamada
-//! confere o modelo inteiro (com um modelo de cerca de 200 mil entidades, cerca de 0,2 s em release). A tela mostra a
-//! prévia fora da porta e chama `operar` só ao soltar.
+//! confere o modelo (a parte que a operação mexeu, na porta de `operar_mantendo_solido`; o modelo inteiro na
+//! abertura). A tela mostra a prévia fora da porta e chama `operar` só ao soltar. Os tempos medidos estão em
+//! `tests/tempo.rs`.
 //!
 //! Prazo: no alvo nativo, o prazo vale pelos dois mecanismos do núcleo (o do modelo e o da thread). No alvo wasm32
 //! ele é IGNORADO: o corte do núcleo é por pânico (unwind), e no wasm o pânico aborta o programa inteiro. Por isso
@@ -34,7 +39,7 @@ use glam::{DMat4, DVec3};
 use sketchcraft::deadline;
 use sketchcraft::fix::FixScope;
 use sketchcraft::geom;
-use sketchcraft::model::{Definition, Face, Id, Instance, MIN_SIZE, Model};
+use sketchcraft::model::{Definition, Edge, Face, Id, Instance, MIN_SIZE, Model};
 use sketchcraft::nesting::{MAX_NEST, NestProblem};
 
 /// Maior coordenada, em metros, que um ponto do que o usuário vê pode ter (em cada eixo). Acima de cerca de 2147 m a
@@ -46,7 +51,7 @@ pub const LIMITE_COORDENADA_M: f64 = 1000.0;
 pub const LIMITE_ENTIDADES: usize = 200_000;
 
 /// Arestas, faces e colocações que o modelo pode ocupar depois que as colocações são expandidas (cópias contadas).
-/// Acima dele, a operação que aumenta é recusada; o modelo que já estava acima só pode diminuir.
+/// Acima dele a abertura é recusada, e toda operação que deixe o modelo acima também.
 pub const LIMITE_EXPANDIDO: usize = 2_000_000;
 
 /// Menor largura de uma face (área dividida pela maior distância entre cantos), em metros: o `MIN_SIZE` do núcleo,
@@ -64,8 +69,16 @@ const TOLERANCIA_MATRIZ: f64 = 1e-9;
 /// largura das faces ser a da peça de origem.
 const TOLERANCIA_RIGIDA: f64 = 1e-9;
 
+/// Tolerância relativa para largura, coordenada e "não piorar": 1e-6 do valor comparado. Abaixo disso é arredondamento
+/// da conta (a mesma peça, movida, não pode ficar "pior" por um erro de 1e-18).
+const TOLERANCIA_RELATIVA: f64 = 1e-6;
+
 /// Até este número de cantos, a maior distância entre cantos é medida par a par; acima, pela caixa envolvente.
 const CANTOS_PARA_DIAMETRO_EXATO: usize = 64;
+
+/// Motivos da limpeza, como aparecem nos relatos da abertura.
+const MOTIVO_CANTO: &str = "canto repetido ou espora";
+const MOTIVO_FURO: &str = "furo sem área";
 
 /// Motivo pelo qual uma alteração do modelo livre foi recusada. O texto principal é em português; `Operacao` e
 /// `Interno` guardam a mensagem original do núcleo (em inglês) como detalhe.
@@ -104,80 +117,95 @@ pub enum ErroLivre {
     Inconsistente(String),
 }
 
-impl fmt::Display for ErroLivre {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl ErroLivre {
+    /// O motivo em português. `abrir`: o erro veio de abrir um arquivo, então a frase fala do que o arquivo tem (e não
+    /// do que a operação deixaria).
+    fn motivo(&self, abrir: bool) -> String {
         match self {
-            ErroLivre::Operacao(detalhe) => write!(
-                f,
-                "a operação foi recusada pelo núcleo; o modelo continua como estava (detalhe: {detalhe})"
+            ErroLivre::Operacao(detalhe) => {
+                format!("o núcleo recusou a operação (detalhe: {detalhe})")
+            }
+            ErroLivre::PrazoEstourado => "a operação passou do prazo e foi cancelada".to_string(),
+            ErroLivre::Interno(detalhe) => {
+                format!("falha interna durante a operação (detalhe: {detalhe})")
+            }
+            ErroLivre::NumeroInvalido if abrir => {
+                "há um número que não é finito (NaN ou infinito)".to_string()
+            }
+            ErroLivre::NumeroInvalido => {
+                "a operação deixaria um número que não é finito (NaN ou infinito)".to_string()
+            }
+            ErroLivre::ForaDoLimite { metros } => format!(
+                "uma coordenada ficaria em {metros} m, fora do limite de ±{LIMITE_COORDENADA_M} m"
             ),
-            ErroLivre::PrazoEstourado => write!(
-                f,
-                "a operação passou do prazo e foi cancelada; o modelo continua como estava"
-            ),
-            ErroLivre::Interno(detalhe) => write!(
-                f,
-                "falha interna durante a operação; o modelo continua como estava (detalhe: {detalhe})"
-            ),
-            ErroLivre::NumeroInvalido => write!(
-                f,
-                "a operação deixaria um número que não é finito (NaN ou infinito); o modelo continua como estava"
-            ),
-            ErroLivre::ForaDoLimite { metros } => write!(
-                f,
-                "a operação deixaria uma coordenada em {metros} m, fora do limite de ±{LIMITE_COORDENADA_M} m; o modelo continua como estava"
-            ),
-            ErroLivre::FaceDegenerada { face } => write!(
-                f,
-                "a operação criaria a face {face} sem área (os pontos ficariam alinhados); o modelo continua como estava"
-            ),
-            ErroLivre::FaceEstreita { face, metros } => write!(
-                f,
-                "a operação deixaria a face {face} com {:.3} µm de largura, abaixo do mínimo de {:.0} µm; o modelo continua como estava",
+            ErroLivre::FaceDegenerada { face } => {
+                format!("a face {face} ficaria sem área (os pontos ficariam alinhados)")
+            }
+            ErroLivre::FaceEstreita { face, metros } => format!(
+                "a face {face} ficaria com {:.3} µm de largura, abaixo do mínimo de {:.0} µm",
                 metros * 1e6,
                 LARGURA_MINIMA_M * 1e6
             ),
-            ErroLivre::ColocacaoInvalida { peca } => write!(
-                f,
-                "a peça {peca} ficaria com uma colocação que não é afim, é singular ou tem um eixo sem escala; o modelo continua como estava"
+            ErroLivre::ColocacaoInvalida { peca } => format!(
+                "a peça {peca} {} uma colocação que não é afim, é singular ou tem um eixo sem escala",
+                if abrir { "tem" } else { "ficaria com" }
             ),
-            ErroLivre::SolidoAberto { grupo: Some(g) } => write!(
-                f,
-                "a operação deixaria o sólido do grupo {g} aberto; o modelo continua como estava"
+            ErroLivre::SolidoAberto { grupo: Some(g) } => {
+                format!("a operação deixaria o sólido do grupo {g} aberto")
+            }
+            ErroLivre::SolidoAberto { grupo: None } => {
+                "a operação deixaria um sólido solto aberto".to_string()
+            }
+            ErroLivre::SolidoAvesso { face } => format!(
+                "a operação deixaria um sólido do avesso (a face {face} aponta para dentro)"
             ),
-            ErroLivre::SolidoAberto { grupo: None } => write!(
-                f,
-                "a operação deixaria um sólido solto aberto; o modelo continua como estava"
+            ErroLivre::PecaDentroDeSi { nome } => format!(
+                "o componente \"{nome}\" {} dentro de si mesmo (um componente não pode conter a si mesmo, direta ou indiretamente)",
+                if abrir { "está" } else { "ficaria" }
             ),
-            ErroLivre::SolidoAvesso { face } => write!(
-                f,
-                "a operação deixaria um sólido do avesso (a face {face} aponta para dentro); o modelo continua como estava"
+            ErroLivre::AninhamentoDemais { limite } => format!(
+                "os componentes {} aninhados mais de {limite} níveis",
+                if abrir { "estão" } else { "ficariam" }
             ),
-            ErroLivre::PecaDentroDeSi { nome } => write!(
-                f,
-                "o componente \"{nome}\" ficaria dentro de si mesmo (um componente não pode conter a si mesmo, direta ou indiretamente); o modelo continua como estava"
+            ErroLivre::ExpansaoGrande { copias, limite } => format!(
+                "os componentes {} em cerca de {copias} arestas, faces e cópias, acima do limite de {limite}",
+                if abrir {
+                    "se expandem"
+                } else {
+                    "se expandiriam"
+                }
             ),
-            ErroLivre::AninhamentoDemais { limite } => write!(
-                f,
-                "os componentes ficariam aninhados mais de {limite} níveis; o modelo continua como estava"
+            ErroLivre::GrandeDemais { entidades, limite } => format!(
+                "o modelo passaria a ter {entidades} vértices, arestas e faces, acima do limite de {limite}"
             ),
-            ErroLivre::ExpansaoGrande { copias, limite } => write!(
-                f,
-                "os componentes se expandiriam em cerca de {copias} arestas, faces e cópias, acima do limite de {limite}; o modelo continua como estava"
-            ),
-            ErroLivre::GrandeDemais { entidades, limite } => write!(
-                f,
-                "o modelo passaria a ter {entidades} vértices, arestas e faces, acima do limite de {limite}; o modelo continua como estava"
-            ),
-            ErroLivre::Inconsistente(motivo) => write!(
-                f,
-                "o modelo ficaria inconsistente ({motivo}); o modelo continua como estava"
+            ErroLivre::Inconsistente(motivo) => format!(
+                "o modelo {} inconsistente ({motivo})",
+                if abrir { "está" } else { "ficaria" }
             ),
         }
     }
 }
 
+impl fmt::Display for ErroLivre {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}; o modelo continua como estava", self.motivo(false))
+    }
+}
+
 impl std::error::Error for ErroLivre {}
+
+/// Um arquivo que não abre (`ModeloLivre::de_model`): o motivo, com a frase da abertura (não existe modelo anterior,
+/// então não se diz que "o modelo continua como estava").
+#[derive(Debug, Clone, PartialEq)]
+pub struct ErroAbertura(pub ErroLivre);
+
+impl fmt::Display for ErroAbertura {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}; o arquivo não foi aberto", self.0.motivo(true))
+    }
+}
+
+impl std::error::Error for ErroAbertura {}
 
 /// O que `de_model` consertou ao abrir um modelo. Nada disto muda o modelo de quem já está são: um modelo sem problema
 /// gera lista vazia. Cada item tem uma frase em português (`Display`).
@@ -191,22 +219,45 @@ pub enum Reparo {
     GrupoAtivo { id: Id },
     /// Uma ligação com grupo ou pai que não existe foi desfeita: a entidade ficou solta.
     Ligacao { id: Id, onde: String },
+    /// Um grupo que estava dentro de si mesmo (direta ou indiretamente): o pai dele foi tirado, e ele ficou no nível de cima.
+    CicloDeGrupos { id: Id, onde: String },
     /// Aresta retirada (`motivo`: referência quebrada, ou liga um ponto a ele mesmo).
     Aresta {
         id: Id,
         motivo: &'static str,
         onde: String,
     },
-    /// Face retirada (`motivo`: menos de três cantos, referência quebrada, canto repetido, sem área, furo sem área).
+    /// Aresta criada: a face `face` tinha dois pontos seguidos sem aresta entre eles.
+    ArestaCriada { id: Id, face: Id, onde: String },
+    /// Face retirada (`motivo`: menos de três cantos, referência quebrada, canto repetido, sem área).
     Face {
         id: Id,
         motivo: &'static str,
         onde: String,
     },
+    /// Cantos repetidos em seguida, espora ou furo sem área tirados de uma face (a face continua).
+    Limpeza {
+        id: Id,
+        motivo: String,
+        onde: String,
+    },
     /// Colocação de um componente que não existe: retirada.
     Peca { id: Id, onde: String },
+    /// Colocação com matriz que não é afim, é singular ou tem eixo sem escala: a peça foi retirada.
+    Colocacao { id: Id, onde: String },
+    /// Material que a face usava não existe: a face ficou sem material.
+    Material { id: Id, nome: String, onde: String },
+    /// Subdivisão ou classe que aponta para grupo ou peça que não existe: tirada.
+    Sobra {
+        o_que: &'static str,
+        id: Id,
+        onde: String,
+    },
     /// Há geometria fora de ±`LIMITE_COORDENADA_M`. Não foi movida nada: é só um aviso (a tela pode não mostrá-la).
     CoordenadaAcima { metros: f64 },
+    /// Faces abaixo de `LARGURA_MINIMA_M` que já estavam no arquivo. O arquivo abre; operações que deixem alguma face
+    /// mais estreita são recusadas. `metros` é a da mais estreita (a face `id`); `quantas`, quantas são.
+    FaceEstreitaAntiga { id: Id, metros: f64, quantas: usize },
 }
 
 impl fmt::Display for Reparo {
@@ -224,19 +275,52 @@ impl fmt::Display for Reparo {
                 f,
                 "a entidade {id} apontava para um grupo ou pai que não existe; ficou solta{onde}"
             ),
+            Reparo::CicloDeGrupos { id, onde } => write!(
+                f,
+                "o grupo {id} estava dentro de si mesmo; ficou no nível de cima{onde}"
+            ),
             Reparo::Aresta { id, motivo, onde } => {
                 write!(f, "a aresta {id} foi retirada ({motivo}){onde}")
             }
+            Reparo::ArestaCriada { id, face, onde } => write!(
+                f,
+                "a face {face} tinha dois pontos seguidos sem aresta; a aresta {id} foi criada{onde}"
+            ),
             Reparo::Face { id, motivo, onde } => {
                 write!(f, "a face {id} foi retirada ({motivo}){onde}")
+            }
+            Reparo::Limpeza { id, motivo, onde } => {
+                write!(f, "a face {id} foi limpa ({motivo}){onde}")
             }
             Reparo::Peca { id, onde } => write!(
                 f,
                 "a peça {id} usava um componente que não existe; foi retirada{onde}"
             ),
+            Reparo::Colocacao { id, onde } => write!(
+                f,
+                "a colocação da peça {id} não é afim, é singular ou tem um eixo sem escala; a peça foi retirada{onde}"
+            ),
+            Reparo::Material { id, nome, onde } => write!(
+                f,
+                "a face {id} usava o material \"{nome}\", que não existe; ficou sem material{onde}"
+            ),
+            Reparo::Sobra { o_que, id, onde } => write!(
+                f,
+                "{o_que} {id} aponta para algo que não existe; foi tirada{onde}"
+            ),
             Reparo::CoordenadaAcima { metros } => write!(
                 f,
                 "há geometria a {metros} m, fora de ±{LIMITE_COORDENADA_M} m; nada foi movido, mas ela pode não aparecer na tela"
+            ),
+            Reparo::FaceEstreitaAntiga {
+                id,
+                metros,
+                quantas,
+            } => write!(
+                f,
+                "{quantas} face(s) com menos de {:.0} µm de largura (a mais estreita, a face {id}, tem {:.3} µm); o arquivo abre, mas operações que deixem uma face mais estreita são recusadas",
+                LARGURA_MINIMA_M * 1e6,
+                metros * 1e6
             ),
         }
     }
@@ -249,6 +333,14 @@ pub struct ModeloLivre {
     modelo: Model,
 }
 
+/// Qual caminho de `rodar` a porta usa. `Completo` é a referência do teste diferencial (existe só em teste).
+#[derive(Clone, Copy)]
+enum Caminho {
+    Curto,
+    #[cfg(test)]
+    Completo,
+}
+
 impl ModeloLivre {
     /// Modelo vazio.
     pub fn novo() -> Self {
@@ -257,30 +349,14 @@ impl ModeloLivre {
         }
     }
 
-    /// Modelo que já existe (de um arquivo, por exemplo). Repara o que dá para reparar e relata cada reparo; recusa só o
-    /// que não dá para reparar (número não finito, componente dentro de si, aninhamento ou expansão acima do teto,
-    /// ou um contador de ids que não se consegue ajustar). Um modelo são volta idêntico e sem reparo nenhum.
-    pub fn de_model(mut modelo: Model) -> Result<(Self, Vec<Reparo>), ErroLivre> {
-        numeros_finitos(None, &modelo)?;
-        checar_componentes(&modelo)?;
-        checar_expansao(None, &modelo)?;
-        let mut reparos = Vec::new();
-        if limpar_prazos(&mut modelo) {
-            reparos.push(Reparo::PrazoSobrando);
-        }
-        if modelo.repair_ids() {
-            reparos.push(Reparo::Ids);
-        }
-        let raiz_defs: BTreeSet<Id> = modelo.definitions.keys().copied().collect();
-        reparar_nivel(&mut modelo, &raiz_defs, "", &mut reparos);
-        verificar(&modelo, &modelo)?;
-        let medidas = medir(&modelo);
-        if medidas.maior > LIMITE_COORDENADA_M {
-            reparos.push(Reparo::CoordenadaAcima {
-                metros: medidas.maior,
-            });
-        }
-        Ok((ModeloLivre { modelo }, reparos))
+    /// Modelo que já existe (de um arquivo, por exemplo). Repara o que dá para reparar e relata cada reparo: colocação
+    /// com matriz ruim (a peça sai), face com aresta que falta (a aresta é criada), material que não existe (a face fica
+    /// sem material), grupo dentro de si, canto repetido, espora e furo sem área, e as sobras de subdivisão e classe.
+    /// Recusa só o que não dá para reparar: número não finito, componente dentro de si, aninhamento ou expansão acima do
+    /// teto, e o que a verificação ainda acusar depois dos reparos (id repetido, coordenada acima de 1e9, por exemplo).
+    /// Um modelo são volta idêntico e sem reparo nenhum.
+    pub fn de_model(modelo: Model) -> Result<(Self, Vec<Reparo>), ErroAbertura> {
+        abrir(modelo).map_err(ErroAbertura)
     }
 
     /// O modelo, para leitura.
@@ -298,7 +374,7 @@ impl ModeloLivre {
         prazo: Option<Duration>,
         f: impl FnOnce(&mut Model) -> anyhow::Result<T>,
     ) -> Result<T, ErroLivre> {
-        self.porta(prazo, false, f)
+        self.porta(prazo, false, Caminho::Curto, f)
     }
 
     /// Porta para Puxar, Mover, Girar e Escala: a mesma de `operar`, com `f` dentro de `Model::keep_closed`. Um sólido
@@ -309,18 +385,33 @@ impl ModeloLivre {
         prazo: Option<Duration>,
         f: impl FnOnce(&mut Model) -> anyhow::Result<T>,
     ) -> Result<T, ErroLivre> {
-        self.porta(prazo, true, f)
+        self.porta(prazo, true, Caminho::Curto, f)
+    }
+
+    /// Caminho completo de `operar_mantendo_solido` (o de antes da otimização): referência do teste diferencial.
+    #[cfg(test)]
+    fn operar_mantendo_solido_completo<T>(
+        &mut self,
+        prazo: Option<Duration>,
+        f: impl FnOnce(&mut Model) -> anyhow::Result<T>,
+    ) -> Result<T, ErroLivre> {
+        self.porta(prazo, true, Caminho::Completo, f)
     }
 
     fn porta<T>(
         &mut self,
         prazo: Option<Duration>,
         manter_solido: bool,
+        caminho: Caminho,
         f: impl FnOnce(&mut Model) -> anyhow::Result<T>,
     ) -> Result<T, ErroLivre> {
         let mut rascunho = self.modelo.clone();
-        let feito = catch_unwind(AssertUnwindSafe(|| {
-            executar(&mut rascunho, prazo, manter_solido, f)
+        let antes = &self.modelo;
+        let feito = catch_unwind(AssertUnwindSafe(|| -> Result<T, ErroLivre> {
+            let valor = executar(&mut rascunho, antes, prazo, manter_solido, caminho, f)?;
+            // a limpeza vem antes de `verificar` (dentro do pânico, como a operação)
+            limpar_modelo(&mut rascunho);
+            Ok(valor)
         }));
         let valor = match feito {
             Err(pano) => {
@@ -340,17 +431,53 @@ impl ModeloLivre {
     }
 }
 
+/// Abertura: as checagens que recusam, o reparo, e a verificação final. Ver `ModeloLivre::de_model`.
+fn abrir(mut modelo: Model) -> Result<(ModeloLivre, Vec<Reparo>), ErroLivre> {
+    numeros_finitos(None, &modelo)?;
+    checar_componentes(&modelo)?;
+    checar_expansao(&modelo)?;
+    let mut reparos = Vec::new();
+    if limpar_prazos(&mut modelo) {
+        reparos.push(Reparo::PrazoSobrando);
+    }
+    if modelo.repair_ids() {
+        reparos.push(Reparo::Ids);
+    }
+    let raiz = Raiz {
+        defs: modelo.definitions.keys().copied().collect(),
+        materiais: modelo.materials.keys().cloned().collect(),
+    };
+    reparar_nivel(&mut modelo, &raiz, "", &mut reparos);
+    verificar(&modelo, &modelo)?;
+    let medidas = medir(&modelo);
+    if medidas.maior > LIMITE_COORDENADA_M {
+        reparos.push(Reparo::CoordenadaAcima {
+            metros: medidas.maior,
+        });
+    }
+    if let Some((metros, id)) = medidas.pior.filter(|_| medidas.ruins > 0) {
+        reparos.push(Reparo::FaceEstreitaAntiga {
+            id,
+            metros,
+            quantas: medidas.ruins,
+        });
+    }
+    Ok((ModeloLivre { modelo }, reparos))
+}
+
 /// Roda a alteração com o prazo, quando há. No alvo wasm32 o prazo é ignorado (ver a documentação do módulo).
 #[cfg(not(target_arch = "wasm32"))]
 fn executar<T>(
     m: &mut Model,
+    antes: &Model,
     prazo: Option<Duration>,
     manter_solido: bool,
+    caminho: Caminho,
     f: impl FnOnce(&mut Model) -> anyhow::Result<T>,
 ) -> Result<T, ErroLivre> {
     let Some(limite) = prazo.map(|d| d.min(PRAZO_MAXIMO)) else {
         // sem prazo próprio: pode haver um prazo da thread (de quem chamou), e o estouro conta como prazo
-        let r = rodar(m, manter_solido, f);
+        let r = rodar(m, antes, manter_solido, caminho, f);
         return match r {
             Err(_) if m.over_deadline() => Err(ErroLivre::PrazoEstourado),
             outro => outro,
@@ -359,7 +486,7 @@ fn executar<T>(
     // com prazo, o relógio já passou quando `f` terminou? É isso que separa o prazo de um erro comum
     let (resultado, passou) = deadline::scope(limite, || {
         m.with_deadline(Some(limite), |m| {
-            let r = rodar(m, manter_solido, f);
+            let r = rodar(m, antes, manter_solido, caminho, f);
             let passou = m.over_deadline();
             (r, passou)
         })
@@ -375,23 +502,93 @@ fn executar<T>(
 #[cfg(target_arch = "wasm32")]
 fn executar<T>(
     m: &mut Model,
+    antes: &Model,
     prazo: Option<Duration>,
     manter_solido: bool,
+    caminho: Caminho,
     f: impl FnOnce(&mut Model) -> anyhow::Result<T>,
 ) -> Result<T, ErroLivre> {
     let _ = prazo;
-    rodar(m, manter_solido, f)
+    rodar(m, antes, manter_solido, caminho, f)
 }
 
-/// Roda `f`. Com `manter_solido`, `f` vai dentro de `keep_closed`, e a casca que fica do avesso é recusada.
+/// Roda `f`. Com `manter_solido`, a casca fechada que fica do avesso é recusada e um sólido fechado que abre também.
+/// `antes` é o modelo como estava (o original da porta; `m` é o rascunho).
 fn rodar<T>(
     m: &mut Model,
+    antes: &Model,
     manter_solido: bool,
+    caminho: Caminho,
     f: impl FnOnce(&mut Model) -> anyhow::Result<T>,
 ) -> Result<T, ErroLivre> {
     if !manter_solido {
         return f(m).map_err(|e| ErroLivre::Operacao(format!("{e:#}")));
     }
+    match caminho {
+        Caminho::Curto => rodar_curto(m, antes, f),
+        #[cfg(test)]
+        Caminho::Completo => rodar_completo(m, f),
+    }
+}
+
+/// O caminho de produção. O estado de antes só é olhado quando a operação já falhou (para achar o grupo que abriu), e
+/// as cascas do avesso só são comparadas no que a operação mexeu (ver `avessas`).
+fn rodar_curto<T>(
+    m: &mut Model,
+    antes: &Model,
+    f: impl FnOnce(&mut Model) -> anyhow::Result<T>,
+) -> Result<T, ErroLivre> {
+    let mut valor: Option<T> = None;
+    let mut erro: Option<anyhow::Error> = None;
+    let r = m.keep_closed(|m| match f(m) {
+        Ok(v) => {
+            valor = Some(v);
+            Ok(())
+        }
+        Err(e) => {
+            erro = Some(e);
+            Err(anyhow!("a operação foi recusada"))
+        }
+    });
+    if let Some(e) = erro {
+        return Err(ErroLivre::Operacao(format!("{e:#}")));
+    }
+    if r.is_err() {
+        // o núcleo recusou por causa do sólido (a mensagem dele é em inglês, e não é usada)
+        return Err(ErroLivre::SolidoAberto {
+            grupo: grupo_que_abriu(antes, m),
+        });
+    }
+    let valor =
+        valor.ok_or_else(|| ErroLivre::Interno("a operação não devolveu valor".to_string()))?;
+    let (depois, primeira) = avessas(m, Some(antes));
+    // só se há casca do avesso depois é que vale olhar o que já havia antes (ela não pode ser mais que antes)
+    if depois > 0 && depois > avessas(antes, Some(m)).0 {
+        return Err(ErroLivre::SolidoAvesso {
+            face: primeira.unwrap_or(0),
+        });
+    }
+    Ok(valor)
+}
+
+/// Grupo (ou `None`, o solto) que tem aresta aberta depois e não tinha antes. O menor, pela ordem do núcleo.
+fn grupo_que_abriu(antes: &Model, depois: &Model) -> Option<Id> {
+    let abertos_antes = antes.open_edges_by_group();
+    let abertos_depois = depois.open_edges_by_group();
+    abertos_depois
+        .iter()
+        .filter(|(g, n)| **n > 0 && abertos_antes.get(*g).copied().unwrap_or(0) == 0)
+        .map(|(g, _)| *g)
+        .min()
+        .flatten()
+}
+
+/// A referência do teste diferencial: confere o modelo inteiro antes e depois, como era antes da otimização.
+#[cfg(test)]
+fn rodar_completo<T>(
+    m: &mut Model,
+    f: impl FnOnce(&mut Model) -> anyhow::Result<T>,
+) -> Result<T, ErroLivre> {
     let abertos_antes = m.open_edges_by_group();
     let (avessas_antes, _) = cascas_avessas(m);
     let mut valor: Option<T> = None;
@@ -410,8 +607,6 @@ fn rodar<T>(
         return Err(ErroLivre::Operacao(format!("{e:#}")));
     }
     if r.is_err() {
-        // o núcleo recusou por causa do sólido (a mensagem dele é em inglês, e não é usada): o grupo é o que estava
-        // fechado e ficou com aresta aberta
         let abertos_depois = m.open_edges_by_group();
         let grupo = abertos_depois
             .iter()
@@ -432,7 +627,9 @@ fn rodar<T>(
     Ok(valor)
 }
 
-/// Quantas cascas fechadas (do modelo e de cada componente) estão do avesso, e uma face de uma delas.
+/// Quantas cascas fechadas (do modelo e de cada componente) estão do avesso, e uma face de uma delas. Só para o
+/// caminho completo.
+#[cfg(test)]
 fn cascas_avessas(m: &Model) -> (usize, Option<Id>) {
     let mut total = 0usize;
     let mut primeira = None;
@@ -448,6 +645,98 @@ fn cascas_avessas(m: &Model) -> (usize, Option<Id>) {
         }
     }
     (total, primeira)
+}
+
+/// Cascas fechadas do avesso no que a operação mexeu, em `m` (comparado com `outro`, o outro estado). Só o que mudou
+/// entra: num grupo que não mudou, as cascas são as mesmas nos dois estados, então não mudam a diferença. Um componente
+/// com o mesmo `Arc` não é olhado. Devolve o total e uma face da primeira casca (na ordem do núcleo).
+///
+/// Chamada para o estado de depois e para o de antes: a comparação é `depois > antes`.
+fn avessas(m: &Model, outro: Option<&Model>) -> (usize, Option<Id>) {
+    let escopo = outro.map_or_else(FixScope::all, |o| escopo_mudado(m, o));
+    let cascas = m.solid_check(&escopo).inward_shells;
+    let mut total = cascas.len();
+    let mut primeira = cascas.first().map(|s| s.id);
+    for (id, d) in &m.definitions {
+        let par = outro.and_then(|o| o.definitions.get(id));
+        if par.is_some_and(|p| Arc::ptr_eq(&p.model, &d.model)) {
+            continue;
+        }
+        // componente novo (ou sem par) conta inteiro; um que mudou conta o que mudou
+        let (n, f) = avessas(&d.model, par.map(|p| &*p.model));
+        total += n;
+        primeira = primeira.or(f);
+    }
+    (total, primeira)
+}
+
+/// O escopo das checagens de sólido entre `a` e `b`: os grupos cujo conteúdo mudou. Se não dá para dizer (o cadastro de
+/// grupos ou as tags de bloqueio mudaram, ou um ponto é usado por faces de grupos diferentes, o que liga grupos entre
+/// si), o escopo é o modelo inteiro. É simétrica: `escopo_mudado(a, b)` e `escopo_mudado(b, a)` são iguais.
+fn escopo_mudado(a: &Model, b: &Model) -> FixScope {
+    if a.groups != b.groups
+        || a.locked_tags != b.locked_tags
+        || grupos_de_pontos_cruzam(a)
+        || grupos_de_pontos_cruzam(b)
+    {
+        return FixScope::all();
+    }
+    FixScope {
+        groups: Some(grupos_mudados(a, b)),
+    }
+}
+
+/// Os grupos com alguma face diferente (ou sumida, ou nova) entre `a` e `b`, e os das faces que usam um ponto que mudou
+/// ou sumiu (mudar um ponto muda a forma das faces que o usam, mesmo com a face igual).
+fn grupos_mudados(a: &Model, b: &Model) -> BTreeSet<Option<Id>> {
+    let mut grupos = BTreeSet::new();
+    let mut pontos: HashSet<Id> = HashSet::new();
+    for (id, v) in &b.vertices {
+        if a.vertices.get(id) != Some(v) {
+            pontos.insert(*id);
+        }
+    }
+    for id in a.vertices.keys() {
+        if !b.vertices.contains_key(id) {
+            pontos.insert(*id);
+        }
+    }
+    for (id, f) in &b.faces {
+        if a.faces.get(id) != Some(f) {
+            grupos.insert(f.group);
+            if let Some(af) = a.faces.get(id) {
+                grupos.insert(af.group);
+            }
+        }
+    }
+    for (id, f) in &a.faces {
+        if !b.faces.contains_key(id) {
+            grupos.insert(f.group);
+        }
+    }
+    if !pontos.is_empty() {
+        for f in a.faces.values().chain(b.faces.values()) {
+            if f.loops().any(|l| l.iter().any(|v| pontos.contains(v))) {
+                grupos.insert(f.group);
+            }
+        }
+    }
+    grupos
+}
+
+/// Algum ponto é usado por faces de grupos diferentes? (Então as checagens de sólido não se separam por grupo.)
+fn grupos_de_pontos_cruzam(m: &Model) -> bool {
+    let mut dono: HashMap<Id, Option<Id>> = HashMap::new();
+    for f in m.faces.values() {
+        for l in f.loops() {
+            for v in l {
+                if *dono.entry(*v).or_insert(f.group) != f.group {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn mensagem_do_panico(pano: &(dyn Any + Send)) -> String {
@@ -477,8 +766,9 @@ fn tem_prazo(m: &Model) -> bool {
 }
 
 /// Checagens de um modelo depois de uma alteração. `antes` é o modelo de antes: as checagens que proíbem piorar
-/// (faces estreitas ou sem área, coordenada fora do limite, expansão e tamanho) só recusam o que a operação cria ou
-/// aumenta. Para um modelo que se confere sozinho, passe o mesmo modelo nos dois lugares.
+/// (faces estreitas ou sem área, coordenada fora do limite, e tamanho) só recusam o que a operação cria ou aumenta,
+/// com tolerância relativa de `TOLERANCIA_RELATIVA`. Para um modelo que se confere sozinho, passe o mesmo modelo nos
+/// dois lugares.
 pub fn verificar(antes: &Model, depois: &Model) -> Result<(), ErroLivre> {
     let mesmo = std::ptr::eq(antes, depois);
     let anterior = if mesmo { None } else { Some(antes) };
@@ -486,7 +776,7 @@ pub fn verificar(antes: &Model, depois: &Model) -> Result<(), ErroLivre> {
     integridade(anterior, depois)?;
     colocacoes(anterior, depois)?;
     checar_componentes(depois)?;
-    checar_expansao(anterior, depois)?;
+    checar_expansao(depois)?;
     let md = medir(depois);
     let ma = if mesmo {
         md.clone()
@@ -496,13 +786,14 @@ pub fn verificar(antes: &Model, depois: &Model) -> Result<(), ErroLivre> {
         Medidas::vazia()
     };
     // a coordenada vem antes do `check_sane` do núcleo, que recusa acima de 1e9 com uma mensagem genérica
-    if md.maior > LIMITE_COORDENADA_M && md.maior > ma.maior {
+    if md.maior > LIMITE_COORDENADA_M && md.maior > ma.maior * (1.0 + TOLERANCIA_RELATIVA) {
         return Err(ErroLivre::ForaDoLimite { metros: md.maior });
     }
     depois
         .check_sane_with(false)
         .map_err(|e| ErroLivre::Inconsistente(format!("{e:#}")))?;
-    let piorou = md.ruins > ma.ruins || (md.menor < LARGURA_MINIMA_M && md.menor < ma.menor);
+    let piorou = md.ruins > ma.ruins
+        || (abaixo_do_minimo(md.menor) && md.menor < ma.menor * (1.0 - TOLERANCIA_RELATIVA));
     if let Some((w, id)) = md.pior.filter(|_| piorou) {
         return Err(if w == 0.0 {
             ErroLivre::FaceDegenerada { face: id }
@@ -532,6 +823,11 @@ fn ja_conferida(antes: Option<&Model>, id: Id, d: &Definition) -> bool {
     antes
         .and_then(|a| a.definitions.get(&id))
         .is_some_and(|ad| Arc::ptr_eq(&ad.model, &d.model))
+}
+
+/// Largura abaixo do mínimo, com a tolerância relativa (a conta de uma face movida não pode cruzar o mínimo por arredondamento).
+fn abaixo_do_minimo(largura: f64) -> bool {
+    largura < LARGURA_MINIMA_M * (1.0 - TOLERANCIA_RELATIVA)
 }
 
 fn numeros_finitos(antes: Option<&Model>, m: &Model) -> Result<(), ErroLivre> {
@@ -604,7 +900,7 @@ fn integridade_nivel(antes: Option<&Model>, m: &Model) -> Result<(), ErroLivre> 
                 "a face {id} tem menos de 3 cantos"
             )));
         }
-        for laco in std::iter::once(&f.outer).chain(f.holes.iter()) {
+        for laco in f.loops() {
             let mut s = laco.clone();
             s.sort_unstable();
             if s.windows(2).any(|w| w[0] == w[1]) {
@@ -657,6 +953,7 @@ fn colocacoes(antes: Option<&Model>, m: &Model) -> Result<(), ErroLivre> {
 /// maior) e determinante que não é zero em relação ao cubo da maior escala.
 fn matriz_ok(t: &DMat4) -> bool {
     let (a, b, c, w) = (t.x_axis, t.y_axis, t.z_axis, t.w_axis);
+    // a última linha da matriz são as quatro componentes `.w` das colunas: todas têm de ser (0, 0, 0, 1)
     if a.w.abs() > TOLERANCIA_MATRIZ
         || b.w.abs() > TOLERANCIA_MATRIZ
         || c.w.abs() > TOLERANCIA_MATRIZ
@@ -750,18 +1047,15 @@ fn resolve<'a>(raiz: &'a Model, m: &'a Model, def: Id) -> Option<&'a Definition>
 }
 
 /// Expansão das colocações (cópias contadas), com o teto `LIMITE_EXPANDIDO`. Antes de qualquer caixa envolvente, que
-/// só é calculada se isto passar.
-fn checar_expansao(antes: Option<&Model>, m: &Model) -> Result<(), ErroLivre> {
+/// só é calculada se isto passar. Um modelo que passa do teto não abre e não pode ser alterado, então não há
+/// "modelo que já estava acima" a comparar.
+fn checar_expansao(m: &Model) -> Result<(), ErroLivre> {
     let n = match m.expanded_count() {
         Ok(n) => n,
         Err(NestProblem::Loop(nome)) => return Err(ErroLivre::PecaDentroDeSi { nome }),
         Err(NestProblem::TooDeep) => return Err(ErroLivre::AninhamentoDemais { limite: MAX_NEST }),
     };
-    if n <= LIMITE_EXPANDIDO {
-        return Ok(());
-    }
-    let anterior = antes.and_then(|a| a.expanded_count().ok()).unwrap_or(0);
-    if n > anterior {
+    if n > LIMITE_EXPANDIDO {
         return Err(ErroLivre::ExpansaoGrande {
             copias: n,
             limite: LIMITE_EXPANDIDO,
@@ -807,7 +1101,7 @@ impl Medidas {
     }
 
     fn registra(&mut self, id: Id, largura: f64) {
-        if largura < LARGURA_MINIMA_M {
+        if abaixo_do_minimo(largura) {
             self.ruins += 1;
         }
         self.menor = self.menor.min(largura);
@@ -1004,8 +1298,245 @@ fn canto(lo: DVec3, hi: DVec3, k: usize) -> DVec3 {
     )
 }
 
+// ----- limpeza ----------------------------------------------------------------------------------------------------
+
+/// Os laços de uma face: o contorno e cada furo.
+fn lacos(f: &Face) -> impl Iterator<Item = &Vec<Id>> {
+    f.loops()
+}
+
+/// Os pares de pontos seguidos de um laço (cíclico).
+fn pares(laco: &[Id]) -> impl Iterator<Item = (Id, Id)> + '_ {
+    (0..laco.len()).map(move |i| (laco[i], laco[(i + 1) % laco.len()]))
+}
+
+/// Todos os pontos de uma face existem no modelo? (Se não, a face tem referência quebrada: não é a limpeza que a conserta.)
+fn pontos_existem(m: &Model, f: &Face) -> bool {
+    lacos(f).all(|l| l.iter().all(|v| m.vertices.contains_key(v)))
+}
+
+/// Um laço tem defeito que a limpeza tira: canto repetido em seguida (cíclico) ou espora `a, b, a` (cíclico).
+fn laco_sujo(v: &[Id]) -> bool {
+    let n = v.len();
+    (0..n).any(|i| v[i] == v[(i + 1) % n] || (n >= 3 && v[i] == v[(i + 2) % n]))
+}
+
+/// Tira do laço os cantos repetidos em seguida e as espora (`a, b, a` vira `a`), até não sobrar nenhum. Não muda a
+/// área: o que sai tem área zero.
+fn limpar_laco(laco: &[Id]) -> Vec<Id> {
+    let mut v = laco.to_vec();
+    loop {
+        let n = v.len();
+        if let Some(i) = (0..n).find(|&i| v[i] == v[(i + 1) % n]) {
+            v.remove((i + 1) % n);
+            continue;
+        }
+        if n >= 3
+            && let Some(i) = (0..n).find(|&i| v[i] == v[(i + 2) % n])
+        {
+            let (b, a2) = ((i + 1) % n, (i + 2) % n);
+            let (alto, baixo) = if b > a2 { (b, a2) } else { (a2, b) };
+            v.remove(alto);
+            v.remove(baixo);
+            continue;
+        }
+        return v;
+    }
+}
+
+/// A face precisa de limpeza? (Com todos os pontos existentes; sem eles, a referência quebrada é outro caso.)
+fn precisa_cantos(m: &Model, f: &Face) -> bool {
+    if !pontos_existem(m, f) {
+        return false;
+    }
+    f.outer.len() < 3
+        || laco_sujo(&f.outer)
+        || f.holes.iter().any(|h| {
+            laco_sujo(h) || h.len() < 3 || geom::area(&pontos(m, h, DMat4::IDENTITY)) == 0.0
+        })
+}
+
+/// Limpeza dos cantos de um nível: canto repetido em seguida e espora saem do contorno e dos furos; furo sem área
+/// sai; face com menos de três cantos sai. Só mexe nas faces que têm defeito (o resto fica como está).
+fn limpar_cantos(m: &mut Model, onde: &str, rel: &mut Vec<Reparo>) {
+    let ids: Vec<Id> = m
+        .faces
+        .iter()
+        .filter(|(_, f)| precisa_cantos(m, f))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        let f = m.faces[&id].clone();
+        let mut novo = f.clone();
+        let mut motivos: Vec<&'static str> = Vec::new();
+        if laco_sujo(&f.outer) {
+            novo.outer = limpar_laco(&f.outer);
+            motivos.push(MOTIVO_CANTO);
+        }
+        novo.holes = Vec::new();
+        for h in &f.holes {
+            let limpo = if laco_sujo(h) {
+                limpar_laco(h)
+            } else {
+                h.clone()
+            };
+            if limpo.len() < 3 || geom::area(&pontos(m, &limpo, DMat4::IDENTITY)) == 0.0 {
+                if !motivos.contains(&MOTIVO_FURO) {
+                    motivos.push(MOTIVO_FURO);
+                }
+            } else {
+                if laco_sujo(h) && !motivos.contains(&MOTIVO_CANTO) {
+                    motivos.push(MOTIVO_CANTO);
+                }
+                novo.holes.push(limpo);
+            }
+        }
+        if novo.outer.len() < 3 {
+            m.faces.remove(&id);
+            rel.push(Reparo::Face {
+                id,
+                motivo: "menos de três cantos",
+                onde: onde.to_string(),
+            });
+            continue;
+        }
+        if !motivos.is_empty() {
+            rel.push(Reparo::Limpeza {
+                id,
+                motivo: motivos.join(" e "),
+                onde: onde.to_string(),
+            });
+        }
+        m.faces.insert(id, novo);
+    }
+}
+
+/// As arestas que faltam: dois pontos seguidos de uma face sem aresta entre eles. Cria a aresta (com o grupo da face).
+/// Não mexe em face com referência quebrada.
+fn criar_arestas(m: &mut Model, onde: &str, rel: &mut Vec<Reparo>) {
+    let mut existentes: HashSet<(Id, Id)> = m
+        .edges
+        .values()
+        .map(|e| (e.a.min(e.b), e.a.max(e.b)))
+        .collect();
+    let ids: Vec<Id> = m.faces.keys().copied().collect();
+    for fid in ids {
+        let (grupo, faltam) = {
+            let f = &m.faces[&fid];
+            if !pontos_existem(m, f) {
+                continue;
+            }
+            let faltam: Vec<(Id, Id)> = lacos(f)
+                .flat_map(|l| pares(l))
+                .filter(|&(a, b)| a != b && !existentes.contains(&(a.min(b), a.max(b))))
+                .collect();
+            (f.group, faltam)
+        };
+        for (a, b) in faltam {
+            if existentes.contains(&(a.min(b), a.max(b))) {
+                continue;
+            }
+            let Some(id) = m.next_id.checked_add(1) else {
+                // sem id livre a face fica sem a aresta, e `verificar` a recusa
+                return;
+            };
+            m.next_id = id;
+            m.edges.insert(
+                id,
+                Edge {
+                    a,
+                    b,
+                    group: grupo,
+                    soft: false,
+                    curve: None,
+                    hidden: false,
+                    seam: false,
+                },
+            );
+            existentes.insert((a.min(b), a.max(b)));
+            rel.push(Reparo::ArestaCriada {
+                id,
+                face: fid,
+                onde: onde.to_string(),
+            });
+        }
+    }
+}
+
+/// Algum componente (ou a raiz) tem o que a limpeza tira? Leitura só: um componente limpo não é copiado.
+fn precisa_limpar(m: &Model) -> bool {
+    let existentes: HashSet<(Id, Id)> = m
+        .edges
+        .values()
+        .map(|e| (e.a.min(e.b), e.a.max(e.b)))
+        .collect();
+    let defeito_de_face = m.faces.values().any(|f| {
+        precisa_cantos(m, f)
+            || (pontos_existem(m, f)
+                && lacos(f).any(|l| {
+                    pares(l).any(|(a, b)| a != b && !existentes.contains(&(a.min(b), a.max(b))))
+                }))
+    });
+    defeito_de_face || m.definitions.values().any(|d| precisa_limpar(&d.model))
+}
+
+/// A limpeza da porta: cantos, arestas que faltam, e o mesmo em cada componente que tem defeito. Não relata nada (o
+/// que sobra errado vai para `verificar`).
+fn limpar_modelo(m: &mut Model) {
+    let mut sem_relato = Vec::new();
+    limpar_cantos(m, "", &mut sem_relato);
+    criar_arestas(m, "", &mut sem_relato);
+    for d in m.definitions.values_mut() {
+        if precisa_limpar(&d.model) {
+            limpar_modelo(Arc::make_mut(&mut d.model));
+        }
+    }
+}
+
+/// Cortes dos grupos que estão dentro de si mesmos (direta ou indiretamente): o pai do grupo onde o ciclo fecha sai,
+/// e ele fica no nível de cima. Devolve os grupos cortados.
+fn cortar_ciclos_de_grupos(m: &mut Model) -> Vec<Id> {
+    // 1: no caminho que está sendo seguido; 2: já visto
+    let mut estado: HashMap<Id, u8> = HashMap::new();
+    let mut cortados = Vec::new();
+    let ids: Vec<Id> = m.groups.keys().copied().collect();
+    for g0 in ids {
+        if estado.contains_key(&g0) {
+            continue;
+        }
+        let mut caminho = Vec::new();
+        let mut atual = Some(g0);
+        while let Some(g) = atual {
+            if estado.get(&g) == Some(&2) {
+                break;
+            }
+            if estado.get(&g) == Some(&1) {
+                if let Some(gr) = m.groups.get_mut(&g) {
+                    gr.parent = None;
+                }
+                cortados.push(g);
+                break;
+            }
+            estado.insert(g, 1);
+            caminho.push(g);
+            atual = m.groups.get(&g).and_then(|x| x.parent);
+        }
+        for g in caminho {
+            estado.insert(g, 2);
+        }
+    }
+    cortados
+}
+
+/// O que os componentes da raiz podem usar: as definições e os materiais da raiz (um componente não tem os seus próprios
+/// só para isso, segue a tabela da raiz, como o núcleo).
+struct Raiz {
+    defs: BTreeSet<Id>,
+    materiais: BTreeSet<String>,
+}
+
 /// Conserta o que dá para consertar num modelo que se abre e relata cada conserto. Não mexe em nada que já é são.
-fn reparar_nivel(m: &mut Model, raiz_defs: &BTreeSet<Id>, onde: &str, out: &mut Vec<Reparo>) {
+fn reparar_nivel(m: &mut Model, raiz: &Raiz, onde: &str, out: &mut Vec<Reparo>) {
     if let Some(g) = m.active_group.filter(|g| !m.groups.contains_key(g)) {
         m.active_group = None;
         out.push(Reparo::GrupoAtivo { id: g });
@@ -1019,6 +1550,12 @@ fn reparar_nivel(m: &mut Model, raiz_defs: &BTreeSet<Id>, onde: &str, out: &mut 
                 onde: onde.to_string(),
             });
         }
+    }
+    for id in cortar_ciclos_de_grupos(m) {
+        out.push(Reparo::CicloDeGrupos {
+            id,
+            onde: onde.to_string(),
+        });
     }
     for (id, v) in m.vertices.iter_mut() {
         if v.group.is_some_and(|g| !grupos.contains(&g)) {
@@ -1060,6 +1597,23 @@ fn reparar_nivel(m: &mut Model, raiz_defs: &BTreeSet<Id>, onde: &str, out: &mut 
             });
         }
     }
+    // face com ponto que não existe: sai (a limpeza não tem como consertar)
+    let quebradas: Vec<Id> = m
+        .faces
+        .iter()
+        .filter(|(_, f)| !pontos_existem(m, f))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in quebradas {
+        m.faces.remove(&id);
+        out.push(Reparo::Face {
+            id,
+            motivo: "referência quebrada",
+            onde: onde.to_string(),
+        });
+    }
+    limpar_cantos(m, onde, out);
+    // o que a limpeza não tira: face sem área e canto repetido que não está em seguida
     let tirar: Vec<(Id, &'static str)> = m
         .faces
         .iter()
@@ -1073,6 +1627,7 @@ fn reparar_nivel(m: &mut Model, raiz_defs: &BTreeSet<Id>, onde: &str, out: &mut 
             onde: onde.to_string(),
         });
     }
+    criar_arestas(m, onde, out);
     for (id, f) in m.faces.iter_mut() {
         if f.group.is_some_and(|g| !grupos.contains(&g)) {
             f.group = None;
@@ -1082,17 +1637,32 @@ fn reparar_nivel(m: &mut Model, raiz_defs: &BTreeSet<Id>, onde: &str, out: &mut 
             });
         }
     }
-    let tirar: Vec<Id> = m
+    // colocações: a definição não existe, ou a matriz não é afim, é singular ou tem eixo sem escala
+    let tirar: Vec<(Id, bool)> = m
         .instances
         .iter()
-        .filter(|(_, i)| !raiz_defs.contains(&i.def) && !m.definitions.contains_key(&i.def))
-        .map(|(id, _)| *id)
+        .filter_map(|(id, i)| {
+            if !raiz.defs.contains(&i.def) && !m.definitions.contains_key(&i.def) {
+                Some((*id, false))
+            } else if !matriz_ok(&i.transform) {
+                Some((*id, true))
+            } else {
+                None
+            }
+        })
         .collect();
-    for id in tirar {
+    for (id, por_matriz) in tirar {
         m.instances.remove(&id);
-        out.push(Reparo::Peca {
-            id,
-            onde: onde.to_string(),
+        out.push(if por_matriz {
+            Reparo::Colocacao {
+                id,
+                onde: onde.to_string(),
+            }
+        } else {
+            Reparo::Peca {
+                id,
+                onde: onde.to_string(),
+            }
         });
     }
     for (id, i) in m.instances.iter_mut() {
@@ -1104,12 +1674,62 @@ fn reparar_nivel(m: &mut Model, raiz_defs: &BTreeSet<Id>, onde: &str, out: &mut 
             });
         }
     }
+    // material que não existe (nem na raiz, para um componente): a face fica sem material
+    let sem_material: Vec<(Id, String)> = m
+        .faces
+        .iter()
+        .filter_map(|(id, f)| {
+            f.material
+                .as_ref()
+                .filter(|n| !m.materials.contains_key(*n) && !raiz.materiais.contains(*n))
+                .map(|n| (*id, n.clone()))
+        })
+        .collect();
+    for (id, nome) in sem_material {
+        if let Some(f) = m.faces.get_mut(&id) {
+            f.material = None;
+        }
+        out.push(Reparo::Material {
+            id,
+            nome,
+            onde: onde.to_string(),
+        });
+    }
+    // subdivisão de grupo que não existe, e classe de entidade que não existe
+    let sobra: Vec<Id> = m
+        .cages
+        .keys()
+        .filter(|id| !grupos.contains(id))
+        .copied()
+        .collect();
+    for id in sobra {
+        m.cages.remove(&id);
+        out.push(Reparo::Sobra {
+            o_que: "a subdivisão do grupo",
+            id,
+            onde: onde.to_string(),
+        });
+    }
+    let sobra: Vec<Id> = m
+        .classes
+        .keys()
+        .filter(|id| !grupos.contains(id) && !m.instances.contains_key(id))
+        .copied()
+        .collect();
+    for id in sobra {
+        m.classes.remove(&id);
+        out.push(Reparo::Sobra {
+            o_que: "a classe de",
+            id,
+            onde: onde.to_string(),
+        });
+    }
     for d in m.definitions.values_mut() {
         let mut copia = (*d.model).clone();
         let mut sub = Vec::new();
         reparar_nivel(
             &mut copia,
-            raiz_defs,
+            raiz,
             &format!(" (no componente \"{}\")", d.name),
             &mut sub,
         );
@@ -1120,21 +1740,16 @@ fn reparar_nivel(m: &mut Model, raiz_defs: &BTreeSet<Id>, onde: &str, out: &mut 
     }
 }
 
-/// Por que uma face deve sair ao abrir o modelo (ou `None`, se ela pode ficar).
+/// Por que uma face deve sair ao abrir o modelo, depois da limpeza (ou `None`, se ela pode ficar). A limpeza já tirou
+/// cantos repetidos em seguida, espora, furos sem área e faces com menos de três cantos.
 fn motivo_face(m: &Model, f: &Face) -> Option<&'static str> {
-    let laços: Vec<&[Id]> = std::iter::once(f.outer.as_slice())
-        .chain(f.holes.iter().map(Vec::as_slice))
-        .collect();
-    if laços.iter().any(|l| l.len() < 3) {
+    if f.outer.len() < 3 || f.holes.iter().any(|h| h.len() < 3) {
         return Some("menos de três cantos");
     }
-    if laços
-        .iter()
-        .any(|l| l.iter().any(|v| !m.vertices.contains_key(v)))
-    {
+    if !pontos_existem(m, f) {
         return Some("referência quebrada");
     }
-    if laços.iter().any(|l| {
+    if lacos(f).any(|l| {
         let mut s = l.to_vec();
         s.sort_unstable();
         s.windows(2).any(|w| w[0] == w[1])
@@ -1151,4 +1766,139 @@ fn motivo_face(m: &Model, f: &Face) -> Option<&'static str> {
         return Some("furo sem área");
     }
     None
+}
+
+#[cfg(test)]
+mod diferencial {
+    //! Teste diferencial: o caminho curto de `operar_mantendo_solido` tem de responder igual ao completo (a referência
+    //! antiga, com o modelo inteiro conferido antes e depois) num fuzz de semente fixa.
+    use super::*;
+    use sketchcraft::csg::{self, Poly};
+
+    fn p(x: f64, y: f64, z: f64) -> DVec3 {
+        DVec3::new(x, y, z)
+    }
+
+    fn caixa(x: f64, y: f64, z: f64, w: f64, d: f64, h: f64) -> Vec<Poly> {
+        let base = [
+            p(x, y, z),
+            p(x + w, y, z),
+            p(x + w, y + d, z),
+            p(x, y + d, z),
+        ];
+        csg::prism(&base, p(0.0, 0.0, h), None)
+    }
+
+    /// Gerador de semente fixa (xorshift): a mesma sequência em toda execução.
+    struct Semente(u64);
+
+    impl Semente {
+        fn proximo(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn ate(&mut self, n: u64) -> usize {
+            (self.proximo() % n) as usize
+        }
+    }
+
+    /// Um passo do fuzz. Os de sólido (puxar, mover) são os que passam pela porta que estamos comparando.
+    #[derive(Clone, Copy, Debug)]
+    enum Passo {
+        Puxar(usize, f64),
+        Mover(f64, f64),
+        Linha(DVec3, DVec3),
+    }
+
+    fn aplica_solido(m: &mut Model, grupo: Id, passo: Passo) -> anyhow::Result<()> {
+        match passo {
+            Passo::Puxar(k, d) => {
+                let faces: Vec<Id> = m.faces.keys().copied().collect();
+                if faces.is_empty() {
+                    return Ok(());
+                }
+                let f = faces[k % faces.len()];
+                m.pushpull(f, d).map(|_| ())
+            }
+            Passo::Mover(dx, dy) => m.translate(&[grupo], p(dx, dy, 0.0)).map(|_| ()),
+            Passo::Linha(a, b) => {
+                m.active_group = Some(grupo);
+                let r = m.draw_line(a, b).map(|_| ());
+                m.active_group = None;
+                r
+            }
+        }
+    }
+
+    #[test]
+    fn caminho_curto_responde_igual_ao_completo_em_fuzz_de_semente_fixa() {
+        let (mut aceitos, mut recusados) = (0usize, 0usize);
+        let mut motivos: BTreeSet<String> = BTreeSet::new();
+        for seq in 0..120u64 {
+            let mut r =
+                Semente(0x9E37_79B9_7F4A_7C15 ^ (seq + 1).wrapping_mul(0xD134_2543_DE82_EF95));
+            let mut livre = ModeloLivre::novo();
+            let g = livre
+                .operar(None, |m| {
+                    csg::to_group(m, &caixa(0.0, 0.0, 0.0, 1.0, 1.0, 0.5), "c")
+                })
+                .expect("a caixa entra");
+            for _ in 0..12 {
+                let passo = match r.ate(10) {
+                    0..=3 => {
+                        let d = [0.1, -0.1, 0.2, -0.3, -0.5, -0.7, 0.05][r.ate(7)];
+                        Passo::Puxar(r.ate(1000), d)
+                    }
+                    4 => Passo::Mover(r.ate(5) as f64 * 0.05 - 0.1, r.ate(5) as f64 * 0.05 - 0.1),
+                    _ => {
+                        let a = p(r.ate(6) as f64 * 0.2, r.ate(6) as f64 * 0.2, 0.5);
+                        let b = p(r.ate(6) as f64 * 0.2, r.ate(6) as f64 * 0.2, 0.5);
+                        if a == b {
+                            continue;
+                        }
+                        Passo::Linha(a, b)
+                    }
+                };
+                if let Passo::Linha(..) = passo {
+                    let _ = livre.operar(None, |m| aplica_solido(m, g, passo));
+                    continue;
+                }
+                let mut curto = livre.clone();
+                let mut completo = livre.clone();
+                let rc = curto.operar_mantendo_solido(None, |m| aplica_solido(m, g, passo));
+                let rf =
+                    completo.operar_mantendo_solido_completo(None, |m| aplica_solido(m, g, passo));
+                assert_eq!(rc, rf, "passo {passo:?} na semente {seq}");
+                match &rc {
+                    Ok(()) => {
+                        assert_eq!(
+                            serde_json::to_string(curto.modelo()).expect("serializa"),
+                            serde_json::to_string(completo.modelo()).expect("serializa"),
+                            "modelos diferentes depois do passo {passo:?} na semente {seq}"
+                        );
+                        aceitos += 1;
+                    }
+                    Err(e) => {
+                        recusados += 1;
+                        let nome = format!("{e:?}");
+                        motivos
+                            .insert(nome.split(['(', ' ', '{']).next().unwrap_or("").to_string());
+                    }
+                }
+                livre = curto;
+            }
+        }
+        assert!(aceitos > 100, "poucos passos aceitos: {aceitos}");
+        assert!(
+            recusados > 0,
+            "nenhum passo recusado: o fuzz não exercita a recusa"
+        );
+        assert!(
+            motivos.contains("SolidoAberto") || motivos.contains("SolidoAvesso"),
+            "o fuzz não chegou a recusar por sólido: {motivos:?}"
+        );
+    }
 }

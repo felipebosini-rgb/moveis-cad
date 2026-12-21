@@ -10,6 +10,6 @@ pub mod seguro;
 pub mod unidades;
 
 pub use seguro::{
-    ErroLivre, LARGURA_MINIMA_M, LIMITE_COORDENADA_M, LIMITE_ENTIDADES, LIMITE_EXPANDIDO,
-    ModeloLivre, Reparo, contar_entidades, verificar,
+    ErroAbertura, ErroLivre, LARGURA_MINIMA_M, LIMITE_COORDENADA_M, LIMITE_ENTIDADES,
+    LIMITE_EXPANDIDO, ModeloLivre, Reparo, contar_entidades, verificar,
 };

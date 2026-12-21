@@ -5,7 +5,7 @@
 
 use glam::{DMat4, DVec3};
 use modelo_livre::{
-    ErroLivre, LARGURA_MINIMA_M, LIMITE_COORDENADA_M, ModeloLivre, Reparo, verificar,
+    ErroAbertura, ErroLivre, LARGURA_MINIMA_M, LIMITE_COORDENADA_M, ModeloLivre, Reparo, verificar,
 };
 use sketchcraft::clock::Instant;
 use sketchcraft::csg::{self, Poly};
@@ -638,7 +638,7 @@ fn componente_muito_expandido_e_recusado_e_depressa() {
     let r = ModeloLivre::de_model(grande.clone());
     let dt = t0.elapsed();
     assert!(
-        matches!(r, Err(ErroLivre::ExpansaoGrande { .. })),
+        matches!(r, Err(ErroAbertura(ErroLivre::ExpansaoGrande { .. }))),
         "{:?}",
         r.err()
     );
@@ -669,7 +669,7 @@ fn cadeia_de_40_niveis_passa_e_65_niveis_e_recusada_com_a_mensagem_de_aninhament
     // o núcleo aceita até 64 níveis (MAX_NEST): 40 passam; 65 são recusados com a mensagem de aninhamento
     assert!(ModeloLivre::de_model(cadeia(40)).is_ok());
     match ModeloLivre::de_model(cadeia(65)) {
-        Err(e @ ErroLivre::AninhamentoDemais { .. }) => {
+        Err(ErroAbertura(e @ ErroLivre::AninhamentoDemais { .. })) => {
             assert!(e.to_string().contains("níveis"), "{e}")
         }
         outro => panic!("esperado AninhamentoDemais, veio {outro:?}"),
@@ -698,7 +698,9 @@ fn componente_que_contem_a_si_mesmo_sem_estar_colocado_e_recusado() {
     );
     raiz.next_id = 3;
     match ModeloLivre::de_model(raiz) {
-        Err(ErroLivre::PecaDentroDeSi { nome }) => assert!(nome == "A" || nome == "B", "{nome}"),
+        Err(ErroAbertura(ErroLivre::PecaDentroDeSi { nome })) => {
+            assert!(nome == "A" || nome == "B", "{nome}")
+        }
         outro => panic!("esperado PecaDentroDeSi, veio {outro:?}"),
     }
 }
@@ -1033,10 +1035,10 @@ fn coordenada_fora_do_limite_na_abertura_e_so_aviso_e_nao_piora_nao_trava() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn face_com_canto_repetido_e_recusada() {
-    // [a, b, a, c]: o canto a volta. As arestas existem (a referência não é o problema), então só a checagem de canto pega
+fn espora_a_b_a_sai_na_porta_e_a_face_some_sem_recusa() {
+    // [a, b, a, c]: a espora (a, b, a) vira a, e sobram dois cantos: a face sai. Nenhuma área muda (era zero), então
+    // a operação é aceita (antes era recusada como canto repetido)
     let mut m = ModeloLivre::novo();
-    let antes = serializado(&m);
     let r = m.operar(None, |m| {
         let a = m.vertex(p(0.0, 0.0, 0.0));
         let b = m.vertex(p(0.5, 0.0, 0.0));
@@ -1055,13 +1057,48 @@ fn face_com_canto_repetido_e_recusada() {
         );
         Ok(())
     });
+    assert!(r.is_ok(), "{r:?}");
+    assert!(m.modelo().faces.is_empty());
+}
+
+#[test]
+fn canto_repetido_fora_de_seguida_e_recusado() {
+    // [a, b, c, a, d, e]: o canto a volta longe de si mesmo, sem ser espora nem repetição em seguida. A limpeza não
+    // tem o que tirar, e a verificação recusa como canto repetido
+    let mut m = ModeloLivre::novo();
+    let antes = serializado(&m);
+    let r = m.operar(None, |m| {
+        let v: Vec<Id> = [
+            p(0.0, 0.0, 0.0),
+            p(1.0, 0.0, 0.0),
+            p(1.0, 1.0, 0.0),
+            p(0.5, 0.5, 0.0),
+            p(0.0, 1.0, 0.0),
+            p(-0.5, 0.5, 0.0),
+        ]
+        .iter()
+        .map(|x| m.vertex(*x))
+        .collect();
+        let laco = vec![v[0], v[1], v[2], v[0], v[3], v[4]];
+        m.next_id += 1;
+        let id = m.next_id;
+        m.faces.insert(
+            id,
+            Face {
+                outer: laco,
+                ..Default::default()
+            },
+        );
+        Ok(())
+    });
     assert!(matches!(r, Err(ErroLivre::Inconsistente(_))), "{r:?}");
     assert_eq!(serializado(&m), antes);
 }
 
 #[test]
-fn furo_sem_area_e_recusado() {
-    // um quadrado com um furo cujos três pontos estão alinhados: o furo não tem área
+fn furo_sem_area_sai_na_porta_e_a_face_fica() {
+    // um quadrado com um furo cujos três pontos estão alinhados: o furo não tem área. A limpeza tira o furo (a área
+    // do quadrado não muda), e a face fica com os quatro cantos
     let mut m = ModeloLivre::novo();
     let r = m.operar(None, |m| {
         let q: Vec<Id> = [
@@ -1100,7 +1137,10 @@ fn furo_sem_area_e_recusado() {
         );
         Ok(())
     });
-    assert!(matches!(r, Err(ErroLivre::Inconsistente(_))), "{r:?}");
+    assert!(r.is_ok(), "{r:?}");
+    let f = m.modelo().faces.values().next().expect("a face fica");
+    assert_eq!(f.outer.len(), 4);
+    assert!(f.holes.is_empty(), "o furo sem área saiu");
 }
 
 #[test]
@@ -1323,7 +1363,7 @@ fn cadeia_nao_colocada_de_65_niveis_e_recusada() {
     raiz.next_id = 66;
     assert!(matches!(
         ModeloLivre::de_model(raiz),
-        Err(ErroLivre::AninhamentoDemais { .. })
+        Err(ErroAbertura(ErroLivre::AninhamentoDemais { .. }))
     ));
 }
 

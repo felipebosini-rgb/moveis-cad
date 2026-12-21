@@ -1,9 +1,12 @@
-//! Tempo da porta (medição, não é teste de regressão). Rodar em release:
-//! `cargo test --release -p modelo_livre --test tempo -- --ignored --nocapture`
+//! Tempo da porta (medição, não é teste de regressão). Rodar em release, um de cada vez:
+//! `cargo test --release -p modelo_livre --test tempo -- --ignored --nocapture --test-threads=1`
 //!
-//! Modelo de ~197 mil entidades (7 600 caixas de 26 entidades cada) com 22 níveis de componentes (uma colocação por
-//! nível). Mede: a porta inteira ao mover uma caixa, o clone, o núcleo sozinho e `verificar`. E o mesmo com 19 níveis
-//! de duas colocações cada (cerca de 1 milhão de cópias).
+//! Três modelos: 5 mil entidades (200 caixas) e 197 mil (7 600 caixas), com 22 níveis de componentes (uma colocação
+//! por nível), e 197 mil com 19 níveis de duas colocações cada (cerca de 1 milhão de cópias). Mede, pela mediana de 5:
+//! a porta inteira ao mover uma caixa, o clone, o núcleo sozinho e `verificar` (antes e depois).
+//!
+//! A montagem replica o molde de uma caixa (uma vez `to_group`, depois cópias com deslocamento de ids): a montagem por
+//! `to_group` em cada caixa é quadrática e levava minutos.
 
 use glam::{DMat4, DVec3};
 use modelo_livre::{ModeloLivre, verificar};
@@ -21,6 +24,50 @@ fn caixa(x: f64, y: f64, w: f64, d: f64, h: f64) -> Vec<Poly> {
         DVec3::new(x, y + d, 0.0),
     ];
     csg::prism(&base, DVec3::new(0.0, 0.0, h), None)
+}
+
+/// `n` caixas em grupo (0,6 x 0,4 x 0,72 m), 100 por coluna e 0,8 m entre colunas. Devolve o modelo e o grupo de cada caixa.
+fn caixas(n: usize) -> (Model, Vec<Id>) {
+    let mut molde = Model::default();
+    let g = csg::to_group(&mut molde, &caixa(0.0, 0.0, 0.6, 0.4, 0.72), "caixa").expect("caixa");
+    // ids de uma cópia ficam todos abaixo de `salto`, então a cópia seguinte não toca nos da anterior
+    let salto = molde.next_id + 1;
+    let mut m = Model::default();
+    let mut grupos = Vec::with_capacity(n);
+    for k in 0..n {
+        let o = k as Id * salto;
+        let d = DVec3::new((k % 100) as f64 * 0.8, (k / 100) as f64 * 0.5, 0.0);
+        for (id, v) in &molde.vertices {
+            let mut v = v.clone();
+            v.p += d;
+            v.group = v.group.map(|x| x + o);
+            m.vertices.insert(id + o, v);
+        }
+        for (id, e) in &molde.edges {
+            let mut e = e.clone();
+            e.a += o;
+            e.b += o;
+            e.group = e.group.map(|x| x + o);
+            m.edges.insert(id + o, e);
+        }
+        for (id, f) in &molde.faces {
+            let mut f = f.clone();
+            for v in f.outer.iter_mut() {
+                *v += o;
+            }
+            for h in f.holes.iter_mut().flatten() {
+                *h += o;
+            }
+            f.group = f.group.map(|x| x + o);
+            m.faces.insert(id + o, f);
+        }
+        for (id, gr) in &molde.groups {
+            m.groups.insert(id + o, gr.clone());
+        }
+        grupos.push(g + o);
+        m.next_id = o + salto;
+    }
+    (m, grupos)
 }
 
 /// Um componente com `n` colocações do filho (n = 1 ou 2), na mesma origem.
@@ -134,31 +181,27 @@ fn medir(nome: &str, livre: &mut ModeloLivre, grupo: Id) {
 
 #[test]
 #[ignore]
-fn tempo_da_porta_com_197_mil_entidades_e_22_niveis() {
-    let mut m = Model::default();
-    let mut grupos = Vec::new();
-    // 7 600 caixas: 76 colunas de 100 caixas cada, 0,8 m entre elas
-    for k in 0..7_600usize {
-        let (x, y) = ((k % 100) as f64 * 0.8, (k / 100) as f64 * 0.5);
-        let polys = caixa(x, y, 0.6, 0.4, 0.72);
-        grupos.push(csg::to_group(&mut m, &polys, "caixa").expect("caixa"));
-    }
+fn tempo_da_porta_com_5_mil_entidades_e_22_niveis() {
+    let (mut m, grupos) = caixas(200);
     com_componentes(&mut m, 22, 1);
     let mut livre = ModeloLivre::de_model(m).expect("o modelo abre").0;
-    medir("22 níveis x1", &mut livre, grupos[3_800]);
+    medir("5 mil, 22 níveis x1", &mut livre, grupos[100]);
+}
+
+#[test]
+#[ignore]
+fn tempo_da_porta_com_197_mil_entidades_e_22_niveis() {
+    let (mut m, grupos) = caixas(7_600);
+    com_componentes(&mut m, 22, 1);
+    let mut livre = ModeloLivre::de_model(m).expect("o modelo abre").0;
+    medir("197 mil, 22 níveis x1", &mut livre, grupos[3_800]);
 }
 
 #[test]
 #[ignore]
 fn tempo_da_porta_com_19_niveis_de_duas_copias() {
-    let mut m = Model::default();
-    let mut grupos = Vec::new();
-    for k in 0..7_600usize {
-        let (x, y) = ((k % 100) as f64 * 0.8, (k / 100) as f64 * 0.5);
-        let polys = caixa(x, y, 0.6, 0.4, 0.72);
-        grupos.push(csg::to_group(&mut m, &polys, "caixa").expect("caixa"));
-    }
+    let (mut m, grupos) = caixas(7_600);
     com_componentes(&mut m, 19, 2);
     let mut livre = ModeloLivre::de_model(m).expect("o modelo abre").0;
-    medir("19 níveis x2", &mut livre, grupos[3_800]);
+    medir("197 mil, 19 níveis x2", &mut livre, grupos[3_800]);
 }

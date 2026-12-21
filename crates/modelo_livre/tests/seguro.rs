@@ -4,7 +4,7 @@
 //! está registrada no relatório da etapa 1A.
 
 use glam::{DMat4, DVec3};
-use modelo_livre::{ErroLivre, LIMITE_COORDENADA_M, LIMITE_ENTIDADES, ModeloLivre};
+use modelo_livre::{ErroAbertura, ErroLivre, LIMITE_COORDENADA_M, LIMITE_ENTIDADES, ModeloLivre};
 use sketchcraft::csg::{self, Poly};
 use sketchcraft::deadline;
 use sketchcraft::model::{Edge, Face, Id, Model, Vertex};
@@ -216,7 +216,7 @@ fn de_model_recusa_numero_que_nao_e_finito_e_aceita_o_modelo_bom() {
     );
     assert!(matches!(
         ModeloLivre::de_model(modelo),
-        Err(ErroLivre::NumeroInvalido)
+        Err(ErroAbertura(ErroLivre::NumeroInvalido))
     ));
     let mut bom = Model::default();
     bom.vertices.insert(
@@ -366,7 +366,7 @@ fn aresta_que_cita_ponto_inexistente_e_recusada() {
 }
 
 #[test]
-fn face_com_menos_de_tres_cantos_e_recusada() {
+fn face_com_menos_de_tres_cantos_sai_na_porta_e_a_operacao_e_aceita() {
     let mut m = ModeloLivre::novo();
     let r = m.operar(None, |m| {
         let a = m.vertex(p(0.0, 0.0, 0.0));
@@ -382,7 +382,8 @@ fn face_com_menos_de_tres_cantos_e_recusada() {
         m.next_id += 1;
         Ok(())
     });
-    assert!(matches!(r, Err(ErroLivre::Inconsistente(_))), "{r:?}");
+    assert!(r.is_ok(), "{r:?}");
+    assert!(m.modelo().faces.is_empty(), "a face de dois cantos saiu");
 }
 
 #[test]

@@ -96,9 +96,14 @@ Fechadas na etapa 1A (testes em `crates/modelo_livre/tests/lacunas.rs`, `seguro.
 - Sólido: Puxar, Mover, Girar e Escala (`operar_mantendo_solido`) recusam sólido que abre (`SolidoAberto`) e casca que
   fica do avesso (`SolidoAvesso`). Borracha, Grupo e Pintar (`operar`) podem abrir sólido (decisão do coordenador).
 - Contador de ids conferido em todos os níveis (`verificar`) e subido na abertura (`repair_ids`).
-- Abertura (`de_model`): repara ids, prazo sobrando, grupo em edição inexistente, ligações a grupo ou pai que não existe,
-  aresta `a == b`, face com referência quebrada, sem área, com canto repetido ou com furo sem área. Coordenada fora de
-  ±1000 m é só aviso (nada é movido).
+- Abertura (`de_model`) e porta: uma limpeza única antes de `verificar` (canto repetido em seguida e espora `a, b, a`
+  saem da face, furo sem área sai, face com menos de três cantos sai, e a aresta que falta entre dois pontos seguidos de
+  uma face é criada). Não muda a área nem a geometria. Na abertura, também: repara ids, prazo sobrando, grupo em edição
+  inexistente, ligações a grupo ou pai que não existe, grupo dentro de si (o pai sai), aresta `a == b`, face com
+  referência quebrada, sem área ou com canto repetido fora de seguida, colocação com matriz que não é afim, singular ou
+  sem escala (a peça sai), material que não existe (a face fica sem material), subdivisão e classe que apontam para o
+  que não existe. Coordenada fora de ±1000 m e face estreita antiga são só aviso (nada é movido). Id repetido e
+  coordenada acima de 1e9 continuam recusados.
 - Rede do `check_sane` e do desfazer: a porta faz as duas coisas, mais o pânico e o prazo (um `Duration` maior que um dia
   é limitado a um dia).
 
@@ -118,7 +123,23 @@ Ainda abertas:
 - O teste de prazo mostra que uma união é cortada no meio, mas a mensagem é a mesma nos dois caminhos (entrada e meio da conta).
 - No wasm32 o prazo é ignorado (`seguro.rs`, documentação do módulo): o corte é por pânico, que aborta lá. Tem de ser
   resolvido antes da tela do iPad.
-- `broken_refs(true)` exige arestas para cada lado das faces: uma face sem aresta é recusada como referência quebrada.
+- `broken_refs(true)` exige arestas para cada lado das faces: uma face sem aresta é recusada como referência quebrada na
+  porta, e a abertura cria a aresta que falta (ou a porta, na limpeza). Testes em `crates/modelo_livre/tests/segunda_rodada.rs`.
+- Tolerância: largura, coordenada e "não piorar" usam 1e-6 relativo. Uma peça de chapa fina antiga (abaixo de 10 µm, que o
+  arquivo já tinha) abre com aviso e pode ser movida e girada; mas copiar essa peça continua recusado, porque a cópia
+  cria faces novas abaixo do mínimo. Afrouxar isso pede comparação face a face (decisão em aberto).
+- **Lacuna aberta N5 (ferramenta Puxar, 2C):** a porta confere o volume total da casca. Se só uma parte da peça vira
+  do avesso, o total continua positivo e passa. Caso mínimo: peça em L (0,6 x 0,4 m, base de 0,3 m, parte alta até 0,72
+  m), topo empurrado -0,9 m: `operar_mantendo_solido` dá `Ok` e `solid_check` diz sólido, com volume de uma peça que não
+  existe. A ferramenta Puxar tem de limitar a distância à face oposta mais próxima cuja projeção se sobreponha à da
+  face puxada (o `far_face` do núcleo acha o topo, mas não a base do L). Teste que fixa o comportamento de hoje:
+  `lacuna_n5_puxar_alem_do_piso_da_peca_em_l_passa_hoje` (`segunda_rodada.rs`).
+- **Lacuna aberta N6 (ferramenta Booleana, defeito do núcleo, anterior a este PR):** subtrair um bloco fino que entra
+  0,1 mm num painel (bloco de 6 x 420 x 50 mm, painel de 0,6 x 0,4 x 0,018 m) do painel devolve `Ok` com aresta aberta,
+  nas duas portas (`operar` e `operar_mantendo_solido`). Com a ordem contrária o resultado fecha. Causa provável, por
+  leitura e não confirmada: `csg::key`/`to_group` agrupa planos com passo de 0,1 mm (`q = x * 1e4`). A ferramenta
+  Booleana tem de rodar `solid_check` no grupo do resultado e recusar se os operandos eram fechados e ele não é. Teste
+  que fixa o comportamento de hoje: `lacuna_n6_subtrair_bloco_fino_de_painel_abre_sem_erro_hoje` (`segunda_rodada.rs`).
 - Nas faces de componentes que não estão colocados em lugar nenhum, a largura não é conferida (o usuário não as vê); ela
   é conferida quando a peça é colocada, e a colocação que traz face estreita é recusada.
 

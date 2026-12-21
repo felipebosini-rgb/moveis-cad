@@ -419,7 +419,7 @@ fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
                     let z_topo = z_saida + ((k + 1) as f64) * espelho;
                     let altura = (z_topo - z_saida).max(espelho);
                     let t = Transformacao::translacao(p0.x, p0.y, z_saida)
-                        .compor(&Transformacao::rotacao_z(ang))
+                        .compor(&Transformacao::rotacao_z(ang.to_degrees()))
                         .compor(&Transformacao::translacao(0.0, -esc.largura / 2.0, 0.0));
                     let caixa = MalhaMundo::caixa_orientada(
                         &t,
@@ -1533,6 +1533,76 @@ mod testes_escada {
                 "falta a divisa do degrau {k} em x = {x:.3}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod testes_escada_em_y_e_na_diagonal {
+    use modelo::{CaminhoDaEscada, Escada, Fase, Id, Nivel, PontoPlanta, TipoDeEscada};
+
+    use super::malha_da_escada;
+
+    /// B1: os degraus de uma reta ficam na faixa do eixo (a meia largura para cada lado) e entre
+    /// as pontas, na direção da planta. Com o giro em radianos, saíam espalhados fora da faixa.
+    fn confere_degraus_na_faixa(a: PontoPlanta, b: PontoPlanta, largura: f64) {
+        let esc = Escada {
+            nivel_saida: Id::<Nivel>::novo(),
+            nivel_chegada: Id::<Nivel>::novo(),
+            caminho: CaminhoDaEscada::Reta { inicio: a, fim: b },
+            largura,
+            degraus: 16,
+            tipo: TipoDeEscada::Escada,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        };
+        let m = malha_da_escada(&esc, 0.0, 2800.0);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let comp = dx.hypot(dy);
+        let (ux, uy) = (dx / comp, dy / comp);
+        let (mut menor, mut maior) = (f64::INFINITY, f64::NEG_INFINITY);
+        for ti in 0..m.triangulos.len() {
+            for v in m.vertices_do_triangulo(ti) {
+                let (px, py) = (v[0] - a.x, v[1] - a.y);
+                let ao_longo = px * ux + py * uy;
+                let lateral = -px * uy + py * ux;
+                assert!(
+                    lateral.abs() <= largura / 2.0 + 1e-6,
+                    "degrau fora da faixa do eixo: {v:?}"
+                );
+                assert!(
+                    ao_longo >= -1e-6 && ao_longo <= comp + 1e-6,
+                    "degrau fora do trecho: {v:?}"
+                );
+                menor = menor.min(ao_longo);
+                maior = maior.max(ao_longo);
+            }
+        }
+        assert!(
+            menor.abs() < 1e-6,
+            "os degraus não começam na ponta: {menor}"
+        );
+        assert!(
+            (maior - comp).abs() < 1e-6,
+            "os degraus não chegam à outra ponta: {maior} de {comp}"
+        );
+    }
+
+    #[test]
+    fn escada_reta_em_y_fica_na_faixa_do_eixo() {
+        confere_degraus_na_faixa(
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(0.0, 2800.0),
+            1000.0,
+        );
+    }
+
+    #[test]
+    fn escada_reta_na_diagonal_fica_na_faixa_do_eixo() {
+        confere_degraus_na_faixa(
+            PontoPlanta::novo(500.0, -300.0),
+            PontoPlanta::novo(2500.0, 1700.0),
+            900.0,
+        );
     }
 }
 

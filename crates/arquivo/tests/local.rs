@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use arquivo::*;
 use comum::*;
-use modelo::Projeto;
+use modelo::{Projeto, Uuid};
 
 const BASE: &str = "cozinha-silva";
 
@@ -293,7 +293,11 @@ fn salvar_com_falha_no_diario_nao_e_erro_e_o_proximo_registro_tenta_de_novo() {
     let (mut doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
     doc.armazenamento_mut()
         .falhar_em(OperacaoArmazenamento::Gravar, "cozinha-silva.recuperacao");
-    doc.salvar(&estados[3]).expect("o arquivo novo já vale");
+    let avisos = doc.salvar(&estados[3]).expect("o arquivo novo já vale");
+    assert!(
+        matches!(avisos.as_slice(), [AvisoLocal::SemProtecao { .. }]),
+        "{avisos:?}"
+    );
     assert!(!doc.protegido());
 
     let mut p = estados[3].clone();
@@ -462,4 +466,310 @@ fn pasta_gravar_acrescentar_ler_apagar_listar_e_recusar_nomes_perigosos() {
         vec!["y".to_owned()],
         "nada foi escrito fora"
     );
+}
+
+// ----- Correções da revisão T0-b: prefixo da recuperação, conferência do .axarq, diário
+// alheio sem cópia, versões antigas. -----
+
+const DIARIO: &str = "cozinha-silva.recuperacao";
+
+/// Reescreve só o cabeçalho (a primeira linha do diário): troca `de` por `para` e refaz a soma
+/// de verificação da linha, como o programa faria.
+fn reescrever_cabecalho(bytes: &[u8], de: &str, para: &str) -> Vec<u8> {
+    let texto = std::str::from_utf8(bytes).unwrap();
+    let (primeira, resto) = texto.split_once('\n').expect("cabeçalho com fim de linha");
+    let (sem, _) = primeira.rsplit_once(",\"crc\":").expect("linha com crc");
+    assert!(sem.contains(de), "o cabeçalho não tem {de}: {sem}");
+    let novo = sem.replacen(de, para, 1);
+    let soma = crc32(format!("{novo}}}").as_bytes());
+    format!("{novo},\"crc\":\"{soma:08x}\"}}\n{resto}").into_bytes()
+}
+
+/// O valor do aviso `DiarioDeOutraVersao` com a versão dada.
+fn guardado_de_versao(avisos: &[AvisoLocal], versao: u32) -> String {
+    avisos
+        .iter()
+        .find_map(|av| match av {
+            AvisoLocal::DiarioDeOutraVersao {
+                versao: v,
+                guardado,
+            } if *v == versao => Some(guardado.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("aviso de diário da versão {versao}: {avisos:?}"))
+}
+
+#[test]
+fn passo_invalido_no_meio_deixa_o_prefixo_aplicado() {
+    let relogio = RelogioFalso::novo();
+    let inicial = projeto_completo();
+    let mut doc = DocumentoLocal::novo(
+        ArmazenamentoMemoria::default(),
+        BASE,
+        &inicial,
+        relogio_arc(&relogio),
+    )
+    .unwrap();
+    let mut p = inicial.clone();
+    let r1 = renomear(&mut p, "um");
+    doc.registrar(&r1).unwrap();
+    let r2 = novo_desenho(&mut p, "Corte BB");
+    doc.registrar(&r2).unwrap();
+    let no_prefixo = p.clone();
+    // O passo 3 repete o desenho: ele já existe, então não aplica.
+    doc.registrar(&r2).unwrap();
+    let original = doc.armazenamento().ler(DIARIO).unwrap().unwrap();
+
+    let b = recuperacao(abrir(doc.into_armazenamento(), BASE, &relogio));
+    assert_eq!(b.passos(), 3);
+    let a = b
+        .aplicar()
+        .unwrap_or_else(|f| panic!("aplicar: {}", f.erro));
+    assert!(
+        a.projeto == no_prefixo,
+        "os dois primeiros passos ficam aplicados"
+    );
+    let (passo, aplicados, guardado) = a
+        .avisos
+        .iter()
+        .find_map(|av| match av {
+            AvisoLocal::RecuperacaoParcial {
+                passo,
+                aplicados,
+                guardado,
+                ..
+            } => Some((*passo, *aplicados, guardado.clone())),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("aviso de recuperação parcial: {:?}", a.avisos));
+    assert_eq!((passo, aplicados), (3, 2));
+    assert!(guardado.starts_with("cozinha-silva.recuperacao.nao-aplicada."));
+    assert_eq!(
+        a.documento.armazenamento().ler(&guardado).unwrap().unwrap(),
+        original,
+        "o diário original fica guardado inteiro"
+    );
+    assert!(a.documento.protegido());
+
+    // O diário regravado tem só os dois passos aplicados: reabrir oferece esses dois.
+    let c = recuperacao(abrir(a.documento.into_armazenamento(), BASE, &relogio));
+    assert_eq!(c.passos(), 2);
+    let d = c
+        .aplicar()
+        .unwrap_or_else(|f| panic!("aplicar: {}", f.erro));
+    assert!(d.projeto == no_prefixo, "projeto diferente");
+}
+
+#[test]
+fn gravar_que_grava_e_devolve_erro_conta_como_salvo() {
+    let relogio = RelogioFalso::novo();
+    let (mut doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    let id_antes = doc.id_gravacao();
+    doc.armazenamento_mut()
+        .falhar_depois_de(OperacaoArmazenamento::Gravar, "cozinha-silva.axarq");
+    let avisos = doc
+        .salvar(&estados[3])
+        .expect("a troca valeu, mesmo com erro na resposta do gravar");
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert!(doc.protegido());
+    assert_ne!(doc.id_gravacao(), id_antes, "a gravação nova é a base");
+    let a = pronto(abrir(doc.into_armazenamento(), BASE, &relogio));
+    assert!(a.projeto == estados[3], "projeto diferente");
+    assert!(sem_ausentes(&a.avisos).is_empty(), "{:?}", a.avisos);
+}
+
+#[test]
+fn salvar_sem_conseguir_reler_o_axarq_erra_e_nao_protege() {
+    let relogio = RelogioFalso::novo();
+    let (mut doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    let id_antes = doc.id_gravacao();
+    doc.armazenamento_mut()
+        .falhar_em(OperacaoArmazenamento::Ler, "cozinha-silva.axarq");
+    let erro = doc.salvar(&estados[3]).unwrap_err();
+    assert!(
+        matches!(
+            erro,
+            Erro::Armazenamento {
+                operacao: OperacaoArmazenamento::Ler,
+                ..
+            }
+        ),
+        "{erro}"
+    );
+    assert!(
+        !doc.protegido(),
+        "não dá para saber o que ficou: sem proteção"
+    );
+    assert_eq!(
+        doc.id_gravacao(),
+        id_antes,
+        "a base não muda sem confirmação"
+    );
+}
+
+#[test]
+fn abrir_com_diario_alheio_sem_copia_nao_falha_e_nao_sobrescreve() {
+    let relogio = RelogioFalso::novo();
+    let (doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    let outra = doc.exportar(&estados[3]).unwrap();
+    let mut arm = doc.into_armazenamento();
+    let diario_antes = arm.ler(DIARIO).unwrap().unwrap();
+    arm.gravar("cozinha-silva.axarq", &outra).unwrap();
+    // A cópia de lado falha (sem espaço): ela lista os nomes antes de gravar.
+    arm.falhar_em(OperacaoArmazenamento::Listar, "");
+
+    let mut a = pronto(abrir(arm, BASE, &relogio));
+    assert!(a.projeto == estados[3], "o projeto é o do arquivo");
+    assert!(!a.documento.protegido());
+    assert!(
+        a.avisos
+            .iter()
+            .any(|av| matches!(av, AvisoLocal::SemProtecao { .. })),
+        "{:?}",
+        a.avisos
+    );
+    assert_eq!(
+        a.documento.armazenamento().ler(DIARIO).unwrap().unwrap(),
+        diario_antes,
+        "o diário alheio não foi sobrescrito"
+    );
+
+    // O próximo registro tenta a cópia de novo (sem a falha agora) e protege o documento.
+    let mut p = estados[3].clone();
+    a.documento.registrar(&renomear(&mut p, "depois")).unwrap();
+    assert!(a.documento.protegido());
+    let arm = a.documento.armazenamento();
+    let copia = arm
+        .listar()
+        .unwrap()
+        .into_iter()
+        .find(|n| n.starts_with("cozinha-silva.recuperacao.outra-gravacao."))
+        .expect("a cópia do diário alheio foi feita");
+    assert_eq!(arm.ler(&copia).unwrap().unwrap(), diario_antes);
+}
+
+#[test]
+fn diario_de_outro_projeto_com_o_mesmo_id_de_gravacao_nunca_e_aplicado() {
+    let relogio = RelogioFalso::novo();
+    let (doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    let id_projeto = doc.id_projeto().to_string();
+    let mut arm = doc.into_armazenamento();
+    let diario = arm.ler(DIARIO).unwrap().unwrap();
+    // Só o id_projeto muda; o id_gravacao é o do arquivo. A soma é refeita, então o cabeçalho
+    // lê como se fosse um diário legítimo: só a comparação de projeto o recusa.
+    let forjado = reescrever_cabecalho(&diario, &id_projeto, &Uuid::new_v4().to_string());
+    arm.gravar(DIARIO, &forjado).unwrap();
+
+    let a = pronto(abrir(arm, BASE, &relogio));
+    assert!(
+        a.projeto == estados[0],
+        "o projeto é o do arquivo, sem os passos"
+    );
+    let guardado = match sem_ausentes(&a.avisos).as_slice() {
+        [AvisoLocal::DiarioDeOutraGravacao { guardado }] => guardado.clone(),
+        outros => panic!("avisos inesperados: {outros:?}"),
+    };
+    assert_eq!(
+        a.documento.armazenamento().ler(&guardado).unwrap().unwrap(),
+        forjado
+    );
+}
+
+#[test]
+fn diario_de_versao_sem_conversao_e_guardado_e_nao_aplicado() {
+    let relogio = RelogioFalso::novo();
+    let (doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    let mut arm = doc.into_armazenamento();
+    let diario = arm.ler(DIARIO).unwrap().unwrap();
+    let de_outra = reescrever_cabecalho(
+        &diario,
+        &format!("\"versao_formato\":{}", modelo::VERSAO_FORMATO),
+        "\"versao_formato\":99",
+    );
+    arm.gravar(DIARIO, &de_outra).unwrap();
+
+    let a = pronto(abrir(arm, BASE, &relogio));
+    assert!(a.projeto == estados[0], "projeto diferente");
+    let guardado = guardado_de_versao(&a.avisos, 99);
+    assert_eq!(
+        a.documento.armazenamento().ler(&guardado).unwrap().unwrap(),
+        de_outra,
+        "guardado intacto"
+    );
+}
+
+#[test]
+fn diario_v3_de_arquivo_importado_e_convertido_aplicado_e_guardado() {
+    let relogio = RelogioFalso::novo();
+    let exemplo = std::fs::read(dados("exemplo-v3.axarq")).unwrap();
+    let diario = std::fs::read(dados("diario-v3.recuperacao")).unwrap();
+    let doc = DocumentoLocal::importar(
+        ArmazenamentoMemoria::default(),
+        BASE,
+        &exemplo,
+        relogio_arc(&relogio),
+        Limites::default(),
+    )
+    .unwrap();
+    let mut arm = doc.into_armazenamento();
+    arm.gravar(DIARIO, &diario).unwrap();
+
+    let b = recuperacao(abrir(arm, BASE, &relogio));
+    assert_eq!(b.passos(), 2);
+    assert!(
+        b.avisos()
+            .iter()
+            .any(|av| matches!(av, AvisoLocal::ArquivoDeVersaoAnterior { arquivo: 3, .. })),
+        "{:?}",
+        b.avisos()
+    );
+    let a = b
+        .aplicar()
+        .unwrap_or_else(|f| panic!("aplicar: {}", f.erro));
+    assert_eq!(a.projeto.meta().nome, "Cozinha da Dona Maria (rev. 2)");
+    let guardado = guardado_de_versao(&a.avisos, 3);
+    assert_eq!(
+        a.documento.armazenamento().ler(&guardado).unwrap().unwrap(),
+        diario,
+        "o diário da versão 3 fica guardado intacto"
+    );
+    assert!(a.documento.protegido());
+}
+
+#[test]
+fn arquivo_de_versao_1_importado_abre_com_aviso_e_sem_recuperacao() {
+    let relogio = RelogioFalso::novo();
+    let bytes = std::fs::read(dados("exemplo-v1.axarq")).unwrap();
+    let doc = DocumentoLocal::importar(
+        ArmazenamentoMemoria::default(),
+        "antigo",
+        &bytes,
+        relogio_arc(&relogio),
+        Limites::default(),
+    )
+    .unwrap();
+    let a = pronto(abrir(doc.into_armazenamento(), "antigo", &relogio));
+    assert!(
+        a.avisos
+            .iter()
+            .any(|av| matches!(av, AvisoLocal::ArquivoDeVersaoAnterior { arquivo: 1, .. })),
+        "{:?}",
+        a.avisos
+    );
+    assert!(a.documento.protegido());
+    assert_eq!(
+        a.documento
+            .armazenamento()
+            .ler("antigo.axarq")
+            .unwrap()
+            .unwrap(),
+        bytes,
+        "o arquivo importado não é regravado na abertura"
+    );
+    // O mesmo projeto que o `Documento` do desktop abre desse arquivo.
+    let pasta = PastaTemp::nova("local-v1");
+    let caminho = pasta.caminho("antigo.axarq");
+    std::fs::write(&caminho, &bytes).unwrap();
+    let desktop = aberto(Documento::abrir(&caminho, Configuracao::padrao()).unwrap());
+    assert!(a.projeto == desktop.projeto, "projeto diferente do desktop");
 }

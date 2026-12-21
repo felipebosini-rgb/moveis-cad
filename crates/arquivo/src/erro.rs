@@ -316,9 +316,6 @@ pub enum Erro {
     /// Depois de montado, o arquivo não relê igual ao projeto que se queria gravar. Nada foi
     /// trocado no armazenamento.
     ReleituraDiferente { nome: String },
-    /// Um passo da recuperação não aplicou ao projeto (`passo` contado de 1). Nada foi
-    /// trocado: a recuperação continua disponível para descartar.
-    RecuperacaoNaoAplicou { passo: usize, motivo: String },
 }
 
 impl Erro {
@@ -422,10 +419,6 @@ impl fmt::Display for Erro {
             Erro::ReleituraDiferente { nome } => write!(
                 f,
                 "o arquivo {nome} não relê igual ao projeto gravado; nada foi trocado"
-            ),
-            Erro::RecuperacaoNaoAplicou { passo, motivo } => write!(
-                f,
-                "o passo {passo} da recuperação não aplicou ({motivo}); nada foi trocado"
             ),
         }
     }

@@ -29,8 +29,14 @@
 //! - `apagar` de nome inexistente não é erro (`removeEntry` com a ausência tratada).
 //! - `listar` devolve os nomes ordenados; ignorar as entradas que não são arquivos.
 //! - Nomes validados por [`validar_nome_local`] antes de qualquer chamada ao navegador.
+//! - **Posse exclusiva por documento**: um documento só é escrito por uma aba (ou janela) de
+//!   cada vez. Duas abas com o mesmo documento duplicam o `seq` do diário e um `salvar` de uma
+//!   sobrescreve o `.axarq` da outra. Usar Web Locks (`navigator.locks.request(<base>,
+//!   { ifAvailable: true })`) ou o bloqueio do `createSyncAccessHandle`; a segunda aba abre só
+//!   para leitura ou recusa. Isto é requisito, não melhoria.
 //! - Sem `Send`: os handles do OPFS não são.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
 
@@ -58,6 +64,10 @@ impl std::fmt::Display for OperacaoArmazenamento {
 
 /// Onde o documento local guarda os bytes: pasta do disco, memória (testes) ou OPFS (iPad).
 /// Nomes planos (sem barra, sem "..", sem vazio): o chamador usa só nomes de arquivo.
+///
+/// Requisito para quem implementa: um documento tem de ser escrito por um só dono de cada vez
+/// (no OPFS, Web Locks ou `createSyncAccessHandle`). Duas abas no mesmo aparelho quebram o
+/// diário, porque cada uma numera os passos a partir do próprio `seq`. Ver o módulo.
 pub trait Armazenamento: std::fmt::Debug {
     /// Os bytes do arquivo, ou `None` se ele não existe.
     fn ler(&self, nome: &str) -> io::Result<Option<Vec<u8>>>;
@@ -89,68 +99,109 @@ pub fn validar_nome_local(nome: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Quando a falha simulada acontece: antes da operação (ela não muda nada) ou depois (ela fica
+/// feita e só a resposta é erro, como uma resposta perdida).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Quando {
+    Antes,
+    Depois,
+}
+
 /// Armazenamento em memória, para testes. Não é persistente: ver a documentação do módulo.
 #[derive(Debug, Default)]
 pub struct ArmazenamentoMemoria {
     arquivos: BTreeMap<String, Vec<u8>>,
-    falha: Option<(OperacaoArmazenamento, String)>,
+    /// `RefCell` para que `ler` e `listar` (que recebem `&self`) também disparem a falha.
+    falha: RefCell<Option<(OperacaoArmazenamento, String, Quando)>>,
 }
 
 impl ArmazenamentoMemoria {
-    /// Faz a próxima chamada da operação `operacao` sobre `nome` devolver erro (uma vez só,
-    /// sem mexer em nada). Para `Listar` o nome é ignorado, use `""`.
+    /// Faz a próxima chamada da operação `operacao` sobre `nome` devolver erro, sem mexer em
+    /// nada (uma vez só). Para `Listar` o nome é ignorado, use `""`.
     pub fn falhar_em(&mut self, operacao: OperacaoArmazenamento, nome: &str) {
-        self.falha = Some((operacao, nome.to_owned()));
+        self.armar(operacao, nome, Quando::Antes);
     }
 
-    fn falha_pendente(&mut self, operacao: OperacaoArmazenamento, nome: &str) -> io::Result<()> {
-        let disparar = match &self.falha {
-            Some((op, n)) => {
-                *op == operacao && (operacao == OperacaoArmazenamento::Listar || n == nome)
-            }
-            None => false,
-        };
-        if disparar {
-            self.falha = None;
-            return Err(io::Error::other(format!(
-                "falha simulada ao {operacao} {nome:?}"
-            )));
-        }
-        Ok(())
+    /// Como [`falhar_em`](Self::falhar_em), mas a escrita acontece e só a resposta é erro: é o
+    /// caso de um `gravar` que chegou ao armazenamento e cuja confirmação se perdeu. Vale para
+    /// `gravar` e `acrescentar`.
+    pub fn falhar_depois_de(&mut self, operacao: OperacaoArmazenamento, nome: &str) {
+        self.armar(operacao, nome, Quando::Depois);
     }
+
+    fn armar(&mut self, operacao: OperacaoArmazenamento, nome: &str, quando: Quando) {
+        *self.falha.get_mut() = Some((operacao, nome.to_owned(), quando));
+    }
+
+    /// Se a falha armada é para esta chamada, consome a falha e devolve quando ela acontece.
+    fn falha_para(&self, operacao: OperacaoArmazenamento, nome: &str) -> Option<Quando> {
+        let mut armada = self.falha.borrow_mut();
+        let casa = matches!(&*armada, Some((op, n, _))
+            if *op == operacao && (operacao == OperacaoArmazenamento::Listar || n == nome));
+        if !casa {
+            return None;
+        }
+        armada.take().map(|(_, _, quando)| quando)
+    }
+}
+
+/// O erro simulado de uma chamada que falhou de propósito.
+fn falha_simulada(operacao: OperacaoArmazenamento, nome: &str) -> io::Error {
+    io::Error::other(format!("falha simulada ao {operacao} {nome:?}"))
 }
 
 impl Armazenamento for ArmazenamentoMemoria {
     fn ler(&self, nome: &str) -> io::Result<Option<Vec<u8>>> {
         validar_nome_local(nome)?;
+        if self.falha_para(OperacaoArmazenamento::Ler, nome).is_some() {
+            return Err(falha_simulada(OperacaoArmazenamento::Ler, nome));
+        }
         Ok(self.arquivos.get(nome).cloned())
     }
 
     fn gravar(&mut self, nome: &str, bytes: &[u8]) -> io::Result<()> {
         validar_nome_local(nome)?;
-        self.falha_pendente(OperacaoArmazenamento::Gravar, nome)?;
-        self.arquivos.insert(nome.to_owned(), bytes.to_vec());
-        Ok(())
+        let quando = self.falha_para(OperacaoArmazenamento::Gravar, nome);
+        if quando != Some(Quando::Antes) {
+            self.arquivos.insert(nome.to_owned(), bytes.to_vec());
+        }
+        match quando {
+            Some(_) => Err(falha_simulada(OperacaoArmazenamento::Gravar, nome)),
+            None => Ok(()),
+        }
     }
 
     fn acrescentar(&mut self, nome: &str, bytes: &[u8]) -> io::Result<()> {
         validar_nome_local(nome)?;
-        self.falha_pendente(OperacaoArmazenamento::Acrescentar, nome)?;
-        self.arquivos
-            .entry(nome.to_owned())
-            .or_default()
-            .extend_from_slice(bytes);
-        Ok(())
+        let quando = self.falha_para(OperacaoArmazenamento::Acrescentar, nome);
+        if quando != Some(Quando::Antes) {
+            self.arquivos
+                .entry(nome.to_owned())
+                .or_default()
+                .extend_from_slice(bytes);
+        }
+        match quando {
+            Some(_) => Err(falha_simulada(OperacaoArmazenamento::Acrescentar, nome)),
+            None => Ok(()),
+        }
     }
 
     fn apagar(&mut self, nome: &str) -> io::Result<()> {
         validar_nome_local(nome)?;
-        self.falha_pendente(OperacaoArmazenamento::Apagar, nome)?;
+        if self
+            .falha_para(OperacaoArmazenamento::Apagar, nome)
+            .is_some()
+        {
+            return Err(falha_simulada(OperacaoArmazenamento::Apagar, nome));
+        }
         self.arquivos.remove(nome);
         Ok(())
     }
 
     fn listar(&self) -> io::Result<Vec<String>> {
+        if self.falha_para(OperacaoArmazenamento::Listar, "").is_some() {
+            return Err(falha_simulada(OperacaoArmazenamento::Listar, ""));
+        }
         Ok(self.arquivos.keys().cloned().collect())
     }
 }
@@ -273,5 +324,26 @@ mod testes {
         assert_eq!(m.ler("a").unwrap(), Some(b"1".to_vec()), "a falha não mexe");
         m.gravar("a", b"3").unwrap();
         assert_eq!(m.ler("a").unwrap(), Some(b"3".to_vec()));
+    }
+
+    #[test]
+    fn falha_em_ler_e_listar_dispara_uma_vez() {
+        let mut m = ArmazenamentoMemoria::default();
+        m.gravar("a", b"1").unwrap();
+        m.falhar_em(OperacaoArmazenamento::Ler, "a");
+        assert!(m.ler("a").is_err());
+        assert_eq!(m.ler("a").unwrap(), Some(b"1".to_vec()));
+        m.falhar_em(OperacaoArmazenamento::Listar, "");
+        assert!(m.listar().is_err());
+        assert_eq!(m.listar().unwrap(), vec!["a".to_owned()]);
+    }
+
+    #[test]
+    fn falha_depois_de_grava_e_devolve_erro() {
+        let mut m = ArmazenamentoMemoria::default();
+        m.falhar_depois_de(OperacaoArmazenamento::Gravar, "a");
+        assert!(m.gravar("a", b"novo").is_err());
+        assert_eq!(m.ler("a").unwrap(), Some(b"novo".to_vec()));
+        m.gravar("a", b"depois").unwrap();
     }
 }

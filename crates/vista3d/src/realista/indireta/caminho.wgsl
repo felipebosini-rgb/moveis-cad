@@ -289,11 +289,17 @@ fn densidade_do_cosseno(n_l: f32) -> f32 {
 // ---- Travessia da BVH (bvh.rs) ----
 
 // Com a BVH num binding só (`DOIS_BINDINGS` falso) não há comparação nem desvio.
+//
+// Os dois `if` aninhados, e não `if (!DOIS_BINDINGS || i < P.cfg.w)`: o naga troca a constante de
+// pipeline pelo literal e o `||` vira `if (true) { c = i < w; } else { c = true; }`, que o FXC do
+// Windows (DX12) compila errado; com a BVH em dois bindings a imagem da luz indireta saía zerada.
 fn tri_em(i: u32) -> Tri {
-    if (!DOIS_BINDINGS || i < P.cfg.w) {
-        return tris_a[i];
+    if (DOIS_BINDINGS) {
+        if (i >= P.cfg.w) {
+            return tris_b[i - P.cfg.w];
+        }
     }
-    return tris_b[i - P.cfg.w];
+    return tris_a[i];
 }
 
 // `seguro`: componente nulo vira um número minúsculo (com o sinal, inclusive -0.0).

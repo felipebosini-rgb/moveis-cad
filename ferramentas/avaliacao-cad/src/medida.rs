@@ -58,6 +58,7 @@ pub fn medir(objetos: &[Objeto]) -> Medida {
             triangulos.push(Triangulo {
                 posicoes: *tri,
                 uvs: None,
+                uv_para_veio: true,
                 material: None,
             });
         }
@@ -94,6 +95,7 @@ pub fn medir(objetos: &[Objeto]) -> Medida {
         unidade_informada: true,
         eixo_para_cima: Eixo::Z,
         avisos: Vec::new(),
+        ocorrencias: Vec::new(),
         gerador: None,
         extras: None,
     };

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use editor::{ErroDecoracao, Item, Modificadores, PASSO_DE_GIRO_DECORACAO_GRAUS, Sessao};
 use importador::recursos::SemRecursos;
-use modelo::{Id, ObjetoMalha, Projeto};
+use modelo::{Ambiente, Id, Nivel, ObjetoMalha, Projeto, Quarentena, Recurso, Transformacao};
 use serde_json::json;
 use vista3d::ReferenciaObjeto;
 
@@ -625,5 +625,150 @@ fn posicao_e_giro_apos_arrasto_sobrevivem_a_salvar_e_reabrir() {
     assert_eq!(
         s2.projeto().obter(id).unwrap().posicao,
         s.projeto().obter(id).unwrap().posicao
+    );
+}
+
+/// Um projeto com um único pavimento, a `elevacao` mm (e o ambiente dele, o que a importação escolhe),
+/// e a mesa importada nele. Na obra, a base da mesa está no piso desse pavimento.
+fn sessao_com_mesa_no_piso_elevado(elevacao: f64) -> (Sessao, Id<ObjetoMalha>) {
+    let mut projeto = Projeto::novo("Teste");
+    projeto
+        .transacao("Pavimento", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "Superior".into(),
+                elevacao,
+                pe_direito: 2600.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Sala".into(),
+                pe_direito: 2600.0,
+                ordem: 0,
+                nivel: Some(nivel),
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .expect("pavimento");
+    let glb = glb_caixa(1.0, 0.5, 0.4, [0.0, 0.0, 0.0]);
+    let mut s = Sessao::com_projeto(projeto);
+    let id = s
+        .importar_decoracao(&glb, "mesa.glb", &SemRecursos)
+        .expect("importa a mesa");
+    (s, id)
+}
+
+#[test]
+fn decoracao_importada_num_pavimento_elevado_assenta_no_piso_dele() {
+    let (mut s, id) = sessao_com_mesa_no_piso_elevado(2800.0);
+    let (_, _, base, _) = s.posicao_da_decoracao(id).expect("posição da decoração");
+    assert!(perto(base, 2800.0), "base na obra: {base}");
+    let (minimo, _) = caixa_na_cena(&mut s, id);
+    assert!(perto(minimo[2], 2800.0), "base na cena 3D: {}", minimo[2]);
+    // Guardada relativa ao piso: a altura da base é zero.
+    assert!(perto(
+        s.projeto().obter(id).unwrap().posicao.translacao[2],
+        0.0
+    ));
+}
+
+#[test]
+fn mover_decoracao_no_piso_elevado_usa_a_altura_da_obra_e_desfaz_num_passo() {
+    let (mut s, id) = sessao_com_mesa_no_piso_elevado(2800.0);
+    s.posicionar_decoracao(id, 800.0, 600.0, 2900.0, 0.0)
+        .expect("mover");
+    assert!(perto_da_posicao(&s, id, (800.0, 600.0, 2900.0, 0.0)));
+    let (minimo, _) = caixa_na_cena(&mut s, id);
+    assert!(perto(minimo[2], 2900.0), "base na cena 3D: {}", minimo[2]);
+    // Guardada relativa ao piso: 100 mm acima do piso de 2800.
+    assert!(perto(
+        s.projeto().obter(id).unwrap().posicao.translacao[2],
+        100.0
+    ));
+    s.desfazer();
+    let (_, _, base, _) = s.posicao_da_decoracao(id).expect("posição");
+    assert!(perto(base, 2800.0), "depois de desfazer, base: {base}");
+}
+
+#[test]
+fn arrasto_no_piso_elevado_nao_tira_a_base_do_piso() {
+    let (mut s, id) = sessao_com_mesa_no_piso_elevado(2800.0);
+    s.definir_viewport(1200.0, 800.0);
+    s.posicionar_decoracao(id, 800.0, 600.0, 2800.0, 0.0)
+        .expect("assentar");
+    s.enquadrar_tudo();
+    let p0 = pixel_do_ponto(&mut s, [800.0, 600.0, 2800.0]);
+    let p1 = pixel_do_ponto(&mut s, [1500.0, 1200.0, 2800.0]);
+    s.iniciar_arrasto_decoracao(id, p0.0, p0.1).unwrap();
+    assert!(s.atualizar_arrasto_decoracao(p1.0, p1.1));
+    assert!(s.finalizar_arrasto_decoracao().unwrap());
+    let (_, _, base, _) = s.posicao_da_decoracao(id).expect("posição");
+    assert!(perto(base, 2800.0), "base depois do arrasto: {base}");
+    assert!(perto(
+        s.projeto().obter(id).unwrap().posicao.translacao[2],
+        0.0
+    ));
+}
+
+#[test]
+fn caixa_de_quarentena_da_decoracao_no_piso_elevado_apoia_no_piso() {
+    // O bloco isolado na quarentena, sem laudo de tamanho: a caixa laranja é o cubo padrão, com a base
+    // no piso do pavimento (2800), não no zero.
+    let mut projeto = Projeto::novo("Teste");
+    let (ids, _) = projeto
+        .transacao("Montar", |tx| {
+            let nivel = tx.inserir(Nivel {
+                nome: "Superior".into(),
+                elevacao: 2800.0,
+                pe_direito: 2600.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let ambiente = tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Sala".into(),
+                pe_direito: 2600.0,
+                ordem: 0,
+                nivel: Some(nivel),
+                etiquetas: vec![],
+            });
+            let recurso = tx.inserir(Recurso {
+                hash: "1111111111111111111111111111111111111111111111111111111111111111".into(),
+                extensao: "glb".into(),
+                nome_original: "hostil.glb".into(),
+            });
+            let malha = tx.inserir(ObjetoMalha {
+                ambiente,
+                recurso,
+                nome: "Sofá isolado".into(),
+                posicao: Transformacao::translacao(1000.0, 2000.0, 0.0),
+                dicas: None,
+                etiquetas: vec![],
+                partes_ocultas: vec![],
+                mm_por_unidade: None,
+                impressoes_das_partes: vec![],
+                quarentena: Some(Quarentena {
+                    codigos: vec!["B01".into()],
+                }),
+                partes_em_quarentena: vec![],
+                impressoes_das_partes_em_quarentena: vec![],
+                liberado_pela_pessoa: false,
+                recurso_original: None,
+                laudo: None,
+            });
+            Ok(malha)
+        })
+        .expect("montar");
+    let caixas = vista3d::caixas_de_quarentena(&projeto, |_| None);
+    let caixa = caixas
+        .iter()
+        .find(|c| c.referencia == ReferenciaObjeto::Decoracao { malha: ids })
+        .expect("caixa de quarentena da decoração");
+    assert!(
+        perto(caixa.caixa.min[2], 2800.0),
+        "base da caixa: {}",
+        caixa.caixa.min[2]
     );
 }

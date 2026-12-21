@@ -1251,7 +1251,10 @@ impl Sessao {
                     })
             })
             .unwrap_or([0.0, 0.0, 0.0]);
-        let posicao_mundo = atual.posicao.aplicar(posicao_local);
+        let posicao_mundo = self
+            .projeto
+            .posicao_da_malha_na_obra(&atual)
+            .aplicar(posicao_local);
 
         let potencia_lm = dados
             .as_ref()

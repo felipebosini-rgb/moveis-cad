@@ -234,21 +234,29 @@ fn converter_no_texto(
             agregador_nativo: r.pendente.agregador_nativo,
         });
     }
-    // Cota relativa ao nível do ambiente, como a do `Movel` (que o exportador põe dentro do placement
-    // do pavimento, somando a elevação): a referência sai com a cota do mundo menos a elevação do nível
-    // do ambiente. Ambiente sem nível: elevação zero (a cota é a do mundo, sem o zero vertical).
+    // Cota relativa ao piso do nível do ambiente, como a do `Movel` (que o exportador põe dentro do
+    // placement do pavimento, somando a elevação): a referência sai com a cota do mundo menos a
+    // elevação do nível do ambiente. Ambiente sem nível: a elevação do nível mais baixo do projeto,
+    // como a cota do modelo (`VistaProjeto::cota_do_ambiente`, regra S3); zero se não há níveis.
     let elevacao_do_nivel: HashMap<Id<Nivel>, f64> =
         niveis.iter().map(|n| (n.id, n.nivel.elevacao)).collect();
     let nivel_do_ambiente: HashMap<Id<Ambiente>, Option<Id<Nivel>>> =
         ambientes.iter().map(|(id, a)| (*id, a.nivel)).collect();
+    let elevacao_do_mais_baixo = niveis
+        .iter()
+        .min_by(|a, b| {
+            a.nivel
+                .elevacao
+                .total_cmp(&b.nivel.elevacao)
+                .then(a.nivel.ordem.cmp(&b.nivel.ordem))
+        })
+        .map(|n| n.nivel.elevacao)
+        .unwrap_or(0.0);
     for r in &mut referencias {
-        let elevacao = nivel_do_ambiente
-            .get(&r.ambiente)
-            .copied()
-            .flatten()
-            .and_then(|n| elevacao_do_nivel.get(&n))
-            .copied()
-            .unwrap_or(0.0);
+        let elevacao = match nivel_do_ambiente.get(&r.ambiente).copied().flatten() {
+            Some(n) => elevacao_do_nivel.get(&n).copied().unwrap_or(0.0),
+            None => elevacao_do_mais_baixo,
+        };
         r.posicao.translacao[2] -= elevacao;
     }
     for (ordem, (_, a)) in ambientes.iter_mut().enumerate() {

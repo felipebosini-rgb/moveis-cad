@@ -19,6 +19,7 @@ use crate::geometria::{
     perimetro_poligono, poligono_convexo, poligono_simples,
 };
 use crate::id::Id;
+use crate::malha::ObjetoMalha;
 use crate::movel::Movel;
 use crate::projeto::{Projeto, VistaProjeto};
 
@@ -1426,12 +1427,23 @@ impl VistaProjeto<'_> {
             .map_or(0.0, |n| n.elevacao)
     }
 
-    /// Posição do móvel na obra, em mm: a [`Movel::posicao`], que é relativa ao piso do nível do
-    /// ambiente dele, com a cota desse piso somada em Z. A `posicao` guardada não muda.
-    pub fn posicao_do_movel_na_obra(self, movel: &Movel) -> Transformacao {
-        let mut t = movel.posicao;
-        t.translacao[2] += self.cota_do_ambiente(movel.ambiente);
+    /// Posição na obra, em mm, de algo posicionado relativo ao piso do nível do `ambiente` (é o caso
+    /// do [`Movel::posicao`] e do [`ObjetoMalha::posicao`]): a `posicao` com a cota desse piso somada
+    /// em Z. A `posicao` guardada não muda.
+    pub fn posicao_na_obra(self, ambiente: Id<Ambiente>, posicao: &Transformacao) -> Transformacao {
+        let mut t = *posicao;
+        t.translacao[2] += self.cota_do_ambiente(ambiente);
         t
+    }
+
+    /// Posição do móvel na obra, em mm (ver [`VistaProjeto::posicao_na_obra`]).
+    pub fn posicao_do_movel_na_obra(self, movel: &Movel) -> Transformacao {
+        self.posicao_na_obra(movel.ambiente, &movel.posicao)
+    }
+
+    /// Posição da decoração importada na obra, em mm (ver [`VistaProjeto::posicao_na_obra`]).
+    pub fn posicao_da_malha_na_obra(self, malha: &ObjetoMalha) -> Transformacao {
+        self.posicao_na_obra(malha.ambiente, &malha.posicao)
     }
 
     /// O nível mais baixo do projeto: a menor cota e, no empate, a menor ordem. É o nível do que não
@@ -1490,6 +1502,12 @@ impl Projeto {
     /// [`VistaProjeto::posicao_do_movel_na_obra`]).
     pub fn posicao_do_movel_na_obra(&self, movel: &Movel) -> Transformacao {
         self.vista().posicao_do_movel_na_obra(movel)
+    }
+
+    /// Posição da decoração importada na obra, com a cota do piso do ambiente dela (ver
+    /// [`VistaProjeto::posicao_da_malha_na_obra`]).
+    pub fn posicao_da_malha_na_obra(&self, malha: &ObjetoMalha) -> Transformacao {
+        self.vista().posicao_da_malha_na_obra(malha)
     }
 
     /// Nível efetivo da parede (ver [`VistaProjeto::nivel_efetivo_parede`]).

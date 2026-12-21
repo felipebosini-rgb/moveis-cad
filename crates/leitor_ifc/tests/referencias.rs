@@ -391,6 +391,9 @@ struct Objeto {
 }
 
 /// Um objeto contido no pavimento (sem agregação).
+/// Índice de pavimento que quer dizer "nenhum": o objeto fica no mundo, sem `IfcRelContainedIn...`.
+const SEM_PAVIMENTO: usize = usize::MAX;
+
 fn objeto(nome: &'static str, tipo: &'static str, pavimento: usize, origem: [f64; 3]) -> Objeto {
     Objeto {
         nome,
@@ -494,7 +497,12 @@ fn ifc_de_pavimentos(
     let mut produtos = Vec::new();
     for (i, o) in objetos.iter().enumerate() {
         let n = 400 + 8 * i as u32;
-        let pavimento_pl = 2000 + 10 * o.pavimento as u32 + 2;
+        // Sem pavimento: o placement é o do mundo (#22), e o objeto não entra em pavimento nenhum.
+        let pavimento_pl = if o.pavimento == SEM_PAVIMENTO {
+            22
+        } else {
+            2000 + 10 * o.pavimento as u32 + 2
+        };
         let [x, y, z] = o.origem;
         let produto = if o.tipo == "IFCDOOR" {
             format!(
@@ -588,6 +596,38 @@ fn referencia_nomeada<'a>(c: &'a Conversao, nome: &str) -> &'a ReferenciaLida {
         .iter()
         .find(|r| r.nome.starts_with(nome))
         .unwrap_or_else(|| panic!("referência {nome} não achada"))
+}
+
+#[test]
+fn referencia_sem_pavimento_com_pavimentos_fora_do_zero_mantem_a_cota_do_mundo() {
+    // Pavimentos a 1000 e 3000 mm, e um cubo de 500 mm sem pavimento, na origem do mundo: a base dele
+    // está em 0 e o centro em 250. O ambiente do elemento não tem nível, então a cota dele no modelo é
+    // a do nível mais baixo do projeto (1000 mm, S3). A `posicao` tem de ser 250 - 1000 = -750, para que
+    // a cota na obra (posição + cota do piso) volte a dar 250.
+    let ifc = ifc_de_pavimentos(
+        500.0,
+        &[("Térreo", 1000.0), ("Superior", 3000.0)],
+        false,
+        &[objeto(
+            "Solto",
+            "IFCBUILDINGELEMENTPROXY",
+            SEM_PAVIMENTO,
+            [0.0, 0.0, 0.0],
+        )],
+    );
+    let c = converter_bytes(ifc, &opcoes(false), &opcoes_conversao()).expect("converter");
+    let solto = referencia_nomeada(&c, "Solto");
+    assert!(
+        nivel_do_ambiente(&c, solto.ambiente).is_none(),
+        "o ambiente do elemento sem pavimento não tem nível"
+    );
+    let cota_do_mais_baixo = 1000.0;
+    let no_mundo = solto.posicao.translacao[2] + cota_do_mais_baixo;
+    assert!(
+        (no_mundo - 250.0).abs() < TOLERANCIA_MM,
+        "centro do cubo na obra: {no_mundo} (posição z = {})",
+        solto.posicao.translacao[2]
+    );
 }
 
 #[test]

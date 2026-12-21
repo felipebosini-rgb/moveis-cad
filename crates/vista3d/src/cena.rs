@@ -2591,7 +2591,7 @@ impl CenaVista {
                 ReferenciaObjeto::Decoracao { malha: id_malha },
                 objeto.nome.clone(),
                 base,
-                objeto.posicao,
+                projeto.posicao_da_malha_na_obra(objeto),
             );
             // Para os passes da IA: cada decoração é o seu próprio grupo, com rótulo único (o
             // mesmo conjunto dos móveis: uma decoração "Balcão" não cai no grupo do móvel

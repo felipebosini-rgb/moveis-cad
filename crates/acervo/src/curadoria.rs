@@ -18,6 +18,13 @@
 //! `aviso` (obrigatório em Apache-2.0), `tamanho_mm` (obrigatório em material com imagem) e `valores`
 //! são opcionais, como no manifesto. Campos desconhecidos são recusados.
 //!
+//! Objeto (`"categoria": "objeto"`) leva `subcategoria` (`sofa`, `cadeira`, `mesa`, `cama`, `armario`,
+//! `luminaria`, `planta`, `eletro`, `louca`, `tapete`, `decoracao`) e `apoio` (`chao`, `parede`, `teto`,
+//! `bancada`), **obrigatórios**. `medida_mm` (`[L, P, A]` em mm) é opcional: se vier, é a medida esperada
+//! e a curadoria recusa quando algum lado difere do modelo mais que o maior entre 5 mm e 2% do valor da
+//! lista. A medida gravada é **sempre** a calculada do GLB, arredondada para 0,1 mm (ver
+//! [`medida_do_glb`]). Nas outras categorias, esses três campos são recusados.
+//!
 //! # Entrada (`entrada/<id com "/" trocado por "__">/`)
 //!
 //! Os originais, nomeados pelo papel: `cor.(jpg|jpeg|png)`, `relevo.(jpg|jpeg|png)`,
@@ -32,7 +39,10 @@
 //! - Céu: `ceus/<codigo em minúsculas>.hdr`, copiado sem mudar (confere só o cabeçalho Radiance).
 //!   Em céu, objeto e valores, `alterado` diz "sem alteração" só quando não há `alterado_extra`: o texto
 //!   extra descreve o que a curadoria anterior (fora desta ferramenta) mudou no original.
-//! - Objeto: `objetos/<codigo em minúsculas>.glb`, copiado sem mudar (até 3 MiB, cabeçalho `glTF`).
+//! - Objeto: `objetos/<codigo em minúsculas>.glb`, copiado sem mudar (até 3 MiB, cabeçalho `glTF`). A
+//!   medida sai do próprio GLB com o leitor do importador, na caixa que o programa insere (eixo para cima,
+//!   unidade do arquivo e nós); a recusa vale para GLB ilegível, sem triângulo, ou com medida fora de
+//!   [1, 20000] mm. `curadoria-acervo medir <pasta>` imprime a medida de cada objeto instalado.
 //! - Valores: `valores/<codigo>.json`, copiado sem mudar (JSON válido).
 //! - `acervo.json`: o manifesto, já validado antes de ser gravado. Os textos de `LICENCAS/` não são
 //!   gerados aqui: ficam no Git.

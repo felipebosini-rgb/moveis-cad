@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use modelo::Projeto;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Element, PointerEvent};
@@ -29,12 +30,14 @@ enum Estado {
     Erro(String),
 }
 
-/// Um projeto aberto, já convertido em texto e em planta para a tela.
+/// Um projeto aberto, já convertido em texto e em planta para a tela. O projeto fica guardado
+/// (em `Arc`) para a vista 3D, que monta a cena dele quando a aba é escolhida.
 #[derive(Clone, Debug)]
 struct Visto {
     resumo: Resumo,
     planta: Result<PlantaSvg, String>,
     avisos: Vec<String>,
+    projeto: Arc<Projeto>,
 }
 
 impl Visto {
@@ -43,8 +46,33 @@ impl Visto {
             resumo: Resumo::de(&aberto.projeto),
             planta: planta::gerar(&aberto.projeto).map_err(|motivo| motivo.mensagem().to_owned()),
             avisos: aberto.avisos,
+            projeto: Arc::new(aberto.projeto),
         }
     }
+}
+
+/// Qual vista do projeto aberto está na tela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Aba {
+    Planta,
+    Tres,
+}
+
+/// A marca de `aria-selected` de uma aba.
+fn marca(selecionada: bool) -> &'static str {
+    if selecionada { "true" } else { "false" }
+}
+
+/// O corpo da vista 3D: no navegador, o canvas com WebGPU; fora dele (só nos testes do Linux),
+/// uma frase no lugar.
+#[cfg(target_arch = "wasm32")]
+fn corpo_3d(projeto: Arc<Projeto>) -> AnyView {
+    view! { <crate::vista_3d::Vista3d projeto=projeto /> }.into_any()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn corpo_3d(_projeto: Arc<Projeto>) -> AnyView {
+    view! { <p class="aviso">"A vista 3D só existe no navegador."</p> }.into_any()
 }
 
 /// Lê os bytes de um arquivo escolhido (o `File` do navegador).
@@ -145,11 +173,14 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// O resumo, os avisos e a planta de um projeto aberto.
+/// O resumo, os avisos e a escolha entre a planta e a vista 3D de um projeto aberto.
 #[component]
 fn ProjetoAberto(visto: Visto) -> impl IntoView {
     let linhas = visto.resumo.linhas();
     let avisos = visto.avisos;
+    let planta = visto.planta;
+    let projeto = visto.projeto;
+    let aba = RwSignal::new(Aba::Planta);
     view! {
         <section class="resumo">
             <h2>"Resumo"</h2>
@@ -172,9 +203,32 @@ fn ProjetoAberto(visto: Visto) -> impl IntoView {
                 <p class="avisos">{avisos.join(" ")}</p>
             }
         })}
-        {match visto.planta {
-            Ok(planta) => view! { <Planta planta=planta /> }.into_any(),
-            Err(motivo) => view! { <p class="aviso">{motivo}</p> }.into_any(),
+        <nav class="abas" role="tablist" aria-label="Vista do projeto">
+            <button
+                type="button"
+                role="tab"
+                class="aba"
+                aria-selected=move || marca(aba.get() == Aba::Planta)
+                on:click=move |_| aba.set(Aba::Planta)
+            >
+                "Planta"
+            </button>
+            <button
+                type="button"
+                role="tab"
+                class="aba"
+                aria-selected=move || marca(aba.get() == Aba::Tres)
+                on:click=move |_| aba.set(Aba::Tres)
+            >
+                "3D"
+            </button>
+        </nav>
+        {move || match aba.get() {
+            Aba::Planta => match planta.clone() {
+                Ok(planta) => view! { <Planta planta=planta /> }.into_any(),
+                Err(motivo) => view! { <p class="aviso">{motivo}</p> }.into_any(),
+            },
+            Aba::Tres => corpo_3d(Arc::clone(&projeto)),
         }}
     }
 }

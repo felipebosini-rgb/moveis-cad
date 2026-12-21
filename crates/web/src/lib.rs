@@ -4,20 +4,25 @@
 //! - [`resumo`]: os números do projeto para a tela.
 //! - [`planta`]: a planta do primeiro nível em SVG (pelo `cad2d`).
 //! - [`gesto`]: zoom e deslocamento da planta pelo toque (um dedo, dois dedos).
+//! - [`orbita`]: giro, zoom e deslocamento da vista 3D pelo toque, e o tamanho do desenho.
 //! - [`relogio`]: o relógio do navegador para o `arquivo`.
+//! - [`vista_3d`]: a vista 3D com WebGPU num canvas (só no alvo do navegador).
 //! - [`tela`]: as telas em Leptos (só montam na página do navegador).
 //!
-//! Só a lógica das quatro primeiras roda fora do navegador; o `cargo test -p web` cobre essa parte.
+//! Só a lógica das cinco primeiras roda fora do navegador; o `cargo test -p web` cobre essa parte.
 //! Nada é gravado no aparelho nesta etapa: o projeto fica na memória da aba.
 
 #![forbid(unsafe_code)]
 
 pub mod abrir;
 pub mod gesto;
+pub mod orbita;
 pub mod planta;
 pub mod relogio;
 pub mod resumo;
 pub mod tela;
+#[cfg(target_arch = "wasm32")]
+pub mod vista_3d;
 
 use wasm_bindgen::prelude::*;
 

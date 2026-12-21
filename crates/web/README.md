@@ -25,6 +25,12 @@ O teste do navegador envia `crates/arquivo/tests/dados/exemplo-v22.axarq`, confe
 planta, a recusa de arquivo inválido e de arquivo grande demais, o console e o service worker. Também
 confere o modo sem internet (primeira visita, depois offline) e a troca de cache quando o build muda.
 A captura vai para `/tmp`; para gravar na pasta do projeto, passe `AXIORDOS_CAPTURAS=/caminho`.
+
+A vista 3D (aba "3D") é testada com WebGPU por software. As flags do Chromium estão em `ARGS_WEBGPU`
+no teste: com `--use-angle=swiftshader` o dispositivo é perdido logo depois do primeiro quadro (também
+numa página mínima, sem o programa); com o SwiftShader pelo Vulkan (`--use-angle=vulkan`) ele se mantém.
+O teste confere o desenho (não vazio), a órbita, o pinça, o "Ajustar", a perda da placa com o "Tentar de
+novo" e a mensagem sem WebGPU (apaga `navigator.gpu`). Também mede a memória do wasm antes e depois da 3D.
 Em caso de falha, a captura vai para `target/falha-web.png`.
 
 ## Offline e atualização (service worker)
@@ -55,6 +61,8 @@ mostra "Ocorreu um erro interno. Recarregue a página." em vez de ficar em "Abri
 - `src/abrir.rs`: bytes do `.axarq` → projeto (`DocumentoLocal::importar` + `abrir` em memória), com os limites do iPad.
 - `src/resumo.rs`, `src/planta.rs`: números do projeto e planta em SVG (sem `web_sys`).
 - `src/gesto.rs`: zoom e arrasto pelo toque (um dedo desloca, dois dedos pinçam).
+- `src/orbita.rs`: giro, zoom e deslocamento da vista 3D pelo toque, e o tamanho do alvo do desenho (lógica pura, testada no Linux).
+- `src/vista_3d.rs`: a vista 3D (T0-c2): o `vista3d` desenha com WebGPU numa textura e um passe copia para o `<canvas>`. Só no alvo do navegador (wasm). A cena é leve: chapas e obra, sem decorações importadas, sombreado com arestas (sem Realista nem luz indireta).
 - `src/relogio.rs`: relógio do navegador (`Date.now()`, `performance.now()`).
 - `src/tela.rs`: as telas em Leptos.
 - `index.html`: casca, CSS, meta viewport do iPad, registro do service worker.

@@ -762,14 +762,14 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             c.texto_centrado(id_t, pos_txt, alt_txt, &rotulo, 0.0);
         }
         if plana {
+            // S1 mantém o texto de sempre; S6 (beira que corta o contorno) tem o seu.
+            let texto = if cob.contorno_nao_convexo_com_varias_aguas() {
+                "CONTORNO NÃO CONVEXO: CONFERIR"
+            } else {
+                "BEIRA CORTA O CONTORNO: CONFERIR"
+            };
             let id_t = c.id(id_cob.uuid(), "cobertura.nao_convexa", 0);
-            c.texto_centrado(
-                id_t,
-                (cx, cy),
-                alt_txt,
-                "CONTORNO NÃO CONVEXO: CONFERIR",
-                0.0,
-            );
+            c.texto_centrado(id_t, (cx, cy), alt_txt, texto, 0.0);
         }
     }
 

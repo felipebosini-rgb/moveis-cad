@@ -1571,27 +1571,70 @@ mod testes_cobertura_reentrante {
         }
     }
 
-    /// A triangulação da região do L (com o beiral) cobre a região: a soma das áreas dos triângulos
-    /// é a área da região, nas três posições da água (base, braço de cima, face da coluna).
+    /// Confere que a triangulação da região da água `indice` cobre a região: a soma das áreas dos
+    /// triângulos é a área da região.
+    fn confere_triangulacao_da_regiao(cob: &Cobertura, indice: usize, rotulo: &str) {
+        let regiao = cob.regiao_da_agua(indice).expect("região");
+        let tris = triangular_poligono(&regiao);
+        assert_eq!(tris.len(), regiao.len() - 2, "{rotulo}: triângulos");
+        let soma: f64 = tris
+            .iter()
+            .map(|&(a, b, c)| {
+                let (p, q, r) = (regiao[a], regiao[b], regiao[c]);
+                ((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)).abs() / 2.0
+            })
+            .sum();
+        let area = area_poligono(&regiao);
+        assert!(
+            (soma - area).abs() <= 1e-6 * area,
+            "{rotulo}: soma {soma} x área {area}"
+        );
+    }
+
+    /// A triangulação da região do L (com o beiral) cobre a região, com a água na aresta de baixo. As
+    /// outras duas arestas do L cortam o contorno (S6): o telhado sai plano, sem região a triangular.
     #[test]
     fn triangulacao_do_l_com_beiral_soma_a_area_da_regiao() {
-        for i in [0, 2, 3] {
-            let cob = cobertura_com_agua_na_aresta(i);
-            let regiao = cob.regiao_da_agua(0).expect("região");
-            let tris = triangular_poligono(&regiao);
-            assert_eq!(tris.len(), regiao.len() - 2, "aresta {i}: triângulos");
-            let soma: f64 = tris
+        confere_triangulacao_da_regiao(&cobertura_com_agua_na_aresta(0), 0, "aresta 0");
+    }
+
+    /// Beira curta entre duas empenas que convergem para fora (hexágono convexo, com a água de baixo e
+    /// a de cima, de 1000 mm). O contorno afastado sai pela interseção de semiplanos, e a região de
+    /// cada água cobre a sua parte dessa área.
+    #[test]
+    fn triangulacao_do_hexagono_com_beira_curta_soma_a_area_da_regiao() {
+        let vertices: [(f64, f64); 6] = [
+            (0.0, 0.0),
+            (10_000.0, 0.0),
+            (10_000.0, 1_500.0),
+            (5_500.0, 6_000.0),
+            (4_500.0, 6_000.0),
+            (0.0, 1_500.0),
+        ];
+        let cob = Cobertura {
+            nivel: Id::<Nivel>::novo(),
+            contorno: vertices
                 .iter()
-                .map(|&(a, b, c)| {
-                    let (p, q, r) = (regiao[a], regiao[b], regiao[c]);
-                    ((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)).abs() / 2.0
-                })
-                .sum();
-            let area = area_poligono(&regiao);
-            assert!(
-                (soma - area).abs() <= 1e-6 * area,
-                "aresta {i}: soma {soma} x área {area}"
-            );
-        }
+                .map(|&(x, y)| PontoPlanta::novo(x, y))
+                .collect(),
+            aguas: vec![
+                Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: Some(30.0),
+                },
+                Agua {
+                    aresta_baixa: (3, 4),
+                    caimento: Some(30.0),
+                },
+            ],
+            beiral: 600.0,
+            platibanda: None,
+            material: None,
+            acabamento: String::new(),
+            fase: Fase::Construir,
+            etiquetas: vec![],
+        };
+        confere_triangulacao_da_regiao(&cob, 0, "água de baixo");
+        confere_triangulacao_da_regiao(&cob, 1, "água de cima");
     }
 }

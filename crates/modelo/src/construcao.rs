@@ -15,8 +15,8 @@ use crate::apresentacao::Etiqueta;
 use crate::catalogo::Material;
 use crate::comodo_de_paredes::detectar_contornos_de_paredes;
 use crate::geometria::{
-    PontoPlanta, area_com_sinal, area_poligono, perimetro_poligono, poligono_convexo,
-    poligono_simples,
+    PontoPlanta, TOLERANCIA_POLIGONO, area_com_sinal, area_poligono, perimetro_poligono,
+    poligono_convexo, poligono_simples,
 };
 use crate::id::Id;
 use crate::projeto::{Projeto, VistaProjeto};
@@ -241,7 +241,8 @@ impl Cobertura {
     /// de 4 x `beiral`), ou as duas arestas forem colineares, entram os pontos de cada aresta pela
     /// normal (um chanfro, ou um ponto só). Canto de empena (sem água do outro lado): a normal da
     /// aresta com água. Sem água no canto: o próprio ponto. Se o resultado não é um polígono simples
-    /// (empena mais curta que o beiral), devolve o contorno cru.
+    /// (ver o fim do corpo: a beira curta entre duas empenas que convergem para fora), refaz a conta
+    /// por semiplanos, se o contorno cru é convexo; se nem assim sai simples, devolve o contorno cru.
     pub fn contorno_afastado(&self) -> Vec<PontoPlanta> {
         let n = self.contorno.len();
         let com_agua = |k: usize| {
@@ -295,13 +296,92 @@ impl Cobertura {
             };
             saida.extend(self.cantos_entre_arestas(p, &a, &b));
         }
-        // Empena mais curta que o beiral: o canto deslocado passa do vértice seguinte, e a aresta
-        // seguinte pode cruzar a reta de beiral. O polígono sairia com arestas se tocando; então volta
-        // ao contorno cru, como em `contorno_sem_aguas`.
-        if poligono_simples(&saida).is_err() {
-            return self.contorno.clone();
+        // Causa real do polígono não simples: duas empenas que convergem para fora de uma beira curta
+        // (ou uma empena mais curta que o beiral). Os pontos de empena se cruzam antes da reta de
+        // beiral e trocam de ordem na saída, então as arestas se cruzam. Com o contorno cru convexo, a
+        // conta é refeita por semiplanos, que não depende da ordem dos pontos. Se não der um polígono
+        // simples, ou o contorno cru não é convexo (aí o S1 e o S6 já cuidam do caso), volta ao
+        // contorno cru: última defesa.
+        if poligono_simples(&saida).is_ok() {
+            return saida;
         }
-        saida
+        let afastado = if poligono_convexo(&self.contorno) {
+            self.contorno_afastado_por_semiplanos()
+        } else {
+            None
+        };
+        match afastado {
+            Some(a) if poligono_simples(&a).is_ok() => a,
+            _ => self.contorno.clone(),
+        }
+    }
+
+    /// Contorno afastado de um contorno convexo por interseção de semiplanos. Começa por um quadrado
+    /// grande (a caixa do contorno mais 10 x beiral + 1000 mm) e recorta por: (a) cada aresta do
+    /// contorno cru, deslocada `beiral` para fora se a aresta é beira de alguma água, senão a reta
+    /// crua (a empena); (b) cada chanfro que `cantos_entre_arestas` geraria entre duas águas, a reta
+    /// pelos dois pontos das normais, mantendo o lado de dentro. `None` se a região não tem área.
+    fn contorno_afastado_por_semiplanos(&self) -> Option<Vec<PontoPlanta>> {
+        let n = self.contorno.len();
+        let com_agua = |k: usize| {
+            self.aguas
+                .iter()
+                .any(|a| self.indice_da_aresta(a.aresta_baixa) == Some(k))
+        };
+        let (x0, x1, y0, y1) = self.contorno.iter().fold(
+            (
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |(x0, x1, y0, y1), p| (x0.min(p.x), x1.max(p.x), y0.min(p.y), y1.max(p.y)),
+        );
+        let margem = 10.0 * self.beiral + 1000.0;
+        let (x0, x1, y0, y1) = (x0 - margem, x1 + margem, y0 - margem, y1 + margem);
+        let mut regiao = vec![
+            PontoPlanta::novo(x0, y0),
+            PontoPlanta::novo(x1, y0),
+            PontoPlanta::novo(x1, y1),
+            PontoPlanta::novo(x0, y1),
+        ];
+        // (a) Arestas: a beira sai `beiral` para fora, a empena fica na sua reta.
+        for k in 0..n {
+            let Some(lado) = self.lado_da_aresta(k) else {
+                continue;
+            };
+            let recuo = if com_agua(k) { self.beiral } else { 0.0 };
+            regiao = recortar_semiplano(&regiao, |p| lado.distancia(p) + recuo);
+        }
+        // (b) Chanfros: canto entre duas águas com a esquadria longe demais.
+        let centro = PontoPlanta::novo(
+            self.contorno.iter().map(|p| p.x).sum::<f64>() / n as f64,
+            self.contorno.iter().map(|p| p.y).sum::<f64>() / n as f64,
+        );
+        for v in 0..n {
+            let anterior = (v + n - 1) % n;
+            if !(com_agua(anterior) && com_agua(v)) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (self.lado_da_aresta(anterior), self.lado_da_aresta(v)) else {
+                continue;
+            };
+            let pontos = self.cantos_entre_arestas(self.contorno[v], &a, &b);
+            let [pa, pb] = pontos[..] else {
+                continue;
+            };
+            let (dx, dy) = (pb.x - pa.x, pb.y - pa.y);
+            let comprimento = dx.hypot(dy);
+            // O lado de dentro é o do centro do contorno (convexo: o centro está dentro).
+            let sinal = (dx * (centro.y - pa.y) - dy * (centro.x - pa.x)).signum();
+            if comprimento <= 1e-9 || sinal == 0.0 {
+                continue;
+            }
+            regiao = recortar_semiplano(&regiao, |q| {
+                sinal * (dx * (q.y - pa.y) - dy * (q.x - pa.x)) / comprimento
+            });
+        }
+        Some(sem_repetidos(regiao))
     }
 
     /// Contorno com o beiral numa cobertura sem águas (laje plana): cada aresta sai `beiral` mm para
@@ -476,7 +556,8 @@ impl Cobertura {
     }
 
     /// Beira que corta o contorno (S6): a reta da aresta de beiral de alguma água deixa um vértice do
-    /// contorno cru do lado de fora (distância com sinal menor que -1e-6 mm, positiva para dentro).
+    /// contorno cru do lado de fora (distância com sinal menor que -`TOLERANCIA_POLIGONO`, positiva para
+    /// dentro: 1 µm de folga para o arredondamento, ver `geometria`).
     /// Então a beira não é o ponto mais baixo da água, e o esqueleto reto não vale. Um contorno
     /// convexo nunca tem isso, e a transação recusa o caso como o S1. Vale para qualquer número de
     /// águas; na prática, com uma só. Uma aresta de beiral que não é do contorno não conta.
@@ -488,7 +569,9 @@ impl Cobertura {
             let Some(lado) = self.lado_da_aresta(k) else {
                 return false;
             };
-            self.contorno.iter().any(|&p| lado.distancia(p) < -1e-6)
+            self.contorno
+                .iter()
+                .any(|&p| lado.distancia(p) < -TOLERANCIA_POLIGONO)
         })
     }
 

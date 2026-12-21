@@ -606,7 +606,12 @@ pub(crate) fn desenhar_obra_no_corte(
 
         // S1 e S6: o aviso do contorno não convexo (ou da beira cortando) tem prioridade sobre o do caimento a definir.
         let aviso = if plana {
-            Some("CONTORNO NÃO CONVEXO: CONFERIR")
+            // S1 mantém o texto de sempre; S6 (beira que corta o contorno) tem o seu.
+            Some(if cob.contorno_nao_convexo_com_varias_aguas() {
+                "CONTORNO NÃO CONVEXO: CONFERIR"
+            } else {
+                "BEIRA CORTA O CONTORNO: CONFERIR"
+            })
         } else if tem_indefinido {
             Some("CAIMENTO A DEFINIR")
         } else {

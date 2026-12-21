@@ -1023,8 +1023,12 @@ fn contorno_do_patamar_em_l(
     )?;
     // Os cortes ficam além do canto interno (contando a partir do canto, para trás no primeiro
     // lance e para a frente no segundo)?
+    // Com p = w os dois cortes caem sobre o canto interno: a folga de 0,01 mm (acima de
+    // `TOLERANCIA_POLIGONO`) faz esse caso, e os de 0,001 mm a mais, irem para o ramo de 4 vértices.
+    const FOLGA_DO_CORTE: f64 = 0.01;
     let (ic_x, ic_y) = (interno.x - canto.x, interno.y - canto.y);
-    let alem = meio > -(ic_x * u1.0 + ic_y * u1.1) && meio > ic_x * u2.0 + ic_y * u2.1;
+    let alem = meio > -(ic_x * u1.0 + ic_y * u1.1) + FOLGA_DO_CORTE
+        && meio > ic_x * u2.0 + ic_y * u2.1 + FOLGA_DO_CORTE;
     if alem {
         Some(vec![fora1, externo, fora2, dentro2, interno, dentro1])
     } else {
@@ -1968,6 +1972,38 @@ mod testes_contorno_do_patamar {
         let v = contorno_valido(&c, 1000.0);
         assert_eq!(v.len(), 4);
         assert!((area_poligono(&v) - 1_000_000.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn l_com_patamar_igual_a_largura_tem_patamar_em_todo_giro() {
+        // B-2: com p = w o corte cai sobre o canto interno, e um resto de arredondamento decidia o
+        // ramo. No de 6 vértices, três deles coincidiam e o patamar sumia (None). Testa a escada
+        // girada de 0 a 359 graus, dos dois lados, com p = w e p 0,001 mm maior que w.
+        for largura in [800.0f64, 900.0, 1000.0, 1200.0] {
+            for patamar in [largura, largura + 0.001] {
+                let esperada = if patamar <= largura {
+                    ((largura + patamar) / 2.0).powi(2)
+                } else {
+                    largura * patamar
+                };
+                for graus in 0..360 {
+                    let g = f64::from(graus);
+                    for lado in [1.0f64, -1.0] {
+                        let (a, b, c) = (p(0.0, 0.0), p(3000.0, 0.0), p(3000.0, lado * 3000.0));
+                        let caminho = em_l(girado(a, g), girado(b, g), girado(c, g), patamar);
+                        let v = caminho.contorno_do_patamar(largura).unwrap_or_else(|| {
+                            panic!("sem patamar: largura {largura}, p {patamar}, {g} graus, lado {lado}")
+                        });
+                        assert!(area_com_sinal(&v) > 0.0, "sentido: {g} graus, lado {lado}");
+                        let area = area_poligono(&v);
+                        assert!(
+                            (area - esperada).abs() < 1e-2,
+                            "área {area} contra {esperada}: largura {largura}, p {patamar}, {g} graus, lado {lado}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

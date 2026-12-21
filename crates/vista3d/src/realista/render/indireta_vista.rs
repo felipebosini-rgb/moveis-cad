@@ -111,6 +111,31 @@ pub(super) fn escrever_parametros_da_composicao(
     queue.write_buffer(uniformes, 0, bytemuck::cast_slice(&params));
 }
 
+/// Cria uma thread de fundo com o nome dado. No alvo wasm32 não há threads: não se exige `Send`
+/// (a tarefa captura recursos do wgpu, que não são `Send` no backend WebGPU) e a criação devolve
+/// erro, como o `spawn` da std faz em qualquer plataforma sem threads. Quem chama já trata o erro.
+#[cfg(not(target_arch = "wasm32"))]
+fn criar_thread_de_fundo<F>(nome: &str, tarefa: F) -> std::io::Result<()>
+where
+    F: FnOnce() + Send + 'static,
+{
+    std::thread::Builder::new()
+        .name(nome.into())
+        .spawn(tarefa)
+        .map(|_| ())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn criar_thread_de_fundo<F>(_nome: &str, _tarefa: F) -> std::io::Result<()>
+where
+    F: FnOnce(),
+{
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "threads de fundo não existem no alvo wasm32",
+    ))
+}
+
 /// A inversa da `vp` da fase A, relativa à origem da vista (o que o G-buffer e a reconstrução
 /// precisam para achar a posição de um pixel a partir da profundidade).
 fn recorte_para_o_mundo(c: &ContextoRealista<'_>) -> crate::matematica::Mat4 {
@@ -1164,11 +1189,8 @@ impl RenderRealista {
                 // Os escopos de erro do wgpu são por thread: `enviar` abre os seus aqui dentro.
                 let _ = envio.send(BvhNaGpu::enviar(&device, &bvh, limites));
             };
-            match std::thread::Builder::new()
-                .name("envio-da-bvh-da-luz-indireta".into())
-                .spawn(tarefa)
-            {
-                Ok(_) => {
+            match criar_thread_de_fundo("envio-da-bvh-da-luz-indireta", tarefa) {
+                Ok(()) => {
                     r.envio_da_bvh = Some(EnvioDaBvh {
                         receptor,
                         _interessa: interessa,
@@ -1716,11 +1738,8 @@ impl RenderRealista {
                 ms: inicio.elapsed().as_secs_f64() * 1000.0,
             });
         };
-        match std::thread::Builder::new()
-            .name("pipelines da luz indireta".into())
-            .spawn(tarefa)
-        {
-            Ok(_) => r.compilando = Some(Compilacao { receptor }),
+        match criar_thread_de_fundo("pipelines da luz indireta", tarefa) {
+            Ok(()) => r.compilando = Some(Compilacao { receptor }),
             Err(e) => {
                 r.caminho = Some(Err(format!(
                     "não foi possível criar a thread dos pipelines da luz indireta: {e}"

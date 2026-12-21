@@ -1,0 +1,37 @@
+[package]
+name = "web"
+description = "Casca do PWA do iPad: telas em Leptos (Rust) compiladas para WebAssembly, que abrem o .axarq e mostram a planta."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+# `cdylib` é o que o trunk leva para o navegador; `rlib` deixa os testes e o `cargo check` no Linux usarem a lógica.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+modelo.workspace = true
+arquivo.workspace = true
+cad2d.workspace = true
+leptos.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+# Só as features que o código usa (o resto fica desligado).
+web-sys = { workspace = true, features = [
+    "Blob",
+    "console",
+    "DomRect",
+    "Element",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "HtmlElement",
+    "HtmlInputElement",
+    "MouseEvent",
+    "Performance",
+    "PointerEvent",
+    "Window",
+] }

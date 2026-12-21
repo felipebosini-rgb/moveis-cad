@@ -1,0 +1,32 @@
+//! Casca do PWA do Axiordos Arq no iPad (T0-c1): abre um `.axarq` e mostra o resumo e a planta.
+//!
+//! - [`abrir`]: os bytes do `.axarq` viram o projeto (pelo `arquivo`, em memória).
+//! - [`resumo`]: os números do projeto para a tela.
+//! - [`planta`]: a planta do primeiro nível em SVG (pelo `cad2d`).
+//! - [`gesto`]: zoom e deslocamento da planta pelo toque (um dedo, dois dedos).
+//! - [`relogio`]: o relógio do navegador para o `arquivo`.
+//! - [`tela`]: as telas em Leptos (só montam na página do navegador).
+//!
+//! Só a lógica das quatro primeiras roda fora do navegador; o `cargo test -p web` cobre essa parte.
+//! Nada é gravado no aparelho nesta etapa: o projeto fica na memória da aba.
+
+#![forbid(unsafe_code)]
+
+pub mod abrir;
+pub mod gesto;
+pub mod planta;
+pub mod relogio;
+pub mod resumo;
+pub mod tela;
+
+use wasm_bindgen::prelude::*;
+
+/// Ponto de entrada no navegador: liga o gancho de pânico para o erro aparecer no console e
+/// monta a tela na página.
+#[wasm_bindgen(start)]
+pub fn iniciar() {
+    std::panic::set_hook(Box::new(|informacao| {
+        web_sys::console::error_1(&JsValue::from_str(&informacao.to_string()));
+    }));
+    leptos::mount::mount_to_body(tela::App);
+}

@@ -24,6 +24,7 @@ members = [
     "crates/reconhecimento",
     "crates/modelo_livre",
     "crates/vista_corte",
+    "crates/web",
 ]
 # Ferramenta de avaliação de leitores 3DM e STEP (fora do programa, com workspace próprio): não
 # entra no `cargo build --workspace` nem puxa os codecs do cadmpeg para o programa.
@@ -126,6 +127,14 @@ miniz_oxide = { version = "0.9", default-features = false, features = ["with-all
 # parte 2). Escreve os objetos e os fluxos de conteúdo que montamos; a compressão dos fluxos é a `miniz_oxide`, acima. Prevista no
 # plano aprovado da etapa 6. FIXADA em `0.15` (aceita só 0.15.x): biblioteca 0.x, subir de versão é uma decisão.
 pdf-writer = { version = "0.15", default-features = false }
+# PWA do iPad (crates/web, T0-c1): telas em Rust com Leptos. Só a série 0.8 (a 0.9 ainda é rc), só o modo de
+# tela no navegador (`csr`). As versões de wasm-bindgen, web-sys, js-sys e wasm-bindgen-futures são as que o
+# Cargo.lock já tem (o lock não sobe nenhuma delas); as features de web-sys ficam em cada pacote que as usa.
+leptos = { version = "0.8.23", default-features = false, features = ["csr"] }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+js-sys = "0.3.107"
+web-sys = { version = "0.3.107", default-features = false }
 
 # A `acadrust` em debug (opt-level 0) lê um DWG 6 a 8 vezes mais devagar (um arquivo estragado de 62 KB leva 16 s em debug e
 # 2,7 s em release), o que deixaria os testes de `crates/leitor_dwg` (arquivos estragados com proptest) lentos demais no CI.

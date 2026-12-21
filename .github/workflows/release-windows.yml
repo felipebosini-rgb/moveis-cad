@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       versao:
-        description: "Versão do instalador (vazio = lê do Cargo.toml, ex.: 0.1.0)"
+        description: "Versão do instalador (vazio = lê do Cargo.toml; se informar, tem de ser igual a ele, ex.: 0.1.0)"
         required: false
         default: ""
         type: string
@@ -74,17 +74,34 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
-          $v = ""
-          if ($env:GITHUB_EVENT_NAME -eq "push" -and $env:GITHUB_REF_NAME.StartsWith("v")) {
-            $v = $env:GITHUB_REF_NAME.Substring(1)
-          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSAO)) {
-            $v = $env:INPUT_VERSAO.Trim()
-          } else {
-            $linha = Select-String -Path "Cargo.toml" -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1
-            if (-not $linha) {
-              throw "Não foi possível ler a versão do Cargo.toml"
+          # A versão do pacote é sempre a do Cargo.toml do workspace (`[workspace.package]`),
+          # de onde o programa tira a sua (crates/app herda com `version.workspace = true`).
+          $versaoCargo = ""
+          $emWorkspacePackage = $false
+          foreach ($linhaToml in Get-Content -Path "Cargo.toml") {
+            if ($linhaToml -match '^\s*\[(.+?)\]\s*$') {
+              $emWorkspacePackage = ($Matches[1].Trim() -eq "workspace.package")
+              continue
             }
-            $v = $linha.Matches[0].Groups[1].Value
+            if ($emWorkspacePackage -and $linhaToml -match '^\s*version\s*=\s*"([^"]+)"') {
+              $versaoCargo = $Matches[1]
+              break
+            }
+          }
+          if ([string]::IsNullOrWhiteSpace($versaoCargo)) {
+            throw "Não foi possível ler a versão em [workspace.package] do Cargo.toml"
+          }
+          $v = $versaoCargo
+          if ($env:GITHUB_EVENT_NAME -eq "push" -and $env:GITHUB_REF_NAME.StartsWith("v")) {
+            $versaoDaTag = $env:GITHUB_REF_NAME.Substring(1)
+            if ($versaoDaTag -ne $versaoCargo) {
+              throw "A tag '$($env:GITHUB_REF_NAME)' não bate com a versão do Cargo.toml ('$versaoCargo'). Corrija a tag ou o Cargo.toml antes de gerar o instalador."
+            }
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSAO)) {
+            $versaoInformada = $env:INPUT_VERSAO.Trim()
+            if ($versaoInformada -ne $versaoCargo) {
+              throw "A versão informada ('$versaoInformada') é diferente da versão do Cargo.toml ('$versaoCargo'). Deixe o campo vazio ou informe '$versaoCargo'."
+            }
           }
           if ($v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$') {
             throw "Versão inválida: '$v'"

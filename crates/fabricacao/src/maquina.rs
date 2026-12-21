@@ -288,7 +288,10 @@ fn validar_ferramenta(i: usize, f: &Ferramenta, erros: &mut Vec<ErroPerfil>) {
 fn validar_nome(nome: &str, campo: &str, erros: &mut Vec<ErroPerfil>) {
     if nome.trim().is_empty() {
         erros.push(erro(campo, "o nome da ferramenta não pode ficar vazio"));
-    } else if nome.chars().any(|c| c.is_control()) {
+    } else if nome
+        .chars()
+        .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+    {
         erros.push(erro(
             campo,
             "o nome da ferramenta não pode ter quebra de linha nem caractere de controle",
@@ -522,7 +525,15 @@ mod testes {
         assert!(aceita(&c), "40 caracteres é o limite");
         c.ferramentas[0].nome = "a".repeat(41);
         assert_eq!(campos_de(&c), ["maquina.ferramentas[0].nome"]);
-        for ruim in ["", "   ", "Fresa\n6", "Fresa\r6", "Fresa\t6"] {
+        for ruim in [
+            "",
+            "   ",
+            "Fresa\n6",
+            "Fresa\r6",
+            "Fresa\t6",
+            "Fresa\u{2028}6",
+            "Fresa\u{2029}6",
+        ] {
             c.ferramentas[0].nome = ruim.to_owned();
             assert_eq!(campos_de(&c), ["maquina.ferramentas[0].nome"], "{ruim:?}");
         }

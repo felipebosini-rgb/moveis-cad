@@ -523,7 +523,9 @@ fn ponto_no_caminho(
         if comp <= 1e-6 {
             continue;
         }
-        if restante <= comp + 1e-6 {
+        // Um degrau que cai exatamente na emenda começa no lance seguinte (I-1): com `<=`, ele ia
+        // para o fim deste lance, em cima do patamar.
+        if restante < comp - 1e-6 {
             let t = (restante / comp).clamp(0.0, 1.0);
             return Some((PontoPlanta::novo(a.x + dx * t, a.y + dy * t), dy.atan2(dx)));
         }
@@ -1513,6 +1515,71 @@ mod testes_escada {
                 "falta a divisa do degrau {k} em x = {x:.3}"
             );
         }
+    }
+
+    /// Distância de `p` ao segmento `a`-`b`.
+    fn distancia_ao_segmento(p: [f64; 3], a: (f64, f64), b: (f64, f64)) -> f64 {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let t = (((p[0] - a.0) * dx + (p[1] - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        (p[0] - (a.0 + dx * t)).hypot(p[1] - (a.1 + dy * t))
+    }
+
+    /// I-1: em L com 17 espelhos e lances iguais (3000 mm, patamar de 1000), os lances úteis têm
+    /// 2500 mm cada e o piso é 312,5 mm. O degrau 9 começa exatamente na emenda (2500 mm do primeiro
+    /// lance útil), e tem de ficar no segundo lance, a partir de (3000, 500) e com a faixa de
+    /// 1000 mm (x de 2500 a 3500), e não no fim do primeiro, em cima do patamar. Todo degrau fica a
+    /// no máximo meia largura dos lances úteis; o patamar é conferido pelo próprio contorno.
+    #[test]
+    fn degrau_da_emenda_fica_no_segundo_lance_e_nao_em_cima_do_patamar() {
+        let caminho = CaminhoDaEscada::EmL {
+            inicio: PontoPlanta::novo(0.0, 0.0),
+            canto: PontoPlanta::novo(3000.0, 0.0),
+            fim: PontoPlanta::novo(3000.0, 3000.0),
+            patamar: 1000.0,
+        };
+        let contorno = caminho.contorno_do_patamar(1000.0).expect("patamar");
+        let esc = Escada {
+            nivel_saida: Id::<Nivel>::novo(),
+            nivel_chegada: Id::<Nivel>::novo(),
+            caminho,
+            largura: 1000.0,
+            degraus: 17,
+            tipo: TipoDeEscada::Escada,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        };
+        let m = malha_da_escada(&esc, 0.0, 2800.0);
+        let vertices: Vec<[f64; 3]> = (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .collect();
+        // Os lances úteis: o primeiro vai até 2500 mm, o segundo começa 500 mm antes do canto.
+        let uteis = [
+            ((0.0, 0.0), (2500.0, 0.0)),
+            ((3000.0, 500.0), (3000.0, 3000.0)),
+        ];
+        for v in &vertices {
+            let no_patamar = contorno
+                .iter()
+                .any(|q| (v[0] - q.x).hypot(v[1] - q.y) < 1e-6);
+            if no_patamar {
+                continue;
+            }
+            let longe = uteis
+                .iter()
+                .map(|&(a, b)| distancia_ao_segmento(*v, a, b))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                longe <= 500.0 + 1e-6,
+                "degrau fora dos lances úteis (a {longe:.1} mm): {v:?}"
+            );
+        }
+        // O segundo lance começa na emenda: o degrau de lá tem o canto (3500, 500) no chão.
+        assert!(
+            vertices.iter().any(|v| (v[0] - 3500.0).abs() < 1e-6
+                && (v[1] - 500.0).abs() < 1e-6
+                && v[2].abs() < 1e-6),
+            "falta o canto (3500, 500) no chão: o segundo lance começa com um vão"
+        );
     }
 }
 

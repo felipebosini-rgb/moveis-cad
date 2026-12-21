@@ -27,6 +27,19 @@ struct Estado {
     rotulo: Mutex<String>,
     /// Quando definido: a fração da etapa vai de `inicio` a `fim` do total (de 0 a 1).
     trecho: Mutex<Option<(f64, f64)>>,
+    /// Gancho de teste (ver `definir_gancho_de_consultas`); `tem_gancho` evita o lock no caminho comum.
+    gancho: Mutex<Option<Gancho>>,
+    tem_gancho: AtomicBool,
+}
+
+/// Função chamada a cada consulta de cancelamento, com o progresso atual. Só para teste.
+#[derive(Clone)]
+struct Gancho(Arc<dyn Fn(&Progresso) + Send + Sync>);
+
+impl std::fmt::Debug for Gancho {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Gancho")
+    }
 }
 
 /// Sinal de cancelar e progresso de uma leitura. Veja a doc do módulo.
@@ -83,7 +96,26 @@ impl Acompanhamento {
 
     /// Se alguém pediu o cancelamento.
     pub fn cancelado(&self) -> bool {
+        if self.estado.tem_gancho.load(Ordering::SeqCst) {
+            let gancho = trava(&self.estado.gancho).clone();
+            if let Some(Gancho(f)) = gancho {
+                f(&self.progresso());
+            }
+        }
         self.cancelar.load(Ordering::SeqCst) || self.pais.iter().any(|p| p.load(Ordering::SeqCst))
+    }
+
+    /// Gancho de teste: chamado a cada consulta de cancelamento (`cancelado`), com o progresso atual.
+    /// Deixa um teste pedir algo (como pular um modelo) no meio da leitura, sem depender do relógio:
+    /// todo leitor consulta o cancelamento enquanto lê.
+    ///
+    /// **Só para teste; não use em produção.** O gancho roda na thread de leitura e vale para todos os
+    /// clones e derivados (o estado é compartilhado). Não chame `cancelado` dentro dele (recursão
+    /// infinita), e cada consulta passa a montar o progresso (duas `String`).
+    #[doc(hidden)]
+    pub fn definir_gancho_de_consultas(&self, gancho: impl Fn(&Progresso) + Send + Sync + 'static) {
+        *trava(&self.estado.gancho) = Some(Gancho(Arc::new(gancho)));
+        self.estado.tem_gancho.store(true, Ordering::SeqCst);
     }
 
     /// Começa uma etapa: põe o nome, o total de passos (0 se não se sabe) e zera o avanço.

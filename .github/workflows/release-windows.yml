@@ -94,11 +94,17 @@ jobs:
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Versão selecionada: $v (tag: $tag)"
 
-      - name: Compilar programa e instalador base (release)
+      # Uma etapa por `cargo build`: o pwsh só olha o código de saída do último comando da etapa.
+      - name: Compilar programa (release)
         shell: pwsh
         run: |
           Remove-Item Env:AXARQ_PACOTE_INSTALADOR -ErrorAction SilentlyContinue
           cargo build --release --locked -p app
+
+      - name: Compilar instalador base (release)
+        shell: pwsh
+        run: |
+          Remove-Item Env:AXARQ_PACOTE_INSTALADOR -ErrorAction SilentlyContinue
           cargo build --release --locked -p instalador --bin axiordos-arq-instalador --bin empacotar
 
       - name: Preparar pasta do programa

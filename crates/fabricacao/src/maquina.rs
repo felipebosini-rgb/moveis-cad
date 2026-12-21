@@ -380,6 +380,17 @@ mod testes {
     }
 
     #[test]
+    fn broca_para_nunca_devolve_fresa_mesmo_com_diametro_igual_e_antes() {
+        let m = maquina(vec![
+            ferramenta(1, TipoFerramenta::Fresa, 8.0, &[]),
+            ferramenta(2, TipoFerramenta::Broca, 8.0, &[]),
+        ]);
+        assert_eq!(m.broca_para(mm(8.0)).map(|f| f.posicao), Some(2));
+        let so_fresa = maquina(vec![ferramenta(1, TipoFerramenta::Fresa, 8.0, &[])]);
+        assert_eq!(so_fresa.broca_para(mm(8.0)).map(|f| f.posicao), None);
+    }
+
+    #[test]
     fn fresas_para_respeita_os_usos_e_a_ordem() {
         let m = maquina(vec![
             ferramenta(1, TipoFerramenta::Fresa, 6.0, &[UsoDaFresa::Contorno]),
@@ -528,6 +539,18 @@ mod testes {
     }
 
     #[test]
+    fn posicao_repetida_e_recusada_sem_troca_automatica() {
+        // Sem magazine o número é o que o operador reconhece: repetir também confunde.
+        let mut c = base();
+        c.troca_automatica = false;
+        c.ferramentas = vec![
+            ferramenta(1, TipoFerramenta::Fresa, 6.0, &[]),
+            ferramenta(1, TipoFerramenta::Broca, 8.0, &[]),
+        ];
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[1].posicao"]);
+    }
+
+    #[test]
     fn nome_da_ferramenta_de_um_a_40_caracteres_sem_controle() {
         let mut c = base();
         c.ferramentas[0].nome = "a".repeat(40);
@@ -548,6 +571,16 @@ mod testes {
         }
         c.ferramentas[0].nome = "Fresa 6 mm (contorno)".to_owned();
         assert!(aceita(&c));
+    }
+
+    #[test]
+    fn nome_conta_caracteres_e_nao_bytes() {
+        // "á" tem dois bytes em UTF-8: 40 letras acentuadas são 80 bytes e cabem em 40 caracteres.
+        let mut c = base();
+        c.ferramentas[0].nome = "á".repeat(40);
+        assert!(aceita(&c), "40 caracteres acentuados é o limite");
+        c.ferramentas[0].nome = "á".repeat(41);
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].nome"]);
     }
 
     #[test]
@@ -595,14 +628,14 @@ mod testes {
     fn avancos_de_mais_de_zero_ate_100_mil() {
         let mut c = base();
         c.ferramentas[0].avanco_de_entrada = 1;
-        c.ferramentas[0].avanco_de_corte = AVANCO_MAXIMO;
+        c.ferramentas[0].avanco_de_corte = 100_000;
         assert!(aceita(&c), "100 000 mm/min é o limite");
-        c.ferramentas[0].avanco_de_corte = AVANCO_MAXIMO + 1;
+        c.ferramentas[0].avanco_de_corte = 100_001;
         assert_eq!(campos_de(&c), ["maquina.ferramentas[0].avanco_de_corte"]);
         c.ferramentas[0].avanco_de_corte = 6_000;
         // Broca, para a regra de entrada não passar do corte valer junto com a de faixa.
         c.ferramentas[0].tipo = TipoFerramenta::Broca;
-        c.ferramentas[0].avanco_de_entrada = AVANCO_MAXIMO + 1;
+        c.ferramentas[0].avanco_de_entrada = 100_001;
         assert_eq!(campos_de(&c), ["maquina.ferramentas[0].avanco_de_entrada"]);
         c.ferramentas[0].avanco_de_entrada = 0;
         assert!(tem_campo(&c, "maquina.ferramentas[0].avanco_de_entrada"));
@@ -661,9 +694,9 @@ mod testes {
     #[test]
     fn rotacao_de_mais_de_zero_ate_60_mil() {
         let mut c = base();
-        c.ferramentas[0].rotacao = ROTACAO_MAXIMA;
+        c.ferramentas[0].rotacao = 60_000;
         assert!(aceita(&c), "60 000 rpm é o limite");
-        c.ferramentas[0].rotacao = ROTACAO_MAXIMA + 1;
+        c.ferramentas[0].rotacao = 60_001;
         assert_eq!(campos_de(&c), ["maquina.ferramentas[0].rotacao"]);
         c.ferramentas[0].rotacao = 0;
         assert_eq!(campos_de(&c), ["maquina.ferramentas[0].rotacao"]);

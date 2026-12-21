@@ -31,6 +31,9 @@
 //!   produto, em [`Configuracao::padrao`]; os testes injetam outros.
 //! - [`Documento`]: o projeto aberto, com trava ([`TravaAlheia`], [`Aviso`]), gravação sem
 //!   risco ([`PassoGravacao`]), recuperação ([`SituacaoRecuperacao`]) e recursos.
+//! - [`Armazenamento`] ([`armazenamento`]): onde o documento local guarda os bytes (memória,
+//!   pasta, OPFS do iPad); nomes planos, sem trava. [`DocumentoLocal`] (módulo `local`) usa o trait
+//!   com o mesmo formato do `.axarq` e do diário de recuperação, sem `std::fs` nem trava.
 //!
 //! # Abrir
 //!
@@ -181,6 +184,7 @@
 #![forbid(unsafe_code)]
 
 mod ambiente;
+pub mod armazenamento;
 mod conteiner_zip;
 pub mod conversao;
 mod crc32;
@@ -188,12 +192,18 @@ mod data;
 mod disco;
 mod documento;
 mod erro;
+mod local;
 mod pacote;
 mod recuperacao;
 mod recursos;
 mod trava;
 
 pub use ambiente::{Identidade, Relogio, RelogioSistema};
+#[cfg(not(target_family = "wasm"))]
+pub use armazenamento::ArmazenamentoPasta;
+pub use armazenamento::{
+    Armazenamento, ArmazenamentoMemoria, OperacaoArmazenamento, validar_nome_local,
+};
 pub use conteiner_zip::ConteinerZip;
 pub use crc32::crc32;
 pub use data::{DataHora, ErroData};
@@ -203,6 +213,9 @@ pub use documento::{
 };
 pub use erro::{
     Erro, ErroPacote, MotivoEntradaNaoSuportada, MotivoNaoProjeto, Operacao, PassoGravacao,
+};
+pub use local::{
+    AberturaLocal, AvisoLocal, DocumentoLocal, FalhaRecuperacao, Pronto, RecuperacaoLocal,
 };
 pub use pacote::{
     Conteiner, Destino, Entrada, EntradasLidas, Limites, Manifesto, NOME_FORMATO, NOME_MANIFESTO,

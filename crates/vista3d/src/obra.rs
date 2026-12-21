@@ -434,7 +434,7 @@ fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
                 }
             }
             // Patamar entre os dois lances, na altura do último degrau que chega a ele.
-            if let [primeiro, segundo] = uteis.as_slice() {
+            if let [primeiro, _] = uteis.as_slice() {
                 let comp_primeiro =
                     (primeiro.1.x - primeiro.0.x).hypot(primeiro.1.y - primeiro.0.y);
                 let degraus_antes = if piso > 1e-6 {
@@ -443,15 +443,17 @@ fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
                     0.0
                 };
                 let z_patamar = z_saida + degraus_antes * espelho;
-                let contorno = contorno_do_patamar(primeiro, segundo, esc.largura / 2.0);
-                let m = extrudir_poligono(
-                    &contorno,
-                    z_patamar - ESPESSURA_PATAMAR_MM,
-                    z_patamar,
-                    COR_ESCADA,
-                );
-                for ti in 0..m.triangulos.len() {
-                    sopa.push((m.vertices_do_triangulo(ti), COR_ESCADA));
+                // I5: o contorno (L ou U) vem do modelo; reta não tem patamar.
+                if let Some(contorno) = esc.caminho.contorno_do_patamar(esc.largura) {
+                    let m = extrudir_poligono(
+                        &contorno,
+                        z_patamar - ESPESSURA_PATAMAR_MM,
+                        z_patamar,
+                        COR_ESCADA,
+                    );
+                    for ti in 0..m.triangulos.len() {
+                        sopa.push((m.vertices_do_triangulo(ti), COR_ESCADA));
+                    }
                 }
             }
         }
@@ -491,28 +493,6 @@ fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
         }
     }
     MalhaMundo::de_sopa(sopa)
-}
-
-/// Contorno do patamar entre dois lances úteis: do fim do primeiro ao começo do segundo, com
-/// `meia_largura` para cada lado.
-fn contorno_do_patamar(
-    primeiro: &(PontoPlanta, PontoPlanta),
-    segundo: &(PontoPlanta, PontoPlanta),
-    meia_largura: f64,
-) -> Vec<PontoPlanta> {
-    let normal = |(a, b): &(PontoPlanta, PontoPlanta)| -> (f64, f64) {
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let comp = dx.hypot(dy).max(1e-9);
-        (-dy / comp * meia_largura, dx / comp * meia_largura)
-    };
-    let (na, nb) = (normal(primeiro), normal(segundo));
-    let (fim, inicio) = (primeiro.1, segundo.0);
-    vec![
-        PontoPlanta::novo(fim.x + na.0, fim.y + na.1),
-        PontoPlanta::novo(fim.x - na.0, fim.y - na.1),
-        PontoPlanta::novo(inicio.x - nb.0, inicio.y - nb.1),
-        PontoPlanta::novo(inicio.x + nb.0, inicio.y + nb.1),
-    ]
 }
 
 fn trechos_do_caminho(caminho: &CaminhoDaEscada) -> Vec<(PontoPlanta, PontoPlanta)> {
@@ -1602,6 +1582,83 @@ mod testes_escada_em_y_e_na_diagonal {
             PontoPlanta::novo(500.0, -300.0),
             PontoPlanta::novo(2500.0, 1700.0),
             900.0,
+        );
+    }
+}
+
+#[cfg(test)]
+mod testes_patamar_na_malha {
+    use modelo::{CaminhoDaEscada, Escada, Fase, Id, Nivel, PontoPlanta, TipoDeEscada};
+
+    use super::malha_da_escada;
+
+    /// I5: cada canto do contorno do patamar (o que o modelo devolve) aparece como vértice da
+    /// malha 3D da escada. Em L e em U o patamar antigo perdia cantos, e no U saía sem área.
+    fn confere_patamar_na_malha(caminho: CaminhoDaEscada, largura: f64) {
+        let contorno = caminho
+            .contorno_do_patamar(largura)
+            .expect("o caminho tem patamar");
+        let esc = Escada {
+            nivel_saida: Id::<Nivel>::novo(),
+            nivel_chegada: Id::<Nivel>::novo(),
+            caminho,
+            largura,
+            degraus: 16,
+            tipo: TipoDeEscada::Escada,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        };
+        let m = malha_da_escada(&esc, 0.0, 2800.0);
+        let vertices: Vec<[f64; 3]> = (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .collect();
+        for q in &contorno {
+            assert!(
+                vertices
+                    .iter()
+                    .any(|v| (v[0] - q.x).hypot(v[1] - q.y) < 1e-6),
+                "falta o canto {q:?} do patamar na malha 3D"
+            );
+        }
+    }
+
+    #[test]
+    fn patamar_em_l_com_patamar_maior_que_a_largura_esta_na_malha() {
+        confere_patamar_na_malha(
+            CaminhoDaEscada::EmL {
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                canto: PontoPlanta::novo(3000.0, 0.0),
+                fim: PontoPlanta::novo(3000.0, 3000.0),
+                patamar: 1500.0,
+            },
+            1000.0,
+        );
+    }
+
+    #[test]
+    fn patamar_em_l_com_patamar_menor_que_a_largura_esta_na_malha() {
+        confere_patamar_na_malha(
+            CaminhoDaEscada::EmL {
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                canto: PontoPlanta::novo(3000.0, 0.0),
+                fim: PontoPlanta::novo(3000.0, 3000.0),
+                patamar: 600.0,
+            },
+            1000.0,
+        );
+    }
+
+    #[test]
+    fn patamar_em_u_esta_na_malha() {
+        confere_patamar_na_malha(
+            CaminhoDaEscada::EmU {
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                canto1: PontoPlanta::novo(0.0, 3000.0),
+                canto2: PontoPlanta::novo(2000.0, 3000.0),
+                fim: PontoPlanta::novo(2000.0, 0.0),
+                patamar: 1500.0,
+            },
+            1000.0,
         );
     }
 }

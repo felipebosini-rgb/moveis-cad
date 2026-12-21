@@ -102,28 +102,43 @@ entra quando o perfil tem `plano.nesting`. Sem o bloco, o plano segue por faixas
 O espaço entre peças é `diametro_da_fresa + folga`. O espaço conta só entre peças: a borda da
 área útil não entra nele. Uma peça que encosta exatamente nas duas bordas da área útil cabe.
 
-Com `plano.nesting`, `usinagem.momento = DepoisDaFita` é erro: as peças vão para a chapa crua, então a
+Com `plano.nesting`, `usinagem.momento = depois_da_fita` é erro: as peças vão para a chapa crua, então a
 usinagem é antes da fita (`antes_da_fita`).
 
 `identificacao.saidas.chapas` (padrão falso) liga um DXF por chapa do arranjo, em `chapas/chapa-01.dxf`,
 `chapas/chapa-02.dxf` e assim por diante, na ordem do plano. Cada arquivo leva o contorno de cada
-peça na sua posição, os furos e o alívio de canto (na face principal). O tamanho do quadro do DXF é o
-da chapa do cadastro de material, não o da peça.
+peça na sua posição e as usinagens da face principal (furos, rasgos, rebaixos, recortes e o alívio de
+canto). O tamanho do quadro do DXF é o da chapa do cadastro de material, não o da peça.
+
+A origem do DXF da chapa é o canto inferior esquerdo da chapa inteira, vista de cima com a face
+principal das peças para cima, e o eixo X corre ao longo do comprimento da chapa. `usinagem.origem`
+não se aplica à chapa: quem usa outro canto de origem recebe o DXF de cada peça medido daquele canto,
+mas o DXF da chapa continua no canto inferior esquerdo. A peça girada gira 90 graus no sentido
+anti-horário (nunca espelha).
 
 Travas de `chapas` (além das do nesting acima):
 
 - `chapas` sem `plano.nesting` é erro: o DXF por chapa precisa do arranjo livre.
 - `usinagem.faces_usinadas` precisa conter a face principal.
-- As saídas `chapas` e `dxf` são independentes: `chapas` sem `dxf` funciona.
+- `usinagem.rasgo = serra` com `chapas` é erro, no campo `usinagem.rasgo`: o disco da serra é redondo,
+  e para chegar ao fundo na ponta do rasgo ele passa da ponta; na chapa arranjada marcaria a peça
+  vizinha. Use `fresa` no rasgo ou desligue o DXF por chapa.
+- `versao_dxf = R2000` com `chapas` ligado é erro, como com `dxf` (o escritor só grava R12).
+- As saídas `chapas` e `dxf` são independentes: `chapas` sem `dxf` funciona. Erro de usinagem (FB004,
+  FB005, FB009, FB014) bloqueia as chapas e deixa o plano, a lista e o orçamento sair.
 
 Avisos (`FB017`): a chapa não leva o que é feito no verso e os furos de borda. Se a peça tem usinagem
 no verso ou furo de borda, o aviso lista a peça e o número de usinagens. O aviso não bloqueia; o
-operador precisa fazer esse trabalho depois do corte.
+operador precisa fazer esse trabalho depois do corte. O arranjo livre não é ótimo: o PDF diz isso.
 
 Limite do arranjo: o MaxRects não é ótimo e depende da ordem das peças. Dentro do arranjo livre, o
 corte por faixas (guilhotina) é usado quando sai melhor: menos chapas, ou as mesmas com menos área
 ocupada na última. Por isso o PDF diz "Arranjo livre, não ótimo" para todo plano com `plano.nesting`,
 mesmo quando uma chapa saiu por faixas. A flag "veio do arranjo" por chapa não é guardada.
+
+Custo: com mais de 100 peças de um material, o arranjo tenta só a ordem por área (4 combinações em vez
+de 16), para 400 peças pequenas ficarem em menos de 1 s em debug. A guilhotina continua sendo a
+alternativa, então o resultado nunca gasta mais chapas que ela.
 
 ## Chaves desconhecidas
 

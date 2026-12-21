@@ -15,10 +15,14 @@ fn manifesto_do_repositorio_valida_e_bate_com_o_ceu_do_vista3d() {
     let bytes = fs::read(raiz.join("acervo.json")).expect("acervo/acervo.json existe");
     let manifesto = ler_manifesto(&bytes).expect("o manifesto do repositório é válido");
 
-    // O arquivo está no formato canônico do serde_json (mesma ordem de campos, 2 espaços).
+    // O arquivo está no formato canônico do serde_json (mesma ordem de campos, 2 espaços). No Windows o
+    // checkout pode gravar CRLF: a comparação é feita com LF.
     let canonico = serde_json::to_string_pretty(&manifesto).expect("serializa");
+    let texto = String::from_utf8(bytes)
+        .expect("UTF-8")
+        .replace("\r\n", "\n");
     assert_eq!(
-        String::from_utf8(bytes).expect("UTF-8").trim_end(),
+        texto.trim_end(),
         canonico,
         "acervo.json fora do formato canônico (regrave a partir do próprio manifesto)"
     );

@@ -1227,3 +1227,41 @@ fn rasgo_fechado_com_raio_maior_que_o_espaco_nao_e_fb019() {
     let t = trajetorias_do_projeto(&projeto, &perfil_com_fresa_de_rasgo(14.0));
     assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
 }
+
+#[test]
+fn furos_da_mesma_ferramenta_seguem_o_vizinho_mais_proximo() {
+    // Três brocas de 8 mm numa peça, pedidas fora de ordem de distância: cada furo sai no mais
+    // próximo dos que faltam, a partir do canto do zero da chapa.
+    let projeto = projeto_de_uma_peca(
+        vec![
+            furo(150.0, 20.0, 8.0, 10.0, false),
+            furo(30.0, 130.0, 8.0, 10.0, false),
+            furo(40.0, 30.0, 8.0, 10.0, false),
+        ],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ordem: Vec<(i64, i64)> = furos(&t).iter().map(|o| centro(o)).collect();
+    assert_eq!(ordem.len(), 3);
+    let d2 = |a: (i64, i64), b: (i64, i64)| -> i128 {
+        let (dx, dy) = (i128::from(a.0 - b.0), i128::from(a.1 - b.1));
+        dx * dx + dy * dy
+    };
+    let mut restantes = ordem.clone();
+    let mut atual = (0, 0);
+    for c in &ordem {
+        let i = restantes
+            .iter()
+            .position(|p| p == c)
+            .expect("o furo está entre os pendentes");
+        restantes.remove(i);
+        assert!(
+            restantes.iter().all(|r| d2(*c, atual) <= d2(*r, atual)),
+            "o furo {c:?} não é o mais perto de {atual:?} entre os que faltam: {ordem:?}"
+        );
+        atual = *c;
+    }
+}

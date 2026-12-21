@@ -306,7 +306,7 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
         // Ordem da chapa: fase (furos, rasgos e rebaixos, recortes, contornos), por ferramenta, e
         // dentro da fase a peça menor antes. Empate mantém a ordem das peças (estável).
         marcadas.sort_by_key(|m| (m.fase, m.ferramenta, m.area));
-        let operacoes: Vec<Operacao> = marcadas.into_iter().map(|m| m.op).collect();
+        let operacoes = ordenar_furos_por_vizinho(marcadas.into_iter().map(|m| m.op).collect());
         if let Some(motivo) = fora_da_mesa(&operacoes, mesa) {
             verificacoes.push(achado_da_trajetoria(
                 "FB021",
@@ -357,6 +357,71 @@ fn fase_da_operacao(tipo: TipoDeOperacao, com_pele: bool) -> (u8, u8) {
         TipoDeOperacao::Recorte => (2, 0),
         TipoDeOperacao::SoltarPele => (3, 1),
         TipoDeOperacao::Contorno => (3, if com_pele { 0 } else { 2 }),
+    }
+}
+
+/// Ordena os furos de cada ferramenta pelo vizinho mais próximo, a partir do canto do zero da chapa.
+/// O resto da ordem não muda: só se mexe dentro de cada corrida de furos da mesma ferramenta.
+fn ordenar_furos_por_vizinho(ops: Vec<Operacao>) -> Vec<Operacao> {
+    let mut saida = Vec::with_capacity(ops.len());
+    let mut corrida: Vec<Operacao> = Vec::new();
+    for op in ops {
+        let mesma_corrida = corrida
+            .first()
+            .is_some_and(|f| f.ferramenta == op.ferramenta);
+        if op.tipo == TipoDeOperacao::Furo && (corrida.is_empty() || mesma_corrida) {
+            corrida.push(op);
+        } else {
+            saida.extend(vizinho_mais_proximo(std::mem::take(&mut corrida)));
+            if op.tipo == TipoDeOperacao::Furo {
+                corrida.push(op);
+            } else {
+                saida.push(op);
+            }
+        }
+    }
+    saida.extend(vizinho_mais_proximo(corrida));
+    saida
+}
+
+/// Os furos na ordem do vizinho mais próximo, partindo do canto do zero (0, 0). Empate de distância:
+/// o de menor x, e depois o de menor y (a ordem não depende da entrada).
+fn vizinho_mais_proximo(mut pendentes: Vec<Operacao>) -> Vec<Operacao> {
+    let mut ordem = Vec::with_capacity(pendentes.len());
+    let mut atual = (0i64, 0i64);
+    while !pendentes.is_empty() {
+        let escolhido = pendentes
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, op)| {
+                let (x, y) = centro_da_operacao(op);
+                let (dx, dy) = (i128::from(x - atual.0), i128::from(y - atual.1));
+                (dx * dx + dy * dy, x, y)
+            })
+            .map(|(i, _)| i);
+        let Some(i) = escolhido else {
+            break;
+        };
+        let op = pendentes.remove(i);
+        atual = centro_da_operacao(&op);
+        ordem.push(op);
+    }
+    ordem
+}
+
+/// O centro de um furo: o do arco (hélice), ou o ponto do primeiro rápido (o mergulho começa no
+/// próprio centro).
+fn centro_da_operacao(op: &Operacao) -> (i64, i64) {
+    if let Some(Movimento::Arco { cx, cy, .. }) = op
+        .movimentos
+        .iter()
+        .find(|m| matches!(m, Movimento::Arco { .. }))
+    {
+        return (*cx, *cy);
+    }
+    match op.movimentos.first() {
+        Some(Movimento::Rapido { x, y, .. }) => (*x, *y),
+        _ => (0, 0),
     }
 }
 
@@ -789,4 +854,64 @@ fn furos_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajetori
         )?);
     }
     Ok(ops)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn furo_em(x: i64, y: i64) -> Operacao {
+        Operacao {
+            tipo: TipoDeOperacao::Furo,
+            ferramenta: 2,
+            peca: "A".to_owned(),
+            movimentos: vec![Movimento::Rapido { x, y, z: 10_000 }],
+        }
+    }
+
+    fn centros(ops: &[Operacao]) -> Vec<(i64, i64)> {
+        ops.iter().map(centro_da_operacao).collect()
+    }
+
+    #[test]
+    fn furos_seguem_o_vizinho_mais_proximo_a_partir_do_zero() {
+        let ops = vec![furo_em(900, 0), furo_em(100, 0), furo_em(120, 0)];
+        assert_eq!(
+            centros(&vizinho_mais_proximo(ops)),
+            vec![(100, 0), (120, 0), (900, 0)]
+        );
+    }
+
+    #[test]
+    fn empate_de_distancia_vai_pelo_menor_x_e_depois_pelo_menor_y() {
+        // (0, 100) e (100, 0) estão à mesma distância do zero: o de menor x vem primeiro.
+        let ops = vec![furo_em(100, 0), furo_em(0, 100)];
+        assert_eq!(
+            centros(&vizinho_mais_proximo(ops)),
+            vec![(0, 100), (100, 0)]
+        );
+        // Mesmo x: o de menor y.
+        let ops = vec![furo_em(50, 80), furo_em(50, 20)];
+        assert_eq!(
+            centros(&vizinho_mais_proximo(ops)),
+            vec![(50, 20), (50, 80)]
+        );
+    }
+
+    #[test]
+    fn so_se_mexe_dentro_da_corrida_de_furos_da_mesma_ferramenta() {
+        let mut rasgo = furo_em(900, 0);
+        rasgo.tipo = TipoDeOperacao::Rasgo;
+        let outra = Operacao {
+            ferramenta: 3,
+            ..furo_em(10, 0)
+        };
+        let ops = vec![furo_em(500, 0), furo_em(100, 0), rasgo, outra];
+        let ordenadas = ordenar_furos_por_vizinho(ops);
+        assert_eq!(
+            centros(&ordenadas),
+            vec![(100, 0), (500, 0), (900, 0), (10, 0)]
+        );
+        assert_eq!(ordenadas[2].tipo, TipoDeOperacao::Rasgo);
+    }
 }

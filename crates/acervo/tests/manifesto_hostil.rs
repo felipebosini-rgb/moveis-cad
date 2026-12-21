@@ -589,3 +589,109 @@ fn limites_de_itens_e_de_arquivos_sao_reexportados() {
     assert_eq!(acervo::ITENS_MAXIMOS, 2000);
     assert_eq!(acervo::ARQUIVOS_MAXIMOS, 2000);
 }
+
+/// Objeto com os três campos novos (subcategoria, apoio e medida), no formato do manifesto.
+fn item_objeto(id: &str) -> Value {
+    json!({
+        "id": id,
+        "revisao": 1,
+        "nome": "Mesa de teste",
+        "categoria": "objeto",
+        "fonte": "Poly Haven",
+        "url": "https://polyhaven.com/a/side_table_01",
+        "autor": "Poly Haven",
+        "licenca": "CC0-1.0",
+        "obtido_em": "2026-12-05",
+        "arquivos": [arq("objetos/side_table_01.glb", "objeto", 1024)],
+        "alterado": "sem alteração",
+        "subcategoria": "mesa",
+        "medida_mm": [550.0, 450.0, 550.7],
+        "apoio": "chao"
+    })
+}
+
+fn base_objeto() -> Value {
+    manifesto(vec![item_objeto("polyhaven/side_table_01")])
+}
+
+#[test]
+fn objeto_com_subcategoria_apoio_e_medida_passa() {
+    let bytes = serde_json::to_vec(&base_objeto()).expect("serializa");
+    let manifesto = ler_manifesto(&bytes).expect("o objeto com os três campos é aceito");
+    let item = &manifesto.itens[0];
+    assert_eq!(item.subcategoria, Some(acervo::Subcategoria::Mesa));
+    assert_eq!(item.apoio, Some(acervo::Apoio::Chao));
+    assert_eq!(item.medida_mm, Some([550.0, 450.0, 550.7]));
+}
+
+#[test]
+fn objeto_sem_os_campos_novos_continua_valido() {
+    // Manifesto antigo (formato 1): os três campos são opcionais na leitura.
+    let mut doc = base_objeto();
+    let objeto = item(&mut doc);
+    objeto
+        .as_object_mut()
+        .expect("objeto")
+        .remove("subcategoria");
+    objeto.as_object_mut().expect("objeto").remove("medida_mm");
+    objeto.as_object_mut().expect("objeto").remove("apoio");
+    let bytes = serde_json::to_vec(&doc).expect("serializa");
+    let manifesto = ler_manifesto(&bytes).expect("sem os campos novos, o manifesto ainda passa");
+    assert_eq!(manifesto.itens[0].medida_mm, None);
+}
+
+#[test]
+fn campos_do_objeto_so_valem_para_objeto() {
+    for campo in [
+        ("subcategoria", json!("mesa")),
+        ("apoio", json!("chao")),
+        ("medida_mm", json!([600.0, 600.0, 600.0])),
+    ] {
+        let mut doc = base_ceu();
+        item(&mut doc)
+            .as_object_mut()
+            .expect("objeto")
+            .insert(campo.0.to_string(), campo.1);
+        recusado_com(&doc, "só valem para objeto");
+    }
+}
+
+#[test]
+fn medida_do_objeto_fora_da_faixa_ou_nao_finita_e_recusada() {
+    for lado in [0.5, 0.0, -3.0, 20_000.5, 1e12] {
+        let mut doc = base_objeto();
+        item(&mut doc)["medida_mm"] = json!([lado, 450.0, 550.0]);
+        recusado_com(&doc, "medida_mm");
+    }
+    // Os limites [1, 20000] são aceitos.
+    for lado in [1.0, 20_000.0] {
+        let mut doc = base_objeto();
+        item(&mut doc)["medida_mm"] = json!([lado, 450.0, 550.0]);
+        ler_manifesto(&serde_json::to_vec(&doc).expect("serializa"))
+            .expect("o limite do lado é aceito");
+    }
+}
+
+#[test]
+fn subcategoria_e_apoio_fora_da_lista_sao_recusados() {
+    let mut doc = base_objeto();
+    item(&mut doc)["subcategoria"] = json!("janela");
+    recusado_com(&doc, "janela");
+
+    let mut doc = base_objeto();
+    item(&mut doc)["apoio"] = json!("piso");
+    recusado_com(&doc, "piso");
+}
+
+#[test]
+fn campos_novos_ausentes_nao_sao_gravados() {
+    let bytes = serde_json::to_vec(&base_ceu()).expect("serializa");
+    let manifesto = ler_manifesto(&bytes).expect("aceito");
+    let gravado = serde_json::to_string(&manifesto).expect("grava");
+    for campo in ["subcategoria", "medida_mm", "apoio"] {
+        assert!(
+            !gravado.contains(campo),
+            "{campo} não devia aparecer: {gravado}"
+        );
+    }
+}

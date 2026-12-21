@@ -140,6 +140,38 @@ Custo: com mais de 100 peças de um material, o arranjo tenta só a ordem por á
 de 16), para 400 peças pequenas ficarem em menos de 1 s em debug. A guilhotina continua sendo a
 alternativa, então o resultado nunca gasta mais chapas que ela.
 
+## Corte (`maquina.corte`)
+
+Sem este bloco o perfil não monta a trajetória de corte: sai `FB018`. Cada campo é uma escolha de
+processo, não um número de máquina. Os valores acima são ilustrativos.
+
+| Campo | Unidade | Para que serve | Faixa aceita |
+|---|---|---|---|
+| `passar_da_chapa` | mm | Quanto a fresa desce além da espessura, para passar a chapa inteira sem riscar a mesa. Um furo passante desce a espessura mais isto | de 0 até a `entrada_maxima_na_mesa` |
+| `comprimento_da_rampa` | mm | Trecho em que a fresa desce inclinada até a profundidade da passada, em vez de mergulhar reto no material. Curto demais sobrecarrega a fresa; longo demais come a peça pequena | maior que 0 até 500 |
+| `passo_lateral` | % do diâmetro | Distância entre voltas da varredura (rebaixo, rasgo, miolo) e entre voltas da hélice do furo. Acima de 50% sobra miolo sem cortar | de 5 a 50 |
+| `sentido` | `concordante` ou `discordante` | Lado da fresa que encosta na peça. Concordante deixa a borda mais limpa e é o padrão. O contorno externo vai no sentido horário quando é concordante | um dos dois |
+| `area_da_peca_pequena` | cm² | Peça (ou miolo de recorte) menor que isto é pequena: o vácuo segura pouco. Miolo pequeno é varrido inteiro, para não virar peça solta. `0` desliga | 0 ou mais |
+| `pele` | mm | Peça pequena deixa esta espessura presa à chapa no contorno, e uma volta leve a solta no fim. `0` não deixa pele: sai o aviso `FB020` | de 0 a 5 |
+
+Regras de geometria que a trajetória aplica:
+
+- O contorno da peça é o retângulo de corte menos os recortes que tocam a borda (uma booleana), deslocado
+  um raio da fresa para fora. A fresa é a primeira de contorno com diâmetro até o do nesting.
+- Rebaixo e rasgo são varridos de dentro para fora; a última volta acaba a parede. Uma ponta do rasgo ou
+  do rebaixo que está sobre a borda da peça é estendida um raio para fora, para não sobrar canto
+  arredondado. Por isso um raio maior que o espaço entre peças é `FB019`.
+- Rasgo da largura exata da fresa corre pelo eixo (a parede vai 10 µm para dentro para a volta caber).
+- Alívio de canto (`usinagem.alivio_de_canto` preenchido): em cada canto vivo da parede, a fresa vai pela
+  bissetriz até tocar o vértice do desenho e volta. O valor do perfil só liga ou desliga; a fresa é a
+  do cadastro. Diferença para o DXF: o DXF desenha um círculo do diâmetro da fresa em cada canto interno
+  de rebaixo, recorte e rasgo (fora o canto sobre o contorno e o reentrante em L). A trajetória corta de
+  fato esse canto com a fresa, e também alivia o canto reentrante do contorno (o entalhe na borda).
+- Ordem da chapa: furos, rasgos e rebaixos, recortes, e só então os contornos. Os contornos saem primeiro
+  os de peça pequena com pele, depois a volta que solta a pele, e por último as demais, da menor para a
+  maior. Peça solta não é mais usinada.
+- Verso, faces de borda e furo de borda não entram nesta trajetória: a virada da chapa é outro trabalho.
+
 ## Chaves desconhecidas
 
 `maquina`, a mesa e cada ferramenta recusam chave que não existe no modelo, e o erro diz qual é (por
@@ -201,6 +233,14 @@ ele valida, para o exemplo não ficar desatualizado.
       "avanco_de_corte": 2000,
       "rotacao": 12000
     }
-  ]
+  ],
+  "corte": {
+    "passar_da_chapa": 0.5,
+    "comprimento_da_rampa": 20.0,
+    "passo_lateral": 20,
+    "sentido": "concordante",
+    "area_da_peca_pequena": 400,
+    "pele": 0.0
+  }
 }
 ```

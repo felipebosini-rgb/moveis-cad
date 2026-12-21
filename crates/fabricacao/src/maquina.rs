@@ -971,6 +971,13 @@ mod testes {
             "avanco_de_corte",
             "rotacao",
             "usos",
+            "corte",
+            "passar_da_chapa",
+            "comprimento_da_rampa",
+            "passo_lateral",
+            "sentido",
+            "area_da_peca_pequena",
+            "pele",
         ] {
             assert!(DOCUMENTO.contains(campo), "falta {campo} no documento");
         }

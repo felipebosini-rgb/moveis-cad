@@ -390,10 +390,10 @@ struct Objeto {
     agregado_a: Option<usize>,
 }
 
-/// Um objeto contido no pavimento (sem agregação).
 /// Índice de pavimento que quer dizer "nenhum": o objeto fica no mundo, sem `IfcRelContainedIn...`.
 const SEM_PAVIMENTO: usize = usize::MAX;
 
+/// Um objeto contido no pavimento (sem agregação).
 fn objeto(nome: &'static str, tipo: &'static str, pavimento: usize, origem: [f64; 3]) -> Objeto {
     Objeto {
         nome,

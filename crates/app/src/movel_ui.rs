@@ -437,7 +437,8 @@ fn eh_porta(t: TipoFrente) -> bool {
     )
 }
 
-/// O painel do móvel, ou `None` se ele não existe ou não tem receita (móvel livre).
+/// O painel do móvel, ou `None` se ele não existe. Móvel livre (sem receita) tem o painel de
+/// `montar_livre`: só a linha AMBIENTE.
 pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -> Option<Painel> {
     let Some(p) = sessao.parametros_do_movel(movel) else {
         return montar_livre(sessao, movel);
@@ -1667,14 +1668,14 @@ fn executar_e_deixar_copias(
         Acao::ArremateDaFolga { .. } | Acao::ArremateDaSobra | Acao::ArremateDoRetorno => {
             return Err("Informe o valor no campo.".into());
         }
-        // A sugestão do ambiente vira a folga do superior pelo mesmo caminho de digitar a folga:
-        // um passo de desfazer.
         Acao::MudarAmbiente { ambiente } => {
             return sessao
                 .mudar_ambiente_do_movel(movel, *ambiente)
                 .map(|_| Vec::new())
                 .map_err(|e| e.to_string());
         }
+        // A sugestão do ambiente vira a folga do superior pelo mesmo caminho de digitar a folga:
+        // um passo de desfazer.
         Acao::FolgaSuperiorDoAmbiente => {
             let sugerida = sessao
                 .folga_superior_pelo_ambiente(movel, trecho)

@@ -564,7 +564,13 @@ impl Construtor<'_> {
                 continue;
             }
             let z_base = nivel.pe_direito;
-            let (origem, pontos) = contorno_local(&cob.contorno);
+            // Sem águas, a laje sai com o beiral de todas as arestas (mesmo contorno do 3D e do corte).
+            let base_desenho = if cob.aguas.is_empty() {
+                cob.contorno_sem_aguas()
+            } else {
+                cob.contorno.clone()
+            };
+            let (origem, pontos) = contorno_local(&base_desenho);
             let colocacao_do_nivel = self.nivel(chave).colocacao;
             let eixo_roof = self.eixo3(
                 [origem.0, origem.1, z_base],

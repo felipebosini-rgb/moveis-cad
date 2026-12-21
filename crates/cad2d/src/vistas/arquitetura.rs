@@ -373,11 +373,11 @@ pub fn gerar_fachada(
         let plana = cob.contorno_nao_convexo_com_varias_aguas();
         let max_subida = if plana { 0.0 } else { cob.altura_cumeeira() };
         // Com águas, as bordas do desenho são as do contorno afastado (o beiral já está nas regiões, R2).
-        // Sem águas, a laje plana sai `beiral` para fora de cada lado, como antes.
-        let (cmin_b, cmax_b) = if max_subida > TOL {
+        // Sem águas, a laje sai com o beiral de todas as arestas (`contorno_sem_aguas`). Plana (S1): ±beiral.
+        let (cmin_b, cmax_b) = if max_subida > TOL || (!plana && cob.aguas.is_empty()) {
             let mut amin = f64::INFINITY;
             let mut amax = f64::NEG_INFINITY;
-            for p in cob.contorno_afastado() {
+            for p in cob.contorno_de_desenho() {
                 let h = proj_h(p, u);
                 amin = amin.min(h);
                 amax = amax.max(h);

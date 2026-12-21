@@ -299,8 +299,9 @@ fn malha_da_cobertura(
         &desenho.aguas
     };
     if cob.aguas.is_empty() || plana {
+        // Sem águas, a laje sai com o beiral (`contorno_sem_aguas`); a plana (S1) fica no contorno.
         let m = extrudir_poligono(
-            &cob.contorno,
+            &cob.contorno_de_desenho(),
             z_base,
             z_base + ESPESSURA_TELHADO_MM,
             COR_COBERTURA,

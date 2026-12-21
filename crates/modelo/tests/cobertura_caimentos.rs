@@ -261,3 +261,29 @@ fn r1_empena_oblqua_segue_a_reta_da_empena() {
     assert!(tem(PontoPlanta::novo(8_000.0, 6_000.0)));
     assert!(tem(PontoPlanta::novo(2_000.0, 6_000.0)));
 }
+
+/// Laje sem águas: o contorno sai `beiral` para fora de todas as arestas, com esquadria em cada canto.
+/// Retângulo 8000 x 6000 com beiral 600: (-600,-600) a (8600,6600).
+#[test]
+fn laje_sem_aguas_tem_beiral_em_todas_as_arestas() {
+    let mut cob = cobertura(retangulo(8_000.0, 6_000.0), &[]);
+    cob.beiral = 600.0;
+    let sem_agua = cob.contorno_sem_aguas();
+    let esperado = [
+        (-600.0, -600.0),
+        (8_600.0, -600.0),
+        (8_600.0, 6_600.0),
+        (-600.0, 6_600.0),
+    ];
+    assert_eq!(sem_agua.len(), 4, "{sem_agua:?}");
+    for (p, (x, y)) in sem_agua.iter().zip(esperado) {
+        assert!(
+            (p.x - x).abs() < 1e-6 && (p.y - y).abs() < 1e-6,
+            "{p:?} != ({x}, {y})"
+        );
+    }
+    // Sem beiral, é o próprio contorno. E com águas, contorno_de_desenho é o afastado.
+    cob.beiral = 0.0;
+    assert_eq!(cob.contorno_sem_aguas(), cob.contorno);
+    assert_eq!(cob.contorno_de_desenho(), cob.contorno);
+}

@@ -526,8 +526,12 @@ pub(crate) fn desenhar_obra_no_corte(
         let Some(nivel_cob) = projeto.obter(cob.nivel) else {
             continue;
         };
-        // O corte cruza o contorno afastado (com o beiral das águas, R2), não o contorno cru.
-        let pts: Vec<P> = cob.contorno_afastado().iter().map(|p| (p.x, p.y)).collect();
+        // O corte cruza o contorno de desenho (com o beiral: das águas, ou da laje sem água), não o cru.
+        let pts: Vec<P> = cob
+            .contorno_de_desenho()
+            .iter()
+            .map(|p| (p.x, p.y))
+            .collect();
         let Some(pol) = Poligono::novo(pts) else {
             continue;
         };

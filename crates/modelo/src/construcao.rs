@@ -273,32 +273,92 @@ impl Cobertura {
                 saida.push(p);
                 continue;
             };
-            let normal_a = PontoPlanta::novo(p.x - a.nx * self.beiral, p.y - a.ny * self.beiral);
-            let normal_b = PontoPlanta::novo(p.x - b.nx * self.beiral, p.y - b.ny * self.beiral);
-            if distancia_planta(normal_a, normal_b) < 1e-6 {
-                saida.push(normal_a);
-                continue;
-            }
-            let c1 = a.nx * a.origem.x + a.ny * a.origem.y - self.beiral;
-            let c2 = b.nx * b.origem.x + b.ny * b.origem.y - self.beiral;
-            let det = a.nx * b.ny - a.ny * b.nx;
-            let esquadria = if det.abs() < 1e-9 {
-                None
-            } else {
-                Some(PontoPlanta::novo(
-                    (c1 * b.ny - a.ny * c2) / det,
-                    (a.nx * c2 - c1 * b.nx) / det,
-                ))
-            };
-            match esquadria {
-                Some(e) if distancia_planta(e, p) <= 4.0 * self.beiral => saida.push(e),
-                _ => {
-                    saida.push(normal_a);
-                    saida.push(normal_b);
-                }
-            }
+            saida.extend(self.cantos_entre_arestas(p, &a, &b));
         }
         saida
+    }
+
+    /// Contorno com o beiral numa cobertura sem águas (laje plana): cada aresta sai `beiral` mm para
+    /// fora, e cada canto segue a mesma regra do canto entre duas águas (esquadria, chanfro se o canto
+    /// agudo passa de 4 x beiral). Sem beiral, é o próprio contorno. Usado pelo 3D, pelo corte, pela
+    /// fachada e pelo IFC, para que as quatro vistas tenham o mesmo beiral.
+    pub fn contorno_sem_aguas(&self) -> Vec<PontoPlanta> {
+        // Vértices repetidos (aresta de comprimento zero) saem antes: ela não tem reta para afastar.
+        let mut base: Vec<PontoPlanta> = Vec::with_capacity(self.contorno.len());
+        for &p in &self.contorno {
+            if base.last().is_none_or(|q| distancia_planta(*q, p) > 1e-6) {
+                base.push(p);
+            }
+        }
+        while base.len() > 1 && distancia_planta(base[0], base[base.len() - 1]) <= 1e-6 {
+            base.pop();
+        }
+        let base = Cobertura {
+            contorno: base,
+            ..self.clone()
+        };
+        let n = base.contorno.len();
+        let mut saida = Vec::with_capacity(n + 2);
+        for v in 0..n {
+            let p = base.contorno[v];
+            let anterior = (v + n - 1) % n;
+            let (Some(a), Some(b)) = (base.lado_da_aresta(anterior), base.lado_da_aresta(v)) else {
+                saida.push(p);
+                continue;
+            };
+            saida.extend(base.cantos_entre_arestas(p, &a, &b));
+        }
+        // Uma fenda mais estreita que 2 x beiral faz as duas paredes se cruzarem depois de afastadas, e
+        // o polígono sai com arestas sobrepostas. Nesse caso, a laje fica no contorno cru (como no S1).
+        if poligono_simples(&saida).is_err() {
+            return self.contorno.clone();
+        }
+        saida
+    }
+
+    /// Contorno de desenho da cobertura, a mesma linha que o corte cruza e a fachada fecha:
+    /// - S1 (contorno não convexo com 2 ou mais águas): o contorno cru, laje plana na base;
+    /// - sem águas: [`Cobertura::contorno_sem_aguas`] (beiral em todas as arestas);
+    /// - com águas: [`Cobertura::contorno_afastado`] (o beiral já está nas regiões).
+    pub fn contorno_de_desenho(&self) -> Vec<PontoPlanta> {
+        if self.contorno_nao_convexo_com_varias_aguas() {
+            self.contorno.clone()
+        } else if self.aguas.is_empty() {
+            self.contorno_sem_aguas()
+        } else {
+            self.contorno_afastado()
+        }
+    }
+
+    /// Os pontos do canto `p` entre a aresta `a` (que chega) e a `b` (que sai), ambas com o beiral
+    /// para fora. Esquadria (interseção das duas retas afastadas) se ela fica a até 4 x beiral de `p`;
+    /// senão, um chanfro com os dois pontos das normais. Arestas paralelas: o ponto da normal.
+    fn cantos_entre_arestas(
+        &self,
+        p: PontoPlanta,
+        a: &LadoDaAresta,
+        b: &LadoDaAresta,
+    ) -> Vec<PontoPlanta> {
+        let normal_a = PontoPlanta::novo(p.x - a.nx * self.beiral, p.y - a.ny * self.beiral);
+        let normal_b = PontoPlanta::novo(p.x - b.nx * self.beiral, p.y - b.ny * self.beiral);
+        if distancia_planta(normal_a, normal_b) < 1e-6 {
+            return vec![normal_a];
+        }
+        let c1 = a.nx * a.origem.x + a.ny * a.origem.y - self.beiral;
+        let c2 = b.nx * b.origem.x + b.ny * b.origem.y - self.beiral;
+        let det = a.nx * b.ny - a.ny * b.nx;
+        let esquadria = if det.abs() < 1e-9 {
+            None
+        } else {
+            Some(PontoPlanta::novo(
+                (c1 * b.ny - a.ny * c2) / det,
+                (a.nx * c2 - c1 * b.nx) / det,
+            ))
+        };
+        match esquadria {
+            Some(e) if distancia_planta(e, p) <= 4.0 * self.beiral => vec![e],
+            _ => vec![normal_a, normal_b],
+        }
     }
 
     /// Região em planta de uma água pelo esqueleto reto: o polígono dos pontos em que a altura desta

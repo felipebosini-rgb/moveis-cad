@@ -261,3 +261,71 @@ fn r1_empena_oblqua_segue_a_reta_da_empena() {
     assert!(tem(PontoPlanta::novo(8_000.0, 6_000.0)));
     assert!(tem(PontoPlanta::novo(2_000.0, 6_000.0)));
 }
+
+/// Laje sem águas: o contorno sai `beiral` para fora de todas as arestas, com esquadria em cada canto.
+/// Retângulo 8000 x 6000 com beiral 600: (-600,-600) a (8600,6600).
+#[test]
+fn laje_sem_aguas_tem_beiral_em_todas_as_arestas() {
+    let mut cob = cobertura(retangulo(8_000.0, 6_000.0), &[]);
+    cob.beiral = 600.0;
+    let sem_agua = cob.contorno_sem_aguas();
+    let esperado = [
+        (-600.0, -600.0),
+        (8_600.0, -600.0),
+        (8_600.0, 6_600.0),
+        (-600.0, 6_600.0),
+    ];
+    assert_eq!(sem_agua.len(), 4, "{sem_agua:?}");
+    for (p, (x, y)) in sem_agua.iter().zip(esperado) {
+        assert!(
+            (p.x - x).abs() < 1e-6 && (p.y - y).abs() < 1e-6,
+            "{p:?} != ({x}, {y})"
+        );
+    }
+    // Sem beiral, é o próprio contorno, e a linha de desenho também.
+    cob.beiral = 0.0;
+    assert_eq!(cob.contorno_sem_aguas(), cob.contorno);
+    assert_eq!(cob.contorno_de_desenho(), cob.contorno);
+}
+
+/// Laje sem águas com uma fenda de 1000 mm (mais estreita que 2 x beiral de 600): as duas paredes da fenda
+/// se cruzariam depois de afastadas. A laje fica no contorno cru, sem arestas sobrepostas.
+#[test]
+fn laje_sem_aguas_com_fenda_estreita_fica_no_contorno_cru() {
+    let u_fenda = vec![
+        PontoPlanta::novo(0.0, 0.0),
+        PontoPlanta::novo(2_000.0, 0.0),
+        PontoPlanta::novo(2_000.0, 1_500.0),
+        PontoPlanta::novo(3_000.0, 1_500.0),
+        PontoPlanta::novo(3_000.0, 0.0),
+        PontoPlanta::novo(5_000.0, 0.0),
+        PontoPlanta::novo(5_000.0, 6_000.0),
+        PontoPlanta::novo(0.0, 6_000.0),
+    ];
+    let mut cob = cobertura(u_fenda.clone(), &[]);
+    cob.beiral = 600.0;
+    assert_eq!(cob.contorno_sem_aguas(), u_fenda);
+}
+
+/// Vértice repetido (aresta de comprimento zero) não tira o beiral do canto vizinho.
+#[test]
+fn laje_sem_aguas_ignora_vertice_repetido() {
+    let mut cob = cobertura(
+        vec![
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(8_000.0, 0.0),
+            PontoPlanta::novo(8_000.0, 0.0),
+            PontoPlanta::novo(8_000.0, 6_000.0),
+            PontoPlanta::novo(0.0, 6_000.0),
+        ],
+        &[],
+    );
+    cob.beiral = 600.0;
+    let sem_agua = cob.contorno_sem_aguas();
+    assert_eq!(sem_agua.len(), 4, "{sem_agua:?}");
+    assert!(
+        sem_agua
+            .iter()
+            .any(|p| (p.x + 600.0).abs() < 1e-6 && (p.y + 600.0).abs() < 1e-6)
+    );
+}

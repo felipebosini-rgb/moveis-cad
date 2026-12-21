@@ -5,6 +5,7 @@
 // desenha e se repassa o clique.
 
 import { Paleta, Botao, BotaoLista, ItemMenu, RotuloGrupo, Dialogo, Selo } from "estilo.slint";
+import { ScrollView } from "std-widgets.slint";
 
 export struct LinhaPranchaUi {
     numero: string,
@@ -478,119 +479,127 @@ export component PainelEsquerdoPrancha inherits Rectangle {
     VerticalLayout {
         padding: 12px;
         spacing: 6px;
-        RotuloGrupo { text: "PRANCHAS DO PROJETO"; font-size: 11px; height: 18px; }
         Flickable {
-            height: min(root.height * 0.30, max(52px, PranchaUi.pranchas.length * 52px));
-            content-height: lista-pranchas.preferred-height;
-            lista-pranchas := VerticalLayout {
-                spacing: 2px;
-                alignment: start;
-                for l[i] in PranchaUi.pranchas: LinhaDePrancha {
-                    linha: l;
-                    clicado => { PranchaUi.abrir-prancha(i); }
+            vertical-stretch: 1;
+            content-height: lista-esquerda.height;
+            lista-esquerda := VerticalLayout {
+                height: max(parent.height, self.preferred-height);
+                spacing: 6px;
+                RotuloGrupo { text: "PRANCHAS DO PROJETO"; font-size: 11px; height: 18px; }
+                Flickable {
+                    height: min(root.height * 0.30, max(52px, PranchaUi.pranchas.length * 52px));
+                    content-height: lista-pranchas.preferred-height;
+                    lista-pranchas := VerticalLayout {
+                        spacing: 2px;
+                        alignment: start;
+                        for l[i] in PranchaUi.pranchas: LinhaDePrancha {
+                            linha: l;
+                            clicado => { PranchaUi.abrir-prancha(i); }
+                        }
+                    }
                 }
-            }
-        }
-        if PranchaUi.pranchas.length == 0: Text {
-            text: "Nenhuma prancha ainda. Crie a primeira.";
-            font-size: 12px;
-            color: Paleta.rotulo;
-            wrap: word-wrap;
-        }
-        Botao {
-            altura: 34px;
-            texto: "+ Nova prancha";
-            clicado => { PranchaUi.abrir-nova(); }
-        }
-        Rectangle { height: 6px; }
-        RotuloGrupo { text: "VISTAS DO MODELO"; font-size: 11px; height: 18px; }
-        Flickable {
-            height: min(root.height * 0.26, max(44px, PranchaUi.vistas.length * 42px));
-            content-height: lista-vistas.preferred-height;
-            lista-vistas := VerticalLayout {
-                spacing: 2px;
-                alignment: start;
-                for l[i] in PranchaUi.vistas: LinhaDeVista {
-                    linha: l;
-                    clicado => { PranchaUi.escolher-vista(i); }
-                    duplo => { PranchaUi.por-vista-na-folha(i); }
-                }
-            }
-        }
-        if PranchaUi.vistas.length == 0: Text {
-            text: "Nenhuma vista nomeada. Escolha uma vista na aba Planta e crie-a daqui.";
-            font-size: 12px;
-            color: Paleta.rotulo;
-            wrap: word-wrap;
-        }
-        BotaoLista {
-            texto: "Criar vista do seletor da Planta";
-            habilitado: PranchaUi.pode-criar-vista;
-            clicado => { PranchaUi.criar-vista-do-seletor(); }
-        }
-        Text {
-            text: PranchaUi.do-seletor;
-            font-size: 11px;
-            color: Paleta.rotulo;
-            wrap: word-wrap;
-        }
-        if PranchaUi.tem-vista: VerticalLayout {
-            spacing: 6px;
-            Rectangle { height: 1px; background: Paleta.borda; }
-            RotuloGrupo { text: "VISTA SELECIONADA"; font-size: 11px; height: 18px; }
-            nome-da-vista := CampoTexto {
-                valor: PranchaUi.vista-nome;
-                dica: "Nome da vista";
-                aceito(t) => { PranchaUi.renomear-vista(t); }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: "Escala";
+                if PranchaUi.pranchas.length == 0: Text {
+                    text: "Nenhuma prancha ainda. Crie a primeira.";
                     font-size: 12px;
                     color: Paleta.rotulo;
-                    vertical-alignment: center;
+                    wrap: word-wrap;
                 }
-                Seletor {
-                    opcoes: PranchaUi.escalas;
-                    atual: PranchaUi.vista-escala;
-                    largura-lista: 110px;
-                    escolhida(i) => { PranchaUi.escala-da-vista(i); }
+                Botao {
+                    altura: 34px;
+                    texto: "+ Nova prancha";
+                    clicado => { PranchaUi.abrir-nova(); }
                 }
-            }
-            Text {
-                text: PranchaUi.vista-info;
-                font-family: Paleta.mono;
-                font-size: 11px;
-                color: Paleta.rotulo;
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                spacing: 6px;
+                Rectangle { height: 6px; }
+                RotuloGrupo { text: "VISTAS DO MODELO"; font-size: 11px; height: 18px; }
+                Flickable {
+                    height: min(root.height * 0.26, max(44px, PranchaUi.vistas.length * 42px));
+                    content-height: lista-vistas.preferred-height;
+                    lista-vistas := VerticalLayout {
+                        spacing: 2px;
+                        alignment: start;
+                        for l[i] in PranchaUi.vistas: LinhaDeVista {
+                            linha: l;
+                            clicado => { PranchaUi.escolher-vista(i); }
+                            duplo => { PranchaUi.por-vista-na-folha(i); }
+                        }
+                    }
+                }
+                if PranchaUi.vistas.length == 0: Text {
+                    text: "Nenhuma vista nomeada. Escolha uma vista na aba Planta e crie-a daqui.";
+                    font-size: 12px;
+                    color: Paleta.rotulo;
+                    wrap: word-wrap;
+                }
                 BotaoLista {
-                    texto: "Pôr na folha";
-                    habilitado: PranchaUi.tem-prancha;
-                    clicado => { PranchaUi.por-na-folha(); }
+                    texto: "Criar vista do seletor da Planta";
+                    habilitado: PranchaUi.pode-criar-vista;
+                    clicado => { PranchaUi.criar-vista-do-seletor(); }
                 }
-                BotaoLista {
-                    texto: "Apagar vista";
-                    clicado => { PranchaUi.apagar-vista(); }
+                Text {
+                    text: PranchaUi.do-seletor;
+                    font-size: 11px;
+                    color: Paleta.rotulo;
+                    wrap: word-wrap;
                 }
-            }
-        }
-        Rectangle { vertical-stretch: 1; }
-        Rectangle {
-            height: nota.preferred-height + 20px;
-            border-radius: 6px;
-            background: #e8f5ec;
-            nota := Text {
-                x: 10px;
-                y: 10px;
-                width: parent.width - 20px;
-                text: "As pranchas acompanham o modelo. Mudou uma medida no 3D, a cota muda aqui.";
-                font-size: 12px;
-                color: #1e6b3a;
-                wrap: word-wrap;
+                if PranchaUi.tem-vista: VerticalLayout {
+                    spacing: 6px;
+                    Rectangle { height: 1px; background: Paleta.borda; }
+                    RotuloGrupo { text: "VISTA SELECIONADA"; font-size: 11px; height: 18px; }
+                    nome-da-vista := CampoTexto {
+                        valor: PranchaUi.vista-nome;
+                        dica: "Nome da vista";
+                        aceito(t) => { PranchaUi.renomear-vista(t); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Escala";
+                            font-size: 12px;
+                            color: Paleta.rotulo;
+                            vertical-alignment: center;
+                        }
+                        Seletor {
+                            opcoes: PranchaUi.escalas;
+                            atual: PranchaUi.vista-escala;
+                            largura-lista: 110px;
+                            escolhida(i) => { PranchaUi.escala-da-vista(i); }
+                        }
+                    }
+                    Text {
+                        text: PranchaUi.vista-info;
+                        font-family: Paleta.mono;
+                        font-size: 11px;
+                        color: Paleta.rotulo;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        BotaoLista {
+                            texto: "Pôr na folha";
+                            habilitado: PranchaUi.tem-prancha;
+                            clicado => { PranchaUi.por-na-folha(); }
+                        }
+                        BotaoLista {
+                            texto: "Apagar vista";
+                            clicado => { PranchaUi.apagar-vista(); }
+                        }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Rectangle {
+                    height: nota.preferred-height + 20px;
+                    border-radius: 6px;
+                    background: #e8f5ec;
+                    nota := Text {
+                        x: 10px;
+                        y: 10px;
+                        width: parent.width - 20px;
+                        text: "As pranchas acompanham o modelo. Mudou uma medida no 3D, a cota muda aqui.";
+                        font-size: 12px;
+                        color: #1e6b3a;
+                        wrap: word-wrap;
+                    }
+                }
             }
         }
     }
@@ -600,55 +609,59 @@ export component PainelEsquerdoPrancha inherits Rectangle {
 
 export component BarraDaPrancha inherits Rectangle {
     height: 44px;
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        padding-top: 6px;
-        padding-bottom: 6px;
-        spacing: 6px;
-        BotaoDaBarra { texto: "Cota"; habilitado: PranchaUi.tem-prancha; clicado => { PranchaUi.acionar-cota(); } }
-        BotaoDaBarra { texto: "Texto"; habilitado: PranchaUi.tem-prancha; clicado => { PranchaUi.acionar-texto(); } }
-        Rectangle { width: 1px; background: Paleta.borda; }
-        vista-do-modelo := BotaoDaBarra {
-            texto: PranchaUi.colocando != "" ? "Pondo: " + PranchaUi.colocando : "Vista do modelo ▾";
-            ativo: PranchaUi.colocando != "";
-            habilitado: PranchaUi.tem-prancha && PranchaUi.vistas.length > 0 && PranchaUi.dentro-da-vista == "";
-            clicado => { popup-vistas.show(); }
-            popup-vistas := PopupWindow {
-                x: 0px;
-                y: parent.height + 2px;
-                width: 260px;
-                Rectangle {
-                    background: Paleta.papel;
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: Paleta.borda;
-                    VerticalLayout {
-                        padding: 6px;
-                        for l[i] in PranchaUi.vistas: ItemMenu {
-                            texto: l.nome;
-                            atalho: "";
-                            ativado => { PranchaUi.por-vista-na-folha(i); }
+    ScrollView {
+        horizontal-scrollbar-policy: as-needed;
+        vertical-scrollbar-policy: always-off;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 6px;
+            BotaoDaBarra { texto: "Cota"; habilitado: PranchaUi.tem-prancha; clicado => { PranchaUi.acionar-cota(); } }
+            BotaoDaBarra { texto: "Texto"; habilitado: PranchaUi.tem-prancha; clicado => { PranchaUi.acionar-texto(); } }
+            Rectangle { width: 1px; background: Paleta.borda; }
+            vista-do-modelo := BotaoDaBarra {
+                texto: PranchaUi.colocando != "" ? "Pondo: " + PranchaUi.colocando : "Vista do modelo ▾";
+                ativo: PranchaUi.colocando != "";
+                habilitado: PranchaUi.tem-prancha && PranchaUi.vistas.length > 0 && PranchaUi.dentro-da-vista == "";
+                clicado => { popup-vistas.show(); }
+                popup-vistas := PopupWindow {
+                    x: 0px;
+                    y: parent.height + 2px;
+                    width: 260px;
+                    Rectangle {
+                        background: Paleta.papel;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Paleta.borda;
+                        VerticalLayout {
+                            padding: 6px;
+                            for l[i] in PranchaUi.vistas: ItemMenu {
+                                texto: l.nome;
+                                atalho: "";
+                                ativado => { PranchaUi.por-vista-na-folha(i); }
+                            }
                         }
                     }
                 }
             }
+            BotaoDaBarra {
+                texto: "Detalhe do móvel";
+                habilitado: PranchaUi.tem-prancha && PranchaUi.pode-detalhe && PranchaUi.dentro-da-vista == "";
+                clicado => { PranchaUi.detalhe-do-movel(); }
+            }
+            Rectangle { width: 1px; background: Paleta.borda; }
+            BotaoDaBarra { texto: "100%"; habilitado: PranchaUi.tem-prancha; clicado => { PranchaUi.zoom-100(); } }
+            BotaoDaBarra { texto: "Ajustar à tela"; habilitado: PranchaUi.tem-prancha; clicado => { PranchaUi.ajustar-a-tela(); } }
+            BotaoDaBarra {
+                texto: "Espessuras";
+                ativo: PranchaUi.espessuras;
+                habilitado: PranchaUi.tem-prancha;
+                clicado => { PranchaUi.alternar-espessuras(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
         }
-        BotaoDaBarra {
-            texto: "Detalhe do móvel";
-            habilitado: PranchaUi.tem-prancha && PranchaUi.pode-detalhe && PranchaUi.dentro-da-vista == "";
-            clicado => { PranchaUi.detalhe-do-movel(); }
-        }
-        Rectangle { width: 1px; background: Paleta.borda; }
-        BotaoDaBarra { texto: "100%"; habilitado: PranchaUi.tem-prancha; clicado => { PranchaUi.zoom-100(); } }
-        BotaoDaBarra { texto: "Ajustar à tela"; habilitado: PranchaUi.tem-prancha; clicado => { PranchaUi.ajustar-a-tela(); } }
-        BotaoDaBarra {
-            texto: "Espessuras";
-            ativo: PranchaUi.espessuras;
-            habilitado: PranchaUi.tem-prancha;
-            clicado => { PranchaUi.alternar-espessuras(); }
-        }
-        Rectangle { horizontal-stretch: 1; }
     }
     Rectangle {
         y: parent.height - self.height;

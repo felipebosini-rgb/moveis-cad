@@ -11,6 +11,7 @@ import "../fontes/IBMPlexMono-Regular.ttf";
 import "../fontes/IBMPlexMono-Medium.ttf";
 import "../fontes/Archivo-SemiBold.ttf";
 import "../fontes/Archivo-Bold.ttf";
+import { ScrollView } from "std-widgets.slint";
 
 export global Paleta {
     out property <color> petroleo: #15434d;
@@ -555,11 +556,17 @@ export component Dialogo inherits Rectangle {
         border-radius: 10px;
         border-width: 1px;
         border-color: Paleta.borda;
-        VerticalLayout {
-            padding: 24px;
-            spacing: 12px;
-            alignment: start;
-            @children
+        // Se o conteúdo não cabe no cartão (janela baixa), ele rola em vez de sair da tela. Os filhos
+        // devem usar `altura-util` para encher o cartão, nunca `parent.height`.
+        ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: as-needed;
+            corpo := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                alignment: start;
+                @children
+            }
         }
     }
 }

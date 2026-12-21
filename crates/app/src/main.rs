@@ -1570,7 +1570,7 @@ fn main() {
     let app = Janela::new().expect("Não foi possível criar a janela");
     // A janela nasce no tamanho preferido (1440×900 lógicos), sem ser centralizada. Em tela com
     // escala de 125% ela já passa da área de trabalho e parece solta. Maximizada, o sistema a põe
-    // na área útil do monitor, desde que ela comporte o tamanho mínimo (1360×720 lógicos). Não vale
+    // na área útil do monitor, desde que ela comporte o tamanho mínimo (1280×620 lógicos). Não vale
     // para a captura de testes (AXIORDOS_TESTE_JANELA), que fixa o tamanho sob Xvfb.
     let captura_com_tamanho_fixo =
         cfg!(debug_assertions) && std::env::var_os("AXIORDOS_TESTE_JANELA").is_some();

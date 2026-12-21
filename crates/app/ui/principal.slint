@@ -2,7 +2,7 @@
 // ferramentas, vista, bandejas e rodapé). O estilo está em `estilo.slint`.
 // Interface feita com Slint (https://slint.dev), licença Royalty-free.
 
-import { AboutSlint, CheckBox, LineEdit } from "std-widgets.slint";
+import { AboutSlint, CheckBox, LineEdit, ScrollView } from "std-widgets.slint";
 import {
     Paleta, Dica, Ferr, Botao, Aba, RotuloGrupo, Divisor, Selo, CampoLeitura, Secao,
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
@@ -129,8 +129,8 @@ export component Janela inherits Window {
     icon: @image-url("../icones/marca/axiordos-arq-256.png");
     preferred-width: 1440px;
     preferred-height: 900px;
-    min-width: 1360px;
-    min-height: 720px;
+    min-width: 1280px;
+    min-height: 620px;
     background: Paleta.creme;
     default-font-family: Paleta.sans;
     default-font-size: 15px;
@@ -845,7 +845,8 @@ export component Janela inherits Window {
                 }
                 Rectangle { horizontal-stretch: 1; }
                 if root.modo-trabalho == 0: BotaoCabecalho { texto: "Lista de corte"; habilitado: false; }
-                if root.modo-trabalho == 0: BotaoCabecalho { texto: "Enviar para fábrica"; preenchido: true; habilitado: false; }
+                // Placeholder desabilitado: some numa janela estreita para não sair da tela (a função ainda não existe).
+                if root.modo-trabalho == 0 && root.width >= 1360px: BotaoCabecalho { texto: "Enviar para fábrica"; preenchido: true; habilitado: false; }
             }
         }
 
@@ -858,94 +859,98 @@ export component Janela inherits Window {
                 height: 1px;
                 background: Paleta.borda;
             }
-            HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                padding-top: 8px;
-                padding-bottom: 9px;
-                spacing: 10px;
+            ScrollView {
+                horizontal-scrollbar-policy: as-needed;
+                vertical-scrollbar-policy: always-off;
                 HorizontalLayout {
-                    spacing: 2px;
-                    Ferr {
-                        icone: @image-url("../icones/desfazer.svg");
-                        titulo: "Desfazer (Ctrl+Z)";
-                        habilitada: root.pode-desfazer;
-                        dica-abaixo: true;
-                        clicado => { root.desfazer(); }
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 8px;
+                    padding-bottom: 9px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 2px;
+                        Ferr {
+                            icone: @image-url("../icones/desfazer.svg");
+                            titulo: "Desfazer (Ctrl+Z)";
+                            habilitada: root.pode-desfazer;
+                            dica-abaixo: true;
+                            clicado => { root.desfazer(); }
+                        }
+                        Ferr {
+                            icone: @image-url("../icones/refazer.svg");
+                            titulo: "Refazer (Ctrl+Y)";
+                            habilitada: root.pode-refazer;
+                            dica-abaixo: true;
+                            clicado => { root.refazer(); }
+                        }
                     }
-                    Ferr {
-                        icone: @image-url("../icones/refazer.svg");
-                        titulo: "Refazer (Ctrl+Y)";
-                        habilitada: root.pode-refazer;
-                        dica-abaixo: true;
-                        clicado => { root.refazer(); }
+                    Divisor { }
+                    HorizontalLayout {
+                        spacing: 2px;
+                        Ferr {
+                            icone: @image-url("../icones/orbitar.svg");
+                            titulo: "Orbitar (O)";
+                            ativa: root.ferramenta-id == "orbitar";
+                            dica-abaixo: true;
+                            clicado => { root.escolher-ferramenta("orbitar"); }
+                        }
+                        Ferr {
+                            icone: @image-url("../icones/panoramica.svg");
+                            titulo: "Panorâmica (H)";
+                            ativa: root.ferramenta-id == "panoramica";
+                            dica-abaixo: true;
+                            clicado => { root.escolher-ferramenta("panoramica"); }
+                        }
+                        Ferr {
+                            icone: @image-url("../icones/zoom.svg");
+                            titulo: "Zoom (Z)";
+                            ativa: root.ferramenta-id == "zoom";
+                            dica-abaixo: true;
+                            clicado => { root.escolher-ferramenta("zoom"); }
+                        }
+                        Ferr {
+                            icone: @image-url("../icones/extensoes.svg");
+                            titulo: "Zoom extensões (Shift+Z)";
+                            dica-abaixo: true;
+                            clicado => { root.enquadrar-tudo(); }
+                        }
                     }
+                    Divisor { }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        RotuloGrupo { text: "VISTA"; letter-spacing: 0.96px; }
+                        Botao { texto: "Iso"; clicado => { root.escolher-vista(5); } }
+                        Botao { texto: "Topo"; clicado => { root.escolher-vista(0); } }
+                        Botao { texto: "Frente"; clicado => { root.escolher-vista(1); } }
+                        Botao { texto: "Trás"; clicado => { root.escolher-vista(2); } }
+                        Botao { texto: "Esquerda"; clicado => { root.escolher-vista(3); } }
+                        Botao { texto: "Direita"; clicado => { root.escolher-vista(4); } }
+                    }
+                    Divisor { }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        RotuloGrupo { text: "ESTILO"; letter-spacing: 0.96px; }
+                        Botao { texto: "Raio X"; ativo: root.modo-vista == 2; clicado => { root.escolher-modo(2); } }
+                        Botao { texto: "Sombreado"; ativo: root.modo-vista == 0; clicado => { root.escolher-modo(0); } }
+                        Botao { texto: "Arestas"; ativo: root.modo-vista == 1; clicado => { root.escolher-modo(1); } }
+                        Botao { texto: "Só arestas"; ativo: root.modo-vista == 3; clicado => { root.escolher-modo(3); } }
+                        Botao { texto: "Maquete"; ativo: root.em-maquete; clicado => { root.escolher-modo(root.em-maquete ? root.modo-vista : 4); } }
+                        Botao { texto: "Realista"; ativo: root.em-realista; clicado => { root.escolher-modo(7); } }
+                    }
+                    // Corte 3D: com ele ligado, a cota do plano horizontal (mm) digitada aqui.
+                    if root.corte-ligado: HorizontalLayout {
+                        spacing: 6px;
+                        RotuloGrupo { text: "CORTE (mm)"; letter-spacing: 0.96px; }
+                        LineEdit {
+                            width: 96px;
+                            font-size: 13px;
+                            text: root.altura-corte-texto;
+                            accepted(texto) => { root.definir-altura-corte(texto); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                 }
-                Divisor { }
-                HorizontalLayout {
-                    spacing: 2px;
-                    Ferr {
-                        icone: @image-url("../icones/orbitar.svg");
-                        titulo: "Orbitar (O)";
-                        ativa: root.ferramenta-id == "orbitar";
-                        dica-abaixo: true;
-                        clicado => { root.escolher-ferramenta("orbitar"); }
-                    }
-                    Ferr {
-                        icone: @image-url("../icones/panoramica.svg");
-                        titulo: "Panorâmica (H)";
-                        ativa: root.ferramenta-id == "panoramica";
-                        dica-abaixo: true;
-                        clicado => { root.escolher-ferramenta("panoramica"); }
-                    }
-                    Ferr {
-                        icone: @image-url("../icones/zoom.svg");
-                        titulo: "Zoom (Z)";
-                        ativa: root.ferramenta-id == "zoom";
-                        dica-abaixo: true;
-                        clicado => { root.escolher-ferramenta("zoom"); }
-                    }
-                    Ferr {
-                        icone: @image-url("../icones/extensoes.svg");
-                        titulo: "Zoom extensões (Shift+Z)";
-                        dica-abaixo: true;
-                        clicado => { root.enquadrar-tudo(); }
-                    }
-                }
-                Divisor { }
-                HorizontalLayout {
-                    spacing: 6px;
-                    RotuloGrupo { text: "VISTA"; letter-spacing: 0.96px; }
-                    Botao { texto: "Iso"; clicado => { root.escolher-vista(5); } }
-                    Botao { texto: "Topo"; clicado => { root.escolher-vista(0); } }
-                    Botao { texto: "Frente"; clicado => { root.escolher-vista(1); } }
-                    Botao { texto: "Trás"; clicado => { root.escolher-vista(2); } }
-                    Botao { texto: "Esquerda"; clicado => { root.escolher-vista(3); } }
-                    Botao { texto: "Direita"; clicado => { root.escolher-vista(4); } }
-                }
-                Divisor { }
-                HorizontalLayout {
-                    spacing: 6px;
-                    RotuloGrupo { text: "ESTILO"; letter-spacing: 0.96px; }
-                    Botao { texto: "Raio X"; ativo: root.modo-vista == 2; clicado => { root.escolher-modo(2); } }
-                    Botao { texto: "Sombreado"; ativo: root.modo-vista == 0; clicado => { root.escolher-modo(0); } }
-                    Botao { texto: "Arestas"; ativo: root.modo-vista == 1; clicado => { root.escolher-modo(1); } }
-                    Botao { texto: "Só arestas"; ativo: root.modo-vista == 3; clicado => { root.escolher-modo(3); } }
-                    Botao { texto: "Maquete"; ativo: root.em-maquete; clicado => { root.escolher-modo(root.em-maquete ? root.modo-vista : 4); } }
-                    Botao { texto: "Realista"; ativo: root.em-realista; clicado => { root.escolher-modo(7); } }
-                }
-                // Corte 3D: com ele ligado, a cota do plano horizontal (mm) digitada aqui.
-                if root.corte-ligado: HorizontalLayout {
-                    spacing: 6px;
-                    RotuloGrupo { text: "CORTE (mm)"; letter-spacing: 0.96px; }
-                    LineEdit {
-                        width: 96px;
-                        font-size: 13px;
-                        text: root.altura-corte-texto;
-                        accepted(texto) => { root.definir-altura-corte(texto); }
-                    }
-                }
-                Rectangle { horizontal-stretch: 1; }
             }
         }
 

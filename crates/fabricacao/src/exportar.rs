@@ -455,10 +455,15 @@ fn resumo_do_plano(plano: &crate::plano_corte::Plano) -> ResumoPlano {
             )
         })
         .collect();
+    // Com nesting, o resumo diz a fresa e o espaço (o mesmo texto do PDF): a serra não existe
+    // no arranjo, e quem ajusta a máquina por este registro usaria um espaço errado.
+    let disposicao = match plano.nesting {
+        Some(n) => crate::plano_pdf::fresa_e_espaco(n),
+        None => format!("serra de {}", plano.serra),
+    };
     linhas.push(format!(
-        "- aproveitamento geral {}, serra de {}",
+        "- aproveitamento geral {}, {disposicao}",
         pct(plano.aproveitamento_total),
-        plano.serra
     ));
     ResumoPlano {
         chapas: plano.chapas.len(),
@@ -876,6 +881,42 @@ mod testes {
         let r = exportar(&c.projeto, &p, "2026-12-04", &BTreeSet::new());
         assert!(matches!(r, Err(ErroExportacao::PerfilInvalido(_))), "{r:?}");
     }
+
+    #[test]
+    fn resumo_do_plano_com_nesting_diz_fresa_e_espaco_e_nao_a_serra() {
+        let mut c = cena();
+        let ch = c.chapa(1, 600.0, 400.0, 18.0, modelo::Fitas::default());
+        c.inserir(ch);
+        let mut com = perfil();
+        com.plano.nesting = Some(crate::perfil::ConfigNesting {
+            diametro_da_fresa: Some(modelo::Medida::de_mm(6.0).expect("medida")),
+            folga: modelo::Medida::de_mm(0.5).expect("medida"),
+        });
+        let pecas = pecas_do_projeto(&c.projeto, &com);
+        let plano = crate::plano_corte::planejar(&c.projeto, &com, &pecas).expect("plano");
+        let linha = resumo_do_plano(&plano)
+            .linhas
+            .last()
+            .cloned()
+            .expect("linha");
+        assert!(
+            linha.ends_with(", fresa de 6 mm, espaço de 6,5 mm entre peças"),
+            "{linha}"
+        );
+        assert!(!linha.contains("serra"), "{linha}");
+        // Sem nesting, a linha é a de hoje: a serra.
+        let mut serra = perfil();
+        serra.plano.nesting = None;
+        let pecas = pecas_do_projeto(&c.projeto, &serra);
+        let plano = crate::plano_corte::planejar(&c.projeto, &serra, &pecas).expect("plano");
+        let linha = resumo_do_plano(&plano)
+            .linhas
+            .last()
+            .cloned()
+            .expect("linha");
+        assert!(linha.ends_with(", serra de 4 mm"), "{linha}");
+    }
+
     #[test]
     fn erro_do_plano_vira_resumo_com_a_mensagem_e_sem_pdf() {
         let erro = ErroPlano::NaoCabe {

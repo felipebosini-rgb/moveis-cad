@@ -62,8 +62,9 @@ fn titulo(plano: &Plano) -> &'static str {
     }
 }
 
-/// A fresa e o espaço entre peças do arranjo livre: o texto que substitui a serra.
-fn fresa_e_espaco(n: NestingUsado) -> String {
+/// A fresa e o espaço entre peças do arranjo livre: o texto que substitui a serra (também no
+/// `resumo.txt`).
+pub(crate) fn fresa_e_espaco(n: NestingUsado) -> String {
     let espaco = modelo::Medida::de_um(n.diametro_da_fresa.um() + n.folga.um());
     format!(
         "fresa de {} mm, espaço de {} mm entre peças",

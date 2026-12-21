@@ -448,3 +448,185 @@ fn valores_json_acima_do_limite_e_recusado() {
     let erro = curar(&lista, &entrada, &raiz.path().join("saida")).unwrap_err();
     assert!(erro.to_string().contains("valores.json"), "{erro}");
 }
+
+/// GLB mínimo com um quadrilátero de vértices (0,0,0), (a,0,0), (0,b,0) e (0,0,c), em metros e com Y para
+/// cima (glTF). No programa, a caixa é X = a, Y = c e Z = b, em mm (vezes 1000).
+fn glb_com_caixa(a: f32, b: f32, c: f32) -> Vec<u8> {
+    let posicoes: [[f32; 3]; 4] = [[0.0, 0.0, 0.0], [a, 0.0, 0.0], [0.0, b, 0.0], [0.0, 0.0, c]];
+    let mut bin = Vec::new();
+    for p in posicoes {
+        for v in p {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    for indice in [0u16, 1, 2, 0, 2, 3] {
+        bin.extend_from_slice(&indice.to_le_bytes());
+    }
+    let json = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+             "min": [0.0, 0.0, 0.0], "max": [a, b, c]},
+            {"bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR"}
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 12}
+        ],
+        "buffers": [{"byteLength": 60}]
+    });
+    let mut texto = serde_json::to_vec(&json).expect("serializa o JSON do GLB");
+    while !texto.len().is_multiple_of(4) {
+        texto.push(b' ');
+    }
+    let total = 12 + 8 + texto.len() + 8 + bin.len();
+    let mut glb = Vec::new();
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&(total as u32).to_le_bytes());
+    glb.extend_from_slice(&(texto.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"JSON");
+    glb.extend_from_slice(&texto);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"BIN\0");
+    glb.extend_from_slice(&bin);
+    glb
+}
+
+/// Entrada com um só objeto (`polyhaven__mesa_teste/objeto.glb`).
+fn entrada_de_objeto(raiz: &Path, glb: &[u8]) -> PathBuf {
+    let entrada = raiz.join("entrada");
+    let pasta = entrada.join("polyhaven__mesa_teste");
+    fs::create_dir_all(&pasta).expect("pasta do objeto");
+    fs::write(pasta.join("objeto.glb"), glb).expect("grava o GLB");
+    entrada
+}
+
+/// Lista com um objeto; `campos` entra no item (subcategoria, apoio, medida_mm...).
+fn lista_de_objeto(categoria: &str, campos: Value) -> Value {
+    let mut item = json!({
+        "id": "polyhaven/mesa_teste",
+        "revisao": 1,
+        "nome": "Mesa de teste",
+        "categoria": categoria,
+        "fonte": "Poly Haven",
+        "url": "https://polyhaven.com/a/side_table_01",
+        "autor": "Poly Haven",
+        "licenca": "CC0-1.0",
+        "obtido_em": "2026-12-05"
+    });
+    let destino = item.as_object_mut().expect("objeto");
+    for (chave, valor) in campos.as_object().expect("campos") {
+        destino.insert(chave.clone(), valor.clone());
+    }
+    json!({"versao": "acervo-v1", "itens": [item]})
+}
+
+#[test]
+fn objeto_recebe_medida_do_glb_arredondada_e_os_campos_da_lista() {
+    // a = 0,8 m (X), b = 0,45 m (altura, Z), c = 0,5 m (profundidade, Y): 800 x 500 x 450 mm.
+    let raiz = TempDir::new().expect("pasta temporária");
+    let entrada = entrada_de_objeto(raiz.path(), &glb_com_caixa(0.8, 0.45, 0.5));
+    let lista = escrever_lista(
+        raiz.path(),
+        &lista_de_objeto("objeto", json!({"subcategoria": "mesa", "apoio": "chao"})),
+    );
+    let resumo = curar_em(raiz.path(), "saida", &lista, &entrada).expect("a curadoria roda");
+    let item = &resumo.manifesto.itens[0];
+    assert_eq!(item.subcategoria, Some(acervo::Subcategoria::Mesa));
+    assert_eq!(item.apoio, Some(acervo::Apoio::Chao));
+    assert_eq!(item.medida_mm, Some([800.0, 500.0, 450.0]));
+}
+
+#[test]
+fn medida_da_lista_dentro_da_tolerancia_passa_e_fora_e_recusada() {
+    let raiz = TempDir::new().expect("pasta temporária");
+    let entrada = entrada_de_objeto(raiz.path(), &glb_com_caixa(0.8, 0.45, 0.5));
+    // Tolerância: o maior entre 5 mm e 2% do valor da lista. Aqui, 803 x 498 x 452 dá diferença de 3, 2 e 2 mm.
+    let dentro = lista_de_objeto(
+        "objeto",
+        json!({"subcategoria": "mesa", "apoio": "chao", "medida_mm": [803.0, 498.0, 452.0]}),
+    );
+    let lista = escrever_lista(raiz.path(), &dentro);
+    curar_em(raiz.path(), "saida_ok", &lista, &entrada).expect("dentro da tolerância passa");
+
+    // Altura de 300 mm na lista contra 450 do modelo: 150 mm de diferença, bem acima de 6 mm.
+    let fora = lista_de_objeto(
+        "objeto",
+        json!({"subcategoria": "mesa", "apoio": "chao", "medida_mm": [800.0, 500.0, 300.0]}),
+    );
+    let lista = escrever_lista(raiz.path(), &fora);
+    let erro = curar_em(raiz.path(), "saida_recusada", &lista, &entrada)
+        .expect_err("fora da tolerância é recusado");
+    assert!(erro.to_string().contains("tolerância"), "{erro}");
+    assert!(!raiz.path().join("saida_recusada").exists(), "nada gravado");
+}
+
+#[test]
+fn objeto_sem_subcategoria_ou_apoio_na_lista_e_recusado() {
+    let raiz = TempDir::new().expect("pasta temporária");
+    let entrada = entrada_de_objeto(raiz.path(), &glb_com_caixa(0.8, 0.45, 0.5));
+    let sem_subcategoria = escrever_lista(
+        raiz.path(),
+        &lista_de_objeto("objeto", json!({"apoio": "chao"})),
+    );
+    let erro = curar_em(raiz.path(), "s1", &sem_subcategoria, &entrada).expect_err("recusado");
+    assert!(erro.to_string().contains("subcategoria"), "{erro}");
+
+    let sem_apoio = escrever_lista(
+        raiz.path(),
+        &lista_de_objeto("objeto", json!({"subcategoria": "mesa"})),
+    );
+    let erro = curar_em(raiz.path(), "s2", &sem_apoio, &entrada).expect_err("recusado");
+    assert!(erro.to_string().contains("apoio"), "{erro}");
+}
+
+#[test]
+fn campos_de_objeto_em_outra_categoria_sao_recusados() {
+    let raiz = TempDir::new().expect("pasta temporária");
+    // Pasta vazia: o item é de madeira, então não tem como ser o GLB de um objeto.
+    let entrada = raiz.path().join("entrada");
+    fs::create_dir_all(entrada.join("polyhaven__mesa_teste")).expect("pasta do item");
+    let lista = escrever_lista(
+        raiz.path(),
+        &lista_de_objeto("madeira", json!({"subcategoria": "mesa"})),
+    );
+    let erro = curar_em(raiz.path(), "saida", &lista, &entrada).expect_err("recusado");
+    assert!(erro.to_string().contains("só valem para objeto"), "{erro}");
+}
+
+#[test]
+fn glb_que_nao_le_ou_sem_triangulo_e_recusado_com_mensagem() {
+    let raiz = TempDir::new().expect("pasta temporária");
+    let mut quebrado = glb_com_caixa(0.8, 0.45, 0.5);
+    quebrado.truncate(20);
+    let entrada = entrada_de_objeto(raiz.path(), &quebrado);
+    let lista = escrever_lista(
+        raiz.path(),
+        &lista_de_objeto("objeto", json!({"subcategoria": "mesa", "apoio": "chao"})),
+    );
+    let erro = curar_em(raiz.path(), "saida", &lista, &entrada).expect_err("recusado");
+    assert!(erro.to_string().contains("GLB"), "{erro}");
+}
+
+#[test]
+fn medir_pasta_instalada_devolve_a_mesma_medida_do_manifesto() {
+    let raiz = TempDir::new().expect("pasta temporária");
+    let entrada = entrada_de_objeto(raiz.path(), &glb_com_caixa(0.8, 0.45, 0.5));
+    let lista = escrever_lista(
+        raiz.path(),
+        &lista_de_objeto("objeto", json!({"subcategoria": "mesa", "apoio": "chao"})),
+    );
+    curar_em(raiz.path(), "saida", &lista, &entrada).expect("a curadoria roda");
+    let saida = raiz.path().join("saida");
+    copiar_licencas(&saida);
+    let medidas = acervo::curadoria::medir_pasta(&saida).expect("mede a pasta");
+    assert_eq!(
+        medidas,
+        vec![("polyhaven/mesa_teste".to_string(), [800.0, 500.0, 450.0])]
+    );
+}

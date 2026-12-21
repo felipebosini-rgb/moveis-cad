@@ -1,8 +1,7 @@
 # Axiordos Arq no iPad (`crates/web`)
 
 PWA que abre um `.axarq` no iPad e mostra o resumo e a planta do primeiro nível. As telas são
-Leptos (Rust, CSR); o núcleo é o `arquivo` e o `cad2d` do workspace. Nesta etapa (T0-c1) nada é
-gravado no aparelho: o projeto fica só na memória da aba.
+Leptos (Rust, CSR); o núcleo é o `arquivo` e o `cad2d` do workspace. Os projetos são gravados no OPFS do aparelho (ver "Armazenamento no iPad").
 
 ## Compilar, servir e testar
 
@@ -65,6 +64,42 @@ Perfil do build do PWA: `[profile.web-release]` no `Cargo.toml` da raiz (LTO, `c
 `arquivo`) fica em torno de 286 MiB. O tamanho do arquivo é conferido por `File.size()` antes de ler,
 e a tela mostra "Arquivo grande demais para abrir no iPad (N MB)". Se um pânico acontecer, a página
 mostra "Ocorreu um erro interno. Recarregue a página." em vez de ficar em "Abrindo o projeto…".
+
+## Armazenamento no iPad (OPFS, T0-c3)
+
+Os projetos ficam no OPFS (`navigator.storage.getDirectory()`), guardados pelo `opfs-worker.js`.
+A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
+
+- **Espelho por projeto:** a página só tem em memória (`ArmazenamentoMemoria`, em `src/guarda.rs`) os
+  projetos que esta aba tem em posse. Os outros aparecem só na lista (`listar`).
+- **Posse:** ao abrir ou apagar um projeto, a aba pede a posse (`posse`) ao worker, que guarda um lock
+  por projeto (lock de sessão, em memória do worker). Com a posse, a aba carrega os arquivos no espelho.
+  Sem a posse, o projeto abre só para leitura, com o aviso "aberto em outra janela". A espera pelo lock
+  mostra a tela ocupada; o prazo é de 60 s.
+- **Fila:** cada alteração vira uma operação numerada, na ordem. "Guardando…" aparece quando a operação
+  entra na fila, não quando o worker responde. A fila para na **primeira falha**: a operação seguinte não é
+  enviada, o estado vira `quebrado` no worker e a tela mostra "Não foi possível guardar neste iPad", com
+  "Exportar agora" (entrega o `.axarq` que está no espelho) e "Recarregar". Recarregar é o único jeito de
+  voltar a gravar nesta aba.
+- **Gravação atômica:** cada arquivo é escrito em `<nome>.tmp` e depois trocado pelo `move()`. Se o `move`
+  falhar, o worker apaga o destino e tenta de novo. Se o `move` não existir no navegador, a escrita vai
+  direto no arquivo definitivo.
+- **Abertura com reserva:** se o `.axarq` sumiu ou não abre e existe um `.axarq.tmp` íntegro, a abertura
+  usa o temporário e avisa. Se o arquivo novo está no lugar, a troca é completada; se não, fica como estava.
+- **Apagar:** remove o `.axarq`, o `.axarq.tmp`, o diário e as cópias `.recuperacao.*` do projeto.
+- **Falhas de comunicação:** o worker tem `onerror`. A carga inicial tem prazo de 10 s; as outras
+  operações têm 15 s. Passado o prazo, a tela mostra o aviso forte com "Recarregar".
+- **Pagehide:** não há tratamento de `pagehide` nem de `visibilitychange`. Se a aba for fechada com uma
+  operação ainda na fila, essa última alteração pode se perder. O diário de recuperação cobre o caso
+  de reabrir a aba.
+- **Suporte no Safari:** `FileSystemHandle.move` e `createSyncAccessHandle` aparecem no MDN com suporte
+  no Safari a partir da 15.2 (iOS e iPadOS). Não está confirmado no iPad real se o `move` sobrescreve
+  o destino. Por isso o caminho de falha (apagar o destino e tentar de novo) está implementado.
+- **Testes de falha:** o worker aceita mensagens `{tipo: "teste", ...}` (atraso, falha forçada de
+  operação ou de `move`, morrer). Elas só valem quando enviadas explicitamente. O teste do navegador
+  instala o gancho com `addInitScript`; o app de produção não envia essas mensagens.
+
+Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules node testes/opfs.mjs`.
 
 ## Onde fica o quê
 

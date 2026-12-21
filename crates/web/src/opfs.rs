@@ -2,16 +2,21 @@
 //! (`opfs-worker.js`). O `arquivo` usa o trait síncrono; o que o Safari exige (sync access handle)
 //! só existe no worker, então cada gravação vira uma mensagem numerada para ele, em ordem.
 //!
-//! - [`abrir`]: sobe o worker, carrega no espelho tudo o que está em `projetos/` e devolve o
-//!   armazenamento. Só depois disso se abre um projeto.
-//! - [`ArmazenamentoOpfs::posse`]: pede o lock do projeto (Web Locks, no worker). Sem o lock, o
-//!   projeto abre só para leitura, porque outra aba já o está editando.
-//! - [`ArmazenamentoOpfs::situacao`] e o `on_mudanca`: o que a tela mostra no rodapé.
+//! - [`abrir`]: sobe o worker e lista os arquivos guardados (nomes e datas, sem bytes). Nada é
+//!   carregado ainda: um projeto só entra no espelho depois da posse dele.
+//! - [`ArmazenamentoOpfs::abrir_projeto`] e [`ArmazenamentoOpfs::reservar`]: pedem a posse (Web
+//!   Locks, no worker) e põem os arquivos do projeto no espelho. Sem a posse de escrita, o projeto
+//!   fica só de leitura, porque outra aba o está editando.
+//! - [`ArmazenamentoOpfs::concluir`]: espera o worker chegar até aqui (com a situação da fila). É
+//!   assim que a importação e o apagar sabem se deram certo.
+//! - Se o worker não responde a tempo, morre ou falha uma gravação, a guarda para (ver
+//!   [`crate::guarda`]) e o `on_mudanca` leva o motivo para a tela.
 //!
 //! Compila em todos os alvos (o `web-sys` é o mesmo); só roda no navegador.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::fmt;
 use std::io;
 use std::rc::Rc;
 
@@ -20,123 +25,246 @@ use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{MessageEvent, Worker};
+use web_sys::{ErrorEvent, MessageEvent, Worker};
 
 use crate::guarda::{Guarda, Operacao, Saida, Situacao};
 
 /// O caminho do worker na pasta do build (o trunk o copia por `data-trunk rel="copy-file"`).
 const CAMINHO_WORKER: &str = "opfs-worker.js";
 
+/// Prazo da primeira resposta do worker (a lista dos projetos): se passar disso, o armazenamento
+/// não subiu e a tela diz para recarregar.
+const PRAZO_CARGA_MS: i32 = 10_000;
+/// Prazo das demais respostas. A posse carrega os arquivos do projeto, então tem mais folga.
+const PRAZO_MS: i32 = 15_000;
+const PRAZO_POSSE_MS: i32 = 60_000;
+
 /// O armazenamento do iPad: um espelho compartilhado, clonável, que o `arquivo` usa como trait.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ArmazenamentoOpfs {
-    guarda: Rc<RefCell<Guarda>>,
     canal: Rc<Canal>,
+}
+
+impl fmt::Debug for ArmazenamentoOpfs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ArmazenamentoOpfs")
+            .field("canal", &self.canal)
+            .finish()
+    }
 }
 
 impl Armazenamento for ArmazenamentoOpfs {
     fn ler(&self, nome: &str) -> io::Result<Option<Vec<u8>>> {
-        self.guarda.borrow().ler(nome)
+        self.canal.guarda.borrow().ler(nome)
     }
 
     fn gravar(&mut self, nome: &str, bytes: &[u8]) -> io::Result<()> {
-        self.guarda.borrow_mut().gravar(nome, bytes)
+        let resultado = self.canal.guarda.borrow_mut().gravar(nome, bytes);
+        self.avisar();
+        resultado
     }
 
     fn acrescentar(&mut self, nome: &str, bytes: &[u8]) -> io::Result<()> {
-        self.guarda.borrow_mut().acrescentar(nome, bytes)
+        let resultado = self.canal.guarda.borrow_mut().acrescentar(nome, bytes);
+        self.avisar();
+        resultado
     }
 
     fn apagar(&mut self, nome: &str) -> io::Result<()> {
-        self.guarda.borrow_mut().apagar(nome)
+        let resultado = self.canal.guarda.borrow_mut().apagar(nome);
+        self.avisar();
+        resultado
     }
 
     fn listar(&self) -> io::Result<Vec<String>> {
-        self.guarda.borrow().listar()
+        self.canal.guarda.borrow().listar()
     }
 }
 
 impl ArmazenamentoOpfs {
-    /// Pede a posse do projeto `base` ao worker. `Ok(true)`: esta aba escreve. `Ok(false)`: outra
-    /// aba tem o projeto, e aqui ele fica só de leitura até [`soltar`](Self::soltar).
-    pub async fn posse(&self, base: &str) -> Result<bool, String> {
+    /// Pede a posse do projeto `base` e carrega os arquivos dele no espelho (depois da posse, para
+    /// ler o que está no aparelho agora). `Ok(true)`: esta aba escreve. `Ok(false)`: outra aba tem o
+    /// projeto, e aqui ele fica só de leitura.
+    pub async fn abrir_projeto(&self, base: &str) -> Result<bool, String> {
         let resposta = self
             .canal
-            .pedir("posse", &[("base", JsValue::from_str(base))])
+            .pedir(
+                "posse",
+                &[
+                    ("base", JsValue::from_str(base)),
+                    ("carregar", JsValue::TRUE),
+                ],
+                PRAZO_POSSE_MS,
+            )
             .await?;
-        let ok = campo(&resposta, "ok").as_bool().unwrap_or(false);
-        self.guarda.borrow_mut().definir_somente_leitura(!ok);
-        Ok(ok)
-    }
-
-    /// Solta a posse e volta a permitir escrita (sem projeto aberto, nada é só de leitura).
-    pub fn soltar(&self) {
+        let escreve = campo(&resposta, "ok").as_bool().unwrap_or(false);
+        let arquivos = arquivos_com_bytes(&resposta);
         self.canal
-            .enviar_mensagem(&[("tipo", JsValue::from_str("soltar"))]);
-        self.guarda.borrow_mut().definir_somente_leitura(false);
+            .guarda
+            .borrow_mut()
+            .abrir_base(base, escreve, &arquivos);
+        Ok(escreve)
     }
 
-    pub fn somente_leitura(&self) -> bool {
-        self.guarda.borrow().somente_leitura()
+    /// Pede a posse de escrita do projeto `base` para apagá-lo, sem carregar os bytes. `None` se
+    /// outra aba o tem. Senão, os nomes dos arquivos do projeto (o apagar deles é feito pela guarda).
+    pub async fn posse_para_apagar(&self, base: &str) -> Result<Option<Vec<String>>, String> {
+        let resposta = self
+            .canal
+            .pedir(
+                "posse",
+                &[
+                    ("base", JsValue::from_str(base)),
+                    ("carregar", JsValue::FALSE),
+                ],
+                PRAZO_POSSE_MS,
+            )
+            .await?;
+        if !campo(&resposta, "ok").as_bool().unwrap_or(false) {
+            return Ok(None);
+        }
+        self.canal.guarda.borrow_mut().abrir_base(base, true, &[]);
+        Ok(Some(nomes_da_resposta(&resposta)))
     }
 
-    /// A data (ms) da última gravação do arquivo `nome`, se ele está guardado.
-    pub fn data_de(&self, nome: &str) -> Option<f64> {
-        self.guarda.borrow().data_de(nome)
+    /// Escolhe o primeiro nome livre entre `candidatos` (sem arquivos no OPFS e sem outra aba com
+    /// ele) e dá a posse de escrita dele a esta aba. `None` se nenhum serve.
+    pub async fn reservar(&self, candidatos: &[String]) -> Result<Option<String>, String> {
+        let lista = Array::new();
+        for candidato in candidatos {
+            lista.push(&JsValue::from_str(candidato));
+        }
+        let resposta = self
+            .canal
+            .pedir("reservar", &[("candidatos", lista.into())], PRAZO_MS)
+            .await?;
+        let Some(base) = campo(&resposta, "base").as_string() else {
+            return Ok(None);
+        };
+        self.canal.guarda.borrow_mut().abrir_base(&base, true, &[]);
+        Ok(Some(base))
+    }
+
+    /// Solta a posse do projeto `base` e tira os arquivos dele do espelho. Depois das operações que
+    /// já estão na fila: o worker só solta o lock quando elas terminam.
+    pub fn soltar(&self, base: &str) {
+        self.canal.enviar_mensagem(&[
+            ("tipo", JsValue::from_str("soltar")),
+            ("base", JsValue::from_str(base)),
+        ]);
+        self.canal.guarda.borrow_mut().fechar_base(base);
+    }
+
+    /// Espera o worker chegar até as operações já enviadas. `Err` se alguma delas falhou (ou se a
+    /// gravação parou antes): então o que foi pedido não está no aparelho.
+    pub async fn concluir(&self) -> Result<(), String> {
+        self.canal.pedir("sincronizar", &[], PRAZO_MS).await?;
+        match self.canal.guarda.borrow().erro() {
+            Some(motivo) => Err(motivo.to_owned()),
+            None => Ok(()),
+        }
+    }
+
+    /// Põe um arquivo no espelho sem gravar nada no aparelho. Serve para conferir um temporário antes
+    /// de trocá-lo pelo definitivo.
+    pub fn espelhar(&self, nome: &str, bytes: &[u8]) -> Result<(), String> {
+        self.canal
+            .guarda
+            .borrow_mut()
+            .espelhar(nome, bytes)
+            .map_err(|erro| erro.to_string())
+    }
+
+    /// Os bytes de um arquivo como estão no aparelho (lidos pelo worker, sem posse).
+    pub async fn ler_arquivo(&self, nome: &str) -> Result<Option<Vec<u8>>, String> {
+        let resposta = self
+            .canal
+            .pedir("ler", &[("nome", JsValue::from_str(nome))], PRAZO_MS)
+            .await?;
+        let bytes = campo(&resposta, "bytes");
+        Ok((!bytes.is_null() && !bytes.is_undefined()).then(|| Uint8Array::new(&bytes).to_vec()))
+    }
+
+    /// Os arquivos guardados no aparelho, com a data de cada um (ms): a matéria da lista.
+    pub async fn listar_guardados(&self) -> Result<Vec<(String, f64)>, String> {
+        let resposta = self.canal.pedir("listar", &[], PRAZO_MS).await?;
+        let arquivos = Array::from(&campo(&resposta, "arquivos"));
+        Ok(arquivos
+            .iter()
+            .filter_map(|arquivo| {
+                let nome = campo(&arquivo, "nome").as_string()?;
+                let data = campo(&arquivo, "data").as_f64().unwrap_or(0.0);
+                Some((nome, data))
+            })
+            .collect())
+    }
+
+    /// A situação da gravação para a tela (pendentes e o motivo, se parou).
+    pub fn situacao(&self) -> Situacao {
+        self.canal.guarda.borrow().situacao()
+    }
+
+    /// Avisa a tela da situação nova (depois de cada gravação enfileirada, confirmada ou falha).
+    fn avisar(&self) {
+        let situacao = self.canal.guarda.borrow().situacao();
+        (self.canal.aviso)(situacao);
     }
 }
 
-/// Abre o armazenamento: sobe o worker e carrega o que já está guardado no aparelho. `on_mudanca`
-/// é chamado a cada operação confirmada (ou com erro), com a situação nova.
+/// Abre o armazenamento: sobe o worker e lista os projetos guardados. `on_mudanca` é chamado a cada
+/// operação enfileirada, confirmada ou falha, e quando o armazenamento para, com a situação nova.
 pub async fn abrir(on_mudanca: Rc<dyn Fn(Situacao)>) -> Result<ArmazenamentoOpfs, String> {
     let worker = Worker::new(CAMINHO_WORKER)
         .map_err(|_| "Este navegador não consegue guardar projetos neste iPad.".to_owned())?;
     let esperando: Rc<RefCell<HashMap<u64, Function>>> = Rc::new(RefCell::new(HashMap::new()));
-    let guarda = Rc::new(RefCell::new(Guarda::nova(
-        Box::new(PonteWorker {
-            worker: worker.clone(),
-        }),
-        Box::new(js_sys::Date::now),
-    )));
+    let guarda = Rc::new(RefCell::new(Guarda::nova(Box::new(PonteWorker {
+        worker: worker.clone(),
+    }))));
 
     let guarda_da_mensagem = Rc::clone(&guarda);
     let esperando_da_mensagem = Rc::clone(&esperando);
+    let aviso_da_mensagem = Rc::clone(&on_mudanca);
     let ao_receber = Closure::<dyn FnMut(MessageEvent)>::new(move |evento: MessageEvent| {
         tratar_mensagem(
             &evento.data(),
             &guarda_da_mensagem,
             &esperando_da_mensagem,
-            &on_mudanca,
+            &aviso_da_mensagem,
         );
     });
     worker.set_onmessage(Some(ao_receber.as_ref().unchecked_ref()));
     // O worker vive com a aba: o callback também.
     ao_receber.forget();
 
+    // Se o script não carrega (404, erro de sintaxe) ou o worker morre, nada responde: a guarda
+    // para e as esperas em curso voltam com falha, para a tela dizer o que aconteceu.
+    let guarda_do_erro = Rc::clone(&guarda);
+    let esperando_do_erro = Rc::clone(&esperando);
+    let aviso_do_erro = Rc::clone(&on_mudanca);
+    let ao_falhar = Closure::<dyn FnMut(ErrorEvent)>::new(move |_evento: ErrorEvent| {
+        const MOTIVO: &str = "o armazenamento deste iPad parou de responder";
+        guarda_do_erro.borrow_mut().falhar(MOTIVO.to_owned());
+        rejeitar_esperas(&esperando_do_erro, MOTIVO);
+        aviso_do_erro(guarda_do_erro.borrow().situacao());
+    });
+    worker.set_onerror(Some(ao_falhar.as_ref().unchecked_ref()));
+    ao_falhar.forget();
+
     let canal = Rc::new(Canal {
         worker,
         esperando,
         proximo_id: Cell::new(0),
-    });
-    let armazenamento = ArmazenamentoOpfs {
         guarda,
-        canal: Rc::clone(&canal),
-    };
-
-    let resposta = canal.pedir("carregar", &[]).await?;
-    let arquivos = Array::from(&campo(&resposta, "arquivos"));
-    for arquivo in arquivos.iter() {
-        let nome = campo(&arquivo, "nome").as_string();
-        let bytes = Uint8Array::new(&campo(&arquivo, "bytes")).to_vec();
-        let data = campo(&arquivo, "data").as_f64().unwrap_or(0.0);
-        if let Some(nome) = nome {
-            // Um nome que o espelho recusa (não deveria existir) fica de fora da lista.
-            let _ = armazenamento
-                .guarda
-                .borrow_mut()
-                .carregar(&nome, &bytes, data);
-        }
-    }
+        aviso: on_mudanca,
+    });
+    let armazenamento = ArmazenamentoOpfs { canal };
+    armazenamento
+        .canal
+        .pedir("listar", &[], PRAZO_CARGA_MS)
+        .await
+        .map_err(|motivo| {
+            format!("Não foi possível preparar o armazenamento deste iPad ({motivo}).")
+        })?;
     Ok(armazenamento)
 }
 
@@ -156,13 +284,29 @@ pub async fn pedir_persistencia() -> bool {
         .unwrap_or(false)
 }
 
-/// A ligação com o worker: manda mensagens e espera as respostas que têm `id` (carregar, posse).
-#[derive(Debug)]
+/// Avisa as outras abas deste aparelho que a lista de projetos mudou (importar, apagar, salvar).
+/// Elas recarregam a lista; nenhuma delas tem o projeto aberto de graça.
+pub fn avisar_outras_abas(canal: &web_sys::BroadcastChannel) {
+    let _ = canal.post_message(&JsValue::from_str("mudou"));
+}
+
+/// A ligação com o worker: manda mensagens e espera as respostas que têm `id`.
 struct Canal {
     worker: Worker,
     /// Respostas pendentes, pelo `id` da mensagem: a `resolve` da promessa de quem pediu.
     esperando: Rc<RefCell<HashMap<u64, Function>>>,
     proximo_id: Cell<u64>,
+    guarda: Rc<RefCell<Guarda>>,
+    aviso: Rc<dyn Fn(Situacao)>,
+}
+
+impl fmt::Debug for Canal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Canal")
+            .field("worker", &self.worker)
+            .field("guarda", &self.guarda)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Canal {
@@ -170,32 +314,53 @@ impl Canal {
         let _ = self.worker.post_message(&objeto(pares));
     }
 
-    /// Manda um pedido com `id` e espera a resposta do worker. `Err` se o worker respondeu
-    /// `falha` ou se a mensagem não saiu.
-    async fn pedir(&self, tipo: &str, extra: &[(&str, JsValue)]) -> Result<JsValue, String> {
+    /// Manda um pedido com `id` e espera a resposta, no máximo `prazo_ms`. `Err` se o worker
+    /// respondeu `falha`, se não respondeu a tempo (a gravação então para) ou se a mensagem não saiu.
+    async fn pedir(
+        &self,
+        tipo: &str,
+        extra: &[(&str, JsValue)],
+        prazo_ms: i32,
+    ) -> Result<JsValue, String> {
         let id = self.proximo_id.get() + 1;
         self.proximo_id.set(id);
         let esperando = Rc::clone(&self.esperando);
-        let promessa = Promise::new(&mut |resolve, _rejeitar| {
+        let resposta = Promise::new(&mut |resolve, _rejeitar| {
             esperando.borrow_mut().insert(id, resolve);
+        });
+        let janela = web_sys::window().ok_or_else(|| "sem janela".to_owned())?;
+        let prazo = Promise::new(&mut |resolve, _rejeitar| {
+            let fim = falha_de("prazo", "o armazenamento não respondeu a tempo");
+            let _ = janela
+                .set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, prazo_ms, &fim);
         });
         let mut pares: Vec<(&str, JsValue)> = vec![
             ("tipo", JsValue::from_str(tipo)),
             ("id", JsValue::from_f64(id as f64)),
         ];
         pares.extend(extra.iter().map(|(k, v)| (*k, v.clone())));
-        self.worker
-            .post_message(&objeto(&pares))
-            .map_err(|_| "o navegador não aceitou o pedido ao armazenamento".to_owned())?;
-        let resposta = JsFuture::from(promessa)
-            .await
-            .map_err(|_| "o armazenamento não respondeu".to_owned())?;
-        if campo(&resposta, "tipo").as_string().as_deref() == Some("falha") {
-            return Err(campo(&resposta, "mensagem")
-                .as_string()
-                .unwrap_or_else(|| "falha no armazenamento".to_owned()));
+        if self.worker.post_message(&objeto(&pares)).is_err() {
+            self.esperando.borrow_mut().remove(&id);
+            return Err("o navegador não aceitou o pedido ao armazenamento".to_owned());
         }
-        Ok(resposta)
+        let corrida = Promise::race(&Array::of2(&resposta, &prazo));
+        let chegou = JsFuture::from(corrida).await;
+        self.esperando.borrow_mut().remove(&id);
+        let resposta = chegou.map_err(|_| "o armazenamento não respondeu".to_owned())?;
+        match campo(&resposta, "tipo").as_string().as_deref() {
+            Some("prazo") => {
+                let motivo = campo(&resposta, "mensagem")
+                    .as_string()
+                    .unwrap_or_else(|| "o armazenamento não respondeu".to_owned());
+                self.guarda.borrow_mut().falhar(motivo.clone());
+                (self.aviso)(self.guarda.borrow().situacao());
+                Err(motivo)
+            }
+            Some("falha") => Err(campo(&resposta, "mensagem")
+                .as_string()
+                .unwrap_or_else(|| "falha no armazenamento".to_owned())),
+            _ => Ok(resposta),
+        }
     }
 }
 
@@ -231,31 +396,32 @@ impl Saida for PonteWorker {
     }
 }
 
-/// Trata uma resposta do worker: confirma ou falha uma operação, ou entrega a uma espera.
+/// Trata uma mensagem do worker: confirma ou falha uma operação, ou entrega a uma espera.
 fn tratar_mensagem(
     dados: &JsValue,
     guarda: &RefCell<Guarda>,
     esperando: &RefCell<HashMap<u64, Function>>,
-    on_mudanca: &Rc<dyn Fn(Situacao)>,
+    aviso: &Rc<dyn Fn(Situacao)>,
 ) {
     match campo(dados, "tipo").as_string().as_deref() {
-        Some("feito") | Some("erro") => {
+        Some("feito") => {
             let n = campo(dados, "n").as_f64().unwrap_or(0.0) as u64;
-            {
-                let mut g = guarda.borrow_mut();
-                if campo(dados, "tipo").as_string().as_deref() == Some("feito") {
-                    g.confirmar(n);
-                } else {
-                    let motivo = campo(dados, "mensagem")
-                        .as_string()
-                        .unwrap_or_else(|| "falha ao gravar".to_owned());
-                    g.falhar(n, motivo);
-                }
-            }
-            let situacao = guarda.borrow().situacao();
-            on_mudanca(situacao);
+            guarda.borrow_mut().confirmar(n);
+            aviso(guarda.borrow().situacao());
         }
-        Some("carregado") | Some("posse") | Some("falha") => {
+        Some("erro") => {
+            let motivo = campo(dados, "mensagem")
+                .as_string()
+                .unwrap_or_else(|| "falha ao gravar".to_owned());
+            guarda
+                .borrow_mut()
+                .falhar(format!("uma gravação falhou ({motivo})"));
+            aviso(guarda.borrow().situacao());
+        }
+        // Depois de uma falha, o worker recusa as seguintes: a falha já está na guarda.
+        Some("recusada") => {}
+        Some("listado") | Some("posse") | Some("reservado") | Some("lido")
+        | Some("sincronizado") | Some("falha") => {
             let id = campo(dados, "id").as_f64().unwrap_or(0.0) as u64;
             // Tira do mapa antes de chamar: a `resolve` não pode segurar o empréstimo.
             let espera = esperando.borrow_mut().remove(&id);
@@ -265,6 +431,42 @@ fn tratar_mensagem(
         }
         _ => {}
     }
+}
+
+/// Entrega uma falha a todas as esperas em curso (o worker morreu ou não carregou).
+fn rejeitar_esperas(esperando: &RefCell<HashMap<u64, Function>>, motivo: &str) {
+    let pendentes: Vec<Function> = esperando.borrow_mut().drain().map(|(_, r)| r).collect();
+    for resolve in pendentes {
+        let _ = resolve.call1(&JsValue::NULL, &falha_de("falha", motivo));
+    }
+}
+
+/// Um objeto `{tipo, mensagem}`, a resposta de falha de um pedido.
+fn falha_de(tipo: &str, mensagem: &str) -> JsValue {
+    objeto(&[
+        ("tipo", JsValue::from_str(tipo)),
+        ("mensagem", JsValue::from_str(mensagem)),
+    ])
+}
+
+/// Os nomes dos arquivos de uma resposta `posse` ou `listado`.
+fn nomes_da_resposta(resposta: &JsValue) -> Vec<String> {
+    Array::from(&campo(resposta, "arquivos"))
+        .iter()
+        .filter_map(|arquivo| campo(&arquivo, "nome").as_string())
+        .collect()
+}
+
+/// Os arquivos de uma resposta `posse` com bytes: (nome, bytes).
+fn arquivos_com_bytes(resposta: &JsValue) -> Vec<(String, Vec<u8>)> {
+    Array::from(&campo(resposta, "arquivos"))
+        .iter()
+        .filter_map(|arquivo| {
+            let nome = campo(&arquivo, "nome").as_string()?;
+            let bytes = campo(&arquivo, "bytes");
+            (!bytes.is_undefined()).then(|| (nome, Uint8Array::new(&bytes).to_vec()))
+        })
+        .collect()
 }
 
 /// Um objeto JavaScript com as propriedades dadas.

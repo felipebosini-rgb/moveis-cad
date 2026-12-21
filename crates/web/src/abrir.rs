@@ -101,6 +101,27 @@ pub fn texto_do_aviso(aviso: &AvisoLocal) -> String {
             format!("Recursos corrompidos, não carregados: {}.", nomes.len())
         }
         AvisoLocal::SemProtecao { motivo } => format!("Sem proteção de alterações: {motivo}."),
+        AvisoLocal::DiarioDeOutraGravacao { guardado } => format!(
+            "Alterações não salvas de outra gravação do projeto ficaram guardadas neste iPad como \
+             “{guardado}”, sem aplicar. O suporte técnico pode recuperá-las."
+        ),
+        AvisoLocal::DiarioDeOutraVersao { versao, guardado } => format!(
+            "Alterações não salvas de uma versão antiga do formato ({versao}) ficaram guardadas \
+             neste iPad como “{guardado}”, sem aplicar. O suporte técnico pode recuperá-las."
+        ),
+        AvisoLocal::DiarioComDefeito { guardado } => format!(
+            "Parte das alterações não salvas estava danificada. O diário original ficou guardado \
+             neste iPad como “{guardado}”; as alterações depois do dano se perderam."
+        ),
+        AvisoLocal::RecuperacaoParcial {
+            passo,
+            motivo,
+            aplicados,
+            guardado,
+        } => format!(
+            "Só {aplicados} alterações não salvas foram recuperadas: a alteração {passo} não pôde \
+             ser aplicada ({motivo}). O diário original ficou guardado neste iPad como “{guardado}”."
+        ),
         _ => "O arquivo foi aberto com um aviso.".to_owned(),
     }
 }
@@ -179,5 +200,25 @@ mod testes {
             motivo: "disco cheio".into(),
         });
         assert_eq!(texto, "Sem proteção de alterações: disco cheio.");
+    }
+
+    #[test]
+    fn aviso_do_diario_guardado_diz_o_nome_e_que_nada_foi_aplicado() {
+        let texto = texto_do_aviso(&AvisoLocal::DiarioDeOutraGravacao {
+            guardado: "obra.recuperacao.outra-gravacao.2026".into(),
+        });
+        assert!(
+            texto.contains("“obra.recuperacao.outra-gravacao.2026”"),
+            "{texto}"
+        );
+        assert!(texto.contains("sem aplicar"), "{texto}");
+        let texto = texto_do_aviso(&AvisoLocal::RecuperacaoParcial {
+            passo: 3,
+            motivo: "linha inválida".into(),
+            aplicados: 2,
+            guardado: "obra.recuperacao.x".into(),
+        });
+        assert!(texto.starts_with("Só 2 alterações"), "{texto}");
+        assert!(texto.contains("alteração 3 não pôde"), "{texto}");
     }
 }

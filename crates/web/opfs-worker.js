@@ -1,26 +1,59 @@
 // Ponte com o armazenamento privado do navegador (OPFS) para o PWA do iPad (T0-c3).
 //
 // Roda num Web Worker: só ali existe `createSyncAccessHandle` (no Safari, desde 15.2). A página
-// mantém um espelho em memória (crates/web/src/opfs.rs) e manda cada gravação para cá, em ordem.
-// Este worker aplica as operações UMA A UMA (uma fila de promessas) e responde com o número de
-// cada uma, para a página saber o que já está no aparelho.
+// mantém um espelho em memória (crates/web/src/guarda.rs) só dos projetos que tem em posse, e manda
+// cada gravação para cá, em ordem. Este worker aplica as operações UMA A UMA (uma fila de promessas)
+// e responde com o número de cada uma, para a página saber o que já está no aparelho.
 //
-// Mensagens que chegam:
-//   {tipo:"carregar", id}                  -> {tipo:"carregado", id, arquivos:[{nome, bytes, data}]}
-//   {tipo:"posse", id, base}               -> {tipo:"posse", id, ok}   (Web Locks: um dono por projeto)
-//   {tipo:"soltar"}                        -> solta a posse do projeto
-//   {tipo:"op", n, operacao, nome, bytes}  -> {tipo:"feito", n}  ou  {tipo:"erro", n, mensagem}
-//   operacao: "gravar" (tudo-ou-nada), "acrescentar" (no fim), "apagar" (inexistente não é erro)
+// Mensagens que chegam da página (as que têm `id` recebem resposta com o mesmo `id`):
+//   {tipo:"listar", id}                       -> {tipo:"listado", id, arquivos:[{nome, data}]}
+//   {tipo:"posse", id, base, carregar}        -> {tipo:"posse", id, ok, arquivos:[{nome, data, bytes?}]}
+//                                                ok: esta aba ganhou o projeto (Web Locks). Com carregar,
+//                                                os bytes dos arquivos do projeto vêm junto (lidos agora,
+//                                                depois da posse). Sem posse, a lista vem e ok é false.
+//   {tipo:"reservar", id, candidatos:[...]}   -> {tipo:"reservado", id, base}  (base null se nenhum livre)
+//                                                Escolhe o primeiro nome sem arquivos no OPFS (sem
+//                                                diferenciar maiúsculas) e pega a posse dele.
+//   {tipo:"ler", id, nome}                    -> {tipo:"lido", id, bytes}  (bytes null se não existe)
+//   {tipo:"sincronizar", id}                  -> {tipo:"sincronizado", id, quebrada}
+//                                                Responde depois de todas as operações anteriores.
+//   {tipo:"soltar", base}                     solta a posse do projeto (depois das operações pendentes)
+//   {tipo:"op", n, operacao, nome, bytes}     -> {tipo:"feito", n}  ou  {tipo:"erro", n, mensagem}
+//                                                operacao: "gravar" (tudo-ou-nada), "acrescentar" (no
+//                                                fim), "apagar" (inexistente não é erro).
+//   Depois da primeira falha, toda operação seguinte vem como {tipo:"recusada", n}: o disco fica
+//   num prefixo das operações, e a página não aceita mais gravações até ser recarregada.
+//   Falha num pedido com `id` volta como {tipo:"falha", id, mensagem}.
 //
-// Os arquivos ficam em <origem>/projetos/. Um `.tmp` sobrando de uma queda é ignorado na carga.
+// Mensagem de teste (só a página de teste a manda, nunca a casca): {tipo:"teste", atrasoMs,
+// falharProxima, falharMove, morrer}. Sem ela, nada disto acontece.
+//
+// Os arquivos ficam em <origem>/projetos/. Um projeto são os arquivos `<base>.axarq`,
+// `<base>.recuperacao...` e o temporário `<base>.axarq.tmp` de uma troca.
 "use strict";
 
 const PASTA = "projetos";
 const SUFIXO_TEMPORARIO = ".tmp";
+const TENTATIVAS_DE_LEITURA = 3;
 
 let pastaDosProjetos = null;
 let filaDeOperacoes = Promise.resolve();
-let soltarPosse = null;
+// Posses desta aba: chave (base em minúsculas) -> função que solta o lock do projeto.
+const posses = new Map();
+// Projetos que este worker soltou há pouco: o navegador pode demorar a liberar o lock.
+const recemSoltadas = new Set();
+// Depois da primeira falha de gravação, o disco fica num prefixo das operações.
+let quebrada = false;
+// Só para os testes do navegador (ver o cabeçalho): desligadas por padrão.
+const teste = { atrasoMs: 0, falharProxima: 0, falharMove: 0 };
+
+function esperar(ms) {
+  return new Promise((ok) => setTimeout(ok, ms));
+}
+
+function textoDo(erro) {
+  return String((erro && erro.message) || erro);
+}
 
 function pastaDoProjeto() {
   if (!pastaDosProjetos) {
@@ -36,8 +69,43 @@ function ignorarSeAusente(erro) {
   throw erro;
 }
 
-// Escreve os bytes inteiros no handle e fecha. O handle só existe enquanto o sync access handle
-// está aberto; `close()` é o que libera o arquivo para o próximo passo.
+// `true` se o arquivo `nome` é do projeto `base` (o .axarq, o diário e as cópias dele).
+function ehDoProjeto(base, nome) {
+  return nome === base + ".axarq" || nome.startsWith(base + ".");
+}
+
+function chaveDe(base) {
+  return base.toLowerCase();
+}
+
+// Lê o arquivo inteiro. `null` se ele não existe. Tenta de novo algumas vezes: um sync access
+// handle aberto por outra operação pode fazer a leitura recusar por um instante.
+async function lerArquivo(dir, nome) {
+  let erro = null;
+  for (let tentativa = 0; tentativa < TENTATIVAS_DE_LEITURA; tentativa++) {
+    try {
+      const arquivo = await (await dir.getFileHandle(nome)).getFile();
+      return { bytes: await arquivo.arrayBuffer(), data: arquivo.lastModified };
+    } catch (e) {
+      if (e && e.name === "NotFoundError") return null;
+      erro = e;
+      await esperar(50);
+    }
+  }
+  throw erro;
+}
+
+// A data (ms) da última gravação do arquivo; 0 se não dá para ler.
+async function dataDe(dir, nome) {
+  try {
+    return (await (await dir.getFileHandle(nome)).getFile()).lastModified;
+  } catch (_) {
+    return 0;
+  }
+}
+
+// Escreve os bytes inteiros no handle e fecha. O sync access handle só existe enquanto está aberto;
+// `close()` é o que libera o arquivo para o próximo passo.
 async function escreverInteiro(handle, bytes) {
   const acesso = await handle.createSyncAccessHandle();
   try {
@@ -49,20 +117,39 @@ async function escreverInteiro(handle, bytes) {
   }
 }
 
-// Gravação atômica: o conteúdo novo vai para `<nome>.tmp` inteiro e só então o temporário
-// recebe o nome definitivo (`move`, que troca o arquivo). Uma queda antes da troca deixa o
-// conteúdo antigo; depois dela, o novo. Sem `move` (navegador antigo), escreve o definitivo
-// direto: aí uma queda no meio pode deixar o arquivo cortado (ver o relatório da T0-c3).
+// Troca o temporário pelo definitivo (`move`, que substitui o arquivo). Se o `move` recusar, apaga o
+// definitivo e tenta de novo: o temporário já tem o conteúdo novo inteiro (na abertura, a página usa
+// esse temporário se o definitivo faltar ou não abrir).
+async function trocar(dir, origem, destino) {
+  const mover = async () => {
+    const handle = await dir.getFileHandle(origem);
+    if (teste.falharMove > 0) {
+      teste.falharMove -= 1;
+      throw new Error("move recusado pelo teste");
+    }
+    await handle.move(destino);
+  };
+  try {
+    await mover();
+  } catch (_) {
+    await dir.removeEntry(destino).catch(ignorarSeAusente);
+    await mover();
+  }
+}
+
+// Gravação atômica: o conteúdo novo vai para `<nome>.tmp` inteiro, e só então o temporário recebe o
+// nome definitivo. Uma queda antes da troca deixa o conteúdo antigo; depois dela, o novo. Sem `move`
+// (navegador anterior ao Safari 15.2), o definitivo é escrito direto, e o `.tmp` fica como cópia de
+// reserva até a próxima abertura; aí uma queda no meio pode deixar o definitivo cortado.
 async function gravarAtomico(dir, nome, bytes) {
-  const temporario = await dir.getFileHandle(nome + SUFIXO_TEMPORARIO, { create: true });
-  await escreverInteiro(temporario, bytes);
-  if (typeof temporario.move === "function") {
-    await temporario.move(nome);
+  const temporario = nome + SUFIXO_TEMPORARIO;
+  await escreverInteiro(await dir.getFileHandle(temporario, { create: true }), bytes);
+  const sabeMover = typeof (await dir.getFileHandle(temporario)).move === "function";
+  if (sabeMover) {
+    await trocar(dir, temporario, nome);
     return;
   }
-  const definitivo = await dir.getFileHandle(nome, { create: true });
-  await escreverInteiro(definitivo, bytes);
-  await dir.removeEntry(nome + SUFIXO_TEMPORARIO).catch(ignorarSeAusente);
+  await escreverInteiro(await dir.getFileHandle(nome, { create: true }), bytes);
 }
 
 async function acrescentar(dir, nome, bytes) {
@@ -80,99 +167,181 @@ async function apagar(dir, nome) {
   await dir.removeEntry(nome).catch(ignorarSeAusente);
 }
 
-async function carregarTudo(dir) {
-  const arquivos = [];
-  for await (const entrada of dir.values()) {
-    if (entrada.kind !== "file" || entrada.name.endsWith(SUFIXO_TEMPORARIO)) continue;
-    const arquivo = await entrada.getFile();
-    arquivos.push({
-      nome: entrada.name,
-      bytes: await arquivo.arrayBuffer(),
-      data: arquivo.lastModified,
-    });
-  }
-  return arquivos;
-}
-
-// Pede a posse do projeto: o lock dura enquanto esta aba (este worker) estiver viva, ou até
-// `soltar`. Se outra aba já tem o lock, a resposta é `ok: false` e a página abre só para leitura.
-function pedirPosse(base) {
-  const liberou = soltarPosse !== null;
-  if (soltarPosse) {
-    soltarPosse();
-    soltarPosse = null;
-  }
-  const tentar = () =>
-    new Promise((resolver) => {
-      navigator.locks.request("axiordos:" + base, { ifAvailable: true }, (lock) => {
+// Pede o lock do projeto (um só dono no navegador inteiro). Sem lock, `false`: a outra aba o tem.
+async function pedirLock(chave) {
+  if (posses.has(chave)) return true;
+  const tentativas = recemSoltadas.has(chave) ? 40 : 1;
+  for (let i = 0; i < tentativas; i++) {
+    const ok = await new Promise((resolver) => {
+      navigator.locks.request("axiordos:" + chave, { ifAvailable: true }, (lock) => {
         if (!lock) {
           resolver(false);
           return undefined;
         }
-        resolver(true);
-        // Segura o lock até `soltarPosse` ser chamado (ou o worker morrer com a aba).
-        return new Promise((soltar) => {
-          soltarPosse = soltar;
+        // Segura o lock até `soltarBase` (ou até o worker morrer com a aba).
+        return new Promise((liberar) => {
+          posses.set(chave, liberar);
+          recemSoltadas.delete(chave);
+          resolver(true);
         });
       });
     });
-  return tentar().then((ok) => {
-    if (ok || !liberou) return ok;
-    // O lock anterior pode ainda estar em liberação: uma nova tentativa curta resolve a corrida.
-    return new Promise((r) => setTimeout(r, 100)).then(tentar);
-  });
+    if (ok) return true;
+    if (i + 1 < tentativas) await esperar(25);
+  }
+  return false;
+}
+
+// Solta só a posse deste projeto. As outras continuam com esta aba.
+function soltarBase(base) {
+  const chave = chaveDe(base);
+  const liberar = posses.get(chave);
+  if (!liberar) return;
+  posses.delete(chave);
+  recemSoltadas.add(chave);
+  liberar();
+}
+
+// Há algum arquivo com este nome base, sem diferenciar maiúsculas (num sistema que não as distingue,
+// "Obra" e "obra" são o mesmo projeto).
+async function existeAlgumDoProjeto(dir, base) {
+  const chave = chaveDe(base);
+  for await (const entrada of dir.values()) {
+    if (ehDoProjeto(chave, entrada.name.toLowerCase())) return true;
+  }
+  return false;
+}
+
+async function tratarOp(mensagem) {
+  const n = mensagem.n;
+  if (quebrada) {
+    self.postMessage({ tipo: "recusada", n });
+    return;
+  }
+  try {
+    if (teste.atrasoMs > 0) await esperar(teste.atrasoMs);
+    if (teste.falharProxima > 0) {
+      teste.falharProxima -= 1;
+      if (teste.falharProxima === 0) throw new Error("falha provocada pelo teste");
+    }
+    const dir = await pastaDoProjeto();
+    if (mensagem.operacao === "gravar") {
+      await gravarAtomico(dir, mensagem.nome, mensagem.bytes);
+    } else if (mensagem.operacao === "acrescentar") {
+      await acrescentar(dir, mensagem.nome, mensagem.bytes);
+    } else if (mensagem.operacao === "apagar") {
+      await apagar(dir, mensagem.nome);
+    } else {
+      throw new Error("operação desconhecida: " + mensagem.operacao);
+    }
+    self.postMessage({ tipo: "feito", n });
+  } catch (erro) {
+    quebrada = true;
+    self.postMessage({ tipo: "erro", n, mensagem: textoDo(erro) });
+  }
 }
 
 async function tratar(mensagem) {
+  const id = mensagem.id;
   try {
     switch (mensagem.tipo) {
-      case "carregar": {
+      case "listar": {
         const dir = await pastaDoProjeto();
-        const arquivos = await carregarTudo(dir);
-        self.postMessage(
-          { tipo: "carregado", id: mensagem.id, arquivos },
-          arquivos.map((a) => a.bytes),
-        );
+        const arquivos = [];
+        for await (const entrada of dir.values()) {
+          if (entrada.kind !== "file") continue;
+          arquivos.push({ nome: entrada.name, data: await dataDe(dir, entrada.name) });
+        }
+        self.postMessage({ tipo: "listado", id, arquivos });
         return;
       }
       case "posse": {
-        const ok = await pedirPosse(mensagem.base);
-        self.postMessage({ tipo: "posse", id: mensagem.id, ok });
+        const ok = await pedirLock(chaveDe(mensagem.base));
+        const dir = await pastaDoProjeto();
+        const nomes = [];
+        for await (const entrada of dir.values()) {
+          if (entrada.kind === "file" && ehDoProjeto(mensagem.base, entrada.name)) {
+            nomes.push(entrada.name);
+          }
+        }
+        const arquivos = [];
+        const transferir = [];
+        for (const nome of nomes.sort()) {
+          if (!mensagem.carregar) {
+            arquivos.push({ nome, data: await dataDe(dir, nome) });
+            continue;
+          }
+          const lido = await lerArquivo(dir, nome);
+          if (!lido) continue;
+          transferir.push(lido.bytes);
+          arquivos.push({ nome, data: lido.data, bytes: lido.bytes });
+        }
+        self.postMessage({ tipo: "posse", id, ok, arquivos }, transferir);
+        return;
+      }
+      case "reservar": {
+        const dir = await pastaDoProjeto();
+        let escolhida = null;
+        for (const base of mensagem.candidatos) {
+          const chave = chaveDe(base);
+          if (posses.has(chave)) continue;
+          if (!(await pedirLock(chave))) continue;
+          if (await existeAlgumDoProjeto(dir, base)) {
+            soltarBase(base);
+            continue;
+          }
+          escolhida = base;
+          break;
+        }
+        self.postMessage({ tipo: "reservado", id, base: escolhida });
+        return;
+      }
+      case "ler": {
+        const dir = await pastaDoProjeto();
+        const lido = await lerArquivo(dir, mensagem.nome);
+        self.postMessage({ tipo: "lido", id, bytes: lido ? lido.bytes : null }, lido ? [lido.bytes] : []);
+        return;
+      }
+      case "sincronizar": {
+        self.postMessage({ tipo: "sincronizado", id, quebrada });
         return;
       }
       case "soltar": {
-        if (soltarPosse) soltarPosse();
-        soltarPosse = null;
+        soltarBase(mensagem.base);
         return;
       }
       case "op": {
-        const dir = await pastaDoProjeto();
-        if (mensagem.operacao === "gravar") {
-          await gravarAtomico(dir, mensagem.nome, mensagem.bytes);
-        } else if (mensagem.operacao === "acrescentar") {
-          await acrescentar(dir, mensagem.nome, mensagem.bytes);
-        } else if (mensagem.operacao === "apagar") {
-          await apagar(dir, mensagem.nome);
-        } else {
-          throw new Error("operação desconhecida: " + mensagem.operacao);
-        }
-        self.postMessage({ tipo: "feito", n: mensagem.n });
+        await tratarOp(mensagem);
         return;
       }
       default:
         return;
     }
   } catch (erro) {
-    const texto = String((erro && erro.message) || erro);
-    if (mensagem.tipo === "op") {
-      self.postMessage({ tipo: "erro", n: mensagem.n, mensagem: texto });
-    } else if (mensagem.id !== undefined) {
-      self.postMessage({ tipo: "falha", id: mensagem.id, mensagem: texto });
+    if (id !== undefined) {
+      self.postMessage({ tipo: "falha", id, mensagem: textoDo(erro) });
     }
   }
 }
 
-// Uma mensagem por vez, na ordem em que chegaram: é isso que mantém as gravações em ordem.
+function configurarTeste(mensagem) {
+  if ("atrasoMs" in mensagem) teste.atrasoMs = mensagem.atrasoMs;
+  if ("falharProxima" in mensagem) teste.falharProxima = mensagem.falharProxima;
+  if ("falharMove" in mensagem) teste.falharMove = mensagem.falharMove;
+  if (mensagem.morrer) {
+    setTimeout(() => {
+      throw new Error("morte provocada pelo teste");
+    }, 0);
+  }
+}
+
+// Uma mensagem por vez, na ordem em que chegaram: é isso que mantém as gravações em ordem. As de
+// teste não entram na fila (valem já para as operações que vierem).
 self.onmessage = (evento) => {
-  filaDeOperacoes = filaDeOperacoes.then(() => tratar(evento.data));
+  const mensagem = evento.data;
+  if (mensagem && mensagem.tipo === "teste") {
+    configurarTeste(mensagem);
+    return;
+  }
+  filaDeOperacoes = filaDeOperacoes.then(() => tratar(mensagem));
 };

@@ -1,21 +1,28 @@
 //! O espelho em memória e a fila de gravação do armazenamento do iPad (T0-c3). Sem web_sys: a
-//! ponte com o worker de OPFS fica em [`crate::opfs`], e aqui só se decide a ordem e o número de
-//! cada operação.
+//! ponte com o worker de OPFS fica em [`crate::opfs`], e aqui se decide o que pode ser gravado, a
+//! ordem e o número de cada operação.
 //!
-//! - As leituras saem do espelho (um [`ArmazenamentoMemoria`]), então são síncronas, como o trait
-//!   pede. Uma gravação altera o espelho na hora e entra na fila com um número.
-//! - Cada operação vai para a [`Saida`] com o seu número; o worker responde com o número quando
-//!   a operação está no aparelho. Pendentes = as que ainda não responderam.
-//! - Com a posse do projeto em outra aba, a guarda fica só de leitura: qualquer gravação falha
-//!   com `PermissionDenied` antes de mexer no espelho.
+//! - O espelho (um [`ArmazenamentoMemoria`]) tem só os arquivos das bases que esta aba tem em posse.
+//!   Eles entram depois que o worker concede a posse ([`Guarda::abrir_base`]), para a leitura
+//!   sair do aparelho e não de uma foto velha de outra aba. As leituras saem dele.
+//! - Uma gravação só passa se a base tem posse nesta aba: de escrita, ou `PermissionDenied` (outra
+//!   janela tem o projeto e aqui ele é só de leitura).
+//! - Cada operação entra na fila com um número, e conta como pendente desde então. O worker
+//!   confirma o número quando a operação está no aparelho.
+//! - A primeira falha (do worker, ou do envio) **para a guarda**: `erro` fica preenchido e toda
+//!   gravação seguinte devolve `Err`. O worker também recusa o que vem depois, então o disco fica
+//!   num prefixo das operações, que o diário sabe recuperar. Só recarregar a página desfaz isso.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 
-use arquivo::{Armazenamento, ArmazenamentoMemoria};
+use arquivo::{Armazenamento, ArmazenamentoMemoria, validar_nome_local};
 
-/// O que a tela precisa saber sobre a gravação: quantas operações faltam e o último erro.
+use crate::projetos::base_do_arquivo;
+
+/// O que a tela precisa saber sobre a gravação: quantas operações ainda não chegaram ao aparelho e,
+/// se a gravação parou, o motivo.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Situacao {
     pub pendentes: u64,
@@ -39,8 +46,8 @@ pub trait Saida: fmt::Debug {
     fn enviar(&self, n: u64, operacao: &Operacao) -> Result<(), String>;
 }
 
-/// Contagem das operações: `ultimo` é o número da última enfileirada; `confirmadas` as que já
-/// responderam (com sucesso ou erro).
+/// Contagem das operações: `ultimo` é o número da última enfileirada; `confirmadas`, as que o
+/// worker confirmou. `erro` guarda a primeira falha (e para tudo depois dela).
 #[derive(Debug, Default)]
 struct Fila {
     ultimo: u64,
@@ -56,22 +63,15 @@ impl Fila {
     fn confirmar(&mut self, n: u64) {
         self.confirmadas = self.confirmadas.max(n.min(self.ultimo));
     }
-
-    fn falhar(&mut self, n: u64, motivo: String) {
-        self.confirmar(n);
-        self.erro = Some(motivo);
-    }
 }
 
 /// O espelho e a fila. Implementa [`Armazenamento`]: é o que o `arquivo` usa, por meio de
 /// [`crate::opfs::ArmazenamentoOpfs`].
 pub struct Guarda {
     espelho: ArmazenamentoMemoria,
-    /// Data (em ms) da última gravação de cada arquivo, para a lista de projetos.
-    datas: BTreeMap<String, f64>,
+    /// As bases com posse nesta aba: `true` se podem ser escritas, `false` se só lidas.
+    posses: BTreeMap<String, bool>,
     fila: Fila,
-    somente_leitura: bool,
-    agora: Box<dyn Fn() -> f64>,
     saida: Box<dyn Saida>,
 }
 
@@ -79,41 +79,49 @@ impl fmt::Debug for Guarda {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Guarda")
             .field("espelho", &self.espelho)
-            .field("datas", &self.datas)
+            .field("posses", &self.posses)
             .field("fila", &self.fila)
-            .field("somente_leitura", &self.somente_leitura)
             .field("saida", &self.saida)
             .finish_non_exhaustive()
     }
 }
 
 impl Guarda {
-    /// Uma guarda vazia que manda as operações para `saida`. `agora` dá a data em ms.
-    pub fn nova(saida: Box<dyn Saida>, agora: Box<dyn Fn() -> f64>) -> Self {
+    /// Uma guarda vazia (sem posse nenhuma) que manda as operações para `saida`.
+    pub fn nova(saida: Box<dyn Saida>) -> Self {
         Guarda {
             espelho: ArmazenamentoMemoria::default(),
-            datas: BTreeMap::new(),
+            posses: BTreeMap::new(),
             fila: Fila::default(),
-            somente_leitura: false,
-            agora,
             saida,
         }
     }
 
-    /// Põe no espelho um arquivo que já está no aparelho (carga na abertura). Não entra na fila.
-    pub fn carregar(&mut self, nome: &str, bytes: &[u8], data: f64) -> io::Result<()> {
-        self.espelho.gravar(nome, bytes)?;
-        self.datas.insert(nome.to_owned(), data);
-        Ok(())
+    /// Dá a posse da base a esta aba, com os arquivos dela (lidos do aparelho depois da posse). Se
+    /// a base já tinha arquivos no espelho, eles saem antes. `escreve` é `false` quando outra aba
+    /// tem o projeto: aí os arquivos servem só para ler.
+    pub fn abrir_base(&mut self, base: &str, escreve: bool, arquivos: &[(String, Vec<u8>)]) {
+        self.limpar_base(base);
+        for (nome, bytes) in arquivos {
+            if base_do_arquivo(nome) == base {
+                // Um nome que o espelho recusa não deveria existir no OPFS: fica de fora.
+                let _ = self.espelho.gravar(nome, bytes);
+            }
+        }
+        self.posses.insert(base.to_owned(), escreve);
     }
 
-    /// Liga ou desliga a leitura apenas (a posse do projeto está com outra aba).
-    pub fn definir_somente_leitura(&mut self, valor: bool) {
-        self.somente_leitura = valor;
+    /// Solta a base: os arquivos dela saem do espelho e a posse acaba. As operações que já estão
+    /// na fila continuam valendo (o worker as faz antes de soltar o lock).
+    pub fn fechar_base(&mut self, base: &str) {
+        self.limpar_base(base);
+        self.posses.remove(base);
     }
 
-    pub fn somente_leitura(&self) -> bool {
-        self.somente_leitura
+    /// Põe um arquivo no espelho sem enfileirar nada: para conferir um temporário antes de trocá-lo
+    /// pelo definitivo (ver [`crate::tela`]).
+    pub fn espelhar(&mut self, nome: &str, bytes: &[u8]) -> io::Result<()> {
+        self.espelho.gravar(nome, bytes)
     }
 
     /// A operação de número `n` chegou ao aparelho.
@@ -121,9 +129,14 @@ impl Guarda {
         self.fila.confirmar(n);
     }
 
-    /// A operação de número `n` falhou no aparelho.
-    pub fn falhar(&mut self, n: u64, motivo: String) {
-        self.fila.falhar(n, motivo);
+    /// A gravação parou: `motivo` fica na situação e nada mais é gravado. Só a primeira falha conta.
+    pub fn falhar(&mut self, motivo: String) {
+        self.fila.erro.get_or_insert(motivo);
+    }
+
+    /// O motivo da parada, se a gravação parou.
+    pub fn erro(&self) -> Option<&str> {
+        self.fila.erro.as_deref()
     }
 
     pub fn situacao(&self) -> Situacao {
@@ -133,28 +146,51 @@ impl Guarda {
         }
     }
 
-    /// A data da última gravação do arquivo (ms), se ele está guardado.
-    pub fn data_de(&self, nome: &str) -> Option<f64> {
-        self.datas.get(nome).copied()
+    fn limpar_base(&mut self, base: &str) {
+        let nomes: Vec<String> = self
+            .espelho
+            .listar()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|nome| base_do_arquivo(nome) == base)
+            .collect();
+        for nome in nomes {
+            let _ = self.espelho.apagar(&nome);
+        }
     }
 
-    fn recusar_se_somente_leitura(&self) -> io::Result<()> {
-        if self.somente_leitura {
-            Err(io::Error::new(
+    /// Recusa a gravação de `nome` antes de qualquer coisa: nome inválido, guarda parada, ou base
+    /// sem posse de escrita nesta aba.
+    fn recusar(&self, nome: &str) -> io::Result<()> {
+        validar_nome_local(nome)?;
+        if let Some(motivo) = &self.fila.erro {
+            return Err(io::Error::other(format!(
+                "o armazenamento parou ({motivo}); recarregue a página"
+            )));
+        }
+        match self.posses.get(base_do_arquivo(nome)) {
+            Some(true) => Ok(()),
+            Some(false) => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "o projeto está aberto em outra janela; aqui ele é só de leitura",
-            ))
-        } else {
-            Ok(())
+            )),
+            None => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "o projeto não está aberto nesta aba",
+            )),
         }
     }
 
-    fn enviar(&mut self, operacao: Operacao) {
+    /// Envia a operação. Se o envio falha, a guarda para e a chamada devolve `Err`: o espelho não
+    /// muda, então ele continua igual ao que o aparelho recebeu.
+    fn enviar(&mut self, operacao: &Operacao) -> io::Result<()> {
         self.fila.ultimo += 1;
         let n = self.fila.ultimo;
-        if let Err(motivo) = self.saida.enviar(n, &operacao) {
-            self.fila.falhar(n, motivo);
+        if let Err(motivo) = self.saida.enviar(n, operacao) {
+            self.falhar(format!("o navegador não aceitou a gravação ({motivo})"));
+            return Err(io::Error::other(self.fila.erro.clone().unwrap_or_default()));
         }
+        Ok(())
     }
 }
 
@@ -164,35 +200,29 @@ impl Armazenamento for Guarda {
     }
 
     fn gravar(&mut self, nome: &str, bytes: &[u8]) -> io::Result<()> {
-        self.recusar_se_somente_leitura()?;
-        self.espelho.gravar(nome, bytes)?;
-        self.datas.insert(nome.to_owned(), (self.agora)());
-        self.enviar(Operacao::Gravar {
+        self.recusar(nome)?;
+        self.enviar(&Operacao::Gravar {
             nome: nome.to_owned(),
             bytes: bytes.to_vec(),
-        });
-        Ok(())
+        })?;
+        self.espelho.gravar(nome, bytes)
     }
 
     fn acrescentar(&mut self, nome: &str, bytes: &[u8]) -> io::Result<()> {
-        self.recusar_se_somente_leitura()?;
-        self.espelho.acrescentar(nome, bytes)?;
-        self.datas.insert(nome.to_owned(), (self.agora)());
-        self.enviar(Operacao::Acrescentar {
+        self.recusar(nome)?;
+        self.enviar(&Operacao::Acrescentar {
             nome: nome.to_owned(),
             bytes: bytes.to_vec(),
-        });
-        Ok(())
+        })?;
+        self.espelho.acrescentar(nome, bytes)
     }
 
     fn apagar(&mut self, nome: &str) -> io::Result<()> {
-        self.recusar_se_somente_leitura()?;
-        self.espelho.apagar(nome)?;
-        self.datas.remove(nome);
-        self.enviar(Operacao::Apagar {
+        self.recusar(nome)?;
+        self.enviar(&Operacao::Apagar {
             nome: nome.to_owned(),
-        });
-        Ok(())
+        })?;
+        self.espelho.apagar(nome)
     }
 
     fn listar(&self) -> io::Result<Vec<String>> {
@@ -224,9 +254,11 @@ mod testes {
         }
     }
 
+    /// Uma guarda com a base `obra` em posse de escrita, e a saída de teste.
     fn guarda() -> (Guarda, Gravada) {
         let saida = Gravada::default();
-        let g = Guarda::nova(Box::new(saida.clone()), Box::new(|| 42.0));
+        let mut g = Guarda::nova(Box::new(saida.clone()));
+        g.abrir_base("obra", true, &[]);
         (g, saida)
     }
 
@@ -247,31 +279,34 @@ mod testes {
                 bytes: b"dois".to_vec()
             }
         );
-        assert_eq!(g.data_de("obra.axarq"), Some(42.0));
+    }
+
+    #[test]
+    fn pendente_conta_desde_que_entra_na_fila() {
+        // "Guardando…" tem de aparecer enquanto o worker ainda não respondeu (E).
+        let (mut g, _saida) = guarda();
+        assert_eq!(g.situacao().pendentes, 0);
+        g.gravar("obra.axarq", b"1").unwrap();
+        assert_eq!(g.situacao().pendentes, 1);
+        g.acrescentar("obra.recuperacao", b"2\n").unwrap();
+        assert_eq!(g.situacao().pendentes, 2);
     }
 
     #[test]
     fn pendentes_zeram_quando_o_worker_confirma_em_ordem() {
         let (mut g, _saida) = guarda();
-        g.gravar("a.axarq", b"1").unwrap();
-        g.acrescentar("a.recuperacao", b"2\n").unwrap();
-        assert_eq!(g.situacao().pendentes, 2);
+        g.gravar("obra.axarq", b"1").unwrap();
+        g.acrescentar("obra.recuperacao", b"2\n").unwrap();
         g.confirmar(1);
         assert_eq!(g.situacao().pendentes, 1);
         g.confirmar(2);
-        assert_eq!(
-            g.situacao(),
-            Situacao {
-                pendentes: 0,
-                erro: None
-            }
-        );
+        assert_eq!(g.situacao(), Situacao::default());
     }
 
     #[test]
     fn confirmacao_repetida_ou_alem_do_fim_nao_conta_a_mais() {
         let (mut g, _saida) = guarda();
-        g.gravar("a.axarq", b"1").unwrap();
+        g.gravar("obra.axarq", b"1").unwrap();
         g.confirmar(1);
         g.confirmar(1);
         g.confirmar(9);
@@ -279,69 +314,101 @@ mod testes {
     }
 
     #[test]
-    fn falha_do_worker_fica_na_situacao_e_nao_pendura() {
-        let (mut g, _saida) = guarda();
-        g.gravar("a.axarq", b"1").unwrap();
-        g.falhar(1, "cota cheia".into());
-        assert_eq!(
-            g.situacao(),
-            Situacao {
-                pendentes: 0,
-                erro: Some("cota cheia".into())
-            }
-        );
+    fn falha_do_worker_para_a_guarda_e_recusa_as_gravacoes_seguintes() {
+        let (mut g, saida) = guarda();
+        g.gravar("obra.axarq", b"1").unwrap();
+        g.falhar("cota cheia".into());
+        assert_eq!(g.situacao().erro.as_deref(), Some("cota cheia"));
+        // Nenhuma gravação nova sai, e o espelho não muda.
+        assert!(g.gravar("obra.axarq", b"2").is_err());
+        assert!(g.acrescentar("obra.recuperacao", b"x").is_err());
+        assert!(g.apagar("obra.axarq").is_err());
+        assert_eq!(g.ler("obra.axarq").unwrap(), Some(b"1".to_vec()));
+        assert_eq!(saida.enviadas.borrow().len(), 1);
+        // Só a primeira falha fica no motivo.
+        g.falhar("outra".into());
+        assert_eq!(g.erro(), Some("cota cheia"));
     }
 
     #[test]
-    fn envio_recusado_conta_como_falha_imediata() {
+    fn envio_recusado_devolve_erro_e_nao_muda_o_espelho() {
         let (mut g, saida) = guarda();
+        g.gravar("obra.axarq", b"antigo").unwrap();
         *saida.recusar.borrow_mut() = true;
-        g.gravar("a.axarq", b"1").unwrap();
-        // O espelho já tem o conteúdo (a leitura da sessão vale), mas nada fica pendente.
-        assert_eq!(g.ler("a.axarq").unwrap(), Some(b"1".to_vec()));
-        assert_eq!(
-            g.situacao(),
-            Situacao {
-                pendentes: 0,
-                erro: Some("canal fechado".into())
-            }
-        );
+        assert!(g.gravar("obra.axarq", b"novo").is_err());
+        assert_eq!(g.ler("obra.axarq").unwrap(), Some(b"antigo".to_vec()));
+        assert!(g.situacao().erro.unwrap().contains("canal fechado"));
     }
 
     #[test]
-    fn somente_leitura_recusa_sem_mexer_no_espelho_nem_na_fila() {
-        let (mut g, saida) = guarda();
-        g.carregar("a.axarq", b"antigo", 1.0).unwrap();
-        g.definir_somente_leitura(true);
+    fn sem_posse_de_escrita_recusa_sem_mexer_no_espelho_nem_na_fila() {
+        let saida = Gravada::default();
+        let mut g = Guarda::nova(Box::new(saida.clone()));
+        g.abrir_base("obra", false, &[("obra.axarq".into(), b"antigo".to_vec())]);
         for r in [
-            g.gravar("a.axarq", b"novo").map(|_| ()),
-            g.acrescentar("a.recuperacao", b"x").map(|_| ()),
-            g.apagar("a.axarq").map(|_| ()),
+            g.gravar("obra.axarq", b"novo"),
+            g.acrescentar("obra.recuperacao", b"x"),
+            g.apagar("obra.axarq"),
         ] {
             assert_eq!(r.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         }
-        assert_eq!(g.ler("a.axarq").unwrap(), Some(b"antigo".to_vec()));
+        assert_eq!(g.ler("obra.axarq").unwrap(), Some(b"antigo".to_vec()));
         assert!(saida.enviadas.borrow().is_empty());
-        assert_eq!(g.situacao().pendentes, 0);
+        assert_eq!(g.situacao(), Situacao::default());
     }
 
     #[test]
-    fn carga_inicial_nao_entra_na_fila() {
-        let (mut g, saida) = guarda();
-        g.carregar("obra.axarq", b"bytes", 7.0).unwrap();
+    fn base_sem_posse_nenhuma_nao_grava() {
+        let saida = Gravada::default();
+        let mut g = Guarda::nova(Box::new(saida.clone()));
+        let erro = g.gravar("outra.axarq", b"1").unwrap_err();
+        assert_eq!(erro.kind(), io::ErrorKind::PermissionDenied);
         assert!(saida.enviadas.borrow().is_empty());
-        assert_eq!(g.situacao().pendentes, 0);
-        assert_eq!(g.data_de("obra.axarq"), Some(7.0));
+    }
+
+    #[test]
+    fn carga_da_base_nao_entra_na_fila_e_so_a_base_entra() {
+        let saida = Gravada::default();
+        let mut g = Guarda::nova(Box::new(saida.clone()));
+        g.abrir_base(
+            "obra",
+            true,
+            &[
+                ("obra.axarq".into(), b"bytes".to_vec()),
+                ("outra.axarq".into(), b"de outro".to_vec()),
+            ],
+        );
+        assert!(saida.enviadas.borrow().is_empty());
+        assert_eq!(g.situacao(), Situacao::default());
         assert_eq!(g.listar().unwrap(), vec!["obra.axarq".to_owned()]);
+    }
+
+    #[test]
+    fn fechar_a_base_tira_o_espelho_e_a_posse() {
+        let (mut g, _saida) = guarda();
+        g.gravar("obra.axarq", b"1").unwrap();
+        g.fechar_base("obra");
+        assert_eq!(g.listar().unwrap(), Vec::<String>::new());
+        assert!(g.gravar("obra.axarq", b"2").is_err());
+    }
+
+    #[test]
+    fn abrir_de_novo_troca_o_espelho_da_base() {
+        // O cenário de duas abas: a base já estava no espelho, e a posse é pedida de novo com os
+        // bytes atuais do aparelho. Vale o que chegou agora, não a foto antiga.
+        let (mut g, _saida) = guarda();
+        g.gravar("obra.axarq", b"velho").unwrap();
+        g.abrir_base("obra", true, &[("obra.axarq".into(), b"novo".to_vec())]);
+        assert_eq!(g.ler("obra.axarq").unwrap(), Some(b"novo".to_vec()));
     }
 
     #[test]
     fn acrescentar_junta_no_espelho_e_na_saida() {
         let (mut g, saida) = guarda();
-        g.acrescentar("d.recuperacao", b"um\n").unwrap();
-        g.acrescentar("d.recuperacao", b"dois\n").unwrap();
+        g.acrescentar("obra.recuperacao", b"um\n").unwrap();
+        g.acrescentar("obra.recuperacao", b"dois\n").unwrap();
         assert_eq!(
-            g.ler("d.recuperacao").unwrap(),
+            g.ler("obra.recuperacao").unwrap(),
             Some(b"um\ndois\n".to_vec())
         );
         assert!(matches!(
@@ -353,16 +420,23 @@ mod testes {
     #[test]
     fn apagar_some_do_espelho_e_vai_a_saida() {
         let (mut g, saida) = guarda();
-        g.carregar("a.axarq", b"1", 1.0).unwrap();
-        g.apagar("a.axarq").unwrap();
-        assert_eq!(g.ler("a.axarq").unwrap(), None);
-        assert_eq!(g.data_de("a.axarq"), None);
+        g.gravar("obra.axarq", b"1").unwrap();
+        g.apagar("obra.axarq").unwrap();
+        assert_eq!(g.ler("obra.axarq").unwrap(), None);
         assert_eq!(
-            saida.enviadas.borrow()[0].1,
+            saida.enviadas.borrow()[1].1,
             Operacao::Apagar {
-                nome: "a.axarq".into()
+                nome: "obra.axarq".into()
             }
         );
+    }
+
+    #[test]
+    fn espelhar_nao_enfileira_nada() {
+        let (mut g, saida) = guarda();
+        g.espelhar("obra.axarq", b"temporario").unwrap();
+        assert_eq!(g.ler("obra.axarq").unwrap(), Some(b"temporario".to_vec()));
+        assert!(saida.enviadas.borrow().is_empty());
     }
 
     #[test]

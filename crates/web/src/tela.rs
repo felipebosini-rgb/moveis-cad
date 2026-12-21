@@ -1,13 +1,12 @@
 //! As telas do iPad (Leptos, em português): a tela inicial com os projetos guardados neste iPad
 //! (abrir, exportar, apagar) e a importação de um `.axarq`; o projeto aberto, com a planta, a
 //! vista 3D, renomear e salvar; a recuperação de alterações não salvas; e o rodapé com a situação
-//! da gravação.
+//! da gravação. Se a gravação para, um aviso forte fica no alto da tela, com "Exportar agora".
 //!
 //! Os alvos de toque têm pelo menos 44 px. A área da planta é a única com `touch-action: none`
 //! (o CSS está em `index.html`), para a página não rolar nem dar zoom enquanto se desenha.
 
 use std::cell::RefCell;
-use std::cmp::Ordering;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,14 +14,15 @@ use arquivo::{
     AberturaLocal, Armazenamento, AvisoLocal, DocumentoLocal, FalhaRecuperacao, Pronto,
     RecuperacaoLocal,
 };
-use js_sys::{Array, Uint8Array};
+use js_sys::{Array, JsString, Uint8Array};
 use leptos::prelude::*;
 use leptos::reactive::owner::LocalStorage;
 use leptos::task::spawn_local;
 use modelo::Projeto;
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Element, PointerEvent};
+use web_sys::{BroadcastChannel, Element, MessageEvent, PointerEvent};
 
 use crate::abrir::{Aberto, LIMITES_IPAD, texto_do_aviso, verificar_tamanho};
 use crate::gesto::{Gestos, Ponto, Vista};
@@ -31,7 +31,7 @@ use crate::opfs::{self, ArmazenamentoOpfs};
 use crate::orbita::Orbita;
 use crate::planta::{self, PlantaSvg};
 use crate::projetos::{
-    EXTENSAO, base_do_axarq, e_do_projeto, escolher_base_livre, nome_base_seguro,
+    self, EXTENSAO, Guardado, SUFIXO_TEMPORARIO, base_do_arquivo, candidatos_de, nome_base_seguro,
 };
 use crate::relogio::RelogioNavegador;
 use crate::resumo::Resumo;
@@ -93,13 +93,6 @@ struct Sessao {
     alteracoes_pendentes: bool,
 }
 
-/// Um projeto da lista da tela inicial.
-#[derive(Clone, Debug, PartialEq)]
-struct Item {
-    base: String,
-    gravado_em: Option<f64>,
-}
-
 /// Uma mensagem para a pessoa: erro (caixa vermelha, com o alerta) ou aviso comum.
 #[derive(Clone, Debug, PartialEq)]
 struct Aviso {
@@ -139,14 +132,18 @@ fn aviso_da_tela(ctx: Ctx) -> Option<AnyView> {
 #[derive(Clone, Copy)]
 struct Ctx {
     estado: RwSignal<Estado>,
-    lista: RwSignal<Vec<Item>>,
+    lista: RwSignal<Vec<Guardado>>,
     aviso: RwSignal<Option<Aviso>>,
     confirmar_apagar: RwSignal<Option<String>>,
+    /// Uma importação ou um apagar espera o armazenamento: as ações da lista ficam desligadas.
+    ocupado: RwSignal<bool>,
     situacao: RwSignal<Situacao>,
     persistencia: RwSignal<Option<bool>>,
     guarda: StoredValue<Option<ArmazenamentoOpfs>, LocalStorage>,
     sessao: StoredValue<Option<Sessao>, LocalStorage>,
     recuperacao: StoredValue<Option<RecuperacaoLocal<ArmazenamentoOpfs>>, LocalStorage>,
+    /// O canal com as outras abas deste aparelho (a lista de projetos).
+    canal: StoredValue<Option<BroadcastChannel>, LocalStorage>,
 }
 
 /// Qual vista do projeto aberto está na tela.
@@ -257,40 +254,51 @@ fn texto_da_persistencia(persistido: Option<bool>) -> Option<&'static str> {
 
 /// Recarrega a lista de projetos a partir do armazenamento (mais recentes primeiro).
 fn atualizar_lista(ctx: Ctx) {
-    let itens = ctx.guarda.with_value(|guarda| {
-        let Some(guarda) = guarda else {
-            return Vec::new();
-        };
-        let nomes = guarda.listar().unwrap_or_default();
-        let mut itens: Vec<Item> = nomes
-            .iter()
-            .filter_map(|nome| base_do_axarq(nome))
-            .map(|base| Item {
-                gravado_em: guarda.data_de(&format!("{base}{EXTENSAO}")),
-                base: base.to_owned(),
-            })
-            .collect();
-        itens.sort_by(|a, b| {
-            b.gravado_em
-                .partial_cmp(&a.gravado_em)
-                .unwrap_or(Ordering::Equal)
-                .then_with(|| a.base.cmp(&b.base))
-        });
-        itens
+    let Some(guarda) = ctx.guarda.get_value() else {
+        return;
+    };
+    spawn_local(async move {
+        if let Ok(entradas) = guarda.listar_guardados().await {
+            ctx.lista.set(projetos::lista(&entradas));
+        }
     });
-    ctx.lista.set(itens);
+}
+
+/// Avisa as outras abas deste aparelho que a lista de projetos mudou.
+fn avisar_outras_abas(ctx: Ctx) {
+    ctx.canal.with_value(|canal| {
+        if let Some(canal) = canal {
+            opfs::avisar_outras_abas(canal);
+        }
+    });
+}
+
+/// Solta a posse do projeto `base` nesta aba. O worker libera o lock depois das gravações pendentes.
+fn soltar(ctx: Ctx, base: &str) {
+    if let Some(guarda) = ctx.guarda.get_value() {
+        guarda.soltar(base);
+    }
 }
 
 /// Volta à lista: fecha o projeto desta aba (a posse é solta) e recarrega a lista.
 fn voltar_inicio(ctx: Ctx) {
+    let base = ctx
+        .sessao
+        .with_value(|sessao| sessao.as_ref().map(|s| s.base.clone()));
     ctx.sessao.set_value(None);
     ctx.recuperacao.set_value(None);
     ctx.confirmar_apagar.set(None);
-    ctx.guarda.with_value(|guarda| {
-        if let Some(guarda) = guarda {
-            guarda.soltar();
-        }
-    });
+    if let Some(base) = base {
+        soltar(ctx, &base);
+    }
+    ctx.estado.set(Estado::Inicial);
+    atualizar_lista(ctx);
+}
+
+/// Sai da recuperação de `base` sem mexer no diário: solta a posse e volta à lista.
+fn voltar_da_recuperacao(ctx: Ctx, base: &str) {
+    ctx.recuperacao.set_value(None);
+    soltar(ctx, base);
     ctx.estado.set(Estado::Inicial);
     atualizar_lista(ctx);
 }
@@ -325,8 +333,9 @@ fn mostrar_sessao(ctx: Ctx) {
     }
 }
 
-/// Abre o projeto `base`: pede a posse (se outra aba o tem, abre só para leitura), abre o
-/// documento e mostra o projeto, ou a recuperação se há alterações não salvas.
+/// Abre o projeto `base`: pede a posse (se outra aba o tem, abre só para leitura), carrega os
+/// arquivos dele do aparelho e abre o documento. Mostra o projeto, ou a recuperação se há
+/// alterações não salvas.
 fn abrir_projeto(ctx: Ctx, base: String) {
     ctx.aviso.set(None);
     ctx.estado.set(Estado::Carregando);
@@ -334,28 +343,20 @@ fn abrir_projeto(ctx: Ctx, base: String) {
         return;
     };
     spawn_local(async move {
-        let somente_leitura = match guarda.posse(&base).await {
-            Ok(posse) => !posse,
+        let escreve = match guarda.abrir_projeto(&base).await {
+            Ok(escreve) => escreve,
             Err(motivo) => {
                 aviso_erro(ctx, motivo);
                 voltar_inicio(ctx);
                 return;
             }
         };
-        match DocumentoLocal::abrir(guarda, &base, relogio(), LIMITES_IPAD) {
-            Ok(AberturaLocal::Pronto(pronto)) => {
-                abrir_pronto(ctx, base, *pronto, somente_leitura, false);
+        match abrir_documento(guarda, &base, escreve) {
+            Ok((AberturaLocal::Pronto(pronto), avisos)) => {
+                abrir_pronto(ctx, base, *pronto, !escreve, false, avisos);
             }
-            Ok(AberturaLocal::Recuperacao(recuperacao)) => {
-                if somente_leitura {
-                    aviso_erro(
-                        ctx,
-                        "Este projeto tem alterações não salvas em outra janela deste iPad. \
-                         Feche essa janela ou salve nela, e abra de novo."
-                            .to_owned(),
-                    );
-                    voltar_inicio(ctx);
-                } else {
+            Ok((AberturaLocal::Recuperacao(recuperacao), _)) => {
+                if escreve {
                     let passos = recuperacao.passos();
                     ctx.recuperacao.set_value(Some(*recuperacao));
                     ctx.estado.set(Estado::Recuperar {
@@ -363,25 +364,80 @@ fn abrir_projeto(ctx: Ctx, base: String) {
                         passos,
                         erro: None,
                     });
+                } else {
+                    aviso_erro(
+                        ctx,
+                        "Este projeto tem alterações não salvas em outra janela deste iPad. \
+                         Feche essa janela ou salve nela, e abra de novo."
+                            .to_owned(),
+                    );
+                    soltar(ctx, &base);
+                    voltar_inicio(ctx);
                 }
             }
             Err(erro) => {
-                aviso_erro(ctx, erro.to_string());
+                aviso_erro(ctx, erro);
+                soltar(ctx, &base);
                 voltar_inicio(ctx);
             }
         }
     });
 }
 
-/// Guarda o projeto aberto como sessão desta aba e o mostra.
+/// Abre o `.axarq` do projeto. Se ele falta ou não abre, e há um temporário de uma troca que não
+/// terminou, abre o temporário (com aviso) e completa a troca, se a posse é de escrita. Com o
+/// definitivo bom, um temporário que sobrou é de uma troca que já terminou, e sai.
+fn abrir_documento(
+    mut guarda: ArmazenamentoOpfs,
+    base: &str,
+    escreve: bool,
+) -> Result<(AberturaLocal<ArmazenamentoOpfs>, Vec<String>), String> {
+    let axarq = format!("{base}{EXTENSAO}");
+    let temporario = format!("{axarq}{SUFIXO_TEMPORARIO}");
+    let erro_do_principal =
+        match DocumentoLocal::abrir(guarda.clone(), base, relogio(), LIMITES_IPAD) {
+            Ok(aberto) => {
+                if escreve && guarda.ler(&temporario).ok().flatten().is_some() {
+                    let _ = guarda.apagar(&temporario);
+                }
+                return Ok((aberto, Vec::new()));
+            }
+            Err(erro) => erro,
+        };
+    let Some(reserva) = guarda.ler(&temporario).ok().flatten() else {
+        return Err(erro_do_principal.to_string());
+    };
+    // Só o espelho: o definitivo é trocado depois, quando o temporário já abriu.
+    guarda.espelhar(&axarq, &reserva)?;
+    let aberto = DocumentoLocal::abrir(guarda.clone(), base, relogio(), LIMITES_IPAD)
+        .map_err(|_| erro_do_principal.to_string())?;
+    let mut avisos = vec![
+        "O arquivo principal deste projeto não pôde ser aberto. Abri a cópia de reserva da última \
+         gravação."
+            .to_owned(),
+    ];
+    if escreve {
+        guarda
+            .gravar(&axarq, &reserva)
+            .map_err(|erro| format!("Não foi possível completar a gravação: {erro}."))?;
+    } else {
+        avisos.push("Aberto só para leitura: a gravação não foi completada.".to_owned());
+    }
+    Ok((aberto, avisos))
+}
+
+/// Guarda o projeto aberto como sessão desta aba e o mostra. `avisos_antes` são os avisos da
+/// abertura (por exemplo, a cópia de reserva usada).
 fn abrir_pronto(
     ctx: Ctx,
     base: String,
     pronto: Pronto<ArmazenamentoOpfs>,
     somente_leitura: bool,
     alteracoes_pendentes: bool,
+    avisos_antes: Vec<String>,
 ) {
-    let avisos = textos_dos_avisos(&pronto.avisos, somente_leitura);
+    let mut avisos = avisos_antes;
+    avisos.extend(textos_dos_avisos(&pronto.avisos, somente_leitura));
     ctx.sessao.set_value(Some(Sessao {
         base,
         doc: pronto.documento,
@@ -410,7 +466,7 @@ fn resolver_recuperacao(ctx: Ctx, recuperar: bool, base: String) {
         Ok(pronto) => {
             // O que foi recuperado ainda não está no arquivo: fica pendente até salvar.
             let pendentes = recuperar && passos > 0;
-            abrir_pronto(ctx, base, pronto, false, pendentes);
+            abrir_pronto(ctx, base, pronto, false, pendentes, Vec::new());
         }
         Err(falha) => {
             let FalhaRecuperacao { recuperacao, erro } = *falha;
@@ -459,6 +515,7 @@ fn renomear(ctx: Ctx, novo: String) {
 /// Salva o projeto aberto no `.axarq` (a gravação nova vira a base do diário).
 fn salvar(ctx: Ctx) {
     pedir_persistencia_uma_vez(ctx);
+    let mut gravou = false;
     ctx.sessao.update_value(|opcao| {
         let Some(sessao) = opcao.as_mut() else {
             return;
@@ -468,12 +525,16 @@ fn salvar(ctx: Ctx) {
         }
         match sessao.doc.salvar(&sessao.projeto) {
             Ok(avisos) => {
+                gravou = true;
                 sessao.alteracoes_pendentes = false;
                 sessao.avisos = textos_dos_avisos(&avisos, false);
             }
             Err(erro) => sessao.avisos = vec![format!("Não foi possível salvar: {erro}.")],
         }
     });
+    if gravou {
+        avisar_outras_abas(ctx);
+    }
     mostrar_sessao(ctx);
 }
 
@@ -491,15 +552,32 @@ fn exportar_aberto(ctx: Ctx) {
     }
 }
 
-/// Exporta um projeto da lista (o `.axarq` como está guardado).
+/// Exporta um projeto da lista: os bytes do `.axarq` como estão no aparelho, ou seja, o último
+/// salvo. As alterações não salvas, se houver, ficam de fora, e a tela diz isso.
 fn exportar_da_lista(ctx: Ctx, base: String) {
-    let lido = ctx
-        .guarda
-        .with_value(|guarda| guarda.as_ref().map(|g| g.ler(&format!("{base}{EXTENSAO}"))));
-    match lido {
-        Some(Ok(Some(bytes))) => exportar_arquivo(ctx, base, bytes),
-        _ => aviso_erro(ctx, format!("Não foi possível exportar “{base}”.")),
-    }
+    let Some(guarda) = ctx.guarda.get_value() else {
+        return;
+    };
+    ctx.aviso.set(None);
+    spawn_local(async move {
+        let nome = format!("{base}{EXTENSAO}");
+        let bytes = match guarda.ler_arquivo(&nome).await {
+            Ok(Some(bytes)) => bytes,
+            _ => {
+                aviso_erro(ctx, format!("Não foi possível exportar “{base}”."));
+                return;
+            }
+        };
+        match compartilhar_ou_baixar(&nome, &bytes).await {
+            Ok(()) => aviso_ok(
+                ctx,
+                format!(
+                    "“{base}” exportado como foi salvo. Alterações não salvas, se houver, ficam de fora."
+                ),
+            ),
+            Err(motivo) => aviso_erro(ctx, motivo),
+        }
+    });
 }
 
 /// Entrega o arquivo pela folha de compartilhar do iPad (Salvar em Arquivos, AirDrop...) ou, se
@@ -557,11 +635,15 @@ fn nome_do_erro(erro: &JsValue) -> String {
         .unwrap_or_default()
 }
 
-/// Download pelo `<a download>` (o caminho quando o navegador não compartilha arquivos).
+/// Download pelo `<a download>` (o caminho quando o navegador não compartilha arquivos). O endereço
+/// do blob é solto alguns segundos depois do clique, quando o download já começou.
 fn baixar(nome: &str, bytes: &[u8]) -> Result<(), String> {
     let janela = web_sys::window().ok_or_else(|| "Sem janela para exportar.".to_owned())?;
     let documento = janela
         .document()
+        .ok_or_else(|| "Sem página para exportar.".to_owned())?;
+    let corpo = documento
+        .body()
         .ok_or_else(|| "Sem página para exportar.".to_owned())?;
     let partes = Array::new();
     partes.push(&Uint8Array::from(bytes));
@@ -578,85 +660,143 @@ fn baixar(nome: &str, bytes: &[u8]) -> Result<(), String> {
         .map_err(|_| "Não foi possível exportar o arquivo.".to_owned())?;
     ancora.set_href(&endereco);
     ancora.set_download(nome);
+    corpo
+        .append_child(&ancora)
+        .map_err(|_| "Não foi possível exportar o arquivo.".to_owned())?;
     ancora.click();
+    let _ = corpo.remove_child(&ancora);
+    let soltar = Closure::once_into_js(move || {
+        let _ = web_sys::Url::revoke_object_url(&endereco);
+    });
+    let _ = janela
+        .set_timeout_with_callback_and_timeout_and_arguments_0(soltar.unchecked_ref(), 10_000);
     Ok(())
 }
 
-/// Importa um `.axarq` escolhido para o armazenamento do iPad, com um nome base livre.
+/// Importa um `.axarq` escolhido para o armazenamento do iPad, com um nome base livre. Se o nome
+/// já está em uso (aqui ou em outra janela), o projeto vai com o próximo nome livre, e a tela diz qual.
 fn importar(ctx: Ctx, arquivo: web_sys::File) {
     ctx.aviso.set(None);
+    ctx.ocupado.set(true);
     spawn_local(async move {
-        if let Err(motivo) = verificar_tamanho(arquivo.size().max(0.0) as u64, &LIMITES_IPAD) {
-            aviso_erro(ctx, motivo);
-            return;
-        }
-        let bytes = match ler_bytes(&arquivo).await {
-            Ok(bytes) => bytes,
-            Err(motivo) => {
-                aviso_erro(ctx, motivo);
-                return;
-            }
-        };
-        let Some(guarda) = ctx.guarda.get_value() else {
-            aviso_erro(
-                ctx,
-                "O armazenamento deste iPad ainda está subindo. Tente de novo em instantes.",
-            );
-            return;
-        };
-        let nomes = guarda.listar().unwrap_or_default();
-        let base = escolher_base_livre(&nome_base_seguro(&arquivo.name()), &nomes);
-        match DocumentoLocal::importar(guarda, &base, &bytes, relogio(), LIMITES_IPAD) {
-            Ok(_) => {
-                aviso_ok(ctx, format!("Projeto “{base}” guardado neste iPad."));
+        let resultado = importar_arquivo(ctx, &arquivo).await;
+        ctx.ocupado.set(false);
+        match resultado {
+            Ok(texto) => {
+                aviso_ok(ctx, texto);
+                avisar_outras_abas(ctx);
                 atualizar_lista(ctx);
                 pedir_persistencia_uma_vez(ctx);
             }
-            Err(erro) => aviso_erro(
-                ctx,
-                format!("Não foi possível guardar este arquivo: {erro}."),
-            ),
+            Err(motivo) => aviso_erro(ctx, motivo),
         }
     });
 }
 
-/// Apaga o projeto (todos os arquivos dele), se nenhuma outra aba o estiver usando.
+/// A importação de fato: escolhe o nome, grava pelo `DocumentoLocal`, espera o worker e solta a
+/// posse. Se algo falhou, apaga o que a importação deixou pela metade.
+async fn importar_arquivo(ctx: Ctx, arquivo: &web_sys::File) -> Result<String, String> {
+    verificar_tamanho(arquivo.size().max(0.0) as u64, &LIMITES_IPAD)?;
+    let bytes = ler_bytes(arquivo).await?;
+    let mut guarda = ctx.guarda.get_value().ok_or_else(|| {
+        "O armazenamento deste iPad ainda está subindo. Tente de novo em instantes.".to_owned()
+    })?;
+    let primeiro = nome_base_seguro(&nome_normalizado(arquivo));
+    let base = guarda
+        .reservar(&candidatos_de(&primeiro))
+        .await?
+        .ok_or_else(|| "Não há nome livre para guardar este arquivo.".to_owned())?;
+    let gravado = DocumentoLocal::importar(guarda.clone(), &base, &bytes, relogio(), LIMITES_IPAD)
+        .map(|_| ())
+        .map_err(|erro| format!("Não foi possível guardar este arquivo: {erro}."));
+    if gravado.is_err() {
+        apagar_arquivos_da_base(&mut guarda, &base);
+    }
+    let concluido = guarda.concluir().await;
+    guarda.soltar(&base);
+    gravado?;
+    concluido.map_err(|motivo| format!("Não foi possível guardar este arquivo: {motivo}."))?;
+    Ok(if base == primeiro {
+        format!("Projeto “{base}” guardado neste iPad.")
+    } else {
+        format!("O nome “{primeiro}” já estava em uso neste iPad. Projeto guardado como “{base}”.")
+    })
+}
+
+/// O nome do arquivo escolhido em NFC: o iPad às vezes entrega o nome decomposto (letra e acento
+/// separados), e a limpeza do nome trocaria o acento por `-`.
+fn nome_normalizado(arquivo: &web_sys::File) -> String {
+    let nome = arquivo.name();
+    JsString::from(nome.as_str())
+        .normalize("NFC")
+        .as_string()
+        .unwrap_or(nome)
+}
+
+/// Apaga do espelho os arquivos de `base` (o que uma importação que falhou deixou para trás).
+fn apagar_arquivos_da_base(guarda: &mut ArmazenamentoOpfs, base: &str) {
+    let nomes = guarda.listar().unwrap_or_default();
+    for nome in nomes.iter().filter(|nome| base_do_arquivo(nome) == base) {
+        let _ = guarda.apagar(nome);
+    }
+}
+
+/// Apaga o projeto `base` deste iPad (todos os arquivos dele, o diário e o temporário), se outra
+/// aba não o estiver usando.
 fn apagar(ctx: Ctx, base: String) {
     ctx.confirmar_apagar.set(None);
-    let Some(mut guarda) = ctx.guarda.get_value() else {
-        return;
-    };
+    ctx.ocupado.set(true);
     spawn_local(async move {
-        match guarda.posse(&base).await {
+        let resultado = apagar_projeto(ctx, &base).await;
+        ctx.ocupado.set(false);
+        match resultado {
             Ok(true) => {
-                let nomes = guarda.listar().unwrap_or_default();
-                let mut falha = None;
-                for nome in nomes.iter().filter(|nome| e_do_projeto(&base, nome)) {
-                    if let Err(erro) = guarda.apagar(nome) {
-                        falha = Some(erro.to_string());
-                        break;
-                    }
-                }
-                guarda.soltar();
-                match falha {
-                    None => aviso_ok(ctx, format!("Projeto “{base}” apagado deste iPad.")),
-                    Some(motivo) => aviso_erro(ctx, format!("Não foi possível apagar: {motivo}.")),
-                }
+                aviso_ok(ctx, format!("Projeto “{base}” apagado deste iPad."));
+                avisar_outras_abas(ctx);
             }
-            Ok(false) => {
-                guarda.soltar();
-                aviso_erro(
-                    ctx,
-                    "Este projeto está aberto em outra janela deste iPad.".to_owned(),
-                );
-            }
-            Err(motivo) => aviso_erro(ctx, motivo),
+            Ok(false) => aviso_erro(
+                ctx,
+                "Este projeto está aberto em outra janela deste iPad.".to_owned(),
+            ),
+            Err(motivo) => aviso_erro(ctx, format!("Não foi possível apagar: {motivo}.")),
         }
         atualizar_lista(ctx);
     });
 }
 
-/// A tela inteira: cabeçalho com o botão de importar, o corpo conforme o estado, e o rodapé.
+/// `Ok(false)` se outra aba tem o projeto. Senão, apaga os arquivos, espera o worker e solta a posse.
+async fn apagar_projeto(ctx: Ctx, base: &str) -> Result<bool, String> {
+    let Some(mut guarda) = ctx.guarda.get_value() else {
+        return Err("O armazenamento deste iPad ainda está subindo.".to_owned());
+    };
+    let Some(nomes) = guarda.posse_para_apagar(base).await? else {
+        return Ok(false);
+    };
+    let mut falha = None;
+    for nome in &nomes {
+        if let Err(erro) = guarda.apagar(nome) {
+            falha = Some(erro.to_string());
+            break;
+        }
+    }
+    let concluido = guarda.concluir().await;
+    guarda.soltar(base);
+    if let Some(motivo) = falha {
+        return Err(motivo);
+    }
+    concluido?;
+    Ok(true)
+}
+
+/// Recarrega a página (o armazenamento volta a subir do zero).
+fn recarregar() {
+    if let Some(janela) = web_sys::window() {
+        let _ = janela.location().reload();
+    }
+}
+
+/// A tela inteira: cabeçalho com o botão de importar, o aviso forte se a gravação parou, o corpo
+/// conforme o estado, e o rodapé.
 #[component]
 pub fn App() -> impl IntoView {
     let ctx = Ctx {
@@ -664,14 +804,16 @@ pub fn App() -> impl IntoView {
         lista: RwSignal::new(Vec::new()),
         aviso: RwSignal::new(None),
         confirmar_apagar: RwSignal::new(None),
+        ocupado: RwSignal::new(false),
         situacao: RwSignal::new(Situacao::default()),
         persistencia: RwSignal::new(None),
         guarda: StoredValue::new_local(None),
         sessao: StoredValue::new_local(None),
         recuperacao: StoredValue::new_local(None),
+        canal: StoredValue::new_local(None),
     };
 
-    // Sobe o armazenamento (worker e carga dos projetos) antes de qualquer abertura.
+    // Sobe o armazenamento (worker e lista dos projetos) antes de qualquer abertura.
     let situacao = ctx.situacao;
     spawn_local(async move {
         let ao_mudar: Rc<dyn Fn(Situacao)> = Rc::new(move |nova| situacao.set(nova));
@@ -684,6 +826,16 @@ pub fn App() -> impl IntoView {
             Err(motivo) => ctx.estado.set(Estado::Erro(motivo)),
         }
     });
+
+    // As outras abas deste aparelho avisam quando importam, apagam ou salvam: a lista recarrega.
+    if let Ok(canal) = BroadcastChannel::new("axiordos-projetos") {
+        let ao_saber = Closure::<dyn FnMut(MessageEvent)>::new(move |_: MessageEvent| {
+            atualizar_lista(ctx);
+        });
+        canal.set_onmessage(Some(ao_saber.as_ref().unchecked_ref()));
+        ao_saber.forget();
+        ctx.canal.set_value(Some(canal));
+    }
 
     let ao_escolher = move |ev: web_sys::Event| {
         let Some(entrada) = ev
@@ -706,9 +858,47 @@ pub fn App() -> impl IntoView {
             <h1>"Axiordos Arq"</h1>
             <label class="botao">
                 "Abrir projeto (.axarq)"
-                <input type="file" accept=".axarq" class="escolher" on:change=ao_escolher />
+                <input
+                    type="file"
+                    accept=".axarq"
+                    class="escolher"
+                    disabled=move || ctx.ocupado.get()
+                    on:change=ao_escolher
+                />
             </label>
         </header>
+        {move || {
+            // Com a tela de erro do arranque (o armazenamento não subiu), ela já diz tudo.
+            if matches!(ctx.estado.get(), Estado::Erro(_)) {
+                return None;
+            }
+            ctx.situacao
+                .get()
+                .erro
+                .map(|motivo| {
+                    view! {
+                        <section class="erro-forte" role="alert">
+                            <h2>"Não foi possível guardar neste iPad"</h2>
+                            <p>{format!("{motivo}. As alterações feitas depois disso não estão guardadas aqui.")}</p>
+                            <div class="acoes">
+                                {move || {
+                                    matches!(ctx.estado.get(), Estado::Aberto(_))
+                                        .then(|| {
+                                            view! {
+                                                <button class="botao" on:click=move |_| exportar_aberto(ctx)>
+                                                    "Exportar agora"
+                                                </button>
+                                            }
+                                        })
+                                }}
+                                <button class="botao secundario" on:click=move |_| recarregar()>
+                                    "Recarregar"
+                                </button>
+                            </div>
+                        </section>
+                    }
+                })
+        }}
         <main class="corpo">
             {move || match ctx.estado.get() {
                 Estado::Iniciando => view! {
@@ -722,7 +912,12 @@ pub fn App() -> impl IntoView {
                 }
                 .into_any(),
                 Estado::Erro(motivo) => view! {
-                    <p class="erro" role="alert">{motivo}</p>
+                    <section class="erro-forte" role="alert">
+                        <p>{motivo}</p>
+                        <div class="acoes">
+                            <button class="botao" on:click=move |_| recarregar()>"Recarregar"</button>
+                        </div>
+                    </section>
                 }
                 .into_any(),
                 Estado::Aberto(visto) => view! { <ProjetoAberto ctx=ctx visto=*visto /> }.into_any(),
@@ -773,8 +968,9 @@ fn Inicio(ctx: Ctx) -> impl IntoView {
 }
 
 /// Uma linha da lista: o nome, a data da última gravação e as ações (com a confirmação de apagar
-/// na própria linha).
-fn linha_projeto(ctx: Ctx, item: Item) -> AnyView {
+/// na própria linha). Enquanto uma importação ou um apagar espera o armazenamento, as ações ficam
+/// desligadas.
+fn linha_projeto(ctx: Ctx, item: Guardado) -> AnyView {
     let rotulo = match item.gravado_em {
         Some(ms) => format!("Última gravação: {}", data_local(ms)),
         None => "Sem data de gravação".to_owned(),
@@ -796,6 +992,7 @@ fn linha_projeto(ctx: Ctx, item: Item) -> AnyView {
                             <div class="acoes">
                                 <button
                                     class="botao"
+                                    disabled=move || ctx.ocupado.get()
                                     on:click=move |_| apagar(ctx, base_para_apagar.clone())
                                 >
                                     "Apagar"
@@ -816,17 +1013,23 @@ fn linha_projeto(ctx: Ctx, item: Item) -> AnyView {
                     let base_pedir_apagar = base_da_linha.clone();
                     view! {
                         <div class="acoes">
-                            <button class="botao" on:click=move |_| abrir_projeto(ctx, base_abrir.clone())>
+                            <button
+                                class="botao"
+                                disabled=move || ctx.ocupado.get()
+                                on:click=move |_| abrir_projeto(ctx, base_abrir.clone())
+                            >
                                 "Abrir"
                             </button>
                             <button
                                 class="botao secundario"
+                                disabled=move || ctx.ocupado.get()
                                 on:click=move |_| exportar_da_lista(ctx, base_exportar.clone())
                             >
                                 "Exportar"
                             </button>
                             <button
                                 class="botao secundario"
+                                disabled=move || ctx.ocupado.get()
                                 on:click=move |_| ctx.confirmar_apagar.set(Some(base_pedir_apagar.clone()))
                             >
                                 "Apagar"
@@ -841,11 +1044,13 @@ fn linha_projeto(ctx: Ctx, item: Item) -> AnyView {
     .into_any()
 }
 
-/// A tela de recuperação: o projeto tinha alterações que não chegaram ao arquivo.
+/// A tela de recuperação: o projeto tinha alterações que não chegaram ao arquivo. Recuperar,
+/// descartar, ou voltar à lista (que solta o projeto e deixa o diário como está).
 #[component]
 fn Recuperacao(ctx: Ctx, base: String, passos: usize, erro: Option<String>) -> impl IntoView {
     let base_recuperar = base.clone();
     let base_descartar = base.clone();
+    let base_voltar = base.clone();
     let quantidade = if passos == 1 {
         "1 alteração não salva".to_owned()
     } else {
@@ -867,6 +1072,9 @@ fn Recuperacao(ctx: Ctx, base: String, passos: usize, erro: Option<String>) -> i
                 </button>
                 <button class="botao secundario" on:click=move |_| resolver_recuperacao(ctx, false, base_descartar.clone())>
                     "Descartar"
+                </button>
+                <button class="botao secundario" on:click=move |_| voltar_da_recuperacao(ctx, &base_voltar)>
+                    "Voltar à lista"
                 </button>
             </div>
         </section>

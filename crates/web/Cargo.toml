@@ -20,12 +20,14 @@ wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
 # Só as features que o código usa (o resto fica desligado).
 web-sys = { workspace = true, features = [
+    "BroadcastChannel",
     "Blob",
     "BlobPropertyBag",
     "console",
     "Document",
     "DomRect",
     "Element",
+    "ErrorEvent",
     "Event",
     "EventTarget",
     "File",
@@ -38,6 +40,7 @@ web-sys = { workspace = true, features = [
     "MessageEvent",
     "MouseEvent",
     "Navigator",
+    "Node",
     "Performance",
     "PointerEvent",
     "ResizeObserver",

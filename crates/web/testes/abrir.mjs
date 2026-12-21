@@ -144,7 +144,16 @@ async function abrirArquivo(pagina, caminho) {
     const texto = await pagina.innerText('body').catch(() => '(sem corpo)');
     throw new Error(`a lista de projetos não apareceu; a tela mostra: "${texto.slice(0, 300)}"`);
   }
+  // A importação é assíncrona: espera a lista crescer. O projeto recém-importado é o mais novo, então
+  // fica na primeira linha (sem isso, o clique pegava o projeto anterior, se a lista ainda não tivesse
+  // chegado).
+  const antes = await pagina.locator('article.projeto').count();
   await pagina.setInputFiles('input[type=file]', caminho);
+  await pagina.waitForFunction(
+    (n) => document.querySelectorAll('article.projeto').length >= n + 1,
+    antes,
+    { timeout: 30_000 },
+  );
   await pagina.locator('article.projeto').first().getByRole('button', { name: 'Abrir' }).click({ timeout: 30_000 });
   await pagina.waitForSelector('.resumo', { timeout: 30_000 });
   await pagina.waitForFunction(() => document.querySelector('img.planta-img')?.complete, null, {

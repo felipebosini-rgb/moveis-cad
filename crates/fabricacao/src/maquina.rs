@@ -28,7 +28,7 @@
 use modelo::Medida;
 use serde::{Deserialize, Serialize};
 
-use crate::perfil::Canto;
+use crate::perfil::{Canto, ErroPerfil};
 
 /// Maior curso útil da mesa, em mm (no X ou no Y).
 pub const MESA_MAXIMA_MM: f64 = 20_000.0;
@@ -158,6 +158,149 @@ impl ConfigMaquina {
     }
 }
 
+fn erro(campo: &str, mensagem: impl Into<String>) -> ErroPerfil {
+    ErroPerfil {
+        campo: campo.to_owned(),
+        mensagem: mensagem.into(),
+    }
+}
+
+/// Confere o cadastro da máquina e junta os problemas em `erros` (ver [`Perfil::validar`]).
+/// Lista vazia = cadastro bom. Os campos vêm com o caminho completo (`maquina.mesa.tamanho_x`,
+/// `maquina.ferramentas[2].diametro`).
+pub(crate) fn validar(cfg: &ConfigMaquina, erros: &mut Vec<ErroPerfil>) {
+    validar_mesa(&cfg.mesa, erros);
+    if cfg.ferramentas.is_empty() {
+        erros.push(erro(
+            "maquina.ferramentas",
+            "a máquina precisa de pelo menos uma ferramenta cadastrada",
+        ));
+    }
+    let mut posicoes: Vec<u32> = Vec::new();
+    for (i, f) in cfg.ferramentas.iter().enumerate() {
+        validar_ferramenta(i, f, erros);
+        if f.posicao >= 1 && posicoes.contains(&f.posicao) {
+            erros.push(erro(
+                &format!("maquina.ferramentas[{i}].posicao"),
+                format!(
+                    "a posição {} já é de outra ferramenta: cada posição serve a uma só",
+                    f.posicao
+                ),
+            ));
+        }
+        posicoes.push(f.posicao);
+    }
+}
+
+fn validar_mesa(m: &Mesa, erros: &mut Vec<ErroPerfil>) {
+    for (campo, valor) in [("tamanho_x", m.tamanho_x), ("tamanho_y", m.tamanho_y)] {
+        if !(valor.mm() > 0.0 && valor.mm() <= MESA_MAXIMA_MM) {
+            erros.push(erro(
+                &format!("maquina.mesa.{campo}"),
+                format!("use mais que 0 e até {MESA_MAXIMA_MM} mm (curso útil da mesa)"),
+            ));
+        }
+    }
+    if !(m.altura_segura.mm() > 0.0 && m.altura_segura.mm() <= ALTURA_SEGURA_MAXIMA_MM) {
+        erros.push(erro(
+            "maquina.mesa.altura_segura",
+            format!("use mais que 0 e até {ALTURA_SEGURA_MAXIMA_MM} mm, acima do topo da chapa"),
+        ));
+    }
+    if !(0.0..=ENTRADA_MAXIMA_NA_MESA_MM).contains(&m.entrada_maxima_na_mesa.mm()) {
+        erros.push(erro(
+            "maquina.mesa.entrada_maxima_na_mesa",
+            format!(
+                "use de 0 a {ENTRADA_MAXIMA_NA_MESA_MM} mm (zero = a ferramenta não entra na mesa; \
+                 mais que isso é engano de unidade)"
+            ),
+        ));
+    }
+}
+
+fn validar_ferramenta(i: usize, f: &Ferramenta, erros: &mut Vec<ErroPerfil>) {
+    let campo = |nome: &str| format!("maquina.ferramentas[{i}].{nome}");
+    if f.posicao < 1 {
+        erros.push(erro(&campo("posicao"), "a posição começa em 1 (T1 = 1)"));
+    }
+    validar_nome(&f.nome, &campo("nome"), erros);
+    let faixa_mm = |valor: Medida, maximo: f64| valor.mm() > 0.0 && valor.mm() <= maximo;
+    if !faixa_mm(f.diametro, DIAMETRO_MAXIMO_MM) {
+        erros.push(erro(
+            &campo("diametro"),
+            format!("use mais que 0 e até {DIAMETRO_MAXIMO_MM} mm"),
+        ));
+    }
+    if !faixa_mm(f.comprimento_util, COMPRIMENTO_UTIL_MAXIMO_MM) {
+        erros.push(erro(
+            &campo("comprimento_util"),
+            format!("use mais que 0 e até {COMPRIMENTO_UTIL_MAXIMO_MM} mm"),
+        ));
+    }
+    if !(f.profundidade_por_passada.mm() > 0.0 && f.profundidade_por_passada <= f.comprimento_util)
+    {
+        erros.push(erro(
+            &campo("profundidade_por_passada"),
+            format!(
+                "use mais que 0 e no máximo o comprimento útil ({} mm)",
+                f.comprimento_util.mm()
+            ),
+        ));
+    }
+    for (nome, avanco) in [
+        ("avanco_de_entrada", f.avanco_de_entrada),
+        ("avanco_de_corte", f.avanco_de_corte),
+    ] {
+        if avanco == 0 || avanco > AVANCO_MAXIMO {
+            erros.push(erro(
+                &campo(nome),
+                format!("use de 1 a {AVANCO_MAXIMO} mm/min"),
+            ));
+        }
+    }
+    if f.tipo == TipoFerramenta::Fresa && f.avanco_de_entrada > f.avanco_de_corte {
+        erros.push(erro(
+            &campo("avanco_de_entrada"),
+            format!(
+                "o avanço de entrada ({} mm/min) passa do de corte ({} mm/min): a fresa entra \
+                 mais devagar do que corta",
+                f.avanco_de_entrada, f.avanco_de_corte
+            ),
+        ));
+    }
+    if f.rotacao == 0 || f.rotacao > ROTACAO_MAXIMA {
+        erros.push(erro(
+            &campo("rotacao"),
+            format!("use de 1 a {ROTACAO_MAXIMA} rotações por minuto"),
+        ));
+    }
+    if f.tipo == TipoFerramenta::Broca && !f.usos.is_empty() {
+        erros.push(erro(
+            &campo("usos"),
+            "broca só faz furo e não tem usos: apague o campo usos",
+        ));
+    }
+}
+
+fn validar_nome(nome: &str, campo: &str, erros: &mut Vec<ErroPerfil>) {
+    if nome.trim().is_empty() {
+        erros.push(erro(campo, "o nome da ferramenta não pode ficar vazio"));
+    } else if nome.chars().any(|c| c.is_control()) {
+        erros.push(erro(
+            campo,
+            "o nome da ferramenta não pode ter quebra de linha nem caractere de controle",
+        ));
+    } else if nome.chars().count() > NOME_MAXIMO_FERRAMENTA {
+        erros.push(erro(
+            campo,
+            format!(
+                "o nome tem {} caracteres: use até {NOME_MAXIMO_FERRAMENTA}",
+                nome.chars().count()
+            ),
+        ));
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -269,5 +412,241 @@ mod testes {
         let com_usos = ferramenta(2, TipoFerramenta::Fresa, 6.0, &[UsoDaFresa::Furo]);
         let json = serde_json::to_value(&com_usos).expect("serializar");
         assert_eq!(json["usos"], serde_json::json!(["furo"]));
+    }
+
+    fn um(v: i32) -> Medida {
+        Medida::de_um(v)
+    }
+
+    fn base() -> ConfigMaquina {
+        maquina(vec![ferramenta(1, TipoFerramenta::Fresa, 6.0, &[])])
+    }
+
+    fn campos_de(cfg: &ConfigMaquina) -> Vec<String> {
+        let mut erros = Vec::new();
+        validar(cfg, &mut erros);
+        erros.into_iter().map(|e| e.campo).collect()
+    }
+
+    fn aceita(cfg: &ConfigMaquina) -> bool {
+        campos_de(cfg).is_empty()
+    }
+
+    fn tem_campo(cfg: &ConfigMaquina, campo: &str) -> bool {
+        campos_de(cfg).iter().any(|c| c == campo)
+    }
+
+    #[test]
+    fn mesa_de_mais_de_zero_ate_20_mil_mm() {
+        let mut c = base();
+        c.mesa.tamanho_x = um(20_000_000);
+        assert!(aceita(&c), "20 000 mm é o limite");
+        c.mesa.tamanho_x = um(20_000_001);
+        assert_eq!(campos_de(&c), ["maquina.mesa.tamanho_x"]);
+        c.mesa.tamanho_x = um(0);
+        assert_eq!(campos_de(&c), ["maquina.mesa.tamanho_x"]);
+        c.mesa.tamanho_x = um(1);
+        assert!(aceita(&c), "0,001 mm ainda é mais que zero");
+        c.mesa.tamanho_y = um(20_000_000);
+        assert!(aceita(&c));
+        c.mesa.tamanho_y = um(20_000_001);
+        assert_eq!(campos_de(&c), ["maquina.mesa.tamanho_y"]);
+        c.mesa.tamanho_y = um(-5);
+        assert_eq!(campos_de(&c), ["maquina.mesa.tamanho_y"]);
+    }
+
+    #[test]
+    fn altura_segura_de_mais_de_zero_ate_500_mm() {
+        let mut c = base();
+        c.mesa.altura_segura = um(500_000);
+        assert!(aceita(&c), "500 mm é o limite");
+        c.mesa.altura_segura = um(500_001);
+        assert_eq!(campos_de(&c), ["maquina.mesa.altura_segura"]);
+        c.mesa.altura_segura = um(0);
+        assert_eq!(campos_de(&c), ["maquina.mesa.altura_segura"]);
+    }
+
+    #[test]
+    fn entrada_na_mesa_de_zero_ate_5_mm() {
+        let mut c = base();
+        c.mesa.entrada_maxima_na_mesa = um(0);
+        assert!(aceita(&c), "zero = nada entra na mesa");
+        c.mesa.entrada_maxima_na_mesa = um(5_000);
+        assert!(aceita(&c), "5 mm é o limite");
+        c.mesa.entrada_maxima_na_mesa = um(5_001);
+        assert_eq!(campos_de(&c), ["maquina.mesa.entrada_maxima_na_mesa"]);
+        c.mesa.entrada_maxima_na_mesa = um(-1);
+        assert_eq!(campos_de(&c), ["maquina.mesa.entrada_maxima_na_mesa"]);
+    }
+
+    #[test]
+    fn mensagem_da_mesa_diz_a_faixa_em_mm() {
+        let mut c = base();
+        c.mesa.tamanho_x = um(20_000_001);
+        let mut erros = Vec::new();
+        validar(&c, &mut erros);
+        assert_eq!(erros.len(), 1);
+        assert!(
+            erros[0].mensagem.contains("20000 mm"),
+            "{}",
+            erros[0].mensagem
+        );
+    }
+
+    #[test]
+    fn precisa_de_ferramenta_e_posicao_de_um_em_diante_sem_repetir() {
+        let mut c = base();
+        c.ferramentas.clear();
+        assert_eq!(campos_de(&c), ["maquina.ferramentas"]);
+        c.ferramentas = vec![ferramenta(0, TipoFerramenta::Fresa, 6.0, &[])];
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].posicao"]);
+        c.ferramentas = vec![
+            ferramenta(1, TipoFerramenta::Fresa, 6.0, &[]),
+            ferramenta(1, TipoFerramenta::Broca, 8.0, &[]),
+        ];
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[1].posicao"]);
+        c.ferramentas = vec![
+            ferramenta(1, TipoFerramenta::Fresa, 6.0, &[]),
+            ferramenta(2, TipoFerramenta::Broca, 8.0, &[]),
+        ];
+        assert!(aceita(&c));
+    }
+
+    #[test]
+    fn nome_da_ferramenta_de_um_a_40_caracteres_sem_controle() {
+        let mut c = base();
+        c.ferramentas[0].nome = "a".repeat(40);
+        assert!(aceita(&c), "40 caracteres é o limite");
+        c.ferramentas[0].nome = "a".repeat(41);
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].nome"]);
+        for ruim in ["", "   ", "Fresa\n6", "Fresa\r6", "Fresa\t6"] {
+            c.ferramentas[0].nome = ruim.to_owned();
+            assert_eq!(campos_de(&c), ["maquina.ferramentas[0].nome"], "{ruim:?}");
+        }
+        c.ferramentas[0].nome = "Fresa 6 mm (contorno)".to_owned();
+        assert!(aceita(&c));
+    }
+
+    #[test]
+    fn diametro_de_mais_de_zero_ate_200_mm() {
+        let mut c = maquina(vec![ferramenta(1, TipoFerramenta::Broca, 8.0, &[])]);
+        c.ferramentas[0].diametro = um(200_000);
+        assert!(aceita(&c), "200 mm é o limite");
+        c.ferramentas[0].diametro = um(200_001);
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].diametro"]);
+        c.ferramentas[0].diametro = um(0);
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].diametro"]);
+    }
+
+    #[test]
+    fn comprimento_util_de_mais_de_zero_ate_500_mm() {
+        let mut c = base();
+        c.ferramentas[0].comprimento_util = um(500_000);
+        c.ferramentas[0].profundidade_por_passada = um(5_000);
+        assert!(aceita(&c), "500 mm é o limite");
+        c.ferramentas[0].comprimento_util = um(500_001);
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].comprimento_util"]);
+        c.ferramentas[0].comprimento_util = um(0);
+        assert!(tem_campo(&c, "maquina.ferramentas[0].comprimento_util"));
+    }
+
+    #[test]
+    fn profundidade_por_passada_de_mais_de_zero_ate_o_comprimento_util() {
+        let mut c = base();
+        c.ferramentas[0].comprimento_util = um(30_000);
+        c.ferramentas[0].profundidade_por_passada = um(30_000);
+        assert!(aceita(&c), "a passada pode ser o comprimento inteiro");
+        c.ferramentas[0].profundidade_por_passada = um(30_001);
+        assert_eq!(
+            campos_de(&c),
+            ["maquina.ferramentas[0].profundidade_por_passada"]
+        );
+        c.ferramentas[0].profundidade_por_passada = um(0);
+        assert_eq!(
+            campos_de(&c),
+            ["maquina.ferramentas[0].profundidade_por_passada"]
+        );
+    }
+
+    #[test]
+    fn avancos_de_mais_de_zero_ate_100_mil() {
+        let mut c = base();
+        c.ferramentas[0].avanco_de_entrada = 1;
+        c.ferramentas[0].avanco_de_corte = AVANCO_MAXIMO;
+        assert!(aceita(&c), "100 000 mm/min é o limite");
+        c.ferramentas[0].avanco_de_corte = AVANCO_MAXIMO + 1;
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].avanco_de_corte"]);
+        c.ferramentas[0].avanco_de_corte = 6_000;
+        // Broca, para a regra de entrada não passar do corte valer junto com a de faixa.
+        c.ferramentas[0].tipo = TipoFerramenta::Broca;
+        c.ferramentas[0].avanco_de_entrada = AVANCO_MAXIMO + 1;
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].avanco_de_entrada"]);
+        c.ferramentas[0].avanco_de_entrada = 0;
+        assert!(tem_campo(&c, "maquina.ferramentas[0].avanco_de_entrada"));
+        c.ferramentas[0].avanco_de_entrada = 3_000;
+        c.ferramentas[0].avanco_de_corte = 0;
+        assert!(tem_campo(&c, "maquina.ferramentas[0].avanco_de_corte"));
+    }
+
+    #[test]
+    fn avanco_de_entrada_nao_passa_do_de_corte_so_na_fresa() {
+        let mut c = base();
+        c.ferramentas[0].avanco_de_entrada = 6_000;
+        c.ferramentas[0].avanco_de_corte = 6_000;
+        assert!(aceita(&c), "igual vale");
+        c.ferramentas[0].avanco_de_entrada = 6_001;
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].avanco_de_entrada"]);
+        // Broca tem outro ciclo de furação: a regra é só para fresa.
+        c.ferramentas[0].tipo = TipoFerramenta::Broca;
+        assert!(aceita(&c));
+    }
+
+    #[test]
+    fn rotacao_de_mais_de_zero_ate_60_mil() {
+        let mut c = base();
+        c.ferramentas[0].rotacao = ROTACAO_MAXIMA;
+        assert!(aceita(&c), "60 000 rpm é o limite");
+        c.ferramentas[0].rotacao = ROTACAO_MAXIMA + 1;
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].rotacao"]);
+        c.ferramentas[0].rotacao = 0;
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].rotacao"]);
+    }
+
+    #[test]
+    fn broca_nao_tem_usos() {
+        let mut c = maquina(vec![ferramenta(1, TipoFerramenta::Broca, 8.0, &[])]);
+        assert!(aceita(&c), "broca sem usos é o normal");
+        c.ferramentas[0].usos = vec![UsoDaFresa::Furo];
+        assert_eq!(campos_de(&c), ["maquina.ferramentas[0].usos"]);
+        // Fresa pode ter usos.
+        let fresa = maquina(vec![ferramenta(
+            1,
+            TipoFerramenta::Fresa,
+            6.0,
+            &[UsoDaFresa::Rasgo],
+        )]);
+        assert!(aceita(&fresa));
+    }
+
+    #[test]
+    fn nao_exige_fresa_de_contorno() {
+        let so_brocas = maquina(vec![
+            ferramenta(1, TipoFerramenta::Broca, 5.0, &[]),
+            ferramenta(2, TipoFerramenta::Broca, 35.0, &[]),
+        ]);
+        assert!(aceita(&so_brocas), "furadeira CNC só tem brocas");
+        assert!(so_brocas.fresa_de_contorno().is_none());
+    }
+
+    #[test]
+    fn perfil_valida_o_cadastro_da_maquina() {
+        let mut p = crate::perfil::perfis_de_fabrica().remove(2);
+        p.maquina = Some(base());
+        assert!(p.validar().is_empty());
+        if let Some(m) = p.maquina.as_mut() {
+            m.mesa.tamanho_x = um(0);
+        }
+        let campos: Vec<String> = p.validar().into_iter().map(|e| e.campo).collect();
+        assert_eq!(campos, ["maquina.mesa.tamanho_x"]);
     }
 }

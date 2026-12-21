@@ -5,6 +5,7 @@
 //! ([`perfis_de_fabrica`]).
 //!
 //! - [`perfil`]: o perfil de saída (JSON versionado), validação e nomes de camada.
+//! - [`maquina`]: o cadastro da máquina CNC (mesa, ferramentas, troca automática) dentro do perfil.
 //! - [`peca`]: a peça de fabricação (medida de corte, fitas, usinagens em coordenadas de
 //!   corte, número) e as ferragens por ambiente.
 //! - [`verificacao`]: as travas `FB001`..`FB015` e as `CH` do pacote `chapas` num relatório só.
@@ -44,6 +45,7 @@ pub use exportar::{
     verificar_exportacao,
 };
 pub use lista::{FIM_DE_LINHA, escrever_lista, escrever_orcamento};
+pub use maquina::{ConfigMaquina, EixoDaMesa, Ferramenta, Mesa, TipoFerramenta, UsoDaFresa, ZeroZ};
 pub use peca::{
     BordaInclinada, FerragemAgregada, FitaDaBorda, FitasDaPeca, PecaFabricacao,
     ferragens_do_projeto, letra_do_ambiente, limite_de_desconto, medida_de_corte, numero_da_peca,

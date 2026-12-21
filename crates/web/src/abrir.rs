@@ -88,6 +88,18 @@ pub fn abrir_bytes_com(
     }
 }
 
+/// O aviso do `arquivo` quando a abertura usou a cópia de reserva (`.axarq.tmp`). Nesse caso o diário
+/// de outra gravação já está nela, então o aviso não diz que as alterações ficaram "sem aplicar".
+pub fn texto_do_aviso_com_reserva(aviso: &AvisoLocal) -> String {
+    match aviso {
+        AvisoLocal::DiarioDeOutraGravacao { guardado } => format!(
+            "Alterações não salvas de outra gravação já estão na cópia de reserva usada. O diário \
+             anterior ficou guardado neste iPad como “{guardado}”."
+        ),
+        outro => texto_do_aviso(outro),
+    }
+}
+
 /// O aviso do `arquivo` em português, para uma linha discreta na tela.
 pub fn texto_do_aviso(aviso: &AvisoLocal) -> String {
     match aviso {
@@ -200,6 +212,25 @@ mod testes {
             motivo: "disco cheio".into(),
         });
         assert_eq!(texto, "Sem proteção de alterações: disco cheio.");
+    }
+
+    #[test]
+    fn aviso_do_diario_com_a_reserva_nao_diz_sem_aplicar() {
+        let aviso = AvisoLocal::DiarioDeOutraGravacao {
+            guardado: "obra.recuperacao.outra-gravacao.2026".into(),
+        };
+        let texto = texto_do_aviso_com_reserva(&aviso);
+        assert!(texto.contains("cópia de reserva"), "{texto}");
+        assert!(!texto.contains("sem aplicar"), "{texto}");
+        assert!(
+            texto.contains("“obra.recuperacao.outra-gravacao.2026”"),
+            "{texto}"
+        );
+        // Os outros avisos seguem os mesmos, com ou sem a reserva.
+        let outro = AvisoLocal::SemProtecao {
+            motivo: "disco cheio".into(),
+        };
+        assert_eq!(texto_do_aviso_com_reserva(&outro), texto_do_aviso(&outro));
     }
 
     #[test]

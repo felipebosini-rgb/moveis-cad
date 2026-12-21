@@ -9,8 +9,9 @@
 //!   fica só de leitura, porque outra aba o está editando.
 //! - [`ArmazenamentoOpfs::concluir`]: espera o worker chegar até aqui (com a situação da fila). É
 //!   assim que a importação e o apagar sabem se deram certo.
-//! - Se o worker não responde a tempo, morre ou falha uma gravação, a guarda para (ver
-//!   [`crate::guarda`]) e o `on_mudanca` leva o motivo para a tela.
+//! - Se o worker morre ou falha uma gravação, a guarda para (ver [`crate::guarda`]) e o
+//!   `on_mudanca` leva o motivo para a tela. Um pedido que não responde a tempo só falha ele: a
+//!   gravação continua, porque o worker pode estar atrás de uma gravação lenta.
 //!
 //! Compila em todos os alvos (o `web-sys` é o mesmo); só roda no navegador.
 
@@ -28,6 +29,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{ErrorEvent, MessageEvent, Worker};
 
 use crate::guarda::{Guarda, Operacao, Saida, Situacao};
+use crate::projetos::EXTENSAO;
 
 /// O caminho do worker na pasta do build (o trunk o copia por `data-trunk rel="copy-file"`).
 const CAMINHO_WORKER: &str = "opfs-worker.js";
@@ -38,6 +40,14 @@ const PRAZO_CARGA_MS: i32 = 10_000;
 /// Prazo das demais respostas. A posse carrega os arquivos do projeto, então tem mais folga.
 const PRAZO_MS: i32 = 15_000;
 const PRAZO_POSSE_MS: i32 = 60_000;
+
+/// O que a posse de um projeto trouxe: se esta aba pode escrever, e se a troca do `.axarq` estava
+/// parada (ver [`ArmazenamentoOpfs::abrir_projeto`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Posse {
+    pub escreve: bool,
+    pub reserva_usada: bool,
+}
 
 /// O armazenamento do iPad: um espelho compartilhado, clonável, que o `arquivo` usa como trait.
 #[derive(Clone)]
@@ -83,9 +93,10 @@ impl Armazenamento for ArmazenamentoOpfs {
 
 impl ArmazenamentoOpfs {
     /// Pede a posse do projeto `base` e carrega os arquivos dele no espelho (depois da posse, para
-    /// ler o que está no aparelho agora). `Ok(true)`: esta aba escreve. `Ok(false)`: outra aba tem o
-    /// projeto, e aqui ele fica só de leitura.
-    pub async fn abrir_projeto(&self, base: &str) -> Result<bool, String> {
+    /// ler o que está no aparelho agora). `escreve` é `false` quando outra aba tem o projeto: aqui ele
+    /// fica só de leitura. `reserva_usada`: a posse completou a troca do `.axarq` (o temporário virou o
+    /// definitivo), então a abertura usa a cópia de reserva.
+    pub async fn abrir_projeto(&self, base: &str) -> Result<Posse, String> {
         let resposta = self
             .canal
             .pedir(
@@ -99,11 +110,18 @@ impl ArmazenamentoOpfs {
             .await?;
         let escreve = campo(&resposta, "ok").as_bool().unwrap_or(false);
         let arquivos = arquivos_com_bytes(&resposta);
+        let axarq = format!("{base}{EXTENSAO}");
+        let reserva_usada = Array::from(&campo(&resposta, "promovidos"))
+            .iter()
+            .any(|nome| nome.as_string().as_deref() == Some(axarq.as_str()));
         self.canal
             .guarda
             .borrow_mut()
             .abrir_base(base, escreve, &arquivos);
-        Ok(escreve)
+        Ok(Posse {
+            escreve,
+            reserva_usada,
+        })
     }
 
     /// Pede a posse de escrita do projeto `base` para apagá-lo, sem carregar os bytes. `None` se
@@ -315,7 +333,9 @@ impl Canal {
     }
 
     /// Manda um pedido com `id` e espera a resposta, no máximo `prazo_ms`. `Err` se o worker
-    /// respondeu `falha`, se não respondeu a tempo (a gravação então para) ou se a mensagem não saiu.
+    /// respondeu `falha`, se não respondeu a tempo ou se a mensagem não saiu. Um prazo vencido não
+    /// para a gravação: o worker pode estar só atrás de uma gravação lenta, e o disco continua
+    /// certo. Só a falha de uma gravação (`erro` ou morte do worker) para a guarda.
     async fn pedir(
         &self,
         tipo: &str,
@@ -348,14 +368,9 @@ impl Canal {
         self.esperando.borrow_mut().remove(&id);
         let resposta = chegou.map_err(|_| "o armazenamento não respondeu".to_owned())?;
         match campo(&resposta, "tipo").as_string().as_deref() {
-            Some("prazo") => {
-                let motivo = campo(&resposta, "mensagem")
-                    .as_string()
-                    .unwrap_or_else(|| "o armazenamento não respondeu".to_owned());
-                self.guarda.borrow_mut().falhar(motivo.clone());
-                (self.aviso)(self.guarda.borrow().situacao());
-                Err(motivo)
-            }
+            Some("prazo") => Err(campo(&resposta, "mensagem")
+                .as_string()
+                .unwrap_or_else(|| "o armazenamento não respondeu".to_owned())),
             Some("falha") => Err(campo(&resposta, "mensagem")
                 .as_string()
                 .unwrap_or_else(|| "falha no armazenamento".to_owned())),

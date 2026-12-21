@@ -24,7 +24,9 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{BroadcastChannel, Element, MessageEvent, PointerEvent};
 
-use crate::abrir::{Aberto, LIMITES_IPAD, texto_do_aviso, verificar_tamanho};
+use crate::abrir::{
+    Aberto, LIMITES_IPAD, texto_do_aviso, texto_do_aviso_com_reserva, verificar_tamanho,
+};
 use crate::gesto::{Gestos, Ponto, Vista};
 use crate::guarda::Situacao;
 use crate::opfs::{self, ArmazenamentoOpfs};
@@ -127,6 +129,13 @@ fn aviso_da_tela(ctx: Ctx) -> Option<AnyView> {
     })
 }
 
+/// O que a pessoa quer fazer e que descarta o que está só na memória: sair do projeto ou recarregar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AcaoSaida {
+    Projetos,
+    Recarregar,
+}
+
 /// Os sinais e os armazenamentos que as telas compartilham. Tudo `Copy`, para os manipuladores
 /// de evento e as tarefas assíncronas levarem uma cópia.
 #[derive(Clone, Copy)]
@@ -135,6 +144,8 @@ struct Ctx {
     lista: RwSignal<Vec<Guardado>>,
     aviso: RwSignal<Option<Aviso>>,
     confirmar_apagar: RwSignal<Option<String>>,
+    /// Com a gravação parada e alterações só na memória, a saída pede confirmação na tela do aviso forte.
+    confirmar_saida: RwSignal<Option<AcaoSaida>>,
     /// Uma importação ou um apagar espera o armazenamento: as ações da lista ficam desligadas.
     ocupado: RwSignal<bool>,
     situacao: RwSignal<Situacao>,
@@ -207,12 +218,18 @@ async fn ler_bytes(arquivo: &web_sys::File) -> Result<Vec<u8>, String> {
 }
 
 /// Os avisos do `arquivo` em português. Aberto só para leitura, o aviso de "sem proteção" não
-/// vale (quem tem a posse é a outra janela).
-fn textos_dos_avisos(avisos: &[AvisoLocal], somente_leitura: bool) -> Vec<String> {
+/// vale (quem tem a posse é a outra janela). `reserva`: a abertura usou a cópia de reserva.
+fn textos_dos_avisos(avisos: &[AvisoLocal], somente_leitura: bool, reserva: bool) -> Vec<String> {
     avisos
         .iter()
         .filter(|aviso| !(somente_leitura && matches!(aviso, AvisoLocal::SemProtecao { .. })))
-        .map(texto_do_aviso)
+        .map(|aviso| {
+            if reserva {
+                texto_do_aviso_com_reserva(aviso)
+            } else {
+                texto_do_aviso(aviso)
+            }
+        })
         .collect()
 }
 
@@ -288,11 +305,41 @@ fn voltar_inicio(ctx: Ctx) {
     ctx.sessao.set_value(None);
     ctx.recuperacao.set_value(None);
     ctx.confirmar_apagar.set(None);
+    ctx.confirmar_saida.set(None);
     if let Some(base) = base {
         soltar(ctx, &base);
     }
     ctx.estado.set(Estado::Inicial);
     atualizar_lista(ctx);
+}
+
+/// `true` se a gravação parou e a sessão desta aba tem alterações que só estão na memória: sair
+/// ou recarregar as perde.
+fn so_na_memoria(ctx: Ctx) -> bool {
+    ctx.situacao
+        .with_untracked(|situacao| situacao.erro.is_some())
+        && ctx
+            .sessao
+            .with_value(|sessao| sessao.as_ref().is_some_and(|s| s.alteracoes_pendentes))
+}
+
+/// Pede a saída (Projetos ou Recarregar). Se as alterações só estão na memória, a confirmação aparece
+/// na tela do aviso forte, com "Exportar agora" ao lado; senão, a saída acontece já.
+fn pedir_saida(ctx: Ctx, acao: AcaoSaida) {
+    if so_na_memoria(ctx) {
+        ctx.confirmar_saida.set(Some(acao));
+    } else {
+        executar_saida(ctx, acao);
+    }
+}
+
+/// A saída de fato, depois da confirmação (se houve).
+fn executar_saida(ctx: Ctx, acao: AcaoSaida) {
+    ctx.confirmar_saida.set(None);
+    match acao {
+        AcaoSaida::Projetos => voltar_inicio(ctx),
+        AcaoSaida::Recarregar => recarregar(),
+    }
 }
 
 /// Sai da recuperação de `base` sem mexer no diário: solta a posse e volta à lista.
@@ -343,15 +390,19 @@ fn abrir_projeto(ctx: Ctx, base: String) {
         return;
     };
     spawn_local(async move {
-        let escreve = match guarda.abrir_projeto(&base).await {
-            Ok(escreve) => escreve,
+        let posse = match guarda.abrir_projeto(&base).await {
+            Ok(posse) => posse,
             Err(motivo) => {
+                // A posse pode ter sido concedida antes da falha (ou a resposta chegou depois do
+                // prazo): soltar aqui evita deixar o projeto preso nesta aba.
                 aviso_erro(ctx, motivo);
+                soltar(ctx, &base);
                 voltar_inicio(ctx);
                 return;
             }
         };
-        match abrir_documento(guarda, &base, escreve) {
+        let escreve = posse.escreve;
+        match abrir_documento(guarda, &base, escreve, posse.reserva_usada) {
             Ok((AberturaLocal::Pronto(pronto), avisos)) => {
                 abrir_pronto(ctx, base, *pronto, !escreve, false, avisos);
             }
@@ -384,13 +435,20 @@ fn abrir_projeto(ctx: Ctx, base: String) {
     });
 }
 
+/// O aviso quando a posse completou a troca do `.axarq`: a cópia de reserva (o temporário) virou o
+/// arquivo na abertura, porque a última gravação parou antes de trocá-lo.
+const AVISO_RESERVA_COMPLETADA: &str = "A última gravação não tinha terminado a troca do arquivo principal: \
+     abri a cópia de reserva dela, e a troca foi completada.";
+
 /// Abre o `.axarq` do projeto. Se ele falta ou não abre, e há um temporário de uma troca que não
 /// terminou, abre o temporário (com aviso) e completa a troca, se a posse é de escrita. Com o
-/// definitivo bom, um temporário que sobrou é de uma troca que já terminou, e sai.
+/// definitivo bom, um temporário que sobrou é de uma troca que já terminou, e sai. `reserva_usada`:
+/// a posse já completou a troca (ver `Posse`), e o aviso é o da cópia de reserva.
 fn abrir_documento(
     mut guarda: ArmazenamentoOpfs,
     base: &str,
     escreve: bool,
+    reserva_usada: bool,
 ) -> Result<(AberturaLocal<ArmazenamentoOpfs>, Vec<String>), String> {
     let axarq = format!("{base}{EXTENSAO}");
     let temporario = format!("{axarq}{SUFIXO_TEMPORARIO}");
@@ -400,7 +458,12 @@ fn abrir_documento(
                 if escreve && guarda.ler(&temporario).ok().flatten().is_some() {
                     let _ = guarda.apagar(&temporario);
                 }
-                return Ok((aberto, Vec::new()));
+                let avisos = if reserva_usada {
+                    vec![AVISO_RESERVA_COMPLETADA.to_owned()]
+                } else {
+                    Vec::new()
+                };
+                return Ok((aberto, avisos));
             }
             Err(erro) => erro,
         };
@@ -436,8 +499,10 @@ fn abrir_pronto(
     alteracoes_pendentes: bool,
     avisos_antes: Vec<String>,
 ) {
+    // A abertura só traz avisos antes quando usou a cópia de reserva (ver `abrir_documento`).
+    let reserva = !avisos_antes.is_empty();
     let mut avisos = avisos_antes;
-    avisos.extend(textos_dos_avisos(&pronto.avisos, somente_leitura));
+    avisos.extend(textos_dos_avisos(&pronto.avisos, somente_leitura, reserva));
     ctx.sessao.set_value(Some(Sessao {
         base,
         doc: pronto.documento,
@@ -527,7 +592,7 @@ fn salvar(ctx: Ctx) {
             Ok(avisos) => {
                 gravou = true;
                 sessao.alteracoes_pendentes = false;
-                sessao.avisos = textos_dos_avisos(&avisos, false);
+                sessao.avisos = textos_dos_avisos(&avisos, false, false);
             }
             Err(erro) => sessao.avisos = vec![format!("Não foi possível salvar: {erro}.")],
         }
@@ -553,7 +618,8 @@ fn exportar_aberto(ctx: Ctx) {
 }
 
 /// Exporta um projeto da lista: os bytes do `.axarq` como estão no aparelho, ou seja, o último
-/// salvo. As alterações não salvas, se houver, ficam de fora, e a tela diz isso.
+/// salvo. As alterações não salvas, se houver, ficam de fora, e a tela diz isso. Se só o temporário
+/// de uma troca existe (a cópia de reserva), exporta ele.
 fn exportar_da_lista(ctx: Ctx, base: String) {
     let Some(guarda) = ctx.guarda.get_value() else {
         return;
@@ -561,14 +627,28 @@ fn exportar_da_lista(ctx: Ctx, base: String) {
     ctx.aviso.set(None);
     spawn_local(async move {
         let nome = format!("{base}{EXTENSAO}");
-        let bytes = match guarda.ler_arquivo(&nome).await {
-            Ok(Some(bytes)) => bytes,
-            _ => {
-                aviso_erro(ctx, format!("Não foi possível exportar “{base}”."));
-                return;
-            }
+        let temporario = format!("{nome}{SUFIXO_TEMPORARIO}");
+        let lido = match guarda.ler_arquivo(&nome).await {
+            Ok(Some(bytes)) => Some((bytes, false)),
+            Ok(None) => guarda
+                .ler_arquivo(&temporario)
+                .await
+                .ok()
+                .flatten()
+                .map(|bytes| (bytes, true)),
+            Err(_) => None,
+        };
+        let Some((bytes, de_reserva)) = lido else {
+            aviso_erro(ctx, format!("Não foi possível exportar “{base}”."));
+            return;
         };
         match compartilhar_ou_baixar(&nome, &bytes).await {
+            Ok(()) if de_reserva => aviso_ok(
+                ctx,
+                format!(
+                    "“{base}” exportado da cópia de reserva da última gravação. Alterações não salvas, se houver, ficam de fora."
+                ),
+            ),
             Ok(()) => aviso_ok(
                 ctx,
                 format!(
@@ -788,6 +868,19 @@ async fn apagar_projeto(ctx: Ctx, base: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// O "Exportar agora" do aviso forte: só com um projeto aberto (é a saída que a pessoa tem).
+fn botao_exportar(ctx: Ctx) -> impl IntoView {
+    move || {
+        matches!(ctx.estado.get(), Estado::Aberto(_)).then(|| {
+            view! {
+                <button class="botao" on:click=move |_| exportar_aberto(ctx)>
+                    "Exportar agora"
+                </button>
+            }
+        })
+    }
+}
+
 /// Recarrega a página (o armazenamento volta a subir do zero).
 fn recarregar() {
     if let Some(janela) = web_sys::window() {
@@ -804,6 +897,7 @@ pub fn App() -> impl IntoView {
         lista: RwSignal::new(Vec::new()),
         aviso: RwSignal::new(None),
         confirmar_apagar: RwSignal::new(None),
+        confirmar_saida: RwSignal::new(None),
         ocupado: RwSignal::new(false),
         situacao: RwSignal::new(Situacao::default()),
         persistencia: RwSignal::new(None),
@@ -880,21 +974,32 @@ pub fn App() -> impl IntoView {
                         <section class="erro-forte" role="alert">
                             <h2>"Não foi possível guardar neste iPad"</h2>
                             <p>{format!("{motivo}. As alterações feitas depois disso não estão guardadas aqui.")}</p>
-                            <div class="acoes">
-                                {move || {
-                                    matches!(ctx.estado.get(), Estado::Aberto(_))
-                                        .then(|| {
-                                            view! {
-                                                <button class="botao" on:click=move |_| exportar_aberto(ctx)>
-                                                    "Exportar agora"
-                                                </button>
-                                            }
-                                        })
-                                }}
-                                <button class="botao secundario" on:click=move |_| recarregar()>
-                                    "Recarregar"
-                                </button>
-                            </div>
+                            {move || match ctx.confirmar_saida.get() {
+                                Some(acao) => view! {
+                                    <div class="confirmar">
+                                        <p>"Há alterações só na memória. Exporte antes de sair."</p>
+                                        <div class="acoes">
+                                            {botao_exportar(ctx)}
+                                            <button class="botao secundario" on:click=move |_| executar_saida(ctx, acao)>
+                                                "Sair sem exportar"
+                                            </button>
+                                            <button class="botao secundario" on:click=move |_| ctx.confirmar_saida.set(None)>
+                                                "Cancelar"
+                                            </button>
+                                        </div>
+                                    </div>
+                                }
+                                .into_any(),
+                                None => view! {
+                                    <div class="acoes">
+                                        {botao_exportar(ctx)}
+                                        <button class="botao secundario" on:click=move |_| pedir_saida(ctx, AcaoSaida::Recarregar)>
+                                            "Recarregar"
+                                        </button>
+                                    </div>
+                                }
+                                .into_any(),
+                            }}
                         </section>
                     }
                 })
@@ -1099,7 +1204,7 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
     let cena3d = StoredValue::new_local(Cena3d::default());
     view! {
         <section class="acoes-projeto" class:oculto=move || aba.get() == Aba::Tres>
-            <button class="botao secundario" on:click=move |_| voltar_inicio(ctx)>
+            <button class="botao secundario" on:click=move |_| pedir_saida(ctx, AcaoSaida::Projetos)>
                 "Projetos"
             </button>
             <button class="botao secundario" on:click=move |_| exportar_aberto(ctx)>

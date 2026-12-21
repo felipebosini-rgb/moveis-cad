@@ -17,7 +17,13 @@
 //     próxima vez e a troca é completada);
 //   "Voltar à lista" na recuperação deixa o diário como estava;
 //   worker que não sobe (404) ou não responde (prazo de 10 s) -> mensagem e "Recarregar";
-//   worker que morre depois de carregar -> o mesmo aviso forte da falha de gravação.
+//   worker que morre depois de carregar -> o mesmo aviso forte da falha de gravação;
+//   o `move` do diário falha duas vezes depois de guardado -> ao recarregar, a recuperação (com os 2
+//     passos) ou o nome novo; nunca o antigo sem recuperação;
+//   leitura atrasada 16,5 s -> o prazo vence só a leitura: nenhum "Não foi possível guardar";
+//   gravação parada -> Projetos e Recarregar pedem confirmação na tela, com "Exportar agora";
+//   posse que falha depois de concedida -> a outra aba abre o projeto com a posse de escrita;
+//   só o temporário existe -> a lista exporta a cópia de reserva, e abrir completa a troca.
 //
 // Uso (depois de `trunk build --release` em crates/web):
 //   NODE_PATH=/opt/node-tools/node_modules node crates/web/testes/opfs.mjs
@@ -594,6 +600,151 @@ await bloco('move', async (contexto, erros) => {
   confere(aviso.includes('cópia de reserva'), `move duas vezes: a abertura avisa que usou a reserva ("${aviso}")`);
   const nomes = await nomesNoOpfs(pagina);
   confere(nomes.includes('exemplo-v22.axarq') && !nomes.includes('exemplo-v22.axarq.tmp'), `move duas vezes: a troca foi completada (${nomes.join(', ')})`);
+}, {});
+
+// 8c. O `move` do diário falha duas vezes depois de os passos estarem guardados. Ao recarregar, a
+//     recuperação ainda é oferecida com os dois passos (o temporário do diário vira o diário na posse),
+//     ou o nome novo já está aplicado. Nunca o nome antigo sem a recuperação.
+await bloco('move do diário duas vezes', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  await renomearEEsperar(pagina, 'Passo Um');
+  await renomearEEsperar(pagina, 'Passo Dois');
+
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  await abrirPrimeiro(pagina);
+  await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
+  const titulo = await pagina.locator('section.recuperacao h2').innerText();
+  confere(/Há 2 alterações não salvas/.test(titulo), `diário com 2 passos: a recuperação oferece os 2 ("${titulo}")`);
+
+  await testeDoWorker(pagina, { falharMove: 2 });
+  await pagina.click('button:has-text("Recuperar")');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+  confere(true, 'move do diário duas vezes: a recuperação para com o aviso forte');
+
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  await abrirPrimeiro(pagina);
+  await pagina.waitForSelector('section.recuperacao, .resumo', { timeout: 30_000 });
+  if ((await pagina.locator('section.recuperacao').count()) > 0) {
+    const titulo2 = await pagina.locator('section.recuperacao h2').innerText();
+    confere(/Há 2 alterações não salvas/.test(titulo2), `recarregar: a recuperação ainda tem os 2 passos ("${titulo2}")`);
+    await pagina.click('button:has-text("Recuperar")');
+  } else {
+    confere(true, 'recarregar: sem recuperação, então o nome novo já tem de estar aplicado');
+  }
+  const resumo = await resumoDaTela(pagina);
+  confere(resumo['Projeto'] === 'Passo Dois', `recarregar: o nome novo fica (${resumo['Projeto']})`);
+}, {});
+
+// 8d. Uma leitura (a lista, ao voltar aos projetos) atrás de uma gravação de 16,5 s: o prazo vence só
+//     a leitura. Nenhum "Não foi possível guardar": a gravação continua e chega ao aparelho.
+await bloco('leitura atrasada não para a gravação', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  await testeDoWorker(pagina, { atrasoMs: 16_500 });
+  await pagina.locator('label.rotulo-campo input.campo').fill('Obra Lenta');
+  await pagina.click('button:has-text("Renomear")');
+  await pagina.locator('button:has-text("Projetos")').first().click();
+  // A leitura da lista espera atrás da gravação e vence o prazo de 15 s; a gravação termina depois.
+  await pagina.waitForTimeout(16_000);
+  const forte = await pagina.locator('.erro-forte').count();
+  confere(forte === 0, 'leitura atrasada: nenhum aviso forte "Não foi possível guardar"');
+  await esperarRodape(pagina, 'Guardado só neste iPad', 30_000);
+  await testeDoWorker(pagina, { atrasoMs: 0 });
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  await abrirPrimeiro(pagina);
+  // O renomear não foi salvo: ao recarregar, a recuperação oferece a alteração, que chegou ao aparelho.
+  await pagina.waitForSelector('section.recuperacao', { timeout: 30_000 });
+  const titulo = await pagina.locator('section.recuperacao h2').innerText();
+  confere(/Há 1 alteração não salva/.test(titulo), `leitura atrasada: a alteração chegou ao diário (${titulo})`);
+  await pagina.click('button:has-text("Recuperar")');
+  const resumo = await resumoDaTela(pagina);
+  confere(resumo['Projeto'] === 'Obra Lenta', `leitura atrasada: a gravação chegou ao aparelho (${resumo['Projeto']})`);
+}, {});
+
+// 8e. Com a gravação parada e alterações só na memória, "Projetos" e "Recarregar" pedem confirmação na
+//     própria tela, com "Exportar agora" ao lado. "Cancelar" volta ao projeto aberto.
+await bloco('saída com a gravação parada', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  const confirmacao = 'Há alterações só na memória';
+
+  await testeDoWorker(pagina, { falharProxima: 1 });
+  await pagina.locator('label.rotulo-campo input.campo').fill('Obra Parada');
+  await pagina.click('button:has-text("Renomear")');
+  await esperarErroForte(pagina, 'Não foi possível guardar neste iPad');
+
+  await pagina.locator('button:has-text("Projetos")').first().click();
+  await esperarErroForte(pagina, confirmacao, 5_000);
+  confere((await pagina.locator('.resumo').count()) === 1, 'Projetos com a gravação parada: pede confirmação e o projeto segue aberto');
+  const [download] = await Promise.all([
+    pagina.waitForEvent('download', { timeout: 30_000 }),
+    pagina.click('.erro-forte .confirmar button:has-text("Exportar agora")'),
+  ]);
+  confere(await ehZip((await baixarBytes(download)).bytes), 'confirmação: "Exportar agora" ao lado entrega o .axarq');
+  await pagina.locator('.erro-forte button:has-text("Cancelar")').click();
+  confere(!(await textoDoErroForte(pagina)).includes(confirmacao), 'Cancelar: a confirmação some');
+
+  await pagina.locator('.erro-forte button:has-text("Recarregar")').click();
+  await esperarErroForte(pagina, confirmacao, 5_000);
+  confere(true, 'Recarregar com a gravação parada: pede confirmação');
+  await pagina.locator('.erro-forte button:has-text("Sair sem exportar")').click();
+  await esperarLista(pagina);
+  confere(true, '"Sair sem exportar" recarrega a página');
+}, {});
+
+// 8f. A posse falha depois de concedida: a aba solta o lock, e outra aba abre o projeto para escrever.
+await bloco('posse que falha depois de concedida', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await testeDoWorker(pagina, { falharPosse: 1 });
+  await abrirPrimeiro(pagina);
+  await pagina.waitForSelector('p.erro[role="alert"]', { timeout: 30_000 });
+  confere(true, 'posse que falha: a lista mostra o erro');
+
+  const outra = await paginaNova(contexto, erros);
+  await abrirPrimeiro(outra);
+  await outra.waitForSelector('.resumo', { timeout: 30_000 });
+  const so_leitura = await outra.locator('p.aviso:has-text("só leitura")').count();
+  confere(so_leitura === 0, 'posse que falha: a outra aba abre com a posse de escrita (o lock foi solto)');
+}, {});
+
+// 8g. Só o temporário de uma troca existe (o definitivo sumiu): a lista mostra o projeto e exporta o
+//     temporário, a cópia de reserva. Abrir o projeto completa a troca.
+await bloco('exportar a cópia de reserva', async (contexto, erros) => {
+  const pagina = await paginaNova(contexto, erros);
+  await importar(pagina, EXEMPLO);
+  await pagina.evaluate(async () => {
+    const raiz = await navigator.storage.getDirectory();
+    const pasta = await raiz.getDirectoryHandle('projetos');
+    const bytes = await (await (await pasta.getFileHandle('exemplo-v22.axarq')).getFile()).arrayBuffer();
+    const escrita = await (await pasta.getFileHandle('exemplo-v22.axarq.tmp', { create: true })).createWritable();
+    await escrita.write(bytes);
+    await escrita.close();
+    await pasta.removeEntry('exemplo-v22.axarq');
+  });
+  await pagina.reload({ waitUntil: 'load' });
+  await esperarLista(pagina);
+  const [download] = await Promise.all([
+    pagina.waitForEvent('download', { timeout: 30_000 }),
+    (await linhaDe(pagina, 'exemplo-v22')).getByRole('button', { name: 'Exportar' }).click(),
+  ]);
+  confere(await ehZip((await baixarBytes(download)).bytes), 'só o temporário: a lista exporta a cópia de reserva (um .axarq)');
+  const aviso = await pagina.locator('p[role="status"]').innerText().catch(() => '');
+  confere(aviso.includes('cópia de reserva'), `só o temporário: a tela diz que exportou a reserva ("${aviso}")`);
+  await abrirPrimeiro(pagina);
+  await resumoDaTela(pagina);
+  const nomes = await nomesNoOpfs(pagina);
+  confere(nomes.includes('exemplo-v22.axarq') && !nomes.includes('exemplo-v22.axarq.tmp'), `só o temporário: abrir completa a troca (${nomes.join(', ')})`);
 }, {});
 
 // 9. Apagar leva junto o temporário e as cópias do diário; "Voltar à lista" deixa o diário como estava.

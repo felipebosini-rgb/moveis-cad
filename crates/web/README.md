@@ -75,20 +75,29 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
 - **Posse:** ao abrir ou apagar um projeto, a aba pede a posse (`posse`) ao worker, que guarda um lock
   por projeto (lock de sessão, em memória do worker). Com a posse, a aba carrega os arquivos no espelho.
   Sem a posse, o projeto abre só para leitura, com o aviso "aberto em outra janela". A espera pelo lock
-  mostra a tela ocupada; o prazo é de 60 s.
+  mostra a tela ocupada; o prazo é de 60 s. Se a posse falha depois de concedida, o worker solta o lock no
+  `catch`, e a tela solta de novo ao receber o erro.
 - **Fila:** cada alteração vira uma operação numerada, na ordem. "Guardando…" aparece quando a operação
-  entra na fila, não quando o worker responde. A fila para na **primeira falha**: a operação seguinte não é
-  enviada, o estado vira `quebrado` no worker e a tela mostra "Não foi possível guardar neste iPad", com
-  "Exportar agora" (entrega o `.axarq` que está no espelho) e "Recarregar". Recarregar é o único jeito de
-  voltar a gravar nesta aba.
-- **Gravação atômica:** cada arquivo é escrito em `<nome>.tmp` e depois trocado pelo `move()`. Se o `move`
-  falhar, o worker apaga o destino e tenta de novo. Se o `move` não existir no navegador, a escrita vai
-  direto no arquivo definitivo.
-- **Abertura com reserva:** se o `.axarq` sumiu ou não abre e existe um `.axarq.tmp` íntegro, a abertura
-  usa o temporário e avisa. Se o arquivo novo está no lugar, a troca é completada; se não, fica como estava.
+  entra na fila, não quando o worker responde. A fila para na **primeira falha**: as operações seguintes são
+  enviadas, e o worker as recusa, então o disco fica num prefixo das operações. A tela mostra "Não foi
+  possível guardar neste iPad", com "Exportar agora" (monta o `.axarq` do projeto em memória, com as
+  alterações feitas) e "Recarregar". Recarregar é o único jeito de voltar a gravar nesta aba. Com a gravação
+  parada e alterações só na memória, "Projetos" e "Recarregar" pedem confirmação na própria tela, com
+  "Exportar agora" ao lado.
+- **Gravação atômica:** cada arquivo (o `.axarq` e o diário) é escrito em `<nome>.tmp` e depois trocado pelo
+  `move()`. Se o `move` falhar, o worker confere que o `.tmp` ainda existe (se não existe, o `move` já trocou
+  e nada é apagado), apaga o destino e tenta de novo. Se o segundo `move` também falhar, o `.tmp` fica com o
+  conteúdo novo inteiro. Se o `move` não existir no navegador, a escrita vai direto no arquivo definitivo.
+- **Abertura com reserva:** com a posse de escrita, cada `<arquivo>.tmp` cujo arquivo falta vira o arquivo
+  (`move`) antes de ser lido, então o diário de uma troca interrompida aparece com os passos. Se o `.axarq`
+  sumiu ou não abre e existe um `.axarq.tmp` íntegro, a abertura usa o temporário e avisa ("cópia de
+  reserva"). Se o arquivo novo está no lugar, a troca é completada; se não, fica como estava. Exportar pela
+  lista também usa o temporário quando só ele existe.
 - **Apagar:** remove o `.axarq`, o `.axarq.tmp`, o diário e as cópias `.recuperacao.*` do projeto.
-- **Falhas de comunicação:** o worker tem `onerror`. A carga inicial tem prazo de 10 s; as outras
-  operações têm 15 s. Passado o prazo, a tela mostra o aviso forte com "Recarregar".
+- **Falhas de comunicação:** o worker tem `onerror`. A carga inicial tem prazo de 10 s; passado o prazo, a
+  tela mostra o aviso forte com "Recarregar". As outras respostas têm 15 s. Um prazo vencido só falha aquele
+  pedido (uma leitura da lista, por exemplo): não para a gravação e não marca o armazenamento como parado.
+  Só a falha de uma gravação, ou a morte do worker, para a guarda.
 - **Pagehide:** não há tratamento de `pagehide` nem de `visibilitychange`. Se a aba for fechada com uma
   operação ainda na fila, essa última alteração pode se perder. O diário de recuperação cobre o caso
   de reabrir a aba.
@@ -96,8 +105,25 @@ A thread da página não toca no OPFS; ela conversa com o worker por mensagens.
   no Safari a partir da 15.2 (iOS e iPadOS). Não está confirmado no iPad real se o `move` sobrescreve
   o destino. Por isso o caminho de falha (apagar o destino e tentar de novo) está implementado.
 - **Testes de falha:** o worker aceita mensagens `{tipo: "teste", ...}` (atraso, falha forçada de
-  operação ou de `move`, morrer). Elas só valem quando enviadas explicitamente. O teste do navegador
+  operação, de `move` ou da posse, morrer). Elas só valem quando enviadas explicitamente. O teste do navegador
   instala o gancho com `addInitScript`; o app de produção não envia essas mensagens.
+
+**Pendências conhecidas (limites do armazenamento, ainda sem correção):**
+
+- **Morte silenciosa do worker:** se o navegador encerra o worker sem disparar `onerror` (o Safari pode
+  fazer isso), nada avisa. O rodapé fica em "Guardando…" e as gravações seguintes respondem como enviadas, até
+  algum pedido vencer o prazo. Próximo passo: um `ping` fora da fila quando há pendentes por mais de alguns
+  segundos.
+- **Leitura atrás de gravação lenta:** `listar`, `ler`, `posse` e `sincronizar` esperam na mesma fila das
+  gravações. Um prazo vencido só falha o pedido (ver acima), mas a lista pode ficar desatualizada até a
+  próxima atualização. Um `concluir` de importação grande (15 s) pode mostrar "Não foi possível guardar este
+  arquivo" embora o arquivo tenha sido guardado; uma nova importação então cria um "-2". Próximo passo: o
+  prazo contado a partir do início do pedido no worker, ou um `ping` fora da fila.
+- **Carga com cópias:** a posse traz também os bytes das cópias `.recuperacao.*` e do temporário, que o diário
+  só precisa pelo nome; o envio copia os bytes para o `postMessage` sem transferir o buffer. Próximo passo:
+  carregar só os nomes dessas cópias e transferir o buffer.
+- **`move` sobre destino existente no iPad real:** não confirmado (ver "Suporte no Safari"). Teste no aparelho:
+  salvar duas vezes seguidas, recarregar e conferir o último salvo.
 
 Teste do navegador do armazenamento: `NODE_PATH=/opt/node-tools/node_modules node testes/opfs.mjs`.
 

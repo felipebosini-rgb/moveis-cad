@@ -7,10 +7,11 @@
 //
 // Mensagens que chegam da página (as que têm `id` recebem resposta com o mesmo `id`):
 //   {tipo:"listar", id}                       -> {tipo:"listado", id, arquivos:[{nome, data}]}
-//   {tipo:"posse", id, base, carregar}        -> {tipo:"posse", id, ok, arquivos:[{nome, data, bytes?}]}
+//   {tipo:"posse", id, base, carregar}        -> {tipo:"posse", id, ok, arquivos:[{nome, data, bytes?}], promovidos}
 //                                                ok: esta aba ganhou o projeto (Web Locks). Com carregar,
 //                                                os bytes dos arquivos do projeto vêm junto (lidos agora,
 //                                                depois da posse). Sem posse, a lista vem e ok é false.
+//                                                promovidos: os nomes que viraram o definitivo (temporário).
 //   {tipo:"reservar", id, candidatos:[...]}   -> {tipo:"reservado", id, base}  (base null se nenhum livre)
 //                                                Escolhe o primeiro nome sem arquivos no OPFS (sem
 //                                                diferenciar maiúsculas) e pega a posse dele.
@@ -26,10 +27,12 @@
 //   Falha num pedido com `id` volta como {tipo:"falha", id, mensagem}.
 //
 // Mensagem de teste (só a página de teste a manda, nunca a casca): {tipo:"teste", atrasoMs,
-// falharProxima, falharMove, morrer}. Sem ela, nada disto acontece.
+// falharProxima, falharMove, falharPosse, morrer}. Sem ela, nada disto acontece.
 //
 // Os arquivos ficam em <origem>/projetos/. Um projeto são os arquivos `<base>.axarq`,
-// `<base>.recuperacao...` e o temporário `<base>.axarq.tmp` de uma troca.
+// `<base>.recuperacao...` e os temporários `<arquivo>.tmp` de uma troca (do `.axarq` e do diário).
+// Com a posse de escrita e `carregar`, um temporário cujo definitivo falta vira o definitivo antes
+// de qualquer leitura (ver `promoverTemporarios`).
 "use strict";
 
 const PASTA = "projetos";
@@ -45,7 +48,7 @@ const recemSoltadas = new Set();
 // Depois da primeira falha de gravação, o disco fica num prefixo das operações.
 let quebrada = false;
 // Só para os testes do navegador (ver o cabeçalho): desligadas por padrão.
-const teste = { atrasoMs: 0, falharProxima: 0, falharMove: 0 };
+const teste = { atrasoMs: 0, falharProxima: 0, falharMove: 0, falharPosse: 0 };
 
 function esperar(ms) {
   return new Promise((ok) => setTimeout(ok, ms));
@@ -117,9 +120,21 @@ async function escreverInteiro(handle, bytes) {
   }
 }
 
+// `true` se o arquivo `nome` existe na pasta.
+async function existe(dir, nome) {
+  try {
+    await dir.getFileHandle(nome);
+    return true;
+  } catch (erro) {
+    if (erro && erro.name === "NotFoundError") return false;
+    throw erro;
+  }
+}
+
 // Troca o temporário pelo definitivo (`move`, que substitui o arquivo). Se o `move` recusar, apaga o
 // definitivo e tenta de novo: o temporário já tem o conteúdo novo inteiro (na abertura, a página usa
-// esse temporário se o definitivo faltar ou não abrir).
+// esse temporário se o definitivo faltar ou não abrir). Mas se o temporário já não existe, o `move`
+// chegou a trocar antes de falhar: o definitivo é o novo, e não pode ser apagado.
 async function trocar(dir, origem, destino) {
   const mover = async () => {
     const handle = await dir.getFileHandle(origem);
@@ -132,9 +147,43 @@ async function trocar(dir, origem, destino) {
   try {
     await mover();
   } catch (_) {
+    if (!(await existe(dir, origem))) return;
     await dir.removeEntry(destino).catch(ignorarSeAusente);
     await mover();
   }
+}
+
+// Os nomes dos arquivos do projeto `base`, em ordem (o `.axarq`, o diário, as cópias e os temporários).
+async function nomesDoProjeto(dir, base) {
+  const nomes = [];
+  for await (const entrada of dir.values()) {
+    if (entrada.kind === "file" && ehDoProjeto(base, entrada.name)) nomes.push(entrada.name);
+  }
+  return nomes.sort();
+}
+
+// Uma troca que parou depois de escrever o temporário e antes do `move` deixa o conteúdo novo só nele
+// (o `.axarq` ou o diário). Com a posse, cada `X.tmp` cujo `X` falta vira `X`, antes de qualquer
+// leitura: assim o diário recuperável aparece, e não um diário vazio que apagaria os passos. Sem
+// `move`, nada muda. Um erro deixa o temporário como está: ele continua inteiro, e a próxima abertura
+// tenta de novo. Devolve os nomes definitivos promovidos (a página avisa quando o `.axarq` foi).
+async function promoverTemporarios(dir, base) {
+  const nomes = await nomesDoProjeto(dir, base);
+  const promovidos = [];
+  for (const nome of nomes) {
+    if (!nome.endsWith(SUFIXO_TEMPORARIO)) continue;
+    const definitivo = nome.slice(0, -SUFIXO_TEMPORARIO.length);
+    if (nomes.includes(definitivo)) continue;
+    try {
+      const handle = await dir.getFileHandle(nome);
+      if (typeof handle.move !== "function") continue;
+      await handle.move(definitivo);
+      promovidos.push(definitivo);
+    } catch (_) {
+      // Fica o temporário, com os bytes inteiros.
+    }
+  }
+  return promovidos;
 }
 
 // Gravação atômica: o conteúdo novo vai para `<nome>.tmp` inteiro, e só então o temporário recebe o
@@ -256,27 +305,35 @@ async function tratar(mensagem) {
         return;
       }
       case "posse": {
-        const ok = await pedirLock(chaveDe(mensagem.base));
-        const dir = await pastaDoProjeto();
-        const nomes = [];
-        for await (const entrada of dir.values()) {
-          if (entrada.kind === "file" && ehDoProjeto(mensagem.base, entrada.name)) {
-            nomes.push(entrada.name);
+        const chave = chaveDe(mensagem.base);
+        const jaTinha = posses.has(chave);
+        const ok = await pedirLock(chave);
+        try {
+          if (teste.falharPosse > 0) {
+            teste.falharPosse -= 1;
+            throw new Error("posse recusada pelo teste");
           }
-        }
-        const arquivos = [];
-        const transferir = [];
-        for (const nome of nomes.sort()) {
-          if (!mensagem.carregar) {
-            arquivos.push({ nome, data: await dataDe(dir, nome) });
-            continue;
+          const dir = await pastaDoProjeto();
+          const promovidos =
+            ok && mensagem.carregar ? await promoverTemporarios(dir, mensagem.base) : [];
+          const arquivos = [];
+          const transferir = [];
+          for (const nome of await nomesDoProjeto(dir, mensagem.base)) {
+            if (!mensagem.carregar) {
+              arquivos.push({ nome, data: await dataDe(dir, nome) });
+              continue;
+            }
+            const lido = await lerArquivo(dir, nome);
+            if (!lido) continue;
+            transferir.push(lido.bytes);
+            arquivos.push({ nome, data: lido.data, bytes: lido.bytes });
           }
-          const lido = await lerArquivo(dir, nome);
-          if (!lido) continue;
-          transferir.push(lido.bytes);
-          arquivos.push({ nome, data: lido.data, bytes: lido.bytes });
+          self.postMessage({ tipo: "posse", id, ok, arquivos, promovidos }, transferir);
+        } catch (erro) {
+          // A posse foi concedida agora e a página não vai usá-la: o lock não fica preso nesta aba.
+          if (ok && !jaTinha) soltarBase(mensagem.base);
+          throw erro;
         }
-        self.postMessage({ tipo: "posse", id, ok, arquivos }, transferir);
         return;
       }
       case "reservar": {
@@ -328,6 +385,7 @@ function configurarTeste(mensagem) {
   if ("atrasoMs" in mensagem) teste.atrasoMs = mensagem.atrasoMs;
   if ("falharProxima" in mensagem) teste.falharProxima = mensagem.falharProxima;
   if ("falharMove" in mensagem) teste.falharMove = mensagem.falharMove;
+  if ("falharPosse" in mensagem) teste.falharPosse = mensagem.falharPosse;
   if (mensagem.morrer) {
     setTimeout(() => {
       throw new Error("morte provocada pelo teste");

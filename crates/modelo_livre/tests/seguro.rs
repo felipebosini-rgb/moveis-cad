@@ -109,6 +109,8 @@ fn prazo_do_modelo_corta_pelo_mecanismo_do_modelo() {
     let (mut m, _) = com_caixa();
     let antes = serializado(&m);
     let r: Result<(), ErroLivre> = m.operar(Some(Duration::from_millis(20)), |m| {
+        // sem o prazo no modelo, `check_deadline` não cortaria: o erro seria Interno, não PrazoEstourado
+        assert!(m.deadline.is_some(), "o prazo do modelo não chegou a `f`");
         loop {
             m.check_deadline()?;
         }
@@ -125,6 +127,10 @@ fn prazo_da_thread_corta_pelo_mecanismo_da_thread() {
     let (mut m, _) = com_caixa();
     let antes = serializado(&m);
     let r: Result<(), ErroLivre> = m.operar(Some(Duration::from_millis(20)), |_m| {
+        assert!(
+            deadline::current().is_some(),
+            "o prazo da thread não chegou a `f`"
+        );
         loop {
             deadline::poll();
         }
@@ -175,6 +181,26 @@ fn prazo_nao_sobra_no_modelo_depois_de_uma_operacao_que_da_certo() {
         m.modelo().deadline.is_none(),
         "o prazo ficou no modelo trocado"
     );
+    // um componente que guarda um clone do modelo (com o prazo) também sai sem prazo
+    m.operar(Some(Duration::from_secs(5)), |m| {
+        let clone = m.clone();
+        m.definitions.insert(
+            m.next_id + 1,
+            sketchcraft::model::Definition {
+                name: "clone".into(),
+                model: std::sync::Arc::new(clone),
+                ..Default::default()
+            },
+        );
+        m.next_id += 1;
+        Ok(())
+    })
+    .expect("componente com clone do modelo");
+    let def = m.modelo().definitions.values().next().expect("definição");
+    assert!(
+        def.model.deadline.is_none(),
+        "a definição ficou com o prazo do modelo trocado"
+    );
     assert!(deadline::current().is_none(), "o prazo ficou na thread");
 }
 
@@ -213,7 +239,7 @@ fn numero_nao_finito_e_recusado() {
     let antes = serializado(&m);
     let r = m.operar(None, |m| {
         m.vertices.insert(
-            m.next_id,
+            m.next_id + 1,
             Vertex {
                 p: p(f64::INFINITY, 0.0, 0.0),
                 group: None,
@@ -240,11 +266,21 @@ fn coordenada_acima_de_mil_metros_e_recusada() {
         outro => panic!("esperado ForaDoLimite, veio {outro:?}"),
     }
     assert_eq!(serializado(&m), antes);
-    // no limite exato, passa
+    // no limite exato (1000 m), passa; um pouco além, não
     let ok = m.operar(None, |m| {
-        m.add_polygon(&rect(999.0, 0.0, 0.5, 0.5, 0.0)).map(|_| ())
+        m.vertex(p(LIMITE_COORDENADA_M, 0.0, 0.0));
+        Ok(())
     });
     assert!(ok.is_ok(), "{ok:?}");
+    let alem = m.operar(None, |m| {
+        // 1 mm além: menos que isso o núcleo solda ao ponto de 1000 m (a soldagem é de 1 µm)
+        m.vertex(p(LIMITE_COORDENADA_M + 1e-3, 0.0, 0.0));
+        Ok(())
+    });
+    assert!(
+        matches!(alem, Err(ErroLivre::ForaDoLimite { .. })),
+        "{alem:?}"
+    );
 }
 
 #[test]
@@ -288,7 +324,7 @@ fn numero_nao_finito_em_definicao_que_nao_esta_colocada_da_numero_invalido() {
         },
     );
     let r = m.operar(None, |m| {
-        let id = m.next_id;
+        let id = m.next_id + 1;
         m.definitions.insert(
             id,
             sketchcraft::model::Definition {
@@ -309,7 +345,7 @@ fn aresta_que_cita_ponto_inexistente_e_recusada() {
     let (mut m, _) = com_caixa();
     let antes = serializado(&m);
     let r = m.operar(None, |m| {
-        let id = m.next_id;
+        let id = m.next_id + 1;
         m.edges.insert(
             id,
             Edge {
@@ -335,7 +371,7 @@ fn face_com_menos_de_tres_cantos_e_recusada() {
     let r = m.operar(None, |m| {
         let a = m.vertex(p(0.0, 0.0, 0.0));
         let b = m.vertex(p(0.5, 0.0, 0.0));
-        let id = m.next_id;
+        let id = m.next_id + 1;
         m.faces.insert(
             id,
             Face {
@@ -367,7 +403,7 @@ fn grupo_de_ponto_inexistente_e_recusado() {
     let mut m = ModeloLivre::novo();
     let r = m.operar(None, |m| {
         m.vertices.insert(
-            m.next_id,
+            m.next_id + 1,
             Vertex {
                 p: p(0.1, 0.1, 0.1),
                 group: Some(777),
@@ -388,7 +424,11 @@ fn face_sem_area_criada_pela_operacao_e_recusada() {
         let a = m.vertex(p(0.0, 0.0, 0.0));
         let b = m.vertex(p(0.5, 0.0, 0.0));
         let c = m.vertex(p(1.0, 0.0, 0.0));
-        let id = m.next_id;
+        // as arestas existem (senão a checagem de referências pegaria a face antes da de área)
+        m.edge(a, b);
+        m.edge(b, c);
+        m.edge(c, a);
+        let id = m.next_id + 1;
         m.faces.insert(
             id,
             Face {
@@ -409,23 +449,27 @@ fn escala_que_achata_e_recusada_e_o_modelo_fica_como_estava() {
     // O núcleo apagaria as faces colapsadas e deixaria só as tampas, sem volume; a checagem recusa.
     let (mut m, g) = com_caixa();
     let antes = serializado(&m);
+    // fator zero: matriz singular, recusada pelo núcleo (patch 18 em transform.rs)
     let r = m.operar(None, |m| {
         m.transform(&[g], DMat4::from_scale(DVec3::new(1.0, 1.0, 0.0)))
     });
-    assert_eq!(
-        r,
-        Err(ErroLivre::SolidoAberto { grupo: g }),
-        "a escala que achata passou"
-    );
+    assert!(matches!(r, Err(ErroLivre::Operacao(_))), "{r:?}");
     assert_eq!(serializado(&m), antes);
     assert!((volume(&m, g).unwrap() - 0.1728).abs() < 1e-9);
+    // fator 1e-9: não é singular, mas as faces laterais ficam com nanômetros de largura
+    let r = m.operar_mantendo_solido(None, |m| {
+        m.transform(&[g], DMat4::from_scale(DVec3::new(1.0, 1.0, 1e-9)))
+    });
+    assert!(matches!(r, Err(ErroLivre::FaceEstreita { .. })), "{r:?}");
+    assert_eq!(serializado(&m), antes);
 }
 
 #[test]
 fn modelo_acima_do_limite_so_pode_diminuir() {
     // um arquivo com mais entidades que o limite abre; apagar é aceito, acrescentar é recusado
     let mut grande = Model::default();
-    let n = LIMITE_ENTIDADES + 1;
+    // com folga de 5: apagar um ponto deixa o modelo ainda acima do limite (e a regra tem de deixar passar)
+    let n = LIMITE_ENTIDADES + 5;
     for k in 0..n {
         let id = k as Id + 1;
         grande.vertices.insert(
@@ -437,7 +481,7 @@ fn modelo_acima_do_limite_so_pode_diminuir() {
         );
     }
     grande.next_id = n as Id + 2;
-    let mut m = ModeloLivre::de_model(grande).expect("o arquivo acima do limite abre");
+    let (mut m, _) = ModeloLivre::de_model(grande).expect("o arquivo acima do limite abre");
     let apagar = m.operar(None, |m| {
         m.vertices.remove(&1);
         Ok(())

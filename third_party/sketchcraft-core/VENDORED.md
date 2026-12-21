@@ -82,31 +82,45 @@ Crates usadas por esta cópia (todas permissivas):
 
 ## Lacunas conhecidas (fora dos testes de aprovação desta etapa)
 
-Fechadas na etapa 1A (testes em `crates/modelo_livre/tests/lacunas.rs` e `seguro.rs`, todos pela porta
-`ModeloLivre::operar`, que faz o papel do `Engine` do upstream: checagens, desfazer e prazo):
+Fechadas na etapa 1A (testes em `crates/modelo_livre/tests/lacunas.rs`, `seguro.rs` e `correcoes.rs`, todos pela porta
+`ModeloLivre::operar` ou `operar_mantendo_solido`, que fazem o papel do `Engine` do upstream: checagens, desfazer e prazo):
 
 - `round_corner` (chanfro e arco com n trechos), `thicken`, `joint_push_pull` e `loft`: volume conferido com conta à mão
   e entradas ruins (NaN, zero, enorme, perfil inválido).
-- `transform`/`scale`: o resultado é conferido (coordenada fora de ±1000 m e sólido que abre são recusados). Escala
-  repetida para no último estado bom; espelho mantém sólido e volume.
-- `rotate_array` com ângulo NaN ou infinito: a porta desfaz as cópias já feitas (antes ficavam no modelo).
-- Rede do `check_sane` e do desfazer: a porta faz as duas coisas, mais o pânico e o prazo.
+- `transform`/`scale`: volume conferido; escala repetida para no último estado bom; espelho mantém sólido e volume; escala
+  que achata é recusada pelo núcleo (patch 18); escala que deixa faces abaixo de 10 µm é recusada pela porta (`FaceEstreita`).
+- `rotate_array` com ângulo NaN ou infinito: a porta desfaz as cópias já feitas.
+- Componentes: expansão acima de 2 milhões de cópias é recusada antes da caixa envolvente (`ExpansaoGrande`); ciclo mesmo
+  sem colocação (`PecaDentroDeSi`); aninhamento acima de 64 níveis (`AninhamentoDemais`); cópias dinâmicas conferidas; a
+  coordenada é a da definição que o núcleo desenha (a da raiz primeiro).
+- Sólido: Puxar, Mover, Girar e Escala (`operar_mantendo_solido`) recusam sólido que abre (`SolidoAberto`) e casca que
+  fica do avesso (`SolidoAvesso`). Borracha, Grupo e Pintar (`operar`) podem abrir sólido (decisão do coordenador).
+- Contador de ids conferido em todos os níveis (`verificar`) e subido na abertura (`repair_ids`).
+- Abertura (`de_model`): repara ids, prazo sobrando, grupo em edição inexistente, ligações a grupo ou pai que não existe,
+  aresta `a == b`, face com referência quebrada, sem área, com canto repetido ou com furo sem área. Coordenada fora de
+  ±1000 m é só aviso (nada é movido).
+- Rede do `check_sane` e do desfazer: a porta faz as duas coisas, mais o pânico e o prazo (um `Duration` maior que um dia
+  é limitado a um dia).
 
 Ainda abertas:
 
-- `round_corner` com raio maior que a peça **não é recusado**: o núcleo reduz o raio ao que as faces ao lado da aresta
-  aceitam e avisa (`RoundReport.clamped`). A porta deixa passar; o teste confere o volume com o raio reduzido. Decisão
-  de produto pendente (recusar ou aceitar a redução).
-- Escala que deixa um eixo com fator 1e-9 (espessura de 0,7 µm): o sólido continua fechado e passa na porta, mas
-  `solid_info` devolve `None` (o volume não é calculado). Causa não investigada; suspeita: a soldagem de 1e-6 m.
-- `fold` dentro de `transform` **apaga em silêncio** as faces que colapsam numa escala achatada, sem erro. A porta
-  recusa a casca aberta que sobra (`SolidoAberto`), mas chamadas diretas ao núcleo continuam sujeitas a isso.
-- `subd.rs`, grade de soldagem: tem o mesmo `c + 1` que estourava em `csg.rs` (patch 16). Não corrigido: a porta não
-  chega a essa função hoje.
+- `round_corner` com raio maior que a peça: **decisão, não pendência** (correções do PR 1A, item 11). O núcleo reduz o raio
+  ao que as faces ao lado da aresta aceitam e avisa (`RoundReport.clamped`). A porta aceita, e o teste fixa o raio em 0,392 m.
+- `solid_info` devolve `None` para peça com espessura abaixo de uns 5 µm. Causa (esta nota corrige a anterior, que supunha
+  a soldagem de 1e-6 m): `csg::key`, usado por `inspect_edges`, arredonda a 10 µm (1e5 por metro); abaixo disso as duas
+  camadas de uma chapa caem no mesmo ponto e cada aresta conta quatro usos. O núcleo não foi mudado. A porta não deixa criar
+  face com largura abaixo de 10 µm (`LARGURA_MINIMA_M`), então o caso não chega ao modelo livre.
+- `fold` dentro de `transform` ainda apaga as faces que colapsam quando a matriz não é singular (a porta não gera esse caso
+  hoje). A matriz singular agora é recusada (patch 18).
 - `follow_me` e `offset`: só têm teste de entrada ruim (`aprovacao.rs`), sem teste de volume ou de solidez.
-- Os testes de integração do upstream que dependem de comandos (`Engine`) não foram trazidos. O único teste de integração do upstream copiado é `tests/csg_depth.rs`.
+- Os testes de integração do upstream que dependem de comandos (`Engine`) não foram trazidos.
 - As mensagens do núcleo continuam em inglês; a porta as guarda como detalhe (`Operacao`, `Interno`).
-- O teste de prazo mostra que uma união é cortada no meio (prazo de 2 ms, parou em cerca de 2 ms), mas a mensagem é a mesma nos dois caminhos (entrada e meio da conta).
+- O teste de prazo mostra que uma união é cortada no meio, mas a mensagem é a mesma nos dois caminhos (entrada e meio da conta).
+- No wasm32 o prazo é ignorado (`seguro.rs`, documentação do módulo): o corte é por pânico, que aborta lá. Tem de ser
+  resolvido antes da tela do iPad.
+- `broken_refs(true)` exige arestas para cada lado das faces: uma face sem aresta é recusada como referência quebrada.
+- Nas faces de componentes que não estão colocados em lugar nenhum, a largura não é conferida (o usuário não as vê); ela
+  é conferida quando a peça é colocada, e a colocação que traz face estreita é recusada.
 
 ## Corte 3D: linhas ocultas (PR 1, `crates/vista_corte`)
 
@@ -262,7 +276,20 @@ poda abaixo.
     `saturating_add`. Um ponto de coordenada enorme (1e300 m) põe a célula em `i64::MAX`, e somar 1 estourava (pânico
     em depuração; em release dava a volta em silêncio). Agora a operação termina e a porta recusa a coordenada
     (`ForaDoLimite`). Teste: `ponto_enorme_no_to_group_da_erro_de_limite_e_nao_panico` (`crates/modelo_livre/tests/lacunas.rs`).
-    O mesmo padrão está em `subd.rs` (vizinhança da grade, linha ~224) e não foi corrigido, por estar fora do alcance da porta.
+
+17. **`subd.rs`, vizinhança da grade de soldagem (linha ~224):** `c.0 + dx`, `c.1 + dy` e `c.2 + dz` viraram
+    `saturating_add`, como no patch 16 (mesma causa: célula de ponto enorme em `i64::MAX`). A porta não chega a essa
+    função hoje (o modelo livre ainda não tem `cages`), e não há teste direto dela: o que se prova é que a porta recusa
+    o ponto enorme antes (`ForaDoLimite`, teste `ponto_enorme_no_to_group_da_erro_de_limite_e_nao_panico`).
+18. **`transform.rs`, matriz singular:** `transform` recusa a matriz cujo determinante, em valor absoluto, não passa de
+    `1e-12` vezes o cubo da maior coluna (critério relativo: uma escala pequena e legítima, como 1e-9 em um eixo, passa;
+    fator zero, que achata, não). Mensagem: "the move, turn or scale would flatten the geometry to zero thickness (a
+    singular matrix), so it was not done". Antes, `fold` apagava em silêncio as faces colapsadas. Teste: `face_solta_achatada_e_recusada`
+    e `escala_que_achata_e_recusada` (`crates/modelo_livre/tests/`).
+19. **`model.rs`, `max_own_id`:** de `fn` privada para `pub fn`, para a checagem do contador de ids do modelo livre
+    (`verificar`, em cada nível). Teste: `contador_de_ids_baixo_e_recusado_pela_porta` e `contador_de_ids_baixo_num_componente_e_recusado_pela_verificacao`.
+20. **`components.rs`, `placement_transforms`:** de `pub(crate)` para `pub`, para as cópias dinâmicas (`copies`, `spacing`)
+    entrarem na checagem de coordenadas do modelo livre. Teste: `copias_dinamicas_que_saem_do_limite_sao_recusadas`.
 
 ## Como atualizar
 

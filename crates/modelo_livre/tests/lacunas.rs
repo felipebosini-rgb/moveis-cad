@@ -140,7 +140,8 @@ fn arredondado_com_n_segmentos_bate_com_a_area_do_poligono_inscrito() {
 #[test]
 fn raio_maior_que_a_peca_e_reduzido_e_avisado_e_o_solido_continua_fechado() {
     // O núcleo não recusa um raio grande demais: reduz ao que as faces ao lado da aresta aceitam (ele avisa, em
-    // `clamped`). Aqui a conta usa o raio que o núcleo devolveu, e confere que o sólido fica fechado.
+    // `clamped`). DECISÃO (correções do PR 1A, item 11): fica assim, não é erro. Para a caixa de 0,40 m de largura o
+    // raio aplicado é 0,392 m (calculado pelo núcleo a partir das faces ao lado da aresta); a conta fixa esse valor e confere o volume.
     let (mut m, g) = com_caixa();
     let eid = aresta_entre(m.modelo(), g, p(0.0, 0.0, 0.0), p(0.6, 0.0, 0.0)).expect("aresta");
     let rel = m
@@ -148,13 +149,13 @@ fn raio_maior_que_a_peca_e_reduzido_e_avisado_e_o_solido_continua_fechado() {
         .expect("o raio grande é reduzido, não recusado");
     assert!(rel.clamped, "o núcleo tinha de avisar que reduziu");
     assert!(
-        rel.radius > 0.0 && rel.radius < 0.4,
-        "raio usado {}",
+        (rel.radius - 0.392).abs() < 1e-9,
+        "raio usado {}, esperado 0,392 m",
         rel.radius
     );
     confere(
         volume(&m, rel.groups[0]),
-        V_CAIXA - volume_tirado(rel.radius, 4, 0.60),
+        V_CAIXA - volume_tirado(0.392, 4, 0.60),
         "raio reduzido",
     );
     assert!(fechado(&m));
@@ -416,7 +417,8 @@ fn escala_que_achata_e_recusada() {
         m.transform(&[g], DMat4::from_scale(DVec3::new(1.0, 1.0, 0.0)))
             .map(|_| ())
     });
-    assert!(matches!(r, Err(ErroLivre::SolidoAberto { .. })), "{r:?}");
+    // singular: o núcleo recusa a matriz (patch 18 em transform.rs), e o modelo fica como estava
+    assert!(matches!(r, Err(ErroLivre::Operacao(_))), "{r:?}");
     assert_eq!(serializado(&m), antes);
 }
 
@@ -560,7 +562,7 @@ impl Rng {
 
 #[test]
 fn fuzz_pela_porta_erro_deixa_o_modelo_igual_e_sucesso_passa_nas_checagens() {
-    // 60 sequências de 12 passos. Em todo erro, o modelo é o mesmo (comparado pela serialização); em todo sucesso,
+    // 200 sequências de 12 passos. Em todo erro, o modelo é o mesmo (comparado pela serialização); em todo sucesso,
     // o modelo passa de novo nas checagens (`de_model`). Nenhum passo pode dar pânico (`Interno`).
     let inicio = Instant::now();
     let mut rng = Rng(0x00C0_FFEE_1A1A_0002);

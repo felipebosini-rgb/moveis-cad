@@ -472,7 +472,7 @@ pub fn texto_de_vazio(aba: Aba, busca: &str, filtro: FiltroDeObjeto) -> String {
     if busca.is_empty() {
         "Nenhum item nesta aba.".to_owned()
     } else {
-        "Nenhum item com esse nome nesta aba.".to_owned()
+        format!("Nada encontrado com \"{busca}\" nesta aba.")
     }
 }
 
@@ -1219,7 +1219,11 @@ mod testes {
         );
         assert_eq!(
             texto_de_vazio(Aba::Objetos, "zzz", FiltroDeObjeto::Todos),
-            "Nenhum item com esse nome nesta aba."
+            "Nada encontrado com \"zzz\" nesta aba."
+        );
+        assert_eq!(
+            texto_de_vazio(Aba::Categoria(Categoria::Madeira), " zzz ", FiltroDeObjeto::Todos),
+            "Nada encontrado com \"zzz\" nesta aba."
         );
         assert_eq!(
             texto_de_vazio(Aba::Objetos, "", mesas),

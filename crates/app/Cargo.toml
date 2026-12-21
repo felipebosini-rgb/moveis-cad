@@ -20,7 +20,8 @@ skp = ["editor/skp"]
 [dependencies]
 # Sem os padrões do `editor`: a feature `skp` é a do app (repassada acima). Por caminho, e não
 # por `workspace = true`, porque o workspace não deixa o membro mudar os padrões.
-editor = { path = "../editor", default-features = false }
+# A leitura de IFC (`ler_ifc`, em `ifc_ui.rs`) é sempre do app: ligada aqui, não é feature do app.
+editor = { path = "../editor", default-features = false, features = ["ifc_leitura"] }
 modelo.workspace = true
 arquivo.workspace = true
 vista3d.workspace = true

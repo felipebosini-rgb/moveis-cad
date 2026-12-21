@@ -89,6 +89,7 @@ pub use importacao::{
     LimitesDeEspessura, LinhaDaArvore, PreviaDoModelo, RespostaDeDecisao, ResultadoDaImportacao,
     Sugestao, UNIDADES,
 };
+#[cfg(feature = "ifc_leitura")]
 pub use leitor_ifc::{Comparacao, Conversao, ResumoAplicacao, TipoObjeto};
 pub use medida::{ErroMedida, ler_medida, ler_posicao};
 pub use mouse::{AcaoCamera, Botoes, EsquemaMouse, Modificadores};
@@ -107,6 +108,8 @@ pub use peso::{
     peso_do_projeto,
 };
 pub use selecao::{Contexto, Item, ModoSelecao, Retangulo, Selecao};
+#[cfg(feature = "ifc_leitura")]
+pub use sessao::ler_ifc;
 pub use sessao::{
     AchadoDoPainel, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela, CalculoCorrecaoBloco,
     CamposADefinir, ComodoParaRevestimento, DadosDeForro, DadosDeLaje, DadosDeNivel, DadosDePilar,
@@ -122,9 +125,7 @@ pub use sessao::{
     buscar_recurso_por_impressao_de_geometria, deduplicar_recurso_por_geometria,
     estourou_limiar_fusivel,
 };
-pub use sessao::{
-    LinhaADefinir, LinhaDaPrevia, PreviaDoCaderno, aviso_de_versao_anterior, ler_ifc,
-};
+pub use sessao::{LinhaADefinir, LinhaDaPrevia, PreviaDoCaderno, aviso_de_versao_anterior};
 pub use simplificacao_bloco::{
     LIMIAR_FRACAO_DO_PEDIDO, MENSAGEM_QUASE_NAO_ALIVIA, NivelDeReducao, PedidoDeSimplificacao,
     PreviaDeSimplificacao, ResultadoSimplificacao, TarefaDeSimplificacao, VersaoSimplificada,

@@ -34,7 +34,8 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(panic = "abort")]
+// No alvo wasm32 o Rust usa `panic = "abort"` e o `catch_unwind` não desfaz isso: o guarda só vale fora dele.
+#[cfg(all(panic = "abort", not(target_family = "wasm")))]
 compile_error!(
     "leitor_ifc precisa de panic = \"unwind\": a proteção contra panic da leitura usa catch_unwind"
 );

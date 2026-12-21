@@ -60,10 +60,13 @@
 //! # Panic
 //!
 //! Nenhum panic hook é instalado ou trocado. Isto exige `panic = "unwind"` (o padrão do Cargo).
+//! No alvo `wasm32-unknown-unknown` o Rust usa `panic = "abort"` e o `catch_unwind` não desfaz
+//! isso no estável: lá a leitura não tem a proteção, e um panic derruba a página. O guarda de
+//! compilação abaixo deixa o alvo wasm compilar; o programa de desktop segue exigindo `unwind`.
 
 #![forbid(unsafe_code)]
 
-#[cfg(panic = "abort")]
+#[cfg(all(panic = "abort", not(target_family = "wasm")))]
 compile_error!(
     "leitor_skp precisa de panic = \"unwind\": a proteção contra panic da leitura usa catch_unwind"
 );

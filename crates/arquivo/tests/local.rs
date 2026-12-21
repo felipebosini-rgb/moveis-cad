@@ -773,3 +773,153 @@ fn arquivo_de_versao_1_importado_abre_com_aviso_e_sem_recuperacao() {
     let desktop = aberto(Documento::abrir(&caminho, Configuracao::padrao()).unwrap());
     assert!(a.projeto == desktop.projeto, "projeto diferente do desktop");
 }
+
+// ----- Segunda rodada: troca do `.axarq` que não pôde ser confirmada, e diário alheio que
+// precisa ser copiado antes de o salvar recriar o diário. -----
+
+const AXARQ: &str = "cozinha-silva.axarq";
+
+#[test]
+fn troca_incerta_com_arquivo_novo_adota_a_base_e_oferece_o_passo_depois_da_queda() {
+    let relogio = RelogioFalso::novo();
+    let (mut doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    let id_antes = doc.id_gravacao();
+    // O gravar do salvar faz a troca, mas a releitura falha: a troca fica pendente.
+    doc.armazenamento_mut()
+        .falhar_em(OperacaoArmazenamento::Ler, AXARQ);
+    let erro = doc.salvar(&estados[3]).unwrap_err();
+    assert!(
+        matches!(
+            erro,
+            Erro::Armazenamento {
+                operacao: OperacaoArmazenamento::Ler,
+                ..
+            }
+        ),
+        "{erro}"
+    );
+    assert!(!doc.protegido());
+
+    // A releitura agora é boa: o passo feito depois do salvar é registrado e a pendência resolve
+    // para a gravação nova, que passa a ser a base.
+    let mut p = estados[3].clone();
+    doc.registrar(&renomear(&mut p, "depois"))
+        .expect("com a releitura boa, o registrar resolve a troca");
+    assert!(doc.protegido());
+    assert_ne!(doc.id_gravacao(), id_antes, "a gravação nova é a base");
+
+    // Queda: reabrir oferece o passo feito depois do salvar, sobre o projeto gravado.
+    let b = recuperacao(abrir(doc.into_armazenamento(), BASE, &relogio));
+    assert_eq!(b.passos(), 1, "só o passo feito depois do salvar");
+    let a = b
+        .aplicar()
+        .unwrap_or_else(|f| panic!("aplicar: {}", f.erro));
+    assert!(a.projeto == p, "o passo depois do salvar é oferecido");
+}
+
+#[test]
+fn troca_incerta_com_arquivo_antigo_segue_com_a_base_antiga() {
+    let relogio = RelogioFalso::novo();
+    let (mut doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    let id_antes = doc.id_gravacao();
+    let antigo = doc.armazenamento().ler(AXARQ).unwrap().unwrap();
+    doc.armazenamento_mut()
+        .falhar_em(OperacaoArmazenamento::Ler, AXARQ);
+    assert!(doc.salvar(&estados[3]).is_err());
+    // Simula o gravar que não chegou: o arquivo continua o antigo.
+    doc.armazenamento_mut().gravar(AXARQ, &antigo).unwrap();
+
+    let mut p = estados[3].clone();
+    doc.registrar(&renomear(&mut p, "depois"))
+        .expect("a releitura mostra a gravação antiga e a base continua a mesma");
+    assert!(doc.protegido());
+    assert_eq!(doc.id_gravacao(), id_antes, "a base continua a antiga");
+
+    // O diário tem todos os passos desde a base antiga, e é ele que a abertura oferece.
+    let b = recuperacao(abrir(doc.into_armazenamento(), BASE, &relogio));
+    assert_eq!(b.passos(), 4, "os três passos e o feito depois do salvar");
+    let a = b
+        .aplicar()
+        .unwrap_or_else(|f| panic!("aplicar: {}", f.erro));
+    assert!(a.projeto == p, "projeto diferente");
+}
+
+#[test]
+fn troca_incerta_que_segue_incerta_devolve_erro_e_o_salvar_seguinte_resolve() {
+    let relogio = RelogioFalso::novo();
+    let (mut doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    doc.armazenamento_mut()
+        .falhar_em(OperacaoArmazenamento::Ler, AXARQ);
+    assert!(doc.salvar(&estados[3]).is_err());
+
+    // A releitura continua falhando no registrar: o passo fica aplicado, mas não protegido.
+    doc.armazenamento_mut()
+        .falhar_em(OperacaoArmazenamento::Ler, AXARQ);
+    let mut p = estados[3].clone();
+    let erro = doc.registrar(&renomear(&mut p, "depois")).unwrap_err();
+    assert!(
+        matches!(
+            erro,
+            Erro::Armazenamento {
+                operacao: OperacaoArmazenamento::Ler,
+                ..
+            }
+        ),
+        "{erro}"
+    );
+    assert!(!doc.protegido(), "com a troca incerta, nada é protegido");
+
+    // O salvar seguinte grava de novo e confere: o projeto com o passo fica gravado.
+    let avisos = doc.salvar(&p).expect("sem falha, o salvar resolve");
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert!(doc.protegido());
+    let a = pronto(abrir(doc.into_armazenamento(), BASE, &relogio));
+    assert!(a.projeto == p, "o projeto gravado tem o passo");
+    assert!(sem_ausentes(&a.avisos).is_empty(), "{:?}", a.avisos);
+}
+
+#[test]
+fn salvar_nao_sobrescreve_diario_alheio_que_nao_pode_ser_copiado() {
+    let relogio = RelogioFalso::novo();
+    let (doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    let outra = doc.exportar(&estados[3]).unwrap();
+    let mut arm = doc.into_armazenamento();
+    let diario_antes = arm.ler(DIARIO).unwrap().unwrap();
+    arm.gravar(AXARQ, &outra).unwrap();
+    // A cópia de lado da abertura falha: o diário alheio fica no lugar, sem proteção.
+    arm.falhar_em(OperacaoArmazenamento::Listar, "");
+    let mut a = pronto(abrir(arm, BASE, &relogio));
+    assert!(!a.documento.protegido());
+
+    // O salvar troca a base, mas a cópia do diário alheio falha de novo: ele não é recriado.
+    a.documento
+        .armazenamento_mut()
+        .falhar_em(OperacaoArmazenamento::Listar, "");
+    let avisos = a
+        .documento
+        .salvar(&estados[3])
+        .expect("o arquivo novo já vale");
+    assert!(
+        matches!(avisos.as_slice(), [AvisoLocal::SemProtecao { .. }]),
+        "{avisos:?}"
+    );
+    assert!(!a.documento.protegido());
+    assert_eq!(
+        a.documento.armazenamento().ler(DIARIO).unwrap().unwrap(),
+        diario_antes,
+        "o diário alheio não foi sobrescrito"
+    );
+
+    // Sem a falha, o salvar seguinte copia o diário alheio antes de recriar o diário.
+    let avisos = a.documento.salvar(&estados[3]).unwrap();
+    assert!(avisos.is_empty(), "{avisos:?}");
+    assert!(a.documento.protegido());
+    let arm = a.documento.armazenamento();
+    let copia = arm
+        .listar()
+        .unwrap()
+        .into_iter()
+        .find(|n| n.starts_with("cozinha-silva.recuperacao.outra-gravacao."))
+        .expect("a cópia do diário alheio foi feita");
+    assert_eq!(arm.ler(&copia).unwrap().unwrap(), diario_antes);
+}

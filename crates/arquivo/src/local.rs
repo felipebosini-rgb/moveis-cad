@@ -20,19 +20,24 @@
 //!   confere em memória, e troca o `.axarq` pelo armazenamento. Depois do `gravar`, com
 //!   sucesso ou erro, lê o que ficou guardado: se é a gravação nova, a troca valeu (mesmo que a
 //!   resposta do `gravar` tenha se perdido); se é a antiga, devolve erro e nada muda; se não dá
-//!   para saber, `protegido` vira falso e devolve erro. Com a troca feita, o diário é recriado
-//!   com a gravação nova como base; se isso falha, o `salvar` ainda é `Ok`, com um
-//!   [`AvisoLocal::SemProtecao`] (o arquivo novo já vale).
+//!   para saber, `protegido` vira falso, a troca fica **pendente** e devolve erro. A pendência
+//!   se resolve no próximo `registrar` ou `salvar`, relendo só o manifesto do `.axarq`: se é a
+//!   gravação nova, ela vira a base (com os passos feitos depois, no diário recriado); se é a
+//!   antiga, segue com ela; se continua sem resposta, o erro se repete. Com a troca feita, o
+//!   diário é recriado com a gravação nova como base; se isso falha, o `salvar` ainda é `Ok`,
+//!   com um [`AvisoLocal::SemProtecao`] (o arquivo novo já vale). Um diário alheio que a
+//!   abertura não pôde guardar é copiado antes de ser recriado; se a cópia falha, ele fica como
+//!   está e o `salvar` devolve esse mesmo aviso.
 //! - [`DocumentoLocal::abrir`]: se o diário é desta gravação e tem passos, a recuperação é oferecida
 //!   ([`AberturaLocal::Recuperacao`]); só [`RecuperacaoLocal::aplicar`] ou
 //!   [`RecuperacaoLocal::descartar`] devolvem o projeto. Diário de outra gravação, de outro
 //!   projeto ou de outra versão nunca é aplicado: vai para um arquivo ao lado
 //!   (`<base>.recuperacao.<rotulo>.<data>`) e vem um [`AvisoLocal`]. Se essa cópia não pode
 //!   ser feita (sem espaço, por exemplo), a abertura **não falha**: o projeto abre sem
-//!   proteção, com [`AvisoLocal::SemProtecao`], e o diário alheio não é sobrescrito até o
-//!   próximo `registrar` (que tenta a cópia de novo) ou `salvar`. Arquivo ausente ou
-//!   estragado segue a regra do desktop: aviso, não erro, salvo o próprio `.axarq` e o JSON
-//!   dele, que continuam sendo erro.
+//!   proteção, com [`AvisoLocal::SemProtecao`], e o diário alheio não é sobrescrito até ser
+//!   copiado (o próximo `registrar` ou `salvar` tenta a cópia de novo antes de recriar o
+//!   diário). Arquivo ausente ou estragado segue a regra do desktop: aviso, não erro, salvo o
+//!   próprio `.axarq` e o JSON dele, que continuam sendo erro.
 //! - [`RecuperacaoLocal::aplicar`]: aplica os passos até o primeiro que não aplica. O diário
 //!   original é guardado de lado **antes** de ser regravado com os passos aplicados, e o
 //!   [`AvisoLocal::RecuperacaoParcial`] diz qual passo falhou e por quê. Assim o prefixo
@@ -76,8 +81,13 @@ use crate::recuperacao::{
 };
 use crate::recursos::{nome_do_recurso, recurso_de_bytes};
 
+/// A chave do manifesto com a gravação (`id_gravacao`), lida crua. Igual à de
+/// `Documento::id_do_definitivo` no desktop, que tem o próprio teste de conferência.
+const CHAVE_ID_GRAVACAO: &str = "id_gravacao";
+
 /// Um aviso da abertura ou da recuperação do documento local. Texto fica com quem mostra.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AvisoLocal {
     /// O arquivo foi gravado numa versão anterior do formato e foi convertido na memória. A
     /// primeira gravação o regrava na versão nova.
@@ -104,9 +114,18 @@ pub enum AvisoLocal {
         guardado: String,
     },
     /// O documento abriu ou gravou, mas sem a proteção do diário: ele não pôde ser recriado ou
-    /// guardado (`motivo`). O próximo `registrar` tenta de novo. Não é erro: o que foi gravado
-    /// no `.axarq` vale.
+    /// guardado (`motivo`). O próximo `registrar` ou `salvar` tenta de novo. Não é erro: o que
+    /// foi gravado no `.axarq` vale.
     SemProtecao { motivo: String },
+}
+
+/// Uma troca do `.axarq` que não pôde ser confirmada (ver `trocar_axarq`). `id_novo` é a
+/// gravação que o `salvar` tentou; `passos_incluidos` são os passos da base antiga que o projeto
+/// do `salvar` já continha. Os passos depois deles são feitos depois do `salvar`.
+#[derive(Clone, Copy, Debug)]
+struct TrocaIncerta {
+    id_novo: Uuid,
+    passos_incluidos: usize,
 }
 
 /// Projeto aberto, pronto para editar.
@@ -171,9 +190,12 @@ pub struct DocumentoLocal<A: Armazenamento> {
     /// podem ser acrescentados a ele.
     protegido: bool,
     /// Rótulo do diário alheio que não pôde ser guardado de lado na abertura. Enquanto ele
-    /// estiver ali, o diário não é sobrescrito: o `registrar` tenta a cópia de novo antes, e o
-    /// `salvar` (que troca a base) o substitui.
+    /// estiver ali, o diário não é sobrescrito: o `registrar` e o `salvar` tentam a cópia de
+    /// novo antes de recriar o diário, e só o recriam depois de copiado.
     diario_alheio_sem_copia: Option<String>,
+    /// A última troca do `.axarq` que não pôde ser confirmada. Enquanto ela existe, o `registrar`
+    /// e o `salvar` resolvem a troca antes de qualquer coisa.
+    troca_incerta: Option<TrocaIncerta>,
 }
 
 impl<A: Armazenamento> DocumentoLocal<A> {
@@ -206,9 +228,10 @@ impl<A: Armazenamento> DocumentoLocal<A> {
             passos: Vec::new(),
             protegido: false,
             diario_alheio_sem_copia: None,
+            troca_incerta: None,
         };
         let bytes = doc.montar(projeto, doc.id_gravacao)?;
-        doc.trocar_axarq(&bytes)?;
+        doc.trocar_axarq(&bytes, doc.id_gravacao)?;
         // O arquivo já vale; sem diário, `protegido` fica falso e o próximo registro tenta.
         let _ = doc.recriar_diario();
         Ok(doc)
@@ -275,6 +298,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
             passos: Vec::new(),
             protegido: false,
             diario_alheio_sem_copia: None,
+            troca_incerta: None,
         };
 
         let nome_diario = doc.nome_diario();
@@ -388,6 +412,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
             passos: Vec::new(),
             protegido: false,
             diario_alheio_sem_copia: None,
+            troca_incerta: None,
         };
         let _ = doc.recriar_diario();
         Ok(doc)
@@ -497,11 +522,17 @@ impl<A: Armazenamento> DocumentoLocal<A> {
     /// quer dizer "aplicado, mas não protegido" (`protegido` fica falso). Quem chama não deve
     /// desfazer a transação; a próxima chamada recria o diário com todos os passos. Qualquer
     /// falha (escrita, ou a linha que não se monta) entra nesse caso.
+    ///
+    /// Com uma troca do `.axarq` pendente (ver [`salvar`](Self::salvar)), a chamada relê o
+    /// manifesto antes de tudo. Enquanto não der para saber qual gravação ficou, devolve `Err`
+    /// (erro de [`Erro::Armazenamento`] com `operacao` `Ler` e mensagem "troca incerta"), e
+    /// quem chama deve pedir um `salvar`.
     pub fn registrar(&mut self, registro: &Registro) -> Result<(), Erro> {
         if registro.e_vazio() {
             return Ok(());
         }
         self.passos.push(registro.clone());
+        self.resolver_troca_incerta()?;
         if !self.protegido {
             if let Some(rotulo) = self.diario_alheio_sem_copia.take() {
                 // O diário alheio ainda está no lugar: guarda a cópia antes de recriar. Se
@@ -540,12 +571,18 @@ impl<A: Armazenamento> DocumentoLocal<A> {
     ///
     /// Falha antes da troca (ou uma troca que não aconteceu) é erro e deixa o `.axarq` e o
     /// diário como estavam. Se o `.axarq` novo ficou no armazenamento, o `salvar` é `Ok`,
-    /// mesmo com erro na resposta do `gravar`. Se o diário não pôde ser recriado depois da
-    /// troca, o `salvar` também é `Ok`, com um [`AvisoLocal::SemProtecao`].
+    /// mesmo com erro na resposta do `gravar`. Se não dá para saber qual ficou (a releitura
+    /// falha), a troca fica pendente e o `salvar` é erro; o próximo `registrar` ou `salvar` a
+    /// resolve. Se o diário não pôde ser recriado depois da troca, ou o diário alheio não pôde
+    /// ser copiado antes de ser recriado, o `salvar` também é `Ok`, com um
+    /// [`AvisoLocal::SemProtecao`] (e o diário alheio fica como está).
     pub fn salvar(&mut self, projeto: &Projeto) -> Result<Vec<AvisoLocal>, Erro> {
+        // Uma troca pendente se resolve antes. Se ainda não dá para saber, o salvar segue e
+        // grava de novo: a troca nova, conferida, é que define a base.
+        let _ = self.resolver_troca_incerta();
         let nova = Uuid::new_v4();
         let bytes = self.montar(projeto, nova)?;
-        self.trocar_axarq(&bytes)?;
+        self.trocar_axarq(&bytes, nova)?;
         self.id_gravacao = nova;
         self.passos.clear();
         // Como o desktop: os recursos que a tabela já não cita saem da memória.
@@ -555,8 +592,24 @@ impl<A: Armazenamento> DocumentoLocal<A> {
             .map(|(_, r)| nome_do_recurso(r))
             .collect();
         self.recursos.retain(|nome, _| citados.contains(nome));
-        // O arquivo novo já vale; sem diário, `protegido` fica falso e o próximo registro tenta.
+        // O arquivo novo já vale. Um diário alheio que a abertura não pôde guardar só é
+        // recriado depois de copiado: se a cópia falha, ele fica como está.
         let mut avisos = Vec::new();
+        let copia = self
+            .diario_alheio_sem_copia
+            .clone()
+            .map(|rotulo| self.guardar_diario(&rotulo));
+        if let Some(Err(erro)) = copia {
+            self.protegido = false;
+            avisos.push(AvisoLocal::SemProtecao {
+                motivo: format!(
+                    "o diário de recuperação de outra gravação não pôde ser guardado de \
+                     lado ({erro}); ele não será sobrescrito até ser copiado"
+                ),
+            });
+            return Ok(avisos);
+        }
+        // Sem diário, `protegido` fica falso e o próximo registro tenta.
         self.recriar_diario_ou_avisar(&mut avisos);
         Ok(avisos)
     }
@@ -605,46 +658,109 @@ impl<A: Armazenamento> DocumentoLocal<A> {
         Ok(bytes)
     }
 
-    /// Troca o `.axarq` pelo `bytes` (a gravação nova) e confere o que ficou no armazenamento.
+    /// Troca o `.axarq` pelo `bytes` (a gravação `nova`) e confere o que ficou no armazenamento.
     /// Vale com `gravar` Ok ou Err, porque uma resposta perdida pode ter deixado a troca feita:
     ///
     /// - o armazenamento tem os `bytes` novos: a troca valeu, `Ok`;
     /// - tem a gravação antiga (a deste documento): erro, e nada muda (diário e `protegido`);
-    /// - não dá para saber (ilegível, outro conteúdo): `protegido` vira falso e erro.
-    fn trocar_axarq(&mut self, bytes: &[u8]) -> Result<(), Erro> {
+    /// - não dá para saber (a releitura falha, ou o conteúdo é outro): `protegido` vira falso,
+    ///   a troca fica **pendente** (`troca_incerta`) e o erro é "troca incerta". A pendência se
+    ///   resolve no próximo `registrar` ou `salvar`, em [`resolver_troca_incerta`].
+    fn trocar_axarq(&mut self, bytes: &[u8], nova: Uuid) -> Result<(), Erro> {
         let nome = self.nome_axarq();
         let escrita = self
             .armazenamento
             .gravar(&nome, bytes)
             .map_err(|e| io_erro(OperacaoArmazenamento::Gravar, &nome, e));
-        let guardado = match self.armazenamento.ler(&nome) {
-            Ok(guardado) => guardado,
-            Err(e) => {
-                self.protegido = false;
-                return Err(escrita
-                    .err()
-                    .unwrap_or_else(|| io_erro(OperacaoArmazenamento::Ler, &nome, e)));
-            }
-        };
+        let guardado = self.armazenamento.ler(&nome);
         match guardado {
-            Some(lido) if lido == bytes => Ok(()),
-            Some(lido) if self.e_a_gravacao_base(&lido) => {
+            Ok(Some(lido)) if lido == bytes => {
+                self.troca_incerta = None;
+                Ok(())
+            }
+            Ok(Some(lido)) if self.e_a_gravacao_base(&lido) => {
+                self.troca_incerta = None;
                 escrita.and(Err(Erro::ReleituraDiferente { nome }))
             }
-            _ => {
+            outro => {
                 self.protegido = false;
-                Err(escrita.err().unwrap_or(Erro::ReleituraDiferente { nome }))
+                self.troca_incerta = Some(TrocaIncerta {
+                    id_novo: nova,
+                    passos_incluidos: self.passos.len(),
+                });
+                Err(match outro {
+                    Err(e) => incerta(&nome, format!("o arquivo não pôde ser relido ({e})")),
+                    Ok(None) => incerta(&nome, "o arquivo não está mais no armazenamento"),
+                    Ok(Some(_)) => incerta(&nome, "o arquivo guardado não é este projeto"),
+                })
             }
         }
     }
 
-    /// `true` se estes bytes de `.axarq` são a gravação base deste documento. Só relê o
-    /// arquivo quando a comparação direta já não bateu.
+    /// Confere, relendo só o manifesto do `.axarq`, a troca que ficou pendente (ver
+    /// [`trocar_axarq`](Self::trocar_axarq)). Se o arquivo é a gravação nova, ela vira a base:
+    /// os passos feitos depois do `salvar` ficam, e o diário é recriado pelo chamador (que
+    /// copia antes um diário alheio). Se é a antiga, a pendência sai e segue com a base antiga.
+    /// Se ainda não dá para saber, o diário é recriado com a base antiga (melhor esforço, sem
+    /// proteção) e o resultado é o erro "troca incerta".
+    ///
+    /// Os recursos que a tabela já não cita só saem no próximo `salvar`, que tem o projeto.
+    fn resolver_troca_incerta(&mut self) -> Result<(), Erro> {
+        let Some(troca) = self.troca_incerta else {
+            return Ok(());
+        };
+        let nome = self.nome_axarq();
+        let guardado = self.armazenamento.ler(&nome);
+        match guardado {
+            Ok(Some(bytes)) if self.id_gravacao_guardada(&bytes) == Some(troca.id_novo) => {
+                self.id_gravacao = troca.id_novo;
+                let ja_na_base = troca.passos_incluidos.min(self.passos.len());
+                self.passos.drain(..ja_na_base);
+                self.troca_incerta = None;
+                // O diário em disco ainda é o da base antiga: quem chama o recria.
+                self.protegido = false;
+                Ok(())
+            }
+            Ok(Some(bytes)) if self.e_a_gravacao_base(&bytes) => {
+                self.troca_incerta = None;
+                self.protegido = false;
+                Ok(())
+            }
+            outro => {
+                self.protegido = false;
+                // Com diário alheio ainda no lugar, ele não é recriado (seria sobrescrito).
+                if self.diario_alheio_sem_copia.is_none() {
+                    // Melhor esforço: a base antiga com todos os passos. Sem proteção de
+                    // verdade (o `protegido` segue falso), mas o passo não fica só na memória.
+                    let _ = self.recriar_diario();
+                    self.protegido = false;
+                }
+                Err(match outro {
+                    Err(e) => incerta(&nome, format!("o arquivo não pôde ser relido ({e})")),
+                    Ok(None) => incerta(&nome, "o arquivo não está mais no armazenamento"),
+                    Ok(Some(_)) => incerta(&nome, "o arquivo guardado não é este projeto"),
+                })
+            }
+        }
+    }
+
+    /// `true` se estes bytes de `.axarq` são a gravação base deste documento. Lê só o manifesto.
     fn e_a_gravacao_base(&self, bytes: &[u8]) -> bool {
-        let lidas = ConteinerZip.ler(&mut Cursor::new(bytes), &self.limites);
-        let Ok(lidas) = lidas else { return false };
-        Pacote::de_entradas(lidas, &self.limites)
-            .is_ok_and(|p| p.manifesto.id_gravacao == self.id_gravacao)
+        self.id_gravacao_guardada(bytes) == Some(self.id_gravacao)
+    }
+
+    /// O `id_gravacao` de um `.axarq` guardado, lido só do manifesto e pela chave crua (como o
+    /// `id_do_definitivo` do desktop, sem a cadeia de conversão de versões). `None` se não é um
+    /// projeto legível.
+    fn id_gravacao_guardada(&self, bytes: &[u8]) -> Option<Uuid> {
+        let manifesto = ConteinerZip
+            .ler_manifesto(&mut Cursor::new(bytes), &self.limites)
+            .ok()?;
+        serde_json::from_slice::<serde_json::Value>(&manifesto)
+            .ok()?
+            .get(CHAVE_ID_GRAVACAO)?
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
     }
 
     /// Escreve o diário inteiro: cabeçalho e os `passos` da base. Só volta `protegido` se der
@@ -682,7 +798,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
     /// Um diário que não é o desta gravação (ou de outra versão, ou com defeito) é guardado de
     /// lado e o diário é recriado, com `aviso` sobre o nome guardado. Se a cópia falha (sem
     /// espaço), o projeto abre sem proteção: o diário original fica como está, sem ser
-    /// sobrescrito, e o `registrar` tenta a cópia de novo.
+    /// sobrescrito até ser copiado. O `registrar` e o `salvar` tentam a cópia de novo.
     fn tratar_diario_alheio(
         &mut self,
         rotulo: &str,
@@ -700,7 +816,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
                 avisos.push(AvisoLocal::SemProtecao {
                     motivo: format!(
                         "o diário de recuperação não pôde ser guardado de lado ({erro}); \
-                         ele não será sobrescrito até o próximo salvar"
+                         ele não será sobrescrito até ser copiado"
                     ),
                 });
             }
@@ -970,5 +1086,15 @@ fn io_erro(operacao: OperacaoArmazenamento, nome: &str, erro: io::Error) -> Erro
         operacao,
         nome: nome.to_owned(),
         mensagem: erro.to_string(),
+    }
+}
+
+/// O erro de uma troca que não pôde ser confirmada: `Armazenamento` com `Ler` e a mensagem
+/// "troca incerta". A interface reconhece pela mensagem e pede um novo `salvar`.
+fn incerta(nome: &str, motivo: impl std::fmt::Display) -> Erro {
+    Erro::Armazenamento {
+        operacao: OperacaoArmazenamento::Ler,
+        nome: nome.to_owned(),
+        mensagem: format!("troca incerta: {motivo}"),
     }
 }

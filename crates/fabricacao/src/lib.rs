@@ -23,6 +23,7 @@ pub mod dxf;
 pub mod etiquetas;
 pub mod exportar;
 pub mod lista;
+pub mod maquina;
 pub(crate) mod pdf;
 pub mod peca;
 pub mod perfil;

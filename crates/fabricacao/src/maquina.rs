@@ -649,4 +649,106 @@ mod testes {
         let campos: Vec<String> = p.validar().into_iter().map(|e| e.campo).collect();
         assert_eq!(campos, ["maquina.mesa.tamanho_x"]);
     }
+
+    #[test]
+    fn perfis_de_fabrica_continuam_sem_maquina() {
+        let perfis = crate::perfil::perfis_de_fabrica();
+        assert_eq!(perfis.len(), 3);
+        for p in &perfis {
+            assert!(p.maquina.is_none(), "{}", p.identificacao.nome);
+            // A chave `maquina` do JSON (não confundir com `"tipo": "maquina"`).
+            let json: serde_json::Value = serde_json::from_str(&p.para_json()).expect("json");
+            assert!(json.get("maquina").is_none(), "{}", p.identificacao.nome);
+        }
+    }
+
+    #[test]
+    fn json_antigo_sem_maquina_abre_sem_cadastro_e_regrava_igual() {
+        for p in crate::perfil::perfis_de_fabrica() {
+            let json = p.para_json();
+            let lido: crate::perfil::Perfil = serde_json::from_str(&json).expect("ler");
+            assert!(lido.maquina.is_none(), "{}", p.identificacao.nome);
+            assert_eq!(lido.para_json(), json, "{}", p.identificacao.nome);
+        }
+    }
+
+    #[test]
+    fn perfil_com_maquina_faz_ida_e_volta() {
+        let mut p = crate::perfil::perfis_de_fabrica().remove(2);
+        p.maquina = Some(crate::testes_comuns::cadastro_de_maquina());
+        let json = p.para_json();
+        let valor: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert!(valor.get("maquina").is_some(), "o cadastro vai ao JSON");
+        let lido: crate::perfil::Perfil = serde_json::from_str(&json).expect("ler");
+        assert_eq!(lido, p);
+        assert_eq!(lido.para_json(), json);
+    }
+
+    #[test]
+    fn campos_com_padrao_quando_ausentes_no_json() {
+        // Sem `comprimento_da_chapa_em` a mesa usa X; sem `usos` a fresa serve a tudo.
+        let json = serde_json::json!({
+            "mesa": {
+                "tamanho_x": 2440.0,
+                "tamanho_y": 1220.0,
+                "origem": "inferior_esquerdo",
+                "zero_z": "topo_da_chapa",
+                "altura_segura": 10.0,
+                "entrada_maxima_na_mesa": 0.0
+            },
+            "troca_automatica": false,
+            "ferramentas": [{
+                "posicao": 1,
+                "nome": "Fresa 6",
+                "tipo": "fresa",
+                "diametro": 6.0,
+                "comprimento_util": 22.0,
+                "profundidade_por_passada": 5.0,
+                "avanco_de_entrada": 3000,
+                "avanco_de_corte": 6000,
+                "rotacao": 18000
+            }]
+        });
+        let cfg: ConfigMaquina = serde_json::from_value(json).expect("ler");
+        assert_eq!(cfg.mesa.comprimento_da_chapa_em, EixoDaMesa::X);
+        assert!(cfg.ferramentas[0].usos.is_empty());
+        assert!(aceita(&cfg));
+    }
+
+    #[test]
+    fn documento_do_perfil_de_maquina_tem_exemplo_valido() {
+        const DOCUMENTO: &str = include_str!("../../../docs/perfil-de-maquina.md");
+        assert!(
+            DOCUMENTO.contains("ILUSTRATIVO"),
+            "o exemplo precisa dizer que é ilustrativo"
+        );
+        let partes: Vec<&str> = DOCUMENTO.split("```json").collect();
+        assert_eq!(partes.len(), 2, "um bloco ```json só");
+        let bloco = partes[1].split("```").next().expect("fim do bloco");
+        let cfg: ConfigMaquina = serde_json::from_str(bloco).expect("o exemplo é um ConfigMaquina");
+        assert!(aceita(&cfg), "{:?}", campos_de(&cfg));
+        // O documento cobre cada campo do cadastro.
+        for campo in [
+            "tamanho_x",
+            "tamanho_y",
+            "origem",
+            "comprimento_da_chapa_em",
+            "zero_z",
+            "altura_segura",
+            "entrada_maxima_na_mesa",
+            "troca_automatica",
+            "posicao",
+            "nome",
+            "tipo",
+            "diametro",
+            "comprimento_util",
+            "profundidade_por_passada",
+            "avanco_de_entrada",
+            "avanco_de_corte",
+            "rotacao",
+            "usos",
+        ] {
+            assert!(DOCUMENTO.contains(campo), "falta {campo} no documento");
+        }
+    }
 }

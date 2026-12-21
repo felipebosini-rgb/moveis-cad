@@ -541,6 +541,39 @@ mod testes {
     }
 
     #[test]
+    fn cadastro_da_maquina_sobrevive_a_copia_edicao_e_disco() {
+        use crate::testes_comuns::cadastro_de_maquina;
+        let pasta = pasta_de_teste("maquina");
+        let mut c = CatalogoDePerfis::novo();
+        // Edição: o editor clona o perfil, muda o que for preciso e salva com o mesmo nome.
+        let mut editado = c
+            .duplicar(&nome_de_fabrica(), "Serraria CNC")
+            .expect("duplica");
+        assert!(editado.maquina.is_none());
+        editado.maquina = Some(cadastro_de_maquina());
+        editado.identificacao.saidas.dxf = true;
+        c.salvar(editado).expect("salva a edição");
+        let buscado = c.buscar("Serraria CNC").expect("existe");
+        assert_eq!(buscado.maquina, Some(cadastro_de_maquina()));
+        // Duplicar um perfil que já tem cadastro leva o cadastro junto.
+        c.duplicar("Serraria CNC", "Copia CNC").expect("copia");
+        assert_eq!(
+            c.buscar("Copia CNC").and_then(|p| p.maquina.clone()),
+            Some(cadastro_de_maquina())
+        );
+        // Gravar e ler de volta não perde o cadastro.
+        c.gravar_em(&pasta).expect("grava");
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert!(lido.problemas().is_empty(), "{:?}", lido.problemas());
+        assert_eq!(lido, c);
+        assert_eq!(
+            lido.buscar("Serraria CNC").and_then(|p| p.maquina.clone()),
+            Some(cadastro_de_maquina())
+        );
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
     fn gravar_e_carregar_fazem_ida_e_volta() {
         let pasta = pasta_de_teste("ida-volta");
         let mut c = CatalogoDePerfis::novo();

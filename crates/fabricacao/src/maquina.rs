@@ -49,6 +49,7 @@ pub const NOME_MAXIMO_FERRAMENTA: usize = 40;
 
 /// Cadastro da máquina CNC: a mesa, o magazine e as ferramentas.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigMaquina {
     pub mesa: Mesa,
     /// Troca automática de ferramenta (magazine). Falso = o operador troca à mão.
@@ -59,6 +60,7 @@ pub struct ConfigMaquina {
 
 /// A mesa da máquina e onde ficam o zero e o comprimento da chapa.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Mesa {
     /// Curso útil ao longo do X da máquina.
     pub tamanho_x: Medida,
@@ -98,6 +100,7 @@ pub enum ZeroZ {
 
 /// Uma ferramenta cadastrada: broca ou fresa, com as velocidades que a máquina usa.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Ferramenta {
     /// Posição no magazine (T1 = 1), ou número que o operador reconhece sem troca automática.
     pub posicao: u32,
@@ -713,6 +716,48 @@ mod testes {
         assert_eq!(cfg.mesa.comprimento_da_chapa_em, EixoDaMesa::X);
         assert!(cfg.ferramentas[0].usos.is_empty());
         assert!(aceita(&cfg));
+    }
+
+    #[test]
+    fn chave_desconhecida_no_cadastro_e_recusada_com_o_nome() {
+        // Letra trocada no cadastro não pode sumir em silêncio: `uso` no lugar de `usos` vira
+        // a fresa que serve a tudo. O erro tem de dizer qual chave é.
+        let fresa = serde_json::json!({
+            "posicao": 1,
+            "nome": "Fresa 12 rasgo",
+            "tipo": "fresa",
+            "diametro": 12.0,
+            "comprimento_util": 22.0,
+            "profundidade_por_passada": 5.0,
+            "avanco_de_entrada": 3000,
+            "avanco_de_corte": 6000,
+            "rotacao": 18000,
+            "uso": ["rasgo"]
+        });
+        let erro = serde_json::from_value::<Ferramenta>(fresa).expect_err("`uso` não existe");
+        assert!(erro.to_string().contains("`uso`"), "{erro}");
+
+        // Chave da mesa escrita pela metade (falta `_em`): também recusada.
+        let mesa = serde_json::json!({
+            "tamanho_x": 2440.0,
+            "tamanho_y": 1220.0,
+            "origem": "inferior_esquerdo",
+            "comprimento_da_chapa": "y",
+            "zero_z": "topo_da_chapa",
+            "altura_segura": 10.0,
+            "entrada_maxima_na_mesa": 0.0
+        });
+        let erro = serde_json::from_value::<Mesa>(mesa).expect_err("chave errada da mesa");
+        assert!(
+            erro.to_string().contains("`comprimento_da_chapa`"),
+            "{erro}"
+        );
+
+        // E no topo do cadastro.
+        let mut json = serde_json::to_value(base()).expect("serializar");
+        json["troca"] = serde_json::json!(true);
+        let erro = serde_json::from_value::<ConfigMaquina>(json).expect_err("chave extra");
+        assert!(erro.to_string().contains("`troca`"), "{erro}");
     }
 
     #[test]

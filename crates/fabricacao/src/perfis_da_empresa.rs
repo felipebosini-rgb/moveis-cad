@@ -691,6 +691,45 @@ mod testes {
     }
 
     #[test]
+    fn cadastro_com_chave_errada_fica_de_fora_sem_apagar_o_arquivo() {
+        use crate::testes_comuns::cadastro_de_maquina;
+        let pasta = pasta_de_teste("chave-errada");
+        fs::create_dir_all(&pasta).expect("pasta");
+        let mut bom = perfis_de_fabrica().remove(0);
+        bom.identificacao.nome = "Bom".into();
+        fs::write(pasta.join("bom.json"), bom.para_json()).expect("bom");
+        // `uso` no lugar de `usos`: o perfil inteiro sai, os outros não.
+        let mut com_erro = bom.clone();
+        com_erro.identificacao.nome = "Com erro".into();
+        com_erro.maquina = Some(cadastro_de_maquina());
+        let json = com_erro.para_json().replace("\"usos\"", "\"uso\"");
+        assert!(json.contains("\"uso\""), "o cadastro de teste tem usos");
+        fs::write(pasta.join("com-erro.json"), &json).expect("escreve");
+
+        let mut c = CatalogoDePerfis::carregar_de(&pasta);
+        let nomes: Vec<&str> = c
+            .empresa()
+            .iter()
+            .map(|p| p.identificacao.nome.as_str())
+            .collect();
+        assert_eq!(nomes, ["Bom"]);
+        assert_eq!(c.problemas().len(), 1, "{:?}", c.problemas());
+        assert_eq!(c.problemas()[0].arquivo, "com-erro.json");
+        assert!(
+            c.problemas()[0].mensagem.contains("`uso`"),
+            "{:?}",
+            c.problemas()
+        );
+        // Gravar o catálogo não toca no arquivo com problema, e ele continua lá do mesmo jeito.
+        c.gravar_em(&pasta).expect("grava");
+        assert_eq!(
+            fs::read_to_string(pasta.join("com-erro.json")).expect("arquivo"),
+            json
+        );
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
     fn pasta_inexistente_da_catalogo_de_fabrica() {
         let pasta = pasta_de_teste("nao-existe");
         let c = CatalogoDePerfis::carregar_de(&pasta);

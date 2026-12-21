@@ -88,6 +88,18 @@ pub fn abrir_bytes_com(
     }
 }
 
+/// O aviso do `arquivo` quando a abertura usou a cópia de reserva (`.axarq.tmp`). Nesse caso o diário
+/// de outra gravação já está nela, então o aviso não diz que as alterações ficaram "sem aplicar".
+pub fn texto_do_aviso_com_reserva(aviso: &AvisoLocal) -> String {
+    match aviso {
+        AvisoLocal::DiarioDeOutraGravacao { guardado } => format!(
+            "Alterações não salvas de outra gravação já estão na cópia de reserva usada. O diário \
+             anterior ficou guardado neste iPad como “{guardado}”."
+        ),
+        outro => texto_do_aviso(outro),
+    }
+}
+
 /// O aviso do `arquivo` em português, para uma linha discreta na tela.
 pub fn texto_do_aviso(aviso: &AvisoLocal) -> String {
     match aviso {
@@ -101,6 +113,27 @@ pub fn texto_do_aviso(aviso: &AvisoLocal) -> String {
             format!("Recursos corrompidos, não carregados: {}.", nomes.len())
         }
         AvisoLocal::SemProtecao { motivo } => format!("Sem proteção de alterações: {motivo}."),
+        AvisoLocal::DiarioDeOutraGravacao { guardado } => format!(
+            "Alterações não salvas de outra gravação do projeto ficaram guardadas neste iPad como \
+             “{guardado}”, sem aplicar. O suporte técnico pode recuperá-las."
+        ),
+        AvisoLocal::DiarioDeOutraVersao { versao, guardado } => format!(
+            "Alterações não salvas de uma versão antiga do formato ({versao}) ficaram guardadas \
+             neste iPad como “{guardado}”, sem aplicar. O suporte técnico pode recuperá-las."
+        ),
+        AvisoLocal::DiarioComDefeito { guardado } => format!(
+            "Parte das alterações não salvas estava danificada. O diário original ficou guardado \
+             neste iPad como “{guardado}”; as alterações depois do dano se perderam."
+        ),
+        AvisoLocal::RecuperacaoParcial {
+            passo,
+            motivo,
+            aplicados,
+            guardado,
+        } => format!(
+            "Só {aplicados} alterações não salvas foram recuperadas: a alteração {passo} não pôde \
+             ser aplicada ({motivo}). O diário original ficou guardado neste iPad como “{guardado}”."
+        ),
         _ => "O arquivo foi aberto com um aviso.".to_owned(),
     }
 }
@@ -179,5 +212,44 @@ mod testes {
             motivo: "disco cheio".into(),
         });
         assert_eq!(texto, "Sem proteção de alterações: disco cheio.");
+    }
+
+    #[test]
+    fn aviso_do_diario_com_a_reserva_nao_diz_sem_aplicar() {
+        let aviso = AvisoLocal::DiarioDeOutraGravacao {
+            guardado: "obra.recuperacao.outra-gravacao.2026".into(),
+        };
+        let texto = texto_do_aviso_com_reserva(&aviso);
+        assert!(texto.contains("cópia de reserva"), "{texto}");
+        assert!(!texto.contains("sem aplicar"), "{texto}");
+        assert!(
+            texto.contains("“obra.recuperacao.outra-gravacao.2026”"),
+            "{texto}"
+        );
+        // Os outros avisos seguem os mesmos, com ou sem a reserva.
+        let outro = AvisoLocal::SemProtecao {
+            motivo: "disco cheio".into(),
+        };
+        assert_eq!(texto_do_aviso_com_reserva(&outro), texto_do_aviso(&outro));
+    }
+
+    #[test]
+    fn aviso_do_diario_guardado_diz_o_nome_e_que_nada_foi_aplicado() {
+        let texto = texto_do_aviso(&AvisoLocal::DiarioDeOutraGravacao {
+            guardado: "obra.recuperacao.outra-gravacao.2026".into(),
+        });
+        assert!(
+            texto.contains("“obra.recuperacao.outra-gravacao.2026”"),
+            "{texto}"
+        );
+        assert!(texto.contains("sem aplicar"), "{texto}");
+        let texto = texto_do_aviso(&AvisoLocal::RecuperacaoParcial {
+            passo: 3,
+            motivo: "linha inválida".into(),
+            aplicados: 2,
+            guardado: "obra.recuperacao.x".into(),
+        });
+        assert!(texto.starts_with("Só 2 alterações"), "{texto}");
+        assert!(texto.contains("alteração 3 não pôde"), "{texto}");
     }
 }

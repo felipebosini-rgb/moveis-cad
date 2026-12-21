@@ -111,8 +111,6 @@ pub(super) fn escrever_parametros_da_composicao(
     queue.write_buffer(uniformes, 0, bytemuck::cast_slice(&params));
 }
 
-/// A inversa da `vp` da fase A, relativa à origem da vista (o que o G-buffer e a reconstrução
-/// precisam para achar a posição de um pixel a partir da profundidade).
 /// Cria uma thread de fundo com o nome dado. No alvo wasm32 não há threads: não se exige `Send`
 /// (a tarefa captura recursos do wgpu, que não são `Send` no backend WebGPU) e a criação devolve
 /// erro, como o `spawn` da std faz em qualquer plataforma sem threads. Quem chama já trata o erro.
@@ -138,6 +136,8 @@ where
     ))
 }
 
+/// A inversa da `vp` da fase A, relativa à origem da vista (o que o G-buffer e a reconstrução
+/// precisam para achar a posição de um pixel a partir da profundidade).
 fn recorte_para_o_mundo(c: &ContextoRealista<'_>) -> crate::matematica::Mat4 {
     let vp = c.na_janela(
         &c.camera

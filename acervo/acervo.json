@@ -4712,7 +4712,14 @@
           "bytes": 1580648
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        82.5,
+        82.5,
+        200.4
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/antique_ceramic_vase_01",
@@ -4732,7 +4739,14 @@
           "bytes": 524936
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        255.0,
+        255.0,
+        439.6
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/ceramic_vase_01",
@@ -4752,7 +4766,14 @@
           "bytes": 417476
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        203.6,
+        203.6,
+        400.3
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/ceramic_vase_02",
@@ -4772,7 +4793,14 @@
           "bytes": 749176
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        218.4,
+        218.4,
+        309.2
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/ceramic_vase_04",
@@ -4792,7 +4820,14 @@
           "bytes": 595064
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        181.1,
+        181.1,
+        341.9
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/planter_pot_clay",
@@ -4812,7 +4847,14 @@
           "bytes": 1796136
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        266.0,
+        263.5,
+        221.9
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/potted_plant_02",
@@ -4832,7 +4874,14 @@
           "bytes": 2632208
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "planta",
+      "medida_mm": [
+        701.2,
+        657.4,
+        841.2
+      ],
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/potted_plant_04",
@@ -4852,7 +4901,14 @@
           "bytes": 2119832
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "planta",
+      "medida_mm": [
+        167.9,
+        184.8,
+        267.5
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/anthurium_botany_01",
@@ -4872,7 +4928,14 @@
           "bytes": 2102044
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas regravadas em JPEG 85"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas regravadas em JPEG 85",
+      "subcategoria": "planta",
+      "medida_mm": [
+        2796.1,
+        1797.8,
+        499.7
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/modern_ceiling_lamp_01",
@@ -4892,7 +4955,14 @@
           "bytes": 433620
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        431.6,
+        431.7,
+        951.6
+      ],
+      "apoio": "teto"
     },
     {
       "id": "polyhaven/desk_lamp_arm_01",
@@ -4912,7 +4982,14 @@
           "bytes": 2874264
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        201.7,
+        613.9,
+        892.6
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/brass_candleholders",
@@ -4932,7 +5009,14 @@
           "bytes": 1841624
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas reduzidas para 512 px (JPEG 80)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas reduzidas para 512 px (JPEG 80)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        1052.9,
+        364.7,
+        835.3
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/book_encyclopedia_set_01",
@@ -4952,7 +5036,14 @@
           "bytes": 2748652
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas reduzidas para 512 px (JPEG 80)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas reduzidas para 512 px (JPEG 80)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        551.3,
+        163.1,
+        237.4
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/alarm_clock_01",
@@ -4972,7 +5063,14 @@
           "bytes": 3016920
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        131.7,
+        66.7,
+        174.2
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/wall_clock",
@@ -4992,7 +5090,14 @@
           "bytes": 1561340
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        320.5,
+        47.2,
+        320.5
+      ],
+      "apoio": "parede"
     },
     {
       "id": "polyhaven/fancy_picture_frame_01",
@@ -5012,7 +5117,14 @@
           "bytes": 739640
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        603.0,
+        20.0,
+        464.1
+      ],
+      "apoio": "parede"
     },
     {
       "id": "polyhaven/hanging_picture_frame_02",
@@ -5032,7 +5144,14 @@
           "bytes": 693588
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        751.8,
+        33.1,
+        500.0
+      ],
+      "apoio": "parede"
     },
     {
       "id": "polyhaven/ornate_mirror_01",
@@ -5052,7 +5171,14 @@
           "bytes": 676260
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        486.5,
+        26.0,
+        744.2
+      ],
+      "apoio": "parede"
     },
     {
       "id": "polyhaven/tea_set_01",
@@ -5072,7 +5198,14 @@
           "bytes": 2276156
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "louca",
+      "medida_mm": [
+        918.5,
+        483.9,
+        165.0
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/wooden_bowl_01",
@@ -5092,7 +5225,14 @@
           "bytes": 1822228
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "louca",
+      "medida_mm": [
+        313.1,
+        309.1,
+        93.7
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/jug_01",
@@ -5112,7 +5252,14 @@
           "bytes": 1226796
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "louca",
+      "medida_mm": [
+        275.3,
+        167.5,
+        211.3
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/wine_bottles_01",
@@ -5132,7 +5279,14 @@
           "bytes": 1784220
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas regravadas em JPEG 85"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança); texturas regravadas em JPEG 85",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        676.3,
+        80.6,
+        331.4
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/food_apple_01",
@@ -5152,7 +5306,14 @@
           "bytes": 472828
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        97.6,
+        95.9,
+        85.4
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/wicker_basket_01",
@@ -5172,7 +5333,14 @@
           "bytes": 2729144
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        383.2,
+        295.0,
+        117.4
+      ],
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/wooden_cutting_board",
@@ -5192,7 +5360,14 @@
           "bytes": 1964736
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        449.9,
+        246.7,
+        41.3
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/sofa_02",
@@ -5212,7 +5387,14 @@
           "bytes": 425580
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        1807.2,
+        817.8,
+        709.5
+      ],
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/sofa_03",
@@ -5232,7 +5414,14 @@
           "bytes": 818172
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        2731.2,
+        925.1,
+        1118.3
+      ],
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/modern_arm_chair_01",
@@ -5252,7 +5441,14 @@
           "bytes": 2696208
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        820.3,
+        986.6,
+        1022.9
+      ],
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/mid_century_lounge_chair",
@@ -5272,7 +5468,14 @@
           "bytes": 2085980
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        1008.6,
+        1190.3,
+        1169.1
+      ],
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/Ottoman_01",
@@ -5292,7 +5495,14 @@
           "bytes": 651156
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        884.6,
+        621.1,
+        624.3
+      ],
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/dining_chair_02",
@@ -5312,7 +5522,14 @@
           "bytes": 920096
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        433.6,
+        576.4,
+        973.4
+      ],
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/wooden_stool_02",
@@ -5332,7 +5549,14 @@
           "bytes": 2654476
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        265.2,
+        183.1,
+        181.9
+      ],
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/coffee_table_round_01",
@@ -5352,7 +5576,14 @@
           "bytes": 1562152
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1301.3,
+        1301.3,
+        491.0
+      ],
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/modern_coffee_table_01",
@@ -5372,7 +5603,14 @@
           "bytes": 1330284
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        600.0,
+        1201.8,
+        390.0
+      ],
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/side_table_01",
@@ -5392,7 +5630,14 @@
           "bytes": 504300
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        550.0,
+        450.0,
+        550.7
+      ],
+      "apoio": "chao"
     },
     {
       "id": "polyhaven/Television_01",
@@ -5412,7 +5657,14 @@
           "bytes": 530224
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "eletro",
+      "medida_mm": [
+        600.0,
+        470.8,
+        456.8
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "polyhaven/classic_laptop",
@@ -5432,7 +5684,14 @@
           "bytes": 2181136
         }
       ],
-      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)"
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "eletro",
+      "medida_mm": [
+        651.9,
+        485.9,
+        542.8
+      ],
+      "apoio": "bancada"
     },
     {
       "id": "physicallybased/materiais",

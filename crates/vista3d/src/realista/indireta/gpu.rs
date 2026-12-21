@@ -2337,6 +2337,14 @@ mod testes {
         assert!(SHADER.contains("const_assert CANDIDATOS_DE_LUZ_MAXIMOS == 4u;"));
     }
 
+    /// O CI dos PRs só roda Linux: este teste segura a volta do `||` com a constante de pipeline em
+    /// `tri_em`, que o FXC do Windows compila errado (a BVH em dois bindings sai zerada).
+    #[test]
+    fn caminho_wgsl_tri_em_sem_ou_com_a_constante_de_pipeline() {
+        assert!(!SHADER.contains("!DOIS_BINDINGS ||"));
+        assert!(SHADER.contains("if (DOIS_BINDINGS) {"));
+    }
+
     /// MODELO DE CPU (sem GPU): espelha a regra de "tocadas" de `caminho.wgsl`, que não roda aqui.
     /// Um caminho conta no máximo uma vez, no primeiro objeto que toca (id 0 = nenhum). Só o WGSL
     /// vale de fato; este modelo serve para documentar e conferir a regra escrita acima.

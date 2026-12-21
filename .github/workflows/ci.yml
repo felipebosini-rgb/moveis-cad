@@ -80,7 +80,7 @@ jobs:
       # O `leitor_dwg` e o `leitor_ifc` rodam nos jobs próprios (abaixo): os testes do `leitor_dwg` compilam a `acadrust` otimizada e levaram 12 min de
       # compilação só no Windows, o que levava este job a 27 min de 30. O clippy acima continua cobrindo os dois pacotes.
       # `--no-fail-fast`: o cargo segue para os outros binários de teste quando um falha, e o log lista todas as falhas de uma vez
-      # (sem ele, uma falha no `modelo` escondia as do `vista3d` no Windows).
+      # (sem ele, uma falha no `modelo` escondia as dos pacotes seguintes no Windows).
       # No Windows o `vista3d` roda no job `vista3d_windows` (abaixo): os testes de GPU dele, no WARP, passam do tempo deste job.
       - name: Testes
         run: cargo test --workspace --locked --no-fail-fast --exclude leitor_dwg --exclude leitor_ifc ${{ runner.os == 'Windows' && '--exclude vista3d' || '' }}

@@ -344,10 +344,12 @@ fn parada_acumula_ate_o_teto_e_e_deterministica() {
 #[test]
 fn mexer_na_camera_reinicia_e_sem_mexer_continua() {
     let (_g, a) = precisa_de_compute!();
-    pula_na_placa_simulada_do_windows!(a);
     let camera = camera_do_cornell();
     let o = opcoes_cornell(true, 1024);
     let mut r = renderizador(a, cornell_de_teste(), &camera);
+    // Passadas inteiras: numa placa lenta (o WARP do Windows) a política dividiria a passada em
+    // faixas e um quadro não fecharia amostra; aqui o que se testa é reiniciar e continuar.
+    r.forcar_as_faixas_da_indireta(Some(1));
     esperar_a_bvh(&mut r, &camera, &o);
     r.definir_camera_parada(true);
     fazer_o_reinicio(&mut r, &camera, &o);

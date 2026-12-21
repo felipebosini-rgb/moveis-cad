@@ -290,9 +290,10 @@ fn densidade_do_cosseno(n_l: f32) -> f32 {
 
 // Com a BVH num binding só (`DOIS_BINDINGS` falso) não há comparação nem desvio.
 //
-// Os dois `if` aninhados, e não `if (!DOIS_BINDINGS || i < P.cfg.w)`: o naga troca a constante de
-// pipeline pelo literal e o `||` vira `if (true) { c = i < w; } else { c = true; }`, que o FXC do
-// Windows (DX12) compila errado; com a BVH em dois bindings a imagem da luz indireta saía zerada.
+// Os dois `if` aninhados, e não a condição com `||` (constante negada ou `i < P.cfg.w`): o naga
+// troca a constante de pipeline pelo literal e o `||` vira `if (true) { c = i < w; } else { c = true; }`,
+// que sai errado no DX12 do Windows (visto no WARP; o FXC ou o próprio WARP): com a BVH em dois
+// bindings a imagem da luz indireta saía zerada.
 fn tri_em(i: u32) -> Tri {
     if (DOIS_BINDINGS) {
         if (i >= P.cfg.w) {

@@ -51,30 +51,30 @@ fn ler(nome: &str) -> String {
 fn exemplo_v3_abre_e_e_igual_ao_esperado() {
     let texto = ler("projeto-v3.json");
     let lido: Projeto = projeto_de_json_v3(&texto);
-    assert_eq!(lido, esperado());
+    assert_igual_com_folga(&lido, &esperado());
     assert_eq!(lido.meta().versao_formato, VERSAO_FORMATO);
 
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
     let gravado_hoje = sem_v5(serde_json::to_value(exemplo_completo()).unwrap());
     let do_arquivo: serde_json::Value = projeto_v3_para_v16(serde_json::from_str(&texto).unwrap());
-    assert_eq!(gravado_hoje, do_arquivo);
+    assert_json_com_folga(&gravado_hoje, &do_arquivo);
 }
 
 #[test]
 fn registro_v3_abre_e_e_igual_ao_esperado() {
     let texto = ler("registro-v3.json");
     let lido: Registro = registro_de_json_v3(&texto);
-    assert_eq!(lido, registro_esperado());
+    assert_igual_com_folga(&lido, &registro_esperado());
     let gravado_hoje = sem_v5(serde_json::to_value(registro_completo()).unwrap());
     let do_arquivo: serde_json::Value = registro_v3_para_v16(serde_json::from_str(&texto).unwrap());
-    assert_eq!(gravado_hoje, do_arquivo);
+    assert_json_com_folga(&gravado_hoje, &do_arquivo);
 
     // O registro lido se aplica ao exemplo e o inverso volta.
     let mut p: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
     p.aplicar(&lido).unwrap();
     assert_ne!(p, esperado());
     p.aplicar(&lido.inverso()).unwrap();
-    assert_eq!(p, esperado());
+    assert_igual_com_folga(&p, &esperado());
 }
 
 /// A forma nova do registro (etapa 4A): o desenho 2D alterado por diferença, não o desenho
@@ -84,10 +84,10 @@ fn registro_v3_abre_e_e_igual_ao_esperado() {
 fn registro_v3_por_diferenca_abre_e_e_igual_ao_esperado() {
     let texto = ler("registro-v3-desenho-por-diferenca.json");
     let lido: Registro = registro_de_json_v3(&texto);
-    assert_eq!(lido, registro_com_diferenca_esperado());
+    assert_igual_com_folga(&lido, &registro_com_diferenca_esperado());
     let gravado_hoje = sem_v5(serde_json::to_value(registro_completo_com_diferenca()).unwrap());
     let do_arquivo: serde_json::Value = registro_v3_para_v16(serde_json::from_str(&texto).unwrap());
-    assert_eq!(gravado_hoje, do_arquivo);
+    assert_json_com_folga(&gravado_hoje, &do_arquivo);
     assert!(
         texto.contains("\"tabela\": \"diferenca_desenho\""),
         "o desenho 2D tem de estar por diferença"
@@ -95,13 +95,15 @@ fn registro_v3_por_diferenca_abre_e_e_igual_ao_esperado() {
 
     let mut p: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
     p.aplicar(&lido).unwrap();
-    // O mesmo projeto que a forma antiga dá.
+    // O mesmo projeto que a forma antiga dá. O registro antigo vem do arquivo, como o projeto: o
+    // calculado pode ter 1 ulp de diferença no Windows e não conferir com o que o projeto guarda.
     let mut q: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
-    q.aplicar(&registro_esperado()).unwrap();
+    q.aplicar(&registro_de_json_v3(&ler("registro-v3.json")))
+        .unwrap();
     assert_eq!(p, q);
     assert_ne!(p, esperado());
     p.aplicar(&lido.inverso()).unwrap();
-    assert_eq!(p, esperado());
+    assert_igual_com_folga(&p, &esperado());
 }
 
 #[test]
@@ -168,7 +170,7 @@ fn arquivo_invalido_e_recusado_ao_abrir() {
 #[test]
 fn chamada_e_variante_acrescentada_sem_mudar_o_exemplo_v3() {
     let lido: Projeto = projeto_de_json_v3(&ler("projeto-v3.json"));
-    assert_eq!(lido, esperado());
+    assert_igual_com_folga(&lido, &esperado());
     assert!(!ler("projeto-v3.json").contains("chamada"));
 
     let mut c = Chamada::default();

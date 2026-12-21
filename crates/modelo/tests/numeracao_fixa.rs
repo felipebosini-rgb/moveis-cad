@@ -307,33 +307,6 @@ fn validacao_recusa_codigo_de_ambiente_repetido() {
 
 // ------------------------------------------------------------------------------ arquivo antigo
 
-/// Caminhos em que dois JSON diferem (para a falha dizer onde, sem despejar o projeto).
-fn diferenca_de_json(
-    caminho: &str,
-    a: &serde_json::Value,
-    b: &serde_json::Value,
-    saida: &mut Vec<String>,
-) {
-    use serde_json::Value::Object;
-    match (a, b) {
-        (Object(x), Object(y)) => {
-            for chave in x
-                .keys()
-                .chain(y.keys())
-                .collect::<std::collections::BTreeSet<_>>()
-            {
-                let aqui = format!("{caminho}/{chave}");
-                match (x.get(chave), y.get(chave)) {
-                    (Some(i), Some(j)) => diferenca_de_json(&aqui, i, j, saida),
-                    (i, j) => saida.push(format!("{aqui}: {i:?} x {j:?}")),
-                }
-            }
-        }
-        _ if a != b => saida.push(format!("{caminho}: {a} x {b}")),
-        _ => {}
-    }
-}
-
 fn ler(nome: &str) -> String {
     let caminho = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/dados")
@@ -377,12 +350,9 @@ fn arquivo_de_antes_da_numeracao_fixa_abre_e_e_numerado_como_o_exemplo_de_hoje()
     esperado["meta"]["proximo_numero_movel"] = 5.into();
     esperado["moveis"][id::<Movel>(40).to_string()]["numero"] = 4.into();
     let migrado = serde_json::to_value(&antigo).unwrap();
-    let mut diferencas = Vec::new();
-    diferenca_de_json("", &migrado, &esperado, &mut diferencas);
-    assert!(
-        diferencas.is_empty(),
-        "a numeração do arquivo antigo difere da de hoje: {diferencas:#?}"
-    );
+    // Com folga só nos números: o arquivo foi gravado no Linux, e no Windows o seno e o cosseno do
+    // exemplo de hoje podem sair 1 ulp diferentes (o deslocamento da hachura do desenho 47).
+    comum::assert_json_com_folga(&migrado, &esperado);
     // Numerar de novo não faz nada.
     let (de_novo, registro) = antigo
         .transacao("de novo", |tx| Ok(tx.numerar_pendentes()))

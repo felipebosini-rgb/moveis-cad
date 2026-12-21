@@ -429,10 +429,16 @@ fn o_maquete_nao_muda_por_causa_do_realista() {
 }
 
 /// Memória de GPU que o alocador do dispositivo reservou para cada grupo de recursos do Realista,
-/// somando as alocações pelo rótulo (só o Vulkan informa; nos outros backends, `None`). Uma
+/// somando as alocações pelo rótulo (o Vulkan e o DX12 informam; nos outros backends, `None`). Uma
 /// alocação com rótulo `realista ...` que não está em nenhum grupo derruba o teste: um recurso novo
-/// precisa entrar na conta de `memoria_estimada`.
-fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::MemoriaRealista> {
+/// precisa entrar na conta de `memoria_estimada`. Devolve os bytes e, no mesmo formato, quantas
+/// alocações cada grupo tem (para a folga de alinhamento de [`confere_grupo`]).
+fn alocado_pelo_driver(
+    device: &wgpu_::Device,
+) -> Option<(
+    vista3d::realista::MemoriaRealista,
+    vista3d::realista::MemoriaRealista,
+)> {
     let relatorio = device.generate_allocator_report()?;
     let soma = |rotulos: &[&str]| -> u64 {
         relatorio
@@ -441,6 +447,13 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
             .filter(|a| rotulos.contains(&a.name.as_str()))
             .map(|a| a.size)
             .sum()
+    };
+    let conta = |rotulos: &[&str]| -> u64 {
+        relatorio
+            .allocations
+            .iter()
+            .filter(|a| rotulos.contains(&a.name.as_str()))
+            .count() as u64
     };
     let grupos: [&[&str]; 10] = [
         &[
@@ -495,31 +508,40 @@ fn alocado_pelo_driver(device: &wgpu_::Device) -> Option<vista3d::realista::Memo
             );
         }
     }
-    Some(vista3d::realista::MemoriaRealista {
-        alvos: soma(grupos[0]),
-        sombra: soma(grupos[1]),
-        ceu: soma(grupos[2]),
-        tabela_brdf: soma(grupos[3]),
-        materiais: soma(grupos[4]),
-        geometria: soma(grupos[5]),
-        uniformes: soma(grupos[6]),
-        texturas: soma(grupos[7]),
+    let por_grupo = |f: &dyn Fn(&[&str]) -> u64| vista3d::realista::MemoriaRealista {
+        alvos: f(grupos[0]),
+        sombra: f(grupos[1]),
+        ceu: f(grupos[2]),
+        tabela_brdf: f(grupos[3]),
+        materiais: f(grupos[4]),
+        geometria: f(grupos[5]),
+        uniformes: f(grupos[6]),
+        texturas: f(grupos[7]),
         texturas_guardadas: 0,
-        luzes: soma(grupos[8]),
-        espelhos: soma(grupos[9]),
+        luzes: f(grupos[8]),
+        espelhos: f(grupos[9]),
         indireta: 0,
-    })
+    };
+    Some((por_grupo(&soma), por_grupo(&conta)))
 }
 
 /// O alocado (que inclui o preenchimento do driver) nunca é menor que o estimado e, nos grupos
 /// grandes, passa dele em até 5 %; nos pequenos, em até 256 KiB (o lavapipe arredonda tudo para
-/// cima).
-fn confere_grupo(nome: &str, estimado: u64, alocado: u64) {
-    let folga = if estimado > 4 << 20 {
-        estimado / 20
+/// cima). No Windows (DX12) cada recurso ocupa um múltiplo de 64 KiB (o alinhamento de um recurso
+/// posicionado no D3D12), então lá a folga ganha 64 KiB por recurso do grupo (no CI do Windows, as
+/// luzes da cozinha pediam 2.146.734 B e o driver reservou 2.555.904 B, 39 × 64 KiB).
+fn confere_grupo(nome: &str, estimado: u64, alocado: u64, recursos: u64) {
+    let alinhamento = if cfg!(windows) {
+        recursos * (64 << 10)
     } else {
-        256 << 10
+        0
     };
+    let folga = alinhamento
+        + if estimado > 4 << 20 {
+            estimado / 20
+        } else {
+            256 << 10
+        };
     assert!(
         alocado >= estimado.saturating_sub(estimado / 100) && alocado <= estimado + folga,
         "{nome}: estimado {estimado} B, alocado pelo driver {alocado} B"
@@ -585,17 +607,22 @@ fn a_memoria_estimada_bate_com_o_que_o_driver_alocou() {
         assert!(rastreada.total() > 1_000_000);
         // O que o driver reservou de fato (Vulkan).
         match alocado_pelo_driver(&device) {
-            Some(d) => {
-                confere_grupo("alvos", estimada.alvos, d.alvos);
-                confere_grupo("sombra", estimada.sombra, d.sombra);
-                confere_grupo("céu", estimada.ceu, d.ceu);
-                confere_grupo("tabela BRDF", estimada.tabela_brdf, d.tabela_brdf);
-                confere_grupo("materiais", estimada.materiais, d.materiais);
-                confere_grupo("geometria", estimada.geometria, d.geometria);
-                confere_grupo("texturas", estimada.texturas, d.texturas);
-                confere_grupo("uniformes", estimada.uniformes, d.uniformes);
-                confere_grupo("luzes", estimada.luzes, d.luzes);
-                confere_grupo("espelhos", estimada.espelhos, d.espelhos);
+            Some((d, n)) => {
+                confere_grupo("alvos", estimada.alvos, d.alvos, n.alvos);
+                confere_grupo("sombra", estimada.sombra, d.sombra, n.sombra);
+                confere_grupo("céu", estimada.ceu, d.ceu, n.ceu);
+                confere_grupo(
+                    "tabela BRDF",
+                    estimada.tabela_brdf,
+                    d.tabela_brdf,
+                    n.tabela_brdf,
+                );
+                confere_grupo("materiais", estimada.materiais, d.materiais, n.materiais);
+                confere_grupo("geometria", estimada.geometria, d.geometria, n.geometria);
+                confere_grupo("texturas", estimada.texturas, d.texturas, n.texturas);
+                confere_grupo("uniformes", estimada.uniformes, d.uniformes, n.uniformes);
+                confere_grupo("luzes", estimada.luzes, d.luzes, n.luzes);
+                confere_grupo("espelhos", estimada.espelhos, d.espelhos, n.espelhos);
             }
             None => eprintln!(
                 "AVISO: o backend não informa as alocações; só a soma interna foi conferida"

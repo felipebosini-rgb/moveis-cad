@@ -325,6 +325,9 @@ fn cena_compoe_movel_girado_com_chapa_girada() {
     let chapa = projeto.obter(c.fina).unwrap();
     let movel = projeto.obter(c.movel).unwrap();
     let local = [1000.0, 600.0, 18.0];
-    let esperado = movel.posicao.aplicar(chapa.posicao.aplicar(local));
+    // A posição do móvel é relativa ao piso do ambiente: a da obra soma a cota (zero no térreo).
+    let esperado = projeto
+        .posicao_do_movel_na_obra(movel)
+        .aplicar(chapa.posicao.aplicar(local));
     assert!(o.malha.posicoes.iter().any(|p| proximo(*p, esperado)));
 }

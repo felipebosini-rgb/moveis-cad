@@ -596,17 +596,17 @@ fn na_chapa_mm(c: &Colocada, (x, y): Ponto) -> Ponto {
     (mm(x), mm(y))
 }
 
-/// A fresa de uma área (rasgo ou rebaixo): a primeira do uso que cabe na área (diâmetro até
-/// `largura`, em mm) e tem comprimento para a profundidade. Sem fresa do uso, `FB018`; se todas
-/// são mais largas que a área, `FB019`.
-fn fresa_de_area<'a>(
+/// As fresas do uso que cabem numa área (rasgo ou rebaixo), na ordem do cadastro: diâmetro até
+/// `largura` (mm) e comprimento para a profundidade. Sem fresa do uso, `FB018`; se todas são mais
+/// largas que a área, `FB019`; se nenhuma tem comprimento, `FB018`.
+fn fresas_de_area<'a>(
     ctx: &Ctx<'a>,
     uso: UsoDaFresa,
     largura: f64,
     prof: i64,
     peca: &str,
     nome: &str,
-) -> Result<&'a Ferramenta, ErroTrajetoria> {
+) -> Result<Vec<&'a Ferramenta>, ErroTrajetoria> {
     let fresas: Vec<&Ferramenta> = ctx.maquina.fresas_para(uso).collect();
     if fresas.is_empty() {
         return Err(ErroTrajetoria::SemFerramenta {
@@ -628,17 +628,59 @@ fn fresa_de_area<'a>(
             ),
         });
     }
-    cabem
+    let servem: Vec<&Ferramenta> = cabem
         .into_iter()
-        .find(|f| i64::from(f.comprimento_util.um()) >= prof)
-        .ok_or_else(|| ErroTrajetoria::SemFerramenta {
+        .filter(|f| i64::from(f.comprimento_util.um()) >= prof)
+        .collect();
+    if servem.is_empty() {
+        return Err(ErroTrajetoria::SemFerramenta {
             peca: peca.to_owned(),
             operacao: nome.to_owned(),
             motivo: format!(
                 "nenhuma fresa do {nome} tem comprimento para {} mm",
                 mm(prof)
             ),
-        })
+        });
+    }
+    Ok(servem)
+}
+
+/// Varredura de um rasgo ou rebaixo: a primeira fresa do uso (ver [`fresas_de_area`]) que a
+/// varredura alcança a área. Se nenhuma alcança, o `FB019` da última tentativa.
+#[allow(clippy::too_many_arguments)]
+fn varrer_area(
+    ctx: &Ctx,
+    uso: UsoDaFresa,
+    largura: f64,
+    prof: i64,
+    peca: &str,
+    nome: &str,
+    tipo: TipoDeOperacao,
+    area: &[Ponto],
+    retangulo: &[Ponto],
+    horario: bool,
+) -> Result<Operacao, ErroTrajetoria> {
+    let mut ultimo = None;
+    for fresa in fresas_de_area(ctx, uso, largura, prof, peca, nome)? {
+        let v = Varredura {
+            tipo,
+            peca,
+            area,
+            retangulo,
+            prof,
+            horario,
+        };
+        match varredura::operacao(ctx, fresa, v) {
+            Ok(op) => return Ok(op),
+            Err(erro @ ErroTrajetoria::Geometria { .. }) => ultimo = Some(erro),
+            Err(erro) => return Err(erro),
+        }
+    }
+    Err(ultimo.unwrap_or_else(|| ErroTrajetoria::SemFerramenta {
+        peca: peca.to_owned(),
+        operacao: nome.to_owned(),
+        motivo: "nenhuma fresa do uso alcança a área".to_owned(),
+    }))
 }
 
 /// Os rasgos e rebaixos da face principal de uma peça, na ordem da peça. Os de outras faces ficam
@@ -661,23 +703,22 @@ fn rebaixos_e_rasgos_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, E
             } if *face == Face::Principal => {
                 let prof = i64::from(profundidade.um());
                 let larg = mm(i64::from(largura.um()));
-                let ferramenta = fresa_de_area(ctx, UsoDaFresa::Rasgo, larg, prof, &peca, "rasgo")?;
                 let area: Vec<Ponto> =
                     varredura::retangulo_do_rasgo(ponto_mm(de), ponto_mm(ate), larg)
                         .into_iter()
                         .map(|p| na_chapa_mm(c, p))
                         .collect();
-                ops.push(varredura::operacao(
+                ops.push(varrer_area(
                     ctx,
-                    ferramenta,
-                    Varredura {
-                        tipo: TipoDeOperacao::Rasgo,
-                        peca: &peca,
-                        area: &area,
-                        retangulo: &retangulo,
-                        prof,
-                        horario,
-                    },
+                    UsoDaFresa::Rasgo,
+                    larg,
+                    prof,
+                    &peca,
+                    "rasgo",
+                    TipoDeOperacao::Rasgo,
+                    &area,
+                    &retangulo,
+                    horario,
                 )?);
             }
             Usinagem::Rebaixo {
@@ -693,20 +734,18 @@ fn rebaixos_e_rasgos_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, E
                     |(a, b, cc, d), &(x, y)| (a.min(x), b.min(y), cc.max(x), d.max(y)),
                 );
                 let menor_lado = (x1 - x0).min(y1 - y0);
-                let ferramenta =
-                    fresa_de_area(ctx, UsoDaFresa::Rebaixo, menor_lado, prof, &peca, "rebaixo")?;
                 let area: Vec<Ponto> = da_peca.into_iter().map(|p| na_chapa_mm(c, p)).collect();
-                ops.push(varredura::operacao(
+                ops.push(varrer_area(
                     ctx,
-                    ferramenta,
-                    Varredura {
-                        tipo: TipoDeOperacao::Rebaixo,
-                        peca: &peca,
-                        area: &area,
-                        retangulo: &retangulo,
-                        prof,
-                        horario,
-                    },
+                    UsoDaFresa::Rebaixo,
+                    menor_lado,
+                    prof,
+                    &peca,
+                    "rebaixo",
+                    TipoDeOperacao::Rebaixo,
+                    &area,
+                    &retangulo,
+                    horario,
                 )?);
             }
             _ => {}

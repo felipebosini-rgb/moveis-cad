@@ -11,14 +11,24 @@
 //!
 //! Largura igual à da fresa: a área não tem interior para voltas. A parede vai 10 µm para dentro,
 //! e as duas paredes deixam uma volta só, pelo meio do rasgo, que corta a largura toda.
+//!
+//! Área que a fresa alcança (`FB019`): a varredura corta a abertura da área (erosão pelo raio,
+//! dilatação pelo raio). A diferença para a área pedida só pode ser o canto convexo que a fresa
+//! redonda deixa, pela fórmula `r²·(tan(d/2) − d/2)` (d é o giro do canto), mais a tolerância da
+//! parede. Um gargalo mais estreito que a fresa fica de fora dessa conta e recusa a fresa.
 
 use super::contorno::{self, AREA_MINIMA_MM2, Laco, Ponto, mm, percorrer, um};
 use super::{Ctx, ErroTrajetoria, Movimento, Operacao, TipoDeOperacao, recorte};
 use crate::maquina::Ferramenta;
-use cavalier_contours::polyline::{BooleanOp, PlineSource, Polyline};
+use cavalier_contours::polyline::{
+    BooleanOp, PlineOrientation, PlineSource, PlineSourceMut, Polyline,
+};
 
 /// Quanto a parede pode recuar (mm) para a volta caber numa área da largura da fresa: 10 µm.
 pub(crate) const TOLERANCIA_MM: f64 = 0.01;
+
+/// Folga fixa (mm²) da conta da abertura, além do recuo da parede (ver `operacao`).
+const TOLERANCIA_AREA_MM2: f64 = 1.0;
 
 /// Limite de voltas, por segurança: uma área maior que isso não é de peça.
 const VOLTAS_MAXIMAS: usize = 100_000;
@@ -51,6 +61,95 @@ pub(crate) fn voltas(
         return por_nivel.into_iter().rev().flatten().collect();
     }
     Vec::new()
+}
+
+/// A polilinha no sentido anti-horário (o deslocamento só vale nele).
+fn anti_horario(pl: &Polyline<f64>) -> Polyline<f64> {
+    let mut ccw = pl.clone();
+    if ccw.orientation() == PlineOrientation::Clockwise {
+        ccw.invert_direction_mut();
+    }
+    ccw
+}
+
+/// Área (mm²) que a fresa de raio `raio` alcança dentro de `area`: a erosão pelo raio (o centro da
+/// fresa fica a um raio da parede; as voltas são essa erosão) seguida da dilatação pelo raio. Sem
+/// interior nessa conta, a parede vai `TOLERANCIA_MM` para dentro, como nas voltas.
+pub(crate) fn area_alcancada(area: &Polyline<f64>, raio: f64) -> f64 {
+    let ccw = anti_horario(area);
+    for parede in [raio, raio - TOLERANCIA_MM] {
+        let erodidas: Vec<Polyline<f64>> = ccw
+            .parallel_offset(parede)
+            .into_iter()
+            .filter(|s| s.area().abs() > AREA_MINIMA_MM2)
+            .collect();
+        if erodidas.is_empty() {
+            continue;
+        }
+        let dilatadas: Vec<Polyline<f64>> = erodidas
+            .iter()
+            .flat_map(|e| {
+                anti_horario(e)
+                    .parallel_offset(-raio)
+                    .into_iter()
+                    .filter(|d| d.area().abs() > AREA_MINIMA_MM2)
+                    .map(|d| anti_horario(&d))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        return area_da_uniao(dilatadas);
+    }
+    0.0
+}
+
+/// Área (mm²) da união das formas: funde as que se sobrepõem até não sobrar par sobreposto (a
+/// erosão pode separar a área em partes cujas dilatações se cruzam).
+fn area_da_uniao(mut formas: Vec<Polyline<f64>>) -> f64 {
+    let mut trocou = true;
+    while trocou {
+        trocou = false;
+        'pares: for i in 0..formas.len() {
+            for j in (i + 1)..formas.len() {
+                let u = formas[i].boolean(&formas[j], BooleanOp::Or);
+                if u.pos_plines.len() == 1 && u.neg_plines.is_empty() {
+                    formas[i] = anti_horario(&u.pos_plines[0].pline);
+                    formas.swap_remove(j);
+                    trocou = true;
+                    break 'pares;
+                }
+            }
+        }
+    }
+    formas.iter().map(|f| f.area().abs()).sum()
+}
+
+/// Perímetro (mm) de uma polilinha de segmentos retos.
+fn perimetro(pl: &Polyline<f64>) -> f64 {
+    let v: Vec<Ponto> = pl.vertex_data.iter().map(|p| (p.x, p.y)).collect();
+    let n = v.len();
+    (0..n)
+        .map(|i| (v[(i + 1) % n].0 - v[i].0).hypot(v[(i + 1) % n].1 - v[i].1))
+        .sum()
+}
+
+/// Área (mm²) que a fresa redonda não alcança nos cantos convexos de `pl` (anti-horário): cada canto
+/// de giro `d` (radianos) deixa `r²·(tan(d/2) − d/2)`, que é o canto de ângulo interno `π − d`.
+fn area_dos_cantos(pl: &Polyline<f64>, raio: f64) -> f64 {
+    let v: Vec<Ponto> = pl.vertex_data.iter().map(|p| (p.x, p.y)).collect();
+    let n = v.len();
+    (0..n)
+        .map(|i| {
+            let (p, c, q) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
+            let (ax, ay) = (c.0 - p.0, c.1 - p.1);
+            let (bx, by) = (q.0 - c.0, q.1 - c.1);
+            let giro = (ax * by - ay * bx).atan2(ax * bx + ay * by);
+            if giro > 0.0 {
+                raio * raio * ((giro / 2.0).tan() - giro / 2.0)
+            } else {
+                0.0
+            }
+        })
+        .sum()
 }
 
 /// Os anéis de cada nível (parede mais `k` passos), da parede para dentro.
@@ -319,6 +418,19 @@ pub(crate) fn operacao(
             "a área não tem superfície para varrer".to_owned(),
         ));
     }
+    // A fresa só cobre a abertura da área: a parte pedida que ela não alcança tem de ser só o canto
+    // convexo da fórmula (e a folga da parede). Um gargalo mais estreito que a fresa cai aqui.
+    let pedida = pl.area().abs();
+    let perda = pedida - area_alcancada(&pl, raio);
+    let folga = TOLERANCIA_AREA_MM2 + 2.0 * TOLERANCIA_MM * perimetro(&pl);
+    let cantos = area_dos_cantos(&anti_horario(&pl), raio);
+    if perda > cantos + folga {
+        return Err(geometria(format!(
+            "a fresa de {} mm não alcança {:.1} mm² da área: a área tem um gargalo mais estreito que a fresa",
+            raio * 2.0,
+            perda - cantos
+        )));
+    }
     let voltas = voltas(&pl, raio, passo(ctx, f), v.horario, ctx.alivio_de_canto);
     if voltas.is_empty() {
         return Err(geometria(format!(
@@ -332,4 +444,25 @@ pub(crate) fn operacao(
         peca: peca.to_owned(),
         movimentos: movimentos(ctx, f, &voltas, v.prof),
     })
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// Um quadrado de 20 mm: a abertura pela fresa de raio 4 mm perde só os quatro cantos, e o que
+    /// perde é a fórmula `r²·(tan(d/2) − d/2)` com d = π/2 em cada um.
+    #[test]
+    fn quadrado_perde_so_os_quatro_cantos_da_formula() {
+        let quadrado = contorno::poligono(&[(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)]);
+        let r = 4.0;
+        let previsto = 4.0 * r * r * (1.0 - std::f64::consts::FRAC_PI_4);
+        let perda = quadrado.area().abs() - area_alcancada(&quadrado, r);
+        assert!(
+            (perda - previsto).abs() < 1e-3,
+            "perda {perda}, previsto {previsto}"
+        );
+        let cantos = area_dos_cantos(&anti_horario(&quadrado), r);
+        assert!((cantos - previsto).abs() < 1e-9, "cantos {cantos}");
+    }
 }

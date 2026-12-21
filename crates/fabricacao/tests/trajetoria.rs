@@ -10,6 +10,7 @@ use comum::{cadastro_de_maquina, mm, projeto_com_ferragem, projeto_de_uma_peca};
 fn um(v: f64) -> i64 {
     (v * 1000.0).round() as i64
 }
+use fabricacao::maquina::{Ferramenta, TipoFerramenta, UsoDaFresa};
 use fabricacao::perfil::ConfigNesting;
 use fabricacao::trajetoria::{
     Movimento, Operacao, TipoDeOperacao, Trajetorias, trajetorias_do_projeto,
@@ -1063,4 +1064,75 @@ fn plano_de_serra_sem_nesting_nao_gera_trajetoria() {
     let t = trajetorias_do_projeto(&projeto, &p);
     assert_eq!(erros(&t), ["PF002"], "{:?}", t.verificacoes);
     assert!(t.chapas.is_empty());
+}
+
+/// Haltere: dois quadrados de 40 mm ligados por um gargalo de `gargalo` mm (no meio, na altura).
+fn haltere(gargalo: f64) -> Vec<(f64, f64)> {
+    let meio = 40.0;
+    let (a, b) = (meio - gargalo / 2.0, meio + gargalo / 2.0);
+    vec![
+        (20.0, 20.0),
+        (60.0, 20.0),
+        (60.0, a + 20.0),
+        (100.0, a + 20.0),
+        (100.0, 20.0),
+        (140.0, 20.0),
+        (140.0, 60.0),
+        (100.0, 60.0),
+        (100.0, b + 20.0),
+        (60.0, b + 20.0),
+        (60.0, 60.0),
+        (20.0, 60.0),
+    ]
+}
+
+#[test]
+fn rebaixo_em_haltere_com_gargalo_mais_estreito_que_a_fresa_e_fb019() {
+    // Gargalo de 3 mm: a fresa de 8 mm (a única do rebaixo) não passa por ele.
+    let projeto = projeto_de_uma_peca(vec![rebaixo(&haltere(3.0), 5.0)], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert_eq!(erros(&t), ["FB019"], "{:?}", t.verificacoes);
+    assert!(t.chapas.is_empty());
+}
+
+#[test]
+fn rebaixo_em_haltere_passa_pela_proxima_fresa_do_uso_antes_de_recusar() {
+    // Gargalo de 6 mm: a fresa de 8 mm não passa, mas uma de 4 mm do mesmo uso (depois dela no
+    // cadastro) passa. A fresa é a de 4 mm, e não há FB019.
+    let projeto = projeto_de_uma_peca(vec![rebaixo(&haltere(6.0), 5.0)], 200.0, 150.0, 18.0);
+    let mut p = perfil();
+    let maquina = p.maquina.as_mut().expect("maquina");
+    maquina.ferramentas.push(Ferramenta {
+        posicao: 6,
+        nome: "Fresa 4 rebaixo".into(),
+        tipo: TipoFerramenta::Fresa,
+        diametro: mm(4.0),
+        comprimento_util: mm(20.0),
+        profundidade_por_passada: mm(5.0),
+        avanco_de_entrada: 3_000,
+        avanco_de_corte: 6_000,
+        rotacao: 18_000,
+        usos: vec![UsoDaFresa::Rebaixo],
+    });
+    let t = trajetorias_do_projeto(&projeto, &p);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let rebaixos = do_tipo(&t, TipoDeOperacao::Rebaixo);
+    assert_eq!(rebaixos.len(), 1);
+    assert_eq!(rebaixos[0].ferramenta, 6, "a fresa de 4 mm é a que passa");
+}
+
+#[test]
+fn rebaixo_em_l_comum_passa() {
+    let l = [
+        (20.0, 20.0),
+        (120.0, 20.0),
+        (120.0, 50.0),
+        (50.0, 50.0),
+        (50.0, 120.0),
+        (20.0, 120.0),
+    ];
+    let projeto = projeto_de_uma_peca(vec![rebaixo(&l, 5.0)], 200.0, 150.0, 18.0);
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    assert_eq!(do_tipo(&t, TipoDeOperacao::Rebaixo).len(), 1);
 }

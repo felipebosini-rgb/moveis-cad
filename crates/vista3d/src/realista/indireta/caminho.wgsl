@@ -53,7 +53,8 @@ fn dim_do_ponto_da_luz(c: u32) -> u32 {
 
 // Constantes de pipeline (o Rust as passa ao criar o pipeline; ver `gpu.rs`). O grupo de trabalho é
 // `LADO_X x LADO_Y` (medido no B3: 8 x 8, 8 x 4 e 16 x 8). `DOIS_BINDINGS` não é usada no shader
-// (ver `tri_em`); fica declarada porque o Rust a passa a cada pipeline.
+// (ver `tri_em`); fica declarada porque o Rust a passa nos pipelines da passada, e sem ela o naga
+// recusa a constante (`NotFound`).
 override LADO_X: u32 = 8;
 override LADO_Y: u32 = 8;
 override DOIS_BINDINGS: bool = true;

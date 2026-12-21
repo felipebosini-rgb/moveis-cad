@@ -11,3 +11,4 @@ target/
 /acervo/objetos/
 /acervo/valores/
 __pycache__/
+/crates/web/dist/

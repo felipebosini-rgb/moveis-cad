@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="utf-8">
+    <!-- iPad: sem zoom da página (o pinça é da planta, não da página). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+    <title>Axiordos Arq</title>
+    <meta name="description" content="Abre projetos .axarq do Axiordos Arq no iPad.">
+    <meta name="theme-color" content="#15434d">
+
+    <!-- PWA no iPad: instalar na tela inicial, abrir em tela cheia. -->
+    <link rel="manifest" href="manifest.webmanifest">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="Axiordos Arq">
+    <meta name="mobile-web-app-capable" content="yes">
+    <link rel="apple-touch-icon" sizes="180x180" href="icones/apple-touch-icon-180.png">
+    <link rel="icon" type="image/png" sizes="192x192" href="icones/icone-192.png">
+
+    <link data-trunk rel="copy-file" href="manifest.webmanifest">
+    <link data-trunk rel="copy-file" href="sw.js">
+    <link data-trunk rel="copy-dir" href="icones">
+    <link data-trunk rel="rust" data-wasm-opt="z">
+
+    <style>
+        :root {
+            color-scheme: light;
+            --azul: #15434d;
+            --creme: #f7f2e9;
+            --ouro: #c9a86a;
+            --texto: #1d1d1b;
+        }
+        * { box-sizing: border-box; }
+        html, body {
+            margin: 0;
+            height: 100%;
+            background: var(--creme);
+            color: var(--texto);
+            font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+            font-size: 18px;
+            -webkit-text-size-adjust: 100%;
+            overscroll-behavior: none;
+            /* Corta o zoom de toque duplo fora da planta (o Safari ignora user-scalable=no). */
+            touch-action: manipulation;
+        }
+        body {
+            display: flex;
+            flex-direction: column;
+            padding-top: env(safe-area-inset-top);
+            padding-left: env(safe-area-inset-left);
+            padding-right: env(safe-area-inset-right);
+        }
+        .barra {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 12px 16px;
+            background: var(--azul);
+            color: var(--creme);
+        }
+        .barra h1 { font-size: 22px; margin: 0; font-weight: 700; }
+        .botao {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 44px;
+            min-width: 44px;
+            padding: 0 18px;
+            border-radius: 10px;
+            background: var(--ouro);
+            color: var(--azul);
+            font-weight: 700;
+            font-size: 17px;
+            cursor: pointer;
+            overflow: hidden;
+        }
+        .botao.secundario {
+            background: transparent;
+            border: 2px solid var(--azul);
+            color: var(--azul);
+        }
+        .escolher {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            opacity: 0;
+            cursor: pointer;
+            font-size: 0;
+        }
+        .corpo {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            padding: 16px;
+            padding-bottom: 72px;
+            min-height: 0;
+        }
+        .inicio p { font-size: 19px; line-height: 1.4; margin: 24px 0 0; max-width: 42em; }
+        .aviso { color: #5a5a55; font-size: 17px; }
+        .erro {
+            margin: 0;
+            padding: 14px 16px;
+            border-left: 6px solid #b3261e;
+            background: #fff;
+            color: #7a1712;
+            font-size: 18px;
+            line-height: 1.4;
+        }
+        .avisos { margin: 0; font-size: 15px; color: #5a5a55; }
+        .resumo h2 { font-size: 20px; margin: 0 0 8px; }
+        .resumo dl { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }
+        .resumo .linha { display: contents; }
+        .resumo dt { color: #5a5a55; }
+        .resumo dd { margin: 0; font-weight: 600; text-align: right; }
+        .planta-secao { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 360px; }
+        .planta-nivel { margin: 0; font-size: 20px; }
+        .planta-barra { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+        .dica { margin: 0; font-size: 16px; color: #5a5a55; }
+        /* Só a área do desenho recebe os gestos: a página não rola nem dá zoom por ali. */
+        .palco {
+            position: relative;
+            flex: 1;
+            min-height: 320px;
+            overflow: hidden;
+            touch-action: none;
+            -webkit-user-select: none;
+            user-select: none;
+            background: #fff;
+            border: 1px solid #d8d2c4;
+            border-radius: 10px;
+        }
+        .lamina {
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 100%;
+            height: 100%;
+            transform-origin: 0 0;
+        }
+        .planta-img {
+            display: block;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            pointer-events: none;
+        }
+        .rodape {
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+            background: #ebe4d4;
+            color: var(--azul);
+            font-size: 16px;
+            font-weight: 600;
+            text-align: center;
+            border-top: 1px solid #d8d2c4;
+        }
+    </style>
+</head>
+<body>
+    <noscript>Este programa precisa de JavaScript para abrir o projeto.</noscript>
+
+    <!-- Registro do service worker: depois da primeira visita, a casca abre sem internet. -->
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', function () {
+                navigator.serviceWorker.register('sw.js').catch(function (erro) {
+                    console.error('Service worker não registrado:', erro);
+                });
+            });
+        }
+    </script>
+</body>
+</html>

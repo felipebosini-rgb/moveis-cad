@@ -16,7 +16,6 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use leptos::__reexports::send_wrapper::SendWrapper;
 use leptos::html;
 use leptos::prelude::*;
 use modelo::Projeto;
@@ -31,7 +30,7 @@ use vista3d::{
     camera_isometrica_para,
 };
 
-use crate::orbita::{GestosOrbita, Orbita, direcao_do_olho, tamanho_do_alvo};
+use crate::orbita::{GestosOrbita, Medidas, Orbita, direcao_do_olho, tamanho_do_alvo};
 
 /// O mesmo passe de cópia para qualquer formato de tela: lê a textura de cor pixel a pixel (a
 /// mesma resolução, então não há filtro) e escreve no quadro da tela. Um triângulo cobre a tela.
@@ -92,7 +91,44 @@ struct Gpu {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+        // Antes de destruir: a perda de propósito não deve mexer na tela (o gancho confere `vivo`).
         self.vivo.store(false, Ordering::SeqCst);
+        // O `wgpu` no navegador não solta nada ao ser descartado (os `Drop` são vazios); sem isto
+        // cada ida à aba 3D deixaria o dispositivo e os alvos de GPU esperando o coletor de lixo.
+        self.dispositivo.destroy();
+    }
+}
+
+/// A cena leve do projeto aberto e o enquadramento, montados uma vez (a primeira vez que a aba 3D
+/// é aberta) e guardados na tela do projeto. Clonar é barato: são ponteiros e uma lista de cantos.
+#[derive(Clone)]
+pub struct CenaDaVista {
+    cena: Arc<CenaVista>,
+    /// Os cantos da cena (para enquadrar): vazio se não há nada para desenhar.
+    pontos: Arc<Vec<V3>>,
+    /// Diagonal da cena (pelo menos 1 mm): escala os planos da câmera e o deslocamento máximo.
+    diagonal: f64,
+    /// Centro do enquadramento (o "Ajustar"), usado como origem da cena no `vista3d`.
+    origem: V3,
+}
+
+impl CenaDaVista {
+    /// Monta a cena leve (chapas e obra, sem decorações importadas) do projeto.
+    pub fn montar(projeto: &Projeto) -> CenaDaVista {
+        let cena = CenaVista::montar(projeto, &CenasImportadas::new());
+        let caixa = cena.caixa();
+        let (pontos, diagonal): (Vec<V3>, f64) = if caixa.e_vazia() {
+            (Vec::new(), 2000.0)
+        } else {
+            (caixa.cantos().to_vec(), caixa.diagonal().max(1.0))
+        };
+        let origem = camera_isometrica_para(pontos.iter().copied(), 1.0).alvo;
+        CenaDaVista {
+            cena: Arc::new(cena),
+            pontos: Arc::new(pontos),
+            diagonal,
+            origem,
+        }
     }
 }
 
@@ -104,12 +140,14 @@ struct Quadro {
     /// A cena leve (chapas e obra), montada uma vez por abertura da vista.
     cena: Arc<CenaVista>,
     /// Os cantos da cena (para enquadrar): vazio se não há nada para desenhar.
-    pontos: Vec<V3>,
+    pontos: Arc<Vec<V3>>,
     /// Diagonal da cena (pelo menos 1 mm): escala os planos da câmera.
     diagonal: f64,
     /// Centro do enquadramento (o `alvo` do "Ajustar"), usado como origem da cena no `vista3d`.
     origem: V3,
     orbita: Orbita,
+    /// Onde a órbita fica guardada na tela do projeto: a vista volta igual quando se volta à aba.
+    guardada: RwSignal<Orbita>,
     gestos: GestosOrbita,
     /// Cada "Tentar de novo" ou montagem ganha um número: uma preparação antiga que termine tarde
     /// não sobrescreve a nova.
@@ -170,6 +208,8 @@ async fn preparar(
     let (dispositivo, fila) = adaptador
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("vista 3D"),
+            // De propósito: pede todos os limites do adaptador, porque o `vista3d` divide as malhas
+            // pelo tamanho máximo de buffer da placa (`blocos.rs`).
             required_limits: adaptador.limits(),
             ..Default::default()
         })
@@ -263,8 +303,28 @@ fn passe_de_copia(
     (copia, grupo_layout)
 }
 
+/// Altura visível (em mm do mundo, na vertical) do enquadramento do projeto com o aspecto dado: o
+/// "Ajustar" com zoom 1. A projeção é a paralela (ortogonal) do editor.
+fn altura_base(pontos: &[V3], aspecto: f64) -> f64 {
+    match camera_isometrica_para(pontos.iter().copied(), aspecto).projecao {
+        Projecao::Ortogonal { altura } => altura,
+        Projecao::Perspectiva { .. } => 2000.0,
+    }
+}
+
+/// As medidas da área para o gesto: milímetros por pixel no "Ajustar" e o limite do deslocamento.
+fn medidas_da_area(q: &Quadro, largura: f64, altura: f64) -> Medidas {
+    Medidas {
+        largura_px: largura,
+        altura_px: altura,
+        mm_por_px: altura_base(&q.pontos, largura / altura) / altura,
+        limite_mm: q.diagonal,
+    }
+}
+
 /// A câmera da órbita: o enquadramento isométrico do projeto (com o aspecto da área) girado,
-/// aproximado e deslocado conforme `orbita`. A projeção é a paralela (ortogonal) do editor.
+/// aproximado e deslocado conforme `orbita`. O alvo é o centro da cena mais o deslocamento, que
+/// já está em milímetros no plano da imagem.
 fn camera_da_orbita(
     pontos: &[V3],
     orbita: &Orbita,
@@ -272,23 +332,16 @@ fn camera_da_orbita(
     aspecto: f64,
     diagonal: f64,
 ) -> CameraVista {
-    let base = camera_isometrica_para(pontos.iter().copied(), aspecto);
-    let altura_base = match base.projecao {
-        Projecao::Ortogonal { altura } => altura,
-        Projecao::Perspectiva { .. } => 2000.0,
-    };
-    let altura = altura_base / orbita.zoom;
+    let altura = altura_base(pontos, aspecto) / orbita.zoom;
     let para_olho = direcao_do_olho(orbita.azimute, orbita.elevacao);
     let frente = [-para_olho[0], -para_olho[1], -para_olho[2]];
     let direita = [orbita.azimute.cos(), orbita.azimute.sin(), 0.0];
     let cima = normalizar(produto_vetorial(direita, frente));
-    // O deslocamento é em alturas da área: a área inteira é `altura` do mundo.
-    let dx = orbita.deslocamento[0] * altura;
-    let dy = orbita.deslocamento[1] * altura;
+    let (du, dv) = (orbita.deslocamento[0], orbita.deslocamento[1]);
     let alvo = [
-        origem[0] - direita[0] * dx + cima[0] * dy,
-        origem[1] - direita[1] * dx + cima[1] * dy,
-        origem[2] - direita[2] * dx + cima[2] * dy,
+        origem[0] + direita[0] * du + cima[0] * dv,
+        origem[1] + direita[1] * du + cima[1] * dv,
+        origem[2] + direita[2] * du + cima[2] * dv,
     ];
     let distancia = 1.5 * diagonal + 1000.0;
     CameraVista {
@@ -500,41 +553,48 @@ fn ponto_na_area(el: &Element, ev: &PointerEvent) -> crate::gesto::Ponto {
     }
 }
 
-/// A vista 3D do projeto aberto. Monta o canvas e a GPU; sai da página com a aba da planta.
+/// Põe a órbita nova na vista e a guarda na tela do projeto (para voltar a ela ao reabrir a aba).
+fn definir_orbita(q: &mut Quadro, nova: Orbita) {
+    q.orbita = nova;
+    q.guardada.set(nova);
+}
+
+/// A vista 3D do projeto aberto. Monta o canvas e a GPU; sai da página com a aba da planta. A cena
+/// e a órbita vêm da tela do projeto, então voltar à aba não as recalcula nem perde a vista.
 #[component]
-pub fn Vista3d(projeto: Arc<Projeto>) -> impl IntoView {
+pub fn Vista3d(cena: CenaDaVista, orbita: RwSignal<Orbita>) -> impl IntoView {
     let canvas_ref = NodeRef::<html::Canvas>::new();
     let estado = RwSignal::new(EstadoVista::Iniciando);
-
-    // A cena leve (chapas e obra, sem decorações importadas) e o enquadramento, uma vez.
-    let cena = Arc::new(CenaVista::montar(&projeto, &CenasImportadas::new()));
-    let caixa = cena.caixa();
-    let (pontos, diagonal): (Vec<V3>, f64) = if caixa.e_vazia() {
-        (Vec::new(), 2000.0)
-    } else {
-        (caixa.cantos().to_vec(), caixa.diagonal().max(1.0))
-    };
-    let origem = camera_isometrica_para(pontos.iter().copied(), 1.0).alvo;
+    let CenaDaVista {
+        cena,
+        pontos,
+        diagonal,
+        origem,
+    } = cena;
 
     // Guarda a vista atual para o "Ajustar" e os gestos, e para soltar a GPU ao sair da página.
     let quadro: Rc<RefCell<Option<Rc<RefCell<Quadro>>>>> = Rc::new(RefCell::new(None));
 
-    // Quando o canvas existe na página, cria a vista e começa a montar a GPU.
+    // Quando o canvas existe na página, cria a vista e começa a montar a GPU (uma vez só).
     let quadro_do_efeito = Rc::clone(&quadro);
     Effect::new(move |_| {
         let Some(elemento) = canvas_ref.get() else {
             return;
         };
+        if quadro_do_efeito.borrow().is_some() {
+            return;
+        }
         let canvas: HtmlCanvasElement = elemento.deref().clone().unchecked_into();
         let q = Rc::new(RefCell::new(Quadro {
             canvas: canvas.clone(),
             estado,
             gpu: None,
             cena: Arc::clone(&cena),
-            pontos: pontos.clone(),
+            pontos: Arc::clone(&pontos),
             diagonal,
             origem,
-            orbita: Orbita::INICIAL,
+            orbita: orbita.get_untracked(),
+            guardada: orbita,
             gestos: GestosOrbita::default(),
             geracao: 0,
             pendente: false,
@@ -556,11 +616,15 @@ pub fn Vista3d(projeto: Arc<Projeto>) -> impl IntoView {
         iniciar(&q);
     });
 
-    // Ao sair da página, a GPU e o observador são soltos e nada mais desenha. O `SendWrapper` só
-    // satisfaz o `on_cleanup` (que pede `Send`): no navegador tudo roda numa thread só.
-    let quadro_ao_sair = SendWrapper::new(Rc::clone(&quadro));
+    // Ao sair da página, a GPU e o observador são soltos (a GPU por `Drop`, que destrói o
+    // dispositivo) e nada mais desenha. O valor fica num `StoredValue` local: o navegador roda numa
+    // thread só, e o `on_cleanup` só pede que a função seja `Send`.
+    let quadro_ao_sair = StoredValue::new_local(Rc::clone(&quadro));
     on_cleanup(move || {
-        if let Some(q) = quadro_ao_sair.borrow_mut().take() {
+        let vista = quadro_ao_sair
+            .try_with_value(|guardada| guardada.borrow_mut().take())
+            .flatten();
+        if let Some(q) = vista {
             q.borrow_mut().encerrar();
         }
     });
@@ -585,8 +649,8 @@ pub fn Vista3d(projeto: Arc<Projeto>) -> impl IntoView {
         let _ = el.set_pointer_capture(ev.pointer_id());
         let ponto = ponto_na_area(&el, &ev);
         let mut b = q.borrow_mut();
-        let orbita = b.orbita;
-        b.gestos.pressionar(ev.pointer_id(), ponto, orbita);
+        let vista = b.orbita;
+        b.gestos.pressionar(ev.pointer_id(), ponto, vista);
     };
     let ao_mover = move |ev: PointerEvent| {
         let Some(q) = para_mover.borrow().clone() else {
@@ -599,10 +663,17 @@ pub fn Vista3d(projeto: Arc<Projeto>) -> impl IntoView {
             return;
         };
         let ponto = ponto_na_area(&el, &ev);
-        let altura = f64::from(el.client_height());
-        let nova = q.borrow_mut().gestos.mover(ev.pointer_id(), ponto, altura);
+        let medidas = medidas_da_area(
+            &q.borrow(),
+            f64::from(el.client_width()),
+            f64::from(el.client_height()),
+        );
+        let nova = q
+            .borrow_mut()
+            .gestos
+            .mover(ev.pointer_id(), ponto, &medidas);
         if let Some(nova) = nova {
-            q.borrow_mut().orbita = nova;
+            definir_orbita(&mut q.borrow_mut(), nova);
             pedir_quadro(&q);
         }
     };
@@ -618,22 +689,22 @@ pub fn Vista3d(projeto: Arc<Projeto>) -> impl IntoView {
         };
         let _ = el.release_pointer_capture(ev.pointer_id());
         let mut b = q.borrow_mut();
-        let orbita = b.orbita;
-        b.gestos.soltar(ev.pointer_id(), orbita);
+        let vista = b.orbita;
+        b.gestos.soltar(ev.pointer_id(), vista);
     };
     let ao_cancelar = move |ev: PointerEvent| {
         let Some(q) = para_cancelar.borrow().clone() else {
             return;
         };
         let mut b = q.borrow_mut();
-        let orbita = b.orbita;
-        b.gestos.soltar(ev.pointer_id(), orbita);
+        let vista = b.orbita;
+        b.gestos.soltar(ev.pointer_id(), vista);
     };
     let ao_ajustar = move |_| {
         let Some(q) = para_ajustar.borrow().clone() else {
             return;
         };
-        q.borrow_mut().orbita = Orbita::INICIAL;
+        definir_orbita(&mut q.borrow_mut(), Orbita::INICIAL);
         pedir_quadro(&q);
     };
     let ao_tentar = move |_| {

@@ -29,6 +29,10 @@ const AQUI = dirname(fileURLToPath(import.meta.url));
 const DIST = process.env.AXIORDOS_DIST ?? join(AQUI, '..', 'dist');
 const GERADOR_SW = join(AQUI, '..', 'gerar-sw.sh');
 const EXEMPLO = join(AQUI, '..', '..', 'arquivo', 'tests', 'dados', 'exemplo-v22.axarq');
+// A obra do motor (editor::exemplo::projeto_de_exemplo_com_obra), com e sem móveis: a vista 3D
+// confere que os móveis aparecem. Refazer com `cargo test -p editor --test fixture_web -- --ignored`.
+const OBRA_COM_MOVEIS = join(AQUI, 'dados', 'obra-com-moveis.axarq');
+const OBRA_SEM_MOVEIS = join(AQUI, 'dados', 'obra-sem-moveis.axarq');
 const CAPTURAS = process.env.AXIORDOS_CAPTURAS ?? '/tmp';
 
 // iPad em paisagem: a tela, o toque e a escala do aparelho.
@@ -124,7 +128,12 @@ async function esperarCacheNovo(pagina, velho, limiteMs = 60_000) {
 
 // Envia o .axarq de exemplo e devolve o resumo (rótulo -> valor) depois da planta carregar.
 async function abrirExemplo(pagina) {
-  await pagina.setInputFiles('input[type=file]', EXEMPLO);
+  return abrirArquivo(pagina, EXEMPLO);
+}
+
+// Envia um .axarq (o caminho dado) e devolve o resumo depois da planta carregar.
+async function abrirArquivo(pagina, caminho) {
+  await pagina.setInputFiles('input[type=file]', caminho);
   await pagina.waitForSelector('.resumo', { timeout: 30_000 });
   await pagina.waitForFunction(() => document.querySelector('img.planta-img')?.complete, null, {
     timeout: 30_000,
@@ -161,7 +170,14 @@ const GANCHOS_3D = `
   if (typeof GPUAdapter !== 'undefined') {
     const pedir = GPUAdapter.prototype.requestDevice;
     GPUAdapter.prototype.requestDevice = function (...a) {
-      return pedir.apply(this, a).then((d) => ((window.__dispositivos ??= []).push(d), d));
+      return pedir.apply(this, a).then((d) => {
+        (window.__dispositivos ??= []).push(d);
+        // O motivo da perda (destroyed, quando a tela solta a GPU de propósito).
+        d.lost.then((info) => {
+          d.__motivo = info.reason;
+        });
+        return d;
+      });
     };
   }
 `;
@@ -227,6 +243,30 @@ async function esperarVista3d(pagina) {
 async function esperarQuadro(pagina) {
   await pagina.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok()))));
   await new Promise((ok) => setTimeout(ok, 400));
+}
+
+// O motivo de perda de cada dispositivo criado nesta página (null enquanto não foi perdido). O
+// `lost` resolve logo depois do `destroy`, então espera-se um pouco.
+async function motivosDosDispositivos(pagina) {
+  const fim = Date.now() + 5_000;
+  for (;;) {
+    const motivos = await pagina.evaluate(() => (window.__dispositivos ?? []).map((d) => d.__motivo ?? null));
+    if (motivos.every((m) => m !== null) || Date.now() > fim) return motivos;
+    await new Promise((ok) => setTimeout(ok, 200));
+  }
+}
+
+// Arrasta com o mouse para baixo até a elevação máxima (a vista de cima). Os móveis ficam atrás das
+// paredes de 2,7 m na vista inicial, então a conferência deles é feita daqui.
+async function vistaDeCima(pagina) {
+  const caixa = await pagina.locator('canvas.tela3d').boundingBox();
+  const cx = caixa.x + caixa.width / 2;
+  const cy = caixa.y + caixa.height / 2;
+  await pagina.mouse.move(cx, cy);
+  await pagina.mouse.down();
+  await pagina.mouse.move(cx, cy + 240, { steps: 12 });
+  await pagina.mouse.up();
+  await esperarQuadro(pagina);
 }
 
 // Os erros de tela visíveis (a mensagem e o botão de "Tentar de novo" ficam escondidos quando não se aplicam).
@@ -411,7 +451,8 @@ const errosGerais = [];
 }
 
 // 4. Vista 3D com WebGPU (por software): desenho, órbita, pinça, Ajustar, perda da placa e o
-// "Tentar de novo". A planta continua na aba de planta.
+// "Tentar de novo". A planta continua na aba de planta. A vista é da obra com móveis; a mesma obra
+// sem móveis serve de comparação (os móveis têm de aparecer na imagem).
 {
   const contexto = await navegador.newContext(OPCOES_IPAD);
   await contexto.addInitScript(GANCHOS_3D);
@@ -421,7 +462,18 @@ const errosGerais = [];
   try {
     await pagina.goto(base, { waitUntil: 'load' });
     await esperarTela(pagina);
-    await abrirExemplo(pagina);
+    await abrirArquivo(pagina, OBRA_SEM_MOVEIS);
+    await pagina.click('button.aba:has-text("3D")');
+    await esperarVista3d(pagina);
+    await analisarCaptura(pagina, await pagina.locator('canvas.tela3d').screenshot(), 'so_paredes');
+    await vistaDeCima(pagina);
+    await analisarCaptura(pagina, await pagina.locator('canvas.tela3d').screenshot(), 'so_paredes_de_cima');
+    await pagina.click('button.aba:has-text("Planta")');
+    await pagina.waitForFunction(() => document.querySelector('img.planta-img')?.complete, null, { timeout: 15_000 });
+
+    // A obra com móveis, no mesmo programa (abrir outro projeto leva a aba para a planta).
+    const resumo = await abrirArquivo(pagina, OBRA_COM_MOVEIS);
+    confere(Number(resumo['Móveis']) > 0, `obra com móveis: o resumo conta móveis (${resumo['Móveis']})`);
     const memoriaAntes = await pagina.evaluate(() => (window.__memorias ?? []).map((m) => m.buffer.byteLength));
 
     await pagina.click('button.aba:has-text("3D")');
@@ -434,7 +486,12 @@ const errosGerais = [];
     console.log(`  memória do wasm (bytes): antes da 3D ${memoriaAntes.join(', ')}; depois ${memoriaDepois.join(', ')}`);
     confere((await mensagensVisiveis(pagina)).length === 0, 'nenhuma mensagem de erro com WebGPU disponível');
 
+    // Na aba 3D o resumo e os avisos saem da tela, e o canvas ocupa a altura que sobra (iPad 1180x820).
+    confere(!(await pagina.locator('.resumo').isVisible()), 'na aba 3D, o resumo fica escondido');
     const tela = pagina.locator('canvas.tela3d');
+    const caixaTela = await tela.boundingBox();
+    confere(caixaTela.height >= 500, `área 3D com pelo menos 500 px de altura (${Math.round(caixaTela.height)} px)`);
+
     const tamanho = await pagina.$eval('canvas.tela3d', (c) => [c.width, c.height]);
     confere(
       Math.max(...tamanho) > 0 && Math.max(...tamanho) <= 2048,
@@ -447,6 +504,17 @@ const errosGerais = [];
       `vista 3D desenhada, não vazia nem uniforme (${(a1.fracaoDoDesenho * 100).toFixed(1)}% do quadro fora do fundo, ${a1.coresDiferentes} cores)`
     );
     await writeFile(join(CAPTURAS, 'vista3d.png'), cap1);
+    // Vista de cima: a mesma obra com e sem móveis tem de diferir nos pixels dos móveis.
+    await vistaDeCima(pagina);
+    await analisarCaptura(pagina, await tela.screenshot(), 'de_cima');
+    const moveis = await diferenca(pagina, 'so_paredes_de_cima', 'de_cima');
+    confere(
+      moveis > 0.005,
+      `os móveis aparecem na vista de cima: a obra com móveis difere da só com paredes em ${(moveis * 100).toFixed(1)}% dos pixels`
+    );
+    await writeFile(join(CAPTURAS, 'vista3d-de-cima.png'), await tela.screenshot());
+    await pagina.click('button:has-text("Ajustar")');
+    await esperarQuadro(pagina);
 
     // Um dedo (aqui, o mouse) gira a vista: a imagem muda.
     const caixa = await tela.boundingBox();
@@ -492,7 +560,7 @@ const errosGerais = [];
     confere(voltou < 0.01, `"Ajustar" volta à vista inicial (${(voltou * 100).toFixed(2)}% dos pixels diferem)`);
 
     // A placa perde o dispositivo: a tela mostra o erro e o botão; "Tentar de novo" volta a desenhar.
-    await pagina.evaluate(() => window.__dispositivos[0].destroy());
+    await pagina.evaluate(() => window.__dispositivos.at(-1).destroy());
     await pagina.waitForFunction(
       () => [...document.querySelectorAll('.erro:not(.oculto)')].some((e) => /perdeu o acesso/.test(e.textContent)),
       null,
@@ -507,12 +575,32 @@ const errosGerais = [];
     const voltouRetomada = await diferenca(pagina, 'inicio', 'retomada');
     confere(voltouRetomada < 0.01, `a vista retomada é igual à inicial (${(voltouRetomada * 100).toFixed(2)}% dos pixels diferem)`);
 
-    // Volta à planta: continua funcionando na mesma tela.
+    // Gira a vista e sai para a planta: o dispositivo de cada ida tem de ser destruído (motivo
+    // `destroyed`), e a volta à aba 3D mostra a mesma vista de antes de sair.
+    await pagina.mouse.move(cx, cy);
+    await pagina.mouse.down();
+    await pagina.mouse.move(cx - 90, cy, { steps: 8 });
+    await pagina.mouse.up();
+    await esperarQuadro(pagina);
+    await analisarCaptura(pagina, await tela.screenshot(), 'antes_de_sair');
     await pagina.click('button.aba:has-text("Planta")');
     await pagina.waitForFunction(() => document.querySelector('img.planta-img')?.complete, null, { timeout: 15_000 });
-    confere(!(await pagina.$('canvas.tela3d')), 'ao voltar para a planta, a vista 3D sai da página (sua GPU é solta)');
+    confere(!(await pagina.$('canvas.tela3d')), 'ao voltar para a planta, a vista 3D sai da página');
+    const motivos = await motivosDosDispositivos(pagina);
+    confere(
+      motivos.length > 0 && motivos.every((m) => m === 'destroyed'),
+      `ao sair da aba 3D, cada dispositivo de GPU é destruído (motivos: ${motivos.join(', ')})`
+    );
     const planta = await pagina.$eval('img.planta-img', (img) => img.src.startsWith('data:image/svg+xml'));
     confere(planta, 'planta volta a aparecer depois da vista 3D');
+    await pagina.click('button.aba:has-text("3D")');
+    await esperarVista3d(pagina);
+    const cap6 = await tela.screenshot();
+    await analisarCaptura(pagina, cap6, 'volta');
+    const mantida = await diferenca(pagina, 'antes_de_sair', 'volta');
+    confere(mantida < 0.01, `ao voltar à aba 3D, a vista é a de antes de sair (${(mantida * 100).toFixed(2)}% dos pixels diferem)`);
+    await pagina.click('button.aba:has-text("Planta")');
+    await pagina.waitForFunction(() => document.querySelector('img.planta-img')?.complete, null, { timeout: 15_000 });
     const memoriaFim = await pagina.evaluate(() => (window.__memorias ?? []).map((m) => m.buffer.byteLength));
     console.log(`  memória do wasm (bytes) no fim: ${memoriaFim.join(', ')}`);
   } catch (erro) {
@@ -557,6 +645,44 @@ const errosGerais = [];
   } catch (erro) {
     falhas.push(`excecao no teste sem WebGPU: ${erro.message}`);
     console.log(`FALHA excecao no teste sem WebGPU: ${erro.message}`);
+  } finally {
+    await contexto.close();
+  }
+  errosGerais.push(...erros);
+}
+
+// 6. Sem placa (o navegador tem WebGPU, mas o adaptador é nulo): a mesma mensagem, e a planta segue.
+{
+  const contexto = await navegador.newContext(OPCOES_IPAD);
+  await contexto.addInitScript('if (navigator.gpu) navigator.gpu.requestAdapter = async () => null;');
+  const pagina = await contexto.newPage();
+  const erros = [];
+  ligarErros(pagina, erros);
+  try {
+    await pagina.goto(base, { waitUntil: 'load' });
+    await esperarTela(pagina);
+    await abrirExemplo(pagina);
+    await pagina.click('button.aba:has-text("3D")');
+    await pagina.waitForFunction(
+      () => [...document.querySelectorAll('.erro:not(.oculto)')].some((e) => /WebGPU/.test(e.textContent)),
+      null,
+      { timeout: 15_000 }
+    );
+    const mensagens = await mensagensVisiveis(pagina);
+    confere(
+      mensagens.some((m) => m.includes('A vista 3D precisa do iPadOS 26 ou de um navegador com WebGPU.')),
+      `adaptador nulo: a mesma mensagem na tela ("${mensagens.join(' | ')}")`
+    );
+    confere(
+      await pagina.$eval('canvas.tela3d', (c) => c.classList.contains('oculto')),
+      'adaptador nulo: o canvas fica escondido'
+    );
+    await pagina.click('button.aba:has-text("Planta")');
+    await pagina.waitForFunction(() => document.querySelector('img.planta-img')?.complete, null, { timeout: 15_000 });
+    confere(true, 'adaptador nulo: a planta continua funcionando');
+  } catch (erro) {
+    falhas.push(`excecao no teste de adaptador nulo: ${erro.message}`);
+    console.log(`FALHA excecao no teste de adaptador nulo: ${erro.message}`);
   } finally {
     await contexto.close();
   }

@@ -20,7 +20,8 @@
     <link data-trunk rel="copy-file" href="manifest.webmanifest">
     <link data-trunk rel="copy-file" href="sw.js">
     <link data-trunk rel="copy-dir" href="icones">
-    <link data-trunk rel="rust" data-wasm-opt="z">
+    <!-- Perfil `web-release` (Cargo.toml da raiz): LTO e tamanho mínimo, só para o PWA. -->
+    <link data-trunk rel="rust" data-cargo-profile="web-release" data-wasm-opt="z">
 
     <style>
         :root {
@@ -176,6 +177,8 @@
             -webkit-user-select: none;
             user-select: none;
         }
+        /* Na vista 3D o palco ocupa o que sobra da tela (sem o mínimo de 320 px da planta). */
+        .vista3d-secao .palco { min-height: 0; }
         .rodape {
             position: fixed;
             left: 0;

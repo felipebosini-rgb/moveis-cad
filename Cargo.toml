@@ -156,3 +156,13 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.ifc-lite-geometry]
 opt-level = 2
+
+# Build do PWA do iPad (crates/web, `trunk build --release`): o `.wasm` com LTO e uma unidade de geração
+# de código, otimizado por tamanho (opt-level "z"). Ligado pelo `data-cargo-profile` no `index.html` do web,
+# então o app desktop (perfil `release`) não muda. Medido: 8,31 -> 6,27 MB cru e 3,50 -> 2,89 MB gzip (gzip -9), com
+# cerca de 2 minutos a mais de build do wasm (medido: 1 min 47 s no build de release).
+[profile.web-release]
+inherits = "release"
+lto = true
+codegen-units = 1
+opt-level = "z"

@@ -30,8 +30,18 @@ A vista 3D (aba "3D") é testada com WebGPU por software. As flags do Chromium e
 no teste: com `--use-angle=swiftshader` o dispositivo é perdido logo depois do primeiro quadro (também
 numa página mínima, sem o programa); com o SwiftShader pelo Vulkan (`--use-angle=vulkan`) ele se mantém.
 O teste confere o desenho (não vazio), a órbita, o pinça, o "Ajustar", a perda da placa com o "Tentar de
-novo" e a mensagem sem WebGPU (apaga `navigator.gpu`). Também mede a memória do wasm antes e depois da 3D.
-Em caso de falha, a captura vai para `target/falha-web.png`.
+novo" e a mensagem sem WebGPU (apaga `navigator.gpu`). A vista usa a obra com móveis
+(`testes/dados/obra-com-moveis.axarq`) e confere que os móveis aparecem comparando com a mesma obra sem
+móveis. Também confere que cada dispositivo de GPU é destruído ao sair da aba (motivo `destroyed`), que a
+órbita volta igual ao reabrir a aba, a altura da área 3D (500 px ou mais no iPad) e a mensagem com o
+adaptador nulo. Também mede a memória do wasm antes e depois da 3D. Em caso de falha, a captura vai para
+`target/falha-web.png`.
+
+As fixtures `testes/dados/obra-*.axarq` são geradas pelo motor (`editor::exemplo::projeto_de_exemplo_com_obra`)
+com `cargo test -p editor --test fixture_web -- --ignored`.
+
+Perfil do build do PWA: `[profile.web-release]` no `Cargo.toml` da raiz (LTO, `codegen-units = 1`,
+`opt-level = "z"`), ligado pelo `data-cargo-profile` no `index.html`. O app desktop não usa esse perfil.
 
 ## Offline e atualização (service worker)
 

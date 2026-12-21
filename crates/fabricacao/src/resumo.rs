@@ -112,6 +112,7 @@ fn nomes_das_saidas(s: Saidas) -> String {
         (s.furacao_na_etiqueta, "furação na etiqueta"),
         (s.dxf, "DXF"),
         (s.plano, "plano de corte"),
+        (s.chapas, "DXF por chapa"),
     ] {
         if ativa {
             nomes.push(nome);

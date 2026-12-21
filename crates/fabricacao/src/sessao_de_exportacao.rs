@@ -163,6 +163,9 @@ fn nome_da_saida(s: Saidas) -> Vec<&'static str> {
     if s.plano {
         v.push("plano de corte");
     }
+    if s.chapas {
+        v.push("DXF por chapa");
+    }
     v
 }
 
@@ -332,6 +335,7 @@ impl SessaoDeExportacao {
                 furacao_na_etiqueta: ligadas.furacao_na_etiqueta && !livres.furacao_na_etiqueta,
                 dxf: ligadas.dxf && !livres.dxf,
                 plano: ligadas.plano && !livres.plano,
+                chapas: ligadas.chapas && !livres.chapas,
             };
             format!(
                 "Exportação parcial: {} não saem por causa dos {erros} erro(s) de usinagem; o resto sai normalmente.",

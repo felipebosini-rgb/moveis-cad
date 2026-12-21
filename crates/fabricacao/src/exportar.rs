@@ -138,6 +138,7 @@ pub(crate) fn saidas_ligadas(perfil: &Perfil) -> Saidas {
         furacao_na_etiqueta: s.etiquetas,
         dxf: s.dxf,
         plano: s.plano,
+        chapas: s.chapas,
     }
 }
 
@@ -150,6 +151,7 @@ pub(crate) fn livres(ligadas: Saidas, bloqueadas: Saidas) -> Saidas {
         furacao_na_etiqueta: ligadas.furacao_na_etiqueta && !bloqueadas.furacao_na_etiqueta,
         dxf: ligadas.dxf && !bloqueadas.dxf,
         plano: ligadas.plano && !bloqueadas.plano,
+        chapas: ligadas.chapas && !bloqueadas.chapas,
     }
 }
 
@@ -160,6 +162,7 @@ pub(crate) fn atinge(bloqueadas: Saidas, ligadas: Saidas) -> bool {
         || (bloqueadas.furacao_na_etiqueta && ligadas.furacao_na_etiqueta)
         || (bloqueadas.dxf && ligadas.dxf)
         || (bloqueadas.plano && ligadas.plano)
+        || (bloqueadas.chapas && ligadas.chapas)
 }
 
 /// Roda as mesmas travas que [`exportar`] usa (`FB...` do perfil e `CH...` das chapas), sem gerar

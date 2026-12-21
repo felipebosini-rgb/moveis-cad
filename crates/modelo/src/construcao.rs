@@ -172,6 +172,25 @@ impl Cobertura {
             .collect()
     }
 
+    /// Cópia da cobertura para a geometria de desenho (3D, corte, fachada, planta de cobertura e IFC).
+    /// Decisão do Felipe, em 21/12/2026: a água sem caimento ("A DEFINIR") é desenhada como o 3D já
+    /// fazia, com a média dos caimentos definidos das outras águas, em todas as vistas. Cada água sem
+    /// caimento recebe essa média; sem nenhum caimento definido, a cópia é igual ao modelo e as águas
+    /// saem planas. O modelo não muda: a água continua `None` aqui, e os rótulos, avisos e
+    /// propriedades de "A DEFINIR" olham a cobertura original, nunca esta cópia.
+    pub fn para_o_desenho(&self) -> Cobertura {
+        let mut desenho = self.clone();
+        let definidos: Vec<f64> = self.aguas.iter().filter_map(|a| a.caimento).collect();
+        if definidos.is_empty() {
+            return desenho;
+        }
+        let media = definidos.iter().sum::<f64>() / definidos.len() as f64;
+        for agua in desenho.aguas.iter_mut().filter(|a| a.caimento.is_none()) {
+            agua.caimento = Some(media);
+        }
+        desenho
+    }
+
     /// Índice, no contorno, da aresta de beiral `(a, b)` de uma água. `None` se os vértices não
     /// formam uma aresta do contorno.
     fn indice_da_aresta(&self, (a, b): (usize, usize)) -> Option<usize> {
@@ -221,7 +240,8 @@ impl Cobertura {
     /// Canto entre duas arestas com água: a esquadria. Se o canto agudo estiver longe demais (mais
     /// de 4 x `beiral`), ou as duas arestas forem colineares, entram os pontos de cada aresta pela
     /// normal (um chanfro, ou um ponto só). Canto de empena (sem água do outro lado): a normal da
-    /// aresta com água. Sem água no canto: o próprio ponto.
+    /// aresta com água. Sem água no canto: o próprio ponto. Se o resultado não é um polígono simples
+    /// (empena mais curta que o beiral), devolve o contorno cru.
     pub fn contorno_afastado(&self) -> Vec<PontoPlanta> {
         let n = self.contorno.len();
         let com_agua = |k: usize| {
@@ -275,6 +295,12 @@ impl Cobertura {
             };
             saida.extend(self.cantos_entre_arestas(p, &a, &b));
         }
+        // Empena mais curta que o beiral: o canto deslocado passa do vértice seguinte, e a aresta
+        // seguinte pode cruzar a reta de beiral. O polígono sairia com arestas se tocando; então volta
+        // ao contorno cru, como em `contorno_sem_aguas`.
+        if poligono_simples(&saida).is_err() {
+            return self.contorno.clone();
+        }
         saida
     }
 
@@ -317,11 +343,12 @@ impl Cobertura {
     }
 
     /// Contorno de desenho da cobertura, a mesma linha que o corte cruza e a fachada fecha:
-    /// - S1 (contorno não convexo com 2 ou mais águas): o contorno cru, laje plana na base;
+    /// - telhado sem esqueleto (S1 ou S6, ver [`Cobertura::telhado_sem_esqueleto`]): o contorno cru,
+    ///   laje plana na base;
     /// - sem águas: [`Cobertura::contorno_sem_aguas`] (beiral em todas as arestas);
     /// - com águas: [`Cobertura::contorno_afastado`] (o beiral já está nas regiões).
     pub fn contorno_de_desenho(&self) -> Vec<PontoPlanta> {
-        if self.contorno_nao_convexo_com_varias_aguas() {
+        if self.telhado_sem_esqueleto() {
             self.contorno.clone()
         } else if self.aguas.is_empty() {
             self.contorno_sem_aguas()
@@ -446,6 +473,31 @@ impl Cobertura {
     /// plana na base, com a espessura do telhado, e com aviso. Nenhuma inclinação é inventada.
     pub fn contorno_nao_convexo_com_varias_aguas(&self) -> bool {
         self.aguas.len() >= 2 && !poligono_convexo(&self.contorno)
+    }
+
+    /// Beira que corta o contorno (S6): a reta da aresta de beiral de alguma água deixa um vértice do
+    /// contorno cru do lado de fora (distância com sinal menor que -1e-6 mm, positiva para dentro).
+    /// Então a beira não é o ponto mais baixo da água, e o esqueleto reto não vale. Um contorno
+    /// convexo nunca tem isso, e a transação recusa o caso como o S1. Vale para qualquer número de
+    /// águas; na prática, com uma só. Uma aresta de beiral que não é do contorno não conta.
+    pub fn beira_corta_o_contorno(&self) -> bool {
+        self.aguas.iter().any(|agua| {
+            let Some(k) = self.indice_da_aresta(agua.aresta_baixa) else {
+                return false;
+            };
+            let Some(lado) = self.lado_da_aresta(k) else {
+                return false;
+            };
+            self.contorno.iter().any(|&p| lado.distancia(p) < -1e-6)
+        })
+    }
+
+    /// Telhado sem esqueleto reto: S1 (2 ou mais águas sobre contorno não convexo) ou S6 (beira que
+    /// corta o contorno). Esse telhado sai como laje plana no contorno cru, com a espessura do telhado,
+    /// sem água, e com aviso. Nenhuma inclinação é inventada. É a regra que o 3D, o corte, as vistas,
+    /// o caderno e o IFC usam.
+    pub fn telhado_sem_esqueleto(&self) -> bool {
+        self.contorno_nao_convexo_com_varias_aguas() || self.beira_corta_o_contorno()
     }
 
     /// Normal horizontal, para dentro do contorno, da aresta de beiral da água `indice`: a mesma reta

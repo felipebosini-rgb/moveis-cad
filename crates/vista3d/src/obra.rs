@@ -249,22 +249,6 @@ fn posicao_do_ponto(projeto: &Projeto, ponto: &Ponto) -> Option<(PontoPlanta, f6
     }
 }
 
-/// Cópia da cobertura só para o desenho 3D (I6): cada água sem caimento passa a ter a média dos
-/// caimentos definidos das outras águas. Sem nenhum caimento definido, a cópia é igual ao modelo (as
-/// águas sem caimento saem planas, como antes). O modelo não muda.
-fn cobertura_para_o_desenho(cob: &Cobertura) -> Cobertura {
-    let mut desenho = cob.clone();
-    let definidos: Vec<f64> = cob.aguas.iter().filter_map(|a| a.caimento).collect();
-    if definidos.is_empty() {
-        return desenho;
-    }
-    let media = definidos.iter().sum::<f64>() / definidos.len() as f64;
-    for agua in desenho.aguas.iter_mut().filter(|a| a.caimento.is_none()) {
-        agua.caimento = Some(media);
-    }
-    desenho
-}
-
 /// Gera a malha 3D de uma cobertura: cada água é uma placa inclinada apoiada na sua `aresta_baixa`,
 /// mais a platibanda no contorno quando presente. Água sem caimento ("A DEFINIR") usa a média dos
 /// caimentos definidos das outras águas e sai com a aparência "Água A DEFINIR" (`ap_a_definir`, que
@@ -288,18 +272,19 @@ fn malha_da_cobertura(
     // (`Cobertura::regiao_da_agua`, esqueleto reto): a superfície sobe `caimento x distância` até a
     // cumeeira ou o rincão, e a aresta de beiral desce para fora na mesma inclinação. Assim o 3D
     // usa a mesma cumeeira que o corte, a fachada e o IFC.
-    // S1: contorno não convexo com 2 ou mais águas não tem esqueleto: sai uma placa plana no contorno,
+    // S1 e S6: sem esqueleto reto (contorno não convexo com 2 ou mais águas, ou beira de uma água
+    // cortando o contorno): sai uma placa plana no contorno,
     // com a espessura do telhado, e nenhuma água é desenhada.
-    let plana = cob.contorno_nao_convexo_com_varias_aguas();
+    let plana = cob.telhado_sem_esqueleto();
     // I6: as regiões, normais e caimentos saem da cópia de desenho (água sem caimento com a média).
-    let desenho = cobertura_para_o_desenho(cob);
+    let desenho = cob.para_o_desenho();
     let aguas: &[Agua] = if plana {
         &desenho.aguas[..0]
     } else {
         &desenho.aguas
     };
     if cob.aguas.is_empty() || plana {
-        // Sem águas, a laje sai com o beiral (`contorno_sem_aguas`); a plana (S1) fica no contorno.
+        // Sem águas, a laje sai com o beiral (`contorno_sem_aguas`); a plana (S1 ou S6) fica no contorno.
         let m = extrudir_poligono(
             &cob.contorno_de_desenho(),
             z_base,
@@ -968,6 +953,40 @@ mod testes_cobertura {
         );
     }
 
+    /// S6: uma água de contorno em L cuja beira corta o contorno (aresta do braço de cima). Sem
+    /// esqueleto reto: a malha é a placa plana no contorno, na espessura do telhado, sem água
+    /// inclinada.
+    #[test]
+    fn s6_beira_que_corta_o_contorno_sai_placa_plana_sem_agua_inclinada() {
+        let l = [
+            PontoPlanta::novo(0.0, 0.0),
+            PontoPlanta::novo(10_000.0, 0.0),
+            PontoPlanta::novo(10_000.0, 4_000.0),
+            PontoPlanta::novo(4_000.0, 4_000.0),
+            PontoPlanta::novo(4_000.0, 10_000.0),
+            PontoPlanta::novo(0.0, 10_000.0),
+        ];
+        let cob = cobertura(
+            l.to_vec(),
+            vec![Agua {
+                aresta_baixa: (2, 3),
+                caimento: Some(30.0),
+            }],
+        );
+        assert!(cob.beira_corta_o_contorno());
+        let m = malha_da_cobertura(&cob, 0.0, 0, 0, None);
+        assert!(!m.triangulos.is_empty());
+        let zs: Vec<f64> = (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .map(|v| v[2])
+            .collect();
+        assert!(
+            zs.iter()
+                .all(|z| z.abs() < 1e-6 || (z - ESPESSURA_TELHADO_MM).abs() < 1e-6),
+            "placa com água inclinada no S6: alturas {zs:?}"
+        );
+    }
+
     /// Convexo com 2 águas de caimentos diferentes: a normal da aresta de beiral é a do modelo, então
     /// a água sobe para dentro (o topo da malha passa de zero) e não desce.
     #[test]
@@ -1371,7 +1390,7 @@ mod testes_cobertura {
 mod testes_agua_a_definir {
     use modelo::{Agua, Cobertura, Fase, Id, Nivel, PontoPlanta, Projeto};
 
-    use super::{COR_AGUA_A_DEFINIR, cobertura_para_o_desenho, triangular_poligono};
+    use super::{COR_AGUA_A_DEFINIR, triangular_poligono};
     use crate::cena::{CenaVista, CenasImportadas, IdAparencia, ReferenciaObjeto};
 
     /// Telhado de 2 águas, 8000 x 6000 com beiral 600: a sul (aresta 0) com `caimento_sul`, a norte com
@@ -1441,7 +1460,8 @@ mod testes_agua_a_definir {
             .filter(|&i| obj.malha.aparencias[i] == id_ap)
             .collect();
         // A faixa da água A DEFINIR: 2 triângulos (topo e base) por triângulo da sua região no desenho.
-        let regiao = cobertura_para_o_desenho(&cob)
+        let regiao = cob
+            .para_o_desenho()
             .regiao_da_agua(0)
             .expect("região da água A DEFINIR");
         let esperados = 2 * triangular_poligono(&regiao).len();
@@ -1511,6 +1531,66 @@ mod testes_escada {
             assert!(
                 xs.iter().any(|v| (v - x).abs() < 1e-6),
                 "falta a divisa do degrau {k} em x = {x:.3}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes_cobertura_reentrante {
+    use modelo::{Agua, Cobertura, Fase, Id, Nivel, PontoPlanta, area_poligono};
+
+    use super::triangular_poligono;
+
+    /// L no sentido anti-horário, com o reentrante em (4000, 4000).
+    const L: [(f64, f64); 6] = [
+        (0.0, 0.0),
+        (10_000.0, 0.0),
+        (10_000.0, 4_000.0),
+        (4_000.0, 4_000.0),
+        (4_000.0, 10_000.0),
+        (0.0, 10_000.0),
+    ];
+
+    /// Uma água na aresta `i` do L, com beiral de 600 mm e caimento de 30%.
+    fn cobertura_com_agua_na_aresta(i: usize) -> Cobertura {
+        let contorno: Vec<PontoPlanta> = L.iter().map(|&(x, y)| PontoPlanta::novo(x, y)).collect();
+        Cobertura {
+            nivel: Id::<Nivel>::novo(),
+            contorno,
+            aguas: vec![Agua {
+                aresta_baixa: (i, (i + 1) % 6),
+                caimento: Some(30.0),
+            }],
+            beiral: 600.0,
+            platibanda: None,
+            material: None,
+            acabamento: String::new(),
+            fase: Fase::Construir,
+            etiquetas: vec![],
+        }
+    }
+
+    /// A triangulação da região do L (com o beiral) cobre a região: a soma das áreas dos triângulos
+    /// é a área da região, nas três posições da água (base, braço de cima, face da coluna).
+    #[test]
+    fn triangulacao_do_l_com_beiral_soma_a_area_da_regiao() {
+        for i in [0, 2, 3] {
+            let cob = cobertura_com_agua_na_aresta(i);
+            let regiao = cob.regiao_da_agua(0).expect("região");
+            let tris = triangular_poligono(&regiao);
+            assert_eq!(tris.len(), regiao.len() - 2, "aresta {i}: triângulos");
+            let soma: f64 = tris
+                .iter()
+                .map(|&(a, b, c)| {
+                    let (p, q, r) = (regiao[a], regiao[b], regiao[c]);
+                    ((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)).abs() / 2.0
+                })
+                .sum();
+            let area = area_poligono(&regiao);
+            assert!(
+                (soma - area).abs() <= 1e-6 * area,
+                "aresta {i}: soma {soma} x área {area}"
             );
         }
     }

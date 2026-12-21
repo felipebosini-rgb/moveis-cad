@@ -493,6 +493,9 @@ pub enum AvisoAoAbrir {
     /// Coberturas com 2 ou mais águas sobre contorno não convexo (um arquivo antigo). O projeto abre;
     /// essas coberturas saem planas nas vistas, no 3D e no IFC, e o caderno pede conferência.
     CoberturaNaoConvexaComVariasAguas { nomes: Vec<String> },
+    /// Coberturas com a beira de uma água cortando o contorno (S6, um arquivo antigo), que não são
+    /// S1. O projeto abre; essas coberturas saem planas nas vistas, no 3D e no IFC.
+    CoberturaComBeiraCortandoOContorno { nomes: Vec<String> },
 }
 
 impl std::fmt::Display for AvisoAoAbrir {
@@ -554,6 +557,25 @@ impl std::fmt::Display for AvisoAoAbrir {
                 write!(
                     f,
                     "{} {} com contorno não convexo e várias águas: {}. O projeto abriu normalmente; {} {sai} {plana} nas vistas, no 3D e no IFC, sem inclinação. Divida em coberturas convexas.",
+                    nomes.len(),
+                    if nomes.len() == 1 {
+                        "cobertura"
+                    } else {
+                        "coberturas"
+                    },
+                    nomes.join(", "),
+                    if nomes.len() == 1 { "ela" } else { "elas" },
+                )
+            }
+            AvisoAoAbrir::CoberturaComBeiraCortandoOContorno { nomes } => {
+                let (sai, plana) = if nomes.len() == 1 {
+                    ("sai", "plana")
+                } else {
+                    ("saem", "planas")
+                };
+                write!(
+                    f,
+                    "{} {} com a beira de uma água cortando o contorno: {}. O projeto abriu normalmente; {} {sai} {plana} nas vistas, no 3D e no IFC, sem inclinação. Escolha outra aresta de beiral ou divida a cobertura.",
                     nomes.len(),
                     if nomes.len() == 1 {
                         "cobertura"
@@ -1211,6 +1233,20 @@ impl Sessao {
             avisos.push(AvisoAoAbrir::CoberturaNaoConvexaComVariasAguas {
                 nomes: nao_convexas,
             });
+        }
+        // S6: beira de uma água cortando o contorno, sem repetir as que já saíram no S1.
+        let cortam: Vec<String> = s
+            .projeto
+            .coberturas()
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, c))| {
+                c.beira_corta_o_contorno() && !c.contorno_nao_convexo_com_varias_aguas()
+            })
+            .map(|(i, _)| format!("Cobertura {}", i + 1))
+            .collect();
+        if !cortam.is_empty() {
+            avisos.push(AvisoAoAbrir::CoberturaComBeiraCortandoOContorno { nomes: cortam });
         }
         Some((s, avisos))
     }

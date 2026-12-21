@@ -174,6 +174,10 @@ pub enum Erro {
     /// Cobertura com 2 ou mais águas sobre contorno não convexo: o esqueleto reto só vale em
     /// polígono convexo. Recusada quando a transação cria ou muda o contorno ou as águas.
     CoberturaNaoConvexaComVariasAguas { objeto: IdQualquer },
+    /// Cobertura com a beira de uma água cortando o contorno (S6): a reta de beiral deixa parte do
+    /// contorno do lado de fora, então a beira não é o ponto mais baixo da água. Recusada quando a
+    /// transação cria ou muda o contorno ou as águas, como o S1.
+    CoberturaComBeiraCortandoOContorno { objeto: IdQualquer },
     /// Escada ou rampa com níveis de saída e chegada iguais ou com chegada abaixo/igual à saída.
     NiveisDaEscadaInvalidos {
         objeto: IdQualquer,
@@ -705,6 +709,10 @@ impl fmt::Display for Erro {
             Erro::CoberturaNaoConvexaComVariasAguas { objeto } => write!(
                 f,
                 "{objeto}: telhado com várias águas em contorno não convexo ainda não é suportado; divida em coberturas convexas"
+            ),
+            Erro::CoberturaComBeiraCortandoOContorno { objeto } => write!(
+                f,
+                "{objeto}: telhado com a beira de uma água cortando o contorno: a beira tem que ser o ponto mais baixo da água; escolha outra aresta ou divida a cobertura"
             ),
             Erro::NiveisDaEscadaInvalidos { objeto, motivo } => {
                 write!(f, "{objeto}: níveis da escada inválidos: {motivo}")

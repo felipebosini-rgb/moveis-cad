@@ -841,21 +841,25 @@ impl Tx<'_> {
         }
     }
 
-    /// S1 (regra de criação e edição do usuário, T2): a cobertura com 2 ou mais águas sobre contorno
-    /// não convexo é recusada quando a transação a cria ou muda o contorno ou as águas. Um arquivo
-    /// antigo com ela abre (sem recusa), e as outras edições dela continuam. Só `Projeto::transacao`
-    /// chama isto; `Projeto::aplicar` não.
+    /// S1 e S6 (regra de criação e edição do usuário, T2): a cobertura sem esqueleto reto (2 ou mais
+    /// águas sobre contorno não convexo, S1; ou beira de uma água cortando o contorno, S6) é recusada
+    /// quando a transação a cria ou muda o contorno ou as águas. Se valem os dois, sai o erro do S1.
+    /// Um arquivo antigo com ela abre (sem recusa), e as outras edições dela continuam. Só
+    /// `Projeto::transacao` chama isto; `Projeto::aplicar` não.
     fn validar_coberturas_do_usuario(&self) -> Result<(), Erro> {
         for a in &self.diario {
             if let Alteracao::Coberturas(e) = a
                 && let Some(atual) = self.projeto.obter(e.id)
-                && atual.contorno_nao_convexo_com_varias_aguas()
+                && atual.telhado_sem_esqueleto()
                 && e.antes.as_ref().is_none_or(|antes| {
                     antes.contorno != atual.contorno || antes.aguas != atual.aguas
                 })
             {
-                return Err(Erro::CoberturaNaoConvexaComVariasAguas {
-                    objeto: IdQualquer::de(e.id),
+                let objeto = IdQualquer::de(e.id);
+                return Err(if atual.contorno_nao_convexo_com_varias_aguas() {
+                    Erro::CoberturaNaoConvexaComVariasAguas { objeto }
+                } else {
+                    Erro::CoberturaComBeiraCortandoOContorno { objeto }
                 });
             }
         }

@@ -805,6 +805,85 @@ mod testes {
         );
     }
 
+    /// S6: arquivo antigo com a cobertura em L de uma água na aresta que corta abre com o aviso da beira
+    /// cortando o contorno (sem recusa). Mudar só o beiral dela passa pela sessão.
+    #[test]
+    fn s6_cobertura_com_beira_cortando_abre_com_aviso_e_beiral_passa() {
+        use std::collections::BTreeMap;
+        let mut projeto = Projeto::novo("S6 editor");
+        let (nivel, _) = projeto
+            .transacao("nível", |tx| {
+                Ok(tx.inserir(modelo::Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    etiquetas: Vec::new(),
+                }))
+            })
+            .unwrap();
+        let (id, _) = projeto
+            .transacao("cobertura convexa", |tx| {
+                Ok(tx.inserir(modelo::Cobertura {
+                    nivel,
+                    contorno: quadrado(4000.0),
+                    aguas: vec![modelo::Agua {
+                        aresta_baixa: (0, 1),
+                        caimento: Some(30.0),
+                    }],
+                    beiral: 0.0,
+                    platibanda: None,
+                    material: None,
+                    acabamento: String::new(),
+                    fase: Fase::Existente,
+                    etiquetas: Vec::new(),
+                }))
+            })
+            .unwrap();
+        let em_l = [
+            (0.0, 0.0),
+            (10_000.0, 0.0),
+            (10_000.0, 4_000.0),
+            (4_000.0, 4_000.0),
+            (4_000.0, 10_000.0),
+            (0.0, 10_000.0),
+        ];
+        let mut json = serde_json::to_value(&projeto).unwrap();
+        let entrada = json["coberturas"][id.uuid().to_string()]
+            .as_object_mut()
+            .unwrap();
+        entrada.insert(
+            "contorno".into(),
+            serde_json::to_value(em_l.iter().map(|&(x, y)| pt(x, y)).collect::<Vec<_>>()).unwrap(),
+        );
+        entrada.insert(
+            "aguas".into(),
+            serde_json::to_value(vec![modelo::Agua {
+                aresta_baixa: (2, 3),
+                caimento: Some(30.0),
+            }])
+            .unwrap(),
+        );
+        let projeto: Projeto = serde_json::from_value(json).expect("arquivo antigo abre");
+        let (mut sessao, avisos) = Sessao::de_arquivo(projeto, &BTreeMap::new());
+        assert!(
+            avisos.iter().any(|a| matches!(
+                a,
+                AvisoAoAbrir::CoberturaComBeiraCortandoOContorno { nomes } if nomes == &["Cobertura 1".to_string()]
+            )),
+            "o aviso da beira cortando o contorno não saiu: {avisos:?}"
+        );
+        assert!(
+            !avisos
+                .iter()
+                .any(|a| matches!(a, AvisoAoAbrir::CoberturaNaoConvexaComVariasAguas { .. })),
+            "uma água só não é S1: {avisos:?}"
+        );
+        let resultado =
+            sessao.executar_transacao_peso("beiral", |tx| tx.alterar(id, |c| c.beiral = 300.0));
+        assert!(resultado.is_ok(), "trocar só o beiral não é recusado");
+    }
+
     #[test]
     fn criar_pilar_retangular_e_circular_e_recusar_medidas_zero() {
         let (mut sessao, nivel, _, _) = sessao_com_sala();

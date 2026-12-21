@@ -329,3 +329,46 @@ fn laje_sem_aguas_ignora_vertice_repetido() {
             .any(|p| (p.x + 600.0).abs() < 1e-6 && (p.y + 600.0).abs() < 1e-6)
     );
 }
+
+/// Decisão do Felipe (21/12/2026): `para_o_desenho` põe a média dos caimentos definidos nas águas A
+/// DEFINIR, e o modelo não muda. Com 30, A DEFINIR, 50 e A DEFINIR, as duas que faltam saem a 40%.
+#[test]
+fn para_o_desenho_da_a_media_as_aguas_a_definir_e_nao_muda_o_modelo() {
+    let n = 4;
+    let caimentos = [Some(30.0), None, Some(50.0), None];
+    let c = Cobertura {
+        aguas: caimentos
+            .iter()
+            .enumerate()
+            .map(|(i, &caimento)| Agua {
+                aresta_baixa: (i, (i + 1) % n),
+                caimento,
+            })
+            .collect(),
+        ..cobertura(retangulo(10_000.0, 6_000.0), &[])
+    };
+    let desenho: Vec<Option<f64>> = c
+        .para_o_desenho()
+        .aguas
+        .iter()
+        .map(|a| a.caimento)
+        .collect();
+    assert_eq!(
+        desenho,
+        vec![Some(30.0), Some(40.0), Some(50.0), Some(40.0)]
+    );
+    let modelo: Vec<Option<f64>> = c.aguas.iter().map(|a| a.caimento).collect();
+    assert_eq!(
+        modelo,
+        caimentos.to_vec(),
+        "o modelo continua com A DEFINIR"
+    );
+}
+
+/// Sem nenhum caimento definido, a cópia de desenho é igual ao modelo: as águas saem planas, como antes.
+#[test]
+fn para_o_desenho_sem_caimento_definido_e_igual_ao_modelo() {
+    let mut c = cobertura(retangulo(10_000.0, 6_000.0), &[(0, 30.0)]);
+    c.aguas[0].caimento = None;
+    assert_eq!(c.para_o_desenho(), c);
+}

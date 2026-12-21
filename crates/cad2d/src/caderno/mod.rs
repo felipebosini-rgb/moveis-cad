@@ -932,18 +932,20 @@ pub fn pendencias(projeto: &Projeto) -> Vec<Pendencia> {
     coberturas.sort_by_key(|(id, _)| *id);
     for (indice, (id, cob)) in coberturas.into_iter().enumerate() {
         let obj = IdQualquer::de(id);
-        // S1: contorno não convexo com 2+ águas sai plano nas vistas, no 3D e no IFC: precisa conferir.
-        if cob.contorno_nao_convexo_com_varias_aguas() {
+        // S1 ou S6: telhado sem esqueleto reto sai plano nas vistas, no 3D e no IFC: precisa conferir.
+        if cob.telhado_sem_esqueleto() {
+            let motivo_do_telhado = if cob.contorno_nao_convexo_com_varias_aguas() {
+                "contorno não convexo com várias águas, conferir"
+            } else {
+                "beira de uma água cortando o contorno, conferir"
+            };
             lista.push(pendencia(
                 TipoDePendencia::ItemNaoConferido,
                 obj,
                 "contorno",
                 MOTIVO_CONCAVO,
                 PRANCHA_COBERTURA,
-                format!(
-                    "Cobertura {}: contorno não convexo com várias águas, conferir",
-                    indice + 1
-                ),
+                format!("Cobertura {}: {motivo_do_telhado}", indice + 1),
             ));
         } else if cob.aguas.len() < 2 && !modelo::poligono_convexo(&cob.contorno) {
             lista.push(pendencia(

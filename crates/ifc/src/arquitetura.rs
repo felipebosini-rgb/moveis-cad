@@ -580,8 +580,8 @@ impl Construtor<'_> {
             let colocacao_roof = self.colocacao(Some(colocacao_do_nivel), eixo_roof);
             let nome = format!("Cobertura {}", indice + 1);
             let id_base = *id.uuid().as_bytes();
-            // S1: contorno não convexo com 2+ águas sai como uma laje plana no contorno (FLAT_ROOF).
-            let plana = cob.contorno_nao_convexo_com_varias_aguas();
+            // S1 ou S6: telhado sem esqueleto reto sai como uma laje plana no contorno (FLAT_ROOF).
+            let plana = cob.telhado_sem_esqueleto();
             let tipo_roof = if plana || cob.aguas.len() <= 1 {
                 ".FLAT_ROOF."
             } else if cob.aguas.len() == 2 {
@@ -603,7 +603,7 @@ impl Construtor<'_> {
                 let mut bytes_agua = id_base;
                 bytes_agua[15] = bytes_agua[15].wrapping_add((k + 1) as u8);
                 // Cada água tem o próprio plano inclinado e a própria região (a mesma do 3D e do
-                // corte). Sem águas, sem região válida, ou no contorno não convexo (S1), a laje fica
+                // corte). Sem águas, sem região válida, ou sem esqueleto reto (S1 ou S6), a laje fica
                 // plana no contorno.
                 let plano = if plana {
                     None
@@ -1077,17 +1077,19 @@ struct PlanoDaAgua {
 /// beiral desce para fora no mesmo plano. `origem` é o canto do contorno, em mm. `None` se a água
 /// não tiver região válida.
 fn plano_da_agua(cob: &Cobertura, indice: usize, origem: (f64, f64)) -> Option<PlanoDaAgua> {
-    let agua = cob.aguas.get(indice)?;
+    // A geometria sai da cópia de desenho: a água A DEFINIR entra com a média (decisão de 21/12/2026).
+    let desenho = cob.para_o_desenho();
+    let agua = desenho.aguas.get(indice)?;
     let (ia, ib) = agua.aresta_baixa;
     let pa = *cob.contorno.get(ia)?;
     let pb = *cob.contorno.get(ib)?;
-    let regiao = cob.regiao_da_agua(indice)?;
+    let regiao = desenho.regiao_da_agua(indice)?;
     let (dx, dy) = (pb.x - pa.x, pb.y - pa.y);
     if dx.hypot(dy) <= 1e-6 {
         return None;
     }
     // Normal horizontal da aresta de beiral, para dentro do contorno: a do modelo (a mesma da região).
-    let (nx, ny) = cob.normal_da_agua(indice)?;
+    let (nx, ny) = desenho.normal_da_agua(indice)?;
     let incl: f64 = agua.caimento.unwrap_or(0.0) / 100.0;
     let s = (1.0 + incl * incl).sqrt();
     // Base do plano: X ao longo do beiral; Y sobe pela água, (n, incl) / s; Z = X x Y para cima.
@@ -1163,7 +1165,7 @@ mod testes {
     fn vertices_no_mundo(cob: &Cobertura, indice: usize) -> Vec<[f64; 3]> {
         let plano = plano_da_agua(cob, indice, (0.0, 0.0)).expect("plano da água");
         let (nx, ny) = cob.normal_da_agua(indice).expect("normal");
-        let incl = cob.aguas[indice].caimento.unwrap_or(0.0) / 100.0;
+        let incl = cob.para_o_desenho().aguas[indice].caimento.unwrap_or(0.0) / 100.0;
         let s = (1.0 + incl * incl).sqrt();
         plano
             .contorno
@@ -1210,6 +1212,60 @@ mod testes {
                 vs.iter()
                     .any(|v| (v[0] - x).abs() < 0.01 && (v[1] - y).abs() < 0.01),
                 "a água sul não tem o canto ({x}, {y}): {vs:?}"
+            );
+        }
+    }
+
+    /// Retângulo de 8000 x 6000 com beiral de 600 mm e uma água por par (aresta baixa, caimento).
+    fn cobertura_com_caimentos(aguas: &[(usize, Option<f64>)]) -> Cobertura {
+        Cobertura {
+            aguas: aguas
+                .iter()
+                .map(|&(i, caimento)| modelo::Agua {
+                    aresta_baixa: (i, (i + 1) % 4),
+                    caimento,
+                })
+                .collect(),
+            ..cobertura_com_aguas(&[])
+        }
+    }
+
+    /// Decisão do Felipe (21/12/2026): a água A DEFINIR sai inclinada com a média dos caimentos
+    /// definidos. Sul a 30% e norte A DEFINIR: a norte usa 30%, então a normal não é vertical e a
+    /// altura máxima dela, na divisa em y = 3000, é 30% de 3000 mm, 900 mm. Antes, saía plana (0).
+    #[test]
+    fn agua_a_definir_sai_inclinada_com_a_media_no_ifc() {
+        let cob = cobertura_com_caimentos(&[(0, Some(30.0)), (2, None)]);
+        let plano = plano_da_agua(&cob, 1, (0.0, 0.0)).expect("plano da água A DEFINIR");
+        let s = (1.0 + 0.3 * 0.3_f64).sqrt();
+        assert!(
+            (plano.normal[2] - 1.0 / s).abs() < 1e-9,
+            "a normal da água A DEFINIR devia ser inclinada: {:?}",
+            plano.normal
+        );
+        let vs = vertices_no_mundo(&cob, 1);
+        let zmax = vs.iter().map(|v| v[2]).fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (zmax - 900.0).abs() < 0.01,
+            "altura máxima da água A DEFINIR: {zmax}"
+        );
+    }
+
+    /// Sem nenhum caimento definido, a média não existe: as duas águas saem planas, como antes.
+    #[test]
+    fn sem_caimento_definido_as_aguas_saem_planas_no_ifc() {
+        let cob = cobertura_com_caimentos(&[(0, None), (2, None)]);
+        for indice in [0, 1] {
+            let plano = plano_da_agua(&cob, indice, (0.0, 0.0)).expect("plano da água");
+            assert!(
+                (plano.normal[2] - 1.0).abs() < 1e-9,
+                "água {indice} devia ser plana: {:?}",
+                plano.normal
+            );
+            let vs = vertices_no_mundo(&cob, indice);
+            assert!(
+                vs.iter().all(|v| v[2].abs() < 1e-9),
+                "água {indice} sem caimento definido não devia ter altura: {vs:?}"
             );
         }
     }

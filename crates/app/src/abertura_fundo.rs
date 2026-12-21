@@ -839,6 +839,8 @@ mod testes {
         }
         let desfecho =
             executar_com_pulo(Tarefa::Abrir(destino), &pasta.cfg(), &acomp, Some(&pular));
+        // `pediu` só prova que o gancho viu o rótulo do modelo grande. Se o pulo não tivesse efeito,
+        // as asserções abaixo falhariam (o grande abriria, e não haveria o aviso).
         assert!(
             pediu.load(Ordering::SeqCst),
             "nenhuma leitura consultou o cancelamento com o modelo grande"

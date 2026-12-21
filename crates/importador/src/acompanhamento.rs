@@ -108,6 +108,11 @@ impl Acompanhamento {
     /// Gancho de teste: chamado a cada consulta de cancelamento (`cancelado`), com o progresso atual.
     /// Deixa um teste pedir algo (como pular um modelo) no meio da leitura, sem depender do relógio:
     /// todo leitor consulta o cancelamento enquanto lê.
+    ///
+    /// **Só para teste; não use em produção.** O gancho roda na thread de leitura e vale para todos os
+    /// clones e derivados (o estado é compartilhado). Não chame `cancelado` dentro dele (recursão
+    /// infinita), e cada consulta passa a montar o progresso (duas `String`).
+    #[doc(hidden)]
     pub fn definir_gancho_de_consultas(&self, gancho: impl Fn(&Progresso) + Send + Sync + 'static) {
         *trava(&self.estado.gancho) = Some(Gancho(Arc::new(gancho)));
         self.estado.tem_gancho.store(true, Ordering::SeqCst);

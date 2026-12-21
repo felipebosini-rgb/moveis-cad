@@ -885,3 +885,37 @@ fn recorte_interno_pequeno_e_varrido_e_nao_sobra_miolo() {
     );
     assert!(faltou.is_empty(), "sobrou miolo: {}", faltou.len());
 }
+
+#[test]
+fn alivio_de_canto_deixa_os_cantos_do_rebaixo_vivos() {
+    // Com o alívio ligado, a fresa de 8 mm vai até tocar cada canto do rebaixo e volta: nenhum
+    // resíduo no canto, e só um pouco de material além dele (até dois raios).
+    let pontos = [(70.0, 55.0), (130.0, 55.0), (130.0, 95.0), (70.0, 95.0)];
+    let projeto = projeto_de_uma_peca(vec![rebaixo(&pontos, 5.0)], 200.0, 150.0, 18.0);
+    let mut p = perfil();
+    p.usinagem.alivio_de_canto = Some(mm(8.0));
+    let t = trajetorias_do_projeto(&projeto, &p);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let ops = do_tipo(&t, TipoDeOperacao::Rebaixo);
+    assert_eq!(ops.len(), 1);
+    let g = simular_na_peca(&t, ops[0], 8.0);
+    let vertices = poligono_da_peca(&t, &pontos);
+    let area = na_area_com_folga(&t, &pontos);
+    let perto_do_canto = |q: (i64, i64)| vertices.iter().any(|&v| dist(q, v) <= um(8.25) as f64);
+    let cortou_fora = g.cortes_fora_do_permitido(|x, y| area(x, y) || perto_do_canto((x, y)));
+    assert!(
+        cortou_fora.is_empty(),
+        "cortou longe do canto: {:?}",
+        &cortou_fora[..cortou_fora.len().min(5)]
+    );
+    let miolo = poligono_da_peca(
+        &t,
+        &[(70.5, 55.5), (129.5, 55.5), (129.5, 94.5), (70.5, 94.5)],
+    );
+    let faltou = g.faltou(|x, y| dentro_do_poligono((x, y), &miolo), um(-5.0), um(0.5));
+    assert!(
+        faltou.is_empty(),
+        "sobrou resíduo no canto: {}",
+        faltou.len()
+    );
+}

@@ -253,6 +253,66 @@ impl Laco {
     }
 }
 
+/// Vetor unitário, `None` se o vetor é zero.
+fn unitario((x, y): Ponto) -> Option<Ponto> {
+    let n = x.hypot(y);
+    (n > 1e-9).then(|| (x / n, y / n))
+}
+
+/// Alívio de canto: em cada canto vivo do caminho (dois retos seguidos que se desviam), que a fresa
+/// redonda não alcança, a fresa vai pela bissetriz até tocar o vértice do desenho e volta. `distancia`
+/// (mm) é a da parede ao caminho, e `raio` o da fresa: o vértice fica a `distancia / cos(φ/2)` do
+/// canto, com `φ` o desvio do caminho nele, e a volta é esse trecho menos o raio.
+pub(crate) fn com_alivio_de_canto(laco: &Laco, distancia: f64, raio: f64) -> Laco {
+    let n = laco.trechos.len();
+    let mut trechos = Vec::with_capacity(3 * n);
+    for i in 0..n {
+        let atual = laco.trechos[i];
+        trechos.push(atual);
+        let proximo = laco.trechos[(i + 1) % n];
+        let (
+            Trecho::Reta { a: a1, b: c, .. },
+            Trecho::Reta {
+                b: fim_do_seguinte, ..
+            },
+        ) = (atual, proximo)
+        else {
+            continue;
+        };
+        let (Some(u1), Some(u2)) = (
+            unitario((c.0 - a1.0, c.1 - a1.1)),
+            unitario((fim_do_seguinte.0 - c.0, fim_do_seguinte.1 - c.1)),
+        ) else {
+            continue;
+        };
+        let phi = (u1.0 * u2.0 + u1.1 * u2.1).clamp(-1.0, 1.0).acos();
+        let Some(bissetriz) = unitario((u1.0 - u2.0, u1.1 - u2.1)) else {
+            continue;
+        };
+        if phi < 1e-6 {
+            continue;
+        }
+        // O vértice do desenho fica do lado de fora da curva: `u1 - u2` aponta para ele.
+        let volta = distancia / (phi / 2.0).cos() - raio;
+        if volta <= 1e-6 {
+            continue;
+        }
+        let ponta = (c.0 + bissetriz.0 * volta, c.1 + bissetriz.1 * volta);
+        trechos.push(Trecho::Reta {
+            a: c,
+            b: ponta,
+            comprimento: volta,
+        });
+        trechos.push(Trecho::Reta {
+            a: ponta,
+            b: c,
+            comprimento: volta,
+        });
+    }
+    let perimetro = trechos.iter().map(Trecho::comprimento).sum();
+    Laco { trechos, perimetro }
+}
+
 /// Polilinha fechada, no sentido anti-horário, a partir de pontos em mm.
 pub(crate) fn poligono(pontos: &[Ponto]) -> Polyline<f64> {
     let mut pl = Polyline::new_closed();

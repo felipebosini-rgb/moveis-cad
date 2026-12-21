@@ -119,6 +119,8 @@ pub(crate) struct Ctx<'a> {
     /// Espaço entre duas peças da chapa (fresa mais folga no nesting, serra no plano de serra), em
     /// micrômetros.
     pub espaco_entre_pecas: i64,
+    /// Liga o alívio de canto (`usinagem.alivio_de_canto` preenchido). O raio é o da fresa usada.
+    pub alivio_de_canto: bool,
 }
 
 impl Ctx<'_> {
@@ -215,6 +217,7 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
                 altura_segura,
                 fresa_de_contorno_maxima,
                 espaco_entre_pecas,
+                alivio_de_canto: perfil.usinagem.alivio_de_canto.is_some(),
             };
             let ops = furos_da_peca(&ctx, &colocada).and_then(|mut ops| {
                 ops.append(&mut rebaixos_e_rasgos_da_peca(&ctx, &colocada)?);
@@ -326,6 +329,11 @@ fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajet
     let laco = contorno::caminho_de_offset(&linha, -raio, horario_externo).ok_or_else(|| {
         geometria("o contorno da peça não sai como uma peça só com a fresa do cadastro".to_owned())
     })?;
+    let laco = if ctx.alivio_de_canto {
+        contorno::com_alivio_de_canto(&laco, raio, raio)
+    } else {
+        laco
+    };
 
     let pequena =
         ctx.corte.area_da_peca_pequena > 0 && area_cm2 < f64::from(ctx.corte.area_da_peca_pequena);
@@ -388,6 +396,11 @@ fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajet
                         "um recorte interno não tem caminho de fresa (o miolo some)".to_owned(),
                     )
                 })?;
+        let caminho = if ctx.alivio_de_canto {
+            contorno::com_alivio_de_canto(&caminho, raio, raio)
+        } else {
+            caminho
+        };
         ops.push(contorno::operacao(
             ctx,
             TipoDeOperacao::Recorte,

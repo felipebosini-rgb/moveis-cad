@@ -30,19 +30,31 @@ pub(crate) fn passo(ctx: &Ctx, f: &Ferramenta) -> f64 {
 
 /// Voltas de uma área (mm), de dentro para fora. A parede fica a `raio` da borda da área; se nem
 /// uma volta cabe assim e a área tem a largura da fresa, a parede vai `TOLERANCIA_MM` para dentro.
-/// Vazio se a área não tem interior para a fresa.
-pub(crate) fn voltas(area: &Polyline<f64>, raio: f64, passo: f64, horario: bool) -> Vec<Laco> {
+/// Com `alivio`, a parede ganha o alívio de canto. Vazio se a área não tem interior para a fresa.
+pub(crate) fn voltas(
+    area: &Polyline<f64>,
+    raio: f64,
+    passo: f64,
+    horario: bool,
+    alivio: bool,
+) -> Vec<Laco> {
     for parede in [raio, raio - TOLERANCIA_MM] {
-        let niveis = niveis(area, parede, passo, horario);
-        if !niveis.is_empty() {
-            return niveis;
+        let mut por_nivel = niveis(area, parede, passo, horario);
+        if por_nivel.is_empty() {
+            continue;
         }
+        if alivio {
+            for laco in &mut por_nivel[0] {
+                *laco = contorno::com_alivio_de_canto(laco, parede, raio);
+            }
+        }
+        return por_nivel.into_iter().rev().flatten().collect();
     }
     Vec::new()
 }
 
-/// Os anéis de cada nível (parede mais `k` passos), do mais interno para a parede.
-fn niveis(area: &Polyline<f64>, parede: f64, passo: f64, horario: bool) -> Vec<Laco> {
+/// Os anéis de cada nível (parede mais `k` passos), da parede para dentro.
+fn niveis(area: &Polyline<f64>, parede: f64, passo: f64, horario: bool) -> Vec<Vec<Laco>> {
     let mut por_nivel: Vec<Vec<Laco>> = Vec::new();
     for k in 0..VOLTAS_MAXIMAS {
         let anel = contorno::caminhos_do_deslocamento(area, parede + k as f64 * passo, horario);
@@ -51,7 +63,7 @@ fn niveis(area: &Polyline<f64>, parede: f64, passo: f64, horario: bool) -> Vec<L
         }
         por_nivel.push(anel);
     }
-    por_nivel.into_iter().rev().flatten().collect()
+    por_nivel
 }
 
 /// Movimentos da varredura: `n` passadas iguais, de cima para baixo, até `prof` (µm). Cada passada
@@ -307,7 +319,7 @@ pub(crate) fn operacao(
             "a área não tem superfície para varrer".to_owned(),
         ));
     }
-    let voltas = voltas(&pl, raio, passo(ctx, f), v.horario);
+    let voltas = voltas(&pl, raio, passo(ctx, f), v.horario, ctx.alivio_de_canto);
     if voltas.is_empty() {
         return Err(geometria(format!(
             "a fresa de {} mm é maior que a área a varrer",

@@ -64,7 +64,7 @@ cargo run -p acervo --release --features curadoria --bin curadoria-acervo -- <li
 
 ## Baixar o pacote
 
-O repositório hoje é público e o script baixa a release sem autenticação. Se ele voltar a ser **privado**, há duas formas:
+Baixar a release pelo script exige token do GitHub no ambiente, sempre, mesmo com o repositório público. Há duas formas:
 
 1. **Com token do GitHub no ambiente** (`GH_TOKEN` tem prioridade; `GITHUB_TOKEN` funciona como alternativa):
 
@@ -83,7 +83,7 @@ gh release download acervo-v1 -R felipebosini-rgb/moveis-cad -p acervo-v1.zip -D
 python3 scripts/acervo/baixar_pacote.py --zip <pasta-temporaria>/acervo-v1.zip
 ```
 
-Sem `--zip` e sem `GH_TOKEN`/`GITHUB_TOKEN`, o script encerra com erro e mostra os comandos acima.
+Sem `--zip` e sem `GH_TOKEN`/`GITHUB_TOKEN`, o script encerra com erro e mostra os comandos acima. Com o repositório público, a página da release também permite baixar o `acervo-v1.zip` pelo navegador; nesse caso, use `--zip <arquivo>`, que não pede token.
 
 O script confere bytes e sha256 durante o download, recusa entradas fora do manifesto (e entradas
 criptografadas ou com método de compressão não aceito) e extrai a pasta só depois de tudo conferir. Antes de

@@ -37,6 +37,8 @@ const DIM_LUZ_ESCOLHA: u32 = 16u;
 const LUZES_MAXIMAS_DA_ESCOLHA: u32 = 1024u;
 const DIM_LUZ_U_DOS_CANDIDATOS: u32 = 11u;
 const CANDIDATOS_DE_LUZ_MAXIMOS: u32 = 4u;
+// `escolher_a_luz` escreve os 4 candidatos um a um (ver lá): subir este número pede mais um bloco.
+const_assert CANDIDATOS_DE_LUZ_MAXIMOS == 4u;
 
 fn dim_da_escolha(c: u32, k: u32) -> u32 {
     return DIM_LUZ_ESCOLHA + c * LUZES_MAXIMAS_DA_ESCOLHA + k;
@@ -813,9 +815,9 @@ struct Escolha {
 // escolha (um inteiro) com a da CPU, com as mesmas dimensões do sorteio.
 //
 // Os quatro candidatos vão escritos um a um, com índice fixo, e não num laço `for c < candidatos`:
-// no Windows (DX12), o FXC recusa gravar em `e.indices[c]` com `c` variável dentro do laço das luzes
-// (X3511, "unable to unroll loop") e o compute inteiro deixava de compilar. Com índice fixo o
-// resultado é o mesmo (`candidatos` vale de 1 a `CANDIDATOS_DE_LUZ_MAXIMOS`).
+// no Windows (DX12), o FXC recusa gravar em `e.indices` e `e.pesos` com índice variável dentro do
+// laço das luzes (X3511, "unable to unroll loop") e o compute inteiro deixava de compilar. Com índice
+// fixo o resultado é o mesmo (`candidatos` vale de 1 a `CANDIDATOS_DE_LUZ_MAXIMOS`).
 fn escolher_a_luz(p: vec3<f32>, n: vec3<f32>, pixel: u32, amostra: u32, j: u32, candidatos: u32) -> Escolha {
     var e: Escolha;
     e.indices = array<u32, 4>(SEM_ACERTO, SEM_ACERTO, SEM_ACERTO, SEM_ACERTO);

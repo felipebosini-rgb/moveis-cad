@@ -2319,6 +2319,24 @@ mod testes {
         assert_eq!(SHADER.matches("slot_t * 3u + 2u").count(), 1);
     }
 
+    /// O FXC do Windows (DX12) recusa o compute quando `escolher_a_luz` grava os candidatos com índice
+    /// variável dentro do laço das luzes (X3511). O CI dos PRs só roda Linux, então esta leitura do
+    /// WGSL segura a volta desse padrão; o número de candidatos é o mesmo da CPU (4 blocos fixos).
+    #[test]
+    fn caminho_wgsl_escolhe_a_luz_sem_indice_variavel() {
+        for proibido in ["e.indices[c] =", "e.pesos[c] ="] {
+            assert!(
+                !SHADER.contains(proibido),
+                "`{proibido}` volta a quebrar o FXC"
+            );
+        }
+        for c in 0..super::super::caminho::CANDIDATOS_DE_LUZ_MAXIMOS {
+            assert!(SHADER.contains(&format!("e.indices[{c}] = k;")));
+            assert!(SHADER.contains(&format!("e.pesos[{c}] = pk;")));
+        }
+        assert!(SHADER.contains("const_assert CANDIDATOS_DE_LUZ_MAXIMOS == 4u;"));
+    }
+
     /// MODELO DE CPU (sem GPU): espelha a regra de "tocadas" de `caminho.wgsl`, que não roda aqui.
     /// Um caminho conta no máximo uma vez, no primeiro objeto que toca (id 0 = nenhum). Só o WGSL
     /// vale de fato; este modelo serve para documentar e conferir a regra escrita acima.

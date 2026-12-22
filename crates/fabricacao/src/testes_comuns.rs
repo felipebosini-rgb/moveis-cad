@@ -206,3 +206,49 @@ impl Cena {
         }
     }
 }
+
+/// Um cadastro de máquina válido (uma fresa de contorno e uma broca), para os testes de perfil.
+pub fn cadastro_de_maquina() -> crate::maquina::ConfigMaquina {
+    use crate::maquina::{
+        ConfigMaquina, EixoDaMesa, Ferramenta, Mesa, TipoFerramenta, UsoDaFresa, ZeroZ,
+    };
+    use crate::perfil::Canto;
+    ConfigMaquina {
+        mesa: Mesa {
+            tamanho_x: mm(2_440.0),
+            tamanho_y: mm(1_220.0),
+            origem: Canto::InferiorEsquerdo,
+            comprimento_da_chapa_em: EixoDaMesa::X,
+            zero_z: ZeroZ::TopoDaChapa,
+            altura_segura: mm(10.0),
+            entrada_maxima_na_mesa: mm(0.5),
+        },
+        troca_automatica: true,
+        ferramentas: vec![
+            Ferramenta {
+                posicao: 1,
+                nome: "Fresa 6".to_owned(),
+                tipo: TipoFerramenta::Fresa,
+                diametro: mm(6.0),
+                comprimento_util: mm(22.0),
+                profundidade_por_passada: mm(5.0),
+                avanco_de_entrada: 3_000,
+                avanco_de_corte: 6_000,
+                rotacao: 18_000,
+                usos: vec![UsoDaFresa::Contorno],
+            },
+            Ferramenta {
+                posicao: 2,
+                nome: "Broca 8".to_owned(),
+                tipo: TipoFerramenta::Broca,
+                diametro: mm(8.0),
+                comprimento_util: mm(20.0),
+                profundidade_por_passada: mm(10.0),
+                avanco_de_entrada: 2_000,
+                avanco_de_corte: 2_000,
+                rotacao: 12_000,
+                usos: Vec::new(),
+            },
+        ],
+    }
+}

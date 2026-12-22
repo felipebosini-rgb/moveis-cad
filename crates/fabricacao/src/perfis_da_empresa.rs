@@ -541,6 +541,39 @@ mod testes {
     }
 
     #[test]
+    fn cadastro_da_maquina_sobrevive_a_copia_edicao_e_disco() {
+        use crate::testes_comuns::cadastro_de_maquina;
+        let pasta = pasta_de_teste("maquina");
+        let mut c = CatalogoDePerfis::novo();
+        // Edição: o editor clona o perfil, muda o que for preciso e salva com o mesmo nome.
+        let mut editado = c
+            .duplicar(&nome_de_fabrica(), "Serraria CNC")
+            .expect("duplica");
+        assert!(editado.maquina.is_none());
+        editado.maquina = Some(cadastro_de_maquina());
+        editado.identificacao.saidas.dxf = true;
+        c.salvar(editado).expect("salva a edição");
+        let buscado = c.buscar("Serraria CNC").expect("existe");
+        assert_eq!(buscado.maquina, Some(cadastro_de_maquina()));
+        // Duplicar um perfil que já tem cadastro leva o cadastro junto.
+        c.duplicar("Serraria CNC", "Copia CNC").expect("copia");
+        assert_eq!(
+            c.buscar("Copia CNC").and_then(|p| p.maquina.clone()),
+            Some(cadastro_de_maquina())
+        );
+        // Gravar e ler de volta não perde o cadastro.
+        c.gravar_em(&pasta).expect("grava");
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert!(lido.problemas().is_empty(), "{:?}", lido.problemas());
+        assert_eq!(lido, c);
+        assert_eq!(
+            lido.buscar("Serraria CNC").and_then(|p| p.maquina.clone()),
+            Some(cadastro_de_maquina())
+        );
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
     fn gravar_e_carregar_fazem_ida_e_volta() {
         let pasta = pasta_de_teste("ida-volta");
         let mut c = CatalogoDePerfis::novo();
@@ -654,6 +687,45 @@ mod testes {
         );
         assert!(pasta.join("quebrado-2.json").exists());
         assert!(pasta.join("ruim.json").exists());
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn cadastro_com_chave_errada_fica_de_fora_sem_apagar_o_arquivo() {
+        use crate::testes_comuns::cadastro_de_maquina;
+        let pasta = pasta_de_teste("chave-errada");
+        fs::create_dir_all(&pasta).expect("pasta");
+        let mut bom = perfis_de_fabrica().remove(0);
+        bom.identificacao.nome = "Bom".into();
+        fs::write(pasta.join("bom.json"), bom.para_json()).expect("bom");
+        // `uso` no lugar de `usos`: o perfil inteiro sai, os outros não.
+        let mut com_erro = bom.clone();
+        com_erro.identificacao.nome = "Com erro".into();
+        com_erro.maquina = Some(cadastro_de_maquina());
+        let json = com_erro.para_json().replace("\"usos\"", "\"uso\"");
+        assert!(json.contains("\"uso\""), "o cadastro de teste tem usos");
+        fs::write(pasta.join("com-erro.json"), &json).expect("escreve");
+
+        let mut c = CatalogoDePerfis::carregar_de(&pasta);
+        let nomes: Vec<&str> = c
+            .empresa()
+            .iter()
+            .map(|p| p.identificacao.nome.as_str())
+            .collect();
+        assert_eq!(nomes, ["Bom"]);
+        assert_eq!(c.problemas().len(), 1, "{:?}", c.problemas());
+        assert_eq!(c.problemas()[0].arquivo, "com-erro.json");
+        assert!(
+            c.problemas()[0].mensagem.contains("`uso`"),
+            "{:?}",
+            c.problemas()
+        );
+        // Gravar o catálogo não toca no arquivo com problema, e ele continua lá do mesmo jeito.
+        c.gravar_em(&pasta).expect("grava");
+        assert_eq!(
+            fs::read_to_string(pasta.join("com-erro.json")).expect("arquivo"),
+            json
+        );
         let _ = fs::remove_dir_all(&pasta);
     }
 

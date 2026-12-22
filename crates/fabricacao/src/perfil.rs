@@ -15,6 +15,8 @@ use std::fmt;
 use modelo::{Face, Medida};
 use serde::{Deserialize, Serialize};
 
+use crate::maquina::ConfigMaquina;
+
 /// Versão do formato JSON do perfil. Sobe quando um campo muda de sentido.
 pub const VERSAO_FORMATO_PERFIL: u32 = 1;
 
@@ -102,6 +104,11 @@ pub struct Perfil {
     /// Plano de corte (`plano.pdf`). Ausente no JSON vale o padrão ([`ConfigPlano::default`]).
     #[serde(default)]
     pub plano: ConfigPlano,
+    /// Cadastro da máquina CNC: mesa, ferramentas e troca automática (ver [`crate::maquina`]).
+    /// Ausente ou `None` = o perfil não tem o cadastro. Não é escrito no JSON quando `None`, então
+    /// perfil antigo regrava igual byte a byte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maquina: Option<ConfigMaquina>,
 }
 
 /// Plano de corte: o que depende da serra do fornecedor. O refilo e o veio vêm do cadastro da
@@ -860,6 +867,9 @@ impl Perfil {
         self.validar_usinagem(&mut erros);
         self.validar_etiquetas(&mut erros);
         self.validar_plano(&mut erros);
+        if let Some(maquina) = &self.maquina {
+            crate::maquina::validar(maquina, &mut erros);
+        }
         erros
     }
 
@@ -1542,6 +1552,7 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             usinagem: usinagem_de_fabrica(),
             etiquetas: ConfigEtiquetas::default(),
             plano: ConfigPlano::default(),
+            maquina: None,
         },
         Perfil {
             versao_formato: VERSAO_FORMATO_PERFIL,
@@ -1556,6 +1567,7 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             usinagem: usinagem_de_fabrica(),
             etiquetas: ConfigEtiquetas::default(),
             plano: ConfigPlano::default(),
+            maquina: None,
         },
         Perfil {
             versao_formato: VERSAO_FORMATO_PERFIL,
@@ -1570,6 +1582,7 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             usinagem: usinagem_de_fabrica(),
             etiquetas: ConfigEtiquetas::default(),
             plano: ConfigPlano::default(),
+            maquina: None,
         },
     ]
 }

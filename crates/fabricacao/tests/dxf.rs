@@ -1848,8 +1848,9 @@ fn retangulo_de_canto_com_fita_nas_arestas_internas_nos_quatro_cantos() {
     }
 }
 
-/// Outro ângulo e os quatro cantos com as fitas de 1 e 2 mm: a aresta inclinada nunca sai
-/// cortada além da espessura, e o desenho fica igual ao da peça sem o desconto em tudo o mais.
+/// Contorno com um ponto colinear no meio da hipotenusa: as duas arestas que se encontram ali são
+/// da mesma reta e se deslocam juntas. O vértice do meio vai para a reta deslocada, e o contorno
+/// segue com quatro vértices.
 #[test]
 fn contorno_com_meio_colinear_desloca_as_duas_arestas_juntas() {
     // O ponto (50, 50) está no meio da hipotenusa: as duas arestas são da mesma reta.

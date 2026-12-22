@@ -1088,7 +1088,6 @@ fn pronto<A: Armazenamento>(
     }))
 }
 
-/// Bytes do diário: cabeçalho e um passo por linha, cada uma com seq e CRC.
 /// `true` se o diário só tem o cabeçalho: nenhum passo e nenhuma linha estragada.
 fn diario_so_com_cabecalho(bytes: &[u8]) -> bool {
     matches!(
@@ -1097,6 +1096,7 @@ fn diario_so_com_cabecalho(bytes: &[u8]) -> bool {
     )
 }
 
+/// Bytes do diário: cabeçalho e um passo por linha, cada uma com seq e CRC.
 fn conteudo_do_diario(cabecalho: &Cabecalho, passos: &[Registro]) -> io::Result<Vec<u8>> {
     let mut conteudo = codificar(cabecalho)?;
     for (i, registro) in passos.iter().enumerate() {

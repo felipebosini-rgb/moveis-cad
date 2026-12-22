@@ -92,6 +92,12 @@
 //!   L2 ou C2 e a peça tiver sobra): `p - fita descontada`. O nome da camada usa essa
 //!   profundidade já descontada. Furo que não alcança a peça cortada (profundidade menor ou
 //!   igual a zero) não vai ao DXF e o resumo avisa.
+//!   A aresta inclinada do canto diagonal com fita desconta a fita como uma reta, quando a regra
+//!   do perfil desconta (`BordaInclinada::descontada`): ela anda para dentro da peça e o recorte
+//!   se desloca por essa espessura. Se o deslocamento não dá um contorno simples, o recorte sai
+//!   sem o desconto e a verificação `FB017` avisa que a peça sai a espessura da fita a mais
+//!   naquela borda (é preciso descontar no fornecedor). Vértices repetidos do contorno saem antes
+//!   da conta.
 //! - `depois_da_fita`: contorno na medida **final**, posições em coordenadas finais
 //!   (somando de volta a fita descontada de L1 e C1) e profundidade igual à do projeto.
 //!

@@ -20,7 +20,7 @@
 //! | FB015 | Chapa com veio cadastrada com comprimento menor que a largura (o veio corre ao longo do comprimento: provável cadastro com as medidas trocadas) | Aviso |
 //! | FB016 | Peça com fitas inclinadas (arestas de recorte com fita, o canto diagonal) de materiais diferentes: o orçamento conta só a de maior comprimento | Aviso |
 //! | FB017 | Borda inclinada (canto diagonal) com fita que o DXF antes da fita não consegue descontar (o deslocamento cruzaria o contorno ou zeraria a área): o recorte sai sem o desconto e a peça sai a espessura da fita a mais naquela borda | Aviso |
-//! | FB018 | Origem do perfil que inverte a figura no DXF (espelho: a peça sai espelhada no arquivo; os canto opostos na diagonal só giram e não avisam). Uma vez por exportação, não por peça | Aviso |
+//! | FB018 | Origem do perfil que inverte a figura no DXF (espelho: a peça sai espelhada no arquivo; os cantos opostos na diagonal só giram e não avisam). Uma vez por exportação, não por peça | Aviso |
 //!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
 //! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na

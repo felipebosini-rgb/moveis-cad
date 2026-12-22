@@ -770,10 +770,11 @@ pub struct OrigemPeca {
 }
 
 impl OrigemPeca {
-    /// `true` se a origem inverte a figura no DXF (determinante negativo). Espelham os cantos de
-    /// um lado só (`direito` ou `superior`, não os dois) com o X ao longo do comprimento, e os
-    /// dois de um lado só com o X ao longo da largura (a troca de eixos já é um giro de 90 graus
-    /// com espelho). O canto oposto na diagonal só gira 180 graus e não espelha.
+    /// `true` se a origem inverte a figura no DXF (determinante negativo). Com o X ao longo do
+    /// comprimento, espelham os cantos de um lado só (`direito` ou `superior`, não os dois); o
+    /// canto oposto na diagonal só gira 180 graus e não espelha. Com o X ao longo da largura (a
+    /// troca de eixos já é um giro de 90 graus com espelho), espelham os outros dois: o inferior
+    /// esquerdo e o superior direito.
     pub fn espelha_a_figura(&self) -> bool {
         let direito = matches!(self.canto, Canto::InferiorDireito | Canto::SuperiorDireito);
         let superior = matches!(self.canto, Canto::SuperiorEsquerdo | Canto::SuperiorDireito);

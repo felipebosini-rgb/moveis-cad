@@ -883,3 +883,60 @@ fn peca_girada_com_rasgo_ate_a_fita_sai_sem_resto() {
     );
     exige_limpo("peças giradas com rasgo ate a fita", &pr, &p);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Terceira rodada, R2: a reentrada desce reto até o topo da passada (já limpo) e só então rampa.
+// Nenhuma descida em material pode ser mais inclinada que passada / rampa do cadastro.
+// ---------------------------------------------------------------------------------------------
+
+/// O perfil de teste com a altura segura dada (mm).
+fn com_altura_segura(mut p: Perfil, altura: f64) -> Perfil {
+    p.maquina.as_mut().expect("maquina").mesa.altura_segura = mm(altura);
+    p
+}
+
+#[test]
+fn r2_rebaixo_em_u_nao_desce_mais_inclinado_que_a_rampa_com_altura_segura_10_30_e_50() {
+    // Rebaixo em U com fresa de 8 e rampa de 20 (o cadastro dá 14 graus). A altura segura não pode
+    // mudar a inclinação da reentrada: antes a rampa começava no alto e a fresa descia quase a pique.
+    let u = vec![
+        (100.0, 50.0),
+        (160.0, 50.0),
+        (160.0, 110.0),
+        (200.0, 110.0),
+        (200.0, 50.0),
+        (260.0, 50.0),
+        (260.0, 140.0),
+        (100.0, 140.0),
+    ];
+    for altura in [10.0, 30.0, 50.0] {
+        exige_limpo(
+            &format!("R2, rebaixo em U com altura segura de {altura} mm"),
+            &uma(vec![rebaixo(&u, 6.0)], 400.0, 200.0, 18.0),
+            &com_altura_segura(perfil(), altura),
+        );
+    }
+}
+
+#[test]
+fn r2_miolo_pequeno_em_u_passante_em_18_mm_nao_desce_mais_inclinado_que_a_rampa() {
+    // Miolo pequeno em U, passante em 18 mm: a varredura tira o miolo inteiro, e a reentrada também
+    // desce reto até o topo da passada antes de rampar.
+    let miolo = vec![
+        (100.0, 50.0),
+        (118.0, 50.0),
+        (118.0, 80.0),
+        (130.0, 80.0),
+        (130.0, 50.0),
+        (146.0, 50.0),
+        (146.0, 90.0),
+        (100.0, 90.0),
+    ];
+    let mut p = perfil();
+    corte(&mut p).area_da_peca_pequena = 100_000;
+    exige_limpo(
+        "R2, miolo pequeno em U passante em 18 mm",
+        &uma(vec![recorte(&miolo)], 400.0, 200.0, 18.0),
+        &p,
+    );
+}

@@ -342,7 +342,7 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
             ));
         }
         let fundo = -(i64::from(chapa.espessura.um()) + corte_passar(corte));
-        if let Some(motivo) = conferir(&operacoes, fundo, altura_segura) {
+        if let Some(motivo) = conferir(&operacoes, fundo, altura_segura, &maquina.ferramentas) {
             verificacoes.push(achado_interno(indice, &motivo));
         }
         chapas.push(TrajetoriaDaChapa {
@@ -492,9 +492,25 @@ fn fora_da_mesa(ops: &[Operacao], mesa: &Mesa) -> Option<String> {
 /// Conferência final de uma chapa: nenhum movimento abaixo de `fundo` (µm), nenhum rápido abaixo
 /// da altura segura, e nenhum arco que acaba onde começou (G2/G3 leria volta inteira). Um desvio é
 /// erro interno: a trajetória não sai.
-fn conferir(ops: &[Operacao], fundo: i64, altura_segura: i64) -> Option<String> {
+fn conferir(
+    ops: &[Operacao],
+    fundo: i64,
+    altura_segura: i64,
+    ferramentas: &[Ferramenta],
+) -> Option<String> {
     for op in ops {
+        let Some(entrada) = ferramentas
+            .iter()
+            .find(|f| f.posicao == op.ferramenta)
+            .map(|f| f.avanco_de_entrada)
+        else {
+            return Some(format!(
+                "ferramenta {} da peça {} fora do cadastro",
+                op.ferramenta, op.peca
+            ));
+        };
         let mut anterior: Option<(i64, i64)> = None;
+        let mut z_anterior: Option<i64> = None;
         for m in &op.movimentos {
             if let Movimento::Arco { x, y, .. } = *m
                 && anterior == Some((x, y))
@@ -522,6 +538,17 @@ fn conferir(ops: &[Operacao], fundo: i64, altura_segura: i64) -> Option<String> 
                 }
                 Movimento::Corte { z, .. } | Movimento::Arco { z, .. } => z,
             };
+            // Toda descida usa o avanço de entrada da ferramenta (R6): outro avanço é erro interno.
+            if let Movimento::Corte { avanco, .. } | Movimento::Arco { avanco, .. } = *m
+                && z_anterior.is_some_and(|za| z < za)
+                && avanco > entrada
+            {
+                return Some(format!(
+                    "descida a avanço {avanco} acima do de entrada da ferramenta ({entrada}) na peça {}",
+                    op.peca
+                ));
+            }
+            z_anterior = Some(z);
             if z < fundo {
                 return Some(format!(
                     "movimento a {} mm, abaixo do fundo, na peça {}",
@@ -994,7 +1021,8 @@ mod testes {
                 avanco: 1_000,
             }],
         };
-        let motivo = conferir(&[fora], -18_500, 10_000).expect("o movimento fundo passa do fundo");
+        let motivo = conferir(&[fora], -18_500, 10_000, &[fresa_de_descida(1, 3_000)])
+            .expect("o movimento fundo passa do fundo");
         let achado = achado_interno(0, &motivo);
         assert_eq!(achado.codigo, "IN001");
         assert_eq!(achado.nivel, Nivel::Erro);
@@ -1032,7 +1060,8 @@ mod testes {
                 },
             ],
         };
-        let motivo = conferir(&[volta], -18_500, 10_000).expect("volta inteira");
+        let motivo = conferir(&[volta], -18_500, 10_000, &[fresa_de_descida(1, 3_000)])
+            .expect("volta inteira");
         assert!(motivo.contains("volta inteira"), "{motivo}");
     }
 
@@ -1089,5 +1118,67 @@ mod testes {
             vec![(100, 0), (500, 0), (900, 0), (10, 0)]
         );
         assert_eq!(ordenadas[2].tipo, TipoDeOperacao::Rasgo);
+    }
+
+    /// Uma fresa de contorno do cadastro, com o avanço de descida `entrada` e o de corte de 6000.
+    fn fresa_de_descida(posicao: u32, entrada: u32) -> Ferramenta {
+        Ferramenta {
+            posicao,
+            nome: "Fresa de teste".to_owned(),
+            tipo: crate::maquina::TipoFerramenta::Fresa,
+            diametro: Medida::de_um(6_000),
+            comprimento_util: Medida::de_um(20_000),
+            profundidade_por_passada: Medida::de_um(5_000),
+            avanco_de_entrada: entrada,
+            avanco_de_corte: 6_000,
+            rotacao: 18_000,
+            usos: vec![UsoDaFresa::Contorno],
+        }
+    }
+
+    #[test]
+    fn conferencia_final_recusa_descida_a_avanco_de_corte_numa_trajetoria_adulterada() {
+        // R6: a conferência final confere que toda descida usa o avanço de entrada da ferramenta. Uma
+        // trajetória pronta, com uma descida adulterada para o avanço de corte, não sai (IN001). A mesma
+        // sem a adulteração sai.
+        let ferramentas = [fresa_de_descida(1, 3_000)];
+        let mut op = Operacao {
+            tipo: TipoDeOperacao::Contorno,
+            ferramenta: 1,
+            peca: "A".to_owned(),
+            movimentos: vec![
+                Movimento::Rapido {
+                    x: 0,
+                    y: 0,
+                    z: 10_000,
+                },
+                Movimento::Corte {
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                    avanco: 3_000,
+                },
+                Movimento::Corte {
+                    x: 5_000,
+                    y: 0,
+                    z: -1_000,
+                    avanco: 3_000,
+                },
+            ],
+        };
+        assert_eq!(
+            conferir(std::slice::from_ref(&op), -18_500, 10_000, &ferramentas),
+            None
+        );
+        op.movimentos[2] = Movimento::Corte {
+            x: 5_000,
+            y: 0,
+            z: -1_000,
+            avanco: 6_000,
+        };
+        let motivo = conferir(std::slice::from_ref(&op), -18_500, 10_000, &ferramentas)
+            .expect("a descida a avanço de corte tem de ser recusada");
+        assert!(motivo.contains("avanço"), "{motivo}");
+        assert_eq!(achado_interno(0, &motivo).codigo, "IN001");
     }
 }

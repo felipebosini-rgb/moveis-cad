@@ -281,10 +281,21 @@ pub(crate) fn movimentos(ctx: &Ctx, f: &Ferramenta, voltas: &[Laco], prof: i64) 
                         y: um(q.1),
                         z: topo,
                     });
+                    // Desce reto até o topo da passada (`z_de`, material já tirado ali pela passada
+                    // anterior, ou a própria chapa na primeira) e só então começa a rampa (R2). Assim a
+                    // rampa tem o comprimento do cadastro dentro do material, e não no ar.
+                    if z_de < mm(topo) {
+                        m.push(Movimento::Corte {
+                            x: um(q.0),
+                            y: um(q.1),
+                            z: um(z_de),
+                            avanco: entrada,
+                        });
+                    }
                     let rampa_de_entrada = if rampa > 0.0 { rampa } else { girado.perimetro };
                     let (mv, _) = percorrer(
                         &girado,
-                        mm(topo),
+                        z_de,
                         z_para,
                         rampa_de_entrada,
                         contorno::distancia_da_volta(&girado, rampa_de_entrada),

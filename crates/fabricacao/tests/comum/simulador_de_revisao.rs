@@ -8,6 +8,12 @@ use modelo::*;
 use std::collections::BTreeMap;
 
 pub type P = (f64, f64);
+
+/// Folga da conta de rampa: 5 % sobre a inclinação cadastrada (passada / rampa).
+const FOLGA_DA_RAMPA: f64 = 1.05;
+
+/// Folga da conta de rampa em milímetros de desnível (2 µm, dividido pelo trecho).
+const FOLGA_DA_RAMPA_MM: f64 = 0.002;
 pub struct Ach {
     pub m: BTreeMap<String, (usize, String)>,
 }
@@ -179,6 +185,10 @@ fn executar<'a>(
     ach: &mut Ach,
 ) {
     let seg = um(maq.mesa.altura_segura);
+    let rampa = maq
+        .corte
+        .as_ref()
+        .map_or(0.0, |c| um(c.comprimento_da_rampa));
     let mut pos: Option<(f64, f64, f64)> = None;
     let mut pi: Option<(i64, i64, i64)> = None;
     for (io, op) in tc.operacoes.iter().enumerate() {
@@ -252,7 +262,9 @@ fn executar<'a>(
                             r,
                         ));
                     }
-                    avanco_e_passada(ach, &id, &onde, f, avanco, ini.2, fim.2, eng, pp, lxy, op);
+                    avanco_e_passada(
+                        ach, &id, &onde, f, avanco, ini.2, fim.2, eng, pp, lxy, op, rampa,
+                    );
                 }
                 Movimento::Arco {
                     cx,
@@ -312,7 +324,9 @@ fn executar<'a>(
                             r,
                         ));
                     }
-                    avanco_e_passada(ach, &id, &onde, f, avanco, ini.2, fim.2, eng, pp, l, op);
+                    avanco_e_passada(
+                        ach, &id, &onde, f, avanco, ini.2, fim.2, eng, pp, l, op, rampa,
+                    );
                 }
             }
             pos = Some(fim);
@@ -333,6 +347,7 @@ fn avanco_e_passada(
     pp: f64,
     lxy: f64,
     op: &Operacao,
+    rampa: f64,
 ) {
     if eng > pp + 0.02 {
         ach.add(
@@ -357,6 +372,24 @@ fn avanco_e_passada(
                 format!("{onde} eng {eng:.2}"),
             );
         }
+    }
+    // Descida em material não pode ser mais inclinada que passada / rampa do cadastro, com a folga de
+    // 5 % e de 2 µm sobre o trecho (a mesma conta do simulador de revisão da sonda).
+    if f.tipo == TipoFerramenta::Fresa
+        && lxy > 1e-9
+        && eng > 0.05
+        && rampa > 0.0
+        && (z0 - z1) / lxy > pp / rampa * FOLGA_DA_RAMPA + FOLGA_DA_RAMPA_MM / lxy
+    {
+        ach.add(
+            &id("RAMPA MAIS INGREME QUE A CADASTRADA"),
+            format!(
+                "{onde} desce {:.2} em {lxy:.2} mm ({:.1} graus; cadastro {:.1})",
+                z0 - z1,
+                ((z0 - z1) / lxy).atan().to_degrees(),
+                (pp / rampa).atan().to_degrees()
+            ),
+        );
     }
     if av != f.avanco_de_corte && av != f.avanco_de_entrada {
         ach.add(&id("avanco estranho"), onde.into());

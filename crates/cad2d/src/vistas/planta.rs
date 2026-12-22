@@ -1196,10 +1196,10 @@ fn marca_da_frente(caixa: &CaixaDoMovel, fundo: [f64; 3]) -> (P, P) {
     }
 }
 
-/// O cômodo que dá o centro e a área do ambiente: o de maior área; num empate, o de nome menor; e,
-/// depois, o de centróide menor (x, depois y). A ordem dos Ids não entra: ela muda a cada projeto,
-/// e com ela a etiqueta mudava de cômodo de uma execução para outra (S8 da 2ª revisão, intermitente).
-/// Devolve o centro e a área em mm².
+/// O cômodo que dá o ponto do rótulo e a área do ambiente: o de maior área; num empate, o de nome
+/// menor; e, depois, o de ponto interno menor (x, depois y). A ordem dos Ids não entra: ela muda a
+/// cada projeto, e com ela a etiqueta mudava de cômodo de uma execução para outra (S8 da 2ª revisão,
+/// intermitente). Devolve o ponto interno (IMP-2: dentro do contorno, também num L) e a área em mm².
 fn comodo_principal_do_ambiente(projeto: &Projeto, id: Id<Ambiente>) -> Option<(P, f64)> {
     projeto
         .comodos()
@@ -1207,7 +1207,11 @@ fn comodo_principal_do_ambiente(projeto: &Projeto, id: Id<Ambiente>) -> Option<(
         .filter(|(_, k)| k.ambiente == Some(id) && k.contorno.iter().all(|p| p.e_finito()))
         .map(|(_, k)| {
             let pts: Vec<P> = k.contorno.iter().map(|p| (p.x, p.y)).collect();
-            (k, centroide(&pts), area_com_sinal(&pts).abs())
+            (
+                k,
+                super::arquitetura::ponto_interno(&k.contorno),
+                area_com_sinal(&pts).abs(),
+            )
         })
         .min_by(|a, b| {
             b.2.total_cmp(&a.2)
@@ -1305,8 +1309,8 @@ fn etiquetas_do_comodo(
     if comodo.contorno.len() < 3 || !comodo.contorno.iter().all(|p| p.e_finito()) {
         return;
     }
-    let pts: Vec<P> = comodo.contorno.iter().map(|p| (p.x, p.y)).collect();
-    let centro = centroide(&pts);
+    // IMP-2: o nome vai ao ponto interno do contorno (o centro de área cai fora num L).
+    let centro = super::arquitetura::ponto_interno(&comodo.contorno);
     let piso = projeto
         .pisos()
         .iter()

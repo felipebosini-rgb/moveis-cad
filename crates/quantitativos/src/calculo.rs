@@ -358,90 +358,181 @@ fn soma_estavel(valores: impl IntoIterator<Item = f64>) -> f64 {
     v.iter().fold(0.0, |a, b| a + b)
 }
 
-/// Numeração das esquadrias (A6, S9): o código de cada grupo de medidas. Código digitado no
-/// detalhe reserva o número; a automática pula os que já existem.
+/// Chave de um grupo de esquadrias na numeração (I8): as medidas e o código que vale para elas.
+/// `None`: sem código que vale (nenhum digitado, ou dois ou mais no mesmo tamanho).
+type ChaveDeGrupo = (MedidasDeCodigo, Option<String>);
+
+/// Código digitado pela pessoa no detalhe, sem espaço nas pontas.
+fn codigo_digitado(a: &Abertura) -> Option<String> {
+    a.detalhe
+        .as_ref()
+        .and_then(|d| d.codigo.as_ref())
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .map(str::to_owned)
+}
+
+/// Numeração das esquadrias de um projeto (A6, S9, I8).
+struct Numeracao {
+    /// Códigos digitados de cada medida (um por esquadria digitada, sem repetir).
+    digitados: BTreeMap<MedidasDeCodigo, BTreeSet<String>>,
+    /// Código de cada grupo.
+    codigos: BTreeMap<ChaveDeGrupo, String>,
+}
+
+impl Numeracao {
+    /// Grupo da esquadria. O código digitado por ela vale sempre. Sem ele, herda o código
+    /// digitado das mesmas medidas, se houver um só; com dois ou mais, não adivinha.
+    fn grupo_de(&self, a: &Abertura, casas: u8) -> ChaveDeGrupo {
+        let medidas = medidas_de_codigo(a, casas);
+        let vale = codigo_digitado(a).or_else(|| {
+            let cods = self.digitados.get(&medidas)?;
+            if cods.len() == 1 {
+                cods.first().cloned()
+            } else {
+                None
+            }
+        });
+        (medidas, vale)
+    }
+
+    fn codigo_de(&self, a: &Abertura, casas: u8) -> String {
+        self.codigos
+            .get(&self.grupo_de(a, casas))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// Texto do aviso QT011: a esquadria sem código digitado num tamanho com vários códigos.
+fn texto_sem_codigo_em_tamanho_com_varios(
+    projeto: &Projeto,
+    textos: &Textos,
+    a: &Abertura,
+    digitados: &BTreeSet<String>,
+    automatico: &str,
+) -> String {
+    let metros = |mm: f64| format!("{:.2}", mm / MM_POR_M).replace('.', ",");
+    let ambiente = projeto
+        .obter(a.parede)
+        .and_then(|p| projeto.obter(p.ambiente))
+        .map(|amb| amb.nome.trim())
+        .filter(|nome| !nome.is_empty())
+        .map(|nome| format!(" no ambiente {nome}"))
+        .unwrap_or_default();
+    let codigos: Vec<&str> = digitados.iter().map(String::as_str).collect();
+    let lista = match codigos.split_last() {
+        Some((ultimo, resto)) if !resto.is_empty() => {
+            format!("{} e {}", resto.join(", "), ultimo)
+        }
+        _ => codigos.join(""),
+    };
+    format!(
+        "{} de {} x {} m{} ficou sem código digitado, mas as medidas têm os códigos {}: \
+         recebeu o automático {}. Digite o código dela.",
+        textos.tipo_abertura(a.tipo),
+        metros(a.largura),
+        metros(a.altura),
+        ambiente,
+        lista,
+        automatico
+    )
+}
+
+/// Numeração das esquadrias (A6, S9, I8): o código de cada grupo (medidas e código digitado).
+/// Código digitado reserva o número; a automática pula os que já existem e não reaproveita código
+/// digitado.
 fn numerar_codigos(
     projeto: &Projeto,
     textos: &Textos,
     casas_codigo: u8,
     avisos: &mut Vec<AvisoQuantitativo>,
-) -> BTreeMap<MedidasDeCodigo, String> {
-    let mut codigos_por_medidas: BTreeMap<MedidasDeCodigo, String> = BTreeMap::new();
-    let mut codigo_usuario_por_medidas: BTreeMap<MedidasDeCodigo, BTreeSet<String>> =
-        BTreeMap::new();
-    {
-        // A6: o código digitado reserva o número (a automática pula os que já existem). A ordem da
-        // numeração é a do briefing D5: nível, depois posição x e y da abertura.
-        let mut na_ordem: Vec<(f64, f64, f64, MedidasDeCodigo)> = Vec::new();
-        for (_, a) in projeto.aberturas().iter() {
-            let m = medidas_de_codigo(a, casas_codigo);
-            if let Some(cod) = a.detalhe.as_ref().and_then(|d| d.codigo.as_ref()) {
-                let limpo = cod.trim();
-                if !limpo.is_empty() {
-                    codigo_usuario_por_medidas
-                        .entry(m)
-                        .or_default()
-                        .insert(limpo.to_owned());
-                }
-            }
-            let (elevacao, x, y) = posicao_para_numeracao(projeto, a);
-            na_ordem.push((elevacao, x, y, m));
+) -> Numeracao {
+    let mut digitados: BTreeMap<MedidasDeCodigo, BTreeSet<String>> = BTreeMap::new();
+    // A6: o código digitado reserva o número (a automática pula os que já existem). A ordem da
+    // numeração é a do briefing D5: nível, depois posição x e y da abertura.
+    let mut na_ordem: Vec<(f64, f64, f64, MedidasDeCodigo, &Abertura)> = Vec::new();
+    for (_, a) in projeto.aberturas().iter() {
+        let m = medidas_de_codigo(a, casas_codigo);
+        if let Some(cod) = codigo_digitado(a) {
+            digitados.entry(m).or_default().insert(cod);
         }
-        // S9: empate de posição desempata pelas medidas (não pela ordem de iteração dos ids, que
-        // muda a cada projeto): a numeração sai igual em todo cálculo do mesmo projeto.
-        na_ordem.sort_by(|a, b| {
-            a.0.total_cmp(&b.0)
-                .then_with(|| a.1.total_cmp(&b.1))
-                .then_with(|| a.2.total_cmp(&b.2))
-                .then_with(|| a.3.cmp(&b.3))
-        });
-        // Verifica código manual repetido em grupos distintos (QT010).
-        let mut grupos_por_codigo_usuario: BTreeMap<String, usize> = BTreeMap::new();
-        for cods in codigo_usuario_por_medidas.values() {
-            for c in cods {
-                *grupos_por_codigo_usuario.entry(c.clone()).or_insert(0) += 1;
-            }
+        let (elevacao, x, y) = posicao_para_numeracao(projeto, a);
+        na_ordem.push((elevacao, x, y, m, a));
+    }
+    // S9: empate de posição desempata pelas medidas (não pela ordem de iteração dos ids, que
+    // muda a cada projeto): a numeração sai igual em todo cálculo do mesmo projeto.
+    na_ordem.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.total_cmp(&b.1))
+            .then_with(|| a.2.total_cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    // Verifica código manual repetido em grupos distintos (QT010).
+    let mut grupos_por_codigo_usuario: BTreeMap<String, usize> = BTreeMap::new();
+    for cods in digitados.values() {
+        for c in cods {
+            *grupos_por_codigo_usuario.entry(c.clone()).or_insert(0) += 1;
         }
-        for (cod, qtd) in &grupos_por_codigo_usuario {
-            if *qtd > 1 {
+    }
+    for (cod, qtd) in &grupos_por_codigo_usuario {
+        if *qtd > 1 {
+            avisos.push(AvisoQuantitativo {
+                codigo: "QT010",
+                texto: format!(
+                    "O código de esquadria \"{}\" foi usado em {} grupos diferentes de medidas ou folhas.",
+                    cod, qtd
+                ),
+            });
+        }
+    }
+    // Esquadrias sem código digitado, por medidas: para o aviso QT011.
+    let mut sem_codigo: BTreeMap<MedidasDeCodigo, Vec<&Abertura>> = BTreeMap::new();
+    for (_, _, _, m, a) in &na_ordem {
+        if codigo_digitado(a).is_none() {
+            sem_codigo.entry(*m).or_default().push(a);
+        }
+    }
+    let reservados: BTreeSet<String> = digitados.values().flatten().cloned().collect();
+    let mut numeracao = Numeracao {
+        digitados,
+        codigos: BTreeMap::new(),
+    };
+    let mut numero_por_tipo: BTreeMap<u8, usize> = BTreeMap::new();
+    for (_, _, _, _, a) in &na_ordem {
+        let chave = numeracao.grupo_de(a, casas_codigo);
+        if numeracao.codigos.contains_key(&chave) {
+            continue;
+        }
+        if let Some(cod) = chave.1.clone() {
+            numeracao.codigos.insert(chave, cod);
+            continue;
+        }
+        let (medidas, _) = chave.clone();
+        let prefixo = textos.prefixo(tipo_da_ordem(medidas.0));
+        let n = numero_por_tipo.entry(medidas.0).or_insert(0);
+        let codigo = loop {
+            *n += 1;
+            let candidato = format!("{prefixo}{n}");
+            if !reservados.contains(&candidato) {
+                break candidato;
+            }
+        };
+        // I8: sem código digitado num tamanho com dois ou mais: o automático é próprio e cada
+        // esquadria sai no aviso QT011 (próximo código livre).
+        if let Some(cods) = numeracao.digitados.get(&medidas).filter(|c| c.len() >= 2) {
+            for a in sem_codigo.get(&medidas).into_iter().flatten() {
                 avisos.push(AvisoQuantitativo {
-                    codigo: "QT010",
-                    texto: format!(
-                        "O código de esquadria \"{}\" foi usado em {} grupos diferentes de medidas ou folhas.",
-                        cod, qtd
+                    codigo: "QT011",
+                    texto: texto_sem_codigo_em_tamanho_com_varios(
+                        projeto, textos, a, cods, &codigo,
                     ),
                 });
             }
         }
-        let reservados: BTreeSet<String> = codigo_usuario_por_medidas
-            .values()
-            .flat_map(|cods| cods.iter().cloned())
-            .collect();
-        let mut numero_por_tipo: BTreeMap<u8, usize> = BTreeMap::new();
-        for (_, _, _, m) in na_ordem {
-            if codigos_por_medidas.contains_key(&m) {
-                continue;
-            }
-            if let Some(cod) = codigo_usuario_por_medidas
-                .get(&m)
-                .and_then(|s| s.iter().next())
-            {
-                codigos_por_medidas.insert(m, cod.clone());
-                continue;
-            }
-            let prefixo = textos.prefixo(tipo_da_ordem(m.0));
-            let n = numero_por_tipo.entry(m.0).or_insert(0);
-            let codigo = loop {
-                *n += 1;
-                let candidato = format!("{prefixo}{n}");
-                if !reservados.contains(&candidato) {
-                    break candidato;
-                }
-            };
-            codigos_por_medidas.insert(m, codigo);
-        }
+        numeracao.codigos.insert(chave, codigo);
     }
-    codigos_por_medidas
+    numeracao
 }
 
 /// Código de cada abertura do projeto, do jeito que o quadro de esquadrias o escreve (mesma
@@ -453,15 +544,11 @@ pub fn codigos_das_aberturas(
     let casas_comprimento = perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA);
     let casas_codigo = casas_comprimento.max(CASAS_MINIMAS_DO_CODIGO);
     let mut avisos: Vec<AvisoQuantitativo> = Vec::new();
-    let por_medidas = numerar_codigos(projeto, &perfil.textos, casas_codigo, &mut avisos);
+    let numeracao = numerar_codigos(projeto, &perfil.textos, casas_codigo, &mut avisos);
     projeto
         .aberturas()
         .iter()
-        .filter_map(|(id, a)| {
-            por_medidas
-                .get(&medidas_de_codigo(a, casas_codigo))
-                .map(|cod| (id, cod.clone()))
-        })
+        .map(|(id, a)| (id, numeracao.codigo_de(a, casas_codigo)))
         .collect()
 }
 
@@ -533,7 +620,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
     // ---- Aberturas: trecho, cômodos que recebem e código ----------------------------------
     let casas_comprimento = perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA);
     let casas_codigo = casas_comprimento.max(CASAS_MINIMAS_DO_CODIGO);
-    let codigos_por_medidas = numerar_codigos(projeto, textos, casas_codigo, &mut avisos);
+    let numeracao = numerar_codigos(projeto, textos, casas_codigo, &mut avisos);
     let mut aberturas: Vec<InfoAbertura<'_>> = Vec::new();
     for (_, a) in projeto.aberturas().iter() {
         let Some(parede) = projeto.obter(a.parede) else {
@@ -565,10 +652,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             parede,
             comprimento_parede: eixo.comprimento(),
             recebe,
-            codigo: codigos_por_medidas
-                .get(&medidas_de_codigo(a, casas_codigo))
-                .cloned()
-                .unwrap_or_default(),
+            codigo: numeracao.codigo_de(a, casas_codigo),
         });
     }
     let descricao_da_abertura = |i: &InfoAbertura<'_>| {
@@ -1046,11 +1130,13 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         altura_a_definir: bool,
         peitoril_a_definir: bool,
     }
-    let mut grupos: BTreeMap<(MedidasDeCodigo, u8), (Fase, Grupo)> = BTreeMap::new();
+    // I8: o grupo do quadro é (medidas, código que vale), além da fase: J1 e J2 de mesmas
+    // medidas são duas linhas.
+    let mut grupos: BTreeMap<(ChaveDeGrupo, u8), (Fase, Grupo)> = BTreeMap::new();
     for i in &aberturas {
         let (_, grupo) = grupos
             .entry((
-                medidas_de_codigo(i.abertura, casas_codigo),
+                numeracao.grupo_de(i.abertura, casas_codigo),
                 ordem_da_fase(i.abertura.fase),
             ))
             .or_insert_with(|| (i.abertura.fase, Grupo::default()));
@@ -1100,7 +1186,8 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
     }
     let mut linhas_esquadrias: Vec<LinhaEsquadria> = grupos
         .into_iter()
-        .map(|((medidas, _), (fase, grupo))| {
+        .map(|((chave, _), (fase, grupo))| {
+            let medidas = chave.0;
             // Medidas reais do código; a escrita arredonda com as casas do perfil. A área
             // unitária é a das medidas reais (não a das arredondadas para escrever).
             let (largura, altura, peitoril) = reais.get(&medidas).copied().unwrap_or_default();
@@ -1112,10 +1199,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             let unitaria_inteira = arredondar_unidades(unitaria, casas_area);
             let total = (grupo.quantidade as f64) * (unitaria_inteira as f64) / escala;
             LinhaEsquadria {
-                codigo: codigos_por_medidas
-                    .get(&medidas)
-                    .cloned()
-                    .unwrap_or_default(),
+                codigo: numeracao.codigos.get(&chave).cloned().unwrap_or_default(),
                 tipo: tipo_da_ordem(medidas.0),
                 largura_m,
                 altura_m,
@@ -1141,8 +1225,14 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
     // QT009: códigos diferentes que se escrevem iguais com as casas do perfil (só com 0 ou 1
     // casa; com 2 ou mais a escrita distingue o que o código distingue).
     if casas_comprimento < CASAS_MINIMAS_DO_CODIGO {
+        // Um código por medidas (o primeiro): esquadrias de mesmas medidas com códigos digitados
+        // diferentes (I8) são a mesma medida, não códigos que se escrevem iguais.
+        let mut por_medidas: BTreeMap<MedidasDeCodigo, &String> = BTreeMap::new();
+        for ((medidas, _), codigo) in &numeracao.codigos {
+            por_medidas.entry(*medidas).or_insert(codigo);
+        }
         let mut escritos: BTreeMap<MedidasDeCodigo, Vec<&String>> = BTreeMap::new();
-        for (medidas, codigo) in &codigos_por_medidas {
+        for (medidas, codigo) in &por_medidas {
             let real = reais.get(medidas).copied().unwrap_or_default();
             let escrito = medidas_em_casas(tipo_da_ordem(medidas.0), real, casas_comprimento);
             escritos.entry(escrito).or_default().push(codigo);

@@ -5,7 +5,7 @@ use modelo::{
     Abertura, Ambiente, DetalheDaEsquadria, Fase, LadoReferencia, Nivel, Parede, PontoPlanta,
     Projeto, TipoAbertura, TipoDeFolha,
 };
-use quantitativos::{calcular, perfis_de_fabrica};
+use quantitativos::{calcular, codigos_das_aberturas, perfis_de_fabrica};
 
 /// Uma parede de 8 m e uma janela por `(posição, largura, código digitado)`.
 fn projeto_com_janelas(janelas: &[(f64, f64, Option<&str>)]) -> Projeto {
@@ -114,4 +114,112 @@ fn a6_numeracao_segue_a_posicao_na_parede() {
         .find(|e| (e.largura_m - 1.2).abs() < 1e-9)
         .expect("grupo de 1200 mm");
     assert_eq!(da_direita.codigo, "J2");
+}
+
+/// Quadro de esquadrias (linhas) como `(código, quantidade)`, na ordem do quadro.
+fn linhas_do_quadro(q: &quantitativos::Quantitativos) -> Vec<(String, usize)> {
+    q.esquadrias
+        .iter()
+        .map(|e| (e.codigo.clone(), e.quantidade))
+        .collect()
+}
+
+/// I8: J1 e J2 digitados em janelas de mesmas medidas não se fundem. Cada um sai na sua linha, com
+/// a sua quantidade, e a etiqueta de cada janela mostra o seu código. Antes, só "J1" sobrevivia.
+#[test]
+fn i8_codigos_digitados_diferentes_nas_mesmas_medidas_saem_em_linhas_proprias() {
+    let p = projeto_com_janelas(&[
+        (500.0, 1200.0, Some("J1")),
+        (1500.0, 1200.0, Some("J1")),
+        (3000.0, 1200.0, Some("J2")),
+    ]);
+    let perfil = &perfis_de_fabrica()[0];
+    let q = calcular(&p, perfil);
+    assert_eq!(
+        linhas_do_quadro(&q),
+        vec![("J1".to_string(), 2), ("J2".to_string(), 1)],
+        "{:?}",
+        linhas_do_quadro(&q)
+    );
+    let mut etiquetas: Vec<String> = codigos_das_aberturas(&p, perfil).into_values().collect();
+    etiquetas.sort();
+    assert_eq!(etiquetas, vec!["J1", "J1", "J2"]);
+}
+
+/// I8: a esquadria sem código digitado herda o código do grupo quando ele tem um só código
+/// digitado (como antes).
+#[test]
+fn i8_esquadria_sem_codigo_herda_o_unico_codigo_digitado_das_mesmas_medidas() {
+    let p = projeto_com_janelas(&[(500.0, 1200.0, Some("J1")), (1500.0, 1200.0, None)]);
+    let q = calcular(&p, &perfis_de_fabrica()[0]);
+    assert_eq!(linhas_do_quadro(&q), vec![("J1".to_string(), 2)]);
+    assert!(
+        q.avisos.iter().all(|a| a.codigo != "QT011"),
+        "{:?}",
+        q.avisos
+    );
+}
+
+/// I8: sem código digitado num tamanho com dois códigos digitados, a esquadria não adivinha
+/// (não herda o J1 da lista). Ganha código automático próprio (J3, o próximo livre) e sai um aviso
+/// QT011 que a nomeia.
+#[test]
+fn i8_sem_codigo_num_tamanho_com_dois_codigos_ganha_automatico_e_qt011() {
+    let p = projeto_com_janelas(&[
+        (500.0, 1200.0, Some("J1")),
+        (1500.0, 1200.0, Some("J2")),
+        (3000.0, 1200.0, None),
+    ]);
+    let q = calcular(&p, &perfis_de_fabrica()[0]);
+    assert_eq!(
+        linhas_do_quadro(&q),
+        vec![
+            ("J1".to_string(), 1),
+            ("J2".to_string(), 1),
+            ("J3".to_string(), 1)
+        ],
+        "{:?}",
+        linhas_do_quadro(&q)
+    );
+    let avisos: Vec<&str> = q
+        .avisos
+        .iter()
+        .filter(|a| a.codigo == "QT011")
+        .map(|a| a.texto.as_str())
+        .collect();
+    assert_eq!(avisos.len(), 1, "{:?}", q.avisos);
+    assert!(avisos[0].contains("no ambiente Sala"), "{}", avisos[0]);
+    assert!(avisos[0].contains("J1 e J2"), "{}", avisos[0]);
+    assert!(avisos[0].contains("J3"), "{}", avisos[0]);
+}
+
+/// I8: duas esquadrias sem código no mesmo tamanho de dois códigos digitados ficam na mesma linha
+/// automática, e cada uma tem o seu aviso.
+#[test]
+fn i8_duas_sem_codigo_no_mesmo_tamanho_ficam_juntas_com_um_aviso_cada() {
+    let p = projeto_com_janelas(&[
+        (500.0, 1200.0, Some("J1")),
+        (1500.0, 1200.0, Some("J2")),
+        (3000.0, 1200.0, None),
+        (3500.0, 1200.0, None),
+    ]);
+    let q = calcular(&p, &perfis_de_fabrica()[0]);
+    assert_eq!(
+        linhas_do_quadro(&q),
+        vec![
+            ("J1".to_string(), 1),
+            ("J2".to_string(), 1),
+            ("J3".to_string(), 2)
+        ]
+    );
+    let qt011 = q.avisos.iter().filter(|a| a.codigo == "QT011").count();
+    assert_eq!(qt011, 2, "{:?}", q.avisos);
+}
+
+/// I8: o espaço nas pontas do código digitado não separa o grupo (como antes).
+#[test]
+fn i8_espaco_nas_pontas_do_codigo_nao_separa_o_grupo() {
+    let p = projeto_com_janelas(&[(500.0, 1200.0, Some("J1 ")), (1500.0, 1200.0, Some("J1"))]);
+    let q = calcular(&p, &perfis_de_fabrica()[0]);
+    assert_eq!(linhas_do_quadro(&q), vec![("J1".to_string(), 2)]);
 }

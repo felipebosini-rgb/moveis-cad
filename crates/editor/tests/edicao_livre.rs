@@ -613,3 +613,24 @@ fn selecionar_mostra_o_que_o_clique_pega_varrendo_a_tela() {
     assert!(com_alvo > 100, "a varredura pegou alvos: {com_alvo}");
     assert!(sem_alvo > 0, "a varredura passou por fundo: {sem_alvo}");
 }
+
+#[test]
+fn no_modo_o_objeto_em_edicao_nao_leva_o_contorno_so_a_caixa_tracejada() {
+    let (mut s, id) = sessao_com_caixa();
+    let cid = id_na_cena(&mut s, id);
+    assert!(
+        s.ids_destacados().contains(&cid),
+        "fora do modo, o contorno aparece"
+    );
+    entrar(&mut s, id);
+    assert!(
+        !s.ids_destacados().contains(&cid),
+        "no modo, o contorno laranja some: fica só a caixa tracejada"
+    );
+    assert!(!s.caixa_tracejada_da_edicao().is_empty());
+    s.sair_da_edicao_livre();
+    assert!(
+        s.ids_destacados().contains(&cid),
+        "ao sair, o objeto volta a ser selecionado por fora"
+    );
+}

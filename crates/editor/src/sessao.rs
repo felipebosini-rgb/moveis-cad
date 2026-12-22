@@ -2436,12 +2436,14 @@ impl Sessao {
                         _ => None,
                     }))
                 }
-                Item::ModeloLivre(m) => {
+                // No modo de edição, o objeto em edição não leva o contorno: fica a caixa tracejada.
+                Item::ModeloLivre(m) if self.editando_livre() != Some(m) => {
                     ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
                         ReferenciaObjeto::ModeloLivre { objeto } if objeto == m => Some(o.id),
                         _ => None,
                     }))
                 }
+                Item::ModeloLivre(_) => {}
                 Item::Luminaria(_) => {}
                 Item::Pilar(p) => {
                     ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {

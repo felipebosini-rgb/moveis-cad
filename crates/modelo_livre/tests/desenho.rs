@@ -289,19 +289,55 @@ fn linha_que_cruza_outra_parte_as_duas() {
 }
 
 #[test]
-fn linha_passa_pelo_vertice_que_ja_existe_e_o_parte() {
-    // um vértice isolado em (0,2; 0; 0) (ponta de uma linha curta); a horizontal de 0 a 0,4 m passa por ele
-    // e tem de ser partida ali: duas arestas, nenhuma cobrindo o trecho inteiro.
+fn linha_colinear_com_aresta_existente_para_nos_vertices_dela_e_nao_se_sobrepoe() {
+    // uma aresta já existe de (0,2; 0; 0) a (0,3; 0; 0), no eixo x. A linha de 0 a 0,4 m passa pelos dois vértices
+    // dela, que são colineares e não cruzam a linha (o núcleo não corta colineares): sem o corte nos vértices do
+    // grupo, sobraria uma aresta de 0 a 0,4 por cima da existente. Com o corte: três arestas, uma por trecho.
     let mut m = ModeloLivre::novo();
-    desenho::desenhar_linha(&mut m, None, p(0.2, 0.0, 0.0), p(0.2, 0.1, 0.0), None).expect("ponta");
+    desenho::desenhar_linha(&mut m, None, p(0.2, 0.0, 0.0), p(0.3, 0.0, 0.0), None)
+        .expect("existente");
     desenho::desenhar_linha(&mut m, None, p(0.0, 0.0, 0.0), p(0.4, 0.0, 0.0), None)
         .expect("horizontal");
     assert!(
         aresta_entre(&m, p(0.0, 0.0, 0.0), p(0.4, 0.0, 0.0)).is_none(),
-        "a linha cobriu o vértice"
+        "a linha cobriu a aresta existente"
+    );
+    assert_eq!(
+        m.modelo().edges.len(),
+        3,
+        "três trechos, a existente não se repete"
     );
     assert!(aresta_entre(&m, p(0.0, 0.0, 0.0), p(0.2, 0.0, 0.0)).is_some());
-    assert!(aresta_entre(&m, p(0.2, 0.0, 0.0), p(0.4, 0.0, 0.0)).is_some());
+    assert!(aresta_entre(&m, p(0.2, 0.0, 0.0), p(0.3, 0.0, 0.0)).is_some());
+    assert!(aresta_entre(&m, p(0.3, 0.0, 0.0), p(0.4, 0.0, 0.0)).is_some());
+    ida_e_volta(&m);
+}
+
+#[test]
+fn caminho_de_16_linhas_com_pontas_na_borda_fecha_pela_cadeia_e_parte_o_topo() {
+    // Ziguezague de 15 pontos dentro do topo, de P na borda esquerda a Q na borda direita: 16 linhas. O núcleo só
+    // acha contorno de até 14 arestas, então a última linha não fecha a face sozinha; a cadeia de arestas soltas
+    // (P … Q) com o contorno externo do topo fecha, e o topo fica em duas partes, sem sobra, com volume certo.
+    let (mut m, g) = com_caixa();
+    let mut pontos = vec![p(0.0, 0.2, TOPO)];
+    for k in 1..16 {
+        let x = 0.6 * k as f64 / 16.0;
+        let y = if k % 2 == 1 { 0.32 } else { 0.08 };
+        pontos.push(p(x, y, TOPO));
+    }
+    pontos.push(p(0.6, 0.2, TOPO));
+    for w in pontos.windows(2) {
+        desenho::desenhar_linha(&mut m, Some(g), w[0], w[1], None).expect("trecho");
+    }
+    assert_eq!(
+        m.modelo().faces.len(),
+        7,
+        "a cadeia partiu o topo em duas faces"
+    );
+    assert!((area_no_plano(&m, TOPO) - 0.24).abs() < 1e-9);
+    assert!(m.modelo().everything_is_solid());
+    assert!((volume(&m, g) - VOLUME_CAIXA).abs() < 1e-12);
+    ida_e_volta(&m);
 }
 
 #[test]

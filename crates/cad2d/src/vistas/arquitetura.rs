@@ -817,10 +817,14 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
                 Some(v) if v.is_finite() => format!("i = {}%", caimento_como_texto(v)),
                 _ => "i = A DEFINIR".to_owned(),
             };
-            let pos_txt = (
-                (p_ini.0 + p_fim.0) * 0.5 + px * 3.0 * escala,
-                (p_ini.1 + p_fim.1) * 0.5 + py * 3.0 * escala,
-            );
+            // Item 6 da revisão: o rótulo fica ao lado da haste, com folga de meia altura de texto, em qualquer
+            // direção da seta. A caixa do texto (a de `caixa_texto`, alinhada aos eixos) fica a `alt/2` da
+            // haste: o afastamento é o que a caixa ocupa para o lado `p` mais essa folga.
+            let meia_l = rotulo.chars().count().max(1) as f64 * alt_txt * 0.62 * 0.5;
+            let meia_a = alt_txt * 1.25 * 0.5;
+            let afastamento = meia_l * px.abs() + meia_a * py.abs() + alt_txt * 0.5;
+            let meio = ((p_ini.0 + p_fim.0) * 0.5, (p_ini.1 + p_fim.1) * 0.5);
+            let pos_txt = (meio.0 + px * afastamento, meio.1 + py * afastamento);
             let id_t = c.id(id_cob.uuid(), "cobertura.caimento", ai as u32);
             c.texto_centrado(id_t, pos_txt, alt_txt, &rotulo, 0.0);
         }

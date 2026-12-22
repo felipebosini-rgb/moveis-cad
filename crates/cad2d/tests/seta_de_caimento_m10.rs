@@ -352,3 +352,123 @@ fn seta_de_l_com_braco_de_metade_nao_cai_sobre_o_contorno() {
         }
     }
 }
+
+/// Distância de um segmento a uma caixa `[xmin, ymin, xmax, ymax]` (0 se toca ou entra).
+fn dist_segmento_caixa(a: (f64, f64), b: (f64, f64), c: [f64; 4]) -> f64 {
+    let dentro = |q: (f64, f64)| q.0 >= c[0] && q.0 <= c[2] && q.1 >= c[1] && q.1 <= c[3];
+    if dentro(a) || dentro(b) {
+        return 0.0;
+    }
+    let cantos = [(c[0], c[1]), (c[2], c[1]), (c[2], c[3]), (c[0], c[3])];
+    (0..4)
+        .map(|i| dist_entre_segmentos(a, b, cantos[i], cantos[(i + 1) % 4]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Distância entre dois segmentos (0 se cruzam).
+fn dist_entre_segmentos(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> f64 {
+    let orientacao = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
+        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+    };
+    let (o1, o2) = (orientacao(a, b, c), orientacao(a, b, d));
+    let (o3, o4) = (orientacao(c, d, a), orientacao(c, d, b));
+    if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
+        return 0.0;
+    }
+    [
+        dist_ao_segmento(a, c, d),
+        dist_ao_segmento(b, c, d),
+        dist_ao_segmento(c, a, b),
+        dist_ao_segmento(d, a, b),
+    ]
+    .into_iter()
+    .fold(f64::INFINITY, f64::min)
+}
+
+/// Item 6 da revisão do PR 3: o rótulo "i = X%" fica ao lado da haste da seta, com folga de meia altura
+/// de texto, em qualquer direção. Antes ficava a 3 mm de escala do meio da haste, e com a seta na vertical
+/// a caixa do texto cruzava a haste. Teste por caixa do texto (a de `caixa_texto`) contra o segmento.
+#[test]
+fn rotulo_do_caimento_fica_ao_lado_da_haste_com_folga_em_qualquer_direcao() {
+    let l_de_braco_metade = [
+        (0.0, 0.0),
+        (8000.0, 0.0),
+        (8000.0, 4000.0),
+        (4000.0, 4000.0),
+        (4000.0, 8000.0),
+        (0.0, 8000.0),
+    ];
+    let formas = [TRAPEZIO.to_vec(), l_de_braco_metade.to_vec()];
+    for forma in &formas {
+        for graus in (0..360).step_by(30) {
+            let (seno, cosseno) = f64::from(graus).to_radians().sin_cos();
+            let contorno: Vec<(f64, f64)> = forma
+                .iter()
+                .map(|&(x, y)| (x * cosseno - y * seno, x * seno + y * cosseno))
+                .collect();
+            let p = projeto_com(
+                &contorno,
+                vec![Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: Some(30.0),
+                }],
+                0.0,
+            );
+            let vista = gerar_cobertura(&p, &ParametrosVista::default());
+            let da_cobertura = || {
+                vista
+                    .documento
+                    .modelo
+                    .iter()
+                    .filter(|e| e.comuns.camada == camadas::COBERTURA)
+            };
+            let linhas: Vec<((f64, f64), (f64, f64))> = da_cobertura()
+                .filter_map(|e| match &e.forma {
+                    Forma2D::Linha(l) => Some(((l.inicio.x, l.inicio.y), (l.fim.x, l.fim.y))),
+                    _ => None,
+                })
+                .collect();
+            let textos: Vec<((f64, f64), f64, String)> = vista
+                .documento
+                .modelo
+                .iter()
+                .filter(|e| e.comuns.camada == camadas::TEXTO)
+                .filter_map(|e| match &e.forma {
+                    Forma2D::Texto(t) if t.valor.starts_with("i = ") => {
+                        Some(((t.posicao.x, t.posicao.y), t.altura, t.valor.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let (_, cob) = p.coberturas().iter().next().expect("cobertura");
+            let regiao = cob.regiao_da_agua(0).expect("região da água");
+            let (nx, ny) = cob.normal_da_agua(0).expect("normal da água");
+            let dentro = |q: (f64, f64)| {
+                ponto_no_poligono(PontoPlanta::novo(q.0, q.1), &regiao)
+                    && dist_a_borda(q, &regiao) > 1.0
+            };
+            // A haste: a linha paralela à normal, com as duas pontas dentro da região.
+            let hastes: Vec<_> = linhas
+                .iter()
+                .filter(|(a, b)| {
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    dx.hypot(dy) > 1.0
+                        && (dx * ny - dy * nx).abs() <= 1e-6 * dx.hypot(dy)
+                        && dentro(*a)
+                        && dentro(*b)
+                })
+                .collect();
+            assert_eq!(hastes.len(), 1, "uma haste (giro {graus}): {hastes:?}");
+            assert_eq!(textos.len(), 1, "um rótulo (giro {graus}): {textos:?}");
+            let (a, b) = *hastes[0];
+            let ((x, y), altura, valor) = &textos[0];
+            let caixa = cad2d::vistas::rotulos::caixa_texto((*x, *y), valor, *altura, 0.0);
+            let folga = dist_segmento_caixa(a, b, caixa);
+            assert!(
+                folga >= altura / 2.0 - 1e-6,
+                "rótulo {valor:?} a {folga:.3} mm da haste (giro {graus}), esperado ao menos {:.3}",
+                altura / 2.0
+            );
+        }
+    }
+}

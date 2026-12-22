@@ -396,15 +396,49 @@ pub(crate) fn deslocar(ccw: &Polyline<f64>, d: f64) -> Vec<Polyline<f64>> {
     )
 }
 
+/// Quanto a parede recua (mm) quando o raio exato não dá um caminho válido: 10 µm.
+pub(crate) const RECUO_DA_PAREDE_MM: f64 = 0.01;
+
+/// O caminho da fresa a um `raio` do `desenho`, `por_fora` ou por dentro, já conferido
+/// (`conferir_caminho`). Se o raio exato não dá um caminho só e certo (braço da largura da fresa), tenta
+/// com a parede `RECUO_DA_PAREDE_MM` mais perto.
+pub(crate) fn caminho_conferido(
+    desenho: &Polyline<f64>,
+    raio: f64,
+    por_fora: bool,
+    horario: bool,
+) -> Result<Laco, String> {
+    let mut erro = String::new();
+    for r in [raio, raio - RECUO_DA_PAREDE_MM] {
+        let mut partes = caminhos_do_deslocamento(desenho, if por_fora { -r } else { r }, horario);
+        let caminho = match (partes.pop(), partes.is_empty()) {
+            (Some(unico), true) => unico,
+            (Some(_), false) => {
+                erro = "o caminho da fresa se parte em mais de uma parte (gargalo)".to_owned();
+                continue;
+            }
+            (None, _) => {
+                erro = "o desenho não tem caminho para a fresa".to_owned();
+                continue;
+            }
+        };
+        match conferir_caminho(desenho, &caminho, raio, por_fora) {
+            Ok(()) => return Ok(caminho),
+            Err(e) => erro = e,
+        }
+    }
+    Err(erro)
+}
+
 /// Desvio (mm) aceito entre o caminho e o desenho nas travas contra erro da biblioteca de
-/// deslocamento: a parede pode recuar 10 µm (`TOLERANCIA_MM` da varredura), mais o arredondamento.
+/// deslocamento: a parede pode recuar 10 µm (`RECUO_DA_PAREDE_MM`), mais o arredondamento.
 pub(crate) const DESVIO_DO_CAMINHO_MM: f64 = 0.02;
 
 /// Trava do caminho de contorno, sem usar a biblioteca que o calculou: todo ponto dele está a um
 /// `raio` do `desenho` (segmentos retos), do lado certo (`por_fora` ou por dentro), e nenhum ponto do
 /// desenho fica a mais de três raios dele (a ponta do canto mais agudo aceito fica a dois raios da
 /// fresa). Senão a fresa cortaria a peça ou pularia um trecho.
-pub(crate) fn conferir_caminho(
+fn conferir_caminho(
     desenho: &Polyline<f64>,
     caminho: &Laco,
     raio: f64,
@@ -479,6 +513,13 @@ pub(crate) fn dentro(p: Ponto, retas: &[(Ponto, Ponto)]) -> bool {
 }
 
 impl Laco {
+    /// O começo e o meio de cada trecho.
+    pub(crate) fn pontos_de_prova(&self) -> impl Iterator<Item = Ponto> + '_ {
+        self.trechos
+            .iter()
+            .flat_map(|t| [t.ponto(0.0), t.ponto(t.comprimento() / 2.0)])
+    }
+
     /// Distância exata (mm) de `p` ao laço.
     pub(crate) fn distancia(&self, p: Ponto) -> f64 {
         self.trechos
@@ -516,6 +557,7 @@ impl Trecho {
 /// Caminho da fresa para a polilinha deslocada `deslocamento` mm: negativo sai para fora de uma
 /// polilinha anti-horária (é o contorno da peça), positivo entra (é o miolo de um recorte). É a
 /// maior das partes que sai; `None` se nenhuma sai (é o `FB021`).
+#[cfg(test)]
 pub(crate) fn caminho_de_offset(
     pl: &Polyline<f64>,
     deslocamento: f64,

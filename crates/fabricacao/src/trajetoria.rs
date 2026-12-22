@@ -656,20 +656,7 @@ fn recorte_interno(
     let raio = mm(i64::from(ferramenta.diametro.um())) / 2.0;
     let desenho = contorno::poligono(interno);
     varredura::conferir_abertura(&desenho, &desenho, raio).map_err(geometria)?;
-    if contorno::caminhos_do_deslocamento(&desenho, raio, horario).len() > 1 {
-        return Err(ErroTrajetoria::Geometria {
-            peca: peca.to_owned(),
-            motivo: "um recorte interno se parte em mais de uma parte com a fresa (gargalo)"
-                .to_owned(),
-        });
-    }
-    let caminho = contorno::caminho_de_offset(&desenho, raio, horario).ok_or_else(|| {
-        ErroTrajetoria::Geometria {
-            peca: peca.to_owned(),
-            motivo: "um recorte interno não tem caminho de fresa (o miolo some)".to_owned(),
-        }
-    })?;
-    contorno::conferir_caminho(&desenho, &caminho, raio, false).map_err(geometria)?;
+    let caminho = contorno::caminho_conferido(&desenho, raio, false, horario).map_err(geometria)?;
     let caminho = if ctx.alivio_de_canto {
         contorno::com_alivio_de_canto(&caminho, raio, raio, interno)
     } else {
@@ -730,15 +717,8 @@ fn contorno_da_peca(
     })?;
     let raio = mm(i64::from(ferramenta.diametro.um())) / 2.0;
     let area_cm2 = linha.area().abs() / 100.0;
-    if contorno::caminhos_do_deslocamento(&linha, -raio, horario_externo).len() > 1 {
-        return Err(geometria(
-            "o contorno com a fresa do cadastro se parte em mais de uma parte (gargalo)".to_owned(),
-        ));
-    }
-    let laco = contorno::caminho_de_offset(&linha, -raio, horario_externo).ok_or_else(|| {
-        geometria("o contorno da peça não sai como uma peça só com a fresa do cadastro".to_owned())
-    })?;
-    contorno::conferir_caminho(&linha, &laco, raio, true).map_err(geometria)?;
+    let laco =
+        contorno::caminho_conferido(&linha, raio, true, horario_externo).map_err(geometria)?;
     let laco = if ctx.alivio_de_canto {
         let vertices: Vec<Ponto> = linha.vertex_data.iter().map(|v| (v.x, v.y)).collect();
         let reais = varredura::fora_da_borda(&vertices, &retangulo);

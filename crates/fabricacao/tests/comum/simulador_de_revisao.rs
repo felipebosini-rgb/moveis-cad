@@ -146,6 +146,38 @@ fn resto_de_canto_curto(f: &Feat, p: P, r: f64) -> bool {
     perto > r - 0.15 && perto <= 1.5 * r + 0.1
 }
 
+/// O recorte com cada aresta que está dentro da peça afastada `d` para fora dele (para dentro da peça).
+/// Conta própria do simulador: cada vértice novo é o cruzamento das duas retas vizinhas afastadas.
+fn com_arestas_internas_para_fora(poli: &[P], peca: &[P], d: f64) -> Vec<P> {
+    let n = poli.len();
+    let area: f64 = (0..n)
+        .map(|i| poli[i].0 * poli[(i + 1) % n].1 - poli[(i + 1) % n].0 * poli[i].1)
+        .sum();
+    // Reta de cada aresta como (normal para fora, distância da origem).
+    let retas: Vec<(P, f64)> = (0..n)
+        .map(|i| {
+            let (a, b) = (poli[i], poli[(i + 1) % n]);
+            let l = (b.0 - a.0).hypot(b.1 - a.1) * area.signum();
+            let normal = ((b.1 - a.1) / l, -(b.0 - a.0) / l);
+            let meio = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            let afasta = if sd(meio, peca) > 0.01 { d } else { 0.0 };
+            (normal, normal.0 * a.0 + normal.1 * a.1 + afasta)
+        })
+        .collect();
+    (0..n)
+        .map(|i| {
+            let ((n1, c1), (n2, c2)) = (retas[(i + n - 1) % n], retas[i]);
+            let det = n1.0 * n2.1 - n1.1 * n2.0;
+            if det.abs() < 1e-9 {
+                let k = c2 - n2.0 * poli[i].0 - n2.1 * poli[i].1;
+                (poli[i].0 + n2.0 * k, poli[i].1 + n2.1 * k)
+            } else {
+                ((c1 * n2.1 - c2 * n1.1) / det, (n1.0 * c2 - n2.0 * c1) / det)
+            }
+        })
+        .collect()
+}
+
 pub struct Op {
     pub verbose: bool,
     pub cel: f64,
@@ -605,8 +637,23 @@ fn conferir<'a>(
                     area: 0.0,
                     tipo: "Rebaixo",
                 }),
-                Usinagem::Recorte { contorno, .. } => {
-                    let poli: Vec<P> = contorno.iter().map(&u2).collect();
+                Usinagem::Recorte { contorno, fita, .. } => {
+                    let mut poli: Vec<P> = contorno.iter().map(&u2).collect();
+                    // Aresta inclinada com fita: a peça é cortada menor que a final pela espessura
+                    // descontada, como nas bordas retas.
+                    let desconto = pc
+                        .bordas_inclinadas
+                        .iter()
+                        .find(|b| Some(b.material) == *fita)
+                        .map_or(0.0, |b| um(b.descontada));
+                    if desconto > 0.0
+                        && perfil.usinagem.momento
+                            == fabricacao::perfil::MomentoDaUsinagem::AntesDaFita
+                    {
+                        let (w, h) = if g { (ll, cc) } else { (cc, ll) };
+                        let peca = [(ox, oy), (ox + w, oy), (ox + w, oy + h), (ox, oy + h)];
+                        poli = com_arestas_internas_para_fora(&poli, &peca, desconto);
+                    }
                     let borda = contorno.iter().any(|p| {
                         let (x, y) = (um(p.x) + soma.0, um(p.y) + soma.1);
                         x <= 1e-6 || y <= 1e-6 || x >= cc - 1e-6 || y >= ll - 1e-6

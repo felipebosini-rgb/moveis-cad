@@ -46,3 +46,5 @@ ifc_leitura = ["dep:leitor_ifc"]
 pollster.workspace = true
 # Só nos testes do .skp: gera um .skp pequeno em memória (o escritor da OpenSKP).
 openskp.workspace = true
+# A curadoria mede o GLB (`medida_do_glb`) para conferir a caixa que o editor põe na cena.
+acervo = { path = "../acervo", features = ["curadoria"] }

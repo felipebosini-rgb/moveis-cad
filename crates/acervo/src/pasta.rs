@@ -479,6 +479,9 @@ mod testes {
             tamanho_mm: None,
             valores: None,
             alterado: "sem alteração".into(),
+            subcategoria: None,
+            medida_mm: None,
+            apoio: None,
         };
         Acervo {
             pasta: pasta.to_path_buf(),

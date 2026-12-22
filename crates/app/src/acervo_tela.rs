@@ -9,7 +9,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use acervo::{Acervo, Categoria, Item, Papel};
+use acervo::{Acervo, Apoio, Categoria, Item, Papel, Subcategoria};
 use vista3d::realista::texturas::imagem::{ImagemRgba8, decodificar};
 
 /// Maior lado da miniatura, em pixels (a do arquivo ou a reduzida da cor).
@@ -125,6 +125,61 @@ impl Aba {
     }
 }
 
+/// Largura, em px, da linha de filtros da aba Objetos (a janela tem 1080 px; sobra margem para o estilo).
+pub const LARGURA_DA_LINHA_DE_FILTROS: f32 = 960.0;
+
+/// O filtro por subcategoria da aba Objetos: "Todos", uma subcategoria, ou "Outros" (objeto sem
+/// subcategoria). Só vale na aba Objetos; a aba volta a "Todos" quando é trocada.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FiltroDeObjeto {
+    #[default]
+    Todos,
+    Subcategoria(Subcategoria),
+    Outros,
+}
+
+impl FiltroDeObjeto {
+    /// O rótulo do filtro na tela.
+    pub fn rotulo(self) -> &'static str {
+        match self {
+            Self::Todos => "Todos",
+            Self::Subcategoria(sub) => sub.rotulo(),
+            Self::Outros => "Outros",
+        }
+    }
+
+    /// Se o item passa no filtro.
+    pub fn aceita(self, item: &Item) -> bool {
+        match self {
+            Self::Todos => true,
+            Self::Subcategoria(sub) => item.subcategoria == Some(sub),
+            Self::Outros => item.subcategoria.is_none(),
+        }
+    }
+}
+
+/// Os filtros da aba Objetos no acervo instalado: "Todos", as subcategorias que existem (na ordem do enum)
+/// e "Outros" se há objeto sem subcategoria. Sem objeto, só "Todos" (a tela esconde a linha então).
+pub fn filtros_de_objetos(acervo: &Acervo) -> Vec<FiltroDeObjeto> {
+    let objetos: Vec<&Item> = acervo
+        .manifesto()
+        .itens
+        .iter()
+        .filter(|item| item.categoria == Categoria::Objeto)
+        .collect();
+    let mut filtros = vec![FiltroDeObjeto::Todos];
+    filtros.extend(
+        Subcategoria::TODAS
+            .into_iter()
+            .filter(|sub| objetos.iter().any(|i| i.subcategoria == Some(*sub)))
+            .map(FiltroDeObjeto::Subcategoria),
+    );
+    if objetos.iter().any(|i| i.subcategoria.is_none()) {
+        filtros.push(FiltroDeObjeto::Outros);
+    }
+    filtros
+}
+
 /// A forma de comparar textos na busca: minúsculas, sem acento, com espaços simples.
 pub fn normalizar_busca(texto: &str) -> String {
     texto
@@ -153,19 +208,48 @@ fn sem_acento(c: char) -> char {
     }
 }
 
-/// Os itens de uma aba que a busca aceita, na ordem da tela (pelo nome normalizado, depois pelo id).
-/// A busca procura no nome e no id, sem diferenciar caixa nem acento; busca vazia aceita tudo.
-pub fn itens_da_aba<'a>(acervo: &'a Acervo, aba: Aba, busca: &str) -> Vec<&'a Item> {
+/// Os campos em que a busca procura, já normalizados: nome, id, e o rótulo da subcategoria e do apoio (no
+/// apoio bancada, a palavra é só "bancada", ver a nota no corpo).
+fn campos_de_busca(item: &Item) -> Vec<String> {
+    let mut campos = vec![normalizar_busca(&item.nome), normalizar_busca(&item.id)];
+    if let Some(sub) = item.subcategoria {
+        campos.push(normalizar_busca(sub.rotulo()));
+    }
+    if let Some(apoio) = item.apoio {
+        // O rótulo da tela é "Bancada ou mesa", mas na busca a bancada só casa com "bancada": senão "mesa"
+        // traria todo objeto que fica sobre a bancada (vasos, livros, castiçais).
+        let termo = match apoio {
+            Apoio::Bancada => "bancada",
+            outro => outro.rotulo(),
+        };
+        campos.push(normalizar_busca(termo));
+    }
+    campos
+}
+
+/// Os itens de uma aba que a busca e o filtro aceitam, na ordem da tela (pelo nome normalizado, depois
+/// pelo id). Cada palavra da busca tem de aparecer em algum campo do item (qualquer ordem), sem diferenciar
+/// caixa nem acento: "mesa redonda" acha "Mesa de centro redonda". Busca vazia aceita tudo. O filtro só
+/// vale na aba Objetos.
+pub fn itens_da_tela<'a>(
+    acervo: &'a Acervo,
+    aba: Aba,
+    busca: &str,
+    filtro: FiltroDeObjeto,
+) -> Vec<&'a Item> {
     let termo = normalizar_busca(busca);
+    let palavras: Vec<&str> = termo.split(' ').filter(|p| !p.is_empty()).collect();
     let mut itens: Vec<&Item> = acervo
         .manifesto()
         .itens
         .iter()
         .filter(|item| aba.contem(item.categoria))
+        .filter(|item| aba != Aba::Objetos || filtro.aceita(item))
         .filter(|item| {
-            termo.is_empty()
-                || normalizar_busca(&item.nome).contains(&termo)
-                || normalizar_busca(&item.id).contains(&termo)
+            let campos = campos_de_busca(item);
+            palavras
+                .iter()
+                .all(|palavra| campos.iter().any(|campo| campo.contains(palavra)))
         })
         .collect();
     itens.sort_by(|a, b| {
@@ -174,6 +258,27 @@ pub fn itens_da_aba<'a>(acervo: &'a Acervo, aba: Aba, busca: &str) -> Vec<&'a It
             .then_with(|| a.id.cmp(&b.id))
     });
     itens
+}
+
+/// Os itens de uma aba que a busca aceita, sem filtro de subcategoria (ver [`itens_da_tela`]).
+pub fn itens_da_aba<'a>(acervo: &'a Acervo, aba: Aba, busca: &str) -> Vec<&'a Item> {
+    itens_da_tela(acervo, aba, busca, FiltroDeObjeto::Todos)
+}
+
+/// A escolha que sobra depois de mudar a busca: o item escolhido continua só se a busca e o filtro ainda o
+/// deixam na grade. Busca que o esconde limpa a escolha, como o filtro faz.
+pub fn escolha_depois_da_busca(
+    acervo: &Acervo,
+    aba: Aba,
+    busca: &str,
+    filtro: FiltroDeObjeto,
+    escolhido: Option<&str>,
+) -> Option<String> {
+    let id = escolhido?;
+    itens_da_tela(acervo, aba, busca, filtro)
+        .iter()
+        .any(|item| item.id == id)
+        .then(|| id.to_owned())
 }
 
 /// Uma linha da lista de créditos: o que o crédito de um item exige.
@@ -308,7 +413,8 @@ fn ler_texto(pasta: &Path, relativo: &str) -> String {
 }
 
 /// O que a tela do acervo mostra: se o acervo está instalado (e, se não está, o título e o motivo), o
-/// resumo e os itens da aba escolhida que a busca aceita. Função pura: a janela só leva o resultado.
+/// resumo, a linha de filtros (só na aba Objetos), e os itens da aba que a busca e o filtro aceitam.
+/// Função pura: a janela só leva o resultado.
 pub struct EstadoDaTela<'a> {
     pub instalado: bool,
     /// O título do quadro de "sem acervo" ([`SEM_ACERVO`]), ou vazio quando o acervo está instalado.
@@ -316,6 +422,12 @@ pub struct EstadoDaTela<'a> {
     /// Por que o acervo não abriu (vazio quando não há o que dizer).
     pub motivo: String,
     pub resumo: String,
+    /// Os filtros da linha (vazio fora da aba Objetos, e a linha some).
+    pub filtros: Vec<FiltroDeObjeto>,
+    /// O filtro que vale agora ("Todos" fora da aba Objetos).
+    pub filtro: FiltroDeObjeto,
+    /// O texto da grade quando nada passa (diz se foi a busca ou o filtro).
+    pub texto_vazio: String,
     pub itens: Vec<&'a Item>,
 }
 
@@ -325,6 +437,7 @@ pub fn estado_da_tela<'a>(
     motivo: Option<&str>,
     aba: Aba,
     busca: &str,
+    filtro: FiltroDeObjeto,
 ) -> EstadoDaTela<'a> {
     match acervo {
         None => EstadoDaTela {
@@ -332,16 +445,76 @@ pub fn estado_da_tela<'a>(
             titulo: SEM_ACERVO.to_owned(),
             motivo: motivo.unwrap_or_default().to_owned(),
             resumo: String::new(),
+            filtros: Vec::new(),
+            filtro: FiltroDeObjeto::Todos,
+            texto_vazio: String::new(),
             itens: Vec::new(),
         },
-        Some(acervo) => EstadoDaTela {
-            instalado: true,
-            titulo: String::new(),
-            motivo: String::new(),
-            resumo: format!("{} itens no acervo", acervo.manifesto().itens.len()),
-            itens: itens_da_aba(acervo, aba, busca),
-        },
+        Some(acervo) => {
+            let filtro = if aba == Aba::Objetos {
+                filtro
+            } else {
+                FiltroDeObjeto::Todos
+            };
+            EstadoDaTela {
+                instalado: true,
+                titulo: String::new(),
+                motivo: String::new(),
+                resumo: format!("{} itens no acervo", acervo.manifesto().itens.len()),
+                filtros: if aba == Aba::Objetos {
+                    filtros_de_objetos(acervo)
+                } else {
+                    Vec::new()
+                },
+                filtro,
+                texto_vazio: texto_de_vazio(aba, busca, filtro),
+                itens: itens_da_tela(acervo, aba, busca, filtro),
+            }
+        }
     }
+}
+
+/// O texto da grade quando nada passa: diz se o filtro ou a busca é que não acha nada.
+pub fn texto_de_vazio(aba: Aba, busca: &str, filtro: FiltroDeObjeto) -> String {
+    let busca = busca.trim();
+    if aba == Aba::Objetos && filtro != FiltroDeObjeto::Todos {
+        let rotulo = filtro.rotulo();
+        return if busca.is_empty() {
+            format!("Nenhum objeto em \"{rotulo}\" no acervo.")
+        } else {
+            format!("Nenhum objeto em \"{rotulo}\" com \"{busca}\".")
+        };
+    }
+    if busca.is_empty() {
+        "Nenhum item nesta aba.".to_owned()
+    } else {
+        format!("Nada encontrado com \"{busca}\" nesta aba.")
+    }
+}
+
+/// Largura aproximada de um filtro na linha (texto de 13 px a ~7,5 px por letra, mais o recuo do chip).
+fn largura_do_filtro(filtro: FiltroDeObjeto) -> f32 {
+    filtro.rotulo().chars().count() as f32 * 7.5 + 26.0
+}
+
+/// Os filtros em linhas, sem passar de [`LARGURA_DA_LINHA_DE_FILTROS`] por linha. Com todas as
+/// subcategorias e "Outros", a conta fecha em duas linhas (a tela tem duas faixas para isso).
+pub fn linhas_de_filtros(filtros: &[FiltroDeObjeto]) -> Vec<Vec<FiltroDeObjeto>> {
+    const ESPACO: f32 = 6.0;
+    let mut linhas: Vec<Vec<FiltroDeObjeto>> = Vec::new();
+    let mut largura = 0.0_f32;
+    for &filtro in filtros {
+        let proximo = largura_do_filtro(filtro) + ESPACO;
+        if linhas.is_empty() || largura + proximo > LARGURA_DA_LINHA_DE_FILTROS {
+            linhas.push(Vec::new());
+            largura = 0.0;
+        }
+        if let Some(linha) = linhas.last_mut() {
+            linha.push(filtro);
+        }
+        largura += proximo;
+    }
+    linhas
 }
 
 /// O que a tela dos créditos mostra: a lista, os textos e a frase das fontes (vazios sem acervo), e
@@ -453,8 +626,46 @@ pub fn reduzir(imagem: &ImagemRgba8, lado: u32) -> Miniatura {
     }
 }
 
-/// O detalhe de um item para a tela: a categoria e a fonte, e o tamanho físico quando há.
+/// Um número de milímetros inteiro com ponto a cada três dígitos, como a tela mostra: "2.100".
+fn milhar(mm: u64) -> String {
+    let digitos = mm.to_string();
+    let mut texto = String::with_capacity(digitos.len() + digitos.len() / 3);
+    for (i, c) in digitos.chars().enumerate() {
+        if i > 0 && (digitos.len() - i).is_multiple_of(3) {
+            texto.push('.');
+        }
+        texto.push(c);
+    }
+    texto
+}
+
+/// As medidas de um objeto para a tela, L × P × A em mm sem casas: "2.100 × 900 × 780 mm". `None` sem medida.
+pub fn medidas_do_objeto(item: &Item) -> Option<String> {
+    item.medida_mm.map(|medida| {
+        let lados: Vec<String> = medida
+            .iter()
+            .map(|lado| milhar(lado.round() as u64))
+            .collect();
+        format!("{} mm", lados.join(" × "))
+    })
+}
+
+/// O apoio de um objeto para a tela ("Chão", "Parede"...), ou "não informado".
+pub fn apoio_do_item(item: &Item) -> String {
+    item.apoio.map_or_else(
+        || "não informado".to_owned(),
+        |apoio| apoio.rotulo().to_owned(),
+    )
+}
+
+/// O detalhe de um item para a tela: a categoria e a fonte, e o tamanho físico quando há. No cartão de um
+/// objeto com medida, a medida curta (L × P × A).
 pub fn detalhe_do_item(item: &Item) -> String {
+    if item.categoria == Categoria::Objeto
+        && let Some(medidas) = medidas_do_objeto(item)
+    {
+        return medidas;
+    }
     let categoria = Aba::TODAS
         .iter()
         .find(|aba| aba.contem(item.categoria))
@@ -464,8 +675,13 @@ pub fn detalhe_do_item(item: &Item) -> String {
 
 /// O tamanho físico de um item, em milímetros, para a tela (`None` se o item não tem).
 pub fn tamanho_do_item(item: &Item) -> Option<String> {
-    item.tamanho_mm
-        .map(|[largura, altura]| format!("{:.0} × {:.0} mm", largura, altura))
+    item.tamanho_mm.map(|[largura, altura]| {
+        format!(
+            "{} × {} mm",
+            milhar(largura.round() as u64),
+            milhar(altura.round() as u64)
+        )
+    })
 }
 
 /// Se a tela oferece "Inserir no projeto": só na aba dos objetos, com um objeto escolhido (a
@@ -610,13 +826,14 @@ mod testes {
             Some("a pasta do acervo não foi encontrada"),
             Aba::TODAS[0],
             "",
+            FiltroDeObjeto::Todos,
         );
         assert!(!e.instalado);
         assert_eq!(e.titulo, "O acervo não está instalado.");
         assert_eq!(e.motivo, "a pasta do acervo não foi encontrada");
         assert!(e.itens.is_empty());
         assert!(e.resumo.is_empty());
-        let sem_motivo = estado_da_tela(None, None, Aba::Objetos, "céu");
+        let sem_motivo = estado_da_tela(None, None, Aba::Objetos, "céu", FiltroDeObjeto::Todos);
         assert!(!sem_motivo.instalado);
         assert_eq!(sem_motivo.motivo, "");
     }
@@ -714,7 +931,11 @@ mod testes {
         );
         assert_eq!(
             ids(&itens_da_aba(&acervo, Aba::Objetos, "")),
-            vec!["quaternius/Cadeira01"]
+            vec![
+                "quaternius/Cadeira01",
+                "quaternius/Mesa01",
+                "quaternius/Vaso01"
+            ]
         );
         // Busca sem caixa e sem acento: "PLÁSTICO" acha o plástico; "carvalho" acha o carvalho.
         let plastico = itens_da_aba(&acervo, Aba::Categoria(Categoria::Plastico), "PLÁSTICO");
@@ -848,9 +1069,271 @@ mod testes {
         let acervo = montar_acervo_de_teste(&pasta.caminho().join("acervo"));
         let madeira = acervo.item("ambientcg/Wood049").unwrap();
         assert_eq!(detalhe_do_item(madeira), "Madeira · ambientCG");
-        assert_eq!(tamanho_do_item(madeira).as_deref(), Some("2750 × 1850 mm"));
+        assert_eq!(
+            tamanho_do_item(madeira).as_deref(),
+            Some("2.750 × 1.850 mm")
+        );
         let cadeira = acervo.item("quaternius/Cadeira01").unwrap();
         assert_eq!(tamanho_do_item(cadeira), None);
+        assert_eq!(detalhe_do_item(cadeira), "450 × 500 × 900 mm");
+        assert_eq!(
+            medidas_do_objeto(cadeira).as_deref(),
+            Some("450 × 500 × 900 mm")
+        );
+        assert_eq!(apoio_do_item(cadeira), "Chão");
+        let vaso = acervo.item("quaternius/Vaso01").unwrap();
+        assert_eq!(medidas_do_objeto(vaso), None);
+        assert_eq!(apoio_do_item(vaso), "não informado");
+    }
+
+    #[test]
+    fn medidas_do_objeto_separam_milhar_com_ponto() {
+        let pasta = PastaDeTeste::nova("milhar");
+        let acervo = montar_acervo_de_teste(&pasta.caminho().join("acervo"));
+        let mesa = acervo.item("quaternius/Mesa01").unwrap();
+        assert_eq!(
+            medidas_do_objeto(mesa).as_deref(),
+            Some("1.200 × 1.200 × 450 mm")
+        );
+        assert_eq!(milhar(0), "0");
+        assert_eq!(milhar(999), "999");
+        assert_eq!(milhar(1000), "1.000");
+        assert_eq!(milhar(20000), "20.000");
+    }
+
+    #[test]
+    fn filtros_da_aba_objetos_sao_todos_as_subcategorias_existentes_e_outros() {
+        let pasta = PastaDeTeste::nova("filtros");
+        let acervo = montar_acervo_de_teste(&pasta.caminho().join("acervo"));
+        let filtros: Vec<&str> = filtros_de_objetos(&acervo)
+            .iter()
+            .map(|f| f.rotulo())
+            .collect();
+        // Na ordem do enum: só cadeira e mesa existem; o Vaso não tem subcategoria, então "Outros".
+        assert_eq!(filtros, ["Todos", "Cadeiras e bancos", "Mesas", "Outros"]);
+    }
+
+    #[test]
+    fn filtro_combina_com_a_busca_e_so_vale_na_aba_objetos() {
+        let pasta = PastaDeTeste::nova("filtro-busca");
+        let acervo = montar_acervo_de_teste(&pasta.caminho().join("acervo"));
+        let mesas = FiltroDeObjeto::Subcategoria(Subcategoria::Mesa);
+        assert_eq!(
+            ids(&itens_da_tela(&acervo, Aba::Objetos, "", mesas)),
+            vec!["quaternius/Mesa01"]
+        );
+        // Filtro de mesa com busca de cadeira: nada.
+        assert!(itens_da_tela(&acervo, Aba::Objetos, "cadeira", mesas).is_empty());
+        assert_eq!(
+            ids(&itens_da_tela(
+                &acervo,
+                Aba::Objetos,
+                "vaso",
+                FiltroDeObjeto::Outros
+            )),
+            vec!["quaternius/Vaso01"]
+        );
+        // Fora da aba Objetos, o filtro não vale: o material aparece igual.
+        assert_eq!(
+            ids(&itens_da_tela(
+                &acervo,
+                Aba::Categoria(Categoria::Madeira),
+                "",
+                mesas
+            )),
+            vec!["ambientcg/Wood049"]
+        );
+        let tela = estado_da_tela(
+            Some(&acervo),
+            None,
+            Aba::Categoria(Categoria::Madeira),
+            "",
+            mesas,
+        );
+        assert!(
+            tela.filtros.is_empty(),
+            "sem linha de filtros fora dos objetos"
+        );
+        assert_eq!(tela.filtro, FiltroDeObjeto::Todos);
+    }
+
+    #[test]
+    fn busca_por_palavras_em_qualquer_ordem_e_campo() {
+        let pasta = PastaDeTeste::nova("palavras");
+        let acervo = montar_acervo_de_teste(&pasta.caminho().join("acervo"));
+        // "mesa redonda" acha "Mesa de centro redonda" (duas palavras, no nome).
+        assert_eq!(
+            ids(&itens_da_aba(&acervo, Aba::Objetos, "mesa redonda")),
+            vec!["quaternius/Mesa01"]
+        );
+        // Ordem invertida, sem caixa nem acento.
+        assert_eq!(
+            ids(&itens_da_aba(&acervo, Aba::Objetos, "REDONDA mésa")),
+            vec!["quaternius/Mesa01"]
+        );
+        // A palavra vem do rótulo da subcategoria ("Mesas") e do apoio ("Chão"): a busca acha.
+        assert_eq!(
+            ids(&itens_da_aba(&acervo, Aba::Objetos, "mesas chao")),
+            vec!["quaternius/Mesa01"]
+        );
+        // Uma palavra que não aparece em nenhum campo derruba o item.
+        assert!(itens_da_aba(&acervo, Aba::Objetos, "mesa parede").is_empty());
+        // Nome antigo continua valendo: "Cadeira" acha a cadeira.
+        assert_eq!(
+            ids(&itens_da_aba(&acervo, Aba::Objetos, "cadeira")),
+            vec!["quaternius/Cadeira01"]
+        );
+    }
+
+    #[test]
+    fn busca_de_bancada_so_acha_bancada_e_nao_todo_objeto_com_mesa() {
+        // O rótulo da tela é "Bancada ou mesa", mas a busca de apoio bancada só casa com "bancada": "mesa"
+        // não acha vaso nem livro que fica sobre a bancada. "Parede" continua valendo.
+        let pasta = PastaDeTeste::nova("bancada");
+        let raiz = pasta.caminho().join("acervo");
+        fs::create_dir_all(raiz.join("LICENCAS")).unwrap();
+        fs::write(
+            raiz.join("LICENCAS/CC0-1.0.txt"),
+            include_bytes!("../../../acervo/LICENCAS/CC0-1.0.txt"),
+        )
+        .unwrap();
+        fs::write(
+            raiz.join("LICENCAS/Apache-2.0.txt"),
+            include_bytes!("../../../acervo/LICENCAS/Apache-2.0.txt"),
+        )
+        .unwrap();
+        // Cada objeto tem o seu GLB (o arquivo principal é conferido ao abrir o acervo).
+        let objeto = |id: &str, nome: &str, apoio: &str, arquivo: &str| {
+            let glb = b"modelo de teste";
+            fs::create_dir_all(raiz.join("objetos")).unwrap();
+            fs::write(raiz.join(arquivo), glb).unwrap();
+            let sha = acervo::sha256_hex(glb);
+            format!(
+                r#"{{"id":"{id}","revisao":1,"nome":"{nome}","categoria":"objeto","fonte":"Quaternius","url":"https://exemplo.invalido/{id}","autor":"Quaternius","licenca":"CC0-1.0","obtido_em":"2026-12-05","arquivos":[{{"caminho":"{arquivo}","papel":"objeto","sha256":"{sha}","bytes":{}}}],"alterado":"sem alteração","apoio":"{apoio}"}}"#,
+                glb.len()
+            )
+        };
+        let itens = [
+            objeto(
+                "quaternius/Vaso02",
+                "Vaso de sala",
+                "bancada",
+                "objetos/Vaso02.glb",
+            ),
+            objeto(
+                "quaternius/Quadro01",
+                "Quadro de sala",
+                "parede",
+                "objetos/Quadro01.glb",
+            ),
+        ];
+        let manifesto = format!(
+            r#"{{"formato":1,"versao":"acervo-v1","itens":[{}]}}"#,
+            itens.join(",")
+        );
+        fs::write(raiz.join("acervo.json"), manifesto).unwrap();
+        let acervo = Acervo::abrir(&raiz).expect("o acervo de teste abre");
+        assert!(itens_da_aba(&acervo, Aba::Objetos, "mesa").is_empty());
+        assert_eq!(
+            ids(&itens_da_aba(&acervo, Aba::Objetos, "bancada")),
+            vec!["quaternius/Vaso02"]
+        );
+        assert_eq!(
+            ids(&itens_da_aba(&acervo, Aba::Objetos, "parede")),
+            vec!["quaternius/Quadro01"]
+        );
+    }
+
+    #[test]
+    fn busca_que_esconde_o_item_escolhido_limpa_a_escolha() {
+        let pasta = PastaDeTeste::nova("escolha");
+        let acervo = montar_acervo_de_teste(&pasta.caminho().join("acervo"));
+        let cadeira = Some("quaternius/Cadeira01");
+        // A busca que ainda mostra a cadeira mantém a escolha.
+        assert_eq!(
+            escolha_depois_da_busca(
+                &acervo,
+                Aba::Objetos,
+                "cadeira",
+                FiltroDeObjeto::Todos,
+                cadeira
+            ),
+            Some("quaternius/Cadeira01".to_owned())
+        );
+        // "mesa zzz" esconde a cadeira: a escolha sai (e "Inserir no projeto" some com ela).
+        assert_eq!(
+            escolha_depois_da_busca(
+                &acervo,
+                Aba::Objetos,
+                "mesa zzz",
+                FiltroDeObjeto::Todos,
+                cadeira
+            ),
+            None
+        );
+        // O filtro de mesas também esconde a cadeira.
+        let mesas = FiltroDeObjeto::Subcategoria(Subcategoria::Mesa);
+        assert_eq!(
+            escolha_depois_da_busca(&acervo, Aba::Objetos, "", mesas, cadeira),
+            None
+        );
+        // Sem escolha, não há o que limpar.
+        assert_eq!(
+            escolha_depois_da_busca(
+                &acervo,
+                Aba::Objetos,
+                "mesa zzz",
+                FiltroDeObjeto::Todos,
+                None
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn texto_de_vazio_diz_se_foi_o_filtro_ou_a_busca() {
+        let mesas = FiltroDeObjeto::Subcategoria(Subcategoria::Mesa);
+        assert_eq!(
+            texto_de_vazio(Aba::Objetos, "", FiltroDeObjeto::Todos),
+            "Nenhum item nesta aba."
+        );
+        assert_eq!(
+            texto_de_vazio(Aba::Objetos, "zzz", FiltroDeObjeto::Todos),
+            "Nada encontrado com \"zzz\" nesta aba."
+        );
+        assert_eq!(
+            texto_de_vazio(
+                Aba::Categoria(Categoria::Madeira),
+                " zzz ",
+                FiltroDeObjeto::Todos
+            ),
+            "Nada encontrado com \"zzz\" nesta aba."
+        );
+        assert_eq!(
+            texto_de_vazio(Aba::Objetos, "", mesas),
+            "Nenhum objeto em \"Mesas\" no acervo."
+        );
+        assert_eq!(
+            texto_de_vazio(Aba::Objetos, " zzz ", mesas),
+            "Nenhum objeto em \"Mesas\" com \"zzz\"."
+        );
+    }
+
+    #[test]
+    fn linhas_de_filtros_cabem_em_duas_com_todas_as_subcategorias() {
+        let mut todos = vec![FiltroDeObjeto::Todos];
+        todos.extend(
+            Subcategoria::TODAS
+                .into_iter()
+                .map(FiltroDeObjeto::Subcategoria),
+        );
+        todos.push(FiltroDeObjeto::Outros);
+        let linhas = linhas_de_filtros(&todos);
+        assert!(linhas.len() <= 2, "a tela tem duas faixas: {linhas:?}");
+        assert_eq!(linhas.iter().map(Vec::len).sum::<usize>(), todos.len());
+        // Ordem preservada: a primeira linha começa em "Todos".
+        assert_eq!(linhas[0][0], FiltroDeObjeto::Todos);
+        assert!(linhas_de_filtros(&[]).is_empty());
     }
 
     #[test]

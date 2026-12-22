@@ -781,6 +781,9 @@ fn a_meia_tem_um_quarto_dos_pixels_e_a_memoria_do_acumulador_cai() {
         // Fixa o orçamento do quadro: com um custo medido maior, a passada vira faixas e o buffer
         // da amostra em curso entra na conta (691200 B em vez de 345600 B). Este teste mede a
         // memória do desenho, não a velocidade da máquina; o caso de faixas tem o seu próprio teste.
+        // Sem a consulta de tempo da GPU: com ela (o lavapipe a tem) o custo medido na placa decide
+        // as faixas por cima das medidas fixas, e num runner lento a passada ainda virava faixas.
+        r.definir_timestamp_da_indireta(false);
         r.fixar_as_medidas_de_parede_da_indireta(Some((1.0, 0.1)));
         esperar_a_bvh(&mut r, &camera, &o, L, A);
         acumular_ate_o_teto(&mut r, &camera, &o, L, A);

@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use acervo::{Acervo, Conferencia, ler_manifesto, sha256_hex};
+use acervo::{Acervo, Categoria, Conferencia, ler_manifesto, sha256_hex};
 
 fn raiz_do_acervo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../acervo")
@@ -53,6 +53,23 @@ fn manifesto_do_repositorio_valida_e_bate_com_o_ceu_do_vista3d() {
         sha256_hex(&original),
         "sha256 do céu registrado"
     );
+}
+
+#[test]
+fn todo_objeto_do_repositorio_tem_subcategoria_apoio_e_medida() {
+    let bytes = fs::read(raiz_do_acervo().join("acervo.json")).expect("acervo/acervo.json existe");
+    let manifesto = ler_manifesto(&bytes).expect("o manifesto do repositório é válido");
+    let objetos: Vec<_> = manifesto
+        .itens
+        .iter()
+        .filter(|item| item.categoria == Categoria::Objeto)
+        .collect();
+    assert!(!objetos.is_empty(), "o acervo tem objetos");
+    for item in objetos {
+        assert!(item.subcategoria.is_some(), "{} sem subcategoria", item.id);
+        assert!(item.apoio.is_some(), "{} sem apoio", item.id);
+        assert!(item.medida_mm.is_some(), "{} sem medida_mm", item.id);
+    }
 }
 
 #[test]

@@ -19,6 +19,8 @@
 //! | FB014 | Furo fora do contorno de corte (círculo de face que não cabe, furo de borda além da borda): no nesting furaria a peça vizinha. Rasgo, rebaixo e recorte são recortados pelo contorno, sem erro | Erro só de usinagem |
 //! | FB015 | Chapa com veio cadastrada com comprimento menor que a largura (o veio corre ao longo do comprimento: provável cadastro com as medidas trocadas) | Aviso |
 //! | FB016 | Peça com fitas inclinadas (arestas de recorte com fita, o canto diagonal) de materiais diferentes: o orçamento conta só a de maior comprimento | Aviso |
+//! | FB017 | Borda inclinada (canto diagonal) com fita que o DXF antes da fita não consegue descontar (o deslocamento cruzaria o contorno ou zeraria a área): o recorte sai sem o desconto e a peça sai a espessura da fita a mais naquela borda | Aviso |
+//! | FB018 | Origem do perfil que inverte a figura no DXF (espelho: a peça sai espelhada no arquivo; os cantos opostos na diagonal só giram e não avisam). Uma vez por exportação, não por peça | Aviso |
 //! | FB019 | Com o DXF por chapa: usinagem do verso e furo de borda que não vão ao DXF da chapa (se fazem depois do corte), uma por peça | Aviso |
 //! | FB020 | Falta ferramenta para a operação: nenhuma broca ou fresa do uso serve (diâmetro, uso ou comprimento para a profundidade) | Erro (só a trajetória) |
 //! | FB021 | Geometria que a fresa não faz: fresa mais larga que o rasgo, rebaixo ou recorte; gargalo que a fresa não alcança (a área pedida, de rasgo, rebaixo, entalhe de borda ou recorte interno, é comparada com a abertura da fresa, ver `trajetoria/varredura.rs`); raio maior que o espaço entre peças numa ponta aberta na borda; recorte ou contorno que se parte em mais de uma parte | Erro (só a trajetória) |
@@ -33,15 +35,13 @@
 //! A conferência final da trajetória (nenhum movimento abaixo de espessura mais passar, nenhum rápido
 //! abaixo da altura segura) não é uma trava de cadastro: um desvio é erro interno, `IN001`.
 //!
-//! `FB017` e `FB018` ficam reservados para as fitas de recorte (PR 176).
-//!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
 //! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na
 //! etiqueta); lista e orçamento saem. Com `chapas` ligado (DXF por chapa, ver [`crate::dxf`]) as
 //! travas de usinagem valem do mesmo jeito. Aviso nunca bloqueia: pede ciência do usuário.
 //!
 //! `FB004`, `FB005` e `FB006` só valem se o perfil liga DXF ou etiquetas (sem saída de usinagem
-//! a broca e a face da máquina não importam). `FB013` só vale com o DXF ligado. O `FB014` roda com o DXF ligado ou com etiquetas que mostram furos no croqui (furo fora do contorno não se desenha). Quando a medida enviada é a final, `FB001`
+//! a broca e a face da máquina não importam). `FB013` e `FB017` só valem com o DXF ligado (por peça ou por chapa), e o `FB018` com o DXF por peça (a origem do perfil não se aplica à chapa). O `FB014` roda com o DXF ligado ou com etiquetas que mostram furos no croqui (furo fora do contorno não se desenha). Quando a medida enviada é a final, `FB001`
 //! olha a final; quando é a de corte, olha a de corte. As comparações de tamanho do `FB001` usam o lado
 //! maior e o lado menor, sem considerar giro e sem veio; o `FB002` considera o veio (o da chapa
 //! corre ao longo do comprimento dela) como o plano de corte.
@@ -56,7 +56,9 @@ use modelo::{
 
 use crate::exportar::sanear_nome;
 use crate::peca::{PecaFabricacao, ferragens_do_projeto};
-use crate::perfil::{ArquivoPor, CampoColuna, FitaComo, MedidaEnviada, Perfil, TamanhoPeca};
+use crate::perfil::{
+    ArquivoPor, CampoColuna, Canto, FitaComo, LadoDaPeca, MedidaEnviada, Perfil, TamanhoPeca,
+};
 use crate::plano_corte::orientacoes_que_cabem;
 use crate::plano_dxf::{Destino, furo_de_borda, planejar};
 
@@ -321,6 +323,12 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
     fb011(perfil, pecas, &mut v);
     fb012(pecas, &mut v);
     fb016(projeto, pecas, &mut v);
+    if saidas.dxf || saidas.chapas {
+        fb017(perfil, pecas, &mut v);
+    }
+    if saidas.dxf {
+        fb018(perfil, pecas, &mut v);
+    }
     v
 }
 
@@ -973,6 +981,61 @@ fn fb016(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) 
     }
 }
 
+/// `FB017`: a borda inclinada (canto diagonal) leva fita que o DXF antes da fita não consegue
+/// descontar: o deslocamento daria um contorno cruzado ou sem área, e o contorno sai como hoje.
+/// Sem o desconto, a peça sai a espessura da fita maior naquela borda: a pessoa desconta no
+/// fornecedor. Uma vez por peça.
+fn fb017(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    for p in pecas {
+        let sem_desconto = planejar(perfil, p)
+            .into_iter()
+            .find_map(|item| match item.destino {
+                Destino::Desenha(d) => d.fita_sem_desconto,
+                Destino::Omite(_) => None,
+            });
+        if let Some(espessura) = sem_desconto {
+            v.push(
+                Verificacao::nova(
+                    "FB017",
+                    Nivel::Aviso,
+                    format!(
+                        "A peça {} ({}) tem fita de {} na borda inclinada (canto diagonal) que o DXF antes da fita não consegue descontar: o contorno sai sem o desconto e a borda fica essa espessura maior. Desconte a fita nessa borda no fornecedor.",
+                        p.numero, p.nome, mm(espessura)
+                    ),
+                )
+                .da_peca(p),
+            );
+        }
+    }
+}
+
+/// `FB018`: a origem do perfil inverte a figura no DXF: a peça sai espelhada no arquivo. A
+/// máquina ou o fornecedor precisa ler com a mesma origem, senão os furos saem do lado errado.
+/// Uma vez por exportação (não por peça) e nunca bloqueia.
+fn fb018(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    let origem = perfil.usinagem.origem;
+    if pecas.is_empty() || !origem.espelha_a_figura() {
+        return;
+    }
+    let canto = match origem.canto {
+        Canto::InferiorEsquerdo => "inferior esquerdo",
+        Canto::InferiorDireito => "inferior direito",
+        Canto::SuperiorEsquerdo => "superior esquerdo",
+        Canto::SuperiorDireito => "superior direito",
+    };
+    let eixo = match origem.eixo_x {
+        LadoDaPeca::Comprimento => "comprimento",
+        LadoDaPeca::Largura => "largura",
+    };
+    v.push(Verificacao::nova(
+        "FB018",
+        Nivel::Aviso,
+        format!(
+            "A origem do perfil (canto {canto}, X ao longo do {eixo}) espelha a figura no DXF: a peça sai espelhada no arquivo. A máquina ou o fornecedor precisa ler com a mesma origem, senão os furos saem do lado errado. Faça uma peça de teste antes de produzir."
+        ),
+    ));
+}
+
 fn fb012(pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     let mut ambientes: BTreeSet<Id<Ambiente>> = BTreeSet::new();
     let mut moveis: BTreeSet<Id<Movel>> = BTreeSet::new();
@@ -1027,7 +1090,7 @@ mod testes {
 
     use super::*;
     use crate::peca::pecas_do_projeto;
-    use crate::perfil::perfis_de_fabrica;
+    use crate::perfil::{Canto, LadoDaPeca, OrigemPeca, perfis_de_fabrica};
     use crate::testes_comuns::{Cena, cena, mm as med};
 
     fn perfil() -> Perfil {
@@ -2008,5 +2071,85 @@ mod testes {
         p.usinagem.aceita_furo_de_borda = true;
         let c = cena_com(true, vec![furo_10]);
         assert_eq!(com_codigo(&rodar(&c, &p), "FB004").len(), 1);
+    }
+
+    /// Perfil de fábrica (com DXF) com a origem escolhida.
+    fn perfil_com_origem(canto: Canto, eixo_x: LadoDaPeca) -> Perfil {
+        let mut p = perfil();
+        p.usinagem.origem = OrigemPeca { canto, eixo_x };
+        p
+    }
+
+    fn fb018_de(v: &[Verificacao]) -> Vec<&Verificacao> {
+        com_codigo(v, "FB018")
+    }
+
+    #[test]
+    fn fb018_origem_que_espelha_avisa_uma_vez_por_exportacao_e_nao_bloqueia() {
+        let mut c = cena();
+        peca_simples(&mut c, 700.0, 500.0, 18.0);
+        let uma = pecas_do_projeto(&c.projeto, &perfil());
+        let mut varias = uma.clone();
+        varias.extend(uma.clone());
+        varias.extend(uma.clone());
+        // Os quatro cantos que espelham (as outras quatro origens só giram): um aviso, três peças.
+        let espelhos = [
+            (Canto::InferiorDireito, LadoDaPeca::Comprimento),
+            (Canto::SuperiorEsquerdo, LadoDaPeca::Comprimento),
+            (Canto::InferiorEsquerdo, LadoDaPeca::Largura),
+            (Canto::SuperiorDireito, LadoDaPeca::Largura),
+        ];
+        for (canto, eixo) in espelhos {
+            let p = perfil_com_origem(canto, eixo);
+            let r = verificar(&c.projeto, &p, &varias);
+            let avisos = fb018_de(&r);
+            assert_eq!(avisos.len(), 1, "{canto:?} {eixo:?}: {avisos:?}");
+            assert_eq!(avisos[0].nivel, Nivel::Aviso);
+            assert_eq!(saidas_bloqueadas(&r), Saidas::NENHUMA, "{canto:?} {eixo:?}");
+            let texto = &avisos[0].mensagem;
+            assert!(texto.contains("espelha"), "{texto}");
+            assert!(texto.contains("furos"), "{texto}");
+        }
+    }
+
+    #[test]
+    fn fb018_origem_que_so_gira_nao_avisa() {
+        let mut c = cena();
+        peca_simples(&mut c, 700.0, 500.0, 18.0);
+        // Origem do modelo e o canto oposto na diagonal (girar 180 graus), e os cantos de lado
+        // com o eixo que gira 90 graus.
+        let giros = [
+            (Canto::InferiorEsquerdo, LadoDaPeca::Comprimento),
+            (Canto::SuperiorDireito, LadoDaPeca::Comprimento),
+            (Canto::InferiorDireito, LadoDaPeca::Largura),
+            (Canto::SuperiorEsquerdo, LadoDaPeca::Largura),
+        ];
+        for (canto, eixo) in giros {
+            let p = perfil_com_origem(canto, eixo);
+            let r = verificar(&c.projeto, &p, &pecas_do_projeto(&c.projeto, &p));
+            assert!(fb018_de(&r).is_empty(), "{canto:?} {eixo:?}");
+        }
+    }
+
+    #[test]
+    fn fb018_sem_dxf_nao_avisa_e_perfis_de_fabrica_nao_espelham() {
+        let mut c = cena();
+        peca_simples(&mut c, 700.0, 500.0, 18.0);
+        let mut sem_dxf = perfil_com_origem(Canto::InferiorDireito, LadoDaPeca::Comprimento);
+        sem_dxf.identificacao.saidas.dxf = false;
+        let r = verificar(
+            &c.projeto,
+            &sem_dxf,
+            &pecas_do_projeto(&c.projeto, &sem_dxf),
+        );
+        assert!(fb018_de(&r).is_empty());
+        for p in perfis_de_fabrica() {
+            let r = verificar(&c.projeto, &p, &pecas_do_projeto(&c.projeto, &p));
+            assert!(
+                fb018_de(&r).is_empty(),
+                "perfil de fábrica {:?}",
+                p.identificacao.nome
+            );
+        }
     }
 }

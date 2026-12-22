@@ -156,6 +156,7 @@ name = "acervo"
 version = "0.1.0"
 dependencies = [
  "image",
+ "importador",
  "proptest",
  "serde",
  "serde_json",

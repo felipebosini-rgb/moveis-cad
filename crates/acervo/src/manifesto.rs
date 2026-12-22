@@ -31,6 +31,10 @@ pub const ARQUIVOS_MAXIMOS: usize = 2000;
 
 const TAMANHO_MM_MINIMO: f64 = 10.0;
 const TAMANHO_MM_MAXIMO: f64 = 20_000.0;
+/// Menor lado da caixa de um objeto (`medida_mm`): 1 mm. Um objeto de 10 mm (um botão) é aceito.
+pub(crate) const MEDIDA_OBJETO_MM_MINIMO: f64 = 1.0;
+/// Maior lado da caixa de um objeto (`medida_mm`): 20 m. Também usado pela curadoria.
+pub(crate) const MEDIDA_OBJETO_MM_MAXIMO: f64 = 20_000.0;
 
 /// Manifesto inteiro: formato, versão do acervo e os itens.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74,6 +78,106 @@ pub struct Item {
     pub valores: Option<Valores>,
     /// O que foi mudado no original. Pode ser "sem alteração", nunca vazio.
     pub alterado: String,
+    /// Subcategoria do objeto (só em `Categoria::Objeto`). Opcional na leitura.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcategoria: Option<Subcategoria>,
+    /// Caixa do modelo como o programa o insere: largura (X), profundidade (Y) e altura (Z), em mm, com Z
+    /// para cima. Só em `Categoria::Objeto`; cada lado em [1, 20000].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub medida_mm: Option<[f64; 3]>,
+    /// Onde o objeto se apoia (só em `Categoria::Objeto`). Opcional na leitura.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apoio: Option<Apoio>,
+}
+
+/// Subcategoria de um objeto do acervo (nome em minúsculas, como no JSON). A ordem é a da tela.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Subcategoria {
+    Sofa,
+    Cadeira,
+    Mesa,
+    Cama,
+    Armario,
+    Luminaria,
+    Planta,
+    Eletro,
+    Louca,
+    Tapete,
+    Decoracao,
+}
+
+impl Subcategoria {
+    /// Todas as subcategorias, na ordem do enum (a ordem em que a tela as mostra).
+    pub const TODAS: [Subcategoria; 11] = [
+        Self::Sofa,
+        Self::Cadeira,
+        Self::Mesa,
+        Self::Cama,
+        Self::Armario,
+        Self::Luminaria,
+        Self::Planta,
+        Self::Eletro,
+        Self::Louca,
+        Self::Tapete,
+        Self::Decoracao,
+    ];
+
+    /// Nome da subcategoria como aparece no JSON.
+    pub fn nome(self) -> &'static str {
+        match self {
+            Self::Sofa => "sofa",
+            Self::Cadeira => "cadeira",
+            Self::Mesa => "mesa",
+            Self::Cama => "cama",
+            Self::Armario => "armario",
+            Self::Luminaria => "luminaria",
+            Self::Planta => "planta",
+            Self::Eletro => "eletro",
+            Self::Louca => "louca",
+            Self::Tapete => "tapete",
+            Self::Decoracao => "decoracao",
+        }
+    }
+
+    /// Rótulo em português, para a interface.
+    pub fn rotulo(self) -> &'static str {
+        match self {
+            Self::Sofa => "Sofás e poltronas",
+            Self::Cadeira => "Cadeiras e bancos",
+            Self::Mesa => "Mesas",
+            Self::Cama => "Camas",
+            Self::Armario => "Armários e estantes",
+            Self::Luminaria => "Luminárias",
+            Self::Planta => "Plantas",
+            Self::Eletro => "Eletros e eletrônicos",
+            Self::Louca => "Louças e metais",
+            Self::Tapete => "Tapetes",
+            Self::Decoracao => "Decoração",
+        }
+    }
+}
+
+/// Onde um objeto se apoia no ambiente. Nome em minúsculas, como no JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Apoio {
+    Chao,
+    Parede,
+    Teto,
+    Bancada,
+}
+
+impl Apoio {
+    /// Rótulo em português, para a interface.
+    pub fn rotulo(self) -> &'static str {
+        match self {
+            Self::Chao => "Chão",
+            Self::Parede => "Parede",
+            Self::Teto => "Teto",
+            Self::Bancada => "Bancada ou mesa",
+        }
+    }
 }
 
 /// Categoria do item (nome em minúsculas, sem acento, como no JSON).
@@ -348,10 +452,35 @@ fn validar_item(item: &Item) -> Result<(), String> {
     if let Some(valores) = &item.valores {
         validar_valores(valores)?;
     }
+    validar_campos_de_objeto(item)?;
     for arquivo in &item.arquivos {
         validar_arquivo(arquivo, item.categoria)?;
     }
     validar_coerencia(item)
+}
+
+/// Subcategoria, apoio e medida só valem para objeto. A medida tem cada lado finito, em [1, 20000] mm.
+fn validar_campos_de_objeto(item: &Item) -> Result<(), String> {
+    if item.categoria != Categoria::Objeto {
+        if item.subcategoria.is_some() || item.apoio.is_some() || item.medida_mm.is_some() {
+            return Err(
+                "subcategoria, apoio e medida_mm só valem para objeto (categoria objeto)".into(),
+            );
+        }
+        return Ok(());
+    }
+    if let Some(medida) = item.medida_mm {
+        for lado in medida {
+            let valido = lado.is_finite()
+                && (MEDIDA_OBJETO_MM_MINIMO..=MEDIDA_OBJETO_MM_MAXIMO).contains(&lado);
+            if !valido {
+                return Err(format!(
+                    "medida_mm {lado} fora da faixa [{MEDIDA_OBJETO_MM_MINIMO}, {MEDIDA_OBJETO_MM_MAXIMO}] mm"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn validar_id(id: &str) -> Result<(), String> {
@@ -785,6 +914,40 @@ mod testes {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn subcategorias_na_ordem_da_tela_com_nome_e_rotulo_do_produto() {
+        let rotulos: Vec<&str> = Subcategoria::TODAS.iter().map(|s| s.rotulo()).collect();
+        assert_eq!(
+            rotulos,
+            [
+                "Sofás e poltronas",
+                "Cadeiras e bancos",
+                "Mesas",
+                "Camas",
+                "Armários e estantes",
+                "Luminárias",
+                "Plantas",
+                "Eletros e eletrônicos",
+                "Louças e metais",
+                "Tapetes",
+                "Decoração",
+            ]
+        );
+        // O nome é o que vai no JSON: serde e `nome()` dizem a mesma coisa.
+        for sub in Subcategoria::TODAS {
+            assert_eq!(serde_json::to_value(sub).expect("serializa"), sub.nome());
+        }
+        assert!(Subcategoria::TODAS.windows(2).all(|par| par[0] < par[1]));
+    }
+
+    #[test]
+    fn rotulos_do_apoio() {
+        assert_eq!(Apoio::Chao.rotulo(), "Chão");
+        assert_eq!(Apoio::Parede.rotulo(), "Parede");
+        assert_eq!(Apoio::Teto.rotulo(), "Teto");
+        assert_eq!(Apoio::Bancada.rotulo(), "Bancada ou mesa");
     }
 
     #[test]

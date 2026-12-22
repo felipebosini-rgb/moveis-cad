@@ -26,7 +26,7 @@ use cavalier_contours::polyline::{
 };
 
 /// Quanto a parede pode recuar (mm) para a volta caber numa área da largura da fresa: 10 µm.
-pub(crate) const TOLERANCIA_MM: f64 = 0.01;
+pub(crate) const TOLERANCIA_MM: f64 = contorno::RECUO_DA_PAREDE_MM;
 
 /// Desvio (mm) para um trecho reto do que sobra ser do desenho: o erro numérico das booleanas.
 const TOLERANCIA_DESENHO_MM: f64 = 0.001;
@@ -66,13 +66,17 @@ pub(crate) fn voltas(
     horario: bool,
     alivio: Option<&[Ponto]>,
 ) -> Result<Vec<Laco>, String> {
+    let mut erro = None;
     for parede in [raio, raio - TOLERANCIA_MM] {
         let mut por_nivel = niveis(area, parede, passo, horario);
         if por_nivel.is_empty() {
             continue;
         }
         descarta_aneis_cobertos(&mut por_nivel, raio);
-        conferir_voltas(area, &por_nivel, parede, passo, raio)?;
+        if let Err(e) = conferir_voltas(area, &por_nivel, parede, passo, raio) {
+            erro = Some(e);
+            continue;
+        }
         if let Some(reais) = alivio {
             for laco in &mut por_nivel[0] {
                 *laco = contorno::com_alivio_de_canto(laco, parede, raio, reais);
@@ -80,14 +84,16 @@ pub(crate) fn voltas(
         }
         return Ok(por_nivel.into_iter().rev().flatten().collect());
     }
-    Ok(Vec::new())
+    erro.map_or(Ok(Vec::new()), Err)
 }
 
 /// Trava das voltas, sem usar a biblioteca que as calculou: a volta que falta deixaria o meio da área em
 /// pé. Um ponto a `δ` da borda da área (`δ ≥ parede`) fica entre a volta `k = (δ − parede) / passo` e a
 /// seguinte, e o caminho mais curto dele até a borda cruza a volta `k`: a distância até ela é menor que
 /// um passo, que é no máximo o raio (`passo_lateral` até 50%). Prova pontos numa grade de meio raio,
-/// mais aberta nas áreas grandes.
+/// mais aberta nas áreas grandes: uma ilha menor que a grade escapa (vista em 1 de cada 4.000 rebaixos
+/// sorteados, a até 0,73 mm da fresa). Pelo lado de fora, as pontas e o meio de cada trecho da volta `k`
+/// têm de estar a `parede + k · passo` da borda, dentro da área.
 fn conferir_voltas(
     area: &Polyline<f64>,
     por_nivel: &[Vec<Laco>],
@@ -97,6 +103,19 @@ fn conferir_voltas(
 ) -> Result<(), String> {
     const PONTOS_MAXIMOS: f64 = 100_000.0;
     let retas = contorno::segmentos_retos(area);
+    for (k, laco) in por_nivel
+        .iter()
+        .enumerate()
+        .flat_map(|(k, n)| n.iter().map(move |l| (k, l)))
+    {
+        let fundo = parede + k as f64 * passo;
+        if laco.pontos_de_prova().any(|p| {
+            (contorno::distancia_a_retas(p, &retas) - fundo).abs() > contorno::DESVIO_DO_CAMINHO_MM
+                || !contorno::dentro(p, &retas)
+        }) {
+            return Err("as voltas calculadas não acompanham o desenho".to_owned());
+        }
+    }
     let pontos: Vec<Ponto> = retas.iter().map(|r| r.0).collect();
     let (x0, y0, x1, y1) = caixa(&pontos);
     let grade = (raio / 2.0).max(((x1 - x0) * (y1 - y0) / PONTOS_MAXIMOS).sqrt());
@@ -538,17 +557,24 @@ pub(crate) fn conferir_abertura(
 /// `linha` é o que a fresa não alcança, e cada região é classificada como em `conferir_abertura`.
 pub(crate) fn conferir_fecho(linha: &Polyline<f64>, raio: f64) -> Result<(), String> {
     let ccw = anti_horario(linha);
-    let formas = uniao_de_formas(fechamento(&ccw, raio));
-    // O fechamento contém a linha da peça; se não contém, a biblioteca errou, e a sobra não diz nada.
-    let fora = sobra(vec![ccw.clone()], &formas).map_err(|m| mensagem(raio, &m))?;
-    if fora.iter().map(|f| f.area().abs()).sum::<f64>()
-        > contorno::DESVIO_DO_CAMINHO_MM * ccw.path_length()
-    {
-        return Err(mensagem(raio, "não tem um caminho em volta da peça"));
+    let mut erro = String::new();
+    // Entalhe da largura exata da fresa: o centro anda por uma linha sem área, e a parede recua
+    // `TOLERANCIA_MM`, como nas voltas.
+    for r in [raio, raio - TOLERANCIA_MM] {
+        let formas = uniao_de_formas(fechamento(&ccw, r));
+        // O fechamento contém a linha da peça; se não contém, a biblioteca errou, e a sobra não diz nada.
+        let fora = sobra(vec![ccw.clone()], &formas).map_err(|m| mensagem(raio, &m))?;
+        if fora.iter().map(|f| f.area().abs()).sum::<f64>()
+            > contorno::DESVIO_DO_CAMINHO_MM * ccw.path_length()
+        {
+            erro = mensagem(raio, "não tem um caminho em volta da peça");
+            continue;
+        }
+        return sobra(formas, std::slice::from_ref(&ccw))
+            .and_then(|s| classificar_sobras(&s, &ccw, r))
+            .map_err(|m| mensagem(raio, &m));
     }
-    sobra(formas, std::slice::from_ref(&ccw))
-        .and_then(|s| classificar_sobras(&s, &ccw, raio))
-        .map_err(|m| mensagem(raio, &m))
+    Err(erro)
 }
 
 fn mensagem(raio: f64, motivo: &str) -> String {

@@ -1116,7 +1116,7 @@ fn r5_fb021_de_fresa_que_nao_entra_diz_o_tamanho_da_fresa_e_o_que_fazer() {
     assert!(msg.starts_with("FB021"), "{msg}");
     assert!(msg.contains("6 mm"), "{msg}");
     assert!(
-        msg.contains("fresa menor") && msg.contains("alargar"),
+        msg.contains("fresa menor") && msg.contains("alargue"),
         "{msg}"
     );
 }
@@ -1420,6 +1420,49 @@ fn n2_n3_rebaixo_e_recortes_com_canto_do_raio_da_fresa_saem_limpos() {
                 &pr,
                 &p,
             );
+        }
+    }
+}
+
+/// Boca, braço ou base da largura exata da fresa, com o fundo chanfrado: o centro da fresa anda por uma
+/// linha sem área, e a trava recusava o que a fresa faz (T2 a T4 da quarta revisão).
+#[test]
+fn t2_t3_t4_braco_da_largura_da_fresa_com_chanfro_sai_limpo() {
+    let entalhe = vec![
+        (100.0, 0.0),
+        (100.0, 39.0),
+        (101.0, 40.0),
+        (105.0, 40.0),
+        (106.0, 39.0),
+        (106.0, 0.0),
+    ];
+    let pr = uma(vec![recorte(&entalhe)], 300.0, 120.0, 18.0);
+    exige_limpo("T2, entalhe de 6 com chanfro de 1", &pr, &perfil());
+
+    // Base 80 x 30 com braço 30 x 30 a 10 mm da ponta, cantos do braço com chanfro de 2 ou 5.
+    for c in [2.0, 5.0] {
+        let t = vec![
+            (20.0, 20.0),
+            (100.0, 20.0),
+            (100.0, 50.0),
+            (60.0, 50.0),
+            (60.0, 80.0 - c),
+            (60.0 - c, 80.0),
+            (30.0 + c, 80.0),
+            (30.0, 80.0 - c),
+            (30.0, 50.0),
+            (20.0, 50.0),
+        ];
+        for passo in [20, 25, 50] {
+            let mut p = perfil();
+            ferr(&mut p, 5).diametro = mm(6.0);
+            p.maquina
+                .as_mut()
+                .and_then(|m| m.corte.as_mut())
+                .expect("corte")
+                .passo_lateral = passo;
+            let pr = uma(vec![rebaixo(&t, 6.0)], 300.0, 120.0, 18.0);
+            exige_limpo(&format!("T3, T com chanfro {c}, passo {passo}%"), &pr, &p);
         }
     }
 }

@@ -1,32 +1,33 @@
-//! Conferidor independente do G-code: lê o texto como a máquina leria e confere se ele faz a
-//! trajetória que o plano pede.
+//! Conferidor independente do G-code: lê o texto como a máquina leria e prova que ele faz a
+//! trajetória pedida.
 //!
-//! Este módulo **não gera G-code**. Ele é a outra ponta: a norma de leitura (o que a máquina aceita,
-//! o que é erro e o que é só aviso) está escrita aqui, à parte do gerador, para que um erro de
-//! interpretação não passe nos dois lados. O texto é lido linha a linha; cada posição da máquina é
-//! levada de volta às coordenadas da chapa; e os cortes lidos são comparados, em ordem, com os da
-//! trajetória neutra.
+//! Este módulo **não gera G-code** e não usa nada de quem gera: a norma de leitura e a conta das
+//! coordenadas estão escritas aqui, à parte, para que um engano de um lado apareça no outro. O
+//! texto é lido linha a linha, com o estado da máquina na mão; cada corte volta às coordenadas da
+//! chapa; e os cortes lidos são comparados, em ordem, com os da trajetória neutra.
 //!
-//! Unidades: micrômetros inteiros (`i64`). `f64` só para o ângulo do arco. Nas mensagens, mm.
+//! Na dúvida, recusa: um código que muda o sentido dos números (polegada, incremental, compensação
+//! de raio, ciclo) é erro. O que só a máquina sabe responder (um M que não é da norma, um modo que
+//! o programa não declara) é aviso.
+//!
+//! Unidades: micrômetros inteiros (`i64`); `f64` só para o ângulo do arco. Nas mensagens, mm.
 //!
 //! Coordenadas da chapa: `x` ao longo do comprimento, `y` ao longo da largura, zero no canto
-//! inferior esquerdo; `z` = 0 no topo da chapa, negativo para dentro. Coordenadas da máquina: a mesa
-//! vista de cima, com o zero no canto indicado por `Mesa::origem`, e o Z do zero indicado por
-//! `Mesa::zero_z`.
+//! inferior esquerdo; `z` = 0 no topo da chapa, negativo para dentro. As da máquina dependem do
+//! canto do zero, do eixo do comprimento e do zero do Z da [`Mesa`].
 
 use std::f64::consts::{PI, TAU};
-use std::iter::Peekable;
-use std::str::Chars;
 
 use crate::maquina::{EixoDaMesa, Ferramenta, Mesa, ZeroZ};
 use crate::perfil::Canto;
 use crate::trajetoria::{Movimento, Operacao};
 
-/// Quantas divergências o conferidor devolve no máximo: depois disso a lista só repete.
+/// Quantas divergências o conferidor devolve no máximo: chegando nelas, ele para de ler.
 pub const MAXIMO_DE_DIVERGENCIAS: usize = 20;
 
-/// Códigos M que o conferidor conhece. Os demais dão aviso e tiram a posição (ou erro, com eixo).
-const M_CONHECIDOS: [i64; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30];
+/// Maior parte inteira de um número do programa. Nenhuma medida, avanço ou rotação chega perto
+/// disso, e abaixo dele nenhuma conta de micrômetros estoura.
+const MAIOR_INTEIRO: i64 = 99_999_999;
 
 /// O que o conferidor recebe: o texto, a trajetória esperada e o que a máquina e a chapa são.
 pub struct ParaConferir<'a> {
@@ -85,20 +86,20 @@ pub struct Divergencia {
 
 /// Lê o programa e confere se ele faz a trajetória esperada.
 ///
-/// Devolve os cortes lidos e os avisos quando o programa está de acordo. Devolve as divergências
-/// (nunca vazias, no máximo [`MAXIMO_DE_DIVERGENCIAS`]) quando não está: primeiro a leitura, linha
-/// por linha; depois, se a leitura passou, a comparação com a trajetória, parando na primeira.
+/// Devolve os cortes lidos e os avisos quando o programa está de acordo. Senão devolve as
+/// divergências (nunca vazias, no máximo [`MAXIMO_DE_DIVERGENCIAS`]): primeiro as da leitura, linha
+/// por linha; se a leitura passou, a primeira da comparação com a trajetória.
 pub fn conferir(p: &ParaConferir<'_>) -> Result<Conferido, Vec<Divergencia>> {
     let passo = match p.casas {
         2 => 10,
         3 => 1,
         outro => {
-            return Err(vec![Divergencia {
-                linha: 0,
-                mensagem: format!(
-                    "o conferidor lê programa com 2 ou 3 casas decimais, não {outro}: confira a configuração antes de mandar o programa"
+            return Err(vec![divergencia(
+                0,
+                format!(
+                    "o conferidor só lê programa com 2 ou 3 casas decimais, não {outro}: corrija a configuração da máquina antes de usar o programa"
                 ),
-            }]);
+            )]);
         }
     };
     let mut leitor = Leitor::novo(p, passo);
@@ -106,1259 +107,42 @@ pub fn conferir(p: &ParaConferir<'_>) -> Result<Conferido, Vec<Divergencia>> {
     for (i, linha) in p.texto.split('\n').enumerate() {
         let linha = linha.strip_suffix('\r').unwrap_or(linha);
         if let Err(mensagem) = leitor.linha(i + 1, linha) {
-            erros.push(linha_erro(i + 1, mensagem));
+            erros.push(divergencia(i + 1, mensagem));
+            if erros.len() >= MAXIMO_DE_DIVERGENCIAS {
+                return Err(erros);
+            }
         }
     }
-    let ha_cortes = p
-        .operacoes
-        .iter()
-        .flat_map(|op| op.movimentos.iter())
-        .any(|m| !matches!(m, Movimento::Rapido { .. }));
-    for mensagem in leitor.fim_do_texto(ha_cortes) {
-        erros.push(Divergencia { linha: 0, mensagem });
+    if !leitor.fim {
+        erros.push(divergencia(
+            0,
+            "o programa não tem M2 nem M30: a máquina não sabe que acabou e pode ficar com o fuso girando".to_owned(),
+        ));
+    }
+    let esperados = esperados(p.operacoes);
+    if erros.is_empty() && leitor.trechos.is_empty() && !esperados.is_empty() {
+        erros.push(divergencia(
+            0,
+            "o programa não corta nada, e a chapa tem cortes a fazer".to_owned(),
+        ));
+    }
+    if erros.is_empty()
+        && let Err(d) = comparar(&leitor.trechos, &esperados, passo)
+    {
+        erros.push(d);
     }
     if !erros.is_empty() {
         erros.truncate(MAXIMO_DE_DIVERGENCIAS);
         return Err(erros);
     }
-    if let Err(divergencia) = comparar(&leitor.trechos, &esperados(p.operacoes), passo) {
-        return Err(vec![divergencia]);
-    }
+    leitor.avisar_modos_nao_declarados();
     Ok(Conferido {
-        avisos: leitor.avisos_finais(),
+        avisos: leitor.avisos,
         trechos: leitor.trechos,
     })
 }
 
-/// Altura do Z na máquina, do ponto de vista do que o conferidor sabe.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Altura {
-    /// Z conhecido, em micrômetros da máquina.
-    Conhecida(i64),
-    /// No alto da máquina (`G53 Z`): acima de qualquer altura segura.
-    Recolhida,
-    /// Z que o conferidor não sabe: no começo do programa, depois de M6 ou de um M desconhecido.
-    Desconhecida,
-}
-
-/// A conversão da máquina para a chapa (ver a tabela de `comum.md`, parte 1 a 3, lida ao contrário).
-#[derive(Clone, Copy)]
-struct Mapa {
-    /// Largura, em X da máquina, do lado da chapa que encosta no zero.
-    w: i64,
-    /// Altura, em Y da máquina, da chapa.
-    h: i64,
-    /// Largura da chapa (o lado que não é o comprimento).
-    largura: i64,
-    /// `true` quando o comprimento corre no Y da mesa (giro de 90°).
-    em_y: bool,
-    /// Zero no lado direito da mesa (X negativo).
-    direita: bool,
-    /// Zero no lado de cima da mesa (Y negativo).
-    superior: bool,
-    /// Zero na face da mesa de sacrifício (o Z da chapa é o da máquina menos a espessura).
-    sacrificio: bool,
-    espessura: i64,
-}
-
-impl Mapa {
-    fn de(p: &ParaConferir<'_>) -> Mapa {
-        let em_y = p.mesa.comprimento_da_chapa_em == EixoDaMesa::Y;
-        let (w, h) = if em_y {
-            (p.largura, p.comprimento)
-        } else {
-            (p.comprimento, p.largura)
-        };
-        let (direita, superior) = match p.mesa.origem {
-            Canto::InferiorEsquerdo => (false, false),
-            Canto::InferiorDireito => (true, false),
-            Canto::SuperiorEsquerdo => (false, true),
-            Canto::SuperiorDireito => (true, true),
-        };
-        Mapa {
-            w,
-            h,
-            largura: p.largura,
-            em_y,
-            direita,
-            superior,
-            sacrificio: p.mesa.zero_z == ZeroZ::MesaDeSacrificio,
-            espessura: p.espessura,
-        }
-    }
-
-    /// Posição (X, Y) da máquina para (x, y) da chapa.
-    fn xy(&self, mx: i64, my: i64) -> (i64, i64) {
-        let xm = if self.direita { mx + self.w } else { mx };
-        let ym = if self.superior { my + self.h } else { my };
-        if self.em_y {
-            (ym, self.largura - xm)
-        } else {
-            (xm, ym)
-        }
-    }
-
-    /// Z da máquina para z da chapa.
-    fn z(&self, mz: i64) -> i64 {
-        if self.sacrificio {
-            mz - self.espessura
-        } else {
-            mz
-        }
-    }
-
-    /// Ponto (x, y, z) da chapa para (X, Y, Z) da máquina.
-    fn ponto(&self, mx: i64, my: i64, mz: i64) -> (i64, i64, i64) {
-        let (x, y) = self.xy(mx, my);
-        (x, y, self.z(mz))
-    }
-}
-
-/// Uma palavra do G-code: a letra (maiúscula) e o valor. Para X, Y, Z, I e J o valor é em
-/// micrômetros; para as demais letras, o número inteiro.
-#[derive(Clone, Copy, Debug)]
-struct Palavra {
-    letra: char,
-    valor: i64,
-}
-
-/// As palavras de uma linha, separadas por letra.
-#[derive(Default)]
-struct Campos {
-    gs: Vec<i64>,
-    ms: Vec<i64>,
-    t: Option<i64>,
-    s: Option<i64>,
-    f: Option<i64>,
-    h: Option<i64>,
-    p: Option<i64>,
-    x: Option<i64>,
-    y: Option<i64>,
-    z: Option<i64>,
-    i: Option<i64>,
-    j: Option<i64>,
-}
-
-impl Campos {
-    fn de(palavras: &[Palavra]) -> Result<Campos, String> {
-        let mut c = Campos::default();
-        let mut vistos: Vec<char> = Vec::new();
-        for p in palavras {
-            if !"FSTHPNOGMXYZIJ".contains(p.letra) {
-                return Err(format!(
-                    "palavra {} não é aceita pelo conferidor: o programa só pode ter F S T H P N O G M X Y Z I J (R e K, por exemplo, mudam o arco ou o ciclo)",
-                    p.letra
-                ));
-            }
-            if p.letra != 'G' && p.letra != 'M' {
-                if vistos.contains(&p.letra) {
-                    return Err(format!(
-                        "letra {} repetida na mesma linha: a máquina não sabe qual valor vale",
-                        p.letra
-                    ));
-                }
-                vistos.push(p.letra);
-            }
-            let v = p.valor;
-            match p.letra {
-                'G' => c.gs.push(v),
-                'M' => c.ms.push(v),
-                'T' => c.t = Some(v),
-                'S' => c.s = Some(v),
-                'F' => c.f = Some(v),
-                'H' => c.h = Some(v),
-                'P' => c.p = Some(v),
-                'X' => c.x = Some(v),
-                'Y' => c.y = Some(v),
-                'Z' => c.z = Some(v),
-                'I' => c.i = Some(v),
-                'J' => c.j = Some(v),
-                _ => {}
-            }
-        }
-        Ok(c)
-    }
-}
-
-/// O estado da máquina enquanto o texto é lido.
-struct Leitor<'a> {
-    ferramentas: &'a [Ferramenta],
-    troca_so_com_t: bool,
-    mapa: Mapa,
-    /// Curso da mesa em X e em Y, em micrômetros (sempre positivo).
-    tam_x: i64,
-    tam_y: i64,
-    /// Altura segura, em z da chapa (acima do topo).
-    seguro: i64,
-    /// Fundo permitido para o corte, em z da chapa (com a meia passada de tolerância).
-    fundo: i64,
-    passo: i64,
-    /// M2 ou M30 já lidos: só linha vazia, comentário ou `%` pode vir depois.
-    fim: bool,
-    x: Option<i64>,
-    y: Option<i64>,
-    z: Altura,
-    /// Último G de movimento (0 a 3): o modal das linhas que só têm eixos.
-    modal: Option<i64>,
-    /// F (avanço) modal, em mm/min.
-    f: Option<i64>,
-    /// S (rotação) modal, em rpm.
-    s: Option<i64>,
-    fuso: bool,
-    /// T pedida e ainda não trocada (troca com M6).
-    pedido: Option<&'a Ferramenta>,
-    /// Ferramenta ativa.
-    ferramenta: Option<&'a Ferramenta>,
-    g90: bool,
-    g21: bool,
-    g17: bool,
-    /// G90, G21 e G17 na hora do primeiro movimento.
-    snapshot: Option<(bool, bool, bool)>,
-    tem_arco: bool,
-    /// Códigos M desconhecidos já avisados (um aviso por código).
-    m_avisados: Vec<i64>,
-    avisos: Vec<String>,
-    trechos: Vec<TrechoLido>,
-}
-
-impl<'a> Leitor<'a> {
-    fn novo(p: &ParaConferir<'a>, passo: i64) -> Self {
-        Leitor {
-            ferramentas: p.ferramentas,
-            troca_so_com_t: p.troca_so_com_t,
-            mapa: Mapa::de(p),
-            tam_x: i64::from(p.mesa.tamanho_x.um()),
-            tam_y: i64::from(p.mesa.tamanho_y.um()),
-            seguro: i64::from(p.mesa.altura_segura.um()),
-            fundo: -(p.espessura + p.passar) - passo / 2,
-            passo,
-            fim: false,
-            x: None,
-            y: None,
-            z: Altura::Desconhecida,
-            modal: None,
-            f: None,
-            s: None,
-            fuso: false,
-            pedido: None,
-            ferramenta: None,
-            g90: false,
-            g21: false,
-            g17: false,
-            snapshot: None,
-            tem_arco: false,
-            m_avisados: Vec::new(),
-            avisos: Vec::new(),
-            trechos: Vec::new(),
-        }
-    }
-
-    /// Lê uma linha do programa. Erro: a linha não é executada.
-    fn linha(&mut self, n: usize, texto: &str) -> Result<(), String> {
-        let palavras = ler_palavras(texto)?;
-        let tem_conteudo = palavras.iter().any(|p| !matches!(p.letra, 'N' | 'O'));
-        if self.fim {
-            return if tem_conteudo {
-                Err("depois do M30 só pode haver linha vazia, comentário ou %: a máquina já parou e o resto não deve existir".to_owned())
-            } else {
-                Ok(())
-            };
-        }
-        if !tem_conteudo {
-            return Ok(());
-        }
-        let c = Campos::de(&palavras)?;
-        self.validar(&c)?;
-        self.aplicar(n, &c)
-    }
-
-    /// As regras de forma da linha, sem olhar o estado da máquina.
-    fn validar(&self, c: &Campos) -> Result<(), String> {
-        let movimentos: Vec<i64> =
-            c.gs.iter()
-                .copied()
-                .filter(|g| (0..=3).contains(g))
-                .collect();
-        let mov = movimentos.first().copied();
-        if movimentos.iter().any(|m| Some(*m) != mov) {
-            return Err(
-                "dois G de movimento na mesma linha (G0, G1, G2 ou G3): a máquina não sabe qual vale"
-                    .to_owned(),
-            );
-        }
-        let dwell = c.gs.contains(&4);
-        let g53 = c.gs.contains(&53);
-        let g43 = c.gs.contains(&43);
-        let tem_eixo = c.x.is_some() || c.y.is_some() || c.z.is_some();
-        let desconhecido = c.ms.iter().any(|m| !M_CONHECIDOS.contains(m));
-        if dwell && mov.is_some() {
-            return Err(
-                "G4 é espera: a linha inteira é espera e não pode ter movimento junto".to_owned(),
-            );
-        }
-        if dwell && (c.i.is_some() || c.j.is_some()) {
-            return Err("I e J numa linha de G4: não são de espera nem de arco; a máquina faria outra coisa".to_owned());
-        }
-        if g53 && mov != Some(0) {
-            return Err("G53 só com G0 na mesma linha: sem G0 a máquina não sabe que o movimento é em coordenada da máquina".to_owned());
-        }
-        if g53 && c.z.is_some() && (c.x.is_some() || c.y.is_some()) {
-            return Err("G53 com X/Y e Z na mesma linha: os dois mudam juntos num rápido; separe em duas linhas (primeiro o Z recolhido, depois X/Y)".to_owned());
-        }
-        if c.h.is_some() && !g43 {
-            return Err("H fora de G43: o H só diz o comprimento da ferramenta; sem G43 a máquina não usa esse número".to_owned());
-        }
-        if g43 && c.h.is_none() {
-            return Err(
-                "G43 sem H: a máquina não sabe qual comprimento de ferramenta compensar".to_owned(),
-            );
-        }
-        if c.p.is_some() && !dwell && !desconhecido {
-            return Err(
-                "P só com G4 (espera) ou com um M que o conferidor não conhece (sub-rotina)"
-                    .to_owned(),
-            );
-        }
-        if desconhecido && tem_eixo {
-            return Err("M que o conferidor não conhece na mesma linha de eixo: a sub-rotina pode levar a fresa a qualquer lugar".to_owned());
-        }
-        Ok(())
-    }
-
-    /// Executa a linha, na ordem: T, M6, S e F, M3/M4/M5, outros M, G sem movimento, movimento e,
-    /// por último, M2/M30.
-    fn aplicar(&mut self, n: usize, c: &Campos) -> Result<(), String> {
-        let mut trocou_nesta_linha = false;
-        if let Some(t) = c.t {
-            let ferramenta = self.ferramenta_do_cadastro(t)?;
-            if self.troca_so_com_t {
-                self.trocar(ferramenta)?;
-                trocou_nesta_linha = true;
-            } else {
-                self.pedido = Some(ferramenta);
-            }
-        }
-        if c.ms.contains(&6) && !trocou_nesta_linha {
-            let ferramenta = self.pedido.take().ok_or_else(|| {
-                "M6 sem T antes: a máquina trocaria para uma ferramenta que o programa não disse qual é".to_owned()
-            })?;
-            self.trocar(ferramenta)?;
-        }
-        if let Some(s) = c.s {
-            self.s = Some(s);
-        }
-        if let Some(f) = c.f {
-            self.f = Some(f);
-        }
-        if c.ms.contains(&4) {
-            return Err(
-                "M4 é fuso ao contrário (a fresa gira no sentido errado): use M3".to_owned(),
-            );
-        }
-        if c.ms.contains(&3) && c.ms.contains(&5) {
-            return Err(
-                "M3 e M5 na mesma linha: o fuso ligaria e desligaria ao mesmo tempo".to_owned(),
-            );
-        }
-        if c.ms.contains(&3) {
-            self.fuso = true;
-        }
-        if c.ms.contains(&5) {
-            self.fuso = false;
-        }
-        for &m in c.ms.iter().filter(|m| !M_CONHECIDOS.contains(*m)) {
-            if !self.m_avisados.contains(&m) {
-                self.m_avisados.push(m);
-                self.avisos.push(format!(
-                    "o conferidor não conhece M{m} (linha {n}): confira na máquina"
-                ));
-            }
-            self.x = None;
-            self.y = None;
-            self.z = Altura::Desconhecida;
-        }
-        for &g in &c.gs {
-            match g {
-                0..=3 | 4 | 43 | 53 => {}
-                17 => self.g17 = true,
-                21 => self.g21 = true,
-                90 => self.g90 = true,
-                40 | 49 | 54..=59 | 61 | 64 | 80 | 94 => {}
-                20 => {
-                    return Err("G20 põe a máquina em polegadas: o programa tem de estar em milímetros (G21)".to_owned());
-                }
-                91 => {
-                    return Err("G91 é coordenada incremental: muda o sentido de todos os movimentos seguintes; o programa tem de ser absoluto (G90)".to_owned());
-                }
-                41 | 42 => {
-                    return Err(format!(
-                        "G{g} liga a compensação de raio da fresa: o caminho sai deslocado da linha da peça; sem compensação, use G40"
-                    ));
-                }
-                outro => {
-                    return Err(format!(
-                        "G{outro} não é aceito pelo conferidor: muda o significado do programa e a trajetória não pode ser conferida"
-                    ));
-                }
-            }
-        }
-        if c.gs.contains(&43) {
-            let h = c.h.unwrap_or(-1);
-            match self.ferramenta {
-                Some(f) if i64::from(f.posicao) == h => {}
-                Some(f) => {
-                    return Err(format!(
-                        "G43 H{h} não é a ferramenta ativa, T{}: o Z sairia com o comprimento de outra fresa",
-                        f.posicao
-                    ));
-                }
-                None => {
-                    return Err("G43 sem ferramenta ativa: não há T e M6 antes, e a compensação não tem a que se aplicar".to_owned());
-                }
-            }
-        }
-        let dwell = c.gs.contains(&4);
-        let g53 = c.gs.contains(&53);
-        let mov = c.gs.iter().copied().find(|g| (0..=3).contains(g));
-        let tem_eixo = c.x.is_some() || c.y.is_some() || c.z.is_some();
-        let eff: Option<i64> = if dwell {
-            None
-        } else if g53 {
-            Some(0)
-        } else if mov.is_some() {
-            mov
-        } else if tem_eixo {
-            Some(self.modal.ok_or_else(|| {
-                "eixo sem G de movimento: a máquina não sabe se é rápido ou corte; escreva G0 ou G1 (ou G2 ou G3)".to_owned()
-            })?)
-        } else {
-            None
-        };
-        if let Some(g) = mov {
-            self.modal = Some(g);
-        }
-        let arco = matches!(eff, Some(2) | Some(3));
-        if !arco && (c.i.is_some() || c.j.is_some()) {
-            return Err("I e J só valem com arco (G2 ou G3): fora do arco a máquina ignora o centro e faz outra coisa".to_owned());
-        }
-        let Some(g) = eff else {
-            return self.fim_se_pedido(c);
-        };
-        if !tem_eixo && g < 2 {
-            return self.fim_se_pedido(c);
-        }
-        if self.snapshot.is_none() {
-            self.snapshot = Some((self.g90, self.g21, self.g17));
-        }
-        match g {
-            0 if g53 => self.rapido_g53(c)?,
-            0 => self.rapido(c)?,
-            1 => self.corte(n, c)?,
-            2 => self.arco(n, c, true)?,
-            _ => self.arco(n, c, false)?,
-        }
-        self.fim_se_pedido(c)
-    }
-
-    /// M2 e M30: o programa acaba aqui, com a fresa fora do material.
-    fn fim_se_pedido(&mut self, c: &Campos) -> Result<(), String> {
-        if !(c.ms.contains(&2) || c.ms.contains(&30)) {
-            return Ok(());
-        }
-        match self.z {
-            Altura::Recolhida => {}
-            Altura::Conhecida(z) if self.acima_do_seguro(z) => {}
-            Altura::Conhecida(z) => {
-                return Err(format!(
-                    "fim do programa com a fresa a Z {} mm da chapa, abaixo da altura segura: ela fica dentro da peça ou da bancada até o operador mexer",
-                    mm(self.mapa.z(z))
-                ));
-            }
-            Altura::Desconhecida => {
-                return Err("fim do programa com o Z desconhecido: não se sabe se a fresa ficou no material".to_owned());
-            }
-        }
-        self.fim = true;
-        Ok(())
-    }
-
-    fn ferramenta_do_cadastro(&self, posicao: i64) -> Result<&'a Ferramenta, String> {
-        let cadastro: &'a [Ferramenta] = self.ferramentas;
-        cadastro
-            .iter()
-            .find(|f| i64::from(f.posicao) == posicao)
-            .ok_or_else(|| {
-                format!("T{posicao} não está no cadastro da máquina: a troca pegaria uma ferramenta que não existe")
-            })
-    }
-
-    /// A troca de ferramenta (M6, ou a palavra T com `troca_so_com_t`). Com o fuso ligado ou com a
-    /// fresa abaixo da altura segura, não troca. Depois da troca, X, Y e Z são desconhecidos.
-    fn trocar(&mut self, ferramenta: &'a Ferramenta) -> Result<(), String> {
-        if self.fuso {
-            return Err("troca de ferramenta com o fuso ligado: a fresa gira enquanto a máquina troca; desligue com M5 antes do M6".to_owned());
-        }
-        match self.z {
-            Altura::Recolhida => {}
-            Altura::Conhecida(z) if self.acima_do_seguro(z) => {}
-            Altura::Conhecida(z) => {
-                return Err(format!(
-                    "troca de ferramenta com a fresa a Z {} mm da chapa, abaixo da altura segura: a fresa bate na peça ao trocar; suba o Z antes do M6",
-                    mm(self.mapa.z(z))
-                ));
-            }
-            Altura::Desconhecida => {
-                return Err("troca de ferramenta com o Z desconhecido: não se sabe se a fresa está fora do material; suba o Z antes do M6".to_owned());
-            }
-        }
-        self.ferramenta = Some(ferramenta);
-        self.x = None;
-        self.y = None;
-        self.z = Altura::Desconhecida;
-        Ok(())
-    }
-
-    fn acima_do_seguro(&self, mz: i64) -> bool {
-        self.mapa.z(mz) >= self.seguro
-    }
-
-    fn no_curso(&self, x: i64, y: i64) -> bool {
-        let (xa, xb) = if self.mapa.direita {
-            (-self.tam_x, 0)
-        } else {
-            (0, self.tam_x)
-        };
-        let (ya, yb) = if self.mapa.superior {
-            (-self.tam_y, 0)
-        } else {
-            (0, self.tam_y)
-        };
-        (xa..=xb).contains(&x) && (ya..=yb).contains(&y)
-    }
-
-    /// Ponto de destino de um corte ou de um arco: dentro do curso e não abaixo do fundo.
-    fn confere_destino(&self, x: i64, y: i64, z: i64) -> Result<(), String> {
-        if !self.no_curso(x, y) {
-            return Err(format!(
-                "ponto X {} Y {} mm fora do curso da mesa: a máquina não chega lá e dá alarme ou bate no fim de curso",
-                mm(x),
-                mm(y)
-            ));
-        }
-        if self.mapa.z(z) < self.fundo {
-            return Err(format!(
-                "corte a Z {} mm da chapa, abaixo do fundo permitido ({} mm): a fresa passa além da mesa de sacrifício",
-                mm(self.mapa.z(z)),
-                mm(self.fundo)
-            ));
-        }
-        Ok(())
-    }
-
-    /// Rápido (G0). Ou muda X/Y com o Z na altura segura ou recolhido, ou só muda o Z (que não pode
-    /// descer abaixo da altura segura).
-    fn rapido(&mut self, c: &Campos) -> Result<(), String> {
-        let mudou_xy = (c.x.is_some() && c.x != self.x) || (c.y.is_some() && c.y != self.y);
-        let mudou_z = c.z.is_some_and(|z| self.z != Altura::Conhecida(z));
-        if mudou_xy && mudou_z {
-            return Err("X/Y e Z mudam juntos num rápido: a fresa anda na diagonal e pode raspar a peça; separe em duas linhas (primeiro o Z na altura segura, depois X/Y)".to_owned());
-        }
-        if mudou_xy {
-            match self.z {
-                Altura::Conhecida(z) if !self.acima_do_seguro(z) => {
-                    return Err(format!(
-                        "rápido de X/Y com a fresa a Z {} mm da chapa, abaixo da altura segura ({} mm): ela arrasta sobre a peça; suba o Z antes",
-                        mm(self.mapa.z(z)),
-                        mm(self.seguro)
-                    ));
-                }
-                Altura::Desconhecida => {
-                    return Err("rápido de X/Y com o Z desconhecido: não se sabe se a fresa está fora do material; suba o Z antes".to_owned());
-                }
-                Altura::Conhecida(_) | Altura::Recolhida => {}
-            }
-        }
-        if let Some(z) = c.z
-            && !self.acima_do_seguro(z)
-        {
-            return Err(format!(
-                "rápido desce a Z {} mm da chapa, abaixo da altura segura ({} mm): a fresa entra no material com um rápido",
-                mm(self.mapa.z(z)),
-                mm(self.seguro)
-            ));
-        }
-        let nx = c.x.or(self.x);
-        let ny = c.y.or(self.y);
-        if let (Some(a), Some(b)) = (nx, ny)
-            && !self.no_curso(a, b)
-        {
-            return Err(format!(
-                "ponto X {} Y {} mm fora do curso da mesa: a máquina não chega lá e dá alarme ou bate no fim de curso",
-                mm(a),
-                mm(b)
-            ));
-        }
-        self.x = nx;
-        self.y = ny;
-        if let Some(z) = c.z {
-            self.z = Altura::Conhecida(z);
-        }
-        Ok(())
-    }
-
-    /// G0 G53. O Z vai ao alto da máquina (recolhido). X/Y só com o Z já recolhido de antes, e
-    /// depois ficam desconhecidos.
-    fn rapido_g53(&mut self, c: &Campos) -> Result<(), String> {
-        if c.z.is_some() {
-            self.z = Altura::Recolhida;
-        }
-        if c.x.is_some() || c.y.is_some() {
-            if self.z != Altura::Recolhida {
-                return Err("G0 G53 com X/Y só vale com o Z já recolhido numa linha anterior: senão a máquina vai ao ponto de máquina com a fresa dentro do material".to_owned());
-            }
-            self.x = None;
-            self.y = None;
-        }
-        Ok(())
-    }
-
-    /// O que todo corte e todo arco precisam ter: ferramenta, fuso girando, S igual à rotação da
-    /// ferramenta e F definido.
-    fn preparo_de_corte(&self) -> Result<(&'a Ferramenta, u32), String> {
-        let ferramenta = self
-            .ferramenta
-            .ok_or_else(|| "corte sem ferramenta ativa: falta T e M6 antes do corte".to_owned())?;
-        if !self.fuso {
-            return Err(
-                "corte com o fuso parado: a fresa não gira e raspa a peça; use M3 antes do corte"
-                    .to_owned(),
-            );
-        }
-        match self.s {
-            Some(s) if s == i64::from(ferramenta.rotacao) => {}
-            Some(s) => {
-                return Err(format!(
-                    "S{s} não é a rotação da ferramenta T{} ({} rpm): a fresa gira errado",
-                    ferramenta.posicao, ferramenta.rotacao
-                ));
-            }
-            None => return Err("corte sem S: a rotação do fuso não está definida".to_owned()),
-        }
-        let f = self
-            .f
-            .ok_or_else(|| "corte sem F: o avanço não está definido".to_owned())?;
-        let avanco = u32::try_from(f)
-            .ok()
-            .filter(|v| *v > 0)
-            .ok_or_else(|| format!("F{f} inválido: o avanço tem de ser de 1 em diante"))?;
-        Ok((ferramenta, avanco))
-    }
-
-    /// Corte reto (G1). Precisa de X, Y e Z conhecidos no início.
-    fn corte(&mut self, n: usize, c: &Campos) -> Result<(), String> {
-        let (ferramenta, avanco) = self.preparo_de_corte()?;
-        let (Some(x0), Some(y0)) = (self.x, self.y) else {
-            return Err("corte sem X/Y conhecidos: depois de M6 ou de uma sub-rotina a máquina não sabe onde está; ande com G0 antes".to_owned());
-        };
-        let Altura::Conhecida(z0) = self.z else {
-            return Err("corte com o Z recolhido ou desconhecido: a fresa não sabe de que altura corta; desça com G1 a partir de uma altura conhecida (G0 Z)".to_owned());
-        };
-        let x1 = c.x.unwrap_or(x0);
-        let y1 = c.y.unwrap_or(y0);
-        let z1 = c.z.unwrap_or(z0);
-        self.confere_destino(x1, y1, z1)?;
-        let inicio = self.mapa.ponto(x0, y0, z0);
-        let (fx, fy, fz) = self.mapa.ponto(x1, y1, z1);
-        self.trechos.push(TrechoLido {
-            linha: n,
-            ferramenta: ferramenta.posicao,
-            inicio,
-            movimento: Movimento::Corte {
-                x: fx,
-                y: fy,
-                z: fz,
-                avanco,
-            },
-        });
-        self.x = Some(x1);
-        self.y = Some(y1);
-        self.z = Altura::Conhecida(z1);
-        Ok(())
-    }
-
-    /// Arco (G2 horário, G3 anti-horário), com I e J a partir do início. Hélice se o Z muda.
-    fn arco(&mut self, n: usize, c: &Campos, horario: bool) -> Result<(), String> {
-        let (ferramenta, avanco) = self.preparo_de_corte()?;
-        let (Some(i), Some(j)) = (c.i, c.j) else {
-            return Err(
-                "G2 ou G3 sem I e J: a máquina não sabe onde fica o centro do arco".to_owned(),
-            );
-        };
-        let (Some(x0), Some(y0)) = (self.x, self.y) else {
-            return Err("arco sem X/Y conhecidos no início: ande com G0 antes".to_owned());
-        };
-        let Altura::Conhecida(z0) = self.z else {
-            return Err("arco com o Z recolhido ou desconhecido: a fresa não sabe de que altura começa o arco".to_owned());
-        };
-        let x1 = c.x.unwrap_or(x0);
-        let y1 = c.y.unwrap_or(y0);
-        let z1 = c.z.unwrap_or(z0);
-        if (x1, y1) == (x0, y0) {
-            return Err("arco que acaba onde começou: é volta inteira, a máquina faz o círculo todo; o ponto final tem de ser outro".to_owned());
-        }
-        let (cx, cy) = (x0 + i, y0 + j);
-        let r0 = raio_de(x0 - cx, y0 - cy);
-        if r0 == 0 {
-            return Err(
-                "arco de raio zero: o centro (I e J) cai no próprio ponto inicial".to_owned(),
-            );
-        }
-        let r1 = raio_de(x1 - cx, y1 - cy);
-        let tolerancia = 2 * self.passo + 2;
-        if (r0 - r1).abs() > tolerancia {
-            return Err(format!(
-                "arco com raio de {} mm no início e de {} mm no fim: o ponto final não está no círculo do centro (I e J); a máquina faz outro arco e a fresa sai do desenho",
-                mm(r0),
-                mm(r1)
-            ));
-        }
-        let varrido = varrido_rad((x0, y0), (x1, y1), (cx, cy), horario);
-        let folga = (4.0 * (self.passo + 1) as f64 / r0 as f64).min(0.5);
-        if varrido > PI + folga {
-            return Err("arco de mais de 180°: o conferidor só confere até meia volta; divida o arco em dois".to_owned());
-        }
-        self.confere_destino(x1, y1, z1)?;
-        let inicio = self.mapa.ponto(x0, y0, z0);
-        let (fx, fy, fz) = self.mapa.ponto(x1, y1, z1);
-        let (ccx, ccy) = self.mapa.xy(cx, cy);
-        self.trechos.push(TrechoLido {
-            linha: n,
-            ferramenta: ferramenta.posicao,
-            inicio,
-            movimento: Movimento::Arco {
-                x: fx,
-                y: fy,
-                z: fz,
-                cx: ccx,
-                cy: ccy,
-                horario,
-                avanco,
-            },
-        });
-        self.tem_arco = true;
-        self.x = Some(x1);
-        self.y = Some(y1);
-        self.z = Altura::Conhecida(z1);
-        Ok(())
-    }
-
-    /// Avisos do fim: os que dependem do primeiro movimento (G90, G21, e G17 havendo arco).
-    fn avisos_finais(&self) -> Vec<String> {
-        let mut v = self.avisos.clone();
-        if let Some((g90, g21, g17)) = self.snapshot {
-            if !g90 {
-                v.push(
-                    "o programa não diz G90: a máquina precisa já estar em coordenada absoluta"
-                        .to_owned(),
-                );
-            }
-            if !g21 {
-                v.push(
-                    "o programa não diz G21: a máquina precisa já estar em milímetros".to_owned(),
-                );
-            }
-            if self.tem_arco && !g17 {
-                v.push(
-                    "o programa não diz G17: a máquina precisa já estar no plano XY para o arco"
-                        .to_owned(),
-                );
-            }
-        }
-        v
-    }
-
-    /// Erros que só se veem no fim do texto.
-    fn fim_do_texto(&self, ha_cortes: bool) -> Vec<String> {
-        let mut v = Vec::new();
-        if !self.fim {
-            v.push("o programa não tem M2 nem M30: a máquina não sabe quando parar e fica com a fresa onde estiver".to_owned());
-        }
-        if ha_cortes && self.trechos.is_empty() {
-            v.push("nenhum corte lido, mas a trajetória da peça tem cortes: o programa não corta a peça".to_owned());
-        }
-        v
-    }
-}
-
-/// Separa a linha em palavras: letra e número, com ou sem espaço, maiúscula ou minúscula.
-fn ler_palavras(linha: &str) -> Result<Vec<Palavra>, String> {
-    let limpa = sem_comentarios(linha)?;
-    if limpa.trim() == "%" {
-        return Ok(Vec::new());
-    }
-    let mut it = limpa.chars().peekable();
-    let mut saida = Vec::new();
-    loop {
-        pular_espacos(&mut it);
-        let Some(c) = it.next() else {
-            break;
-        };
-        if !c.is_ascii_alphabetic() {
-            return Err(format!(
-                "caractere «{c}» ilegível: o conferidor não lê isso no G-code (vírgula, colchete, # e = não são aceitos)"
-            ));
-        }
-        let letra = c.to_ascii_uppercase();
-        pular_espacos(&mut it);
-        let mut texto = String::new();
-        while let Some(&d) = it.peek() {
-            if d.is_ascii_digit() || d == '.' || ((d == '+' || d == '-') && texto.is_empty()) {
-                texto.push(d);
-                it.next();
-            } else {
-                break;
-            }
-        }
-        if !texto.chars().any(|ch| ch.is_ascii_digit()) {
-            return Err(format!("palavra {letra} sem número"));
-        }
-        let valor = valor_da_palavra(letra, &texto)?;
-        saida.push(Palavra { letra, valor });
-    }
-    Ok(saida)
-}
-
-fn pular_espacos(it: &mut Peekable<Chars<'_>>) {
-    while matches!(it.peek(), Some(' ') | Some('\t')) {
-        it.next();
-    }
-}
-
-/// O texto da linha sem os comentários: `( ... )` (que tem de fechar na mesma linha) e `;` até o
-/// fim. Cada comentário vira um espaço.
-fn sem_comentarios(linha: &str) -> Result<String, String> {
-    let mut saida = String::new();
-    let mut it = linha.chars();
-    while let Some(c) = it.next() {
-        match c {
-            '(' => {
-                let mut fechou = false;
-                for d in it.by_ref() {
-                    if d == ')' {
-                        fechou = true;
-                        break;
-                    }
-                }
-                if !fechou {
-                    return Err("comentário «(» sem «)» na mesma linha: o resto da linha some para a máquina".to_owned());
-                }
-                saida.push(' ');
-            }
-            ')' => return Err("«)» sem «(» antes: o comentário está errado".to_owned()),
-            ';' => break,
-            outro => saida.push(outro),
-        }
-    }
-    Ok(saida)
-}
-
-/// O valor de uma palavra. Para os eixos e I/J: até 3 casas, em micrômetros. Para as outras letras:
-/// número inteiro, não negativo.
-fn valor_da_palavra(letra: char, texto: &str) -> Result<i64, String> {
-    let (negativo, corpo) = match texto.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, texto.strip_prefix('+').unwrap_or(texto)),
-    };
-    let (inteiro, fracao) = match corpo.split_once('.') {
-        Some((a, b)) => (a, b),
-        None => (corpo, ""),
-    };
-    if fracao.contains('.')
-        || !inteiro.chars().all(|c| c.is_ascii_digit())
-        || !fracao.chars().all(|c| c.is_ascii_digit())
-    {
-        return Err(format!(
-            "número «{texto}» ilegível na palavra {letra}: confira o ponto e os dígitos"
-        ));
-    }
-    let parte_inteira: i64 = if inteiro.is_empty() {
-        0
-    } else {
-        inteiro
-            .parse()
-            .map_err(|_| format!("número grande demais na palavra {letra}"))?
-    };
-    if matches!(letra, 'X' | 'Y' | 'Z' | 'I' | 'J') {
-        if fracao.len() > 3 {
-            return Err(format!(
-                "{letra}{texto} tem mais de 3 casas decimais: o conferidor lê até a micrômetro (milésimo de mm)"
-            ));
-        }
-        let mut casas = fracao.to_owned();
-        while casas.len() < 3 {
-            casas.push('0');
-        }
-        let decimal: i64 = casas
-            .parse()
-            .map_err(|_| format!("número ilegível na palavra {letra}"))?;
-        let micro = parte_inteira
-            .checked_mul(1000)
-            .and_then(|v| v.checked_add(decimal))
-            .ok_or_else(|| format!("{letra}{texto} grande demais"))?;
-        return Ok(if negativo { -micro } else { micro });
-    }
-    if !fracao.is_empty() {
-        return Err(format!(
-            "{letra}{texto}: a palavra {letra} é inteira, sem casas decimais"
-        ));
-    }
-    if negativo {
-        return Err(format!(
-            "{letra}{texto}: a palavra {letra} não aceita valor negativo"
-        ));
-    }
-    Ok(parte_inteira)
-}
-
-/// Um corte da trajetória esperada, na ordem em que a máquina o faz.
-struct Esperado {
-    ferramenta: u32,
-    /// Onde a ferramenta está antes do corte (o rápido anterior ou o corte anterior).
-    inicio: Option<(i64, i64, i64)>,
-    fim: (i64, i64, i64),
-    /// `Some((cx, cy, horario))` quando é arco; `None` quando é corte reto.
-    arco: Option<(i64, i64, bool)>,
-    avanco: u32,
-}
-
-/// Os cortes da trajetória, na ordem das operações. O rápido só fornece o início.
-fn esperados(ops: &[Operacao]) -> Vec<Esperado> {
-    let mut v = Vec::new();
-    for op in ops {
-        let mut anterior: Option<(i64, i64, i64)> = None;
-        for m in &op.movimentos {
-            match *m {
-                Movimento::Rapido { x, y, z } => anterior = Some((x, y, z)),
-                Movimento::Corte { x, y, z, avanco } => {
-                    v.push(Esperado {
-                        ferramenta: op.ferramenta,
-                        inicio: anterior,
-                        fim: (x, y, z),
-                        arco: None,
-                        avanco,
-                    });
-                    anterior = Some((x, y, z));
-                }
-                Movimento::Arco {
-                    x,
-                    y,
-                    z,
-                    cx,
-                    cy,
-                    horario,
-                    avanco,
-                } => {
-                    v.push(Esperado {
-                        ferramenta: op.ferramenta,
-                        inicio: anterior,
-                        fim: (x, y, z),
-                        arco: Some((cx, cy, horario)),
-                        avanco,
-                    });
-                    anterior = Some((x, y, z));
-                }
-            }
-        }
-    }
-    v
-}
-
-/// Compara, em ordem, os cortes lidos com os esperados. Para na primeira divergência.
-fn comparar(trechos: &[TrechoLido], esperados: &[Esperado], passo: i64) -> Result<(), Divergencia> {
-    let mut k = 0usize;
-    for e in esperados {
-        let Some(t) = trechos.get(k) else {
-            return Err(linha_erro(
-                0,
-                format!(
-                    "falta corte: a peça pede corte até {} com a T{} e o programa não faz essa parte; a peça sai com pedaço sem cortar",
-                    ponto_mm(e.fim),
-                    e.ferramenta
-                ),
-            ));
-        };
-        let consumidos = match (e.arco, t.movimento) {
-            (None, Movimento::Corte { .. }) => {
-                confere_trecho(t, e, passo)?;
-                1
-            }
-            (Some(_), Movimento::Arco { .. }) => {
-                confere_arco(t, e, passo)?;
-                1
-            }
-            (Some(_), Movimento::Corte { .. }) => {
-                sequencia_de_cortes(trechos.get(k..).unwrap_or(&[]), e, passo)?
-            }
-            (None, _) => {
-                return Err(linha_erro(
-                    t.linha,
-                    format!(
-                        "a peça pede corte reto até {} e o programa faz um arco: a fresa segue outro caminho",
-                        ponto_mm(e.fim)
-                    ),
-                ));
-            }
-            (Some(_), _) => {
-                return Err(linha_erro(
-                    t.linha,
-                    format!(
-                        "a peça pede arco até {} e o programa não faz esse arco: a peça sai com outra forma",
-                        ponto_mm(e.fim)
-                    ),
-                ));
-            }
-        };
-        k += consumidos;
-    }
-    if let Some(extra) = trechos.get(k) {
-        return Err(linha_erro(
-            extra.linha,
-            "corte a mais: o programa corta onde a peça não pede; a fresa risca ou fura o que devia ficar inteiro".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-/// Confere o início, o fim e o avanço de um trecho, com a ferramenta.
-fn confere_pontas(
-    t: &TrechoLido,
-    e: &Esperado,
-    fim: (i64, i64, i64),
-    avanco: u32,
-    passo: i64,
-) -> Result<(), Divergencia> {
-    if t.ferramenta != e.ferramenta {
-        return Err(linha_erro(
-            t.linha,
-            format!(
-                "a peça pede a ferramenta T{} aqui e o programa usa a T{}: a fresa errada faz o corte errado",
-                e.ferramenta, t.ferramenta
-            ),
-        ));
-    }
-    if e.inicio
-        .is_some_and(|inicio| !perto(t.inicio, inicio, passo))
-    {
-        let inicio = e.inicio.unwrap_or(t.inicio);
-        return Err(linha_erro(
-            t.linha,
-            format!(
-                "o corte começa em {} e a peça pede que comece em {}: é assim que uma subida esquecida aparece; a fresa risca a peça no lugar errado",
-                ponto_mm(t.inicio),
-                ponto_mm(inicio)
-            ),
-        ));
-    }
-    if !perto(fim, e.fim, passo) {
-        return Err(linha_erro(
-            t.linha,
-            format!(
-                "o corte termina em {} e a peça pede {}: a medida da peça sai errada",
-                ponto_mm(fim),
-                ponto_mm(e.fim)
-            ),
-        ));
-    }
-    if avanco != e.avanco {
-        return Err(linha_erro(
-            t.linha,
-            format!(
-                "avanço F{avanco} no corte, e a peça pede F{}: a velocidade muda o acabamento e pode quebrar a fresa",
-                e.avanco
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// Um corte reto lido contra um corte reto esperado.
-fn confere_trecho(t: &TrechoLido, e: &Esperado, passo: i64) -> Result<(), Divergencia> {
-    let Movimento::Corte { x, y, z, avanco } = t.movimento else {
-        return Err(linha_erro(
-            t.linha,
-            "erro interno: o trecho de corte não é corte".to_owned(),
-        ));
-    };
-    confere_pontas(t, e, (x, y, z), avanco, passo)
-}
-
-/// Um arco lido contra um arco esperado: mesmo sentido, mesmo centro (2 passos) e mesmas pontas.
-fn confere_arco(t: &TrechoLido, e: &Esperado, passo: i64) -> Result<(), Divergencia> {
-    let Movimento::Arco {
-        x,
-        y,
-        z,
-        cx,
-        cy,
-        horario,
-        avanco,
-    } = t.movimento
-    else {
-        return Err(linha_erro(
-            t.linha,
-            "erro interno: o trecho de arco não é arco".to_owned(),
-        ));
-    };
-    let Some((ecx, ecy, ehorario)) = e.arco else {
-        return Err(linha_erro(
-            t.linha,
-            "erro interno: arco lido contra corte reto".to_owned(),
-        ));
-    };
-    if horario != ehorario {
-        return Err(linha_erro(
-            t.linha,
-            format!(
-                "o arco da peça é {} e o programa faz {}: a fresa corta o lado de fora do que a peça pede",
-                sentido(ehorario),
-                sentido(horario)
-            ),
-        ));
-    }
-    if (cx - ecx).abs() > 2 * passo || (cy - ecy).abs() > 2 * passo {
-        return Err(linha_erro(
-            t.linha,
-            format!(
-                "centro do arco em X {} Y {} mm, e a peça pede X {} Y {}: o arco sai do desenho",
-                mm(cx),
-                mm(cy),
-                mm(ecx),
-                mm(ecy)
-            ),
-        ));
-    }
-    confere_pontas(t, e, (x, y, z), avanco, passo)
-}
-
-/// Um arco esperado feito por uma sequência de G1: cada ponto e cada meio de segmento perto do
-/// círculo (30 µm mais 2 passos), o ângulo sempre avançando no sentido pedido, e o Z linear no ângulo.
-/// Devolve quantos trechos consumiu, até o ponto final do arco.
-fn sequencia_de_cortes(seg: &[TrechoLido], e: &Esperado, passo: i64) -> Result<usize, Divergencia> {
-    let (Some((cx, cy, horario)), Some(inicio)) = (e.arco, e.inicio) else {
-        return Err(linha_erro(
-            0,
-            "erro interno: arco esperado sem ponto inicial na trajetória".to_owned(),
-        ));
-    };
-    let total = varrido_rad((inicio.0, inicio.1), (e.fim.0, e.fim.1), (cx, cy), horario);
-    if total <= 0.0 {
-        return Err(linha_erro(
-            0,
-            "erro interno: arco esperado sem varrido".to_owned(),
-        ));
-    }
-    let raio = raio_de(inicio.0 - cx, inicio.1 - cy);
-    let tol_raio = 30 + 2 * passo;
-    let tol_z = (2 * passo) as f64;
-    let z0 = inicio.2 as f64;
-    let dz = (e.fim.2 - inicio.2) as f64;
-    let mut anterior = inicio;
-    let mut ang_anterior = ((inicio.1 - cy) as f64).atan2((inicio.0 - cx) as f64);
-    let mut acumulado = 0.0_f64;
-    let mut ultima_linha = 0;
-    for (n, t) in seg.iter().enumerate() {
-        ultima_linha = t.linha;
-        let Movimento::Corte { x, y, z, avanco } = t.movimento else {
-            return Err(linha_erro(
-                t.linha,
-                "o arco da peça acaba antes: o programa faz outra coisa no meio dele".to_owned(),
-            ));
-        };
-        if t.ferramenta != e.ferramenta {
-            return Err(linha_erro(
-                t.linha,
-                format!(
-                    "a peça pede a ferramenta T{} no arco e o programa usa a T{}",
-                    e.ferramenta, t.ferramenta
-                ),
-            ));
-        }
-        if avanco != e.avanco {
-            return Err(linha_erro(
-                t.linha,
-                format!(
-                    "avanço F{avanco} no arco feito de cortes, e a peça pede F{}",
-                    e.avanco
-                ),
-            ));
-        }
-        if !perto(t.inicio, anterior, passo) {
-            return Err(linha_erro(
-                t.linha,
-                format!(
-                    "o caminho do arco não é contínuo: o corte começa em {} e o anterior parou em {}",
-                    ponto_mm(t.inicio),
-                    ponto_mm(anterior)
-                ),
-            ));
-        }
-        let ang_fim = ((y - cy) as f64).atan2((x - cx) as f64);
-        let delta = if horario {
-            (ang_anterior - ang_fim).rem_euclid(TAU)
-        } else {
-            (ang_fim - ang_anterior).rem_euclid(TAU)
-        };
-        if !(delta > 0.0 && delta < PI) {
-            return Err(linha_erro(
-                t.linha,
-                "o caminho do arco volta ou para no mesmo ponto: a fresa não anda pelo círculo na ordem certa".to_owned(),
-            ));
-        }
-        let meio = (
-            (anterior.0 + x) / 2,
-            (anterior.1 + y) / 2,
-            (anterior.2 + z) / 2,
-        );
-        let raio_fim = raio_de(x - cx, y - cy);
-        let raio_meio = raio_de(meio.0 - cx, meio.1 - cy);
-        if (raio_fim - raio).abs() > tol_raio || (raio_meio - raio).abs() > tol_raio {
-            return Err(linha_erro(
-                t.linha,
-                format!(
-                    "o corte sai do arco: passa a {} mm do centro, e a peça pede {} mm; a peça sai com outra forma",
-                    mm(raio_fim),
-                    mm(raio)
-                ),
-            ));
-        }
-        acumulado += delta;
-        let z_esperado = |a: f64| z0 + dz * (a / total);
-        if (z as f64 - z_esperado(acumulado)).abs() > tol_z
-            || (meio.2 as f64 - z_esperado(acumulado - delta / 2.0)).abs() > tol_z
-        {
-            return Err(linha_erro(
-                t.linha,
-                "a hélice não desce linear com o ângulo: o Z do arco sai da linha que a peça pede"
-                    .to_owned(),
-            ));
-        }
-        if perto((x, y, z), e.fim, passo) {
-            return Ok(n + 1);
-        }
-        anterior = (x, y, z);
-        ang_anterior = ang_fim;
-    }
-    Err(linha_erro(
-        ultima_linha,
-        format!(
-            "o arco não chega ao fim: o programa para antes de {}, que a peça pede",
-            ponto_mm(e.fim)
-        ),
-    ))
-}
-
-/// Uma divergência de um trecho: a linha entra no texto (linha 0 é do programa todo).
-fn linha_erro(linha: usize, mensagem: String) -> Divergencia {
+fn divergencia(linha: usize, mensagem: String) -> Divergencia {
     let mensagem = if linha == 0 {
         mensagem
     } else {
@@ -1367,13 +151,1297 @@ fn linha_erro(linha: usize, mensagem: String) -> Divergencia {
     Divergencia { linha, mensagem }
 }
 
-/// Dois pontos a até `tol` µm em cada eixo.
-fn perto(a: (i64, i64, i64), b: (i64, i64, i64), tol: i64) -> bool {
-    (a.0 - b.0).abs() <= tol && (a.1 - b.1).abs() <= tol && (a.2 - b.2).abs() <= tol
+// ---------------------------------------------------------------------------------------------
+// Coordenadas
+// ---------------------------------------------------------------------------------------------
+
+/// Leva da máquina para a chapa.
+#[derive(Clone, Copy)]
+struct Mapa {
+    /// Quanto somar ao X e ao Y da máquina para medir do canto inferior esquerdo da chapa, com ela
+    /// já deitada na mesa.
+    soma_x: i64,
+    soma_y: i64,
+    /// Quanto tirar do Z da máquina para medir do topo da chapa.
+    tira_z: i64,
+    /// `Some(largura)` quando o comprimento corre no Y da mesa (chapa girada 90° anti-horário).
+    girada: Option<i64>,
 }
 
-fn ponto_mm(p: (i64, i64, i64)) -> String {
-    format!("X {} Y {} Z {} mm", mm(p.0), mm(p.1), mm(p.2))
+impl Mapa {
+    fn de(p: &ParaConferir<'_>) -> Mapa {
+        let girada = match p.mesa.comprimento_da_chapa_em {
+            EixoDaMesa::X => None,
+            EixoDaMesa::Y => Some(p.largura),
+        };
+        // Tamanho da chapa no X e no Y da mesa.
+        let (no_x, no_y) = match girada {
+            None => (p.comprimento, p.largura),
+            Some(_) => (p.largura, p.comprimento),
+        };
+        let (direita, em_cima) = lados_do_zero(p.mesa.origem);
+        Mapa {
+            soma_x: if direita { no_x } else { 0 },
+            soma_y: if em_cima { no_y } else { 0 },
+            tira_z: match p.mesa.zero_z {
+                ZeroZ::TopoDaChapa => 0,
+                ZeroZ::MesaDeSacrificio => p.espessura,
+            },
+            girada,
+        }
+    }
+
+    fn xy(&self, (x, y): (i64, i64)) -> (i64, i64) {
+        let (xm, ym) = (x + self.soma_x, y + self.soma_y);
+        match self.girada {
+            None => (xm, ym),
+            // Na mesa, xm = largura - y e ym = x: aqui é a volta.
+            Some(largura) => (ym, largura - xm),
+        }
+    }
+
+    fn z(&self, z: i64) -> i64 {
+        z - self.tira_z
+    }
+
+    fn ponto(&self, p: Ponto) -> Ponto {
+        let (x, y) = self.xy((p.0, p.1));
+        (x, y, self.z(p.2))
+    }
+}
+
+/// (x, y, z) em micrômetros.
+type Ponto = (i64, i64, i64);
+
+/// O zero fica à direita da mesa? Fica no lado de cima (o fundo)?
+fn lados_do_zero(canto: Canto) -> (bool, bool) {
+    match canto {
+        Canto::InferiorEsquerdo => (false, false),
+        Canto::InferiorDireito => (true, false),
+        Canto::SuperiorEsquerdo => (false, true),
+        Canto::SuperiorDireito => (true, true),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Do texto às palavras
+// ---------------------------------------------------------------------------------------------
+
+/// Uma palavra do G-code: a letra, em maiúscula, e o número em milésimos (nos eixos, µm).
+#[derive(Clone, Copy, Debug)]
+struct Palavra {
+    letra: char,
+    milesimos: i64,
+    com_ponto: bool,
+}
+
+/// A linha sem os comentários: `( ... )`, que fecha na mesma linha, e `;` até o fim.
+fn sem_comentarios(linha: &str) -> Result<String, String> {
+    // Um CR solto ou outro controle pode ser fim de linha para a máquina: o que parece comentário
+    // aqui seria comando lá.
+    if linha.chars().any(|c| c.is_control() && c != '\t') {
+        return Err("caractere de controle no meio da linha: a máquina pode ler ali o começo de outra linha".to_owned());
+    }
+    let mut saida = String::new();
+    let mut dentro = false;
+    for c in linha.chars() {
+        match (dentro, c) {
+            (true, ')') => dentro = false,
+            (true, _) => {}
+            (false, '(') => {
+                dentro = true;
+                saida.push(' ');
+            }
+            (false, ';') => break,
+            (false, outro) => saida.push(outro),
+        }
+    }
+    if dentro {
+        return Err(
+            "comentário aberto com «(» e sem «)»: a máquina pode pular o comando que vem depois"
+                .to_owned(),
+        );
+    }
+    Ok(saida)
+}
+
+/// As palavras de uma linha sem comentários. Letra e número podem ter espaço entre si; dentro do
+/// número, não.
+fn ler_palavras(texto: &str) -> Result<Vec<Palavra>, String> {
+    let mut saida: Vec<Palavra> = Vec::new();
+    let mut resto = texto.trim_start();
+    while let Some(c) = resto.chars().next() {
+        if !c.is_ascii_alphabetic() {
+            return Err(format!(
+                "«{c}» não é G-code que o conferidor leia (o decimal é com ponto; variável e conta não são aceitas): a máquina pode ler outra medida"
+            ));
+        }
+        let letra = c.to_ascii_uppercase();
+        if !"FSTHPNOGMXYZIJ".contains(letra) {
+            return Err(format!(
+                "a palavra {letra} não é aceita: o conferidor não sabe o que a máquina faria com ela"
+            ));
+        }
+        resto = resto.get(1..).unwrap_or("").trim_start();
+        let sinal = usize::from(resto.starts_with(['+', '-']));
+        let fim = resto
+            .char_indices()
+            .find(|(i, d)| *i >= sinal && !d.is_ascii_digit() && *d != '.')
+            .map_or(resto.len(), |(i, _)| i);
+        let numero = resto.get(..fim).unwrap_or("");
+        let palavra = Palavra {
+            letra,
+            milesimos: milesimos(letra, numero)?,
+            com_ponto: numero.contains('.'),
+        };
+        if !matches!(letra, 'G' | 'M') && saida.iter().any(|p| p.letra == letra) {
+            return Err(format!(
+                "a letra {letra} aparece duas vezes na linha: não dá para saber qual valor a máquina usa"
+            ));
+        }
+        saida.push(palavra);
+        resto = resto.get(fim..).unwrap_or("").trim_start();
+    }
+    Ok(saida)
+}
+
+/// O número em milésimos, por conta inteira. Até 3 casas; só os eixos, I, J e P (o tempo da espera)
+/// podem ter fração, e só os eixos, I e J podem ser negativos.
+fn milesimos(letra: char, numero: &str) -> Result<i64, String> {
+    let ilegivel = || {
+        if numero.is_empty() {
+            format!("a letra {letra} está sem número")
+        } else {
+            format!("«{letra}{numero}» não é um número que o conferidor leia")
+        }
+    };
+    let negativo = numero.starts_with('-');
+    let corpo = numero.strip_prefix(['+', '-']).unwrap_or(numero);
+    let (inteiro, fracao) = corpo.split_once('.').unwrap_or((corpo, ""));
+    let so_digitos = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if (inteiro.is_empty() && fracao.is_empty()) || !so_digitos(inteiro) || !so_digitos(fracao) {
+        return Err(ilegivel());
+    }
+    if fracao.len() > 3 {
+        return Err(format!(
+            "{letra}{numero} tem mais de 3 casas decimais: a máquina arredonda ou recusa"
+        ));
+    }
+    let inteiro: i64 = if inteiro.is_empty() {
+        0
+    } else {
+        inteiro
+            .parse()
+            .ok()
+            .filter(|v| *v <= MAIOR_INTEIRO)
+            .ok_or_else(|| format!("{letra}{numero} é grande demais para ser medida ou código"))?
+    };
+    // "5" vira "500": completa os milésimos à direita.
+    let fracao: i64 = format!("{fracao:0<3}").parse().map_err(|_| ilegivel())?;
+    let valor = inteiro * 1000 + fracao;
+    let eixo = matches!(letra, 'X' | 'Y' | 'Z' | 'I' | 'J');
+    if !eixo && letra != 'P' && fracao != 0 {
+        return Err(format!(
+            "{letra}{numero}: o conferidor só lê {letra} com número inteiro"
+        ));
+    }
+    if !eixo && negativo {
+        return Err(format!("{letra}{numero}: {letra} não pode ser negativo"));
+    }
+    Ok(if negativo { -valor } else { valor })
+}
+
+/// As palavras de uma linha, por letra. Eixos em µm; as outras em número inteiro.
+#[derive(Default)]
+struct Bloco {
+    g: Vec<i64>,
+    m: Vec<i64>,
+    t: Option<i64>,
+    s: Option<i64>,
+    f: Option<i64>,
+    h: Option<i64>,
+    tem_p: bool,
+    x: Option<i64>,
+    y: Option<i64>,
+    z: Option<i64>,
+    i: Option<i64>,
+    j: Option<i64>,
+    /// Eixo escrito sem ponto decimal (e diferente de zero).
+    eixo_sem_ponto: bool,
+}
+
+impl Bloco {
+    fn de(palavras: &[Palavra]) -> Bloco {
+        let mut b = Bloco::default();
+        for p in palavras {
+            let v = p.milesimos;
+            let inteiro = v / 1000;
+            match p.letra {
+                'G' => b.g.push(inteiro),
+                'M' => b.m.push(inteiro),
+                'T' => b.t = Some(inteiro),
+                'S' => b.s = Some(inteiro),
+                'F' => b.f = Some(inteiro),
+                'H' => b.h = Some(inteiro),
+                'P' => b.tem_p = true,
+                'X' => b.x = Some(v),
+                'Y' => b.y = Some(v),
+                'Z' => b.z = Some(v),
+                'I' => b.i = Some(v),
+                'J' => b.j = Some(v),
+                // N e O: número de linha e de programa.
+                _ => {}
+            }
+            if "XYZIJ".contains(p.letra) && !p.com_ponto && v != 0 {
+                b.eixo_sem_ponto = true;
+            }
+        }
+        b
+    }
+
+    fn tem_eixo(&self) -> bool {
+        self.x.is_some() || self.y.is_some() || self.z.is_some()
+    }
+
+    fn tem_centro(&self) -> bool {
+        self.i.is_some() || self.j.is_some()
+    }
+
+    fn espera(&self) -> bool {
+        self.g.contains(&4)
+    }
+}
+
+/// Os M que o conferidor conhece. Os outros podem mover a máquina sem ele saber.
+fn m_conhecido(m: i64) -> bool {
+    matches!(m, 0..=9 | 30)
+}
+
+// ---------------------------------------------------------------------------------------------
+// A máquina
+// ---------------------------------------------------------------------------------------------
+
+/// O que se sabe do Z, em coordenada de programa da máquina.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Altura {
+    Conhecida(i64),
+    /// Estava conhecida, mas depois o comprimento de ferramenta (G43, G49) mudou: a fresa não saiu
+    /// do lugar, só que o número do programa já não é este.
+    OutroComprimento(i64),
+    /// No alto da máquina (`G53 Z0`), acima de tudo.
+    Recolhida,
+    /// Começo do programa, depois da troca ou depois de um M que o conferidor não conhece.
+    Desconhecida,
+}
+
+/// G0, G1, G2 e G3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Modo {
+    Rapido,
+    Reto,
+    Arco { horario: bool },
+}
+
+impl Modo {
+    fn de(g: i64) -> Option<Modo> {
+        match g {
+            0 => Some(Modo::Rapido),
+            1 => Some(Modo::Reto),
+            2 => Some(Modo::Arco { horario: true }),
+            3 => Some(Modo::Arco { horario: false }),
+            _ => None,
+        }
+    }
+}
+
+/// O estado da máquina enquanto o texto é lido.
+struct Leitor<'a> {
+    ferramentas: &'a [Ferramenta],
+    troca_so_com_t: bool,
+    mapa: Mapa,
+    /// Curso em X e em Y, em coordenada da máquina.
+    curso_x: (i64, i64),
+    curso_y: (i64, i64),
+    /// Altura segura e fundo permitido, em z da chapa.
+    altura_segura: i64,
+    fundo: i64,
+    passo: i64,
+
+    /// Já houve `%` ou comando.
+    comecou: bool,
+    /// M2 ou M30 já lido.
+    fim: bool,
+    x: Option<i64>,
+    y: Option<i64>,
+    z: Altura,
+    modo: Option<Modo>,
+    f: Option<i64>,
+    s: Option<i64>,
+    fuso: bool,
+    /// T pedida que ainda não entrou no fuso.
+    pedida: Option<&'a Ferramenta>,
+    ativa: Option<&'a Ferramenta>,
+    /// H que está valendo (G43); `None` sem compensação.
+    comprimento: Option<u32>,
+    /// O programa usa G43: então toda ferramenta que corta precisa do seu.
+    usa_g43: bool,
+    /// G54 a G59 em uso.
+    origem: Option<i64>,
+
+    g90: bool,
+    g21: bool,
+    g17: bool,
+    /// (G90, G21, G17) já ditos na hora do primeiro movimento.
+    no_primeiro_movimento: Option<(bool, bool, bool)>,
+    avisou_sem_ponto: bool,
+    m_avisados: Vec<i64>,
+    avisos: Vec<String>,
+    trechos: Vec<TrechoLido>,
+}
+
+/// O que todo corte precisa ter antes de sair do lugar.
+struct Preparo {
+    ferramenta: u32,
+    avanco: u32,
+    inicio: Ponto,
+    fim: Ponto,
+}
+
+impl<'a> Leitor<'a> {
+    fn novo(p: &ParaConferir<'a>, passo: i64) -> Self {
+        let (direita, em_cima) = lados_do_zero(p.mesa.origem);
+        let curso = |tamanho: i64, negativo: bool| {
+            if negativo {
+                (-tamanho, 0)
+            } else {
+                (0, tamanho)
+            }
+        };
+        Leitor {
+            ferramentas: p.ferramentas,
+            troca_so_com_t: p.troca_so_com_t,
+            mapa: Mapa::de(p),
+            curso_x: curso(i64::from(p.mesa.tamanho_x.um()), direita),
+            curso_y: curso(i64::from(p.mesa.tamanho_y.um()), em_cima),
+            altura_segura: i64::from(p.mesa.altura_segura.um()),
+            fundo: -(p.espessura + p.passar),
+            passo,
+            comecou: false,
+            fim: false,
+            x: None,
+            y: None,
+            z: Altura::Desconhecida,
+            modo: None,
+            f: None,
+            s: None,
+            fuso: false,
+            pedida: None,
+            ativa: None,
+            comprimento: None,
+            usa_g43: false,
+            origem: None,
+            g90: false,
+            g21: false,
+            g17: false,
+            no_primeiro_movimento: None,
+            avisou_sem_ponto: false,
+            m_avisados: Vec::new(),
+            avisos: Vec::new(),
+            trechos: Vec::new(),
+        }
+    }
+
+    /// Lê e executa uma linha. No erro, o que faltava da linha não é executado.
+    fn linha(&mut self, n: usize, texto: &str) -> Result<(), String> {
+        let texto = sem_comentarios(texto)?;
+        if texto.trim() == "%" {
+            // Em muitos controles o segundo `%` é o fim da fita: o que vem depois não roda.
+            if self.comecou && !self.fim {
+                return Err("«%» antes de M2 ou M30: muitas máquinas param de ler ali, com a fresa onde estiver".to_owned());
+            }
+            self.comecou = true;
+            return Ok(());
+        }
+        let palavras = ler_palavras(&texto)?;
+        if self.fim && !palavras.is_empty() {
+            return Err("comando depois do fim do programa (M2 ou M30): a máquina não executa, e o que falta não é cortado".to_owned());
+        }
+        if palavras.iter().all(|p| matches!(p.letra, 'N' | 'O')) {
+            return Ok(());
+        }
+        self.comecou = true;
+        let b = Bloco::de(&palavras);
+        let modo = conferir_forma(&b)?;
+        self.executar(n, &b, modo)
+    }
+
+    /// Executa na ordem da norma: T, M6, S e F, fuso, os outros M, G sem movimento, movimento e,
+    /// por último, o fim do programa.
+    fn executar(&mut self, n: usize, b: &Bloco, modo: Option<Modo>) -> Result<(), String> {
+        self.ferramenta(n, b)?;
+        if let Some(s) = b.s {
+            self.s = Some(s);
+        }
+        if let Some(f) = b.f {
+            // Em algumas máquinas o F da linha de G4 é o tempo; em outras, o avanço. Depois dela o
+            // corte tem de dizer o F de novo.
+            self.f = if b.espera() { None } else { Some(f) };
+        }
+        if b.m.contains(&3) {
+            self.fuso = true;
+        }
+        if b.m.contains(&5) {
+            self.fuso = false;
+        }
+        for &m in b.m.iter().filter(|m| !m_conhecido(**m)) {
+            if !self.m_avisados.contains(&m) {
+                self.m_avisados.push(m);
+                self.avisos.push(format!(
+                    "o conferidor não conhece M{m} (linha {n}): confira na máquina"
+                ));
+            }
+            self.perder_posicao();
+        }
+        for &g in &b.g {
+            self.preparatorio(n, g, b.h)?;
+        }
+        self.mover(n, b, modo)?;
+        if b.m.contains(&2) || b.m.contains(&30) {
+            self.fim = true;
+            self.conferir_altura_no_fim()?;
+        }
+        Ok(())
+    }
+
+    fn perder_posicao(&mut self) {
+        self.x = None;
+        self.y = None;
+        self.z = Altura::Desconhecida;
+    }
+
+    /// T e M6.
+    fn ferramenta(&mut self, n: usize, b: &Bloco) -> Result<(), String> {
+        if let Some(t) = b.t {
+            let cadastro: &'a [Ferramenta] = self.ferramentas;
+            let nova = cadastro
+                .iter()
+                .find(|f| i64::from(f.posicao) == t)
+                .ok_or_else(|| {
+                    format!("T{t} não está no cadastro da máquina: a troca pegaria uma ferramenta que ninguém conferiu, ou nenhuma")
+                })?;
+            if self.troca_so_com_t {
+                // O M6 na mesma linha, se houver, é esta mesma troca.
+                return self.trocar(nova);
+            }
+            if let Some(antiga) = self.pedida
+                && antiga.posicao != nova.posicao
+            {
+                self.avisos.push(format!(
+                    "o programa pede a T{} e, sem usá-la, pede a T{} (linha {n}): vale a última; confira se a máquina não busca as duas",
+                    antiga.posicao, nova.posicao
+                ));
+            }
+            self.pedida = Some(nova);
+        }
+        if b.m.contains(&6) {
+            let nova = self.pedida.take().ok_or_else(|| {
+                "M6 sem T: o programa não diz qual ferramenta a máquina deve pegar".to_owned()
+            })?;
+            self.trocar(nova)?;
+        }
+        Ok(())
+    }
+
+    /// Com o Z desconhecido a troca é aceita: quem leva a ferramenta ao alto é a própria máquina.
+    fn trocar(&mut self, nova: &'a Ferramenta) -> Result<(), String> {
+        if self.fuso {
+            return Err(format!(
+                "troca para a T{} com o fuso ligado: a máquina pode quebrar a ferramenta ou o magazine; falta M5 antes",
+                nova.posicao
+            ));
+        }
+        if let Altura::Conhecida(z) | Altura::OutroComprimento(z) = self.z
+            && !self.alto_o_bastante(z)
+        {
+            return Err(format!(
+                "troca para a T{} com a ferramenta a Z {} mm da chapa, abaixo da altura segura ({} mm): faltou subir antes",
+                nova.posicao,
+                mm(self.mapa.z(z)),
+                mm(self.altura_segura)
+            ));
+        }
+        self.ativa = Some(nova);
+        self.perder_posicao();
+        Ok(())
+    }
+
+    /// Os G que não são movimento.
+    fn preparatorio(&mut self, n: usize, g: i64, h: Option<i64>) -> Result<(), String> {
+        match g {
+            // Movimento, espera e coordenada da máquina: tratados em `mover`.
+            0..=4 | 53 => {}
+            17 => self.g17 = true,
+            21 => self.g21 = true,
+            90 => self.g90 = true,
+            40 | 61 | 64 | 94 => {}
+            // G80 cancela o ciclo e, em parte das máquinas, também o modo de movimento.
+            80 => self.modo = None,
+            54..=59 => {
+                if let Some(antes) = self.origem.filter(|o| *o != g) {
+                    self.avisos.push(format!(
+                        "o programa passa de G{antes} para G{g} (linha {n}): as duas origens precisam estar no mesmo ponto da máquina"
+                    ));
+                }
+                self.origem = Some(g);
+            }
+            49 => self.mudar_comprimento(None),
+            43 => {
+                let ativa = self.ativa.ok_or_else(|| {
+                    "G43 sem ferramenta no fuso: não há comprimento para compensar".to_owned()
+                })?;
+                match h {
+                    Some(h) if h == i64::from(ativa.posicao) => {
+                        self.usa_g43 = true;
+                        self.mudar_comprimento(Some(ativa.posicao));
+                    }
+                    Some(h) => {
+                        return Err(format!(
+                            "G43 H{h} com a T{} no fuso: a altura sairia com o comprimento de outra ferramenta",
+                            ativa.posicao
+                        ));
+                    }
+                    None => {
+                        return Err(
+                            "G43 sem H: a máquina não sabe qual comprimento de ferramenta usar"
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+            20 => {
+                return Err(
+                    "G20 põe a máquina em polegadas: cada medida sairia 25,4 vezes maior"
+                        .to_owned(),
+                );
+            }
+            91 => {
+                return Err("G91 põe a máquina em coordenada incremental: cada medida se somaria à anterior, e a fresa iria para outro lugar".to_owned());
+            }
+            41 | 42 => {
+                return Err(format!(
+                    "G{g} liga a compensação de raio: a trajetória já é a do centro da fresa, e a peça sairia com outra medida"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "G{g} não é aceito: ele pode mudar o sentido do programa, e o conferidor não consegue provar o corte"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn mudar_comprimento(&mut self, novo: Option<u32>) {
+        if self.comprimento != novo
+            && let Altura::Conhecida(z) = self.z
+        {
+            self.z = Altura::OutroComprimento(z);
+        }
+        self.comprimento = novo;
+    }
+
+    fn mover(&mut self, n: usize, b: &Bloco, modo: Option<Modo>) -> Result<(), String> {
+        if b.espera() {
+            return Ok(());
+        }
+        if modo.is_some() {
+            self.modo = modo;
+        }
+        if !b.tem_eixo() && !b.tem_centro() {
+            return Ok(());
+        }
+        let modo = self.modo.ok_or_else(|| {
+            "coordenada sem G0, G1, G2 ou G3 em vigor: a máquina pode andar rápido onde deveria cortar".to_owned()
+        })?;
+        if b.tem_centro() && !matches!(modo, Modo::Arco { .. }) {
+            return Err("I e J fora de um arco (G2 ou G3): o programa queria uma curva e a máquina faria uma reta".to_owned());
+        }
+        if b.eixo_sem_ponto && !self.avisou_sem_ponto {
+            self.avisou_sem_ponto = true;
+            self.avisos.push(format!(
+                "há coordenada sem ponto decimal (linha {n}): algumas máquinas leem X100 como 0,1 mm, e não 100 mm"
+            ));
+        }
+        self.no_primeiro_movimento
+            .get_or_insert((self.g90, self.g21, self.g17));
+        match modo {
+            Modo::Rapido if b.g.contains(&53) => self.rapido_da_maquina(n, b),
+            Modo::Rapido => self.rapido(b),
+            Modo::Reto => {
+                let p = self.preparo(b)?;
+                let (x, y, z) = self.mapa.ponto(p.fim);
+                self.cortar(
+                    n,
+                    &p,
+                    Movimento::Corte {
+                        x,
+                        y,
+                        z,
+                        avanco: p.avanco,
+                    },
+                );
+                Ok(())
+            }
+            Modo::Arco { horario } => self.arco(n, b, horario),
+        }
+    }
+
+    /// `G0 G53`: coordenada da própria máquina.
+    fn rapido_da_maquina(&mut self, n: usize, b: &Bloco) -> Result<(), String> {
+        if b.x.is_some() || b.y.is_some() {
+            if self.z != Altura::Recolhida {
+                return Err("G53 em X ou Y sem o Z recolhido numa linha anterior: a ferramenta atravessaria a mesa numa altura que ninguém conferiu".to_owned());
+            }
+            if b.z.is_some_and(|z| z != 0) {
+                return Err("G53 em X ou Y descendo o Z na mesma linha: a ferramenta andaria na diagonal, para uma altura que ninguém conferiu".to_owned());
+            }
+            self.x = None;
+            self.y = None;
+        }
+        match b.z {
+            None => {}
+            Some(0) => self.z = Altura::Recolhida,
+            Some(z) => {
+                self.z = Altura::Desconhecida;
+                self.avisos.push(format!(
+                    "G53 Z{} (linha {n}) não é o alto da máquina (Z0): confira na máquina que altura é essa",
+                    mm(z)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn rapido(&mut self, b: &Bloco) -> Result<(), String> {
+        let muda_xy = b.x.is_some() && b.x != self.x || b.y.is_some() && b.y != self.y;
+        let muda_z = b.z.is_some_and(|z| self.z != Altura::Conhecida(z));
+        if let Some(z) = b.z
+            && !self.alto_o_bastante(z)
+        {
+            return Err(format!(
+                "rápido até Z {} mm da chapa, abaixo da altura segura ({} mm): a ferramenta bateria no material em velocidade máxima",
+                mm(self.mapa.z(z)),
+                mm(self.altura_segura)
+            ));
+        }
+        if muda_xy {
+            match self.z {
+                Altura::Recolhida => {}
+                Altura::Conhecida(z) if self.alto_o_bastante(z) => {}
+                Altura::Conhecida(z) => {
+                    return Err(format!(
+                        "rápido em X ou Y com a ferramenta a Z {} mm da chapa, abaixo da altura segura ({} mm): ela arrastaria pela chapa; faltou subir antes",
+                        mm(self.mapa.z(z)),
+                        mm(self.altura_segura)
+                    ));
+                }
+                Altura::OutroComprimento(_) => {
+                    return Err("rápido em X ou Y depois de mudar o comprimento da ferramenta (G43 ou G49) e antes de dizer o Z: a altura de verdade é outra, e a ferramenta pode bater".to_owned());
+                }
+                Altura::Desconhecida => {
+                    return Err("rápido em X ou Y sem o programa ter dito o Z: a ferramenta pode estar baixa e bater na chapa".to_owned());
+                }
+            }
+            if muda_z {
+                return Err("rápido mudando X ou Y junto com Z: a ferramenta anda na diagonal e pode bater; são duas linhas".to_owned());
+            }
+        }
+        self.no_curso(b.x, b.y, self.passo / 2)?;
+        self.x = b.x.or(self.x);
+        self.y = b.y.or(self.y);
+        if let Some(z) = b.z {
+            self.z = Altura::Conhecida(z);
+        }
+        Ok(())
+    }
+
+    /// Confere o que vale para todo corte e devolve de onde e até onde ele vai, na máquina.
+    fn preparo(&self, b: &Bloco) -> Result<Preparo, String> {
+        let ativa = self.ativa.ok_or_else(|| {
+            "corte sem ferramenta no fuso: o programa não trocou nenhuma até aqui".to_owned()
+        })?;
+        if !self.fuso {
+            return Err(
+                "corte com o fuso parado: a ferramenta quebra ao encostar na chapa; falta M3"
+                    .to_owned(),
+            );
+        }
+        if self.s != Some(i64::from(ativa.rotacao)) {
+            let dito = self.s.map_or("sem S".to_owned(), |s| format!("com S{s}"));
+            return Err(format!(
+                "corte {dito}, e a T{} é de {} rotações por minuto: na rotação errada a ferramenta queima ou quebra",
+                ativa.posicao, ativa.rotacao
+            ));
+        }
+        let avanco = self
+            .f
+            .and_then(|f| u32::try_from(f).ok())
+            .filter(|f| *f > 0)
+            .ok_or_else(|| {
+                "corte sem F maior que zero em vigor: a máquina não sabe a velocidade, e para ou usa a do último programa".to_owned()
+            })?;
+        if self.usa_g43 && self.comprimento != Some(ativa.posicao) {
+            return Err(format!(
+                "corte da T{} sem o comprimento dela (G43 H{}): o corte sairia mais fundo ou mais raso, pela diferença entre as ferramentas",
+                ativa.posicao, ativa.posicao
+            ));
+        }
+        let (Some(x), Some(y)) = (self.x, self.y) else {
+            return Err("corte sem o programa ter dito o X e o Y de partida: a ferramenta entraria na chapa em qualquer lugar".to_owned());
+        };
+        let Altura::Conhecida(z) = self.z else {
+            return Err("corte sem o programa ter dito o Z de partida com esta ferramenta: a descida começaria de uma altura que ninguém conferiu".to_owned());
+        };
+        let fim = (b.x.unwrap_or(x), b.y.unwrap_or(y), b.z.unwrap_or(z));
+        self.no_curso(Some(fim.0), Some(fim.1), self.passo / 2)?;
+        let fundo = self.mapa.z(fim.2);
+        if fundo < self.fundo - self.passo / 2 {
+            return Err(format!(
+                "corte até Z {} mm da chapa, abaixo do limite de {} mm: a ferramenta entraria na mesa de sacrifício além do permitido",
+                mm(fundo),
+                mm(self.fundo)
+            ));
+        }
+        Ok(Preparo {
+            ferramenta: ativa.posicao,
+            avanco,
+            inicio: (x, y, z),
+            fim,
+        })
+    }
+
+    fn cortar(&mut self, linha: usize, p: &Preparo, movimento: Movimento) {
+        self.trechos.push(TrechoLido {
+            linha,
+            ferramenta: p.ferramenta,
+            inicio: self.mapa.ponto(p.inicio),
+            movimento,
+        });
+        self.x = Some(p.fim.0);
+        self.y = Some(p.fim.1);
+        self.z = Altura::Conhecida(p.fim.2);
+    }
+
+    /// G2 e G3, com o centro em I e J a partir do ponto inicial.
+    fn arco(&mut self, n: usize, b: &Bloco, horario: bool) -> Result<(), String> {
+        let p = self.preparo(b)?;
+        if !b.tem_centro() {
+            return Err(
+                "arco sem I nem J: a máquina não sabe onde fica o centro, e para ou corta em reta"
+                    .to_owned(),
+            );
+        }
+        let inicio = (p.inicio.0, p.inicio.1);
+        let fim = (p.fim.0, p.fim.1);
+        if fim == inicio {
+            return Err("arco que acaba onde começou: a máquina daria a volta inteira".to_owned());
+        }
+        let centro = (inicio.0 + b.i.unwrap_or(0), inicio.1 + b.j.unwrap_or(0));
+        let raio = distancia(inicio, centro);
+        let raio_no_fim = distancia(fim, centro);
+        let folga_raio = 2 * self.passo + 2;
+        if raio == 0 || (raio - raio_no_fim).abs() > folga_raio {
+            return Err(format!(
+                "arco com raio de {} mm no início e {} mm no fim: o centro (I e J) está errado, e a máquina para ou sai do desenho",
+                mm(raio),
+                mm(raio_no_fim)
+            ));
+        }
+        let varrido = varrido(angulo(inicio, centro), angulo(fim, centro), horario);
+        if varrido > PI + folga_de_angulo(self.passo, raio) {
+            return Err("arco de mais de meia volta: a trajetória nunca pede isso; o sentido (G2 ou G3) ou o centro está trocado, e a fresa cortaria pelo outro lado".to_owned());
+        }
+        // Os pontos em que o arco cruza os eixos do centro são os mais distantes dele: a barriga
+        // pode sair da mesa com as duas pontas dentro. A folga é a do raio, porque o centro vem de
+        // números arredondados.
+        for (angulo_do_eixo, dx, dy) in [
+            (0.0, 1, 0),
+            (PI / 2.0, 0, 1),
+            (PI, -1, 0),
+            (-PI / 2.0, 0, -1),
+        ] {
+            let ate_o_eixo = self::varrido(angulo(inicio, centro), angulo_do_eixo, horario);
+            if ate_o_eixo < varrido {
+                self.no_curso(
+                    Some(centro.0 + dx * raio),
+                    Some(centro.1 + dy * raio),
+                    folga_raio,
+                )?;
+            }
+        }
+        let (x, y, z) = self.mapa.ponto(p.fim);
+        let (cx, cy) = self.mapa.xy(centro);
+        self.cortar(
+            n,
+            &p,
+            Movimento::Arco {
+                x,
+                y,
+                z,
+                cx,
+                cy,
+                // A chapa só gira sobre a mesa, nunca espelha: o sentido é o mesmo nas duas.
+                horario,
+                avanco: p.avanco,
+            },
+        );
+        Ok(())
+    }
+
+    /// A folga é só a do arredondamento.
+    fn no_curso(&self, x: Option<i64>, y: Option<i64>, folga: i64) -> Result<(), String> {
+        for (eixo, valor, (menor, maior)) in [("X", x, self.curso_x), ("Y", y, self.curso_y)] {
+            if let Some(v) = valor
+                && (v < menor - folga || v > maior + folga)
+            {
+                return Err(format!(
+                    "a ferramenta iria a {eixo} {} mm, fora do curso da mesa ({} a {} mm): a máquina bate no fim de curso ou para no meio do corte",
+                    mm(v),
+                    mm(menor),
+                    mm(maior)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Na altura segura ou acima, com a folga do arredondamento.
+    fn alto_o_bastante(&self, z_da_maquina: i64) -> bool {
+        self.mapa.z(z_da_maquina) + self.passo / 2 >= self.altura_segura
+    }
+
+    fn conferir_altura_no_fim(&self) -> Result<(), String> {
+        match self.z {
+            Altura::Recolhida => Ok(()),
+            Altura::Conhecida(z) | Altura::OutroComprimento(z) if self.alto_o_bastante(z) => Ok(()),
+            Altura::Conhecida(z) | Altura::OutroComprimento(z) => Err(format!(
+                "o programa acaba com a ferramenta a Z {} mm da chapa, abaixo da altura segura ({} mm): ela fica no material, e o próximo movimento a quebra",
+                mm(self.mapa.z(z)),
+                mm(self.altura_segura)
+            )),
+            Altura::Desconhecida => Err("o programa acaba sem se saber a altura da ferramenta: ela pode ter ficado no material".to_owned()),
+        }
+    }
+
+    /// Os modos que o programa supõe e não diz antes do primeiro movimento.
+    fn avisar_modos_nao_declarados(&mut self) {
+        let Some((g90, g21, g17)) = self.no_primeiro_movimento else {
+            return;
+        };
+        let tem_arco = self
+            .trechos
+            .iter()
+            .any(|t| matches!(t.movimento, Movimento::Arco { .. }));
+        for (falta, codigo, modo) in [
+            (!g90, "G90", "em coordenada absoluta"),
+            (!g21, "G21", "em milímetros"),
+            (tem_arco && !g17, "G17", "no plano XY, para os arcos"),
+        ] {
+            if falta {
+                self.avisos.push(format!(
+                    "o programa não diz {codigo}: a máquina precisa já estar {modo}"
+                ));
+            }
+        }
+    }
+}
+
+/// As regras de uma linha que não dependem do estado da máquina. Devolve o G de movimento dela.
+fn conferir_forma(b: &Bloco) -> Result<Option<Modo>, String> {
+    let mut movimentos = b.g.iter().filter_map(|g| Modo::de(*g));
+    let modo = movimentos.next();
+    if movimentos.next().is_some() {
+        return Err("dois G de movimento na mesma linha: não dá para saber se a máquina corta ou anda rápido".to_owned());
+    }
+    let sem_efeito_junto = [
+        (b.g.contains(&43) && b.g.contains(&49), "G43 e G49"),
+        (b.m.contains(&3) && b.m.contains(&5), "M3 e M5"),
+        (
+            b.g.iter().filter(|g| (54..=59).contains(*g)).count() > 1,
+            "duas origens (G54 a G59)",
+        ),
+    ];
+    if let Some((_, quais)) = sem_efeito_junto.iter().find(|(junto, _)| *junto) {
+        return Err(format!(
+            "{quais} na mesma linha: não dá para saber qual a máquina obedece"
+        ));
+    }
+    if b.m.contains(&4) {
+        return Err("M4 gira o fuso ao contrário: a ferramenta não corta, queima a chapa e pode soltar; use M3".to_owned());
+    }
+    if b.espera() && (modo.is_some() || b.g.contains(&53) || b.tem_centro()) {
+        return Err(
+            "espera (G4) e movimento na mesma linha: não dá para saber se o eixo é tempo ou lugar"
+                .to_owned(),
+        );
+    }
+    if b.g.contains(&53) && modo != Some(Modo::Rapido) {
+        return Err("G53 sem G0 na mesma linha: o conferidor só aceita coordenada da máquina em movimento rápido".to_owned());
+    }
+    if b.h.is_some() && !b.g.contains(&43) {
+        return Err("H sem G43 na mesma linha: não dá para saber se a máquina muda o comprimento da ferramenta".to_owned());
+    }
+    let desconhecido = b.m.iter().find(|m| !m_conhecido(**m));
+    if let Some(m) = desconhecido
+        && (b.tem_eixo() || b.tem_centro())
+    {
+        return Err(format!(
+            "M{m} com coordenada na mesma linha: o conferidor não conhece M{m} e não sabe para onde a máquina vai"
+        ));
+    }
+    if b.tem_p && !b.espera() && desconhecido.is_none() {
+        return Err(
+            "P fora de uma espera (G4): o conferidor não sabe o que a máquina faria com ele"
+                .to_owned(),
+        );
+    }
+    Ok(modo)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Comparação com a trajetória
+// ---------------------------------------------------------------------------------------------
+
+/// Um corte que a trajetória pede.
+struct Esperado<'a> {
+    peca: &'a str,
+    ferramenta: u32,
+    inicio: Option<Ponto>,
+    fim: Ponto,
+    avanco: u32,
+    /// Centro e sentido, quando é arco.
+    arco: Option<((i64, i64), bool)>,
+}
+
+fn esperados(operacoes: &[Operacao]) -> Vec<Esperado<'_>> {
+    let mut saida = Vec::new();
+    for op in operacoes {
+        let mut inicio = None;
+        for m in &op.movimentos {
+            let (fim, corte) = match *m {
+                Movimento::Rapido { x, y, z } => ((x, y, z), None),
+                Movimento::Corte { x, y, z, avanco } => ((x, y, z), Some((avanco, None))),
+                Movimento::Arco {
+                    x,
+                    y,
+                    z,
+                    cx,
+                    cy,
+                    horario,
+                    avanco,
+                } => ((x, y, z), Some((avanco, Some(((cx, cy), horario))))),
+            };
+            if let Some((avanco, arco)) = corte {
+                saida.push(Esperado {
+                    peca: &op.peca,
+                    ferramenta: op.ferramenta,
+                    inicio,
+                    fim,
+                    avanco,
+                    arco,
+                });
+            }
+            inicio = Some(fim);
+        }
+    }
+    saida
+}
+
+/// Os cortes lidos têm de ser os pedidos, na mesma ordem. Para na primeira diferença: dali em
+/// diante tudo estaria fora de lugar e as mensagens só repetiriam.
+fn comparar(
+    trechos: &[TrechoLido],
+    esperados: &[Esperado<'_>],
+    passo: i64,
+) -> Result<(), Divergencia> {
+    let mut resto = trechos;
+    for e in esperados {
+        let Some(t) = resto.first() else {
+            return Err(divergencia(
+                0,
+                format!(
+                    "o programa acaba antes do corte até {}{}: a chapa sai com corte faltando",
+                    ponto_mm(e.fim),
+                    da_peca(e)
+                ),
+            ));
+        };
+        let usados = conferir_corte(t, resto, e, passo).map_err(|m| {
+            divergencia(
+                t.linha.max(m.linha),
+                format!("{}{}", m.mensagem, da_peca(e)),
+            )
+        })?;
+        resto = resto.get(usados..).unwrap_or(&[]);
+    }
+    match resto.first() {
+        None => Ok(()),
+        Some(t) => Err(divergencia(
+            t.linha,
+            "corte a mais: a trajetória já acabou, e a ferramenta cortaria onde ninguém pediu"
+                .to_owned(),
+        )),
+    }
+}
+
+fn da_peca(e: &Esperado<'_>) -> String {
+    if e.peca.is_empty() {
+        String::new()
+    } else {
+        format!(" (peça {})", e.peca)
+    }
+}
+
+/// Confere o corte pedido `e` contra os lidos a partir de `t`, e diz quantos ele usou. A divergência
+/// vem sem o prefixo da linha: quem põe é `comparar`.
+fn conferir_corte(
+    t: &TrechoLido,
+    resto: &[TrechoLido],
+    e: &Esperado<'_>,
+    passo: i64,
+) -> Result<usize, Divergencia> {
+    let erro = |mensagem: String| Divergencia {
+        linha: t.linha,
+        mensagem,
+    };
+    let inicio = e.inicio.ok_or_else(|| {
+        erro(
+            "a trajetória não diz de onde este corte parte: não dá para provar o programa"
+                .to_owned(),
+        )
+    })?;
+    conferir_ferramenta_e_avanco(t, e)?;
+    if !perto(t.inicio, inicio, passo) {
+        return Err(erro(format!(
+            "o corte começa em {}, e a trajetória pede {}: falta, sobra ou está trocado o movimento de antes",
+            ponto_mm(t.inicio),
+            ponto_mm(inicio)
+        )));
+    }
+    match (e.arco, t.movimento) {
+        (None, Movimento::Corte { x, y, z, .. }) => {
+            conferir_fim(t, (x, y, z), e, passo)?;
+            Ok(1)
+        }
+        (
+            Some((centro, pedido)),
+            Movimento::Arco {
+                x,
+                y,
+                z,
+                cx,
+                cy,
+                horario,
+                ..
+            },
+        ) => {
+            if horario != pedido {
+                return Err(erro(format!(
+                    "o arco gira no sentido {}, e a trajetória pede o {}: a curva sai para o lado errado",
+                    sentido(horario),
+                    sentido(pedido)
+                )));
+            }
+            if (cx - centro.0).abs() > 2 * passo || (cy - centro.1).abs() > 2 * passo {
+                return Err(erro(format!(
+                    "o centro do arco cai em X {} Y {} mm da chapa, e a trajetória pede X {} Y {}: a curva sai com outra forma",
+                    mm(cx),
+                    mm(cy),
+                    mm(centro.0),
+                    mm(centro.1)
+                )));
+            }
+            conferir_fim(t, (x, y, z), e, passo)?;
+            Ok(1)
+        }
+        (Some((centro, horario)), Movimento::Corte { .. }) => {
+            conferir_arco_em_retas(resto, e, inicio, centro, horario, passo)
+        }
+        (None, _) => Err(erro(format!(
+            "o programa faz uma curva onde a trajetória pede uma reta até {}",
+            ponto_mm(e.fim)
+        ))),
+        (Some(_), _) => Err(erro(format!(
+            "o programa não faz a curva até {} que a trajetória pede",
+            ponto_mm(e.fim)
+        ))),
+    }
+}
+
+fn conferir_ferramenta_e_avanco(t: &TrechoLido, e: &Esperado<'_>) -> Result<(), Divergencia> {
+    let erro = |mensagem: String| Divergencia {
+        linha: t.linha,
+        mensagem,
+    };
+    if t.ferramenta != e.ferramenta {
+        return Err(erro(format!(
+            "corte com a T{}, e a trajetória pede a T{}: a peça sai com outra medida",
+            t.ferramenta, e.ferramenta
+        )));
+    }
+    if let Movimento::Corte { avanco, .. } | Movimento::Arco { avanco, .. } = t.movimento
+        && avanco != e.avanco
+    {
+        return Err(erro(format!(
+            "corte a F{avanco}, e a trajetória pede F{}: rápido demais quebra a ferramenta, devagar demais queima a chapa",
+            e.avanco
+        )));
+    }
+    Ok(())
+}
+
+fn conferir_fim(
+    t: &TrechoLido,
+    fim: Ponto,
+    e: &Esperado<'_>,
+    passo: i64,
+) -> Result<(), Divergencia> {
+    if perto(fim, e.fim, passo) {
+        return Ok(());
+    }
+    Err(Divergencia {
+        linha: t.linha,
+        mensagem: format!(
+            "o corte vai até {}, e a trajetória pede {}: a peça sai com outra medida",
+            ponto_mm(fim),
+            ponto_mm(e.fim)
+        ),
+    })
+}
+
+/// Um arco pedido feito com retas (G1): cada ponta e cada meio de reta perto do círculo, andando
+/// sempre no sentido pedido, sem passar do fim, e com o Z descendo por igual ao longo do ângulo.
+fn conferir_arco_em_retas(
+    trechos: &[TrechoLido],
+    e: &Esperado<'_>,
+    inicio: Ponto,
+    centro: (i64, i64),
+    horario: bool,
+    passo: i64,
+) -> Result<usize, Divergencia> {
+    let raio = distancia((inicio.0, inicio.1), centro);
+    let angulo_inicial = angulo((inicio.0, inicio.1), centro);
+    let total = varrido(angulo_inicial, angulo((e.fim.0, e.fim.1), centro), horario);
+    let limite = total + folga_de_angulo(passo, raio);
+    let mut andado = 0.0;
+    let mut anterior = inicio;
+    let mut angulo_anterior = angulo_inicial;
+    let mut linha = 0;
+    for (k, t) in trechos.iter().enumerate() {
+        let Movimento::Corte { x, y, z, .. } = t.movimento else {
+            break;
+        };
+        // Trocou de ferramenta ou subiu no meio: o arco parou antes do fim.
+        if k > 0 && (t.ferramenta != e.ferramenta || !perto(t.inicio, anterior, passo)) {
+            break;
+        }
+        linha = t.linha;
+        conferir_ferramenta_e_avanco(t, e)?;
+        let erro = |mensagem: String| Divergencia {
+            linha: t.linha,
+            mensagem,
+        };
+        let fim = (x, y, z);
+        let meio = (
+            (t.inicio.0 + x) / 2,
+            (t.inicio.1 + y) / 2,
+            (t.inicio.2 + z) / 2,
+        );
+        for ponto in [fim, meio] {
+            let r = distancia((ponto.0, ponto.1), centro);
+            if (r - raio).abs() > 30 + 2 * passo {
+                return Err(erro(format!(
+                    "a reta passa a {} mm do centro da curva, e a trajetória pede raio de {} mm: a curva sai com degrau ou com outra forma",
+                    mm(r),
+                    mm(raio)
+                )));
+            }
+        }
+        let chegou = perto(fim, e.fim, passo);
+        // Uma reta só, do começo ao fim: o arco é tão curto que o ângulo dela é só arredondamento.
+        if chegou && k == 0 {
+            return Ok(1);
+        }
+        let angulo_final = angulo((x, y), centro);
+        let avanco = varrido(angulo_anterior, angulo_final, horario);
+        if avanco <= 0.0 || avanco >= PI {
+            return Err(erro(format!(
+                "a reta não anda no sentido {} da curva: a ferramenta para ou volta sobre o corte",
+                sentido(horario)
+            )));
+        }
+        let z_no_angulo =
+            |a: f64| inicio.2 as f64 + (e.fim.2 - inicio.2) as f64 * (a / total).clamp(0.0, 1.0);
+        let fora_do_z = |z: i64, a: f64| (z as f64 - z_no_angulo(a)).abs() > (2 * passo) as f64;
+        if fora_do_z(meio.2, andado + avanco / 2.0) || fora_do_z(z, andado + avanco) {
+            return Err(erro(format!(
+                "a ferramenta está a Z {} mm da chapa neste ponto da curva, e deveria descer por igual até {} mm",
+                mm(z),
+                mm(e.fim.2)
+            )));
+        }
+        andado += avanco;
+        if andado > limite {
+            return Err(erro(format!(
+                "a curva passa do fim, que é {}: a ferramenta corta além do pedido",
+                ponto_mm(e.fim)
+            )));
+        }
+        if chegou {
+            return Ok(k + 1);
+        }
+        anterior = fim;
+        angulo_anterior = angulo_final;
+    }
+    Err(Divergencia {
+        linha,
+        mensagem: format!(
+            "a curva para em {} e não chega a {}: fica um pedaço sem cortar",
+            ponto_mm(anterior),
+            ponto_mm(e.fim)
+        ),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Contas e textos
+// ---------------------------------------------------------------------------------------------
+
+/// Dois pontos a até `folga` µm em cada eixo.
+fn perto(a: Ponto, b: Ponto, folga: i64) -> bool {
+    (a.0 - b.0).abs() <= folga && (a.1 - b.1).abs() <= folga && (a.2 - b.2).abs() <= folga
+}
+
+/// Distância entre dois pontos do plano, em µm inteiros (para baixo).
+fn distancia(a: (i64, i64), b: (i64, i64)) -> i64 {
+    let quadrado = |v: i64| u128::from(v.unsigned_abs()).pow(2);
+    let soma = quadrado(a.0 - b.0) + quadrado(a.1 - b.1);
+    i64::try_from(soma.isqrt()).unwrap_or(i64::MAX)
+}
+
+/// Ângulo do ponto visto do centro, em radianos.
+fn angulo(ponto: (i64, i64), centro: (i64, i64)) -> f64 {
+    ((ponto.1 - centro.1) as f64).atan2((ponto.0 - centro.0) as f64)
+}
+
+/// Quanto se gira de um ângulo ao outro no sentido pedido, de 0 a uma volta, em radianos.
+fn varrido(de: f64, ate: f64, horario: bool) -> f64 {
+    if horario { de - ate } else { ate - de }.rem_euclid(TAU)
+}
+
+/// Quanto o arredondamento das coordenadas pode mudar o ângulo de um arco, em radianos.
+fn folga_de_angulo(passo: i64, raio: i64) -> f64 {
+    (4.0 * (passo + 1) as f64 / raio.max(1) as f64).min(0.5)
 }
 
 fn sentido(horario: bool) -> &'static str {
@@ -1384,43 +1452,13 @@ fn sentido(horario: bool) -> &'static str {
     }
 }
 
-/// Micrômetros em texto de milímetros, com três casas (sem ponto flutuante).
+fn ponto_mm(p: Ponto) -> String {
+    format!("X {} Y {} Z {} mm", mm(p.0), mm(p.1), mm(p.2))
+}
+
+/// Micrômetros em mm, com três casas.
 fn mm(v: i64) -> String {
     let sinal = if v < 0 { "-" } else { "" };
-    format!(
-        "{sinal}{}.{:03}",
-        v.unsigned_abs() / 1000,
-        v.unsigned_abs() % 1000
-    )
-}
-
-/// Raio do arco: a distância, em micrômetros inteiros, do centro ao ponto (dx, dy).
-fn raio_de(dx: i64, dy: i64) -> i64 {
-    let quadrado = i128::from(dx) * i128::from(dx) + i128::from(dy) * i128::from(dy);
-    i64::try_from(raiz(quadrado.unsigned_abs())).unwrap_or(i64::MAX)
-}
-
-/// Raiz quadrada inteira (a parte inteira), pelo método de Newton.
-fn raiz(n: u128) -> u128 {
-    if n < 2 {
-        return n;
-    }
-    let mut x = n;
-    let mut y = x.div_ceil(2);
-    while y < x {
-        x = y;
-        y = (x + n / x) / 2;
-    }
-    x
-}
-
-/// Varrido do arco, em radianos, de `inicio` a `fim` ao redor de `centro`, no sentido pedido.
-fn varrido_rad(inicio: (i64, i64), fim: (i64, i64), centro: (i64, i64), horario: bool) -> f64 {
-    let a0 = ((inicio.1 - centro.1) as f64).atan2((inicio.0 - centro.0) as f64);
-    let a1 = ((fim.1 - centro.1) as f64).atan2((fim.0 - centro.0) as f64);
-    if horario {
-        (a0 - a1).rem_euclid(TAU)
-    } else {
-        (a1 - a0).rem_euclid(TAU)
-    }
+    let v = v.unsigned_abs();
+    format!("{sinal}{}.{:03}", v / 1000, v % 1000)
 }

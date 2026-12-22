@@ -12,7 +12,7 @@
 //! - [`lista`]: `lista.csv` do perfil e `orcamento.csv` (contrato com o Marcenaria App).
 //! - [`resumo`]: `resumo.txt` com perfil, motor, avisos aceitos e SHA-256 dos arquivos.
 //! - [`dxf`]: escritor de DXF R12 por peça (contorno, furos, rasgos, rebaixos em camadas do perfil).
-//! - [`conferidor`]: confere o G-code lido como a máquina leria, por norma própria, e prova que ele faz a trajetória.
+//! - [`conferidor`]: lê o G-code como a máquina leria e prova que ele faz a trajetória (não gera nada).
 //! - [`etiquetas`]: `etiquetas.pdf` (uma por peça física, croqui, Code 128), com PDF e Code 128
 //!   escritos pelo pacote (módulos internos `pdf` e `code128`).
 //! - [`plano_corte`]: plano de corte por faixas (guilhotina) e o `plano.pdf` (módulo interno `plano_pdf`).

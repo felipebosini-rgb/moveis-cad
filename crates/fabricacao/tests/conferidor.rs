@@ -1,9 +1,9 @@
 //! Testes do conferidor independente do G-code (`fabricacao::conferidor`).
 //!
-//! Os textos de G-code são escritos à mão (`PROGRAMA_A`, `PROGRAMA_B`, `PROGRAMA_C` e
-//! `PROGRAMA_ESTILOS`) ou montados por `programa_gerado`, que aplica a fórmula de `comum.md` para
-//! cada montagem da chapa. A trajetória esperada (`operacoes`) é escrita à mão, em micrômetros da
-//! chapa. Nada aqui chama o gerador nem o conferidor para achar o número esperado.
+//! Os textos de G-code são escritos à mão (`PROGRAMA_A` a `PROGRAMA_D` e `PROGRAMA_ESTILOS`) ou
+//! montados por `programa_gerado`, que aplica a conta das coordenadas, escrita aqui de novo, para
+//! cada montagem da chapa. A trajetória esperada é escrita à mão, em micrômetros da chapa. Nada aqui
+//! chama o gerador nem o conferidor para achar o número esperado.
 
 use fabricacao::conferidor::{Conferido, Divergencia, ParaConferir, conferir};
 use fabricacao::maquina::{EixoDaMesa, Ferramenta, Mesa, TipoFerramenta, UsoDaFresa, ZeroZ};
@@ -68,7 +68,7 @@ impl Montagem {
     }
 
     /// Ponto da chapa (x, y, z), em micrômetros, para as coordenadas da máquina (X, Y, Z). É a
-    /// fórmula de `comum.md`, escrita aqui de novo.
+    /// conta que o conferidor desfaz, escrita aqui de novo.
     fn maquina(&self, x: i64, y: i64, z: i64) -> (i64, i64, i64) {
         let (w, h) = if self.comprimento_em_y {
             (LARGURA, COMPRIMENTO)
@@ -473,49 +473,10 @@ fn conferir_a(texto: &str) -> Result<Conferido, Vec<Divergencia>> {
     conferir_em(texto, A, false, 2)
 }
 
-/// Troca uma linha inteira de `t` (a primeira que bate) por `para`.
+/// Troca a primeira ocorrência de `de` por `para`.
 fn subst(t: &str, de: &str, para: &str) -> String {
     assert!(t.contains(de), "falta {de:?} no programa");
     t.replacen(de, para, 1)
-}
-
-fn remover(t: &str, marca: &str) -> String {
-    let mut v = linhas(t);
-    let i = posicao(&v, marca);
-    v.remove(i);
-    texto(&v)
-}
-
-/// Apaga a linha que vem logo depois da primeira que bate com `marca`.
-fn remover_depois(t: &str, marca: &str) -> String {
-    let mut v = linhas(t);
-    let i = posicao(&v, marca);
-    assert!(i + 1 < v.len(), "não há linha depois de {marca:?}");
-    v.remove(i + 1);
-    texto(&v)
-}
-
-fn repetir(t: &str, marca: &str) -> String {
-    let mut v = linhas(t);
-    let i = posicao(&v, marca);
-    let copia = v[i].clone();
-    v.insert(i + 1, copia);
-    texto(&v)
-}
-
-fn inserir_depois(t: &str, marca: &str, nova: &str) -> String {
-    let mut v = linhas(t);
-    let i = posicao(&v, marca);
-    v.insert(i + 1, nova.to_owned());
-    texto(&v)
-}
-
-fn trocar_ordem(t: &str, a: &str, b: &str) -> String {
-    let mut v = linhas(t);
-    let i = posicao(&v, a);
-    let j = posicao(&v, b);
-    v.swap(i, j);
-    texto(&v)
 }
 
 /// O arco de A (linha 23, de (150, 50) a (200, 100), centro (150, 100), raio 50 mm) trocado por
@@ -537,10 +498,6 @@ fn arco_em_polilinha(t: &str, n: u32) -> String {
         );
     }
     texto(&v)
-}
-
-fn programa_com_y_fora_do_curso() -> String {
-    subst(PROGRAMA_A, "G0 X100.000 Y100.000", "G0 X2500.000 Y100.000")
 }
 
 #[test]
@@ -655,119 +612,791 @@ fn estilos_diferentes_do_mesmo_programa_leem_a_mesma_trajetoria() {
     assert_eq!(de(&estilos), de(&a));
 }
 
+/// Recusado, e pelo motivo certo: a primeira divergência é na linha dada e fala do problema.
+fn recusa(nome: &str, r: Result<Conferido, Vec<Divergencia>>, linha: usize, motivo: &str) {
+    match r {
+        Ok(_) => panic!("«{nome}» passou e não devia"),
+        Err(erros) => {
+            let d = erros.first().expect("Err nunca vazio");
+            assert!(
+                d.linha == linha && d.mensagem.contains(motivo),
+                "«{nome}» devia ser recusado na linha {linha} por «{motivo}»: {erros:?}"
+            );
+        }
+    }
+}
+
 #[test]
-fn mutacoes_do_programa_bom_sao_recusadas() {
-    let casos: Vec<(&str, String)> = vec![
+fn mutacoes_do_programa_bom_sao_recusadas_pelo_motivo_certo() {
+    // (nome, o que sai, o que entra, linha, motivo)
+    let trocas = [
         (
-            "trocar G2 por G3",
-            subst(
-                PROGRAMA_A,
-                "G3 X200.000 Y100.000 I0.000 J50.000",
-                "G2 X200.000 Y100.000 I0.000 J50.000",
-            ),
+            "G3 por G2",
+            "G3 X200.000",
+            "G2 X200.000",
+            23,
+            "mais de meia volta",
+        ),
+        (
+            "sinal de J",
+            "I0.000 J50.000",
+            "I0.000 J-50.000",
+            23,
+            "centro (I e J)",
         ),
         (
             "sinal de I",
-            subst(PROGRAMA_A, "I0.000 J50.000", "I0.000 J-50.000"),
+            "I-50.000 J0.000",
+            "I50.000 J0.000",
+            25,
+            "centro (I e J)",
         ),
         (
             "Z 1 mm mais fundo",
-            subst(PROGRAMA_A, "G1 Z-19.000 F1500", "G1 Z-20.000 F1500"),
+            "Z-19.000 F1500",
+            "Z-20.000 F1500",
+            21,
+            "abaixo do limite",
         ),
         (
-            "X com 0,05 mm a mais",
-            subst(
-                PROGRAMA_A,
-                "G1 X150.000 Y50.000 F6000",
-                "G1 X150.050 Y50.000 F6000",
-            ),
+            "Z 1 mm mais raso",
+            "Z-19.000 F1500",
+            "Z-18.000 F1500",
+            21,
+            "vai até",
         ),
         (
-            "apagar uma linha de corte",
-            remover(PROGRAMA_A, "G1 X50.000 Y350.000"),
+            "Y 0,05 mm a mais",
+            "G1 X50.000 Y350.000",
+            "G1 X50.000 Y350.050",
+            26,
+            "vai até",
         ),
         (
-            "repetir uma linha de corte",
-            repetir(PROGRAMA_A, "G1 X50.000 Y350.000"),
+            "X do arco 0,05 mm a mais",
+            "G1 X150.000 Y50.000",
+            "G1 X150.050 Y50.000",
+            23,
+            "raio",
         ),
         (
-            "trocar duas linhas de ordem",
-            trocar_ordem(
-                PROGRAMA_A,
-                "G1 X200.000 Y300.000 Z-10.000",
-                "G3 X150.000 Y350.000 Z-19.000 I-50.000 J0.000",
-            ),
+            "furo 0,05 mm ao lado",
+            "G0 X100.000",
+            "G0 X100.050",
+            12,
+            "começa em",
         ),
         (
-            "apagar uma subida",
-            remover_depois(PROGRAMA_A, "G1 Z-19.000 F3000"),
+            "apagar um corte",
+            "G1 X50.000 Y350.000\n",
+            "",
+            26,
+            "vai até",
+        ),
+        (
+            "repetir um corte",
+            "G1 X50.000 Y350.000\n",
+            "G1 X50.000 Y350.000\nG1 X50.000 Y350.000\n",
+            27,
+            "vai até",
+        ),
+        (
+            "repetir o último corte",
+            "G1 X50.000 Y50.000\n",
+            "G1 X50.000 Y50.000\nG1 X50.000 Y50.000\n",
+            28,
+            "corte a mais",
+        ),
+        (
+            "apagar o último corte",
+            "G1 X50.000 Y50.000\n",
+            "",
+            0,
+            "corte faltando",
+        ),
+        (
+            "trocar dois cortes de ordem",
+            "G1 X50.000 Y350.000\nG1 X50.000 Y50.000\n",
+            "G1 X50.000 Y50.000\nG1 X50.000 Y350.000\n",
+            26,
+            "vai até",
+        ),
+        (
+            "apagar a subida antes da troca",
+            "F3000\nG0 Z10.000\n",
+            "F3000\n",
+            14,
+            "faltou subir",
+        ),
+        (
+            "apagar a subida do fim",
+            "Y50.000\nG0 Z10.000\nM5\n",
+            "Y50.000\nM5\n",
+            29,
+            "acaba com a ferramenta",
         ),
         (
             "apagar o Z depois da troca",
-            remover_depois(PROGRAMA_A, "T2 M6"),
+            "Y50.000\nG0 Z10.000\n",
+            "Y50.000\n",
+            20,
+            "Z de partida",
         ),
-        ("apagar M3", subst(PROGRAMA_A, "S18000 M3", "S18000")),
-        ("S errado", subst(PROGRAMA_A, "S18000 M3", "S12000 M3")),
         (
-            "F errado",
-            subst(PROGRAMA_A, "G1 Z-19.000 F1500", "G1 Z-19.000 F1000"),
+            "apagar todo Z depois da troca",
+            "T2 M6\nG0 G53 Z0.000\n",
+            "T2 M6\n",
+            18,
+            "sem o programa ter dito o Z",
         ),
-        ("T errado", subst(PROGRAMA_A, "T1 M6", "T2 M6")),
-        ("H errado", subst(PROGRAMA_A, "G43 H1", "G43 H2")),
-        ("apagar M30", remover(PROGRAMA_A, "M30")),
+        ("apagar M3", "S18000 M3", "S18000", 12, "fuso parado"),
+        ("apagar S", "S18000 M3", "M3", 12, "sem S"),
+        ("S errado", "S18000 M3", "S12000 M3", 12, "S12000"),
+        ("F errado", "F1500", "F1000", 21, "F1000"),
+        ("apagar F", " F3000", "", 12, "sem F"),
+        ("F da broca na fresa", " F1500", "", 21, "F3000"),
+        ("F zero", "F3000", "F0", 12, "sem F"),
+        ("T errado", "T1 M6", "T2 M6", 8, "G43 H1 com a T2"),
+        (
+            "T fora do cadastro",
+            "T1 M6",
+            "T7 M6",
+            6,
+            "T7 não está no cadastro",
+        ),
+        ("M6 sem T", "T1 M6", "M6", 6, "M6 sem T"),
+        ("H errado", "G43 H1", "G43 H2", 8, "G43 H2 com a T1"),
+        ("G43 sem H", "G43 H1", "G43", 8, "sem H"),
+        (
+            "apagar o G43 da segunda",
+            "G43 H2\n",
+            "",
+            20,
+            "sem o comprimento dela",
+        ),
+        (
+            "G49 antes do corte",
+            "G1 Z-19.000 F1500",
+            "G49\nG0 Z10.000\nG1 Z-19.000 F1500",
+            23,
+            "sem o comprimento dela",
+        ),
+        ("M30 apagado", "M30\n", "", 30, "«%»"),
+        ("M30 e % apagados", "M30\n%\n", "", 0, "M2 nem M30"),
         (
             "corte depois do M30",
-            format!("{PROGRAMA_A}G1 X60.000 Y60.000 Z-19.000\n"),
+            "M30\n%\n",
+            "M30\n%\nG1 X60.000\n",
+            32,
+            "depois do fim",
         ),
-        ("G91", subst(PROGRAMA_A, "G90 G21", "G91 G21")),
-        ("G20", subst(PROGRAMA_A, "G21 G17", "G20 G17")),
-        ("G41", subst(PROGRAMA_A, "G40 G49", "G41 G49")),
-        ("M4", subst(PROGRAMA_A, "S18000 M3", "S18000 M4")),
+        ("G91", "G90 G21", "G91 G21", 4, "G91"),
+        ("G20", "G21 G17", "G20 G17", 4, "G20"),
+        ("G18", "G21 G17", "G21 G18", 4, "G18"),
+        ("G41", "G40 G49", "G41 G49", 4, "G41"),
+        ("G92", "G43 H1", "G92 Z0", 8, "G92"),
         (
-            "arco de volta inteira",
-            subst(
-                PROGRAMA_A,
-                "G3 X200.000 Y100.000 I0.000 J50.000",
-                "G3 X150.000 Y50.000 I0.000 J50.000",
-            ),
+            "ciclo G81",
+            "G1 Z-19.000 F3000",
+            "G81 Z-19.000 F3000",
+            12,
+            "G81",
+        ),
+        ("G54.1", "G54\n", "G54.1\n", 4, "número inteiro"),
+        ("M4", "S18000 M3", "S18000 M4", 9, "M4"),
+        ("M3 e M5 juntos", "S18000 M3", "S18000 M3 M5", 9, "M3 e M5"),
+        (
+            "volta inteira",
+            "G3 X200.000 Y100.000",
+            "G3 X150.000 Y50.000",
+            23,
+            "volta inteira",
+        ),
+        ("arco sem centro", " I0.000 J50.000", "", 23, "sem I nem J"),
+        (
+            "I numa reta",
+            "G1 X50.000 Y50.000",
+            "G1 X50.000 Y50.000 I1.",
+            27,
+            "fora de um arco",
+        ),
+        (
+            "arco virou reta",
+            "G3 X200.000 Y100.000 I0.000 J50.000",
+            "G1 X200.000 Y100.000",
+            23,
+            "a reta passa a",
         ),
         (
             "vírgula decimal",
-            subst(PROGRAMA_A, "G1 Z-19.000 F3000", "G1 Z-19,000 F3000"),
+            "Z-19.000 F3000",
+            "Z-19,000 F3000",
+            12,
+            "«,»",
         ),
-        ("ponto fora do curso", programa_com_y_fora_do_curso()),
+        ("variável", "Z-19.000 F3000", "Z#1 F3000", 12, "sem número"),
+        ("conta", "Z-19.000 F3000", "Z[1-20] F3000", 12, "sem número"),
+        (
+            "espaço no número",
+            "Z-19.000 F3000",
+            "Z-1 9.000 F3000",
+            12,
+            "«9»",
+        ),
+        (
+            "quatro casas",
+            "Z-19.000 F3000",
+            "Z-19.0001 F3000",
+            12,
+            "3 casas",
+        ),
+        (
+            "letra repetida",
+            "Z-19.000 F3000",
+            "Z-19.000 Z-19.000 F3000",
+            12,
+            "duas vezes",
+        ),
+        (
+            "palavra R",
+            "Z-19.000 F1500",
+            "Z-19.000 R5 F1500",
+            21,
+            "palavra R",
+        ),
+        ("palavra K", "J50.000", "J50.000 K0", 23, "palavra K"),
+        ("P solto", "G43 H1", "G43 H1 P1", 8, "P fora"),
+        ("H solto", "G43 H1", "H1", 8, "H sem G43"),
+        (
+            "número gigante",
+            "G0 X100.000",
+            "G0 X9223372036854775807",
+            10,
+            "grande demais",
+        ),
+        (
+            "dois G de movimento",
+            "G1 Z-19.000 F3000",
+            "G0 G1 Z-19.000 F3000",
+            12,
+            "dois G de movimento",
+        ),
+        (
+            "fora do curso",
+            "G0 X100.000",
+            "G0 X2500.000",
+            10,
+            "fora do curso",
+        ),
+        (
+            "fora do curso, lado negativo",
+            "Y50.000\nG0 Z10",
+            "Y-0.010\nG0 Z10",
+            19,
+            "fora do curso",
+        ),
         (
             "rápido dentro do material",
-            inserir_depois(PROGRAMA_A, "G1 Z-19.000 F3000", "G0 X120.000 Y100.000"),
+            "G1 Z-19.000 F3000\n",
+            "G1 Z-19.000 F3000\nG0 X120.000\n",
+            13,
+            "arrastaria",
         ),
         (
-            "rápido que desce abaixo da altura segura",
-            subst(PROGRAMA_A, "G0 Z10.000\nM5\nT2 M6", "G0 Z9.000\nM5\nT2 M6"),
-        ),
-        ("M6 com o fuso ligado", remover(PROGRAMA_A, "M5")),
-        (
-            "comentário sem fechar engolindo uma linha",
-            subst(PROGRAMA_A, "(FURO A-01-01)", "(FURO A-01-01"),
+            "corte virou rápido",
+            "G1 X50.000 Y350.000",
+            "G0 X50.000 Y350.000",
+            26,
+            "arrastaria",
         ),
         (
-            "G2 sem I e J",
-            subst(
-                PROGRAMA_A,
-                "G3 X200.000 Y100.000 I0.000 J50.000",
-                "G3 X200.000 Y100.000",
-            ),
+            "descida em rápido",
+            "G1 Z-19.000 F3000",
+            "G0 Z-19.000 F3000",
+            12,
+            "velocidade máxima",
         ),
         (
-            "letra R no movimento",
-            subst(PROGRAMA_A, "G1 Z-19.000 F1500", "G1 Z-19.000 R5 F1500"),
+            "rápido baixo demais",
+            "G0 Z10.000",
+            "G0 Z9.000",
+            11,
+            "abaixo da altura segura",
+        ),
+        (
+            "rápido na diagonal",
+            "Y100.000\nG0 Z10",
+            "Y100.000\nG0 X101. Z10",
+            11,
+            "junto com Z",
+        ),
+        ("troca com o fuso ligado", "M5\n", "", 14, "fuso ligado"),
+        (
+            "comentário sem fechar",
+            "A-01-01)",
+            "A-01-01",
+            3,
+            "comentário aberto",
+        ),
+        (
+            "comentário engole um corte",
+            "G1 X50.000 Y350.000",
+            "(G1 X50.000 Y350.000)",
+            27,
+            "vai até",
+        ),
+        (
+            "CR solto num comentário",
+            "(FURO A-01-01)",
+            "(FURO\rA-01-01)",
+            3,
+            "controle",
+        ),
+        (
+            "G53 em corte",
+            "G1 Z-19.000 F3000",
+            "G1 G53 Z-19.000 F3000",
+            12,
+            "G53 sem G0",
+        ),
+        (
+            "G53 X com o Z embaixo",
+            "G0 Z10.000\nM5\n",
+            "G0 G53 X0\nM5\n",
+            13,
+            "sem o Z recolhido",
+        ),
+        (
+            "G53 na diagonal",
+            "G0 G53 Z0.000\nT1",
+            "G0 G53 X0 Z0\nT1",
+            5,
+            "sem o Z recolhido",
+        ),
+        (
+            "M desconhecido com eixo",
+            "G0 X100.000",
+            "M98 X100.000",
+            10,
+            "M98 com coordenada",
+        ),
+        (
+            "posição depois de M desconhecido",
+            "G1 X50.000 Y50.000\n",
+            "M98 P1\nG1 X50.000 Y50.000\n",
+            28,
+            "X e o Y de partida",
+        ),
+        ("% no meio", "M5\n", "%\nM5\n", 14, "«%»"),
+        (
+            "espera e movimento",
+            "G1 Z-19.000 F3000",
+            "G4 G1 Z-19.000 F3000",
+            12,
+            "espera",
+        ),
+        (
+            "F só na linha de espera",
+            "G1 Z-19.000 F3000",
+            "G4 P1 F3000\nG1 Z-19.000",
+            13,
+            "sem F",
+        ),
+        (
+            "eixo sem modo depois de G80",
+            "G1 X50.000 Y50.000",
+            "G80 X50.000 Y50.000",
+            27,
+            "sem G0, G1",
         ),
     ];
-    for (nome, t) in casos {
-        match conferir_a(&t) {
-            Ok(_) => panic!("a mutação «{nome}» passou e não devia"),
-            Err(erros) => assert!(!erros.is_empty(), "«{nome}» sem mensagem"),
-        }
+    for (nome, sai, entra, linha, motivo) in trocas {
+        recusa(
+            nome,
+            conferir_a(&subst(PROGRAMA_A, sai, entra)),
+            linha,
+            motivo,
+        );
     }
+}
+
+/// Um rasgo com duas meias voltas, a segunda em hélice, sem G43 nem G53, com 2 casas. Começa na
+/// troca, sem dizer o Z: quem leva a ferramenta ao alto é a máquina. Linha 7: a primeira meia volta.
+const PROGRAMA_D: &str = "G90 G21 G17
+M6 T2
+S18000 M3
+G0 Z10.00
+G0 X100.00 Y100.00
+G1 Z-5.00 F1500
+G2 X200.00 Y100.00 I50.00 J0.00 F6000
+G1 Y60.00
+G2 X100.00 Y60.00 Z-8.00 I-50.00 J0.00 F1500
+G0 Z10.00
+M30
+";
+
+fn uma_operacao(movimentos: Vec<Movimento>) -> Vec<Operacao> {
+    vec![Operacao {
+        tipo: TipoDeOperacao::Rasgo,
+        ferramenta: 2,
+        peca: String::new(),
+        movimentos,
+    }]
+}
+
+fn rapido(x: i64, y: i64, z: i64) -> Movimento {
+    Movimento::Rapido { x, y, z }
+}
+
+fn reta(x: i64, y: i64, z: i64, avanco: u32) -> Movimento {
+    Movimento::Corte { x, y, z, avanco }
+}
+
+fn arco(fim: (i64, i64, i64), centro: (i64, i64), horario: bool, avanco: u32) -> Movimento {
+    Movimento::Arco {
+        x: fim.0,
+        y: fim.1,
+        z: fim.2,
+        cx: centro.0,
+        cy: centro.1,
+        horario,
+        avanco,
+    }
+}
+
+fn operacoes_d() -> Vec<Operacao> {
+    uma_operacao(vec![
+        rapido(100_000, 100_000, 10_000),
+        reta(100_000, 100_000, -5_000, 1_500),
+        arco((200_000, 100_000, -5_000), (150_000, 100_000), true, 6_000),
+        reta(200_000, 60_000, -5_000, 6_000),
+        arco((100_000, 60_000, -8_000), (150_000, 60_000), true, 1_500),
+        rapido(100_000, 60_000, 10_000),
+    ])
+}
+
+fn conferir_ops(
+    texto: &str,
+    ops: &[Operacao],
+    mesa: &Mesa,
+    casas: u8,
+    troca_so_com_t: bool,
+) -> Result<Conferido, Vec<Divergencia>> {
+    conferir(&ParaConferir {
+        texto,
+        operacoes: ops,
+        mesa,
+        ferramentas: &ferramentas_do_cadastro(),
+        comprimento: COMPRIMENTO,
+        largura: LARGURA,
+        espessura: ESPESSURA,
+        passar: PASSAR,
+        casas,
+        troca_so_com_t,
+    })
+}
+
+fn conferir_d(texto: &str) -> Result<Conferido, Vec<Divergencia>> {
+    conferir_ops(texto, &operacoes_d(), &A.mesa(), 2, false)
+}
+
+#[test]
+fn programa_sem_g53_que_comeca_na_troca_e_aceito() {
+    let c = conferir_d(PROGRAMA_D).expect("o programa D passa");
+    assert_eq!(c.trechos.len(), 4);
+    assert!(c.avisos.is_empty(), "{:?}", c.avisos);
+    let so_t = subst(PROGRAMA_D, "M6 T2", "T2");
+    conferir_ops(&so_t, &operacoes_d(), &A.mesa(), 2, true).expect("o mesmo, trocando só com T");
+    let t_m6 = conferir_ops(PROGRAMA_D, &operacoes_d(), &A.mesa(), 2, true);
+    t_m6.expect("o M6 na linha do T é a mesma troca");
+}
+
+#[test]
+fn mutacoes_do_rasgo_sao_recusadas_pelo_motivo_certo() {
+    for (nome, sai, entra, linha, motivo) in [
+        // Meia volta: G2 e G3 têm o mesmo raio, as mesmas pontas e o mesmo tamanho. Só o sentido
+        // comparado com o da trajetória mostra a troca.
+        (
+            "G2 por G3 na meia volta",
+            "G2 X200",
+            "G3 X200",
+            7,
+            "gira no sentido anti-horário",
+        ),
+        // As duas ferramentas têm a mesma rotação e aqui não há H: só a comparação mostra.
+        ("ferramenta trocada", "M6 T2", "M6 T1", 6, "pede a T2"),
+        // Um arco raso com as mesmas pontas: centro 5 mm abaixo, 50,25 mm de raio.
+        (
+            "centro fora do lugar",
+            "I50.00 J0.00 F6000",
+            "I50.00 J-5.00 F6000",
+            7,
+            "centro do arco",
+        ),
+        ("hélice que não desce", " Z-8.00", "", 9, "vai até"),
+        (
+            "X e Y logo depois da troca",
+            "G0 Z10.00\nG0 X100",
+            "G0 X100",
+            4,
+            "sem o programa ter dito o Z",
+        ),
+    ] {
+        recusa(
+            nome,
+            conferir_d(&subst(PROGRAMA_D, sai, entra)),
+            linha,
+            motivo,
+        );
+    }
+}
+
+#[test]
+fn troca_com_t_e_a_ferramenta_baixa_e_recusada() {
+    // A mesma regra do M6 com Z conhecido abaixo da altura segura, nas duas formas de troca.
+    let baixo = |troca: &str| {
+        format!(
+            "G90 G21 G17\nT2 M6\nS18000 M3\nG0 Z10.\nG0 X1. Y1.\nG1 Z-5. F1500\nM5\n{troca}\nM30\n"
+        )
+    };
+    recusa("M6", conferir_d(&baixo("T1 M6")), 8, "faltou subir");
+    let r = conferir_ops(&baixo("T1"), &operacoes_d(), &A.mesa(), 2, true);
+    recusa("T", r, 8, "faltou subir");
+}
+
+#[test]
+fn comprimento_mudado_com_o_z_ja_dito_pede_o_z_de_novo() {
+    // O Z10 foi dito sem compensação; com o H2 valendo, ninguém sabe a altura até o próximo Z.
+    let t = subst(PROGRAMA_D, "G0 Z10.00\n", "G0 Z10.00\nG43 H2\n");
+    recusa("G43 tarde", conferir_d(&t), 6, "mudar o comprimento");
+    let t = subst(PROGRAMA_D, "G0 Z10.00\n", "G0 G43 H2 Z10.00\n");
+    conferir_d(&t).expect("G43 na linha do Z vale para este Z");
+    let t = subst(PROGRAMA_D, "G0 Z10.00\n", "G43 H2\nG0 Z10.00\n");
+    let t = subst(&t, "M30", "G49\nM30");
+    conferir_d(&t).expect("G49 no fim, com a fresa no alto, não atrapalha");
+}
+
+#[test]
+fn g53_z_so_recolhe_em_zero() {
+    let t = subst(PROGRAMA_A, "T2 M6\nG0 G53 Z0.000", "T2 M6\nG0 G53 Z-5.000");
+    recusa("G53 Z-5", conferir_a(&t), 19, "sem o programa ter dito o Z");
+    // Antes da troca, a altura não importa: passa, com o aviso.
+    let t = subst(PROGRAMA_A, "G0 G53 Z0.000\nT1", "G0 G53 Z-5.000\nT1");
+    let c = conferir_a(&t).expect("outro Z em G53 é aviso");
+    assert_eq!(c.avisos.len(), 1, "{:?}", c.avisos);
+    assert!(
+        c.avisos[0].contains("G53 Z-5.000 (linha 5)"),
+        "{:?}",
+        c.avisos
+    );
+    let t = subst(PROGRAMA_A, "M30", "G0 G53 Z0\nG0 G53 X0 Y0\nM30");
+    conferir_a(&t).expect("estacionar com o Z recolhido na linha de antes");
+}
+
+#[test]
+fn t_pedida_duas_vezes_vale_a_ultima_com_aviso() {
+    let c = conferir_a(&subst(PROGRAMA_A, "T1 M6", "T2\nT1 M6")).expect("vale a T1");
+    assert_eq!(c.avisos.len(), 1, "{:?}", c.avisos);
+    assert!(c.avisos[0].contains("(linha 7)"), "{:?}", c.avisos);
+    let c = conferir_a(&subst(PROGRAMA_A, "T1 M6", "T1\nT1 M6")).expect("a mesma T");
+    assert!(c.avisos.is_empty(), "{:?}", c.avisos);
+    // Pedir a próxima durante o corte (a máquina já a vai buscando) é o uso normal.
+    let c = conferir_a(&subst(PROGRAMA_A, "F3000", "F3000 T2")).expect("T2 adiantada");
+    assert!(c.avisos.is_empty(), "{:?}", c.avisos);
+}
+
+#[test]
+fn barriga_do_arco_fora_da_mesa_e_recusada() {
+    // Meia volta por baixo, de (200, y) a (100, y), raio 50: chega a y - 50. As pontas estão
+    // sempre dentro da mesa.
+    let caso = |y: i64| {
+        let ops = uma_operacao(vec![
+            rapido(200_000, y, 10_000),
+            reta(200_000, y, -5_000, 1_500),
+            arco((100_000, y, -5_000), (150_000, y), true, 1_500),
+            rapido(100_000, y, 10_000),
+        ]);
+        let y = mm3(y);
+        let t = format!(
+            "G90 G21 G17\nT2 M6\nS18000 M3\nG0 Z10.\nG0 X200. Y{y}\nG1 Z-5. F1500\nG2 X100. Y{y} I-50. J0.\nG0 Z10.\nM30\n"
+        );
+        conferir_ops(&t, &ops, &A.mesa(), 2, false)
+    };
+    caso(50_000).expect("encosta na borda da mesa, em Y 0");
+    recusa(
+        "1 mm para fora",
+        caso(49_000),
+        7,
+        "Y -1.000 mm, fora do curso",
+    );
+}
+
+#[test]
+fn arredondamento_para_duas_casas_passa() {
+    // Medidas que não cabem em 2 casas, com o texto arredondado à mão. A altura segura (10,004)
+    // arredonda para baixo e o fundo (-19 na chapa de 18) fica no limite.
+    let mut mesa = A.mesa();
+    mesa.altura_segura = Medida::de_um(10_004);
+    mesa.tamanho_x = Medida::de_um(200_005);
+    let ops = uma_operacao(vec![
+        rapido(100_004, 100_006, 10_004),
+        reta(100_004, 100_006, -19_000, 1_500),
+        arco((150_004, 50_006, -19_000), (150_004, 100_006), false, 1_500),
+        arco(
+            (200_004, 100_006, -19_000),
+            (150_004, 100_006),
+            false,
+            1_500,
+        ),
+        // Um quarto de volta de 6 µm de raio: some no arredondamento e vira uma reta.
+        arco((200_005, 100_012, -19_000), (200_004, 100_009), true, 1_500),
+        rapido(200_005, 100_012, 10_004),
+    ]);
+    let t = "G90 G21 G17\nT2 M6\nS18000 M3\nG0 Z10.00\nG0 X100.00 Y100.01\nG1 Z-19.00 F1500\n\
+             G3 X150.00 Y50.01 I50.00 J0.00\nG3 X200.00 Y100.01 I0.00 J50.00\n\
+             G1 X200.01 Y100.01\nG0 Z10.00\nM30\n";
+    let c = conferir_ops(t, &ops, &mesa, 2, false).expect("só arredondamento");
+    assert_eq!(c.trechos.len(), 4);
+    // Com 3 casas não há o que arredondar: o mesmo texto está 4 a 6 µm fora.
+    recusa(
+        "3 casas",
+        conferir_ops(t, &ops, &mesa, 3, false),
+        4,
+        "abaixo da altura segura",
+    );
+}
+
+/// Troca a hélice de A (linha 25: de 0° a 90° em volta de (150, 300), Z de -10 a -19) por retas,
+/// uma por par (graus, Z).
+fn helice_em_retas(pontos: &[(f64, i64)]) -> String {
+    let retas: String = pontos
+        .iter()
+        .map(|(graus, z)| {
+            let a = graus.to_radians();
+            let x = (150_000.0 + 50_000.0 * a.cos()).round() as i64;
+            let y = (300_000.0 + 50_000.0 * a.sin()).round() as i64;
+            format!("G1 X{} Y{} Z{}\n", mm3(x), mm3(y), mm3(*z))
+        })
+        .collect();
+    subst(
+        PROGRAMA_A,
+        "G3 X150.000 Y350.000 Z-19.000 I-50.000 J0.000\n",
+        &retas,
+    )
+}
+
+/// De 3 em 3 graus: 9 mm em 30 retas são 0,3 mm por reta.
+fn helice_certa() -> Vec<(f64, i64)> {
+    (1..=30_i32)
+        .map(|k| (f64::from(k * 3), -10_000 - 300 * i64::from(k)))
+        .collect()
+}
+
+#[test]
+fn helice_em_retas_e_aceita_e_os_desvios_sao_recusados() {
+    let certa = helice_certa();
+    let c = conferir_a(&helice_em_retas(&certa)).expect("a hélice em retas de 3 graus");
+    assert_eq!(c.trechos.len(), 37);
+
+    // A décima reta (linha 34) desce 0,03 mm a mais (a folga é 0,02), e a seguinte volta ao lugar.
+    let mut v = certa.clone();
+    v[9].1 -= 30;
+    recusa(
+        "Z fora",
+        conferir_a(&helice_em_retas(&v)),
+        34,
+        "descer por igual",
+    );
+
+    // Volta sobre o próprio corte.
+    let mut v = certa.clone();
+    v.insert(10, certa[8]);
+    recusa(
+        "volta",
+        conferir_a(&helice_em_retas(&v)),
+        35,
+        "não anda no sentido",
+    );
+
+    // Para antes do fim.
+    let v = &certa[..29];
+    recusa(
+        "falta",
+        conferir_a(&helice_em_retas(v)),
+        54,
+        "a reta passa a",
+    );
+}
+
+#[test]
+fn retas_que_passam_do_fim_do_arco_sao_recusadas() {
+    // O primeiro arco de A (Z constante): de 4 em 4 graus pula o fim, a 90°, dá mais uma volta e só
+    // então para nele. Está sempre sobre o círculo e termina no lugar certo.
+    let mut graus: Vec<i32> = (1..=112).map(|k| k * 4).collect();
+    graus.push(450);
+    let retas: String = graus
+        .iter()
+        .map(|g| {
+            let a = f64::from(g - 90).to_radians();
+            let x = (150_000.0 + 50_000.0 * a.cos()).round() as i64;
+            let y = (100_000.0 + 50_000.0 * a.sin()).round() as i64;
+            format!("G1 X{} Y{}\n", mm3(x), mm3(y))
+        })
+        .collect();
+    let t = subst(PROGRAMA_A, "G3 X200.000 Y100.000 I0.000 J50.000\n", &retas);
+    // 92° é a 23ª reta, na linha 45.
+    recusa("volta a mais", conferir_a(&t), 45, "passa do fim");
+}
+
+#[test]
+fn coordenada_sem_ponto_e_troca_de_origem_dao_aviso() {
+    let c = conferir_a(&subst(PROGRAMA_A, "G0 X100.000", "G0 X100")).expect("X100 é 100 mm");
+    assert_eq!(c.avisos.len(), 1, "{:?}", c.avisos);
+    assert!(c.avisos[0].contains("sem ponto decimal (linha 10)"));
+    let c = conferir_a(&subst(PROGRAMA_A, "T2 M6", "G55 T2 M6")).expect("outra origem é aviso");
+    assert_eq!(c.avisos.len(), 1, "{:?}", c.avisos);
+    assert!(c.avisos[0].contains("G54 para G55 (linha 15)"));
+}
+
+#[test]
+fn modos_nao_declarados_dao_aviso_cada_um() {
+    let c = conferir_a(&subst(PROGRAMA_A, "G90 G21 G17 ", "")).expect("são avisos");
+    assert_eq!(c.avisos.len(), 3, "{:?}", c.avisos);
+    for (aviso, codigo) in c.avisos.iter().zip(["G90", "G21", "G17"]) {
+        assert!(aviso.contains(codigo), "{aviso}");
+    }
+    // Sem nenhum arco, o plano não importa.
+    let ops = uma_operacao(vec![
+        rapido(1_000, 1_000, 10_000),
+        reta(1_000, 1_000, -5_000, 1_500),
+    ]);
+    let t = "G90 G21\nT2 M6\nS18000 M3\nG0 Z10.\nG0 X1. Y1.\nG1 Z-5. F1500\nG0 Z10.\nM2\n";
+    let c = conferir_ops(t, &ops, &A.mesa(), 2, false).expect("furo só com G1");
+    assert!(c.avisos.is_empty(), "{:?}", c.avisos);
+}
+
+#[test]
+fn programa_que_nao_corta_nada_e_recusado() {
+    recusa("vazio", conferir_a(""), 0, "M2 nem M30");
+    recusa(
+        "só M30",
+        conferir_a("G90\nG0 Z10.\nM30\n"),
+        0,
+        "não corta nada",
+    );
+    let c = conferir_ops("G0 Z10.\r\nM30\r\n", &[], &A.mesa(), 2, false).expect("nada a cortar");
+    assert!(c.trechos.is_empty());
+    recusa(
+        "corta sem operação",
+        conferir_ops(PROGRAMA_D, &[], &A.mesa(), 2, false),
+        6,
+        "corte a mais",
+    );
+}
+
+#[test]
+fn fim_de_linha_do_windows_e_aceito() {
+    conferir_a(&PROGRAMA_A.replace('\n', "\r\n")).expect("CR e LF");
 }
 
 #[test]

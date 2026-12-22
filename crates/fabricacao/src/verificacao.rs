@@ -1,4 +1,4 @@
-//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB017`, mais as `CH` do
+//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB019`, mais as `CH` do
 //! pacote `chapas`, num relatório só.
 //!
 //! | Código | O que confere | Nível |
@@ -19,7 +19,9 @@
 //! | FB014 | Furo fora do contorno de corte (círculo de face que não cabe, furo de borda além da borda): no nesting furaria a peça vizinha. Rasgo, rebaixo e recorte são recortados pelo contorno, sem erro | Erro só de usinagem |
 //! | FB015 | Chapa com veio cadastrada com comprimento menor que a largura (o veio corre ao longo do comprimento: provável cadastro com as medidas trocadas) | Aviso |
 //! | FB016 | Peça com fitas inclinadas (arestas de recorte com fita, o canto diagonal) de materiais diferentes: o orçamento conta só a de maior comprimento | Aviso |
-//! | FB017 | Com o DXF por chapa: usinagem do verso e furo de borda que não vão ao DXF da chapa (se fazem depois do corte), uma por peça | Aviso |
+//! | FB019 | Com o DXF por chapa: usinagem do verso e furo de borda que não vão ao DXF da chapa (se fazem depois do corte), uma por peça | Aviso |
+//!
+//! `FB017` e `FB018` ficam reservados para as fitas de recorte (PR 176).
 //!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
 //! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na
@@ -141,7 +143,7 @@ impl Saidas {
 /// Um achado do relatório de fabricação (`FB...`) ou uma verificação `CH` do pacote `chapas`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verificacao {
-    /// `FB001`..`FB017`, ou `CH001`.. para as do pacote `chapas`.
+    /// `FB001`..`FB019`, ou `CH001`.. para as do pacote `chapas`.
     pub codigo: &'static str,
     pub nivel: Nivel,
     /// Diz o que está errado e o que fazer, com as medidas no texto.
@@ -259,7 +261,7 @@ fn medidas_enviadas(peca: &PecaFabricacao, perfil: &Perfil) -> (Medida, Medida) 
     }
 }
 
-/// Roda as verificações `FB001`..`FB017` do perfil sobre as peças e o projeto. A saída é
+/// Roda as verificações `FB001`..`FB019` do perfil sobre as peças e o projeto. A saída é
 /// determinística: por código e, dentro do código, na ordem das peças.
 pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -> Vec<Verificacao> {
     let mut v = Vec::new();
@@ -287,7 +289,7 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
         fb014(perfil, pecas, &mut v);
     }
     if saidas.chapas {
-        fb017(perfil, pecas, &mut v);
+        fb019(perfil, pecas, &mut v);
     }
     fb007(projeto, perfil, pecas, &mut v);
     fb008(pecas, &mut v);
@@ -629,11 +631,11 @@ fn fb014(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     }
 }
 
-/// `FB017`: com o DXF por chapa, o verso e o furo de borda de uma peça não vão ao DXF da chapa
+/// `FB019`: com o DXF por chapa, o verso e o furo de borda de uma peça não vão ao DXF da chapa
 /// (a peça está cercada de material, e o verso fica para baixo). Eles iriam à máquina no DXF por
 /// peça, então o aviso diz quantos são de cada e onde se fazem: depois do corte. Um aviso por
 /// peça; pede ciência e não bloqueia.
-fn fb017(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+fn fb019(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     let por_peca = perfil.identificacao.saidas.dxf;
     for p in pecas {
         let (mut verso, mut borda) = (0usize, 0usize);
@@ -683,7 +685,7 @@ fn fb017(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
         };
         v.push(
             Verificacao::nova(
-                "FB017",
+                "FB019",
                 Nivel::Aviso,
                 format!(
                     "A peça {} ({}) tem {} que o DXF da chapa não leva: se fazem depois do corte. {onde}",
@@ -1106,7 +1108,7 @@ mod testes {
     }
 
     #[test]
-    fn fb017_verso_e_furo_de_borda_so_com_chapas_ligadas_um_por_peca() {
+    fn fb019_verso_e_furo_de_borda_so_com_chapas_ligadas_um_por_peca() {
         let c = cena_com(
             false,
             vec![
@@ -1115,37 +1117,37 @@ mod testes {
                 furo_de_borda(Face::C1, 300.0, 9.0, 12.0),
             ],
         );
-        // Sem o DXF por chapa, nenhum FB017.
+        // Sem o DXF por chapa, nenhum FB019.
         let mut p = perfil_dxf();
         p.plano.nesting = perfil_de_chapas().plano.nesting;
-        assert!(com_codigo(&rodar(&c, &p), "FB017").is_empty());
+        assert!(com_codigo(&rodar(&c, &p), "FB019").is_empty());
         // Com ele: um aviso por peça, sem bloquear nada, dizendo quantas de cada e onde saem.
         let p = perfil_de_chapas();
         let r = rodar(&c, &p);
-        let fb017 = com_codigo(&r, "FB017");
-        assert_eq!(fb017.len(), 1, "{r:?}");
-        assert_eq!(fb017[0].nivel, Nivel::Aviso);
-        assert_eq!(fb017[0].bloqueia, Saidas::NENHUMA);
-        let m = &fb017[0].mensagem;
+        let fb019 = com_codigo(&r, "FB019");
+        assert_eq!(fb019.len(), 1, "{r:?}");
+        assert_eq!(fb019[0].nivel, Nivel::Aviso);
+        assert_eq!(fb019[0].bloqueia, Saidas::NENHUMA);
+        let m = &fb019[0].mensagem;
         assert!(m.contains("1 usinagem(ns) no verso"), "{m}");
         assert!(m.contains("1 furo(s) de borda"), "{m}");
         assert!(m.contains("depois do corte"), "{m}");
-        let numero = fb017[0].numero_peca.clone().unwrap_or_default();
+        let numero = fb019[0].numero_peca.clone().unwrap_or_default();
         assert!(m.contains(&format!("dxf/{numero}_verso.dxf")), "{m}");
         assert!(m.contains(&format!("dxf/{numero}.dxf")), "{m}");
         // Sem o DXF por peça ligado, a mensagem diz que é para a bancada.
         let mut sem_dxf = p.clone();
         sem_dxf.identificacao.saidas.dxf = false;
         let r = rodar(&c, &sem_dxf);
-        let m = &com_codigo(&r, "FB017")[0].mensagem;
+        let m = &com_codigo(&r, "FB019")[0].mensagem;
         assert!(m.contains("bancada"), "{m}");
         assert!(!m.contains("dxf/"), "{m}");
     }
 
     #[test]
-    fn fb017_nao_dispara_sem_verso_nem_furo_de_borda() {
+    fn fb019_nao_dispara_sem_verso_nem_furo_de_borda() {
         let c = cena_com(false, vec![furo_com_face(Face::Principal, 200.0, 200.0)]);
-        assert!(com_codigo(&rodar(&c, &perfil_de_chapas()), "FB017").is_empty());
+        assert!(com_codigo(&rodar(&c, &perfil_de_chapas()), "FB019").is_empty());
     }
 
     #[test]

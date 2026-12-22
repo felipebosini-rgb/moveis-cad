@@ -127,7 +127,7 @@ Travas de `chapas` (além das do nesting acima):
 - As saídas `chapas` e `dxf` são independentes: `chapas` sem `dxf` funciona. Erro de usinagem (FB004,
   FB005, FB009, FB014) bloqueia as chapas e deixa o plano, a lista e o orçamento sair.
 
-Avisos (`FB017`): a chapa não leva o que é feito no verso e os furos de borda. Se a peça tem usinagem
+Avisos (`FB019`): a chapa não leva o que é feito no verso e os furos de borda. Se a peça tem usinagem
 no verso ou furo de borda, o aviso lista a peça e o número de usinagens. O aviso não bloqueia; o
 operador precisa fazer esse trabalho depois do corte. O arranjo livre não é ótimo: o PDF diz isso.
 

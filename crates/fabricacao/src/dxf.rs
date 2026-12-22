@@ -576,7 +576,7 @@ pub(crate) fn nome_do_arquivo_da_chapa(indice: usize) -> String {
 /// cima. Coordenadas da chapa (origem no canto inferior esquerdo da chapa, ver
 /// [`ponto_na_chapa`]): cada peça leva o contorno e as usinagens da face principal que o DXF da
 /// peça também leva, com o alívio de canto. Fora ficam o verso e o furo de borda, que se fazem
-/// depois do corte (`FB017`). `usinagem.origem` não se aplica à chapa (o espelho do perfil é da
+/// depois do corte (`FB019`). `usinagem.origem` não se aplica à chapa (o espelho do perfil é da
 /// peça). `$EXTMIN` é 0,0 e `$EXTMAX` é o tamanho da chapa.
 pub(crate) fn dxf_da_chapa(
     perfil: &Perfil,

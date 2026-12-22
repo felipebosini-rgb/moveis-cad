@@ -160,6 +160,8 @@ pub(crate) struct Pecas {
     corte: Option<PlanoDeCorte>,
     viewport: (f64, f64),
     escala: f64,
+    /// Altura do piso do ambiente do objeto, em mm (a cota do nível), não a base do objeto (M2).
+    piso_mm: f64,
 }
 
 impl Pecas {
@@ -173,7 +175,7 @@ impl Pecas {
             id_do_objeto: self.id_cena,
             alvos: &self.alvos,
             transformacao: self.transformacao,
-            piso_mm: self.transformacao.translacao[2],
+            piso_mm: self.piso_mm,
             escala: self.escala,
         }
     }
@@ -573,9 +575,13 @@ impl Sessao {
     pub(crate) fn pecas_da_edicao(&mut self) -> Option<Pecas> {
         self.atualizar_malhas_livres();
         let objeto = self.editando_livre()?;
-        let transformacao = {
+        // O piso é o do ambiente (a cota do nível), a mesma que a posição do objeto soma: não a base dele (M2).
+        let (transformacao, piso_mm) = {
             let o = self.projeto.modelos_livres().obter(objeto)?;
-            vista3d::cena::posicao_do_modelo_livre(&self.projeto, o)
+            (
+                vista3d::cena::posicao_do_modelo_livre(&self.projeto, o),
+                self.projeto.cota_do_ambiente(o.ambiente),
+            )
         };
         let alvos = Arc::clone(&self.malhas_livres.get(&objeto)?.alvos);
         let cena = self.cena();
@@ -590,6 +596,7 @@ impl Sessao {
             corte: self.corte_3d(),
             viewport: self.viewport,
             escala: self.escala,
+            piso_mm,
         })
     }
 

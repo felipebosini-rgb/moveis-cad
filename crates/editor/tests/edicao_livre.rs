@@ -1650,3 +1650,24 @@ fn i4_confirmar_importacao_sai_do_modo_antes_de_agir() {
     let _ = s.confirmar_importacao(&importacao, editor::ComoEntra::Decoracao);
     assert_eq!(s.editando_livre(), None, "confirmar importação sai do modo");
 }
+
+#[test]
+fn piso_capturado_e_o_do_ambiente_e_nao_a_base_do_objeto() {
+    // M2: objeto levantado 500 mm. O piso capturado é o do ambiente (z = 0), 500 mm abaixo da base dele.
+    let (mut s, id) = sessao_com_caixa();
+    s.posicionar_modelo_livre(id, 0.0, 0.0, 500.0, 0.0)
+        .expect("levantar o objeto");
+    s.enquadrar_selecao();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    // Um ponto do chão, longe do objeto, sem nada na frente: a captura é o piso.
+    let px = pixel(&mut s, [1500.0, -1500.0, 0.0]);
+    s.fita_mover(px.0, px.1);
+    let captura = s.captura_livre().copied().expect("uma captura no chão");
+    assert_eq!(captura.tipo, TipoCaptura::Piso, "{captura:?}");
+    assert!(
+        captura.ponto[2].abs() < 1e-6,
+        "o piso é a cota do ambiente (0), não a base do objeto (500): {}",
+        captura.ponto[2]
+    );
+}

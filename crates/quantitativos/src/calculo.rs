@@ -21,7 +21,7 @@ use modelo::{
 use crate::associacao::{
     EixoDeParede, cobertura_do_contorno_com_altura, largura_recebida, trecho_da_abertura,
 };
-use crate::perfil::{AlturaParedeAcabamento, PerfilQuantitativos, Textos, TipoRevestimento};
+use crate::perfil::{AlturaParedeAcabamento, PerfilQuantitativos, TipoRevestimento};
 
 const MM_POR_M: f64 = 1_000.0;
 const MM2_POR_M2: f64 = 1_000_000.0;
@@ -404,22 +404,62 @@ impl Numeracao {
     }
 }
 
-/// Texto do aviso QT011: a esquadria sem código digitado num tamanho com vários códigos.
-fn texto_sem_codigo_em_tamanho_com_varios(
+/// Quantidade de esquadrias por nome de ambiente, em ordem de nome (QT011). Sem ambiente com
+/// nome, a esquadria conta em "sem ambiente".
+fn quantidade_por_ambiente<'a>(
     projeto: &Projeto,
-    textos: &Textos,
-    a: &Abertura,
+    esquadrias: impl IntoIterator<Item = &'a Abertura>,
+) -> BTreeMap<String, usize> {
+    let mut por_ambiente: BTreeMap<String, usize> = BTreeMap::new();
+    for a in esquadrias {
+        let nome = projeto
+            .obter(a.parede)
+            .and_then(|p| projeto.obter(p.ambiente))
+            .map(|amb| amb.nome.trim())
+            .filter(|nome| !nome.is_empty())
+            .unwrap_or("sem ambiente");
+        *por_ambiente.entry(nome.to_owned()).or_insert(0) += 1;
+    }
+    por_ambiente
+}
+
+/// Texto do aviso QT011: as esquadrias de um tamanho sem código digitado (com a quantidade por
+/// ambiente) e os códigos digitados desse tamanho. `amostra` dá o tipo e as medidas, que são as
+/// mesmas no grupo. Casas e separador decimal são os do perfil.
+fn texto_sem_codigo_em_tamanho_com_varios(
+    perfil: &PerfilQuantitativos,
+    amostra: &Abertura,
+    por_ambiente: &BTreeMap<String, usize>,
     digitados: &BTreeSet<String>,
     automatico: &str,
 ) -> String {
-    let metros = |mm: f64| format!("{:.2}", mm / MM_POR_M).replace('.', ",");
-    let ambiente = projeto
-        .obter(a.parede)
-        .and_then(|p| projeto.obter(p.ambiente))
-        .map(|amb| amb.nome.trim())
-        .filter(|nome| !nome.is_empty())
-        .map(|nome| format!(" no ambiente {nome}"))
-        .unwrap_or_default();
+    let casas = usize::from(perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA));
+    let separador = perfil.numeros.separador_decimal.caractere().to_string();
+    let metros = |mm: f64| format!("{:.*}", casas, mm / MM_POR_M).replace('.', &separador);
+    let total: usize = por_ambiente.values().sum();
+    let singular = total == 1;
+    let tipo = perfil.textos.tipo_abertura(amostra.tipo).to_lowercase();
+    let feminino = !matches!(amostra.tipo, TipoAbertura::Vao);
+    let cabeca = if singular {
+        format!("1 {tipo}")
+    } else {
+        format!("{total} {tipo}s")
+    };
+    let (ficou, recebeu) = if singular {
+        ("ficou", "recebeu")
+    } else {
+        ("ficaram", "receberam")
+    };
+    let pronome = match (singular, feminino) {
+        (true, true) => "ela",
+        (true, false) => "ele",
+        (false, true) => "elas",
+        (false, false) => "eles",
+    };
+    let ambientes: Vec<String> = por_ambiente
+        .iter()
+        .map(|(nome, qtd)| format!("{nome}: {qtd}"))
+        .collect();
     let codigos: Vec<&str> = digitados.iter().map(String::as_str).collect();
     let lista = match codigos.split_last() {
         Some((ultimo, resto)) if !resto.is_empty() => {
@@ -428,14 +468,11 @@ fn texto_sem_codigo_em_tamanho_com_varios(
         _ => codigos.join(""),
     };
     format!(
-        "{} de {} x {} m{} ficou sem código digitado, mas as medidas têm os códigos {}: \
-         recebeu o automático {}. Digite o código dela.",
-        textos.tipo_abertura(a.tipo),
-        metros(a.largura),
-        metros(a.altura),
-        ambiente,
-        lista,
-        automatico
+        "{cabeca} de {} x {} m ({}) {ficou} sem código digitado; esse tamanho tem os códigos \
+         {lista}, e {pronome} {recebeu} o automático {automatico}.",
+        metros(amostra.largura),
+        metros(amostra.altura),
+        ambientes.join(", ")
     )
 }
 
@@ -444,10 +481,11 @@ fn texto_sem_codigo_em_tamanho_com_varios(
 /// digitado.
 fn numerar_codigos(
     projeto: &Projeto,
-    textos: &Textos,
+    perfil: &PerfilQuantitativos,
     casas_codigo: u8,
     avisos: &mut Vec<AvisoQuantitativo>,
 ) -> Numeracao {
+    let textos = &perfil.textos;
     let mut digitados: BTreeMap<MedidasDeCodigo, BTreeSet<String>> = BTreeMap::new();
     // A6: o código digitado reserva o número (a automática pula os que já existem). A ordem da
     // numeração é a do briefing D5: nível, depois posição x e y da abertura.
@@ -518,14 +556,23 @@ fn numerar_codigos(
                 break candidato;
             }
         };
-        // I8: sem código digitado num tamanho com dois ou mais: o automático é próprio e cada
-        // esquadria sai no aviso QT011 (próximo código livre).
+        // I8: sem código digitado num tamanho com dois ou mais: o automático é próprio. IMP-1: o
+        // tamanho sai num aviso QT011 só, com a quantidade de esquadrias por ambiente.
         if let Some(cods) = numeracao.digitados.get(&medidas).filter(|c| c.len() >= 2) {
-            for a in sem_codigo.get(&medidas).into_iter().flatten() {
+            let sem = sem_codigo
+                .get(&medidas)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if let Some(&amostra) = sem.first() {
+                let por_ambiente = quantidade_por_ambiente(projeto, sem.iter().copied());
                 avisos.push(AvisoQuantitativo {
                     codigo: "QT011",
                     texto: texto_sem_codigo_em_tamanho_com_varios(
-                        projeto, textos, a, cods, &codigo,
+                        perfil,
+                        amostra,
+                        &por_ambiente,
+                        cods,
+                        &codigo,
                     ),
                 });
             }
@@ -544,7 +591,7 @@ pub fn codigos_das_aberturas(
     let casas_comprimento = perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA);
     let casas_codigo = casas_comprimento.max(CASAS_MINIMAS_DO_CODIGO);
     let mut avisos: Vec<AvisoQuantitativo> = Vec::new();
-    let numeracao = numerar_codigos(projeto, &perfil.textos, casas_codigo, &mut avisos);
+    let numeracao = numerar_codigos(projeto, perfil, casas_codigo, &mut avisos);
     projeto
         .aberturas()
         .iter()
@@ -620,7 +667,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
     // ---- Aberturas: trecho, cômodos que recebem e código ----------------------------------
     let casas_comprimento = perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA);
     let casas_codigo = casas_comprimento.max(CASAS_MINIMAS_DO_CODIGO);
-    let numeracao = numerar_codigos(projeto, textos, casas_codigo, &mut avisos);
+    let numeracao = numerar_codigos(projeto, perfil, casas_codigo, &mut avisos);
     let mut aberturas: Vec<InfoAbertura<'_>> = Vec::new();
     for (_, a) in projeto.aberturas().iter() {
         let Some(parede) = projeto.obter(a.parede) else {

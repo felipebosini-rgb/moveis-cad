@@ -2,9 +2,10 @@
 //! segue o nível e a posição (x, depois y), como pede o briefing D5.
 
 use modelo::{
-    Abertura, Ambiente, DetalheDaEsquadria, Fase, LadoReferencia, Nivel, Parede, PontoPlanta,
+    Abertura, Ambiente, DetalheDaEsquadria, Fase, Id, LadoReferencia, Nivel, Parede, PontoPlanta,
     Projeto, TipoAbertura, TipoDeFolha,
 };
+use quantitativos::perfil::SeparadorDecimal;
 use quantitativos::{calcular, codigos_das_aberturas, perfis_de_fabrica};
 
 /// Uma parede de 8 m e uma janela por `(posição, largura, código digitado)`.
@@ -188,15 +189,24 @@ fn i8_sem_codigo_num_tamanho_com_dois_codigos_ganha_automatico_e_qt011() {
         .map(|a| a.texto.as_str())
         .collect();
     assert_eq!(avisos.len(), 1, "{:?}", q.avisos);
-    assert!(avisos[0].contains("no ambiente Sala"), "{}", avisos[0]);
+    assert!(
+        avisos[0].starts_with("1 janela de 1,20 x 1,20 m (Sala: 1) ficou sem código digitado"),
+        "{}",
+        avisos[0]
+    );
     assert!(avisos[0].contains("J1 e J2"), "{}", avisos[0]);
-    assert!(avisos[0].contains("J3"), "{}", avisos[0]);
+    assert!(
+        avisos[0].contains("ela recebeu o automático J3"),
+        "{}",
+        avisos[0]
+    );
+    assert!(!avisos[0].contains("Digite"), "{}", avisos[0]);
 }
 
 /// I8: duas esquadrias sem código no mesmo tamanho de dois códigos digitados ficam na mesma linha
-/// automática, e cada uma tem o seu aviso.
+/// automática, e o tamanho tem um aviso só (com a quantidade).
 #[test]
-fn i8_duas_sem_codigo_no_mesmo_tamanho_ficam_juntas_com_um_aviso_cada() {
+fn i8_duas_sem_codigo_no_mesmo_tamanho_ficam_juntas_com_um_aviso() {
     let p = projeto_com_janelas(&[
         (500.0, 1200.0, Some("J1")),
         (1500.0, 1200.0, Some("J2")),
@@ -212,8 +222,166 @@ fn i8_duas_sem_codigo_no_mesmo_tamanho_ficam_juntas_com_um_aviso_cada() {
             ("J3".to_string(), 2)
         ]
     );
-    let qt011 = q.avisos.iter().filter(|a| a.codigo == "QT011").count();
-    assert_eq!(qt011, 2, "{:?}", q.avisos);
+    let qt011: Vec<&str> = q
+        .avisos
+        .iter()
+        .filter(|a| a.codigo == "QT011")
+        .map(|a| a.texto.as_str())
+        .collect();
+    assert_eq!(qt011.len(), 1, "{:?}", q.avisos);
+    assert!(
+        qt011[0].starts_with("2 janelas de 1,20 x 1,20 m (Sala: 2) ficaram sem código digitado"),
+        "{}",
+        qt011[0]
+    );
+}
+
+/// Janelas `(ambiente, posição, largura, código digitado)`: um ambiente de 8 m por nome, na
+/// ordem em que aparece (o primeiro nome vira o primeiro ambiente do projeto).
+fn projeto_com_janelas_por_ambiente(janelas: &[(&str, f64, f64, Option<&str>)]) -> Projeto {
+    let mut p = Projeto::novo("codigos QT011 por ambiente");
+    p.transacao("codigos QT011 por ambiente", |tx| {
+        let nivel = tx.inserir(Nivel {
+            nome: "Térreo".into(),
+            elevacao: 0.0,
+            pe_direito: 2800.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let mut paredes: Vec<(String, Id<Parede>)> = Vec::new();
+        for (nome, ..) in janelas {
+            if paredes.iter().any(|(n, _)| n == nome) {
+                continue;
+            }
+            let amb = tx.inserir(Ambiente {
+                nome: (*nome).into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: Some(nivel),
+                etiquetas: vec![],
+                codigo: u32::try_from(paredes.len() + 1).unwrap_or(1),
+            });
+            let parede = tx.inserir(Parede {
+                ambiente: amb,
+                nivel: None,
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                fim: PontoPlanta::novo(8000.0, 0.0),
+                espessura: 150.0,
+                altura: 2800.0,
+                lado_referencia: LadoReferencia::Centro,
+                material_face_esquerda: None,
+                material_face_direita: None,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            paredes.push(((*nome).to_owned(), parede));
+        }
+        for (nome, pos, larg, cod) in janelas {
+            let parede = paredes
+                .iter()
+                .find(|(n, _)| n == nome)
+                .map(|(_, id)| *id)
+                .expect("ambiente da janela");
+            tx.inserir(Abertura {
+                parede,
+                tipo: TipoAbertura::Janela,
+                posicao: *pos,
+                largura: *larg,
+                altura: 1200.0,
+                peitoril: 1000.0,
+                sentido: None,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+                detalhe: Some(DetalheDaEsquadria {
+                    folha: TipoDeFolha::Correr,
+                    folhas: 2,
+                    material: None,
+                    acabamento: String::new(),
+                    codigo: cod.map(str::to_owned),
+                }),
+            });
+        }
+        Ok(())
+    })
+    .expect("montar projeto");
+    p
+}
+
+/// QT011 (IMP-1): 300 janelas sem código no tamanho de dois códigos digitados dão um aviso só, com
+/// a quantidade. Antes saíam 300 avisos com o mesmo texto.
+#[test]
+fn im1_300_janelas_sem_codigo_no_mesmo_tamanho_dao_um_aviso_so() {
+    let mut janelas = vec![(500.0, 1200.0, Some("J1")), (1500.0, 1200.0, Some("J2"))];
+    janelas.extend((0..300).map(|i| (3000.0 + f64::from(i) * 1300.0, 1200.0, None)));
+    let p = projeto_com_janelas(&janelas);
+    let q = calcular(&p, &perfis_de_fabrica()[0]);
+    assert_eq!(
+        linhas_do_quadro(&q).last(),
+        Some(&("J3".to_string(), 300)),
+        "{:?}",
+        linhas_do_quadro(&q)
+    );
+    let qt011: Vec<&str> = q
+        .avisos
+        .iter()
+        .filter(|a| a.codigo == "QT011")
+        .map(|a| a.texto.as_str())
+        .collect();
+    assert_eq!(qt011.len(), 1, "{:?}", q.avisos);
+    assert_eq!(
+        qt011[0],
+        "300 janelas de 1,20 x 1,20 m (Sala: 300) ficaram sem código digitado; esse tamanho tem \
+         os códigos J1 e J2, e elas receberam o automático J3.",
+    );
+}
+
+/// QT011 (IMP-1): a quantidade sai por ambiente, em ordem de nome (não na ordem de criação).
+#[test]
+fn im1_quantidade_por_ambiente_em_ordem_de_nome() {
+    let p = projeto_com_janelas_por_ambiente(&[
+        ("Torre", 500.0, 1200.0, Some("J1")),
+        ("Torre", 1500.0, 1200.0, Some("J2")),
+        ("Torre", 3000.0, 1200.0, None),
+        ("Sala", 500.0, 1200.0, None),
+        ("Sala", 1500.0, 1200.0, None),
+    ]);
+    let q = calcular(&p, &perfis_de_fabrica()[0]);
+    let qt011: Vec<&str> = q
+        .avisos
+        .iter()
+        .filter(|a| a.codigo == "QT011")
+        .map(|a| a.texto.as_str())
+        .collect();
+    assert_eq!(qt011.len(), 1, "{:?}", q.avisos);
+    assert_eq!(
+        qt011[0],
+        "3 janelas de 1,20 x 1,20 m (Sala: 2, Torre: 1) ficaram sem código digitado; esse tamanho \
+         tem os códigos J1 e J2, e elas receberam o automático J3.",
+    );
+}
+
+/// QT011 (IMP-1): o texto segue as casas e o separador decimal do perfil.
+#[test]
+fn im1_texto_segue_casas_e_separador_do_perfil() {
+    let p = projeto_com_janelas(&[
+        (500.0, 1200.0, Some("J1")),
+        (1500.0, 1200.0, Some("J2")),
+        (3000.0, 1200.0, None),
+    ]);
+    let mut perfil = perfis_de_fabrica()[0].clone();
+    perfil.numeros.casas_comprimento = 3;
+    perfil.numeros.separador_decimal = SeparadorDecimal::Ponto;
+    let q = calcular(&p, &perfil);
+    let texto = q
+        .avisos
+        .iter()
+        .find(|a| a.codigo == "QT011")
+        .map(|a| a.texto.as_str())
+        .expect("aviso QT011");
+    assert!(
+        texto.starts_with("1 janela de 1.200 x 1.200 m (Sala: 1) ficou"),
+        "{texto}"
+    );
 }
 
 /// I8: o espaço nas pontas do código digitado não separa o grupo (como antes).

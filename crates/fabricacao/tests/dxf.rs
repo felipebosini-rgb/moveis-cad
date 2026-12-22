@@ -1969,6 +1969,33 @@ fn observacao_de_passa_pela_fita_so_quando_o_recorte_ja_passava() {
     assert!(!o.iter().any(|t| t.contains("passa pela fita")), "{o:?}");
 }
 
+/// MEN-3: um vértice repetido no contorno (o último igual ao primeiro, ou dois pontos iguais
+/// seguidos) não impede o desconto da fita. O DXF sai igual ao do contorno sem repetição, e não
+/// há FB017.
+#[test]
+fn vertice_repetido_no_contorno_nao_impede_o_desconto_da_fita() {
+    let limpo = [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0)];
+    let fechado = [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0), (0.0, 0.0)];
+    let no_meio = [(0.0, 0.0), (100.0, 0.0), (100.0, 0.0), (0.0, 100.0)];
+    let p = perfil();
+    let esperado = vertices_do_recorte(&p, &peca_com_recorte_de_fita(&limpo, 1.0));
+    assert_ne!(
+        esperado,
+        vertices_do_recorte(&p, &peca_sem_fita(&limpo)),
+        "o desconto move a hipotenusa"
+    );
+    for contorno in [&fechado, &no_meio] {
+        let pc = peca_com_recorte_de_fita(contorno, 1.0);
+        assert_eq!(vertices_do_recorte(&p, &pc), esperado, "{contorno:?}");
+        assert!(
+            verificar(&Projeto::novo("Obra"), &p, std::slice::from_ref(&pc))
+                .iter()
+                .all(|v| v.codigo != "FB017"),
+            "{contorno:?}"
+        );
+    }
+}
+
 /// Depois da fita o contorno já é o final: com o desconto, o DXF não muda nada.
 #[test]
 fn depois_da_fita_o_recorte_com_fita_nao_muda() {

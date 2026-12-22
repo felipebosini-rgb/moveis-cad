@@ -836,14 +836,33 @@ fn aresta_interna(q: &Quadro, a: P, b: P) -> bool {
     !sobre && a != b
 }
 
+/// Os vértices do contorno sem repetição seguida: um ponto igual ao anterior sai, e o último igual
+/// ao primeiro (contorno fechado de novo no ponto de partida) também. Uma aresta de comprimento
+/// zero não tem reta, e o deslocamento não se faz com ela.
+fn sem_vertices_repetidos(pontos: &[P]) -> Vec<P> {
+    let mut limpos: Vec<P> = Vec::with_capacity(pontos.len());
+    for &p in pontos {
+        if limpos.last() != Some(&p) {
+            limpos.push(p);
+        }
+    }
+    while limpos.len() > 1 && limpos.first() == limpos.last() {
+        limpos.pop();
+    }
+    limpos
+}
+
 /// Os vértices do recorte (no quadro) com as arestas internas deslocadas `desconto` para dentro
 /// da peça. Só antes da fita. `Ok(None)` se nenhuma aresta interna se desloca; `Err` se o
-/// deslocamento não dá um polígono simples (o contorno fica como está, ver `Desenhada`).
+/// deslocamento não dá um polígono simples (o contorno fica como está, ver `Desenhada`). Os
+/// vértices repetidos saem antes da conta (ver [`sem_vertices_repetidos`]).
 fn desconta_aresta_inclinada(
     q: &Quadro,
-    pontos: &[P],
+    contorno: &[P],
     desconto: i64,
 ) -> Result<Option<Vec<P>>, ()> {
+    let limpos = sem_vertices_repetidos(contorno);
+    let pontos = limpos.as_slice();
     let n = pontos.len();
     let descontos: Vec<i64> = (0..n)
         .map(|i| {

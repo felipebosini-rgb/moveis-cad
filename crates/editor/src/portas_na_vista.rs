@@ -135,8 +135,9 @@ pub fn aplicar(
     let Some(movel_do_projeto) = projeto.obter(movel) else {
         return cena;
     };
-    // As folhas são lidas e andam no sistema do móvel (a frente em −Y, o X da largura).
-    let posicao = movel_do_projeto.posicao;
+    // As folhas são lidas e andam no sistema do móvel (a frente em −Y, o X da largura). A cena é
+    // da obra, então a volta é pela posição do móvel na obra (com a cota do ambiente).
+    let posicao = projeto.posicao_do_movel_na_obra(movel_do_projeto);
     let mut no_movel = cena.transformada(&posicao.inversa());
     let folhas: Vec<FolhaNaVista> = no_movel
         .objetos

@@ -632,7 +632,7 @@ pub fn previa(
         .filtrada(|o| {
             gaveta_do_objeto(&o.referencia).is_some_and(|(_, e_frente)| !(sem_frentes && e_frente))
         })
-        .transformada(&movel.posicao.inversa());
+        .transformada(&projeto.posicao_do_movel_na_obra(movel).inversa());
     if cena.objetos.is_empty() {
         return None;
     }
@@ -1597,7 +1597,7 @@ mod testes {
                     if s.projeto().obter(chapa).and_then(Chapa::chave)
                         .is_some_and(|k| k.no == g.item && gaveta_da_peca(&k.papel, k.indice).is_some()))
             })
-            .transformada(&movel.posicao.inversa());
+            .transformada(&s.projeto().posicao_do_movel_na_obra(movel).inversa());
         let mut puxadas = 0;
         for (o, antes) in pr.cena.objetos.iter().zip(&parada.objetos) {
             let c = s.projeto().obter(chapa_do_objeto(&s, o)).unwrap();
@@ -1619,6 +1619,43 @@ mod testes {
         assert_eq!(puxadas, 6);
         // O projeto não mudou: a gaveta puxada é só da prévia.
         assert_eq!(*s.projeto(), projeto_antes);
+    }
+
+    #[test]
+    fn a_previa_num_piso_elevado_e_igual_a_do_terreo() {
+        // I2: a cena da obra põe o gaveteiro na cota do piso do ambiente, e a prévia volta pela
+        // posição dele na obra. A prévia é no sistema do móvel, então sai igual nos dois pisos (se
+        // a volta ignorasse a cota, sairia 2800 mm deslocada em Z).
+        let (mut s, _, g) = sessao_com_gaveteiro();
+        let p = painel(&mut s, g);
+        let obra_terreo = s.cena_da_obra();
+        let no_terreo = previa(s.projeto(), &obra_terreo, &p, false).unwrap();
+        s.criar_nivel(editor::DadosDeNivel {
+            nome: "Piso 1".into(),
+            elevacao: 2800.0,
+            pe_direito: 2700.0,
+        })
+        .expect("nível");
+        let obra_piso = s.cena_da_obra();
+        let no_piso = previa(s.projeto(), &obra_piso, &p, false).unwrap();
+        assert_eq!(no_terreo.cena.objetos.len(), no_piso.cena.objetos.len());
+        for (a, b) in no_terreo.cena.objetos.iter().zip(&no_piso.cena.objetos) {
+            assert_eq!(a.id, b.id);
+            for k in 0..3 {
+                assert!(
+                    (a.caixa.min[k] - b.caixa.min[k]).abs() < 1e-6
+                        && (a.caixa.max[k] - b.caixa.max[k]).abs() < 1e-6,
+                    "{}: a prévia mudou no eixo {k}",
+                    a.nome
+                );
+            }
+            assert!(
+                (a.caixa.min[2] - b.caixa.min[2]).abs() < 1e-6
+                    && (a.caixa.max[2] - b.caixa.max[2]).abs() < 1e-6,
+                "{}: a prévia saiu deslocada em Z",
+                a.nome
+            );
+        }
     }
 
     #[test]

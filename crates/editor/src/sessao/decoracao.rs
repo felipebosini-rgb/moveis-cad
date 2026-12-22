@@ -50,7 +50,12 @@ type Matriz = [[f64; 3]; 3];
 pub(super) struct ArrastoDeDecoracao {
     id: Id<ObjetoMalha>,
     nome: String,
+    /// A transformação na obra de antes do arrasto (para os cálculos da prévia).
     posicao_original: Transformacao,
+    /// A `posicao` guardada (relativa ao piso) de antes do arrasto. Volta **como está** ao cancelar
+    /// ou soltar sem mover: somar e subtrair a cota não devolve o mesmo número em `f64`, e o desfazer
+    /// exige igualdade exata.
+    posicao_guardada: Transformacao,
     centro: [f64; 3],
     x_inicial: f64,
     y_inicial: f64,
@@ -101,8 +106,9 @@ impl Sessao {
     pub fn posicao_da_decoracao(&self, id: Id<ObjetoMalha>) -> Option<(f64, f64, f64, f64)> {
         let objeto = self.projeto.obter(id)?;
         let cena = self.importadas.get(&ChaveCena::do_objeto(objeto))?;
-        let p = objeto.posicao.aplicar(centro_de_referencia(cena));
-        Some((p[0], p[1], p[2], angulo_em_z(&objeto.posicao.rotacao)))
+        let na_obra = self.projeto.posicao_da_malha_na_obra(objeto);
+        let p = na_obra.aplicar(centro_de_referencia(cena));
+        Some((p[0], p[1], p[2], angulo_em_z(&na_obra.rotacao)))
     }
 
     /// Põe a decoração com o centro da caixa do modelo em `(x_mm, y_mm)`, a base na altura
@@ -136,7 +142,9 @@ impl Sessao {
             .get(&ChaveCena::do_objeto(objeto))
             .ok_or(ErroDecoracao::SemModelo)?;
         let nome = objeto.nome.clone();
-        let atual = objeto.posicao;
+        // Trabalha na obra (a cota do piso do ambiente já somada); grava relativo ao piso.
+        let atual = self.projeto.posicao_da_malha_na_obra(objeto);
+        let cota = self.projeto.cota_do_ambiente(objeto.ambiente);
         let centro = centro_de_referencia(cena);
         let giro = normalizar_graus(rotacao_z_graus);
 
@@ -153,7 +161,7 @@ impl Sessao {
         let ((), registro) = self
             .projeto
             .transacao(&format!("Mover {nome}"), move |tx| {
-                tx.alterar(id, |o| o.posicao = nova)?;
+                tx.alterar(id, |o| o.posicao = relativa_ao_piso(nova, cota))?;
                 Ok(())
             })
             .map_err(ErroDecoracao::Projeto)?;
@@ -208,7 +216,8 @@ impl Sessao {
             .get(&ChaveCena::do_objeto(objeto))
             .ok_or(ErroDecoracao::SemModelo)?;
         let nome = objeto.nome.clone();
-        let posicao_original = objeto.posicao;
+        let posicao_original = self.projeto.posicao_da_malha_na_obra(objeto);
+        let posicao_guardada = objeto.posicao;
         let centro = centro_de_referencia(cena);
         let p = posicao_original.aplicar(centro);
         let giro_inicial = angulo_em_z(&posicao_original.rotacao);
@@ -229,6 +238,7 @@ impl Sessao {
             id,
             nome: nome.clone(),
             posicao_original,
+            posicao_guardada,
             centro,
             x_inicial: p[0],
             y_inicial: p[1],
@@ -352,8 +362,8 @@ impl Sessao {
             return Ok(false);
         };
         // Volta o projeto para a posição exata de antes do arrasto (sem histórico), para que a
-        // transação abaixo gere um único Registro com `antes = posicao_original` e `depois = nova`.
-        self.aplicar_previa_decoracao(arrasto.id, arrasto.posicao_original);
+        // transação abaixo gere um único Registro com `antes = posicao_guardada` e `depois = nova`.
+        self.gravar_previa_decoracao(arrasto.id, arrasto.posicao_guardada);
 
         let sem_mudanca = (arrasto.x_atual - arrasto.x_inicial).abs() <= TOLERANCIA_MM
             && (arrasto.y_atual - arrasto.y_inicial).abs() <= TOLERANCIA_MM
@@ -371,10 +381,11 @@ impl Sessao {
             arrasto.base_z_mm,
             arrasto.giro_atual,
         );
+        let cota = self.cota_da_decoracao(arrasto.id);
         let ((), registro) = self
             .projeto
             .transacao(&format!("Mover {}", arrasto.nome), move |tx| {
-                tx.alterar(arrasto.id, |o| o.posicao = nova)?;
+                tx.alterar(arrasto.id, |o| o.posicao = relativa_ao_piso(nova, cota))?;
                 Ok(())
             })
             .map_err(ErroDecoracao::Projeto)?;
@@ -390,7 +401,7 @@ impl Sessao {
         let Some(arrasto) = self.arrasto_decoracao.take() else {
             return false;
         };
-        self.aplicar_previa_decoracao(arrasto.id, arrasto.posicao_original);
+        self.gravar_previa_decoracao(arrasto.id, arrasto.posicao_guardada);
         self.mensagem = "Arrasto cancelado.".into();
         true
     }
@@ -404,12 +415,34 @@ impl Sessao {
     /// com a posição certa. Escolha de revisão (M-1): aceitável, sem uma "versão de prévia" a mais
     /// para a planta olhar durante o arrasto.
     fn aplicar_previa_decoracao(&mut self, id: Id<ObjetoMalha>, nova: Transformacao) {
+        let cota = self.cota_da_decoracao(id);
+        self.gravar_previa_decoracao(id, relativa_ao_piso(nova, cota));
+    }
+
+    /// Grava a `posicao` (já relativa ao piso) como prévia, sem histórico. Usada também para restaurar
+    /// a posição guardada de antes do arrasto, sem conta nenhuma.
+    fn gravar_previa_decoracao(&mut self, id: Id<ObjetoMalha>, posicao: Transformacao) {
         let _ = self.projeto.transacao("Prévia de arrasto", move |tx| {
-            tx.alterar(id, |o| o.posicao = nova)?;
+            tx.alterar(id, |o| o.posicao = posicao)?;
             Ok(())
         });
         self.invalidar_cena();
     }
+
+    /// A cota do piso do ambiente da decoração (mm). Zero se ela não existe.
+    fn cota_da_decoracao(&self, id: Id<ObjetoMalha>) -> f64 {
+        self.projeto
+            .obter(id)
+            .map_or(0.0, |o| self.projeto.cota_do_ambiente(o.ambiente))
+    }
+}
+
+/// A `posicao` que se grava para uma transformação `na_obra` (mm): a relativa ao piso do ambiente,
+/// que é o que o [`ObjetoMalha`] guarda (ver `ObjetoMalha::posicao`). `cota` é a do piso.
+fn relativa_ao_piso(na_obra: Transformacao, cota: f64) -> Transformacao {
+    let mut t = na_obra;
+    t.translacao[2] -= cota;
+    t
 }
 
 /// Calcula a [`Transformacao`] que coloca `centro` em `(x_mm, y_mm, base_z_mm)` com giro `giro` em

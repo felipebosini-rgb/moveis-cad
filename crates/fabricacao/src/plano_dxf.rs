@@ -671,7 +671,7 @@ fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem, peca: &PecaFabricacao
                 .iter()
                 .map(|p| (um(p.x) + q.soma.0, um(p.y) + q.soma.1))
                 .collect();
-            let antes_do_desconto = pontos.clone();
+            let antes_do_desconto = sem_vertices_repetidos(&pontos);
             // Antes da fita, a aresta inclinada com fita desconta a fita (como a reta): ela anda para
             // dentro da peça. Depois da fita, o contorno já é o final.
             let mut fita_sem_desconto = None;

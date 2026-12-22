@@ -1985,9 +1985,20 @@ fn vertice_repetido_no_contorno_nao_impede_o_desconto_da_fita() {
         vertices_do_recorte(&p, &peca_sem_fita(&limpo)),
         "o desconto move a hipotenusa"
     );
+    // As observações também são as do contorno limpo (o triângulo inteiro dentro da peça não
+    // passa pela fita, com ou sem o ponto repetido).
+    let obs = |pc: &PecaFabricacao| dxf_da_peca(&p, pc).unwrap().observacoes;
+    let obs_limpo = obs(&peca_com_recorte_de_fita(&limpo, 1.0));
+    let obs_limpo_sem_fita = obs(&peca_sem_fita(&limpo));
     for contorno in [&fechado, &no_meio] {
         let pc = peca_com_recorte_de_fita(contorno, 1.0);
         assert_eq!(vertices_do_recorte(&p, &pc), esperado, "{contorno:?}");
+        assert_eq!(obs(&pc), obs_limpo, "{contorno:?}");
+        assert_eq!(
+            obs(&peca_sem_fita(contorno)),
+            obs_limpo_sem_fita,
+            "{contorno:?}"
+        );
         assert!(
             verificar(&Projeto::novo("Obra"), &p, std::slice::from_ref(&pc))
                 .iter()

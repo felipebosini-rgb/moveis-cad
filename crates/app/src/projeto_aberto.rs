@@ -2060,6 +2060,7 @@ mod testes {
                     liberado_pela_pessoa: false,
                     recurso_original: None,
                     laudo: Some(chave.clone()),
+                    parametrico: None,
                 });
                 Ok(())
             })

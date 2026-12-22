@@ -643,3 +643,197 @@ fn aresta_sobre_a_tampa_na_paralela_de_frente_continua_desenhada() {
         "arestas do fundo sobre a tampa sumiram na paralela: {com_traco} de {total} amostras com traço"
     );
 }
+
+/// Caixa grande (2400 mm, de -1200 a 1200 em x e y, 600 de altura) sobre o piso de 6 m. A base
+/// da caixa é a face de trás (tampa com o corte) e fica no mesmo plano do topo do piso quando
+/// `base` é 0. Com a câmera dentro da obra, parte dessa base e do piso fica atrás do olho.
+fn cena_obra_grande(chapa: bool, base: f64) -> Arc<CenaVista> {
+    let mut c = CenaVista::vazia();
+    c.adicionar(
+        ReferenciaObjeto::Piso { piso: Id::novo() },
+        "piso".into(),
+        MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(-3000.0, -3000.0, -20.0),
+            6000.0,
+            6000.0,
+            20.0,
+            [206, 200, 188, 255],
+        ),
+    );
+    let referencia = if chapa {
+        ReferenciaObjeto::Chapa {
+            chapa: Id::novo(),
+            movel: Id::novo(),
+        }
+    } else {
+        ReferenciaObjeto::Decoracao { malha: Id::novo() }
+    };
+    c.adicionar(
+        referencia,
+        "caixa".into(),
+        MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(-1200.0, -1200.0, base),
+            2400.0,
+            2400.0,
+            600.0,
+            [190, 192, 200, 255],
+        ),
+    );
+    Arc::new(c)
+}
+
+/// Três câmeras em perspectiva dentro da caixa grande, acima do corte (z = 300), olhando para
+/// o chão do lado oposto. O olho fica dentro da base (x e y entre -1200 e 1200).
+fn cameras_dentro_da_obra() -> [CameraVista; 3] {
+    let perspectiva = |olho: [f64; 3], alvo: [f64; 3]| CameraVista {
+        olho,
+        alvo,
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 45.0,
+        },
+        perto: 50.0,
+        longe: 50_000.0,
+    };
+    [
+        perspectiva([0.0, 0.0, 400.0], [1200.0, 500.0, 0.0]),
+        perspectiva([-500.0, 300.0, 450.0], [900.0, -600.0, 0.0]),
+        perspectiva([600.0, -700.0, 380.0], [-1000.0, 800.0, 0.0]),
+    ]
+}
+
+/// Algum canto da base (z = 0 ou 1 mm) está atrás do plano do olho: a condição do defeito.
+fn ha_canto_da_base_atras_do_olho(cam: &CameraVista) -> bool {
+    let frente = menos(cam.alvo, cam.olho);
+    [-1200.0, 1200.0].iter().any(|&x| {
+        [-1200.0, 1200.0].iter().any(|&y| {
+            [0.0, 1.0].iter().any(|&z| {
+                let d = menos([x, y, z], cam.olho);
+                d[0] * frente[0] + d[1] * frente[1] + d[2] * frente[2] < 0.0
+            })
+        })
+    })
+}
+
+/// Pixel (x, y) de `p` na tela, ou `None` se `p` não cai dentro da imagem de teste.
+fn pixel_na_tela(cam: &CameraVista, p: [f64; 3]) -> Option<(u32, u32)> {
+    let (w, h) = (
+        f64::from(LARGURA_DA_SOBRE_PISO),
+        f64::from(ALTURA_DA_SOBRE_PISO),
+    );
+    let (px, py, _) = cam.projetar(p, w, h)?;
+    if !(0.0..w).contains(&px) || !(0.0..h).contains(&py) {
+        return None;
+    }
+    Some((px as u32, py as u32))
+}
+
+/// Grade (x, y) sobre a base da caixa grande que a câmera vê nas duas bases, 0 e 1 mm: a mesma
+/// lista para os dois lados da comparação.
+fn grade_da_obra(cam: &CameraVista) -> Vec<(f64, f64)> {
+    (0..=56u32)
+        .flat_map(|i| {
+            (0..=56u32).map(move |j| (-1100.0 + 40.0 * f64::from(i), -1100.0 + 40.0 * f64::from(j)))
+        })
+        .filter(|&(x, y)| {
+            pixel_na_tela(cam, [x, y, 0.0]).is_some() && pixel_na_tela(cam, [x, y, 1.0]).is_some()
+        })
+        .collect()
+}
+
+/// Pontos da grade com a base em `base` que não saem com a cor da tampa. Devolve
+/// `(errados, tampas, pontos)`, com a mesma regra de `pontos_da_tampa_errados` (o traço da
+/// aresta não conta, pelo quadro em "Só arestas").
+fn pontos_da_obra_errados(
+    r: &mut Renderizador,
+    cam: &CameraVista,
+    chapa: bool,
+    base: f64,
+    modo: ModoVista,
+    grade: &[(f64, f64)],
+) -> (u32, u32, u32) {
+    r.definir_cena(cena_obra_grande(chapa, base), cam.alvo);
+    r.definir_corte(Some(PlanoDeCorte::horizontal(300.0)));
+    let opcoes = |modo| OpcoesDesenho {
+        modo,
+        fundo: FUNDO_MAQUETE,
+        ..Default::default()
+    };
+    r.desenhar(
+        cam,
+        &opcoes(modo),
+        LARGURA_DA_SOBRE_PISO,
+        ALTURA_DA_SOBRE_PISO,
+    );
+    let img = r.ler_imagem_cor().unwrap();
+    r.desenhar(
+        cam,
+        &opcoes(ModoVista::SoArestas),
+        LARGURA_DA_SOBRE_PISO,
+        ALTURA_DA_SOBRE_PISO,
+    );
+    let so_arestas = r.ler_imagem_cor().unwrap();
+    let fundo = [FUNDO_MAQUETE[0], FUNDO_MAQUETE[1], FUNDO_MAQUETE[2]];
+    let (mut errados, mut tampas, mut pontos) = (0, 0, 0);
+    for &(x, y) in grade {
+        let (px, py) = pixel_na_tela(cam, [x, y, base])
+            .expect("o ponto vale nas duas bases, ver grade_da_obra");
+        let o = ((py * LARGURA_DA_SOBRE_PISO + px) * 4) as usize;
+        pontos += 1;
+        let cor = [img.dados[o], img.dados[o + 1], img.dados[o + 2]];
+        let sem_traco = [
+            so_arestas.dados[o],
+            so_arestas.dados[o + 1],
+            so_arestas.dados[o + 2],
+        ];
+        if perto_da_tampa(cor) {
+            tampas += 1;
+        } else if sem_traco == fundo {
+            errados += 1;
+        }
+    }
+    (errados, tampas, pontos)
+}
+
+/// Câmera dentro da obra, com a base da caixa grande atrás do olho e o piso cruzando o plano da
+/// câmera: a tampa (face de trás da base) tem de sair com a cor da tampa em todo ponto da grade,
+/// com a base em 0 e em 1 mm, nos dois modos e com e sem chapa. Com a faixa de profundidade
+/// errada, os vértices atrás do olho empurram a tampa para longe e a cor do piso ganha.
+#[test]
+fn tampa_de_caixa_grande_com_camera_dentro_da_obra_nao_pega_a_cor_do_piso() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    let mut falhas = Vec::new();
+    for chapa in [false, true] {
+        for modo in modos_sobre_o_piso() {
+            for (k, cam) in cameras_dentro_da_obra().iter().enumerate() {
+                assert!(
+                    ha_canto_da_base_atras_do_olho(cam),
+                    "a câmera {k} não tem canto da base atrás do olho: o teste não exerce o defeito"
+                );
+                let grade = grade_da_obra(cam);
+                let (errados_1mm, tampas_1mm, pontos) =
+                    pontos_da_obra_errados(&mut r, cam, chapa, 1.0, modo, &grade);
+                let (errados, tampas, _) =
+                    pontos_da_obra_errados(&mut r, cam, chapa, 0.0, modo, &grade);
+                let rotulo = format!(
+                    "chapa={chapa} modo={modo:?} camera={k}: de {pontos} pontos, base 0 errados \
+                     {errados} (tampa {tampas}), base 1 mm errados {errados_1mm} (tampa {tampas_1mm})"
+                );
+                assert!(pontos > 0, "a câmera não viu a base da caixa: {rotulo}");
+                assert!(
+                    tampas_1mm > 0,
+                    "a tampa não aparece nos pontos da grade: {rotulo}"
+                );
+                if errados > 0 || errados_1mm > 0 {
+                    falhas.push(rotulo);
+                }
+            }
+        }
+    }
+    assert!(
+        falhas.is_empty(),
+        "pontos da tampa com cor do piso (limite zero):\n{}",
+        falhas.join("\n")
+    );
+}

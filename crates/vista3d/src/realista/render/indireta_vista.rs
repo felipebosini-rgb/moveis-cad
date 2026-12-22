@@ -785,8 +785,6 @@ pub(in crate::realista) struct PlanoIndireta {
     pub linhas: u32,
 }
 
-/// Os rebatimentos do caminho de luz **na vista** (P2): `rebatimentos_da_previa` (hoje 3, igual à
-/// referência), limitado de 1 a 8.
 /// A cena que vai para a BVH da luz indireta: a mesma superfície que o desenho monta. Com objeto a demolir (o
 /// afastamento de 2 mm do desenho, BLOQ-1 da revisão do PR 3), é a cópia de `montagem::cena_do_desenho`; sem
 /// afastamento, a própria cena. Assim a luz indireta não sombreia a face que o desenho pôs à frente.
@@ -797,6 +795,8 @@ fn cena_para_a_bvh(cena: &Arc<CenaVista>) -> Arc<CenaVista> {
     }
 }
 
+/// Os rebatimentos do caminho de luz **na vista** (P2): `rebatimentos_da_previa` (hoje 3, igual à
+/// referência), limitado de 1 a 8.
 fn rebatimentos_da_vista(o: &OpcoesRealista) -> u32 {
     o.rebatimentos_da_previa.clamp(1, 8)
 }

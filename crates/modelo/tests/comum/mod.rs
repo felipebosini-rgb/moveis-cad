@@ -1057,6 +1057,7 @@ pub fn dobradica_aplicada() -> FerragemAplicada {
 
 pub fn objeto_malha() -> ObjetoMalha {
     ObjetoMalha {
+        parametrico: None,
         ambiente: id(COZINHA),
         recurso: id(MALHA_GLB),
         nome: "Geladeira".into(),

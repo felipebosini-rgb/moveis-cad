@@ -203,6 +203,7 @@ fn adicionar_bloco_glb(
             let mut ids = Vec::with_capacity(copias);
             for k in 0..copias {
                 let id_obj = tx.inserir(ObjetoMalha {
+                    parametrico: None,
                     nome: nome_bloco.to_owned(),
                     recurso: id_rec,
                     posicao: Transformacao::translacao(k as f64 * 500.0, 0.0, 0.0),
@@ -348,6 +349,7 @@ fn aceite_2_cena_acima_de_8m_bate_exatamente_com_excesso_de_malha() {
                     hash,
                 });
                 let id_obj = tx.inserir(ObjetoMalha {
+                    parametrico: None,
                     nome: nome.to_owned(),
                     recurso: id_rec,
                     posicao: Transformacao::identidade(),
@@ -611,6 +613,7 @@ fn faixas_de_peso_e_partes_ocultas_e_quarentena() {
                 hash: "d".repeat(64),
             });
             let id_obj = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 nome: "Escultura".to_owned(),
                 recurso: id_rec,
                 posicao: Transformacao::identidade(),
@@ -674,6 +677,7 @@ fn bloco_inteiro_em_quarentena_nao_pesa_mesmo_sem_cena_montada() {
                 hash: "e".repeat(64),
             });
             let id_obj = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 nome: "Isolado".to_owned(),
                 recurso: id_rec,
                 posicao: Transformacao::identidade(),

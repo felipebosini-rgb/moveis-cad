@@ -823,6 +823,10 @@ impl Sessao {
                     {
                         m.recurso_original = Some(recurso_anterior);
                     }
+                    if recurso_anterior != novo_recurso {
+                        // A malha deixou de ser a gerada: a receita sai.
+                        m.parametrico = None;
+                    }
                     m.recurso = novo_recurso;
                     if limpar_mm_por_unidade {
                         m.mm_por_unidade = None;
@@ -1139,6 +1143,10 @@ impl Sessao {
                         && recurso_anterior != novo_recurso
                     {
                         m.recurso_original = Some(recurso_anterior);
+                    }
+                    if recurso_anterior != novo_recurso {
+                        // A malha mudou: a receita de eletrodoméstico gerado não vale mais.
+                        m.parametrico = None;
                     }
                     m.recurso = novo_recurso;
                     // GLB está em metros: a unidade do OBJ/DXF original não vale mais no bloco.

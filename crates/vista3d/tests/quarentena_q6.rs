@@ -162,6 +162,7 @@ fn bloco_em_quarentena_zero_triangulos_em_cena_bvh_e_caixa_laranja_selecionavel(
                 nome_original: "hostil.glb".into(),
             });
             let id = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: "Sofá Isolado".into(),
@@ -250,6 +251,7 @@ fn partes_em_quarentena_omitidas_com_caixa_laranja_da_impressao() {
                 nome_original: "parcial.glb".into(),
             });
             let id = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: "Aparador Parcial".into(),
@@ -316,6 +318,7 @@ fn vidro_b08_vira_vidro_transparente_e_sem_vidro_fica_igual() {
                 nome_original: "mesa_vidro.glb".into(),
             });
             let id = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: "Mesa de Vidro".into(),
@@ -429,6 +432,7 @@ fn realista_fase_a_e_passes_ia_iguais_com_bloco_nan_e_x1000_em_quarentena() {
                 nome_original: "referencia.glb".into(),
             });
             tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb_id,
                 recurso: rec,
                 nome: "Bloco Saudável".into(),
@@ -464,6 +468,7 @@ fn realista_fase_a_e_passes_ia_iguais_com_bloco_nan_e_x1000_em_quarentena() {
                 nome_original: "x1000.glb".into(),
             });
             let id1 = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb_id,
                 recurso: r1,
                 nome: "Bloco NaN".into(),
@@ -483,6 +488,7 @@ fn realista_fase_a_e_passes_ia_iguais_com_bloco_nan_e_x1000_em_quarentena() {
                 laudo: None,
             });
             let id2 = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb_id,
                 recurso: r2,
                 nome: "Bloco x1000".into(),

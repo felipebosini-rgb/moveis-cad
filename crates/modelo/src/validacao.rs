@@ -47,8 +47,8 @@ use crate::livre::{
     MAX_ELEMENTOS_DO_MODELO_LIVRE, MAX_PROFUNDIDADE_DO_MODELO_LIVRE, ObjetoLivre, Secao,
 };
 use crate::malha::{
-    ChaveDoLaudo, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO,
-    MM_POR_UNIDADE_MINIMO, ObjetoMalha, Quarentena,
+    ChaveDoLaudo, DefeitoParametrico, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS,
+    MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha, ObjetoParametrico, Quarentena,
 };
 use crate::medida::Medida;
 use crate::movel::Movel;
@@ -753,6 +753,42 @@ fn partes_ocultas(o: IdQualquer, m: &ObjetoMalha) -> R {
         }
     }
     Ok(())
+}
+
+/// A receita de um eletrodoméstico gerado por código: medidas finitas nos limites do tipo, folga
+/// finita na faixa aceita e bocas que o tipo tem (ver [`ObjetoParametrico::defeito`]).
+fn receita_parametrica(o: IdQualquer, receita: &ObjetoParametrico) -> R {
+    let Some(defeito) = receita.defeito() else {
+        return Ok(());
+    };
+    Err(match defeito {
+        DefeitoParametrico::NaoFinito { campo } => Erro::NumeroInvalido {
+            objeto: o,
+            campo: format!("parametrico.{campo}"),
+        },
+        DefeitoParametrico::ForaDaFaixa {
+            campo,
+            minimo,
+            maximo,
+        } => Erro::ForaDaFaixa {
+            objeto: o,
+            campo: format!("parametrico.{campo}"),
+            minimo,
+            maximo,
+        },
+        DefeitoParametrico::BocasNaoAceitas { aceitas } => {
+            let texto = aceitas
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            Erro::ValorNaoAceito {
+                objeto: o,
+                campo: "parametrico.tipo.bocas".to_owned(),
+                aceitos: texto,
+            }
+        }
+    })
 }
 
 /// Valida os campos de quarentena e laudo de um objeto de malha.
@@ -2581,6 +2617,9 @@ impl Validador<'_> {
             }
             partes_ocultas(o, m)?;
             quarentena_e_laudo(o, m)?;
+            if let Some(receita) = &m.parametrico {
+                receita_parametrica(o, receita)?;
+            }
             if let Some(dicas) = &m.dicas {
                 obra(o, "dicas.comprimento", dicas.comprimento)?;
                 obra(o, "dicas.largura", dicas.largura)?;

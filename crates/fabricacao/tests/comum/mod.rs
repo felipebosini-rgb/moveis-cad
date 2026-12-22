@@ -465,6 +465,7 @@ pub fn cadastro_de_maquina() -> fabricacao::ConfigMaquina {
             area_da_peca_pequena: 0,
             pele: mm(0.0),
         }),
+        gcode: None,
     }
 }
 

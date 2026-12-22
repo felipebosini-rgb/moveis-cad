@@ -1,9 +1,10 @@
 //! Perfil de máquina: o cadastro da mesa, das ferramentas e da troca automática de uma máquina
 //! CNC (o campo [`Perfil::maquina`](crate::perfil::Perfil)).
 //!
-//! **Este PR só cadastra e valida.** Nenhuma saída lê estes dados ainda: o nesting vai usar o
-//! diâmetro da fresa de contorno ([`ConfigMaquina::fresa_de_contorno`]) e a trajetória vai usar
-//! o resto. Por isso nenhum arquivo gerado muda.
+//! Quem lê estes dados: o arranjo livre do plano de corte (o diâmetro da fresa de contorno, ver
+//! [`ConfigMaquina::fresa_de_contorno`]), a trajetória ([`crate::trajetoria`]: mesa, ferramentas e
+//! [`ConfigCorte`]) e o G-code ([`crate::saida_gcode`]: também o [`ConfigGcode`]). O arquivo `.axmaq`
+//! ([`crate::arquivo_de_maquina`]) leva este cadastro de um computador a outro.
 //!
 //! # Relação com a usinagem do perfil
 //!
@@ -12,12 +13,12 @@
 //! - `usinagem.brocas`, `usinagem.profundidade_maxima` e `usinagem.alivio_de_canto` (em
 //!   [`ConfigUsinagem`](crate::perfil::ConfigUsinagem)) continuam mandando no DXF por peça e nas
 //!   travas `FB004` e `FB005`. Nada deste módulo muda essas saídas;
-//! - `maquina` descreve a máquina (mesa, ferramentas, magazine). O DXF e as travas ainda não o
-//!   consultam.
+//! - `maquina` descreve a máquina (mesa, ferramentas, magazine). O DXF por peça e as travas dele não
+//!   o consultam.
 //!
 //! Por isso um perfil pode ter uma broca em `usinagem.brocas` que não está em
-//! `maquina.ferramentas`, e hoje isso não gera erro. Quando o PR 3 passar a usar `maquina`, a
-//! regra de coerência entre os dois será decidida ali.
+//! `maquina.ferramentas`: a lista e o DXF saem, e a trajetória diz `FB020` se nenhuma ferramenta
+//! serve ao furo.
 //!
 //! # Unidades e limites
 //!
@@ -60,6 +61,9 @@ pub struct ConfigMaquina {
     /// não inventa valores para isso.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corte: Option<ConfigCorte>,
+    /// Dialeto do G-code desta máquina (ver [`crate::gcode`]). Ausente = a máquina não gera G-code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gcode: Option<ConfigGcode>,
 }
 
 /// Maior distância horizontal da rampa de entrada, em mm.
@@ -217,6 +221,404 @@ impl ConfigMaquina {
     }
 }
 
+/// Maior linha de um modelo de G-code, em caracteres.
+pub const LINHA_GCODE_MAXIMA: usize = 120;
+/// Mais linhas que uma lista de modelo (`inicio`, `troca`, `fim_da_ferramenta` ou `fim`) pode ter.
+pub const LINHAS_POR_LISTA_MAXIMO: usize = 100;
+/// Maior extensão do arquivo de G-code, em caracteres.
+pub const EXTENSAO_GCODE_MAXIMA: usize = 8;
+
+/// Dialeto do G-code da máquina: cada linha é um modelo com variáveis entre chaves, e o gerador
+/// (ver [`crate::gcode`]) só troca as variáveis pelos números. Nenhum texto do projeto entra num
+/// modelo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigGcode {
+    /// Extensão do arquivo, sem ponto: de 1 a 8 caracteres `a-z 0-9`.
+    pub extensao: String,
+    pub fim_de_linha: FimDeLinha,
+    /// Casas depois do ponto nos números: 2 ou 3.
+    pub casas_decimais: u8,
+    pub arcos: ModoDosArcos,
+    pub comentarios: EstiloDeComentario,
+    /// Altura das viagens longas, acima do topo da chapa como a `altura_segura` da mesa, e nunca menor
+    /// que ela: até o primeiro corte depois de cada troca, e do último corte até a troca seguinte ou o
+    /// fim. Nessas viagens a ferramenta passa por cima de batente, pinça e magazine, que a altura segura
+    /// (medida só sobre a chapa) não conhece.
+    pub altura_de_troca: Medida,
+    /// A palavra T sozinha já troca a ferramenta, sem M6. Não é escrito quando falso.
+    #[serde(default, skip_serializing_if = "nao")]
+    pub troca_so_com_t: bool,
+    /// Linhas antes do programa. Se a primeira é `%`, ela sai antes dos comentários; em qualquer outro
+    /// lugar a linha `%` é recusada (menos no fim do `fim`), porque há comandos que param de ler o
+    /// arquivo nela.
+    pub inicio: Vec<String>,
+    /// Troca de ferramenta: precisa de `{t}` e `{rpm}` em alguma linha.
+    pub troca: Vec<String>,
+    pub fim_da_ferramenta: Vec<String>,
+    /// Linhas do fim do programa: precisa de pelo menos uma. A última pode ser `%`, depois do M30 (ou
+    /// M2): alguns comandos a pedem para fechar o arquivo.
+    pub fim: Vec<String>,
+    pub rapido_z: String,
+    pub rapido_xy: String,
+    pub corte: String,
+    pub arco_horario: String,
+    pub arco_anti_horario: String,
+}
+
+/// Fim de linha do arquivo de G-code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FimDeLinha {
+    /// Retorno de carro e avanço de linha.
+    Crlf,
+    /// Só avanço de linha.
+    Lf,
+}
+
+/// Como os arcos vão para o programa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModoDosArcos {
+    /// Arco de verdade (G2/G3) com o centro em I e J, a partir do ponto inicial.
+    CentroRelativo,
+    /// O arco vira uma sequência de retas, sem G2/G3.
+    SoRetas,
+}
+
+/// Como os comentários saem no programa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EstiloDeComentario {
+    /// `(texto)`.
+    Parenteses,
+    /// `; texto`.
+    PontoEVirgula,
+    /// Nenhum comentário.
+    Nenhum,
+}
+
+fn nao(valor: &bool) -> bool {
+    !*valor
+}
+
+impl ConfigGcode {
+    /// Ponto de partida genérico, marcado "não validado": não é o dialeto de nenhum fabricante, e
+    /// só vira programa de máquina depois de testado no ar e em material de sacrifício.
+    ///
+    /// O `inicio` diz tudo o que o programa anterior pode ter deixado ligado, até o fuso (`M5`). A
+    /// origem (`G54` a `G59`) não entra: vale a que estiver ativa na máquina.
+    ///
+    /// O `G43` (compensação do comprimento da ferramenta) fica porque, quando a máquina precisa dele e
+    /// ele falta, a ponta vai à altura errada. Onde ele não é conhecido, a máquina costuma parar com
+    /// alarme, mas isso depende do comando. Ele também exige a tabela H preenchida: com o H vazio ou
+    /// velho, a ponta vai à altura errada, para baixo ou para cima. Sem troca automática, com o Z zerado
+    /// na própria ferramenta, a linha do `G43` deve sair do modelo.
+    ///
+    /// A altura de troca (50 mm) é um palpite: o programa não conhece o curso do Z da máquina.
+    ///
+    /// A espera do fuso até pegar rotação (`G4`) não entra aqui: a unidade do `P` muda de comando
+    /// para comando, então ela tem de ser posta no modelo da máquina.
+    pub fn generico() -> ConfigGcode {
+        fn linhas(itens: &[&str]) -> Vec<String> {
+            itens.iter().map(|item| (*item).to_owned()).collect()
+        }
+        ConfigGcode {
+            extensao: "nc".to_owned(),
+            fim_de_linha: FimDeLinha::Crlf,
+            casas_decimais: 3,
+            arcos: ModoDosArcos::CentroRelativo,
+            comentarios: EstiloDeComentario::Parenteses,
+            altura_de_troca: Medida::de_um(50_000),
+            troca_so_com_t: false,
+            inicio: linhas(&["G21", "G17", "G90", "G94", "G40", "G49", "G80", "M5"]),
+            troca: linhas(&["M6 T{t}", "G43 H{t}", "S{rpm} M3"]),
+            fim_da_ferramenta: linhas(&["M5"]),
+            fim: linhas(&["G0 X0 Y0", "M30"]),
+            rapido_z: "G0 Z{z}".to_owned(),
+            rapido_xy: "G0 X{x} Y{y}".to_owned(),
+            corte: "G1 X{x} Y{y} Z{z} F{f}".to_owned(),
+            arco_horario: "G2 X{x} Y{y} Z{z} I{i} J{j} F{f}".to_owned(),
+            arco_anti_horario: "G3 X{x} Y{y} Z{z} I{i} J{j} F{f}".to_owned(),
+        }
+    }
+}
+
+/// Variáveis aceitas nas linhas de início, fim e fim da ferramenta.
+const VARS_SEQUENCIA: &[&str] = &["z_seguro", "z_de_troca", "espessura"];
+/// Variáveis aceitas na troca: as de sequência, mais a ferramenta e a rotação.
+const VARS_TROCA: &[&str] = &["z_seguro", "z_de_troca", "espessura", "t", "rpm"];
+
+/// Uma variável `{nome}` de um modelo, e o caractere que vem logo antes dela.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VariavelDoModelo {
+    nome: String,
+    antes: Option<char>,
+}
+
+/// As letras de endereço em que a variável pode entrar. Vazio = em qualquer lugar.
+fn letras_da_variavel(nome: &str) -> &'static [char] {
+    match nome {
+        "x" => &['X'],
+        "y" => &['Y'],
+        "z" | "z_seguro" | "z_de_troca" => &['Z'],
+        "i" => &['I'],
+        "j" => &['J'],
+        "f" => &['F'],
+        "t" => &['T', 'H'],
+        "rpm" => &['S'],
+        _ => &[],
+    }
+}
+
+/// As variáveis `{nome}` de um modelo, na ordem. Erro se alguma chave está mal fechada.
+fn variaveis_do_modelo(modelo: &str) -> Result<Vec<VariavelDoModelo>, String> {
+    let mut nomes = Vec::new();
+    let mut atual: Option<VariavelDoModelo> = None;
+    let mut antes = None;
+    for c in modelo.chars() {
+        if let Some(variavel) = atual.as_mut() {
+            match c {
+                '}' => {
+                    nomes.push(variavel.clone());
+                    atual = None;
+                }
+                '{' => return Err("chave `{` dentro de outra chave".to_owned()),
+                _ => variavel.nome.push(c),
+            }
+        } else {
+            match c {
+                '{' => {
+                    atual = Some(VariavelDoModelo {
+                        nome: String::new(),
+                        antes,
+                    });
+                }
+                '}' => return Err("chave `}` sem `{` antes".to_owned()),
+                _ => {}
+            }
+        }
+        antes = Some(c);
+    }
+    if atual.is_some() {
+        return Err("chave `{` sem `}`".to_owned());
+    }
+    Ok(nomes)
+}
+
+/// Confere uma linha de modelo: caracteres, tamanho, variáveis aceitas e a letra de cada uma. Devolve
+/// os nomes das variáveis achadas, ou `None` quando a linha é comprida demais (aí não se confere mais
+/// nada nela) ou a chave está mal fechada.
+fn conferir_linha(
+    campo: &str,
+    modelo: &str,
+    aceitas: &[&str],
+    erros: &mut Vec<ErroPerfil>,
+) -> Option<Vec<String>> {
+    let tamanho = modelo.chars().count();
+    if tamanho > LINHA_GCODE_MAXIMA {
+        erros.push(erro(
+            campo,
+            format!("a linha tem {tamanho} caracteres: use até {LINHA_GCODE_MAXIMA}"),
+        ));
+        return None;
+    }
+    if !modelo.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        erros.push(erro(
+            campo,
+            "use só caracteres ASCII imprimíveis: sem acento, tabulação ou quebra de linha",
+        ));
+    }
+    let variaveis = match variaveis_do_modelo(modelo) {
+        Ok(variaveis) => variaveis,
+        Err(motivo) => {
+            erros.push(erro(campo, motivo));
+            return None;
+        }
+    };
+    let permitidas: Vec<String> = aceitas.iter().map(|v| format!("{{{v}}}")).collect();
+    for VariavelDoModelo { nome, antes } in &variaveis {
+        if !aceitas.contains(&nome.as_str()) {
+            erros.push(erro(
+                campo,
+                format!(
+                    "variável `{{{nome}}}` desconhecida neste campo: use {}",
+                    permitidas.join(" ")
+                ),
+            ));
+            continue;
+        }
+        // Sem a letra colada, o número sairia grudado em outro (`X{x}{y}`) ou solto na linha, e a
+        // máquina leria outra medida.
+        let letras = letras_da_variavel(nome);
+        let na_letra = antes.is_some_and(|c| letras.contains(&c.to_ascii_uppercase()));
+        if !letras.is_empty() && !na_letra {
+            let letras: Vec<String> = letras.iter().map(char::to_string).collect();
+            erros.push(erro(
+                campo,
+                format!(
+                    "a variável `{{{nome}}}` tem de vir logo depois da letra {}, sem espaço",
+                    letras.join(" ou ")
+                ),
+            ));
+        }
+    }
+    Some(variaveis.into_iter().map(|v| v.nome).collect())
+}
+
+/// Confere um modelo de um movimento: cada variável dele aparece exatamente uma vez.
+fn conferir_movimento(campo: &str, modelo: &str, exigidas: &[&str], erros: &mut Vec<ErroPerfil>) {
+    let Some(nomes) = conferir_linha(campo, modelo, exigidas, erros) else {
+        return;
+    };
+    for exigida in exigidas {
+        let vezes = nomes.iter().filter(|n| n.as_str() == *exigida).count();
+        if vezes != 1 {
+            erros.push(erro(
+                campo,
+                format!("o modelo precisa de `{{{exigida}}}` exatamente uma vez (tem {vezes})"),
+            ));
+        }
+    }
+}
+
+/// Confere as linhas de uma lista (`Vec`): cada uma pelo mesmo critério, e linha vazia é permitida.
+/// Devolve as variáveis de todas as linhas, ou `None` quando a lista ou uma linha não foi lida inteira:
+/// dali não se conclui que falta uma variável.
+fn conferir_lista(
+    campo: &str,
+    linhas: &[String],
+    aceitas: &[&str],
+    erros: &mut Vec<ErroPerfil>,
+) -> Option<Vec<String>> {
+    if linhas.len() > LINHAS_POR_LISTA_MAXIMO {
+        erros.push(erro(
+            campo,
+            format!(
+                "a lista tem {} linhas: use até {LINHAS_POR_LISTA_MAXIMO}",
+                linhas.len()
+            ),
+        ));
+        return None;
+    }
+    let mut achadas = Some(Vec::new());
+    for (i, linha) in linhas.iter().enumerate() {
+        match conferir_linha(&format!("{campo}[{i}]"), linha, aceitas, erros) {
+            Some(nomes) => {
+                if let Some(achadas) = achadas.as_mut() {
+                    achadas.extend(nomes);
+                }
+            }
+            None => achadas = None,
+        }
+    }
+    achadas
+}
+
+/// A linha tem M2 ou M30 fora de comentário: é onde o programa acaba.
+fn acaba_o_programa(linha: &str) -> bool {
+    let mut dentro = false;
+    let mut comando = String::new();
+    for c in linha.chars() {
+        match c {
+            '(' => dentro = true,
+            ')' => dentro = false,
+            ';' if !dentro => break,
+            _ if dentro || c.is_whitespace() => {}
+            _ => comando.push(c.to_ascii_uppercase()),
+        }
+    }
+    comando.split('M').skip(1).any(|resto| {
+        let numero: String = resto.chars().take_while(char::is_ascii_digit).collect();
+        matches!(numero.trim_start_matches('0'), "2" | "30")
+    })
+}
+
+/// Confere o dialeto do G-code (`maquina.gcode`): faixas, variáveis por campo, caracteres e tamanho
+/// das linhas. A `mesa` dá a altura segura, abaixo da qual a de troca não pode ficar. Chamada por
+/// [`validar`] e pelo gerador (ver [`crate::gcode`]).
+pub(crate) fn validar_gcode(g: &ConfigGcode, mesa: &Mesa, erros: &mut Vec<ErroPerfil>) {
+    let campo = |nome: &str| format!("maquina.gcode.{nome}");
+    let extensao_ok = (1..=EXTENSAO_GCODE_MAXIMA).contains(&g.extensao.len())
+        && g.extensao
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if !extensao_ok {
+        erros.push(erro(
+            &campo("extensao"),
+            format!("use de 1 a {EXTENSAO_GCODE_MAXIMA} letras minúsculas ou dígitos, sem ponto"),
+        ));
+    }
+    if !(2..=3).contains(&g.casas_decimais) {
+        erros.push(erro(&campo("casas_decimais"), "use 2 ou 3 casas decimais"));
+    }
+    if g.altura_de_troca < mesa.altura_segura || g.altura_de_troca.mm() > ALTURA_SEGURA_MAXIMA_MM {
+        erros.push(erro(
+            &campo("altura_de_troca"),
+            format!(
+                "use da altura segura da mesa ({} mm) até {ALTURA_SEGURA_MAXIMA_MM} mm, acima do topo da chapa",
+                mesa.altura_segura.mm()
+            ),
+        ));
+    }
+    conferir_lista(&campo("inicio"), &g.inicio, VARS_SEQUENCIA, erros);
+    let troca = conferir_lista(&campo("troca"), &g.troca, VARS_TROCA, erros);
+    if troca.is_some_and(|v| !["t", "rpm"].iter().all(|n| v.iter().any(|v| v == n))) {
+        erros.push(erro(
+            &campo("troca"),
+            "a troca precisa de `{t}` e de `{rpm}` em alguma linha",
+        ));
+    }
+    conferir_lista(
+        &campo("fim_da_ferramenta"),
+        &g.fim_da_ferramenta,
+        VARS_SEQUENCIA,
+        erros,
+    );
+    conferir_lista(&campo("fim"), &g.fim, VARS_SEQUENCIA, erros);
+    if g.fim.iter().all(|linha| linha.trim().is_empty()) {
+        erros.push(erro(&campo("fim"), "o fim precisa de pelo menos uma linha"));
+    }
+    for (nome, linhas) in [
+        ("inicio", &g.inicio),
+        ("troca", &g.troca),
+        ("fim_da_ferramenta", &g.fim_da_ferramenta),
+        ("fim", &g.fim),
+    ] {
+        // Lista comprida demais já é erro, e nada dela se confere.
+        if linhas.len() > LINHAS_POR_LISTA_MAXIMO {
+            continue;
+        }
+        for (i, linha) in linhas.iter().enumerate() {
+            let na_abertura = nome == "inicio" && i == 0;
+            let no_fecho = nome == "fim"
+                && i + 1 == linhas.len()
+                && linhas.iter().take(i).any(|antes| acaba_o_programa(antes));
+            if linha.trim() == "%" && !(linha == "%" && (na_abertura || no_fecho)) {
+                erros.push(erro(
+                    &campo(&format!("{nome}[{i}]")),
+                    "a linha `%` só pode ser a primeira do início ou a última do fim, depois do M30, e sem espaços",
+                ));
+            }
+        }
+    }
+    conferir_movimento(&campo("rapido_z"), &g.rapido_z, &["z"], erros);
+    conferir_movimento(&campo("rapido_xy"), &g.rapido_xy, &["x", "y"], erros);
+    conferir_movimento(&campo("corte"), &g.corte, &["x", "y", "z", "f"], erros);
+    conferir_movimento(
+        &campo("arco_horario"),
+        &g.arco_horario,
+        &["x", "y", "z", "i", "j", "f"],
+        erros,
+    );
+    conferir_movimento(
+        &campo("arco_anti_horario"),
+        &g.arco_anti_horario,
+        &["x", "y", "z", "i", "j", "f"],
+        erros,
+    );
+}
+
 fn erro(campo: &str, mensagem: impl Into<String>) -> ErroPerfil {
     ErroPerfil {
         campo: campo.to_owned(),
@@ -231,6 +633,9 @@ pub(crate) fn validar(cfg: &ConfigMaquina, erros: &mut Vec<ErroPerfil>) {
     validar_mesa(&cfg.mesa, erros);
     if let Some(corte) = &cfg.corte {
         validar_corte(corte, &cfg.mesa, erros);
+    }
+    if let Some(gcode) = &cfg.gcode {
+        validar_gcode(gcode, &cfg.mesa, erros);
     }
     if cfg.ferramentas.is_empty() {
         erros.push(erro(
@@ -455,6 +860,7 @@ mod testes {
             troca_automatica: true,
             ferramentas,
             corte: None,
+            gcode: None,
         }
     }
 
@@ -1079,5 +1485,470 @@ mod testes {
         assert_eq!(campos_de(&m), ["maquina.corte.pele"]);
         m.corte.as_mut().unwrap().pele = mm(-0.1);
         assert_eq!(campos_de(&m), ["maquina.corte.pele"]);
+    }
+
+    fn com_gcode(g: ConfigGcode) -> ConfigMaquina {
+        let mut m = base();
+        m.gcode = Some(g);
+        m
+    }
+
+    /// Só erros no campo `campo` (pode haver mais de um), e pelo menos um.
+    fn so_em(cfg: &ConfigMaquina, campo: &str) -> bool {
+        let campos = campos_de(cfg);
+        !campos.is_empty() && campos.iter().all(|c| c == campo)
+    }
+
+    /// Modelo de `G1` com as variáveis do corte, completado com espaços até `tam` caracteres.
+    fn linha_de(tam: usize) -> String {
+        let mut linha = String::from("G1 X{x} Y{y} Z{z} F{f}");
+        while linha.len() < tam {
+            linha.push(' ');
+        }
+        linha
+    }
+
+    #[test]
+    fn generico_tem_o_padrao_do_contrato_e_passa_na_validacao() {
+        let g = ConfigGcode::generico();
+        assert_eq!(g.extensao, "nc");
+        assert_eq!(g.fim_de_linha, FimDeLinha::Crlf);
+        assert_eq!(g.casas_decimais, 3);
+        assert_eq!(g.arcos, ModoDosArcos::CentroRelativo);
+        assert_eq!(g.comentarios, EstiloDeComentario::Parenteses);
+        assert!(!g.troca_so_com_t);
+        assert_eq!(
+            g.inicio,
+            ["G21", "G17", "G90", "G94", "G40", "G49", "G80", "M5"]
+        );
+        assert_eq!(g.altura_de_troca, um(50_000));
+        assert_eq!(g.troca, ["M6 T{t}", "G43 H{t}", "S{rpm} M3"]);
+        assert_eq!(g.fim_da_ferramenta, ["M5"]);
+        assert_eq!(g.fim, ["G0 X0 Y0", "M30"]);
+        assert_eq!(g.rapido_z, "G0 Z{z}");
+        assert_eq!(g.rapido_xy, "G0 X{x} Y{y}");
+        assert_eq!(g.corte, "G1 X{x} Y{y} Z{z} F{f}");
+        assert_eq!(g.arco_horario, "G2 X{x} Y{y} Z{z} I{i} J{j} F{f}");
+        assert_eq!(g.arco_anti_horario, "G3 X{x} Y{y} Z{z} I{i} J{j} F{f}");
+        assert!(aceita(&com_gcode(g)));
+        assert!(aceita(&base()));
+    }
+
+    #[test]
+    fn extensao_de_1_a_8_letras_minusculas_e_digitos() {
+        let mut g = ConfigGcode::generico();
+        for ok in ["n", "nc", "tap01", "abcdefgh"] {
+            g.extensao = ok.to_owned();
+            assert!(aceita(&com_gcode(g.clone())), "{ok} é aceita");
+        }
+        for ruim in ["", "abcdefghi", "NC", "a.nc", "n c", "ñ"] {
+            g.extensao = ruim.to_owned();
+            assert!(
+                so_em(&com_gcode(g.clone()), "maquina.gcode.extensao"),
+                "{ruim}"
+            );
+        }
+    }
+
+    #[test]
+    fn casas_decimais_so_2_ou_3() {
+        let mut g = ConfigGcode::generico();
+        for ok in [2u8, 3] {
+            g.casas_decimais = ok;
+            assert!(aceita(&com_gcode(g.clone())), "{ok} é aceita");
+        }
+        for ruim in [0u8, 1, 4, 9] {
+            g.casas_decimais = ruim;
+            assert!(
+                so_em(&com_gcode(g.clone()), "maquina.gcode.casas_decimais"),
+                "{ruim}"
+            );
+        }
+    }
+
+    #[test]
+    fn altura_de_troca_da_altura_segura_ate_500_mm_e_obrigatoria() {
+        // A altura segura do cadastro de teste é 10 mm.
+        let com = |altura: i32| {
+            let mut g = ConfigGcode::generico();
+            g.altura_de_troca = um(altura);
+            com_gcode(g)
+        };
+        for ok in [10_000, 50_000, 500_000] {
+            assert!(aceita(&com(ok)), "{ok}");
+        }
+        for ruim in [0, 9_999, 500_001] {
+            assert!(so_em(&com(ruim), "maquina.gcode.altura_de_troca"), "{ruim}");
+        }
+        let mut v = serde_json::to_value(ConfigGcode::generico()).expect("grava");
+        assert_eq!(v["altura_de_troca"], serde_json::json!(50.0));
+        v.as_object_mut().expect("objeto").remove("altura_de_troca");
+        let erro = serde_json::from_value::<ConfigGcode>(v).expect_err("sem o campo não lê");
+        assert!(erro.to_string().contains("altura_de_troca"), "{erro}");
+    }
+
+    #[test]
+    fn z_de_troca_vale_nas_quatro_listas_e_so_depois_do_z() {
+        let mut g = ConfigGcode::generico();
+        for lista in [&mut g.inicio, &mut g.troca, &mut g.fim_da_ferramenta] {
+            lista.push("G0 Z{z_de_troca}".to_owned());
+        }
+        g.fim.insert(0, "G0 Z{z_de_troca}".to_owned());
+        assert!(aceita(&com_gcode(g.clone())));
+        g.fim[0] = "G0 X{z_de_troca}".to_owned();
+        assert!(so_em(&com_gcode(g.clone()), "maquina.gcode.fim[0]"));
+        g.fim.remove(0);
+        g.rapido_z = "G0 Z{z_de_troca}".to_owned();
+        assert!(so_em(&com_gcode(g), "maquina.gcode.rapido_z"));
+    }
+
+    #[test]
+    fn linha_de_ate_120_caracteres_so_ascii_imprimivel() {
+        let mut g = ConfigGcode::generico();
+        g.corte = linha_de(120);
+        assert!(aceita(&com_gcode(g.clone())), "120 caracteres é o limite");
+        g.corte = linha_de(121);
+        assert!(
+            so_em(&com_gcode(g.clone()), "maquina.gcode.corte"),
+            "121 não passa"
+        );
+        // Espaço (0x20) e til (0x7E) são imprimíveis; DEL, controle, tabulação, quebra e acento não.
+        g.corte = "G1 X{x} Y{y} Z{z} F{f} ~".to_owned();
+        assert!(aceita(&com_gcode(g.clone())));
+        for ruim in [
+            "G1 X{x} Y{y} Z{z} F{f}\u{7f}",
+            "G1 X{x} Y{y} Z{z} F{f}\u{1f}",
+            "G1 X{x} Y{y} Z{z} F{f}\t",
+            "G1 X{x} Y{y} Z{z} F{f}\n",
+            "G1 X{x} Y{y} Z{z} F{f}ç",
+        ] {
+            g.corte = ruim.to_owned();
+            assert!(
+                so_em(&com_gcode(g.clone()), "maquina.gcode.corte"),
+                "{ruim:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn linha_comprida_demais_so_diz_isso() {
+        // O que mais houver de errado nela não se confere: um problema só, mesmo na troca.
+        let mut g = ConfigGcode::generico();
+        g.troca[0] = format!("M6 T{{t}} {}", "{a}ç".repeat(40));
+        let mut erros = Vec::new();
+        validar(&com_gcode(g), &mut erros);
+        assert_eq!(erros.len(), 1, "{erros:?}");
+        assert_eq!(erros[0].campo, "maquina.gcode.troca[0]");
+        assert!(erros[0].mensagem.contains("use até 120"), "{erros:?}");
+    }
+
+    #[test]
+    fn lista_de_modelo_de_ate_100_linhas() {
+        type Lista = fn(&mut ConfigGcode) -> &mut Vec<String>;
+        let listas: [(&str, Lista); 4] = [
+            ("inicio", |g| &mut g.inicio),
+            ("troca", |g| &mut g.troca),
+            ("fim_da_ferramenta", |g| &mut g.fim_da_ferramenta),
+            ("fim", |g| &mut g.fim),
+        ];
+        for (nome, lista) in listas {
+            let mut g = ConfigGcode::generico();
+            lista(&mut g).resize(100, String::new());
+            assert!(aceita(&com_gcode(g.clone())), "{nome}: 100 é o limite");
+            // A 101ª recusa a lista, e o que está nela não vira mais problemas.
+            lista(&mut g).insert(0, "ç".to_owned());
+            let cfg = com_gcode(g);
+            assert!(so_em(&cfg, &format!("maquina.gcode.{nome}")), "{nome}");
+            assert_eq!(campos_de(&cfg).len(), 1, "{nome}");
+        }
+    }
+
+    #[test]
+    fn variavel_desconhecida_ou_chave_mal_fechada_e_recusada() {
+        let mut g = ConfigGcode::generico();
+        for ruim in ["G0 Z{zz}", "G0 Z{z", "G0 Z{z}}", "G0 Z{}", "G0 Z}z{"] {
+            g.rapido_z = ruim.to_owned();
+            assert!(
+                so_em(&com_gcode(g.clone()), "maquina.gcode.rapido_z"),
+                "{ruim}"
+            );
+        }
+        // Variável de outro campo não serve aqui: `{x}` no corte de Z não é aceito.
+        g.rapido_z = "G0 Z{z}".to_owned();
+        g.corte = "G1 X{x} Y{y} Z{z} F{f} {i}".to_owned();
+        assert!(so_em(&com_gcode(g.clone()), "maquina.gcode.corte"));
+        g.corte = "G1 X{x} Y{y} Z{z} F{f} {z_seguro}".to_owned();
+        assert!(so_em(&com_gcode(g.clone()), "maquina.gcode.corte"));
+    }
+
+    #[test]
+    fn movimento_exige_cada_variavel_exatamente_uma_vez() {
+        let mut g = ConfigGcode::generico();
+        g.rapido_z = "G0 Z".to_owned();
+        assert!(
+            so_em(&com_gcode(g.clone()), "maquina.gcode.rapido_z"),
+            "falta {{z}}"
+        );
+        g.rapido_z = "G0 Z{z} Z{z}".to_owned();
+        assert!(
+            so_em(&com_gcode(g.clone()), "maquina.gcode.rapido_z"),
+            "{{z}} duas vezes"
+        );
+        g.rapido_z = "G0 Z{z}".to_owned();
+        assert!(aceita(&com_gcode(g.clone())));
+        g.corte = "G1 X{x} Y{y} Z{z}".to_owned();
+        assert!(
+            so_em(&com_gcode(g.clone()), "maquina.gcode.corte"),
+            "falta F"
+        );
+        g.corte = "G1 X{x} Y{y} Z{z} F{f}".to_owned();
+        g.arco_horario = "G2 X{x} Y{y} Z{z} I{i} F{f}".to_owned();
+        assert!(
+            so_em(&com_gcode(g.clone()), "maquina.gcode.arco_horario"),
+            "falta J"
+        );
+        g.arco_horario = "G2 X{x} Y{y} Z{z} I{i} J{j} F{f}".to_owned();
+        g.rapido_xy = "G0 X{x} Y{y} Z{z}".to_owned();
+        assert!(
+            so_em(&com_gcode(g.clone()), "maquina.gcode.rapido_xy"),
+            "Z não é do rápido XY"
+        );
+    }
+
+    #[test]
+    fn troca_precisa_de_t_e_rpm_em_alguma_linha() {
+        let mut g = ConfigGcode::generico();
+        g.troca = vec![
+            "M6 T{t}".to_owned(),
+            "G43 H{t}".to_owned(),
+            "S3000 M3".to_owned(),
+        ];
+        assert!(
+            so_em(&com_gcode(g.clone()), "maquina.gcode.troca"),
+            "sem {{rpm}}"
+        );
+        g.troca = vec!["M6 T1".to_owned(), "S{rpm} M3".to_owned()];
+        assert!(
+            so_em(&com_gcode(g.clone()), "maquina.gcode.troca"),
+            "sem {{t}}"
+        );
+        g.troca = vec!["M6 T{t}".to_owned(), "S{rpm} M3".to_owned()];
+        assert!(
+            aceita(&com_gcode(g.clone())),
+            "t e rpm em linhas diferentes"
+        );
+    }
+
+    #[test]
+    fn variavel_da_troca_aponta_a_linha_com_o_indice() {
+        let mut g = ConfigGcode::generico();
+        g.troca = vec!["M6 T{t} S{rpm}".to_owned(), "G43 H{t} {x}".to_owned()];
+        assert!(so_em(&com_gcode(g.clone()), "maquina.gcode.troca[1]"));
+        g.troca = vec![
+            "M6 T{t}".to_owned(),
+            "G0 Z{z}".to_owned(),
+            "S{rpm}".to_owned(),
+        ];
+        assert!(so_em(&com_gcode(g.clone()), "maquina.gcode.troca[1]"));
+    }
+
+    #[test]
+    fn fim_precisa_de_pelo_menos_uma_linha_com_texto() {
+        let mut g = ConfigGcode::generico();
+        g.fim = Vec::new();
+        assert!(so_em(&com_gcode(g.clone()), "maquina.gcode.fim"));
+        g.fim = vec![String::new()];
+        assert!(so_em(&com_gcode(g.clone()), "maquina.gcode.fim"));
+        g.fim = vec![String::new(), "M30".to_owned()];
+        assert!(aceita(&com_gcode(g.clone())));
+        g.fim = vec!["M30 {t}".to_owned()];
+        assert!(so_em(&com_gcode(g.clone()), "maquina.gcode.fim[0]"));
+    }
+
+    #[test]
+    fn listas_aceitam_linha_vazia_e_percento_e_as_variaveis_de_sequencia() {
+        let mut g = ConfigGcode::generico();
+        g.inicio = vec![
+            "%".to_owned(),
+            String::new(),
+            "G21 (sobe a Z{z_seguro}, chapa de {espessura})".to_owned(),
+        ];
+        assert!(aceita(&com_gcode(g.clone())));
+        g.fim_da_ferramenta = vec!["M5".to_owned(), String::new()];
+        assert!(aceita(&com_gcode(g.clone())));
+        // `{t}` não é variável de início: a ferramenta ainda não foi trocada.
+        g.inicio = vec!["G21 {t}".to_owned()];
+        assert!(so_em(&com_gcode(g.clone()), "maquina.gcode.inicio[0]"));
+        g.inicio = vec!["G21".to_owned()];
+        g.fim_da_ferramenta = vec!["M5 S{rpm}".to_owned()];
+        assert!(so_em(
+            &com_gcode(g.clone()),
+            "maquina.gcode.fim_da_ferramenta[0]"
+        ));
+    }
+
+    #[test]
+    fn percento_fecha_o_fim_so_depois_do_m30_e_como_ultima_linha() {
+        let com_fim = |fim: &[&str]| {
+            let mut g = ConfigGcode::generico();
+            g.fim = fim.iter().map(|l| (*l).to_owned()).collect();
+            campos_de(&com_gcode(g))
+        };
+        for bom in [
+            &["M30", "%"][..],
+            &["G0 X0 Y0", "M30", "%"],
+            &["g0 x0 y0 m02", "", "%"],
+            &["N90 M 30 (fim)", "%"],
+        ] {
+            assert!(com_fim(bom).is_empty(), "{bom:?}");
+        }
+        for (ruim, campo) in [
+            (&["%"][..], "maquina.gcode.fim[0]"),
+            (&["%", "M30"], "maquina.gcode.fim[0]"),
+            (&["M5", "%"], "maquina.gcode.fim[1]"),
+            (&["(M30)", "%"], "maquina.gcode.fim[1]"),
+            (&["M300", "%"], "maquina.gcode.fim[1]"),
+            (&["M30", "%", ""], "maquina.gcode.fim[1]"),
+        ] {
+            assert_eq!(com_fim(ruim), [campo], "{ruim:?}");
+        }
+    }
+
+    #[test]
+    fn variavel_tem_de_vir_colada_na_letra_dela() {
+        let corte = |modelo: &str| {
+            let mut g = ConfigGcode::generico();
+            g.corte = modelo.to_owned();
+            com_gcode(g)
+        };
+        for bom in [
+            "G1 X{x} Y{y} Z{z} F{f}",
+            "g1x{x}y{y}z{z}f{f}",
+            "G01 F{f} Z{z} Y{y} X{x}",
+        ] {
+            assert!(aceita(&corte(bom)), "{bom}");
+        }
+        for ruim in [
+            "G1 X{x}{y} Z{z} F{f}",
+            "G1 X{y} Y{x} Z{z} F{f}",
+            "G1 X {x} Y{y} Z{z} F{f}",
+            "G1 X-{x} Y{y} Z{z} F{f}",
+            "{x} Y{y} Z{z} F{f}",
+            "G1 X{x} Y{y} Z{z} S{f}",
+        ] {
+            assert!(so_em(&corte(ruim), "maquina.gcode.corte"), "{ruim}");
+        }
+        let troca = |linha: &str| {
+            let mut g = ConfigGcode::generico();
+            g.troca.push(linha.to_owned());
+            campos_de(&com_gcode(g))
+        };
+        assert!(troca("G43 h{t} Z{z_seguro}").is_empty());
+        assert!(troca("(chapa {espessura})").is_empty());
+        for ruim in ["D{t}", "S{t}", "M3 {rpm}", "F{rpm}", "G43 H1 {z_seguro}"] {
+            assert_eq!(troca(ruim), ["maquina.gcode.troca[3]"], "{ruim}");
+        }
+        let mut g = ConfigGcode::generico();
+        g.arco_horario = "G2 X{x} Y{y} Z{z} I{j} J{i} F{f}".to_owned();
+        assert_eq!(
+            campos_de(&com_gcode(g)),
+            ["maquina.gcode.arco_horario", "maquina.gcode.arco_horario"]
+        );
+    }
+
+    #[test]
+    fn percento_no_meio_ou_com_espaco_e_recusado() {
+        type Lista = fn(&mut ConfigGcode) -> &mut Vec<String>;
+        let casos: [(Lista, usize, &str, &str); 6] = [
+            (|g| &mut g.inicio, 1, "%", "maquina.gcode.inicio[1]"),
+            (|g| &mut g.inicio, 0, " %", "maquina.gcode.inicio[0]"),
+            (|g| &mut g.troca, 0, "%", "maquina.gcode.troca[0]"),
+            (
+                |g| &mut g.fim_da_ferramenta,
+                0,
+                "%",
+                "maquina.gcode.fim_da_ferramenta[0]",
+            ),
+            (|g| &mut g.fim, 1, "%", "maquina.gcode.fim[1]"),
+            (|g| &mut g.fim, 2, "% ", "maquina.gcode.fim[2]"),
+        ];
+        for (lista, posicao, linha, campo) in casos {
+            let mut g = ConfigGcode::generico();
+            lista(&mut g).insert(posicao, linha.to_owned());
+            assert_eq!(campos_de(&com_gcode(g)), [campo]);
+        }
+    }
+
+    #[test]
+    fn variaveis_do_modelo_acha_os_nomes_e_recusa_chave_solta() {
+        assert_eq!(
+            variaveis_do_modelo("{f}X{x}Y {y}")
+                .expect("modelo bom")
+                .iter()
+                .map(|v| (v.nome.as_str(), v.antes))
+                .collect::<Vec<_>>(),
+            [("f", None), ("x", Some('X')), ("y", Some(' '))]
+        );
+        assert!(variaveis_do_modelo("G1 X{x").is_err());
+        assert!(variaveis_do_modelo("G1 X}x").is_err());
+        assert!(variaveis_do_modelo("G1 {{x}}").is_err());
+    }
+
+    #[test]
+    fn sem_gcode_o_json_nao_muda_e_o_antigo_regrava_igual() {
+        let json = serde_json::to_value(base()).expect("serializar");
+        assert!(json.get("gcode").is_none(), "{json}");
+        let antigo: ConfigMaquina = serde_json::from_value(json.clone()).expect("abrir");
+        assert!(antigo.gcode.is_none());
+        assert_eq!(serde_json::to_value(&antigo).expect("serializar"), json);
+    }
+
+    #[test]
+    fn gcode_vai_e_volta_no_json_com_nomes_em_snake_case() {
+        let cfg = com_gcode(ConfigGcode::generico());
+        let json = serde_json::to_value(&cfg).expect("serializar");
+        assert_eq!(json["gcode"]["fim_de_linha"], serde_json::json!("crlf"));
+        assert_eq!(json["gcode"]["arcos"], serde_json::json!("centro_relativo"));
+        assert_eq!(
+            json["gcode"]["comentarios"],
+            serde_json::json!("parenteses")
+        );
+        assert!(
+            json["gcode"].get("troca_so_com_t").is_none(),
+            "falso não é escrito"
+        );
+        let volta: ConfigMaquina = serde_json::from_value(json).expect("abrir");
+        assert_eq!(volta, cfg);
+        assert_eq!(
+            serde_json::to_value(EstiloDeComentario::PontoEVirgula).expect("serializar"),
+            serde_json::json!("ponto_e_virgula")
+        );
+        assert_eq!(
+            serde_json::to_value(ModoDosArcos::SoRetas).expect("serializar"),
+            serde_json::json!("so_retas")
+        );
+    }
+
+    #[test]
+    fn troca_so_com_t_verdadeiro_vai_ao_json() {
+        let mut g = ConfigGcode::generico();
+        g.troca_so_com_t = true;
+        g.arcos = ModoDosArcos::SoRetas;
+        g.comentarios = EstiloDeComentario::Nenhum;
+        let cfg = com_gcode(g);
+        let json = serde_json::to_value(&cfg).expect("serializar");
+        assert_eq!(json["gcode"]["troca_so_com_t"], serde_json::json!(true));
+        assert_eq!(json["gcode"]["arcos"], serde_json::json!("so_retas"));
+        let volta: ConfigMaquina = serde_json::from_value(json).expect("abrir");
+        assert_eq!(volta, cfg);
+    }
+
+    #[test]
+    fn chave_desconhecida_no_gcode_e_recusada_com_o_nome() {
+        let mut json =
+            serde_json::to_value(com_gcode(ConfigGcode::generico())).expect("serializar");
+        json["gcode"]["gira"] = serde_json::json!(true);
+        let erro = serde_json::from_value::<ConfigMaquina>(json).expect_err("tem de recusar");
+        assert!(erro.to_string().contains("gira"), "{erro}");
     }
 }

@@ -330,30 +330,28 @@ pub fn apagar(
             modelo.delete(&de_arestas)?;
         }
 
+        let faces: Vec<u32> = antes_faces
+            .iter()
+            .filter(|id| !modelo.faces.contains_key(id))
+            .copied()
+            .collect();
+        let arestas: Vec<u32> = antes_arestas
+            .iter()
+            .filter(|id| !modelo.edges.contains_key(id))
+            .copied()
+            .collect();
+        let instancias: Vec<u32> = antes_instancias
+            .iter()
+            .filter(|id| !modelo.instances.contains_key(id))
+            .copied()
+            .collect();
+        let mudou = !(faces.is_empty() && arestas.is_empty() && instancias.is_empty());
         Ok(Apagado {
-            faces: antes_faces
-                .iter()
-                .filter(|id| !modelo.faces.contains_key(id))
-                .copied()
-                .collect(),
-            arestas: antes_arestas
-                .iter()
-                .filter(|id| !modelo.edges.contains_key(id))
-                .copied()
-                .collect(),
-            instancias: antes_instancias
-                .iter()
-                .filter(|id| !modelo.instances.contains_key(id))
-                .copied()
-                .collect(),
-            mudou: false,
+            faces,
+            arestas,
+            instancias,
+            mudou,
         })
-    })
-    .map(|mut apagado| {
-        apagado.mudou = !(apagado.faces.is_empty()
-            && apagado.arestas.is_empty()
-            && apagado.instancias.is_empty());
-        apagado
     })
     .map_err(ErroDesenho::Nucleo)
 }

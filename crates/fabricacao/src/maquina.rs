@@ -70,6 +70,8 @@ pub const PASSO_LATERAL_MINIMO: u8 = 5;
 pub const PASSO_LATERAL_MAXIMO: u8 = 50;
 /// Maior pele, em mm.
 pub const PELE_MAXIMA_MM: f64 = 5.0;
+/// Menor passada por passada da ferramenta, em mm: abaixo disso a varredura faz milhões de movimentos.
+pub const PROFUNDIDADE_POR_PASSADA_MINIMA_MM: f64 = 0.1;
 
 /// Como a fresa corta: a parte do cadastro que a trajetória lê (ver [`crate::trajetoria`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -333,13 +335,13 @@ fn validar_ferramenta(i: usize, f: &Ferramenta, erros: &mut Vec<ErroPerfil>) {
     }
     // A passada só se compara com o comprimento útil quando ele mesmo está na faixa.
     let comprimento_valido = faixa_mm(f.comprimento_util, COMPRIMENTO_UTIL_MAXIMO_MM);
-    let passada_valida = f.profundidade_por_passada.mm() > 0.0
+    let passada_valida = f.profundidade_por_passada.mm() >= PROFUNDIDADE_POR_PASSADA_MINIMA_MM
         && (!comprimento_valido || f.profundidade_por_passada <= f.comprimento_util);
     if !passada_valida {
         erros.push(erro(
             &campo("profundidade_por_passada"),
             format!(
-                "use mais que 0 e no máximo o comprimento útil ({} mm)",
+                "use de {PROFUNDIDADE_POR_PASSADA_MINIMA_MM} mm até o comprimento útil ({} mm): passada menor que isso faz a trajetória demorar e gerar milhões de movimentos",
                 f.comprimento_util.mm()
             ),
         ));

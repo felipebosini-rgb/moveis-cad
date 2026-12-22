@@ -1,0 +1,242 @@
+//! Provas da revisão do PR 3 com o simulador de revisão (`comum::simulador_de_revisao`): uma grade
+//! de alturas da chapa inteira, independente da conta de produção. Cada caso direcionado vira um
+//! teste: a trajetória ou sai sem defeito (nada cortado onde não se devia, nada sobrando, sem
+//! mergulho em cheio, sem avanço errado na descida, sem peça vizinha cortada), ou é recusada com a
+//! trava certa. Nunca sai trajetória silenciosamente errada.
+
+mod comum;
+
+use comum::simulador_de_revisao::{erros, provar};
+use comum::{mm, projeto_de_pecas_com_usinagens, projeto_de_uma_peca};
+use fabricacao::maquina::ConfigCorte;
+use fabricacao::perfil::ConfigNesting;
+use fabricacao::trajetoria::{Trajetorias, trajetorias_do_projeto};
+use fabricacao::{Perfil, perfis_de_fabrica};
+use modelo::{Face, OrigemUsinagem, Ponto2, Projeto, Usinagem};
+use std::collections::BTreeMap;
+
+const O: OrigemUsinagem = OrigemUsinagem::Manual;
+
+/// Perfil dos testes: o de furos com o cadastro de máquina e o arranjo livre da fresa de contorno.
+fn perfil() -> Perfil {
+    let mut p = perfis_de_fabrica().remove(2);
+    p.maquina = Some(comum::cadastro_de_maquina());
+    p.plano.nesting = Some(ConfigNesting {
+        diametro_da_fresa: None,
+        folga: mm(0.0),
+    });
+    p
+}
+
+fn com(mut p: Perfil, f: impl FnOnce(&mut Perfil)) -> Perfil {
+    f(&mut p);
+    p
+}
+
+fn corte(p: &mut Perfil) -> &mut ConfigCorte {
+    p.maquina
+        .as_mut()
+        .and_then(|m| m.corte.as_mut())
+        .expect("o cadastro de teste tem corte")
+}
+
+/// A ferramenta de posição `pos` do cadastro de teste.
+fn ferr(p: &mut Perfil, pos: u32) -> &mut fabricacao::maquina::Ferramenta {
+    p.maquina
+        .as_mut()
+        .expect("cadastro")
+        .ferramentas
+        .iter_mut()
+        .find(|f| f.posicao == pos)
+        .expect("ferramenta do teste")
+}
+
+fn pts(p: &[(f64, f64)]) -> Vec<Ponto2> {
+    p.iter().map(|&(x, y)| Ponto2::novo(mm(x), mm(y))).collect()
+}
+
+fn rasgo(a: (f64, f64), b: (f64, f64), largura: f64, prof: f64) -> Usinagem {
+    Usinagem::Rasgo {
+        face: Face::Principal,
+        de: Ponto2::novo(mm(a.0), mm(a.1)),
+        ate: Ponto2::novo(mm(b.0), mm(b.1)),
+        largura: mm(largura),
+        profundidade: mm(prof),
+        origem: O,
+    }
+}
+
+fn rebaixo(p: &[(f64, f64)], prof: f64) -> Usinagem {
+    Usinagem::Rebaixo {
+        face: Face::Principal,
+        contorno: pts(p),
+        profundidade: mm(prof),
+        origem: O,
+    }
+}
+
+fn recorte(p: &[(f64, f64)]) -> Usinagem {
+    Usinagem::Recorte {
+        contorno: pts(p),
+        origem: O,
+        fita: None,
+    }
+}
+
+fn furo(x: f64, y: f64, d: f64, prof: f64, passante: bool) -> Usinagem {
+    Usinagem::Furo {
+        face: Face::Principal,
+        x: mm(x),
+        y: mm(y),
+        diametro: mm(d),
+        profundidade: mm(prof),
+        passante,
+        escareado: false,
+        origem: O,
+    }
+}
+
+fn ret(x: f64, y: f64, w: f64, h: f64) -> Vec<(f64, f64)> {
+    vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+}
+
+fn nmov(t: &Trajetorias) -> usize {
+    t.chapas
+        .iter()
+        .flat_map(|c| &c.operacoes)
+        .map(|o| o.movimentos.len())
+        .sum()
+}
+
+/// Defeitos que o simulador acusa. Tolerado: o resíduo previsto pela fórmula do canto (sem alívio),
+/// e o arco de raio diferente do da fresa (só informação).
+fn defeitos(achados: &BTreeMap<String, (usize, String)>, alivio: bool) -> Vec<String> {
+    achados
+        .iter()
+        .filter(|(k, _)| {
+            let previsto = k.contains("(esperado)")
+                || k.contains("(info)")
+                || (!alivio && k.contains("resto no canto do entalhe"));
+            !previsto
+        })
+        .map(|(k, (n, ex))| format!("{k} x{n}: {ex}"))
+        .collect()
+}
+
+/// A trajetória sai e o simulador não acusa defeito nenhum.
+fn exige_limpo(nome: &str, pr: &Projeto, p: &Perfil) {
+    let t = trajetorias_do_projeto(pr, p);
+    assert!(
+        !t.chapas.is_empty(),
+        "{nome}: a trajetória não saiu: {:?}",
+        erros(&t)
+    );
+    let achados = provar(nome, pr, p, 0.25);
+    let d = defeitos(&achados, p.usinagem.alivio_de_canto.is_some());
+    assert!(d.is_empty(), "{nome}: o simulador acusou {d:#?}");
+}
+
+/// Ou sai limpa, ou é recusada com `FB019`: nunca sai com defeito calado.
+fn limpo_ou_fb019(nome: &str, pr: &Projeto, p: &Perfil) {
+    let t = trajetorias_do_projeto(pr, p);
+    if t.chapas.is_empty() {
+        assert!(
+            erros(&t).iter().any(|e| e.starts_with("FB019")),
+            "{nome}: recusou sem o FB019: {:?}",
+            erros(&t)
+        );
+    } else {
+        let achados = provar(nome, pr, p, 0.25);
+        let d = defeitos(&achados, p.usinagem.alivio_de_canto.is_some());
+        assert!(d.is_empty(), "{nome}: o simulador acusou {d:#?}");
+    }
+}
+
+/// A trajetória é recusada, e a recusa traz o código dado.
+fn recusa(nome: &str, pr: &Projeto, p: &Perfil, codigo: &str) {
+    let t = trajetorias_do_projeto(pr, p);
+    assert!(t.chapas.is_empty(), "{nome}: saiu sem recusar");
+    assert!(
+        erros(&t).iter().any(|e| e.starts_with(codigo)),
+        "{nome}: esperava {codigo}, veio {:?}",
+        erros(&t)
+    );
+}
+
+/// Trajetória de uma só peça de `comprimento` por `largura` com as usinagens dadas.
+fn uma(usinagens: Vec<Usinagem>, comprimento: f64, largura: f64, espessura: f64) -> Projeto {
+    projeto_de_uma_peca(usinagens, comprimento, largura, espessura)
+}
+
+/// Peças iguais com usinagens próprias, na chapa de 400 x 300.
+fn pecas(usinagens: Vec<Vec<Usinagem>>) -> Projeto {
+    projeto_de_pecas_com_usinagens(usinagens, 300.0, 100.0, 18.0)
+}
+
+// ---------------------------------------------------------------------------------------------
+// M2: a oval com pontos de sobra não pode derrubar o programa em debug.
+// ---------------------------------------------------------------------------------------------
+
+/// Oval (polígono de `m` pontos de `a` por `b` mm) no centro (200, 100).
+fn oval(a: f64, b: f64, m: usize) -> Vec<(f64, f64)> {
+    (0..m)
+        .map(|k| {
+            let t = k as f64 / m as f64 * std::f64::consts::TAU;
+            (200.0 + a / 2.0 * t.cos(), 100.0 + b / 2.0 * t.sin())
+        })
+        .collect()
+}
+
+#[test]
+fn oval_que_derrubava_a_biblioteca_em_debug_sai_limpa() {
+    // A `cavalier_contours` tinha um `debug_assert` que entrava em pânico nesta oval. O perfil de
+    // dependências do Cargo.toml desliga essa asserção; o teste roda com o perfil de teste.
+    for (a, b, m, rebaixo_de_oval) in [
+        (68.0, 82.0, 64, false),
+        (66.0, 88.0, 72, true),
+        (90.0, 118.0, 64, true),
+    ] {
+        let c = oval(a, b, m);
+        let u = if rebaixo_de_oval {
+            rebaixo(&c, 5.0)
+        } else {
+            recorte(&c)
+        };
+        let pr = uma(vec![u], 400.0, 200.0, 18.0);
+        let p = com(perfil(), |p| {
+            if !rebaixo_de_oval {
+                corte(p).area_da_peca_pequena = 1000;
+                corte(p).pele = mm(1.0);
+            }
+        });
+        exige_limpo(&format!("oval {a}x{b} {m} pontos"), &pr, &p);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// M4: passada muito pequena é erro de cadastro, não trava a trajetória.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn passada_de_menos_de_um_decimo_de_mm_e_pf001() {
+    // Passada de 0,01 mm fazia 1,5 milhão de movimentos (37 s). Agora o perfil não valida.
+    let p = com(perfil(), |p| ferr(p, 5).profundidade_por_passada = mm(0.01));
+    let erros_do_perfil = p.validar();
+    assert!(
+        erros_do_perfil
+            .iter()
+            .any(|e| e.campo == "maquina.ferramentas[4].profundidade_por_passada"),
+        "{erros_do_perfil:?}"
+    );
+    let pr = uma(
+        vec![rebaixo(&ret(50.0, 50.0, 600.0, 400.0), 5.0)],
+        700.0,
+        500.0,
+        18.0,
+    );
+    let t = trajetorias_do_projeto(&pr, &p);
+    assert!(t.chapas.is_empty());
+    assert!(erros(&t).iter().any(|e| e.starts_with("PF001")));
+    let passada_limite = com(perfil(), |p| ferr(p, 5).profundidade_por_passada = mm(0.1));
+    assert!(passada_limite.validar().is_empty(), "0,1 mm é o limite");
+}

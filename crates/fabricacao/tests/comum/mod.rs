@@ -5,6 +5,7 @@
 pub mod leitor_dxf;
 pub mod leitor_pdf;
 pub mod simulador;
+pub mod simulador_de_revisao;
 
 use modelo::{
     Ambiente, Chapa, Conferencia, FerragemAplicada, Fitas, Id, ItemFerragem, Material, Medida,

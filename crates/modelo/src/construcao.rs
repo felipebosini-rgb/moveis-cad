@@ -1278,7 +1278,10 @@ fn repartir_pisos(total: u32, c1: f64, c2: f64) -> (u32, u32) {
         _ => {
             let soma = c1 + c2;
             let frac = if soma > 1e-9 { c1 / soma } else { 0.5 };
-            let n1 = ((f64::from(total) * frac).round() as i64).clamp(1, i64::from(total) - 1);
+            // IMP-3: desempate fixo. Um resto de meio piso (ou um pouco menos, pelo ruído de ponto
+            // flutuante do giro) cai para o lance 1, com a folga de 1e-6: o piso a mais vai para o primeiro.
+            let n1 = ((f64::from(total) * frac + 0.5 + 1e-6).floor() as i64)
+                .clamp(1, i64::from(total) - 1);
             let n1 = n1 as u32;
             (n1, total - n1)
         }
@@ -2703,5 +2706,43 @@ mod testes_escada_resolvida {
         };
         let t = a.texto();
         assert!(t.contains("312,5") && t.contains("357,1"), "{t}");
+    }
+
+    /// IMP-3: o desempate de `repartir_pisos` não depende do giro. L e U de 3000 + 3000 com 17
+    /// espelhos (15 pisos, 7,5 em cada lance): em todo giro de 0 a 359 graus, o lance 1 tem 8 pisos
+    /// e o 2 tem 7, e o patamar fica no 9.º espelho (1525,9 mm). Antes, o ruído de ponto flutuante do
+    /// giro dava 8 + 7 em uns graus e 7 + 8 em outros.
+    #[test]
+    fn repartir_pisos_nao_muda_com_o_giro_no_empate() {
+        let patamar_esperado = 9.0 * 2880.0 / 17.0;
+        for graus in 0..360 {
+            let (sen, cos) = f64::from(graus).to_radians().sin_cos();
+            let rot = |q: PontoPlanta| p(q.x * cos - q.y * sen, q.x * sen + q.y * cos);
+            let caminhos = [
+                CaminhoDaEscada::EmL {
+                    inicio: rot(p(0.0, 0.0)),
+                    canto: rot(p(3000.0, 0.0)),
+                    fim: rot(p(3000.0, 3000.0)),
+                    patamar: 1000.0,
+                },
+                CaminhoDaEscada::EmU {
+                    inicio: rot(p(0.0, 0.0)),
+                    canto1: rot(p(0.0, 3000.0)),
+                    canto2: rot(p(1000.0, 3000.0)),
+                    fim: rot(p(1000.0, 0.0)),
+                    patamar: 1000.0,
+                },
+            ];
+            for caminho in caminhos {
+                let r = resolver_escada(&escada(caminho, 17, TipoDeEscada::Escada), 0.0, 2880.0);
+                let pisos: Vec<u32> = r.lances.iter().map(|l| l.pisos).collect();
+                assert_eq!(pisos, vec![8, 7], "giro de {graus} graus");
+                let patamar = r.patamar.expect("patamar").z;
+                assert!(
+                    (patamar - patamar_esperado).abs() < 1e-6,
+                    "patamar {patamar} no giro de {graus} graus"
+                );
+            }
+        }
     }
 }

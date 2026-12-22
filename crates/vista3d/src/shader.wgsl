@@ -77,25 +77,25 @@ fn transformar_normal_instancia(n: vec3<f32>, inst: EntradaInstancia) -> vec3<f3
     return vec3<f32>(dot(inst.normal_0, n), dot(inst.normal_1, n), dot(inst.normal_2, n));
 }
 
-// Com o corte ligado, a face de trás (a tampa) fica um triz mais perto do olho, sobre a própria reta de visão: o
-// pixel não muda, só a profundidade. Assim ela ganha o empate com a face de outro objeto no mesmo plano (a base de
-// um móvel apoiado no piso). Sem corte, nada muda.
+// Com o corte ligado, a face de trás (a tampa) ganha o empate de profundidade com a face de outro
+// objeto no mesmo plano (a base de um móvel apoiado no piso). Só o z muda: x, y e w ficam iguais.
+// O avanço é de 5e-7 em profundidade normalizada, umas 8 vezes o passo do f32 perto de 1 e 1/8 do
+// que `vs_linha` puxa, para as arestas da tampa não sumirem. Nunca passa do que vale 1 mm no
+// mundo, para a face de trás de uma chapa fina ao longe não atravessar a da frente.
 fn posicao_da_face(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    var c = g.vp * vec4<f32>(p, 1.0);
     if (g.corte_tampa.w <= 0.5) {
-        return g.vp * vec4<f32>(p, 1.0);
+        return c;
     }
     var ao_olho = g.para_olho.xyz;
-    var folga = 0.05;
     if (g.olho.w > 0.5) {
-        let v = g.olho.xyz - p;
-        let d = length(v);
-        ao_olho = v / max(d, 0.001);
-        folga = max(0.05, d * 0.00002);
+        ao_olho = normalize(g.olho.xyz - p);
     }
-    if (dot(n, ao_olho) >= 0.0) {
-        return g.vp * vec4<f32>(p, 1.0);
+    if (dot(n, ao_olho) < 0.0) {
+        let um_mm = g.vp * vec4<f32>(p + ao_olho, 1.0);
+        c.z = c.z - min(5.0e-7 * c.w, c.z - um_mm.z * c.w / um_mm.w);
     }
-    return g.vp * vec4<f32>(p + ao_olho * folga, 1.0);
+    return c;
 }
 
 @vertex
@@ -161,6 +161,7 @@ fn fs_cor(s: SaidaMalha) -> @location(0) vec4<f32> {
     // Sem corte, as faces de trás seguem como antes (duas faces, normal virada para o olho).
     let de_tras = dot(n, para_olho) < 0.0;
     let alfa_tampa = select(1.0, 0.18, g.modo.x == 2u);
+    // Limite: malha de dupla face (cada face repetida ao contrário) sai toda da cor da tampa.
     // No Raio X as faces são translúcidas e a tampa não se aplica (pintaria a cena inteira).
     if (g.corte_tampa.w > 0.5 && de_tras && g.modo.x != 2u) {
         return vec4<f32>(g.corte_tampa.rgb, alfa_tampa);

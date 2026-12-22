@@ -8,25 +8,32 @@
 //! O que a geometria guarda é só o que o núcleo serializa. Quando o núcleo mudar a forma do JSON, a conversão é
 //! `FORMATO_GEOMETRIA_LIVRE` (hoje 1): um `formato` diferente é recusado aqui com `ErroLivre::Geometria`.
 
-use modelo::{FORMATO_GEOMETRIA_LIVRE, GeometriaLivre};
-use serde_json::Value;
+use modelo::{FORMATO_GEOMETRIA_LIVRE, GeometriaLivre, Secao};
+use serde_json::{Map, Value};
 use sketchcraft::model::Model;
 
 use crate::seguro::{ErroAbertura, ErroLivre, ModeloLivre, Reparo};
 
-/// A geometria do modelo livre, no formato do projeto. Falha só se o núcleo não conseguir gravar o próprio modelo
-/// como JSON (não acontece com um modelo que passou pela porta).
+/// A geometria do modelo livre, no formato do projeto. As seções saem direto do mapa que o núcleo
+/// grava (cada campo de primeiro nível é uma seção, sem reler o mapa como tipo). Falha só se o
+/// núcleo não conseguir gravar o próprio modelo como JSON (não acontece com um modelo que passou
+/// pela porta).
 pub fn para_geometria(modelo: &ModeloLivre) -> Result<GeometriaLivre, ErroLivre> {
     let valor = serde_json::to_value(modelo.modelo())
         .map_err(|e| ErroLivre::Geometria(format!("o núcleo não grava o modelo: {e}")))?;
-    let Value::Object(mut mapa) = valor else {
+    let Value::Object(mapa) = valor else {
         return Err(ErroLivre::Geometria(
             "o núcleo não grava o modelo como objeto JSON".into(),
         ));
     };
-    mapa.insert("formato".into(), Value::from(FORMATO_GEOMETRIA_LIVRE));
-    serde_json::from_value(Value::Object(mapa))
-        .map_err(|e| ErroLivre::Geometria(format!("seções que não se leem: {e}")))
+    let secoes = mapa
+        .into_iter()
+        .map(|(nome, valor)| (nome, Secao::de_json(valor)))
+        .collect();
+    Ok(GeometriaLivre {
+        formato: FORMATO_GEOMETRIA_LIVRE,
+        secoes,
+    })
 }
 
 /// O modelo livre a partir da geometria do projeto, com a mesma reparação de `ModeloLivre::de_model` (o que ela
@@ -41,12 +48,27 @@ pub fn de_geometria(
             geometria.formato
         )));
     }
-    let valor = serde_json::to_value(geometria)
-        .map_err(|e| falha(format!("a geometria não se escreve: {e}")))?;
-    let Value::Object(mut mapa) = valor else {
-        return Err(falha("a geometria não é um objeto JSON".into()));
-    };
-    mapa.remove("formato");
+    // Cada seção volta a ser o valor do núcleo (tabela = objeto, valor simples = o próprio valor),
+    // sem passar pelo `Serialize` da geometria (que reparsearia tudo).
+    let mut mapa = Map::new();
+    for (nome, secao) in &geometria.secoes {
+        let valor = match secao {
+            Secao::Tabela(tabela) => {
+                let mut cells = Map::new();
+                for (chave, celula) in tabela.iter() {
+                    let v = celula
+                        .valor()
+                        .map_err(|e| falha(format!("a seção {nome} não se lê: {e}")))?;
+                    cells.insert(chave.clone(), v);
+                }
+                Value::Object(cells)
+            }
+            Secao::Valor(v) => v
+                .valor()
+                .map_err(|e| falha(format!("a seção {nome} não se lê: {e}")))?,
+        };
+        mapa.insert(nome.clone(), valor);
+    }
     let modelo: Model = serde_json::from_value(Value::Object(mapa))
         .map_err(|e| falha(format!("o núcleo não lê as seções: {e}")))?;
     ModeloLivre::de_model(modelo)

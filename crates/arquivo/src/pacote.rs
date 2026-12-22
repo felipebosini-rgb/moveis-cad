@@ -582,10 +582,12 @@ pub fn montar_entradas(
             });
         }
     }
+    // Geometria em JSON compacto (sem indentação): é a entrada grande, e os limites do iPad contam
+    // os bytes gravados (ver `modelo::MAX_BYTES_DO_MODELO_LIVRE`).
     for (id, geometria) in &geometrias {
         let nome = format!("{PASTA_MODELOS_LIVRES}{id}.json");
         entradas.push(Entrada {
-            bytes: para_json(&nome, geometria)?,
+            bytes: para_json_compacto(&nome, geometria)?,
             nome,
         });
     }
@@ -858,50 +860,14 @@ fn conferir_id_canonico(id: &str, entrada: &str) -> Result<(), ErroPacote> {
     }
 }
 
-/// Mede [`OcupacaoJson`] de um modelo livre novo: a entrada `modelos_livres/<id>.json` (a geometria)
-/// e o `projeto.json` com o objeto a mais (sem a geometria). Como [`ocupacao_json_com_desenho`]: não
-/// mexe no projeto, e serve para conferir antes de o objeto entrar.
-pub fn ocupacao_json_com_modelo_livre(
-    projeto: &Projeto,
-    objeto: &modelo::ObjetoLivre,
-) -> Result<OcupacaoJson, ErroPacote> {
-    let nome = format!("{PASTA_MODELOS_LIVRES}novo.json");
-    let da_geometria = para_json(&nome, &objeto.geometria)?.len() as u64;
-    let mut sem_geometria =
-        serde_json::to_value(objeto).map_err(|e| ErroPacote::ProjetoInvalido {
-            detalhe: e.to_string(),
-        })?;
-    if let Some(o) = sem_geometria.as_object_mut() {
-        o.remove("geometria");
-    }
-    let do_objeto = para_json(NOME_PROJETO, &sem_geometria)?.len() as u64;
-    let manifesto = Manifesto {
-        formato: NOME_FORMATO.into(),
-        versao_formato: modelo::VERSAO_FORMATO,
-        versao_programa: String::new(),
-        criado_em: DataHora::de_segundos(0),
-        gravado_em: DataHora::de_segundos(0),
-        id_projeto: Uuid::nil(),
-        id_gravacao: Uuid::nil(),
-    };
-    let entradas = montar_entradas(
-        &manifesto,
-        projeto,
-        None,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-    )?;
-    let do_projeto: u64 = entradas
-        .iter()
-        .filter(|e| e.nome != NOME_MANIFESTO && Limites::e_json(&e.nome))
-        .map(|e| e.bytes.len() as u64)
-        .sum();
-    Ok(OcupacaoJson {
-        desenho: da_geometria,
-        total: do_projeto
-            .saturating_add(do_objeto)
-            .saturating_add(da_geometria)
-            .saturating_add(RESERVA_DO_MANIFESTO),
+/// JSON compacto, sem quebra de linha no fim (a geometria dos modelos livres).
+fn para_json_compacto<T: Serialize + ?Sized>(
+    entrada: &str,
+    valor: &T,
+) -> Result<Vec<u8>, ErroPacote> {
+    serde_json::to_vec(valor).map_err(|e| ErroPacote::JsonInvalido {
+        entrada: entrada.to_owned(),
+        detalhe: e.to_string(),
     })
 }
 

@@ -230,6 +230,11 @@ pub enum Erro {
         bytes: usize,
         maximo: usize,
     },
+    /// A soma dos bytes JSON dos modelos livres passa do teto (`maximo`) e a transação a aumenta.
+    SomaDeModelosLivresDemais { bytes: usize, maximo: usize },
+    /// Seção da geometria que não se grava e relê igual: o nome `formato` (é do cabeçalho), ou um
+    /// valor simples que é objeto JSON (vira tabela ao reler).
+    SecaoDeGeometriaInvalida { objeto: IdQualquer, secao: String },
     /// Geometria de modelo livre com um valor mais fundo que o teto (`maximo`).
     GeometriaComProfundidadeDemais { objeto: IdQualquer, maximo: usize },
     /// Lista com um elemento repetido (um índice que aparece duas vezes, por exemplo).
@@ -804,7 +809,18 @@ impl fmt::Display for Erro {
                 maximo,
             } => write!(
                 f,
-                "{objeto}: a geometria ocupa {bytes} bytes de JSON (no máximo {maximo})"
+                "{objeto}: a geometria ocupa {bytes} bytes de JSON (no máximo {maximo}); \
+                 divida o modelo em objetos menores ou apague geometria"
+            ),
+            Erro::SomaDeModelosLivresDemais { bytes, maximo } => write!(
+                f,
+                "os modelos livres do projeto ocupam {bytes} bytes de JSON no total (no máximo \
+                 {maximo}); apague ou reduza modelos livres antes de acrescentar geometria"
+            ),
+            Erro::SecaoDeGeometriaInvalida { objeto, secao } => write!(
+                f,
+                "{objeto}: a seção \"{secao}\" da geometria não se grava e se relê igual (o nome \
+                 \"formato\" é do cabeçalho, e um valor simples não pode ser um objeto JSON)"
             ),
             Erro::GeometriaComProfundidadeDemais { objeto, maximo } => write!(
                 f,

@@ -12,6 +12,15 @@
 //! (inserir e remover usam a [`Entrada`] com o objeto de um lado só). Um passo que cria ou some a
 //! seção inteira e outro que muda as células dela não se compõe: `compor` devolve `None`, e o
 //! registro recusa a fusão em vez de inventar a conta.
+//!
+//! **Lacuna conhecida (M3, para o PR 4C).** Um componente é uma definição (`definitions/<id>`) com o
+//! modelo dele dentro, e a diferença desce até a célula do modelo livre, mas **não** até a
+//! definição do componente: editar um vértice dentro de um componente grava o componente inteiro.
+//! Medida da revisão: componente de 20 mil entidades, um vértice movido, registro de 6,6 MiB
+//! estimados e linha de diário de 2,1 MiB por passo; com 60 edições, sobraram 38 passos de desfazer
+//! e 22 foram descartados. Não muda o `.axarq`: quando a tela de componentes existir, o registro
+//! poderá ganhar uma variante nova (descer a diferença até `definitions/<id>/model/<seção>/<chave>`)
+//! sem quebrar a antiga.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -34,9 +43,17 @@ use crate::registro::Entrada;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SecaoInteira {
     pub nome: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "presente"
+    )]
     pub antes: Option<Secao>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "presente"
+    )]
     pub depois: Option<Secao>,
 }
 
@@ -46,10 +63,30 @@ pub struct SecaoInteira {
 pub struct Celula {
     pub secao: String,
     pub chave: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "presente"
+    )]
     pub antes: Option<ValorLivre>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "presente"
+    )]
     pub depois: Option<ValorLivre>,
+}
+
+/// Um campo `antes`/`depois` presente no JSON é `Some`, mesmo quando o valor é `null` (o núcleo
+/// grava `"active_group": null` fora de grupo, e essa é uma seção de primeiro nível). Sem isto o
+/// serde relia `null` como `None` ("não existe"), e a recuperação parava no passo seguinte. Um
+/// campo **ausente** continua `None` (o `default`).
+fn presente<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
 }
 
 /// A alteração de um objeto de modelo livre que continua existindo.
@@ -95,6 +132,12 @@ impl AlteracaoModeloLivre {
             secoes,
             celulas,
         }
+    }
+
+    /// Muda a geometria (o formato, uma seção inteira ou uma célula)? Mover o objeto por fora não
+    /// muda: a transação não valida o tamanho da geometria nesse caso.
+    pub(crate) fn muda_geometria(&self) -> bool {
+        self.formato.is_some() || !self.secoes.is_empty() || !self.celulas.is_empty()
     }
 
     /// Não muda nada.
@@ -212,13 +255,35 @@ impl AlteracaoModeloLivre {
         if self.id != seguinte.id {
             return None;
         }
-        let mut secoes = compor_secoes(&self.secoes, &seguinte.secoes)?;
-        let celulas = compor_celulas(
-            &self.celulas,
-            &seguinte.celulas,
-            &seguinte.secoes,
-            &mut secoes,
-        )?;
+        // Célula desta numa seção que a seguinte troca inteira: o "antes" da seção volta por ela
+        // (a seção inteira é o estado que a célula tinha antes da primeira alteração). Assim a
+        // composição não recusa a sequência "edita uma célula, depois a seção some" (ver
+        // `compor_celulas`, que recusa só a que não se resolve).
+        let mut da_seguinte = seguinte.secoes.clone();
+        let mut minhas = Vec::new();
+        for c in &self.celulas {
+            let Some(s) = da_seguinte.iter_mut().find(|s| s.nome == c.secao) else {
+                minhas.push(c.clone());
+                continue;
+            };
+            let Some(Secao::Tabela(t)) = s.antes.as_mut() else {
+                return None;
+            };
+            if t.get(&c.chave) != c.depois.as_ref() {
+                return None;
+            }
+            let t = Arc::make_mut(t);
+            match &c.antes {
+                Some(v) => {
+                    t.insert(c.chave.clone(), v.clone());
+                }
+                None => {
+                    t.remove(&c.chave);
+                }
+            }
+        }
+        let mut secoes = compor_secoes(&self.secoes, &da_seguinte)?;
+        let celulas = compor_celulas(&minhas, &seguinte.celulas, &da_seguinte, &mut secoes)?;
         Some(AlteracaoModeloLivre {
             id: self.id,
             ambiente: compor_campo(&self.ambiente, &seguinte.ambiente).ok()?,

@@ -136,8 +136,8 @@ pub use historico::{Historico, LIMITE_BYTES_PADRAO, LIMITE_PADRAO};
 pub use id::Id;
 pub use livre::{
     FORMATO_GEOMETRIA_LIVRE, GeometriaLivre, MAX_BYTES_DO_MODELO_LIVRE,
-    MAX_ELEMENTOS_DO_MODELO_LIVRE, MAX_PROFUNDIDADE_DO_MODELO_LIVRE, ObjetoLivre, Secao,
-    ValorLivre,
+    MAX_BYTES_DOS_MODELOS_LIVRES, MAX_ELEMENTOS_DO_MODELO_LIVRE, MAX_PROFUNDIDADE_DO_MODELO_LIVRE,
+    ObjetoLivre, Secao, ValorLivre,
 };
 pub use malha::{
     ChaveDoLaudo, DicasChapa, Eixo, ImpressaoDaParte, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS,

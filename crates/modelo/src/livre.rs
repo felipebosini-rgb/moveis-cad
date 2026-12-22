@@ -7,11 +7,18 @@
 //! `active_group`, `units`...). No JSON, a geometria é um objeto só: `"formato"` e, depois, uma
 //! chave por seção. O texto é o do núcleo (objeto aninhado normal), com o `formato` a mais.
 //!
-//! **Representação do valor.** Cada valor é um `serde_json::Value` atrás de um `Arc`
-//! ([`ValorLivre`]). Clonar o objeto (o [`Tx`](crate::Tx) clona o "antes") custa o `Arc` de cada
-//! seção, não a geometria; o que uma transação altera é copiado ao escrever (`Arc::make_mut`). A
-//! escolha entre `Value` e texto JSON canônico foi medida pela memória por entidade (ver o
-//! relatório do PR 1B em `modelo_livre`, medição com `--ignored`).
+//! **Representação do valor (medida, PR 1B).** Cada célula e cada seção simples guarda o **texto
+//! JSON canônico** (compacto, chaves em ordem) num `Arc<str>` ([`ValorLivre`]). A alternativa era
+//! guardar um `serde_json::Value` atrás de um `Arc`: com 200 mil entidades, o `Value` ocupa 152 MiB
+//! reais (cerca de 800 B por entidade) contra 21,3 MiB do texto (ver a medição em
+//! `modelo_livre/tests/medicao.rs` e o relatório). O JSON do arquivo e do diário continua igual: o
+//! `Serialize` reparseia o texto para o escritor, e [`GeometriaLivre::escrever_json`] escreve o
+//! texto direto, sem reparsear, para o `modelos_livres/<id>.json`.
+//!
+//! **Igualdade.** Dois valores são iguais quando o texto canônico é igual. Isso é a igualdade do
+//! JSON, com uma exceção: `-0.0` e `0.0` têm textos diferentes e são diferentes aqui (antes eram
+//! iguais como `Value`). Na geometria é inofensivo (o núcleo grava os dois zeros de forma
+//! distinta, e a troca só do sinal do zero gera um registro a mais, nunca um registro a menos).
 //!
 //! **O que este pacote confere e o que não confere.** Aqui: o formato, a forma (seções, valores),
 //! os tetos de elementos, de bytes JSON e de profundidade, o ambiente, as etiquetas, o nome e a
@@ -24,7 +31,7 @@ use std::io;
 use std::sync::Arc;
 
 use serde::de::Error as ErroDeSerializacao;
-use serde::ser::SerializeMap;
+use serde::ser::{Error as _, SerializeMap};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
@@ -41,28 +48,42 @@ pub const FORMATO_GEOMETRIA_LIVRE: u32 = 1;
 /// seção simples. Acima disto o objeto não entra no projeto.
 pub const MAX_ELEMENTOS_DO_MODELO_LIVRE: usize = 2_000_000;
 
-/// Teto de bytes JSON da geometria de um objeto (o que o arquivo grava em `modelos_livres/<id>.json`).
-/// Cabe no limite de 64 MiB por entrada do pacote.
-pub const MAX_BYTES_DO_MODELO_LIVRE: usize = 32 * 1024 * 1024;
+/// Teto de bytes JSON da geometria de um objeto (o que o arquivo grava em `modelos_livres/<id>.json`,
+/// compacto). Fica abaixo do limite de 32 MiB por entrada do iPad (e de 64 MiB por entrada do
+/// pacote, no computador): um objeto que passa daqui não entra no projeto.
+pub const MAX_BYTES_DO_MODELO_LIVRE: usize = 24 * 1024 * 1024;
+
+/// Teto de bytes JSON somados de todos os modelos livres do projeto (a soma das entradas
+/// `modelos_livres/<id>.json`). Cabe nos 64 MiB do total do iPad, com folga para o resto do
+/// arquivo. Recusado só quando uma transação **aumenta** a soma: abrir um projeto que já passa
+/// daqui não recusa (ver `validacao`).
+pub const MAX_BYTES_DOS_MODELOS_LIVRES: usize = 48 * 1024 * 1024;
 
 /// Profundidade máxima de um valor da geometria (um valor escalar tem profundidade zero; cada
 /// array ou objeto aninhado soma um).
 pub const MAX_PROFUNDIDADE_DO_MODELO_LIVRE: usize = 64;
 
-/// Valor de uma célula ou de uma seção simples: o JSON atrás de um `Arc`, para clonar sem copiar.
-/// Igualdade: o mesmo `Arc` ou o mesmo JSON.
+/// Valor de uma célula ou de uma seção simples: o texto JSON canônico (compacto, chaves em ordem)
+/// num `Arc<str>`. Clonar é barato; a igualdade é a do texto (ver a documentação do módulo).
 #[derive(Clone, Debug)]
-pub struct ValorLivre(Arc<Value>);
+pub struct ValorLivre(Arc<str>);
 
 impl ValorLivre {
-    /// Valor a partir de um JSON.
+    /// Valor a partir de um JSON. Escrever um `Value` como texto não falha.
     pub fn novo(valor: Value) -> Self {
-        ValorLivre(Arc::new(valor))
+        let texto = serde_json::to_string(&valor).expect("um Value sempre se escreve como JSON");
+        ValorLivre(Arc::from(texto))
     }
 
-    /// O JSON guardado.
-    pub fn json(&self) -> &Value {
+    /// O texto JSON canônico guardado.
+    pub fn texto(&self) -> &str {
         &self.0
+    }
+
+    /// O JSON guardado, como árvore. Falha só se o texto não for JSON (não acontece com um valor
+    /// que passou por [`novo`](Self::novo) ou pela leitura).
+    pub fn valor(&self) -> Result<Value, serde_json::Error> {
+        serde_json::from_str(&self.0)
     }
 }
 
@@ -74,7 +95,15 @@ impl PartialEq for ValorLivre {
 
 impl Serialize for ValorLivre {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(s)
+        if s.is_human_readable() {
+            // JSON: o texto volta a ser a árvore, e o arquivo e o diário ficam aninhados.
+            let valor = serde_json::from_str::<Value>(&self.0).map_err(S::Error::custom)?;
+            valor.serialize(s)
+        } else {
+            // O contador de bytes (`tamanho`) não é legível por humanos: conta o texto como ele
+            // fica na memória, que é o que a estimativa do histórico precisa.
+            s.serialize_bytes(self.0.as_bytes())
+        }
     }
 }
 
@@ -102,7 +131,7 @@ impl Secao {
     }
 
     /// A seção a partir do JSON do núcleo: objeto vira tabela, o resto vira valor simples.
-    fn de_json(valor: Value) -> Self {
+    pub fn de_json(valor: Value) -> Self {
         match valor {
             Value::Object(mapa) => Secao::Tabela(Arc::new(
                 mapa.into_iter()
@@ -118,8 +147,8 @@ impl Secao {
         match self {
             Secao::Tabela(tabela) => tabela
                 .values()
-                .any(|v| profundidade_passa(v.json(), MAX_PROFUNDIDADE_DO_MODELO_LIVRE)),
-            Secao::Valor(v) => profundidade_passa(v.json(), MAX_PROFUNDIDADE_DO_MODELO_LIVRE),
+                .any(|v| texto_passa_da_profundidade(v.texto())),
+            Secao::Valor(v) => texto_passa_da_profundidade(v.texto()),
         }
     }
 }
@@ -168,12 +197,49 @@ impl GeometriaLivre {
             .fold(0usize, |total, s| total.saturating_add(s.elementos()))
     }
 
-    /// Quantos bytes de JSON a geometria ocupa no arquivo (a conta é a da escrita, sem guardar o texto).
+    /// Quantos bytes de JSON a geometria ocupa no arquivo (compacto, a conta é a da escrita, sem
+    /// guardar o texto).
     pub fn bytes_json(&self) -> usize {
         let mut contagem = Contagem(0);
         // Escrever num contador nunca falha; se um dia falhar, vale o que já foi contado.
-        let _ = serde_json::to_writer(&mut contagem, self);
+        let _ = self.escrever_json(&mut contagem);
         contagem.0
+    }
+
+    /// Escreve a geometria como JSON compacto: `formato` e, depois, uma chave por seção, com o
+    /// texto canônico de cada célula (sem reparsear). É o conteúdo de `modelos_livres/<id>.json`.
+    pub fn escrever_json<W: io::Write>(&self, w: &mut W) -> io::Result<()> {
+        w.write_all(b"{\"formato\":")?;
+        write!(w, "{}", self.formato)?;
+        for (nome, secao) in &self.secoes {
+            w.write_all(b",")?;
+            serde_json::to_writer(&mut *w, nome)?;
+            w.write_all(b":")?;
+            match secao {
+                Secao::Tabela(tabela) => {
+                    w.write_all(b"{")?;
+                    for (i, (chave, valor)) in tabela.iter().enumerate() {
+                        if i > 0 {
+                            w.write_all(b",")?;
+                        }
+                        serde_json::to_writer(&mut *w, chave)?;
+                        w.write_all(b":")?;
+                        w.write_all(valor.texto().as_bytes())?;
+                    }
+                    w.write_all(b"}")?;
+                }
+                Secao::Valor(valor) => w.write_all(valor.texto().as_bytes())?,
+            }
+        }
+        w.write_all(b"}")
+    }
+
+    /// O JSON compacto da geometria, em bytes (ver [`escrever_json`](Self::escrever_json)).
+    pub fn json_compacto(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        // Escrever num `Vec` não falha.
+        let _ = self.escrever_json(&mut bytes);
+        bytes
     }
 
     /// Se algum valor da geometria passa de [`MAX_PROFUNDIDADE_DO_MODELO_LIVRE`].
@@ -274,16 +340,36 @@ impl io::Write for Contagem {
     }
 }
 
-/// Se o valor JSON tem profundidade maior que `restante` (um escalar nunca passa; cada
-/// array ou objeto consome um nível). A recursão para no teto, então não cresce sem limite.
-fn profundidade_passa(valor: &Value, restante: usize) -> bool {
-    match valor {
-        Value::Array(itens) => {
-            restante == 0 || itens.iter().any(|v| profundidade_passa(v, restante - 1))
+/// Se o texto JSON canônico tem um objeto ou array aninhado no nível
+/// [`MAX_PROFUNDIDADE_DO_MODELO_LIVRE`] ou mais fundo (um escalar nunca passa; cada array ou
+/// objeto consome um nível). Anda pelo texto sem reparsear: conta os colchetes abertos, ignorando
+/// o que está dentro de textos entre aspas.
+fn texto_passa_da_profundidade(texto: &str) -> bool {
+    let mut abertos = 0usize;
+    let mut dentro_de_texto = false;
+    let mut escapado = false;
+    for byte in texto.bytes() {
+        if dentro_de_texto {
+            if escapado {
+                escapado = false;
+            } else if byte == b'\\' {
+                escapado = true;
+            } else if byte == b'"' {
+                dentro_de_texto = false;
+            }
+            continue;
         }
-        Value::Object(mapa) => {
-            restante == 0 || mapa.values().any(|v| profundidade_passa(v, restante - 1))
+        match byte {
+            b'"' => dentro_de_texto = true,
+            b'{' | b'[' => {
+                if abertos >= MAX_PROFUNDIDADE_DO_MODELO_LIVRE {
+                    return true;
+                }
+                abertos += 1;
+            }
+            b'}' | b']' => abertos = abertos.saturating_sub(1),
+            _ => {}
         }
-        _ => false,
     }
+    false
 }

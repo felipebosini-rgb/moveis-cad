@@ -43,8 +43,8 @@ use crate::geometria::{
 use crate::geometria::{poligono_contido_em, poligonos_se_sobrepoem};
 use crate::id::Id;
 use crate::livre::{
-    FORMATO_GEOMETRIA_LIVRE, MAX_BYTES_DO_MODELO_LIVRE, MAX_ELEMENTOS_DO_MODELO_LIVRE,
-    MAX_PROFUNDIDADE_DO_MODELO_LIVRE, ObjetoLivre,
+    FORMATO_GEOMETRIA_LIVRE, MAX_BYTES_DO_MODELO_LIVRE, MAX_BYTES_DOS_MODELOS_LIVRES,
+    MAX_ELEMENTOS_DO_MODELO_LIVRE, MAX_PROFUNDIDADE_DO_MODELO_LIVRE, ObjetoLivre, Secao,
 };
 use crate::malha::{
     ChaveDoLaudo, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO,
@@ -86,11 +86,15 @@ pub(crate) struct DesenhoTocado<'a> {
     pub mudanca: Option<&'a AlteracaoDesenho>,
 }
 
-/// Um modelo livre que a transação tocou: o objeto é conferido por inteiro, com o tamanho da
-/// geometria e a profundidade (as contas caras), que nos objetos que a transação não tocou ficam
-/// para a validação completa ([`Projeto::validar`](crate::Projeto::validar)) e para abrir o arquivo.
+/// Um modelo livre que a transação tocou na geometria (formato, seção ou célula; mover o objeto
+/// por fora não conta): o objeto é conferido por inteiro, com o tamanho da geometria e a
+/// profundidade (as contas caras), que nos objetos que a transação não tocou ficam para a
+/// validação completa ([`Projeto::validar`](crate::Projeto::validar)) e para abrir o arquivo.
+/// `bytes_antes` é o tamanho JSON da geometria antes da transação (0 se o objeto não existia):
+/// com ele a soma dos modelos livres mostra se a transação aumentou o projeto.
 pub(crate) struct ModeloLivreTocado {
     pub id: Id<ObjetoLivre>,
+    pub bytes_antes: usize,
 }
 
 /// Validação completa: o projeto inteiro, inclusive o documento de cada desenho 2D.
@@ -124,7 +128,7 @@ fn validar_com(
     let v = Validador {
         d,
         tocados: tocados.map(|t| t.iter().map(|x| (x.id, x.mudanca)).collect()),
-        livres: livres.map(|l| l.iter().map(|x| x.id).collect()),
+        livres: livres.map(|l| l.iter().map(|x| (x.id, x.bytes_antes)).collect()),
     };
     v.niveis()?;
     v.ambientes()?;
@@ -195,7 +199,7 @@ struct Validador<'a> {
     /// `None`: validação completa. `Some`: só estes desenhos têm o documento conferido.
     tocados: Option<HashMap<Id<Desenho2D>, Option<&'a AlteracaoDesenho>>>,
     /// `None`: validação completa (tamanho e profundidade de todo modelo livre). `Some`: só estes.
-    livres: Option<HashSet<Id<ObjetoLivre>>>,
+    livres: Option<HashMap<Id<ObjetoLivre>, usize>>,
 }
 
 fn referencia<T: Objeto>(d: &Dados, objeto: IdQualquer, campo: &str, alvo: Id<T>) -> R {
@@ -2584,6 +2588,11 @@ impl Validador<'_> {
     /// geometria em si (se o núcleo a aceita) é do `modelo_livre`, não daqui.
     fn modelos_livres(&self) -> R {
         let d = self.d;
+        // Com a soma conferida (transação que tocou geometria), cada objeto conta uma vez: o dos
+        // tocados sai da própria conferência, e o dos outros entra só na soma.
+        let conferir_soma = self.livres.as_ref().is_some_and(|t| !t.is_empty());
+        let mut total = 0usize;
+        let mut depois_dos_tocados: HashMap<Id<ObjetoLivre>, usize> = HashMap::new();
         for (id, m) in d.modelos_livres.iter() {
             let o = IdQualquer::de(id);
             referencia(d, o, "ambiente", m.ambiente)?;
@@ -2597,8 +2606,23 @@ impl Validador<'_> {
                     esperado: FORMATO_GEOMETRIA_LIVRE,
                 });
             }
-            if self.livres.as_ref().is_some_and(|t| !t.contains(&id)) {
+            if self.livres.as_ref().is_some_and(|t| !t.contains_key(&id)) {
+                if conferir_soma {
+                    total = total.saturating_add(m.geometria.bytes_json());
+                }
                 continue;
+            }
+            // Seção com o nome do cabeçalho (`formato`) ou valor simples que é objeto JSON: o
+            // núcleo não a lê de volta igual (a leitura vira tabela), e o salvar recusaria.
+            for (nome, secao) in &m.geometria.secoes {
+                let objeto_como_valor =
+                    matches!(secao, Secao::Valor(v) if v.texto().starts_with('{'));
+                if nome == "formato" || objeto_como_valor {
+                    return Err(Erro::SecaoDeGeometriaInvalida {
+                        objeto: o,
+                        secao: nome.clone(),
+                    });
+                }
             }
             let elementos = m.geometria.elementos();
             if elementos > MAX_ELEMENTOS_DO_MODELO_LIVRE {
@@ -2616,12 +2640,44 @@ impl Validador<'_> {
                     maximo: MAX_BYTES_DO_MODELO_LIVRE,
                 });
             }
+            total = total.saturating_add(bytes);
+            depois_dos_tocados.insert(id, bytes);
             if m.geometria.passa_da_profundidade() {
                 return Err(Erro::GeometriaComProfundidadeDemais {
                     objeto: o,
                     maximo: MAX_PROFUNDIDADE_DO_MODELO_LIVRE,
                 });
             }
+        }
+        if conferir_soma {
+            self.soma_dos_modelos_livres(total, &depois_dos_tocados)?;
+        }
+        Ok(())
+    }
+
+    /// A soma dos bytes JSON de todos os modelos livres (`total`), na validação de uma transação que
+    /// tocou geometria: recusa só se a transação **aumenta** a soma e ela passa de
+    /// [`MAX_BYTES_DOS_MODELOS_LIVRES`]. `depois_dos_tocados` é o tamanho de cada tocado agora (o que
+    /// some não está nele). Na validação completa (abrir) não há conta: um projeto que já passa do teto
+    /// abre, e só não cresce mais.
+    fn soma_dos_modelos_livres(
+        &self,
+        total: usize,
+        depois_dos_tocados: &HashMap<Id<ObjetoLivre>, usize>,
+    ) -> R {
+        let Some(tocados) = self.livres.as_ref() else {
+            return Ok(());
+        };
+        let mut aumento: i128 = 0;
+        for (id, antes) in tocados {
+            let depois = depois_dos_tocados.get(id).copied().unwrap_or(0);
+            aumento += depois as i128 - *antes as i128;
+        }
+        if aumento > 0 && total > MAX_BYTES_DOS_MODELOS_LIVRES {
+            return Err(Erro::SomaDeModelosLivresDemais {
+                bytes: total,
+                maximo: MAX_BYTES_DOS_MODELOS_LIVRES,
+            });
         }
         Ok(())
     }

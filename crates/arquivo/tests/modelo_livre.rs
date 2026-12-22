@@ -201,26 +201,6 @@ fn a_geometria_conta_no_total_de_json() {
 }
 
 #[test]
-fn ocupacao_antes_de_gravar_cobre_o_que_a_gravacao_escreve() {
-    let (p, _) = projeto_com_modelo();
-    let sem = projeto_completo();
-    let entradas = pacote(p.clone()).para_entradas().unwrap();
-    let real: u64 = entradas
-        .iter()
-        .filter(|e| e.nome.ends_with(".json") && e.nome != NOME_MANIFESTO)
-        .map(|e| e.bytes.len() as u64)
-        .sum();
-    let objeto = p.vista().modelos_livres().iter().next().unwrap().1.clone();
-    let medida = ocupacao_json_com_modelo_livre(&sem, &objeto).unwrap();
-    assert!(medida.desenho > 0);
-    assert!(
-        medida.total + RESERVA_DO_MANIFESTO >= real,
-        "medido {} e real {real}",
-        medida.total
-    );
-}
-
-#[test]
 fn diario_recupera_operacoes_de_geometria() {
     let (base, _) = projeto_com_modelo();
     let (pasta, relogio, mut a) = preparar_geometria("geometria-diario", base);
@@ -282,4 +262,142 @@ fn preparar_geometria(nome: &str, projeto: Projeto) -> (PastaTemp, RelogioFalso,
 
 fn reabrir_geometria(pasta: &PastaTemp, relogio: &RelogioFalso) -> Abertura {
     Documento::abrir(&pasta.caminho("obra.axarq"), configuracao(relogio)).unwrap()
+}
+
+/// Os limites do iPad (`web::LIMITES_IPAD`, copiados aqui porque `arquivo` não depende de `web`).
+const LIMITES_IPAD: Limites = Limites {
+    max_entrada: 64 << 20,
+    max_entrada_json: 32 << 20,
+    max_total_json: 64 << 20,
+    max_total: 256 << 20,
+    max_entradas: 10_000,
+};
+
+/// Um objeto com uma célula de texto de `mib` MiB (o peso de JSON é o do texto).
+fn objeto_de_mib(ambiente: Id<Ambiente>, nome: &str, mib: usize) -> ObjetoLivre {
+    let mut g = caixa();
+    g.secoes.insert(
+        "texto".to_owned(),
+        modelo::Secao::Tabela(std::sync::Arc::new(std::collections::BTreeMap::from([(
+            "1".to_owned(),
+            modelo::ValorLivre::novo(json!("x".repeat(mib << 20))),
+        )]))),
+    );
+    ObjetoLivre {
+        ambiente,
+        nome: nome.to_owned(),
+        posicao: Transformacao::identidade(),
+        geometria: g,
+        etiquetas: Vec::new(),
+    }
+}
+
+/// Tudo o que os tetos aceitam salva e reabre, com os limites do iPad e com o padrão: um objeto
+/// de 18 MiB (abaixo do teto de 24 MiB por objeto) e três de 9 MiB (45 MiB no total, abaixo de
+/// 48 MiB). O arquivo grava a geometria compacta (sem indentação).
+#[test]
+fn o_que_os_tetos_aceitam_salva_e_reabre() {
+    let mut p = projeto_completo();
+    let ambiente: Id<Ambiente> = p.ambientes().iter().next().map(|(id, _)| id).unwrap();
+    p.transacao("objeto grande", |tx| {
+        Ok(tx.inserir(objeto_de_mib(ambiente, "Grande", 18)))
+    })
+    .unwrap();
+    for n in 0..3 {
+        p.transacao("objeto médio", |tx| {
+            Ok(tx.inserir(objeto_de_mib(ambiente, &format!("Médio {n}"), 9)))
+        })
+        .unwrap();
+    }
+    let entradas = pacote(p.clone()).para_entradas().unwrap();
+    let geometrias: Vec<&Entrada> = entradas
+        .iter()
+        .filter(|e| e.nome.starts_with("modelos_livres/"))
+        .collect();
+    assert_eq!(geometrias.len(), 4);
+    for e in &geometrias {
+        assert!(!e.bytes.contains(&b'\n'), "{} não é compacta", e.nome);
+        assert!(e.bytes.len() <= 32 << 20, "{} passa do iPad", e.nome);
+    }
+    for limites in [LIMITES_IPAD, Limites::default()] {
+        let lido = Pacote::de_entradas(entradas.clone(), &limites).expect("abre");
+        assert_eq!(lido.projeto, p);
+    }
+}
+
+/// O passo que põe `active_group` (nulo antes) e os seguintes, gravados no diário do disco, voltam
+/// depois de fechar e reabrir: a recuperação aplica todos (o `null` não vira "não existe").
+#[test]
+fn diario_recupera_passo_que_entra_no_grupo() {
+    let (base, id) = projeto_com_modelo();
+    let (pasta, relogio, mut a) = preparar_geometria("geometria-grupo", base);
+    let mut p = a.projeto.clone();
+    let mut passos = Vec::new();
+    passos.push(
+        p.transacao("entrar no grupo", |tx| {
+            tx.alterar(id, |o| {
+                o.geometria.secoes.insert(
+                    "active_group".to_owned(),
+                    modelo::Secao::Valor(modelo::ValorLivre::novo(json!(7))),
+                );
+            })
+        })
+        .unwrap()
+        .1,
+    );
+    for n in 0..3 {
+        passos.push(
+            p.transacao("puxar", |tx| {
+                tx.alterar(id, |o| {
+                    if let Some(modelo::Secao::Tabela(t)) = o.geometria.secoes.get_mut("vertices") {
+                        std::sync::Arc::make_mut(t).insert(
+                            "3".to_owned(),
+                            modelo::ValorLivre::novo(json!({"p": [1.0 + n as f64, 2.0, 0.0]})),
+                        );
+                    }
+                })
+            })
+            .unwrap()
+            .1,
+        );
+    }
+    for r in &passos {
+        a.documento.registrar(r).unwrap();
+    }
+    queda(a);
+
+    let b = pendente(reabrir_geometria(&pasta, &relogio));
+    assert!(matches!(
+        b.situacao(),
+        SituacaoRecuperacao::Disponivel { passos: 4, .. }
+    ));
+    let b = b.aplicar().unwrap();
+    assert_eq!(b.projeto, p);
+}
+
+#[test]
+fn identificador_de_modelo_fora_da_forma_canonica_e_recusado() {
+    let (p, id) = projeto_com_modelo();
+    let mut entradas = pacote(p).para_entradas().unwrap();
+    let minusculo = id.uuid().hyphenated().to_string();
+    let maiusculo = minusculo.to_uppercase();
+    for e in &mut entradas {
+        if e.nome == format!("modelos_livres/{minusculo}.json") {
+            e.nome = format!("modelos_livres/{maiusculo}.json");
+        }
+    }
+    let projeto_entrada = entradas
+        .iter_mut()
+        .find(|e| e.nome == NOME_PROJETO)
+        .expect("o projeto");
+    let mut projeto: serde_json::Value = serde_json::from_slice(&projeto_entrada.bytes).unwrap();
+    let tabela = projeto["modelos_livres"].as_object_mut().unwrap();
+    let objeto = tabela.remove(&minusculo).unwrap();
+    tabela.insert(maiusculo, objeto);
+    projeto_entrada.bytes = serde_json::to_vec(&projeto).unwrap();
+    let erro = Pacote::de_entradas(entradas, &Limites::default()).unwrap_err();
+    assert!(
+        matches!(erro, ErroPacote::ModeloLivreInvalido { .. }),
+        "{erro:?}"
+    );
 }

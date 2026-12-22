@@ -1023,12 +1023,34 @@ impl Tx<'_> {
                     id: d.id,
                     mudanca: Some(d),
                 }),
+                // Modelo livre: só a geometria é conferida em conta (tamanho, profundidade e a soma
+                // dos modelos). Mover o objeto por fora não muda a geometria, e a transação não paga
+                // por ela (ver `ModeloLivreTocado`). Entrada que nasce, muda ou some entra com o
+                // tamanho de antes, para a soma saber se a transação aumentou o projeto.
                 Alteracao::ModelosLivres(e) => {
-                    if self.projeto.obter(e.id).is_some() {
-                        livres.push(ModeloLivreTocado { id: e.id });
+                    let muda = self
+                        .diferencas_livres
+                        .get(&e.id)
+                        .is_none_or(|d| d.muda_geometria());
+                    if muda && (e.antes.is_some() || self.projeto.obter(e.id).is_some()) {
+                        livres.push(ModeloLivreTocado {
+                            id: e.id,
+                            bytes_antes: e.antes.as_ref().map_or(0, |o| o.geometria.bytes_json()),
+                        });
                     }
                 }
-                Alteracao::DiferencaModeloLivre(d) => livres.push(ModeloLivreTocado { id: d.id }),
+                // Aplicada no estado depois: o tamanho de antes sai de desfazer a diferença numa cópia.
+                Alteracao::DiferencaModeloLivre(d) if d.muda_geometria() => {
+                    let bytes_antes = self.projeto.obter(d.id).map_or(0, |o| {
+                        let mut antes = o.clone();
+                        d.aplicar(&mut antes, false);
+                        antes.geometria.bytes_json()
+                    });
+                    livres.push(ModeloLivreTocado {
+                        id: d.id,
+                        bytes_antes,
+                    });
+                }
                 _ => {}
             }
         }

@@ -23,7 +23,7 @@ use modelo::{
     LigacaoObjeto, NomeTabela, ObjetoLivre, PontoPlanta, Projeto, ReferenciaObjeto, TipoCota,
     TipoDaVista, Transformacao, Uuid, VERSAO_FORMATO, Vetor3D,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn fixo<T>(n: u128) -> Id<T> {
     Id::de_uuid(Uuid::from_u128(n))
@@ -111,50 +111,13 @@ pub fn projeto_completo_v22() -> Projeto {
     p
 }
 
-/// A geometria do modelo livre do exemplo: vértices, uma aresta, uma face com furo, um grupo, um
-/// material, uma definição e uma instância dela (formato 1 do núcleo, como seções).
+/// A geometria do modelo livre do exemplo: vértices, arestas, uma face com furo, um grupo, um
+/// material, uma definição e uma instância dela. É a geometria **congelada** em
+/// `dados/geometria-v23.json`, gerada uma vez com o núcleo (`para_geometria`) pelo teste
+/// `modelo_livre/tests/exemplo_v23.rs`: este pacote não depende do núcleo para montá-la.
 fn geometria_do_exemplo() -> GeometriaLivre {
-    serde_json::from_value(json!({
-        "formato": 1,
-        "next_id": 13,
-        "vertices": {
-            "1": {"p": [0.0, 0.0, 0.0], "group": null},
-            "2": {"p": [1.0, 0.0, 0.0], "group": 5},
-            "3": {"p": [1.0, 1.0, 0.0], "group": 5},
-            "4": {"p": [0.0, 1.0, 0.0], "group": 5},
-            "5": {"p": [0.25, 0.25, 0.0], "group": 5},
-            "6": {"p": [0.75, 0.25, 0.0], "group": 5},
-            "7": {"p": [0.75, 0.75, 0.0], "group": 5},
-            "8": {"p": [0.25, 0.75, 0.0], "group": 5}
-        },
-        "edges": {"9": {"a": 1, "b": 2, "group": 5, "soft": false}},
-        "faces": {
-            "10": {"outer": [1, 2, 3, 4], "holes": [[5, 6, 7, 8]], "material": "madeira", "group": 5}
-        },
-        "groups": {
-            "5": {"name": "tampo", "tag": null, "hidden": false, "parent": null, "locked": false, "axes": null}
-        },
-        "materials": {
-            "madeira": {"color": [0.6, 0.4, 0.2], "texture": null, "opacity": 1.0, "roughness": null}
-        },
-        "definitions": {
-            "11": {"name": "peca", "model": {"next_id": 1}, "attrs": {}, "source": null, "cuts": false, "face_me": false}
-        },
-        "instances": {
-            "12": {
-                "def": 11,
-                "name": "peca-1",
-                "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-                "tag": null,
-                "hidden": false,
-                "attrs": {},
-                "parent": null
-            }
-        },
-        "active_group": null,
-        "units": "m"
-    }))
-    .expect("geometria do exemplo bem formada")
+    serde_json::from_str(include_str!("dados/geometria-v23.json"))
+        .expect("geometria do exemplo v23 congelada")
 }
 
 /// O projeto do exemplo da versão 23: o da versão 23 mais um modelo livre no primeiro ambiente.
@@ -183,9 +146,33 @@ pub fn projeto_completo_v23() -> Projeto {
     p
 }
 
+/// O passo de exemplo do diário na versão 23: o modelo livre sai de fora de grupo (o `active_group`
+/// está `null`, que é seção de primeiro nível) e puxa um vértice. Congelado em
+/// `dados/registro-modelo-livre-v23.json`.
+fn registro_do_exemplo_v23() -> modelo::Registro {
+    let mut p = projeto_completo_v23();
+    let (_, r) = p
+        .transacao("entrar no grupo e puxar", |tx| {
+            tx.alterar(fixo::<ObjetoLivre>(0x600), |o: &mut ObjetoLivre| {
+                o.geometria.secoes.insert(
+                    "active_group".to_owned(),
+                    modelo::Secao::Valor(modelo::ValorLivre::novo(json!(11))),
+                );
+                if let Some(modelo::Secao::Tabela(t)) = o.geometria.secoes.get_mut("vertices") {
+                    std::sync::Arc::make_mut(t).insert(
+                        "2".to_owned(),
+                        modelo::ValorLivre::novo(json!({"p": [1.5, 0.0, 0.0], "group": 11})),
+                    );
+                }
+            })
+        })
+        .expect("exemplo de registro v23 válido");
+    r
+}
+
 /// SHA-256 de `exemplo-v23.axarq`. Se mudar, alguém regravou o arquivo (proibido).
 const SHA256_DO_EXEMPLO_V23: &str =
-    "d397926bd3f2cd4014d536fb89118ca5a39c617f51697b6e19490a87276acd85";
+    "c7076f0c08ac6eed7ac274698339077e993f46939bf6456498ca4407e3d39551";
 
 const MINIATURA: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -391,4 +378,49 @@ fn gravar_exemplo_v23() {
     let bytes = buf.into_inner();
     fs::write(&zip_caminho, &bytes).unwrap();
     println!("SHA256_DO_EXEMPLO_V23 = {}", hash_sha256(&bytes));
+}
+
+/// O registro de exemplo congelado: a diferença do modelo livre com `null` (`"antes": null` na seção
+/// `active_group`) lê e regrava igual, e reaplica sobre o exemplo v23 sem conversão.
+#[test]
+fn registro_de_modelo_livre_com_nulo_congelado_le_e_se_reaplica() {
+    let texto = fs::read_to_string(dados("registro-modelo-livre-v23.json"))
+        .expect("o registro de exemplo v23 existe");
+    assert!(
+        texto.contains("\"active_group\""),
+        "o registro leva a seção nula"
+    );
+    let valor: Value = serde_json::from_str(&texto).unwrap();
+    let lido: modelo::Registro = serde_json::from_value(valor.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&lido).unwrap(), valor);
+    assert_eq!(
+        lido,
+        registro_do_exemplo_v23(),
+        "o congelado é o que o programa grava"
+    );
+    let mut p = projeto_completo_v23();
+    p.aplicar(&lido)
+        .expect("o passo congelado se reaplica sobre o exemplo v23");
+    assert_eq!(p, {
+        let mut q = projeto_completo_v23();
+        q.aplicar(&registro_do_exemplo_v23()).unwrap();
+        q
+    });
+}
+
+#[test]
+#[ignore = "grava o registro de exemplo v23 que ainda não existe (nunca regrava)"]
+fn gravar_registro_de_modelo_livre_v23() {
+    assert!(
+        std::env::var_os("GRAVAR_EXEMPLO").is_some(),
+        "defina GRAVAR_EXEMPLO=1 para gravar o registro de exemplo v23"
+    );
+    let destino = dados("registro-modelo-livre-v23.json");
+    assert!(
+        !destino.exists(),
+        "o registro de exemplo v23 já existe: nunca regrave"
+    );
+    let mut texto = serde_json::to_string_pretty(&registro_do_exemplo_v23()).unwrap();
+    texto.push('\n');
+    fs::write(destino, texto).unwrap();
 }

@@ -3,8 +3,13 @@
 //! Mede, para cerca de 5 mil e cerca de 200 mil entidades: o tempo da transação, os bytes do registro
 //! (`Registro::bytes_estimados`) para puxar uma face e para mover o objeto por fora, o salvar e o abrir (com o
 //! tamanho do `.axarq`), e quantos passos cabem em 256 MiB de histórico (pela conta do primeiro passo).
+//!
+//! A memória real vem de um alocador contador (este binário de teste): bytes vivos da geometria e pico de
+//! bytes vivos durante a transação de puxar, para comparar com a estimativa (`bytes_estimados`).
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::Cursor;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
 use arquivo::{Conteiner, ConteinerZip, DataHora, Limites, Manifesto, NOME_FORMATO, Pacote};
@@ -17,6 +22,58 @@ use modelo_livre::{ModeloLivre, contar_entidades, de_geometria, para_geometria};
 use sketchcraft::csg;
 
 const MIB: f64 = 1024.0 * 1024.0;
+
+/// Alocador que conta os bytes vivos e o pico, só para a medição.
+struct Contador;
+
+static VIVO: AtomicUsize = AtomicUsize::new(0);
+static PICO: AtomicUsize = AtomicUsize::new(0);
+
+fn subir(n: usize) {
+    let vivo = VIVO.fetch_add(n, Relaxed) + n;
+    PICO.fetch_max(vivo, Relaxed);
+}
+
+// SAFETY: repassa tudo ao alocador do sistema; só soma os tamanhos.
+unsafe impl GlobalAlloc for Contador {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let p = unsafe { System.alloc(l) };
+        if !p.is_null() {
+            subir(l.size());
+        }
+        p
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        unsafe { System.dealloc(p, l) };
+        VIVO.fetch_sub(l.size(), Relaxed);
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, novo: usize) -> *mut u8 {
+        let q = unsafe { System.realloc(p, l, novo) };
+        if !q.is_null() {
+            if novo >= l.size() {
+                subir(novo - l.size());
+            } else {
+                VIVO.fetch_sub(l.size() - novo, Relaxed);
+            }
+        }
+        q
+    }
+}
+
+#[global_allocator]
+static GLOBAL: Contador = Contador;
+
+/// Bytes vivos agora.
+fn vivos() -> usize {
+    VIVO.load(Relaxed)
+}
+
+/// Zera o pico para o nível atual e devolve esse nível.
+fn zerar_pico() -> usize {
+    let agora = vivos();
+    PICO.store(agora, Relaxed);
+    agora
+}
 
 fn caixa(x: f64, y: f64) -> Vec<csg::Poly> {
     let base = [
@@ -76,9 +133,13 @@ fn medir(alvo: usize) {
     let construcao = t.elapsed().as_secs_f64();
     let entidades = contar_entidades(m.modelo());
 
+    let antes_geometria = vivos();
     let geo = para_geometria(&m).unwrap();
+    let memoria_geometria_real = vivos().saturating_sub(antes_geometria);
     let bytes_json = geo.bytes_json();
+    let antes_projeto = vivos();
     let (mut projeto, id, registro_inserir) = projeto_com(geo.clone());
+    let memoria_projeto_real = vivos().saturating_sub(antes_projeto);
     let memoria_geometria = registro_inserir.bytes_estimados();
     let mut historico = Historico::novo(100);
 
@@ -96,9 +157,13 @@ fn medir(alvo: usize) {
     let nucleo = t.elapsed().as_secs_f64();
     let t = Instant::now();
     let nova = para_geometria(&m).unwrap();
+    let para_geometria_puxar = t.elapsed().as_secs_f64();
+    let t = Instant::now();
+    let base_pico = zerar_pico();
     let (_, registro_puxar) = projeto
         .transacao("puxar", |tx| tx.alterar(id, |o| o.geometria = nova.clone()))
         .expect("a transação de puxar passa");
+    let pico_puxar = PICO.load(Relaxed).saturating_sub(base_pico);
     let transacao_puxar = t.elapsed().as_secs_f64();
     let bytes_puxar = registro_puxar.bytes_estimados();
     historico.registrar(registro_puxar);
@@ -158,15 +223,22 @@ fn medir(alvo: usize) {
     let passos = (256.0 * MIB / bytes_puxar as f64).floor() as usize;
 
     eprintln!(
-        "memória da geometria (registro de inserção, estimativa): {:.2} MiB, {:.1} B por entidade",
+        "memória da geometria: real {:.2} MiB ({:.0} B por entidade, alocador), estimada {:.2} MiB ({:.0} B por entidade); no projeto real {:.2} MiB",
+        memoria_geometria_real as f64 / MIB,
+        memoria_geometria_real as f64 / entidades as f64,
         memoria_geometria as f64 / MIB,
         memoria_geometria as f64 / entidades as f64,
+        memoria_projeto_real as f64 / MIB,
     );
     eprintln!(
-        "| {entidades} | {:.1} | {:.2} | {:.4} | {:.4} | {bytes_puxar} | {bytes_mover} | {:.4} | {:.4} | {:.2} | {:.2} | {passos} |",
+        "| {entidades} | {:.1} | {:.1} | {:.2} | {:.2} | {:.2} | {:.4} | {:.2} | {:.4} | {bytes_puxar} | {bytes_mover} | {:.4} | {:.4} | {:.2} | {:.2} | {passos} |",
         bytes_json as f64 / MIB,
+        memoria_geometria_real as f64 / MIB,
+        memoria_geometria as f64 / MIB,
         nucleo,
+        para_geometria_puxar,
         transacao_puxar,
+        pico_puxar as f64 / MIB,
         transacao_mover,
         salvar,
         abrir,
@@ -179,9 +251,9 @@ fn medir(alvo: usize) {
 #[ignore = "medição de release: rodar com --release --ignored --nocapture"]
 fn medir_modelo_livre_em_escala() {
     eprintln!(
-        "| entidades | JSON (MiB) | núcleo puxar (s) | transação puxar (s) | transação mover (s) | registro puxar (B) | registro mover (B) | salvar (s) | abrir (s) | arquivo (MiB) | construir (s) | passos em 256 MiB |"
+        "| entidades | JSON (MiB) | memória real (MiB) | memória estimada (MiB) | núcleo puxar (s) | para_geometria (s) | transação puxar (s) | pico da transação puxar (MiB) | transação mover (s) | registro puxar (B) | registro mover (B) | salvar (s) | abrir (s) | arquivo (MiB) | construir (s) | passos em 256 MiB |"
     );
-    eprintln!("|---|---|---|---|---|---|---|---|---|---|---|---|");
+    eprintln!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     medir(5_000);
     medir(200_000);
 }

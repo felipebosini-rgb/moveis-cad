@@ -704,7 +704,9 @@ const VARREDURAS_DO_PONTO_INTERNO: usize = 64;
 /// É o centro de área quando cai dentro com folga (a mais de 1 mm de toda aresta, a regra da seta, e
 /// pelo menos `folga_minima`, a altura do texto no chamador). Senão, o ponto de maior folga entre o
 /// centro (se cai dentro) e o meio do maior trecho interno de uma varredura de retas horizontais
-/// (MEN-3; empate: o centro). Num retângulo, é o centro, como antes, até no corredor estreito.
+/// (MEN-3). A varredura só troca o centro por uma folga mais de 10% maior (mais 1 mm) (IMP-A): num
+/// corredor todas as retas têm a folga do centro, e o ruído escolheria uma perto da ponta. Num
+/// retângulo, é o centro, como antes, até no corredor estreito.
 pub(super) fn ponto_interno(regiao: &[PontoPlanta], folga_minima: f64) -> P {
     let pts: Vec<P> = regiao.iter().map(|p| (p.x, p.y)).collect();
     let n = pts.len();
@@ -721,9 +723,8 @@ pub(super) fn ponto_interno(regiao: &[PontoPlanta], folga_minima: f64) -> P {
     }
     let ymin = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
     let ymax = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
-    // O centro, se cai dentro, concorre por maior folga: a varredura só o troca por uma folga
-    // estritamente maior.
-    let mut melhor: Option<(f64, P)> = if c_dentro { Some((folga_c, c)) } else { None };
+    // As retas da varredura competem entre si, com folga estritamente maior.
+    let mut melhor: Option<(f64, P)> = None;
     for k in 0..VARREDURAS_DO_PONTO_INTERNO {
         let y = ymin + (ymax - ymin) * (k as f64 + 0.5) / VARREDURAS_DO_PONTO_INTERNO as f64;
         let base = (0.0, y);
@@ -736,7 +737,12 @@ pub(super) fn ponto_interno(regiao: &[PontoPlanta], folga_minima: f64) -> P {
             melhor = Some((f, meio));
         }
     }
-    melhor.map_or(c, |(_, p)| p)
+    // IMP-A: contra o centro (quando cai dentro), a varredura precisa de folga mais de 10% maior,
+    // mais 1 mm. Num corredor, todas as retas empatam com o centro e ele fica.
+    match melhor {
+        Some((f, p)) if !c_dentro || f > folga_c * 1.1 + 1.0 => p,
+        _ => c,
+    }
 }
 
 /// Contorno afastado `d` mm para fora (beiral, B5): cada vértice sai pela bissetriz das duas
@@ -1425,5 +1431,73 @@ mod testes_do_ponto_interno {
             (p.0 - 5000.0).abs() < 1e-9 && (p.1 - 50.0).abs() < 1e-9,
             "{p:?}"
         );
+    }
+
+    /// Gira um ponto `graus` em torno da origem, no sentido anti-horário.
+    fn girar(p: P, graus: f64) -> P {
+        let (seno, cosseno) = graus.to_radians().sin_cos();
+        (p.0 * cosseno - p.1 * seno, p.0 * seno + p.1 * cosseno)
+    }
+
+    fn girado(pts: &[P], graus: f64) -> Vec<PontoPlanta> {
+        pts.iter()
+            .map(|&p| {
+                let q = girar(p, graus);
+                PontoPlanta::novo(q.0, q.1)
+            })
+            .collect()
+    }
+
+    /// IMP-A: corredor de 300 x 8000 girado 30°. Num corredor, todas as retas da varredura têm a
+    /// mesma folga do centro (150 mm), e o ruído de arredondamento escolhia uma perto da ponta. A
+    /// folga mínima (175 mm) faz a varredura correr, como no caso real.
+    #[test]
+    fn corredor_de_300_girado_30_graus_fica_no_centro() {
+        let pts = girado(
+            &[(0.0, 0.0), (8000.0, 0.0), (8000.0, 300.0), (0.0, 300.0)],
+            30.0,
+        );
+        let p = ponto_interno(&pts, 175.0);
+        let (cx, cy) = girar((4000.0, 150.0), 30.0);
+        assert!(
+            (p.0 - cx).hypot(p.1 - cy) < 1.0,
+            "{p:?} a mais de 1 mm do centro ({cx:.3}, {cy:.3})"
+        );
+    }
+
+    /// IMP-A: corredor vertical de 1200 x 9000 que afunila 5 mm de cada lado (1190 no topo). O
+    /// centro de área tem folga de cerca de 597 mm. A reta da varredura perto da base tem 599,96 mm,
+    /// 2,5 mm a mais, e vencia só pelo ruído. Com folga mínima de 1000 mm, a varredura corre.
+    #[test]
+    fn corredor_vertical_afunilado_fica_no_centro() {
+        let pts = contorno(&[(0.0, 0.0), (1200.0, 0.0), (1195.0, 9000.0), (5.0, 9000.0)]);
+        let p = ponto_interno(&pts, 1000.0);
+        // Centro de área do trapézio: a base de 1200 e o topo de 1190, altura 9000.
+        let cy = 9000.0 * (1200.0 + 2.0 * 1190.0) / (3.0 * (1200.0 + 1190.0));
+        assert!(
+            (p.0 - 600.0).hypot(p.1 - cy) < 1.0,
+            "{p:?} a mais de 1 mm do centro (600, {cy:.3})"
+        );
+    }
+
+    /// IMP-A: o L do MEN-3 girado. O rótulo continua dentro, nos ângulos testados.
+    #[test]
+    fn l_girado_continua_dentro() {
+        let base = [
+            (0.0, 0.0),
+            (10000.0, 0.0),
+            (10000.0, 3000.0),
+            (3000.0, 3000.0),
+            (3000.0, 6000.0),
+            (0.0, 6000.0),
+        ];
+        for graus in [30.0, 75.0, 140.0] {
+            let pts = girado(&base, graus);
+            let p = ponto_interno(&pts, 1000.0);
+            assert!(
+                modelo::ponto_no_poligono(PontoPlanta::novo(p.0, p.1), &pts),
+                "L girado {graus}°: ponto {p:?} fora"
+            );
+        }
     }
 }

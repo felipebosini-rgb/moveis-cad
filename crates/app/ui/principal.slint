@@ -458,7 +458,11 @@ export component Janela inherits Window {
         Rectangle {
             height: 56px;
             background: Paleta.petroleo;
+            // M12: com `x` fixo, esta linha não entra no tamanho do cabeçalho. Sem isso, o
+            // `if root.width` do botão "Enviar para fábrica" fecha um laço com a largura da janela.
+            // A posição é a mesma de antes (0).
             HorizontalLayout {
+                x: 0px;
                 padding-left: 16px;
                 padding-right: 16px;
                 spacing: 16px;
@@ -861,7 +865,8 @@ export component Janela inherits Window {
                 Rectangle { horizontal-stretch: 1; }
                 if root.modo-trabalho == 0: BotaoCabecalho { texto: "Lista de corte"; habilitado: false; }
                 // Placeholder desabilitado: some numa janela estreita para não sair da tela (a função ainda não existe).
-                if root.modo-trabalho == 0 && root.width >= 1360px: BotaoCabecalho { texto: "Enviar para fábrica"; preenchido: true; habilitado: false; }
+                // 1456 px é a menor largura em que o cabeçalho cabe inteiro com o botão (medido no Xvfb).
+                if root.modo-trabalho == 0 && root.width >= 1456px: BotaoCabecalho { texto: "Enviar para fábrica"; preenchido: true; habilitado: false; }
             }
         }
 

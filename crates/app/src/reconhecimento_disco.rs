@@ -75,35 +75,20 @@ pub fn nome_arquivo_perfil(nome: &str) -> String {
     format!("{haste}.json")
 }
 
-/// Grava `perfil` de forma atômica (escreve em `.tmp` na mesma pasta e renomeia) dentro de `pasta`.
+/// Grava `perfil` de forma atômica dentro de `pasta`: o mesmo `gravar_atomico` do `ativo.txt`
+/// (temporário ao lado, sincronizado no disco e renomeado por cima do destino; MEN-6).
 pub fn gravar_perfil_em(pasta: &Path, perfil: &PerfilDeReconhecimento) -> Result<PathBuf, String> {
     perfil.validar()?;
     fs::create_dir_all(pasta)
         .map_err(|e| format!("não foi possível criar pasta de perfis: {e}"))?;
 
-    let nome_arq = nome_arquivo_perfil(&perfil.nome);
-    let destino = pasta.join(&nome_arq);
-    let temporario = pasta.join(format!(".{nome_arq}.tmp"));
+    let destino = pasta.join(nome_arquivo_perfil(&perfil.nome));
 
     let json = serde_json::to_string_pretty(perfil)
         .map_err(|e| format!("falha ao serializar perfil: {e}"))?;
 
-    fs::write(&temporario, json.as_bytes())
-        .map_err(|e| format!("falha ao gravar arquivo temporário do perfil: {e}"))?;
-
-    // No Windows, `rename` pode falhar se o destino já existe; remove antes em caso de erro.
-    if let Err(err) = fs::rename(&temporario, &destino) {
-        if destino.exists() {
-            let _ = fs::remove_file(&destino);
-            fs::rename(&temporario, &destino).map_err(|e2| {
-                let _ = fs::remove_file(&temporario);
-                format!("falha ao finalizar gravação do perfil: {e2}")
-            })?;
-        } else {
-            let _ = fs::remove_file(&temporario);
-            return Err(format!("falha ao finalizar gravação do perfil: {err}"));
-        }
-    }
+    crate::tabelas_disco::gravar_atomico(&destino, json.as_bytes())
+        .map_err(|e| format!("falha ao gravar o perfil: {e}"))?;
 
     Ok(destino)
 }
@@ -149,13 +134,15 @@ pub fn listar_perfis_em(pasta: &Path) -> Vec<PerfilDeReconhecimento> {
 const ARQUIVO_PERFIL_ATIVO: &str = "ativo.txt";
 
 /// Lembra em `pasta` qual arquivo de perfil está ativo, para a próxima importação carregá-lo.
+/// Gravado de forma atômica (M8): uma queda no meio não deixa o `ativo.txt` vazio.
 pub fn gravar_perfil_ativo_em(pasta: &Path, arquivo: &str) -> Result<(), String> {
     let simples = Path::new(arquivo).file_name().and_then(|n| n.to_str()) == Some(arquivo);
     if !simples {
         return Err("nome de arquivo de perfil inválido".to_string());
     }
     fs::create_dir_all(pasta).map_err(|e| e.to_string())?;
-    fs::write(pasta.join(ARQUIVO_PERFIL_ATIVO), arquivo).map_err(|e| e.to_string())
+    crate::tabelas_disco::gravar_atomico(&pasta.join(ARQUIVO_PERFIL_ATIVO), arquivo.as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 /// Carrega o perfil que `ativo.txt` aponta em `pasta`, se houver e for válido.
@@ -224,6 +211,80 @@ mod testes {
         assert_eq!(lista.len(), 1);
         assert_eq!(lista[0].nome, "Escritório Central");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// MEN-6: regravar um perfil por cima (mesmo nome) deixa só o último, lido por inteiro, e não
+    /// sobra temporário na pasta.
+    #[test]
+    fn perfil_regravado_por_cima_fica_so_com_o_ultimo() {
+        let dir =
+            std::env::temp_dir().join(format!("axiordos_perfil_regravado_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let mut primeiro = PerfilDeReconhecimento::padrao();
+        primeiro.nome = "Escritório Central".to_string();
+        primeiro.camadas_parede.push("PRIMEIRA".to_string());
+        gravar_perfil_em(&dir, &primeiro).expect("primeira gravação");
+
+        let mut segundo = primeiro.clone();
+        segundo.camadas_parede = vec!["SEGUNDA".to_string()];
+        let salvo = gravar_perfil_em(&dir, &segundo).expect("regravação por cima");
+
+        assert_eq!(
+            carregar_perfil_de(&salvo).expect("carregar perfil"),
+            segundo
+        );
+        let arquivos: Vec<String> = fs::read_dir(&dir)
+            .expect("ler pasta")
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect();
+        assert_eq!(arquivos, vec!["escritorio_central.json".to_string()]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// M8: o `ativo.txt` é trocado por renomeação de um temporário ao lado, não escrito por cima.
+    /// Com a escrita direta o número do inode fica igual e uma queda no meio deixa o arquivo vazio.
+    #[cfg(unix)]
+    #[test]
+    fn perfil_ativo_e_trocado_por_renomeacao_sem_sobra() {
+        use std::os::unix::fs::MetadataExt;
+        let dir =
+            std::env::temp_dir().join(format!("axiordos_ativo_atomico_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("pasta");
+        let caminho = dir.join(ARQUIVO_PERFIL_ATIVO);
+
+        gravar_perfil_ativo_em(&dir, "primeiro.json").expect("primeira gravação");
+        let antes = fs::metadata(&caminho).expect("ativo").ino();
+        gravar_perfil_ativo_em(&dir, "segundo.json").expect("segunda gravação");
+        let depois = fs::metadata(&caminho).expect("ativo").ino();
+
+        assert_ne!(
+            antes, depois,
+            "o ativo.txt foi escrito por cima, não renomeado"
+        );
+        assert_eq!(fs::read_to_string(&caminho).expect("ler"), "segundo.json");
+        let sobras: Vec<String> = fs::read_dir(&dir)
+            .expect("listar")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != ARQUIVO_PERFIL_ATIVO)
+            .collect();
+        assert!(sobras.is_empty(), "sobrou temporário: {sobras:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// M8: `ativo.txt` vazio (de uma queda antiga) não aponta para perfil nenhum: o carregamento
+    /// cai no padrão.
+    #[test]
+    fn ativo_txt_vazio_nao_aponta_para_perfil() {
+        let dir = std::env::temp_dir().join(format!("axiordos_ativo_vazio_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("pasta");
+        fs::write(dir.join(ARQUIVO_PERFIL_ATIVO), "").expect("escrever vazio");
+        assert!(carregar_perfil_ativo_em(&dir).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

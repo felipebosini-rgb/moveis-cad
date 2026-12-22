@@ -671,4 +671,67 @@ mod testes {
         });
         assert_eq!(fatiado, tudo);
     }
+
+    /// MEN-C: a cópia para a BVH mantém os ids e a contagem de triângulos de cada objeto, com ou sem
+    /// afastamento. Mantém também as malhas-base: a decoração instanciada aponta para uma delas por
+    /// `instancia`, e a cópia não a tira dali.
+    #[test]
+    fn copia_para_a_bvh_mantem_ids_triangulos_e_malhas_base() {
+        let mut c = CenaVista::vazia();
+        let base = c.registrar_malha_base(MalhaMundo::caixa_orientada(
+            &Transformacao::identidade(),
+            100.0,
+            50.0,
+            18.0,
+            [10, 20, 30, 255],
+        ));
+        c.adicionar_instancia_decoracao(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "cadeira".into(),
+            base,
+            Transformacao::translacao(500.0, 0.0, 0.0),
+        );
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "parede a demolir".into(),
+            MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(0.0, 300.0, 0.0),
+                800.0,
+                100.0,
+                2700.0,
+                [200, 50, 50, 255],
+            ),
+        );
+        c.objetos[1].afastamento_do_desenho_mm = 2.0;
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "caixa sem afastamento".into(),
+            MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(0.0, -300.0, 0.0),
+                400.0,
+                400.0,
+                400.0,
+                [5, 6, 7, 255],
+            ),
+        );
+        let copia = cena_do_desenho(&c).expect("há um objeto com afastamento");
+        assert_eq!(copia.objetos.len(), c.objetos.len());
+        for (o, k) in c.objetos.iter().zip(&copia.objetos) {
+            assert_eq!(o.id, k.id, "{}", o.nome);
+            assert_eq!(
+                o.malha.triangulos.len(),
+                k.malha.triangulos.len(),
+                "{}",
+                o.nome
+            );
+        }
+        assert_eq!(copia.malhas_base.len(), c.malhas_base.len());
+        let instancias: Vec<u32> = copia
+            .objetos
+            .iter()
+            .filter_map(|o| o.instancia.as_ref().map(|i| i.base))
+            .collect();
+        assert_eq!(instancias, vec![base]);
+        assert!(copia.malhas_base.get(base as usize).is_some());
+    }
 }

@@ -25,7 +25,9 @@ const PRE_CARGA = [];
 self.addEventListener('install', (evento) => {
   evento.waitUntil(
     caches.open(VERSAO_DO_CACHE)
-      .then((cache) => cache.addAll(PRE_CARGA))
+      // M11: cada item vai com cache: 'reload', para não pegar do cache do navegador um index.html
+      // de build antigo. Se um item falhar, a instalação inteira falha, como antes.
+      .then((cache) => cache.addAll(PRE_CARGA.map((u) => new Request(u, { cache: 'reload' }))))
       .then(() => self.skipWaiting())
   );
 });

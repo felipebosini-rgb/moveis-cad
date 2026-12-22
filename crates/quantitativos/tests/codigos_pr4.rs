@@ -391,3 +391,25 @@ fn i8_espaco_nas_pontas_do_codigo_nao_separa_o_grupo() {
     let q = calcular(&p, &perfis_de_fabrica()[0]);
     assert_eq!(linhas_do_quadro(&q), vec![("J1".to_string(), 2)]);
 }
+
+/// MEN-5: J1 de 600 mm e J2 de 604 mm caem na mesma medida de 2 casas, mas são linhas próprias. A
+/// linha do J2 sai com a largura e a área dele, e não com as do J1.
+#[test]
+fn men5_codigos_de_medidas_proximas_tem_largura_e_area_proprias() {
+    let p = projeto_com_janelas(&[(500.0, 600.0, Some("J1")), (1500.0, 604.0, Some("J2"))]);
+    let q = calcular(&p, &perfis_de_fabrica()[0]);
+    let linha = |codigo: &str| {
+        q.esquadrias
+            .iter()
+            .find(|e| e.codigo == codigo)
+            .unwrap_or_else(|| panic!("linha do {codigo}: {:?}", linhas_do_quadro(&q)))
+    };
+    let (j1, j2) = (linha("J1"), linha("J2"));
+    assert!((j1.largura_m - 0.6).abs() < 1e-9, "J1: {}", j1.largura_m);
+    assert!((j2.largura_m - 0.604).abs() < 1e-9, "J2: {}", j2.largura_m);
+    assert!(
+        (j2.area_unitaria_m2 - 0.604 * 1.2).abs() < 1e-9,
+        "J2: {}",
+        j2.area_unitaria_m2
+    );
+}

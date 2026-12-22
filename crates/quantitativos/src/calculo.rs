@@ -358,6 +358,26 @@ fn soma_estavel(valores: impl IntoIterator<Item = f64>) -> f64 {
     v.iter().fold(0.0, |a, b| a + b)
 }
 
+/// Guarda, na chave, a menor medida (largura, altura, peitoril) vista (MEN-5). Menor na ordem de
+/// `total_cmp`, então não depende da ordem dos ids.
+fn guardar_menor_medida<K: Ord>(
+    mapa: &mut BTreeMap<K, (f64, f64, f64)>,
+    chave: K,
+    atual: (f64, f64, f64),
+) {
+    mapa.entry(chave)
+        .and_modify(|m| {
+            let menor =
+                m.0.total_cmp(&atual.0)
+                    .then(m.1.total_cmp(&atual.1))
+                    .then(m.2.total_cmp(&atual.2));
+            if menor.is_gt() {
+                *m = atual;
+            }
+        })
+        .or_insert(atual);
+}
+
 /// Chave de um grupo de esquadrias na numeração (I8): as medidas e o código que vale para elas.
 /// `None`: sem código que vale (nenhum digitado, ou dois ou mais no mesmo tamanho).
 type ChaveDeGrupo = (MedidasDeCodigo, Option<String>);
@@ -1212,24 +1232,21 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         }
     }
     let casas_area = perfil.numeros.casas_area.min(CASAS_MAXIMAS_DE_SAIDA);
-    // Medida real de cada código: a menor (largura, altura, peitoril) entre as aberturas dele,
-    // para a área unitária não depender da ordem dos ids nem do arredondamento da escrita.
-    let mut reais: BTreeMap<MedidasDeCodigo, (f64, f64, f64)> = BTreeMap::new();
+    // Medida real de cada grupo (medidas e código): a menor (largura, altura, peitoril) entre as
+    // aberturas dele, para a área unitária não depender da ordem dos ids nem do arredondamento da
+    // escrita. MEN-5: o grupo, e não só as medidas arredondadas, para que J1 de 600 e J2 de 604 não
+    // dividam a mesma medida. As medidas sozinhas (por tamanho) seguem para o aviso QT009.
+    let mut reais: BTreeMap<ChaveDeGrupo, (f64, f64, f64)> = BTreeMap::new();
+    let mut reais_por_medidas: BTreeMap<MedidasDeCodigo, (f64, f64, f64)> = BTreeMap::new();
     for i in &aberturas {
         let a = i.abertura;
         let atual = (a.largura, a.altura, a.peitoril);
-        reais
-            .entry(medidas_de_codigo(a, casas_codigo))
-            .and_modify(|m| {
-                let menor =
-                    m.0.total_cmp(&atual.0)
-                        .then(m.1.total_cmp(&atual.1))
-                        .then(m.2.total_cmp(&atual.2));
-                if menor.is_gt() {
-                    *m = atual;
-                }
-            })
-            .or_insert(atual);
+        guardar_menor_medida(&mut reais, numeracao.grupo_de(a, casas_codigo), atual);
+        guardar_menor_medida(
+            &mut reais_por_medidas,
+            medidas_de_codigo(a, casas_codigo),
+            atual,
+        );
     }
     let mut linhas_esquadrias: Vec<LinhaEsquadria> = grupos
         .into_iter()
@@ -1237,7 +1254,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
             let medidas = chave.0;
             // Medidas reais do código; a escrita arredonda com as casas do perfil. A área
             // unitária é a das medidas reais (não a das arredondadas para escrever).
-            let (largura, altura, peitoril) = reais.get(&medidas).copied().unwrap_or_default();
+            let (largura, altura, peitoril) = reais.get(&chave).copied().unwrap_or_default();
             let (largura_m, altura_m) = (largura / MM_POR_M, altura / MM_POR_M);
             let unitaria = largura_m * altura_m;
             // Total = quantidade x unitária já arredondada (em inteiros), para a conta escrita
@@ -1280,7 +1297,7 @@ pub fn calcular(projeto: &Projeto, perfil: &PerfilQuantitativos) -> Quantitativo
         }
         let mut escritos: BTreeMap<MedidasDeCodigo, Vec<&String>> = BTreeMap::new();
         for (medidas, codigo) in &por_medidas {
-            let real = reais.get(medidas).copied().unwrap_or_default();
+            let real = reais_por_medidas.get(medidas).copied().unwrap_or_default();
             let escrito = medidas_em_casas(tipo_da_ordem(medidas.0), real, casas_comprimento);
             escritos.entry(escrito).or_default().push(codigo);
         }

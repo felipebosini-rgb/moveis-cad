@@ -265,6 +265,8 @@ struct InfoAbertura<'a> {
 /// (centímetro). As casas do perfil são só de apresentação; com 0 ou 1 casa, medidas
 /// diferentes se escreveriam iguais e virariam um só produto.
 const CASAS_MINIMAS_DO_CODIGO: u8 = 2;
+/// Casas mínimas das medidas no aviso QT011.
+const CASAS_MINIMAS_DO_AVISO: u8 = 2;
 
 /// Medidas do código de esquadria: tipo e largura, altura e peitoril arredondados a
 /// `max(casas de comprimento do perfil, 2)` casas, em unidades de 10^-casas m. Duas aberturas
@@ -424,23 +426,92 @@ impl Numeracao {
     }
 }
 
-/// Quantidade de esquadrias por nome de ambiente, em ordem de nome (QT011). Sem ambiente com
-/// nome, a esquadria conta em "sem ambiente".
+/// Nome do ambiente no aviso QT011 (MEN-A): sem ambiente, ambiente sem nome, ou o nome. Os três
+/// não se misturam.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum NomeNoAviso {
+    SemAmbiente,
+    SemNome,
+    Nome(String),
+}
+
+impl NomeNoAviso {
+    fn texto(&self) -> &str {
+        match self {
+            NomeNoAviso::SemAmbiente => "sem ambiente",
+            NomeNoAviso::SemNome => "ambiente sem nome",
+            NomeNoAviso::Nome(nome) => nome,
+        }
+    }
+}
+
+/// Nome do nível no aviso QT011 (MEN-B), entre parênteses quando o nome do ambiente se repete.
+fn nome_do_nivel_no_aviso(projeto: &Projeto, nivel: Option<Id<Nivel>>) -> String {
+    match nivel.and_then(|id| projeto.obter(id)) {
+        None => "sem nível".to_owned(),
+        Some(n) if n.nome.trim().is_empty() => "nível sem nome".to_owned(),
+        Some(n) => n.nome.trim().to_owned(),
+    }
+}
+
+/// Quantidade de esquadrias por ambiente, para o aviso QT011. Esquadria sem ambiente conta em
+/// "sem ambiente", e ambiente sem nome, em "ambiente sem nome" (MEN-A). Ambientes de mesmo nome em
+/// níveis diferentes saem separados, com o nível entre parênteses, só quando o nome se repete
+/// (MEN-B). Ordem: pelo nome, depois pelo nível (elevação, depois ordem de exibição).
 fn quantidade_por_ambiente<'a>(
     projeto: &Projeto,
     esquadrias: impl IntoIterator<Item = &'a Abertura>,
-) -> BTreeMap<String, usize> {
-    let mut por_ambiente: BTreeMap<String, usize> = BTreeMap::new();
+) -> Vec<(String, usize)> {
+    let mut contagem: BTreeMap<(NomeNoAviso, Option<Id<Nivel>>), usize> = BTreeMap::new();
     for a in esquadrias {
-        let nome = projeto
+        let ambiente = projeto
             .obter(a.parede)
-            .and_then(|p| projeto.obter(p.ambiente))
-            .map(|amb| amb.nome.trim())
-            .filter(|nome| !nome.is_empty())
-            .unwrap_or("sem ambiente");
-        *por_ambiente.entry(nome.to_owned()).or_insert(0) += 1;
+            .and_then(|p| projeto.obter(p.ambiente));
+        let nome = match ambiente.map(|amb| amb.nome.trim()) {
+            None => NomeNoAviso::SemAmbiente,
+            Some("") => NomeNoAviso::SemNome,
+            Some(nome) => NomeNoAviso::Nome(nome.to_owned()),
+        };
+        let nivel = ambiente.and_then(|amb| amb.nivel);
+        *contagem.entry((nome, nivel)).or_insert(0) += 1;
     }
-    por_ambiente
+    // Quantos níveis tem cada nome: mais de um, e o nome sai com o nível.
+    let mut niveis_do_nome: BTreeMap<&NomeNoAviso, usize> = BTreeMap::new();
+    for (nome, _) in contagem.keys() {
+        *niveis_do_nome.entry(nome).or_insert(0) += 1;
+    }
+    let ordem_do_nivel = |nivel: Option<Id<Nivel>>| -> (f64, u32) {
+        nivel
+            .and_then(|id| projeto.obter(id))
+            .map_or((0.0, 0), |n| (n.elevacao, n.ordem))
+    };
+    let mut linhas: Vec<(&NomeNoAviso, Option<Id<Nivel>>, usize)> = contagem
+        .iter()
+        .map(|((nome, nivel), qtd)| (nome, *nivel, *qtd))
+        .collect();
+    linhas.sort_by(|a, b| {
+        a.0.texto()
+            .cmp(b.0.texto())
+            .then_with(|| a.0.cmp(b.0))
+            .then_with(|| {
+                let (ea, oa) = ordem_do_nivel(a.1);
+                let (eb, ob) = ordem_do_nivel(b.1);
+                ea.total_cmp(&eb).then(oa.cmp(&ob))
+            })
+    });
+    linhas
+        .into_iter()
+        .map(|(nome, nivel, qtd)| {
+            let repetido = niveis_do_nome.get(nome).is_some_and(|&k| k > 1);
+            let rotulo = match nome {
+                NomeNoAviso::Nome(n) if repetido => {
+                    format!("{n} ({})", nome_do_nivel_no_aviso(projeto, nivel))
+                }
+                _ => nome.texto().to_owned(),
+            };
+            (rotulo, qtd)
+        })
+        .collect()
 }
 
 /// Texto do aviso QT011: as esquadrias de um tamanho sem código digitado (com a quantidade por
@@ -449,14 +520,20 @@ fn quantidade_por_ambiente<'a>(
 fn texto_sem_codigo_em_tamanho_com_varios(
     perfil: &PerfilQuantitativos,
     amostra: &Abertura,
-    por_ambiente: &BTreeMap<String, usize>,
+    por_ambiente: &[(String, usize)],
     digitados: &BTreeSet<String>,
     automatico: &str,
 ) -> String {
-    let casas = usize::from(perfil.numeros.casas_comprimento.min(CASAS_MAXIMAS_DE_SAIDA));
+    // As medidas do aviso saem com pelo menos 2 casas, mesmo com o perfil pedindo menos (c).
+    let casas = usize::from(
+        perfil
+            .numeros
+            .casas_comprimento
+            .clamp(CASAS_MINIMAS_DO_AVISO, CASAS_MAXIMAS_DE_SAIDA),
+    );
     let separador = perfil.numeros.separador_decimal.caractere().to_string();
     let metros = |mm: f64| format!("{:.*}", casas, mm / MM_POR_M).replace('.', &separador);
-    let total: usize = por_ambiente.values().sum();
+    let total: usize = por_ambiente.iter().map(|(_, qtd)| qtd).sum();
     let singular = total == 1;
     let tipo = perfil.textos.tipo_abertura(amostra.tipo).to_lowercase();
     let feminino = !matches!(amostra.tipo, TipoAbertura::Vao);
@@ -478,7 +555,7 @@ fn texto_sem_codigo_em_tamanho_com_varios(
     };
     let ambientes: Vec<String> = por_ambiente
         .iter()
-        .map(|(nome, qtd)| format!("{nome}: {qtd}"))
+        .map(|(rotulo, qtd)| format!("{rotulo}: {qtd}"))
         .collect();
     let codigos: Vec<&str> = digitados.iter().map(String::as_str).collect();
     let lista = match codigos.split_last() {
@@ -3855,5 +3932,51 @@ mod testes {
         assert_aprox(rodape(0.0, 0.0), 12.0);
         assert_aprox(rodape(0.0, 1.0), 12.0);
         assert_aprox(rodape(1.5, 1.0), 13.2);
+    }
+
+    /// MEN-A: esquadria cuja parede não existe conta em "sem ambiente", e a de ambiente sem nome
+    /// conta em "ambiente sem nome". Não se misturam.
+    #[test]
+    fn men_a_sem_ambiente_e_ambiente_sem_nome_nao_se_misturam() {
+        let mut p = Projeto::novo("men-a");
+        let amb = inserir(&mut p, ambiente("   ", 0));
+        let parede_do_ambiente = inserir(
+            &mut p,
+            parede(
+                amb,
+                (0.0, 0.0),
+                (4000.0, 0.0),
+                150.0,
+                2800.0,
+                LadoReferencia::Centro,
+                Fase::Existente,
+            ),
+        );
+        let com_ambiente = abertura(
+            parede_do_ambiente,
+            TipoAbertura::Janela,
+            500.0,
+            1000.0,
+            1200.0,
+            900.0,
+            Fase::Existente,
+        );
+        let sem_ambiente = abertura(
+            Id::novo(),
+            TipoAbertura::Janela,
+            500.0,
+            1000.0,
+            1200.0,
+            900.0,
+            Fase::Existente,
+        );
+        let por_ambiente = quantidade_por_ambiente(&p, [&com_ambiente, &sem_ambiente]);
+        assert_eq!(
+            por_ambiente,
+            vec![
+                ("ambiente sem nome".to_owned(), 1),
+                ("sem ambiente".to_owned(), 1)
+            ]
+        );
     }
 }

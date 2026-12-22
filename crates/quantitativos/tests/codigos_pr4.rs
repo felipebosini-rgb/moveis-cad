@@ -413,3 +413,178 @@ fn men5_codigos_de_medidas_proximas_tem_largura_e_area_proprias() {
         j2.area_unitaria_m2
     );
 }
+
+/// Projeto com janelas `(nível, ambiente, posição, código digitado)`, todas de 1,20 m de largura,
+/// e níveis `(nome, elevação)`. Há um ambiente por par (nível, nome). Nome vazio ou só de espaços
+/// dá ambiente sem nome.
+fn projeto_com_janelas_em_niveis(
+    niveis: &[(&str, f64)],
+    janelas: &[(&str, &str, f64, Option<&str>)],
+) -> Projeto {
+    let mut p = Projeto::novo("codigos QT011 por nível");
+    p.transacao("codigos QT011 por nível", |tx| {
+        let mut ids: Vec<(&str, Id<Nivel>)> = Vec::new();
+        for (ordem, (nome, elevacao)) in niveis.iter().enumerate() {
+            let id = tx.inserir(Nivel {
+                nome: (*nome).into(),
+                elevacao: *elevacao,
+                pe_direito: 2800.0,
+                ordem: u32::try_from(ordem).unwrap_or(0),
+                etiquetas: vec![],
+            });
+            ids.push((*nome, id));
+        }
+        let mut paredes: Vec<(&str, &str, Id<Parede>)> = Vec::new();
+        for (nivel, ambiente, ..) in janelas {
+            if paredes.iter().any(|(n, a, _)| n == nivel && a == ambiente) {
+                continue;
+            }
+            let id_nivel = ids
+                .iter()
+                .find(|(n, _)| n == nivel)
+                .map(|(_, id)| *id)
+                .expect("nível da janela");
+            let amb = tx.inserir(Ambiente {
+                nome: (*ambiente).into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: Some(id_nivel),
+                etiquetas: vec![],
+                codigo: u32::try_from(paredes.len() + 1).unwrap_or(1),
+            });
+            let parede = tx.inserir(Parede {
+                ambiente: amb,
+                nivel: None,
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                fim: PontoPlanta::novo(8000.0, 0.0),
+                espessura: 150.0,
+                altura: 2800.0,
+                lado_referencia: LadoReferencia::Centro,
+                material_face_esquerda: None,
+                material_face_direita: None,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            paredes.push((*nivel, *ambiente, parede));
+        }
+        for (nivel, ambiente, pos, cod) in janelas {
+            let parede = {
+                paredes
+                    .iter()
+                    .find(|(n, a, _)| n == nivel && a == ambiente)
+                    .map(|(_, _, id)| *id)
+                    .expect("parede da janela")
+            };
+            tx.inserir(Abertura {
+                parede,
+                tipo: TipoAbertura::Janela,
+                posicao: *pos,
+                largura: 1200.0,
+                altura: 1200.0,
+                peitoril: 1000.0,
+                sentido: None,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+                detalhe: Some(DetalheDaEsquadria {
+                    folha: TipoDeFolha::Correr,
+                    folhas: 2,
+                    material: None,
+                    acabamento: String::new(),
+                    codigo: (*cod).map(str::to_owned),
+                }),
+            });
+        }
+        Ok(())
+    })
+    .expect("montar projeto");
+    p
+}
+
+/// MEN-A: ambiente sem nome (vazio ou só espaços) e esquadria sem ambiente saem em linhas
+/// separadas no aviso QT011, e não se misturam.
+#[test]
+fn men_a_ambiente_sem_nome_e_esquadria_sem_ambiente_nao_se_misturam() {
+    let p = projeto_com_janelas_em_niveis(
+        &[("Térreo", 0.0)],
+        &[
+            ("Térreo", "Sala", 500.0, Some("J1")),
+            ("Térreo", "Sala", 1500.0, Some("J2")),
+            ("Térreo", "", 3000.0, None),
+            ("Térreo", "   ", 4500.0, None),
+        ],
+    );
+    let q = calcular(&p, &perfis_de_fabrica()[0]);
+    let qt011: Vec<&str> = q
+        .avisos
+        .iter()
+        .filter(|a| a.codigo == "QT011")
+        .map(|a| a.texto.as_str())
+        .collect();
+    assert_eq!(
+        qt011,
+        vec![
+            "2 janelas de 1,20 x 1,20 m (ambiente sem nome: 2) ficaram sem código digitado; esse \
+             tamanho tem os códigos J1 e J2, e elas receberam o automático J3."
+        ],
+        "{:?}",
+        q.avisos
+    );
+}
+
+/// MEN-B: ambientes de mesmo nome em níveis diferentes saem separados, com o nível entre
+/// parênteses. Só o nome que se repete leva o nível (Cozinha não leva). Ordem: a do nível
+/// (elevação), não a de criação.
+#[test]
+fn men_b_mesmo_nome_em_niveis_diferentes_sai_separado_com_o_nivel() {
+    let janelas = [
+        ("Térreo", "Sala", 500.0, Some("J1")),
+        ("Térreo", "Sala", 1500.0, Some("J2")),
+        ("Superior", "Banheiro", 500.0, None),
+        ("Térreo", "Banheiro", 500.0, None),
+        ("Térreo", "Banheiro", 1500.0, None),
+        ("Térreo", "Cozinha", 3000.0, None),
+    ];
+    let esperado = "4 janelas de 1,20 x 1,20 m (Banheiro (Térreo): 2, Banheiro (Superior): 1, \
+                    Cozinha: 1) ficaram sem código digitado; esse tamanho tem os códigos J1 e J2, \
+                    e elas receberam o automático J3.";
+    // Ordem dos níveis na criação não muda o aviso.
+    for niveis in [
+        [("Térreo", 0.0), ("Superior", 2800.0)],
+        [("Superior", 2800.0), ("Térreo", 0.0)],
+    ] {
+        let p = projeto_com_janelas_em_niveis(&niveis, &janelas);
+        let q = calcular(&p, &perfis_de_fabrica()[0]);
+        let qt011: Vec<&str> = q
+            .avisos
+            .iter()
+            .filter(|a| a.codigo == "QT011")
+            .map(|a| a.texto.as_str())
+            .collect();
+        assert_eq!(qt011, vec![esperado], "{:?}", q.avisos);
+    }
+}
+
+/// Aviso QT011 (c): as medidas saem com pelo menos 2 casas, mesmo quando o perfil pede 0 ou 1.
+#[test]
+fn qt011_medidas_do_aviso_tem_pelo_menos_2_casas() {
+    let p = projeto_com_janelas(&[
+        (500.0, 1250.0, Some("J1")),
+        (1500.0, 1250.0, Some("J2")),
+        (3000.0, 1250.0, None),
+    ]);
+    for casas in [0_u8, 1] {
+        let mut perfil = perfis_de_fabrica()[0].clone();
+        perfil.numeros.casas_comprimento = casas;
+        let q = calcular(&p, &perfil);
+        let texto = q
+            .avisos
+            .iter()
+            .find(|a| a.codigo == "QT011")
+            .map(|a| a.texto.as_str())
+            .expect("aviso QT011");
+        assert!(
+            texto.starts_with("1 janela de 1,25 x 1,20 m (Sala: 1) ficou"),
+            "casas {casas}: {texto}"
+        );
+    }
+}

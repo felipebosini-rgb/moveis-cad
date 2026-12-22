@@ -36,6 +36,7 @@ pub(crate) mod plano_dxf;
 pub(crate) mod plano_pdf;
 pub mod resumo;
 pub mod sessao_de_exportacao;
+pub mod trajetoria;
 pub mod verificacao;
 
 #[cfg(test)]

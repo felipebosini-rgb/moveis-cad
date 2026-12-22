@@ -6,10 +6,12 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use modelo::{PontoPlanta, TipoParametrico};
 use vista3d::maquete::{FUNDO_MAQUETE, VarianteMaquete};
 use vista3d::wgpu as wgpu_;
 use vista3d::{
-    CenaVista, ImagemCor, ModoVista, OpcoesDesenho, Renderizador, camera_isometrica_para,
+    CenaVista, ImagemCor, ModoVista, OpcoesDesenho, OpcoesRealista, Renderizador,
+    camera_isometrica_para,
 };
 
 /// Dispositivo wgpu com os limites mínimos que o Slint pede, criado uma vez só (ver a
@@ -186,6 +188,303 @@ fn imagens_dos_eletrodomesticos_por_tipo() {
         )
         .unwrap();
     }
+}
+
+/// Uma imagem por variante das louças e metais gerados por código (PR 7): a receita típica de cada
+/// variante, numa sessão nova, na variante Colorida do Maquete. Vão para `target/imagens-eletro/`
+/// com o prefixo `louca-` e o número na ordem de `objetos::familias_de_loucas()` (com as variantes).
+#[test]
+fn imagens_das_loucas_por_variante() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pasta = raiz.join("target/imagens-eletro");
+    std::fs::create_dir_all(&pasta).unwrap();
+    let mut r = Renderizador::novo(&device, &queue);
+    let (w, h) = (960, 600);
+    let tipos: Vec<_> = objetos::familias_de_loucas()
+        .iter()
+        .flat_map(objetos::variantes)
+        .collect();
+    for (i, tipo) in tipos.iter().enumerate() {
+        let mut s = editor::Sessao::nova();
+        s.inserir_objeto_parametrico(objetos::padrao(tipo), None)
+            .unwrap();
+        let cena = s.cena();
+        let camera = camera_isometrica_para(
+            cena.objetos
+                .iter()
+                .flat_map(|o| o.malha.posicoes.iter().copied()),
+            f64::from(w) / f64::from(h),
+        );
+        r.definir_cena(cena, camera.alvo);
+        let img = desenhar_maquete(&mut r, &camera, VarianteMaquete::Colorida, w, h);
+        let distintas: std::collections::BTreeSet<[u8; 3]> = img
+            .dados
+            .chunks_exact(4)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        assert!(distintas.len() >= 3, "{tipo:?}: {} cores", distintas.len());
+        eprintln!("louca-{i:02}: {tipo:?}");
+        std::fs::write(
+            pasta.join(format!("louca-{i:02}.png")),
+            png_sem_compressao(img.largura, img.altura, &img.dados),
+        )
+        .unwrap();
+    }
+}
+
+/// PR 7 (correção): cada louça em Sombreado e no Realista. No Realista, a peça de vidro (o box) tem uma
+/// bacia atrás dela, para conferir se o vidro deixa ver o que está por trás.
+#[test]
+fn imagens_das_loucas_sombreado_e_realista() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pasta = raiz.join("target/imagens-eletro-pr7");
+    std::fs::create_dir_all(&pasta).unwrap();
+    let mut r = Renderizador::novo(&device, &queue);
+    let (w, h) = (960, 600);
+    let tipos: Vec<_> = objetos::familias_de_loucas()
+        .iter()
+        .flat_map(objetos::variantes)
+        .collect();
+    for (i, tipo) in tipos.iter().enumerate() {
+        for realista in [false, true] {
+            let mut s = editor::Sessao::nova();
+            s.inserir_objeto_parametrico(
+                objetos::padrao(tipo),
+                Some(PontoPlanta { x: 0.0, y: 0.0 }),
+            )
+            .unwrap();
+            if realista && matches!(tipo, TipoParametrico::BoxDeVidro { .. }) {
+                // Atrás do box: a parede do fundo fica em +Y; a bacia vai mais para trás.
+                let y = if matches!(tipo, TipoParametrico::BoxDeVidro { de_canto: true }) {
+                    900.0
+                } else {
+                    400.0
+                };
+                s.inserir_objeto_parametrico(
+                    objetos::padrao(&TipoParametrico::Bacia { com_caixa: true }),
+                    Some(PontoPlanta { x: 0.0, y }),
+                )
+                .unwrap();
+            }
+            let cena = s.cena();
+            let camera = camera_isometrica_para(
+                cena.objetos
+                    .iter()
+                    .flat_map(|o| o.malha.posicoes.iter().copied()),
+                f64::from(w) / f64::from(h),
+            );
+            r.definir_cena(cena, camera.alvo);
+            let opcoes_realista = OpcoesRealista::default();
+            let (modo, nome, realista_opt) = if realista {
+                (ModoVista::Realista, "realista", Some(&opcoes_realista))
+            } else {
+                (ModoVista::Sombreado, "sombreado", None)
+            };
+            r.desenhar(
+                &camera,
+                &OpcoesDesenho {
+                    modo,
+                    realista: realista_opt,
+                    ..Default::default()
+                },
+                w,
+                h,
+            );
+            let img = r.ler_imagem_cor().unwrap();
+            let distintas: std::collections::BTreeSet<[u8; 3]> = img
+                .dados
+                .chunks_exact(4)
+                .map(|p| [p[0], p[1], p[2]])
+                .collect();
+            assert!(
+                distintas.len() >= 3,
+                "{tipo:?} {nome}: {} cores",
+                distintas.len()
+            );
+            std::fs::write(
+                pasta.join(format!("louca-{i:02}-{nome}.png")),
+                png_sem_compressao(img.largura, img.altura, &img.dados),
+            )
+            .unwrap();
+        }
+    }
+}
+
+/// PR 7 (segunda rodada): a bacia com caixa, a convencional e o box de canto, de trás e de lado, em
+/// Sombreado e no Realista. Vão para `target/imagens-eletro-pr7-tras-lado/` (a pasta de telas-pr7 recebe
+/// a cópia). A câmera é a isométrica da peça, com a direção de vista trocada.
+#[test]
+fn imagens_da_bacia_e_do_box_de_tras_e_de_lado() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pasta = raiz.join("target/imagens-eletro-pr7-tras-lado");
+    std::fs::create_dir_all(&pasta).unwrap();
+    let mut r = Renderizador::novo(&device, &queue);
+    let (w, h) = (960, 600);
+    let pecas = [
+        ("bacia-caixa", TipoParametrico::Bacia { com_caixa: true }),
+        (
+            "bacia-convencional",
+            TipoParametrico::Bacia { com_caixa: false },
+        ),
+        (
+            "box-de-canto",
+            TipoParametrico::BoxDeVidro { de_canto: true },
+        ),
+    ];
+    // De trás (+Y, a parede do fundo) e de lado (+X, a direita), ambos um pouco de cima.
+    let vistas = [("tras", [0.0, 1.0, 0.35]), ("lado", [1.0, 0.0, 0.35])];
+    for (nome_da_peca, tipo) in pecas {
+        for (nome_da_vista, direcao) in vistas {
+            for realista in [false, true] {
+                let mut s = editor::Sessao::nova();
+                s.inserir_objeto_parametrico(
+                    objetos::padrao(&tipo),
+                    Some(PontoPlanta { x: 0.0, y: 0.0 }),
+                )
+                .unwrap();
+                let cena = s.cena();
+                let isometrica = camera_isometrica_para(
+                    cena.objetos
+                        .iter()
+                        .flat_map(|o| o.malha.posicoes.iter().copied()),
+                    f64::from(w) / f64::from(h),
+                );
+                let camera = camera_de_direcao(isometrica, direcao);
+                r.definir_cena(cena, camera.alvo);
+                let opcoes_realista = OpcoesRealista::default();
+                let (modo, nome_do_modo, realista_opt) = if realista {
+                    (ModoVista::Realista, "realista", Some(&opcoes_realista))
+                } else {
+                    (ModoVista::Sombreado, "sombreado", None)
+                };
+                r.desenhar(
+                    &camera,
+                    &OpcoesDesenho {
+                        modo,
+                        realista: realista_opt,
+                        ..Default::default()
+                    },
+                    w,
+                    h,
+                );
+                let img = r.ler_imagem_cor().unwrap();
+                std::fs::write(
+                    pasta.join(format!("{nome_da_peca}-{nome_da_vista}-{nome_do_modo}.png")),
+                    png_sem_compressao(img.largura, img.altura, &img.dados),
+                )
+                .unwrap();
+            }
+        }
+    }
+}
+
+/// A câmera com o olho na direção `dir` a partir do alvo (a mesma distância), com a cima de `c`
+/// (a convenção de `elevar_a_camera`).
+fn camera_de_direcao(mut c: vista3d::CameraVista, dir: [f64; 3]) -> vista3d::CameraVista {
+    let d = [
+        c.olho[0] - c.alvo[0],
+        c.olho[1] - c.alvo[1],
+        c.olho[2] - c.alvo[2],
+    ];
+    let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+    c.olho = [
+        c.alvo[0] + r * dir[0] / n,
+        c.alvo[1] + r * dir[1] / n,
+        c.alvo[2] + r * dir[2] / n,
+    ];
+    let f = [
+        c.alvo[0] - c.olho[0],
+        c.alvo[1] - c.olho[1],
+        c.alvo[2] - c.olho[2],
+    ];
+    let fn_ = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+    let frente = [f[0] / fn_, f[1] / fn_, f[2] / fn_];
+    let dir_raw = [frente[1], -frente[0], 0.0];
+    let dn = (dir_raw[0] * dir_raw[0] + dir_raw[1] * dir_raw[1]).sqrt();
+    let direita = [dir_raw[0] / dn, dir_raw[1] / dn, 0.0];
+    c.cima = [
+        direita[1] * frente[2] - direita[2] * frente[1],
+        direita[2] * frente[0] - direita[0] * frente[2],
+        direita[0] * frente[1] - direita[1] * frente[0],
+    ];
+    c
+}
+
+/// M2 (PR 6): as cubas, de cima. A câmera isométrica padrão não alcança a rampa e o ralo numa cuba
+/// de 350 mm de altura; esta é a mesma distância e o mesmo azimute, com a elevação de 60 graus.
+#[test]
+fn imagem_dos_tanques_de_cima() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pasta = raiz.join("target/imagens-eletro");
+    std::fs::create_dir_all(&pasta).unwrap();
+    let mut r = Renderizador::novo(&device, &queue);
+    let (w, h) = (960, 600);
+    for (com_coluna, nome) in [(true, "com-coluna"), (false, "sem-coluna")] {
+        let mut s = editor::Sessao::nova();
+        s.inserir_objeto_parametrico(
+            objetos::padrao(&modelo::TipoParametrico::Tanque { com_coluna }),
+            None,
+        )
+        .unwrap();
+        let cena = s.cena();
+        let padrao = camera_isometrica_para(
+            cena.objetos
+                .iter()
+                .flat_map(|o| o.malha.posicoes.iter().copied()),
+            f64::from(w) / f64::from(h),
+        );
+        let camera = elevar_a_camera(padrao, 60.0);
+        r.definir_cena(cena, camera.alvo);
+        let img = desenhar_maquete(&mut r, &camera, VarianteMaquete::Colorida, w, h);
+        std::fs::write(
+            pasta.join(format!("tanque-{nome}-de-cima.png")),
+            png_sem_compressao(img.largura, img.altura, &img.dados),
+        )
+        .unwrap();
+    }
+}
+
+/// A mesma câmera, com o olho numa elevação de `graus` (a distância ao alvo e o azimute não mudam).
+fn elevar_a_camera(mut c: vista3d::CameraVista, graus: f64) -> vista3d::CameraVista {
+    let d = [
+        c.olho[0] - c.alvo[0],
+        c.olho[1] - c.alvo[1],
+        c.olho[2] - c.alvo[2],
+    ];
+    let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let hz = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    let (ux, uy) = (d[0] / hz, d[1] / hz);
+    let el = graus.to_radians();
+    c.olho = [
+        c.alvo[0] + r * el.cos() * ux,
+        c.alvo[1] + r * el.cos() * uy,
+        c.alvo[2] + r * el.sin(),
+    ];
+    // A frente da vista e a sua cima, com a mesma convenção da câmera padrão (direita × frente).
+    let f = [
+        c.alvo[0] - c.olho[0],
+        c.alvo[1] - c.olho[1],
+        c.alvo[2] - c.olho[2],
+    ];
+    let fn_ = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+    let frente = [f[0] / fn_, f[1] / fn_, f[2] / fn_];
+    let dir_raw = [frente[1], -frente[0], 0.0];
+    let dn = (dir_raw[0] * dir_raw[0] + dir_raw[1] * dir_raw[1]).sqrt();
+    let direita = [dir_raw[0] / dn, dir_raw[1] / dn, 0.0];
+    let cima_raw = [
+        direita[1] * frente[2] - direita[2] * frente[1],
+        direita[2] * frente[0] - direita[0] * frente[2],
+        direita[0] * frente[1] - direita[1] * frente[0],
+    ];
+    let cn =
+        (cima_raw[0] * cima_raw[0] + cima_raw[1] * cima_raw[1] + cima_raw[2] * cima_raw[2]).sqrt();
+    c.cima = [cima_raw[0] / cn, cima_raw[1] / cn, cima_raw[2] / cn];
+    c
 }
 
 /// PNG RGBA de 8 bits sem compressão (blocos "stored" do deflate): o suficiente para os

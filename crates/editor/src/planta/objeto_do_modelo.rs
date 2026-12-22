@@ -449,6 +449,7 @@ pub(crate) fn planejar_esticar(
     for item in itens {
         if let Item::Abertura(_)
         | Item::Movel(_)
+        | Item::Decoracao(_)
         | Item::Pilar(_)
         | Item::Viga(_)
         | Item::Laje(_)
@@ -456,8 +457,14 @@ pub(crate) fn planejar_esticar(
         | Item::Ponto(_)
         | Item::Cobertura(_) = item
         {
+            // O eletrodoméstico não tem Mover pela planta: o caminho dele é o 3D ou o painel.
+            let caminho = if matches!(item, Item::Decoracao(_)) {
+                "use o 3D ou o painel do objeto"
+            } else {
+                "use Mover ou o painel do objeto"
+            };
             plano.avisos.push(format!(
-                "{} não se estica pela planta: use Mover ou o painel do objeto.",
+                "{} não se estica pela planta: {caminho}.",
                 nome_do_tipo(*item)
             ));
         }
@@ -610,6 +617,7 @@ pub(super) fn itens_apagaveis(mundo: &Mundo<'_>) -> Vec<Item> {
                         Item::Parede(_)
                             | Item::Abertura(_)
                             | Item::Movel(_)
+                            | Item::Decoracao(_)
                             | Item::Pilar(_)
                             | Item::Viga(_)
                             | Item::Laje(_)
@@ -621,6 +629,19 @@ pub(super) fn itens_apagaveis(mundo: &Mundo<'_>) -> Vec<Item> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Se a planta trata este item como objeto seu. A decoração só conta quando é eletrodoméstico gerado
+/// (com receita, `parametrico`): um importado comum, mesmo em quarentena, tem contorno na planta mas
+/// não é eletrodoméstico, e segue fora dos comandos como antes do PR 6 (N5).
+fn e_objeto_da_planta(projeto: &Projeto, item: &Item) -> bool {
+    match item {
+        Item::Decoracao(malha) => projeto
+            .malhas()
+            .obter(*malha)
+            .is_some_and(|objeto| objeto.parametrico.is_some()),
+        _ => true,
+    }
 }
 
 /// Tira da lista de apagar as aberturas e os pontos cuja parede também está nela. A parede leva os
@@ -662,8 +683,48 @@ fn apagar_no_tx(tx: &mut Tx<'_>, item: Item) -> Result<(), modelo::Erro> {
         Item::Escada(e) => tx.remover(e).map(|_| ()),
         Item::Ponto(p) => tx.remover(p).map(|_| ()),
         Item::Cobertura(c) => tx.remover(c).map(|_| ()),
+        Item::Decoracao(d) => crate::sessao::apagar_eletro_no_tx(tx, d),
         Item::ModeloLivre(m) => tx.remover(m).map(|_| ()),
-        Item::Chapa(_) | Item::Decoracao(_) | Item::Luminaria(_) => Ok(()),
+        Item::Chapa(_) | Item::Luminaria(_) => Ok(()),
+    }
+}
+
+/// O nome de uma decoração na mensagem: "louça ou metal" (a receita é de louça ou metal) ou
+/// "eletrodoméstico". Assim a planta não chama a bacia de eletrodoméstico (M7).
+fn nome_da_decoracao(projeto: &Projeto, id: Id<modelo::ObjetoMalha>) -> &'static str {
+    let louca = projeto
+        .malhas()
+        .obter(id)
+        .and_then(|m| m.parametrico)
+        .is_some_and(|r| objetos::grupo(&r.tipo) == objetos::Grupo::Loucas);
+    if louca {
+        "louça ou metal"
+    } else {
+        "eletrodoméstico"
+    }
+}
+
+/// O nome de um conjunto de decorações só: "louça ou metal" se são todas louças, "eletrodoméstico" se
+/// são todos eletrodomésticos, "objeto" se misturados.
+fn nome_das_decoracoes(projeto: &Projeto, itens: &[Item]) -> &'static str {
+    let nomes: BTreeSet<&'static str> = itens
+        .iter()
+        .filter_map(|i| match i {
+            Item::Decoracao(id) => Some(nome_da_decoracao(projeto, *id)),
+            _ => None,
+        })
+        .collect();
+    match nomes.len() {
+        1 => nomes.into_iter().next().unwrap_or("objeto"),
+        _ => "objeto",
+    }
+}
+
+/// O nome de um item para a mensagem: a decoração pelo nome dela, o resto pelo tipo.
+fn nome_do_item(projeto: &Projeto, item: Item) -> &'static str {
+    match item {
+        Item::Decoracao(id) => nome_da_decoracao(projeto, id),
+        outro => nome_do_tipo(outro),
     }
 }
 
@@ -679,8 +740,9 @@ fn nome_do_tipo(item: Item) -> &'static str {
         Item::Escada(_) => "escada",
         Item::Ponto(_) => "ponto",
         Item::Cobertura(_) => "cobertura",
+        Item::Decoracao(_) => "eletrodoméstico",
         Item::ModeloLivre(_) => "modelo livre",
-        Item::Chapa(_) | Item::Decoracao(_) | Item::Luminaria(_) => "objeto",
+        Item::Chapa(_) | Item::Luminaria(_) => "objeto",
     }
 }
 
@@ -701,35 +763,69 @@ impl Planta {
         itens
             .into_iter()
             .filter(|i| {
-                i.uuid_do_modelo()
-                    .is_some_and(|u| v.objetos.entidades.contains_key(&u))
+                e_objeto_da_planta(mundo.projeto, i)
+                    && i.uuid_do_modelo()
+                        .is_some_and(|u| v.objetos.entidades.contains_key(&u))
             })
             .collect()
     }
 
-    /// R12: COPIAR e GIRAR ainda não existem para objetos do modelo (a planta só move e estica). Com
-    /// objeto do modelo visível e selecionado, devolve a recusa com a mensagem; `None` se não é o caso.
-    pub(super) fn recusa_de_copia_e_giro(
+    /// R12 e o eletrodoméstico (I1). COPIAR e GIRAR ainda não existem para objetos do modelo, e o
+    /// eletrodoméstico (gerado por código) não se move, nem se gira, nem se estica pela planta: o
+    /// movimento é pelo 3D ou pelo painel do objeto. Com objeto do modelo visível e selecionado,
+    /// devolve a recusa com a mensagem; `None` se o comando segue. Mover e esticar só recusam quando só
+    /// há eletrodomésticos: com paredes na seleção seguem, e o aviso do plano diz o que ficou de fora.
+    pub(super) fn recusa_de_edicao_do_modelo(
         &mut self,
         mundo: &Mundo<'_>,
         verbo: NomeDoComando,
     ) -> Option<String> {
-        let acao = match verbo {
-            NomeDoComando::Copiar => "Copiar",
-            NomeDoComando::Girar => "Girar",
-            _ => return None,
-        };
         let itens = self.itens_apagaveis_visiveis(mundo);
         let primeiro = *itens.first()?;
-        let tipo = if itens
-            .iter()
-            .all(|i| nome_do_tipo(*i) == nome_do_tipo(primeiro))
-        {
-            nome_do_tipo(primeiro)
-        } else {
-            "objetos"
-        };
-        Some(format!("{acao} {tipo} ainda não existe; use mover."))
+        let so_eletros = itens.iter().all(|i| matches!(i, Item::Decoracao(_)));
+        let com_eletro = itens.iter().any(|i| matches!(i, Item::Decoracao(_)));
+        let pelo_3d = "use o 3D ou o painel do objeto.";
+        match verbo {
+            NomeDoComando::Copiar | NomeDoComando::Girar => {
+                let acao = if verbo == NomeDoComando::Copiar {
+                    "Copiar"
+                } else {
+                    "Girar"
+                };
+                if so_eletros {
+                    let nome = nome_das_decoracoes(mundo.projeto, &itens);
+                    return Some(if verbo == NomeDoComando::Copiar {
+                        format!("Copiar {nome} ainda não existe.")
+                    } else {
+                        format!("Girar {nome} não se faz pela planta: {pelo_3d}")
+                    });
+                }
+                let tipo = if itens
+                    .iter()
+                    .all(|i| nome_do_tipo(*i) == nome_do_tipo(primeiro))
+                {
+                    nome_do_tipo(primeiro)
+                } else {
+                    "objetos"
+                };
+                let fim = if com_eletro {
+                    "o eletrodoméstico ou a louça não se copia nem se gira pela planta."
+                } else {
+                    "use mover."
+                };
+                Some(format!("{acao} {tipo} ainda não existe; {fim}"))
+            }
+            NomeDoComando::Mover | NomeDoComando::Esticar if so_eletros => {
+                let acao = if verbo == NomeDoComando::Mover {
+                    "Mover"
+                } else {
+                    "Esticar"
+                };
+                let nome = nome_das_decoracoes(mundo.projeto, &itens);
+                Some(format!("{acao} {nome} não se faz pela planta: {pelo_3d}"))
+            }
+            _ => None,
+        }
     }
 
     /// Apaga os objetos do modelo selecionados, num passo só de desfazer. Devolve `false` se não
@@ -741,7 +837,7 @@ impl Planta {
             return false;
         }
         let nome = match itens.as_slice() {
-            [unico] => format!("Apagar {}", nome_do_tipo(*unico)),
+            [unico] => format!("Apagar {}", nome_do_item(mundo.projeto, *unico)),
             muitos => format!("Apagar {} objetos", muitos.len()),
         };
         let quantos = itens.len();
@@ -753,6 +849,9 @@ impl Planta {
         }) {
             Ok(()) => {
                 self.mudancas += 1;
+                if let Some(s) = mundo.selecao_do_modelo.as_deref_mut() {
+                    s.manter_so(|i| !itens.contains(&i));
+                }
                 self.linha.info(format!("{quantos} objeto(s) apagado(s)."));
             }
             Err(e) => self.linha.erro(e),
@@ -794,7 +893,11 @@ impl Planta {
         let Some(selecao) = mundo.selecao_do_modelo.as_deref() else {
             return Vec::new();
         };
-        let uuids: Vec<modelo::Uuid> = selecao.itens().filter_map(|i| i.uuid_do_modelo()).collect();
+        let uuids: Vec<modelo::Uuid> = selecao
+            .itens()
+            .filter(|i| e_objeto_da_planta(mundo.projeto, i))
+            .filter_map(|i| i.uuid_do_modelo())
+            .collect();
         if uuids.is_empty() {
             return Vec::new();
         }

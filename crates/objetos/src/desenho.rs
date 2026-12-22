@@ -12,6 +12,8 @@ pub(crate) enum Mat {
     Inox,
     /// Vidro escuro de portas, mesas e zonas.
     Vidro,
+    /// Vidro claro do box de banho (PR 7): deixa ver o que há atrás. O escuro não serve para ele.
+    VidroClaro,
     /// Ferro das grelhas e dos queimadores.
     Ferro,
     /// Borracha dos pés.
@@ -147,9 +149,80 @@ impl Desenho {
         }
     }
 
+    /// Prisma reto: o perfil convexo `perfil` (pares (y, z), em mm, no plano YZ) extrudado de `x.0`
+    /// a `x.1`. Serve de cunha (perfil triangular) e de frente curva (perfil de muitos pontos).
+    pub fn prisma_x(&mut self, peca: usize, x: Faixa, perfil: &[(f64, f64)]) {
+        let (x0, x1) = x;
+        let n = perfil.len();
+        let fundo: Vec<P3> = perfil.iter().map(|&(y, z)| [x0, y, z]).collect();
+        let topo: Vec<P3> = perfil.iter().map(|&(y, z)| [x1, y, z]).collect();
+        let mut todos: Vec<P3> = Vec::with_capacity(2 * n);
+        todos.extend(fundo.iter().copied());
+        todos.extend(topo.iter().copied());
+        let c = media(&todos);
+        self.poligono(peca, &fundo, c);
+        self.poligono(peca, &topo, c);
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let lado = [fundo[i], fundo[j], topo[j], topo[i]];
+            self.poligono(peca, &lado, c);
+        }
+    }
+
+    /// Prisma reto de um polígono convexo (no plano XY, de `z.0` a `z.1`): fundo, tampa e uma face
+    /// por lado. É um sólido fechado; por isso discos e fundos redondos são prismas, não cunhas (cunhas
+    /// com o mesmo eixo central teriam a aresta do eixo compartilhada por todas).
+    pub fn prisma(&mut self, peca: usize, perfil: &[[f64; 2]], z: Faixa) {
+        let (z0, z1) = z;
+        let base: Vec<P3> = perfil.iter().map(|p| [p[0], p[1], z0]).collect();
+        let topo: Vec<P3> = perfil.iter().map(|p| [p[0], p[1], z1]).collect();
+        let mut todos = base.clone();
+        todos.extend(topo.iter().copied());
+        let c = media(&todos);
+        self.poligono(peca, &base, c);
+        self.poligono(peca, &topo, c);
+        let n = perfil.len();
+        for k in 0..n {
+            let k1 = (k + 1) % n;
+            self.poligono(peca, &[base[k], base[k1], topo[k1], topo[k]], c);
+        }
+    }
+
+    /// Parede em anel entre dois polígonos convexos de mesmo número de vértices, no plano XY, de `z.0`
+    /// a `z.1`: a face de fora, a de dentro, o fundo e a tampa. As faces radiais entre vértices
+    /// vizinhos não entram (são internas ao anel e cada uma sairia duas vezes, com sentidos opostos).
+    /// Cada faixa do anel é um sólido convexo; juntas, fecham a superfície.
+    pub fn anel(&mut self, peca: usize, externo: &[[f64; 2]], interno: &[[f64; 2]], z: Faixa) {
+        let n = externo.len();
+        debug_assert_eq!(interno.len(), n);
+        let (z0, z1) = z;
+        let p = |xy: [f64; 2], h: f64| -> P3 { [xy[0], xy[1], h] };
+        for k in 0..n {
+            let k1 = (k + 1) % n;
+            let e0 = p(externo[k], z0);
+            let e1 = p(externo[k1], z0);
+            let e2 = p(externo[k1], z1);
+            let e3 = p(externo[k], z1);
+            let i0 = p(interno[k], z0);
+            let i1 = p(interno[k1], z0);
+            let i2 = p(interno[k1], z1);
+            let i3 = p(interno[k], z1);
+            let c = media(&[e0, e1, e2, e3, i0, i1, i2, i3]);
+            let faces = [
+                [e0, e1, i1, i0],
+                [e3, e2, i2, i3],
+                [e0, e1, e2, e3],
+                [i0, i1, i2, i3],
+            ];
+            for f in faces {
+                self.poligono(peca, &f, c);
+            }
+        }
+    }
+
     /// Um polígono convexo e plano (fan a partir do primeiro vértice), com a orientação que faz a
     /// normal apontar para fora do sólido de centro `centro`.
-    fn poligono(&mut self, peca: usize, pts: &[P3], centro: P3) {
+    pub(crate) fn poligono(&mut self, peca: usize, pts: &[P3], centro: P3) {
         for i in 1..pts.len().saturating_sub(1) {
             let mut tri = [pts[0], pts[i], pts[i + 1]];
             let n = normal(&tri);

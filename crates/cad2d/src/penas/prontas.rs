@@ -20,6 +20,8 @@
 //! | `AX-ABERTURA`, `AX-MOVEL`, `AX-LAJE` | 4, 5, 8 | 0,25 |
 //! | `AX-COTA`, `AX-TEXTO`, `AX-MOVEL-ACIMA` | 3, 7, 5 | 0,18 |
 //! | `AX-HACHURA`, `AX-CHAPA`, `AX-ABERTURA-GIRO`, `AX-EIXO` | 8, 8, 4, 1 | 0,13 |
+//! | `AX-ELETRO`, `AX-ELETRO-ACIMA` (contorno; o `-ACIMA` é tracejado) | 8 | 0,25 e 0,18 |
+//! | `AX-ELETRO-DETALHE`, `AX-ELETRO-DETALHE-ACIMA` (detalhe) | 8 | 0,13 |
 //!
 //! **Por que a espessura não vem da cor.** Uma pena é por cor ACI (como no `.ctb`), e as camadas
 //! repetem cor com espessuras diferentes (a cor 7 é parede 0,50, texto 0,18 e piso 0,70; a cor 8 é

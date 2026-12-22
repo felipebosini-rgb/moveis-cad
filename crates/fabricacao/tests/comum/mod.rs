@@ -4,6 +4,8 @@
 
 pub mod leitor_dxf;
 pub mod leitor_pdf;
+pub mod simulador;
+pub mod simulador_de_revisao;
 
 use modelo::{
     Ambiente, Chapa, Conferencia, FerragemAplicada, Fitas, Id, ItemFerragem, Material, Medida,
@@ -396,4 +398,283 @@ pub fn exemplo() -> Exemplo {
         cozinha: ids.2,
         balcao: ids.3,
     }
+}
+
+/// Cadastro de máquina dos testes de trajetória: fresa de contorno (6 mm), brocas de 5 e 8 mm,
+/// fresa de furo de 12 mm (serve a furos maiores que ela, em hélice) e o corte.
+pub fn cadastro_de_maquina() -> fabricacao::ConfigMaquina {
+    use fabricacao::maquina::{
+        ConfigCorte, ConfigMaquina, EixoDaMesa, Ferramenta, Mesa, SentidoDoCorte, TipoFerramenta,
+        UsoDaFresa, ZeroZ,
+    };
+    use fabricacao::perfil::Canto;
+    let ferramenta =
+        |posicao: u32, nome: &str, tipo, diametro: f64, usos: Vec<UsoDaFresa>| Ferramenta {
+            posicao,
+            nome: nome.into(),
+            tipo,
+            diametro: mm(diametro),
+            comprimento_util: mm(20.0),
+            profundidade_por_passada: mm(5.0),
+            avanco_de_entrada: 3_000,
+            avanco_de_corte: 6_000,
+            rotacao: 18_000,
+            usos,
+        };
+    ConfigMaquina {
+        mesa: Mesa {
+            tamanho_x: mm(2_750.0),
+            tamanho_y: mm(1_850.0),
+            origem: Canto::InferiorEsquerdo,
+            comprimento_da_chapa_em: EixoDaMesa::X,
+            zero_z: ZeroZ::TopoDaChapa,
+            altura_segura: mm(10.0),
+            entrada_maxima_na_mesa: mm(0.5),
+        },
+        troca_automatica: true,
+        ferramentas: vec![
+            ferramenta(
+                1,
+                "Fresa 6",
+                TipoFerramenta::Fresa,
+                6.0,
+                vec![UsoDaFresa::Contorno],
+            ),
+            ferramenta(2, "Broca 8", TipoFerramenta::Broca, 8.0, vec![]),
+            ferramenta(3, "Broca 5", TipoFerramenta::Broca, 5.0, vec![]),
+            ferramenta(
+                4,
+                "Fresa 12",
+                TipoFerramenta::Fresa,
+                12.0,
+                vec![UsoDaFresa::Furo],
+            ),
+            ferramenta(
+                5,
+                "Fresa 8",
+                TipoFerramenta::Fresa,
+                8.0,
+                vec![UsoDaFresa::Rasgo, UsoDaFresa::Rebaixo],
+            ),
+        ],
+        corte: Some(ConfigCorte {
+            passar_da_chapa: mm(0.5),
+            comprimento_da_rampa: mm(20.0),
+            passo_lateral: 20,
+            sentido: SentidoDoCorte::Concordante,
+            area_da_peca_pequena: 0,
+            pele: mm(0.0),
+        }),
+    }
+}
+
+/// Um projeto com uma peça só (chapa de MDF de `espessura`, `comprimento` por `largura`) com as
+/// `usinagens` dela. A peça é a única da chapa: a posição dela no plano é a do canto da área útil.
+pub fn projeto_de_uma_peca(
+    usinagens: Vec<Usinagem>,
+    comprimento: f64,
+    largura: f64,
+    espessura: f64,
+) -> Projeto {
+    let mut p = Projeto::novo("Trajetória");
+    p.transacao("uma peça", |tx| {
+        let mdf = tx.inserir(chapa_mat("MDF Branco 18", espessura));
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 1,
+            nivel: None,
+            nome: "Sala".into(),
+            pe_direito: 2600.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let movel = tx.inserir_movel(movel(ambiente, "Armário"));
+        let peca = chapa(
+            movel,
+            Papel::Base,
+            "Base",
+            (comprimento, largura, espessura),
+            mdf,
+            Veio::Indiferente,
+            so(None, None, None, None),
+            usinagens,
+        );
+        tx.inserir(peca);
+        Ok(())
+    })
+    .expect("montar o projeto de teste");
+    p
+}
+
+/// Um projeto com `n` peças iguais (`comprimento` por `largura`, espessura `espessura`), cada uma
+/// sem usinagem, todas no mesmo móvel: para medir a montagem de muitas peças.
+pub fn projeto_de_pecas(n: usize, comprimento: f64, largura: f64, espessura: f64) -> Projeto {
+    let mut p = Projeto::novo("Muitas peças");
+    p.transacao("muitas peças", |tx| {
+        let mdf = tx.inserir(chapa_mat("MDF Branco 18", espessura));
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 1,
+            nivel: None,
+            nome: "Sala".into(),
+            pe_direito: 2600.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let movel = tx.inserir_movel(movel(ambiente, "Armário"));
+        for i in 0..n {
+            let peca = chapa(
+                movel,
+                Papel::Base,
+                &format!("Peça {i}"),
+                (comprimento, largura, espessura),
+                mdf,
+                Veio::Indiferente,
+                so(None, None, None, None),
+                vec![],
+            );
+            tx.inserir(peca);
+        }
+        Ok(())
+    })
+    .expect("montar o projeto de teste");
+    p
+}
+
+/// Um projeto com uma peça só cujo furo é de um puxador (regra de uma peça), que vem `conferida` ou
+/// não do catálogo (sem conferência, o `FB009` segura a usinagem).
+pub fn projeto_com_ferragem(conferida: bool) -> Projeto {
+    let mut p = Projeto::novo("Ferragem");
+    p.transacao("ferragem", |tx| {
+        let mdf = tx.inserir(chapa_mat("MDF Branco 18", 18.0));
+        let puxador = tx.inserir(ItemFerragem {
+            conferido_em: conferida.then(|| Conferencia {
+                data: "2026-01-02".into(),
+                por: "Teste".into(),
+            }),
+            ..item(
+                "Puxador barra",
+                "PUX-BARRA",
+                "puxador",
+                RegraFuracao::puxador(),
+            )
+        });
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 1,
+            nivel: None,
+            nome: "Sala".into(),
+            pe_direito: 2600.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let movel = tx.inserir_movel(movel(ambiente, "Armário"));
+        let peca = chapa(
+            movel,
+            Papel::Base,
+            "Base",
+            (200.0, 150.0, 18.0),
+            mdf,
+            Veio::Indiferente,
+            so(None, None, None, None),
+            vec![],
+        );
+        let peca = tx.inserir(peca);
+        let aplicada = tx.inserir(FerragemAplicada {
+            movel,
+            item: puxador,
+            origem: Origem::Manual,
+            chapas: vec![peca],
+            posicao: Medida::ZERO,
+            afastamento: None,
+            comprimento_nominal: None,
+            etiquetas: vec![],
+        });
+        tx.alterar(peca, |ch: &mut Chapa| {
+            ch.usinagens = vec![Usinagem::Furo {
+                face: modelo::Face::Principal,
+                x: mm(50.0),
+                y: mm(60.0),
+                diametro: mm(5.0),
+                profundidade: mm(10.0),
+                passante: false,
+                escareado: false,
+                origem: OrigemUsinagem::Ferragem(aplicada),
+            }];
+        })
+        .expect("usinagem da peça");
+        Ok(())
+    })
+    .expect("montar o projeto de teste");
+    p
+}
+
+/// Um projeto com uma peça por lista de `usinagens` (cada peça com as da lista dela), todas de
+/// `comprimento` por `largura` e espessura `espessura`, no mesmo móvel.
+pub fn projeto_de_pecas_com_usinagens(
+    usinagens: Vec<Vec<Usinagem>>,
+    comprimento: f64,
+    largura: f64,
+    espessura: f64,
+) -> Projeto {
+    let mut p = Projeto::novo("Peças com usinagem");
+    p.transacao("peças com usinagem", |tx| {
+        let mdf = tx.inserir(chapa_mat("MDF Branco 18", espessura));
+        let ambiente = tx.inserir(Ambiente {
+            codigo: 1,
+            nivel: None,
+            nome: "Sala".into(),
+            pe_direito: 2600.0,
+            ordem: 0,
+            etiquetas: vec![],
+        });
+        let movel = tx.inserir_movel(movel(ambiente, "Armário"));
+        for (i, da_peca) in usinagens.into_iter().enumerate() {
+            let peca = chapa(
+                movel,
+                Papel::Base,
+                &format!("Peça {i}"),
+                (comprimento, largura, espessura),
+                mdf,
+                Veio::Indiferente,
+                so(None, None, None, None),
+                da_peca,
+            );
+            tx.inserir(peca);
+        }
+        Ok(())
+    })
+    .expect("montar o projeto de teste");
+    p
+}
+
+/// Cadastro usual de quem não marca usos na fresa: a de 6 serve a tudo (sem uso marcado), e as
+/// brocas de 3, 5, 8, 10, 15 e 35 (comprimento 30). É o cadastro das provas dos cantos do motor.
+pub fn perfil_usual_do_motor() -> fabricacao::Perfil {
+    use fabricacao::maquina::{Ferramenta, TipoFerramenta};
+    let mut p = fabricacao::perfis_de_fabrica().remove(2);
+    p.plano.nesting = Some(fabricacao::perfil::ConfigNesting {
+        diametro_da_fresa: None,
+        folga: mm(0.0),
+    });
+    let mut maquina = cadastro_de_maquina();
+    let base: Ferramenta = maquina.ferramentas[0].clone();
+    maquina.ferramentas.clear();
+    let mut adicionar = |posicao: u32,
+                         tipo: TipoFerramenta,
+                         diametro: f64,
+                         util: f64,
+                         usos: Vec<fabricacao::maquina::UsoDaFresa>| {
+        let mut f = base.clone();
+        f.posicao = posicao;
+        f.nome = format!("F{posicao}");
+        f.tipo = tipo;
+        f.diametro = mm(diametro);
+        f.comprimento_util = mm(util);
+        f.usos = usos;
+        maquina.ferramentas.push(f);
+    };
+    adicionar(1, TipoFerramenta::Fresa, 6.0, 22.0, Vec::new());
+    for (k, d) in [3.0, 5.0, 8.0, 10.0, 15.0, 35.0].into_iter().enumerate() {
+        adicionar(2 + k as u32, TipoFerramenta::Broca, d, 30.0, Vec::new());
+    }
+    p.maquina = Some(maquina);
+    p
 }

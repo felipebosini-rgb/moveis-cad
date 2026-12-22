@@ -16,8 +16,9 @@ use std::path::Path;
 
 use comum::{Cenario, sem_andamento};
 use instalador::empacotar::{
-    LICENCAS_ACERVO_OBRIGATORIAS, NOME_LICENCA_OPENSKP, NOME_LICENCA_SKETCHCRAFT,
-    NOME_MANIFESTO_ACERVO, OrigemDeComponente, anexar_pacote_em_executavel, empacotar_em_arquivo,
+    LICENCAS_ACERVO_OBRIGATORIAS, NOME_AVISOS_DE_TERCEIROS, NOME_LICENCA_OPENSKP,
+    NOME_LICENCA_SKETCHCRAFT, NOME_MANIFESTO_ACERVO, OrigemDeComponente,
+    anexar_pacote_em_executavel, empacotar_em_arquivo,
 };
 use instalador::instalacao::Instalacao;
 use instalador::local::Escopo;
@@ -50,6 +51,11 @@ fn criar_pasta_programa(dir: &Path, versao: &str) {
         dir,
         NOME_LICENCA_SKETCHCRAFT,
         b"MIT License - SketchCraft (teste sintetico)\n",
+    );
+    gravar(
+        dir,
+        NOME_AVISOS_DE_TERCEIROS,
+        b"Avisos de terceiros (teste sintetico)\n",
     );
 }
 

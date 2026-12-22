@@ -38,6 +38,10 @@ pub mod camadas {
     pub const JUNTA: &str = "AX-PISO-JUNTA";
     pub const PILAR: &str = "AX-PILAR";
     pub const VIGA: &str = "AX-VIGA";
+    pub const ELETRO: &str = "AX-ELETRO";
+    pub const ELETRO_DETALHE: &str = "AX-ELETRO-DETALHE";
+    pub const ELETRO_ACIMA: &str = "AX-ELETRO-ACIMA";
+    pub const ELETRO_DETALHE_ACIMA: &str = "AX-ELETRO-DETALHE-ACIMA";
 }
 
 /// Nome do estilo de cota das vistas.
@@ -82,7 +86,7 @@ pub(crate) const CAMADAS: [(&str, i32, &str, i32); 14] = [
 
 /// Camadas acrescentadas sob demanda apenas quando a vista desenha entidades nelas, preservando
 /// byte a byte o DXF de projetos sem esses elementos.
-const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 9] = [
+const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 13] = [
     (camadas::COBERTURA, 6, "Continuous", 35),
     (camadas::ESCADA, 7, "Continuous", 25),
     (camadas::PONTOS, 6, "Continuous", 18),
@@ -92,6 +96,11 @@ const CAMADAS_OPCIONAIS: [(&str, i32, &str, i32); 9] = [
     (camadas::JUNTA, 8, "Continuous", 13),
     (camadas::PILAR, 7, "Continuous", 25),
     (camadas::VIGA, 7, "Continuous", 25),
+    // Eletrodomésticos gerados por código (PR 6): contorno e detalhe, e os de cima do corte, tracejados.
+    (camadas::ELETRO, 8, "Continuous", 25),
+    (camadas::ELETRO_DETALHE, 8, "Continuous", 13),
+    (camadas::ELETRO_ACIMA, 8, TRACEJADO, 18),
+    (camadas::ELETRO_DETALHE_ACIMA, 8, TRACEJADO, 13),
 ];
 
 impl<'a> Construtor<'a> {
@@ -332,6 +341,26 @@ impl<'a> Construtor<'a> {
             pl.acrescentar(x, y, 0.0);
         }
         self.empurrar(id, camada, Forma2D::Polilinha(pl))
+    }
+
+    pub(crate) fn circulo(
+        &mut self,
+        id: Id<Entidade2D>,
+        camada: &str,
+        centro: (f64, f64),
+        raio: f64,
+    ) -> bool {
+        if !(super::geo::finito(centro) && raio.is_finite() && raio > 0.0) {
+            return false;
+        }
+        self.empurrar(
+            id,
+            camada,
+            Forma2D::Circulo(modelo::Circulo {
+                centro: Vetor3D::novo(centro.0, centro.1, 0.0),
+                raio,
+            }),
+        )
     }
 
     pub(crate) fn arco(

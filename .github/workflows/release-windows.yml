@@ -37,7 +37,7 @@ jobs:
   instalador-windows:
     name: Gerar instalador Windows (x86_64)
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     # Só leitura: quem publica é o job `publicar-release`, que recebe o artefato daqui.
     permissions:
       contents: read
@@ -124,6 +124,11 @@ jobs:
           Remove-Item Env:AXARQ_PACOTE_INSTALADOR -ErrorAction SilentlyContinue
           cargo build --release --locked -p instalador --bin axiordos-arq-instalador --bin empacotar
 
+      - name: Configurar Python 3.12 (para o gerador de licenças e o acervo)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Preparar pasta do programa
         shell: pwsh
         run: |
@@ -135,13 +140,35 @@ jobs:
           Copy-Item "third_party\openskp\LICENSE" (Join-Path $prog "LICENSE-OpenSKP.txt")
           Copy-Item "third_party\sketchcraft-core\LICENSE" (Join-Path $prog "LICENSE-SketchCraft.txt")
 
-      - name: Configurar Python 3.12 (para baixar o acervo)
-        if: ${{ github.event_name == 'push' || inputs.incluir_acervo }}
-        uses: actions/setup-python@v5
+      - name: Cache do cargo-about 0.9.3
+        id: cache-about
+        uses: actions/cache@v4
         with:
-          python-version: "3.12"
+          path: ~/.cargo/bin/cargo-about.exe
+          key: cargo-about-0.9.3-windows-v1
 
-      - name: Baixar acervo CC0 v1 da release privada
+      - name: Instalar cargo-about 0.9.3
+        if: ${{ steps.cache-about.outputs.cache-hit != 'true' }}
+        shell: pwsh
+        run: |
+          cargo install --locked cargo-about@0.9.3 --features cli
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo install do cargo-about falhou com código $LASTEXITCODE"
+          }
+
+      - name: Gerar LICENCAS-DE-TERCEIROS.txt na pasta do programa
+        shell: pwsh
+        run: |
+          $saida = Join-Path $PWD "dist\programa\LICENCAS-DE-TERCEIROS.txt"
+          python scripts/licencas/gerar.py --saida $saida
+          if ($LASTEXITCODE -ne 0) {
+            throw "gerar.py falhou com código $LASTEXITCODE"
+          }
+          if (-not (Test-Path $saida)) {
+            throw "o gerar.py não criou $saida"
+          }
+
+      - name: Baixar acervo CC0 v1 da release
         if: ${{ github.event_name == 'push' || inputs.incluir_acervo }}
         shell: pwsh
         env:

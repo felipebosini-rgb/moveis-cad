@@ -13,14 +13,19 @@ export struct CampoEletroUi {
 }
 
 export global EletroUi {
-    // O diálogo de inserção.
+    // Título do diálogo: "Inserir eletrodoméstico" ou "Inserir louça ou metal" (o mesmo diálogo, outro grupo).
+    in property <string> titulo: "Inserir eletrodoméstico";
+    // Título do painel da bandeja: "Eletrodoméstico" ou "Louça e metal".
+    in property <string> bandeja-titulo: "Eletrodoméstico";
     in property <bool> aberta: false;
     in property <[string]> familias;
-    in property <int> familia: 0;
+    in-out property <int> familia: 0;
     in property <[string]> variantes;
-    in property <int> variante: 0;
+    in-out property <int> variante: 0;
+    // Os acabamentos são de cada tipo: o diálogo e a bandeja têm listas próprias, para uma não mostrar
+    // a lista da outra (N1).
     in property <[string]> acabamentos;
-    in property <int> acabamento: 0;
+    in-out property <int> acabamento: 0;
     // Medidas (L, A, P) e folgas (L, A, P): seis campos, nessa ordem.
     in property <[CampoEletroUi]> campos;
     in property <string> nicho;
@@ -29,9 +34,15 @@ export global EletroUi {
     in property <bool> bandeja-ativa: false;
     in property <string> bandeja-nicho;
     in property <string> bandeja-erro;
-    in property <int> bandeja-variante: 0;
-    in property <int> bandeja-acabamento: 0;
+    // In-out: o ComboBox grava no próprio índice ao trocar o modelo e ao escolher. Com ligação de um
+    // sentido, a lista mostrava o valor de outro objeto (N1); por isso `<=>`, como em propriedades_objeto.
+    in-out property <int> bandeja-variante: 0;
+    in-out property <int> bandeja-acabamento: 0;
+    in property <[string]> bandeja-acabamentos;
     in property <[string]> bandeja-variantes;
+    // Ambientes do projeto (pavimento e nome) e o do eletrodoméstico, para trocar de pavimento (I3).
+    in property <[string]> bandeja-ambientes;
+    in-out property <int> bandeja-ambiente: 0;
     in property <[CampoEletroUi]> bandeja-campos;
     // Versão do painel: sobe quando o modelo muda por fora, para o campo digitado voltar ao valor.
     in property <int> versao: 0;
@@ -39,6 +50,7 @@ export global EletroUi {
     in property <int> versao-dialogo: 0;
 
     callback abrir();
+    callback abrir-loucas();
     callback cancelar();
     callback escolher-familia(int);
     callback escolher-variante(int);
@@ -50,6 +62,7 @@ export global EletroUi {
     callback aplicar-campo(int, string);
     callback escolher-variante-bandeja(int);
     callback escolher-acabamento-bandeja(int);
+    callback escolher-ambiente-bandeja(int);
 }
 
 // Um campo numérico: a folga que não se aplica vira o texto "livre", de leitura.
@@ -107,7 +120,7 @@ component CampoEletro inherits VerticalLayout {
 export component PainelDoEletro inherits VerticalLayout {
     spacing: 10px;
     Text {
-        text: "Eletrodoméstico";
+        text: EletroUi.bandeja-titulo;
         font-family: Paleta.sans;
         font-size: 12px;
         font-weight: 600;
@@ -121,8 +134,19 @@ export component PainelDoEletro inherits VerticalLayout {
     }
     ComboBox {
         model: EletroUi.bandeja-variantes;
-        current-index: EletroUi.bandeja-variante;
+        current-index <=> EletroUi.bandeja-variante;
         selected(texto) => { EletroUi.escolher-variante-bandeja(self.current-index); }
+    }
+    Text {
+        text: "Ambiente";
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto-suave;
+    }
+    ComboBox {
+        model: EletroUi.bandeja-ambientes;
+        current-index <=> EletroUi.bandeja-ambiente;
+        selected(texto) => { EletroUi.escolher-ambiente-bandeja(self.current-index); }
     }
     // Duas colunas: a bandeja fica na lateral, e três colunas não cabem em 1366 px.
     GridLayout {
@@ -147,8 +171,8 @@ export component PainelDoEletro inherits VerticalLayout {
         color: Paleta.texto-suave;
     }
     ComboBox {
-        model: EletroUi.acabamentos;
-        current-index: EletroUi.bandeja-acabamento;
+        model: EletroUi.bandeja-acabamentos;
+        current-index <=> EletroUi.bandeja-acabamento;
         selected(texto) => { EletroUi.escolher-acabamento-bandeja(self.current-index); }
     }
     Text {
@@ -183,7 +207,7 @@ export component TelaEletro inherits Dialogo {
         VerticalLayout {
             spacing: 10px;
             Text {
-                text: "Inserir eletrodoméstico";
+                text: EletroUi.titulo;
                 font-family: Paleta.titulo;
                 font-size: 22px;
                 font-weight: 600;
@@ -214,7 +238,7 @@ export component TelaEletro inherits Dialogo {
                             ComboBox {
                                 height: 36px;
                                 model: EletroUi.familias;
-                                current-index: EletroUi.familia;
+                                current-index <=> EletroUi.familia;
                                 selected(texto) => { EletroUi.escolher-familia(self.current-index); }
                             }
                         }
@@ -225,7 +249,7 @@ export component TelaEletro inherits Dialogo {
                             ComboBox {
                                 height: 36px;
                                 model: EletroUi.variantes;
-                                current-index: EletroUi.variante;
+                                current-index <=> EletroUi.variante;
                                 selected(texto) => { EletroUi.escolher-variante(self.current-index); }
                             }
                         }
@@ -236,7 +260,7 @@ export component TelaEletro inherits Dialogo {
                             ComboBox {
                                 height: 36px;
                                 model: EletroUi.acabamentos;
-                                current-index: EletroUi.acabamento;
+                                current-index <=> EletroUi.acabamento;
                                 selected(texto) => { EletroUi.escolher-acabamento(self.current-index); }
                             }
                         }

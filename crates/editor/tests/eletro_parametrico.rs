@@ -314,7 +314,7 @@ fn mudar_a_altura_do_cooktop_deixa_o_vidro_no_lugar() {
     let base = s.projeto().obter(id).unwrap().posicao.translacao[2];
     assert_eq!(base, 788.0);
     assert_eq!(
-        base + objetos::recuo_do_vidro_mm(&mais_alto),
+        base + objetos::recuo_do_tampo_mm(&mais_alto),
         900.0,
         "o vidro no lugar"
     );
@@ -412,4 +412,76 @@ fn mensagem_da_base_usa_virgula_e_sem_casas_inuteis() {
         "mensagem: {}",
         s.mensagem()
     );
+}
+
+/// A base do objeto (mm do piso), que é a altura da translação dele no eixo Z.
+fn base_de(s: &Sessao, id: Id<ObjetoMalha>) -> f64 {
+    s.projeto().obter(id).unwrap().posicao.translacao[2]
+}
+
+#[test]
+fn trocar_a_variante_do_tanque_leva_a_cuba_a_base_do_novo_tipo() {
+    // Com coluna a cuba está no piso (base 0); sem coluna, o tipo pede 500 mm. Trocar nos dois
+    // sentidos põe a cuba na base do tipo novo.
+    let mut s = Sessao::nova();
+    let com = objetos::padrao(&TipoParametrico::Tanque { com_coluna: true });
+    let sem = objetos::padrao(&TipoParametrico::Tanque { com_coluna: false });
+    let id = s.inserir_objeto_parametrico(com, None).unwrap();
+    assert_eq!(base_de(&s, id), 0.0);
+    s.alterar_objeto_parametrico(id, sem).unwrap();
+    assert_eq!(base_de(&s, id), 500.0, "sem coluna: a cuba vai a 500 mm");
+    s.alterar_objeto_parametrico(id, com).unwrap();
+    assert_eq!(base_de(&s, id), 0.0, "com coluna: a cuba volta ao piso");
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn trocar_a_variante_da_tv_leva_a_tela_a_base_do_novo_tipo() {
+    // TV com pé: base 500. Na parede: base 1000. E de volta.
+    let mut s = Sessao::nova();
+    let com_pe = objetos::padrao(&TipoParametrico::Televisor { com_pe: true });
+    let na_parede = objetos::padrao(&TipoParametrico::Televisor { com_pe: false });
+    let id = s.inserir_objeto_parametrico(com_pe, None).unwrap();
+    assert_eq!(base_de(&s, id), 500.0);
+    s.alterar_objeto_parametrico(id, na_parede).unwrap();
+    assert_eq!(base_de(&s, id), 1000.0, "na parede: a base vai a 1000 mm");
+    s.alterar_objeto_parametrico(id, com_pe).unwrap();
+    assert_eq!(base_de(&s, id), 500.0, "com pé: a base volta a 500 mm");
+}
+
+#[test]
+fn base_mexida_a_mao_fica_na_troca_de_variante() {
+    // Quem mexeu na altura do objeto mantém a altura ao trocar a variante.
+    let mut s = Sessao::nova();
+    let com = objetos::padrao(&TipoParametrico::Tanque { com_coluna: true });
+    let sem = objetos::padrao(&TipoParametrico::Tanque { com_coluna: false });
+    let id = s.inserir_objeto_parametrico(com, None).unwrap();
+    s.posicionar_decoracao(id, 0.0, 0.0, 300.0, 0.0).unwrap();
+    assert_eq!(base_de(&s, id), 300.0);
+    s.alterar_objeto_parametrico(id, sem).unwrap();
+    assert_eq!(base_de(&s, id), 300.0, "a altura que a pessoa pôs fica");
+}
+
+#[test]
+fn pia_entra_com_a_borda_no_tampo_e_ao_mudar_a_altura_ela_segue() {
+    // M8: na sessão (não só na função) a borda da pia assenta no tampo, a 900 mm: a base é 900 − recuo,
+    // e a borda (10 mm no alto) fica de 900 a 910. Mudar a altura move a base, e a borda continua em 900.
+    let mut s = Sessao::nova();
+    let pia = objetos::padrao(&TipoParametrico::PiaDeCozinha { duas_cubas: false });
+    let id = s.inserir_objeto_parametrico(pia, None).unwrap();
+    let base = s.projeto().obter(id).unwrap().posicao.translacao[2];
+    assert_eq!(base, 730.0, "a base da pia de 180 mm: 900 − 170");
+    assert_eq!(
+        base + pia.medida_mm[2] - 10.0,
+        900.0,
+        "a borda assenta no tampo"
+    );
+    let mais_alta = ObjetoParametrico {
+        medida_mm: [560.0, 430.0, 220.0],
+        ..pia
+    };
+    s.alterar_objeto_parametrico(id, mais_alta).unwrap();
+    let base = s.projeto().obter(id).unwrap().posicao.translacao[2];
+    assert_eq!(base, 690.0, "a base desce com a altura: 900 − 210");
+    assert_eq!(base + mais_alta.medida_mm[2] - 10.0, 900.0);
 }

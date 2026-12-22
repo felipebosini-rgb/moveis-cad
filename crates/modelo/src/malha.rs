@@ -221,6 +221,8 @@ pub enum AcabamentoDoObjeto {
     Inox,
     Branco,
     Preto,
+    /// Metal cromado (torneiras, chuveiros, perfis de box).
+    Cromado,
 }
 
 /// Como são as portas de uma geladeira: uma porta, duas (freezer em cima ou embaixo) ou duas lado a lado.
@@ -233,8 +235,36 @@ pub enum PortasDaGeladeira {
     LadoALado,
 }
 
-/// O tipo de um eletrodoméstico gerado por código e o que o diferencia (portas, bocas, indução...).
-/// O JSON usa a etiqueta `tipo` (`{"tipo": "fogao", "bocas": 4}`).
+/// Por onde a lavadora abre: pela frente (porta redonda) ou por cima (tampa).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AberturaDaLavadora {
+    Frontal,
+    Superior,
+}
+
+/// Como é a cuba de banheiro: de apoio (redonda ou retangular, sobre o tampo) ou de embutir (a
+/// borda assenta no tampo e a cuba pende abaixo dele).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormaDaCuba {
+    ApoioRedonda,
+    ApoioRetangular,
+    Embutir,
+}
+
+/// Como a torneira é montada: na bancada (bica baixa ou alta) ou na parede.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MontagemDaTorneira {
+    BancadaBaixa,
+    BancadaAlta,
+    Parede,
+}
+
+/// O tipo de um eletrodoméstico gerado por código e o que o diferencia (portas, bocas, indução,
+/// abertura, coluna, pé...). O JSON usa a etiqueta `tipo` (`{"tipo": "fogao", "bocas": 4}`). Os
+/// tipos de louça e metal (PR 7) vêm depois dos eletrodomésticos.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum TipoParametrico {
@@ -245,6 +275,19 @@ pub enum TipoParametrico {
     MicroOndas,
     Coifa { ilha: bool },
     LavaLoucas,
+    Lavadora { abertura: AberturaDaLavadora },
+    Secadora,
+    Tanque { com_coluna: bool },
+    Televisor { com_pe: bool },
+    ArCondicionado,
+    Bacia { com_caixa: bool },
+    CubaDeBanheiro { forma: FormaDaCuba },
+    Lavatorio { com_coluna: bool },
+    PiaDeCozinha { duas_cubas: bool },
+    Torneira { montagem: MontagemDaTorneira },
+    Chuveiro { de_parede: bool },
+    BoxDeVidro { de_canto: bool },
+    Banheira { de_embutir: bool },
 }
 
 /// A receita de um eletrodoméstico gerado por código: a medida do que o manual diz (largura,
@@ -271,6 +314,65 @@ pub fn limites_do_tipo(tipo: &TipoParametrico) -> [[f64; 2]; 3] {
         TipoParametrico::MicroOndas => [[300.0, 700.0], [250.0, 600.0], [150.0, 500.0]],
         TipoParametrico::Coifa { .. } => [[400.0, 1500.0], [300.0, 900.0], [300.0, 1200.0]],
         TipoParametrico::LavaLoucas => [[400.0, 900.0], [400.0, 800.0], [600.0, 1000.0]],
+        TipoParametrico::Lavadora { .. } | TipoParametrico::Secadora => {
+            [[400.0, 900.0], [400.0, 900.0], [600.0, 1200.0]]
+        }
+        TipoParametrico::Tanque { .. } => [[400.0, 1200.0], [300.0, 800.0], [200.0, 1000.0]],
+        TipoParametrico::Televisor { .. } => [[400.0, 2500.0], [30.0, 400.0], [300.0, 1200.0]],
+        TipoParametrico::ArCondicionado => [[500.0, 1200.0], [150.0, 400.0], [200.0, 500.0]],
+        TipoParametrico::Bacia { com_caixa } => {
+            if *com_caixa {
+                [[300.0, 500.0], [500.0, 800.0], [600.0, 900.0]]
+            } else {
+                [[300.0, 500.0], [400.0, 700.0], [350.0, 500.0]]
+            }
+        }
+        TipoParametrico::CubaDeBanheiro { forma } => match forma {
+            FormaDaCuba::ApoioRedonda => [[300.0, 600.0], [300.0, 600.0], [80.0, 250.0]],
+            FormaDaCuba::ApoioRetangular => [[350.0, 700.0], [250.0, 500.0], [80.0, 250.0]],
+            FormaDaCuba::Embutir => [[300.0, 700.0], [250.0, 500.0], [120.0, 250.0]],
+        },
+        TipoParametrico::Lavatorio { com_coluna } => {
+            if *com_coluna {
+                [[400.0, 700.0], [300.0, 600.0], [700.0, 1000.0]]
+            } else {
+                [[350.0, 600.0], [250.0, 450.0], [120.0, 200.0]]
+            }
+        }
+        TipoParametrico::PiaDeCozinha { duas_cubas } => {
+            let l = if *duas_cubas {
+                [700.0, 1100.0]
+            } else {
+                [400.0, 700.0]
+            };
+            [l, [350.0, 500.0], [120.0, 250.0]]
+        }
+        TipoParametrico::Torneira { montagem } => match montagem {
+            MontagemDaTorneira::BancadaBaixa => [[40.0, 80.0], [120.0, 200.0], [150.0, 200.0]],
+            MontagemDaTorneira::BancadaAlta => [[40.0, 80.0], [180.0, 300.0], [300.0, 400.0]],
+            MontagemDaTorneira::Parede => [[40.0, 120.0], [120.0, 300.0], [60.0, 120.0]],
+        },
+        TipoParametrico::Chuveiro { de_parede } => {
+            if *de_parede {
+                [[180.0, 300.0], [350.0, 450.0], [80.0, 200.0]]
+            } else {
+                [[180.0, 320.0], [180.0, 320.0], [80.0, 200.0]]
+            }
+        }
+        TipoParametrico::BoxDeVidro { de_canto } => {
+            if *de_canto {
+                [[700.0, 1100.0], [700.0, 1100.0], [1500.0, 2300.0]]
+            } else {
+                [[600.0, 1500.0], [20.0, 100.0], [1500.0, 2300.0]]
+            }
+        }
+        TipoParametrico::Banheira { de_embutir } => {
+            if *de_embutir {
+                [[1200.0, 1800.0], [600.0, 900.0], [380.0, 500.0]]
+            } else {
+                [[1400.0, 2000.0], [600.0, 900.0], [450.0, 700.0]]
+            }
+        }
     }
 }
 
@@ -283,20 +385,28 @@ pub fn bocas_aceitas(tipo: &TipoParametrico) -> &'static [u8] {
     }
 }
 
-/// Folga de nicho que não é aplicável ao eixo (Z do fogão e do cooktop, Z da coifa): a folga
-/// guardada ali é ignorada e a tela mostra "—".
+/// Folga de nicho que não é aplicável ao eixo (Z do fogão e do cooktop, Z da coifa, Z da lavadora de
+/// tampa e do tanque): a folga guardada ali é ignorada e a tela mostra "livre".
 pub fn folga_aplicavel(tipo: &TipoParametrico) -> [bool; 3] {
     match tipo {
         TipoParametrico::Fogao { .. }
         | TipoParametrico::Cooktop { .. }
-        | TipoParametrico::Coifa { .. } => [true, true, false],
+        | TipoParametrico::Coifa { .. }
+        // A lavadora de tampa abre por cima: a altura não tem folga; o tanque, também.
+        | TipoParametrico::Lavadora {
+            abertura: AberturaDaLavadora::Superior,
+        }
+        | TipoParametrico::Tanque { .. }
+        // A bacia tem folga de lado e à frente, e a altura não tem folga.
+        | TipoParametrico::Bacia { .. } => [true, true, false],
         _ => [true, true, true],
     }
 }
 
-/// Folga aceita em cada eixo, em mm (finita e dentro desta faixa).
+/// Folga aceita em cada eixo, em mm (finita e dentro desta faixa). A máxima é 600 mm porque a bacia
+/// pede 600 mm à frente (PR 7); as outras folgas ficam bem abaixo disso.
 pub const FOLGA_MINIMA_MM: f64 = -200.0;
-pub const FOLGA_MAXIMA_MM: f64 = 500.0;
+pub const FOLGA_MAXIMA_MM: f64 = 600.0;
 
 /// O que está errado numa receita (ver [`ObjetoParametrico::defeito`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -440,12 +550,62 @@ fn receita_de_bruto(bruto: &Bruto) -> Option<ObjetoParametrico> {
             },
         },
         "lava_loucas" => TipoParametrico::LavaLoucas,
+        "lavadora" => TipoParametrico::Lavadora {
+            abertura: match t.get("abertura")?.texto()? {
+                "frontal" => AberturaDaLavadora::Frontal,
+                "superior" => AberturaDaLavadora::Superior,
+                _ => return None,
+            },
+        },
+        "secadora" => TipoParametrico::Secadora,
+        "tanque" => TipoParametrico::Tanque {
+            com_coluna: logico(t.get("com_coluna")?)?,
+        },
+        "televisor" => TipoParametrico::Televisor {
+            com_pe: logico(t.get("com_pe")?)?,
+        },
+        "ar_condicionado" => TipoParametrico::ArCondicionado,
+        "bacia" => TipoParametrico::Bacia {
+            com_caixa: logico(t.get("com_caixa")?)?,
+        },
+        "cuba_de_banheiro" => TipoParametrico::CubaDeBanheiro {
+            forma: match t.get("forma")?.texto()? {
+                "apoio_redonda" => FormaDaCuba::ApoioRedonda,
+                "apoio_retangular" => FormaDaCuba::ApoioRetangular,
+                "embutir" => FormaDaCuba::Embutir,
+                _ => return None,
+            },
+        },
+        "lavatorio" => TipoParametrico::Lavatorio {
+            com_coluna: logico(t.get("com_coluna")?)?,
+        },
+        "pia_de_cozinha" => TipoParametrico::PiaDeCozinha {
+            duas_cubas: logico(t.get("duas_cubas")?)?,
+        },
+        "torneira" => TipoParametrico::Torneira {
+            montagem: match t.get("montagem")?.texto()? {
+                "bancada_baixa" => MontagemDaTorneira::BancadaBaixa,
+                "bancada_alta" => MontagemDaTorneira::BancadaAlta,
+                "parede" => MontagemDaTorneira::Parede,
+                _ => return None,
+            },
+        },
+        "chuveiro" => TipoParametrico::Chuveiro {
+            de_parede: logico(t.get("de_parede")?)?,
+        },
+        "box_de_vidro" => TipoParametrico::BoxDeVidro {
+            de_canto: logico(t.get("de_canto")?)?,
+        },
+        "banheira" => TipoParametrico::Banheira {
+            de_embutir: logico(t.get("de_embutir")?)?,
+        },
         _ => return None,
     };
     let acabamento = match m.get("acabamento")?.texto()? {
         "inox" => AcabamentoDoObjeto::Inox,
         "branco" => AcabamentoDoObjeto::Branco,
         "preto" => AcabamentoDoObjeto::Preto,
+        "cromado" => AcabamentoDoObjeto::Cromado,
         _ => return None,
     };
     let receita = ObjetoParametrico {
@@ -455,6 +615,14 @@ fn receita_de_bruto(bruto: &Bruto) -> Option<ObjetoParametrico> {
         acabamento,
     };
     receita.e_valida().then_some(receita)
+}
+
+/// Um valor lógico (`true` ou `false` no JSON); outra coisa não se entende.
+fn logico(bruto: &Bruto) -> Option<bool> {
+    match bruto {
+        Bruto::Logico(b) => Some(*b),
+        _ => None,
+    }
 }
 
 /// Bocas como número inteiro de 0 a 255 (o defeito de faixa e de conjunto é pego pela validação).

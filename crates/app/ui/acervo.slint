@@ -111,6 +111,8 @@ export global AcervoUi {
     callback aplicar-bancada();
     callback usar-ceu();
     callback inserir();
+    // A grade avisa a parte visível (deslocamento e altura, em px): só essas miniaturas são desenhadas.
+    callback rolou(float, float);
     // Cada fechamento dos créditos soma um: a tela do acervo devolve o foco quando ele muda.
     in-out property <int> pedidos-de-foco: 0;
 }
@@ -211,7 +213,9 @@ component CartaoAcervo inherits Rectangle {
             height: 112px;
             border-radius: 4px;
             clip: true;
-            background: #d9d2c4;
+            // A miniatura de objeto tem o fundo da paleta: a faixa ao lado dela é desse mesmo creme. Só na aba
+            // Objetos (a única com a linha de filtros); as abas de material seguem como estavam.
+            background: (AcervoUi.mostra-filtros && root.item.tem-miniatura) ? Paleta.creme : #d9d2c4;
             Image {
                 width: parent.width;
                 height: parent.height;
@@ -423,6 +427,10 @@ export component TelaAcervo inherits Dialogo {
                         width: parent.width;
                         height: parent.height;
                         content-height: grade.preferred-height + 16px;
+                        // A grade avisa a rolagem ao ser criada (o `changed` não dispara na criação) e ao mudar.
+                        init => { AcervoUi.rolou(-self.content-y / 1px, self.height / 1px); }
+                        changed content-y => { AcervoUi.rolou(-self.content-y / 1px, self.height / 1px); }
+                        changed height => { AcervoUi.rolou(-self.content-y / 1px, self.height / 1px); }
                         grade := GridLayout {
                             x: 8px;
                             y: 8px;

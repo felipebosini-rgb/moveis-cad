@@ -1,0 +1,2943 @@
+{
+  "formato": 1,
+  "versao": "acervo-objetos-v1",
+  "itens": [
+    {
+      "id": "polyhaven/ArmChair_01",
+      "revisao": 1,
+      "nome": "Poltrona clássica",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/ArmChair_01",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/armchair_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3f23af86248ef56b32d8c9b288f28c7b43e54448e4efb555a76ebbc069f57d4d",
+          "bytes": 10911
+        },
+        {
+          "caminho": "objetos/armchair_01.glb",
+          "papel": "objeto",
+          "sha256": "0a11d53ec9d9861b1e1433dd5fb742a61b13fb1d32c7e1fa8bc7c259978cd44d",
+          "bytes": 294144
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        848.4,
+        765.8,
+        1065.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/Chandelier_01",
+      "revisao": 1,
+      "nome": "Lustre com pingentes",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/Chandelier_01",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chandelier_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "09222f7eb0b892528fbd447c8d8069d260e9946c51e2282a2f3b6a8d1eba83d4",
+          "bytes": 11895
+        },
+        {
+          "caminho": "objetos/chandelier_01.glb",
+          "papel": "objeto",
+          "sha256": "ae91f042cc9c15888e5fbd84b6e088bbae294d7f66a0d6fd41ba39a93da1d484",
+          "bytes": 639760
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        746.5,
+        815.5,
+        798.3
+      ],
+      "apoio": "teto"
+    },
+    {
+      "id": "polyhaven/Chandelier_02",
+      "revisao": 1,
+      "nome": "Lustre com cúpulas",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/Chandelier_02",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chandelier_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "2c888800a7de0beed623697d8812a048ad7824dec664f2bb252870b34aa94209",
+          "bytes": 10986
+        },
+        {
+          "caminho": "objetos/chandelier_02.glb",
+          "papel": "objeto",
+          "sha256": "28809765948b4d870d330e6f2930ee005b9df34025da15c344bb70e4f92b4787",
+          "bytes": 593228
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        679.0,
+        619.1,
+        848.1
+      ],
+      "apoio": "teto"
+    },
+    {
+      "id": "polyhaven/Chandelier_03",
+      "revisao": 1,
+      "nome": "Lustre de velas",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/Chandelier_03",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chandelier_03-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "99099e7d65c58bcbcd333ff6134ff4c6985fef4339bebfd3e5bf9c8adee60750",
+          "bytes": 14135
+        },
+        {
+          "caminho": "objetos/chandelier_03.glb",
+          "papel": "objeto",
+          "sha256": "7ca7d207eb80001d4bd482c8fe71653b9cde5971510706b93c976442c14880ae",
+          "bytes": 725168
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        780.4,
+        785.5,
+        1040.6
+      ],
+      "apoio": "teto"
+    },
+    {
+      "id": "polyhaven/ClassicConsole_01",
+      "revisao": 1,
+      "nome": "Console clássico",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/ClassicConsole_01",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/classicconsole_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "20f514581d2b91977c992bcc8d6b16c886bf7639906ceeae5cd8ce8a68b5223b",
+          "bytes": 12384
+        },
+        {
+          "caminho": "objetos/classicconsole_01.glb",
+          "papel": "objeto",
+          "sha256": "ecd6538b264220da6e6c00bcf9d5bdae2a8846a132c271a6ae19e0e04dd9d18f",
+          "bytes": 303652
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1543.0,
+        589.3,
+        949.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/ClassicNightstand_01",
+      "revisao": 1,
+      "nome": "Criado-mudo clássico",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/ClassicNightstand_01",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/classicnightstand_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "4aa191416325c2a07f89907f269dcc1955172e76b6da9a8090f7ff3a77edbff8",
+          "bytes": 9186
+        },
+        {
+          "caminho": "objetos/classicnightstand_01.glb",
+          "papel": "objeto",
+          "sha256": "70412cff8cd3703731b9267ce8fee0a1881cc4d3811dfe2ed9456a68214dfa2e",
+          "bytes": 156132
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        567.8,
+        424.2,
+        700.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/CoffeeTable_01",
+      "revisao": 1,
+      "nome": "Mesa de centro turquesa",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/CoffeeTable_01",
+      "autor": "Fernando Quinn",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/coffeetable_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "2c2aeb25ab105aa0b23c98e156f694028381363ec84df5a2ee23d2e5bacb4f8a",
+          "bytes": 12000
+        },
+        {
+          "caminho": "objetos/coffeetable_01.glb",
+          "papel": "objeto",
+          "sha256": "5c169596507e5a60422be4d2eca6356801045f9391d5c4e713b80d3436756f40",
+          "bytes": 393064
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1540.0,
+        972.8,
+        523.2
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/GothicBed_01",
+      "revisao": 1,
+      "nome": "Cama gótica",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/GothicBed_01",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/gothicbed_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "730fefa0abbd58a53659c6f35a210b3a218ed05c1887901f52cc00f350ba1311",
+          "bytes": 10799
+        },
+        {
+          "caminho": "objetos/gothicbed_01.glb",
+          "papel": "objeto",
+          "sha256": "5069eb59294f917c2e0cb1750a1795c18b1362aa9938bd4a41e3d6f07527aa33",
+          "bytes": 567868
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cama",
+      "medida_mm": [
+        1493.8,
+        2040.0,
+        1533.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/GothicCabinet_01",
+      "revisao": 1,
+      "nome": "Armário gótico",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/GothicCabinet_01",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/gothiccabinet_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "82141e0832b715016c8f5875bc757eb3963f056760f9c63d88010abc11530570",
+          "bytes": 9961
+        },
+        {
+          "caminho": "objetos/gothiccabinet_01.glb",
+          "papel": "objeto",
+          "sha256": "4938bda65735b18fb87b4abce028ad627745962122bef7bc1d7eeb0ece8eef35",
+          "bytes": 468620
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1719.1,
+        1116.5,
+        2360.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/GothicCommode_01",
+      "revisao": 1,
+      "nome": "Cômoda gótica",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/GothicCommode_01",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/gothiccommode_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "077b3dfd75f475a9fc427db21747c77994dc5faf8fab800033620e6e318187b0",
+          "bytes": 10243
+        },
+        {
+          "caminho": "objetos/gothiccommode_01.glb",
+          "papel": "objeto",
+          "sha256": "a11065aabcc3522d0136b32dfc100366c9a7d616a557109f54ae1cc38500ac68",
+          "bytes": 235104
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1201.4,
+        580.7,
+        1212.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/GreenChair_01",
+      "revisao": 1,
+      "nome": "Cadeira verde",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/GreenChair_01",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/greenchair_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ab82e92a792380111d180ae9cf624de4ef965626c63ed41e1b46aaa777d0e854",
+          "bytes": 10268
+        },
+        {
+          "caminho": "objetos/greenchair_01.glb",
+          "papel": "objeto",
+          "sha256": "890de3221a27e39a3ec56dd5b3ac873dd651390f6791b8b9e785045810a2d100",
+          "bytes": 216920
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        673.1,
+        664.4,
+        1058.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/Rockingchair_01",
+      "revisao": 1,
+      "nome": "Cadeira de balanço",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/Rockingchair_01",
+      "autor": "Jorge Camacho",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/rockingchair_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "2271822d9c26e0e26261dcae40004e61f1b966df3e3d2df12f5020a3f90eb5ae",
+          "bytes": 12542
+        },
+        {
+          "caminho": "objetos/rockingchair_01.glb",
+          "papel": "objeto",
+          "sha256": "884df448fa60274e8f9fb5a136c49471579475462918953c8a996b05eaf6f14d",
+          "bytes": 363088
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        708.1,
+        833.5,
+        994.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/SchoolChair_01",
+      "revisao": 1,
+      "nome": "Cadeira escolar",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/SchoolChair_01",
+      "autor": "Ethan Place",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/schoolchair_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "38bee37416cfa08865a205370cd3671f175808378194fa32b0db6b9d3a0520ff",
+          "bytes": 9162
+        },
+        {
+          "caminho": "objetos/schoolchair_01.glb",
+          "papel": "objeto",
+          "sha256": "84d21de8f0c867776f40c8c06bcb610b68dfda4832e6372e7318939c65557a15",
+          "bytes": 148528
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        565.9,
+        675.3,
+        1006.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/SchoolDesk_01",
+      "revisao": 1,
+      "nome": "Carteira escolar",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/SchoolDesk_01",
+      "autor": "Ethan Place",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/schooldesk_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "8e9c28b22e655f01d365d5079396bc5e23ad503f53d9f7d91e88e602b9b023fe",
+          "bytes": 8069
+        },
+        {
+          "caminho": "objetos/schooldesk_01.glb",
+          "papel": "objeto",
+          "sha256": "f1a5fdd54bca3962d99c3a1df64fde10e7386dcb62c5e3661be7f33b5c7b296c",
+          "bytes": 156760
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        711.8,
+        546.0,
+        882.6
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/Shelf_01",
+      "revisao": 1,
+      "nome": "Estante branca",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/Shelf_01",
+      "autor": "Gabriel Radić",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/shelf_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a9926a9428babb03746e2f0d950ea0c0f3ce27cc33650527a45a485e4a030c12",
+          "bytes": 8267
+        },
+        {
+          "caminho": "objetos/shelf_01.glb",
+          "papel": "objeto",
+          "sha256": "4df28b0b64fc5efe94249f27533b1ded8605359ceed686db19e9be689c7429f4",
+          "bytes": 160536
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1003.4,
+        257.0,
+        2080.3
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/WoodenChair_01",
+      "revisao": 1,
+      "nome": "Cadeira gótica alta",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/WoodenChair_01",
+      "autor": "Jake Mobley",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/woodenchair_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "688cab7d27fdecb6ded0ea73951c2657336262a0f89785977513824d2ce8e2b1",
+          "bytes": 8689
+        },
+        {
+          "caminho": "objetos/woodenchair_01.glb",
+          "papel": "objeto",
+          "sha256": "449830fe21c8683df4e959966c37a6334d3d30a2c6089fdf80723899ad4159e9",
+          "bytes": 533680
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        688.2,
+        658.5,
+        2273.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/WoodenTable_01",
+      "revisao": 1,
+      "nome": "Mesa baixa comprida",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/WoodenTable_01",
+      "autor": "Ethan Place",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/woodentable_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "efdd5647ef9a99e1eb9253ebb13e359f43f651609d48dd1c9826d612a9f2deb4",
+          "bytes": 9847
+        },
+        {
+          "caminho": "objetos/woodentable_01.glb",
+          "papel": "objeto",
+          "sha256": "862c89a90bcc45f19fe784b7d78500193052a77941778dd151666aafc65881de",
+          "bytes": 189920
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1799.6,
+        657.2,
+        548.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/WoodenTable_02",
+      "revisao": 1,
+      "nome": "Banquinho redondo",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/WoodenTable_02",
+      "autor": "Fran Calvente",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/woodentable_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "70ee7711eee571d4fa7255f9292354e26f7d5050e7919cc7ae5bec2ac9abb5d2",
+          "bytes": 8250
+        },
+        {
+          "caminho": "objetos/woodentable_02.glb",
+          "papel": "objeto",
+          "sha256": "aec4bce6edf8c67a09d05386c8ea8a38861d22f0aa138983336612f2e1ac4036",
+          "bytes": 179948
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        300.7,
+        300.7,
+        417.7
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/WoodenTable_03",
+      "revisao": 1,
+      "nome": "Balcão com gavetas",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/WoodenTable_03",
+      "autor": "Gabriel Radić",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/woodentable_03-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "d0311086a35640391660db00add2556df5e9cb9800734172029bf23b653334b1",
+          "bytes": 10857
+        },
+        {
+          "caminho": "objetos/woodentable_03.glb",
+          "papel": "objeto",
+          "sha256": "f0778260b761003bf74c93fac6de981f06a11b273b894ae011a8ecda72c0d5f8",
+          "bytes": 230232
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1326.9,
+        575.3,
+        830.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/bar_chair_round_01",
+      "revisao": 1,
+      "nome": "Banqueta redonda de bar",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/bar_chair_round_01",
+      "autor": "Dairon Sanchez",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/bar_chair_round_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "f5363065b3cefa5c330074dc91bb0ab0b7653f692012c15ca84fe1c090315bf0",
+          "bytes": 10625
+        },
+        {
+          "caminho": "objetos/bar_chair_round_01.glb",
+          "papel": "objeto",
+          "sha256": "d74d3621245f16438e2ce6c4a58e60aaf72fd0974805b0a4a420dd05f427fa98",
+          "bytes": 900788
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        483.2,
+        486.0,
+        750.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/chinese_armchair",
+      "revisao": 1,
+      "nome": "Cadeira chinesa",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/chinese_armchair",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chinese_armchair-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "26b9d5d3976d198a2389d35f2857009813e01b41579aec6a2f44ea2e99ca1e76",
+          "bytes": 11157
+        },
+        {
+          "caminho": "objetos/chinese_armchair.glb",
+          "papel": "objeto",
+          "sha256": "6fb5b37312a0bcb6fd80c2ae56a5347c63046f69968135af00348a1d9c486246",
+          "bytes": 575180
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        848.3,
+        788.7,
+        1587.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/chinese_cabinet",
+      "revisao": 1,
+      "nome": "Armário chinês",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/chinese_cabinet",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chinese_cabinet-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a6e0adb1e194405a12be825f51452a585237c692d93b14f9e8d42421c96ff844",
+          "bytes": 10298
+        },
+        {
+          "caminho": "objetos/chinese_cabinet.glb",
+          "papel": "objeto",
+          "sha256": "1e87f1feeabc5f67f69f035397a1b3ec4a88ca02a27630261442f85f0261f6f8",
+          "bytes": 961896
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1262.5,
+        545.2,
+        2872.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/chinese_chandelier",
+      "revisao": 1,
+      "nome": "Lustre chinês",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/chinese_chandelier",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chinese_chandelier-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c093b6c43430af465743b47010d3aeea5d9172c16067c6bf1a190de11839b3f1",
+          "bytes": 16452
+        },
+        {
+          "caminho": "objetos/chinese_chandelier.glb",
+          "papel": "objeto",
+          "sha256": "2db71075c1ba15e9081f303f9266f4a6913c5bb577eac40fdfc52f6d22981831",
+          "bytes": 737076
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "luminaria",
+      "medida_mm": [
+        878.4,
+        878.7,
+        748.2
+      ],
+      "apoio": "teto"
+    },
+    {
+      "id": "polyhaven/chinese_console_table",
+      "revisao": 1,
+      "nome": "Console chinês",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/chinese_console_table",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chinese_console_table-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6384ed3ea5a88346a356a7eda038be0f7e384b715444cd3fab473d1d151d7b0c",
+          "bytes": 8980
+        },
+        {
+          "caminho": "objetos/chinese_console_table.glb",
+          "papel": "objeto",
+          "sha256": "d0e13f47cf30376759c9dad3b1b671067440f2adfb04b349e08797bf66f4172c",
+          "bytes": 1079236
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1719.6,
+        338.8,
+        660.7
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/chinese_sofa",
+      "revisao": 1,
+      "nome": "Sofá chinês",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/chinese_sofa",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chinese_sofa-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "748adec9911bc041c8405d90c1f41689c6c68745c91f7f46c7d56d3d8e61671b",
+          "bytes": 10567
+        },
+        {
+          "caminho": "objetos/chinese_sofa.glb",
+          "papel": "objeto",
+          "sha256": "cd31ce62a03c5cc9fb39a45b5952117830ff727094018fc0eb4d0a39fc8b0d03",
+          "bytes": 532720
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        2285.4,
+        968.9,
+        860.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/chinese_stool",
+      "revisao": 1,
+      "nome": "Banquinho chinês",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/chinese_stool",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chinese_stool-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "cf4cab8045179a1825149605d370e823892c4fe439f1c88d8895292fbf533b6a",
+          "bytes": 9157
+        },
+        {
+          "caminho": "objetos/chinese_stool.glb",
+          "papel": "objeto",
+          "sha256": "ef62b0e1b767794e9c87c8140f3658d78edebf85b96b8033fdb3b667b073e04f",
+          "bytes": 571804
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        599.0,
+        506.4,
+        630.6
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/chinese_tea_table",
+      "revisao": 1,
+      "nome": "Mesa de chá chinesa",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/chinese_tea_table",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chinese_tea_table-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "931e1befd7f105c30ca456b2c5762c7da88eda08eb278e9aa0faa2dc24039324",
+          "bytes": 8619
+        },
+        {
+          "caminho": "objetos/chinese_tea_table.glb",
+          "papel": "objeto",
+          "sha256": "e47565d6892dab8a6eaca332b435fb4b885c521f4120653547dcaa59486ec9f3",
+          "bytes": 503360
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        841.3,
+        835.6,
+        498.6
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/dining_table",
+      "revisao": 1,
+      "nome": "Mesa de jantar",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/dining_table",
+      "autor": "Aron Łyczek",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/dining_table-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "9beb32fc2e378d55610c0d2ffd267d9bdb82d16a8bc824bf55cef355aba5ee74",
+          "bytes": 9725
+        },
+        {
+          "caminho": "objetos/dining_table.glb",
+          "papel": "objeto",
+          "sha256": "c747db9890892ba4e444c0e74e3ae79a7940745ce784013449eedf82293e6c7a",
+          "bytes": 875840
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        2255.9,
+        1390.2,
+        877.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/drawer_cabinet",
+      "revisao": 1,
+      "nome": "Estante com gaveteiro",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/drawer_cabinet",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/drawer_cabinet-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "2867ff08e76e4e5cc84af5bd4ccf6a1669fee351903ee4d69392a5118e8f11ed",
+          "bytes": 9918
+        },
+        {
+          "caminho": "objetos/drawer_cabinet.glb",
+          "papel": "objeto",
+          "sha256": "7c8ee47479db125a561fa7b259c0b5a92d2d71f2576c7530143e3de42fbf9edb",
+          "bytes": 674224
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1141.1,
+        488.1,
+        1881.3
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/folding_wooden_stool",
+      "revisao": 1,
+      "nome": "Banquinho dobrável",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/folding_wooden_stool",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/folding_wooden_stool-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "be1630395ea1a0a6d9a2bc7024b7533bd141bb14f88caf24ad69d0988b51e7d3",
+          "bytes": 13756
+        },
+        {
+          "caminho": "objetos/folding_wooden_stool.glb",
+          "papel": "objeto",
+          "sha256": "467d57b69172ea6812ac42cb8bd56c07f4dac5f3bc8a1fd4be34be27e8f15e22",
+          "bytes": 798176
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        527.8,
+        547.1,
+        442.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/gallinera_chair",
+      "revisao": 1,
+      "nome": "Cadeira entalhada antiga",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/gallinera_chair",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/gallinera_chair-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a97dabc0d0fa8eef3292f4d78816a2adce453fd28a12bc845f88ab3d333f89ec",
+          "bytes": 11718
+        },
+        {
+          "caminho": "objetos/gallinera_chair.glb",
+          "papel": "objeto",
+          "sha256": "b39e2127130122c3f4d81bc730739152b99e8df985227141299574cbc5aa67e7",
+          "bytes": 781768
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        580.8,
+        603.9,
+        1033.7
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/gallinera_table",
+      "revisao": 1,
+      "nome": "Mesinha de ripas com porta",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/gallinera_table",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/gallinera_table-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3b459998ccfd1a4f31d5e2902968e004e8e10e58cc9f2ab038e576d68e11a867",
+          "bytes": 9979
+        },
+        {
+          "caminho": "objetos/gallinera_table.glb",
+          "papel": "objeto",
+          "sha256": "2f13475f8fa50b8d3a0f75adba7a370622b60ad80e4163bafba550b847c3bb30",
+          "bytes": 596416
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        830.1,
+        518.3,
+        487.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/gothic_coffee_table",
+      "revisao": 1,
+      "nome": "Mesa de centro gótica",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/gothic_coffee_table",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/gothic_coffee_table-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "8d9d1c5cc59bf53c4971c796a2408e42bccfbe14b0621619f386cf38c9063848",
+          "bytes": 9802
+        },
+        {
+          "caminho": "objetos/gothic_coffee_table.glb",
+          "papel": "objeto",
+          "sha256": "19372c2ebf776a3bd7066a2f118a4fd40f97259de6e172b224832fefa454f80b",
+          "bytes": 1189280
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1443.1,
+        1443.1,
+        558.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/industrial_coffee_table",
+      "revisao": 1,
+      "nome": "Mesa de centro industrial",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/industrial_coffee_table",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/industrial_coffee_table-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e66c47cd1b7d0a2844ff220149b5f16100cfbe460ee33ebf245b53e94dfcf148",
+          "bytes": 15101
+        },
+        {
+          "caminho": "objetos/industrial_coffee_table.glb",
+          "papel": "objeto",
+          "sha256": "1be20414900ab97700aea585ece4b28e51ce73e42dc765b7aed7aefb6d1ba487",
+          "bytes": 1479400
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha reduzida de 41300 para 40000 triângulos)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        778.3,
+        757.9,
+        638.4
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/metal_office_desk",
+      "revisao": 1,
+      "nome": "Mesa de escritório metálica",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/metal_office_desk",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/metal_office_desk-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "f52f30a3e734450602c4f84f4fd539f5f9af5ed804525349941abff9ae977c17",
+          "bytes": 7648
+        },
+        {
+          "caminho": "objetos/metal_office_desk.glb",
+          "papel": "objeto",
+          "sha256": "ffdac320cb4a2df03d424a8eff34faf580b51938dac85d02adfd6fa1deb6d3e1",
+          "bytes": 635184
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        2000.0,
+        947.2,
+        787.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/metal_stool_01",
+      "revisao": 1,
+      "nome": "Banqueta alta vermelha",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/metal_stool_01",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/metal_stool_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "90dc358578eec61473c72a2c7eea895d0660a3ca9723b8c761649cbe1a9a1359",
+          "bytes": 8813
+        },
+        {
+          "caminho": "objetos/metal_stool_01.glb",
+          "papel": "objeto",
+          "sha256": "5c9bd81376c1ab8aa9b1ae3e600d9ae3ece860be419d1d52f2f2360de8965fbc",
+          "bytes": 772712
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        352.0,
+        354.6,
+        882.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/metal_stool_02",
+      "revisao": 1,
+      "nome": "Banquinho industrial",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/metal_stool_02",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/metal_stool_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "5a5c0e5d378eecc6708ae794e937d6fe0cdaad771585d9faf9c0a3475a45baf0",
+          "bytes": 11212
+        },
+        {
+          "caminho": "objetos/metal_stool_02.glb",
+          "papel": "objeto",
+          "sha256": "68bda4c81e6ccb335f5d5b2f4c4ca0ebad9c1731d76e2ebaed712bd1ee14f145",
+          "bytes": 901968
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        448.1,
+        473.1,
+        458.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/metal_stool_03",
+      "revisao": 1,
+      "nome": "Banqueta com encosto",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/metal_stool_03",
+      "autor": "Flo Tasser",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/metal_stool_03-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "1dcd1d7e5cbbfa7a82d9b4b4dd489b21ab9329f35c0d8214b688de4136e427c3",
+          "bytes": 10473
+        },
+        {
+          "caminho": "objetos/metal_stool_03.glb",
+          "papel": "objeto",
+          "sha256": "71064911ba732829d11fe8e1f07bb34b63a11a56ae901c1ad2d579e0a29a6ff0",
+          "bytes": 813336
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        460.6,
+        470.6,
+        1023.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/painted_wooden_cabinet",
+      "revisao": 1,
+      "nome": "Armário baixo branco",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/painted_wooden_cabinet",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/painted_wooden_cabinet-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "847a8cddfc7398f82e10a0cf0a22396267ea4424ab167e4e68d581cae96c7148",
+          "bytes": 10592
+        },
+        {
+          "caminho": "objetos/painted_wooden_cabinet.glb",
+          "papel": "objeto",
+          "sha256": "706edb9c17222388336359df92e5e11cecf921977e9ddfd8fd68873a3ce423e4",
+          "bytes": 747256
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1194.7,
+        616.6,
+        1181.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/painted_wooden_cabinet_02",
+      "revisao": 1,
+      "nome": "Armário alto azul",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/painted_wooden_cabinet_02",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/painted_wooden_cabinet_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "1241780fab110d42d872f18bf40ef711080d17e3386e5a1f79eefc2c648af11e",
+          "bytes": 8041
+        },
+        {
+          "caminho": "objetos/painted_wooden_cabinet_02.glb",
+          "papel": "objeto",
+          "sha256": "8d6f767431ad19396cefd93b5491e0ec1f9763f3ebdaa16e98c386b0d6ef00e1",
+          "bytes": 590644
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        996.9,
+        722.3,
+        2568.6
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/painted_wooden_chair_01",
+      "revisao": 1,
+      "nome": "Cadeira branca",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/painted_wooden_chair_01",
+      "autor": "Kuutti Siitonen",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/painted_wooden_chair_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "88041e78bafb0dfe93df31a517141eb872aa0c613c9dd6b67621ac780c19495f",
+          "bytes": 8099
+        },
+        {
+          "caminho": "objetos/painted_wooden_chair_01.glb",
+          "papel": "objeto",
+          "sha256": "762d38e2c4c084c9b165efe084c722c9fa54809349fb7dd23b080dd7da7e0a88",
+          "bytes": 189172
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        431.8,
+        539.8,
+        956.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/painted_wooden_chair_02",
+      "revisao": 1,
+      "nome": "Cadeira azul",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/painted_wooden_chair_02",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/painted_wooden_chair_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "7ace025c6f2cad90ab525e585977185d2061d0b9b7f009ea2a96cbbc8ce596cd",
+          "bytes": 10521
+        },
+        {
+          "caminho": "objetos/painted_wooden_chair_02.glb",
+          "papel": "objeto",
+          "sha256": "20765e2f38168bb0ea90365f8c7926dcf0229806a2069b8597275f1114203b40",
+          "bytes": 690840
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        639.4,
+        662.1,
+        1263.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/painted_wooden_nightstand",
+      "revisao": 1,
+      "nome": "Criado-mudo azul",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/painted_wooden_nightstand",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/painted_wooden_nightstand-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "1f67774f7e7a2ede7b9ba1195615081a443a8e6cbf2cca3897a4f8e6ced8b49a",
+          "bytes": 8724
+        },
+        {
+          "caminho": "objetos/painted_wooden_nightstand.glb",
+          "papel": "objeto",
+          "sha256": "a9428da52fa2ab582b78edf9580a8cb1637165889a794dd4caa16e61de65ea0f",
+          "bytes": 618428
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        504.6,
+        508.7,
+        615.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/painted_wooden_shelves",
+      "revisao": 1,
+      "nome": "Prateleira vermelha",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/painted_wooden_shelves",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/painted_wooden_shelves-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "13280d8873c1634260fcb5d61e0b8ca14e106c5c680909f846a28b438cd4fefb",
+          "bytes": 8642
+        },
+        {
+          "caminho": "objetos/painted_wooden_shelves.glb",
+          "papel": "objeto",
+          "sha256": "796254aab18f415b32e259c8fc5def57511201a0ddde71f378a24ef87df2911e",
+          "bytes": 525060
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        511.1,
+        367.1,
+        1125.1
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "polyhaven/painted_wooden_sofa",
+      "revisao": 1,
+      "nome": "Sofá azul de madeira",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/painted_wooden_sofa",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/painted_wooden_sofa-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "6d17fcc428cd639eb66c5920ac0882816afae73977cdc7cb390d7ae3fd884b7b",
+          "bytes": 11069
+        },
+        {
+          "caminho": "objetos/painted_wooden_sofa.glb",
+          "papel": "objeto",
+          "sha256": "9be9a7150d49a71d9c86ce014583ce0ed5b5dd30008a16e0f9f6cecccc82625e",
+          "bytes": 749532
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "sofa",
+      "medida_mm": [
+        2451.7,
+        787.3,
+        1281.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/painted_wooden_stool",
+      "revisao": 1,
+      "nome": "Banquinho branco",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/painted_wooden_stool",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/painted_wooden_stool-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "8fe3747d994ae0651c3c5719f0750dd86c6ce47d8c0930a9fa5aeb35aa482796",
+          "bytes": 10564
+        },
+        {
+          "caminho": "objetos/painted_wooden_stool.glb",
+          "papel": "objeto",
+          "sha256": "4d60e3a452117a9894bad7cdfaeb0fdbab45ac1e940ae02d819a44ca4c9507c8",
+          "bytes": 625032
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        384.8,
+        406.1,
+        578.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/painted_wooden_table",
+      "revisao": 1,
+      "nome": "Mesa azul de madeira",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/painted_wooden_table",
+      "autor": "Kirill Sannikov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/painted_wooden_table-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "9755b38f0f61645a87979724e2a01839f4af732219bcfbe08ee1cc54301623a3",
+          "bytes": 7708
+        },
+        {
+          "caminho": "objetos/painted_wooden_table.glb",
+          "papel": "objeto",
+          "sha256": "2c37e12f4cf324e7783ae2b1ab53f3d606fee0cbfe97058a4d4a751f516c4e7c",
+          "bytes": 516100
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        2405.6,
+        1137.0,
+        958.6
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/round_wooden_table_01",
+      "revisao": 1,
+      "nome": "Mesa redonda grande",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/round_wooden_table_01",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/round_wooden_table_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "40f3d6d762d45bdd68d7d746175064e5991b906600134f54bee7a75617612ca8",
+          "bytes": 8216
+        },
+        {
+          "caminho": "objetos/round_wooden_table_01.glb",
+          "papel": "objeto",
+          "sha256": "e91f2519cddac16d7170b2d78c3c08cebcde1a79f2068a3d6af0002ffd30ca8d",
+          "bytes": 289084
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1399.3,
+        1399.3,
+        1005.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/round_wooden_table_02",
+      "revisao": 1,
+      "nome": "Mesa redonda pequena",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/round_wooden_table_02",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/round_wooden_table_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "d7c16a62ceca46cf49278a4d18e34e8bcb31455ab8122aca3efdf3f034688755",
+          "bytes": 7721
+        },
+        {
+          "caminho": "objetos/round_wooden_table_02.glb",
+          "papel": "objeto",
+          "sha256": "88e22dcbc05938b683d1a35d3ea62ca97e6666c9da52d2e499a0b2ce38a2605c",
+          "bytes": 565228
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        796.2,
+        796.2,
+        746.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/side_table_tall_01",
+      "revisao": 1,
+      "nome": "Mesa lateral alta",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/side_table_tall_01",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/side_table_tall_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "029b5f1d66a7a56132a82313a01705ef86567ad60d3808ea1caeb32819d4d894",
+          "bytes": 7361
+        },
+        {
+          "caminho": "objetos/side_table_tall_01.glb",
+          "papel": "objeto",
+          "sha256": "9fd23ac9cc48219c8c11d5816d861aea4bd0ed2231f0a91b85d3a4201168d08a",
+          "bytes": 603824
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        384.0,
+        384.0,
+        761.2
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/small_wooden_table_01",
+      "revisao": 1,
+      "nome": "Mesinha de madeira",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/small_wooden_table_01",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/small_wooden_table_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "0d407a8a51c4dd0d19b71b52ccb029b0faa53cffa0d85a279f4e253a71d52411",
+          "bytes": 11042
+        },
+        {
+          "caminho": "objetos/small_wooden_table_01.glb",
+          "papel": "objeto",
+          "sha256": "4d7a6343079ebfd698912c9538f2474968668fc4448cd1ff45c4b317b93faf8e",
+          "bytes": 205124
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        916.2,
+        440.0,
+        533.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/steel_frame_shelves_02",
+      "revisao": 1,
+      "nome": "Estante estreita de aço",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/steel_frame_shelves_02",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/steel_frame_shelves_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "787a4e8db8ee9f7702a7cc59924375dbfe5bd642b1bf8850d3263346673e4cb6",
+          "bytes": 9918
+        },
+        {
+          "caminho": "objetos/steel_frame_shelves_02.glb",
+          "papel": "objeto",
+          "sha256": "6c485b39d184fbdddc4a47676c6127ef56ff18dfe51bfa1ed6d903f61e5b5ae5",
+          "bytes": 243560
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        593.3,
+        502.4,
+        2141.6
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/steel_frame_shelves_03",
+      "revisao": 1,
+      "nome": "Estante larga de aço",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/steel_frame_shelves_03",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/steel_frame_shelves_03-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "33cf797f912d4b1d495dd6b71138edbdba1e753247785e4815e3d84726053b4f",
+          "bytes": 12508
+        },
+        {
+          "caminho": "objetos/steel_frame_shelves_03.glb",
+          "papel": "objeto",
+          "sha256": "c0729e6cc4af63e20d98209739b325e0dc9a4047fe04b9b14ec113ac2f5e87d0",
+          "bytes": 1220284
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        2351.1,
+        721.2,
+        2311.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/vintage_wooden_drawer_01",
+      "revisao": 1,
+      "nome": "Gaveteiro antigo",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/vintage_wooden_drawer_01",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/vintage_wooden_drawer_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "2af0445765b30df6f68a8444d7a9e6ec7258a26dfa5126eb2bba3d8b0b527145",
+          "bytes": 12536
+        },
+        {
+          "caminho": "objetos/vintage_wooden_drawer_01.glb",
+          "papel": "objeto",
+          "sha256": "2ff70f11a29c28c3439e48c66de596fc192f40f7d621a87b04dfc8acc2ad2f41",
+          "bytes": 791364
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1715.1,
+        1006.9,
+        1090.8
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/wooden_bookshelf_worn",
+      "revisao": 1,
+      "nome": "Estante de livros gasta",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wooden_bookshelf_worn",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/wooden_bookshelf_worn-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "4fb86b57835cda86bda6593ff603850096873c9241573c0d43aaa8c585e276a9",
+          "bytes": 9615
+        },
+        {
+          "caminho": "objetos/wooden_bookshelf_worn.glb",
+          "papel": "objeto",
+          "sha256": "e0add1a7cb7749d823652e9d55223b709e34e490e00ce1089f2df0b1edf21b93",
+          "bytes": 990716
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1374.0,
+        581.3,
+        2063.4
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/wooden_display_shelves_01",
+      "revisao": 1,
+      "nome": "Estante de nichos",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wooden_display_shelves_01",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/wooden_display_shelves_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "b8663e27552d5d3335fed4e06eb15f61e69ea14ad8e06af5324edec1b20da98b",
+          "bytes": 9465
+        },
+        {
+          "caminho": "objetos/wooden_display_shelves_01.glb",
+          "papel": "objeto",
+          "sha256": "25fb86ce8583e3b90d23ad2c4b01186d7a21ae15e7952ad30927bd4f91d3cbfb",
+          "bytes": 216564
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança; girada 90° em torno do eixo vertical com o importador e o escritor de GLB do projeto (a frente olhava para o lado))",
+      "subcategoria": "armario",
+      "medida_mm": [
+        1077.8,
+        371.5,
+        1556.2
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/wooden_stool_01",
+      "revisao": 1,
+      "nome": "Banquinho rústico",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wooden_stool_01",
+      "autor": "Kuutti Siitonen",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/wooden_stool_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "074d5a1b72aaedddb713e3b1a199b1c620f27a481587def27b08217d9db0b572",
+          "bytes": 11021
+        },
+        {
+          "caminho": "objetos/wooden_stool_01.glb",
+          "papel": "objeto",
+          "sha256": "8bf8567ac22d28889c08de2d0c2acf56207572b1aa3d5b81c3c2025c40c6f4e0",
+          "bytes": 430040
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "cadeira",
+      "medida_mm": [
+        425.4,
+        442.4,
+        437.4
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/wooden_table_02",
+      "revisao": 1,
+      "nome": "Mesa rústica de madeira",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wooden_table_02",
+      "autor": "Serhii Khromov",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/wooden_table_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "4f82fd1225555a0ed80c5e0a64e933e20903d80702125aab512e68c7a3b54140",
+          "bytes": 9736
+        },
+        {
+          "caminho": "objetos/wooden_table_02.glb",
+          "papel": "objeto",
+          "sha256": "fd80c85246c8d5be8204288f0e81c991a048dd48a8e29656cbc008d54bc5fb81",
+          "bytes": 184900
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "mesa",
+      "medida_mm": [
+        1134.4,
+        706.0,
+        799.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/worn_metal_rack",
+      "revisao": 1,
+      "nome": "Estante metálica gasta",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/worn_metal_rack",
+      "autor": "Luca B",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/worn_metal_rack-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a515326e0fd5c0136165c25b9923f0622f049af82820c06021c4b676f0f66bc7",
+          "bytes": 9297
+        },
+        {
+          "caminho": "objetos/worn_metal_rack.glb",
+          "papel": "objeto",
+          "sha256": "fc21869f00d209619023f4e9349da8e301c39d3901f4298a44a59cd4521475b8",
+          "bytes": 750752
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        915.4,
+        600.0,
+        1900.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/modern_wooden_cabinet",
+      "revisao": 1,
+      "nome": "Rack ripado de madeira",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/modern_wooden_cabinet",
+      "autor": "Patrik Pangerl",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/modern_wooden_cabinet-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c1e156694a75e52fcbf49a7c6467cd2b85f610b1fd3e3bc955288c3411104e74",
+          "bytes": 9480
+        },
+        {
+          "caminho": "objetos/modern_wooden_cabinet.glb",
+          "papel": "objeto",
+          "sha256": "568325b10f2c31bffe317a64f371b2dfd91f49d89e11c0bc6bb071269618a859",
+          "bytes": 1277200
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "armario",
+      "medida_mm": [
+        2440.0,
+        520.0,
+        680.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/ceiling_fan",
+      "revisao": 1,
+      "nome": "Ventilador de teto",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/ceiling_fan",
+      "autor": "Ulan Cabanilla",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/ceiling_fan-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "9f121bddb24d84e03f4e46a0c29fab3a49873d2b34c5ef435b4d84db805c4b20",
+          "bytes": 7885
+        },
+        {
+          "caminho": "objetos/ceiling_fan.glb",
+          "papel": "objeto",
+          "sha256": "dbcf35979493576c3e546482efb9860a9ba89d73280923a8830b4ebb0464fe00",
+          "bytes": 715456
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "eletro",
+      "medida_mm": [
+        1462.9,
+        1462.9,
+        516.3
+      ],
+      "apoio": "teto"
+    },
+    {
+      "id": "polyhaven/chess_set",
+      "revisao": 1,
+      "nome": "Jogo de xadrez",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/chess_set",
+      "autor": "Riley Queen",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/chess_set-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "5127d4a26acba86903ebac566c8920d11fecd924f79502a1bb85b9bbb2227104",
+          "bytes": 11878
+        },
+        {
+          "caminho": "objetos/chess_set.glb",
+          "papel": "objeto",
+          "sha256": "8017eeab05e2d92c4554e2f9a541bf7be0bf67de6ab7a6cee13fac7cefc4d8b8",
+          "bytes": 2556816
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha reduzida de 76920 para 39972 triângulos)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        553.2,
+        553.2,
+        112.1
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/dartboard",
+      "revisao": 1,
+      "nome": "Alvo de dardos",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/dartboard",
+      "autor": "Satyaki Mandal",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/dartboard-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "fe46151a4e91f21d5a658ef2c6ddb480617528b95bdb7f0113ffa4ab5d399dc1",
+          "bytes": 15819
+        },
+        {
+          "caminho": "objetos/dartboard.glb",
+          "papel": "objeto",
+          "sha256": "a73bda36933abe2ea9fe6c9a7375ea9f53ddb2f594570fc95eb3f4a277520200",
+          "bytes": 927412
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        450.7,
+        39.8,
+        450.7
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "polyhaven/marble_bust_01",
+      "revisao": 1,
+      "nome": "Busto de mármore",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/marble_bust_01",
+      "autor": "Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/marble_bust_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "ceedb4699ccf1dbcc41f706ab4678c3922752073bb62d3a87746247ae85cedc5",
+          "bytes": 8801
+        },
+        {
+          "caminho": "objetos/marble_bust_01.glb",
+          "papel": "objeto",
+          "sha256": "606f7ba87d5e14eb4a53c11147db3919bcf21b4f4dfa7cc3332fb3089e48d43e",
+          "bytes": 461448
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        271.7,
+        299.7,
+        514.9
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/bronze_ray_statue",
+      "revisao": 1,
+      "nome": "Estátua de arraia",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/bronze_ray_statue",
+      "autor": "Tina",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/bronze_ray_statue-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "44bb69efa6a033a9b28bd6d94ea994ed2e5a2cd758d87544cd2ac0f3ceba80b9",
+          "bytes": 12259
+        },
+        {
+          "caminho": "objetos/bronze_ray_statue.glb",
+          "papel": "objeto",
+          "sha256": "500c05b998d3edbd3c3e4d76833db2343d445954272dce763a97482ab5d068cb",
+          "bytes": 538796
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        707.5,
+        535.5,
+        589.6
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/bronze_shark_statue",
+      "revisao": 1,
+      "nome": "Estátua de tubarão",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/bronze_shark_statue",
+      "autor": "Tina",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/bronze_shark_statue-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "c8925e0830a6df2345a13df4f815d2249b1f5e3dc2288d2273d26000f37a7c66",
+          "bytes": 9069
+        },
+        {
+          "caminho": "objetos/bronze_shark_statue.glb",
+          "papel": "objeto",
+          "sha256": "49ce507f77bbba0b730f84389155b5742de058eafc563c8075ed6bb37f90dd96",
+          "bytes": 676532
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        352.0,
+        759.8,
+        431.6
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/bronze_whale_statue",
+      "revisao": 1,
+      "nome": "Estátua de baleia",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/bronze_whale_statue",
+      "autor": "Tina",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/bronze_whale_statue-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "743488a03e79cb25e5a9dad4f6722870038db7325c1ccd3e31ef1da06af39a00",
+          "bytes": 8361
+        },
+        {
+          "caminho": "objetos/bronze_whale_statue.glb",
+          "papel": "objeto",
+          "sha256": "80cae1d1a08ea41bb3b99e2bc14ea5601d298e2acd938dfdef0228f5c3ac2ab6",
+          "bytes": 567096
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        932.0,
+        1365.9,
+        1072.9
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/bull_head",
+      "revisao": 1,
+      "nome": "Cabeça de touro",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/bull_head",
+      "autor": "Tina",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/bull_head-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "1c702930d0f8c6250967fdd0c2ce322372e8c66f77d095b0542016374394dd3b",
+          "bytes": 10086
+        },
+        {
+          "caminho": "objetos/bull_head.glb",
+          "papel": "objeto",
+          "sha256": "bfbf9bcc561b9b11300863cb8306a5d08034c8914b377adfd321ebe93a75e02b",
+          "bytes": 688964
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        306.4,
+        280.7,
+        433.0
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/lion_head",
+      "revisao": 1,
+      "nome": "Cabeça de leão",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/lion_head",
+      "autor": "Tina",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/lion_head-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "66386a5fb2d5c3c6b960b53a4bbbeb8d3916c3905eec711dda3ec9dcf5f862a2",
+          "bytes": 11573
+        },
+        {
+          "caminho": "objetos/lion_head.glb",
+          "papel": "objeto",
+          "sha256": "5b143f8bbdccf4f26c7fed3834589fb079265e62746c6ee9c77e6ac4285de335",
+          "bytes": 1296776
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha reduzida de 47214 para 40000 triângulos)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        320.8,
+        206.6,
+        435.9
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/horse_head",
+      "revisao": 1,
+      "nome": "Cabeça de cavalo",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/horse_head",
+      "autor": "Tina",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/horse_head-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "5ca2be378186db0dfb82aef03367293a463aedf24de84ca89276e332d4490cd3",
+          "bytes": 10311
+        },
+        {
+          "caminho": "objetos/horse_head.glb",
+          "papel": "objeto",
+          "sha256": "d02b9c3dfd2bee5fa8ebbb84784d876656b5307b6514b132048e7e4574a5ed2e",
+          "bytes": 723444
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        214.9,
+        334.1,
+        418.7
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/fancy_picture_frame_02",
+      "revisao": 1,
+      "nome": "Quadro de moldura dourada",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/fancy_picture_frame_02",
+      "autor": "Rico Cilliers, Rob Tuytel",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/fancy_picture_frame_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "3aa7b6b54b5d76c6167e672eb52dc867fbaee5d9f973cdd68deb9577d57bd8fb",
+          "bytes": 10454
+        },
+        {
+          "caminho": "objetos/fancy_picture_frame_02.glb",
+          "papel": "objeto",
+          "sha256": "ad50637628743ffc34efcac8ee979bc139a5f1fe96c3e3e5ea5032cf1818b7a3",
+          "bytes": 950032
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        660.6,
+        89.0,
+        771.0
+      ],
+      "apoio": "parede"
+    },
+    {
+      "id": "polyhaven/wicker_basket_02",
+      "revisao": 1,
+      "nome": "Cesto com tampa",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wicker_basket_02",
+      "autor": "Kuutti Siitonen",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/wicker_basket_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "b33df60e3fb101deadedf2ee70214745e09ba2210f3542a4b8b771959c0fa14c",
+          "bytes": 14264
+        },
+        {
+          "caminho": "objetos/wicker_basket_02.glb",
+          "papel": "objeto",
+          "sha256": "8e4da6c19107bbd87b42b4b4e6676e5d10a95d5bb4a8201bc182c8c8a2dbdcf8",
+          "bytes": 1180124
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        346.9,
+        254.5,
+        200.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/wooden_candlestick",
+      "revisao": 1,
+      "nome": "Castiçal de madeira",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wooden_candlestick",
+      "autor": "Josh Dean",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/wooden_candlestick-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "337d61838d1ee72addd533cebb6e442bb7d7c2fb2387807643d4e467fbc71043",
+          "bytes": 7300
+        },
+        {
+          "caminho": "objetos/wooden_candlestick.glb",
+          "papel": "objeto",
+          "sha256": "2aa37a06ad5ae01cbd47cdc78146a4092b4022a836871f58cd7db336f1759e78",
+          "bytes": 1543156
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha reduzida de 212992 para 40000 triângulos)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        97.2,
+        98.6,
+        219.6
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/lambis_shell",
+      "revisao": 1,
+      "nome": "Concha do mar",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/lambis_shell",
+      "autor": "Kuutti Siitonen",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/lambis_shell-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "d2391a5f75c27820e09daa2c6e7d7cfb9ad88f59f09363387fd33f14dd6595dd",
+          "bytes": 14016
+        },
+        {
+          "caminho": "objetos/lambis_shell.glb",
+          "papel": "objeto",
+          "sha256": "13d28b5a5351d44c99fe7d87b489390b058d209911a698d8d7fbf2a3904e3d3c",
+          "bytes": 1009224
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        139.5,
+        74.5,
+        46.5
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/carved_wooden_plate",
+      "revisao": 1,
+      "nome": "Prato de madeira entalhado",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/carved_wooden_plate",
+      "autor": "Jan Martens",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/carved_wooden_plate-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a66e6015edc67164733bbec955f13fbe569a8575bdd03f2fcac0fb9482f9248d",
+          "bytes": 8036
+        },
+        {
+          "caminho": "objetos/carved_wooden_plate.glb",
+          "papel": "objeto",
+          "sha256": "bbe5da553c7314a5751b33da47a65109853e316002faa008a449f45b154d3140",
+          "bytes": 515240
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        271.8,
+        268.8,
+        38.1
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/brass_vase_01",
+      "revisao": 1,
+      "nome": "Vaso alto de latão",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/brass_vase_01",
+      "autor": "Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/brass_vase_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a65e7af1596f176085846867728fde412cc0af9210d5e3f29a8c78269a0923cb",
+          "bytes": 5978
+        },
+        {
+          "caminho": "objetos/brass_vase_01.glb",
+          "papel": "objeto",
+          "sha256": "b872e0ac8f853c18de47c8f80aae561a5cf084e568c18ccd40f46b69f5b9c850",
+          "bytes": 511796
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        227.3,
+        227.3,
+        692.5
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/brass_vase_02",
+      "revisao": 1,
+      "nome": "Jarro de gargalo longo",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/brass_vase_02",
+      "autor": "Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/brass_vase_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "12414f23ced2a610d54ad8ae41189a1fab73d3b5c9e830117eecbe6bb6eee567",
+          "bytes": 6341
+        },
+        {
+          "caminho": "objetos/brass_vase_02.glb",
+          "papel": "objeto",
+          "sha256": "bf8db5a9aa8bbd37fd7b7269d2627c331cf635dbee56feb915dfbf7b7dc3d784",
+          "bytes": 767856
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        210.2,
+        210.2,
+        528.6
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/brass_vase_04",
+      "revisao": 1,
+      "nome": "Jarrinha de latão",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/brass_vase_04",
+      "autor": "Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/brass_vase_04-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "5c17150b6e43021bc72a14bb7e3d38565dc335c62b19cfc165f873dffbef823c",
+          "bytes": 6571
+        },
+        {
+          "caminho": "objetos/brass_vase_04.glb",
+          "papel": "objeto",
+          "sha256": "5728fe1265ba6452acb0c2b3276bd8c821b91dadc7a57084e4fa293965f41e32",
+          "bytes": 201724
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        82.0,
+        61.0,
+        170.3
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/metal_jug",
+      "revisao": 1,
+      "nome": "Latão de leite",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/metal_jug",
+      "autor": "Anzor Lezhava",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/metal_jug-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "f4e27856207665a9aba0790a9b0e31d20651dda3ac66b146702ace03396c2c82",
+          "bytes": 7967
+        },
+        {
+          "caminho": "objetos/metal_jug.glb",
+          "papel": "objeto",
+          "sha256": "a46587b9f6c3b0b9c8d60900ee4b0ec2a9e8aa09136d10cc581bf108112b37b3",
+          "bytes": 581772
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        196.8,
+        195.5,
+        287.5
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/ceramic_vase_03",
+      "revisao": 1,
+      "nome": "Vaso quadrado de cerâmica",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/ceramic_vase_03",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/ceramic_vase_03-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "dfed2bbda563c1d95a4a26ba0d7aae8d50d852130409915ffef440267f0d2f2b",
+          "bytes": 5401
+        },
+        {
+          "caminho": "objetos/ceramic_vase_03.glb",
+          "papel": "objeto",
+          "sha256": "fdaafbbada14f07c4ff1a6665956f75498c13d99ba78bd801479037fdcf766e2",
+          "bytes": 340116
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        112.2,
+        112.2,
+        414.4
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/ceramic_pot",
+      "revisao": 1,
+      "nome": "Pote de cerâmica com tampa",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/ceramic_pot",
+      "autor": "Aron Łyczek",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/ceramic_pot-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a85d173d9e58258a51b01bf776843197b3bd666280f3a8fbf9942c9489bea109",
+          "bytes": 15449
+        },
+        {
+          "caminho": "objetos/ceramic_pot.glb",
+          "papel": "objeto",
+          "sha256": "bcd6cd2c4e21a7e60887a54652b4af09ad944c80d4b0410fcc1449a84b3de612",
+          "bytes": 728884
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        656.3,
+        501.8,
+        371.7
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/planter_box_01",
+      "revisao": 1,
+      "nome": "Jardineira de madeira",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/planter_box_01",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/planter_box_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "4721b7515358e3be77e3eb46e3b952318cf4e29c6ca556154795743f1037a55c",
+          "bytes": 11724
+        },
+        {
+          "caminho": "objetos/planter_box_01.glb",
+          "papel": "objeto",
+          "sha256": "1bba7abef28c33412e9315b13abbc74c03af7277a1ae4249613ef96caea9225d",
+          "bytes": 809296
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        912.6,
+        413.7,
+        425.0
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/planter_box_02",
+      "revisao": 1,
+      "nome": "Jardineira comprida",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/planter_box_02",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/planter_box_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "a703a5f3ec40140e3ad91bbac14d868b37d74470afd7eb2b1008640820d34d12",
+          "bytes": 10677
+        },
+        {
+          "caminho": "objetos/planter_box_02.glb",
+          "papel": "objeto",
+          "sha256": "1b2360bad12cbeed7082a7ef0d47c84aa93824843b46471a327a49cb6fa10aee",
+          "bytes": 869112
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        1251.6,
+        467.2,
+        453.4
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/planter_box_03",
+      "revisao": 1,
+      "nome": "Jardineira alta",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/planter_box_03",
+      "autor": "James Ray Cock",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/planter_box_03-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "25c0c020317ea250c80ee09adb4f9ec683d2bf8d4bf7aed5a3dc3603915b1f03",
+          "bytes": 10932
+        },
+        {
+          "caminho": "objetos/planter_box_03.glb",
+          "papel": "objeto",
+          "sha256": "644bddcace8e777e39382e419a357daa7b07723e83065023c98c256acc7fa09d",
+          "bytes": 934088
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        914.3,
+        655.5,
+        855.1
+      ],
+      "apoio": "chao"
+    },
+    {
+      "id": "polyhaven/brass_pot_01",
+      "revisao": 1,
+      "nome": "Panela com tampa",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/brass_pot_01",
+      "autor": "Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/brass_pot_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "90abcad5a7e21996a150c357c3ea49e052ac7bdd2c2a751e0eb7eee59a5c0bcc",
+          "bytes": 11609
+        },
+        {
+          "caminho": "objetos/brass_pot_01.glb",
+          "papel": "objeto",
+          "sha256": "cd5ed23edec84db2bfbc68ba7b4b408fa27efe62a202859d49e887a34d92b422",
+          "bytes": 716768
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        301.9,
+        301.7,
+        290.9
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/brass_pot_02",
+      "revisao": 1,
+      "nome": "Panela sem tampa",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/brass_pot_02",
+      "autor": "Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/brass_pot_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "bf8afc8321ca959eb15aa2a4251ad51d3d9f11cf502f8c4dfca01c0f4684e9cf",
+          "bytes": 10175
+        },
+        {
+          "caminho": "objetos/brass_pot_02.glb",
+          "papel": "objeto",
+          "sha256": "a7aeb7e80cfbad8a7840db0b0b1c8aba75ef28bb914209331ce70d274923d3af",
+          "bytes": 611340
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        366.7,
+        302.3,
+        108.5
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/brass_pan_01",
+      "revisao": 1,
+      "nome": "Frigideira de cabo longo",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/brass_pan_01",
+      "autor": "Rico Cilliers",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/brass_pan_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "e8452d2735c4187cb86a616f12b6e99b0f98b2eedba0f7bd851e55bc95310fd5",
+          "bytes": 6482
+        },
+        {
+          "caminho": "objetos/brass_pan_01.glb",
+          "papel": "objeto",
+          "sha256": "614fe8e9d99ec4e9c7e4f631aefcfb315780097df521a61af1cb19a1e1be69cf",
+          "bytes": 674476
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        191.3,
+        449.7,
+        52.5
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/wooden_bowl_02",
+      "revisao": 1,
+      "nome": "Cumbuca de madeira",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/wooden_bowl_02",
+      "autor": "Kuutti Siitonen",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/wooden_bowl_02-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "f71c61061ac2a39463b40861db8bbf70e93d55aabd8d4ba482e754e3fc1860b2",
+          "bytes": 15115
+        },
+        {
+          "caminho": "objetos/wooden_bowl_02.glb",
+          "papel": "objeto",
+          "sha256": "8d290e770c90b0b8662dbb44a113c9791bced806d098388901e13a4c8029cbbb",
+          "bytes": 889788
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        130.7,
+        124.5,
+        73.1
+      ],
+      "apoio": "bancada"
+    },
+    {
+      "id": "polyhaven/standing_chalkboard_01",
+      "revisao": 1,
+      "nome": "Lousa de cavalete",
+      "categoria": "objeto",
+      "fonte": "Poly Haven",
+      "url": "https://polyhaven.com/a/standing_chalkboard_01",
+      "autor": "ParzivalCG",
+      "licenca": "CC0-1.0",
+      "obtido_em": "2026-12-22",
+      "arquivos": [
+        {
+          "caminho": "objetos/standing_chalkboard_01-miniatura.jpg",
+          "papel": "miniatura",
+          "sha256": "b164d94d3083fe06fcad41e270de0e74329da5585a4bd48ac6c0bdbe0e5dfb41",
+          "bytes": 8316
+        },
+        {
+          "caminho": "objetos/standing_chalkboard_01.glb",
+          "papel": "objeto",
+          "sha256": "db156c32f8a9782b4539d69313c040328aac01c42f6cfd714c5de4630468c619",
+          "bytes": 747892
+        }
+      ],
+      "alterado": "glTF 1K da API oficial empacotado em GLB (malha sem mudança)",
+      "subcategoria": "decoracao",
+      "medida_mm": [
+        919.5,
+        758.7,
+        1509.0
+      ],
+      "apoio": "chao"
+    }
+  ]
+}

@@ -66,6 +66,27 @@ impl Planta {
         }
     }
 
+    /// O ambiente da planta na tela (o do escopo ambiente, ou o primeiro por ordem do nível mostrado).
+    /// `None` se a tela não mostra uma planta com nível ou ambiente (a regra de hoje vale então).
+    pub fn ambiente_da_tela(&self, projeto: &modelo::Projeto) -> Option<Id<Ambiente>> {
+        let ambientes = projeto.ambientes();
+        match self.escopo_da_tela()? {
+            Escopo::Ambiente(a) if ambientes.contem(a) => Some(a),
+            Escopo::Nivel(n) => {
+                // S3, como em `vistas/planta.rs`: ambiente sem nível é do nível mais baixo (N3).
+                let mais_baixo = projeto.vista().nivel_mais_baixo();
+                ambientes
+                    .iter()
+                    .filter(|(_, a)| {
+                        a.nivel == n || (a.nivel.is_none() && n.is_some() && n == mais_baixo)
+                    })
+                    .min_by_key(|(_, a)| (a.ordem, a.codigo))
+                    .map(|(id, _)| id)
+            }
+            _ => None,
+        }
+    }
+
     /// O ambiente onde a parede nova entra: o escolhido; senão o da planta na tela (o do escopo
     /// ambiente, ou o primeiro por ordem **do nível** mostrado); sem planta gerada, o primeiro
     /// por ordem. `Err` é o motivo de não haver (em português).

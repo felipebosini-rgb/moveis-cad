@@ -9,8 +9,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use acervo::{Acervos, Categoria, Item};
 use editor::{ModoSelecao, Sessao};
@@ -19,12 +19,14 @@ use slint::{
     ComponentHandle, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer, TimerMode,
     VecModel,
 };
+use vista3d::wgpu;
 
 use crate::acervo_app;
 use crate::acervo_tela::{
     self, Aba, EstadoDosCreditos, FiltroDeObjeto, Miniatura, NOTA_DA_TROCA, TextoDeLicenca,
 };
 use crate::arquivo_ui::Ctx;
+use crate::miniatura_objeto;
 use crate::{
     AcervoUi, ChipDeFiltroUi, CreditosUi, DetalheAcervoUi, Estado, ItemAcervoUi, Janela,
     LinhaCreditoUi,
@@ -38,6 +40,56 @@ const INTERVALO: Duration = Duration::from_millis(40);
 
 /// Quantas miniaturas ficam no cache da tela; passando disso sai a menos usada recentemente.
 const LIMITE_DO_CACHE: usize = 300;
+
+/// Passo de uma linha da grade na tela, em px lógicos: o cartão (176 px) e o espaço entre as linhas (10 px).
+/// Tem de bater com `acervo.slint` (a grade e o `CartaoAcervo`).
+const PASSO_DA_LINHA_PX: f32 = 186.0;
+/// Recuo do topo da grade dentro da área de rolagem (o `x`/`y` da grade em `acervo.slint`).
+const RECUO_DA_GRADE_PX: f32 = 8.0;
+/// A janela da grade antes de a tela dizer a sua: (deslocamento, altura), em px. Uns três cartões.
+const JANELA_INICIAL_PX: (f32, f32) = (0.0, 480.0);
+/// Linhas a mais, acima e abaixo da janela visível, que também são desenhadas (o rolar não espera).
+const LINHAS_DE_FOLGA: usize = 1;
+
+/// Os ids que a thread de trabalho pode desenhar agora, e a geração da tela a que valem. A tela troca o
+/// conjunto a cada rolagem, busca ou aba; a thread só desenha o que ainda está nele.
+#[derive(Default)]
+struct Desejo {
+    geracao: u64,
+    ids: HashSet<String>,
+}
+
+impl Desejo {
+    fn quer(&self, geracao: u64, id: &str) -> bool {
+        self.geracao == geracao && self.ids.contains(id)
+    }
+}
+
+/// Um pedido de miniatura para a thread de trabalho. A `geracao` é a da tela na hora do pedido.
+struct Pedido {
+    geracao: u64,
+    acervo: Arc<Acervos>,
+    id: String,
+    gpu: Option<(wgpu::Device, wgpu::Queue)>,
+}
+
+/// O que a thread de trabalho devolve para um pedido.
+#[derive(Debug, PartialEq)]
+enum Resultado {
+    /// A miniatura pronta (do arquivo, do cache ou desenhada agora).
+    Desenhada(Miniatura),
+    /// Não saiu: o quadro cinza. Não se tenta de novo enquanto a tela estiver com o item no cache.
+    Cinza,
+    /// O item saiu da janela antes de a thread chegar a ele: não foi desenhado.
+    Pulada,
+}
+
+/// Uma chegada da thread de trabalho (a geração do pedido, o id e o resultado).
+struct Chegada {
+    geracao: u64,
+    id: String,
+    resultado: Resultado,
+}
 
 /// O que a tela do acervo e os créditos guardam. Quem lê e escreve é a janela (na thread da
 /// interface); as miniaturas chegam pelo canal, lidas na thread de trabalho.
@@ -62,10 +114,20 @@ pub struct EstadoDoAcervo {
     cinza: Option<slint::Image>,
     /// Os ids cuja miniatura já foi pedida e ainda não chegou (para não pedir de novo).
     em_voo: HashSet<String>,
-    envio: mpsc::Sender<(String, Option<Miniatura>)>,
-    chegadas: mpsc::Receiver<(String, Option<Miniatura>)>,
+    /// A geração da tela: sobe a cada abrir, fechar, troca de aba e busca. Pedido e chegada de outra
+    /// geração não valem mais.
+    geracao: u64,
+    /// A janela da grade (deslocamento e altura, em px), como a tela a informou. `None`: a inicial.
+    janela: Option<(f32, f32)>,
+    /// O que a thread pode desenhar agora (compartilhado com ela).
+    desejo: Arc<Mutex<Desejo>>,
+    /// A superfície de desenho do Slint já foi montada (o dispositivo da GPU, se há, já é conhecido). Antes
+    /// disso a tela não pede miniatura: um pedido sem GPU viraria quadro cinza para sempre.
+    superficie_pronta: bool,
+    envio: mpsc::Sender<Chegada>,
+    chegadas: mpsc::Receiver<Chegada>,
     /// Os pedidos para a thread de trabalho (criada no primeiro pedido; uma só).
-    pedidos: Option<mpsc::Sender<(Arc<Acervos>, String)>>,
+    pedidos: Option<mpsc::Sender<Pedido>>,
     /// O modelo da grade que a janela mostra, e o id de cada linha dele.
     grade: Option<Rc<VecModel<ItemAcervoUi>>>,
     ids_da_grade: Vec<String>,
@@ -98,6 +160,10 @@ impl Default for EstadoDoAcervo {
             uso: 0,
             cinza: None,
             em_voo: HashSet::new(),
+            geracao: 0,
+            janela: None,
+            desejo: Arc::new(Mutex::new(Desejo::default())),
+            superficie_pronta: false,
             envio,
             chegadas,
             pedidos: None,
@@ -115,7 +181,11 @@ impl Default for EstadoDoAcervo {
 impl EstadoDoAcervo {
     /// Abre a tela do zero: sem busca, sem item escolhido, sem resultado anterior.
     fn abrir(&mut self) {
+        self.cancelar_pedidos();
         self.aberta = true;
+        // A grade da tela nova começa no topo; a janela da tela anterior (rolada) não vale. A grade avisa a
+        // rolagem ao ser criada (`init` em `acervo.slint`), e até lá o topo é a janela inicial.
+        self.janela = None;
         self.busca.clear();
         self.filtro = FiltroDeObjeto::Todos;
         self.selecionado = None;
@@ -125,9 +195,40 @@ impl EstadoDoAcervo {
 
     /// Fecha a tela e os créditos, e solta as miniaturas (o acervo pode mudar até a próxima abertura).
     pub(crate) fn fechar(&mut self) {
+        self.cancelar_pedidos();
         self.aberta = false;
         self.creditos_aberta = false;
         self.miniaturas.clear();
+    }
+
+    /// Descarta os pedidos pendentes: a tela mudou de aba, de busca ou fechou. A thread de trabalho ainda
+    /// pode terminar o que já desenha, mas o resultado (ou o pedido que ainda não começou) não vale mais.
+    fn cancelar_pedidos(&mut self) {
+        self.geracao = self.geracao.wrapping_add(1);
+        self.em_voo.clear();
+        self.desarmar_relogio();
+        let mut desejo = self.desejo.lock().unwrap_or_else(|erro| erro.into_inner());
+        desejo.geracao = self.geracao;
+        desejo.ids.clear();
+    }
+
+    /// As chegadas da thread que valem para a tela agora: as de outra geração saem; as puladas só tiram o
+    /// item da lista de pedidos em voo (sem quadro). Devolve as miniaturas a mostrar e se alguma foi pulada.
+    fn recolher_chegadas(&mut self) -> (Vec<(String, Resultado)>, bool) {
+        let mut validas = Vec::new();
+        let mut houve_pulada = false;
+        while let Ok(chegada) = self.chegadas.try_recv() {
+            if chegada.geracao != self.geracao {
+                continue;
+            }
+            self.em_voo.remove(&chegada.id);
+            if chegada.resultado == Resultado::Pulada {
+                houve_pulada = true;
+            } else {
+                validas.push((chegada.id, chegada.resultado));
+            }
+        }
+        (validas, houve_pulada)
     }
 
     /// Mostra um aviso na barra inferior da tela do acervo (por exemplo, quando uma inserção em
@@ -233,6 +334,7 @@ pub fn ligar(ctx: &Ctx) {
                 if let Some(aba) = usize::try_from(indice).ok().and_then(Aba::do_indice)
                     && e.acervo.aba != aba
                 {
+                    e.acervo.cancelar_pedidos();
                     e.acervo.aba = aba;
                     e.acervo.selecionado = None;
                     // Trocar de aba volta o filtro de subcategoria para "Todos".
@@ -261,7 +363,11 @@ pub fn ligar(ctx: &Ctx) {
         let ctx = ctx.clone();
         ui.on_buscar(move |texto: SharedString| {
             ctx.com_estado_e_janela(|app, e| {
-                e.acervo.busca = texto.to_string();
+                let nova = texto.to_string();
+                if nova != e.acervo.busca {
+                    e.acervo.cancelar_pedidos();
+                }
+                e.acervo.busca = nova;
                 // Busca que esconde o item escolhido limpa a escolha, como o filtro faz.
                 if let Some(acervo) = acervo_app::instalado() {
                     e.acervo.selecionado = acervo_tela::escolha_depois_da_busca(
@@ -527,6 +633,24 @@ pub fn ligar(ctx: &Ctx) {
         });
     }
 
+    {
+        // A grade informa a parte visível (deslocamento e altura, em px): só essas miniaturas e as vizinhas
+        // são pedidas e desenhadas.
+        let ctx = ctx.clone();
+        ui.on_rolou(move |deslocamento: f32, altura: f32| {
+            ctx.com_estado_e_janela(|_app, e| {
+                if !e.acervo.aberta {
+                    return;
+                }
+                e.acervo.janela = Some((deslocamento, altura));
+                if let Some(acervo) = acervo_app::instalado() {
+                    let gpu = e.imagem.gpu.clone();
+                    pedir_miniaturas(&mut e.acervo, &acervo, gpu);
+                }
+            });
+        });
+    }
+
     let creditos = app.global::<CreditosUi>();
     {
         let ctx = ctx.clone();
@@ -625,7 +749,14 @@ fn capturas_de_teste(ctx: &Ctx) {
 
 /// Leva o estado da tela do acervo (e a seleção da sessão) para a janela.
 pub(crate) fn atualizar(app: &Janela, e: &mut Estado) {
-    espelhar(app, &mut e.acervo, &e.projeto.sessao);
+    espelhar(app, &mut e.acervo, &e.projeto.sessao, e.imagem.gpu.clone());
+}
+
+/// A superfície de desenho do Slint está montada: a tela do acervo, se está aberta, pede as miniaturas agora
+/// (as que chegaram antes, com a tela aberta pelo teste, ficaram esperando).
+pub fn marcar_superficie_pronta(app: &Janela, e: &mut Estado) {
+    e.acervo.superficie_pronta = true;
+    atualizar_se_aberta(app, e);
 }
 
 /// Atualiza a tela do acervo se ela está aberta: o que se pode aplicar depende da seleção e do projeto,
@@ -636,18 +767,19 @@ pub fn atualizar_se_aberta(app: &Janela, e: &mut Estado) {
     }
 }
 
-/// As miniaturas que chegaram da thread de trabalho: vão para o cache e para a linha da grade. Quando
-/// nada mais está pendente, o temporizador se desliga.
+/// As miniaturas que chegaram da thread de trabalho e valem para a tela: vão para o cache e para a linha da
+/// grade. Quando nada mais está pendente, o temporizador se desliga.
 fn drenar(ctx: &Ctx) {
     let Ok(mut e) = ctx.estado.try_borrow_mut() else {
         return;
     };
     let estado = &mut *e;
-    while let Ok((id, miniatura)) = estado.acervo.chegadas.try_recv() {
-        estado.acervo.em_voo.remove(&id);
-        let imagem = match &miniatura {
-            Some(m) => imagem_de(m),
-            None => estado.acervo.cinza(),
+    let gpu = estado.imagem.gpu.clone();
+    let acervo = acervo_app::instalado();
+    for (id, resultado) in recolher_e_repedir(&mut estado.acervo, acervo.as_ref(), gpu) {
+        let imagem = match resultado {
+            Resultado::Desenhada(m) => imagem_de(&m),
+            Resultado::Cinza | Resultado::Pulada => estado.acervo.cinza(),
         };
         if let (Some(i), Some(grade)) = (
             estado.acervo.ids_da_grade.iter().position(|x| *x == id),
@@ -663,6 +795,21 @@ fn drenar(ctx: &Ctx) {
     if estado.acervo.em_voo.is_empty() {
         estado.acervo.desarmar_relogio();
     }
+}
+
+/// As chegadas que valem para a tela (ver `recolher_chegadas`). Se alguma veio "pulada", o item saiu da janela
+/// enquanto a thread o pulava e pode ter voltado antes da leitura: a janela é pedida de novo, para o item não
+/// ficar sem pedido até a próxima rolagem.
+fn recolher_e_repedir(
+    e: &mut EstadoDoAcervo,
+    acervo: Option<&Arc<Acervos>>,
+    gpu: Option<(wgpu::Device, wgpu::Queue)>,
+) -> Vec<(String, Resultado)> {
+    let (validas, houve_pulada) = e.recolher_chegadas();
+    if houve_pulada && let Some(acervo) = acervo {
+        pedir_miniaturas(e, acervo, gpu);
+    }
+    validas
 }
 
 /// A miniatura pronta para o Slint (só na thread da interface): os bytes RGBA da miniatura, sem cópia
@@ -684,37 +831,140 @@ fn imagem_cinza() -> slint::Image {
     ))
 }
 
-/// Pede em segundo plano as miniaturas que ainda não estão no cache nem a caminho. Os pedidos entram na
-/// fila da única thread de trabalho, e o temporizador é ligado enquanto houver pendentes.
-fn pedir_miniaturas(e: &mut EstadoDoAcervo, acervo: &Arc<Acervos>, ids: Vec<String>) {
-    let ids: Vec<String> = ids
+/// As linhas da grade (a partir de 0) que a janela mostra, com uma linha de folga para cada lado, dados o
+/// deslocamento e a altura visível em px. `None` se a grade não tem linha. Número que não é finito (ou uma
+/// altura negativa) usa a janela inicial.
+fn linhas_na_janela(deslocamento: f32, altura: f32, total_linhas: usize) -> Option<(usize, usize)> {
+    if total_linhas == 0 {
+        return None;
+    }
+    let (deslocamento, altura) = if deslocamento.is_finite() && altura.is_finite() && altura >= 0.0
+    {
+        (deslocamento.max(0.0), altura)
+    } else {
+        JANELA_INICIAL_PX
+    };
+    let topo = ((deslocamento - RECUO_DA_GRADE_PX) / PASSO_DA_LINHA_PX)
+        .floor()
+        .max(0.0) as usize;
+    let fundo = ((deslocamento + altura - RECUO_DA_GRADE_PX) / PASSO_DA_LINHA_PX)
+        .ceil()
+        .max(0.0) as usize;
+    let ultima = (total_linhas - 1).min(fundo.saturating_add(LINHAS_DE_FOLGA));
+    let primeira = topo.saturating_sub(LINHAS_DE_FOLGA).min(ultima);
+    Some((primeira, ultima))
+}
+
+/// Pede em segundo plano as miniaturas da parte visível da grade (com folga) que ainda não estão no cache nem
+/// a caminho. O conjunto que a thread pode desenhar passa a ser esse; o que sai dele é pulado quando chega a
+/// vez. O temporizador é ligado enquanto houver pendentes.
+fn pedir_miniaturas(
+    e: &mut EstadoDoAcervo,
+    acervo: &Arc<Acervos>,
+    gpu: Option<(wgpu::Device, wgpu::Queue)>,
+) {
+    if !e.superficie_pronta {
+        return;
+    }
+    let total_linhas = e.ids_da_grade.len().div_ceil(COLUNAS);
+    let (deslocamento, altura) = e.janela.unwrap_or(JANELA_INICIAL_PX);
+    let visiveis: Vec<String> = match linhas_na_janela(deslocamento, altura, total_linhas) {
+        Some((primeira, ultima)) => e
+            .ids_da_grade
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| (primeira..=ultima).contains(&(i / COLUNAS)))
+            .map(|(_, id)| id.clone())
+            .collect(),
+        None => Vec::new(),
+    };
+    {
+        let mut desejo = e.desejo.lock().unwrap_or_else(|erro| erro.into_inner());
+        desejo.geracao = e.geracao;
+        desejo.ids = visiveis.iter().cloned().collect();
+    }
+    let a_pedir: Vec<String> = visiveis
         .into_iter()
         .filter(|id| !e.miniaturas.contains_key(id) && e.em_voo.insert(id.clone()))
         .collect();
-    if ids.is_empty() {
+    if a_pedir.is_empty() {
         return;
     }
     if e.pedidos.is_none() {
-        e.pedidos = Some(iniciar_trabalhador(e.envio.clone()));
+        e.pedidos = Some(iniciar_trabalhador(e.envio.clone(), Arc::clone(&e.desejo)));
     }
+    let geracao = e.geracao;
     if let Some(pedidos) = &e.pedidos {
-        for id in ids {
-            let _ = pedidos.send((Arc::clone(acervo), id));
+        for id in a_pedir {
+            let _ = pedidos.send(Pedido {
+                geracao,
+                acervo: Arc::clone(acervo),
+                id,
+                gpu: gpu.clone(),
+            });
         }
     }
     e.armar_relogio();
 }
 
-/// A única thread de trabalho das miniaturas: lê e reduz uma por vez, na ordem dos pedidos, e manda cada
-/// uma para a interface. Vive enquanto a tela existir (até o programa fechar).
+/// A única thread de trabalho das miniaturas: uma por vez, na ordem dos pedidos. Antes de desenhar, confere se
+/// o item ainda é da geração da tela e está na janela; se não, devolve "pulada" e não gasta a GPU. Um erro ou
+/// pânico no desenho vira quadro cinza, e a thread segue. Vive enquanto a tela existir (até o programa fechar).
 fn iniciar_trabalhador(
-    envio: mpsc::Sender<(String, Option<Miniatura>)>,
-) -> mpsc::Sender<(Arc<Acervos>, String)> {
-    let (pedidos, fila) = mpsc::channel::<(Arc<Acervos>, String)>();
+    envio: mpsc::Sender<Chegada>,
+    desejo: Arc<Mutex<Desejo>>,
+) -> mpsc::Sender<Pedido> {
+    let (pedidos, fila) = mpsc::channel::<Pedido>();
+    let pasta = miniatura_objeto::pasta_padrao_do_cache();
+    // Só em compilações de teste: `AXIORDOS_TESTE_MINIATURAS=1` mostra no terminal o tempo de cada miniatura.
+    let medir = cfg!(debug_assertions) && std::env::var_os("AXIORDOS_TESTE_MINIATURAS").is_some();
     std::thread::spawn(move || {
-        for (acervo, id) in fila {
-            let miniatura = acervo_tela::miniatura_ou_nada(&acervo, &id);
-            if envio.send((id, miniatura)).is_err() {
+        // O desenhador de miniaturas (o renderizador da GPU) é um só para a thread: criar um por objeto repetia a
+        // preparação. Nasce no primeiro objeto com GPU.
+        let mut desenhador = None;
+        for pedido in fila {
+            let quer = desejo
+                .lock()
+                .unwrap_or_else(|erro| erro.into_inner())
+                .quer(pedido.geracao, &pedido.id);
+            let resultado = if quer {
+                let inicio = Instant::now();
+                let desenhou = std::cell::Cell::new(false);
+                let gpu = pedido.gpu.as_ref();
+                let miniatura = miniatura_objeto::miniatura_do_item(
+                    &pedido.acervo,
+                    &pedido.id,
+                    pasta.as_deref(),
+                    |cena| {
+                        desenhou.set(true);
+                        miniatura_objeto::desenhar_com_gpu(&mut desenhador, gpu, cena)
+                    },
+                );
+                if medir {
+                    let origem = if desenhou.get() {
+                        "desenhada"
+                    } else {
+                        "lida (arquivo ou cache)"
+                    };
+                    eprintln!(
+                        "miniatura {} {origem} em {} ms",
+                        pedido.id,
+                        inicio.elapsed().as_millis()
+                    );
+                }
+                match miniatura {
+                    Some(m) => Resultado::Desenhada(m),
+                    None => Resultado::Cinza,
+                }
+            } else {
+                Resultado::Pulada
+            };
+            let chegada = Chegada {
+                geracao: pedido.geracao,
+                id: pedido.id,
+                resultado,
+            };
+            if envio.send(chegada).is_err() {
                 break;
             }
         }
@@ -771,7 +1021,12 @@ fn espelhar_creditos(app: &Janela, e: &EstadoDoAcervo) {
 
 /// O que a tela do acervo mostra agora: as abas, a grade da aba (com a busca), o item escolhido, o
 /// que aplicar às peças selecionadas e o resultado.
-fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
+fn espelhar(
+    app: &Janela,
+    e: &mut EstadoDoAcervo,
+    sessao: &Sessao,
+    gpu: Option<(wgpu::Device, wgpu::Queue)>,
+) {
     let ui = app.global::<AcervoUi>();
     ui.set_aberta(e.aberta);
     if !e.aberta {
@@ -881,12 +1136,8 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
 
     let mut linhas = Vec::with_capacity(tela.itens.len());
     let mut ids = Vec::with_capacity(tela.itens.len());
-    let mut a_pedir = Vec::new();
     for (i, item) in tela.itens.iter().enumerate() {
         let miniatura = e.miniatura_em_cache(&item.id);
-        if miniatura.is_none() {
-            a_pedir.push(item.id.clone());
-        }
         linhas.push(ItemAcervoUi {
             id: item.id.as_str().into(),
             nome: item.nome.as_str().into(),
@@ -903,7 +1154,7 @@ fn espelhar(app: &Janela, e: &mut EstadoDoAcervo, sessao: &Sessao) {
     ui.set_itens(ModelRc::new(grade.clone()));
     e.grade = Some(grade);
     e.ids_da_grade = ids;
-    pedir_miniaturas(e, arc, a_pedir);
+    pedir_miniaturas(e, arc, gpu);
 
     let escolhido = e.selecionado.as_deref().and_then(|id| arc.item(id));
     // "Usar este céu" só na aba dos céus, com um céu escolhido (o Realista do projeto é o que muda).
@@ -958,5 +1209,203 @@ fn detalhe_de(item: &Item) -> DetalheAcervoUi {
             .unwrap_or_else(|| "não informadas".to_owned())
             .into(),
         apoio: acervo_tela::apoio_do_item(item).into(),
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn a_janela_do_topo_pede_as_primeiras_linhas_com_folga() {
+        // Dez linhas (37 objetos). O topo mostra uns três cartões; a folga põe mais uma linha embaixo.
+        let (primeira, ultima) = linhas_na_janela(0.0, 480.0, 10).expect("há linhas");
+        assert_eq!(primeira, 0);
+        assert!((3..=5).contains(&ultima), "última linha {ultima}");
+    }
+
+    #[test]
+    fn rolar_para_o_meio_pede_so_o_que_esta_perto() {
+        // 1000 px rolados: a linha 5 começa em 938 px e a 6 em 1124. A folga põe da 4 à 9.
+        assert_eq!(linhas_na_janela(1000.0, 480.0, 10), Some((4, 9)));
+    }
+
+    #[test]
+    fn passar_do_fim_da_grade_fica_na_ultima_linha() {
+        assert_eq!(linhas_na_janela(50_000.0, 480.0, 10), Some((9, 9)));
+    }
+
+    #[test]
+    fn grade_vazia_ou_medida_que_nao_e_numero_usa_a_janela_inicial() {
+        let inicial = linhas_na_janela(0.0, 480.0, 10);
+        assert_eq!(linhas_na_janela(0.0, 480.0, 0), None);
+        assert_eq!(linhas_na_janela(f32::NAN, 480.0, 10), inicial);
+        assert_eq!(linhas_na_janela(0.0, f32::INFINITY, 10), inicial);
+        assert_eq!(linhas_na_janela(0.0, -5.0, 10), inicial);
+        assert_eq!(
+            linhas_na_janela(-300.0, 480.0, 10),
+            inicial,
+            "rolagem negativa vale como zero"
+        );
+    }
+
+    #[test]
+    fn o_que_a_thread_pode_desenhar_depende_da_geracao_e_da_janela() {
+        let desejo = Desejo {
+            geracao: 3,
+            ids: ["a".to_string()].into_iter().collect(),
+        };
+        assert!(desejo.quer(3, "a"));
+        assert!(!desejo.quer(3, "b"), "fora da janela");
+        assert!(!desejo.quer(2, "a"), "pedido de outra geração");
+    }
+
+    #[test]
+    fn cancelar_tira_os_pedidos_em_voo_e_as_chegadas_antigas_nao_valem() {
+        let mut e = EstadoDoAcervo::default();
+        let antiga = e.geracao;
+        e.em_voo.insert("a".into());
+        e.desejo.lock().unwrap().ids.insert("a".into());
+        e.cancelar_pedidos();
+        assert_ne!(e.geracao, antiga);
+        assert!(e.em_voo.is_empty());
+        {
+            let d = e.desejo.lock().unwrap();
+            assert_eq!(d.geracao, e.geracao);
+            assert!(d.ids.is_empty(), "a janela antiga não vale mais");
+        }
+
+        e.em_voo.insert("b".into());
+        e.em_voo.insert("c".into());
+        let miniatura = Miniatura {
+            largura: 1,
+            altura: 1,
+            rgba: vec![1, 2, 3, 4],
+        };
+        let mandar = |geracao: u64, id: &str, resultado: Resultado| {
+            e.envio
+                .send(Chegada {
+                    geracao,
+                    id: id.into(),
+                    resultado,
+                })
+                .unwrap();
+        };
+        mandar(antiga, "a", Resultado::Desenhada(miniatura.clone()));
+        mandar(e.geracao, "b", Resultado::Pulada);
+        mandar(e.geracao, "c", Resultado::Desenhada(miniatura.clone()));
+        let (validas, houve_pulada) = e.recolher_chegadas();
+        assert!(houve_pulada, "a pulada avisa para pedir de novo");
+        assert_eq!(
+            validas,
+            vec![("c".to_string(), Resultado::Desenhada(miniatura))]
+        );
+        assert!(
+            e.em_voo.is_empty(),
+            "a pulada e a entregue saem da lista de pedidos"
+        );
+    }
+
+    #[test]
+    fn pulada_de_item_que_voltou_a_janela_e_pedida_de_novo() {
+        let acervo = Arc::new(Acervos::vazio());
+        // A fila fica sem trabalhador: a única resposta é a que o teste manda. Com a thread de verdade, a resposta
+        // dela podia chegar antes ou depois, e o teste falhava às vezes.
+        let (pedidos, _fila) = mpsc::channel();
+        let mut e = EstadoDoAcervo {
+            ids_da_grade: (0..40).map(|i| format!("item{i}")).collect(),
+            superficie_pronta: true,
+            pedidos: Some(pedidos),
+            ..Default::default()
+        };
+        pedir_miniaturas(&mut e, &acervo, None);
+        assert!(e.em_voo.contains("item0"));
+        // O item0 sai da janela, e a thread o pula (a resposta "pulada" ainda não foi lida)...
+        e.janela = Some((50_000.0, 480.0));
+        pedir_miniaturas(&mut e, &acervo, None);
+        // ...e a pessoa volta ao topo antes da leitura: o pedido novo é recusado, o id ainda está em voo.
+        e.janela = None;
+        pedir_miniaturas(&mut e, &acervo, None);
+        e.envio
+            .send(Chegada {
+                geracao: e.geracao,
+                id: "item0".into(),
+                resultado: Resultado::Pulada,
+            })
+            .unwrap();
+        let validas = recolher_e_repedir(&mut e, Some(&acervo), None);
+        assert!(validas.is_empty(), "a pulada não vira quadro");
+        assert!(
+            e.em_voo.contains("item0"),
+            "o item que voltou à janela é pedido de novo, sem esperar a próxima rolagem"
+        );
+    }
+
+    #[test]
+    fn antes_da_superficie_a_tela_nao_pede_miniatura() {
+        let mut e = EstadoDoAcervo {
+            ids_da_grade: (0..8).map(|i| format!("item{i}")).collect(),
+            ..Default::default()
+        };
+        let acervo = Arc::new(Acervos::vazio());
+        pedir_miniaturas(&mut e, &acervo, None);
+        assert!(
+            e.em_voo.is_empty(),
+            "sem superfície nada é pedido: sem GPU viraria cinza"
+        );
+        e.superficie_pronta = true;
+        pedir_miniaturas(&mut e, &acervo, None);
+        assert_eq!(e.em_voo.len(), 8, "depois da superfície, a janela é pedida");
+    }
+
+    #[test]
+    fn reabrir_a_tela_depois_de_rolar_pede_o_topo_da_grade() {
+        let mut e = EstadoDoAcervo {
+            ids_da_grade: (0..40).map(|i| format!("item{i}")).collect(),
+            superficie_pronta: true,
+            ..Default::default()
+        };
+        let acervo = Arc::new(Acervos::vazio());
+        // Rolou até o fim da grade e fechou a tela.
+        e.janela = Some((50_000.0, 480.0));
+        e.fechar();
+        // A tela nova começa no topo: a janela da tela anterior não pode valer, senão o topo fica sem pedido.
+        e.abrir();
+        assert_eq!(e.janela, None, "a janela da tela anterior não vale");
+        pedir_miniaturas(&mut e, &acervo, None);
+        assert!(
+            e.em_voo.contains("item0"),
+            "o primeiro item é pedido ao reabrir"
+        );
+    }
+
+    #[test]
+    fn so_pede_as_miniaturas_da_janela_e_a_janela_acompanha_a_rolagem() {
+        let mut e = EstadoDoAcervo {
+            ids_da_grade: (0..40).map(|i| format!("item{i}")).collect(),
+            superficie_pronta: true,
+            ..Default::default()
+        };
+        let acervo = Arc::new(Acervos::vazio());
+
+        // Janela do topo: as linhas 0 a 4 (itens 0 a 19). O item 20 (linha 5) ainda não é pedido.
+        pedir_miniaturas(&mut e, &acervo, None);
+        assert!(e.em_voo.contains("item0") && e.em_voo.contains("item19"));
+        assert!(!e.em_voo.contains("item20"), "fora da janela e da folga");
+        assert_eq!(e.em_voo.len(), 20);
+
+        // Rolou para o meio: a janela passa a ser as linhas 4 a 9 (itens 16 a 39).
+        e.janela = Some((1000.0, 480.0));
+        pedir_miniaturas(&mut e, &acervo, None);
+        let janela = e.desejo.lock().unwrap().ids.clone();
+        assert!(janela.contains("item16") && janela.contains("item39"));
+        assert!(
+            !janela.contains("item0"),
+            "a thread não desenha o que saiu da janela"
+        );
+        assert!(
+            e.em_voo.contains("item39"),
+            "o que entrou na janela é pedido"
+        );
     }
 }

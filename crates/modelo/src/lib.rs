@@ -140,11 +140,11 @@ pub use livre::{
     ObjetoLivre, Secao, ValorLivre,
 };
 pub use malha::{
-    AcabamentoDoObjeto, ChaveDoLaudo, DefeitoParametrico, DicasChapa, Eixo, FOLGA_MAXIMA_MM,
-    FOLGA_MINIMA_MM, ImpressaoDaParte, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS,
-    MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha, ObjetoParametrico, ParteDaMalha,
-    PortasDaGeladeira, Quarentena, Recurso, TipoParametrico, bocas_aceitas, folga_aplicavel,
-    limites_do_tipo,
+    AberturaDaLavadora, AcabamentoDoObjeto, ChaveDoLaudo, DefeitoParametrico, DicasChapa, Eixo,
+    FOLGA_MAXIMA_MM, FOLGA_MINIMA_MM, FormaDaCuba, ImpressaoDaParte, MAX_CODIGOS_QUARENTENA,
+    MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, MontagemDaTorneira,
+    ObjetoMalha, ObjetoParametrico, ParteDaMalha, PortasDaGeladeira, Quarentena, Recurso,
+    TipoParametrico, bocas_aceitas, folga_aplicavel, limites_do_tipo,
 };
 pub use medida::{Medida, Ponto2, Ponto3, UM_POR_MM};
 pub use movel::{BancadaVisual, ESPESSURA_BANCADA_PADRAO_MM, FerragemAplicada, Movel};

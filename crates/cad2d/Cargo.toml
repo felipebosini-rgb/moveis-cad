@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 modelo.workspace = true
+# Símbolo 2D dos eletrodomésticos gerados por código (PR 6): função pura, sem tela nem disco.
+objetos.workspace = true
 quantitativos.workspace = true
 serde.workspace = true
 serde_json.workspace = true

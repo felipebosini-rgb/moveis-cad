@@ -241,7 +241,8 @@ pub struct ConfigGcode {
     /// A palavra T sozinha já troca a ferramenta, sem M6. Não é escrito quando falso.
     #[serde(default, skip_serializing_if = "nao")]
     pub troca_so_com_t: bool,
-    /// Linhas antes do programa. Se a primeira é `%`, ela sai antes dos comentários.
+    /// Linhas antes do programa. Se a primeira é `%`, ela sai antes dos comentários; em qualquer outro
+    /// lugar a linha `%` é recusada, porque há comandos que param de ler o arquivo nela.
     pub inicio: Vec<String>,
     /// Troca de ferramenta: precisa de `{t}` e `{rpm}` em alguma linha.
     pub troca: Vec<String>,
@@ -466,8 +467,24 @@ pub(crate) fn validar_gcode(g: &ConfigGcode, erros: &mut Vec<ErroPerfil>) {
         erros,
     );
     conferir_lista(&campo("fim"), &g.fim, VARS_SEQUENCIA, erros);
-    if !g.fim.iter().any(|linha| !linha.is_empty()) {
+    if g.fim.iter().all(|linha| linha.trim().is_empty()) {
         erros.push(erro(&campo("fim"), "o fim precisa de pelo menos uma linha"));
+    }
+    for (nome, linhas) in [
+        ("inicio", &g.inicio),
+        ("troca", &g.troca),
+        ("fim_da_ferramenta", &g.fim_da_ferramenta),
+        ("fim", &g.fim),
+    ] {
+        for (i, linha) in linhas.iter().enumerate() {
+            let no_lugar = nome == "inicio" && i == 0 && linha == "%";
+            if linha.trim() == "%" && !no_lugar {
+                erros.push(erro(
+                    &campo(&format!("{nome}[{i}]")),
+                    "a linha `%` só pode ser a primeira do início, sem espaços",
+                ));
+            }
+        }
     }
     conferir_movimento(&campo("rapido_z"), &g.rapido_z, &["z"], erros);
     conferir_movimento(&campo("rapido_xy"), &g.rapido_xy, &["x", "y"], erros);
@@ -1579,6 +1596,29 @@ mod testes {
             &com_gcode(g.clone()),
             "maquina.gcode.fim_da_ferramenta[0]"
         ));
+    }
+
+    #[test]
+    fn percento_so_na_primeira_linha_do_inicio() {
+        type Lista = fn(&mut ConfigGcode) -> &mut Vec<String>;
+        let casos: [(Lista, usize, &str, &str); 6] = [
+            (|g| &mut g.inicio, 1, "%", "maquina.gcode.inicio[1]"),
+            (|g| &mut g.inicio, 0, " %", "maquina.gcode.inicio[0]"),
+            (|g| &mut g.troca, 0, "%", "maquina.gcode.troca[0]"),
+            (
+                |g| &mut g.fim_da_ferramenta,
+                0,
+                "%",
+                "maquina.gcode.fim_da_ferramenta[0]",
+            ),
+            (|g| &mut g.fim, 2, "%", "maquina.gcode.fim[2]"),
+            (|g| &mut g.fim, 2, "% ", "maquina.gcode.fim[2]"),
+        ];
+        for (lista, posicao, linha, campo) in casos {
+            let mut g = ConfigGcode::generico();
+            lista(&mut g).insert(posicao, linha.to_owned());
+            assert_eq!(campos_de(&com_gcode(g)), [campo]);
+        }
     }
 
     #[test]

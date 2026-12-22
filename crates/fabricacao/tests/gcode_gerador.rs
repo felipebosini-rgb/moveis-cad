@@ -1,6 +1,8 @@
 //! Gerador de G-code: programas montados à mão, com o texto esperado escrito à mão (nenhum número
 //! esperado vem de chamar o gerador).
 
+mod comum;
+
 use fabricacao::gcode::{ErroGcode, Programa, escrever_programa};
 use fabricacao::maquina::{
     ConfigGcode, ConfigMaquina, EixoDaMesa, EstiloDeComentario, Ferramenta, FimDeLinha, Mesa,
@@ -72,7 +74,18 @@ fn padrao() -> ConfigMaquina {
     )
 }
 
-fn op(tipo: TipoDeOperacao, ferramenta: u32, peca: &str, movimentos: Vec<Movimento>) -> Operacao {
+/// Uma operação. Se os movimentos não terminam com um rápido, a subida à altura segura entra aqui.
+fn op(
+    tipo: TipoDeOperacao,
+    ferramenta: u32,
+    peca: &str,
+    mut movimentos: Vec<Movimento>,
+) -> Operacao {
+    if let Some(Movimento::Corte { x, y, .. } | Movimento::Arco { x, y, .. }) =
+        movimentos.last().copied()
+    {
+        movimentos.push(rapido(x, y, 10_000));
+    }
     Operacao {
         tipo,
         ferramenta,
@@ -884,4 +897,460 @@ fn nome_de_obra_ferramenta_e_material_nao_viram_comando() {
             "texto do projeto virou comando: {linha}"
         );
     }
+}
+
+/// O erro de um programa com uma operação só, de fresa.
+fn erro_de(movimentos: Vec<Movimento>, maquina: &ConfigMaquina, config: &ConfigGcode) -> ErroGcode {
+    let operacoes = [op(TipoDeOperacao::Contorno, 1, "A-01-01", movimentos)];
+    escrever_programa(&programa(&operacoes, maquina, config)).expect_err("tem de recusar")
+}
+
+fn so_retas() -> ConfigGcode {
+    let mut c = ConfigGcode::generico();
+    c.arcos = ModoDosArcos::SoRetas;
+    c
+}
+
+fn fora(eixo: char, valor: i64) -> ErroGcode {
+    ErroGcode::ForaDoCurso {
+        peca: "A-01-01".to_owned(),
+        eixo,
+        valor,
+    }
+}
+
+#[test]
+fn curso_vale_no_limite_e_recusa_um_micrometro_depois_nos_quatro_cantos() {
+    // Chapa de 2750 x 1850 mm na mesa do mesmo tamanho: os quatro cantos da chapa são os limites.
+    let config = ConfigGcode::generico();
+    for (origem, x_do_lado, y_do_lado) in [
+        // O valor de X fora por 1 µm depois do lado direito e o de Y depois do lado de cima.
+        (Canto::InferiorEsquerdo, 2_750_001, 1_850_001),
+        (Canto::InferiorDireito, 1, 1_850_001),
+        (Canto::SuperiorEsquerdo, 2_750_001, 1),
+        (Canto::SuperiorDireito, 1, 1),
+    ] {
+        let m = cadastro(
+            (2_750_000, 1_850_000),
+            origem,
+            EixoDaMesa::X,
+            ZeroZ::TopoDaChapa,
+        );
+        let dentro = [op(
+            TipoDeOperacao::Contorno,
+            1,
+            "A-01-01",
+            vec![rapido(0, 0, 10_000), rapido(2_750_000, 1_850_000, 10_000)],
+        )];
+        gerar(&dentro, &m, &config);
+        assert_eq!(
+            erro_de(vec![rapido(2_750_001, 0, 10_000)], &m, &config),
+            fora('X', x_do_lado)
+        );
+        assert_eq!(
+            erro_de(vec![rapido(0, 1_850_001, 10_000)], &m, &config),
+            fora('Y', y_do_lado)
+        );
+    }
+}
+
+#[test]
+fn curso_com_o_comprimento_em_y_usa_o_y_da_mesa() {
+    // Chapa girada: o x da chapa anda no Y da mesa (2750 mm) e o y, no X (1850 mm).
+    let m = cadastro(
+        (1_850_000, 2_750_000),
+        Canto::InferiorEsquerdo,
+        EixoDaMesa::Y,
+        ZeroZ::TopoDaChapa,
+    );
+    let config = ConfigGcode::generico();
+    let dentro = [op(
+        TipoDeOperacao::Contorno,
+        1,
+        "A-01-01",
+        vec![rapido(2_750_000, 0, 10_000), rapido(0, 1_850_000, 10_000)],
+    )];
+    gerar(&dentro, &m, &config);
+    assert_eq!(
+        erro_de(vec![rapido(2_750_500, 0, 10_000)], &m, &config),
+        fora('Y', 2_750_500)
+    );
+    assert_eq!(
+        erro_de(vec![rapido(0, 1_850_500, 10_000)], &m, &config),
+        fora('X', -500)
+    );
+}
+
+#[test]
+fn corte_e_fim_de_arco_fora_do_curso_sao_recusados() {
+    let config = ConfigGcode::generico();
+    assert_eq!(
+        erro_de(
+            vec![rapido(0, 0, 10_000), corte(0, -5_000, -5_000, 6_000)],
+            &padrao(),
+            &config
+        ),
+        fora('Y', -5_000)
+    );
+    // Quarto de volta de (20, 30) a (−10, 60), centro (−10, 30).
+    assert_eq!(
+        erro_de(
+            vec![
+                rapido(20_000, 30_000, 10_000),
+                arco(-10_000, 60_000, -5_000, -10_000, 30_000, false, 6_000),
+            ],
+            &padrao(),
+            &config
+        ),
+        fora('X', -10_000)
+    );
+}
+
+#[test]
+fn meio_do_arco_fora_do_curso_e_recusado_nos_quatro_lados() {
+    // Raio de 50 mm com as duas pontas dentro e o centro a 40 mm da borda: o meio passa 10 mm.
+    // Na chapa de 2750 x 1850, com o centro no meio do outro lado.
+    let lados = [
+        // início, fim, centro, eixo, extremo (anti-horário)
+        ((40, 950), (40, 850), (40, 900), 'X', -10_000),
+        ((2710, 850), (2710, 950), (2710, 900), 'X', 2_760_000),
+        ((950, 40), (1050, 40), (1000, 40), 'Y', -10_000),
+        ((1050, 1810), (950, 1810), (1000, 1810), 'Y', 1_860_000),
+    ];
+    let mm = |p: (i64, i64)| (p.0 * 1000, p.1 * 1000);
+    for (de, ate, centro, eixo, extremo) in lados {
+        let (de, ate, centro) = (mm(de), mm(ate), mm(centro));
+        for config in [ConfigGcode::generico(), so_retas()] {
+            let ida = vec![
+                rapido(de.0, de.1, 10_000),
+                arco(ate.0, ate.1, -5_000, centro.0, centro.1, false, 6_000),
+            ];
+            assert_eq!(erro_de(ida, &padrao(), &config), fora(eixo, extremo));
+            // O mesmo caminho ao contrário, no sentido horário.
+            let volta = vec![
+                rapido(ate.0, ate.1, 10_000),
+                arco(de.0, de.1, -5_000, centro.0, centro.1, true, 6_000),
+            ];
+            assert_eq!(erro_de(volta, &padrao(), &config), fora(eixo, extremo));
+            // As mesmas pontas pelo outro lado do círculo não saem da mesa.
+            let por_dentro = [op(
+                TipoDeOperacao::Contorno,
+                1,
+                "A-01-01",
+                vec![
+                    rapido(de.0, de.1, 10_000),
+                    arco(ate.0, ate.1, -5_000, centro.0, centro.1, true, 6_000),
+                ],
+            )];
+            gerar(&por_dentro, &padrao(), &config);
+        }
+    }
+}
+
+#[test]
+fn arco_que_encosta_no_limite_do_curso_passa() {
+    // Meia volta de raio 50 mm com o centro a 50 mm da borda: o extremo é exatamente X = 0.
+    let operacoes = [op(
+        TipoDeOperacao::Contorno,
+        1,
+        "A-01-01",
+        vec![
+            rapido(50_000, 950_000, 10_000),
+            arco(50_000, 850_000, -5_000, 50_000, 900_000, false, 6_000),
+        ],
+    )];
+    for config in [ConfigGcode::generico(), so_retas()] {
+        gerar(&operacoes, &padrao(), &config);
+    }
+}
+
+#[test]
+fn corda_de_50_um_vira_reta_e_de_51_continua_arco() {
+    for (corda, comando) in [(50, "G1"), (51, "G3")] {
+        let operacoes = [op(
+            TipoDeOperacao::Contorno,
+            1,
+            "A-01-01",
+            vec![
+                rapido(1_000_000, 0, 10_000),
+                arco(1_000_000, corda, -18_500, 0, 0, false, 6_000),
+            ],
+        )];
+        let texto = gerar(&operacoes, &padrao(), &ConfigGcode::generico());
+        let inicio = format!("{comando} X1000.000 Y0.0{corda} Z-18.500");
+        assert!(texto.lines().any(|l| l.starts_with(&inicio)), "{texto}");
+    }
+}
+
+#[test]
+fn corda_que_so_fica_curta_depois_de_arredondar_tambem_vira_reta() {
+    // De Y 0,003 a 0,054 mm são 51 µm; com duas casas, de 0,00 a 0,05 são 50.
+    let operacoes = [op(
+        TipoDeOperacao::Contorno,
+        1,
+        "A-01-01",
+        vec![
+            rapido(1_000_000, 3, 10_000),
+            arco(1_000_000, 54, -18_500, 0, 0, false, 6_000),
+        ],
+    )];
+    let mut config = ConfigGcode::generico();
+    config.casas_decimais = 2;
+    let texto = gerar(&operacoes, &padrao(), &config);
+    assert!(
+        texto
+            .lines()
+            .any(|l| l == "G1 X1000.00 Y0.05 Z-18.50 F6000"),
+        "{texto}"
+    );
+    assert!(!texto.contains("G3 X"), "{texto}");
+}
+
+#[test]
+fn pontas_invertidas_pelo_arredondamento_viram_reta_e_nao_volta_inteira() {
+    // Anti-horário de (1000, 0,002) a (1000, 0): pela conta seria quase uma volta inteira.
+    let operacoes = [op(
+        TipoDeOperacao::Contorno,
+        1,
+        "A-01-01",
+        vec![
+            rapido(1_000_000, 2, 10_000),
+            arco(1_000_000, 0, -18_500, 500_000, 0, false, 6_000),
+        ],
+    )];
+    for config in [ConfigGcode::generico(), so_retas()] {
+        let texto = gerar(&operacoes, &padrao(), &config);
+        let cortes: Vec<&str> = texto
+            .lines()
+            .filter(|l| l.starts_with("G1 ") || l.starts_with("G3 "))
+            .collect();
+        assert_eq!(cortes, ["G1 X1000.000 Y0.000 Z-18.500 F6000"]);
+    }
+}
+
+#[test]
+fn i_e_j_com_duas_casas_saem_da_diferenca_dos_arredondados() {
+    // Início 100,004 -> 100,00; centro 50,005 -> 50,01: I = −49,99 (a diferença crua, −49,999,
+    // daria −50,00 e a máquina poria o centro em 50,00).
+    let operacoes = [op(
+        TipoDeOperacao::Contorno,
+        1,
+        "A-01-01",
+        vec![
+            rapido(100_004, 200_000, 10_000),
+            arco(50_005, 249_999, -5_000, 50_005, 200_000, false, 6_000),
+        ],
+    )];
+    let mut config = ConfigGcode::generico();
+    config.casas_decimais = 2;
+    let texto = gerar(&operacoes, &padrao(), &config);
+    assert!(
+        texto
+            .lines()
+            .any(|l| l == "G3 X50.01 Y250.00 Z-5.00 I-49.99 J0.00 F6000"),
+        "{texto}"
+    );
+}
+
+#[test]
+fn arco_horario_em_segmentos_anda_para_o_lado_certo() {
+    // Horário de (100, 150) a (150, 100), centro (100, 100): os pontos ficam em X e Y maiores que
+    // 100, com X crescendo e Y caindo.
+    let operacoes = [op(
+        TipoDeOperacao::Contorno,
+        1,
+        "A-01-01",
+        vec![
+            rapido(100_000, 150_000, 10_000),
+            arco(150_000, 100_000, -5_000, 100_000, 100_000, true, 6_000),
+        ],
+    )];
+    let texto = gerar(&operacoes, &padrao(), &so_retas());
+    let mut anterior = (100.0f64, 150.0f64);
+    let mut vistos = 0;
+    for linha in texto.lines().filter(|l| l.starts_with("G1 ")) {
+        let valor = |letra: char| -> f64 {
+            linha
+                .split(' ')
+                .find_map(|p| p.strip_prefix(letra))
+                .and_then(|n| n.parse().ok())
+                .expect("a palavra existe")
+        };
+        let (x, y) = (valor('X'), valor('Y'));
+        assert!(x > anterior.0 && y < anterior.1, "{linha}");
+        assert!(((x - 100.0).hypot(y - 100.0) - 50.0).abs() < 0.002);
+        anterior = (x, y);
+        vistos += 1;
+    }
+    assert_eq!((anterior, vistos), ((150.0, 100.0), 40));
+}
+
+#[test]
+fn operacao_que_nao_comeca_e_termina_no_alto_e_recusada() {
+    let casos: [(&str, Vec<Movimento>); 5] = [
+        ("vazia", vec![]),
+        (
+            "começa cortando",
+            vec![corte(0, 0, -5_000, 6_000), rapido(0, 0, 10_000)],
+        ),
+        (
+            "termina embaixo",
+            vec![rapido(0, 0, 10_000), corte(0, 0, -5_000, 6_000)],
+        ),
+        (
+            "rápido no meio, dentro da chapa",
+            vec![
+                rapido(0, 0, 10_000),
+                corte(0, 0, -5_000, 6_000),
+                rapido(500_000, 0, -5_000),
+                rapido(500_000, 0, 10_000),
+            ],
+        ),
+        ("um micrômetro abaixo", vec![rapido(0, 0, 9_999)]),
+    ];
+    for (nome, movimentos) in casos {
+        let operacoes = [Operacao {
+            tipo: TipoDeOperacao::Contorno,
+            ferramenta: 1,
+            peca: "A-01-01".to_owned(),
+            movimentos,
+        }];
+        let erro = escrever_programa(&programa(&operacoes, &padrao(), &ConfigGcode::generico()))
+            .expect_err(nome);
+        assert!(matches!(erro, ErroGcode::Interno(_)), "{nome}: {erro}");
+    }
+}
+
+#[test]
+fn chapa_sem_operacao_nao_vira_programa() {
+    let erro = escrever_programa(&programa(&[], &padrao(), &ConfigGcode::generico()))
+        .expect_err("tem de recusar");
+    assert!(matches!(erro, ErroGcode::Interno(_)), "{erro}");
+}
+
+#[test]
+fn comentario_comprido_corta_o_nome_e_guarda_as_medidas() {
+    let mut maquina = padrao();
+    maquina.ferramentas[0].nome = "F".repeat(90);
+    let operacoes = [op(
+        TipoDeOperacao::Contorno,
+        1,
+        &"P".repeat(90),
+        vec![rapido(0, 0, 10_000)],
+    )];
+    let config = ConfigGcode::generico();
+    let mut p = programa(&operacoes, &maquina, &config);
+    let (obra, material) = ("O".repeat(90), "M".repeat(90));
+    p.obra = &obra;
+    p.material = &material;
+    let texto = escrever_programa(&p).expect("o programa sai");
+    let linhas: Vec<&str> = texto.lines().collect();
+    // 70 caracteres entre os parênteses.
+    for esperada in [
+        format!("(Obra: {})", "O".repeat(64)),
+        format!("(Chapa 1 de 1: {} 2750 x 1850 x 18 mm)", "M".repeat(36)),
+        format!("(T1 {} D6 mm 18000 rpm)", "F".repeat(51)),
+        format!("(T1 {})", "F".repeat(67)),
+        format!("({} contorno)", "P".repeat(61)),
+    ] {
+        assert_eq!(esperada.len(), 72, "{esperada}");
+        assert!(
+            linhas.contains(&esperada.as_str()),
+            "falta {esperada}\n{texto}"
+        );
+    }
+}
+
+#[test]
+fn numero_da_peca_com_comando_fica_no_comentario() {
+    let operacoes = [op(
+        TipoDeOperacao::Furo,
+        1,
+        "A)\r\nM3\r\nG0 Z-99",
+        vec![rapido(100_000, 100_000, 10_000)],
+    )];
+    for (estilo, esperada) in [
+        (EstiloDeComentario::Parenteses, "(A M3 G0 Z-99 furo)"),
+        (EstiloDeComentario::PontoEVirgula, "; A M3 G0 Z-99 furo"),
+    ] {
+        let mut config = ConfigGcode::generico();
+        config.comentarios = estilo;
+        let texto = gerar(&operacoes, &padrao(), &config);
+        assert!(texto.split("\r\n").any(|l| l == esperada), "{texto}");
+        assert_eq!(texto.matches("Z-99").count(), 1, "{texto}");
+    }
+}
+
+/// A trajetória de verdade de uma peça com furo de broca e furo de fresa (hélice) sai em todos os cantos, eixos, zeros, casas e modos de arco. A prova de que o
+/// texto faz a trajetória é do conferidor; aqui, que o gerador não recusa o que a trajetória promete.
+#[test]
+fn trajetoria_de_verdade_sai_em_todas_as_mesas_e_dialetos() {
+    use fabricacao::perfil::ConfigNesting;
+    use modelo::{Face, OrigemUsinagem, Usinagem};
+    let furo = |diametro: f64, profundidade: f64, passante: bool| Usinagem::Furo {
+        face: Face::Principal,
+        x: comum::mm(100.0 + diametro),
+        y: comum::mm(100.0),
+        diametro: comum::mm(diametro),
+        profundidade: comum::mm(profundidade),
+        passante,
+        escareado: false,
+        origem: OrigemUsinagem::Manual,
+    };
+    let projeto = comum::projeto_de_uma_peca(
+        vec![furo(8.0, 12.0, false), furo(35.0, 18.0, true)],
+        600.0,
+        400.0,
+        18.0,
+    );
+    let mut maquina = comum::cadastro_de_maquina();
+    maquina.mesa.tamanho_x = um(3_000_000);
+    maquina.mesa.tamanho_y = um(3_000_000);
+    let mut perfil = fabricacao::perfis_de_fabrica().remove(2);
+    perfil.plano.nesting = Some(ConfigNesting {
+        diametro_da_fresa: None,
+        folga: comum::mm(0.0),
+    });
+    let mut com_arco = 0;
+    for origem in [
+        Canto::InferiorEsquerdo,
+        Canto::InferiorDireito,
+        Canto::SuperiorEsquerdo,
+        Canto::SuperiorDireito,
+    ] {
+        for eixo in [EixoDaMesa::X, EixoDaMesa::Y] {
+            for zero_z in [ZeroZ::TopoDaChapa, ZeroZ::MesaDeSacrificio] {
+                maquina.mesa.origem = origem;
+                maquina.mesa.comprimento_da_chapa_em = eixo;
+                maquina.mesa.zero_z = zero_z;
+                perfil.maquina = Some(maquina.clone());
+                let t = fabricacao::trajetoria::trajetorias_do_projeto(&projeto, &perfil);
+                let plano = t.plano.as_ref().expect("o plano sai");
+                assert!(!t.chapas.is_empty(), "{:?}", t.verificacoes);
+                for chapa in &t.chapas {
+                    let medidas = &plano.chapas[chapa.chapa];
+                    for casas in [2, 3] {
+                        for arcos in [ModoDosArcos::CentroRelativo, ModoDosArcos::SoRetas] {
+                            let mut config = ConfigGcode::generico();
+                            config.casas_decimais = casas;
+                            config.arcos = arcos;
+                            let mut p = programa(&chapa.operacoes, &maquina, &config);
+                            p.comprimento = i64::from(medidas.comprimento.um());
+                            p.largura = i64::from(medidas.largura.um());
+                            p.espessura = i64::from(medidas.espessura.um());
+                            let texto = escrever_programa(&p).expect("o programa sai");
+                            assert!(texto.is_ascii());
+                            let tem_arco = texto.contains("\r\nG3 ");
+                            assert_eq!(
+                                tem_arco || texto.contains("\r\nG2 "),
+                                arcos == ModoDosArcos::CentroRelativo
+                            );
+                            com_arco += usize::from(tem_arco);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(com_arco > 0, "o projeto de prova tem arco");
 }

@@ -23,10 +23,13 @@ use crate::maquina::{
 use crate::perfil::Canto;
 use crate::trajetoria::{Movimento, Operacao, TipoDeOperacao};
 
-/// Corda até esta (µm) vira reta até o fim do arco: ver [`escrever_programa`].
+/// Arco com corda até esta (µm) vira reta até o fim: ver [`escrever_programa`].
 const CORDA_DE_RETA: i64 = 50;
 /// Flecha máxima de cada segmento do modo `SoRetas`, em µm.
 const FLECHA_MAXIMA: f64 = 10.0;
+/// Quanto o extremo de um arco pode passar do curso, em µm. As pontas e o centro já vêm arredondados
+/// ao micrômetro, então o extremo calculado de um arco que encosta no limite erra até cerca de 1 µm.
+const FOLGA_DO_EXTREMO: f64 = 2.0;
 /// Tamanho máximo de um comentário, depois de limpo.
 const COMENTARIO_MAXIMO: usize = 70;
 
@@ -80,8 +83,13 @@ impl std::error::Error for ErroGcode {}
 
 /// Converte as operações de uma chapa no texto do programa, com o fim de linha do cadastro.
 ///
-/// Cadastro que não passa na validação, ferramenta fora do cadastro ou arco que a máquina leria
-/// errado viram [`ErroGcode::Interno`]. Movimento fora do curso vira [`ErroGcode::ForaDoCurso`].
+/// Cadastro que não passa na validação, chapa sem operação, ferramenta fora do cadastro, operação que
+/// não começa e termina na altura segura e arco maior que meia volta viram [`ErroGcode::Interno`].
+/// Movimento fora do curso, no fim ou no meio do arco, vira [`ErroGcode::ForaDoCurso`].
+///
+/// Arco com corda de até 50 µm sai como reta até o fim: com o ponto final quase em cima do inicial, o
+/// arredondamento pode inverter a ordem dos dois, e a máquina leria uma volta inteira.
+///
 /// Nada sai pela metade: o erro vale para o programa inteiro.
 pub fn escrever_programa(p: &Programa<'_>) -> Result<String, ErroGcode> {
     let mut erros = Vec::new();
@@ -91,6 +99,10 @@ pub fn escrever_programa(p: &Programa<'_>) -> Result<String, ErroGcode> {
             "cadastro do G-code inválido ({}): {}",
             primeiro.campo, primeiro.mensagem
         )));
+    }
+    // Sem operação não há troca nem altura conhecida, e o `fim` do cadastro pode ter X e Y.
+    if p.operacoes.is_empty() {
+        return Err(ErroGcode::Interno("chapa sem nenhuma operação".to_owned()));
     }
     let mut gerador = Gerador::novo(p);
     gerador.escrever()?;
@@ -108,7 +120,7 @@ struct Estado {
     z: Option<i64>,
 }
 
-/// Um arco já na máquina (µm, sem arredondar), para dividir em retas.
+/// Um arco já na máquina (µm, sem arredondar).
 struct ArcoNaMaquina {
     cx: i64,
     cy: i64,
@@ -196,33 +208,61 @@ impl<'p, 'a> Gerador<'p, 'a> {
         self.converter_z(i64::from(self.p.maquina.mesa.altura_segura.um()))
     }
 
-    /// Confere que o X e o Y (em micrômetros da máquina, como saem no texto) cabem no curso da mesa.
-    fn conferir_curso(&self, peca: &str, x: i64, y: i64) -> Result<(), ErroGcode> {
+    /// O curso permitido, em micrômetros da máquina: `((menor X, maior X), (menor Y, maior Y))`.
+    fn curso(&self) -> ((i64, i64), (i64, i64)) {
         let mesa = &self.p.maquina.mesa;
-        let (x, y) = (self.passos(x) * self.passo, self.passos(y) * self.passo);
-        let (esquerda, embaixo) = match mesa.origem {
-            Canto::InferiorEsquerdo => (true, true),
-            Canto::InferiorDireito => (false, true),
-            Canto::SuperiorEsquerdo => (true, false),
-            Canto::SuperiorDireito => (false, false),
-        };
         let tx = i64::from(mesa.tamanho_x.um());
         let ty = i64::from(mesa.tamanho_y.um());
-        let (minimo_x, maximo_x) = if esquerda { (0, tx) } else { (-tx, 0) };
-        let (minimo_y, maximo_y) = if embaixo { (0, ty) } else { (-ty, 0) };
-        if x < minimo_x || x > maximo_x {
-            return Err(ErroGcode::ForaDoCurso {
-                peca: peca.to_owned(),
-                eixo: 'X',
-                valor: x,
-            });
+        match mesa.origem {
+            Canto::InferiorEsquerdo => ((0, tx), (0, ty)),
+            Canto::InferiorDireito => ((-tx, 0), (0, ty)),
+            Canto::SuperiorEsquerdo => ((0, tx), (-ty, 0)),
+            Canto::SuperiorDireito => ((-tx, 0), (-ty, 0)),
         }
-        if y < minimo_y || y > maximo_y {
-            return Err(ErroGcode::ForaDoCurso {
-                peca: peca.to_owned(),
-                eixo: 'Y',
-                valor: y,
-            });
+    }
+
+    /// Confere que o X e o Y (em micrômetros da máquina, como saem no texto) cabem no curso da mesa.
+    fn conferir_curso(&self, peca: &str, x: i64, y: i64) -> Result<(), ErroGcode> {
+        let (curso_x, curso_y) = self.curso();
+        for (eixo, valor, (menor, maior)) in [('X', x, curso_x), ('Y', y, curso_y)] {
+            let valor = self.passos(valor) * self.passo;
+            if valor < menor || valor > maior {
+                return Err(ErroGcode::ForaDoCurso {
+                    peca: peca.to_owned(),
+                    eixo,
+                    valor,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Confere os extremos do arco: os pontos a 0°, 90°, 180° e 270° do centro por onde ele passa. As
+    /// duas pontas podem estar no curso e o meio do arco, fora. Vale igual para o arco dividido em
+    /// retas.
+    fn conferir_extremos(&self, peca: &str, arco: &ArcoNaMaquina) -> Result<(), ErroGcode> {
+        let (curso_x, curso_y) = self.curso();
+        let extremos = [
+            (0.0, 'X', arco.cx as f64 + arco.raio, curso_x),
+            (PI / 2.0, 'Y', arco.cy as f64 + arco.raio, curso_y),
+            (PI, 'X', arco.cx as f64 - arco.raio, curso_x),
+            (3.0 * PI / 2.0, 'Y', arco.cy as f64 - arco.raio, curso_y),
+        ];
+        for (angulo, eixo, valor, (menor, maior)) in extremos {
+            let ate_ele = if arco.horario {
+                (arco.a0 - angulo).rem_euclid(TAU)
+            } else {
+                (angulo - arco.a0).rem_euclid(TAU)
+            };
+            let fora =
+                valor < menor as f64 - FOLGA_DO_EXTREMO || valor > maior as f64 + FOLGA_DO_EXTREMO;
+            if ate_ele < arco.varrido && fora {
+                return Err(ErroGcode::ForaDoCurso {
+                    peca: peca.to_owned(),
+                    eixo,
+                    valor: valor.round() as i64,
+                });
+            }
         }
         Ok(())
     }
@@ -233,14 +273,23 @@ impl<'p, 'a> Gerador<'p, 'a> {
         Ok(())
     }
 
-    /// Escreve um comentário no estilo do cadastro. O texto é limpo aqui, de novo, por segurança.
+    /// Escreve um comentário no estilo do cadastro, limpo e cortado.
     fn comentario(&mut self, texto: &str) {
-        let texto = limpar_texto(texto);
+        let texto = limpar_comentario(texto);
         match self.p.config.comentarios {
             EstiloDeComentario::Parenteses => self.linhas.push(format!("({texto})")),
             EstiloDeComentario::PontoEVirgula => self.linhas.push(format!("; {texto}")),
             EstiloDeComentario::Nenhum => {}
         }
+    }
+
+    /// Um comentário com um texto do projeto no meio. Se não cabe tudo, quem é cortado é o texto do
+    /// projeto: as medidas e a rotação que vêm depois dele não podem sumir.
+    fn comentario_com(&mut self, antes: &str, livre: &str, depois: &str) {
+        let resto =
+            COMENTARIO_MAXIMO.saturating_sub(antes.chars().count() + depois.chars().count());
+        let livre: String = limpar_comentario(livre).chars().take(resto).collect();
+        self.comentario(&format!("{antes}{livre}{depois}"));
     }
 
     /// As variáveis de sequência: a altura segura (no Z da máquina) e a espessura.
@@ -265,16 +314,17 @@ impl<'p, 'a> Gerador<'p, 'a> {
         let mesa = &p.maquina.mesa;
         self.comentario("Axiordos Arq - PROGRAMA NAO VALIDADO EM MAQUINA");
         self.comentario("Teste no ar e em material de sacrificio antes de cortar");
-        self.comentario(&format!("Obra: {}", limpar_comentario(p.obra)));
-        self.comentario(&format!(
-            "Chapa {} de {}: {} {} x {} x {} mm",
-            p.numero,
-            p.total,
-            limpar_comentario(p.material),
-            mm_texto(p.comprimento),
-            mm_texto(p.largura),
-            mm_texto(p.espessura)
-        ));
+        self.comentario_com("Obra: ", p.obra, "");
+        self.comentario_com(
+            &format!("Chapa {} de {}: ", p.numero, p.total),
+            p.material,
+            &format!(
+                " {} x {} x {} mm",
+                mm_texto(p.comprimento),
+                mm_texto(p.largura),
+                mm_texto(p.espessura)
+            ),
+        );
         self.comentario(&format!(
             "Zero: canto {} da chapa, {}",
             nome_do_canto(mesa.origem),
@@ -282,13 +332,15 @@ impl<'p, 'a> Gerador<'p, 'a> {
         ));
         for posicao in ferramentas_usadas(p.operacoes) {
             let f = achar_ferramenta(p.maquina, posicao, "(cabeçalho)")?;
-            self.comentario(&format!(
-                "T{} {} D{} mm {} rpm",
-                f.posicao,
-                limpar_comentario(&f.nome),
-                mm_texto(i64::from(f.diametro.um())),
-                f.rotacao
-            ));
+            self.comentario_com(
+                &format!("T{} ", f.posicao),
+                &f.nome,
+                &format!(
+                    " D{} mm {} rpm",
+                    mm_texto(i64::from(f.diametro.um())),
+                    f.rotacao
+                ),
+            );
         }
         let valores = self.valores_de_sequencia();
         for linha in resto {
@@ -315,6 +367,7 @@ impl<'p, 'a> Gerador<'p, 'a> {
 
     fn operacao(&mut self, op: &Operacao) -> Result<(), ErroGcode> {
         let p = self.p;
+        conferir_operacao(op, i64::from(p.maquina.mesa.altura_segura.um()))?;
         if self.estado.ferramenta != Some(op.ferramenta) {
             let ferramenta = achar_ferramenta(p.maquina, op.ferramenta, &op.peca)?;
             let valores = self.valores_de_sequencia();
@@ -324,11 +377,7 @@ impl<'p, 'a> Gerador<'p, 'a> {
                     self.emitir(linha, &valores)?;
                 }
             }
-            self.comentario(&format!(
-                "T{} {}",
-                ferramenta.posicao,
-                limpar_comentario(&ferramenta.nome)
-            ));
+            self.comentario_com(&format!("T{} ", ferramenta.posicao), &ferramenta.nome, "");
             let mut troca = valores;
             troca.push(("t", ferramenta.posicao.to_string()));
             troca.push(("rpm", ferramenta.rotacao.to_string()));
@@ -344,14 +393,7 @@ impl<'p, 'a> Gerador<'p, 'a> {
             self.linha_z(altura)?;
             self.estado.z = Some(altura);
         }
-        let peca = limpar_comentario(&op.peca);
-        let tipo = texto_do_tipo(op.tipo);
-        let rotulo = if peca.is_empty() {
-            tipo.to_owned()
-        } else {
-            format!("{peca} {tipo}")
-        };
-        self.comentario(&rotulo);
+        self.comentario_com("", &op.peca, &format!(" {}", texto_do_tipo(op.tipo)));
         for movimento in &op.movimentos {
             self.movimento(&op.peca, movimento)?;
         }
@@ -467,9 +509,7 @@ impl<'p, 'a> Gerador<'p, 'a> {
         let passo = self.passo;
         let (s0x, s0y) = (self.passos(x0), self.passos(y0));
         let (s1x, s1y) = (self.passos(x1), self.passos(y1));
-        // Corda com os valores originais, ou com os arredondados: se uma das duas é curta, o arco
-        // vira reta. Com o final quase em cima do inicial, o arredondamento inverte a ordem dos dois
-        // e a máquina leria uma volta inteira.
+        // Corda com os valores originais, ou com os arredondados: se uma das duas é curta, vira reta.
         let limite = i128::from(CORDA_DE_RETA).pow(2);
         let quadrado_da_corda = |ax: i64, ay: i64, bx: i64, by: i64| {
             let (dx, dy) = (
@@ -504,9 +544,20 @@ impl<'p, 'a> Gerador<'p, 'a> {
                 "arco maior que meia volta na peça {peca}: a trajetória deveria ter barrado"
             )));
         }
+        let arco = ArcoNaMaquina {
+            cx,
+            cy,
+            raio,
+            a0,
+            varrido,
+            horario,
+            z0,
+            fim: (x1, y1, z1),
+        };
+        self.conferir_curso(peca, x1, y1)?;
+        self.conferir_extremos(peca, &arco)?;
         match p.config.arcos {
             ModoDosArcos::CentroRelativo => {
-                self.conferir_curso(peca, x1, y1)?;
                 let casas = p.config.casas_decimais;
                 let i = self.passos(cx) - s0x;
                 let j = self.passos(cy) - s0y;
@@ -526,21 +577,9 @@ impl<'p, 'a> Gerador<'p, 'a> {
                 self.emitir(modelo, &valores)?;
             }
             ModoDosArcos::SoRetas => {
-                let arco = ArcoNaMaquina {
-                    cx,
-                    cy,
-                    raio,
-                    a0,
-                    varrido,
-                    horario,
-                    z0,
-                    fim: (x1, y1, z1),
-                };
                 for (px, py, pz) in pontos_em_retas(&arco) {
                     self.conferir_curso(peca, px, py)?;
                     self.linha_corte(px, py, pz, avanco)?;
-                    self.estado.xy = Some((px, py));
-                    self.estado.z = Some(pz);
                 }
             }
         }
@@ -575,6 +614,30 @@ fn pontos_em_retas(arco: &ArcoNaMaquina) -> Vec<(i64, i64, i64)> {
             (x.round() as i64, y.round() as i64, z)
         })
         .collect()
+}
+
+/// Confere o que a trajetória promete e de que o texto depende: a operação começa e termina com um
+/// rápido, e todo rápido está na altura segura ou acima. Sem isso a máquina cortaria desde a peça
+/// anterior, cruzaria a chapa com a ferramenta dentro ou trocaria a ferramenta embaixo.
+fn conferir_operacao(op: &Operacao, altura_segura: i64) -> Result<(), ErroGcode> {
+    let rapido = |m: Option<&Movimento>| matches!(m, Some(Movimento::Rapido { .. }));
+    if !rapido(op.movimentos.first()) || !rapido(op.movimentos.last()) {
+        return Err(ErroGcode::Interno(format!(
+            "a operação da peça {} não começa e termina com um rápido",
+            op.peca
+        )));
+    }
+    let baixo = op
+        .movimentos
+        .iter()
+        .any(|m| matches!(m, Movimento::Rapido { z, .. } if *z < altura_segura));
+    if baixo {
+        return Err(ErroGcode::Interno(format!(
+            "rápido abaixo da altura segura na peça {}",
+            op.peca
+        )));
+    }
+    Ok(())
 }
 
 /// A ferramenta do cadastro com essa posição.
@@ -655,14 +718,15 @@ fn texto_numero(passos: i64, casas: u8) -> String {
     )
 }
 
-/// Micrômetros como milímetros no comentário: sem casas quando é inteiro.
+/// Micrômetros como milímetros no comentário e nas mensagens: sem zeros à direita.
 fn mm_texto(um: i64) -> String {
     let sinal = if um < 0 { "-" } else { "" };
     let n = um.unsigned_abs();
     if n.is_multiple_of(1000) {
         format!("{sinal}{}", n / 1000)
     } else {
-        format!("{sinal}{}.{:03}", n / 1000, n % 1000)
+        let texto = format!("{sinal}{}.{:03}", n / 1000, n % 1000);
+        texto.trim_end_matches('0').to_owned()
     }
 }
 
@@ -671,6 +735,8 @@ fn mm_texto(um: i64) -> String {
 fn limpar_texto(texto: &str) -> String {
     let limpo: String = texto
         .chars()
+        // Acento solto (o "a" seguido do til, como alguns sistemas gravam): some, sem virar espaço.
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
         .map(sem_acento)
         .map(|c| {
             if c.is_ascii_alphanumeric() || " .,:+-_/".contains(c) {
@@ -792,7 +858,7 @@ mod testes {
     fn mm_do_comentario_sem_casas_quando_inteiro() {
         assert_eq!(mm_texto(2_750_000), "2750");
         assert_eq!(mm_texto(18_000), "18");
-        assert_eq!(mm_texto(2_750_500), "2750.500");
+        assert_eq!(mm_texto(2_750_500), "2750.5");
         assert_eq!(mm_texto(-1_000), "-1");
     }
 
@@ -802,6 +868,8 @@ mod testes {
         assert_eq!(limpar_texto("MDF\nG0 Z-99"), "MDF G0 Z-99");
         assert_eq!(limpar_texto("a/b+c_d:e,f.g-h"), "a/b+c_d:e,f.g-h");
         assert_eq!(limpar_texto("  \t  "), "");
+        assert_eq!(limpar_texto("Ac\u{327}a\u{303}o"), "Acao");
+        assert_eq!(limpar_texto("100% [#1=2] $!&*"), "100 1 2");
     }
 
     #[test]

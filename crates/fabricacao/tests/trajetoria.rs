@@ -391,7 +391,9 @@ fn peca_pequena_com_pele_deixa_fundo_e_solta_numa_volta_leve() {
     assert_eq!(ops.len(), 2, "contorno e soltar a pele");
     assert_eq!(ops[0].tipo, TipoDeOperacao::Contorno);
     assert_eq!(ops[1].tipo, TipoDeOperacao::SoltarPele);
-    assert_eq!(fundo_da_operacao(ops[0]), um(-17.5), "a pele fica de 1 mm");
+    // A pele de 1 mm fica presa à chapa: a primeira volta para em 18 - 1 = 17 mm. (Antes da correção
+    // da revisão B5 parava em 17,5, e a peça ficava presa só por 0,5 mm: pele menos o passar.)
+    assert_eq!(fundo_da_operacao(ops[0]), um(-17.0), "a pele fica de 1 mm");
     assert_eq!(
         fundo_da_operacao(ops[1]),
         um(-18.5),

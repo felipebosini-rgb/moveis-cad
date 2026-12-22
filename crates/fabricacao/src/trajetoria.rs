@@ -286,17 +286,17 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
             }
             let ops = furos_da_peca(&ctx, &colocada).and_then(|mut ops| {
                 ops.append(&mut rebaixos_e_rasgos_da_peca(&ctx, &colocada)?);
-                let (mut contorno, pequena_sem_pele) = contorno_da_peca(&ctx, &colocada)?;
+                let (mut contorno, sem_pele) = contorno_da_peca(&ctx, &colocada)?;
                 ops.append(&mut contorno);
-                Ok((ops, pequena_sem_pele))
+                Ok((ops, sem_pele))
             });
             match ops {
-                Ok((ops, pequena_sem_pele)) => {
-                    if pequena_sem_pele {
+                Ok((ops, sem_pele)) => {
+                    if let Some(motivo) = sem_pele {
                         verificacoes.push(aviso_da_trajetoria(
                             "FB020",
                             format!(
-                                "peça {}: pequena (menos de {} cm²) e sem pele: o vácuo segura pouco e a peça pode sair do lugar ao soltar o contorno",
+                                "peça {}: pequena (menos de {} cm²) {motivo}: o vácuo segura pouco e a peça pode sair do lugar ao soltar o contorno",
                                 peca.numero, corte.area_da_peca_pequena
                             ),
                         ));
@@ -581,8 +581,13 @@ fn recortes_da_peca(c: &Colocada) -> Vec<Vec<Ponto>> {
 
 /// O contorno da peça e os recortes internos. O contorno é o retângulo menos os recortes de borda
 /// (booleana), deslocado um raio para fora. Cada recorte interno tem o próprio caminho, um raio
-/// para dentro dele. Peça pequena com pele: o contorno deixa a pele e uma volta leve a solta.
-fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<(Vec<Operacao>, bool), ErroTrajetoria> {
+/// para dentro dele. Peça pequena com pele: a primeira volta para em `espessura - pele` (a pele
+/// fica presa à chapa) e uma volta leve, até o fundo, a solta. Se a pele não é menor que a chapa,
+/// a peça sai sem pele, e o motivo vem no segundo valor (`FB020`).
+fn contorno_da_peca(
+    ctx: &Ctx,
+    c: &Colocada,
+) -> Result<(Vec<Operacao>, Option<String>), ErroTrajetoria> {
     let prof = ctx.espessura + ctx.passar();
     let pele = i64::from(ctx.corte.pele.um());
     let peca = c.peca.numero.clone();
@@ -611,37 +616,74 @@ fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<(Vec<Operacao>, bool), Er
 
     let pequena =
         ctx.corte.area_da_peca_pequena > 0 && area_cm2 < f64::from(ctx.corte.area_da_peca_pequena);
-    let mut ops = if pequena && pele > 0 {
-        vec![
-            contorno::operacao(
+    let espessura = ctx.espessura;
+    let (mut ops, sem_pele) = if pequena && pele == 0 {
+        (
+            vec![contorno::operacao(
                 ctx,
                 TipoDeOperacao::Contorno,
                 ferramenta,
                 &peca,
                 &laco,
                 0,
-                prof - pele,
-            ),
-            contorno::operacao(
+                prof,
+            )],
+            Some("sem pele".to_owned()),
+        )
+    } else if pequena && pele >= espessura {
+        (
+            vec![contorno::operacao(
                 ctx,
-                TipoDeOperacao::SoltarPele,
+                TipoDeOperacao::Contorno,
                 ferramenta,
                 &peca,
                 &laco,
-                prof - pele,
+                0,
                 prof,
-            ),
-        ]
+            )],
+            Some(format!(
+                "com pele de {} mm, que não é menor que a chapa de {} mm (sai sem pele)",
+                mm(pele),
+                mm(espessura)
+            )),
+        )
+    } else if pequena && pele > 0 {
+        (
+            vec![
+                contorno::operacao(
+                    ctx,
+                    TipoDeOperacao::Contorno,
+                    ferramenta,
+                    &peca,
+                    &laco,
+                    0,
+                    espessura - pele,
+                ),
+                contorno::operacao(
+                    ctx,
+                    TipoDeOperacao::SoltarPele,
+                    ferramenta,
+                    &peca,
+                    &laco,
+                    espessura - pele,
+                    prof,
+                ),
+            ],
+            None,
+        )
     } else {
-        vec![contorno::operacao(
-            ctx,
-            TipoDeOperacao::Contorno,
-            ferramenta,
-            &peca,
-            &laco,
-            0,
-            prof,
-        )]
+        (
+            vec![contorno::operacao(
+                ctx,
+                TipoDeOperacao::Contorno,
+                ferramenta,
+                &peca,
+                &laco,
+                0,
+                prof,
+            )],
+            None,
+        )
     };
     for interno in &internos {
         let area_miolo_cm2 = contorno::poligono(interno).area().abs() / 100.0;
@@ -685,7 +727,7 @@ fn contorno_da_peca(ctx: &Ctx, c: &Colocada) -> Result<(Vec<Operacao>, bool), Er
             prof,
         ));
     }
-    Ok((ops, pequena && pele == 0))
+    Ok((ops, sem_pele))
 }
 
 /// Ponto da peça (mm) levado à chapa inteira, em mm.

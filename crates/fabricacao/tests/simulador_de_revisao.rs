@@ -330,3 +330,69 @@ fn rampa_que_acaba_perto_do_inicio_do_arco_nao_vira_volta_inteira() {
         exige_limpo(&format!("peça {c} x {l} com rampa {rampa}"), &pr, &p);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// B5: a pele é o fundo que fica preso à chapa; a primeira volta vai até `espessura - pele`.
+// ---------------------------------------------------------------------------------------------
+
+/// Menor `z` (µm) dos movimentos de operações do tipo `tipo`.
+fn fundo_do_tipo(t: &Trajetorias, tipo: fabricacao::trajetoria::TipoDeOperacao) -> Option<i64> {
+    t.chapas
+        .iter()
+        .flat_map(|c| &c.operacoes)
+        .filter(|o| o.tipo == tipo)
+        .flat_map(|o| &o.movimentos)
+        .map(|m| match *m {
+            fabricacao::trajetoria::Movimento::Rapido { z, .. }
+            | fabricacao::trajetoria::Movimento::Corte { z, .. }
+            | fabricacao::trajetoria::Movimento::Arco { z, .. } => z,
+        })
+        .min()
+}
+
+#[test]
+fn pele_deixa_a_espessura_dela_presa_a_chapa() {
+    // Chapa de 18 com passar de 0,5 e pele de 0,5: a primeira volta vai a 17,5 mm e a volta leve, a
+    // 18,5 mm. Sobram 0,5 mm presos (a pele). A revisão achou a peça solta, com pele de 0,0 mm.
+    let pr = uma(vec![], 150.0, 100.0, 18.0);
+    let p = com(perfil(), |p| {
+        let c = corte(p);
+        c.area_da_peca_pequena = 400;
+        c.pele = mm(0.5);
+        c.passar_da_chapa = mm(0.5);
+    });
+    let t = trajetorias_do_projeto(&pr, &p);
+    assert!(!t.chapas.is_empty(), "{:?}", erros(&t));
+    let primeira = fundo_do_tipo(&t, fabricacao::trajetoria::TipoDeOperacao::Contorno);
+    assert_eq!(primeira, Some(-17_500), "a primeira volta para na pele");
+    let leve = fundo_do_tipo(&t, fabricacao::trajetoria::TipoDeOperacao::SoltarPele);
+    assert_eq!(leve, Some(-18_500), "a volta leve passa a chapa");
+    exige_limpo("peça pequena com pele de 0,5", &pr, &p);
+}
+
+#[test]
+fn pele_que_nao_e_menor_que_a_chapa_sai_sem_pele_com_fb020() {
+    // Chapa de 3: a pele de 3 ou de 5 mm não deixa nada preso. A peça sai sem pele, com o aviso.
+    for pele in [3.0, 5.0] {
+        let pr = uma(vec![], 150.0, 100.0, 3.0);
+        let p = com(perfil(), |p| {
+            let c = corte(p);
+            c.area_da_peca_pequena = 400;
+            c.pele = mm(pele);
+        });
+        let t = trajetorias_do_projeto(&pr, &p);
+        assert!(!t.chapas.is_empty(), "pele {pele}: {:?}", erros(&t));
+        let aviso = t
+            .verificacoes
+            .iter()
+            .find(|v| v.codigo == "FB020")
+            .unwrap_or_else(|| panic!("pele {pele}: sem FB020"));
+        assert!(aviso.mensagem.contains("pele"), "{}", aviso.mensagem);
+        assert_eq!(
+            fundo_do_tipo(&t, fabricacao::trajetoria::TipoDeOperacao::SoltarPele),
+            None,
+            "pele {pele}: não há volta leve"
+        );
+        exige_limpo(&format!("chapa de 3 com pele {pele}"), &pr, &p);
+    }
+}

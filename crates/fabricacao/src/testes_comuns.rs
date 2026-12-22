@@ -251,5 +251,6 @@ pub fn cadastro_de_maquina() -> crate::maquina::ConfigMaquina {
             },
         ],
         corte: None,
+        gcode: None,
     }
 }

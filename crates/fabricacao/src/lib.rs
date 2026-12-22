@@ -19,11 +19,13 @@
 //! - [`perfis_da_empresa`]: catálogo de perfis (de fábrica + da empresa, em disco).
 //! - [`sessao_de_exportacao`]: a lógica da tela de exportação.
 //! - [`exportar`]: roda as travas, gera os arquivos e grava a pasta sem sobrescrever.
+//! - [`gcode`]: o programa G-code de cada chapa, no dialeto do cadastro da máquina (ponto de partida, não validado).
 
 pub(crate) mod code128;
 pub mod dxf;
 pub mod etiquetas;
 pub mod exportar;
+pub mod gcode;
 pub mod lista;
 pub mod maquina;
 pub(crate) mod nesting;

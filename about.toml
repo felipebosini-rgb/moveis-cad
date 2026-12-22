@@ -3,10 +3,18 @@
 
 # Licenças que podem entrar no programa. Uma biblioteca com licença fora desta lista faz o
 # cargo-about falhar (por causa do --fail no gerar.py), e o arquivo não sai. Pelo CLAUDE.md, GPL,
-# LGPL e AGPL não entram. Em "A OR B", basta uma das duas ser aceita. MPL-2.0 foi aprovada caso a
-# caso (acadrust e ifc-lite). "LicenseRef-Slint-Royalty-free-2.0" é a licença do Slint, que não
-# traz arquivo de licença no pacote publicado (o texto dela vai no avisos-fixos.txt).
-accepted = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Zlib", "ISC", "Unlicense", "BSL-1.0", "CC0-1.0", "Unicode-3.0", "MPL-2.0", "LicenseRef-Slint-Royalty-free-2.0"]
+# LGPL e AGPL não entram. MPL-2.0 foi aprovada caso a caso (acadrust e ifc-lite).
+#
+# A ORDEM IMPORTA. Quando uma biblioteca tem licença "A OR B", o cargo-about usa a primeira das
+# duas que aparece nesta lista. Por isso Apache-2.0 e Unlicense vêm antes de MIT: a Apache-2.0 não
+# exige o aviso de copyright dentro do programa (só o texto da licença e o NOTICE, se houver), e a
+# MIT exige. Assim, uma biblioteca "MIT OR Apache-2.0" sai como Apache-2.0 e não obriga a levar o
+# copyright dela, e o texto completo da Apache-2.0 vai no arquivo. As bibliotecas que só têm MIT
+# continuam sob MIT, com o aviso de copyright dentro do arquivo gerado.
+#
+# "LicenseRef-Slint-Royalty-free-2.0" é a licença do Slint. O pacote publicado traz o texto em
+# LICENSES/, mas o cargo-about não o acha; o texto completo vai no avisos-fixos.txt.
+accepted = ["Apache-2.0", "Unlicense", "BSL-1.0", "CC0-1.0", "0BSD", "MIT", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "ISC", "Unicode-3.0", "MPL-2.0", "LicenseRef-Slint-Royalty-free-2.0"]
 
 # Só o alvo do instalador e do programa para Windows de 64 bits. Dependência que só existe em
 # outra plataforma não entra na lista.

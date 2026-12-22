@@ -1,16 +1,22 @@
-"""Testes do gerar.py: só biblioteca padrão, e sem chamar o cargo.
+"""Testes do gerar.py: só biblioteca padrão. Nenhum teste chama o cargo ou o rustc de verdade.
 
 Rodar a partir da raiz do repositório:
   python3 -I -m unittest discover -s scripts/licencas -p "test_*.py"
 
-As funções testadas recebem texto pronto (o cargo-about não roda aqui). O único teste que lê
-arquivos do repositório confere se os avisos fixos citam as versões do Cargo.lock e se os textos
-de terceiros existem.
+As funções de texto são testadas com texto pronto. Os testes de principal() usam um cargo e um
+rustc falsos (um pequeno programa Python no lugar do comando). Os testes que leem arquivos do
+repositório conferem os avisos fixos contra o Cargo.lock e a existência dos textos de terceiros.
 """
 
+import contextlib
 import importlib.util
+import io
+import os
+import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name("gerar.py")
 
@@ -28,12 +34,26 @@ version = "33.0.0"
 [[package]]
 name = "ifc-lite-geometry"
 version = "33.0.0"
+
+[[package]]
+name = "Slint"
+version = "1.19.1"
 """
 
-AVISOS_EXEMPLO = """
-Biblioteca acadrust 0.6.9 (https://github.com/hakanaktt/acadrust), usada sem alteração.
-Também ifc-lite-core 33.0.0 e ifc-lite-geometry 33.0.0.
-"""
+
+
+def conjunto_de_versoes(versoes_do_lock=None):
+    """Avisos e Cargo.lock de exemplo que citam e trazem todas as bibliotecas com versão citada, na
+    versão 1.2.3. `versoes_do_lock` troca a versão de algum pacote só no Cargo.lock."""
+    extra = versoes_do_lock or {}
+    citadas, pacotes = [], []
+    for nome in gerar.BIBLIOTECAS_COM_VERSAO_CITADA:
+        citadas.append(f"Biblioteca {nome} 1.2.3 (exemplo).")
+        nome_no_lock = nome.capitalize() if nome == "slint" else nome
+        pacotes.append(
+            f'[[package]]\nname = "{nome_no_lock}"\nversion = "{extra.get(nome, "1.2.3")}"\n'
+        )
+    return "\n".join(citadas), "version = 4\n\n" + "\n".join(pacotes)
 
 
 def carregar_modulo_script():
@@ -44,6 +64,26 @@ def carregar_modulo_script():
 
 
 gerar = carregar_modulo_script()
+
+
+def lista_do_programa(sem=()):
+    """Texto no formato do cargo-about com os nomes obrigatórios do programa (menos os de `sem`)."""
+    linhas = ["Bibliotecas que usam esta licença:"]
+    for nome in gerar.NOMES_NO_PROGRAMA:
+        if nome not in sem:
+            linhas.append(f"- {nome} 1.0.0")
+            linhas.append("  Endereço: https://exemplo.invalid/" + nome)
+    return "\n".join(linhas)
+
+
+def bloco_licenca(nome_licenca, bibliotecas, texto="Permissão de uso."):
+    """Um bloco do cargo-about: título, lista de bibliotecas e o texto da licença."""
+    lista = "\n".join(f"- {nome} 1.0.0" for nome in bibliotecas)
+    return (
+        "=" * 80
+        + f"\nLicença: {nome_licenca}\n\nBibliotecas que usam esta licença:\n{lista}\n\n"
+        + f"Texto da licença:\n\n{texto}\n"
+    )
 
 
 class TestMontagem(unittest.TestCase):
@@ -60,33 +100,64 @@ class TestMontagem(unittest.TestCase):
         self.assertTrue(texto.endswith("corpo"))
 
 
-class TestCopyright(unittest.TestCase):
-    def test_troca_o_copyright_vazio_pelo_texto_com_autores(self):
-        entrada = "MIT License\n\nCopyright (c) <year> <copyright holders>\n\nPermission..."
-        saida = gerar.trocar_copyright(entrada)
-        self.assertIn("Copyright (c) os autores listados acima", saida)
-        self.assertNotIn("<copyright holders>", saida)
+class TestCopyrightGenerico(unittest.TestCase):
+    def test_bloco_de_biblioteca_coberta_leva_a_linha_de_aviso_fixo(self):
+        bloco = bloco_licenca("MIT License (MIT)", ["libm", "taffy"], f"MIT\n\n{gerar.COPYRIGHT_VAZIO}")
+        saida = gerar.conferir_copyright_generico(bloco, "Bibliotecas do programa")
+        self.assertIn(gerar.COPYRIGHT_VAZIO, saida)
+        self.assertIn(gerar.LINHA_DE_AVISO_FIXO, saida)
+        self.assertLess(saida.index("Texto da licença:"), saida.index(gerar.LINHA_DE_AVISO_FIXO))
 
-    def test_deixa_copyright_com_nome_do_autor(self):
-        entrada = "Copyright (c) 2021 Albert Domenech"
-        self.assertEqual(gerar.trocar_copyright(entrada), entrada)
-
-
-class TestNomesObrigatorios(unittest.TestCase):
-    def test_passa_quando_todos_os_nomes_estao_no_texto(self):
-        texto = " ".join(gerar.NOMES_OBRIGATORIOS)
-        gerar.conferir_nomes(texto)
-
-    def test_falha_quando_falta_um_nome_e_diz_qual(self):
-        texto = " ".join(n for n in gerar.NOMES_OBRIGATORIOS if n != "wgpu")
+    def test_falha_quando_biblioteca_fora_da_lista_tem_copyright_generico(self):
+        bloco = bloco_licenca("MIT License (MIT)", ["libm", "biblioteca-nova"], gerar.COPYRIGHT_VAZIO)
         with self.assertRaises(gerar.ErroDeLicencas) as contexto:
-            gerar.conferir_nomes(texto)
+            gerar.conferir_copyright_generico(bloco, "Bibliotecas do instalador")
+        self.assertIn("biblioteca-nova", str(contexto.exception))
+        self.assertIn("Bibliotecas do instalador", str(contexto.exception))
+
+    def test_falha_quando_o_marcador_de_ano_aparece_sem_lista_de_nomes(self):
+        bloco = "=" * 80 + "\nLicença: MIT\n\nTexto da licença:\n\n<year>\n"
+        with self.assertRaises(gerar.ErroDeLicencas):
+            gerar.conferir_copyright_generico(bloco, "Bibliotecas do programa")
+
+    def test_bloco_com_copyright_do_autor_passa_sem_mudanca(self):
+        bloco = bloco_licenca("MIT License (MIT)", ["ufbx"], "Copyright (c) 2023 Bruce Mitchener")
+        self.assertEqual(gerar.conferir_copyright_generico(bloco, "Bibliotecas do programa"), bloco)
+
+    def test_divide_os_blocos_pela_linha_de_licenca(self):
+        texto = bloco_licenca("MIT License (MIT)", ["libm"], gerar.COPYRIGHT_VAZIO) + bloco_licenca(
+            "Apache License 2.0 (Apache-2.0)", ["serde_json"], "Apache"
+        )
+        saida = gerar.conferir_copyright_generico(texto, "Bibliotecas do programa")
+        self.assertEqual(saida.count(gerar.LINHA_DE_AVISO_FIXO), 1)
+        self.assertIn("Licença: Apache License 2.0", saida)
+
+
+class TestBibliotecasDoPrograma(unittest.TestCase):
+    def test_passa_quando_todas_as_obrigatorias_sao_itens_da_lista(self):
+        gerar.conferir_bibliotecas_do_programa(lista_do_programa())
+
+    def test_falha_quando_a_acadrust_nao_esta_na_lista_do_programa(self):
+        with self.assertRaises(gerar.ErroDeLicencas) as contexto:
+            gerar.conferir_bibliotecas_do_programa(lista_do_programa(sem=("acadrust",)))
+        self.assertIn("acadrust", str(contexto.exception))
+
+    def test_nome_citado_fora_da_lista_nao_conta(self):
+        texto = lista_do_programa(sem=("wgpu",)) + "\nwgpu aparece num comentário, não como item.\n"
+        with self.assertRaises(gerar.ErroDeLicencas) as contexto:
+            gerar.conferir_bibliotecas_do_programa(texto)
         self.assertIn("wgpu", str(contexto.exception))
 
-    def test_falha_quando_falta_a_licenca_da_fonte(self):
-        texto = " ".join(n for n in gerar.NOMES_OBRIGATORIOS if n != "SIL OPEN FONT LICENSE")
-        with self.assertRaises(gerar.ErroDeLicencas):
-            gerar.conferir_nomes(texto)
+
+class TestNomesNoArquivo(unittest.TestCase):
+    def test_passa_quando_todos_os_textos_fixos_estao_no_arquivo(self):
+        gerar.conferir_nomes_no_arquivo(" ".join(gerar.NOMES_NO_ARQUIVO))
+
+    def test_falha_quando_falta_a_licenca_da_fonte_e_diz_qual(self):
+        texto = " ".join(n for n in gerar.NOMES_NO_ARQUIVO if n != "SIL OPEN FONT LICENSE")
+        with self.assertRaises(gerar.ErroDeLicencas) as contexto:
+            gerar.conferir_nomes_no_arquivo(texto)
+        self.assertIn("SIL OPEN FONT LICENSE", str(contexto.exception))
 
 
 class TestVersoes(unittest.TestCase):
@@ -95,26 +166,102 @@ class TestVersoes(unittest.TestCase):
         self.assertEqual(versoes["acadrust"], {"0.6.9"})
         self.assertEqual(versoes["ifc-lite-geometry"], {"33.0.0"})
 
-    def test_passa_quando_as_versoes_citadas_batem_com_o_lock(self):
-        gerar.conferir_versoes(AVISOS_EXEMPLO, LOCK_EXEMPLO)
+    def test_passa_quando_todas_as_versoes_citadas_batem_com_o_lock(self):
+        avisos, lock = conjunto_de_versoes()
+        gerar.conferir_versoes(avisos, lock)
+
+    def test_nome_do_lock_com_maiuscula_bate_com_o_aviso_em_minuscula(self):
+        # O Slint está no lock como "Slint" e nos avisos como "Slint 1.2.3": não diferencia maiúscula.
+        avisos, lock = conjunto_de_versoes()
+        self.assertIn("Slint", lock)
+        gerar.conferir_versoes(avisos, lock)
 
     def test_falha_quando_a_versao_diverge_do_lock(self):
-        lock_novo = LOCK_EXEMPLO.replace('version = "0.6.9"', 'version = "0.7.0"')
+        avisos, lock = conjunto_de_versoes({"acadrust": "0.7.0"})
         with self.assertRaises(gerar.ErroDeLicencas) as contexto:
-            gerar.conferir_versoes(AVISOS_EXEMPLO, lock_novo)
-        self.assertIn("acadrust 0.6.9", str(contexto.exception))
+            gerar.conferir_versoes(avisos, lock)
+        self.assertIn("acadrust 1.2.3", str(contexto.exception))
         self.assertIn("0.7.0", str(contexto.exception))
 
-    def test_falha_quando_um_aviso_nao_cita_a_versao(self):
-        avisos_sem_geometria = AVISOS_EXEMPLO.replace("ifc-lite-geometry 33.0.0", "")
+    def test_falha_quando_a_versao_do_slint_muda_no_lock(self):
+        avisos, lock = conjunto_de_versoes({"slint": "1.20.0"})
         with self.assertRaises(gerar.ErroDeLicencas) as contexto:
-            gerar.conferir_versoes(avisos_sem_geometria, LOCK_EXEMPLO)
+            gerar.conferir_versoes(avisos, lock)
+        self.assertIn("slint 1.2.3", str(contexto.exception))
+
+    def test_falha_quando_um_aviso_nao_cita_a_versao(self):
+        avisos, lock = conjunto_de_versoes()
+        avisos_sem_geometria = avisos.replace("ifc-lite-geometry 1.2.3", "")
+        with self.assertRaises(gerar.ErroDeLicencas) as contexto:
+            gerar.conferir_versoes(avisos_sem_geometria, lock)
         self.assertIn("ifc-lite-geometry", str(contexto.exception))
 
     def test_falha_quando_a_biblioteca_nem_esta_no_lock(self):
-        lock_sem_acadrust = LOCK_EXEMPLO.replace('name = "acadrust"', 'name = "outra"')
+        avisos, lock = conjunto_de_versoes()
+        lock_sem_acadrust = lock.replace('name = "acadrust"', 'name = "outra"')
         with self.assertRaises(gerar.ErroDeLicencas):
-            gerar.conferir_versoes(AVISOS_EXEMPLO, lock_sem_acadrust)
+            gerar.conferir_versoes(avisos, lock_sem_acadrust)
+
+
+class TestTextoDeHtml(unittest.TestCase):
+    def test_tira_o_que_nao_e_texto_e_mantem_o_pre(self):
+        html_pequeno = (
+            "<!DOCTYPE html><html><head><title>Titulo da pagina</title><style>p{color:red}</style></head>"
+            "<body><h1>Copyright &amp; Direitos</h1>"
+            "<p>Primeira   linha\n   continua aqui.</p>"
+            "<pre>  indentado  &lt;tag&gt;\n    segunda</pre>"
+            "<script>alert(1)</script><p>Fim</p></body></html>"
+        )
+        texto = gerar.html_para_texto(html_pequeno)
+        self.assertNotIn("Titulo da pagina", texto)
+        self.assertNotIn("color:red", texto)
+        self.assertNotIn("alert", texto)
+        self.assertIn("Copyright & Direitos", texto)
+        self.assertIn("Primeira linha continua aqui.", texto)
+        self.assertIn("  indentado  <tag>\n    segunda", texto)
+        self.assertTrue(texto.endswith("Fim"))
+        self.assertNotIn("\n\n\n", texto)
+
+
+class TestBibliotecaPadraoDoRust(unittest.TestCase):
+    def test_falha_com_mensagem_clara_quando_o_arquivo_nao_existe(self):
+        with tempfile.TemporaryDirectory() as sysroot:
+            with mock.patch.object(gerar, "subprocess") as subproc:
+                subproc.run.return_value = mock.Mock(returncode=0, stdout=sysroot + "\n")
+                with self.assertRaises(gerar.ErroDeLicencas) as contexto:
+                    gerar.texto_da_biblioteca_padrao(["rustc"])
+        self.assertIn("COPYRIGHT-library.html", str(contexto.exception))
+
+    def test_le_o_arquivo_da_toolchain_em_texto(self):
+        with tempfile.TemporaryDirectory() as sysroot:
+            caminho = Path(sysroot) / gerar.ARQUIVO_COPYRIGHT_RUST
+            caminho.parent.mkdir(parents=True)
+            caminho.write_text("<html><body><p>Biblioteca padrão</p></body></html>", encoding="utf-8")
+            with mock.patch.object(gerar, "subprocess") as subproc:
+                subproc.run.return_value = mock.Mock(returncode=0, stdout=sysroot + "\n")
+                texto = gerar.texto_da_biblioteca_padrao(["rustc"])
+        self.assertEqual(texto, "Biblioteca padrão")
+
+
+class TestComandos(unittest.TestCase):
+    def test_comando_com_varios_pedacos_e_separado_por_espacos(self):
+        with mock.patch.dict(os.environ, {"CARGO": "cargo +1.97"}):
+            self.assertEqual(gerar.comando_cargo(), ["cargo", "+1.97"])
+
+    def test_arquivo_que_existe_vai_inteiro_mesmo_com_espacos(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            caminho = Path(pasta) / "pasta com espaço" / "cargo.exe"
+            caminho.parent.mkdir()
+            caminho.write_bytes(b"")
+            with mock.patch.dict(os.environ, {"CARGO": str(caminho)}):
+                self.assertEqual(gerar.comando_cargo(), [str(caminho)])
+
+    def test_sem_variavel_usa_o_padrao(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CARGO", None)
+            self.assertEqual(gerar.comando_cargo(), ["cargo"])
+            os.environ.pop("RUSTC", None)
+            self.assertEqual(gerar.comando_rustc(), ["rustc"])
 
 
 class TestArquivos(unittest.TestCase):
@@ -135,6 +282,122 @@ class TestArquivos(unittest.TestCase):
                 self.assertTrue(caminho.is_file(), caminho)
         for _, caminho in gerar.TEXTOS_DE_TERCEIROS:
             self.assertTrue(caminho.is_file(), caminho)
+
+    def test_timeout_do_cargo_about_e_de_dez_minutos(self):
+        self.assertEqual(gerar.TIMEOUT_SEGUNDOS, 600)
+
+
+# Um cargo falso: responde ao "about --version" e ao "about generate". O modo vem da variável
+# FAKE_CARGO_MODO ("ok", "sem_acadrust", "falha" ou "copyright_generico"). Não chama o cargo de verdade.
+CODIGO_CARGO_FALSO = r'''
+import os, sys
+args = sys.argv[1:]
+modo = os.environ.get("FAKE_CARGO_MODO", "ok")
+if args[:2] == ["about", "--version"]:
+    print("cargo-about 0.9.3")
+    sys.exit(0)
+if args[:2] == ["about", "generate"]:
+    if modo == "falha":
+        print("erro simulado do cargo about", file=sys.stderr)
+        sys.exit(3)
+    manifesto = args[args.index("-m") + 1]
+    saida = args[args.index("-o") + 1]
+    nomes = [n for n in os.environ["FAKE_NOMES"].split(",") if n]
+    if "instalador" in manifesto:
+        nomes = ["libm"]
+    if modo == "sem_acadrust" and "instalador" not in manifesto:
+        nomes = [n for n in nomes if n != "acadrust"]
+    texto = "Resumo por licença:\n\n================\nLicença: Apache License 2.0 (Apache-2.0)\n\n"
+    texto += "Bibliotecas que usam esta licença:\n" + "".join(f"- {n} 1.0.0\n" for n in nomes)
+    texto += "\nTexto da licença:\n\nApache\n"
+    if modo == "copyright_generico":
+        texto += "\n================\nLicença: MIT License (MIT)\n\nBibliotecas que usam esta licença:\n- sem-aviso 2.0.0\n\nTexto da licença:\n\nMIT License\n\nCopyright (c) <year> <copyright holders>\n"
+    with open(saida, "w", encoding="utf-8") as arquivo:
+        arquivo.write(texto)
+    sys.exit(0)
+sys.exit(1)
+'''
+
+# Um rustc falso: imprime o sysroot que o teste preparou em FAKE_SYSROOT.
+CODIGO_RUSTC_FALSO = r'''
+import os, sys
+if sys.argv[1:3] == ["--print", "sysroot"]:
+    print(os.environ["FAKE_SYSROOT"])
+    sys.exit(0)
+sys.exit(1)
+'''
+
+
+class TestPrincipalComFerramentasFalsas(unittest.TestCase):
+    def setUp(self):
+        self.pasta = tempfile.TemporaryDirectory()
+        self.sysroot = Path(self.pasta.name) / "sysroot"
+        copia = self.sysroot / gerar.ARQUIVO_COPYRIGHT_RUST
+        copia.parent.mkdir(parents=True)
+        copia.write_text("<html><body><p>Copyright da biblioteca padrão.</p></body></html>", encoding="utf-8")
+        self.saida = Path(self.pasta.name) / "LICENCAS.txt"
+        todos = ",".join(gerar.NOMES_NO_PROGRAMA)
+        self.ambiente = {"FAKE_NOMES": todos, "FAKE_SYSROOT": str(self.sysroot), "FAKE_CARGO_MODO": "ok"}
+        self.cargo = [sys.executable, "-I", "-c", CODIGO_CARGO_FALSO]
+        self.rustc = [sys.executable, "-I", "-c", CODIGO_RUSTC_FALSO]
+
+    def tearDown(self):
+        self.pasta.cleanup()
+
+    def rodar(self, modo="ok", nomes=None, cargo=None):
+        ambiente = dict(self.ambiente, FAKE_CARGO_MODO=modo)
+        if nomes is not None:
+            ambiente["FAKE_NOMES"] = ",".join(nomes)
+        with mock.patch.dict(os.environ, ambiente), \
+                mock.patch.object(gerar, "comando_cargo", return_value=cargo or self.cargo), \
+                mock.patch.object(gerar, "comando_rustc", return_value=self.rustc):
+            saida_padrao, erro = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(saida_padrao), contextlib.redirect_stderr(erro):
+                codigo = gerar.principal(["--saida", str(self.saida)])
+        return codigo, saida_padrao.getvalue(), erro.getvalue()
+
+    def test_caminho_feliz_junta_tudo_e_inclui_a_biblioteca_padrao(self):
+        codigo, _, erro = self.rodar()
+        self.assertEqual(codigo, 0, erro)
+        texto = self.saida.read_text(encoding="utf-8")
+        self.assertIn("BIBLIOTECA PADRÃO DO RUST", texto)
+        self.assertIn("Copyright da biblioteca padrão.", texto)
+        self.assertIn("BIBLIOTECAS DO PROGRAMA", texto)
+        self.assertNotIn("os autores listados acima", texto)
+
+    def test_cargo_about_sem_acadrust_faz_o_script_falhar(self):
+        codigo, _, erro = self.rodar(modo="sem_acadrust")
+        self.assertEqual(codigo, 1)
+        self.assertIn("acadrust", erro)
+        self.assertNotIn("Traceback", erro)
+        self.assertFalse(self.saida.exists())
+
+    def test_cargo_about_com_falha_mostra_a_saida_e_para(self):
+        codigo, _, erro = self.rodar(modo="falha")
+        self.assertEqual(codigo, 1)
+        self.assertIn("o cargo about falhou", erro)
+        self.assertIn("erro simulado do cargo about", erro)
+        self.assertNotIn("Traceback", erro)
+
+    def test_cargo_ausente_diz_como_instalar(self):
+        with mock.patch.dict(os.environ, {"CARGO": "cargo-que-nao-existe-xyz"}):
+            saida_padrao, erro = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(saida_padrao), contextlib.redirect_stderr(erro):
+                codigo = gerar.principal(["--saida", str(self.saida)])
+        self.assertEqual(codigo, 1)
+        self.assertIn("não encontrei o cargo", erro.getvalue())
+        self.assertNotIn("Traceback", erro.getvalue())
+
+    def test_copyright_generico_de_biblioteca_fora_da_lista_faz_falhar(self):
+        codigo, _, erro = self.rodar(modo="copyright_generico")
+        self.assertEqual(codigo, 1)
+        self.assertIn("sem-aviso", erro)
+
+    def test_rustc_sem_o_arquivo_faz_falhar_com_mensagem(self):
+        self.ambiente["FAKE_SYSROOT"] = str(Path(self.pasta.name) / "vazio")
+        codigo, _, erro = self.rodar()
+        self.assertEqual(codigo, 1)
+        self.assertIn("COPYRIGHT-library.html", erro)
 
 
 if __name__ == "__main__":

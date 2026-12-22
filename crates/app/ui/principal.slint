@@ -283,6 +283,17 @@ export component Janela inherits Window {
     // Edição do móvel: a elevação frontal toma a metade esquerda da área de vistas (no lugar da
     // Planta) e o 3D, a direita. As abas Planta/3D e o Dividir ficam desabilitados.
     in property <bool> edicao-ativa;
+    // Modo de edição do modelo livre (faixa "Editando: <nome>" e a marca do cursor sobre a vista).
+    in property <bool> livre-editando;
+    in property <string> livre-nome;
+    in property <bool> livre-marca-visivel;
+    in property <length> livre-marca-x;
+    in property <length> livre-marca-y;
+    in property <int> livre-marca-forma;
+    in property <color> livre-marca-cor;
+    in property <string> livre-marca-rotulo;
+    in property <bool> livre-marca-rotulo-a-esquerda;
+    callback concluir-edicao-livre();
     in property <bool> pode-editar-movel;
     in property <image> elevacao-textura;
     in property <[string]> elevacao-trechos;
@@ -1810,6 +1821,39 @@ export component Janela inherits Window {
                         height: parent.height;
                     }
 
+
+                    if root.livre-marca-visivel : Rectangle {
+                        x: root.livre-marca-x;
+                        y: root.livre-marca-y;
+                        width: 0px;
+                        height: 0px;
+                        if root.livre-marca-forma != 2 : Rectangle {
+                            x: -6px;
+                            y: -6px;
+                            width: 12px;
+                            height: 12px;
+                            background: root.livre-marca-cor;
+                            border-width: 2px;
+                            border-color: #ffffff;
+                            border-radius: root.livre-marca-forma == 0 ? 6px : 0px;
+                        }
+                        if root.livre-marca-forma == 2 : Path {
+                            x: -7px;
+                            y: -7px;
+                            width: 14px;
+                            height: 14px;
+                            commands: "M 7 0 L 14 7 L 7 14 L 0 7 Z";
+                            fill: root.livre-marca-cor;
+                            stroke: #ffffff;
+                            stroke-width: 1.5px;
+                        }
+                        RotuloSobreAVista {
+                            x: root.livre-marca-rotulo-a-esquerda ? -self.width - 10px : 10px;
+                            y: -16px;
+                            texto: root.livre-marca-rotulo;
+                        }
+                    }
+
                     foco := FocusScope {
                         init => { self.focus(); }
                         key-pressed(evento) => {
@@ -1836,6 +1880,47 @@ export component Janela inherits Window {
                             scroll-event(ev) => {
                                 root.roda(ev.delta-y / 1px, toque.mouse-x / 1phx, toque.mouse-y / 1phx);
                                 accept
+                            }
+                        }
+                    }
+
+                    if root.livre-editando : Rectangle {
+                        x: 12px;
+                        y: 46px;
+                        height: 36px;
+                        // Limitada também pela largura da vista (a vista dividida é metade da tela): o nome corta, e o
+                        // Concluir fica inteiro na tela (N7).
+                        width: min(parent.width - 24px, faixa-livre-linha.preferred-width + 24px);
+                        background: Paleta.papel;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Paleta.borda-forte;
+                        // Centrada na faixa (36 px): o texto e o botão (28 px) ficam na mesma linha, com a mesma folga em cima
+                        // e embaixo. Sem o `y`, o layout ficava colado no topo e o botão subia.
+                        faixa-livre-linha := HorizontalLayout {
+                            // Altura fixa do botão: sem ela o layout ocupava a faixa toda e o botão (sem altura de
+                            // layout) ficava colado em cima.
+                            height: 28px;
+                            y: (parent.height - self.height) / 2;
+                            padding-left: 12px;
+                            padding-right: 6px;
+                            spacing: 12px;
+                            alignment: center;
+                            // Nome longo: a faixa tem largura máxima e o nome corta com reticências (M10), para não
+                            // cobrir os botões da vista.
+                            Text {
+                                text: "Editando: " + root.livre-nome;
+                                font-size: 14px;
+                                color: Paleta.texto;
+                                vertical-alignment: center;
+                                max-width: 440px;
+                                wrap: no-wrap;
+                                overflow: elide;
+                            }
+                            Botao {
+                                altura: 28px;
+                                texto: "Concluir (Esc)";
+                                clicado => { root.concluir-edicao-livre(); }
                             }
                         }
                     }

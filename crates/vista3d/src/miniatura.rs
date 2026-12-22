@@ -224,6 +224,7 @@ fn desenhar_cru_com(
             modo: ModoVista::Realista,
             selecionados: &[],
             anotacoes: &[],
+            destaques: &[],
             fundo: FUNDO_MAQUETE,
             realista: Some(ceu),
         },

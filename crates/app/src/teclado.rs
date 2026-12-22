@@ -114,7 +114,7 @@ pub enum Tecla {
     Outra,
 }
 
-fn tecla_do_slint(k: Key) -> char {
+pub(crate) fn tecla_do_slint(k: Key) -> char {
     char::from(k)
 }
 
@@ -227,6 +227,9 @@ pub struct EstadoDaTela {
     pub fita_ativa: bool,
 }
 
+// Só os testes e as capturas (`prancha_teste`, compilada com `debug_assertions`) usam esta constante.
+// Fora deles, na release, o aviso de código morto quebraria o `-D warnings`.
+#[cfg(any(test, debug_assertions))]
 impl EstadoDaTela {
     /// Nada aberto, sem fita: a vista de trabalho comum.
     pub const LIVRE: EstadoDaTela = EstadoDaTela {

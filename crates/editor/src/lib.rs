@@ -37,22 +37,26 @@
 
 pub mod abas;
 pub mod bandejas;
+pub mod caixa_de_medidas;
 pub mod camera;
 pub mod configuracao;
 pub mod correr;
 pub mod edicao_movel;
 pub mod encaixe;
+pub mod escolha;
 pub mod exemplo;
 pub mod faxina;
 pub mod fita;
 pub mod gaveteiro;
 pub mod importacao;
+pub mod inferencia;
 pub mod leitura_de_modelo;
 pub mod limites;
 pub mod materiais_do_acervo;
 pub mod medida;
 pub mod mouse;
 pub mod movel;
+pub mod painel_da_escolha;
 pub mod peca;
 pub mod pedido_de_corte;
 pub mod peso;
@@ -114,8 +118,8 @@ pub use sessao::{
     AchadoDoPainel, Alvo, ArquivosDoRecurso, AvisoAoAbrir, AvisosFerragens3dNaTela,
     CalculoCorrecaoBloco, CamposADefinir, ComodoParaRevestimento, DadosDeForro, DadosDeLaje,
     DadosDeNivel, DadosDePilar, DadosDePiso, DadosDePonto, DadosDeViga, ElegibilidadeRevestimento,
-    EntradaCorrecaoBloco, ErroDecoracao, ErroImportar, ErroModeloLivre, ErroQuarentena,
-    EstadoDoArremate, EstadoDoTamponamento, FOLGA_PADRAO_DO_ARREMATE_MM,
+    EntradaCorrecaoBloco, ErroDecoracao, ErroEdicaoLivre, ErroImportar, ErroModeloLivre,
+    ErroQuarentena, EstadoDoArremate, EstadoDoTamponamento, FOLGA_PADRAO_DO_ARREMATE_MM,
     FRASE_AVANCO_FORA_DA_FAIXA, Ferramenta, ItemBlocoComProblema, LEITURAS_SEGUIDAS_FUSIVEL,
     LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL, LIMITE_DE_POSICAO_MM, LaudoPendente,
     LimitesDeDecoracao, LuminariaDaCena, ObjetoDoAcervoPreparado, PASSO_DE_GIRO_DECORACAO_GRAUS,

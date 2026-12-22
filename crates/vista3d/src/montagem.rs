@@ -120,6 +120,17 @@ pub struct Linha3d {
     pub cor: [u8; 4],
 }
 
+/// Um triângulo de destaque por cima da cena (a face escolhida no modo de edição, um trecho de aresta grossa, uma
+/// marca de ponta). Desenhado com a cor de `cor`: alfa baixo deixa ver a cor de baixo. Respeita a profundidade da
+/// cena; o corte é de quem monta (não passam triângulos cortados).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Destaque3d {
+    pub a: V3,
+    pub b: V3,
+    pub c: V3,
+    pub cor: [u8; 4],
+}
+
 /// Chama `f(objeto, triângulo do objeto, triângulo global)` para cada triângulo de `tris`, na sequência
 /// da cena (objeto a objeto, triângulo a triângulo: a ordem de [`montar_vertices`] e dos blocos de
 /// [`crate::blocos`]). Os objetos fora do intervalo não são tocados: montar um bloco custa o que ele
@@ -493,6 +504,22 @@ pub fn montar_anotacoes(linhas: &[Linha3d], origem: V3) -> Vec<VerticeLinha> {
             v.push(VerticeLinha {
                 posicao: relativo_f32(p, origem),
                 cor: l.cor,
+                cor_face: [0; 4],
+            });
+        }
+    }
+    v
+}
+
+/// Os vértices dos destaques (três por triângulo, em lista de triângulos), relativos à origem da malha, para o
+/// pipeline de linhas (`vs_linha` / `fs_linha`), que já sabe ler posição e cor com alfa.
+pub fn montar_destaques(destaques: &[Destaque3d], origem: V3) -> Vec<VerticeLinha> {
+    let mut v = Vec::with_capacity(destaques.len() * 3);
+    for d in destaques {
+        for p in [d.a, d.b, d.c] {
+            v.push(VerticeLinha {
+                posicao: relativo_f32(p, origem),
+                cor: d.cor,
                 cor_face: [0; 4],
             });
         }

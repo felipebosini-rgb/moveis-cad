@@ -21,9 +21,9 @@
 //! | FB016 | Peça com fitas inclinadas (arestas de recorte com fita, o canto diagonal) de materiais diferentes: o orçamento conta só a de maior comprimento | Aviso |
 //! | FB017 | Com o DXF por chapa: usinagem do verso e furo de borda que não vão ao DXF da chapa (se fazem depois do corte), uma por peça | Aviso |
 //! | FB018 | Falta ferramenta para a operação: nenhuma broca ou fresa do uso serve (diâmetro, uso ou comprimento para a profundidade) | Erro (só a trajetória) |
-//! | FB019 | Geometria que a fresa não faz: fresa mais larga que o rasgo, rebaixo ou recorte; gargalo que a fresa não alcança (a área pedida é comparada com a abertura da fresa, ver `trajetoria/varredura.rs`); raio maior que o espaço entre peças numa ponta aberta na borda; recorte que divide a peça | Erro (só a trajetória) |
-//! | FB020 | Peça pequena (menos de `area_da_peca_pequena` cm²) sem pele: o vácuo segura pouco, uma por peça | Aviso |
-//! | FB021 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só a trajetória) |
+//! | FB019 | Geometria que a fresa não faz: fresa mais larga que o rasgo, rebaixo ou recorte; gargalo que a fresa não alcança (a área pedida, de rasgo, rebaixo, entalhe de borda ou recorte interno, é comparada com a abertura da fresa, ver `trajetoria/varredura.rs`); raio maior que o espaço entre peças numa ponta aberta na borda; recorte ou contorno que se parte em mais de uma parte | Erro (só a trajetória) |
+//! | FB020 | Peça pequena (menos de `area_da_peca_pequena` cm²) sem pele, ou com pele que não é menor que a chapa (sai sem pele): o vácuo segura pouco, uma por peça | Aviso |
+//! | FB021 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`; com o comprimento da chapa em Y, os limites trocam): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só a trajetória) |
 //! | FB022 | Furo escareado na face principal: a trajetória faz reto (o escareado é de bancada), uma vez por peça, com a quantidade | Aviso |
 //! | PF001 | Perfil inválido (`Perfil::validar`): a trajetória não monta; a mensagem diz o campo | Erro (só a trajetória) |
 //! | PF002 | Cadastro ou plano que a trajetória não tem: sem `maquina.corte`, sem arranjo livre (`plano.nesting`, a serra não tem espaço de fresa), ou plano de corte que não sai | Erro (só a trajetória) |

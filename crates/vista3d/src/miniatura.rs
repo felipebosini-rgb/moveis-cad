@@ -176,6 +176,7 @@ pub fn desenhar_cru(
             modo: ModoVista::Realista,
             selecionados: &[],
             anotacoes: &[],
+            destaques: &[],
             fundo: FUNDO_MAQUETE,
             realista: Some(ceu),
         },

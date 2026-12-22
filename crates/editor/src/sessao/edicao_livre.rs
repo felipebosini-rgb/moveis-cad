@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use modelo::{Id, ObjetoLivre, Transformacao};
 use modelo_livre::{AlvoRef, AlvosLivres, de_geometria};
-use vista3d::matematica::{V3, distancia, dot, normalizar, subtrair};
+use vista3d::matematica::{V3, cruz, distancia, dot, escalar, normalizar, somar, subtrair};
 use vista3d::{CameraVista, CenaVista, PlanoDeCorte, ReferenciaObjeto};
 
 use super::{Ferramenta, Sessao};
@@ -649,6 +649,152 @@ impl Sessao {
     /// A trava de eixo do modo (seta), se houver.
     pub fn trava_livre(&self) -> Option<EixoMundo> {
         self.edicao_livre.as_ref()?.inferencia.trava
+    }
+
+    /// Os destaques do que está escolhido no modo, para a vista 3D: a face em azul translúcido (o fundo aparece), a
+    /// aresta em azul e mais grossa (uma faixa de 3 px na tela), a ponta com uma marca quadrada. O corte tira o que
+    /// ele retira. Vazio fora do modo ou sem escolha. Não mexe na malha da cena.
+    pub fn destaques_livres(&mut self) -> Vec<vista3d::Destaque3d> {
+        let escolhidos = self.escolhidos_livres();
+        if escolhidos.is_empty() {
+            return Vec::new();
+        }
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return Vec::new();
+        };
+        let t = pecas.transformacao;
+        let (w, h) = pecas.viewport;
+        let camera = &pecas.camera;
+        let fica = |p: V3| plano_fica(&pecas.corte, p);
+        let mut out = Vec::new();
+        let azul_face = [40, 100, 230, 70];
+        let azul_forte = [30, 100, 255, 255];
+        // Quantos pixels cabem em 1 mm perto de `p`, na direção `dir` (para o tamanho de uma faixa de n px).
+        let px_por_mm = |p: V3, dir: V3| -> Option<f64> {
+            let a = camera.projetar(p, w, h)?;
+            let b = camera.projetar(somar(p, dir), w, h)?;
+            let d = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+            (d > 1e-9).then_some(d)
+        };
+        for alvo in escolhidos {
+            match alvo {
+                AlvoRef::Face(id) | AlvoRef::Instancia(id) => {
+                    let triangulos = match alvo {
+                        AlvoRef::Face(_) => pecas
+                            .alvos
+                            .faces
+                            .iter()
+                            .find(|f| f.id == id)
+                            .map(|f| &f.triangulos),
+                        _ => pecas
+                            .alvos
+                            .instancias
+                            .iter()
+                            .find(|i| i.id == id)
+                            .map(|i| &i.triangulos),
+                    };
+                    let Some(triangulos) = triangulos else {
+                        continue;
+                    };
+                    for tri in triangulos {
+                        let v = tri.map(|q| inferencia::mundo_de_metros(&t, q));
+                        if !v.iter().all(|p| fica(*p)) {
+                            continue;
+                        }
+                        // A normal do próprio triângulo, no mundo: a face (ou a peça) sai um pouco do lado da câmera,
+                        // para o destaque vencer a profundidade dela.
+                        let n = normalizar(cruz(subtrair(v[1], v[0]), subtrair(v[2], v[0])));
+                        let centro = escalar(somar(somar(v[0], v[1]), v[2]), 1.0 / 3.0);
+                        let lado = if dot(n, subtrair(camera.olho, centro)) >= 0.0 {
+                            0.5
+                        } else {
+                            -0.5
+                        };
+                        let off = escalar(n, lado);
+                        out.push(vista3d::Destaque3d {
+                            a: somar(v[0], off),
+                            b: somar(v[1], off),
+                            c: somar(v[2], off),
+                            cor: azul_face,
+                        });
+                    }
+                }
+                AlvoRef::Aresta(id) => {
+                    let Some(a) = pecas.alvos.arestas.iter().find(|x| x.id == id) else {
+                        continue;
+                    };
+                    let (pa, pb) = (
+                        inferencia::mundo_de_metros(&t, a.a),
+                        inferencia::mundo_de_metros(&t, a.b),
+                    );
+                    if !fica(pa) || !fica(pb) {
+                        continue;
+                    }
+                    let meio = escalar(somar(pa, pb), 0.5);
+                    let dir_aresta = normalizar(subtrair(pb, pa));
+                    let vista = normalizar(subtrair(camera.olho, meio));
+                    let lateral = normalizar(cruz(dir_aresta, vista));
+                    let Some(k) = px_por_mm(meio, lateral) else {
+                        continue;
+                    };
+                    let meia = escalar(lateral, 1.5 / k);
+                    let (a1, a2, b1, b2) = (
+                        somar(pa, meia),
+                        subtrair(pa, meia),
+                        somar(pb, meia),
+                        subtrair(pb, meia),
+                    );
+                    out.push(vista3d::Destaque3d {
+                        a: a1,
+                        b: a2,
+                        c: b1,
+                        cor: azul_forte,
+                    });
+                    out.push(vista3d::Destaque3d {
+                        a: a2,
+                        b: b2,
+                        c: b1,
+                        cor: azul_forte,
+                    });
+                }
+                AlvoRef::Vertice(id) => {
+                    let Some(v) = pecas.alvos.vertices.iter().find(|x| x.id == id) else {
+                        continue;
+                    };
+                    let p = inferencia::mundo_de_metros(&t, v.ponto);
+                    if !fica(p) {
+                        continue;
+                    }
+                    let vista = normalizar(subtrair(camera.olho, p));
+                    let direita = normalizar(cruz(vista, camera.cima));
+                    let acima = normalizar(cruz(direita, vista));
+                    let (Some(kd), Some(ka)) = (px_por_mm(p, direita), px_por_mm(p, acima)) else {
+                        continue;
+                    };
+                    let dx = escalar(direita, 3.0 / kd);
+                    let dy = escalar(acima, 3.0 / ka);
+                    let c = [
+                        subtrair(subtrair(p, dx), dy),
+                        somar(subtrair(p, dx), dy),
+                        somar(somar(p, dx), dy),
+                        somar(subtrair(p, dy), dx),
+                    ];
+                    out.push(vista3d::Destaque3d {
+                        a: c[0],
+                        b: c[1],
+                        c: c[2],
+                        cor: azul_forte,
+                    });
+                    out.push(vista3d::Destaque3d {
+                        a: c[0],
+                        b: c[2],
+                        c: c[3],
+                        cor: azul_forte,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// O texto digitado na caixa de medidas do modo, ainda não aplicado (Enter aplica).

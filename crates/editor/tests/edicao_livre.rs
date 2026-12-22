@@ -355,3 +355,58 @@ fn entrar_em_objeto_que_nao_existe_avisa_e_nao_abre() {
     );
     assert_eq!(s.editando_livre(), None);
 }
+
+#[test]
+fn destaques_so_existem_com_escolha_e_face_escolhida_vira_dois_triangulos_translucidos() {
+    let (mut s, id) = sessao_com_caixa();
+    assert!(
+        s.destaques_livres().is_empty(),
+        "fora do modo não há destaque"
+    );
+    entrar(&mut s, id);
+    assert!(
+        s.destaques_livres().is_empty(),
+        "no modo, sem escolha, também não"
+    );
+    let centro = centro_em_pixels(&mut s, id);
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 1);
+    let d = s.destaques_livres();
+    assert_eq!(d.len(), 2, "uma face do cubo são dois triângulos: {d:?}");
+    assert!(
+        d.iter().all(|t| t.cor[3] < 255 && t.cor[2] > t.cor[0]),
+        "azul translúcido: {d:?}"
+    );
+    // A escolha some com o Esc, e com ela o destaque.
+    s.esc_na_edicao_livre();
+    assert!(s.destaques_livres().is_empty());
+}
+
+#[test]
+fn ponta_escolhida_vira_uma_marca_de_dois_triangulos_e_o_corte_tira_o_que_retira() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    // A caixa inteira: 6 faces, 12 arestas e 8 pontas. Escolhidas, geram destaques de cada tipo.
+    let cantos = cantos_em_pixels(&mut s, id);
+    let x0 = cantos.iter().map(|p| p.0).fold(f64::MAX, f64::min) - 60.0;
+    let x1 = cantos.iter().map(|p| p.0).fold(f64::MIN, f64::max) + 60.0;
+    let y0 = cantos.iter().map(|p| p.1).fold(f64::MAX, f64::min) - 60.0;
+    let y1 = cantos.iter().map(|p| p.1).fold(f64::MIN, f64::max) + 60.0;
+    s.selecionar_caixa_na_edicao((x0, y0), (x1, y1), editor::Modificadores::default());
+    let todos = s.destaques_livres();
+    // 6 faces x 2 triângulos + 12 arestas x 2 triângulos + 8 pontas x 2 triângulos.
+    assert_eq!(
+        todos.len(),
+        6 * 2 + 12 * 2 + 8 * 2,
+        "um destaque por triângulo"
+    );
+    // Com um corte que tira a metade de cima, as faces e arestas dessa metade somem.
+    s.definir_altura_corte_3d(300.0);
+    s.alternar_corte_3d();
+    let cortado = s.destaques_livres();
+    assert!(
+        cortado.len() < todos.len(),
+        "o corte tira o que retira: {} -> {}",
+        todos.len(),
+        cortado.len()
+    );
+}

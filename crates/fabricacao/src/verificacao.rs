@@ -1,4 +1,4 @@
-//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB016`, mais as `CH` do
+//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB017`, mais as `CH` do
 //! pacote `chapas`, num relatório só.
 //!
 //! | Código | O que confere | Nível |
@@ -19,13 +19,14 @@
 //! | FB014 | Furo fora do contorno de corte (círculo de face que não cabe, furo de borda além da borda): no nesting furaria a peça vizinha. Rasgo, rebaixo e recorte são recortados pelo contorno, sem erro | Erro só de usinagem |
 //! | FB015 | Chapa com veio cadastrada com comprimento menor que a largura (o veio corre ao longo do comprimento: provável cadastro com as medidas trocadas) | Aviso |
 //! | FB016 | Peça com fitas inclinadas (arestas de recorte com fita, o canto diagonal) de materiais diferentes: o orçamento conta só a de maior comprimento | Aviso |
+//! | FB017 | Borda inclinada (canto diagonal) com fita que o DXF antes da fita não consegue descontar (o deslocamento cruzaria o contorno ou zeraria a área): o recorte sai sem o desconto e a peça sai a espessura da fita a mais naquela borda | Aviso |
 //!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
 //! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na
 //! etiqueta); lista e orçamento saem. Aviso nunca bloqueia: pede ciência do usuário.
 //!
 //! `FB004`, `FB005` e `FB006` só valem se o perfil liga DXF ou etiquetas (sem saída de usinagem
-//! a broca e a face da máquina não importam). `FB013` só vale com o DXF ligado. O `FB014` roda com o DXF ligado ou com etiquetas que mostram furos no croqui (furo fora do contorno não se desenha). Quando a medida enviada é a final, `FB001`
+//! a broca e a face da máquina não importam). `FB013` e `FB017` só valem com o DXF ligado. O `FB014` roda com o DXF ligado ou com etiquetas que mostram furos no croqui (furo fora do contorno não se desenha). Quando a medida enviada é a final, `FB001`
 //! olha a final; quando é a de corte, olha a de corte. As comparações de tamanho do `FB001` usam o lado
 //! maior e o lado menor, sem considerar giro e sem veio; o `FB002` considera o veio (o da chapa
 //! corre ao longo do comprimento dela) como o plano de corte.
@@ -130,7 +131,7 @@ impl Saidas {
 /// Um achado do relatório de fabricação (`FB...`) ou uma verificação `CH` do pacote `chapas`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verificacao {
-    /// `FB001`..`FB016`, ou `CH001`.. para as do pacote `chapas`.
+    /// `FB001`..`FB017`, ou `CH001`.. para as do pacote `chapas`.
     pub codigo: &'static str,
     pub nivel: Nivel,
     /// Diz o que está errado e o que fazer, com as medidas no texto.
@@ -248,7 +249,7 @@ fn medidas_enviadas(peca: &PecaFabricacao, perfil: &Perfil) -> (Medida, Medida) 
     }
 }
 
-/// Roda as verificações `FB001`..`FB016` do perfil sobre as peças e o projeto. A saída é
+/// Roda as verificações `FB001`..`FB017` do perfil sobre as peças e o projeto. A saída é
 /// determinística: por código e, dentro do código, na ordem das peças.
 pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -> Vec<Verificacao> {
     let mut v = Vec::new();
@@ -280,6 +281,9 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
     fb011(perfil, pecas, &mut v);
     fb012(pecas, &mut v);
     fb016(projeto, pecas, &mut v);
+    if perfil.identificacao.saidas.dxf {
+        fb017(perfil, pecas, &mut v);
+    }
     v
 }
 
@@ -861,6 +865,34 @@ fn fb016(projeto: &Projeto, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) 
             )
             .da_peca(p),
         );
+    }
+}
+
+/// `FB017`: a borda inclinada (canto diagonal) leva fita que o DXF antes da fita não consegue
+/// descontar: o deslocamento daria um contorno cruzado ou sem área, e o contorno sai como hoje.
+/// Sem o desconto, a peça sai a espessura da fita maior naquela borda: a pessoa desconta no
+/// fornecedor. Uma vez por peça.
+fn fb017(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    for p in pecas {
+        let sem_desconto = planejar(perfil, p)
+            .into_iter()
+            .find_map(|item| match item.destino {
+                Destino::Desenha(d) => d.fita_sem_desconto,
+                Destino::Omite(_) => None,
+            });
+        if let Some(espessura) = sem_desconto {
+            v.push(
+                Verificacao::nova(
+                    "FB017",
+                    Nivel::Aviso,
+                    format!(
+                        "A peça {} ({}) tem fita de {} na borda inclinada (canto diagonal) que o DXF antes da fita não consegue descontar: o contorno sai sem o desconto e a borda fica essa espessura maior. Desconte a fita nessa borda no fornecedor.",
+                        p.numero, p.nome, mm(espessura)
+                    ),
+                )
+                .da_peca(p),
+            );
+        }
     }
 }
 

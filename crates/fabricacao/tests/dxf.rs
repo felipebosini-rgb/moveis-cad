@@ -14,10 +14,12 @@ use fabricacao::perfil::{
     validar_nome_de_camada,
 };
 use fabricacao::{
-    ErroExportacao, FitaDaBorda, FitasDaPeca, PecaFabricacao, Perfil, exportar, perfis_de_fabrica,
-    sha256_hex, usinagem_em_coordenadas_de_corte,
+    BordaInclinada, ErroExportacao, FitaDaBorda, FitasDaPeca, Nivel, PecaFabricacao, Perfil,
+    exportar, perfis_de_fabrica, sha256_hex, usinagem_em_coordenadas_de_corte, verificar,
 };
-use modelo::{Borda, Face, Id, Material, Medida, OrigemUsinagem, Ponto2, Usinagem, Uuid, Veio};
+use modelo::{
+    Borda, Face, Id, Material, Medida, OrigemUsinagem, Ponto2, Projeto, Usinagem, Uuid, Veio,
+};
 
 const DATA: &str = "2026-12-04";
 
@@ -1641,4 +1643,341 @@ fn alivio_de_canto_nao_depende_do_sentido_do_contorno() {
     b.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
     assert_eq!(a.len(), 5);
     assert_eq!(a, b);
+}
+
+// ---- I3: fita da borda inclinada (canto diagonal) no DXF antes da fita ----
+
+/// Peça de 600 x 400 com um recorte cujas arestas internas levam fita. `desconto` é o que a fita
+/// tira da medida de corte (ver `BordaInclinada::descontada`): a espessura, se o perfil desconta.
+fn peca_com_recorte_de_fita(contorno: &[(f64, f64)], desconto: f64) -> PecaFabricacao {
+    let recorte = Usinagem::Recorte {
+        contorno: contorno
+            .iter()
+            .map(|&(x, y)| Ponto2::novo(mm(x), mm(y)))
+            .collect(),
+        origem: OrigemUsinagem::Manual,
+        fita: Some(id(9)),
+    };
+    let mut pc = peca(
+        "A-01-01",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![recorte],
+    );
+    pc.bordas_inclinadas = vec![BordaInclinada {
+        material: id(9),
+        comprimento: mm(0.0),
+        descontada: mm(desconto),
+    }];
+    pc
+}
+
+/// Mesma peça, sem a fita na borda inclinada (o recorte como ele é, sem `fita`).
+fn peca_sem_fita(contorno: &[(f64, f64)]) -> PecaFabricacao {
+    let recorte = Usinagem::Recorte {
+        contorno: contorno
+            .iter()
+            .map(|&(x, y)| Ponto2::novo(mm(x), mm(y)))
+            .collect(),
+        origem: OrigemUsinagem::Manual,
+        fita: None,
+    };
+    peca(
+        "A-01-01",
+        (600.0, 400.0),
+        FitasDaPeca::default(),
+        0.0,
+        vec![recorte],
+    )
+}
+
+fn perfil_com(momento: MomentoDaUsinagem) -> Perfil {
+    let mut p = perfil();
+    p.usinagem.momento = momento;
+    p
+}
+
+/// Os vértices do recorte no DXF principal, na ordem do contorno.
+fn vertices_do_recorte(p: &Perfil, pc: &PecaFabricacao) -> Vec<(f64, f64)> {
+    let d = ler(&dxf_da_peca(p, pc).expect("dxf").principal);
+    let r = d.da_camada("RECORTE");
+    assert_eq!(r.len(), 1, "um recorte no DXF");
+    r[0].vertices.clone()
+}
+
+/// Distância de `p` à reta que passa por `a` e `b`.
+fn distancia_a_reta(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    ((p.0 - a.0) * dy - (p.1 - a.1) * dx).abs() / (dx * dx + dy * dy).sqrt()
+}
+
+/// Dois pontos iguais dentro de 1,5 µm (o DXF escreve 3 casas em mm, cada vértice arredondado).
+fn mesmo_ponto(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 0.0015 && (a.1 - b.1).abs() < 0.0015
+}
+
+fn quase(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.002
+}
+
+#[test]
+fn canto_de_45_graus_com_fita_desloca_a_hipotenusa_a_espessura_para_dentro() {
+    let tri = [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0)];
+    let sem = vertices_do_recorte(&perfil(), &peca_com_recorte_de_fita(&tri, 0.0));
+    assert_eq!(sem, vec![(0.0, 0.0), (100.0, 0.0), (0.0, 100.0)]);
+    for d in [1.0, 2.0] {
+        let com = vertices_do_recorte(&perfil(), &peca_com_recorte_de_fita(&tri, d));
+        // Os catetos ficam sobre a borda da chapa, e a hipotenusa anda `d` para dentro da peça:
+        // os vértices novos são onde ela corta os catetos estendidos.
+        let r2 = d * 2f64.sqrt();
+        let esperado = [(0.0, 0.0), (100.0 + r2, 0.0), (0.0, 100.0 + r2)];
+        for (got, exp) in com.iter().zip(esperado) {
+            assert!(mesmo_ponto(*got, exp), "d {d}: {got:?} != {exp:?}");
+        }
+        // Prova geométrica: a distância entre a aresta do DXF e a aresta final é a espessura.
+        assert!(quase(distancia_a_reta(com[1], com[2], sem[1]), d), "d {d}");
+        assert!(quase(distancia_a_reta(com[1], com[2], sem[2]), d), "d {d}");
+    }
+}
+
+#[test]
+fn canto_de_outro_angulo_com_fita_mantem_os_catetos_e_desloca_a_hipotenusa() {
+    let tri = [(0.0, 0.0), (300.0, 0.0), (0.0, 350.0)];
+    let sem = vertices_do_recorte(&perfil(), &peca_com_recorte_de_fita(&tri, 0.0));
+    for d in [1.0, 2.0] {
+        let com = vertices_do_recorte(&perfil(), &peca_com_recorte_de_fita(&tri, d));
+        assert_eq!(com[0], sem[0], "o canto da origem não se mexe");
+        assert!(quase(com[1].1, 0.0), "cateto sobre y = 0: {:?}", com[1]);
+        assert!(quase(com[2].0, 0.0), "cateto sobre x = 0: {:?}", com[2]);
+        assert!(quase(distancia_a_reta(com[1], com[2], sem[1]), d), "d {d}");
+        assert!(quase(distancia_a_reta(com[1], com[2], sem[2]), d), "d {d}");
+        assert!(
+            com[1].0 > 300.0 && com[2].1 > 350.0,
+            "anda para dentro: {com:?}"
+        );
+    }
+}
+
+/// Os quatro cantos da chapa: a ponta fica no canto, e os dois catetos estendidos (`c + d√2`)
+/// são os vértices novos, sobre as bordas da chapa.
+#[test]
+fn canto_diagonal_nos_quatro_cantos_da_chapa() {
+    let r2 = 2f64.sqrt();
+    // (canto, ponta de um cateto, ponta do outro cateto); a hipotenusa liga as duas pontas.
+    let cantos = [
+        ((0.0, 0.0), (100.0, 0.0), (0.0, 100.0)),
+        ((600.0, 0.0), (500.0, 0.0), (600.0, 100.0)),
+        ((600.0, 400.0), (500.0, 400.0), (600.0, 300.0)),
+        ((0.0, 400.0), (100.0, 400.0), (0.0, 300.0)),
+    ];
+    for (c, a, b) in cantos {
+        let tri = [c, a, b];
+        let sem = vertices_do_recorte(&perfil(), &peca_com_recorte_de_fita(&tri, 0.0));
+        let d = 1.0;
+        let com = vertices_do_recorte(&perfil(), &peca_com_recorte_de_fita(&tri, d));
+        let unit = |de: (f64, f64), ate: (f64, f64)| {
+            let (dx, dy) = (ate.0 - de.0, ate.1 - de.1);
+            let n = (dx * dx + dy * dy).sqrt();
+            (dx / n, dy / n)
+        };
+        let (ua, ub) = (unit(c, a), unit(c, b));
+        let ext = 100.0 + d * r2;
+        let exp_a = (c.0 + ua.0 * ext, c.1 + ua.1 * ext);
+        let exp_b = (c.0 + ub.0 * ext, c.1 + ub.1 * ext);
+        assert!(mesmo_ponto(com[0], c), "canto {c:?}: {:?}", com[0]);
+        assert!(
+            mesmo_ponto(com[1], exp_a),
+            "canto {c:?}: {:?} != {exp_a:?}",
+            com[1]
+        );
+        assert!(
+            mesmo_ponto(com[2], exp_b),
+            "canto {c:?}: {:?} != {exp_b:?}",
+            com[2]
+        );
+        assert!(
+            quase(distancia_a_reta(com[1], com[2], sem[1]), d),
+            "canto {c:?}"
+        );
+        assert!(
+            quase(distancia_a_reta(com[1], com[2], sem[2]), d),
+            "canto {c:?}"
+        );
+    }
+}
+
+/// Retângulo de canto (200 x 150) com fita nas duas arestas internas, nos quatro cantos da
+/// chapa. As arestas da borda da chapa ficam; as internas andam 1 mm para dentro da peça.
+#[test]
+fn retangulo_de_canto_com_fita_nas_arestas_internas_nos_quatro_cantos() {
+    type Caso<'a> = (&'a [(f64, f64)], [(f64, f64); 4]);
+    let casos: [Caso; 4] = [
+        (
+            &[(0.0, 0.0), (200.0, 0.0), (200.0, 150.0), (0.0, 150.0)],
+            [(0.0, 0.0), (201.0, 0.0), (201.0, 151.0), (0.0, 151.0)],
+        ),
+        (
+            &[(400.0, 0.0), (600.0, 0.0), (600.0, 150.0), (400.0, 150.0)],
+            [(399.0, 0.0), (600.0, 0.0), (600.0, 151.0), (399.0, 151.0)],
+        ),
+        (
+            &[
+                (400.0, 250.0),
+                (600.0, 250.0),
+                (600.0, 400.0),
+                (400.0, 400.0),
+            ],
+            [
+                (399.0, 249.0),
+                (600.0, 249.0),
+                (600.0, 400.0),
+                (399.0, 400.0),
+            ],
+        ),
+        (
+            &[(0.0, 250.0), (200.0, 250.0), (200.0, 400.0), (0.0, 400.0)],
+            [(0.0, 249.0), (201.0, 249.0), (201.0, 400.0), (0.0, 400.0)],
+        ),
+    ];
+    for (contorno, esperado) in casos {
+        let com = vertices_do_recorte(&perfil(), &peca_com_recorte_de_fita(contorno, 1.0));
+        for (got, exp) in com.iter().zip(esperado) {
+            assert!(mesmo_ponto(*got, exp), "{contorno:?}: {got:?} != {exp:?}");
+        }
+    }
+}
+
+/// Outro ângulo e os quatro cantos com as fitas de 1 e 2 mm: a aresta inclinada nunca sai
+/// cortada além da espessura, e o desenho fica igual ao da peça sem o desconto em tudo o mais.
+#[test]
+fn contorno_com_meio_colinear_desloca_as_duas_arestas_juntas() {
+    // O ponto (50, 50) está no meio da hipotenusa: as duas arestas são da mesma reta.
+    let tri = [(0.0, 0.0), (100.0, 0.0), (50.0, 50.0), (0.0, 100.0)];
+    let com = vertices_do_recorte(&perfil(), &peca_com_recorte_de_fita(&tri, 1.0));
+    let r2 = 2f64.sqrt();
+    let esperado = [
+        (0.0, 0.0),
+        (100.0 + r2, 0.0),
+        (50.0 + 1.0 / r2, 50.0 + 1.0 / r2),
+        (0.0, 100.0 + r2),
+    ];
+    for (got, exp) in com.iter().zip(esperado) {
+        assert!(mesmo_ponto(*got, exp), "{got:?} != {exp:?}");
+    }
+}
+
+/// Contorno côncavo com uma fenda de 98 mm: as paredes da fenda andam 1 mm cada uma (a fenda
+/// fica 2 mm mais estreita), e o desenho sai sem cruzar.
+#[test]
+fn recorte_concavo_com_fita_nas_paredes_da_fenda_desloca_as_paredes() {
+    let u = [
+        (0.0, 0.0),
+        (300.0, 0.0),
+        (300.0, 200.0),
+        (200.0, 200.0),
+        (200.0, 100.0),
+        (100.0, 100.0),
+        (100.0, 200.0),
+        (0.0, 200.0),
+    ];
+    let recorte = |desconto: f64| {
+        let mut pc = peca_com_recorte_de_fita(&u, desconto);
+        pc.comprimento_final = mm(300.0);
+        pc.largura_final = mm(200.0);
+        pc.comprimento_corte = mm(300.0);
+        pc.largura_corte = mm(200.0);
+        pc
+    };
+    let com = vertices_do_recorte(&perfil(), &recorte(1.0));
+    let esperado = [
+        (0.0, 0.0),
+        (300.0, 0.0),
+        (300.0, 200.0),
+        (199.0, 200.0),
+        (199.0, 101.0),
+        (101.0, 101.0),
+        (101.0, 200.0),
+        (0.0, 200.0),
+    ];
+    for (got, exp) in com.iter().zip(esperado) {
+        assert!(mesmo_ponto(*got, exp), "{got:?} != {exp:?}");
+    }
+}
+
+/// Fenda de 1 mm com fita de 2 mm: as paredes se cruzariam. O contorno sai como hoje (sem o
+/// deslocamento) e a verificação `FB017` avisa para descontar no fornecedor.
+#[test]
+fn fita_mais_grossa_que_a_fenda_mantem_o_contorno_e_avisa() {
+    let fenda = [
+        (0.0, 0.0),
+        (300.0, 0.0),
+        (300.0, 200.0),
+        (200.0, 200.0),
+        (200.0, 100.0),
+        (199.0, 100.0),
+        (199.0, 200.0),
+        (0.0, 200.0),
+    ];
+    let pc = peca_com_recorte_de_fita(&fenda, 2.0);
+    let sem = vertices_do_recorte(&perfil(), &peca_sem_fita(&fenda));
+    assert_eq!(vertices_do_recorte(&perfil(), &pc), sem);
+    let avisos: Vec<_> = verificar(&Projeto::novo("Obra"), &perfil(), std::slice::from_ref(&pc))
+        .into_iter()
+        .filter(|v| v.codigo == "FB017")
+        .collect();
+    assert_eq!(avisos.len(), 1, "{avisos:?}");
+    assert_eq!(avisos[0].nivel, Nivel::Aviso);
+    assert!(
+        avisos[0].mensagem.contains("descont"),
+        "{}",
+        avisos[0].mensagem
+    );
+}
+
+/// Sem desconto (a fita de 0,45 mm não desconta) a saída é a de hoje, byte a byte: o recorte
+/// com fita e o recorte sem fita saem iguais, e nenhum FB017.
+#[test]
+fn fita_que_nao_desconta_sai_igual_ao_recorte_sem_fita() {
+    let tri = [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0)];
+    let com = peca_com_recorte_de_fita(&tri, 0.0);
+    let sem = peca_sem_fita(&tri);
+    let p = perfil();
+    assert_eq!(
+        dxf_da_peca(&p, &com).unwrap().principal,
+        dxf_da_peca(&p, &sem).unwrap().principal
+    );
+    assert!(
+        verificar(&Projeto::novo("Obra"), &p, std::slice::from_ref(&com))
+            .iter()
+            .all(|v| v.codigo != "FB017")
+    );
+}
+
+/// Depois da fita o contorno já é o final: com o desconto, o DXF não muda nada.
+#[test]
+fn depois_da_fita_o_recorte_com_fita_nao_muda() {
+    let tri = [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0)];
+    let p = perfil_com(MomentoDaUsinagem::DepoisDaFita);
+    assert_eq!(
+        dxf_da_peca(&p, &peca_com_recorte_de_fita(&tri, 1.0))
+            .unwrap()
+            .principal,
+        dxf_da_peca(&p, &peca_sem_fita(&tri)).unwrap().principal
+    );
+}
+
+/// Furo perto da diagonal: a posição dele é a mesma com e sem o desconto da fita inclinada.
+#[test]
+fn furo_perto_da_diagonal_nao_muda_com_o_desconto_da_fita() {
+    let tri = [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0)];
+    let com_furo = |desconto: f64| {
+        let mut pc = peca_com_recorte_de_fita(&tri, desconto);
+        pc.usinagens
+            .push(furo(Face::Principal, 60.0, 60.0, 8.0, 18.0));
+        pc
+    };
+    let p = perfil();
+    let centros = |pc: &PecaFabricacao| circulos(&ler(&dxf_da_peca(&p, pc).unwrap().principal));
+    assert_eq!(centros(&com_furo(0.0)), centros(&com_furo(1.0)));
 }

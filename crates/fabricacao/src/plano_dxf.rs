@@ -229,6 +229,10 @@ pub(crate) struct Desenhada {
     /// Rasgo, rebaixo ou recorte que passava do contorno de corte (a fita ainda não está
     /// colada) e foi recortado por ele; só uma observação, não pede ciência.
     pub recortada: Option<String>,
+    /// Recorte com fita na borda inclinada que o DXF antes da fita não pôde descontar (o
+    /// deslocamento daria um contorno cruzado ou sem área): o contorno sai como hoje, e o valor é
+    /// o que a fita deveria tirar da medida (`FB017`).
+    pub fita_sem_desconto: Option<Medida>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -282,7 +286,7 @@ pub(crate) fn planejar<'a>(perfil: &Perfil, peca: &'a PecaFabricacao) -> Vec<Ite
         .iter()
         .map(|u| Item {
             usinagem: u,
-            destino: decidir(cfg, &q, u),
+            destino: decidir(cfg, &q, u, peca),
         })
         .collect()
 }
@@ -414,7 +418,7 @@ fn texto_recortado(o_que: &str, q: &Quadro) -> String {
     )
 }
 
-fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem) -> Destino {
+fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem, peca: &PecaFabricacao) -> Destino {
     let usina = |f: Face| cfg.faces_usinadas.contains(&f);
     match u {
         Usinagem::Furo {
@@ -462,6 +466,7 @@ fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem) -> Destino {
                 },
                 fora_do_contorno: fora,
                 recortada: None,
+                fita_sem_desconto: None,
             })
         }
         Usinagem::Furo {
@@ -548,6 +553,7 @@ fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem) -> Destino {
                 },
                 fora_do_contorno: fora,
                 recortada: None,
+                fita_sem_desconto: None,
             })
         }
         Usinagem::Rasgo {
@@ -613,6 +619,7 @@ fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem) -> Destino {
                 },
                 fora_do_contorno: None,
                 recortada,
+                fita_sem_desconto: None,
             })
         }
         Usinagem::Rebaixo {
@@ -650,19 +657,38 @@ fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem) -> Destino {
                 },
                 fora_do_contorno: None,
                 recortada,
+                fita_sem_desconto: None,
             })
         }
-        Usinagem::Recorte { contorno, .. } => {
+        Usinagem::Recorte { contorno, fita, .. } => {
             if !usina(Face::Principal) {
                 return Destino::Omite(Motivo::RecorteSemFacePrincipal);
             }
             if contorno.len() < 3 {
                 return Destino::Omite(Motivo::SemGeometria("recorte com menos de 3 pontos"));
             }
-            let pontos: Vec<P> = contorno
+            let mut pontos: Vec<P> = contorno
                 .iter()
                 .map(|p| (um(p.x) + q.soma.0, um(p.y) + q.soma.1))
                 .collect();
+            // Antes da fita, a aresta inclinada com fita desconta a fita (como a reta): ela anda para
+            // dentro da peça. Depois da fita, o contorno já é o final.
+            let mut fita_sem_desconto = None;
+            if cfg.momento == MomentoDaUsinagem::AntesDaFita
+                && let Some(material) = fita
+                && let Some(desconto) = peca
+                    .bordas_inclinadas
+                    .iter()
+                    .find(|b| b.material == *material)
+                    .map(|b| b.descontada)
+                    .filter(|d| *d > Medida::ZERO)
+            {
+                match desconta_aresta_inclinada(q, &pontos, um(desconto)) {
+                    Ok(Some(novos)) => pontos = novos,
+                    Ok(None) => {}
+                    Err(()) => fita_sem_desconto = Some(desconto),
+                }
+            }
             let Some(recortado) = recortar_poligono(q, &pontos) else {
                 return Destino::Omite(Motivo::InteiroForaDoContorno("recorte"));
             };
@@ -674,9 +700,166 @@ fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem) -> Destino {
                 variaveis: variaveis_de_corte(q, Face::Principal),
                 fora_do_contorno: None,
                 recortada,
+                fita_sem_desconto,
             })
         }
     }
+}
+
+/// Produto vetorial de `b - a` por `c - a` (o sinal diz de que lado de `a`-`b` está `c`).
+fn orientacao(a: P, b: P, c: P) -> i128 {
+    let (ux, uy) = (i128::from(b.0 - a.0), i128::from(b.1 - a.1));
+    let (vx, vy) = (i128::from(c.0 - a.0), i128::from(c.1 - a.1));
+    ux * vy - uy * vx
+}
+
+/// `c` (já alinhado com `a`-`b`) cai dentro da caixa de `a`-`b`.
+fn na_caixa(a: P, b: P, c: P) -> bool {
+    c.0 >= a.0.min(b.0) && c.0 <= a.0.max(b.0) && c.1 >= a.1.min(b.1) && c.1 <= a.1.max(b.1)
+}
+
+/// Os segmentos `a`-`b` e `c`-`d` se cruzam ou se tocam.
+fn segmentos_se_tocam(a: P, b: P, c: P, d: P) -> bool {
+    let (o1, o2) = (orientacao(a, b, c).signum(), orientacao(a, b, d).signum());
+    let (o3, o4) = (orientacao(c, d, a).signum(), orientacao(c, d, b).signum());
+    if o1 * o2 < 0 && o3 * o4 < 0 {
+        return true;
+    }
+    (o1 == 0 && na_caixa(a, b, c))
+        || (o2 == 0 && na_caixa(a, b, d))
+        || (o3 == 0 && na_caixa(c, d, a))
+        || (o4 == 0 && na_caixa(c, d, b))
+}
+
+/// Área com sinal do polígono (o dobro), em i128: positiva se anti-horário.
+fn area_dobrada(pontos: &[P]) -> i128 {
+    let n = pontos.len();
+    (0..n)
+        .map(|i| {
+            let (p, r) = (pontos[i], pontos[(i + 1) % n]);
+            i128::from(p.0) * i128::from(r.1) - i128::from(r.0) * i128::from(p.1)
+        })
+        .sum()
+}
+
+/// Desloca as arestas do recorte com desconto para dentro da peça (para fora do recorte),
+/// `desconto[i]` na aresta `i` (de `pontos[i]` a `pontos[i + 1]`; zero = não se desloca). Cada
+/// vértice novo é o cruzamento das duas arestas vizinhas, deslocadas, em ponto flutuante e
+/// arredondado ao micrômetro só no fim. `Err` se o resultado não é um polígono simples com as
+/// mesmas arestas no mesmo sentido: aresta que some ou inverte, arestas que se cruzam, área que
+/// muda de sinal, ou uma aresta deslocada que ficou paralela à vizinha em sentido contrário.
+fn deslocar_arestas(pontos: &[P], desconto: &[i64]) -> Result<Vec<P>, ()> {
+    let n = pontos.len();
+    let area = area_dobrada(pontos);
+    if n < 3 || area == 0 {
+        return Err(());
+    }
+    // Anti-horário: o lado de fora do recorte é o da direita de cada aresta. Horário: o da esquerda.
+    let sentido = if area > 0 { 1.0 } else { -1.0 };
+    // Cada aresta como (ponto de partida deslocado, direção).
+    let mut retas: Vec<((f64, f64), (f64, f64))> = Vec::with_capacity(n);
+    for i in 0..n {
+        let (a, b) = (pontos[i], pontos[(i + 1) % n]);
+        let (dx, dy) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+        let comprimento = (dx * dx + dy * dy).sqrt();
+        if comprimento == 0.0 {
+            return Err(());
+        }
+        let d = desconto[i] as f64;
+        let (nx, ny) = (sentido * dy / comprimento, -sentido * dx / comprimento);
+        retas.push(((a.0 as f64 + nx * d, a.1 as f64 + ny * d), (dx, dy)));
+    }
+    let mut novos: Vec<P> = Vec::with_capacity(n);
+    for i in 0..n {
+        let anterior = (i + n - 1) % n;
+        let ((px, py), (dx1, dy1)) = retas[anterior];
+        let ((qx, qy), (dx2, dy2)) = retas[i];
+        let cruz = dx1 * dy2 - dy1 * dx2;
+        let ponto = if cruz.abs() < 1e-9 {
+            // Arestas paralelas: só se encontram se forem a mesma reta (mesmo desconto, mesmo sentido).
+            if dx1 * dx2 + dy1 * dy2 <= 0.0 || desconto[anterior] != desconto[i] {
+                return Err(());
+            }
+            (qx, qy)
+        } else {
+            let t = ((qx - px) * dy2 - (qy - py) * dx2) / cruz;
+            (px + t * dx1, py + t * dy1)
+        };
+        novos.push((ponto.0.round() as i64, ponto.1.round() as i64));
+    }
+    // Cada aresta nova tem de manter o sentido e ter comprimento.
+    for i in 0..n {
+        let (a, b) = (pontos[i], pontos[(i + 1) % n]);
+        let (c, d) = (novos[i], novos[(i + 1) % n]);
+        let (ox, oy) = (i128::from(b.0 - a.0), i128::from(b.1 - a.1));
+        let (nx, ny) = (i128::from(d.0 - c.0), i128::from(d.1 - c.1));
+        if nx == 0 && ny == 0 || ox * nx + oy * ny <= 0 {
+            return Err(());
+        }
+    }
+    // Nenhum par de arestas que não são vizinhas pode se cruzar.
+    for i in 0..n {
+        for j in i + 1..n {
+            if j == i + 1 || (i == 0 && j == n - 1) {
+                continue;
+            }
+            if segmentos_se_tocam(novos[i], novos[(i + 1) % n], novos[j], novos[(j + 1) % n]) {
+                return Err(());
+            }
+        }
+    }
+    if area_dobrada(&novos).signum() != area.signum() {
+        return Err(());
+    }
+    Ok(novos)
+}
+
+/// Aresta interna do recorte (a que não fica sobre uma borda da chapa, com a mesma tolerância de
+/// 1 µm de `Chapa::arestas_de_recorte`). `pontos` estão no quadro: a chapa final ocupa
+/// `[desl, desl + final]`.
+fn aresta_interna(q: &Quadro, a: P, b: P) -> bool {
+    const TOLERANCIA: i64 = 1;
+    let (x0, y0) = (q.desl.0, q.desl.1);
+    let (x1, y1) = (q.desl.0 + q.final_.0, q.desl.1 + q.final_.1);
+    let perto = |v1: i64, v2: i64, alvo: i64| {
+        (v1 - alvo).abs() <= TOLERANCIA && (v2 - alvo).abs() <= TOLERANCIA
+    };
+    let sobre =
+        perto(a.0, b.0, x0) || perto(a.0, b.0, x1) || perto(a.1, b.1, y0) || perto(a.1, b.1, y1);
+    !sobre && a != b
+}
+
+/// Os vértices do recorte (no quadro) com as arestas internas deslocadas `desconto` para dentro
+/// da peça. Só antes da fita. `Ok(None)` se nenhuma aresta interna se desloca; `Err` se o
+/// deslocamento não dá um polígono simples (o contorno fica como está, ver `Desenhada`).
+fn desconta_aresta_inclinada(
+    q: &Quadro,
+    pontos: &[P],
+    desconto: i64,
+) -> Result<Option<Vec<P>>, ()> {
+    let n = pontos.len();
+    let descontos: Vec<i64> = (0..n)
+        .map(|i| {
+            let (a, b) = (pontos[i], pontos[(i + 1) % n]);
+            if aresta_interna(q, a, b) { desconto } else { 0 }
+        })
+        .collect();
+    if descontos.iter().all(|d| *d == 0) {
+        return Ok(None);
+    }
+    // Os cálculos são com as coordenadas da peça final (o quadro menos `desl`); o deslocamento
+    // é uma translação inteira, então o resultado é o mesmo no quadro.
+    let finais: Vec<P> = pontos
+        .iter()
+        .map(|p| (p.0 - q.desl.0, p.1 - q.desl.1))
+        .collect();
+    let novos = deslocar_arestas(&finais, &descontos)?;
+    Ok(Some(
+        novos
+            .into_iter()
+            .map(|p| (p.0 + q.desl.0, p.1 + q.desl.1))
+            .collect(),
+    ))
 }
 
 #[cfg(test)]

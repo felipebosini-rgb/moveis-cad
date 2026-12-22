@@ -8,12 +8,14 @@
 
 use chapas::pontos_de_partida::{FerragensPartida, MateriaisPartida};
 use chapas::{IdsSequenciais, recalcular_movel};
-use fabricacao::perfil::{CampoColuna, Coluna, FitaComo};
+use fabricacao::perfil::{CampoColuna, Coluna, FitaComo, MomentoDaUsinagem};
 use fabricacao::{
     BordaInclinada, Nivel, PecaFabricacao, Perfil, escrever_lista, escrever_orcamento,
     ferragens_do_projeto, pecas_do_projeto, perfis_de_fabrica, verificar,
 };
 use modelo::*;
+
+mod comum;
 
 const MDF15: u128 = 10;
 const MDF6: u128 = 11;
@@ -342,9 +344,11 @@ fn base_e_tampo_de_b_levam_a_fita_e_a_hipotenusa_de_322_raiz_de_2() {
     let pecas = pecas_do_caso(&projeto);
     // Base e tampo de B: o trapézio do canto diagonal, com catetos de 322 mm (a hipotenusa é o
     // chanfro). 322 × √2 = 455,376 mm, que sai como 455,4 mm.
+    // A fita branca tem 1 mm e o padrão desconta fita de 1 mm para cima: a borda inclinada também.
     let esperado = vec![BordaInclinada {
         material: id(FITA),
         comprimento: hipotenusa_arredondada(322.0),
+        descontada: mm(1.0),
     }];
     assert_eq!(esperado[0].comprimento, mm(455.4));
     for papel in [Papel::Base, Papel::Tampo] {
@@ -362,6 +366,7 @@ fn prateleira_de_canto_leva_a_fita_da_diagonal() {
     let esperado = BordaInclinada {
         material: id(FITA),
         comprimento: mm(467.1),
+        descontada: mm(1.0),
     };
     assert_eq!(prateleira.bordas_inclinadas, vec![esperado]);
 }
@@ -467,6 +472,7 @@ fn peca_com_fitas_inclinadas_de_dois_materiais_avisa_e_o_orcamento_conta_a_maior
     base.bordas_inclinadas.push(BordaInclinada {
         material: id(MDF18),
         comprimento: mm(500.0),
+        descontada: Medida::ZERO,
     });
     let avisos: Vec<_> = verificar(&projeto, &perfil_de_fabrica(), std::slice::from_ref(&base))
         .into_iter()
@@ -518,4 +524,58 @@ fn chave_de_igualdade_separa_peca_com_e_sem_borda_inclinada() {
         .collect();
     assert_eq!(grupos.len(), 2, "{separadas:?}");
     assert!(grupos.iter().all(|l| l[2] == "1"), "{grupos:?}");
+}
+
+/// Dois pontos iguais dentro de 1,5 µm (o DXF escreve 3 casas em mm).
+fn mesmo_ponto(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 0.0015 && (a.1 - b.1).abs() < 0.0015
+}
+
+/// Os vértices do recorte do DXF principal da peça (na ordem do contorno).
+fn vertices_do_recorte_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Vec<(f64, f64)> {
+    let bytes = fabricacao::para_testes::dxf_da_peca(perfil, peca)
+        .expect("dxf")
+        .principal;
+    let dxf = comum::leitor_dxf::ler(&bytes);
+    let recortes = dxf.da_camada("RECORTE");
+    assert_eq!(recortes.len(), 1, "um recorte no DXF de {}", peca.nome);
+    recortes[0].vertices.clone()
+}
+
+/// No DXF da base de B, a hipotenusa (o chanfro, com a fita de 1 mm) fica 1 mm para dentro da
+/// peça: o recorte é o da peça sem a fita, deslocado pela espessura da fita. Sem aviso FB017,
+/// porque o desconto cabe no canto.
+#[test]
+fn dxf_da_base_de_b_desloca_a_hipotenusa_pela_fita_antes_da_fita() {
+    let projeto = projeto_recalculado(caso_principal());
+    let pecas = pecas_do_caso(&projeto);
+    let base = peca_de(&pecas, Papel::Base, 1);
+    let mut perfil = perfil_de_fabrica();
+    perfil.usinagem.momento = MomentoDaUsinagem::AntesDaFita;
+    let mut sem_desconto = base.clone();
+    for b in &mut sem_desconto.bordas_inclinadas {
+        b.descontada = Medida::ZERO;
+    }
+    let com_fita = vertices_do_recorte_da_peca(&perfil, base);
+    let sem = vertices_do_recorte_da_peca(&perfil, &sem_desconto);
+    // A hipotenusa (322, 322) → (0, 0) anda 1 mm para fora (a reta x - y = 0 vira y = x + √2) e o
+    // recorte é cortado pela borda da chapa em x = 0: aparecem os vértices (322, 322 + √2) e
+    // (0, √2). Os catetos ficam como estão.
+    let r2 = 2f64.sqrt();
+    assert!(
+        com_fita
+            .iter()
+            .any(|&p| mesmo_ponto(p, (322.0, 322.0 + r2))),
+        "{com_fita:?}"
+    );
+    assert!(
+        com_fita.iter().any(|&p| mesmo_ponto(p, (0.0, r2))),
+        "{com_fita:?}"
+    );
+    assert_eq!(sem.len(), 3, "sem a fita, o triângulo: {sem:?}");
+    assert_ne!(com_fita, sem, "o desconto da fita move a hipotenusa");
+    let aviso_fb017 = verificar(&projeto, &perfil, &pecas)
+        .iter()
+        .any(|v| v.codigo == "FB017");
+    assert!(!aviso_fb017, "o desconto cabe no canto: sem FB017");
 }

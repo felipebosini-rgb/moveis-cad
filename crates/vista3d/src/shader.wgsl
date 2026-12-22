@@ -79,10 +79,9 @@ fn transformar_normal_instancia(n: vec3<f32>, inst: EntradaInstancia) -> vec3<f3
 
 // Com o corte ligado, a face de trás (a tampa) ganha o empate de profundidade com a face de outro
 // objeto no mesmo plano (a base de um móvel apoiado no piso). Só o z muda: x, y e w ficam iguais.
-// O avanço é de 1e-6 em profundidade normalizada: umas 17 vezes o passo do f32 entre 0,5 e 1
-// (2^-24, ou 6e-8) e 1/4 do que `vs_linha` puxa (4e-6), para as arestas da tampa não sumirem e
-// para a tampa não empatar com a base do móvel em triângulos grandes. Nunca passa do que vale
-// 1 mm no mundo, para a face de trás de uma chapa fina ao longe não atravessar a da frente.
+// O avanço é de 5e-7 em profundidade normalizada, umas 8 vezes o passo do f32 perto de 1 e 1/8 do
+// que `vs_linha` puxa, para as arestas da tampa não sumirem. Nunca passa do que vale 1 mm no
+// mundo, para a face de trás de uma chapa fina ao longe não atravessar a da frente.
 fn posicao_da_face(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     var c = g.vp * vec4<f32>(p, 1.0);
     if (g.corte_tampa.w <= 0.5) {
@@ -97,9 +96,9 @@ fn posicao_da_face(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         // para longe. Ali vale só a folga, que é linear em w.
         let um_mm = g.vp * vec4<f32>(p + ao_olho, 1.0);
         if (c.w > 0.0 && um_mm.w > 0.0) {
-            c.z = c.z - min(1.0e-6 * c.w, c.z - um_mm.z * c.w / um_mm.w);
+            c.z = c.z - min(5.0e-7 * c.w, c.z - um_mm.z * c.w / um_mm.w);
         } else {
-            c.z = c.z - 1.0e-6 * c.w;
+            c.z = c.z - 5.0e-7 * c.w;
         }
     }
     return c;

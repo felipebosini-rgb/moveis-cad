@@ -3,8 +3,9 @@
 //! de IA nem no corte 3D. Com `mostrar_a_demolir`, o que sai a demolir aparece numa aparência própria,
 //! avermelhada ("A demolir"), para não se confundir com o que fica.
 //!
-//! Quem usa a cena para posicionar (móvel ao lado da obra, importação) não depende de a parede a
-//! demolir estar na cena: o projeto é a fonte, e a cena é só a visão.
+//! Quem usa a cena para posicionar (móvel ao lado da obra, importação) usa a cena com tudo, inclusive
+//! o que será demolido: o lugar não muda com o item "Mostrar o que será demolido" (MEN-3).
+//! A cena filtrada serve só para exibir; a posição sai da cena completa.
 
 use std::collections::HashSet;
 

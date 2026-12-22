@@ -1579,9 +1579,29 @@ impl Sessao {
         }
     }
 
-    /// A cena do projeto **inteiro**, mesmo com a edição do móvel aberta (nunca isolada).
+    /// A cena da obra: o projeto **inteiro**, mesmo com a edição do móvel aberta (nunca isolada). O
+    /// que será demolido sai dela enquanto "Mostrar o que será demolido" estiver desligado (I7).
     pub fn cena_da_obra(&mut self) -> Arc<CenaVista> {
         if self.cena_completa.is_none() {
+            let cena = self.montar_cena_da_obra(self.mostrar_a_demolir);
+            self.cena_completa = Some(Arc::new(cena));
+        }
+        Arc::clone(self.cena_completa.as_ref().expect("cena montada acima"))
+    }
+
+    /// A cena para achar o lugar livre (inserir móvel ao lado da obra, importar): a obra inteira, com
+    /// o que será demolido sempre dentro. Assim a posição não depende do item "Mostrar o que será
+    /// demolido" (MEN-3). Não fica em cache: é usada só ao inserir ou importar.
+    pub fn cena_para_posicionar(&mut self) -> Arc<CenaVista> {
+        if self.mostrar_a_demolir {
+            return self.cena_da_obra();
+        }
+        Arc::new(self.montar_cena_da_obra(true))
+    }
+
+    /// Monta a cena da obra: os objetos do projeto, pisos e forros, ferragens, e a fase da reforma
+    /// (`mostrar_a_demolir` diz se o que será demolido fica).
+    fn montar_cena_da_obra(&mut self, mostrar_a_demolir: bool) -> CenaVista {
             let mut cena = CenaVista::montar_com_cache(
                 &self.projeto,
                 &self.importadas,
@@ -1611,11 +1631,9 @@ impl Sessao {
             vista3d::reforma::aplicar_fase_da_reforma(
                 &mut cena,
                 &self.projeto,
-                self.mostrar_a_demolir,
+                mostrar_a_demolir,
             );
-            self.cena_completa = Some(Arc::new(cena));
-        }
-        Arc::clone(self.cena_completa.as_ref().expect("cena montada acima"))
+            cena
     }
 
     /// Sobe a cada vez que a cena é refeita: a tela compara para saber se precisa enviar a

@@ -88,3 +88,32 @@ fn alternar_o_que_sera_demolido_refaz_as_caixas_da_planta() {
         "alternar deve refazer as caixas P99 da planta"
     );
 }
+
+/// MEN-3: o lugar de inserir móvel e de importar sai da obra inteira, com o que será demolido dentro.
+/// A parede a demolir é a mais à direita do exemplo, então sem ela a caixa da obra encolhe: o mesmo
+/// comando não pode dar outra posição só pelo item "Mostrar o que será demolido".
+#[test]
+fn lugar_de_posicionar_nao_depende_do_item_mostrar_a_demolir() {
+    let mut projeto = editor::exemplo::projeto_de_exemplo_com_obra();
+    let mais_a_direita = projeto
+        .paredes()
+        .iter()
+        .max_by(|a, b| a.1.fim.x.total_cmp(&b.1.fim.x))
+        .map(|(id, _)| id)
+        .expect("o exemplo tem parede");
+    projeto
+        .transacao("Marcar a parede para demolir", |tx| {
+            tx.alterar(mais_a_direita, |p| p.fase = Fase::Demolir)
+        })
+        .expect("marcar a parede");
+
+    let mut sessao = Sessao::com_projeto(projeto);
+    let desligado = sessao.cena_para_posicionar().caixa();
+    sessao.alternar_mostrar_a_demolir();
+    let ligado = sessao.cena_para_posicionar().caixa();
+    assert_eq!(
+        desligado.max, ligado.max,
+        "a obra para posicionar não pode mudar com o item do menu"
+    );
+    assert_eq!(desligado.min, ligado.min);
+}

@@ -15,6 +15,7 @@ trunk build --release
 
 # Testes da lógica (rodam no Linux, sem navegador)
 cargo test -p web            # na raiz do repositório
+node crates/web/testes/sw.mjs # lógica do service worker (sem navegador), na raiz do repositório
 
 # Servir dist/ e testar no navegador (Chromium do Playwright já instalado; não rode `playwright install`)
 NODE_PATH=/opt/node-tools/node_modules node testes/abrir.mjs

@@ -41,6 +41,6 @@ Nenhuma dependência nova é GPL, LGPL ou AGPL. Nenhuma tem licença sem defini�
 
 ## 5. Pendências
 
-- [ ] Acrescentar o crédito da cavalier_contours (e da static_aabb2d_index) na lista de créditos do instalador, quando ela existir. Hoje o repositório não tem essa lista (só estes documentos `docs/*-licencas.md`).
-- [ ] Incluir os textos de MIT e Apache-2.0 do autor no crédito, já que o pacote publicado não os traz.
+- [x] Acrescentar o crédito da cavalier_contours (e da static_aabb2d_index) na lista de créditos do instalador. Resolvido: a cavalier_contours está na aba Créditos (`crates/instalador/src/fluxo.rs`, "Trajetória da fresa", "MIT ou Apache-2.0"). A static_aabb2d_index não aparece na tela: ela está só no `LICENCAS-DE-TERCEIROS.txt`, gerado por `scripts/licencas/gerar.py`.
+- [x] Incluir os textos de MIT e Apache-2.0 do autor no crédito, já que o pacote publicado não os traz. Resolvido no `LICENCAS-DE-TERCEIROS.txt`: o cargo-about buscou o texto da licença no repositório de origem. A cavalier_contours entrou no bloco da licença MIT (a licença é "MIT OR Apache-2.0"; basta uma, e o texto MIT é o que vai no arquivo).
 - [ ] Quando a biblioteca subir de versão: conferir o `Cargo.lock`, os campos `license` e os textos de novo.

@@ -1192,6 +1192,7 @@ fn borda_inclinada_sai_na_etiqueta_com_o_comprimento() {
     com.bordas_inclinadas = vec![BordaInclinada {
         material: id::<Material>(9),
         comprimento: mm(455.4),
+        descontada: mm(1.0),
     }];
     let d = etiqueta_de(&perfil(), com, true).expect("cabe");
     assert!(

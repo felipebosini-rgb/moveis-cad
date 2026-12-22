@@ -100,6 +100,43 @@ fn queda_e_reabertura_recupera_tudo() {
     assert_eq!(d.projeto, p);
 }
 
+/// M4: os laudos que já estavam no `.axarq` continuam depois de uma queda. O diário só leva
+/// os passos (o formato não muda), então os laudos vêm da base, como na abertura comum.
+#[test]
+fn laudo_que_ja_estava_no_arquivo_sobrevive_a_queda() {
+    let projeto = projeto_completo_v17();
+    let (pasta, relogio, mut a) = preparar("queda-com-laudo", projeto.clone());
+    let chave = projeto
+        .obter(modelo::Id::<modelo::ObjetoMalha>::de_uuid(
+            modelo::Uuid::from_u128(0x3c),
+        ))
+        .unwrap()
+        .laudo
+        .clone()
+        .unwrap();
+    let laudo = br#"{"decisao":"quarentena"}"#.to_vec();
+    a.documento.adicionar_laudo(&chave, laudo.clone());
+    a.documento.salvar(&a.projeto).unwrap();
+    // Depois do salvar, a sessão muda o projeto e a queda vem antes do próximo salvar.
+    let p = mexer(&mut a, 2);
+    queda(a);
+
+    let mut b = pendente(reabrir(&pasta, &relogio)).aplicar().unwrap();
+    assert_eq!(b.projeto, p);
+    assert_eq!(
+        b.documento.laudos().get(&chave.nome_arquivo()),
+        Some(&laudo),
+        "o laudo do arquivo tem de voltar com a recuperação"
+    );
+    b.documento.salvar(&b.projeto).unwrap();
+    b.documento.fechar().unwrap();
+    let c = aberto(reabrir(&pasta, &relogio));
+    assert_eq!(
+        c.documento.laudos().get(&chave.nome_arquivo()),
+        Some(&laudo)
+    );
+}
+
 #[test]
 fn desfazer_e_refazer_sao_gravados_como_aplicados() {
     let (pasta, relogio, mut a) = preparar("desfazer", Projeto::novo("Original"));

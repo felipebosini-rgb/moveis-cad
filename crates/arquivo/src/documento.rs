@@ -1136,6 +1136,11 @@ impl Documento {
     }
 
     /// Guarda os bytes JSON de um laudo em memória para ser gravado em `laudos/` ao salvar.
+    ///
+    /// Limitação (decisão: o formato do diário de recuperação não muda): o laudo **não entra no
+    /// diário**. Depois de uma queda, os laudos que já estavam no `.axarq` voltam (vêm da base,
+    /// como na abertura comum; teste `laudo_que_ja_estava_no_arquivo_sobrevive_a_queda`). Só se
+    /// perde o laudo novo da sessão perdida, e o bloco dele é reexaminado em segundo plano.
     pub fn adicionar_laudo(&mut self, chave: &modelo::ChaveDoLaudo, bytes: Vec<u8>) {
         self.laudos.insert(chave.nome_arquivo(), bytes);
     }

@@ -87,6 +87,10 @@ impl std::fmt::Display for ErroModeloLivre {
     }
 }
 
+/// Nome do passo que tira o modelo livre vazio ao sair do modo. Desfazê-lo desfaz também o passo anterior, que
+/// esvaziou o objeto (ver `Sessao::desfazer`).
+pub(crate) const NOME_DO_PASSO_DO_VAZIO: &str = "Apagar modelo livre vazio";
+
 impl Sessao {
     /// Refaz as malhas dos modelos livres cuja geometria mudou (e só essas), e tira as que não existem mais.
     /// Geometria que não abre vai para `falhas_livres`.
@@ -299,6 +303,32 @@ impl Sessao {
 
     /// Tira o modelo livre do projeto num passo de desfazer com o nome dado ("Apagar modelo livre", ou "Apagar modelo
     /// livre vazio" ao sair do modo). Quem chama confere o modo e o projeto só para leitura.
+    /// Ao abrir o arquivo, tira os modelos livres sem geometria (B8). Não entra no histórico e não marca o projeto
+    /// como alterado: não há nada neles a perder. Somente leitura não tira nada.
+    pub fn tirar_modelos_livres_vazios_ao_abrir(&mut self) {
+        if self.somente_leitura {
+            return;
+        }
+        let vazios: Vec<Id<ObjetoLivre>> = self
+            .projeto
+            .modelos_livres()
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|id| self.modelo_livre_esta_vazio(*id))
+            .collect();
+        for id in &vazios {
+            // O registro da transação não vai ao histórico: a versão do projeto não sobe, e nada fica para desfazer.
+            let _ = self
+                .projeto
+                .transacao(NOME_DO_PASSO_DO_VAZIO, |tx| tx.remover(*id).map(|_| ()));
+            self.malhas_livres.remove(id);
+            self.falhas_livres.remove(id);
+        }
+        if !vazios.is_empty() {
+            self.invalidar_cena();
+        }
+    }
+
     pub(crate) fn apagar_modelo_livre_com_nome(
         &mut self,
         id: Id<ObjetoLivre>,

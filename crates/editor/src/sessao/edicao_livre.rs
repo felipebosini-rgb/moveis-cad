@@ -538,7 +538,8 @@ impl Sessao {
         if !self.somente_leitura && self.modelo_livre_esta_vazio(objeto) {
             // Sem modo, sem escolha e sem alvo: a remoção é de um objeto que já não é editado. Erro não deixa nada
             // pendente (o projeto recusou, e o objeto continua).
-            let _ = self.apagar_modelo_livre_com_nome(objeto, "Apagar modelo livre vazio");
+            let _ = self
+                .apagar_modelo_livre_com_nome(objeto, super::modelo_livre::NOME_DO_PASSO_DO_VAZIO);
         }
     }
 
@@ -557,7 +558,7 @@ impl Sessao {
 
     /// O modelo livre do projeto não tem aresta, face nem instância (ver `ModeloLivre::vazio`). `false` se ele não abre
     /// ou não existe.
-    fn modelo_livre_esta_vazio(&self, objeto: Id<ObjetoLivre>) -> bool {
+    pub(crate) fn modelo_livre_esta_vazio(&self, objeto: Id<ObjetoLivre>) -> bool {
         self.projeto
             .modelos_livres()
             .obter(objeto)

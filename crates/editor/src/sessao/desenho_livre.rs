@@ -514,6 +514,61 @@ mod testes {
     }
 
     #[test]
+    fn abrir_tira_o_vazio_sem_historico_e_sem_marcar_alteracao() {
+        let (mut s, id) = sessao_com_caixa();
+        s.esvaziar_modelo_livre_para_teste(id);
+        s.marcar_como_salvo();
+        let versao = s.versao_do_projeto();
+        s.tirar_modelos_livres_vazios_ao_abrir();
+        assert!(
+            s.projeto().modelos_livres().obter(id).is_none(),
+            "o vazio sai"
+        );
+        assert_eq!(s.versao_do_projeto(), versao, "fora do histórico");
+        assert!(!s.alterado(), "e o projeto não fica alterado");
+    }
+
+    #[test]
+    fn somente_leitura_nao_tira_o_vazio_ao_abrir() {
+        let (mut s, id) = sessao_com_caixa();
+        s.esvaziar_modelo_livre_para_teste(id);
+        s.definir_somente_leitura(true);
+        s.tirar_modelos_livres_vazios_ao_abrir();
+        assert!(s.projeto().modelos_livres().obter(id).is_some());
+    }
+
+    #[test]
+    fn desfazer_a_remocao_do_vazio_desfaz_o_passo_que_esvaziou() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        let antes = s
+            .projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("objeto")
+            .geometria
+            .clone();
+        s.esvaziar_modelo_livre_para_teste(id);
+        s.sair_da_edicao_livre();
+        assert!(s.projeto().modelos_livres().obter(id).is_none());
+        s.desfazer();
+        let o = s
+            .projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("volta com a geometria");
+        assert_eq!(
+            o.geometria, antes,
+            "desfazer a remoção desfaz também o esvaziamento"
+        );
+        s.refazer();
+        assert!(
+            s.projeto().modelos_livres().obter(id).is_none(),
+            "refazer refaz os dois: o vazio sai de novo"
+        );
+    }
+
+    #[test]
     fn sair_com_modelo_vazio_tira_o_objeto_num_passo() {
         let (mut s, id) = sessao_com_caixa();
         s.entrar_na_edicao_livre(id).expect("entrar");

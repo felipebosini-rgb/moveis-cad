@@ -55,6 +55,7 @@ pub(crate) fn voltas(
         if por_nivel.is_empty() {
             continue;
         }
+        descarta_aneis_cobertos(&mut por_nivel, raio);
         if let Some(reais) = alivio {
             for laco in &mut por_nivel[0] {
                 *laco = contorno::com_alivio_de_canto(laco, parede, raio, reais);
@@ -63,6 +64,41 @@ pub(crate) fn voltas(
         return por_nivel.into_iter().rev().flatten().collect();
     }
     Vec::new()
+}
+
+/// Tira os anéis internos que a volta de fora já cobre. Um anel está coberto quando o centro dele
+/// está a menos de `raio − R − folga` de uma volta do nível de fora (R: o maior vértice ao centro),
+/// pela desigualdade triangular todo o interior do anel fica a menos de `raio`. Num anel minúsculo
+/// isso era um mergulho disfarçado, com a rampa dando centenas de voltas (M3). O nível mais de fora
+/// nunca sai.
+fn descarta_aneis_cobertos(por_nivel: &mut Vec<Vec<Laco>>, raio: f64) {
+    const FOLGA_MM: f64 = 0.05;
+    loop {
+        let n = por_nivel.len();
+        if n < 2 {
+            break;
+        }
+        let externo = &por_nivel[n - 2];
+        let coberto = por_nivel[n - 1].iter().all(|anel| {
+            let mut pontos = contorno::pontos_de_amostra(anel);
+            let Some(centro) = pontos.pop() else {
+                return false;
+            };
+            let maior = pontos
+                .iter()
+                .map(|v| (v.0 - centro.0).hypot(v.1 - centro.1))
+                .fold(0.0, f64::max);
+            let perto = externo
+                .iter()
+                .map(|volta| contorno::distancia_ao_laco(volta, centro, raio / 40.0))
+                .fold(f64::MAX, f64::min);
+            perto + maior + FOLGA_MM <= raio
+        });
+        if !coberto {
+            break;
+        }
+        por_nivel.pop();
+    }
 }
 
 /// A polilinha no sentido anti-horário (o deslocamento só vale nele).

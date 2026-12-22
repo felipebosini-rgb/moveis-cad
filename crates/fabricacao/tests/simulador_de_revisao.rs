@@ -645,3 +645,20 @@ fn rebaixo_em_u_com_fresa_de_8_nao_mergulha_em_cheio() {
         &perfil(),
     );
 }
+
+#[test]
+fn rebaixo_quadrado_de_28_004_com_rampa_de_500_nao_gira_em_anel_minusculo() {
+    // Anel interno de 0,004 mm com rampa de 500 mm (312 mil movimentos, quase todos no mesmo ponto,
+    // na prova da revisão). O anel que a volta de fora já cobre é descartado (M3). Limite folgado,
+    // bem abaixo dos 312 mil.
+    let quadrado = ret(50.0, 50.0, 28.004, 28.004);
+    let mut p = perfil();
+    corte(&mut p).comprimento_da_rampa = mm(500.0);
+    corte(&mut p).passo_lateral = 25;
+    let pr = uma(vec![rebaixo(&quadrado, 6.0)], 400.0, 200.0, 18.0);
+    let t = trajetorias_do_projeto(&pr, &p);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let n = nmov(&t);
+    assert!(n < 20_000, "o rebaixo deu {n} movimentos");
+    exige_limpo("rebaixo quadrado de 28,004", &pr, &p);
+}

@@ -218,6 +218,21 @@ impl Trecho {
     }
 }
 
+/// Pontos de amostra de um laço: o início de cada trecho e o centro (média dos inícios). Para um
+/// anel pequeno, eles dizem se o anel inteiro já foi coberto pela volta de fora.
+pub(crate) fn pontos_de_amostra(laco: &Laco) -> Vec<Ponto> {
+    let mut pontos: Vec<Ponto> = laco.trechos.iter().map(|t| t.ponto(0.0)).collect();
+    let n = pontos.len().max(1) as f64;
+    let (sx, sy) = pontos.iter().fold((0.0, 0.0), |(x, y), p| (x + p.0, y + p.1));
+    pontos.push((sx / n, sy / n));
+    pontos
+}
+
+/// Distância (mm) de `p` ao laço, medida a cada `passo` mm do caminho.
+pub(crate) fn distancia_ao_laco(laco: &Laco, p: Ponto, passo: f64) -> f64 {
+    laco.mais_proximo(p, passo).2
+}
+
 impl Laco {
     /// O mesmo laço, começando no ponto `s` milímetros do início do trecho `i`.
     pub(crate) fn comecando_em(&self, i: usize, s: f64) -> Laco {

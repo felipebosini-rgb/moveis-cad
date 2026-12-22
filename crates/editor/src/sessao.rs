@@ -2728,6 +2728,7 @@ impl Sessao {
         if let (Some(plano), Some(cena)) = (self.corte_3d, self.cena.as_deref()) {
             linhas.extend(linhas_do_corte(cena, &plano));
         }
+        linhas.extend(self.caixa_tracejada_da_edicao());
         if let Some(l) = self.fita.linha_provisoria() {
             linhas.push(l);
         }

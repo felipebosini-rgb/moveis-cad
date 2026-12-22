@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use modelo::{Id, ObjetoLivre, Transformacao};
-use modelo_livre::{AlvoRef, AlvosLivres, de_geometria};
+use modelo_livre::{AlvoRef, AlvosLivres, DVec3, de_geometria};
 use vista3d::matematica::{V3, cruz, distancia, dot, escalar, normalizar, somar, subtrair};
 use vista3d::{CameraVista, CenaVista, PlanoDeCorte, ReferenciaObjeto};
 
@@ -30,6 +30,10 @@ use crate::fita::{EixoMundo, ErroFita, Medicao};
 use crate::inferencia::{self, Captura, Contexto, EstadoDaInferencia};
 use crate::mouse::Modificadores;
 use crate::selecao::{Item, ModoSelecao, Retangulo};
+
+/// Cor da caixa tracejada do objeto em edição (cinza-azulado escuro: não briga com o azul da escolha nem com o
+/// laranja do contorno de "selecionado").
+const COR_CAIXA_DA_EDICAO: [u8; 4] = [40, 60, 80, 255];
 
 /// Por que o modo de edição não abriu.
 #[derive(Debug, Clone, PartialEq)]
@@ -663,6 +667,42 @@ impl Sessao {
     /// A trava de eixo do modo (seta), se houver.
     pub fn trava_livre(&self) -> Option<EixoMundo> {
         self.edicao_livre.as_ref()?.inferencia.trava
+    }
+
+    /// A caixa tracejada em volta do objeto em edição, nos eixos **dele** (girado, a caixa gira com ele). Os 8
+    /// cantos saem dos vértices do objeto, no sistema do objeto, e passam pela transformação. Vazia fora do modo.
+    pub fn caixa_tracejada_da_edicao(&self) -> Vec<vista3d::Linha3d> {
+        let Some(objeto) = self.editando_livre() else {
+            return Vec::new();
+        };
+        let (Some(malha), Some(o)) = (
+            self.malhas_livres.get(&objeto),
+            self.projeto.modelos_livres().obter(objeto),
+        ) else {
+            return Vec::new();
+        };
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for v in &malha.alvos.vertices {
+            for (k, c) in [v.ponto.x, v.ponto.y, v.ponto.z].into_iter().enumerate() {
+                min[k] = min[k].min(c);
+                max[k] = max[k].max(c);
+            }
+        }
+        if min[0] > max[0] {
+            return Vec::new();
+        }
+        let t = vista3d::cena::posicao_do_modelo_livre(&self.projeto, o);
+        // Bit 0 = X, bit 1 = Y, bit 2 = Z: a ordem que `linhas_da_caixa_tracejada` espera.
+        let cantos: [V3; 8] = std::array::from_fn(|i| {
+            let p = DVec3::new(
+                if i & 1 == 0 { min[0] } else { max[0] },
+                if i & 2 == 0 { min[1] } else { max[1] },
+                if i & 4 == 0 { min[2] } else { max[2] },
+            );
+            inferencia::mundo_de_metros(&t, p)
+        });
+        vista3d::linhas_da_caixa_tracejada(&cantos, COR_CAIXA_DA_EDICAO)
     }
 
     /// Os destaques do que está escolhido no modo, para a vista 3D: a face em azul translúcido (o fundo aparece), a

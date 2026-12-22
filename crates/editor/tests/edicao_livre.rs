@@ -418,3 +418,71 @@ fn ponta_escolhida_vira_uma_marca_de_dois_triangulos_e_o_corte_tira_o_que_retira
         "o corte tira faces: {faces_antes} -> {faces_depois}"
     );
 }
+
+#[test]
+fn caixa_tracejada_segue_o_objeto_em_edicao_e_so_existe_no_modo() {
+    let (mut s, id) = sessao_com_caixa();
+    let anotacoes_antes = s.anotacoes().len();
+    assert!(
+        s.caixa_tracejada_da_edicao().is_empty(),
+        "fora do modo não há caixa tracejada"
+    );
+    entrar(&mut s, id);
+    let linhas = s.caixa_tracejada_da_edicao();
+    assert!(!linhas.is_empty(), "no modo, a caixa tracejada aparece");
+    assert_eq!(
+        s.anotacoes().len(),
+        anotacoes_antes + linhas.len(),
+        "a caixa vai para as anotações da cena"
+    );
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for l in &linhas {
+        for p in [l.a, l.b] {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+    }
+    let cid = id_na_cena(&mut s, id);
+    let caixa = s.cena().objeto(cid).expect("objeto").caixa;
+    for k in 0..3 {
+        assert!(
+            (lo[k] - caixa.min[k]).abs() < 1e-3 && (hi[k] - caixa.max[k]).abs() < 1e-3,
+            "eixo {k}: a caixa tracejada vai de {} a {}, o objeto de {} a {}",
+            lo[k],
+            hi[k],
+            caixa.min[k],
+            caixa.max[k]
+        );
+    }
+    s.sair_da_edicao_livre();
+    assert!(
+        s.caixa_tracejada_da_edicao().is_empty(),
+        "ao sair, a caixa some"
+    );
+}
+
+#[test]
+fn clicar_em_outro_objeto_sai_do_modo_e_o_seleciona() {
+    let (mut s, id) = sessao_com_caixa();
+    let outro = s.inserir_modelo_livre().expect("segundo modelo livre");
+    s.posicionar_modelo_livre(outro, 3600.0, 300.0, 0.0, 0.0)
+        .expect("posicionar o segundo modelo");
+    s.enquadrar_tudo();
+    entrar(&mut s, id);
+    let (x, y) = centro_em_pixels(&mut s, outro);
+    let cid_outro = id_na_cena(&mut s, outro);
+    s.clicar_em(cid_outro, x, y, editor::Modificadores::default());
+    assert_eq!(
+        s.editando_livre(),
+        None,
+        "clicar em outro objeto sai do modo"
+    );
+    assert!(
+        s.selecao().contem(Item::ModeloLivre(outro)),
+        "o outro objeto fica selecionado"
+    );
+    assert!(!s.selecao().contem(Item::ModeloLivre(id)));
+}

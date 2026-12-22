@@ -1820,39 +1820,6 @@ export component Janela inherits Window {
                         height: parent.height;
                     }
 
-                    if root.livre-editando : Rectangle {
-                        x: 12px;
-                        y: 46px;
-                        height: 36px;
-                        width: faixa-livre-linha.preferred-width + 24px;
-                        background: Paleta.papel;
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: Paleta.borda-forte;
-                        // Centrada na faixa (36 px): o texto e o botão (28 px) ficam na mesma linha, com a mesma folga em cima
-                        // e embaixo. Sem o `y`, o layout ficava colado no topo e o botão subia.
-                        faixa-livre-linha := HorizontalLayout {
-                            // Altura fixa do botão: sem ela o layout ocupava a faixa toda e o botão (sem altura de
-                            // layout) ficava colado em cima.
-                            height: 28px;
-                            y: (parent.height - self.height) / 2;
-                            padding-left: 12px;
-                            padding-right: 6px;
-                            spacing: 12px;
-                            alignment: center;
-                            Text {
-                                text: "Editando: " + root.livre-nome;
-                                font-size: 14px;
-                                color: Paleta.texto;
-                                vertical-alignment: center;
-                            }
-                            Botao {
-                                altura: 28px;
-                                texto: "Concluir (Esc)";
-                                clicado => { root.concluir-edicao-livre(); }
-                            }
-                        }
-                    }
 
                     if root.livre-marca-visivel : Rectangle {
                         x: root.livre-marca-x;
@@ -1912,6 +1879,40 @@ export component Janela inherits Window {
                             scroll-event(ev) => {
                                 root.roda(ev.delta-y / 1px, toque.mouse-x / 1phx, toque.mouse-y / 1phx);
                                 accept
+                            }
+                        }
+                    }
+
+                    if root.livre-editando : Rectangle {
+                        x: 12px;
+                        y: 46px;
+                        height: 36px;
+                        width: faixa-livre-linha.preferred-width + 24px;
+                        background: Paleta.papel;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Paleta.borda-forte;
+                        // Centrada na faixa (36 px): o texto e o botão (28 px) ficam na mesma linha, com a mesma folga em cima
+                        // e embaixo. Sem o `y`, o layout ficava colado no topo e o botão subia.
+                        faixa-livre-linha := HorizontalLayout {
+                            // Altura fixa do botão: sem ela o layout ocupava a faixa toda e o botão (sem altura de
+                            // layout) ficava colado em cima.
+                            height: 28px;
+                            y: (parent.height - self.height) / 2;
+                            padding-left: 12px;
+                            padding-right: 6px;
+                            spacing: 12px;
+                            alignment: center;
+                            Text {
+                                text: "Editando: " + root.livre-nome;
+                                font-size: 14px;
+                                color: Paleta.texto;
+                                vertical-alignment: center;
+                            }
+                            Botao {
+                                altura: 28px;
+                                texto: "Concluir (Esc)";
+                                clicado => { root.concluir-edicao-livre(); }
                             }
                         }
                     }

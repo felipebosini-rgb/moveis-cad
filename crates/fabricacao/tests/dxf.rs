@@ -1954,6 +1954,21 @@ fn fita_que_nao_desconta_sai_igual_ao_recorte_sem_fita() {
     );
 }
 
+/// MEN-2: "passa pela fita" é do recorte que já passava do contorno de corte. Com o desconto da
+/// borda inclinada, um recorte que passa continua com a observação; sem passar, não aparece.
+#[test]
+fn observacao_de_passa_pela_fita_so_quando_o_recorte_ja_passava() {
+    let passa = [(0.0, 0.0), (700.0, 0.0), (0.0, 100.0)];
+    let obs = |pc: &PecaFabricacao| dxf_da_peca(&perfil(), pc).unwrap().observacoes;
+    for pc in [peca_com_recorte_de_fita(&passa, 1.0), peca_sem_fita(&passa)] {
+        let o = obs(&pc);
+        assert!(o.iter().any(|t| t.contains("passa pela fita")), "{o:?}");
+    }
+    let dentro = [(0.0, 0.0), (300.0, 0.0), (0.0, 100.0)];
+    let o = obs(&peca_com_recorte_de_fita(&dentro, 1.0));
+    assert!(!o.iter().any(|t| t.contains("passa pela fita")), "{o:?}");
+}
+
 /// Depois da fita o contorno já é o final: com o desconto, o DXF não muda nada.
 #[test]
 fn depois_da_fita_o_recorte_com_fita_nao_muda() {

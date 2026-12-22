@@ -722,3 +722,35 @@ fn borda_inclinada_segue_a_regra_da_fita_no_projeto_e_no_dxf() {
     }
     assert!(com_desconto > 0, "algum caso com desconto");
 }
+
+/// MEN-2: o corte que só o desconto da fita inclinada causa (a hipotenusa anda para dentro da
+/// peça) não é "passa pela fita", nem na base nem no tampo de B, que não têm fita reta. A
+/// observação é do que já passava do contorno de corte antes do desconto.
+#[test]
+fn desconto_da_inclinada_sem_fita_reta_nao_diz_que_passa_pela_fita() {
+    let projeto = projeto_recalculado(caso_principal());
+    let pecas = pecas_do_caso(&projeto);
+    let mut perfil = perfil_de_fabrica();
+    perfil.usinagem.momento = MomentoDaUsinagem::AntesDaFita;
+    for papel in [Papel::Base, Papel::Tampo] {
+        let peca = peca_de(&pecas, papel.clone(), 1);
+        let saida = fabricacao::para_testes::dxf_da_peca(&perfil, peca).expect("dxf");
+        assert!(
+            !saida
+                .observacoes
+                .iter()
+                .any(|o| o.contains("passa pela fita")),
+            "{papel:?}: {:?}",
+            saida.observacoes
+        );
+        // O corte continua certo: a hipotenusa anda para dentro da peça.
+        let mut sem_desconto = peca.clone();
+        for b in &mut sem_desconto.bordas_inclinadas {
+            b.descontada = Medida::ZERO;
+        }
+        assert_ne!(
+            vertices_do_recorte_da_peca(&perfil, peca),
+            vertices_do_recorte_da_peca(&perfil, &sem_desconto)
+        );
+    }
+}

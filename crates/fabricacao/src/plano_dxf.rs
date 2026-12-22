@@ -671,6 +671,7 @@ fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem, peca: &PecaFabricacao
                 .iter()
                 .map(|p| (um(p.x) + q.soma.0, um(p.y) + q.soma.1))
                 .collect();
+            let antes_do_desconto = pontos.clone();
             // Antes da fita, a aresta inclinada com fita desconta a fita (como a reta): ela anda para
             // dentro da peça. Depois da fita, o contorno já é o final.
             let mut fita_sem_desconto = None;
@@ -692,7 +693,13 @@ fn decidir(cfg: &ConfigUsinagem, q: &Quadro, u: &Usinagem, peca: &PecaFabricacao
             let Some(recortado) = recortar_poligono(q, &pontos) else {
                 return Destino::Omite(Motivo::InteiroForaDoContorno("recorte"));
             };
-            let recortada = (recortado != pontos).then(|| texto_recortado("recorte", q));
+            // A observação é do que já passava do contorno de corte antes do desconto da borda
+            // inclinada: o corte que só o desconto causa (a aresta anda para dentro da peça) não é
+            // "passa pela fita".
+            let passava_antes =
+                recortar_poligono(q, &antes_do_desconto).is_some_and(|r| r != antes_do_desconto);
+            let recortada =
+                (recortado != pontos && passava_antes).then(|| texto_recortado("recorte", q));
             Destino::Desenha(Desenhada {
                 verso: false,
                 forma: Forma::Poligono(recortado),

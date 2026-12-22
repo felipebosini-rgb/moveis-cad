@@ -25,12 +25,29 @@ objetos **não vão para o Git**: ficam no ZIP anexado a uma release do GitHub (
 - Poly Haven: só pela API oficial. Raspar o site é proibido pelos termos deles.
 - Nada de nome de marca de chapa (fabricante ou linha de produto) em item, arquivo ou pasta.
 - Objetos GLB: até 3 MiB cada.
+- Objeto tem três campos a mais, opcionais na leitura (manifesto antigo continua valendo), e só objeto pode tê-los:
+  - `subcategoria`: `sofa`, `cadeira`, `mesa`, `cama`, `armario`, `luminaria`, `planta`, `eletro`, `louca`, `tapete` ou
+    `decoracao` (a ordem é a da tela; o rótulo em português está em `acervo::Subcategoria::rotulo`).
+  - `apoio`: `chao`, `parede`, `teto` ou `bancada` (rótulos: "Chão", "Parede", "Teto", "Bancada ou mesa").
+  - `medida_mm`: `[largura, profundidade, altura]` em mm, com Z para cima, **medida do modelo como o programa o
+    insere** (a mesma caixa de `vista3d::caixa_da_decoracao`), arredondada para 0,1 mm. Cada lado em [1, 20000].
+    A curadoria calcula a medida do GLB; ninguém digita. Se a lista trouxer `medida_mm`, ela é conferida e a
+    curadoria recusa quando algum lado difere mais que o maior entre 5 mm e 2% do valor da lista.
+  - Ausente não é gravado. Campo novo em arquivo é opcional: projeto e manifesto antigos abrem e regravam igual.
 - Teto total: 600 MiB. Um arquivo: 64 MiB.
 - A vista usa a versão 1K (mip) dos céus e materiais; a exportação usa a versão 2K (2048 px no lado maior).
 
 O programa só **lê** esta pasta. Ela fica ao lado do executável (ou, em depuração, aqui no repositório).
 
 ## Gerar o pacote (curadoria)
+
+Para ver a medida de cada objeto já instalado (o que a lista de uma curadoria nova deve conferir):
+
+```
+cargo run -p acervo --features curadoria --bin curadoria-acervo -- medir <pasta do acervo>
+```
+
+Uma linha por objeto: o `id`, uma tabulação e `L x P x A` em mm (um decimal).
 
 Quem cura o acervo tem os originais numa pasta de entrada e roda, sem rede:
 
@@ -39,6 +56,7 @@ cargo run -p acervo --release --features curadoria --bin curadoria-acervo -- <li
 ```
 
 - `lista.json`: os metadados de cada item, sem os arquivos (formato na documentação de `acervo::curadoria`).
+  Objeto leva `subcategoria` e `apoio` (obrigatórios); `medida_mm` é opcional, como conferência.
 - `entrada/<id com "/" trocado por "__">/`: os originais, com os nomes `cor`, `relevo`, `rugosidade`
   (`.jpg`, `.jpeg` ou `.png`), `ceu.hdr`, `objeto.glb` e `valores.json`. Relevo é normal map em convenção
   OpenGL (eixo Y para cima).
@@ -46,7 +64,7 @@ cargo run -p acervo --release --features curadoria --bin curadoria-acervo -- <li
 
 ## Baixar o pacote
 
-Como o repositório é **privado**, baixar a release exige autenticação. Há duas formas:
+Baixar a release pelo script exige token do GitHub no ambiente, sempre, mesmo com o repositório público. Há duas formas:
 
 1. **Com token do GitHub no ambiente** (`GH_TOKEN` tem prioridade; `GITHUB_TOKEN` funciona como alternativa):
 
@@ -65,7 +83,7 @@ gh release download acervo-v1 -R felipebosini-rgb/moveis-cad -p acervo-v1.zip -D
 python3 scripts/acervo/baixar_pacote.py --zip <pasta-temporaria>/acervo-v1.zip
 ```
 
-Sem `--zip` e sem `GH_TOKEN`/`GITHUB_TOKEN`, o script encerra com erro e mostra os comandos acima.
+Sem `--zip` e sem `GH_TOKEN`/`GITHUB_TOKEN`, o script encerra com erro e mostra os comandos acima. Com o repositório público, a página da release também permite baixar o `acervo-v1.zip` pelo navegador; nesse caso, use `--zip <arquivo>`, que não pede token.
 
 O script confere bytes e sha256 durante o download, recusa entradas fora do manifesto (e entradas
 criptografadas ou com método de compressão não aceito) e extrai a pasta só depois de tudo conferir. Antes de

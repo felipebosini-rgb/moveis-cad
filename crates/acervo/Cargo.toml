@@ -13,13 +13,15 @@ sha2.workspace = true
 # Só a curadoria (feature `curadoria`) precisa de imagem e ZIP: o programa principal, que só lê o acervo, não os compila.
 image = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
+# Só a curadoria mede o modelo (`medida_mm`) com o leitor de GLB do importador, como o editor insere.
+importador = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
 tempfile = "3"
 
 [features]
-curadoria = ["dep:image", "dep:zip"]
+curadoria = ["dep:image", "dep:zip", "dep:importador"]
 
 [[bin]]
 name = "curadoria-acervo"

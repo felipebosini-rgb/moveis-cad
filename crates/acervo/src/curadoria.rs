@@ -18,6 +18,13 @@
 //! `aviso` (obrigatório em Apache-2.0), `tamanho_mm` (obrigatório em material com imagem) e `valores`
 //! são opcionais, como no manifesto. Campos desconhecidos são recusados.
 //!
+//! Objeto (`"categoria": "objeto"`) leva `subcategoria` (`sofa`, `cadeira`, `mesa`, `cama`, `armario`,
+//! `luminaria`, `planta`, `eletro`, `louca`, `tapete`, `decoracao`) e `apoio` (`chao`, `parede`, `teto`,
+//! `bancada`), **obrigatórios**. `medida_mm` (`[L, P, A]` em mm) é opcional: se vier, é a medida esperada
+//! e a curadoria recusa quando algum lado difere do modelo mais que o maior entre 5 mm e 2% do valor da
+//! lista. A medida gravada é **sempre** a calculada do GLB, arredondada para 0,1 mm (ver
+//! [`medida_do_glb`]). Nas outras categorias, esses três campos são recusados.
+//!
 //! # Entrada (`entrada/<id com "/" trocado por "__">/`)
 //!
 //! Os originais, nomeados pelo papel: `cor.(jpg|jpeg|png)`, `relevo.(jpg|jpeg|png)`,
@@ -32,7 +39,10 @@
 //! - Céu: `ceus/<codigo em minúsculas>.hdr`, copiado sem mudar (confere só o cabeçalho Radiance).
 //!   Em céu, objeto e valores, `alterado` diz "sem alteração" só quando não há `alterado_extra`: o texto
 //!   extra descreve o que a curadoria anterior (fora desta ferramenta) mudou no original.
-//! - Objeto: `objetos/<codigo em minúsculas>.glb`, copiado sem mudar (até 3 MiB, cabeçalho `glTF`).
+//! - Objeto: `objetos/<codigo em minúsculas>.glb`, copiado sem mudar (até 3 MiB, cabeçalho `glTF`). A
+//!   medida sai do próprio GLB com o leitor do importador, na caixa que o programa insere (eixo para cima,
+//!   unidade do arquivo e nós); a recusa vale para GLB ilegível, sem triângulo, ou com medida fora de
+//!   [1, 20000] mm. `curadoria-acervo medir <pasta>` imprime a medida de cada objeto instalado.
 //! - Valores: `valores/<codigo>.json`, copiado sem mudar (JSON válido).
 //! - `acervo.json`: o manifesto, já validado antes de ser gravado. Os textos de `LICENCAS/` não são
 //!   gerados aqui: ficam no Git.
@@ -60,11 +70,14 @@ use sha2::{Digest, Sha256};
 
 use crate::erro::ErroAcervo;
 use crate::manifesto::{
-    ARQUIVO_MAXIMO_BYTES, ArquivoDoItem, Categoria, FORMATO, Item, MANIFESTO_MAXIMO_BYTES,
-    Manifesto, Papel, Valores, hexadecimal, sha256_hex, validar_caminho_arquivo, validar_id,
-    validar_manifesto,
+    ARQUIVO_MAXIMO_BYTES, Apoio, ArquivoDoItem, Categoria, FORMATO, Item, MANIFESTO_MAXIMO_BYTES,
+    MEDIDA_OBJETO_MM_MAXIMO, MEDIDA_OBJETO_MM_MINIMO, Manifesto, Papel, Subcategoria, Valores,
+    hexadecimal, sha256_hex, validar_caminho_arquivo, validar_id, validar_manifesto,
 };
 use crate::pasta::caminho_no_disco;
+use importador::cena::Eixo;
+use importador::recursos::SemRecursos;
+use importador::{Cena, Formato, Opcoes};
 
 const LADO_MAXIMO_COR: u32 = 2048;
 const LADO_MINIATURA: u32 = 256;
@@ -73,6 +86,9 @@ const QUALIDADE_RELEVO: u8 = 95;
 const QUALIDADE_RUGOSIDADE: u8 = 90;
 const QUALIDADE_MINIATURA: u8 = 85;
 const OBJETO_MAXIMO_BYTES: u64 = 3 * 1024 * 1024;
+/// Tolerância da medida da lista contra a calculada: o maior entre 5 mm e 2% do valor da lista.
+const TOLERANCIA_MM_MINIMA: f64 = 5.0;
+const TOLERANCIA_FRACAO: f64 = 0.02;
 /// `valores.json` tem o mesmo limite do `acervo.json`.
 const VALORES_MAXIMO_BYTES: u64 = MANIFESTO_MAXIMO_BYTES as u64;
 
@@ -105,6 +121,16 @@ pub struct ItemDaLista {
     pub valores: Option<Valores>,
     #[serde(default)]
     pub alterado_extra: Option<String>,
+    /// Obrigatório em objeto; recusado nas outras categorias.
+    #[serde(default)]
+    pub subcategoria: Option<Subcategoria>,
+    /// Obrigatório em objeto; recusado nas outras categorias.
+    #[serde(default)]
+    pub apoio: Option<Apoio>,
+    /// Medida esperada (L, P, A em mm). Só objeto. Se vier, a curadoria recusa quando o modelo difere
+    /// mais que a tolerância (ver [`TOLERANCIA_MM_MINIMA`] e [`TOLERANCIA_FRACAO`]).
+    #[serde(default)]
+    pub medida_mm: Option<[f64; 3]>,
 }
 
 /// O que a curadoria produziu: o manifesto gravado e o ZIP da release.
@@ -220,6 +246,7 @@ fn processar_item(
     let pasta_material = format!("materiais/{fonte}-{}", codigo.to_lowercase());
     let mut arquivos = Vec::new();
     let mut descricoes = Vec::new();
+    let mut medida_calculada: Option<[f64; 3]> = None;
 
     for (papel, origem) in originais {
         let nome = origem
@@ -295,6 +322,9 @@ fn processar_item(
                 if !bytes.starts_with(b"glTF") {
                     return Err(curadoria(format!("{nome}: não é um GLB (cabeçalho glTF)")));
                 }
+                let medida = medida_do_glb(&bytes)
+                    .map_err(|motivo| curadoria(format!("{}: {motivo}", item.id)))?;
+                medida_calculada = Some(medida);
                 arquivos.push(plano.planejar(
                     &format!("objetos/{}.glb", codigo.to_lowercase()),
                     Papel::Objeto,
@@ -335,6 +365,7 @@ fn processar_item(
     } else {
         descricoes.join("; ")
     };
+    let campos = campos_de_objeto(&item, medida_calculada)?;
     Ok(Item {
         id: item.id,
         revisao: item.revisao,
@@ -350,7 +381,214 @@ fn processar_item(
         tamanho_mm: item.tamanho_mm,
         valores: item.valores,
         alterado,
+        subcategoria: campos.subcategoria,
+        medida_mm: campos.medida_mm,
+        apoio: campos.apoio,
     })
+}
+
+/// Os campos que só objeto tem, já conferidos.
+struct CamposDeObjeto {
+    subcategoria: Option<Subcategoria>,
+    apoio: Option<Apoio>,
+    medida_mm: Option<[f64; 3]>,
+}
+
+/// Subcategoria, apoio e medida do item. Em objeto, subcategoria e apoio são obrigatórios na lista e a
+/// medida vem do GLB (arredondada para 0,1 mm); se a lista trouxe `medida_mm`, ela é conferida antes.
+/// Nas outras categorias, os três campos são recusados.
+fn campos_de_objeto(
+    item: &ItemDaLista,
+    calculada: Option<[f64; 3]>,
+) -> Result<CamposDeObjeto, ErroAcervo> {
+    if item.categoria != Categoria::Objeto {
+        if item.subcategoria.is_some() || item.apoio.is_some() || item.medida_mm.is_some() {
+            return Err(curadoria(format!(
+                "{}: subcategoria, apoio e medida_mm só valem para objeto",
+                item.id
+            )));
+        }
+        return Ok(CamposDeObjeto {
+            subcategoria: None,
+            apoio: None,
+            medida_mm: None,
+        });
+    }
+    let subcategoria = item.subcategoria.ok_or_else(|| {
+        curadoria(format!(
+            "{}: objeto precisa de subcategoria na lista",
+            item.id
+        ))
+    })?;
+    let apoio = item
+        .apoio
+        .ok_or_else(|| curadoria(format!("{}: objeto precisa de apoio na lista", item.id)))?;
+    let calculada =
+        calculada.ok_or_else(|| curadoria(format!("{}: falta o arquivo objeto.glb", item.id)))?;
+    if let Some(esperada) = item.medida_mm {
+        conferir_medida_da_lista(&item.id, esperada, calculada)?;
+    }
+    Ok(CamposDeObjeto {
+        subcategoria: Some(subcategoria),
+        apoio: Some(apoio),
+        medida_mm: Some(arredondar_decimo(calculada)),
+    })
+}
+
+/// Recusa a medida da lista que não bate com a do modelo: num lado, a diferença passa da maior entre
+/// 5 mm e 2% do valor da lista. Valor da lista absurdo (fora de [1, 20000] mm) também é recusado.
+fn conferir_medida_da_lista(
+    id: &str,
+    esperada: [f64; 3],
+    calculada: [f64; 3],
+) -> Result<(), ErroAcervo> {
+    for (lado, (e, c)) in esperada.iter().zip(calculada.iter()).enumerate() {
+        let nome = ["largura", "profundidade", "altura"][lado];
+        if !e.is_finite() || !(MEDIDA_OBJETO_MM_MINIMO..=MEDIDA_OBJETO_MM_MAXIMO).contains(e) {
+            return Err(curadoria(format!(
+                "{id}: medida_mm da lista ({nome}) fora da faixa [1, 20000] mm"
+            )));
+        }
+        let tolerancia = (e * TOLERANCIA_FRACAO).max(TOLERANCIA_MM_MINIMA);
+        if (c - e).abs() > tolerancia {
+            return Err(curadoria(format!(
+                "{id}: a lista diz {e:.1} mm de {nome} e o modelo tem {c:.1} mm (passa da tolerância de {tolerancia:.1} mm)"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn arredondar_decimo(valor: [f64; 3]) -> [f64; 3] {
+    valor.map(|lado| (lado * 10.0).round() / 10.0)
+}
+
+/// Medida do modelo GLB em mm, como o programa o insere: largura (X), profundidade (Y) e altura (Z), com Z
+/// para cima. A caixa é a mesma de `vista3d::caixa_da_decoracao` (eixo para cima, unidade do arquivo e a
+/// matriz global de cada nó com malha); a prova disso é um teste no `editor`. Erro em português, sem pânico:
+/// GLB ilegível, sem triângulo, ou com lado não finito ou fora de [1, 20000] mm.
+pub fn medida_do_glb(bytes: &[u8]) -> Result<[f64; 3], String> {
+    let cena = importador::ler_bytes(Formato::Glb, bytes, &SemRecursos, &Opcoes::default())
+        .map_err(|erro| format!("GLB não lido ({erro})"))?;
+    let (min, max) = caixa_do_modelo(&cena).ok_or("o modelo não tem triângulos")?;
+    let medida = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+    for lado in medida {
+        if !lado.is_finite() || !(MEDIDA_OBJETO_MM_MINIMO..=MEDIDA_OBJETO_MM_MAXIMO).contains(&lado)
+        {
+            return Err(format!(
+                "medida {lado:.1} mm fora da faixa [1, 20000] mm (escala do modelo?)"
+            ));
+        }
+    }
+    Ok(medida)
+}
+
+/// Mede cada objeto de uma pasta do acervo já instalada (`curadoria-acervo medir`): id e medida em mm,
+/// já arredondada para 0,1 mm, que é o valor que vai para `medida_mm` no manifesto.
+pub fn medir_pasta(pasta: &Path) -> Result<Vec<(String, [f64; 3])>, ErroAcervo> {
+    let acervo = crate::pasta::Acervo::abrir(pasta)?;
+    let mut medidas = Vec::new();
+    for item in &acervo.manifesto().itens {
+        if item.categoria != Categoria::Objeto {
+            continue;
+        }
+        let bytes = acervo.ler_arquivo(&item.id, Papel::Objeto)?;
+        let medida =
+            medida_do_glb(&bytes).map_err(|motivo| curadoria(format!("{}: {motivo}", item.id)))?;
+        medidas.push((item.id.clone(), arredondar_decimo(medida)));
+    }
+    Ok(medidas)
+}
+
+/// Caixa (mínimo e máximo) dos vértices dos triângulos da cena, em mm com Z para cima. Cada triângulo de cada
+/// nó com malha passa pela matriz do eixo e da unidade, e depois pela matriz global do nó. Triângulo que o
+/// editor descarta (coordenada não finita ou sem área) fica fora, como em `vista3d::caixa_da_decoracao`.
+fn caixa_do_modelo(cena: &Cena) -> Option<([f64; 3], [f64; 3])> {
+    let eixo = matriz_de_unidade_e_eixo(cena);
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    let mut algum = false;
+    for no in &cena.nos {
+        let Some(malha) = no.malha.and_then(|m| cena.malhas.get(m)) else {
+            continue;
+        };
+        let matriz = multiplicar(&eixo, &no.matriz_global);
+        for triangulo in &malha.triangulos {
+            let tri = triangulo.posicoes.map(|p| transformar_ponto(&matriz, p));
+            if triangulo_descartavel(&tri) {
+                continue;
+            }
+            for ponto in tri {
+                for (k, valor) in ponto.into_iter().enumerate() {
+                    min[k] = min[k].min(valor);
+                    max[k] = max[k].max(valor);
+                }
+            }
+            algum = true;
+        }
+    }
+    algum.then_some((min, max))
+}
+
+/// Triângulo que o editor não põe na cena: alguma coordenada não finita, ou sem área (o produto vetorial
+/// das duas arestas tem quadrado menor que 1e-12). É o mesmo critério de `vista3d` (`de_sopa_alinhada`).
+fn triangulo_descartavel(tri: &[[f64; 3]; 3]) -> bool {
+    if tri.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
+        return true;
+    }
+    let u = [0, 1, 2].map(|k| tri[1][k] - tri[0][k]);
+    let v = [0, 1, 2].map(|k| tri[2][k] - tri[0][k]);
+    let n = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    n.iter().map(|c| c * c).sum::<f64>() < 1e-12
+}
+
+/// Matriz (coluna-maior, 4x4) que leva o espaço do arquivo a mm com Z para cima. Igual à de
+/// `vista3d::cena` (`matriz_de_unidade_e_eixo`): as colunas são as imagens de X, Y e Z do arquivo.
+fn matriz_de_unidade_e_eixo(cena: &Cena) -> [f64; 16] {
+    let s = cena.mm_por_unidade;
+    let (ex, ey, ez) = match cena.eixo_para_cima {
+        Eixo::Z => ([s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]),
+        // Y para cima (glTF): (x, y, z) -> (x, -z, y).
+        Eixo::Y => ([s, 0.0, 0.0], [0.0, 0.0, s], [0.0, -s, 0.0]),
+        // X para cima: (x, y, z) -> (y, z, x).
+        Eixo::X => ([0.0, 0.0, s], [s, 0.0, 0.0], [0.0, s, 0.0]),
+    };
+    [
+        ex[0], ex[1], ex[2], 0.0, ey[0], ey[1], ey[2], 0.0, ez[0], ez[1], ez[2], 0.0, 0.0, 0.0,
+        0.0, 1.0,
+    ]
+}
+
+/// Produto de duas matrizes 4x4 coluna-maior (`a` depois de `b`), como em `vista3d::matematica`.
+fn multiplicar(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    let mut r = [0.0; 16];
+    for coluna in 0..4 {
+        for linha in 0..4 {
+            let mut soma = 0.0;
+            for k in 0..4 {
+                soma += a[k * 4 + linha] * b[coluna * 4 + k];
+            }
+            r[coluna * 4 + linha] = soma;
+        }
+    }
+    r
+}
+
+/// Ponto levado pela matriz 4x4 (com divisão por w quando w não é 1 nem 0), como em `vista3d::matematica`.
+fn transformar_ponto(m: &[f64; 16], p: [f64; 3]) -> [f64; 3] {
+    let x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
+    let y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+    let z = m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14];
+    let w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+    if w != 1.0 && w != 0.0 {
+        [x / w, y / w, z / w]
+    } else {
+        [x, y, z]
+    }
 }
 
 /// Lista os originais da pasta do item, por papel. Recusa nome desconhecido, link, pasta e papel repetido.

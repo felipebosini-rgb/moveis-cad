@@ -63,8 +63,11 @@ pub struct Relatorio {
     pub avisos: Vec<String>,
     /// O que indica que o modelo pode estar **incompleto**, em português. Vazio = nada indica falta.
     /// Preenchido por: paradas no orçamento de trabalho da `rvt`, limite de varredura do leitor
-    /// (`walker-max-*`), gráficos salvos não lidos, e registros de elemento que não foram exportados
-    /// por falta de ElementId declarado. Uma parte que saiu por limite de tamanho não chega aqui:
+    /// (`walker-max-*`), gráficos salvos não lidos, registros de elemento que não foram exportados
+    /// por falta de ElementId declarado, nenhum pavimento recuperado, tabela de elementos não
+    /// reconhecida, registros que a busca de áreas não interpretou, fases não lidas, e escadas de
+    /// vários pavimentos que não puderam ser lidas ou ficaram sem cópia dos andares de cima.
+    /// Uma parte que saiu por limite de tamanho não chega aqui:
     /// vira erro ([`Erro::ConteudoGrande`](crate::Erro::ConteudoGrande)). A leitura continua `Ok`.
     pub incompleto: Vec<String>,
     /// Tempo de abrir o contêiner e conferir que é projeto do Revit.

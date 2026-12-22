@@ -483,6 +483,9 @@ struct Visao {
     /// `conversao.niveis`: nome e elevação (mm) de cada pavimento.
     niveis_conversao: Vec<(String, f64)>,
     paredes: BTreeMap<String, ParedeNativa>,
+    /// Ids (texto do `Id`) das paredes cujo GlobalId é válido e aparece uma só vez entre as paredes
+    /// do arquivo. Só estas paredes casam pelo Id (ver `comparar_paredes`).
+    paredes_de_guid_unico: BTreeSet<String>,
     contagens: BTreeMap<String, usize>,
     /// GlobalId do elemento -> `BodySource`. Sem entrada, o elemento é "sem fonte".
     fontes: HashMap<String, String>,
@@ -860,10 +863,43 @@ fn eixo_entre(a: &ParedeNativa, b: &ParedeNativa) -> f64 {
     direto.min(trocado)
 }
 
+/// Id de um GlobalId do IFC, como o `leitor_ifc` o dá ao objeto (texto do `Id`: UUID minúsculo com
+/// hífens). `None` se o GlobalId é inválido: 22 caracteres do alfabeto, e o primeiro até `3`. É o
+/// mesmo algoritmo de `bytes_do_guid` do `leitor_ifc`; este pacote não depende de `modelo`.
+fn id_do_guid(guid: &str) -> Option<String> {
+    const ALFABETO: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
+    if guid.len() != 22 {
+        return None;
+    }
+    let mut n: u128 = 0;
+    for (i, c) in guid.bytes().enumerate() {
+        let v = ALFABETO.iter().position(|&a| a == c)? as u128;
+        if i == 0 && v > 3 {
+            return None;
+        }
+        n = (n << 6) | v;
+    }
+    let a = (n >> 96) as u32;
+    let b = (n >> 80) as u16;
+    let c = (n >> 64) as u16;
+    let d = (n >> 48) as u16;
+    let e = (n & 0xffff_ffff_ffff) as u64;
+    Some(format!("{a:08x}-{b:04x}-{c:04x}-{d:04x}-{e:012x}"))
+}
+
+/// A parede de `id` tem par nos dois lados: o Id veio de um GlobalId válido e único entre as
+/// paredes de cada arquivo.
+fn pareia_pelo_guid(t: &Visao, r: &Visao, id: &str) -> bool {
+    t.paredes_de_guid_unico.contains(id) && r.paredes_de_guid_unico.contains(id)
+}
+
+/// Pareia as paredes nativas pelo Id, e só quando `pareia_pelo_guid`. Sem GlobalId válido e único,
+/// o conversor dá um Id pelo número do registro STEP, que não diz qual parede é: nesses casos a
+/// parede não pareia e conta em `so_teste` (do teste) ou `so_referencia` (da referência).
 fn comparar_paredes(t: &Visao, r: &Visao, tol: f64) -> ParedesNativas {
     let mut p = ParedesNativas::default();
     for (id, pt) in &t.paredes {
-        match r.paredes.get(id) {
+        match r.paredes.get(id).filter(|_| pareia_pelo_guid(t, r, id)) {
             Some(pr) => {
                 p.nas_dois += 1;
                 let eixo = eixo_entre(pt, pr);
@@ -885,7 +921,7 @@ fn comparar_paredes(t: &Visao, r: &Visao, tol: f64) -> ParedesNativas {
     p.so_referencia = r
         .paredes
         .keys()
-        .filter(|k| !t.paredes.contains_key(*k))
+        .filter(|k| !(t.paredes.contains_key(*k) && pareia_pelo_guid(t, r, k)))
         .count();
     let malha_teste: BTreeSet<&str> = t
         .itens
@@ -1182,11 +1218,24 @@ fn visao(lado: &Lado<'_>) -> Result<Visao, String> {
         .map(|(_, n)| (n.nome.clone(), n.elevacao))
         .collect();
 
+    let paredes_de_guid_unico = {
+        let mut vezes_por_guid: BTreeMap<&str, usize> = BTreeMap::new();
+        for i in itens.iter().filter(|i| i.grupo == GRUPO_PAREDE) {
+            *vezes_por_guid.entry(i.guid.as_str()).or_insert(0) += 1;
+        }
+        vezes_por_guid
+            .iter()
+            .filter(|(_, vezes)| **vezes == 1)
+            .filter_map(|(guid, _)| id_do_guid(guid))
+            .collect()
+    };
+
     Ok(Visao {
         itens,
         pavimentos: pavs.into_iter().map(|(_, p)| p).collect(),
         niveis_conversao,
         paredes,
+        paredes_de_guid_unico,
         contagens: indice.contagens(),
         fontes,
     })

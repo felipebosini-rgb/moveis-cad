@@ -8,7 +8,8 @@ dentro de limites de tamanho, memória e tempo, e entrega o projeto como IFC4 em
 - Uma **prova**: mede o que a `rvt` lê de verdade em projetos reais, antes de qualquer tela ou de qualquer conversão.
 - Uma leitura protegida: arquivo que não é Revit, versão não lida, panic da biblioteca, tempo esgotado e tamanho
   acima do limite viram erro com mensagem em português.
-- Paradas que a biblioteca informa (orçamento de trabalho, limite de varredura, gráficos salvos não lidos, registros de
+- Faltas que a biblioteca informa (orçamento de trabalho, limite de varredura, gráficos salvos, tabela de elementos,
+  pavimentos, áreas, fases ou escadas de vários pavimentos não lidos, registros de
   elemento sem dono declarado) não viram erro: entram em `incompleto`, em português, e a leitura segue `Ok`. Parada que
   a biblioteca não informa não aparece em lugar nenhum.
 

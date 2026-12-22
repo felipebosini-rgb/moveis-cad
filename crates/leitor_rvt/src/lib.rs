@@ -353,7 +353,7 @@ fn leitor_rvt(bytes: Vec<u8>, opcoes: Opcoes, cancelar: CancelToken) -> Resultad
     relatorio.incompleto = sinais_de_incompleto(
         &relatorio.avisos,
         run.diagnostics.work_budget_stops(),
-        malhas_puladas(&run),
+        &sinais_de_notas(&run),
     );
     relatorio.tempo_abrir = tempo_abrir;
     relatorio.tempo_converter = tempo_converter;
@@ -497,21 +497,41 @@ fn trocar_nome(avisos: &[String], nome_salvo: Option<&str>) -> Vec<String> {
     }
 }
 
-/// A `rvt` anotou que os gráficos salvos do projeto não puderam ser lidos.
-fn malhas_puladas(run: &ExportRun) -> bool {
-    run.notes
-        .iter()
-        .any(|nota| matches!(nota, ExportNote::SavedMeshesSkipped { .. }))
+/// O que as notas da exportação (`run.notes`) dizem de partes que faltam no IFC.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct SinaisDeNotas {
+    /// A `rvt` anotou que os gráficos salvos do projeto não puderam ser lidos.
+    malhas_puladas: bool,
+    /// As escadas de vários pavimentos não puderam ser lidas: faltam as cópias dos andares de cima.
+    escadas_puladas: bool,
+    /// Trechos de escada de vários pavimentos que ficaram sem cópia.
+    escadas_sem_copia: usize,
+}
+
+/// Lê as notas da exportação e diz quais delas indicam partes que faltam.
+fn sinais_de_notas(run: &ExportRun) -> SinaisDeNotas {
+    let mut sinais = SinaisDeNotas::default();
+    for nota in &run.notes {
+        match nota {
+            ExportNote::SavedMeshesSkipped { .. } => sinais.malhas_puladas = true,
+            ExportNote::MultistoryStairsSkipped { .. } => sinais.escadas_puladas = true,
+            ExportNote::MultistoryStairs { left_out, .. } => {
+                sinais.escadas_sem_copia += *left_out;
+            }
+            _ => {}
+        }
+    }
+    sinais
 }
 
 /// Sinais, em português, de que o modelo pode estar incompleto. Vazio = nada indica falta.
 ///
 /// `paradas` é o orçamento de trabalho que a `rvt` gastou. Os avisos "Work budget reached" já vêm
-/// dele, então não são contados de novo a partir de `avisos`.
+/// dele, então não são contados de novo a partir de `avisos`. `notas` vem de [`sinais_de_notas`].
 fn sinais_de_incompleto(
     avisos: &[String],
     paradas: Option<&BTreeMap<String, usize>>,
-    malhas_puladas: bool,
+    notas: &SinaisDeNotas,
 ) -> Vec<String> {
     let mut sinais = Vec::new();
     let vezes: usize = paradas.map_or(0, |p| p.values().sum());
@@ -529,29 +549,69 @@ fn sinais_de_incompleto(
             "A varredura do arquivo atingiu {varreduras} limite(s) e pode ter deixado de fora parte do conteúdo."
         ));
     }
-    if malhas_puladas {
+    if notas.malhas_puladas {
         sinais.push(
             "Os gráficos salvos do projeto não puderam ser lidos: as formas desses elementos podem estar faltando."
                 .to_string(),
         );
     }
-    for aviso in avisos
-        .iter()
-        .filter(|aviso| aviso.contains("likely incomplete"))
-    {
-        let quantos = aviso
-            .split_whitespace()
-            .next()
-            .and_then(|primeiro| primeiro.parse::<usize>().ok());
-        sinais.push(match quantos {
-            Some(n) => format!(
-                "{n} registro(s) sem dono declarado: em geral são elementos apagados, mas podem ser peças que faltam."
-            ),
-            None => "Há registros sem dono declarado: em geral são elementos apagados, mas podem ser peças que faltam."
+    if notas.escadas_puladas {
+        sinais.push(
+            "As escadas de vários pavimentos não puderam ser lidas: as cópias dos andares de cima estão faltando."
                 .to_string(),
-        });
+        );
+    }
+    if notas.escadas_sem_copia > 0 {
+        sinais.push(format!(
+            "{} trecho(s) de escada de vários pavimentos ficaram sem cópia.",
+            notas.escadas_sem_copia
+        ));
+    }
+    // Cada aviso dá no máximo um sinal: os da `rvt` que apontam o que falta, ou o de registro sem dono.
+    for aviso in avisos {
+        if let Some(sinal) = sinal_de_aviso_rvt(aviso) {
+            sinais.push(sinal);
+        } else if aviso.contains("likely incomplete") {
+            sinais.push(match primeiro_numero(aviso) {
+                Some(n) => format!(
+                    "{n} registro(s) sem dono declarado: em geral são elementos apagados, mas podem ser peças que faltam."
+                ),
+                None => "Há registros sem dono declarado: em geral são elementos apagados, mas podem ser peças que faltam."
+                    .to_string(),
+            });
+        }
     }
     sinais
+}
+
+/// Sinal, em português, de um aviso da `rvt` que aponta pavimento, registro ou fase que faltam.
+/// `None` para os outros avisos.
+fn sinal_de_aviso_rvt(aviso: &str) -> Option<String> {
+    if aviso.contains("No Revit levels were recovered") {
+        Some("Nenhum pavimento foi recuperado: os elementos saíram sem pavimento.".to_string())
+    } else if aviso.contains("no element record is read") {
+        Some(
+            "A tabela de elementos do arquivo tem um formato que não é reconhecido: os registros de elementos não foram lidos."
+                .to_string(),
+        )
+    } else if aviso.contains("have an entry block that does not read") {
+        Some(match primeiro_numero(aviso) {
+            Some(n) => format!("Na busca de áreas, {n} registro(s) não puderam ser interpretados: podem faltar áreas do projeto."),
+            None => "Na busca de áreas, há registros que não puderam ser interpretados: podem faltar áreas do projeto.".to_string(),
+        })
+    } else if aviso.contains("phases could not be read") {
+        Some(
+            "As fases do projeto não puderam ser lidas: podem ter saído elementos que não existem na fase exportada."
+                .to_string(),
+        )
+    } else {
+        None
+    }
+}
+
+/// O primeiro campo do aviso, se for um número (a `rvt` começa alguns avisos pela contagem).
+fn primeiro_numero(aviso: &str) -> Option<usize> {
+    aviso.split_whitespace().next().and_then(|p| p.parse().ok())
 }
 
 /// Destino do IFC: guarda os bytes até `limite` e recusa o que passar, ou o que for escrito depois
@@ -716,10 +776,17 @@ mod testes {
 
     #[test]
     fn sem_sinal_nenhum_nao_marca_incompleto() {
-        assert!(sinais_de_incompleto(&[], None, false).is_empty());
+        assert!(sinais_de_incompleto(&[], None, &SinaisDeNotas::default()).is_empty());
         let vazio = BTreeMap::new();
-        assert!(sinais_de_incompleto(&[], Some(&vazio), false).is_empty());
-        assert!(sinais_de_incompleto(&["aviso comum".to_string()], None, false).is_empty());
+        assert!(sinais_de_incompleto(&[], Some(&vazio), &SinaisDeNotas::default()).is_empty());
+        assert!(
+            sinais_de_incompleto(
+                &["aviso comum".to_string()],
+                None,
+                &SinaisDeNotas::default()
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -730,7 +797,11 @@ mod testes {
             "Work budget reached: leitor stopped 2 time(s) at its work budget, missing from the export.".to_string(),
         ];
         let paradas = BTreeMap::from([("leitor".to_string(), 2usize)]);
-        let sinais = sinais_de_incompleto(&avisos, Some(&paradas), true);
+        let notas = SinaisDeNotas {
+            malhas_puladas: true,
+            ..Default::default()
+        };
+        let sinais = sinais_de_incompleto(&avisos, Some(&paradas), &notas);
         assert_eq!(sinais.len(), 4, "{sinais:?}");
         assert!(sinais[0].contains("2 vez(es)"), "{sinais:?}");
         assert!(sinais[1].contains("atingiu 1 limite(s)"), "{sinais:?}");
@@ -744,11 +815,95 @@ mod testes {
                 assert!(!sinal.contains(termo_interno), "{sinal}");
             }
         }
-        let sem_numero = sinais_de_incompleto(&["x likely incomplete".to_string()], None, false);
+        let sem_numero = sinais_de_incompleto(
+            &["x likely incomplete".to_string()],
+            None,
+            &SinaisDeNotas::default(),
+        );
         assert!(
             sem_numero[0].starts_with("Há registros sem dono declarado"),
             "{sem_numero:?}"
         );
+    }
+
+    #[test]
+    fn sinais_novos_da_rvt_e_das_notas_viram_texto_em_portugues() {
+        // Os avisos e as notas que a `rvt` manda (ver `sinal_de_aviso_rvt`), um por sinal.
+        let avisos = vec![
+            "No Revit levels were recovered: the IFC has no storey, and its elements are contained in the building (RE-124).".to_string(),
+            "Global/ElemTable's records fit neither its 28- nor its 40-byte layout, so the declared ElementIds are not known and no element record is read (#421).".to_string(),
+            "3 declared chain record(s), counted by ElementId, of this Revit 2024 or later file have an entry block that does not read in some partition (RE-333).".to_string(),
+            "declared chain record(s) have an entry block that does not read in some partition.".to_string(),
+            "The project's phases could not be read (erro); elements that do not exist in the export phase are written (#328, RE-184).".to_string(),
+        ];
+        let notas = SinaisDeNotas {
+            escadas_puladas: true,
+            escadas_sem_copia: 2,
+            ..Default::default()
+        };
+        let sinais = sinais_de_incompleto(&avisos, None, &notas);
+        assert_eq!(sinais.len(), 7, "{sinais:?}");
+        assert_eq!(
+            sinais[0],
+            "As escadas de vários pavimentos não puderam ser lidas: as cópias dos andares de cima estão faltando."
+        );
+        assert_eq!(
+            sinais[1],
+            "2 trecho(s) de escada de vários pavimentos ficaram sem cópia."
+        );
+        assert_eq!(
+            sinais[2],
+            "Nenhum pavimento foi recuperado: os elementos saíram sem pavimento."
+        );
+        assert_eq!(
+            sinais[3],
+            "A tabela de elementos do arquivo tem um formato que não é reconhecido: os registros de elementos não foram lidos."
+        );
+        assert_eq!(
+            sinais[4],
+            "Na busca de áreas, 3 registro(s) não puderam ser interpretados: podem faltar áreas do projeto."
+        );
+        assert_eq!(
+            sinais[5],
+            "Na busca de áreas, há registros que não puderam ser interpretados: podem faltar áreas do projeto."
+        );
+        assert_eq!(
+            sinais[6],
+            "As fases do projeto não puderam ser lidas: podem ter saído elementos que não existem na fase exportada."
+        );
+        // O aviso de registro sem dono ("likely incomplete") não pode virar um segundo sinal
+        // quando o mesmo aviso já virou sinal da `rvt`.
+        let duplo = sinais_de_incompleto(
+            &["2 declared chain record(s) have an entry block that does not read; likely incomplete".to_string()],
+            None,
+            &SinaisDeNotas::default(),
+        );
+        assert_eq!(duplo.len(), 1, "{duplo:?}");
+        assert_eq!(
+            duplo[0],
+            "Na busca de áreas, 2 registro(s) não puderam ser interpretados: podem faltar áreas do projeto."
+        );
+        // Nenhum texto deixa termo em inglês nem o nome da biblioteca à mostra.
+        for sinal in &sinais {
+            for termo_ingles in [
+                "rvt",
+                "Revit",
+                "record",
+                "level",
+                "phase",
+                "entry",
+                "stair",
+                "elements",
+                "missing",
+                "likely",
+                "could not",
+                "does not",
+                "walker",
+                "Work budget",
+            ] {
+                assert!(!sinal.contains(termo_ingles), "{sinal}");
+            }
+        }
     }
 
     /// Elemento montado à mão, do jeito que a `rvt` o monta no export.

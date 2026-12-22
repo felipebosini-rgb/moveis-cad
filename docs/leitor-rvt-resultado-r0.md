@@ -28,41 +28,40 @@ Como a comparação aplica isso:
 - Critério sem dado reprova. Um par sem portas, ou sem parede nativa dos dois lados, não prova que o leitor acerta portas ou eixos.
 - "Erro silencioso" é o elemento fora da tolerância (longe demais para casar, ou casado fora de 5 mm) que a leitura não marcou como aproximado. É o pior caso, porque quem usa não tem como desconfiar.
 
-## 3. Robustez: aprovada, com ressalva nos arquivos estragados
+## 3. Robustez: aprovada
 
 Foram usados 12 projetos de amostra da Autodesk, de 2016 a 2024.
 
 - Os 12 abriram. Nenhum deu panic.
-- Maior tempo de leitura: 101,19 s (arquivo 6), com a máquina ocupada.
-- Maior pico de memória da leitura: 1.283 MB (arquivo 6).
+- Maior tempo de leitura: 85,31 s (arquivo 6), com a máquina ocupada.
+- Maior pico de memória da leitura: 1.619 MB (arquivo 7).
 - O `leitor_ifc` abriu os 12 IFC gerados, sem falha por elemento.
 - O teste `projetos_reais_abrem_em_menos_de_180_s_e_o_ifc_abre` passou. O limite de 180 s vale para cada arquivo.
-- Nos testes de estragos, 3.000 casos sobre as amostras sintéticas e 40 casos sobre um projeto real não causaram nenhuma queda (ver `tests/estragados.rs` e `tests/reais_estragados.rs`).
-- **Ressalva: arquivo estragado pode abrir incompleto sem aviso.** Dos 40 casos sobre o projeto real, 27 foram recusados como danificados e 13 abriram. Desses 13, 6 vieram com menos elementos que o original e sem nenhum sinal de leitura incompleta.
-- **Cancelamento.** Com limite de 1 s no maior arquivo, o erro de tempo voltou em 1,39 s, mas a leitura em segundo plano só parou 39,57 s depois do começo. Até lá, outra leitura é recusada.
+- Nos testes de estragos, 3.000 casos sobre as amostras sintéticas e 40 casos sobre um projeto real não causaram nenhuma queda. As amostras sintéticas não têm elementos, então os 3.000 casos provam a leitura do contêiner; só os 40 exercitam os elementos (ver `tests/estragados.rs` e `tests/reais_estragados.rs`).
+- **Nos 40 casos, nenhum abriu com menos elementos sem avisar.** Dos 40 casos sobre o projeto real, 27 foram recusados como danificados e 13 abriram. Na primeira medição, 6 desses 13 vinham com menos elementos que o original e nenhum sinal, porque o `leitor_rvt` não traduzia todos os avisos da `rvt`. Depois da correção, todos os casos com menos elementos trazem sinal de leitura incompleta. O teste só conta elementos: forma ou posição alterada pelo estrago não foi conferida.
+- **Cancelamento.** Com limite de 1 s no maior arquivo, o erro de tempo voltou em 1,11 s, mas a leitura em segundo plano só parou 35,40 s depois do começo. Até lá, outra leitura é recusada.
 
 Tabela por arquivo. Os números vêm da saída do teste `reais` (ano, elementos, com forma, níveis, aproximados, tempo, pico e o resultado do `leitor_ifc`). Os nomes dos arquivos não aparecem na saída.
 
-| Arquivo | Ano | Elementos | Com forma | Níveis | Aproximados | Tempo (s) | Pico (MB) | Com malha no `leitor_ifc` | Sem malha no `leitor_ifc` | Aberturas não geradas | Sinal de incompleto |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 1 | 2016 | 467 | 458 | 6 | 411 | 1,98 | 297 | 458 | 0 | 29 | não |
-| 2 | 2019 | 467 | 458 | 6 | 411 | 2,26 | 308 | 458 | 0 | 29 | não |
-| 3 | 2021 | 467 | 458 | 6 | 411 | 2,24 | 317 | 458 | 0 | 29 | não |
-| 4 | 2022 | 467 | 458 | 6 | 411 | 2,45 | 318 | 458 | 0 | 29 | não |
-| 5 | 2023 | 467 | 458 | 6 | 44 | 4,79 | 349 | 458 | 0 | 29 | não |
-| 6 | 2024 | 2.605 | 2.550 | 12 | 470 | 101,19 | 1.283 | 2.549 | 1 | 87 | sim |
-| 7 | 2024 | 6.230 | 6.152 | 18 | 586 | 49,19 | 1.217 | 6.102 | 0 | 275 | não |
-| 8 | 2024 | 377 | 377 | 11 | 45 | 10,08 | 858 | 374 | 1 | 51 | não |
-| 9 | 2024 | 1.289 | 1.284 | 12 | 133 | 8,76 | 736 | 1.284 | 0 | 7 | sim |
-| 10 | 2024 | 5.682 | 5.643 | 5 | 212 | 11,35 | 678 | 5.643 | 0 | 108 | não |
-| 11 | 2024 | 467 | 455 | 6 | 59 | 7,18 | 752 | 455 | 0 | 33 | não |
-| 12 | 2024 | 455 | 453 | 0 | 6 | 3,40 | 722 | 453 | 0 | 0 | não |
+| Arquivo | Ano | Elementos | Com forma | Níveis | Aproximados | Tempo (s) | Pico (MB) | Com malha no `leitor_ifc` | Sem malha no `leitor_ifc` | Aberturas não geradas | Sinais de incompleto |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2016 | 467 | 458 | 6 | 411 | 1,98 | 297 | 458 | 0 | 29 | 0 |
+| 2 | 2019 | 467 | 458 | 6 | 411 | 1,84 | 308 | 458 | 0 | 29 | 0 |
+| 3 | 2021 | 467 | 458 | 6 | 411 | 1,94 | 317 | 458 | 0 | 29 | 0 |
+| 4 | 2022 | 467 | 458 | 6 | 411 | 2,39 | 318 | 458 | 0 | 29 | 0 |
+| 5 | 2023 | 467 | 458 | 6 | 44 | 3,63 | 344 | 458 | 0 | 29 | 0 |
+| 6 | 2024 | 2.605 | 2.550 | 12 | 470 | 85,31 | 1.343 | 2.549 | 1 | 87 | 1 |
+| 7 | 2024 | 6.230 | 6.152 | 18 | 586 | 43,52 | 1.619 | 6.102 | 0 | 275 | 1 |
+| 8 | 2024 | 377 | 377 | 11 | 45 | 7,74 | 1.220 | 374 | 1 | 51 | 0 |
+| 9 | 2024 | 1.289 | 1.284 | 12 | 133 | 7,40 | 1.153 | 1.284 | 0 | 7 | 2 |
+| 10 | 2024 | 5.682 | 5.643 | 5 | 212 | 10,81 | 1.095 | 5.643 | 0 | 108 | 0 |
+| 11 | 2024 | 467 | 455 | 6 | 59 | 6,47 | 1.172 | 455 | 0 | 33 | 0 |
+| 12 | 2024 | 455 | 453 | 0 | 6 | 2,58 | 1.138 | 453 | 0 | 0 | 1 |
 
 Pontos que pedem atenção:
 
 - **Arquivos 7 e 8.** A leitura conta 6.152 e 377 elementos com forma, e o `leitor_ifc` achou 6.102 com malha no 7 e 375 no 8 (374 com malha e 1 sem). A diferença é de 50 e 2. A explicação mais provável é contagem de aberturas (vãos), que o `leitor_ifc` não gera nesses arquivos, mas isso não foi confirmado: nos outros arquivos também há aberturas não geradas, e lá as contas fecham. Fica para a R1.
-- **Arquivos 6 e 9.** A leitura avisa que a varredura atingiu um limite da biblioteca e pode ter deixado conteúdo de fora.
-- **Arquivo 12.** Nenhum pavimento foi recuperado (0 níveis). Os elementos foram lidos, mas sem pavimento.
+- **Arquivos 6, 7, 9 e 12 trazem sinal de incompleto.** Nos arquivos 6 e 9, a varredura atingiu um limite da biblioteca. Nos arquivos 7 e 9, a busca de áreas não conseguiu interpretar 14.792 e 2.932 registros, então podem faltar áreas do projeto. Esses números não são de elementos perdidos. No arquivo 12, nenhum pavimento foi recuperado: os elementos foram lidos, mas sem pavimento.
 - **Arquivo 6.** Um elemento sem malha no IFC. O `leitor_ifc` não relatou falha por elemento.
 
 ## 4. Fidelidade, Revit 2024
@@ -94,10 +93,11 @@ Leitura da tabela:
 - **Casados fora de 5 mm: 360 de 6.694.** São 310 paredes e 47 lajes sem aviso, e 3 cômodos marcados como aproximados.
 - **Por que as paredes erram.** O Revit não guarda o contorno final da parede. Ele guarda o eixo, a espessura e as regras de encontro com as vizinhas, e calcula o contorno a partir disso: num canto, uma parede avança até a face da outra e a outra recua. Quem lê o arquivo precisa refazer essa conta. Se a biblioteca escolhe a regra certa, o resultado é praticamente exato. Se escolhe a errada, a ponta da parede fica longe por algo da ordem da espessura da vizinha, ou seja, dezenas a centenas de milímetros. Por isso o erro não é uma imprecisão espalhada, e afrouxar a tolerância não ajudaria.
 - **Como as diferenças se distribuem.** Dos 6.694 elementos casados, de todas as classes, 6.207 diferem até 1 mm, 127 de 1 a 5 mm, 12 de 5 a 10 mm, 128 de 10 a 50 mm e 220 mais de 50 mm. A mediana de cada par fica entre 0,002 e 0,003 mm. Os 127 do meio estão todos nos três escritórios grandes.
-- **Leitura incompleta.** Os três escritórios grandes trazem o aviso de que a varredura atingiu um limite. Num deles (concreto, como construído), aumentar os limites de bytes varridos, de candidatos e de tentativas não mudou nada: mesmas 556 de 607 paredes, mesmos 114 erros silenciosos, mesmo aviso. Os limites ficaram no padrão.
+- **Leitura incompleta.** Os três escritórios grandes trazem o aviso de que a varredura atingiu um limite. Nos três, o limite atingido é o de bytes por registro (`max_per_record_decode_bytes`, 1 MiB no padrão da biblioteca). Num deles (concreto, como construído), aumentar esse limite para 256 MiB fez o aviso sumir e não mudou o resultado: as mesmas 556 de 607 paredes e os mesmos 114 erros silenciosos. Ou seja, nesse projeto o limite não explica os erros. O padrão foi mantido na prova; a R1 decide se vale aumentar.
 - **Exemplos conferidos à mão.** Num caso, o Revit prolonga a parede 405 mm até a parede vizinha, e a biblioteca não prolonga. Em outro caso, a biblioteca passa 59 mm do ponto certo.
-- **Cota dos pavimentos: sai 0 em todos.** A biblioteca põe a altura só no atributo `Elevation` e deixa o posicionamento do pavimento em zero. O atributo bate com o do Revit em 65 de 65 pavimentos, medido em relação ao pavimento mais baixo de cada par, que serve de base e não entra na conta. A posição dos elementos está certa. Um conserto pequeno do nosso lado, na R1, resolve isso: levar o `Elevation` para o posicionamento, ou o `leitor_ifc` usar o `Elevation` quando o posicionamento for zero.
+- **Cota dos pavimentos: sai 0 em todos.** A biblioteca põe a altura só no atributo `Elevation` e deixa o posicionamento do pavimento em zero. O atributo bate com o do Revit em 65 de 65 pavimentos, medido em relação ao pavimento mais baixo de cada par, que serve de base e não entra na conta. Isso não desloca os elementos na altura: a posição deles não depende desse campo zerado. Um conserto pequeno do nosso lado, na R1, resolve isso: levar o `Elevation` para o posicionamento, ou o `leitor_ifc` usar o `Elevation` quando o posicionamento for zero.
 - **Paredes nativas: nenhuma, de nenhum dos lados, nos 11 pares.** No nosso leitor, o motivo principal é a cota zero (base fora do piso do pavimento). No IFC do Revit, o corpo da parede vem em malha, em várias camadas ou com um perfil que o `leitor_ifc` não lê. Por isso, eixo e comprimento de parede nativa **não foram medidos**.
+- **Este conjunto não consegue aprovar nenhuma versão da biblioteca.** Como o IFC do Revit chega sem parede nativa nos 11 pares, por limite do nosso `leitor_ifc`, o critério de eixo e comprimento fica sempre sem dado, por melhor que a `rvt` fique. Antes de repetir a prova para aprovar, é preciso o `leitor_ifc` ler essas paredes, ou ter outros pares, ou o Felipe rever o critério.
 
 ## 5. Versões antigas
 
@@ -118,7 +118,7 @@ A versão ainda não publicada (commit 1fc740f5 do rvt-rs, que também se diz 0.
 - Os dois escritórios de concreto passaram de 95%: 581/607 (95,7%) como construído e 560/589 (95,1%) licenciamento.
 - As 622 da versão não publicada são um teto: ela foi medida a partir do IFC, sem a lista de aproximados, e parte pode estar marcada.
 - Mesmo assim, a versão não publicada reprova. O total de paredes é 89,7%.
-- Vale medir de novo quando sair a próxima versão. O comando está no README do crate (seção "Como repetir" abaixo).
+- Vale medir de novo quando sair a próxima versão, olhando primeiro as paredes casadas e os erros silenciosos. Para aprovar, falta resolver antes a medida de eixo (fim da seção 4). O comando está no README do crate (seção "Como repetir" abaixo).
 
 ## 7. Ressalvas
 

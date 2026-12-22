@@ -90,9 +90,10 @@ impl Default for Cena {
     }
 }
 
-/// GlobalId de 22 caracteres. `novo` troca o prefixo (para o casamento por posição).
+/// GlobalId de 22 caracteres válido (o primeiro caractere é até `3`). `novo` troca o prefixo, para o
+/// casamento por posição: '1' quando novo, '0' quando não.
 fn guid(n: u32, novo: bool) -> String {
-    format!("{}{:021}", if novo { 'H' } else { 'G' }, n)
+    format!("{}{:021}", if novo { '1' } else { '0' }, n)
 }
 
 struct Ifc {
@@ -674,7 +675,7 @@ fn guids_todos_diferentes_casa_por_posicao() {
         guids_novos: true,
         ..Cena::default()
     });
-    aprovado(&r);
+    so_sem_dado_de_parede(&r);
     for g in &r.grupos {
         assert_eq!(g.casados, g.referencia, "{}", g.nome);
     }
@@ -747,7 +748,7 @@ fn varios_ifcsite_sobe_do_edificio_ate_o_sitio() {
         ..Cena::default()
     });
     let r = comparar_textos(&teste, &referencia, &[]).expect("comparar");
-    so_sem_dado_de_parede(&r);
+    aprovado(&r);
     assert!(r.distribuicao.maximo < 0.01, "{}", r.distribuicao.maximo);
 }
 
@@ -765,7 +766,7 @@ fn varios_ifcsite_usa_o_agregado_pelo_projeto() {
         ..Cena::default()
     });
     let r = comparar_textos(&teste, &referencia, &[]).expect("comparar");
-    so_sem_dado_de_parede(&r);
+    aprovado(&r);
 }
 
 #[test]
@@ -1120,19 +1121,44 @@ fn porta_marcada_40_mm_fora_reprova() {
 // ---- Paredes nativas sem par (D3) ----
 
 #[test]
-fn guids_novos_nao_tiram_o_par_das_paredes_nativas() {
+fn paredes_sem_nativa_pareada_ficam_sem_dado() {
     let r = contra_padrao(&Cena {
         guids_novos: true,
         ..Cena::default()
     });
-    assert_eq!(r.paredes.nas_dois, 3);
-    assert!(
-        r.reprovacoes()
-            .iter()
-            .all(|x| !x.contains("paredes nativas: sem dado")),
-        "{:?}",
-        r.reprovacoes()
-    );
+    assert_eq!(r.paredes.nas_dois, 0);
+    assert_eq!(r.paredes.so_teste, 3);
+    assert_eq!(r.paredes.so_referencia, 3);
+    so_sem_dado_de_parede(&r);
+}
+
+#[test]
+fn guid_invalido_nao_pareia_parede_nativa() {
+    // Nos dois lados, a parede W1 ganha um GlobalId inválido: começa com 'G', fora de 0 a 3. O
+    // conversor dá a ela um Id pelo número do registro, igual nos dois lados, e ele não pode casar.
+    let marca = format!("'{}'", guid(10, false));
+    let invalido = format!("'G{:021}'", 10);
+    let texto = ifc(&Cena::default());
+    assert!(texto.contains(&marca), "a W1 não está no IFC de teste");
+    let com_invalido = texto.replace(&marca, &invalido);
+    let r = comparar_textos(&com_invalido, &com_invalido, &[]).expect("comparar");
+    assert_eq!(r.paredes.nas_dois, 2);
+    assert_eq!(r.paredes.so_teste, 1);
+    assert_eq!(r.paredes.so_referencia, 1);
+}
+
+#[test]
+fn guid_repetido_nao_pareia_parede_nativa() {
+    // No teste, a W1 leva o GlobalId da W2: os dois ficam repetidos e nenhum dos dois é único. A
+    // referência é o IFC padrão. O Id da W2 da referência não pode casar com a W1 do teste.
+    let marca = format!("'{}'", guid(10, false));
+    let texto = ifc(&Cena::default());
+    assert!(texto.contains(&marca), "a W1 não está no IFC de teste");
+    let repetido = texto.replace(&marca, &format!("'{}'", guid(11, false)));
+    let r = comparar_textos(&repetido, &texto, &[]).expect("comparar");
+    assert_eq!(r.paredes.nas_dois, 1);
+    assert_eq!(r.paredes.so_teste, 2);
+    assert_eq!(r.paredes.so_referencia, 2);
 }
 
 // ---- Elemento a mais no teste vira aviso (D4) ----

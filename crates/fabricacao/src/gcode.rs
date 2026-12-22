@@ -25,6 +25,9 @@ use crate::trajetoria::{Movimento, Operacao, TipoDeOperacao};
 
 /// Arco com corda até esta (µm) vira reta até o fim: ver [`escrever_programa`].
 const CORDA_DE_RETA: i64 = 50;
+/// Corda até esta (µm) pode ter as pontas invertidas só pelo arredondamento da trajetória: a volta
+/// quase inteira que a conta do ângulo mostra não existe.
+const CORDA_DE_ARREDONDAMENTO: i64 = 4;
 /// Flecha máxima de cada segmento do modo `SoRetas`, em µm.
 const FLECHA_MAXIMA: f64 = 10.0;
 /// Quanto o extremo de um arco pode passar do curso, em µm. As pontas e o centro já vêm arredondados
@@ -88,7 +91,9 @@ impl std::error::Error for ErroGcode {}
 /// Movimento fora do curso, no fim ou no meio do arco, vira [`ErroGcode::ForaDoCurso`].
 ///
 /// Arco com corda de até 50 µm sai como reta até o fim: com o ponto final quase em cima do inicial, o
-/// arredondamento pode inverter a ordem dos dois, e a máquina leria uma volta inteira.
+/// arredondamento pode inverter a ordem dos dois, e a máquina leria uma volta inteira. Só a corda de
+/// até 4 µm pode ter sido invertida por ele: acima disso, um arco de mais de meia volta é mesmo um arco
+/// grande, e trocá-lo por uma reta de centésimos deixaria a volta sem cortar. É erro.
 ///
 /// Nada sai pela metade: o erro vale para o programa inteiro.
 pub fn escrever_programa(p: &Programa<'_>) -> Result<String, ErroGcode> {
@@ -521,11 +526,10 @@ impl<'p, 'a> Gerador<'p, 'a> {
         let corda_original = quadrado_da_corda(x0, y0, x1, y1);
         let corda_arredondada =
             quadrado_da_corda(s0x * passo, s0y * passo, s1x * passo, s1y * passo);
-        if corda_original <= limite || corda_arredondada <= limite {
-            return self.corte(peca, fim.0, fim.1, fim.2, avanco);
-        }
+        let curta = corda_original <= limite || corda_arredondada <= limite;
+        let pontas_juntas = corda_original <= i128::from(CORDA_DE_ARREDONDAMENTO).pow(2);
         let raio = ((x0 - cx) as f64).hypot((y0 - cy) as f64);
-        if raio <= 0.0 {
+        if raio <= 0.0 && !pontas_juntas {
             return Err(ErroGcode::Interno(format!(
                 "arco de raio zero na peça {peca}"
             )));
@@ -539,10 +543,13 @@ impl<'p, 'a> Gerador<'p, 'a> {
         };
         // Folga para o arredondamento do próprio centro, em radianos.
         let folga = (4.0 * (passo as f64 + 1.0) / raio).min(0.5);
-        if varrido > PI + folga {
+        if varrido > PI + folga && !pontas_juntas {
             return Err(ErroGcode::Interno(format!(
                 "arco maior que meia volta na peça {peca}: a trajetória deveria ter barrado"
             )));
+        }
+        if curta {
+            return self.corte(peca, fim.0, fim.1, fim.2, avanco);
         }
         let arco = ArcoNaMaquina {
             cx,

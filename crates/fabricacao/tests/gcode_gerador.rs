@@ -1354,3 +1354,42 @@ fn trajetoria_de_verdade_sai_em_todas_as_mesas_e_dialetos() {
     }
     assert!(com_arco > 0, "o projeto de prova tem arco");
 }
+
+/// Um arco com as pontas a 5 µm e quase uma volta inteira no meio não é arredondamento: a reta de 5 µm
+/// deixaria a volta toda sem cortar. Até 4 µm, é só o arredondamento que inverteu as pontas.
+#[test]
+fn volta_quase_inteira_com_pontas_a_mais_de_4_um_e_erro_e_nao_reta() {
+    for config in [ConfigGcode::generico(), so_retas()] {
+        for corda in [5, 50] {
+            // Anti-horário de (1000, corda) a (1000, 0) em volta de (500, 0).
+            let movimentos = vec![
+                rapido(1_000_000, corda, 10_000),
+                arco(1_000_000, 0, -18_500, 500_000, 0, false, 6_000),
+            ];
+            let erro = erro_de(movimentos, &padrao(), &config);
+            assert!(
+                matches!(&erro, ErroGcode::Interno(m) if m.contains("meia volta")),
+                "corda {corda}: {erro:?}"
+            );
+        }
+        let juntas = [op(
+            TipoDeOperacao::Contorno,
+            1,
+            "A-01-01",
+            vec![
+                rapido(1_000_000, 4, 10_000),
+                arco(1_000_000, 0, -18_500, 500_000, 0, false, 6_000),
+            ],
+        )];
+        let texto = gerar(&juntas, &padrao(), &config);
+        assert!(texto.contains("G1 X1000.000 Y0.000 Z-18.500"), "{texto}");
+    }
+}
+
+#[test]
+fn percento_no_fim_fecha_o_arquivo_depois_do_m30() {
+    let mut config = ConfigGcode::generico();
+    config.fim.push("%".to_owned());
+    let texto = gerar(&programa_de_referencia(), &padrao(), &config);
+    assert!(texto.ends_with("M30\r\n%\r\n"), "{texto}");
+}

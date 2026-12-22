@@ -1370,6 +1370,15 @@ fn conferir_arco_em_retas(
         let chegou = perto(fim, e.fim, passo);
         // Uma reta só, do começo ao fim: o arco é tão curto que o ângulo dela é só arredondamento.
         if chegou && k == 0 {
+            // A não ser que as pontas estejam perto porque o arco dá quase a volta toda. Até 4 µm, a
+            // volta é só as duas pontas invertidas pelo arredondamento da trajetória.
+            let pontas = distancia((inicio.0, inicio.1), (e.fim.0, e.fim.1));
+            if total > PI + folga_de_angulo(passo, raio) && pontas > 4 {
+                return Err(erro(format!(
+                    "uma reta de {} mm no lugar de uma curva de mais de meia volta: a volta fica sem cortar",
+                    mm(pontas)
+                )));
+            }
             return Ok(1);
         }
         let angulo_final = angulo((x, y), centro);

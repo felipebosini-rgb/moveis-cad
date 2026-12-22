@@ -1,9 +1,10 @@
 //! Perfil de máquina: o cadastro da mesa, das ferramentas e da troca automática de uma máquina
 //! CNC (o campo [`Perfil::maquina`](crate::perfil::Perfil)).
 //!
-//! **Este PR só cadastra e valida.** Nenhuma saída lê estes dados ainda: o nesting vai usar o
-//! diâmetro da fresa de contorno ([`ConfigMaquina::fresa_de_contorno`]) e a trajetória vai usar
-//! o resto. Por isso nenhum arquivo gerado muda.
+//! Quem lê estes dados: o arranjo livre do plano de corte (o diâmetro da fresa de contorno, ver
+//! [`ConfigMaquina::fresa_de_contorno`]), a trajetória ([`crate::trajetoria`]: mesa, ferramentas e
+//! [`ConfigCorte`]) e o G-code ([`crate::saida_gcode`]: também o [`ConfigGcode`]). O arquivo `.axmaq`
+//! ([`crate::arquivo_de_maquina`]) leva este cadastro de um computador a outro.
 //!
 //! # Relação com a usinagem do perfil
 //!
@@ -12,12 +13,12 @@
 //! - `usinagem.brocas`, `usinagem.profundidade_maxima` e `usinagem.alivio_de_canto` (em
 //!   [`ConfigUsinagem`](crate::perfil::ConfigUsinagem)) continuam mandando no DXF por peça e nas
 //!   travas `FB004` e `FB005`. Nada deste módulo muda essas saídas;
-//! - `maquina` descreve a máquina (mesa, ferramentas, magazine). O DXF e as travas ainda não o
-//!   consultam.
+//! - `maquina` descreve a máquina (mesa, ferramentas, magazine). O DXF por peça e as travas dele não
+//!   o consultam.
 //!
 //! Por isso um perfil pode ter uma broca em `usinagem.brocas` que não está em
-//! `maquina.ferramentas`, e hoje isso não gera erro. Quando o PR 3 passar a usar `maquina`, a
-//! regra de coerência entre os dois será decidida ali.
+//! `maquina.ferramentas`: a lista e o DXF saem, e a trajetória diz `FB020` se nenhuma ferramenta
+//! serve ao furo.
 //!
 //! # Unidades e limites
 //!
@@ -242,12 +243,14 @@ pub struct ConfigGcode {
     #[serde(default, skip_serializing_if = "nao")]
     pub troca_so_com_t: bool,
     /// Linhas antes do programa. Se a primeira é `%`, ela sai antes dos comentários; em qualquer outro
-    /// lugar a linha `%` é recusada, porque há comandos que param de ler o arquivo nela.
+    /// lugar a linha `%` é recusada (menos no fim do `fim`), porque há comandos que param de ler o
+    /// arquivo nela.
     pub inicio: Vec<String>,
     /// Troca de ferramenta: precisa de `{t}` e `{rpm}` em alguma linha.
     pub troca: Vec<String>,
     pub fim_da_ferramenta: Vec<String>,
-    /// Linhas do fim do programa: precisa de pelo menos uma.
+    /// Linhas do fim do programa: precisa de pelo menos uma. A última pode ser `%`, depois do M30 (ou
+    /// M2): alguns comandos a pedem para fechar o arquivo.
     pub fim: Vec<String>,
     pub rapido_z: String,
     pub rapido_xy: String,
@@ -329,36 +332,65 @@ const VARS_SEQUENCIA: &[&str] = &["z_seguro", "espessura"];
 /// Variáveis aceitas na troca: as de sequência, mais a ferramenta e a rotação.
 const VARS_TROCA: &[&str] = &["z_seguro", "espessura", "t", "rpm"];
 
-/// Os nomes das variáveis `{nome}` de um modelo, na ordem. Erro se alguma chave está mal fechada.
-pub(crate) fn variaveis_do_modelo(modelo: &str) -> Result<Vec<String>, String> {
+/// Uma variável `{nome}` de um modelo, e o caractere que vem logo antes dela.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VariavelDoModelo {
+    nome: String,
+    antes: Option<char>,
+}
+
+/// As letras de endereço em que a variável pode entrar. Vazio = em qualquer lugar.
+fn letras_da_variavel(nome: &str) -> &'static [char] {
+    match nome {
+        "x" => &['X'],
+        "y" => &['Y'],
+        "z" | "z_seguro" => &['Z'],
+        "i" => &['I'],
+        "j" => &['J'],
+        "f" => &['F'],
+        "t" => &['T', 'H'],
+        "rpm" => &['S'],
+        _ => &[],
+    }
+}
+
+/// As variáveis `{nome}` de um modelo, na ordem. Erro se alguma chave está mal fechada.
+fn variaveis_do_modelo(modelo: &str) -> Result<Vec<VariavelDoModelo>, String> {
     let mut nomes = Vec::new();
-    let mut nome_atual: Option<String> = None;
+    let mut atual: Option<VariavelDoModelo> = None;
+    let mut antes = None;
     for c in modelo.chars() {
-        if let Some(nome) = nome_atual.as_mut() {
+        if let Some(variavel) = atual.as_mut() {
             match c {
                 '}' => {
-                    nomes.push(nome.clone());
-                    nome_atual = None;
+                    nomes.push(variavel.clone());
+                    atual = None;
                 }
                 '{' => return Err("chave `{` dentro de outra chave".to_owned()),
-                _ => nome.push(c),
+                _ => variavel.nome.push(c),
             }
         } else {
             match c {
-                '{' => nome_atual = Some(String::new()),
+                '{' => {
+                    atual = Some(VariavelDoModelo {
+                        nome: String::new(),
+                        antes,
+                    });
+                }
                 '}' => return Err("chave `}` sem `{` antes".to_owned()),
                 _ => {}
             }
         }
+        antes = Some(c);
     }
-    if nome_atual.is_some() {
+    if atual.is_some() {
         return Err("chave `{` sem `}`".to_owned());
     }
     Ok(nomes)
 }
 
-/// Confere uma linha de modelo: caracteres, tamanho e variáveis aceitas. Devolve as variáveis
-/// achadas, ou `None` quando a chave está mal fechada.
+/// Confere uma linha de modelo: caracteres, tamanho, variáveis aceitas e a letra de cada uma. Devolve
+/// os nomes das variáveis achadas, ou `None` quando a chave está mal fechada.
 fn conferir_linha(
     campo: &str,
     modelo: &str,
@@ -380,15 +412,15 @@ fn conferir_linha(
             ),
         ));
     }
-    let nomes = match variaveis_do_modelo(modelo) {
-        Ok(nomes) => nomes,
+    let variaveis = match variaveis_do_modelo(modelo) {
+        Ok(variaveis) => variaveis,
         Err(motivo) => {
             erros.push(erro(campo, motivo));
             return None;
         }
     };
     let permitidas: Vec<String> = aceitas.iter().map(|v| format!("{{{v}}}")).collect();
-    for nome in &nomes {
+    for VariavelDoModelo { nome, antes } in &variaveis {
         if !aceitas.contains(&nome.as_str()) {
             erros.push(erro(
                 campo,
@@ -397,9 +429,24 @@ fn conferir_linha(
                     permitidas.join(" ")
                 ),
             ));
+            continue;
+        }
+        // Sem a letra colada, o número sairia grudado em outro (`X{x}{y}`) ou solto na linha, e a
+        // máquina leria outra medida.
+        let letras = letras_da_variavel(nome);
+        let na_letra = antes.is_some_and(|c| letras.contains(&c.to_ascii_uppercase()));
+        if !letras.is_empty() && !na_letra {
+            let letras: Vec<String> = letras.iter().map(char::to_string).collect();
+            erros.push(erro(
+                campo,
+                format!(
+                    "a variável `{{{nome}}}` tem de vir logo depois da letra {}, sem espaço",
+                    letras.join(" ou ")
+                ),
+            ));
         }
     }
-    Some(nomes)
+    Some(variaveis.into_iter().map(|v| v.nome).collect())
 }
 
 /// Confere um modelo de um movimento: cada variável dele aparece exatamente uma vez.
@@ -433,6 +480,25 @@ fn conferir_lista(
         }
     }
     achadas
+}
+
+/// A linha tem M2 ou M30 fora de comentário: é onde o programa acaba.
+fn acaba_o_programa(linha: &str) -> bool {
+    let mut dentro = false;
+    let mut comando = String::new();
+    for c in linha.chars() {
+        match c {
+            '(' => dentro = true,
+            ')' => dentro = false,
+            ';' if !dentro => break,
+            _ if dentro || c.is_whitespace() => {}
+            _ => comando.push(c.to_ascii_uppercase()),
+        }
+    }
+    comando.split('M').skip(1).any(|resto| {
+        let numero: String = resto.chars().take_while(char::is_ascii_digit).collect();
+        matches!(numero.trim_start_matches('0'), "2" | "30")
+    })
 }
 
 /// Confere o dialeto do G-code (`maquina.gcode`): faixas, variáveis por campo, caracteres e tamanho
@@ -477,11 +543,14 @@ pub(crate) fn validar_gcode(g: &ConfigGcode, erros: &mut Vec<ErroPerfil>) {
         ("fim", &g.fim),
     ] {
         for (i, linha) in linhas.iter().enumerate() {
-            let no_lugar = nome == "inicio" && i == 0 && linha == "%";
-            if linha.trim() == "%" && !no_lugar {
+            let na_abertura = nome == "inicio" && i == 0;
+            let no_fecho = nome == "fim"
+                && i + 1 == linhas.len()
+                && linhas.iter().take(i).any(|antes| acaba_o_programa(antes));
+            if linha.trim() == "%" && !(linha == "%" && (na_abertura || no_fecho)) {
                 erros.push(erro(
                     &campo(&format!("{nome}[{i}]")),
-                    "a linha `%` só pode ser a primeira do início, sem espaços",
+                    "a linha `%` só pode ser a primeira do início ou a última do fim, depois do M30, e sem espaços",
                 ));
             }
         }
@@ -1538,7 +1607,7 @@ mod testes {
             so_em(&com_gcode(g.clone()), "maquina.gcode.troca"),
             "sem {{rpm}}"
         );
-        g.troca = vec!["M6 T{rpm}".to_owned(), "S{rpm} M3".to_owned()];
+        g.troca = vec!["M6 T1".to_owned(), "S{rpm} M3".to_owned()];
         assert!(
             so_em(&com_gcode(g.clone()), "maquina.gcode.troca"),
             "sem {{t}}"
@@ -1582,7 +1651,7 @@ mod testes {
         g.inicio = vec![
             "%".to_owned(),
             String::new(),
-            "G21 {z_seguro} {espessura}".to_owned(),
+            "G21 (sobe a Z{z_seguro}, chapa de {espessura})".to_owned(),
         ];
         assert!(aceita(&com_gcode(g.clone())));
         g.fim_da_ferramenta = vec!["M5".to_owned(), String::new()];
@@ -1599,7 +1668,76 @@ mod testes {
     }
 
     #[test]
-    fn percento_so_na_primeira_linha_do_inicio() {
+    fn percento_fecha_o_fim_so_depois_do_m30_e_como_ultima_linha() {
+        let com_fim = |fim: &[&str]| {
+            let mut g = ConfigGcode::generico();
+            g.fim = fim.iter().map(|l| (*l).to_owned()).collect();
+            campos_de(&com_gcode(g))
+        };
+        for bom in [
+            &["M30", "%"][..],
+            &["G0 X0 Y0", "M30", "%"],
+            &["g0 x0 y0 m02", "", "%"],
+            &["N90 M 30 (fim)", "%"],
+        ] {
+            assert!(com_fim(bom).is_empty(), "{bom:?}");
+        }
+        for (ruim, campo) in [
+            (&["%"][..], "maquina.gcode.fim[0]"),
+            (&["%", "M30"], "maquina.gcode.fim[0]"),
+            (&["M5", "%"], "maquina.gcode.fim[1]"),
+            (&["(M30)", "%"], "maquina.gcode.fim[1]"),
+            (&["M300", "%"], "maquina.gcode.fim[1]"),
+            (&["M30", "%", ""], "maquina.gcode.fim[1]"),
+        ] {
+            assert_eq!(com_fim(ruim), [campo], "{ruim:?}");
+        }
+    }
+
+    #[test]
+    fn variavel_tem_de_vir_colada_na_letra_dela() {
+        let corte = |modelo: &str| {
+            let mut g = ConfigGcode::generico();
+            g.corte = modelo.to_owned();
+            com_gcode(g)
+        };
+        for bom in [
+            "G1 X{x} Y{y} Z{z} F{f}",
+            "g1x{x}y{y}z{z}f{f}",
+            "G01 F{f} Z{z} Y{y} X{x}",
+        ] {
+            assert!(aceita(&corte(bom)), "{bom}");
+        }
+        for ruim in [
+            "G1 X{x}{y} Z{z} F{f}",
+            "G1 X{y} Y{x} Z{z} F{f}",
+            "G1 X {x} Y{y} Z{z} F{f}",
+            "G1 X-{x} Y{y} Z{z} F{f}",
+            "{x} Y{y} Z{z} F{f}",
+            "G1 X{x} Y{y} Z{z} S{f}",
+        ] {
+            assert!(so_em(&corte(ruim), "maquina.gcode.corte"), "{ruim}");
+        }
+        let troca = |linha: &str| {
+            let mut g = ConfigGcode::generico();
+            g.troca.push(linha.to_owned());
+            campos_de(&com_gcode(g))
+        };
+        assert!(troca("G43 h{t} Z{z_seguro}").is_empty());
+        assert!(troca("(chapa {espessura})").is_empty());
+        for ruim in ["D{t}", "S{t}", "M3 {rpm}", "F{rpm}", "G43 H1 {z_seguro}"] {
+            assert_eq!(troca(ruim), ["maquina.gcode.troca[3]"], "{ruim}");
+        }
+        let mut g = ConfigGcode::generico();
+        g.arco_horario = "G2 X{x} Y{y} Z{z} I{j} J{i} F{f}".to_owned();
+        assert_eq!(
+            campos_de(&com_gcode(g)),
+            ["maquina.gcode.arco_horario", "maquina.gcode.arco_horario"]
+        );
+    }
+
+    #[test]
+    fn percento_no_meio_ou_com_espaco_e_recusado() {
         type Lista = fn(&mut ConfigGcode) -> &mut Vec<String>;
         let casos: [(Lista, usize, &str, &str); 6] = [
             (|g| &mut g.inicio, 1, "%", "maquina.gcode.inicio[1]"),
@@ -1611,7 +1749,7 @@ mod testes {
                 "%",
                 "maquina.gcode.fim_da_ferramenta[0]",
             ),
-            (|g| &mut g.fim, 2, "%", "maquina.gcode.fim[2]"),
+            (|g| &mut g.fim, 1, "%", "maquina.gcode.fim[1]"),
             (|g| &mut g.fim, 2, "% ", "maquina.gcode.fim[2]"),
         ];
         for (lista, posicao, linha, campo) in casos {
@@ -1624,8 +1762,12 @@ mod testes {
     #[test]
     fn variaveis_do_modelo_acha_os_nomes_e_recusa_chave_solta() {
         assert_eq!(
-            variaveis_do_modelo("G1 X{x}Y{y} {f}").expect("modelo bom"),
-            ["x", "y", "f"]
+            variaveis_do_modelo("{f}X{x}Y {y}")
+                .expect("modelo bom")
+                .iter()
+                .map(|v| (v.nome.as_str(), v.antes))
+                .collect::<Vec<_>>(),
+            [("f", None), ("x", Some('X')), ("y", Some(' '))]
         );
         assert!(variaveis_do_modelo("G1 X{x").is_err());
         assert!(variaveis_do_modelo("G1 X}x").is_err());

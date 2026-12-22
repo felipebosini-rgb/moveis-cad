@@ -1490,3 +1490,37 @@ fn sequencia_de_g1_grossa_no_lugar_do_arco_e_recusada() {
     let t = arco_em_polilinha(PROGRAMA_A, 15);
     conferir_a(&t).expect_err("cordas de 6° deixam o meio do segmento 68 µm fora do arco");
 }
+
+#[test]
+fn reta_minuscula_no_lugar_de_uma_volta_quase_inteira_e_recusada() {
+    // De (100, y) a (100, 60) anti-horário em volta de (50, 60): com `y` pouco acima de 60, a volta é
+    // quase inteira, e as pontas estão a centésimos uma da outra.
+    let ops = |y: i64| {
+        uma_operacao(vec![
+            rapido(100_000, y, 10_000),
+            reta(100_000, y, -5_000, 1_500),
+            arco((100_000, 60_000, -5_000), (50_000, 60_000), false, 6_000),
+            rapido(100_000, 60_000, 10_000),
+        ])
+    };
+    let texto = |y: &str| {
+        format!(
+            "G90 G21 G17\nT2 M6\nS18000 M3\nG0 Z10.\nG0 X100. Y{y}\nG1 Z-5. F1500\nG1 X100. Y60. F6000\nG0 Z10.\nM30\n"
+        )
+    };
+    recusa(
+        "volta trocada por reta",
+        conferir_ops(&texto("60.005"), &ops(60_005), &A.mesa(), 3, false),
+        7,
+        "mais de meia volta",
+    );
+    // Até 4 µm a volta não existe: são as pontas invertidas pelo arredondamento.
+    conferir_ops(&texto("60.004"), &ops(60_004), &A.mesa(), 3, false).expect("pontas juntas");
+}
+
+#[test]
+fn zero_sem_ponto_nao_da_aviso() {
+    // X0 é zero em qualquer unidade; X100 sem ponto pode ser 0,1 mm.
+    let c = conferir_a(&subst(PROGRAMA_A, "M30", "G0 X0 Y0\nM30")).expect("X0 e Y0");
+    assert!(c.avisos.is_empty(), "{:?}", c.avisos);
+}

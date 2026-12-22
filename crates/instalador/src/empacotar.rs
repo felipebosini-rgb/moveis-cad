@@ -2,9 +2,10 @@
 //!
 //! O mesmo `validar_manifesto` do leitor confere o resultado, então o empacotador nunca gera um
 //! pacote que o instalador recusaria. Os arquivos do componente `programa` precisam incluir o
-//! `axiordos-arq.exe` (confere o `validar_manifesto`) e as licenças de terceiros do programa,
-//! `LICENSE-OpenSKP.txt` e `LICENSE-SketchCraft.txt` (confere só este empacotador: pacotes antigos sem elas
-//! continuam sendo lidos pelo instalador). O componente
+//! `axiordos-arq.exe` (confere o `validar_manifesto`) e as licenças de terceiros do programa:
+//! `LICENSE-OpenSKP.txt`, `LICENSE-SketchCraft.txt` e `LICENCAS-DE-TERCEIROS.txt`, o aviso de todas
+//! as bibliotecas (gerado por `scripts/licencas/gerar.py`). Confere só este empacotador: pacotes
+//! antigos sem elas continuam sendo lidos pelo instalador. O componente
 //! `acervo` leva a pasta montada pelo `baixar_pacote.py --zip` para dentro de `acervo/` no pacote
 //! e exige `acervo.json` e os textos das licenças em `LICENCAS/`.
 //!
@@ -34,18 +35,27 @@ pub const NOME_LICENCA_OPENSKP: &str = "LICENSE-OpenSKP.txt";
 /// do programa pelo mesmo motivo: a MIT pede o aviso de copyright e o texto nas cópias.
 pub const NOME_LICENCA_SKETCHCRAFT: &str = "LICENSE-SketchCraft.txt";
 
+/// O arquivo com os avisos de licença de todas as bibliotecas de terceiros que vão no programa (o
+/// `scripts/licencas/gerar.py` gera; a tela Sobre e os créditos apontam para ele).
+pub const NOME_AVISOS_DE_TERCEIROS: &str = "LICENCAS-DE-TERCEIROS.txt";
+
 /// As licenças de terceiros que a pasta do programa precisa ter: o arquivo no pacote, o motivo (para a mensagem) e
-/// de onde copiar, no repositório.
-pub const LICENCAS_DO_PROGRAMA: [(&str, &str, &str); 2] = [
+/// a instrução de como colocá-lo na pasta.
+pub const LICENCAS_DO_PROGRAMA: [(&str, &str, &str); 3] = [
     (
         NOME_LICENCA_OPENSKP,
         "a licença MIT da OpenSKP, leitura de .skp",
-        "third_party\\openskp\\LICENSE",
+        "copie third_party\\openskp\\LICENSE com esse nome",
     ),
     (
         NOME_LICENCA_SKETCHCRAFT,
         "a licença MIT do SketchCraft, vista 2D do corte 3D",
-        "third_party\\sketchcraft-core\\LICENSE",
+        "copie third_party\\sketchcraft-core\\LICENSE com esse nome",
+    ),
+    (
+        NOME_AVISOS_DE_TERCEIROS,
+        "os avisos de licença das bibliotecas de terceiros do programa",
+        "gere com python scripts\\licencas\\gerar.py --saida <pasta>\\LICENCAS-DE-TERCEIROS.txt",
     ),
 ];
 
@@ -250,10 +260,7 @@ fn empacotar_em_escritor<W: Write + Seek>(
                 if !caminhos_no_pacote.iter().any(|(r, _)| r == nome) {
                     return Err(Erro::new(
                         Codigo::PacoteInvalido,
-                        format!(
-                            "a pasta do programa precisa ter {nome} ({motivo}): copie {de_onde} \
-                             para ela com esse nome"
-                        ),
+                        format!("a pasta do programa precisa ter {nome} ({motivo}): {de_onde}"),
                     ));
                 }
             }
@@ -533,6 +540,20 @@ mod testes {
             "{}",
             e.mensagem
         );
+    }
+
+    #[test]
+    fn pasta_do_programa_sem_avisos_de_terceiros_nao_vira_pacote() {
+        // Com as duas licenças MIT e sem o LICENCAS-DE-TERCEIROS.txt, a recusa nomeia o arquivo novo.
+        let dir = pasta_do_programa_com_licencas(&[NOME_LICENCA_OPENSKP, NOME_LICENCA_SKETCHCRAFT]);
+        let e = empacotar("1.0.0", &origem(&dir)).expect_err("devia recusar a pasta");
+        assert_eq!(e.codigo, Codigo::PacoteInvalido);
+        assert!(
+            e.mensagem.contains(NOME_AVISOS_DE_TERCEIROS),
+            "{}",
+            e.mensagem
+        );
+        assert!(e.mensagem.contains("gerar.py"), "{}", e.mensagem);
     }
 
     #[test]

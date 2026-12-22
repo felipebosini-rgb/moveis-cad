@@ -18,7 +18,7 @@ use crate::exportar::chave_do_aviso;
 use crate::gcode::{ErroGcode, Programa, escrever_programa};
 use crate::maquina::{ConfigGcode, ConfigMaquina, Ferramenta};
 use crate::perfil::Perfil;
-use crate::trajetoria::{Operacao, trajetorias_do_projeto};
+use crate::trajetoria::{Operacao, Trajetorias, trajetorias_do_projeto};
 use crate::verificacao::{Verificacao, achado_da_trajetoria, aviso_da_trajetoria};
 
 /// Quantas divergências do conferidor vão na mensagem do `IN003`.
@@ -66,7 +66,22 @@ pub struct OndeDoAviso {
 /// máquina de exemplo ([`ConfigMaquina::de_exemplo`]) nunca dá arquivo (`PF005`): é aqui que isso se
 /// decide, e não na tela.
 pub fn gcode_do_projeto(projeto: &Projeto, perfil: &Perfil) -> SaidaGcode {
-    let trajetorias = trajetorias_do_projeto(projeto, perfil);
+    gcode_das_trajetorias(
+        projeto,
+        perfil,
+        trajetorias_do_projeto(projeto, perfil),
+        &mut Vec::new(),
+    )
+}
+
+/// O [`gcode_do_projeto`] com a trajetória já montada. `fora_do_curso` recebe a chapa (índice no plano) e o
+/// número das peças que o gerador recusa por saírem do curso da mesa: o `FB023` só as diz no texto.
+pub(crate) fn gcode_das_trajetorias(
+    projeto: &Projeto,
+    perfil: &Perfil,
+    trajetorias: Trajetorias,
+    fora_do_curso: &mut Vec<(usize, String)>,
+) -> SaidaGcode {
     let mut verificacoes = trajetorias.verificacoes;
     let sem_arquivos = |verificacoes| SaidaGcode {
         arquivos: BTreeMap::new(),
@@ -166,6 +181,9 @@ pub fn gcode_do_projeto(projeto: &Projeto, perfil: &Perfil) -> SaidaGcode {
             }
             Err(falha) => {
                 com_erro = true;
+                if let Falha::Gerador(ErroGcode::ForaDoCurso { peca, .. }) = &falha {
+                    fora_do_curso.push((trajetoria.chapa, peca.clone()));
+                }
                 verificacoes.push(achado_da_falha(numero, &falha));
             }
         }

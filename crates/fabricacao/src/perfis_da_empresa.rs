@@ -223,12 +223,14 @@ impl CatalogoDePerfis {
 
     /// Inclui o perfil na empresa (ou substitui o de mesmo nome) e grava só o arquivo dele, tudo ou
     /// nada: a única mudança no disco é a troca do arquivo pronto pelo nome definitivo, e o catálogo só
-    /// muda depois dela. Uma falha em qualquer ponto deixa os dois como estavam. Um arquivo da pasta que
-    /// não é deste perfil nunca é sobrescrito.
+    /// muda depois dela. Uma falha em qualquer ponto deixa os dois como estavam (menos a mudança pendente,
+    /// abaixo). Um arquivo da pasta que não é deste perfil nunca é sobrescrito.
     ///
     /// Se a memória tem mudança que não chegou ao disco (uma gravação anterior falhou), o arquivo deste nome
     /// pode ser a única cópia de um perfil renomeado. Por isso, o catálogo inteiro é gravado antes, com
     /// [`gravar_em`](Self::gravar_em); se isso falhar, o perfil não entra.
+    /// Essa gravação não se desfaz: se o perfil falhar depois dela, a mudança que estava pendente já pode ter
+    /// ido para o disco.
     pub fn incluir_e_gravar(
         &mut self,
         perfil: Perfil,

@@ -120,7 +120,7 @@ fn formato_desconhecido_e_recusado_sem_ler_o_modelo() {
     let mut geo = para_geometria(&m).unwrap();
     geo.formato = 2;
     let erro = de_geometria(&geo).unwrap_err();
-    assert!(matches!(erro, ErroLivre::Geometria(_)), "{erro:?}");
+    assert!(matches!(erro.0, ErroLivre::Geometria(_)), "{erro:?}");
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn secao_que_o_nucleo_nao_le_e_recusada() {
         modelo::Secao::Valor(modelo::ValorLivre::novo(serde_json::json!("nao e tabela"))),
     );
     let erro = de_geometria(&geo).unwrap_err();
-    assert!(matches!(erro, ErroLivre::Geometria(_)), "{erro:?}");
+    assert!(matches!(erro.0, ErroLivre::Geometria(_)), "{erro:?}");
 }
 
 /// A ponta a ponta com o núcleo real: uma caixa, puxar uma face, girar, apagar uma aresta; cada passo uma

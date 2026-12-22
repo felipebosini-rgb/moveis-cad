@@ -12,7 +12,7 @@ use modelo::{FORMATO_GEOMETRIA_LIVRE, GeometriaLivre};
 use serde_json::Value;
 use sketchcraft::model::Model;
 
-use crate::seguro::{ErroLivre, ModeloLivre, Reparo};
+use crate::seguro::{ErroAbertura, ErroLivre, ModeloLivre, Reparo};
 
 /// A geometria do modelo livre, no formato do projeto. Falha só se o núcleo não conseguir gravar o próprio modelo
 /// como JSON (não acontece com um modelo que passou pela porta).
@@ -31,22 +31,23 @@ pub fn para_geometria(modelo: &ModeloLivre) -> Result<GeometriaLivre, ErroLivre>
 
 /// O modelo livre a partir da geometria do projeto, com a mesma reparação de `ModeloLivre::de_model` (o que ela
 /// relata vem em `Reparo`). Recusa `formato` que este programa não lê e geometria que o núcleo não aceita.
-pub fn de_geometria(geometria: &GeometriaLivre) -> Result<(ModeloLivre, Vec<Reparo>), ErroLivre> {
+pub fn de_geometria(
+    geometria: &GeometriaLivre,
+) -> Result<(ModeloLivre, Vec<Reparo>), ErroAbertura> {
+    let falha = |detalhe: String| ErroAbertura(ErroLivre::Geometria(detalhe));
     if geometria.formato != FORMATO_GEOMETRIA_LIVRE {
-        return Err(ErroLivre::Geometria(format!(
+        return Err(falha(format!(
             "formato {} (este programa lê o {FORMATO_GEOMETRIA_LIVRE})",
             geometria.formato
         )));
     }
     let valor = serde_json::to_value(geometria)
-        .map_err(|e| ErroLivre::Geometria(format!("a geometria não se escreve: {e}")))?;
+        .map_err(|e| falha(format!("a geometria não se escreve: {e}")))?;
     let Value::Object(mut mapa) = valor else {
-        return Err(ErroLivre::Geometria(
-            "a geometria não é um objeto JSON".into(),
-        ));
+        return Err(falha("a geometria não é um objeto JSON".into()));
     };
     mapa.remove("formato");
     let modelo: Model = serde_json::from_value(Value::Object(mapa))
-        .map_err(|e| ErroLivre::Geometria(format!("o núcleo não lê as seções: {e}")))?;
+        .map_err(|e| falha(format!("o núcleo não lê as seções: {e}")))?;
     ModeloLivre::de_model(modelo)
 }

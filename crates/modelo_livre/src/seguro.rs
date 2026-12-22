@@ -189,10 +189,9 @@ impl ErroLivre {
                 "o modelo {} inconsistente ({motivo})",
                 if abrir { "está" } else { "ficaria" }
             ),
-            ErroLivre::Geometria(detalhe) => write!(
-                f,
-                "a geometria guardada não se lê como modelo livre ({detalhe})"
-            ),
+            ErroLivre::Geometria(detalhe) => {
+                format!("a geometria guardada não se lê como modelo livre ({detalhe})")
+            }
         }
     }
 }

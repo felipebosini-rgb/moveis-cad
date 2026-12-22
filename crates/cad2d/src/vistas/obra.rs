@@ -7,7 +7,7 @@ use modelo::{
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
-use super::geo::{P, Poligono, TOL};
+use super::geo::{P, Poligono, TOL, ponto_a_segmento};
 use super::rotulos::{Etiqueta, RotuloCandidato};
 
 /// Altura padrão do plano de corte em planta para interromper a escada (mm).
@@ -30,6 +30,17 @@ fn trechos(caminho: &CaminhoDaEscada) -> Vec<(PontoPlanta, PontoPlanta)> {
             ..
         } => vec![(inicio, canto1), (canto1, canto2), (canto2, fim)],
     }
+}
+
+/// MEN-B: as duas pontas caem sobre uma mesma aresta do contorno do patamar. Só então a aresta do lance
+/// que encosta nele sai da planta (ela já está desenhada pelo patamar). Se o patamar é menor que a largura,
+/// ou o canto é oblíquo, a aresta do lance sobra além da do patamar e tem de sair.
+fn sobre_mesma_aresta(contorno: &[P], p: P, q: P) -> bool {
+    let n = contorno.len();
+    (0..n).any(|i| {
+        let (a, b) = (contorno[i], contorno[(i + 1) % n]);
+        ponto_a_segmento(p, a, b).0 <= TOL && ponto_a_segmento(q, a, b).0 <= TOL
+    })
 }
 
 fn ponto_no_caminho(trechos: &[(PontoPlanta, PontoPlanta)], dist: f64) -> Option<(P, P, P)> {
@@ -117,9 +128,17 @@ pub(crate) fn desenhar_escadas_na_planta(
             None => lista.clone(),
         };
         // MEN-5: a aresta do lance que encosta no patamar é a própria aresta do patamar (o contorno dele),
-        // então o contorno do lance sai sem ela: a linha do limite aparece uma vez só.
+        // então o contorno do lance sai sem ela: a linha do limite aparece uma vez só. MEN-B: só sai quando
+        // as duas pontas dela caem numa mesma aresta do patamar (`sobre_mesma_aresta`); senão, desenha-se como antes.
         let com_patamar = resolvida.patamar.is_some();
         let ultimo_contorno = contornos.len().saturating_sub(1);
+        let contorno_patamar: Vec<P> = resolvida
+            .patamar
+            .as_ref()
+            .map(|pt| pt.contorno.iter().map(|q| (q.x, q.y)).collect())
+            .unwrap_or_default();
+        // Por lance: a aresta do fim foi omitida (usada para pular o último degrau, que é a mesma linha).
+        let mut fim_omitido = vec![false; contornos.len()];
         for (ti, &(a, b)) in contornos.iter().enumerate() {
             let dx = b.x - a.x;
             let dy = b.y - a.y;
@@ -134,10 +153,13 @@ pub(crate) fn desenhar_escadas_na_planta(
             let p1 = (b.x + nx, b.y + ny);
             let p2 = (b.x - nx, b.y - ny);
             let p3 = (a.x - nx, a.y - ny);
-            let no_inicio_patamar = com_patamar && ti > 0;
-            let no_fim_patamar = com_patamar && ti < ultimo_contorno;
+            let sem_inicio = com_patamar && ti > 0 && sobre_mesma_aresta(&contorno_patamar, p3, p0);
+            let sem_fim = com_patamar
+                && ti < ultimo_contorno
+                && sobre_mesma_aresta(&contorno_patamar, p1, p2);
+            fim_omitido[ti] = sem_fim;
             let ident = c.id(base, "escada.contorno", ti as u32);
-            match (no_inicio_patamar, no_fim_patamar) {
+            match (sem_inicio, sem_fim) {
                 (false, false) => {
                     c.polilinha(ident, camadas::ESCADA, &[p0, p1, p2, p3], true);
                 }
@@ -166,7 +188,6 @@ pub(crate) fn desenhar_escadas_na_planta(
         // corte a 1500 mm.
         if esc.tipo == TipoDeEscada::Escada {
             let mut k_global = 0u32;
-            let ultimo_lance = resolvida.lances.len().saturating_sub(1);
             for (li, lance) in resolvida.lances.iter().enumerate() {
                 let comp = lance.comprimento();
                 if lance.pisos == 0 || lance.piso <= TOL || comp <= TOL {
@@ -178,8 +199,8 @@ pub(crate) fn desenhar_escadas_na_planta(
                 );
                 let (nx, ny) = (-uy, ux);
                 // MEN-5: o último degrau deste lance é o limite do patamar, que o contorno do patamar já
-                // desenha: a linha de degrau não se repete ali.
-                let no_patamar = resolvida.patamar.is_some() && li < ultimo_lance;
+                // desenha: a linha de degrau não se repete ali. MEN-B: só quando a aresta do fim saiu.
+                let no_patamar = fim_omitido.get(li).copied().unwrap_or(false);
                 for j in 1..=lance.pisos {
                     k_global += 1;
                     if no_patamar && j == lance.pisos {

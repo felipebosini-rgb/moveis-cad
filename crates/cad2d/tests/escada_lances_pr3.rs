@@ -561,3 +561,163 @@ fn lance_quase_perpendicular_com_desvio_de_decimos_e_milimetros_mantem_a_largura
         );
     }
 }
+
+/// Um segmento da planta, com as pontas em (x, y).
+type Segmento = ((f64, f64), (f64, f64));
+
+/// Todos os segmentos da camada da escada: as linhas e as arestas de cada polilinha (fechada ou não).
+fn segmentos_da_escada(doc: &modelo::Documento2D) -> Vec<Segmento> {
+    let mut segmentos = Vec::new();
+    for e in doc.modelo.iter().filter(|e| e.comuns.camada == "AX-ESCADA") {
+        match &e.forma {
+            Forma2D::Linha(l) => segmentos.push(((l.inicio.x, l.inicio.y), (l.fim.x, l.fim.y))),
+            Forma2D::Polilinha(pl) => {
+                let v: Vec<(f64, f64)> = pl.vertices.iter().map(|q| (q.x, q.y)).collect();
+                for i in 0..v.len().saturating_sub(1) {
+                    segmentos.push((v[i], v[i + 1]));
+                }
+                if pl.fechada && v.len() > 2 {
+                    segmentos.push((v[v.len() - 1], v[0]));
+                }
+            }
+            _ => {}
+        }
+    }
+    segmentos
+}
+
+/// Se os segmentos colineares com `a`-`b` (a menos de 1e-3 mm da reta) cobrem o trecho inteiro, de `a` a `b`.
+fn cobre_trecho(segmentos: &[Segmento], a: (f64, f64), b: (f64, f64)) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let comp = dx.hypot(dy);
+    let (ux, uy) = (dx / comp, dy / comp);
+    let fora_da_reta = |q: (f64, f64)| ((q.0 - a.0) * uy - (q.1 - a.1) * ux).abs();
+    let posicao = |q: (f64, f64)| ((q.0 - a.0) * ux + (q.1 - a.1) * uy) / comp;
+    let mut intervalos: Vec<(f64, f64)> = segmentos
+        .iter()
+        .filter(|(p, q)| fora_da_reta(*p) < 1e-3 && fora_da_reta(*q) < 1e-3)
+        .map(|(p, q)| {
+            let (tp, tq) = (posicao(*p), posicao(*q));
+            (tp.min(tq), tp.max(tq))
+        })
+        .collect();
+    intervalos.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut alcance = 0.0f64;
+    for (t0, t1) in intervalos {
+        if t0 > alcance + 1e-6 {
+            break;
+        }
+        alcance = alcance.max(t1);
+    }
+    alcance >= 1.0 - 1e-6
+}
+
+fn girar_ponto(q: PontoPlanta, graus: f64) -> PontoPlanta {
+    let (seno, cosseno) = graus.to_radians().sin_cos();
+    PontoPlanta::novo(q.x * cosseno - q.y * seno, q.x * seno + q.y * cosseno)
+}
+
+/// MEN-B: as quatro arestas de cada lance (os dois lados, o começo e o fim) saem inteiras na planta,
+/// com a união das linhas da escada. Vale com o patamar menor que a largura (800 e 600 num L de 1000),
+/// com o L de 120 graus de canto e com o U de cantos desencontrados (50 e 400 mm), inteiros e girados.
+/// Antes a aresta de começo ou de fim sumia por inteiro quando o patamar não cobria a largura.
+#[test]
+fn borda_de_cada_lance_sai_inteira_com_patamar_menor_ou_canto_obliquo() {
+    let em_l = |patamar: f64, canto_oblicuo: bool| {
+        let fim = if canto_oblicuo {
+            p(4500.0, 3000.0 * 3f64.sqrt() / 2.0)
+        } else {
+            p(3000.0, 3000.0)
+        };
+        CaminhoDaEscada::EmL {
+            inicio: p(0.0, 0.0),
+            canto: p(3000.0, 0.0),
+            fim,
+            patamar,
+        }
+    };
+    let em_u = |desencontro: f64| CaminhoDaEscada::EmU {
+        inicio: p(0.0, 0.0),
+        canto1: p(0.0, 3000.0),
+        canto2: p(1000.0, 3000.0 + desencontro),
+        fim: p(1000.0, 0.0),
+        patamar: 1000.0,
+    };
+    let casos: Vec<(String, CaminhoDaEscada)> = vec![
+        ("L de 1000, patamar 800".into(), em_l(800.0, false)),
+        ("L de 1000, patamar 600".into(), em_l(600.0, false)),
+        ("L de 120 graus, patamar 1000".into(), em_l(1000.0, true)),
+        ("U desencontrado 50".into(), em_u(50.0)),
+        ("U desencontrado 400".into(), em_u(400.0)),
+    ];
+    for (nome, caminho) in casos {
+        for graus in [0.0, 120.0] {
+            let girado = match caminho {
+                CaminhoDaEscada::EmL {
+                    inicio,
+                    canto,
+                    fim,
+                    patamar,
+                } => CaminhoDaEscada::EmL {
+                    inicio: girar_ponto(inicio, graus),
+                    canto: girar_ponto(canto, graus),
+                    fim: girar_ponto(fim, graus),
+                    patamar,
+                },
+                CaminhoDaEscada::EmU {
+                    inicio,
+                    canto1,
+                    canto2,
+                    fim,
+                    patamar,
+                } => CaminhoDaEscada::EmU {
+                    inicio: girar_ponto(inicio, graus),
+                    canto1: girar_ponto(canto1, graus),
+                    canto2: girar_ponto(canto2, graus),
+                    fim: girar_ponto(fim, graus),
+                    patamar,
+                },
+                _ => unreachable!("só L e U"),
+            };
+            let (projeto, terreo) = projeto_com_escada(girado.clone(), 18, 2880.0);
+            let planta = gerar_planta(
+                &projeto,
+                Escopo::Nivel(Some(terreo)),
+                &ParametrosVista::default(),
+            );
+            let segmentos = segmentos_da_escada(&planta.documento);
+            let escada = modelo::Escada {
+                nivel_saida: terreo,
+                nivel_chegada: terreo,
+                caminho: girado,
+                largura: 1000.0,
+                degraus: 18,
+                tipo: TipoDeEscada::Escada,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            };
+            let resolvida = modelo::resolver_escada(&escada, 0.0, 2880.0);
+            assert!(
+                resolvida.patamar.is_some(),
+                "{nome}, {graus} graus: sem patamar"
+            );
+            for (i, lance) in resolvida.lances.iter().enumerate() {
+                let (a, b) = ((lance.inicio.x, lance.inicio.y), (lance.fim.x, lance.fim.y));
+                let comp = (b.0 - a.0).hypot(b.1 - a.1);
+                let n = (-(b.1 - a.1) / comp * 500.0, (b.0 - a.0) / comp * 500.0);
+                let cantos = [
+                    ((a.0 + n.0, a.1 + n.1), (b.0 + n.0, b.1 + n.1)),
+                    ((b.0 + n.0, b.1 + n.1), (b.0 - n.0, b.1 - n.1)),
+                    ((b.0 - n.0, b.1 - n.1), (a.0 - n.0, a.1 - n.1)),
+                    ((a.0 - n.0, a.1 - n.1), (a.0 + n.0, a.1 + n.1)),
+                ];
+                for (lado, (u, v)) in cantos.iter().enumerate() {
+                    assert!(
+                        cobre_trecho(&segmentos, *u, *v),
+                        "{nome}, {graus} graus, lance {i}, aresta {lado} ({u:?}-{v:?}) não sai inteira"
+                    );
+                }
+            }
+        }
+    }
+}

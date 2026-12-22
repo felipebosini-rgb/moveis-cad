@@ -68,8 +68,52 @@ pub(crate) struct EdicaoLivre {
     pub(crate) caixa: CaixaDeMedidas,
     /// A captura sob o cursor no último movimento (as marcas desenhadas no cursor).
     pub(crate) captura: Option<Captura>,
+    /// Onde o cursor está (pixels), no último movimento. A captura se refaz a partir dele quando a vista ou a medida
+    /// muda (ver `garantir_captura`).
+    pub(crate) cursor: Option<(f64, f64)>,
+    /// Com que vista, posição e medida a captura foi feita.
+    chave_da_captura: Option<ChaveDaCaptura>,
     /// Os destaques da escolha, guardados entre quadros (ver `destaques_livres`).
     destaques: Option<CacheDosDestaques>,
+}
+
+/// O que a captura depende, fora o cursor: a câmera, o corte, a posição do objeto, a vista, a geometria (os alvos) e
+/// a medida em andamento (trava e ponto inicial). Se algo disso muda, a captura guardada não vale mais.
+#[derive(Debug)]
+struct ChaveDaCaptura {
+    camera: CameraVista,
+    corte: Option<PlanoDeCorte>,
+    transformacao: Transformacao,
+    viewport: (f64, f64),
+    alvos: Arc<AlvosLivres>,
+    trava: Option<EixoMundo>,
+    ponto_inicial: Option<V3>,
+}
+
+impl ChaveDaCaptura {
+    fn de(pecas: &Pecas, estado: &EstadoDaInferencia) -> Self {
+        ChaveDaCaptura {
+            camera: pecas.camera,
+            corte: pecas.corte,
+            transformacao: pecas.transformacao,
+            viewport: pecas.viewport,
+            alvos: Arc::clone(&pecas.alvos),
+            trava: estado.trava,
+            ponto_inicial: estado.ponto_inicial,
+        }
+    }
+}
+
+impl PartialEq for ChaveDaCaptura {
+    fn eq(&self, outra: &Self) -> bool {
+        self.camera == outra.camera
+            && self.corte == outra.corte
+            && self.transformacao == outra.transformacao
+            && self.viewport == outra.viewport
+            && Arc::ptr_eq(&self.alvos, &outra.alvos)
+            && self.trava == outra.trava
+            && self.ponto_inicial == outra.ponto_inicial
+    }
 }
 
 /// Os destaques do modo, com a chave que diz quando eles valem: a escolha, a câmera, o corte, a posição do objeto,
@@ -93,6 +137,8 @@ impl EdicaoLivre {
             inferencia: EstadoDaInferencia::default(),
             caixa: CaixaDeMedidas::default(),
             captura: None,
+            cursor: None,
+            chave_da_captura: None,
             destaques: None,
         }
     }
@@ -199,6 +245,29 @@ pub(crate) fn no_quadro((x, y, z): (f64, f64, f64), w: f64, h: f64) -> bool {
 
 fn plano_fica(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
     corte.as_ref().is_none_or(|c| c.fica(p))
+}
+
+/// O sentido, na tela, em que o cursor está do ponto inicial ao longo do eixo travado: `1.0` se o cursor fica do lado da
+/// direção do eixo (projetada na tela), `-1.0` do lado oposto. `None` quando não há sentido que se possa dizer: o eixo
+/// aponta para a câmera (a projeção dele some), o cursor está sobre o ponto inicial, ou está exatamente sobre a reta
+/// perpendicular. Nunca chuta: quem chama avisa.
+fn sentido_do_eixo_na_tela(pecas: &Pecas, inicio: V3, dir: V3, cursor: (f64, f64)) -> Option<f64> {
+    let (w, h) = pecas.viewport;
+    let a = pecas.camera.projetar(inicio, w, h)?;
+    let b = pecas
+        .camera
+        .projetar(somar(inicio, escalar(dir, 1.0)), w, h)?;
+    let v = (b.0 - a.0, b.1 - a.1);
+    let c = (cursor.0 - a.0, cursor.1 - a.1);
+    let (tam_v, tam_c) = (v.0.hypot(v.1), c.0.hypot(c.1));
+    if tam_v < 1e-6 || tam_c < 1e-6 {
+        return None;
+    }
+    let produto = v.0 * c.0 + v.1 * c.1;
+    if produto.abs() <= 1e-9 * tam_v * tam_c {
+        return None;
+    }
+    Some(produto.signum())
 }
 
 /// A lista de destaques de uma escolha (ver `destaques_livres`). Cada alvo sai pelo id, em busca binária (`AlvosLivres`
@@ -600,18 +669,19 @@ impl Sessao {
         let Some(estado) = self.edicao_livre.as_ref().map(|e| e.inferencia) else {
             return;
         };
-        let captura = match ferramenta {
+        let (captura, chave) = match ferramenta {
             Ferramenta::Selecionar | Ferramenta::FitaMetrica => {
                 let Some(pecas) = self.pecas_da_edicao() else {
                     return;
                 };
-                if ferramenta == Ferramenta::Selecionar {
+                let captura = if ferramenta == Ferramenta::Selecionar {
                     escolha::escolher_com_captura(&pecas.contexto(), pos).1
                 } else {
                     inferencia::capturar(&pecas.contexto(), &estado, pos)
-                }
+                };
+                (captura, Some(ChaveDaCaptura::de(&pecas, &estado)))
             }
-            _ => None,
+            _ => (None, None),
         };
         if let Some(e) = self.edicao_livre.as_mut() {
             if ferramenta == Ferramenta::FitaMetrica
@@ -620,6 +690,32 @@ impl Sessao {
                 e.inferencia.observar(c);
             }
             e.captura = captura;
+            e.cursor = Some(pos);
+            e.chave_da_captura = chave;
+        }
+    }
+
+    /// Refaz a captura a partir do cursor guardado, se a vista, o corte, a posição do objeto, a geometria ou a medida
+    /// (trava, ponto inicial) mudaram desde a última conta. Sem cursor (o modo acabou de abrir), não faz nada. Chamada
+    /// antes de usar a captura: a marca, o clique da fita e o Enter da caixa de medidas.
+    pub(crate) fn garantir_captura(&mut self) {
+        let Some(pos) = self.edicao_livre.as_ref().and_then(|e| e.cursor) else {
+            return;
+        };
+        let Some(estado) = self.edicao_livre.as_ref().map(|e| e.inferencia) else {
+            return;
+        };
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let atual = ChaveDaCaptura::de(&pecas, &estado);
+        let vale = self
+            .edicao_livre
+            .as_ref()
+            .and_then(|e| e.chave_da_captura.as_ref())
+            .is_some_and(|c| *c == atual);
+        if !vale {
+            self.mover_na_edicao_livre(pos);
         }
     }
 
@@ -627,6 +723,7 @@ impl Sessao {
     /// o ponto quando a câmera muda), em pixels físicos. `None` sem captura, ou se o ponto está fora da vista, atrás
     /// da câmera ou além dos planos.
     pub fn marca_da_edicao_livre(&mut self) -> Option<(Captura, (f64, f64))> {
+        self.garantir_captura();
         let captura = *self.captura_livre()?;
         let (w, h) = self.viewport;
         let camera = self.camera_vista();
@@ -644,6 +741,7 @@ impl Sessao {
                 Some(eixo)
             };
         }
+        self.garantir_captura();
     }
 
     /// Solta a trava de eixo, se houver (seta para baixo, ou a primeira camada do Esc).
@@ -652,10 +750,12 @@ impl Sessao {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.inferencia.trava = None;
         }
+        self.garantir_captura();
     }
 
     /// Clique da fita no modo: o primeiro marca o ponto inicial; o segundo fecha a medida e guarda a linha.
     pub(crate) fn fita_clicar_na_edicao(&mut self) {
+        self.garantir_captura();
         let Some(e) = self.edicao_livre.as_mut() else {
             return;
         };
@@ -714,6 +814,7 @@ impl Sessao {
     }
 
     fn aplicar_medida_na_edicao(&mut self) -> Result<Medicao, ErroFita> {
+        self.garantir_captura();
         let pecas = self.pecas_da_edicao().ok_or(ErroFita::SemPontoInicial)?;
         let e = self
             .edicao_livre
@@ -725,11 +826,12 @@ impl Sessao {
             .ok_or(ErroFita::SemPontoInicial)?;
         let direcao = match e.inferencia.trava {
             Some(eixo) => {
+                // O sentido vem do cursor na tela, nunca da projeção (que pode cair no próprio ponto inicial).
                 let d = inferencia::direcao_do_eixo(&pecas.transformacao, eixo);
-                let lado = e
-                    .captura
-                    .map_or(1.0, |c| dot(d, subtrair(c.ponto, inicio)).signum());
-                [d[0] * lado, d[1] * lado, d[2] * lado]
+                let cursor = e.cursor.ok_or(ErroFita::SemDirecao)?;
+                let sentido = sentido_do_eixo_na_tela(&pecas, inicio, d, cursor)
+                    .ok_or(ErroFita::SemDirecao)?;
+                [d[0] * sentido, d[1] * sentido, d[2] * sentido]
             }
             None => {
                 let c = e.captura.ok_or(ErroFita::SemDirecao)?;

@@ -23,7 +23,7 @@
 use modelo::Transformacao;
 use modelo_livre::unidades::{metros_para_mm, mm_para_metros};
 use modelo_livre::{AlvoRef, AlvosLivres, DVec3};
-use vista3d::matematica::{V3, dot, escalar, lerp, normalizar, somar, subtrair};
+use vista3d::matematica::{V3, distancia, dot, escalar, lerp, normalizar, somar, subtrair};
 use vista3d::{CameraVista, CenaVista, PlanoDeCorte, Raio};
 
 use crate::fita::{
@@ -132,9 +132,10 @@ pub struct EstadoDaInferencia {
 }
 
 impl EstadoDaInferencia {
-    /// Depois que o cursor captura uma ponta ou um meio, esse ponto vira a referência. Outra captura não muda nada.
+    /// Depois que o cursor captura uma ponta ou um meio, esse ponto vira a referência. Outra captura não muda nada. Uma
+    /// captura projetada pela trava não vale: o ponto dela é o da reta do eixo, não o vértice que o cursor passou.
     pub fn observar(&mut self, captura: &Captura) {
-        if matches!(captura.tipo, TipoCaptura::Ponta | TipoCaptura::Meio) {
+        if matches!(captura.tipo, TipoCaptura::Ponta | TipoCaptura::Meio) && !captura.projetada {
             self.referencia = Some(captura.ponto);
         }
     }
@@ -447,8 +448,15 @@ pub(crate) fn candidatos(
         }
     }
 
+    // Travado com ponto inicial, a captura é a reta do eixo: nada de alinhado nem de piso (B2, I2). Só ponta, origem,
+    // meio, aresta, outro objeto e face de verdade projetam nela; o resto cai no eixo sob o cursor (reserva).
+    let na_reta = eixo_travado.is_some() && estado.ponto_inicial.is_some();
+
     // 4. Alinhado à referência: a reta da referência na direção de um eixo do objeto.
-    if inferir && let Some(r) = estado.referencia {
+    if inferir
+        && !na_reta
+        && let Some(r) = estado.referencia
+    {
         for eixo in [EixoMundo::X, EixoMundo::Y, EixoMundo::Z] {
             if eixo_travado.is_some_and(|e| e != eixo) {
                 continue;
@@ -476,10 +484,23 @@ pub(crate) fn candidatos(
     }
 
     // 5. Face sob o cursor (a mais perto de tudo, do objeto ou de outro) e, sem face, o piso. Só a inferência.
+    // Travado na reta, a face só vale se a projeção dela na reta sai do ponto inicial: a face que contém o ponto
+    // inicial projeta nele (distância zero, sentido de arredondamento), e então o eixo sob o cursor responde. O piso
+    // não entra na reta.
     if !inferir {
         return;
     }
     if let Some(a) = primeiro_acerto(ctx, raio) {
+        let degenerada = match (eixo_travado, estado.ponto_inicial) {
+            (Some(eixo), Some(p0)) => {
+                let dir = direcao_do_eixo(t, eixo);
+                distancia(projetar_na_reta(p0, dir, a.ponto), p0) < 1.0
+            }
+            _ => false,
+        };
+        if degenerada {
+            return;
+        }
         out.push(Candidato {
             ponto: a.ponto,
             tipo: TipoCaptura::Face,
@@ -491,7 +512,7 @@ pub(crate) fn candidatos(
             projetavel: true,
             reserva: false,
         });
-    } else if let Some(p) = raio_plano_z(raio, ctx.piso_mm) {
+    } else if !na_reta && let Some(p) = raio_plano_z(raio, ctx.piso_mm) {
         out.push(Candidato {
             ponto: p,
             tipo: TipoCaptura::Piso,

@@ -2,7 +2,7 @@
 //! Esc em camadas, somente leitura, bloqueios (apagar, girar, arrastar), desfazer que apaga o objeto, e a fita
 //! dentro do modo. A câmera é a da sessão (enquadrada no objeto) com vista de 1000 x 800 px.
 
-use editor::inferencia::AlvoDaCaptura;
+use editor::inferencia::{AlvoDaCaptura, TipoCaptura};
 use editor::{ErroDecoracao, ErroEdicaoLivre, ErroModeloLivre, Ferramenta, Item, Sessao};
 use modelo::{Id, ObjetoLivre};
 use modelo_livre::AlvoRef;
@@ -589,35 +589,36 @@ fn marca_da_fita_fica_em_cima_do_ponto_capturado() {
 }
 
 #[test]
-fn marca_acompanha_o_ponto_quando_a_camera_gira() {
+fn marca_acompanha_o_cursor_quando_a_camera_gira_e_mostra_o_que_o_clique_pega() {
     let (mut s, id) = sessao_com_caixa();
     s.definir_ferramenta(Ferramenta::FitaMetrica);
     s.entrar_na_edicao_livre(id).expect("entrar");
     let cantos = cantos_em_pixels(&mut s, id);
-    let mut capturado = None;
+    let mut cursor = None;
     for c in cantos {
         s.fita_mover(c.0, c.1);
-        if let Some(cap) = s.captura_livre().copied()
-            && cap.tipo == editor::inferencia::TipoCaptura::Ponta
+        if s.captura_livre()
+            .is_some_and(|cap| cap.tipo == editor::inferencia::TipoCaptura::Ponta)
         {
-            capturado = Some(cap);
+            cursor = Some(c);
             break;
         }
     }
-    let cap = capturado.expect("uma ponta capturada");
-    let antes = s.marca_da_edicao_livre().expect("marca").1;
+    let cursor = cursor.expect("um canto capturado como ponta");
     let azimute = s.camera().azimute + 25.0;
     s.definir_azimute_da_camera(azimute);
-    let (_, depois) = s
+    // Com a câmera nova e o cursor parado, a captura refaz-se no pixel do cursor (I3): o que a marca mostra é o que o
+    // clique pega. A marca fica sobre esse ponto, e o ponto fica perto do cursor.
+    let (captura, depois) = s
         .marca_da_edicao_livre()
-        .expect("a ponta continua na vista depois de girar");
+        .expect("há algo sob o cursor depois de girar");
     assert!(
-        distancia_px(antes, depois) > 1.0,
-        "a câmera mudou: a marca saiu do lugar"
+        distancia_px(depois, pixel(&mut s, captura.ponto)) < 1e-6,
+        "a marca fica sobre o ponto capturado com a câmera nova"
     );
     assert!(
-        distancia_px(depois, pixel(&mut s, cap.ponto)) < 1e-6,
-        "a marca segue o ponto capturado com a câmera nova"
+        distancia_px(depois, cursor) <= 7.0 + 1e-6,
+        "o ponto capturado fica dentro da tolerância do cursor"
     );
 }
 
@@ -861,4 +862,199 @@ fn inserir_movel_sai_do_modo_de_edicao_do_modelo_livre() {
     s.inserir_movel_de_partida(&pedido, &catalogo_so_de_materiais())
         .expect("o balcão entra");
     assert_eq!(s.editando_livre(), None, "inserir móvel sai do modo");
+}
+
+/// O canto da caixa do objeto mais perto do olho (sempre visível), no mundo.
+fn canto_perto_do_olho(s: &mut Sessao, id: Id<ObjetoLivre>) -> (V3, [V3; 3]) {
+    let cid = id_na_cena(s, id);
+    let caixa = s.cena().objeto(cid).expect("objeto").caixa;
+    let olho = s.camera_vista().olho;
+    let mut p = [0.0; 3];
+    let mut o = [0.0; 3];
+    for k in 0..3 {
+        let perto_min = (olho[k] - caixa.min[k]).abs() < (olho[k] - caixa.max[k]).abs();
+        p[k] = if perto_min {
+            caixa.min[k]
+        } else {
+            caixa.max[k]
+        };
+        o[k] = if perto_min {
+            caixa.max[k]
+        } else {
+            caixa.min[k]
+        };
+    }
+    (
+        p,
+        [[o[0], p[1], p[2]], [p[0], o[1], p[2]], [p[0], p[1], o[2]]],
+    )
+}
+
+/// Modo com a fita, o primeiro ponto marcado no canto perto do olho. Devolve o canto e os três vizinhos.
+fn medida_no_canto(s: &mut Sessao, id: Id<ObjetoLivre>) -> (V3, [V3; 3]) {
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    s.entrar_na_edicao_livre(id).expect("entrar");
+    let (p, viz) = canto_perto_do_olho(s, id);
+    let q = pixel(s, p);
+    s.fita_mover(q.0, q.1);
+    s.clicar_em(0, q.0, q.1, editor::Modificadores::default());
+    (p, viz)
+}
+
+#[test]
+fn trava_no_vazio_responde_pela_reta_do_eixo_e_nao_pelo_piso() {
+    use editor::fita::EixoMundo;
+    // B2, efeito 1: travado em Z, com o cursor no vazio acima do canto, a captura é a reta do eixo (não o piso).
+    let (mut s, id) = sessao_com_caixa();
+    let (p, _) = medida_no_canto(&mut s, id);
+    s.alternar_trava_na_edicao(EixoMundo::Z);
+    let acima = [p[0], p[1], p[2] + 300.0];
+    let q = pixel(&mut s, acima);
+    s.fita_mover(q.0 + 4.0, q.1 + 1.0);
+    let c = *s.captura_livre().expect("captura");
+    assert_ne!(c.tipo, TipoCaptura::Piso, "o piso não entra com a trava");
+    assert!(
+        (c.ponto[0] - p[0]).abs() < 1e-6 && (c.ponto[1] - p[1]).abs() < 1e-6,
+        "o ponto fica na reta do eixo Z que passa pelo ponto inicial: {:?}",
+        c.ponto
+    );
+}
+
+#[test]
+fn trava_com_cursor_acima_mede_para_cima_e_abaixo_para_baixo() {
+    use editor::fita::EixoMundo;
+    // B2, efeito 2: o sentido da medida digitada vem do cursor na tela, nunca da projeção.
+    for (acima, sinal) in [(true, 1.0), (false, -1.0)] {
+        let (mut s, id) = sessao_com_caixa();
+        let (p, _) = medida_no_canto(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        let alvo = [p[0], p[1], p[2] + sinal * 300.0];
+        let q = pixel(&mut s, alvo);
+        s.fita_mover(q.0, q.1);
+        s.fita_definir_texto("300");
+        let m = s.fita_enter().expect("a medida digitada vale");
+        let delta = m.fim[2] - m.inicio[2];
+        assert!(
+            (delta - sinal * 300.0).abs() < 1e-6,
+            "cursor {} o ponto inicial: a medida de 300 vai {}",
+            if acima { "acima de" } else { "abaixo de" },
+            if acima { "para cima" } else { "para baixo" }
+        );
+    }
+}
+
+#[test]
+fn trava_com_referencia_alinhada_nao_sai_do_eixo() {
+    use editor::fita::EixoMundo;
+    // I2: travado em X e alinhado a uma referência (o vértice de baixo, na vertical), a captura fica na reta
+    // do eixo X que passa pelo ponto inicial, não na reta da referência.
+    let (mut s, id) = sessao_com_caixa();
+    let (p, viz) = medida_no_canto(&mut s, id);
+    // A referência é o vizinho de baixo (z = 0): o cursor passa por ele e ele vira referência.
+    let q_ref = pixel(&mut s, viz[2]);
+    s.fita_mover(q_ref.0, q_ref.1);
+    s.alternar_trava_na_edicao(EixoMundo::X);
+    let alem = [viz[2][0] + 200.0, viz[2][1], viz[2][2]];
+    let q = pixel(&mut s, alem);
+    s.fita_mover(q.0, q.1);
+    let c = *s.captura_livre().expect("captura");
+    assert_ne!(
+        c.tipo,
+        TipoCaptura::Alinhado,
+        "sem alinhado com a trava e um ponto inicial"
+    );
+    assert!(
+        (c.ponto[1] - p[1]).abs() < 1e-6 && (c.ponto[2] - p[2]).abs() < 1e-6,
+        "o ponto fica na reta X que passa pelo ponto inicial {p:?}: {:?}",
+        c.ponto
+    );
+}
+
+#[test]
+fn trava_com_o_cursor_sobre_a_propria_face_responde_pelo_eixo_e_mede_para_cima() {
+    use editor::fita::EixoMundo;
+    // B2, efeito 3: travado em Z a partir do canto de cima, com o cursor sobre a face de cima do próprio objeto (que
+    // contém o ponto inicial), a projeção da face na reta cai no ponto inicial. A captura é a reta do eixo, e a
+    // medida de 300 digitada vai para cima (o cursor está acima do canto na tela).
+    // Varredura de cursores 45 a 185 px acima do canto, sobre a face de cima (como a sonda P18, que dava 9 de 40 para
+    // baixo com a regra antiga).
+    for i in 0..40 {
+        let (mut s, id) = sessao_com_caixa();
+        let (p, _) = medida_no_canto(&mut s, id);
+        s.alternar_trava_na_edicao(EixoMundo::Z);
+        let q = pixel(&mut s, p);
+        let (dx, dy) = (-60.0 + (i % 8) as f64 * 17.0, -45.0 - (i / 8) as f64 * 20.0);
+        s.fita_mover(q.0 + dx, q.1 + dy);
+        let c = *s.captura_livre().expect("captura");
+        assert_eq!(
+            c.tipo,
+            TipoCaptura::Eixo(EixoMundo::Z),
+            "a reta do eixo, não a face ({i})"
+        );
+        assert!(
+            (c.ponto[0] - p[0]).abs() < 1e-6 && (c.ponto[1] - p[1]).abs() < 1e-6,
+            "o ponto sai do eixo Z que passa pelo canto ({i}): {:?}",
+            c.ponto
+        );
+        s.fita_definir_texto("300");
+        let m = s.fita_enter().expect("a medida digitada vale");
+        assert!(
+            (m.fim[2] - m.inicio[2] - 300.0).abs() < 1e-6,
+            "o cursor está acima do canto na tela ({i}): a medida vai para cima, {:?} -> {:?}",
+            m.inicio,
+            m.fim
+        );
+    }
+}
+
+#[test]
+fn trava_com_o_cursor_no_proprio_canto_mede_pelo_lado_da_tela() {
+    use editor::fita::EixoMundo;
+    // A ponta do próprio canto, travada em Z, projeta no ponto inicial: o sentido não pode sair dessa projeção
+    // (sinal zero). Com o cursor 3 px abaixo do canto, a medida de 300 vai para baixo.
+    let (mut s, id) = sessao_com_caixa();
+    let (p, _) = medida_no_canto(&mut s, id);
+    s.alternar_trava_na_edicao(EixoMundo::Z);
+    let q = pixel(&mut s, p);
+    s.fita_mover(q.0 + 2.0, q.1 + 3.0);
+    let c = *s.captura_livre().expect("captura");
+    assert_eq!(c.tipo, TipoCaptura::Ponta, "o canto é a ponta capturada");
+    s.fita_definir_texto("300");
+    let m = s.fita_enter().expect("a medida digitada vale");
+    assert!(
+        (m.fim[2] - m.inicio[2] + 300.0).abs() < 1e-6,
+        "o cursor está abaixo do canto na tela: a medida vai para baixo, {:?} -> {:?}",
+        m.inicio,
+        m.fim
+    );
+}
+
+#[test]
+fn referencia_nao_muda_quando_a_captura_e_projetada_pela_trava() {
+    use editor::fita::EixoMundo;
+    // A referência é o vértice que o cursor passou (sem trava). Uma captura projetada pela trava não a troca: depois de
+    // soltar a trava, o alinhado sai da referência de verdade.
+    let (mut s, id) = sessao_com_caixa();
+    let (p, viz) = medida_no_canto(&mut s, id);
+    let q_ref = pixel(&mut s, viz[2]);
+    s.fita_mover(q_ref.0, q_ref.1);
+    s.alternar_trava_na_edicao(EixoMundo::X);
+    let sobre_o_eixo = [p[0] + 100.0, p[1], p[2]];
+    let q_eixo = pixel(&mut s, sobre_o_eixo);
+    s.fita_mover(q_eixo.0, q_eixo.1);
+    s.soltar_trava_na_edicao();
+    let alem = [viz[2][0] + 200.0, viz[2][1], viz[2][2]];
+    let q = pixel(&mut s, alem);
+    s.fita_mover(q.0, q.1);
+    let c = *s.captura_livre().expect("captura");
+    assert_eq!(
+        c.tipo,
+        TipoCaptura::Alinhado,
+        "alinhado à referência verdadeira (o vértice de baixo)"
+    );
+    assert!(
+        (c.ponto[2] - viz[2][2]).abs() < 1e-6,
+        "a reta do alinhado passa pelo vértice de baixo: {:?}",
+        c.ponto
+    );
 }

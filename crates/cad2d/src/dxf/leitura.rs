@@ -2519,7 +2519,8 @@ impl Cursor<'_, '_> {
                     }
                     controle.push(ponto);
                     if racional {
-                        pesos.push(if self.cod() == 42 { self.num(42)? } else { 0.0 });
+                        // M14: peso ausente vale 1.0, o neutro (com 0.0 o ponto some da curva).
+                        pesos.push(if self.cod() == 42 { self.num(42)? } else { 1.0 });
                     } else if self.cod() == 42 {
                         self.num(42)?;
                     }

@@ -679,3 +679,21 @@ fn mesa_com_comprimento_da_chapa_em_y_aceita_chapa_de_2750_por_1850() {
     assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
     assert!(!t.chapas.is_empty());
 }
+
+#[test]
+fn furo_de_face_que_a_maquina_nao_usina_nao_vira_trajetoria() {
+    // A face principal não está em `faces_usinadas`: o furo é de bancada (FB006) e a trajetória não
+    // o fura, como o DXF também não desenha (M1).
+    let pr = uma(vec![furo(50.0, 50.0, 8.0, 18.0, true)], 400.0, 200.0, 18.0);
+    let p = com(perfil(), |p| p.usinagem.faces_usinadas = vec![Face::Verso]);
+    let t = trajetorias_do_projeto(&pr, &p);
+    assert!(
+        t.verificacoes.iter().any(|v| v.codigo == "FB006"),
+        "{:?}",
+        t.verificacoes
+    );
+    assert!(
+        fundo_do_tipo(&t, fabricacao::trajetoria::TipoDeOperacao::Furo).is_none(),
+        "a trajetória furou uma face que a máquina não usina"
+    );
+}

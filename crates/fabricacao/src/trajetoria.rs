@@ -138,6 +138,9 @@ pub(crate) struct Colocada<'a> {
     pub posicao: &'a PecaPosicionada,
     pub quadro: Quadro,
     pub refilo: Medida,
+    /// Posições (na peça) das usinagens que são de bancada: a face ou o furo que a máquina não faz.
+    /// O DXF e o `FB006` decidem o mesmo, e a trajetória não as usina (M1).
+    pub de_bancada: Vec<usize>,
 }
 
 impl Colocada<'_> {
@@ -159,11 +162,23 @@ pub(crate) fn colocar<'a>(
     posicao: &'a PecaPosicionada,
     refilo: Medida,
 ) -> Colocada<'a> {
+    let de_bancada = crate::plano_dxf::planejar(perfil, peca)
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            matches!(
+                item.destino,
+                crate::plano_dxf::Destino::Omite(motivo) if motivo.e_de_bancada()
+            )
+        })
+        .map(|(k, _)| k)
+        .collect();
     Colocada {
         peca,
         posicao,
         quadro: quadro(perfil, peca),
         refilo,
+        de_bancada,
     }
 }
 
@@ -868,7 +883,10 @@ fn rebaixos_e_rasgos_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, E
     let horario = ctx.corte.sentido != SentidoDoCorte::Concordante;
     let ponto_mm = |p: &Ponto2| (mm(i64::from(p.x.um())), mm(i64::from(p.y.um())));
     let mut ops = Vec::new();
-    for u in &c.peca.usinagens {
+    for (k, u) in c.peca.usinagens.iter().enumerate() {
+        if c.de_bancada.contains(&k) {
+            continue;
+        }
         match u {
             Usinagem::Rasgo {
                 face,
@@ -952,7 +970,10 @@ fn escareados_da_peca(peca: &PecaFabricacao) -> usize {
 /// Os furos da face principal de uma peça, na ordem da peça.
 fn furos_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajetoria> {
     let mut ops = Vec::new();
-    for u in &c.peca.usinagens {
+    for (k, u) in c.peca.usinagens.iter().enumerate() {
+        if c.de_bancada.contains(&k) {
+            continue;
+        }
         let Usinagem::Furo {
             face,
             x,

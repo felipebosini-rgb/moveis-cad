@@ -331,6 +331,15 @@ pub(crate) fn raio_ate(camera: &CameraVista, p: V3) -> Option<(Raio, f64, f64)> 
     Some((Raio { origem, direcao }, dist - folga, folga))
 }
 
+/// O triângulo (mm, mundo) está virado para longe do raio: é o avesso, a face de trás que o corte deixa ver como tampa.
+/// A mesma conta do sombreador (`de_tras`): a normal no mesmo sentido do raio.
+pub(crate) fn e_avesso(tri: &[V3; 3], raio: &Raio) -> bool {
+    dot(
+        cruz(subtrair(tri[1], tri[0]), subtrair(tri[2], tri[0])),
+        raio.direcao,
+    ) > 0.0
+}
+
 /// O raio atinge a malha de `o` antes de `limite`, por um triângulo que o corte não retira. A caixa do objeto (com a
 /// folga) só poda: a conta é a do triângulo.
 pub(crate) fn atinge_objeto(
@@ -434,6 +443,7 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
 
     // 1. A primeira face sob o cursor.
     let mut acerto: Option<(f64, V3)> = None;
+    let mut acerto_avesso = false;
     for o in &ctx.cena.objetos {
         if raio_caixa(&raio, o.caixa.min, o.caixa.max).is_none() {
             continue;
@@ -448,10 +458,13 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
                 // O pedaço que o corte retirou não é a face sob o cursor.
                 if !retirado(&ctx.corte, ponto) && acerto.is_none_or(|(m, _)| t < m) {
                     acerto = Some((t, ponto));
+                    acerto_avesso = e_avesso(&v, &raio);
                 }
             }
         }
     }
+    // A tampa (o avesso que o corte deixa ver) não é a face sob o cursor, e o que está atrás dela não aparece.
+    let acerto = acerto.filter(|_| !(ctx.corte.is_some() && acerto_avesso));
     // (candidato, profundidade, precisa de teste de oclusão). Na mesma posição da tela vence o
     // mais perto da câmera. O teste de oclusão (raio do olho até o candidato) só roda nos
     // candidatos que concorrem, do melhor para o pior (ver abaixo).

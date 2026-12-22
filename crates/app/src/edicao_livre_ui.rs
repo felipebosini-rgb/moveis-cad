@@ -2,9 +2,9 @@
 //! marca do tipo de captura junto do cursor (desenhada em Slint, sem capturar o mouse) e as teclas que o modo usa
 //! com a vista em foco. Fora do modo, nada daqui muda o comportamento: a tecla segue o roteamento de sempre.
 
-use editor::Sessao;
 use editor::fita::EixoMundo;
 use editor::inferencia::{AlvoDaCaptura, TipoCaptura};
+use editor::{Ferramenta, Sessao};
 use slint::platform::Key;
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -114,25 +114,36 @@ pub fn entrar_pelo_enter(sessao: &mut Sessao) -> bool {
     }
 }
 
-/// Uma tecla com a vista em foco, no modo de edição. Setas travam eixos (direita X, esquerda Y, cima Z; a mesma seta
-/// de novo ou baixo solta). Enter aplica a medida digitada; Delete apaga o dígito, ou avisa que apagar faces ainda
-/// não existe; dígitos (e m, cm, mm depois de um número) vão para a caixa do rodapé. `true` se a tecla é do modo.
+/// Uma tecla com a vista em foco, no modo de edição. Com a fita ativa, setas travam eixos (direita X, esquerda Y,
+/// cima Z; a mesma seta de novo ou baixo solta), dígitos e m, cm, mm vão para a caixa do rodapé, e Enter aplica a
+/// medida. Com Selecionar, as setas e os dígitos não são do modo: seguem o roteamento de sempre, e nada fica
+/// travado nem digitado sem servir para nada. Delete apaga o dígito, ou avisa que apagar faces ainda não existe.
+/// `true` se a tecla é do modo.
 pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
     if sessao.editando_livre().is_none() {
         return false;
     }
+    let fita = sessao.ferramenta() == Ferramenta::FitaMetrica;
     let seta = |k: Key| tecla_do_slint(k).to_string();
     let caixa_tem_texto = sessao
         .caixa_de_medidas_livre()
         .is_some_and(|t| !t.is_empty());
-    if texto == seta(Key::RightArrow) {
-        sessao.alternar_trava_na_edicao(EixoMundo::X);
-    } else if texto == seta(Key::LeftArrow) {
-        sessao.alternar_trava_na_edicao(EixoMundo::Y);
-    } else if texto == seta(Key::UpArrow) {
-        sessao.alternar_trava_na_edicao(EixoMundo::Z);
-    } else if texto == seta(Key::DownArrow) {
-        sessao.soltar_trava_na_edicao();
+    let eixo_da_seta = [
+        (seta(Key::RightArrow), Some(EixoMundo::X)),
+        (seta(Key::LeftArrow), Some(EixoMundo::Y)),
+        (seta(Key::UpArrow), Some(EixoMundo::Z)),
+        (seta(Key::DownArrow), None),
+    ]
+    .into_iter()
+    .find(|(k, _)| texto == k);
+    if let Some((_, eixo)) = eixo_da_seta {
+        if !fita {
+            return false;
+        }
+        match eixo {
+            Some(eixo) => sessao.alternar_trava_na_edicao(eixo),
+            None => sessao.soltar_trava_na_edicao(),
+        }
     } else if texto == "\n" || texto == "\r" {
         if caixa_tem_texto {
             let _ = sessao.fita_enter();
@@ -150,7 +161,7 @@ pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
         };
         let numero = c.is_ascii_digit() || matches!(c, ',' | '.' | '-' | '+');
         let unidade = caixa_tem_texto && matches!(c, 'm' | 'M' | 'c' | 'C');
-        if !numero && !unidade {
+        if !fita || (!numero && !unidade) {
             return false;
         }
         sessao.fita_digitar(c);
@@ -183,6 +194,7 @@ mod testes {
     #[test]
     fn setas_travam_o_eixo_e_a_mesma_seta_ou_baixo_solta() {
         let (mut s, _) = sessao_com_caixa();
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
         assert!(
             entrar_pelo_enter(&mut s),
             "uma caixa selecionada abre o modo com Enter"
@@ -217,6 +229,7 @@ mod testes {
     #[test]
     fn digitos_vao_para_a_caixa_e_letra_de_atalho_nao() {
         let (mut s, _) = sessao_com_caixa();
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
         assert!(entrar_pelo_enter(&mut s));
         assert!(tecla(&mut s, "1"));
         assert!(tecla(&mut s, ","));
@@ -227,6 +240,34 @@ mod testes {
         );
         assert!(tecla(&mut s, "m"), "m depois de um número é unidade");
         assert_eq!(s.caixa_de_medidas_livre(), Some("1,m"));
+    }
+
+    #[test]
+    fn com_selecionar_setas_e_digitos_nao_sao_do_modo() {
+        let (mut s, _) = sessao_com_caixa();
+        assert!(entrar_pelo_enter(&mut s));
+        assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
+        assert!(
+            !tecla(&mut s, &seta(Key::RightArrow)),
+            "a seta não trava sem a fita"
+        );
+        assert_eq!(s.trava_livre(), None);
+        assert!(
+            !tecla(&mut s, "1"),
+            "o dígito não entra na caixa sem a fita"
+        );
+        assert!(!tecla(&mut s, "m"));
+        assert_eq!(s.caixa_de_medidas_livre(), Some(""), "a caixa segue vazia");
+        assert!(
+            s.editando_livre().is_some(),
+            "e nenhuma camada de Esc foi criada"
+        );
+        s.esc_na_edicao_livre();
+        assert_eq!(
+            s.editando_livre(),
+            None,
+            "um Esc sai do modo, sem camada invisível"
+        );
     }
 
     #[test]

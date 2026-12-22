@@ -2690,6 +2690,7 @@ mod sondas {
                     etiquetas: vec![],
                 });
                 tx.inserir(modelo::ObjetoMalha {
+                    parametrico: None,
                     ambiente,
                     recurso,
                     nome: "x".into(),
@@ -2953,6 +2954,7 @@ mod sondas {
                     etiquetas: vec![],
                 });
                 tx.inserir(modelo::ObjetoMalha {
+                    parametrico: None,
                     ambiente,
                     recurso,
                     nome: "x".into(),

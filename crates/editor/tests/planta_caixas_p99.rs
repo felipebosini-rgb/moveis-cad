@@ -63,6 +63,7 @@ fn sessao_com_bloco_em_quarentena() -> (Sessao, Id<ObjetoMalha>) {
                 nome_original: "Abajur.glb".into(),
             });
             let id = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: "Abajur".into(),

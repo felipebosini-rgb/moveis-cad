@@ -514,6 +514,7 @@ impl Conversao {
                 tx,
                 novo,
                 ObjetoMalha {
+                    parametrico: None,
                     ambiente,
                     recurso,
                     nome: r.nome.clone(),

@@ -44,6 +44,7 @@ fn sessao_com_obj_em(obj: &str, mm_por_unidade: Option<f64>) -> (Sessao, Id<Obje
                 nome_original: "b.obj".into(),
             });
             id = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: "Bloco".into(),
@@ -182,5 +183,39 @@ fn aplicar_correcao_recusa_bloco_que_mudou_durante_o_calculo() {
     assert_eq!(
         obj.recurso, recurso_antes,
         "o recurso mudou apesar da recusa"
+    );
+}
+
+/// O Corrigir troca o arquivo do bloco, então a receita de um eletrodoméstico gerado por medida
+/// sai junto (a malha não é mais a da receita). O desfazer devolve a receita e o bloco de antes.
+#[test]
+fn corrigir_zera_a_receita_do_eletrodomestico_e_o_desfazer_devolve() {
+    let mut s = editor::Sessao::nova();
+    let receita = objetos::padrao(&modelo::TipoParametrico::Geladeira {
+        portas: modelo::PortasDaGeladeira::Duplex,
+    });
+    let id = s
+        .inserir_objeto_parametrico(receita, None)
+        .expect("inserir a geladeira");
+    s.por_em_quarentena(id, vec!["B19".into()])
+        .expect("pôr em quarentena");
+    assert_eq!(s.objeto_parametrico(id), Some(receita));
+
+    let r = s.corrigir_bloco(id).expect("corrigir");
+    assert!(
+        matches!(r, editor::ResultadoCorrecaoBloco::Corrigido { .. }),
+        "a geladeira gerada deveria ser corrigida: {r:?}"
+    );
+    assert_eq!(
+        s.objeto_parametrico(id),
+        None,
+        "o Corrigir trocou o arquivo: a receita não vale mais"
+    );
+
+    assert!(s.desfazer().is_some(), "há o passo do Corrigir");
+    assert_eq!(
+        s.objeto_parametrico(id),
+        Some(receita),
+        "o desfazer devolve a receita"
     );
 }

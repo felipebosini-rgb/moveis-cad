@@ -27,6 +27,7 @@ fn projeto_com_malha() -> (Projeto, Id<ObjetoMalha>, Id<Recurso>, Id<Recurso>) {
                 nome_original: "cadeira-original.glb".into(),
             });
             let id_malha = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: id_ambiente,
                 recurso: id_rec_limpo,
                 nome: "Cadeira".into(),
@@ -358,6 +359,7 @@ fn malhas_ativas_exclui_blocos_em_quarentena_inteira_e_mantem_ativos() {
     let id_isolado = p
         .transacao("adicionar bloco isolado", |tx| {
             Ok(tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente,
                 recurso,
                 nome: "Bloco Isolado".into(),

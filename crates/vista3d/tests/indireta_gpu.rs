@@ -1661,13 +1661,15 @@ fn zerar_o_acumulador_recomeca_do_zero() {
 #[test]
 fn a_imagem_com_a_bvh_dividida_em_dois_bindings_e_identica_a_inteira() {
     let (_g, aberto, caminho) = precisa_de_compute!();
-    // No DX12 do WARP (a placa simulada na CPU do runner windows-latest) a imagem dividida sai
-    // zerada, e as formas de `tri_em` sem a constante `DOIS_BINDINGS` travaram a compilação lá. O
-    // programa não chega a dividir no DX12, que abre bindings de até 2 GiB (ver `abertura.rs`).
+    // No DX12 do WARP (a placa simulada na CPU do runner windows-latest) esta imagem sai zerada, e
+    // a rodada com `tri_em` sem a constante `DOIS_BINDINGS` travou mais de 70 min no
+    // fusivel_render_gpu, na criação do `CaminhoGpu` (causa não isolada). No DX12 o binding vai a
+    // 2 GiB (wgpu-hal dx12/adapter.rs; `abertura.rs` pede o do adaptador): a BVH só se dividiria
+    // acima de ~44 M triângulos.
     let info = aberto.adaptador.get_info();
     if info.backend == wgpu_::Backend::Dx12 && info.device_type == wgpu_::DeviceType::Cpu {
         eprintln!(
-            "pulado: a BVH em dois bindings não funciona no WARP ({}); o DX12 não divide a BVH",
+            "pulado: a imagem com a BVH em dois bindings sai zerada no WARP ({})",
             info.name
         );
         return;

@@ -644,3 +644,37 @@ pub fn projeto_de_pecas_com_usinagens(
     .expect("montar o projeto de teste");
     p
 }
+
+/// Cadastro usual de quem não marca usos na fresa: a de 6 serve a tudo (sem uso marcado), e as
+/// brocas de 3, 5, 8, 10, 15 e 35 (comprimento 30). É o cadastro das provas dos cantos do motor.
+pub fn perfil_usual_do_motor() -> fabricacao::Perfil {
+    use fabricacao::maquina::{Ferramenta, TipoFerramenta};
+    let mut p = fabricacao::perfis_de_fabrica().remove(2);
+    p.plano.nesting = Some(fabricacao::perfil::ConfigNesting {
+        diametro_da_fresa: None,
+        folga: mm(0.0),
+    });
+    let mut maquina = cadastro_de_maquina();
+    let base: Ferramenta = maquina.ferramentas[0].clone();
+    maquina.ferramentas.clear();
+    let mut adicionar = |posicao: u32,
+                         tipo: TipoFerramenta,
+                         diametro: f64,
+                         util: f64,
+                         usos: Vec<fabricacao::maquina::UsoDaFresa>| {
+        let mut f = base.clone();
+        f.posicao = posicao;
+        f.nome = format!("F{posicao}");
+        f.tipo = tipo;
+        f.diametro = mm(diametro);
+        f.comprimento_util = mm(util);
+        f.usos = usos;
+        maquina.ferramentas.push(f);
+    };
+    adicionar(1, TipoFerramenta::Fresa, 6.0, 22.0, Vec::new());
+    for (k, d) in [3.0, 5.0, 8.0, 10.0, 15.0, 35.0].into_iter().enumerate() {
+        adicionar(2 + k as u32, TipoFerramenta::Broca, d, 30.0, Vec::new());
+    }
+    p.maquina = Some(maquina);
+    p
+}

@@ -655,7 +655,7 @@ fn recorte_interno(
     };
     let raio = mm(i64::from(ferramenta.diametro.um())) / 2.0;
     let desenho = contorno::poligono(interno);
-    varredura::conferir_abertura(&desenho, raio).map_err(geometria)?;
+    varredura::conferir_abertura(&desenho, &desenho, raio).map_err(geometria)?;
     if contorno::caminhos_do_deslocamento(&desenho, raio, horario).len() > 1 {
         return Err(ErroTrajetoria::Geometria {
             peca: peca.to_owned(),
@@ -719,22 +719,13 @@ fn contorno_da_peca(
         .into_iter()
         .partition(|r| recorte::toca_a_borda(r, &retangulo));
     // O contorno inteiro usa uma fresa só: a primeira que faz todos os entalhes de borda dele (R5). O
-    // entalhe tem de alcançar o fundo; um gargalo mais estreito que a fresa não sai, e a conta é a
-    // mesma da varredura.
-    let (ferramenta, linha) = primeira_fresa_que_serve(&fresas, &peca, |f| {
+    // que a fresa não alcança é medido na linha da peça, não no entalhe (R1), e só passa se é canto
+    // aceito pela classificação da varredura.
+    let linha = recorte::contorno_menos_recortes(&retangulo, &de_borda).map_err(geometria)?;
+    let ferramenta = primeira_fresa_que_serve(&fresas, &peca, |f| {
         let raio_f = mm(i64::from(f.diametro.um())) / 2.0;
-        for entalhe in &de_borda {
-            let estendido = varredura::estender_nas_bordas(entalhe, &retangulo, raio_f)
-                .ok_or_else(|| {
-                    geometria(
-                        "um entalhe de borda não estende na borda como uma peça só".to_owned(),
-                    )
-                })?;
-            varredura::conferir_abertura(&contorno::poligono(&estendido), raio_f)
-                .map_err(geometria)?;
-        }
-        let linha = recorte::contorno_menos_recortes(&retangulo, &de_borda).map_err(geometria)?;
-        Ok((f, linha))
+        varredura::conferir_fecho(&linha, raio_f).map_err(geometria)?;
+        Ok(f)
     })?;
     let raio = mm(i64::from(ferramenta.diametro.um())) / 2.0;
     let area_cm2 = linha.area().abs() / 100.0;
@@ -876,12 +867,14 @@ fn area_no_quadro(c: &Colocada, d: &Desenhada) -> Option<Vec<P>> {
 }
 
 /// As fresas do uso que cabem numa área (rasgo ou rebaixo), na ordem do cadastro: diâmetro até
-/// `largura` (mm) e comprimento para a profundidade. Sem fresa do uso, `FB020`; se todas são mais
+/// `largura` (mm) e comprimento para a profundidade. Numa área `aberta` na borda a fresa entra por fora
+/// da peça, então a largura não limita: quem decide é a conferência da área que ela alcança. Sem fresa do uso, `FB020`; se todas são mais
 /// largas que a área, `FB021`; se nenhuma tem comprimento, `FB020`.
 fn fresas_de_area<'a>(
     ctx: &Ctx<'a>,
     uso: UsoDaFresa,
     largura: f64,
+    aberta: bool,
     prof: i64,
     peca: &str,
     nome: &str,
@@ -913,7 +906,7 @@ fn fresas_de_area<'a>(
     }
     let cabem: Vec<&Ferramenta> = fresas
         .into_iter()
-        .filter(|f| mm(i64::from(f.diametro.um())) <= largura + varredura::TOLERANCIA_MM)
+        .filter(|f| aberta || mm(i64::from(f.diametro.um())) <= largura + varredura::TOLERANCIA_MM)
         .collect();
     if cabem.is_empty() {
         return Err(ErroTrajetoria::Geometria {
@@ -957,7 +950,9 @@ fn varrer_area(
     horario: bool,
 ) -> Result<Operacao, ErroTrajetoria> {
     let mut ultimo = None;
-    for fresa in fresas_de_area(ctx, uso, largura, prof, peca, nome)? {
+    // O rasgo reto tem de caber na largura dele mesmo aberto na ponta.
+    let aberta = uso == UsoDaFresa::Rebaixo && recorte::toca_a_borda(area, retangulo);
+    for fresa in fresas_de_area(ctx, uso, largura, aberta, prof, peca, nome)? {
         let v = Varredura {
             tipo,
             peca,

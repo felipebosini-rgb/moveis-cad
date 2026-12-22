@@ -6,7 +6,7 @@
 
 mod comum;
 
-use comum::simulador_de_revisao::{erros, provar};
+use comum::simulador_de_revisao::{defeitos, erros, exige_limpo, provar};
 use comum::{mm, projeto_de_pecas_com_usinagens, projeto_de_uma_peca};
 use fabricacao::maquina::{ConfigCorte, EixoDaMesa, SentidoDoCorte};
 use fabricacao::perfil::{ConfigNesting, SobraSaiEm};
@@ -15,7 +15,6 @@ use fabricacao::{Perfil, perfis_de_fabrica};
 use modelo::{
     Chapa, Face, Fitas, Material, OrigemUsinagem, Ponto2, Projeto, TipoMaterial, Usinagem,
 };
-use std::collections::BTreeMap;
 
 const O: OrigemUsinagem = OrigemUsinagem::Manual;
 
@@ -108,36 +107,6 @@ fn nmov(t: &Trajetorias) -> usize {
         .flat_map(|c| &c.operacoes)
         .map(|o| o.movimentos.len())
         .sum()
-}
-
-/// Defeitos que o simulador acusa. Tolerado: o resíduo previsto pela fórmula do canto (sem alívio),
-/// o arco de raio diferente do da fresa (só informação), e o "osso" do alívio: o canto de um vértice
-/// agudo pede que a fresa de raio `r` avance até `0,42 r` para dentro da peça vizinha (é o alívio).
-fn defeitos(achados: &BTreeMap<String, (usize, String)>, alivio: bool) -> Vec<String> {
-    achados
-        .iter()
-        .filter(|(k, _)| {
-            let previsto = k.contains("(esperado)")
-                || k.contains("(info)")
-                || k.contains("alivio (osso)")
-                || (!alivio && k.contains("resto no canto do entalhe"));
-            !previsto
-        })
-        .map(|(k, (n, ex))| format!("{k} x{n}: {ex}"))
-        .collect()
-}
-
-/// A trajetória sai e o simulador não acusa defeito nenhum.
-fn exige_limpo(nome: &str, pr: &Projeto, p: &Perfil) {
-    let t = trajetorias_do_projeto(pr, p);
-    assert!(
-        !t.chapas.is_empty(),
-        "{nome}: a trajetória não saiu: {:?}",
-        erros(&t)
-    );
-    let achados = provar(nome, pr, p, 0.25);
-    let d = defeitos(&achados, p.usinagem.alivio_de_canto.is_some());
-    assert!(d.is_empty(), "{nome}: o simulador acusou {d:#?}");
 }
 
 /// Ou sai limpa, ou é recusada com `FB021`: nunca sai com defeito calado.
@@ -1091,5 +1060,192 @@ fn r7_rebaixo_sem_uso_na_fresa_que_serve_diz_largura_profundidade_e_que_basta_ma
     assert!(
         msg.contains("Fresa 6") && msg.contains("marcar o uso rebaixo"),
         "{msg}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Terceira rodada, R1 a R4: o que a fresa não alcança sai pela classificação de cada região que
+// sobra, e não pela soma das áreas contra a fórmula do canto. Canto redondo ou chanfrado menor que
+// a fresa sai; gargalo, bico e fenda recusados com FB021.
+// ---------------------------------------------------------------------------------------------
+
+/// Canto de um retângulo nos quatro vértices: arredondado (raio) ou chanfrado (cateto).
+#[derive(Clone, Copy)]
+enum CantoDoRetangulo {
+    Redondo(f64),
+    Chanfro(f64),
+}
+
+/// Contorno de um retângulo (x0, y0, w, h) com os quatro cantos dados, em 8 segmentos por arco.
+fn retangulo_com_cantos(
+    x0: f64,
+    y0: f64,
+    w: f64,
+    h: f64,
+    canto: CantoDoRetangulo,
+) -> Vec<(f64, f64)> {
+    let (x1, y1) = (x0 + w, y0 + h);
+    match canto {
+        CantoDoRetangulo::Chanfro(c) => vec![
+            (x0 + c, y0),
+            (x1 - c, y0),
+            (x1, y0 + c),
+            (x1, y1 - c),
+            (x1 - c, y1),
+            (x0 + c, y1),
+            (x0, y1 - c),
+            (x0, y0 + c),
+        ],
+        CantoDoRetangulo::Redondo(r) => {
+            let arcos = [
+                ((x0 + r, y0 + r), 180.0),
+                ((x1 - r, y0 + r), 270.0),
+                ((x1 - r, y1 - r), 0.0),
+                ((x0 + r, y1 - r), 90.0),
+            ];
+            let mut v = Vec::new();
+            for ((cx, cy), a0) in arcos {
+                for k in 0..=8 {
+                    let a = (a0 + 90.0 * k as f64 / 8.0_f64).to_radians();
+                    v.push((cx + r * a.cos(), cy + r * a.sin()));
+                }
+            }
+            v
+        }
+    }
+}
+
+/// Canto de 50 mm arredondado de um retângulo de 50 por 50 no canto (0, 0) de uma peça: o entalhe
+/// é o que sobra do canto fora do arco (R50).
+fn entalhe_de_canto_r50() -> Vec<(f64, f64)> {
+    let mut v = vec![(0.0, 0.0), (50.0, 0.0)];
+    for k in 0..=16 {
+        let a = (270.0 - 90.0 * k as f64 / 16.0_f64).to_radians();
+        v.push((50.0 + 50.0 * a.cos(), 50.0 + 50.0 * a.sin()));
+    }
+    v
+}
+
+#[test]
+fn r1_tabela_de_entalhes_de_borda_sai_limpa() {
+    // A tabela da revisão, com fresa de 6 na peça de 400 x 300. Cada entalhe encosta na borda e
+    // tem o canto que a fresa deixa para trás: nenhum deles pode mais dar FB021 (era o FB019 falso).
+    let entalhes: Vec<(&str, Vec<(f64, f64)>)> = vec![
+        (
+            "corte de 45 graus no canto, 90 x 90",
+            vec![(0.0, 0.0), (90.0, 0.0), (0.0, 90.0)],
+        ),
+        ("corte de canto 90 x 70", ret(0.0, 0.0, 90.0, 70.0)),
+        (
+            "lateral inclinada 300 x 150",
+            vec![(0.0, 0.0), (300.0, 0.0), (0.0, 150.0)],
+        ),
+        ("canto arredondado R50", entalhe_de_canto_r50()),
+        ("faixa de 2 mm na borda toda", ret(0.0, 0.0, 400.0, 2.0)),
+        ("faixa de 2 x 100 na borda", ret(100.0, 0.0, 100.0, 2.0)),
+    ];
+    for (nome, entalhe) in entalhes {
+        let pr = uma(vec![recorte(&entalhe)], 400.0, 300.0, 18.0);
+        exige_limpo(&format!("R1, {nome}"), &pr, &perfil());
+    }
+}
+
+#[test]
+fn r1_cantos_de_recorte_200_por_100_com_fresa_de_6_saem_limpos() {
+    // Recorte interno de 200 x 100 com fresa de 6: os cantos R1, R2, R2,5 e R3 e os chanfros de 1 e
+    // 2 saem limpos. A fresa de 6 não entra no canto R1, e o que sobra é o canto da fórmula.
+    let cantos = [
+        ("R1", CantoDoRetangulo::Redondo(1.0)),
+        ("R2", CantoDoRetangulo::Redondo(2.0)),
+        ("R2,5", CantoDoRetangulo::Redondo(2.5)),
+        ("R3", CantoDoRetangulo::Redondo(3.0)),
+        ("chanfro 1", CantoDoRetangulo::Chanfro(1.0)),
+        ("chanfro 2", CantoDoRetangulo::Chanfro(2.0)),
+    ];
+    for (nome, canto) in cantos {
+        let recorte_com_canto = retangulo_com_cantos(100.0, 50.0, 200.0, 100.0, canto);
+        let pr = uma(vec![recorte(&recorte_com_canto)], 400.0, 300.0, 18.0);
+        exige_limpo(
+            &format!("R1, recorte 200 x 100 com canto {nome}"),
+            &pr,
+            &perfil(),
+        );
+    }
+}
+
+#[test]
+fn r1_cantos_de_rebaixo_200_por_100_com_fresa_de_12_saem_limpos() {
+    // Rebaixo de 200 x 100 com fresa de 12 (a de rebaixo do cadastro de teste): R2, R3 e R5 nos
+    // cantos. Eram recusados com FB019 falso.
+    let mut p = perfil();
+    ferr(&mut p, 5).diametro = mm(12.0);
+    let cantos = [
+        ("R2", CantoDoRetangulo::Redondo(2.0)),
+        ("R3", CantoDoRetangulo::Redondo(3.0)),
+        ("R5", CantoDoRetangulo::Redondo(5.0)),
+    ];
+    for (nome, canto) in cantos {
+        let rebaixo_com_canto = retangulo_com_cantos(100.0, 50.0, 200.0, 100.0, canto);
+        let pr = uma(vec![rebaixo(&rebaixo_com_canto, 6.0)], 400.0, 300.0, 18.0);
+        exige_limpo(
+            &format!("R1, rebaixo 200 x 100 com canto {nome}, fresa de 12"),
+            &pr,
+            &p,
+        );
+    }
+}
+
+#[test]
+fn r1_rebaixo_triangular_no_canto_e_faixa_de_10_na_borda_com_fresa_de_12_saem_limpos() {
+    // Os dois rebaixos abertos na borda que davam FB019 falso: triângulo no canto e faixa de 10 mm
+    // ao longo da borda, com fresa de 12 (a faixa é mais estreita que a fresa, e a borda a deixa
+    // entrar pelo lado de fora da peça).
+    let mut p = perfil();
+    ferr(&mut p, 5).diametro = mm(12.0);
+    let triangulo = vec![(0.0, 0.0), (60.0, 0.0), (0.0, 60.0)];
+    let pr = uma(vec![rebaixo(&triangulo, 6.0)], 400.0, 300.0, 18.0);
+    exige_limpo("R1, rebaixo triangular no canto com fresa de 12", &pr, &p);
+    let faixa = ret(50.0, 0.0, 300.0, 10.0);
+    let pr = uma(vec![rebaixo(&faixa, 6.0)], 400.0, 300.0, 18.0);
+    exige_limpo(
+        "R1, rebaixo de 10 mm ao longo da borda com fresa de 12",
+        &pr,
+        &p,
+    );
+}
+
+#[test]
+fn r3_fendas_v_e_bico_estreito_sao_recusados_com_fb021() {
+    // O que a fresa não alcança de verdade: a fenda interna de 5 por 50, dois V de boca 5 (de 20 e
+    // de 40 de fundo) na borda com fresa de 6, e o rebaixo em V de 9 por 60 com fresa de 8. Nenhum
+    // deles pode sair com o canto calado (R3): tem de ser FB021.
+    recusa(
+        "R3, fenda interna de 5 por 50 com fresa de 6",
+        &uma(
+            vec![recorte(&ret(100.0, 100.0, 50.0, 5.0))],
+            400.0,
+            300.0,
+            18.0,
+        ),
+        &perfil(),
+        "FB021",
+    );
+    for fundo in [20.0, 40.0] {
+        let v = vec![(100.0, 0.0), (105.0, 0.0), (102.5, fundo)];
+        recusa(
+            &format!("R3, V de 5 por {fundo} na borda com fresa de 6"),
+            &uma(vec![recorte(&v)], 400.0, 300.0, 18.0),
+            &perfil(),
+            "FB021",
+        );
+    }
+    let mut p = perfil();
+    ferr(&mut p, 5).diametro = mm(8.0);
+    let v_de_rebaixo = vec![(100.0, 50.0), (109.0, 50.0), (104.5, 110.0)];
+    recusa(
+        "R3, rebaixo em V de 9 por 60 com fresa de 8",
+        &uma(vec![rebaixo(&v_de_rebaixo, 6.0)], 400.0, 300.0, 18.0),
+        &p,
+        "FB021",
     );
 }

@@ -176,15 +176,18 @@ Regras de geometria que a trajetória aplica:
   quadro, e a ponta que chega à borda é estendida como acima (I1). Verso, furo de borda e o que a máquina
   não usina ficam de fora.
 - Rasgo da largura exata da fresa corre pelo eixo (a parede vai 10 µm para dentro para a volta caber).
-- Área que a fresa alcança (`FB021`): antes de varrer, a área pedida é comparada com a que a fresa
-  alcança, que é a abertura (erosão pelo raio, depois dilatação pelo raio). A diferença só pode ser o
-  canto convexo que a fresa redonda deixa, `r²·(tan(d/2) − d/2)` com `d` o giro do canto (quatro cantos
-  de 90° deixam `4·r²·(1 − π/4)`), mais uma folga fixa de 2 mm² (resíduo numérico das compensações). Só
-  quando a área exata da fresa teve de recuar a parede 10 µm, a folga cresce com o perímetro (10 µm ×
-  perímetro). Um gargalo mais estreito que a fresa (haltere, por exemplo) fica de fora e recusa a fresa.
-  Rasgo e rebaixo tentam a próxima fresa do uso (na ordem do cadastro) antes de recusar.
-- A mesma conta vale para o entalhe de borda (estendido na borda) e para o recorte interno (B2). Um
-  caminho de fresa que se parte em mais de uma parte também é `FB021`.
+- O que a fresa não alcança (`FB021`): no rebaixo, no rasgo e no recorte interno, a área é encolhida um
+  raio e depois aumentada um raio; o que falta é o que a fresa deixa. No contorno, a conta é na linha da
+  peça: aumentada um raio e depois encolhida um raio, e o que cresceu é o que a fresa deixa por fora.
+  Cada região que sobra é olhada sozinha. É aceita só como canto da própria fresa: um arco só da fresa,
+  encostada em ao menos um lado, com a ponta a no máximo 2 raios (canto vivo de dois lados, o que dá
+  uns 39°) ou meio raio (canto arredondado, chanfrado ou de lado curto; o canto vivo de 90° deixa 0,41
+  raio). Fenda, gargalo, bico comprido e topo estreito são recusados.
+- Recorte interno, rebaixo e rasgo tentam a próxima fresa do uso, na ordem do cadastro, antes de recusar;
+  o contorno da peça usa uma fresa só, a primeira que faz todos os entalhes de borda dela. Um caminho de
+  fresa que se parte em mais de uma parte também é `FB021`.
+- Rebaixo aberto na borda pode ser mais estreito que a fresa, que entra por fora da peça. Uma ponta aguda
+  dele sobre a borda (rebaixo triangular no canto) guarda o redondo da fresa, como os outros cantos.
 - Furo maior que a fresa (hélice): a fresa desce pela rampa com o avanço de entrada; a volta de fora
   segue o `sentido` do cadastro; os círculos internos são voltas planas no avanço de corte; no fundo a
   rampa é refeita. O furo nunca desce reto em material cheio (B1).

@@ -127,6 +127,25 @@ impl Feat {
     }
 }
 
+/// O ponto `p` está num canto redondo ou chanfrado menor que a fresa: por força bruta, nenhum centro
+/// de fresa que caiba no desenho a alcança, mas um deles passa a meio raio (o canto de 90 graus deixa
+/// 0,41 raio). Conta própria do simulador, que não usa a classificação do programa.
+fn resto_de_canto_curto(f: &Feat, p: P, r: f64) -> bool {
+    const PASSO: f64 = 0.1;
+    let n = (1.5 * r / PASSO) as i64 + 1;
+    let mut perto = f64::MAX;
+    for i in -n..=n {
+        for j in -n..=n {
+            let (dx, dy) = (i as f64 * PASSO, j as f64 * PASSO);
+            let d = dx.hypot(dy);
+            if d < perto && f.sd((p.0 + dx, p.1 + dy)) >= r - 0.02 {
+                perto = d;
+            }
+        }
+    }
+    perto > r - 0.15 && perto <= 1.5 * r + 0.1
+}
+
 pub struct Op {
     pub verbose: bool,
     pub cel: f64,
@@ -643,6 +662,7 @@ fn conferir<'a>(
                 let (mut lo, mut hi) = (0.0f64, 0.0f64);
                 let mut quem = String::new();
                 let mut canto = false;
+                let mut curto = None;
                 let mut no_recorte = false;
                 for (q, f) in fs.iter().enumerate() {
                     let d = f.sd(p);
@@ -669,15 +689,25 @@ fn conferir<'a>(
                                 canto = cantos[q].iter().any(|(v, a)| {
                                     (p.0 - v.0).hypot(p.1 - v.1) <= r_cont / (a / 2.0).tan() + 0.1
                                 });
+                                curto = Some((q, r_cont));
                             }
                         } else if f.z < hi {
                             hi = f.z;
                             quem = f.nome.clone();
                             let r = r_de(f.tipo);
                             canto = cantos[q].iter().any(|(v, a)| {
-                                sd(*v, &rt) > 1e-3
-                                    && (p.0 - v.0).hypot(p.1 - v.1) <= r / (a / 2.0).tan() + 0.1
+                                // Sobre a borda da peça só a ponta aguda (abaixo de 80 graus) guarda o
+                                // redondo da fresa: a boca de um rasgo reto tem de sair inteira.
+                                let limite = if sd(*v, &rt) > 1e-3 {
+                                    r / (a / 2.0).tan() + 0.1
+                                } else if a.to_degrees() < 80.0 {
+                                    0.8 * r
+                                } else {
+                                    0.0
+                                };
+                                (p.0 - v.0).hypot(p.1 - v.1) <= limite
                             });
+                            curto = Some((q, r));
                         }
                     }
                 }
@@ -693,8 +723,7 @@ fn conferir<'a>(
                             c.iter().any(|(v, _)| {
                                 (p.0 - v.0).hypot(p.1 - v.1) < limite_do_osso(raio_osso)
                             })
-                        })
-                    {
+                        }) {
                         "alivio (osso) na peca"
                     } else {
                         "CORTE NA PECA PRONTA"
@@ -709,6 +738,8 @@ fn conferir<'a>(
                         } else {
                             "resto no canto (esperado)"
                         }
+                    } else if curto.is_some_and(|(q, r)| resto_de_canto_curto(&fs[q], p, r)) {
+                        "resto em canto redondo ou chanfrado (esperado)"
                     } else {
                         "SOBRA NAO CORTADA"
                     };
@@ -796,4 +827,40 @@ fn conferir<'a>(
             }
         }
     }
+}
+
+/// Defeitos que o simulador acusa. Tolerado: o resíduo previsto pela fórmula do canto (sem alívio),
+/// o arco de raio diferente do da fresa (só informação), e o "osso" do alívio: o canto de um vértice
+/// agudo pede que a fresa de raio `r` avance até `0,42 r` para dentro da peça vizinha (é o alívio).
+pub fn defeitos(achados: &BTreeMap<String, (usize, String)>, alivio: bool) -> Vec<String> {
+    achados
+        .iter()
+        .filter(|(k, _)| {
+            let previsto = k.contains("(esperado)")
+                || k.contains("(info)")
+                || k.contains("alivio (osso)")
+                || (!alivio && k.contains("resto no canto do entalhe"));
+            !previsto
+        })
+        .map(|(k, (n, ex))| format!("{k} x{n}: {ex}"))
+        .collect()
+}
+
+/// A trajetória sai e o simulador não acusa defeito nenhum.
+pub fn exige_limpo(nome: &str, pr: &Projeto, p: &Perfil) {
+    exige_limpo_com_celula(nome, pr, p, 0.25);
+}
+
+/// O mesmo com a grade de `celula` mm. O móvel inteiro ocupa várias chapas: com 0,5 mm o teste leva um
+/// quarto do tempo, e as medidas exatas são dos casos de uma peça, com 0,25.
+pub fn exige_limpo_com_celula(nome: &str, pr: &Projeto, p: &Perfil, celula: f64) {
+    let t = fabricacao::trajetoria::trajetorias_do_projeto(pr, p);
+    assert!(
+        !t.chapas.is_empty(),
+        "{nome}: a trajetória não saiu: {:?}",
+        erros(&t)
+    );
+    let achados = provar(nome, pr, p, celula);
+    let d = defeitos(&achados, p.usinagem.alivio_de_canto.is_some());
+    assert!(d.is_empty(), "{nome}: o simulador acusou {d:#?}");
 }

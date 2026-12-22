@@ -12,25 +12,40 @@
 //! Largura igual à da fresa: a área não tem interior para voltas. A parede vai 10 µm para dentro,
 //! e as duas paredes deixam uma volta só, pelo meio do rasgo, que corta a largura toda.
 //!
-//! Área que a fresa alcança (`FB021`): a varredura corta a abertura da área (erosão pelo raio,
-//! dilatação pelo raio). A diferença para a área pedida só pode ser o canto convexo que a fresa
-//! redonda deixa, pela fórmula `r²·(tan(d/2) − d/2)` (d é o giro do canto), mais a tolerância da
-//! parede. Um gargalo mais estreito que a fresa fica de fora dessa conta e recusa a fresa.
+//! O que a fresa não alcança (`FB021`): mede-se o que sobra da área pedida depois da abertura (erosão
+//! e dilatação pelo raio), ou, no contorno, o que o fechamento acrescenta à linha da peça. Cada região
+//! que sobra é classificada: só é canto aceito (vivo, chanfrado ou arredondado menor que a fresa) se é
+//! limitada por UM arco da fresa, com ela encostada em ao menos um lado e a ponta perto (ver
+//! `classificar`). Gargalo, bico e fenda são recusados. A faixa inventada fora da peça (a extensão na borda) não conta.
 
 use super::contorno::{self, AREA_MINIMA_MM2, Laco, Ponto, mm, percorrer, um};
 use super::{Ctx, ErroTrajetoria, Movimento, Operacao, TipoDeOperacao, recorte};
 use crate::maquina::Ferramenta;
 use cavalier_contours::polyline::{
-    BooleanOp, PlineOrientation, PlineSource, PlineSourceMut, Polyline,
+    BooleanOp, PlineOrientation, PlineSource, PlineSourceMut, Polyline, seg_arc_radius_and_center,
 };
 
 /// Quanto a parede pode recuar (mm) para a volta caber numa área da largura da fresa: 10 µm.
 pub(crate) const TOLERANCIA_MM: f64 = 0.01;
 
-/// Folga fixa da conta de abertura, em mm²: o resíduo numérico das compensações. Medido em 1,5 mm²
-/// num haltere de pescoço de 6 mm com fresa de 4 mm (a fresa passa, e o teste exige isso); um dente
-/// de 5 × 7 mm (35 mm²) continua recusado.
-const FOLGA_DA_ABERTURA_MM2: f64 = 2.0;
+/// Desvio (mm) para um trecho reto do que sobra ser do desenho: o erro numérico das booleanas.
+const TOLERANCIA_DESENHO_MM: f64 = 0.001;
+
+/// Desvio (mm) do raio de um arco para ele ser o arco da fresa.
+const TOLERANCIA_RAIO_MM: f64 = 0.001;
+
+/// Ângulo (graus) de tangência entre o arco da fresa e o desenho nas duas pontas. Dez graus, por
+/// causa de curva feita em segmentos: a corda de um arco do desenho não é tangente de forma exata.
+const TOLERANCIA_TANGENCIA_GRAUS: f64 = 10.0;
+
+/// Quão longe da fresa (em raios) pode ficar a ponta de um canto vivo: o canto de ângulo interno `t`
+/// deixa a ponta a `r / sen(t/2) − r`, que chega a dois raios perto de 39 graus.
+const ALCANCE_DO_CANTO_VIVO: f64 = 2.0;
+
+/// O mesmo para os outros cantos (arredondado, chanfrado ou de lado mais curto que o raio). O canto
+/// de 90 graus vivo deixa 0,41 raio, e arredondar ou chanfrar só diminui isso: mais que meio raio é
+/// um bico ou topo estreito, que uma fresa menor faz.
+const ALCANCE_DO_CANTO_CURTO: f64 = 0.5;
 
 /// Limite de voltas, por segurança: uma área maior que isso não é de peça.
 const VOLTAS_MAXIMAS: usize = 100_000;
@@ -110,42 +125,39 @@ fn anti_horario(pl: &Polyline<f64>) -> Polyline<f64> {
     ccw
 }
 
-/// Área (mm²) que a fresa de raio `raio` alcança dentro de `area`: a erosão pelo raio (o centro da
-/// fresa fica a um raio da parede; as voltas são essa erosão) seguida da dilatação pelo raio. Sem
-/// interior nessa conta, a parede vai `TOLERANCIA_MM` para dentro, como nas voltas.
-/// A área que a fresa alcança e se a conta teve de recuar a parede `TOLERANCIA_MM` (a área é do
-/// tamanho exato da fresa). Só nesse caso a parede pode ter erro de `TOLERANCIA_MM` ao longo do
-/// perímetro.
-fn abertura(area: &Polyline<f64>, raio: f64) -> (f64, bool) {
-    let ccw = anti_horario(area);
-    for (recuou, parede) in [(false, raio), (true, raio - TOLERANCIA_MM)] {
-        let erodidas: Vec<Polyline<f64>> = ccw
-            .parallel_offset(parede)
-            .into_iter()
-            .filter(|s| s.area().abs() > AREA_MINIMA_MM2)
-            .collect();
-        if erodidas.is_empty() {
-            continue;
-        }
-        let dilatadas: Vec<Polyline<f64>> = erodidas
-            .iter()
-            .flat_map(|e| {
-                anti_horario(e)
-                    .parallel_offset(-raio)
-                    .into_iter()
-                    .filter(|d| d.area().abs() > AREA_MINIMA_MM2)
-                    .map(|d| anti_horario(&d))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        return (area_da_uniao(dilatadas), recuou);
-    }
-    (0.0, true)
+/// As linhas deslocadas de `pl` (anti-horária) por `d` (positivo para dentro), sem restos minúsculos.
+fn deslocadas(pl: &Polyline<f64>, d: f64) -> Vec<Polyline<f64>> {
+    pl.parallel_offset(d)
+        .into_iter()
+        .filter(|s| s.area().abs() > AREA_MINIMA_MM2)
+        .map(|s| anti_horario(&s))
+        .collect()
 }
 
-/// Área (mm²) da união das formas: funde as que se sobrepõem até não sobrar par sobreposto (a
+/// O que a fresa alcança dentro de `ccw` (anti-horária): a erosão pelo raio (o centro da fresa fica a
+/// um raio da parede; as voltas são essa erosão) seguida da dilatação pelo raio. Numa área do tamanho
+/// exato da fresa a erosão some; aí a parede recua `TOLERANCIA_MM`, como nas voltas.
+fn alcance(ccw: &Polyline<f64>, raio: f64) -> Vec<Polyline<f64>> {
+    let centros = [raio, raio - TOLERANCIA_MM]
+        .into_iter()
+        .map(|parede| deslocadas(ccw, parede))
+        .find(|c| !c.is_empty())
+        .unwrap_or_default();
+    centros.iter().flat_map(|c| deslocadas(c, -raio)).collect()
+}
+
+/// Fechamento de `ccw` pela fresa: a dilatação pelo raio, erodida pelo raio. O que ele acrescenta
+/// sobre a linha da peça é o que a fresa não alcança por fora (canto reentrante da linha).
+fn fechamento(ccw: &Polyline<f64>, raio: f64) -> Vec<Polyline<f64>> {
+    deslocadas(ccw, -raio)
+        .iter()
+        .flat_map(|c| deslocadas(c, raio))
+        .collect()
+}
+
+/// A união das formas, em polilinhas: funde as que se sobrepõem até não sobrar par sobreposto (a
 /// erosão pode separar a área em partes cujas dilatações se cruzam).
-fn area_da_uniao(mut formas: Vec<Polyline<f64>>) -> f64 {
+fn uniao_de_formas(mut formas: Vec<Polyline<f64>>) -> Vec<Polyline<f64>> {
     let mut trocou = true;
     while trocou {
         trocou = false;
@@ -161,20 +173,36 @@ fn area_da_uniao(mut formas: Vec<Polyline<f64>>) -> f64 {
             }
         }
     }
-    formas.iter().map(|f| f.area().abs()).sum()
+    formas
 }
 
-/// Perímetro (mm) de uma polilinha de segmentos retos.
-fn perimetro(pl: &Polyline<f64>) -> f64 {
-    let v: Vec<Ponto> = pl.vertex_data.iter().map(|p| (p.x, p.y)).collect();
-    let n = v.len();
-    (0..n)
-        .map(|i| (v[(i + 1) % n].0 - v[i].0).hypot(v[(i + 1) % n].1 - v[i].1))
-        .sum()
+/// As regiões de `x` que ficam fora da união de `y` (`x` menos `y`). Região com furo não tem
+/// classificação: a conta recusa.
+fn sobra(x: Vec<Polyline<f64>>, y: &[Polyline<f64>]) -> Result<Vec<Polyline<f64>>, String> {
+    let mut restos = x;
+    for f in y {
+        let mut proximos = Vec::new();
+        for r in &restos {
+            let d = r.boolean(f, BooleanOp::Not);
+            if !d.neg_plines.is_empty() {
+                return Err("o que sobra tem um furo".to_owned());
+            }
+            proximos.extend(
+                d.pos_plines
+                    .into_iter()
+                    .map(|p| p.pline)
+                    .filter(|p| p.area().abs() > AREA_MINIMA_MM2),
+            );
+        }
+        restos = proximos;
+    }
+    Ok(restos)
 }
 
 /// Área (mm²) que a fresa redonda não alcança nos cantos convexos de `pl` (anti-horário): cada canto
-/// de giro `d` (radianos) deixa `r²·(tan(d/2) − d/2)`, que é o canto de ângulo interno `π − d`.
+/// de giro `d` (radianos) deixa `r²·(tan(d/2) − d/2)`, que é o canto de ângulo interno `π − d`. Só a
+/// prova do quadrado a usa: o desenho é classificado região a região (ver `conferir_abertura`).
+#[cfg(test)]
 fn area_dos_cantos(pl: &Polyline<f64>, raio: f64) -> f64 {
     let v: Vec<Ponto> = pl.vertex_data.iter().map(|p| (p.x, p.y)).collect();
     let n = v.len();
@@ -447,32 +475,227 @@ pub(crate) struct Varredura<'a> {
     pub horario: bool,
 }
 
-/// Operação de varredura com a fresa `f`.
-///
-/// `FB021` (`Geometria`) se a área não tem interior para a fresa, ou se a borda pede um raio
-/// maior que o espaço entre peças.
-/// Recusa a área que a fresa de raio `raio` não alcança. A parte perdida tem de ser só o canto
-/// convexo da fórmula e a folga da parede; o que sobra disso é um gargalo mais estreito que a fresa
-/// (FB021). A área já vem estendida na borda, quando toca a borda.
-pub(crate) fn conferir_abertura(pl: &Polyline<f64>, raio: f64) -> Result<(), String> {
-    let pedida = pl.area().abs();
-    let (alcancada, recuou) = abertura(pl, raio);
-    let perda = pedida - alcancada;
-    let folga = FOLGA_DA_ABERTURA_MM2
-        + if recuou {
-            2.0 * TOLERANCIA_MM * perimetro(pl)
+/// Recusa a área que a fresa de raio `raio` não alcança (`FB021`). `pedida` é a área a varrer, já
+/// estendida na borda quando toca a borda; `desenho` é a área real da peça. O que sobra é medido em
+/// `desenho` (a faixa inventada fora da peça não conta) e cada região que sobra é classificada.
+pub(crate) fn conferir_abertura(
+    pedida: &Polyline<f64>,
+    desenho: &Polyline<f64>,
+    raio: f64,
+) -> Result<(), String> {
+    let real = anti_horario(desenho);
+    let formas = alcance(&anti_horario(pedida), raio);
+    sobra(vec![real.clone()], &uniao_de_formas(formas))
+        .and_then(|s| classificar_sobras(&s, &real, raio))
+        .map_err(|m| mensagem(raio, &m))
+}
+
+/// Recusa o contorno da peça que a fresa de raio `raio` não alcança por dentro dos cantos reentrantes
+/// da linha (`FB021`). Mede a linha da peça, não o entalhe: o que o fechamento acrescenta sobre
+/// `linha` é o que a fresa não alcança, e cada região é classificada como em `conferir_abertura`.
+pub(crate) fn conferir_fecho(linha: &Polyline<f64>, raio: f64) -> Result<(), String> {
+    let ccw = anti_horario(linha);
+    let formas = fechamento(&ccw, raio);
+    sobra(uniao_de_formas(formas), std::slice::from_ref(&ccw))
+        .and_then(|s| classificar_sobras(&s, &ccw, raio))
+        .map_err(|m| mensagem(raio, &m))
+}
+
+fn mensagem(raio: f64, motivo: &str) -> String {
+    format!("a fresa de {} mm {motivo}", raio * 2.0)
+}
+
+/// Um arco da fresa numa região que sobra: as pontas `a` e `b`, o centro, o raio, o sentido (`horario`)
+/// e o ângulo varrido (radianos).
+#[derive(Clone, Copy)]
+struct Arco {
+    a: Ponto,
+    b: Ponto,
+    centro: Ponto,
+    raio: f64,
+    horario: bool,
+    varrido: f64,
+}
+
+/// Classifica cada região que sobra; uma recusada recusa a conta.
+fn classificar_sobras(
+    sobras: &[Polyline<f64>],
+    desenho: &Polyline<f64>,
+    raio: f64,
+) -> Result<(), String> {
+    for s in sobras {
+        classificar(s, desenho, raio)
+            .map_err(|m| format!("não alcança {:.1} mm² da área: {m}", s.area().abs()))?;
+    }
+    Ok(())
+}
+
+/// Uma região que sobra: canto aceito, ou o motivo da recusa. Só é canto aceito se é
+/// limitada por UM arco da fresa (raio `raio`) e pelo trecho do desenho entre as duas pontas dele, com
+/// a fresa encostada (tangente) em ao menos um lado, e a ponta perto do arco: `ALCANCE_DO_CANTO_VIVO`
+/// num canto vivo, `ALCANCE_DO_CANTO_CURTO` nos outros. Gargalo, bico e fenda não passam.
+fn classificar(regiao: &Polyline<f64>, desenho: &Polyline<f64>, raio: f64) -> Result<(), String> {
+    let v = &regiao.vertex_data;
+    let n = v.len();
+    let retas = segmentos_retos(desenho);
+    let mut arcos: Vec<Option<Arco>> = Vec::with_capacity(n);
+    for i in 0..n {
+        let (v1, v2) = (v[i], v[(i + 1) % n]);
+        let (a, b) = ((v1.x, v1.y), (v2.x, v2.y));
+        if v1.bulge == 0.0 {
+            let meio = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            if distancia_a_retas(meio, &retas) > TOLERANCIA_DESENHO_MM {
+                return Err("tem um trecho que não é do desenho".to_owned());
+            }
+            arcos.push(None);
         } else {
-            0.0
-        };
-    let cantos = area_dos_cantos(&anti_horario(pl), raio);
-    if perda > cantos + folga {
+            let (r_arco, c) = seg_arc_radius_and_center(v1, v2);
+            if (r_arco - raio).abs() > TOLERANCIA_RAIO_MM {
+                return Err("tem um arco que não é o da fresa".to_owned());
+            }
+            arcos.push(Some(Arco {
+                a,
+                b,
+                centro: (c.x, c.y),
+                raio: r_arco,
+                horario: v1.bulge < 0.0,
+                varrido: 4.0 * v1.bulge.abs().atan(),
+            }));
+        }
+    }
+    let eh_arco = |i: usize| arcos[i].is_some();
+    let inicios: Vec<usize> = (0..n)
+        .filter(|&i| eh_arco(i) && !eh_arco((i + n - 1) % n))
+        .collect();
+    let [inicio] = inicios.as_slice() else {
+        return Err("não é limitada por um arco só da fresa".to_owned());
+    };
+    let inicio = *inicio;
+    let mut k = 0;
+    while eh_arco((inicio + k) % n) {
+        k += 1;
+    }
+    let da_fresa: Vec<Arco> = (0..k).filter_map(|j| arcos[(inicio + j) % n]).collect();
+    let centro = da_fresa[0].centro;
+    if da_fresa
+        .iter()
+        .any(|a| (a.centro.0 - centro.0).hypot(a.centro.1 - centro.1) > TOLERANCIA_RAIO_MM)
+    {
+        return Err("tem arcos com centros diferentes".to_owned());
+    }
+    // Tangente nas duas pontas: o desenho vizinho segue a direção do arco (até a tolerância).
+    let ponto = |i: usize| (v[i % n].x, v[i % n].y);
+    let antes = direcao(ponto(inicio + n - 1), ponto(inicio));
+    let depois = direcao(ponto(inicio + k), ponto(inicio + k + 1));
+    let primeiro = da_fresa[0];
+    let ultimo = da_fresa[da_fresa.len() - 1];
+    let tangentes = [
+        tangente(primeiro, primeiro.a, antes),
+        tangente(ultimo, ultimo.b, depois),
+    ];
+    if tangentes == [false, false] {
+        return Err("a fresa fica apoiada em duas quinas (boca mais estreita que ela)".to_owned());
+    }
+    let maior = v
+        .iter()
+        .map(|q| {
+            da_fresa
+                .iter()
+                .map(|a| distancia_ao_arco(a, (q.x, q.y)))
+                .fold(f64::MAX, f64::min)
+        })
+        .fold(0.0, f64::max);
+    // Canto vivo: dois lados que se encontram num vértice só, com a fresa encostada nos dois.
+    let trecho: Vec<Ponto> = (inicio + k..=inicio + n).map(ponto).collect();
+    let canto_vivo = tangentes == [true, true] && quinas(&trecho) == 1;
+    let limite = if canto_vivo {
+        ALCANCE_DO_CANTO_VIVO
+    } else {
+        ALCANCE_DO_CANTO_CURTO
+    } * raio;
+    if maior > limite + TOLERANCIA_DESENHO_MM {
         return Err(format!(
-            "a fresa de {} mm não alcança {:.1} mm² da área: a área tem um gargalo mais estreito que a fresa",
-            raio * 2.0,
-            perda - cantos
+            "sobra material a {maior:.1} mm da fresa, num bico ou topo mais estreito que ela"
         ));
     }
     Ok(())
+}
+
+/// Quantas vezes o trecho `pontos` muda de direção (mais de um grau).
+fn quinas(pontos: &[Ponto]) -> usize {
+    let direcoes: Vec<Ponto> = pontos
+        .windows(2)
+        .filter_map(|w| direcao(w[0], w[1]))
+        .collect();
+    direcoes
+        .windows(2)
+        .filter(|d| (d[0].0 * d[1].1 - d[0].1 * d[1].0).abs() > 1f64.to_radians().sin())
+        .count()
+}
+
+/// Os trechos retos do desenho (pares de pontas, em mm).
+fn segmentos_retos(desenho: &Polyline<f64>) -> Vec<(Ponto, Ponto)> {
+    let v = &desenho.vertex_data;
+    let n = v.len();
+    (0..n)
+        .map(|i| ((v[i].x, v[i].y), (v[(i + 1) % n].x, v[(i + 1) % n].y)))
+        .collect()
+}
+
+/// Distância de um ponto ao trecho reto mais próximo.
+fn distancia_a_retas(p: Ponto, retas: &[(Ponto, Ponto)]) -> f64 {
+    retas
+        .iter()
+        .map(|&(a, b)| distancia_ao_segmento(p, a, b))
+        .fold(f64::MAX, f64::min)
+}
+
+fn distancia_ao_segmento(p: Ponto, a: Ponto, b: Ponto) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let c2 = dx * dx + dy * dy;
+    let t = if c2 > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / c2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
+}
+
+/// Direção unitária de `a` para `b` (`None` se as pontas coincidem).
+fn direcao(a: Ponto, b: Ponto) -> Option<Ponto> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let c = dx.hypot(dy);
+    (c > 0.0).then_some((dx / c, dy / c))
+}
+
+/// O arco é tangente ao desenho na ponta `p` se a direção `d` do desenho ali é perpendicular ao raio
+/// (com a tolerância de `TOLERANCIA_TANGENCIA_GRAUS`).
+fn tangente(arco: Arco, p: Ponto, d: Option<Ponto>) -> bool {
+    let Some((dx, dy)) = d else {
+        return false;
+    };
+    let (ux, uy) = (
+        (p.0 - arco.centro.0) / arco.raio,
+        (p.1 - arco.centro.1) / arco.raio,
+    );
+    (ux * dx + uy * dy).abs() <= TOLERANCIA_TANGENCIA_GRAUS.to_radians().sin()
+}
+
+/// Distância de um ponto ao arco (o do círculo se o ponto está na varredura do arco; senão, à ponta
+/// mais próxima).
+fn distancia_ao_arco(arco: &Arco, q: Ponto) -> f64 {
+    let (dx, dy) = (q.0 - arco.centro.0, q.1 - arco.centro.1);
+    let angulo_q = dy.atan2(dx);
+    let angulo_a = (arco.a.1 - arco.centro.1).atan2(arco.a.0 - arco.centro.0);
+    let sentido = if arco.horario { -1.0 } else { 1.0 };
+    let passo = (sentido * (angulo_q - angulo_a)).rem_euclid(std::f64::consts::TAU);
+    if passo <= arco.varrido {
+        (dx.hypot(dy) - arco.raio).abs()
+    } else {
+        (q.0 - arco.a.0)
+            .hypot(q.1 - arco.a.1)
+            .min((q.0 - arco.b.0).hypot(q.1 - arco.b.1))
+    }
 }
 
 pub(crate) fn operacao(
@@ -507,7 +730,7 @@ pub(crate) fn operacao(
             "a área não tem superfície para varrer".to_owned(),
         ));
     }
-    conferir_abertura(&pl, raio).map_err(geometria)?;
+    conferir_abertura(&pl, &contorno::poligono(v.area), raio).map_err(geometria)?;
     // Vértices reais do desenho: os da área pedida, fora da borda. Os da extensão (além da borda)
     // não são do desenho, e o alívio não vai a eles.
     let reais = fora_da_borda(v.area, v.retangulo);
@@ -538,7 +761,11 @@ mod testes {
         let quadrado = contorno::poligono(&[(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)]);
         let r = 4.0;
         let previsto = 4.0 * r * r * (1.0 - std::f64::consts::FRAC_PI_4);
-        let perda = quadrado.area().abs() - abertura(&quadrado, r).0;
+        let perda = quadrado.area().abs()
+            - uniao_de_formas(alcance(&anti_horario(&quadrado), r))
+                .iter()
+                .map(|f| f.area().abs())
+                .sum::<f64>();
         assert!(
             (perda - previsto).abs() < 1e-3,
             "perda {perda}, previsto {previsto}"

@@ -6,6 +6,10 @@
 //! as receitas de `crates/chapas/tests/comum` (os helpers de teste de um crate não são visíveis no
 //! outro).
 
+#![allow(dead_code)]
+
+mod comum;
+
 use chapas::pontos_de_partida::{FerragensPartida, MateriaisPartida};
 use chapas::{IdsSequenciais, recalcular_movel};
 use fabricacao::perfil::{CampoColuna, Coluna, FitaComo};
@@ -518,4 +522,43 @@ fn chave_de_igualdade_separa_peca_com_e_sem_borda_inclinada() {
         .collect();
     assert_eq!(grupos.len(), 2, "{separadas:?}");
     assert!(grupos.iter().all(|l| l[2] == "1"), "{grupos:?}");
+}
+
+#[test]
+fn canto_diagonal_do_motor_direita_e_esquerda_saem_limpos_com_fresa_de_6_para_tudo() {
+    // Os dois cantos diagonais do motor com a fresa de 6 para tudo e as brocas usuais: saem sem
+    // defeito. Antes o FB021 falso (R1) impedia qualquer trajetória deles.
+    let perfil = comum::perfil_usual_do_motor();
+    for (nome, receita) in [
+        ("direita", caso_principal()),
+        (
+            "esquerda",
+            receita_em_l(Lado::Esquerda, 1000.0, 400.0, None),
+        ),
+    ] {
+        comum::simulador_de_revisao::exige_limpo_com_celula(
+            &format!("canto diagonal {nome}, fresa de 6 para tudo"),
+            &conferido(projeto_recalculado(receita)),
+            &perfil,
+            0.5,
+        );
+    }
+}
+
+/// Com as ferragens conferidas, como a exportação pede (sem isso sai o FB009 da regra de furação).
+fn conferido(mut p: Projeto) -> Projeto {
+    p.transacao("conferir", |tx| {
+        tx.numerar_moveis_sem_numero();
+        for (i, _) in itens() {
+            tx.alterar(i, |it: &mut ItemFerragem| {
+                it.conferido_em = Some(Conferencia {
+                    data: "2026-01-01".into(),
+                    por: "teste".into(),
+                })
+            })?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    p
 }

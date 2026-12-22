@@ -239,3 +239,15 @@ fn dxf_das_prateleiras_de_canto_tem_o_contorno_e_os_dois_recortes() {
     }
     assert_eq!(de_canto, 4, "as quatro prateleiras de canto de A");
 }
+
+#[test]
+fn roupeiro_em_l_aberto_do_motor_sai_limpo_com_fresa_de_6_para_tudo() {
+    // Canto aberto do motor com a fresa de 6 para tudo e as brocas usuais: sai sem defeito. Antes
+    // o canto dava FB021 falso (R1), e o móvel não gerava trajetória.
+    comum::simulador_de_revisao::exige_limpo_com_celula(
+        "roupeiro em L aberto, fresa de 6 para tudo",
+        &projeto_do_roupeiro(),
+        &comum::perfil_usual_do_motor(),
+        0.5,
+    );
+}

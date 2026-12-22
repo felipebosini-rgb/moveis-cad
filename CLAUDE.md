@@ -25,9 +25,10 @@ Durante o trabalho, rode só o pacote mexido (`cargo test -p <pacote> --locked`)
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --exclude openskp --exclude sketchcraft-core -- -D warnings
-cargo test --workspace --locked --no-fail-fast --exclude leitor_dwg --exclude leitor_ifc
+cargo test --workspace --locked --no-fail-fast --exclude leitor_dwg --exclude leitor_ifc --exclude leitor_rvt
 cargo test -p leitor_dwg --locked   # mexeu nele, em cad2d, modelo, objetos, quantitativos ou importador
 cargo test -p leitor_ifc --locked   # mexeu nele, em modelo, chapas, ifc, quantitativos ou importador
+cargo test -p leitor_rvt --locked   # mexeu nele, em leitor_ifc ou modelo
 rustup target add wasm32-unknown-unknown   # uma vez
 cargo check --locked --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web
 cargo check --locked --target wasm32-unknown-unknown -p editor --no-default-features   # como no iPad
@@ -62,5 +63,5 @@ Nunca apague, ignore ou afrouxe um teste para ele passar. Teste de tempo que fal
 
 - Aceitas: MIT, Apache-2.0, BSD, Zlib, ISC, Unlicense, BSL-1.0, CC0 e Unicode-3.0. Em "A OR B", basta uma ser aceita. O Slint usa a licença royalty-free, com crédito obrigatório. MPL-2.0 caso a caso (aprovadas: acadrust e ifc-lite). GPL, LGPL e AGPL não entram, nem trecho copiado.
 - Não abra o código do OpenCADStudio nem do LibreDWG (GPL). A regra é sala limpa: leia só a especificação de comportamento, em `/mnt/project-files/openCADStudio-especificacao/`; se não achar, peça.
-- O repositório é público, e os PRs também. Arquivo de cliente (`.skp`, `.dwg`, `.ifc`), segredo e dado pessoal nunca entram no Git nem no texto do PR. O `.gitignore` só barra `.skp`: confira o `git status` antes do commit.
+- O repositório é público, e os PRs também. Arquivo de cliente (`.skp`, `.dwg`, `.ifc`), segredo e dado pessoal nunca entram no Git nem no texto do PR. O `.gitignore` barra `.skp`, `.rvt`, `.rfa`, `.rte` e `.dwg`; `.ifc` não é barrado. Confira o `git status` antes do commit.
 - Dependência direta nova que vai no programa entregue entra na tela Sobre e nos créditos do instalador no mesmo PR.

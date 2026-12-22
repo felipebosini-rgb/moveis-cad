@@ -12,6 +12,7 @@ members = [
     "crates/cad2d",
     "crates/leitor_dwg",
     "crates/leitor_ifc",
+    "crates/leitor_rvt",
     "third_party/openskp",
     "third_party/sketchcraft-core",
     "crates/leitor_skp",
@@ -55,6 +56,12 @@ inspecao = { path = "crates/inspecao" }
 leitor_dwg = { path = "crates/leitor_dwg" }
 reconhecimento = { path = "crates/reconhecimento" }
 leitor_ifc = { path = "crates/leitor_ifc" }
+# Leitor de Revit (.rvt, só leitura). `rvt` FIXADA em `=0.29.0`: é uma biblioteca jovem, de um autor só (rvt-rs, Apache-2.0), com API
+# que muda entre versões 0.x; subir de versão é uma decisão, com a bateria de `crates/leitor_rvt` rodada de novo. Vem com `clap` e
+# `anyhow` sem opção de desligar (só o `leitor_rvt` as usa, o programa ainda não lê .rvt). O que ela declara sobre cada versão do
+# Revit (parcial ou experimental) é a matriz embutida nela, não medição nossa.
+rvt = "=0.29.0"
+leitor_rvt = { path = "crates/leitor_rvt" }
 # Leitor de .skp (SketchUp, etapa 0, só leitura). `openskp` é uma cópia FIXA da OpenSKP 1.8.0 (MIT, Rust puro, sem
 # dependências) em `third_party/openskp`: origem e commit em `third_party/openskp/VENDORED.md`, e o `src/` NÃO se edita.
 # É engenharia reversa do formato .skp feita por terceiro: parecer jurídico antes de vender com o leitor ligado
@@ -161,6 +168,11 @@ opt-level = 2
 [profile.dev.package.ifc-lite-core]
 opt-level = 2
 [profile.dev.package.ifc-lite-geometry]
+opt-level = 2
+
+# Leitor de Revit: a `rvt` em debug é lenta demais para os testes de arquivos estragados (proptest) de `crates/leitor_rvt`. Mesma
+# escolha da `acadrust` e da `ifc-lite`: o código dela fica otimizado também no `cargo test`; o nosso continua em debug.
+[profile.dev.package.rvt]
 opt-level = 2
 
 # Offset e booleanas da trajetória de corte (`cavalier_contours`, só o `fabricacao` a usa). Em debug, um

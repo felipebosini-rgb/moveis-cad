@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 
-use acervo::Acervo;
+use acervo::Acervos;
 use modelo::{
     BancadaVisual, Comodo, FaceParede, Forro, Id, Material, Movel, Objeto, Parede, Piso, Recurso,
     Tabela, Tx,
@@ -83,7 +83,7 @@ pub struct ComodoParaRevestimento {
 
 /// Um item do acervo que vai virar aparência: tem de existir e ser material (com imagem de cor).
 fn material_do_acervo_escolhido<'a>(
-    acervo: &'a Acervo,
+    acervo: &'a Acervos,
     id: &str,
 ) -> Result<&'a acervo::Item, ErroEdicao> {
     let item = acervo
@@ -109,7 +109,7 @@ enum CopiaDoItem {
 }
 
 fn copia_para_o_passo(
-    acervo: &Acervo,
+    acervo: &Acervos,
     id: &str,
     item: &acervo::Item,
     materiais: &Tabela<Material>,
@@ -247,7 +247,7 @@ impl Sessao {
     /// material, e se as imagens não conferem com o manifesto.
     pub fn aplicar_acervo_nas_selecionadas(
         &mut self,
-        acervo: &Acervo,
+        acervo: &Acervos,
         id: &str,
     ) -> Result<AplicacaoDoAcervo, ErroEdicao> {
         if self.somente_leitura {
@@ -351,7 +351,7 @@ impl Sessao {
     /// categoria (`piso`, `pedra`, `madeira`) em um único passo de desfazer.
     pub fn aplicar_acervo_no_piso_selecionado(
         &mut self,
-        acervo: &Acervo,
+        acervo: &Acervos,
         id: &str,
     ) -> Result<usize, ErroEdicao> {
         let comodo = self.comodo_selecionado().ok_or_else(|| {
@@ -371,7 +371,7 @@ impl Sessao {
     /// categoria (`parede`, `pedra`) em um único passo de desfazer.
     pub fn aplicar_acervo_no_forro_selecionado(
         &mut self,
-        acervo: &Acervo,
+        acervo: &Acervos,
         id: &str,
     ) -> Result<usize, ErroEdicao> {
         let comodo = self.comodo_selecionado().ok_or_else(|| {
@@ -392,7 +392,7 @@ impl Sessao {
     /// mesmo passo. Devolve quantos pisos mudaram.
     pub fn aplicar_acervo_no_piso(
         &mut self,
-        acervo: &Acervo,
+        acervo: &Acervos,
         comodo: Id<Comodo>,
         id: &str,
     ) -> Result<usize, ErroEdicao> {
@@ -408,7 +408,7 @@ impl Sessao {
     /// O mesmo para o forro do cômodo (ver [`Sessao::aplicar_acervo_no_piso`]).
     pub fn aplicar_acervo_no_forro(
         &mut self,
-        acervo: &Acervo,
+        acervo: &Acervos,
         comodo: Id<Comodo>,
         id: &str,
     ) -> Result<usize, ErroEdicao> {
@@ -449,7 +449,7 @@ impl Sessao {
     /// põe o material no revestimento (piso ou forro).
     fn revestir<T: Objeto>(
         &mut self,
-        acervo: &Acervo,
+        acervo: &Acervos,
         id: &str,
         revestimentos: &[Id<T>],
         definir: fn(&mut T, Id<Material>),
@@ -535,7 +535,7 @@ impl Sessao {
     /// mesmo passo, com as imagens copiadas para dentro do `.axarq`.
     pub fn aplicar_acervo_na_parede(
         &mut self,
-        acervo: &Acervo,
+        acervo: &Acervos,
         parede: Id<Parede>,
         face: FaceParede,
         id: &str,
@@ -602,7 +602,7 @@ impl Sessao {
     /// móvel já tinha bancada visual, preserva espessura e avanço frontal e troca o material.
     pub fn aplicar_acervo_na_bancada(
         &mut self,
-        acervo: &Acervo,
+        acervo: &Acervos,
         movel: Id<Movel>,
         id: &str,
     ) -> Result<(), ErroEdicao> {

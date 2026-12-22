@@ -322,3 +322,74 @@ fn limites_de_hachura_e_mtext() {
     perto(400.0, c.max.x, 1e-9);
     assert!(c.min.y < -20.0, "desce abaixo de zero: {}", c.min.y);
 }
+
+/// DXF mínimo com uma hachura cuja borda é uma spline racional de 4 pontos de controle. Com
+/// `com_pesos`, cada ponto leva o seu peso (código 42); sem, o arquivo omite os pesos.
+fn dxf_de_hachura_racional(com_pesos: bool) -> Vec<u8> {
+    let mut pares: Vec<(&str, String)> = vec![
+        ("0", "SECTION".into()),
+        ("2", "ENTITIES".into()),
+        ("0", "HATCH".into()),
+        ("8", "0".into()),
+        ("100", "AcDbHatch".into()),
+        ("2", "SOLID".into()),
+        ("70", "1".into()),
+        ("71", "0".into()),
+        ("91", "1".into()),
+        ("92", "1".into()),
+        ("93", "1".into()),
+        ("72", "4".into()),
+        ("94", "3".into()),
+        ("73", "1".into()),
+        ("74", "0".into()),
+        ("95", "8".into()),
+        ("96", "4".into()),
+    ];
+    for nó in [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0] {
+        pares.push(("40", nó.to_string()));
+    }
+    for (x, y, peso) in [
+        (0.0, 0.0, 2.0),
+        (1000.0, 2000.0, 1.0),
+        (2000.0, 2000.0, 1.0),
+        (3000.0, 0.0, 0.5),
+    ] {
+        pares.push(("10", x.to_string()));
+        pares.push(("20", y.to_string()));
+        if com_pesos {
+            pares.push(("42", peso.to_string()));
+        }
+    }
+    // Objetos de origem da associação: nenhum.
+    pares.push(("97", "0".into()));
+    pares.push(("0", "ENDSEC".into()));
+    pares.push(("0", "EOF".into()));
+    pares
+        .iter()
+        .map(|(codigo, valor)| format!("{codigo}\n{valor}\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
+fn pesos_da_borda_da_hachura(bytes: &[u8]) -> Vec<f64> {
+    let d = ler_dxf(bytes).expect("ler o DXF").documento;
+    let h = hachura(achar(&d.modelo, "HATCH", 0));
+    let BordaHachura::Spline { pesos, .. } = &h.contornos[0].bordas[0] else {
+        panic!("a borda devia ser spline");
+    };
+    pesos.clone()
+}
+
+/// M14: a spline racional sem o peso no arquivo toma 1.0, o peso neutro. Com 0.0 o ponto seria
+/// ignorado na curva. Com os pesos no arquivo, eles são lidos como estão.
+#[test]
+fn spline_racional_sem_peso_no_arquivo_toma_um() {
+    assert_eq!(
+        pesos_da_borda_da_hachura(&dxf_de_hachura_racional(true)),
+        vec![2.0, 1.0, 1.0, 0.5]
+    );
+    assert_eq!(
+        pesos_da_borda_da_hachura(&dxf_de_hachura_racional(false)),
+        vec![1.0, 1.0, 1.0, 1.0]
+    );
+}

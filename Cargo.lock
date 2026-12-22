@@ -5069,6 +5069,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "preparar-objeto"
+version = "0.1.0"
+dependencies = [
+ "acervo",
+ "editor",
+ "image",
+ "importador",
+ "inspecao",
+ "pollster 0.4.0",
+ "serde",
+ "serde_json",
+ "vista3d",
+]
+
+[[package]]
 name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

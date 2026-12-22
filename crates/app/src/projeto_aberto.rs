@@ -1328,7 +1328,7 @@ mod testes {
 
     /// Acervo de teste numa subpasta da `pasta`: um material com cor, relevo e rugosidade (bytes que o
     /// pacote confere pelo tamanho e pelo sha256; não são imagens decodificadas, e não precisam ser).
-    fn acervo_de_teste(pasta: &Pasta) -> acervo::Acervo {
+    fn acervo_de_teste(pasta: &Pasta) -> acervo::Acervos {
         let raiz = pasta.arquivo("pasta-do-acervo");
         std::fs::create_dir_all(raiz.join("materiais")).unwrap();
         std::fs::create_dir_all(raiz.join("LICENCAS")).unwrap();
@@ -1365,7 +1365,7 @@ mod testes {
             registros.join(",")
         );
         std::fs::write(raiz.join("acervo.json"), manifesto).unwrap();
-        acervo::Acervo::abrir(&raiz).expect("o acervo de teste abre")
+        acervo::Acervos::abrir_um(&raiz).expect("o acervo de teste abre")
     }
 
     /// Um móvel com a cópia do acervo, e um segundo móvel inserido **sem** o acervo: a cópia que o
@@ -1581,7 +1581,7 @@ mod testes {
     }
 
     /// Acervo de teste com um objeto de verdade (o `.glb` dado) numa subpasta da `pasta`.
-    fn acervo_com_objeto(pasta: &Pasta, glb: &[u8]) -> acervo::Acervo {
+    fn acervo_com_objeto(pasta: &Pasta, glb: &[u8]) -> acervo::Acervos {
         let raiz = pasta.arquivo("pasta-do-acervo-com-objeto");
         std::fs::create_dir_all(raiz.join("objetos")).unwrap();
         std::fs::create_dir_all(raiz.join("LICENCAS")).unwrap();
@@ -1602,7 +1602,7 @@ mod testes {
             glb.len()
         );
         std::fs::write(raiz.join("acervo.json"), manifesto).unwrap();
-        acervo::Acervo::abrir(&raiz).expect("o acervo de teste abre")
+        acervo::Acervos::abrir_um(&raiz).expect("o acervo de teste abre")
     }
 
     /// Mínimo e máximo (em mm) da decoração `malha` na cena da sessão.

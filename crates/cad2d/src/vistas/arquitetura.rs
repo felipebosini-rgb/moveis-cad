@@ -9,7 +9,7 @@ use modelo::{
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
-use super::geo::{P, TOL, area_com_sinal, dist, mul, norma, ponto_a_segmento, soma, sub};
+use super::geo::{P, TOL, area_com_sinal, cruz, dist, mul, norma, ponto_a_segmento, soma, sub};
 use super::ids::TipoDeVista;
 use super::obra::ESPESSURA_TELHADO_MM;
 use super::planta::nivel_de_planta_da_parede;
@@ -561,6 +561,190 @@ fn caimento_como_texto(v: f64) -> String {
     texto.replace('.', ",")
 }
 
+/// IMP-2: o maior trecho da reta `base + s * dir` que cai dentro da `regiao` (o meio do trecho tem de
+/// estar dentro e a mais de 1 mm de toda aresta, para os trechos que passam por fora em L ou U e os que
+/// correm sobre uma aresta). Devolve os `s` do começo e do fim.
+/// `None` se a reta não passa por dentro da região.
+fn maior_trecho_interno(regiao: &[PontoPlanta], base: P, dir: P) -> Option<(f64, f64)> {
+    let n = regiao.len();
+    let mut cortes: Vec<f64> = Vec::new();
+    for i in 0..n {
+        let a = (regiao[i].x, regiao[i].y);
+        let b = (regiao[(i + 1) % n].x, regiao[(i + 1) % n].y);
+        let e = (b.0 - a.0, b.1 - a.1);
+        let den = cruz(dir, e);
+        if den.abs() < 1e-12 {
+            continue;
+        }
+        let w = (a.0 - base.0, a.1 - base.1);
+        let s = cruz(w, e) / den;
+        let t = cruz(w, dir) / den;
+        if (-1e-9..=1.0 + 1e-9).contains(&t) {
+            cortes.push(s);
+        }
+    }
+    cortes.sort_by(f64::total_cmp);
+    let mut melhor: Option<(f64, f64)> = None;
+    for par in cortes.windows(2) {
+        let (s0, s1) = (par[0], par[1]);
+        if s1 - s0 <= TOL {
+            continue;
+        }
+        let meio = (
+            base.0 + dir.0 * (s0 + s1) / 2.0,
+            base.1 + dir.1 * (s0 + s1) / 2.0,
+        );
+        let dentro = modelo::ponto_no_poligono(PontoPlanta::novo(meio.0, meio.1), regiao);
+        // IMP-A: `ponto_no_poligono` conta a borda como dentro. Um trecho que corre sobre uma aresta
+        // (a reentrante, no L) tem o meio na borda: não serve, senão a seta sai por cima do contorno.
+        let longe_da_borda = (0..n).all(|j| {
+            let a = (regiao[j].x, regiao[j].y);
+            let b = (regiao[(j + 1) % n].x, regiao[(j + 1) % n].y);
+            ponto_a_segmento(meio, a, b).0 > 1.0
+        });
+        if dentro && longe_da_borda && melhor.is_none_or(|(a, b)| s1 - s0 > b - a) {
+            melhor = Some((s0, s1));
+        }
+    }
+    melhor
+}
+
+/// MEN-1: a posição (centro do texto) do rótulo do caimento. `meio` é o meio da haste, `dir` a direção do
+/// afastamento (a perpendicular à seta, `p`) e `afastamento` quanto a caixa do texto fica para esse lado (o do
+/// item 6). Tenta o lado de hoje (`t = 1`); se a caixa não cabe na água dele, o outro (`t = -1`). Se nenhum cabe,
+/// escolhe, entre os dois lados e o centro, a posição em que o centro do texto fica dentro da água, de preferência
+/// sem cruzar a haste. Sem nenhuma, o centro da haste.
+fn posicao_do_rotulo_do_caimento(
+    meio: P,
+    dir: P,
+    afastamento: f64,
+    rotulo: &str,
+    altura: f64,
+    haste: (P, P),
+    regiao: &[PontoPlanta],
+) -> P {
+    let em = |t: f64| {
+        (
+            meio.0 + dir.0 * afastamento * t,
+            meio.1 + dir.1 * afastamento * t,
+        )
+    };
+    let caixa = |p: P| super::rotulos::caixa_texto(p, rotulo, altura, 0.0);
+    for t in [1.0, -1.0] {
+        if caixa_cabe_na_regiao(caixa(em(t)), regiao) {
+            return em(t);
+        }
+    }
+    const PASSOS: usize = 20;
+    let candidatos: Vec<P> = (0..=PASSOS)
+        .map(|k| em(1.0 - 2.0 * k as f64 / PASSOS as f64))
+        .collect();
+    let dentro = |p: P| modelo::ponto_no_poligono(PontoPlanta::novo(p.0, p.1), regiao);
+    let (a, b) = haste;
+    candidatos
+        .iter()
+        .copied()
+        .find(|&p| dentro(p) && !segmento_cruza_caixa(a, b, caixa(p)))
+        .or_else(|| candidatos.iter().copied().find(|&p| dentro(p)))
+        .unwrap_or(meio)
+}
+
+/// MEN-1: a caixa `[xmin, ymin, xmax, ymax]` cabe inteira na `regiao`: os quatro cantos estão dentro e nenhuma
+/// aresta da região corta o interior da caixa.
+fn caixa_cabe_na_regiao(c: [f64; 4], regiao: &[PontoPlanta]) -> bool {
+    let cantos = [(c[0], c[1]), (c[2], c[1]), (c[2], c[3]), (c[0], c[3])];
+    let n = regiao.len();
+    cantos
+        .iter()
+        .all(|&q| modelo::ponto_no_poligono(PontoPlanta::novo(q.0, q.1), regiao))
+        && (0..n).all(|i| {
+            let a = (regiao[i].x, regiao[i].y);
+            let b = (regiao[(i + 1) % n].x, regiao[(i + 1) % n].y);
+            !segmento_cruza_caixa(a, b, c)
+        })
+}
+
+/// MEN-1: se o segmento `a`-`b` passa pelo interior aberto da caixa `[xmin, ymin, xmax, ymax]` (Liang-Barsky).
+/// Encostar na borda não conta.
+fn segmento_cruza_caixa(a: P, b: P, c: [f64; 4]) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-dx, a.0 - c[0]),
+        (dx, c[2] - a.0),
+        (-dy, a.1 - c[1]),
+        (dy, c[3] - a.1),
+    ] {
+        if p.abs() < 1e-12 {
+            if q <= 0.0 {
+                return false;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return false;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return false;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    t0 < t1
+}
+
+/// Quantas retas horizontais a varredura do `ponto_interno` percorre.
+const VARREDURAS_DO_PONTO_INTERNO: usize = 64;
+
+/// M13: um ponto que sempre cai dentro do contorno, para o rótulo de cômodo, de forro e de cobertura.
+/// É o centro de área quando cai dentro com folga (a mais de 1 mm de toda aresta, a regra da seta, e
+/// pelo menos `folga_minima`, a altura do texto no chamador). Senão, o ponto de maior folga entre o
+/// centro (se cai dentro) e o meio do maior trecho interno de uma varredura de retas horizontais
+/// (MEN-3). A varredura só troca o centro por uma folga mais de 10% maior (mais 1 mm) (IMP-A): num
+/// corredor todas as retas têm a folga do centro, e o ruído escolheria uma perto da ponta. Num
+/// retângulo, é o centro, como antes, até no corredor estreito.
+pub(super) fn ponto_interno(regiao: &[PontoPlanta], folga_minima: f64) -> P {
+    let pts: Vec<P> = regiao.iter().map(|p| (p.x, p.y)).collect();
+    let n = pts.len();
+    let folga = |q: P| -> f64 {
+        (0..n)
+            .map(|i| ponto_a_segmento(q, pts[i], pts[(i + 1) % n]).0)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let c = super::planta::centroide(&pts);
+    let c_dentro = modelo::ponto_no_poligono(PontoPlanta::novo(c.0, c.1), regiao);
+    let folga_c = if c_dentro { folga(c) } else { 0.0 };
+    if c_dentro && folga_c > 1.0 && folga_c >= folga_minima {
+        return c;
+    }
+    let ymin = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let ymax = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+    // As retas da varredura competem entre si, com folga estritamente maior.
+    let mut melhor: Option<(f64, P)> = None;
+    for k in 0..VARREDURAS_DO_PONTO_INTERNO {
+        let y = ymin + (ymax - ymin) * (k as f64 + 0.5) / VARREDURAS_DO_PONTO_INTERNO as f64;
+        let base = (0.0, y);
+        let Some((s0, s1)) = maior_trecho_interno(regiao, base, (1.0, 0.0)) else {
+            continue;
+        };
+        let meio = (base.0 + (s0 + s1) / 2.0, y);
+        let f = folga(meio);
+        if melhor.is_none_or(|(g, _)| f > g) {
+            melhor = Some((f, meio));
+        }
+    }
+    // IMP-A: contra o centro (quando cai dentro), a varredura precisa de folga mais de 10% maior,
+    // mais 1 mm. Num corredor, todas as retas empatam com o centro e ele fica.
+    match melhor {
+        Some((f, p)) if !c_dentro || f > folga_c * 1.1 + 1.0 => p,
+        _ => c,
+    }
+}
+
 /// Contorno afastado `d` mm para fora (beiral, B5): cada vértice sai pela bissetriz das duas
 /// arestas vizinhas, na distância que mantém `d` de cada uma. Vale para qualquer polígono simples.
 /// Canto agudo com a ponta a mais de 4 x `d` (R8): chanfro, dois pontos à distância `d` de cada aresta.
@@ -650,8 +834,8 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
         for &p in &pts {
             marcar(p);
         }
-        let cx = pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64;
-        let cy = pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64;
+        // M13: o rótulo da cobertura usa o mesmo ponto interno dos cômodos (não a média dos vértices).
+        let (cx, cy) = ponto_interno(&cob.contorno, alt_txt);
         // S1 ou S6: telhado sem esqueleto reto, só o contorno e o beiral, com aviso.
         let plana = cob.telhado_sem_esqueleto();
 
@@ -717,20 +901,35 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             };
             let mx = (pa.x + pb.x) * 0.5;
             let my = (pa.y + pb.y) * 0.5;
-            // Vetor do centro para o ponto médio da aresta baixa (sentido de escoamento).
-            let vx = mx - cx;
-            let vy = my - cy;
-            let norm = vx.hypot(vy);
-            if norm <= TOL {
+            let comprimento = (pb.x - pa.x).hypot(pb.y - pa.y);
+            if comprimento <= TOL {
                 continue;
             }
-            let ux = vx / norm;
-            let uy = vy / norm;
+            // IMP-2: a seta sai da perpendicular à aresta baixa pelo centro dela, na normal da água
+            // (`normal_da_agua`, para dentro), e ocupa o maior trecho dessa perpendicular que está dentro
+            // da região (com ou sem beiral). Entre 25% e 75% desse trecho, com a ponta do lado da aresta:
+            // a seta desce sempre, e fica dentro da região. Se a região não tem trecho, não sai seta.
+            let (Some((nx, ny)), Some(regiao)) = (
+                cob.normal_da_agua(ai),
+                cob.para_o_desenho()
+                    .regiao_da_agua(ai)
+                    .filter(|r| !r.is_empty()),
+            ) else {
+                continue;
+            };
+            let Some((s0, s1)) = maior_trecho_interno(&regiao, (mx, my), (nx, ny)) else {
+                continue;
+            };
+            // A ponta fica em 25% (mais perto da aresta, onde a água é mais baixa) e a cauda em 75%.
+            let ponto_em = |s: f64| (mx + nx * s, my + ny * s);
+            let p_fim = ponto_em(s0 + 0.25 * (s1 - s0));
+            let p_ini = ponto_em(s0 + 0.75 * (s1 - s0));
+            // A seta vai de dentro da água para a aresta: sua direção é -normal.
+            let ux = -nx;
+            let uy = -ny;
             let px = -uy;
             let py = ux;
 
-            let p_ini = (cx + vx * 0.30, cy + vy * 0.30);
-            let p_fim = (cx + vx * 0.75, cy + vy * 0.75);
             let id_s = c.id(id_cob.uuid(), "cobertura.seta", ai as u32);
             c.linha(id_s, camadas::COBERTURA, p_ini, p_fim);
 
@@ -754,9 +953,22 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
                 Some(v) if v.is_finite() => format!("i = {}%", caimento_como_texto(v)),
                 _ => "i = A DEFINIR".to_owned(),
             };
-            let pos_txt = (
-                (p_ini.0 + p_fim.0) * 0.5 + px * 3.0 * escala,
-                (p_ini.1 + p_fim.1) * 0.5 + py * 3.0 * escala,
+            // Item 6 da revisão: o rótulo fica ao lado da haste, com folga de meia altura de texto, em qualquer
+            // direção da seta. A caixa do texto (a de `caixa_texto`, alinhada aos eixos) fica a `alt/2` da
+            // haste: o afastamento é o que a caixa ocupa para o lado `p` mais essa folga.
+            let meia_l = rotulo.chars().count().max(1) as f64 * alt_txt * 0.62 * 0.5;
+            let meia_a = alt_txt * 1.25 * 0.5;
+            let afastamento = meia_l * px.abs() + meia_a * py.abs() + alt_txt * 0.5;
+            let meio = ((p_ini.0 + p_fim.0) * 0.5, (p_ini.1 + p_fim.1) * 0.5);
+            // MEN-1: em água estreita o lado de hoje pode não caber na água; ver `posicao_do_rotulo_do_caimento`.
+            let pos_txt = posicao_do_rotulo_do_caimento(
+                meio,
+                (px, py),
+                afastamento,
+                &rotulo,
+                alt_txt,
+                (p_ini, p_fim),
+                &regiao,
             );
             let id_t = c.id(id_cob.uuid(), "cobertura.caimento", ai as u32);
             c.texto_centrado(id_t, pos_txt, alt_txt, &rotulo, 0.0);
@@ -1154,6 +1366,137 @@ mod testes_do_beiral {
                 mais_perto <= 4.0 * d + 1e-6,
                 "vértice do beiral {q:?} a {mais_perto} mm do canto (limite 4 x {d} = {})",
                 4.0 * d
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod testes_do_ponto_interno {
+    use super::*;
+
+    fn contorno(pts: &[(f64, f64)]) -> Vec<PontoPlanta> {
+        pts.iter().map(|&(x, y)| PontoPlanta::novo(x, y)).collect()
+    }
+
+    /// Folga do ponto: a distância à aresta mais próxima, em mm.
+    fn folga(p: P, pts: &[PontoPlanta]) -> f64 {
+        let n = pts.len();
+        (0..n)
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % n]);
+                ponto_a_segmento(p, (a.x, a.y), (b.x, b.y)).0
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// MEN-3: num L, o centro de área cai dentro, mas com folga de 808 mm, menos que a altura do
+    /// texto (1000 mm). Hoje o rótulo fica ali, colado na parede. Com a folga mínima, a varredura
+    /// acha um ponto de folga maior (no braço de 3 m, a 1453 mm da parede).
+    #[test]
+    fn l_com_centro_colado_na_parede_pega_o_ponto_de_maior_folga() {
+        let pts = contorno(&[
+            (0.0, 0.0),
+            (10000.0, 0.0),
+            (10000.0, 3000.0),
+            (3000.0, 3000.0),
+            (3000.0, 6000.0),
+            (0.0, 6000.0),
+        ]);
+        let c =
+            super::super::planta::centroide(&pts.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>());
+        assert!(
+            modelo::ponto_no_poligono(PontoPlanta::novo(c.0, c.1), &pts) && folga(c, &pts) < 1000.0,
+            "pré-condição: o centro tem de cair dentro, com folga menor que o texto"
+        );
+        let p = ponto_interno(&pts, 1000.0);
+        assert!(
+            modelo::ponto_no_poligono(PontoPlanta::novo(p.0, p.1), &pts),
+            "fora do L: {p:?}"
+        );
+        assert!(
+            folga(p, &pts) >= 1000.0,
+            "folga {} do rótulo em {p:?}, menor que o texto de 1000 mm",
+            folga(p, &pts)
+        );
+    }
+
+    /// MEN-3: corredor retangular de 100 mm. O centro tem folga de 50 mm, menor que o texto, e
+    /// continua sendo o ponto (nenhuma linha da varredura tem folga maior).
+    #[test]
+    fn corredor_retangular_de_100_mm_fica_no_centro() {
+        let pts = contorno(&[(0.0, 0.0), (10000.0, 0.0), (10000.0, 100.0), (0.0, 100.0)]);
+        let p = ponto_interno(&pts, 175.0);
+        assert!(
+            (p.0 - 5000.0).abs() < 1e-9 && (p.1 - 50.0).abs() < 1e-9,
+            "{p:?}"
+        );
+    }
+
+    /// Gira um ponto `graus` em torno da origem, no sentido anti-horário.
+    fn girar(p: P, graus: f64) -> P {
+        let (seno, cosseno) = graus.to_radians().sin_cos();
+        (p.0 * cosseno - p.1 * seno, p.0 * seno + p.1 * cosseno)
+    }
+
+    fn girado(pts: &[P], graus: f64) -> Vec<PontoPlanta> {
+        pts.iter()
+            .map(|&p| {
+                let q = girar(p, graus);
+                PontoPlanta::novo(q.0, q.1)
+            })
+            .collect()
+    }
+
+    /// IMP-A: corredor de 300 x 8000 girado 30°. Num corredor, todas as retas da varredura têm a
+    /// mesma folga do centro (150 mm), e o ruído de arredondamento escolhia uma perto da ponta. A
+    /// folga mínima (175 mm) faz a varredura correr, como no caso real.
+    #[test]
+    fn corredor_de_300_girado_30_graus_fica_no_centro() {
+        let pts = girado(
+            &[(0.0, 0.0), (8000.0, 0.0), (8000.0, 300.0), (0.0, 300.0)],
+            30.0,
+        );
+        let p = ponto_interno(&pts, 175.0);
+        let (cx, cy) = girar((4000.0, 150.0), 30.0);
+        assert!(
+            (p.0 - cx).hypot(p.1 - cy) < 1.0,
+            "{p:?} a mais de 1 mm do centro ({cx:.3}, {cy:.3})"
+        );
+    }
+
+    /// IMP-A: corredor vertical de 1200 x 9000 que afunila 5 mm de cada lado (1190 no topo). O
+    /// centro de área tem folga de cerca de 597 mm. A reta da varredura perto da base tem 599,96 mm,
+    /// 2,5 mm a mais, e vencia só pelo ruído. Com folga mínima de 1000 mm, a varredura corre.
+    #[test]
+    fn corredor_vertical_afunilado_fica_no_centro() {
+        let pts = contorno(&[(0.0, 0.0), (1200.0, 0.0), (1195.0, 9000.0), (5.0, 9000.0)]);
+        let p = ponto_interno(&pts, 1000.0);
+        // Centro de área do trapézio: a base de 1200 e o topo de 1190, altura 9000.
+        let cy = 9000.0 * (1200.0 + 2.0 * 1190.0) / (3.0 * (1200.0 + 1190.0));
+        assert!(
+            (p.0 - 600.0).hypot(p.1 - cy) < 1.0,
+            "{p:?} a mais de 1 mm do centro (600, {cy:.3})"
+        );
+    }
+
+    /// IMP-A: o L do MEN-3 girado. O rótulo continua dentro, nos ângulos testados.
+    #[test]
+    fn l_girado_continua_dentro() {
+        let base = [
+            (0.0, 0.0),
+            (10000.0, 0.0),
+            (10000.0, 3000.0),
+            (3000.0, 3000.0),
+            (3000.0, 6000.0),
+            (0.0, 6000.0),
+        ];
+        for graus in [30.0, 75.0, 140.0] {
+            let pts = girado(&base, graus);
+            let p = ponto_interno(&pts, 1000.0);
+            assert!(
+                modelo::ponto_no_poligono(PontoPlanta::novo(p.0, p.1), &pts),
+                "L girado {graus}°: ponto {p:?} fora"
             );
         }
     }

@@ -9,7 +9,7 @@
 //! bandeja é estreita). Cada botão guarda só o **número** da sua ação; as ações ficam numa
 //! lista do painel, então o Slint nunca monta uma edição.
 
-use acervo::Acervo;
+use acervo::Acervos;
 use catalogo::CatalogoDaEmpresa;
 use editor::encaixe::Encaixe;
 use editor::movel::{
@@ -1573,7 +1573,7 @@ fn trazer_material(
     sessao: &mut Sessao,
     catalogo: &CatalogoDaEmpresa,
     codigo: &str,
-    acervo: Option<&Acervo>,
+    acervo: Option<&Acervos>,
     avisos: &mut Vec<String>,
 ) -> Result<Id<Material>, String> {
     let (id, do_acervo) = sessao
@@ -1588,7 +1588,7 @@ fn executar_e_deixar_copias(
     catalogo: &CatalogoDaEmpresa,
     movel: Id<Movel>,
     acao: &Acao,
-    acervo: Option<&Acervo>,
+    acervo: Option<&Acervos>,
     avisos: &mut Vec<String>,
 ) -> Result<Vec<String>, String> {
     // Um botão de canto que já está no valor pedido (o "Cego" ativo, a virada ou o passa atuais)

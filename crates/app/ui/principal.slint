@@ -144,6 +144,8 @@ export component Janela inherits Window {
     in property <int> modo-vista;
     // Corte 3D: ligado, e a cota (mm) do plano horizontal como texto digitado.
     in property <bool> corte-ligado;
+    in property <bool> mostrar-a-demolir;
+    in property <bool> tem-a-demolir;
     // Barra estreita: botões com folga menor, para caber sem rolar. A barra larga precisa de ~1432
     // lógicos (~1755 com o corte 3D ligado). Os limiares (1500 e 1800) têm folga de ~70 e ~45 px
     // sobre essas medidas; abaixo deles a barra fica compacta.
@@ -356,6 +358,7 @@ export component Janela inherits Window {
     callback enquadrar-selecao();
     callback escolher-modo(int);
     callback alternar-corte();
+    callback alternar-mostrar-a-demolir();
     callback inverter-corte();
     callback definir-altura-corte(string);
     // Realista: soma horas à hora do sol / graus ao norte do projeto.
@@ -455,7 +458,11 @@ export component Janela inherits Window {
         Rectangle {
             height: 56px;
             background: Paleta.petroleo;
+            // M12: com `x` fixo, esta linha não entra no tamanho do cabeçalho. Sem isso, o
+            // `if root.width` do botão "Enviar para fábrica" fecha um laço com a largura da janela.
+            // A posição é a mesma de antes (0).
             HorizontalLayout {
+                x: 0px;
                 padding-left: 16px;
                 padding-right: 16px;
                 spacing: 16px;
@@ -694,6 +701,12 @@ export component Janela inherits Window {
                             habilitado: root.corte-ligado;
                             ativado => { VistaCorteUi.abrir-tela(); }
                         }
+                        ItemMenu {
+                            texto: "Mostrar o que será demolido";
+                            marcado: root.mostrar-a-demolir;
+                            habilitado: root.tem-a-demolir;
+                            ativado => { root.alternar-mostrar-a-demolir(); }
+                        }
                         SeparadorMenu {}
                         ItemMenu {
                             texto: root.dividida ? "Unir área de vistas" : "Dividir área de vistas";
@@ -853,7 +866,8 @@ export component Janela inherits Window {
                 Rectangle { horizontal-stretch: 1; }
                 if root.modo-trabalho == 0: BotaoCabecalho { texto: "Lista de corte"; habilitado: false; }
                 // Placeholder desabilitado: some numa janela estreita para não sair da tela (a função ainda não existe).
-                if root.modo-trabalho == 0 && root.width >= 1360px: BotaoCabecalho { texto: "Enviar para fábrica"; preenchido: true; habilitado: false; }
+                // 1456 px é a menor largura em que o cabeçalho cabe inteiro com o botão (medido no Xvfb).
+                if root.modo-trabalho == 0 && root.width >= 1456px: BotaoCabecalho { texto: "Enviar para fábrica"; preenchido: true; habilitado: false; }
             }
         }
 

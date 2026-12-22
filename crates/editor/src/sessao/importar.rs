@@ -262,7 +262,7 @@ impl PedidoDeImportacao {
     /// [`Sessao::aplicar_objeto_do_acervo_preparado`].
     pub fn preparar_objeto_do_acervo(
         self,
-        acervo: &acervo::Acervo,
+        acervo: &acervo::Acervos,
         id: &str,
         acomp: &Acompanhamento,
     ) -> Result<ObjetoDoAcervoPreparado, ErroImportar> {
@@ -617,7 +617,7 @@ impl Sessao {
     /// inserção o criou (se o mesmo arquivo já estava no projeto, ele fica).
     pub fn inserir_objeto_do_acervo(
         &mut self,
-        acervo: &acervo::Acervo,
+        acervo: &acervo::Acervos,
         id: &str,
         posicao: Option<PontoPlanta>,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
@@ -967,7 +967,8 @@ impl Sessao {
 
         // Assentada no piso (z mínimo do modelo = 0) e ao lado da obra existente, pela caixa
         // do próprio modelo (um glTF centrado na origem não invade a obra nem afunda no piso).
-        let obra = self.cena_da_obra().caixa();
+        // MEN-3: a obra inteira, com o que será demolido: o lugar não depende do item do menu.
+        let obra = self.cena_para_posicionar().caixa();
         let modelo_caixa = importacao.caixa_do_modelo();
         let posicao = if let Some(ponto) = posicao_pedida {
             let (cx, cy, base) = if modelo_caixa.e_vazia() {

@@ -647,3 +647,155 @@ class DownloadAutenticadoApiGitHub(CasoComPasta):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+MINIATURA_OBJETO = b"\xFF\xD8\xFFminiatura de teste"
+GLB_OBJETO = b"glTF" + b"\x00" * 60
+
+
+def manifesto_de_objetos(glb=GLB_OBJETO, com_miniatura=True, categoria="objeto"):
+    arquivos = [
+        {
+            "caminho": "objetos/vaso_01.glb",
+            "papel": "objeto",
+            "sha256": hashlib.sha256(glb).hexdigest(),
+            "bytes": len(glb),
+        }
+    ]
+    if com_miniatura:
+        arquivos.append(
+            {
+                "caminho": "objetos/vaso_01-miniatura.jpg",
+                "papel": "miniatura",
+                "sha256": hashlib.sha256(MINIATURA_OBJETO).hexdigest(),
+                "bytes": len(MINIATURA_OBJETO),
+            }
+        )
+    return {
+        "formato": 1,
+        "versao": "acervo-objetos-v1",
+        "itens": [
+            {
+                "id": "polyhaven/vaso_01",
+                "revisao": 1,
+                "nome": "Vaso",
+                "categoria": categoria,
+                "fonte": "Poly Haven",
+                "url": "https://polyhaven.com/a/vaso_01",
+                "autor": "Autor de teste",
+                "licenca": "CC0-1.0",
+                "obtido_em": "2026-12-20",
+                "arquivos": arquivos,
+                "alterado": "sem alteração",
+                "subcategoria": "decoracao",
+                "apoio": "bancada",
+                "medida_mm": [100.0, 100.0, 200.0],
+            }
+        ],
+    }
+
+
+class PacoteDeObjetos(CasoComPasta):
+    def setUp(self):
+        super().setUp()
+        self.destino_objetos = self.tmp / "acervo-objetos"
+
+    def rodar_objetos(self, manifesto, zip_caminho, pacote="objetos"):
+        release = self.tmp / "nao-existe.json"
+        return subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(SCRIPT),
+                "--pacote",
+                pacote,
+                "--zip",
+                str(zip_caminho),
+                "--manifesto",
+                str(manifesto),
+                "--release",
+                str(release),
+                "--destino",
+                str(self.destino_objetos),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def test_mensagem_sem_token_do_pacote_de_objetos_ensina_o_comando_com_pacote(self):
+        # Quem copia o comando da mensagem tem de instalar o pacote de objetos, não o principal.
+        modulo = carregar_modulo_script()
+        release = {
+            "url": "https://github.com/felipebosini-rgb/moveis-cad/releases/download/acervo-objetos-v1/acervo-objetos-v1.zip",
+            "versao": "acervo-objetos-v1",
+            "arquivo": "acervo-objetos-v1.zip",
+        }
+        mensagem = modulo.mensagem_sem_token(release, "objetos")
+        self.assertIn("baixar_pacote.py --pacote objetos --zip", mensagem)
+        principal = modulo.mensagem_sem_token(
+            {"url": URL_RELEASE_PADRAO, "versao": "acervo-v1", "arquivo": "acervo-v1.zip"}
+        )
+        self.assertIn("baixar_pacote.py --zip", principal)
+        self.assertNotIn("--pacote", principal)
+
+    def test_pacote_de_objetos_valido_e_instalado_na_pasta_dele(self):
+        manifesto = self.escrever_json("acervo.json", manifesto_de_objetos())
+        zip_caminho = self.escrever_zip(
+            [("objetos/vaso_01.glb", GLB_OBJETO), ("objetos/vaso_01-miniatura.jpg", MINIATURA_OBJETO)]
+        )
+        resultado = self.rodar_objetos(manifesto, zip_caminho)
+        self.assertEqual(resultado.returncode, 0, resultado.stderr)
+        self.assertEqual((self.destino_objetos / "objetos/vaso_01.glb").read_bytes(), GLB_OBJETO)
+        self.assertFalse((self.tmp / "acervo").exists())
+
+    def test_objeto_sem_miniatura_no_pacote_de_objetos_e_recusado(self):
+        manifesto = self.escrever_json("acervo.json", manifesto_de_objetos(com_miniatura=False))
+        zip_caminho = self.escrever_zip([("objetos/vaso_01.glb", GLB_OBJETO)])
+        self.afirmar_recusado(self.rodar_objetos(manifesto, zip_caminho), "miniatura")
+
+    def test_glb_de_mais_de_3_mib_no_pacote_de_objetos_e_recusado(self):
+        glb = b"glTF" + b"\x00" * (3 * 1024 * 1024)
+        manifesto = self.escrever_json("acervo.json", manifesto_de_objetos(glb=glb))
+        zip_caminho = self.escrever_zip(
+            [("objetos/vaso_01.glb", glb), ("objetos/vaso_01-miniatura.jpg", MINIATURA_OBJETO)]
+        )
+        self.afirmar_recusado(self.rodar_objetos(manifesto, zip_caminho), "3 MiB")
+
+    def test_categoria_que_nao_e_objeto_no_pacote_de_objetos_e_recusada(self):
+        manifesto = self.escrever_json("acervo.json", manifesto_de_objetos(categoria="madeira"))
+        zip_caminho = self.escrever_zip(
+            [("objetos/vaso_01.glb", GLB_OBJETO), ("objetos/vaso_01-miniatura.jpg", MINIATURA_OBJETO)]
+        )
+        self.afirmar_recusado(self.rodar_objetos(manifesto, zip_caminho), "só traz objetos")
+
+    def test_manifesto_de_objetos_no_pacote_principal_e_recusado(self):
+        manifesto = self.escrever_json("acervo.json", manifesto_de_objetos())
+        zip_caminho = self.escrever_zip(
+            [("objetos/vaso_01.glb", GLB_OBJETO), ("objetos/vaso_01-miniatura.jpg", MINIATURA_OBJETO)]
+        )
+        resultado = self.rodar_objetos(manifesto, zip_caminho, pacote="principal")
+        self.afirmar_recusado(resultado, "pacote de objetos")
+
+    def test_pacote_principal_continua_sem_exigir_miniatura(self):
+        manifesto = self.escrever_json("acervo.json", manifesto_base(caminho="objetos/vaso_01.glb"))
+        zip_caminho = self.escrever_zip([("objetos/vaso_01.glb", CONTEUDO)])
+        resultado = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(SCRIPT),
+                "--zip",
+                str(zip_caminho),
+                "--manifesto",
+                str(manifesto),
+                "--release",
+                str(self.tmp / "nao-existe.json"),
+                "--destino",
+                str(self.destino),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(resultado.returncode, 0, resultado.stderr)

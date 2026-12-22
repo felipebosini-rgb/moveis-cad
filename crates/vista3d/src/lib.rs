@@ -37,11 +37,13 @@ mod leitura;
 pub mod limite_de_malha;
 pub mod maquete;
 pub mod matematica;
+pub mod miniatura;
 pub mod montagem;
 mod obra;
 pub use obra::acrescentar_pisos_e_forros;
 pub mod quarentena;
 pub mod realista;
+pub mod reforma;
 pub mod simplificacao;
 
 pub use camera::{CameraVista, Raio, camera_isometrica, camera_isometrica_para, projetar_com};

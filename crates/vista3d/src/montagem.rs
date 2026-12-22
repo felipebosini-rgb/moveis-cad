@@ -9,7 +9,7 @@ use std::ops::Range;
 use modelo::Transformacao;
 
 use crate::cena::{CenaVista, MalhaMundo, ObjetoVista};
-use crate::matematica::{V3, distancia, relativo_f32};
+use crate::matematica::{V3, distancia, escalar, relativo_f32, somar};
 use crate::simplificacao::NiveisDaCena;
 
 /// Vértice de triângulo: posição relativa, normal da face, cor RGBA (sRGB, 0..255) e id.
@@ -177,7 +177,7 @@ pub fn para_cada_vertice_direto_do_intervalo(
         let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
         for k in o.malha.triangulos[i] {
             f(Vertice {
-                posicao: relativo_f32(o.malha.posicoes[k as usize], origem),
+                posicao: relativo_f32(posicao_do_canto_no_desenho(o, i, k), origem),
                 normal,
                 cor: o.malha.cores[i],
                 id: o.id,
@@ -224,13 +224,75 @@ pub fn para_cada_vertice_do_intervalo(
         let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
         for k in o.malha.triangulos[i] {
             f(Vertice {
-                posicao: relativo_f32(o.malha.posicoes[k as usize], origem),
+                posicao: relativo_f32(posicao_do_canto_no_desenho(o, i, k), origem),
                 normal,
                 cor: o.malha.cores[i],
                 id: o.id,
             });
         }
     });
+}
+
+/// O canto `k` do triângulo `i` do objeto, em mm no mundo, já com o afastamento do desenho
+/// ([`ObjetoVista::afastamento_do_desenho_mm`]) na direção da normal do triângulo. É o único ponto que monta
+/// a posição de vértice para a GPU a partir da malha: com afastamento 0 devolve a posição da malha, sem conta
+/// nenhuma (os bytes saem iguais aos de antes).
+pub fn posicao_do_canto_no_desenho(o: &ObjetoVista, i: usize, k: u32) -> V3 {
+    let p = o.malha.posicoes[k as usize];
+    if o.afastamento_do_desenho_mm == 0.0 {
+        return p;
+    }
+    let normal = o.malha.normal_do_triangulo(i);
+    somar(p, escalar(normal, o.afastamento_do_desenho_mm))
+}
+
+/// A cena como a BVH da luz indireta a enxerga: a mesma superfície que a rasterização monta. Cada objeto com
+/// afastamento do desenho ganha uma malha nova, com três cantos por triângulo, já afastados por
+/// [`posicao_do_canto_no_desenho`] (o mesmo ajudante dos vértices). Os demais objetos ficam como estão. Sem
+/// nenhum afastamento, devolve `None` (a cena serve como está). Só para a BVH: as arestas não são copiadas
+/// (a BVH não as lê) e a caixa é refeita.
+pub fn cena_do_desenho(cena: &CenaVista) -> Option<CenaVista> {
+    if cena
+        .objetos
+        .iter()
+        .all(|o| o.afastamento_do_desenho_mm == 0.0)
+    {
+        return None;
+    }
+    let objetos = cena
+        .objetos
+        .iter()
+        .map(|o| {
+            if o.afastamento_do_desenho_mm == 0.0 {
+                return o.clone();
+            }
+            let n = o.malha.triangulos.len();
+            let mut posicoes = Vec::with_capacity(3 * n);
+            let mut triangulos = Vec::with_capacity(n);
+            for i in 0..n {
+                let base = posicoes.len() as u32;
+                for k in o.malha.triangulos[i] {
+                    posicoes.push(posicao_do_canto_no_desenho(o, i, k));
+                }
+                triangulos.push([base, base + 1, base + 2]);
+            }
+            let mut copia = o.clone();
+            copia.malha.posicoes = posicoes;
+            copia.malha.triangulos = triangulos;
+            copia.malha.arestas = Vec::new();
+            // A cópia já leva o afastamento na malha: quem a ler não o aplica de novo.
+            copia.afastamento_do_desenho_mm = 0.0;
+            copia.caixa = copia.malha.caixa();
+            copia
+        })
+        .collect();
+    Some(CenaVista {
+        objetos,
+        aparencias: cena.aparencias.clone(),
+        texturas: cena.texturas.clone(),
+        dimensoes_dos_grupos: cena.dimensoes_dos_grupos.clone(),
+        malhas_base: cena.malhas_base.clone(),
+    })
 }
 
 /// Triângulos da cena inteira, relativos a `origem` (o renderizador monta bloco a bloco, com
@@ -608,5 +670,68 @@ mod testes {
             fatiado.push(v)
         });
         assert_eq!(fatiado, tudo);
+    }
+
+    /// MEN-C: a cópia para a BVH mantém os ids e a contagem de triângulos de cada objeto, com ou sem
+    /// afastamento. Mantém também as malhas-base: a decoração instanciada aponta para uma delas por
+    /// `instancia`, e a cópia não a tira dali.
+    #[test]
+    fn copia_para_a_bvh_mantem_ids_triangulos_e_malhas_base() {
+        let mut c = CenaVista::vazia();
+        let base = c.registrar_malha_base(MalhaMundo::caixa_orientada(
+            &Transformacao::identidade(),
+            100.0,
+            50.0,
+            18.0,
+            [10, 20, 30, 255],
+        ));
+        c.adicionar_instancia_decoracao(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "cadeira".into(),
+            base,
+            Transformacao::translacao(500.0, 0.0, 0.0),
+        );
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "parede a demolir".into(),
+            MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(0.0, 300.0, 0.0),
+                800.0,
+                100.0,
+                2700.0,
+                [200, 50, 50, 255],
+            ),
+        );
+        c.objetos[1].afastamento_do_desenho_mm = 2.0;
+        c.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "caixa sem afastamento".into(),
+            MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(0.0, -300.0, 0.0),
+                400.0,
+                400.0,
+                400.0,
+                [5, 6, 7, 255],
+            ),
+        );
+        let copia = cena_do_desenho(&c).expect("há um objeto com afastamento");
+        assert_eq!(copia.objetos.len(), c.objetos.len());
+        for (o, k) in c.objetos.iter().zip(&copia.objetos) {
+            assert_eq!(o.id, k.id, "{}", o.nome);
+            assert_eq!(
+                o.malha.triangulos.len(),
+                k.malha.triangulos.len(),
+                "{}",
+                o.nome
+            );
+        }
+        assert_eq!(copia.malhas_base.len(), c.malhas_base.len());
+        let instancias: Vec<u32> = copia
+            .objetos
+            .iter()
+            .filter_map(|o| o.instancia.as_ref().map(|i| i.base))
+            .collect();
+        assert_eq!(instancias, vec![base]);
+        assert!(copia.malhas_base.get(base as usize).is_some());
     }
 }

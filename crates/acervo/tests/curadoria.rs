@@ -735,3 +735,69 @@ fn medir_pasta_instalada_devolve_a_mesma_medida_do_manifesto() {
         vec![("polyhaven/mesa_teste".to_string(), [800.0, 500.0, 450.0])]
     );
 }
+
+#[test]
+fn miniatura_de_objeto_entra_no_pacote_de_objetos_com_o_nome_do_codigo() {
+    let raiz = TempDir::new().expect("pasta temporária");
+    let entrada = entrada_de_objeto(raiz.path(), &glb_com_caixa(0.8, 0.45, 0.5));
+    png_pequeno(&entrada.join("polyhaven__mesa_teste/miniatura.png"));
+    let mut lista = lista_de_objeto("objeto", json!({"subcategoria": "mesa", "apoio": "chao"}));
+    lista["versao"] = json!("acervo-objetos-v1");
+    let lista = escrever_lista(raiz.path(), &lista);
+    let resumo = curar_em(raiz.path(), "saida", &lista, &entrada).expect("a curadoria roda");
+    let item = &resumo.manifesto.itens[0];
+    let miniatura = item
+        .arquivos
+        .iter()
+        .find(|a| a.papel == acervo::Papel::Miniatura)
+        .expect("a miniatura do objeto entra no pacote");
+    assert_eq!(miniatura.caminho, "objetos/mesa_teste-miniatura.png");
+    assert!(
+        raiz.path()
+            .join("saida/objetos/mesa_teste-miniatura.png")
+            .is_file()
+    );
+}
+
+#[test]
+fn objeto_sem_miniatura_no_pacote_de_objetos_e_recusado_antes_de_gravar() {
+    let raiz = TempDir::new().expect("pasta temporária");
+    let entrada = entrada_de_objeto(raiz.path(), &glb_com_caixa(0.8, 0.45, 0.5));
+    let mut lista = lista_de_objeto("objeto", json!({"subcategoria": "mesa", "apoio": "chao"}));
+    lista["versao"] = json!("acervo-objetos-v1");
+    let lista = escrever_lista(raiz.path(), &lista);
+    let erro = curar_em(raiz.path(), "saida", &lista, &entrada).expect_err("sem miniatura, recusa");
+    assert!(erro.to_string().contains("miniatura"), "{erro}");
+    assert!(!raiz.path().join("saida/acervo.json").exists());
+}
+
+#[test]
+fn miniatura_que_nao_e_imagem_e_recusada() {
+    let raiz = TempDir::new().expect("pasta temporária");
+    let entrada = entrada_de_objeto(raiz.path(), &glb_com_caixa(0.8, 0.45, 0.5));
+    fs::write(
+        entrada.join("polyhaven__mesa_teste/miniatura.jpg"),
+        b"\xFF\xD8\xFFisto nao e uma imagem",
+    )
+    .expect("grava a miniatura falsa");
+    let mut lista = lista_de_objeto("objeto", json!({"subcategoria": "mesa", "apoio": "chao"}));
+    lista["versao"] = json!("acervo-objetos-v1");
+    let lista = escrever_lista(raiz.path(), &lista);
+    let erro = curar_em(raiz.path(), "saida", &lista, &entrada).expect_err("imagem ilegível");
+    assert!(erro.to_string().contains("ilegível"), "{erro}");
+}
+
+#[test]
+fn laudo_do_preparar_objeto_na_pasta_do_item_nao_e_recusado() {
+    // A pasta de saída de `preparar-objeto` (objeto, miniatura e laudo.json) serve direto de entrada.
+    let raiz = TempDir::new().expect("pasta temporária");
+    let entrada = entrada_de_objeto(raiz.path(), &glb_com_caixa(0.8, 0.45, 0.5));
+    png_pequeno(&entrada.join("polyhaven__mesa_teste/miniatura.png"));
+    fs::write(entrada.join("polyhaven__mesa_teste/laudo.json"), b"{}\n").expect("grava o laudo");
+    let mut lista = lista_de_objeto("objeto", json!({"subcategoria": "mesa", "apoio": "chao"}));
+    lista["versao"] = json!("acervo-objetos-v1");
+    let lista = escrever_lista(raiz.path(), &lista);
+    let resumo = curar_em(raiz.path(), "saida", &lista, &entrada).expect("a curadoria roda");
+    assert_eq!(resumo.manifesto.itens.len(), 1);
+    assert!(!raiz.path().join("saida/objetos/laudo.json").exists());
+}

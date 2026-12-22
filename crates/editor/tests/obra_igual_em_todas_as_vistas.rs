@@ -79,10 +79,10 @@ const ESCADA_INICIO: [f64; 2] = [4000.0, -3000.0];
 const ESCADA_GRAUS: f64 = 60.0;
 const ESCADA_COMPRIMENTO: f64 = 2600.0;
 const ESCADA_LARGURA: f64 = 1000.0;
-/// Topo da escada no 3D. São 16 espelhos e 15 pisos (`degraus: 16`): o último espelho sobe do 15.º
-/// piso (15 x 175 = 2625) até a laje de chegada, que é outro objeto. Então o degrau acaba em
-/// 2800 x 15 / 16, e não em 2800. O IFC segue outra conta: é um prisma cheio com a altura do desnível
-/// (`ifc/src/arquitetura.rs`, `escadas`), e fica em `COTA_SUPERIOR`.
+/// Topo da escada no 3D e no IFC. São 16 espelhos e 15 pisos (`degraus: 16`, reta): o topo do último
+/// piso fica em 15 x 175 = 2625. O último espelho sobe até a laje de chegada, que é outro objeto. Por
+/// isso o topo é 2800 x 15 / 16, e não 2800. O IFC desenha um sólido por piso (PR 3, A/B), então
+/// tem o mesmo topo que o 3D.
 const ESCADA_TOPO_3D: f64 = COTA_SUPERIOR * 15.0 / 16.0;
 
 /// O móvel: a origem dele está em (`MOVEL_X`, `MOVEL_Y`), girado 90 graus, a 300 mm do piso.
@@ -408,7 +408,7 @@ fn esperados() -> HashMap<&'static str, Esperado> {
                 fim_da_escada(),
                 ESCADA_LARGURA,
             )),
-            z: [0.0, COTA_SUPERIOR],
+            z: [0.0, ESCADA_TOPO_3D],
         },
     );
     mapa.insert(
@@ -1058,12 +1058,7 @@ fn obra_girada_e_fora_do_zero_ocupa_o_mesmo_lugar_em_todas_as_vistas() {
     for (nome, caixa) in caixas_3d {
         match caixa {
             Some(c) => {
-                let mut esperada = esperado[nome].seis();
-                if nome == "escada" {
-                    // `zmax` (índice 5): o topo do degrau, não o do prisma do IFC (ver ESCADA_TOPO_3D).
-                    esperada[5] = ESCADA_TOPO_3D;
-                }
-                conferir(&mut erros, nome, "3D", &c, &esperada);
+                conferir(&mut erros, nome, "3D", &c, &esperado[nome].seis());
             }
             None => erros.push(format!("{nome}: a cena 3D não tem o objeto")),
         }
@@ -1178,8 +1173,8 @@ fn obra_girada_e_fora_do_zero_ocupa_o_mesmo_lugar_em_todas_as_vistas() {
 
     // Escada: o corte sai ao longo da corrida (uma linha perpendicular não corta a escada: a
     // vista só desenha o que tem comprimento sobre a linha). Conferido: o trecho que a escada ocupa
-    // na corrida. A altura do corte não é conferida aqui: é o erro conhecido I6 (PR 3). A altura da
-    // escada é conferida no 3D e no IFC (ver `esperados`).
+    // na corrida, e a altura: do piso de saída até a cota de chegada (I6, PR 3: o último espelho
+    // chega em 2800, como no corte de degraus).
     let fim = fim_da_escada();
     let comp = (fim[0] - ESCADA_INICIO[0]).hypot(fim[1] - ESCADA_INICIO[1]);
     let v = corte(p, meio_de(ESCADA_INICIO, fim), dir_de(ESCADA_GRAUS));
@@ -1194,13 +1189,22 @@ fn obra_girada_e_fora_do_zero_ocupa_o_mesmo_lugar_em_todas_as_vistas() {
         ],
     );
     match escada_no_corte {
-        Some(c) => conferir(
-            &mut erros,
-            "escada",
-            "corte (só a corrida, I6)",
-            &[c[0], c[2]],
-            &[MEIA_LINHA - comp / 2.0, MEIA_LINHA + comp / 2.0],
-        ),
+        Some(c) => {
+            conferir(
+                &mut erros,
+                "escada",
+                "corte (corrida)",
+                &[c[0], c[2]],
+                &[MEIA_LINHA - comp / 2.0, MEIA_LINHA + comp / 2.0],
+            );
+            conferir(
+                &mut erros,
+                "escada",
+                "corte (altura)",
+                &[c[1], c[3]],
+                &[0.0, COTA_SUPERIOR],
+            );
+        }
         None => erros.push("escada em corte: a camada da escada não desenha nada".into()),
     }
 
@@ -1227,6 +1231,658 @@ fn obra_girada_e_fora_do_zero_ocupa_o_mesmo_lugar_em_todas_as_vistas() {
     assert!(
         erros.is_empty(),
         "{} divergência(s) entre as vistas:\n{}",
+        erros.len(),
+        erros.join("\n")
+    );
+}
+
+// ---- Escadas em L, U e rampa, retas e giradas (PR 3, B) ------------------------------------------
+
+/// Uma escada de teste, com o que cada vista tem de dar. Os números saem da conta à mão, em
+/// coordenadas do próprio projeto (já giradas e deslocadas nos casos que pedem).
+struct EscadaEsperada {
+    nome: &'static str,
+    caminho: CaminhoDaEscada,
+    degraus: u32,
+    tipo: TipoDeEscada,
+    /// Cota do nível de chegada (o de saída é 0).
+    cota_superior: f64,
+    /// Caixa em planta `[xmin, ymin, xmax, ymax]` do que a escada ocupa.
+    xy: [f64; 4],
+    /// Cota mínima e máxima de cada objeto no 3D e no IFC.
+    z: [f64; 2],
+    /// Cada piso: o ponto do meio da aresta de frente (na linha do eixo) e a cota do topo.
+    pisos: Vec<([f64; 2], f64)>,
+    /// Contorno do patamar (vazio se a escada não tem) e a cota dele.
+    patamar: Option<(Vec<[f64; 2]>, f64)>,
+    /// Pontos que o corte tem de pôr na horizontal, além dos pisos: (ponto da planta, cota, meia
+    /// largura no corte). Com meia largura 0 é um vértice (o perfil da rampa); com meia largura, é o
+    /// canto de um lance de frente, a `meia` de cada lado do centro dele.
+    no_corte: Vec<([f64; 2], f64, f64)>,
+    /// Onde o corte corta a escada: o meio da linha e a direção.
+    corte: ([f64; 2], [f64; 2]),
+    /// Tipo de IFC (`PredefinedType`) que a escada tem de sair.
+    predefinido: &'static str,
+}
+
+/// Rotação de `graus` em torno da origem, e depois o deslocamento `off`.
+fn girar_e_deslocar(p: [f64; 2], graus: f64, off: [f64; 2]) -> [f64; 2] {
+    let (sin, cos) = graus.to_radians().sin_cos();
+    [
+        off[0] + cos * p[0] - sin * p[1],
+        off[1] + sin * p[0] + cos * p[1],
+    ]
+}
+
+/// Os casos: reta, L com patamar igual à largura, L com patamar maior, L que vira para a direita,
+/// U com começo e fim alinhados, rampa em L e um L girado e fora do zero. Os pisos de cada lance são
+/// o comprimento útil dele dividido pela quantidade de pisos (n - 2 em L e U, n - 1 na reta).
+fn casos_de_escada() -> Vec<EscadaEsperada> {
+    let p = |x: f64, y: f64| PontoPlanta::novo(x, y);
+    let pontos_de_l_w = |f: &dyn Fn([f64; 2]) -> [f64; 2]| -> Vec<[f64; 2]> {
+        // Os vértices das peças do L de patamar igual à largura, para a caixa em planta.
+        [
+            [0.0, -500.0],
+            [2500.0, -500.0],
+            [2500.0, 500.0],
+            [0.0, 500.0],
+            [3500.0, -500.0],
+            [3500.0, 500.0],
+            [3500.0, 3000.0],
+            [2500.0, 3000.0],
+        ]
+        .iter()
+        .map(|q| f(*q))
+        .collect()
+    };
+    let caixa = |pts: &[[f64; 2]]| {
+        let mut b = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for q in pts {
+            b[0] = b[0].min(q[0]);
+            b[1] = b[1].min(q[1]);
+            b[2] = b[2].max(q[0]);
+            b[3] = b[3].max(q[1]);
+        }
+        b
+    };
+    let identidade = |q: [f64; 2]| q;
+    // L com patamar igual à largura: lances de 2500 úteis, 8 pisos cada (18 espelhos, 160 de espelho).
+    let piso_l = 2500.0 / 8.0;
+    let pisos_l_w: Vec<([f64; 2], f64)> = (1..=8)
+        .map(|k| ([piso_l * f64::from(k), 0.0], 160.0 * f64::from(k)))
+        .chain((1..=8).map(|k| {
+            (
+                [3000.0, 500.0 + piso_l * f64::from(k)],
+                1440.0 + 160.0 * f64::from(k),
+            )
+        }))
+        .collect();
+    let patamar_l_w = vec![
+        [2500.0, -500.0],
+        [3500.0, -500.0],
+        [3500.0, 500.0],
+        [2500.0, 500.0],
+    ];
+    let l_w = EscadaEsperada {
+        nome: "L com patamar igual à largura",
+        caminho: CaminhoDaEscada::EmL {
+            inicio: p(0.0, 0.0),
+            canto: p(3000.0, 0.0),
+            fim: p(3000.0, 3000.0),
+            patamar: 1000.0,
+        },
+        degraus: 18,
+        tipo: TipoDeEscada::Escada,
+        cota_superior: 2880.0,
+        xy: caixa(&pontos_de_l_w(&identidade)),
+        z: [0.0, 2720.0],
+        pisos: pisos_l_w.clone(),
+        patamar: Some((patamar_l_w.clone(), 1440.0)),
+        corte: ([0.0, 0.0], [1.0, 0.0]),
+        no_corte: Vec::new(),
+        predefinido: "QUARTER_TURN_STAIR",
+    };
+
+    // L com patamar maior que a largura (1400): lances de 2300 úteis, 8 pisos cada.
+    let piso_p = 2300.0 / 8.0;
+    let pisos_p: Vec<([f64; 2], f64)> = (1..=8)
+        .map(|k| ([piso_p * f64::from(k), 0.0], 160.0 * f64::from(k)))
+        .chain((1..=8).map(|k| {
+            (
+                [3000.0, 700.0 + piso_p * f64::from(k)],
+                1440.0 + 160.0 * f64::from(k),
+            )
+        }))
+        .collect();
+    let patamar_p = vec![
+        [2300.0, -500.0],
+        [3500.0, -500.0],
+        [3500.0, 700.0],
+        [2500.0, 700.0],
+        [2500.0, 500.0],
+        [2300.0, 500.0],
+    ];
+    let l_p = EscadaEsperada {
+        nome: "L com patamar maior que a largura",
+        caminho: CaminhoDaEscada::EmL {
+            inicio: p(0.0, 0.0),
+            canto: p(3000.0, 0.0),
+            fim: p(3000.0, 3000.0),
+            patamar: 1400.0,
+        },
+        degraus: 18,
+        tipo: TipoDeEscada::Escada,
+        cota_superior: 2880.0,
+        xy: caixa(&[
+            [0.0, -500.0],
+            [2300.0, -500.0],
+            [3500.0, 3000.0],
+            [2500.0, 3000.0],
+            [0.0, 500.0],
+            [3500.0, 700.0],
+        ]),
+        z: [0.0, 2720.0],
+        pisos: pisos_p,
+        patamar: Some((patamar_p, 1440.0)),
+        corte: ([0.0, 0.0], [1.0, 0.0]),
+        no_corte: Vec::new(),
+        predefinido: "QUARTER_TURN_STAIR",
+    };
+
+    // L que vira para a direita: é o L de cima espelhado em y.
+    let pisos_d: Vec<([f64; 2], f64)> = (1..=8)
+        .map(|k| ([piso_l * f64::from(k), 0.0], 160.0 * f64::from(k)))
+        .chain((1..=8).map(|k| {
+            (
+                [3000.0, -500.0 - piso_l * f64::from(k)],
+                1440.0 + 160.0 * f64::from(k),
+            )
+        }))
+        .collect();
+    let l_d = EscadaEsperada {
+        nome: "L que vira à direita",
+        caminho: CaminhoDaEscada::EmL {
+            inicio: p(0.0, 0.0),
+            canto: p(3000.0, 0.0),
+            fim: p(3000.0, -3000.0),
+            patamar: 1000.0,
+        },
+        degraus: 18,
+        tipo: TipoDeEscada::Escada,
+        cota_superior: 2880.0,
+        xy: caixa(&[
+            [0.0, -500.0],
+            [2500.0, -500.0],
+            [3500.0, -500.0],
+            [3500.0, -3000.0],
+            [2500.0, -3000.0],
+            [0.0, 500.0],
+            [3500.0, 500.0],
+        ]),
+        z: [0.0, 2720.0],
+        pisos: pisos_d,
+        patamar: Some((
+            vec![
+                [2500.0, -500.0],
+                [3500.0, -500.0],
+                [3500.0, 500.0],
+                [2500.0, 500.0],
+            ],
+            1440.0,
+        )),
+        corte: ([0.0, 0.0], [1.0, 0.0]),
+        no_corte: Vec::new(),
+        predefinido: "QUARTER_TURN_STAIR",
+    };
+
+    // U com começo e fim alinhados: os lances sobem em y, 1000 mm de vão entre eles.
+    let pisos_u: Vec<([f64; 2], f64)> = (1..=8)
+        .map(|k| ([0.0, piso_l * f64::from(k)], 160.0 * f64::from(k)))
+        .chain((1..=8).map(|k| {
+            (
+                [1000.0, 2500.0 - piso_l * f64::from(k)],
+                1440.0 + 160.0 * f64::from(k),
+            )
+        }))
+        .collect();
+    let u = EscadaEsperada {
+        nome: "U com começo e fim alinhados",
+        caminho: CaminhoDaEscada::EmU {
+            inicio: p(0.0, 0.0),
+            canto1: p(0.0, 3000.0),
+            canto2: p(1000.0, 3000.0),
+            fim: p(1000.0, 0.0),
+            patamar: 1000.0,
+        },
+        degraus: 18,
+        tipo: TipoDeEscada::Escada,
+        cota_superior: 2880.0,
+        xy: [-500.0, 0.0, 1500.0, 3500.0],
+        z: [0.0, 2720.0],
+        pisos: pisos_u,
+        patamar: Some((
+            vec![
+                [-500.0, 2500.0],
+                [1500.0, 2500.0],
+                [1500.0, 3500.0],
+                [-500.0, 3500.0],
+            ],
+            1440.0,
+        )),
+        corte: ([0.0, 0.0], [1.0, 0.0]),
+        no_corte: Vec::new(),
+        predefinido: "HALF_TURN_STAIR",
+    };
+
+    // Rampa em L: sobe nos lances (0 a 1440 e 1440 a 2880), com o patamar plano em 1440. Não tem
+    // degrau. O 3D e o IFC vão 150 abaixo do piso de cada lance (z mínimo de -150).
+    let rampa = EscadaEsperada {
+        nome: "rampa em L",
+        caminho: CaminhoDaEscada::EmL {
+            inicio: p(0.0, 0.0),
+            canto: p(3000.0, 0.0),
+            fim: p(3000.0, 3000.0),
+            patamar: 1000.0,
+        },
+        degraus: 18,
+        tipo: TipoDeEscada::Rampa,
+        cota_superior: 2880.0,
+        xy: [0.0, -500.0, 3500.0, 3000.0],
+        z: [-150.0, 2880.0],
+        pisos: Vec::new(),
+        patamar: Some((
+            vec![
+                [2500.0, -500.0],
+                [3500.0, -500.0],
+                [3500.0, 500.0],
+                [2500.0, 500.0],
+            ],
+            1440.0,
+        )),
+        // Lance 1 de perfil: começo em (0, 0) a 0 e fim em (2500, 0) a 1440. Lance 2 de frente, com o
+        // centro em x = 3000 e meia largura de 500 (o lance é perpendicular ao corte).
+        no_corte: vec![
+            ([0.0, 0.0], 0.0, 0.0),
+            ([2500.0, 0.0], 1440.0, 0.0),
+            ([3000.0, 1750.0], 1440.0, 500.0),
+            ([3000.0, 1750.0], 2880.0, 500.0),
+        ],
+        corte: ([0.0, 0.0], [1.0, 0.0]),
+        predefinido: "QUARTER_TURN_RAMP",
+    };
+
+    // Reta de 2800 com 16 espelhos (175): 15 pisos de 186,7. O último piso fica em 2625.
+    let piso_r = 2800.0 / 15.0;
+    let reta = EscadaEsperada {
+        nome: "reta",
+        caminho: CaminhoDaEscada::Reta {
+            inicio: p(0.0, 0.0),
+            fim: p(2800.0, 0.0),
+        },
+        degraus: 16,
+        tipo: TipoDeEscada::Escada,
+        cota_superior: 2800.0,
+        xy: [0.0, -500.0, 2800.0, 500.0],
+        z: [0.0, 2625.0],
+        pisos: (1..=15)
+            .map(|k| ([piso_r * f64::from(k), 0.0], 175.0 * f64::from(k)))
+            .collect(),
+        patamar: None,
+        corte: ([0.0, 0.0], [1.0, 0.0]),
+        no_corte: Vec::new(),
+        predefinido: "STRAIGHT_RUN_STAIR",
+    };
+
+    // O L de patamar igual à largura girado 30 graus e deslocado (5000, -2000).
+    let off = [5000.0, -2000.0];
+    let g = 30.0;
+    let t = |q: [f64; 2]| girar_e_deslocar(q, g, off);
+    let l_girado = EscadaEsperada {
+        nome: "L girado e fora do zero",
+        caminho: CaminhoDaEscada::EmL {
+            inicio: p(t([0.0, 0.0])[0], t([0.0, 0.0])[1]),
+            canto: p(t([3000.0, 0.0])[0], t([3000.0, 0.0])[1]),
+            fim: p(t([3000.0, 3000.0])[0], t([3000.0, 3000.0])[1]),
+            patamar: 1000.0,
+        },
+        degraus: 18,
+        tipo: TipoDeEscada::Escada,
+        cota_superior: 2880.0,
+        xy: caixa(&pontos_de_l_w(&t)),
+        z: [0.0, 2720.0],
+        pisos: pisos_l_w.iter().map(|(q, z)| (t(*q), *z)).collect(),
+        patamar: Some((patamar_l_w.iter().map(|q| t(*q)).collect(), 1440.0)),
+        corte: (t([0.0, 0.0]), [g.to_radians().cos(), g.to_radians().sin()]),
+        no_corte: Vec::new(),
+        predefinido: "QUARTER_TURN_STAIR",
+    };
+
+    vec![reta, l_w, l_p, l_d, u, rampa, l_girado]
+}
+
+/// Confere uma escada nas quatro vistas e junta as diferenças em `erros`.
+fn conferir_escada(caso: &EscadaEsperada, erros: &mut Vec<String>) {
+    let nome = caso.nome;
+    let mut projeto = Projeto::novo("Escada de caso");
+    let ((terreo, escada), _) = projeto
+        .transacao("Montar", |tx| {
+            let terreo = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let superior = tx.inserir(Nivel {
+                nome: "Superior".into(),
+                elevacao: caso.cota_superior,
+                pe_direito: 2600.0,
+                ordem: 1,
+                etiquetas: vec![],
+            });
+            let escada = tx.inserir(Escada {
+                nivel_saida: terreo,
+                nivel_chegada: superior,
+                caminho: caso.caminho.clone(),
+                largura: 1000.0,
+                degraus: caso.degraus,
+                tipo: caso.tipo,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            Ok((terreo, escada))
+        })
+        .expect("montar");
+    let uuid = escada.uuid();
+    let p = &projeto;
+
+    // ---- Planta: a caixa, uma linha por piso e o contorno do patamar.
+    let planta = gerar_planta(p, Escopo::Nivel(Some(terreo)), &ParametrosVista::default());
+    let do_objeto = |v: &Vista, e: &modelo::Entidade2D| v.origens.get(&e.id) == Some(&uuid);
+    // A caixa é a da escada (camada ESCADA). A linha de corte de 1500 (camada EIXO) passa 60 de
+    // cada lado da escada, e não é o corpo dela.
+    let mut caixa: Option<[f64; 4]> = None;
+    for e in planta
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == camadas::ESCADA && do_objeto(&planta, e))
+    {
+        let Some(c) = envolver_entidade(e) else {
+            continue;
+        };
+        let b = [c.min.x, c.min.y, c.max.x, c.max.y];
+        caixa = Some(match caixa {
+            None => b,
+            Some(a) => [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ],
+        });
+    }
+    match caixa {
+        Some(c) => conferir(erros, nome, "planta", &c, &caso.xy),
+        None => erros.push(format!("{nome}: a planta não desenha a escada")),
+    }
+    // Os segmentos da escada na planta: as linhas de degrau e as arestas das polilinhas. Cada piso
+    // tem de ter uma aresta que passa pelo ponto dele no eixo. O último degrau de um lance que acaba no
+    // patamar é a aresta do patamar (MEN-5), que pode ser mais longa que o degrau: passa por ele também.
+    let mut segmentos: Vec<((f64, f64), (f64, f64))> = Vec::new();
+    for e in planta
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == camadas::ESCADA && do_objeto(&planta, e))
+    {
+        match &e.forma {
+            modelo::Forma2D::Linha(l) => {
+                segmentos.push(((l.inicio.x, l.inicio.y), (l.fim.x, l.fim.y)));
+            }
+            modelo::Forma2D::Polilinha(pl) => {
+                let v: Vec<(f64, f64)> = pl.vertices.iter().map(|q| (q.x, q.y)).collect();
+                for i in 0..v.len().saturating_sub(1) {
+                    segmentos.push((v[i], v[i + 1]));
+                }
+                if pl.fechada && v.len() > 2 {
+                    segmentos.push((v[v.len() - 1], v[0]));
+                }
+            }
+            _ => {}
+        }
+    }
+    let dist_ao_segmento = |q: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+        let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+        let den = ex * ex + ey * ey;
+        let t = if den > 0.0 {
+            (((q.0 - a.0) * ex + (q.1 - a.1) * ey) / den).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (q.0 - a.0 - ex * t).hypot(q.1 - a.1 - ey * t)
+    };
+    for ([x, y], _) in &caso.pisos {
+        if !segmentos
+            .iter()
+            .any(|&(a, b)| dist_ao_segmento((*x, *y), a, b) <= TOL)
+        {
+            erros.push(format!(
+                "{nome}: a planta não tem o piso em ({x:.1}, {y:.1})"
+            ));
+        }
+    }
+    if let Some((contorno, _)) = &caso.patamar {
+        let vertices: Vec<(f64, f64)> = planta
+            .documento
+            .modelo
+            .iter()
+            .filter(|e| e.comuns.camada == camadas::ESCADA && do_objeto(&planta, e))
+            .flat_map(|e| match &e.forma {
+                modelo::Forma2D::Polilinha(pl) => {
+                    pl.vertices.iter().map(|v| (v.x, v.y)).collect::<Vec<_>>()
+                }
+                _ => Vec::new(),
+            })
+            .collect();
+        for [x, y] in contorno {
+            if !vertices
+                .iter()
+                .any(|(vx, vy)| (vx - x).abs() <= TOL && (vy - y).abs() <= TOL)
+            {
+                erros.push(format!(
+                    "{nome}: a planta não tem a quina do patamar ({x:.1}, {y:.1})"
+                ));
+            }
+        }
+    }
+
+    // ---- Corte: as cotas dos pisos e do patamar aparecem nas linhas da escada.
+    let (meio, dir) = caso.corte;
+    let vista_corte = corte(p, meio, dir);
+    let mut cotas: Vec<f64> = Vec::new();
+    // O projeto de cada caso tem uma escada só, então a camada inteira é dela.
+    for e in vista_corte
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == camadas::ESCADA)
+    {
+        match &e.forma {
+            modelo::Forma2D::Polilinha(pl) => cotas.extend(pl.vertices.iter().map(|v| v.y)),
+            modelo::Forma2D::Linha(l) => {
+                cotas.push(l.inicio.y);
+                cotas.push(l.fim.y);
+            }
+            _ => {}
+        }
+    }
+    let mut niveis: Vec<f64> = caso.pisos.iter().map(|(_, z)| *z).collect();
+    if let Some((_, z)) = caso.patamar {
+        niveis.push(z);
+        if caso.tipo == TipoDeEscada::Escada {
+            niveis.push(z - 150.0);
+        }
+    }
+    if caso.tipo == TipoDeEscada::Rampa {
+        niveis.push(caso.z[1]);
+    }
+    for z in niveis {
+        if !cotas.iter().any(|c| (c - z).abs() <= TOL) {
+            erros.push(format!("{nome}: o corte não tem a cota {z:.1}"));
+        }
+    }
+
+    // ---- Corte: a posição horizontal. Cada piso, a quina do patamar e os pontos `no_corte` têm de cair
+    // no x que a conta dá: a projeção sobre a linha de corte, contada do começo dela (IMP-4).
+    let (inicio_corte, _) = linha_de_corte(meio, dir);
+    let x_do_corte =
+        |q: [f64; 2]| (q[0] - inicio_corte.x) * dir[0] + (q[1] - inicio_corte.y) * dir[1];
+    let mut vertices_corte: Vec<(f64, f64)> = Vec::new();
+    let mut meios_corte: Vec<(f64, f64)> = Vec::new();
+    for e in vista_corte
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == camadas::ESCADA)
+    {
+        match &e.forma {
+            modelo::Forma2D::Polilinha(pl) => {
+                vertices_corte.extend(pl.vertices.iter().map(|v| (v.x, v.y)));
+            }
+            modelo::Forma2D::Linha(l) => {
+                vertices_corte.push((l.inicio.x, l.inicio.y));
+                vertices_corte.push((l.fim.x, l.fim.y));
+                meios_corte.push(((l.inicio.x + l.fim.x) / 2.0, (l.inicio.y + l.fim.y) / 2.0));
+            }
+            _ => {}
+        }
+    }
+    let tem_no_corte = |x: f64, z: f64| {
+        let perto_de = |&(vx, vz): &(f64, f64)| (vx - x).abs() <= TOL && (vz - z).abs() <= TOL;
+        vertices_corte.iter().any(perto_de) || meios_corte.iter().any(perto_de)
+    };
+    for ([x, y], z) in &caso.pisos {
+        let xc = x_do_corte([*x, *y]);
+        if !tem_no_corte(xc, *z) {
+            erros.push(format!(
+                "{nome}: o corte não põe o piso em x {xc:.1} na cota {z:.1}"
+            ));
+        }
+    }
+    if let Some((contorno, z)) = &caso.patamar {
+        let xs: Vec<f64> = contorno.iter().map(|q| x_do_corte(*q)).collect();
+        let x0 = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let x1 = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        for x in [x0, x1] {
+            if !tem_no_corte(x, *z) {
+                erros.push(format!(
+                    "{nome}: o corte não põe a quina do patamar em x {x:.1} na cota {z:.1}"
+                ));
+            }
+        }
+    }
+    for (q, z, meia) in &caso.no_corte {
+        let xc = x_do_corte(*q);
+        let xs = if *meia > 0.0 {
+            vec![xc - meia, xc + meia]
+        } else {
+            vec![xc]
+        };
+        for x in xs {
+            if !tem_no_corte(x, *z) {
+                erros.push(format!(
+                    "{nome}: o corte não põe o ponto em x {x:.1} na cota {z:.1}"
+                ));
+            }
+        }
+    }
+
+    // ---- 3D: a caixa, a quina de cada piso e a do patamar.
+    let cena = CenaVista::montar(p, &CenasImportadas::new());
+    match caixa_3d(
+        &cena,
+        |r| matches!(r, ReferenciaObjeto::Escada { escada: e } if *e == escada),
+    ) {
+        Some(c) => conferir(
+            erros,
+            nome,
+            "3D",
+            &c,
+            &[
+                caso.xy[0], caso.xy[1], caso.z[0], caso.xy[2], caso.xy[3], caso.z[1],
+            ],
+        ),
+        None => erros.push(format!("{nome}: a cena 3D não tem a escada")),
+    }
+    if let Some(obj) = cena
+        .objetos
+        .iter()
+        .find(|o| matches!(o.referencia, ReferenciaObjeto::Escada { escada: e } if e == escada))
+    {
+        let vs = &obj.malha.posicoes;
+        let meia = 500.0;
+        for ([x, y], z) in &caso.pisos {
+            // A quina do piso: a 500 do eixo, na aresta de frente, no topo dele.
+            let achou = vs.iter().any(|v| {
+                (v[2] - z).abs() <= TOL
+                    && (((v[0] - x).powi(2) + (v[1] - y).powi(2)).sqrt() - meia).abs() <= TOL
+            });
+            if !achou {
+                erros.push(format!(
+                    "{nome}: o 3D não tem a quina do piso em ({x:.1}, {y:.1}) a {z:.1}"
+                ));
+            }
+        }
+        if let Some((contorno, z)) = &caso.patamar {
+            for [x, y] in contorno {
+                let no_topo = vs.iter().any(|v| {
+                    (v[0] - x).abs() <= TOL && (v[1] - y).abs() <= TOL && (v[2] - z).abs() <= TOL
+                });
+                if !no_topo {
+                    erros.push(format!(
+                        "{nome}: o 3D não tem a quina do patamar ({x:.1}, {y:.1})"
+                    ));
+                }
+            }
+        }
+    }
+
+    // ---- IFC: a caixa do produto e o tipo predefinido (STRAIGHT_RUN, QUARTER_TURN ou HALF_TURN).
+    let texto = texto_ifc(p);
+    let step = Step::ler(&texto);
+    match step.caixa_do_produto(&guid(uuid)) {
+        Some(c) => conferir(
+            erros,
+            nome,
+            "IFC",
+            &c,
+            &[
+                caso.xy[0], caso.xy[1], caso.z[0], caso.xy[2], caso.xy[3], caso.z[1],
+            ],
+        ),
+        None => erros.push(format!("{nome}: o IFC não tem o produto")),
+    }
+    if !texto.contains(caso.predefinido) {
+        erros.push(format!("{nome}: o IFC não tem o tipo {}", caso.predefinido));
+    }
+}
+
+/// Cada caso de escada bate nas quatro vistas, com a conta feita à mão.
+#[test]
+fn escadas_em_l_u_rampa_e_girada_batem_em_todas_as_vistas() {
+    let mut erros: Vec<String> = Vec::new();
+    for caso in casos_de_escada() {
+        conferir_escada(&caso, &mut erros);
+    }
+    assert!(
+        erros.is_empty(),
+        "{} divergência(s):\n{}",
         erros.len(),
         erros.join("\n")
     );

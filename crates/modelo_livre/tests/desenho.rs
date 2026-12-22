@@ -1092,6 +1092,47 @@ fn apagar_divisoria_deixa_partidas_as_arestas_da_borda_lacuna_aceita() {
 }
 
 #[test]
+fn linha_que_liga_furo_ao_contorno_externo_nao_parte_a_face_lacuna_aceita() {
+    // LACUNA ACEITA (desenho.rs): um retângulo no topo vira furo; apaga a face de dentro (o furo fica aberto); uma
+    // linha do canto do furo até a borda esquerda não parte o topo. A ponta do furo não está no contorno externo,
+    // então a cadeia não fecha, e o núcleo não vê corda entre dois pontos do contorno. Este teste fixa isso.
+    let (mut m, g) = com_caixa();
+    let d = desenho::desenhar_retangulo(
+        &mut m,
+        Some(g),
+        [
+            p(0.2, 0.1, TOPO),
+            p(0.4, 0.1, TOPO),
+            p(0.4, 0.2, TOPO),
+            p(0.2, 0.2, TOPO),
+        ],
+        None,
+    )
+    .expect("retângulo");
+    desenho::apagar(&mut m, &[AlvoRef::Face(d.faces[0])], None).expect("apaga a face de dentro");
+    assert_eq!(m.modelo().faces.len(), 6);
+    desenho::desenhar_linha(&mut m, Some(g), p(0.2, 0.1, TOPO), p(0.0, 0.1, TOPO), None)
+        .expect("linha");
+    assert_eq!(
+        m.modelo().faces.len(),
+        6,
+        "a linha do furo à borda não fez face"
+    );
+    let topo = faces_do_topo(&m);
+    assert_eq!(topo.len(), 1);
+    assert_eq!(
+        m.modelo().faces[&topo[0]].holes.len(),
+        1,
+        "o furo continua aberto"
+    );
+    assert!(
+        aresta_entre(&m, p(0.0, 0.1, TOPO), p(0.2, 0.1, TOPO)).is_some(),
+        "a linha ficou"
+    );
+    ida_e_volta(&m);
+}
+
+#[test]
 fn apagar_aresta_que_fecha_um_furo_mantem_a_face_inteira() {
     // retângulo dentro do topo; apaga a face de dentro: o topo fica com furo aberto. Apagar uma aresta do furo
     // (sem curva) fecha o furo: a face do topo fica inteira, e as outras arestas do furo continuam como linhas.

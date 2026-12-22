@@ -3,9 +3,10 @@
 Cadastro da máquina CNC (mesa, ferramentas e troca automática), dentro do perfil de saída.
 Código: `crates/fabricacao/src/maquina.rs`, campo `maquina` de `Perfil`.
 
-**Estado: PR 1 da saída para CNC.** Este cadastro é lido, validado e gravado no JSON do perfil.
-Nenhuma saída usa os dados ainda: o nesting vai usar o diâmetro da fresa de contorno (PR 2) e a
-trajetória vai usar o resto (PR 3). Nenhum arquivo gerado muda por causa dele.
+**Estado: PR 2 da saída para CNC.** Este cadastro é lido, validado e gravado no JSON do perfil.
+O nesting (arranjo livre das peças na chapa) usa o diâmetro da fresa de contorno quando o perfil não
+informa outro. A trajetória ainda não usa o cadastro (PR 3). Os arquivos de quem não liga as chapas
+não mudam por causa dele.
 
 ## Onde fica no JSON
 
@@ -22,9 +23,9 @@ O perfil tem dois cadastros de usinagem, e nenhum substitui o outro por enquanto
 
 - `usinagem.brocas`, `usinagem.profundidade_maxima` e `usinagem.alivio_de_canto` continuam
   mandando no DXF por peça e nas travas `FB004` e `FB005`. Nada deste documento muda essas saídas.
-- `maquina` descreve a máquina (mesa, ferramentas, magazine). O DXF e as travas ainda não o
-  consultam. Um perfil pode ter uma broca em `usinagem.brocas` que não está em
-  `maquina.ferramentas`, e hoje isso não gera erro.
+- `maquina` descreve a máquina (mesa, ferramentas, magazine). O nesting consulta a fresa de
+  contorno (ver a seção seguinte); o DXF por peça e as travas ainda não o consultam. Um perfil pode
+  ter uma broca em `usinagem.brocas` que não está em `maquina.ferramentas`, e hoje isso não gera erro.
 
 ## Mesa (`maquina.mesa`)
 
@@ -87,6 +88,57 @@ obrigatório e validado, mas a broca não o lê.
 | `usos` | lista | | Para que a fresa serve: `contorno`, `rasgo`, `rebaixo`, `furo`. Ausente ou vazia = serve a tudo. Não é escrita quando vazia | só para fresa; broca com `usos` é erro |
 
 Mensagens de erro dizem o campo (por exemplo `maquina.ferramentas[2].diametro`) e a faixa aceita.
+
+## Nesting e chapas (`plano.nesting` e `identificacao.saidas.chapas`)
+
+O nesting arranja as peças livremente sobre a chapa (MaxRects), em vez de cortar por faixas. Ele só
+entra quando o perfil tem `plano.nesting`. Sem o bloco, o plano segue por faixas (guilhotina), como antes.
+
+| Campo | Tipo | Unidade | O que significa | Aceito |
+| --- | --- | --- | --- | --- |
+| `plano.nesting.diametro_da_fresa` | medida | mm | Diâmetro da fresa que separa as peças. Ausente = diâmetro da fresa de contorno do cadastro (`fresa_de_contorno()`) | mais que 0 e até 50 mm; sem valor e sem fresa de contorno no cadastro é erro; menor que a fresa do cadastro é erro |
+| `plano.nesting.folga` | medida | mm | Folga extra entre as peças, somada ao diâmetro. Ausente = 0 | de 0 a 50 mm |
+
+O espaço entre peças é `diametro_da_fresa + folga`. O espaço conta só entre peças: a borda da
+área útil não entra nele. Uma peça que encosta exatamente nas duas bordas da área útil cabe.
+
+Com `plano.nesting`, `usinagem.momento = depois_da_fita` é erro: as peças vão para a chapa crua, então a
+usinagem é antes da fita (`antes_da_fita`).
+
+`identificacao.saidas.chapas` (padrão falso) liga um DXF por chapa do arranjo, em `chapas/chapa-01.dxf`,
+`chapas/chapa-02.dxf` e assim por diante, na ordem do plano. Cada arquivo leva o contorno de cada
+peça na sua posição e as usinagens da face principal (furos, rasgos, rebaixos, recortes e o alívio de
+canto). O tamanho do quadro do DXF é o da chapa do cadastro de material, não o da peça.
+
+A origem do DXF da chapa é o canto inferior esquerdo da chapa inteira, vista de cima com a face
+principal das peças para cima, e o eixo X corre ao longo do comprimento da chapa. `usinagem.origem`
+não se aplica à chapa: quem usa outro canto de origem recebe o DXF de cada peça medido daquele canto,
+mas o DXF da chapa continua no canto inferior esquerdo. A peça girada gira 90 graus no sentido
+anti-horário (nunca espelha).
+
+Travas de `chapas` (além das do nesting acima):
+
+- `chapas` sem `plano.nesting` é erro: o DXF por chapa precisa do arranjo livre.
+- `usinagem.faces_usinadas` precisa conter a face principal.
+- `usinagem.rasgo = serra` com `chapas` é erro, no campo `usinagem.rasgo`: o disco da serra é redondo,
+  e para chegar ao fundo na ponta do rasgo ele passa da ponta; na chapa arranjada marcaria a peça
+  vizinha. Use `fresa` no rasgo ou desligue o DXF por chapa.
+- `versao_dxf = R2000` com `chapas` ligado é erro, como com `dxf` (o escritor só grava R12).
+- As saídas `chapas` e `dxf` são independentes: `chapas` sem `dxf` funciona. Erro de usinagem (FB004,
+  FB005, FB009, FB014) bloqueia as chapas e deixa o plano, a lista e o orçamento sair.
+
+Avisos (`FB019`): a chapa não leva o que é feito no verso e os furos de borda. Se a peça tem usinagem
+no verso ou furo de borda, o aviso lista a peça e o número de usinagens. O aviso não bloqueia; o
+operador precisa fazer esse trabalho depois do corte. O arranjo livre não é ótimo: o PDF diz isso.
+
+Limite do arranjo: o MaxRects não é ótimo e depende da ordem das peças. Dentro do arranjo livre, o
+corte por faixas (guilhotina) é usado quando sai melhor: menos chapas, ou as mesmas com menos área
+ocupada na última. Por isso o PDF diz "Arranjo livre, não ótimo" para todo plano com `plano.nesting`,
+mesmo quando uma chapa saiu por faixas. A flag "veio do arranjo" por chapa não é guardada.
+
+Custo: com mais de 100 peças de um material, o arranjo tenta só a ordem por área (4 combinações em vez
+de 16), para 400 peças pequenas ficarem em menos de 1 s em debug. A guilhotina continua sendo a
+alternativa, então o resultado nunca gasta mais chapas que ela.
 
 ## Chaves desconhecidas
 

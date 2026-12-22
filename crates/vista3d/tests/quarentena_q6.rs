@@ -193,7 +193,13 @@ fn bloco_em_quarentena_zero_triangulos_em_cena_bvh_e_caixa_laranja_selecionavel(
     );
     let mut cache_tex = HashMap::new();
 
-    let cena = CenaVista::montar_com_cache(&p, &importadas, &BTreeMap::new(), &mut cache_tex);
+    let cena = CenaVista::montar_com_cache(
+        &p,
+        &importadas,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &mut cache_tex,
+    );
     // Nenhum objeto/triângulo de decoração isolada entra na CenaVista.
     let tris_decoracao: usize = cena
         .objetos
@@ -284,7 +290,13 @@ fn partes_em_quarentena_omitidas_com_caixa_laranja_da_impressao() {
     );
     let mut cache_tex = HashMap::new();
 
-    let cena = CenaVista::montar_com_cache(&p, &importadas, &BTreeMap::new(), &mut cache_tex);
+    let cena = CenaVista::montar_com_cache(
+        &p,
+        &importadas,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &mut cache_tex,
+    );
     // Apenas a parte saudável (1 triângulo em x=500..800) entra; a parte isolada fica de fora.
     let tris_decoracao: usize = cena
         .objetos
@@ -347,7 +359,13 @@ fn vidro_b08_vira_vidro_transparente_e_sem_vidro_fica_igual() {
     );
     let mut cache_tex = HashMap::new();
 
-    let cena = CenaVista::montar_com_cache(&p, &importadas, &BTreeMap::new(), &mut cache_tex);
+    let cena = CenaVista::montar_com_cache(
+        &p,
+        &importadas,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &mut cache_tex,
+    );
     let total_tris: usize = cena
         .objetos
         .iter()
@@ -527,12 +545,14 @@ fn realista_fase_a_e_passes_ia_iguais_com_bloco_nan_e_x1000_em_quarentena() {
         &base,
         &importadas_base,
         &BTreeMap::new(),
+        &BTreeMap::new(),
         &mut cache_base,
     ));
     let mut cache_quar = HashMap::new();
     let cena_quar = Arc::new(CenaVista::montar_com_cache(
         &com_quarentena,
         &importadas_quar,
+        &BTreeMap::new(),
         &BTreeMap::new(),
         &mut cache_quar,
     ));

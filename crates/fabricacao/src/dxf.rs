@@ -135,8 +135,10 @@ use crate::perfil::{
     ArquivoPor, Canto, ConfigUsinagem, LadoDaPeca, Perfil, UnidadeDxf, Variaveis, VersaoDxf,
     renderizar_camada_para,
 };
+use crate::plano_corte::ChapaDoPlano;
 use crate::plano_dxf::{
-    Desenhada, Destino, Forma, P, Quadro, planejar, quadro, variaveis_de_corte,
+    Desenhada, Destino, Forma, Item, P, Quadro, furo_de_borda, planejar, ponto_na_chapa, quadro,
+    um, variaveis_de_corte,
 };
 
 /// Os arquivos de uma peça.
@@ -423,11 +425,7 @@ pub(crate) fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfD
     for item in planejar(perfil, peca) {
         match item.destino {
             Destino::Omite(motivo) => {
-                let furo_de_borda = matches!(
-                    item.usinagem,
-                    modelo::Usinagem::Furo { face, .. } if face.borda().is_some()
-                );
-                if motivo.e_de_bancada() && furo_de_borda {
+                if motivo.e_de_bancada() && furo_de_borda(item.usinagem) {
                     furos_de_bancada += 1;
                 } else if motivo.e_de_bancada() {
                     outras_de_bancada += 1;
@@ -448,21 +446,14 @@ pub(crate) fn dxf_da_peca(perfil: &Perfil, peca: &PecaFabricacao) -> Result<DxfD
                 } else {
                     (&princ, &mut camadas_p, &mut ents_p)
                 };
-                ents.push(entidade(cfg, d, &desenhada, camadas)?);
-                if let (Some(raio), Forma::Poligono(pontos)) =
-                    (cfg.alivio_de_canto, &desenhada.forma)
-                {
-                    for centro in cantos_de_alivio(pontos, d.q.comp, d.q.larg) {
-                        let alivio = Desenhada {
-                            forma: Forma::Circulo {
-                                centro,
-                                diametro: 2 * i64::from(raio.um()),
-                            },
-                            ..desenhada.clone()
-                        };
-                        ents.push(entidade(cfg, d, &alivio, camadas)?);
-                    }
-                }
+                entidades_da_usinagem(
+                    cfg,
+                    &desenhada,
+                    (d.q.comp, d.q.larg),
+                    &|p| d.saida(p),
+                    camadas,
+                    ents,
+                )?;
             }
         }
     }
@@ -520,12 +511,13 @@ fn cantos_de_alivio(pontos: &[P], comp: i64, larg: i64) -> Vec<P> {
         .collect()
 }
 
-/// A entidade R12 de uma usinagem decidida por [`planejar`].
+/// A entidade R12 de uma usinagem decidida por [`planejar`]. `ponto` leva cada ponto do quadro da
+/// peça para o desenho (o do arquivo da peça ou o da chapa).
 fn entidade(
     cfg: &ConfigUsinagem,
-    d: &Desenho<'_>,
     u: &Desenhada,
     camadas: &mut BTreeMap<String, u32>,
+    ponto: &dyn Fn(P) -> P,
 ) -> Result<Entidade, String> {
     let nome = camada(
         cfg,
@@ -537,11 +529,11 @@ fn entidade(
     Ok(match &u.forma {
         Forma::Circulo { centro, diametro } => Entidade::Circulo {
             camada: nome,
-            centro: d.saida(*centro),
+            centro: ponto(*centro),
             diametro: *diametro,
         },
         Forma::Linha { a, b, z } => {
-            let (a, b) = (d.saida(*a), d.saida(*b));
+            let (a, b) = (ponto(*a), ponto(*b));
             Entidade::Linha {
                 camada: nome,
                 a: (a.0, a.1, *z),
@@ -550,9 +542,107 @@ fn entidade(
         }
         Forma::Poligono(pontos) => Entidade::Polilinha {
             camada: nome,
-            pontos: pontos.iter().map(|p| d.saida(*p)).collect(),
+            pontos: pontos.iter().map(|p| ponto(*p)).collect(),
         },
     })
+}
+
+/// As entidades de uma usinagem: a própria e, se for polígono com alívio de canto, um círculo por
+/// canto (ver o módulo). Usada pelo DXF da peça e pelo DXF da chapa (só muda `ponto`).
+fn entidades_da_usinagem(
+    cfg: &ConfigUsinagem,
+    u: &Desenhada,
+    (comp, larg): (i64, i64),
+    ponto: &dyn Fn(P) -> P,
+    camadas: &mut BTreeMap<String, u32>,
+    ents: &mut Vec<Entidade>,
+) -> Result<(), String> {
+    ents.push(entidade(cfg, u, camadas, ponto)?);
+    if let (Some(raio), Forma::Poligono(pontos)) = (cfg.alivio_de_canto, &u.forma) {
+        for centro in cantos_de_alivio(pontos, comp, larg) {
+            let alivio = Desenhada {
+                forma: Forma::Circulo {
+                    centro,
+                    diametro: 2 * i64::from(raio.um()),
+                },
+                ..u.clone()
+            };
+            ents.push(entidade(cfg, &alivio, camadas, ponto)?);
+        }
+    }
+    Ok(())
+}
+
+/// Nome do DXF da chapa de índice `indice` (de 0), na ordem do plano: `chapas/chapa-01.dxf`.
+/// Dois dígitos no mínimo.
+pub(crate) fn nome_do_arquivo_da_chapa(indice: usize) -> String {
+    format!("chapas/chapa-{:02}.dxf", indice + 1)
+}
+
+/// O DXF de uma chapa inteira do arranjo livre, vista de cima com a face principal das peças para
+/// cima. Coordenadas da chapa (origem no canto inferior esquerdo da chapa, ver
+/// [`ponto_na_chapa`]): cada peça leva o contorno e as usinagens da face principal que o DXF da
+/// peça também leva, com o alívio de canto. Fora ficam o verso e o furo de borda, que se fazem
+/// depois do corte (`FB019`). `usinagem.origem` não se aplica à chapa (o espelho do perfil é da
+/// peça). `$EXTMIN` é 0,0 e `$EXTMAX` é o tamanho da chapa.
+pub(crate) fn dxf_da_chapa(
+    perfil: &Perfil,
+    chapa: &ChapaDoPlano,
+    pecas: &[PecaFabricacao],
+) -> Result<Vec<u8>, String> {
+    let cfg = &perfil.usinagem;
+    if cfg.versao_dxf != VersaoDxf::R12 {
+        return Err("R2000 ainda não suportado: use R12".to_owned());
+    }
+    let mut camadas: BTreeMap<String, u32> = BTreeMap::new();
+    let mut ents: Vec<Entidade> = Vec::new();
+    for pos in &chapa.pecas {
+        let peca = pecas
+            .get(pos.indice)
+            .ok_or_else(|| format!("peça {} não encontrada no projeto", pos.numero))?;
+        let q = quadro(perfil, peca);
+        let ponto = |p: P| ponto_na_chapa(&q, pos, chapa.refilo, p);
+        let retangulo = [(0, 0), (q.comp, 0), (q.comp, q.larg), (0, q.larg)];
+        let v = variaveis_de_corte(&q, Face::Principal);
+        ents.push(Entidade::Polilinha {
+            camada: camada(cfg, &cfg.camadas.contorno, &v, COR_CONTORNO, &mut camadas)?,
+            pontos: retangulo.iter().map(|p| ponto(*p)).collect(),
+        });
+        for Item { usinagem, destino } in planejar(perfil, peca) {
+            let Destino::Desenha(desenhada) = destino else {
+                continue;
+            };
+            if desenhada.verso || desenhada.fora_do_contorno.is_some() || furo_de_borda(usinagem) {
+                continue;
+            }
+            entidades_da_usinagem(
+                cfg,
+                &desenhada,
+                (q.comp, q.larg),
+                &ponto,
+                &mut camadas,
+                &mut ents,
+            )?;
+        }
+    }
+    let tamanho = (um(chapa.comprimento), um(chapa.largura));
+    Ok(escrever(cfg.unidade, tamanho, &camadas, &ents))
+}
+
+/// Os DXF de todas as chapas do plano, por nome (`chapas/chapa-NN.dxf`). Erro = o da primeira
+/// chapa que não sai (versão, nome de camada), com o número da chapa.
+pub(crate) fn gerar_dxf_chapas(
+    perfil: &Perfil,
+    chapas: &[ChapaDoPlano],
+    pecas: &[PecaFabricacao],
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let mut arquivos = BTreeMap::new();
+    for (i, chapa) in chapas.iter().enumerate() {
+        let bytes =
+            dxf_da_chapa(perfil, chapa, pecas).map_err(|e| format!("chapa {}: {e}", i + 1))?;
+        arquivos.insert(nome_do_arquivo_da_chapa(i), bytes);
+    }
+    Ok(arquivos)
 }
 
 /// Gera os `dxf/...` de todas as peças: um arquivo por peça diferente (ver o módulo).
@@ -590,6 +680,195 @@ pub(crate) fn gerar_dxf(perfil: &Perfil, pecas: &[PecaFabricacao]) -> Result<Sai
 #[cfg(test)]
 mod testes {
     use super::*;
+    use crate::perfil::perfis_de_fabrica;
+    use crate::testes_comuns::Cena;
+    use modelo::{Medida, Usinagem};
+
+    /// Cena com uma chapa de 700 x 500 x 18 com as usinagens dadas, e um perfil de chapas (nesting
+    /// com fresa de 6 mm, sem folga, DXF por chapa ligado e todas as faces usinadas).
+    fn cena_de_chapas(usinagens: Vec<Usinagem>) -> (crate::testes_comuns::Cena, Perfil) {
+        let mut c = crate::testes_comuns::cena();
+        let mut chapa = c.chapa(1, 700.0, 500.0, 18.0, modelo::Fitas::default());
+        chapa.usinagens = usinagens;
+        c.inserir(chapa);
+        let mut perfil = perfis_de_fabrica().remove(2);
+        perfil.usinagem.faces_usinadas = Face::TODAS.to_vec();
+        perfil.usinagem.aceita_furo_de_borda = true;
+        perfil.plano.nesting = Some(crate::perfil::ConfigNesting {
+            diametro_da_fresa: Some(Medida::de_mm(6.0).expect("medida")),
+            folga: Medida::ZERO,
+        });
+        perfil.identificacao.saidas.chapas = true;
+        (c, perfil)
+    }
+
+    fn furo_em(face: Face, x: f64, y: f64) -> Usinagem {
+        Usinagem::Furo {
+            face,
+            x: Medida::de_mm(x).expect("medida"),
+            y: Medida::de_mm(y).expect("medida"),
+            diametro: Medida::de_mm(8.0).expect("medida"),
+            profundidade: Medida::de_mm(10.0).expect("medida"),
+            passante: false,
+            escareado: false,
+            origem: modelo::OrigemUsinagem::Manual,
+        }
+    }
+
+    #[test]
+    fn chapa_leva_a_face_principal_e_deixa_o_verso_e_o_furo_de_borda_de_fora() {
+        let (c, perfil) = cena_de_chapas(vec![
+            furo_em(Face::Principal, 100.0, 100.0),
+            furo_em(Face::Verso, 200.0, 100.0),
+            furo_em(Face::C1, 300.0, 9.0),
+        ]);
+        let pecas = crate::peca::pecas_do_projeto(&c.projeto, &perfil);
+        let plano = crate::plano_corte::planejar(&c.projeto, &perfil, &pecas).expect("plano");
+        let arquivos = gerar_dxf_chapas(&perfil, &plano.chapas, &pecas).expect("chapas");
+        let texto = String::from_utf8(arquivos["chapas/chapa-01.dxf"].clone()).expect("texto");
+        assert_eq!(
+            texto.matches("CIRCLE").count(),
+            1,
+            "só o furo da face principal"
+        );
+        assert_eq!(
+            texto.matches("  0\r\nLINE\r\n").count(),
+            0,
+            "o furo de borda fica de fora"
+        );
+        assert_eq!(
+            texto.matches("  0\r\nPOLYLINE\r\n").count(),
+            1,
+            "um contorno"
+        );
+        // EXTMAX é o tamanho da chapa inteira do cadastro (2750 x 1850), não o da peça.
+        assert!(
+            texto.contains(" 10\r\n2750.0\r\n 20\r\n1850.0\r\n"),
+            "{texto}"
+        );
+    }
+
+    /// Pares (código, valor) de um DXF de texto (um por linha, CRLF).
+    fn pares(texto: &str) -> Vec<(String, String)> {
+        let linhas: Vec<&str> = texto.split("\r\n").collect();
+        linhas
+            .chunks(2)
+            .map(|p| {
+                (
+                    p[0].trim().to_owned(),
+                    p.get(1).copied().unwrap_or("").to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// Centros dos CIRCLE de um DXF de texto.
+    fn centros(texto: &str) -> Vec<(f64, f64)> {
+        let pares = pares(texto);
+        let mut saida = Vec::new();
+        let mut i = 0;
+        while i < pares.len() {
+            if pares[i] != ("0".to_owned(), "CIRCLE".to_owned()) {
+                i += 1;
+                continue;
+            }
+            let (mut x, mut y) = (f64::NAN, f64::NAN);
+            let mut j = i + 1;
+            while j < pares.len() && pares[j].0 != "0" {
+                match pares[j].0.as_str() {
+                    "10" => x = pares[j].1.parse().unwrap_or(f64::NAN),
+                    "20" => y = pares[j].1.parse().unwrap_or(f64::NAN),
+                    _ => {}
+                }
+                j += 1;
+            }
+            saida.push((x, y));
+            i = j;
+        }
+        saida
+    }
+
+    #[test]
+    fn peca_girada_com_fita_leva_o_furo_no_lugar_da_chapa() {
+        use crate::plano_corte::planejar;
+        use crate::testes_comuns::{cena, chapa_mat};
+        use modelo::{Fitas, TipoMaterial};
+        // Chapa com veio: a peça com veio na largura entra girada. Fita na L1 (o comprimento
+        // desconta 1 mm), para o furo ficar em coordenadas de corte e a conta da fita valer.
+        let mut c = cena();
+        let mut material = chapa_mat("Carvalho", 18.0);
+        if let TipoMaterial::Chapa { tem_veio, .. } = &mut material.tipo {
+            *tem_veio = true;
+        }
+        let mat = c.inserir(material);
+        let mut chapa = c.chapa(
+            1,
+            700.0,
+            500.0,
+            18.0,
+            Fitas {
+                c1: None,
+                c2: None,
+                l1: Some(c.fita1),
+                l2: None,
+            },
+        );
+        chapa.material = mat;
+        chapa.veio = modelo::Veio::Largura;
+        chapa.usinagens = vec![Cena::furo(100.0, 120.0, 8.0, 10.0)];
+        c.inserir(chapa);
+        let mut perfil = perfis_de_fabrica().remove(2);
+        perfil.usinagem.faces_usinadas = Face::TODAS.to_vec();
+        perfil.plano.nesting = Some(crate::perfil::ConfigNesting {
+            diametro_da_fresa: Some(Medida::de_mm(6.0).expect("medida")),
+            folga: Medida::ZERO,
+        });
+        perfil.identificacao.saidas.chapas = true;
+        let pecas = crate::peca::pecas_do_projeto(&c.projeto, &perfil);
+        let plano = planejar(&c.projeto, &perfil, &pecas).expect("plano");
+        let pos = plano.chapas[0].pecas[0].clone();
+        assert!(pos.girada, "veio na largura põe a peça girada");
+        let peca_txt = String::from_utf8(dxf_da_peca(&perfil, &pecas[0]).expect("peça").principal)
+            .expect("texto");
+        let chapa_txt = String::from_utf8(gerar_dxf_chapas(&perfil, &plano.chapas, &pecas).expect("chapas")
+            ["chapas/chapa-01.dxf"]
+            .clone())
+        .expect("texto");
+        let (furo_peca, furo_chapa) = (centros(&peca_txt), centros(&chapa_txt));
+        assert_eq!(furo_peca.len(), 1, "{peca_txt}");
+        // Girada: (largura - y, x) do quadro, mais a posição e o refilo da chapa.
+        let refilo = plano.chapas[0].refilo.mm();
+        let larg = pecas[0].largura_corte.mm();
+        let (cx, cy) = furo_peca[0];
+        let esperado = (larg - cy + pos.x.mm() + refilo, cx + pos.y.mm() + refilo);
+        assert!(
+            furo_chapa
+                .iter()
+                .any(|f| (f.0 - esperado.0).abs() < 1e-6 && (f.1 - esperado.1).abs() < 1e-6),
+            "esperado {esperado:?} em {furo_chapa:?}"
+        );
+    }
+
+    #[test]
+    fn furo_que_sai_do_contorno_nao_vai_a_chapa_e_o_bom_da_mesma_peca_vai() {
+        // Segunda defesa (o FB014 bloqueia antes de chegar aqui): o furo que sai do contorno de
+        // corte furaria a peça vizinha na chapa arranjada, então não é desenhado. O furo bom da
+        // mesma peça segue.
+        let (c, perfil) = cena_de_chapas(vec![
+            furo_em(Face::Principal, 100.0, 100.0),
+            furo_em(Face::Principal, 2.0, 200.0),
+        ]);
+        let pecas = crate::peca::pecas_do_projeto(&c.projeto, &perfil);
+        let plano = crate::plano_corte::planejar(&c.projeto, &perfil, &pecas).expect("plano");
+        let arquivos = gerar_dxf_chapas(&perfil, &plano.chapas, &pecas).expect("chapas");
+        let texto = String::from_utf8(arquivos["chapas/chapa-01.dxf"].clone()).expect("texto");
+        let furos = centros(&texto);
+        assert_eq!(furos.len(), 1, "{furos:?}");
+        assert!(
+            furos[0].0 > 50.0,
+            "o furo que sobrou é o de x = 100: {furos:?}"
+        );
+    }
 
     #[test]
     fn numeros_em_formato_fixo() {

@@ -14,7 +14,8 @@
 use std::collections::BTreeSet;
 
 use modelo::{
-    Abertura, Chapa, Cobertura, Escada, Id, Laje, Movel, ObjetoMalha, Parede, Pilar, Ponto, Viga,
+    Abertura, Chapa, Cobertura, Escada, Id, Laje, Movel, ObjetoLivre, ObjetoMalha, Parede, Pilar,
+    Ponto, Viga,
 };
 use vista3d::corte::recortar_triangulo_pelo_corte;
 use vista3d::matematica::{Mat4, recortar};
@@ -28,6 +29,9 @@ pub enum Item {
     Movel(Id<Movel>),
     Chapa(Id<Chapa>),
     Decoracao(Id<ObjetoMalha>),
+    /// Objeto de modelo livre (modelagem do usuário). Seleciona, move e gira como a decoração; nada de
+    /// editar por dentro nesta etapa.
+    ModeloLivre(Id<ObjetoLivre>),
     /// Luminária criada na sessão (por exemplo via "Pôr luminária aqui" do B14).
     Luminaria(modelo::Uuid),
     Pilar(Id<Pilar>),
@@ -59,7 +63,7 @@ impl Item {
             Item::Escada(e) => Some(e.uuid()),
             Item::Ponto(p) => Some(p.uuid()),
             Item::Cobertura(c) => Some(c.uuid()),
-            Item::Chapa(_) | Item::Luminaria(_) => None,
+            Item::Chapa(_) | Item::ModeloLivre(_) | Item::Luminaria(_) => None,
         }
     }
 }
@@ -179,6 +183,7 @@ impl Selecao {
             | (_, ReferenciaObjeto::FerragemDesenhada { movel, .. })
             | (_, ReferenciaObjeto::Bancada { movel }) => Some(Item::Movel(movel)),
             (_, ReferenciaObjeto::Decoracao { malha }) => Some(Item::Decoracao(malha)),
+            (_, ReferenciaObjeto::ModeloLivre { objeto }) => Some(Item::ModeloLivre(objeto)),
             (_, ReferenciaObjeto::Parede { parede }) => Some(Item::Parede(parede)),
             (_, ReferenciaObjeto::Pilar { pilar }) => Some(Item::Pilar(pilar)),
             (_, ReferenciaObjeto::Viga { viga }) => Some(Item::Viga(viga)),
@@ -213,6 +218,7 @@ impl Selecao {
             (
                 Contexto::Movel(_),
                 ReferenciaObjeto::Decoracao { .. }
+                | ReferenciaObjeto::ModeloLivre { .. }
                 | ReferenciaObjeto::Parede { .. }
                 | ReferenciaObjeto::Pilar { .. }
                 | ReferenciaObjeto::Viga { .. }
@@ -266,6 +272,11 @@ impl Selecao {
                 self.contexto = Contexto::Raiz;
                 self.itens.clear();
                 self.itens.insert(Item::Decoracao(malha));
+            }
+            Some(ReferenciaObjeto::ModeloLivre { objeto }) => {
+                self.contexto = Contexto::Raiz;
+                self.itens.clear();
+                self.itens.insert(Item::ModeloLivre(objeto));
             }
             Some(ReferenciaObjeto::Pilar { pilar }) => {
                 self.contexto = Contexto::Raiz;

@@ -801,6 +801,7 @@ fn selecao_e_do_movel(sessao: &Sessao, movel: Id<Movel>) -> bool {
             editor::Item::Movel(m) => Some(m),
             editor::Item::Chapa(c) => projeto.obter(c).map(|c| c.movel),
             editor::Item::Decoracao(_)
+            | editor::Item::ModeloLivre(_)
             | editor::Item::Luminaria(_)
             | editor::Item::Pilar(_)
             | editor::Item::Viga(_)

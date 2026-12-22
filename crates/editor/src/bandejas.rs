@@ -5,7 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use modelo::{Chapa, Id, Material, Movel, ObjetoMalha, Papel, Projeto, TipoMaterial, Veio};
+use modelo::{
+    Chapa, Id, Material, Movel, ObjetoLivre, ObjetoMalha, Papel, Projeto, TipoMaterial, Veio,
+};
 
 use crate::selecao::{Contexto, Item, Selecao};
 
@@ -16,6 +18,8 @@ pub enum TipoSelecao {
     Movel,
     Chapa,
     Decoracao,
+    /// Um objeto de modelo livre (o painel é o da decoração: posição, giro e medidas da caixa).
+    ModeloLivre,
     /// Mais de um objeto.
     Varios,
 }
@@ -44,8 +48,8 @@ pub struct ResumoSelecao {
     pub ajustes_manuais: usize,
     /// Quantos objetos estão selecionados.
     pub quantidade: usize,
-    /// Só numa decoração selecionada com modelo: X, Y e altura da base (mm) e o giro em Z (graus),
-    /// como o painel de decoração mostra (ver [`crate::Sessao::posicao_da_decoracao`]).
+    /// Só numa decoração selecionada com modelo, ou num modelo livre: X, Y e altura da base (mm) e o
+    /// giro em Z (graus), como o painel mostra (ver [`crate::Sessao::posicao_da_decoracao`]).
     pub posicao_da_decoracao: Option<(f64, f64, f64, f64)>,
     /// Texto de rodapé/tooltip quando um bloco isolado em quarentena está selecionado.
     pub aviso_quarentena: Option<String>,
@@ -116,6 +120,7 @@ pub enum TipoLinha {
     Grupo,
     Movel,
     Decoracao,
+    ModeloLivre,
 }
 
 /// Uma linha da árvore "Estrutura do ambiente".
@@ -139,6 +144,7 @@ fn movel_da_selecao(projeto: &Projeto, selecao: &Selecao) -> Option<Id<Movel>> {
             Item::Movel(m) => m,
             Item::Chapa(c) => projeto.obter(c)?.movel,
             Item::Decoracao(_)
+            | Item::ModeloLivre(_)
             | Item::Luminaria(_)
             | Item::Pilar(_)
             | Item::Viga(_)
@@ -198,16 +204,18 @@ fn dimensoes_do_movel(projeto: &Projeto, movel: Id<Movel>) -> Option<[f64; 3]> {
 
 /// Resumo da seleção atual, sem a posição das decorações (o painel de decoração fica desligado).
 pub fn resumo_da_selecao(projeto: &Projeto, selecao: &Selecao) -> ResumoSelecao {
-    resumo_da_selecao_com(projeto, selecao, |_| None)
+    resumo_da_selecao_com(projeto, selecao, |_| None, |_| None)
 }
 
 /// Resumo da seleção atual. `posicao_da_decoracao` dá a posição de uma decoração para o painel
 /// (a sessão sabe, pois a cena importada é dela); o resumo a leva só quando a decoração é a única
-/// selecionada.
+/// selecionada. `do_modelo_livre` dá, para um modelo livre, as medidas da caixa em mm e a posição do
+/// painel (a sessão sabe, pela malha que tem dele).
 pub fn resumo_da_selecao_com(
     projeto: &Projeto,
     selecao: &Selecao,
     posicao_da_decoracao: impl Fn(Id<ObjetoMalha>) -> Option<(f64, f64, f64, f64)>,
+    do_modelo_livre: impl Fn(Id<ObjetoLivre>) -> Option<([f64; 3], (f64, f64, f64, f64))>,
 ) -> ResumoSelecao {
     let vazio = |tipo, titulo: &str| ResumoSelecao {
         tipo,
@@ -243,6 +251,16 @@ pub fn resumo_da_selecao_com(
                         .into(),
                         posicao_da_decoracao: posicao_da_decoracao(d),
                         ..vazio(TipoSelecao::Decoracao, &o.nome)
+                    };
+                }
+                Some(Item::ModeloLivre(m)) if projeto.modelos_livres().obter(m).is_some() => {
+                    let o = projeto.modelos_livres().obter(m).expect("verificado");
+                    let (medidas, posicao) = do_modelo_livre(m).unzip();
+                    return ResumoSelecao {
+                        selo: "Modelo livre".into(),
+                        dimensoes: medidas,
+                        posicao_da_decoracao: posicao,
+                        ..vazio(TipoSelecao::ModeloLivre, &o.nome)
                     };
                 }
                 Some(Item::Pilar(p)) if projeto.obter(p).is_some() => {
@@ -480,6 +498,12 @@ pub fn estrutura(projeto: &Projeto, selecao: &Selecao) -> Vec<LinhaEstrutura> {
             .filter(|(_, o)| o.ambiente == id_amb)
             .collect();
         decoracoes.sort_by(|a, b| a.1.nome.cmp(&b.1.nome));
+        let mut livres: Vec<_> = projeto
+            .modelos_livres()
+            .iter()
+            .filter(|(_, o)| o.ambiente == id_amb)
+            .collect();
+        livres.sort_by(|a, b| a.1.nome.cmp(&b.1.nome));
         // O móvel está "selecionado" também quando só uma chapa dele está (dentro do móvel).
         let movel_ativo = match selecao.contexto() {
             Contexto::Movel(m) => Some(m),
@@ -517,6 +541,18 @@ pub fn estrutura(projeto: &Projeto, selecao: &Selecao) -> Vec<LinhaEstrutura> {
                     },
                     nivel: 2,
                     selecionado: selecao.contem(Item::Decoracao(id)),
+                });
+            }
+        }
+        if !livres.is_empty() {
+            linhas.push(grupo("Modelos livres", livres.len()));
+            for (id, o) in livres {
+                linhas.push(LinhaEstrutura {
+                    tipo: TipoLinha::ModeloLivre,
+                    texto: o.nome.clone(),
+                    detalhe: String::new(),
+                    nivel: 2,
+                    selecionado: selecao.contem(Item::ModeloLivre(id)),
                 });
             }
         }

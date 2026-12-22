@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use editor::{ErroDecoracao, Item, Modificadores, PASSO_DE_GIRO_DECORACAO_GRAUS, Sessao};
+use editor::{Alvo, ErroDecoracao, Item, Modificadores, PASSO_DE_GIRO_DECORACAO_GRAUS, Sessao};
 use importador::recursos::SemRecursos;
 use modelo::{Ambiente, Id, Nivel, ObjetoMalha, Projeto, Quarentena, Recurso, Transformacao};
 use serde_json::json;
@@ -357,15 +357,15 @@ fn arrastar_no_piso_em_varios_passos_grava_posicao_final_e_desfaz_em_um_passo() 
 
     // A importação já deixa a decoração selecionada; ao limpar a seleção ela deixa de ser arrastável.
     let id_cena = id_da_decoracao_na_cena(&mut s, id);
-    assert_eq!(s.decoracao_arrastavel_no_id(id_cena), Some(id));
+    assert_eq!(s.alvo_arrastavel_no_id(id_cena), Some(Alvo::Decoracao(id)));
     s.clicar(0, Modificadores::NENHUM);
     assert_eq!(
-        s.decoracao_arrastavel_no_id(id_cena),
+        s.alvo_arrastavel_no_id(id_cena),
         None,
         "sem seleção não arrasta"
     );
     s.clicar(id_cena, Modificadores::NENHUM);
-    assert_eq!(s.decoracao_arrastavel_no_id(id_cena), Some(id));
+    assert_eq!(s.alvo_arrastavel_no_id(id_cena), Some(Alvo::Decoracao(id)));
 
     let antes = s.projeto().clone();
     let passos_antes = s.historico().passos_desfazer();
@@ -588,7 +588,7 @@ fn arrasto_e_giro_sao_recusados_em_projeto_somente_leitura() {
     s.clicar(id_cena, Modificadores::NENHUM);
     s.definir_somente_leitura(true);
 
-    assert_eq!(s.decoracao_arrastavel_no_id(id_cena), None);
+    assert_eq!(s.alvo_arrastavel_no_id(id_cena), None);
     let p0 = pixel_do_ponto(&mut s, [0.0, 0.0, 0.0]);
     assert!(matches!(
         s.iniciar_arrasto_decoracao(id, p0.0, p0.1),

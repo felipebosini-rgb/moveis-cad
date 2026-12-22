@@ -8,13 +8,14 @@
 //! - [`maquina`]: o cadastro da máquina CNC (mesa, ferramentas, troca automática) dentro do perfil.
 //! - [`peca`]: a peça de fabricação (medida de corte, fitas, usinagens em coordenadas de
 //!   corte, número) e as ferragens por ambiente.
-//! - [`verificacao`]: as travas `FB001`..`FB018` e as `CH` do pacote `chapas` num relatório só.
+//! - [`verificacao`]: as travas `FB001`..`FB019` e as `CH` do pacote `chapas` num relatório só.
 //! - [`lista`]: `lista.csv` do perfil e `orcamento.csv` (contrato com o Marcenaria App).
 //! - [`resumo`]: `resumo.txt` com perfil, motor, avisos aceitos e SHA-256 dos arquivos.
 //! - [`dxf`]: escritor de DXF R12 por peça (contorno, furos, rasgos, rebaixos em camadas do perfil).
 //! - [`etiquetas`]: `etiquetas.pdf` (uma por peça física, croqui, Code 128), com PDF e Code 128
 //!   escritos pelo pacote (módulos internos `pdf` e `code128`).
 //! - [`plano_corte`]: plano de corte por faixas (guilhotina) e o `plano.pdf` (módulo interno `plano_pdf`).
+//! - [`nesting`] (interno): arranjo livre das peças na chapa, com a fresa de contorno e a folga.
 //! - [`perfis_da_empresa`]: catálogo de perfis (de fábrica + da empresa, em disco).
 //! - [`sessao_de_exportacao`]: a lógica da tela de exportação.
 //! - [`exportar`]: roda as travas, gera os arquivos e grava a pasta sem sobrescrever.
@@ -25,6 +26,7 @@ pub mod etiquetas;
 pub mod exportar;
 pub mod lista;
 pub mod maquina;
+pub(crate) mod nesting;
 pub(crate) mod pdf;
 pub mod peca;
 pub mod perfil;
@@ -52,12 +54,13 @@ pub use peca::{
     pecas_do_projeto, usinagem_em_coordenadas_de_corte,
 };
 pub use perfil::{
-    CamposDaEtiqueta, ConfigEtiquetas, ConfigPlano, ErroPerfil, FormatoEtiqueta, MomentoDaUsinagem,
-    NumeroDoGrupo, Perfil, SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL, Variaveis,
-    perfis_de_fabrica, renderizar_camada, renderizar_camada_para, validar_nome_de_camada,
+    CamposDaEtiqueta, ConfigEtiquetas, ConfigNesting, ConfigPlano, ErroPerfil, FormatoEtiqueta,
+    MomentoDaUsinagem, NumeroDoGrupo, Perfil, SobraEm, TextosDaLista, VERSAO_FORMATO_PERFIL,
+    Variaveis, perfis_de_fabrica, renderizar_camada, renderizar_camada_para,
+    validar_nome_de_camada,
 };
 pub use plano_corte::{
-    ChapaDoPlano, ErroPlano, PecaPosicionada, Plano, ResumoDoMaterial, planejar,
+    ChapaDoPlano, ErroPlano, NestingUsado, PecaPosicionada, Plano, ResumoDoMaterial, planejar,
 };
 pub use resumo::{DadosDoResumo, escrever_resumo, sha256_do_perfil, sha256_hex};
 pub use verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas};

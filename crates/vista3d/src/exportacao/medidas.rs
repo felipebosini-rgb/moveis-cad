@@ -27,7 +27,7 @@ use super::passes::{
 };
 use super::vaos::{CaixaDoGrupo, VAO_MAXIMO_MM, calcular_vaos};
 use crate::camera::CameraVista;
-use crate::cena::{CenaVista, MalhaMundo};
+use crate::cena::{CenaVista, MalhaMundo, ObjetoVista, ReferenciaObjeto, TipoIa};
 use crate::matematica::{Caixa3, Mat4, recortar};
 
 /// Versão do formato do JSON.
@@ -45,6 +45,15 @@ pub struct GrupoDaCena {
     /// `CenaVista::dimensoes_dos_grupos`); um grupo implícito (decoração ou chapa sem papel) usa a
     /// caixa do mundo.
     pub com_papel: bool,
+}
+
+/// O tipo de um objeto como a IA lê no JSON. O modelo livre tem a papel de trava (`TipoIa::Chapa`,
+/// classe `travado`), mas é modelagem do usuário e não peça fabricada por nós: sai como `decoracao`.
+fn tipo_de_objeto_na_ia(objeto: &ObjetoVista) -> &'static str {
+    match objeto.referencia {
+        ReferenciaObjeto::ModeloLivre { .. } => texto_do_tipo(TipoIa::Decoracao),
+        _ => texto_do_tipo(tipo_do_objeto(objeto)),
+    }
 }
 
 /// O que [`gerar_medidas`] devolve.
@@ -383,10 +392,7 @@ pub fn gerar_medidas(e: &EntradaMedidas<'_>) -> Medidas {
         let mut campos = vec![
             ("id".to_string(), Valor::inteiro(o.id)),
             ("nome".to_string(), Valor::texto(o.nome.clone())),
-            (
-                "tipo".to_string(),
-                Valor::texto(texto_do_tipo(tipo_do_objeto(o))),
-            ),
+            ("tipo".to_string(), Valor::texto(tipo_de_objeto_na_ia(o))),
             ("classe".to_string(), Valor::texto(classe.texto())),
             ("grupo".to_string(), Valor::texto(nome_grupo)),
             ("grupo_indice".to_string(), Valor::inteiro(indice)),
@@ -473,9 +479,12 @@ pub fn gerar_medidas(e: &EntradaMedidas<'_>) -> Medidas {
                 ])
             }
         };
-        let tipo_do_grupo = match tipo {
-            crate::cena::TipoIa::Chapa => "movel",
-            t => texto_do_tipo(t),
+        let tipo_do_grupo = match (tipo, primeiro.referencia) {
+            // O modelo livre é travado (forma e material são nossos), mas não é móvel fabricado: a IA
+            // não acha chapas nem medidas de móvel nele. Sai como o que não é fabricado por nós.
+            (_, ReferenciaObjeto::ModeloLivre { .. }) => texto_do_tipo(TipoIa::Decoracao),
+            (TipoIa::Chapa, _) => "movel",
+            (t, _) => texto_do_tipo(t),
         };
         grupos_json.push(Valor::objeto([
             ("indice", Valor::inteiro(g.indice)),
@@ -1370,5 +1379,60 @@ mod testes {
         assert!(n > 160 * 30, "{n}");
         // O conjunto de bits é limpo: a segunda contagem dá o mesmo.
         assert_eq!(r.cobertura(&c.objetos[0].malha, &vp).0, n);
+    }
+
+    /// O modelo livre tem papel de trava (classe `travado`), mas não é móvel fabricado: no JSON o grupo e
+    /// o objeto saem como `decoracao`, sem as medidas de móvel (a origem é a caixa do mundo) e sem `movel`
+    /// nem `chapa`, que fariam a IA procurar chapas e ferragens que ele não tem.
+    #[test]
+    fn modelo_livre_nao_sai_como_movel_nem_chapa_no_json() {
+        let mut c = CenaVista::vazia();
+        let caixa = c.adicionar(
+            ReferenciaObjeto::ModeloLivre { objeto: Id::novo() },
+            "Modelo livre".into(),
+            caixa_em(0.0, 600.0, 600.0, 600.0),
+        );
+        c.definir_papel(
+            caixa,
+            PapelIa {
+                grupo: "Modelo livre".into(),
+                tipo: TipoIa::Chapa,
+            },
+        );
+        let cam = CameraVista {
+            olho: [300.0, -5000.0, 300.0],
+            alvo: [300.0, 0.0, 300.0],
+            ..camera()
+        };
+        let ids = ids_de_teste(&c, &cam, 160, 90);
+        let m = gerar_medidas(&EntradaMedidas {
+            cena: &c,
+            camera: &cam,
+            largura: 160,
+            altura: 90,
+            ids: &ids,
+            regras: &RegrasDeClasse::default(),
+            ordem_dos_grupos: &[],
+        });
+        let j = super::super::json::analisar(&m.texto).unwrap();
+        let grupo = &j.chave("grupos").unwrap().como_lista().unwrap()[0];
+        assert_eq!(grupo.chave("tipo").unwrap().como_texto(), Some("decoracao"));
+        assert_eq!(grupo.chave("classe").unwrap().como_texto(), Some("travado"));
+        let d = grupo.chave("dimensoes_mm").unwrap();
+        assert_eq!(
+            d.chave("origem").unwrap().como_texto(),
+            Some("caixa_do_mundo")
+        );
+        assert_eq!(d.chave("largura").unwrap().como_numero(), Some(600.0));
+        let objeto = &j.chave("objetos").unwrap().como_lista().unwrap()[0];
+        assert_eq!(
+            objeto.chave("tipo").unwrap().como_texto(),
+            Some("decoracao")
+        );
+        assert_eq!(
+            objeto.chave("classe").unwrap().como_texto(),
+            Some("travado")
+        );
+        assert!(!m.texto.contains("\"chapa\"") && !m.texto.contains("\"movel\""));
     }
 }

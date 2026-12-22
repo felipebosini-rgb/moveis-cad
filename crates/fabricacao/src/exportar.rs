@@ -27,7 +27,9 @@
 //!
 //! Os caminhos são relativos e usam `/`: `lista.csv` (se o perfil liga a lista),
 //! `orcamento.csv` (se liga o orçamento) e `resumo.txt` (sempre). `dxf/<número>.dxf` e `dxf/<número>_verso.dxf` (se o perfil liga o DXF e nenhum erro de
-//! usinagem o bloqueia; ver [`crate::dxf`]). `etiquetas.pdf` (se o perfil liga as etiquetas e
+//! usinagem o bloqueia; ver [`crate::dxf`]). `chapas/chapa-NN.dxf`, um por chapa do plano (se o
+//! perfil liga `chapas` e nenhum erro de usinagem o bloqueia): as peças arranjadas na chapa
+//! inteira, com a face principal para cima. `etiquetas.pdf` (se o perfil liga as etiquetas e
 //! nenhum erro geral as bloqueia; ver [`crate::etiquetas`]): os furos só são marcados se a
 //! furação na etiqueta está liberada, senão a etiqueta sai sem furos e com o aviso
 //! "furação não liberada". `plano.pdf` (se o perfil liga o plano e nenhum erro geral o bloqueia; ver [`crate::plano_corte`]): não depende da
@@ -41,7 +43,7 @@ use std::path::{Component, Path, PathBuf};
 
 use modelo::Projeto;
 
-use crate::dxf::gerar_dxf;
+use crate::dxf::{gerar_dxf, gerar_dxf_chapas, nome_do_arquivo_da_chapa};
 use crate::etiquetas::gerar_etiquetas;
 use crate::lista::{escrever_lista, escrever_orcamento, linhas_da_lista, linhas_do_orcamento};
 use crate::peca::{FerragemAgregada, PecaFabricacao, ferragens_do_projeto, pecas_do_projeto};
@@ -49,7 +51,8 @@ use crate::perfil::{ErroPerfil, Perfil};
 use crate::plano_corte::{ErroPlano, Plano, planejar};
 use crate::plano_pdf::gerar_plano_pdf;
 use crate::resumo::{
-    DadosDoResumo, FurosNaEtiqueta, ResumoDxf, ResumoEtiquetas, ResumoPlano, escrever_resumo,
+    DadosDoResumo, FurosNaEtiqueta, ResumoChapas, ResumoDxf, ResumoEtiquetas, ResumoPlano,
+    escrever_resumo,
 };
 use crate::verificacao::{
     Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas,
@@ -76,6 +79,10 @@ pub struct Exportacao {
     /// Por que o plano de corte não saiu, se estava livre mas não foi possível montá-lo (por
     /// exemplo, material que não é chapa). Só o plano cai: o resto sai.
     pub erro_plano: Option<String>,
+    /// Por que as chapas (`chapas/chapa-NN.dxf`) não saíram, se estavam livres mas algo não
+    /// coube (nome de camada inválido, ou o plano não saiu: as chapas saem do mesmo plano). Só as
+    /// chapas caem: o resto sai.
+    pub erro_chapas: Option<String>,
 }
 
 /// Por que a exportação não saiu.
@@ -138,6 +145,7 @@ pub(crate) fn saidas_ligadas(perfil: &Perfil) -> Saidas {
         furacao_na_etiqueta: s.etiquetas,
         dxf: s.dxf,
         plano: s.plano,
+        chapas: s.chapas,
     }
 }
 
@@ -150,6 +158,7 @@ pub(crate) fn livres(ligadas: Saidas, bloqueadas: Saidas) -> Saidas {
         furacao_na_etiqueta: ligadas.furacao_na_etiqueta && !bloqueadas.furacao_na_etiqueta,
         dxf: ligadas.dxf && !bloqueadas.dxf,
         plano: ligadas.plano && !bloqueadas.plano,
+        chapas: ligadas.chapas && !bloqueadas.chapas,
     }
 }
 
@@ -160,6 +169,7 @@ pub(crate) fn atinge(bloqueadas: Saidas, ligadas: Saidas) -> bool {
         || (bloqueadas.furacao_na_etiqueta && ligadas.furacao_na_etiqueta)
         || (bloqueadas.dxf && ligadas.dxf)
         || (bloqueadas.plano && ligadas.plano)
+        || (bloqueadas.chapas && ligadas.chapas)
 }
 
 /// Roda as mesmas travas que [`exportar`] usa (`FB...` do perfil e `CH...` das chapas), sem gerar
@@ -335,13 +345,46 @@ pub fn exportar(
     }
 
     // O plano de corte não depende da usinagem: só os erros gerais (que bloqueiam `plano`) o seguram.
+    // As chapas saem do mesmo plano: se ele não sai, elas também não saem.
+    let planejado = (livres.plano || livres.chapas).then(|| planejar(projeto, perfil, &pecas));
+
+    // Um DXF por chapa do plano. Se o plano não saiu, as chapas também não saem.
+    let mut erro_chapas = None;
+    if livres.chapas {
+        let gerados = match &planejado {
+            Some(Ok(plano)) => gerar_dxf_chapas(perfil, &plano.chapas, &pecas),
+            Some(Err(e)) => Err(format!("o plano de corte não foi gerado: {e}")),
+            None => Err("o plano de corte não foi gerado".to_owned()),
+        };
+        match gerados {
+            Ok(chapas) => arquivos.extend(chapas),
+            Err(mensagem) => {
+                livres.chapas = false;
+                bloqueadas_no_resumo.chapas = true;
+                erro_chapas = Some(mensagem);
+            }
+        }
+    }
+    // Os arquivos das chapas, na ordem do plano (só se saíram): o PDF do plano aponta cada um.
+    let arquivos_das_chapas: Option<Vec<String>> = match &planejado {
+        Some(Ok(plano)) if livres.chapas => Some(
+            (0..plano.chapas.len())
+                .map(nome_do_arquivo_da_chapa)
+                .collect(),
+        ),
+        _ => None,
+    };
+
     let mut resumo_plano = None;
     let mut erro_plano = None;
-    if livres.plano {
+    if livres.plano
+        && let Some(resultado) = planejado.clone()
+    {
         match saida_do_plano(
-            planejar(projeto, perfil, &pecas),
+            resultado,
             &projeto.meta().nome,
             &perfil.identificacao.nome,
+            arquivos_das_chapas.as_deref(),
         ) {
             Ok((pdf, resumo)) => {
                 arquivos.insert("plano.pdf".to_owned(), pdf);
@@ -355,6 +398,15 @@ pub fn exportar(
             }
         }
     }
+
+    let resumo_chapas = perfil.identificacao.saidas.chapas.then(|| {
+        resumo_das_chapas(
+            planejado.as_ref().and_then(|r| r.as_ref().ok()),
+            &pecas,
+            erro_chapas.as_deref(),
+            livres.chapas,
+        )
+    });
 
     let resumo = escrever_resumo(&DadosDoResumo {
         obra: &projeto.meta().nome,
@@ -370,6 +422,7 @@ pub fn exportar(
         dxf: resumo_dxf.as_ref(),
         etiquetas: resumo_etiquetas.as_ref(),
         plano: resumo_plano.as_ref(),
+        chapas: resumo_chapas.as_ref(),
         arquivos: &arquivos,
     });
     arquivos.insert("resumo.txt".to_owned(), resumo);
@@ -380,6 +433,7 @@ pub fn exportar(
         erro_dxf,
         erro_etiquetas,
         erro_plano,
+        erro_chapas,
     })
 }
 
@@ -401,10 +455,15 @@ fn resumo_do_plano(plano: &crate::plano_corte::Plano) -> ResumoPlano {
             )
         })
         .collect();
+    // Com nesting, o resumo diz a fresa e o espaço (o mesmo texto do PDF): a serra não existe
+    // no arranjo, e quem ajusta a máquina por este registro usaria um espaço errado.
+    let disposicao = match plano.nesting {
+        Some(n) => crate::plano_pdf::fresa_e_espaco(n),
+        None => format!("serra de {}", plano.serra),
+    };
     linhas.push(format!(
-        "- aproveitamento geral {}, serra de {}",
+        "- aproveitamento geral {}, {disposicao}",
         pct(plano.aproveitamento_total),
-        plano.serra
     ));
     ResumoPlano {
         chapas: plano.chapas.len(),
@@ -573,16 +632,59 @@ pub fn gravar_pasta(
     }
 }
 
+/// As linhas das chapas no `resumo.txt` (ver [`ResumoChapas`]): cada chapa com o arquivo, o
+/// material, a espessura e os números das peças; ou o erro; ou, se não saíram por uma trava, o
+/// aviso de que estão bloqueadas.
+fn resumo_das_chapas(
+    plano: Option<&Plano>,
+    pecas: &[PecaFabricacao],
+    erro: Option<&str>,
+    geradas: bool,
+) -> ResumoChapas {
+    let linhas = match (erro, plano) {
+        (Some(mensagem), _) => vec![format!(
+            "Chapas: ERRO: as chapas não foram geradas: {mensagem}"
+        )],
+        (None, Some(plano)) if geradas => {
+            let mut linhas = vec![format!(
+                "Chapas: {} arquivo(s) em chapas/",
+                plano.chapas.len()
+            )];
+            for (i, chapa) in plano.chapas.iter().enumerate() {
+                let numeros: Vec<&str> = chapa
+                    .pecas
+                    .iter()
+                    .filter_map(|p| pecas.get(p.indice).map(|peca| peca.numero.as_str()))
+                    .collect();
+                linhas.push(format!(
+                    "- {}: material {}, espessura {}, peças {}",
+                    nome_do_arquivo_da_chapa(i),
+                    chapa.nome_material,
+                    chapa.espessura,
+                    numeros.join(", ")
+                ));
+            }
+            linhas
+        }
+        _ => vec![
+            "Chapas: não geradas (saída bloqueada pelas travas, ver Saídas bloqueadas)".to_owned(),
+        ],
+    };
+    ResumoChapas { linhas }
+}
+
 /// Transforma o resultado do plano de corte no `plano.pdf` e no resumo, ou (erro) no resumo com
-/// a mensagem do erro: um erro do plano derruba só o plano.
+/// a mensagem do erro: um erro do plano derruba só o plano. `arquivos_das_chapas` são os nomes
+/// dos DXF das chapas, se saíram (a página de cada chapa os cita).
 fn saida_do_plano(
     resultado: Result<Plano, ErroPlano>,
     obra: &str,
     perfil: &str,
+    arquivos_das_chapas: Option<&[String]>,
 ) -> Result<(Vec<u8>, ResumoPlano), (ResumoPlano, String)> {
     match resultado {
         Ok(plano) => Ok((
-            gerar_plano_pdf(obra, perfil, &plano),
+            gerar_plano_pdf(obra, perfil, &plano, arquivos_das_chapas),
             resumo_do_plano(&plano),
         )),
         Err(e) => Err((
@@ -674,6 +776,7 @@ mod testes {
             erro_dxf: None,
             erro_etiquetas: None,
             erro_plano: None,
+            erro_chapas: None,
         };
         let mut p = perfil();
         p.identificacao.nome = longo.clone();
@@ -710,6 +813,7 @@ mod testes {
             erro_dxf: None,
             erro_etiquetas: None,
             erro_plano: None,
+            erro_chapas: None,
         };
         let p = perfil();
         let a = gravar_pasta(&raiz, "Obra: X", &p, "2026-12-04", &e).expect("1");
@@ -748,6 +852,7 @@ mod testes {
                 erro_dxf: None,
                 erro_etiquetas: None,
                 erro_plano: None,
+                erro_chapas: None,
             };
             let r = gravar_pasta(&raiz, "o", &perfil(), "d", &e);
             assert_eq!(r.expect_err(ruim).kind(), io::ErrorKind::InvalidInput);
@@ -776,12 +881,49 @@ mod testes {
         let r = exportar(&c.projeto, &p, "2026-12-04", &BTreeSet::new());
         assert!(matches!(r, Err(ErroExportacao::PerfilInvalido(_))), "{r:?}");
     }
+
+    #[test]
+    fn resumo_do_plano_com_nesting_diz_fresa_e_espaco_e_nao_a_serra() {
+        let mut c = cena();
+        let ch = c.chapa(1, 600.0, 400.0, 18.0, modelo::Fitas::default());
+        c.inserir(ch);
+        let mut com = perfil();
+        com.plano.nesting = Some(crate::perfil::ConfigNesting {
+            diametro_da_fresa: Some(modelo::Medida::de_mm(6.0).expect("medida")),
+            folga: modelo::Medida::de_mm(0.5).expect("medida"),
+        });
+        let pecas = pecas_do_projeto(&c.projeto, &com);
+        let plano = crate::plano_corte::planejar(&c.projeto, &com, &pecas).expect("plano");
+        let linha = resumo_do_plano(&plano)
+            .linhas
+            .last()
+            .cloned()
+            .expect("linha");
+        assert!(
+            linha.ends_with(", fresa de 6 mm, espaço de 6,5 mm entre peças"),
+            "{linha}"
+        );
+        assert!(!linha.contains("serra"), "{linha}");
+        // Sem nesting, a linha é a de hoje: a serra.
+        let mut serra = perfil();
+        serra.plano.nesting = None;
+        let pecas = pecas_do_projeto(&c.projeto, &serra);
+        let plano = crate::plano_corte::planejar(&c.projeto, &serra, &pecas).expect("plano");
+        let linha = resumo_do_plano(&plano)
+            .linhas
+            .last()
+            .cloned()
+            .expect("linha");
+        assert!(linha.ends_with(", serra de 4 mm"), "{linha}");
+    }
+
     #[test]
     fn erro_do_plano_vira_resumo_com_a_mensagem_e_sem_pdf() {
         let erro = ErroPlano::NaoCabe {
             numero: "A-01-02".to_owned(),
         };
-        let Err((resumo, mensagem)) = saida_do_plano(Err(erro.clone()), "Obra", "Plano") else {
+        let Err((resumo, mensagem)) = saida_do_plano(Err(erro.clone()), "Obra", "Plano", None)
+        else {
             panic!("devia ser erro");
         };
         assert_eq!(mensagem, erro.to_string());
@@ -800,7 +942,7 @@ mod testes {
         let perfil = perfis_de_fabrica().remove(2);
         let pecas = pecas_do_projeto(&c.projeto, &perfil);
         let plano = planejar(&c.projeto, &perfil, &pecas);
-        let Ok((pdf, resumo)) = saida_do_plano(plano, "Obra", "Plano") else {
+        let Ok((pdf, resumo)) = saida_do_plano(plano, "Obra", "Plano", None) else {
             panic!("devia sair o plano");
         };
         assert!(pdf.starts_with(b"%PDF"));

@@ -79,6 +79,14 @@ pub struct ChapaDoPlano {
     pub aproveitamento: f64,
 }
 
+/// O arranjo livre usado no plano: a fresa que contorna as peças e a folga entre elas. O espaço
+/// entre duas peças é a fresa mais a folga.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NestingUsado {
+    pub diametro_da_fresa: Medida,
+    pub folga: Medida,
+}
+
 /// Totais de um (material, espessura).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResumoDoMaterial {
@@ -96,6 +104,9 @@ pub struct ResumoDoMaterial {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plano {
     pub serra: Medida,
+    /// `Some` quando o plano é de arranjo livre (nesting); `None` é o plano de serra. Nesse caso
+    /// `serra` não é o espaço entre peças: ele é a fresa mais a folga (ver [`NestingUsado`]).
+    pub nesting: Option<NestingUsado>,
     pub chapas: Vec<ChapaDoPlano>,
     pub por_material: Vec<ResumoDoMaterial>,
     /// Área de todas as peças dividida pela área útil de todas as chapas, de 0 a 1.
@@ -111,6 +122,9 @@ pub enum ErroPlano {
     SemChapa { numero: String },
     /// A medida de corte da peça é zero ou negativa (o `FB001` pega antes).
     MedidaInvalida { numero: String },
+    /// O perfil tem `plano.nesting` sem diâmetro de fresa e sem fresa de contorno no cadastro
+    /// (a validação do perfil pega antes).
+    SemFresaDoNesting,
 }
 
 impl fmt::Display for ErroPlano {
@@ -127,6 +141,10 @@ impl fmt::Display for ErroPlano {
             ErroPlano::SemChapa { numero } => {
                 write!(f, "o material da peça {numero} não é uma chapa do cadastro")
             }
+            ErroPlano::SemFresaDoNesting => write!(
+                f,
+                "o arranjo livre não tem diâmetro de fresa: informe `plano.nesting.diametro_da_fresa` ou cadastre a fresa de contorno"
+            ),
         }
     }
 }
@@ -213,7 +231,15 @@ pub(crate) fn orientacoes_que_cabem(
     )
 }
 
-fn girados_que_cabem(o: Orientacao, c: i64, l: i64, util_c: i64, util_l: i64) -> Vec<bool> {
+/// Orientações (`girada`) em que a peça cabe na área útil, a não girada primeiro (ver
+/// [`orientacoes_que_cabem`]). É a regra única do veio para o arranjo livre também.
+pub(crate) fn girados_que_cabem(
+    o: Orientacao,
+    c: i64,
+    l: i64,
+    util_c: i64,
+    util_l: i64,
+) -> Vec<bool> {
     let cabe = |girada: bool| {
         let (w, h) = if girada { (l, c) } else { (c, l) };
         w <= util_c && h <= util_l
@@ -586,7 +612,23 @@ pub fn planejar(
     perfil: &Perfil,
     pecas: &[PecaFabricacao],
 ) -> Result<Plano, ErroPlano> {
-    let serra = i64::from(perfil.plano.espessura_serra.um());
+    // Com `plano.nesting` o espaço entre peças é a fresa mais a folga; sem ele, a serra.
+    let nesting = match perfil.plano.nesting {
+        Some(n) => {
+            let diametro = perfil
+                .fresa_do_nesting()
+                .ok_or(ErroPlano::SemFresaDoNesting)?;
+            Some(NestingUsado {
+                diametro_da_fresa: diametro,
+                folga: n.folga,
+            })
+        }
+        None => None,
+    };
+    let serra = match nesting {
+        Some(n) => i64::from(n.diametro_da_fresa.um()) + i64::from(n.folga.um()),
+        None => i64::from(perfil.plano.espessura_serra.um()),
+    };
     if let Some(p) = pecas
         .iter()
         .find(|p| p.comprimento_corte.um() <= 0 || p.largura_corte.um() <= 0)
@@ -641,10 +683,14 @@ pub fn planejar(
                 }
             })
             .collect();
-        let distribuicao =
-            empacotar(util_c, util_l, serra, &itens).map_err(|k| ErroPlano::NaoCabe {
-                numero: pecas[indices[k]].numero.clone(),
-            })?;
+        let arranjo = if nesting.is_some() {
+            crate::nesting::arranjar(util_c, util_l, serra, &itens)
+        } else {
+            empacotar(util_c, util_l, serra, &itens)
+        };
+        let distribuicao = arranjo.map_err(|k| ErroPlano::NaoCabe {
+            numero: pecas[indices[k]].numero.clone(),
+        })?;
         let nome_material = nome_de(material);
         let area_util = i128::from(util_c) * i128::from(util_l);
         let mut area_do_material: i128 = 0;
@@ -706,6 +752,7 @@ pub fn planejar(
     });
     Ok(Plano {
         serra: perfil.plano.espessura_serra,
+        nesting,
         chapas,
         por_material,
         aproveitamento_total: razao(area_pecas, area_util),
@@ -1248,6 +1295,70 @@ mod testes {
                 planejar(&c.projeto, &perfil, &pecas),
                 Err(ErroPlano::MedidaInvalida { numero }) if numero == pecas[0].numero
             ));
+        }
+
+        #[test]
+        fn plano_com_nesting_usa_fresa_mais_folga_e_guarda_o_uso() {
+            let mut c = cena();
+            for i in 0..6u16 {
+                let ch = c.chapa(i + 1, 900.0, 600.0, 18.0, Fitas::default());
+                c.inserir(ch);
+            }
+            let mut perfil = perfis_de_fabrica().remove(2);
+            perfil.maquina = Some(crate::testes_comuns::cadastro_de_maquina());
+            perfil.plano.nesting = Some(crate::perfil::ConfigNesting {
+                diametro_da_fresa: None,
+                folga: med(0.5),
+            });
+            let pecas = pecas_do_projeto(&c.projeto, &perfil);
+            let plano = planejar(&c.projeto, &perfil, &pecas).expect("plano");
+            assert_eq!(
+                plano.nesting,
+                Some(NestingUsado {
+                    diametro_da_fresa: med(6.0),
+                    folga: med(0.5),
+                })
+            );
+            // Toda peça uma vez, e entre duas peças da mesma chapa fica a fresa mais a folga.
+            let mut vistos: Vec<usize> = plano
+                .chapas
+                .iter()
+                .flat_map(|ch| ch.pecas.iter().map(|p| p.indice))
+                .collect();
+            vistos.sort_unstable();
+            assert_eq!(vistos, (0..6).collect::<Vec<_>>());
+            let folga = 6_500;
+            for ch in &plano.chapas {
+                for (i, a) in ch.pecas.iter().enumerate() {
+                    for b in &ch.pecas[i + 1..] {
+                        let (ax, ay) = (a.x.um(), a.y.um());
+                        let (aw, ah) = (a.comprimento.um(), a.largura.um());
+                        let (bx, by) = (b.x.um(), b.y.um());
+                        let (bw, bh) = (b.comprimento.um(), b.largura.um());
+                        assert!(
+                            ax + aw + folga <= bx
+                                || bx + bw + folga <= ax
+                                || ay + ah + folga <= by
+                                || by + bh + folga <= ay,
+                            "{a:?} perto de {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn nesting_sem_fresa_e_erro_do_plano() {
+            let c = cena();
+            let mut perfil = perfis_de_fabrica().remove(2);
+            perfil.plano.nesting = Some(crate::perfil::ConfigNesting {
+                diametro_da_fresa: None,
+                folga: med(0.0),
+            });
+            assert_eq!(
+                planejar(&c.projeto, &perfil, &[]),
+                Err(ErroPlano::SemFresaDoNesting)
+            );
         }
 
         #[test]

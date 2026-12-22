@@ -1461,7 +1461,11 @@ impl EstadoDaAbaPrancha {
                 self.linha_enter(sessao, texto);
                 Some(String::new())
             }
-            Destino::Arquivo(_) | Destino::CampoDeTexto | Destino::Vista3d => None,
+            Destino::Arquivo(_)
+            | Destino::CampoDeTexto
+            | Destino::Vista3d
+            | Destino::ApagarNaVista
+            | Destino::Ignorada => None,
         }
     }
 

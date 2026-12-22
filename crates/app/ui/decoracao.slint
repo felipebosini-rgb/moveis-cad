@@ -17,12 +17,17 @@ export global DecoracaoUi {
     in property <string> aviso-quarentena: "";
     // Verdadeiro quando o bloco selecionado tem luz embutida (B14) no laudo.
     in property <bool> tem-luminaria-b14: false;
+    // Verdadeiro quando o objeto selecionado é um modelo livre: só ele tem o botão Apagar (a decoração não se
+    // apaga por aqui; isso não é deste passo).
+    in property <bool> pode-apagar: false;
     // Enter num campo: 0 = X, 1 = Y, 2 = altura da base, 3 = giro; o texto digitado.
     callback aplicar(int, string);
     // Giro rápido, em graus (−90 ou 90).
     callback girar(int);
     // Cria uma luminária do Realista na posição do achado B14 e seleciona a luminária nova.
     callback por-luminaria();
+    // Apaga o modelo livre selecionado, num passo de desfazer.
+    callback apagar();
 }
 
 component CampoDaDecoracao inherits VerticalLayout {
@@ -88,6 +93,10 @@ export component PainelDaDecoracao inherits VerticalLayout {
             texto: "+90°";
             clicado => { DecoracaoUi.girar(90); }
         }
+        if DecoracaoUi.pode-apagar: Botao {
+            texto: "Apagar";
+            clicado => { DecoracaoUi.apagar(); }
+        }
         Rectangle { }
     }
     if DecoracaoUi.aviso-quarentena != "": Rectangle {
@@ -115,4 +124,9 @@ export component PainelDaDecoracao inherits VerticalLayout {
         }
         Rectangle { }
     }
+}
+
+// Menu Móveis > Modelo livre: insere a caixa de 600 mm (o Rust trata a inserção).
+export global ModeloLivreUi {
+    callback inserir();
 }

@@ -102,9 +102,9 @@ A recusa diz a linha e, nos ajustes mais comuns, o que mudar no modelo:
 | No modelo | A saída |
 |---|---|
 | `T{t}` sem M6 | Pôr o M6 ou, se nesta máquina a T troca sozinha, ligar `troca_so_com_t` |
-| `T{t}` e depois `M6`, com `troca_so_com_t` ligado | Tirar o M6 ou desligar `troca_so_com_t` |
-| Um M que o conferidor não conhece (o do vácuo) logo antes de estacionar ou do M30 | Pôr `G0 Z{z_de_troca}` logo depois dele, ou `G0 G53 Z0` |
-| `G91 G28 Z0` para recolher o Z | Usar `G0 G53 Z0`, se o comando o aceita |
+| `T{t}` e depois `M6`, com `troca_so_com_t` ligado | Se é o M6 que troca nesta máquina, desligar `troca_so_com_t`. Só tirar o M6 se a T troca mesmo sozinha |
+| Um M que o conferidor não conhece (o do vácuo) logo antes de estacionar ou do M30 | Pôr `G0 Z{z_de_troca}` logo depois dele, ou `G0 G53 Z0` se o Z0 da máquina é o alto do eixo |
+| `G91 G28 Z0` para recolher o Z | Usar `G0 G53 Z0`, se o comando o aceita e o Z0 da máquina é o alto do eixo |
 
 ### O autoteste
 

@@ -751,7 +751,7 @@ impl<'a> Leitor<'a> {
         if b.m.contains(&6) {
             let nova = self.pedida.take().ok_or_else(|| match self.ativa {
                 Some(ativa) if self.troca_so_com_t => format!(
-                    "M6 sem T: a T{} já entrou no fuso só com a palavra T, porque `troca_so_com_t` está ligado; tire o M6 ou, se é ele que troca nesta máquina, desligue `troca_so_com_t`",
+                    "M6 sem T: a T{} já entrou no fuso só com a palavra T, porque `troca_so_com_t` está ligado; se é o M6 que troca nesta máquina, desligue `troca_so_com_t`; só tire o M6 se a T troca mesmo sozinha",
                     ativa.posicao
                 ),
                 _ => "M6 sem T: o programa não diz qual ferramenta a máquina deve pegar".to_owned(),
@@ -809,7 +809,7 @@ impl<'a> Leitor<'a> {
                         "o programa passa de G{antes} para G{g}: as duas origens precisam estar no mesmo ponto da máquina"
                     )),
                     None if self.andou_na_origem => self.avisar(n, format!(
-                        "o programa só diz a origem G{g} depois de já ter andado, e até ali vale a que estiver ativa na máquina: se as duas não são o mesmo ponto, os cortes saem fora do lugar; ponha a G{g} em `inicio`"
+                        "o programa só diz a origem G{g} depois de já ter andado, e até ali vale a que estiver ativa na máquina: se as duas não são o mesmo ponto, os cortes saem fora do lugar; diga em `inicio` a origem dos cortes"
                     )),
                     _ => {}
                 }
@@ -855,11 +855,11 @@ impl<'a> Leitor<'a> {
                 );
             }
             91 => {
-                return Err("G91 põe a máquina em coordenada incremental: cada medida se somaria à anterior, e a fresa iria para outro lugar; tire o G91 e, se ele era para recolher o Z (G91 G28 Z0), use `G0 G53 Z0`, se o comando da máquina o aceita".to_owned());
+                return Err("G91 põe a máquina em coordenada incremental: cada medida se somaria à anterior, e a fresa iria para outro lugar; tire o G91 e, se ele era para recolher o Z (G91 G28 Z0), use `G0 G53 Z0`, se o comando o aceita e o Z0 da máquina é o alto do eixo".to_owned());
             }
             28 | 30 => {
                 return Err(format!(
-                    "G{g} não é aceito: a máquina passa por um ponto do meio que depende do modo em vigor; para recolher o Z, use `G0 G53 Z0`, se o comando da máquina o aceita"
+                    "G{g} não é aceito: a máquina passa por um ponto do meio que depende do modo em vigor; para recolher o Z, use `G0 G53 Z0`, se o comando o aceita e o Z0 da máquina é o alto do eixo"
                 ));
             }
             41 | 42 => {
@@ -1016,7 +1016,7 @@ impl<'a> Leitor<'a> {
                 "a ferramenta desce a Z {} mm da chapa, abaixo da altura de troca ({} mm), sem se saber o X e o Y dela: pode haver um batente, uma pinça ou o magazine embaixo; falta ir antes ao ponto do corte{}",
                 mm(self.mapa.z(z)),
                 mm(self.altura_de_troca),
-                depois_do_m(self.m_do_xy)
+                depois_do_m_sem_xy(self.m_do_xy)
             ));
         }
         self.no_curso(b.x, b.y, self.passo / 2)?;
@@ -1095,7 +1095,7 @@ impl<'a> Leitor<'a> {
         let (Some(x), Some(y)) = (self.x, self.y) else {
             return Err(format!(
                 "corte sem o programa ter dito o X e o Y de partida: a ferramenta entraria na chapa em qualquer lugar{}",
-                depois_do_m(self.m_do_xy)
+                depois_do_m_sem_xy(self.m_do_xy)
             ));
         };
         let Altura::Conhecida(z) = self.z else {
@@ -1666,7 +1666,16 @@ fn conferir_arco_em_retas(
 fn depois_do_m(m: Option<MNaLinha>) -> String {
     m.map_or(String::new(), |(m, linha)| {
         format!(
-            "; depois do M{m} (linha {linha}) não se sabe onde a ferramenta está: diga o Z de novo, com `G0 Z{{z_de_troca}}` logo depois dele ou, se o comando da máquina o aceita, `G0 G53 Z0`"
+            "; depois do M{m} (linha {linha}) não se sabe onde a ferramenta está: diga o Z de novo, com `G0 Z{{z_de_troca}}` logo depois dele ou, se o comando o aceita e o Z0 da máquina é o alto do eixo, `G0 G53 Z0`"
+        )
+    })
+}
+
+/// Como [`depois_do_m`], quando o que falta é o X e o Y: dizer só o Z de novo não resolve.
+fn depois_do_m_sem_xy(m: Option<MNaLinha>) -> String {
+    m.map_or(String::new(), |(m, linha)| {
+        format!(
+            "; depois do M{m} (linha {linha}) não se sabe onde a ferramenta está: diga o Z de novo, com `G0 Z{{z_de_troca}}`, e em seguida o X e o Y, com G0, antes de descer"
         )
     })
 }

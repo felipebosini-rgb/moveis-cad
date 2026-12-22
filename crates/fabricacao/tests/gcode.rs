@@ -1050,7 +1050,7 @@ fn recusa_dos_ajustes_comuns_diz_a_saida() {
             },
             &[
                 "já entrou no fuso",
-                "tire o M6",
+                "só tire o M6 se a T troca mesmo sozinha",
                 "desligue `troca_so_com_t`",
             ],
             |g| g.troca_so_com_t = false,

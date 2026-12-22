@@ -1889,7 +1889,7 @@ fn origem_dita_so_depois_de_andar_e_aviso() {
     assert_eq!(c.avisos[0].linha, 15);
     let m = &c.avisos[0].mensagem;
     assert!(
-        m.contains("G55") && m.contains("ponha a G55 em `inicio`"),
+        m.contains("G55") && m.contains("diga em `inicio` a origem dos cortes"),
         "{m}"
     );
     // Antes do primeiro movimento, ou na linha dele, está em tempo. O G53 não usa origem nenhuma.
@@ -1950,4 +1950,16 @@ fn recusa_por_posicao_perdida_cita_o_m_e_a_linha_dele() {
     );
     let erros = conferir_e(&subst(&t, "M5\nM6 T2", "M5\nM11\nM6 T2")).expect_err("sem o Z");
     assert!(!erros[0].mensagem.contains("M11"), "{erros:?}");
+}
+
+#[test]
+fn xy_perdido_num_m_desconhecido_pede_o_z_e_tambem_o_xy() {
+    // M11 no fim e uma descida à altura segura: dizer só o Z de novo daria a mesma recusa.
+    let ruim = subst(PROGRAMA_E, "M30", "M11\nG0 Z10.\nM30");
+    let erros = conferir_e(&ruim).expect_err("desce sem o X e o Y");
+    let m = &erros[0].mensagem;
+    assert!(
+        m.contains("depois do M11") && m.contains("em seguida o X e o Y"),
+        "{m}"
+    );
 }

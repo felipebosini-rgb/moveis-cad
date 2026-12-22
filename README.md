@@ -19,3 +19,5 @@ cargo run --release -p app
 ## Licença
 
 Código proprietário, público só para consulta: todos os direitos reservados. Veja [LICENSE](LICENSE); arquivos de terceiros seguem as próprias licenças.
+
+As telas usam o Slint, pela licença royalty-free: <a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" alt="#MadeWithSlint" width="160"></a>

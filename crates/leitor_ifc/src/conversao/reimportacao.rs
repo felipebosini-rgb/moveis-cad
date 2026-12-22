@@ -148,6 +148,8 @@ pub(crate) fn preservar_nivel_da_parede(
 pub(super) struct NiveisDepois {
     mais_baixo: Option<Id<Nivel>>,
     ambientes: HashMap<Id<Ambiente>, Option<Id<Nivel>>>,
+    /// Elevação (mm) de cada nível que o projeto terá depois da importação.
+    elevacoes: HashMap<Id<Nivel>, f64>,
 }
 
 impl NiveisDepois {
@@ -185,9 +187,11 @@ impl NiveisDepois {
         for (id, a) in &conversao.ambientes {
             ambientes.insert(*id, a.nivel);
         }
+        let elevacoes = niveis.iter().map(|(id, n)| (*id, n.elevacao)).collect();
         Self {
             mais_baixo,
             ambientes,
+            elevacoes,
         }
     }
 
@@ -199,6 +203,15 @@ impl NiveisDepois {
             .copied()
             .flatten()
             .or(self.mais_baixo)
+    }
+
+    /// A cota do piso do ambiente depois da importação, em mm: a do nível efetivo dele, ou zero se não
+    /// há nível. É a conta de `VistaProjeto::cota_do_ambiente` sobre o projeto já com os níveis
+    /// inseridos, usada na aplicação e na prévia para pôr a referência relativa ao piso.
+    pub(super) fn cota(&self, ambiente: Id<Ambiente>) -> f64 {
+        self.efetivo(ambiente)
+            .and_then(|n| self.elevacoes.get(&n).copied())
+            .unwrap_or(0.0)
     }
 }
 
@@ -365,17 +378,26 @@ fn situar<T: Objeto>(
 
 /// Situa uma malha de referência. Compara o objeto (sem o recurso) e o conteúdo do .glb com o
 /// hash do recurso que o projeto já tem.
-fn situar_malha(projeto: &Projeto, referencia: &ReferenciaLida, comparacao: &mut Comparacao) {
+fn situar_malha(
+    projeto: &Projeto,
+    referencia: &ReferenciaLida,
+    depois: &NiveisDepois,
+    comparacao: &mut Comparacao,
+) {
     let tipo = TipoObjeto::Referencia;
     let Some(atual) = projeto.obter(referencia.id) else {
         comparacao.registrar_entrada(tipo);
         return;
     };
+    // A malha fica no ambiente do projeto (`preservar_malha`), e a posição sai relativa ao piso dele
+    // (ver `Conversao::aplicar_com`, que faz a mesma conta).
+    let mut posicao = referencia.posicao;
+    posicao.translacao[2] -= depois.cota(atual.ambiente);
     let mut esperado = ObjetoMalha {
         ambiente: referencia.ambiente,
         recurso: atual.recurso,
         nome: referencia.nome.clone(),
-        posicao: referencia.posicao,
+        posicao,
         dicas: None,
         etiquetas: Vec::new(),
         partes_ocultas: Vec::new(),
@@ -567,7 +589,7 @@ impl Conversao {
                 c.registrar_conflito(TipoObjeto::Referencia);
                 continue;
             }
-            situar_malha(projeto, referencia, &mut c);
+            situar_malha(projeto, referencia, &depois, &mut c);
         }
         c
     }

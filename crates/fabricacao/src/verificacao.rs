@@ -33,6 +33,8 @@
 //! A conferência final da trajetória (nenhum movimento abaixo de espessura mais passar, nenhum rápido
 //! abaixo da altura segura) não é uma trava de cadastro: um desvio é erro interno, `IN001`.
 //!
+//! `FB017` e `FB018` ficam reservados para as fitas de recorte (PR 176).
+//!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
 //! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na
 //! etiqueta); lista e orçamento saem. Com `chapas` ligado (DXF por chapa, ver [`crate::dxf`]) as

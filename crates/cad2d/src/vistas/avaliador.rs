@@ -16,7 +16,7 @@ use super::geo::{P, TOL, dist, dot, sub};
 use super::movel::{CaixaDoMovel, caixa_do_movel};
 use super::obra::ESPESSURA_TELHADO_MM;
 use super::parede::{ParedeGeo, Vao, paredes_do_nivel, vaos_por_parede};
-use super::planta::{nivel_de_planta_da_parede, nivel_mais_baixo};
+use super::planta::nivel_de_planta_da_parede;
 use super::vertical::Olhar;
 use super::{AvisoDaVista, ParametrosVista};
 
@@ -66,11 +66,7 @@ pub(crate) struct Ponto3 {
 /// A cota do piso do nível do ambiente (o nível mais baixo, se ele não tem nível: S3). Zero se o
 /// ambiente ou o nível não existem.
 pub(crate) fn cota_do_ambiente(projeto: &Projeto, ambiente: Id<Ambiente>) -> f64 {
-    projeto
-        .obter(ambiente)
-        .and_then(|a| a.nivel.or_else(|| nivel_mais_baixo(projeto)))
-        .and_then(|n| projeto.obter(n))
-        .map_or(0.0, |n| n.elevacao)
+    projeto.cota_do_ambiente(ambiente)
 }
 
 /// A cota do piso do nível de uma parede (S3: o nível de planta dela). Zero sem nível.

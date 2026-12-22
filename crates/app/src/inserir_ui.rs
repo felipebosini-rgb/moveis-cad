@@ -5,9 +5,11 @@
 //! pedido contra o catálogo, copia o que falta para o projeto e gera as chapas é
 //! `Sessao::inserir_movel_de_partida`, num passo só de desfazer. Nada aqui toca no Slint.
 
+use std::collections::HashMap;
+
 use catalogo::CatalogoDaEmpresa;
 use editor::{FamiliaDePartida, PedidoDeInsercao, PontoDePartida, Sessao};
-use modelo::{Medida, RegraFuracao, TipoFerragemDeCanto};
+use modelo::{Ambiente, Id, Medida, Projeto, RegraFuracao, TipoFerragemDeCanto};
 
 use crate::movel_ui::medida_positiva;
 
@@ -61,6 +63,12 @@ pub struct EstadoDeInsercao {
     nome: String,
     campos: Vec<Campo>,
     erro: String,
+    /// Os ambientes que o campo "Ambiente" oferece, na ordem de exibição, com o nome que a janela
+    /// mostra (ver [`opcoes_de_ambiente`]). Vazio se o projeto não tem ambiente: a inserção cria o
+    /// "Ambiente 1", como sempre.
+    ambientes: Vec<(Id<Ambiente>, String)>,
+    /// O índice escolhido em `ambientes`.
+    ambiente: usize,
 }
 
 impl Default for EstadoDeInsercao {
@@ -73,8 +81,50 @@ impl Default for EstadoDeInsercao {
             nome: String::new(),
             campos: Vec::new(),
             erro: String::new(),
+            ambientes: Vec::new(),
+            ambiente: 0,
         }
     }
+}
+
+/// Os ambientes do projeto na ordem de exibição (`Ambiente::ordem`, e o da lista no empate), com o
+/// nome que o campo mostra. Dois com o mesmo nome se distinguem pelo nível ("Sala · Térreo"); se
+/// ainda empatam, pelo código.
+pub fn opcoes_de_ambiente(projeto: &Projeto) -> Vec<(Id<Ambiente>, String)> {
+    let mut ambientes: Vec<(Id<Ambiente>, &Ambiente)> = projeto.ambientes().iter().collect();
+    ambientes.sort_by_key(|(_, a)| a.ordem);
+    let mut contagem: HashMap<&str, usize> = HashMap::new();
+    for (_, a) in &ambientes {
+        *contagem.entry(a.nome.as_str()).or_insert(0) += 1;
+    }
+    let mut rotulos: Vec<String> = ambientes
+        .iter()
+        .map(|(_, a)| {
+            if contagem[a.nome.as_str()] < 2 {
+                return a.nome.clone();
+            }
+            let nivel = a
+                .nivel
+                .and_then(|n| projeto.obter(n))
+                .map_or_else(|| "sem nível".to_owned(), |n| n.nome.clone());
+            format!("{} · {nivel}", a.nome)
+        })
+        .collect();
+    // Só para o caso raro de o nível ter o mesmo nome também: o código desempata.
+    let mut vistos: HashMap<String, usize> = HashMap::new();
+    for rotulo in &rotulos {
+        *vistos.entry(rotulo.clone()).or_insert(0) += 1;
+    }
+    for (rotulo, (_, a)) in rotulos.iter_mut().zip(&ambientes) {
+        if vistos[rotulo.as_str()] > 1 {
+            *rotulo = format!("{rotulo} (código {})", a.codigo);
+        }
+    }
+    ambientes
+        .into_iter()
+        .zip(rotulos)
+        .map(|((id, _), rotulo)| (id, rotulo))
+        .collect()
 }
 
 fn texto_do(codigo: &str, nome: &str) -> String {
@@ -161,7 +211,51 @@ impl EstadoDeInsercao {
         self.atualizar_ferragem_de_canto();
         self.nome.clear();
         self.erro.clear();
+        self.ambientes.clear();
+        self.ambiente = 0;
         self.aberta = true;
+    }
+
+    /// Repõe a lista de ambientes do campo: o inicial (o do móvel selecionado) se está na lista,
+    /// senão o primeiro (o de menor ordem).
+    pub fn definir_ambientes(
+        &mut self,
+        ambientes: Vec<(Id<Ambiente>, String)>,
+        inicial: Option<Id<Ambiente>>,
+    ) {
+        self.ambiente = inicial
+            .and_then(|i| ambientes.iter().position(|(id, _)| *id == i))
+            .unwrap_or(0);
+        self.ambientes = ambientes;
+    }
+
+    /// Passa para o ambiente seguinte (`+1`) ou anterior (`-1`), dando a volta. Sem dois ambientes
+    /// não muda nada.
+    pub fn ciclar_ambiente(&mut self, passo: i32) {
+        let n = self.ambientes.len();
+        if n < 2 {
+            return;
+        }
+        self.ambiente = (self.ambiente as i64 + i64::from(passo)).rem_euclid(n as i64) as usize;
+    }
+
+    /// O ambiente escolhido para o móvel, ou `None` se o projeto não tem ambiente.
+    pub fn ambiente_escolhido(&self) -> Option<Id<Ambiente>> {
+        self.ambientes.get(self.ambiente).map(|(id, _)| *id)
+    }
+
+    /// O campo "Ambiente" como a janela mostra. Sem ambiente no projeto, diz que será criado e não
+    /// troca.
+    pub fn campo_ambiente(&self) -> CampoTela {
+        let (valor, pode_trocar) = match self.ambientes.get(self.ambiente) {
+            Some((_, rotulo)) => (rotulo.clone(), self.ambientes.len() > 1),
+            None => ("(será criado ao inserir)".to_owned(), false),
+        };
+        CampoTela {
+            rotulo: "Ambiente".to_owned(),
+            valor,
+            pode_trocar,
+        }
     }
 
     /// Marca no campo da ferragem de canto a primeira do catálogo com o tipo do ponto escolhido
@@ -413,7 +507,7 @@ impl EstadoDeInsercao {
             } else {
                 Some(nome.to_owned())
             },
-            ambiente: None,
+            ambiente: self.ambiente_escolhido(),
             material_caixa: exigido(CAIXA)?,
             material_fundo: exigido(FUNDO)?,
             material_frente: exigido(FRENTE)?,
@@ -539,11 +633,28 @@ pub fn espelhar(app: &Janela, i: &EstadoDeInsercao) {
             })
             .collect::<Vec<_>>(),
     )));
+    let ambiente = i.campo_ambiente();
+    ui.set_campo_ambiente(CampoInserirUi {
+        rotulo: ambiente.rotulo.into(),
+        valor: ambiente.valor.into(),
+        pode_trocar: ambiente.pode_trocar,
+    });
     ui.set_erro(i.erro().into());
     ui.set_rotulo_altura(i.rotulo_da_altura().into());
     ui.set_rotulo_largura(i.rotulo_da_largura().into());
     ui.set_trechos(i.partida().trechos() as i32);
     ui.set_sem_chapas(i.sem_chapas());
+}
+
+/// Repõe a lista de ambientes do campo com os do projeto. O inicial é o ambiente do móvel
+/// selecionado (se há um só); sem seleção, o de menor ordem.
+fn ambientes_da_insercao(insercao: &mut EstadoDeInsercao, sessao: &Sessao) {
+    let projeto: &Projeto = sessao.projeto();
+    let inicial = sessao
+        .movel_unico_selecionado()
+        .and_then(|m| projeto.obter(m))
+        .map(|m| m.ambiente);
+    insercao.definir_ambientes(opcoes_de_ambiente(projeto), inicial);
 }
 
 /// Liga os callbacks do diálogo.
@@ -577,6 +688,7 @@ pub fn ligar(ctx: &Ctx) {
         ui.set_largura_c_texto("".into());
         mudar(ctx, |e| {
             e.insercao.abrir(e.catalogo.catalogo());
+            ambientes_da_insercao(&mut e.insercao, &e.projeto.sessao);
             if let Some(f) = familia {
                 e.insercao.escolher_familia(f);
             }
@@ -609,6 +721,7 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_abrir_tela(move || {
             ctx.com_estado_e_janela(|app, e| {
                 e.insercao.abrir(e.catalogo.catalogo());
+                ambientes_da_insercao(&mut e.insercao, &e.projeto.sessao);
                 // As larguras B e C são do global do Slint, não do estado: abrir o diálogo as
                 // limpa (senão uma B de inserção anterior reaparece, M4 da revisão do F2b-2).
                 let ui = app.global::<InserirUi>();
@@ -630,6 +743,12 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_cancelar(move || mudar(&ctx, |e| e.insercao.fechar()));
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_ciclar_ambiente(move |passo| {
+            mudar(&ctx, |e| e.insercao.ciclar_ambiente(passo));
+        });
     }
     {
         let ctx = ctx.clone();
@@ -1285,5 +1404,126 @@ mod testes {
             let trechos = s.parametros_do_movel(m).unwrap().trechos;
             assert_eq!(trechos, partida.trechos(), "{partida:?}");
         }
+    }
+
+    /// Um projeto com os ambientes dados, na ordem da lista (`(nome, ordem, nível)`).
+    fn projeto_com_ambientes(lista: &[(&str, u32, Option<&str>)]) -> Projeto {
+        use modelo::Nivel;
+        let mut projeto = Projeto::novo("Teste");
+        projeto
+            .transacao("Montar", |tx| {
+                let mut niveis: Vec<(String, Id<Nivel>)> = Vec::new();
+                for (nome, ordem, nivel) in lista {
+                    let nivel_id = nivel.map(|n| {
+                        if let Some((_, id)) = niveis.iter().find(|(x, _)| x == n) {
+                            return *id;
+                        }
+                        let id = tx.inserir(Nivel {
+                            nome: n.to_string(),
+                            elevacao: f64::from(*ordem) * 2800.0,
+                            pe_direito: 2800.0,
+                            ordem: *ordem,
+                            etiquetas: vec![],
+                        });
+                        niveis.push((n.to_string(), id));
+                        id
+                    });
+                    tx.inserir(Ambiente {
+                        codigo: 0,
+                        nome: nome.to_string(),
+                        pe_direito: 2700.0,
+                        ordem: *ordem,
+                        nivel: nivel_id,
+                        etiquetas: vec![],
+                    });
+                }
+                Ok(())
+            })
+            .expect("montar");
+        projeto
+    }
+
+    #[test]
+    fn ambientes_com_o_mesmo_nome_se_distinguem_pelo_nivel() {
+        let projeto = projeto_com_ambientes(&[
+            ("Sala", 0, Some("Térreo")),
+            ("Sala", 1, Some("Piso 1")),
+            ("Cozinha", 2, None),
+        ]);
+        let nomes: Vec<String> = opcoes_de_ambiente(&projeto)
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        assert_eq!(nomes, ["Sala · Térreo", "Sala · Piso 1", "Cozinha"]);
+    }
+
+    #[test]
+    fn ambientes_iguais_no_mesmo_nivel_se_distinguem_pelo_codigo() {
+        let projeto =
+            projeto_com_ambientes(&[("Sala", 0, Some("Térreo")), ("Sala", 1, Some("Térreo"))]);
+        let nomes: Vec<String> = opcoes_de_ambiente(&projeto)
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        assert_eq!(nomes.len(), 2);
+        assert_ne!(nomes[0], nomes[1], "{nomes:?}");
+        assert!(
+            nomes.iter().all(|n| n.contains("Sala · Térreo (código ")),
+            "{nomes:?}"
+        );
+    }
+
+    #[test]
+    fn o_campo_comeca_no_ambiente_inicial_e_sem_selecao_no_de_menor_ordem() {
+        let projeto = projeto_com_ambientes(&[("Cozinha", 0, None), ("Quarto", 1, None)]);
+        let opcoes = opcoes_de_ambiente(&projeto);
+        let (cozinha, quarto) = (opcoes[0].0, opcoes[1].0);
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        e.definir_ambientes(opcoes.clone(), None);
+        assert_eq!(e.campo_ambiente().valor, "Cozinha");
+        assert_eq!(e.ambiente_escolhido(), Some(cozinha));
+        e.definir_ambientes(opcoes, Some(quarto));
+        assert_eq!(e.campo_ambiente().valor, "Quarto");
+        assert_eq!(e.pedido().unwrap().ambiente, Some(quarto));
+    }
+
+    #[test]
+    fn as_setas_do_ambiente_dao_a_volta_e_o_pedido_leva_o_escolhido() {
+        let projeto = projeto_com_ambientes(&[("Cozinha", 0, None), ("Quarto", 1, None)]);
+        let opcoes = opcoes_de_ambiente(&projeto);
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        e.definir_ambientes(opcoes.clone(), None);
+        assert!(e.campo_ambiente().pode_trocar);
+        e.ciclar_ambiente(1);
+        assert_eq!(e.campo_ambiente().valor, "Quarto");
+        assert_eq!(e.pedido().unwrap().ambiente, Some(opcoes[1].0));
+        e.ciclar_ambiente(1);
+        assert_eq!(e.campo_ambiente().valor, "Cozinha", "a volta");
+        e.ciclar_ambiente(-1);
+        assert_eq!(e.campo_ambiente().valor, "Quarto");
+    }
+
+    #[test]
+    fn projeto_sem_ambiente_mostra_que_sera_criado_e_nao_troca() {
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        e.definir_ambientes(opcoes_de_ambiente(&Projeto::novo("Vazio")), None);
+        let campo = e.campo_ambiente();
+        assert_eq!(campo.valor, "(será criado ao inserir)");
+        assert!(!campo.pode_trocar);
+        e.ciclar_ambiente(1);
+        assert_eq!(e.pedido().unwrap().ambiente, None);
+    }
+
+    #[test]
+    fn abrir_zera_a_lista_de_ambientes() {
+        let projeto = projeto_com_ambientes(&[("Cozinha", 0, None), ("Quarto", 1, None)]);
+        let mut e = EstadoDeInsercao::default();
+        e.abrir(&catalogo());
+        e.definir_ambientes(opcoes_de_ambiente(&projeto), None);
+        e.abrir(&catalogo());
+        assert_eq!(e.ambiente_escolhido(), None);
     }
 }

@@ -176,7 +176,7 @@ component LinhaDoPainel inherits VerticalLayout {
 export component PainelDoMovel inherits Rectangle {
     height: conteudo.preferred-height;
     conteudo := VerticalLayout {
-        Secao {
+        if MovelUi.dimensoes.length > 0 : Secao {
             RotuloGrupo { text: MovelUi.cabecalho; letter-spacing: 0.96px; }
             HorizontalLayout {
                 spacing: 8px;

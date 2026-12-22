@@ -621,6 +621,8 @@ pub enum ErroEdicao {
     /// O encaixe no canto de parede não vale (o ambiente não tem canto, o encaixe pedido não
     /// existe). A frase diz o porquê.
     Encaixe(String),
+    /// O ambiente pedido para o móvel não existe no projeto.
+    AmbienteInexistente,
     /// O painel da peça recusou o pedido: a frase diz o porquê (peça sem profundidade, recuo
     /// que sai da caixa, material que não é chapa, ajuste que já não está lá...).
     DaPeca(String),
@@ -645,6 +647,7 @@ impl fmt::Display for ErroEdicao {
         match self {
             ErroEdicao::SomenteLeitura => f.write_str("o projeto está aberto só para leitura"),
             ErroEdicao::MovelInexistente => f.write_str("o móvel não existe mais"),
+            ErroEdicao::AmbienteInexistente => f.write_str("o ambiente escolhido não existe"),
             ErroEdicao::MovelLivre => f.write_str(
                 "este móvel é livre (só chapas soltas): não tem caixa, vãos nem frentes para editar",
             ),

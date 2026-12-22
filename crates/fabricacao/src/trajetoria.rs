@@ -584,7 +584,7 @@ fn achado_de(erro: &ErroTrajetoria) -> Verificacao {
         } => achado_da_trajetoria("FB020", format!("peça {peca}, {operacao}: {motivo}")),
         ErroTrajetoria::Geometria { peca, motivo } => achado_da_trajetoria(
             "FB021",
-            format!("peça {peca}: {motivo}. Para sair, use fresa menor ou alargar o desenho."),
+            format!("peça {peca}: {motivo}. Para sair, use fresa menor ou alargue o desenho."),
         ),
     }
 }

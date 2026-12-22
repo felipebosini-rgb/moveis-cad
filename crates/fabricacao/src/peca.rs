@@ -81,6 +81,9 @@ pub struct FitaDaBorda {
 pub struct BordaInclinada {
     pub material: Id<Material>,
     pub comprimento: Medida,
+    /// O que a fita tira da medida de corte em cada aresta dela (a espessura, se o perfil desconta
+    /// a fita; senão zero). É a mesma regra das bordas retas ([`limite_de_desconto`]).
+    pub descontada: Medida,
 }
 
 /// As quatro bordas da peça.
@@ -270,18 +273,32 @@ fn fita_da_borda(
     else {
         return None;
     };
-    let desconta = limite.is_some_and(|l| espessura >= l);
     Some(FitaDaBorda {
         material: id,
         espessura,
         largura,
-        descontada: if desconta { espessura } else { Medida::ZERO },
+        descontada: desconto_da_fita(espessura, limite),
     })
 }
 
+/// O que uma fita de espessura `espessura` tira da medida de corte: ela mesma, se a espessura
+/// alcança o limite do perfil (`None` = nunca desconta), senão zero.
+fn desconto_da_fita(espessura: Medida, limite: Option<Medida>) -> Medida {
+    if limite.is_some_and(|l| espessura >= l) {
+        espessura
+    } else {
+        Medida::ZERO
+    }
+}
+
 /// As bordas inclinadas da chapa: as arestas de recorte com fita, somadas por material (na ordem
-/// em que cada material aparece nos recortes), em medida final e arredondadas a 0,1 mm.
-fn bordas_inclinadas_da_chapa(chapa: &Chapa) -> Vec<BordaInclinada> {
+/// em que cada material aparece nos recortes), em medida final e arredondadas a 0,1 mm. Cada uma
+/// leva o desconto da fita pela mesma regra das bordas retas (`limite`).
+fn bordas_inclinadas_da_chapa(
+    projeto: &Projeto,
+    chapa: &Chapa,
+    limite: Option<Medida>,
+) -> Vec<BordaInclinada> {
     let mut somas: Vec<(Id<Material>, f64)> = Vec::new();
     for (a, b, fita) in chapa.arestas_de_recorte() {
         let Some(material) = fita else {
@@ -302,6 +319,16 @@ fn bordas_inclinadas_da_chapa(chapa: &Chapa) -> Vec<BordaInclinada> {
         .map(|(material, um)| BordaInclinada {
             material,
             comprimento: Medida::de_um(um.round() as i32).arredondar_decimo(),
+            descontada: projeto
+                .materiais()
+                .obter(material)
+                .and_then(|m| match m.tipo {
+                    TipoMaterial::Fita { espessura, .. } => {
+                        Some(desconto_da_fita(espessura, limite))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(Medida::ZERO),
         })
         .collect()
 }
@@ -393,7 +420,7 @@ pub fn pecas_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Vec<PecaFabricaca
                     sobra_largura,
                 ),
                 fitas,
-                bordas_inclinadas: bordas_inclinadas_da_chapa(chapa),
+                bordas_inclinadas: bordas_inclinadas_da_chapa(projeto, chapa, limite),
                 veio: chapa.veio,
                 usinagens: chapa
                     .usinagens

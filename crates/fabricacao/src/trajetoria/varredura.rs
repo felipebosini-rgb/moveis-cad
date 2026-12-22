@@ -425,21 +425,6 @@ pub(crate) fn estender_nas_bordas(
     Some(atual.vertex_data.iter().map(|v| (v.x, v.y)).collect())
 }
 
-/// O retângulo de um rasgo de `largura` (mm) entre `de` e `ate` (mm, da peça), sem estender nas
-/// pontas: a extensão na borda é feita depois, na chapa.
-pub(crate) fn retangulo_do_rasgo(de: Ponto, ate: Ponto, largura: f64) -> Vec<Ponto> {
-    let (dx, dy) = (ate.0 - de.0, ate.1 - de.1);
-    let comp = dx.hypot(dy);
-    let (ux, uy) = (dx / comp, dy / comp);
-    let (nx, ny) = (-uy * largura / 2.0, ux * largura / 2.0);
-    vec![
-        (de.0 + nx, de.1 + ny),
-        (ate.0 + nx, ate.1 + ny),
-        (ate.0 - nx, ate.1 - ny),
-        (de.0 - nx, de.1 - ny),
-    ]
-}
-
 /// O que varrer: a área (mm, na chapa) e a peça na chapa, a profundidade (µm) e o sentido das
 /// voltas (`horario`, visto de cima).
 pub(crate) struct Varredura<'a> {

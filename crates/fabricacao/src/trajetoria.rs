@@ -16,7 +16,7 @@ mod recorte;
 mod varredura;
 use varredura::Varredura;
 
-use modelo::{Face, Medida, Ponto2, Projeto, Usinagem};
+use modelo::{Medida, Projeto};
 
 use crate::exportar::verificar_exportacao;
 use crate::maquina::{ConfigCorte, ConfigMaquina, Ferramenta, SentidoDoCorte, UsoDaFresa};
@@ -24,7 +24,10 @@ use crate::maquina::{EixoDaMesa, Mesa};
 use crate::peca::PecaFabricacao;
 use crate::perfil::Perfil;
 use crate::plano_corte::{PecaPosicionada, Plano, planejar};
-use crate::plano_dxf::{P, Quadro, ponto_na_chapa, quadro, um};
+use crate::plano_dxf::{
+    Desenhada, Destino, Forma, P, Quadro, TipoDeCamada, furo_de_borda, ponto_na_chapa, quadro,
+    recortar_poligono, retangulo_do_rasgo, um,
+};
 use crate::verificacao::{Nivel, Verificacao, achado_da_trajetoria, aviso_da_trajetoria};
 use cavalier_contours::polyline::PlineSource;
 use contorno::{Ponto, mm};
@@ -138,47 +141,46 @@ pub(crate) struct Colocada<'a> {
     pub posicao: &'a PecaPosicionada,
     pub quadro: Quadro,
     pub refilo: Medida,
-    /// Posições (na peça) das usinagens que são de bancada: a face ou o furo que a máquina não faz.
-    /// O DXF e o `FB006` decidem o mesmo, e a trajetória não as usina (M1).
-    pub de_bancada: Vec<usize>,
+    /// O que o DXF da chapa desenha da face principal (`plano_dxf::planejar`), na ordem da peça:
+    /// furos, rasgos, rebaixos e recortes já recortados pelo contorno de corte, em coordenadas do
+    /// quadro. A trajetória parte só disso, como o DXF; as usinagens cruas não entram (I1). Fora
+    /// ficam o verso, o furo de borda e o que a máquina não usina (M1, `FB006` e `FB013`).
+    pub desenhadas: Vec<Desenhada>,
 }
 
 impl Colocada<'_> {
-    /// Ponto de uma usinagem da face principal (coordenadas de corte da peça) na chapa inteira.
-    pub fn na_chapa(&self, x: Medida, y: Medida) -> P {
-        self.na_chapa_de_quadro((um(x) + self.quadro.soma.0, um(y) + self.quadro.soma.1))
-    }
-
     /// Ponto do quadro da peça (medidas de corte, em micrômetros) na chapa inteira.
     pub fn na_chapa_de_quadro(&self, p: P) -> P {
         ponto_na_chapa(&self.quadro, self.posicao, self.refilo, p)
     }
 }
 
-/// Monta a colocada de uma peça da chapa.
+/// Monta a colocada de uma peça da chapa, com o que o DXF desenha dela.
 pub(crate) fn colocar<'a>(
     perfil: &Perfil,
     peca: &'a PecaFabricacao,
     posicao: &'a PecaPosicionada,
     refilo: Medida,
 ) -> Colocada<'a> {
-    let de_bancada = crate::plano_dxf::planejar(perfil, peca)
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            matches!(
-                item.destino,
-                crate::plano_dxf::Destino::Omite(motivo) if motivo.e_de_bancada()
-            )
+    let desenhadas = crate::plano_dxf::planejar(perfil, peca)
+        .into_iter()
+        .filter_map(|item| match item.destino {
+            // Mesma filtragem do DXF da chapa (`dxf_da_chapa`): o verso e o furo de borda não são
+            // desta trajetória, e a usinagem que sai do contorno de corte é a trava FB014.
+            Destino::Desenha(d)
+                if !d.verso && d.fora_do_contorno.is_none() && !furo_de_borda(item.usinagem) =>
+            {
+                Some(d)
+            }
+            _ => None,
         })
-        .map(|(k, _)| k)
         .collect();
     Colocada {
         peca,
         posicao,
         quadro: quadro(perfil, peca),
         refilo,
-        de_bancada,
+        desenhadas,
     }
 }
 
@@ -289,7 +291,7 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
                 alivio_de_canto: perfil.usinagem.alivio_de_canto.is_some(),
             };
             let area = colocada.quadro.comp * colocada.quadro.larg;
-            let escareados = escareados_da_peca(peca);
+            let escareados = escareados_da_peca(&colocada);
             if escareados > 0 {
                 verificacoes.push(aviso_da_trajetoria(
                     "FB022",
@@ -582,23 +584,13 @@ fn fresa_de_contorno<'a>(
         })
 }
 
-/// Os recortes da peça na chapa inteira, em mm.
+/// Os recortes da peça na chapa inteira, em mm (já recortados pelo contorno de corte).
 fn recortes_da_peca(c: &Colocada) -> Vec<Vec<Ponto>> {
-    c.peca
-        .usinagens
+    c.desenhadas
         .iter()
-        .filter_map(|u| match u {
-            Usinagem::Recorte { contorno, .. } => Some(
-                contorno
-                    .iter()
-                    .map(|p| {
-                        let (x, y) = c.na_chapa(p.x, p.y);
-                        (mm(x), mm(y))
-                    })
-                    .collect(),
-            ),
-            _ => None,
-        })
+        .filter(|d| d.camada == TipoDeCamada::Recorte)
+        .filter_map(|d| area_no_quadro(c, d))
+        .map(|pontos| pontos.into_iter().map(|p| na_chapa_mm(c, p)).collect())
         .collect()
 }
 
@@ -779,14 +771,24 @@ fn contorno_da_peca(
     Ok((ops, sem_pele))
 }
 
-/// Ponto da peça (mm) levado à chapa inteira, em mm.
-fn na_chapa_mm(c: &Colocada, (x, y): Ponto) -> Ponto {
-    let quadro = (
-        contorno::um(x) + c.quadro.soma.0,
-        contorno::um(y) + c.quadro.soma.1,
-    );
-    let (x, y) = c.na_chapa_de_quadro(quadro);
+/// Ponto do quadro da peça (µm) levado à chapa inteira, em mm.
+fn na_chapa_mm(c: &Colocada, p: P) -> Ponto {
+    let (x, y) = c.na_chapa_de_quadro(p);
     (mm(x), mm(y))
+}
+
+/// A área de um rasgo, rebaixo ou recorte no quadro da peça (µm), já recortada pelo contorno de
+/// corte. O rasgo de serra vem como o eixo recortado: a área volta a ser o retângulo da fresa,
+/// recortado do mesmo jeito. Furo não tem área (`None`).
+fn area_no_quadro(c: &Colocada, d: &Desenhada) -> Option<Vec<P>> {
+    match &d.forma {
+        Forma::Poligono(pontos) => Some(pontos.clone()),
+        Forma::Linha { a, b, .. } => {
+            let largura = um(d.variaveis.largura?);
+            recortar_poligono(&c.quadro, &retangulo_do_rasgo(*a, *b, largura))
+        }
+        Forma::Circulo { .. } => None,
+    }
 }
 
 /// As fresas do uso que cabem numa área (rasgo ou rebaixo), na ordem do cadastro: diâmetro até
@@ -876,132 +878,99 @@ fn varrer_area(
     }))
 }
 
-/// Os rasgos e rebaixos da face principal de uma peça, na ordem da peça. Os de outras faces ficam
-/// para a virada da chapa (outro PR).
+/// Os rasgos e rebaixos da face principal de uma peça, na ordem da peça, como o DXF os desenha
+/// (recortados pelo contorno de corte). Os de outras faces ficam para a virada da chapa (outro PR).
 fn rebaixos_e_rasgos_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajetoria> {
     let peca = c.peca.numero.clone();
     let retangulo = contorno::retangulo_da_peca(c);
     let horario = ctx.corte.sentido != SentidoDoCorte::Concordante;
-    let ponto_mm = |p: &Ponto2| (mm(i64::from(p.x.um())), mm(i64::from(p.y.um())));
     let mut ops = Vec::new();
-    for (k, u) in c.peca.usinagens.iter().enumerate() {
-        if c.de_bancada.contains(&k) {
+    for d in &c.desenhadas {
+        if !matches!(d.camada, TipoDeCamada::Rasgo | TipoDeCamada::Rebaixo) {
             continue;
         }
-        match u {
-            Usinagem::Rasgo {
-                face,
-                de,
-                ate,
-                largura,
-                profundidade,
-                ..
-            } if *face == Face::Principal => {
-                let prof = i64::from(profundidade.um());
-                let larg = mm(i64::from(largura.um()));
-                let area: Vec<Ponto> =
-                    varredura::retangulo_do_rasgo(ponto_mm(de), ponto_mm(ate), larg)
-                        .into_iter()
-                        .map(|p| na_chapa_mm(c, p))
-                        .collect();
-                ops.push(varrer_area(
-                    ctx,
-                    UsoDaFresa::Rasgo,
-                    larg,
-                    prof,
-                    &peca,
-                    "rasgo",
-                    TipoDeOperacao::Rasgo,
-                    &area,
-                    &retangulo,
-                    horario,
-                )?);
-            }
-            Usinagem::Rebaixo {
-                face,
-                contorno: pontos,
-                profundidade,
-                ..
-            } if *face == Face::Principal => {
-                let prof = i64::from(profundidade.um());
-                let da_peca: Vec<Ponto> = pontos.iter().map(ponto_mm).collect();
-                let (x0, y0, x1, y1) = da_peca.iter().fold(
-                    (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
-                    |(a, b, cc, d), &(x, y)| (a.min(x), b.min(y), cc.max(x), d.max(y)),
-                );
-                let menor_lado = (x1 - x0).min(y1 - y0);
-                let area: Vec<Ponto> = da_peca.into_iter().map(|p| na_chapa_mm(c, p)).collect();
-                ops.push(varrer_area(
-                    ctx,
-                    UsoDaFresa::Rebaixo,
-                    menor_lado,
-                    prof,
-                    &peca,
-                    "rebaixo",
-                    TipoDeOperacao::Rebaixo,
-                    &area,
-                    &retangulo,
-                    horario,
-                )?);
-            }
-            _ => {}
+        // Sem profundidade ou área, o DXF não os teria desenhado: `planejar` sempre as põe.
+        let Some(prof) = d.variaveis.profundidade.map(|m| i64::from(m.um())) else {
+            continue;
+        };
+        let Some(area_do_quadro) = area_no_quadro(c, d) else {
+            continue;
+        };
+        let area: Vec<Ponto> = area_do_quadro.iter().map(|&p| na_chapa_mm(c, p)).collect();
+        if d.camada == TipoDeCamada::Rasgo {
+            let Some(largura) = d.variaveis.largura else {
+                continue;
+            };
+            ops.push(varrer_area(
+                ctx,
+                UsoDaFresa::Rasgo,
+                mm(i64::from(largura.um())),
+                prof,
+                &peca,
+                "rasgo",
+                TipoDeOperacao::Rasgo,
+                &area,
+                &retangulo,
+                horario,
+            )?);
+        } else {
+            ops.push(varrer_area(
+                ctx,
+                UsoDaFresa::Rebaixo,
+                menor_lado(&area),
+                prof,
+                &peca,
+                "rebaixo",
+                TipoDeOperacao::Rebaixo,
+                &area,
+                &retangulo,
+                horario,
+            )?);
         }
     }
     Ok(ops)
 }
 
-/// Quantos furos escareados a face principal da peça tem. A trajetória os faz retos (o escareado é
-/// de bancada), e o `FB022` avisa uma vez por peça.
-fn escareados_da_peca(peca: &PecaFabricacao) -> usize {
-    peca.usinagens
+/// O menor lado da caixa de uma área (mm): a fresa do rebaixo tem de caber nele.
+fn menor_lado(area: &[Ponto]) -> f64 {
+    let (x0, y0, x1, y1) = area.iter().fold(
+        (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+        |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)),
+    );
+    (x1 - x0).min(y1 - y0)
+}
+
+/// Quantos furos escareados a face principal da peça tem, como o DXF os desenha. A trajetória os
+/// faz retos (o escareado é de bancada), e o `FB022` avisa uma vez por peça.
+fn escareados_da_peca(c: &Colocada) -> usize {
+    c.desenhadas
         .iter()
-        .filter(|u| {
-            matches!(
-                u,
-                Usinagem::Furo {
-                    face: Face::Principal,
-                    escareado: true,
-                    ..
-                }
-            )
-        })
+        .filter(|d| d.camada == TipoDeCamada::FuroEscareado)
         .count()
 }
 
-/// Os furos da face principal de uma peça, na ordem da peça.
+/// Os furos da face principal de uma peça, na ordem da peça, como o DXF os desenha.
 fn furos_da_peca(ctx: &Ctx, c: &Colocada) -> Result<Vec<Operacao>, ErroTrajetoria> {
     let mut ops = Vec::new();
-    for (k, u) in c.peca.usinagens.iter().enumerate() {
-        if c.de_bancada.contains(&k) {
-            continue;
-        }
-        let Usinagem::Furo {
-            face,
-            x,
-            y,
-            diametro,
-            profundidade,
-            passante,
-            ..
-        } = u
-        else {
+    for d in &c.desenhadas {
+        let Forma::Circulo { centro, diametro } = &d.forma else {
             continue;
         };
-        if *face != Face::Principal {
+        // Sem profundidade, o DXF não teria o furo: `planejar` sempre a põe.
+        let Some(profundidade) = d.variaveis.profundidade else {
             continue;
-        }
+        };
         // Passante desce até a espessura mais o passar da chapa; o resto, até a profundidade.
-        let prof = if *passante {
+        let prof = if d.variaveis.passante == Some(true) {
             ctx.espessura + ctx.passar()
         } else {
             i64::from(profundidade.um())
         };
-        let centro = c.na_chapa(*x, *y);
         ops.push(furo::operacao(
             ctx,
             &c.peca.numero,
-            centro,
-            i64::from(diametro.um()),
+            c.na_chapa_de_quadro(*centro),
+            *diametro,
             prof,
         )?);
     }

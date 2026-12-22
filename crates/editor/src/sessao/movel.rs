@@ -3348,6 +3348,60 @@ impl Sessao {
         crate::encaixe::encaixes_no_canto_com_aberturas(&paredes, &aberturas, &caixa, &m.posicao)
     }
 
+    /// O único móvel selecionado (ou o aberto em contexto); `None` se não há ou se há mais de um.
+    /// É o que a janela de inserir usa para pôr o ambiente inicial.
+    pub fn movel_unico_selecionado(&self) -> Option<Id<Movel>> {
+        self.movel_selecionado_para_bancada()
+    }
+
+    /// Põe o móvel em outro ambiente (I1). A `posicao` não muda: a altura é relativa ao piso do
+    /// ambiente, então o móvel sobe ou desce com o pavimento do novo. Um passo de desfazer,
+    /// "Mudar ambiente de <móvel>". Recusa ambiente que não existe; se o ambiente já é o dele, não
+    /// grava nada e devolve `false`. O vínculo com a parede (`encostado_em`) é solto se a parede
+    /// não é do novo ambiente. Devolve se o móvel mudou.
+    pub fn mudar_ambiente_do_movel(
+        &mut self,
+        movel: Id<Movel>,
+        ambiente: Id<Ambiente>,
+    ) -> Result<bool, ErroEdicao> {
+        if self.somente_leitura {
+            return Err(ErroEdicao::SomenteLeitura);
+        }
+        let atual = self
+            .projeto
+            .obter(movel)
+            .cloned()
+            .ok_or(ErroEdicao::MovelInexistente)?;
+        if !self.projeto.ambientes().contem(ambiente) {
+            return Err(ErroEdicao::AmbienteInexistente);
+        }
+        if atual.ambiente == ambiente {
+            return Ok(false);
+        }
+        let nome_do_passo = format!("Mudar ambiente de {}", atual.nome);
+        let mut novo = atual;
+        novo.ambiente = ambiente;
+        if let Some(parede) = novo.encostado_em
+            && self
+                .projeto
+                .obter(parede)
+                .is_none_or(|p| p.ambiente != ambiente)
+        {
+            novo.encostado_em = None;
+        }
+        let (_, registro) = self
+            .projeto
+            .transacao(&nome_do_passo, |tx| {
+                tx.substituir(movel, novo)?;
+                Ok(())
+            })
+            .map_err(ErroEdicao::Projeto)?;
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+        self.mensagem = nome_do_passo;
+        Ok(true)
+    }
+
     /// Encaixa o móvel no canto de paredes dado por `fundo` (a parede que ele encosta pela traseira)
     /// e `lado` (a que encosta pela ponta), que são a identidade do encaixe na lista de
     /// [`Sessao::encaixes_no_canto`]. Troca `Movel::posicao` e grava `Movel::encostado_em` (a

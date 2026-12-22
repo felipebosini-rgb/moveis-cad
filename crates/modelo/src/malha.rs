@@ -138,6 +138,11 @@ pub struct ObjetoMalha {
     /// A malha (.glb) guardada no arquivo (versão limpa quando passou pela inspeção).
     pub recurso: Id<Recurso>,
     pub nome: String,
+    /// Posição e rotação do objeto, **relativa ao piso do nível do ambiente** (como a do
+    /// [`Movel`]): a cota Z é a altura acima desse piso, então a decoração num pavimento elevado
+    /// fica no piso dele. A cota absoluta na obra é `Projeto::posicao_da_malha_na_obra`. A
+    /// importação põe a base no piso do ambiente (Z mínimo = 0) e a reimportação do IFC lê a cota
+    /// do mesmo jeito.
     pub posicao: Transformacao,
     pub dicas: Option<DicasChapa>,
     pub etiquetas: Vec<Id<Etiqueta>>,

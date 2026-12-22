@@ -15,10 +15,12 @@ use crate::apresentacao::Etiqueta;
 use crate::catalogo::Material;
 use crate::comodo_de_paredes::detectar_contornos_de_paredes;
 use crate::geometria::{
-    PontoPlanta, TOLERANCIA_POLIGONO, area_com_sinal, area_poligono, perimetro_poligono,
-    poligono_convexo, poligono_simples,
+    PontoPlanta, TOLERANCIA_POLIGONO, Transformacao, area_com_sinal, area_poligono,
+    perimetro_poligono, poligono_convexo, poligono_simples,
 };
 use crate::id::Id;
+use crate::malha::ObjetoMalha;
+use crate::movel::Movel;
 use crate::projeto::{Projeto, VistaProjeto};
 
 /// Mil milímetros por metro, ao quadrado: mm² em um m².
@@ -873,6 +875,51 @@ impl CaminhoDaEscada {
         }
     }
 
+    /// Contorno do patamar em planta, em sentido anti-horário, para lances de `largura` mm. `None`
+    /// na reta, e quando o caminho não dá um patamar válido (lance de comprimento zero, lances que
+    /// voltam sobre si, ou contorno que se cruzaria).
+    ///
+    /// Em L, o patamar é a união das duas faixas em volta do canto. Se os cortes dos lances ficam
+    /// além do canto interno (o patamar é maior que a largura), o contorno tem seis vértices: a
+    /// borda de fora do corte do primeiro lance, o canto externo, a borda de fora do corte do
+    /// segundo, a borda de dentro desse corte, o canto interno e a borda de dentro do primeiro.
+    /// Senão, tem quatro, com o cruzamento das duas linhas de corte no lugar dos cantos internos.
+    /// Em U, é o retângulo centrado na linha que liga os dois cantos, com profundidade `patamar`
+    /// na direção do primeiro lance, de uma borda de fora à outra.
+    pub fn contorno_do_patamar(&self, largura: f64) -> Option<Vec<PontoPlanta>> {
+        let (contorno, patamar) = match *self {
+            CaminhoDaEscada::Reta { .. } => return None,
+            CaminhoDaEscada::EmL {
+                inicio,
+                canto,
+                fim,
+                patamar,
+            } => (
+                contorno_do_patamar_em_l(inicio, canto, fim, patamar, largura)?,
+                patamar,
+            ),
+            CaminhoDaEscada::EmU {
+                inicio,
+                canto1,
+                canto2,
+                patamar,
+                ..
+            } => (
+                contorno_do_patamar_em_u(inicio, canto1, canto2, patamar, largura)?,
+                patamar,
+            ),
+        };
+        if !(patamar.is_finite() && patamar > 0.0 && largura.is_finite() && largura > 0.0) {
+            return None;
+        }
+        let mut contorno = contorno;
+        if area_com_sinal(&contorno) < 0.0 {
+            contorno.reverse();
+        }
+        poligono_simples(&contorno).ok()?;
+        Some(contorno)
+    }
+
     /// Todos os vértices do eixo em planta, na ordem de subida.
     pub fn pontos(&self) -> Vec<PontoPlanta> {
         match *self {
@@ -889,6 +936,135 @@ impl CaminhoDaEscada {
             } => vec![inicio, canto1, canto2, fim],
         }
     }
+}
+
+/// Vetor unitário de `a` para `b`, ou `None` se os pontos coincidem.
+fn direcao_unitaria(a: PontoPlanta, b: PontoPlanta) -> Option<(f64, f64)> {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let comp = dx.hypot(dy);
+    (comp > 1e-9).then(|| (dx / comp, dy / comp))
+}
+
+/// `p` levado `t` vezes ao longo de `v`.
+fn deslocar(p: PontoPlanta, v: (f64, f64), t: f64) -> PontoPlanta {
+    PontoPlanta::novo(p.x + v.0 * t, p.y + v.1 * t)
+}
+
+/// O vetor girado 90° para a esquerda.
+fn esquerda(v: (f64, f64)) -> (f64, f64) {
+    (-v.1, v.0)
+}
+
+/// Cruzamento das retas `a + s·da` e `b + t·db`, ou `None` se são paralelas.
+fn cruzamento(
+    a: PontoPlanta,
+    da: (f64, f64),
+    b: PontoPlanta,
+    db: (f64, f64),
+) -> Option<PontoPlanta> {
+    let den = da.0 * db.1 - da.1 * db.0;
+    if den.abs() < 1e-12 {
+        return None;
+    }
+    let (ex, ey) = (b.x - a.x, b.y - a.y);
+    let s = (ex * db.1 - ey * db.0) / den;
+    Some(deslocar(a, da, s))
+}
+
+/// Patamar em L (ver [`CaminhoDaEscada::contorno_do_patamar`]), sem a ordem de volta.
+fn contorno_do_patamar_em_l(
+    inicio: PontoPlanta,
+    canto: PontoPlanta,
+    fim: PontoPlanta,
+    patamar: f64,
+    largura: f64,
+) -> Option<Vec<PontoPlanta>> {
+    let u1 = direcao_unitaria(inicio, canto)?;
+    let u2 = direcao_unitaria(canto, fim)?;
+    let (meio, meia) = (patamar / 2.0, largura / 2.0);
+    // Cruzado dos dois lances: positivo na curva à esquerda, negativo na curva à direita.
+    let giro = u1.0 * u2.1 - u1.1 * u2.0;
+    // Mais de 150 graus de giro: os lances quase se voltam, e a ponta do patamar cresce sem limite
+    // (M-1). Sem patamar, como um lance que volta sobre si mesmo.
+    if u1.0 * u2.0 + u1.1 * u2.1 < 150f64.to_radians().cos() {
+        return None;
+    }
+    if giro.abs() < 1e-9 {
+        // Lances em linha reta: o patamar é o quadrilátero entre os dois cortes. Um lance que
+        // volta sobre o outro não tem patamar.
+        if u1.0 * u2.0 + u1.1 * u2.1 < 0.0 {
+            return None;
+        }
+        let n = esquerda(u1);
+        let corte1 = deslocar(canto, u1, -meio);
+        let corte2 = deslocar(canto, u2, meio);
+        return Some(vec![
+            deslocar(corte1, n, meia),
+            deslocar(corte1, n, -meia),
+            deslocar(corte2, n, -meia),
+            deslocar(corte2, n, meia),
+        ]);
+    }
+    let sigma = giro.signum();
+    let (n1, n2) = (esquerda(u1), esquerda(u2));
+    // Borda de fora é o lado oposto à curva; a de dentro, o lado da curva.
+    let corte1 = deslocar(canto, u1, -meio);
+    let corte2 = deslocar(canto, u2, meio);
+    let fora1 = deslocar(corte1, n1, -sigma * meia);
+    let dentro1 = deslocar(corte1, n1, sigma * meia);
+    let fora2 = deslocar(corte2, n2, -sigma * meia);
+    let dentro2 = deslocar(corte2, n2, sigma * meia);
+    let externo = cruzamento(
+        deslocar(canto, n1, -sigma * meia),
+        u1,
+        deslocar(canto, n2, -sigma * meia),
+        u2,
+    )?;
+    let interno = cruzamento(
+        deslocar(canto, n1, sigma * meia),
+        u1,
+        deslocar(canto, n2, sigma * meia),
+        u2,
+    )?;
+    // Os cortes ficam além do canto interno (contando a partir do canto, para trás no primeiro
+    // lance e para a frente no segundo)?
+    // Com p = w os dois cortes caem sobre o canto interno: a folga de 0,01 mm (acima de
+    // `TOLERANCIA_POLIGONO`) faz esse caso, e os de 0,001 mm a mais, irem para o ramo de 4 vértices.
+    const FOLGA_DO_CORTE: f64 = 0.01;
+    let (ic_x, ic_y) = (interno.x - canto.x, interno.y - canto.y);
+    let alem = meio > -(ic_x * u1.0 + ic_y * u1.1) + FOLGA_DO_CORTE
+        && meio > ic_x * u2.0 + ic_y * u2.1 + FOLGA_DO_CORTE;
+    if alem {
+        Some(vec![fora1, externo, fora2, dentro2, interno, dentro1])
+    } else {
+        let cruza = cruzamento(corte1, n1, corte2, n2)?;
+        Some(vec![fora1, externo, fora2, cruza])
+    }
+}
+
+/// Patamar em U (ver [`CaminhoDaEscada::contorno_do_patamar`]), sem a ordem de volta.
+fn contorno_do_patamar_em_u(
+    inicio: PontoPlanta,
+    canto1: PontoPlanta,
+    canto2: PontoPlanta,
+    patamar: f64,
+    largura: f64,
+) -> Option<Vec<PontoPlanta>> {
+    let d1 = direcao_unitaria(inicio, canto1)?;
+    let n = esquerda(d1);
+    // Quanto o segundo canto está para a esquerda do primeiro: o lado em que fica o lance de volta.
+    let lado = (canto2.x - canto1.x) * n.0 + (canto2.y - canto1.y) * n.1;
+    if lado.abs() < 1e-9 {
+        return None;
+    }
+    let s = lado.signum();
+    let (meio, meia) = (patamar / 2.0, largura / 2.0);
+    Some(vec![
+        deslocar(deslocar(canto1, d1, -meio), n, -s * meia),
+        deslocar(deslocar(canto2, d1, -meio), n, s * meia),
+        deslocar(deslocar(canto2, d1, meio), n, s * meia),
+        deslocar(deslocar(canto1, d1, meio), n, -s * meia),
+    ])
 }
 
 fn distancia_planta(a: PontoPlanta, b: PontoPlanta) -> f64 {
@@ -1251,6 +1427,34 @@ impl VistaProjeto<'_> {
             .or_else(|| self.obter(parede.ambiente).and_then(|a| a.nivel))
     }
 
+    /// Cota do piso do nível do ambiente, em mm: o nível dele, ou o mais baixo do projeto se ele
+    /// não tem nível (S3), ou zero se o ambiente ou o nível não existem.
+    pub fn cota_do_ambiente(self, ambiente: Id<Ambiente>) -> f64 {
+        self.obter(ambiente)
+            .and_then(|a| a.nivel.or_else(|| self.nivel_mais_baixo()))
+            .and_then(|n| self.obter(n))
+            .map_or(0.0, |n| n.elevacao)
+    }
+
+    /// Posição na obra, em mm, de algo posicionado relativo ao piso do nível do `ambiente` (é o caso
+    /// do [`Movel::posicao`] e do [`ObjetoMalha::posicao`]): a `posicao` com a cota desse piso somada
+    /// em Z. A `posicao` guardada não muda.
+    pub fn posicao_na_obra(self, ambiente: Id<Ambiente>, posicao: &Transformacao) -> Transformacao {
+        let mut t = *posicao;
+        t.translacao[2] += self.cota_do_ambiente(ambiente);
+        t
+    }
+
+    /// Posição do móvel na obra, em mm (ver [`VistaProjeto::posicao_na_obra`]).
+    pub fn posicao_do_movel_na_obra(self, movel: &Movel) -> Transformacao {
+        self.posicao_na_obra(movel.ambiente, &movel.posicao)
+    }
+
+    /// Posição da decoração importada na obra, em mm (ver [`VistaProjeto::posicao_na_obra`]).
+    pub fn posicao_da_malha_na_obra(self, malha: &ObjetoMalha) -> Transformacao {
+        self.posicao_na_obra(malha.ambiente, &malha.posicao)
+    }
+
     /// O nível mais baixo do projeto: a menor cota e, no empate, a menor ordem. É o nível do que não
     /// tem nível (S3 e T5): a parede sem nível cai nele na planta, no corte, no 3D e no IFC. `None`
     /// se o projeto não tem níveis.
@@ -1296,6 +1500,23 @@ impl Projeto {
     /// [`VistaProjeto::detectar_contornos_de_ambiente`]).
     pub fn detectar_contornos_de_ambiente(&self, ambiente: Id<Ambiente>) -> Vec<Vec<PontoPlanta>> {
         self.vista().detectar_contornos_de_ambiente(ambiente)
+    }
+
+    /// Cota do piso do nível do ambiente, em mm (ver [`VistaProjeto::cota_do_ambiente`]).
+    pub fn cota_do_ambiente(&self, ambiente: Id<Ambiente>) -> f64 {
+        self.vista().cota_do_ambiente(ambiente)
+    }
+
+    /// Posição do móvel na obra, com a cota do piso do ambiente (ver
+    /// [`VistaProjeto::posicao_do_movel_na_obra`]).
+    pub fn posicao_do_movel_na_obra(&self, movel: &Movel) -> Transformacao {
+        self.vista().posicao_do_movel_na_obra(movel)
+    }
+
+    /// Posição da decoração importada na obra, com a cota do piso do ambiente dela (ver
+    /// [`VistaProjeto::posicao_da_malha_na_obra`]).
+    pub fn posicao_da_malha_na_obra(&self, malha: &ObjetoMalha) -> Transformacao {
+        self.vista().posicao_da_malha_na_obra(malha)
     }
 
     /// Nível efetivo da parede (ver [`VistaProjeto::nivel_efetivo_parede`]).
@@ -1654,4 +1875,371 @@ pub fn ponto_no_poligono(ponto: PontoPlanta, contorno: &[PontoPlanta]) -> bool {
         j = i;
     }
     dentro
+}
+
+#[cfg(test)]
+mod testes_contorno_do_patamar {
+    use super::*;
+    use crate::geometria::area_poligono;
+
+    fn p(x: f64, y: f64) -> PontoPlanta {
+        PontoPlanta::novo(x, y)
+    }
+
+    fn em_l(
+        inicio: PontoPlanta,
+        canto: PontoPlanta,
+        fim: PontoPlanta,
+        patamar: f64,
+    ) -> CaminhoDaEscada {
+        CaminhoDaEscada::EmL {
+            inicio,
+            canto,
+            fim,
+            patamar,
+        }
+    }
+
+    /// Tem todos os vértices pedidos (com 1 µm de folga).
+    fn tem_os_vertices(contorno: &[PontoPlanta], esperados: &[PontoPlanta]) {
+        for q in esperados {
+            assert!(
+                contorno.iter().any(|w| (w.x - q.x).hypot(w.y - q.y) < 1e-6),
+                "falta {q:?} em {contorno:?}"
+            );
+        }
+    }
+
+    /// O contorno, com a área e o sentido conferidos.
+    fn contorno_valido(c: &CaminhoDaEscada, largura: f64) -> Vec<PontoPlanta> {
+        let v = c.contorno_do_patamar(largura).expect("patamar");
+        assert!(v.iter().all(|q| q.e_finito()));
+        assert!(area_com_sinal(&v) > 0.0, "sentido horário: {v:?}");
+        v
+    }
+
+    fn girado(q: PontoPlanta, graus: f64) -> PontoPlanta {
+        let (s, c) = graus.to_radians().sin_cos();
+        p(q.x * c - q.y * s, q.x * s + q.y * c)
+    }
+
+    #[test]
+    fn reta_nao_tem_patamar() {
+        let c = CaminhoDaEscada::Reta {
+            inicio: p(0.0, 0.0),
+            fim: p(0.0, 3000.0),
+        };
+        assert!(c.contorno_do_patamar(1000.0).is_none());
+    }
+
+    #[test]
+    fn l_a_esquerda_com_patamar_maior_que_a_largura() {
+        // Largura 1000, patamar 1500: 1000 x 1500 = 1.500.000 mm².
+        let c = em_l(p(0.0, 0.0), p(3000.0, 0.0), p(3000.0, 3000.0), 1500.0);
+        let v = contorno_valido(&c, 1000.0);
+        assert_eq!(v.len(), 6);
+        assert!((area_poligono(&v) - 1_500_000.0).abs() < 1e-3);
+        tem_os_vertices(
+            &v,
+            &[
+                p(2250.0, -500.0),
+                p(3500.0, -500.0),
+                p(3500.0, 750.0),
+                p(2500.0, 750.0),
+                p(2500.0, 500.0),
+                p(2250.0, 500.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn l_a_esquerda_com_patamar_menor_que_a_largura() {
+        // Largura 1000, patamar 600: ((1000 + 600) / 2)² = 640.000 mm².
+        let c = em_l(p(0.0, 0.0), p(3000.0, 0.0), p(3000.0, 3000.0), 600.0);
+        let v = contorno_valido(&c, 1000.0);
+        assert_eq!(v.len(), 4);
+        assert!((area_poligono(&v) - 640_000.0).abs() < 1e-3);
+        tem_os_vertices(
+            &v,
+            &[
+                p(2700.0, -500.0),
+                p(3500.0, -500.0),
+                p(3500.0, 300.0),
+                p(2700.0, 300.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn l_a_esquerda_com_patamar_igual_a_largura() {
+        // 1000 x 1000 = 1.000.000 mm², com o cruzamento no canto interno.
+        let c = em_l(p(0.0, 0.0), p(3000.0, 0.0), p(3000.0, 3000.0), 1000.0);
+        let v = contorno_valido(&c, 1000.0);
+        assert_eq!(v.len(), 4);
+        assert!((area_poligono(&v) - 1_000_000.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn l_com_patamar_igual_a_largura_tem_patamar_em_todo_giro() {
+        // B-2: com p = w o corte cai sobre o canto interno, e um resto de arredondamento decidia o
+        // ramo. No de 6 vértices, três deles coincidiam e o patamar sumia (None). Testa a escada
+        // girada de 0 a 359 graus, dos dois lados, com p = w e p 0,001 mm maior que w.
+        for largura in [800.0f64, 900.0, 1000.0, 1200.0] {
+            for patamar in [largura, largura + 0.001] {
+                let esperada = if patamar <= largura {
+                    ((largura + patamar) / 2.0).powi(2)
+                } else {
+                    largura * patamar
+                };
+                for graus in 0..360 {
+                    let g = f64::from(graus);
+                    for lado in [1.0f64, -1.0] {
+                        let (a, b, c) = (p(0.0, 0.0), p(3000.0, 0.0), p(3000.0, lado * 3000.0));
+                        let caminho = em_l(girado(a, g), girado(b, g), girado(c, g), patamar);
+                        let v = caminho.contorno_do_patamar(largura).unwrap_or_else(|| {
+                            panic!("sem patamar: largura {largura}, p {patamar}, {g} graus, lado {lado}")
+                        });
+                        assert!(area_com_sinal(&v) > 0.0, "sentido: {g} graus, lado {lado}");
+                        let area = area_poligono(&v);
+                        assert!(
+                            (area - esperada).abs() < 1e-2,
+                            "área {area} contra {esperada}: largura {largura}, p {patamar}, {g} graus, lado {lado}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn l_a_direita_tem_as_mesmas_areas() {
+        // Mesmo L, curva à direita (o segundo lance desce).
+        let grande = em_l(p(0.0, 0.0), p(3000.0, 0.0), p(3000.0, -3000.0), 1500.0);
+        assert!((area_poligono(&contorno_valido(&grande, 1000.0)) - 1_500_000.0).abs() < 1e-3);
+        let pequeno = em_l(p(0.0, 0.0), p(3000.0, 0.0), p(3000.0, -3000.0), 600.0);
+        assert!((area_poligono(&contorno_valido(&pequeno, 1000.0)) - 640_000.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn l_girada_tem_a_mesma_area() {
+        // A escada inteira girada 30°: mesma área, com os mesmos vértices girados.
+        let (a, b, c) = (p(0.0, 0.0), p(3000.0, 0.0), p(3000.0, 3000.0));
+        let girada = em_l(girado(a, 30.0), girado(b, 30.0), girado(c, 30.0), 1500.0);
+        let v = contorno_valido(&girada, 1000.0);
+        assert!((area_poligono(&v) - 1_500_000.0).abs() < 1e-3);
+        tem_os_vertices(
+            &v,
+            &[
+                girado(p(2250.0, -500.0), 30.0),
+                girado(p(3500.0, -500.0), 30.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn l_fora_de_90_graus_nao_devolve_contorno_torto() {
+        // Curvas de 45°, 60°, 120° e 135°, à esquerda e à direita: sempre um contorno simples,
+        // anti-horário e sem NaN.
+        for fim_angulo in [45.0f64, 60.0, 120.0, 135.0] {
+            for sinal in [1.0f64, -1.0] {
+                let (s, c) = (sinal * fim_angulo).to_radians().sin_cos();
+                let fim = p(3000.0 + 3000.0 * c, 3000.0 * s);
+                for patamar in [400.0, 1000.0, 2000.0] {
+                    let caminho = em_l(p(0.0, 0.0), p(3000.0, 0.0), fim, patamar);
+                    let v = contorno_valido(&caminho, 1000.0);
+                    assert!(area_poligono(&v) > 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn l_com_volta_quase_completa_nao_tem_patamar() {
+        // M-1: a ponta do patamar cresce sem limite quando o lance volta quase sobre si mesmo (5,7 m a
+        // 170 graus, 57 m a 179). Acima de 150 graus de giro, não há patamar; a 140 graus ainda há.
+        for fim_angulo in [170.0f64, 179.0] {
+            for sinal in [1.0f64, -1.0] {
+                let (s, c) = (sinal * fim_angulo).to_radians().sin_cos();
+                let fim = p(3000.0 + 3000.0 * c, 3000.0 * s);
+                for patamar in [400.0, 1000.0] {
+                    let caminho = em_l(p(0.0, 0.0), p(3000.0, 0.0), fim, patamar);
+                    assert!(
+                        caminho.contorno_do_patamar(1000.0).is_none(),
+                        "{fim_angulo} graus, lado {sinal}, patamar {patamar}: tem patamar"
+                    );
+                }
+            }
+        }
+        let (s, c) = (140.0f64).to_radians().sin_cos();
+        let aberta = em_l(
+            p(0.0, 0.0),
+            p(3000.0, 0.0),
+            p(3000.0 + 3000.0 * c, 3000.0 * s),
+            1000.0,
+        );
+        let v = contorno_valido(&aberta, 1000.0);
+        assert!(
+            v.iter().all(|q| q.x.hypot(q.y) < 10_000.0),
+            "a ponta de 140 graus não pode passar de 10 m: {v:?}"
+        );
+    }
+
+    #[test]
+    fn l_sem_patamar_valido_devolve_none() {
+        // Lance que volta sobre si mesmo.
+        assert!(
+            em_l(p(0.0, 0.0), p(3000.0, 0.0), p(0.0, 0.0), 1000.0)
+                .contorno_do_patamar(1000.0)
+                .is_none()
+        );
+        // Lance de comprimento zero.
+        assert!(
+            em_l(p(0.0, 0.0), p(3000.0, 0.0), p(3000.0, 0.0), 1000.0)
+                .contorno_do_patamar(1000.0)
+                .is_none()
+        );
+        // Patamar nulo.
+        assert!(
+            em_l(p(0.0, 0.0), p(3000.0, 0.0), p(3000.0, 3000.0), 0.0)
+                .contorno_do_patamar(1000.0)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn u_tem_o_retangulo_entre_as_bordas_de_fora() {
+        // Dois canto em (0, 3000) e (2000, 3000). Patamar 1500 na direção de +Y, largura 1000:
+        // de x = -500 a 2500 (3000 mm) por y = 2250 a 3750 (1500 mm): 4.500.000 mm².
+        let c = CaminhoDaEscada::EmU {
+            inicio: p(0.0, 0.0),
+            canto1: p(0.0, 3000.0),
+            canto2: p(2000.0, 3000.0),
+            fim: p(2000.0, 0.0),
+            patamar: 1500.0,
+        };
+        let v = contorno_valido(&c, 1000.0);
+        assert_eq!(v.len(), 4);
+        assert!((area_poligono(&v) - 4_500_000.0).abs() < 1e-3);
+        tem_os_vertices(
+            &v,
+            &[
+                p(-500.0, 2250.0),
+                p(2500.0, 2250.0),
+                p(2500.0, 3750.0),
+                p(-500.0, 3750.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn u_com_o_segundo_canto_a_esquerda_tem_a_mesma_area() {
+        let c = CaminhoDaEscada::EmU {
+            inicio: p(0.0, 0.0),
+            canto1: p(0.0, 3000.0),
+            canto2: p(-2000.0, 3000.0),
+            fim: p(-2000.0, 0.0),
+            patamar: 1500.0,
+        };
+        assert!((area_poligono(&contorno_valido(&c, 1000.0)) - 4_500_000.0).abs() < 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod testes_cota_do_movel {
+    use super::*;
+    use crate::movel::Movel;
+
+    fn movel_no(ambiente: Id<Ambiente>, posicao: Transformacao) -> Movel {
+        Movel {
+            proximo_numero_peca: 1,
+            ambiente,
+            nome: "Balcão".into(),
+            posicao,
+            receita: None,
+            ajustes: vec![],
+            encostado_em: None,
+            etiquetas: vec![],
+            numero: 0,
+            bancada: None,
+        }
+    }
+
+    fn nivel(nome: &str, elevacao: f64, ordem: u32) -> Nivel {
+        Nivel {
+            nome: nome.into(),
+            elevacao,
+            pe_direito: 2800.0,
+            ordem,
+            etiquetas: vec![],
+        }
+    }
+
+    #[test]
+    fn movel_de_ambiente_com_nivel_sobe_a_cota_do_piso_e_a_posicao_guardada_nao_muda() {
+        let mut projeto = Projeto::novo("Teste");
+        let ((ambiente, movel), _) = projeto
+            .transacao("Montar", |tx| {
+                tx.inserir(nivel("Térreo", 0.0, 0));
+                let piso = tx.inserir(nivel("Piso 1", 2800.0, 1));
+                let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
+                    nome: "Quarto".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: Some(piso),
+                    etiquetas: vec![],
+                });
+                let movel = tx.inserir(movel_no(
+                    ambiente,
+                    Transformacao::translacao(10.0, 20.0, 300.0),
+                ));
+                Ok((ambiente, movel))
+            })
+            .expect("montar");
+        let m = projeto.obter(movel).expect("móvel").clone();
+        assert_eq!(projeto.cota_do_ambiente(ambiente), 2800.0);
+        let na_obra = projeto.posicao_do_movel_na_obra(&m);
+        assert_eq!(na_obra.translacao, [10.0, 20.0, 3100.0]);
+        assert_eq!(m.posicao.translacao, [10.0, 20.0, 300.0]);
+    }
+
+    #[test]
+    fn ambiente_sem_nivel_usa_o_nivel_mais_baixo_do_projeto() {
+        let mut projeto = Projeto::novo("Teste");
+        let (ambiente, _) = projeto
+            .transacao("Montar", |tx| {
+                tx.inserir(nivel("Subsolo", -1000.0, 0));
+                tx.inserir(nivel("Térreo", 0.0, 1));
+                let ambiente = tx.inserir(Ambiente {
+                    codigo: 0,
+                    nome: "Depósito".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                Ok(ambiente)
+            })
+            .expect("montar");
+        assert_eq!(projeto.cota_do_ambiente(ambiente), -1000.0);
+    }
+
+    #[test]
+    fn sem_ambiente_ou_sem_nivel_a_cota_e_zero() {
+        let mut projeto = Projeto::novo("Teste");
+        let (sem_nivel, _) = projeto
+            .transacao("Montar", |tx| {
+                Ok(tx.inserir(Ambiente {
+                    codigo: 0,
+                    nome: "Sala".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                }))
+            })
+            .expect("montar");
+        assert_eq!(projeto.cota_do_ambiente(sem_nivel), 0.0);
+        assert_eq!(projeto.cota_do_ambiente(Id::novo()), 0.0);
+    }
 }

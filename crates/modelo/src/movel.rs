@@ -61,7 +61,9 @@ fn avanco_zero(valor: &f64) -> bool {
 pub struct Movel {
     pub ambiente: Id<Ambiente>,
     pub nome: String,
-    /// Posição e rotação no ambiente: leva o sistema do móvel para o do ambiente.
+    /// Posição e rotação no ambiente: leva o sistema do móvel para o do ambiente. A altura (Z) é
+    /// relativa ao piso do nível do ambiente (ver `VistaProjeto::posicao_do_movel_na_obra`): o
+    /// móvel acompanha o pavimento dele.
     pub posicao: Transformacao,
     /// `None` = móvel livre.
     pub receita: Option<Receita>,

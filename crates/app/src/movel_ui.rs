@@ -20,10 +20,10 @@ use editor::{
     PapelDaFita, PapelDoMaterial, ParametrosDoMovel, Sessao, ler_medida,
 };
 use modelo::{
-    Arremate, Base, Canto, Fundo, Id, ItemFerragem, JuncaoCaixa, Lado, LadoDoArremate,
+    Ambiente, Arremate, Base, Canto, Fundo, Id, ItemFerragem, JuncaoCaixa, Lado, LadoDoArremate,
     LadoDoTamponamento, LadoPorta, Material, Medida, Movel, PadraoConstrutivo, Parede, Passa,
-    RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, Tamponamento, TipoDeCanto, TipoFrente,
-    Transformacao, nome_do_trecho,
+    Projeto, RegraFuracao, Sentido, Sobreposicao, Tamanho, Tampo, Tamponamento, TipoDeCanto,
+    TipoFrente, Transformacao, nome_do_trecho,
 };
 
 use crate::formato;
@@ -37,6 +37,10 @@ const MAXIMO_DE_OPCOES: usize = 9;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Acao {
     Editar(EdicaoDoMovel),
+    /// Põe o móvel em outro ambiente (a linha AMBIENTE; só habilita com dois ou mais).
+    MudarAmbiente {
+        ambiente: Id<Ambiente>,
+    },
     /// Põe o cabideiro (com o tubo e o suporte do padrão) no vão livre `no`, ou tira o que ele tem.
     Cabideiro {
         no: u32,
@@ -180,6 +184,8 @@ pub struct Painel {
     /// Título do grupo das medidas; com mais de um trecho diz de qual deles são as medidas e
     /// onde as edições são gravadas.
     pub cabecalho: String,
+    /// Sem as medidas (móvel livre, só chapas soltas): o grupo das medidas não aparece.
+    pub sem_medidas: bool,
     pub secoes: Vec<SecaoDoPainel>,
     pub acoes: Vec<Acao>,
     /// O motor que gerou as chapas é de uma versão anterior: oferece recalcular.
@@ -431,13 +437,19 @@ fn eh_porta(t: TipoFrente) -> bool {
     )
 }
 
-/// O painel do móvel, ou `None` se ele não existe ou não tem receita (móvel livre).
+/// O painel do móvel, ou `None` se ele não existe. Móvel livre (sem receita) tem o painel de
+/// `montar_livre`: só a linha AMBIENTE.
 pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -> Option<Painel> {
-    let p = sessao.parametros_do_movel(movel)?;
+    let Some(p) = sessao.parametros_do_movel(movel) else {
+        return montar_livre(sessao, movel);
+    };
     let projeto = sessao.projeto();
     let padrao = PadraoConstrutivo::default();
     let mut c = Construtor { acoes: Vec::new() };
     let mut secoes: Vec<SecaoDoPainel> = Vec::new();
+
+    // ---- ambiente (logo abaixo das medidas)
+    secoes.extend(secao_do_ambiente(&mut c, projeto, movel));
 
     // ---- canto (só com mais de um trecho; logo depois das medidas)
     if !p.cantos.is_empty() {
@@ -961,11 +973,58 @@ pub fn montar(sessao: &Sessao, catalogo: &CatalogoDaEmpresa, movel: Id<Movel>) -
         } else {
             "PROPRIEDADES DO MÓVEL".into()
         },
+        sem_medidas: false,
         secoes,
         acoes: c.acoes,
         motor_defasado: p.motor_defasado,
         avisos_ferragens_texto: avisos_3d.cabecalho_movel,
         avisos_ferragens: avisos_3d.avisos_do_movel,
+    })
+}
+
+/// Painel de um móvel livre (só chapas soltas, sem caixa): sem medidas, só a linha AMBIENTE.
+/// `None` se o móvel não existe.
+fn montar_livre(sessao: &Sessao, movel: Id<Movel>) -> Option<Painel> {
+    let projeto = sessao.projeto();
+    let mut c = Construtor { acoes: Vec::new() };
+    let secoes = secao_do_ambiente(&mut c, projeto, movel)?;
+    let avisos_3d = sessao.avisos_ferragens_3d_para_tela(Some(movel));
+    Some(Painel {
+        movel,
+        dimensoes: [String::new(), String::new(), String::new()],
+        cabecalho: String::new(),
+        sem_medidas: true,
+        secoes: vec![secoes],
+        acoes: c.acoes,
+        motor_defasado: false,
+        avisos_ferragens_texto: avisos_3d.cabecalho_movel,
+        avisos_ferragens: avisos_3d.avisos_do_movel,
+    })
+}
+
+/// A seção AMBIENTE: a linha com o nome do ambiente atual e um botão por ambiente do projeto.
+/// Com menos de dois ambientes os botões aparecem, mas desabilitados (não há para onde ir).
+fn secao_do_ambiente(
+    c: &mut Construtor,
+    projeto: &Projeto,
+    movel: Id<Movel>,
+) -> Option<SecaoDoPainel> {
+    let atual = projeto.obter(movel)?.ambiente;
+    let opcoes = crate::inserir_ui::opcoes_de_ambiente(projeto);
+    let habilitado = opcoes.len() >= 2;
+    let nome_atual = opcoes
+        .iter()
+        .find(|(id, _)| *id == atual)
+        .map(|(_, nome)| nome.clone())
+        .unwrap_or_default();
+    let mut botoes = Vec::new();
+    for (ambiente, nome) in opcoes {
+        let ativo = ambiente == atual;
+        botoes.push(c.botao_com(nome, ativo, habilitado, Acao::MudarAmbiente { ambiente }));
+    }
+    Some(SecaoDoPainel {
+        titulo: "AMBIENTE".into(),
+        linhas: Construtor::linhas("Ambiente", &nome_atual, 0, botoes),
     })
 }
 
@@ -1609,6 +1668,12 @@ fn executar_e_deixar_copias(
         Acao::ArremateDaFolga { .. } | Acao::ArremateDaSobra | Acao::ArremateDoRetorno => {
             return Err("Informe o valor no campo.".into());
         }
+        Acao::MudarAmbiente { ambiente } => {
+            return sessao
+                .mudar_ambiente_do_movel(movel, *ambiente)
+                .map(|_| Vec::new())
+                .map_err(|e| e.to_string());
+        }
         // A sugestão do ambiente vira a folga do superior pelo mesmo caminho de digitar a folga:
         // um passo de desfazer.
         Acao::FolgaSuperiorDoAmbiente => {
@@ -2039,7 +2104,7 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     }
     e.painel_movel.chave = Some(chave);
     let Some(painel) = montar(&e.projeto.sessao, e.catalogo.catalogo(), movel) else {
-        // Móvel livre (só chapas soltas): não há caixa para editar.
+        // Móvel que não existe mais: nada a mostrar.
         e.painel_movel.painel = None;
         ui.set_ativo(false);
         ui.set_avisos_ferragens_texto(SharedString::default());
@@ -2048,13 +2113,16 @@ pub fn espelhar(app: &Janela, e: &mut Estado) {
     };
     ui.set_ativo(true);
     ui.set_versao(e.painel_movel.geracao as i32);
-    ui.set_dimensoes(ModelRc::new(VecModel::from(
+    // Móvel livre: sem medidas (lista vazia esconde o grupo das medidas no painel).
+    ui.set_dimensoes(ModelRc::new(VecModel::from(if painel.sem_medidas {
+        Vec::new()
+    } else {
         painel
             .dimensoes
             .iter()
             .map(|d| SharedString::from(d.as_str()))
-            .collect::<Vec<_>>(),
-    )));
+            .collect::<Vec<_>>()
+    })));
     let secoes: Vec<SecaoMovelUi> = painel
         .secoes
         .iter()
@@ -2390,6 +2458,8 @@ pub(crate) mod testes {
         assert_eq!(
             titulos,
             [
+                // O AMBIENTE vem logo abaixo das medidas (I1).
+                "AMBIENTE",
                 // A POSIÇÃO vem sempre (F2b-2 §3); sem paredes, diz que o ambiente não tem cantos.
                 "POSIÇÃO",
                 "JUNÇÃO DA CAIXA",
@@ -3979,9 +4049,10 @@ pub(crate) mod testes {
     fn a_regua_pelo_campo_troca_so_a_regua_e_recusa_fora_da_faixa() {
         let (mut s, m, c) = com_balcao_em_l();
         let p = montar(&s, &c, m).unwrap();
-        let campo = p.secoes[0]
-            .linhas
+        let campo = p
+            .secoes
             .iter()
+            .flat_map(|s| s.linhas.iter())
             .find_map(|l| l.campo.as_ref())
             .expect("campo da régua");
         assert_eq!(campo.1, "50");
@@ -4533,5 +4604,85 @@ pub(crate) mod testes {
         assert!(painel_sadio.avisos_ferragens_texto.is_empty());
 
         assert!(s.resumo_avisos_ferragens_3d().contains("ferragens 3D"));
+    }
+
+    /// Um projeto com os ambientes dados e um móvel livre (só chapas soltas, sem receita) no
+    /// primeiro. Devolve a sessão, o móvel e os ambientes na ordem dada.
+    fn sessao_com_movel_livre(ambientes: &[&str]) -> (Sessao, Id<Movel>, Vec<Id<Ambiente>>) {
+        let mut projeto = Projeto::novo("Teste");
+        let ((movel, ids), _) = projeto
+            .transacao("Montar", |tx| {
+                let mut ids = Vec::new();
+                for (ordem, nome) in ambientes.iter().enumerate() {
+                    ids.push(tx.inserir(Ambiente {
+                        codigo: 0,
+                        nome: (*nome).into(),
+                        pe_direito: 2700.0,
+                        ordem: ordem as _,
+                        nivel: None,
+                        etiquetas: vec![],
+                    }));
+                }
+                let movel = tx.inserir_movel(Movel {
+                    proximo_numero_peca: 1,
+                    ambiente: ids[0],
+                    nome: "Livre".into(),
+                    posicao: Transformacao::identidade(),
+                    receita: None,
+                    ajustes: vec![],
+                    encostado_em: None,
+                    etiquetas: vec![],
+                    numero: 0,
+                    bancada: None,
+                });
+                Ok((movel, ids))
+            })
+            .unwrap();
+        (Sessao::com_projeto(projeto), movel, ids)
+    }
+
+    /// Móvel livre: o painel existe, sem medidas, com só a seção AMBIENTE. Com um ambiente só, o
+    /// botão aparece mas não habilita.
+    #[test]
+    fn movel_livre_mostra_so_o_ambiente_sem_medidas() {
+        let (s, m, _) = sessao_com_movel_livre(&["Cozinha"]);
+        let p = montar(&s, &catalogo(), m).expect("móvel livre tem painel");
+        assert!(p.sem_medidas);
+        assert_eq!(p.secoes.len(), 1);
+        assert_eq!(p.secoes[0].titulo, "AMBIENTE");
+        let atual = botao(&p, "AMBIENTE", "Ambiente", "Cozinha");
+        assert!(atual.ativo && !atual.habilitado);
+    }
+
+    /// Móvel livre com dois ambientes: o outro botão habilita, e apertá-lo muda o ambiente
+    /// num passo só de desfazer.
+    #[test]
+    fn movel_livre_troca_de_ambiente_com_dois_ambientes() {
+        let (mut s, m, ids) = sessao_com_movel_livre(&["Cozinha", "Quarto"]);
+        let c = catalogo();
+        let p = montar(&s, &c, m).unwrap();
+        let quarto = botao(&p, "AMBIENTE", "Ambiente", "Quarto");
+        assert!(quarto.habilitado && !quarto.ativo);
+        let acao = p.acoes[quarto.acao].clone();
+        assert_eq!(acao, Acao::MudarAmbiente { ambiente: ids[1] });
+        executar(&mut s, &c, m, &acao).unwrap();
+        assert_eq!(s.projeto().obter(m).unwrap().ambiente, ids[1]);
+        let depois = montar(&s, &c, m).unwrap();
+        assert!(botao(&depois, "AMBIENTE", "Ambiente", "Quarto").ativo);
+        assert!(s.desfazer().is_some());
+        assert_eq!(s.projeto().obter(m).unwrap().ambiente, ids[0]);
+    }
+
+    /// Móvel com caixa: a seção AMBIENTE vem antes das outras e o painel mostra as medidas.
+    #[test]
+    fn movel_com_caixa_tem_a_secao_ambiente_antes_do_canto() {
+        let (s, m, c) = com_balcao();
+        let p = montar(&s, &c, m).unwrap();
+        assert!(!p.sem_medidas);
+        assert_eq!(p.secoes[0].titulo, "AMBIENTE");
+        let linha = &p.secoes[0].linhas[0];
+        assert_eq!(linha.titulo, "Ambiente");
+        // Só há um ambiente no projeto da sessão nova: nada habilita.
+        assert!(linha.botoes.iter().all(|b| !b.habilitado));
     }
 }

@@ -20,6 +20,8 @@ export global InserirUi {
     in property <[int]> partidas-indices;
     in property <int> partida: 0;
     in property <[CampoInserirUi]> campos;
+    // O campo "Ambiente" (fora de `campos`, para não deslocar os índices fixos do catálogo).
+    in property <CampoInserirUi> campo-ambiente;
     in property <string> erro;
     in property <bool> sem-chapas: false;
     // "Altura total (com pés)" só nas partidas que têm pés; nas outras, "Altura".
@@ -39,6 +41,7 @@ export global InserirUi {
     callback escolher-familia(int);
     callback escolher-partida(int);
     callback ciclar(int, int);
+    callback ciclar-ambiente(int);
     callback nome-editado(string);
     callback confirmar(string, string, string, string, string);
     callback cancelar();
@@ -74,6 +77,8 @@ component Seta inherits Rectangle {
 component LinhaDeCampo inherits HorizontalLayout {
     in property <CampoInserirUi> campo;
     in property <int> indice;
+    // Na linha do ambiente, as setas mudam o ambiente (e não um campo do catálogo).
+    in property <bool> de-ambiente: false;
     height: 34px;
     spacing: 8px;
     Text {
@@ -87,7 +92,9 @@ component LinhaDeCampo inherits HorizontalLayout {
     Seta {
         texto: "‹";
         habilitada: root.campo.pode-trocar;
-        clicado => { InserirUi.ciclar(root.indice, -1); }
+        clicado => {
+            if (root.de-ambiente) { InserirUi.ciclar-ambiente(-1); } else { InserirUi.ciclar(root.indice, -1); }
+        }
     }
     Rectangle {
         horizontal-stretch: 1;
@@ -111,7 +118,9 @@ component LinhaDeCampo inherits HorizontalLayout {
     Seta {
         texto: "›";
         habilitada: root.campo.pode-trocar;
-        clicado => { InserirUi.ciclar(root.indice, 1); }
+        clicado => {
+            if (root.de-ambiente) { InserirUi.ciclar-ambiente(1); } else { InserirUi.ciclar(root.indice, 1); }
+        }
     }
 }
 
@@ -306,6 +315,13 @@ export component TelaInserir inherits Dialogo {
                         texto: "Usar a fita menos " + InserirUi.referencia-folga + " mm de folga: largura " + InserirUi.referencia + " mm";
                         altura: 32px;
                         clicado => { largura.preencher(InserirUi.referencia); }
+                    }
+                    // O ambiente do móvel: o primeiro campo da lista de campos (com as setas dos outros).
+                    RotuloGrupo { text: "AMBIENTE"; font-size: 11px; }
+                    LinhaDeCampo {
+                        campo: InserirUi.campo-ambiente;
+                        indice: -1;
+                        de-ambiente: true;
                     }
                     RotuloGrupo { text: "MATERIAIS E FERRAGENS DO CATÁLOGO"; font-size: 11px; }
                     // Os campos do catálogo seguem direto no rolável (sem rolagem própria).

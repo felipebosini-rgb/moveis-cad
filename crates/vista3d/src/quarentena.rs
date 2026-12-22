@@ -78,9 +78,11 @@ pub fn caixas_de_quarentena(
     let mut saida = Vec::new();
     for (id_malha, objeto) in projeto.malhas().iter() {
         let referencia = ReferenciaObjeto::Decoracao { malha: id_malha };
+        // A caixa vai no mundo: a posição do objeto com a cota do piso do ambiente dele.
+        let na_obra = projeto.posicao_da_malha_na_obra(objeto);
         if objeto.em_quarentena() {
             let local = caixa_local_do_bloco(objeto, caixa_p99_de(id_malha));
-            saida.push(montar_caixa(referencia, None, local, &objeto.posicao));
+            saida.push(montar_caixa(referencia, None, local, &na_obra));
         } else if !objeto.partes_em_quarentena.is_empty() {
             let impressoes: HashMap<ParteDaMalha, &ImpressaoDaParte> = objeto
                 .impressoes_das_partes_em_quarentena
@@ -93,12 +95,7 @@ pub fn caixas_de_quarentena(
                     .and_then(|imp| imp.caixa)
                     .and_then(caixa_de_decimos_mm)
                 {
-                    saida.push(montar_caixa(
-                        referencia,
-                        Some(parte),
-                        local,
-                        &objeto.posicao,
-                    ));
+                    saida.push(montar_caixa(referencia, Some(parte), local, &na_obra));
                 }
             }
         }

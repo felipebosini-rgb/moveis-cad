@@ -648,6 +648,35 @@ fn abrir_com_diario_alheio_sem_copia_nao_falha_e_nao_sobrescreve() {
     assert_eq!(arm.ler(&copia).unwrap().unwrap(), diario_antes);
 }
 
+/// Com a cópia pendente, um diário que existe mas não pôde ser lido não é "diário ausente": nem o
+/// registrar nem o salvar o sobrescrevem.
+#[test]
+fn leitura_que_falha_com_copia_pendente_nao_sobrescreve_o_diario() {
+    let relogio = RelogioFalso::novo();
+    let (doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    let bytes = doc.exportar(&estados[3]).unwrap();
+    let mut arm = doc.into_armazenamento();
+    let orfao = arm.ler(DIARIO).unwrap().unwrap();
+    arm.apagar(AXARQ).unwrap();
+    arm.falhar_em(OperacaoArmazenamento::Listar, "");
+    let mut imp =
+        DocumentoLocal::importar(arm, BASE, &bytes, relogio_arc(&relogio), Limites::default())
+            .unwrap();
+    let mut p = estados[3].clone();
+    imp.armazenamento_mut()
+        .falhar_em(OperacaoArmazenamento::Ler, DIARIO);
+    assert!(imp.registrar(&renomear(&mut p, "a")).is_err());
+    assert_eq!(imp.armazenamento().ler(DIARIO).unwrap().unwrap(), orfao);
+    imp.armazenamento_mut()
+        .falhar_em(OperacaoArmazenamento::Ler, DIARIO);
+    let avisos = imp.salvar(&p).unwrap();
+    assert!(matches!(
+        avisos.as_slice(),
+        [AvisoLocal::SemProtecao { .. }]
+    ));
+    assert_eq!(imp.armazenamento().ler(DIARIO).unwrap().unwrap(), orfao);
+}
+
 #[test]
 fn diario_de_outro_projeto_com_o_mesmo_id_de_gravacao_nunca_e_aplicado() {
     let relogio = RelogioFalso::novo();

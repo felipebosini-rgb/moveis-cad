@@ -92,8 +92,14 @@ fn posicao_da_face(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
         ao_olho = normalize(g.olho.xyz - p);
     }
     if (dot(n, ao_olho) < 0.0) {
+        // Vértice atrás do olho (w <= 0): o teto de 1 mm inverte o sinal e empurraria a tampa
+        // para longe. Ali vale só a folga, que é linear em w.
         let um_mm = g.vp * vec4<f32>(p + ao_olho, 1.0);
-        c.z = c.z - min(5.0e-7 * c.w, c.z - um_mm.z * c.w / um_mm.w);
+        if (c.w > 0.0 && um_mm.w > 0.0) {
+            c.z = c.z - min(5.0e-7 * c.w, c.z - um_mm.z * c.w / um_mm.w);
+        } else {
+            c.z = c.z - 5.0e-7 * c.w;
+        }
     }
     return c;
 }

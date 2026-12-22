@@ -557,3 +557,277 @@ fn lacuna_n6_subtrair_bloco_fino_de_painel_abre_sem_erro_hoje() {
     );
     assert!(!e_solido(n.modelo()), "hoje o resultado sai aberto");
 }
+
+// ----- Terceira rodada: R1 (a limpeza entra na checagem de sólido) e R2 (ordem de criar_arestas na abertura) ---------
+
+#[test]
+fn r1_mover_que_zera_furo_com_paredes_e_recusado_como_solido_aberto() {
+    // o caso da terceira revisão: caixa de 1 x 1 x 0,5 m em grupo; no tampo, um triângulo feito com três linhas; puxar
+    // -0,5 faz um furo passante (sólido de 0,46875 m³). Mover as arestas verticais do canto (0,5; 0,5) em y -0,25 põe
+    // o canto na reta da base: o furo do tampo fica sem área. A limpeza tira esse furo, e as paredes do furo, que o
+    // usavam, ficam com arestas abertas. A porta de sólido tem de recusar (SolidoAberto), e o modelo fica como estava.
+    let mut m = ModeloLivre::novo();
+    let g = m
+        .operar(None, |m| {
+            csg::to_group(m, &caixa(0.0, 0.0, 0.0, 1.0, 1.0, 0.5), "c")
+        })
+        .expect("caixa");
+    for (a, b) in [
+        (p(0.25, 0.25, 0.5), p(0.75, 0.25, 0.5)),
+        (p(0.75, 0.25, 0.5), p(0.5, 0.5, 0.5)),
+        (p(0.5, 0.5, 0.5), p(0.25, 0.25, 0.5)),
+    ] {
+        m.operar(None, |m| {
+            m.active_group = Some(g);
+            let r = m.draw_line(a, b).map(|_| ());
+            m.active_group = None;
+            r
+        })
+        .expect("linha do triângulo");
+    }
+    let triangulo = *m
+        .modelo()
+        .faces
+        .iter()
+        .find(|(_, f)| f.outer.len() == 3)
+        .map(|(id, _)| id)
+        .expect("o triângulo do tampo");
+    m.operar_mantendo_solido(None, |m| m.pushpull(triangulo, -0.5).map(|_| ()))
+        .expect("puxar: furo passante");
+    let mut c = m.modelo().clone();
+    let volume = csg::solid_info(&mut c, g).expect("sólido");
+    assert!((volume - 0.46875).abs() < 1e-9, "volume {volume}");
+    let verticais: Vec<Id> = m
+        .modelo()
+        .edges
+        .iter()
+        .filter(|(_, e)| {
+            let (x, y) = (m.modelo().p(e.a), m.modelo().p(e.b));
+            (x.x - 0.5).abs() < 1e-9
+                && (x.y - 0.5).abs() < 1e-9
+                && (y.x - 0.5).abs() < 1e-9
+                && (y.y - 0.5).abs() < 1e-9
+                && (x.z - y.z).abs() > 0.1
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(verticais.len(), 1, "a aresta vertical do canto");
+    let antes = serde_json::to_string(m.modelo()).expect("serializa");
+    let r = m.operar_mantendo_solido(None, |m| {
+        m.translate(&verticais, p(0.0, -0.25, 0.0)).map(|_| ())
+    });
+    assert_eq!(r, Err(ErroLivre::SolidoAberto { grupo: Some(g) }));
+    assert_eq!(serde_json::to_string(m.modelo()).expect("serializa"), antes);
+}
+
+#[test]
+fn r2_grupo_sumido_e_aresta_que_falta_na_abertura_abrem_com_reparo() {
+    // uma face com grupo que não existe e dois pontos seguidos sem aresta: a aresta criada tem de ficar sem grupo
+    // (criada antes do grupo da face ser desfeito, o arquivo não abria: "referência quebrada (edge ... (group))")
+    let mut arquivo = Model::default();
+    let v: Vec<Id> = [
+        p(0.0, 0.0, 0.0),
+        p(1.0, 0.0, 0.0),
+        p(1.0, 1.0, 0.0),
+        p(0.0, 1.0, 0.0),
+    ]
+    .iter()
+    .map(|x| arquivo.vertex(*x))
+    .collect();
+    arquivo.next_id += 1;
+    let f = arquivo.next_id;
+    arquivo.faces.insert(
+        f,
+        sketchcraft::model::Face {
+            outer: v.clone(),
+            group: Some(999),
+            ..Default::default()
+        },
+    );
+    let (livre, reparos) = ModeloLivre::de_model(arquivo).expect("abre");
+    let m = livre.modelo();
+    assert!(m.faces[&f].group.is_none(), "o grupo sumido foi desfeito");
+    assert_eq!(m.edges.len(), 4, "as quatro arestas da face foram criadas");
+    assert!(m.edges.values().all(|e| e.group.is_none()));
+    assert!(
+        reparos
+            .iter()
+            .any(|r| matches!(r, Reparo::ArestaCriada { .. })),
+        "{reparos:?}"
+    );
+}
+
+// ----- Terceira rodada, menores: mutações vivas que a rodada anterior deixou -----------------------------------------
+
+/// Um quadrado com as quatro arestas, e um furo de três cantos (ou de `cantos`) no meio.
+fn quadrado_com_furo(furo: [DVec3; 3]) -> (Model, Id) {
+    let mut m = Model::default();
+    let q: Vec<Id> = [
+        p(0.0, 0.0, 0.0),
+        p(1.0, 0.0, 0.0),
+        p(1.0, 1.0, 0.0),
+        p(0.0, 1.0, 0.0),
+    ]
+    .iter()
+    .map(|x| m.vertex(*x))
+    .collect();
+    let h: Vec<Id> = furo.iter().map(|x| m.vertex(*x)).collect();
+    for (a, b) in [(q[0], q[1]), (q[1], q[2]), (q[2], q[3]), (q[3], q[0])] {
+        m.edge(a, b);
+    }
+    for (a, b) in [(h[0], h[1]), (h[1], h[2]), (h[2], h[0])] {
+        m.edge(a, b);
+    }
+    m.next_id += 1;
+    let id = m.next_id;
+    m.faces.insert(
+        id,
+        sketchcraft::model::Face {
+            outer: q,
+            holes: vec![h],
+            ..Default::default()
+        },
+    );
+    (m, id)
+}
+
+#[test]
+fn m1_verificar_recusa_furo_sem_area_direto() {
+    // `verificar` é pública: um furo de três pontos alinhados, direto (sem a porta que o tiraria antes)
+    let (m, _) = quadrado_com_furo([p(0.2, 0.2, 0.0), p(0.4, 0.2, 0.0), p(0.6, 0.2, 0.0)]);
+    let r = verificar(&m, &m);
+    assert!(
+        matches!(&r, Err(ErroLivre::Inconsistente(s)) if s.contains("furo sem área")),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn m1_verificar_recusa_face_com_menos_de_tres_cantos_direto() {
+    // `verificar` é pública: uma face de dois cantos, direto (a porta tira a face antes, na limpeza)
+    let mut m = Model::default();
+    let a = m.vertex(p(0.0, 0.0, 0.0));
+    let b = m.vertex(p(1.0, 0.0, 0.0));
+    m.edge(a, b);
+    m.next_id += 1;
+    let id = m.next_id;
+    m.faces.insert(
+        id,
+        sketchcraft::model::Face {
+            outer: vec![a, b],
+            ..Default::default()
+        },
+    );
+    let r = verificar(&m, &m);
+    assert!(
+        matches!(&r, Err(ErroLivre::Inconsistente(s)) if s.contains("menos de 3 cantos")),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn m1_porta_cria_a_aresta_que_falta_numa_face_nova() {
+    // uma face nova sem arestas entre os cantos: a porta cria as quatro arestas (sem isso, `verificar` recusaria)
+    let mut m = ModeloLivre::novo();
+    let r = m.operar(None, |m| {
+        let v: Vec<Id> = [
+            p(0.0, 0.0, 0.0),
+            p(0.5, 0.0, 0.0),
+            p(0.5, 0.5, 0.0),
+            p(0.0, 0.5, 0.0),
+        ]
+        .iter()
+        .map(|x| m.vertex(*x))
+        .collect();
+        m.next_id += 1;
+        let id = m.next_id;
+        m.faces.insert(
+            id,
+            sketchcraft::model::Face {
+                outer: v,
+                ..Default::default()
+            },
+        );
+        Ok(())
+    });
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(m.modelo().edges.len(), 4, "as quatro arestas foram criadas");
+}
+
+#[test]
+fn m1_porta_limpa_a_face_de_dentro_de_componente() {
+    // um componente com um canto repetido em seguida numa face dele: a porta limpa a definição (senão a verificação
+    // recusa a face por canto repetido). O canto entra depois de o componente existir, para o núcleo não criar, ao
+    // montar o componente, uma aresta que liga um ponto a ele mesmo.
+    let mut m = ModeloLivre::novo();
+    let i = m
+        .operar(None, |m| {
+            let g = csg::to_group(m, &caixa(0.0, 0.0, 0.0, 0.2, 0.2, 0.2), "peça")?;
+            m.make_component(&[g], "peça".to_string())
+        })
+        .expect("o componente entra");
+    let did = m.modelo().instances[&i].def;
+    let r = m.operar(None, |m| {
+        let d = m.definitions.get_mut(&did).expect("definição");
+        let dm = Arc::make_mut(&mut d.model);
+        let face = *dm.faces.keys().next().expect("uma face");
+        let f = dm.faces.get_mut(&face).expect("face");
+        let c = f.outer[0];
+        f.outer.insert(1, c);
+        Ok(())
+    });
+    assert!(r.is_ok(), "{r:?}");
+    let d = &m.modelo().definitions[&did];
+    assert!(
+        d.model.faces.values().all(|f| f.outer.len() == 4),
+        "a face do componente foi limpa"
+    );
+}
+
+#[test]
+fn m1_abertura_tira_subdivisao_de_grupo_que_nao_existe() {
+    // a subdivisão de um grupo que existe fica; a de um id que não é grupo sai, com aviso
+    let mut arquivo = Model::default();
+    arquivo.groups.insert(
+        5,
+        sketchcraft::model::Group {
+            name: "g".into(),
+            ..Default::default()
+        },
+    );
+    arquivo.cages.insert(5, Default::default());
+    arquivo.cages.insert(999, Default::default());
+    let (livre, reparos) = ModeloLivre::de_model(arquivo).expect("abre");
+    let chaves: Vec<Id> = livre.modelo().cages.keys().copied().collect();
+    assert_eq!(chaves, vec![5], "só a subdivisão do grupo 5 fica");
+    assert!(
+        reparos.iter().any(
+            |r| matches!(r, Reparo::Sobra { o_que, id: 999, .. } if o_que.contains("subdivisão"))
+        ),
+        "{reparos:?}"
+    );
+}
+
+#[test]
+fn m1_abertura_tira_classe_de_entidade_que_nao_existe() {
+    // a classe de um grupo que existe fica; a de um id que não é grupo nem colocação sai, com aviso
+    let mut arquivo = Model::default();
+    arquivo.groups.insert(
+        5,
+        sketchcraft::model::Group {
+            name: "g".into(),
+            ..Default::default()
+        },
+    );
+    arquivo.classes.insert(5, "estante".to_string());
+    arquivo.classes.insert(999, "estante".to_string());
+    let (livre, reparos) = ModeloLivre::de_model(arquivo).expect("abre");
+    let chaves: Vec<Id> = livre.modelo().classes.keys().copied().collect();
+    assert_eq!(chaves, vec![5], "só a classe do grupo 5 fica");
+    assert!(
+        reparos
+            .iter()
+            .any(|r| matches!(r, Reparo::Sobra { o_que, id: 999, .. } if o_que.contains("classe"))),
+        "{reparos:?}"
+    );
+}

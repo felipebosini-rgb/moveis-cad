@@ -7,12 +7,16 @@
 //!
 //! Duas portas, com a mesma regra:
 //! - `operar`: a alteração livre (Borracha, Grupo, Pintar, apagar). Pode abrir um sólido de propósito.
-//! - `operar_mantendo_solido`: Puxar, Mover, Girar e Escala. `f` roda dentro de `Model::keep_closed`, e uma casca
-//!   fechada que fica do avesso também é recusada (`SolidoAvesso`).
+//! - `operar_mantendo_solido`: Puxar, Mover, Girar e Escala. `f` roda dentro de `Model::keep_closed`, seguido da
+//!   limpeza (para que a checagem de sólido veja o resultado limpo), e uma casca fechada que fica do avesso também é
+//!   recusada (`SolidoAvesso`).
 //!
-//! Limpeza (antes de `verificar`, na porta e na abertura): canto repetido em seguida e espora (`a, b, a` vira `a`)
-//! saem da face; furo sem área sai; face com menos de três cantos sai; aresta que falta entre dois pontos de uma face
-//! é criada. Isso não muda a geometria (cantos repetidos e espora têm área zero), só a forma como ela está escrita.
+//! Limpeza (antes de `verificar`, na porta e na abertura; na porta, também antes da checagem de sólido): canto repetido
+//! em seguida e espora (`a, b, a` vira `a`) saem da face; furo sem área sai; face com menos de três cantos sai; aresta
+//! que falta entre dois pontos de uma face é criada. Isso não muda a área nem a forma de nenhuma face que fica (o que
+//! sai tem área zero), mas muda quais arestas cada face usa: uma parede que usava a borda de um furo sem área fica com
+//! aresta aberta. Por isso a porta de sólido confere de novo depois da limpeza (`SolidoAberto`), e a abertura só avisa
+//! (o `Reparo::Limpeza` ou o da face retirada).
 //!
 //! Para confirmar uma ação (soltar o mouse, apertar um botão). Não chame a cada quadro de um arraste: cada chamada
 //! confere o modelo (a parte que a operação mexeu, na porta de `operar_mantendo_solido`; o modelo inteiro na
@@ -409,8 +413,11 @@ impl ModeloLivre {
         let antes = &self.modelo;
         let feito = catch_unwind(AssertUnwindSafe(|| -> Result<T, ErroLivre> {
             let valor = executar(&mut rascunho, antes, prazo, manter_solido, caminho, f)?;
-            // a limpeza vem antes de `verificar` (dentro do pânico, como a operação)
-            limpar_modelo(&mut rascunho);
+            // a limpeza vem antes de `verificar` (dentro do pânico, como a operação). Com `manter_solido` ela já rodou
+            // dentro de `keep_closed`, antes da checagem de sólido (ver `rodar_curto`), então não roda de novo aqui.
+            if !manter_solido {
+                limpar_modelo(&mut rascunho);
+            }
             Ok(valor)
         }));
         let valor = match feito {
@@ -542,6 +549,8 @@ fn rodar_curto<T>(
     let mut erro: Option<anyhow::Error> = None;
     let r = m.keep_closed(|m| match f(m) {
         Ok(v) => {
+            // a limpeza entra antes da checagem de sólido: a face que sai não pode deixar uma parede com aresta aberta
+            limpar_modelo(m);
             valor = Some(v);
             Ok(())
         }
@@ -595,6 +604,7 @@ fn rodar_completo<T>(
     let mut erro: Option<anyhow::Error> = None;
     let r = m.keep_closed(|m| match f(m) {
         Ok(v) => {
+            limpar_modelo(m);
             valor = Some(v);
             Ok(())
         }
@@ -687,7 +697,9 @@ fn escopo_mudado(a: &Model, b: &Model) -> FixScope {
 }
 
 /// Os grupos com alguma face diferente (ou sumida, ou nova) entre `a` e `b`, e os das faces que usam um ponto que mudou
-/// ou sumiu (mudar um ponto muda a forma das faces que o usam, mesmo com a face igual).
+/// ou sumiu (mudar um ponto muda a forma das faces que o usam, mesmo com a face igual). Uma face que trocou de grupo
+/// marca os dois grupos: `escopo_mudado` confere nas duas ordens, e a casca do grupo de antes pode estar do avesso sem
+/// ter mudado (ver o teste `guarda_grupo_de_antes_da_face_que_troca`).
 fn grupos_mudados(a: &Model, b: &Model) -> BTreeSet<Option<Id>> {
     let mut grupos = BTreeSet::new();
     let mut pontos: HashSet<Id> = HashSet::new();
@@ -1627,7 +1639,6 @@ fn reparar_nivel(m: &mut Model, raiz: &Raiz, onde: &str, out: &mut Vec<Reparo>) 
             onde: onde.to_string(),
         });
     }
-    criar_arestas(m, onde, out);
     for (id, f) in m.faces.iter_mut() {
         if f.group.is_some_and(|g| !grupos.contains(&g)) {
             f.group = None;
@@ -1637,6 +1648,8 @@ fn reparar_nivel(m: &mut Model, raiz: &Raiz, onde: &str, out: &mut Vec<Reparo>) 
             });
         }
     }
+    // depois do grupo das faces: a aresta criada herda o grupo, e ele já existe (ou é None)
+    criar_arestas(m, onde, out);
     // colocações: a definição não existe, ou a matriz não é afim, é singular ou tem eixo sem escala
     let tirar: Vec<(Id, bool)> = m
         .instances
@@ -1771,7 +1784,10 @@ fn motivo_face(m: &Model, f: &Face) -> Option<&'static str> {
 #[cfg(test)]
 mod diferencial {
     //! Teste diferencial: o caminho curto de `operar_mantendo_solido` tem de responder igual ao completo (a referência
-    //! antiga, com o modelo inteiro conferido antes e depois) num fuzz de semente fixa.
+    //! antiga, com o modelo inteiro conferido antes e depois) num fuzz de semente fixa. O modelo de partida tem vários
+    //! grupos, uma caixa solta e um componente, e os passos mexem em grupo, em face, em etiqueta de bloqueio e em pai de
+    //! grupo (uma face passada de grupo divide pontos com o grupo de antes). Os cenários dirigidos no fim pegam, um a
+    //! um, os casos que o fuzz não alcança por sorteio: cada guarda de `escopo_mudado` e de `grupos_mudados` tem um.
     use super::*;
     use sketchcraft::csg::{self, Poly};
 
@@ -1789,6 +1805,13 @@ mod diferencial {
         csg::prism(&base, p(0.0, 0.0, h), None)
     }
 
+    /// Etiquetas de bloqueio que os passos usam (um grupo leva uma delas, e a etiqueta pode ser travada).
+    const ETIQUETAS: [&str; 2] = ["tampa", "fundo"];
+
+    /// Quantas sequências de semente fixa, e quantos passos cada uma.
+    const SEMENTES: u64 = 200;
+    const PASSOS: usize = 16;
+
     /// Gerador de semente fixa (xorshift): a mesma sequência em toda execução.
     struct Semente(u64);
 
@@ -1800,77 +1823,210 @@ mod diferencial {
             self.0
         }
 
-        fn ate(&mut self, n: u64) -> usize {
-            (self.proximo() % n) as usize
+        fn ate(&mut self, n: usize) -> usize {
+            (self.proximo() % n as u64) as usize
         }
     }
 
-    /// Um passo do fuzz. Os de sólido (puxar, mover) são os que passam pela porta que estamos comparando.
+    /// Um passo do fuzz. Os índices escolhem entre as entidades do modelo na hora (módulo o número delas), então a
+    /// mesma sequência escolhe o mesmo nas duas portas. `Linha` só constrói o estado (passa por `operar`); os outros
+    /// passam pela porta que estamos comparando.
     #[derive(Clone, Copy, Debug)]
     enum Passo {
+        /// Puxa a face de índice `k` da raiz em `d`.
         Puxar(usize, f64),
-        Mover(f64, f64),
-        Linha(DVec3, DVec3),
+        /// Puxa a face `j` da definição `k` (um componente), em `d`.
+        PuxarComponente(usize, usize, f64),
+        /// Move o grupo (ou, para `None`, as faces soltas) de índice `k` em `dx`.
+        Mover(usize, f64),
+        /// Linha no grupo de índice `k` (ou solto), de `a` a `b`.
+        Linha(usize, DVec3, DVec3),
+        /// Vira as faces do grupo de índice `k` (ou soltas).
+        Virar(usize),
+        /// Passa a face `k` para o grupo de índice `j` (ou solto).
+        Passar(usize, usize),
+        /// Desagrupa o grupo `k`.
+        Desagrupar(usize),
+        /// Apaga a face `k`.
+        Apagar(usize),
+        /// Põe a etiqueta `t` no grupo `k`.
+        Etiquetar(usize, usize),
+        /// Trava (`true`) ou destrava (`false`) a etiqueta `t`.
+        Travar(usize, bool),
+        /// Põe o grupo `k` dentro do grupo de índice `j` (ou no nível de cima).
+        Pai(usize, usize),
     }
 
-    fn aplica_solido(m: &mut Model, grupo: Id, passo: Passo) -> anyhow::Result<()> {
+    /// Os grupos do modelo, com o solto (`None`) na frente: as opções que os índices escolhem.
+    fn opcoes(m: &Model) -> Vec<Option<Id>> {
+        let mut v = vec![None];
+        v.extend(m.groups.keys().map(|g| Some(*g)));
+        v
+    }
+
+    fn aplica(m: &mut Model, passo: Passo) -> anyhow::Result<()> {
+        let faces: Vec<Id> = m.faces.keys().copied().collect();
+        let opts = opcoes(m);
+        let grupos: Vec<Id> = m.groups.keys().copied().collect();
         match passo {
             Passo::Puxar(k, d) => {
-                let faces: Vec<Id> = m.faces.keys().copied().collect();
+                if faces.is_empty() {
+                    return Ok(());
+                }
+                m.pushpull(faces[k % faces.len()], d).map(|_| ())
+            }
+            Passo::PuxarComponente(k, j, d) => {
+                let defs: Vec<Id> = m.definitions.keys().copied().collect();
+                if defs.is_empty() {
+                    return Ok(());
+                }
+                let def = m
+                    .definitions
+                    .get_mut(&defs[k % defs.len()])
+                    .expect("definição");
+                let dm = Arc::make_mut(&mut def.model);
+                let fs: Vec<Id> = dm.faces.keys().copied().collect();
+                if fs.is_empty() {
+                    return Ok(());
+                }
+                dm.pushpull(fs[j % fs.len()], d).map(|_| ())
+            }
+            Passo::Mover(k, dx) => {
+                let alvo = match opts[k % opts.len()] {
+                    Some(g) => vec![g],
+                    None => faces
+                        .iter()
+                        .copied()
+                        .filter(|f| m.faces[f].group.is_none())
+                        .collect(),
+                };
+                if alvo.is_empty() {
+                    return Ok(());
+                }
+                m.translate(&alvo, p(dx, 0.0, 0.0)).map(|_| ())
+            }
+            Passo::Linha(k, a, b) => {
+                m.active_group = opts[k % opts.len()];
+                let r = m.draw_line(a, b).map(|_| ());
+                m.active_group = None;
+                r.map(|_| ())
+            }
+            Passo::Virar(k) => {
+                let alvo = opts[k % opts.len()];
+                for f in m.faces.values_mut().filter(|f| f.group == alvo) {
+                    f.reverse();
+                }
+                Ok(())
+            }
+            Passo::Passar(k, j) => {
                 if faces.is_empty() {
                     return Ok(());
                 }
                 let f = faces[k % faces.len()];
-                m.pushpull(f, d).map(|_| ())
+                m.faces.get_mut(&f).expect("face").group = opts[j % opts.len()];
+                Ok(())
             }
-            Passo::Mover(dx, dy) => m.translate(&[grupo], p(dx, dy, 0.0)).map(|_| ()),
-            Passo::Linha(a, b) => {
-                m.active_group = Some(grupo);
-                let r = m.draw_line(a, b).map(|_| ());
-                m.active_group = None;
-                r
+            Passo::Desagrupar(k) => match opts[k % opts.len()] {
+                Some(g) => m.ungroup(g),
+                None => Ok(()),
+            },
+            Passo::Apagar(k) => {
+                if faces.is_empty() {
+                    return Ok(());
+                }
+                m.delete(&[faces[k % faces.len()]])
+            }
+            Passo::Etiquetar(k, t) => {
+                if grupos.is_empty() {
+                    return Ok(());
+                }
+                let g = grupos[k % grupos.len()];
+                m.groups.get_mut(&g).expect("grupo").tag = Some(ETIQUETAS[t % 2].to_string());
+                Ok(())
+            }
+            Passo::Travar(t, on) => {
+                let tag = ETIQUETAS[t % 2].to_string();
+                if on {
+                    m.locked_tags.insert(tag);
+                } else {
+                    m.locked_tags.remove(&tag);
+                }
+                Ok(())
+            }
+            Passo::Pai(k, j) => {
+                if grupos.is_empty() {
+                    return Ok(());
+                }
+                m.set_parent(&[grupos[k % grupos.len()]], opts[j % opts.len()])
             }
         }
+    }
+
+    /// Um passo sorteado. Os pesos põem sólido (puxar, mover, virar) em boa parte, e o resto mexe em grupo e etiqueta.
+    fn sorteia(r: &mut Semente) -> Passo {
+        const DISTANCIAS: [f64; 7] = [0.1, -0.1, 0.2, -0.3, -0.5, -0.7, 0.05];
+        let d = DISTANCIAS[r.ate(DISTANCIAS.len())];
+        let k = r.ate(1000);
+        let j = r.ate(1000);
+        let ponto = |r: &mut Semente| {
+            // pontos numa grade de 0,1 m: as linhas caem nos cantos e nas faces que já existem
+            let z = if r.ate(2) == 0 { 0.4 } else { 0.0 };
+            p(r.ate(10) as f64 * 0.1, r.ate(10) as f64 * 0.1, z)
+        };
+        match r.ate(20) {
+            0..=2 => Passo::Puxar(k, d),
+            3 => Passo::PuxarComponente(k, j, d),
+            4..=5 => Passo::Mover(k, d),
+            6..=8 => {
+                let (a, b) = (ponto(r), ponto(r));
+                Passo::Linha(k, a, b)
+            }
+            9..=10 => Passo::Virar(k),
+            11..=12 => Passo::Passar(k, j),
+            13 => Passo::Desagrupar(k),
+            14 => Passo::Apagar(k),
+            15..=16 => Passo::Etiquetar(k, j),
+            17 => Passo::Travar(j, r.ate(2) == 0),
+            _ => Passo::Pai(k, j),
+        }
+    }
+
+    /// O modelo de partida: três caixas em grupo (A, B e C), uma caixa que foi desagrupada (solta), e um componente.
+    fn partida() -> ModeloLivre {
+        let mut livre = ModeloLivre::novo();
+        livre
+            .operar(None, |m| {
+                csg::to_group(m, &caixa(0.0, 0.0, 0.0, 0.4, 0.4, 0.4), "A")?;
+                csg::to_group(m, &caixa(0.5, 0.0, 0.0, 0.4, 0.4, 0.4), "B")?;
+                csg::to_group(m, &caixa(0.0, 0.5, 0.0, 0.4, 0.4, 0.4), "C")?;
+                let solta = csg::to_group(m, &caixa(1.0, 0.0, 0.0, 0.4, 0.4, 0.4), "D")?;
+                m.ungroup(solta)?;
+                let e = csg::to_group(m, &caixa(0.5, 0.5, 0.0, 0.2, 0.2, 0.2), "E")?;
+                m.make_component(&[e], "peça".to_string())?;
+                Ok(())
+            })
+            .expect("o modelo de partida entra");
+        livre
     }
 
     #[test]
     fn caminho_curto_responde_igual_ao_completo_em_fuzz_de_semente_fixa() {
         let (mut aceitos, mut recusados) = (0usize, 0usize);
         let mut motivos: BTreeSet<String> = BTreeSet::new();
-        for seq in 0..120u64 {
+        for seq in 0..SEMENTES {
             let mut r =
                 Semente(0x9E37_79B9_7F4A_7C15 ^ (seq + 1).wrapping_mul(0xD134_2543_DE82_EF95));
-            let mut livre = ModeloLivre::novo();
-            let g = livre
-                .operar(None, |m| {
-                    csg::to_group(m, &caixa(0.0, 0.0, 0.0, 1.0, 1.0, 0.5), "c")
-                })
-                .expect("a caixa entra");
-            for _ in 0..12 {
-                let passo = match r.ate(10) {
-                    0..=3 => {
-                        let d = [0.1, -0.1, 0.2, -0.3, -0.5, -0.7, 0.05][r.ate(7)];
-                        Passo::Puxar(r.ate(1000), d)
-                    }
-                    4 => Passo::Mover(r.ate(5) as f64 * 0.05 - 0.1, r.ate(5) as f64 * 0.05 - 0.1),
-                    _ => {
-                        let a = p(r.ate(6) as f64 * 0.2, r.ate(6) as f64 * 0.2, 0.5);
-                        let b = p(r.ate(6) as f64 * 0.2, r.ate(6) as f64 * 0.2, 0.5);
-                        if a == b {
-                            continue;
-                        }
-                        Passo::Linha(a, b)
-                    }
-                };
+            let mut livre = partida();
+            for _ in 0..PASSOS {
+                let passo = sorteia(&mut r);
                 if let Passo::Linha(..) = passo {
-                    let _ = livre.operar(None, |m| aplica_solido(m, g, passo));
+                    let _ = livre.operar(None, |m| aplica(m, passo));
                     continue;
                 }
                 let mut curto = livre.clone();
                 let mut completo = livre.clone();
-                let rc = curto.operar_mantendo_solido(None, |m| aplica_solido(m, g, passo));
-                let rf =
-                    completo.operar_mantendo_solido_completo(None, |m| aplica_solido(m, g, passo));
+                let rc = curto.operar_mantendo_solido(None, |m| aplica(m, passo));
+                let rf = completo.operar_mantendo_solido_completo(None, |m| aplica(m, passo));
                 assert_eq!(rc, rf, "passo {passo:?} na semente {seq}");
                 match &rc {
                     Ok(()) => {
@@ -1900,5 +2056,300 @@ mod diferencial {
             motivos.contains("SolidoAberto") || motivos.contains("SolidoAvesso"),
             "o fuzz não chegou a recusar por sólido: {motivos:?}"
         );
+    }
+
+    /// O id do grupo de nome `nome`.
+    fn grupo(livre: &ModeloLivre, nome: &str) -> Id {
+        *livre
+            .modelo()
+            .groups
+            .iter()
+            .find(|(_, g)| g.name == nome)
+            .expect("grupo")
+            .0
+    }
+
+    /// O id do ponto na posição `q` (dentro de 1 µm).
+    fn ponto(m: &Model, q: DVec3) -> Id {
+        *m.vertices
+            .iter()
+            .find(|(_, v)| v.p.distance(q) < 1e-6)
+            .expect("ponto")
+            .0
+    }
+
+    /// Põe uma face crua com estes cantos no grupo `g`, criando as arestas que faltam. Não passa pela geometria do
+    /// núcleo: o teste quer um estado exato.
+    fn poe_face(m: &mut Model, cantos: &[Id], g: Option<Id>) -> Id {
+        m.active_group = g;
+        for (a, b) in pares(cantos) {
+            if m.find_edge(a, b).is_none() {
+                m.edge(a, b);
+            }
+        }
+        m.active_group = None;
+        m.next_id += 1;
+        let id = m.next_id;
+        m.faces.insert(
+            id,
+            Face {
+                outer: cantos.to_vec(),
+                group: g,
+                ..Default::default()
+            },
+        );
+        id
+    }
+
+    /// Vira (inverte) as faces de um grupo.
+    fn vira(m: &mut Model, g: Id) {
+        for f in m.faces.values_mut().filter(|f| f.group == Some(g)) {
+            f.reverse();
+        }
+    }
+
+    /// A face do grupo `g` com todos os cantos na altura `z`: (id, cantos).
+    fn face_do_plano(m: &Model, g: Id, z: f64) -> (Id, Vec<Id>) {
+        let (id, f) = m
+            .faces
+            .iter()
+            .find(|(_, f)| {
+                f.group == Some(g) && f.outer.iter().all(|v| (m.vertices[v].p.z - z).abs() < 1e-9)
+            })
+            .expect("face do plano");
+        (*id, f.outer.clone())
+    }
+
+    /// A única face de três cantos do grupo `g` (`None`: a solta).
+    fn triangulo_do_grupo(m: &Model, g: Option<Id>) -> Id {
+        *m.faces
+            .iter()
+            .find(|(_, f)| f.group == g && f.outer.len() == 3)
+            .expect("triângulo")
+            .0
+    }
+
+    /// A face solta que tem uma aresta do grupo `g` (o triângulo que divide com ele uma aresta).
+    fn face_que_divide_aresta(m: &Model, g: Id) -> Id {
+        let arestas: Vec<(Id, Id)> = m
+            .faces
+            .values()
+            .filter(|f| f.group == Some(g))
+            .flat_map(|f| pares(&f.outer).collect::<Vec<_>>())
+            .collect();
+        *m.faces
+            .iter()
+            .find(|(_, f)| {
+                f.group.is_none()
+                    && pares(&f.outer)
+                        .any(|(a, b)| arestas.contains(&(a, b)) || arestas.contains(&(b, a)))
+            })
+            .expect("a face solta que divide aresta com o grupo")
+            .0
+    }
+
+    /// Roda `f` pelas duas portas (a de produção e a referência completa), exige a mesma resposta e o mesmo modelo, e
+    /// devolve a resposta. Se for `Ok`, `livre` passa a ser o resultado.
+    fn compara(
+        livre: &mut ModeloLivre,
+        f: impl Fn(&mut Model) -> anyhow::Result<()>,
+    ) -> Result<(), ErroLivre> {
+        let mut curto = livre.clone();
+        let mut completo = livre.clone();
+        let rc = curto.operar_mantendo_solido(None, &f);
+        let rf = completo.operar_mantendo_solido_completo(None, &f);
+        assert_eq!(rc, rf, "as duas portas respondem diferente");
+        if rc.is_ok() {
+            assert_eq!(
+                serde_json::to_string(curto.modelo()).expect("serializa"),
+                serde_json::to_string(completo.modelo()).expect("serializa"),
+                "modelos diferentes"
+            );
+            *livre = curto;
+        }
+        rc
+    }
+
+    // Cada cenário pega uma guarda de `escopo_mudado` (ou de `grupos_mudados`): a porta de produção tem de responder
+    // `SolidoAvesso`, como a referência. Sem a guarda, ela responde `Ok` e o cenário cai.
+
+    /// Guarda `locked_tags`: uma casca do avesso num grupo travado fica escondida da checagem. Destravar a etiqueta
+    /// deixa a casca visível, e nenhuma face mudou de grupo (só `locked_tags` mudou).
+    #[test]
+    fn guarda_locked_tags_destravar_mostra_casca_do_avesso() {
+        let mut livre = partida();
+        let a = grupo(&livre, "A");
+        compara(&mut livre, |m| {
+            m.groups.get_mut(&a).expect("grupo").tag = Some(ETIQUETAS[0].to_string());
+            m.locked_tags.insert(ETIQUETAS[0].to_string());
+            Ok(())
+        })
+        .expect("a etiqueta trava A");
+        compara(&mut livre, |m| {
+            vira(m, a);
+            Ok(())
+        })
+        .expect("virar um grupo travado é aceito, porque a checagem não o vê");
+        let r = compara(&mut livre, |m| {
+            m.locked_tags.remove(ETIQUETAS[0]);
+            Ok(())
+        });
+        assert!(matches!(r, Err(ErroLivre::SolidoAvesso { .. })), "{r:?}");
+    }
+
+    /// Guarda de pontos cruzados do `antes` (`grupos_de_pontos_cruzam` do modelo de antes): uma face solta divide uma
+    /// aresta com A, e A fica não fechada. Ao apagar a face solta, o modelo de antes tem pontos cruzados e o de
+    /// depois não, e A fecha do avesso: só o escopo de pontos cruzados do antes a pega.
+    #[test]
+    fn guarda_pontos_cruzados_do_antes_apagar_a_face_que_os_cruza() {
+        let mut livre = partida();
+        let a = grupo(&livre, "A");
+        livre
+            .operar(None, |m| {
+                // um triângulo solto longe, que já deixa o grupo solto com arestas abertas (a checagem por grupo só
+                // deixa passar o que não abre um grupo fechado)
+                let longe = [
+                    m.vertex_in(p(2.0, 0.0, 0.0), None),
+                    m.vertex_in(p(2.0, 0.2, 0.0), None),
+                    m.vertex_in(p(2.2, 0.1, 0.0), None),
+                ];
+                poe_face(m, &longe, None);
+                let cantos = [
+                    ponto(m, p(0.4, 0.0, 0.4)),
+                    ponto(m, p(0.4, 0.4, 0.4)),
+                    m.vertex_in(p(0.6, 0.2, 0.4), None),
+                ];
+                poe_face(m, &cantos, None);
+                Ok(())
+            })
+            .expect("a face solta entra");
+        // virar A com a face presa: livre (a porta recusaria, porque a face solta toca o sólido fechado de A)
+        livre
+            .operar(None, |m| {
+                vira(m, a);
+                Ok(())
+            })
+            .expect("virar A com a face presa é aceito");
+        let solta = face_que_divide_aresta(livre.modelo(), a);
+        let r = compara(&mut livre, |m| m.delete(&[solta]));
+        assert!(matches!(r, Err(ErroLivre::SolidoAvesso { .. })), "{r:?}");
+    }
+
+    /// Guarda de pontos cruzados do `depois`: A está aberta, e uma face solta, com os pontos de A, a fecha do avesso.
+    /// Antes da operação nenhum ponto é compartilhado entre grupos; depois, é, e só o escopo de pontos cruzados do
+    /// depois pega a casca.
+    #[test]
+    fn guarda_pontos_cruzados_do_depois_fechar_com_face_solta_do_avesso() {
+        let mut livre = partida();
+        let a = grupo(&livre, "A");
+        livre
+            .operar(None, |m| {
+                let cantos = [
+                    m.vertex_in(p(2.0, 0.0, 0.0), None),
+                    m.vertex_in(p(2.0, 0.2, 0.0), None),
+                    m.vertex_in(p(2.2, 0.1, 0.0), None),
+                ];
+                poe_face(m, &cantos, None);
+                Ok(())
+            })
+            .expect("uma face solta, para o grupo solto ter arestas abertas");
+        let (tampo, cantos) = face_do_plano(livre.modelo(), a, 0.4);
+        livre
+            .operar(None, |m| m.delete(&[tampo]))
+            .expect("tira o tampo de A (fica aberta)");
+        compara(&mut livre, |m| {
+            vira(m, a);
+            Ok(())
+        })
+        .expect("virar a caixa aberta é aceito");
+        let tampo_do_avesso: Vec<Id> = cantos.iter().rev().copied().collect();
+        let r = compara(&mut livre, |m| {
+            poe_face(m, &tampo_do_avesso, None);
+            Ok(())
+        });
+        assert!(matches!(r, Err(ErroLivre::SolidoAvesso { .. })), "{r:?}");
+    }
+
+    /// Guarda do grupo de antes da face que troca de grupo: A tem uma casca do avesso que já estava (ela não conta, pois
+    /// não mudou), e uma face isolada de A vai para o solto. Só o grupo de antes (A) põe A no escopo do `antes`; sem ele,
+    /// a casca de A conta de um lado e não do outro, e a porta recusaria por ela. A resposta certa é `Ok`.
+    #[test]
+    fn guarda_grupo_de_antes_da_face_que_troca() {
+        let mut livre = partida();
+        let a = grupo(&livre, "A");
+        livre
+            .operar(None, |m| {
+                let longe = [
+                    m.vertex_in(p(2.0, 0.0, 0.0), None),
+                    m.vertex_in(p(2.0, 0.2, 0.0), None),
+                    m.vertex_in(p(2.2, 0.1, 0.0), None),
+                ];
+                poe_face(m, &longe, None);
+                let isolada = [
+                    m.vertex_in(p(3.0, 0.0, 0.0), Some(a)),
+                    m.vertex_in(p(3.0, 0.2, 0.0), Some(a)),
+                    m.vertex_in(p(3.2, 0.1, 0.0), Some(a)),
+                ];
+                poe_face(m, &isolada, Some(a));
+                vira(m, a);
+                Ok(())
+            })
+            .expect("a caixa de A fica do avesso (fechada), com uma face isolada dela");
+        let isolada = triangulo_do_grupo(livre.modelo(), Some(a));
+        let r = compara(&mut livre, |m| {
+            m.faces.get_mut(&isolada).expect("face").group = None;
+            Ok(())
+        });
+        assert_eq!(r, Ok(()));
+    }
+
+    /// Guarda de `grupos_mudados` para a face que existia no antes e some (ou muda) no depois: a face apagada, do
+    /// grupo A, deixa a casca de A fechada do avesso. Sem ponto cruzado, só o grupo dela marca o escopo.
+    #[test]
+    fn guarda_face_que_sai_do_grupo_fecha_a_casca_do_avesso() {
+        let mut livre = partida();
+        let a = grupo(&livre, "A");
+        livre
+            .operar(None, |m| {
+                let cantos = [
+                    ponto(m, p(0.4, 0.0, 0.4)),
+                    ponto(m, p(0.4, 0.4, 0.4)),
+                    m.vertex_in(p(0.6, 0.2, 0.4), Some(a)),
+                ];
+                poe_face(m, &cantos, Some(a));
+                Ok(())
+            })
+            .expect("a face presa entra no grupo A");
+        compara(&mut livre, |m| {
+            vira(m, a);
+            Ok(())
+        })
+        .expect("virar A com a face presa é aceito");
+        let presa = triangulo_do_grupo(livre.modelo(), Some(a));
+        let r = compara(&mut livre, |m| m.delete(&[presa]));
+        assert!(matches!(r, Err(ErroLivre::SolidoAvesso { .. })), "{r:?}");
+    }
+
+    /// Guarda de `grupos_mudados` para a face nova (só no depois): um tampo novo, no grupo A, fecha a caixa aberta do
+    /// avesso. Sem ponto cruzado, só o grupo da face nova marca o escopo.
+    #[test]
+    fn guarda_face_nova_no_grupo_fecha_a_casca_do_avesso() {
+        let mut livre = partida();
+        let a = grupo(&livre, "A");
+        let (tampo, cantos) = face_do_plano(livre.modelo(), a, 0.4);
+        livre
+            .operar(None, |m| m.delete(&[tampo]))
+            .expect("tira o tampo de A (fica aberta)");
+        compara(&mut livre, |m| {
+            vira(m, a);
+            Ok(())
+        })
+        .expect("virar a caixa aberta é aceito");
+        let tampo_do_avesso: Vec<Id> = cantos.iter().rev().copied().collect();
+        let r = compara(&mut livre, |m| {
+            poe_face(m, &tampo_do_avesso, Some(a));
+            Ok(())
+        });
+        assert!(matches!(r, Err(ErroLivre::SolidoAvesso { .. })), "{r:?}");
     }
 }

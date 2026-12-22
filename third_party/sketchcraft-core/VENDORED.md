@@ -96,9 +96,12 @@ Fechadas na etapa 1A (testes em `crates/modelo_livre/tests/lacunas.rs`, `seguro.
 - Sólido: Puxar, Mover, Girar e Escala (`operar_mantendo_solido`) recusam sólido que abre (`SolidoAberto`) e casca que
   fica do avesso (`SolidoAvesso`). Borracha, Grupo e Pintar (`operar`) podem abrir sólido (decisão do coordenador).
 - Contador de ids conferido em todos os níveis (`verificar`) e subido na abertura (`repair_ids`).
-- Abertura (`de_model`) e porta: uma limpeza única antes de `verificar` (canto repetido em seguida e espora `a, b, a`
+- Abertura (`de_model`) e porta: uma limpeza antes de `verificar` (canto repetido em seguida e espora `a, b, a`
   saem da face, furo sem área sai, face com menos de três cantos sai, e a aresta que falta entre dois pontos seguidos de
-  uma face é criada). Não muda a área nem a geometria. Na abertura, também: repara ids, prazo sobrando, grupo em edição
+  uma face é criada). Na porta de sólido, a limpeza roda também antes da checagem de sólido. Não muda a área nem a forma
+  das faces que ficam (o que sai tem área zero), mas muda as arestas que cada face usa: uma parede que usava a borda de
+  um furo sem área fica aberta. A porta de sólido recusa esse caso (`SolidoAberto`); a abertura só avisa. Na abertura,
+  também: repara ids, prazo sobrando, grupo em edição
   inexistente, ligações a grupo ou pai que não existe, grupo dentro de si (o pai sai), aresta `a == b`, face com
   referência quebrada, sem área ou com canto repetido fora de seguida, colocação com matriz que não é afim, singular ou
   sem escala (a peça sai), material que não existe (a face fica sem material), subdivisão e classe que apontam para o
@@ -142,6 +145,12 @@ Ainda abertas:
   que fixa o comportamento de hoje: `lacuna_n6_subtrair_bloco_fino_de_painel_abre_sem_erro_hoje` (`segunda_rodada.rs`).
 - Nas faces de componentes que não estão colocados em lugar nenhum, a largura não é conferida (o usuário não as vê); ela
   é conferida quando a peça é colocada, e a colocação que traz face estreita é recusada.
+- **Lacuna aberta, custo quadrático das cascas do avesso (terceira revisão do PR 1A):** muitas cascas fechadas do avesso
+  no MESMO grupo (ou soltas) deixam a conferência quadrática. Medido em release (4 núcleos): 400 caixas, 1,1 s; 1.600
+  caixas (41.600 entidades), 27 s num Puxar, sem prazo por padrão. Não é regressão: a rodada anterior (11bb312) dava
+  1,24 s com 400. O caso com um grupo por caixa está resolvido (1.600 em 95 ms). Causa, por leitura e não confirmada: a
+  `shell_nested` deste núcleo (`src/fix.rs`, linha 318), chamada para cada casca do avesso. Enquanto não for trocada,
+  operação sobre arquivo importado deve rodar com prazo (`operar` e `operar_mantendo_solido` aceitam `Some(Duration)`).
 
 ## Corte 3D: linhas ocultas (PR 1, `crates/vista_corte`)
 

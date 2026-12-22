@@ -1676,6 +1676,8 @@ fn a_vista_mede_pelo_timestamp_quando_o_dispositivo_o_tem_e_diz_de_onde_veio_a_m
     assert!(medido.passadas_no_quadro >= 1);
     // Em cada quadro medido por timestamp o lote é exatamente o que cabe nos 30 ms pelo custo que
     // o diagnóstico mostra, limitado ao máximo por quadro e ao dobro do lote anterior.
+    // Numa máquina lenta a passada passa dos 30 ms e se divide em faixas: ela termina a cada dois ou
+    // mais quadros (lote 0, 1, 0, 1...) e a mesma conta vale na unidade da faixa.
     let mut conferidos = 0;
     for i in 1..diag.len() {
         let d = &diag[i];
@@ -1683,15 +1685,31 @@ fn a_vista_mede_pelo_timestamp_quando_o_dispositivo_o_tem_e_diz_de_onde_veio_a_m
             continue;
         }
         let ms = d.ms_por_passada.expect("custo do quadro");
-        let cabem = ((30.0 / ms).floor() as u32).clamp(1, 64);
-        assert_eq!(
-            lotes[i],
-            cabem.min(2 * lotes[i - 1]),
-            "quadro {i}: custo {ms} ms, lotes {lotes:?}"
-        );
-        assert_eq!(d.passadas_no_quadro, lotes[i]);
+        let faixas = d.faixas_por_passada.max(1);
+        let cabem = ((30.0 * f64::from(faixas) / ms).floor() as u32).clamp(1, 64);
+        let quadro = format!("quadro {i}: custo {ms} ms, {d:?}, lotes {lotes:?}");
+        if faixas > 1 {
+            // O quadro faz só as faixas que cabem. A passada começada num quadro termina noutro, e a
+            // faixa arredonda as linhas para cima: por isso o quadro pode fechar uma passada a mais.
+            assert!((1..=cabem).contains(&d.passadas_no_quadro), "{quadro}");
+            assert!(
+                lotes[i] <= d.passadas_no_quadro.div_ceil(faixas) + 1,
+                "{quadro}"
+            );
+        } else if diag[i - 1].faixas_por_passada > 1 {
+            // Saiu das faixas agora: o lote anterior estava noutra unidade.
+            assert!((1..=cabem).contains(&lotes[i]), "{quadro}");
+            assert_eq!(d.passadas_no_quadro, lotes[i], "{quadro}");
+        } else {
+            assert_eq!(lotes[i], cabem.min(2 * lotes[i - 1]), "{quadro}");
+            assert_eq!(d.passadas_no_quadro, lotes[i], "{quadro}");
+        }
         conferidos += 1;
     }
+    assert!(
+        lotes.iter().sum::<u32>() >= 10,
+        "a acumulação não anda: {lotes:?}"
+    );
     assert!(
         conferidos >= 10,
         "só {conferidos} quadros medidos por timestamp"

@@ -1,5 +1,7 @@
 //! Objetos de malha importados e recursos (texturas e malhas guardadas uma vez só).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ambiente::Ambiente;
@@ -189,6 +191,15 @@ pub struct ObjetoMalha {
     /// Ausente no JSON vale `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub laudo: Option<ChaveDoLaudo>,
+    /// Receita do eletrodoméstico gerado por código (ver [`ObjetoParametrico`]): o `recurso` é o
+    /// GLB que ela gerou. `None` = decoração comum. Ausente no JSON vale `None`; receita que este
+    /// programa não entende também vira `None` ao ler (o objeto segue como decoração).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "ler_parametrico"
+    )]
+    pub parametrico: Option<ObjetoParametrico>,
 }
 
 impl ObjetoMalha {
@@ -201,4 +212,266 @@ impl ObjetoMalha {
     pub fn tem_quarentena(&self) -> bool {
         self.quarentena.is_some() || !self.partes_em_quarentena.is_empty()
     }
+}
+
+/// Acabamento de um eletrodoméstico gerado por código.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AcabamentoDoObjeto {
+    Inox,
+    Branco,
+    Preto,
+}
+
+/// Como são as portas de uma geladeira: uma porta, duas (freezer em cima ou embaixo) ou duas lado a lado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortasDaGeladeira {
+    Uma,
+    Duplex,
+    Inversa,
+    LadoALado,
+}
+
+/// O tipo de um eletrodoméstico gerado por código e o que o diferencia (portas, bocas, indução...).
+/// O JSON usa a etiqueta `tipo` (`{"tipo": "fogao", "bocas": 4}`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum TipoParametrico {
+    Geladeira { portas: PortasDaGeladeira },
+    Fogao { bocas: u8 },
+    Cooktop { bocas: u8, inducao: bool },
+    Forno,
+    MicroOndas,
+    Coifa { ilha: bool },
+    LavaLoucas,
+}
+
+/// A receita de um eletrodoméstico gerado por código: a medida do que o manual diz (largura,
+/// profundidade, altura em mm, nessa ordem, eixos X, Y e Z), a folga total do nicho em cada eixo
+/// e o acabamento. O `ObjetoMalha` guarda a receita junto do GLB que ela gerou.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct ObjetoParametrico {
+    pub tipo: TipoParametrico,
+    /// Largura, profundidade e altura (X, Y, Z), em mm.
+    pub medida_mm: [f64; 3],
+    /// Folga total do nicho em cada eixo, em mm (pode ser negativa: embutidos).
+    pub folga_mm: [f64; 3],
+    pub acabamento: AcabamentoDoObjeto,
+}
+
+/// Faixas de medida (mm) aceitas por tipo, em X, Y e Z, para validar e para a tela: faixas largas
+/// que cobrem os tamanhos comuns, não as medidas de um fabricante.
+pub fn limites_do_tipo(tipo: &TipoParametrico) -> [[f64; 2]; 3] {
+    match tipo {
+        TipoParametrico::Geladeira { .. } => [[450.0, 1300.0], [450.0, 950.0], [700.0, 2300.0]],
+        TipoParametrico::Fogao { .. } => [[400.0, 1200.0], [400.0, 900.0], [500.0, 1200.0]],
+        TipoParametrico::Cooktop { .. } => [[200.0, 1200.0], [300.0, 700.0], [60.0, 200.0]],
+        TipoParametrico::Forno => [[400.0, 900.0], [350.0, 700.0], [300.0, 900.0]],
+        TipoParametrico::MicroOndas => [[300.0, 700.0], [250.0, 600.0], [150.0, 500.0]],
+        TipoParametrico::Coifa { .. } => [[400.0, 1500.0], [300.0, 900.0], [300.0, 1200.0]],
+        TipoParametrico::LavaLoucas => [[400.0, 900.0], [400.0, 800.0], [600.0, 1000.0]],
+    }
+}
+
+/// Números de bocas aceitos pelo tipo (vazio para tipos sem bocas).
+pub fn bocas_aceitas(tipo: &TipoParametrico) -> &'static [u8] {
+    match tipo {
+        TipoParametrico::Fogao { .. } => &[4, 5, 6],
+        TipoParametrico::Cooktop { .. } => &[2, 4, 5],
+        _ => &[],
+    }
+}
+
+/// Folga de nicho que não é aplicável ao eixo (Z do fogão e do cooktop, Z da coifa): a folga
+/// guardada ali é ignorada e a tela mostra "—".
+pub fn folga_aplicavel(tipo: &TipoParametrico) -> [bool; 3] {
+    match tipo {
+        TipoParametrico::Fogao { .. }
+        | TipoParametrico::Cooktop { .. }
+        | TipoParametrico::Coifa { .. } => [true, true, false],
+        _ => [true, true, true],
+    }
+}
+
+/// Folga aceita em cada eixo, em mm (finita e dentro desta faixa).
+pub const FOLGA_MINIMA_MM: f64 = -200.0;
+pub const FOLGA_MAXIMA_MM: f64 = 500.0;
+
+/// O que está errado numa receita (ver [`ObjetoParametrico::defeito`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DefeitoParametrico {
+    /// Um número que não é finito (campo: `medida_mm`, `folga_mm`).
+    NaoFinito { campo: &'static str },
+    /// Medida ou folga fora da faixa do tipo.
+    ForaDaFaixa {
+        campo: &'static str,
+        minimo: f64,
+        maximo: f64,
+    },
+    /// Número de bocas que o tipo não tem.
+    BocasNaoAceitas { aceitas: &'static [u8] },
+}
+
+impl ObjetoParametrico {
+    /// O primeiro defeito da receita, se houver: medidas finitas nos limites do tipo, folga finita
+    /// em [`FOLGA_MINIMA_MM`]..=[`FOLGA_MAXIMA_MM`] e bocas aceitas.
+    pub fn defeito(&self) -> Option<DefeitoParametrico> {
+        if self.medida_mm.iter().any(|v| !v.is_finite()) {
+            return Some(DefeitoParametrico::NaoFinito { campo: "medida_mm" });
+        }
+        if self.folga_mm.iter().any(|v| !v.is_finite()) {
+            return Some(DefeitoParametrico::NaoFinito { campo: "folga_mm" });
+        }
+        let limites = limites_do_tipo(&self.tipo);
+        for (eixo, [minimo, maximo]) in limites.iter().enumerate() {
+            let v = self.medida_mm[eixo];
+            if v < *minimo || v > *maximo {
+                return Some(DefeitoParametrico::ForaDaFaixa {
+                    campo: "medida_mm",
+                    minimo: *minimo,
+                    maximo: *maximo,
+                });
+            }
+        }
+        for v in &self.folga_mm {
+            if *v < FOLGA_MINIMA_MM || *v > FOLGA_MAXIMA_MM {
+                return Some(DefeitoParametrico::ForaDaFaixa {
+                    campo: "folga_mm",
+                    minimo: FOLGA_MINIMA_MM,
+                    maximo: FOLGA_MAXIMA_MM,
+                });
+            }
+        }
+        let aceitas = bocas_aceitas(&self.tipo);
+        let bocas = match self.tipo {
+            TipoParametrico::Fogao { bocas } | TipoParametrico::Cooktop { bocas, .. } => {
+                Some(bocas)
+            }
+            _ => None,
+        };
+        if let Some(bocas) = bocas
+            && !aceitas.contains(&bocas)
+        {
+            return Some(DefeitoParametrico::BocasNaoAceitas { aceitas });
+        }
+        None
+    }
+
+    /// Verdadeiro quando a receita não tem defeito (ver [`ObjetoParametrico::defeito`]).
+    pub fn e_valida(&self) -> bool {
+        self.defeito().is_none()
+    }
+}
+
+/// Captura genérica de um valor JSON, para ler a receita com tolerância: receita que não se
+/// entende (tipo de uma versão futura, valor fora do formato) vira `None` e o objeto segue como
+/// decoração, sem impedir o projeto de abrir. Não usa `serde_json` (o `modelo` não depende dele).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Bruto {
+    Nulo(()),
+    Logico(bool),
+    Numero(f64),
+    Texto(String),
+    Lista(Vec<Bruto>),
+    Mapa(BTreeMap<String, Bruto>),
+}
+
+impl Bruto {
+    fn texto(&self) -> Option<&str> {
+        match self {
+            Bruto::Texto(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    fn numero(&self) -> Option<f64> {
+        match self {
+            Bruto::Numero(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn trio(&self) -> Option<[f64; 3]> {
+        match self {
+            Bruto::Lista(v) if v.len() == 3 => {
+                Some([v[0].numero()?, v[1].numero()?, v[2].numero()?])
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Lê a receita de um `Bruto`; `None` se não é uma receita que este programa entende.
+fn receita_de_bruto(bruto: &Bruto) -> Option<ObjetoParametrico> {
+    let Bruto::Mapa(m) = bruto else {
+        return None;
+    };
+    let Bruto::Mapa(t) = m.get("tipo")? else {
+        return None;
+    };
+    let tipo = match t.get("tipo")?.texto()? {
+        "geladeira" => TipoParametrico::Geladeira {
+            portas: match t.get("portas")?.texto()? {
+                "uma" => PortasDaGeladeira::Uma,
+                "duplex" => PortasDaGeladeira::Duplex,
+                "inversa" => PortasDaGeladeira::Inversa,
+                "lado_a_lado" => PortasDaGeladeira::LadoALado,
+                _ => return None,
+            },
+        },
+        "fogao" => TipoParametrico::Fogao {
+            bocas: bocas_de(t.get("bocas")?)?,
+        },
+        "cooktop" => TipoParametrico::Cooktop {
+            bocas: bocas_de(t.get("bocas")?)?,
+            inducao: match t.get("inducao")? {
+                Bruto::Logico(b) => *b,
+                _ => return None,
+            },
+        },
+        "forno" => TipoParametrico::Forno,
+        "micro_ondas" => TipoParametrico::MicroOndas,
+        "coifa" => TipoParametrico::Coifa {
+            ilha: match t.get("ilha")? {
+                Bruto::Logico(b) => *b,
+                _ => return None,
+            },
+        },
+        "lava_loucas" => TipoParametrico::LavaLoucas,
+        _ => return None,
+    };
+    let acabamento = match m.get("acabamento")?.texto()? {
+        "inox" => AcabamentoDoObjeto::Inox,
+        "branco" => AcabamentoDoObjeto::Branco,
+        "preto" => AcabamentoDoObjeto::Preto,
+        _ => return None,
+    };
+    let receita = ObjetoParametrico {
+        tipo,
+        medida_mm: m.get("medida_mm")?.trio()?,
+        folga_mm: m.get("folga_mm")?.trio()?,
+        acabamento,
+    };
+    receita.e_valida().then_some(receita)
+}
+
+/// Bocas como número inteiro de 0 a 255 (o defeito de faixa e de conjunto é pego pela validação).
+fn bocas_de(bruto: &Bruto) -> Option<u8> {
+    let n = bruto.numero()?;
+    if n.fract() == 0.0 && (0.0..=255.0).contains(&n) {
+        Some(n as u8)
+    } else {
+        None
+    }
+}
+
+/// Leitura tolerante do campo `parametrico`: o que não se entende vira `None`, nunca erro.
+fn ler_parametrico<'de, D>(d: D) -> Result<Option<ObjetoParametrico>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let bruto = Option::<Bruto>::deserialize(d)?;
+    Ok(bruto.as_ref().and_then(receita_de_bruto))
 }

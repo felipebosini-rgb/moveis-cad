@@ -1,0 +1,15 @@
+[package]
+name = "objetos"
+description = "Eletrodomésticos de cozinha gerados por código: receita (medida, folga, tipo) e malha GLB determinística."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+modelo.workspace = true
+importador.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+inspecao.workspace = true

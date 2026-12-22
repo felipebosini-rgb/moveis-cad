@@ -947,6 +947,10 @@ pub fn aplicar_plano_faxina(
                         {
                             m.recurso_original = Some(anterior);
                         }
+                        if anterior != novo_rec {
+                            // A malha deixou de ser a gerada: a receita sai.
+                            m.parametrico = None;
+                        }
                         m.recurso = novo_rec;
                         if m.recurso_original == Some(novo_rec) {
                             m.recurso_original = None;

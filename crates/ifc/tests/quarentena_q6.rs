@@ -22,6 +22,7 @@ fn bloco_em_quarentena_fica_fora_do_ifc_e_da_contagem_de_malhas_ativas() {
             nome_original: "isolado.glb".into(),
         });
         tx.inserir(ObjetoMalha {
+            parametrico: None,
             ambiente: amb,
             recurso: rec,
             nome: "Bloco Isolado IFC".into(),

@@ -2060,6 +2060,7 @@ mod testes {
                     liberado_pela_pessoa: false,
                     recurso_original: None,
                     laudo: Some(chave.clone()),
+                    parametrico: None,
                 });
                 Ok(())
             })
@@ -2776,6 +2777,7 @@ mod sondas {
                     etiquetas: vec![],
                 });
                 tx.inserir(modelo::ObjetoMalha {
+                    parametrico: None,
                     ambiente,
                     recurso,
                     nome: "x".into(),
@@ -3039,6 +3041,7 @@ mod sondas {
                     etiquetas: vec![],
                 });
                 tx.inserir(modelo::ObjetoMalha {
+                    parametrico: None,
                     ambiente,
                     recurso,
                     nome: "x".into(),

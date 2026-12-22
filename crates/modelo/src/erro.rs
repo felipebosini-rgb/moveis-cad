@@ -366,6 +366,12 @@ pub enum Erro {
         campo: String,
         motivo: &'static str,
     },
+    /// Valor que não está no conjunto que o campo aceita (`aceitos` diz quais, em texto).
+    ValorNaoAceito {
+        objeto: IdQualquer,
+        campo: String,
+        aceitos: String,
+    },
     /// Dois desenhos 2D do mesmo dono de vista ou de prancha (cada vista e cada prancha tem no
     /// máximo um).
     DonoComDesenhoRepetido {
@@ -489,6 +495,7 @@ impl Erro {
             | Erro::ElementoRepetido { campo, .. }
             | Erro::ListaForaDeOrdem { campo, .. }
             | Erro::TextoInvalido { campo, .. }
+            | Erro::ValorNaoAceito { campo, .. }
             | Erro::RecursoNaoEImagem { campo, .. }
             | Erro::RotacaoInvalida { campo, .. }
             | Erro::UsinagemExtraNaoManual { campo, .. }
@@ -774,6 +781,11 @@ impl fmt::Display for Erro {
                 campo,
                 motivo,
             } => write!(f, "{objeto}: o texto {campo} não vale ({motivo})"),
+            Erro::ValorNaoAceito {
+                objeto,
+                campo,
+                aceitos,
+            } => write!(f, "{objeto}: o campo {campo} aceita só {aceitos}"),
             Erro::DonoComDesenhoRepetido { desenho, igual_a } => write!(
                 f,
                 "desenho 2D {desenho}: a vista ou a prancha dona dele já tem o desenho {igual_a}"

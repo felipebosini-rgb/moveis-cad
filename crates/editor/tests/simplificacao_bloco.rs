@@ -207,6 +207,7 @@ fn sessao_com_bloco(
             id_recurso = rec;
             for c in 0..copias {
                 let id_obj = tx.inserir(ObjetoMalha {
+                    parametrico: None,
                     nome: if copias == 1 {
                         nome.to_owned()
                     } else {

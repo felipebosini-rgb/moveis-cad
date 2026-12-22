@@ -1269,11 +1269,8 @@ fn repartir_pisos(total: u32, c1: f64, c2: f64) -> (u32, u32) {
     match total {
         0 => (0, 0),
         1 => {
-            if c2 > c1 {
-                (0, 1)
-            } else {
-                (1, 0)
-            }
+            // MEN-D: com a folga de 1e-6, lances iguais (com o ruído do giro) ficam com o piso no lance 1.
+            if c2 > c1 + 1e-6 { (0, 1) } else { (1, 0) }
         }
         _ => {
             let soma = c1 + c2;
@@ -2706,6 +2703,44 @@ mod testes_escada_resolvida {
         };
         let t = a.texto();
         assert!(t.contains("312,5") && t.contains("357,1"), "{t}");
+    }
+
+    /// MEN-D: com 3 espelhos (um piso só) em L ou U de lances iguais, o piso fica sempre no lance 1, em
+    /// todo giro de meio em meio grau de 0 a 359,5. Antes, a comparação `c2 > c1` sem folga dava (1, 0) em
+    /// uns giros e (0, 1) em outros (perto de meio a meio longe da origem), e o patamar pulava um espelho.
+    #[test]
+    fn repartir_um_piso_com_3_espelhos_nao_muda_com_o_giro() {
+        let patamar_esperado = 2.0 * 2880.0 / 3.0;
+        for meio_grau in 0..720 {
+            let graus = f64::from(meio_grau) * 0.5;
+            let (sen, cos) = graus.to_radians().sin_cos();
+            let rot = |q: PontoPlanta| p(q.x * cos - q.y * sen, q.x * sen + q.y * cos);
+            let caminhos = [
+                CaminhoDaEscada::EmL {
+                    inicio: rot(p(0.0, 0.0)),
+                    canto: rot(p(3000.0, 0.0)),
+                    fim: rot(p(3000.0, 3000.0)),
+                    patamar: 1000.0,
+                },
+                CaminhoDaEscada::EmU {
+                    inicio: rot(p(0.0, 0.0)),
+                    canto1: rot(p(0.0, 3000.0)),
+                    canto2: rot(p(1000.0, 3000.0)),
+                    fim: rot(p(1000.0, 0.0)),
+                    patamar: 1000.0,
+                },
+            ];
+            for caminho in caminhos {
+                let r = resolver_escada(&escada(caminho, 3, TipoDeEscada::Escada), 0.0, 2880.0);
+                let pisos: Vec<u32> = r.lances.iter().map(|l| l.pisos).collect();
+                assert_eq!(pisos, vec![1, 0], "giro de {graus} graus");
+                let patamar = r.patamar.expect("patamar").z;
+                assert!(
+                    (patamar - patamar_esperado).abs() < 1e-6,
+                    "patamar {patamar} no giro de {graus} graus"
+                );
+            }
+        }
     }
 
     /// IMP-3: o desempate de `repartir_pisos` não depende do giro. L e U de 3000 + 3000 com 17

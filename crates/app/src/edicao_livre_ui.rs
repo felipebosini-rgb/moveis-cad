@@ -4,7 +4,7 @@
 
 use editor::Sessao;
 use editor::fita::EixoMundo;
-use editor::inferencia::TipoCaptura;
+use editor::inferencia::{AlvoDaCaptura, TipoCaptura};
 use slint::platform::Key;
 use slint::{Color, ComponentHandle};
 
@@ -15,8 +15,12 @@ fn cor(c: [u8; 4]) -> Color {
     Color::from_rgb_u8(c[0], c[1], c[2])
 }
 
-/// A forma (0 círculo, 1 quadrado, 2 losango), a cor e o rótulo curto de cada tipo de captura.
-fn marca_do_tipo(tipo: TipoCaptura) -> (i32, Color, String) {
+/// A forma (0 círculo, 1 quadrado, 2 losango), a cor e o rótulo curto de cada captura. Uma peça (instância) leva o
+/// losango da face, com o rótulo "peça".
+fn marca_do_tipo(tipo: TipoCaptura, alvo: AlvoDaCaptura) -> (i32, Color, String) {
+    if alvo.e_peca() {
+        return (2, cor([40, 90, 220, 255]), "peça".into());
+    }
     match tipo {
         TipoCaptura::Ponta => (0, cor([20, 170, 60, 255]), "ponta".into()),
         TipoCaptura::Meio => (0, cor([0, 170, 190, 255]), "meio".into()),
@@ -36,8 +40,9 @@ fn marca_do_tipo(tipo: TipoCaptura) -> (i32, Color, String) {
     }
 }
 
-/// Põe a faixa "Editando: <nome>" em dia com o modo. A marca só aparece pelo movimento (`marcar`).
-pub fn sincronizar(app: &Janela, sessao: &Sessao) {
+/// Põe a faixa "Editando: <nome>" e a marca do cursor em dia com o modo. Chamada a cada quadro: a marca acompanha o
+/// ponto capturado quando a câmera muda, e some quando ele sai da vista.
+pub fn sincronizar(app: &Janela, sessao: &mut Sessao) {
     let objeto = sessao.editando_livre();
     let nome = objeto
         .and_then(|id| sessao.projeto().modelos_livres().obter(id))
@@ -45,25 +50,25 @@ pub fn sincronizar(app: &Janela, sessao: &Sessao) {
         .unwrap_or_default();
     app.set_livre_editando(objeto.is_some());
     app.set_livre_nome(nome.into());
-    if objeto.is_none() {
-        app.set_livre_marca_visivel(false);
-    }
+    marcar(app, sessao);
 }
 
-/// O cursor andou sobre a vista (pixels físicos, dentro da vista): a marca vai junto dele com o tipo da captura.
-pub fn marcar(app: &Janela, sessao: &Sessao, pos: (f64, f64)) {
-    let captura = sessao.captura_livre().copied();
-    let Some(captura) = captura.filter(|_| sessao.editando_livre().is_some()) else {
+/// A marca fica **em cima do ponto capturado**, projetado na tela (pixels físicos convertidos para lógicos). O rótulo
+/// fica ao lado, e troca de lado perto da borda direita da vista. Sem captura, ou com o ponto fora da vista, some.
+fn marcar(app: &Janela, sessao: &mut Sessao) {
+    let Some((captura, (x, y))) = sessao.marca_da_edicao_livre() else {
         app.set_livre_marca_visivel(false);
         return;
     };
     let k = f64::from(app.window().scale_factor());
-    let (forma, cor, rotulo) = marca_do_tipo(captura.tipo);
+    let largura_logica = sessao.viewport().0 / k;
+    let (forma, cor, rotulo) = marca_do_tipo(captura.tipo, captura.alvo);
     app.set_livre_marca_forma(forma);
     app.set_livre_marca_cor(cor);
     app.set_livre_marca_rotulo(rotulo.into());
-    app.set_livre_marca_x((pos.0 / k) as f32 + 14.0);
-    app.set_livre_marca_y((pos.1 / k) as f32 + 14.0);
+    app.set_livre_marca_x((x / k) as f32);
+    app.set_livre_marca_y((y / k) as f32);
+    app.set_livre_marca_rotulo_a_esquerda(x / k > largura_logica - 130.0);
     app.set_livre_marca_visivel(true);
 }
 

@@ -292,6 +292,7 @@ export component Janela inherits Window {
     in property <int> livre-marca-forma;
     in property <color> livre-marca-cor;
     in property <string> livre-marca-rotulo;
+    in property <bool> livre-marca-rotulo-a-esquerda;
     callback concluir-edicao-livre();
     in property <bool> pode-editar-movel;
     in property <image> elevacao-textura;
@@ -1873,7 +1874,7 @@ export component Janela inherits Window {
                             stroke-width: 1.5px;
                         }
                         RotuloSobreAVista {
-                            x: 10px;
+                            x: root.livre-marca-rotulo-a-esquerda ? -self.width - 10px : 10px;
                             y: -16px;
                             texto: root.livre-marca-rotulo;
                         }

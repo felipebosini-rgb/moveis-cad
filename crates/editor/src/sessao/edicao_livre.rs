@@ -214,6 +214,11 @@ fn segmento_toca(a: (f64, f64), b: (f64, f64), r: &Retangulo) -> bool {
     (0..4).any(|k| segmentos_se_cruzam(a, b, cantos[k], cantos[(k + 1) % 4]))
 }
 
+/// O ponto projetado (pixels e profundidade em -1..1) cai dentro da vista de `w` por `h` e entre os planos.
+pub(crate) fn no_quadro((x, y, z): (f64, f64, f64), w: f64, h: f64) -> bool {
+    (0.0..=w).contains(&x) && (0.0..=h).contains(&y) && (-1.0..=1.0).contains(&z)
+}
+
 fn plano_fica(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
     corte.as_ref().is_none_or(|c| c.fica(p))
 }
@@ -477,22 +482,43 @@ impl Sessao {
         self.aplicar_escolha(achados, ModoSelecao::dos_modificadores(mods));
     }
 
-    /// O cursor andou sobre a vista no modo: guarda a captura (a marca no cursor) e observa a referência.
+    /// O cursor andou sobre a vista no modo: guarda a captura (a marca no cursor). Com a fita, a captura é da
+    /// inferência e a referência observa uma ponta ou meio. Com a Selecionar, é a mesma conta do clique
+    /// (`escolha::escolher_com_captura`): a marca mostra o que o clique pega, e só aparece sobre alvo do objeto.
+    /// Com outra ferramenta não há marca.
     pub(crate) fn mover_na_edicao_livre(&mut self, pos: (f64, f64)) {
-        let Some(pecas) = self.pecas_da_edicao() else {
+        let ferramenta = self.ferramenta;
+        let Some(estado) = self.edicao_livre.as_ref().map(|e| e.inferencia) else {
             return;
         };
-        let estado = match self.edicao_livre.as_ref() {
-            Some(e) => e.inferencia,
-            None => return,
+        let captura = match ferramenta {
+            Ferramenta::Selecionar | Ferramenta::FitaMetrica => {
+                let Some(pecas) = self.pecas_da_edicao() else {
+                    return;
+                };
+                inferencia::capturar(&pecas.contexto(), &estado, pos)
+            }
+            _ => None,
         };
-        let captura = inferencia::capturar(&pecas.contexto(), &estado, pos);
         if let Some(e) = self.edicao_livre.as_mut() {
-            if let Some(c) = captura.as_ref() {
+            if ferramenta == Ferramenta::FitaMetrica
+                && let Some(c) = captura.as_ref()
+            {
                 e.inferencia.observar(c);
             }
             e.captura = captura;
         }
+    }
+
+    /// Onde a marca do cursor vai na vista: a captura guardada, projetada com a câmera **atual** (a marca acompanha
+    /// o ponto quando a câmera muda), em pixels físicos. `None` sem captura, ou se o ponto está fora da vista, atrás
+    /// da câmera ou além dos planos.
+    pub fn marca_da_edicao_livre(&mut self) -> Option<(Captura, (f64, f64))> {
+        let captura = *self.captura_livre()?;
+        let (w, h) = self.viewport;
+        let camera = self.camera_vista();
+        let projetado = camera.projetar(captura.ponto, w, h)?;
+        no_quadro(projetado, w, h).then_some((captura, (projetado.0, projetado.1)))
     }
 
     /// Alterna a trava de um eixo do objeto (seta). A mesma seta de novo solta. Sem modo aberto, não faz nada.
@@ -854,5 +880,21 @@ impl Sessao {
     /// O texto digitado na caixa de medidas do modo, ainda não aplicado (Enter aplica).
     pub fn caixa_de_medidas_livre(&self) -> Option<&str> {
         self.edicao_livre.as_ref().map(|e| e.caixa.texto())
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::no_quadro;
+
+    #[test]
+    fn no_quadro_inclui_as_bordas_e_exclui_o_que_sai() {
+        assert!(no_quadro((0.0, 0.0, 0.0), 100.0, 50.0));
+        assert!(no_quadro((100.0, 50.0, 1.0), 100.0, 50.0));
+        assert!(!no_quadro((100.1, 10.0, 0.0), 100.0, 50.0));
+        assert!(!no_quadro((-0.1, 10.0, 0.0), 100.0, 50.0));
+        assert!(!no_quadro((10.0, 50.5, 0.0), 100.0, 50.0));
+        assert!(!no_quadro((10.0, 10.0, 1.01), 100.0, 50.0), "além do plano");
+        assert!(!no_quadro((f64::NAN, 10.0, 0.0), 100.0, 50.0));
     }
 }

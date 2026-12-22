@@ -98,6 +98,13 @@ pub enum AlvoDaCaptura {
     Nenhum,
 }
 
+impl AlvoDaCaptura {
+    /// `true` para uma peça (instância de componente) do objeto em edição.
+    pub fn e_peca(self) -> bool {
+        matches!(self, AlvoDaCaptura::DoObjeto(AlvoRef::Instancia(_)))
+    }
+}
+
 /// O que o cursor captura.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Captura {

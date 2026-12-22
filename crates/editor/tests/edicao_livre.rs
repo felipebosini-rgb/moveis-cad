@@ -486,3 +486,67 @@ fn clicar_em_outro_objeto_sai_do_modo_e_o_seleciona() {
     );
     assert!(!s.selecao().contem(Item::ModeloLivre(id)));
 }
+
+fn distancia_px(a: (f64, f64), b: (f64, f64)) -> f64 {
+    ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+}
+
+#[test]
+fn marca_da_fita_fica_em_cima_do_ponto_capturado() {
+    let (mut s, id) = sessao_com_caixa();
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    s.entrar_na_edicao_livre(id).expect("entrar");
+    let mut pontas = 0;
+    for c in cantos_em_pixels(&mut s, id) {
+        s.fita_mover(c.0, c.1);
+        let Some(captura) = s.captura_livre().copied() else {
+            continue;
+        };
+        if captura.tipo != editor::inferencia::TipoCaptura::Ponta {
+            continue;
+        }
+        let (cap, marca) = s
+            .marca_da_edicao_livre()
+            .expect("a marca aparece sobre a ponta capturada");
+        assert_eq!(cap.tipo, captura.tipo);
+        assert!(
+            distancia_px(marca, c) < 1e-6,
+            "a marca {marca:?} fica no pixel do cursor {c:?}, não 14 px ao lado"
+        );
+        pontas += 1;
+    }
+    assert!(pontas >= 1, "algum canto visível foi capturado como ponta");
+}
+
+#[test]
+fn marca_acompanha_o_ponto_quando_a_camera_gira() {
+    let (mut s, id) = sessao_com_caixa();
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    s.entrar_na_edicao_livre(id).expect("entrar");
+    let cantos = cantos_em_pixels(&mut s, id);
+    let mut capturado = None;
+    for c in cantos {
+        s.fita_mover(c.0, c.1);
+        if let Some(cap) = s.captura_livre().copied()
+            && cap.tipo == editor::inferencia::TipoCaptura::Ponta
+        {
+            capturado = Some(cap);
+            break;
+        }
+    }
+    let cap = capturado.expect("uma ponta capturada");
+    let antes = s.marca_da_edicao_livre().expect("marca").1;
+    let azimute = s.camera().azimute + 25.0;
+    s.definir_azimute_da_camera(azimute);
+    let (_, depois) = s
+        .marca_da_edicao_livre()
+        .expect("a ponta continua na vista depois de girar");
+    assert!(
+        distancia_px(antes, depois) > 1.0,
+        "a câmera mudou: a marca saiu do lugar"
+    );
+    assert!(
+        distancia_px(depois, pixel(&mut s, cap.ponto)) < 1e-6,
+        "a marca segue o ponto capturado com a câmera nova"
+    );
+}

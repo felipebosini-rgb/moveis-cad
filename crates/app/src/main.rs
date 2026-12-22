@@ -639,7 +639,7 @@ fn redesenhar(app: &Janela, e: &mut Estado) {
     arquivo_ui::tratar_eventos(app, e, eventos);
     // O céu do Realista segue o projeto (escolha, giro, desfazer, abrir): antes da tela, que o mostra.
     ceu_ui::sincronizar(e);
-    edicao_livre_ui::sincronizar(app, &e.projeto.sessao);
+    edicao_livre_ui::sincronizar(app, &mut e.projeto.sessao);
     sincronizar(app, e);
     // O que se pode aplicar na tela do acervo depende do projeto: um desfazer ou refazer muda isso.
     acervo_ui::atualizar_se_aberta(app, e);
@@ -751,7 +751,6 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
         || e.projeto.sessao.editando_livre().is_some()
     {
         e.projeto.sessao.fita_mover(pos.0, pos.1);
-        edicao_livre_ui::marcar(app, &e.projeto.sessao, pos);
         redesenhar(app, e);
     }
 }

@@ -1058,3 +1058,119 @@ fn referencia_nao_muda_quando_a_captura_e_projetada_pela_trava() {
         c.ponto
     );
 }
+
+#[test]
+fn trocar_de_ferramenta_no_meio_da_medida_zera_o_ponto_e_a_trava() {
+    use editor::fita::EixoMundo;
+    // I8: o primeiro ponto marcado não sobrevive a uma troca de ferramenta: o clique seguinte marca um ponto novo,
+    // não fecha uma guia com o ponto velho.
+    let (mut s, id) = sessao_com_caixa();
+    let (_, viz) = medida_no_canto(&mut s, id);
+    s.alternar_trava_na_edicao(EixoMundo::Z);
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    assert!(s.trava_livre().is_none(), "a trava sai com a troca");
+    let q = pixel(&mut s, viz[2]);
+    s.fita_mover(q.0, q.1);
+    s.clicar_em(0, q.0, q.1, editor::Modificadores::default());
+    assert!(
+        s.guias().is_empty(),
+        "nenhuma guia: o primeiro ponto é o novo"
+    );
+    let linha = s
+        .linha_da_medida_livre()
+        .expect("o novo ponto inicial tem linha");
+    assert!(
+        (linha.a[0] - viz[2][0]).abs() < 1e-6 && (linha.a[2] - viz[2][2]).abs() < 1e-6,
+        "o ponto inicial é o último clicado, não o velho: {:?}",
+        linha.a
+    );
+}
+
+#[test]
+fn entrar_no_modo_com_a_fita_de_fora_em_andamento_nao_leva_a_medida_para_dentro() {
+    // I8: a medida em andamento da fita de fora fica de fora. Dentro do modo, não há linha presa nem ponto inicial.
+    let (mut s, id) = sessao_com_caixa();
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    let (p, _) = canto_perto_do_olho(&mut s, id);
+    let q = pixel(&mut s, p);
+    s.fita_mover(q.0, q.1);
+    s.clicar_em(0, q.0, q.1, editor::Modificadores::default());
+    assert!(
+        s.fita().ponto_inicial().is_some(),
+        "a fita de fora tem um ponto inicial"
+    );
+    s.entrar_na_edicao_livre(id).expect("entrar");
+    assert!(
+        s.fita().ponto_inicial().is_none(),
+        "entrar zera a fita de fora"
+    );
+    assert!(
+        s.linha_da_medida_livre().is_none(),
+        "sem ponto inicial dentro, sem linha"
+    );
+}
+
+#[test]
+fn desfazer_no_meio_da_medida_zera_o_ponto_a_trava_e_a_caixa() {
+    use editor::fita::EixoMundo;
+    // O passo a desfazer é um movimento feito antes de entrar (dentro do modo ele não se faz, ver `no_modo_...`).
+    let (mut s, id) = sessao_com_caixa();
+    s.posicionar_modelo_livre(id, 3000.0, 0.0, 0.0, 0.0)
+        .expect("mover");
+    s.enquadrar_selecao();
+    let _ = medida_no_canto(&mut s, id);
+    s.alternar_trava_na_edicao(EixoMundo::X);
+    s.fita_digitar('5');
+    s.desfazer();
+    assert_eq!(
+        s.editando_livre(),
+        Some(id),
+        "o desfazer de mover não sai do modo"
+    );
+    assert!(s.trava_livre().is_none(), "a trava sai com o desfazer");
+    assert_eq!(
+        s.caixa_de_medidas_livre(),
+        Some(""),
+        "a caixa de texto esvazia"
+    );
+    assert!(
+        s.linha_da_medida_livre().is_none(),
+        "sem ponto inicial, sem linha"
+    );
+}
+
+#[test]
+fn o_segundo_clique_no_mesmo_ponto_nao_faz_guia_de_zero_mm() {
+    // M6: a medida segue com o primeiro ponto, e o rodapé pede outro ponto.
+    let (mut s, id) = sessao_com_caixa();
+    let (p, _) = medida_no_canto(&mut s, id);
+    let q = pixel(&mut s, p);
+    s.fita_mover(q.0, q.1);
+    s.clicar_em(0, q.0, q.1, editor::Modificadores::default());
+    assert!(s.guias().is_empty(), "sem guia de zero mm");
+    assert!(
+        s.linha_da_medida_livre().is_some(),
+        "a medida segue com o primeiro ponto"
+    );
+    assert!(
+        s.status().contains("outro") || s.mensagem().contains("outro"),
+        "{}",
+        s.status()
+    );
+}
+
+#[test]
+fn fechar_a_medida_solta_a_trava() {
+    use editor::fita::EixoMundo;
+    // M7: a trava vale para a medida que está em andamento; ao fechá-la, a próxima começa livre.
+    let (mut s, id) = sessao_com_caixa();
+    let (p, viz) = medida_no_canto(&mut s, id);
+    s.alternar_trava_na_edicao(EixoMundo::Z);
+    let alvo = [p[0], p[1], viz[2][2]];
+    let q = pixel(&mut s, alvo);
+    s.fita_mover(q.0, q.1);
+    s.clicar_em(0, q.0, q.1, editor::Modificadores::default());
+    assert_eq!(s.guias().len(), 1, "a medida fechou");
+    assert!(s.trava_livre().is_none(), "fechar a medida solta a trava");
+}

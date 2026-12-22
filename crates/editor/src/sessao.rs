@@ -2605,6 +2605,8 @@ impl Sessao {
             | Ferramenta::Panoramica
             | Ferramenta::Zoom => self.fita.desativar(),
         }
+        // No modo, trocar de ferramenta zera a medida em andamento (ponto, trava, referência e caixa).
+        self.zerar_medida_livre();
     }
 
     /// O cursor andou sobre a vista (pixels): atualiza a atração da fita.
@@ -3128,6 +3130,7 @@ impl Sessao {
     pub fn desfazer(&mut self) -> Option<String> {
         let nome = self.passo_do_historico(false);
         self.sincronizar_edicao_livre();
+        self.zerar_medida_livre();
         nome
     }
 
@@ -3135,6 +3138,7 @@ impl Sessao {
     pub fn refazer(&mut self) -> Option<String> {
         let nome = self.passo_do_historico(true);
         self.sincronizar_edicao_livre();
+        self.zerar_medida_livre();
         nome
     }
 

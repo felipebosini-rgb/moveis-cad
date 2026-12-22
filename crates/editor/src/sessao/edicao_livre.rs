@@ -448,15 +448,37 @@ impl Sessao {
             .map(|o| o.nome.clone())
             .unwrap_or_default();
         self.edicao_livre = Some(EdicaoLivre::nova(objeto));
+        self.zerar_fita_de_fora();
         self.selecao.selecionar_so(Item::ModeloLivre(objeto));
         self.mensagem = format!("Editando: {nome}.");
         Ok(())
+    }
+
+    /// A fita de fora começa e termina o modo limpa: a medida em andamento e a linha dela não passam para dentro, e
+    /// não voltam depois. Com a fita como ferramenta, ela fica ativa e vazia.
+    fn zerar_fita_de_fora(&mut self) {
+        if self.ferramenta == Ferramenta::FitaMetrica {
+            self.fita.ativar();
+        } else {
+            self.fita.desativar();
+        }
+    }
+
+    /// Zera a medida em andamento do modo: o ponto inicial, a trava, a referência e a caixa de texto. A captura refaz-se
+    /// a partir do cursor (com o estado novo). Chamada ao trocar de ferramenta, e depois de desfazer e refazer.
+    pub(crate) fn zerar_medida_livre(&mut self) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.inferencia = EstadoDaInferencia::default();
+            e.caixa.limpar();
+        }
+        self.garantir_captura();
     }
 
     /// Fecha o modo de edição. Sem modo aberto, não faz nada. Não mexe na seleção do objeto.
     pub fn sair_da_edicao_livre(&mut self) {
         if self.edicao_livre.take().is_some() {
             self.mensagem.clear();
+            self.zerar_fita_de_fora();
         }
     }
 
@@ -768,6 +790,10 @@ impl Sessao {
                 e.inferencia.ponto_inicial = Some(c.ponto);
                 e.caixa.limpar();
             }
+            // O segundo clique no mesmo ponto não fecha uma medida de zero: a medida segue, à espera de outro ponto.
+            Some(inicio) if distancia(inicio, c.ponto) < 1e-6 => {
+                self.mensagem = "O segundo ponto é o mesmo do primeiro: escolha outro.".to_owned();
+            }
             Some(inicio) => {
                 let medida = Medicao {
                     inicio,
@@ -776,6 +802,7 @@ impl Sessao {
                     digitada: false,
                 };
                 e.inferencia.ponto_inicial = None;
+                e.inferencia.trava = None;
                 e.caixa.limpar();
                 e.inferencia.referencia = None;
                 self.mensagem = format!("Linha-guia: {}", medida.texto());
@@ -857,6 +884,7 @@ impl Sessao {
             digitada: true,
         };
         e.inferencia.ponto_inicial = None;
+        e.inferencia.trava = None;
         e.inferencia.referencia = None;
         self.mensagem = format!("Linha-guia: {}", medida.texto());
         self.guias.push(medida);

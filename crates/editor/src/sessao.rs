@@ -1718,7 +1718,6 @@ impl Sessao {
         self.altura_corte_3d
     }
 
-    /// Liga ou desliga o plano horizontal de corte na cota guardada.
     /// I7: se o 3D mostra o que será demolido (menu Exibir).
     pub fn mostrar_a_demolir(&self) -> bool {
         self.mostrar_a_demolir
@@ -1731,12 +1730,13 @@ impl Sessao {
     }
 
     /// I7: liga ou desliga o que será demolido no 3D. Refaz a cena; não é desfeito e não é gravado.
+    /// MEN-2: pelo `invalidar_cena`, que também recomeça as contas que leem a cena (os ids mudam).
     pub fn alternar_mostrar_a_demolir(&mut self) {
         self.mostrar_a_demolir = !self.mostrar_a_demolir;
-        self.cena = None;
-        self.cena_completa = None;
+        self.invalidar_cena();
     }
 
+    /// Liga ou desliga o plano horizontal de corte na cota guardada.
     pub fn alternar_corte_3d(&mut self) {
         self.corte_3d = match self.corte_3d {
             Some(_) => None,

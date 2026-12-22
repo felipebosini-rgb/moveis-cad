@@ -58,3 +58,33 @@ fn sessao_esconde_o_que_sera_demolido_ate_o_item_de_exibir_ser_ligado() {
         "não entra no desfazer por si"
     );
 }
+
+/// MEN-2: alternar o que será demolido troca os ids da cena, então as caches que leem a cena (as caixas
+/// P99 da planta) têm de ser refeitas. Antes, `alternar_mostrar_a_demolir` só zerava a cena, e a cache
+/// seguia com a geração antiga.
+#[test]
+fn alternar_o_que_sera_demolido_refaz_as_caixas_da_planta() {
+    let mut projeto = editor::exemplo::projeto_de_exemplo_com_obra();
+    let parede = projeto
+        .paredes()
+        .iter()
+        .map(|(id, _)| id)
+        .next()
+        .expect("o exemplo tem parede");
+    projeto
+        .transacao("Marcar a parede para demolir", |tx| {
+            tx.alterar(parede, |p| p.fase = Fase::Demolir)
+        })
+        .expect("marcar a parede");
+
+    let mut sessao = Sessao::com_projeto(projeto);
+    sessao.planta_com(|_, _| ());
+    let antes = sessao.caixas_p99_calculos();
+    sessao.alternar_mostrar_a_demolir();
+    sessao.planta_com(|_, _| ());
+    assert_eq!(
+        sessao.caixas_p99_calculos(),
+        antes + 1,
+        "alternar deve refazer as caixas P99 da planta"
+    );
+}

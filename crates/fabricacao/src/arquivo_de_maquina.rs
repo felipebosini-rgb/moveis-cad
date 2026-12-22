@@ -6,7 +6,8 @@
 //! Ao ler, o cadastro passa pela mesma validação do perfil e por um **autoteste**: o programa monta uma
 //! peça de prova, escreve o G-code dela com os modelos do arquivo e o relê com o conferidor
 //! independente. Se o arquivo traz `exemplo_de_saida`, o texto gerado tem de ser igual a ele, linha a
-//! linha: assim o arquivo prova, na hora de instalar, que este programa ainda gera para a máquina o que
+//! linha, fora os comentários e as linhas vazias (o cabeçalho pode mudar de um programa para outro sem
+//! mudar o que a máquina faz): assim o arquivo prova, na hora de instalar, que este programa ainda gera para a máquina o que
 //! gerava quando alguém a testou.
 //!
 //! O autoteste prova que o texto diz o que se pediu, não que a máquina o entende: isso só a máquina diz.
@@ -15,6 +16,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::conferidor::sem_comentarios;
 use crate::gcode::Programa;
 use crate::maquina::{
     ConfigCorte, ConfigGcode, ConfigMaquina, EixoDaMesa, Ferramenta, TipoFerramenta, validar,
@@ -51,8 +53,11 @@ pub struct ArquivoDeMaquina {
     pub observacoes: Option<String>,
     pub maquina: ConfigMaquina,
     /// O G-code da peça de prova, linha a linha, como saía quando a máquina foi testada (ver
-    /// [`ArquivoDeMaquina::gerar_exemplo`]).
+    /// [`ArquivoDeMaquina::gerar_exemplo`]). Na comparação não contam comentário nem linha vazia.
     pub exemplo_de_saida: Option<Vec<String>>,
+    /// O que o conferidor não soube julgar no G-code da peça de prova (um M que ele não conhece, por
+    /// exemplo), para mostrar a quem importa. A leitura preenche; não vai para o JSON.
+    pub avisos: Vec<String>,
 }
 
 /// Por que o arquivo não é aceito.
@@ -223,7 +228,7 @@ pub fn ler_arquivo_de_maquina(bytes: &[u8]) -> Result<ArquivoDeMaquina, ErroDoAr
         Some(_) => {}
     }
     let lido: NoJson = serde_json::from_slice(bytes).map_err(json)?;
-    let arquivo = ArquivoDeMaquina {
+    let mut arquivo = ArquivoDeMaquina {
         nome: lido.nome,
         fabricante: lido.fabricante,
         modelo: lido.modelo,
@@ -231,11 +236,13 @@ pub fn ler_arquivo_de_maquina(bytes: &[u8]) -> Result<ArquivoDeMaquina, ErroDoAr
         observacoes: lido.observacoes,
         maquina: lido.maquina,
         exemplo_de_saida: lido.exemplo_de_saida,
+        avisos: Vec::new(),
     };
-    let gerado = arquivo.gerar_exemplo()?;
+    let (gerado, avisos) = arquivo.provar()?;
     if let Some(esperado) = &arquivo.exemplo_de_saida {
         comparar_exemplo(esperado, &gerado)?;
     }
+    arquivo.avisos = avisos;
     Ok(arquivo)
 }
 
@@ -259,11 +266,17 @@ impl ArquivoDeMaquina {
         serde_json::to_string_pretty(&no_json).unwrap_or_default()
     }
 
-    /// O G-code da peça de prova com este cadastro, linha a linha, já aceito pelo conferidor.
+    /// O G-code da peça de prova com este cadastro, linha a linha, já aceito pelo conferidor. Sai sem
+    /// comentário e sem linha vazia, para servir de `exemplo_de_saida`.
     ///
     /// A peça é sempre a mesma: um furo com a primeira broca e um contorno com a primeira fresa de
     /// contorno (o que houver), numa chapa de 400 x 300 x 18 mm.
     pub fn gerar_exemplo(&self) -> Result<Vec<String>, ErroDoArquivo> {
+        self.provar().map(|(linhas, _)| linhas)
+    }
+
+    /// O autoteste: as linhas do exemplo e os avisos do conferidor.
+    fn provar(&self) -> Result<(Vec<String>, Vec<String>), ErroDoArquivo> {
         let problemas = self.problemas();
         // `problemas` já diz quando falta o `corte` ou o `gcode`: aqui eles existem.
         let (Some(corte), Some(config), true) = (
@@ -287,7 +300,7 @@ impl ArquivoDeMaquina {
         &self,
         operacoes: &[Operacao],
         config: &ConfigGcode,
-    ) -> Result<Vec<String>, ErroDoArquivo> {
+    ) -> Result<(Vec<String>, Vec<String>), ErroDoArquivo> {
         let programa = Programa {
             operacoes,
             maquina: &self.maquina,
@@ -301,7 +314,10 @@ impl ArquivoDeMaquina {
             total: 1,
         };
         match escrever_e_conferir(&programa) {
-            Ok((texto, _)) => Ok(texto.lines().map(str::to_owned).collect()),
+            Ok((texto, conferido)) => Ok((
+                texto.lines().filter_map(so_o_comando).collect(),
+                conferido.avisos,
+            )),
             Err(Falha::Gerador(erro)) => Err(ErroDoArquivo::NaoGera(erro.to_string())),
             Err(Falha::Conferidor {
                 texto,
@@ -379,19 +395,36 @@ impl ArquivoDeMaquina {
     }
 }
 
-/// Compara linha a linha; a primeira diferença recusa.
+/// A linha sem comentário e sem espaço nas pontas. `None` se não sobra nada. A linha que não se lê (um
+/// parêntese que não fecha) fica como está.
+fn so_o_comando(linha: &str) -> Option<String> {
+    let comando = sem_comentarios(linha).unwrap_or_else(|_| linha.to_owned());
+    let comando = comando.trim();
+    (!comando.is_empty()).then(|| comando.to_owned())
+}
+
+/// Compara comando a comando; a primeira diferença recusa. A linha do erro é a do exemplo do arquivo.
 fn comparar_exemplo(esperado: &[String], gerado: &[String]) -> Result<(), ErroDoArquivo> {
-    for i in 0..esperado.len().max(gerado.len()) {
-        let (e, g) = (esperado.get(i), gerado.get(i));
-        if e != g {
+    let mut esperado_sem = esperado
+        .iter()
+        .enumerate()
+        .filter_map(|(i, linha)| Some((i + 1, so_o_comando(linha)?)));
+    let mut gerado = gerado.iter();
+    loop {
+        let (e, g) = (esperado_sem.next(), gerado.next());
+        if e.is_none() && g.is_none() {
+            return Ok(());
+        }
+        let linha = e.as_ref().map_or(esperado.len() + 1, |(linha, _)| *linha);
+        let esperada = e.map(|(_, texto)| texto);
+        if esperada.as_ref() != g {
             return Err(ErroDoArquivo::ExemploDiferente {
-                linha: i + 1,
-                esperada: e.cloned(),
+                linha,
+                esperada,
                 gerada: g.cloned(),
             });
         }
     }
-    Ok(())
 }
 
 /// A peça de prova: um furo com a primeira broca e um contorno com a primeira fresa de contorno.

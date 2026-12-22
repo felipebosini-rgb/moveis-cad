@@ -239,6 +239,11 @@ pub struct ConfigGcode {
     pub casas_decimais: u8,
     pub arcos: ModoDosArcos,
     pub comentarios: EstiloDeComentario,
+    /// Altura das viagens longas, acima do topo da chapa como a `altura_segura` da mesa, e nunca menor
+    /// que ela: até o primeiro corte depois de cada troca, e do último corte até a troca seguinte ou o
+    /// fim. Nessas viagens a ferramenta passa por cima de batente, pinça e magazine, que a altura segura
+    /// (medida só sobre a chapa) não conhece.
+    pub altura_de_troca: Medida,
     /// A palavra T sozinha já troca a ferramenta, sem M6. Não é escrito quando falso.
     #[serde(default, skip_serializing_if = "nao")]
     pub troca_so_com_t: bool,
@@ -299,8 +304,17 @@ impl ConfigGcode {
     /// Ponto de partida genérico, marcado "não validado": não é o dialeto de nenhum fabricante, e
     /// só vira programa de máquina depois de testado no ar e em material de sacrifício.
     ///
-    /// O `G43` (compensação de altura da ferramenta) fica porque, se a máquina não o conhece, ela
-    /// para com alarme (seguro); se precisava dele e faltou, a ponta iria à altura errada (perigoso).
+    /// O `inicio` diz tudo o que o programa anterior pode ter deixado ligado, até o fuso (`M5`). A
+    /// origem (`G54` a `G59`) não entra: vale a que estiver ativa na máquina.
+    ///
+    /// O `G43` (compensação do comprimento da ferramenta) fica porque, quando a máquina precisa dele e
+    /// ele falta, a ponta vai à altura errada. Onde ele não é conhecido, a máquina costuma parar com
+    /// alarme, mas isso depende do comando. Ele também exige a tabela H preenchida: com o H vazio ou
+    /// velho, a ponta vai à altura errada, para baixo ou para cima. Sem troca automática, com o Z zerado
+    /// na própria ferramenta, a linha do `G43` deve sair do modelo.
+    ///
+    /// A altura de troca (50 mm) é um palpite: o programa não conhece o curso do Z da máquina.
+    ///
     /// A espera do fuso até pegar rotação (`G4`) não entra aqui: a unidade do `P` muda de comando
     /// para comando, então ela tem de ser posta no modelo da máquina.
     pub fn generico() -> ConfigGcode {
@@ -313,8 +327,9 @@ impl ConfigGcode {
             casas_decimais: 3,
             arcos: ModoDosArcos::CentroRelativo,
             comentarios: EstiloDeComentario::Parenteses,
+            altura_de_troca: Medida::de_um(50_000),
             troca_so_com_t: false,
-            inicio: linhas(&["G21", "G17", "G90", "G40", "G49", "G80"]),
+            inicio: linhas(&["G21", "G17", "G90", "G94", "G40", "G49", "G80", "M5"]),
             troca: linhas(&["M6 T{t}", "G43 H{t}", "S{rpm} M3"]),
             fim_da_ferramenta: linhas(&["M5"]),
             fim: linhas(&["G0 X0 Y0", "M30"]),
@@ -328,9 +343,9 @@ impl ConfigGcode {
 }
 
 /// Variáveis aceitas nas linhas de início, fim e fim da ferramenta.
-const VARS_SEQUENCIA: &[&str] = &["z_seguro", "espessura"];
+const VARS_SEQUENCIA: &[&str] = &["z_seguro", "z_de_troca", "espessura"];
 /// Variáveis aceitas na troca: as de sequência, mais a ferramenta e a rotação.
-const VARS_TROCA: &[&str] = &["z_seguro", "espessura", "t", "rpm"];
+const VARS_TROCA: &[&str] = &["z_seguro", "z_de_troca", "espessura", "t", "rpm"];
 
 /// Uma variável `{nome}` de um modelo, e o caractere que vem logo antes dela.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -344,7 +359,7 @@ fn letras_da_variavel(nome: &str) -> &'static [char] {
     match nome {
         "x" => &['X'],
         "y" => &['Y'],
-        "z" | "z_seguro" => &['Z'],
+        "z" | "z_seguro" | "z_de_troca" => &['Z'],
         "i" => &['I'],
         "j" => &['J'],
         "f" => &['F'],
@@ -502,8 +517,9 @@ fn acaba_o_programa(linha: &str) -> bool {
 }
 
 /// Confere o dialeto do G-code (`maquina.gcode`): faixas, variáveis por campo, caracteres e tamanho
-/// das linhas. Chamada por [`validar`] e pelo gerador (ver [`crate::gcode`]).
-pub(crate) fn validar_gcode(g: &ConfigGcode, erros: &mut Vec<ErroPerfil>) {
+/// das linhas. A `mesa` dá a altura segura, abaixo da qual a de troca não pode ficar. Chamada por
+/// [`validar`] e pelo gerador (ver [`crate::gcode`]).
+pub(crate) fn validar_gcode(g: &ConfigGcode, mesa: &Mesa, erros: &mut Vec<ErroPerfil>) {
     let campo = |nome: &str| format!("maquina.gcode.{nome}");
     let extensao_ok = (1..=EXTENSAO_GCODE_MAXIMA).contains(&g.extensao.len())
         && g.extensao
@@ -517,6 +533,15 @@ pub(crate) fn validar_gcode(g: &ConfigGcode, erros: &mut Vec<ErroPerfil>) {
     }
     if !(2..=3).contains(&g.casas_decimais) {
         erros.push(erro(&campo("casas_decimais"), "use 2 ou 3 casas decimais"));
+    }
+    if g.altura_de_troca < mesa.altura_segura || g.altura_de_troca.mm() > ALTURA_SEGURA_MAXIMA_MM {
+        erros.push(erro(
+            &campo("altura_de_troca"),
+            format!(
+                "use da altura segura da mesa ({} mm) até {ALTURA_SEGURA_MAXIMA_MM} mm, acima do topo da chapa",
+                mesa.altura_segura.mm()
+            ),
+        ));
     }
     conferir_lista(&campo("inicio"), &g.inicio, VARS_SEQUENCIA, erros);
     let troca = conferir_lista(&campo("troca"), &g.troca, VARS_TROCA, erros);
@@ -588,7 +613,7 @@ pub(crate) fn validar(cfg: &ConfigMaquina, erros: &mut Vec<ErroPerfil>) {
         validar_corte(corte, &cfg.mesa, erros);
     }
     if let Some(gcode) = &cfg.gcode {
-        validar_gcode(gcode, erros);
+        validar_gcode(gcode, &cfg.mesa, erros);
     }
     if cfg.ferramentas.is_empty() {
         erros.push(erro(
@@ -1470,7 +1495,11 @@ mod testes {
         assert_eq!(g.arcos, ModoDosArcos::CentroRelativo);
         assert_eq!(g.comentarios, EstiloDeComentario::Parenteses);
         assert!(!g.troca_so_com_t);
-        assert_eq!(g.inicio, ["G21", "G17", "G90", "G40", "G49", "G80"]);
+        assert_eq!(
+            g.inicio,
+            ["G21", "G17", "G90", "G94", "G40", "G49", "G80", "M5"]
+        );
+        assert_eq!(g.altura_de_troca, um(50_000));
         assert_eq!(g.troca, ["M6 T{t}", "G43 H{t}", "S{rpm} M3"]);
         assert_eq!(g.fim_da_ferramenta, ["M5"]);
         assert_eq!(g.fim, ["G0 X0 Y0", "M30"]);
@@ -1513,6 +1542,42 @@ mod testes {
                 "{ruim}"
             );
         }
+    }
+
+    #[test]
+    fn altura_de_troca_da_altura_segura_ate_500_mm_e_obrigatoria() {
+        // A altura segura do cadastro de teste é 10 mm.
+        let com = |altura: i32| {
+            let mut g = ConfigGcode::generico();
+            g.altura_de_troca = um(altura);
+            com_gcode(g)
+        };
+        for ok in [10_000, 50_000, 500_000] {
+            assert!(aceita(&com(ok)), "{ok}");
+        }
+        for ruim in [0, 9_999, 500_001] {
+            assert!(so_em(&com(ruim), "maquina.gcode.altura_de_troca"), "{ruim}");
+        }
+        let mut v = serde_json::to_value(ConfigGcode::generico()).expect("grava");
+        assert_eq!(v["altura_de_troca"], serde_json::json!(50.0));
+        v.as_object_mut().expect("objeto").remove("altura_de_troca");
+        let erro = serde_json::from_value::<ConfigGcode>(v).expect_err("sem o campo não lê");
+        assert!(erro.to_string().contains("altura_de_troca"), "{erro}");
+    }
+
+    #[test]
+    fn z_de_troca_vale_nas_quatro_listas_e_so_depois_do_z() {
+        let mut g = ConfigGcode::generico();
+        for lista in [&mut g.inicio, &mut g.troca, &mut g.fim_da_ferramenta] {
+            lista.push("G0 Z{z_de_troca}".to_owned());
+        }
+        g.fim.insert(0, "G0 Z{z_de_troca}".to_owned());
+        assert!(aceita(&com_gcode(g.clone())));
+        g.fim[0] = "G0 X{z_de_troca}".to_owned();
+        assert!(so_em(&com_gcode(g.clone()), "maquina.gcode.fim[0]"));
+        g.fim.remove(0);
+        g.rapido_z = "G0 Z{z_de_troca}".to_owned();
+        assert!(so_em(&com_gcode(g), "maquina.gcode.rapido_z"));
     }
 
     #[test]

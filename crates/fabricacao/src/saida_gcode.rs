@@ -158,6 +158,7 @@ pub(crate) fn escrever_e_conferir(p: &Programa<'_>) -> Result<(String, Conferido
         largura: p.largura,
         espessura: p.espessura,
         passar: passar_da_chapa(p.maquina),
+        altura_de_troca: i64::from(p.config.altura_de_troca.um()),
         casas: p.config.casas_decimais,
         troca_so_com_t: p.config.troca_so_com_t,
     });

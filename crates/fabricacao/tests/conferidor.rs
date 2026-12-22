@@ -464,6 +464,8 @@ fn conferir_em(
         largura: LARGURA,
         espessura: ESPESSURA,
         passar: PASSAR,
+        // Igual à altura segura: as regras da altura de troca têm os testes delas.
+        altura_de_troca: 10_000,
         casas,
         troca_so_com_t,
     })
@@ -771,14 +773,14 @@ fn mutacoes_do_programa_bom_sao_recusadas_pelo_motivo_certo() {
             "apagar o G43 da segunda",
             "G43 H2\n",
             "",
-            20,
+            19,
             "sem o comprimento dela",
         ),
         (
             "G49 antes do corte",
             "G1 Z-19.000 F1500",
             "G49\nG0 Z10.000\nG1 Z-19.000 F1500",
-            23,
+            22,
             "sem o comprimento dela",
         ),
         ("M30 apagado", "M30\n", "", 30, "«%»"),
@@ -1022,7 +1024,7 @@ fn mutacoes_do_programa_bom_sao_recusadas_pelo_motivo_certo() {
 
 /// Um rasgo com duas meias voltas, a segunda em hélice, sem G43 nem G53, com 2 casas. Começa na
 /// troca, sem dizer o Z: quem leva a ferramenta ao alto é a máquina. Linha 7: a primeira meia volta.
-const PROGRAMA_D: &str = "G90 G21 G17
+const PROGRAMA_D: &str = "G90 G21 G17 G40 G49 G80
 M6 T2
 S18000 M3
 G0 Z10.00
@@ -1032,6 +1034,7 @@ G2 X200.00 Y100.00 I50.00 J0.00 F6000
 G1 Y60.00
 G2 X100.00 Y60.00 Z-8.00 I-50.00 J0.00 F1500
 G0 Z10.00
+M5
 M30
 ";
 
@@ -1082,6 +1085,18 @@ fn conferir_ops(
     casas: u8,
     troca_so_com_t: bool,
 ) -> Result<Conferido, Vec<Divergencia>> {
+    let segura = i64::from(mesa.altura_segura.um());
+    conferir_na_altura(texto, ops, mesa, casas, troca_so_com_t, segura)
+}
+
+fn conferir_na_altura(
+    texto: &str,
+    ops: &[Operacao],
+    mesa: &Mesa,
+    casas: u8,
+    troca_so_com_t: bool,
+    altura_de_troca: i64,
+) -> Result<Conferido, Vec<Divergencia>> {
     conferir(&ParaConferir {
         texto,
         operacoes: ops,
@@ -1091,6 +1106,7 @@ fn conferir_ops(
         largura: LARGURA,
         espessura: ESPESSURA,
         passar: PASSAR,
+        altura_de_troca,
         casas,
         troca_so_com_t,
     })
@@ -1166,9 +1182,12 @@ fn troca_com_t_e_a_ferramenta_baixa_e_recusada() {
 
 #[test]
 fn comprimento_mudado_com_o_z_ja_dito_pede_o_z_de_novo() {
-    // O Z10 foi dito sem compensação; com o H2 valendo, ninguém sabe a altura até o próximo Z.
+    // O Z10 dito antes do H2 já é erro; dito com ele, o G49 depois deixa a altura sem se saber até o
+    // próximo Z.
     let t = subst(PROGRAMA_D, "G0 Z10.00\n", "G0 Z10.00\nG43 H2\n");
-    recusa("G43 tarde", conferir_d(&t), 6, "mudar o comprimento");
+    recusa("G43 tarde", conferir_d(&t), 4, "sem o comprimento dela");
+    let t = subst(PROGRAMA_D, "G0 Z10.00\n", "G0 G43 H2 Z10.00\nG49\n");
+    recusa("G49 cedo", conferir_d(&t), 6, "mudar o comprimento");
     let t = subst(PROGRAMA_D, "G0 Z10.00\n", "G0 G43 H2 Z10.00\n");
     conferir_d(&t).expect("G43 na linha do Z vale para este Z");
     let t = subst(PROGRAMA_D, "G0 Z10.00\n", "G43 H2\nG0 Z10.00\n");
@@ -1218,7 +1237,7 @@ fn barriga_do_arco_fora_da_mesa_e_recusada() {
         ]);
         let y = mm3(y);
         let t = format!(
-            "G90 G21 G17\nT2 M6\nS18000 M3\nG0 Z10.\nG0 X200. Y{y}\nG1 Z-5. F1500\nG2 X100. Y{y} I-50. J0.\nG0 Z10.\nM30\n"
+            "G90 G21 G17\nT2 M6\nS18000 M3\nG0 Z10.\nG0 X200. Y{y}\nG1 Z-5. F1500\nG2 X100. Y{y} I-50. J0.\nG0 Z10.\nM5\nM30\n"
         );
         conferir_ops(&t, &ops, &A.mesa(), 2, false)
     };
@@ -1254,7 +1273,7 @@ fn arredondamento_para_duas_casas_passa() {
     ]);
     let t = "G90 G21 G17\nT2 M6\nS18000 M3\nG0 Z10.00\nG0 X100.00 Y100.01\nG1 Z-19.00 F1500\n\
              G3 X150.00 Y50.01 I50.00 J0.00\nG3 X200.00 Y100.01 I0.00 J50.00\n\
-             G1 X200.01 Y100.01\nG0 Z10.00\nM30\n";
+             G1 X200.01 Y100.01\nG0 Z10.00\nM5\nM30\n";
     let c = conferir_ops(t, &ops, &mesa, 2, false).expect("só arredondamento");
     assert_eq!(c.trechos.len(), 4);
     // Com 3 casas não há o que arredondar: o mesmo texto está 4 a 6 µm fora.
@@ -1370,7 +1389,7 @@ fn modos_nao_declarados_dao_aviso_cada_um() {
         rapido(1_000, 1_000, 10_000),
         reta(1_000, 1_000, -5_000, 1_500),
     ]);
-    let t = "G90 G21\nT2 M6\nS18000 M3\nG0 Z10.\nG0 X1. Y1.\nG1 Z-5. F1500\nG0 Z10.\nM2\n";
+    let t = "G90 G21 G40 G49 G80\nT2 M6\nS18000 M3\nG0 Z10.\nG0 X1. Y1.\nG1 Z-5. F1500\nG0 Z10.\nM5\nM2\n";
     let c = conferir_ops(t, &ops, &A.mesa(), 2, false).expect("furo só com G1");
     assert!(c.avisos.is_empty(), "{:?}", c.avisos);
 }
@@ -1505,7 +1524,7 @@ fn reta_minuscula_no_lugar_de_uma_volta_quase_inteira_e_recusada() {
     };
     let texto = |y: &str| {
         format!(
-            "G90 G21 G17\nT2 M6\nS18000 M3\nG0 Z10.\nG0 X100. Y{y}\nG1 Z-5. F1500\nG1 X100. Y60. F6000\nG0 Z10.\nM30\n"
+            "G90 G21 G17\nT2 M6\nS18000 M3\nG0 Z10.\nG0 X100. Y{y}\nG1 Z-5. F1500\nG1 X100. Y60. F6000\nG0 Z10.\nM5\nM30\n"
         )
     };
     recusa(
@@ -1523,4 +1542,296 @@ fn zero_sem_ponto_nao_da_aviso() {
     // X0 é zero em qualquer unidade; X100 sem ponto pode ser 0,1 mm.
     let c = conferir_a(&subst(PROGRAMA_A, "M30", "G0 X0 Y0\nM30")).expect("X0 e Y0");
     assert!(c.avisos.is_empty(), "{:?}", c.avisos);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Comprimento da ferramenta, altura de troca e fuso no fim
+// ---------------------------------------------------------------------------------------------
+
+/// A trajetória de A sem nenhum G53: toda viagem longa a 50 mm da chapa. Linha 2: a primeira troca;
+/// 12, a segunda; 28, o estacionamento.
+const PROGRAMA_E: &str = "G21 G17 G90 G94 G40 G49 G80 M5
+M6 T1
+G43 H1
+S18000 M3
+G0 Z50.
+G0 X100. Y100.
+G0 Z10.
+G1 Z-19. F3000
+G0 Z10.
+G0 Z50.
+M5
+M6 T2
+G43 H2
+S18000 M3
+G0 Z50.
+G0 X50. Y50.
+G0 Z10.
+G1 Z-19. F1500
+G1 X150. F6000
+G3 X200. Y100. I0. J50.
+G1 Y300. Z-10.
+G3 X150. Y350. Z-19. I-50. J0.
+G1 X50.
+G1 Y50.
+G0 Z10.
+G0 Z50.
+M5
+G0 X0 Y0
+M30
+";
+
+fn conferir_e(texto: &str) -> Result<Conferido, Vec<Divergencia>> {
+    conferir_na_altura(texto, &operacoes(), &A.mesa(), 3, false, 50_000)
+}
+
+#[test]
+fn programa_com_altura_de_troca_passa_sem_aviso() {
+    let c = conferir_e(PROGRAMA_E).expect("o programa E passa");
+    assert_eq!(c.trechos.len(), 8);
+    assert!(c.avisos.is_empty(), "{:?}", c.avisos);
+    for (nome, sai, entra) in [
+        (
+            "G43 na linha do Z",
+            "G43 H1\nS18000 M3\nG0 Z50.",
+            "S18000 M3\nG0 G43 H1 Z50.",
+        ),
+        (
+            "recolhido em vez da altura de troca",
+            "G0 Z50.\nM5\nM6 T2\nG43 H2\nS18000 M3\nG0 Z50.",
+            "G0 G53 Z0\nM5\nM6 T2\nG43 H2\nS18000 M3\nG0 G53 Z0",
+        ),
+        (
+            "G49 no fim, só com G53 depois",
+            "M5\nG0 X0 Y0",
+            "M5\nG49\nG0 G53 Z0\nG0 G53 X0 Y0",
+        ),
+        (
+            "M5 na linha do fim",
+            "M5\nG0 X0 Y0\nM30",
+            "G0 X0 Y0\nM5 M30",
+        ),
+    ] {
+        let r = conferir_e(&subst(PROGRAMA_E, sai, entra));
+        assert!(r.is_ok(), "{nome}: {r:?}");
+    }
+}
+
+#[test]
+fn z_sem_o_comprimento_da_ferramenta_ativa_e_recusado() {
+    for (nome, sai, entra, linha, motivo) in [
+        (
+            "sem o G43 da primeira",
+            "G43 H1\n",
+            "",
+            4,
+            "sem o comprimento dela (G43 H1)",
+        ),
+        (
+            "sem o G43 da segunda",
+            "G43 H2\n",
+            "",
+            14,
+            "sem o comprimento dela (G43 H2)",
+        ),
+        (
+            "G49 e Z no fim",
+            "M5\nG0 X0 Y0",
+            "M5\nG49\nG0 Z50.\nG0 X0 Y0",
+            29,
+            "sem o comprimento dela",
+        ),
+        (
+            "G49 e X/Y no fim",
+            "M5\nG0 X0 Y0",
+            "M5\nG49\nG0 X0 Y0",
+            29,
+            "mudar o comprimento",
+        ),
+        (
+            "Z antes do G43, com o H da anterior",
+            "M6 T2\n",
+            "M6 T2\nG0 Z50.\n",
+            13,
+            "sem o comprimento dela",
+        ),
+        (
+            "G49 e Z antes da troca",
+            "M5\nM6 T2",
+            "M5\nG49\nG0 Z50.\nM6 T2",
+            13,
+            "sem o comprimento dela",
+        ),
+        (
+            "Z antes da primeira troca",
+            "M6 T1",
+            "G0 Z50.\nM6 T1",
+            2,
+            "antes da primeira troca",
+        ),
+    ] {
+        recusa(
+            nome,
+            conferir_e(&subst(PROGRAMA_E, sai, entra)),
+            linha,
+            motivo,
+        );
+    }
+    // A mesma ferramenta de volta ao fuso: o H de antes da troca não conta.
+    let ops = uma_operacao(vec![
+        rapido(1_000, 1_000, 10_000),
+        reta(1_000, 1_000, -5_000, 1_500),
+    ]);
+    let t = "G90 G21 G17\nT2 M6\nG43 H2\nT2 M6\nS18000 M3\nG0 Z50.\nG0 X1. Y1.\nG0 Z10.\nG1 Z-5. F1500\nG0 Z50.\nM5\nM30\n";
+    let r = conferir_na_altura(t, &ops, &A.mesa(), 3, false, 50_000);
+    recusa("H de antes do M6", r, 6, "sem o comprimento dela");
+}
+
+#[test]
+fn viagem_abaixo_da_altura_de_troca_e_recusada() {
+    for (nome, sai, entra, linha, motivo) in [
+        (
+            "troca embaixo",
+            "G0 Z50.\nM5\nM6 T2",
+            "M5\nM6 T2",
+            11,
+            "abaixo da altura de troca",
+        ),
+        (
+            "desce onde a troca deixou",
+            "G0 Z50.\nG0 X100.",
+            "G0 Z10.\nG0 X100.",
+            5,
+            "sem se saber o X e o Y",
+        ),
+        (
+            "sobe, e desce antes do X e Y",
+            "G0 Z50.\nG0 X100.",
+            "G0 Z50.\nG0 Z10.\nG0 X100.",
+            6,
+            "sem se saber o X e o Y",
+        ),
+        (
+            "só o X não basta",
+            "G0 X100. Y100.\nG0 Z10.",
+            "G0 X100.\nG0 Z10.\nG0 Y100.",
+            7,
+            "sem se saber o X e o Y",
+        ),
+        (
+            "desce no canto do zero e vai baixo até a peça",
+            "G0 X100. Y100.\nG0 Z10.",
+            "G0 X0 Y0\nG0 Z10.\nG0 X100. Y100.",
+            8,
+            "antes do primeiro corte",
+        ),
+        (
+            "desce no canto do zero e sobe de novo",
+            "G0 X100. Y100.",
+            "G0 X0 Y0\nG0 Z10.\nG0 Z50.\nG0 X100. Y100.",
+            9,
+            "antes do primeiro corte",
+        ),
+        (
+            "estaciona embaixo",
+            "G0 Z50.\nM5\nG0 X0 Y0",
+            "M5\nG0 X0 Y0",
+            27,
+            "depois do último corte",
+        ),
+        (
+            "desce no estacionamento",
+            "G0 X0 Y0\n",
+            "G0 X0 Y0\nG0 Z10.\n",
+            29,
+            "depois do último corte",
+        ),
+        (
+            "anda embaixo antes de subir para a troca",
+            "G0 Z50.\nM5\nM6 T2",
+            "G0 X120.\nG0 Z50.\nM5\nM6 T2",
+            10,
+            "depois do último corte",
+        ),
+        (
+            "desce depois de um M que pode ter movido a máquina",
+            "G0 X0 Y0\n",
+            "M98 P1\nG0 Z10.\n",
+            29,
+            "sem se saber o X e o Y",
+        ),
+    ] {
+        recusa(
+            nome,
+            conferir_e(&subst(PROGRAMA_E, sai, entra)),
+            linha,
+            motivo,
+        );
+    }
+}
+
+#[test]
+fn entre_dois_cortes_da_mesma_ferramenta_vale_a_altura_segura() {
+    let furo = |x: i64| {
+        [
+            rapido(x, 1_000, 10_000),
+            reta(x, 1_000, -5_000, 1_500),
+            rapido(x, 1_000, 10_000),
+        ]
+    };
+    let ops = uma_operacao([furo(1_000), furo(90_000)].concat());
+    // Zero na mesa de sacrifício: o topo da chapa é Z 18, a altura segura Z 28 e a de troca Z 68.
+    let mesa = Montagem {
+        sacrificio: true,
+        ..A
+    }
+    .mesa();
+    let com = |alto: &str| {
+        let t = format!(
+            "G90 G21 G17\nT2 M6\nS18000 M3\nG0 Z{alto}\nG0 X1. Y1.\nG0 Z28.\nG1 Z13. F1500\nG0 Z28.\nG0 X90.\nG1 Z13.\nG0 Z28.\nG0 Z{alto}\nM5\nM30\n"
+        );
+        conferir_na_altura(&t, &ops, &mesa, 3, false, 50_000)
+    };
+    com("68.").expect("a 10 mm entre os furos, a 50 mm no começo e no fim");
+    recusa("67,999", com("67.999"), 4, "sem se saber o X e o Y");
+}
+
+#[test]
+fn fim_com_o_fuso_ligado_e_recusado() {
+    let t = subst(PROGRAMA_E, "M5\nG0 X0 Y0", "G0 X0 Y0");
+    recusa(
+        "sem o último M5",
+        conferir_e(&t),
+        28,
+        "falta M5 antes do fim",
+    );
+    let t = subst(&t, "M30", "M2");
+    recusa("com M2", conferir_e(&t), 28, "falta M5 antes do fim");
+}
+
+#[test]
+fn o_que_o_programa_deixa_por_conta_da_maquina_e_aviso() {
+    let avisos = |t: &str| conferir_e(t).expect("são avisos").avisos;
+    // Duas ferramentas e nenhum G43. Com uma só (programa D), nenhum aviso.
+    let a = avisos(&PROGRAMA_E.replace("G43 H1\n", "").replace("G43 H2\n", ""));
+    assert!(a.len() == 1 && a[0].contains("nenhum G43"), "{a:?}");
+    // O que pode ter sobrado do programa anterior: um aviso só, com os que faltam.
+    let a = avisos(&subst(PROGRAMA_E, "G40 G49 G80 ", ""));
+    assert!(a.len() == 1 && a[0].contains("G40, G49 e G80"), "{a:?}");
+    let a = avisos(&subst(PROGRAMA_E, "G40 G49 G80 ", "G40 G80 "));
+    assert!(a.len() == 1 && a[0].contains("não diz G49:"), "{a:?}");
+    // Dito só depois do primeiro movimento não vale.
+    let tarde = subst(PROGRAMA_E, "G80 M5", "M5");
+    let a = avisos(&subst(&tarde, "F3000\nG0 Z10.", "F3000\nG80\nG0 Z10."));
+    assert!(a.len() == 1 && a[0].contains("não diz G80:"), "{a:?}");
+    // M7, M8 e M9: um por código, e a posição continua conhecida.
+    let t = subst(PROGRAMA_E, "G1 X150. F6000", "M8\nG1 X150. F6000\nM8\nM7");
+    let a = avisos(&subst(&t, "G1 X50.\n", "G1 X50.\nM9\n"));
+    assert_eq!(a.len(), 3, "{a:?}");
+    for (aviso, codigo) in a.iter().zip(["M8 (linha 19)", "M7 (linha 22)", "M9"]) {
+        assert!(
+            aviso.starts_with(codigo) && aviso.contains("confira qual"),
+            "{aviso}"
+        );
+    }
 }

@@ -47,6 +47,9 @@ pub struct ParaConferir<'a> {
     pub espessura: i64,
     /// Quanto o corte pode passar do fundo, em micrômetros.
     pub passar: i64,
+    /// Altura das viagens longas (antes do primeiro corte e depois do último de cada ferramenta), em
+    /// micrômetros acima do topo da chapa.
+    pub altura_de_troca: i64,
     /// Casas decimais do programa: 2 (passo de 10 µm) ou 3 (passo de 1 µm).
     pub casas: u8,
     /// Com `true`, a palavra T troca a ferramenta sozinha (sem M6).
@@ -113,6 +116,13 @@ pub fn conferir(p: &ParaConferir<'_>) -> Result<Conferido, Vec<Divergencia>> {
             }
         }
     }
+    // Só se sabe que era o último corte quando vem a troca ou o fim: a linha culpada ficou para trás.
+    erros.extend(
+        std::mem::take(&mut leitor.atrasados)
+            .into_iter()
+            .map(|(linha, mensagem)| divergencia(linha, mensagem)),
+    );
+    erros.sort_by_key(|d| d.linha);
     if !leitor.fim {
         erros.push(divergencia(
             0,
@@ -136,6 +146,7 @@ pub fn conferir(p: &ParaConferir<'_>) -> Result<Conferido, Vec<Divergencia>> {
         return Err(erros);
     }
     leitor.avisar_modos_nao_declarados();
+    leitor.avisar_troca_sem_comprimento();
     Ok(Conferido {
         avisos: leitor.avisos,
         trechos: leitor.trechos,
@@ -236,7 +247,7 @@ struct Palavra {
 }
 
 /// A linha sem os comentários: `( ... )`, que fecha na mesma linha, e `;` até o fim.
-fn sem_comentarios(linha: &str) -> Result<String, String> {
+pub(crate) fn sem_comentarios(linha: &str) -> Result<String, String> {
     // Um CR solto ou outro controle pode ser fim de linha para a máquina: o que parece comentário
     // aqui seria comando lá.
     if linha.chars().any(|c| c.is_control() && c != '\t') {
@@ -412,6 +423,17 @@ impl Bloco {
     }
 }
 
+/// O texto tem G43 em alguma linha: então a máquina compensa o comprimento da ferramenta por ele, e o Z
+/// só quer dizer a altura da ponta com o H dela em vigor. A linha que não se lê é erro na leitura.
+fn tem_g43(texto: &str) -> bool {
+    texto.split('\n').any(|linha| {
+        let linha = linha.strip_suffix('\r').unwrap_or(linha);
+        sem_comentarios(linha)
+            .and_then(|l| ler_palavras(&l))
+            .is_ok_and(|p| p.iter().any(|p| p.letra == 'G' && p.milesimos == 43_000))
+    })
+}
+
 /// Os M que o conferidor conhece. Os outros podem mover a máquina sem ele saber.
 fn m_conhecido(m: i64) -> bool {
     matches!(m, 0..=9 | 30)
@@ -464,6 +486,8 @@ struct Leitor<'a> {
     curso_y: (i64, i64),
     /// Altura segura e fundo permitido, em z da chapa.
     altura_segura: i64,
+    /// Altura das viagens longas, em z da chapa.
+    altura_de_troca: i64,
     fundo: i64,
     passo: i64,
 
@@ -483,16 +507,27 @@ struct Leitor<'a> {
     ativa: Option<&'a Ferramenta>,
     /// H que está valendo (G43); `None` sem compensação.
     comprimento: Option<u32>,
-    /// O programa usa G43: então toda ferramenta que corta precisa do seu.
+    /// O programa usa G43 em alguma linha: então todo Z e todo corte precisam do H da ferramenta ativa.
     usa_g43: bool,
     /// G54 a G59 em uso.
     origem: Option<i64>,
 
-    g90: bool,
-    g21: bool,
-    g17: bool,
-    /// (G90, G21, G17) já ditos na hora do primeiro movimento.
-    no_primeiro_movimento: Option<(bool, bool, bool)>,
+    /// As ferramentas que já entraram no fuso, sem repetir.
+    trocadas: Vec<u32>,
+    /// Onde a ferramenta ativa cortou por último (X e Y da máquina). `None` = ainda não cortou.
+    ultimo_corte: Option<(i64, i64)>,
+    /// A ferramenta ativa já esteve abaixo da altura de troca sem ainda ter cortado.
+    desceu: bool,
+    /// A primeira linha em que ela saiu do lugar do último corte abaixo da altura de troca. Outro corte
+    /// apaga: era só a passagem entre os dois.
+    andou_baixo: Option<usize>,
+    /// Divergências de linhas que já passaram (ver `cobrar_a_viagem`).
+    atrasados: Vec<(usize, String)>,
+
+    /// Os G de modo (G17, G21, G40, G49, G80 e G90) já ditos.
+    modos: Vec<i64>,
+    /// Os que já estavam ditos na hora do primeiro movimento.
+    no_primeiro_movimento: Option<Vec<i64>>,
     avisou_sem_ponto: bool,
     m_avisados: Vec<i64>,
     avisos: Vec<String>,
@@ -524,6 +559,7 @@ impl<'a> Leitor<'a> {
             curso_x: curso(i64::from(p.mesa.tamanho_x.um()), direita),
             curso_y: curso(i64::from(p.mesa.tamanho_y.um()), em_cima),
             altura_segura: i64::from(p.mesa.altura_segura.um()),
+            altura_de_troca: p.altura_de_troca,
             fundo: -(p.espessura + p.passar),
             passo,
             comecou: false,
@@ -538,11 +574,14 @@ impl<'a> Leitor<'a> {
             pedida: None,
             ativa: None,
             comprimento: None,
-            usa_g43: false,
+            usa_g43: tem_g43(p.texto),
             origem: None,
-            g90: false,
-            g21: false,
-            g17: false,
+            trocadas: Vec::new(),
+            ultimo_corte: None,
+            desceu: false,
+            andou_baixo: None,
+            atrasados: Vec::new(),
+            modos: Vec::new(),
             no_primeiro_movimento: None,
             avisou_sem_ponto: false,
             m_avisados: Vec::new(),
@@ -602,15 +641,43 @@ impl<'a> Leitor<'a> {
             }
             self.perder_posicao();
         }
+        // Refrigeração na fresadora; na router, a saída pode ser aspirador, sopro ou broca. Não move os
+        // eixos: a posição continua conhecida.
+        for &m in b.m.iter().filter(|m| (7..=9).contains(*m)) {
+            if !self.m_avisados.contains(&m) {
+                self.m_avisados.push(m);
+                self.avisos.push(format!(
+                    "M{m} (linha {n}) liga ou desliga uma saída da máquina: confira qual"
+                ));
+            }
+        }
         for &g in &b.g {
             self.preparatorio(n, g, b.h)?;
         }
         self.mover(n, b, modo)?;
         if b.m.contains(&2) || b.m.contains(&30) {
             self.fim = true;
+            self.cobrar_a_viagem();
             self.conferir_altura_no_fim()?;
+            if self.fuso {
+                return Err("o programa acaba com o fuso ligado, e nem toda máquina o desliga sozinha: alguém pode ir tirar a peça com a ferramenta girando; falta M5 antes do fim".to_owned());
+            }
         }
         Ok(())
+    }
+
+    /// Na troca e no fim: se a ferramenta saiu baixa do lugar do último corte, aquela viagem não era
+    /// entre dois cortes, e a linha dela é que está errada.
+    fn cobrar_a_viagem(&mut self) {
+        if let Some(linha) = self.andou_baixo.take() {
+            self.atrasados.push((
+                linha,
+                format!(
+                    "a ferramenta sai do lugar depois do último corte dela abaixo da altura de troca ({} mm): ela pode bater num batente ou numa pinça no caminho; falta subir antes",
+                    mm(self.altura_de_troca)
+                ),
+            ));
+        }
     }
 
     fn perder_posicao(&mut self) {
@@ -654,6 +721,7 @@ impl<'a> Leitor<'a> {
 
     /// Com o Z desconhecido a troca é aceita: quem leva a ferramenta ao alto é a própria máquina.
     fn trocar(&mut self, nova: &'a Ferramenta) -> Result<(), String> {
+        self.cobrar_a_viagem();
         if self.fuso {
             return Err(format!(
                 "troca para a T{} com o fuso ligado: a máquina pode quebrar a ferramenta ou o magazine; falta M5 antes",
@@ -661,29 +729,36 @@ impl<'a> Leitor<'a> {
             ));
         }
         if let Altura::Conhecida(z) | Altura::OutroComprimento(z) = self.z
-            && !self.alto_o_bastante(z)
+            && !(self.alto_o_bastante(z) && self.na_altura_de_troca(z))
         {
             return Err(format!(
-                "troca para a T{} com a ferramenta a Z {} mm da chapa, abaixo da altura segura ({} mm): faltou subir antes",
+                "troca para a T{} com a ferramenta a Z {} mm da chapa, abaixo da altura de troca ({} mm): faltou subir antes",
                 nova.posicao,
                 mm(self.mapa.z(z)),
-                mm(self.altura_segura)
+                mm(self.altura_de_troca.max(self.altura_segura))
             ));
         }
         self.ativa = Some(nova);
+        if !self.trocadas.contains(&nova.posicao) {
+            self.trocadas.push(nova.posicao);
+        }
+        self.ultimo_corte = None;
+        self.desceu = false;
+        // O H que valia era o da ferramenta que saiu.
+        self.comprimento = None;
         self.perder_posicao();
         Ok(())
     }
 
     /// Os G que não são movimento.
     fn preparatorio(&mut self, n: usize, g: i64, h: Option<i64>) -> Result<(), String> {
+        if matches!(g, 17 | 21 | 40 | 49 | 80 | 90) && !self.modos.contains(&g) {
+            self.modos.push(g);
+        }
         match g {
             // Movimento, espera e coordenada da máquina: tratados em `mover`.
             0..=4 | 53 => {}
-            17 => self.g17 = true,
-            21 => self.g21 = true,
-            90 => self.g90 = true,
-            40 | 61 | 64 | 94 => {}
+            17 | 21 | 40 | 61 | 64 | 90 | 94 => {}
             // G80 cancela o ciclo e, em parte das máquinas, também o modo de movimento.
             80 => self.modo = None,
             54..=59 => {
@@ -701,7 +776,6 @@ impl<'a> Leitor<'a> {
                 })?;
                 match h {
                     Some(h) if h == i64::from(ativa.posicao) => {
-                        self.usa_g43 = true;
                         self.mudar_comprimento(Some(ativa.posicao));
                     }
                     Some(h) => {
@@ -773,10 +847,10 @@ impl<'a> Leitor<'a> {
             ));
         }
         self.no_primeiro_movimento
-            .get_or_insert((self.g90, self.g21, self.g17));
+            .get_or_insert_with(|| self.modos.clone());
         match modo {
             Modo::Rapido if b.g.contains(&53) => self.rapido_da_maquina(n, b),
-            Modo::Rapido => self.rapido(b),
+            Modo::Rapido => self.rapido(n, b),
             Modo::Reto => {
                 let p = self.preparo(b)?;
                 let (x, y, z) = self.mapa.ponto(p.fim);
@@ -822,7 +896,7 @@ impl<'a> Leitor<'a> {
         Ok(())
     }
 
-    fn rapido(&mut self, b: &Bloco) -> Result<(), String> {
+    fn rapido(&mut self, n: usize, b: &Bloco) -> Result<(), String> {
         let muda_xy = b.x.is_some() && b.x != self.x || b.y.is_some() && b.y != self.y;
         let muda_z = b.z.is_some_and(|z| self.z != Altura::Conhecida(z));
         if let Some(z) = b.z
@@ -833,6 +907,9 @@ impl<'a> Leitor<'a> {
                 mm(self.mapa.z(z)),
                 mm(self.altura_segura)
             ));
+        }
+        if b.z.is_some() || (muda_xy && matches!(self.z, Altura::Conhecida(_))) {
+            self.conferir_comprimento("rápido")?;
         }
         if muda_xy {
             match self.z {
@@ -855,6 +932,22 @@ impl<'a> Leitor<'a> {
             if muda_z {
                 return Err("rápido mudando X ou Y junto com Z: a ferramenta anda na diagonal e pode bater; são duas linhas".to_owned());
             }
+            if self.desceu && self.ultimo_corte.is_none() {
+                return Err(format!(
+                    "rápido em X ou Y antes do primeiro corte da ferramenta, depois de ela descer abaixo da altura de troca ({} mm): ela desceu fora do lugar do corte e pode bater num batente ou numa pinça",
+                    mm(self.altura_de_troca)
+                ));
+            }
+        }
+        if let Some(z) = b.z
+            && !self.na_altura_de_troca(z)
+            && (self.x.is_none() || self.y.is_none())
+        {
+            return Err(format!(
+                "a ferramenta desce a Z {} mm da chapa, abaixo da altura de troca ({} mm), sem se saber o X e o Y dela: pode haver um batente, uma pinça ou o magazine embaixo; falta ir antes ao ponto do corte",
+                mm(self.mapa.z(z)),
+                mm(self.altura_de_troca)
+            ));
         }
         self.no_curso(b.x, b.y, self.passo / 2)?;
         self.x = b.x.or(self.x);
@@ -862,7 +955,38 @@ impl<'a> Leitor<'a> {
         if let Some(z) = b.z {
             self.z = Altura::Conhecida(z);
         }
+        if let Altura::Conhecida(z) = self.z
+            && !self.na_altura_de_troca(z)
+        {
+            match self.ultimo_corte {
+                None => self.desceu = true,
+                Some((x, y)) if (Some(x), Some(y)) != (self.x, self.y) => {
+                    self.andou_baixo.get_or_insert(n);
+                }
+                Some(_) => {}
+            }
+        }
         Ok(())
+    }
+
+    /// Num programa com G43, o Z só é a altura da ponta com o comprimento da ferramenta ativa em vigor.
+    /// Sem ele, ou com o da ferramenta anterior, `Z10` pode ser o nariz do fuso a 10 mm da chapa.
+    fn conferir_comprimento(&self, o_que: &str) -> Result<(), String> {
+        if !self.usa_g43 {
+            return Ok(());
+        }
+        let Some(ativa) = self.ativa else {
+            return Err(format!(
+                "{o_que} antes da primeira troca, sem o comprimento da ferramenta (G43): a ponta da que estiver no fuso pode ir muito mais baixo que o Z escrito"
+            ));
+        };
+        if self.comprimento == Some(ativa.posicao) {
+            return Ok(());
+        }
+        Err(format!(
+            "{o_que} da T{0} sem o comprimento dela (G43 H{0}) em vigor: a ponta não fica no Z escrito, e a ferramenta pode atravessar a chapa",
+            ativa.posicao
+        ))
     }
 
     /// Confere o que vale para todo corte e devolve de onde e até onde ele vai, na máquina.
@@ -890,12 +1014,7 @@ impl<'a> Leitor<'a> {
             .ok_or_else(|| {
                 "corte sem F maior que zero em vigor: a máquina não sabe a velocidade, e para ou usa a do último programa".to_owned()
             })?;
-        if self.usa_g43 && self.comprimento != Some(ativa.posicao) {
-            return Err(format!(
-                "corte da T{} sem o comprimento dela (G43 H{}): o corte sairia mais fundo ou mais raso, pela diferença entre as ferramentas",
-                ativa.posicao, ativa.posicao
-            ));
-        }
+        self.conferir_comprimento("corte")?;
         let (Some(x), Some(y)) = (self.x, self.y) else {
             return Err("corte sem o programa ter dito o X e o Y de partida: a ferramenta entraria na chapa em qualquer lugar".to_owned());
         };
@@ -930,6 +1049,8 @@ impl<'a> Leitor<'a> {
         self.x = Some(p.fim.0);
         self.y = Some(p.fim.1);
         self.z = Altura::Conhecida(p.fim.2);
+        self.ultimo_corte = Some((p.fim.0, p.fim.1));
+        self.andou_baixo = None;
     }
 
     /// G2 e G3, com o centro em I e J a partir do ponto inicial.
@@ -1020,6 +1141,11 @@ impl<'a> Leitor<'a> {
         self.mapa.z(z_da_maquina) + self.passo / 2 >= self.altura_segura
     }
 
+    /// Na altura das viagens longas ou acima, com a mesma folga.
+    fn na_altura_de_troca(&self, z_da_maquina: i64) -> bool {
+        self.mapa.z(z_da_maquina) + self.passo / 2 >= self.altura_de_troca
+    }
+
     fn conferir_altura_no_fim(&self) -> Result<(), String> {
         match self.z {
             Altura::Recolhida => Ok(()),
@@ -1035,23 +1161,48 @@ impl<'a> Leitor<'a> {
 
     /// Os modos que o programa supõe e não diz antes do primeiro movimento.
     fn avisar_modos_nao_declarados(&mut self) {
-        let Some((g90, g21, g17)) = self.no_primeiro_movimento else {
+        let Some(ditos) = self.no_primeiro_movimento.take() else {
             return;
         };
         let tem_arco = self
             .trechos
             .iter()
             .any(|t| matches!(t.movimento, Movimento::Arco { .. }));
-        for (falta, codigo, modo) in [
-            (!g90, "G90", "em coordenada absoluta"),
-            (!g21, "G21", "em milímetros"),
-            (tem_arco && !g17, "G17", "no plano XY, para os arcos"),
+        for (precisa, codigo, modo) in [
+            (true, 90, "em coordenada absoluta"),
+            (true, 21, "em milímetros"),
+            (tem_arco, 17, "no plano XY, para os arcos"),
         ] {
-            if falta {
+            if precisa && !ditos.contains(&codigo) {
                 self.avisos.push(format!(
-                    "o programa não diz {codigo}: a máquina precisa já estar {modo}"
+                    "o programa não diz G{codigo}: a máquina precisa já estar {modo}"
                 ));
             }
+        }
+        let faltam: Vec<String> = [40, 49, 80]
+            .iter()
+            .filter(|g| !ditos.contains(g))
+            .map(|g| format!("G{g}"))
+            .collect();
+        if let Some((ultimo, outros)) = faltam.split_last() {
+            let quais = if outros.is_empty() {
+                ultimo.clone()
+            } else {
+                format!("{} e {ultimo}", outros.join(", "))
+            };
+            self.avisos.push(format!(
+                "o programa não diz {quais}: a compensação de ferramenta ou o ciclo que o programa anterior deixou ligado continua valendo"
+            ));
+        }
+    }
+
+    /// Sem G43, só a própria máquina pode saber que as ferramentas têm comprimentos diferentes.
+    fn avisar_troca_sem_comprimento(&mut self) {
+        if self.trocadas.len() > 1 && !self.usa_g43 {
+            self.avisos.push(format!(
+                "o programa usa {} ferramentas e nenhum G43: a máquina precisa acertar sozinha o comprimento de cada uma na troca",
+                self.trocadas.len()
+            ));
         }
     }
 }

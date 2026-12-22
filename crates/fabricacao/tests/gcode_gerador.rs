@@ -202,39 +202,47 @@ fn programa_inteiro_pequeno_sai_linha_a_linha_com_crlf() {
             "G21",
             "G17",
             "G90",
+            "G94",
             "G40",
             "G49",
             "G80",
+            "M5",
             "(T2 Broca 8)",
             "M6 T2",
             "G43 H2",
             "S12000 M3",
-            "G0 Z10.000",
+            "G0 Z50.000",
             "(A-01-01 furo)",
             "G0 X100.000 Y200.000",
+            "G0 Z10.000",
             "G1 X100.000 Y200.000 Z-18.500 F3000",
             "G0 Z10.000",
+            "G0 Z50.000",
             "M5",
             "(T1 Fresa 6)",
             "M6 T1",
             "G43 H1",
             "S18000 M3",
-            "G0 Z10.000",
+            "G0 Z50.000",
             "(A-01-01 contorno)",
             "G0 X0.000 Y0.000",
+            "G0 Z10.000",
             "G1 X500.000 Y0.000 Z-18.500 F6000",
             "G3 X0.000 Y500.000 Z-18.500 I-500.000 J0.000 F6000",
             "G0 Z10.000",
+            "G0 Z50.000",
             "M5",
             "(T2 Broca 8)",
             "M6 T2",
             "G43 H2",
             "S12000 M3",
-            "G0 Z10.000",
+            "G0 Z50.000",
             "(furo)",
             "G0 X2000.000 Y1000.000",
+            "G0 Z10.000",
             "G1 X2000.000 Y1000.000 Z-18.500 F3000",
             "G0 Z10.000",
+            "G0 Z50.000",
             "M5",
             "G0 X0 Y0",
             "M30",
@@ -242,6 +250,56 @@ fn programa_inteiro_pequeno_sai_linha_a_linha_com_crlf() {
         "\r\n",
     );
     assert_eq!(gerar(&operacoes, &maquina, &config), esperado);
+}
+
+/// A altura de troca é medida do topo da chapa: na mesa de sacrifício soma a espessura (50 + 18), com a
+/// variável `{z_de_troca}` igual. E vale também sem `fim_da_ferramenta` e com 2 casas.
+#[test]
+fn altura_de_troca_no_comeco_e_no_fim_de_cada_ferramenta() {
+    let furo = |x: i64| {
+        [
+            rapido(x, 200_000, 10_000),
+            corte(x, 200_000, -18_500, 3_000),
+            rapido(x, 200_000, 10_000),
+        ]
+    };
+    let operacoes = [
+        op(TipoDeOperacao::Furo, 2, "A", furo(100_000).to_vec()),
+        op(TipoDeOperacao::Furo, 2, "B", furo(300_000).to_vec()),
+    ];
+    let maquina = cadastro(
+        (2_750_000, 1_850_000),
+        Canto::InferiorEsquerdo,
+        EixoDaMesa::X,
+        ZeroZ::MesaDeSacrificio,
+    );
+    let mut config = ConfigGcode::generico();
+    config.comentarios = EstiloDeComentario::Nenhum;
+    config.casas_decimais = 2;
+    config.inicio = vec!["G90".to_owned()];
+    config.fim_da_ferramenta = vec![];
+    config.fim = vec!["G0 Z{z_de_troca}".to_owned(), "M5 M30".to_owned()];
+    let esperado = [
+        "G90",
+        "M6 T2",
+        "G43 H2",
+        "S12000 M3",
+        "G0 Z68.00",
+        "G0 X100.00 Y200.00",
+        "G0 Z28.00",
+        "G1 X100.00 Y200.00 Z-0.50 F3000",
+        "G0 Z28.00",
+        "G0 X300.00 Y200.00",
+        "G1 X300.00 Y200.00 Z-0.50 F3000",
+        "G0 Z28.00",
+        "G0 Z68.00",
+        "G0 Z68.00",
+        "M5 M30",
+    ];
+    assert_eq!(
+        gerar(&operacoes, &maquina, &config),
+        montar(&esperado, "\r\n")
+    );
 }
 
 #[test]
@@ -267,33 +325,41 @@ fn sem_comentarios_o_programa_so_tem_comandos() {
             "G21",
             "G17",
             "G90",
+            "G94",
             "G40",
             "G49",
             "G80",
+            "M5",
             "M6 T2",
             "G43 H2",
             "S12000 M3",
-            "G0 Z10.000",
+            "G0 Z50.000",
             "G0 X100.000 Y200.000",
+            "G0 Z10.000",
             "G1 X100.000 Y200.000 Z-18.500 F3000",
             "G0 Z10.000",
+            "G0 Z50.000",
             "M5",
             "M6 T1",
             "G43 H1",
             "S18000 M3",
-            "G0 Z10.000",
+            "G0 Z50.000",
             "G0 X0.000 Y0.000",
+            "G0 Z10.000",
             "G1 X500.000 Y0.000 Z-18.500 F6000",
             "G3 X0.000 Y500.000 Z-18.500 I-500.000 J0.000 F6000",
             "G0 Z10.000",
+            "G0 Z50.000",
             "M5",
             "M6 T2",
             "G43 H2",
             "S12000 M3",
-            "G0 Z10.000",
+            "G0 Z50.000",
             "G0 X2000.000 Y1000.000",
+            "G0 Z10.000",
             "G1 X2000.000 Y1000.000 Z-18.500 F3000",
             "G0 Z10.000",
+            "G0 Z50.000",
             "M5",
             "G0 X0 Y0",
             "M30",
@@ -520,9 +586,11 @@ fn troca_uma_vez_quando_a_ferramenta_repete_e_fim_no_fim() {
         ),
     ];
     let texto = gerar(&operacoes, &padrao(), &config);
-    assert_eq!(texto.matches("M6 T1").count(), 1, "{texto}");
+    let (inicio, cortes) = texto.split_once("M6 T1").expect("tem troca");
+    assert!(!cortes.contains("M6 T1"), "{texto}");
+    assert_eq!(inicio.matches("M5").count(), 1, "o do início");
     assert_eq!(
-        texto.matches("M5").count(),
+        cortes.matches("M5").count(),
         1,
         "sem M5 entre as duas operações: {texto}"
     );
@@ -592,6 +660,7 @@ fn rapido_so_escreve_o_que_muda_e_desce_depois_do_xy() {
     let config = {
         let mut c = ConfigGcode::generico();
         c.comentarios = EstiloDeComentario::Nenhum;
+        c.altura_de_troca = um(15_000);
         c
     };
     let operacoes = [op(
@@ -611,16 +680,17 @@ fn rapido_so_escreve_o_que_muda_e_desce_depois_do_xy() {
         .position(|l| *l == "S18000 M3")
         .expect("a troca tem rotação")
         + 1;
-    // Troca: Z à altura segura. Primeiro rápido sobe (Z antes de X e Y), o segundo não mexe, o
+    // Troca: Z à altura de troca (15). Primeiro rápido sobe (Z antes de X e Y), o segundo não mexe, o
     // terceiro desce (X e Y antes do Z).
     assert_eq!(
         &linhas[inicio..],
         [
-            "G0 Z10.000",
+            "G0 Z15.000",
             "G0 Z20.000",
             "G0 X100.000 Y100.000",
             "G0 X200.000 Y200.000",
             "G0 Z10.000",
+            "G0 Z15.000",
             "M5",
             "G0 X0 Y0",
             "M30",

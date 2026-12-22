@@ -102,7 +102,7 @@ impl std::error::Error for ErroGcode {}
 /// Nada sai pela metade: o erro vale para o programa inteiro.
 pub fn escrever_programa(p: &Programa<'_>) -> Result<String, ErroGcode> {
     let mut erros = Vec::new();
-    validar_gcode(p.config, &mut erros);
+    validar_gcode(p.config, &p.maquina.mesa, &mut erros);
     if let Some(primeiro) = erros.first() {
         return Err(ErroGcode::Interno(format!(
             "cadastro do G-code inválido ({}): {}",
@@ -217,6 +217,20 @@ impl<'p, 'a> Gerador<'p, 'a> {
         self.converter_z(i64::from(self.p.maquina.mesa.altura_segura.um()))
     }
 
+    /// A altura das viagens longas (antes do primeiro corte e depois do último de cada ferramenta), no Z
+    /// da máquina.
+    fn altura_de_troca(&self) -> i64 {
+        self.converter_z(i64::from(self.p.config.altura_de_troca.um()))
+    }
+
+    /// Sobe à altura de troca. A linha sai sempre, mesmo que o Z já seja esse.
+    fn subir_para_a_troca(&mut self) -> Result<(), ErroGcode> {
+        let altura = self.altura_de_troca();
+        self.linha_z(altura)?;
+        self.estado.z = Some(altura);
+        Ok(())
+    }
+
     /// O curso permitido, em micrômetros da máquina: `((menor X, maior X), (menor Y, maior Y))`.
     fn curso(&self) -> ((i64, i64), (i64, i64)) {
         let mesa = &self.p.maquina.mesa;
@@ -301,10 +315,11 @@ impl<'p, 'a> Gerador<'p, 'a> {
         self.comentario(&format!("{antes}{livre}{depois}"));
     }
 
-    /// As variáveis de sequência: a altura segura (no Z da máquina) e a espessura.
+    /// As variáveis de sequência: a altura segura e a de troca (no Z da máquina) e a espessura.
     fn valores_de_sequencia(&self) -> Vec<(&'static str, String)> {
         vec![
             ("z_seguro", self.numero(self.altura_segura())),
+            ("z_de_troca", self.numero(self.altura_de_troca())),
             ("espessura", self.numero(self.p.espessura)),
         ]
     }
@@ -364,6 +379,7 @@ impl<'p, 'a> Gerador<'p, 'a> {
         for operacao in p.operacoes {
             self.operacao(operacao)?;
         }
+        self.subir_para_a_troca()?;
         let valores = self.valores_de_sequencia();
         for linha in &p.config.fim_da_ferramenta {
             self.emitir(linha, &valores)?;
@@ -382,6 +398,7 @@ impl<'p, 'a> Gerador<'p, 'a> {
             let valores = self.valores_de_sequencia();
             // Na primeira troca não há ferramenta para desligar.
             if self.estado.ferramenta.is_some() {
+                self.subir_para_a_troca()?;
                 for linha in &p.config.fim_da_ferramenta {
                     self.emitir(linha, &valores)?;
                 }
@@ -395,12 +412,10 @@ impl<'p, 'a> Gerador<'p, 'a> {
             }
             self.estado.ferramenta = Some(op.ferramenta);
             self.estado.xy = None;
-            self.estado.z = None;
-            // Depois da troca a posição é desconhecida: a ferramenta sobe à altura segura antes de
-            // qualquer X ou Y.
-            let altura = self.altura_segura();
-            self.linha_z(altura)?;
-            self.estado.z = Some(altura);
+            // Depois da troca a posição é desconhecida: a ferramenta pode estar baixa, ou no alto e em
+            // cima do magazine ou de uma pinça. Ela vai ao primeiro ponto na altura de troca, e só lá
+            // desce à altura segura (o rápido da operação desce depois do X e Y).
+            self.subir_para_a_troca()?;
         }
         self.comentario_com("", &op.peca, &format!(" {}", texto_do_tipo(op.tipo)));
         for movimento in &op.movimentos {

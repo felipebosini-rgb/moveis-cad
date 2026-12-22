@@ -339,6 +339,7 @@ fn reler(
         largura: um(chapa.largura),
         espessura: um(chapa.espessura),
         passar: 500,
+        altura_de_troca: um(g.altura_de_troca),
         casas: g.casas_decimais,
         troca_so_com_t: g.troca_so_com_t,
     })
@@ -477,7 +478,11 @@ fn estragos_no_programa_de_verdade_sao_todos_recusados() {
         .expect("tem X");
     assert_eq!(linhas[estacionamento], "G0 X0 Y0");
 
-    let mut feitos = [0usize; 4];
+    let primeiro_corte = linhas
+        .iter()
+        .position(|l| l.starts_with("G1 "))
+        .expect("tem corte");
+    let mut feitos = [0usize; 5];
     let mut passaram = vec![];
     for (i, linha) in linhas.iter().enumerate() {
         let corte = ["G1 ", "G2 ", "G3 "].iter().any(|g| linha.starts_with(g));
@@ -506,16 +511,27 @@ fn estragos_no_programa_de_verdade_sao_todos_recusados() {
                 passaram.push(format!("X + 0,1 na linha {}: {linha}", i + 1));
             }
         }
-        if linha.starts_with("G0 Z") {
+        // Subida seguida de outra maior no mesmo lugar (à altura segura e logo à de troca): sem a
+        // primeira, a ferramenta faz o mesmo caminho.
+        let z = |l: &str| l.strip_prefix("G0 Z")?.parse::<f64>().ok();
+        let inutil = z(linha).zip(linhas.get(i + 1).and_then(|l| z(l)));
+        let inutil = inutil.is_some_and(|(esta, seguinte)| seguinte >= esta);
+        if linha.starts_with("G0 Z") && !inutil {
             feitos[3] += 1;
             if aceito(&sem(i)) {
                 passaram.push(format!("sem a subida da linha {}: {linha}", i + 1));
             }
         }
+        if linha.starts_with("G43 ") || *linha == "M30" || (*linha == "M5" && i > primeiro_corte) {
+            feitos[4] += 1;
+            if aceito(&sem(i)) {
+                passaram.push(format!("sem a linha {}: {linha}", i + 1));
+            }
+        }
     }
     assert!(passaram.is_empty(), "{passaram:#?}");
     println!(
-        "estragos (corte, arco, X, G0 Z): {feitos:?} em {} linhas",
+        "estragos (corte, arco, X, G0 Z, G43 e M5 e M30): {feitos:?} em {} linhas",
         linhas.len()
     );
     assert!(feitos.iter().all(|n| *n >= 10), "{feitos:?}");
@@ -781,6 +797,91 @@ fn modelo_que_faz_outra_coisa_e_in003() {
     assert!(m.contains("chapa 1") && m.contains("linha "), "{m}");
 }
 
+/// Nome, mudança no dialeto genérico e motivo da recusa.
+type ModeloPerigoso = (&'static str, fn(&mut ConfigGcode), &'static str);
+
+/// Modelos que o conferidor tem de barrar.
+fn modelos_perigosos() -> Vec<ModeloPerigoso> {
+    fn l(itens: &[&str]) -> Vec<String> {
+        itens.iter().map(|i| (*i).to_owned()).collect()
+    }
+    vec![
+        (
+            "fim com G49 e Z",
+            |g| g.fim = l(&["G49", "G0 Z{z_de_troca}", "G0 X0 Y0", "M30"]),
+            "sem o comprimento dela",
+        ),
+        (
+            "troca com o Z antes do G43",
+            |g| {
+                g.troca = l(&["M6 T{t}", "G0 Z{z_de_troca}", "G43 H{t}", "S{rpm} M3"]);
+            },
+            "sem o comprimento dela",
+        ),
+        (
+            "fim da ferramenta com G49 e Z",
+            |g| g.fim_da_ferramenta = l(&["M5", "G49", "G0 Z{z_de_troca}"]),
+            "sem o comprimento dela",
+        ),
+        (
+            "início com G49 e Z",
+            |g| g.inicio = l(&["G21", "G17", "G90", "G49", "G0 Z{z_de_troca}"]),
+            "antes da primeira troca",
+        ),
+        (
+            "nenhum M5 no fim",
+            |g| {
+                g.fim_da_ferramenta = vec![];
+                g.troca.insert(0, "M5".to_owned());
+            },
+            "falta M5 antes do fim",
+        ),
+        (
+            "desce logo depois da troca",
+            |g| g.troca.push("G0 Z{z_seguro}".to_owned()),
+            "sem se saber o X e o Y",
+        ),
+        (
+            "vai baixo para a troca",
+            |g| g.fim_da_ferramenta.push("G0 Z{z_seguro}".to_owned()),
+            "abaixo da altura de troca",
+        ),
+        (
+            "estaciona baixo",
+            |g| g.fim.insert(0, "G0 Z{z_seguro}".to_owned()),
+            "depois do último corte",
+        ),
+    ]
+}
+
+#[test]
+fn modelo_perigoso_fora_do_corte_e_in003() {
+    // As duas ferramentas: a broca e a fresa do contorno.
+    let um_furo = vec![furo(100.0, 100.0, 8.0, 12.0, false)];
+    let projeto = projeto_de_uma_peca(um_furo, 600.0, 400.0, 18.0);
+    let mut p = perfil(SIMPLES);
+    let bom = gcode_do_projeto(&projeto, &p);
+    assert_eq!(codigos_do_gcode(&bom), ["GC002"]);
+    assert_eq!(texto_unico(&bom).matches("M6 T").count(), 2);
+    for (nome, mudar, motivo) in modelos_perigosos() {
+        *gcode(&mut p) = ConfigGcode::generico();
+        mudar(gcode(&mut p));
+        let s = gcode_do_projeto(&projeto, &p);
+        let m = recusado(&s, "IN003");
+        assert!(m.contains(motivo), "{nome}: {m}");
+    }
+}
+
+#[test]
+fn varias_ferramentas_sem_g43_e_aviso() {
+    let mut p = perfil(SIMPLES);
+    gcode(&mut p).troca = vec!["M6 T{t}".to_owned(), "S{rpm} M3".to_owned()];
+    let s = gcode_do_projeto(&projeto_da_prova(), &p);
+    assert_eq!(codigos_do_gcode(&s), ["GC001", "GC002"]);
+    let m = mensagem(&s, "GC001");
+    assert!(m.contains("nenhum G43"), "{m}");
+}
+
 #[test]
 fn m_desconhecido_e_gc001_uma_vez_com_as_chapas() {
     let duas = projeto_de_pecas_com_usinagens(vec![vec![], vec![]], 2_000.0, 1_500.0, 18.0);
@@ -831,8 +932,11 @@ fn m_de_vacuo_no_fim_pede_o_z_de_novo() {
     };
     let s = com_fim(&["G0 X0 Y0", "M11", "M30"]);
     assert_eq!(codigos_do_gcode(&s), ["IN003"], "{:?}", s.verificacoes);
+    // Parada no canto do zero, ela não pode descer à altura de corte: ali pode haver um batente.
+    let s = com_fim(&["G0 X0 Y0", "M11", "G0 Z{z_seguro}", "M30"]);
+    assert_eq!(codigos_do_gcode(&s), ["IN003"], "{:?}", s.verificacoes);
     for fim in [
-        &["G0 X0 Y0", "M11", "G0 Z{z_seguro}", "M30"][..],
+        &["G0 X0 Y0", "M11", "G0 Z{z_de_troca}", "M30"][..],
         &["M11", "G0 G53 Z0", "G0 X0 Y0", "M30", "%"],
     ] {
         let s = com_fim(fim);

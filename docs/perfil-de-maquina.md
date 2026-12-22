@@ -3,10 +3,11 @@
 Cadastro da máquina CNC (mesa, ferramentas e troca automática), dentro do perfil de saída.
 Código: `crates/fabricacao/src/maquina.rs`, campo `maquina` de `Perfil`.
 
-**Estado: PR 2 da saída para CNC.** Este cadastro é lido, validado e gravado no JSON do perfil.
-O nesting (arranjo livre das peças na chapa) usa o diâmetro da fresa de contorno quando o perfil não
-informa outro. A trajetória ainda não usa o cadastro (PR 3). Os arquivos de quem não liga as chapas
-não mudam por causa dele.
+**Estado:** este cadastro é lido, validado e gravado no JSON do perfil. O nesting (arranjo livre das
+peças na chapa) usa o diâmetro da fresa de contorno quando o perfil não informa outro. A trajetória usa a
+mesa, as ferramentas e o bloco `corte` (ver "Corte"). O bloco `gcode` é o dialeto do programa da máquina:
+os campos dele estão em `docs/especificacoes/saida-gcode.md`. Os arquivos de quem não liga as chapas não
+mudam por causa deste cadastro.
 
 ## Onde fica no JSON
 

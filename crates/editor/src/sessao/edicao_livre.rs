@@ -278,17 +278,20 @@ impl Sessao {
         let Some(e) = self.edicao_livre.as_ref() else {
             return self.mensagem.clone();
         };
+        let eixo = |t: EixoMundo| match t {
+            EixoMundo::X => "X",
+            EixoMundo::Y => "Y",
+            EixoMundo::Z => "Z",
+        };
         let passo = if let Some(t) = e.inferencia.trava {
-            format!(
-                "Eixo {} travado: a mesma seta solta.",
-                inferencia::rotulo_do_eixo(t)
-            )
-        } else if !e.caixa.vazia() {
+            format!("Eixo {} travado: a mesma seta solta.", eixo(t))
+        } else if self.ferramenta == Ferramenta::FitaMetrica && e.inferencia.ponto_inicial.is_none()
+        {
+            "Clique no primeiro ponto da medida; depois digite a medida e Enter.".to_owned()
+        } else if e.inferencia.ponto_inicial.is_some() && !e.caixa.vazia() {
             "Digite a medida e Enter. Esc cancela.".to_owned()
         } else if e.inferencia.ponto_inicial.is_some() {
             "Clique no segundo ponto, ou digite a medida e Enter.".to_owned()
-        } else if self.ferramenta == Ferramenta::FitaMetrica {
-            "Clique no primeiro ponto da medida.".to_owned()
         } else {
             format!(
                 "{}. Clique escolhe; Ctrl soma, Shift alterna, duplo clique leva a face. Esc sai.",
@@ -298,7 +301,7 @@ impl Sessao {
         if self.mensagem.is_empty() {
             passo
         } else {
-            format!("{}. {passo}", self.mensagem)
+            format!("{}. {passo}", self.mensagem.trim_end_matches('.'))
         }
     }
 
@@ -338,6 +341,7 @@ impl Sessao {
         let Some(pecas) = self.pecas_da_edicao() else {
             return;
         };
+        self.mensagem.clear();
         let modo = ModoSelecao::dos_modificadores(mods);
         match escolha::escolher(&pecas.contexto(), pos) {
             Escolha::Alvo(a) => {
@@ -489,6 +493,7 @@ impl Sessao {
 
     /// Alterna a trava de um eixo do objeto (seta). A mesma seta de novo solta. Sem modo aberto, não faz nada.
     pub fn alternar_trava_na_edicao(&mut self, eixo: EixoMundo) {
+        self.mensagem.clear();
         if let Some(e) = self.edicao_livre.as_mut() {
             e.inferencia.trava = if e.inferencia.trava == Some(eixo) {
                 None
@@ -500,6 +505,7 @@ impl Sessao {
 
     /// Solta a trava de eixo, se houver (seta para baixo, ou a primeira camada do Esc).
     pub fn soltar_trava_na_edicao(&mut self) {
+        self.mensagem.clear();
         if let Some(e) = self.edicao_livre.as_mut() {
             e.inferencia.trava = None;
         }
@@ -557,6 +563,14 @@ impl Sessao {
     /// Enter na caixa de medidas do modo: aplica o valor digitado a partir do ponto inicial, na direção da trava
     /// (no sentido do cursor) ou na direção do cursor.
     pub(crate) fn fita_enter_na_edicao(&mut self) -> Result<Medicao, ErroFita> {
+        let resultado = self.aplicar_medida_na_edicao();
+        if let Err(erro) = &resultado {
+            self.mensagem = erro.to_string();
+        }
+        resultado
+    }
+
+    fn aplicar_medida_na_edicao(&mut self) -> Result<Medicao, ErroFita> {
         let pecas = self.pecas_da_edicao().ok_or(ErroFita::SemPontoInicial)?;
         let e = self
             .edicao_livre

@@ -604,7 +604,10 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_modo_trabalho(indice_do_modo_de_trabalho(
         s.configuracao().modo_de_trabalho(),
     ));
-    if s.ferramenta() == Ferramenta::FitaMetrica {
+    // No modo de edição do modelo livre, o campo do rodapé é a caixa do modo; na fita, o texto da fita.
+    if let Some(texto) = s.caixa_de_medidas_livre() {
+        app.set_medida_texto(texto.into());
+    } else if s.ferramenta() == Ferramenta::FitaMetrica {
         app.set_medida_texto(s.fita().texto_digitado().into());
     } else {
         app.set_medida_texto("".into());

@@ -28,6 +28,9 @@ export global DecoracaoUi {
     callback por-luminaria();
     // Apaga o modelo livre selecionado, num passo de desfazer.
     callback apagar();
+    // Verdadeiro quando o objeto selecionado é um modelo livre: abre o modo de edição dele (como o duplo clique).
+    in property <bool> pode-editar-livre: false;
+    callback editar-livre();
 }
 
 component CampoDaDecoracao inherits VerticalLayout {
@@ -92,6 +95,10 @@ export component PainelDaDecoracao inherits VerticalLayout {
         Botao {
             texto: "+90°";
             clicado => { DecoracaoUi.girar(90); }
+        }
+        if DecoracaoUi.pode-editar-livre: Botao {
+            texto: "Editar";
+            clicado => { DecoracaoUi.editar-livre(); }
         }
         if DecoracaoUi.pode-apagar: Botao {
             texto: "Apagar";

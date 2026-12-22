@@ -413,5 +413,8 @@ fn ponta_escolhida_vira_uma_marca_de_dois_triangulos_e_o_corte_tira_o_que_retira
     let faces_antes = todos.iter().filter(|t| t.cor[3] == 70).count();
     let faces_depois = cortado.iter().filter(|t| t.cor[3] == 70).count();
     assert_eq!(faces_antes, 12, "seis faces em dois triângulos");
-    assert!(faces_depois < faces_antes, "o corte tira faces: {faces_antes} -> {faces_depois}");
+    assert!(
+        faces_depois < faces_antes,
+        "o corte tira faces: {faces_antes} -> {faces_depois}"
+    );
 }

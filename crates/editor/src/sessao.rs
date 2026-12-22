@@ -965,6 +965,8 @@ impl Sessao {
     ///
     /// Sem prazo e sem cancelamento: serve aos testes e à recuperação vazia (sem recursos). A
     /// interface abre pela [`Sessao::de_arquivo_acompanhado`], que pode ser cancelada.
+    /// Sem os laudos do arquivo: só para quem não tem um pacote lido (ver
+    /// [`Sessao::de_arquivo_com_laudos`]).
     pub fn de_arquivo(
         projeto: Projeto,
         recursos: &BTreeMap<String, Vec<u8>>,
@@ -995,6 +997,9 @@ impl Sessao {
     /// Decisão (prazo): os modelos são lidos **sem prazo** (`Duration::MAX`, como na tela de
     /// importação). Quem abre pode cancelar ou pular o modelo atual; um .skp grande não dá
     /// "tempo esgotado".
+    ///
+    /// Sem os laudos do arquivo: quem tem o pacote lido usa
+    /// [`Sessao::de_arquivo_com_laudos_acompanhado`] (ou `_e_pulo`).
     pub fn de_arquivo_acompanhado(
         projeto: Projeto,
         recursos: &BTreeMap<String, Vec<u8>>,
@@ -1015,6 +1020,9 @@ impl Sessao {
 
     /// Como [`Sessao::de_arquivo_acompanhado`], aceitando um [`PuloDeModelo`] para pular apenas
     /// o modelo atualmente em leitura e seguir para os demais.
+    ///
+    /// Sem os laudos: quem tem o documento lido usa [`Sessao::de_arquivo_com_laudos_e_pulo`]. Uma
+    /// sessão feita aqui e salva depois apaga os laudos do arquivo (ver I4 na revisão geral).
     pub fn de_arquivo_com_pulo(
         projeto: Projeto,
         recursos: &BTreeMap<String, Vec<u8>>,

@@ -483,9 +483,12 @@ impl ProjetoAberto {
         acomp.etapa("Lendo o arquivo", 0);
         let aberto_sl = Documento::abrir_somente_leitura(caminho, cfg.clone())?;
         let id_gravacao_sl = aberto_sl.documento.id_gravacao();
-        let Some((sessao, avisos_do_editor)) = Sessao::de_arquivo_com_pulo(
+        // Projeto, recursos e laudos vêm da mesma leitura. Os laudos entram junto: sem eles a
+        // sessão começa com a lista vazia e o próximo salvar apaga os do arquivo.
+        let Some((sessao, avisos_do_editor)) = Sessao::de_arquivo_com_laudos_e_pulo(
             aberto_sl.projeto,
             aberto_sl.documento.recursos(),
+            aberto_sl.documento.laudos(),
             acomp,
             pular,
         ) else {
@@ -2003,6 +2006,89 @@ mod testes {
         dono.encerrar(false).unwrap();
         assumiu.sessao.projeto().validar().unwrap();
         drop(assumiu);
+    }
+
+    /// I4: assumir um arquivo aberto em outra janela não pode perder o laudo do bloco. A sessão
+    /// nasce da leitura de antes da trava; o laudo tem de vir dela, como o projeto.
+    #[test]
+    fn assumir_arquivo_com_laudo_mantem_o_laudo_ao_salvar_e_reabrir() {
+        let pasta = Pasta::nova();
+        let cfg = pasta.cfg();
+        let destino = pasta.arquivo("obra.axarq");
+        let mut projeto = Projeto::novo("Obra");
+        let mut doc = Documento::novo(&projeto, cfg.clone()).unwrap();
+        let rec = doc
+            .adicionar_recurso(OBJ_SIMPLES.as_bytes().to_vec(), "obj", "bloco.obj")
+            .unwrap();
+        let chave = modelo::ChaveDoLaudo {
+            hash_recurso: rec.hash.clone(),
+            mm_por_unidade: 1000.0,
+            versao_regras: 1,
+        };
+        let laudo = inspecao::Laudo {
+            versao_das_regras: 1,
+            mm_por_unidade: 1000.0,
+            achados: Vec::new(),
+            resumo: inspecao::ResumoDoLaudo::default(),
+        };
+        let bytes_laudo = serde_json::to_vec_pretty(&laudo).unwrap();
+        doc.adicionar_laudo(&chave, bytes_laudo.clone());
+        projeto
+            .transacao("Importar bloco", |tx| {
+                let recurso = tx.inserir(rec.clone());
+                let ambiente = tx.inserir(modelo::Ambiente {
+                    codigo: 0,
+                    nome: "A".into(),
+                    pe_direito: 2700.0,
+                    ordem: 0,
+                    nivel: None,
+                    etiquetas: vec![],
+                });
+                tx.inserir(modelo::ObjetoMalha {
+                    ambiente,
+                    recurso,
+                    nome: "bloco".into(),
+                    posicao: modelo::Transformacao::identidade(),
+                    dicas: None,
+                    etiquetas: vec![],
+                    partes_ocultas: vec![],
+                    mm_por_unidade: None,
+                    impressoes_das_partes: vec![],
+                    quarentena: None,
+                    partes_em_quarentena: Vec::new(),
+                    impressoes_das_partes_em_quarentena: Vec::new(),
+                    liberado_pela_pessoa: false,
+                    recurso_original: None,
+                    laudo: Some(chave.clone()),
+                });
+                Ok(())
+            })
+            .unwrap();
+        doc.salvar_como(&destino, &projeto).unwrap();
+        doc.fechar().unwrap();
+
+        // Uma janela segura a trava; esta assume.
+        let (mut dono, _) = pronta(ProjetoAberto::abrir(&destino, &cfg));
+        let Aberta::Travada(alheia) = ProjetoAberto::abrir(&destino, &cfg).unwrap() else {
+            panic!("devia estar travado");
+        };
+        let (mut assumiu, _) = pronta(ProjetoAberto::assumir(&destino, &alheia, &cfg));
+        assert_eq!(
+            assumiu.sessao.laudos().get(&chave.nome_arquivo()),
+            Some(&bytes_laudo),
+            "o laudo do arquivo tem de chegar à sessão assumida"
+        );
+        assumiu.salvar().unwrap();
+        assumiu.encerrar(false).unwrap();
+        dono.encerrar(false).unwrap();
+
+        let (mut reaberto, _) = pronta(ProjetoAberto::abrir(&destino, &cfg));
+        assert_eq!(
+            reaberto.sessao.laudos().get(&chave.nome_arquivo()),
+            Some(&bytes_laudo),
+            "salvar a sessão assumida não pode apagar o laudo"
+        );
+        reaberto.encerrar(false).unwrap();
     }
 
     #[test]

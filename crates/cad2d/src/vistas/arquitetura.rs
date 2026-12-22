@@ -701,10 +701,11 @@ fn segmento_cruza_caixa(a: P, b: P, c: [f64; 4]) -> bool {
 const VARREDURAS_DO_PONTO_INTERNO: usize = 64;
 
 /// M13: um ponto que sempre cai dentro do contorno, para o rótulo de cômodo, de forro e de cobertura.
-/// É o centro de área quando cai dentro com folga (a mais de 1 mm de toda aresta, a regra da seta);
-/// senão, o meio do maior trecho interno de uma varredura de retas horizontais, o de maior folga até a
-/// borda. Num retângulo, é o centro, como antes.
-pub(super) fn ponto_interno(regiao: &[PontoPlanta]) -> P {
+/// É o centro de área quando cai dentro com folga (a mais de 1 mm de toda aresta, a regra da seta, e
+/// pelo menos `folga_minima`, a altura do texto no chamador). Senão, o ponto de maior folga entre o
+/// centro (se cai dentro) e o meio do maior trecho interno de uma varredura de retas horizontais
+/// (MEN-3; empate: o centro). Num retângulo, é o centro, como antes, até no corredor estreito.
+pub(super) fn ponto_interno(regiao: &[PontoPlanta], folga_minima: f64) -> P {
     let pts: Vec<P> = regiao.iter().map(|p| (p.x, p.y)).collect();
     let n = pts.len();
     let folga = |q: P| -> f64 {
@@ -713,12 +714,16 @@ pub(super) fn ponto_interno(regiao: &[PontoPlanta]) -> P {
             .fold(f64::INFINITY, f64::min)
     };
     let c = super::planta::centroide(&pts);
-    if modelo::ponto_no_poligono(PontoPlanta::novo(c.0, c.1), regiao) && folga(c) > 1.0 {
+    let c_dentro = modelo::ponto_no_poligono(PontoPlanta::novo(c.0, c.1), regiao);
+    let folga_c = if c_dentro { folga(c) } else { 0.0 };
+    if c_dentro && folga_c > 1.0 && folga_c >= folga_minima {
         return c;
     }
     let ymin = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
     let ymax = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
-    let mut melhor: Option<(f64, P)> = None;
+    // O centro, se cai dentro, concorre por maior folga: a varredura só o troca por uma folga
+    // estritamente maior.
+    let mut melhor: Option<(f64, P)> = if c_dentro { Some((folga_c, c)) } else { None };
     for k in 0..VARREDURAS_DO_PONTO_INTERNO {
         let y = ymin + (ymax - ymin) * (k as f64 + 0.5) / VARREDURAS_DO_PONTO_INTERNO as f64;
         let base = (0.0, y);
@@ -824,7 +829,7 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             marcar(p);
         }
         // M13: o rótulo da cobertura usa o mesmo ponto interno dos cômodos (não a média dos vértices).
-        let (cx, cy) = ponto_interno(&cob.contorno);
+        let (cx, cy) = ponto_interno(&cob.contorno, alt_txt);
         // S1 ou S6: telhado sem esqueleto reto, só o contorno e o beiral, com aviso.
         let plana = cob.telhado_sem_esqueleto();
 
@@ -1357,5 +1362,68 @@ mod testes_do_beiral {
                 4.0 * d
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod testes_do_ponto_interno {
+    use super::*;
+
+    fn contorno(pts: &[(f64, f64)]) -> Vec<PontoPlanta> {
+        pts.iter().map(|&(x, y)| PontoPlanta::novo(x, y)).collect()
+    }
+
+    /// Folga do ponto: a distância à aresta mais próxima, em mm.
+    fn folga(p: P, pts: &[PontoPlanta]) -> f64 {
+        let n = pts.len();
+        (0..n)
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % n]);
+                ponto_a_segmento(p, (a.x, a.y), (b.x, b.y)).0
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// MEN-3: num L, o centro de área cai dentro, mas com folga de 808 mm, menos que a altura do
+    /// texto (1000 mm). Hoje o rótulo fica ali, colado na parede. Com a folga mínima, a varredura
+    /// acha um ponto de folga maior (no braço de 3 m, a 1453 mm da parede).
+    #[test]
+    fn l_com_centro_colado_na_parede_pega_o_ponto_de_maior_folga() {
+        let pts = contorno(&[
+            (0.0, 0.0),
+            (10000.0, 0.0),
+            (10000.0, 3000.0),
+            (3000.0, 3000.0),
+            (3000.0, 6000.0),
+            (0.0, 6000.0),
+        ]);
+        let c =
+            super::super::planta::centroide(&pts.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>());
+        assert!(
+            modelo::ponto_no_poligono(PontoPlanta::novo(c.0, c.1), &pts) && folga(c, &pts) < 1000.0,
+            "pré-condição: o centro tem de cair dentro, com folga menor que o texto"
+        );
+        let p = ponto_interno(&pts, 1000.0);
+        assert!(
+            modelo::ponto_no_poligono(PontoPlanta::novo(p.0, p.1), &pts),
+            "fora do L: {p:?}"
+        );
+        assert!(
+            folga(p, &pts) >= 1000.0,
+            "folga {} do rótulo em {p:?}, menor que o texto de 1000 mm",
+            folga(p, &pts)
+        );
+    }
+
+    /// MEN-3: corredor retangular de 100 mm. O centro tem folga de 50 mm, menor que o texto, e
+    /// continua sendo o ponto (nenhuma linha da varredura tem folga maior).
+    #[test]
+    fn corredor_retangular_de_100_mm_fica_no_centro() {
+        let pts = contorno(&[(0.0, 0.0), (10000.0, 0.0), (10000.0, 100.0), (0.0, 100.0)]);
+        let p = ponto_interno(&pts, 175.0);
+        assert!(
+            (p.0 - 5000.0).abs() < 1e-9 && (p.1 - 50.0).abs() < 1e-9,
+            "{p:?}"
+        );
     }
 }

@@ -105,8 +105,8 @@ fn faixa_de_linhas(min: f64, max: f64, origem: f64, passo: f64) -> std::ops::Ran
 
 /// Ponto do rótulo dentro do contorno (M13): o mesmo critério do rótulo das coberturas
 /// (`ponto_interno`, em arquitetura.rs). A média dos vértices sai fora num L ou num U.
-fn centro(pts: &[modelo::PontoPlanta]) -> Ponto {
-    super::arquitetura::ponto_interno(pts)
+fn centro(pts: &[modelo::PontoPlanta], folga_minima: f64) -> Ponto {
+    super::arquitetura::ponto_interno(pts, folga_minima)
 }
 
 /// Metros com vírgula e duas casas: `2600` → `"2,60"`.
@@ -193,7 +193,7 @@ pub fn gerar_planta_de_forro(
         let contorno: Vec<_> = pts.iter().map(|p| (p.x, p.y)).collect();
         let id = c.id(id_c.uuid(), "forro.comodo", 0);
         c.polilinha(id, camadas::COMODO, &contorno, true);
-        let (cx, cy) = centro(pts);
+        let (cx, cy) = centro(pts, alt);
         let forro = projeto
             .forros()
             .iter()
@@ -209,7 +209,7 @@ pub fn gerar_planta_de_forro(
                     let id_f = c.id(id_c.uuid(), "forro.regiao", seq);
                     c.polilinha(id_f, camadas::FORRO, &pts_f, true);
                 }
-                let (fx, fy) = centro(regiao);
+                let (fx, fy) = centro(regiao, alt);
                 let nome_id = c.id(id_c.uuid(), "forro.nome", 0);
                 c.texto_centrado(nome_id, (cx, cy + alt), alt, &comodo.nome, 0.0);
                 let h_id = c.id(id_c.uuid(), "forro.altura", 0);
@@ -314,7 +314,7 @@ pub fn gerar_paginacao_de_piso(
             let id_j = c.id(id_c.uuid(), "piso.junta", seq);
             c.linha(id_j, camadas::JUNTA, a, b);
         }
-        let (cx, cy) = centro(regiao);
+        let (cx, cy) = centro(regiao, alt);
         let id_n = c.id(id_c.uuid(), "piso.nome", 0);
         c.texto_centrado(id_n, (cx, cy), alt, nome, 0.0);
     }
@@ -365,7 +365,7 @@ mod testes_do_centro {
             (2000.0, 10000.0),
             (0.0, 10000.0),
         ]);
-        let p = centro(&pts);
+        let p = centro(&pts, 125.0);
         assert!(dentro_com_folga(p, &pts), "rótulo fora do L: {p:?}");
     }
 
@@ -382,7 +382,7 @@ mod testes_do_centro {
             (2000.0, 10000.0),
             (0.0, 10000.0),
         ]);
-        let p = centro(&pts);
+        let p = centro(&pts, 125.0);
         assert!(dentro_com_folga(p, &pts), "rótulo fora do U: {p:?}");
     }
 
@@ -399,7 +399,7 @@ mod testes_do_centro {
             (0.0, 6000.0),
             (4000.0, 6000.0),
         ]);
-        let p = centro(&pts);
+        let p = centro(&pts, 125.0);
         assert!(dentro_com_folga(p, &pts), "rótulo fora do T: {p:?}");
     }
 
@@ -407,7 +407,7 @@ mod testes_do_centro {
     #[test]
     fn retangulo_mantem_o_centro() {
         let pts = contorno(&[(0.0, 0.0), (4000.0, 0.0), (4000.0, 3000.0), (0.0, 3000.0)]);
-        let (x, y) = centro(&pts);
+        let (x, y) = centro(&pts, 125.0);
         assert!(
             (x - 2000.0).abs() < 1e-9 && (y - 1500.0).abs() < 1e-9,
             "({x}, {y})"

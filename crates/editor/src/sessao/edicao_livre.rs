@@ -73,6 +73,9 @@ pub(crate) struct EdicaoLivre {
     pub(crate) cursor: Option<(f64, f64)>,
     /// Com que vista, posição e medida a captura foi feita.
     chave_da_captura: Option<ChaveDaCaptura>,
+    /// A escolha quando começou a sequência de cliques (o simples que abre uma). Duplo e triplo com Shift ou Ctrl
+    /// aplicam o grupo sobre ela, não sobre o que o primeiro clique deixou (I9).
+    base_da_sequencia: BTreeSet<AlvoRef>,
     /// Os destaques da escolha, guardados entre quadros (ver `destaques_livres`).
     destaques: Option<CacheDosDestaques>,
 }
@@ -124,6 +127,7 @@ struct CacheDosDestaques {
     corte: Option<PlanoDeCorte>,
     transformacao: Transformacao,
     viewport: (f64, f64),
+    escala: f64,
     escolhidos: BTreeSet<AlvoRef>,
     alvos: Arc<AlvosLivres>,
     lista: Arc<Vec<vista3d::Destaque3d>>,
@@ -139,6 +143,7 @@ impl EdicaoLivre {
             captura: None,
             cursor: None,
             chave_da_captura: None,
+            base_da_sequencia: BTreeSet::new(),
             destaques: None,
         }
     }
@@ -154,6 +159,7 @@ pub(crate) struct Pecas {
     id_cena: u32,
     corte: Option<PlanoDeCorte>,
     viewport: (f64, f64),
+    escala: f64,
 }
 
 impl Pecas {
@@ -168,6 +174,7 @@ impl Pecas {
             alvos: &self.alvos,
             transformacao: self.transformacao,
             piso_mm: self.transformacao.translacao[2],
+            escala: self.escala,
         }
     }
 }
@@ -338,15 +345,18 @@ fn montar_destaques(pecas: &Pecas, escolhidos: &BTreeSet<AlvoRef>) -> Vec<vista3
                 let dir_aresta = normalizar(subtrair(pb, pa));
                 let vista = normalizar(subtrair(camera.olho, meio));
                 let lateral = normalizar(cruz(dir_aresta, vista));
-                let Some(k) = px_por_mm(meio, lateral) else {
+                // A meia largura sai em cada ponta (a perspectiva muda o tamanho de 1 mm de uma ponta para a outra):
+                // a faixa tem a mesma largura na tela do começo ao fim.
+                let (Some(ka), Some(kb)) = (px_por_mm(pa, lateral), px_por_mm(pb, lateral)) else {
                     continue;
                 };
-                let meia = escalar(lateral, 1.5 / k);
+                let meia_a = escalar(lateral, 1.5 * pecas.escala / ka);
+                let meia_b = escalar(lateral, 1.5 * pecas.escala / kb);
                 let (a1, a2, b1, b2) = (
-                    somar(pa, meia),
-                    subtrair(pa, meia),
-                    somar(pb, meia),
-                    subtrair(pb, meia),
+                    somar(pa, meia_a),
+                    subtrair(pa, meia_a),
+                    somar(pb, meia_b),
+                    subtrair(pb, meia_b),
                 );
                 out.push(vista3d::Destaque3d {
                     a: a1,
@@ -375,8 +385,8 @@ fn montar_destaques(pecas: &Pecas, escolhidos: &BTreeSet<AlvoRef>) -> Vec<vista3
                 let (Some(kd), Some(ka)) = (px_por_mm(p, direita), px_por_mm(p, acima)) else {
                     continue;
                 };
-                let dx = escalar(direita, 3.0 / kd);
-                let dy = escalar(acima, 3.0 / ka);
+                let dx = escalar(direita, 3.0 * pecas.escala / kd);
+                let dy = escalar(acima, 3.0 * pecas.escala / ka);
                 let c = [
                     subtrair(subtrair(p, dx), dy),
                     somar(subtrair(p, dx), dy),
@@ -549,6 +559,7 @@ impl Sessao {
             id_cena,
             corte: self.corte_3d(),
             viewport: self.viewport,
+            escala: self.escala,
         })
     }
 
@@ -567,6 +578,14 @@ impl Sessao {
         };
         self.mensagem.clear();
         let modo = ModoSelecao::dos_modificadores(mods);
+        // Um clique simples começa a sequência: guarda a escolha de antes. Duplo e triplo partem dela.
+        if let Some(e) = self.edicao_livre.as_mut() {
+            if contagem <= 1 {
+                e.base_da_sequencia = e.escolhidos.clone();
+            } else {
+                e.escolhidos = e.base_da_sequencia.clone();
+            }
+        }
         match escolha::escolher(&pecas.contexto(), pos) {
             Escolha::Alvo(a) => {
                 let mut grupo = vec![a];
@@ -1069,6 +1088,7 @@ impl Sessao {
             && c.corte == pecas.corte
             && c.transformacao == pecas.transformacao
             && c.viewport == pecas.viewport
+            && c.escala == pecas.escala
             && c.escolhidos == e.escolhidos
             && Arc::ptr_eq(&c.alvos, &pecas.alvos)
         {
@@ -1080,6 +1100,7 @@ impl Sessao {
             corte: pecas.corte,
             transformacao: pecas.transformacao,
             viewport: pecas.viewport,
+            escala: pecas.escala,
             escolhidos: e.escolhidos.clone(),
             alvos: Arc::clone(&pecas.alvos),
             lista: Arc::clone(&lista),

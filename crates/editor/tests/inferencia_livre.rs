@@ -112,6 +112,7 @@ fn contexto<'a>(c: &'a Cenario, cam: &'a CameraVista, corte: Option<PlanoDeCorte
         alvos: &c.alvos,
         transformacao: c.t,
         piso_mm: 0.0,
+        escala: 1.0,
     }
 }
 
@@ -782,4 +783,94 @@ fn olhar_rasante_nao_da_nan() {
     };
     let com = varrer_sem_nan(&c, &cam, &estado);
     assert!(com > 0, "a varredura pegou alguma captura: {com}");
+}
+
+/// Gira e posta duas caixas encostadas, com cantos coincidentes (como dois móveis encostados), e pede a ponta do objeto
+/// em edição pelo cursor. A captura tem de ser do objeto em edição, bit a bit no vértice dele, em qualquer caso.
+#[test]
+fn empate_de_ponta_com_vizinho_encostado_ganha_o_objeto_em_edicao() {
+    let mut semente: u64 = 77;
+    let mut aleatorio = |a: f64, b: f64| {
+        semente ^= semente << 13;
+        semente ^= semente >> 7;
+        semente ^= semente << 17;
+        a + (b - a) * ((semente >> 11) as f64 / (1u64 << 53) as f64)
+    };
+    let l = [600.1, 450.3, 720.7];
+    let m = de_geometria(&caixa_em_mm(l).expect("caixa"))
+        .expect("abre")
+        .0;
+    let (mut total, mut do_vizinho, mut bits_diferentes) = (0, 0, 0);
+    for _ in 0..300 {
+        // Giro em torno de Z (graus) e posição; o vizinho é a mesma caixa, virada de costas e encostada do lado +X.
+        let giro = |graus: f64, tr: [f64; 3]| {
+            let (sn, cs) = graus.to_radians().sin_cos();
+            Transformacao {
+                translacao: tr,
+                rotacao: [[cs, -sn, 0.0], [sn, cs, 0.0], [0.0, 0.0, 1.0]],
+            }
+        };
+        let ang = aleatorio(0.0, 360.0);
+        let t = giro(
+            ang,
+            [
+                aleatorio(-9000.0, 9000.0),
+                aleatorio(-9000.0, 9000.0),
+                aleatorio(0.0, 3000.0),
+            ],
+        );
+        let mut t2 = giro(ang + 180.0, [0.0; 3]);
+        t2.translacao = t.aplicar([2.0 * l[0], l[1], 0.0]);
+        let mut cena = CenaVista::vazia();
+        let id = por_modelo(&mut cena, &m, t);
+        por_modelo(&mut cena, &m, t2);
+        let alvos = AlvosLivres::de_modelo(&m);
+        let c = Cenario { cena, t, id, alvos };
+        let alvo = t.aplicar([l[0], l[1] / 2.0, l[2] / 2.0]);
+        let olho = [
+            alvo[0] + aleatorio(-3000.0, 3000.0),
+            alvo[1] + aleatorio(-3000.0, 3000.0),
+            alvo[2] + aleatorio(500.0, 3000.0),
+        ];
+        let cam = CameraVista {
+            olho,
+            alvo,
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Perspectiva {
+                campo_de_visao: 45.0,
+            },
+            perto: 10.0,
+            longe: 50_000.0,
+        };
+        let v = c
+            .alvos
+            .vertices
+            .iter()
+            .find(|v| v.ponto.x > 0.5 && v.ponto.z > 0.5)
+            .expect("vértice");
+        let p = no_mundo(&t, [v.ponto.x, v.ponto.y, v.ponto.z]);
+        let Some((x, y, _)) = cam.projetar(p, L, A) else {
+            continue;
+        };
+        let ctx = contexto(&c, &cam, None);
+        let Some(cap) = capturar(&ctx, &EstadoDaInferencia::default(), (x + 1.0, y + 1.0)) else {
+            continue;
+        };
+        if cap.tipo != TipoCaptura::Ponta {
+            continue;
+        }
+        total += 1;
+        if matches!(cap.alvo, AlvoDaCaptura::OutroObjeto(_)) {
+            do_vizinho += 1;
+        }
+        if cap.ponto_objeto.to_array().map(f64::to_bits) != v.ponto.to_array().map(f64::to_bits) {
+            bits_diferentes += 1;
+        }
+    }
+    assert!(total > 100, "pontas capturadas: {total}");
+    assert_eq!(
+        do_vizinho, 0,
+        "o vizinho encostado não ganha a ponta do objeto em edição"
+    );
+    assert_eq!(bits_diferentes, 0, "a ponta é a do núcleo bit a bit");
 }

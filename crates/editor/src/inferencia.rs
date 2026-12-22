@@ -159,6 +159,8 @@ pub struct Contexto<'a> {
     pub transformacao: Transformacao,
     /// Altura do piso do objeto no mundo, em mm.
     pub piso_mm: f64,
+    /// Escala da tela (1,0 = 100%; 2,0 = 200%): a tolerância de captura é em pixels lógicos.
+    pub escala: f64,
 }
 
 /// Um candidato antes da trava e da escolha.
@@ -250,7 +252,7 @@ pub(crate) fn com_contexto<R>(
         camera: ctx.camera,
         largura: ctx.largura,
         altura: ctx.altura,
-        tolerancia_px: TOLERANCIA_CAPTURA_PX,
+        tolerancia_px: TOLERANCIA_CAPTURA_PX * ctx.escala,
         origem_eixos: None,
         corte: ctx.corte,
     };
@@ -272,6 +274,7 @@ pub fn capturar(
         let mut cands = Vec::new();
         candidatos(ctx, estado, snap, proj, raio, cursor, true, &mut cands);
         ordenar(&mut cands);
+        preferir_o_do_objeto_em_edicao(&mut cands);
         cands
             .into_iter()
             .find(|c| !c.verificar || !escondido(snap, c.ponto))
@@ -293,7 +296,7 @@ pub(crate) fn candidatos(
     inferir: bool,
     out: &mut Vec<Candidato>,
 ) {
-    let tol = TOLERANCIA_CAPTURA_PX;
+    let tol = TOLERANCIA_CAPTURA_PX * ctx.escala;
     let t = &ctx.transformacao;
     let eixo_travado = estado.trava;
 
@@ -602,6 +605,27 @@ pub(crate) fn ordenar(cands: &mut [Candidato]) {
             .then(a.ponto[1].total_cmp(&b.ponto[1]))
             .then(a.ponto[2].total_cmp(&b.ponto[2]))
     });
+}
+
+/// Empate de posição com outro objeto: se o primeiro candidato é de outro objeto e há um do objeto em edição, do mesmo
+/// tipo, no mesmo pixel e a menos de 0,001 mm dele, o do objeto em edição vence (o 2B liga a aresta no vértice dele,
+/// bit a bit). Só mexe na ordem: o conjunto é o mesmo.
+pub(crate) fn preferir_o_do_objeto_em_edicao(cands: &mut [Candidato]) {
+    let Some(primeiro) = cands.first().copied() else {
+        return;
+    };
+    if !matches!(primeiro.alvo, AlvoDaCaptura::OutroObjeto(_)) {
+        return;
+    }
+    let do_objeto = cands.iter().position(|d| {
+        matches!(d.alvo, AlvoDaCaptura::DoObjeto(_))
+            && d.tipo == primeiro.tipo
+            && (d.px - primeiro.px).abs() < 0.01
+            && distancia(d.ponto, primeiro.ponto) < 0.001
+    });
+    if let Some(j) = do_objeto {
+        cands.swap(0, j);
+    }
 }
 
 /// O candidato vencedor virando captura: com a trava, o ponto é a projeção na reta do eixo que passa pelo ponto

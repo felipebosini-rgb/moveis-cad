@@ -94,6 +94,7 @@ fn medir(nome: &str, n_objetos: usize) {
         alvos: &alvos,
         transformacao: t,
         piso_mm: 0.0,
+        escala: 1.0,
     };
     let pontos = cursores(400);
     let estado = EstadoDaInferencia::default();

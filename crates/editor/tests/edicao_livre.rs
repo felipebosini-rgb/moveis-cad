@@ -1259,3 +1259,139 @@ fn o_rodape_mostra_a_distancia_corrente_e_a_trava() {
         s.status()
     );
 }
+
+#[test]
+fn shift_com_duplo_clique_na_face_soma_a_face_e_as_arestas_sobre_o_que_havia() {
+    // I9: o duplo clique com Shift aplica o grupo (a face e o que está ligado a ela) sobre a seleção de antes do
+    // primeiro clique da sequência. Partindo de nada, o resultado é a face e as quatro arestas dela, não só as arestas.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let centro = centro_em_pixels(&mut s, id);
+    let shift = editor::Modificadores {
+        shift: true,
+        ..Default::default()
+    };
+    s.clicar_na_edicao_livre(centro, shift, 1);
+    s.clicar_na_edicao_livre(centro, shift, 2);
+    let escolhidos = s.escolhidos_livres();
+    let faces = escolhidos
+        .iter()
+        .filter(|a| matches!(a, AlvoRef::Face(_)))
+        .count();
+    let arestas = escolhidos
+        .iter()
+        .filter(|a| matches!(a, AlvoRef::Aresta(_)))
+        .count();
+    assert_eq!(faces, 1, "a face fica: {escolhidos:?}");
+    assert_eq!(arestas, 4, "e as quatro arestas dela: {escolhidos:?}");
+}
+
+#[test]
+fn shift_com_triplo_clique_parte_da_selecao_que_havia_antes() {
+    // I9: a face que já estava escolhida sai com o triplo clique com Shift (alterna o grupo inteiro), e a outra
+    // escolha de antes continua.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let centro = centro_em_pixels(&mut s, id);
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 1);
+    let antes = s.escolhidos_livres();
+    assert_eq!(antes.len(), 1, "uma face escolhida: {antes:?}");
+    let shift = editor::Modificadores {
+        shift: true,
+        ..Default::default()
+    };
+    s.clicar_na_edicao_livre(centro, shift, 1);
+    s.clicar_na_edicao_livre(centro, shift, 2);
+    s.clicar_na_edicao_livre(centro, shift, 3);
+    let depois = s.escolhidos_livres();
+    // A seleção de antes ({a face}) alterna com o grupo do triplo (as 6 faces e as 12 arestas do objeto): sobram 5
+    // faces e 12 arestas, sem a face de antes.
+    let faces = depois
+        .iter()
+        .filter(|a| matches!(a, AlvoRef::Face(_)))
+        .count();
+    let arestas = depois
+        .iter()
+        .filter(|a| matches!(a, AlvoRef::Aresta(_)))
+        .count();
+    assert!(
+        !depois.contains(&antes[0]),
+        "a face de antes sai: {depois:?}"
+    );
+    assert_eq!(
+        (faces, arestas),
+        (5, 12),
+        "o triplo alterna sobre a seleção de antes: {depois:?}"
+    );
+}
+
+#[test]
+fn a_tolerancia_da_ponta_segue_a_escala_da_tela() {
+    // I6: 7 px são lógicos. Com 200%, a ponta se pega até 14 px físicos (7 lógicos), não 7 físicos (3,5 lógicos).
+    for (escala, dentro_do_lugar) in [(1.0, true), (2.0, true)] {
+        let (mut s, id) = sessao_com_caixa();
+        s.definir_escala(escala);
+        s.definir_viewport(1000.0 * escala, 800.0 * escala);
+        s.enquadrar_selecao();
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        let (p, _) = canto_perto_do_olho(&mut s, id);
+        let q = pixel(&mut s, p);
+        let ponta_a = |s: &mut Sessao, dy_logico: f64| -> bool {
+            s.fita_mover(q.0, q.1 + dy_logico * escala);
+            s.captura_livre()
+                .is_some_and(|c| c.tipo == TipoCaptura::Ponta)
+        };
+        assert!(
+            ponta_a(&mut s, 6.5) == dentro_do_lugar,
+            "a escala {escala}: a 6,5 px lógicos do canto a ponta se pega"
+        );
+        assert!(
+            !ponta_a(&mut s, 7.5),
+            "a escala {escala}: a 7,5 px lógicos já não se pega"
+        );
+    }
+}
+
+#[test]
+fn a_aresta_escolhida_tem_3_px_logicos_de_largura_em_qualquer_escala() {
+    // I6: o destaque da aresta escolhida tem 3 px lógicos (6 físicos a 200%), e não metade disso.
+    for escala in [1.0, 2.0] {
+        let (mut s, id) = sessao_com_caixa();
+        s.definir_escala(escala);
+        s.definir_viewport(1000.0 * escala, 800.0 * escala);
+        s.enquadrar_selecao();
+        entrar(&mut s, id);
+        let (p, viz) = canto_perto_do_olho(&mut s, id);
+        let meio = [
+            (p[0] + viz[0][0]) / 2.0,
+            (p[1] + viz[0][1]) / 2.0,
+            (p[2] + viz[0][2]) / 2.0,
+        ];
+        let q = pixel(&mut s, meio);
+        s.clicar_na_edicao_livre(q, editor::Modificadores::default(), 1);
+        assert!(
+            matches!(s.escolhidos_livres()[..], [AlvoRef::Aresta(_)]),
+            "a escala {escala}: a aresta é a escolha: {:?}",
+            s.escolhidos_livres()
+        );
+        let destaques = s.destaques_livres();
+        let (w, h) = s.viewport();
+        let cam = s.camera_vista();
+        let largura_em = |a: V3, b: V3| {
+            let (x1, y1, _) = cam.projetar(a, w, h).expect("visível");
+            let (x2, y2, _) = cam.projetar(b, w, h).expect("visível");
+            ((x1 - x2).powi(2) + (y1 - y2).powi(2)).sqrt()
+        };
+        // A faixa tem dois triângulos: (a1, a2, b1) e (a2, b2, b1). A largura de cada ponta é a distância entre as
+        // duas linhas que saem dela (a1-a2 no começo; b1-b2 no fim).
+        let no_comeco = largura_em(destaques[0].a, destaques[0].b);
+        let no_fim = largura_em(destaques[1].b, destaques[1].c);
+        for (nome, largura) in [("começo", no_comeco), ("fim", no_fim)] {
+            assert!(
+                (largura - 3.0 * escala).abs() < 0.5,
+                "a escala {escala}: a faixa da aresta no {nome} mede {largura:.2} px físicos"
+            );
+        }
+    }
+}

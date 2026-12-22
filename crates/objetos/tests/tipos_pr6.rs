@@ -101,9 +101,27 @@ fn familias_seguem_a_ordem_cozinha_lavanderia_sala() {
         objetos::Grupo::Cozinha => 0,
         objetos::Grupo::Lavanderia => 1,
         objetos::Grupo::Sala => 2,
+        objetos::Grupo::Loucas => 3,
     };
     ordenados.sort_by_key(ordem);
     assert_eq!(grupos, ordenados);
+    // O tanque é louça (PR 7): não está mais na lista dos eletrodomésticos.
+    assert!(
+        !objetos::familias()
+            .iter()
+            .any(|t| matches!(t, TipoParametrico::Tanque { .. })),
+        "o tanque sai dos eletrodomésticos"
+    );
+    assert_eq!(
+        objetos::grupo(&TipoParametrico::Tanque { com_coluna: true }),
+        objetos::Grupo::Loucas
+    );
+    assert!(
+        objetos::familias_de_loucas()
+            .iter()
+            .all(|t| objetos::grupo(t) == objetos::Grupo::Loucas),
+        "a lista de louças é só do grupo de louças"
+    );
     assert_eq!(
         objetos::grupo(&TipoParametrico::Secadora),
         objetos::Grupo::Lavanderia

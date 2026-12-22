@@ -314,7 +314,7 @@ fn mudar_a_altura_do_cooktop_deixa_o_vidro_no_lugar() {
     let base = s.projeto().obter(id).unwrap().posicao.translacao[2];
     assert_eq!(base, 788.0);
     assert_eq!(
-        base + objetos::recuo_do_vidro_mm(&mais_alto),
+        base + objetos::recuo_do_tampo_mm(&mais_alto),
         900.0,
         "o vidro no lugar"
     );
@@ -460,4 +460,28 @@ fn base_mexida_a_mao_fica_na_troca_de_variante() {
     assert_eq!(base_de(&s, id), 300.0);
     s.alterar_objeto_parametrico(id, sem).unwrap();
     assert_eq!(base_de(&s, id), 300.0, "a altura que a pessoa pôs fica");
+}
+
+#[test]
+fn pia_entra_com_a_borda_no_tampo_e_ao_mudar_a_altura_ela_segue() {
+    // M8: na sessão (não só na função) a borda da pia assenta no tampo, a 900 mm: a base é 900 − recuo,
+    // e a borda (10 mm no alto) fica de 900 a 910. Mudar a altura move a base, e a borda continua em 900.
+    let mut s = Sessao::nova();
+    let pia = objetos::padrao(&TipoParametrico::PiaDeCozinha { duas_cubas: false });
+    let id = s.inserir_objeto_parametrico(pia, None).unwrap();
+    let base = s.projeto().obter(id).unwrap().posicao.translacao[2];
+    assert_eq!(base, 730.0, "a base da pia de 180 mm: 900 − 170");
+    assert_eq!(
+        base + pia.medida_mm[2] - 10.0,
+        900.0,
+        "a borda assenta no tampo"
+    );
+    let mais_alta = ObjetoParametrico {
+        medida_mm: [560.0, 430.0, 220.0],
+        ..pia
+    };
+    s.alterar_objeto_parametrico(id, mais_alta).unwrap();
+    let base = s.projeto().obter(id).unwrap().posicao.translacao[2];
+    assert_eq!(base, 690.0, "a base desce com a altura: 900 − 210");
+    assert_eq!(base + mais_alta.medida_mm[2] - 10.0, 900.0);
 }

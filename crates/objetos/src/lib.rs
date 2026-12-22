@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 mod desenho;
+mod loucas;
 mod modelos;
 mod simbolo;
 
@@ -23,8 +24,8 @@ use importador::candidatas::Triangulo;
 use importador::cena::{Cena, Eixo, Malha, Material, No};
 use importador::{Formato, escrita_glb};
 use modelo::{
-    AberturaDaLavadora, AcabamentoDoObjeto, DefeitoParametrico, ObjetoParametrico,
-    PortasDaGeladeira, TipoParametrico,
+    AberturaDaLavadora, AcabamentoDoObjeto, DefeitoParametrico, FormaDaCuba, MontagemDaTorneira,
+    ObjetoParametrico, PortasDaGeladeira, TipoParametrico,
 };
 
 pub use modelo::{bocas_aceitas, folga_aplicavel, limites_do_tipo};
@@ -119,6 +120,63 @@ pub fn padrao(tipo: &TipoParametrico) -> ObjetoParametrico {
             }
         }
         TipoParametrico::ArCondicionado => ([900.0, 230.0, 300.0], [300.0, 0.0, 150.0]),
+        TipoParametrico::Bacia { com_caixa } => {
+            // 200 mm de cada lado (400 de folga total na largura) e 600 mm à frente; a altura não tem folga.
+            let (p, a) = if *com_caixa {
+                (650.0, 770.0)
+            } else {
+                (530.0, 400.0)
+            };
+            ([370.0, p, a], [400.0, 600.0, 0.0])
+        }
+        TipoParametrico::CubaDeBanheiro { forma } => {
+            let medida = match forma {
+                FormaDaCuba::ApoioRedonda => [400.0, 400.0, 140.0],
+                FormaDaCuba::ApoioRetangular => [500.0, 380.0, 130.0],
+                FormaDaCuba::Embutir => [490.0, 360.0, 160.0],
+            };
+            (medida, [0.0; 3])
+        }
+        TipoParametrico::Lavatorio { com_coluna } => {
+            let medida = if *com_coluna {
+                [550.0, 450.0, 830.0]
+            } else {
+                [450.0, 350.0, 150.0]
+            };
+            (medida, [0.0; 3])
+        }
+        TipoParametrico::PiaDeCozinha { duas_cubas } => {
+            let l = if *duas_cubas { 860.0 } else { 560.0 };
+            ([l, 430.0, 180.0], [0.0; 3])
+        }
+        TipoParametrico::Torneira { montagem } => {
+            let medida = match montagem {
+                MontagemDaTorneira::BancadaBaixa => [50.0, 150.0, 160.0],
+                MontagemDaTorneira::BancadaAlta => [50.0, 220.0, 320.0],
+                MontagemDaTorneira::Parede => [60.0, 220.0, 80.0],
+            };
+            (medida, [0.0; 3])
+        }
+        TipoParametrico::Chuveiro { de_parede } => {
+            let p = if *de_parede { 400.0 } else { 250.0 };
+            ([250.0, p, 120.0], [0.0; 3])
+        }
+        TipoParametrico::BoxDeVidro { de_canto } => {
+            let medida = if *de_canto {
+                [900.0, 900.0, 1900.0]
+            } else {
+                [1200.0, 40.0, 1900.0]
+            };
+            (medida, [0.0; 3])
+        }
+        TipoParametrico::Banheira { de_embutir } => {
+            let medida = if *de_embutir {
+                [1500.0, 700.0, 450.0]
+            } else {
+                [1700.0, 800.0, 580.0]
+            };
+            (medida, [0.0; 3])
+        }
     };
     ObjetoParametrico {
         tipo: *tipo,
@@ -136,17 +194,43 @@ pub fn acabamento_padrao(tipo: &TipoParametrico) -> AcabamentoDoObjeto {
         TipoParametrico::Lavadora { .. }
         | TipoParametrico::Secadora
         | TipoParametrico::Tanque { .. }
-        | TipoParametrico::ArCondicionado => AcabamentoDoObjeto::Branco,
+        | TipoParametrico::ArCondicionado
+        | TipoParametrico::Bacia { .. }
+        | TipoParametrico::CubaDeBanheiro { .. }
+        | TipoParametrico::Lavatorio { .. }
+        | TipoParametrico::Banheira { .. } => AcabamentoDoObjeto::Branco,
+        TipoParametrico::Torneira { .. }
+        | TipoParametrico::Chuveiro { .. }
+        | TipoParametrico::BoxDeVidro { .. } => AcabamentoDoObjeto::Cromado,
         _ => AcabamentoDoObjeto::Inox,
     }
 }
 
-/// Os grupos da tela, na ordem em que o diálogo os mostra: cozinha, lavanderia e sala.
+/// Os acabamentos que a tela oferece para o tipo, na ordem da lista: eletrodomésticos e tanque (inox,
+/// branco e preto); louças (branca e preta); metais (cromado e preto); a pia de cozinha é de inox.
+pub fn acabamentos_do_tipo(tipo: &TipoParametrico) -> &'static [AcabamentoDoObjeto] {
+    use AcabamentoDoObjeto::{Branco, Cromado, Inox, Preto};
+    match tipo {
+        TipoParametrico::Bacia { .. }
+        | TipoParametrico::CubaDeBanheiro { .. }
+        | TipoParametrico::Lavatorio { .. }
+        | TipoParametrico::Banheira { .. } => &[Branco, Preto],
+        TipoParametrico::Torneira { .. }
+        | TipoParametrico::Chuveiro { .. }
+        | TipoParametrico::BoxDeVidro { .. } => &[Cromado, Preto],
+        TipoParametrico::PiaDeCozinha { .. } => &[Inox],
+        _ => &[Inox, Branco, Preto],
+    }
+}
+
+/// Os grupos da tela. Os três primeiros são os eletrodomésticos (diálogo "Inserir eletrodoméstico");
+/// `Loucas` é o diálogo "Inserir louça ou metal", que traz também o tanque (PR 7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grupo {
     Cozinha,
     Lavanderia,
     Sala,
+    Loucas,
 }
 
 impl Grupo {
@@ -156,18 +240,26 @@ impl Grupo {
             Grupo::Cozinha => "Cozinha",
             Grupo::Lavanderia => "Lavanderia",
             Grupo::Sala => "Sala",
+            Grupo::Loucas => "Louças e metais",
         }
     }
 }
 
-/// O grupo a que o tipo pertence no diálogo: a lavadora, a secadora e o tanque são da lavanderia; a
-/// televisão e o ar-condicionado, da sala.
+/// O grupo a que o tipo pertence no diálogo: a lavadora e a secadora são da lavanderia; a televisão e
+/// o ar-condicionado, da sala; o tanque e as louças e metais, do grupo de louças (PR 7).
 pub fn grupo(tipo: &TipoParametrico) -> Grupo {
     match tipo {
-        TipoParametrico::Lavadora { .. }
-        | TipoParametrico::Secadora
-        | TipoParametrico::Tanque { .. } => Grupo::Lavanderia,
+        TipoParametrico::Lavadora { .. } | TipoParametrico::Secadora => Grupo::Lavanderia,
         TipoParametrico::Televisor { .. } | TipoParametrico::ArCondicionado => Grupo::Sala,
+        TipoParametrico::Tanque { .. }
+        | TipoParametrico::Bacia { .. }
+        | TipoParametrico::CubaDeBanheiro { .. }
+        | TipoParametrico::Lavatorio { .. }
+        | TipoParametrico::PiaDeCozinha { .. }
+        | TipoParametrico::Torneira { .. }
+        | TipoParametrico::Chuveiro { .. }
+        | TipoParametrico::BoxDeVidro { .. }
+        | TipoParametrico::Banheira { .. } => Grupo::Loucas,
         _ => Grupo::Cozinha,
     }
 }
@@ -179,7 +271,7 @@ pub fn limites(tipo: &TipoParametrico) -> [[f64; 2]; 3] {
 }
 
 /// Os tipos de eletrodoméstico que a tela oferece (uma entrada por família, na ordem da lista): a
-/// cozinha, depois a lavanderia e a sala (ver [`grupo`]).
+/// cozinha, depois a lavanderia e a sala (ver [`grupo`]). O tanque é louça (ver [`familias_de_loucas`]).
 pub fn familias() -> Vec<TipoParametrico> {
     vec![
         TipoParametrico::Geladeira {
@@ -198,10 +290,36 @@ pub fn familias() -> Vec<TipoParametrico> {
             abertura: AberturaDaLavadora::Frontal,
         },
         TipoParametrico::Secadora,
-        TipoParametrico::Tanque { com_coluna: true },
         TipoParametrico::Televisor { com_pe: true },
         TipoParametrico::ArCondicionado,
     ]
+}
+
+/// As louças e metais que a tela oferece (diálogo "Inserir louça ou metal"), na ordem da lista: o
+/// tanque, depois a bacia, as cubas, o lavatório, a pia, a torneira, o chuveiro, o box e a banheira.
+pub fn familias_de_loucas() -> Vec<TipoParametrico> {
+    vec![
+        TipoParametrico::Tanque { com_coluna: true },
+        TipoParametrico::Bacia { com_caixa: true },
+        TipoParametrico::CubaDeBanheiro {
+            forma: FormaDaCuba::ApoioRedonda,
+        },
+        TipoParametrico::Lavatorio { com_coluna: true },
+        TipoParametrico::PiaDeCozinha { duas_cubas: false },
+        TipoParametrico::Torneira {
+            montagem: MontagemDaTorneira::BancadaBaixa,
+        },
+        TipoParametrico::Chuveiro { de_parede: true },
+        TipoParametrico::BoxDeVidro { de_canto: false },
+        TipoParametrico::Banheira { de_embutir: true },
+    ]
+}
+
+/// Todas as famílias (eletrodomésticos e louças), para testes e para quem precisa de todos os tipos.
+pub fn todas_as_familias() -> Vec<TipoParametrico> {
+    let mut todas = familias();
+    todas.extend(familias_de_loucas());
+    todas
 }
 
 /// As variantes da família de `tipo`, na ordem da tela: portas da geladeira (duplex primeiro), bocas do fogão, bocas
@@ -248,6 +366,46 @@ pub fn variantes(tipo: &TipoParametrico) -> Vec<TipoParametrico> {
         TipoParametrico::Televisor { .. } => [true, false]
             .into_iter()
             .map(|com_pe| TipoParametrico::Televisor { com_pe })
+            .collect(),
+        TipoParametrico::Bacia { .. } => [true, false]
+            .into_iter()
+            .map(|com_caixa| TipoParametrico::Bacia { com_caixa })
+            .collect(),
+        TipoParametrico::CubaDeBanheiro { .. } => [
+            FormaDaCuba::ApoioRedonda,
+            FormaDaCuba::ApoioRetangular,
+            FormaDaCuba::Embutir,
+        ]
+        .into_iter()
+        .map(|forma| TipoParametrico::CubaDeBanheiro { forma })
+        .collect(),
+        TipoParametrico::Lavatorio { .. } => [true, false]
+            .into_iter()
+            .map(|com_coluna| TipoParametrico::Lavatorio { com_coluna })
+            .collect(),
+        TipoParametrico::PiaDeCozinha { .. } => [false, true]
+            .into_iter()
+            .map(|duas_cubas| TipoParametrico::PiaDeCozinha { duas_cubas })
+            .collect(),
+        TipoParametrico::Torneira { .. } => [
+            MontagemDaTorneira::BancadaBaixa,
+            MontagemDaTorneira::BancadaAlta,
+            MontagemDaTorneira::Parede,
+        ]
+        .into_iter()
+        .map(|montagem| TipoParametrico::Torneira { montagem })
+        .collect(),
+        TipoParametrico::Chuveiro { .. } => [true, false]
+            .into_iter()
+            .map(|de_parede| TipoParametrico::Chuveiro { de_parede })
+            .collect(),
+        TipoParametrico::BoxDeVidro { .. } => [false, true]
+            .into_iter()
+            .map(|de_canto| TipoParametrico::BoxDeVidro { de_canto })
+            .collect(),
+        TipoParametrico::Banheira { .. } => [true, false]
+            .into_iter()
+            .map(|de_embutir| TipoParametrico::Banheira { de_embutir })
             .collect(),
         outro => vec![*outro],
     }
@@ -300,16 +458,68 @@ pub fn nome(receita: &ObjetoParametrico) -> String {
             }
         }
         TipoParametrico::ArCondicionado => "Ar-condicionado de parede".into(),
+        TipoParametrico::Bacia { com_caixa } => {
+            if com_caixa {
+                "Bacia com caixa acoplada".into()
+            } else {
+                "Bacia convencional".into()
+            }
+        }
+        TipoParametrico::CubaDeBanheiro { forma } => match forma {
+            FormaDaCuba::ApoioRedonda => "Cuba de apoio redonda".into(),
+            FormaDaCuba::ApoioRetangular => "Cuba de apoio retangular".into(),
+            FormaDaCuba::Embutir => "Cuba de embutir".into(),
+        },
+        TipoParametrico::Lavatorio { com_coluna } => {
+            if com_coluna {
+                "Lavatório com coluna".into()
+            } else {
+                "Lavatório suspenso".into()
+            }
+        }
+        TipoParametrico::PiaDeCozinha { duas_cubas } => {
+            if duas_cubas {
+                "Pia de duas cubas".into()
+            } else {
+                "Pia de uma cuba".into()
+            }
+        }
+        TipoParametrico::Torneira { montagem } => match montagem {
+            MontagemDaTorneira::BancadaBaixa => "Torneira de bancada baixa".into(),
+            MontagemDaTorneira::BancadaAlta => "Torneira de bancada alta".into(),
+            MontagemDaTorneira::Parede => "Torneira de parede".into(),
+        },
+        TipoParametrico::Chuveiro { de_parede } => {
+            if de_parede {
+                "Chuveiro de parede".into()
+            } else {
+                "Chuveiro de teto".into()
+            }
+        }
+        TipoParametrico::BoxDeVidro { de_canto } => {
+            if de_canto {
+                "Box de canto".into()
+            } else {
+                "Box reto de correr".into()
+            }
+        }
+        TipoParametrico::Banheira { de_embutir } => {
+            if de_embutir {
+                "Banheira de embutir".into()
+            } else {
+                "Banheira solta".into()
+            }
+        }
     }
 }
 
 /// Altura inicial da base do objeto (mm do piso até a base). O cooktop assenta a parte de baixo
-/// do vidro em 900 mm (tampo típico): a base é 900 menos [`recuo_do_vidro_mm`].
+/// do vidro em 900 mm (tampo típico): a base é 900 menos [`recuo_do_tampo_mm`].
 pub fn base_inicial_mm(receita: &ObjetoParametrico) -> f64 {
     match receita.tipo {
         TipoParametrico::Geladeira { .. } | TipoParametrico::Fogao { .. } => 0.0,
         TipoParametrico::LavaLoucas => 0.0,
-        TipoParametrico::Cooktop { .. } => 900.0 - recuo_do_vidro_mm(receita),
+        TipoParametrico::Cooktop { .. } => 900.0 - recuo_do_tampo_mm(receita),
         TipoParametrico::Forno => 800.0,
         TipoParametrico::MicroOndas => 900.0,
         TipoParametrico::Coifa { .. } => 1550.0,
@@ -329,16 +539,45 @@ pub fn base_inicial_mm(receita: &ObjetoParametrico) -> f64 {
             }
         }
         TipoParametrico::ArCondicionado => 2100.0,
+        // A bacia assenta no piso; a cuba de apoio, no tampo (850); a de embutir tem a borda no tampo.
+        TipoParametrico::Bacia { .. } | TipoParametrico::Banheira { .. } => 0.0,
+        TipoParametrico::BoxDeVidro { .. } => 0.0,
+        TipoParametrico::CubaDeBanheiro { forma } => match forma {
+            FormaDaCuba::Embutir => 850.0 - recuo_do_tampo_mm(receita),
+            _ => 850.0,
+        },
+        TipoParametrico::Lavatorio { com_coluna } => {
+            if com_coluna {
+                0.0
+            } else {
+                700.0
+            }
+        }
+        // A borda da pia assenta no tampo, a 900 mm: a pia pende abaixo dele.
+        TipoParametrico::PiaDeCozinha { .. } => 900.0 - recuo_do_tampo_mm(receita),
+        TipoParametrico::Torneira { montagem } => match montagem {
+            MontagemDaTorneira::BancadaBaixa => 850.0,
+            MontagemDaTorneira::BancadaAlta => 900.0,
+            MontagemDaTorneira::Parede => 1100.0,
+        },
+        TipoParametrico::Chuveiro { .. } => 2100.0,
     }
 }
 
-/// Altura (mm, a partir da base do objeto) da parte de baixo do vidro do cooktop. Nos outros tipos
-/// não há vidro e vale 0. Ao mudar a altura de um cooktop, o vidro fica no lugar: a base muda pela
-/// diferença desta altura entre a receita antiga e a nova.
-pub fn recuo_do_vidro_mm(receita: &ObjetoParametrico) -> f64 {
+/// Altura (mm, a partir da base do objeto) da parte que assenta no tampo: a parte de baixo do vidro do
+/// cooktop, ou, na cuba de embutir e na pia, a altura menos a espessura da borda (10 mm): a borda
+/// assenta no tampo e a cuba pende abaixo dele. Nos outros tipos vale 0. Ao mudar a altura de um desses,
+/// a linha do tampo fica no lugar: a base muda pela diferença deste recuo entre a receita antiga e a nova.
+pub fn recuo_do_tampo_mm(receita: &ObjetoParametrico) -> f64 {
     match receita.tipo {
         TipoParametrico::Cooktop { inducao, .. } => {
             modelos::vidro_do_cooktop(receita.medida_mm[2], inducao).0
+        }
+        TipoParametrico::CubaDeBanheiro {
+            forma: FormaDaCuba::Embutir,
+        }
+        | TipoParametrico::PiaDeCozinha { .. } => {
+            receita.medida_mm[2] - loucas::ESPESSURA_DA_BORDA_MM
         }
         _ => 0.0,
     }
@@ -358,7 +597,15 @@ pub fn rotulo_do_nicho(tipo: &TipoParametrico) -> &'static str {
         TipoParametrico::Forno => "Nicho de embutir",
         TipoParametrico::Tanque { .. }
         | TipoParametrico::Televisor { .. }
-        | TipoParametrico::ArCondicionado => "Espaço mínimo",
+        | TipoParametrico::ArCondicionado
+        | TipoParametrico::Bacia { .. }
+        | TipoParametrico::CubaDeBanheiro { .. }
+        | TipoParametrico::Lavatorio { .. }
+        | TipoParametrico::PiaDeCozinha { .. }
+        | TipoParametrico::Torneira { .. }
+        | TipoParametrico::Chuveiro { .. }
+        | TipoParametrico::BoxDeVidro { .. }
+        | TipoParametrico::Banheira { .. } => "Espaço mínimo",
         _ => "Nicho mínimo",
     }
 }
@@ -388,11 +635,14 @@ fn material_de(mat: Mat, acabamento: AcabamentoDoObjeto) -> Material {
     let (nome, cor, vidro) = match mat {
         Mat::Acabamento => match acabamento {
             AcabamentoDoObjeto::Inox => ("Acabamento inox", [0.72, 0.73, 0.75, 1.0], false),
+            AcabamentoDoObjeto::Cromado => ("Acabamento cromado", [0.84, 0.85, 0.87, 1.0], false),
             AcabamentoDoObjeto::Branco => ("Acabamento branco", [0.95, 0.95, 0.94, 1.0], false),
             AcabamentoDoObjeto::Preto => ("Acabamento preto", [0.07, 0.07, 0.08, 1.0], false),
         },
         Mat::Inox => ("Inox", [0.75, 0.76, 0.78, 1.0], false),
         Mat::Vidro => ("Vidro escuro", [0.06, 0.08, 0.09, 1.0], true),
+        // O vidro do box é claro: o escuro (do forno e do cooktop) tapava tudo atrás dele (B1).
+        Mat::VidroClaro => ("Vidro claro", [0.80, 0.90, 0.90, 1.0], true),
         Mat::Ferro => ("Ferro das grelhas", [0.16, 0.16, 0.17, 1.0], false),
         Mat::Borracha => ("Borracha dos pés", [0.08, 0.08, 0.08, 1.0], false),
         Mat::Painel => ("Painel escuro", [0.10, 0.10, 0.11, 1.0], false),

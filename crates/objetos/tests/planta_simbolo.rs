@@ -3,14 +3,15 @@
 
 use importador::cena::Cena;
 use modelo::{
-    AberturaDaLavadora, AcabamentoDoObjeto, ObjetoParametrico, PortasDaGeladeira, TipoParametrico,
+    AberturaDaLavadora, AcabamentoDoObjeto, FormaDaCuba, ObjetoParametrico, PortasDaGeladeira,
+    TipoParametrico,
 };
 use objetos::{ClasseDoTraco, Traco, simbolo_planta};
 
 type P2 = [f64; 2];
 
 fn todas_as_receitas() -> Vec<ObjetoParametrico> {
-    objetos::familias()
+    objetos::todas_as_familias()
         .iter()
         .flat_map(objetos::variantes)
         .map(|t| objetos::padrao(&t))
@@ -73,9 +74,33 @@ fn ordenados(mut v: Vec<P2>) -> Vec<P2> {
     v
 }
 
+/// As peças de contorno retangular (L × P): os eletrodomésticos, a pia, a cuba embutida e o box reto. As
+/// outras (redondas e de forma própria) desenham o contorno da forma delas (PR 7, I7).
+fn de_contorno_retangular(tipo: &TipoParametrico) -> bool {
+    !matches!(
+        tipo,
+        TipoParametrico::Bacia { .. }
+            | TipoParametrico::CubaDeBanheiro {
+                forma: FormaDaCuba::ApoioRedonda | FormaDaCuba::ApoioRetangular,
+            }
+            | TipoParametrico::Lavatorio { .. }
+            | TipoParametrico::Torneira { .. }
+            | TipoParametrico::Chuveiro { .. }
+            | TipoParametrico::BoxDeVidro { de_canto: true }
+            | TipoParametrico::Banheira { .. }
+            | TipoParametrico::PiaDeCozinha { .. }
+            | TipoParametrico::CubaDeBanheiro {
+                forma: FormaDaCuba::Embutir,
+            }
+    )
+}
+
 #[test]
 fn contorno_e_o_retangulo_exato_em_todas_as_variantes() {
-    for r in todas_as_receitas() {
+    for r in todas_as_receitas()
+        .into_iter()
+        .filter(|r| de_contorno_retangular(&r.tipo))
+    {
         let simbolo = simbolo_planta(&r);
         let [l, p, _] = r.medida_mm;
         let (hl, hp) = (l / 2.0, p / 2.0);
@@ -102,6 +127,29 @@ fn contorno_e_o_retangulo_exato_em_todas_as_variantes() {
             };
             assert_eq!(classe, ClasseDoTraco::Detalhe, "{:?}", r.tipo);
         }
+    }
+}
+
+#[test]
+fn as_loucas_de_forma_propria_tem_contorno_de_forma_real() {
+    // I7: as que não são retangulares desenham um contorno (Contorno) que não é o retângulo L × P.
+    for r in todas_as_receitas()
+        .into_iter()
+        .filter(|r| !de_contorno_retangular(&r.tipo))
+    {
+        let tem_contorno = simbolo_planta(&r).iter().any(|t| {
+            matches!(
+                t,
+                Traco::Polilinha {
+                    classe: ClasseDoTraco::Contorno,
+                    ..
+                } | Traco::Circulo {
+                    classe: ClasseDoTraco::Contorno,
+                    ..
+                }
+            )
+        });
+        assert!(tem_contorno, "{:?}: falta o contorno da forma", r.tipo);
     }
 }
 
@@ -295,4 +343,135 @@ fn acabamento_nao_muda_o_simbolo() {
         ..a
     };
     assert_eq!(simbolo_planta(&a), simbolo_planta(&b));
+}
+
+#[test]
+fn box_de_canto_no_simbolo_fica_na_frente_e_a_esquerda_como_no_3d() {
+    // Menor 3: o L do box é o do 3D, com o canto no cruzamento do vidro da lateral (à esquerda) com o
+    // vidro da frente, e as duas pernas para a direita e para trás. Espelhado para a direita, falha.
+    let r = objetos::padrao(&TipoParametrico::BoxDeVidro { de_canto: true });
+    let cena = objetos::gerar(&r).unwrap();
+    let lateral = centros_do_3d(&cena, "Vidro da lateral");
+    let frente = centros_do_3d(&cena, "Vidro fixo da frente");
+    let l = simbolo_planta(&r)
+        .iter()
+        .find_map(|t| match t {
+            Traco::Polilinha {
+                pontos,
+                fechada: false,
+                classe: ClasseDoTraco::Contorno,
+            } if pontos.len() == 3 => Some(pontos.clone()),
+            _ => None,
+        })
+        .expect("o L de contorno do box");
+    let canto = l[1];
+    assert!(
+        (canto[0] - lateral[0][0]).abs() < 1.0,
+        "canto {canto:?}, vidro da lateral em x {}",
+        lateral[0][0]
+    );
+    assert!(
+        (canto[1] - frente[0][1]).abs() < 1.0,
+        "canto {canto:?}, vidro da frente em y {}",
+        frente[0][1]
+    );
+    assert!(l[2][0] > canto[0], "a perna da frente vai para a direita");
+    assert!(l[0][1] > canto[1], "a perna da lateral vai para trás");
+}
+
+#[test]
+fn bacia_com_caixa_desenha_a_caixa_acoplada_no_fundo_do_simbolo() {
+    // Menor 3: o retângulo da caixa, de um lado ao outro, do fim do vaso (180 mm antes da parede) até a
+    // parede, é contorno no símbolo. Sem ele, falha.
+    let r = objetos::padrao(&TipoParametrico::Bacia { com_caixa: true });
+    let (hl, hp) = (r.medida_mm[0] / 2.0, r.medida_mm[1] / 2.0);
+    let fim = hp - 180.0;
+    let achou = simbolo_planta(&r).iter().any(|t| match t {
+        Traco::Polilinha {
+            pontos,
+            fechada: true,
+            classe: ClasseDoTraco::Contorno,
+        } if pontos.len() == 4 => {
+            let xs: Vec<f64> = pontos.iter().map(|p| p[0]).collect();
+            let ys: Vec<f64> = pontos.iter().map(|p| p[1]).collect();
+            let (x0, x1) = (
+                xs.iter().cloned().fold(f64::INFINITY, f64::min),
+                xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+            );
+            let (y0, y1) = (
+                ys.iter().cloned().fold(f64::INFINITY, f64::min),
+                ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+            );
+            (x0 + hl).abs() < 1e-9
+                && (x1 - hl).abs() < 1e-9
+                && (y0 - fim).abs() < 1e-9
+                && (y1 - hp).abs() < 1e-9
+        }
+        _ => false,
+    });
+    assert!(achou, "o retângulo da caixa, de −hl a hl e de {fim} a {hp}");
+}
+
+#[test]
+fn bacia_tem_o_corpo_traseiro_no_contorno_do_simbolo_nas_duas() {
+    // Menor 1: o contorno da bacia é a planta em D do 3D, com os dois cantos de trás na parede, nas
+    // duas bacias. Só a elipse do vaso deixa esses cantos de fora (falha).
+    for com_caixa in [true, false] {
+        let r = objetos::padrao(&TipoParametrico::Bacia { com_caixa });
+        let (hl, hp) = (r.medida_mm[0] / 2.0, r.medida_mm[1] / 2.0);
+        let contorno = simbolo_planta(&r)
+            .iter()
+            .find_map(|t| match t {
+                Traco::Polilinha {
+                    pontos,
+                    fechada: true,
+                    classe: ClasseDoTraco::Contorno,
+                } if pontos.len() > 4 => Some(pontos.clone()),
+                _ => None,
+            })
+            .expect("o contorno da bacia");
+        for canto in [[-hl, hp], [hl, hp]] {
+            assert!(
+                contorno
+                    .iter()
+                    .any(|p| (p[0] - canto[0]).abs() < 1e-9 && (p[1] - canto[1]).abs() < 1e-9),
+                "com_caixa={com_caixa}: o contorno não passa pelo canto {canto:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn chuveiro_de_parede_desenha_a_placa_na_parede() {
+    // Menor 2: o braço chega à placa de 80 × 20, encostada na parede, como no 3D. Sem a placa, falha.
+    let r = objetos::padrao(&TipoParametrico::Chuveiro { de_parede: true });
+    let hp = r.medida_mm[1] / 2.0;
+    let achou = simbolo_planta(&r).iter().any(|t| match t {
+        Traco::Polilinha {
+            pontos,
+            fechada: true,
+            classe: ClasseDoTraco::Contorno,
+        } if pontos.len() == 4 => {
+            let x0 = pontos.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+            let x1 = pontos
+                .iter()
+                .map(|p| p[0])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let y0 = pontos.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+            let y1 = pontos
+                .iter()
+                .map(|p| p[1])
+                .fold(f64::NEG_INFINITY, f64::max);
+            (x0 + 40.0).abs() < 1e-9
+                && (x1 - 40.0).abs() < 1e-9
+                && (y0 - (hp - 20.0)).abs() < 1e-9
+                && (y1 - hp).abs() < 1e-9
+        }
+        _ => false,
+    });
+    assert!(
+        achou,
+        "a placa de 80 × 20 encostada na parede (y de {} a {hp})",
+        hp - 20.0
+    );
 }

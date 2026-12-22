@@ -1,0 +1,29 @@
+{{! Modelo do cargo-about 0.9.3 (configurado em about.toml). Usado pelo scripts/licencas/gerar.py. Três chaves = texto sem escapar. Endereço e autores só saem quando o pacote os traz. }}
+Resumo por licença:
+{{#each overview}}
+- {{{name}}} ({{{id}}}): {{{count}}} biblioteca(s)
+{{/each}}
+{{#each licenses}}
+
+================================================================================
+Licença: {{{name}}} ({{{id}}})
+
+Bibliotecas que usam esta licença:
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}
+{{#if crate.repository}}
+  Endereço: {{{crate.repository}}}
+{{else}}
+{{#if crate.homepage}}
+  Endereço: {{{crate.homepage}}}
+{{/if}}
+{{/if}}
+{{#if crate.authors}}
+  Autores: {{#each crate.authors}}{{{this}}}{{#unless @last}}; {{/unless}}{{/each}}
+{{/if}}
+{{/each}}
+
+Texto da licença:
+
+{{{text}}}
+{{/each}}

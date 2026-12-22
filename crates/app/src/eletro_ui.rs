@@ -8,8 +8,8 @@
 
 use editor::{Item, Sessao};
 use modelo::{
-    AberturaDaLavadora, AcabamentoDoObjeto, Ambiente, Id, ObjetoMalha, ObjetoParametrico,
-    PortasDaGeladeira, TipoParametrico,
+    AberturaDaLavadora, AcabamentoDoObjeto, Ambiente, FormaDaCuba, Id, MontagemDaTorneira,
+    ObjetoMalha, ObjetoParametrico, PortasDaGeladeira, TipoParametrico,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -24,16 +24,40 @@ pub const CAMPO_FOLGA_LARGURA: usize = 3;
 pub const CAMPO_FOLGA_ALTURA: usize = 4;
 pub const CAMPO_FOLGA_PROFUNDIDADE: usize = 5;
 
-/// Os acabamentos, na ordem da lista da tela.
-pub const ACABAMENTOS: [(&str, AcabamentoDoObjeto); 3] = [
-    ("Inox", AcabamentoDoObjeto::Inox),
-    ("Branco", AcabamentoDoObjeto::Branco),
-    ("Preto", AcabamentoDoObjeto::Preto),
-];
+/// O nome de cada acabamento na lista da tela.
+pub fn nome_do_acabamento(acabamento: AcabamentoDoObjeto) -> &'static str {
+    match acabamento {
+        AcabamentoDoObjeto::Inox => "Inox",
+        AcabamentoDoObjeto::Branco => "Branco",
+        AcabamentoDoObjeto::Preto => "Preto",
+        AcabamentoDoObjeto::Cromado => "Cromado",
+    }
+}
 
-/// O nome de cada família (tipo) na lista. A ordem é a de `objetos::familias()`.
+/// Os acabamentos da lista da tela para o tipo (os três do eletrodoméstico, sem tipo escolhido).
+fn acabamentos_da_tela(tipo: Option<&TipoParametrico>) -> Vec<AcabamentoDoObjeto> {
+    match tipo {
+        Some(t) => objetos::acabamentos_do_tipo(t).to_vec(),
+        None => vec![
+            AcabamentoDoObjeto::Inox,
+            AcabamentoDoObjeto::Branco,
+            AcabamentoDoObjeto::Preto,
+        ],
+    }
+}
+
+/// O nome de cada família (tipo) na lista. A ordem é a de `objetos::familias()` (ou a de
+/// `objetos::familias_de_loucas()` no diálogo de louças e metais).
 pub fn nome_da_familia(tipo: &TipoParametrico) -> &'static str {
     match tipo {
+        TipoParametrico::Bacia { .. } => "Bacia sanitária",
+        TipoParametrico::CubaDeBanheiro { .. } => "Cuba de banheiro",
+        TipoParametrico::Lavatorio { .. } => "Lavatório",
+        TipoParametrico::PiaDeCozinha { .. } => "Pia de cozinha",
+        TipoParametrico::Torneira { .. } => "Torneira",
+        TipoParametrico::Chuveiro { .. } => "Chuveiro",
+        TipoParametrico::BoxDeVidro { .. } => "Box de vidro",
+        TipoParametrico::Banheira { .. } => "Banheira",
         TipoParametrico::Geladeira { .. } => "Geladeira",
         TipoParametrico::Fogao { .. } => "Fogão",
         TipoParametrico::Cooktop { .. } => "Cooktop",
@@ -89,6 +113,58 @@ pub fn nome_da_variante(tipo: &TipoParametrico) -> String {
                 "Com pé".into()
             } else {
                 "Na parede".into()
+            }
+        }
+        TipoParametrico::Bacia { com_caixa } => {
+            if *com_caixa {
+                "Caixa acoplada".into()
+            } else {
+                "Convencional".into()
+            }
+        }
+        TipoParametrico::CubaDeBanheiro { forma } => match forma {
+            FormaDaCuba::ApoioRedonda => "De apoio, redonda".into(),
+            FormaDaCuba::ApoioRetangular => "De apoio, retangular".into(),
+            FormaDaCuba::Embutir => "De embutir".into(),
+        },
+        TipoParametrico::Lavatorio { com_coluna } => {
+            if *com_coluna {
+                "Com coluna".into()
+            } else {
+                "Suspenso".into()
+            }
+        }
+        TipoParametrico::PiaDeCozinha { duas_cubas } => {
+            if *duas_cubas {
+                "Duas cubas".into()
+            } else {
+                "Uma cuba".into()
+            }
+        }
+        TipoParametrico::Torneira { montagem } => match montagem {
+            MontagemDaTorneira::BancadaBaixa => "Bancada baixa".into(),
+            MontagemDaTorneira::BancadaAlta => "Bancada alta".into(),
+            MontagemDaTorneira::Parede => "Na parede".into(),
+        },
+        TipoParametrico::Chuveiro { de_parede } => {
+            if *de_parede {
+                "De parede".into()
+            } else {
+                "De teto".into()
+            }
+        }
+        TipoParametrico::BoxDeVidro { de_canto } => {
+            if *de_canto {
+                "De canto".into()
+            } else {
+                "Reto".into()
+            }
+        }
+        TipoParametrico::Banheira { de_embutir } => {
+            if *de_embutir {
+                "De embutir".into()
+            } else {
+                "Solta".into()
             }
         }
         TipoParametrico::Forno
@@ -318,9 +394,13 @@ pub fn receita_da_nova_variante(
 ) -> ObjetoParametrico {
     let antiga = objetos::padrao(&atual.tipo);
     let nova = objetos::padrao(&tipo);
+    let limites = objetos::limites(&tipo);
     let mut r = ObjetoParametrico { tipo, ..*atual };
-    for k in 0..3 {
-        if atual.medida_mm[k] == antiga.medida_mm[k] {
+    for (k, faixa) in limites.iter().enumerate() {
+        // Uma medida que não cabe na faixa da variante nova passa ao típico dela (I5): sem isso a troca
+        // recusava a própria bacia, com a medida que a antiga aceitava e a nova não.
+        let fora_da_faixa = !(faixa[0]..=faixa[1]).contains(&atual.medida_mm[k]);
+        if fora_da_faixa || atual.medida_mm[k] == antiga.medida_mm[k] {
             r.medida_mm[k] = nova.medida_mm[k];
         }
         if atual.folga_mm[k] == antiga.folga_mm[k] {
@@ -344,12 +424,13 @@ fn campo_editavel(tipo: &TipoParametrico, campo: usize) -> bool {
 #[derive(Clone, Debug, Default)]
 pub struct EstadoDoEletro {
     pub aberta: bool,
+    /// O diálogo é o de louças e metais ("Inserir louça ou metal"): as famílias são as de louças.
+    pub loucas: bool,
     familia: usize,
     variante: usize,
-    acabamento: usize,
-    /// A pessoa escolheu o acabamento no diálogo: a troca de família o mantém (M5). Abrir o diálogo
-    /// de novo volta ao típico da família.
-    acabamento_escolhido: bool,
+    /// O acabamento que a pessoa escolheu no diálogo: a troca de família o mantém se a lista da nova
+    /// família o tiver (M5). Abrir o diálogo de novo volta ao típico da família.
+    acabamento_escolhido: Option<AcabamentoDoObjeto>,
     campos: [String; 6],
     /// Os campos que a pessoa digitou desde a última troca de família. Um campo digitado fica
     /// quando a variante muda, mesmo que o texto seja igual ao típico da variante antiga.
@@ -357,6 +438,8 @@ pub struct EstadoDoEletro {
     erro: String,
     /// A recusa da última alteração pela bandeja (vazia quando a última deu certo).
     pub erro_da_bandeja: String,
+    /// O objeto a que a recusa se refere: ao selecionar outro, a recusa some (M6).
+    pub erro_do_objeto: Option<Id<ObjetoMalha>>,
     /// Sobe a cada espelho da bandeja: os campos da bandeja voltam ao valor do objeto.
     pub versao: i32,
     /// Sobe quando os campos do diálogo são repostos (ou trocados por uma variante): o campo
@@ -365,21 +448,67 @@ pub struct EstadoDoEletro {
 }
 
 impl EstadoDoEletro {
-    /// As variantes da família `familia` (vazio se o índice não existe).
-    pub fn variantes_da_familia(familia: usize) -> Vec<TipoParametrico> {
-        objetos::familias()
+    /// As famílias do diálogo: as de eletrodomésticos, ou as de louças e metais.
+    fn familias_do_dialogo(loucas: bool) -> Vec<TipoParametrico> {
+        if loucas {
+            objetos::familias_de_loucas()
+        } else {
+            objetos::familias()
+        }
+    }
+
+    /// As variantes da família `familia` de um diálogo (vazio se o índice não existe).
+    fn variantes_do_dialogo(loucas: bool, familia: usize) -> Vec<TipoParametrico> {
+        Self::familias_do_dialogo(loucas)
             .get(familia)
             .map(objetos::variantes)
             .unwrap_or_default()
     }
 
-    /// Abre o diálogo com a primeira família e a primeira variante, com as medidas típicas.
+    /// As variantes da família escolhida no diálogo aberto.
+    fn variantes(&self) -> Vec<TipoParametrico> {
+        Self::variantes_do_dialogo(self.loucas, self.familia)
+    }
+
+    /// O tipo da variante escolhida no diálogo, se há.
+    fn tipo_escolhido(&self) -> Option<TipoParametrico> {
+        self.variantes().get(self.variante).copied()
+    }
+
+    /// O acabamento que vale para o tipo: o escolhido, se a lista do tipo o tem; senão o típico.
+    fn acabamento_efetivo(&self, tipo: &TipoParametrico) -> AcabamentoDoObjeto {
+        match self.acabamento_escolhido {
+            Some(a) if objetos::acabamentos_do_tipo(tipo).contains(&a) => a,
+            _ => objetos::acabamento_padrao(tipo),
+        }
+    }
+
+    /// O título do diálogo na tela.
+    pub fn titulo(&self) -> &'static str {
+        if self.loucas {
+            "Inserir louça ou metal"
+        } else {
+            "Inserir eletrodoméstico"
+        }
+    }
+
+    /// Abre o diálogo "Inserir eletrodoméstico" com a primeira família e a primeira variante, com as
+    /// medidas típicas.
     pub fn abrir(&mut self) {
+        self.abrir_do_dialogo(false);
+    }
+
+    /// Abre o diálogo "Inserir louça ou metal" (o mesmo, filtrado pelo grupo de louças e metais).
+    pub fn abrir_loucas(&mut self) {
+        self.abrir_do_dialogo(true);
+    }
+
+    fn abrir_do_dialogo(&mut self, loucas: bool) {
         self.aberta = true;
+        self.loucas = loucas;
         self.familia = 0;
         self.variante = 0;
-        self.acabamento = 0;
-        self.acabamento_escolhido = false;
+        self.acabamento_escolhido = None;
         self.erro = String::new();
         self.repor_medidas();
     }
@@ -390,7 +519,7 @@ impl EstadoDoEletro {
     }
 
     pub fn escolher_familia(&mut self, familia: usize) {
-        if familia < objetos::familias().len() {
+        if familia < Self::familias_do_dialogo(self.loucas).len() {
             self.familia = familia;
             self.variante = 0;
             self.erro = String::new();
@@ -401,7 +530,7 @@ impl EstadoDoEletro {
     /// Troca a variante: só troca o campo que ainda era o valor típico da variante antiga e que a
     /// pessoa não digitou; o que ela digitou fica, mesmo que seja igual ao típico.
     pub fn escolher_variante(&mut self, variante: usize) {
-        let variantes = Self::variantes_da_familia(self.familia);
+        let variantes = self.variantes();
         if let Some(nova) = variantes.get(variante).copied() {
             let antigos = variantes
                 .get(self.variante)
@@ -416,14 +545,30 @@ impl EstadoDoEletro {
                     }
                 }
             }
+            // A medida digitada que não cabe na faixa da variante nova passa ao típico dela (I5); as outras ficam.
+            let limites = objetos::limites(&nova);
+            for c in [CAMPO_LARGURA, CAMPO_ALTURA, CAMPO_PROFUNDIDADE] {
+                let eixo = eixo_do_campo(c);
+                let cabe = ler_mm(&self.campos[c], rotulo_do_campo(c))
+                    .map(|v| (limites[eixo][0]..=limites[eixo][1]).contains(&v))
+                    .unwrap_or(true);
+                if !cabe {
+                    // O típico reposto não é digitado: volta a ser do típico (menor 5, terceira rodada).
+                    self.campos[c] = tipicos[c].clone();
+                    self.mexido[c] = false;
+                }
+            }
             self.versao_do_dialogo = self.versao_do_dialogo.wrapping_add(1);
         }
     }
 
+    /// Escolhe o acabamento pela posição na lista do tipo escolhido.
     pub fn escolher_acabamento(&mut self, acabamento: usize) {
-        if acabamento < ACABAMENTOS.len() {
-            self.acabamento = acabamento;
-            self.acabamento_escolhido = true;
+        if let Some(a) = self
+            .tipo_escolhido()
+            .and_then(|tipo| objetos::acabamentos_do_tipo(&tipo).get(acabamento).copied())
+        {
+            self.acabamento_escolhido = Some(a);
         }
     }
 
@@ -446,26 +591,17 @@ impl EstadoDoEletro {
 
     /// A receita do diálogo, ou a mensagem do campo que não vale.
     pub fn receita(&self) -> Result<ObjetoParametrico, String> {
-        let variantes = Self::variantes_da_familia(self.familia);
-        let tipo = variantes
-            .get(self.variante)
-            .copied()
+        let tipo = self
+            .tipo_escolhido()
             .ok_or_else(|| "escolha uma variante".to_owned())?;
-        receita_dos_campos(tipo, &self.campos, ACABAMENTOS[self.acabamento].1)
+        receita_dos_campos(tipo, &self.campos, self.acabamento_efetivo(&tipo))
     }
 
     /// Repõe medidas e folgas típicas da variante escolhida (e limpa o erro do campo antigo). Tira
     /// a marca de digitado: a família nova começa só com os típicos.
     fn repor_medidas(&mut self) {
-        let variantes = Self::variantes_da_familia(self.familia);
-        if let Some(tipo) = variantes.get(self.variante) {
-            let padrao = objetos::padrao(tipo);
-            self.campos = campos_da_receita(&padrao);
-            // A família nova traz o acabamento típico dela (a televisão é preta; a lavanderia, branca),
-            // salvo o que a pessoa escolheu (M5).
-            if !self.acabamento_escolhido {
-                self.acabamento = indice_do_acabamento(objetos::acabamento_padrao(tipo));
-            }
+        if let Some(tipo) = self.tipo_escolhido() {
+            self.campos = campos_da_receita(&objetos::padrao(&tipo));
         }
         self.mexido = [false; 6];
         self.versao_do_dialogo = self.versao_do_dialogo.wrapping_add(1);
@@ -473,8 +609,7 @@ impl EstadoDoEletro {
 
     /// Os textos da tela para o diálogo: (rótulo, valor, editável) de cada um dos seis campos.
     pub fn campos_da_tela(&self) -> Vec<(&'static str, String, bool)> {
-        let variantes = Self::variantes_da_familia(self.familia);
-        let tipo = variantes.get(self.variante).copied();
+        let tipo = self.tipo_escolhido();
         (0..6)
             .map(|c| {
                 let editavel = tipo.is_none_or(|t| campo_editavel(&t, c));
@@ -488,25 +623,28 @@ impl EstadoDoEletro {
     pub fn nicho_da_tela(&self) -> String {
         match self.receita() {
             Ok(r) => linha_do_nicho(&r),
-            Err(_) => {
-                let tipo = Self::variantes_da_familia(self.familia)
-                    .get(self.variante)
-                    .copied();
-                match tipo {
-                    Some(t) => format!("{}: confira as medidas", objetos::rotulo_do_nicho(&t)),
-                    None => String::new(),
-                }
-            }
+            Err(_) => match self.tipo_escolhido() {
+                Some(t) => format!("{}: confira as medidas", objetos::rotulo_do_nicho(&t)),
+                None => String::new(),
+            },
         }
     }
 }
 
+/// Os acabamentos que a lista da bandeja oferece para a receita: os do tipo e, se faltar, o da própria
+/// receita (um arquivo que trouxe outro acabamento, como o inox de tanque ou um cromado de forno). O
+/// arquivo não muda: a lista só mostra o que o objeto já tem (I6).
+fn acabamentos_da_bandeja(receita: &ObjetoParametrico) -> Vec<AcabamentoDoObjeto> {
+    let mut lista = objetos::acabamentos_do_tipo(&receita.tipo).to_vec();
+    if !lista.contains(&receita.acabamento) {
+        lista.push(receita.acabamento);
+    }
+    lista
+}
+
 /// A posição do acabamento na lista da tela (0 se não estiver nela).
-fn indice_do_acabamento(acabamento: AcabamentoDoObjeto) -> usize {
-    ACABAMENTOS
-        .iter()
-        .position(|a| a.1 == acabamento)
-        .unwrap_or(0)
+fn posicao_do_acabamento(lista: &[AcabamentoDoObjeto], acabamento: AcabamentoDoObjeto) -> i32 {
+    lista.iter().position(|a| *a == acabamento).unwrap_or(0) as i32
 }
 
 /// O eletrodoméstico selecionado (um único item, que é uma decoração com receita), se há um.
@@ -519,17 +657,20 @@ fn selecionado(s: &Sessao) -> Option<(Id<ObjetoMalha>, ObjetoParametrico)> {
     s.objeto_parametrico(id).map(|r| (id, r))
 }
 
-/// A família e a variante de uma receita: a família que contém o tipo e a posição dele na lista.
-fn familia_e_variante(tipo: &TipoParametrico) -> (usize, usize) {
-    for (f, _) in objetos::familias().iter().enumerate() {
-        if let Some(v) = EstadoDoEletro::variantes_da_familia(f)
-            .iter()
-            .position(|t| t == tipo)
-        {
-            return (f, v);
-        }
+/// As variantes da família do tipo (na ordem da tela) e a posição do tipo nelas.
+fn variantes_e_posicao(tipo: &TipoParametrico) -> (Vec<TipoParametrico>, usize) {
+    let variantes = objetos::variantes(tipo);
+    let posicao = variantes.iter().position(|t| t == tipo).unwrap_or(0);
+    (variantes, posicao)
+}
+
+/// O título da bandeja: louças e metais têm o seu; os eletrodomésticos, o deles.
+fn titulo_da_bandeja(tipo: &TipoParametrico) -> &'static str {
+    if objetos::grupo(tipo) == objetos::Grupo::Loucas {
+        "Louça e metal"
+    } else {
+        "Eletrodoméstico"
     }
-    (0, 0)
 }
 
 /// Aplica um campo da bandeja (Enter num campo): a receita nova vai para a sessão, num passo de
@@ -545,8 +686,8 @@ fn aplicar_campo_da_bandeja(s: &mut Sessao, campo: usize, texto: &str) -> Result
 /// [`receita_da_nova_variante`], com o limite do valor digitado igual ao típico).
 fn escolher_variante_da_bandeja(s: &mut Sessao, variante: usize) -> Result<(), String> {
     let (id, atual) = selecionado(s).ok_or("selecione o eletrodoméstico")?;
-    let (familia, _) = familia_e_variante(&atual.tipo);
-    let tipo = EstadoDoEletro::variantes_da_familia(familia)
+    let (variantes, _) = variantes_e_posicao(&atual.tipo);
+    let tipo = variantes
         .get(variante)
         .copied()
         .ok_or("variante fora da lista")?;
@@ -593,9 +734,9 @@ fn escolher_ambiente_da_bandeja(s: &mut Sessao, indice: usize) -> Result<(), Str
 
 fn escolher_acabamento_da_bandeja(s: &mut Sessao, acabamento: usize) -> Result<(), String> {
     let (id, atual) = selecionado(s).ok_or("selecione o eletrodoméstico")?;
-    let acabamento = ACABAMENTOS
+    let acabamento = acabamentos_da_bandeja(&atual)
         .get(acabamento)
-        .map(|a| a.1)
+        .copied()
         .ok_or("acabamento fora da lista")?;
     if acabamento == atual.acabamento {
         return Ok(());
@@ -606,6 +747,15 @@ fn escolher_acabamento_da_bandeja(s: &mut Sessao, acabamento: usize) -> Result<(
     };
     s.alterar_objeto_parametrico(id, nova)
         .map_err(|e| e.to_string())
+}
+
+fn modelo_de_acabamentos(lista: &[AcabamentoDoObjeto]) -> ModelRc<SharedString> {
+    modelo_de_texto(
+        lista
+            .iter()
+            .map(|a| nome_do_acabamento(*a).to_owned())
+            .collect(),
+    )
 }
 
 fn modelo_de_texto(itens: Vec<String>) -> ModelRc<SharedString> {
@@ -637,24 +787,27 @@ pub fn espelhar(app: &Janela, e: &EstadoDoEletro) {
     if !e.aberta {
         return;
     }
+    ui.set_titulo(e.titulo().into());
     ui.set_familias(modelo_de_texto(
-        objetos::familias()
+        EstadoDoEletro::familias_do_dialogo(e.loucas)
             .iter()
             .map(|t| nome_da_familia(t).to_owned())
             .collect(),
     ));
     ui.set_familia(e.familia as i32);
+    let variantes = e.variantes();
     ui.set_variantes(modelo_de_texto(
-        EstadoDoEletro::variantes_da_familia(e.familia)
-            .iter()
-            .map(nome_da_variante)
-            .collect(),
+        variantes.iter().map(nome_da_variante).collect(),
     ));
     ui.set_variante(e.variante as i32);
-    ui.set_acabamentos(modelo_de_texto(
-        ACABAMENTOS.iter().map(|a| a.0.to_owned()).collect(),
-    ));
-    ui.set_acabamento(e.acabamento as i32);
+    let tipo = e.tipo_escolhido();
+    let lista = acabamentos_da_tela(tipo.as_ref());
+    let acabamento = tipo
+        .as_ref()
+        .map(|t| e.acabamento_efetivo(t))
+        .unwrap_or(AcabamentoDoObjeto::Inox);
+    ui.set_acabamentos(modelo_de_acabamentos(&lista));
+    ui.set_acabamento(posicao_do_acabamento(&lista, acabamento));
     ui.set_campos(campos_para_tela(e.campos_da_tela()));
     ui.set_nicho(e.nicho_da_tela().into());
     ui.set_erro(e.erro().into());
@@ -668,23 +821,18 @@ pub fn espelhar_bandeja(app: &Janela, s: &Sessao, e: &mut EstadoDoEletro) {
     ui.set_versao(e.versao);
     match selecionado(s) {
         Some((id_selecionado, receita)) => {
-            let (familia, variante) = familia_e_variante(&receita.tipo);
-            let variantes = EstadoDoEletro::variantes_da_familia(familia);
+            prender_erro_ao_objeto(e, Some(id_selecionado));
+            let (variantes, variante) = variantes_e_posicao(&receita.tipo);
             let campos = campos_da_receita(&receita);
+            let acabamentos = acabamentos_da_bandeja(&receita);
             ui.set_bandeja_ativa(true);
-            ui.set_acabamentos(modelo_de_texto(
-                ACABAMENTOS.iter().map(|a| a.0.to_owned()).collect(),
-            ));
+            ui.set_bandeja_titulo(titulo_da_bandeja(&receita.tipo).into());
+            ui.set_bandeja_acabamentos(modelo_de_acabamentos(&acabamentos));
             ui.set_bandeja_variantes(modelo_de_texto(
                 variantes.iter().map(nome_da_variante).collect(),
             ));
             ui.set_bandeja_variante(variante as i32);
-            ui.set_bandeja_acabamento(
-                ACABAMENTOS
-                    .iter()
-                    .position(|a| a.1 == receita.acabamento)
-                    .unwrap_or(0) as i32,
-            );
+            ui.set_bandeja_acabamento(posicao_do_acabamento(&acabamentos, receita.acabamento));
             ui.set_bandeja_campos(campos_para_tela(
                 (0..6)
                     .map(|c| {
@@ -714,6 +862,7 @@ pub fn espelhar_bandeja(app: &Janela, s: &Sessao, e: &mut EstadoDoEletro) {
             ui.set_bandeja_erro(e.erro_da_bandeja.as_str().into());
         }
         None => {
+            prender_erro_ao_objeto(e, None);
             ui.set_bandeja_ativa(false);
             e.erro_da_bandeja.clear();
             ui.set_bandeja_erro("".into());
@@ -747,6 +896,10 @@ pub fn ligar(ctx: &Ctx) {
     {
         let ctx = ctx.clone();
         ui.on_abrir(move || mudar(&ctx, |e| e.eletro.abrir()));
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_abrir_loucas(move || mudar(&ctx, |e| e.eletro.abrir_loucas()));
     }
     {
         let ctx = ctx.clone();
@@ -850,7 +1003,8 @@ pub fn ligar(ctx: &Ctx) {
 
 /// Só em compilações de teste: `AXIORDOS_TESTE_ELETRO=dialogo` abre o diálogo "Inserir
 /// eletrodoméstico" e `bandeja` insere um fogão de quatro bocas na obra (fica selecionado, e a
-/// bandeja mostra a receita). Para as capturas sob Xvfb.
+/// bandeja mostra a receita). `cena-loucas` põe bacia, box, pia, torneira e chuveiro na planta.
+/// Para as capturas sob Xvfb.
 #[cfg(debug_assertions)]
 pub fn gancho_de_teste(app: &Janela, e: &mut Estado, modo: &str) {
     match modo {
@@ -858,19 +1012,73 @@ pub fn gancho_de_teste(app: &Janela, e: &mut Estado, modo: &str) {
             e.eletro.abrir();
             espelhar(app, &e.eletro);
         }
+        "dialogo-loucas" => {
+            e.eletro.abrir_loucas();
+            espelhar(app, &e.eletro);
+        }
         "bandeja" => {
             let fogao = objetos::padrao(&TipoParametrico::Fogao { bocas: 4 });
             let _ = e.projeto.sessao.inserir_objeto_parametrico(fogao, None);
+        }
+        "bandeja-loucas" => {
+            let bacia = objetos::padrao(&TipoParametrico::Bacia { com_caixa: true });
+            let _ = e.projeto.sessao.inserir_objeto_parametrico(bacia, None);
+        }
+        "cena-loucas" => {
+            // Bacia, box, pia, torneira e chuveiro na planta, para a captura de 1366x768.
+            use modelo::PontoPlanta;
+            let cena = [
+                (TipoParametrico::Bacia { com_caixa: true }, 1200.0, 1500.0),
+                (
+                    TipoParametrico::BoxDeVidro { de_canto: false },
+                    2100.0,
+                    1500.0,
+                ),
+                (
+                    TipoParametrico::PiaDeCozinha { duas_cubas: false },
+                    1200.0,
+                    2300.0,
+                ),
+                (
+                    TipoParametrico::Torneira {
+                        montagem: modelo::MontagemDaTorneira::BancadaBaixa,
+                    },
+                    1600.0,
+                    2700.0,
+                ),
+                (
+                    TipoParametrico::Chuveiro { de_parede: true },
+                    3300.0,
+                    2200.0,
+                ),
+            ];
+            for (tipo, x, y) in cena {
+                let receita = objetos::padrao(&tipo);
+                let _ = e
+                    .projeto
+                    .sessao
+                    .inserir_objeto_parametrico(receita, Some(PontoPlanta { x, y }));
+            }
         }
         _ => {}
     }
 }
 
-/// Uma recusa da bandeja fica no painel; um acerto limpa a recusa e redesenha.
+/// Uma recusa da bandeja fica no painel; um acerto limpa a recusa e redesenha. A recusa é do objeto
+/// selecionado agora (M6).
 fn concluir_bandeja(app: &Janela, e: &mut Estado, resultado: Result<(), String>) {
+    e.eletro.erro_do_objeto = selecionado(&e.projeto.sessao).map(|(id, _)| id);
     e.eletro.erro_da_bandeja = resultado.err().unwrap_or_default();
     espelhar_bandeja(app, &e.projeto.sessao, &mut e.eletro);
     crate::redesenhar(app, e);
+}
+
+/// Some com a recusa quando a seleção muda para outro objeto: a mensagem da bacia não aparece no box (M6).
+fn prender_erro_ao_objeto(e: &mut EstadoDoEletro, atual: Option<Id<ObjetoMalha>>) {
+    if e.erro_do_objeto != atual {
+        e.erro_da_bandeja.clear();
+        e.erro_do_objeto = atual;
+    }
 }
 
 #[cfg(test)]
@@ -1044,12 +1252,12 @@ mod testes {
     #[test]
     fn folga_fora_da_faixa_e_eixo_sem_folga() {
         let mut campos = campos_da_receita(&duplex());
-        campos[CAMPO_FOLGA_PROFUNDIDADE] = "600".into();
+        campos[CAMPO_FOLGA_PROFUNDIDADE] = "601".into();
         let erro =
             receita_dos_campos(duplex().tipo, &campos, AcabamentoDoObjeto::Inox).unwrap_err();
         assert_eq!(
             erro,
-            "Folga da profundidade precisa estar entre -200 e 500 mm."
+            "Folga da profundidade precisa estar entre -200 e 600 mm."
         );
 
         // No fogão a folga da altura não se aplica: qualquer texto ali é ignorado.
@@ -1094,9 +1302,9 @@ mod testes {
 
     #[test]
     fn variantes_do_fogao_e_do_cooktop() {
-        let fogao = EstadoDoEletro::variantes_da_familia(1);
+        let fogao = EstadoDoEletro::variantes_do_dialogo(false, 1);
         assert_eq!(fogao.len(), 3);
-        let cooktop = EstadoDoEletro::variantes_da_familia(2);
+        let cooktop = EstadoDoEletro::variantes_do_dialogo(false, 2);
         assert_eq!(cooktop.len(), 6, "a gás e de indução");
         assert!(
             cooktop
@@ -1276,7 +1484,6 @@ mod testes {
                 "Lava-louças",
                 "Lavadora",
                 "Secadora",
-                "Tanque",
                 "Televisor",
                 "Ar-condicionado",
             ]
@@ -1284,9 +1491,12 @@ mod testes {
         let lavanderia = indice_da_familia(TipoParametrico::Secadora);
         assert_eq!(lavanderia, 8);
         assert_eq!(
-            EstadoDoEletro::variantes_da_familia(indice_da_familia(TipoParametrico::Lavadora {
-                abertura: AberturaDaLavadora::Frontal
-            }))
+            EstadoDoEletro::variantes_do_dialogo(
+                false,
+                indice_da_familia(TipoParametrico::Lavadora {
+                    abertura: AberturaDaLavadora::Frontal
+                })
+            )
             .iter()
             .map(nome_da_variante)
             .collect::<Vec<_>>(),
@@ -1419,20 +1629,225 @@ mod testes {
 
     #[test]
     fn campos_da_tela_marcam_a_folga_livre_dos_tipos_novos() {
+        // O tanque é de louças e metais: o diálogo dele é o outro.
         let mut e = EstadoDoEletro::default();
-        e.abrir();
-        e.escolher_familia(indice_da_familia(TipoParametrico::Tanque {
-            com_coluna: true,
-        }));
+        e.abrir_loucas();
+        let tanque = objetos::familias_de_loucas()
+            .iter()
+            .position(|f| *f == TipoParametrico::Tanque { com_coluna: true })
+            .expect("o tanque é família de louças");
+        e.escolher_familia(tanque);
         let campos = e.campos_da_tela();
         assert_eq!(campos[CAMPO_FOLGA_ALTURA].1, "livre");
         assert!(
             !campos[CAMPO_FOLGA_ALTURA].2,
             "a folga livre não é editável"
         );
+        let mut e = EstadoDoEletro::default();
+        e.abrir();
         e.escolher_familia(indice_da_familia(TipoParametrico::Televisor {
             com_pe: true,
         }));
         assert_eq!(e.campos_da_tela()[CAMPO_FOLGA_ALTURA].1, "100");
+    }
+
+    #[test]
+    fn dialogo_de_loucas_lista_so_as_familias_de_loucas_e_o_titulo_dele() {
+        let mut e = EstadoDoEletro::default();
+        e.abrir_loucas();
+        assert_eq!(e.titulo(), "Inserir louça ou metal");
+        let nomes: Vec<&str> = EstadoDoEletro::familias_do_dialogo(true)
+            .iter()
+            .map(nome_da_familia)
+            .collect();
+        assert!(nomes.contains(&"Tanque"));
+        assert!(nomes.contains(&"Torneira"));
+        assert!(!nomes.contains(&"Geladeira"));
+        // Abrir o eletrodoméstico de novo volta ao título e à lista dele.
+        e.fechar();
+        e.abrir();
+        assert_eq!(e.titulo(), "Inserir eletrodoméstico");
+        assert!(
+            !EstadoDoEletro::familias_do_dialogo(false)
+                .iter()
+                .any(|t| objetos::grupo(t) == objetos::Grupo::Loucas)
+        );
+    }
+
+    #[test]
+    fn acabamento_da_louca_segue_a_lista_do_tipo() {
+        // Bacia: branca ou preta. Torneira: cromada ou preta. A pia de cozinha é só de inox.
+        let mut e = EstadoDoEletro::default();
+        e.abrir_loucas();
+        let bacia = EstadoDoEletro::familias_do_dialogo(true)
+            .iter()
+            .position(|t| matches!(t, TipoParametrico::Bacia { .. }))
+            .unwrap();
+        e.escolher_familia(bacia);
+        assert_eq!(e.receita().unwrap().acabamento, AcabamentoDoObjeto::Branco);
+        e.escolher_acabamento(1);
+        assert_eq!(e.receita().unwrap().acabamento, AcabamentoDoObjeto::Preto);
+        let torneira = EstadoDoEletro::familias_do_dialogo(true)
+            .iter()
+            .position(|t| matches!(t, TipoParametrico::Torneira { .. }))
+            .unwrap();
+        e.escolher_familia(torneira);
+        // O preto da bacia segue na torneira (a lista dela tem o preto); o típico é o cromado.
+        assert_eq!(e.receita().unwrap().acabamento, AcabamentoDoObjeto::Preto);
+        e.escolher_acabamento(0);
+        assert_eq!(e.receita().unwrap().acabamento, AcabamentoDoObjeto::Cromado);
+        let pia = EstadoDoEletro::familias_do_dialogo(true)
+            .iter()
+            .position(|t| matches!(t, TipoParametrico::PiaDeCozinha { .. }))
+            .unwrap();
+        e.escolher_familia(pia);
+        assert_eq!(e.receita().unwrap().acabamento, AcabamentoDoObjeto::Inox);
+        assert_eq!(
+            acabamentos_da_tela(e.tipo_escolhido().as_ref()),
+            vec![AcabamentoDoObjeto::Inox]
+        );
+    }
+
+    #[test]
+    fn troca_de_variante_leva_a_medida_que_nao_cabe_ao_tipico() {
+        // I5: em toda troca entre variantes de uma família, a receita fica válida; a medida que não cabe
+        // na faixa nova passa ao típico dela.
+        for familia in objetos::todas_as_familias() {
+            let variantes = objetos::variantes(&familia);
+            for antiga in &variantes {
+                for nova in &variantes {
+                    let limites_da_antiga = objetos::limites(antiga);
+                    let mut atual = objetos::padrao(antiga);
+                    for (medida, faixa) in atual.medida_mm.iter_mut().zip(limites_da_antiga.iter())
+                    {
+                        *medida = faixa[1];
+                    }
+                    let troca = receita_da_nova_variante(&atual, *nova);
+                    assert!(
+                        troca.defeito().is_none(),
+                        "{antiga:?} -> {nova:?}: {:?}",
+                        troca.defeito()
+                    );
+                    let limites_da_nova = objetos::limites(nova);
+                    let tipico = objetos::padrao(nova);
+                    for (k, faixa) in limites_da_nova.iter().enumerate() {
+                        if !(faixa[0]..=faixa[1]).contains(&atual.medida_mm[k]) {
+                            assert_eq!(troca.medida_mm[k], tipico.medida_mm[k], "{nova:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn troca_de_variante_no_dialogo_leva_a_medida_que_nao_cabe() {
+        // A bacia com caixa aceita 780 de altura; a convencional, até 500. Ao trocar, o 780 digitado
+        // volta ao típico da convencional (400), e a receita continua válida.
+        let mut e = EstadoDoEletro::default();
+        e.abrir_loucas();
+        let bacia = EstadoDoEletro::familias_do_dialogo(true)
+            .iter()
+            .position(|t| matches!(t, TipoParametrico::Bacia { .. }))
+            .unwrap();
+        e.escolher_familia(bacia);
+        e.editar(CAMPO_ALTURA, "780");
+        assert!(e.receita().is_ok());
+        e.escolher_variante(1);
+        assert_eq!(e.campos_da_tela()[CAMPO_ALTURA].1, "400");
+        assert!(e.receita().is_ok(), "{:?}", e.receita());
+    }
+
+    #[test]
+    fn typico_reposto_na_troca_de_variante_nao_fica_marcado_como_digitado() {
+        // Menor 5 (terceira rodada): cuba redonda com 600 de profundidade digitada. Ao virar retangular, o 600
+        // não cabe e passa ao típico (380); ao voltar à redonda, o 380 não é digitado, então vira o típico da
+        // redonda (400), e não fica em 380.
+        let mut e = EstadoDoEletro::default();
+        e.abrir_loucas();
+        let cuba = EstadoDoEletro::familias_do_dialogo(true)
+            .iter()
+            .position(|t| matches!(t, TipoParametrico::CubaDeBanheiro { .. }))
+            .unwrap();
+        e.escolher_familia(cuba);
+        let variantes = e.variantes();
+        let posicao = |forma: modelo::FormaDaCuba| {
+            variantes
+                .iter()
+                .position(
+                    |t| matches!(t, TipoParametrico::CubaDeBanheiro { forma: f } if *f == forma),
+                )
+                .unwrap()
+        };
+        let (redonda, retangular) = (
+            posicao(modelo::FormaDaCuba::ApoioRedonda),
+            posicao(modelo::FormaDaCuba::ApoioRetangular),
+        );
+        e.escolher_variante(redonda);
+        e.editar(CAMPO_PROFUNDIDADE, "600");
+        e.escolher_variante(retangular);
+        assert_eq!(e.campos_da_tela()[CAMPO_PROFUNDIDADE].1, "380");
+        e.escolher_variante(redonda);
+        assert_eq!(e.campos_da_tela()[CAMPO_PROFUNDIDADE].1, "400");
+    }
+
+    #[test]
+    fn acabamento_de_arquivo_fora_da_lista_entra_na_lista_da_bandeja() {
+        // I6: o tanque com inox mostra inox (não branco), e o cromado de um forno (fora da lista dele)
+        // entra na lista do próprio objeto, na posição certa.
+        let tanque = ObjetoParametrico {
+            acabamento: AcabamentoDoObjeto::Inox,
+            ..objetos::padrao(&TipoParametrico::Tanque { com_coluna: true })
+        };
+        let lista = acabamentos_da_bandeja(&tanque);
+        let pos = posicao_do_acabamento(&lista, AcabamentoDoObjeto::Inox) as usize;
+        assert_eq!(nome_do_acabamento(lista[pos]), "Inox");
+        let forno = ObjetoParametrico {
+            acabamento: AcabamentoDoObjeto::Cromado,
+            ..objetos::padrao(&TipoParametrico::Forno)
+        };
+        let lista = acabamentos_da_bandeja(&forno);
+        assert_eq!(lista.last(), Some(&AcabamentoDoObjeto::Cromado));
+        assert_eq!(
+            posicao_do_acabamento(&lista, AcabamentoDoObjeto::Cromado),
+            lista.len() as i32 - 1
+        );
+        // O da lista do tipo não muda de posição.
+        assert_eq!(
+            acabamentos_da_bandeja(&objetos::padrao(&TipoParametrico::Forno))[0],
+            AcabamentoDoObjeto::Inox
+        );
+    }
+
+    #[test]
+    fn recusa_da_bandeja_some_ao_selecionar_outro_objeto() {
+        // M6: a recusa de um objeto não aparece no outro.
+        let mut e = EstadoDoEletro::default();
+        let bacia = Id::<ObjetoMalha>::novo();
+        let box_ = Id::<ObjetoMalha>::novo();
+        prender_erro_ao_objeto(&mut e, Some(bacia));
+        e.erro_da_bandeja = "Altura precisa estar entre 350 e 500 mm.".into();
+        prender_erro_ao_objeto(&mut e, Some(bacia));
+        assert!(
+            !e.erro_da_bandeja.is_empty(),
+            "o mesmo objeto mantém a recusa"
+        );
+        prender_erro_ao_objeto(&mut e, Some(box_));
+        assert!(
+            e.erro_da_bandeja.is_empty(),
+            "outro objeto não herda a recusa"
+        );
+    }
+
+    #[test]
+    fn titulo_da_bandeja_separa_louca_de_eletrodomestico() {
+        assert_eq!(
+            titulo_da_bandeja(&TipoParametrico::Tanque { com_coluna: true }),
+            "Louça e metal"
+        );
+        assert_eq!(
+            titulo_da_bandeja(&TipoParametrico::Fogao { bocas: 4 }),
+            "Eletrodoméstico"
+        );
     }
 }

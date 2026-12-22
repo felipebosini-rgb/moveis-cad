@@ -32,7 +32,8 @@ pub const TEXTO_LEMBRETE_MOUSE: &str = "Na primeira abertura, você escolhe como
 pub const TEXTO_APAGAR_CONFIG: &str = "Apagar também minhas configurações";
 pub const NOTA_APAGAR_CONFIG: &str = "Esquema de mouse, penas da empresa, perfis de fornecedor e catálogo. Deixe desmarcado se vai reinstalar.";
 pub const TEXTO_RODAPE_BOASVINDAS: &str = "Windows 10 ou 11, 64 bits";
-pub const TEXTO_RODAPE_CREDITOS: &str = "As licenças vêm na pasta do programa (LICENSE-OpenSKP.txt, LICENSE-SketchCraft.txt e acervo/LICENCAS/)";
+pub const TEXTO_RODAPE_CREDITOS: &str =
+    "As licenças vêm na pasta do programa (LICENCAS-DE-TERCEIROS.txt e acervo/LICENCAS/)";
 pub const TEXTO_RODAPE_ANDAMENTO: &str = "Pode continuar usando o computador.";
 pub const TITULO_ERRO: &str = "A instalação não terminou";
 pub const TITULO_MANUTENCAO: &str = "O que você quer fazer?";
@@ -65,8 +66,9 @@ pub struct Credito {
     pub licenca: &'static str,
 }
 
-/// Os créditos, na ordem do desenho (incluindo as fontes CC0 do acervo de materiais).
-pub const CREDITOS: [Credito; 11] = [
+/// Os créditos, na ordem do desenho (incluindo as fontes CC0 do acervo de materiais). Cycles e Open
+/// Image Denoise (render final, opcionais) não vão no pacote: voltam aqui quando o componente for incluído.
+pub const CREDITOS: [Credito; 12] = [
     Credito {
         nome: "Slint",
         uso: "Telas e janelas",
@@ -83,14 +85,19 @@ pub const CREDITOS: [Credito; 11] = [
         licenca: "MPL-2.0",
     },
     Credito {
-        nome: "Cycles",
-        uso: "Render final (opcional)",
-        licenca: "Apache-2.0",
+        nome: "ifc-lite",
+        uso: "Leitura de IFC",
+        licenca: "MPL-2.0",
     },
     Credito {
-        nome: "Open Image Denoise",
-        uso: "Limpeza de ruído",
-        licenca: "Apache-2.0",
+        nome: "ufbx",
+        uso: "Leitura de FBX",
+        licenca: "MIT ou Unlicense",
+    },
+    Credito {
+        nome: "cavalier_contours",
+        uso: "Trajetória da fresa",
+        licenca: "MIT ou Apache-2.0",
     },
     Credito {
         nome: "serde_json",
@@ -1758,20 +1765,33 @@ mod testes {
     #[test]
     fn creditos_tem_os_do_desenho_e_do_acervo() {
         // Confere a lista de dados; a tela mostra todos (a captura `03-licenca-creditos` confere).
-        assert_eq!(CREDITOS.len(), 11);
+        assert_eq!(CREDITOS.len(), 12);
         assert_eq!(CREDITOS[0].nome, "Slint");
-        assert_eq!(CREDITOS[5].nome, "serde_json");
-        assert_eq!(CREDITOS[6].nome, "OpenSKP");
-        assert_eq!(CREDITOS[6].licenca, "MIT");
-        // O SketchCraft (MIT) entra logo depois da OpenSKP: o corte 3D tem a licença no pacote do programa (R9).
-        assert_eq!(CREDITOS[7].nome, "SketchCraft");
+        assert_eq!(CREDITOS[2].nome, "acadrust");
+        assert_eq!(CREDITOS[3].nome, "ifc-lite");
+        assert_eq!(CREDITOS[3].licenca, "MPL-2.0");
+        assert_eq!(CREDITOS[4].nome, "ufbx");
+        assert_eq!(CREDITOS[4].licenca, "MIT ou Unlicense");
+        assert_eq!(CREDITOS[5].nome, "cavalier_contours");
+        assert_eq!(CREDITOS[5].licenca, "MIT ou Apache-2.0");
+        assert_eq!(CREDITOS[6].nome, "serde_json");
+        assert_eq!(CREDITOS[7].nome, "OpenSKP");
         assert_eq!(CREDITOS[7].licenca, "MIT");
-        assert_eq!(CREDITOS[8].nome, "Poly Haven");
-        assert_eq!(CREDITOS[8].licenca, "CC0-1.0");
-        assert_eq!(CREDITOS[9].nome, "ambientCG");
+        // O SketchCraft (MIT) entra logo depois da OpenSKP: o corte 3D tem a licença no pacote do programa (R9).
+        assert_eq!(CREDITOS[8].nome, "SketchCraft");
+        assert_eq!(CREDITOS[8].licenca, "MIT");
+        assert_eq!(CREDITOS[9].nome, "Poly Haven");
         assert_eq!(CREDITOS[9].licenca, "CC0-1.0");
-        assert_eq!(CREDITOS[10].nome, "Physically Based");
+        assert_eq!(CREDITOS[10].nome, "ambientCG");
         assert_eq!(CREDITOS[10].licenca, "CC0-1.0");
+        assert_eq!(CREDITOS[11].nome, "Physically Based");
+        assert_eq!(CREDITOS[11].licenca, "CC0-1.0");
+        // Cycles e Open Image Denoise não vão no pacote, então não creditamos.
+        assert!(
+            CREDITOS
+                .iter()
+                .all(|c| c.nome != "Cycles" && c.nome != "Open Image Denoise")
+        );
     }
 
     #[test]

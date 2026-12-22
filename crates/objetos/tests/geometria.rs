@@ -22,7 +22,7 @@ fn receita(tipo: TipoParametrico, medida: [f64; 3], folga: [f64; 3]) -> ObjetoPa
 
 /// Todas as receitas de todas as variantes, nas medidas padrão.
 fn todas_as_receitas_padrao() -> Vec<ObjetoParametrico> {
-    objetos::familias()
+    objetos::todas_as_familias()
         .iter()
         .flat_map(objetos::variantes)
         .map(|t| objetos::padrao(&t))
@@ -279,9 +279,9 @@ proptest! {
     fn caixa_exata_em_medidas_aleatorias(
         escolha in 0usize..64,
         f0 in 0.0f64..=1.0, f1 in 0.0f64..=1.0, f2 in 0.0f64..=1.0,
-        g0 in -200.0f64..=500.0, g1 in -200.0f64..=500.0, g2 in -200.0f64..=500.0,
+        g0 in -200.0f64..=600.0, g1 in -200.0f64..=600.0, g2 in -200.0f64..=600.0,
     ) {
-        let tipos: Vec<TipoParametrico> = objetos::familias().iter().flat_map(objetos::variantes).collect();
+        let tipos: Vec<TipoParametrico> = objetos::todas_as_familias().iter().flat_map(objetos::variantes).collect();
         let tipo = tipos[escolha % tipos.len()];
         let lim = objetos::limites(&tipo);
         let medida = [
@@ -635,7 +635,7 @@ fn cooktop_assenta_o_vidro_em_900_na_altura_padrao_e_em_outra() {
     ];
     for r in casos {
         let base = objetos::base_inicial_mm(&r);
-        let recuo = objetos::recuo_do_vidro_mm(&r);
+        let recuo = objetos::recuo_do_tampo_mm(&r);
         assert!(
             (base + recuo - 900.0).abs() < 1e-9,
             "{:?} {:?}: base {base} + vidro {recuo} não dá 900",
@@ -653,7 +653,7 @@ fn cooktop_assenta_o_vidro_em_900_na_altura_padrao_e_em_outra() {
         );
     }
     assert_eq!(
-        objetos::recuo_do_vidro_mm(&objetos::padrao(&TipoParametrico::Cooktop {
+        objetos::recuo_do_tampo_mm(&objetos::padrao(&TipoParametrico::Cooktop {
             bocas: 4,
             inducao: false
         })),
@@ -677,7 +677,7 @@ fn cooktop_a_gas_deixa_45_mm_do_vidro_ao_topo_em_qualquer_altura() {
             [-30.0, -20.0, 0.0],
         );
         let base = objetos::base_inicial_mm(&r);
-        let recuo = objetos::recuo_do_vidro_mm(&r);
+        let recuo = objetos::recuo_do_tampo_mm(&r);
         assert!(
             (altura - recuo - 45.0).abs() < 1e-9,
             "altura {altura}: vidro a {recuo} mm, o topo fica a {} mm dele",
@@ -703,7 +703,7 @@ fn cooktop_a_gas_tem_botoes_sobre_o_vidro_e_o_de_inducao_tem_faixa_de_toque() {
         bocas: 4,
         inducao: false,
     });
-    let topo_do_vidro = objetos::recuo_do_vidro_mm(&gas) + 6.0;
+    let topo_do_vidro = objetos::recuo_do_tampo_mm(&gas) + 6.0;
     let botoes = pecas_chamadas(&gas, "Botão");
     assert_eq!(botoes.len(), 4, "um botão por boca");
     for b in &botoes {

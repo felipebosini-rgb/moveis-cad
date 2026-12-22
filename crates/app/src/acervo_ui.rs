@@ -1309,9 +1309,13 @@ mod testes {
     #[test]
     fn pulada_de_item_que_voltou_a_janela_e_pedida_de_novo() {
         let acervo = Arc::new(Acervos::vazio());
+        // A fila fica sem trabalhador: a única resposta é a que o teste manda. Com a thread de verdade, a resposta
+        // dela podia chegar antes ou depois, e o teste falhava às vezes.
+        let (pedidos, _fila) = mpsc::channel();
         let mut e = EstadoDoAcervo {
             ids_da_grade: (0..40).map(|i| format!("item{i}")).collect(),
             superficie_pronta: true,
+            pedidos: Some(pedidos),
             ..Default::default()
         };
         pedir_miniaturas(&mut e, &acervo, None);

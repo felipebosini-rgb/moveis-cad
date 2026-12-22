@@ -188,6 +188,79 @@ fn imagens_dos_eletrodomesticos_por_tipo() {
     }
 }
 
+/// M2 (PR 6): as cubas, de cima. A câmera isométrica padrão não alcança a rampa e o ralo numa cuba
+/// de 350 mm de altura; esta é a mesma distância e o mesmo azimute, com a elevação de 60 graus.
+#[test]
+fn imagem_dos_tanques_de_cima() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pasta = raiz.join("target/imagens-eletro");
+    std::fs::create_dir_all(&pasta).unwrap();
+    let mut r = Renderizador::novo(&device, &queue);
+    let (w, h) = (960, 600);
+    for (com_coluna, nome) in [(true, "com-coluna"), (false, "sem-coluna")] {
+        let mut s = editor::Sessao::nova();
+        s.inserir_objeto_parametrico(
+            objetos::padrao(&modelo::TipoParametrico::Tanque { com_coluna }),
+            None,
+        )
+        .unwrap();
+        let cena = s.cena();
+        let padrao = camera_isometrica_para(
+            cena.objetos
+                .iter()
+                .flat_map(|o| o.malha.posicoes.iter().copied()),
+            f64::from(w) / f64::from(h),
+        );
+        let camera = elevar_a_camera(padrao, 60.0);
+        r.definir_cena(cena, camera.alvo);
+        let img = desenhar_maquete(&mut r, &camera, VarianteMaquete::Colorida, w, h);
+        std::fs::write(
+            pasta.join(format!("tanque-{nome}-de-cima.png")),
+            png_sem_compressao(img.largura, img.altura, &img.dados),
+        )
+        .unwrap();
+    }
+}
+
+/// A mesma câmera, com o olho numa elevação de `graus` (a distância ao alvo e o azimute não mudam).
+fn elevar_a_camera(mut c: vista3d::CameraVista, graus: f64) -> vista3d::CameraVista {
+    let d = [
+        c.olho[0] - c.alvo[0],
+        c.olho[1] - c.alvo[1],
+        c.olho[2] - c.alvo[2],
+    ];
+    let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let hz = (d[0] * d[0] + d[1] * d[1]).sqrt();
+    let (ux, uy) = (d[0] / hz, d[1] / hz);
+    let el = graus.to_radians();
+    c.olho = [
+        c.alvo[0] + r * el.cos() * ux,
+        c.alvo[1] + r * el.cos() * uy,
+        c.alvo[2] + r * el.sin(),
+    ];
+    // A frente da vista e a sua cima, com a mesma convenção da câmera padrão (direita × frente).
+    let f = [
+        c.alvo[0] - c.olho[0],
+        c.alvo[1] - c.olho[1],
+        c.alvo[2] - c.olho[2],
+    ];
+    let fn_ = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+    let frente = [f[0] / fn_, f[1] / fn_, f[2] / fn_];
+    let dir_raw = [frente[1], -frente[0], 0.0];
+    let dn = (dir_raw[0] * dir_raw[0] + dir_raw[1] * dir_raw[1]).sqrt();
+    let direita = [dir_raw[0] / dn, dir_raw[1] / dn, 0.0];
+    let cima_raw = [
+        direita[1] * frente[2] - direita[2] * frente[1],
+        direita[2] * frente[0] - direita[0] * frente[2],
+        direita[0] * frente[1] - direita[1] * frente[0],
+    ];
+    let cn =
+        (cima_raw[0] * cima_raw[0] + cima_raw[1] * cima_raw[1] + cima_raw[2] * cima_raw[2]).sqrt();
+    c.cima = [cima_raw[0] / cn, cima_raw[1] / cn, cima_raw[2] / cn];
+    c
+}
+
 /// PNG RGBA de 8 bits sem compressão (blocos "stored" do deflate): o suficiente para os
 /// testes gravarem imagens sem uma dependência nova.
 fn png_sem_compressao(largura: u32, altura: u32, rgba: &[u8]) -> Vec<u8> {

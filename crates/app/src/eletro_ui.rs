@@ -8,7 +8,8 @@
 
 use editor::{Item, Sessao};
 use modelo::{
-    AcabamentoDoObjeto, Id, ObjetoMalha, ObjetoParametrico, PortasDaGeladeira, TipoParametrico,
+    AberturaDaLavadora, AcabamentoDoObjeto, Ambiente, Id, ObjetoMalha, ObjetoParametrico,
+    PortasDaGeladeira, TipoParametrico,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -40,6 +41,11 @@ pub fn nome_da_familia(tipo: &TipoParametrico) -> &'static str {
         TipoParametrico::MicroOndas => "Micro-ondas",
         TipoParametrico::Coifa { .. } => "Coifa",
         TipoParametrico::LavaLoucas => "Lava-louças",
+        TipoParametrico::Lavadora { .. } => "Lavadora",
+        TipoParametrico::Secadora => "Secadora",
+        TipoParametrico::Tanque { .. } => "Tanque",
+        TipoParametrico::Televisor { .. } => "Televisor",
+        TipoParametrico::ArCondicionado => "Ar-condicionado",
     }
 }
 
@@ -67,9 +73,29 @@ pub fn nome_da_variante(tipo: &TipoParametrico) -> String {
                 "De parede".into()
             }
         }
-        TipoParametrico::Forno | TipoParametrico::MicroOndas | TipoParametrico::LavaLoucas => {
-            "Padrão".into()
+        TipoParametrico::Lavadora { abertura } => match abertura {
+            AberturaDaLavadora::Frontal => "Carga frontal".into(),
+            AberturaDaLavadora::Superior => "Carga superior".into(),
+        },
+        TipoParametrico::Tanque { com_coluna } => {
+            if *com_coluna {
+                "Com coluna".into()
+            } else {
+                "Sem coluna".into()
+            }
         }
+        TipoParametrico::Televisor { com_pe } => {
+            if *com_pe {
+                "Com pé".into()
+            } else {
+                "Na parede".into()
+            }
+        }
+        TipoParametrico::Forno
+        | TipoParametrico::MicroOndas
+        | TipoParametrico::LavaLoucas
+        | TipoParametrico::Secadora
+        | TipoParametrico::ArCondicionado => "Padrão".into(),
     }
 }
 
@@ -321,6 +347,9 @@ pub struct EstadoDoEletro {
     familia: usize,
     variante: usize,
     acabamento: usize,
+    /// A pessoa escolheu o acabamento no diálogo: a troca de família o mantém (M5). Abrir o diálogo
+    /// de novo volta ao típico da família.
+    acabamento_escolhido: bool,
     campos: [String; 6],
     /// Os campos que a pessoa digitou desde a última troca de família. Um campo digitado fica
     /// quando a variante muda, mesmo que o texto seja igual ao típico da variante antiga.
@@ -350,6 +379,7 @@ impl EstadoDoEletro {
         self.familia = 0;
         self.variante = 0;
         self.acabamento = 0;
+        self.acabamento_escolhido = false;
         self.erro = String::new();
         self.repor_medidas();
     }
@@ -393,6 +423,7 @@ impl EstadoDoEletro {
     pub fn escolher_acabamento(&mut self, acabamento: usize) {
         if acabamento < ACABAMENTOS.len() {
             self.acabamento = acabamento;
+            self.acabamento_escolhido = true;
         }
     }
 
@@ -430,6 +461,11 @@ impl EstadoDoEletro {
         if let Some(tipo) = variantes.get(self.variante) {
             let padrao = objetos::padrao(tipo);
             self.campos = campos_da_receita(&padrao);
+            // A família nova traz o acabamento típico dela (a televisão é preta; a lavanderia, branca),
+            // salvo o que a pessoa escolheu (M5).
+            if !self.acabamento_escolhido {
+                self.acabamento = indice_do_acabamento(objetos::acabamento_padrao(tipo));
+            }
         }
         self.mexido = [false; 6];
         self.versao_do_dialogo = self.versao_do_dialogo.wrapping_add(1);
@@ -463,6 +499,14 @@ impl EstadoDoEletro {
             }
         }
     }
+}
+
+/// A posição do acabamento na lista da tela (0 se não estiver nela).
+fn indice_do_acabamento(acabamento: AcabamentoDoObjeto) -> usize {
+    ACABAMENTOS
+        .iter()
+        .position(|a| a.1 == acabamento)
+        .unwrap_or(0)
 }
 
 /// O eletrodoméstico selecionado (um único item, que é uma decoração com receita), se há um.
@@ -508,6 +552,42 @@ fn escolher_variante_da_bandeja(s: &mut Sessao, variante: usize) -> Result<(), S
         .ok_or("variante fora da lista")?;
     let nova = receita_da_nova_variante(&atual, tipo);
     s.alterar_objeto_parametrico(id, nova)
+        .map_err(|e| e.to_string())
+}
+
+/// Os ambientes do projeto na ordem da lista da bandeja (pelo piso, depois a ordem e o código), com o
+/// nome e o nível de cada um. É a mesma ordem para mostrar e para escolher.
+fn ambientes_da_bandeja(s: &Sessao) -> Vec<(Id<Ambiente>, String)> {
+    let p = s.projeto();
+    let mut lista: Vec<(f64, u32, u32, Id<Ambiente>, String)> = p
+        .ambientes()
+        .iter()
+        .map(|(id, a)| {
+            let nivel = a.nivel.and_then(|n| p.niveis().obter(n));
+            let rotulo = match nivel {
+                Some(n) => format!("{} ({})", a.nome, n.nome),
+                None => a.nome.clone(),
+            };
+            (p.cota_do_ambiente(id), a.ordem, a.codigo, id, rotulo)
+        })
+        .collect();
+    lista.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    lista
+        .into_iter()
+        .map(|(_, _, _, id, rotulo)| (id, rotulo))
+        .collect()
+}
+
+/// Troca o ambiente do eletrodoméstico selecionado pelo `indice` da lista da bandeja (um passo de
+/// desfazer; pelo caminho do móvel, a posição relativa ao piso não muda).
+fn escolher_ambiente_da_bandeja(s: &mut Sessao, indice: usize) -> Result<(), String> {
+    let (id, _) = selecionado(s).ok_or("selecione o eletrodoméstico")?;
+    let (ambiente, _) = ambientes_da_bandeja(s)
+        .get(indice)
+        .cloned()
+        .ok_or("ambiente fora da lista")?;
+    s.mudar_ambiente_do_eletro(id, ambiente)
+        .map(|_| ())
         .map_err(|e| e.to_string())
 }
 
@@ -587,7 +667,7 @@ pub fn espelhar_bandeja(app: &Janela, s: &Sessao, e: &mut EstadoDoEletro) {
     e.versao = e.versao.wrapping_add(1);
     ui.set_versao(e.versao);
     match selecionado(s) {
-        Some((_, receita)) => {
+        Some((id_selecionado, receita)) => {
             let (familia, variante) = familia_e_variante(&receita.tipo);
             let variantes = EstadoDoEletro::variantes_da_familia(familia);
             let campos = campos_da_receita(&receita);
@@ -617,6 +697,20 @@ pub fn espelhar_bandeja(app: &Janela, s: &Sessao, e: &mut EstadoDoEletro) {
                     .collect(),
             ));
             ui.set_bandeja_nicho(linha_do_nicho(&receita).into());
+            let ambientes = ambientes_da_bandeja(s);
+            let atual = s
+                .projeto()
+                .malhas()
+                .obter(id_selecionado)
+                .map(|m| m.ambiente);
+            ui.set_bandeja_ambientes(modelo_de_texto(
+                ambientes.iter().map(|(_, r)| r.clone()).collect(),
+            ));
+            ui.set_bandeja_ambiente(
+                atual
+                    .and_then(|a| ambientes.iter().position(|(id, _)| *id == a))
+                    .unwrap_or(0) as i32,
+            );
             ui.set_bandeja_erro(e.erro_da_bandeja.as_str().into());
         }
         None => {
@@ -625,6 +719,16 @@ pub fn espelhar_bandeja(app: &Janela, s: &Sessao, e: &mut EstadoDoEletro) {
             ui.set_bandeja_erro("".into());
         }
     }
+}
+
+/// O botão Inserir do diálogo: o eletrodoméstico entra no ambiente da planta na tela (I3). Sem planta
+/// com nível ou ambiente na tela, vale a regra da sessão (o ponto, se houver, ou o primeiro por ordem).
+pub fn inserir_do_dialogo(
+    s: &mut Sessao,
+    receita: ObjetoParametrico,
+) -> Result<Id<ObjetoMalha>, editor::ErroImportar> {
+    let da_tela = s.ambiente_da_planta_na_tela();
+    s.inserir_objeto_parametrico_no_ambiente(receita, None, da_tela)
 }
 
 /// Liga os callbacks do diálogo e da bandeja.
@@ -685,8 +789,7 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_confirmar(move || {
             ctx.com_estado_e_janela(|app, e| {
                 match e.eletro.receita() {
-                    Ok(receita) => match e.projeto.sessao.inserir_objeto_parametrico(receita, None)
-                    {
+                    Ok(receita) => match inserir_do_dialogo(&mut e.projeto.sessao, receita) {
                         Ok(_) => {
                             e.eletro.fechar();
                             e.projeto.sessao.enquadrar_selecao();
@@ -733,6 +836,16 @@ pub fn ligar(ctx: &Ctx) {
             });
         });
     }
+    {
+        let ctx = ctx.clone();
+        ui.on_escolher_ambiente_bandeja(move |i| {
+            ctx.com_estado_e_janela(|app, e| {
+                let resultado =
+                    escolher_ambiente_da_bandeja(&mut e.projeto.sessao, i.max(0) as usize);
+                concluir_bandeja(app, e, resultado);
+            });
+        });
+    }
 }
 
 /// Só em compilações de teste: `AXIORDOS_TESTE_ELETRO=dialogo` abre o diálogo "Inserir
@@ -768,6 +881,95 @@ mod testes {
         objetos::padrao(&TipoParametrico::Geladeira {
             portas: PortasDaGeladeira::Duplex,
         })
+    }
+
+    #[test]
+    fn botao_inserir_usa_o_ambiente_da_planta_na_tela_sem_nivel_no_terreo() {
+        // N3 pelo botão Inserir: a sala do térreo é sem nível e tem ordem maior que a lavanderia do
+        // superior. Com o térreo na tela, a lavadora vai para a sala, base no piso do térreo (0).
+        use modelo::{Comodo, Nivel, PontoPlanta};
+        let quadrado = |x0: f64, x1: f64| {
+            vec![
+                PontoPlanta { x: x0, y: 0.0 },
+                PontoPlanta { x: x1, y: 0.0 },
+                PontoPlanta { x: x1, y: 2000.0 },
+                PontoPlanta { x: x0, y: 2000.0 },
+            ]
+        };
+        let mut s = Sessao::nova();
+        let (terreo, sala, lavanderia) = s
+            .aplicar_no_projeto(|p| {
+                p.transacao("casa", |tx| {
+                    let terreo = tx.inserir(Nivel {
+                        nome: "Térreo".into(),
+                        elevacao: 0.0,
+                        pe_direito: 3000.0,
+                        ordem: 0,
+                        etiquetas: Vec::new(),
+                    });
+                    let superior = tx.inserir(Nivel {
+                        nome: "Superior".into(),
+                        elevacao: 3000.0,
+                        pe_direito: 2700.0,
+                        ordem: 1,
+                        etiquetas: Vec::new(),
+                    });
+                    let sala = tx.inserir(Ambiente {
+                        nome: "Sala".into(),
+                        pe_direito: 2700.0,
+                        ordem: 5,
+                        nivel: None,
+                        etiquetas: Vec::new(),
+                        codigo: 1,
+                    });
+                    let lavanderia = tx.inserir(Ambiente {
+                        nome: "Lavanderia".into(),
+                        pe_direito: 2700.0,
+                        ordem: 1,
+                        nivel: Some(superior),
+                        etiquetas: Vec::new(),
+                        codigo: 2,
+                    });
+                    tx.inserir(Comodo {
+                        nome: "Sala".into(),
+                        nivel: terreo,
+                        ambiente: Some(sala),
+                        contorno: quadrado(0.0, 3000.0),
+                        pe_direito: None,
+                        etiquetas: Vec::new(),
+                    });
+                    tx.inserir(Comodo {
+                        nome: "Lavanderia".into(),
+                        nivel: superior,
+                        ambiente: Some(lavanderia),
+                        contorno: quadrado(3000.0, 4000.0),
+                        pe_direito: None,
+                        etiquetas: Vec::new(),
+                    });
+                    Ok((terreo, sala, lavanderia))
+                })
+            })
+            .expect("a casa");
+        s.planta_com(|p, _| {
+            p.mostrar(editor::planta::QueMostrar::Planta(
+                cad2d::vistas::Escopo::Nivel(Some(terreo)),
+            ));
+        });
+        let lavadora = objetos::padrao(&TipoParametrico::Lavadora {
+            abertura: AberturaDaLavadora::Frontal,
+        });
+        let base = objetos::base_inicial_mm(&lavadora);
+        let id = inserir_do_dialogo(&mut s, lavadora).expect("insere");
+        let m = s.projeto().malhas().obter(id).expect("o eletro");
+        assert_ne!(
+            m.ambiente, lavanderia,
+            "o térreo na tela: a sala, não a lavanderia"
+        );
+        assert_eq!(m.ambiente, sala);
+        assert_eq!(
+            m.posicao.translacao[2], base,
+            "a base no piso do térreo (cota 0)"
+        );
     }
 
     #[test]
@@ -1049,5 +1251,188 @@ mod testes {
             "Nicho mínimo: 1.000 × 1.950 × 750 mm (L × A × P)",
             "a linha acompanha a largura digitada"
         );
+    }
+
+    /// Índice da família que contém `tipo` (na ordem da lista).
+    fn indice_da_familia(tipo: TipoParametrico) -> usize {
+        objetos::familias()
+            .iter()
+            .position(|f| objetos::grupo(f) == objetos::grupo(&tipo) && *f == tipo)
+            .unwrap_or_else(|| panic!("{tipo:?} não é família da lista"))
+    }
+
+    #[test]
+    fn familias_da_lavanderia_e_da_sala_aparecem_depois_da_cozinha() {
+        let nomes: Vec<&str> = objetos::familias().iter().map(nome_da_familia).collect();
+        assert_eq!(
+            nomes,
+            vec![
+                "Geladeira",
+                "Fogão",
+                "Cooktop",
+                "Forno de embutir",
+                "Micro-ondas",
+                "Coifa",
+                "Lava-louças",
+                "Lavadora",
+                "Secadora",
+                "Tanque",
+                "Televisor",
+                "Ar-condicionado",
+            ]
+        );
+        let lavanderia = indice_da_familia(TipoParametrico::Secadora);
+        assert_eq!(lavanderia, 8);
+        assert_eq!(
+            EstadoDoEletro::variantes_da_familia(indice_da_familia(TipoParametrico::Lavadora {
+                abertura: AberturaDaLavadora::Frontal
+            }))
+            .iter()
+            .map(nome_da_variante)
+            .collect::<Vec<_>>(),
+            vec!["Carga frontal", "Carga superior"]
+        );
+    }
+
+    #[test]
+    fn trocar_para_a_televisao_traz_o_acabamento_preto_e_a_lavadora_o_branco() {
+        let mut e = EstadoDoEletro::default();
+        e.abrir();
+        e.escolher_familia(indice_da_familia(TipoParametrico::Televisor {
+            com_pe: true,
+        }));
+        assert_eq!(e.receita().unwrap().acabamento, AcabamentoDoObjeto::Preto);
+        e.escolher_familia(indice_da_familia(TipoParametrico::Secadora));
+        assert_eq!(e.receita().unwrap().acabamento, AcabamentoDoObjeto::Branco);
+        e.escolher_familia(indice_da_familia(TipoParametrico::Forno));
+        assert_eq!(e.receita().unwrap().acabamento, AcabamentoDoObjeto::Inox);
+    }
+
+    #[test]
+    fn bandeja_troca_o_ambiente_do_eletro_pela_lista_dos_pavimentos() {
+        // I3: a lista vai pelo piso (o térreo antes do superior), e a escolha põe o eletro no ambiente
+        // do superior, com um passo de desfazer.
+        let mut s = editor::Sessao::nova();
+        let (sala, lavanderia) = s
+            .aplicar_no_projeto(|p| {
+                p.transacao("dois pavimentos", |tx| {
+                    let terreo = tx.inserir(modelo::Nivel {
+                        nome: "Térreo".into(),
+                        elevacao: 0.0,
+                        pe_direito: 3000.0,
+                        ordem: 0,
+                        etiquetas: Vec::new(),
+                    });
+                    let superior = tx.inserir(modelo::Nivel {
+                        nome: "Superior".into(),
+                        elevacao: 3000.0,
+                        pe_direito: 2700.0,
+                        ordem: 1,
+                        etiquetas: Vec::new(),
+                    });
+                    let sala = tx.inserir(modelo::Ambiente {
+                        nome: "Sala".into(),
+                        pe_direito: 2700.0,
+                        ordem: 0,
+                        nivel: Some(terreo),
+                        etiquetas: Vec::new(),
+                        codigo: 1,
+                    });
+                    let lavanderia = tx.inserir(modelo::Ambiente {
+                        nome: "Lavanderia".into(),
+                        pe_direito: 2700.0,
+                        ordem: 1,
+                        nivel: Some(superior),
+                        etiquetas: Vec::new(),
+                        codigo: 2,
+                    });
+                    Ok((sala, lavanderia))
+                })
+            })
+            .expect("os pavimentos");
+        let id = s
+            .inserir_objeto_parametrico(
+                objetos::padrao(&TipoParametrico::Lavadora {
+                    abertura: modelo::AberturaDaLavadora::Frontal,
+                }),
+                None,
+            )
+            .expect("insere");
+        let lista = ambientes_da_bandeja(&s);
+        assert_eq!(
+            lista.iter().map(|(a, _)| *a).collect::<Vec<_>>(),
+            vec![sala, lavanderia]
+        );
+        assert_eq!(lista[1].1, "Lavanderia (Superior)");
+        escolher_ambiente_da_bandeja(&mut s, 1).expect("troca");
+        assert_eq!(s.projeto().malhas().obter(id).unwrap().ambiente, lavanderia);
+        s.desfazer().expect("um passo");
+        assert_eq!(s.projeto().malhas().obter(id).unwrap().ambiente, sala);
+    }
+
+    #[test]
+    fn trocar_de_familia_mantem_o_acabamento_que_a_pessoa_escolheu() {
+        // M5: o Branco escolhido na geladeira segue no fogão e na TV; quem não escolheu segue o típico.
+        let mut e = EstadoDoEletro::default();
+        e.abrir();
+        e.escolher_familia(indice_da_familia(TipoParametrico::Geladeira {
+            portas: PortasDaGeladeira::Duplex,
+        }));
+        e.escolher_acabamento(1);
+        assert_eq!(e.receita().unwrap().acabamento, AcabamentoDoObjeto::Branco);
+        e.escolher_familia(indice_da_familia(TipoParametrico::Fogao { bocas: 4 }));
+        assert_eq!(e.receita().unwrap().acabamento, AcabamentoDoObjeto::Branco);
+        e.escolher_familia(indice_da_familia(TipoParametrico::Televisor {
+            com_pe: true,
+        }));
+        assert_eq!(e.receita().unwrap().acabamento, AcabamentoDoObjeto::Branco);
+        // Abrir de novo, sem escolher: volta ao típico da família.
+        e.fechar();
+        e.abrir();
+        e.escolher_familia(indice_da_familia(TipoParametrico::Televisor {
+            com_pe: true,
+        }));
+        assert_eq!(e.receita().unwrap().acabamento, AcabamentoDoObjeto::Preto);
+    }
+
+    #[test]
+    fn nicho_dos_tipos_novos_mostra_o_rotulo_e_o_livre() {
+        // Tanque sem coluna: a altura é livre (a cuba assenta na bancada), e o rótulo é "Espaço mínimo".
+        let tanque = objetos::padrao(&TipoParametrico::Tanque { com_coluna: false });
+        assert_eq!(
+            linha_do_nicho(&tanque),
+            "Espaço mínimo: 600 × livre × 500 mm (L × A × P)"
+        );
+        let superior = objetos::padrao(&TipoParametrico::Lavadora {
+            abertura: AberturaDaLavadora::Superior,
+        });
+        assert_eq!(
+            linha_do_nicho(&superior),
+            "Nicho mínimo: 650 × livre × 700 mm (L × A × P)",
+            "a lavadora de tampa não tem folga na altura"
+        );
+        assert_eq!(
+            linha_do_nicho(&objetos::padrao(&TipoParametrico::ArCondicionado)),
+            "Espaço mínimo: 1.200 × 450 × 230 mm (L × A × P)"
+        );
+    }
+
+    #[test]
+    fn campos_da_tela_marcam_a_folga_livre_dos_tipos_novos() {
+        let mut e = EstadoDoEletro::default();
+        e.abrir();
+        e.escolher_familia(indice_da_familia(TipoParametrico::Tanque {
+            com_coluna: true,
+        }));
+        let campos = e.campos_da_tela();
+        assert_eq!(campos[CAMPO_FOLGA_ALTURA].1, "livre");
+        assert!(
+            !campos[CAMPO_FOLGA_ALTURA].2,
+            "a folga livre não é editável"
+        );
+        e.escolher_familia(indice_da_familia(TipoParametrico::Televisor {
+            com_pe: true,
+        }));
+        assert_eq!(e.campos_da_tela()[CAMPO_FOLGA_ALTURA].1, "100");
     }
 }

@@ -29,9 +29,14 @@ export global EletroUi {
     in property <bool> bandeja-ativa: false;
     in property <string> bandeja-nicho;
     in property <string> bandeja-erro;
-    in property <int> bandeja-variante: 0;
-    in property <int> bandeja-acabamento: 0;
+    // In-out: o ComboBox grava no próprio índice ao trocar o modelo e ao escolher. Com ligação de um
+    // sentido, a lista mostrava o valor de outro objeto (N1); por isso `<=>`, como em propriedades_objeto.
+    in-out property <int> bandeja-variante: 0;
+    in-out property <int> bandeja-acabamento: 0;
     in property <[string]> bandeja-variantes;
+    // Ambientes do projeto (pavimento e nome) e o do eletrodoméstico, para trocar de pavimento (I3).
+    in property <[string]> bandeja-ambientes;
+    in-out property <int> bandeja-ambiente: 0;
     in property <[CampoEletroUi]> bandeja-campos;
     // Versão do painel: sobe quando o modelo muda por fora, para o campo digitado voltar ao valor.
     in property <int> versao: 0;
@@ -50,6 +55,7 @@ export global EletroUi {
     callback aplicar-campo(int, string);
     callback escolher-variante-bandeja(int);
     callback escolher-acabamento-bandeja(int);
+    callback escolher-ambiente-bandeja(int);
 }
 
 // Um campo numérico: a folga que não se aplica vira o texto "livre", de leitura.
@@ -121,8 +127,19 @@ export component PainelDoEletro inherits VerticalLayout {
     }
     ComboBox {
         model: EletroUi.bandeja-variantes;
-        current-index: EletroUi.bandeja-variante;
+        current-index <=> EletroUi.bandeja-variante;
         selected(texto) => { EletroUi.escolher-variante-bandeja(self.current-index); }
+    }
+    Text {
+        text: "Ambiente";
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto-suave;
+    }
+    ComboBox {
+        model: EletroUi.bandeja-ambientes;
+        current-index <=> EletroUi.bandeja-ambiente;
+        selected(texto) => { EletroUi.escolher-ambiente-bandeja(self.current-index); }
     }
     // Duas colunas: a bandeja fica na lateral, e três colunas não cabem em 1366 px.
     GridLayout {
@@ -148,7 +165,7 @@ export component PainelDoEletro inherits VerticalLayout {
     }
     ComboBox {
         model: EletroUi.acabamentos;
-        current-index: EletroUi.bandeja-acabamento;
+        current-index <=> EletroUi.bandeja-acabamento;
         selected(texto) => { EletroUi.escolher-acabamento-bandeja(self.current-index); }
     }
     Text {

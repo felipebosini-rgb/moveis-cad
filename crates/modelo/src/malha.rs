@@ -233,8 +233,16 @@ pub enum PortasDaGeladeira {
     LadoALado,
 }
 
-/// O tipo de um eletrodoméstico gerado por código e o que o diferencia (portas, bocas, indução...).
-/// O JSON usa a etiqueta `tipo` (`{"tipo": "fogao", "bocas": 4}`).
+/// Por onde a lavadora abre: pela frente (porta redonda) ou por cima (tampa).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AberturaDaLavadora {
+    Frontal,
+    Superior,
+}
+
+/// O tipo de um eletrodoméstico gerado por código e o que o diferencia (portas, bocas, indução,
+/// abertura, coluna, pé...). O JSON usa a etiqueta `tipo` (`{"tipo": "fogao", "bocas": 4}`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum TipoParametrico {
@@ -245,6 +253,11 @@ pub enum TipoParametrico {
     MicroOndas,
     Coifa { ilha: bool },
     LavaLoucas,
+    Lavadora { abertura: AberturaDaLavadora },
+    Secadora,
+    Tanque { com_coluna: bool },
+    Televisor { com_pe: bool },
+    ArCondicionado,
 }
 
 /// A receita de um eletrodoméstico gerado por código: a medida do que o manual diz (largura,
@@ -271,6 +284,12 @@ pub fn limites_do_tipo(tipo: &TipoParametrico) -> [[f64; 2]; 3] {
         TipoParametrico::MicroOndas => [[300.0, 700.0], [250.0, 600.0], [150.0, 500.0]],
         TipoParametrico::Coifa { .. } => [[400.0, 1500.0], [300.0, 900.0], [300.0, 1200.0]],
         TipoParametrico::LavaLoucas => [[400.0, 900.0], [400.0, 800.0], [600.0, 1000.0]],
+        TipoParametrico::Lavadora { .. } | TipoParametrico::Secadora => {
+            [[400.0, 900.0], [400.0, 900.0], [600.0, 1200.0]]
+        }
+        TipoParametrico::Tanque { .. } => [[400.0, 1200.0], [300.0, 800.0], [200.0, 1000.0]],
+        TipoParametrico::Televisor { .. } => [[400.0, 2500.0], [30.0, 400.0], [300.0, 1200.0]],
+        TipoParametrico::ArCondicionado => [[500.0, 1200.0], [150.0, 400.0], [200.0, 500.0]],
     }
 }
 
@@ -283,13 +302,18 @@ pub fn bocas_aceitas(tipo: &TipoParametrico) -> &'static [u8] {
     }
 }
 
-/// Folga de nicho que não é aplicável ao eixo (Z do fogão e do cooktop, Z da coifa): a folga
-/// guardada ali é ignorada e a tela mostra "—".
+/// Folga de nicho que não é aplicável ao eixo (Z do fogão e do cooktop, Z da coifa, Z da lavadora de
+/// tampa e do tanque): a folga guardada ali é ignorada e a tela mostra "livre".
 pub fn folga_aplicavel(tipo: &TipoParametrico) -> [bool; 3] {
     match tipo {
         TipoParametrico::Fogao { .. }
         | TipoParametrico::Cooktop { .. }
-        | TipoParametrico::Coifa { .. } => [true, true, false],
+        | TipoParametrico::Coifa { .. }
+        // A lavadora de tampa abre por cima: a altura não tem folga; o tanque, também.
+        | TipoParametrico::Lavadora {
+            abertura: AberturaDaLavadora::Superior,
+        }
+        | TipoParametrico::Tanque { .. } => [true, true, false],
         _ => [true, true, true],
     }
 }
@@ -440,6 +464,21 @@ fn receita_de_bruto(bruto: &Bruto) -> Option<ObjetoParametrico> {
             },
         },
         "lava_loucas" => TipoParametrico::LavaLoucas,
+        "lavadora" => TipoParametrico::Lavadora {
+            abertura: match t.get("abertura")?.texto()? {
+                "frontal" => AberturaDaLavadora::Frontal,
+                "superior" => AberturaDaLavadora::Superior,
+                _ => return None,
+            },
+        },
+        "secadora" => TipoParametrico::Secadora,
+        "tanque" => TipoParametrico::Tanque {
+            com_coluna: logico(t.get("com_coluna")?)?,
+        },
+        "televisor" => TipoParametrico::Televisor {
+            com_pe: logico(t.get("com_pe")?)?,
+        },
+        "ar_condicionado" => TipoParametrico::ArCondicionado,
         _ => return None,
     };
     let acabamento = match m.get("acabamento")?.texto()? {
@@ -455,6 +494,14 @@ fn receita_de_bruto(bruto: &Bruto) -> Option<ObjetoParametrico> {
         acabamento,
     };
     receita.e_valida().then_some(receita)
+}
+
+/// Um valor lógico (`true` ou `false` no JSON); outra coisa não se entende.
+fn logico(bruto: &Bruto) -> Option<bool> {
+    match bruto {
+        Bruto::Logico(b) => Some(*b),
+        _ => None,
+    }
 }
 
 /// Bocas como número inteiro de 0 a 255 (o defeito de faixa e de conjunto é pego pela validação).

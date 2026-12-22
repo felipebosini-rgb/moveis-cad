@@ -102,7 +102,9 @@ impl Pendente {
 fn classe_de_selecao(item: &Item) -> u8 {
     match item {
         Item::Abertura(_) => 0,
-        Item::Ponto(_) | Item::Pilar(_) | Item::Movel(_) | Item::Escada(_) => 1,
+        Item::Ponto(_) | Item::Pilar(_) | Item::Movel(_) | Item::Escada(_) | Item::Decoracao(_) => {
+            1
+        }
         Item::Parede(_) | Item::Viga(_) => 2,
         _ => 3,
     }

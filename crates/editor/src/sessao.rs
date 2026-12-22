@@ -127,6 +127,7 @@ mod correr;
 mod dados_do_projeto;
 mod decoracao;
 mod eletro;
+pub(crate) use eletro::apagar_eletro_no_tx;
 mod elevacao;
 mod fusivel;
 mod gaveteiro;
@@ -3161,6 +3162,11 @@ impl Sessao {
                 }
             }
         }
+    }
+
+    /// O ambiente da planta que a tela mostra agora (ver [`crate::planta::Planta::ambiente_da_tela`]).
+    pub fn ambiente_da_planta_na_tela(&mut self) -> Option<modelo::Id<modelo::Ambiente>> {
+        self.planta_com(|p, m| p.ambiente_da_tela(m.projeto))
     }
 
     pub fn planta_com<R>(

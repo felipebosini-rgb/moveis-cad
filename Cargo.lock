@@ -848,6 +848,7 @@ dependencies = [
  "image",
  "miniz_oxide 0.9.1",
  "modelo",
+ "objetos",
  "pdf-writer",
  "proptest",
  "quantitativos",

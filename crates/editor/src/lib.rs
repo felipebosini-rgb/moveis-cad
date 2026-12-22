@@ -56,6 +56,7 @@ pub mod materiais_do_acervo;
 pub mod medida;
 pub mod mouse;
 pub mod movel;
+pub mod painel_da_escolha;
 pub mod peca;
 pub mod pedido_de_corte;
 pub mod peso;

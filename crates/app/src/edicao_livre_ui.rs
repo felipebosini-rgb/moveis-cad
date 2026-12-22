@@ -6,10 +6,10 @@ use editor::Sessao;
 use editor::fita::EixoMundo;
 use editor::inferencia::{AlvoDaCaptura, TipoCaptura};
 use slint::platform::Key;
-use slint::{Color, ComponentHandle};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use crate::Janela;
 use crate::teclado::tecla_do_slint;
+use crate::{DecoracaoUi, Janela};
 
 fn cor(c: [u8; 4]) -> Color {
     Color::from_rgb_u8(c[0], c[1], c[2])
@@ -50,7 +50,34 @@ pub fn sincronizar(app: &Janela, sessao: &mut Sessao) {
         .unwrap_or_default();
     app.set_livre_editando(objeto.is_some());
     app.set_livre_nome(nome.into());
+    espelhar_painel(app, sessao);
     marcar(app, sessao);
+}
+
+/// O painel da bandeja no modo (decoracao.slint): o que está escolhido, as medidas e a dica. Só troca o que mudou, para
+/// não refazer o layout a cada quadro. Fora do modo, o painel volta aos campos de posição.
+fn espelhar_painel(app: &Janela, sessao: &Sessao) {
+    let ui = app.global::<DecoracaoUi>();
+    let Some(painel) = sessao.painel_da_escolha() else {
+        ui.set_em_edicao_livre(false);
+        return;
+    };
+    ui.set_em_edicao_livre(true);
+    if ui.get_escolha_titulo().as_str() != painel.titulo {
+        ui.set_escolha_titulo(painel.titulo.into());
+    }
+    if ui.get_escolha_dica().as_str() != painel.dica {
+        ui.set_escolha_dica(painel.dica.into());
+    }
+    let linhas: Vec<SharedString> = painel
+        .linhas
+        .iter()
+        .map(|(rotulo, valor)| format!("{rotulo}: {valor}").into())
+        .collect();
+    let atuais: Vec<SharedString> = ui.get_escolha_linhas().iter().collect();
+    if atuais != linhas {
+        ui.set_escolha_linhas(ModelRc::new(VecModel::from(linhas)));
+    }
 }
 
 /// A marca fica **em cima do ponto capturado**, projetado na tela (pixels físicos convertidos para lógicos). O rótulo

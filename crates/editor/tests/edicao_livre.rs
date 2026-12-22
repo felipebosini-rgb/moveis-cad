@@ -634,3 +634,33 @@ fn no_modo_o_objeto_em_edicao_nao_leva_o_contorno_so_a_caixa_tracejada() {
         "ao sair, o objeto volta a ser selecionado por fora"
     );
 }
+
+#[test]
+fn painel_do_modo_mostra_o_que_esta_escolhido_e_as_medidas_da_face_e_da_aresta() {
+    let (mut s, id) = sessao_com_caixa();
+    assert!(
+        s.painel_da_escolha().is_none(),
+        "fora do modo não há painel"
+    );
+    entrar(&mut s, id);
+    let p = s.painel_da_escolha().expect("o painel do modo");
+    assert_eq!(p.titulo, "Nada escolhido");
+    assert!(p.linhas.is_empty());
+    let centro = centro_em_pixels(&mut s, id);
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 1);
+    let p = s.painel_da_escolha().expect("o painel do modo");
+    assert_eq!(p.titulo, "Escolhido: 1 face");
+    assert_eq!(p.linhas[0].0, "Área");
+    assert!(p.linhas[0].1.ends_with(" m²"), "{:?}", p.linhas);
+    assert_eq!(
+        p.linhas
+            .iter()
+            .find(|(r, _)| r == "Lados")
+            .map(|(_, v)| v.as_str()),
+        Some("600 mm × 600 mm"),
+        "a face da caixa de 600 mm é um quadrado de 600 mm: {:?}",
+        p.linhas
+    );
+    s.sair_da_edicao_livre();
+    assert!(s.painel_da_escolha().is_none(), "ao sair, o painel some");
+}

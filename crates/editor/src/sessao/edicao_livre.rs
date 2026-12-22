@@ -29,6 +29,7 @@ use crate::escolha::{self, Escolha};
 use crate::fita::{EixoMundo, ErroFita, Medicao};
 use crate::inferencia::{self, Captura, Contexto, EstadoDaInferencia};
 use crate::mouse::Modificadores;
+use crate::painel_da_escolha::resumo_da_escolha;
 use crate::selecao::{Item, ModoSelecao, Retangulo};
 
 /// Cor da caixa tracejada do objeto em edição (cinza-azulado escuro: não briga com o azul da escolha nem com o
@@ -106,45 +107,6 @@ impl Pecas {
             transformacao: self.transformacao,
             piso_mm: self.transformacao.translacao[2],
         }
-    }
-}
-
-fn plural(n: usize, um: &str, varios: &str) -> String {
-    if n == 1 {
-        format!("1 {um}")
-    } else {
-        format!("{n} {varios}")
-    }
-}
-
-/// Resumo do que está escolhido, em português simples.
-pub(crate) fn resumo_da_escolha(escolhidos: &BTreeSet<AlvoRef>) -> String {
-    let (mut faces, mut arestas, mut pontas, mut pecas) = (0, 0, 0, 0);
-    for a in escolhidos {
-        match a {
-            AlvoRef::Face(_) => faces += 1,
-            AlvoRef::Aresta(_) => arestas += 1,
-            AlvoRef::Vertice(_) => pontas += 1,
-            AlvoRef::Instancia(_) => pecas += 1,
-        }
-    }
-    let mut partes = Vec::new();
-    if faces > 0 {
-        partes.push(plural(faces, "face", "faces"));
-    }
-    if arestas > 0 {
-        partes.push(plural(arestas, "aresta", "arestas"));
-    }
-    if pontas > 0 {
-        partes.push(plural(pontas, "ponta", "pontas"));
-    }
-    if pecas > 0 {
-        partes.push(plural(pecas, "peça", "peças"));
-    }
-    if partes.is_empty() {
-        "Nada escolhido".to_owned()
-    } else {
-        format!("Escolhido: {}", partes.join(", "))
     }
 }
 
@@ -884,6 +846,16 @@ impl Sessao {
     /// O texto digitado na caixa de medidas do modo, ainda não aplicado (Enter aplica).
     pub fn caixa_de_medidas_livre(&self) -> Option<&str> {
         self.edicao_livre.as_ref().map(|e| e.caixa.texto())
+    }
+
+    /// O painel do modo (o que está escolhido, as medidas e a dica), se o modo está aberto. Só lê.
+    pub fn painel_da_escolha(&self) -> Option<crate::painel_da_escolha::PainelDaEscolha> {
+        let e = self.edicao_livre.as_ref()?;
+        let malha = self.malhas_livres.get(&e.objeto)?;
+        Some(crate::painel_da_escolha::painel(
+            &malha.alvos,
+            &e.escolhidos,
+        ))
     }
 }
 

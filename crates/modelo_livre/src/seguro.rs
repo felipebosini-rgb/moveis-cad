@@ -374,6 +374,14 @@ impl ModeloLivre {
         &self.modelo
     }
 
+    /// Modelo sem aresta, face nem instância (os ocultos contam). Grupo que sobrou não conta: é o que fica depois
+    /// de apagar tudo, e a tela usa para saber se o objeto pode sair da cena.
+    pub fn vazio(&self) -> bool {
+        self.modelo.edges.is_empty()
+            && self.modelo.faces.is_empty()
+            && self.modelo.instances.is_empty()
+    }
+
     /// Única porta de alteração (Borracha, Grupo, Pintar, apagar e o que não mantém o sólido fechado). `f` roda num
     /// rascunho; com `prazo`, o prazo vale para o núcleo (o do modelo e o da thread). Se `f` falhar, entrar em pânico,
     /// passar do prazo ou o resultado não passar em `verificar`, o modelo fica como estava e o erro diz o motivo.

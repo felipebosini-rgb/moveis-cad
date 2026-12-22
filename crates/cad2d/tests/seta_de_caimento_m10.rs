@@ -472,3 +472,149 @@ fn rotulo_do_caimento_fica_ao_lado_da_haste_com_folga_em_qualquer_direcao() {
         }
     }
 }
+
+/// Como a vista escreve o caimento no rótulo: até 2 casas, com vírgula e sem zeros do fim.
+fn texto_do_caimento(v: f64) -> String {
+    let t = format!("{v:.2}");
+    t.trim_end_matches('0')
+        .trim_end_matches('.')
+        .replace('.', ",")
+}
+
+/// Os rótulos "i = X%" da vista, por texto, com a posição do centro.
+fn rotulos_do_caimento(vista: &cad2d::vistas::Vista) -> Vec<(String, (f64, f64))> {
+    vista
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == camadas::TEXTO)
+        .filter_map(|e| match &e.forma {
+            Forma2D::Texto(t) if t.valor.starts_with("i = ") => {
+                Some((t.valor.clone(), (t.posicao.x, t.posicao.y)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// MEN-1 (revisão do PR 3): em água estreita o rótulo do caimento tem de ficar dentro da própria água. Antes
+/// (b215b083) ele ia sempre para um lado da haste, e em telhado de 1,5 a 2 m de largura caía na água vizinha ou
+/// fora do telhado. Telhados de 1, 2 e 4 águas, quadrados e retangulares, em 1:50 e 1:100: o centro de cada
+/// rótulo cai dentro da água dele. Os de 2 x 6 m e 1,5 x 4 m (4 águas) já estavam dentro; ficam como teste.
+#[test]
+fn rotulo_do_caimento_em_agua_estreita_fica_dentro_da_propria_agua() {
+    let configuracoes: [&[(usize, usize)]; 3] = [
+        &[(0, 1)],
+        &[(0, 1), (2, 3)],
+        &[(0, 1), (1, 2), (2, 3), (3, 0)],
+    ];
+    // (largura, comprimento) em mm: 1,5 x 1,5 m; 1,5 x 4 m; 2 x 6 m; 2 x 2 m.
+    let medidas = [
+        (1500.0, 1500.0),
+        (1500.0, 4000.0),
+        (2000.0, 6000.0),
+        (2000.0, 2000.0),
+    ];
+    for (largura, comprimento) in medidas {
+        let contorno = [
+            (0.0, 0.0),
+            (comprimento, 0.0),
+            (comprimento, largura),
+            (0.0, largura),
+        ];
+        for escala in [50.0, 100.0] {
+            for arestas in configuracoes {
+                let aguas: Vec<Agua> = arestas
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &aresta_baixa)| Agua {
+                        aresta_baixa,
+                        caimento: Some(8.33 + k as f64),
+                    })
+                    .collect();
+                let p = projeto_com(&contorno, aguas, 0.0);
+                let parametros = ParametrosVista {
+                    escala,
+                    ..ParametrosVista::default()
+                };
+                let vista = gerar_cobertura(&p, &parametros);
+                let rotulos = rotulos_do_caimento(&vista);
+                let (_, cob) = p.coberturas().iter().next().expect("cobertura");
+                let desenho = cob.para_o_desenho();
+                for k in 0..arestas.len() {
+                    let rotulo = format!("i = {}%", texto_do_caimento(8.33 + k as f64));
+                    let (_, centro) = rotulos
+                        .iter()
+                        .find(|(texto, _)| *texto == rotulo)
+                        .unwrap_or_else(|| {
+                            panic!("rótulo {rotulo:?} ({largura} x {comprimento}, 1:{escala})")
+                        });
+                    let regiao = desenho.regiao_da_agua(k).expect("região da água");
+                    assert!(
+                        ponto_no_poligono(PontoPlanta::novo(centro.0, centro.1), &regiao),
+                        "rótulo {rotulo:?} fora da própria água: {largura} x {comprimento}, \
+                         {} águas, 1:{escala}, centro {centro:?}",
+                        arestas.len()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// MEN-1: onde o lado de hoje já cabe, o rótulo fica onde estava. Telhado grande (8 x 6 m, 4 águas): as
+/// posições (centro do texto) de antes da correção, em 1:50 e 1:100.
+#[test]
+fn rotulo_de_telhado_grande_fica_no_lugar_de_hoje() {
+    let contorno = [(0.0, 0.0), (8000.0, 0.0), (8000.0, 6000.0), (0.0, 6000.0)];
+    let esperado = [
+        (
+            50.0,
+            [
+                (4333.75, 2250.0),
+                (7250.0, 3140.625),
+                (3666.25, 5250.0),
+                (375.0, 2859.375),
+            ],
+        ),
+        (
+            100.0,
+            [
+                (4667.5, 2250.0),
+                (7250.0, 3281.25),
+                (3332.5, 5250.0),
+                (375.0, 2718.75),
+            ],
+        ),
+    ];
+    for (escala, posicoes) in esperado {
+        let aguas: Vec<Agua> = [(0, 1), (1, 2), (2, 3), (3, 0)]
+            .iter()
+            .zip([10.0, 20.0, 30.0, 40.0])
+            .map(|(&aresta_baixa, caimento)| Agua {
+                aresta_baixa,
+                caimento: Some(caimento),
+            })
+            .collect();
+        let p = projeto_com(&contorno, aguas, 0.0);
+        let vista = gerar_cobertura(
+            &p,
+            &ParametrosVista {
+                escala,
+                ..ParametrosVista::default()
+            },
+        );
+        let rotulos = rotulos_do_caimento(&vista);
+        for (k, (x, y)) in posicoes.iter().enumerate() {
+            let rotulo = format!("i = {}%", 10 * (k + 1));
+            let (_, centro) = rotulos
+                .iter()
+                .find(|(texto, _)| *texto == rotulo)
+                .unwrap_or_else(|| panic!("rótulo {rotulo:?} em 1:{escala}"));
+            assert!(
+                (centro.0 - x).abs() < 1e-3 && (centro.1 - y).abs() < 1e-3,
+                "rótulo {rotulo:?} em 1:{escala} saiu em {centro:?}, era ({x}, {y})"
+            );
+        }
+    }
+}

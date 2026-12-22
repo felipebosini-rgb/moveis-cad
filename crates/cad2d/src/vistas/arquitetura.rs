@@ -609,6 +609,94 @@ fn maior_trecho_interno(regiao: &[PontoPlanta], base: P, dir: P) -> Option<(f64,
     melhor
 }
 
+/// MEN-1: a posição (centro do texto) do rótulo do caimento. `meio` é o meio da haste, `dir` a direção do
+/// afastamento (a perpendicular à seta, `p`) e `afastamento` quanto a caixa do texto fica para esse lado (o do
+/// item 6). Tenta o lado de hoje (`t = 1`); se a caixa não cabe na água dele, o outro (`t = -1`). Se nenhum cabe,
+/// escolhe, entre os dois lados e o centro, a posição em que o centro do texto fica dentro da água, de preferência
+/// sem cruzar a haste. Sem nenhuma, o centro da haste.
+fn posicao_do_rotulo_do_caimento(
+    meio: P,
+    dir: P,
+    afastamento: f64,
+    rotulo: &str,
+    altura: f64,
+    haste: (P, P),
+    regiao: &[PontoPlanta],
+) -> P {
+    let em = |t: f64| {
+        (
+            meio.0 + dir.0 * afastamento * t,
+            meio.1 + dir.1 * afastamento * t,
+        )
+    };
+    let caixa = |p: P| super::rotulos::caixa_texto(p, rotulo, altura, 0.0);
+    for t in [1.0, -1.0] {
+        if caixa_cabe_na_regiao(caixa(em(t)), regiao) {
+            return em(t);
+        }
+    }
+    const PASSOS: usize = 20;
+    let candidatos: Vec<P> = (0..=PASSOS)
+        .map(|k| em(1.0 - 2.0 * k as f64 / PASSOS as f64))
+        .collect();
+    let dentro = |p: P| modelo::ponto_no_poligono(PontoPlanta::novo(p.0, p.1), regiao);
+    let (a, b) = haste;
+    candidatos
+        .iter()
+        .copied()
+        .find(|&p| dentro(p) && !segmento_cruza_caixa(a, b, caixa(p)))
+        .or_else(|| candidatos.iter().copied().find(|&p| dentro(p)))
+        .unwrap_or(meio)
+}
+
+/// MEN-1: a caixa `[xmin, ymin, xmax, ymax]` cabe inteira na `regiao`: os quatro cantos estão dentro e nenhuma
+/// aresta da região corta o interior da caixa.
+fn caixa_cabe_na_regiao(c: [f64; 4], regiao: &[PontoPlanta]) -> bool {
+    let cantos = [(c[0], c[1]), (c[2], c[1]), (c[2], c[3]), (c[0], c[3])];
+    let n = regiao.len();
+    cantos
+        .iter()
+        .all(|&q| modelo::ponto_no_poligono(PontoPlanta::novo(q.0, q.1), regiao))
+        && (0..n).all(|i| {
+            let a = (regiao[i].x, regiao[i].y);
+            let b = (regiao[(i + 1) % n].x, regiao[(i + 1) % n].y);
+            !segmento_cruza_caixa(a, b, c)
+        })
+}
+
+/// MEN-1: se o segmento `a`-`b` passa pelo interior aberto da caixa `[xmin, ymin, xmax, ymax]` (Liang-Barsky).
+/// Encostar na borda não conta.
+fn segmento_cruza_caixa(a: P, b: P, c: [f64; 4]) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-dx, a.0 - c[0]),
+        (dx, c[2] - a.0),
+        (-dy, a.1 - c[1]),
+        (dy, c[3] - a.1),
+    ] {
+        if p.abs() < 1e-12 {
+            if q <= 0.0 {
+                return false;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return false;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return false;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    t0 < t1
+}
+
 /// Contorno afastado `d` mm para fora (beiral, B5): cada vértice sai pela bissetriz das duas
 /// arestas vizinhas, na distância que mantém `d` de cada uma. Vale para qualquer polígono simples.
 /// Canto agudo com a ponta a mais de 4 x `d` (R8): chanfro, dois pontos à distância `d` de cada aresta.
@@ -824,7 +912,16 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             let meia_a = alt_txt * 1.25 * 0.5;
             let afastamento = meia_l * px.abs() + meia_a * py.abs() + alt_txt * 0.5;
             let meio = ((p_ini.0 + p_fim.0) * 0.5, (p_ini.1 + p_fim.1) * 0.5);
-            let pos_txt = (meio.0 + px * afastamento, meio.1 + py * afastamento);
+            // MEN-1: em água estreita o lado de hoje pode não caber na água; ver `posicao_do_rotulo_do_caimento`.
+            let pos_txt = posicao_do_rotulo_do_caimento(
+                meio,
+                (px, py),
+                afastamento,
+                &rotulo,
+                alt_txt,
+                (p_ini, p_fim),
+                &regiao,
+            );
             let id_t = c.id(id_cob.uuid(), "cobertura.caimento", ai as u32);
             c.texto_centrado(id_t, pos_txt, alt_txt, &rotulo, 0.0);
         }

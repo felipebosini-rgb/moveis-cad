@@ -8,7 +8,7 @@ mod comum;
 
 use comum::simulador_de_revisao::{erros, provar};
 use comum::{mm, projeto_de_pecas_com_usinagens, projeto_de_uma_peca};
-use fabricacao::maquina::ConfigCorte;
+use fabricacao::maquina::{ConfigCorte, SentidoDoCorte};
 use fabricacao::perfil::ConfigNesting;
 use fabricacao::trajetoria::{Trajetorias, trajetorias_do_projeto};
 use fabricacao::{Perfil, perfis_de_fabrica};
@@ -239,4 +239,45 @@ fn passada_de_menos_de_um_decimo_de_mm_e_pf001() {
     assert!(erros(&t).iter().any(|e| e.starts_with("PF001")));
     let passada_limite = com(perfil(), |p| ferr(p, 5).profundidade_por_passada = mm(0.1));
     assert!(passada_limite.validar().is_empty(), "0,1 mm é o limite");
+}
+
+// ---------------------------------------------------------------------------------------------
+// B1 e I4: o furo em hélice desce em material com o avanço de entrada, pela rampa, e segue o
+// sentido do cadastro (concordante: anti-horário no furo; discordante: horário).
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn helice_do_furo_desce_so_com_avanco_de_entrada() {
+    // Furo de 15 com fresa de 12: a fresa descia em material com o avanço de corte (6000) e a
+    // revisão mediu 4 mm em 9,4 mm de caminho. Com a rampa e o avanço de entrada, não.
+    let pr = uma(
+        vec![
+            furo(60.0, 60.0, 15.0, 12.0, false),
+            furo(150.0, 60.0, 12.5, 12.0, false),
+            furo(60.0, 150.0, 12.01, 12.0, false),
+            furo(150.0, 150.0, 35.0, 12.0, true),
+        ],
+        200.0,
+        180.0,
+        18.0,
+    );
+    let p = com(perfil(), |p| ferr(p, 4).diametro = mm(12.0));
+    exige_limpo("hélice de furos com fresa de 12", &pr, &p);
+}
+
+#[test]
+fn helice_do_furo_segue_o_sentido_do_cadastro() {
+    for sentido in [SentidoDoCorte::Concordante, SentidoDoCorte::Discordante] {
+        let pr = uma(
+            vec![furo(100.0, 100.0, 35.0, 12.0, false)],
+            200.0,
+            200.0,
+            18.0,
+        );
+        let p = com(perfil(), |p| {
+            ferr(p, 4).diametro = mm(12.0);
+            corte(p).sentido = sentido;
+        });
+        exige_limpo(&format!("hélice com {sentido:?}"), &pr, &p);
+    }
 }

@@ -5,8 +5,9 @@
 //! comprimento útil para a profundidade; senão a primeira fresa com uso `Furo`, diâmetro menor ou
 //! igual ao do furo e comprimento para a profundidade. Sem nenhuma, `FB018`.
 
+use super::contorno;
 use super::{Ctx, ErroTrajetoria, Movimento, Operacao, P, TipoDeOperacao};
-use crate::maquina::{Ferramenta, TipoFerramenta, UsoDaFresa};
+use crate::maquina::{Ferramenta, SentidoDoCorte, TipoFerramenta, UsoDaFresa};
 
 /// Operação de um furo de `diametro` e `profundidade` (micrômetros) no centro `centro` da chapa.
 pub(crate) fn operacao(
@@ -32,7 +33,7 @@ pub(crate) fn operacao(
     {
         mergulho(ctx, centro, profundidade, ferramenta)
     } else {
-        helice(ctx, centro, diametro, profundidade, ferramenta)
+        helice(ctx, centro, diametro, profundidade, ferramenta, peca)?
     };
     Ok(Operacao {
         tipo: TipoDeOperacao::Furo,
@@ -86,17 +87,20 @@ fn mergulho(ctx: &Ctx, (x, y): P, profundidade: i64, f: &Ferramenta) -> Vec<Movi
 }
 
 /// Furo maior que a fresa: a fresa anda em círculos de raio decrescente, de `(D - d) / 2` até o
-/// centro, com passo de `passo_lateral` % do diâmetro dela. Em cada passada (profundidade total
-/// dividida em partes iguais), o círculo externo desce em hélice uma volta e depois dá uma volta
-/// plana no fundo da passada; os demais círculos, do externo para o interno, são voltas planas no
-/// fundo. Assim todo ponto do furo chega à profundidade final, e nada sai do diâmetro pedido.
+/// centro, com passo de `passo_lateral` % do diâmetro dela. O círculo externo desce em hélice: cada
+/// passada desce pela rampa (`comprimento_da_rampa`, com mais de uma volta quando o círculo é
+/// pequeno) e fecha a volta no fundo da passada. Os demais círculos são voltas planas no fundo.
+/// A descida dentro do material é com o avanço de entrada; o resto, com o de corte (a mesma regra
+/// do contorno). No fim, a rampa é refeita no fundo, para não sobrar cunha. O sentido é o do
+/// cadastro: discordante gira no horário, concordante no anti-horário (furo é corte interno).
 fn helice(
     ctx: &Ctx,
     (cx, cy): P,
     diametro: i64,
     profundidade: i64,
     f: &Ferramenta,
-) -> Vec<Movimento> {
+    peca: &str,
+) -> Result<Vec<Movimento>, ErroTrajetoria> {
     let d = i64::from(f.diametro.um());
     let raio_maximo = (diametro - d) / 2;
     let passo = (d * i64::from(ctx.corte.passo_lateral) / 100).max(1);
@@ -106,10 +110,24 @@ fn helice(
         raios.push(r);
         r -= passo;
     }
+    let Some(&raio_externo) = raios.first() else {
+        return Err(ErroTrajetoria::Geometria {
+            peca: peca.to_owned(),
+            motivo: format!(
+                "o furo de {} mm é maior que a fresa de {} mm por menos de 2 µm: a fresa não faz esse furo",
+                mm(diametro),
+                mm(d)
+            ),
+        });
+    };
     let n = passadas(profundidade, i64::from(f.profundidade_por_passada.um()));
     let topo = ctx.altura_segura;
-    let ponto = |r: i64| (cx + r, cy);
-    let (x0, y0) = ponto(raios[0]);
+    let horario = ctx.corte.sentido == SentidoDoCorte::Discordante;
+    let (entrada, corte) = (f.avanco_de_entrada, f.avanco_de_corte);
+    let rampa = contorno::mm(i64::from(ctx.corte.comprimento_da_rampa.um()));
+    let externo = circulo(cx, cy, raio_externo, horario);
+    let dist = contorno::distancia_da_volta(&externo, rampa);
+    let (x0, y0) = (cx + raio_externo, cy);
     let mut movimentos = vec![
         Movimento::Rapido {
             x: x0,
@@ -120,48 +138,130 @@ fn helice(
             x: x0,
             y: y0,
             z: 0,
-            avanco: f.avanco_de_entrada,
+            avanco: entrada,
         },
     ];
     let mut atual = (x0, y0);
     for k in 0..n {
         let z_topo = -(profundidade * k / n);
         let z_fundo = -(profundidade * (k + 1) / n);
-        for (i, &r) in raios.iter().enumerate() {
-            let inicio = ponto(r);
-            if atual != inicio {
-                // Entre círculos o movimento é radial, no nível em que a fresa já está.
-                let z = if i == 0 { z_topo } else { z_fundo };
-                movimentos.push(Movimento::Corte {
-                    x: inicio.0,
-                    y: inicio.1,
-                    z,
-                    avanco: f.avanco_de_entrada,
-                });
-            }
-            // O círculo externo desce a passada em hélice (o z sai de `z_topo`, de onde a fresa
-            // veio). A hélice só chega ao fundo num ponto do círculo: a volta plana a seguir
-            // fecha o fundo em todo o círculo. Os demais círculos já estão no fundo.
-            let arco = Movimento::Arco {
-                x: inicio.0,
-                y: inicio.1,
-                z: z_fundo,
-                cx,
-                cy,
-                horario: true,
-                avanco: f.avanco_de_corte,
-            };
-            movimentos.push(arco);
-            if i == 0 {
-                movimentos.push(arco);
-            }
-            atual = inicio;
+        if atual != (x0, y0) {
+            // Da volta interna de volta ao início do círculo externo, na profundidade da passada.
+            movimentos.push(Movimento::Corte {
+                x: x0,
+                y: y0,
+                z: z_topo,
+                avanco: corte,
+            });
+        }
+        let (descida, fim) = contorno::percorrer(
+            &externo,
+            contorno::mm(z_topo),
+            contorno::mm(z_fundo),
+            rampa,
+            dist,
+            entrada,
+            corte,
+        );
+        movimentos.extend(descida);
+        atual = fim_em_inteiro(fim);
+        for &r in raios.iter().skip(1) {
+            movimentos.extend(volta_plana(cx, cy, r, z_fundo, horario, corte, atual));
+            atual = (cx + r, cy);
         }
     }
-    movimentos.push(Movimento::Rapido {
-        x: atual.0,
-        y: atual.1,
-        z: topo,
-    });
+    // A rampa de cada passada só chega ao fundo no fim dela: o trecho da rampa é refeito no fundo.
+    let z_fundo = -profundidade;
+    if atual != (x0, y0) {
+        movimentos.push(Movimento::Corte {
+            x: x0,
+            y: y0,
+            z: z_fundo,
+            avanco: corte,
+        });
+    }
+    let (fundo, fim) = contorno::percorrer(
+        &externo,
+        contorno::mm(z_fundo),
+        contorno::mm(z_fundo),
+        rampa,
+        rampa,
+        corte,
+        corte,
+    );
+    movimentos.extend(fundo);
+    let (x, y) = fim_em_inteiro(fim);
+    movimentos.push(Movimento::Rapido { x, y, z: topo });
+    Ok(movimentos)
+}
+
+/// Ponto de milímetros (do caminho) em micrômetros inteiros.
+fn fim_em_inteiro(p: (f64, f64)) -> P {
+    (contorno::um(p.0), contorno::um(p.1))
+}
+
+/// O círculo de centro `(cx, cy)` e raio `raio` (micrômetros) como caminho fechado de dois meios
+/// arcos: a volta inteira nunca sai como um arco de fim igual ao início. Começa em `(cx + raio, cy)`.
+fn circulo(cx: i64, cy: i64, raio: i64, horario: bool) -> contorno::Laco {
+    let (centro, r) = ((contorno::mm(cx), contorno::mm(cy)), contorno::mm(raio));
+    let meia = std::f64::consts::PI * r;
+    let segundo = if horario {
+        -std::f64::consts::PI
+    } else {
+        std::f64::consts::PI
+    };
+    contorno::Laco {
+        trechos: vec![
+            contorno::Trecho::Arco {
+                centro,
+                raio: r,
+                horario,
+                ang_a: 0.0,
+                comprimento: meia,
+            },
+            contorno::Trecho::Arco {
+                centro,
+                raio: r,
+                horario,
+                ang_a: segundo,
+                comprimento: meia,
+            },
+        ],
+        perimetro: 2.0 * meia,
+    }
+}
+
+/// Volta plana (no fundo, com o avanço de corte) num círculo de raio `raio` a partir de `atual`: vai
+/// radialmente até o ponto `(cx + raio, cy)` e dá a volta em dois meios arcos.
+fn volta_plana(
+    cx: i64,
+    cy: i64,
+    raio: i64,
+    z: i64,
+    horario: bool,
+    avanco: u32,
+    atual: P,
+) -> Vec<Movimento> {
+    let mut movimentos = Vec::with_capacity(3);
+    let inicio = (cx + raio, cy);
+    if atual != inicio {
+        movimentos.push(Movimento::Corte {
+            x: inicio.0,
+            y: inicio.1,
+            z,
+            avanco,
+        });
+    }
+    for x in [cx - raio, cx + raio] {
+        movimentos.push(Movimento::Arco {
+            x,
+            y: cy,
+            z,
+            cx,
+            cy,
+            horario,
+            avanco,
+        });
+    }
     movimentos
 }

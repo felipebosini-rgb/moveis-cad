@@ -435,15 +435,15 @@ pub(crate) fn percorrer(
     while d < ate - EPS {
         let trecho = laco.trechos[i % n];
         let l = trecho.comprimento();
-        // Pontos de quebra do trecho: o fim da rampa e o fim do caminho pedido.
+        // Pontos de quebra do trecho: o fim da rampa e o fim do caminho pedido. Se o caminho acaba
+        // dentro deste trecho, para ali (não completa o trecho).
+        let para_aqui = ate < d + l - EPS;
         let mut quebras = Vec::new();
         if rampa > d + EPS && rampa < d + l - EPS {
             quebras.push(rampa - d);
         }
-        if ate < d + l - EPS {
-            quebras.push(ate - d);
-        }
-        quebras.push(l);
+        quebras.push(if para_aqui { ate - d } else { l });
+        quebras.sort_by(f64::total_cmp);
         let mut u = 0.0;
         for uf in quebras {
             if uf <= u + EPS {
@@ -476,6 +476,9 @@ pub(crate) fn percorrer(
         }
         d += l;
         i += 1;
+        if para_aqui {
+            break;
+        }
     }
     (movimentos, fim)
 }

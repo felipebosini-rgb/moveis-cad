@@ -766,6 +766,7 @@ export component Janela inherits Window {
                         ItemMenu { texto: "Inserir móvel…"; atalho: "I"; ativado => { InserirUi.abrir-tela(); } }
                         ItemMenu { texto: "Modelo livre"; habilitado: !root.somente-leitura; ativado => { ModeloLivreUi.inserir(); } }
                         ItemMenu { texto: "Inserir eletrodoméstico…"; ativado => { EletroUi.abrir(); } }
+                        ItemMenu { texto: "Inserir louça ou metal…"; ativado => { EletroUi.abrir-loucas(); } }
                         ItemMenu {
                             texto: root.edicao-ativa ? "Concluir edição do móvel" : "Editar móvel";
                             habilitado: root.edicao-ativa || root.pode-editar-movel;

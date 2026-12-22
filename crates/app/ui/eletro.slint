@@ -13,14 +13,19 @@ export struct CampoEletroUi {
 }
 
 export global EletroUi {
-    // O diálogo de inserção.
+    // Título do diálogo: "Inserir eletrodoméstico" ou "Inserir louça ou metal" (o mesmo diálogo, outro grupo).
+    in property <string> titulo: "Inserir eletrodoméstico";
+    // Título do painel da bandeja: "Eletrodoméstico" ou "Louça e metal".
+    in property <string> bandeja-titulo: "Eletrodoméstico";
     in property <bool> aberta: false;
     in property <[string]> familias;
-    in property <int> familia: 0;
+    in-out property <int> familia: 0;
     in property <[string]> variantes;
-    in property <int> variante: 0;
+    in-out property <int> variante: 0;
+    // Os acabamentos são de cada tipo: o diálogo e a bandeja têm listas próprias, para uma não mostrar
+    // a lista da outra (N1).
     in property <[string]> acabamentos;
-    in property <int> acabamento: 0;
+    in-out property <int> acabamento: 0;
     // Medidas (L, A, P) e folgas (L, A, P): seis campos, nessa ordem.
     in property <[CampoEletroUi]> campos;
     in property <string> nicho;
@@ -33,6 +38,7 @@ export global EletroUi {
     // sentido, a lista mostrava o valor de outro objeto (N1); por isso `<=>`, como em propriedades_objeto.
     in-out property <int> bandeja-variante: 0;
     in-out property <int> bandeja-acabamento: 0;
+    in property <[string]> bandeja-acabamentos;
     in property <[string]> bandeja-variantes;
     // Ambientes do projeto (pavimento e nome) e o do eletrodoméstico, para trocar de pavimento (I3).
     in property <[string]> bandeja-ambientes;
@@ -44,6 +50,7 @@ export global EletroUi {
     in property <int> versao-dialogo: 0;
 
     callback abrir();
+    callback abrir-loucas();
     callback cancelar();
     callback escolher-familia(int);
     callback escolher-variante(int);
@@ -113,7 +120,7 @@ component CampoEletro inherits VerticalLayout {
 export component PainelDoEletro inherits VerticalLayout {
     spacing: 10px;
     Text {
-        text: "Eletrodoméstico";
+        text: EletroUi.bandeja-titulo;
         font-family: Paleta.sans;
         font-size: 12px;
         font-weight: 600;
@@ -164,7 +171,7 @@ export component PainelDoEletro inherits VerticalLayout {
         color: Paleta.texto-suave;
     }
     ComboBox {
-        model: EletroUi.acabamentos;
+        model: EletroUi.bandeja-acabamentos;
         current-index <=> EletroUi.bandeja-acabamento;
         selected(texto) => { EletroUi.escolher-acabamento-bandeja(self.current-index); }
     }
@@ -200,7 +207,7 @@ export component TelaEletro inherits Dialogo {
         VerticalLayout {
             spacing: 10px;
             Text {
-                text: "Inserir eletrodoméstico";
+                text: EletroUi.titulo;
                 font-family: Paleta.titulo;
                 font-size: 22px;
                 font-weight: 600;
@@ -231,7 +238,7 @@ export component TelaEletro inherits Dialogo {
                             ComboBox {
                                 height: 36px;
                                 model: EletroUi.familias;
-                                current-index: EletroUi.familia;
+                                current-index <=> EletroUi.familia;
                                 selected(texto) => { EletroUi.escolher-familia(self.current-index); }
                             }
                         }
@@ -242,7 +249,7 @@ export component TelaEletro inherits Dialogo {
                             ComboBox {
                                 height: 36px;
                                 model: EletroUi.variantes;
-                                current-index: EletroUi.variante;
+                                current-index <=> EletroUi.variante;
                                 selected(texto) => { EletroUi.escolher-variante(self.current-index); }
                             }
                         }
@@ -253,7 +260,7 @@ export component TelaEletro inherits Dialogo {
                             ComboBox {
                                 height: 36px;
                                 model: EletroUi.acabamentos;
-                                current-index: EletroUi.acabamento;
+                                current-index <=> EletroUi.acabamento;
                                 selected(texto) => { EletroUi.escolher-acabamento(self.current-index); }
                             }
                         }

@@ -689,6 +689,45 @@ fn apagar_no_tx(tx: &mut Tx<'_>, item: Item) -> Result<(), modelo::Erro> {
     }
 }
 
+/// O nome de uma decoração na mensagem: "louça ou metal" (a receita é de louça ou metal) ou
+/// "eletrodoméstico". Assim a planta não chama a bacia de eletrodoméstico (M7).
+fn nome_da_decoracao(projeto: &Projeto, id: Id<modelo::ObjetoMalha>) -> &'static str {
+    let louca = projeto
+        .malhas()
+        .obter(id)
+        .and_then(|m| m.parametrico)
+        .is_some_and(|r| objetos::grupo(&r.tipo) == objetos::Grupo::Loucas);
+    if louca {
+        "louça ou metal"
+    } else {
+        "eletrodoméstico"
+    }
+}
+
+/// O nome de um conjunto de decorações só: "louça ou metal" se são todas louças, "eletrodoméstico" se
+/// são todos eletrodomésticos, "objeto" se misturados.
+fn nome_das_decoracoes(projeto: &Projeto, itens: &[Item]) -> &'static str {
+    let nomes: BTreeSet<&'static str> = itens
+        .iter()
+        .filter_map(|i| match i {
+            Item::Decoracao(id) => Some(nome_da_decoracao(projeto, *id)),
+            _ => None,
+        })
+        .collect();
+    match nomes.len() {
+        1 => nomes.into_iter().next().unwrap_or("objeto"),
+        _ => "objeto",
+    }
+}
+
+/// O nome de um item para a mensagem: a decoração pelo nome dela, o resto pelo tipo.
+fn nome_do_item(projeto: &Projeto, item: Item) -> &'static str {
+    match item {
+        Item::Decoracao(id) => nome_da_decoracao(projeto, id),
+        outro => nome_do_tipo(outro),
+    }
+}
+
 /// Nome do tipo do objeto, para o passo de desfazer ("Apagar parede").
 fn nome_do_tipo(item: Item) -> &'static str {
     match item {
@@ -754,10 +793,11 @@ impl Planta {
                     "Girar"
                 };
                 if so_eletros {
+                    let nome = nome_das_decoracoes(mundo.projeto, &itens);
                     return Some(if verbo == NomeDoComando::Copiar {
-                        "Copiar eletrodoméstico ainda não existe.".to_owned()
+                        format!("Copiar {nome} ainda não existe.")
                     } else {
-                        format!("Girar eletrodoméstico não se faz pela planta: {pelo_3d}")
+                        format!("Girar {nome} não se faz pela planta: {pelo_3d}")
                     });
                 }
                 let tipo = if itens
@@ -769,7 +809,7 @@ impl Planta {
                     "objetos"
                 };
                 let fim = if com_eletro {
-                    "o eletrodoméstico não se copia nem se gira pela planta."
+                    "o eletrodoméstico ou a louça não se copia nem se gira pela planta."
                 } else {
                     "use mover."
                 };
@@ -781,9 +821,8 @@ impl Planta {
                 } else {
                     "Esticar"
                 };
-                Some(format!(
-                    "{acao} eletrodoméstico não se faz pela planta: {pelo_3d}"
-                ))
+                let nome = nome_das_decoracoes(mundo.projeto, &itens);
+                Some(format!("{acao} {nome} não se faz pela planta: {pelo_3d}"))
             }
             _ => None,
         }
@@ -798,7 +837,7 @@ impl Planta {
             return false;
         }
         let nome = match itens.as_slice() {
-            [unico] => format!("Apagar {}", nome_do_tipo(*unico)),
+            [unico] => format!("Apagar {}", nome_do_item(mundo.projeto, *unico)),
             muitos => format!("Apagar {} objetos", muitos.len()),
         };
         let quantos = itens.len();

@@ -4,7 +4,9 @@
 //! são detalhes. Quem desenha (o `cad2d`) põe o objeto na posição e no giro dele e escolhe a camada:
 //! o tracejado vale quando a base está acima do plano de corte.
 
-use modelo::{AberturaDaLavadora, ObjetoParametrico, TipoParametrico};
+use modelo::{
+    AberturaDaLavadora, FormaDaCuba, MontagemDaTorneira, ObjetoParametrico, TipoParametrico,
+};
 
 use crate::modelos::{bocas_do_cooktop, bocas_do_fogao, lado_grelha, zona_raio};
 
@@ -45,7 +47,11 @@ pub fn simbolo_planta(r: &ObjetoParametrico) -> Vec<Traco> {
     let [l, p, _] = r.medida_mm;
     let (hl, hp) = (l / 2.0, p / 2.0);
     let mut t = Vec::new();
-    t.push(retangulo(-hl, hl, -hp, hp, Contorno));
+    // O envelope L × P só vale para as peças retangulares; as redondas e as de forma própria desenham o
+    // próprio contorno (PR 7, I7).
+    if tem_envelope_retangular(&r.tipo) {
+        t.push(retangulo(-hl, hl, -hp, hp, Contorno));
+    }
     match r.tipo {
         TipoParametrico::Geladeira { .. } => {
             // A linha da face das portas (a frente, antes do puxador) e uma diagonal simples: a
@@ -154,8 +160,228 @@ pub fn simbolo_planta(r: &ObjetoParametrico) -> Vec<Traco> {
             // A curva da frente é no perfil (Y, Z) do 3D: ao longo da largura ela é reta, em −hp.
             t.push(linha([-hl, -hp], [hl, -hp], Detalhe));
         }
+        TipoParametrico::Bacia { com_caixa } => simbolo_da_bacia(&mut t, (hl, hp), com_caixa),
+        TipoParametrico::CubaDeBanheiro { forma } => {
+            simbolo_da_cuba(&mut t, (hl, hp), forma);
+        }
+        TipoParametrico::Lavatorio { .. } => {
+            // A borda externa com o canto arredondado do 3D (60 mm) e, por dentro, a bacia (40 mm de parede,
+            // canto de 20). A coluna fica embaixo da cuba e não aparece de cima: não se desenha (M5).
+            arredondado(&mut t, -hl, hl, -hp, hp, 60.0, Contorno);
+            arredondado(
+                &mut t,
+                -hl + 40.0,
+                hl - 40.0,
+                -hp + 40.0,
+                hp - 40.0,
+                20.0,
+                Detalhe,
+            );
+            t.push(circulo([0.0, 0.0], 18.0, Detalhe));
+        }
+        TipoParametrico::PiaDeCozinha { duas_cubas } => {
+            // Borda de 15 mm, de canto 60 por fora (45 por dentro); a cuba por dentro, de canto 30 (como
+            // no 3D, I3 da segunda rodada). A divisória e o ralo de cada cuba no centro dela.
+            arredondado(&mut t, -hl, hl, -hp, hp, 60.0, Contorno);
+            arredondado(
+                &mut t,
+                -hl + 15.0,
+                hl - 15.0,
+                -hp + 15.0,
+                hp - 15.0,
+                45.0,
+                Detalhe,
+            );
+            arredondado(
+                &mut t,
+                -hl + 30.0,
+                hl - 30.0,
+                -hp + 30.0,
+                hp - 30.0,
+                30.0,
+                Detalhe,
+            );
+            if duas_cubas {
+                t.push(linha([0.0, -hp + 30.0], [0.0, hp - 30.0], Detalhe));
+                for cx in [-hl / 2.0, hl / 2.0] {
+                    t.push(circulo([cx, 0.0], 18.0, Detalhe));
+                }
+            } else {
+                t.push(circulo([0.0, 0.0], 18.0, Detalhe));
+            }
+        }
+        TipoParametrico::Torneira { montagem } => match montagem {
+            MontagemDaTorneira::BancadaBaixa | MontagemDaTorneira::BancadaAlta => {
+                // Base redonda com a coluna, e o bico como uma linha até a frente.
+                // A base tem a meia largura e encosta no fundo (como no 3D); a coluna é 0,8 dela.
+                let yc = hp - hl;
+                t.push(circulo([0.0, yc], hl, Contorno));
+                t.push(circulo([0.0, yc], 0.8 * hl, Detalhe));
+                t.push(linha([0.0, yc], [0.0, -hp], Detalhe));
+            }
+            MontagemDaTorneira::Parede => {
+                // A placa na parede (no fundo) e o bico que sai dela para a frente.
+                t.push(retangulo(-hl, hl, hp - 20.0, hp, Contorno));
+                t.push(linha([0.0, hp - 20.0], [0.0, -hp], Detalhe));
+            }
+        },
+        TipoParametrico::Chuveiro { de_parede } => {
+            // A cabeça vista de cima (um círculo de diâmetro L, na frente); o braço até a parede, se é de parede.
+            if de_parede {
+                // O braço vai até a placa (80 × 20, na parede): a placa é o que encosta na parede (menor 2).
+                let yc = -hp + hl;
+                t.push(circulo([0.0, yc], hl, Contorno));
+                t.push(linha([0.0, yc + hl], [0.0, hp - 20.0], Detalhe));
+                t.push(retangulo(-40.0, 40.0, hp - 20.0, hp, Contorno));
+            } else {
+                t.push(elipse_traco([0.0, 0.0], hl, hp, Contorno));
+            }
+        }
+        TipoParametrico::BoxDeVidro { de_canto } => {
+            // Canto: um L de vidro (na frente e à esquerda, de contorno) e outro L de trilho por dentro, 6 mm
+            // afastado; o fundo e a direita ficam abertos (I3 da segunda rodada).
+            if de_canto {
+                t.push(Traco::Polilinha {
+                    pontos: vec![
+                        [-hl + 4.0, hp - 8.0],
+                        [-hl + 4.0, -hp + 4.0],
+                        [hl - 8.0, -hp + 4.0],
+                    ],
+                    fechada: false,
+                    classe: Contorno,
+                });
+                t.push(Traco::Polilinha {
+                    pontos: vec![
+                        [-hl + 10.0, hp - 8.0],
+                        [-hl + 10.0, -hp + 10.0],
+                        [hl - 8.0, -hp + 10.0],
+                    ],
+                    fechada: false,
+                    classe: Detalhe,
+                });
+            } else {
+                t.push(linha([-hl + 8.0, -6.0], [8.0, -6.0], Detalhe));
+                t.push(linha([-8.0, 6.0], [hl - 8.0, 6.0], Detalhe));
+            }
+        }
+        TipoParametrico::Banheira { de_embutir } => {
+            // O contorno externo (raio 150) e, por dentro, a parede: 40 mm, mais a borda de 15 mm no embutido
+            // (raio 150 − folga − 40), como no 3D. O ralo tem 18 de raio, como no 3D.
+            let folga = if de_embutir { 15.0 } else { 0.0 };
+            arredondado(&mut t, -hl, hl, -hp, hp, 150.0, Contorno);
+            arredondado(
+                &mut t,
+                -hl + folga + 40.0,
+                hl - folga - 40.0,
+                -hp + folga + 40.0,
+                hp - folga - 40.0,
+                150.0 - folga - 40.0,
+                Detalhe,
+            );
+            t.push(circulo([hl - 200.0, 0.0], 18.0, Detalhe));
+        }
     }
     t
+}
+
+/// Se a peça tem o retângulo L × P como contorno. Só as retangulares (eletrodomésticos e box reto): as
+/// redondas, as de canto arredondado (pia, cuba embutida) e as de forma própria desenham a forma delas
+/// (PR 7, I7).
+fn tem_envelope_retangular(tipo: &TipoParametrico) -> bool {
+    !matches!(
+        tipo,
+        TipoParametrico::Bacia { .. }
+            | TipoParametrico::CubaDeBanheiro {
+                forma: FormaDaCuba::ApoioRedonda | FormaDaCuba::ApoioRetangular,
+            }
+            | TipoParametrico::Lavatorio { .. }
+            | TipoParametrico::Torneira { .. }
+            | TipoParametrico::Chuveiro { .. }
+            | TipoParametrico::BoxDeVidro { de_canto: true }
+            | TipoParametrico::Banheira { .. }
+            | TipoParametrico::PiaDeCozinha { .. }
+            | TipoParametrico::CubaDeBanheiro {
+                forma: FormaDaCuba::Embutir,
+            }
+    )
+}
+
+/// A bacia: o contorno é a planta em D do corpo traseiro (a frente é a elipse do vaso e, atrás, os lados
+/// retos até a parede), nas duas bacias, como no 3D (PR 7, terceira rodada). Por dentro, o assento; na
+/// caixa acoplada, o retângulo da caixa no fundo (também contorno).
+fn simbolo_da_bacia(t: &mut Vec<Traco>, (hl, hp): (f64, f64), com_caixa: bool) {
+    let (rx, ry, cy, fim) = crate::loucas::geometria_da_bacia(hl, hp, com_caixa);
+    t.push(Traco::Polilinha {
+        pontos: crate::loucas::planta_em_d(cy, rx, ry, hp),
+        fechada: true,
+        classe: ClasseDoTraco::Contorno,
+    });
+    t.push(elipse_traco(
+        [0.0, cy],
+        rx - 8.0,
+        ry - 8.0,
+        ClasseDoTraco::Detalhe,
+    ));
+    if com_caixa {
+        t.push(retangulo(-hl, hl, fim, hp, ClasseDoTraco::Contorno));
+    }
+}
+
+/// A cuba de banheiro: redonda (elipse com o ralo), retangular de apoio ou de embutir (retângulo com a
+/// borda e o ralo no centro).
+fn simbolo_da_cuba(t: &mut Vec<Traco>, (hl, hp): (f64, f64), forma: FormaDaCuba) {
+    use ClasseDoTraco::Detalhe;
+    match forma {
+        FormaDaCuba::ApoioRedonda => {
+            t.push(elipse_traco([0.0, 0.0], hl, hp, ClasseDoTraco::Contorno));
+            t.push(elipse_traco([0.0, 0.0], hl - 30.0, hp - 30.0, Detalhe));
+        }
+        FormaDaCuba::ApoioRetangular => {
+            // Canto de 40 mm por fora (como no 3D) e, por dentro, a parede de 35 mm (canto de 5).
+            arredondado(t, -hl, hl, -hp, hp, 40.0, ClasseDoTraco::Contorno);
+            arredondado(
+                t,
+                -hl + 35.0,
+                hl - 35.0,
+                -hp + 35.0,
+                hp - 35.0,
+                5.0,
+                Detalhe,
+            );
+        }
+        FormaDaCuba::Embutir => {
+            // A borda (canto 60 por fora, 45 por dentro) e a cuba por dentro (canto 30), como no 3D.
+            arredondado(t, -hl, hl, -hp, hp, 60.0, ClasseDoTraco::Contorno);
+            arredondado(
+                t,
+                -hl + 15.0,
+                hl - 15.0,
+                -hp + 15.0,
+                hp - 15.0,
+                45.0,
+                Detalhe,
+            );
+            arredondado(
+                t,
+                -hl + 30.0,
+                hl - 30.0,
+                -hp + 30.0,
+                hp - 30.0,
+                30.0,
+                Detalhe,
+            );
+        }
+    }
+    t.push(circulo([0.0, 0.0], 18.0, Detalhe));
+}
+
+/// Uma elipse de semieixos `rx` e `ry`, fechada, como polilinha de 48 pontos.
+fn elipse_traco(c: [f64; 2], rx: f64, ry: f64, classe: ClasseDoTraco) -> Traco {
+    Traco::Polilinha {
+        pontos: crate::loucas::elipse(c, rx, ry, crate::loucas::LADOS_CURVA),
+        fechada: true,
+        classe,
+    }
 }
 
 /// O retângulo de `x0..x1` por `y0..y1`, fechado.

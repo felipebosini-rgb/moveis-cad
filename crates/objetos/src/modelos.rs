@@ -7,6 +7,7 @@
 use modelo::{AberturaDaLavadora, ObjetoParametrico, PortasDaGeladeira, TipoParametrico};
 
 use crate::desenho::{Desenho, Faixa, Mat};
+use crate::loucas::{SEG_CANTO, retangulo_arredondado};
 
 /// Altura dos pés (geladeira, fogão e lava-louças não têm: o rodapé recuado faz o papel).
 const PE: f64 = 30.0;
@@ -55,6 +56,14 @@ pub(crate) fn desenhar(d: &mut Desenho, r: &ObjetoParametrico) {
         TipoParametrico::Tanque { com_coluna } => tanque(d, r, com_coluna),
         TipoParametrico::Televisor { com_pe } => televisor(d, r, com_pe),
         TipoParametrico::ArCondicionado => ar_condicionado(d, r),
+        TipoParametrico::Bacia { .. }
+        | TipoParametrico::CubaDeBanheiro { .. }
+        | TipoParametrico::Lavatorio { .. }
+        | TipoParametrico::PiaDeCozinha { .. }
+        | TipoParametrico::Torneira { .. }
+        | TipoParametrico::Chuveiro { .. }
+        | TipoParametrico::BoxDeVidro { .. }
+        | TipoParametrico::Banheira { .. } => crate::loucas::desenhar(d, r),
     }
 }
 
@@ -684,34 +693,24 @@ fn tanque(d: &mut Desenho, r: &ObjetoParametrico, com_coluna: bool) {
     let parede = 40.0;
     let fundo_alto = base + 40.0;
     if com_coluna {
+        // A coluna afina para baixo: 80 mm de meia largura no piso e 110 na cuba (I, segunda rodada).
         let coluna = d.peca("Coluna", Mat::Acabamento);
-        d.caixa(coluna, (-110.0, 110.0), (-110.0, 110.0), (0.0, base));
+        d.tronco(
+            coluna,
+            ((-80.0, 80.0), (-80.0, 80.0)),
+            ((-110.0, 110.0), (-110.0, 110.0)),
+            (0.0, base),
+        );
     }
-    let frente = d.peca("Parede da frente", Mat::Acabamento);
-    d.caixa(frente, (-hl, hl), (-hp, -hp + parede), (base, a));
-    let fundo_parede = d.peca("Parede do fundo", Mat::Acabamento);
-    d.caixa(fundo_parede, (-hl, hl), (hp - parede, hp), (base, a));
-    let esquerda = d.peca("Parede da esquerda", Mat::Acabamento);
-    d.caixa(
-        esquerda,
-        (-hl, -hl + parede),
-        (-hp + parede, hp - parede),
-        (base, a),
-    );
-    let direita = d.peca("Parede da direita", Mat::Acabamento);
-    d.caixa(
-        direita,
-        (hl - parede, hl),
-        (-hp + parede, hp - parede),
-        (base, a),
-    );
+    // As paredes da cuba com cantos internos arredondados (raio 30; por fora, 70), como as outras cubas.
+    let externo = retangulo_arredondado(hl, hp, 70.0, SEG_CANTO);
+    let interno = retangulo_arredondado(hl - parede, hp - parede, 30.0, SEG_CANTO);
+    // O fundo é o bloco de fora até a altura do fundo; as paredes sobem dali até a borda. Assim as faces
+    // de fora não se sobrepõem às de dentro, e a cuba é oca acima do fundo.
     let fundo = d.peca("Fundo da cuba", Mat::Acabamento);
-    d.caixa(
-        fundo,
-        (-hl + parede, hl - parede),
-        (-hp + parede, hp - parede),
-        (base, fundo_alto),
-    );
+    d.prisma(fundo, &externo, (base, fundo_alto));
+    let paredes = d.peca("Parede da cuba", Mat::Acabamento);
+    d.anel(paredes, &externo, &interno, (fundo_alto, a));
     // Rampa de esfregar: uma cunha que sai da frente da cuba, alta ali, e desce até o piso no meio
     // dela, em direção ao ralo (a água corre para o ralo). A face da frente fica 5 mm atrás da parede,
     // para não ficar no mesmo plano dela.

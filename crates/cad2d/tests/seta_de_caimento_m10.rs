@@ -311,3 +311,44 @@ fn seta_de_u_de_uma_agua_fica_dentro_da_regiao_e_desce_com_e_sem_beiral() {
         );
     }
 }
+
+/// IMP-A: L de 8000 x 8000 com braço de 4000 (o meio do lance de baixo cai na aresta reentrante, x = 4000),
+/// uma água na aresta de baixo, com beiral de 0 a 2000, em giros de 30 graus (com seno e cosseno, como o
+/// projeto gira) e nos 2 sentidos. Com giro exato a conta cai certa por sorte; com seno e cosseno a perpendicular
+/// corria por cima da aresta reentrante e a seta saía a 0 mm da borda, só a ponta aparecia.
+#[test]
+fn seta_de_l_com_braco_de_metade_nao_cai_sobre_o_contorno() {
+    let base = [
+        (0.0, 0.0),
+        (8000.0, 0.0),
+        (8000.0, 4000.0),
+        (4000.0, 4000.0),
+        (4000.0, 8000.0),
+        (0.0, 8000.0),
+    ];
+    for espelhado in [false, true] {
+        for graus in (0..360).step_by(30) {
+            let (seno, cosseno) = (graus as f64).to_radians().sin_cos();
+            let contorno: Vec<(f64, f64)> = base
+                .iter()
+                .map(|&(x, y)| {
+                    let x = if espelhado { -x } else { x };
+                    (x * cosseno - y * seno, x * seno + y * cosseno)
+                })
+                .collect();
+            for beiral in [0.0, 300.0, 600.0, 1000.0, 2000.0] {
+                let aguas = vec![Agua {
+                    aresta_baixa: (0, 1),
+                    caimento: Some(30.0),
+                }];
+                let p = projeto_com(&contorno, aguas, beiral);
+                let erros = erros_das_setas(&p);
+                assert!(
+                    erros.is_empty(),
+                    "L de braço 4000, espelhado {espelhado}, giro {graus}, beiral {beiral}:\n{}",
+                    erros.join("\n")
+                );
+            }
+        }
+    }
+}

@@ -562,7 +562,8 @@ fn caimento_como_texto(v: f64) -> String {
 }
 
 /// IMP-2: o maior trecho da reta `base + s * dir` que cai dentro da `regiao` (o meio do trecho tem de
-/// estar dentro, para os trechos que passam por fora em L ou U). Devolve os `s` do começo e do fim.
+/// estar dentro e a mais de 1 mm de toda aresta, para os trechos que passam por fora em L ou U e os que
+/// correm sobre uma aresta). Devolve os `s` do começo e do fim.
 /// `None` se a reta não passa por dentro da região.
 fn maior_trecho_interno(regiao: &[PontoPlanta], base: P, dir: P) -> Option<(f64, f64)> {
     let n = regiao.len();
@@ -594,7 +595,14 @@ fn maior_trecho_interno(regiao: &[PontoPlanta], base: P, dir: P) -> Option<(f64,
             base.1 + dir.1 * (s0 + s1) / 2.0,
         );
         let dentro = modelo::ponto_no_poligono(PontoPlanta::novo(meio.0, meio.1), regiao);
-        if dentro && melhor.is_none_or(|(a, b)| s1 - s0 > b - a) {
+        // IMP-A: `ponto_no_poligono` conta a borda como dentro. Um trecho que corre sobre uma aresta
+        // (a reentrante, no L) tem o meio na borda: não serve, senão a seta sai por cima do contorno.
+        let longe_da_borda = (0..n).all(|j| {
+            let a = (regiao[j].x, regiao[j].y);
+            let b = (regiao[(j + 1) % n].x, regiao[(j + 1) % n].y);
+            ponto_a_segmento(meio, a, b).0 > 1.0
+        });
+        if dentro && longe_da_borda && melhor.is_none_or(|(a, b)| s1 - s0 > b - a) {
             melhor = Some((s0, s1));
         }
     }

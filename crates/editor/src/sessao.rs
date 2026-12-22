@@ -741,6 +741,9 @@ pub struct Sessao {
     cena: Option<Arc<CenaVista>>,
     /// A cena do projeto inteiro (para o que não é vista: lugar de inserir, por exemplo).
     cena_completa: Option<Arc<CenaVista>>,
+    /// I7: o que será demolido aparece no 3D só quando pedido (menu Exibir). Estado da sessão: não vai
+    /// ao `.axarq` e não passa pelo desfazer.
+    mostrar_a_demolir: bool,
     /// Avisos do desenho 3D das ferragens da última montagem de [`Sessao::cena_da_obra`] (ver
     /// [`Sessao::avisos_das_ferragens_3d`]).
     avisos_das_ferragens_3d: Vec<String>,
@@ -916,6 +919,7 @@ impl Sessao {
             reenquadrar_ao_mudar_o_tamanho: false,
             cena: None,
             cena_completa: None,
+            mostrar_a_demolir: false,
             avisos_das_ferragens_3d: Vec::new(),
             avisos_das_ferragens_3d_por_movel: Vec::new(),
             versao_cena: 0,
@@ -1604,6 +1608,11 @@ impl Sessao {
             );
             self.avisos_das_ferragens_3d = desenhos.avisos;
             self.avisos_das_ferragens_3d_por_movel = desenhos.avisos_por_movel;
+            vista3d::reforma::aplicar_fase_da_reforma(
+                &mut cena,
+                &self.projeto,
+                self.mostrar_a_demolir,
+            );
             self.cena_completa = Some(Arc::new(cena));
         }
         Arc::clone(self.cena_completa.as_ref().expect("cena montada acima"))
@@ -1710,6 +1719,24 @@ impl Sessao {
     }
 
     /// Liga ou desliga o plano horizontal de corte na cota guardada.
+    /// I7: se o 3D mostra o que será demolido (menu Exibir).
+    pub fn mostrar_a_demolir(&self) -> bool {
+        self.mostrar_a_demolir
+    }
+
+    /// I7: se o projeto tem algo a demolir. O item "Mostrar o que será demolido" só fica habilitado
+    /// com isso.
+    pub fn tem_a_demolir(&self) -> bool {
+        vista3d::reforma::projeto_tem_a_demolir(&self.projeto)
+    }
+
+    /// I7: liga ou desliga o que será demolido no 3D. Refaz a cena; não é desfeito e não é gravado.
+    pub fn alternar_mostrar_a_demolir(&mut self) {
+        self.mostrar_a_demolir = !self.mostrar_a_demolir;
+        self.cena = None;
+        self.cena_completa = None;
+    }
+
     pub fn alternar_corte_3d(&mut self) {
         self.corte_3d = match self.corte_3d {
             Some(_) => None,

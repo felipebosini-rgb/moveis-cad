@@ -24,22 +24,23 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Instala o Rust estável com o alvo wasm32
+      - name: Instala o Rust 1.97 com o alvo wasm32
         run: |
-          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
-          rustup default stable
+          rustup toolchain install 1.97 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.97
+          rustc --version
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: wasm-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          key: wasm-1.97-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
       - name: Confere os núcleos no alvo wasm32
-        run: cargo check --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web
+        run: cargo check --locked --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web
       # O PWA do iPad compila o editor sem os leitores pesados (IFC, SKP): este passo confere que ainda compila.
       - name: Confere o editor sem leitores (como no iPad)
-        run: cargo check --target wasm32-unknown-unknown -p editor --no-default-features
+        run: cargo check --locked --target wasm32-unknown-unknown -p editor --no-default-features
 
   # Os testes de GPU do vista3d pulam (com aviso) quando não há adaptador. Aqui o lavapipe
   # (Vulkan por software) dá um, e AXIORDOS_EXIGIR_GPU=1 faz a falta dele ser falha.

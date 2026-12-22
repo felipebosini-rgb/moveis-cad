@@ -9,7 +9,7 @@ use modelo::{
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
-use super::geo::{P, TOL, area_com_sinal, dist, mul, norma, ponto_a_segmento, soma, sub};
+use super::geo::{P, TOL, area_com_sinal, cruz, dist, mul, norma, ponto_a_segmento, soma, sub};
 use super::ids::TipoDeVista;
 use super::obra::ESPESSURA_TELHADO_MM;
 use super::planta::nivel_de_planta_da_parede;
@@ -561,6 +561,43 @@ fn caimento_como_texto(v: f64) -> String {
     texto.replace('.', ",")
 }
 
+/// IMP-2: o maior trecho da reta `base + s * dir` que cai dentro da `regiao` (o meio do trecho tem de
+/// estar dentro, para os trechos que passam por fora em L ou U). Devolve os `s` do começo e do fim.
+/// `None` se a reta não passa por dentro da região.
+fn maior_trecho_interno(regiao: &[PontoPlanta], base: P, dir: P) -> Option<(f64, f64)> {
+    let n = regiao.len();
+    let mut cortes: Vec<f64> = Vec::new();
+    for i in 0..n {
+        let a = (regiao[i].x, regiao[i].y);
+        let b = (regiao[(i + 1) % n].x, regiao[(i + 1) % n].y);
+        let e = (b.0 - a.0, b.1 - a.1);
+        let den = cruz(dir, e);
+        if den.abs() < 1e-12 {
+            continue;
+        }
+        let w = (a.0 - base.0, a.1 - base.1);
+        let s = cruz(w, e) / den;
+        let t = cruz(w, dir) / den;
+        if (-1e-9..=1.0 + 1e-9).contains(&t) {
+            cortes.push(s);
+        }
+    }
+    cortes.sort_by(f64::total_cmp);
+    let mut melhor: Option<(f64, f64)> = None;
+    for par in cortes.windows(2) {
+        let (s0, s1) = (par[0], par[1]);
+        if s1 - s0 <= TOL {
+            continue;
+        }
+        let meio = (base.0 + dir.0 * (s0 + s1) / 2.0, base.1 + dir.1 * (s0 + s1) / 2.0);
+        let dentro = modelo::ponto_no_poligono(PontoPlanta::novo(meio.0, meio.1), regiao);
+        if dentro && melhor.is_none_or(|(a, b)| s1 - s0 > b - a) {
+            melhor = Some((s0, s1));
+        }
+    }
+    melhor
+}
+
 /// Contorno afastado `d` mm para fora (beiral, B5): cada vértice sai pela bissetriz das duas
 /// arestas vizinhas, na distância que mantém `d` de cada uma. Vale para qualquer polígono simples.
 /// Canto agudo com a ponta a mais de 4 x `d` (R8): chanfro, dois pontos à distância `d` de cada aresta.
@@ -721,40 +758,31 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             if comprimento <= TOL {
                 continue;
             }
-            let (ex, ey) = ((pb.x - pa.x) / comprimento, (pb.y - pa.y) / comprimento);
-            // M10: a seta é perpendicular à aresta baixa, no ponto dela na vertical do centro da água,
-            // e aponta para a aresta. O centro é o da região da água (a média dos vértices dela).
-            let regiao = cob
-                .para_o_desenho()
-                .regiao_da_agua(ai)
-                .filter(|r| !r.is_empty());
-            let (cxr, cyr) = match &regiao {
-                Some(r) => {
-                    let n = r.len() as f64;
-                    (
-                        r.iter().map(|p| p.x).sum::<f64>() / n,
-                        r.iter().map(|p| p.y).sum::<f64>() / n,
-                    )
-                }
-                None => (cx, cy),
+            // IMP-2: a seta sai da perpendicular à aresta baixa pelo centro dela, na normal da água
+            // (`normal_da_agua`, para dentro), e ocupa o maior trecho dessa perpendicular que está dentro
+            // da região (com ou sem beiral). Entre 25% e 75% desse trecho, com a ponta do lado da aresta:
+            // a seta desce sempre, e fica dentro da região. Se a região não tem trecho, não sai seta.
+            let (Some((nx, ny)), Some(regiao)) = (
+                cob.normal_da_agua(ai),
+                cob.para_o_desenho()
+                    .regiao_da_agua(ai)
+                    .filter(|r| !r.is_empty()),
+            ) else {
+                continue;
             };
-            // Normal da aresta baixa apontando para dentro da água.
-            let (mut nx, mut ny) = (-ey, ex);
-            if (cxr - mx) * nx + (cyr - my) * ny < 0.0 {
-                nx = -nx;
-                ny = -ny;
-            }
-            let t = ((cxr - pa.x) * ex + (cyr - pa.y) * ey).clamp(0.0, comprimento);
-            let (qx, qy) = (pa.x + ex * t, pa.y + ey * t);
-            let profundidade = ((cxr - qx) * nx + (cyr - qy) * ny).max(TOL);
+            let Some((s0, s1)) = maior_trecho_interno(&regiao, (mx, my), (nx, ny)) else {
+                continue;
+            };
+            // A ponta fica em 25% (mais perto da aresta, onde a água é mais baixa) e a cauda em 75%.
+            let ponto_em = |s: f64| (mx + nx * s, my + ny * s);
+            let p_fim = ponto_em(s0 + 0.25 * (s1 - s0));
+            let p_ini = ponto_em(s0 + 0.75 * (s1 - s0));
             // A seta vai de dentro da água para a aresta: sua direção é -normal.
             let ux = -nx;
             let uy = -ny;
             let px = -uy;
             let py = ux;
 
-            let p_ini = (qx + nx * 1.5 * profundidade, qy + ny * 1.5 * profundidade);
-            let p_fim = (qx + nx * 0.5 * profundidade, qy + ny * 0.5 * profundidade);
             let id_s = c.id(id_cob.uuid(), "cobertura.seta", ai as u32);
             c.linha(id_s, camadas::COBERTURA, p_ini, p_fim);
 

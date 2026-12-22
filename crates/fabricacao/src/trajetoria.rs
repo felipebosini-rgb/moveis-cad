@@ -582,33 +582,107 @@ fn achado_de(erro: &ErroTrajetoria) -> Verificacao {
             operacao,
             motivo,
         } => achado_da_trajetoria("FB020", format!("peça {peca}, {operacao}: {motivo}")),
-        ErroTrajetoria::Geometria { peca, motivo } => {
-            achado_da_trajetoria("FB021", format!("peça {peca}: {motivo}"))
-        }
+        ErroTrajetoria::Geometria { peca, motivo } => achado_da_trajetoria(
+            "FB021",
+            format!("peça {peca}: {motivo}. Para sair, use fresa menor ou alargar o desenho."),
+        ),
     }
 }
 
-/// Fresa do contorno e dos recortes internos: a primeira de contorno que serve (diâmetro até o do
-/// nesting, comprimento para a profundidade). Sem nenhuma, `FB020`.
-fn fresa_de_contorno<'a>(
+/// As fresas de contorno que servem à peça (diâmetro até o do nesting, comprimento para a
+/// profundidade), na ordem do cadastro. Sem nenhuma, `FB020`.
+fn fresas_de_contorno<'a>(
     ctx: &Ctx<'a>,
     prof: i64,
     peca: &str,
-) -> Result<&'a Ferramenta, ErroTrajetoria> {
-    ctx.maquina
+) -> Result<Vec<&'a Ferramenta>, ErroTrajetoria> {
+    let fresas: Vec<&'a Ferramenta> = ctx
+        .maquina
         .fresas_para(UsoDaFresa::Contorno)
-        .find(|f| {
+        .filter(|f| {
             i64::from(f.diametro.um()) <= ctx.fresa_de_contorno_maxima
                 && i64::from(f.comprimento_util.um()) >= prof
         })
-        .ok_or_else(|| ErroTrajetoria::SemFerramenta {
+        .collect();
+    if fresas.is_empty() {
+        return Err(ErroTrajetoria::SemFerramenta {
             peca: peca.to_owned(),
             operacao: "contorno".to_owned(),
             motivo: format!(
                 "nenhuma fresa de contorno do cadastro serve (diâmetro até o do nesting, comprimento para {} mm)",
                 mm(prof)
             ),
-        })
+        });
+    }
+    Ok(fresas)
+}
+
+/// A primeira fresa, na ordem dada, com que `tentar` sai. Um erro de geometria passa para a próxima;
+/// o último deles é o que vale se nenhuma sai (é o `FB021`). Erro de ferramenta para na hora.
+fn primeira_fresa_que_serve<'a, T>(
+    fresas: &[&'a Ferramenta],
+    peca: &str,
+    tentar: impl Fn(&'a Ferramenta) -> Result<T, ErroTrajetoria>,
+) -> Result<T, ErroTrajetoria> {
+    let mut ultimo = None;
+    for &f in fresas {
+        match tentar(f) {
+            Ok(saida) => return Ok(saida),
+            Err(erro @ ErroTrajetoria::Geometria { .. }) => ultimo = Some(erro),
+            Err(erro) => return Err(erro),
+        }
+    }
+    Err(ultimo.unwrap_or(ErroTrajetoria::SemFerramenta {
+        peca: peca.to_owned(),
+        operacao: "contorno".to_owned(),
+        motivo: "nenhuma fresa de contorno do cadastro serve".to_owned(),
+    }))
+}
+
+/// O recorte interno com a fresa `ferramenta`: a fresa tem de alcançar todo o miolo e o caminho não
+/// pode se partir. `horario` é o sentido do caminho (o do miolo, oposto ao do contorno).
+fn recorte_interno(
+    ctx: &Ctx,
+    ferramenta: &Ferramenta,
+    interno: &[Ponto],
+    peca: &str,
+    prof: i64,
+    horario: bool,
+) -> Result<Operacao, ErroTrajetoria> {
+    let geometria = |motivo: String| ErroTrajetoria::Geometria {
+        peca: peca.to_owned(),
+        motivo,
+    };
+    let raio = mm(i64::from(ferramenta.diametro.um())) / 2.0;
+    let desenho = contorno::poligono(interno);
+    varredura::conferir_abertura(&desenho, raio).map_err(geometria)?;
+    if contorno::caminhos_do_deslocamento(&desenho, raio, horario).len() > 1 {
+        return Err(ErroTrajetoria::Geometria {
+            peca: peca.to_owned(),
+            motivo: "um recorte interno se parte em mais de uma parte com a fresa (gargalo)"
+                .to_owned(),
+        });
+    }
+    let caminho = contorno::caminho_de_offset(&desenho, raio, horario).ok_or_else(|| {
+        ErroTrajetoria::Geometria {
+            peca: peca.to_owned(),
+            motivo: "um recorte interno não tem caminho de fresa (o miolo some)".to_owned(),
+        }
+    })?;
+    let caminho = if ctx.alivio_de_canto {
+        contorno::com_alivio_de_canto(&caminho, raio, raio, interno)
+    } else {
+        caminho
+    };
+    Ok(contorno::operacao(
+        ctx,
+        TipoDeOperacao::Recorte,
+        ferramenta,
+        peca,
+        &caminho,
+        0,
+        prof,
+    ))
 }
 
 /// Os recortes da peça na chapa inteira, em mm (já recortados pelo contorno de corte).
@@ -633,8 +707,7 @@ fn contorno_da_peca(
     let prof = ctx.espessura + ctx.passar();
     let pele = i64::from(ctx.corte.pele.um());
     let peca = c.peca.numero.clone();
-    let ferramenta = fresa_de_contorno(ctx, prof, &peca)?;
-    let raio = mm(i64::from(ferramenta.diametro.um())) / 2.0;
+    let fresas = fresas_de_contorno(ctx, prof, &peca)?;
     let horario_externo = ctx.corte.sentido == SentidoDoCorte::Concordante;
     let geometria = |motivo: String| ErroTrajetoria::Geometria {
         peca: peca.clone(),
@@ -645,16 +718,25 @@ fn contorno_da_peca(
     let (de_borda, internos): (Vec<_>, Vec<_>) = recortes_da_peca(c)
         .into_iter()
         .partition(|r| recorte::toca_a_borda(r, &retangulo));
-    // Entalhe de borda: a fresa tem de alcançar o fundo dele. Um gargalo mais estreito que a fresa
-    // (ou um entalhe que a fresa não cabe) não sai, e a conta é a mesma da varredura.
-    for entalhe in &de_borda {
-        let estendido =
-            varredura::estender_nas_bordas(entalhe, &retangulo, raio).ok_or_else(|| {
-                geometria("um entalhe de borda não estende na borda como uma peça só".to_owned())
-            })?;
-        varredura::conferir_abertura(&contorno::poligono(&estendido), raio).map_err(geometria)?;
-    }
-    let linha = recorte::contorno_menos_recortes(&retangulo, &de_borda).map_err(geometria)?;
+    // O contorno inteiro usa uma fresa só: a primeira que faz todos os entalhes de borda dele (R5). O
+    // entalhe tem de alcançar o fundo; um gargalo mais estreito que a fresa não sai, e a conta é a
+    // mesma da varredura.
+    let (ferramenta, linha) = primeira_fresa_que_serve(&fresas, &peca, |f| {
+        let raio_f = mm(i64::from(f.diametro.um())) / 2.0;
+        for entalhe in &de_borda {
+            let estendido = varredura::estender_nas_bordas(entalhe, &retangulo, raio_f)
+                .ok_or_else(|| {
+                    geometria(
+                        "um entalhe de borda não estende na borda como uma peça só".to_owned(),
+                    )
+                })?;
+            varredura::conferir_abertura(&contorno::poligono(&estendido), raio_f)
+                .map_err(geometria)?;
+        }
+        let linha = recorte::contorno_menos_recortes(&retangulo, &de_borda).map_err(geometria)?;
+        Ok((f, linha))
+    })?;
+    let raio = mm(i64::from(ferramenta.diametro.um())) / 2.0;
     let area_cm2 = linha.area().abs() / 100.0;
     if contorno::caminhos_do_deslocamento(&linha, -raio, horario_externo).len() > 1 {
         return Err(geometria(
@@ -748,52 +830,27 @@ fn contorno_da_peca(
         if ctx.corte.area_da_peca_pequena > 0
             && area_miolo_cm2 < f64::from(ctx.corte.area_da_peca_pequena)
         {
-            // Miolo pequeno: a varredura tira o miolo inteiro, para não sobrar peça solta.
-            ops.push(varredura::operacao(
-                ctx,
-                ferramenta,
-                Varredura {
-                    tipo: TipoDeOperacao::Recorte,
-                    peca: &peca,
-                    area: interno,
-                    retangulo: &retangulo,
-                    prof,
-                    horario: !horario_externo,
-                },
-            )?);
+            // Miolo pequeno: a varredura tira o miolo inteiro, para não sobrar peça solta. Tenta as
+            // fresas de contorno em ordem, como o rebaixo (R5).
+            ops.push(primeira_fresa_que_serve(&fresas, &peca, |f| {
+                varredura::operacao(
+                    ctx,
+                    f,
+                    Varredura {
+                        tipo: TipoDeOperacao::Recorte,
+                        peca: &peca,
+                        area: interno,
+                        retangulo: &retangulo,
+                        prof,
+                        horario: !horario_externo,
+                    },
+                )
+            })?);
             continue;
         }
-        // Recorte interno: a fresa tem de alcançar todo o miolo e o caminho não pode se partir.
-        varredura::conferir_abertura(&contorno::poligono(interno), raio).map_err(geometria)?;
-        if contorno::caminhos_do_deslocamento(&contorno::poligono(interno), raio, !horario_externo)
-            .len()
-            > 1
-        {
-            return Err(geometria(
-                "um recorte interno se parte em mais de uma parte com a fresa (gargalo)".to_owned(),
-            ));
-        }
-        let caminho =
-            contorno::caminho_de_offset(&contorno::poligono(interno), raio, !horario_externo)
-                .ok_or_else(|| {
-                    geometria(
-                        "um recorte interno não tem caminho de fresa (o miolo some)".to_owned(),
-                    )
-                })?;
-        let caminho = if ctx.alivio_de_canto {
-            contorno::com_alivio_de_canto(&caminho, raio, raio, interno)
-        } else {
-            caminho
-        };
-        ops.push(contorno::operacao(
-            ctx,
-            TipoDeOperacao::Recorte,
-            ferramenta,
-            &peca,
-            &caminho,
-            0,
-            prof,
-        ));
+        ops.push(primeira_fresa_que_serve(&fresas, &peca, |f| {
+            recorte_interno(ctx, f, interno, &peca, prof, !horario_externo)
+        })?);
     }
     Ok((ops, sem_pele))
 }
@@ -831,10 +888,27 @@ fn fresas_de_area<'a>(
 ) -> Result<Vec<&'a Ferramenta>, ErroTrajetoria> {
     let fresas: Vec<&Ferramenta> = ctx.maquina.fresas_para(uso).collect();
     if fresas.is_empty() {
+        // Se a fresa serviria e só falta marcar o uso, a mensagem diz qual é (R7).
+        let sem_uso = ctx.maquina.ferramentas.iter().find(|f| {
+            f.tipo == crate::maquina::TipoFerramenta::Fresa
+                && !f.usos.contains(&uso)
+                && mm(i64::from(f.diametro.um())) <= largura + varredura::TOLERANCIA_MM
+                && i64::from(f.comprimento_util.um()) >= prof
+        });
+        let dica = sem_uso.map_or(String::new(), |f| {
+            format!(
+                "; a fresa {} (posição {}) serve: basta marcar o uso {nome} nela",
+                f.nome, f.posicao
+            )
+        });
         return Err(ErroTrajetoria::SemFerramenta {
             peca: peca.to_owned(),
             operacao: nome.to_owned(),
-            motivo: "nenhuma fresa do cadastro serve a este uso".to_owned(),
+            motivo: format!(
+                "nenhuma fresa do uso {nome} serve ao {nome} de {} mm de largura e {} mm de profundidade{dica}",
+                largura,
+                mm(prof)
+            ),
         });
     }
     let cabem: Vec<&Ferramenta> = fresas

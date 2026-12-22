@@ -940,3 +940,156 @@ fn r2_miolo_pequeno_em_u_passante_em_18_mm_nao_desce_mais_inclinado_que_a_rampa(
         &p,
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Terceira rodada, R5 e R7: escolha da fresa de contorno e mensagens da trajetória.
+// ---------------------------------------------------------------------------------------------
+
+/// O perfil de teste com uma fresa de contorno de 4 mm depois da de 6 (cadastro em ordem: [6, 4]).
+/// A de 4 mm tem a posição 6.
+fn com_fresa_de_contorno_de_4(mut p: Perfil) -> Perfil {
+    let maquina = p.maquina.as_mut().expect("maquina");
+    let mut f = maquina
+        .ferramentas
+        .iter()
+        .find(|f| f.posicao == 1)
+        .expect("a fresa 6 do cadastro de teste")
+        .clone();
+    f.posicao = 6;
+    f.nome = "Fresa 4 contorno".into();
+    f.diametro = mm(4.0);
+    f.usos = vec![fabricacao::maquina::UsoDaFresa::Contorno];
+    maquina.ferramentas.push(f);
+    p
+}
+
+/// As posições das ferramentas usadas pelas operações do tipo dado, na ordem da trajetória.
+fn ferramentas_do_tipo(
+    pr: &Projeto,
+    p: &Perfil,
+    tipo: fabricacao::trajetoria::TipoDeOperacao,
+) -> Vec<u32> {
+    trajetorias_do_projeto(pr, p)
+        .chapas
+        .iter()
+        .flat_map(|c| &c.operacoes)
+        .filter(|o| o.tipo == tipo)
+        .map(|o| o.ferramenta)
+        .collect()
+}
+
+#[test]
+fn r5_entalhe_de_borda_de_5_por_50_com_fresas_6_e_4_sai_com_a_de_4_no_contorno() {
+    // A fresa de 6 não faz o entalhe de 5 por 50; a de 4, a seguinte do cadastro, faz. O contorno
+    // inteiro usa uma fresa só: a de 4 (posição 6).
+    use fabricacao::trajetoria::TipoDeOperacao;
+    let p = com_fresa_de_contorno_de_4(perfil());
+    let pr = uma(
+        vec![recorte(&ret(0.0, 80.0, 50.0, 5.0))],
+        400.0,
+        200.0,
+        18.0,
+    );
+    exige_limpo(
+        "R5, entalhe de borda de 5 por 50 com fresas [6, 4]",
+        &pr,
+        &p,
+    );
+    assert_eq!(
+        ferramentas_do_tipo(&pr, &p, TipoDeOperacao::Contorno),
+        vec![6]
+    );
+}
+
+#[test]
+fn r5_recorte_interno_de_5_por_50_com_fresas_6_e_4_sai_com_a_de_4_so_nele() {
+    // O recorte interno tenta as fresas de contorno em ordem, como o rebaixo: a de 6 não entra, a de 4
+    // entra. O contorno da peça continua com a de 6 (é reto e sai com ela).
+    use fabricacao::trajetoria::TipoDeOperacao;
+    let p = com_fresa_de_contorno_de_4(perfil());
+    let pr = uma(
+        vec![recorte(&ret(100.0, 100.0, 50.0, 5.0))],
+        400.0,
+        200.0,
+        18.0,
+    );
+    exige_limpo("R5, recorte interno de 5 por 50 com fresas [6, 4]", &pr, &p);
+    assert_eq!(
+        ferramentas_do_tipo(&pr, &p, TipoDeOperacao::Recorte),
+        vec![6]
+    );
+    assert_eq!(
+        ferramentas_do_tipo(&pr, &p, TipoDeOperacao::Contorno),
+        vec![1]
+    );
+}
+
+#[test]
+fn r5_fb021_de_fresa_que_nao_entra_diz_o_tamanho_da_fresa_e_o_que_fazer() {
+    // Com só a fresa de 6, o entalhe de 5 por 50 é FB021, e a mensagem diz o tamanho da fresa e o que
+    // fazer: usar fresa menor ou alargar o desenho.
+    let pr = uma(
+        vec![recorte(&ret(0.0, 80.0, 50.0, 5.0))],
+        400.0,
+        200.0,
+        18.0,
+    );
+    let t = trajetorias_do_projeto(&pr, &perfil());
+    let msg = erros(&t).join(" | ");
+    assert!(msg.starts_with("FB021"), "{msg}");
+    assert!(msg.contains("6 mm"), "{msg}");
+    assert!(
+        msg.contains("fresa menor") && msg.contains("alargar"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn r7_rasgo_sem_uso_na_fresa_que_serve_diz_largura_profundidade_e_que_basta_marcar_o_uso() {
+    // Rasgo de 6 mm de largura e 5 de profundidade, e nenhuma fresa do cadastro com o uso rasgo. A
+    // fresa de 6 serve (diâmetro e comprimento), só falta o uso: a mensagem diz isso.
+    let mut p = perfil();
+    ferr(&mut p, 5).usos = vec![fabricacao::maquina::UsoDaFresa::Rebaixo];
+    let pr = uma(
+        vec![rasgo((50.0, 50.0), (150.0, 50.0), 6.0, 5.0)],
+        400.0,
+        200.0,
+        18.0,
+    );
+    let t = trajetorias_do_projeto(&pr, &p);
+    let msg = erros(&t).join(" | ");
+    assert!(msg.starts_with("FB020"), "{msg}");
+    assert!(
+        msg.contains("6 mm de largura") && msg.contains("5 mm de profundidade"),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("Fresa 6") && msg.contains("marcar o uso rasgo"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn r7_rebaixo_sem_uso_na_fresa_que_serve_diz_largura_profundidade_e_que_basta_marcar_o_uso() {
+    // Rebaixo de 30 mm de menor lado e 5 de profundidade, sem fresa do uso rebaixo: a de 6 serve e
+    // só falta o uso.
+    let mut p = perfil();
+    ferr(&mut p, 5).usos = vec![fabricacao::maquina::UsoDaFresa::Rasgo];
+    let pr = uma(
+        vec![rebaixo(&ret(100.0, 50.0, 60.0, 30.0), 5.0)],
+        400.0,
+        200.0,
+        18.0,
+    );
+    let t = trajetorias_do_projeto(&pr, &p);
+    let msg = erros(&t).join(" | ");
+    assert!(msg.starts_with("FB020"), "{msg}");
+    assert!(
+        msg.contains("30 mm de largura") && msg.contains("5 mm de profundidade"),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("Fresa 6") && msg.contains("marcar o uso rebaixo"),
+        "{msg}"
+    );
+}

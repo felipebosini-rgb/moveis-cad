@@ -14,6 +14,16 @@ const FOLGA_DA_RAMPA: f64 = 1.05;
 
 /// Folga da conta de rampa em milímetros de desnível (2 µm, dividido pelo trecho).
 const FOLGA_DA_RAMPA_MM: f64 = 0.002;
+
+/// Distância (mm) de um vértice de canto até um ponto de corte para contar como "osso" do alívio,
+/// com fresa de raio 3 (6 mm). Cresce 0,2 mm por mm de raio acima de 3: a fresa de 12 (raio 6)
+/// precisa de 8,6. Fresa menor fica com limite menor, nunca maior (não afrouxa).
+const LIMITE_DO_OSSO_MM: f64 = 8.0;
+
+/// Limite do osso do alívio para o maior raio de fresa da peça (mm).
+fn limite_do_osso(raio: f64) -> f64 {
+    LIMITE_DO_OSSO_MM + 0.2 * (raio - 3.0)
+}
 pub struct Ach {
     pub m: BTreeMap<String, (usize, String)>,
 }
@@ -676,12 +686,14 @@ fn conferir<'a>(
                 }
                 if z < lo - 0.005 {
                     let dmin = fs.iter().map(|f| -f.sd(p)).fold(f64::MAX, f64::min).min(dr);
+                    let raio_osso = r_cont.max(r_de("Rebaixo")).max(r_de("Rasgo"));
                     let cat = if alivio
-                        && dmin < 0.42 * r_cont.max(r_de("Rebaixo")).max(r_de("Rasgo"))
-                        && fs
-                            .iter()
-                            .zip(&cantos)
-                            .any(|(_, c)| c.iter().any(|(v, _)| (p.0 - v.0).hypot(p.1 - v.1) < 8.0))
+                        && dmin < 0.42 * raio_osso
+                        && fs.iter().zip(&cantos).any(|(_, c)| {
+                            c.iter().any(|(v, _)| {
+                                (p.0 - v.0).hypot(p.1 - v.1) < limite_do_osso(raio_osso)
+                            })
+                        })
                     {
                         "alivio (osso) na peca"
                     } else {

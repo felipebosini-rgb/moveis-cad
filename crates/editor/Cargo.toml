@@ -23,6 +23,8 @@ vista3d.workspace = true
 cad2d.workspace = true
 # Vista 2D do corte 3D (linhas ocultas, PR 2): o cálculo e a saída em vista do cad2d.
 vista_corte = { path = "../vista_corte" }
+# Modelo livre (PR 1C): a malha do objeto para a cena e a porta de alteração. Só este crate interno novo.
+modelo_livre = { path = "../modelo_livre" }
 # Conferência do JSON antes de guardar uma vista 2D do corte (os limites do .axarq, sem gravar nada).
 arquivo.workspace = true
 # Saídas da arquitetura (B4): quantitativos e IFC4 do projeto, lidos do modelo.

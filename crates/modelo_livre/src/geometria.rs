@@ -73,3 +73,23 @@ pub fn de_geometria(
         .map_err(|e| falha(format!("o núcleo não lê as seções: {e}")))?;
     ModeloLivre::de_model(modelo)
 }
+
+/// Caixa sólida de lados `[largura, profundidade, altura]` em mm, com a base no plano z = 0 e um canto em
+/// (0, 0, 0). Feita pela porta do núcleo (`operar`), como qualquer outro modelo livre; devolve a geometria para
+/// guardar no projeto.
+pub fn caixa_em_mm(lados_mm: [f64; 3]) -> Result<GeometriaLivre, ErroLivre> {
+    let [w, d, h] = lados_mm.map(crate::unidades::mm_para_metros);
+    let base = [
+        glam::DVec3::new(0.0, 0.0, 0.0),
+        glam::DVec3::new(w, 0.0, 0.0),
+        glam::DVec3::new(w, d, 0.0),
+        glam::DVec3::new(0.0, d, 0.0),
+    ];
+    let polys = sketchcraft::csg::prism(&base, glam::DVec3::new(0.0, 0.0, h), None);
+    let mut modelo = ModeloLivre::novo();
+    modelo.operar(None, |m| {
+        sketchcraft::csg::to_group(m, &polys, "Caixa")?;
+        Ok(())
+    })?;
+    para_geometria(&modelo)
+}

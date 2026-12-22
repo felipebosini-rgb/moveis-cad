@@ -1,0 +1,413 @@
+//! Modelo livre na sessão (PR 1C): a malha de cada objeto na vista 3D, a inserção de uma caixa e o aviso de
+//! geometria que não abre.
+//!
+//! **Cache.** A malha de cada objeto guarda a geometria de onde saiu. Ao montar a cena, a sessão só refaz a
+//! tesselação de quem mudou de geometria: mover, girar, renomear ou mexer em outra coisa não refaz nada (os
+//! testes contam as tesselações). Desfazer uma mudança de geometria muda a geometria guardada e a malha vem junto.
+//!
+//! **Geometria que não abre.** `de_geometria` com erro: o objeto fica no projeto, não aparece na cena, e a
+//! abertura avisa pelo nome. Nada é apagado e nada é gravado no projeto por causa disso.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use arquivo::{Limites, ocupacao_json_com_modelo_livre};
+use modelo::{Ambiente, GeometriaLivre, Id, ObjetoLivre, Projeto, Transformacao};
+use modelo_livre::{MalhaLivre, de_geometria, malha_do_modelo, medidas_do_modelo_mm};
+use vista3d::matematica::Caixa3;
+use vista3d::{Aparencia, MalhaDoModeloLivre, MalhaMundo, RUGOSIDADE_PADRAO_DECORACAO};
+
+use super::Sessao;
+use super::movel::FOLGA_DA_INSERCAO;
+use crate::selecao::Item;
+
+/// Lados da caixa inserida (largura, profundidade, altura), em mm.
+pub const LADOS_DA_CAIXA_MM: [f64; 3] = [600.0, 600.0, 600.0];
+
+/// Nome da primeira caixa; as seguintes levam número ("Modelo livre 2", ...).
+const NOME_BASE: &str = "Modelo livre";
+
+/// Cor de um triângulo sem material (a mesma da malha de decoração sem aparência).
+const COR_SEM_MATERIAL: [u8; 4] = [190, 192, 200, 255];
+
+const MIB: f64 = 1024.0 * 1024.0;
+
+/// Malha de um modelo livre em cache: a geometria de onde saiu (para saber se mudou), a malha da cena, se a
+/// malha do núcleo saiu incompleta (passou de um teto de desenho; o aviso sai na abertura) e as medidas da caixa
+/// em mm, que valem mesmo com a malha incompleta.
+#[derive(Clone, Debug)]
+pub(crate) struct MalhaDeModeloLivre {
+    pub(crate) geometria: GeometriaLivre,
+    pub(crate) malha: Arc<MalhaDoModeloLivre>,
+    pub(crate) incompleta: bool,
+    pub(crate) medidas_mm: Option<[f64; 3]>,
+}
+
+/// Geometria que não abre: a geometria de onde veio o erro (para não repetir a leitura) e o motivo.
+#[derive(Clone, Debug)]
+pub(crate) struct FalhaDeModeloLivre {
+    pub(crate) geometria: GeometriaLivre,
+    pub(crate) motivo: String,
+}
+
+/// Por que o modelo livre não foi inserido. O projeto não muda.
+#[derive(Debug)]
+pub enum ErroModeloLivre {
+    /// O projeto está aberto só para leitura.
+    SomenteLeitura,
+    /// A caixa não coube no arquivo com o que já há no projeto.
+    Espaco(String),
+    /// O núcleo não montou a caixa (a caixa padrão não deveria falhar; o motivo vem junto se falhar).
+    Geometria(String),
+    /// O projeto recusou a mudança.
+    Projeto(modelo::Erro),
+    /// O modelo livre não está no projeto.
+    Inexistente,
+}
+
+impl std::fmt::Display for ErroModeloLivre {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ErroModeloLivre::SomenteLeitura => write!(f, "o projeto está aberto só para leitura"),
+            ErroModeloLivre::Espaco(motivo) => write!(f, "{motivo}"),
+            ErroModeloLivre::Geometria(motivo) => {
+                write!(f, "não foi possível montar o modelo livre: {motivo}")
+            }
+            ErroModeloLivre::Projeto(e) => write!(f, "o projeto recusou a mudança: {e}"),
+            ErroModeloLivre::Inexistente => write!(f, "o modelo livre não está no projeto"),
+        }
+    }
+}
+
+impl Sessao {
+    /// Refaz as malhas dos modelos livres cuja geometria mudou (e só essas), e tira as que não existem mais.
+    /// Geometria que não abre vai para `falhas_livres`.
+    pub(crate) fn atualizar_malhas_livres(&mut self) {
+        let projeto = &self.projeto;
+        self.malhas_livres.retain(|id, e| {
+            projeto
+                .modelos_livres()
+                .obter(*id)
+                .is_some_and(|o| o.geometria == e.geometria)
+        });
+        self.falhas_livres.retain(|id, f| {
+            projeto
+                .modelos_livres()
+                .obter(*id)
+                .is_some_and(|o| o.geometria == f.geometria)
+        });
+        let mut refazer = Vec::new();
+        for (id, objeto) in projeto.modelos_livres().iter() {
+            let ja_pronto = self
+                .malhas_livres
+                .get(&id)
+                .is_some_and(|e| e.geometria == objeto.geometria)
+                || self
+                    .falhas_livres
+                    .get(&id)
+                    .is_some_and(|f| f.geometria == objeto.geometria);
+            if !ja_pronto {
+                refazer.push((id, objeto.geometria.clone()));
+            }
+        }
+        for (id, geometria) in refazer {
+            match de_geometria(&geometria) {
+                Ok((modelo, _reparos)) => {
+                    let malha_livre = malha_do_modelo(&modelo);
+                    let incompleta = malha_livre.incompleta;
+                    let medidas_mm = medidas_do_modelo_mm(&modelo);
+                    let malha = converter(&malha_livre);
+                    self.tesselacoes_livres = self.tesselacoes_livres.saturating_add(1);
+                    self.falhas_livres.remove(&id);
+                    self.malhas_livres.insert(
+                        id,
+                        MalhaDeModeloLivre {
+                            geometria,
+                            malha: Arc::new(malha),
+                            incompleta,
+                            medidas_mm,
+                        },
+                    );
+                }
+                Err(erro) => {
+                    self.malhas_livres.remove(&id);
+                    self.falhas_livres.insert(
+                        id,
+                        FalhaDeModeloLivre {
+                            geometria,
+                            motivo: erro.to_string(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Põe em dia as malhas dos modelos livres (as que mudaram de geometria, e só elas). A bandeja chama antes
+    /// de ler as medidas, para elas saírem mesmo quando a cena ainda não foi montada depois de uma mudança.
+    pub fn atualizar_modelos_livres(&mut self) {
+        self.atualizar_malhas_livres();
+    }
+
+    /// Os modelos livres do projeto cuja malha saiu incompleta (passa de um teto do núcleo): o nome de cada um.
+    /// O aviso sai na abertura (`AvisoAoAbrir::ModeloLivreMalhaIncompleta`).
+    pub fn modelos_livres_com_malha_incompleta(&self) -> Vec<String> {
+        self.malhas_livres
+            .iter()
+            .filter(|(_, e)| e.incompleta)
+            .filter_map(|(id, _)| self.projeto.modelos_livres().obter(*id))
+            .map(|o| o.nome.clone())
+            .collect()
+    }
+
+    /// As malhas dos modelos livres para `CenaVista::montar_com_cache`, já em dia.
+    pub(crate) fn malhas_livres_para_cena(
+        &mut self,
+    ) -> BTreeMap<Id<ObjetoLivre>, Arc<MalhaDoModeloLivre>> {
+        self.atualizar_malhas_livres();
+        self.malhas_livres
+            .iter()
+            .map(|(id, e)| (*id, Arc::clone(&e.malha)))
+            .collect()
+    }
+
+    /// Quantas vezes a malha de um modelo livre foi refeita desde que a sessão existe. Para os testes do cache.
+    pub fn tesselacoes_de_modelos_livres(&self) -> u64 {
+        self.tesselacoes_livres
+    }
+
+    /// A malha de um modelo livre como a cena a usa, se ele abre (o cache já está em dia).
+    pub fn malha_do_modelo_livre(&self, id: Id<ObjetoLivre>) -> Option<Arc<MalhaDoModeloLivre>> {
+        self.malhas_livres.get(&id).map(|e| Arc::clone(&e.malha))
+    }
+
+    /// As medidas da caixa do modelo livre, em mm (X, Y, Z), do cache (quem chama põe o cache em dia antes:
+    /// `atualizar_modelos_livres`). Valem também com a malha incompleta. `None` só se o modelo não abre.
+    pub fn medidas_do_modelo_livre(&self, id: Id<ObjetoLivre>) -> Option<[f64; 3]> {
+        self.malhas_livres.get(&id)?.medidas_mm
+    }
+
+    /// Os modelos livres do projeto que não abrem, com o nome e o motivo de cada um (o aviso da abertura).
+    pub fn modelos_livres_ilegiveis(&self) -> Vec<(String, String)> {
+        self.falhas_livres
+            .iter()
+            .filter_map(|(id, f)| {
+                self.projeto
+                    .modelos_livres()
+                    .obter(*id)
+                    .map(|o| (o.nome.clone(), f.motivo.clone()))
+            })
+            .collect()
+    }
+
+    /// Insere uma caixa de 600 × 600 × 600 mm como modelo livre, no ambiente de menor ordem (ou num ambiente
+    /// "Ambiente 1", se não há nenhum). Base no piso (z = 0 do ambiente), X ao lado da obra como a inserção de
+    /// móvel (X 0 se não há nada), Y 0. Fica selecionada. Um passo de desfazer: "Inserir modelo livre".
+    pub fn inserir_modelo_livre(&mut self) -> Result<Id<ObjetoLivre>, ErroModeloLivre> {
+        self.inserir_modelo_livre_com_limites(&Limites::default())
+    }
+
+    /// `inserir_modelo_livre` com os limites do arquivo dados (os testes usam limites menores).
+    pub fn inserir_modelo_livre_com_limites(
+        &mut self,
+        limites: &Limites,
+    ) -> Result<Id<ObjetoLivre>, ErroModeloLivre> {
+        if self.somente_leitura {
+            return Err(ErroModeloLivre::SomenteLeitura);
+        }
+        let geometria = modelo_livre::caixa_em_mm(LADOS_DA_CAIXA_MM)
+            .map_err(|e| ErroModeloLivre::Geometria(e.to_string()))?;
+        self.conferir_espaco_do_modelo(&geometria, limites)?;
+
+        let nome = nome_livre(&self.projeto);
+        let x = self.x_da_insercao();
+        let ambiente_existente = self
+            .projeto
+            .ambientes()
+            .iter()
+            .min_by_key(|(_, a)| a.ordem)
+            .map(|(id, _)| id);
+        let posicao = Transformacao {
+            translacao: [x, 0.0, 0.0],
+            rotacao: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        };
+        let (id, registro) = self
+            .projeto
+            .transacao("Inserir modelo livre", |tx| {
+                let ambiente = match ambiente_existente {
+                    Some(a) => a,
+                    None => tx.inserir(Ambiente {
+                        codigo: 0,
+                        nome: "Ambiente 1".into(),
+                        pe_direito: 2700.0,
+                        ordem: 0,
+                        nivel: None,
+                        etiquetas: vec![],
+                    }),
+                };
+                Ok(tx.inserir(ObjetoLivre {
+                    ambiente,
+                    nome: nome.clone(),
+                    posicao,
+                    geometria: geometria.clone(),
+                    etiquetas: Vec::new(),
+                }))
+            })
+            .map_err(ErroModeloLivre::Projeto)?;
+        self.registrar_passo(registro);
+        self.invalidar_cena();
+        self.atualizar_malhas_livres();
+        self.selecao.selecionar_so(Item::ModeloLivre(id));
+        self.mensagem = format!("Inserido: {nome}");
+        Ok(id)
+    }
+
+    /// Apaga um modelo livre do projeto, num passo só de desfazer ("Apagar modelo livre"). Recusa, sem mudar nada,
+    /// projeto só para leitura e objeto que não está no projeto.
+    pub fn apagar_modelo_livre(&mut self, id: Id<ObjetoLivre>) -> Result<(), ErroModeloLivre> {
+        if self.somente_leitura {
+            return Err(ErroModeloLivre::SomenteLeitura);
+        }
+        if self.projeto.modelos_livres().obter(id).is_none() {
+            return Err(ErroModeloLivre::Inexistente);
+        }
+        let (_, registro) = self
+            .projeto
+            .transacao("Apagar modelo livre", |tx| tx.remover(id).map(|_| ()))
+            .map_err(ErroModeloLivre::Projeto)?;
+        self.registrar_passo(registro);
+        self.malhas_livres.remove(&id);
+        self.falhas_livres.remove(&id);
+        self.invalidar_cena();
+        self.selecao.manter_so(|item| item != Item::ModeloLivre(id));
+        self.mensagem = "Modelo livre apagado.".into();
+        Ok(())
+    }
+
+    /// X da inserção: a folga depois da obra (sem as paredes, que são a envoltória), ou 0 se não há nada.
+    fn x_da_insercao(&mut self) -> f64 {
+        let cena = self.cena_da_obra();
+        let obra = cena
+            .objetos
+            .iter()
+            .filter(|o| !matches!(o.referencia, vista3d::ReferenciaObjeto::Parede { .. }))
+            .fold(Caixa3::VAZIA, |c, o| c.uniao(o.caixa));
+        if obra.e_vazia() {
+            0.0
+        } else {
+            obra.max[0] + FOLGA_DA_INSERCAO
+        }
+    }
+
+    /// Recusa a inserção se a entrada ou o total do arquivo não comportam o modelo com o que já há.
+    fn conferir_espaco_do_modelo(
+        &self,
+        geometria: &GeometriaLivre,
+        limites: &Limites,
+    ) -> Result<(), ErroModeloLivre> {
+        let ocupacao =
+            ocupacao_json_com_modelo_livre(&self.projeto, geometria).map_err(|erro| {
+                ErroModeloLivre::Espaco(format!(
+                    "Não foi possível medir o modelo livre no arquivo: {erro}. Nada foi inserido."
+                ))
+            })?;
+        if ocupacao.desenho > limites.max_entrada_json {
+            return Err(ErroModeloLivre::Espaco(format!(
+                "O modelo livre ocuparia {:.1} MiB no arquivo; uma entrada aceita até {:.0} MiB. Nada foi inserido.",
+                ocupacao.desenho as f64 / MIB,
+                limites.max_entrada_json as f64 / MIB,
+            )));
+        }
+        if ocupacao.total > limites.max_total_json {
+            return Err(ErroModeloLivre::Espaco(format!(
+                "Não há espaço no arquivo para mais um modelo livre: com ele, o projeto teria {:.1} MiB de JSON \
+                 (os desenhos 2D e os outros modelos contam), e o limite é {:.0} MiB. Apague um desenho ou um \
+                 modelo livre antes. Nada foi inserido.",
+                ocupacao.total as f64 / MIB,
+                limites.max_total_json as f64 / MIB,
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// O primeiro nome livre da série "Modelo livre", "Modelo livre 2", "Modelo livre 3"...
+fn nome_livre(projeto: &Projeto) -> String {
+    let usados: BTreeSet<&str> = projeto
+        .modelos_livres()
+        .iter()
+        .map(|(_, o)| o.nome.as_str())
+        .collect();
+    if !usados.contains(NOME_BASE) {
+        return NOME_BASE.to_string();
+    }
+    (2..)
+        .map(|n| format!("{NOME_BASE} {n}"))
+        .find(|nome| !usados.contains(nome.as_str()))
+        .unwrap_or_else(|| NOME_BASE.to_string())
+}
+
+/// Converte a malha do `modelo_livre` (mm) para a da cena: aparência por material (índice + 1 em
+/// `aparencias`), cor por triângulo e arestas. Textura e emissão não entram nesta etapa.
+fn converter(malha: &MalhaLivre) -> MalhaDoModeloLivre {
+    let aparencias: Vec<Aparencia> = malha.materiais.iter().map(aparencia_do_material).collect();
+    let mut cores = Vec::with_capacity(malha.triangulos.len());
+    let mut ids = Vec::with_capacity(malha.triangulos.len());
+    let mut triangulos = Vec::with_capacity(malha.triangulos.len());
+    for t in &malha.triangulos {
+        triangulos.push(t.vertices);
+        match t
+            .material
+            .and_then(|m| malha.materiais.get(m as usize).map(|mat| (m, mat)))
+        {
+            Some((m, mat)) => {
+                cores.push(cor_rgba(mat.cor, mat.opacidade));
+                ids.push(m + 1);
+            }
+            None => {
+                cores.push(COR_SEM_MATERIAL);
+                ids.push(0);
+            }
+        }
+    }
+    MalhaDoModeloLivre {
+        malha: MalhaMundo {
+            posicoes: malha.vertices.clone(),
+            triangulos,
+            cores,
+            aparencias: ids,
+            uvs: Vec::new(),
+            arestas: malha.arestas.clone(),
+        },
+        aparencias,
+    }
+}
+
+/// A aparência de um material do modelo livre: cor, acabamento e transparência do vidro.
+fn aparencia_do_material(m: &modelo_livre::MaterialLivre) -> Aparencia {
+    let [r, g, b, a] = cor_rgba(m.cor, m.opacidade);
+    let mut ap = Aparencia::opaca(
+        &m.nome,
+        [r, g, b],
+        m.rugosidade
+            .unwrap_or(RUGOSIDADE_PADRAO_DECORACAO)
+            .clamp(0.0, 1.0),
+        m.metalico.unwrap_or(0.0).clamp(0.0, 1.0),
+    );
+    ap.cor_base[3] = a;
+    if m.vidro {
+        ap.transparencia = (1.0 - m.opacidade).clamp(0.15, 0.95);
+    }
+    ap
+}
+
+/// Cor 0 a 1 e opacidade 0 a 1 em RGBA de 8 bits.
+fn cor_rgba(cor: [f32; 3], opacidade: f32) -> [u8; 4] {
+    let canal = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [
+        canal(cor[0]),
+        canal(cor[1]),
+        canal(cor[2]),
+        canal(opacidade),
+    ]
+}

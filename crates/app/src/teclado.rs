@@ -312,6 +312,20 @@ mod testes {
         rotear(Foco::Planta, texto, ctrl, shift, false, campo)
     }
 
+    /// Delete com o foco na vista 3D vai para a vista 3D (e não para a planta). Quem apaga é a vista 3D, pelo modelo
+    /// livre selecionado (`decoracao_ui::apagar_pela_tecla`); os outros objetos não se apagam por essa tecla.
+    #[test]
+    fn delete_com_foco_na_vista_3d_nao_vai_para_a_planta() {
+        assert_eq!(
+            rotear(Foco::Vista3d, &k(Key::Delete), false, false, false, VAZIO),
+            Destino::Vista3d
+        );
+        assert_eq!(
+            decodificar(&k(Key::Delete), false, false, false),
+            Tecla::Delete
+        );
+    }
+
     #[test]
     fn as_teclas_nomeadas_do_slint_sao_decodificadas() {
         assert_eq!(

@@ -6,12 +6,13 @@
 //! traduz cada Enter ou clique de giro numa chamada da sessão. Cada Enter aplica um campo, num passo de
 //! desfazer ("Mover <nome>"); o campo digitado e não aplicado fica até o valor mudar por fora.
 
-use editor::{Item, Sessao, ler_posicao};
+use editor::bandejas::{ResumoSelecao, TipoSelecao};
+use editor::{Alvo, Item, Sessao, ler_posicao};
 use modelo::{Id, ObjetoMalha};
 use slint::ComponentHandle;
 
 use crate::arquivo_ui::Ctx;
-use crate::{DecoracaoUi, Estado, Janela};
+use crate::{DecoracaoUi, Estado, Janela, ModeloLivreUi};
 
 /// Os campos do painel, pelo número que o Slint manda (`campo` em `decoracao.slint`).
 const CAMPO_X: i32 = 0;
@@ -40,6 +41,33 @@ pub fn ligar(ctx: &Ctx) {
             ctx.com_estado_e_janela(|app, e| {
                 let resultado = girar(&mut e.projeto.sessao, f64::from(graus));
                 concluir(app, e, resultado);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        app.global::<ModeloLivreUi>().on_inserir(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                let resultado = e.projeto.sessao.inserir_modelo_livre().map(|_| ());
+                if let Err(erro) = &resultado {
+                    e.projeto.sessao.definir_mensagem(format!(
+                        "Não foi possível inserir o modelo livre: {erro}"
+                    ));
+                }
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        ui.on_apagar(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                if let Err(motivo) = apagar_modelo_livre_selecionado(&mut e.projeto.sessao) {
+                    e.projeto.sessao.definir_mensagem(format!(
+                        "Não foi possível apagar o modelo livre: {motivo}"
+                    ));
+                }
+                crate::redesenhar(app, e);
             });
         });
     }
@@ -76,12 +104,38 @@ fn decoracao_unica(s: &Sessao) -> Option<Id<ObjetoMalha>> {
     }
 }
 
+/// O objeto de movimento selecionado (uma decoração com modelo ou um modelo livre), se é só um.
+fn alvo_unico(s: &Sessao) -> Option<Alvo> {
+    let mut itens = s.selecao().itens();
+    match (itens.next(), itens.next()) {
+        (Some(Item::Decoracao(id)), None) => Some(Alvo::Decoracao(id)),
+        (Some(Item::ModeloLivre(id)), None) => Some(Alvo::ModeloLivre(id)),
+        _ => None,
+    }
+}
+
+/// Põe o alvo na posição pedida (a conta é a da sessão, igual para decoração e modelo livre).
+fn posicionar(
+    s: &mut Sessao,
+    alvo: Alvo,
+    x: f64,
+    y: f64,
+    base: f64,
+    giro: f64,
+) -> Result<(), String> {
+    let resultado = match alvo {
+        Alvo::Decoracao(id) => s.posicionar_decoracao(id, x, y, base, giro),
+        Alvo::ModeloLivre(id) => s.posicionar_modelo_livre(id, x, y, base, giro),
+    };
+    resultado.map_err(|e| e.to_string())
+}
+
 /// Aplica o texto digitado num campo (X, Y e altura da base em mm, ou o giro em graus). Os outros
 /// valores ficam como a decoração já os tem. Recusa, sem mudar nada, o texto que não é número.
 pub fn aplicar_campo(s: &mut Sessao, campo: i32, texto: &str) -> Result<(), String> {
-    let id = decoracao_unica(s).ok_or(SEM_DECORACAO)?;
+    let alvo = alvo_unico(s).ok_or(SEM_DECORACAO)?;
     let (mut x, mut y, mut base, mut giro) = s
-        .posicao_da_decoracao(id)
+        .posicao_do_alvo(alvo)
         .ok_or("o modelo não está no projeto aberto")?;
     let valor = match campo {
         CAMPO_GIRO => ler_graus(texto)?,
@@ -97,18 +151,35 @@ pub fn aplicar_campo(s: &mut Sessao, campo: i32, texto: &str) -> Result<(), Stri
         CAMPO_BASE => base = valor,
         _ => giro = valor,
     }
-    s.posicionar_decoracao(id, x, y, base, giro)
-        .map_err(|e| e.to_string())
+    posicionar(s, alvo, x, y, base, giro)
+}
+
+/// Apaga o modelo livre selecionado (um passo de desfazer). Sem um modelo livre só selecionado, recusa.
+pub fn apagar_modelo_livre_selecionado(s: &mut Sessao) -> Result<(), String> {
+    let itens: Vec<Item> = s.selecao().itens().collect();
+    match itens.as_slice() {
+        [Item::ModeloLivre(id)] => s.apagar_modelo_livre(*id).map_err(|e| e.to_string()),
+        _ => Err("selecione só um modelo livre".into()),
+    }
+}
+
+/// A tecla Delete com o foco na vista 3D: apaga o modelo livre selecionado, e só ele (a decoração não se apaga
+/// por aqui; isso não é deste passo). `None` se a seleção não é um modelo livre só, e então a tecla não faz nada.
+pub fn apagar_pela_tecla(s: &mut Sessao) -> Option<Result<(), String>> {
+    let so_modelo_livre = matches!(
+        s.selecao().itens().collect::<Vec<_>>().as_slice(),
+        [Item::ModeloLivre(_)]
+    );
+    so_modelo_livre.then(|| apagar_modelo_livre_selecionado(s))
 }
 
 /// Gira a decoração selecionada em `graus` (somados ao giro atual) em torno do centro da caixa.
 pub fn girar(s: &mut Sessao, graus: f64) -> Result<(), String> {
-    let id = decoracao_unica(s).ok_or(SEM_DECORACAO)?;
+    let alvo = alvo_unico(s).ok_or(SEM_DECORACAO)?;
     let (x, y, base, giro) = s
-        .posicao_da_decoracao(id)
+        .posicao_do_alvo(alvo)
         .ok_or("o modelo não está no projeto aberto")?;
-    s.posicionar_decoracao(id, x, y, base, giro + graus)
-        .map_err(|e| e.to_string())
+    posicionar(s, alvo, x, y, base, giro + graus)
 }
 
 /// Espelha o painel: com a posição da decoração selecionada (`Some`), mostra os campos; sem ela
@@ -143,6 +214,30 @@ pub fn espelhar(app: &Janela, posicao: Option<(f64, f64, f64, f64)>) {
     ui.set_base(base.into());
     ui.set_giro(giro.into());
     ui.set_versao(ui.get_versao().wrapping_add(1));
+}
+
+/// Nome e medidas do modelo livre no topo do painel (vazio para uma decoração, que não tem título).
+pub fn espelhar_identidade(app: &Janela, resumo: &ResumoSelecao) {
+    let ui = app.global::<DecoracaoUi>();
+    ui.set_pode_apagar(resumo.tipo == TipoSelecao::ModeloLivre);
+    let (titulo, medidas) = match (resumo.tipo, resumo.dimensoes) {
+        (TipoSelecao::ModeloLivre, Some([x, y, z])) => (
+            resumo.titulo.clone(),
+            format!(
+                "{} × {} × {} mm",
+                numero_do_campo(x),
+                numero_do_campo(y),
+                numero_do_campo(z)
+            ),
+        ),
+        (TipoSelecao::ModeloLivre, None) => (resumo.titulo.clone(), String::new()),
+        _ => (String::new(), String::new()),
+    };
+    if ui.get_titulo().as_str() != titulo || ui.get_medidas().as_str() != medidas {
+        ui.set_titulo(titulo.into());
+        ui.set_medidas(medidas.into());
+        ui.set_versao(ui.get_versao().wrapping_add(1));
+    }
 }
 
 fn nome_do_campo(campo: i32) -> &'static str {
@@ -219,6 +314,89 @@ mod testes {
         assert!(ler_graus("").is_err());
         assert!(ler_graus("NaN").is_err());
         assert!(ler_graus("inf").is_err());
+    }
+
+    #[test]
+    fn painel_move_e_gira_o_modelo_livre_selecionado_cada_um_num_passo_de_desfazer() {
+        let mut s = Sessao::nova();
+        let id = s.inserir_modelo_livre().expect("inserir");
+        aplicar_campo(&mut s, CAMPO_X, "2000").expect("mover em X");
+        let (x, _, _, _) = s.posicao_do_alvo(Alvo::ModeloLivre(id)).expect("posição");
+        assert!((x - 2000.0).abs() < 0.1, "{x}");
+        girar(&mut s, 90.0).expect("girar");
+        assert!(s.desfazer().is_some(), "o giro é um passo");
+        assert!(s.desfazer().is_some(), "o movimento é outro passo");
+        assert!(s.desfazer().is_some(), "a inserção é o último");
+        assert!(s.projeto().modelos_livres().obter(id).is_none());
+    }
+
+    #[test]
+    fn apagar_pelo_painel_e_um_passo_de_desfazer_e_so_vale_para_modelo_livre() {
+        let mut s = Sessao::nova();
+        let id = s.inserir_modelo_livre().expect("inserir");
+        apagar_modelo_livre_selecionado(&mut s).expect("apagar o modelo livre selecionado");
+        assert!(s.projeto().modelos_livres().obter(id).is_none());
+        assert!(s.desfazer().is_some(), "o apagar é um passo");
+        assert!(
+            s.projeto().modelos_livres().obter(id).is_some(),
+            "volta com o desfazer"
+        );
+
+        // Depois de apagar a seleção não tem o modelo livre: o botão recusa e nada muda.
+        assert!(s.selecao().e_vazia());
+        assert!(apagar_modelo_livre_selecionado(&mut s).is_err());
+        assert!(s.projeto().modelos_livres().obter(id).is_some());
+    }
+
+    #[test]
+    fn delete_na_vista_3d_apaga_so_o_modelo_livre_selecionado() {
+        let mut s = Sessao::nova();
+        let id = s.inserir_modelo_livre().expect("inserir");
+        assert_eq!(apagar_pela_tecla(&mut s), Some(Ok(())));
+        assert!(s.projeto().modelos_livres().obter(id).is_none());
+        // Sem modelo livre selecionado, a tecla não faz nada (e não dá mensagem).
+        assert_eq!(apagar_pela_tecla(&mut s), None);
+        // Somente leitura: a recusa sai como mensagem e nada muda.
+        let outro = s.inserir_modelo_livre().expect("inserir");
+        s.definir_somente_leitura(true);
+        assert!(matches!(apagar_pela_tecla(&mut s), Some(Err(_))));
+        assert!(s.projeto().modelos_livres().obter(outro).is_some());
+    }
+
+    /// A lista de corte (`fabricacao`) e o quantitativo (`quantitativos`) do projeto de exemplo são os mesmos antes e
+    /// depois de inserir o modelo livre: ele não entra nas saídas de fabricação nem de quantitativos.
+    #[test]
+    fn lista_de_corte_e_quantitativo_nao_mudam_com_o_modelo_livre() {
+        let mut s = Sessao::com_projeto(editor::exemplo::projeto_de_exemplo());
+        let perfil_fabricacao = fabricacao::perfis_de_fabrica()
+            .into_iter()
+            .next()
+            .expect("um perfil de fábrica");
+        let perfil_quantitativo = quantitativos::perfil::perfis_de_fabrica()
+            .into_iter()
+            .next()
+            .expect("um perfil de quantitativos");
+        let pecas_antes = fabricacao::pecas_do_projeto(s.projeto(), &perfil_fabricacao);
+        let ferragens_antes = fabricacao::ferragens_do_projeto(s.projeto(), &perfil_fabricacao);
+        let quantitativo_antes =
+            quantitativos::exportar::exportar(s.projeto(), &perfil_quantitativo)
+                .expect("quantitativo");
+        assert!(!pecas_antes.is_empty(), "o exemplo tem peças para a lista");
+
+        s.inserir_modelo_livre().expect("inserir");
+        assert_eq!(
+            pecas_antes,
+            fabricacao::pecas_do_projeto(s.projeto(), &perfil_fabricacao)
+        );
+        assert_eq!(
+            ferragens_antes,
+            fabricacao::ferragens_do_projeto(s.projeto(), &perfil_fabricacao)
+        );
+        assert_eq!(
+            quantitativo_antes,
+            quantitativos::exportar::exportar(s.projeto(), &perfil_quantitativo)
+                .expect("quantitativo")
+        );
     }
 
     #[test]

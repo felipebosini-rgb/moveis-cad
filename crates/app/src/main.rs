@@ -104,7 +104,9 @@ use std::time::{Duration, Instant};
 
 use crate::importacao_ui::{AchadoTela, Pedido, TelaArquivoNaoAbre, TelaDeImportacao};
 use crate::projeto_aberto::ProjetoAberto;
-use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDoCampo, Foco, foco_da_aba, rotear};
+use crate::teclado::{
+    AtalhoDeArquivo, Destino, EstadoDoCampo, Foco, Tecla, decodificar, foco_da_aba, rotear,
+};
 use crate::tipo_de_arquivo::{Rota, TipoDeArquivo};
 use editor::bandejas::{self, TipoSelecao};
 use editor::exemplo::projeto_de_exemplo_com_obra;
@@ -411,11 +413,22 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
     if e.chave_das_bandejas.as_ref() == Some(&chave) {
         return;
     }
+    // As medidas do modelo livre saem da malha em cache: ela sai em dia aqui, antes da leitura.
+    e.projeto.sessao.atualizar_modelos_livres();
     let (projeto, selecao) = (e.projeto.sessao.projeto(), e.projeto.sessao.selecao());
     let sessao = &e.projeto.sessao;
-    let resumo =
-        bandejas::resumo_da_selecao_com(projeto, selecao, |id| sessao.posicao_da_decoracao(id));
+    let resumo = bandejas::resumo_da_selecao_com(
+        projeto,
+        selecao,
+        |id| sessao.posicao_da_decoracao(id),
+        |id| {
+            let medidas = sessao.medidas_do_modelo_livre(id)?;
+            let posicao = sessao.posicao_do_alvo(editor::Alvo::ModeloLivre(id))?;
+            Some((medidas, posicao))
+        },
+    );
     decoracao_ui::espelhar(app, resumo.posicao_da_decoracao);
+    decoracao_ui::espelhar_identidade(app, &resumo);
     decoracao_ui::espelhar_quarentena_e_b14(app, sessao);
     quarentena_ui::espelhar(app, sessao);
     eletro_ui::espelhar_bandeja(app, sessao, &mut e.eletro);
@@ -423,7 +436,8 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
         TipoSelecao::Nada => 0,
         TipoSelecao::Movel => 1,
         TipoSelecao::Chapa => 2,
-        TipoSelecao::Decoracao => 3,
+        // O modelo livre usa a categoria da decoração no Slint (um objeto 3D sem móvel).
+        TipoSelecao::Decoracao | TipoSelecao::ModeloLivre => 3,
         TipoSelecao::Varios => 4,
     });
     app.set_sel_rotulo(
@@ -431,6 +445,7 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
             TipoSelecao::Nada | TipoSelecao::Movel => "MÓVEL SELECIONADO",
             TipoSelecao::Chapa => "CHAPA SELECIONADA",
             TipoSelecao::Decoracao => "DECORAÇÃO SELECIONADA",
+            TipoSelecao::ModeloLivre => "MODELO LIVRE SELECIONADO",
             TipoSelecao::Varios => "SELEÇÃO",
         }
         .into(),
@@ -880,6 +895,13 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
         match atalho {
             Atalho::Ferramenta(f) => e.projeto.sessao.definir_ferramenta(f),
             Atalho::EnquadrarTudo => e.projeto.sessao.enquadrar_tudo(),
+        }
+    } else if decodificar(texto, ctrl, shift, false) == Tecla::Delete {
+        // Delete com o foco na vista 3D: só o modelo livre selecionado se apaga (a decoração não, por ora).
+        if let Some(Err(motivo)) = decoracao_ui::apagar_pela_tecla(&mut e.projeto.sessao) {
+            e.projeto
+                .sessao
+                .definir_mensagem(format!("Não foi possível apagar o modelo livre: {motivo}"));
         }
     } else if e.projeto.sessao.ferramenta() == Ferramenta::FitaMetrica {
         if eh(&["\u{8}", "\u{7f}"]) {

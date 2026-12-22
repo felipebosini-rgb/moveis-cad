@@ -138,9 +138,11 @@ pub fn tipo_do_objeto(objeto: &ObjetoVista) -> TipoIa {
         Some(p) => p.tipo,
         None => match objeto.referencia {
             // A ferragem de móvel (o tubo do cabideiro) é peça do móvel, travada como a chapa.
+            // O modelo livre é modelagem do usuário: trava forma e material, como o móvel.
             ReferenciaObjeto::Chapa { .. }
             | ReferenciaObjeto::Ferragem { .. }
             | ReferenciaObjeto::FerragemDesenhada { .. }
+            | ReferenciaObjeto::ModeloLivre { .. }
             | ReferenciaObjeto::Bancada { .. } => TipoIa::Chapa,
             ReferenciaObjeto::Decoracao { .. } => TipoIa::Decoracao,
             ReferenciaObjeto::Parede { .. }
@@ -185,6 +187,7 @@ pub fn chave_do_grupo(objeto: &ObjetoVista) -> ChaveDoGrupo {
         (
             None,
             ReferenciaObjeto::Decoracao { .. }
+            | ReferenciaObjeto::ModeloLivre { .. }
             | ReferenciaObjeto::Parede { .. }
             | ReferenciaObjeto::Pilar { .. }
             | ReferenciaObjeto::Viga { .. }

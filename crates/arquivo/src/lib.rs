@@ -223,7 +223,7 @@ pub use pacote::{
     Conteiner, Destino, Entrada, EntradasLidas, Limites, Manifesto, NOME_FORMATO, NOME_MANIFESTO,
     NOME_MINIATURA, NOME_PROJETO, OcupacaoJson, Origem, PASTA_DESENHOS, PASTA_LAUDOS,
     PASTA_MODELOS_LIVRES, PASTA_RECURSOS, Pacote, RESERVA_DO_MANIFESTO, montar_entradas,
-    ocupacao_json_com_desenho, validar_nome,
+    ocupacao_json_com_desenho, ocupacao_json_com_modelo_livre, validar_nome,
 };
 pub use recuperacao::{
     FORMATO_RECUPERACAO, ListagemSemArquivo, ProblemaRecuperacao, SituacaoRecuperacao,

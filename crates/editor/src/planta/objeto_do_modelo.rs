@@ -610,6 +610,7 @@ pub(super) fn itens_apagaveis(mundo: &Mundo<'_>) -> Vec<Item> {
                         Item::Parede(_)
                             | Item::Abertura(_)
                             | Item::Movel(_)
+                            | Item::ModeloLivre(_)
                             | Item::Pilar(_)
                             | Item::Viga(_)
                             | Item::Laje(_)
@@ -662,6 +663,7 @@ fn apagar_no_tx(tx: &mut Tx<'_>, item: Item) -> Result<(), modelo::Erro> {
         Item::Escada(e) => tx.remover(e).map(|_| ()),
         Item::Ponto(p) => tx.remover(p).map(|_| ()),
         Item::Cobertura(c) => tx.remover(c).map(|_| ()),
+        Item::ModeloLivre(m) => tx.remover(m).map(|_| ()),
         Item::Chapa(_) | Item::Decoracao(_) | Item::Luminaria(_) => Ok(()),
     }
 }
@@ -678,6 +680,7 @@ fn nome_do_tipo(item: Item) -> &'static str {
         Item::Escada(_) => "escada",
         Item::Ponto(_) => "ponto",
         Item::Cobertura(_) => "cobertura",
+        Item::ModeloLivre(_) => "modelo livre",
         Item::Chapa(_) | Item::Decoracao(_) | Item::Luminaria(_) => "objeto",
     }
 }
@@ -686,21 +689,23 @@ impl Planta {
     /// Os objetos do modelo selecionados que a planta gerada está mostrando agora (R9): um objeto
     /// escolhido no 3D, fora desta vista (outro nível, outro seletor), não se apaga daqui.
     fn itens_apagaveis_visiveis(&mut self, mundo: &Mundo<'_>) -> Vec<Item> {
-        let itens = itens_apagaveis(mundo);
+        // O modelo livre não está na planta gerada: sai da seleção, sem a checagem de visibilidade.
+        let (livres, itens): (Vec<Item>, Vec<Item>) = itens_apagaveis(mundo)
+            .into_iter()
+            .partition(|i| matches!(i, Item::ModeloLivre(_)));
         if itens.is_empty() || !self.e_planta_gerada() {
-            return Vec::new();
+            return livres;
         }
         self.garantir_caches(mundo);
         let Some((_, v)) = self.cache_gerada.as_ref() else {
-            return Vec::new();
+            return livres;
         };
-        itens
-            .into_iter()
-            .filter(|i| {
-                i.uuid_do_modelo()
-                    .is_some_and(|u| v.objetos.entidades.contains_key(&u))
-            })
-            .collect()
+        let mut saida = livres;
+        saida.extend(itens.into_iter().filter(|i| {
+            i.uuid_do_modelo()
+                .is_some_and(|u| v.objetos.entidades.contains_key(&u))
+        }));
+        saida
     }
 
     /// R12: COPIAR e GIRAR ainda não existem para objetos do modelo (a planta só move e estica). Com

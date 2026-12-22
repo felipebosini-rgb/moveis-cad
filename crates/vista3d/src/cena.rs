@@ -27,8 +27,9 @@ use std::sync::Arc;
 use importador::Cena as CenaImportada;
 use modelo::{
     Abertura, Chapa, FerragemAplicada, Id, ImpressaoDaParte, LadoReferencia, Laje, Material,
-    Medida, Movel, ObjetoMalha, PadraoMaterial, Papel, Parede, ParteDaMalha, PerfilPilar, Pilar,
-    PontoPlanta, Projeto, Recurso, TipoMaterial, Transformacao, Usinagem, Veio, Viga,
+    Medida, Movel, ObjetoLivre, ObjetoMalha, PadraoMaterial, Papel, Parede, ParteDaMalha,
+    PerfilPilar, Pilar, PontoPlanta, Projeto, Recurso, TipoMaterial, Transformacao, Usinagem, Veio,
+    Viga,
 };
 
 use crate::realista::texturas::{
@@ -109,6 +110,20 @@ impl ChaveCena {
 /// Cenas importadas por recurso e unidade (o que o projeto não guarda).
 pub type CenasImportadas = BTreeMap<ChaveCena, Arc<CenaImportada>>;
 
+/// Malha de um objeto de modelo livre, pronta para a cena: a malha em mm **no sistema local** do objeto
+/// (a posição dele na obra é aplicada pela cena). Quem monta é o editor, que converte a malha do
+/// `modelo_livre`: a vista não conhece o núcleo. `malha.aparencias` indexa `aparencias` desta malha
+/// (1 a n, como [`IdAparencia`]; 0 = só a cor de `malha.cores`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MalhaDoModeloLivre {
+    pub malha: MalhaMundo,
+    pub aparencias: Vec<Aparencia>,
+}
+
+/// As malhas dos objetos de modelo livre do projeto, por id. Quem não tem modelo livre passa o mapa vazio.
+/// Em [`CenaVista::montar_com_cache`], o `Arc` deixa a sessão reaproveitar a malha entre as montagens da cena.
+pub type MalhasDoModeloLivre = BTreeMap<Id<ObjetoLivre>, Arc<MalhaDoModeloLivre>>;
+
 /// De que objeto do projeto vem um objeto da cena.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReferenciaObjeto {
@@ -116,6 +131,9 @@ pub enum ReferenciaObjeto {
     Chapa { chapa: Id<Chapa>, movel: Id<Movel> },
     /// Uma decoração importada (todos os nós da cena importada são um objeto só).
     Decoracao { malha: Id<ObjetoMalha> },
+    /// Um objeto de modelo livre do projeto. A malha vem de [`MalhasDoModeloLivre`] (o editor a
+    /// tesselou). É modelagem do usuário: trava forma e material, como um móvel ([`TipoIa::Chapa`]).
+    ModeloLivre { objeto: Id<ObjetoLivre> },
     /// Uma ferragem de um móvel desenhada como peça simples (o tubo do cabideiro do vão `no`).
     /// Não é chapa: nenhuma lista de peças, plano, etiqueta, DXF ou orçamento sai daqui.
     Ferragem { movel: Id<Movel>, no: u32 },
@@ -2058,7 +2076,13 @@ impl CenaVista {
         importadas: &CenasImportadas,
         imagens: &ImagensDoCatalogo,
     ) -> Self {
-        Self::montar_com_cache(projeto, importadas, imagens, &mut ChavesDasTexturas::new())
+        Self::montar_com_cache(
+            projeto,
+            importadas,
+            imagens,
+            &MalhasDoModeloLivre::new(),
+            &mut ChavesDasTexturas::new(),
+        )
     }
 
     /// Como [`montar_com_imagens`](Self::montar_com_imagens), guardando em `chaves` a chave de cada
@@ -2068,6 +2092,7 @@ impl CenaVista {
         projeto: &Projeto,
         importadas: &CenasImportadas,
         imagens: &ImagensDoCatalogo,
+        modelos_livres: &MalhasDoModeloLivre,
         chaves: &mut ChavesDasTexturas,
     ) -> Self {
         let mut cena = CenaVista::vazia();
@@ -2602,6 +2627,38 @@ impl CenaVista {
                 PapelIa {
                     grupo: rotulo,
                     tipo: TipoIa::Decoracao,
+                },
+            );
+        }
+        // Modelos livres: a malha que o editor tesselou, levada à obra pela posição do objeto (com a cota do
+        // piso do ambiente, como as demais peças). Modelagem do usuário: papel de chapa (trava forma e material).
+        for (id_objeto, objeto) in projeto.modelos_livres().iter() {
+            let Some(malha) = modelos_livres.get(&id_objeto) else {
+                continue;
+            };
+            let mut mundo =
+                transformar_malha(&malha.malha, &posicao_do_modelo_livre(projeto, objeto));
+            let base: Vec<IdAparencia> = malha
+                .aparencias
+                .iter()
+                .map(|a| cena.adicionar_aparencia(a.clone()))
+                .collect();
+            for ap in &mut mundo.aparencias {
+                if *ap > 0 {
+                    *ap = base.get(*ap as usize - 1).copied().unwrap_or(0);
+                }
+            }
+            let id_objeto_cena = cena.adicionar(
+                ReferenciaObjeto::ModeloLivre { objeto: id_objeto },
+                objeto.nome.clone(),
+                mundo,
+            );
+            let rotulo = rotulo_unico(&objeto.nome, "Modelo livre", &mut rotulos_usados);
+            cena.definir_papel(
+                id_objeto_cena,
+                PapelIa {
+                    grupo: rotulo,
+                    tipo: TipoIa::Chapa,
                 },
             );
         }
@@ -3576,6 +3633,11 @@ fn malha_da_decoracao(
 
 /// Copia uma malha-base aplicando a transformação rígida `t` às posições (triângulos, cores,
 /// aparências, UV e arestas permanecem iguais).
+/// Posição de um modelo livre na obra, em mm: a do objeto com a cota do piso do ambiente dele.
+pub fn posicao_do_modelo_livre(projeto: &Projeto, objeto: &ObjetoLivre) -> Transformacao {
+    projeto.posicao_do_modelo_livre_na_obra(objeto)
+}
+
 fn transformar_malha(base: &MalhaMundo, t: &Transformacao) -> MalhaMundo {
     let mut malha = base.clone();
     for p in &mut malha.posicoes {
@@ -6099,21 +6161,36 @@ mod testes_texturas_de_decoracao {
         let (projeto, _, recurso) = projeto_com_decoracoes(1);
         let mut chaves = ChavesDasTexturas::new();
         let cenas = cenas_com(recurso, importada(true));
-        let primeira =
-            CenaVista::montar_com_cache(&projeto, &cenas, &ImagensDoCatalogo::new(), &mut chaves);
+        let primeira = CenaVista::montar_com_cache(
+            &projeto,
+            &cenas,
+            &ImagensDoCatalogo::new(),
+            &MalhasDoModeloLivre::new(),
+            &mut chaves,
+        );
         assert_eq!(chave_da_primeira_textura(&primeira), fnv1a64(JPEG));
         // Um valor sentinela no lugar da chave: a segunda montagem com a mesma imagem tem de usá-lo,
         // ou seja, não recalcula o FNV dos bytes.
         for (_, k) in chaves.values_mut() {
             *k = 42;
         }
-        let segunda =
-            CenaVista::montar_com_cache(&projeto, &cenas, &ImagensDoCatalogo::new(), &mut chaves);
+        let segunda = CenaVista::montar_com_cache(
+            &projeto,
+            &cenas,
+            &ImagensDoCatalogo::new(),
+            &MalhasDoModeloLivre::new(),
+            &mut chaves,
+        );
         assert_eq!(chave_da_primeira_textura(&segunda), 42);
         // Outra imagem (outro `Arc`, mesmo recurso): a chave é refeita.
         let trocada = cenas_com(recurso, importada(true));
-        let terceira =
-            CenaVista::montar_com_cache(&projeto, &trocada, &ImagensDoCatalogo::new(), &mut chaves);
+        let terceira = CenaVista::montar_com_cache(
+            &projeto,
+            &trocada,
+            &ImagensDoCatalogo::new(),
+            &MalhasDoModeloLivre::new(),
+            &mut chaves,
+        );
         assert_eq!(chave_da_primeira_textura(&terceira), fnv1a64(JPEG));
     }
 

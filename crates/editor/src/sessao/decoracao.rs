@@ -22,13 +22,31 @@
 //! (Esc) restaura a posição e o giro originais sem sujar o histórico.
 
 use importador::Cena;
-use modelo::{Id, ObjetoMalha, Transformacao};
-use vista3d::{ChaveCena, ReferenciaObjeto, caixa_da_decoracao};
+use modelo::{Id, ObjetoLivre, ObjetoMalha, Transformacao};
+use vista3d::{ChaveCena, MalhaDoModeloLivre, ReferenciaObjeto, caixa_da_decoracao};
 
 use crate::fita::ponto_no_plano_horizontal;
 use crate::selecao::Item;
 
 use super::{Ferramenta, Sessao};
+
+/// O que se move e gira na vista 3D: uma decoração importada ou um modelo livre. A posição (X, Y, altura
+/// da base e giro), o arrasto no piso e `R` / `Shift+R` são os mesmos para os dois: o que muda é só de
+/// onde vêm a caixa (de referência) e o nome, e isso fica em [`Sessao::dados_do_alvo`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alvo {
+    Decoracao(Id<ObjetoMalha>),
+    ModeloLivre(Id<ObjetoLivre>),
+}
+
+/// O que um alvo precisa para ser movido: o nome, a transformação na obra, a `posicao` guardada (relativa ao
+/// piso), o centro de referência no modelo e a cota do piso do ambiente (mm).
+struct DadosDoAlvo {
+    nome: String,
+    na_obra: Transformacao,
+    guardada: Transformacao,
+    centro: [f64; 3],
+}
 
 /// Maior valor, em mm (em módulo), de X, Y e da altura da base. Passa disso: recusa.
 pub const LIMITE_DE_POSICAO_MM: f64 = 1.0e7;
@@ -48,7 +66,7 @@ type Matriz = [[f64; 3]; 3];
 /// Estado interno de um arrasto de decoração em andamento na vista 3D.
 #[derive(Clone, Debug)]
 pub(super) struct ArrastoDeDecoracao {
-    id: Id<ObjetoMalha>,
+    alvo: Alvo,
     nome: String,
     /// A transformação na obra de antes do arrasto (para os cálculos da prévia).
     posicao_original: Transformacao,
@@ -100,15 +118,22 @@ impl std::fmt::Display for ErroDecoracao {
 }
 
 impl Sessao {
-    /// A posição da decoração para o painel: X e Y do centro da caixa do modelo na planta, a altura
-    /// da base (mm) e o giro em Z (graus, em [0, 360)). `None` se o objeto não está no projeto ou o
-    /// modelo não está na sessão (o painel fica desligado).
+    /// A posição do alvo para o painel: X e Y do centro da caixa do modelo na planta, a altura da base (mm)
+    /// e o giro em Z (graus, em [0, 360)). `None` se o alvo não está no projeto ou o modelo não está na sessão.
+    pub fn posicao_do_alvo(&self, alvo: Alvo) -> Option<(f64, f64, f64, f64)> {
+        let dados = self.dados_do_alvo(alvo).ok()?;
+        let p = dados.na_obra.aplicar(dados.centro);
+        Some((p[0], p[1], p[2], angulo_em_z(&dados.na_obra.rotacao)))
+    }
+
+    /// A posição da decoração para o painel (ver [`Sessao::posicao_do_alvo`]).
     pub fn posicao_da_decoracao(&self, id: Id<ObjetoMalha>) -> Option<(f64, f64, f64, f64)> {
-        let objeto = self.projeto.obter(id)?;
-        let cena = self.importadas.get(&ChaveCena::do_objeto(objeto))?;
-        let na_obra = self.projeto.posicao_da_malha_na_obra(objeto);
-        let p = na_obra.aplicar(centro_de_referencia(cena));
-        Some((p[0], p[1], p[2], angulo_em_z(&na_obra.rotacao)))
+        self.posicao_do_alvo(Alvo::Decoracao(id))
+    }
+
+    /// A posição do modelo livre para o painel (ver [`Sessao::posicao_do_alvo`]).
+    pub fn posicao_do_modelo_livre(&self, id: Id<ObjetoLivre>) -> Option<(f64, f64, f64, f64)> {
+        self.posicao_do_alvo(Alvo::ModeloLivre(id))
     }
 
     /// Põe a decoração com o centro da caixa do modelo em `(x_mm, y_mm)`, a base na altura
@@ -126,6 +151,35 @@ impl Sessao {
         base_z_mm: f64,
         rotacao_z_graus: f64,
     ) -> Result<(), ErroDecoracao> {
+        self.posicionar_alvo(Alvo::Decoracao(id), x_mm, y_mm, base_z_mm, rotacao_z_graus)
+    }
+
+    /// Como [`Sessao::posicionar_decoracao`], para um modelo livre (mesmas regras e mesmo passo de desfazer).
+    pub fn posicionar_modelo_livre(
+        &mut self,
+        id: Id<ObjetoLivre>,
+        x_mm: f64,
+        y_mm: f64,
+        base_z_mm: f64,
+        rotacao_z_graus: f64,
+    ) -> Result<(), ErroDecoracao> {
+        self.posicionar_alvo(
+            Alvo::ModeloLivre(id),
+            x_mm,
+            y_mm,
+            base_z_mm,
+            rotacao_z_graus,
+        )
+    }
+
+    fn posicionar_alvo(
+        &mut self,
+        alvo: Alvo,
+        x_mm: f64,
+        y_mm: f64,
+        base_z_mm: f64,
+        rotacao_z_graus: f64,
+    ) -> Result<(), ErroDecoracao> {
         self.cancelar_arrasto_decoracao();
         if self.somente_leitura {
             return Err(ErroDecoracao::SomenteLeitura);
@@ -136,16 +190,11 @@ impl Sessao {
         if !rotacao_z_graus.is_finite() {
             return Err(ErroDecoracao::Invalido("o giro não é um número".into()));
         }
-        let objeto = self.projeto.obter(id).ok_or(ErroDecoracao::Inexistente)?;
-        let cena = self
-            .importadas
-            .get(&ChaveCena::do_objeto(objeto))
-            .ok_or(ErroDecoracao::SemModelo)?;
-        let nome = objeto.nome.clone();
+        let dados = self.dados_do_alvo(alvo)?;
+        let nome = dados.nome.clone();
         // Trabalha na obra (a cota do piso do ambiente já somada); grava relativo ao piso.
-        let atual = self.projeto.posicao_da_malha_na_obra(objeto);
-        let cota = self.projeto.cota_do_ambiente(objeto.ambiente);
-        let centro = centro_de_referencia(cena);
+        let atual = dados.na_obra;
+        let centro = dados.centro;
         let giro = normalizar_graus(rotacao_z_graus);
 
         let agora = atual.aplicar(centro);
@@ -158,11 +207,12 @@ impl Sessao {
         }
 
         let nova = calcular_transformacao(&atual, centro, x_mm, y_mm, base_z_mm, giro);
+        let cota = self.cota_do_alvo(alvo);
+        let posicao = relativa_ao_piso(nova, cota);
         let ((), registro) = self
             .projeto
             .transacao(&format!("Mover {nome}"), move |tx| {
-                tx.alterar(id, |o| o.posicao = relativa_ao_piso(nova, cota))?;
-                Ok(())
+                gravar_no_alvo(tx, alvo, posicao)
             })
             .map_err(ErroDecoracao::Projeto)?;
         self.registrar_passo(registro);
@@ -175,23 +225,38 @@ impl Sessao {
     /// arrastada na vista 3D agora (ferramenta Selecionar, fora da edição isolada de móvel, projeto
     /// editável e modelo carregado).
     pub fn decoracao_arrastavel_no_id(&mut self, id: u32) -> Option<Id<ObjetoMalha>> {
+        match self.alvo_arrastavel_no_id(id)? {
+            Alvo::Decoracao(malha) => Some(malha),
+            Alvo::ModeloLivre(_) => None,
+        }
+    }
+
+    /// Se o `id` da imagem de seleção corresponde a um objeto **já selecionado** (decoração ou modelo livre)
+    /// que pode ser arrastado na vista 3D agora (ver [`Sessao::decoracao_arrastavel_no_id`]).
+    pub fn alvo_arrastavel_no_id(&mut self, id: u32) -> Option<Alvo> {
         if self.somente_leitura
             || self.ferramenta != Ferramenta::Selecionar
             || self.edicao_movel.is_some()
         {
             return None;
         }
-        let ReferenciaObjeto::Decoracao { malha } = self.objeto_do_id(id)? else {
-            return None;
+        let alvo = match self.objeto_do_id(id)? {
+            ReferenciaObjeto::Decoracao { malha } => Alvo::Decoracao(malha),
+            ReferenciaObjeto::ModeloLivre { objeto } => Alvo::ModeloLivre(objeto),
+            _ => return None,
         };
-        if !self.selecao.contem(Item::Decoracao(malha)) {
+        let item = match alvo {
+            Alvo::Decoracao(d) => Item::Decoracao(d),
+            Alvo::ModeloLivre(m) => Item::ModeloLivre(m),
+        };
+        if !self.selecao.contem(item) {
             return None;
         }
-        self.posicao_da_decoracao(malha)?;
-        Some(malha)
+        self.posicao_do_alvo(alvo)?;
+        Some(alvo)
     }
 
-    /// Se há um arrasto de decoração em curso na vista 3D.
+    /// Se há um arrasto de decoração (ou de modelo livre) em curso na vista 3D.
     pub fn arrastando_decoracao(&self) -> bool {
         self.arrasto_decoracao.is_some()
     }
@@ -206,19 +271,25 @@ impl Sessao {
         cursor_x: f64,
         cursor_y: f64,
     ) -> Result<(), ErroDecoracao> {
+        self.iniciar_arrasto(Alvo::Decoracao(id), cursor_x, cursor_y)
+    }
+
+    /// Como [`Sessao::iniciar_arrasto_decoracao`], para um alvo qualquer (decoração ou modelo livre).
+    pub fn iniciar_arrasto(
+        &mut self,
+        alvo: Alvo,
+        cursor_x: f64,
+        cursor_y: f64,
+    ) -> Result<(), ErroDecoracao> {
         self.cancelar_arrasto_decoracao();
         if self.somente_leitura {
             return Err(ErroDecoracao::SomenteLeitura);
         }
-        let objeto = self.projeto.obter(id).ok_or(ErroDecoracao::Inexistente)?;
-        let cena = self
-            .importadas
-            .get(&ChaveCena::do_objeto(objeto))
-            .ok_or(ErroDecoracao::SemModelo)?;
-        let nome = objeto.nome.clone();
-        let posicao_original = self.projeto.posicao_da_malha_na_obra(objeto);
-        let posicao_guardada = objeto.posicao;
-        let centro = centro_de_referencia(cena);
+        let dados = self.dados_do_alvo(alvo)?;
+        let nome = dados.nome.clone();
+        let posicao_original = dados.na_obra;
+        let posicao_guardada = dados.guardada;
+        let centro = dados.centro;
         let p = posicao_original.aplicar(centro);
         let giro_inicial = angulo_em_z(&posicao_original.rotacao);
 
@@ -235,7 +306,7 @@ impl Sessao {
         })?;
 
         self.arrasto_decoracao = Some(ArrastoDeDecoracao {
-            id,
+            alvo,
             nome: nome.clone(),
             posicao_original,
             posicao_guardada,
@@ -253,8 +324,8 @@ impl Sessao {
         Ok(())
     }
 
-    /// Atualiza a posição da decoração em arrasto para o ponto sob o cursor `(cursor_x, cursor_y)`
-    /// no plano horizontal da base dela. Atualiza a cena em tempo real sem criar passo no histórico.
+    /// Atualiza a posição do alvo em arrasto para o ponto sob o cursor `(cursor_x, cursor_y)`
+    /// no plano horizontal da base dele. Atualiza a cena em tempo real sem criar passo no histórico.
     ///
     /// Devolve `true` se a posição foi atualizada.
     pub fn atualizar_arrasto_decoracao(&mut self, cursor_x: f64, cursor_y: f64) -> bool {
@@ -289,7 +360,7 @@ impl Sessao {
         };
         arrasto.x_atual = novo_x;
         arrasto.y_atual = novo_y;
-        let id = arrasto.id;
+        let alvo = arrasto.alvo;
         let nova = calcular_transformacao(
             &arrasto.posicao_original,
             arrasto.centro,
@@ -298,12 +369,12 @@ impl Sessao {
             arrasto.base_z_mm,
             arrasto.giro_atual,
         );
-        self.aplicar_previa_decoracao(id, nova);
+        self.aplicar_previa(alvo, nova);
         true
     }
 
-    /// Gira a decoração atualmente em arrasto em `delta_graus` (somado ao giro atual), sem criar
-    /// passo intermediário no histórico. Devolve `true` se havia um arrasto ativo e o ângulo era válido.
+    /// Gira o alvo em arrasto em `delta_graus` (somado ao giro atual), sem criar passo intermediário no
+    /// histórico. Devolve `true` se havia um arrasto ativo e o ângulo era válido.
     pub fn girar_decoracao_no_arrasto(&mut self, delta_graus: f64) -> bool {
         if !delta_graus.is_finite() {
             return false;
@@ -312,7 +383,7 @@ impl Sessao {
             return false;
         };
         arrasto.giro_atual = normalizar_graus(arrasto.giro_atual + delta_graus);
-        let id = arrasto.id;
+        let alvo = arrasto.alvo;
         let nova = calcular_transformacao(
             &arrasto.posicao_original,
             arrasto.centro,
@@ -321,13 +392,13 @@ impl Sessao {
             arrasto.base_z_mm,
             arrasto.giro_atual,
         );
-        self.aplicar_previa_decoracao(id, nova);
+        self.aplicar_previa(alvo, nova);
         true
     }
 
-    /// Gira em `delta_graus` a decoração em arrasto (acumulando na prévia, preservando o passo
-    /// único ao soltar) ou, fora de um arrasto, a única decoração selecionada (num passo único de
-    /// desfazer). Devolve `Ok(true)` se girou, `Ok(false)` se não há decoração ativa para girar.
+    /// Gira em `delta_graus` o alvo em arrasto (acumulando na prévia, preservando o passo único ao soltar)
+    /// ou, fora de um arrasto, o único objeto selecionado (decoração ou modelo livre), num passo único de
+    /// desfazer. Devolve `Ok(true)` se girou, `Ok(false)` se não há objeto ativo para girar.
     pub fn girar_decoracao_ativa(&mut self, delta_graus: f64) -> Result<bool, ErroDecoracao> {
         if !delta_graus.is_finite() {
             return Err(ErroDecoracao::Invalido("o giro não é um número".into()));
@@ -335,20 +406,19 @@ impl Sessao {
         if self.arrasto_decoracao.is_some() {
             return Ok(self.girar_decoracao_no_arrasto(delta_graus));
         }
-        let id = {
+        let alvo = {
             let mut itens = self.selecao.itens();
             match (itens.next(), itens.next()) {
-                (Some(Item::Decoracao(id)), None) => id,
+                (Some(Item::Decoracao(id)), None) => Alvo::Decoracao(id),
+                (Some(Item::ModeloLivre(id)), None) => Alvo::ModeloLivre(id),
                 _ => return Ok(false),
             }
         };
         if self.somente_leitura {
             return Err(ErroDecoracao::SomenteLeitura);
         }
-        let (x, y, base, giro) = self
-            .posicao_da_decoracao(id)
-            .ok_or(ErroDecoracao::SemModelo)?;
-        self.posicionar_decoracao(id, x, y, base, giro + delta_graus)?;
+        let (x, y, base, giro) = self.posicao_do_alvo(alvo).ok_or(ErroDecoracao::SemModelo)?;
+        self.posicionar_alvo(alvo, x, y, base, giro + delta_graus)?;
         Ok(true)
     }
 
@@ -363,7 +433,7 @@ impl Sessao {
         };
         // Volta o projeto para a posição exata de antes do arrasto (sem histórico), para que a
         // transação abaixo gere um único Registro com `antes = posicao_guardada` e `depois = nova`.
-        self.gravar_previa_decoracao(arrasto.id, arrasto.posicao_guardada);
+        self.gravar_previa(arrasto.alvo, arrasto.posicao_guardada);
 
         let sem_mudanca = (arrasto.x_atual - arrasto.x_inicial).abs() <= TOLERANCIA_MM
             && (arrasto.y_atual - arrasto.y_inicial).abs() <= TOLERANCIA_MM
@@ -381,12 +451,13 @@ impl Sessao {
             arrasto.base_z_mm,
             arrasto.giro_atual,
         );
-        let cota = self.cota_da_decoracao(arrasto.id);
+        let cota = self.cota_do_alvo(arrasto.alvo);
+        let posicao = relativa_ao_piso(nova, cota);
+        let alvo = arrasto.alvo;
         let ((), registro) = self
             .projeto
             .transacao(&format!("Mover {}", arrasto.nome), move |tx| {
-                tx.alterar(arrasto.id, |o| o.posicao = relativa_ao_piso(nova, cota))?;
-                Ok(())
+                gravar_no_alvo(tx, alvo, posicao)
             })
             .map_err(ErroDecoracao::Projeto)?;
         self.registrar_passo(registro);
@@ -401,7 +472,7 @@ impl Sessao {
         let Some(arrasto) = self.arrasto_decoracao.take() else {
             return false;
         };
-        self.gravar_previa_decoracao(arrasto.id, arrasto.posicao_guardada);
+        self.gravar_previa(arrasto.alvo, arrasto.posicao_guardada);
         self.mensagem = "Arrasto cancelado.".into();
         true
     }
@@ -414,27 +485,100 @@ impl Sessao {
     /// posição nova. Ao soltar, o registro da transação final sobe a versão e a planta se refaz
     /// com a posição certa. Escolha de revisão (M-1): aceitável, sem uma "versão de prévia" a mais
     /// para a planta olhar durante o arrasto.
-    fn aplicar_previa_decoracao(&mut self, id: Id<ObjetoMalha>, nova: Transformacao) {
-        let cota = self.cota_da_decoracao(id);
-        self.gravar_previa_decoracao(id, relativa_ao_piso(nova, cota));
+    fn aplicar_previa(&mut self, alvo: Alvo, nova: Transformacao) {
+        let cota = self.cota_do_alvo(alvo);
+        self.gravar_previa(alvo, relativa_ao_piso(nova, cota));
     }
 
     /// Grava a `posicao` (já relativa ao piso) como prévia, sem histórico. Usada também para restaurar
     /// a posição guardada de antes do arrasto, sem conta nenhuma.
-    fn gravar_previa_decoracao(&mut self, id: Id<ObjetoMalha>, posicao: Transformacao) {
+    fn gravar_previa(&mut self, alvo: Alvo, posicao: Transformacao) {
         let _ = self.projeto.transacao("Prévia de arrasto", move |tx| {
-            tx.alterar(id, |o| o.posicao = posicao)?;
-            Ok(())
+            gravar_no_alvo(tx, alvo, posicao)
         });
         self.invalidar_cena();
     }
 
-    /// A cota do piso do ambiente da decoração (mm). Zero se ela não existe.
-    fn cota_da_decoracao(&self, id: Id<ObjetoMalha>) -> f64 {
-        self.projeto
-            .obter(id)
-            .map_or(0.0, |o| self.projeto.cota_do_ambiente(o.ambiente))
+    /// A cota do piso do ambiente do alvo (mm). Zero se ele não existe.
+    fn cota_do_alvo(&self, alvo: Alvo) -> f64 {
+        match alvo {
+            Alvo::Decoracao(id) => self
+                .projeto
+                .obter(id)
+                .map_or(0.0, |o| self.projeto.cota_do_ambiente(o.ambiente)),
+            Alvo::ModeloLivre(id) => self
+                .projeto
+                .modelos_livres()
+                .obter(id)
+                .map_or(0.0, |o| self.projeto.cota_do_ambiente(o.ambiente)),
+        }
     }
+
+    /// O que o alvo precisa para ser movido (ver [`DadosDoAlvo`]). Recusa o que não existe no projeto e, para a
+    /// decoração, o modelo que não está na sessão (sem caixa de referência não há giro).
+    fn dados_do_alvo(&self, alvo: Alvo) -> Result<DadosDoAlvo, ErroDecoracao> {
+        match alvo {
+            Alvo::Decoracao(id) => {
+                let objeto = self.projeto.obter(id).ok_or(ErroDecoracao::Inexistente)?;
+                let cena = self
+                    .importadas
+                    .get(&ChaveCena::do_objeto(objeto))
+                    .ok_or(ErroDecoracao::SemModelo)?;
+                Ok(DadosDoAlvo {
+                    nome: objeto.nome.clone(),
+                    na_obra: self.projeto.posicao_da_malha_na_obra(objeto),
+                    guardada: objeto.posicao,
+                    centro: centro_de_referencia(cena),
+                })
+            }
+            Alvo::ModeloLivre(id) => {
+                let objeto = self
+                    .projeto
+                    .modelos_livres()
+                    .obter(id)
+                    .ok_or(ErroDecoracao::Inexistente)?;
+                let malha = self
+                    .malhas_livres
+                    .get(&id)
+                    .ok_or(ErroDecoracao::SemModelo)?;
+                Ok(DadosDoAlvo {
+                    nome: objeto.nome.clone(),
+                    na_obra: self.projeto.posicao_do_modelo_livre_na_obra(objeto),
+                    guardada: objeto.posicao,
+                    centro: centro_da_malha(&malha.malha),
+                })
+            }
+        }
+    }
+}
+
+/// Grava a `posicao` de um alvo (dentro de uma transação).
+fn gravar_no_alvo(
+    tx: &mut modelo::Tx<'_>,
+    alvo: Alvo,
+    posicao: Transformacao,
+) -> Result<(), modelo::Erro> {
+    match alvo {
+        Alvo::Decoracao(id) => tx.alterar(id, |o: &mut ObjetoMalha| o.posicao = posicao)?,
+        Alvo::ModeloLivre(id) => tx.alterar(id, |o: &mut ObjetoLivre| o.posicao = posicao)?,
+    }
+    Ok(())
+}
+
+/// O centro de referência de um modelo livre, em mm no sistema local dele: X e Y no meio da caixa e Z no
+/// mínimo (a base). Sem vértice, a origem (como a decoração sem geometria).
+fn centro_da_malha(malha: &MalhaDoModeloLivre) -> [f64; 3] {
+    let pontos = &malha.malha.posicoes;
+    let Some(primeiro) = pontos.first() else {
+        return [0.0; 3];
+    };
+    let (lo, hi) = pontos.iter().fold((*primeiro, *primeiro), |(lo, hi), p| {
+        (
+            [lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])],
+            [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])],
+        )
+    });
+    [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]]
 }
 
 /// A `posicao` que se grava para uma transformação `na_obra` (mm): a relativa ao piso do ambiente,

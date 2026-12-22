@@ -511,6 +511,7 @@ impl Sessao {
                     }
                 }
                 Item::Decoracao(_)
+                | Item::ModeloLivre(_)
                 | Item::Luminaria(_)
                 | Item::Pilar(_)
                 | Item::Viga(_)

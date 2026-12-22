@@ -97,7 +97,7 @@ pub use aparencia::{
 pub use arremate::{EstadoDoArremate, FOLGA_PADRAO_DO_ARREMATE_MM};
 pub use cabideiro::PainelDoCabideiro;
 pub use dados_do_projeto::DadosDoProjeto;
-pub use decoracao::{ErroDecoracao, LIMITE_DE_POSICAO_MM, PASSO_DE_GIRO_DECORACAO_GRAUS};
+pub use decoracao::{Alvo, ErroDecoracao, LIMITE_DE_POSICAO_MM, PASSO_DE_GIRO_DECORACAO_GRAUS};
 use fusivel::EstadoFusivelRender;
 pub use fusivel::{
     LEITURAS_SEGUIDAS_FUSIVEL, LIMIAR_AMOSTRAS_FUSIVEL, LIMIAR_PERCENTUAL_FUSIVEL,
@@ -109,6 +109,7 @@ pub use importar::{
     ObjetoDoAcervoPreparado, PedidoDeImportacao, buscar_recurso_por_impressao_de_geometria,
     deduplicar_recurso_por_geometria,
 };
+pub use modelo_livre::ErroModeloLivre;
 pub use obra::{DadosDeForro, DadosDeNivel, DadosDePiso};
 pub use obra_objetos::{DadosDeLaje, DadosDePilar, DadosDePonto, DadosDeViga};
 use quarentena::PassoSessao;
@@ -132,6 +133,7 @@ mod gaveteiro;
 #[cfg(feature = "ifc_leitura")]
 mod ifc;
 mod importar;
+mod modelo_livre;
 mod movel;
 mod obra;
 mod obra_objetos;
@@ -502,6 +504,11 @@ pub enum AvisoAoAbrir {
     /// Coberturas com a beira de uma água cortando o contorno (S6, um arquivo antigo), que não são
     /// S1. O projeto abre; essas coberturas saem planas nas vistas, no 3D e no IFC.
     CoberturaComBeiraCortandoOContorno { nomes: Vec<String> },
+    /// Modelo livre cuja geometria não abre (o projeto abre; o objeto não aparece na cena e não é apagado).
+    ModeloLivreIlegivel { nome: String, motivo: String },
+    /// Modelo livre cuja malha saiu incompleta (passa de um teto de desenho do núcleo): a vista não o mostra por
+    /// inteiro. O objeto fica no projeto; nada é apagado.
+    ModeloLivreMalhaIncompleta { nome: String },
 }
 
 impl std::fmt::Display for AvisoAoAbrir {
@@ -571,6 +578,18 @@ impl std::fmt::Display for AvisoAoAbrir {
                     },
                     nomes.join(", "),
                     if nomes.len() == 1 { "ela" } else { "elas" },
+                )
+            }
+            AvisoAoAbrir::ModeloLivreIlegivel { nome, motivo } => {
+                write!(
+                    f,
+                    "Não foi possível ler o modelo livre {nome}, que não aparece na vista: {motivo}. Nada foi apagado."
+                )
+            }
+            AvisoAoAbrir::ModeloLivreMalhaIncompleta { nome } => {
+                write!(
+                    f,
+                    "O modelo livre {nome} passa do que a vista desenha: ela não mostra o objeto por inteiro. Nada foi apagado."
                 )
             }
             AvisoAoAbrir::CoberturaComBeiraCortandoOContorno { nomes } => {
@@ -745,6 +764,12 @@ pub struct Sessao {
     cena: Option<Arc<CenaVista>>,
     /// A cena do projeto inteiro (para o que não é vista: lugar de inserir, por exemplo).
     cena_completa: Option<Arc<CenaVista>>,
+    /// Malhas dos modelos livres (cache: só se refaz quando a geometria muda; ver `modelo_livre.rs`).
+    malhas_livres: BTreeMap<Id<modelo::ObjetoLivre>, modelo_livre::MalhaDeModeloLivre>,
+    /// Modelos livres cuja geometria não abre, com o motivo (o aviso da abertura).
+    falhas_livres: BTreeMap<Id<modelo::ObjetoLivre>, modelo_livre::FalhaDeModeloLivre>,
+    /// Quantas tesselações de modelo livre a sessão fez (para os testes do cache).
+    tesselacoes_livres: u64,
     /// Avisos do desenho 3D das ferragens da última montagem de [`Sessao::cena_da_obra`] (ver
     /// [`Sessao::avisos_das_ferragens_3d`]).
     avisos_das_ferragens_3d: Vec<String>,
@@ -920,6 +945,9 @@ impl Sessao {
             reenquadrar_ao_mudar_o_tamanho: false,
             cena: None,
             cena_completa: None,
+            malhas_livres: BTreeMap::new(),
+            falhas_livres: BTreeMap::new(),
+            tesselacoes_livres: 0,
             avisos_das_ferragens_3d: Vec::new(),
             avisos_das_ferragens_3d_por_movel: Vec::new(),
             versao_cena: 0,
@@ -1223,6 +1251,13 @@ impl Sessao {
         }
         s.invalidar_cena();
         s.enquadrar_tudo();
+        s.atualizar_malhas_livres();
+        for (nome, motivo) in s.modelos_livres_ilegiveis() {
+            avisos.push(AvisoAoAbrir::ModeloLivreIlegivel { nome, motivo });
+        }
+        for nome in s.modelos_livres_com_malha_incompleta() {
+            avisos.push(AvisoAoAbrir::ModeloLivreMalhaIncompleta { nome });
+        }
         // R6: laje com espessura fora da faixa de 80 a 400 mm abre (sem recusa), com aviso.
         let fora: Vec<String> = s
             .projeto
@@ -1582,10 +1617,12 @@ impl Sessao {
     /// A cena do projeto **inteiro**, mesmo com a edição do móvel aberta (nunca isolada).
     pub fn cena_da_obra(&mut self) -> Arc<CenaVista> {
         if self.cena_completa.is_none() {
+            let malhas_livres = self.malhas_livres_para_cena();
             let mut cena = CenaVista::montar_com_cache(
                 &self.projeto,
                 &self.importadas,
                 &self.imagens,
+                &malhas_livres,
                 &mut self.chaves_das_texturas,
             );
             // Piso e forro são objetos da arquitetura: só o modo Arquitetura os mostra.
@@ -2333,6 +2370,12 @@ impl Sessao {
                         _ => None,
                     }))
                 }
+                Item::ModeloLivre(m) => {
+                    ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
+                        ReferenciaObjeto::ModeloLivre { objeto } if objeto == m => Some(o.id),
+                        _ => None,
+                    }))
+                }
                 Item::Luminaria(_) => {}
                 Item::Pilar(p) => {
                     ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
@@ -2415,6 +2458,12 @@ impl Sessao {
                         partes: parte.into_iter().collect(),
                     });
                 }
+                (ReferenciaObjeto::ModeloLivre { objeto }, Contexto::Raiz) => {
+                    candidatos.push(Candidato {
+                        item: Item::ModeloLivre(objeto),
+                        partes: parte.into_iter().collect(),
+                    });
+                }
                 (ReferenciaObjeto::Pilar { pilar }, Contexto::Raiz) => {
                     candidatos.push(Candidato {
                         item: Item::Pilar(pilar),
@@ -2441,6 +2490,7 @@ impl Sessao {
                 }
                 (
                     ReferenciaObjeto::Decoracao { .. }
+                    | ReferenciaObjeto::ModeloLivre { .. }
                     | ReferenciaObjeto::Parede { .. }
                     | ReferenciaObjeto::Pilar { .. }
                     | ReferenciaObjeto::Viga { .. }
@@ -3109,6 +3159,7 @@ impl Sessao {
                 Item::Movel(m) => projeto.moveis().contem(m),
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
+                Item::ModeloLivre(m) => projeto.modelos_livres().contem(m),
                 Item::Luminaria(l) => luminarias.iter().any(|x| x.id == l),
                 Item::Pilar(p) => projeto.pilares().contem(p),
                 Item::Viga(v) => projeto.vigas().contem(v),
@@ -3169,6 +3220,7 @@ impl Sessao {
                 Item::Movel(m) => projeto.moveis().contem(m),
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
+                Item::ModeloLivre(m) => projeto.modelos_livres().contem(m),
                 Item::Luminaria(l) => luminarias.iter().any(|x| x.id == l),
                 Item::Pilar(p) => projeto.pilares().contem(p),
                 Item::Viga(v) => projeto.vigas().contem(v),
@@ -3275,6 +3327,7 @@ impl Sessao {
                 Item::Movel(m) => projeto.moveis().contem(m),
                 Item::Chapa(c) => projeto.chapas().contem(c),
                 Item::Decoracao(d) => projeto.malhas().contem(d),
+                Item::ModeloLivre(m) => projeto.modelos_livres().contem(m),
                 Item::Luminaria(l) => luminarias.iter().any(|x| x.id == l),
                 Item::Pilar(p) => projeto.pilares().contem(p),
                 Item::Viga(v) => projeto.vigas().contem(v),

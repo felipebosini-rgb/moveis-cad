@@ -48,11 +48,12 @@ pub use camera::{CameraVista, Raio, camera_isometrica, camera_isometrica_para, p
 pub use cena::{
     ANGULO_ARESTA_GRAUS, Aparencia, CenaVista, CenasImportadas, ChaveCena, ChavesDasTexturas,
     EixoLocal, FerragemDesenhadaNaCena, FerragemNaCena, IdAparencia, IdMalhaBase,
-    ImagensDoCatalogo, InstanciaDeMalha, MalhaMundo, ObjetoVista, PapelIa, ParteImportada,
-    PartesEmQuarentena, PartesOcultas, RUGOSIDADE_PADRAO_CHAPA, RUGOSIDADE_PADRAO_DECORACAO,
-    ReferenciaObjeto, TipoIa, VeioAparencia, VersaoDoRecurso, caixa_da_decoracao,
-    caixa_p99_no_espaco_da_vista, impressao_confere, impressao_da_parte, partes_da_importada,
-    partes_em_quarentena_validas, partes_ocultas_validas, rotacao_do_eixo_para_cima,
+    ImagensDoCatalogo, InstanciaDeMalha, MalhaDoModeloLivre, MalhaMundo, MalhasDoModeloLivre,
+    ObjetoVista, PapelIa, ParteImportada, PartesEmQuarentena, PartesOcultas,
+    RUGOSIDADE_PADRAO_CHAPA, RUGOSIDADE_PADRAO_DECORACAO, ReferenciaObjeto, TipoIa, VeioAparencia,
+    VersaoDoRecurso, caixa_da_decoracao, caixa_p99_no_espaco_da_vista, impressao_confere,
+    impressao_da_parte, partes_da_importada, partes_em_quarentena_validas, partes_ocultas_validas,
+    rotacao_do_eixo_para_cima,
 };
 pub use corte::PlanoDeCorte;
 pub use gpu::{

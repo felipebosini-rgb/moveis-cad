@@ -2052,6 +2052,7 @@ fn movel_selecionado(sessao: &Sessao) -> Option<Id<Movel>> {
             Item::Movel(m) => m,
             Item::Chapa(c) => projeto.obter(c)?.movel,
             Item::Decoracao(_)
+            | Item::ModeloLivre(_)
             | Item::Luminaria(_)
             | Item::Pilar(_)
             | Item::Viga(_)

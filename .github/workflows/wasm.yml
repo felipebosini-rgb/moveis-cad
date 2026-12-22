@@ -12,9 +12,11 @@ on:
 permissions:
   contents: read
 
+# Num PR, um envio novo cancela a rodada do envio anterior. Na main cada commit tem o próprio grupo
+# (`github.sha`), então uma mescla não cancela a conferência da mescla anterior.
 concurrency:
-  group: wasm-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: wasm-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   nucleos-em-wasm:

@@ -239,6 +239,7 @@ fn montar_sessao_suja() -> (Sessao, Id<ObjetoMalha>, Id<ObjetoMalha>) {
             });
 
             id_sadio = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec_sadio,
                 nome: "Cubos Sadios".into(),
@@ -256,6 +257,7 @@ fn montar_sessao_suja() -> (Sessao, Id<ObjetoMalha>, Id<ObjetoMalha>) {
                 laudo: None,
             });
             id_dup = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec_dup,
                 nome: "Cubo Duplicado".into(),
@@ -504,6 +506,7 @@ fn aceite_4_parte_oculta_cuja_impressao_nao_confere_continua_visivel_e_entra_no_
                 nome_original: "dois_cubos.obj".into(),
             });
             id_malha = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: id_rec,
                 nome: "Dois Cubos".into(),
@@ -636,6 +639,7 @@ fn respeita_liberado_pela_pessoa_e_isola_bloco_bloqueante() {
                 nome_original: "vazio.obj".into(),
             });
             id_bloqueado = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: "Bloco Vazio".into(),
@@ -653,6 +657,7 @@ fn respeita_liberado_pela_pessoa_e_isola_bloco_bloqueante() {
                 laudo: None,
             });
             id_liberado = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: "Bloco Liberado".into(),

@@ -33,6 +33,7 @@ fn projeto_com_blocos() -> (
                 nome_original: "bloco.glb".into(),
             });
             let id_isolado = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: "Bloco Isolado".into(),
@@ -53,6 +54,7 @@ fn projeto_com_blocos() -> (
             });
             let parte = ParteDaMalha { no: 0, corpo: None };
             let id_parcial = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: "Bloco Parcial".into(),
@@ -75,6 +77,7 @@ fn projeto_com_blocos() -> (
                 laudo: None,
             });
             let id_ativo = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: "Bloco Saudável".into(),

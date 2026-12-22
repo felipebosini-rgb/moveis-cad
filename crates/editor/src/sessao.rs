@@ -125,6 +125,7 @@ mod ceu;
 mod correr;
 mod dados_do_projeto;
 mod decoracao;
+mod eletro;
 mod elevacao;
 mod fusivel;
 mod gaveteiro;
@@ -193,6 +194,8 @@ pub enum ErroImportar {
     DecisoesPendentes(usize),
     /// Falha ao gravar ou reler a versão limpa `.glb` do bloco.
     EscritaVersaoLimpa(String),
+    /// O eletrodoméstico não pôde ser gerado ou não é um eletrodoméstico (a mensagem diz por quê).
+    Eletrodomestico(String),
 }
 
 impl ErroImportar {
@@ -297,6 +300,7 @@ impl std::fmt::Display for ErroImportar {
             ErroImportar::EscritaVersaoLimpa(mensagem) => {
                 write!(f, "Não foi possível gerar a versão limpa do bloco: {mensagem}")
             }
+            ErroImportar::Eletrodomestico(mensagem) => f.write_str(mensagem),
         }
     }
 }

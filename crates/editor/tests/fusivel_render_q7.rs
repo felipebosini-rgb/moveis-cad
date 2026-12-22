@@ -43,6 +43,7 @@ fn sessao_com_bloco(nome: &str, liberado: bool) -> (Sessao, Id<ObjetoMalha>, Cen
                 nome_original: format!("{nome}.glb"),
             });
             let id = tx.inserir(ObjetoMalha {
+                parametrico: None,
                 ambiente: amb,
                 recurso: rec,
                 nome: nome.into(),

@@ -299,6 +299,7 @@ dependencies = [
  "inspecao",
  "leitor_dwg",
  "modelo",
+ "objetos",
  "quantitativos",
  "reconhecimento",
  "rfd",
@@ -1685,6 +1686,7 @@ dependencies = [
  "leitor_ifc",
  "leitor_skp",
  "modelo",
+ "objetos",
  "openskp",
  "pollster 0.4.0",
  "quantitativos",
@@ -4020,6 +4022,7 @@ name = "modelo_livre"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arquivo",
  "glam 0.30.10",
  "modelo",
  "serde_json",
@@ -4591,6 +4594,16 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objetos"
+version = "0.1.0"
+dependencies = [
+ "importador",
+ "inspecao",
+ "modelo",
+ "proptest",
 ]
 
 [[package]]

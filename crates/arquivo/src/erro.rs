@@ -101,6 +101,9 @@ pub enum ErroPacote {
     JsonInvalido { entrada: String, detalhe: String },
     /// Entrada de desenho com nome ou conteúdo que não confere.
     DesenhoInvalido { entrada: String, motivo: String },
+    /// Entrada de modelo livre (`modelos_livres/<id>.json`) que não confere com o projeto: órfã, sem
+    /// o objeto no projeto, ou com a geometria dentro do `projeto.json`.
+    ModeloLivreInvalido { entrada: String, motivo: String },
     /// O projeto foi lido, mas o modelo o recusou (validação, versão interna, campos).
     ProjetoInvalido { detalhe: String },
     /// O contêiner (o ZIP) está estragado: truncado, byte trocado (CRC), cabeçalhos que não
@@ -172,6 +175,9 @@ impl fmt::Display for ErroPacote {
             ErroPacote::EntradaAusente { nome } => write!(f, "falta a entrada {nome:?}"),
             ErroPacote::JsonInvalido { entrada, detalhe } => {
                 write!(f, "JSON inválido em {entrada:?}: {detalhe}")
+            }
+            ErroPacote::ModeloLivreInvalido { entrada, motivo } => {
+                write!(f, "modelo livre inválido em {entrada:?}: {motivo}")
             }
             ErroPacote::DesenhoInvalido { entrada, motivo } => {
                 write!(f, "desenho inválido em {entrada:?}: {motivo}")

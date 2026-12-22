@@ -146,6 +146,48 @@ fn imagens_de_comparacao_da_cozinha_de_exemplo() {
     }
 }
 
+/// Uma imagem por tipo de eletrodoméstico gerado por código (PR 5): a receita típica de cada
+/// variante, numa sessão nova, na variante Colorida do Maquete. Vão para `target/imagens-eletro/`
+/// (o nome é o número da variante na ordem de `objetos::familias()`).
+#[test]
+fn imagens_dos_eletrodomesticos_por_tipo() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pasta = raiz.join("target/imagens-eletro");
+    std::fs::create_dir_all(&pasta).unwrap();
+    let mut r = Renderizador::novo(&device, &queue);
+    let (w, h) = (960, 600);
+    let tipos: Vec<_> = objetos::familias()
+        .iter()
+        .flat_map(objetos::variantes)
+        .collect();
+    for (i, tipo) in tipos.iter().enumerate() {
+        let mut s = editor::Sessao::nova();
+        s.inserir_objeto_parametrico(objetos::padrao(tipo), None)
+            .unwrap();
+        let cena = s.cena();
+        let camera = camera_isometrica_para(
+            cena.objetos
+                .iter()
+                .flat_map(|o| o.malha.posicoes.iter().copied()),
+            f64::from(w) / f64::from(h),
+        );
+        r.definir_cena(cena, camera.alvo);
+        let img = desenhar_maquete(&mut r, &camera, VarianteMaquete::Colorida, w, h);
+        let distintas: std::collections::BTreeSet<[u8; 3]> = img
+            .dados
+            .chunks_exact(4)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        assert!(distintas.len() >= 3, "{tipo:?}: {} cores", distintas.len());
+        std::fs::write(
+            pasta.join(format!("eletro-{i:02}.png")),
+            png_sem_compressao(img.largura, img.altura, &img.dados),
+        )
+        .unwrap();
+    }
+}
+
 /// PNG RGBA de 8 bits sem compressão (blocos "stored" do deflate): o suficiente para os
 /// testes gravarem imagens sem uma dependência nova.
 fn png_sem_compressao(largura: u32, altura: u32, rgba: &[u8]) -> Vec<u8> {

@@ -503,6 +503,7 @@ mod testes_quarentena {
                     nome_original: "isolado.glb".into(),
                 });
                 tx.inserir(ObjetoMalha {
+                    parametrico: None,
                     ambiente: amb,
                     recurso: rec,
                     nome: "Bloco Isolado".into(),

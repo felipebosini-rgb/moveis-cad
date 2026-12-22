@@ -1,0 +1,38 @@
+{
+  "nome": "entrar no grupo e puxar",
+  "alteracoes": [
+    {
+      "tabela": "diferenca_modelo_livre",
+      "id": "00000000-0000-0000-0000-000000000600",
+      "secoes": [
+        {
+          "nome": "active_group",
+          "antes": null,
+          "depois": 11
+        }
+      ],
+      "celulas": [
+        {
+          "secao": "vertices",
+          "chave": "2",
+          "antes": {
+            "group": 11,
+            "p": [
+              1.0,
+              0.0,
+              0.0
+            ]
+          },
+          "depois": {
+            "group": 11,
+            "p": [
+              1.5,
+              0.0,
+              0.0
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

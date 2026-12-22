@@ -99,17 +99,27 @@ fn marcar(app: &Janela, sessao: &mut Sessao) {
     app.set_livre_marca_visivel(true);
 }
 
-/// Enter com o modelo livre selecionado (e a linha de comando vazia) abre o modo. `true` se foi tratado aqui: abriu,
-/// ou não abriu e a mensagem diz por quê.
+/// Qual modelo livre o Enter abre. Só com a ferramenta Selecionar, sem medida em andamento e sem texto digitado na
+/// fita, e com um modelo livre como único item da seleção. Com a fita ativa, o Enter é da medida (ver `ao_digitar`).
+/// Função pura da decisão: `None` quando o Enter não é deste modo.
+pub fn modelo_que_o_enter_abre(sessao: &Sessao) -> Option<modelo::Id<modelo::ObjetoLivre>> {
+    if sessao.ferramenta() != Ferramenta::Selecionar
+        || sessao.fita().ponto_inicial().is_some()
+        || !sessao.fita().texto_digitado().is_empty()
+    {
+        return None;
+    }
+    let mut itens = sessao.selecao().itens();
+    match (itens.next(), itens.next()) {
+        (Some(editor::Item::ModeloLivre(id)), None) => Some(id),
+        _ => None,
+    }
+}
+
+/// Enter com o modelo livre selecionado abre o modo (ver `modelo_que_o_enter_abre`). `true` se foi tratado aqui:
+/// abriu, ou não abriu e a mensagem diz por quê.
 pub fn entrar_pelo_enter(sessao: &mut Sessao) -> bool {
-    let unico = {
-        let mut itens = sessao.selecao().itens();
-        match (itens.next(), itens.next()) {
-            (Some(editor::Item::ModeloLivre(id)), None) => Some(id),
-            _ => None,
-        }
-    };
-    match unico {
+    match modelo_que_o_enter_abre(sessao) {
         Some(id) => match sessao.entrar_na_edicao_livre(id) {
             Ok(()) => true,
             Err(erro) => {
@@ -200,12 +210,13 @@ mod testes {
 
     #[test]
     fn setas_travam_o_eixo_e_a_mesma_seta_ou_baixo_solta() {
-        let (mut s, _) = sessao_com_caixa();
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        // Entra pelo modo (o Enter com a fita não abre mais o modo: ver `enter_com_a_fita_ativa...`).
+        s.entrar_na_edicao_livre(id).expect("entrar");
         s.definir_ferramenta(Ferramenta::FitaMetrica);
-        assert!(
-            entrar_pelo_enter(&mut s),
-            "uma caixa selecionada abre o modo com Enter"
-        );
         assert!(tecla(&mut s, &seta(Key::RightArrow)));
         assert_eq!(s.trava_livre(), Some(EixoMundo::X));
         assert!(tecla(&mut s, &seta(Key::RightArrow)));
@@ -235,9 +246,12 @@ mod testes {
 
     #[test]
     fn digitos_vao_para_a_caixa_e_letra_de_atalho_nao() {
-        let (mut s, _) = sessao_com_caixa();
+        let (mut s, item) = sessao_com_caixa();
+        let editor::Item::ModeloLivre(id) = item else {
+            unreachable!()
+        };
+        s.entrar_na_edicao_livre(id).expect("entrar");
         s.definir_ferramenta(Ferramenta::FitaMetrica);
-        assert!(entrar_pelo_enter(&mut s));
         assert!(tecla(&mut s, "1"));
         assert!(tecla(&mut s, ","));
         assert_eq!(s.caixa_de_medidas_livre(), Some("1,"));
@@ -275,6 +289,29 @@ mod testes {
             None,
             "um Esc sai do modo, sem camada invisível"
         );
+    }
+
+    #[test]
+    fn enter_com_a_fita_ativa_e_modelo_selecionado_nao_abre_o_modo() {
+        // B1: com a fita, o Enter confirma a medida (ou avisa), e não abre o modo.
+        let (mut s, _) = sessao_com_caixa();
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        assert!(modelo_que_o_enter_abre(&s).is_none());
+        assert!(!entrar_pelo_enter(&mut s));
+        assert!(s.editando_livre().is_none());
+    }
+
+    #[test]
+    fn enter_com_medida_em_andamento_ou_texto_digitado_nao_abre_o_modo() {
+        let (mut s, _) = sessao_com_caixa();
+        assert!(
+            modelo_que_o_enter_abre(&s).is_some(),
+            "Selecionar + um modelo abre"
+        );
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        s.definir_ferramenta(Ferramenta::Selecionar);
+        s.fita_definir_texto("5");
+        assert!(modelo_que_o_enter_abre(&s).is_none(), "texto digitado");
     }
 
     #[test]

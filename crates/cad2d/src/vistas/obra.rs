@@ -683,16 +683,8 @@ pub(crate) fn desenhar_obra_no_corte(
         if z1 <= z0 + TOL {
             continue;
         }
-        let lista = trechos(&esc.caminho);
-        let p_ini = lista[0].0;
-        let p_fim = lista[lista.len() - 1].1;
-        let t_ini = ((p_ini.x - a.0) * ux + (p_ini.y - a.1) * uy) / comp_ab;
-        let t_fim = ((p_fim.x - a.0) * ux + (p_fim.y - a.1) * uy) / comp_ab;
-        let x_ini = h(t_ini);
-        let x_fim = h(t_fim);
-        if (x_fim - x_ini).abs() <= TOL {
-            continue;
-        }
+        // BLOQ-1: sem guarda pela distância começo-fim. No U alinhado começo e fim caem no mesmo x, e
+        // a escada inteira saía em branco. Cada lance decide sozinho (abaixo), inclusive o nulo.
         z_max = z_max.max(z1);
 
         // A: cada lance útil é projetado no plano, com a conta de lances (`resolver_escada`).

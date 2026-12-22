@@ -4,7 +4,8 @@
 
 use cad2d::vistas::{Escopo, Olhar, ParametrosVista, gerar_corte, gerar_planta};
 use modelo::{
-    CaminhoDaEscada, Escada, Fase, Forma2D, Id, Nivel, PontoPlanta, Projeto, TipoDeEscada,
+    Ambiente, CaminhoDaEscada, Escada, Fase, Forma2D, Id, Nivel, Parede, PontoPlanta, Projeto,
+    TipoDeEscada,
 };
 
 fn projeto_com_escada(
@@ -213,4 +214,183 @@ fn linha_de_corte_a_1500_sai_onde_o_lance_passa_dessa_altura() {
             }
     });
     assert!(achou, "falta a linha de corte em {esperado:?}");
+}
+
+/// U com começo e fim alinhados (x = 0 e x = 1000), 3000 de lance e patamar de 1000.
+fn u_alinhado() -> CaminhoDaEscada {
+    CaminhoDaEscada::EmU {
+        inicio: p(0.0, 0.0),
+        canto1: p(0.0, 3000.0),
+        canto2: p(1000.0, 3000.0),
+        fim: p(1000.0, 0.0),
+        patamar: 1000.0,
+    }
+}
+
+/// BLOQ-1: o U alinhado cortado ao longo dos lances (no eixo do lance de x = 0). Começo e fim caem no
+/// mesmo x do corte, e a guarda antiga pulava a escada inteira. Tem de sair desenho no corte de prédio
+/// e no de nível: os dois lances e o patamar.
+#[test]
+fn u_alinhado_cortado_ao_longo_dos_lances_tem_desenho_no_predio_e_no_nivel() {
+    let (projeto, terreo) = projeto_com_escada(u_alinhado(), 18, 2880.0);
+    let predio = gerar_corte(
+        &projeto,
+        Escopo::Predio,
+        p(0.0, -500.0),
+        p(0.0, 3500.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
+    let perfis = polilinhas_da_escada(&predio.documento);
+    assert!(perfis.len() >= 3, "corte de prédio: {}", perfis.len());
+
+    let nivel = gerar_corte(
+        &projeto,
+        Escopo::Nivel(Some(terreo)),
+        p(0.0, -500.0),
+        p(0.0, 3500.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
+    let perfis = polilinhas_da_escada(&nivel.documento);
+    assert!(perfis.len() >= 3, "corte de nível: {}", perfis.len());
+}
+
+/// BLOQ-1 no caderno: o corte AA segue o lance mais longo da escada. Num U alinhado (lances de 3000 em
+/// x = 1000 e x = 2000) ele tem de sair com o desenho da escada, e não em branco.
+#[test]
+fn corte_aa_do_caderno_com_u_alinhado_tem_desenho_de_escada() {
+    let mut projeto = Projeto::novo("Casa com U");
+    let (terreo, _) = projeto
+        .transacao("casa", |tx| {
+            let terreo = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let amb = tx.inserir(Ambiente {
+                nome: "Casa".into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: Some(terreo),
+                etiquetas: vec![],
+                codigo: 1,
+            });
+            for (a, b) in [
+                ((0.0, 0.0), (6000.0, 0.0)),
+                ((6000.0, 0.0), (6000.0, 6000.0)),
+                ((6000.0, 6000.0), (0.0, 6000.0)),
+                ((0.0, 6000.0), (0.0, 0.0)),
+            ] {
+                tx.inserir(Parede {
+                    ambiente: amb,
+                    nivel: None,
+                    inicio: PontoPlanta::novo(a.0, a.1),
+                    fim: PontoPlanta::novo(b.0, b.1),
+                    espessura: 150.0,
+                    altura: 2800.0,
+                    lado_referencia: modelo::LadoReferencia::Centro,
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                    fase: Fase::Existente,
+                    etiquetas: vec![],
+                });
+            }
+            Ok(terreo)
+        })
+        .expect("casa");
+    projeto
+        .transacao("escada", |tx| {
+            let superior = tx.inserir(Nivel {
+                nome: "Superior".into(),
+                elevacao: 2880.0,
+                pe_direito: 2600.0,
+                ordem: 1,
+                etiquetas: vec![],
+            });
+            tx.inserir(Escada {
+                nivel_saida: terreo,
+                nivel_chegada: superior,
+                caminho: CaminhoDaEscada::EmU {
+                    inicio: p(1000.0, 1000.0),
+                    canto1: p(1000.0, 4000.0),
+                    canto2: p(2000.0, 4000.0),
+                    fim: p(2000.0, 1000.0),
+                    patamar: 1000.0,
+                },
+                largura: 1000.0,
+                degraus: 18,
+                tipo: TipoDeEscada::Escada,
+                fase: Fase::Existente,
+                etiquetas: vec![],
+            });
+            Ok(())
+        })
+        .expect("escada");
+
+    let plano = cad2d::caderno::gerar(&projeto, &cad2d::caderno::OpcoesDoCaderno::default());
+    let (de, ate, lado) = plano
+        .vistas
+        .iter()
+        .find_map(|v| match &v.definicao.tipo {
+            modelo::TipoDaVista::Corte {
+                de, ate, olhar, ..
+            } if v.definicao.nome == "Corte AA" => Some((*de, *ate, *olhar)),
+            _ => None,
+        })
+        .expect("Corte AA");
+    let olhar = match lado {
+        modelo::LadoDoOlhar::ParaEsquerda => Olhar::ParaEsquerda,
+        modelo::LadoDoOlhar::ParaDireita => Olhar::ParaDireita,
+    };
+    let aa = gerar_corte(
+        &projeto,
+        Escopo::Predio,
+        de,
+        ate,
+        olhar,
+        &ParametrosVista::default(),
+    );
+    let perfis = polilinhas_da_escada(&aa.documento);
+    assert!(
+        perfis.len() >= 3,
+        "o AA do caderno sai sem a escada: {} polilinhas",
+        perfis.len()
+    );
+}
+
+/// BLOQ-1: reta cortada de través (o plano corta o lance perpendicularmente, em x = 2100). Sai a vista
+/// de frente: a largura da escada (1000) e o desenho de z 0 a 2800. A guarda antiga também a apagava.
+#[test]
+fn reta_cortada_de_traves_sai_de_frente_com_a_largura_da_escada() {
+    let (projeto, terreo) = projeto_com_escada(
+        CaminhoDaEscada::Reta {
+            inicio: p(0.0, 0.0),
+            fim: p(4200.0, 0.0),
+        },
+        16,
+        2800.0,
+    );
+    let corte = gerar_corte(
+        &projeto,
+        Escopo::Nivel(Some(terreo)),
+        p(2100.0, -500.0),
+        p(2100.0, 500.0),
+        Olhar::ParaEsquerda,
+        &ParametrosVista::default(),
+    );
+    let perfis = polilinhas_da_escada(&corte.documento);
+    let (pts, fechada) = perfis
+        .iter()
+        .find(|(pts, fechada)| *fechada && pts.len() == 4)
+        .expect("a vista de frente da reta (4 vértices)");
+    assert!(*fechada);
+    let x0 = pts.iter().map(|v| v.0).fold(f64::INFINITY, f64::min);
+    let x1 = pts.iter().map(|v| v.0).fold(f64::NEG_INFINITY, f64::max);
+    let z0 = pts.iter().map(|v| v.1).fold(f64::INFINITY, f64::min);
+    let z1 = pts.iter().map(|v| v.1).fold(f64::NEG_INFINITY, f64::max);
+    assert!(perto(x1 - x0, 1000.0), "largura da vista de frente: {}", x1 - x0);
+    assert!(perto(z0, 0.0) && perto(z1, 2800.0), "z: {z0} a {z1}");
 }

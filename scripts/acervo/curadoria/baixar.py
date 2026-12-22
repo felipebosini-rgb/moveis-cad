@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import selecao  # noqa: E402
 
-UA = "AxiordosArq-curadoria/1.0"
+UA = "curadoria-acervo/1.0"
 BASE = os.path.abspath(sys.argv[1])
 META = os.path.join(BASE, "meta")
 os.makedirs(META, exist_ok=True)

@@ -281,3 +281,52 @@ fn helice_do_furo_segue_o_sentido_do_cadastro() {
         exige_limpo(&format!("hélice com {sentido:?}"), &pr, &p);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// I3: arco que acaba onde começou, lido como volta inteira.
+// ---------------------------------------------------------------------------------------------
+
+/// Quantos arcos da trajetória acabam no ponto de onde começaram (volta inteira para G2/G3).
+fn arcos_de_volta_inteira(t: &Trajetorias) -> usize {
+    let mut n = 0;
+    for op in t.chapas.iter().flat_map(|c| &c.operacoes) {
+        let mut atual = None;
+        for m in &op.movimentos {
+            let (x, y) = match *m {
+                fabricacao::trajetoria::Movimento::Rapido { x, y, .. }
+                | fabricacao::trajetoria::Movimento::Corte { x, y, .. }
+                | fabricacao::trajetoria::Movimento::Arco { x, y, .. } => (x, y),
+            };
+            if matches!(m, fabricacao::trajetoria::Movimento::Arco { .. }) && atual == Some((x, y))
+            {
+                n += 1;
+            }
+            atual = Some((x, y));
+        }
+    }
+    n
+}
+
+#[test]
+fn rampa_que_acaba_perto_do_inicio_do_arco_nao_vira_volta_inteira() {
+    // Peça de 39,999 x 30 com rampa de 20: o pedaço do arco saía com fim igual ao início, e G2/G3
+    // leem um círculo de raio 3 com centro no canto da peça (cinco círculos na revisão).
+    let casos = [
+        (39.999, 30.0, 20.0),
+        (40.0, 30.0, 20.0),
+        (40.001, 30.0, 20.0),
+        (30.0, 30.575, 20.0),
+        (49.999, 30.0, 25.0),
+    ];
+    for (c, l, rampa) in casos {
+        let pr = uma(vec![], c, l, 18.0);
+        let p = com(perfil(), |p| corte(p).comprimento_da_rampa = mm(rampa));
+        let t = trajetorias_do_projeto(&pr, &p);
+        assert_eq!(
+            arcos_de_volta_inteira(&t),
+            0,
+            "peça {c} x {l}, rampa {rampa}"
+        );
+        exige_limpo(&format!("peça {c} x {l} com rampa {rampa}"), &pr, &p);
+    }
+}

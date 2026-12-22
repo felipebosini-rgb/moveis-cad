@@ -464,11 +464,27 @@ fn fora_da_mesa(ops: &[Operacao], mesa: &Mesa) -> Option<String> {
     None
 }
 
-/// Conferência final de uma chapa: nenhum movimento abaixo de `fundo` (µm), e nenhum rápido abaixo
-/// da altura segura. Um desvio é erro interno: a trajetória não sai.
+/// Conferência final de uma chapa: nenhum movimento abaixo de `fundo` (µm), nenhum rápido abaixo
+/// da altura segura, e nenhum arco que acaba onde começou (G2/G3 leria volta inteira). Um desvio é
+/// erro interno: a trajetória não sai.
 fn conferir(ops: &[Operacao], fundo: i64, altura_segura: i64) -> Option<String> {
     for op in ops {
+        let mut anterior: Option<(i64, i64)> = None;
         for m in &op.movimentos {
+            if let Movimento::Arco { x, y, .. } = *m
+                && anterior == Some((x, y))
+            {
+                return Some(format!(
+                    "arco que acaba onde começou (volta inteira) na peça {}",
+                    op.peca
+                ));
+            }
+            let (x, y) = match *m {
+                Movimento::Rapido { x, y, .. }
+                | Movimento::Corte { x, y, .. }
+                | Movimento::Arco { x, y, .. } => (x, y),
+            };
+            anterior = Some((x, y));
             let z = match *m {
                 Movimento::Rapido { z, .. } => {
                     if z < altura_segura {
@@ -918,6 +934,40 @@ mod testes {
         assert_eq!(achado.nivel, Nivel::Erro);
         assert_eq!(achado.bloqueia, crate::verificacao::Saidas::NENHUMA);
         assert!(achado.mensagem.contains("chapa 1"), "{}", achado.mensagem);
+    }
+
+    #[test]
+    fn arco_que_acaba_onde_comeca_e_erro_interno() {
+        // Um arco de fim igual ao início é volta inteira para G2/G3: a conferência não deixa sair.
+        let volta = Operacao {
+            tipo: TipoDeOperacao::Contorno,
+            ferramenta: 1,
+            peca: "A".to_owned(),
+            movimentos: vec![
+                Movimento::Rapido {
+                    x: 0,
+                    y: 0,
+                    z: 10_000,
+                },
+                Movimento::Corte {
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                    avanco: 3_000,
+                },
+                Movimento::Arco {
+                    x: 0,
+                    y: 0,
+                    z: -1_000,
+                    cx: 5_000,
+                    cy: 0,
+                    horario: false,
+                    avanco: 6_000,
+                },
+            ],
+        };
+        let motivo = conferir(&[volta], -18_500, 10_000).expect("volta inteira");
+        assert!(motivo.contains("volta inteira"), "{motivo}");
     }
 
     fn furo_em(x: i64, y: i64) -> Operacao {

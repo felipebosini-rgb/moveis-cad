@@ -429,6 +429,7 @@ pub(crate) fn percorrer(
     };
     let mut movimentos = Vec::new();
     let mut fim = laco.inicio();
+    let inicio_em_um = ponto_um(fim);
     let mut d = 0.0;
     let n = laco.trechos.len();
     let mut i = 0usize;
@@ -457,7 +458,7 @@ pub(crate) fn percorrer(
             };
             let p = trecho.ponto(uf);
             let (x, y, z) = (um(p.0), um(p.1), um(z_b));
-            movimentos.push(match trecho {
+            let mov = match trecho {
                 Trecho::Reta { .. } => Movimento::Corte { x, y, z, avanco },
                 Trecho::Arco {
                     centro, horario, ..
@@ -470,7 +471,8 @@ pub(crate) fn percorrer(
                     horario,
                     avanco,
                 },
-            });
+            };
+            empilhar(&mut movimentos, mov, inicio_em_um, avanco_de_entrada);
             fim = p;
             u = uf;
         }
@@ -481,6 +483,52 @@ pub(crate) fn percorrer(
         }
     }
     (movimentos, fim)
+}
+
+/// Acrescenta um movimento de `percorrer`. Um movimento que acaba onde o anterior acabou (pedaço de
+/// menos de 1 µm, depois de arredondar) não vira movimento novo: funde-se no anterior, que leva a
+/// altura final e, se a fusão desce, o avanço de entrada. Sem anterior, um arco que acaba onde o
+/// laço começa vira corte reto parado: arco de fim igual ao início é volta inteira em G2/G3.
+fn empilhar(movimentos: &mut Vec<Movimento>, mov: Movimento, inicio: P, entrada: u32) {
+    let (x, y, z) = match mov {
+        Movimento::Corte { x, y, z, .. } | Movimento::Arco { x, y, z, .. } => (x, y, z),
+        Movimento::Rapido { .. } => {
+            movimentos.push(mov);
+            return;
+        }
+    };
+    if let Some(ultimo) = movimentos.last_mut() {
+        if xy_do_movimento(ultimo) == (x, y) {
+            fundir_z(ultimo, z, entrada);
+            return;
+        }
+    } else if (x, y) == inicio
+        && let Movimento::Arco { avanco, .. } = mov
+    {
+        movimentos.push(Movimento::Corte { x, y, z, avanco });
+        return;
+    }
+    movimentos.push(mov);
+}
+
+/// Ponto (x, y) em micrômetros de um movimento de corte.
+fn xy_do_movimento(m: &Movimento) -> P {
+    match *m {
+        Movimento::Rapido { x, y, .. }
+        | Movimento::Corte { x, y, .. }
+        | Movimento::Arco { x, y, .. } => (x, y),
+    }
+}
+
+/// Leva a altura `z_novo` ao movimento que ficou com o mesmo ponto final; se ele desce até lá, usa
+/// o avanço de entrada.
+fn fundir_z(m: &mut Movimento, z_novo: i64, entrada: u32) {
+    if let Movimento::Corte { z, avanco, .. } | Movimento::Arco { z, avanco, .. } = m {
+        if z_novo < *z {
+            *avanco = entrada;
+        }
+        *z = z_novo;
+    }
 }
 
 /// Quantas voltas o laço precisa para a rampa: pelo menos uma, e cobre a rampa inteira.

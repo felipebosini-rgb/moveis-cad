@@ -257,6 +257,7 @@ mod testes {
             b,
             soft: false,
             grupo: None,
+            curva: None,
         }
     }
 

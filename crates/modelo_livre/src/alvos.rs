@@ -53,6 +53,9 @@ pub struct AlvoAresta {
     pub b: DVec3,
     pub soft: bool,
     pub grupo: Option<u32>,
+    /// A curva de que a aresta faz parte (arco ou círculo: o mesmo id em todas as arestas dela), ou `None`.
+    /// `desenho::apagar` apaga a curva inteira quando recebe uma de suas arestas.
+    pub curva: Option<u32>,
 }
 
 /// Um vértice do modelo: o id e o ponto do núcleo (metros, sem arredondar).
@@ -155,6 +158,7 @@ impl AlvosLivres {
                 b: pb.p,
                 soft: we.soft,
                 grupo: e.group,
+                curva: e.curve,
             });
         }
         arestas.sort_by_key(|a| a.id);

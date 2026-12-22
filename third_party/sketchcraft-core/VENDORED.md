@@ -320,6 +320,9 @@ poda abaixo.
     (`verificar`, em cada nível). Teste: `contador_de_ids_baixo_e_recusado_pela_porta` e `contador_de_ids_baixo_num_componente_e_recusado_pela_verificacao`.
 20. **`components.rs`, `placement_transforms`:** de `pub(crate)` para `pub`, para as cópias dinâmicas (`copies`, `spacing`)
     entrarem na checagem de coordenadas do modelo livre. Teste: `copias_dinamicas_que_saem_do_limite_sao_recusadas`.
+21. **`topology.rs`, `split_edge`:** os dois pedaços da aresta partida recebem `curve` e `seam` da aresta original (antes
+    saíam sem eles). Sem isso, partir uma aresta de arco ou de círculo deixava o pedaço fora da curva, e apagar a curva
+    inteira (`modelo_livre::desenho::apagar`) não o alcançava. Teste: `crates/modelo_livre/tests/desenho.rs`.
 
 ## Como atualizar
 

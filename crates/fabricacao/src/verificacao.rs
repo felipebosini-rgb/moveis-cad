@@ -34,7 +34,7 @@
 //! | PF004 | Máquina sem troca automática e chapa com mais de uma ferramenta: ainda não sai um arquivo por ferramenta | Erro (só o G-code) |
 //! | IN002 | Erro interno do gerador de G-code. É defeito do programa, não do cadastro | Erro (só o G-code) |
 //! | IN003 | O conferidor releu o programa pronto e ele não faz a trajetória: modelo de linha errado em `maquina.gcode`, ou defeito do programa | Erro (só o G-code) |
-//! | GC001 | O que o conferidor não sabe julgar no programa (um M que ele não conhece, M7 a M9, um modo que o programa não diz, várias ferramentas sem G43), uma vez por texto diferente, com as chapas | Aviso |
+//! | GC001 | O que o conferidor não sabe julgar no programa (um M que ele não conhece, M7 a M9, um modo que o programa não diz, a origem dita tarde ou trocada, várias ferramentas sem G43), um por texto diferente; as chapas e as linhas vêm em `SaidaGcode::onde_dos_avisos`, fora da mensagem, que é a chave do "ciente" | Aviso |
 //! | GC002 | Saiu G-code: o programa não foi validado em máquina. Um por exportação | Aviso |
 //!
 //! Os do G-code vêm de [`crate::saida_gcode`]; o `FB023` também sai dali quando um movimento, já nas

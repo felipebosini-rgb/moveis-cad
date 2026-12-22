@@ -1024,7 +1024,7 @@ fn mutacoes_do_programa_bom_sao_recusadas_pelo_motivo_certo() {
 
 /// Um rasgo com duas meias voltas, a segunda em hélice, sem G43 nem G53, com 2 casas. Começa na
 /// troca, sem dizer o Z: quem leva a ferramenta ao alto é a máquina. Linha 7: a primeira meia volta.
-const PROGRAMA_D: &str = "G90 G21 G17 G40 G49 G80
+const PROGRAMA_D: &str = "G90 G21 G17 G40 G49 G80 G94
 M6 T2
 S18000 M3
 G0 Z10.00
@@ -1203,8 +1203,9 @@ fn g53_z_so_recolhe_em_zero() {
     let t = subst(PROGRAMA_A, "G0 G53 Z0.000\nT1", "G0 G53 Z-5.000\nT1");
     let c = conferir_a(&t).expect("outro Z em G53 é aviso");
     assert_eq!(c.avisos.len(), 1, "{:?}", c.avisos);
+    assert_eq!(c.avisos[0].linha, 5);
     assert!(
-        c.avisos[0].contains("G53 Z-5.000 (linha 5)"),
+        c.avisos[0].mensagem.starts_with("G53 Z-5.000 não é"),
         "{:?}",
         c.avisos
     );
@@ -1216,7 +1217,7 @@ fn g53_z_so_recolhe_em_zero() {
 fn t_pedida_duas_vezes_vale_a_ultima_com_aviso() {
     let c = conferir_a(&subst(PROGRAMA_A, "T1 M6", "T2\nT1 M6")).expect("vale a T1");
     assert_eq!(c.avisos.len(), 1, "{:?}", c.avisos);
-    assert!(c.avisos[0].contains("(linha 7)"), "{:?}", c.avisos);
+    assert_eq!(c.avisos[0].linha, 7);
     let c = conferir_a(&subst(PROGRAMA_A, "T1 M6", "T1\nT1 M6")).expect("a mesma T");
     assert!(c.avisos.is_empty(), "{:?}", c.avisos);
     // Pedir a próxima durante o corte (a máquina já a vai buscando) é o uso normal.
@@ -1371,10 +1372,12 @@ fn retas_que_passam_do_fim_do_arco_sao_recusadas() {
 fn coordenada_sem_ponto_e_troca_de_origem_dao_aviso() {
     let c = conferir_a(&subst(PROGRAMA_A, "G0 X100.000", "G0 X100")).expect("X100 é 100 mm");
     assert_eq!(c.avisos.len(), 1, "{:?}", c.avisos);
-    assert!(c.avisos[0].contains("sem ponto decimal (linha 10)"));
+    assert_eq!(c.avisos[0].linha, 10);
+    assert!(c.avisos[0].mensagem.contains("sem ponto decimal:"));
     let c = conferir_a(&subst(PROGRAMA_A, "T2 M6", "G55 T2 M6")).expect("outra origem é aviso");
     assert_eq!(c.avisos.len(), 1, "{:?}", c.avisos);
-    assert!(c.avisos[0].contains("G54 para G55 (linha 15)"));
+    assert_eq!(c.avisos[0].linha, 15);
+    assert!(c.avisos[0].mensagem.contains("G54 para G55:"));
 }
 
 #[test]
@@ -1382,14 +1385,15 @@ fn modos_nao_declarados_dao_aviso_cada_um() {
     let c = conferir_a(&subst(PROGRAMA_A, "G90 G21 G17 ", "")).expect("são avisos");
     assert_eq!(c.avisos.len(), 3, "{:?}", c.avisos);
     for (aviso, codigo) in c.avisos.iter().zip(["G90", "G21", "G17"]) {
-        assert!(aviso.contains(codigo), "{aviso}");
+        assert_eq!(aviso.linha, 0, "é do programa todo");
+        assert!(aviso.mensagem.contains(codigo), "{aviso:?}");
     }
     // Sem nenhum arco, o plano não importa.
     let ops = uma_operacao(vec![
         rapido(1_000, 1_000, 10_000),
         reta(1_000, 1_000, -5_000, 1_500),
     ]);
-    let t = "G90 G21 G40 G49 G80\nT2 M6\nS18000 M3\nG0 Z10.\nG0 X1. Y1.\nG1 Z-5. F1500\nG0 Z10.\nM5\nM2\n";
+    let t = "G90 G21 G40 G49 G80 G94\nT2 M6\nS18000 M3\nG0 Z10.\nG0 X1. Y1.\nG1 Z-5. F1500\nG0 Z10.\nM5\nM2\n";
     let c = conferir_ops(t, &ops, &A.mesa(), 2, false).expect("furo só com G1");
     assert!(c.avisos.is_empty(), "{:?}", c.avisos);
 }
@@ -1444,7 +1448,11 @@ fn m98_gera_aviso_e_nao_erro() {
         "M5\nG0 G53 Z0.000\nM98 P100\nG0 G53 Z0.000\nM30",
     );
     let c = conferir_a(&t).expect("M98 é aviso, desde que a máquina volte o Z antes do fim");
-    assert!(c.avisos.iter().any(|a| a.contains("M98")), "{:?}", c.avisos);
+    assert!(
+        c.avisos.iter().any(|a| a.mensagem.contains("M98")),
+        "{:?}",
+        c.avisos
+    );
 }
 
 #[test]
@@ -1457,7 +1465,11 @@ fn m98_sem_recolher_o_z_antes_do_fim_e_erro() {
 fn sem_g90_e_aviso_e_nao_erro() {
     let t = subst(PROGRAMA_A, "G90 G21", "G21");
     let c = conferir_a(&t).expect("sem G90 é aviso");
-    assert!(c.avisos.iter().any(|a| a.contains("G90")), "{:?}", c.avisos);
+    assert!(
+        c.avisos.iter().any(|a| a.mensagem.contains("G90")),
+        "{:?}",
+        c.avisos
+    );
 }
 
 #[test]
@@ -1811,27 +1823,131 @@ fn fim_com_o_fuso_ligado_e_recusado() {
 
 #[test]
 fn o_que_o_programa_deixa_por_conta_da_maquina_e_aviso() {
-    let avisos = |t: &str| conferir_e(t).expect("são avisos").avisos;
+    let avisos = |t: &str| -> Vec<String> {
+        let c = conferir_e(t).expect("são avisos");
+        c.avisos.into_iter().map(|a| a.mensagem).collect()
+    };
     // Duas ferramentas e nenhum G43. Com uma só (programa D), nenhum aviso.
     let a = avisos(&PROGRAMA_E.replace("G43 H1\n", "").replace("G43 H2\n", ""));
     assert!(a.len() == 1 && a[0].contains("nenhum G43"), "{a:?}");
     // O que pode ter sobrado do programa anterior: um aviso só, com os que faltam.
     let a = avisos(&subst(PROGRAMA_E, "G40 G49 G80 ", ""));
     assert!(a.len() == 1 && a[0].contains("G40, G49 e G80"), "{a:?}");
+    // Sem G94, o avanço por rotação do programa anterior faria do F outra velocidade.
+    let a = avisos(&subst(PROGRAMA_E, "G94 G40 G49 G80 ", "G49 "));
+    assert!(a.len() == 1 && a[0].contains("G40, G80 e G94"), "{a:?}");
+    let a = avisos(&subst(PROGRAMA_E, "G94 ", ""));
+    assert!(
+        a.len() == 1 && a[0].contains("não diz G94:") && a[0].contains("avanço"),
+        "{a:?}"
+    );
     let a = avisos(&subst(PROGRAMA_E, "G40 G49 G80 ", "G40 G80 "));
     assert!(a.len() == 1 && a[0].contains("não diz G49:"), "{a:?}");
     // Dito só depois do primeiro movimento não vale.
     let tarde = subst(PROGRAMA_E, "G80 M5", "M5");
     let a = avisos(&subst(&tarde, "F3000\nG0 Z10.", "F3000\nG80\nG0 Z10."));
     assert!(a.len() == 1 && a[0].contains("não diz G80:"), "{a:?}");
-    // M7, M8 e M9: um por código, e a posição continua conhecida.
+    // M7, M8 e M9: um por código, com a linha do primeiro, e a posição continua conhecida.
     let t = subst(PROGRAMA_E, "G1 X150. F6000", "M8\nG1 X150. F6000\nM8\nM7");
-    let a = avisos(&subst(&t, "G1 X50.\n", "G1 X50.\nM9\n"));
-    assert_eq!(a.len(), 3, "{a:?}");
-    for (aviso, codigo) in a.iter().zip(["M8 (linha 19)", "M7 (linha 22)", "M9"]) {
+    let c = conferir_e(&subst(&t, "G1 X50.\n", "G1 X50.\nM9\n")).expect("são avisos");
+    assert_eq!(c.avisos.len(), 3, "{:?}", c.avisos);
+    for (aviso, (codigo, linha)) in c.avisos.iter().zip([("M8 ", 19), ("M7 ", 22), ("M9 ", 27)]) {
         assert!(
-            aviso.starts_with(codigo) && aviso.contains("confira qual"),
-            "{aviso}"
+            aviso.linha == linha
+                && aviso.mensagem.starts_with(codigo)
+                && aviso.mensagem.contains("confira qual"),
+            "{aviso:?}"
         );
     }
+}
+
+/// O texto do aviso é a chave do "ciente": não leva a linha, e o repetido sai uma vez só.
+#[test]
+fn aviso_repetido_sai_uma_vez_e_o_texto_nao_muda_com_a_linha() {
+    let com = |antes: &str| {
+        let voltas = "G55\nG54\n".repeat(200);
+        let t = subst(PROGRAMA_A, "G43 H1\n", &format!("{antes}{voltas}G43 H1\n"));
+        conferir_a(&t).expect("são avisos").avisos
+    };
+    let (perto, longe) = (com(""), com("(a)\n(b)\n"));
+    assert_eq!(perto.len(), 2, "{perto:?}");
+    let ida = &perto[0].mensagem;
+    assert!(ida.contains("G54 para G55"), "{ida}");
+    assert!(perto[1].mensagem.contains("G55 para G54"));
+    assert_eq!((perto[0].linha, longe[0].linha), (8, 10));
+    assert_eq!(*ida, longe[0].mensagem);
+    assert_eq!(perto[1].mensagem, longe[1].mensagem);
+}
+
+#[test]
+fn origem_dita_so_depois_de_andar_e_aviso() {
+    let sem = subst(PROGRAMA_A, " G54\n", "\n");
+    assert!(conferir_a(&sem).expect("nenhuma").avisos.is_empty());
+    // A broca furou na origem que estava ativa; a fresa contorna na G55.
+    let c = conferir_a(&subst(&sem, "T2 M6", "G55 T2 M6")).expect("é aviso");
+    assert_eq!(c.avisos.len(), 1, "{:?}", c.avisos);
+    assert_eq!(c.avisos[0].linha, 15);
+    let m = &c.avisos[0].mensagem;
+    assert!(
+        m.contains("G55") && m.contains("ponha a G55 em `inicio`"),
+        "{m}"
+    );
+    // Antes do primeiro movimento, ou na linha dele, está em tempo. O G53 não usa origem nenhuma.
+    for (sai, entra) in [
+        ("G43 H1\n", "G55\nG43 H1\n"),
+        ("G0 X100.000 Y100.000", "G55 G0 X100.000 Y100.000"),
+    ] {
+        let c = conferir_a(&subst(&sem, sai, entra)).expect("em tempo");
+        assert!(c.avisos.is_empty(), "{:?}", c.avisos);
+    }
+    let c = conferir_a(&subst(
+        &sem,
+        "G0 Z10.000\nG1 Z-19.000 F3000",
+        "G55\nG0 Z10.000\nG1 Z-19.000 F3000",
+    ))
+    .expect("é aviso");
+    assert_eq!((c.avisos.len(), c.avisos[0].linha), (1, 11));
+}
+
+/// A recusa cita o M que apagou a posição só enquanto a culpa é dele, e sempre o último.
+#[test]
+fn recusa_por_posicao_perdida_cita_o_m_e_a_linha_dele() {
+    let fim = |entra: &str| conferir_e(&subst(PROGRAMA_E, "G0 X0 Y0\nM30", entra));
+    for (nome, entra, linha, motivo) in [
+        ("no fim", "M11\nM30", 29, "depois do M11 (linha 28)"),
+        (
+            "X e Y",
+            "M11\nG0 X0 Y0\nM30",
+            29,
+            "depois do M11 (linha 28)",
+        ),
+        ("o último", "M11\nM12\nM30", 30, "depois do M12 (linha 29)"),
+        (
+            "descida",
+            "M11\nG0 Z10.\nM30",
+            29,
+            "depois do M11 (linha 28)",
+        ),
+        (
+            "G53",
+            "M11\nG0 G53 X0 Y0\nM30",
+            29,
+            "depois do M11 (linha 28)",
+        ),
+    ] {
+        recusa(nome, fim(entra), linha, motivo);
+    }
+    // O G53 com outro Z veio depois: a culpa já não é do M11.
+    for entra in ["M11\nG0 G53 Z-5.\nM30", "M11\nG0 Z50.\nG0 G53 Z-5.\nM30"] {
+        let erros = fim(entra).expect_err("sem altura no fim");
+        assert!(!erros[0].mensagem.contains("M11"), "{erros:?}");
+    }
+    // E a troca que vem depois do M também a tira dele.
+    let t = subst(
+        PROGRAMA_E,
+        "S18000 M3\nG0 Z50.\nG0 X50. Y50.",
+        "S18000 M3\nG0 X50. Y50.",
+    );
+    let erros = conferir_e(&subst(&t, "M5\nM6 T2", "M5\nM11\nM6 T2")).expect_err("sem o Z");
+    assert!(!erros[0].mensagem.contains("M11"), "{erros:?}");
 }

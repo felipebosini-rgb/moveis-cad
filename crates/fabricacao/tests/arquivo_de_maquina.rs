@@ -576,3 +576,75 @@ fn modelos_perigosos() -> Vec<ModeloPerigoso> {
         ),
     ]
 }
+
+#[test]
+fn problemas_demais_mostram_os_vinte_primeiros() {
+    let com = |ruins: usize| {
+        problemas(&json_com(|v| {
+            v["maquina"]["gcode"]["troca"]
+                .as_array_mut()
+                .expect("lista")
+                .extend(vec![json!("ç"); ruins]);
+        }))
+    };
+    let p = com(20);
+    assert_eq!(p.len(), 20, "{p:?}");
+    assert!(p[19].starts_with("maquina.gcode.troca[22]"), "{p:?}");
+    let p = com(23);
+    assert_eq!(p.len(), 21, "{p:?}");
+    assert!(p[19].starts_with("maquina.gcode.troca[22]"), "{p:?}");
+    assert_eq!(p[20], "e mais 3");
+}
+
+/// Um arquivo dentro de 1 MB não vira uma mensagem de megabytes na tela.
+#[test]
+fn arquivo_ruim_e_grande_tem_mensagem_curta() {
+    let gcode = |campo: &str, valor: Value| json_com(|v| v["maquina"]["gcode"][campo] = valor);
+    for (nome, bytes) in [
+        (
+            "muitas linhas ruins",
+            gcode("troca", json!(vec!["ç"; 150_000])),
+        ),
+        (
+            "muitas linhas boas",
+            gcode("inicio", json!(vec!["G55"; 100_000])),
+        ),
+        (
+            "uma linha enorme",
+            gcode("corte", json!("{a}".repeat(300_000))),
+        ),
+        (
+            "um campo enorme",
+            json_com(|v| v["ç".repeat(400_000)] = json!(1)),
+        ),
+    ] {
+        let erro = ler_arquivo_de_maquina(&bytes).expect_err(nome).to_string();
+        assert!(erro.len() < 1_000, "{nome}: {} bytes", erro.len());
+    }
+}
+
+#[test]
+fn motivo_do_json_ruim_vai_ate_300_caracteres() {
+    // O corte cai no meio de letras de dois bytes, com o começo par e com o começo ímpar.
+    for campo in ["ç".repeat(400), format!("a{}", "ç".repeat(400))] {
+        match ler_arquivo_de_maquina(&json_com(|v| v[campo.as_str()] = json!(1))) {
+            Err(ErroDoArquivo::Json(motivo)) => {
+                assert_eq!(motivo.chars().count(), 300, "{motivo}");
+                assert!(motivo.contains("çç") && motivo.ends_with('…'), "{motivo}");
+            }
+            outro => panic!("{outro:?}"),
+        }
+    }
+}
+
+#[test]
+fn aviso_repetido_no_autoteste_chega_uma_vez() {
+    let mut a = generica();
+    for _ in 0..20 {
+        gcode(&mut a)
+            .inicio
+            .extend(["G55".to_owned(), "G54".to_owned()]);
+    }
+    let lida = ler(&a).expect("são avisos");
+    assert_eq!(lida.avisos.len(), 2, "{:?}", lida.avisos);
+}

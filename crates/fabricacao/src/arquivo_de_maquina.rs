@@ -34,6 +34,10 @@ pub const TAMANHO_MAXIMO: usize = 1024 * 1024;
 pub const TEXTO_MAXIMO: usize = 80;
 /// Maior texto de observações, em caracteres.
 pub const OBSERVACOES_MAXIMO: usize = 1000;
+/// Quantos problemas uma leitura mostra. Os outros viram um "e mais N".
+pub const PROBLEMAS_MAXIMO: usize = 20;
+/// Maior motivo de um JSON ruim, em caracteres: ele cita textos do arquivo, de qualquer tamanho.
+pub const MOTIVO_DO_JSON_MAXIMO: usize = 300;
 
 /// Chapa da peça de prova, em micrômetros: 400 x 300 x 18 mm.
 const PROVA_COMPRIMENTO: i64 = 400_000;
@@ -73,7 +77,8 @@ pub enum ErroDoArquivo {
     VersaoMaisNova(u64),
     /// A `versao` falta ou não é um número a partir de 1.
     VersaoInvalida,
-    /// Os problemas dos textos e do cadastro, todos juntos.
+    /// Os problemas dos textos e do cadastro, juntos: os [`PROBLEMAS_MAXIMO`] primeiros e, se há outros,
+    /// um último item "e mais N".
     Problemas(Vec<String>),
     /// A chapa da peça de prova não cabe na mesa.
     MesaPequena,
@@ -178,6 +183,15 @@ fn linha_citada(linha: Option<&str>) -> String {
     }
 }
 
+/// O motivo de um JSON ruim em até [`MOTIVO_DO_JSON_MAXIMO`] caracteres.
+fn cortar(motivo: &str) -> String {
+    if motivo.chars().count() <= MOTIVO_DO_JSON_MAXIMO {
+        return motivo.to_owned();
+    }
+    let curto = motivo.chars().take(MOTIVO_DO_JSON_MAXIMO - 1);
+    curto.chain(['…']).collect()
+}
+
 /// Só o começo do arquivo: um de versão mais nova pode ter campos que este programa não conhece, e a
 /// resposta certa é "atualize", não "campo desconhecido".
 #[derive(Deserialize)]
@@ -215,7 +229,7 @@ pub fn ler_arquivo_de_maquina(bytes: &[u8]) -> Result<ArquivoDeMaquina, ErroDoAr
     }
     // Alguns editores do Windows põem a marca de ordem de bytes no começo.
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let json = |e: serde_json::Error| ErroDoArquivo::Json(e.to_string());
+    let json = |e: serde_json::Error| ErroDoArquivo::Json(cortar(&e.to_string()));
     let cabecalho: Cabecalho = serde_json::from_slice(bytes).map_err(json)?;
     if cabecalho.tipo.as_str() != Some(TIPO_DO_ARQUIVO) {
         return Err(ErroDoArquivo::OutroTipo);
@@ -316,7 +330,7 @@ impl ArquivoDeMaquina {
         match escrever_e_conferir(&programa) {
             Ok((texto, conferido)) => Ok((
                 texto.lines().filter_map(so_o_comando).collect(),
-                conferido.avisos,
+                conferido.avisos.into_iter().map(|a| a.mensagem).collect(),
             )),
             Err(Falha::Gerador(erro)) => Err(ErroDoArquivo::NaoGera(erro.to_string())),
             Err(Falha::Conferidor {
@@ -341,7 +355,7 @@ impl ArquivoDeMaquina {
         }
     }
 
-    /// Os problemas dos textos e do cadastro, todos.
+    /// Os problemas dos textos e do cadastro, até [`PROBLEMAS_MAXIMO`] e o "e mais N".
     fn problemas(&self) -> Vec<String> {
         let mut problemas = Vec::new();
         if self.nome.trim().is_empty() {
@@ -382,6 +396,11 @@ impl ArquivoDeMaquina {
         let mut erros = Vec::new();
         validar(&self.maquina, &mut erros);
         problemas.extend(erros.iter().map(ToString::to_string));
+        let a_mais = problemas.len().saturating_sub(PROBLEMAS_MAXIMO);
+        if a_mais > 0 {
+            problemas.truncate(PROBLEMAS_MAXIMO);
+            problemas.push(format!("e mais {a_mais}"));
+        }
         problemas
     }
 

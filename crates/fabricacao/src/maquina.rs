@@ -223,6 +223,8 @@ impl ConfigMaquina {
 
 /// Maior linha de um modelo de G-code, em caracteres.
 pub const LINHA_GCODE_MAXIMA: usize = 120;
+/// Mais linhas que uma lista de modelo (`inicio`, `troca`, `fim_da_ferramenta` ou `fim`) pode ter.
+pub const LINHAS_POR_LISTA_MAXIMO: usize = 100;
 /// Maior extensão do arquivo de G-code, em caracteres.
 pub const EXTENSAO_GCODE_MAXIMA: usize = 8;
 
@@ -405,26 +407,26 @@ fn variaveis_do_modelo(modelo: &str) -> Result<Vec<VariavelDoModelo>, String> {
 }
 
 /// Confere uma linha de modelo: caracteres, tamanho, variáveis aceitas e a letra de cada uma. Devolve
-/// os nomes das variáveis achadas, ou `None` quando a chave está mal fechada.
+/// os nomes das variáveis achadas, ou `None` quando a linha é comprida demais (aí não se confere mais
+/// nada nela) ou a chave está mal fechada.
 fn conferir_linha(
     campo: &str,
     modelo: &str,
     aceitas: &[&str],
     erros: &mut Vec<ErroPerfil>,
 ) -> Option<Vec<String>> {
+    let tamanho = modelo.chars().count();
+    if tamanho > LINHA_GCODE_MAXIMA {
+        erros.push(erro(
+            campo,
+            format!("a linha tem {tamanho} caracteres: use até {LINHA_GCODE_MAXIMA}"),
+        ));
+        return None;
+    }
     if !modelo.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
         erros.push(erro(
             campo,
             "use só caracteres ASCII imprimíveis: sem acento, tabulação ou quebra de linha",
-        ));
-    }
-    if modelo.chars().count() > LINHA_GCODE_MAXIMA {
-        erros.push(erro(
-            campo,
-            format!(
-                "a linha tem {} caracteres: use até {LINHA_GCODE_MAXIMA}",
-                modelo.chars().count()
-            ),
         ));
     }
     let variaveis = match variaveis_do_modelo(modelo) {
@@ -481,17 +483,33 @@ fn conferir_movimento(campo: &str, modelo: &str, exigidas: &[&str], erros: &mut 
 }
 
 /// Confere as linhas de uma lista (`Vec`): cada uma pelo mesmo critério, e linha vazia é permitida.
-/// Devolve as variáveis de todas as linhas.
+/// Devolve as variáveis de todas as linhas, ou `None` quando a lista ou uma linha não foi lida inteira:
+/// dali não se conclui que falta uma variável.
 fn conferir_lista(
     campo: &str,
     linhas: &[String],
     aceitas: &[&str],
     erros: &mut Vec<ErroPerfil>,
-) -> Vec<String> {
-    let mut achadas = Vec::new();
+) -> Option<Vec<String>> {
+    if linhas.len() > LINHAS_POR_LISTA_MAXIMO {
+        erros.push(erro(
+            campo,
+            format!(
+                "a lista tem {} linhas: use até {LINHAS_POR_LISTA_MAXIMO}",
+                linhas.len()
+            ),
+        ));
+        return None;
+    }
+    let mut achadas = Some(Vec::new());
     for (i, linha) in linhas.iter().enumerate() {
-        if let Some(nomes) = conferir_linha(&format!("{campo}[{i}]"), linha, aceitas, erros) {
-            achadas.extend(nomes);
+        match conferir_linha(&format!("{campo}[{i}]"), linha, aceitas, erros) {
+            Some(nomes) => {
+                if let Some(achadas) = achadas.as_mut() {
+                    achadas.extend(nomes);
+                }
+            }
+            None => achadas = None,
         }
     }
     achadas
@@ -545,7 +563,7 @@ pub(crate) fn validar_gcode(g: &ConfigGcode, mesa: &Mesa, erros: &mut Vec<ErroPe
     }
     conferir_lista(&campo("inicio"), &g.inicio, VARS_SEQUENCIA, erros);
     let troca = conferir_lista(&campo("troca"), &g.troca, VARS_TROCA, erros);
-    if !(troca.iter().any(|v| v == "t") && troca.iter().any(|v| v == "rpm")) {
+    if troca.is_some_and(|v| !["t", "rpm"].iter().all(|n| v.iter().any(|v| v == n))) {
         erros.push(erro(
             &campo("troca"),
             "a troca precisa de `{t}` e de `{rpm}` em alguma linha",
@@ -567,6 +585,10 @@ pub(crate) fn validar_gcode(g: &ConfigGcode, mesa: &Mesa, erros: &mut Vec<ErroPe
         ("fim_da_ferramenta", &g.fim_da_ferramenta),
         ("fim", &g.fim),
     ] {
+        // Lista comprida demais já é erro, e nada dela se confere.
+        if linhas.len() > LINHAS_POR_LISTA_MAXIMO {
+            continue;
+        }
         for (i, linha) in linhas.iter().enumerate() {
             let na_abertura = nome == "inicio" && i == 0;
             let no_fecho = nome == "fim"
@@ -1605,6 +1627,39 @@ mod testes {
                 so_em(&com_gcode(g.clone()), "maquina.gcode.corte"),
                 "{ruim:?}"
             );
+        }
+    }
+
+    #[test]
+    fn linha_comprida_demais_so_diz_isso() {
+        // O que mais houver de errado nela não se confere: um problema só, mesmo na troca.
+        let mut g = ConfigGcode::generico();
+        g.troca[0] = format!("M6 T{{t}} {}", "{a}ç".repeat(40));
+        let mut erros = Vec::new();
+        validar(&com_gcode(g), &mut erros);
+        assert_eq!(erros.len(), 1, "{erros:?}");
+        assert_eq!(erros[0].campo, "maquina.gcode.troca[0]");
+        assert!(erros[0].mensagem.contains("use até 120"), "{erros:?}");
+    }
+
+    #[test]
+    fn lista_de_modelo_de_ate_100_linhas() {
+        type Lista = fn(&mut ConfigGcode) -> &mut Vec<String>;
+        let listas: [(&str, Lista); 4] = [
+            ("inicio", |g| &mut g.inicio),
+            ("troca", |g| &mut g.troca),
+            ("fim_da_ferramenta", |g| &mut g.fim_da_ferramenta),
+            ("fim", |g| &mut g.fim),
+        ];
+        for (nome, lista) in listas {
+            let mut g = ConfigGcode::generico();
+            lista(&mut g).resize(100, String::new());
+            assert!(aceita(&com_gcode(g.clone())), "{nome}: 100 é o limite");
+            // A 101ª recusa a lista, e o que está nela não vira mais problemas.
+            lista(&mut g).insert(0, "ç".to_owned());
+            let cfg = com_gcode(g);
+            assert!(so_em(&cfg, &format!("maquina.gcode.{nome}")), "{nome}");
+            assert_eq!(campos_de(&cfg).len(), 1, "{nome}");
         }
     }
 

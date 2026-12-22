@@ -9,10 +9,12 @@
 //! Só devolve os arquivos em memória. Quem os grava, e a tela, são de outro PR.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use modelo::Projeto;
 
 use crate::conferidor::{Conferido, Divergencia, ParaConferir, conferir};
+use crate::exportar::chave_do_aviso;
 use crate::gcode::{ErroGcode, Programa, escrever_programa};
 use crate::maquina::{ConfigGcode, ConfigMaquina};
 use crate::perfil::Perfil;
@@ -31,6 +33,18 @@ pub struct SaidaGcode {
     /// `IN002`, `IN003`, `GC001` e `GC002` (ver o módulo de [`verificacao`](crate::verificacao)). Os
     /// erros do G-code não bloqueiam as outras saídas.
     pub verificacoes: Vec<Verificacao>,
+    /// Onde cada `GC001` aparece, pela [`chave_do_aviso`] dele. Fica fora da mensagem porque ela é a
+    /// chave do "ciente": a mudança do projeto pediria a mesma ciência de novo.
+    pub onde_dos_avisos: BTreeMap<String, Vec<OndeDoAviso>>,
+}
+
+/// Uma chapa em que um aviso aparece.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OndeDoAviso {
+    /// Número da chapa, a partir de 1, como no nome do arquivo.
+    pub chapa: usize,
+    /// A primeira linha do programa em que ele acontece; 0 quando é do programa todo.
+    pub linha: usize,
 }
 
 /// Monta o programa de cada chapa do projeto, com a trajetória, o cadastro e o dialeto do perfil.
@@ -42,6 +56,7 @@ pub fn gcode_do_projeto(projeto: &Projeto, perfil: &Perfil) -> SaidaGcode {
     let sem_arquivos = |verificacoes| SaidaGcode {
         arquivos: BTreeMap::new(),
         verificacoes,
+        onde_dos_avisos: BTreeMap::new(),
     };
     let (Some(plano), Some(maquina)) = (trajetorias.plano, perfil.maquina.as_ref()) else {
         return sem_arquivos(verificacoes);
@@ -60,8 +75,9 @@ pub fn gcode_do_projeto(projeto: &Projeto, perfil: &Perfil) -> SaidaGcode {
     let total = plano.chapas.len();
     let mut arquivos = BTreeMap::new();
     let mut com_erro = false;
-    // Os avisos do conferidor, na ordem em que aparecem, e as chapas de cada um.
-    let mut avisos: Vec<(String, Vec<usize>)> = Vec::new();
+    // Os avisos do conferidor, um por texto, na ordem em que aparecem, e onde cada um aparece.
+    let mut avisos: Vec<Verificacao> = Vec::new();
+    let mut onde_dos_avisos: BTreeMap<String, Vec<OndeDoAviso>> = BTreeMap::new();
     for trajetoria in &trajetorias.chapas {
         let numero = trajetoria.chapa + 1;
         let Some(chapa) = plano.chapas.get(trajetoria.chapa) else {
@@ -98,9 +114,17 @@ pub fn gcode_do_projeto(projeto: &Projeto, perfil: &Perfil) -> SaidaGcode {
         match escrever_e_conferir(&programa) {
             Ok((texto, conferido)) => {
                 for aviso in conferido.avisos {
-                    match avisos.iter_mut().find(|(texto, _)| *texto == aviso) {
-                        Some((_, chapas)) => chapas.push(numero),
-                        None => avisos.push((aviso, vec![numero])),
+                    let onde = OndeDoAviso {
+                        chapa: numero,
+                        linha: aviso.linha,
+                    };
+                    let achado = aviso_da_trajetoria("GC001", aviso.mensagem);
+                    match onde_dos_avisos.entry(chave_do_aviso(&achado)) {
+                        Entry::Occupied(mut ja) => ja.get_mut().push(onde),
+                        Entry::Vacant(novo) => {
+                            novo.insert(vec![onde]);
+                            avisos.push(achado);
+                        }
                     }
                 }
                 arquivos.insert(nome_do_arquivo(numero, config), texto.into_bytes());
@@ -111,14 +135,12 @@ pub fn gcode_do_projeto(projeto: &Projeto, perfil: &Perfil) -> SaidaGcode {
             }
         }
     }
-    for (aviso, chapas) in avisos {
-        verificacoes.push(aviso_da_trajetoria(
-            "GC001",
-            format!("{}: {aviso}", lista_de_chapas(&chapas)),
-        ));
-    }
+    verificacoes.append(&mut avisos);
     if com_erro {
-        return sem_arquivos(verificacoes);
+        return SaidaGcode {
+            onde_dos_avisos,
+            ..sem_arquivos(verificacoes)
+        };
     }
     verificacoes.push(aviso_da_trajetoria(
         "GC002",
@@ -127,6 +149,7 @@ pub fn gcode_do_projeto(projeto: &Projeto, perfil: &Perfil) -> SaidaGcode {
     SaidaGcode {
         arquivos,
         verificacoes,
+        onde_dos_avisos,
     }
 }
 
@@ -233,13 +256,6 @@ fn ferramentas_da_chapa(operacoes: &[Operacao]) -> Vec<u32> {
     usadas
 }
 
-/// `chapa 1`, ou `chapas 1, 2, 5`.
-fn lista_de_chapas(chapas: &[usize]) -> String {
-    let numeros: Vec<String> = chapas.iter().map(usize::to_string).collect();
-    let palavra = if chapas.len() == 1 { "chapa" } else { "chapas" };
-    format!("{palavra} {}", numeros.join(", "))
-}
-
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -287,11 +303,5 @@ mod testes {
             assert!(v.mensagem.contains("chapa 7"), "{}", v.mensagem);
             assert!(v.mensagem.contains(trecho), "{}", v.mensagem);
         }
-    }
-
-    #[test]
-    fn lista_de_chapas_no_singular_e_no_plural() {
-        assert_eq!(lista_de_chapas(&[4]), "chapa 4");
-        assert_eq!(lista_de_chapas(&[1, 2, 5]), "chapas 1, 2, 5");
     }
 }

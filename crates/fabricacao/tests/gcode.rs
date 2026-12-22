@@ -12,7 +12,10 @@ use fabricacao::perfil::{Canto, ConfigNesting};
 use fabricacao::trajetoria::{
     Movimento, TipoDeOperacao, TrajetoriaDaChapa, trajetorias_do_projeto,
 };
-use fabricacao::{ChapaDoPlano, Nivel, Perfil, SaidaGcode, Saidas, gcode_do_projeto};
+use fabricacao::{
+    ArquivoDeMaquina, ChapaDoPlano, Nivel, Perfil, SaidaGcode, Saidas, chave_do_aviso,
+    gcode_do_projeto, ler_arquivo_de_maquina,
+};
 use modelo::{Face, Material, Medida, OrigemUsinagem, Ponto2, Projeto, TipoMaterial, Usinagem};
 use proptest::prelude::*;
 
@@ -882,6 +885,17 @@ fn varias_ferramentas_sem_g43_e_aviso() {
     assert!(m.contains("nenhum G43"), "{m}");
 }
 
+/// As chapas em que o conferidor deu o aviso `GC001` que tem esse trecho.
+fn chapas_do_aviso(s: &SaidaGcode, trecho: &str) -> Vec<usize> {
+    let v = s
+        .verificacoes
+        .iter()
+        .find(|v| v.codigo == "GC001" && v.mensagem.contains(trecho))
+        .unwrap_or_else(|| panic!("{trecho}: {:?}", s.verificacoes));
+    let onde = &s.onde_dos_avisos[&chave_do_aviso(v)];
+    onde.iter().map(|o| o.chapa).collect()
+}
+
 #[test]
 fn m_desconhecido_e_gc001_uma_vez_com_as_chapas() {
     let duas = projeto_de_pecas_com_usinagens(vec![vec![], vec![]], 2_000.0, 1_500.0, 18.0);
@@ -891,7 +905,8 @@ fn m_desconhecido_e_gc001_uma_vez_com_as_chapas() {
     assert_eq!(s.arquivos.len(), 2, "aviso não segura o programa");
     assert_eq!(codigos_do_gcode(&s), ["GC001", "GC002"]);
     let m = mensagem(&s, "GC001");
-    assert!(m.starts_with("chapas 1, 2: ") && m.contains("M98"), "{m}");
+    assert!(m.contains("M98") && !m.contains("chapa"), "{m}");
+    assert_eq!(chapas_do_aviso(&s, "M98"), [1, 2]);
     // Dois códigos são dois textos.
     gcode(&mut p).inicio.push("M99".to_owned());
     let s = gcode_do_projeto(&duas, &p);
@@ -947,4 +962,159 @@ fn m_de_vacuo_no_fim_pede_o_z_de_novo() {
             s.verificacoes
         );
     }
+}
+
+/// A chave do "ciente" do aviso é o texto dele. Mudar o projeto (mais chapas, mais linhas, outras
+/// ferramentas) não pode pedir a ciência de novo.
+#[test]
+fn gc001_nao_muda_com_o_projeto() {
+    let mut p = perfil(SIMPLES);
+    {
+        let g = gcode(&mut p);
+        g.inicio = vec!["G21 G90".to_owned(), "M10".to_owned()];
+        g.troca = vec!["M6 T{t}".to_owned(), "S{rpm} M3".to_owned()];
+        g.fim_da_ferramenta = vec!["M5".to_owned(), "M21".to_owned(), "G55".to_owned()];
+        g.fim = ["M11", "G0 Z{z_de_troca}", "G0 X0 Y0", "M30"]
+            .map(str::to_owned)
+            .to_vec();
+    }
+    let furos = |n: usize| -> Vec<Usinagem> {
+        (0..n)
+            .map(|i| {
+                furo(
+                    100.0 + 50.0 * i as f64,
+                    100.0,
+                    [8.0, 5.0][i % 2],
+                    12.0,
+                    false,
+                )
+            })
+            .collect()
+    };
+    let chaves = |pecas: Vec<Vec<Usinagem>>| {
+        let n = pecas.len();
+        let projeto = projeto_de_pecas_com_usinagens(pecas, 2_000.0, 1_500.0, 18.0);
+        let s = gcode_do_projeto(&projeto, &p);
+        assert_eq!(
+            s.arquivos.len(),
+            n,
+            "uma peça por chapa: {:?}",
+            s.verificacoes
+        );
+        assert_eq!(chapas_do_aviso(&s, "M11"), (1..=n).collect::<Vec<_>>());
+        let avisos = s.verificacoes.iter().filter(|v| v.codigo == "GC001");
+        let chaves: Vec<String> = avisos.map(chave_do_aviso).collect();
+        assert_eq!(s.onde_dos_avisos.len(), chaves.len());
+        chaves
+    };
+    let pequeno = chaves(vec![furos(1)]);
+    // M10, M21, G55, M11, nenhum G43, G17 e os modos que faltam.
+    assert_eq!(pequeno.len(), 7, "{pequeno:?}");
+    let grande = chaves(vec![furos(6), furos(3), furos(2), furos(1)]);
+    assert_eq!(grande, pequeno);
+}
+
+/// Nome, o modelo como a pessoa o monta, a saída que a mensagem tem de dizer e o modelo depois dela.
+type RecusaComSaida = (
+    &'static str,
+    fn(&mut ConfigGcode),
+    &'static [&'static str],
+    fn(&mut ConfigGcode),
+);
+
+/// Quem monta o arquivo da máquina só tem a mensagem para se orientar: ela diz o que mudar, e mudar
+/// aquilo resolve, na exportação e na importação.
+#[test]
+fn recusa_dos_ajustes_comuns_diz_a_saida() {
+    fn l(itens: &[&str]) -> Vec<String> {
+        itens.iter().map(|i| (*i).to_owned()).collect()
+    }
+    let casos: [RecusaComSaida; 6] = [
+        (
+            "T sozinho, com G43",
+            |g| g.troca = l(&["T{t}", "G43 H{t}", "S{rpm} M3"]),
+            &["foi pedida", "falta o M6", "ligue `troca_so_com_t`"],
+            |g| g.troca_so_com_t = true,
+        ),
+        (
+            "T sozinho, sem G43",
+            |g| g.troca = l(&["T{t}", "S{rpm} M3"]),
+            &["foi pedida", "falta o M6", "ligue `troca_so_com_t`"],
+            |g| g.troca[0].push_str(" M6"),
+        ),
+        (
+            "M6 com a T que já trocou",
+            |g| {
+                g.troca_so_com_t = true;
+                g.troca = l(&["T{t}", "M6", "G43 H{t}", "S{rpm} M3"]);
+            },
+            &[
+                "já entrou no fuso",
+                "tire o M6",
+                "desligue `troca_so_com_t`",
+            ],
+            |g| g.troca_so_com_t = false,
+        ),
+        (
+            "M11 antes do M30",
+            |g| g.fim = l(&["G0 X0 Y0", "M11", "M30"]),
+            &[
+                "depois do M11 (linha ",
+                "`G0 Z{z_de_troca}` logo depois dele",
+            ],
+            |g| g.fim.insert(2, "G0 Z{z_de_troca}".to_owned()),
+        ),
+        (
+            "M11 antes de estacionar",
+            |g| g.fim = l(&["M11", "G0 X0 Y0", "M30"]),
+            &[
+                "depois do M11 (linha ",
+                "`G0 Z{z_de_troca}` logo depois dele",
+            ],
+            |g| g.fim.insert(1, "G0 Z{z_de_troca}".to_owned()),
+        ),
+        (
+            "G91 G28 Z0",
+            |g| g.fim_da_ferramenta = l(&["M5", "G91 G28 Z0", "G90"]),
+            &["G91", "use `G0 G53 Z0`"],
+            |g| g.fim_da_ferramenta = l(&["M5", "G0 G53 Z0", "G90"]),
+        ),
+    ];
+    let um_furo = vec![furo(100.0, 100.0, 8.0, 12.0, false)];
+    let projeto = projeto_de_uma_peca(um_furo, 600.0, 400.0, 18.0);
+    let importar = |p: &Perfil| {
+        let arquivo = ArquivoDeMaquina {
+            nome: "Teste".to_owned(),
+            fabricante: None,
+            modelo: None,
+            comando: None,
+            observacoes: None,
+            maquina: p.maquina.clone().expect("máquina"),
+            exemplo_de_saida: None,
+            avisos: vec![],
+        };
+        ler_arquivo_de_maquina(arquivo.para_json().as_bytes())
+    };
+    for (nome, mudar, saida, corrigir) in casos {
+        let mut p = perfil(SIMPLES);
+        mudar(gcode(&mut p));
+        let s = gcode_do_projeto(&projeto, &p);
+        let na_exportacao = recusado(&s, "IN003").to_owned();
+        let na_importacao = importar(&p).expect_err(nome).to_string();
+        for m in [na_exportacao, na_importacao] {
+            for trecho in saida {
+                assert!(m.contains(trecho), "{nome}: falta «{trecho}» em {m}");
+            }
+        }
+        corrigir(gcode(&mut p));
+        let s = gcode_do_projeto(&projeto, &p);
+        assert_eq!(s.arquivos.len(), 1, "{nome}: {:?}", s.verificacoes);
+        importar(&p).unwrap_or_else(|e| panic!("{nome}: {e}"));
+    }
+    // O G28 sozinho também.
+    let mut p = perfil(SIMPLES);
+    gcode(&mut p).fim_da_ferramenta.push("G28 Z0".to_owned());
+    let s = gcode_do_projeto(&projeto, &p);
+    let m = recusado(&s, "IN003");
+    assert!(m.contains("G28") && m.contains("use `G0 G53 Z0`"), "{m}");
 }

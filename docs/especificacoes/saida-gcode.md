@@ -23,14 +23,19 @@ incompleto não parecer completo. A tela e a gravação em disco são de outra e
 | `FB023` | Um movimento passa do curso da mesa, no fim ou no meio de um arco | Erro |
 | `IN002` | Erro interno do gerador | Erro |
 | `IN003` | O conferidor recusou o programa: modelo de linha errado ou defeito do programa | Erro |
-| `GC001` | Algo que o conferidor não sabe julgar: um código M que ele não conhece, M7, M8 ou M9, um modo que o programa não diz (G90, G21, G17, G40, G49, G80), várias ferramentas sem nenhum G43 | Aviso |
+| `GC001` | Algo que o conferidor não sabe julgar: um código M que ele não conhece, M7, M8 ou M9, um modo que o programa não diz (G90, G21, G17, G40, G49, G80, G94), a origem (G54 a G59) dita só depois de andar ou trocada no meio, várias ferramentas sem nenhum G43 | Aviso |
 | `GC002` | Saiu G-code, e ele não foi validado em máquina | Aviso |
 
 Os erros seguram só o G-code, nunca as outras saídas.
 
+O `GC001` sai uma vez por texto diferente em cada exportação. O texto não diz a linha nem as chapas, porque é a
+chave do "ciente": se dissesse, mudar o projeto pediria a mesma ciência de novo. As chapas, com a primeira linha
+em cada uma, vêm à parte (`SaidaGcode::onde_dos_avisos`).
+
 ## O arquivo `.axmaq`
 
-JSON em UTF-8, até 1 MB, só com dados: nada nele é executado. Campo desconhecido é recusado.
+JSON em UTF-8, até 1 MB, só com dados: nada nele é executado. Campo desconhecido é recusado. Um arquivo com
+muitos problemas mostra os 20 primeiros e "e mais N"; o motivo de um JSON ruim vai até 300 caracteres.
 
 | Campo | Obrigatório | Exemplo | O que é |
 |---|---|---|---|
@@ -62,6 +67,9 @@ JSON em UTF-8, até 1 MB, só com dados: nada nele é executado. Campo desconhec
 | `corte` | `"G1 X{x} Y{y} Z{z} F{f}"` | Corte reto |
 | `arco_horario`, `arco_anti_horario` | `"G2 X{x} Y{y} Z{z} I{i} J{j} F{f}"` | Arcos |
 
+As quatro listas (`inicio`, `troca`, `fim_da_ferramenta` e `fim`) têm até 100 linhas cada uma, e cada linha, até
+120 caracteres.
+
 Cada variável vem colada na letra dela (`X{x}`, nunca `X {x}` nem `X{x}{y}`): `{t}` depois de T ou H,
 `{rpm}` depois de S, `{z_seguro}` e `{z_de_troca}` depois de Z. `{z_seguro}` e `{z_de_troca}` (a altura
 segura e a de troca, já no zero do Z da máquina) e `{espessura}` (que pode ir em qualquer lugar) valem em
@@ -83,11 +91,20 @@ máquina para com alarme de fim de curso: baixe o campo.
 
 - **Comprimento.** Se o programa tem G43 em alguma linha, todo Z, todo rápido em X e Y e todo corte pedem o H
   da ferramenta que está no fuso. O H não passa de uma troca para outra, e o G49 o desliga: depois dele, só
-  `G0 G53 Z0`, `M5`, `M30` e o que não mexe no Z.
+  `G0 G53 Z0`, `M5`, `M30` e o que não move a ferramenta. Com o Z recolhido assim, pode andar em X e Y.
 - **Altura.** Na troca, até o primeiro corte e depois do último de cada ferramenta, a ferramenta está na
   altura de troca ou acima, ou recolhida (`G0 G53 Z0`). Ela só desce à altura segura no ponto em que vai
   cortar, nunca com o X e o Y desconhecidos.
 - **Fuso.** M2 ou M30 com o fuso ligado é erro.
+
+A recusa diz a linha e, nos ajustes mais comuns, o que mudar no modelo:
+
+| No modelo | A saída |
+|---|---|
+| `T{t}` sem M6 | Pôr o M6 ou, se nesta máquina a T troca sozinha, ligar `troca_so_com_t` |
+| `T{t}` e depois `M6`, com `troca_so_com_t` ligado | Tirar o M6 ou desligar `troca_so_com_t` |
+| Um M que o conferidor não conhece (o do vácuo) logo antes de estacionar ou do M30 | Pôr `G0 Z{z_de_troca}` logo depois dele, ou `G0 G53 Z0` |
+| `G91 G28 Z0` para recolher o Z | Usar `G0 G53 Z0`, se o comando o aceita |
 
 ### O autoteste
 
@@ -122,7 +139,8 @@ máquina. Quem grava o exemplo deve gravá-lo **depois** do teste na máquina: a
 - **Zero.** Confira na mesa o canto do zero, o eixo do comprimento e se o Z zera no topo da chapa ou na mesa
   de sacrifício. O cabeçalho do programa diz o que ele supõe.
 - **Origem (G54 a G59).** O genérico não escolhe nenhuma: vale a que estiver ativa na máquina quando o
-  programa começa. Confira qual é antes de rodar, ou ponha a certa em `inicio`.
+  programa começa. Confira qual é antes de rodar, ou ponha a certa em `inicio`. Dita só depois do primeiro
+  movimento, ela sai com aviso: o que veio antes foi feito na origem que estava ativa.
 
 ## Roteiro de teste seguro
 

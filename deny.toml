@@ -1,0 +1,30 @@
+# Conferência automática das dependências (cargo-deny), rodada pelo `.github/workflows/dependencias.yml`.
+# No computador: cargo install --locked cargo-deny@0.22.3 && cargo deny check advisories licenses
+
+[graph]
+all-features = true
+
+# Falhas de segurança publicadas (RustSec). Falha conhecida derruba a conferência; biblioteca só sem manutenção é tratada abaixo.
+[advisories]
+version = 2
+# Biblioteca abandonada só derruba quando é dependência direta nossa: nas indiretas quem troca é o autor da outra biblioteca.
+unmaintained = "workspace"
+yanked = "warn"
+# Sem versão corrigida e sem falha conhecida (só aviso de abandono). Rever quando trocar a biblioteca ou sair um substituto.
+ignore = [
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser sem manutenção: usado nos testes do cad2d e, indiretamente, pelo owned_ttf_parser" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono sem manutenção; usado no app e no instalador, e também pelo Slint" },
+]
+
+# As licenças aceitas no programa (as mesmas do CLAUDE.md). Em "A OR B" basta uma estar aqui, então o Slint passa pela
+# royalty-free, e não pela GPL. GPL, LGPL e AGPL nunca entram nesta lista.
+[licenses]
+version = 2
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Zlib", "ISC", "Unlicense", "BSL-1.0", "CC0-1.0", "Unicode-3.0", "LicenseRef-Slint-Royalty-free-2.0"]
+# Aprovadas uma a uma pelo Felipe (MPL-2.0: crédito e endereço do código-fonte na tela Sobre e no instalador).
+exceptions = [
+    { crate = "acadrust", allow = ["MPL-2.0"] },
+    { crate = "ifc-lite-core", allow = ["MPL-2.0"] },
+    { crate = "ifc-lite-geometry", allow = ["MPL-2.0"] },
+]
+private = { ignore = true }

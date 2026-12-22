@@ -18,6 +18,8 @@ pub mod unidades;
 
 pub use alvos::{AlvoRef, AlvosLivres, Ligados};
 pub use geometria::{caixa_em_mm, de_geometria, para_geometria};
+/// O vetor de `f64` que o núcleo usa (reexportado: quem usa o modelo livre não declara `glam` à parte).
+pub use glam::DVec3;
 pub use malha::{MalhaLivre, MaterialLivre, TrianguloLivre, malha_do_modelo, medidas_do_modelo_mm};
 
 pub use seguro::{

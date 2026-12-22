@@ -131,14 +131,14 @@ pub struct ContextoSnap<'a> {
 }
 
 /// `true` se o ponto está do lado retirado do plano de corte (então não se vê).
-fn retirado(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
+pub(crate) fn retirado(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
     corte.is_some_and(|c| !c.fica(p))
 }
 
 // ---------------------------------------------------------------- geometria de raios
 
 /// Distância ao longo do raio até a caixa, se ele a atravessa (método das lâminas).
-fn raio_caixa(r: &Raio, min: V3, max: V3) -> Option<f64> {
+pub(crate) fn raio_caixa(r: &Raio, min: V3, max: V3) -> Option<f64> {
     let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
     for i in 0..3 {
         if r.direcao[i].abs() < 1e-12 {
@@ -162,7 +162,7 @@ fn raio_caixa(r: &Raio, min: V3, max: V3) -> Option<f64> {
 }
 
 /// Möller–Trumbore, dos dois lados. Devolve a distância ao longo do raio.
-fn raio_triangulo(r: &Raio, v: &[V3; 3]) -> Option<f64> {
+pub(crate) fn raio_triangulo(r: &Raio, v: &[V3; 3]) -> Option<f64> {
     let (e1, e2) = (subtrair(v[1], v[0]), subtrair(v[2], v[0]));
     let p = cruz(r.direcao, e2);
     let det = dot(e1, p);
@@ -185,7 +185,7 @@ fn raio_triangulo(r: &Raio, v: &[V3; 3]) -> Option<f64> {
 }
 
 /// Ponto do segmento `a..b` mais perto do raio: devolve (ponto, u em 0..1).
-fn raio_segmento(r: &Raio, a: V3, b: V3) -> (V3, f64) {
+pub(crate) fn raio_segmento(r: &Raio, a: V3, b: V3) -> (V3, f64) {
     let e = subtrair(b, a);
     let w0 = subtrair(r.origem, a);
     let (bb, cc) = (dot(r.direcao, e), dot(e, e));
@@ -234,7 +234,7 @@ pub fn ponto_no_plano_horizontal(
 
 /// Ponto da reta `o + s·d` (qualquer `s`) mais perto do raio; `None` se são quase paralelos
 /// ou o ponto está atrás da câmera.
-fn raio_reta(r: &Raio, o: V3, d: V3) -> Option<V3> {
+pub(crate) fn raio_reta(r: &Raio, o: V3, d: V3) -> Option<V3> {
     let w0 = subtrair(r.origem, o);
     let b = dot(r.direcao, d);
     let (dd, ee) = (dot(r.direcao, w0), dot(d, w0));
@@ -249,23 +249,28 @@ fn raio_reta(r: &Raio, o: V3, d: V3) -> Option<V3> {
 
 // ---------------------------------------------------------------- atração
 
-struct Projetor<'a> {
-    ctx: &'a ContextoSnap<'a>,
-    vp: vista3d::Mat4,
+pub(crate) struct Projetor<'a> {
+    pub(crate) ctx: &'a ContextoSnap<'a>,
+    pub(crate) vp: vista3d::Mat4,
 }
 
 impl Projetor<'_> {
-    fn px(&self, p: V3) -> Option<(f64, f64)> {
+    pub(crate) fn px(&self, p: V3) -> Option<(f64, f64)> {
         vista3d::projetar_com(&self.vp, p, self.ctx.largura, self.ctx.altura)
             .map(|(x, y, _)| (x, y))
     }
 }
 
-fn dist2(a: (f64, f64), b: (f64, f64)) -> f64 {
+pub(crate) fn dist2(a: (f64, f64), b: (f64, f64)) -> f64 {
     ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
 }
 
-fn caixa_perto_do_cursor(proj: &Projetor, o: &ObjetoVista, cursor: (f64, f64), tol: f64) -> bool {
+pub(crate) fn caixa_perto_do_cursor(
+    proj: &Projetor,
+    o: &ObjetoVista,
+    cursor: (f64, f64),
+    tol: f64,
+) -> bool {
     let mut r: Option<(f64, f64, f64, f64)> = None;
     let mut algum_atras = false;
     for c in o.caixa.cantos() {
@@ -291,7 +296,7 @@ fn caixa_perto_do_cursor(proj: &Projetor, o: &ObjetoVista, cursor: (f64, f64), t
 /// Se há geometria entre o olho e o ponto `p` (na projeção paralela, entre o plano próximo e
 /// `p`, ao longo da direção de visão). A tolerância é pequena e relativa: 0,01 mm mais
 /// 1e-7 da distância, só para a face que contém o próprio ponto não o esconder.
-fn escondido(ctx: &ContextoSnap, p: V3) -> bool {
+pub(crate) fn escondido(ctx: &ContextoSnap, p: V3) -> bool {
     let camera = ctx.camera;
     let (origem, direcao, dist) = match camera.projecao {
         modelo::Projecao::Perspectiva { .. } => {
@@ -331,6 +336,70 @@ fn escondido(ctx: &ContextoSnap, p: V3) -> bool {
     })
 }
 
+/// Profundidade de um ponto ao longo da direção de visão (menor = mais perto da câmera).
+pub(crate) fn profundidade(ctx: &ContextoSnap, p: V3) -> f64 {
+    dot(subtrair(p, ctx.camera.olho), ctx.camera.direcao_de_visao())
+}
+
+/// Candidatos de vértice, ponto médio e aresta de **um** objeto da cena, dentro da tolerância, com o teste de
+/// oclusão que a atração pede (`verificar`). É o passo 2 de [`achar_snap`], por objeto, para a inferência 3D usar
+/// o mesmo código nos outros objetos da cena. Cada candidato leva a profundidade para desempatar.
+pub(crate) fn candidatos_do_objeto(
+    ctx: &ContextoSnap,
+    proj: &Projetor,
+    raio: &Raio,
+    o: &ObjetoVista,
+    cursor: (f64, f64),
+    candidatos: &mut Vec<(Snap, f64, bool)>,
+) {
+    let tol = ctx.tolerancia_px;
+    if !caixa_perto_do_cursor(proj, o, cursor, tol) {
+        return;
+    }
+    let mut oferecer = |ponto: V3, tipo: TipoSnap, px: (f64, f64)| {
+        let d = dist2(px, cursor);
+        if d <= tol {
+            candidatos.push((
+                Snap {
+                    ponto,
+                    tipo,
+                    distancia_px: d,
+                },
+                profundidade(ctx, ponto),
+                true,
+            ));
+        }
+    };
+    let m = &o.malha;
+    for p in &m.posicoes {
+        if retirado(&ctx.corte, *p) {
+            continue;
+        }
+        if let Some(px) = proj.px(*p) {
+            oferecer(*p, TipoSnap::PontoFinal, px);
+        }
+    }
+    for a in &m.arestas {
+        let (pa, pb) = (m.posicoes[a[0] as usize], m.posicoes[a[1] as usize]);
+        // Aresta inteira do lado retirado não atrai; uma que cruza o plano atrai pelo lado que fica.
+        if retirado(&ctx.corte, pa) && retirado(&ctx.corte, pb) {
+            continue;
+        }
+        let meio = lerp(pa, pb, 0.5);
+        if !retirado(&ctx.corte, meio)
+            && let Some(px) = proj.px(meio)
+        {
+            oferecer(meio, TipoSnap::PontoMedio, px);
+        }
+        let (q, _) = raio_segmento(raio, pa, pb);
+        if !retirado(&ctx.corte, q)
+            && let Some(px) = proj.px(q)
+        {
+            oferecer(q, TipoSnap::Aresta, px);
+        }
+    }
+}
+
 /// Acha o ponto atraído sob o cursor (`cursor` em pixels, origem no canto superior esquerdo).
 pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
     let raio = ctx
@@ -368,54 +437,9 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
     // mais perto da câmera. O teste de oclusão (raio do olho até o candidato) só roda nos
     // candidatos que concorrem, do melhor para o pior (ver abaixo).
     let mut candidatos: Vec<(Snap, f64, bool)> = Vec::new();
-    let mut oferecer = |ponto: V3, tipo: TipoSnap, px: (f64, f64)| {
-        let d = dist2(px, cursor);
-        if d <= tol {
-            candidatos.push((
-                Snap {
-                    ponto,
-                    tipo,
-                    distancia_px: d,
-                },
-                profundidade(ponto),
-                true,
-            ));
-        }
-    };
-
     // 2. Vértices, pontos médios e arestas.
     for o in &ctx.cena.objetos {
-        if !caixa_perto_do_cursor(&proj, o, cursor, tol) {
-            continue;
-        }
-        let m = &o.malha;
-        for p in &m.posicoes {
-            if retirado(&ctx.corte, *p) {
-                continue;
-            }
-            if let Some(px) = proj.px(*p) {
-                oferecer(*p, TipoSnap::PontoFinal, px);
-            }
-        }
-        for a in &m.arestas {
-            let (pa, pb) = (m.posicoes[a[0] as usize], m.posicoes[a[1] as usize]);
-            // Aresta inteira do lado retirado não atrai; uma que cruza o plano atrai pelo lado que fica.
-            if retirado(&ctx.corte, pa) && retirado(&ctx.corte, pb) {
-                continue;
-            }
-            let meio = lerp(pa, pb, 0.5);
-            if !retirado(&ctx.corte, meio)
-                && let Some(px) = proj.px(meio)
-            {
-                oferecer(meio, TipoSnap::PontoMedio, px);
-            }
-            let (q, _) = raio_segmento(&raio, pa, pb);
-            if !retirado(&ctx.corte, q)
-                && let Some(px) = proj.px(q)
-            {
-                oferecer(q, TipoSnap::Aresta, px);
-            }
-        }
+        candidatos_do_objeto(ctx, &proj, &raio, o, cursor, &mut candidatos);
     }
 
     // 3. Eixos a partir do ponto inicial.

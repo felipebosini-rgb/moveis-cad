@@ -1,0 +1,597 @@
+//! Inferência 3D do modo de edição do modelo livre (etapa 2A): o que o cursor captura.
+//!
+//! Função pura: cena, câmera, cursor, alvos do objeto em edição, estado (ponto inicial, trava de eixo, ponto de
+//! referência) → captura com o ponto no mundo (mm), o ponto no objeto (metros do núcleo), o tipo e o alvo. Nada de
+//! janela nem de GPU. A matemática e a oclusão são as da fita métrica (`fita.rs`, `pub(crate)`), que não muda.
+//!
+//! **Tipos e prioridade** (menor vence): ponta 0, origem do objeto 1, meio de aresta 2, aresta 3, alinhado à
+//! referência 4, eixo do objeto 5, face 6, piso 7. Na mesma prioridade vence o mais perto do cursor em pixels
+//! (centésimos, para empate estável), depois o mais perto da câmera, depois a posição (ordem total). Assim, cursor
+//! parado não troca de resposta, e dois candidatos no mesmo ponto dão sempre a mesma resposta.
+//!
+//! **Objeto e cena.** Ponta, meio, aresta e origem vêm dos alvos do objeto em edição (pontos exatos do núcleo, em
+//! metros). Os outros objetos da cena entram pelos vértices, meios, arestas e faces da malha deles. Eixos são os do
+//! objeto (a rotação dele), não os do mundo. Tudo o que o corte retirou e o que está atrás de geometria não conta.
+//!
+//! **Trava de eixo.** Com um eixo travado e um ponto inicial, a captura de ponta, meio, aresta, origem, face ou piso
+//! leva a projeção desse ponto na reta do eixo que passa pelo ponto inicial (é como se copia a altura de um vizinho).
+//! O próprio eixo entra como último recurso, pelo cursor. Sem ponto inicial não há reta, e a trava não projeta.
+//!
+//! **Referência.** Um ponto de referência (a última ponta ou meio que o cursor passou) gera a captura "alinhado": o
+//! ponto da reta que passa pela referência, na direção de um eixo do objeto, mais perto do cursor.
+
+use modelo::Transformacao;
+use modelo_livre::unidades::{metros_para_mm, mm_para_metros};
+use modelo_livre::{AlvoRef, AlvosLivres, DVec3};
+use vista3d::matematica::{V3, dot, escalar, lerp, normalizar, somar, subtrair};
+use vista3d::{CameraVista, CenaVista, PlanoDeCorte, Raio};
+
+use crate::fita::{
+    ContextoSnap, EixoMundo, Projetor, TipoSnap, candidatos_do_objeto, dist2, escondido,
+    profundidade, raio_caixa, raio_plano_z, raio_reta, raio_segmento, raio_triangulo, retirado,
+};
+
+/// Distância máxima, em pixels lógicos, para capturar ou escolher vértice, aresta e eixo.
+pub const TOLERANCIA_CAPTURA_PX: f64 = 7.0;
+
+/// Tipo da captura. A ordem de prioridade é a de [`TipoCaptura::prioridade`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TipoCaptura {
+    Ponta,
+    Origem,
+    Meio,
+    Aresta,
+    Alinhado,
+    /// Eixo do objeto (X, Y ou Z do sistema dele).
+    Eixo(EixoMundo),
+    Face,
+    Piso,
+}
+
+impl TipoCaptura {
+    /// Prioridade: menor vence.
+    pub fn prioridade(self) -> u8 {
+        match self {
+            TipoCaptura::Ponta => 0,
+            TipoCaptura::Origem => 1,
+            TipoCaptura::Meio => 2,
+            TipoCaptura::Aresta => 3,
+            TipoCaptura::Alinhado => 4,
+            TipoCaptura::Eixo(_) => 5,
+            TipoCaptura::Face => 6,
+            TipoCaptura::Piso => 7,
+        }
+    }
+
+    /// Texto curto para a marca e a legenda junto do cursor.
+    pub fn rotulo(self) -> &'static str {
+        match self {
+            TipoCaptura::Ponta => "Ponta",
+            TipoCaptura::Origem => "Origem",
+            TipoCaptura::Meio => "Meio",
+            TipoCaptura::Aresta => "Aresta",
+            TipoCaptura::Alinhado => "Alinhado",
+            TipoCaptura::Eixo(e) => rotulo_do_eixo(e),
+            TipoCaptura::Face => "Face",
+            TipoCaptura::Piso => "Piso",
+        }
+    }
+}
+
+/// Nome do eixo como a tela diz: "No eixo vermelho (X)", "verde (Y)", "azul (Z)".
+pub fn rotulo_do_eixo(eixo: EixoMundo) -> &'static str {
+    match eixo {
+        EixoMundo::X => "No eixo vermelho (X)",
+        EixoMundo::Y => "No eixo verde (Y)",
+        EixoMundo::Z => "No eixo azul (Z)",
+    }
+}
+
+/// De onde vem uma captura ou escolha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlvoDaCaptura {
+    /// Um alvo do objeto em edição.
+    DoObjeto(AlvoRef),
+    /// Outro objeto da cena, pelo id da cena.
+    OutroObjeto(u32),
+    /// Nenhum (eixo, piso, origem, alinhado).
+    Nenhum,
+}
+
+/// O que o cursor captura.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Captura {
+    /// Ponto no mundo, em mm.
+    pub ponto: V3,
+    /// Ponto no sistema do objeto, em metros do núcleo. Para ponta e origem sem trava, é o do núcleo bit a bit.
+    pub ponto_objeto: DVec3,
+    pub tipo: TipoCaptura,
+    pub alvo: AlvoDaCaptura,
+    /// Distância do cursor até o alvo, em pixels lógicos (0 para face, piso e eixo sem alvo).
+    pub distancia_px: f64,
+    /// `true` quando a trava de eixo projetou o ponto na reta.
+    pub projetada: bool,
+}
+
+/// O estado da inferência entre um cursor e outro, guardado pela sessão.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EstadoDaInferencia {
+    /// Primeiro ponto da medida ou da construção, em mm no mundo.
+    pub ponto_inicial: Option<V3>,
+    /// Eixo do objeto travado (seta). `None` = solto.
+    pub trava: Option<EixoMundo>,
+    /// Ponto de referência: a última ponta ou meio que o cursor passou. Uma só.
+    pub referencia: Option<V3>,
+}
+
+impl EstadoDaInferencia {
+    /// Depois que o cursor captura uma ponta ou um meio, esse ponto vira a referência. Outra captura não muda nada.
+    pub fn observar(&mut self, captura: &Captura) {
+        if matches!(captura.tipo, TipoCaptura::Ponta | TipoCaptura::Meio) {
+            self.referencia = Some(captura.ponto);
+        }
+    }
+}
+
+/// Tudo o que a captura precisa, de uma vez.
+#[derive(Clone, Copy)]
+pub struct Contexto<'a> {
+    pub cena: &'a CenaVista,
+    pub camera: &'a CameraVista,
+    /// Tamanho da imagem em pixels.
+    pub largura: f64,
+    pub altura: f64,
+    /// Plano de corte da vista (o que ele retira não captura nem esconde nada).
+    pub corte: Option<PlanoDeCorte>,
+    /// O id, na cena, do objeto em edição (os outros são capturados pela malha; ele, pelos alvos).
+    pub id_do_objeto: u32,
+    /// Os alvos do objeto em edição (metros, no sistema dele).
+    pub alvos: &'a AlvosLivres,
+    /// Do sistema do objeto (mm) para o mundo (mm).
+    pub transformacao: Transformacao,
+    /// Altura do piso do objeto no mundo, em mm.
+    pub piso_mm: f64,
+}
+
+/// Um candidato antes da trava e da escolha.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Candidato {
+    /// Ponto no mundo (mm), antes da trava.
+    pub(crate) ponto: V3,
+    pub(crate) tipo: TipoCaptura,
+    pub(crate) alvo: AlvoDaCaptura,
+    /// O ponto no objeto, exato do núcleo (metros), quando o candidato é um alvo do objeto.
+    pub(crate) exato: Option<DVec3>,
+    /// Distância do cursor até o alvo, em pixels.
+    pub(crate) px: f64,
+    /// Profundidade (menor = mais perto da câmera).
+    pub(crate) prof: f64,
+    /// Passa pelo teste de oclusão (o escondido atrás de geometria não conta).
+    pub(crate) verificar: bool,
+    /// A trava de eixo projeta este candidato.
+    pub(crate) projetavel: bool,
+    /// Último recurso (o eixo travado, quando nada mais capturou).
+    pub(crate) reserva: bool,
+}
+
+/// Uma face ou instância atingida pelo raio, a mais perto.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Acerto {
+    pub(crate) ponto: V3,
+    pub(crate) alvo: AlvoDaCaptura,
+}
+
+/// Metros do núcleo (sistema do objeto) → mm no mundo.
+pub fn mundo_de_metros(t: &Transformacao, p: DVec3) -> V3 {
+    t.aplicar([
+        metros_para_mm(p.x),
+        metros_para_mm(p.y),
+        metros_para_mm(p.z),
+    ])
+}
+
+/// Mm no mundo → metros do núcleo (sistema do objeto).
+pub fn ponto_objeto_de_mundo(t: &Transformacao, p: V3) -> DVec3 {
+    let local = t.inversa().aplicar(p);
+    DVec3::new(
+        mm_para_metros(local[0]),
+        mm_para_metros(local[1]),
+        mm_para_metros(local[2]),
+    )
+}
+
+/// Os três eixos do objeto no mundo (unitários): X, Y, Z dele.
+pub fn eixos_do_objeto(t: &Transformacao) -> [V3; 3] {
+    [
+        normalizar(t.aplicar_vetor([1.0, 0.0, 0.0])),
+        normalizar(t.aplicar_vetor([0.0, 1.0, 0.0])),
+        normalizar(t.aplicar_vetor([0.0, 0.0, 1.0])),
+    ]
+}
+
+/// A direção do eixo do objeto (X, Y ou Z dele), no mundo.
+pub fn direcao_do_eixo(t: &Transformacao, eixo: EixoMundo) -> V3 {
+    eixos_do_objeto(t)[indice(eixo)]
+}
+
+fn indice(eixo: EixoMundo) -> usize {
+    match eixo {
+        EixoMundo::X => 0,
+        EixoMundo::Y => 1,
+        EixoMundo::Z => 2,
+    }
+}
+
+/// Projeção de `q` na reta `p0 + t·dir` (dir unitário).
+pub(crate) fn projetar_na_reta(p0: V3, dir: V3, q: V3) -> V3 {
+    somar(p0, escalar(dir, dot(subtrair(q, p0), dir)))
+}
+
+/// Roda `f` com o contexto de atração da fita, a projeção e o raio do cursor, todos no mesmo escopo. `None` se o
+/// raio do cursor não existe (câmera degenerada).
+pub(crate) fn com_contexto<R>(
+    ctx: &Contexto,
+    cursor: (f64, f64),
+    f: impl FnOnce(&ContextoSnap, &Projetor, &Raio) -> R,
+) -> Option<R> {
+    let raio = ctx
+        .camera
+        .raio_do_pixel(cursor.0, cursor.1, ctx.largura, ctx.altura)?;
+    let snap = ContextoSnap {
+        cena: ctx.cena,
+        camera: ctx.camera,
+        largura: ctx.largura,
+        altura: ctx.altura,
+        tolerancia_px: TOLERANCIA_CAPTURA_PX,
+        origem_eixos: None,
+        corte: ctx.corte,
+    };
+    let proj = Projetor {
+        ctx: &snap,
+        vp: ctx.camera.matriz_visao_projecao(ctx.largura / ctx.altura),
+    };
+    Some(f(&snap, &proj, &raio))
+}
+
+/// Captura o que está sob o cursor (ver a documentação do módulo). `None` se o cursor não aponta para nada
+/// (câmera degenerada, ou nada atrás do cursor e sem piso).
+pub fn capturar(
+    ctx: &Contexto,
+    estado: &EstadoDaInferencia,
+    cursor: (f64, f64),
+) -> Option<Captura> {
+    com_contexto(ctx, cursor, |snap, proj, raio| {
+        let mut cands = Vec::new();
+        candidatos(ctx, estado, snap, proj, raio, cursor, true, &mut cands);
+        ordenar(&mut cands);
+        cands
+            .into_iter()
+            .find(|c| !c.verificar || !escondido(snap, c.ponto))
+            .map(|c| finalizar(ctx, estado, c))
+    })
+    .flatten()
+}
+
+/// Gera os candidatos. `inferir` falso deixa só o que a escolha usa (ponta, aresta, face): sem origem, meio, eixo,
+/// alinhado e piso.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn candidatos(
+    ctx: &Contexto,
+    estado: &EstadoDaInferencia,
+    snap: &ContextoSnap,
+    proj: &Projetor,
+    raio: &Raio,
+    cursor: (f64, f64),
+    inferir: bool,
+    out: &mut Vec<Candidato>,
+) {
+    let tol = TOLERANCIA_CAPTURA_PX;
+    let t = &ctx.transformacao;
+    let eixo_travado = estado.trava;
+
+    // 1. Alvos do objeto em edição, pelos pontos exatos do núcleo.
+    for v in &ctx.alvos.vertices {
+        let p = mundo_de_metros(t, v.ponto);
+        if retirado(&ctx.corte, p) {
+            continue;
+        }
+        if let Some(px) = proj.px(p) {
+            let d = dist2(px, cursor);
+            if d <= tol {
+                out.push(Candidato {
+                    ponto: p,
+                    tipo: TipoCaptura::Ponta,
+                    alvo: AlvoDaCaptura::DoObjeto(AlvoRef::Vertice(v.id)),
+                    exato: Some(v.ponto),
+                    px: d,
+                    prof: profundidade(snap, p),
+                    verificar: true,
+                    projetavel: true,
+                    reserva: false,
+                });
+            }
+        }
+    }
+    if inferir {
+        let origem = t.aplicar([0.0; 3]);
+        if !retirado(&ctx.corte, origem)
+            && let Some(px) = proj.px(origem)
+        {
+            let d = dist2(px, cursor);
+            if d <= tol {
+                out.push(Candidato {
+                    ponto: origem,
+                    tipo: TipoCaptura::Origem,
+                    alvo: AlvoDaCaptura::Nenhum,
+                    exato: Some(DVec3::ZERO),
+                    px: d,
+                    prof: profundidade(snap, origem),
+                    verificar: true,
+                    projetavel: true,
+                    reserva: false,
+                });
+            }
+        }
+    }
+    for a in ctx.alvos.arestas_escolheveis() {
+        let (pa, pb) = (mundo_de_metros(t, a.a), mundo_de_metros(t, a.b));
+        if retirado(&ctx.corte, pa) && retirado(&ctx.corte, pb) {
+            continue;
+        }
+        if inferir {
+            let meio = lerp(pa, pb, 0.5);
+            if !retirado(&ctx.corte, meio)
+                && let Some(px) = proj.px(meio)
+            {
+                let d = dist2(px, cursor);
+                if d <= tol {
+                    out.push(Candidato {
+                        ponto: meio,
+                        tipo: TipoCaptura::Meio,
+                        alvo: AlvoDaCaptura::DoObjeto(AlvoRef::Aresta(a.id)),
+                        exato: Some((a.a + a.b) * 0.5),
+                        px: d,
+                        prof: profundidade(snap, meio),
+                        verificar: true,
+                        projetavel: true,
+                        reserva: false,
+                    });
+                }
+            }
+        }
+        let (q, _) = raio_segmento(raio, pa, pb);
+        if !retirado(&ctx.corte, q)
+            && let Some(px) = proj.px(q)
+        {
+            let d = dist2(px, cursor);
+            if d <= tol {
+                out.push(Candidato {
+                    ponto: q,
+                    tipo: TipoCaptura::Aresta,
+                    alvo: AlvoDaCaptura::DoObjeto(AlvoRef::Aresta(a.id)),
+                    exato: None,
+                    px: d,
+                    prof: profundidade(snap, q),
+                    verificar: true,
+                    projetavel: true,
+                    reserva: false,
+                });
+            }
+        }
+    }
+
+    // 2. Os outros objetos da cena (vértices, meios, arestas), pelo mesmo código da fita. Só a inferência os usa:
+    // a escolha pega deles só a face (ver `primeiro_acerto`).
+    if inferir {
+        for o in &ctx.cena.objetos {
+            if o.id == ctx.id_do_objeto {
+                continue;
+            }
+            let mut dos_outros = Vec::new();
+            candidatos_do_objeto(snap, proj, raio, o, cursor, &mut dos_outros);
+            for (c, _, verificar) in dos_outros {
+                let tipo = match c.tipo {
+                    TipoSnap::PontoFinal => TipoCaptura::Ponta,
+                    TipoSnap::PontoMedio => TipoCaptura::Meio,
+                    TipoSnap::Aresta => TipoCaptura::Aresta,
+                    TipoSnap::Eixo(_) | TipoSnap::Face | TipoSnap::Piso => continue,
+                };
+                out.push(Candidato {
+                    ponto: c.ponto,
+                    tipo,
+                    alvo: AlvoDaCaptura::OutroObjeto(o.id),
+                    exato: None,
+                    px: c.distancia_px,
+                    prof: profundidade(snap, c.ponto),
+                    verificar,
+                    projetavel: true,
+                    reserva: false,
+                });
+            }
+        }
+    }
+
+    // 3. Eixos do objeto a partir do ponto inicial. Com eixo travado, só ele, e como último recurso.
+    if let Some(p0) = estado.ponto_inicial {
+        for eixo in [EixoMundo::X, EixoMundo::Y, EixoMundo::Z] {
+            if eixo_travado.is_some_and(|e| e != eixo) {
+                continue;
+            }
+            let dir = direcao_do_eixo(t, eixo);
+            if let Some(q) = raio_reta(raio, p0, dir)
+                && let Some(px) = proj.px(q)
+            {
+                let d = dist2(px, cursor);
+                let travado = eixo_travado == Some(eixo);
+                if travado || d <= tol {
+                    out.push(Candidato {
+                        ponto: q,
+                        tipo: TipoCaptura::Eixo(eixo),
+                        alvo: AlvoDaCaptura::Nenhum,
+                        exato: None,
+                        px: d,
+                        prof: profundidade(snap, q),
+                        verificar: false,
+                        projetavel: false,
+                        reserva: travado,
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. Alinhado à referência: a reta da referência na direção de um eixo do objeto.
+    if inferir && let Some(r) = estado.referencia {
+        for eixo in [EixoMundo::X, EixoMundo::Y, EixoMundo::Z] {
+            if eixo_travado.is_some_and(|e| e != eixo) {
+                continue;
+            }
+            let dir = direcao_do_eixo(t, eixo);
+            if let Some(q) = raio_reta(raio, r, dir)
+                && let Some(px) = proj.px(q)
+            {
+                let d = dist2(px, cursor);
+                if d <= tol {
+                    out.push(Candidato {
+                        ponto: q,
+                        tipo: TipoCaptura::Alinhado,
+                        alvo: AlvoDaCaptura::Nenhum,
+                        exato: None,
+                        px: d,
+                        prof: profundidade(snap, q),
+                        verificar: false,
+                        projetavel: false,
+                        reserva: false,
+                    });
+                }
+            }
+        }
+    }
+
+    // 5. Face sob o cursor (a mais perto de tudo, do objeto ou de outro) e, sem face, o piso. Só a inferência.
+    if !inferir {
+        return;
+    }
+    if let Some(a) = primeiro_acerto(ctx, raio) {
+        out.push(Candidato {
+            ponto: a.ponto,
+            tipo: TipoCaptura::Face,
+            alvo: a.alvo,
+            exato: None,
+            px: 0.0,
+            prof: profundidade(snap, a.ponto),
+            verificar: false,
+            projetavel: true,
+            reserva: false,
+        });
+    } else if let Some(p) = raio_plano_z(raio, ctx.piso_mm) {
+        out.push(Candidato {
+            ponto: p,
+            tipo: TipoCaptura::Piso,
+            alvo: AlvoDaCaptura::Nenhum,
+            exato: None,
+            px: 0.0,
+            prof: profundidade(snap, p),
+            verificar: false,
+            projetavel: true,
+            reserva: false,
+        });
+    }
+}
+
+/// A face atingida pelo raio mais perto da câmera, de todo o conteúdo (o objeto em edição e os outros da cena), sem
+/// o que o corte retirou. Para o objeto, a face ou a instância dele; para outro, o id da cena.
+pub(crate) fn primeiro_acerto(ctx: &Contexto, raio: &Raio) -> Option<Acerto> {
+    let t = &ctx.transformacao;
+    let mut melhor: Option<(f64, Acerto)> = None;
+    for f in &ctx.alvos.faces {
+        for tri in &f.triangulos {
+            let v = tri.map(|p| mundo_de_metros(t, p));
+            if v.iter().all(|q| retirado(&ctx.corte, *q)) {
+                continue;
+            }
+            if let Some(s) = raio_triangulo(raio, &v) {
+                let p = somar(raio.origem, escalar(raio.direcao, s));
+                if !retirado(&ctx.corte, p) && melhor.is_none_or(|(m, _)| s < m) {
+                    let alvo = AlvoDaCaptura::DoObjeto(AlvoRef::Face(f.id));
+                    melhor = Some((s, Acerto { ponto: p, alvo }));
+                }
+            }
+        }
+    }
+    for i in &ctx.alvos.instancias {
+        for tri in &i.triangulos {
+            let v = tri.map(|p| mundo_de_metros(t, p));
+            if v.iter().all(|q| retirado(&ctx.corte, *q)) {
+                continue;
+            }
+            if let Some(s) = raio_triangulo(raio, &v) {
+                let p = somar(raio.origem, escalar(raio.direcao, s));
+                if !retirado(&ctx.corte, p) && melhor.is_none_or(|(m, _)| s < m) {
+                    let alvo = AlvoDaCaptura::DoObjeto(AlvoRef::Instancia(i.id));
+                    melhor = Some((s, Acerto { ponto: p, alvo }));
+                }
+            }
+        }
+    }
+    for o in &ctx.cena.objetos {
+        if o.id == ctx.id_do_objeto || raio_caixa(raio, o.caixa.min, o.caixa.max).is_none() {
+            continue;
+        }
+        for i in 0..o.malha.triangulos.len() {
+            let v = o.malha.vertices_do_triangulo(i);
+            if v.iter().all(|q| retirado(&ctx.corte, *q)) {
+                continue;
+            }
+            if let Some(s) = raio_triangulo(raio, &v) {
+                let p = somar(raio.origem, escalar(raio.direcao, s));
+                if !retirado(&ctx.corte, p) && melhor.is_none_or(|(m, _)| s < m) {
+                    let alvo = AlvoDaCaptura::OutroObjeto(o.id);
+                    melhor = Some((s, Acerto { ponto: p, alvo }));
+                }
+            }
+        }
+    }
+    melhor.map(|(_, a)| a)
+}
+
+/// Ordem de prioridade (ver o módulo): reserva por último, depois o tipo, a distância em centésimos de pixel, a
+/// profundidade e a posição. Ordem total: o mesmo conjunto de candidatos sempre sai na mesma ordem.
+pub(crate) fn ordenar(cands: &mut [Candidato]) {
+    cands.sort_by(|a, b| {
+        a.reserva
+            .cmp(&b.reserva)
+            .then(a.tipo.prioridade().cmp(&b.tipo.prioridade()))
+            .then(((a.px * 100.0).round() as i64).cmp(&((b.px * 100.0).round() as i64)))
+            .then(a.prof.total_cmp(&b.prof))
+            .then(a.ponto[0].total_cmp(&b.ponto[0]))
+            .then(a.ponto[1].total_cmp(&b.ponto[1]))
+            .then(a.ponto[2].total_cmp(&b.ponto[2]))
+    });
+}
+
+/// O candidato vencedor virando captura: com a trava, o ponto é a projeção na reta do eixo que passa pelo ponto
+/// inicial; sem ela, o ponto do candidato. Ponta e origem sem trava mantêm o ponto exato do núcleo.
+fn finalizar(ctx: &Contexto, estado: &EstadoDaInferencia, c: Candidato) -> Captura {
+    let projetada = match (estado.trava, estado.ponto_inicial) {
+        (Some(e), Some(p0)) if c.projetavel => Some(projetar_na_reta(
+            p0,
+            direcao_do_eixo(&ctx.transformacao, e),
+            c.ponto,
+        )),
+        _ => None,
+    };
+    let ponto = projetada.unwrap_or(c.ponto);
+    let ponto_objeto = match (projetada, c.exato) {
+        (None, Some(exato)) => exato,
+        _ => ponto_objeto_de_mundo(&ctx.transformacao, ponto),
+    };
+    Captura {
+        ponto,
+        ponto_objeto,
+        tipo: c.tipo,
+        alvo: c.alvo,
+        distancia_px: c.px,
+        projetada: projetada.is_some(),
+    }
+}

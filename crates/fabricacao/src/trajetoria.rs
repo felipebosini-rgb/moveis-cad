@@ -1,7 +1,7 @@
 //! Trajetória neutra: por onde o centro da ferramenta passa em cada chapa, em memória.
 //!
 //! Este módulo **não escreve G-code nem arquivo nenhum**: devolve os movimentos, iguais para
-//! qualquer máquina. O pós-processador (outro PR) é quem converte a origem, gira a mesa e
+//! qualquer máquina. O pós-processador ([`crate::gcode`]) é quem converte a origem, gira a mesa e
 //! escreve a linguagem da máquina.
 //!
 //! Unidades: micrômetros inteiros (`i64`) na chapa inteira, como no DXF por chapa (X ao longo do

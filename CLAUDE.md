@@ -43,7 +43,7 @@ Nunca apague, ignore ou afrouxe um teste para ele passar. Teste de tempo que fal
 
 - `modelo` é a base e não depende de nenhum outro pacote nosso. `modelo` e `chapas` não leem disco nem abrem janela.
 - Telas em Slint ficam só no `app` (o programa) e no `instalador`. O `editor` não tem tela nem GPU. O `vista3d` desenha. O `web` é o app do iPad.
-- `chapas` gera caixas e furação; `fabricacao` gera lista, etiquetas, plano de corte, DXF de corte e trajetória da fresa (sem G-code); `cad2d` cuida da planta, das pranchas, do DXF de desenho e do PDF; `arquivo` grava e abre o `.axarq`.
+- `chapas` gera caixas e furação; `fabricacao` gera lista, etiquetas, plano de corte, DXF de corte e trajetória da fresa e G-code por modelo de texto (`docs/especificacoes/saida-gcode.md`); `cad2d` cuida da planta, das pranchas, do DXF de desenho e do PDF; `arquivo` grava e abre o `.axarq`.
 - O comentário `//!` no topo do `lib.rs` (no `app`, `main.rs`) explica o resto de cada pacote. Especificações por tema em `docs/especificacoes/` e `docs/`: leia a do tema antes de mexer.
 - `third_party/openskp`: nunca edite o `src/`. `third_party/sketchcraft-core`: só com a mudança registrada no `VENDORED.md`.
 

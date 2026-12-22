@@ -12,6 +12,7 @@
 //! - [`lista`]: `lista.csv` do perfil e `orcamento.csv` (contrato com o Marcenaria App).
 //! - [`resumo`]: `resumo.txt` com perfil, motor, avisos aceitos e SHA-256 dos arquivos.
 //! - [`dxf`]: escritor de DXF R12 por peça (contorno, furos, rasgos, rebaixos em camadas do perfil).
+//! - [`conferidor`]: lê o G-code como a máquina leria e prova que ele faz a trajetória (não gera nada).
 //! - [`etiquetas`]: `etiquetas.pdf` (uma por peça física, croqui, Code 128), com PDF e Code 128
 //!   escritos pelo pacote (módulos internos `pdf` e `code128`).
 //! - [`plano_corte`]: plano de corte por faixas (guilhotina) e o `plano.pdf` (módulo interno `plano_pdf`).
@@ -19,11 +20,17 @@
 //! - [`perfis_da_empresa`]: catálogo de perfis (de fábrica + da empresa, em disco).
 //! - [`sessao_de_exportacao`]: a lógica da tela de exportação.
 //! - [`exportar`]: roda as travas, gera os arquivos e grava a pasta sem sobrescrever.
+//! - [`gcode`]: o programa G-code de cada chapa, no dialeto do cadastro da máquina (ponto de partida, não validado).
+//! - [`saida_gcode`]: junta trajetória, gerador e conferidor: os programas do projeto, um por chapa.
+//! - [`arquivo_de_maquina`]: o arquivo `.axmaq`, o cadastro de uma CNC para instalar em outro computador.
 
+pub mod arquivo_de_maquina;
 pub(crate) mod code128;
+pub mod conferidor;
 pub mod dxf;
 pub mod etiquetas;
 pub mod exportar;
+pub mod gcode;
 pub mod lista;
 pub mod maquina;
 pub(crate) mod nesting;
@@ -35,6 +42,7 @@ pub mod plano_corte;
 pub(crate) mod plano_dxf;
 pub(crate) mod plano_pdf;
 pub mod resumo;
+pub mod saida_gcode;
 pub mod sessao_de_exportacao;
 pub mod trajetoria;
 pub mod verificacao;
@@ -42,6 +50,7 @@ pub mod verificacao;
 #[cfg(test)]
 mod testes_comuns;
 
+pub use arquivo_de_maquina::{ArquivoDeMaquina, ErroDoArquivo, ler_arquivo_de_maquina};
 pub use dxf::{DxfDaPeca, SaidaDxf};
 pub use exportar::{
     ErroExportacao, Exportacao, chave_do_aviso, exportar, gravar_pasta, sanear_nome,
@@ -64,6 +73,7 @@ pub use plano_corte::{
     ChapaDoPlano, ErroPlano, NestingUsado, PecaPosicionada, Plano, ResumoDoMaterial, planejar,
 };
 pub use resumo::{DadosDoResumo, escrever_resumo, sha256_do_perfil, sha256_hex};
+pub use saida_gcode::{SaidaGcode, gcode_do_projeto};
 pub use verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas};
 
 /// **Só para testes.** O escritor de DXF sem as travas: nada aqui confere `FB004`, `FB005`,

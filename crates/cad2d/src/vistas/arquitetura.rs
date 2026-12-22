@@ -697,6 +697,43 @@ fn segmento_cruza_caixa(a: P, b: P, c: [f64; 4]) -> bool {
     t0 < t1
 }
 
+/// Quantas retas horizontais a varredura do `ponto_interno` percorre.
+const VARREDURAS_DO_PONTO_INTERNO: usize = 64;
+
+/// M13: um ponto que sempre cai dentro do contorno, para o rótulo de cômodo, de forro e de cobertura.
+/// É o centro de área quando cai dentro com folga (a mais de 1 mm de toda aresta, a regra da seta);
+/// senão, o meio do maior trecho interno de uma varredura de retas horizontais, o de maior folga até a
+/// borda. Num retângulo, é o centro, como antes.
+pub(super) fn ponto_interno(regiao: &[PontoPlanta]) -> P {
+    let pts: Vec<P> = regiao.iter().map(|p| (p.x, p.y)).collect();
+    let n = pts.len();
+    let folga = |q: P| -> f64 {
+        (0..n)
+            .map(|i| ponto_a_segmento(q, pts[i], pts[(i + 1) % n]).0)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let c = super::planta::centroide(&pts);
+    if modelo::ponto_no_poligono(PontoPlanta::novo(c.0, c.1), regiao) && folga(c) > 1.0 {
+        return c;
+    }
+    let ymin = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let ymax = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+    let mut melhor: Option<(f64, P)> = None;
+    for k in 0..VARREDURAS_DO_PONTO_INTERNO {
+        let y = ymin + (ymax - ymin) * (k as f64 + 0.5) / VARREDURAS_DO_PONTO_INTERNO as f64;
+        let base = (0.0, y);
+        let Some((s0, s1)) = maior_trecho_interno(regiao, base, (1.0, 0.0)) else {
+            continue;
+        };
+        let meio = (base.0 + (s0 + s1) / 2.0, y);
+        let f = folga(meio);
+        if melhor.is_none_or(|(g, _)| f > g) {
+            melhor = Some((f, meio));
+        }
+    }
+    melhor.map_or(c, |(_, p)| p)
+}
+
 /// Contorno afastado `d` mm para fora (beiral, B5): cada vértice sai pela bissetriz das duas
 /// arestas vizinhas, na distância que mantém `d` de cada uma. Vale para qualquer polígono simples.
 /// Canto agudo com a ponta a mais de 4 x `d` (R8): chanfro, dois pontos à distância `d` de cada aresta.
@@ -786,8 +823,8 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
         for &p in &pts {
             marcar(p);
         }
-        let cx = pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64;
-        let cy = pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64;
+        // M13: o rótulo da cobertura usa o mesmo ponto interno dos cômodos (não a média dos vértices).
+        let (cx, cy) = ponto_interno(&cob.contorno);
         // S1 ou S6: telhado sem esqueleto reto, só o contorno e o beiral, com aviso.
         let plana = cob.telhado_sem_esqueleto();
 

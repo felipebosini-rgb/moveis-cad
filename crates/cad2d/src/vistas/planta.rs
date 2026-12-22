@@ -1462,7 +1462,7 @@ fn formatar_area(m2: f64) -> String {
 }
 
 /// Centroide de área do polígono (média dos vértices se a área é nula).
-fn centroide(pts: &[P]) -> P {
+pub(super) fn centroide(pts: &[P]) -> P {
     let a = area_com_sinal(pts);
     let n = pts.len();
     if n == 0 {

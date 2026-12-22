@@ -2,6 +2,7 @@
 //! Esc em camadas, somente leitura, bloqueios (apagar, girar, arrastar), desfazer que apaga o objeto, e a fita
 //! dentro do modo. A câmera é a da sessão (enquadrada no objeto) com vista de 1000 x 800 px.
 
+use editor::inferencia::AlvoDaCaptura;
 use editor::{ErroDecoracao, ErroEdicaoLivre, ErroModeloLivre, Ferramenta, Item, Sessao};
 use modelo::{Id, ObjetoLivre};
 use modelo_livre::AlvoRef;
@@ -491,6 +492,16 @@ fn distancia_px(a: (f64, f64), b: (f64, f64)) -> f64 {
     ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
 }
 
+/// A tipo de captura que a marca do cursor mostra para um alvo do objeto (a mesma regra da escolha do clique).
+fn esperado_para(alvo: AlvoRef) -> editor::inferencia::TipoCaptura {
+    use editor::inferencia::TipoCaptura;
+    match alvo {
+        AlvoRef::Vertice(_) => TipoCaptura::Ponta,
+        AlvoRef::Aresta(_) => TipoCaptura::Aresta,
+        AlvoRef::Face(_) | AlvoRef::Instancia(_) => TipoCaptura::Face,
+    }
+}
+
 #[test]
 fn marca_da_fita_fica_em_cima_do_ponto_capturado() {
     let (mut s, id) = sessao_com_caixa();
@@ -549,4 +560,56 @@ fn marca_acompanha_o_ponto_quando_a_camera_gira() {
         distancia_px(depois, pixel(&mut s, cap.ponto)) < 1e-6,
         "a marca segue o ponto capturado com a câmera nova"
     );
+}
+
+#[test]
+fn selecionar_mostra_o_que_o_clique_pega_varrendo_a_tela() {
+    let (mut s, id) = sessao_com_caixa();
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    entrar(&mut s, id);
+    let (w, h) = s.viewport();
+    let mut com_alvo = 0;
+    let mut sem_alvo = 0;
+    let mut y = 4.0;
+    while y < h {
+        let mut x = 4.0;
+        while x < w {
+            let cursor = (x, y);
+            if s.editando_livre().is_none() {
+                entrar(&mut s, id);
+            }
+            s.fita_mover(x, y);
+            let marca = s.captura_livre().copied();
+            s.clicar_na_edicao_livre(cursor, editor::Modificadores::default(), 1);
+            match marca {
+                Some(cap) => {
+                    let AlvoDaCaptura::DoObjeto(alvo) = cap.alvo else {
+                        panic!("com Selecionar, a marca só aparece sobre alvo do objeto: {cap:?}");
+                    };
+                    assert_eq!(
+                        cap.tipo,
+                        esperado_para(alvo),
+                        "a marca diz o que o clique pega em {cursor:?}"
+                    );
+                    assert_eq!(
+                        s.escolhidos_livres(),
+                        vec![alvo],
+                        "o clique em {cursor:?} pega o que a marca mostra"
+                    );
+                    com_alvo += 1;
+                }
+                None => {
+                    assert!(
+                        s.marca_da_edicao_livre().is_none(),
+                        "sem alvo, a marca some em {cursor:?}"
+                    );
+                    sem_alvo += 1;
+                }
+            }
+            x += 9.0;
+        }
+        y += 9.0;
+    }
+    assert!(com_alvo > 100, "a varredura pegou alvos: {com_alvo}");
+    assert!(sem_alvo > 0, "a varredura passou por fundo: {sem_alvo}");
 }

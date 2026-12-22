@@ -496,7 +496,11 @@ impl Sessao {
                 let Some(pecas) = self.pecas_da_edicao() else {
                     return;
                 };
-                inferencia::capturar(&pecas.contexto(), &estado, pos)
+                if ferramenta == Ferramenta::Selecionar {
+                    escolha::escolher_com_captura(&pecas.contexto(), pos).1
+                } else {
+                    inferencia::capturar(&pecas.contexto(), &estado, pos)
+                }
             }
             _ => None,
         };

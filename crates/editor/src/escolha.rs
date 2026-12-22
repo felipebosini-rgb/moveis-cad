@@ -10,8 +10,8 @@ use modelo_livre::AlvoRef;
 
 use crate::fita::escondido;
 use crate::inferencia::{
-    Acerto, AlvoDaCaptura, Contexto, EstadoDaInferencia, candidatos, com_contexto, ordenar,
-    primeiro_acerto,
+    Acerto, AlvoDaCaptura, Captura, Contexto, EstadoDaInferencia, TipoCaptura, candidatos,
+    com_contexto, ordenar, ponto_objeto_de_mundo, primeiro_acerto,
 };
 
 /// O que o clique escolheu.
@@ -27,6 +27,13 @@ pub enum Escolha {
 
 /// Escolhe o que está sob o cursor (ver a documentação do módulo).
 pub fn escolher(ctx: &Contexto, cursor: (f64, f64)) -> Escolha {
+    escolher_com_captura(ctx, cursor).0
+}
+
+/// A escolha e, quando ela é um alvo do objeto em edição, a captura do mesmo lugar: o ponto onde a marca do
+/// cursor fica (a ponta, o ponto mais perto da aresta, ou o ponto da face), o tipo e o alvo. É a mesma conta do
+/// clique: a marca da tela e o clique não podem divergir (ver `edicao_livre_ui`).
+pub fn escolher_com_captura(ctx: &Contexto, cursor: (f64, f64)) -> (Escolha, Option<Captura>) {
     com_contexto(ctx, cursor, |snap, proj, raio| {
         // Ponta e aresta do objeto em edição, sem o que está escondido.
         let mut cands = Vec::new();
@@ -45,21 +52,41 @@ pub fn escolher(ctx: &Contexto, cursor: (f64, f64)) -> Escolha {
         if let Some(c) = cands.first()
             && let AlvoDaCaptura::DoObjeto(a) = c.alvo
         {
-            return Escolha::Alvo(a);
+            let captura = Captura {
+                ponto: c.ponto,
+                ponto_objeto: c
+                    .exato
+                    .unwrap_or_else(|| ponto_objeto_de_mundo(&ctx.transformacao, c.ponto)),
+                tipo: c.tipo,
+                alvo: AlvoDaCaptura::DoObjeto(a),
+                distancia_px: c.px,
+                projetada: false,
+            };
+            return (Escolha::Alvo(a), Some(captura));
         }
         match primeiro_acerto(ctx, raio) {
             Some(Acerto {
+                ponto,
                 alvo: AlvoDaCaptura::DoObjeto(a),
-                ..
-            }) => Escolha::Alvo(a),
+            }) => {
+                let captura = Captura {
+                    ponto,
+                    ponto_objeto: ponto_objeto_de_mundo(&ctx.transformacao, ponto),
+                    tipo: TipoCaptura::Face,
+                    alvo: AlvoDaCaptura::DoObjeto(a),
+                    distancia_px: 0.0,
+                    projetada: false,
+                };
+                (Escolha::Alvo(a), Some(captura))
+            }
             Some(Acerto {
                 alvo: AlvoDaCaptura::OutroObjeto(id),
                 ..
-            }) => Escolha::Outro(id),
-            _ => Escolha::Nada,
+            }) => (Escolha::Outro(id), None),
+            _ => (Escolha::Nada, None),
         }
     })
-    .unwrap_or(Escolha::Nada)
+    .unwrap_or((Escolha::Nada, None))
 }
 
 /// Intervalo, em segundos, em que um clique seguinte ainda conta como sequência (duplo, triplo).

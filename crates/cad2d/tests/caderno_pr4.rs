@@ -1245,6 +1245,8 @@ fn b1_degraus_da_reta_seguem_o_piso_calculado() {
 /// útil tem 700 mm (1000 - 300), e o piso é 700 / 3 = 233,3 mm. O degrau do segundo lance começa
 /// depois do patamar (y = 300), e o primeiro dele cai em y = 533,3. Antes (n - 1 pisos, piso de
 /// 200 mm) a conta contava o patamar como degrau, e o PR 3 corrige isso.
+/// MEN-5: o último degrau do lance 1 (x = 700) é a aresta do patamar, que o contorno do patamar já
+/// desenha; por isso não sai como linha de degrau e não entra na lista.
 #[test]
 fn b1_degraus_do_em_l_pulam_o_patamar() {
     let em_l = CaminhoDaEscada::EmL {
@@ -1259,7 +1261,6 @@ fn b1_degraus_do_em_l_pulam_o_patamar() {
     let esperados = [
         (piso, 0.0),
         (2.0 * piso, 0.0),
-        (700.0, 0.0),
         (1000.0, 300.0 + piso),
         (1000.0, 300.0 + 2.0 * piso),
         (1000.0, 1000.0),

@@ -1631,22 +1631,46 @@ fn conferir_escada(caso: &EscadaEsperada, erros: &mut Vec<String>) {
         Some(c) => conferir(erros, nome, "planta", &c, &caso.xy),
         None => erros.push(format!("{nome}: a planta não desenha a escada")),
     }
-    let meios: Vec<(f64, f64)> = planta
+    // Os segmentos da escada na planta: as linhas de degrau e as arestas das polilinhas. Cada piso
+    // tem de ter uma aresta que passa pelo ponto dele no eixo. O último degrau de um lance que acaba no
+    // patamar é a aresta do patamar (MEN-5), que pode ser mais longa que o degrau: passa por ele também.
+    let mut segmentos: Vec<((f64, f64), (f64, f64))> = Vec::new();
+    for e in planta
         .documento
         .modelo
         .iter()
         .filter(|e| e.comuns.camada == camadas::ESCADA && do_objeto(&planta, e))
-        .filter_map(|e| match &e.forma {
+    {
+        match &e.forma {
             modelo::Forma2D::Linha(l) => {
-                Some(((l.inicio.x + l.fim.x) / 2.0, (l.inicio.y + l.fim.y) / 2.0))
+                segmentos.push(((l.inicio.x, l.inicio.y), (l.fim.x, l.fim.y)));
             }
-            _ => None,
-        })
-        .collect();
+            modelo::Forma2D::Polilinha(pl) => {
+                let v: Vec<(f64, f64)> = pl.vertices.iter().map(|q| (q.x, q.y)).collect();
+                for i in 0..v.len().saturating_sub(1) {
+                    segmentos.push((v[i], v[i + 1]));
+                }
+                if pl.fechada && v.len() > 2 {
+                    segmentos.push((v[v.len() - 1], v[0]));
+                }
+            }
+            _ => {}
+        }
+    }
+    let dist_ao_segmento = |q: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+        let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+        let den = ex * ex + ey * ey;
+        let t = if den > 0.0 {
+            (((q.0 - a.0) * ex + (q.1 - a.1) * ey) / den).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (q.0 - a.0 - ex * t).hypot(q.1 - a.1 - ey * t)
+    };
     for ([x, y], _) in &caso.pisos {
-        if !meios
+        if !segmentos
             .iter()
-            .any(|(mx, my)| (mx - x).abs() <= TOL && (my - y).abs() <= TOL)
+            .any(|&(a, b)| dist_ao_segmento((*x, *y), a, b) <= TOL)
         {
             erros.push(format!(
                 "{nome}: a planta não tem o piso em ({x:.1}, {y:.1})"

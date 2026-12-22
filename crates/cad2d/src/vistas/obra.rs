@@ -116,6 +116,10 @@ pub(crate) fn desenhar_escadas_na_planta(
             Some(_) => resolvida.lances.iter().map(|l| (l.inicio, l.fim)).collect(),
             None => lista.clone(),
         };
+        // MEN-5: a aresta do lance que encosta no patamar é a própria aresta do patamar (o contorno dele),
+        // então o contorno do lance sai sem ela: a linha do limite aparece uma vez só.
+        let com_patamar = resolvida.patamar.is_some();
+        let ultimo_contorno = contornos.len().saturating_sub(1);
         for (ti, &(a, b)) in contornos.iter().enumerate() {
             let dx = b.x - a.x;
             let dy = b.y - a.y;
@@ -125,14 +129,32 @@ pub(crate) fn desenhar_escadas_na_planta(
             }
             let nx = -dy / comp * meia_l;
             let ny = dx / comp * meia_l;
-            let pts = vec![
-                (a.x + nx, a.y + ny),
-                (b.x + nx, b.y + ny),
-                (b.x - nx, b.y - ny),
-                (a.x - nx, a.y - ny),
-            ];
+            // Os quatro cantos: P0 (começo, lado +), P1 (fim, lado +), P2 (fim, lado -), P3 (começo, lado -).
+            let p0 = (a.x + nx, a.y + ny);
+            let p1 = (b.x + nx, b.y + ny);
+            let p2 = (b.x - nx, b.y - ny);
+            let p3 = (a.x - nx, a.y - ny);
+            let no_inicio_patamar = com_patamar && ti > 0;
+            let no_fim_patamar = com_patamar && ti < ultimo_contorno;
             let ident = c.id(base, "escada.contorno", ti as u32);
-            c.polilinha(ident, camadas::ESCADA, &pts, true);
+            match (no_inicio_patamar, no_fim_patamar) {
+                (false, false) => {
+                    c.polilinha(ident, camadas::ESCADA, &[p0, p1, p2, p3], true);
+                }
+                // Sem a aresta do fim (P1-P2): a polilinha aberta começa em P2.
+                (false, true) => {
+                    c.polilinha(ident, camadas::ESCADA, &[p2, p3, p0, p1], false);
+                }
+                // Sem a aresta do começo (P3-P0).
+                (true, false) => {
+                    c.polilinha(ident, camadas::ESCADA, &[p0, p1, p2, p3], false);
+                }
+                (true, true) => {
+                    c.linha(ident, camadas::ESCADA, p0, p1);
+                    let ident2 = c.id(base, "escada.contorno", ti as u32 + 100);
+                    c.linha(ident2, camadas::ESCADA, p2, p3);
+                }
+            }
         }
         if let Some(patamar) = &resolvida.patamar {
             let pts: Vec<P> = patamar.contorno.iter().map(|q| (q.x, q.y)).collect();
@@ -144,7 +166,8 @@ pub(crate) fn desenhar_escadas_na_planta(
         // corte a 1500 mm.
         if esc.tipo == TipoDeEscada::Escada {
             let mut k_global = 0u32;
-            for lance in &resolvida.lances {
+            let ultimo_lance = resolvida.lances.len().saturating_sub(1);
+            for (li, lance) in resolvida.lances.iter().enumerate() {
                 let comp = lance.comprimento();
                 if lance.pisos == 0 || lance.piso <= TOL || comp <= TOL {
                     continue;
@@ -154,8 +177,14 @@ pub(crate) fn desenhar_escadas_na_planta(
                     (lance.fim.y - lance.inicio.y) / comp,
                 );
                 let (nx, ny) = (-uy, ux);
+                // MEN-5: o último degrau deste lance é o limite do patamar, que o contorno do patamar já
+                // desenha: a linha de degrau não se repete ali.
+                let no_patamar = resolvida.patamar.is_some() && li < ultimo_lance;
                 for j in 1..=lance.pisos {
                     k_global += 1;
+                    if no_patamar && j == lance.pisos {
+                        continue;
+                    }
                     let d = f64::from(j) * lance.piso;
                     let p = (lance.inicio.x + ux * d, lance.inicio.y + uy * d);
                     let p0 = (p.0 - nx * meia_l, p.1 - ny * meia_l);

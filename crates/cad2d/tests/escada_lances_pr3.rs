@@ -146,8 +146,9 @@ fn corte_de_u_com_comeco_e_fim_alinhados_tem_desenho_e_patamar() {
     );
 }
 
-/// L de 3000 + 3000 com patamar de 1000 e 18 espelhos. A planta tem o contorno de cada lance útil e
-/// o do patamar, uma linha por piso (8 em cada lance), e nenhuma linha extra no limite do patamar.
+/// L de 3000 + 3000 com patamar de 1000 e 18 espelhos. A planta tem o contorno de cada lance útil (aberto
+/// do lado do patamar) e o do patamar (fechado), uma linha por piso: 7 no lance 1, que acaba no patamar
+/// (o último degrau é a aresta do patamar), e 8 no lance 2. Mais as 2 linhas da seta.
 #[test]
 fn planta_do_l_tem_contorno_do_patamar_e_uma_linha_por_piso() {
     let (projeto, terreo) = projeto_com_escada(
@@ -171,15 +172,66 @@ fn planta_do_l_tem_contorno_do_patamar_e_uma_linha_por_piso() {
         .iter()
         .filter(|e| e.comuns.camada == "AX-ESCADA" && matches!(e.forma, Forma2D::Linha(_)))
         .count();
-    // 16 degraus (8 + 8) e 2 linhas da seta de subida.
-    assert_eq!(linhas, 18);
+    assert_eq!(linhas, 17, "7 + 8 degraus e 2 linhas da seta");
     let poligonos = polilinhas_da_escada(&planta.documento);
-    // Dois lances úteis e o patamar (fechado).
-    assert_eq!(
-        poligonos.iter().filter(|(_, f)| *f).count(),
-        3,
-        "{poligonos:?}"
+    // Só o patamar é fechado. Os dois lances são polilinhas abertas (sem a aresta do patamar).
+    assert_eq!(poligonos.iter().filter(|(_, f)| *f).count(), 1, "{poligonos:?}");
+    assert_eq!(poligonos.iter().filter(|(_, f)| !*f).count(), 2, "{poligonos:?}");
+}
+
+/// MEN-5: no limite do patamar do L, a aresta aparece uma vez só. Antes, o contorno do lance, o último
+/// degrau e o contorno do patamar saíam sobrepostos (3 linhas iguais no fim do lance 1, 2 no começo do 2).
+#[test]
+fn planta_do_l_nao_repete_as_arestas_do_limite_do_patamar() {
+    let (projeto, terreo) = projeto_com_escada(
+        CaminhoDaEscada::EmL {
+            inicio: p(0.0, 0.0),
+            canto: p(3000.0, 0.0),
+            fim: p(3000.0, 3000.0),
+            patamar: 1000.0,
+        },
+        18,
+        2880.0,
     );
+    let planta = gerar_planta(
+        &projeto,
+        Escopo::Nivel(Some(terreo)),
+        &ParametrosVista::default(),
+    );
+    // Todos os segmentos da escada: as linhas e as arestas de cada polilinha (fechada ou não).
+    let mut segmentos: Vec<((f64, f64), (f64, f64))> = Vec::new();
+    for e in planta
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == "AX-ESCADA")
+    {
+        match &e.forma {
+            Forma2D::Linha(l) => segmentos.push(((l.inicio.x, l.inicio.y), (l.fim.x, l.fim.y))),
+            Forma2D::Polilinha(pl) => {
+                let v: Vec<(f64, f64)> = pl.vertices.iter().map(|q| (q.x, q.y)).collect();
+                for i in 0..v.len().saturating_sub(1) {
+                    segmentos.push((v[i], v[i + 1]));
+                }
+                if pl.fechada && v.len() > 2 {
+                    segmentos.push((v[v.len() - 1], v[0]));
+                }
+            }
+            _ => {}
+        }
+    }
+    let igual = |a: ((f64, f64), (f64, f64)), b: ((f64, f64), (f64, f64))| {
+        let perto = |u: (f64, f64), w: (f64, f64)| (u.0 - w.0).abs() < 1e-6 && (u.1 - w.1).abs() < 1e-6;
+        (perto(a.0, b.0) && perto(a.1, b.1)) || (perto(a.0, b.1) && perto(a.1, b.0))
+    };
+    // As duas arestas do limite do patamar (x = 2500 no fim do lance 1, y = 500 no começo do lance 2).
+    for limite in [
+        ((2500.0, -500.0), (2500.0, 500.0)),
+        ((2500.0, 500.0), (3500.0, 500.0)),
+    ] {
+        let vezes = segmentos.iter().filter(|s| igual(**s, limite)).count();
+        assert_eq!(vezes, 1, "a aresta {limite:?} aparece {vezes} vezes");
+    }
 }
 
 /// A linha de corte a 1500 mm sai onde a escada passa dessa altura: no L de 18 espelhos (1440 no

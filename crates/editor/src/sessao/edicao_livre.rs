@@ -78,6 +78,8 @@ pub(crate) struct EdicaoLivre {
     base_da_sequencia: BTreeSet<AlvoRef>,
     /// Os destaques da escolha, guardados entre quadros (ver `destaques_livres`).
     destaques: Option<CacheDosDestaques>,
+    /// O trecho em andamento da ferramenta de desenho (o início e o grupo da sequência).
+    pub(crate) desenho: super::desenho_livre::EstadoDoDesenho,
 }
 
 /// O que a captura depende, fora o cursor: a câmera, o corte, a posição do objeto, a vista, a geometria (os alvos) e
@@ -148,6 +150,7 @@ impl EdicaoLivre {
             chave_da_captura: None,
             base_da_sequencia: BTreeSet::new(),
             destaques: None,
+            desenho: Default::default(),
         }
     }
 }
@@ -158,7 +161,7 @@ pub(crate) struct Pecas {
     cena: Arc<CenaVista>,
     camera: CameraVista,
     alvos: Arc<AlvosLivres>,
-    transformacao: Transformacao,
+    pub(crate) transformacao: Transformacao,
     id_cena: u32,
     corte: Option<PlanoDeCorte>,
     viewport: (f64, f64),
@@ -263,7 +266,12 @@ fn plano_fica(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
 /// direção do eixo (projetada na tela), `-1.0` do lado oposto. `None` quando não há sentido que se possa dizer: o eixo
 /// aponta para a câmera (a projeção dele some), o cursor está sobre o ponto inicial, ou está exatamente sobre a reta
 /// perpendicular. Nunca chuta: quem chama avisa.
-fn sentido_do_eixo_na_tela(pecas: &Pecas, inicio: V3, dir: V3, cursor: (f64, f64)) -> Option<f64> {
+pub(crate) fn sentido_do_eixo_na_tela(
+    pecas: &Pecas,
+    inicio: V3,
+    dir: V3,
+    cursor: (f64, f64),
+) -> Option<f64> {
     let (w, h) = pecas.viewport;
     let a = pecas.camera.projetar(inicio, w, h)?;
     let b = pecas
@@ -510,6 +518,7 @@ impl Sessao {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.inferencia = EstadoDaInferencia::default();
             e.caixa.limpar();
+            e.desenho = Default::default();
         }
         self.garantir_captura();
     }
@@ -817,7 +826,11 @@ impl Sessao {
             return;
         };
         let (captura, chave) = match ferramenta {
-            Ferramenta::Selecionar | Ferramenta::FitaMetrica => {
+            Ferramenta::Selecionar
+            | Ferramenta::FitaMetrica
+            | Ferramenta::Linha
+            | Ferramenta::Retangulo
+            | Ferramenta::Circulo => {
                 let Some(pecas) = self.pecas_da_edicao() else {
                     return;
                 };
@@ -1035,9 +1048,13 @@ impl Sessao {
         };
         if e.inferencia.trava.is_some() {
             e.inferencia.trava = None;
-        } else if e.inferencia.ponto_inicial.is_some() || !e.caixa.vazia() {
+        } else if e.inferencia.ponto_inicial.is_some()
+            || !e.caixa.vazia()
+            || e.desenho.inicio.is_some()
+        {
             e.inferencia.ponto_inicial = None;
             e.inferencia.referencia = None;
+            e.desenho = Default::default();
             e.caixa.limpar();
         } else if self.ferramenta == Ferramenta::FitaMetrica || self.ferramenta.e_de_desenho() {
             self.definir_ferramenta(Ferramenta::Selecionar);
@@ -1080,7 +1097,7 @@ impl Sessao {
     /// fora da fita, sem ponto inicial ou sem captura.
     pub fn linha_da_medida_livre(&self) -> Option<vista3d::Linha3d> {
         let e = self.edicao_livre.as_ref()?;
-        if self.ferramenta != Ferramenta::FitaMetrica {
+        if self.ferramenta != Ferramenta::FitaMetrica && self.ferramenta != Ferramenta::Linha {
             return None;
         }
         let a = e.inferencia.ponto_inicial?;

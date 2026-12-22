@@ -2075,13 +2075,9 @@ impl Sessao {
                     self.clicar_na_edicao_livre((x, y), mods, 1);
                 }
                 Ferramenta::FitaMetrica => self.fita_clicar_na_edicao(),
-                Ferramenta::Orbitar
-                | Ferramenta::Panoramica
-                | Ferramenta::Zoom
-                | Ferramenta::Linha
-                | Ferramenta::Retangulo
-                | Ferramenta::Circulo
-                | Ferramenta::Borracha => {}
+                Ferramenta::Linha => self.clicar_linha(),
+                Ferramenta::Retangulo | Ferramenta::Circulo | Ferramenta::Borracha => {}
+                Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
             }
             return;
         }

@@ -181,4 +181,13 @@ fn sem_destaque_a_imagem_e_a_de_antes() {
         a.dados == b.dados,
         "sem destaque, a imagem é a mesma de sempre"
     );
+    // Um quadro com destaque no meio não deixa resíduo: o quadro seguinte sem destaque é byte a byte igual ao primeiro.
+    let azul = [40, 100, 230, 70];
+    let com = quadro(&mut r, &quadrado_em_y(-300.0, 400.0, azul));
+    assert!(a.dados != com.dados, "o destaque muda a imagem");
+    let c = quadro(&mut r, &[]);
+    assert!(
+        a.dados == c.dados,
+        "depois de um destaque, sem destaque, a imagem volta a ser a de antes (byte a byte)"
+    );
 }

@@ -275,6 +275,8 @@ impl Sessao {
         self.sair_da_edicao_do_movel();
         self.selecao.selecionar_so(Item::ModeloLivre(id));
         self.mensagem = format!("Inserido: {nome}");
+        // Inserir fecha o modo de edição de um modelo livre: o objeto novo fica selecionado por fora.
+        self.sair_da_edicao_livre();
         Ok(id)
     }
 

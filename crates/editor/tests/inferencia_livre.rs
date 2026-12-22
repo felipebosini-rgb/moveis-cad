@@ -700,3 +700,86 @@ fn trava_descarta_os_outros_eixos() {
     );
     assert!(r.projetada || matches!(r.tipo, TipoCaptura::Eixo(EixoMundo::X)));
 }
+
+/// Varre uma grade de cursores pela vista: a captura e a escolha não dão pânico, e o ponto capturado é finito (sem
+/// NaN). Devolve quantas capturas existem, para o teste dizer se algo foi visto.
+fn varrer_sem_nan(c: &Cenario, cam: &CameraVista, estado: &EstadoDaInferencia) -> usize {
+    let ctx = contexto(c, cam, None);
+    let mut com_captura = 0;
+    for ix in 0..24 {
+        for iy in 0..18 {
+            let cursor = (ix as f64 * L / 23.0, iy as f64 * A / 17.0);
+            if let Some(r) = capturar(&ctx, estado, cursor) {
+                assert!(
+                    r.ponto.iter().all(|v| v.is_finite()),
+                    "ponto finito em {cursor:?}: {:?}",
+                    r.ponto
+                );
+                assert!(
+                    r.ponto_objeto.is_finite(),
+                    "ponto do objeto finito em {cursor:?}"
+                );
+                com_captura += 1;
+            }
+            // A escolha do clique passa pela mesma geometria: não pode dar pânico nem ficar sem resposta.
+            let _ = escolher(&ctx, cursor);
+        }
+    }
+    com_captura
+}
+
+#[test]
+fn raio_paralelo_ao_eixo_com_trava_nao_da_nan() {
+    // Olho em cima do objeto, olhando para baixo: o raio do centro é paralelo ao eixo Z do objeto (a reta da trava).
+    let c = cenario(Transformacao::translacao(0.0, 0.0, 0.0));
+    let mut cam = camera_perspectiva();
+    cam.olho = [300.0, 300.0, 4000.0];
+    cam.alvo = [300.0, 300.0, 0.0];
+    let estado = EstadoDaInferencia {
+        ponto_inicial: Some([0.0, 0.0, 0.0]),
+        trava: Some(EixoMundo::Z),
+        referencia: Some([0.0, 0.0, 600.0]),
+    };
+    let com = varrer_sem_nan(&c, &cam, &estado);
+    assert!(com > 0, "a varredura pegou alguma captura: {com}");
+    // Com a câmera paralela olhando de cima, a reta do eixo Z é um ponto na tela: também não dá nada estranho.
+    let mut paralela = camera_paralela();
+    paralela.olho = [300.0, 300.0, 4000.0];
+    paralela.alvo = [300.0, 300.0, 0.0];
+    varrer_sem_nan(&c, &paralela, &estado);
+}
+
+#[test]
+fn objeto_atras_da_camera_nao_da_panico_nem_nan() {
+    // A câmera está no lado de +Y olhando para +Y: o objeto (y de 0 a 600) fica atrás dela.
+    let c = cenario(Transformacao::translacao(0.0, 0.0, 0.0));
+    let mut cam = camera_perspectiva();
+    cam.olho = [300.0, 2000.0, 300.0];
+    cam.alvo = [300.0, 3000.0, 300.0];
+    let estado = EstadoDaInferencia {
+        ponto_inicial: Some([0.0, 0.0, 0.0]),
+        trava: Some(EixoMundo::X),
+        referencia: None,
+    };
+    varrer_sem_nan(&c, &cam, &estado);
+    let mut paralela = camera_paralela();
+    paralela.olho = [300.0, 2000.0, 300.0];
+    paralela.alvo = [300.0, 3000.0, 300.0];
+    varrer_sem_nan(&c, &paralela, &estado);
+}
+
+#[test]
+fn olhar_rasante_nao_da_nan() {
+    // A câmera quase deitada: o olhar sai quase paralelo ao piso e aos eixos horizontais do objeto.
+    let c = cenario(Transformacao::translacao(0.0, 0.0, 0.0));
+    let mut cam = camera_perspectiva();
+    cam.olho = [300.0, -4000.0, 1.0];
+    cam.alvo = [300.0, 300.0, 0.5];
+    let estado = EstadoDaInferencia {
+        ponto_inicial: Some([0.0, 0.0, 0.0]),
+        trava: None,
+        referencia: Some([600.0, 0.0, 0.0]),
+    };
+    let com = varrer_sem_nan(&c, &cam, &estado);
+    assert!(com > 0, "a varredura pegou alguma captura: {com}");
+}

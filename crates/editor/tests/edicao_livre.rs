@@ -708,3 +708,98 @@ fn destaques_reusados_entre_quadros_iguais_e_refeitos_quando_muda_a_escolha_ou_a
     let d5 = s.destaques_livres();
     assert!(!Arc::ptr_eq(&d3, &d5), "a escolha mudou: a lista refaz");
 }
+
+#[test]
+fn inserir_modelo_livre_inserir_decoracao_e_importar_saem_do_modo() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.inserir_modelo_livre()
+        .expect("o segundo modelo livre entra");
+    assert_eq!(s.editando_livre(), None, "inserir modelo livre sai do modo");
+
+    entrar(&mut s, id);
+    s.importar_decoracao(
+        b"o tri\nv 0 0 0\nv 100 0 0\nv 0 100 0\nf 1 2 3\n",
+        "tri.obj",
+        &importador::recursos::SemRecursos,
+    )
+    .expect("o OBJ entra como decoração");
+    assert_eq!(s.editando_livre(), None, "importar sai do modo");
+}
+
+/// Catálogo mínimo para inserir um balcão sem ferragens: só os materiais que o pedido usa.
+fn catalogo_so_de_materiais() -> catalogo::CatalogoDaEmpresa {
+    use modelo::{Material, Medida, TipoMaterial};
+    let chapa = |codigo: &str, espessura_mm: i32| Material {
+        nome: codigo.into(),
+        codigo: codigo.into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Chapa {
+            espessura: Medida::de_decimos(espessura_mm * 10),
+            comprimento: Medida::de_decimos(27500),
+            largura: Medida::de_decimos(18500),
+            tem_veio: false,
+            refilo: Medida::ZERO,
+        },
+        cor: Some([200, 200, 200]),
+        textura: None,
+        aparencia: None,
+    };
+    let fita = Material {
+        nome: "Fita branca".into(),
+        codigo: "FITA-B".into(),
+        revisao: 1,
+        codigos_externos: Default::default(),
+        tipo: TipoMaterial::Fita {
+            largura: Medida::de_decimos(220),
+            espessura: Medida::de_um(450),
+            combina_com: None,
+        },
+        cor: None,
+        textura: None,
+        aparencia: None,
+    };
+    catalogo::CatalogoDaEmpresa {
+        materiais: vec![
+            chapa("MDF-B18", 18),
+            chapa("MDF-B06", 6),
+            chapa("MDF-M18", 18),
+            fita,
+        ],
+        ..catalogo::CatalogoDaEmpresa::default()
+    }
+}
+
+#[test]
+fn inserir_movel_sai_do_modo_de_edicao_do_modelo_livre() {
+    use editor::{PedidoDeInsercao, PontoDePartida};
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let pedido = PedidoDeInsercao {
+        partida: PontoDePartida::Balcao,
+        nome: None,
+        ambiente: None,
+        material_caixa: "MDF-B18".into(),
+        material_fundo: "MDF-B06".into(),
+        material_frente: "MDF-M18".into(),
+        fita_caixa: Some("FITA-B".into()),
+        fita_frente: Some("FITA-B".into()),
+        minifix: None,
+        cavilha: None,
+        parafuso: None,
+        suporte_prateleira: None,
+        dobradica: None,
+        puxador: None,
+        pistao: None,
+        corredica: None,
+        trilho: None,
+        ligacao: None,
+        ferragem_de_canto: None,
+        roldanas: None,
+        larguras: [None; 3],
+    };
+    s.inserir_movel_de_partida(&pedido, &catalogo_so_de_materiais())
+        .expect("o balcão entra");
+    assert_eq!(s.editando_livre(), None, "inserir móvel sai do modo");
+}

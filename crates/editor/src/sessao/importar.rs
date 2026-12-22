@@ -628,6 +628,7 @@ impl Sessao {
         });
         match &resultado {
             Ok(_) => {
+                self.sair_da_edicao_livre();
                 let nome = acervo.item(id).map_or(id, |i| i.nome.as_str());
                 self.mensagem = format!("Inserido do acervo: {nome} (decoração, base no piso)");
             }
@@ -707,9 +708,11 @@ impl Sessao {
             Ok(r) if r.chapas.is_empty() => {
                 self.mensagem = format!("Importado: {nome_arquivo}");
                 self.sair_da_edicao_do_movel();
+                self.sair_da_edicao_livre();
             }
             Ok(r) => {
                 self.sair_da_edicao_do_movel();
+                self.sair_da_edicao_livre();
                 self.mensagem = format!(
                     "Importado: {nome_arquivo} ({} {})",
                     r.chapas.len(),

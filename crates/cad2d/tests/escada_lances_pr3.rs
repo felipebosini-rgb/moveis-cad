@@ -394,3 +394,103 @@ fn reta_cortada_de_traves_sai_de_frente_com_a_largura_da_escada() {
     assert!(perto(x1 - x0, 1000.0), "largura da vista de frente: {}", x1 - x0);
     assert!(perto(z0, 0.0) && perto(z1, 2800.0), "z: {z0} a {z1}");
 }
+
+/// Largura em x de tudo o que a escada desenha no corte (camada AX-ESCADA).
+fn largura_no_corte(doc: &modelo::Documento2D) -> f64 {
+    let mut xs: Vec<f64> = Vec::new();
+    for e in doc.modelo.iter().filter(|e| e.comuns.camada == "AX-ESCADA") {
+        match &e.forma {
+            Forma2D::Polilinha(pl) => xs.extend(pl.vertices.iter().map(|v| v.x)),
+            Forma2D::Linha(l) => xs.extend([l.inicio.x, l.fim.x]),
+            _ => {}
+        }
+    }
+    if xs.is_empty() {
+        return 0.0;
+    }
+    let min = xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    max - min
+}
+
+/// Reta de 3000 mm com o centro na origem, girada `graus` em relação ao eixo do corte (o eixo X).
+fn reta_girada(graus: f64, comp: f64) -> CaminhoDaEscada {
+    let (sin, cos) = graus.to_radians().sin_cos();
+    let meia = comp / 2.0;
+    CaminhoDaEscada::Reta {
+        inicio: p(-cos * meia, -sin * meia),
+        fim: p(cos * meia, sin * meia),
+    }
+}
+
+/// IMP-1: a largura que o corte desenha para um lance de 3000 e 1000 de largura, com o ângulo de 0 a
+/// 90 graus em relação ao plano. Abaixo de 1/4 de avanço por piso (|cos| < 1/4) é a vista de frente,
+/// com `largura * |sen| + comprimento * |cos|`. Acima, o perfil, com o avanço `comprimento * |cos|`.
+/// No limiar (75 para 76 graus) a largura desenhada salta de cerca de 920 mm: o perfil não tem a largura
+/// da escada. É a troca de representação que a regra de 1/4 pede; fica registrado no relatório.
+#[test]
+fn lance_de_0_a_90_graus_desenha_perfil_ou_vista_de_frente_pela_projecao() {
+    let comp = 3000.0;
+    let largura = 1000.0;
+    let mut erros = Vec::new();
+    for graus in 0..=90 {
+        let graus = f64::from(graus);
+        let (projeto, terreo) = projeto_com_escada(reta_girada(graus, comp), 16, 2800.0);
+        let corte = gerar_corte(
+            &projeto,
+            Escopo::Nivel(Some(terreo)),
+            p(-5000.0, 0.0),
+            p(5000.0, 0.0),
+            Olhar::ParaEsquerda,
+            &ParametrosVista::default(),
+        );
+        let obtida = largura_no_corte(&corte.documento);
+        let c = graus.to_radians().cos().abs();
+        let s = graus.to_radians().sin().abs();
+        let esperada = if c < 0.25 {
+            largura * s + comp * c
+        } else {
+            comp * c
+        };
+        if (obtida - esperada).abs() > 1e-3 {
+            erros.push(format!("{graus} graus: {obtida:.4} em vez de {esperada:.4}"));
+        }
+    }
+    assert!(erros.is_empty(), "{}", erros.join("\n"));
+}
+
+/// IMP-1: lance quase perpendicular ao corte, com a ponta desviada 0,1, 1 e 10 mm (a linha de corte
+/// de 7 m marcada à mão). A largura desenhada tem de ser a da vista de frente, quase 1000 mm, e não
+/// pode sumir (o caso do relatório: 1 mm dava 0,36 mm).
+#[test]
+fn lance_quase_perpendicular_com_desvio_de_decimos_e_milimetros_mantem_a_largura() {
+    let largura = 1000.0;
+    for desvio in [0.1, 1.0, 10.0] {
+        let comp = (desvio * desvio + 3000.0 * 3000.0_f64).sqrt();
+        let caminho = CaminhoDaEscada::Reta {
+            inicio: p(0.0, -1500.0),
+            fim: p(desvio, 1500.0),
+        };
+        let (projeto, terreo) = projeto_com_escada(caminho, 16, 2800.0);
+        let corte = gerar_corte(
+            &projeto,
+            Escopo::Nivel(Some(terreo)),
+            p(-5000.0, 0.0),
+            p(5000.0, 0.0),
+            Olhar::ParaEsquerda,
+            &ParametrosVista::default(),
+        );
+        let obtida = largura_no_corte(&corte.documento);
+        let s = 3000.0 / comp;
+        let c = desvio / comp;
+        let esperada = largura * s + comp * c;
+        assert!(
+            (obtida - esperada).abs() < 1e-6,
+            "desvio {desvio} mm: {obtida} em vez de {esperada}"
+        );
+        assert!(
+            (obtida - largura).abs() <= desvio * 1.01 + 1e-6,
+            "desvio {desvio} mm: a largura saiu {obtida}, longe de {largura}"
+        );
+    }
+}

@@ -689,7 +689,6 @@ pub(crate) fn desenhar_obra_no_corte(
 
         // A: cada lance útil é projetado no plano, com a conta de lances (`resolver_escada`).
         let resolvida = resolver_escada(esc, n_saida.elevacao, n_chegada.elevacao);
-        let meia = esc.largura / 2.0;
         let t_do = |p: PontoPlanta| ((p.x - a.0) * ux + (p.y - a.1) * uy) / comp_ab;
         for (i, lance) in resolvida.lances.iter().enumerate() {
             let xl0 = h(t_do(lance.inicio));
@@ -698,7 +697,15 @@ pub(crate) fn desenhar_obra_no_corte(
             let ze = lance.z_chegada - elevacao_do_corte;
             let comp = lance.comprimento();
             let ind = i as u32;
-            if (xl1 - xl0).abs() > TOL {
+            if comp <= TOL {
+                continue;
+            }
+            // IMP-1: perfil ou vista de frente pela projeção. O avanço de cada piso no plano é
+            // `|xl1 - xl0| / n`, e o piso real é `comp / n`: abaixo de 1/4, o lance está quase
+            // perpendicular ao corte e sai de frente. Assim um desvio pequeno não apaga a largura.
+            let avanco = (xl1 - xl0).abs();
+            let de_frente = avanco < comp / 4.0;
+            if !de_frente {
                 // Lance que corre ao longo do corte: o perfil em degraus, com os pisos certos e o
                 // último espelho chegando em `ze`, sem piso depois dele.
                 let x_em = |s: f64| xl0 + (xl1 - xl0) * s;
@@ -727,15 +734,22 @@ pub(crate) fn desenhar_obra_no_corte(
                         c.polilinha(id_e, camadas::ESCADA, &pts, true);
                     }
                 }
-            } else if comp > TOL {
-                // Lance perpendicular ao plano: vista de frente, com a largura da escada e uma
+            } else {
+                // Lance quase perpendicular ao plano: vista de frente, com a largura projetada da escada
+                // (`largura * |sen|`) mais a do comprimento (`comp * |cos|`, que é `avanco`), e uma
                 // linha horizontal por espelho.
+                let (ul_x, ul_y) = (
+                    (lance.fim.x - lance.inicio.x) / comp,
+                    (lance.fim.y - lance.inicio.y) / comp,
+                );
+                let seno = cruz((ul_x, ul_y), (ux, uy)).abs();
+                let meia_vista = (esc.largura * seno + avanco) / 2.0;
                 let xc = (xl0 + xl1) / 2.0;
                 let pts = vec![
-                    (xc - meia, zb),
-                    (xc + meia, zb),
-                    (xc + meia, ze),
-                    (xc - meia, ze),
+                    (xc - meia_vista, zb),
+                    (xc + meia_vista, zb),
+                    (xc + meia_vista, ze),
+                    (xc - meia_vista, ze),
                 ];
                 let id_e = c.id(id.uuid(), "escada.corte", ind);
                 c.polilinha(id_e, camadas::ESCADA, &pts, true);
@@ -743,7 +757,12 @@ pub(crate) fn desenhar_obra_no_corte(
                     for k in 1..=lance.pisos + 1 {
                         let zk = (zb + f64::from(k) * resolvida.espelho).min(ze);
                         let id_l = c.id(id.uuid(), "escada.espelho", ind * 100 + k);
-                        c.linha(id_l, camadas::ESCADA, (xc - meia, zk), (xc + meia, zk));
+                        c.linha(
+                            id_l,
+                            camadas::ESCADA,
+                            (xc - meia_vista, zk),
+                            (xc + meia_vista, zk),
+                        );
                     }
                 }
             }

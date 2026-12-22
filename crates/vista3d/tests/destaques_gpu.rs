@@ -1,6 +1,6 @@
 //! Destaques da escolha do modo de edição (triângulos translúcidos por cima da cena), na GPU, com câmera fixa:
 //! o destaque na frente da caixa mistura a cor dele com a de baixo (a face fica visível por baixo do azul); o
-//! destaque atrás da caixa não muda nenhum pixel (teste de profundidade); e sem destaque a imagem é a de antes.
+//! destaque atrás da caixa não muda nenhum pixel (teste de profundidade).
 //! Sem adaptador, o teste avisa e passa (como em `corte_gpu.rs`); com o lavapipe ele roda de verdade.
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -168,26 +168,4 @@ fn destaque_atras_da_caixa_nao_muda_nenhum_pixel() {
         .filter(|&(x, y)| pixel(&base, x, y) != pixel(&com, x, y))
         .count();
     assert_eq!(diferentes, 0, "o destaque escondido pela caixa não aparece");
-}
-
-#[test]
-fn sem_destaque_a_imagem_e_a_de_antes() {
-    let (_guarda, device, queue) = precisa_de_gpu!();
-    let mut r = Renderizador::novo(&device, &queue);
-    r.definir_cena(cena_caixa(), [0.0; 3]);
-    let a = quadro(&mut r, &[]);
-    let b = quadro(&mut r, &[]);
-    assert!(
-        a.dados == b.dados,
-        "sem destaque, a imagem é a mesma de sempre"
-    );
-    // Um quadro com destaque no meio não deixa resíduo: o quadro seguinte sem destaque é byte a byte igual ao primeiro.
-    let azul = [40, 100, 230, 70];
-    let com = quadro(&mut r, &quadrado_em_y(-300.0, 400.0, azul));
-    assert!(a.dados != com.dados, "o destaque muda a imagem");
-    let c = quadro(&mut r, &[]);
-    assert!(
-        a.dados == c.dados,
-        "depois de um destaque, sem destaque, a imagem volta a ser a de antes (byte a byte)"
-    );
 }

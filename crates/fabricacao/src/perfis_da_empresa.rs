@@ -74,6 +74,11 @@ pub struct CatalogoDePerfis {
     problemas: Vec<ProblemaDePerfil>,
     /// Arquivo de cada perfil da empresa que existe (ou existiu) em disco, pela chave do nome.
     arquivos: BTreeMap<String, String>,
+    /// A memória tem mudança que o disco pode não ter: algo mudou, ou a última gravação falhou.
+    pendente: bool,
+    /// Arquivos que uma gravação que falhou no meio chegou a escrever. A próxima que der certo apaga os
+    /// que não servirem mais.
+    escritos: BTreeSet<String>,
 }
 
 impl Default for CatalogoDePerfis {
@@ -99,6 +104,8 @@ impl CatalogoDePerfis {
             empresa: Vec::new(),
             problemas: Vec::new(),
             arquivos: BTreeMap::new(),
+            pendente: false,
+            escritos: BTreeSet::new(),
         }
     }
 
@@ -188,6 +195,7 @@ impl CatalogoDePerfis {
         }
         perfil.identificacao.nome = nome;
         self.empresa.push(perfil.clone());
+        self.pendente = true;
         self.ordenar();
         Ok(perfil)
     }
@@ -205,6 +213,7 @@ impl CatalogoDePerfis {
                 let mut perfil = perfil;
                 perfil.identificacao.nome = nome;
                 self.empresa[i] = perfil.clone();
+                self.pendente = true;
                 self.ordenar();
                 Ok(perfil)
             }
@@ -217,33 +226,30 @@ impl CatalogoDePerfis {
     /// muda depois dela. Uma falha em qualquer ponto deixa os dois como estavam. Um arquivo da pasta que
     /// não é deste perfil nunca é sobrescrito.
     ///
-    /// Exceção: se uma gravação anterior falhou, o arquivo deste nome pode ser a única cópia de um perfil
-    /// que foi renomeado. Por isso, antes de trocar um arquivo que existe, os outros perfis da empresa que
-    /// o disco não tem são gravados. Se isso falhar, o arquivo não é trocado.
+    /// Se a memória tem mudança que não chegou ao disco (uma gravação anterior falhou), o arquivo deste nome
+    /// pode ser a única cópia de um perfil renomeado. Por isso, o catálogo inteiro é gravado antes, com
+    /// [`gravar_em`](Self::gravar_em); se isso falhar, o perfil não entra.
     pub fn incluir_e_gravar(
         &mut self,
         perfil: Perfil,
         pasta: &Path,
     ) -> Result<Perfil, ErroCatalogo> {
         let disco = |e: io::Error| ErroCatalogo::Disco(e.to_string());
-        let mut novo = self.clone();
-        let perfil = novo.salvar(perfil)?;
-        let k = chave(&perfil.identificacao.nome);
+        // Numa cópia: um perfil recusado não chega ao disco, e o catálogo só muda no fim.
+        let perfil = self.clone().salvar(perfil)?;
+        if self.pendente {
+            self.gravar_em(pasta)?;
+        }
         fs::create_dir_all(pasta).map_err(disco)?;
-        // O arquivo que já foi deste nome é o dele, mesmo se a remoção não chegou ao disco: outro ao lado
-        // faria o velho voltar na próxima abertura.
+        let k = chave(&perfil.identificacao.nome);
         let arquivo = match self.arquivos.get(&k) {
-            Some(ja_tem) => {
-                let ja_tem = ja_tem.clone();
-                self.gravar_os_que_faltam(&k, pasta).map_err(disco)?;
-                novo.arquivos = self.arquivos.clone();
-                ja_tem
-            }
+            Some(ja_tem) => ja_tem.clone(),
             None => Self::arquivo_livre(pasta, &perfil.identificacao.nome).map_err(disco)?,
         };
         Self::gravar_arquivo(pasta, &arquivo, &perfil).map_err(disco)?;
-        novo.arquivos.insert(k, arquivo);
-        *self = novo;
+        let perfil = self.salvar(perfil)?;
+        self.arquivos.insert(k, arquivo);
+        self.pendente = false;
         Ok(perfil)
     }
 
@@ -261,52 +267,6 @@ impl CatalogoDePerfis {
         escrever().inspect_err(|_| {
             let _ = fs::remove_file(&temporario);
         })
-    }
-
-    /// Grava os perfis da empresa, menos o da chave `fora`, que o disco não tem como estão aqui. Primeiro os
-    /// sem arquivo, que vão para um nome livre: o arquivo de outro pode ser a única cópia deles.
-    fn gravar_os_que_faltam(&mut self, fora: &str, pasta: &Path) -> io::Result<()> {
-        let (com_arquivo, sem_arquivo): (Vec<&Perfil>, Vec<&Perfil>) = self
-            .empresa
-            .iter()
-            .filter(|p| chave(&p.identificacao.nome) != fora)
-            .partition(|p| self.arquivos.contains_key(&chave(&p.identificacao.nome)));
-        let mut arquivos = self.arquivos.clone();
-        for perfil in sem_arquivo.into_iter().chain(com_arquivo) {
-            let nome = &perfil.identificacao.nome;
-            let arquivo = match arquivos.get(&chave(nome)) {
-                Some(a) => a.clone(),
-                None => match Self::arquivo_com_o_nome(pasta, nome)? {
-                    Some(a) => a,
-                    None => Self::arquivo_livre(pasta, nome)?,
-                },
-            };
-            if Self::ler_perfil(&pasta.join(&arquivo)).as_ref() != Ok(perfil) {
-                Self::gravar_arquivo(pasta, &arquivo, perfil)?;
-            }
-            arquivos.insert(chave(nome), arquivo);
-        }
-        self.arquivos = arquivos;
-        Ok(())
-    }
-
-    /// O arquivo da pasta que já guarda um perfil com este nome: uma gravação que falhou no meio pode ter
-    /// deixado um que o catálogo não conhece, e um segundo com o mesmo nome seria recusado ao reabrir.
-    fn arquivo_com_o_nome(pasta: &Path, nome: &str) -> io::Result<Option<String>> {
-        let mut achados: Vec<String> = Vec::new();
-        for entrada in fs::read_dir(pasta)? {
-            let Ok(arquivo) = entrada?.file_name().into_string() else {
-                continue;
-            };
-            if eh_json(&arquivo)
-                && Self::ler_perfil(&pasta.join(&arquivo))
-                    .is_ok_and(|p| chave(&p.identificacao.nome) == chave(nome))
-            {
-                achados.push(arquivo);
-            }
-        }
-        // Ao reabrir, vale o primeiro em ordem de nome.
-        Ok(achados.into_iter().min())
     }
 
     /// O primeiro `<nome saneado>.json`, `-2`, `-3`... que não existe na pasta, sem distinguir
@@ -352,6 +312,7 @@ impl CatalogoDePerfis {
         let mut perfil = perfil;
         perfil.identificacao.nome = nome;
         self.empresa[antigo] = perfil.clone();
+        self.pendente = true;
         self.ordenar();
         Ok(perfil)
     }
@@ -364,6 +325,7 @@ impl CatalogoDePerfis {
         match self.indice_da_empresa(nome) {
             Some(i) => {
                 self.empresa.remove(i);
+                self.pendente = true;
                 Ok(())
             }
             None => Err(ErroCatalogo::Inexistente(nome.to_owned())),
@@ -442,6 +404,7 @@ impl CatalogoDePerfis {
     /// problema ganha `-2`, `-3`...
     pub fn gravar_em(&mut self, pasta: &Path) -> Result<(), ErroCatalogo> {
         let disco = |e: io::Error| ErroCatalogo::Disco(e.to_string());
+        self.pendente = true;
         fs::create_dir_all(pasta).map_err(disco)?;
         let mut usados: BTreeSet<String> = self
             .problemas
@@ -472,18 +435,21 @@ impl CatalogoDePerfis {
                 && antigo.to_lowercase() == arquivo.to_lowercase()
             {
                 match fs::rename(pasta.join(antigo), pasta.join(&arquivo)) {
-                    Ok(()) => {}
+                    Ok(()) => {
+                        self.escritos.insert(arquivo.clone());
+                    }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                     Err(e) => return Err(disco(e)),
                 }
             }
             Self::gravar_arquivo(pasta, &arquivo, perfil).map_err(disco)?;
+            self.escritos.insert(arquivo.clone());
             novos.insert(chave(&perfil.identificacao.nome), arquivo);
         }
         // Compara sem caixa de propósito: onde o sistema não diferencia maiúsculas, `A.json` e
         // `a.json` são o mesmo arquivo, e apagar um apagaria o que acabou de ser gravado.
         let mantidos: BTreeSet<String> = novos.values().map(|a| a.to_lowercase()).collect();
-        for antigo in self.arquivos.values() {
+        for antigo in self.arquivos.values().chain(&self.escritos) {
             if !mantidos.contains(&antigo.to_lowercase()) {
                 match fs::remove_file(pasta.join(antigo)) {
                     Ok(()) => {}
@@ -493,6 +459,8 @@ impl CatalogoDePerfis {
             }
         }
         self.arquivos = novos;
+        self.escritos.clear();
+        self.pendente = false;
         Ok(())
     }
 }
@@ -1043,6 +1011,109 @@ mod testes {
         let lido = CatalogoDePerfis::carregar_de(&pasta);
         assert_eq!(lido.empresa(), [nova, velha]);
         assert!(lido.problemas().is_empty(), "{:?}", lido.problemas());
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    fn da_empresa(nome: &str, casas: u8) -> Perfil {
+        let mut p = perfis_de_fabrica().remove(0);
+        p.identificacao.nome = nome.to_owned();
+        p.medidas.casas_decimais = casas;
+        p
+    }
+
+    fn arquivos_da(pasta: &Path) -> Vec<String> {
+        let mut nomes: Vec<String> = fs::read_dir(pasta)
+            .expect("lê")
+            .map(|e| e.expect("e").file_name().into_string().expect("nome"))
+            .collect();
+        nomes.sort();
+        nomes
+    }
+
+    /// Catálogo com "A" e "B" novos em que a gravação falhou depois de escrever "A".
+    fn gravacao_que_parou_no_meio(pasta: &Path) -> CatalogoDePerfis {
+        let mut c = CatalogoDePerfis::novo();
+        c.salvar(da_empresa("A", 1)).expect("a");
+        c.salvar(da_empresa("B", 1)).expect("b");
+        let no_lugar = pasta.join("B.json.tmp");
+        fs::create_dir_all(&no_lugar).expect("no lugar do temporário");
+        assert!(c.gravar_em(pasta).is_err());
+        fs::remove_dir(&no_lugar).expect("o disco volta");
+        assert_eq!(arquivos_da(pasta), ["A.json"]);
+        c
+    }
+
+    #[test]
+    fn incluir_nao_escreve_por_cima_de_arquivo_com_problema() {
+        let pasta = pasta_de_teste("incluir-problema");
+        fs::create_dir_all(&pasta).expect("pasta");
+        let repetido = da_empresa("Serra", 2).para_json();
+        for (arquivo, texto) in [
+            ("A.json", da_empresa("Serra", 1).para_json()),
+            ("Router.json", da_empresa("Router", 3).para_json()),
+            ("Z.json", repetido.clone()),
+        ] {
+            fs::write(pasta.join(arquivo), texto).expect("escreve");
+        }
+        let mut c = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(c.problemas()[0].arquivo, "Z.json");
+        c.remover("Serra").expect("remove");
+        c.gravar_em(&pasta).expect("grava");
+        // "Router" vira "Serra" só na memória, e entra outro "Router".
+        c.substituir("Router", da_empresa("Serra", 3))
+            .expect("renomeia");
+        c.incluir_e_gravar(da_empresa("Router", 0), &pasta)
+            .expect("grava");
+        assert_eq!(
+            fs::read_to_string(pasta.join("Z.json")).expect("lê"),
+            repetido
+        );
+        assert_eq!(arquivos_da(&pasta), ["Router.json", "Serra.json", "Z.json"]);
+        assert_eq!(CatalogoDePerfis::carregar_de(&pasta), c);
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn incluir_sem_pendencia_nao_desfaz_a_edicao_de_outra_janela() {
+        let pasta = pasta_de_teste("incluir-outra-janela");
+        let mut c = CatalogoDePerfis::novo();
+        for nome in ["Router", "Serra"] {
+            c.incluir_e_gravar(da_empresa(nome, 1), &pasta)
+                .expect("grava");
+        }
+        let mut outra_janela = CatalogoDePerfis::carregar_de(&pasta);
+        outra_janela.salvar(da_empresa("Serra", 3)).expect("edita");
+        outra_janela.gravar_em(&pasta).expect("grava");
+        c.incluir_e_gravar(da_empresa("Router", 0), &pasta)
+            .expect("grava");
+        assert_eq!(
+            CatalogoDePerfis::carregar_de(&pasta).empresa(),
+            [da_empresa("Router", 0), da_empresa("Serra", 3)]
+        );
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn incluir_depois_de_gravacao_que_parou_no_meio_nao_cria_segundo_arquivo() {
+        let pasta = pasta_de_teste("incluir-meio");
+        let mut c = gravacao_que_parou_no_meio(&pasta);
+        c.incluir_e_gravar(da_empresa("A", 3), &pasta)
+            .expect("grava");
+        assert_eq!(arquivos_da(&pasta), ["A.json", "B.json"]);
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(lido.empresa(), [da_empresa("A", 3), da_empresa("B", 1)]);
+        assert_eq!(lido, c);
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn removido_depois_de_gravacao_que_parou_no_meio_nao_volta() {
+        let pasta = pasta_de_teste("gravar-meio");
+        let mut c = gravacao_que_parou_no_meio(&pasta);
+        c.remover("A").expect("remove");
+        c.gravar_em(&pasta).expect("grava");
+        assert_eq!(arquivos_da(&pasta), ["B.json"]);
+        assert_eq!(CatalogoDePerfis::carregar_de(&pasta), c);
         let _ = fs::remove_dir_all(&pasta);
     }
 }

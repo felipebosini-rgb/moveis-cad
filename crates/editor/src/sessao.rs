@@ -2078,7 +2078,9 @@ impl Sessao {
         if self.ferramenta == Ferramenta::Selecionar {
             let alvo = self.objeto_do_id(id);
             if let Some(ReferenciaObjeto::ModeloLivre { objeto }) = alvo {
-                let _ = self.entrar_na_edicao_livre(objeto);
+                if let Err(erro) = self.entrar_na_edicao_livre(objeto) {
+                    self.definir_mensagem(erro.to_string());
+                }
                 return;
             }
             self.selecao.duplo_clique(alvo);

@@ -99,7 +99,8 @@ fn marcar(app: &Janela, sessao: &mut Sessao) {
     app.set_livre_marca_visivel(true);
 }
 
-/// Enter com o modelo livre selecionado (e a linha de comando vazia) abre o modo. `true` se abriu.
+/// Enter com o modelo livre selecionado (e a linha de comando vazia) abre o modo. `true` se foi tratado aqui: abriu,
+/// ou não abriu e a mensagem diz por quê.
 pub fn entrar_pelo_enter(sessao: &mut Sessao) -> bool {
     let unico = {
         let mut itens = sessao.selecao().itens();
@@ -109,7 +110,13 @@ pub fn entrar_pelo_enter(sessao: &mut Sessao) -> bool {
         }
     };
     match unico {
-        Some(id) => sessao.entrar_na_edicao_livre(id).is_ok(),
+        Some(id) => match sessao.entrar_na_edicao_livre(id) {
+            Ok(()) => true,
+            Err(erro) => {
+                sessao.definir_mensagem(erro.to_string());
+                true
+            }
+        },
         None => false,
     }
 }

@@ -105,13 +105,13 @@ fn registro_v6() -> Registro {
 fn exemplo_v6_abre_e_e_igual_ao_esperado() {
     let texto = ler("projeto-v6.json");
     let lido = projeto_de_json_v6(&texto);
-    assert_eq!(lido, exemplo_v6());
+    assert_igual_com_folga(&lido, &exemplo_v6());
     assert_eq!(lido.meta().versao_formato, VERSAO_FORMATO);
 
     // A estrutura gravada hoje é a mesma do arquivo (independente de espaços).
     let gravado_hoje = serde_json::to_value(exemplo_v6()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
-    assert_eq!(gravado_hoje, projeto_v6_para_v16(do_arquivo));
+    assert_json_com_folga(&gravado_hoje, &projeto_v6_para_v16(do_arquivo));
 
     // O que a versão traz: um móvel com dois trechos e a chave com `trecho` 1.
     assert!(

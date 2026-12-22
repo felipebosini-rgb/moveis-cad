@@ -116,7 +116,7 @@ fn objeto_so_aparece_no_json_quando_existe() {
         comum::projeto_v3_para_v16(serde_json::from_str(&ler("projeto-v3.json")).unwrap());
     let mut de_hoje = serde_json::to_value(exemplo_completo()).unwrap();
     comum::sem_o_que_a_v5_acrescenta(&mut de_hoje);
-    assert_eq!(de_hoje, do_arquivo);
+    comum::assert_json_com_folga(&de_hoje, &do_arquivo);
 }
 
 #[test]

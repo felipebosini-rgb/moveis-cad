@@ -50,14 +50,14 @@ fn exemplo_v4_abre_pela_conversao_e_e_igual_ao_esperado() {
     let v: serde_json::Value = serde_json::from_str(&texto).unwrap();
     assert_eq!(v["meta"]["versao_formato"], 4);
     let lido: Projeto = projeto_de_json_v4(&texto);
-    assert_eq!(lido, exemplo_v4());
+    assert_igual_com_folga(&lido, &exemplo_v4());
     assert_eq!(lido.meta().versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.vistas().len(), 4);
     assert_eq!(lido.pranchas().len(), 2);
     // A estrutura gravada hoje é a do arquivo, fora o número da versão (independente de espaços).
     let mut gravado_hoje = serde_json::to_value(exemplo_v5()).unwrap();
     sem_o_que_a_v5_acrescenta(&mut gravado_hoje);
-    assert_eq!(gravado_hoje, projeto_v4_para_v16(v));
+    assert_json_com_folga(&gravado_hoje, &projeto_v4_para_v16(v));
 }
 
 /// O modelo só lê a versão atual: o JSON da versão 4, sem a conversão do pacote `arquivo`, é

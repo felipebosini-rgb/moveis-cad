@@ -34,7 +34,7 @@ fn ler(nome: &str) -> String {
 fn exemplo_v5_abre_e_e_igual_ao_esperado() {
     let texto = ler("projeto-v5.json");
     let lido = projeto_de_json_v5(&texto);
-    assert_eq!(lido, exemplo_v5());
+    assert_igual_com_folga(&lido, &exemplo_v5());
     assert_eq!(lido.meta().versao_formato, VERSAO_FORMATO);
     assert_eq!(lido.vistas().len(), 4);
     assert_eq!(lido.pranchas().len(), 2);
@@ -43,7 +43,7 @@ fn exemplo_v5_abre_e_e_igual_ao_esperado() {
     let gravado_hoje = serde_json::to_value(exemplo_v5()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
     let do_arquivo = projeto_v5_para_v16(do_arquivo);
-    assert_eq!(gravado_hoje, do_arquivo);
+    assert_json_com_folga(&gravado_hoje, &do_arquivo);
 }
 
 /// A folga de encaixe (F9) é da v5: o arquivo que não a tem abre com o
@@ -78,18 +78,21 @@ fn padrao_sem_a_folga_de_encaixe_abre_com_5_mm() {
 fn registro_v5_abre_e_e_igual_ao_esperado() {
     let texto = ler("registro-v5.json");
     let lido = registro_de_json_v5(&texto);
-    assert_eq!(lido, registro_completo());
+    assert_igual_com_folga(&lido, &registro_completo());
     let gravado_hoje = serde_json::to_value(registro_completo()).unwrap();
     let do_arquivo: serde_json::Value = serde_json::from_str(&texto).unwrap();
     let do_arquivo = registro_v5_para_v16(do_arquivo);
-    assert_eq!(gravado_hoje, do_arquivo);
+    assert_json_com_folga(&gravado_hoje, &do_arquivo);
 
-    // O registro lido se aplica ao exemplo completo (o antes dele tem de conferir; o exemplo da
-    // versão 5 inteiro tem também os dados gerais das pranchas) e o inverso volta.
+    // O registro se aplica ao exemplo completo (o antes dele tem de conferir; o exemplo da
+    // versão 5 inteiro tem também os dados gerais das pranchas) e o inverso volta. É o registro
+    // calculado, igual ao lido acima: o exemplo também é calculado, e o antes do registro lido pode
+    // ter 1 ulp de diferença no Windows (seno e cosseno), o que o `aplicar` recusa.
+    let registro = registro_completo();
     let mut p = exemplo_completo();
-    p.aplicar(&lido).unwrap();
+    p.aplicar(&registro).unwrap();
     assert_ne!(p, exemplo_completo());
-    p.aplicar(&lido.inverso()).unwrap();
+    p.aplicar(&registro.inverso()).unwrap();
     assert_eq!(p, exemplo_completo());
 }
 
@@ -280,7 +283,7 @@ fn conferir<T: Serialize + std::fmt::Debug>(
 #[test]
 fn chamada_e_variante_acrescentada_sem_mudar_o_exemplo_v5() {
     let lido = projeto_de_json_v5(&ler("projeto-v5.json"));
-    assert_eq!(lido, exemplo_v5());
+    assert_igual_com_folga(&lido, &exemplo_v5());
     assert!(!ler("projeto-v5.json").contains("chamada"));
 
     let mut c = Chamada::default();

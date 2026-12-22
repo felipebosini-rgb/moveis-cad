@@ -6,7 +6,7 @@
 
 mod comum;
 
-use comum::simulador_de_revisao::{defeitos, erros, exige_limpo, provar};
+use comum::simulador_de_revisao::{defeitos, erros, exige_limpo, exige_limpo_com_celula, provar};
 use comum::{mm, projeto_de_pecas_com_usinagens, projeto_de_uma_peca};
 use fabricacao::maquina::{ConfigCorte, EixoDaMesa, SentidoDoCorte};
 use fabricacao::perfil::{ConfigNesting, SobraSaiEm};
@@ -107,22 +107,6 @@ fn nmov(t: &Trajetorias) -> usize {
         .flat_map(|c| &c.operacoes)
         .map(|o| o.movimentos.len())
         .sum()
-}
-
-/// Ou sai limpa, ou é recusada com `FB021`: nunca sai com defeito calado.
-fn limpo_ou_fb021(nome: &str, pr: &Projeto, p: &Perfil) {
-    let t = trajetorias_do_projeto(pr, p);
-    if t.chapas.is_empty() {
-        assert!(
-            erros(&t).iter().any(|e| e.starts_with("FB021")),
-            "{nome}: recusou sem o FB021: {:?}",
-            erros(&t)
-        );
-    } else {
-        let achados = provar(nome, pr, p, 0.25);
-        let d = defeitos(&achados, p.usinagem.alivio_de_canto.is_some());
-        assert!(d.is_empty(), "{nome}: o simulador acusou {d:#?}");
-    }
 }
 
 /// A trajetória é recusada, e a recusa traz o código dado.
@@ -253,6 +237,29 @@ fn helice_do_furo_segue_o_sentido_do_cadastro() {
         });
         exige_limpo(&format!("hélice com {sentido:?}"), &pr, &p);
     }
+}
+
+#[test]
+fn helice_do_furo_conferida_com_grade_de_0_1_mm() {
+    // Furos de 12,5, 20 e 35 com fresa de 12 numa peça pequena (130 x 80), com grade de 0,1 mm: a
+    // hélice de cada um desce com o avanço de entrada e o simulador não acusa nada.
+    let pr = uma(
+        vec![
+            furo(25.0, 40.0, 12.5, 12.0, false),
+            furo(60.0, 40.0, 20.0, 12.0, false),
+            furo(105.0, 40.0, 35.0, 12.0, false),
+        ],
+        130.0,
+        80.0,
+        18.0,
+    );
+    let p = com(perfil(), |p| ferr(p, 4).diametro = mm(12.0));
+    exige_limpo_com_celula(
+        "hélice de 12,5, 20 e 35 com fresa de 12, grade de 0,1",
+        &pr,
+        &p,
+        0.1,
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -428,15 +435,27 @@ fn alivio_nao_passa_do_vertice_do_chanfro_arredondado_e_trapezio_largo() {
         ]
     };
     let p = com_alivio(perfil());
-    let mut casos = vec![
+    // Entalhe de borda trapezoidal de topo 4 (o "entalhe de topo 4" de rev4.rs), na borda de cima de
+    // uma chapa de 400 x 200: a boca de 60 mm na borda, o topo de 4 mm a 100 mm dentro. Tem de sair.
+    let entalhe_de_topo_4 = vec![
+        (100.0, 200.0),
+        (160.0, 200.0),
+        (132.0, 100.0),
+        (128.0, 100.0),
+    ];
+    let casos = [
         ("chanfro de 2", chanfro),
         ("arredondado de 2,5", arredondado),
+        ("entalhe de borda trapezoidal de topo 4", entalhe_de_topo_4),
     ];
-    for topo in [4.0, 2.0, 1.0] {
-        casos.push(("trapézio de 100 mm de altura", trapezio(topo)));
-    }
     for (nome, c) in casos {
         let pr = uma(vec![recorte(&c)], 400.0, 200.0, 18.0);
+        let t = trajetorias_do_projeto(&pr, &p);
+        assert!(
+            !t.chapas.is_empty(),
+            "{nome}: a trajetória não saiu: {:?}",
+            erros(&t)
+        );
         let achados = provar(nome, &pr, &p, 0.25);
         let cortou_fora: Vec<&String> = achados
             .keys()
@@ -444,16 +463,36 @@ fn alivio_nao_passa_do_vertice_do_chanfro_arredondado_e_trapezio_largo() {
             .collect();
         assert!(
             cortou_fora.is_empty(),
-            "{nome} (topo {:?}): o alívio passou do desenho: {cortou_fora:?}",
-            c.get(2)
+            "{nome}: o alívio passou do desenho: {cortou_fora:?}"
         );
     }
     // Topo de 5 mm sob fresa de 8: o gargalo não deixa a fresa entrar, então a recusa (FB021) é a
     // saída certa. O rebaixo do entalhe de fundo 6 deixa sobra e vai para o teste de área (B2).
-    limpo_ou_fb021(
+    recusa(
         "rebaixo trapézio de topo 5 com alívio",
         &uma(vec![rebaixo(&trapezio(5.0), 6.0)], 400.0, 200.0, 18.0),
         &p,
+        "FB021",
+    );
+}
+
+#[test]
+fn entalhe_de_borda_de_topo_4_com_alivio_sai_sem_resto_no_bico() {
+    // Defeito achado na terceira rodada: o entalhe de topo 4 sai (teste acima), mas com o alívio
+    // ligado o simulador acusa resto no bico, de 92 pontos, porque o topo de 4 mm é mais estreito que
+    // a fresa de 6. Ou o bico sai limpo, ou a recusa é FB021. Este teste fica vermelho até a
+    // correção do programa; o simulador não foi afrouxado.
+    let entalhe_de_topo_4 = vec![
+        (100.0, 200.0),
+        (160.0, 200.0),
+        (132.0, 100.0),
+        (128.0, 100.0),
+    ];
+    let pr = uma(vec![recorte(&entalhe_de_topo_4)], 400.0, 200.0, 18.0);
+    exige_limpo(
+        "entalhe de borda de topo 4 com alívio",
+        &pr,
+        &com_alivio(perfil()),
     );
 }
 
@@ -506,12 +545,12 @@ fn entalhe_em_t_com_boca_de_5_mm_e_recusado() {
 
 #[test]
 fn recorte_interno_de_6_mm_com_fresa_de_6_e_fenda_de_5_9_recusada() {
-    // Fenda de 6 mm sai com a fresa de 6 (ou sai limpa, ou recusada: o raio da fresa é exato). A de
-    // 5,9 mm é mais estreita que a fresa e tem de ser recusada com FB021. A de 6,02 mm sai limpa.
+    // As fendas de 6 e de 6,02 mm saem limpas com a fresa de 6 (o raio é exato na de 6). A de 5,9 mm
+    // é mais estreita que a fresa e tem de ser recusada com FB021.
     for (largura, o_que) in [(6.0, "6"), (6.02, "6,02")] {
         let fenda = ret(100.0, 50.0, 100.0, largura);
         let pr = uma(vec![recorte(&fenda)], 400.0, 200.0, 18.0);
-        limpo_ou_fb021(&format!("recorte interno de {o_que} mm"), &pr, &perfil());
+        exige_limpo(&format!("recorte interno de {o_que} mm"), &pr, &perfil());
     }
     let fina = ret(100.0, 50.0, 100.0, 5.9);
     recusa(
@@ -542,9 +581,9 @@ fn rebaixo_em_l_com_paredes_largas_sai_limpo() {
 }
 
 #[test]
-fn trapezios_de_topo_4_2_1_com_alivio_saem_limpos_ou_fb021() {
-    // A prova da B2 era o recorte de trapézio com topo de 4, 2 e 1 mm, fresa de 6, zero erros. Agora
-    // ou sai limpo (sem sobra), ou é recusado com FB021: o gargalo do topo não cabe a fresa.
+fn trapezios_de_topo_4_2_1_em_rebaixo_com_fresa_de_8_sao_recusados_com_fb021() {
+    // Rebaixo de trapézio com alívio ligado, fresa de 8 (a do rebaixo no cadastro de teste). Em todos,
+    // o topo de 4, 2 ou 1 mm é mais estreito que a fresa: o gargalo não cabe, e a recusa é FB021.
     let p = com_alivio(perfil());
     for topo in [4.0, 2.0, 1.0] {
         let trapezio = vec![
@@ -553,10 +592,11 @@ fn trapezios_de_topo_4_2_1_com_alivio_saem_limpos_ou_fb021() {
             (130.0 + topo / 2.0, 150.0),
             (130.0 - topo / 2.0, 150.0),
         ];
-        limpo_ou_fb021(
+        recusa(
             &format!("rebaixo trapézio de topo {topo} com alívio"),
             &uma(vec![rebaixo(&trapezio, 6.0)], 400.0, 200.0, 18.0),
             &p,
+            "FB021",
         );
     }
 }
@@ -701,33 +741,106 @@ impl Gerador {
     }
 }
 
-#[test]
-fn amostra_de_sementes_fixas_sai_limpa_ou_fb021() {
-    // Amostra pequena da revisão, com sementes fixas: cada peça tem um rebaixo ou um recorte
-    // retangular, e fresa, passo, rampa e alívio sorteados. Cada uma sai limpa, ou é recusada com
-    // FB021. Nada pode sair com defeito no simulador.
-    for semente in 1..=6u64 {
-        let mut g = Gerador(semente.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let espessura = g.escolhe(&[6.0, 15.0, 18.0]);
-        let (comp, larg) = (g.entre(120.0, 260.0), g.entre(100.0, 180.0));
-        let (x0, y0) = (g.entre(15.0, 30.0), g.entre(15.0, 30.0));
-        let (w, h) = (g.entre(30.0, comp - 60.0), g.entre(30.0, larg - 60.0));
-        let retangulo = ret(x0, y0, w, h);
-        let usinagem = if g.proximo() < 0.5 {
-            rebaixo(&retangulo, g.escolhe(&[2.0, 4.0, 6.0]))
+/// Uma peça da amostra: entalhe de borda, corte inclinado, rasgo aberto de borda a borda e fita nas
+/// bordas. Os sorteios vêm de `rev4.rs` (entalhes de borda, trapézio de boca larga, lateral inclinada)
+/// e de `rev3.rs` (rasgo aberto, fita nas bordas e faixa de borda). Devolve as usinagens e as fitas
+/// (`[c1, c2, l1, l2]`).
+fn peca_da_amostra(g: &mut Gerador, c: f64, l: f64, esp: f64) -> (Vec<Usinagem>, [bool; 4]) {
+    let mut us = vec![];
+    if g.proximo() < 0.6 {
+        // Entalhe na borda de baixo: faixa reta ou trapézio de boca larga, de 30 a 90 mm de boca.
+        let k = g.entre(30.0, 90.0);
+        let x0 = g.entre(15.0, c - k - 15.0);
+        let m = g.escolhe(&[20.0, 30.0, 50.0, 70.0]);
+        let entalhe = if g.proximo() < 0.5 {
+            ret(x0, 0.0, k, m)
         } else {
-            recorte(&retangulo)
+            vec![(x0, 0.0), (x0 + k, 0.0), (x0 + k - 10.0, m), (x0 + 10.0, m)]
         };
+        us.push(recorte(&entalhe));
+    }
+    if g.proximo() < 0.5 {
+        // Corte inclinado no canto de cima e da direita, como a lateral inclinada de `rev4.rs`.
+        let (a, b) = (g.entre(60.0, 0.4 * c), g.entre(60.0, 0.4 * l));
+        us.push(recorte(&[(c - a, l), (c, l - b), (c, l)]));
+    }
+    if g.proximo() < 0.6 {
+        // Rasgo aberto de borda a borda, no meio da peça (`rev3.rs`). Largura menor que a fresa é recusa.
+        let (largura, prof) = (g.escolhe(&[6.0, 8.0, 10.0, 12.0]), g.entre(2.0, esp - 2.0));
+        us.push(rasgo((0.0, l / 2.0), (c, l / 2.0), largura, prof));
+    }
+    let fitas = [0; 4].map(|_| g.proximo() < 0.3);
+    (us, fitas)
+}
+
+#[test]
+fn amostra_de_sementes_fixas_tem_projetos_que_saem_e_nenhum_defeito_nos_que_saem() {
+    // Amostra com sementes fixas: cada projeto tem de duas a quatro peças com entalhe de borda, corte
+    // inclinado, fita e rasgo aberto, e espessura, fresa, rampa, passo, sentido, peça pequena, pele e
+    // alívio sorteados. Cada projeto sai, ou é recusado com um código FB (contado abaixo). Nos que
+    // saem não pode haver defeito no simulador, com grade de 0,5 mm (a do fuzz de `rev3.rs`, para
+    // caber no tempo do teste em debug).
+    const SEMENTES: u64 = 20;
+    // Medido com as sementes fixas: 16 de 20 saem; as 4 recusas são FB021 (rasgo de 6 mm com a única
+    // fresa de uso rasgo de 8 mm, que não entra), e nenhum dos 16 que saem tem defeito.
+    const MINIMO_QUE_SAEM: usize = 16;
+    let mut saiu = 0;
+    let mut recusados: Vec<String> = vec![];
+    let mut defeitos_achados: Vec<String> = vec![];
+    for semente in 1..=SEMENTES {
+        let mut g = Gerador(semente.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let esp = g.escolhe(&[15.0, 18.0]);
+        let (c, l) = (g.entre(300.0, 450.0), g.entre(200.0, 350.0));
+        let n = 2 + (g.proximo() * 3.0) as usize;
+        let (mut pecas, mut fitas) = (vec![], vec![]);
+        for _ in 0..n {
+            let (us, f) = peca_da_amostra(&mut g, c, l, esp);
+            pecas.push(us);
+            fitas.push(f);
+        }
+        let pr = com_bordas(projeto_de_pecas_com_usinagens(pecas, c, l, esp), &fitas);
         let mut p = perfil();
-        ferr(&mut p, 5).diametro = mm(g.escolhe(&[6.0, 8.0, 10.0]));
-        corte(&mut p).comprimento_da_rampa = mm(g.escolhe(&[5.0, 20.0, 50.0]));
-        corte(&mut p).passo_lateral = g.escolhe(&[20u8, 25, 50]);
-        if g.proximo() < 0.5 {
+        ferr(&mut p, 5).diametro = mm(g.escolhe(&[6.0, 8.0]));
+        let alivio = g.proximo() < 0.35;
+        if alivio {
             p.usinagem.alivio_de_canto = Some(mm(6.0));
         }
-        let pr = uma(vec![usinagem], comp, larg, espessura);
-        limpo_ou_fb021(&format!("amostra semente {semente}"), &pr, &p);
+        let cfg = corte(&mut p);
+        cfg.comprimento_da_rampa = mm(g.escolhe(&[5.0, 20.0, 50.0]));
+        cfg.passo_lateral = g.escolhe(&[20u8, 40, 50]);
+        cfg.sentido = g.escolhe(&[SentidoDoCorte::Concordante, SentidoDoCorte::Discordante]);
+        cfg.area_da_peca_pequena = g.escolhe(&[0, 60]);
+        cfg.pele = mm(g.escolhe(&[0.0, 1.5]));
+        let t = trajetorias_do_projeto(&pr, &p);
+        if t.chapas.is_empty() {
+            let codigo = erros(&t)
+                .first()
+                .and_then(|e| e.split(' ').next().map(str::to_string))
+                .unwrap_or_default();
+            assert!(
+                codigo.starts_with("FB"),
+                "semente {semente}: recusado sem código FB: {:?}",
+                erros(&t)
+            );
+            let motivo: String = erros(&t).join(" | ").chars().take(160).collect();
+            recusados.push(format!("semente {semente}: {motivo}"));
+        } else {
+            saiu += 1;
+            let achados = provar(&format!("amostra semente {semente}"), &pr, &p, 0.5);
+            for d in defeitos(&achados, alivio) {
+                defeitos_achados.push(format!("semente {semente}: {d}"));
+            }
+        }
     }
+    println!("amostra: {saiu} de {SEMENTES} projetos saíram; recusados: {recusados:?}");
+    assert!(
+        defeitos_achados.is_empty(),
+        "projetos que saíram com defeito: {defeitos_achados:#?}"
+    );
+    assert!(
+        saiu >= MINIMO_QUE_SAEM,
+        "{saiu} de {SEMENTES} projetos saíram, abaixo do mínimo de {MINIMO_QUE_SAEM}; recusados: {recusados:#?}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

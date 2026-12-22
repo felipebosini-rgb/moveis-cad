@@ -458,7 +458,11 @@ export component Janela inherits Window {
         Rectangle {
             height: 56px;
             background: Paleta.petroleo;
+            // M12: com `x` fixo, esta linha não entra no tamanho do cabeçalho. Sem isso, o
+            // `if root.width` do botão "Enviar para fábrica" fecha um laço com a largura da janela.
+            // A posição é a mesma de antes (0).
             HorizontalLayout {
+                x: 0px;
                 padding-left: 16px;
                 padding-right: 16px;
                 spacing: 16px;

@@ -109,13 +109,15 @@ fn nmov(t: &Trajetorias) -> usize {
 }
 
 /// Defeitos que o simulador acusa. Tolerado: o resíduo previsto pela fórmula do canto (sem alívio),
-/// e o arco de raio diferente do da fresa (só informação).
+/// o arco de raio diferente do da fresa (só informação), e o "osso" do alívio: o canto de um vértice
+/// agudo pede que a fresa de raio `r` avance até `0,42 r` para dentro da peça vizinha (é o alívio).
 fn defeitos(achados: &BTreeMap<String, (usize, String)>, alivio: bool) -> Vec<String> {
     achados
         .iter()
         .filter(|(k, _)| {
             let previsto = k.contains("(esperado)")
                 || k.contains("(info)")
+                || k.contains("alivio (osso)")
                 || (!alivio && k.contains("resto no canto do entalhe"));
             !previsto
         })
@@ -395,4 +397,91 @@ fn pele_que_nao_e_menor_que_a_chapa_sai_sem_pele_com_fb020() {
         );
         exige_limpo(&format!("chapa de 3 com pele {pele}"), &pr, &p);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// B3 e B4: o alívio de canto só vai ao vértice real do desenho, e nunca sobre a borda da peça
+// (nem fora dela, na ponta de rasgo aberto que a fresa passa).
+// ---------------------------------------------------------------------------------------------
+
+fn com_alivio(mut p: Perfil) -> Perfil {
+    p.usinagem.alivio_de_canto = Some(mm(6.0));
+    p
+}
+
+#[test]
+fn alivio_no_rasgo_aberto_nao_corta_a_peca_vizinha() {
+    // Rasgo de 13 de ponta a ponta numa peça e peças vizinhas sem rasgo, fresa do rasgo de 8, 10 e 12,
+    // alívio ligado. A revisão achou a fresa de 12 entrando 1,76 mm na vizinha.
+    let com_rasgo = || vec![rasgo((0.0, 50.0), (300.0, 50.0), 13.0, 8.0)];
+    let pr = pecas(vec![
+        vec![],
+        com_rasgo(),
+        vec![],
+        com_rasgo(),
+        vec![],
+        com_rasgo(),
+        vec![],
+    ]);
+    for d in [8.0, 10.0, 12.0] {
+        let p = com_alivio(com(perfil(), |p| ferr(p, 5).diametro = mm(d)));
+        exige_limpo(&format!("rasgo aberto com fresa {d}, vizinhas"), &pr, &p);
+    }
+}
+
+#[test]
+fn alivio_nao_passa_do_vertice_do_chanfro_arredondado_e_trapezio_largo() {
+    // Provas da revisão (B4): o alívio ia ao vértice virtual de um canto que o desenho não tem, e a
+    // fresa cortava a peça pronta (7,1 mm além do topo de 4 mm; canto chanfrado ou arredondado cortado
+    // até o canto vivo). Com o vértice real como única referência, nenhum corte passa do desenho. A
+    // sobra que fica no canto (fresa maior que o detalhe) é do teste de área (B2), não deste.
+    let chanfro = vec![
+        (100.0, 50.0),
+        (200.0, 50.0),
+        (200.0, 148.0),
+        (198.0, 150.0),
+        (100.0, 150.0),
+    ];
+    let mut arredondado = vec![(100.0, 50.0), (200.0, 50.0)];
+    for k in 0..=8 {
+        let a = f64::from(k) * std::f64::consts::FRAC_PI_2 / 8.0;
+        arredondado.push((197.5 + 2.5 * a.cos(), 147.5 + 2.5 * a.sin()));
+    }
+    arredondado.push((100.0, 150.0));
+    let trapezio = |topo: f64| {
+        vec![
+            (100.0, 50.0),
+            (160.0, 50.0),
+            (130.0 + topo / 2.0, 150.0),
+            (130.0 - topo / 2.0, 150.0),
+        ]
+    };
+    let p = com_alivio(perfil());
+    let mut casos = vec![
+        ("chanfro de 2", chanfro),
+        ("arredondado de 2,5", arredondado),
+    ];
+    for topo in [4.0, 2.0, 1.0] {
+        casos.push(("trapézio de 100 mm de altura", trapezio(topo)));
+    }
+    for (nome, c) in casos {
+        let pr = uma(vec![recorte(&c)], 400.0, 200.0, 18.0);
+        let achados = provar(nome, &pr, &p, 0.25);
+        let cortou_fora: Vec<&String> = achados
+            .keys()
+            .filter(|k| k.contains("CORTE NA PECA PRONTA"))
+            .collect();
+        assert!(
+            cortou_fora.is_empty(),
+            "{nome} (topo {:?}): o alívio passou do desenho: {cortou_fora:?}",
+            c.get(2)
+        );
+    }
+    // Topo de 5 mm sob fresa de 8: o gargalo não deixa a fresa entrar, então a recusa (FB019) é a
+    // saída certa. O rebaixo do entalhe de fundo 6 deixa sobra e vai para o teste de área (B2).
+    limpo_ou_fb019(
+        "rebaixo trapézio de topo 5 com alívio",
+        &uma(vec![rebaixo(&trapezio(5.0), 6.0)], 400.0, 200.0, 18.0),
+        &p,
+    );
 }

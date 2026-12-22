@@ -259,11 +259,24 @@ fn unitario((x, y): Ponto) -> Option<Ponto> {
     (n > 1e-9).then(|| (x / n, y / n))
 }
 
+/// Distância (mm) para dizer que o vértice do alívio é um vértice real do desenho (5 µm).
+const TOLERANCIA_DO_VERTICE_MM: f64 = 0.005;
+
 /// Alívio de canto: em cada canto vivo do caminho (dois retos seguidos que se desviam), que a fresa
 /// redonda não alcança, a fresa vai pela bissetriz até tocar o vértice do desenho e volta. `distancia`
 /// (mm) é a da parede ao caminho, e `raio` o da fresa: o vértice fica a `distancia / cos(φ/2)` do
 /// canto, com `φ` o desvio do caminho nele, e a volta é esse trecho menos o raio.
-pub(crate) fn com_alivio_de_canto(laco: &Laco, distancia: f64, raio: f64) -> Laco {
+///
+/// Só há alívio quando esse vértice é um vértice real do desenho (`reais`, em mm, fora da borda da
+/// peça): um canto do caminho que não corresponde a vértice nenhum (o vértice virtual de um trecho
+/// curto que o offset engole) não recebe alívio, porque a fresa cortaria material que o desenho
+/// mantém.
+pub(crate) fn com_alivio_de_canto(
+    laco: &Laco,
+    distancia: f64,
+    raio: f64,
+    reais: &[Ponto],
+) -> Laco {
     let n = laco.trechos.len();
     let mut trechos = Vec::with_capacity(3 * n);
     for i in 0..n {
@@ -293,7 +306,18 @@ pub(crate) fn com_alivio_de_canto(laco: &Laco, distancia: f64, raio: f64) -> Lac
             continue;
         }
         // O vértice do desenho fica do lado de fora da curva: `u1 - u2` aponta para ele.
-        let volta = distancia / (phi / 2.0).cos() - raio;
+        let ate_o_vertice = distancia / (phi / 2.0).cos();
+        let vertice = (
+            c.0 + bissetriz.0 * ate_o_vertice,
+            c.1 + bissetriz.1 * ate_o_vertice,
+        );
+        let e_real = reais.iter().any(|v| {
+            (v.0 - vertice.0).hypot(v.1 - vertice.1) <= TOLERANCIA_DO_VERTICE_MM
+        });
+        if !e_real {
+            continue;
+        }
+        let volta = ate_o_vertice - raio;
         if volta <= 1e-6 {
             continue;
         }

@@ -46,16 +46,16 @@ pub(crate) fn voltas(
     raio: f64,
     passo: f64,
     horario: bool,
-    alivio: bool,
+    alivio: Option<&[Ponto]>,
 ) -> Vec<Laco> {
     for parede in [raio, raio - TOLERANCIA_MM] {
         let mut por_nivel = niveis(area, parede, passo, horario);
         if por_nivel.is_empty() {
             continue;
         }
-        if alivio {
+        if let Some(reais) = alivio {
             for laco in &mut por_nivel[0] {
-                *laco = contorno::com_alivio_de_canto(laco, parede, raio);
+                *laco = contorno::com_alivio_de_canto(laco, parede, raio, reais);
             }
         }
         return por_nivel.into_iter().rev().flatten().collect();
@@ -316,6 +316,15 @@ fn para_fora_da_borda(a: Ponto, b: Ponto, borda: (f64, f64, f64, f64)) -> Option
     None
 }
 
+/// Os pontos que não estão sobre a borda `retangulo` (vértices reais de uma área que não é da borda).
+pub(crate) fn fora_da_borda(pontos: &[Ponto], retangulo: &[Ponto]) -> Vec<Ponto> {
+    pontos
+        .iter()
+        .copied()
+        .filter(|p| !recorte::toca_a_borda(&[*p], retangulo))
+        .collect()
+}
+
 /// Caixa (x0, y0, x1, y1) de um conjunto de pontos.
 fn caixa(pontos: &[Ponto]) -> (f64, f64, f64, f64) {
     pontos.iter().fold(
@@ -431,7 +440,11 @@ pub(crate) fn operacao(
             perda - cantos
         )));
     }
-    let voltas = voltas(&pl, raio, passo(ctx, f), v.horario, ctx.alivio_de_canto);
+    // Vértices reais do desenho: os da área pedida, fora da borda. Os da extensão (além da borda)
+    // não são do desenho, e o alívio não vai a eles.
+    let reais = fora_da_borda(v.area, v.retangulo);
+    let alivio = ctx.alivio_de_canto.then_some(reais.as_slice());
+    let voltas = voltas(&pl, raio, passo(ctx, f), v.horario, alivio);
     if voltas.is_empty() {
         return Err(geometria(format!(
             "a fresa de {} mm é maior que a área a varrer",

@@ -609,7 +609,9 @@ fn contorno_da_peca(
         geometria("o contorno da peça não sai como uma peça só com a fresa do cadastro".to_owned())
     })?;
     let laco = if ctx.alivio_de_canto {
-        contorno::com_alivio_de_canto(&laco, raio, raio)
+        let vertices: Vec<Ponto> = linha.vertex_data.iter().map(|v| (v.x, v.y)).collect();
+        let reais = varredura::fora_da_borda(&vertices, &retangulo);
+        contorno::com_alivio_de_canto(&laco, raio, raio, &reais)
     } else {
         laco
     };
@@ -713,7 +715,7 @@ fn contorno_da_peca(
                     )
                 })?;
         let caminho = if ctx.alivio_de_canto {
-            contorno::com_alivio_de_canto(&caminho, raio, raio)
+            contorno::com_alivio_de_canto(&caminho, raio, raio, interno)
         } else {
             caminho
         };

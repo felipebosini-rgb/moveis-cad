@@ -28,6 +28,16 @@ export global DecoracaoUi {
     callback por-luminaria();
     // Apaga o modelo livre selecionado, num passo de desfazer.
     callback apagar();
+    // Verdadeiro quando o objeto selecionado é um modelo livre: abre o modo de edição dele (como o duplo clique).
+    in property <bool> pode-editar-livre: false;
+    callback editar-livre();
+    // Modo de edição do modelo livre aberto: o painel mostra o que está escolhido e as medidas (escolha-linhas, uma
+    // por linha, "rótulo: valor"), e a dica do que fazer, no lugar dos campos de posição e dos botões de giro, Editar
+    // e Apagar. Os textos vêm de `edicao_livre_ui.rs`.
+    in property <bool> em-edicao-livre: false;
+    in property <string> escolha-titulo;
+    in property <[string]> escolha-linhas;
+    in property <string> escolha-dica;
 }
 
 component CampoDaDecoracao inherits VerticalLayout {
@@ -72,7 +82,7 @@ component CampoDaDecoracao inherits VerticalLayout {
 
 export component PainelDaDecoracao inherits VerticalLayout {
     spacing: 10px;
-    GridLayout {
+    if !DecoracaoUi.em-edicao-livre: GridLayout {
         spacing: 10px;
         Row {
             CampoDaDecoracao { campo: 0; rotulo: "X (mm)"; origem: DecoracaoUi.x; }
@@ -83,7 +93,32 @@ export component PainelDaDecoracao inherits VerticalLayout {
             CampoDaDecoracao { campo: 3; rotulo: "Giro (°)"; origem: DecoracaoUi.giro; }
         }
     }
-    HorizontalLayout {
+    if DecoracaoUi.em-edicao-livre: VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: DecoracaoUi.escolha-titulo;
+            font-family: Paleta.sans;
+            font-size: 15px;
+            font-weight: 600;
+            color: Paleta.petroleo;
+            wrap: word-wrap;
+        }
+        for linha in DecoracaoUi.escolha-linhas: Text {
+            text: linha;
+            font-family: Paleta.mono;
+            font-size: 14px;
+            color: Paleta.texto;
+            wrap: word-wrap;
+        }
+        Text {
+            text: DecoracaoUi.escolha-dica;
+            font-family: Paleta.sans;
+            font-size: 12px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+    }
+    if !DecoracaoUi.em-edicao-livre: HorizontalLayout {
         spacing: 8px;
         Botao {
             texto: "−90°";
@@ -92,6 +127,10 @@ export component PainelDaDecoracao inherits VerticalLayout {
         Botao {
             texto: "+90°";
             clicado => { DecoracaoUi.girar(90); }
+        }
+        if DecoracaoUi.pode-editar-livre: Botao {
+            texto: "Editar";
+            clicado => { DecoracaoUi.editar-livre(); }
         }
         if DecoracaoUi.pode-apagar: Botao {
             texto: "Apagar";

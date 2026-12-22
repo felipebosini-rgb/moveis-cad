@@ -751,6 +751,7 @@ fn maquete_silhueta_so_entre_grupos_e_anotacao_continua_por_cima() {
             modo: maquete(VarianteMaquete::Colorida),
             fundo: FUNDO_MAQUETE,
             anotacoes: &[anotacao],
+            destaques: &[],
             ..Default::default()
         },
         w,

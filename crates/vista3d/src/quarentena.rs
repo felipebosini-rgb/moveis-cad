@@ -121,6 +121,13 @@ pub fn linhas_da_caixa_tracejada(cantos: &[V3; 8], cor: [u8; 4]) -> Vec<Linha3d>
     linhas
 }
 
+/// Uma linha tracejada de `a` até `b` (os mesmos traços das arestas da caixa tracejada).
+pub fn linha_tracejada(a: V3, b: V3, cor: [u8; 4]) -> Vec<Linha3d> {
+    let mut linhas = Vec::new();
+    adicionar_aresta_tracejada(a, b, cor, &mut linhas);
+    linhas
+}
+
 /// Testa interseção de um raio da câmera contra as caixas de quarentena, retornando a referência
 /// da caixa mais próxima atingida (`t >= 0`).
 pub fn acertar_caixa_de_quarentena(

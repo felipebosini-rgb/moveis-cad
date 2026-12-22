@@ -1,0 +1,1211 @@
+//! Modo de edição do modelo livre (PR 2A): entrar por dentro de um modelo livre, escolher faces, arestas e
+//! pontas, marcar medidas e sair. **Nada muda a geometria nesta etapa**: o desenho é da 2B e o puxar, da 2C.
+//!
+//! **Entrada.** Duplo clique num modelo livre com a ferramenta Selecionar (`duplo_clique`). Entrar, escolher e
+//! sair não passam pelo histórico e não mudam a versão do projeto.
+//!
+//! **Escolha.** Um clique escolhe o alvo sob o cursor (ponta, aresta ou face; ver `escolha.rs`). Dois cliques
+//! seguidos levam também o que está ligado a ele; três, o que o núcleo liga. Ctrl soma, Shift alterna, Ctrl+Shift
+//! tira. Uma caixa de seleção (`selecionar_caixa_na_edicao`) escolhe pela regra de `selecao.rs`: da esquerda para a
+//! direita, o que está inteiro dentro; da direita para a esquerda, o que toca.
+//!
+//! **Medidas.** A fita dentro do modo usa a inferência (`inferencia.rs`): o primeiro clique marca o ponto inicial,
+//! o segundo fecha a medida. A caixa de medidas do rodapé aceita um valor digitado, aplicado na direção travada
+//! (setas) ou na direção do cursor.
+//!
+//! **Esc em camadas.** Trava de eixo; medida em andamento; a fita; a escolha; e por fim sai do modo.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use modelo::{Id, ObjetoLivre, Transformacao};
+use modelo_livre::{AlvoRef, AlvosLivres, DVec3, de_geometria};
+use vista3d::matematica::{V3, cruz, distancia, dot, escalar, normalizar, somar, subtrair};
+use vista3d::{CameraVista, CenaVista, PlanoDeCorte, ReferenciaObjeto};
+
+use super::{Ferramenta, Sessao};
+use crate::caixa_de_medidas::{CaixaDeMedidas, ErroCaixa};
+use crate::escolha::{self, Escolha};
+use crate::fita::{EixoMundo, ErroFita, Medicao};
+use crate::inferencia::{self, Captura, Contexto, EstadoDaInferencia};
+use crate::mouse::Modificadores;
+use crate::painel_da_escolha::resumo_da_escolha;
+use crate::selecao::{Item, ModoSelecao, Retangulo};
+
+/// Cor da caixa tracejada do objeto em edição (cinza-azulado escuro: não briga com o azul da escolha nem com o
+/// laranja do contorno de "selecionado").
+const COR_CAIXA_DA_EDICAO: [u8; 4] = [40, 60, 80, 255];
+
+/// Por que o modo de edição não abriu.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ErroEdicaoLivre {
+    /// O modelo livre não está no projeto.
+    Inexistente,
+    /// A geometria não abre: não há o que editar. O motivo vai junto.
+    NaoAbre(String),
+}
+
+impl std::fmt::Display for ErroEdicaoLivre {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ErroEdicaoLivre::Inexistente => write!(f, "o modelo livre não está no projeto"),
+            ErroEdicaoLivre::NaoAbre(motivo) => {
+                write!(f, "o modelo livre não abre para editar: {motivo}")
+            }
+        }
+    }
+}
+
+/// O estado do modo de edição, guardado pela sessão enquanto o modo está aberto.
+#[derive(Debug)]
+pub(crate) struct EdicaoLivre {
+    pub(crate) objeto: Id<ObjetoLivre>,
+    /// O que está escolhido (faces, arestas, pontas, peças).
+    pub(crate) escolhidos: BTreeSet<AlvoRef>,
+    /// Trava de eixo, ponto inicial da medida e ponto de referência.
+    pub(crate) inferencia: EstadoDaInferencia,
+    /// O valor digitado no rodapé, à espera do Enter.
+    pub(crate) caixa: CaixaDeMedidas,
+    /// A captura sob o cursor no último movimento (as marcas desenhadas no cursor).
+    pub(crate) captura: Option<Captura>,
+    /// Onde o cursor está (pixels), no último movimento. A captura se refaz a partir dele quando a vista ou a medida
+    /// muda (ver `garantir_captura`).
+    pub(crate) cursor: Option<(f64, f64)>,
+    /// Com que vista, posição e medida a captura foi feita.
+    chave_da_captura: Option<ChaveDaCaptura>,
+    /// A escolha quando começou a sequência de cliques (o simples que abre uma). Duplo e triplo com Shift ou Ctrl
+    /// aplicam o grupo sobre ela, não sobre o que o primeiro clique deixou (I9).
+    base_da_sequencia: BTreeSet<AlvoRef>,
+    /// Os destaques da escolha, guardados entre quadros (ver `destaques_livres`).
+    destaques: Option<CacheDosDestaques>,
+}
+
+/// O que a captura depende, fora o cursor: a câmera, o corte, a posição do objeto, a vista, a geometria (os alvos) e
+/// a medida em andamento (trava e ponto inicial). Se algo disso muda, a captura guardada não vale mais.
+#[derive(Debug)]
+struct ChaveDaCaptura {
+    ferramenta: Ferramenta,
+    camera: CameraVista,
+    corte: Option<PlanoDeCorte>,
+    transformacao: Transformacao,
+    viewport: (f64, f64),
+    alvos: Arc<AlvosLivres>,
+    trava: Option<EixoMundo>,
+    ponto_inicial: Option<V3>,
+}
+
+impl ChaveDaCaptura {
+    fn de(ferramenta: Ferramenta, pecas: &Pecas, estado: &EstadoDaInferencia) -> Self {
+        ChaveDaCaptura {
+            ferramenta,
+            camera: pecas.camera,
+            corte: pecas.corte,
+            transformacao: pecas.transformacao,
+            viewport: pecas.viewport,
+            alvos: Arc::clone(&pecas.alvos),
+            trava: estado.trava,
+            ponto_inicial: estado.ponto_inicial,
+        }
+    }
+}
+
+impl PartialEq for ChaveDaCaptura {
+    fn eq(&self, outra: &Self) -> bool {
+        self.ferramenta == outra.ferramenta
+            && self.camera == outra.camera
+            && self.corte == outra.corte
+            && self.transformacao == outra.transformacao
+            && self.viewport == outra.viewport
+            && Arc::ptr_eq(&self.alvos, &outra.alvos)
+            && self.trava == outra.trava
+            && self.ponto_inicial == outra.ponto_inicial
+    }
+}
+
+/// Os destaques do modo, com a chave que diz quando eles valem: a escolha, a câmera, o corte, a posição do objeto,
+/// a vista e a geometria (os alvos). Qualquer uma dessas mudanças refaz a lista; o resto do tempo ela é reusada.
+#[derive(Debug)]
+struct CacheDosDestaques {
+    camera: CameraVista,
+    corte: Option<PlanoDeCorte>,
+    transformacao: Transformacao,
+    viewport: (f64, f64),
+    escala: f64,
+    escolhidos: BTreeSet<AlvoRef>,
+    alvos: Arc<AlvosLivres>,
+    lista: Arc<Vec<vista3d::Destaque3d>>,
+}
+
+impl EdicaoLivre {
+    fn nova(objeto: Id<ObjetoLivre>) -> Self {
+        EdicaoLivre {
+            objeto,
+            escolhidos: BTreeSet::new(),
+            inferencia: EstadoDaInferencia::default(),
+            caixa: CaixaDeMedidas::default(),
+            captura: None,
+            cursor: None,
+            chave_da_captura: None,
+            base_da_sequencia: BTreeSet::new(),
+            destaques: None,
+        }
+    }
+}
+
+/// O que o modo precisa da vista para olhar o cursor: a cena (o objeto em edição e os outros), a câmera, os alvos
+/// do objeto, a posição dele no mundo e a vista. Tudo em posse própria: quem usa não empresta a sessão.
+pub(crate) struct Pecas {
+    cena: Arc<CenaVista>,
+    camera: CameraVista,
+    alvos: Arc<AlvosLivres>,
+    transformacao: Transformacao,
+    id_cena: u32,
+    corte: Option<PlanoDeCorte>,
+    viewport: (f64, f64),
+    escala: f64,
+    /// Altura do piso do ambiente do objeto, em mm (a cota do nível), não a base do objeto (M2).
+    piso_mm: f64,
+}
+
+impl Pecas {
+    pub(crate) fn contexto(&self) -> Contexto<'_> {
+        Contexto {
+            cena: &self.cena,
+            camera: &self.camera,
+            largura: self.viewport.0,
+            altura: self.viewport.1,
+            corte: self.corte,
+            id_do_objeto: self.id_cena,
+            alvos: &self.alvos,
+            transformacao: self.transformacao,
+            piso_mm: self.piso_mm,
+            escala: self.escala,
+        }
+    }
+}
+
+fn dentro(p: (f64, f64), r: &Retangulo) -> bool {
+    p.0 >= r.x0 && p.0 <= r.x1 && p.1 >= r.y0 && p.1 <= r.y1
+}
+
+/// Os dois segmentos se cruzam (contando o toque nas pontas).
+fn segmentos_se_cruzam(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
+    fn orient(p: (f64, f64), q: (f64, f64), r: (f64, f64)) -> f64 {
+        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+    }
+    fn no_meio(p: (f64, f64), q: (f64, f64), r: (f64, f64)) -> bool {
+        r.0 >= p.0.min(q.0) && r.0 <= p.0.max(q.0) && r.1 >= p.1.min(q.1) && r.1 <= p.1.max(q.1)
+    }
+    let (o1, o2) = (orient(a, b, c), orient(a, b, d));
+    let (o3, o4) = (orient(c, d, a), orient(c, d, b));
+    if ((o1 > 0.0 && o2 < 0.0) || (o1 < 0.0 && o2 > 0.0))
+        && ((o3 > 0.0 && o4 < 0.0) || (o3 < 0.0 && o4 > 0.0))
+    {
+        return true;
+    }
+    (o1 == 0.0 && no_meio(a, b, c))
+        || (o2 == 0.0 && no_meio(a, b, d))
+        || (o3 == 0.0 && no_meio(c, d, a))
+        || (o4 == 0.0 && no_meio(c, d, b))
+}
+
+/// Ponto dentro de um polígono (regra do raio), em pixels.
+fn dentro_do_poligono(p: (f64, f64), poly: &[(f64, f64)]) -> bool {
+    let mut dentro = false;
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+            dentro = !dentro;
+        }
+    }
+    dentro
+}
+
+/// O polígono (triângulo ou face) toca o retângulo: algum vértice dentro, alguma aresta cruza o retângulo, ou o
+/// retângulo está dentro do polígono.
+fn poligono_toca(poly: &[(f64, f64)], r: &Retangulo) -> bool {
+    if poly.iter().any(|p| dentro(*p, r)) {
+        return true;
+    }
+    let cantos = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        for k in 0..4 {
+            if segmentos_se_cruzam(a, b, cantos[k], cantos[(k + 1) % 4]) {
+                return true;
+            }
+        }
+    }
+    dentro_do_poligono(cantos[0], poly)
+}
+
+/// Um segmento toca o retângulo: uma das pontas dentro, ou cruza um dos quatro lados.
+fn segmento_toca(a: (f64, f64), b: (f64, f64), r: &Retangulo) -> bool {
+    if dentro(a, r) || dentro(b, r) {
+        return true;
+    }
+    let cantos = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
+    (0..4).any(|k| segmentos_se_cruzam(a, b, cantos[k], cantos[(k + 1) % 4]))
+}
+
+/// O ponto projetado (pixels e profundidade em -1..1) cai dentro da vista de `w` por `h` e entre os planos.
+pub(crate) fn no_quadro((x, y, z): (f64, f64, f64), w: f64, h: f64) -> bool {
+    (0.0..=w).contains(&x) && (0.0..=h).contains(&y) && (-1.0..=1.0).contains(&z)
+}
+
+fn plano_fica(corte: &Option<PlanoDeCorte>, p: V3) -> bool {
+    corte.as_ref().is_none_or(|c| c.fica(p))
+}
+
+/// O sentido, na tela, em que o cursor está do ponto inicial ao longo do eixo travado: `1.0` se o cursor fica do lado da
+/// direção do eixo (projetada na tela), `-1.0` do lado oposto. `None` quando não há sentido que se possa dizer: o eixo
+/// aponta para a câmera (a projeção dele some), o cursor está sobre o ponto inicial, ou está exatamente sobre a reta
+/// perpendicular. Nunca chuta: quem chama avisa.
+fn sentido_do_eixo_na_tela(pecas: &Pecas, inicio: V3, dir: V3, cursor: (f64, f64)) -> Option<f64> {
+    let (w, h) = pecas.viewport;
+    let a = pecas.camera.projetar(inicio, w, h)?;
+    let b = pecas
+        .camera
+        .projetar(somar(inicio, escalar(dir, 1.0)), w, h)?;
+    let v = (b.0 - a.0, b.1 - a.1);
+    let c = (cursor.0 - a.0, cursor.1 - a.1);
+    let (tam_v, tam_c) = (v.0.hypot(v.1), c.0.hypot(c.1));
+    if tam_v < 1e-6 || tam_c < 1e-6 {
+        return None;
+    }
+    let produto = v.0 * c.0 + v.1 * c.1;
+    if produto.abs() <= 1e-9 * tam_v * tam_c {
+        return None;
+    }
+    Some(produto.signum())
+}
+
+/// Os triângulos (mm, no mundo) do que fica do lado do corte: o que o corte retira some, e o triângulo que ele corta
+/// fica só com a parte que resta (a mesma conta de `corte.rs`).
+fn partes_que_ficam(tri: [V3; 3], corte: &Option<PlanoDeCorte>) -> Vec<[V3; 3]> {
+    match corte {
+        Some(c) => vista3d::corte::recortar_triangulo_pelo_corte(tri, c),
+        None => vec![tri],
+    }
+}
+
+/// O segmento (mm, no mundo) do lado que fica do corte. Cortado, vai só até o plano. `None` se nada fica.
+fn segmento_do_lado_que_fica(a: V3, b: V3, corte: &Option<PlanoDeCorte>) -> Option<(V3, V3)> {
+    let Some(c) = corte else {
+        return Some((a, b));
+    };
+    let (da, db) = (c.distancia(a), c.distancia(b));
+    let no_corte = |f: f64| somar(a, escalar(subtrair(b, a), f));
+    match (da >= 0.0, db >= 0.0) {
+        (true, true) => Some((a, b)),
+        (false, false) => None,
+        (true, false) => Some((a, no_corte(da / (da - db)))),
+        (false, true) => Some((no_corte(da / (da - db)), b)),
+    }
+}
+
+/// A lista de destaques de uma escolha (ver `destaques_livres`). Cada alvo sai pelo id, em busca binária (`AlvosLivres`
+/// mantém as listas ordenadas por id): o custo cresce com a escolha, não com o modelo inteiro.
+fn montar_destaques(pecas: &Pecas, escolhidos: &BTreeSet<AlvoRef>) -> Vec<vista3d::Destaque3d> {
+    let t = pecas.transformacao;
+    let (w, h) = pecas.viewport;
+    let camera = &pecas.camera;
+    let fica = |p: V3| plano_fica(&pecas.corte, p);
+    // A matriz da câmera sai uma vez: projetar pelo método refaria a matriz a cada ponto.
+    let m = camera.matriz_visao_projecao(w / h);
+    let projeta = |p: V3| vista3d::projetar_com(&m, p, w, h).map(|(x, y, _)| (x, y));
+    let mut out = Vec::new();
+    let azul_face = [40, 100, 230, 70];
+    let azul_forte = [30, 100, 255, 255];
+    // Quantos pixels cabem em 1 mm perto de `p`, na direção `dir` (para o tamanho de uma faixa de n px).
+    let px_por_mm = |p: V3, dir: V3| -> Option<f64> {
+        let a = projeta(p)?;
+        let b = projeta(somar(p, dir))?;
+        let d = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        (d > 1e-9).then_some(d)
+    };
+    for alvo in escolhidos.iter().copied() {
+        match alvo {
+            AlvoRef::Face(id) | AlvoRef::Instancia(id) => {
+                let triangulos = match alvo {
+                    AlvoRef::Face(_) => pecas.alvos.face(id).map(|f| &f.triangulos),
+                    _ => pecas.alvos.instancia(id).map(|i| &i.triangulos),
+                };
+                let Some(triangulos) = triangulos else {
+                    continue;
+                };
+                for tri in triangulos {
+                    let tri_mundo = tri.map(|q| inferencia::mundo_de_metros(&t, q));
+                    for v in partes_que_ficam(tri_mundo, &pecas.corte) {
+                        // A normal do próprio triângulo, no mundo: a face (ou a peça) sai um pouco do lado da câmera,
+                        // para o destaque vencer a profundidade dela.
+                        let n = normalizar(cruz(subtrair(v[1], v[0]), subtrair(v[2], v[0])));
+                        let centro = escalar(somar(somar(v[0], v[1]), v[2]), 1.0 / 3.0);
+                        let lado = if dot(n, subtrair(camera.olho, centro)) >= 0.0 {
+                            0.5
+                        } else {
+                            -0.5
+                        };
+                        let off = escalar(n, lado);
+                        out.push(vista3d::Destaque3d {
+                            a: somar(v[0], off),
+                            b: somar(v[1], off),
+                            c: somar(v[2], off),
+                            cor: azul_face,
+                        });
+                    }
+                }
+            }
+            AlvoRef::Aresta(id) => {
+                let Some(a) = pecas.alvos.aresta(id) else {
+                    continue;
+                };
+                let (ma, mb) = (
+                    inferencia::mundo_de_metros(&t, a.a),
+                    inferencia::mundo_de_metros(&t, a.b),
+                );
+                let Some((pa, pb)) = segmento_do_lado_que_fica(ma, mb, &pecas.corte) else {
+                    continue;
+                };
+                let meio = escalar(somar(pa, pb), 0.5);
+                let dir_aresta = normalizar(subtrair(pb, pa));
+                let vista = normalizar(subtrair(camera.olho, meio));
+                let lateral = normalizar(cruz(dir_aresta, vista));
+                // A meia largura sai em cada ponta (a perspectiva muda o tamanho de 1 mm de uma ponta para a outra):
+                // a faixa tem a mesma largura na tela do começo ao fim.
+                let (Some(ka), Some(kb)) = (px_por_mm(pa, lateral), px_por_mm(pb, lateral)) else {
+                    continue;
+                };
+                let meia_a = escalar(lateral, 1.5 * pecas.escala / ka);
+                let meia_b = escalar(lateral, 1.5 * pecas.escala / kb);
+                let (a1, a2, b1, b2) = (
+                    somar(pa, meia_a),
+                    subtrair(pa, meia_a),
+                    somar(pb, meia_b),
+                    subtrair(pb, meia_b),
+                );
+                out.push(vista3d::Destaque3d {
+                    a: a1,
+                    b: a2,
+                    c: b1,
+                    cor: azul_forte,
+                });
+                out.push(vista3d::Destaque3d {
+                    a: a2,
+                    b: b2,
+                    c: b1,
+                    cor: azul_forte,
+                });
+            }
+            AlvoRef::Vertice(id) => {
+                let Some(v) = pecas.alvos.vertice(id) else {
+                    continue;
+                };
+                let p = inferencia::mundo_de_metros(&t, v.ponto);
+                if !fica(p) {
+                    continue;
+                }
+                let vista = normalizar(subtrair(camera.olho, p));
+                let direita = normalizar(cruz(vista, camera.cima));
+                let acima = normalizar(cruz(direita, vista));
+                let (Some(kd), Some(ka)) = (px_por_mm(p, direita), px_por_mm(p, acima)) else {
+                    continue;
+                };
+                let dx = escalar(direita, 3.0 * pecas.escala / kd);
+                let dy = escalar(acima, 3.0 * pecas.escala / ka);
+                let c = [
+                    subtrair(subtrair(p, dx), dy),
+                    somar(subtrair(p, dx), dy),
+                    somar(somar(p, dx), dy),
+                    somar(subtrair(p, dy), dx),
+                ];
+                out.push(vista3d::Destaque3d {
+                    a: c[0],
+                    b: c[1],
+                    c: c[2],
+                    cor: azul_forte,
+                });
+                out.push(vista3d::Destaque3d {
+                    a: c[0],
+                    b: c[2],
+                    c: c[3],
+                    cor: azul_forte,
+                });
+            }
+        }
+    }
+    out
+}
+
+impl Sessao {
+    /// O modo de edição do modelo livre aberto (o objeto), se houver.
+    pub fn editando_livre(&self) -> Option<Id<ObjetoLivre>> {
+        self.edicao_livre.as_ref().map(|e| e.objeto)
+    }
+
+    /// O que está escolhido no modo (vazio fora dele).
+    pub fn escolhidos_livres(&self) -> Vec<AlvoRef> {
+        self.edicao_livre
+            .as_ref()
+            .map(|e| e.escolhidos.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// A captura do cursor no último movimento dentro do modo (a marca do cursor e o alvo da medida).
+    pub fn captura_livre(&self) -> Option<&Captura> {
+        self.edicao_livre.as_ref()?.captura.as_ref()
+    }
+
+    /// Abre o modo de edição do modelo livre. Sai da edição de móvel e cancela um arrasto em curso. Não muda o
+    /// projeto nem o histórico. Se já está aberto neste objeto, não zera a escolha.
+    pub fn entrar_na_edicao_livre(
+        &mut self,
+        objeto: Id<ObjetoLivre>,
+    ) -> Result<(), ErroEdicaoLivre> {
+        self.atualizar_malhas_livres();
+        if self.projeto.modelos_livres().obter(objeto).is_none() {
+            return Err(ErroEdicaoLivre::Inexistente);
+        }
+        if let Some(falha) = self.falhas_livres.get(&objeto) {
+            return Err(ErroEdicaoLivre::NaoAbre(falha.motivo.clone()));
+        }
+        if !self.malhas_livres.contains_key(&objeto) {
+            return Err(ErroEdicaoLivre::Inexistente);
+        }
+        if self.editando_livre() == Some(objeto) {
+            return Ok(());
+        }
+        self.cancelar_arrasto_decoracao();
+        self.sair_da_edicao_do_movel();
+        let nome = self
+            .projeto
+            .modelos_livres()
+            .obter(objeto)
+            .map(|o| o.nome.clone())
+            .unwrap_or_default();
+        self.edicao_livre = Some(EdicaoLivre::nova(objeto));
+        self.zerar_fita_de_fora();
+        self.selecao.selecionar_so(Item::ModeloLivre(objeto));
+        self.mensagem = format!("Editando: {nome}.");
+        Ok(())
+    }
+
+    /// A fita de fora começa e termina o modo limpa: a medida em andamento e a linha dela não passam para dentro, e
+    /// não voltam depois. Com a fita como ferramenta, ela fica ativa e vazia.
+    fn zerar_fita_de_fora(&mut self) {
+        if self.ferramenta == Ferramenta::FitaMetrica {
+            self.fita.ativar();
+        } else {
+            self.fita.desativar();
+        }
+    }
+
+    /// Zera a medida em andamento do modo: o ponto inicial, a trava, a referência e a caixa de texto. A captura refaz-se
+    /// a partir do cursor (com o estado novo). Chamada ao trocar de ferramenta, e depois de desfazer e refazer.
+    pub(crate) fn zerar_medida_livre(&mut self) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.inferencia = EstadoDaInferencia::default();
+            e.caixa.limpar();
+        }
+        self.garantir_captura();
+    }
+
+    /// Fecha o modo de edição. Sem modo aberto, não faz nada. Não mexe na seleção do objeto.
+    pub fn sair_da_edicao_livre(&mut self) {
+        if self.edicao_livre.take().is_some() {
+            self.mensagem.clear();
+            self.zerar_fita_de_fora();
+        }
+    }
+
+    /// O ponto único de saída do modo para as ações que põem algo no projeto (I4): inserir modelo livre, móvel,
+    /// eletrodoméstico, objeto do acervo, importar (todos os formatos), trocar arquivo e abrir ou criar projeto. Cada
+    /// uma chama esta função **antes** de agir: o modo não sobrevive a uma inserção. Sem modo aberto, não faz nada.
+    pub fn sair_do_modo_antes_de_agir(&mut self) {
+        self.sair_da_edicao_livre();
+    }
+
+    /// O que o rodapé diz que fazer agora, no modo (ou a mensagem da última ação antes do passo).
+    pub(crate) fn status_da_edicao_livre(&self) -> String {
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return self.mensagem.clone();
+        };
+        let eixo = |t: EixoMundo| match t {
+            EixoMundo::X => "X",
+            EixoMundo::Y => "Y",
+            EixoMundo::Z => "Z",
+        };
+        // Com uma medida em andamento, o rodapé diz a distância corrente e o próximo passo; com a trava, diz também
+        // que a seta solta.
+        let passo = if let Some(inicio) = e.inferencia.ponto_inicial {
+            let corrente = self
+                .captura_livre()
+                .map(|c| {
+                    format!(
+                        "Distância: {}. ",
+                        crate::medida::formatar_mm(distancia(inicio, c.ponto))
+                    )
+                })
+                .unwrap_or_default();
+            let proximo = if !e.caixa.vazia() {
+                "Digite a medida e Enter. Esc cancela."
+            } else {
+                "Clique no segundo ponto, ou digite a medida e Enter."
+            };
+            format!("{corrente}{proximo}")
+        } else if self.ferramenta == Ferramenta::FitaMetrica {
+            "Clique no primeiro ponto da medida; depois digite a medida e Enter.".to_owned()
+        } else {
+            format!(
+                "{}. Clique escolhe; Ctrl soma, Shift alterna, duplo clique leva a face. Esc sai.",
+                resumo_da_escolha(&e.escolhidos)
+            )
+        };
+        let passo = match e.inferencia.trava {
+            Some(t) => format!("Eixo {} travado: a mesma seta solta. {passo}", eixo(t)),
+            None => passo,
+        };
+        if self.mensagem.is_empty() {
+            passo
+        } else {
+            format!("{}. {passo}", self.mensagem.trim_end_matches('.'))
+        }
+    }
+
+    /// As peças da vista para olhar o cursor no modo. `None` se o modo não está aberto ou o objeto não tem malha.
+    pub(crate) fn pecas_da_edicao(&mut self) -> Option<Pecas> {
+        self.atualizar_malhas_livres();
+        let objeto = self.editando_livre()?;
+        // O piso é o do ambiente (a cota do nível), a mesma que a posição do objeto soma: não a base dele (M2).
+        let (transformacao, piso_mm) = {
+            let o = self.projeto.modelos_livres().obter(objeto)?;
+            (
+                vista3d::cena::posicao_do_modelo_livre(&self.projeto, o),
+                self.projeto.cota_do_ambiente(o.ambiente),
+            )
+        };
+        let alvos = Arc::clone(&self.malhas_livres.get(&objeto)?.alvos);
+        let cena = self.cena();
+        let id_cena = cena.id_de(ReferenciaObjeto::ModeloLivre { objeto })?;
+        let camera = self.camera_vista();
+        Some(Pecas {
+            cena,
+            camera,
+            alvos,
+            transformacao,
+            id_cena,
+            corte: self.corte_3d(),
+            viewport: self.viewport,
+            escala: self.escala,
+            piso_mm,
+        })
+    }
+
+    /// O modelo do objeto em edição (para o que o núcleo liga). `None` se não abre.
+    fn modelo_da_edicao(&self) -> Option<modelo_livre::ModeloLivre> {
+        let objeto = self.editando_livre()?;
+        let geometria = &self.malhas_livres.get(&objeto)?.geometria;
+        de_geometria(geometria).ok().map(|(m, _)| m)
+    }
+
+    /// Um clique (com `contagem` cliques seguidos, de 1 a 3) no pixel `pos`, no modo. Um clique escolhe o alvo;
+    /// dois levam também o ligado a ele; três, o que o núcleo liga. Clique no vazio sem modificador limpa a escolha.
+    /// Devolve `true` quando o clique foi em **outro** objeto: o modo saiu e o outro ficou selecionado (quem chama
+    /// usa isso para contar um duplo clique seguinte, ver `duplo_clique`).
+    pub fn clicar_na_edicao_livre(
+        &mut self,
+        pos: (f64, f64),
+        mods: Modificadores,
+        contagem: u8,
+    ) -> bool {
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return false;
+        };
+        self.mensagem.clear();
+        let modo = ModoSelecao::dos_modificadores(mods);
+        // Um clique simples começa a sequência: guarda a escolha de antes. Duplo e triplo partem dela.
+        if let Some(e) = self.edicao_livre.as_mut() {
+            if contagem <= 1 {
+                e.base_da_sequencia = e.escolhidos.clone();
+            } else {
+                e.escolhidos = e.base_da_sequencia.clone();
+            }
+        }
+        match escolha::escolher(&pecas.contexto(), pos) {
+            Escolha::Alvo(a) => {
+                let mut grupo = vec![a];
+                if contagem >= 2
+                    && let Some(modelo) = self.modelo_da_edicao()
+                    && let Some(ligados) = pecas.alvos.ligados(&modelo, a, contagem >= 3)
+                {
+                    grupo.extend(ligados.faces.into_iter().map(AlvoRef::Face));
+                    grupo.extend(ligados.arestas.into_iter().map(AlvoRef::Aresta));
+                }
+                self.aplicar_escolha(grupo, modo);
+                false
+            }
+            Escolha::Outro(id) => {
+                let Some(referencia) = pecas.cena.objeto(id).map(|o| o.referencia) else {
+                    return false;
+                };
+                self.sair_da_edicao_livre();
+                self.selecao.clicar(Some(referencia), modo);
+                true
+            }
+            Escolha::Nada => {
+                if modo == ModoSelecao::Substituir {
+                    self.aplicar_escolha(Vec::new(), modo);
+                }
+                false
+            }
+        }
+    }
+
+    fn aplicar_escolha(&mut self, grupo: Vec<AlvoRef>, modo: ModoSelecao) {
+        let Some(e) = self.edicao_livre.as_mut() else {
+            return;
+        };
+        match modo {
+            ModoSelecao::Substituir => {
+                e.escolhidos.clear();
+                e.escolhidos.extend(grupo);
+            }
+            ModoSelecao::Somar => e.escolhidos.extend(grupo),
+            ModoSelecao::Alternar => {
+                for a in grupo {
+                    if !e.escolhidos.remove(&a) {
+                        e.escolhidos.insert(a);
+                    }
+                }
+            }
+            ModoSelecao::Tirar => {
+                for a in grupo {
+                    e.escolhidos.remove(&a);
+                }
+            }
+        }
+    }
+
+    /// A caixa de seleção no modo, em pixels. Da esquerda para a direita (`fim.0 >= inicio.0`), pega o que está
+    /// inteiro dentro; da direita para a esquerda, pega o que toca. Pontas e arestas são testadas sem oclusão:
+    /// a caixa pega também o que está escondido atrás de outra face (limite desta etapa). Faces e peças usam os
+    /// triângulos (com furos).
+    pub fn selecionar_caixa_na_edicao(
+        &mut self,
+        inicio: (f64, f64),
+        fim: (f64, f64),
+        mods: Modificadores,
+    ) {
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        // Como o clique: a caixa é uma ação nova, e a mensagem da anterior (uma recusa, por exemplo) sai do rodapé.
+        self.mensagem.clear();
+        let janela = fim.0 >= inicio.0;
+        let r = Retangulo::de_cantos(inicio, fim);
+        let (w, h) = pecas.viewport;
+        let t = &pecas.transformacao;
+        let projeta = |p_obj: modelo_livre::DVec3| -> Option<(f64, f64)> {
+            let mundo = inferencia::mundo_de_metros(t, p_obj);
+            if !plano_fica(&pecas.corte, mundo) {
+                return None;
+            }
+            pecas.camera.projetar(mundo, w, h).map(|(x, y, _)| (x, y))
+        };
+        let mut achados = Vec::new();
+        for v in &pecas.alvos.vertices {
+            if projeta(v.ponto).is_some_and(|p| dentro(p, &r)) {
+                achados.push(AlvoRef::Vertice(v.id));
+            }
+        }
+        // Arestas e faces pela parte que fica do lado do corte (I5): o que o corte retira não conta.
+        let projetar = |p: V3| pecas.camera.projetar(p, w, h).map(|(x, y, _)| (x, y));
+        for a in pecas.alvos.arestas.iter().filter(|a| !a.soft) {
+            let (ma, mb) = (
+                inferencia::mundo_de_metros(t, a.a),
+                inferencia::mundo_de_metros(t, a.b),
+            );
+            let visivel = segmento_do_lado_que_fica(ma, mb, &pecas.corte)
+                .and_then(|(p, q)| Some((projetar(p)?, projetar(q)?)));
+            let acertou = match visivel {
+                Some((pa, pb)) if janela => dentro(pa, &r) && dentro(pb, &r),
+                Some((pa, pb)) => segmento_toca(pa, pb, &r),
+                None => false,
+            };
+            if acertou {
+                achados.push(AlvoRef::Aresta(a.id));
+            }
+        }
+        // Os triângulos projetados das partes que ficam. Um triângulo com um vértice atrás da câmera não entra.
+        let partes_projetadas = |tris: &[[modelo_livre::DVec3; 3]]| -> Vec<Vec<(f64, f64)>> {
+            let mut polys = Vec::new();
+            for tri in tris {
+                let mundo = tri.map(|q| inferencia::mundo_de_metros(t, q));
+                for parte in partes_que_ficam(mundo, &pecas.corte) {
+                    let p: Option<Vec<(f64, f64)>> = parte.iter().map(|q| projetar(*q)).collect();
+                    polys.extend(p);
+                }
+            }
+            polys
+        };
+        for f in &pecas.alvos.faces {
+            let polys = partes_projetadas(&f.triangulos);
+            let acertou = if janela {
+                !polys.is_empty() && polys.iter().all(|poly| poly.iter().all(|p| dentro(*p, &r)))
+            } else {
+                polys.iter().any(|poly| poligono_toca(poly, &r))
+            };
+            if acertou {
+                achados.push(AlvoRef::Face(f.id));
+            }
+        }
+        for i in &pecas.alvos.instancias {
+            let polys = partes_projetadas(&i.triangulos);
+            let acertou = if janela {
+                !polys.is_empty() && polys.iter().all(|poly| poly.iter().all(|p| dentro(*p, &r)))
+            } else {
+                polys.iter().any(|poly| poligono_toca(poly, &r))
+            };
+            if acertou {
+                achados.push(AlvoRef::Instancia(i.id));
+            }
+        }
+        self.aplicar_escolha(achados, ModoSelecao::dos_modificadores(mods));
+    }
+
+    /// O cursor andou sobre a vista no modo: guarda a captura (a marca no cursor). Com a fita, a captura é da
+    /// inferência e a referência observa uma ponta ou meio. Com a Selecionar, é a mesma conta do clique
+    /// (`escolha::escolher_com_captura`): a marca mostra o que o clique pega, e só aparece sobre alvo do objeto.
+    /// Com outra ferramenta não há marca.
+    pub(crate) fn mover_na_edicao_livre(&mut self, pos: (f64, f64)) {
+        let ferramenta = self.ferramenta;
+        let Some(estado) = self.edicao_livre.as_ref().map(|e| e.inferencia) else {
+            return;
+        };
+        let (captura, chave) = match ferramenta {
+            Ferramenta::Selecionar | Ferramenta::FitaMetrica => {
+                let Some(pecas) = self.pecas_da_edicao() else {
+                    return;
+                };
+                let captura = if ferramenta == Ferramenta::Selecionar {
+                    escolha::escolher_com_captura(&pecas.contexto(), pos).1
+                } else {
+                    inferencia::capturar(&pecas.contexto(), &estado, pos)
+                };
+                (
+                    captura,
+                    Some(ChaveDaCaptura::de(ferramenta, &pecas, &estado)),
+                )
+            }
+            _ => (None, None),
+        };
+        if let Some(e) = self.edicao_livre.as_mut() {
+            if ferramenta == Ferramenta::FitaMetrica
+                && let Some(c) = captura.as_ref()
+            {
+                e.inferencia.observar(c);
+            }
+            e.captura = captura;
+            e.cursor = Some(pos);
+            e.chave_da_captura = chave;
+        }
+    }
+
+    /// Refaz a captura a partir do cursor guardado, se a vista, o corte, a posição do objeto, a geometria ou a medida
+    /// (trava, ponto inicial) mudaram desde a última conta. Sem cursor (o modo acabou de abrir), não faz nada. Chamada
+    /// antes de usar a captura: a marca, o clique da fita e o Enter da caixa de medidas.
+    pub(crate) fn garantir_captura(&mut self) {
+        let Some(pos) = self.edicao_livre.as_ref().and_then(|e| e.cursor) else {
+            return;
+        };
+        let Some(estado) = self.edicao_livre.as_ref().map(|e| e.inferencia) else {
+            return;
+        };
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let atual = ChaveDaCaptura::de(self.ferramenta, &pecas, &estado);
+        let vale = self
+            .edicao_livre
+            .as_ref()
+            .and_then(|e| e.chave_da_captura.as_ref())
+            .is_some_and(|c| *c == atual);
+        if !vale {
+            self.mover_na_edicao_livre(pos);
+        }
+    }
+
+    /// Onde a marca do cursor vai na vista: a captura guardada, projetada com a câmera **atual** (a marca acompanha
+    /// o ponto quando a câmera muda), em pixels físicos. `None` sem captura, ou se o ponto está fora da vista, atrás
+    /// da câmera ou além dos planos.
+    pub fn marca_da_edicao_livre(&mut self) -> Option<(Captura, (f64, f64))> {
+        self.garantir_captura();
+        let captura = *self.captura_livre()?;
+        let (w, h) = self.viewport;
+        let camera = self.camera_vista();
+        let projetado = camera.projetar(captura.ponto, w, h)?;
+        no_quadro(projetado, w, h).then_some((captura, (projetado.0, projetado.1)))
+    }
+
+    /// Alterna a trava de um eixo do objeto (seta). A mesma seta de novo solta. Sem modo aberto, não faz nada.
+    pub fn alternar_trava_na_edicao(&mut self, eixo: EixoMundo) {
+        self.mensagem.clear();
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.inferencia.trava = if e.inferencia.trava == Some(eixo) {
+                None
+            } else {
+                Some(eixo)
+            };
+        }
+        self.garantir_captura();
+    }
+
+    /// Solta a trava de eixo, se houver (seta para baixo, ou a primeira camada do Esc).
+    pub fn soltar_trava_na_edicao(&mut self) {
+        self.mensagem.clear();
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.inferencia.trava = None;
+        }
+        self.garantir_captura();
+    }
+
+    /// Clique da fita no modo: o primeiro marca o ponto inicial; o segundo fecha a medida e guarda a linha.
+    pub(crate) fn fita_clicar_na_edicao(&mut self) {
+        self.garantir_captura();
+        let Some(e) = self.edicao_livre.as_mut() else {
+            return;
+        };
+        let Some(c) = e.captura else {
+            return;
+        };
+        e.inferencia.observar(&c);
+        match e.inferencia.ponto_inicial {
+            None => {
+                e.inferencia.ponto_inicial = Some(c.ponto);
+                e.caixa.limpar();
+                // A guia da medida anterior não fica no rodapé (N6).
+                self.mensagem.clear();
+            }
+            // O segundo clique no mesmo ponto não fecha uma medida de zero: a medida segue, à espera de outro ponto.
+            Some(inicio) if distancia(inicio, c.ponto) < 1e-6 => {
+                self.mensagem = "O segundo ponto é o mesmo do primeiro: escolha outro.".to_owned();
+            }
+            Some(inicio) => {
+                let medida = Medicao {
+                    inicio,
+                    fim: c.ponto,
+                    distancia: distancia(inicio, c.ponto),
+                    digitada: false,
+                };
+                e.inferencia.ponto_inicial = None;
+                e.inferencia.trava = None;
+                e.caixa.limpar();
+                e.inferencia.referencia = None;
+                self.mensagem = format!("Linha-guia: {}", medida.texto());
+                self.guias.push(medida);
+            }
+        }
+    }
+
+    /// Digitação na caixa de medidas do rodapé (no modo, sem clicar antes).
+    pub(crate) fn fita_digitar_na_edicao(&mut self, c: char) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.caixa.digitar(c);
+        }
+    }
+
+    pub(crate) fn fita_apagar_na_edicao(&mut self) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.caixa.apagar();
+        }
+    }
+
+    pub(crate) fn fita_definir_texto_na_edicao(&mut self, texto: &str) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.caixa.definir(texto);
+        }
+    }
+
+    /// Enter na caixa de medidas do modo: aplica o valor digitado a partir do ponto inicial, na direção da trava
+    /// (no sentido do cursor) ou na direção do cursor.
+    pub(crate) fn fita_enter_na_edicao(&mut self) -> Result<Medicao, ErroFita> {
+        let resultado = self.aplicar_medida_na_edicao();
+        if let Err(erro) = &resultado {
+            self.mensagem = erro.to_string();
+        }
+        resultado
+    }
+
+    fn aplicar_medida_na_edicao(&mut self) -> Result<Medicao, ErroFita> {
+        self.garantir_captura();
+        let pecas = self.pecas_da_edicao().ok_or(ErroFita::SemPontoInicial)?;
+        let e = self
+            .edicao_livre
+            .as_mut()
+            .ok_or(ErroFita::SemPontoInicial)?;
+        let inicio = e
+            .inferencia
+            .ponto_inicial
+            .ok_or(ErroFita::SemPontoInicial)?;
+        let direcao = match e.inferencia.trava {
+            Some(eixo) => {
+                // O sentido vem do cursor na tela, nunca da projeção (que pode cair no próprio ponto inicial).
+                let d = inferencia::direcao_do_eixo(&pecas.transformacao, eixo);
+                let cursor = e.cursor.ok_or(ErroFita::SemDirecao)?;
+                let sentido = sentido_do_eixo_na_tela(&pecas, inicio, d, cursor)
+                    .ok_or(ErroFita::SemDirecao)?;
+                [d[0] * sentido, d[1] * sentido, d[2] * sentido]
+            }
+            None => {
+                let c = e.captura.ok_or(ErroFita::SemDirecao)?;
+                let v = subtrair(c.ponto, inicio);
+                if distancia(inicio, c.ponto) <= 1e-9 {
+                    return Err(ErroFita::SemDirecao);
+                }
+                normalizar(v)
+            }
+        };
+        let fim = e
+            .caixa
+            .confirmar(inicio, direcao)
+            .map_err(|erro| match erro {
+                ErroCaixa::SemPontoInicial => ErroFita::SemPontoInicial,
+                ErroCaixa::SemDirecao => ErroFita::SemDirecao,
+                ErroCaixa::Medida(m) => ErroFita::Medida(m),
+            })?;
+        let medida = Medicao {
+            inicio,
+            fim,
+            distancia: distancia(inicio, fim),
+            digitada: true,
+        };
+        e.inferencia.ponto_inicial = None;
+        e.inferencia.trava = None;
+        e.inferencia.referencia = None;
+        self.mensagem = format!("Linha-guia: {}", medida.texto());
+        self.guias.push(medida);
+        Ok(medida)
+    }
+
+    /// Esc no modo, em camadas: trava; medida em andamento (o ponto inicial e a caixa); a fita; a escolha; e por
+    /// fim sai do modo.
+    pub fn esc_na_edicao_livre(&mut self) {
+        // Com uma ferramenta de câmera (orbitar, panorâmica, zoom), o Esc volta para Selecionar e é só essa camada (M5),
+        // como fora do modo.
+        if self.ferramenta.e_de_camera() {
+            self.definir_ferramenta(Ferramenta::Selecionar);
+            return;
+        }
+        let Some(e) = self.edicao_livre.as_mut() else {
+            return;
+        };
+        if e.inferencia.trava.is_some() {
+            e.inferencia.trava = None;
+        } else if e.inferencia.ponto_inicial.is_some() || !e.caixa.vazia() {
+            e.inferencia.ponto_inicial = None;
+            e.inferencia.referencia = None;
+            e.caixa.limpar();
+        } else if self.ferramenta == Ferramenta::FitaMetrica {
+            self.definir_ferramenta(Ferramenta::Selecionar);
+        } else if !e.escolhidos.is_empty() {
+            e.escolhidos.clear();
+        } else {
+            self.sair_da_edicao_livre();
+        }
+    }
+
+    /// Põe o modo em dia com o projeto: sai se o objeto sumiu ou não abre mais, e tira da escolha o que não existe
+    /// mais na geometria. Chamada depois de refazer as malhas, e depois de desfazer e refazer.
+    pub(crate) fn sincronizar_edicao_livre(&mut self) {
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        let existe = self.projeto.modelos_livres().obter(objeto).is_some();
+        let alvos = self
+            .malhas_livres
+            .get(&objeto)
+            .map(|m| Arc::clone(&m.alvos));
+        match (existe, alvos) {
+            (true, Some(alvos)) => {
+                if let Some(e) = self.edicao_livre.as_mut() {
+                    e.escolhidos.retain(|a| alvos.contem(*a));
+                }
+            }
+            _ => self.sair_da_edicao_livre(),
+        }
+    }
+
+    /// A trava de eixo do modo (seta), se houver.
+    pub fn trava_livre(&self) -> Option<EixoMundo> {
+        self.edicao_livre.as_ref()?.inferencia.trava
+    }
+
+    /// A medida em andamento no modo, da ponta inicial ao ponto capturado. Na cor do eixo (vermelho X, verde Y, azul Z)
+    /// quando ela anda numa direção de eixo: travada, ou alinhada a um eixo do objeto. Senão, na cor da fita. `None`
+    /// fora da fita, sem ponto inicial ou sem captura.
+    pub fn linha_da_medida_livre(&self) -> Option<vista3d::Linha3d> {
+        let e = self.edicao_livre.as_ref()?;
+        if self.ferramenta != Ferramenta::FitaMetrica {
+            return None;
+        }
+        let a = e.inferencia.ponto_inicial?;
+        let b = e.captura.as_ref()?.ponto;
+        let cor = match self.eixo_da_medida_livre(a, b) {
+            Some(eixo) => eixo.cor(),
+            None => [20, 90, 220, 255],
+        };
+        Some(vista3d::Linha3d { a, b, cor })
+    }
+
+    /// O eixo do objeto em que a medida de `a` a `b` anda: a trava, ou a direção de um dos eixos do objeto quando `b`
+    /// está alinhado com `a` numa delas. `None` se não anda em eixo nenhum.
+    fn eixo_da_medida_livre(&self, a: V3, b: V3) -> Option<EixoMundo> {
+        let e = self.edicao_livre.as_ref()?;
+        if let Some(eixo) = e.inferencia.trava {
+            return Some(eixo);
+        }
+        let objeto = self.editando_livre()?;
+        let o = self.projeto.modelos_livres().obter(objeto)?;
+        let t = vista3d::cena::posicao_do_modelo_livre(&self.projeto, o);
+        let n = distancia(a, b);
+        if n < 1e-6 {
+            return None;
+        }
+        let u = escalar(subtrair(b, a), 1.0 / n);
+        EixoMundo::TODOS
+            .into_iter()
+            .find(|eixo| dot(u, inferencia::direcao_do_eixo(&t, *eixo)).abs() > 1.0 - 1e-9)
+    }
+
+    /// A linha pontilhada da referência até a medida em andamento, quando a captura é um alinhado (ela anda na reta
+    /// que passa pela referência). Vazia nos outros casos.
+    pub fn linha_de_referencia_livre(&self) -> Vec<vista3d::Linha3d> {
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return Vec::new();
+        };
+        let (Some(c), Some(r)) = (e.captura, e.inferencia.referencia) else {
+            return Vec::new();
+        };
+        if self.ferramenta != Ferramenta::FitaMetrica
+            || c.tipo != inferencia::TipoCaptura::Alinhado
+            || e.inferencia.ponto_inicial.is_none()
+        {
+            return Vec::new();
+        }
+        vista3d::linha_tracejada(r, c.ponto, [200, 80, 200, 255])
+    }
+
+    /// A caixa tracejada em volta do objeto em edição, nos eixos **dele** (girado, a caixa gira com ele). Os 8
+    /// cantos saem dos vértices do objeto, no sistema do objeto, e passam pela transformação. Vazia fora do modo.
+    pub fn caixa_tracejada_da_edicao(&self) -> Vec<vista3d::Linha3d> {
+        let Some(objeto) = self.editando_livre() else {
+            return Vec::new();
+        };
+        let (Some(malha), Some(o)) = (
+            self.malhas_livres.get(&objeto),
+            self.projeto.modelos_livres().obter(objeto),
+        ) else {
+            return Vec::new();
+        };
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for v in &malha.alvos.vertices {
+            for (k, c) in [v.ponto.x, v.ponto.y, v.ponto.z].into_iter().enumerate() {
+                min[k] = min[k].min(c);
+                max[k] = max[k].max(c);
+            }
+        }
+        if min[0] > max[0] {
+            return Vec::new();
+        }
+        let t = vista3d::cena::posicao_do_modelo_livre(&self.projeto, o);
+        // Bit 0 = X, bit 1 = Y, bit 2 = Z: a ordem que `linhas_da_caixa_tracejada` espera.
+        let cantos: [V3; 8] = std::array::from_fn(|i| {
+            let p = DVec3::new(
+                if i & 1 == 0 { min[0] } else { max[0] },
+                if i & 2 == 0 { min[1] } else { max[1] },
+                if i & 4 == 0 { min[2] } else { max[2] },
+            );
+            inferencia::mundo_de_metros(&t, p)
+        });
+        vista3d::linhas_da_caixa_tracejada(&cantos, COR_CAIXA_DA_EDICAO)
+    }
+
+    /// Os destaques do que está escolhido no modo, para a vista 3D: a face em azul translúcido (o fundo aparece), a
+    /// aresta em azul e mais grossa (uma faixa de 3 px na tela), a ponta com uma marca quadrada. O corte tira o que
+    /// ele retira. Vazio fora do modo ou sem escolha. Não mexe na malha da cena.
+    ///
+    /// A lista sai guardada entre quadros: só se refaz quando muda a escolha, a câmera, o corte, a posição do objeto,
+    /// a vista ou a geometria. Num quadro igual ao anterior, é só entregar o que já está pronto.
+    pub fn destaques_livres(&mut self) -> Arc<Vec<vista3d::Destaque3d>> {
+        if self
+            .edicao_livre
+            .as_ref()
+            .is_none_or(|e| e.escolhidos.is_empty())
+        {
+            return Arc::new(Vec::new());
+        }
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return Arc::new(Vec::new());
+        };
+        let Some(e) = self.edicao_livre.as_mut() else {
+            return Arc::new(Vec::new());
+        };
+        if let Some(c) = e.destaques.as_ref()
+            && c.camera == pecas.camera
+            && c.corte == pecas.corte
+            && c.transformacao == pecas.transformacao
+            && c.viewport == pecas.viewport
+            && c.escala == pecas.escala
+            && c.escolhidos == e.escolhidos
+            && Arc::ptr_eq(&c.alvos, &pecas.alvos)
+        {
+            return Arc::clone(&c.lista);
+        }
+        let lista = Arc::new(montar_destaques(&pecas, &e.escolhidos));
+        e.destaques = Some(CacheDosDestaques {
+            camera: pecas.camera,
+            corte: pecas.corte,
+            transformacao: pecas.transformacao,
+            viewport: pecas.viewport,
+            escala: pecas.escala,
+            escolhidos: e.escolhidos.clone(),
+            alvos: Arc::clone(&pecas.alvos),
+            lista: Arc::clone(&lista),
+        });
+        lista
+    }
+
+    /// O texto digitado na caixa de medidas do modo, ainda não aplicado (Enter aplica).
+    pub fn caixa_de_medidas_livre(&self) -> Option<&str> {
+        self.edicao_livre.as_ref().map(|e| e.caixa.texto())
+    }
+
+    /// O painel do modo (o que está escolhido, as medidas e a dica), se o modo está aberto. Só lê.
+    pub fn painel_da_escolha(&self) -> Option<crate::painel_da_escolha::PainelDaEscolha> {
+        let e = self.edicao_livre.as_ref()?;
+        let malha = self.malhas_livres.get(&e.objeto)?;
+        Some(crate::painel_da_escolha::painel(
+            &malha.alvos,
+            &e.escolhidos,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::no_quadro;
+
+    #[test]
+    fn no_quadro_inclui_as_bordas_e_exclui_o_que_sai() {
+        assert!(no_quadro((0.0, 0.0, 0.0), 100.0, 50.0));
+        assert!(no_quadro((100.0, 50.0, 1.0), 100.0, 50.0));
+        assert!(!no_quadro((100.1, 10.0, 0.0), 100.0, 50.0));
+        assert!(!no_quadro((-0.1, 10.0, 0.0), 100.0, 50.0));
+        assert!(!no_quadro((10.0, 50.5, 0.0), 100.0, 50.0));
+        assert!(!no_quadro((10.0, 10.0, 1.01), 100.0, 50.0), "além do plano");
+        assert!(!no_quadro((f64::NAN, 10.0, 0.0), 100.0, 50.0));
+    }
+}

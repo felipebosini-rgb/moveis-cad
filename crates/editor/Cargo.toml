@@ -46,6 +46,8 @@ skp = ["dep:leitor_skp"]
 ifc_leitura = ["dep:leitor_ifc"]
 
 [dev-dependencies]
+# Os casos de prova do modelo livre (`modelo_livre::casos`), só nos testes.
+modelo_livre = { path = "../modelo_livre", features = ["casos"] }
 # Só no teste de GPU das imagens de comparação (`tests/imagens_maquete.rs`).
 pollster.workspace = true
 # Só nos testes do .skp: gera um .skp pequeno em memória (o escritor da OpenSKP).

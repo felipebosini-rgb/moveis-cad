@@ -16,7 +16,7 @@ use editor::{Modificadores, Sessao};
 use modelo::{Entidade2D, Forma2D, Ponto2D, Projeto};
 
 use crate::planta_ui::{EstadoDaPlanta, Preparado};
-use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDoCampo, Foco, rotear};
+use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDaTela, EstadoDoCampo, Foco, rotear};
 
 /// Tamanho da área da planta que os testes usam, em pixels.
 pub const TAMANHO: (u32, u32) = (1000, 700);
@@ -142,7 +142,15 @@ impl Mesa {
             vazio: self.campo.is_empty(),
             pedindo_texto: self.sessao.planta().pedindo_texto(),
         };
-        let destino = rotear(self.foco, texto, ctrl, shift, false, campo);
+        let destino = rotear(
+            self.foco,
+            texto,
+            ctrl,
+            shift,
+            false,
+            campo,
+            EstadoDaTela::LIVRE,
+        );
         match destino {
             Destino::Arquivo(a) => self.atalhos.push(a),
             Destino::CampoDeTexto => {
@@ -163,7 +171,7 @@ impl Mesa {
                     self.campo = t;
                 }
             }
-            Destino::Vista3d => {}
+            Destino::Vista3d | Destino::ApagarNaVista | Destino::Ignorada => {}
         }
         destino
     }

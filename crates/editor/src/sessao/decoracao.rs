@@ -109,7 +109,7 @@ impl std::fmt::Display for ErroDecoracao {
             ErroDecoracao::Inexistente => write!(f, "a decoração não está no projeto"),
             ErroDecoracao::SemModelo => write!(
                 f,
-                "o modelo da decoração não está no projeto aberto (não há o que girar)"
+                "o modelo do objeto não está no projeto aberto (não há o que girar)"
             ),
             ErroDecoracao::Invalido(motivo) => write!(f, "{motivo}"),
             ErroDecoracao::Projeto(e) => write!(f, "o projeto recusou a mudança: {e}"),
@@ -221,18 +221,9 @@ impl Sessao {
         Ok(())
     }
 
-    /// Se o `id` da imagem de seleção corresponde a uma decoração **já selecionada** que pode ser
-    /// arrastada na vista 3D agora (ferramenta Selecionar, fora da edição isolada de móvel, projeto
-    /// editável e modelo carregado).
-    pub fn decoracao_arrastavel_no_id(&mut self, id: u32) -> Option<Id<ObjetoMalha>> {
-        match self.alvo_arrastavel_no_id(id)? {
-            Alvo::Decoracao(malha) => Some(malha),
-            Alvo::ModeloLivre(_) => None,
-        }
-    }
-
     /// Se o `id` da imagem de seleção corresponde a um objeto **já selecionado** (decoração ou modelo livre)
-    /// que pode ser arrastado na vista 3D agora (ver [`Sessao::decoracao_arrastavel_no_id`]).
+    /// que pode ser arrastado na vista 3D agora (ferramenta Selecionar, fora da edição isolada de móvel, projeto
+    /// editável e modelo carregado). É a pergunta que o aperto do botão faz (`crates/app/src/main.rs`).
     pub fn alvo_arrastavel_no_id(&mut self, id: u32) -> Option<Alvo> {
         if self.somente_leitura
             || self.ferramenta != Ferramenta::Selecionar

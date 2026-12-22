@@ -1069,3 +1069,13 @@ fn diferenca_calcula_a_mudanca_de_formato() {
     assert!(a.formato.is_some(), "a diferença leva o formato");
     assert!(!a.e_nula());
 }
+
+/// M1: a igualdade de um valor da geometria é a do texto, que é total: vale `Eq`. Com `Eq`, o `Arc` compara o
+/// ponteiro antes do texto, e a mesma geometria sai igual sem percorrer as células. Sem `Eq`, esta linha não compila.
+#[test]
+fn valor_livre_tem_igualdade_total_eq() {
+    fn exige_eq<T: Eq>(_: &T) {}
+    let valor = modelo::ValorLivre::novo(json!(1));
+    exige_eq(&valor);
+    assert!(valor == valor.clone(), "o mesmo texto é igual");
+}

@@ -90,7 +90,7 @@ fn concluir(app: &Janela, e: &mut Estado, resultado: Result<(), String>) {
     if let Err(motivo) = resultado {
         e.projeto
             .sessao
-            .definir_mensagem(format!("Não foi possível mover a decoração: {motivo}"));
+            .definir_mensagem(format!("Não foi possível mover o objeto: {motivo}"));
     }
     crate::redesenhar(app, e);
 }
@@ -216,28 +216,11 @@ pub fn espelhar(app: &Janela, posicao: Option<(f64, f64, f64, f64)>) {
     ui.set_versao(ui.get_versao().wrapping_add(1));
 }
 
-/// Nome e medidas do modelo livre no topo do painel (vazio para uma decoração, que não tem título).
+/// O botão Apagar do painel: só o modelo livre selecionado tem (a decoração não se apaga por aqui). O nome e as
+/// medidas do modelo livre ficam na bandeja (`sel-titulo` e `sel-campos`); o painel não os repete.
 pub fn espelhar_identidade(app: &Janela, resumo: &ResumoSelecao) {
     let ui = app.global::<DecoracaoUi>();
     ui.set_pode_apagar(resumo.tipo == TipoSelecao::ModeloLivre);
-    let (titulo, medidas) = match (resumo.tipo, resumo.dimensoes) {
-        (TipoSelecao::ModeloLivre, Some([x, y, z])) => (
-            resumo.titulo.clone(),
-            format!(
-                "{} × {} × {} mm",
-                numero_do_campo(x),
-                numero_do_campo(y),
-                numero_do_campo(z)
-            ),
-        ),
-        (TipoSelecao::ModeloLivre, None) => (resumo.titulo.clone(), String::new()),
-        _ => (String::new(), String::new()),
-    };
-    if ui.get_titulo().as_str() != titulo || ui.get_medidas().as_str() != medidas {
-        ui.set_titulo(titulo.into());
-        ui.set_medidas(medidas.into());
-        ui.set_versao(ui.get_versao().wrapping_add(1));
-    }
 }
 
 fn nome_do_campo(campo: i32) -> &'static str {

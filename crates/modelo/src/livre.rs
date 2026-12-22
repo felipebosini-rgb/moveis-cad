@@ -104,6 +104,10 @@ impl PartialEq for ValorLivre {
     }
 }
 
+/// A igualdade do texto é total, então vale `Eq`. Com ele, o `Arc<BTreeMap>` de cada tabela da geometria
+/// (`Secao::Tabela`) compara o ponteiro antes de percorrer as células: a mesma geometria sai igual sem custo.
+impl Eq for ValorLivre {}
+
 impl Serialize for ValorLivre {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         if s.is_human_readable() {

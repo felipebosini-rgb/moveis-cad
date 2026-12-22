@@ -327,16 +327,6 @@ fn apagar_modelo_livre_e_um_passo_de_desfazer_e_some_da_cena() {
 }
 
 #[test]
-fn delete_na_planta_apaga_o_modelo_livre_selecionado_num_passo() {
-    let mut s = Sessao::nova();
-    let id = s.inserir_modelo_livre().expect("inserir");
-    let antes = s.historico().passos_desfazer();
-    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Delete));
-    assert!(s.projeto().modelos_livres().obter(id).is_none());
-    assert_eq!(s.historico().passos_desfazer(), antes + 1, "um passo só");
-}
-
-#[test]
 fn apagar_recusa_somente_leitura_e_objeto_que_nao_existe_sem_mudar_nada() {
     let mut s = Sessao::nova();
     let id = s.inserir_modelo_livre().expect("inserir");
@@ -415,4 +405,198 @@ fn malha_incompleta_vira_aviso_na_abertura_e_o_objeto_fica_no_projeto() {
         s.modelos_livres_com_malha_incompleta(),
         vec!["Anel grande".to_string()]
     );
+}
+
+// ---- arrasto e as operações que o cancelam (revisão 1C: B1, I1, I2 e I3)
+
+fn posicao_do_modelo(s: &Sessao, m: Id<ObjetoLivre>) -> [f64; 3] {
+    s.projeto()
+        .modelos_livres()
+        .obter(m)
+        .expect("modelo livre no projeto")
+        .posicao
+        .translacao
+}
+
+fn id_do_modelo_na_cena(s: &mut Sessao, m: Id<ObjetoLivre>) -> u32 {
+    s.cena()
+        .objetos
+        .iter()
+        .find(|o| matches!(o.referencia, ReferenciaObjeto::ModeloLivre { objeto } if objeto == m))
+        .expect("modelo livre na cena")
+        .id
+}
+
+/// A caixa selecionada na vista de cima, com o cursor no centro dela (onde o mouse a acerta).
+fn selecionar_pelo_centro(s: &mut Sessao, m: Id<ObjetoLivre>) -> (u32, (f64, f64)) {
+    preparar_vista(s);
+    let r = retangulo_na_tela(s, m);
+    let centro = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+    let id = id_do_modelo_na_cena(s, m);
+    s.clicar_em(id, centro.0, centro.1, Modificadores::NENHUM);
+    assert!(s.selecao().contem(Item::ModeloLivre(m)), "selecionada");
+    (id, centro)
+}
+
+/// B1: o arrasto que o app faz (`alvo_arrastavel_no_id` no aperto, `iniciar_arrasto` ao mover, a prévia com
+/// `atualizar_arrasto_decoracao`, `finalizar_arrasto_decoracao` ao soltar) move o modelo livre num passo só de
+/// desfazer. Esc no meio cancela: a posição volta e nenhum passo entra.
+#[test]
+fn arrasto_pelo_caminho_do_app_move_o_modelo_livre_em_um_passo_e_o_esc_cancela() {
+    let mut s = Sessao::nova();
+    let m = s.inserir_modelo_livre().expect("inserir");
+    let (id, (cx, cy)) = selecionar_pelo_centro(&mut s, m);
+    let antes = posicao_do_modelo(&s, m);
+    let passos = s.historico().passos_desfazer();
+
+    // O aperto do botão: o app pergunta ao editor qual alvo pode ser arrastado.
+    let alvo = s
+        .alvo_arrastavel_no_id(id)
+        .expect("modelo livre selecionado pode ser arrastado");
+    assert_eq!(alvo, Alvo::ModeloLivre(m));
+
+    // Esc no meio do arrasto.
+    s.iniciar_arrasto(alvo, cx, cy).expect("inicia o arrasto");
+    s.atualizar_arrasto_decoracao(cx + 200.0, cy - 150.0);
+    assert_ne!(posicao_do_modelo(&s, m), antes, "a prévia já move a caixa");
+    s.tecla_esc();
+    assert!(!s.arrastando_decoracao(), "Esc cancela o arrasto");
+    assert_eq!(posicao_do_modelo(&s, m), antes, "Esc devolve a posição");
+    assert_eq!(
+        s.historico().passos_desfazer(),
+        passos,
+        "Esc não cria passo"
+    );
+
+    // Arrasto que solta: um passo, e um só desfazer volta à posição exata de antes.
+    s.iniciar_arrasto(alvo, cx, cy).expect("inicia de novo");
+    s.atualizar_arrasto_decoracao(cx + 120.0, cy - 80.0);
+    s.atualizar_arrasto_decoracao(cx + 200.0, cy - 150.0);
+    assert!(s.finalizar_arrasto_decoracao().expect("solta"));
+    assert_ne!(posicao_do_modelo(&s, m), antes, "o arrasto moveu a caixa");
+    assert_eq!(s.historico().passos_desfazer(), passos + 1, "um passo só");
+    assert!(s.desfazer().is_some());
+    assert_eq!(
+        posicao_do_modelo(&s, m),
+        antes,
+        "o desfazer volta à posição exata"
+    );
+    assert_eq!(s.historico().passos_desfazer(), passos);
+}
+
+/// I2: apagar no meio do arrasto cancela o arrasto antes. O desfazer do apagar devolve a posição de antes do
+/// arrasto, e não a prévia (a prévia nunca foi passo).
+#[test]
+fn apagar_no_meio_do_arrasto_cancela_o_arrasto_e_o_desfazer_volta_a_posicao_de_antes() {
+    let mut s = Sessao::nova();
+    let m = s.inserir_modelo_livre().expect("inserir");
+    let (id, (cx, cy)) = selecionar_pelo_centro(&mut s, m);
+    let antes = posicao_do_modelo(&s, m);
+    let alvo = s.alvo_arrastavel_no_id(id).expect("arrastável");
+    s.iniciar_arrasto(alvo, cx, cy).expect("inicia");
+    s.atualizar_arrasto_decoracao(cx + 200.0, cy - 150.0);
+
+    s.apagar_modelo_livre(m).expect("apagar");
+    assert!(!s.arrastando_decoracao(), "apagar cancela o arrasto antes");
+
+    assert!(s.desfazer().is_some(), "o apagar é um passo");
+    assert_eq!(
+        posicao_do_modelo(&s, m),
+        antes,
+        "o desfazer devolve a posição de antes do arrasto, não a prévia"
+    );
+}
+
+/// I2: inserir no meio do arrasto cancela o arrasto antes (a prévia não vira parte do passo de inserir).
+#[test]
+fn inserir_no_meio_do_arrasto_cancela_o_arrasto_antes() {
+    let mut s = Sessao::nova();
+    let m = s.inserir_modelo_livre().expect("inserir");
+    let (id, (cx, cy)) = selecionar_pelo_centro(&mut s, m);
+    let antes = posicao_do_modelo(&s, m);
+    let alvo = s.alvo_arrastavel_no_id(id).expect("arrastável");
+    s.iniciar_arrasto(alvo, cx, cy).expect("inicia");
+    s.atualizar_arrasto_decoracao(cx + 200.0, cy - 150.0);
+
+    s.inserir_modelo_livre().expect("inserir a segunda");
+    assert!(!s.arrastando_decoracao(), "inserir cancela o arrasto antes");
+    assert_eq!(
+        posicao_do_modelo(&s, m),
+        antes,
+        "a caixa arrastada volta ao lugar"
+    );
+}
+
+/// I2 (desfazer): desfazer no meio do arrasto cancela o arrasto; o passo desfeito é o último de verdade.
+#[test]
+fn desfazer_no_meio_do_arrasto_cancela_o_arrasto() {
+    let mut s = Sessao::nova();
+    let m = s.inserir_modelo_livre().expect("inserir");
+    let (id, (cx, cy)) = selecionar_pelo_centro(&mut s, m);
+    let alvo = s.alvo_arrastavel_no_id(id).expect("arrastável");
+    s.iniciar_arrasto(alvo, cx, cy).expect("inicia");
+    s.atualizar_arrasto_decoracao(cx + 200.0, cy - 150.0);
+
+    assert!(s.desfazer().is_some());
+    assert!(!s.arrastando_decoracao(), "desfazer cancela o arrasto");
+    assert!(
+        s.projeto().modelos_livres().obter(m).is_none(),
+        "o passo desfeito é a inserção"
+    );
+}
+
+/// I3: inserir com a edição do móvel aberta sai da edição, como "Inserir móvel" faz, e a caixa aparece na vista.
+#[test]
+fn inserir_com_a_edicao_do_movel_aberta_sai_dela_e_a_caixa_aparece() {
+    let mut s = Sessao::com_projeto(editor::exemplo::projeto_de_exemplo());
+    let movel = s.projeto().moveis().iter().next().expect("móvel").0;
+    let id_chapa = s
+        .cena()
+        .objetos
+        .iter()
+        .find(|o| matches!(o.referencia, ReferenciaObjeto::Chapa { movel: mm, .. } if mm == movel))
+        .expect("chapa do móvel na cena")
+        .id;
+    s.clicar_em(id_chapa, 1.0, 1.0, Modificadores::NENHUM);
+    assert!(s.entrar_na_edicao_do_movel(), "a edição abre");
+
+    let m = s.inserir_modelo_livre().expect("inserir");
+    assert!(
+        s.edicao_do_movel().is_none(),
+        "a inserção sai da edição do móvel"
+    );
+    assert!(s.selecao().contem(Item::ModeloLivre(m)));
+    let na_cena =
+        s.cena().objetos.iter().any(
+            |o| matches!(o.referencia, ReferenciaObjeto::ModeloLivre { objeto } if objeto == m),
+        );
+    assert!(na_cena, "a caixa aparece na vista");
+}
+
+/// I1: a planta não mostra o modelo livre, então não o apaga (a regra R9: só apaga o que mostra). A caixa fica.
+#[test]
+fn delete_na_planta_nao_apaga_o_modelo_livre_que_ela_nao_mostra() {
+    let mut s = Sessao::nova();
+    let id = s.inserir_modelo_livre().expect("inserir");
+    let antes = s.historico().passos_desfazer();
+    s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Delete));
+    assert!(
+        s.projeto().modelos_livres().obter(id).is_some(),
+        "a planta não apaga o que não mostra"
+    );
+    assert_eq!(s.historico().passos_desfazer(), antes, "nenhum passo");
+}
+
+/// I1: com o modelo livre selecionado no 3D, COPIAR e GIRAR na planta não recusam por causa dele (a recusa é para
+/// objeto da planta, que não existe ainda).
+#[test]
+fn copiar_e_girar_na_planta_nao_recusam_por_causa_do_modelo_livre_selecionado() {
+    let mut s = Sessao::nova();
+    let _ = s.inserir_modelo_livre().expect("inserir");
+    for cmd in ["CO", "RO"] {
+        s.planta_com(|p, m| p.linha_enter(m, cmd));
+        let linha = format!("{:?}", s.planta().linha_de_comando().ultimas(3));
+        assert!(!linha.contains("ainda não existe"), "{cmd}: {linha}");
+        s.planta_com(|p, m| p.tecla(m, TeclaDeComando::Esc));
+    }
 }

@@ -21,7 +21,7 @@ use editor::{Aba, Modificadores, Sessao};
 use modelo::{FormatoDaPrancha, Ponto2D};
 
 use crate::prancha_ui::{EstadoDaAbaPrancha, PreparadoDaPrancha};
-use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDoCampo, Foco, rotear};
+use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDaTela, EstadoDoCampo, Foco, rotear};
 
 /// O tamanho da área da folha que os testes usam, em pixels (a da janela de 1440x900 menos os
 /// painéis: o que as capturas mostram).
@@ -200,7 +200,15 @@ impl<'a> Mesa<'a> {
             vazio: self.campo.is_empty(),
             pedindo_texto: self.sessao.prancha().planta().pedindo_texto(),
         };
-        let destino = rotear(Foco::Prancha, texto, ctrl, shift, false, campo);
+        let destino = rotear(
+            Foco::Prancha,
+            texto,
+            ctrl,
+            shift,
+            false,
+            campo,
+            EstadoDaTela::LIVRE,
+        );
         match destino {
             Destino::Arquivo(a) => self.atalhos.push(a),
             Destino::CampoDeTexto => {
@@ -220,7 +228,7 @@ impl<'a> Mesa<'a> {
                     self.campo = t;
                 }
             }
-            Destino::Vista3d => {}
+            Destino::Vista3d | Destino::ApagarNaVista | Destino::Ignorada => {}
         }
         destino
     }

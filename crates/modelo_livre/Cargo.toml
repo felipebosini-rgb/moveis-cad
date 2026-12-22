@@ -19,6 +19,12 @@ glam = "0.30"
 anyhow = "1"
 serde_json.workspace = true
 
+[features]
+# Casos de prova (`casos`): fora do programa. Os testes do próprio crate e os de outros crates ligam esta feature.
+casos = []
+
 [dev-dependencies]
 # O `.axarq` da ponta a ponta: o pacote e o contêiner ZIP do arquivo (só para os testes).
 arquivo.workspace = true
+# Os testes deste crate usam `casos` (ver a feature acima).
+modelo_livre = { path = ".", features = ["casos"] }

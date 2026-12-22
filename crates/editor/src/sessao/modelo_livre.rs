@@ -212,6 +212,7 @@ impl Sessao {
         &mut self,
         limites: &Limites,
     ) -> Result<Id<ObjetoLivre>, ErroModeloLivre> {
+        self.cancelar_arrasto_decoracao();
         if self.somente_leitura {
             return Err(ErroModeloLivre::SomenteLeitura);
         }
@@ -257,6 +258,9 @@ impl Sessao {
         self.registrar_passo(registro);
         self.invalidar_cena();
         self.atualizar_malhas_livres();
+        // Como o móvel novo (`inserir_movel_de_partida`): a caixa fica ao lado da obra, fora da edição do móvel
+        // isolado, para aparecer na vista.
+        self.sair_da_edicao_do_movel();
         self.selecao.selecionar_so(Item::ModeloLivre(id));
         self.mensagem = format!("Inserido: {nome}");
         Ok(id)
@@ -265,6 +269,7 @@ impl Sessao {
     /// Apaga um modelo livre do projeto, num passo só de desfazer ("Apagar modelo livre"). Recusa, sem mudar nada,
     /// projeto só para leitura e objeto que não está no projeto.
     pub fn apagar_modelo_livre(&mut self, id: Id<ObjetoLivre>) -> Result<(), ErroModeloLivre> {
+        self.cancelar_arrasto_decoracao();
         if self.somente_leitura {
             return Err(ErroModeloLivre::SomenteLeitura);
         }

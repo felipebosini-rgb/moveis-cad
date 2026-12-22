@@ -128,7 +128,8 @@ pub fn malha_do_modelo(objeto: &ModeloLivre) -> MalhaLivre {
 
 /// Medidas da caixa do modelo em mm (X, Y, Z), pelas faces de mundo. Mede uma colocação por vez (`Only::Inst`,
 /// `Only::Faces`), e por isso vale também quando a malha sai incompleta: o teto de cantos do núcleo não se aplica
-/// a um pedaço só, e só um pedaço fica na memória. `None` se o modelo não tem face que se meça.
+/// a um pedaço só. Cada colocação é medida e solta antes da próxima: o pico de memória é o de uma colocação, e não
+/// o de todas juntas (um modelo com 100 cópias guardaria 100 vezes os cantos). `None` se não há face que se meça.
 pub fn medidas_do_modelo_mm(objeto: &ModeloLivre) -> Option<[f64; 3]> {
     let modelo = objeto.modelo();
     let mut caixa: Option<(DVec3, DVec3)> = None;
@@ -140,27 +141,19 @@ pub fn medidas_do_modelo_mm(objeto: &ModeloLivre) -> Option<[f64; 3]> {
             });
         }
     };
-    let mut pedacos: Vec<Vec<DVec3>> = Vec::new();
     for id in modelo.instances.keys() {
-        pedacos.push(
-            modelo
-                .world_faces_of(Only::Inst(*id))
-                .into_iter()
-                .flat_map(|f| f.outer)
-                .collect(),
-        );
+        let mut cantos = modelo
+            .world_faces_of(Only::Inst(*id))
+            .into_iter()
+            .flat_map(|f| f.outer);
+        incluir(&mut cantos);
     }
     for id in modelo.faces.keys() {
-        pedacos.push(
-            modelo
-                .world_faces_of(Only::Faces(*id, id + 1))
-                .into_iter()
-                .flat_map(|f| f.outer)
-                .collect(),
-        );
-    }
-    for pedaco in pedacos {
-        incluir(&mut pedaco.into_iter());
+        let mut cantos = modelo
+            .world_faces_of(Only::Faces(*id, id + 1))
+            .into_iter()
+            .flat_map(|f| f.outer);
+        incluir(&mut cantos);
     }
     let (lo, hi) = caixa?;
     let medida = (hi - lo) * 1000.0;

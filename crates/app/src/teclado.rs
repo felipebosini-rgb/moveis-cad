@@ -16,7 +16,11 @@
 //!    **Ctrl+W** é "fechar projeto" na vista 3D e "ciclo de seleção" na planta (o do AutoCAD); o
 //!    menu Arquivo continua fechando o projeto.
 //! 4. **Com o foco na vista 3D** nada muda: os atalhos do arquivo e depois `ao_digitar` (as
-//!    ferramentas O, H, Z, E..., Esc, Ctrl+Z, Ctrl+Y).
+//!    ferramentas O, H, Z, E..., Esc, Ctrl+Z, Ctrl+Y). O Delete da vista apaga o modelo livre
+//!    selecionado, e com a fita ativa apaga o dígito da medida (nunca um objeto).
+//!
+//! **Com um diálogo aberto** (qualquer um: ver `EstadoDaTela`), nenhuma tecla chega à vista, à planta
+//! nem ao arquivo: o diálogo é quem responde ao teclado e ao mouse.
 //! 5. **Na aba Prancha** (etapa 6C) o teclado é o da Planta, tecla por tecla: a mesma linha de
 //!    comando vale **no papel** (mm de papel) e **dentro da vista** (coordenadas do modelo); só quem
 //!    recebe a tecla muda (o estado da prancha, não o da planta). Esc cancela o arrasto, o comando,
@@ -207,9 +211,36 @@ pub enum Destino {
     CampoDeTexto,
     /// O caminho antigo da vista 3D (`ao_digitar`).
     Vista3d,
+    /// Delete com a vista 3D e sem fita: apaga o modelo livre selecionado, e só ele (a planta e a fita não).
+    ApagarNaVista,
+    /// Um diálogo aberto tem o teclado: a tecla não vai a lugar nenhum.
+    Ignorada,
 }
 
-/// A decisão de roteamento. **Pura**: só olha a tecla, o foco e o estado do campo.
+/// O que está aberto e tem o teclado, antes de rotear a tecla.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EstadoDaTela {
+    /// Um diálogo está aberto (da tela cheia, do arquivo, da importação, da prancha...). Ele tem o teclado: o
+    /// que cobre cada um está em `tratar_tecla` (`algum_dialogo_aberto`).
+    pub dialogo_aberto: bool,
+    /// A ferramenta é a fita métrica: o Delete apaga o dígito da medida, nunca um objeto.
+    pub fita_ativa: bool,
+}
+
+impl EstadoDaTela {
+    /// Nada aberto, sem fita: a vista de trabalho comum.
+    pub const LIVRE: EstadoDaTela = EstadoDaTela {
+        dialogo_aberto: false,
+        fita_ativa: false,
+    };
+}
+
+/// A decisão de roteamento. **Pura**: olha a tecla, o foco, o estado do campo e o que está aberto.
+///
+/// Regras de quem apaga (B2 da revisão 1C): com um diálogo aberto, nenhuma tecla passa (`Ignorada`), qualquer que
+/// seja o foco. Com a fita, o Delete vai para a vista, que apaga o dígito, e nunca pede um objeto. Sem a fita, o
+/// Delete da vista pede o modelo livre selecionado (`ApagarNaVista`). No campo de texto da planta, o Delete
+/// edita o texto, e só com a linha vazia vai para a planta.
 pub fn rotear(
     foco: Foco,
     texto: &str,
@@ -217,11 +248,16 @@ pub fn rotear(
     shift: bool,
     alt: bool,
     campo: EstadoDoCampo,
+    tela: EstadoDaTela,
 ) -> Destino {
+    if tela.dialogo_aberto {
+        return Destino::Ignorada;
+    }
     let tecla = decodificar(texto, ctrl, shift, alt);
     match foco {
         Foco::Vista3d => match atalho_de_arquivo(texto, ctrl, shift) {
             Some(a) => Destino::Arquivo(a),
+            None if tecla == Tecla::Delete && !tela.fita_ativa => Destino::ApagarNaVista,
             None => Destino::Vista3d,
         },
         Foco::Planta | Foco::Prancha => rotear_na_planta(tecla, texto, ctrl, shift, campo),
@@ -303,22 +339,39 @@ mod testes {
         vazio: false,
         pedindo_texto: true,
     };
+    const TELA_LIVRE: EstadoDaTela = EstadoDaTela::LIVRE;
+    const COM_FITA: EstadoDaTela = EstadoDaTela {
+        dialogo_aberto: false,
+        fita_ativa: true,
+    };
+    const COM_DIALOGO: EstadoDaTela = EstadoDaTela {
+        dialogo_aberto: true,
+        fita_ativa: false,
+    };
 
     fn k(k: Key) -> String {
         char::from(k).to_string()
     }
 
     fn na_planta(texto: &str, ctrl: bool, shift: bool, campo: EstadoDoCampo) -> Destino {
-        rotear(Foco::Planta, texto, ctrl, shift, false, campo)
+        rotear(Foco::Planta, texto, ctrl, shift, false, campo, TELA_LIVRE)
     }
 
-    /// Delete com o foco na vista 3D vai para a vista 3D (e não para a planta). Quem apaga é a vista 3D, pelo modelo
-    /// livre selecionado (`decoracao_ui::apagar_pela_tecla`); os outros objetos não se apagam por essa tecla.
+    /// Delete com o foco na vista 3D (sem fita, sem diálogo) pede o objeto da vista: o modelo livre selecionado
+    /// (`decoracao_ui::apagar_pela_tecla`), e não vai para a planta. Os outros objetos não se apagam por essa tecla.
     #[test]
-    fn delete_com_foco_na_vista_3d_nao_vai_para_a_planta() {
+    fn delete_com_foco_na_vista_3d_pede_o_objeto_da_vista() {
         assert_eq!(
-            rotear(Foco::Vista3d, &k(Key::Delete), false, false, false, VAZIO),
-            Destino::Vista3d
+            rotear(
+                Foco::Vista3d,
+                &k(Key::Delete),
+                false,
+                false,
+                false,
+                VAZIO,
+                TELA_LIVRE
+            ),
+            Destino::ApagarNaVista
         );
         assert_eq!(
             decodificar(&k(Key::Delete), false, false, false),
@@ -524,7 +577,7 @@ mod testes {
     #[test]
     fn os_atalhos_do_arquivo_valem_nas_duas_vistas_e_ctrl_w_muda_de_dono() {
         for foco in [Foco::Planta, Foco::Vista3d, Foco::Prancha] {
-            let r = |t, shift| rotear(foco, t, true, shift, false, VAZIO);
+            let r = |t, shift| rotear(foco, t, true, shift, false, VAZIO, TELA_LIVRE);
             assert_eq!(r("n", false), Destino::Arquivo(AtalhoDeArquivo::Novo));
             assert_eq!(r("o", false), Destino::Arquivo(AtalhoDeArquivo::Abrir));
             assert_eq!(r("s", false), Destino::Arquivo(AtalhoDeArquivo::Salvar));
@@ -536,11 +589,11 @@ mod testes {
         }
         // Ctrl+W: fechar projeto na 3D, ciclo de seleção na planta.
         assert_eq!(
-            rotear(Foco::Vista3d, "w", true, false, false, VAZIO),
+            rotear(Foco::Vista3d, "w", true, false, false, VAZIO, TELA_LIVRE),
             Destino::Arquivo(AtalhoDeArquivo::Fechar)
         );
         assert_eq!(
-            rotear(Foco::Planta, "w", true, false, false, VAZIO),
+            rotear(Foco::Planta, "w", true, false, false, VAZIO, TELA_LIVRE),
             Destino::Planta(T::CtrlW)
         );
     }
@@ -549,18 +602,26 @@ mod testes {
     fn na_vista_3d_nada_muda() {
         for t in ["o", "h", "z", "\u{1b}", "\n", " ", "l"] {
             assert_eq!(
-                rotear(Foco::Vista3d, t, false, false, false, VAZIO),
+                rotear(Foco::Vista3d, t, false, false, false, VAZIO, TELA_LIVRE),
                 Destino::Vista3d,
                 "{t:?}"
             );
         }
         // Ctrl+Z e Ctrl+Y na 3D seguem o caminho antigo (`ao_digitar`).
         assert_eq!(
-            rotear(Foco::Vista3d, "z", true, false, false, VAZIO),
+            rotear(Foco::Vista3d, "z", true, false, false, VAZIO, TELA_LIVRE),
             Destino::Vista3d
         );
         assert_eq!(
-            rotear(Foco::Vista3d, &k(Key::F8), false, false, false, VAZIO),
+            rotear(
+                Foco::Vista3d,
+                &k(Key::F8),
+                false,
+                false,
+                false,
+                VAZIO,
+                TELA_LIVRE
+            ),
             Destino::Vista3d
         );
     }
@@ -598,28 +659,148 @@ mod testes {
         ];
         for (t, ctrl, shift, campo) in teclas {
             assert_eq!(
-                rotear(Foco::Prancha, t, ctrl, shift, false, campo),
-                rotear(Foco::Planta, t, ctrl, shift, false, campo),
+                rotear(Foco::Prancha, t, ctrl, shift, false, campo, TELA_LIVRE),
+                rotear(Foco::Planta, t, ctrl, shift, false, campo, TELA_LIVRE),
                 "{t:?}"
             );
         }
         // Esc e Delete (com a linha vazia) chegam ao estado da prancha como teclas de comando.
         assert_eq!(
-            rotear(Foco::Prancha, "\u{1b}", false, false, false, VAZIO),
+            rotear(
+                Foco::Prancha,
+                "\u{1b}",
+                false,
+                false,
+                false,
+                VAZIO,
+                TELA_LIVRE
+            ),
             Destino::Planta(T::Esc)
         );
         assert_eq!(
-            rotear(Foco::Prancha, &k(Key::Delete), false, false, false, VAZIO),
+            rotear(
+                Foco::Prancha,
+                &k(Key::Delete),
+                false,
+                false,
+                false,
+                VAZIO,
+                TELA_LIVRE
+            ),
             Destino::Planta(T::Delete)
         );
         // Digitar um comando: a letra vai para o campo, e Enter com texto envia a linha.
         assert_eq!(
-            rotear(Foco::Prancha, "l", false, false, false, VAZIO),
+            rotear(Foco::Prancha, "l", false, false, false, VAZIO, TELA_LIVRE),
             Destino::CampoDeTexto
         );
         assert_eq!(
-            rotear(Foco::Prancha, "\n", false, false, false, COM_TEXTO),
+            rotear(
+                Foco::Prancha,
+                "\n",
+                false,
+                false,
+                false,
+                COM_TEXTO,
+                TELA_LIVRE
+            ),
             Destino::EnviarLinha
+        );
+    }
+
+    /// B2: com a fita, o Delete nunca pede um objeto: a vista apaga o dígito (`ao_digitar`). Sem a fita, pede o objeto.
+    #[test]
+    fn delete_com_a_fita_nunca_pede_o_objeto_e_sem_fita_pede() {
+        let delete = k(Key::Delete);
+        assert_eq!(
+            rotear(Foco::Vista3d, &delete, false, false, false, VAZIO, COM_FITA),
+            Destino::Vista3d,
+            "a fita apaga o dígito"
+        );
+        assert_eq!(
+            rotear(
+                Foco::Vista3d,
+                &delete,
+                false,
+                false,
+                false,
+                COM_TEXTO,
+                COM_FITA
+            ),
+            Destino::Vista3d
+        );
+        assert_eq!(
+            rotear(
+                Foco::Vista3d,
+                &delete,
+                false,
+                false,
+                false,
+                VAZIO,
+                TELA_LIVRE
+            ),
+            Destino::ApagarNaVista
+        );
+    }
+
+    /// B2: com um diálogo aberto, nenhuma tecla passa, em nenhum foco nem com nenhum campo: nem o Delete, nem o
+    /// Esc, nem Ctrl+S, nem texto. O diálogo é quem responde ao teclado e ao mouse.
+    #[test]
+    fn com_dialogo_aberto_nenhuma_tecla_passa_em_nenhum_foco() {
+        let teclas = [
+            k(Key::Delete),
+            k(Key::Escape),
+            k(Key::Return),
+            " ".to_string(),
+            "l".to_string(),
+            "\u{1a}".to_string(),
+        ];
+        for foco in [Foco::Vista3d, Foco::Planta, Foco::Prancha] {
+            for campo in [VAZIO, COM_TEXTO, EM_TEXTO] {
+                for t in &teclas {
+                    assert_eq!(
+                        rotear(foco, t, false, false, false, campo, COM_DIALOGO),
+                        Destino::Ignorada,
+                        "foco {foco:?}, tecla {t:?}, campo {campo:?}"
+                    );
+                }
+                assert_eq!(
+                    rotear(foco, "s", true, false, false, campo, COM_DIALOGO),
+                    Destino::Ignorada,
+                    "Ctrl+S com diálogo: o arquivo não recebe"
+                );
+            }
+        }
+    }
+
+    /// B2: sem diálogo, o Delete do campo de texto da planta edita o texto (nunca vai para a planta com texto), e
+    /// com a linha vazia segue para a planta, como antes.
+    #[test]
+    fn delete_no_campo_de_texto_edita_o_texto_e_com_linha_vazia_vai_a_planta() {
+        let delete = k(Key::Delete);
+        assert_eq!(
+            rotear(
+                Foco::Planta,
+                &delete,
+                false,
+                false,
+                false,
+                COM_TEXTO,
+                TELA_LIVRE
+            ),
+            Destino::CampoDeTexto
+        );
+        assert_eq!(
+            rotear(
+                Foco::Planta,
+                &delete,
+                false,
+                false,
+                false,
+                VAZIO,
+                TELA_LIVRE
+            ),
+            Destino::Planta(T::Delete)
         );
     }
 }

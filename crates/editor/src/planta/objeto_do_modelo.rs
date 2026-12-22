@@ -610,7 +610,6 @@ pub(super) fn itens_apagaveis(mundo: &Mundo<'_>) -> Vec<Item> {
                         Item::Parede(_)
                             | Item::Abertura(_)
                             | Item::Movel(_)
-                            | Item::ModeloLivre(_)
                             | Item::Pilar(_)
                             | Item::Viga(_)
                             | Item::Laje(_)
@@ -689,23 +688,23 @@ impl Planta {
     /// Os objetos do modelo selecionados que a planta gerada está mostrando agora (R9): um objeto
     /// escolhido no 3D, fora desta vista (outro nível, outro seletor), não se apaga daqui.
     fn itens_apagaveis_visiveis(&mut self, mundo: &Mundo<'_>) -> Vec<Item> {
-        // O modelo livre não está na planta gerada: sai da seleção, sem a checagem de visibilidade.
-        let (livres, itens): (Vec<Item>, Vec<Item>) = itens_apagaveis(mundo)
-            .into_iter()
-            .partition(|i| matches!(i, Item::ModeloLivre(_)));
+        // Só o que a planta gerada mostra (R9). O modelo livre não está nela (`itens_apagaveis` não o traz), então
+        // nem Delete nem COPIAR/GIRAR o alcançam: ele se apaga e se gira pela vista 3D.
+        let itens = itens_apagaveis(mundo);
         if itens.is_empty() || !self.e_planta_gerada() {
-            return livres;
+            return Vec::new();
         }
         self.garantir_caches(mundo);
         let Some((_, v)) = self.cache_gerada.as_ref() else {
-            return livres;
+            return Vec::new();
         };
-        let mut saida = livres;
-        saida.extend(itens.into_iter().filter(|i| {
-            i.uuid_do_modelo()
-                .is_some_and(|u| v.objetos.entidades.contains_key(&u))
-        }));
-        saida
+        itens
+            .into_iter()
+            .filter(|i| {
+                i.uuid_do_modelo()
+                    .is_some_and(|u| v.objetos.entidades.contains_key(&u))
+            })
+            .collect()
     }
 
     /// R12: COPIAR e GIRAR ainda não existem para objetos do modelo (a planta só move e estica). Com

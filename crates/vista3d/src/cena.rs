@@ -3631,13 +3631,13 @@ fn malha_da_decoracao(
     MalhaMundo::de_sopa_alinhada(sopa, uvs)
 }
 
-/// Copia uma malha-base aplicando a transformação rígida `t` às posições (triângulos, cores,
-/// aparências, UV e arestas permanecem iguais).
 /// Posição de um modelo livre na obra, em mm: a do objeto com a cota do piso do ambiente dele.
 pub fn posicao_do_modelo_livre(projeto: &Projeto, objeto: &ObjetoLivre) -> Transformacao {
     projeto.posicao_do_modelo_livre_na_obra(objeto)
 }
 
+/// Copia uma malha-base aplicando a transformação rígida `t` às posições (triângulos, cores,
+/// aparências, UV e arestas permanecem iguais).
 fn transformar_malha(base: &MalhaMundo, t: &Transformacao) -> MalhaMundo {
     let mut malha = base.clone();
     for p in &mut malha.posicoes {

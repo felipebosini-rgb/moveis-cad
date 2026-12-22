@@ -277,7 +277,7 @@ proptest! {
 
     #[test]
     fn caixa_exata_em_medidas_aleatorias(
-        escolha in 0usize..17,
+        escolha in 0usize..64,
         f0 in 0.0f64..=1.0, f1 in 0.0f64..=1.0, f2 in 0.0f64..=1.0,
         g0 in -200.0f64..=500.0, g1 in -200.0f64..=500.0, g2 in -200.0f64..=500.0,
     ) {

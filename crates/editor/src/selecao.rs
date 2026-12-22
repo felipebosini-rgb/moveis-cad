@@ -44,9 +44,12 @@ pub enum Item {
 
 impl Item {
     /// O `uuid` do objeto do modelo que este item é (o que as entidades geradas da planta levam),
-    /// ou `None` para o que não é objeto do modelo gerado (decoração, luminária, chapa).
+    /// ou `None` para o que não é objeto do modelo gerado (chapa, luminária). A decoração entra pelo
+    /// `uuid` da malha. A planta desenha decoração que tenha contorno (importado em quarentena inclusive),
+    /// então quem filtra os comandos da planta tem de conferir se é eletrodoméstico (`parametrico`).
     pub fn uuid_do_modelo(&self) -> Option<modelo::Uuid> {
         match self {
+            Item::Decoracao(d) => Some(d.uuid()),
             Item::Movel(m) => Some(m.uuid()),
             Item::Parede(p) => Some(p.uuid()),
             Item::Abertura(a) => Some(a.uuid()),
@@ -56,7 +59,7 @@ impl Item {
             Item::Escada(e) => Some(e.uuid()),
             Item::Ponto(p) => Some(p.uuid()),
             Item::Cobertura(c) => Some(c.uuid()),
-            Item::Chapa(_) | Item::Decoracao(_) | Item::Luminaria(_) => None,
+            Item::Chapa(_) | Item::Luminaria(_) => None,
         }
     }
 }

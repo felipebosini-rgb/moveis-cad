@@ -140,8 +140,8 @@ pub use livre::{
     ObjetoLivre, Secao, ValorLivre,
 };
 pub use malha::{
-    AcabamentoDoObjeto, ChaveDoLaudo, DefeitoParametrico, DicasChapa, Eixo, FOLGA_MAXIMA_MM,
-    FOLGA_MINIMA_MM, ImpressaoDaParte, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS,
+    AberturaDaLavadora, AcabamentoDoObjeto, ChaveDoLaudo, DefeitoParametrico, DicasChapa, Eixo,
+    FOLGA_MAXIMA_MM, FOLGA_MINIMA_MM, ImpressaoDaParte, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS,
     MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha, ObjetoParametrico, ParteDaMalha,
     PortasDaGeladeira, Quarentena, Recurso, TipoParametrico, bocas_aceitas, folga_aplicavel,
     limites_do_tipo,

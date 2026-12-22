@@ -1,5 +1,6 @@
 //! A planta: parede cortada (contorno e hachura), aberturas (folha e arco da porta, três linhas
-//! da janela), móveis em contorno com a frente marcada, e o nome do ambiente.
+//! da janela), móveis em contorno com a frente marcada, eletrodomésticos gerados por código (o
+//! símbolo de planta de cada receita), e o nome do ambiente.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -274,6 +275,11 @@ pub fn gerar_planta_com_caixas_p99(
     } else {
         0
     };
+    // Eletrodomésticos gerados por código: o símbolo da receita (fora da quarentena, que segue com o
+    // desenho dela). Como os móveis: a Planta Baixa do caderno sai sem eles (D7).
+    if parametros.moveis {
+        desenhar_eletros(&mut c, projeto, &conjunto);
+    }
     // Blocos e partes em quarentena: contorno tracejado laranja da projeção da caixa.
     desenhar_quarentena(&mut c, projeto, &conjunto, caixas_p99);
     let n_paredes = desenhadas.len();
@@ -812,6 +818,100 @@ fn desenhar_moveis(
         );
     }
     feitos
+}
+
+/// Os eletrodomésticos gerados por código (PR 6): o símbolo de planta da receita, na posição e no giro
+/// do objeto. Vale o mesmo filtro de ambiente dos móveis. Quem está em quarentena não tem símbolo (segue
+/// com o desenho de quarentena). Tracejado quando a base está no plano de corte ou acima dele, como nos
+/// móveis de cima. O símbolo é uma função pura da receita, e a vista inteira já é guardada em cache pela
+/// versão do modelo: uma planta com 50 eletrodomésticos não refaz nada a cada quadro.
+fn desenhar_eletros(c: &mut Construtor<'_>, projeto: &Projeto, ambientes: &HashSet<Id<Ambiente>>) {
+    let altura_de_corte = c.p.altura_de_corte;
+    for (id, obj) in projeto.malhas().iter() {
+        if !ambientes.contains(&obj.ambiente) || obj.tem_quarentena() {
+            continue;
+        }
+        let Some(receita) = obj.parametrico else {
+            continue;
+        };
+        let pos = &obj.posicao;
+        // A mesma guarda dos móveis: posição que não é finita ou passa de 1.000 km fica de fora, com
+        // aviso; inclinado avisa (o símbolo sai no plano, sem a inclinação).
+        let origem = pos.aplicar([0.0, 0.0, 0.0]);
+        let limite = modelo::COORDENADA_MAXIMA;
+        if !pos.e_finita() || origem.iter().any(|v| v.abs() > limite) {
+            c.aviso(
+                CodigoDeAviso::NumeroNaoFinito,
+                Some(IdQualquer::de(id)),
+                "Eletrodoméstico com posição que não é finita ou fora do limite de 1.000 km; ficou de fora da vista.",
+            );
+            continue;
+        }
+        if !super::movel::gira_so_em_z(pos) {
+            c.aviso(
+                CodigoDeAviso::MovelInclinado,
+                Some(IdQualquer::de(id)),
+                "Eletrodoméstico inclinado (não gira só em torno de Z): o símbolo sai na planta sem a inclinação.",
+            );
+        }
+        let acima = origem[2] >= altura_de_corte;
+        let v = pos.aplicar_vetor([1.0, 0.0, 0.0]);
+        let giro = v[1].atan2(v[0]).to_degrees();
+        let no_mundo = |p: [f64; 2]| {
+            let q = pos.aplicar([p[0], p[1], 0.0]);
+            (q[0], q[1])
+        };
+        for (k, traco) in objetos::simbolo_planta(&receita).iter().enumerate() {
+            let indice = u32::try_from(k).unwrap_or(u32::MAX);
+            let ident = c.id(id.uuid(), "eletro", indice);
+            match traco {
+                objetos::Traco::Polilinha {
+                    pontos,
+                    fechada,
+                    classe,
+                } => {
+                    let camada = camada_do_eletro(acima, *classe);
+                    let pts: Vec<(f64, f64)> = pontos.iter().map(|&p| no_mundo(p)).collect();
+                    c.polilinha(ident, camada, &pts, *fechada);
+                }
+                objetos::Traco::Circulo {
+                    centro,
+                    raio,
+                    classe,
+                } => {
+                    let camada = camada_do_eletro(acima, *classe);
+                    c.circulo(ident, camada, no_mundo(*centro), *raio);
+                }
+                objetos::Traco::Arco {
+                    centro,
+                    raio,
+                    inicio_graus,
+                    fim_graus,
+                    classe,
+                } => {
+                    let camada = camada_do_eletro(acima, *classe);
+                    c.arco(
+                        ident,
+                        camada,
+                        no_mundo(*centro),
+                        *raio,
+                        inicio_graus + giro,
+                        fim_graus + giro,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A camada de um traço de eletrodoméstico: contorno ou detalhe, e tracejada se está acima do corte.
+fn camada_do_eletro(acima: bool, classe: objetos::ClasseDoTraco) -> &'static str {
+    match (acima, classe) {
+        (false, objetos::ClasseDoTraco::Contorno) => camadas::ELETRO,
+        (false, objetos::ClasseDoTraco::Detalhe) => camadas::ELETRO_DETALHE,
+        (true, objetos::ClasseDoTraco::Contorno) => camadas::ELETRO_ACIMA,
+        (true, objetos::ClasseDoTraco::Detalhe) => camadas::ELETRO_DETALHE_ACIMA,
+    }
 }
 
 /// O contorno (4 cantos), se é exato e a faixa de `z` do móvel, ou `None` (com aviso).

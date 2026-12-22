@@ -413,3 +413,51 @@ fn mensagem_da_base_usa_virgula_e_sem_casas_inuteis() {
         s.mensagem()
     );
 }
+
+/// A base do objeto (mm do piso), que é a altura da translação dele no eixo Z.
+fn base_de(s: &Sessao, id: Id<ObjetoMalha>) -> f64 {
+    s.projeto().obter(id).unwrap().posicao.translacao[2]
+}
+
+#[test]
+fn trocar_a_variante_do_tanque_leva_a_cuba_a_base_do_novo_tipo() {
+    // Com coluna a cuba está no piso (base 0); sem coluna, o tipo pede 500 mm. Trocar nos dois
+    // sentidos põe a cuba na base do tipo novo.
+    let mut s = Sessao::nova();
+    let com = objetos::padrao(&TipoParametrico::Tanque { com_coluna: true });
+    let sem = objetos::padrao(&TipoParametrico::Tanque { com_coluna: false });
+    let id = s.inserir_objeto_parametrico(com, None).unwrap();
+    assert_eq!(base_de(&s, id), 0.0);
+    s.alterar_objeto_parametrico(id, sem).unwrap();
+    assert_eq!(base_de(&s, id), 500.0, "sem coluna: a cuba vai a 500 mm");
+    s.alterar_objeto_parametrico(id, com).unwrap();
+    assert_eq!(base_de(&s, id), 0.0, "com coluna: a cuba volta ao piso");
+    s.projeto().validar().unwrap();
+}
+
+#[test]
+fn trocar_a_variante_da_tv_leva_a_tela_a_base_do_novo_tipo() {
+    // TV com pé: base 500. Na parede: base 1000. E de volta.
+    let mut s = Sessao::nova();
+    let com_pe = objetos::padrao(&TipoParametrico::Televisor { com_pe: true });
+    let na_parede = objetos::padrao(&TipoParametrico::Televisor { com_pe: false });
+    let id = s.inserir_objeto_parametrico(com_pe, None).unwrap();
+    assert_eq!(base_de(&s, id), 500.0);
+    s.alterar_objeto_parametrico(id, na_parede).unwrap();
+    assert_eq!(base_de(&s, id), 1000.0, "na parede: a base vai a 1000 mm");
+    s.alterar_objeto_parametrico(id, com_pe).unwrap();
+    assert_eq!(base_de(&s, id), 500.0, "com pé: a base volta a 500 mm");
+}
+
+#[test]
+fn base_mexida_a_mao_fica_na_troca_de_variante() {
+    // Quem mexeu na altura do objeto mantém a altura ao trocar a variante.
+    let mut s = Sessao::nova();
+    let com = objetos::padrao(&TipoParametrico::Tanque { com_coluna: true });
+    let sem = objetos::padrao(&TipoParametrico::Tanque { com_coluna: false });
+    let id = s.inserir_objeto_parametrico(com, None).unwrap();
+    s.posicionar_decoracao(id, 0.0, 0.0, 300.0, 0.0).unwrap();
+    assert_eq!(base_de(&s, id), 300.0);
+    s.alterar_objeto_parametrico(id, sem).unwrap();
+    assert_eq!(base_de(&s, id), 300.0, "a altura que a pessoa pôs fica");
+}

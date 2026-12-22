@@ -231,6 +231,15 @@ pub(crate) fn item_do_modelo(projeto: &Projeto, uuid: Uuid) -> Option<Item> {
     if projeto.pontos().contem(ponto) {
         return Some(Item::Ponto(ponto));
     }
+    // Eletrodoméstico gerado por código (PR 6): o símbolo da planta é do próprio objeto.
+    let malha: Id<ObjetoMalha> = Id::de_uuid(uuid);
+    if projeto
+        .malhas()
+        .obter(malha)
+        .is_some_and(|objeto| objeto.parametrico.is_some())
+    {
+        return Some(Item::Decoracao(malha));
+    }
     None
 }
 

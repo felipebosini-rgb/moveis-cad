@@ -847,6 +847,9 @@ impl Sessao {
             "Importar {} (troca de {nome})",
             importacao.nome_do_arquivo()
         );
+        // A importação seleciona o bloco novo, que a troca tira em seguida: a seleção de antes volta,
+        // para o bloco trocado continuar selecionado e nada apontar para o bloco removido.
+        let selecao_antes = self.selecao.clone();
         let resultado = self.confirmar_sem_mensagem(
             importacao,
             ComoEntra::Decoracao,
@@ -914,6 +917,7 @@ impl Sessao {
                 }
                 ultimo_passo(tx)
             });
+        self.selecao = selecao_antes;
         let ((), registro) = match troca {
             Ok(feito) => feito,
             Err(erro) => return Err(ErroImportar::Projeto(erro)),
@@ -1308,6 +1312,32 @@ mod testes_da_troca_por_arquivo {
     fn preparar(s: &mut Sessao, nome: &str) -> Importacao {
         s.preparar_importacao(CUBO.as_bytes(), nome, &RecursosEmMemoria::novo())
             .expect("prepara")
+    }
+
+    #[test]
+    fn a_troca_deixa_selecionado_o_bloco_trocado_e_nenhum_bloco_removido() {
+        let mut s = Sessao::nova();
+        let i1 = preparar(&mut s, "antigo.obj");
+        let antigo = s
+            .confirmar_importacao(&i1, ComoEntra::Decoracao)
+            .unwrap()
+            .decoracao
+            .unwrap();
+        s.selecao
+            .selecionar_so(crate::selecao::Item::Decoracao(antigo));
+        let i2 = preparar(&mut s, "novo.obj");
+        s.trocar_por_arquivo_importado(antigo, &i2, ComoEntra::Decoracao)
+            .unwrap();
+        assert_eq!(s.projeto().malhas().len(), 1);
+        assert!(s.selecao.contem(crate::selecao::Item::Decoracao(antigo)));
+        for item in s.selecao.itens() {
+            if let crate::selecao::Item::Decoracao(d) = item {
+                assert!(
+                    s.projeto().malhas().contem(d),
+                    "seleção aponta para bloco removido"
+                );
+            }
+        }
     }
 
     #[test]

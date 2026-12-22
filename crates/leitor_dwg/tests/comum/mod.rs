@@ -27,14 +27,16 @@ pub const VERSOES: &[(DxfVersion, &str, &str)] = &[
     (DxfVersion::AC1032, "AC1032", "2018"),
 ];
 
+pub mod amostras;
+pub mod comparar;
+pub mod ponte;
+#[allow(dead_code)]
+pub mod rico;
+
 /// Opções padrão do produto, mas sem a trava de leituras simultâneas: os testes de um mesmo
 /// binário rodam em paralelo (e alguns deixam threads soltas de propósito), e a trava de 1
 /// leitura por processo faria um teste esbarrar no outro. A trava é testada em `ocupado.rs`,
 /// um binário com um único teste.
-pub mod comparar;
-#[allow(dead_code)]
-pub mod rico;
-
 pub fn opcoes_padrao() -> Opcoes {
     Opcoes {
         leituras_simultaneas_maximas: usize::MAX,

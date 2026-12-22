@@ -1,0 +1,30 @@
+; Roteiro do AutoCAD (accoreconsole) da conferencia de DWG. NAO execute este arquivo direto:
+; o conferir-dwg.ps1 troca {FATOS} e gera um .scr temporario por arquivo, sem linhas em branco e sem comentarios.
+;
+; Marcador trocado pelo PowerShell:
+;   {FATOS}  caminho do arquivo de fatos (.txt) desta conferencia, com barras /, SEM aspas (o roteiro ja as poe)
+;
+; Cada fato e gravado abrindo, escrevendo e fechando o arquivo: se o AutoCAD cair no meio, o que ja saiu fica.
+; AUDITCTL e gravada no registro: o valor original e guardado antes do AUDIT e devolvido logo depois dele.
+; FILEDIA e CMDDIA nao sao mexidas. Cada linha de AutoLISP e completa e sozinha. Sem carregar .lsp.
+; Contagem de entidades: uma linha entidades;<layout>;<tipo>;n por par layout e tipo, e total;n no fim.
+(setq CONF_AUD (getvar "AUDITCTL"))
+(defun conf-fato (s / f) (setq f (open "{FATOS}" "a")) (if f (progn (write-line s f) (close f))))
+(conf-fato (strcat "abriu;" (getvar "DWGPREFIX") (getvar "DWGNAME") ";" (getvar "ACADVER")))
+(setvar "AUDITCTL" 1)
+AUDIT
+N
+(setvar "AUDITCTL" CONF_AUD)
+(defun conf-conta (tab / n e) (setq n 0 e (tblnext tab T)) (while e (setq n (1+ n) e (tblnext tab))) n)
+(conf-fato (strcat "camadas;" (itoa (conf-conta "LAYER"))))
+(defun conf-blocos (/ n e) (setq n 0 e (tblnext "BLOCK" T)) (while e (if (/= (substr (cdr (assoc 2 e)) 1 1) "*") (setq n (1+ n))) (setq e (tblnext "BLOCK"))) n)
+(conf-fato (strcat "blocos;" (itoa (conf-blocos))))
+(defun conf-juntar (l / s x) (setq s "") (foreach x l (setq s (if (= s "") x (strcat s "|" x)))) s)
+(conf-fato (strcat "layouts;" (itoa (length (layoutlist))) ";" (conf-juntar (layoutlist))))
+(defun conf-ents (/ ss i d k p lst) (setq ss (ssget "_X") i 0 lst nil) (if ss (while (< i (sslength ss)) (setq d (entget (ssname ss i)) k (strcat (cdr (assoc 410 d)) ";" (cdr (assoc 0 d))) p (assoc k lst)) (setq lst (if p (subst (cons k (1+ (cdr p))) p lst) (cons (cons k 1) lst)) i (1+ i)))) (foreach p lst (conf-fato (strcat "entidades;" (car p) ";" (itoa (cdr p))))) (conf-fato (strcat "total;" (itoa i))))
+(conf-ents)
+(setvar "TILEMODE" 1)
+(command "_.ZOOM" "_E")
+(conf-fato (strcat "extensao;" (rtos (car (getvar "EXTMIN")) 2 6) ";" (rtos (cadr (getvar "EXTMIN")) 2 6) ";" (rtos (car (getvar "EXTMAX")) 2 6) ";" (rtos (cadr (getvar "EXTMAX")) 2 6)))
+(conf-fato "fim")
+QUIT Y

@@ -97,6 +97,30 @@ pub fn info(ferramenta: Ferramenta, esquema: EsquemaMouse) -> InfoFerramenta {
             // A caixa de medida só vale para a fita; com ela desabilitada o rótulo fica neutro.
             medida: "Medidas",
         },
+        Ferramenta::Linha => InfoFerramenta {
+            id: "linha",
+            nome: "Linha",
+            dica: "Clique no início e clique no fim; o fim vira o início da próxima linha. Digite o comprimento e tecle Enter.",
+            medida: "Comprimento",
+        },
+        Ferramenta::Retangulo => InfoFerramenta {
+            id: "retangulo",
+            nome: "Retângulo",
+            dica: "Clique num canto e clique no canto oposto. Ou digite as medidas, por exemplo 600;400, e tecle Enter.",
+            medida: "Largura; altura",
+        },
+        Ferramenta::Circulo => InfoFerramenta {
+            id: "circulo",
+            nome: "Círculo",
+            dica: "Clique no centro e clique no raio. Ou digite o raio e tecle Enter. Digite 32l para mudar o número de lados.",
+            medida: "Raio",
+        },
+        Ferramenta::Borracha => InfoFerramenta {
+            id: "borracha",
+            nome: "Borracha",
+            dica: "Clique numa aresta para apagá-la, ou aperte e arraste por cima das arestas. Delete apaga o escolhido.",
+            medida: "Medidas",
+        },
     }
 }
 
@@ -108,6 +132,10 @@ pub fn ferramenta_do_id(id: &str) -> Option<Ferramenta> {
         "orbitar" => Ferramenta::Orbitar,
         "panoramica" => Ferramenta::Panoramica,
         "zoom" => Ferramenta::Zoom,
+        "linha" => Ferramenta::Linha,
+        "retangulo" => Ferramenta::Retangulo,
+        "circulo" => Ferramenta::Circulo,
+        "borracha" => Ferramenta::Borracha,
         _ => return None,
     })
 }

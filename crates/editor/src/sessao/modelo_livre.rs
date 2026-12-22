@@ -292,16 +292,27 @@ impl Sessao {
         if self.editando_livre() == Some(id) {
             return Err(ErroModeloLivre::NaEdicao);
         }
+        self.apagar_modelo_livre_com_nome(id, "Apagar modelo livre")?;
+        self.mensagem = "Modelo livre apagado.".into();
+        Ok(())
+    }
+
+    /// Tira o modelo livre do projeto num passo de desfazer com o nome dado ("Apagar modelo livre", ou "Apagar modelo
+    /// livre vazio" ao sair do modo). Quem chama confere o modo e o projeto só para leitura.
+    pub(crate) fn apagar_modelo_livre_com_nome(
+        &mut self,
+        id: Id<ObjetoLivre>,
+        nome_do_passo: &str,
+    ) -> Result<(), ErroModeloLivre> {
         let (_, registro) = self
             .projeto
-            .transacao("Apagar modelo livre", |tx| tx.remover(id).map(|_| ()))
+            .transacao(nome_do_passo, |tx| tx.remover(id).map(|_| ()))
             .map_err(ErroModeloLivre::Projeto)?;
         self.registrar_passo(registro);
         self.malhas_livres.remove(&id);
         self.falhas_livres.remove(&id);
         self.invalidar_cena();
         self.selecao.manter_so(|item| item != Item::ModeloLivre(id));
-        self.mensagem = "Modelo livre apagado.".into();
         Ok(())
     }
 

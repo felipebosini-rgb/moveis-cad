@@ -63,6 +63,14 @@ pub enum Ferramenta {
     Panoramica,
     /// Câmera: arrastar para cima aproxima, para baixo afasta.
     Zoom,
+    /// Desenho no modo de edição do modelo livre (2B): a linha, em cliques (início e fim, o fim vira o início).
+    Linha,
+    /// Desenho no modo de edição: retângulo, por dois cantos opostos ou por medidas digitadas.
+    Retangulo,
+    /// Desenho no modo de edição: círculo, pelo centro e pelo raio (ou pelo raio digitado).
+    Circulo,
+    /// Apaga arestas, faces ou componentes do modo de edição, por clique ou arrasto.
+    Borracha,
 }
 
 /// Cor da caixa tracejada de um bloco isolado selecionado (ver `Sessao::anotacoes`): a cor de seleção
@@ -76,6 +84,15 @@ impl Ferramenta {
         matches!(
             self,
             Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom
+        )
+    }
+
+    /// Se é uma ferramenta de desenho do modo de edição do modelo livre (linha, retângulo, círculo e borracha). Só
+    /// existe dentro do modo: fora dele, `definir_ferramenta` não a aceita.
+    pub const fn e_de_desenho(self) -> bool {
+        matches!(
+            self,
+            Ferramenta::Linha | Ferramenta::Retangulo | Ferramenta::Circulo | Ferramenta::Borracha
         )
     }
 }
@@ -126,7 +143,9 @@ mod ceu;
 mod correr;
 mod dados_do_projeto;
 mod decoracao;
+mod desenho_livre;
 mod edicao_livre;
+pub use desenho_livre::ErroDesenhoLivre;
 pub use edicao_livre::ErroEdicaoLivre;
 mod eletro;
 pub(crate) use eletro::apagar_eletro_no_tx;
@@ -1971,7 +1990,12 @@ impl Sessao {
                     passos: -dy / (PIXELS_POR_PASSO_DE_ZOOM * self.escala),
                     no_cursor: false,
                 },
-                Ferramenta::Selecionar | Ferramenta::FitaMetrica => AcaoCamera::Nada,
+                Ferramenta::Selecionar
+                | Ferramenta::FitaMetrica
+                | Ferramenta::Linha
+                | Ferramenta::Retangulo
+                | Ferramenta::Circulo
+                | Ferramenta::Borracha => AcaoCamera::Nada,
             };
         }
         match acao {
@@ -2030,7 +2054,13 @@ impl Sessao {
             }
             Ferramenta::FitaMetrica => self.fita_clicar(),
             // Com uma ferramenta de câmera o clique não seleciona nem mede.
-            Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
+            Ferramenta::Orbitar
+            | Ferramenta::Panoramica
+            | Ferramenta::Zoom
+            | Ferramenta::Linha
+            | Ferramenta::Retangulo
+            | Ferramenta::Circulo
+            | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
     }
@@ -2045,7 +2075,13 @@ impl Sessao {
                     self.clicar_na_edicao_livre((x, y), mods, 1);
                 }
                 Ferramenta::FitaMetrica => self.fita_clicar_na_edicao(),
-                Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
+                Ferramenta::Orbitar
+                | Ferramenta::Panoramica
+                | Ferramenta::Zoom
+                | Ferramenta::Linha
+                | Ferramenta::Retangulo
+                | Ferramenta::Circulo
+                | Ferramenta::Borracha => {}
             }
             return;
         }
@@ -2065,7 +2101,13 @@ impl Sessao {
             }
             Ferramenta::FitaMetrica => self.fita_clicar(),
             // Com uma ferramenta de câmera o clique não seleciona nem mede.
-            Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
+            Ferramenta::Orbitar
+            | Ferramenta::Panoramica
+            | Ferramenta::Zoom
+            | Ferramenta::Linha
+            | Ferramenta::Retangulo
+            | Ferramenta::Circulo
+            | Ferramenta::Borracha => {}
         }
         self.manter_o_contexto_da_edicao();
     }
@@ -2598,6 +2640,19 @@ impl Sessao {
         if ferramenta == self.ferramenta {
             return;
         }
+        // As ferramentas de desenho só existem dentro do modo de edição do modelo livre, e não num projeto só para
+        // leitura: fora disso a troca não acontece e a mensagem diz por quê.
+        if ferramenta.e_de_desenho() {
+            if self.edicao_livre.is_none() {
+                self.mensagem = "Entre num modelo livre (duplo clique) para desenhar.".to_owned();
+                return;
+            }
+            if self.somente_leitura {
+                self.mensagem =
+                    "O projeto está aberto só para leitura: não dá para desenhar.".to_owned();
+                return;
+            }
+        }
         self.cancelar_arrasto_decoracao();
         self.ferramenta = ferramenta;
         self.mensagem.clear();
@@ -2606,7 +2661,11 @@ impl Sessao {
             Ferramenta::Selecionar
             | Ferramenta::Orbitar
             | Ferramenta::Panoramica
-            | Ferramenta::Zoom => self.fita.desativar(),
+            | Ferramenta::Zoom
+            | Ferramenta::Linha
+            | Ferramenta::Retangulo
+            | Ferramenta::Circulo
+            | Ferramenta::Borracha => self.fita.desativar(),
         }
         // No modo, trocar de ferramenta zera a medida em andamento (ponto, trava, referência e caixa).
         self.zerar_medida_livre();

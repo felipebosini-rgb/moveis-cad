@@ -477,6 +477,8 @@ impl Sessao {
         if self.editando_livre() == Some(objeto) {
             return Ok(());
         }
+        // Outro objeto: o modo do primeiro sai antes (e apaga o que ficou vazio, como qualquer saída).
+        self.sair_da_edicao_livre();
         self.cancelar_arrasto_decoracao();
         self.sair_da_edicao_do_movel();
         let nome = self
@@ -512,17 +514,47 @@ impl Sessao {
         self.garantir_captura();
     }
 
-    /// Fecha o modo de edição. Sem modo aberto, não faz nada. Não mexe na seleção do objeto.
+    /// Sai do modo de edição. Se o modelo ficou vazio e o projeto pode ser gravado, o objeto sai do projeto num passo
+    /// ("Apagar modelo livre vazio"): um modelo sem geometria não fica no projeto à toa. Usada por Esc, Concluir, clique
+    /// em outro objeto, editar móvel e as inserções. Sem modo aberto, não faz nada. Não mexe na seleção do objeto.
     pub fn sair_da_edicao_livre(&mut self) {
-        if self.edicao_livre.take().is_some() {
-            self.mensagem.clear();
-            self.zerar_fita_de_fora();
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        self.fechar_modo();
+        if !self.somente_leitura && self.modelo_livre_esta_vazio(objeto) {
+            // Sem modo, sem escolha e sem alvo: a remoção é de um objeto que já não é editado. Erro não deixa nada
+            // pendente (o projeto recusou, e o objeto continua).
+            let _ = self.apagar_modelo_livre_com_nome(objeto, "Apagar modelo livre vazio");
         }
     }
 
+    /// Fecha o modo sem tirar nada do projeto: a medida, a escolha e a ferramenta de desenho saem; o objeto fica. Usada
+    /// por abrir, criar ou fechar projeto (trocar o projeto não pode gravar nada no que sai). Sem modo aberto, não faz
+    /// nada.
+    pub fn fechar_modo(&mut self) {
+        if self.edicao_livre.take().is_some() {
+            self.mensagem.clear();
+            self.zerar_fita_de_fora();
+            if self.ferramenta.e_de_desenho() {
+                self.ferramenta = Ferramenta::Selecionar;
+            }
+        }
+    }
+
+    /// O modelo livre do projeto não tem aresta, face nem instância (ver `ModeloLivre::vazio`). `false` se ele não abre
+    /// ou não existe.
+    fn modelo_livre_esta_vazio(&self, objeto: Id<ObjetoLivre>) -> bool {
+        self.projeto
+            .modelos_livres()
+            .obter(objeto)
+            .and_then(|o| modelo_livre::de_geometria(&o.geometria).ok())
+            .is_some_and(|(m, _)| m.vazio())
+    }
+
     /// O ponto único de saída do modo para as ações que põem algo no projeto (I4): inserir modelo livre, móvel,
-    /// eletrodoméstico, objeto do acervo, importar (todos os formatos), trocar arquivo e abrir ou criar projeto. Cada
-    /// uma chama esta função **antes** de agir: o modo não sobrevive a uma inserção. Sem modo aberto, não faz nada.
+    /// eletrodoméstico, objeto do acervo, importar (todos os formatos). Cada uma chama esta função **antes** de agir:
+    /// o modo não sobrevive a uma inserção. Sem modo aberto, não faz nada. Abrir e criar projeto usam `fechar_modo`.
     pub fn sair_do_modo_antes_de_agir(&mut self) {
         self.sair_da_edicao_livre();
     }
@@ -1007,7 +1039,7 @@ impl Sessao {
             e.inferencia.ponto_inicial = None;
             e.inferencia.referencia = None;
             e.caixa.limpar();
-        } else if self.ferramenta == Ferramenta::FitaMetrica {
+        } else if self.ferramenta == Ferramenta::FitaMetrica || self.ferramenta.e_de_desenho() {
             self.definir_ferramenta(Ferramenta::Selecionar);
         } else if !e.escolhidos.is_empty() {
             e.escolhidos.clear();
@@ -1033,7 +1065,8 @@ impl Sessao {
                     e.escolhidos.retain(|a| alvos.contem(*a));
                 }
             }
-            _ => self.sair_da_edicao_livre(),
+            // O objeto sumiu: o modo fecha sem tirar nada (não há o que apagar).
+            _ => self.fechar_modo(),
         }
     }
 

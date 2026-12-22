@@ -1671,3 +1671,20 @@ fn piso_capturado_e_o_do_ambiente_e_nao_a_base_do_objeto() {
         captura.ponto[2]
     );
 }
+
+#[test]
+fn caixa_que_nao_pega_nada_limpa_a_mensagem_da_acao_anterior() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    // A recusa de girar (R) fica na barra; uma caixa sobre o vazio troca a recusa pelo passo, como o clique.
+    s.definir_mensagem("Não foi possível girar o objeto: saia da edição do modelo livre (Esc)");
+    assert!(s.status().starts_with("Não foi possível girar"));
+    s.selecionar_caixa_na_edicao((2.0, 2.0), (6.0, 6.0), editor::Modificadores::default());
+    assert!(s.escolhidos_livres().is_empty(), "a caixa no canto vazio não pega nada");
+    assert!(
+        !s.status().contains("Não foi possível"),
+        "a recusa anterior não pode ficar no rodapé: {}",
+        s.status()
+    );
+    assert!(s.status().contains("Nada escolhido"), "status: {}", s.status());
+}

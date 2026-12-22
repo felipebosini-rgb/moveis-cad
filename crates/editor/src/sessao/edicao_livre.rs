@@ -698,6 +698,8 @@ impl Sessao {
         let Some(pecas) = self.pecas_da_edicao() else {
             return;
         };
+        // Como o clique: a caixa é uma ação nova, e a mensagem da anterior (uma recusa, por exemplo) sai do rodapé.
+        self.mensagem.clear();
         let janela = fim.0 >= inicio.0;
         let r = Retangulo::de_cantos(inicio, fim);
         let (w, h) = pecas.viewport;

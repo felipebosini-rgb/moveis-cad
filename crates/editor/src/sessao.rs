@@ -2734,6 +2734,7 @@ impl Sessao {
             linhas.extend(linhas_do_corte(cena, &plano));
         }
         linhas.extend(self.caixa_tracejada_da_edicao());
+        linhas.extend(self.linha_da_medida_livre());
         if let Some(l) = self.fita.linha_provisoria() {
             linhas.push(l);
         }

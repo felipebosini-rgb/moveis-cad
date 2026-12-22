@@ -281,6 +281,65 @@ fn esc_da_fita_com_ponto_em_andamento_cancela_o_ponto_antes_de_sair_da_fita() {
 }
 
 #[test]
+fn medida_em_andamento_no_modo_desenha_a_linha_e_a_trava_pinta_na_cor_do_eixo() {
+    use editor::fita::EixoMundo;
+    let (mut s, id) = sessao_com_caixa();
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    s.entrar_na_edicao_livre(id).expect("entrar");
+    assert!(
+        s.linha_da_medida_livre().is_none(),
+        "sem ponto inicial não há linha"
+    );
+    let p1 = centro_em_pixels(&mut s, id);
+    s.fita_mover(p1.0, p1.1);
+    s.clicar_em(0, p1.0, p1.1, editor::Modificadores::default());
+    let p2 = (p1.0 + 120.0, p1.1 + 40.0);
+    s.fita_mover(p2.0, p2.1);
+    let livre = s
+        .linha_da_medida_livre()
+        .expect("a linha da medida em andamento");
+    assert_eq!(livre.cor, [20, 90, 220, 255], "sem trava, a cor da fita");
+    let fim = s.marca_da_edicao_livre().expect("marca").0.ponto;
+    assert_eq!(
+        livre.b, fim,
+        "a linha vai até o ponto capturado, onde está a marca"
+    );
+    assert!(
+        s.anotacoes()
+            .iter()
+            .any(|l| l.cor == livre.cor && l.a == livre.a && l.b == livre.b)
+    );
+
+    s.alternar_trava_na_edicao(EixoMundo::X);
+    s.fita_mover(p2.0 + 30.0, p2.1 + 5.0);
+    let travada = s.linha_da_medida_livre().expect("a linha com a trava");
+    assert_eq!(
+        travada.cor,
+        EixoMundo::X.cor(),
+        "com a trava X, a linha sai vermelha"
+    );
+    assert_eq!(travada.a, livre.a, "o ponto inicial é o mesmo");
+    assert!(
+        (travada.b[1] - travada.a[1]).abs() < 1e-6 && (travada.b[2] - travada.a[2]).abs() < 1e-6,
+        "a linha travada em X anda só no eixo X: {:?} -> {:?}",
+        travada.a,
+        travada.b
+    );
+    assert!(
+        s.anotacoes()
+            .iter()
+            .any(|l| l.cor == EixoMundo::X.cor() && l.a == travada.a && l.b == travada.b),
+        "a linha da trava vai para as anotações"
+    );
+
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    assert!(
+        s.linha_da_medida_livre().is_none(),
+        "com Selecionar não há linha da fita"
+    );
+}
+
+#[test]
 fn medida_digitada_na_edicao_sai_exata_na_direcao_do_cursor() {
     let (mut s, id) = sessao_com_caixa();
     s.definir_ferramenta(Ferramenta::FitaMetrica);

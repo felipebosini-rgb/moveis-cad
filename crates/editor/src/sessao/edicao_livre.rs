@@ -808,6 +808,23 @@ impl Sessao {
         self.edicao_livre.as_ref()?.inferencia.trava
     }
 
+    /// A medida em andamento no modo, da ponta inicial ao ponto capturado. Com uma trava de eixo, sai na cor do
+    /// eixo (vermelho X, verde Y, azul Z); sem trava, na cor da fita. `None` fora da fita, sem ponto inicial ou
+    /// sem captura.
+    pub fn linha_da_medida_livre(&self) -> Option<vista3d::Linha3d> {
+        let e = self.edicao_livre.as_ref()?;
+        if self.ferramenta != Ferramenta::FitaMetrica {
+            return None;
+        }
+        let a = e.inferencia.ponto_inicial?;
+        let b = e.captura.as_ref()?.ponto;
+        let cor = match e.inferencia.trava {
+            Some(eixo) => eixo.cor(),
+            None => [20, 90, 220, 255],
+        };
+        Some(vista3d::Linha3d { a, b, cor })
+    }
+
     /// A caixa tracejada em volta do objeto em edição, nos eixos **dele** (girado, a caixa gira com ele). Os 8
     /// cantos saem dos vértices do objeto, no sistema do objeto, e passam pela transformação. Vazia fora do modo.
     pub fn caixa_tracejada_da_edicao(&self) -> Vec<vista3d::Linha3d> {

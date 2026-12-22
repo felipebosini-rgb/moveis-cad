@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use modelo::{
-    Alteracao, Ambiente, Erro, GeometriaLivre, Historico, Id, IdQualquer, ObjetoLivre, Projeto,
-    Registro, Secao, Transformacao, ValorLivre,
+    Alteracao, Ambiente, Erro, Etiqueta, GeometriaLivre, Historico, Id, IdQualquer, ObjetoLivre,
+    Projeto, Registro, Secao, Transformacao, ValorLivre,
 };
 use serde_json::json;
 
@@ -484,17 +484,17 @@ fn objeto_acima_do_teto_de_bytes_e_recusado_com_o_que_fazer() {
 #[test]
 fn soma_dos_modelos_livres_recusa_so_o_que_aumenta() {
     let (mut p, amb, _) = projeto_com_modelo(caixa());
-    // Quatro objetos de 11 MiB: 44 MiB no total, abaixo do teto de 48 MiB.
+    // Quatro objetos de 7 MiB: 28 MiB no total, abaixo do teto (32 MiB menos 4 KiB).
     let mut ids = Vec::new();
     for n in 0..4 {
         let (id, _) = p
             .transacao("inserir", |tx| {
-                Ok(tx.inserir(objeto(amb, &format!("m{n}"), geometria_de_mib(11))))
+                Ok(tx.inserir(objeto(amb, &format!("m{n}"), geometria_de_mib(7))))
             })
             .unwrap();
         ids.push(id);
     }
-    // Uma célula de 6 MiB a mais num dos objetos passa de 48 MiB e aumenta a soma: recusado.
+    // Uma célula de 6 MiB a mais num dos objetos leva a soma a 34 MiB e aumenta: recusado.
     let r = p.transacao("crescer", |tx| {
         tx.alterar(ids[0], |o| {
             if let Some(Secao::Tabela(t)) = o.geometria.secoes.get_mut("texto") {
@@ -514,12 +514,163 @@ fn soma_dos_modelos_livres_recusa_so_o_que_aumenta() {
                 "texto".to_owned(),
                 Secao::Tabela(Arc::new(BTreeMap::from([(
                     "1".to_owned(),
-                    ValorLivre::novo(json!("x".repeat(11 << 20))),
+                    ValorLivre::novo(json!("x".repeat(5 << 20))),
                 )]))),
             );
         })
     })
     .expect("a transação que diminui o projeto passa");
+}
+
+/// Projeto com três modelos de 12 MiB (36 MiB, acima do teto de 32 MiB menos 4 KiB). A transação do
+/// usuário não deixa chegar aqui (o terceiro seria recusado), então o terceiro entra pela validação
+/// completa de um JSON, que não confere a soma: é o que acontece ao abrir um arquivo antigo.
+fn projeto_acima_do_teto() -> (Projeto, Id<Ambiente>, [Id<ObjetoLivre>; 3]) {
+    use modelo::MAX_BYTES_DOS_MODELOS_LIVRES;
+    let (mut p, amb, a) = projeto_com_modelo(geometria_de_mib(12));
+    let (b, _) = p
+        .transacao("B", |tx| {
+            Ok(tx.inserir(objeto(amb, "B", geometria_de_mib(12))))
+        })
+        .expect("24 MiB cabem");
+    let mut v = serde_json::to_value(&p).unwrap();
+    let tabela = v
+        .get_mut("modelos_livres")
+        .unwrap()
+        .as_object_mut()
+        .unwrap();
+    let modelo_a = tabela[&a.uuid().to_string()].clone();
+    let c = Id::<ObjetoLivre>::novo();
+    let mut modelo_c = modelo_a;
+    modelo_c["nome"] = json!("C");
+    tabela.insert(c.uuid().to_string(), modelo_c);
+    let p: Projeto =
+        serde_json::from_value(v).expect("a validação completa aceita o que a soma recusaria");
+    let total: usize = p
+        .modelos_livres()
+        .iter()
+        .map(|(_, o)| o.geometria.bytes_json())
+        .sum();
+    assert!(
+        total > MAX_BYTES_DOS_MODELOS_LIVRES,
+        "o projeto começa acima do teto"
+    );
+    (p, amb, [a, b, c])
+}
+
+/// Acima do teto, a transação que diminui a soma passa (com alterar, pela diferença; com
+/// substituir, pelo objeto inteiro). Só o que aumenta é recusado.
+#[test]
+fn acima_do_teto_o_que_diminui_passa() {
+    let (mut p, amb, [a, _, _]) = projeto_acima_do_teto();
+    p.transacao("encolher pela diferença", |tx| {
+        tx.alterar(a, |o| o.geometria = geometria_de_mib(11))
+    })
+    .expect("diminui a soma: passa");
+    p.transacao("encolher o objeto inteiro", |tx| {
+        tx.substituir(a, objeto(amb, "A", geometria_de_mib(10)))
+    })
+    .expect("diminui a soma: passa");
+    let r = p.transacao("crescer", |tx| {
+        tx.alterar(a, |o| o.geometria = geometria_de_mib(12))
+    });
+    assert!(
+        matches!(r, Err(Erro::SomaDeModelosLivresDemais { .. })),
+        "{r:?}"
+    );
+}
+
+/// Desfazer, refazer e aplicar um registro (o caminho da recuperação) não conferem o teto da soma:
+/// voltam a um estado que já foi aceito, mesmo acima do teto. Antes, desfazer um apagar recusava e
+/// travava o desfazer inteiro.
+#[test]
+fn desfazer_refazer_e_recuperar_acima_do_teto_passam() {
+    let (mut p, _, [a, _, _]) = projeto_acima_do_teto();
+    let antes = p.clone();
+    let (_, encolher) = p
+        .transacao("encolher", |tx| {
+            tx.alterar(a, |o| o.geometria = geometria_de_mib(11))
+        })
+        .expect("diminui a soma: passa");
+    let inverso = encolher.inverso();
+    p.aplicar(&inverso).expect("desfazer acima do teto passa");
+    assert_eq!(p, antes, "desfeito, volta ao estado de antes");
+    p.aplicar(&encolher).expect("refazer acima do teto passa");
+    let (_, apagar) = p
+        .transacao("apagar", |tx| tx.remover(a).map(|_| ()))
+        .expect("apagar diminui a soma: passa");
+    p.aplicar(&apagar.inverso())
+        .expect("desfazer o apagar acima do teto passa");
+    assert_eq!(p.modelos_livres().len(), 3);
+}
+
+/// Um desfazer de troca de etiqueta do modelo livre tem de devolver a etiqueta: a diferença leva o
+/// campo `etiquetas` (ver `diferenca::livre`).
+#[test]
+fn desfazer_troca_de_etiqueta_do_modelo_livre() {
+    let (mut p, _, id) = projeto_com_modelo(caixa());
+    let (etiqueta, _) = p
+        .transacao("etiqueta", |tx| {
+            Ok(tx.inserir(Etiqueta {
+                nome: "Revisar".into(),
+                cor: [200, 0, 0],
+                visivel: true,
+            }))
+        })
+        .unwrap();
+    let antes = p.clone();
+    let (_, registro) = p
+        .transacao("etiquetar", |tx| {
+            tx.alterar(id, |o| o.etiquetas.push(etiqueta))
+        })
+        .unwrap();
+    assert_eq!(
+        p.modelos_livres().obter(id).unwrap().etiquetas,
+        vec![etiqueta]
+    );
+    p.aplicar(&registro.inverso()).unwrap();
+    assert_eq!(p, antes, "desfeito, a etiqueta sai do modelo livre");
+}
+
+/// O histórico conta a memória de um passo pelo texto da geometria (a estimativa de `tamanho`), não
+/// pela árvore: 200 mil zeros pesam cerca de 400 KB de texto (`0,` cada um), e cabem num histórico de
+/// 1 MiB junto com um passo pequeno. Pela árvore (8 bytes por número na estimativa), pesariam cerca
+/// de 1,6 MB, passariam do limite e o passo pequeno seria descartado por memória.
+#[test]
+fn historico_conta_o_texto_da_geometria_e_nao_a_arvore() {
+    let (mut p, amb, _) = projeto_com_modelo(caixa());
+    let mut g = GeometriaLivre::vazia();
+    g.secoes.insert(
+        "numeros".to_owned(),
+        Secao::Valor(ValorLivre::novo(json!(vec![0; 200_000]))),
+    );
+    let mut historico = Historico::com_limites(100, 1 << 20);
+    let (_, pequeno) = p
+        .transacao("pequeno", |tx| Ok(tx.inserir(objeto(amb, "P", caixa()))))
+        .unwrap();
+    historico.registrar(pequeno);
+    let (_, grande) = p
+        .transacao("números", |tx| Ok(tx.inserir(objeto(amb, "N", g))))
+        .unwrap();
+    historico.registrar(grande);
+    assert_eq!(historico.passos_desfazer(), 2);
+    assert_eq!(historico.passos_descartados_por_memoria(), 0);
+}
+
+/// Colchete dentro de um texto da geometria não é nível de profundidade: 65 `[` num texto passam
+/// (o teto de 64 níveis conta só arrays e objetos de fato).
+#[test]
+fn colchetes_dentro_de_texto_nao_contam_na_profundidade() {
+    let (mut p, _, id) = projeto_com_modelo(caixa());
+    p.transacao("texto com colchetes", |tx| {
+        tx.alterar(id, |o| {
+            o.geometria.secoes.insert(
+                "nota".to_owned(),
+                Secao::Valor(ValorLivre::novo(json!("[".repeat(65)))),
+            );
+        })
+    })
+    .expect("colchetes dentro de texto não são níveis");
 }
 
 /// O teto de profundidade é exato: 64 arrays aninhados entram, o 65º nível é recusado.

@@ -85,7 +85,7 @@ impl Projeto {
             tx.validar_vaos_da_laje_do_usuario()?;
             tx.validar_paredes_do_usuario()?;
         }
-        tx.validar()?;
+        tx.validar(numerar)?;
         Ok((r, tx.concluir(nome)))
         // Em qualquer `?` acima (e em pânico) o `Drop` do `Tx` reverte.
     }
@@ -1002,8 +1002,11 @@ impl Tx<'_> {
 
     /// Valida o projeto: as tabelas por inteiro e, dos desenhos 2D, só o que esta transação
     /// tocou (ver [`Projeto::transacao`]). Uma referência para um objeto que esta transação
-    /// removeu vira [`Erro::ObjetoReferenciado`].
-    fn validar(&self) -> Result<(), Erro> {
+    /// removeu vira [`Erro::ObjetoReferenciado`]. `do_usuario` liga a soma dos modelos livres (o
+    /// teto do projeto): só a mudança do usuário a confere; desfazer, refazer e recuperação
+    /// reaplicam um passo que já foi aceito, e um projeto acima do teto (aberto de um arquivo
+    /// antigo) precisa poder voltar a qualquer estado que já teve.
+    fn validar(&self, do_usuario: bool) -> Result<(), Erro> {
         let mut desenhos: Vec<DesenhoTocado<'_>> = Vec::new();
         let mut livres: Vec<ModeloLivreTocado> = Vec::new();
         for a in &self.diario {
@@ -1054,19 +1057,20 @@ impl Tx<'_> {
                 _ => {}
             }
         }
-        validacao::validar_incremental(&self.projeto.dados, &desenhos, &livres).map_err(|e| match e
-        {
-            Erro::ReferenciaInexistente {
-                objeto,
-                campo,
-                alvo,
-            } if self.tocados.contains(&(alvo.tabela, alvo.id)) => Erro::ObjetoReferenciado {
-                objeto: alvo,
-                referenciado_por: objeto,
-                campo,
+        validacao::validar_incremental(&self.projeto.dados, &desenhos, &livres, do_usuario).map_err(
+            |e| match e {
+                Erro::ReferenciaInexistente {
+                    objeto,
+                    campo,
+                    alvo,
+                } if self.tocados.contains(&(alvo.tabela, alvo.id)) => Erro::ObjetoReferenciado {
+                    objeto: alvo,
+                    referenciado_por: objeto,
+                    campo,
+                },
+                outro => outro,
             },
-            outro => outro,
-        })
+        )
     }
 
     /// Monta o registro e marca a transação como concluída (o `Drop` não reverte mais).

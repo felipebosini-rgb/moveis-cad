@@ -557,19 +557,23 @@ pub fn montar_entradas(
         bytes: para_json(NOME_MANIFESTO, manifesto)?,
     }];
 
-    let mut projeto = serde_json::to_value(projeto).map_err(|e| ErroPacote::ProjetoInvalido {
-        detalhe: e.to_string(),
+    // O `projeto.json` leva o projeto sem a geometria dos modelos livres: ela vai em entradas próprias,
+    // gravadas direto do projeto (sem árvore), e a árvore só vê o que sobra.
+    let mut projeto_json = serde_json::to_value(projeto.sem_geometrias_livres()).map_err(|e| {
+        ErroPacote::ProjetoInvalido {
+            detalhe: e.to_string(),
+        }
     })?;
-    let desenhos = projeto
+    let desenhos = projeto_json
         .as_object_mut()
         .and_then(|p| p.remove("desenhos"))
         .ok_or_else(|| ErroPacote::ProjetoInvalido {
             detalhe: "projeto sem tabela de desenhos".into(),
         })?;
-    let geometrias = separar_geometrias(&mut projeto)?;
+    tirar_geometrias(&mut projeto_json);
     entradas.push(Entrada {
         nome: NOME_PROJETO.into(),
-        bytes: para_json(NOME_PROJETO, &projeto)?,
+        bytes: para_json(NOME_PROJETO, &projeto_json)?,
     });
     // A tabela já vem em ordem de UUID (o `Map` do serde_json, sem `preserve_order`, é
     // ordenado; a tabela do modelo também).
@@ -583,12 +587,11 @@ pub fn montar_entradas(
         }
     }
     // Geometria em JSON compacto (sem indentação): é a entrada grande, e os limites do iPad contam
-    // os bytes gravados (ver `modelo::MAX_BYTES_DO_MODELO_LIVRE`).
-    for (id, geometria) in &geometrias {
-        let nome = format!("{PASTA_MODELOS_LIVRES}{id}.json");
+    // os bytes gravados (ver `modelo::MAX_BYTES_DO_MODELO_LIVRE`). Sai direto do projeto, sem árvore.
+    for (id, objeto) in projeto.modelos_livres().iter() {
         entradas.push(Entrada {
-            bytes: para_json_compacto(&nome, geometria)?,
-            nome,
+            nome: format!("{PASTA_MODELOS_LIVRES}{}.json", id.uuid().hyphenated()),
+            bytes: objeto.geometria.json_compacto(),
         });
     }
     if let Some(m) = miniatura {
@@ -778,25 +781,19 @@ fn recompor_desenhos(desenhos: Map<String, Value>) -> Result<Map<String, Value>,
     Ok(desenhos)
 }
 
-/// Tira a geometria de cada modelo livre do `projeto.json` (a chave `geometria` do objeto) e devolve
-/// as geometrias pelo identificador, para a entrada própria `modelos_livres/<id>.json`.
-fn separar_geometrias(projeto: &mut Value) -> Result<Map<String, Value>, ErroPacote> {
-    let mut geometrias = Map::new();
-    let Some(objeto) = projeto.as_object_mut() else {
-        return Ok(geometrias);
-    };
-    if let Some(Value::Object(tabela)) = objeto.get_mut("modelos_livres") {
-        for (id, modelo) in tabela.iter_mut() {
-            let geometria = modelo
-                .as_object_mut()
-                .and_then(|m| m.remove("geometria"))
-                .ok_or_else(|| ErroPacote::ProjetoInvalido {
-                    detalhe: format!("o modelo livre {id} não tem geometria"),
-                })?;
-            geometrias.insert(id.clone(), geometria);
+/// Tira a chave `geometria` de cada modelo livre do `projeto.json`: ela vai na entrada própria
+/// `modelos_livres/<id>.json`.
+fn tirar_geometrias(projeto: &mut Value) {
+    if let Some(Value::Object(tabela)) = projeto
+        .as_object_mut()
+        .and_then(|o| o.get_mut("modelos_livres"))
+    {
+        for modelo in tabela.values_mut() {
+            if let Some(objeto) = modelo.as_object_mut() {
+                objeto.remove("geometria");
+            }
         }
     }
-    Ok(geometrias)
 }
 
 /// Põe de volta, em cada objeto da tabela `modelos_livres` do projeto, a geometria da entrada
@@ -858,17 +855,6 @@ fn conferir_id_canonico(id: &str, entrada: &str) -> Result<(), ErroPacote> {
                 .into(),
         })
     }
-}
-
-/// JSON compacto, sem quebra de linha no fim (a geometria dos modelos livres).
-fn para_json_compacto<T: Serialize + ?Sized>(
-    entrada: &str,
-    valor: &T,
-) -> Result<Vec<u8>, ErroPacote> {
-    serde_json::to_vec(valor).map_err(|e| ErroPacote::JsonInvalido {
-        entrada: entrada.to_owned(),
-        detalhe: e.to_string(),
-    })
 }
 
 /// JSON indentado com quebra de linha no fim.

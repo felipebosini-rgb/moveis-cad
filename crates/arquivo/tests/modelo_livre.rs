@@ -292,20 +292,39 @@ fn objeto_de_mib(ambiente: Id<Ambiente>, nome: &str, mib: usize) -> ObjetoLivre 
     }
 }
 
+/// Uma geometria de exatamente `n` bytes de JSON (uma célula de texto com o que falta).
+fn geometria_de_bytes(n: usize) -> GeometriaLivre {
+    let com = |m: usize| {
+        let mut g = GeometriaLivre::vazia();
+        g.secoes.insert(
+            "tab".to_owned(),
+            modelo::Secao::Tabela(std::sync::Arc::new(std::collections::BTreeMap::from([(
+                "ch".to_owned(),
+                modelo::ValorLivre::novo(json!("x".repeat(m))),
+            )]))),
+        );
+        g
+    };
+    let base = com(0).bytes_json();
+    let g = com(n - base);
+    assert_eq!(g.bytes_json(), n);
+    g
+}
+
 /// Tudo o que os tetos aceitam salva e reabre, com os limites do iPad e com o padrão: um objeto
-/// de 18 MiB (abaixo do teto de 24 MiB por objeto) e três de 9 MiB (45 MiB no total, abaixo de
-/// 48 MiB). O arquivo grava a geometria compacta (sem indentação).
+/// de 16 MiB (abaixo do teto de 24 MiB por objeto) e dois de 7 MiB (30 MiB no total, abaixo de
+/// 32 MiB menos 4 KiB). O arquivo grava a geometria compacta (sem indentação).
 #[test]
 fn o_que_os_tetos_aceitam_salva_e_reabre() {
     let mut p = projeto_completo();
     let ambiente: Id<Ambiente> = p.ambientes().iter().next().map(|(id, _)| id).unwrap();
     p.transacao("objeto grande", |tx| {
-        Ok(tx.inserir(objeto_de_mib(ambiente, "Grande", 18)))
+        Ok(tx.inserir(objeto_de_mib(ambiente, "Grande", 16)))
     })
     .unwrap();
-    for n in 0..3 {
+    for n in 0..2 {
         p.transacao("objeto médio", |tx| {
-            Ok(tx.inserir(objeto_de_mib(ambiente, &format!("Médio {n}"), 9)))
+            Ok(tx.inserir(objeto_de_mib(ambiente, &format!("Médio {n}"), 7)))
         })
         .unwrap();
     }
@@ -314,7 +333,7 @@ fn o_que_os_tetos_aceitam_salva_e_reabre() {
         .iter()
         .filter(|e| e.nome.starts_with("modelos_livres/"))
         .collect();
-    assert_eq!(geometrias.len(), 4);
+    assert_eq!(geometrias.len(), 3);
     for e in &geometrias {
         assert!(!e.bytes.contains(&b'\n'), "{} não é compacta", e.nome);
         assert!(e.bytes.len() <= 32 << 20, "{} passa do iPad", e.nome);
@@ -323,6 +342,110 @@ fn o_que_os_tetos_aceitam_salva_e_reabre() {
         let lido = Pacote::de_entradas(entradas.clone(), &limites).expect("abre");
         assert_eq!(lido.projeto, p);
     }
+}
+
+/// O caso limite do iPad: um `projeto.json` quase no teto de 32 MiB da entrada (`max_entrada_json`)
+/// e os modelos livres no teto da soma. O total de JSON (manifesto, `projeto.json` e modelos) fica
+/// dentro de 64 MiB (`max_total_json`), e o arquivo salva e reabre com `LIMITES_IPAD`, pelo
+/// contêiner ZIP de verdade. Com o teto da soma em 48 MiB, um `projeto.json` de 17 MiB mais 48 MiB de
+/// modelos falhava ao salvar (o total passava de 64 MiB); o teto de 32 MiB menos 4 KiB fecha a conta.
+#[test]
+fn projeto_json_no_limite_e_modelos_no_teto_salvam_e_reabrem_no_ipad() {
+    const TETO_JSON: usize = 32 << 20;
+    // Sem desenhos 2D: eles são JSON do mesmo total (ver a ressalva do relatório), e aqui o teste
+    // mede só o projeto, o manifesto e os modelos.
+    let mut p = Projeto::novo("teto do iPad");
+    let (ambiente, _) = p
+        .transacao("ambiente", |tx| {
+            Ok(tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Sala".into(),
+                pe_direito: 2600.0,
+                ordem: 1,
+                nivel: None,
+                etiquetas: Vec::new(),
+            }))
+        })
+        .unwrap();
+    let tamanho_do_projeto_json = |p: &Projeto| -> usize {
+        let entradas = pacote(p.clone()).para_entradas().unwrap();
+        entrada(&entradas, "projeto.json").bytes.len()
+    };
+    // Ambientes de nome de 200 caracteres, em lotes, até faltar menos de um lote para o teto.
+    let nome = "a".repeat(200);
+    let ambiente_de_nome = || Ambiente {
+        codigo: 0,
+        nome: nome.clone(),
+        pe_direito: 2600.0,
+        ordem: 1,
+        nivel: None,
+        etiquetas: Vec::new(),
+    };
+    let mut tamanho = tamanho_do_projeto_json(&p);
+    let mut peso = 400;
+    loop {
+        let k = (TETO_JSON - tamanho).saturating_sub(1024) / (peso + 16);
+        if k == 0 {
+            break;
+        }
+        p.transacao("encher o projeto.json", |tx| {
+            for _ in 0..k {
+                tx.inserir(ambiente_de_nome());
+            }
+            Ok(())
+        })
+        .unwrap();
+        let novo = tamanho_do_projeto_json(&p);
+        peso = (novo - tamanho) / k;
+        tamanho = novo;
+        assert!(tamanho <= TETO_JSON, "o lote passou do teto");
+    }
+    assert!(
+        TETO_JSON - tamanho <= 4096,
+        "projeto.json a {} bytes do teto",
+        TETO_JSON - tamanho
+    );
+    // Modelos livres: um no teto de um objeto e o resto até o teto da soma (exatos).
+    let teto_soma = modelo::MAX_BYTES_DOS_MODELOS_LIVRES;
+    let um_objeto = modelo::MAX_BYTES_DO_MODELO_LIVRE;
+    for (nome, bytes) in [("Grande", um_objeto), ("Resto", teto_soma - um_objeto)] {
+        p.transacao("modelo no teto", |tx| {
+            Ok(tx.inserir(ObjetoLivre {
+                ambiente,
+                nome: nome.into(),
+                posicao: Transformacao::identidade(),
+                geometria: geometria_de_bytes(bytes),
+                etiquetas: Vec::new(),
+            }))
+        })
+        .expect("até o teto da soma, entra");
+    }
+    let entradas = pacote(p.clone()).para_entradas().unwrap();
+    let modelos: usize = entradas
+        .iter()
+        .filter(|e| e.nome.starts_with("modelos_livres/"))
+        .map(|e| e.bytes.len())
+        .sum();
+    assert_eq!(modelos, teto_soma);
+    let total_json: usize = entradas
+        .iter()
+        .filter(|e| Limites::e_json(&e.nome))
+        .map(|e| e.bytes.len())
+        .sum();
+    assert!(
+        total_json <= LIMITES_IPAD.max_total_json as usize,
+        "{total_json}"
+    );
+    // Salva e reabre com os limites do iPad, no contêiner ZIP (que conta o total ao ler).
+    let pasta = PastaTemp::nova("ipad-no-limite");
+    let relogio = RelogioFalso::novo();
+    let mut cfg = Configuracao::nova(std::sync::Arc::new(ConteinerZip));
+    cfg.relogio = std::sync::Arc::new(relogio.clone());
+    cfg.identidade = identidade("ana", "oficina");
+    cfg.versao_programa = "0.1.0-teste".into();
+    cfg.limites = LIMITES_IPAD;
+    let a = criar_e_abrir(&pasta.caminho("obra.axarq"), &p, cfg);
+    assert!(a.projeto == p, "reabre igual");
 }
 
 /// O passo que põe `active_group` (nulo antes) e os seguintes, gravados no diário do disco, voltam

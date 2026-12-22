@@ -1444,10 +1444,11 @@ impl Documento {
         if !self.tem_direito()? {
             return Ok(Posse::SemDireito);
         }
-        // Lacuna conhecida (B3, PR 1B): a linha de dono é lida até o limite de uma entrada JSON. Com a
-        // base do diário acima dele (um projeto sem arquivo, com 7 modelos livres de 200 mil entidades já
-        // na partida), a recuperação aplica tudo, mas o salvamento automático fica desligado, com aviso.
-        // Não há perda; é caso raro, e o arquivo salvo não é afetado.
+        // Lacuna conhecida (B3, PR 1B): a linha de dono é lida até o limite de uma entrada JSON. A base
+        // do diário leva o projeto inteiro numa linha só, com a geometria dos modelos livres dentro. Com
+        // ela acima desse limite (dentro dos tetos novos basta, por exemplo, 28 MiB de modelos livres e
+        // 5 MiB de `projeto.json`), a recuperação aplica tudo, mas o salvamento automático fica desligado,
+        // com aviso. Não há perda; é caso raro, e o arquivo salvo não é afetado.
         let dono = recuperacao::ler_dono(caminho, self.cfg.limites.max_entrada_json)
             .map_err(|e| Erro::io(Operacao::Ler, caminho, e))?;
         Ok(match dono {

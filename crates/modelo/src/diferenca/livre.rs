@@ -10,17 +10,19 @@
 //! Mesmo contrato da diferença do desenho: `calcular`, `aplicar` nos dois sentidos conferindo o
 //! estado "antes" (`conferir`), `inverso`, `e_nula`, `compor`, e a junção com a entrada inteira
 //! (inserir e remover usam a [`Entrada`] com o objeto de um lado só). Um passo que cria ou some a
-//! seção inteira e outro que muda as células dela não se compõe: `compor` devolve `None`, e o
-//! registro recusa a fusão em vez de inventar a conta.
+//! seção inteira e outro que muda as células dela se compõem (M4): `compor` reverte, na seção da
+//! seguinte, as células que o próprio passo mexeu. Só uma sequência que não se resolve devolve
+//! `None`, e aí o registro recusa a fusão em vez de inventar a conta.
 //!
 //! **Lacuna conhecida (M3, para o PR 4C).** Um componente é uma definição (`definitions/<id>`) com o
 //! modelo dele dentro, e a diferença desce até a célula do modelo livre, mas **não** até a
 //! definição do componente: editar um vértice dentro de um componente grava o componente inteiro.
-//! Medida da revisão: componente de 20 mil entidades, um vértice movido, registro de 6,6 MiB
-//! estimados e linha de diário de 2,1 MiB por passo; com 60 edições, sobraram 38 passos de desfazer
-//! e 22 foram descartados. Não muda o `.axarq`: quando a tela de componentes existir, o registro
-//! poderá ganhar uma variante nova (descer a diferença até `definitions/<id>/model/<seção>/<chave>`)
-//! sem quebrar a antiga.
+//! Medida da primeira rodada do PR 1B: componente de 20 mil entidades, um vértice movido, registro
+//! de 6,6 MiB estimados e linha de diário de 2,1 MiB por passo; com 60 edições, sobraram 38 passos de
+//! desfazer e 22 foram descartados. Depois do texto canônico por célula (M2), o registro é de
+//! 2,07 MiB e os 60 passos cabem, sem descarte. Não muda o `.axarq`: quando a tela de componentes
+//! existir, o registro poderá ganhar uma variante nova (descer a diferença até
+//! `definitions/<id>/model/<seção>/<chave>`) sem quebrar a antiga.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

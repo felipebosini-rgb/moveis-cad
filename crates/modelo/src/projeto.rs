@@ -361,6 +361,20 @@ impl Projeto {
         &self.dados.modelos_livres
     }
 
+    /// Cópia do projeto com a geometria dos modelos livres vazia. É o que o `projeto.json` leva: a
+    /// geometria vai em entrada própria (`modelos_livres/<id>.json`, ver `arquivo`). As células são
+    /// `Arc`, então a cópia não duplica o texto da geometria; o custo é a cópia do resto do projeto.
+    pub fn sem_geometrias_livres(&self) -> Projeto {
+        let mut p = self.clone();
+        let ids: Vec<Id<ObjetoLivre>> = p.dados.modelos_livres.ids().collect();
+        for id in ids {
+            if let Some(objeto) = p.dados.modelos_livres.obter_mut(id) {
+                objeto.geometria = crate::GeometriaLivre::vazia();
+            }
+        }
+        p
+    }
+
     /// A tabela de um tipo, de forma genérica (`projeto.tabela::<Chapa>()`).
     pub fn tabela<T: Objeto>(&self) -> &Tabela<T> {
         self.vista().tabela()

@@ -13,7 +13,8 @@
 //! reais (cerca de 800 B por entidade) contra 21,3 MiB do texto (ver a medição em
 //! `modelo_livre/tests/medicao.rs` e o relatório). O JSON do arquivo e do diário continua igual: o
 //! `Serialize` reparseia o texto para o escritor, e [`GeometriaLivre::escrever_json`] escreve o
-//! texto direto, sem reparsear, para o `modelos_livres/<id>.json`.
+//! texto direto, sem reparsear, num escritor qualquer. É o conteúdo de `modelos_livres/<id>.json`,
+//! que o salvar grava assim (ver `arquivo`).
 //!
 //! **Igualdade.** Dois valores são iguais quando o texto canônico é igual. Isso é a igualdade do
 //! JSON, com uma exceção: `-0.0` e `0.0` têm textos diferentes e são diferentes aqui (antes eram
@@ -54,10 +55,20 @@ pub const MAX_ELEMENTOS_DO_MODELO_LIVRE: usize = 2_000_000;
 pub const MAX_BYTES_DO_MODELO_LIVRE: usize = 24 * 1024 * 1024;
 
 /// Teto de bytes JSON somados de todos os modelos livres do projeto (a soma das entradas
-/// `modelos_livres/<id>.json`). Cabe nos 64 MiB do total do iPad, com folga para o resto do
-/// arquivo. Recusado só quando uma transação **aumenta** a soma: abrir um projeto que já passa
-/// daqui não recusa (ver `validacao`).
-pub const MAX_BYTES_DOS_MODELOS_LIVRES: usize = 48 * 1024 * 1024;
+/// `modelos_livres/<id>.json`).
+///
+/// **Conta do iPad** (`web::LIMITES_IPAD`): o total de JSON do arquivo é 64 MiB
+/// (`max_total_json`), e o `projeto.json` pode ter 32 MiB (`max_entrada_json`). Sobram 32 MiB, mas o
+/// `manifesto.json` também conta no total, com a reserva de 4 KiB de `arquivo::RESERVA_DO_MANIFESTO`.
+/// Logo: 64 MiB − 32 MiB − 4 KiB = 32 MiB − 4 KiB. Os desenhos 2D (`desenhos/<id>.json`) também são
+/// JSON do mesmo total e não entram nesta conta: a tela que insere desenho confere isso (ver
+/// `arquivo::ocupacao_json_com_desenho`), mas um modelo livre que entra depois não é conferido contra
+/// os desenhos.
+///
+/// Recusado só quando uma transação do usuário **aumenta** a soma acima deste teto. Desfazer,
+/// refazer e recuperação não conferem a soma (ver `validacao`): abrir um projeto que já passa daqui
+/// não recusa, e voltar a um estado que já foi aceito também não.
+pub const MAX_BYTES_DOS_MODELOS_LIVRES: usize = 32 * 1024 * 1024 - 4 * 1024;
 
 /// Profundidade máxima de um valor da geometria (um valor escalar tem profundidade zero; cada
 /// array ou objeto aninhado soma um).
@@ -206,13 +217,20 @@ impl GeometriaLivre {
         contagem.0
     }
 
-    /// Escreve a geometria como JSON compacto: `formato` e, depois, uma chave por seção, com o
-    /// texto canônico de cada célula (sem reparsear). É o conteúdo de `modelos_livres/<id>.json`.
+    /// Escreve a geometria como JSON compacto, com o texto canônico de cada célula (sem reparsear).
+    /// É o conteúdo de `modelos_livres/<id>.json`. As chaves saem em ordem alfabética, `formato`
+    /// incluído, como a árvore `Value` as escreve: os bytes são os mesmos que o salvar gravava pela
+    /// árvore.
     pub fn escrever_json<W: io::Write>(&self, w: &mut W) -> io::Result<()> {
-        w.write_all(b"{\"formato\":")?;
-        write!(w, "{}", self.formato)?;
+        w.write_all(b"{")?;
+        let mut primeira = true;
+        let mut formato_escrito = false;
         for (nome, secao) in &self.secoes {
-            w.write_all(b",")?;
+            if !formato_escrito && nome.as_str() > "formato" {
+                self.escrever_formato(w, &mut primeira)?;
+                formato_escrito = true;
+            }
+            separar_chave(w, &mut primeira)?;
             serde_json::to_writer(&mut *w, nome)?;
             w.write_all(b":")?;
             match secao {
@@ -231,7 +249,16 @@ impl GeometriaLivre {
                 Secao::Valor(valor) => w.write_all(valor.texto().as_bytes())?,
             }
         }
+        if !formato_escrito {
+            self.escrever_formato(w, &mut primeira)?;
+        }
         w.write_all(b"}")
+    }
+
+    /// A chave `formato`, com a vírgula antes se não é a primeira.
+    fn escrever_formato<W: io::Write>(&self, w: &mut W, primeira: &mut bool) -> io::Result<()> {
+        separar_chave(w, primeira)?;
+        write!(w, "\"formato\":{}", self.formato)
     }
 
     /// O JSON compacto da geometria, em bytes (ver [`escrever_json`](Self::escrever_json)).
@@ -324,6 +351,15 @@ pub struct ObjetoLivre {
     /// Ausente no JSON vale vazia; vazia não é gravada.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub etiquetas: Vec<Id<Etiqueta>>,
+}
+
+/// Escreve a vírgula que separa uma chave da anterior (nenhuma antes da primeira).
+fn separar_chave<W: io::Write>(w: &mut W, primeira: &mut bool) -> io::Result<()> {
+    if !*primeira {
+        w.write_all(b",")?;
+    }
+    *primeira = false;
+    Ok(())
 }
 
 /// Escritor que só conta os bytes.

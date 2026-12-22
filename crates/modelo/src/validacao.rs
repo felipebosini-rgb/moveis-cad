@@ -99,24 +99,28 @@ pub(crate) struct ModeloLivreTocado {
 
 /// Validação completa: o projeto inteiro, inclusive o documento de cada desenho 2D.
 pub(crate) fn validar(d: &Dados) -> R {
-    validar_com(d, None, None)
+    validar_com(d, None, None, false)
 }
 
 /// Validação de uma transação: as tabelas por inteiro; dos desenhos 2D, o dono de todos e o
 /// documento só dos `tocados` (por inteiro os novos, só o que mudou nos alterados); dos modelos
-/// livres, o tamanho e a profundidade só dos `livres` tocados.
+/// livres, o tamanho e a profundidade só dos `livres` tocados. `conferir_soma` liga a soma dos
+/// modelos livres (ver `soma_dos_modelos_livres`): só a transação do usuário a confere; desfazer,
+/// refazer e recuperação reaplicam um passo já aceito.
 pub(crate) fn validar_incremental(
     d: &Dados,
     tocados: &[DesenhoTocado<'_>],
     livres: &[ModeloLivreTocado],
+    conferir_soma: bool,
 ) -> R {
-    validar_com(d, Some(tocados), Some(livres))
+    validar_com(d, Some(tocados), Some(livres), conferir_soma)
 }
 
 fn validar_com(
     d: &Dados,
     tocados: Option<&[DesenhoTocado<'_>]>,
     livres: Option<&[ModeloLivreTocado]>,
+    conferir_soma: bool,
 ) -> R {
     if d.meta.versao_formato != VERSAO_FORMATO {
         return Err(Erro::VersaoDeFormato {
@@ -129,6 +133,7 @@ fn validar_com(
         d,
         tocados: tocados.map(|t| t.iter().map(|x| (x.id, x.mudanca)).collect()),
         livres: livres.map(|l| l.iter().map(|x| (x.id, x.bytes_antes)).collect()),
+        soma: conferir_soma,
     };
     v.niveis()?;
     v.ambientes()?;
@@ -200,6 +205,9 @@ struct Validador<'a> {
     tocados: Option<HashMap<Id<Desenho2D>, Option<&'a AlteracaoDesenho>>>,
     /// `None`: validação completa (tamanho e profundidade de todo modelo livre). `Some`: só estes.
     livres: Option<HashMap<Id<ObjetoLivre>, usize>>,
+    /// Se a soma dos modelos livres é conferida (só na transação do usuário; ver
+    /// `validar_incremental`).
+    soma: bool,
 }
 
 fn referencia<T: Objeto>(d: &Dados, objeto: IdQualquer, campo: &str, alvo: Id<T>) -> R {
@@ -2590,7 +2598,7 @@ impl Validador<'_> {
         let d = self.d;
         // Com a soma conferida (transação que tocou geometria), cada objeto conta uma vez: o dos
         // tocados sai da própria conferência, e o dos outros entra só na soma.
-        let conferir_soma = self.livres.as_ref().is_some_and(|t| !t.is_empty());
+        let conferir_soma = self.soma && self.livres.as_ref().is_some_and(|t| !t.is_empty());
         let mut total = 0usize;
         let mut depois_dos_tocados: HashMap<Id<ObjetoLivre>, usize> = HashMap::new();
         for (id, m) in d.modelos_livres.iter() {

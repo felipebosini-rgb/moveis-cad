@@ -19,6 +19,13 @@ impl Model {
         if !t.to_cols_array().iter().all(|&x| crate::model::sane(x)) {
             bail!("the move, turn or scale has a number that isn't finite");
         }
+        // PATCH Axiordos (ver VENDORED.md): matriz singular (uma escala que achata) é recusada. Critério relativo: o
+        // determinante contra o cubo da maior coluna, para que uma escala pequena e legítima passe.
+        let linear = glam::DMat3::from_cols(t.x_axis.truncate(), t.y_axis.truncate(), t.z_axis.truncate());
+        let maior = linear.x_axis.length().max(linear.y_axis.length()).max(linear.z_axis.length());
+        if !(linear.determinant().abs() > 1e-12 * maior * maior * maior) {
+            bail!("the move, turn or scale would flatten the geometry to zero thickness (a singular matrix), so it was not done");
+        }
         self.check_unlocked(ids)?;
         // a group carries the components placed inside it
         let mut ids = ids.to_vec();

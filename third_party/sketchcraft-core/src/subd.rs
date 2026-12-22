@@ -221,7 +221,8 @@ impl Editable {
                 for dx in -1..=1 {
                     for dy in -1..=1 {
                         for dz in -1..=1 {
-                            if let Some(list) = grid.get(&(c.0 + dx, c.1 + dy, c.2 + dz)) {
+                            // PATCH Axiordos (ver VENDORED.md): saturating_add, como em csg.rs (ponto enorme estourava)
+                            if let Some(list) = grid.get(&(c.0.saturating_add(dx), c.1.saturating_add(dy), c.2.saturating_add(dz))) {
                                 for &j in list {
                                     if DVec3::from(self.points[j]).distance(DVec3::from(q)) <= tol {
                                         return Some(j);

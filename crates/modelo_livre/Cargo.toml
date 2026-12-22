@@ -1,8 +1,7 @@
-# Testes de aprovação do núcleo de modelagem livre (etapa 0): solidez em peças típicas de móvel,
-# robustez (sem queda), fuzz determinístico e desempenho. Usa a cópia podada em third_party/sketchcraft-core.
+# Modelo livre seguro (etapa 1A): porta de alteração sobre o núcleo SketchCraft, com checagens, desfazer e prazo.
 [package]
 name = "modelo_livre"
-description = "Testes de aprovação do núcleo de modelagem livre (SketchCraft podado)."
+description = "Modelo livre seguro: porta de alteração sobre o núcleo SketchCraft (checagens, desfazer e prazo) e conversão de unidades."
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -12,7 +11,12 @@ publish.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+modelo.workspace = true
+# Cópia podada do núcleo (MIT). Ver third_party/sketchcraft-core/VENDORED.md.
+sketchcraft-core = { path = "../../third_party/sketchcraft-core" }
+# Mesmas versões que a `sketchcraft-core` já usa (já estão no Cargo.lock).
+glam = "0.30"
+anyhow = "1"
 
 [dev-dependencies]
-sketchcraft-core = { path = "../../third_party/sketchcraft-core" }
-glam = "0.30"
+serde_json.workspace = true

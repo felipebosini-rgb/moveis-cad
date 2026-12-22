@@ -8,7 +8,9 @@
 
 use chapas::pontos_de_partida::{FerragensPartida, MateriaisPartida};
 use chapas::{IdsSequenciais, recalcular_movel};
-use fabricacao::perfil::{CampoColuna, Coluna, FitaComo, MomentoDaUsinagem};
+use fabricacao::perfil::{
+    CampoColuna, Coluna, DescontoFita, FitaComo, MomentoDaUsinagem, SobraEm, SobraSaiEm,
+};
 use fabricacao::{
     BordaInclinada, Nivel, PecaFabricacao, Perfil, escrever_lista, escrever_orcamento,
     ferragens_do_projeto, pecas_do_projeto, perfis_de_fabrica, verificar,
@@ -76,7 +78,8 @@ fn item(nome: &str, regra: RegraFuracao) -> ItemFerragem {
     }
 }
 
-fn materiais() -> Vec<(Id<Material>, Material)> {
+/// O catálogo, com a fita branca na espessura dada (mm).
+fn materiais_com_fita(espessura_fita: f64) -> Vec<(Id<Material>, Material)> {
     vec![
         (id(MDF15), chapa_mat("MDF branco 15", "MDF15", 15.0, false)),
         (id(MDF6), chapa_mat("MDF branco 6", "MDF6", 6.0, false)),
@@ -90,7 +93,7 @@ fn materiais() -> Vec<(Id<Material>, Material)> {
                 codigos_externos: Default::default(),
                 tipo: TipoMaterial::Fita {
                     largura: mm(22.0),
-                    espessura: mm(1.0),
+                    espessura: mm(espessura_fita),
                     combina_com: None,
                 },
                 cor: None,
@@ -248,9 +251,14 @@ fn caso_principal() -> Receita {
 
 /// Projeto com o catálogo, um ambiente e um móvel com a receita, recalculado pelo motor.
 fn projeto_recalculado(receita: Receita) -> Projeto {
+    projeto_com_fita(receita, 1.0)
+}
+
+/// Como `projeto_recalculado`, com a fita branca na espessura `espessura_fita` (mm).
+fn projeto_com_fita(receita: Receita, espessura_fita: f64) -> Projeto {
     let mut p = Projeto::novo("teste");
     p.transacao("montar", |tx| {
-        for (i, m) in materiais() {
+        for (i, m) in materiais_com_fita(espessura_fita) {
             tx.inserir_com_id(i, m)?;
         }
         for (i, it) in itens() {
@@ -578,4 +586,139 @@ fn dxf_da_base_de_b_desloca_a_hipotenusa_pela_fita_antes_da_fita() {
         .iter()
         .any(|v| v.codigo == "FB017");
     assert!(!aviso_fb017, "o desconto cabe no canto: sem FB017");
+}
+
+// ---- IMP-1: a regra da fita na borda inclinada, do projeto ao DXF ----
+
+/// Perfil de fábrica com o limite de desconto da fita dado (`None` = o padrão da empresa, 1 mm).
+fn perfil_com_limite(limite: Option<f64>) -> Perfil {
+    let mut p = perfil_de_fabrica();
+    if let Some(l) = limite {
+        p.medidas.desconto_fita = DescontoFita::DescontaAPartirDe(mm(l));
+    }
+    p
+}
+
+/// O que a regra do perfil tira da medida de corte de uma fita de `espessura` (mm): ela mesma se
+/// alcança o limite (1 mm no padrão da empresa), senão zero. A borda inclinada segue esta regra.
+fn desconto_esperado(espessura: f64, limite: Option<f64>) -> f64 {
+    if espessura >= limite.unwrap_or(1.0) {
+        espessura
+    } else {
+        0.0
+    }
+}
+
+/// Distância de `p` à reta `a`–`b`, positiva do lado oposto ao de `recorte` (o ponto do recorte
+/// sem o desconto): o lado da peça, que é o que sobra depois de tirar o recorte da chapa.
+fn distancia_para_a_peca(a: (f64, f64), b: (f64, f64), recorte: (f64, f64), p: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let lado = |q: (f64, f64)| ((q.0 - a.0) * dy - (q.1 - a.1) * dx) / dx.hypot(dy);
+    -lado(p) * lado(recorte).signum()
+}
+
+/// Com o desconto `d`, o recorte tem dois vértices seguidos sobre a hipotenusa do recorte sem
+/// fita (o lado mais comprido do polígono convexo, o chanfro), deslocada `d` para dentro da peça
+/// (para o lado oposto ao recorte).
+fn tem_hipotenusa_deslocada_para_dentro(com: &[(f64, f64)], sem: &[(f64, f64)], d: f64) -> bool {
+    let n = sem.len();
+    assert!(n >= 3, "a peça sem fita é um polígono: {sem:?}");
+    let comprimento = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
+    let (a, b) = (0..n)
+        .map(|i| (sem[i], sem[(i + 1) % n]))
+        .max_by(|x, y| comprimento(x.0, x.1).total_cmp(&comprimento(y.0, y.1)))
+        .expect("um lado");
+    let no_recorte = (
+        sem.iter().map(|p| p.0).sum::<f64>() / n as f64,
+        sem.iter().map(|p| p.1).sum::<f64>() / n as f64,
+    );
+    let m = com.len();
+    (0..m).any(|k| {
+        let (p, q) = (com[k], com[(k + 1) % m]);
+        (distancia_para_a_peca(a, b, no_recorte, p) - d).abs() < 0.0015
+            && (distancia_para_a_peca(a, b, no_recorte, q) - d).abs() < 0.0015
+    })
+}
+
+/// A borda inclinada do canto de B (base e tampo) com fita de `espessura` mm, o perfil com
+/// `limite` e a sobra `(mm, onde, saida)`: o desconto de `BordaInclinada` é o da regra, e o DXF
+/// tem a hipotenusa deslocada por esse desconto, dentro da peça (ou igual ao recorte sem fita, se
+/// a regra não desconta). As bordas retas com fita seguem a mesma regra.
+#[test]
+fn borda_inclinada_segue_a_regra_da_fita_no_projeto_e_no_dxf() {
+    let sobras = [
+        (0.0, SobraEm::Sempre, SobraSaiEm::BordasL2C2),
+        (10.0, SobraEm::Sempre, SobraSaiEm::BordasL2C2),
+        (10.0, SobraEm::SoBordasComFita, SobraSaiEm::BordasComFita),
+        (10.0, SobraEm::Sempre, SobraSaiEm::Dividida),
+    ];
+    let espessuras = [0.45, 1.0, 2.0];
+    let limites = [None, Some(0.4), Some(2.0)];
+    // A base e o tampo com fita nas quatro bordas: as duas retas que encostam na diagonal são as
+    // bordas retas vizinhas que a regra do perfil também desconta.
+    let mut receita = caso_principal();
+    receita.padrao.fita.caixa = BordasComFita::Todas;
+    let mut com_desconto = 0;
+    for (sobra, em, sai_em) in sobras {
+        for espessura in espessuras {
+            for limite in limites {
+                let contexto = format!(
+                    "fita {espessura} mm, limite {limite:?}, sobra {sobra} mm {em:?} {sai_em:?}"
+                );
+                let projeto = projeto_com_fita(receita.clone(), espessura);
+                let mut perfil = perfil_com_limite(limite);
+                perfil.medidas.sobra_esquadrejar = mm(sobra);
+                perfil.medidas.sobra_em = em;
+                perfil.medidas.sobra_sai_em = sai_em;
+                let pecas = pecas_do_projeto(&projeto, &perfil);
+                let desconto = desconto_esperado(espessura, limite);
+                if desconto > 0.0 {
+                    com_desconto += 1;
+                }
+                for papel in [Papel::Base, Papel::Tampo] {
+                    let base = peca_de(&pecas, papel.clone(), 1);
+                    let retas: Vec<_> = [
+                        &base.fitas.c1,
+                        &base.fitas.c2,
+                        &base.fitas.l1,
+                        &base.fitas.l2,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    assert!(!retas.is_empty(), "{contexto}: a peça tem fita reta");
+                    for fita in retas {
+                        assert_eq!(
+                            fita.descontada,
+                            mm(desconto_esperado(espessura, limite)),
+                            "{contexto}"
+                        );
+                    }
+                    assert_eq!(base.bordas_inclinadas.len(), 1, "{contexto}");
+                    assert_eq!(
+                        base.bordas_inclinadas[0].descontada,
+                        mm(desconto),
+                        "{contexto}"
+                    );
+
+                    let mut sem_desconto = base.clone();
+                    for b in &mut sem_desconto.bordas_inclinadas {
+                        b.descontada = Medida::ZERO;
+                    }
+                    let com = vertices_do_recorte_da_peca(&perfil, base);
+                    let sem = vertices_do_recorte_da_peca(&perfil, &sem_desconto);
+                    if desconto == 0.0 {
+                        assert_eq!(com, sem, "{contexto}: sem desconto, o recorte é o de antes");
+                    } else {
+                        assert_ne!(com, sem, "{contexto}: o desconto move a hipotenusa");
+                        assert!(
+                            tem_hipotenusa_deslocada_para_dentro(&com, &sem, desconto),
+                            "{contexto}: {com:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(com_desconto > 0, "algum caso com desconto");
 }

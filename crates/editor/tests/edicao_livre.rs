@@ -469,13 +469,29 @@ fn ponta_escolhida_vira_uma_marca_de_dois_triangulos_e_o_corte_tira_o_que_retira
         todos.len(),
         cortado.len()
     );
-    // As faces (translúcidas, alfa 70) somem no corte: antes eram as 6 faces em 12 triângulos, agora sobram menos.
+    // As faces (translúcidas, alfa 70) são cortadas: a parte que fica acende e a que sai some.
+    // Caixa de 0 a 600 mm, corte em 300 mm: a parte de baixo (z <= 300) fica, a de cima sai.
     let faces_antes = todos.iter().filter(|t| t.cor[3] == 70).count();
-    let faces_depois = cortado.iter().filter(|t| t.cor[3] == 70).count();
+    let faces: Vec<&vista3d::Destaque3d> = cortado.iter().filter(|t| t.cor[3] == 70).collect();
     assert_eq!(faces_antes, 12, "seis faces em dois triângulos");
     assert!(
-        faces_depois < faces_antes,
-        "o corte tira faces: {faces_antes} -> {faces_depois}"
+        faces.len() >= 2,
+        "a face de baixo continua acesa: {}",
+        faces.len()
+    );
+    let zs = |t: &vista3d::Destaque3d| [t.a[2], t.b[2], t.c[2]];
+    assert!(
+        faces
+            .iter()
+            .all(|t| zs(t).iter().any(|z| *z <= 300.0 + 1e-6)),
+        "nenhuma face fica só do lado removido"
+    );
+    assert!(
+        faces.iter().all(|t| {
+            let z = zs(t);
+            z.iter().all(|v| *v <= 300.0 + 1e-6) || z.iter().all(|v| *v >= 300.0 - 1e-6)
+        }),
+        "nenhuma face atravessa o plano do corte"
     );
 }
 
@@ -1394,4 +1410,55 @@ fn a_aresta_escolhida_tem_3_px_logicos_de_largura_em_qualquer_escala() {
             );
         }
     }
+}
+
+#[test]
+fn corte_que_atravessa_a_face_e_a_aresta_escolhidas_acende_o_que_fica() {
+    // I5 (sonda P13): o corte em 300 mm atravessa o objeto de 600 mm. A face e a aresta escolhidas abaixo do corte
+    // acendem (com a parte que fica), e a caixa de seleção que toca a aresta a pega pela parte visível.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_altura_corte_3d(300.0);
+    s.alternar_corte_3d();
+    let (p, viz) = canto_perto_do_olho(&mut s, id);
+    let meio_y = (p[1] + viz[1][1]) / 2.0;
+    let q = pixel(&mut s, [p[0], meio_y, 150.0]);
+    s.clicar_na_edicao_livre(q, editor::Modificadores::default(), 1);
+    assert!(
+        matches!(s.escolhidos_livres()[..], [AlvoRef::Face(_)]),
+        "a face lateral abaixo do corte é a escolha: {:?}",
+        s.escolhidos_livres()
+    );
+    assert!(
+        !s.destaques_livres().is_empty(),
+        "a face escolhida acende na parte que fica"
+    );
+
+    let q = pixel(&mut s, [p[0], p[1], 150.0]);
+    s.clicar_na_edicao_livre(q, editor::Modificadores::default(), 1);
+    assert!(
+        matches!(s.escolhidos_livres()[..], [AlvoRef::Aresta(_)]),
+        "a aresta vertical abaixo do corte é a escolha: {:?}",
+        s.escolhidos_livres()
+    );
+    assert!(
+        !s.destaques_livres().is_empty(),
+        "a aresta acende na parte que fica"
+    );
+
+    // Caixa que toca a aresta entre 100 e 200 mm (abaixo do corte, e a outra ponta, acima, retirada).
+    let a = pixel(&mut s, [p[0], p[1], 100.0]);
+    let b = pixel(&mut s, [p[0], p[1], 200.0]);
+    s.selecionar_caixa_na_edicao(
+        (a.0.max(b.0) + 4.0, a.1.max(b.1)),
+        (a.0.min(b.0) - 4.0, a.1.min(b.1)),
+        editor::Modificadores::default(),
+    );
+    assert!(
+        s.escolhidos_livres()
+            .iter()
+            .any(|e| matches!(e, AlvoRef::Aresta(_))),
+        "a caixa que toca a aresta pega a parte visível dela: {:?}",
+        s.escolhidos_livres()
+    );
 }

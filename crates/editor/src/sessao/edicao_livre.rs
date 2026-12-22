@@ -277,6 +277,30 @@ fn sentido_do_eixo_na_tela(pecas: &Pecas, inicio: V3, dir: V3, cursor: (f64, f64
     Some(produto.signum())
 }
 
+/// Os triângulos (mm, no mundo) do que fica do lado do corte: o que o corte retira some, e o triângulo que ele corta
+/// fica só com a parte que resta (a mesma conta de `corte.rs`).
+fn partes_que_ficam(tri: [V3; 3], corte: &Option<PlanoDeCorte>) -> Vec<[V3; 3]> {
+    match corte {
+        Some(c) => vista3d::corte::recortar_triangulo_pelo_corte(tri, c),
+        None => vec![tri],
+    }
+}
+
+/// O segmento (mm, no mundo) do lado que fica do corte. Cortado, vai só até o plano. `None` se nada fica.
+fn segmento_do_lado_que_fica(a: V3, b: V3, corte: &Option<PlanoDeCorte>) -> Option<(V3, V3)> {
+    let Some(c) = corte else {
+        return Some((a, b));
+    };
+    let (da, db) = (c.distancia(a), c.distancia(b));
+    let no_corte = |f: f64| somar(a, escalar(subtrair(b, a), f));
+    match (da >= 0.0, db >= 0.0) {
+        (true, true) => Some((a, b)),
+        (false, false) => None,
+        (true, false) => Some((a, no_corte(da / (da - db)))),
+        (false, true) => Some((no_corte(da / (da - db)), b)),
+    }
+}
+
 /// A lista de destaques de uma escolha (ver `destaques_livres`). Cada alvo sai pelo id, em busca binária (`AlvosLivres`
 /// mantém as listas ordenadas por id): o custo cresce com a escolha, não com o modelo inteiro.
 fn montar_destaques(pecas: &Pecas, escolhidos: &BTreeSet<AlvoRef>) -> Vec<vista3d::Destaque3d> {
@@ -308,39 +332,38 @@ fn montar_destaques(pecas: &Pecas, escolhidos: &BTreeSet<AlvoRef>) -> Vec<vista3
                     continue;
                 };
                 for tri in triangulos {
-                    let v = tri.map(|q| inferencia::mundo_de_metros(&t, q));
-                    if !v.iter().all(|p| fica(*p)) {
-                        continue;
+                    let tri_mundo = tri.map(|q| inferencia::mundo_de_metros(&t, q));
+                    for v in partes_que_ficam(tri_mundo, &pecas.corte) {
+                        // A normal do próprio triângulo, no mundo: a face (ou a peça) sai um pouco do lado da câmera,
+                        // para o destaque vencer a profundidade dela.
+                        let n = normalizar(cruz(subtrair(v[1], v[0]), subtrair(v[2], v[0])));
+                        let centro = escalar(somar(somar(v[0], v[1]), v[2]), 1.0 / 3.0);
+                        let lado = if dot(n, subtrair(camera.olho, centro)) >= 0.0 {
+                            0.5
+                        } else {
+                            -0.5
+                        };
+                        let off = escalar(n, lado);
+                        out.push(vista3d::Destaque3d {
+                            a: somar(v[0], off),
+                            b: somar(v[1], off),
+                            c: somar(v[2], off),
+                            cor: azul_face,
+                        });
                     }
-                    // A normal do próprio triângulo, no mundo: a face (ou a peça) sai um pouco do lado da câmera,
-                    // para o destaque vencer a profundidade dela.
-                    let n = normalizar(cruz(subtrair(v[1], v[0]), subtrair(v[2], v[0])));
-                    let centro = escalar(somar(somar(v[0], v[1]), v[2]), 1.0 / 3.0);
-                    let lado = if dot(n, subtrair(camera.olho, centro)) >= 0.0 {
-                        0.5
-                    } else {
-                        -0.5
-                    };
-                    let off = escalar(n, lado);
-                    out.push(vista3d::Destaque3d {
-                        a: somar(v[0], off),
-                        b: somar(v[1], off),
-                        c: somar(v[2], off),
-                        cor: azul_face,
-                    });
                 }
             }
             AlvoRef::Aresta(id) => {
                 let Some(a) = pecas.alvos.aresta(id) else {
                     continue;
                 };
-                let (pa, pb) = (
+                let (ma, mb) = (
                     inferencia::mundo_de_metros(&t, a.a),
                     inferencia::mundo_de_metros(&t, a.b),
                 );
-                if !fica(pa) || !fica(pb) {
+                let Some((pa, pb)) = segmento_do_lado_que_fica(ma, mb, &pecas.corte) else {
                     continue;
-                }
+                };
                 let meio = escalar(somar(pa, pb), 0.5);
                 let dir_aresta = normalizar(subtrair(pb, pa));
                 let vista = normalizar(subtrair(camera.olho, meio));
@@ -668,46 +691,53 @@ impl Sessao {
                 achados.push(AlvoRef::Vertice(v.id));
             }
         }
+        // Arestas e faces pela parte que fica do lado do corte (I5): o que o corte retira não conta.
+        let projetar = |p: V3| pecas.camera.projetar(p, w, h).map(|(x, y, _)| (x, y));
         for a in pecas.alvos.arestas.iter().filter(|a| !a.soft) {
-            let (pa, pb) = (projeta(a.a), projeta(a.b));
-            let acertou = match (pa, pb) {
-                (Some(pa), Some(pb)) if janela => dentro(pa, &r) && dentro(pb, &r),
-                (Some(pa), Some(pb)) => segmento_toca(pa, pb, &r),
-                _ => false,
+            let (ma, mb) = (
+                inferencia::mundo_de_metros(t, a.a),
+                inferencia::mundo_de_metros(t, a.b),
+            );
+            let visivel = segmento_do_lado_que_fica(ma, mb, &pecas.corte)
+                .and_then(|(p, q)| Some((projetar(p)?, projetar(q)?)));
+            let acertou = match visivel {
+                Some((pa, pb)) if janela => dentro(pa, &r) && dentro(pb, &r),
+                Some((pa, pb)) => segmento_toca(pa, pb, &r),
+                None => false,
             };
             if acertou {
                 achados.push(AlvoRef::Aresta(a.id));
             }
         }
-        let tri_face = |tris: &[[modelo_livre::DVec3; 3]]| -> Vec<Vec<(f64, f64)>> {
-            tris.iter()
-                .filter_map(|tri| {
-                    let p: Option<Vec<(f64, f64)>> = tri.iter().map(|q| projeta(*q)).collect();
-                    p
-                })
-                .collect()
+        // Os triângulos projetados das partes que ficam. Um triângulo com um vértice atrás da câmera não entra.
+        let partes_projetadas = |tris: &[[modelo_livre::DVec3; 3]]| -> Vec<Vec<(f64, f64)>> {
+            let mut polys = Vec::new();
+            for tri in tris {
+                let mundo = tri.map(|q| inferencia::mundo_de_metros(t, q));
+                for parte in partes_que_ficam(mundo, &pecas.corte) {
+                    let p: Option<Vec<(f64, f64)>> = parte.iter().map(|q| projetar(*q)).collect();
+                    polys.extend(p);
+                }
+            }
+            polys
         };
         for f in &pecas.alvos.faces {
-            let tris = tri_face(&f.triangulos);
+            let polys = partes_projetadas(&f.triangulos);
             let acertou = if janela {
-                let todos = f.triangulos.iter().all(|tri| {
-                    tri.iter()
-                        .all(|q| projeta(*q).is_some_and(|p| dentro(p, &r)))
-                });
-                todos && !tris.is_empty()
+                !polys.is_empty() && polys.iter().all(|poly| poly.iter().all(|p| dentro(*p, &r)))
             } else {
-                tris.iter().any(|poly| poligono_toca(poly, &r))
+                polys.iter().any(|poly| poligono_toca(poly, &r))
             };
             if acertou {
                 achados.push(AlvoRef::Face(f.id));
             }
         }
         for i in &pecas.alvos.instancias {
-            let tris = tri_face(&i.triangulos);
+            let polys = partes_projetadas(&i.triangulos);
             let acertou = if janela {
-                !tris.is_empty() && tris.iter().all(|poly| poly.iter().all(|p| dentro(*p, &r)))
+                !polys.is_empty() && polys.iter().all(|poly| poly.iter().all(|p| dentro(*p, &r)))
             } else {
-                tris.iter().any(|poly| poligono_toca(poly, &r))
+                polys.iter().any(|poly| poligono_toca(poly, &r))
             };
             if acertou {
                 achados.push(AlvoRef::Instancia(i.id));

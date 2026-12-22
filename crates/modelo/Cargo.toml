@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 uuid.workspace = true
 serde.workspace = true
+# Só para contar os bytes JSON da geometria de um modelo livre (a conta é a da escrita).
+serde_json.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

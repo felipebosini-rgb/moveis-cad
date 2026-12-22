@@ -90,6 +90,8 @@ pub fn moveis_afetados(projeto_depois: &Projeto, registro: &Registro) -> BTreeSe
             | Alteracao::Malhas(_)
             | Alteracao::Desenhos(_)
             | Alteracao::DiferencaDesenho(_)
+            | Alteracao::ModelosLivres(_)
+            | Alteracao::DiferencaModeloLivre(_)
             | Alteracao::Cenas(_)
             | Alteracao::Etiquetas(_)
             | Alteracao::Recursos(_)

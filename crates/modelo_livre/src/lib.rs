@@ -6,8 +6,11 @@
 //!
 //! Os testes de aprovação da etapa 0 estão em `tests/aprovacao.rs`; os das lacunas do núcleo, em `tests/lacunas.rs`.
 
+pub mod geometria;
 pub mod seguro;
 pub mod unidades;
+
+pub use geometria::{de_geometria, para_geometria};
 
 pub use seguro::{
     ErroAbertura, ErroLivre, LARGURA_MINIMA_M, LIMITE_COORDENADA_M, LIMITE_ENTIDADES,

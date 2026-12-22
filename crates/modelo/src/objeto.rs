@@ -12,9 +12,10 @@ use crate::aviso::AvisoAceito;
 use crate::catalogo::{ItemFerragem, Material};
 use crate::chapa::Chapa;
 use crate::construcao::{Cobertura, Comodo, Escada, Forro, Laje, Nivel, Pilar, Piso, Ponto, Viga};
-use crate::diferenca::AlteracaoDesenho;
+use crate::diferenca::{AlteracaoDesenho, AlteracaoModeloLivre};
 use crate::erro::Erro;
 use crate::id::Id;
+use crate::livre::ObjetoLivre;
 use crate::malha::{ObjetoMalha, Recurso};
 use crate::movel::{FerragemAplicada, Movel};
 use crate::prancha::Prancha;
@@ -119,6 +120,9 @@ macro_rules! tabelas {
             },
             /// O que mudou num desenho 2D que continua existindo.
             DiferencaDesenho(Box<AlteracaoDesenho>),
+            /// O que mudou num modelo livre que continua existindo (ver [`AlteracaoModeloLivre`]).
+            /// Inserir e remover um modelo livre usam a entrada `modelos_livres` com um lado só.
+            DiferencaModeloLivre(Box<AlteracaoModeloLivre>),
             $( $variante(Box<Entrada<$tipo>>), )*
         }
 
@@ -145,6 +149,7 @@ macro_rules! tabelas {
                 match self {
                     Alteracao::Meta { .. } => IdQualquer::meta(),
                     Alteracao::DiferencaDesenho(a) => IdQualquer::de(a.id),
+                    Alteracao::DiferencaModeloLivre(a) => IdQualquer::de(a.id),
                     $( Alteracao::$variante(e) => e.objeto(), )*
                 }
             }
@@ -159,6 +164,9 @@ macro_rules! tabelas {
                     Alteracao::DiferencaDesenho(a) => {
                         Alteracao::DiferencaDesenho(Box::new(a.inverso()))
                     }
+                    Alteracao::DiferencaModeloLivre(a) => {
+                        Alteracao::DiferencaModeloLivre(Box::new(a.inverso()))
+                    }
                     $( Alteracao::$variante(e) => Alteracao::$variante(Box::new(e.inverso())), )*
                 }
             }
@@ -168,6 +176,7 @@ macro_rules! tabelas {
                 match self {
                     Alteracao::Meta { antes, depois } => antes == depois,
                     Alteracao::DiferencaDesenho(a) => a.e_nula(),
+                    Alteracao::DiferencaModeloLivre(a) => a.e_nula(),
                     $( Alteracao::$variante(e) => e.antes == e.depois, )*
                 }
             }
@@ -196,6 +205,15 @@ macro_rules! tabelas {
                     (Alteracao::DiferencaDesenho(a), Alteracao::Desenhos(s)) => a
                         .antes_da_entrada(s)
                         .map(|c| Alteracao::Desenhos(Box::new(c))),
+                    (Alteracao::DiferencaModeloLivre(a), Alteracao::DiferencaModeloLivre(b)) => a
+                        .compor(b)
+                        .map(|c| Alteracao::DiferencaModeloLivre(Box::new(c))),
+                    (Alteracao::ModelosLivres(e), Alteracao::DiferencaModeloLivre(b)) => b
+                        .depois_da_entrada(e)
+                        .map(|c| Alteracao::ModelosLivres(Box::new(c))),
+                    (Alteracao::DiferencaModeloLivre(a), Alteracao::ModelosLivres(s)) => a
+                        .antes_da_entrada(s)
+                        .map(|c| Alteracao::ModelosLivres(Box::new(c))),
                     $(
                         (Alteracao::$variante(e), Alteracao::$variante(s)) => {
                             (e.id == s.id && e.depois == s.antes).then(|| {
@@ -220,6 +238,11 @@ macro_rules! tabelas {
                             a.aplicar(desenho, false);
                         }
                     }
+                    Alteracao::DiferencaModeloLivre(a) => {
+                        if let Some(objeto) = d.modelos_livres.obter_mut(a.id) {
+                            a.aplicar(objeto, false);
+                        }
+                    }
                     $( Alteracao::$variante(e) => e.restaurar_antes(d), )*
                 }
             }
@@ -229,7 +252,7 @@ macro_rules! tabelas {
                 match self {
                     Alteracao::Meta { depois, .. } => *depois = Box::new(d.meta.clone()),
                     // A diferença já nasce completa (ver `Tx`).
-                    Alteracao::DiferencaDesenho(_) => {}
+                    Alteracao::DiferencaDesenho(_) | Alteracao::DiferencaModeloLivre(_) => {}
                     $( Alteracao::$variante(e) => e.preencher_depois(d), )*
                 }
             }
@@ -248,6 +271,7 @@ macro_rules! tabelas {
                         Ok(())
                     }
                     Alteracao::DiferencaDesenho(a) => tx.aplicar_diferenca_desenho(a),
+                    Alteracao::DiferencaModeloLivre(a) => tx.aplicar_diferenca_modelo_livre(a),
                     $( Alteracao::$variante(e) => e.aplicar(tx), )*
                 }
             }
@@ -292,4 +316,5 @@ tabelas! {
     AvisosAceitos, avisos_aceitos, AvisoAceito, "aviso aceito";
     Vistas, vistas, DefinicaoDeVista, "vista";
     Pranchas, pranchas, Prancha, "prancha";
+    ModelosLivres, modelos_livres, ObjetoLivre, "modelo livre";
 }

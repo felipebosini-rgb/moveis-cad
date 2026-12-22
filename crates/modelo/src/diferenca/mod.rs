@@ -18,9 +18,11 @@
 
 mod documento;
 mod lista;
+mod livre;
 
 #[cfg(test)]
 mod testes;
 
 pub use documento::{AlteracaoDesenho, DeltaBloco, DeltaFolha, DiferencaDocumento};
 pub use lista::{Alterado, DiferencaLista, Elemento, Inserido, Removido, Troca};
+pub use livre::{AlteracaoModeloLivre, Celula, SecaoInteira};

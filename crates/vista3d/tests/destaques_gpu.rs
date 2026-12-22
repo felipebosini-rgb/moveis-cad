@@ -140,16 +140,14 @@ fn destaque_na_frente_mistura_a_cor_e_deixa_a_face_por_baixo_aparecer() {
         "o destaque aparece na imagem: {mudou} pixels mudaram"
     );
 
-    // No centro, a cor nova fica entre a de baixo e a do destaque (é translúcido, não tampa).
+    // No centro, a cor nova é a mistura do destaque (alfa 70 de 255) com a de baixo: translúcido, não tampa.
     let (antes, depois) = (pixel(&base, 100, 100), pixel(&com, 100, 100));
+    let a = 70.0 / 255.0;
     for k in 0..3 {
-        let (lo, hi) = (
-            antes[k].min(azul[k]).saturating_sub(6),
-            antes[k].max(azul[k]).saturating_add(6),
-        );
+        let esperado = f64::from(antes[k]) * (1.0 - a) + f64::from(azul[k]) * a;
         assert!(
-            (lo..=hi).contains(&depois[k]),
-            "canal {k}: antes {antes:?}, depois {depois:?}, destaque {azul:?}"
+            (f64::from(depois[k]) - esperado).abs() <= 12.0,
+            "canal {k}: antes {antes:?}, depois {depois:?}, esperado {esperado:.1}"
         );
     }
     assert_ne!(antes, depois, "o centro muda");

@@ -5,6 +5,7 @@
 
 import { ComboBox, LineEdit, CheckBox, ListView, ScrollView } from "std-widgets.slint";
 import { Paleta, Botao, Selo, Dialogo, Divisor } from "estilo.slint";
+import { CaminhoUi } from "caminho.slint";
 
 // Uma linha da lista de achados. `nivel`: 0 erro, 1 aviso, 2 informação.
 export struct LinhaExportacao {
@@ -398,6 +399,14 @@ export component TelaExportacao inherits Dialogo {
                     texto: "Importar máquina…";
                     altura: 36px;
                     clicado => { Exportacao.importar-maquina(); }
+                }
+            }
+            if Exportacao.maquina-detalhe != "": VerticalLayout {
+                alignment: center;
+                Botao {
+                    texto: "Ver caminho da fresa…";
+                    altura: 36px;
+                    clicado => { CaminhoUi.abrir(); }
                 }
             }
         }

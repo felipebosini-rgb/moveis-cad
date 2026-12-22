@@ -4,7 +4,8 @@
 //! As contas moram no pacote (`fabricacao::arquivo_de_maquina` lê e testa o arquivo,
 //! `fabricacao::maquina_no_perfil` monta o perfil). Aqui: os textos do resumo, a leitura limitada do
 //! arquivo, os diálogos do sistema e o que muda na [`TelaDeExportacao`]. Nada é gravado antes do "Importar",
-//! e uma falha ao gravar deixa o catálogo e o disco como estavam.
+//! e uma falha ao gravar deixa o catálogo e o disco como estavam (menos a mudança que já estava pendente de
+//! gravação, que pode ter ido para o disco).
 
 use std::fs::File;
 use std::future::Future;
@@ -25,7 +26,7 @@ use crate::exportacao_ui::{
     Compartilhada, TelaDeExportacao, agir, carregar_edicao, plural, texto_de_mm,
     texto_do_erro_do_catalogo,
 };
-use crate::{Exportacao, FerramentaDaMaquina, Janela, ResumoDaMaquina};
+use crate::{CaminhoUi, Exportacao, FerramentaDaMaquina, Janela, ResumoDaMaquina, caminho_ui};
 
 /// Extensão do arquivo de máquina, sem ponto.
 const EXTENSAO: &str = "axmaq";
@@ -242,7 +243,8 @@ impl TelaDeExportacao {
 
     /// Aceita a importação: monta o perfil, grava e o escolhe. `trocar` é o que a pessoa viu no botão: um
     /// perfil que existe nunca é trocado sem isso. Com erro, nem o catálogo, nem o disco, nem o perfil
-    /// escolhido mudam, e o arquivo continua à espera.
+    /// escolhido mudam, e o arquivo continua à espera. Se havia mudança pendente de gravação, ela pode ter ido
+    /// para o disco mesmo com o erro (ver `CatalogoDePerfis::incluir_e_gravar`).
     pub fn aceitar_maquina(&mut self, nome: &str, trocar: bool) -> Result<(), String> {
         let arquivo = self
             .importacao
@@ -453,6 +455,14 @@ pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
     }
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
+        app.global::<CaminhoUi>().on_abrir(move || {
+            agir(&ctx, &tela, |app, t, e| {
+                caminho_ui::abrir(app, e, t.perfil())
+            });
+        });
+    }
+    {
+        let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_importar_nome_mudou(move |nome| {
             agir(&ctx, &tela, |app, t, _| mostrar_destino(app, t, &nome));
         });
@@ -530,6 +540,7 @@ fn preparar_captura(ctx: &Ctx, tela: &Compartilhada) {
             }
             _ => {}
         }
+        caminho_ui::preparar_captura(app, e, t.perfil());
     });
 }
 

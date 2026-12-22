@@ -33,6 +33,7 @@ mod arquivo_ui;
 mod build_icone;
 #[cfg(test)]
 mod cabideiro_teste;
+mod caminho_ui;
 #[cfg(test)]
 mod capturas_canto_teste;
 mod carimbo_disco;
@@ -247,6 +248,8 @@ struct Estado {
     planta: planta_ui::EstadoDaPlanta,
     /// A elevação da edição do móvel (metade esquerda da área de vistas).
     elevacao: edicao_movel_ui::EstadoDaElevacao,
+    /// A janela "Caminho da fresa", se aberta.
+    caminho: caminho_ui::Compartilhado,
     /// A aba Prancha (o renderizador 2D da folha, os painéis, os diálogos e as tabelas de penas).
     prancha: prancha_ui::EstadoDaAbaPrancha,
 }
@@ -644,6 +647,8 @@ fn redesenhar(app: &Janela, e: &mut Estado) {
     sincronizar(app, e);
     // O que se pode aplicar na tela do acervo depende do projeto: um desfazer ou refazer muda isso.
     acervo_ui::atualizar_se_aberta(app, e);
+    // O caminho da fresa é do projeto de quando a janela abriu: com outro, ela fecha.
+    caminho_ui::conferir(app, e, None);
     app.window().request_redraw();
 }
 
@@ -1734,6 +1739,7 @@ fn main() {
         obra: obra_ui::EstadoDaObra::default(),
         planta: planta_ui::EstadoDaPlanta::default(),
         elevacao: edicao_movel_ui::EstadoDaElevacao::default(),
+        caminho: caminho_ui::Compartilhado::default(),
         prancha: prancha_ui::EstadoDaAbaPrancha::novo(
             tabelas_disco::caminho_do_arquivo(),
             carimbo_disco::caminho_do_arquivo(),
@@ -2570,6 +2576,7 @@ fn main() {
         }
         sincronizar(&app, e);
     });
+    caminho_ui::ligar(&ctx);
     exportacao_ui::ligar(&ctx);
     saidas_arquitetura_ui::ligar(&ctx);
     a_definir_ui::ligar(&ctx);
@@ -3165,6 +3172,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.get_abrindo()
         || app.global::<Exportacao>().get_visivel()
         || app.global::<Exportacao>().get_importando_maquina()
+        || app.global::<CaminhoUi>().get_aberta()
         || app.global::<ImportacaoUi>().get_aberta()
         || app.global::<ImportacaoUi>().get_b18_visivel()
         || app.global::<IfcUi>().get_aberta()

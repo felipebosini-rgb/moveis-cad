@@ -100,6 +100,8 @@ pub enum ErroDecoracao {
     Invalido(String),
     /// O projeto recusou a mudança.
     Projeto(modelo::Erro),
+    /// O modelo livre está aberto no modo de edição: mover e girar o objeto fica para fora do modo (Esc sai).
+    NaEdicaoLivre,
 }
 
 impl std::fmt::Display for ErroDecoracao {
@@ -107,6 +109,10 @@ impl std::fmt::Display for ErroDecoracao {
         match self {
             ErroDecoracao::SomenteLeitura => write!(f, "o projeto está aberto só para leitura"),
             ErroDecoracao::Inexistente => write!(f, "a decoração não está no projeto"),
+            ErroDecoracao::NaEdicaoLivre => write!(
+                f,
+                "saia da edição do modelo livre (Esc) para mover ou girar o objeto"
+            ),
             ErroDecoracao::SemModelo => write!(
                 f,
                 "o modelo do objeto não está no projeto aberto (não há o que girar)"
@@ -184,6 +190,9 @@ impl Sessao {
         if self.somente_leitura {
             return Err(ErroDecoracao::SomenteLeitura);
         }
+        if self.edicao_livre.is_some() && matches!(alvo, Alvo::ModeloLivre(_)) {
+            return Err(ErroDecoracao::NaEdicaoLivre);
+        }
         conferir_mm("X", x_mm)?;
         conferir_mm("Y", y_mm)?;
         conferir_mm("altura da base", base_z_mm)?;
@@ -228,6 +237,7 @@ impl Sessao {
         if self.somente_leitura
             || self.ferramenta != Ferramenta::Selecionar
             || self.edicao_movel.is_some()
+            || self.edicao_livre.is_some()
         {
             return None;
         }
@@ -275,6 +285,9 @@ impl Sessao {
         self.cancelar_arrasto_decoracao();
         if self.somente_leitura {
             return Err(ErroDecoracao::SomenteLeitura);
+        }
+        if self.edicao_livre.is_some() && matches!(alvo, Alvo::ModeloLivre(_)) {
+            return Err(ErroDecoracao::NaEdicaoLivre);
         }
         let dados = self.dados_do_alvo(alvo)?;
         let nome = dados.nome.clone();

@@ -71,7 +71,7 @@ pub struct AlvoInstancia {
 }
 
 /// Um alvo, por tipo e id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AlvoRef {
     Face(u32),
     Aresta(u32),
@@ -187,6 +187,16 @@ impl AlvosLivres {
     /// As arestas que se escolhem e atraem: as que não são `soft`.
     pub fn arestas_escolheveis(&self) -> impl Iterator<Item = &AlvoAresta> {
         self.arestas.iter().filter(|a| !a.soft)
+    }
+
+    /// `true` se o alvo existe e é escolhível (uma aresta `soft` não é).
+    pub fn contem(&self, alvo: AlvoRef) -> bool {
+        match alvo {
+            AlvoRef::Face(id) => self.face(id).is_some(),
+            AlvoRef::Aresta(id) => self.aresta(id).is_some_and(|a| !a.soft),
+            AlvoRef::Vertice(id) => self.vertice(id).is_some(),
+            AlvoRef::Instancia(id) => self.instancia(id).is_some(),
+        }
     }
 
     /// Uma face pelo id, se é alvo.

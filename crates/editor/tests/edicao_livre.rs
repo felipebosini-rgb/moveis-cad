@@ -1,0 +1,357 @@
+//! Modo de edição do modelo livre pela sessão (PR 2A, item 2 e 3): duplo clique entra, escolha por clique e caixa,
+//! Esc em camadas, somente leitura, bloqueios (apagar, girar, arrastar), desfazer que apaga o objeto, e a fita
+//! dentro do modo. A câmera é a da sessão (enquadrada no objeto) com vista de 1000 x 800 px.
+
+use editor::{ErroDecoracao, ErroEdicaoLivre, ErroModeloLivre, Ferramenta, Item, Sessao};
+use modelo::{Id, ObjetoLivre};
+use modelo_livre::AlvoRef;
+use vista3d::ReferenciaObjeto;
+use vista3d::matematica::V3;
+
+fn sessao_com_caixa() -> (Sessao, Id<ObjetoLivre>) {
+    let mut s = Sessao::nova();
+    s.definir_viewport(1000.0, 800.0);
+    let id = s.inserir_modelo_livre().expect("inserir");
+    s.enquadrar_selecao();
+    (s, id)
+}
+
+fn id_na_cena(s: &mut Sessao, id: Id<ObjetoLivre>) -> u32 {
+    s.cena()
+        .id_de(ReferenciaObjeto::ModeloLivre { objeto: id })
+        .expect("o modelo livre está na cena")
+}
+
+/// Pixel de um ponto do mundo na vista atual da sessão.
+fn pixel(s: &mut Sessao, p: V3) -> (f64, f64) {
+    let (w, h) = s.viewport();
+    let m = s.camera_vista().matriz_visao_projecao(w / h);
+    let (x, y, _) = vista3d::projetar_com(&m, p, w, h).expect("ponto visível");
+    (x, y)
+}
+
+/// Os oito cantos da caixa do objeto, em pixels.
+fn cantos_em_pixels(s: &mut Sessao, id: Id<ObjetoLivre>) -> Vec<(f64, f64)> {
+    let cid = id_na_cena(s, id);
+    let caixa = s.cena().objeto(cid).expect("objeto").caixa;
+    let (a, b) = (caixa.min, caixa.max);
+    let mut v = Vec::new();
+    for x in [a[0], b[0]] {
+        for y in [a[1], b[1]] {
+            for z in [a[2], b[2]] {
+                v.push(pixel(s, [x, y, z]));
+            }
+        }
+    }
+    v
+}
+
+/// Pixel no centro de uma face visível da caixa, longe dos cantos (o centro da caixa cai sobre um canto quando a
+/// câmera olha pela diagonal, e o teste não quer um vértice).
+fn centro_em_pixels(s: &mut Sessao, id: Id<ObjetoLivre>) -> (f64, f64) {
+    let cid = id_na_cena(s, id);
+    let caixa = s.cena().objeto(cid).expect("objeto").caixa;
+    let (a, b) = (caixa.min, caixa.max);
+    let olho = s.camera_vista().olho;
+    let mut melhor: Option<((f64, f64), f64)> = None;
+    let cantos = cantos_em_pixels(s, id);
+    let meio = |i: usize| (a[i] + b[i]) / 2.0;
+    let faces = [
+        ([a[0], meio(1), meio(2)], [-1.0, 0.0, 0.0]),
+        ([b[0], meio(1), meio(2)], [1.0, 0.0, 0.0]),
+        ([meio(0), a[1], meio(2)], [0.0, -1.0, 0.0]),
+        ([meio(0), b[1], meio(2)], [0.0, 1.0, 0.0]),
+        ([meio(0), meio(1), a[2]], [0.0, 0.0, -1.0]),
+        ([meio(0), meio(1), b[2]], [0.0, 0.0, 1.0]),
+    ];
+    for (c, n) in faces {
+        let visivel =
+            n[0] * (olho[0] - c[0]) + n[1] * (olho[1] - c[1]) + n[2] * (olho[2] - c[2]) > 0.0;
+        if !visivel {
+            continue;
+        }
+        let px = pixel(s, c);
+        let longe = cantos
+            .iter()
+            .map(|q| ((q.0 - px.0).powi(2) + (q.1 - px.1).powi(2)).sqrt())
+            .fold(f64::MAX, f64::min);
+        if melhor.is_none_or(|(_, d)| longe > d) {
+            melhor = Some((px, longe));
+        }
+    }
+    let (px, longe) = melhor.expect("alguma face visível");
+    assert!(
+        longe > 25.0,
+        "a face visível fica longe dos cantos: {longe}"
+    );
+    px
+}
+
+fn entrar(s: &mut Sessao, id: Id<ObjetoLivre>) {
+    let cid = id_na_cena(s, id);
+    s.duplo_clique(cid);
+    assert_eq!(s.editando_livre(), Some(id), "o duplo clique entra no modo");
+}
+
+#[test]
+fn duplo_clique_no_modelo_livre_entra_no_modo_e_seleciona_o_objeto() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    assert!(s.selecao().contem(Item::ModeloLivre(id)));
+    assert!(
+        s.status().starts_with("Editando: Modelo livre."),
+        "rodapé: {}",
+        s.status()
+    );
+}
+
+#[test]
+fn entrar_escolher_e_sair_nao_mudam_o_projeto_nem_o_historico() {
+    let (mut s, id) = sessao_com_caixa();
+    let versao = s.versao_do_projeto();
+    entrar(&mut s, id);
+    let centro = centro_em_pixels(&mut s, id);
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 1);
+    assert_eq!(s.escolhidos_livres().len(), 1);
+    s.esc_na_edicao_livre();
+    s.esc_na_edicao_livre();
+    s.esc_na_edicao_livre();
+    assert_eq!(s.editando_livre(), None);
+    assert_eq!(
+        s.versao_do_projeto(),
+        versao,
+        "entrar, escolher e sair não mudam o projeto"
+    );
+    // O único passo de desfazer é a inserção: ele é o que sai, e o modo não criou nenhum.
+    assert!(s.desfazer().is_some());
+    assert!(s.projeto().modelos_livres().obter(id).is_none());
+    assert!(!s.pode_desfazer(), "não sobrou passo do modo");
+}
+
+#[test]
+fn clique_escolhe_uma_face_e_o_status_diz_o_que_foi_escolhido() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let centro = centro_em_pixels(&mut s, id);
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 1);
+    let escolhidos = s.escolhidos_livres();
+    assert_eq!(escolhidos.len(), 1, "{escolhidos:?}");
+    assert!(matches!(escolhidos[0], AlvoRef::Face(_)), "{escolhidos:?}");
+    assert!(s.status().contains("Escolhido: 1 face"), "{}", s.status());
+}
+
+#[test]
+fn clique_no_vazio_limpa_e_ctrl_soma_sem_limpar() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let centro = centro_em_pixels(&mut s, id);
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 1);
+    assert_eq!(s.escolhidos_livres().len(), 1);
+    // Canto da tela, longe do objeto: nada.
+    let vazio = (2.0, 2.0);
+    let ctrl = editor::Modificadores {
+        ctrl: true,
+        ..Default::default()
+    };
+    s.clicar_na_edicao_livre(vazio, ctrl, 1);
+    assert_eq!(s.escolhidos_livres().len(), 1, "Ctrl no vazio não limpa");
+    s.clicar_na_edicao_livre(vazio, editor::Modificadores::default(), 1);
+    assert!(s.escolhidos_livres().is_empty(), "clique no vazio limpa");
+}
+
+#[test]
+fn duplo_e_triplo_clique_levam_o_que_esta_ligado() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let centro = centro_em_pixels(&mut s, id);
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 1);
+    let um = s.escolhidos_livres().len();
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 2);
+    let dois = s.escolhidos_livres().len();
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 3);
+    let tres = s.escolhidos_livres().len();
+    assert_eq!(um, 1);
+    assert!(dois > um, "duplo clique leva o ligado: {um} -> {dois}");
+    assert!(
+        tres >= dois,
+        "triplo clique não tira nada: {dois} -> {tres}"
+    );
+}
+
+#[test]
+fn caixa_da_esquerda_para_a_direita_pega_o_inteiro_e_fora_dela_nada() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let cantos = cantos_em_pixels(&mut s, id);
+    let x0 = cantos.iter().map(|p| p.0).fold(f64::MAX, f64::min) - 60.0;
+    let x1 = cantos.iter().map(|p| p.0).fold(f64::MIN, f64::max) + 60.0;
+    let y0 = cantos.iter().map(|p| p.1).fold(f64::MAX, f64::min) - 60.0;
+    let y1 = cantos.iter().map(|p| p.1).fold(f64::MIN, f64::max) + 60.0;
+    s.selecionar_caixa_na_edicao((x0, y0), (x1, y1), editor::Modificadores::default());
+    let e = s.escolhidos_livres();
+    let faces = e.iter().filter(|a| matches!(a, AlvoRef::Face(_))).count();
+    let arestas = e.iter().filter(|a| matches!(a, AlvoRef::Aresta(_))).count();
+    let pontas = e
+        .iter()
+        .filter(|a| matches!(a, AlvoRef::Vertice(_)))
+        .count();
+    assert_eq!(faces, 6, "as seis faces da caixa: {e:?}");
+    assert_eq!(arestas, 12, "as doze arestas: {e:?}");
+    assert_eq!(pontas, 8, "os oito cantos: {e:?}");
+
+    // Caixa sobre o canto da tela, sem nada dentro: esvazia a escolha (sem modificador).
+    s.selecionar_caixa_na_edicao((2.0, 2.0), (10.0, 10.0), editor::Modificadores::default());
+    assert!(s.escolhidos_livres().is_empty());
+}
+
+#[test]
+fn caixa_da_direita_para_a_esquerda_pega_o_que_toca() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let cantos = cantos_em_pixels(&mut s, id);
+    // Uma caixa pequena no canto da frente: da esquerda para a direita pega só o que está inteiro dentro (o
+    // vértice); da direita para a esquerda pega também as arestas e faces que encostam nela.
+    let (cx, cy) = cantos[0];
+    s.selecionar_caixa_na_edicao(
+        (cx - 3.0, cy - 3.0),
+        (cx + 3.0, cy + 3.0),
+        editor::Modificadores::default(),
+    );
+    let janela = s.escolhidos_livres();
+    assert!(
+        !janela.is_empty() && janela.iter().all(|a| matches!(a, AlvoRef::Vertice(_))),
+        "da esquerda para a direita: só pontas inteiras dentro: {janela:?}"
+    );
+    s.selecionar_caixa_na_edicao(
+        (cx + 3.0, cy + 3.0),
+        (cx - 3.0, cy - 3.0),
+        editor::Modificadores::default(),
+    );
+    let toca = s.escolhidos_livres();
+    assert!(
+        toca.iter()
+            .any(|a| matches!(a, AlvoRef::Aresta(_) | AlvoRef::Face(_))),
+        "da direita para a esquerda: também o que toca: {toca:?}"
+    );
+    assert!(toca.len() > janela.len(), "{janela:?} vs {toca:?}");
+}
+
+#[test]
+fn esc_sai_em_camadas_escolha_depois_modo() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let centro = centro_em_pixels(&mut s, id);
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 1);
+    s.esc_na_edicao_livre();
+    assert!(
+        s.escolhidos_livres().is_empty(),
+        "primeiro Esc limpa a escolha"
+    );
+    assert_eq!(s.editando_livre(), Some(id), "ainda no modo");
+    s.esc_na_edicao_livre();
+    assert_eq!(s.editando_livre(), None, "o segundo Esc sai");
+    assert!(
+        s.selecao().contem(Item::ModeloLivre(id)),
+        "o objeto fica selecionado"
+    );
+}
+
+#[test]
+fn esc_da_fita_com_ponto_em_andamento_cancela_o_ponto_antes_de_sair_da_fita() {
+    let (mut s, id) = sessao_com_caixa();
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    s.entrar_na_edicao_livre(id).expect("entrar");
+    let p1 = centro_em_pixels(&mut s, id);
+    s.fita_mover(p1.0, p1.1);
+    s.clicar_em(0, p1.0, p1.1, editor::Modificadores::default());
+    assert!(s.status().contains("segundo ponto"), "{}", s.status());
+    s.esc_na_edicao_livre();
+    assert!(s.status().contains("primeiro ponto"), "{}", s.status());
+    assert_eq!(s.editando_livre(), Some(id), "o Esc cancela só o ponto");
+    s.esc_na_edicao_livre();
+    assert_eq!(
+        s.ferramenta(),
+        Ferramenta::Selecionar,
+        "o segundo Esc sai da fita"
+    );
+    assert_eq!(s.editando_livre(), Some(id));
+    s.esc_na_edicao_livre();
+    assert_eq!(s.editando_livre(), None);
+}
+
+#[test]
+fn medida_digitada_na_edicao_sai_exata_na_direcao_do_cursor() {
+    let (mut s, id) = sessao_com_caixa();
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    s.entrar_na_edicao_livre(id).expect("entrar");
+    let p1 = centro_em_pixels(&mut s, id);
+    s.fita_mover(p1.0, p1.1);
+    s.clicar_em(0, p1.0, p1.1, editor::Modificadores::default());
+    let p2 = (p1.0 + 120.0, p1.1 + 40.0);
+    s.fita_mover(p2.0, p2.1);
+    s.fita_definir_texto("1234,5");
+    let m = s.fita_enter().expect("a medida digitada");
+    assert!(m.digitada);
+    assert!((m.distancia - 1234.5).abs() < 1e-9, "{}", m.distancia);
+    assert!((vista3d::matematica::distancia(m.inicio, m.fim) - 1234.5).abs() < 1e-9);
+}
+
+#[test]
+fn somente_leitura_deixa_entrar_e_escolher_mas_nao_apagar_nem_mover() {
+    let (mut s, id) = sessao_com_caixa();
+    s.definir_somente_leitura(true);
+    entrar(&mut s, id);
+    let centro = centro_em_pixels(&mut s, id);
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 1);
+    assert_eq!(s.escolhidos_livres().len(), 1, "a escolha funciona");
+    assert!(matches!(
+        s.apagar_modelo_livre(id),
+        Err(ErroModeloLivre::SomenteLeitura)
+    ));
+    assert!(matches!(
+        s.posicionar_modelo_livre(id, 0.0, 0.0, 0.0, 0.0),
+        Err(ErroDecoracao::SomenteLeitura)
+    ));
+}
+
+#[test]
+fn no_modo_apagar_mover_girar_e_arrastar_o_objeto_sao_recusados() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let cid = id_na_cena(&mut s, id);
+    assert!(matches!(
+        s.apagar_modelo_livre(id),
+        Err(ErroModeloLivre::NaEdicao)
+    ));
+    assert!(s.projeto().modelos_livres().obter(id).is_some());
+    assert!(matches!(
+        s.posicionar_modelo_livre(id, 100.0, 100.0, 0.0, 0.0),
+        Err(ErroDecoracao::NaEdicaoLivre)
+    ));
+    assert!(matches!(
+        s.girar_decoracao_ativa(15.0),
+        Err(ErroDecoracao::NaEdicaoLivre)
+    ));
+    assert!(s.alvo_arrastavel_no_id(cid).is_none());
+    assert_eq!(s.editando_livre(), Some(id), "as recusas não tiram do modo");
+}
+
+#[test]
+fn desfazer_que_apaga_o_objeto_sai_do_modo() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    assert!(s.desfazer().is_some(), "a inserção é o passo a desfazer");
+    assert!(s.projeto().modelos_livres().obter(id).is_none());
+    assert_eq!(s.editando_livre(), None, "o modo sai com o objeto");
+}
+
+#[test]
+fn entrar_em_objeto_que_nao_existe_avisa_e_nao_abre() {
+    let (mut s, id) = sessao_com_caixa();
+    s.apagar_modelo_livre(id).expect("apagar");
+    assert_eq!(
+        s.entrar_na_edicao_livre(id),
+        Err(ErroEdicaoLivre::Inexistente)
+    );
+    assert_eq!(s.editando_livre(), None);
+}

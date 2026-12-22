@@ -51,6 +51,12 @@
 //! Nenhum panic hook é instalado ou trocado: o padrão apenas imprime e deixa o `catch_unwind`
 //! agir. Isto exige `panic = "unwind"` (o padrão do Cargo); com `panic = "abort"` a crate não
 //! compila.
+//!
+//! # Gravação (prova)
+//!
+//! O módulo [`gravacao`] leva o desenho 2D do `cad2d` até um DWG pela ponte DXF, para a prova de que
+//! nada se perde além do que `docs/gravar-dwg-prova.md` lista. É só para prova: sem `catch_unwind`,
+//! sem tempo máximo e sem gravação atômica (isso é a etapa G1), e nenhuma tela o chama.
 
 #![forbid(unsafe_code)]
 
@@ -62,6 +68,7 @@ compile_error!(
 pub mod comparacao;
 pub mod conversao;
 pub mod erro;
+pub mod gravacao;
 pub mod opcoes;
 pub mod relatorio;
 pub mod versao;

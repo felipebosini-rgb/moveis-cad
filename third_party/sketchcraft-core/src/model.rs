@@ -3783,7 +3783,8 @@ impl Model {
     }
 
     /// The highest id used anywhere in this model (not inside components: each has its own counter).
-    fn max_own_id(&self) -> Id {
+    // PATCH Axiordos (ver VENDORED.md): `pub` para a checagem do contador de ids do modelo livre
+    pub fn max_own_id(&self) -> Id {
         let top = |m: Option<&Id>| m.copied().unwrap_or(0);
         let mut hi = top(self.vertices.keys().next_back()).max(top(self.edges.keys().next_back())).max(top(self.faces.keys().next_back())).max(top(self.groups.keys().next_back())).max(top(self.instances.keys().next_back())).max(top(self.definitions.keys().next_back())).max(top(self.cages.keys().next_back())).max(top(self.classes.keys().next_back()));
         hi = hi.max(self.guides.iter().map(|g| g.id).max().unwrap_or(0)).max(self.annotations.iter().map(Annotation::id).max().unwrap_or(0)).max(self.sections.iter().map(|s| s.id).max().unwrap_or(0));

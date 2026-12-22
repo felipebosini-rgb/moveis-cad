@@ -590,3 +590,37 @@ fn trapezios_de_topo_4_2_1_com_alivio_saem_limpos_ou_fb019() {
     }
 }
 
+
+#[test]
+fn dente_de_5_por_7_num_rebaixo_grande_com_fresa_de_8_e_recusado() {
+    // Rebaixo de 580 x 380 com um dente de 5 x 7 mm (a fresa de 8 não entra): o dente é um gargalo
+    // e tem de ser recusado. A folga do FB019 não pode crescer com o perímetro e engolir o dente (I6).
+    let rebaixo_com_dente = vec![
+        (10.0, 10.0),
+        (590.0, 10.0),
+        (590.0, 390.0),
+        (305.0, 390.0),
+        (305.0, 397.0),
+        (300.0, 397.0),
+        (300.0, 390.0),
+        (10.0, 390.0),
+    ];
+    let pr = uma(vec![rebaixo(&rebaixo_com_dente, 6.0)], 600.0, 400.0, 18.0);
+    recusa("rebaixo 600 x 400 com dente de 5 x 7", &pr, &perfil(), "FB019");
+}
+
+#[test]
+fn dente_de_7_por_15_num_rebaixo_de_1960_por_960_com_fresa_de_8_e_recusado() {
+    let dente = vec![
+        (10.0, 10.0),
+        (1950.0, 10.0),
+        (1950.0, 950.0),
+        (1000.0, 950.0),
+        (1000.0, 965.0),
+        (993.0, 965.0),
+        (993.0, 950.0),
+        (10.0, 950.0),
+    ];
+    let pr = uma(vec![rebaixo(&dente, 6.0)], 1960.0, 960.0, 18.0);
+    recusa("rebaixo 1960 x 960 com dente de 7 x 15", &pr, &perfil(), "FB019");
+}

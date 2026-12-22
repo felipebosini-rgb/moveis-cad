@@ -29,6 +29,10 @@ pub(crate) const TOLERANCIA_MM: f64 = 0.01;
 
 /// Folga fixa (mm²) da conta da abertura, além do recuo da parede (ver `operacao`).
 const TOLERANCIA_AREA_MM2: f64 = 1.0;
+/// Folga fixa da conta de abertura, em mm²: o resíduo numérico das compensações. Medido em 1,5 mm²
+/// num haltere de pescoço de 6 mm com fresa de 4 mm (a fresa passa, e o teste exige isso); um dente
+/// de 5 × 7 mm (35 mm²) continua recusado.
+const FOLGA_DA_ABERTURA_MM2: f64 = 2.0;
 
 /// Limite de voltas, por segurança: uma área maior que isso não é de peça.
 const VOLTAS_MAXIMAS: usize = 100_000;
@@ -76,8 +80,15 @@ fn anti_horario(pl: &Polyline<f64>) -> Polyline<f64> {
 /// fresa fica a um raio da parede; as voltas são essa erosão) seguida da dilatação pelo raio. Sem
 /// interior nessa conta, a parede vai `TOLERANCIA_MM` para dentro, como nas voltas.
 pub(crate) fn area_alcancada(area: &Polyline<f64>, raio: f64) -> f64 {
+    abertura(area, raio).0
+}
+
+/// A área que a fresa alcança e se a conta teve de recuar a parede `TOLERANCIA_MM` (a área é do
+/// tamanho exato da fresa). Só nesse caso a parede pode ter erro de `TOLERANCIA_MM` ao longo do
+/// perímetro.
+fn abertura(area: &Polyline<f64>, raio: f64) -> (f64, bool) {
     let ccw = anti_horario(area);
-    for parede in [raio, raio - TOLERANCIA_MM] {
+    for (recuou, parede) in [(false, raio), (true, raio - TOLERANCIA_MM)] {
         let erodidas: Vec<Polyline<f64>> = ccw
             .parallel_offset(parede)
             .into_iter()
@@ -97,9 +108,9 @@ pub(crate) fn area_alcancada(area: &Polyline<f64>, raio: f64) -> f64 {
                     .collect::<Vec<_>>()
             })
             .collect();
-        return area_da_uniao(dilatadas);
+        return (area_da_uniao(dilatadas), recuou);
     }
-    0.0
+    (0.0, true)
 }
 
 /// Área (mm²) da união das formas: funde as que se sobrepõem até não sobrar par sobreposto (a
@@ -400,8 +411,14 @@ pub(crate) struct Varredura<'a> {
 /// (FB019). A área já vem estendida na borda, quando toca a borda.
 pub(crate) fn conferir_abertura(pl: &Polyline<f64>, raio: f64) -> Result<(), String> {
     let pedida = pl.area().abs();
-    let perda = pedida - area_alcancada(pl, raio);
-    let folga = TOLERANCIA_AREA_MM2 + 2.0 * TOLERANCIA_MM * perimetro(pl);
+    let (alcancada, recuou) = abertura(pl, raio);
+    let perda = pedida - alcancada;
+    let folga = FOLGA_DA_ABERTURA_MM2
+        + if recuou {
+            2.0 * TOLERANCIA_MM * perimetro(pl)
+        } else {
+            0.0
+        };
     let cantos = area_dos_cantos(&anti_horario(pl), raio);
     if perda > cantos + folga {
         return Err(format!(

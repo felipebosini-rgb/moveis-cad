@@ -13,3 +13,12 @@ target/
 /acervo/valores/
 __pycache__/
 /crates/web/dist/
+# Arquivos de Revit e de AutoCAD de clientes ou de usuários (leitor_rvt, leitor_dwg) nunca entram no repositório: só são lidos das
+# pastas indicadas pelas variáveis de ambiente dos testes.
+*.[rR][vV][tT]
+*.[rR][fF][aA]
+*.[rR][tT][eE]
+*.[dD][wW][gG]
+# Exceção: as duas amostras sintéticas do rvt-rs (Apache-2.0, só o contêiner, sem elementos). Ver crates/leitor_rvt/tests/dados/ORIGEM.md.
+!/crates/leitor_rvt/tests/dados/architectural-2024.rvt
+!/crates/leitor_rvt/tests/dados/structural-2023.rvt

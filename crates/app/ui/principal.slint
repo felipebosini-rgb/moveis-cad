@@ -1832,6 +1832,9 @@ export component Janela inherits Window {
                         // Centrada na faixa (36 px): o texto e o botão (28 px) ficam na mesma linha, com a mesma folga em cima
                         // e embaixo. Sem o `y`, o layout ficava colado no topo e o botão subia.
                         faixa-livre-linha := HorizontalLayout {
+                            // Altura fixa do botão: sem ela o layout ocupava a faixa toda e o botão (sem altura de
+                            // layout) ficava colado em cima.
+                            height: 28px;
                             y: (parent.height - self.height) / 2;
                             padding-left: 12px;
                             padding-right: 6px;

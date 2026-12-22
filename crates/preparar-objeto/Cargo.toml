@@ -1,0 +1,26 @@
+[package]
+name = "preparar-objeto"
+description = "Ferramenta de curadoria do acervo de objetos: prepara um GLB ou glTF (texturas, malha, miniatura e laudo). Fica fora do programa entregue."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Só pacotes internos do workspace e dependências que o workspace já usa: nenhum crate novo no Cargo.lock.
+# `editor` traz a conversão importador <-> malha em milímetros e o simplificador da própria aplicação, para a
+# redução da curadoria ser a mesma que o editor faz. O `acervo` entra só pelas constantes (teto do GLB).
+acervo = { path = "../acervo" }
+importador.workspace = true
+inspecao.workspace = true
+editor.workspace = true
+# Simplificador, medida do desvio, caixa, miniatura e codificação JPEG; o `wgpu` vem pelo `vista3d` (mesma versão do Slint).
+vista3d.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+pollster.workspace = true
+
+[[bin]]
+name = "preparar-objeto"
+path = "src/main.rs"

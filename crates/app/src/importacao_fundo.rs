@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
-use acervo::Acervo;
+use acervo::Acervos;
 use editor::{ErroImportar, Importacao, ObjetoDoAcervoPreparado, PedidoDeImportacao};
 use importador::recursos::RecursosDaPasta;
 use importador::{Acompanhamento, ErroImportacao, Progresso};
@@ -103,7 +103,7 @@ impl LeituraEmCurso {
     /// Começa a ler e interpretar o `.glb` do item `id` do `acervo` numa thread de trabalho. O
     /// `pedido` veio da sessão (ver [`editor::Sessao::pedido_de_importacao`]).
     pub fn iniciar_do_acervo(
-        acervo: Arc<Acervo>,
+        acervo: Arc<Acervos>,
         id: String,
         pedido: PedidoDeImportacao,
     ) -> io::Result<Self> {
@@ -281,7 +281,7 @@ fn ler_em_fundo(
 /// vira a mensagem de recusa; o cancelamento vira a mensagem de cancelado.
 fn ler_do_acervo_em_fundo(
     pedido: PedidoDeImportacao,
-    acervo: &Acervo,
+    acervo: &Acervos,
     id: &str,
     nome: &str,
     acomp: &Acompanhamento,
@@ -377,7 +377,7 @@ pub fn comecar(app: &Janela, e: &mut Estado, caminho: PathBuf) {
 /// aparece enquanto a thread trabalha e o tique aplica no projeto ao terminar. Uma falha imediata
 /// (sessão somente leitura ou outra operação em curso) vai para a barra de status e para o aviso
 /// da tela do acervo.
-pub fn comecar_do_acervo(app: &Janela, e: &mut Estado, acervo: Arc<Acervo>, id: String) {
+pub fn comecar_do_acervo(app: &Janela, e: &mut Estado, acervo: Arc<Acervos>, id: String) {
     if let Some(recusa) = recusa_de_nova_importacao(e.leitura_em_curso.as_ref()) {
         e.projeto.sessao.definir_mensagem(recusa.to_string());
         e.acervo.mostrar_aviso(recusa.to_string());

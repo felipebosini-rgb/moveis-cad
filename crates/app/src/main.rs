@@ -48,6 +48,7 @@ mod dados_escritorio_ui;
 mod dados_projeto_ui;
 mod decoracao_ui;
 mod edicao_movel_ui;
+mod eletro_ui;
 mod exportacao_ui;
 mod faxina_projeto_ui;
 mod formato;
@@ -224,6 +225,8 @@ struct Estado {
     correr: correr_ui::EstadoDoCorrer,
     /// O diálogo "Inserir móvel".
     insercao: inserir_ui::EstadoDeInsercao,
+    /// O diálogo "Inserir eletrodoméstico" e a bandeja do eletrodoméstico selecionado (PR 5).
+    eletro: eletro_ui::EstadoDoEletro,
     /// A exportação de imagem (o dispositivo do Slint e a thread de exportação).
     imagem: imagem_ui::EstadoDaImagem,
     /// Níveis de detalhe das decorações pesadas, gerados fora da thread da interface.
@@ -415,6 +418,7 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
     decoracao_ui::espelhar(app, resumo.posicao_da_decoracao);
     decoracao_ui::espelhar_quarentena_e_b14(app, sessao);
     quarentena_ui::espelhar(app, sessao);
+    eletro_ui::espelhar_bandeja(app, sessao, &mut e.eletro);
     app.set_sel_tipo(match resumo.tipo {
         TipoSelecao::Nada => 0,
         TipoSelecao::Movel => 1,
@@ -548,6 +552,8 @@ fn sincronizar(app: &Janela, e: &mut Estado) {
     app.set_nome_projeto(s.projeto().meta().nome.as_str().into());
     app.set_modo_vista(indice_do_modo(s.modo_vista()));
     app.set_corte_ligado(s.corte_3d().is_some());
+    app.set_mostrar_a_demolir(s.mostrar_a_demolir());
+    app.set_tem_a_demolir(s.tem_a_demolir());
     app.set_altura_corte_texto(format!("{:.0}", s.altura_corte_3d()).into());
     app.set_realista_hora(hora_em_texto(&e.realista).into());
     app.set_realista_norte(format!("{}°", e.realista.sol.norte_graus.round() as i32).into());
@@ -1639,6 +1645,7 @@ fn main() {
         gaveteiro: gaveteiro_ui::EstadoDoGaveteiro::default(),
         correr: correr_ui::EstadoDoCorrer::default(),
         insercao: inserir_ui::EstadoDeInsercao::default(),
+        eletro: eletro_ui::EstadoDoEletro::default(),
         acervo: acervo_ui::EstadoDoAcervo::default(),
         ceu: ceu_ui::EstadoDoCeu::default(),
         imagem: imagem_ui::EstadoDaImagem::default(),
@@ -1756,6 +1763,7 @@ fn main() {
     gaveteiro_ui::ligar(&ctx);
     correr_ui::ligar(&ctx);
     inserir_ui::ligar(&ctx);
+    eletro_ui::ligar(&ctx);
     acervo_ui::ligar(&ctx);
     decoracao_ui::ligar(&ctx);
     quarentena_ui::ligar(&ctx);
@@ -2265,6 +2273,10 @@ fn main() {
         e.projeto.sessao.inverter_corte_3d();
         redesenhar(&app, e);
     });
+    ligar!(on_alternar_mostrar_a_demolir, |app, e| {
+        e.projeto.sessao.alternar_mostrar_a_demolir();
+        redesenhar(&app, e);
+    });
     ligar!(on_definir_altura_corte, |app, e, texto| {
         // Vírgula ou ponto. Um valor que não é número é ignorado e o plano fica na cota anterior
         // (o campo mantém o texto digitado até a próxima atualização).
@@ -2582,6 +2594,15 @@ fn main() {
     if let Ok(modo) = std::env::var("AXIORDOS_TESTE_CANTO") {
         let mut e = estado.borrow_mut();
         gancho_canto(&mut e, &modo);
+        sincronizar(&app, &mut e);
+        focar_aba(&app, &e);
+    }
+    // Só em compilações de teste: `AXIORDOS_TESTE_ELETRO=dialogo|bandeja` abre o diálogo do
+    // eletrodoméstico ou insere um fogão selecionado (ver `eletro_ui::gancho_de_teste`).
+    #[cfg(debug_assertions)]
+    if let Ok(modo) = std::env::var("AXIORDOS_TESTE_ELETRO") {
+        let mut e = estado.borrow_mut();
+        eletro_ui::gancho_de_teste(&app, &mut e, &modo);
         sincronizar(&app, &mut e);
         focar_aba(&app, &e);
     }

@@ -25,6 +25,8 @@ members = [
     "crates/modelo_livre",
     "crates/vista_corte",
     "crates/web",
+    "crates/objetos",
+    "crates/preparar-objeto",
 ]
 # Ferramenta de avaliação de leitores 3DM e STEP (fora do programa, com workspace próprio): não
 # entra no `cargo build --workspace` nem puxa os codecs do cadmpeg para o programa.
@@ -62,6 +64,7 @@ leitor_skp = { path = "crates/leitor_skp" }
 # Sem a feature `exemplos` (cozinha de teste): só os testes e a bancada do próprio vista3d a usam.
 vista3d = { path = "crates/vista3d", default-features = false }
 editor = { path = "crates/editor" }
+objetos = { path = "crates/objetos" }
 arquivo = { path = "crates/arquivo" }
 catalogo = { path = "crates/catalogo" }
 render-cena = { path = "crates/render-cena" }

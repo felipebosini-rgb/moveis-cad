@@ -1641,6 +1641,12 @@ pub struct ObjetoVista {
     /// Malha-base e transformação local → mundo quando o objeto é uma decoração que pode ser
     /// instanciada na GPU. `None` para chapas, ferragens ou objetos sem malha-base compartilhada.
     pub instancia: Option<InstanciaDeMalha>,
+    /// Quanto (mm) os vértices **montados para a GPU** saem do lugar, na direção da normal de cada
+    /// triângulo; 0 = nenhum. Só lê este campo quem monta vértices para a placa de vídeo e para o Realista
+    /// (a BVH da luz indireta, pela cópia de [`crate::montagem::cena_do_desenho`]). A malha fica exata: a
+    /// medida, a vista 2D do corte, a fita, a seleção por raio, a caixa e a exportação usam a malha. Hoje só a
+    /// face "A demolir" usa (2 mm), para não piscar sobre a face nova (ver [`crate::reforma`]).
+    pub afastamento_do_desenho_mm: f64,
 }
 
 /// Todos os objetos desenháveis. O id de cada um é a posição na lista mais 1.
@@ -1713,6 +1719,7 @@ impl CenaVista {
             dimensoes_mm: None,
             portadora: None,
             instancia: None,
+            afastamento_do_desenho_mm: 0.0,
         });
         id
     }
@@ -1759,6 +1766,7 @@ impl CenaVista {
                 base,
                 transformacao,
             }),
+            afastamento_do_desenho_mm: 0.0,
         });
         id
     }
@@ -2392,12 +2400,7 @@ impl CenaVista {
             };
             // I3: o nível efetivo da parede (o próprio, ou o do ambiente). T5: sem nível, é o mais
             // baixo do projeto, como na fachada (S3).
-            let z0 = projeto
-                .vista()
-                .nivel_da_parede(parede)
-                .or_else(|| projeto.vista().nivel_mais_baixo())
-                .and_then(|nid| projeto.obter(nid))
-                .map_or(0.0, |nv| nv.elevacao);
+            let z0 = projeto.vista().cota_da_parede(parede);
             let t = Transformacao {
                 rotacao: [[u[0], n[0], 0.0], [u[1], n[1], 0.0], [0.0, 0.0, 1.0]],
                 translacao: [parede.inicio.x + n[0] * f0, parede.inicio.y + n[1] * f0, z0],
@@ -2498,6 +2501,8 @@ impl CenaVista {
             let base = if let Some(&existente) = bases_por_chave.get(&chave_base) {
                 existente
             } else {
+                // Cópia da montagem de material de `cena_vista_de_importada` (miniatura do acervo): as duas
+                // têm de decidir igual. O teste `tests/decoracao_importada_igual_ao_projeto.rs` compara.
                 let malha_local = malha_da_decoracao(
                     importada,
                     &Transformacao::identidade(),
@@ -3250,6 +3255,79 @@ pub fn caixa_p99_no_espaco_da_vista(importada: &CenaImportada, caixa: [f64; 6]) 
     [min[0], min[1], min[2], max[0], max[1], max[2]]
 }
 
+/// A cena de **um** objeto importado, sozinho, pronta para o renderizador: a mesma montagem das decorações
+/// do projeto (cor, material com vidro e textura de cor base), sem projeto. Usada pela miniatura do acervo
+/// ([`crate::miniatura`]). Vazia se o modelo não tem triângulos.
+pub fn cena_vista_de_importada(importada: &CenaImportada) -> CenaVista {
+    // ATENÇÃO: a montagem de material abaixo é uma CÓPIA da de `montar_com_cache` (decorações do projeto).
+    // As duas têm de decidir igual (cor, vidro, rugosidade, textura de cor). O teste
+    // `tests/decoracao_importada_igual_ao_projeto.rs` compara as duas; mude as duas juntas.
+    let mut cena = CenaVista::vazia();
+    let recurso: Id<Recurso> = Id::novo();
+    let mut chaves: ChavesDasTexturas = HashMap::new();
+    let mut texturas_do_modelo: HashMap<usize, u32> = HashMap::new();
+    let mut por_cor: HashMap<(Option<usize>, Option<usize>), IdAparencia> = HashMap::new();
+    let malha = malha_da_decoracao(
+        importada,
+        &Transformacao::identidade(),
+        &[],
+        &mut |material, cor, com_uv| {
+            let textura = if com_uv {
+                material
+                    .and_then(|i| importada.materiais.get(i))
+                    .and_then(|m| m.textura_cor_base)
+                    .filter(|&t| importada.texturas.get(t).is_some_and(|t| t.bytes.is_some()))
+            } else {
+                None
+            };
+            let id = *por_cor.entry((material, textura)).or_insert_with(|| {
+                let mat_importado = material.and_then(|i| importada.materiais.get(i));
+                let nome = mat_importado
+                    .and_then(|m| m.nome.as_deref())
+                    .unwrap_or("Decoração");
+                let mut aparencia = if let Some(mat) = mat_importado.filter(|m| m.vidro) {
+                    let transparencia = if mat.opacidade < 0.99 {
+                        (1.0 - mat.opacidade.clamp(0.0, 1.0) as f32).clamp(0.15, 0.95)
+                    } else {
+                        0.85
+                    };
+                    let mut a = Aparencia::opaca(nome, [cor[0], cor[1], cor[2]], 0.05, 0.0);
+                    a.cor_base[3] = cor[3];
+                    a.transparencia = transparencia;
+                    a
+                } else {
+                    Aparencia::opaca(
+                        nome,
+                        [cor[0], cor[1], cor[2]],
+                        RUGOSIDADE_PADRAO_DECORACAO,
+                        0.0,
+                    )
+                };
+                if let Some(t) = textura
+                    && let Some(bytes) = importada.texturas.get(t).and_then(|x| x.bytes.as_ref())
+                {
+                    let indice = *texturas_do_modelo.entry(t).or_insert_with(|| {
+                        let chave = chave_da_imagem(&mut chaves, recurso, t, bytes);
+                        let imagem = ImagemDoCatalogo::com_chave(Arc::clone(bytes), chave);
+                        cena.adicionar_textura(TexturaCena::de_decoracao(imagem))
+                    });
+                    aparencia.textura_cor = Some(indice);
+                }
+                cena.adicionar_aparencia(aparencia)
+            });
+            (id, textura.is_some())
+        },
+    );
+    if !malha.triangulos.is_empty() {
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "Objeto".to_string(),
+            malha,
+        );
+    }
+    cena
+}
+
 /// Caixa do modelo importado, em mm com Z para cima, **sem** a posição do objeto (como ele
 /// ficaria com a transformação identidade). Serve para assentar a decoração no piso e ao
 /// lado da obra. Vazia se o modelo não tem triângulos.
@@ -3794,6 +3872,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     etiquetas: vec![],
                 });
                 let malha = tx.inserir(ObjetoMalha {
+                    parametrico: None,
                     ambiente,
                     recurso,
                     nome: "par".into(),
@@ -3865,6 +3944,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                     etiquetas: vec![],
                 });
                 tx.inserir(ObjetoMalha {
+                    parametrico: None,
                     ambiente,
                     recurso,
                     nome: "par".into(),
@@ -3960,6 +4040,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
             corpo: Some(c),
         };
         let objeto = |impressoes: Vec<ImpressaoDaParte>| ObjetoMalha {
+            parametrico: None,
             ambiente: Id::novo(),
             recurso: Id::novo(),
             nome: "x".into(),
@@ -4319,6 +4400,7 @@ f 9 11 10\nf 9 12 11\nf 13 14 15\nf 13 15 16\nf 9 10 14\nf 9 14 13\nf 12 15 11\n
                 });
                 for (nome, x) in [("Cadeira", 0.0), ("Cadeira", 1000.0), ("Balcão", 2000.0)] {
                     tx.inserir(ObjetoMalha {
+                        parametrico: None,
                         ambiente,
                         recurso,
                         nome: nome.into(),
@@ -5980,6 +6062,7 @@ mod testes_texturas_de_decoracao {
                 let ids: Vec<Id<ObjetoMalha>> = (0..quantas)
                     .map(|i| {
                         tx.inserir(ObjetoMalha {
+                            parametrico: None,
                             ambiente,
                             recurso,
                             nome: format!("cópia {i}"),

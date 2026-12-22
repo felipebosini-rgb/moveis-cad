@@ -1,0 +1,297 @@
+// Eletrodomésticos gerados por código (PR 5): o diálogo "Inserir eletrodoméstico" (tipo, variante,
+// acabamento, medida L × A × P, folga do nicho) e o painel da bandeja para o eletrodoméstico
+// selecionado. A conta e a validação moram em `eletro_ui.rs` e no pacote `objetos`; aqui só se mostra.
+
+import { Paleta, Botao, Dialogo } from "estilo.slint";
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+
+export struct CampoEletroUi {
+    rotulo: string,
+    valor: string,
+    // Falso quando a folga não se aplica ao eixo: mostra "livre" no lugar do campo.
+    editavel: bool,
+}
+
+export global EletroUi {
+    // O diálogo de inserção.
+    in property <bool> aberta: false;
+    in property <[string]> familias;
+    in property <int> familia: 0;
+    in property <[string]> variantes;
+    in property <int> variante: 0;
+    in property <[string]> acabamentos;
+    in property <int> acabamento: 0;
+    // Medidas (L, A, P) e folgas (L, A, P): seis campos, nessa ordem.
+    in property <[CampoEletroUi]> campos;
+    in property <string> nicho;
+    in property <string> erro;
+    // Bandeja: o eletrodoméstico selecionado tem receita e mostra o painel.
+    in property <bool> bandeja-ativa: false;
+    in property <string> bandeja-nicho;
+    in property <string> bandeja-erro;
+    in property <int> bandeja-variante: 0;
+    in property <int> bandeja-acabamento: 0;
+    in property <[string]> bandeja-variantes;
+    in property <[CampoEletroUi]> bandeja-campos;
+    // Versão do painel: sobe quando o modelo muda por fora, para o campo digitado voltar ao valor.
+    in property <int> versao: 0;
+    // Versão do diálogo: sobe quando as medidas são repostas, mesmo que o valor típico seja igual.
+    in property <int> versao-dialogo: 0;
+
+    callback abrir();
+    callback cancelar();
+    callback escolher-familia(int);
+    callback escolher-variante(int);
+    callback escolher-acabamento(int);
+    // Campo (0 a 5) e o texto digitado; só guarda, não redesenha.
+    callback editar(int, string);
+    callback confirmar();
+    // Bandeja: Enter num campo (0 a 5) aplica; as escolhas aplicam na hora.
+    callback aplicar-campo(int, string);
+    callback escolher-variante-bandeja(int);
+    callback escolher-acabamento-bandeja(int);
+}
+
+// Um campo numérico: a folga que não se aplica vira o texto "livre", de leitura.
+component CampoEletro inherits VerticalLayout {
+    in property <string> rotulo;
+    in property <string> valor;
+    in property <bool> editavel: true;
+    in property <int> versao: EletroUi.versao;
+    callback editado(string);
+    callback aceito(string);
+    horizontal-stretch: 1;
+    spacing: 3px;
+    changed valor => { entrada.text = root.valor; }
+    changed versao => { entrada.text = root.valor; }
+    Text {
+        text: root.rotulo;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto-suave;
+        overflow: elide;
+    }
+    Rectangle {
+        height: 34px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: entrada.has-focus ? Paleta.petroleo : Paleta.borda;
+        background: root.editavel ? Paleta.campo : transparent;
+        entrada := LineEdit {
+            x: 4px;
+            width: parent.width - 8px;
+            height: parent.height - 4px;
+            y: 2px;
+            visible: root.editavel;
+            text: root.valor;
+            font-family: Paleta.mono;
+            font-size: 14px;
+            horizontal-alignment: right;
+            // O texto segue o que se digita; o Enter aplica na bandeja.
+            edited(texto) => { root.editado(texto); }
+            accepted(texto) => { root.aceito(texto); }
+        }
+        Text {
+            visible: !root.editavel;
+            text: "livre";
+            font-family: Paleta.sans;
+            font-size: 11px;
+            color: Paleta.texto-suave;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// O painel da bandeja para o eletrodoméstico selecionado.
+export component PainelDoEletro inherits VerticalLayout {
+    spacing: 10px;
+    Text {
+        text: "Eletrodoméstico";
+        font-family: Paleta.sans;
+        font-size: 12px;
+        font-weight: 600;
+        color: Paleta.texto-suave;
+    }
+    Text {
+        text: "Variante";
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto-suave;
+    }
+    ComboBox {
+        model: EletroUi.bandeja-variantes;
+        current-index: EletroUi.bandeja-variante;
+        selected(texto) => { EletroUi.escolher-variante-bandeja(self.current-index); }
+    }
+    // Duas colunas: a bandeja fica na lateral, e três colunas não cabem em 1366 px.
+    GridLayout {
+        spacing: 10px;
+        Row {
+            CampoEletro { rotulo: "Largura (mm)"; valor: EletroUi.bandeja-campos[0].valor; editavel: EletroUi.bandeja-campos[0].editavel; aceito(t) => { EletroUi.aplicar-campo(0, t); } }
+            CampoEletro { rotulo: "Altura (mm)"; valor: EletroUi.bandeja-campos[1].valor; editavel: EletroUi.bandeja-campos[1].editavel; aceito(t) => { EletroUi.aplicar-campo(1, t); } }
+        }
+        Row {
+            CampoEletro { rotulo: "Profundidade (mm)"; valor: EletroUi.bandeja-campos[2].valor; editavel: EletroUi.bandeja-campos[2].editavel; aceito(t) => { EletroUi.aplicar-campo(2, t); } }
+            CampoEletro { rotulo: "Folga L (mm)"; valor: EletroUi.bandeja-campos[3].valor; editavel: EletroUi.bandeja-campos[3].editavel; aceito(t) => { EletroUi.aplicar-campo(3, t); } }
+        }
+        Row {
+            CampoEletro { rotulo: "Folga A (mm)"; valor: EletroUi.bandeja-campos[4].valor; editavel: EletroUi.bandeja-campos[4].editavel; aceito(t) => { EletroUi.aplicar-campo(4, t); } }
+            CampoEletro { rotulo: "Folga P (mm)"; valor: EletroUi.bandeja-campos[5].valor; editavel: EletroUi.bandeja-campos[5].editavel; aceito(t) => { EletroUi.aplicar-campo(5, t); } }
+        }
+    }
+    Text {
+        text: "Acabamento";
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto-suave;
+    }
+    ComboBox {
+        model: EletroUi.acabamentos;
+        current-index: EletroUi.bandeja-acabamento;
+        selected(texto) => { EletroUi.escolher-acabamento-bandeja(self.current-index); }
+    }
+    Text {
+        text: EletroUi.bandeja-nicho;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.texto;
+        wrap: word-wrap;
+    }
+    if EletroUi.bandeja-erro != "": Text {
+        text: EletroUi.bandeja-erro;
+        font-family: Paleta.sans;
+        font-size: 12px;
+        color: Paleta.erro-texto;
+        wrap: word-wrap;
+    }
+}
+
+export component TelaEletro inherits Dialogo {
+    largura: 640px;
+    altura: 540px;
+    esc := FocusScope {
+        height: root.altura-util;
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                EletroUi.cancelar();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            spacing: 10px;
+            Text {
+                text: "Inserir eletrodoméstico";
+                font-family: Paleta.titulo;
+                font-size: 22px;
+                font-weight: 600;
+                color: Paleta.petroleo;
+            }
+            Text {
+                text: "Escolha o tipo e a variante. As medidas vêm pré-preenchidas com valores típicos.";
+                font-family: Paleta.sans;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            // O formulário rola; o título, a explicação, a mensagem de erro e os botões ficam à vista.
+            ScrollView {
+                vertical-stretch: 1;
+                min-height: 90px;
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                    width: parent.width;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    alignment: start;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            Text { text: "Tipo"; font-family: Paleta.sans; font-size: 12px; color: Paleta.texto-suave; }
+                            ComboBox {
+                                height: 36px;
+                                model: EletroUi.familias;
+                                current-index: EletroUi.familia;
+                                selected(texto) => { EletroUi.escolher-familia(self.current-index); }
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            Text { text: "Variante"; font-family: Paleta.sans; font-size: 12px; color: Paleta.texto-suave; }
+                            ComboBox {
+                                height: 36px;
+                                model: EletroUi.variantes;
+                                current-index: EletroUi.variante;
+                                selected(texto) => { EletroUi.escolher-variante(self.current-index); }
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            Text { text: "Acabamento"; font-family: Paleta.sans; font-size: 12px; color: Paleta.texto-suave; }
+                            ComboBox {
+                                height: 36px;
+                                model: EletroUi.acabamentos;
+                                current-index: EletroUi.acabamento;
+                                selected(texto) => { EletroUi.escolher-acabamento(self.current-index); }
+                            }
+                        }
+                    }
+                    GridLayout {
+                        spacing: 10px;
+                        Row {
+                            CampoEletro { rotulo: "Largura (mm)"; valor: EletroUi.campos[0].valor; editavel: EletroUi.campos[0].editavel; versao: EletroUi.versao-dialogo; editado(t) => { EletroUi.editar(0, t); } }
+                            CampoEletro { rotulo: "Altura (mm)"; valor: EletroUi.campos[1].valor; editavel: EletroUi.campos[1].editavel; versao: EletroUi.versao-dialogo; editado(t) => { EletroUi.editar(1, t); } }
+                            CampoEletro { rotulo: "Profundidade (mm)"; valor: EletroUi.campos[2].valor; editavel: EletroUi.campos[2].editavel; versao: EletroUi.versao-dialogo; editado(t) => { EletroUi.editar(2, t); } }
+                        }
+                        Row {
+                            CampoEletro { rotulo: "Folga L (mm)"; valor: EletroUi.campos[3].valor; editavel: EletroUi.campos[3].editavel; versao: EletroUi.versao-dialogo; editado(t) => { EletroUi.editar(3, t); } }
+                            CampoEletro { rotulo: "Folga A (mm)"; valor: EletroUi.campos[4].valor; editavel: EletroUi.campos[4].editavel; versao: EletroUi.versao-dialogo; editado(t) => { EletroUi.editar(4, t); } }
+                            CampoEletro { rotulo: "Folga P (mm)"; valor: EletroUi.campos[5].valor; editavel: EletroUi.campos[5].editavel; versao: EletroUi.versao-dialogo; editado(t) => { EletroUi.editar(5, t); } }
+                        }
+                    }
+                    Text {
+                        text: EletroUi.nicho;
+                        font-family: Paleta.mono;
+                        font-size: 14px;
+                        font-weight: 500;
+                        color: Paleta.petroleo;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Medidas típicas. Confira no manual do fabricante.";
+                        font-family: Paleta.sans;
+                        font-size: 12px;
+                        color: Paleta.texto-suave;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if EletroUi.erro != "": Text {
+                text: EletroUi.erro;
+                font-family: Paleta.sans;
+                font-size: 13px;
+                color: Paleta.erro-texto;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                height: 44px;
+                Rectangle { horizontal-stretch: 1; }
+                Botao {
+                    texto: "Cancelar";
+                    clicado => { EletroUi.cancelar(); }
+                }
+                Botao {
+                    texto: "Inserir";
+                    ativo: true;
+                    clicado => { EletroUi.confirmar(); }
+                }
+            }
+        }
+    }
+}

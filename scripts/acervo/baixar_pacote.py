@@ -4,6 +4,11 @@
 Uso:
   GH_TOKEN=<token> python3 scripts/acervo/baixar_pacote.py   # baixa a release privada via API do GitHub
   python3 scripts/acervo/baixar_pacote.py --zip <arquivo>    # usa um ZIP local (montar o instalador ou testar)
+  python3 scripts/acervo/baixar_pacote.py --pacote objetos --zip <arquivo>   # o pacote de objetos (acervo-objetos/)
+
+Sem --pacote vale o principal (acervo/), como sempre. O pacote de objetos tem versão `acervo-objetos-…`, pasta
+`acervo-objetos/` e as regras dele: só objeto, com subcategoria, apoio, medida e uma miniatura, GLB até 3 MiB e
+teto de 400 MiB.
 
 Só biblioteca padrão. Confere tipos e formatos do manifesto e do release.json com as mesmas regras de caminho
 do programa em Rust (ASCII seguro, nome reservado do Windows, pasta do acervo). Lê o token apenas de variável
@@ -16,7 +21,7 @@ destino (link simbólico ou junction é recusado), e grava cada arquivo por um t
 trocado no fim com os.replace.
 
 Códigos de saída: 0 ok; 1 erro (download, autenticação, ZIP, manifesto ou conferência), sempre com mensagem e
-sem traceback; 2 o acervo ainda não foi publicado (acervo/release.json não existe e não houve --zip).
+sem traceback; 2 o acervo ainda não foi publicado (release.json do pacote não existe e não houve --zip).
 """
 
 import argparse
@@ -38,6 +43,15 @@ from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[2]
 PASTA_ACERVO = RAIZ / "acervo"
+# Os pacotes do programa: o principal (acervo/) e o de objetos (acervo-objetos/). Cada um tem as pastas
+# permitidas dentro dele e, no de objetos, a versão começa com PREFIXO_VERSAO_OBJETOS (como no Rust).
+PACOTES = {
+    "principal": {"pasta": RAIZ / "acervo", "pastas": ("materiais", "ceus", "objetos", "valores")},
+    "objetos": {"pasta": RAIZ / "acervo-objetos", "pastas": ("objetos",)},
+}
+PREFIXO_VERSAO_OBJETOS = "acervo-objetos-"
+TETO_OBJETOS_BYTES = 400 * 1024 * 1024
+GLB_OBJETO_MAXIMO_BYTES = 3 * 1024 * 1024
 TAMANHO_BLOCO = 1024 * 1024
 CODIGO_NAO_PUBLICADO = 2
 
@@ -176,7 +190,7 @@ def extrair_repo_da_release(release):
     return dono, repo, tag
 
 
-def mensagem_sem_token(release):
+def mensagem_sem_token(release, pacote="principal"):
     try:
         dono, repo, tag = extrair_repo_da_release(release)
         repo_alvo = f"{dono}/{repo}"
@@ -184,12 +198,15 @@ def mensagem_sem_token(release):
         repo_alvo = "felipebosini-rgb/moveis-cad"
         tag = release["versao"]
     arquivo = release["arquivo"]
+    # O comando de instalação precisa do mesmo `--pacote` que o pedido (senão o ZIP de objetos é recusado
+    # pelo principal). O principal é o padrão, então o comando dele não muda.
+    escolha = "" if pacote == "principal" else f" --pacote {pacote}"
     return (
         "repositório privado: nenhum token do GitHub foi encontrado no ambiente "
         "(defina GH_TOKEN ou GITHUB_TOKEN).\n"
         "Você também pode baixar com o GitHub CLI e instalar pelo arquivo local:\n"
         f"  gh release download {tag} -R {repo_alvo} -p {arquivo} -D <pasta>\n"
-        f"  python3 scripts/acervo/baixar_pacote.py --zip <pasta>/{arquivo}"
+        f"  python3 scripts/acervo/baixar_pacote.py{escolha} --zip <pasta>/{arquivo}"
     )
 
 
@@ -298,7 +315,7 @@ def consultar_id_asset_github(opener, dono, repo, tag, nome_arquivo, token, api_
     raise ErroPacote(f"arquivo {nome_arquivo!r} não encontrado na release {tag!r} do GitHub")
 
 
-def validar_caminho_do_acervo(caminho):
+def validar_caminho_do_acervo(caminho, pastas=PASTAS_DO_ACERVO):
     """Mesmas regras de caminho do Rust: ASCII seguro, nome reservado, pasta do acervo, tamanho."""
     exigir(isinstance(caminho, str) and caminho, f"caminho do manifesto inválido: {caminho!r}")
     exigir(
@@ -307,8 +324,8 @@ def validar_caminho_do_acervo(caminho):
     )
     partes = caminho.split("/")
     exigir(
-        len(partes) >= 2 and partes[0] in PASTAS_DO_ACERVO,
-        f"caminho fora das pastas do acervo ({', '.join(PASTAS_DO_ACERVO)}): {caminho!r}",
+        len(partes) >= 2 and partes[0] in pastas,
+        f"caminho fora das pastas do acervo ({', '.join(pastas)}): {caminho!r}",
     )
     for parte in partes:
         exigir(parte not in ("", ".", ".."), f"caminho suspeito no manifesto: {caminho!r}")
@@ -327,21 +344,36 @@ def validar_caminho_do_acervo(caminho):
         )
 
 
-def registro_do_manifesto(manifesto):
-    """Caminho -> (bytes, sha256) de cada arquivo que deve estar no ZIP. Recusa o que o Rust recusaria."""
+def registro_do_manifesto(manifesto, pacote="principal"):
+    """Caminho -> (bytes, sha256) de cada arquivo que deve estar no ZIP. Recusa o que o Rust recusaria.
+
+    `pacote` é "principal" ou "objetos". O manifesto tem de ser desse pacote (pela versão), e o de objetos
+    tem as regras dele: só objeto, com subcategoria, apoio, medida e uma miniatura, GLB até 3 MiB e teto."""
     exigir(isinstance(manifesto, dict), "acervo.json não é um objeto JSON")
+    exigir(pacote in PACOTES, f"pacote desconhecido: {pacote!r}")
+    versao = manifesto.get("versao")
+    e_de_objetos = isinstance(versao, str) and versao.startswith(PREFIXO_VERSAO_OBJETOS)
+    exigir(
+        e_de_objetos == (pacote == "objetos"),
+        f"o manifesto é do pacote {'de objetos' if e_de_objetos else 'principal'} "
+        f"(versao {versao!r}), e o pedido é o pacote {pacote}",
+    )
+    pastas = PACOTES[pacote]["pastas"]
     itens = manifesto.get("itens")
     exigir(isinstance(itens, list), "acervo.json sem a lista de itens")
     registro = {}
     sem_caixa = set()
+    total_objetos = 0
     for item in itens:
         exigir(isinstance(item, dict), "acervo.json: item que não é um objeto")
         arquivos = item.get("arquivos", [])
         exigir(isinstance(arquivos, list), "acervo.json: a lista de arquivos de um item não é lista")
+        if pacote == "objetos":
+            conferir_item_de_objetos(item)
         for arquivo in arquivos:
             exigir(isinstance(arquivo, dict), "acervo.json: arquivo que não é um objeto")
             caminho = arquivo.get("caminho")
-            validar_caminho_do_acervo(caminho)
+            validar_caminho_do_acervo(caminho, pastas)
             tamanho = arquivo.get("bytes")
             sha = arquivo.get("sha256")
             exigir(
@@ -359,8 +391,33 @@ def registro_do_manifesto(manifesto):
             )
             sem_caixa.add(caminho.lower())
             registro[caminho] = (tamanho, sha)
+            if pacote == "objetos":
+                if arquivo.get("papel") == "objeto":
+                    exigir(
+                        tamanho <= GLB_OBJETO_MAXIMO_BYTES,
+                        f"{caminho}: o GLB de objeto passa de 3 MiB",
+                    )
+                total_objetos += tamanho
+    if pacote == "objetos":
+        exigir(
+            total_objetos <= TETO_OBJETOS_BYTES,
+            f"a soma dos arquivos ({total_objetos} bytes) passa do teto de {TETO_OBJETOS_BYTES} bytes",
+        )
     exigir(registro, "o manifesto não lista nenhum arquivo")
     return registro
+
+
+def conferir_item_de_objetos(item):
+    """As regras do pacote de objetos para um item (o Rust confere o mesmo em `validar_manifesto`)."""
+    exigir(item.get("categoria") == "objeto", "o pacote de objetos só traz objetos (categoria objeto)")
+    for campo, nome in (("subcategoria", "subcategoria"), ("apoio", "apoio"), ("medida_mm", "medida_mm")):
+        exigir(item.get(campo) is not None, f"objeto sem {nome} (obrigatória no pacote de objetos)")
+    arquivos = item.get("arquivos", [])
+    miniaturas = [a for a in arquivos if isinstance(a, dict) and a.get("papel") == "miniatura"]
+    exigir(
+        len(miniaturas) == 1,
+        f"objeto precisa de exatamente 1 miniatura no pacote de objetos (tem {len(miniaturas)})",
+    )
 
 
 def ler_release(caminho, manifesto):
@@ -581,10 +638,16 @@ def instalar(pasta_temporaria, registro, destino):
 
 def principal(argv):
     parser = argparse.ArgumentParser(description="Baixa e extrai o pacote do acervo.")
+    parser.add_argument(
+        "--pacote",
+        choices=sorted(PACOTES),
+        default="principal",
+        help="qual pacote: principal (acervo/, padrão) ou objetos (acervo-objetos/)",
+    )
     parser.add_argument("--zip", type=Path, help="usa este ZIP local em vez de baixar a release")
-    parser.add_argument("--manifesto", type=Path, default=PASTA_ACERVO / "acervo.json")
-    parser.add_argument("--release", type=Path, default=PASTA_ACERVO / "release.json")
-    parser.add_argument("--destino", type=Path, default=PASTA_ACERVO)
+    parser.add_argument("--manifesto", type=Path, default=None)
+    parser.add_argument("--release", type=Path, default=None)
+    parser.add_argument("--destino", type=Path, default=None)
     parser.add_argument(
         "--api-base",
         default=API_GITHUB_PADRAO,
@@ -592,18 +655,23 @@ def principal(argv):
     )
     args = parser.parse_args(argv)
 
+    pasta_do_pacote = PACOTES[args.pacote]["pasta"]
+    args.manifesto = args.manifesto or pasta_do_pacote / "acervo.json"
+    args.release = args.release or pasta_do_pacote / "release.json"
+    args.destino = args.destino or pasta_do_pacote
+
     if not args.manifesto.is_file():
         print(f"erro: manifesto não encontrado: {args.manifesto}", file=sys.stderr)
         return 1
     manifesto = ler_json(args.manifesto)
-    registro = registro_do_manifesto(manifesto)
+    registro = registro_do_manifesto(manifesto, args.pacote)
 
     release = None
     if args.release.is_file():
         release = ler_release(args.release, manifesto)
     elif args.zip is None:
         print(
-            "o acervo ainda não foi publicado: acervo/release.json não existe "
+            f"o acervo ainda não foi publicado: {args.release} não existe "
             "(rode com --zip <arquivo> para usar um ZIP local)",
             file=sys.stderr,
         )
@@ -615,7 +683,7 @@ def principal(argv):
     if args.zip is None:
         token = ler_token_github()
         if not token:
-            raise ErroPacote(mensagem_sem_token(release))
+            raise ErroPacote(mensagem_sem_token(release, args.pacote))
 
     pasta_download = Path(tempfile.mkdtemp(prefix="acervo-download-"))
     pasta_extracao = Path(tempfile.mkdtemp(prefix="acervo-extracao-"))

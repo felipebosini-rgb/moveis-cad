@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use acervo::Acervo;
+use acervo::Acervos;
 use catalogo::CatalogoDaEmpresa;
 use editor::{PedidoDeInsercao, PontoDePartida, Sessao};
 use modelo::{AparenciaMaterial, Material, Medida, OrigemAcervo, RegraFuracao, TipoMaterial};
@@ -21,7 +21,7 @@ impl Drop for Pasta {
 
 /// Acervo mínimo: um material com cor, relevo e rugosidade (PNG de bytes quaisquer, que o pacote
 /// confere pelo tamanho e pelo sha256, sem decodificar).
-fn acervo_de_teste(nome: &str) -> (Pasta, Acervo) {
+fn acervo_de_teste(nome: &str) -> (Pasta, Acervos) {
     let raiz =
         std::env::temp_dir().join(format!("axiordos-insercao-{}-{nome}", std::process::id()));
     let _ = fs::remove_dir_all(&raiz);
@@ -79,7 +79,7 @@ fn acervo_de_teste(nome: &str) -> (Pasta, Acervo) {
         serde_json::to_vec(&manifesto).unwrap(),
     )
     .unwrap();
-    let acervo = Acervo::abrir(&raiz).expect("abre o acervo de teste");
+    let acervo = Acervos::abrir_um(&raiz).expect("abre o acervo de teste");
     (Pasta(raiz), acervo)
 }
 

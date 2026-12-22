@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use acervo::{Acervo, Categoria, Item};
+use acervo::{Acervos, Categoria, Item};
 use editor::{ModoSelecao, Sessao};
 use modelo::FaceParede;
 use slint::{
@@ -65,7 +65,7 @@ pub struct EstadoDoAcervo {
     envio: mpsc::Sender<(String, Option<Miniatura>)>,
     chegadas: mpsc::Receiver<(String, Option<Miniatura>)>,
     /// Os pedidos para a thread de trabalho (criada no primeiro pedido; uma só).
-    pedidos: Option<mpsc::Sender<(Arc<Acervo>, String)>>,
+    pedidos: Option<mpsc::Sender<(Arc<Acervos>, String)>>,
     /// O modelo da grade que a janela mostra, e o id de cada linha dele.
     grade: Option<Rc<VecModel<ItemAcervoUi>>>,
     ids_da_grade: Vec<String>,
@@ -686,7 +686,7 @@ fn imagem_cinza() -> slint::Image {
 
 /// Pede em segundo plano as miniaturas que ainda não estão no cache nem a caminho. Os pedidos entram na
 /// fila da única thread de trabalho, e o temporizador é ligado enquanto houver pendentes.
-fn pedir_miniaturas(e: &mut EstadoDoAcervo, acervo: &Arc<Acervo>, ids: Vec<String>) {
+fn pedir_miniaturas(e: &mut EstadoDoAcervo, acervo: &Arc<Acervos>, ids: Vec<String>) {
     let ids: Vec<String> = ids
         .into_iter()
         .filter(|id| !e.miniaturas.contains_key(id) && e.em_voo.insert(id.clone()))
@@ -709,8 +709,8 @@ fn pedir_miniaturas(e: &mut EstadoDoAcervo, acervo: &Arc<Acervo>, ids: Vec<Strin
 /// uma para a interface. Vive enquanto a tela existir (até o programa fechar).
 fn iniciar_trabalhador(
     envio: mpsc::Sender<(String, Option<Miniatura>)>,
-) -> mpsc::Sender<(Arc<Acervo>, String)> {
-    let (pedidos, fila) = mpsc::channel::<(Arc<Acervo>, String)>();
+) -> mpsc::Sender<(Arc<Acervos>, String)> {
+    let (pedidos, fila) = mpsc::channel::<(Arc<Acervos>, String)>();
     std::thread::spawn(move || {
         for (acervo, id) in fila {
             let miniatura = acervo_tela::miniatura_ou_nada(&acervo, &id);

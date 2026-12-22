@@ -299,6 +299,7 @@ dependencies = [
  "inspecao",
  "leitor_dwg",
  "modelo",
+ "objetos",
  "quantitativos",
  "reconhecimento",
  "rfd",
@@ -1697,6 +1698,7 @@ dependencies = [
  "leitor_ifc",
  "leitor_skp",
  "modelo",
+ "objetos",
  "openskp",
  "pollster 0.4.0",
  "quantitativos",
@@ -4033,6 +4035,7 @@ name = "modelo_livre"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arquivo",
  "glam 0.30.10",
  "modelo",
  "serde_json",
@@ -4607,6 +4610,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objetos"
+version = "0.1.0"
+dependencies = [
+ "importador",
+ "inspecao",
+ "modelo",
+ "proptest",
+]
+
+[[package]]
 name = "obvhs"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5064,6 +5077,21 @@ dependencies = [
  "serde_core",
  "writeable",
  "zerovec",
+]
+
+[[package]]
+name = "preparar-objeto"
+version = "0.1.0"
+dependencies = [
+ "acervo",
+ "editor",
+ "image",
+ "importador",
+ "inspecao",
+ "pollster 0.4.0",
+ "serde",
+ "serde_json",
+ "vista3d",
 ]
 
 [[package]]

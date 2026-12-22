@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use acervo::Acervo;
+use acervo::Acervos;
 use editor::recurso_arquivo::hash_sha256;
 use editor::{ErroImportar, Item, Sessao};
 use importador::recursos::SemRecursos;
@@ -52,7 +52,7 @@ fn registro(caminho: &str, papel: &str, bytes: &[u8]) -> Value {
 
 /// Um acervo de teste na própria pasta: a cadeira (um objeto com o `glb` dado) e um céu (que não é
 /// objeto, para o caso recusado). O manifesto passa na validação do pacote `acervo`.
-fn acervo_de_teste(nome: &str, glb: &[u8]) -> (Pasta, Acervo) {
+fn acervo_de_teste(nome: &str, glb: &[u8]) -> (Pasta, Acervos) {
     let pasta = Pasta::nova(nome);
     let raiz = pasta.0.clone();
     for dir in ["objetos", "ceus", "LICENCAS"] {
@@ -108,7 +108,7 @@ fn acervo_de_teste(nome: &str, glb: &[u8]) -> (Pasta, Acervo) {
         serde_json::to_vec(&manifesto).unwrap(),
     )
     .unwrap();
-    let acervo = Acervo::abrir(&raiz).expect("abre o acervo de teste");
+    let acervo = Acervos::abrir_um(&raiz).expect("abre o acervo de teste");
     (pasta, acervo)
 }
 
@@ -547,4 +547,71 @@ fn preparar_objeto_do_acervo_cancelado_devolve_cancelado() {
         ErroImportar::Arquivo(importador::ErroImportacao::Cancelado) => {}
         _ => panic!("esperava Cancelado, veio outro erro"),
     }
+}
+
+/// Um pacote de objetos de teste (`acervo-objetos-v1`, PR 2): um objeto com subcategoria, apoio, medida e
+/// miniatura. Abre só com ele, como quem instalou só o pacote de objetos.
+fn pacote_de_objetos_de_teste(nome: &str, glb: &[u8]) -> (Pasta, Acervos) {
+    let pasta = Pasta::nova(nome);
+    let raiz = pasta.0.clone();
+    for dir in ["objetos", "LICENCAS"] {
+        fs::create_dir_all(raiz.join(dir)).unwrap();
+    }
+    fs::write(
+        raiz.join("LICENCAS/CC0-1.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/CC0-1.0.txt"),
+    )
+    .unwrap();
+    fs::write(
+        raiz.join("LICENCAS/Apache-2.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/Apache-2.0.txt"),
+    )
+    .unwrap();
+    let miniatura: &[u8] = b"\xFF\xD8\xFFminiatura de teste";
+    fs::write(raiz.join("objetos/Sofa01.glb"), glb).unwrap();
+    fs::write(raiz.join("objetos/Sofa01-miniatura.jpg"), miniatura).unwrap();
+    let manifesto = json!({
+        "formato": 1,
+        "versao": "acervo-objetos-v1",
+        "itens": [{
+            "id": "polyhaven/sofa_teste",
+            "revisao": 1,
+            "nome": "Sofá do pacote de objetos",
+            "categoria": "objeto",
+            "fonte": "Poly Haven",
+            "url": "https://exemplo.invalido/sofa",
+            "autor": "Poly Haven",
+            "licenca": "CC0-1.0",
+            "obtido_em": "2026-12-20",
+            "arquivos": [
+                registro("objetos/Sofa01.glb", "objeto", glb),
+                registro("objetos/Sofa01-miniatura.jpg", "miniatura", miniatura)
+            ],
+            "alterado": "sem alteração",
+            "subcategoria": "sofa",
+            "apoio": "chao",
+            "medida_mm": [1000.0, 500.0, 400.0]
+        }]
+    });
+    fs::write(
+        raiz.join("acervo.json"),
+        serde_json::to_vec(&manifesto).unwrap(),
+    )
+    .unwrap();
+    let acervo = Acervos::abrir(None, Some(&raiz));
+    assert!(acervo.instalado(acervo::TipoDePacote::Objetos).is_some());
+    (pasta, acervo)
+}
+
+#[test]
+fn objeto_do_pacote_de_objetos_entra_pela_mesma_insercao() {
+    let glb = glb_caixa(1.0, 0.5, 0.4, [0.0; 3]);
+    let (_pasta, acervo) = pacote_de_objetos_de_teste("pacote-objetos", &glb);
+    let mut s = Sessao::nova();
+    let id = s
+        .inserir_objeto_do_acervo(&acervo, "polyhaven/sofa_teste", None)
+        .expect("insere o sofá do pacote de objetos");
+    let objeto = s.projeto().obter(id).expect("o objeto está no projeto");
+    assert_eq!(objeto.nome, "Sofá do pacote de objetos");
+    s.projeto().validar().unwrap();
 }

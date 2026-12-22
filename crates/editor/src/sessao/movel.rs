@@ -39,7 +39,7 @@ use crate::movel::{
 };
 use crate::peca::{chapa_no_sistema_do_trecho, nome_da_peca};
 use crate::selecao::Item;
-use acervo::Acervo;
+use acervo::Acervos;
 
 /// Folga entre a obra existente e o móvel inserido, em mm.
 const FOLGA_DA_INSERCAO: f64 = 100.0;
@@ -2478,7 +2478,7 @@ impl Sessao {
         &mut self,
         catalogo: &CatalogoDaEmpresa,
         codigo: &str,
-        acervo: Option<&Acervo>,
+        acervo: Option<&Acervos>,
     ) -> Result<(Id<Material>, Vec<String>), ErroEdicao> {
         if self.somente_leitura {
             return Err(ErroEdicao::SomenteLeitura);
@@ -2522,7 +2522,7 @@ impl Sessao {
     /// acervo"**, e desfazer a tira.
     pub fn material_do_acervo(
         &mut self,
-        acervo: &Acervo,
+        acervo: &Acervos,
         id: &str,
     ) -> Result<Id<Material>, ErroEdicao> {
         if self.somente_leitura {
@@ -2871,17 +2871,17 @@ impl Sessao {
 
         // A posição: ao lado dos móveis/decorações existentes (paredes são envoltória do ambiente
         // e não devem empurrar o primeiro móvel para fora do cômodo); a altura vem da caixa.
-        let obra =
-            self.cena_da_obra()
-                .objetos
-                .iter()
-                .fold(vista3d::matematica::Caixa3::VAZIA, |c, o| {
-                    if matches!(o.referencia, vista3d::ReferenciaObjeto::Parede { .. }) {
-                        c
-                    } else {
-                        c.uniao(o.caixa)
-                    }
-                });
+        // MEN-3: a obra inteira, com o que será demolido: o lugar não depende do item do menu.
+        let obra = self.cena_para_posicionar().objetos.iter().fold(
+            vista3d::matematica::Caixa3::VAZIA,
+            |c, o| {
+                if matches!(o.referencia, vista3d::ReferenciaObjeto::Parede { .. }) {
+                    c
+                } else {
+                    c.uniao(o.caixa)
+                }
+            },
+        );
         let x = if obra.e_vazia() {
             0.0
         } else {

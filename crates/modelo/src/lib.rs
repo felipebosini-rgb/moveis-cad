@@ -67,6 +67,7 @@ mod erro;
 mod geometria;
 mod historico;
 mod id;
+mod livre;
 mod malha;
 mod medida;
 mod movel;
@@ -109,9 +110,9 @@ pub use chave::{ChapasDaFerragem, Chave, ChaveFerragem, Origem, Papel, TipoFerra
 pub use comodo_de_paredes::detectar_contornos_de_paredes;
 pub use construcao::{
     Agua, ApoioDoPonto, AvisoEscada, CalculoEscada, CaminhoDaEscada, Cobertura, Comodo,
-    ESPESSURA_LAJE_MAX_MM, ESPESSURA_LAJE_MIN_MM, Escada, Fase, Forro, Laje,
-    MAX_ABERTURAS_POR_LAJE, Nivel, PerfilPilar, Pilar, Piso, Ponto, TipoDeEscada, TipoDePonto,
-    Viga, calcular_escada, ponto_no_poligono,
+    ESPESSURA_LAJE_MAX_MM, ESPESSURA_LAJE_MIN_MM, Escada, EscadaResolvida, Fase, Forro, Laje,
+    LanceResolvido, MAX_ABERTURAS_POR_LAJE, Nivel, PatamarResolvido, PerfilPilar, Pilar, Piso,
+    Ponto, TipoDeEscada, TipoDePonto, Viga, calcular_escada, ponto_no_poligono, resolver_escada,
 };
 pub use desenho2d::{
     Arco, Atributo, Bloco, BordaHachura, COR_POR_BLOCO, COR_POR_CAMADA, Camada, Chamada, Circulo,
@@ -122,8 +123,8 @@ pub use desenho2d::{
     VariavelCota, VerticePoli, Vetor3D, mesmo_nome,
 };
 pub use diferenca::{
-    AlteracaoDesenho, Alterado, DeltaBloco, DeltaFolha, DiferencaDocumento, DiferencaLista,
-    Elemento, Inserido, Removido, Troca,
+    AlteracaoDesenho, AlteracaoModeloLivre, Alterado, Celula, DeltaBloco, DeltaFolha,
+    DiferencaDocumento, DiferencaLista, Elemento, Inserido, Removido, SecaoInteira, Troca,
 };
 pub use erro::{Erro, MotivoCamadaAtual, TipoEsperado};
 pub use geometria::{
@@ -133,9 +134,17 @@ pub use geometria::{
 };
 pub use historico::{Historico, LIMITE_BYTES_PADRAO, LIMITE_PADRAO};
 pub use id::Id;
+pub use livre::{
+    FORMATO_GEOMETRIA_LIVRE, GeometriaLivre, MAX_BYTES_DO_MODELO_LIVRE,
+    MAX_BYTES_DOS_MODELOS_LIVRES, MAX_ELEMENTOS_DO_MODELO_LIVRE, MAX_PROFUNDIDADE_DO_MODELO_LIVRE,
+    ObjetoLivre, Secao, ValorLivre,
+};
 pub use malha::{
-    ChaveDoLaudo, DicasChapa, Eixo, ImpressaoDaParte, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS,
-    MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha, ParteDaMalha, Quarentena, Recurso,
+    AcabamentoDoObjeto, ChaveDoLaudo, DefeitoParametrico, DicasChapa, Eixo, FOLGA_MAXIMA_MM,
+    FOLGA_MINIMA_MM, ImpressaoDaParte, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS,
+    MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha, ObjetoParametrico, ParteDaMalha,
+    PortasDaGeladeira, Quarentena, Recurso, TipoParametrico, bocas_aceitas, folga_aplicavel,
+    limites_do_tipo,
 };
 pub use medida::{Medida, Ponto2, Ponto3, UM_POR_MM};
 pub use movel::{BancadaVisual, ESPESSURA_BANCADA_PADRAO_MM, FerragemAplicada, Movel};

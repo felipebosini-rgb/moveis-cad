@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use acervo::Acervo;
+use acervo::Acervos;
 
 use importador::recursos::RecursosEmMemoria;
 use importador::{Acompanhamento, ErroImportacao, Formato};
@@ -125,6 +125,7 @@ mod ceu;
 mod correr;
 mod dados_do_projeto;
 mod decoracao;
+mod eletro;
 mod elevacao;
 mod fusivel;
 mod gaveteiro;
@@ -193,6 +194,8 @@ pub enum ErroImportar {
     DecisoesPendentes(usize),
     /// Falha ao gravar ou reler a versão limpa `.glb` do bloco.
     EscritaVersaoLimpa(String),
+    /// O eletrodoméstico não pôde ser gerado ou não é um eletrodoméstico (a mensagem diz por quê).
+    Eletrodomestico(String),
 }
 
 impl ErroImportar {
@@ -297,6 +300,7 @@ impl std::fmt::Display for ErroImportar {
             ErroImportar::EscritaVersaoLimpa(mensagem) => {
                 write!(f, "Não foi possível gerar a versão limpa do bloco: {mensagem}")
             }
+            ErroImportar::Eletrodomestico(mensagem) => f.write_str(mensagem),
         }
     }
 }
@@ -741,6 +745,9 @@ pub struct Sessao {
     cena: Option<Arc<CenaVista>>,
     /// A cena do projeto inteiro (para o que não é vista: lugar de inserir, por exemplo).
     cena_completa: Option<Arc<CenaVista>>,
+    /// I7: o que será demolido aparece no 3D só quando pedido (menu Exibir). Estado da sessão: não vai
+    /// ao `.axarq` e não passa pelo desfazer.
+    mostrar_a_demolir: bool,
     /// Avisos do desenho 3D das ferragens da última montagem de [`Sessao::cena_da_obra`] (ver
     /// [`Sessao::avisos_das_ferragens_3d`]).
     avisos_das_ferragens_3d: Vec<String>,
@@ -774,7 +781,7 @@ pub struct Sessao {
     imagens: vista3d::ImagensDoCatalogo,
     /// O acervo instalado, se houver (ver [`Sessao::definir_acervo`]): a inserção de móvel copia as
     /// imagens dos materiais do acervo por ele.
-    acervo: Option<Arc<Acervo>>,
+    acervo: Option<Arc<Acervos>>,
     /// O padrão construtivo da empresa: de onde vêm, por enquanto, os limites de espessura
     /// de chapa da importação.
     padrao_da_empresa: PadraoConstrutivo,
@@ -916,6 +923,7 @@ impl Sessao {
             reenquadrar_ao_mudar_o_tamanho: false,
             cena: None,
             cena_completa: None,
+            mostrar_a_demolir: false,
             avisos_das_ferragens_3d: Vec::new(),
             avisos_das_ferragens_3d_por_movel: Vec::new(),
             versao_cena: 0,
@@ -1455,12 +1463,12 @@ impl Sessao {
 
     /// Define o acervo instalado (ou nenhum). É com ele que a inserção de móvel copia as imagens dos
     /// materiais do acervo. O app chama uma vez, na inicialização, e a cada sessão que abre.
-    pub fn definir_acervo(&mut self, acervo: Option<Arc<Acervo>>) {
+    pub fn definir_acervo(&mut self, acervo: Option<Arc<Acervos>>) {
         self.acervo = acervo;
     }
 
     /// O acervo que a sessão está usando (ver [`Sessao::definir_acervo`]).
-    pub fn acervo(&self) -> Option<Arc<Acervo>> {
+    pub fn acervo(&self) -> Option<Arc<Acervos>> {
         self.acervo.clone()
     }
 
@@ -1485,7 +1493,7 @@ impl Sessao {
     /// Com a edição do móvel aberta é a cena **isolada** daquele móvel
     /// ([`CenaVista::so_do_movel`]): a vista 3D, o clique, a caixa de seleção, o enquadramento, a
     /// imagem e o render mostram só ele. Quem precisa do projeto inteiro (lugar de inserir uma
-    /// peça nova, por exemplo) usa [`cena_da_obra`](Self::cena_da_obra). Exportação para
+    /// peça nova, por exemplo) usa [`cena_para_posicionar`](Self::cena_para_posicionar). Exportação para
     /// fabricação e o arquivo nunca usam cena: saem do modelo.
     pub fn cena(&mut self) -> Arc<CenaVista> {
         if self.cena.is_none() {
@@ -1575,38 +1583,56 @@ impl Sessao {
         }
     }
 
-    /// A cena do projeto **inteiro**, mesmo com a edição do móvel aberta (nunca isolada).
+    /// A cena da obra: o projeto **inteiro**, mesmo com a edição do móvel aberta (nunca isolada). O
+    /// que será demolido sai dela enquanto "Mostrar o que será demolido" estiver desligado (I7).
     pub fn cena_da_obra(&mut self) -> Arc<CenaVista> {
         if self.cena_completa.is_none() {
-            let mut cena = CenaVista::montar_com_cache(
-                &self.projeto,
-                &self.importadas,
-                &self.imagens,
-                &mut self.chaves_das_texturas,
-            );
-            // Piso e forro são objetos da arquitetura: só o modo Arquitetura os mostra.
-            if self.configuracao.modo_de_trabalho()
-                == crate::configuracao::ModoDeTrabalho::Arquitetura
-            {
-                acrescentar_pisos_e_forros(&mut cena, &self.projeto);
-            }
-            cena.acrescentar_ferragens(
-                &self.projeto,
-                &crate::edicao_movel::ferragens_para_cena(&self.projeto),
-            );
-            let desenhos = chapas::forma3d::desenhar_ferragens(
-                &self.projeto,
-                detalhe_da_vista(self.modo_vista),
-            );
-            cena.acrescentar_ferragens_desenhadas(
-                &self.projeto,
-                &crate::edicao_movel::ferragens_desenhadas_para_cena(&desenhos.desenhos),
-            );
-            self.avisos_das_ferragens_3d = desenhos.avisos;
-            self.avisos_das_ferragens_3d_por_movel = desenhos.avisos_por_movel;
+            let cena = self.montar_cena_da_obra(self.mostrar_a_demolir);
             self.cena_completa = Some(Arc::new(cena));
         }
         Arc::clone(self.cena_completa.as_ref().expect("cena montada acima"))
+    }
+
+    /// A cena para achar o lugar livre (inserir móvel ao lado da obra, importar): a obra inteira, com
+    /// o que será demolido sempre dentro. Assim a posição não depende do item "Mostrar o que será
+    /// demolido" (MEN-3). Sem nada a demolir, é a própria cena da obra, já na cache (MEN-C). Com algo a
+    /// demolir e o item desligado, monta de novo a cena com o que será demolido (sem cache): é usada só
+    /// ao inserir ou importar.
+    pub fn cena_para_posicionar(&mut self) -> Arc<CenaVista> {
+        if self.mostrar_a_demolir || !self.tem_a_demolir() {
+            return self.cena_da_obra();
+        }
+        Arc::new(self.montar_cena_da_obra(true))
+    }
+
+    /// Monta a cena da obra: os objetos do projeto, pisos e forros, ferragens, e a fase da reforma
+    /// (`mostrar_a_demolir` diz se o que será demolido fica).
+    fn montar_cena_da_obra(&mut self, mostrar_a_demolir: bool) -> CenaVista {
+        let mut cena = CenaVista::montar_com_cache(
+            &self.projeto,
+            &self.importadas,
+            &self.imagens,
+            &mut self.chaves_das_texturas,
+        );
+        // Piso e forro são objetos da arquitetura: só o modo Arquitetura os mostra.
+        if self.configuracao.modo_de_trabalho() == crate::configuracao::ModoDeTrabalho::Arquitetura
+        {
+            acrescentar_pisos_e_forros(&mut cena, &self.projeto);
+        }
+        cena.acrescentar_ferragens(
+            &self.projeto,
+            &crate::edicao_movel::ferragens_para_cena(&self.projeto),
+        );
+        let desenhos =
+            chapas::forma3d::desenhar_ferragens(&self.projeto, detalhe_da_vista(self.modo_vista));
+        cena.acrescentar_ferragens_desenhadas(
+            &self.projeto,
+            &crate::edicao_movel::ferragens_desenhadas_para_cena(&desenhos.desenhos),
+        );
+        self.avisos_das_ferragens_3d = desenhos.avisos;
+        self.avisos_das_ferragens_3d_por_movel = desenhos.avisos_por_movel;
+        vista3d::reforma::aplicar_fase_da_reforma(&mut cena, &self.projeto, mostrar_a_demolir);
+        cena
     }
 
     /// Sobe a cada vez que a cena é refeita: a tela compara para saber se precisa enviar a
@@ -1707,6 +1733,24 @@ impl Sessao {
     /// Cota (mm) do plano horizontal de corte, a que vale quando ele é ligado.
     pub fn altura_corte_3d(&self) -> f64 {
         self.altura_corte_3d
+    }
+
+    /// I7: se o 3D mostra o que será demolido (menu Exibir).
+    pub fn mostrar_a_demolir(&self) -> bool {
+        self.mostrar_a_demolir
+    }
+
+    /// I7: se o projeto tem algo a demolir. O item "Mostrar o que será demolido" só fica habilitado
+    /// com isso.
+    pub fn tem_a_demolir(&self) -> bool {
+        vista3d::reforma::projeto_tem_a_demolir(&self.projeto)
+    }
+
+    /// I7: liga ou desliga o que será demolido no 3D. Refaz a cena; não é desfeito e não é gravado.
+    /// MEN-2: pelo `invalidar_cena`, que também recomeça as contas que leem a cena (os ids mudam).
+    pub fn alternar_mostrar_a_demolir(&mut self) {
+        self.mostrar_a_demolir = !self.mostrar_a_demolir;
+        self.invalidar_cena();
     }
 
     /// Liga ou desliga o plano horizontal de corte na cota guardada.

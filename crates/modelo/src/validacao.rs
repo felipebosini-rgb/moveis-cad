@@ -42,9 +42,13 @@ use crate::geometria::{
 };
 use crate::geometria::{poligono_contido_em, poligonos_se_sobrepoem};
 use crate::id::Id;
+use crate::livre::{
+    FORMATO_GEOMETRIA_LIVRE, MAX_BYTES_DO_MODELO_LIVRE, MAX_BYTES_DOS_MODELOS_LIVRES,
+    MAX_ELEMENTOS_DO_MODELO_LIVRE, MAX_PROFUNDIDADE_DO_MODELO_LIVRE, ObjetoLivre, Secao,
+};
 use crate::malha::{
-    ChaveDoLaudo, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS, MM_POR_UNIDADE_MAXIMO,
-    MM_POR_UNIDADE_MINIMO, ObjetoMalha, Quarentena,
+    ChaveDoLaudo, DefeitoParametrico, MAX_CODIGOS_QUARENTENA, MAX_PARTES_OCULTAS,
+    MM_POR_UNIDADE_MAXIMO, MM_POR_UNIDADE_MINIMO, ObjetoMalha, ObjetoParametrico, Quarentena,
 };
 use crate::medida::Medida;
 use crate::movel::Movel;
@@ -82,18 +86,42 @@ pub(crate) struct DesenhoTocado<'a> {
     pub mudanca: Option<&'a AlteracaoDesenho>,
 }
 
+/// Um modelo livre que a transação tocou na geometria (formato, seção ou célula; mover o objeto
+/// por fora não conta): o objeto é conferido por inteiro, com o tamanho da geometria e a
+/// profundidade (as contas caras), que nos objetos que a transação não tocou ficam para a
+/// validação completa ([`Projeto::validar`](crate::Projeto::validar)) e para abrir o arquivo.
+/// `bytes_antes` é o tamanho JSON da geometria antes da transação (0 se o objeto não existia):
+/// com ele a soma dos modelos livres mostra se a transação aumentou o projeto.
+pub(crate) struct ModeloLivreTocado {
+    pub id: Id<ObjetoLivre>,
+    pub bytes_antes: usize,
+}
+
 /// Validação completa: o projeto inteiro, inclusive o documento de cada desenho 2D.
 pub(crate) fn validar(d: &Dados) -> R {
-    validar_com(d, None)
+    validar_com(d, None, None, false)
 }
 
 /// Validação de uma transação: as tabelas por inteiro; dos desenhos 2D, o dono de todos e o
-/// documento só dos `tocados` (por inteiro os novos, só o que mudou nos alterados).
-pub(crate) fn validar_incremental(d: &Dados, tocados: &[DesenhoTocado<'_>]) -> R {
-    validar_com(d, Some(tocados))
+/// documento só dos `tocados` (por inteiro os novos, só o que mudou nos alterados); dos modelos
+/// livres, o tamanho e a profundidade só dos `livres` tocados. `conferir_soma` liga a soma dos
+/// modelos livres (ver `soma_dos_modelos_livres`): só a transação do usuário a confere; desfazer,
+/// refazer e recuperação reaplicam um passo já aceito.
+pub(crate) fn validar_incremental(
+    d: &Dados,
+    tocados: &[DesenhoTocado<'_>],
+    livres: &[ModeloLivreTocado],
+    conferir_soma: bool,
+) -> R {
+    validar_com(d, Some(tocados), Some(livres), conferir_soma)
 }
 
-fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
+fn validar_com(
+    d: &Dados,
+    tocados: Option<&[DesenhoTocado<'_>]>,
+    livres: Option<&[ModeloLivreTocado]>,
+    conferir_soma: bool,
+) -> R {
     if d.meta.versao_formato != VERSAO_FORMATO {
         return Err(Erro::VersaoDeFormato {
             encontrada: d.meta.versao_formato,
@@ -104,6 +132,8 @@ fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
     let v = Validador {
         d,
         tocados: tocados.map(|t| t.iter().map(|x| (x.id, x.mudanca)).collect()),
+        livres: livres.map(|l| l.iter().map(|x| (x.id, x.bytes_antes)).collect()),
+        soma: conferir_soma,
     };
     v.niveis()?;
     v.ambientes()?;
@@ -122,6 +152,7 @@ fn validar_com(d: &Dados, tocados: Option<&[DesenhoTocado<'_>]>) -> R {
     v.chapas()?;
     v.ferragens()?;
     v.malhas()?;
+    v.modelos_livres()?;
     v.materiais()?;
     v.itens_ferragem()?;
     v.recursos()?;
@@ -172,6 +203,11 @@ struct Validador<'a> {
     d: &'a Dados,
     /// `None`: validação completa. `Some`: só estes desenhos têm o documento conferido.
     tocados: Option<HashMap<Id<Desenho2D>, Option<&'a AlteracaoDesenho>>>,
+    /// `None`: validação completa (tamanho e profundidade de todo modelo livre). `Some`: só estes.
+    livres: Option<HashMap<Id<ObjetoLivre>, usize>>,
+    /// Se a soma dos modelos livres é conferida (só na transação do usuário; ver
+    /// `validar_incremental`).
+    soma: bool,
 }
 
 fn referencia<T: Objeto>(d: &Dados, objeto: IdQualquer, campo: &str, alvo: Id<T>) -> R {
@@ -717,6 +753,42 @@ fn partes_ocultas(o: IdQualquer, m: &ObjetoMalha) -> R {
         }
     }
     Ok(())
+}
+
+/// A receita de um eletrodoméstico gerado por código: medidas finitas nos limites do tipo, folga
+/// finita na faixa aceita e bocas que o tipo tem (ver [`ObjetoParametrico::defeito`]).
+fn receita_parametrica(o: IdQualquer, receita: &ObjetoParametrico) -> R {
+    let Some(defeito) = receita.defeito() else {
+        return Ok(());
+    };
+    Err(match defeito {
+        DefeitoParametrico::NaoFinito { campo } => Erro::NumeroInvalido {
+            objeto: o,
+            campo: format!("parametrico.{campo}"),
+        },
+        DefeitoParametrico::ForaDaFaixa {
+            campo,
+            minimo,
+            maximo,
+        } => Erro::ForaDaFaixa {
+            objeto: o,
+            campo: format!("parametrico.{campo}"),
+            minimo,
+            maximo,
+        },
+        DefeitoParametrico::BocasNaoAceitas { aceitas } => {
+            let texto = aceitas
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            Erro::ValorNaoAceito {
+                objeto: o,
+                campo: "parametrico.tipo.bocas".to_owned(),
+                aceitos: texto,
+            }
+        }
+    })
 }
 
 /// Valida os campos de quarentena e laudo de um objeto de malha.
@@ -2545,12 +2617,114 @@ impl Validador<'_> {
             }
             partes_ocultas(o, m)?;
             quarentena_e_laudo(o, m)?;
+            if let Some(receita) = &m.parametrico {
+                receita_parametrica(o, receita)?;
+            }
             if let Some(dicas) = &m.dicas {
                 obra(o, "dicas.comprimento", dicas.comprimento)?;
                 obra(o, "dicas.largura", dicas.largura)?;
                 obra(o, "dicas.espessura", dicas.espessura)?;
             }
             referencias(d, o, "etiquetas", &m.etiquetas)?;
+        }
+        Ok(())
+    }
+
+    /// Os modelos livres: referências, posição, nome e formato em todos; o tamanho da geometria
+    /// (elementos, bytes JSON) e a profundidade só nos tocados (ver [`ModeloLivreTocado`]). A
+    /// geometria em si (se o núcleo a aceita) é do `modelo_livre`, não daqui.
+    fn modelos_livres(&self) -> R {
+        let d = self.d;
+        // Com a soma conferida (transação que tocou geometria), cada objeto conta uma vez: o dos
+        // tocados sai da própria conferência, e o dos outros entra só na soma.
+        let conferir_soma = self.soma && self.livres.as_ref().is_some_and(|t| !t.is_empty());
+        let mut total = 0usize;
+        let mut depois_dos_tocados: HashMap<Id<ObjetoLivre>, usize> = HashMap::new();
+        for (id, m) in d.modelos_livres.iter() {
+            let o = IdQualquer::de(id);
+            referencia(d, o, "ambiente", m.ambiente)?;
+            transformacao(o, "posicao", &m.posicao)?;
+            texto(o, "nome", &m.nome, MAX_CARACTERES_DO_NOME, true, false)?;
+            referencias(d, o, "etiquetas", &m.etiquetas)?;
+            if m.geometria.formato != FORMATO_GEOMETRIA_LIVRE {
+                return Err(Erro::FormatoDeGeometriaDesconhecido {
+                    objeto: o,
+                    formato: m.geometria.formato,
+                    esperado: FORMATO_GEOMETRIA_LIVRE,
+                });
+            }
+            if self.livres.as_ref().is_some_and(|t| !t.contains_key(&id)) {
+                if conferir_soma {
+                    total = total.saturating_add(m.geometria.bytes_json());
+                }
+                continue;
+            }
+            // Seção com o nome do cabeçalho (`formato`) ou valor simples que é objeto JSON: o
+            // núcleo não a lê de volta igual (a leitura vira tabela), e o salvar recusaria.
+            for (nome, secao) in &m.geometria.secoes {
+                let objeto_como_valor =
+                    matches!(secao, Secao::Valor(v) if v.texto().starts_with('{'));
+                if nome == "formato" || objeto_como_valor {
+                    return Err(Erro::SecaoDeGeometriaInvalida {
+                        objeto: o,
+                        secao: nome.clone(),
+                    });
+                }
+            }
+            let elementos = m.geometria.elementos();
+            if elementos > MAX_ELEMENTOS_DO_MODELO_LIVRE {
+                return Err(Erro::GeometriaComElementosDemais {
+                    objeto: o,
+                    quantidade: elementos,
+                    maximo: MAX_ELEMENTOS_DO_MODELO_LIVRE,
+                });
+            }
+            let bytes = m.geometria.bytes_json();
+            if bytes > MAX_BYTES_DO_MODELO_LIVRE {
+                return Err(Erro::GeometriaComBytesDemais {
+                    objeto: o,
+                    bytes,
+                    maximo: MAX_BYTES_DO_MODELO_LIVRE,
+                });
+            }
+            total = total.saturating_add(bytes);
+            depois_dos_tocados.insert(id, bytes);
+            if m.geometria.passa_da_profundidade() {
+                return Err(Erro::GeometriaComProfundidadeDemais {
+                    objeto: o,
+                    maximo: MAX_PROFUNDIDADE_DO_MODELO_LIVRE,
+                });
+            }
+        }
+        if conferir_soma {
+            self.soma_dos_modelos_livres(total, &depois_dos_tocados)?;
+        }
+        Ok(())
+    }
+
+    /// A soma dos bytes JSON de todos os modelos livres (`total`), na validação de uma transação que
+    /// tocou geometria: recusa só se a transação **aumenta** a soma e ela passa de
+    /// [`MAX_BYTES_DOS_MODELOS_LIVRES`]. `depois_dos_tocados` é o tamanho de cada tocado agora (o que
+    /// some não está nele). Na validação completa (abrir) não há conta: um projeto que já passa do teto
+    /// abre, e só não cresce mais.
+    fn soma_dos_modelos_livres(
+        &self,
+        total: usize,
+        depois_dos_tocados: &HashMap<Id<ObjetoLivre>, usize>,
+    ) -> R {
+        let Some(tocados) = self.livres.as_ref() else {
+            return Ok(());
+        };
+        let mut aumento: i128 = 0;
+        for (id, antes) in tocados {
+            let depois = depois_dos_tocados.get(id).copied().unwrap_or(0);
+            aumento += depois as i128 - *antes as i128;
+        }
+        if aumento > 0 && total > MAX_BYTES_DOS_MODELOS_LIVRES {
+            return Err(Erro::SomaDeModelosLivresDemais {
+                bytes: total,
+                maximo: MAX_BYTES_DOS_MODELOS_LIVRES,
+            });
         }
         Ok(())
     }

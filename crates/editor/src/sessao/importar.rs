@@ -262,7 +262,7 @@ impl PedidoDeImportacao {
     /// [`Sessao::aplicar_objeto_do_acervo_preparado`].
     pub fn preparar_objeto_do_acervo(
         self,
-        acervo: &acervo::Acervo,
+        acervo: &acervo::Acervos,
         id: &str,
         acomp: &Acompanhamento,
     ) -> Result<ObjetoDoAcervoPreparado, ErroImportar> {
@@ -617,7 +617,7 @@ impl Sessao {
     /// inserção o criou (se o mesmo arquivo já estava no projeto, ele fica).
     pub fn inserir_objeto_do_acervo(
         &mut self,
-        acervo: &acervo::Acervo,
+        acervo: &acervo::Acervos,
         id: &str,
         posicao: Option<PontoPlanta>,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
@@ -872,6 +872,10 @@ impl Sessao {
             .projeto
             .transacao(&format!("Trocar arquivo de {nome}"), |tx| {
                 tx.alterar(objeto, |m| {
+                    if m.recurso != novo.recurso {
+                        // A malha deixou de ser a gerada: a receita sai.
+                        m.parametrico = None;
+                    }
                     m.recurso = novo.recurso;
                     m.mm_por_unidade = novo.mm_por_unidade;
                     m.recurso_original = novo.recurso_original;
@@ -921,7 +925,7 @@ impl Sessao {
     /// `posicao_pedida`: se `Some`, a decoração vai com o centro da caixa do modelo na planta
     /// nesse ponto (a base no piso); se `None`, a regra da importação (ao lado da obra).
     /// `passo`: o nome do passo de desfazer; `None` = "Importar <nome>".
-    fn confirmar_sem_mensagem(
+    pub(super) fn confirmar_sem_mensagem(
         &mut self,
         importacao: &Importacao,
         como: ComoEntra,
@@ -963,7 +967,8 @@ impl Sessao {
 
         // Assentada no piso (z mínimo do modelo = 0) e ao lado da obra existente, pela caixa
         // do próprio modelo (um glTF centrado na origem não invade a obra nem afunda no piso).
-        let obra = self.cena_da_obra().caixa();
+        // MEN-3: a obra inteira, com o que será demolido: o lugar não depende do item do menu.
+        let obra = self.cena_para_posicionar().caixa();
         let modelo_caixa = importacao.caixa_do_modelo();
         let posicao = if let Some(ponto) = posicao_pedida {
             let (cx, cy, base) = if modelo_caixa.e_vazia() {
@@ -1168,6 +1173,7 @@ impl Sessao {
                     };
                     recurso_da_decoracao = Some(recurso);
                     resultado.decoracao = Some(tx.inserir(ObjetoMalha {
+                        parametrico: None,
                         ambiente,
                         recurso,
                         nome: nome.clone(),

@@ -442,6 +442,7 @@ mod testes {
             dimensoes_mm: None,
             portadora: None,
             instancia: None,
+            afastamento_do_desenho_mm: 0.0,
         }
     }
 

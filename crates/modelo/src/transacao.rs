@@ -9,17 +9,18 @@ use crate::catalogo::ItemFerragem;
 use crate::chapa::Chapa;
 use crate::construcao::{ApoioDoPonto, Comodo, MAX_ABERTURAS_POR_LAJE};
 use crate::desenho2d::Documento2D;
-use crate::diferenca::AlteracaoDesenho;
+use crate::diferenca::{AlteracaoDesenho, AlteracaoModeloLivre};
 use crate::erro::Erro;
 use crate::geometria::{MAX_PONTOS_CONTORNO, PontoPlanta};
 use crate::id::Id;
+use crate::livre::ObjetoLivre;
 use crate::movel::{FerragemAplicada, Movel};
 use crate::objeto::{Alteracao, IdQualquer, NomeTabela, Objeto};
 use crate::prancha::Prancha;
 use crate::projeto::{Meta, Projeto, VistaProjeto};
 use crate::registro::{ChaveObjeto, Entrada, Registro, chave_de};
 use crate::usinagem::OrigemUsinagem;
-use crate::validacao::{self, DesenhoTocado};
+use crate::validacao::{self, DesenhoTocado, ModeloLivreTocado};
 use crate::vista::DefinicaoDeVista;
 
 impl Projeto {
@@ -67,6 +68,7 @@ impl Projeto {
             diario: Vec::new(),
             tocados: HashSet::new(),
             diferencas: HashMap::new(),
+            diferencas_livres: HashMap::new(),
             concluida: false,
         };
         let r = f(&mut tx)?;
@@ -83,7 +85,7 @@ impl Projeto {
             tx.validar_vaos_da_laje_do_usuario()?;
             tx.validar_paredes_do_usuario()?;
         }
-        tx.validar()?;
+        tx.validar(numerar)?;
         Ok((r, tx.concluir(nome)))
         // Em qualquer `?` acima (e em pânico) o `Drop` do `Tx` reverte.
     }
@@ -114,6 +116,9 @@ pub struct Tx<'p> {
     /// diferença para o estado atual, calculada ao fim, que vira o registro e orienta a
     /// validação.
     diferencas: HashMap<Id<Desenho2D>, AlteracaoDesenho>,
+    /// Modelos livres tocados por `alterar`/`substituir` (com o objeto inteiro em `diario`): a
+    /// diferença para o estado atual, calculada ao fim (ver `diferencas`).
+    diferencas_livres: HashMap<Id<ObjetoLivre>, AlteracaoModeloLivre>,
     /// A transação foi validada e o registro montado: o `Drop` não reverte.
     concluida: bool,
 }
@@ -622,6 +627,12 @@ impl Tx<'_> {
         for id in desenhos {
             self.remover(id)?;
         }
+        let modelos_livres = ids_onde(self.projeto.modelos_livres().iter(), |m| {
+            m.ambiente == ambiente
+        });
+        for id in modelos_livres {
+            self.remover(id)?;
+        }
         let cenas = ids_onde(self.projeto.cenas().iter(), |c| {
             c.ambiente == Some(ambiente)
         });
@@ -762,6 +773,39 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Aplica a alteração de um modelo livre ([`Alteracao::DiferencaModeloLivre`]) ao objeto atual,
+    /// conferindo que ele está no estado "antes" dela, sem copiar o objeto (o diário guarda a
+    /// própria diferença). Como [`Tx::aplicar_diferenca_desenho`].
+    pub(crate) fn aplicar_diferenca_modelo_livre(
+        &mut self,
+        a: &AlteracaoModeloLivre,
+    ) -> Result<(), Erro> {
+        let nao_confere = || Erro::RegistroNaoConfere {
+            objeto: IdQualquer::de(a.id),
+        };
+        let atual = self.projeto.obter(a.id).ok_or_else(nao_confere)?;
+        if !a.conferir(atual, true) {
+            return Err(nao_confere());
+        }
+        let chave = (NomeTabela::ModelosLivres, a.id.uuid());
+        if self.tocados.insert(chave) {
+            self.diario
+                .push(Alteracao::DiferencaModeloLivre(Box::new(a.clone())));
+        } else {
+            let posicao = self.diario.iter().position(|x| chave_de(x) == chave);
+            if let Some((i, Alteracao::DiferencaModeloLivre(existente))) =
+                posicao.map(|i| (i, &self.diario[i]))
+            {
+                let junta = existente.compor(a).ok_or_else(nao_confere)?;
+                self.diario[i] = Alteracao::DiferencaModeloLivre(Box::new(junta));
+            }
+        }
+        if let Some(objeto) = ObjetoLivre::tabela_mut(&mut self.projeto.dados).obter_mut(a.id) {
+            a.aplicar(objeto, true);
+        }
+        Ok(())
+    }
+
     /// Põe `valor` em `id` (`Some`) ou tira (`None`), anotando no diário.
     pub(crate) fn definir<T: Objeto>(&mut self, id: Id<T>, valor: Option<T>) {
         self.tocar(id);
@@ -785,6 +829,8 @@ impl Tx<'_> {
             }));
         } else if T::TABELA == NomeTabela::Desenhos {
             self.materializar_diferenca(Id::de_uuid(id.uuid()));
+        } else if T::TABELA == NomeTabela::ModelosLivres {
+            self.materializar_diferenca_livre(Id::de_uuid(id.uuid()));
         }
     }
 
@@ -804,6 +850,28 @@ impl Tx<'_> {
         let mut antes = atual.clone();
         a.aplicar(&mut antes, false);
         self.diario[i] = Alteracao::Desenhos(Box::new(Entrada {
+            id,
+            antes: Some(antes),
+            depois: None,
+        }));
+    }
+
+    /// Um modelo livre que entrou no diário como diferença e agora é tocado pelo caminho do objeto
+    /// inteiro (só com registro montado à mão): o "antes" inteiro é o estado atual desfeito pela
+    /// diferença, como no desenho.
+    fn materializar_diferenca_livre(&mut self, id: Id<ObjetoLivre>) {
+        let chave = (NomeTabela::ModelosLivres, id.uuid());
+        let Some(i) = self.diario.iter().position(|x| chave_de(x) == chave) else {
+            return;
+        };
+        let (Alteracao::DiferencaModeloLivre(a), Some(atual)) =
+            (&self.diario[i], self.projeto.obter(id))
+        else {
+            return;
+        };
+        let mut antes = atual.clone();
+        a.aplicar(&mut antes, false);
+        self.diario[i] = Alteracao::ModelosLivres(Box::new(Entrada {
             id,
             antes: Some(antes),
             depois: None,
@@ -837,6 +905,12 @@ impl Tx<'_> {
             {
                 self.diferencas
                     .insert(e.id, AlteracaoDesenho::calcular(e.id, antes, atual));
+            }
+            if let Alteracao::ModelosLivres(e) = a
+                && let (Some(antes), Some(atual)) = (&e.antes, self.projeto.obter(e.id))
+            {
+                self.diferencas_livres
+                    .insert(e.id, AlteracaoModeloLivre::calcular(e.id, antes, atual));
             }
         }
     }
@@ -928,9 +1002,13 @@ impl Tx<'_> {
 
     /// Valida o projeto: as tabelas por inteiro e, dos desenhos 2D, só o que esta transação
     /// tocou (ver [`Projeto::transacao`]). Uma referência para um objeto que esta transação
-    /// removeu vira [`Erro::ObjetoReferenciado`].
-    fn validar(&self) -> Result<(), Erro> {
+    /// removeu vira [`Erro::ObjetoReferenciado`]. `do_usuario` liga a soma dos modelos livres (o
+    /// teto do projeto): só a mudança do usuário a confere; desfazer, refazer e recuperação
+    /// reaplicam um passo que já foi aceito, e um projeto acima do teto (aberto de um arquivo
+    /// antigo) precisa poder voltar a qualquer estado que já teve.
+    fn validar(&self, do_usuario: bool) -> Result<(), Erro> {
         let mut desenhos: Vec<DesenhoTocado<'_>> = Vec::new();
+        let mut livres: Vec<ModeloLivreTocado> = Vec::new();
         for a in &self.diario {
             match a {
                 Alteracao::Desenhos(e) => match (&e.antes, self.projeto.obter(e.id)) {
@@ -948,21 +1026,51 @@ impl Tx<'_> {
                     id: d.id,
                     mudanca: Some(d),
                 }),
+                // Modelo livre: só a geometria é conferida em conta (tamanho, profundidade e a soma
+                // dos modelos). Mover o objeto por fora não muda a geometria, e a transação não paga
+                // por ela (ver `ModeloLivreTocado`). Entrada que nasce, muda ou some entra com o
+                // tamanho de antes, para a soma saber se a transação aumentou o projeto.
+                Alteracao::ModelosLivres(e) => {
+                    let muda = self
+                        .diferencas_livres
+                        .get(&e.id)
+                        .is_none_or(|d| d.muda_geometria());
+                    if muda && (e.antes.is_some() || self.projeto.obter(e.id).is_some()) {
+                        livres.push(ModeloLivreTocado {
+                            id: e.id,
+                            bytes_antes: e.antes.as_ref().map_or(0, |o| o.geometria.bytes_json()),
+                        });
+                    }
+                }
+                // Aplicada no estado depois: o tamanho de antes sai de desfazer a diferença numa cópia.
+                Alteracao::DiferencaModeloLivre(d) if d.muda_geometria() => {
+                    let bytes_antes = self.projeto.obter(d.id).map_or(0, |o| {
+                        let mut antes = o.clone();
+                        d.aplicar(&mut antes, false);
+                        antes.geometria.bytes_json()
+                    });
+                    livres.push(ModeloLivreTocado {
+                        id: d.id,
+                        bytes_antes,
+                    });
+                }
                 _ => {}
             }
         }
-        validacao::validar_incremental(&self.projeto.dados, &desenhos).map_err(|e| match e {
-            Erro::ReferenciaInexistente {
-                objeto,
-                campo,
-                alvo,
-            } if self.tocados.contains(&(alvo.tabela, alvo.id)) => Erro::ObjetoReferenciado {
-                objeto: alvo,
-                referenciado_por: objeto,
-                campo,
+        validacao::validar_incremental(&self.projeto.dados, &desenhos, &livres, do_usuario).map_err(
+            |e| match e {
+                Erro::ReferenciaInexistente {
+                    objeto,
+                    campo,
+                    alvo,
+                } if self.tocados.contains(&(alvo.tabela, alvo.id)) => Erro::ObjetoReferenciado {
+                    objeto: alvo,
+                    referenciado_por: objeto,
+                    campo,
+                },
+                outro => outro,
             },
-            outro => outro,
-        })
+        )
     }
 
     /// Monta o registro e marca a transação como concluída (o `Drop` não reverte mais).
@@ -977,6 +1085,14 @@ impl Tx<'_> {
                 && let Some(diferenca) = self.diferencas.remove(&e.id)
             {
                 *a = Alteracao::DiferencaDesenho(Box::new(diferenca));
+                continue;
+            }
+            // Modelo livre que continua existindo: a diferença da geometria, não o objeto inteiro.
+            if let Alteracao::ModelosLivres(e) = a
+                && e.antes.is_some()
+                && let Some(diferenca) = self.diferencas_livres.remove(&e.id)
+            {
+                *a = Alteracao::DiferencaModeloLivre(Box::new(diferenca));
                 continue;
             }
             a.preencher_depois(&self.projeto.dados);

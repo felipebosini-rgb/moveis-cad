@@ -986,7 +986,8 @@ fn contorno_do_patamar_em_l(
     let giro = u1.0 * u2.1 - u1.1 * u2.0;
     // Mais de 150 graus de giro: os lances quase se voltam, e a ponta do patamar cresce sem limite
     // (M-1). Sem patamar, como um lance que volta sobre si mesmo.
-    if u1.0 * u2.0 + u1.1 * u2.1 < 150f64.to_radians().cos() {
+    // R2-2: a folga de 1e-9 deixa o limite de 150 graus incluído, como diz o comentário acima.
+    if u1.0 * u2.0 + u1.1 * u2.1 < 150f64.to_radians().cos() - 1e-9 {
         return None;
     }
     if giro.abs() < 1e-9 {
@@ -1220,6 +1221,165 @@ fn em_direcao(de: PontoPlanta, para: PontoPlanta, distancia: f64) -> PontoPlanta
     PontoPlanta::novo(de.x + (para.x - de.x) * t, de.y + (para.y - de.y) * t)
 }
 
+/// Um lance útil da escada já resolvido (A): de onde a onde vai no eixo, as cotas de saída e de
+/// chegada dele e a quantidade de pisos. Os pisos de um lance dividem o comprimento dele em partes
+/// iguais.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LanceResolvido {
+    pub inicio: PontoPlanta,
+    pub fim: PontoPlanta,
+    pub z_saida: f64,
+    pub z_chegada: f64,
+    /// Quantidade de pisos (n_i). Zero: lance sem degrau, que sai plano.
+    pub pisos: u32,
+    /// Comprimento de cada piso deste lance, em mm (L_i / n_i). Zero sem pisos.
+    pub piso: f64,
+}
+
+impl LanceResolvido {
+    /// Comprimento do lance em planta, em mm (sem o patamar).
+    pub fn comprimento(&self) -> f64 {
+        distancia_planta(self.inicio, self.fim)
+    }
+}
+
+/// Patamar entre os dois lances de uma escada em L ou em U: contorno em planta e cota.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PatamarResolvido {
+    pub contorno: Vec<PontoPlanta>,
+    pub z: f64,
+}
+
+/// A escada resolvida: lances úteis, patamar e a conta comum (espelho e piso). Planta, corte, 3D e
+/// IFC usam esta mesma conta (A).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EscadaResolvida {
+    pub lances: Vec<LanceResolvido>,
+    pub patamar: Option<PatamarResolvido>,
+    /// Espelho (desnível / n). Zero na rampa.
+    pub espelho: f64,
+    /// Piso nominal (comprimento útil / (n - 1) na reta, / (n - 2) em L e U). Zero na rampa.
+    pub piso: f64,
+}
+
+/// Quantos pisos cabem em cada lance de uma escada em L ou U, com `total` pisos no todo. Divide em
+/// proporção ao comprimento e arredonda. Com `total >= 2`, cada lance fica com pelo menos um piso.
+/// Com um só, vai para o lance mais comprido. Devolve sempre `(n1, n2)` com `n1 + n2 == total`.
+fn repartir_pisos(total: u32, c1: f64, c2: f64) -> (u32, u32) {
+    match total {
+        0 => (0, 0),
+        1 => {
+            // MEN-D: com a folga de 1e-6, lances iguais (com o ruído do giro) ficam com o piso no lance 1.
+            if c2 > c1 + 1e-6 { (0, 1) } else { (1, 0) }
+        }
+        _ => {
+            let soma = c1 + c2;
+            let frac = if soma > 1e-9 { c1 / soma } else { 0.5 };
+            // IMP-3: desempate fixo. Um resto de meio piso (ou um pouco menos, pelo ruído de ponto
+            // flutuante do giro) cai para o lance 1, com a folga de 1e-6: o piso a mais vai para o primeiro.
+            let n1 = ((f64::from(total) * frac + 0.5 + 1e-6).floor() as i64)
+                .clamp(1, i64::from(total) - 1);
+            let n1 = n1 as u32;
+            (n1, total - n1)
+        }
+    }
+}
+
+/// Resolve a escada entre as cotas de saída e de chegada (em mm). É a conta única de planta,
+/// corte, 3D e IFC (A). A escada não tem pânico com número de espelhos pequeno: sem piso, o lance
+/// sai plano.
+///
+/// Reta: n - 1 pisos. Em L e U: o patamar ocupa o lugar de um piso, então são n - 2 pisos,
+/// repartidos entre os dois lances (ver `repartir_pisos`). O patamar fica em
+/// `cota_saida + (n_1 + 1) * espelho`, e o piso k do lance 2 tem topo em `patamar + k * espelho`.
+/// Rampa: sobe só nos lances úteis, em proporção ao comprimento, com o patamar plano na cota do
+/// fim do lance 1.
+pub fn resolver_escada(escada: &Escada, cota_saida: f64, cota_chegada: f64) -> EscadaResolvida {
+    let desnivel = (cota_chegada - cota_saida).max(0.0);
+    let uteis = escada.caminho.trechos_uteis();
+    let comprimentos: Vec<f64> = uteis
+        .iter()
+        .map(|(a, b)| distancia_planta(*a, *b))
+        .collect();
+    let util = escada.caminho.comprimento_util();
+    let degraus = escada.degraus.max(2);
+    let espelho = desnivel / f64::from(degraus);
+    let patamar_contorno = escada.caminho.contorno_do_patamar(escada.largura);
+    let eh_rampa = escada.tipo == TipoDeEscada::Rampa;
+
+    let lance = |i: usize, z_saida: f64, z_chegada: f64, pisos: u32| LanceResolvido {
+        inicio: uteis[i].0,
+        fim: uteis[i].1,
+        z_saida,
+        z_chegada,
+        pisos,
+        piso: if pisos > 0 {
+            comprimentos[i] / f64::from(pisos)
+        } else {
+            0.0
+        },
+    };
+
+    // Reta: um lance e n - 1 pisos. A rampa reta não tem degrau.
+    if let [_] = uteis.as_slice() {
+        if eh_rampa {
+            return EscadaResolvida {
+                lances: vec![lance(0, cota_saida, cota_chegada, 0)],
+                patamar: None,
+                espelho: 0.0,
+                piso: 0.0,
+            };
+        }
+        let pisos = degraus - 1;
+        return EscadaResolvida {
+            lances: vec![lance(0, cota_saida, cota_chegada, pisos)],
+            patamar: None,
+            espelho,
+            piso: util / f64::from(pisos),
+        };
+    }
+
+    // L ou U: dois lances e o patamar entre eles.
+    if eh_rampa {
+        // A rampa sobe em proporção ao comprimento, e o patamar é plano na cota do fim do lance 1.
+        let soma = comprimentos[0] + comprimentos[1];
+        let frac = if soma > 1e-9 {
+            comprimentos[0] / soma
+        } else {
+            0.5
+        };
+        let z_patamar = cota_saida + desnivel * frac;
+        return EscadaResolvida {
+            lances: vec![
+                lance(0, cota_saida, z_patamar, 0),
+                lance(1, z_patamar, cota_chegada, 0),
+            ],
+            patamar: patamar_contorno.map(|contorno| PatamarResolvido {
+                contorno,
+                z: z_patamar,
+            }),
+            espelho: 0.0,
+            piso: 0.0,
+        };
+    }
+    // O patamar ocupa o lugar de um piso: n - 2 pisos no todo.
+    let total = degraus - 2;
+    let (n1, n2) = repartir_pisos(total, comprimentos[0], comprimentos[1]);
+    let z_patamar = cota_saida + f64::from(n1 + 1) * espelho;
+    EscadaResolvida {
+        lances: vec![
+            lance(0, cota_saida, z_patamar, n1),
+            lance(1, z_patamar, cota_chegada, n2),
+        ],
+        patamar: patamar_contorno.map(|contorno| PatamarResolvido {
+            contorno,
+            z: z_patamar,
+        }),
+        espelho,
+        piso: util / f64::from(total.max(1)),
+    }
+}
+
 /// Se o elemento de circulação vertical é escada ou rampa.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1255,6 +1415,40 @@ pub enum AvisoEscada {
     PisoCurto { piso: f64 },
     /// Inclinação da rampa acima de 8,33%.
     RampaIngreme { inclinacao_percentual: f64 },
+    /// Escada em L ou U em que os pisos dos dois lances diferem em mais de 5 mm (A).
+    LancesComPisosDiferentes { piso_1: f64, piso_2: f64 },
+}
+
+impl AvisoEscada {
+    /// O texto do aviso, em português, com a vírgula decimal (1 casa, como no resto da interface).
+    pub fn texto(&self) -> String {
+        fn mm(v: f64) -> String {
+            format!("{v:.1} mm").replace('.', ",")
+        }
+        match *self {
+            AvisoEscada::BlondelForaDaFaixa { valor } => format!(
+                "Fórmula de Blondel (2 espelhos + piso) de {}, fora da faixa de 630 a 650 mm.",
+                mm(valor)
+            ),
+            AvisoEscada::EspelhoAlto { espelho } => {
+                format!("Espelho de {}, acima de 180 mm.", mm(espelho))
+            }
+            AvisoEscada::PisoCurto { piso } => {
+                format!("Piso de {}, abaixo de 280 mm.", mm(piso))
+            }
+            AvisoEscada::RampaIngreme {
+                inclinacao_percentual,
+            } => format!(
+                "Inclinação da rampa de {}%, acima de 8,33%.",
+                format!("{inclinacao_percentual:.2}").replace('.', ",")
+            ),
+            AvisoEscada::LancesComPisosDiferentes { piso_1, piso_2 } => format!(
+                "Os lances têm pisos diferentes: {} e {}.",
+                mm(piso_1),
+                mm(piso_2)
+            ),
+        }
+    }
 }
 
 /// Resultado puro dos cálculos geométricos e normativos de uma escada ou rampa.
@@ -1288,9 +1482,19 @@ pub fn calcular_escada(
 
     match escada.tipo {
         TipoDeEscada::Escada => {
-            let degraus = escada.degraus.max(2) as f64;
-            let espelho = desnivel / degraus;
-            let piso = comprimento_util / (degraus - 1.0);
+            let resolvida = resolver_escada(escada, elevacao_saida, elevacao_chegada);
+            let espelho = resolvida.espelho;
+            let piso = resolvida.piso;
+            if let [a, b] = resolvida.lances.as_slice()
+                && a.pisos > 0
+                && b.pisos > 0
+                && (a.piso - b.piso).abs() > 5.0
+            {
+                avisos.push(AvisoEscada::LancesComPisosDiferentes {
+                    piso_1: a.piso,
+                    piso_2: b.piso,
+                });
+            }
             let blondel = 2.0 * espelho + piso;
             if !(630.0 - EPS_LIMITE..=650.0 + EPS_LIMITE).contains(&blondel) {
                 avisos.push(AvisoEscada::BlondelForaDaFaixa { valor: blondel });
@@ -1425,6 +1629,15 @@ impl VistaProjeto<'_> {
         parede
             .nivel
             .or_else(|| self.obter(parede.ambiente).and_then(|a| a.nivel))
+    }
+
+    /// Cota, em mm, do piso da parede: o nível dela (o próprio, ou o do ambiente); sem nível, o mais
+    /// baixo do projeto (T5 e S3); zero se nem isso existe. Planta, 3D e ponto técnico usam esta.
+    pub fn cota_da_parede(self, parede: &Parede) -> f64 {
+        self.nivel_da_parede(parede)
+            .or_else(|| self.nivel_mais_baixo())
+            .and_then(|nid| self.obter(nid))
+            .map_or(0.0, |nv| nv.elevacao)
     }
 
     /// Cota do piso do nível do ambiente, em mm: o nível dele, ou o mais baixo do projeto se ele
@@ -2142,6 +2355,24 @@ mod testes_contorno_do_patamar {
         };
         assert!((area_poligono(&contorno_valido(&c, 1000.0)) - 4_500_000.0).abs() < 1e-3);
     }
+
+    /// R2-2: um giro de exatamente 150 graus ainda tem patamar. O cosseno de 150 graus tem erro de
+    /// ponto flutuante, e a folga de 1e-9 não deixa esse erro recusar o caso no limite.
+    #[test]
+    fn giro_de_exatamente_150_graus_ainda_tem_patamar() {
+        let (s, c) = 150f64.to_radians().sin_cos();
+        for graus in [0.0, 37.0, 123.0, 211.0, 300.0, 359.0] {
+            let rot = |q: PontoPlanta| girado(q, graus);
+            let inicio = rot(p(0.0, 0.0));
+            let canto = rot(p(1000.0, 0.0));
+            let fim = rot(p(1000.0 + 1000.0 * c, 1000.0 * s));
+            let caminho = em_l(inicio, canto, fim, 200.0);
+            assert!(
+                caminho.contorno_do_patamar(300.0).is_some(),
+                "giro de 150 graus sem patamar com a rotação {graus}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2241,5 +2472,312 @@ mod testes_cota_do_movel {
             .expect("montar");
         assert_eq!(projeto.cota_do_ambiente(sem_nivel), 0.0);
         assert_eq!(projeto.cota_do_ambiente(Id::novo()), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod testes_escada_resolvida {
+    use super::*;
+
+    fn p(x: f64, y: f64) -> PontoPlanta {
+        PontoPlanta::novo(x, y)
+    }
+
+    /// L de 3000 + 3000 com patamar de 1000: cada lance útil tem 2500 mm.
+    fn l_iguais() -> CaminhoDaEscada {
+        CaminhoDaEscada::EmL {
+            inicio: p(0.0, 0.0),
+            canto: p(3000.0, 0.0),
+            fim: p(3000.0, 3000.0),
+            patamar: 1000.0,
+        }
+    }
+
+    fn escada(caminho: CaminhoDaEscada, degraus: u32, tipo: TipoDeEscada) -> Escada {
+        Escada {
+            nivel_saida: Id::novo(),
+            nivel_chegada: Id::novo(),
+            caminho,
+            largura: 1000.0,
+            degraus,
+            tipo,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        }
+    }
+
+    fn perto(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn reta_tem_um_lance_com_n_menos_um_pisos() {
+        let e = escada(
+            CaminhoDaEscada::Reta {
+                inicio: p(0.0, 0.0),
+                fim: p(0.0, 4200.0),
+            },
+            16,
+            TipoDeEscada::Escada,
+        );
+        let r = resolver_escada(&e, 0.0, 2880.0);
+        assert_eq!(r.lances.len(), 1);
+        assert!(r.patamar.is_none());
+        assert_eq!(r.lances[0].pisos, 15);
+        assert!(perto(r.lances[0].piso, 280.0));
+        assert!(perto(r.piso, 280.0));
+        assert!(perto(r.espelho, 180.0));
+        assert!(perto(r.lances[0].z_saida, 0.0));
+        assert!(perto(r.lances[0].z_chegada, 2880.0));
+    }
+
+    #[test]
+    fn l_de_18_espelhos_tem_16_pisos_em_8_e_8_e_patamar_no_nono_degrau() {
+        // n = 18, e = 2880 / 18 = 160. Lance 1: 8 pisos, patamar em (8 + 1) x 160 = 1440.
+        let e = escada(l_iguais(), 18, TipoDeEscada::Escada);
+        let r = resolver_escada(&e, 0.0, 2880.0);
+        assert_eq!(r.lances.len(), 2);
+        assert_eq!(r.lances[0].pisos, 8);
+        assert_eq!(r.lances[1].pisos, 8);
+        assert!(perto(r.lances[0].piso, 312.5));
+        assert!(perto(r.lances[1].piso, 312.5));
+        assert!(perto(r.lances[0].fim.x, 2500.0) && perto(r.lances[0].fim.y, 0.0));
+        assert!(perto(r.lances[1].inicio.x, 3000.0) && perto(r.lances[1].inicio.y, 500.0));
+        let patamar = r.patamar.as_ref().expect("patamar");
+        assert!(perto(patamar.z, 1440.0));
+        assert!(patamar.contorno.len() >= 4);
+        // Lance 2 chega em 1440 + 8 x 160 = 2720 (o último piso), e o desnível acaba em 2880.
+        assert!(perto(r.lances[1].z_saida, 1440.0));
+        assert!(perto(r.lances[1].z_chegada, 2880.0));
+        assert!(perto(r.piso, 5000.0 / 16.0));
+    }
+
+    #[test]
+    fn l_de_17_espelhos_com_lances_iguais_reparte_8_e_7_e_avisa_pisos_diferentes() {
+        // Total de pisos 15: a metade é 7,5, arredondada para 8. Pisos de 312,5 e 357,1.
+        let e = escada(l_iguais(), 17, TipoDeEscada::Escada);
+        let r = resolver_escada(&e, 0.0, 2880.0);
+        assert_eq!(r.lances[0].pisos, 8);
+        assert_eq!(r.lances[1].pisos, 7);
+        assert!(perto(r.lances[1].piso, 2500.0 / 7.0));
+        let c = calcular_escada(&e, 0.0, 2880.0);
+        let aviso = c.avisos.iter().find_map(|a| match a {
+            AvisoEscada::LancesComPisosDiferentes { piso_1, piso_2 } => Some((*piso_1, *piso_2)),
+            _ => None,
+        });
+        let (p1, p2) = aviso.expect("aviso de pisos diferentes");
+        assert!(perto(p1, 312.5));
+        assert!(perto(p2, 2500.0 / 7.0));
+    }
+
+    #[test]
+    fn l_com_lances_iguais_e_pisos_iguais_nao_avisa() {
+        let e = escada(l_iguais(), 18, TipoDeEscada::Escada);
+        let c = calcular_escada(&e, 0.0, 2880.0);
+        assert!(
+            !c.avisos
+                .iter()
+                .any(|a| matches!(a, AvisoEscada::LancesComPisosDiferentes { .. }))
+        );
+    }
+
+    #[test]
+    fn piso_nominal_em_l_e_comprimento_sobre_n_menos_dois() {
+        // Antes: 5000 / (18 - 1) = 294,1. Agora: 5000 / (18 - 2) = 312,5.
+        let e = escada(l_iguais(), 18, TipoDeEscada::Escada);
+        let c = calcular_escada(&e, 0.0, 2880.0);
+        assert!(perto(c.piso.expect("piso"), 312.5));
+    }
+
+    #[test]
+    fn repartir_pelo_comprimento_e_soma_n_menos_dois() {
+        // Lance 1 com 5500 úteis e lance 2 com 1500. Total 10 pisos: 10 x 0,786 = 7,86, arredonda para 8.
+        let e = escada(
+            CaminhoDaEscada::EmL {
+                inicio: p(0.0, 0.0),
+                canto: p(6000.0, 0.0),
+                fim: p(6000.0, 2000.0),
+                patamar: 1000.0,
+            },
+            12,
+            TipoDeEscada::Escada,
+        );
+        let r = resolver_escada(&e, 0.0, 2400.0);
+        assert_eq!(r.lances[0].pisos, 8);
+        assert_eq!(r.lances[1].pisos, 2);
+        assert_eq!(r.lances[0].pisos + r.lances[1].pisos, 10);
+        assert!(perto(r.lances[0].piso, 5500.0 / 8.0));
+        assert!(perto(r.lances[1].piso, 750.0));
+    }
+
+    #[test]
+    fn lance_curto_fica_com_pelo_menos_um_piso_quando_ha_dois_ou_mais() {
+        // Lance 2 com 100 mm úteis: sem o mínimo, ficaria com zero pisos.
+        let e = escada(
+            CaminhoDaEscada::EmL {
+                inicio: p(0.0, 0.0),
+                canto: p(3000.0, 0.0),
+                fim: p(3000.0, 600.0),
+                patamar: 1000.0,
+            },
+            5,
+            TipoDeEscada::Escada,
+        );
+        let r = resolver_escada(&e, 0.0, 800.0);
+        assert_eq!(r.lances[0].pisos + r.lances[1].pisos, 3);
+        assert!(r.lances[0].pisos >= 1 && r.lances[1].pisos >= 1);
+    }
+
+    #[test]
+    fn n_pequeno_demais_em_l_nao_entra_em_panico() {
+        for n in [2u32, 3] {
+            let e = escada(l_iguais(), n, TipoDeEscada::Escada);
+            let r = resolver_escada(&e, 0.0, 2880.0);
+            assert_eq!(r.lances.len(), 2);
+            let total: u32 = r.lances.iter().map(|l| l.pisos).sum();
+            assert_eq!(total, n - 2, "n = {n}");
+            assert!(r.piso.is_finite() && r.piso > 0.0);
+            let c = calcular_escada(&e, 0.0, 2880.0);
+            assert!(c.piso.is_some_and(f64::is_finite));
+        }
+    }
+
+    #[test]
+    fn u_com_inicio_e_fim_alinhados_tem_patamar_e_lances_iguais() {
+        let e = escada(
+            CaminhoDaEscada::EmU {
+                inicio: p(0.0, 0.0),
+                canto1: p(0.0, 3000.0),
+                canto2: p(1000.0, 3000.0),
+                fim: p(1000.0, 0.0),
+                patamar: 1000.0,
+            },
+            18,
+            TipoDeEscada::Escada,
+        );
+        let r = resolver_escada(&e, 0.0, 2880.0);
+        assert_eq!(r.lances[0].pisos, 8);
+        assert_eq!(r.lances[1].pisos, 8);
+        let patamar = r.patamar.expect("patamar em U");
+        assert!(perto(patamar.z, 1440.0));
+        assert!(patamar.contorno.len() == 4);
+    }
+
+    #[test]
+    fn rampa_em_l_sobe_nos_lances_e_patamar_fica_no_fim_do_lance_1() {
+        let e = escada(l_iguais(), 18, TipoDeEscada::Rampa);
+        let r = resolver_escada(&e, 0.0, 2880.0);
+        assert!(perto(r.lances[0].z_chegada, 1440.0));
+        assert!(perto(r.lances[1].z_saida, 1440.0));
+        assert!(perto(r.lances[1].z_chegada, 2880.0));
+        assert!(perto(r.patamar.expect("patamar da rampa").z, 1440.0));
+        assert!(r.lances.iter().all(|l| l.pisos == 0));
+        let c = calcular_escada(&e, 0.0, 2880.0);
+        // Mesma inclinação de calcular_escada: 2880 / 5000.
+        assert!(perto(c.inclinacao_percentual, 57.6));
+    }
+
+    #[test]
+    fn reta_nao_tem_patamar_nem_aviso_novo() {
+        let e = escada(
+            CaminhoDaEscada::Reta {
+                inicio: p(0.0, 0.0),
+                fim: p(0.0, 4200.0),
+            },
+            16,
+            TipoDeEscada::Escada,
+        );
+        let c = calcular_escada(&e, 0.0, 2880.0);
+        assert!(
+            !c.avisos
+                .iter()
+                .any(|a| matches!(a, AvisoEscada::LancesComPisosDiferentes { .. }))
+        );
+    }
+
+    #[test]
+    fn aviso_de_pisos_diferentes_tem_texto_com_os_dois_valores() {
+        let a = AvisoEscada::LancesComPisosDiferentes {
+            piso_1: 312.5,
+            piso_2: 357.1,
+        };
+        let t = a.texto();
+        assert!(t.contains("312,5") && t.contains("357,1"), "{t}");
+    }
+
+    /// MEN-D: com 3 espelhos (um piso só) em L ou U de lances iguais, o piso fica sempre no lance 1, em
+    /// todo giro de meio em meio grau de 0 a 359,5. Antes, a comparação `c2 > c1` sem folga dava (1, 0) em
+    /// uns giros e (0, 1) em outros (perto de meio a meio longe da origem), e o patamar pulava um espelho.
+    #[test]
+    fn repartir_um_piso_com_3_espelhos_nao_muda_com_o_giro() {
+        let patamar_esperado = 2.0 * 2880.0 / 3.0;
+        for meio_grau in 0..720 {
+            let graus = f64::from(meio_grau) * 0.5;
+            let (sen, cos) = graus.to_radians().sin_cos();
+            let rot = |q: PontoPlanta| p(q.x * cos - q.y * sen, q.x * sen + q.y * cos);
+            let caminhos = [
+                CaminhoDaEscada::EmL {
+                    inicio: rot(p(0.0, 0.0)),
+                    canto: rot(p(3000.0, 0.0)),
+                    fim: rot(p(3000.0, 3000.0)),
+                    patamar: 1000.0,
+                },
+                CaminhoDaEscada::EmU {
+                    inicio: rot(p(0.0, 0.0)),
+                    canto1: rot(p(0.0, 3000.0)),
+                    canto2: rot(p(1000.0, 3000.0)),
+                    fim: rot(p(1000.0, 0.0)),
+                    patamar: 1000.0,
+                },
+            ];
+            for caminho in caminhos {
+                let r = resolver_escada(&escada(caminho, 3, TipoDeEscada::Escada), 0.0, 2880.0);
+                let pisos: Vec<u32> = r.lances.iter().map(|l| l.pisos).collect();
+                assert_eq!(pisos, vec![1, 0], "giro de {graus} graus");
+                let patamar = r.patamar.expect("patamar").z;
+                assert!(
+                    (patamar - patamar_esperado).abs() < 1e-6,
+                    "patamar {patamar} no giro de {graus} graus"
+                );
+            }
+        }
+    }
+
+    /// IMP-3: o desempate de `repartir_pisos` não depende do giro. L e U de 3000 + 3000 com 17
+    /// espelhos (15 pisos, 7,5 em cada lance): em todo giro de 0 a 359 graus, o lance 1 tem 8 pisos
+    /// e o 2 tem 7, e o patamar fica no 9.º espelho (1525,9 mm). Antes, o ruído de ponto flutuante do
+    /// giro dava 8 + 7 em uns graus e 7 + 8 em outros.
+    #[test]
+    fn repartir_pisos_nao_muda_com_o_giro_no_empate() {
+        let patamar_esperado = 9.0 * 2880.0 / 17.0;
+        for graus in 0..360 {
+            let (sen, cos) = f64::from(graus).to_radians().sin_cos();
+            let rot = |q: PontoPlanta| p(q.x * cos - q.y * sen, q.x * sen + q.y * cos);
+            let caminhos = [
+                CaminhoDaEscada::EmL {
+                    inicio: rot(p(0.0, 0.0)),
+                    canto: rot(p(3000.0, 0.0)),
+                    fim: rot(p(3000.0, 3000.0)),
+                    patamar: 1000.0,
+                },
+                CaminhoDaEscada::EmU {
+                    inicio: rot(p(0.0, 0.0)),
+                    canto1: rot(p(0.0, 3000.0)),
+                    canto2: rot(p(1000.0, 3000.0)),
+                    fim: rot(p(1000.0, 0.0)),
+                    patamar: 1000.0,
+                },
+            ];
+            for caminho in caminhos {
+                let r = resolver_escada(&escada(caminho, 17, TipoDeEscada::Escada), 0.0, 2880.0);
+                let pisos: Vec<u32> = r.lances.iter().map(|l| l.pisos).collect();
+                assert_eq!(pisos, vec![8, 7], "giro de {graus} graus");
+                let patamar = r.patamar.expect("patamar").z;
+                assert!(
+                    (patamar - patamar_esperado).abs() < 1e-6,
+                    "patamar {patamar} no giro de {graus} graus"
+                );
+            }
+        }
     }
 }

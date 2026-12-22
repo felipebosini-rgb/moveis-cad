@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::erro::{ErroAcervo, Problema};
 use crate::manifesto::{
     ARQUIVO_MAXIMO_BYTES, Item, MANIFESTO_MAXIMO_BYTES, Manifesto, Papel,
-    TEXTOS_DE_LICENCA_DA_PASTA, hexadecimal, ler_manifesto, sha256_hex,
+    TEXTOS_DE_LICENCA_DA_PASTA, TipoDePacote, hexadecimal, ler_manifesto, sha256_hex,
 };
 
 /// Arquivos que podem estar na pasta sem constar do manifesto: o próprio `acervo.json`, os textos
@@ -52,6 +52,11 @@ impl Acervo {
     /// Manifesto validado desta pasta.
     pub fn manifesto(&self) -> &Manifesto {
         &self.manifesto
+    }
+
+    /// Qual pacote é esta pasta (principal ou de objetos), pela versão do manifesto.
+    pub fn tipo(&self) -> TipoDePacote {
+        self.manifesto.tipo()
     }
 
     /// Abre a pasta: lê `acervo.json` (com limite de tamanho), valida, e confere que os dois textos
@@ -222,12 +227,18 @@ impl Acervo {
     }
 }
 
-/// Caminho padrão da pasta do acervo: `acervo/` ao lado do executável ou, só em build de depuração,
-/// a pasta `acervo/` do repositório. Só conta se tiver `acervo.json`. Nunca entra em pânico.
+/// Caminho padrão da pasta do pacote principal (`acervo/`). Ver [`procurar_pasta_do`].
 pub fn procurar_pasta() -> Option<PathBuf> {
+    procurar_pasta_do(TipoDePacote::Principal)
+}
+
+/// Caminho padrão da pasta de um pacote: `acervo/` ou `acervo-objetos/`, ao lado do executável ou, só em
+/// build de depuração, também a pasta da raiz do repositório. Só conta se tiver `acervo.json`. Nunca entra
+/// em pânico.
+pub fn procurar_pasta_do(tipo: TipoDePacote) -> Option<PathBuf> {
     if let Some(candidata) = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|pasta| pasta.join("acervo")))
+        .and_then(|exe| exe.parent().map(|pasta| pasta.join(tipo.nome_da_pasta())))
         && tem_manifesto(&candidata)
     {
         return Some(candidata);
@@ -237,7 +248,7 @@ pub fn procurar_pasta() -> Option<PathBuf> {
         let candidata = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
-            .join("acervo");
+            .join(tipo.nome_da_pasta());
         if tem_manifesto(&candidata) {
             return Some(candidata);
         }
@@ -245,7 +256,8 @@ pub fn procurar_pasta() -> Option<PathBuf> {
     None
 }
 
-fn tem_manifesto(pasta: &Path) -> bool {
+/// Se a pasta tem um `acervo.json` (arquivo comum, sem link). Sem ele a pasta é um pacote não instalado.
+pub(crate) fn tem_manifesto(pasta: &Path) -> bool {
     fs::symlink_metadata(pasta.join("acervo.json")).is_ok_and(|meta| meta.is_file())
 }
 

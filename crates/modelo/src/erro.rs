@@ -212,6 +212,31 @@ pub enum Erro {
         campo: String,
         maximo: usize,
     },
+    /// Modelo livre cuja geometria tem `formato` que este programa não conhece (`esperado` é o atual).
+    FormatoDeGeometriaDesconhecido {
+        objeto: IdQualquer,
+        formato: u32,
+        esperado: u32,
+    },
+    /// Geometria de modelo livre com mais elementos que o teto (`maximo`).
+    GeometriaComElementosDemais {
+        objeto: IdQualquer,
+        quantidade: usize,
+        maximo: usize,
+    },
+    /// Geometria de modelo livre com mais bytes de JSON que o teto (`maximo`).
+    GeometriaComBytesDemais {
+        objeto: IdQualquer,
+        bytes: usize,
+        maximo: usize,
+    },
+    /// A soma dos bytes JSON dos modelos livres passa do teto (`maximo`) e a transação a aumenta.
+    SomaDeModelosLivresDemais { bytes: usize, maximo: usize },
+    /// Seção da geometria que não se grava e relê igual: o nome `formato` (é do cabeçalho), ou um
+    /// valor simples que é objeto JSON (vira tabela ao reler).
+    SecaoDeGeometriaInvalida { objeto: IdQualquer, secao: String },
+    /// Geometria de modelo livre com um valor mais fundo que o teto (`maximo`).
+    GeometriaComProfundidadeDemais { objeto: IdQualquer, maximo: usize },
     /// Lista com um elemento repetido (um índice que aparece duas vezes, por exemplo).
     ElementoRepetido { objeto: IdQualquer, campo: String },
     /// Lista que precisa estar ordenada (por exemplo `partes_em_quarentena` ou `quarentena.codigos`).
@@ -366,6 +391,12 @@ pub enum Erro {
         campo: String,
         motivo: &'static str,
     },
+    /// Valor que não está no conjunto que o campo aceita (`aceitos` diz quais, em texto).
+    ValorNaoAceito {
+        objeto: IdQualquer,
+        campo: String,
+        aceitos: String,
+    },
     /// Dois desenhos 2D do mesmo dono de vista ou de prancha (cada vista e cada prancha tem no
     /// máximo um).
     DonoComDesenhoRepetido {
@@ -489,6 +520,7 @@ impl Erro {
             | Erro::ElementoRepetido { campo, .. }
             | Erro::ListaForaDeOrdem { campo, .. }
             | Erro::TextoInvalido { campo, .. }
+            | Erro::ValorNaoAceito { campo, .. }
             | Erro::RecursoNaoEImagem { campo, .. }
             | Erro::RotacaoInvalida { campo, .. }
             | Erro::UsinagemExtraNaoManual { campo, .. }
@@ -762,6 +794,45 @@ impl fmt::Display for Erro {
             Erro::ElementoRepetido { objeto, campo } => {
                 write!(f, "{objeto}: a lista {campo} tem um elemento repetido")
             }
+            Erro::FormatoDeGeometriaDesconhecido {
+                objeto,
+                formato,
+                esperado,
+            } => write!(
+                f,
+                "{objeto}: a geometria está no formato {formato}, e este programa lê o formato {esperado}"
+            ),
+            Erro::GeometriaComElementosDemais {
+                objeto,
+                quantidade,
+                maximo,
+            } => write!(
+                f,
+                "{objeto}: a geometria tem {quantidade} elementos (no máximo {maximo})"
+            ),
+            Erro::GeometriaComBytesDemais {
+                objeto,
+                bytes,
+                maximo,
+            } => write!(
+                f,
+                "{objeto}: a geometria ocupa {bytes} bytes de JSON (no máximo {maximo}); \
+                 divida o modelo em objetos menores ou apague geometria"
+            ),
+            Erro::SomaDeModelosLivresDemais { bytes, maximo } => write!(
+                f,
+                "os modelos livres do projeto ocupam {bytes} bytes de JSON no total (no máximo \
+                 {maximo}); apague ou reduza modelos livres antes de acrescentar geometria"
+            ),
+            Erro::SecaoDeGeometriaInvalida { objeto, secao } => write!(
+                f,
+                "{objeto}: a seção \"{secao}\" da geometria não se grava e se relê igual (o nome \
+                 \"formato\" é do cabeçalho, e um valor simples não pode ser um objeto JSON)"
+            ),
+            Erro::GeometriaComProfundidadeDemais { objeto, maximo } => write!(
+                f,
+                "{objeto}: a geometria tem níveis de aninhamento demais (no máximo {maximo})"
+            ),
             Erro::ListaForaDeOrdem { objeto, campo } => {
                 write!(f, "{objeto}: a lista {campo} precisa estar ordenada")
             }
@@ -774,6 +845,11 @@ impl fmt::Display for Erro {
                 campo,
                 motivo,
             } => write!(f, "{objeto}: o texto {campo} não vale ({motivo})"),
+            Erro::ValorNaoAceito {
+                objeto,
+                campo,
+                aceitos,
+            } => write!(f, "{objeto}: o campo {campo} aceita só {aceitos}"),
             Erro::DonoComDesenhoRepetido { desenho, igual_a } => write!(
                 f,
                 "desenho 2D {desenho}: a vista ou a prancha dona dele já tem o desenho {igual_a}"

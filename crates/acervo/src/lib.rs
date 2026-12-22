@@ -11,10 +11,12 @@
 //!
 //! - [`manifesto`]: tipos do `acervo.json`, limites e validação ([`ler_manifesto`], [`validar_manifesto`]).
 //! - [`pasta`]: a pasta instalada ([`Acervo`]): conferência por tamanho ou sha256, leitura conferida.
+//! - [`conjunto`]: os dois pacotes (principal e de objetos) como um só ([`Acervos`]).
 //! - [`erro`]: [`ErroAcervo`] e [`Problema`], com mensagens em português.
 //! - [`curadoria`] (feature `curadoria`): transforma originais em arquivos do acervo e gera o ZIP.
 #![forbid(unsafe_code)]
 
+pub mod conjunto;
 pub mod erro;
 pub mod manifesto;
 pub mod pasta;
@@ -22,10 +24,12 @@ pub mod pasta;
 #[cfg(feature = "curadoria")]
 pub mod curadoria;
 
+pub use conjunto::{Acervos, EstadoDoPacote};
 pub use erro::{ErroAcervo, Problema};
 pub use manifesto::{
     ARQUIVO_MAXIMO_BYTES, ARQUIVOS_MAXIMOS, Apoio, ArquivoDoItem, Categoria, FORMATO,
-    ITENS_MAXIMOS, Item, LICENCAS_PERMITIDAS, MANIFESTO_MAXIMO_BYTES, Manifesto, Papel,
-    Subcategoria, TETO_TOTAL_BYTES, Valores, ler_manifesto, sha256_hex, validar_manifesto,
+    GLB_OBJETO_MAXIMO_BYTES, ITENS_MAXIMOS, Item, LICENCAS_PERMITIDAS, MANIFESTO_MAXIMO_BYTES,
+    Manifesto, Papel, Subcategoria, TETO_OBJETOS_BYTES, TETO_TOTAL_BYTES, TipoDePacote, Valores,
+    ler_manifesto, sha256_hex, validar_manifesto,
 };
-pub use pasta::{Acervo, Conferencia, procurar_pasta};
+pub use pasta::{Acervo, Conferencia, procurar_pasta, procurar_pasta_do};

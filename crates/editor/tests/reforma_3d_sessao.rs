@@ -130,3 +130,115 @@ fn sem_nada_a_demolir_o_lugar_de_posicionar_reaproveita_a_cena_da_obra() {
         "sem nada a demolir, a cena para posicionar é a da obra, sem remontar"
     );
 }
+
+/// BLOQ-1 (PR 3): com "Mostrar o que será demolido" ligado, a parede a demolir (3000 x 150, com porta de 900)
+/// tem a mesma malha que a mesma parede existente. A vista 2D do corte e a fita leem essa malha: a vista sai
+/// igual à da parede existente (a espessura é 150, o vão da porta é 900), e não se grava nada diferente.
+#[test]
+fn parede_a_demolir_com_o_item_ligado_desenha_e_mede_igual_a_existente() {
+    use modelo::{
+        Abertura, Ambiente, Id, LadoReferencia, Nivel, Parede, PontoPlanta, Projeto, TipoAbertura,
+    };
+
+    fn projeto_com_parede(fase: Fase) -> (Projeto, Id<Parede>) {
+        let mut projeto = Projeto::novo("Reforma");
+        let (parede, _) = projeto
+            .transacao("Montar", |tx| {
+                let terreo = tx.inserir(Nivel {
+                    nome: "Térreo".into(),
+                    elevacao: 0.0,
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    etiquetas: vec![],
+                });
+                let sala = tx.inserir(Ambiente {
+                    codigo: 0,
+                    nome: "Sala".into(),
+                    pe_direito: 2800.0,
+                    ordem: 0,
+                    nivel: Some(terreo),
+                    etiquetas: vec![],
+                });
+                let parede = tx.inserir(Parede {
+                    ambiente: sala,
+                    nivel: None,
+                    inicio: PontoPlanta::novo(0.0, 0.0),
+                    fim: PontoPlanta::novo(3000.0, 0.0),
+                    espessura: 150.0,
+                    altura: 2600.0,
+                    lado_referencia: LadoReferencia::Centro,
+                    fase,
+                    etiquetas: vec![],
+                    material_face_esquerda: None,
+                    material_face_direita: None,
+                });
+                tx.inserir(Abertura {
+                    parede,
+                    tipo: TipoAbertura::Porta,
+                    posicao: 1000.0,
+                    largura: 900.0,
+                    altura: 2100.0,
+                    peitoril: 0.0,
+                    sentido: None,
+                    detalhe: None,
+                    fase,
+                    etiquetas: vec![],
+                });
+                Ok(parede)
+            })
+            .expect("montar");
+        (projeto, parede)
+    }
+
+    let (com_demolir, a_demolir) = projeto_com_parede(Fase::Demolir);
+    let (existente, parede) = projeto_com_parede(Fase::Existente);
+    let mut sessao_a = Sessao::com_projeto(com_demolir);
+    sessao_a.alternar_mostrar_a_demolir();
+    let mut sessao_e = Sessao::com_projeto(existente);
+
+    // A malha da parede (a vista 2D e a fita leem só ela): a mesma, ponto a ponto.
+    let achar = |cena: &vista3d::CenaVista, p: Id<Parede>| {
+        cena.objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Parede { parede: p })
+            .expect("a parede está na cena")
+            .clone()
+    };
+    let objeto_a = achar(&sessao_a.cena(), a_demolir);
+    let objeto_e = achar(&sessao_e.cena(), parede);
+    assert_eq!(objeto_a.malha.posicoes, objeto_e.malha.posicoes);
+    assert_eq!(objeto_a.malha.triangulos, objeto_e.malha.triangulos);
+    // A espessura de 150 mm (a fita de canto a canto dá 150 sobre essa malha).
+    let espessura = objeto_a.caixa.max[1] - objeto_a.caixa.min[1];
+    assert!((espessura - 150.0).abs() < 1e-9, "espessura {espessura}");
+
+    // A vista 2D do corte, com o plano a 1 m de altura, sai igual nos dois casos.
+    let mut vistas = Vec::new();
+    for sessao in [&mut sessao_a, &mut sessao_e] {
+        assert!(sessao.definir_altura_corte_3d(1000.0));
+        sessao.alternar_corte_3d();
+        let pedido = sessao
+            .preparar_vista_de_corte(100, false, "teste")
+            .expect("pedido da vista");
+        vistas.push(pedido.calcular().expect("vista do corte"));
+    }
+    // Cada entidade ganha um identificador novo a cada geração: compara-se a forma e as propriedades.
+    let sem_ids = |v: &vista_corte::VistaDeCorte| {
+        v.vista
+            .documento
+            .modelo
+            .iter()
+            .map(|e| (e.comuns.clone(), e.forma.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        !sem_ids(&vistas[1]).is_empty(),
+        "a vista da parede existente tem linhas"
+    );
+    assert_eq!(vistas[0].nome, vistas[1].nome);
+    assert_eq!(
+        sem_ids(&vistas[0]),
+        sem_ids(&vistas[1]),
+        "a vista 2D do corte sai igual"
+    );
+}

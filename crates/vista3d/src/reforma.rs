@@ -11,37 +11,16 @@ use std::collections::HashSet;
 
 use modelo::{Fase, Projeto};
 
-use crate::cena::{Aparencia, CenaVista, MalhaMundo, ReferenciaObjeto};
-use crate::matematica::{V3, cruz, escalar, normalizar, somar, subtrair};
+use crate::cena::{Aparencia, CenaVista, ReferenciaObjeto};
 
 /// Cor (RGBA) de um objeto a demolir na maquete, e cor base da aparência "A demolir" no Realista.
 const COR_A_DEMOLIR: [u8; 4] = [200, 70, 60, 255];
 
 /// Quanto a face "A demolir" sai da própria superfície, na direção da normal, em mm. Com a nova geometria
-/// no mesmo lugar, a face vermelha fica sempre por cima dela, sem piscar (item 5 da revisão do PR 3).
+/// no mesmo lugar, a face vermelha fica sempre por cima dela, sem piscar (item 5 da revisão do PR 3). É só
+/// do desenho (`ObjetoVista::afastamento_do_desenho_mm`): a malha fica exata, e a medida e o corte 2D dão a
+/// espessura real (BLOQ-1 da revisão do PR 3).
 const AFASTAMENTO_A_DEMOLIR_MM: f64 = 2.0;
-
-/// Afasta cada triângulo da malha `mm` na direção da própria normal. Os vértices são soldados (um canto
-/// é compartilhado por triângulos de normais diferentes), então cada triângulo ganha os seus três cantos
-/// no fim da lista de posições. Os vértices antigos ficam, porque as arestas apontam para eles. Triângulo
-/// degenerado não sai do lugar.
-fn afastar_na_normal(malha: &mut MalhaMundo, mm: f64) {
-    let base = malha.posicoes.len();
-    let mut novas: Vec<V3> = Vec::with_capacity(malha.triangulos.len() * 3);
-    let mut triangulos: Vec<[u32; 3]> = Vec::with_capacity(malha.triangulos.len());
-    for t in &malha.triangulos {
-        let a = malha.posicoes[t[0] as usize];
-        let b = malha.posicoes[t[1] as usize];
-        let c = malha.posicoes[t[2] as usize];
-        let normal = normalizar(cruz(subtrair(b, a), subtrair(c, a)));
-        let d = escalar(normal, mm);
-        let i = (base + novas.len()) as u32;
-        novas.extend([somar(a, d), somar(b, d), somar(c, d)]);
-        triangulos.push([i, i + 1, i + 2]);
-    }
-    malha.posicoes.extend(novas);
-    malha.triangulos = triangulos;
-}
 
 /// A fase do objeto do projeto que `referencia` cita. `None` para o que não tem fase (chapas, móveis,
 /// decorações, bancadas) e para o que já não existe no projeto.
@@ -119,7 +98,11 @@ pub fn aplicar_fase_da_reforma(cena: &mut CenaVista, projeto: &Projeto, mostrar_
         .iter_mut()
         .filter(|o| a_demolir.contains(&o.id))
     {
-        afastar_na_normal(&mut o.malha, AFASTAMENTO_A_DEMOLIR_MM);
+        o.afastamento_do_desenho_mm = AFASTAMENTO_A_DEMOLIR_MM;
+        // Uma malha-base na GPU (instanciada) não leva o afastamento: o objeto volta para os blocos diretos, que
+        // o levam. Hoje a obra não tem objeto a demolir instanciado (só decoração é), mas o afastamento não pode
+        // ficar de fora.
+        o.instancia = None;
         let n = o.malha.triangulos.len();
         o.malha.cores = vec![COR_A_DEMOLIR; n];
         o.malha.aparencias = vec![aparencia; n];

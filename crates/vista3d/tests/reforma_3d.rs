@@ -174,12 +174,14 @@ fn a_fase_vem_do_projeto_e_so_os_objetos_de_obra_tem() {
     assert!(projeto_tem_a_demolir(&o.projeto));
 }
 
-/// Item 5 da revisão do PR 3: com a nova geometria no mesmo lugar, cada triângulo "A demolir" fica 2 mm à
-/// frente da face nova, na direção da própria normal (sem isso, as duas faces são coplanares e piscam).
+/// Item 5 da revisão do PR 3 (corrigido no BLOQ-1): com a nova geometria no mesmo lugar, cada triângulo
+/// "A demolir" fica 2 mm à frente da face nova, na direção da própria normal, **nos vértices montados para a
+/// GPU**. A malha continua exata (a medida, a vista 2D do corte e a fita leem a malha e dão 150 na espessura).
 /// As duas paredes têm a mesma geometria, então a triangulação é a mesma e os triângulos se pareiam.
 #[test]
 fn face_a_demolir_fica_a_frente_da_nova_com_a_mesma_geometria() {
-    use vista3d::matematica::{cruz, dot, normalizar, subtrair};
+    use vista3d::matematica::{dot, normalizar, subtrair};
+    use vista3d::montagem::{Vertice, montar_vertices};
 
     let mut projeto = Projeto::novo("Reforma");
     let ((demolir, nova), _) = projeto
@@ -229,31 +231,128 @@ fn face_a_demolir_fica_a_frente_da_nova_com_a_mesma_geometria() {
     let vermelha = achar(demolir);
     let nova_obj = achar(nova);
     assert_eq!(
-        vermelha.malha.triangulos.len(),
-        nova_obj.malha.triangulos.len(),
+        vermelha.malha.triangulos, nova_obj.malha.triangulos,
         "a mesma geometria tem a mesma triangulação"
     );
+    // A malha é a exata: a medida, a vista 2D do corte e a fita leem só ela (BLOQ-1).
+    assert_eq!(
+        vermelha.malha.posicoes, nova_obj.malha.posicoes,
+        "a malha da parede a demolir é a da existente"
+    );
+    assert_eq!(vermelha.afastamento_do_desenho_mm, 2.0);
+    assert_eq!(nova_obj.afastamento_do_desenho_mm, 0.0);
+
+    // Os vértices montados (a GPU e o Realista) saem 2 mm à frente, na direção da normal do triângulo.
+    let vertices = montar_vertices(&cena, [0.0; 3]);
+    let de =
+        |id: u32| -> Vec<Vertice> { vertices.iter().filter(|v| v.id == id).copied().collect() };
+    let (vs_vermelha, vs_nova) = (de(vermelha.id), de(nova_obj.id));
+    assert_eq!(vs_vermelha.len(), 3 * vermelha.malha.triangulos.len());
+    assert_eq!(vs_nova.len(), vs_vermelha.len());
     let mut conferidos = 0;
-    for (t_v, t_n) in vermelha
-        .malha
-        .triangulos
-        .iter()
-        .zip(&nova_obj.malha.triangulos)
-    {
-        let pv = t_v.map(|i| vermelha.malha.posicoes[i as usize]);
-        let pn = t_n.map(|i| nova_obj.malha.posicoes[i as usize]);
-        let normal = normalizar(cruz(subtrair(pn[1], pn[0]), subtrair(pn[2], pn[0])));
+    for (pv, pn) in vs_vermelha.chunks(3).zip(vs_nova.chunks(3)) {
+        let normal = normalizar([
+            pn[0].normal[0] as f64,
+            pn[0].normal[1] as f64,
+            pn[0].normal[2] as f64,
+        ]);
         if dot(normal, normal) < 0.5 {
             continue;
         }
         conferidos += 1;
         for k in 0..3 {
-            let folga = dot(subtrair(pv[k], pn[k]), normal);
+            let a = pv[k].posicao.map(f64::from);
+            let b = pn[k].posicao.map(f64::from);
+            let folga = dot(subtrair(a, b), normal);
             assert!(
-                (folga - 2.0).abs() < 1e-6,
+                (folga - 2.0).abs() < 1e-3,
                 "o canto {k} do triângulo vermelho está {folga} mm à frente da face nova (esperado 2)"
+            );
+            // E sai só na direção da normal (não de lado).
+            let lado = subtrair(
+                subtrair(a, b),
+                [normal[0] * 2.0, normal[1] * 2.0, normal[2] * 2.0],
+            );
+            assert!(
+                dot(lado, lado).sqrt() < 1e-3,
+                "o afastamento não é na normal: sobra {lado:?}"
             );
         }
     }
     assert!(conferidos > 0, "nenhum triângulo foi conferido");
+}
+
+/// Sem afastamento, os vértices montados saem bit a bit iguais à posição da malha, relativa à origem (a
+/// mudança do afastamento não mexe no que já era).
+#[test]
+fn sem_afastamento_os_vertices_montados_sao_a_posicao_da_malha_bit_a_bit() {
+    use vista3d::matematica::relativo_f32;
+    use vista3d::montagem::montar_vertices;
+
+    let o = obra(false);
+    let cena = CenaVista::montar(&o.projeto, &CenasImportadas::new());
+    let origem = [1234.5, -678.25, 9.0];
+    let vertices = montar_vertices(&cena, origem);
+    let mut k = 0;
+    for obj in &cena.objetos {
+        assert_eq!(obj.afastamento_do_desenho_mm, 0.0);
+        for t in &obj.malha.triangulos {
+            for canto in t {
+                let esperado = relativo_f32(obj.malha.posicoes[*canto as usize], origem);
+                let v = vertices[k];
+                assert_eq!(v.id, obj.id);
+                assert_eq!(
+                    v.posicao.map(f32::to_bits),
+                    esperado.map(f32::to_bits),
+                    "vértice {k} de {}",
+                    obj.nome
+                );
+                k += 1;
+            }
+        }
+    }
+    assert_eq!(k, vertices.len());
+}
+
+/// A cópia da cena para a BVH da luz indireta (ver `cena_do_desenho`) tem, para a parede a demolir, os mesmos
+/// cantos que a rasterização monta: a luz indireta e o desenho veem a mesma superfície. Quem não tem
+/// afastamento fica como está (a cópia nem existe).
+#[test]
+fn a_copia_para_a_bvh_tem_a_mesma_superficie_que_o_desenho() {
+    use vista3d::montagem::{cena_do_desenho, montar_vertices};
+
+    let o = obra(true);
+    let mut cena = CenaVista::montar(&o.projeto, &CenasImportadas::new());
+    aplicar_fase_da_reforma(&mut cena, &o.projeto, true);
+    let copia = cena_do_desenho(&cena).expect("há uma parede com afastamento");
+    assert_eq!(copia.objetos.len(), cena.objetos.len());
+
+    let vertices = montar_vertices(&cena, [0.0; 3]);
+    for (obj, copiado) in cena.objetos.iter().zip(&copia.objetos) {
+        assert_eq!(obj.id, copiado.id);
+        assert_eq!(obj.malha.triangulos.len(), copiado.malha.triangulos.len());
+        let da_malha: Vec<[f32; 3]> = vertices
+            .iter()
+            .filter(|v| v.id == obj.id)
+            .map(|v| v.posicao)
+            .collect();
+        let da_copia: Vec<[f32; 3]> = copiado
+            .malha
+            .triangulos
+            .iter()
+            .flat_map(|t| t.map(|i| copiado.malha.posicoes[i as usize].map(|x| x as f32)))
+            .collect();
+        assert_eq!(da_malha.len(), da_copia.len());
+        for (a, b) in da_malha.iter().zip(&da_copia) {
+            for c in 0..3 {
+                assert!((a[c] - b[c]).abs() < 1e-3, "{a:?} != {b:?}");
+            }
+        }
+    }
+
+    let sem = CenaVista::montar(&o.projeto, &CenasImportadas::new());
+    assert!(
+        cena_do_desenho(&sem).is_none(),
+        "sem afastamento, não há cópia"
+    );
 }

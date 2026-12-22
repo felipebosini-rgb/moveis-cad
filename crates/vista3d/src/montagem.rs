@@ -9,7 +9,7 @@ use std::ops::Range;
 use modelo::Transformacao;
 
 use crate::cena::{CenaVista, MalhaMundo, ObjetoVista};
-use crate::matematica::{V3, distancia, relativo_f32};
+use crate::matematica::{V3, distancia, escalar, relativo_f32, somar};
 use crate::simplificacao::NiveisDaCena;
 
 /// Vértice de triângulo: posição relativa, normal da face, cor RGBA (sRGB, 0..255) e id.
@@ -177,7 +177,7 @@ pub fn para_cada_vertice_direto_do_intervalo(
         let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
         for k in o.malha.triangulos[i] {
             f(Vertice {
-                posicao: relativo_f32(o.malha.posicoes[k as usize], origem),
+                posicao: relativo_f32(posicao_do_canto_no_desenho(o, i, k), origem),
                 normal,
                 cor: o.malha.cores[i],
                 id: o.id,
@@ -224,13 +224,75 @@ pub fn para_cada_vertice_do_intervalo(
         let normal = [n[0] as f32, n[1] as f32, n[2] as f32];
         for k in o.malha.triangulos[i] {
             f(Vertice {
-                posicao: relativo_f32(o.malha.posicoes[k as usize], origem),
+                posicao: relativo_f32(posicao_do_canto_no_desenho(o, i, k), origem),
                 normal,
                 cor: o.malha.cores[i],
                 id: o.id,
             });
         }
     });
+}
+
+/// O canto `k` do triângulo `i` do objeto, em mm no mundo, já com o afastamento do desenho
+/// ([`ObjetoVista::afastamento_do_desenho_mm`]) na direção da normal do triângulo. É o único ponto que monta
+/// a posição de vértice para a GPU a partir da malha: com afastamento 0 devolve a posição da malha, sem conta
+/// nenhuma (os bytes saem iguais aos de antes).
+pub fn posicao_do_canto_no_desenho(o: &ObjetoVista, i: usize, k: u32) -> V3 {
+    let p = o.malha.posicoes[k as usize];
+    if o.afastamento_do_desenho_mm == 0.0 {
+        return p;
+    }
+    let normal = o.malha.normal_do_triangulo(i);
+    somar(p, escalar(normal, o.afastamento_do_desenho_mm))
+}
+
+/// A cena como a BVH da luz indireta a enxerga: a mesma superfície que a rasterização monta. Cada objeto com
+/// afastamento do desenho ganha uma malha nova, com três cantos por triângulo, já afastados por
+/// [`posicao_do_canto_no_desenho`] (o mesmo ajudante dos vértices). Os demais objetos ficam como estão. Sem
+/// nenhum afastamento, devolve `None` (a cena serve como está). Só para a BVH: as arestas não são copiadas
+/// (a BVH não as lê) e a caixa é refeita.
+pub fn cena_do_desenho(cena: &CenaVista) -> Option<CenaVista> {
+    if cena
+        .objetos
+        .iter()
+        .all(|o| o.afastamento_do_desenho_mm == 0.0)
+    {
+        return None;
+    }
+    let objetos = cena
+        .objetos
+        .iter()
+        .map(|o| {
+            if o.afastamento_do_desenho_mm == 0.0 {
+                return o.clone();
+            }
+            let n = o.malha.triangulos.len();
+            let mut posicoes = Vec::with_capacity(3 * n);
+            let mut triangulos = Vec::with_capacity(n);
+            for i in 0..n {
+                let base = posicoes.len() as u32;
+                for k in o.malha.triangulos[i] {
+                    posicoes.push(posicao_do_canto_no_desenho(o, i, k));
+                }
+                triangulos.push([base, base + 1, base + 2]);
+            }
+            let mut copia = o.clone();
+            copia.malha.posicoes = posicoes;
+            copia.malha.triangulos = triangulos;
+            copia.malha.arestas = Vec::new();
+            // A cópia já leva o afastamento na malha: quem a ler não o aplica de novo.
+            copia.afastamento_do_desenho_mm = 0.0;
+            copia.caixa = copia.malha.caixa();
+            copia
+        })
+        .collect();
+    Some(CenaVista {
+        objetos,
+        aparencias: cena.aparencias.clone(),
+        texturas: cena.texturas.clone(),
+        dimensoes_dos_grupos: cena.dimensoes_dos_grupos.clone(),
+        malhas_base: cena.malhas_base.clone(),
+    })
 }
 
 /// Triângulos da cena inteira, relativos a `origem` (o renderizador monta bloco a bloco, com

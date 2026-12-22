@@ -219,6 +219,7 @@ pub fn ajustar_ao_teto_de_triangulos(
             dimensoes_mm: o.dimensoes_mm,
             portadora: o.portadora,
             instancia: if fora.contains(&i) { None } else { o.instancia },
+            afastamento_do_desenho_mm: o.afastamento_do_desenho_mm,
         })
         .collect();
     let ajustada = CenaVista {

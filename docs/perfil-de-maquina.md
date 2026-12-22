@@ -188,6 +188,9 @@ Regras de geometria que a trajetória aplica:
 - Furo maior que a fresa (hélice): a fresa desce pela rampa com o avanço de entrada; a volta de fora
   segue o `sentido` do cadastro; os círculos internos são voltas planas no avanço de corte; no fundo a
   rampa é refeita. O furo nunca desce reto em material cheio (B1).
+- Furo até 0,1 mm maior que a fresa (`FOLGA_DO_FURO_DE_FRESA_UM`, 100 µm): é feito como furo do
+  diâmetro da fresa, em mergulho, sem hélice (R9). Por isso ele sai até 0,1 mm menor no diâmetro: um
+  furo de 12,1 com fresa de 12 sai com 12. Acima de 0,1 mm, a hélice (12,5 segue em hélice).
 - Varredura entre braços: um braço longe é alcançado com a fresa na altura segura, e a volta reentra
   descendo pela rampa sobre ela (a rampa não cabe numa volta: o começo é repetido no fundo). O braço
   perto (até dois passos) segue no nível de corte. Nunca há mergulho reto em material cheio (I5).
@@ -199,8 +202,10 @@ Regras de geometria que a trajetória aplica:
   bissetriz até tocar o vértice do desenho e volta. O alívio só vai ao vértice que é vértice real do
   desenho (tolerância de 5 µm); um canto sem vértice real (chanfro ou arredondado menor que a fresa) não
   é aliviado, e o resíduo que fica nele não é recusado pela conta de abertura. Esse resíduo é o raio da
-  própria fresa: aceito, e não vira `FB021` (o alívio só abre canto vivo do desenho). O valor do perfil só
-  liga ou desliga; a fresa é a do cadastro. Diferença para o DXF: o DXF desenha um círculo do diâmetro da fresa em cada canto interno
+  própria fresa: aceito, e não vira `FB021` (o alívio só abre canto vivo do desenho). Canto com ângulo
+  interno abaixo de 60 graus (`ANGULO_MINIMO_DO_ALIVIO_GRAUS`) não recebe alívio: a volta da fresa até o
+  vértice comeria a parede; 60 graus exatos alivia (R8). Isso vale só para a trajetória; o alívio do DXF
+  não muda. O valor do perfil só liga ou desliga; a fresa é a do cadastro. Diferença para o DXF: o DXF desenha um círculo do diâmetro da fresa em cada canto interno
   de rebaixo, recorte e rasgo (fora o canto sobre o contorno e o reentrante em L). A trajetória corta de
   fato esse canto com a fresa, e também alivia o canto reentrante do contorno (o entalhe na borda).
 - Furos da mesma ferramenta: vizinho mais próximo, partindo do canto do zero da chapa; empate de

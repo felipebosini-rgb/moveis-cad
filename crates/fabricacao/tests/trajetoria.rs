@@ -153,6 +153,61 @@ fn furo_passante_desce_a_espessura_mais_o_passar() {
 }
 
 #[test]
+fn furo_ate_0_1_mm_maior_que_a_fresa_mergulha_sem_helice() {
+    // R9: com fresa de 12, furo de 12,002 e de 12,1 é o furo do diâmetro da fresa, em mergulho
+    // (3 passadas de 5 mm: rápido, 3 cortes e 3 subidas), sem hélice. Sai até 0,1 mm menor.
+    for diametro in [12.002, 12.1] {
+        let projeto = projeto_de_uma_peca(
+            vec![furo(60.0, 60.0, diametro, 12.0, false)],
+            200.0,
+            150.0,
+            18.0,
+        );
+        let t = trajetoria(&projeto);
+        assert!(erros(&t).is_empty(), "{diametro}: {:?}", t.verificacoes);
+        let op = furos(&t)[0];
+        assert_eq!(
+            op.ferramenta, 4,
+            "{diametro}: a fresa de 12 mm é a posição 4"
+        );
+        assert!(
+            !op.movimentos
+                .iter()
+                .any(|m| matches!(m, Movimento::Arco { .. })),
+            "{diametro}: não deve haver hélice"
+        );
+        assert_eq!(op.movimentos.len(), 7, "{diametro}: poucos movimentos");
+        assert_eq!(fundo_da_operacao(op), um(-12.0));
+        let (g, c) = simular(op, 12.0, 30.0);
+        let falta = g.faltou(|x, y| dist((x, y), c) <= 5_500.0, um(-12.0), um(0.5));
+        assert!(falta.is_empty(), "{diametro}: não saiu o furo: {falta:?}");
+        let fora = g.cortes_fora_do_permitido(|x, y| dist((x, y), c) <= 6_250.0);
+        assert!(fora.is_empty(), "{diametro}: cortou fora do furo: {fora:?}");
+    }
+}
+
+#[test]
+fn furo_de_12_5_com_fresa_de_12_segue_em_helice() {
+    // R9: acima de 0,1 mm de folga o furo continua em hélice.
+    let projeto = projeto_de_uma_peca(
+        vec![furo(60.0, 60.0, 12.5, 12.0, false)],
+        200.0,
+        150.0,
+        18.0,
+    );
+    let t = trajetoria(&projeto);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    let op = furos(&t)[0];
+    assert_eq!(op.ferramenta, 4);
+    assert!(
+        op.movimentos
+            .iter()
+            .any(|m| matches!(m, Movimento::Arco { .. })),
+        "12,5 com fresa de 12 deve ter hélice"
+    );
+}
+
+#[test]
 fn furo_maior_que_a_fresa_sai_em_helice_ate_o_diametro_pedido() {
     // 35 mm sem broca: a fresa de 12 mm (uso furo) anda em círculos dentro do furo.
     let projeto = projeto_de_uma_peca(

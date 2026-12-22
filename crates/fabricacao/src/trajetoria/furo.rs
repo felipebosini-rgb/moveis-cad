@@ -4,10 +4,18 @@
 //! Escolha da ferramenta, nesta ordem: a primeira broca do cadastro com o diâmetro exato e
 //! comprimento útil para a profundidade; senão a primeira fresa com uso `Furo`, diâmetro menor ou
 //! igual ao do furo e comprimento para a profundidade. Sem nenhuma, `FB020`.
+//!
+//! Furo até `FOLGA_DO_FURO_DE_FRESA_UM` maior que a fresa é feito como furo do diâmetro dela, em
+//! mergulho, sem hélice. Ele sai até essa folga menor no diâmetro (fresa de 12 faz 12 para um furo
+//! de 12,1). Decisão registrada na segunda revisão (R9).
 
 use super::contorno;
 use super::{Ctx, ErroTrajetoria, Movimento, Operacao, P, TipoDeOperacao};
 use crate::maquina::{Ferramenta, SentidoDoCorte, TipoFerramenta, UsoDaFresa};
+
+/// Folga (µm) até a qual um furo maior que a fresa é feito como furo do diâmetro dela, em mergulho:
+/// 0,1 mm. O furo sai até essa folga menor no diâmetro. Acima dela, a fresa faz hélice.
+const FOLGA_DO_FURO_DE_FRESA_UM: i64 = 100;
 
 /// Operação de um furo de `diametro` e `profundidade` (micrômetros) no centro `centro` da chapa.
 pub(crate) fn operacao(
@@ -28,13 +36,13 @@ pub(crate) fn operacao(
             ),
         }
     })?;
-    let movimentos = if ferramenta.tipo == TipoFerramenta::Broca
-        || i64::from(ferramenta.diametro.um()) == diametro
-    {
-        mergulho(ctx, centro, profundidade, ferramenta)
-    } else {
-        helice(ctx, centro, diametro, profundidade, ferramenta, peca)?
-    };
+    let folga = diametro - i64::from(ferramenta.diametro.um());
+    let movimentos =
+        if ferramenta.tipo == TipoFerramenta::Broca || folga <= FOLGA_DO_FURO_DE_FRESA_UM {
+            mergulho(ctx, centro, profundidade, ferramenta)
+        } else {
+            helice(ctx, centro, diametro, profundidade, ferramenta, peca)?
+        };
     Ok(Operacao {
         tipo: TipoDeOperacao::Furo,
         ferramenta: ferramenta.posicao,

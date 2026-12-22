@@ -279,6 +279,11 @@ fn unitario((x, y): Ponto) -> Option<Ponto> {
 /// Distância (mm) para dizer que o vértice do alívio é um vértice real do desenho (5 µm).
 const TOLERANCIA_DO_VERTICE_MM: f64 = 0.005;
 
+/// Menor ângulo interno (graus) de canto que recebe alívio. Abaixo disso a volta da fresa até o
+/// vértice comeria a parede: num V de 40 graus com fresa de 6 mm a volta leva 2,45 mm de cada lado
+/// do canto. Exatamente 60 graus alivia. Só afeta a trajetória; o alívio do DXF não muda.
+pub(crate) const ANGULO_MINIMO_DO_ALIVIO_GRAUS: f64 = 60.0;
+
 /// Alívio de canto: em cada canto vivo do caminho (dois retos seguidos que se desviam), que a fresa
 /// redonda não alcança, a fresa vai pela bissetriz até tocar o vértice do desenho e volta. `distancia`
 /// (mm) é a da parede ao caminho, e `raio` o da fresa: o vértice fica a `distancia / cos(φ/2)` do
@@ -315,6 +320,11 @@ pub(crate) fn com_alivio_de_canto(laco: &Laco, distancia: f64, raio: f64, reais:
             continue;
         };
         if phi < 1e-6 {
+            continue;
+        }
+        // Ângulo interno do canto é π - φ. Abaixo do mínimo não há alívio (60 exatos alivia).
+        let angulo_interno = std::f64::consts::PI - phi;
+        if angulo_interno < ANGULO_MINIMO_DO_ALIVIO_GRAUS.to_radians() - 1e-9 {
             continue;
         }
         // O vértice do desenho fica do lado de fora da curva: `u1 - u2` aponta para ele.
@@ -779,5 +789,38 @@ mod testes {
         assert!(z.windows(2).all(|w| w[1] <= w[0]), "o z nunca sobe: {z:?}");
         let (ix, iy) = laco.inicio();
         assert!(perto(fim.0, ix) && perto(fim.1, iy));
+    }
+
+    #[test]
+    fn alivio_nao_mexe_no_canto_de_menos_de_60_graus_e_alivia_o_de_60() {
+        // R8: canto de ângulo interno abaixo de 60 graus não recebe alívio. A volta da fresa até o
+        // vértice comeria a parede (um V de 20 por 60 com fresa de 6 comia 2,45 mm de cada lado). O de
+        // 60 graus exatos recebe. Mede-se no ápice de um triângulo: alívio ali = um trecho a mais.
+        let raio = 3.0;
+        for (angulo, aliviado) in [(40.0_f64, false), (60.0, true)] {
+            let m = (angulo / 2.0).to_radians();
+            let l = 100.0;
+            let triangulo = vec![
+                (0.0, 0.0),
+                (l * m.cos(), l * m.sin()),
+                (l * m.cos(), -l * m.sin()),
+            ];
+            let caminho = caminho_de_offset(&poligono(&triangulo), raio, false)
+                .expect("o caminho do triângulo");
+            let apice = (raio / m.sin(), 0.0);
+            let com = com_alivio_de_canto(&caminho, raio, raio, &triangulo);
+            let no_apice = com
+                .trechos
+                .iter()
+                .filter(|t| {
+                    matches!(t, Trecho::Reta { a, .. } if (a.0 - apice.0).hypot(a.1 - apice.1) < 1e-6)
+                })
+                .count();
+            assert_eq!(
+                no_apice,
+                if aliviado { 2 } else { 1 },
+                "canto de {angulo} graus"
+            );
+        }
     }
 }

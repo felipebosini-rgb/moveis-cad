@@ -76,9 +76,19 @@ def lista_do_programa(sem=()):
     return "\n".join(linhas)
 
 
+# O que o avisos-fixos.txt cita, nos testes de copyright genérico.
+CITADAS_EXEMPLO = {
+    "libm": {"0.2.16"},
+    "taffy": {"0.15.1"},
+    "dpi": {"0.1.2"},
+    "i_key_sort": {"0.10.3", "0.12.0"},
+}
+
+
 def bloco_licenca(nome_licenca, bibliotecas, texto="Permissão de uso."):
-    """Um bloco do cargo-about: título, lista de bibliotecas e o texto da licença."""
-    lista = "\n".join(f"- {nome} 1.0.0" for nome in bibliotecas)
+    """Um bloco do cargo-about: título, lista de bibliotecas e o texto da licença. Cada item da lista
+    é "nome versão" (ex.: "libm 0.2.16")."""
+    lista = "\n".join(f"- {item}" for item in bibliotecas)
     return (
         "=" * 80
         + f"\nLicença: {nome_licenca}\n\nBibliotecas que usam esta licença:\n{lista}\n\n"
@@ -102,35 +112,58 @@ class TestMontagem(unittest.TestCase):
 
 class TestCopyrightGenerico(unittest.TestCase):
     def test_bloco_de_biblioteca_coberta_leva_a_linha_de_aviso_fixo(self):
-        bloco = bloco_licenca("MIT License (MIT)", ["libm", "taffy"], f"MIT\n\n{gerar.COPYRIGHT_VAZIO}")
-        saida = gerar.conferir_copyright_generico(bloco, "Bibliotecas do programa")
+        bloco = bloco_licenca(
+            "MIT License (MIT)", ["libm 0.2.16", "taffy 0.15.1"], f"MIT\n\n{gerar.COPYRIGHT_VAZIO}"
+        )
+        saida = gerar.conferir_copyright_generico(bloco, "Bibliotecas do programa", CITADAS_EXEMPLO)
         self.assertIn(gerar.COPYRIGHT_VAZIO, saida)
         self.assertIn(gerar.LINHA_DE_AVISO_FIXO, saida)
         self.assertLess(saida.index("Texto da licença:"), saida.index(gerar.LINHA_DE_AVISO_FIXO))
 
     def test_falha_quando_biblioteca_fora_da_lista_tem_copyright_generico(self):
-        bloco = bloco_licenca("MIT License (MIT)", ["libm", "biblioteca-nova"], gerar.COPYRIGHT_VAZIO)
+        bloco = bloco_licenca(
+            "MIT License (MIT)", ["libm 0.2.16", "biblioteca-nova 1.0.0"], gerar.COPYRIGHT_VAZIO
+        )
         with self.assertRaises(gerar.ErroDeLicencas) as contexto:
-            gerar.conferir_copyright_generico(bloco, "Bibliotecas do instalador")
+            gerar.conferir_copyright_generico(bloco, "Bibliotecas do instalador", CITADAS_EXEMPLO)
         self.assertIn("biblioteca-nova", str(contexto.exception))
         self.assertIn("Bibliotecas do instalador", str(contexto.exception))
 
     def test_falha_quando_o_marcador_de_ano_aparece_sem_lista_de_nomes(self):
         bloco = "=" * 80 + "\nLicença: MIT\n\nTexto da licença:\n\n<year>\n"
         with self.assertRaises(gerar.ErroDeLicencas):
-            gerar.conferir_copyright_generico(bloco, "Bibliotecas do programa")
+            gerar.conferir_copyright_generico(bloco, "Bibliotecas do programa", CITADAS_EXEMPLO)
 
     def test_bloco_com_copyright_do_autor_passa_sem_mudanca(self):
-        bloco = bloco_licenca("MIT License (MIT)", ["ufbx"], "Copyright (c) 2023 Bruce Mitchener")
-        self.assertEqual(gerar.conferir_copyright_generico(bloco, "Bibliotecas do programa"), bloco)
+        bloco = bloco_licenca("MIT License (MIT)", ["ufbx 1.0.0"], "Copyright (c) 2023 Bruce Mitchener")
+        self.assertEqual(
+            gerar.conferir_copyright_generico(bloco, "Bibliotecas do programa", CITADAS_EXEMPLO), bloco
+        )
 
     def test_divide_os_blocos_pela_linha_de_licenca(self):
-        texto = bloco_licenca("MIT License (MIT)", ["libm"], gerar.COPYRIGHT_VAZIO) + bloco_licenca(
-            "Apache License 2.0 (Apache-2.0)", ["serde_json"], "Apache"
+        texto = bloco_licenca("MIT License (MIT)", ["libm 0.2.16"], gerar.COPYRIGHT_VAZIO) + bloco_licenca(
+            "Apache License 2.0 (Apache-2.0)", ["serde_json 1.0.0"], "Apache"
         )
-        saida = gerar.conferir_copyright_generico(texto, "Bibliotecas do programa")
+        saida = gerar.conferir_copyright_generico(texto, "Bibliotecas do programa", CITADAS_EXEMPLO)
         self.assertEqual(saida.count(gerar.LINHA_DE_AVISO_FIXO), 1)
         self.assertIn("Licença: Apache License 2.0", saida)
+
+    def test_segunda_versao_de_biblioteca_coberta_falha_e_diz_qual(self):
+        # libm 0.2.16 é a citada; a 0.3.0 entra junto com o copyright genérico, e o aviso não existe.
+        texto = bloco_licenca("MIT License (MIT)", ["libm 0.2.16"], gerar.COPYRIGHT_VAZIO) + bloco_licenca(
+            "MIT License (MIT)", ["libm 0.3.0"], gerar.COPYRIGHT_VAZIO
+        )
+        with self.assertRaises(gerar.ErroDeLicencas) as contexto:
+            gerar.conferir_copyright_generico(texto, "Bibliotecas do programa", CITADAS_EXEMPLO)
+        self.assertIn("libm 0.3.0", str(contexto.exception))
+        self.assertNotIn("libm 0.2.16", str(contexto.exception))
+
+    def test_falha_quando_o_bloco_de_biblioteca_coberta_perde_o_copyright(self):
+        bloco = bloco_licenca("MIT License (MIT)", ["libm 0.2.16"], "Permissão, sem nome de autor.")
+        with self.assertRaises(gerar.ErroDeLicencas) as contexto:
+            gerar.conferir_copyright_generico(bloco, "Bibliotecas do programa", CITADAS_EXEMPLO)
+        self.assertIn("libm", str(contexto.exception))
+        self.assertIn("Copyright", str(contexto.exception))
 
 
 class TestBibliotecasDoPrograma(unittest.TestCase):
@@ -152,6 +185,18 @@ class TestBibliotecasDoPrograma(unittest.TestCase):
 class TestNomesNoArquivo(unittest.TestCase):
     def test_passa_quando_todos_os_textos_fixos_estao_no_arquivo(self):
         gerar.conferir_nomes_no_arquivo(" ".join(gerar.NOMES_NO_ARQUIVO))
+
+    def test_falha_quando_falta_o_autor_do_neuquant_e_diz_qual(self):
+        texto = " ".join(n for n in gerar.NOMES_NO_ARQUIVO if n != "Anthony Dekker")
+        with self.assertRaises(gerar.ErroDeLicencas) as contexto:
+            gerar.conferir_nomes_no_arquivo(texto)
+        self.assertIn("Anthony Dekker", str(contexto.exception))
+
+    def test_falha_quando_falta_o_w3c_e_diz_qual(self):
+        texto = " ".join(n for n in gerar.NOMES_NO_ARQUIVO if n != "W3C")
+        with self.assertRaises(gerar.ErroDeLicencas) as contexto:
+            gerar.conferir_nomes_no_arquivo(texto)
+        self.assertIn("W3C", str(contexto.exception))
 
     def test_falha_quando_falta_a_licenca_da_fonte_e_diz_qual(self):
         texto = " ".join(n for n in gerar.NOMES_NO_ARQUIVO if n != "SIL OPEN FONT LICENSE")
@@ -175,6 +220,27 @@ class TestVersoes(unittest.TestCase):
         avisos, lock = conjunto_de_versoes()
         self.assertIn("Slint", lock)
         gerar.conferir_versoes(avisos, lock)
+
+    def test_aviso_com_Slint_em_maiuscula_confere_com_o_lock(self):
+        avisos, lock = conjunto_de_versoes()
+        avisos = avisos.replace("slint 1.2.3", "Slint 1.2.3")
+        self.assertIn("Slint 1.2.3", avisos)
+        gerar.conferir_versoes(avisos, lock)
+
+    def test_falha_quando_o_slint_em_maiuscula_diverge_do_lock(self):
+        avisos, lock = conjunto_de_versoes({"slint": "1.20.0"})
+        avisos = avisos.replace("slint 1.2.3", "Slint 1.2.3")
+        with self.assertRaises(gerar.ErroDeLicencas) as contexto:
+            gerar.conferir_versoes(avisos, lock)
+        self.assertIn("slint 1.2.3", str(contexto.exception))
+
+    def test_color_quant_entra_na_conferencia_de_versoes(self):
+        self.assertIn("color_quant", gerar.BIBLIOTECAS_COM_VERSAO_CITADA)
+        avisos, lock = conjunto_de_versoes()
+        sem_color_quant = avisos.replace("Biblioteca color_quant 1.2.3 (exemplo).", "")
+        with self.assertRaises(gerar.ErroDeLicencas) as contexto:
+            gerar.conferir_versoes(sem_color_quant, lock)
+        self.assertIn("color_quant", str(contexto.exception))
 
     def test_falha_quando_a_versao_diverge_do_lock(self):
         avisos, lock = conjunto_de_versoes({"acadrust": "0.7.0"})
@@ -256,12 +322,39 @@ class TestComandos(unittest.TestCase):
             with mock.patch.dict(os.environ, {"CARGO": str(caminho)}):
                 self.assertEqual(gerar.comando_cargo(), [str(caminho)])
 
+    def test_rustc_sem_variavel_usa_o_toolchain_do_cargo(self):
+        with mock.patch.dict(os.environ, {"CARGO": "cargo +1.97"}):
+            os.environ.pop("RUSTC", None)
+            self.assertEqual(gerar.comando_rustc(), ["rustc", "+1.97"])
+
+    def test_rustc_com_variavel_vence_o_toolchain_do_cargo(self):
+        with mock.patch.dict(os.environ, {"CARGO": "cargo +1.97", "RUSTC": "rustc +1.96"}):
+            self.assertEqual(gerar.comando_rustc(), ["rustc", "+1.96"])
+
+    def test_rustc_sem_toolchain_no_cargo_usa_rustc_puro(self):
+        with mock.patch.dict(os.environ, {"CARGO": "cargo"}):
+            os.environ.pop("RUSTC", None)
+            self.assertEqual(gerar.comando_rustc(), ["rustc"])
+
     def test_sem_variavel_usa_o_padrao(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("CARGO", None)
             self.assertEqual(gerar.comando_cargo(), ["cargo"])
             os.environ.pop("RUSTC", None)
             self.assertEqual(gerar.comando_rustc(), ["rustc"])
+
+
+class TestAmbienteDoCargo(unittest.TestCase):
+    def test_rustc_com_toolchain_sai_do_ambiente(self):
+        with mock.patch.dict(os.environ, {"RUSTC": "rustc +1.97"}):
+            self.assertNotIn("RUSTC", gerar.ambiente_do_cargo())
+
+    def test_rustc_que_e_arquivo_fica_no_ambiente(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            caminho = str(Path(pasta) / "rustc.exe")
+            Path(caminho).write_bytes(b"")
+            with mock.patch.dict(os.environ, {"RUSTC": caminho}):
+                self.assertEqual(gerar.ambiente_do_cargo().get("RUSTC"), caminho)
 
 
 class TestArquivos(unittest.TestCase):
@@ -309,7 +402,7 @@ if args[:2] == ["about", "generate"]:
         nomes = [n for n in nomes if n != "acadrust"]
     texto = "Resumo por licença:\n\n================\nLicença: Apache License 2.0 (Apache-2.0)\n\n"
     texto += "Bibliotecas que usam esta licença:\n" + "".join(f"- {n} 1.0.0\n" for n in nomes)
-    texto += "\nTexto da licença:\n\nApache\n"
+    texto += "\nTexto da licença:\n\nCopyright (c) 2020 Autor de exemplo\n\nApache\n"
     if modo == "copyright_generico":
         texto += "\n================\nLicença: MIT License (MIT)\n\nBibliotecas que usam esta licença:\n- sem-aviso 2.0.0\n\nTexto da licença:\n\nMIT License\n\nCopyright (c) <year> <copyright holders>\n"
     with open(saida, "w", encoding="utf-8") as arquivo:
@@ -344,13 +437,18 @@ class TestPrincipalComFerramentasFalsas(unittest.TestCase):
     def tearDown(self):
         self.pasta.cleanup()
 
-    def rodar(self, modo="ok", nomes=None, cargo=None):
+    def rodar(self, modo="ok", nomes=None, cargo=None, cargo_lock=None, avisos=None):
         ambiente = dict(self.ambiente, FAKE_CARGO_MODO=modo)
         if nomes is not None:
             ambiente["FAKE_NOMES"] = ",".join(nomes)
-        with mock.patch.dict(os.environ, ambiente), \
-                mock.patch.object(gerar, "comando_cargo", return_value=cargo or self.cargo), \
-                mock.patch.object(gerar, "comando_rustc", return_value=self.rustc):
+        with contextlib.ExitStack() as pilha:
+            pilha.enter_context(mock.patch.dict(os.environ, ambiente))
+            pilha.enter_context(mock.patch.object(gerar, "comando_cargo", return_value=cargo or self.cargo))
+            pilha.enter_context(mock.patch.object(gerar, "comando_rustc", return_value=self.rustc))
+            if cargo_lock is not None:
+                pilha.enter_context(mock.patch.object(gerar, "CARGO_LOCK", cargo_lock))
+            if avisos is not None:
+                pilha.enter_context(mock.patch.object(gerar, "AVISOS_FIXOS", avisos))
             saida_padrao, erro = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(saida_padrao), contextlib.redirect_stderr(erro):
                 codigo = gerar.principal(["--saida", str(self.saida)])
@@ -369,6 +467,31 @@ class TestPrincipalComFerramentasFalsas(unittest.TestCase):
         codigo, _, erro = self.rodar(modo="sem_acadrust")
         self.assertEqual(codigo, 1)
         self.assertIn("acadrust", erro)
+        self.assertNotIn("Traceback", erro)
+        self.assertFalse(self.saida.exists())
+
+    def test_cargo_lock_divergente_faz_falhar_e_diz_a_versao(self):
+        texto_lock = gerar.ler_texto(gerar.CARGO_LOCK)
+        divergente = texto_lock.replace(
+            'name = "acadrust"\nversion = "0.6.9"', 'name = "acadrust"\nversion = "0.7.0"', 1
+        )
+        self.assertNotEqual(divergente, texto_lock)
+        lock = Path(self.pasta.name) / "Cargo.lock"
+        lock.write_text(divergente, encoding="utf-8")
+        codigo, _, erro = self.rodar(cargo_lock=lock)
+        self.assertEqual(codigo, 1)
+        self.assertIn("acadrust 0.6.9", erro)
+        self.assertIn("0.7.0", erro)
+        self.assertNotIn("Traceback", erro)
+        self.assertFalse(self.saida.exists())
+
+    def test_texto_fixo_faltando_no_avisos_faz_falhar_e_diz_qual(self):
+        avisos = gerar.ler_texto(gerar.AVISOS_FIXOS).replace("ACadSharp", "Albert")
+        caminho = Path(self.pasta.name) / "avisos-sem-acadsharp.txt"
+        caminho.write_text(avisos, encoding="utf-8")
+        codigo, _, erro = self.rodar(avisos=caminho)
+        self.assertEqual(codigo, 1)
+        self.assertIn("ACadSharp", erro)
         self.assertNotIn("Traceback", erro)
         self.assertFalse(self.saida.exists())
 

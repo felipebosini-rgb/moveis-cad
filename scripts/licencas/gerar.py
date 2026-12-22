@@ -78,6 +78,8 @@ NOMES_NO_ARQUIVO = (
     "Chromium",
     "Independent JPEG Group",
     "Microsoft",
+    "W3C",
+    "Anthony Dekker",
 )
 
 # Bibliotecas cujo texto de copyright o cargo-about traz genérico ("<copyright holders>"). Só elas
@@ -107,6 +109,7 @@ BIBLIOTECAS_COM_VERSAO_CITADA = (
     "accesskit_atspi_common",
     "accesskit_windows",
     "accesskit_macos",
+    "color_quant",
 )
 PADRAO_VERSAO_CITADA = re.compile(
     r"\b(" + "|".join(re.escape(nome) for nome in BIBLIOTECAS_COM_VERSAO_CITADA) + r")\s+(\d+\.\d+\.\d+)\b",
@@ -151,7 +154,11 @@ def comando_cargo():
 
 
 def comando_rustc():
-    return comando_da_variavel("RUSTC", "rustc")
+    """O comando do RUSTC. Sem ele, usa o +toolchain do CARGO: "cargo +1.97" vira "rustc +1.97"."""
+    if os.environ.get("RUSTC", "").strip():
+        return comando_da_variavel("RUSTC", "rustc")
+    toolchains = [pedaco for pedaco in comando_cargo()[1:] if pedaco.startswith("+")]
+    return ["rustc"] + toolchains[:1]
 
 
 def ambiente_do_cargo():
@@ -243,31 +250,46 @@ def conferir_bibliotecas_do_programa(texto_programa):
 
 
 def nomes_das_bibliotecas(bloco):
-    """Os nomes da lista 'Bibliotecas que usam esta licença' de um bloco do cargo-about."""
+    """Os pares (nome, versão) da lista 'Bibliotecas que usam esta licença' de um bloco do cargo-about."""
     inicio = bloco.find("Bibliotecas que usam esta licença:")
     fim = bloco.find("Texto da licença:")
     if inicio < 0 or fim < 0:
         return []
-    return re.findall(r"(?m)^- (\S+) \S+\s*$", bloco[inicio:fim])
+    return re.findall(r"(?m)^- (\S+) (\S+)\s*$", bloco[inicio:fim])
 
 
-def conferir_copyright_generico(texto, titulo):
-    """Blocos de licença com o copyright genérico só podem ser de bibliotecas cobertas pelo
-    avisos-fixos.txt. Nesses, põe a linha que aponta para a seção Avisos fixos."""
+def conferir_copyright_generico(texto, titulo, versoes_citadas_nos_avisos):
+    """Cada bloco de biblioteca coberta tem de trazer 'Copyright' (aviso esvaziado falha). Blocos com
+    o copyright genérico do cargo-about só podem ser de bibliotecas cobertas pelo avisos-fixos.txt, e
+    na versão que o avisos-fixos.txt cita (uma segunda versão, como libm 0.3.0, falha). Nesses, põe a
+    linha que aponta para a seção Avisos fixos."""
     blocos = re.split(r"(?m)^(?=Licença: )", texto)
     saida = []
     for bloco in blocos:
+        pares = nomes_das_bibliotecas(bloco)
+        cobertas = sorted({nome for nome, _ in pares if nome in COBERTAS_NOS_AVISOS_FIXOS})
+        if cobertas and "Copyright" not in bloco:
+            raise ErroDeLicencas(
+                f"em '{titulo}', o bloco de {', '.join(cobertas)} não traz 'Copyright': "
+                "o aviso de copyright saiu vazio"
+            )
         if not any(marca in bloco for marca in MARCAS_DE_COPYRIGHT_GENERICO):
             saida.append(bloco)
             continue
-        nomes = nomes_das_bibliotecas(bloco)
-        fora = sorted({nome for nome in nomes if nome not in COBERTAS_NOS_AVISOS_FIXOS})
-        if not nomes or fora:
+        fora = sorted({nome for nome, _ in pares if nome not in COBERTAS_NOS_AVISOS_FIXOS})
+        if not pares or fora:
             quem = ", ".join(fora) if fora else "uma biblioteca sem lista de nomes"
             raise ErroDeLicencas(
                 f"em '{titulo}', {quem} traz o copyright genérico do cargo-about e não tem aviso "
                 "fixo no avisos-fixos.txt (inclua o aviso real dela e a acrescente em "
                 "COBERTAS_NOS_AVISOS_FIXOS)"
+            )
+        sem_aviso = [f"{nome} {versao}" for nome, versao in pares
+                     if versao not in versoes_citadas_nos_avisos.get(nome, set())]
+        if sem_aviso:
+            raise ErroDeLicencas(
+                f"em '{titulo}', o copyright genérico do cargo-about está em {', '.join(sem_aviso)}, "
+                "mas o avisos-fixos.txt não tem o aviso dessa versão (cite a versão e o aviso real dela)"
             )
         saida.append(
             re.sub(
@@ -445,7 +467,10 @@ def montar_arquivo():
     for titulo, texto in bibliotecas:
         if titulo == TITULO_PROGRAMA:
             conferir_bibliotecas_do_programa(texto)
-    bibliotecas = [(titulo, conferir_copyright_generico(texto, titulo)) for titulo, texto in bibliotecas]
+    citadas = versoes_citadas(avisos)
+    bibliotecas = [
+        (titulo, conferir_copyright_generico(texto, titulo, citadas)) for titulo, texto in bibliotecas
+    ]
 
     rust = texto_da_biblioteca_padrao(comando_rustc())
 

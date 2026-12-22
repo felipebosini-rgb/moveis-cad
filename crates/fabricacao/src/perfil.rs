@@ -802,6 +802,20 @@ pub struct OrigemPeca {
     pub eixo_x: LadoDaPeca,
 }
 
+impl OrigemPeca {
+    /// `true` se a origem inverte a figura no DXF (determinante negativo). Com o X ao longo do
+    /// comprimento, espelham os cantos de um lado só (`direito` ou `superior`, não os dois); o
+    /// canto oposto na diagonal só gira 180 graus e não espelha. Com o X ao longo da largura (a
+    /// troca de eixos já é um giro de 90 graus com espelho), espelham os outros dois: o inferior
+    /// esquerdo e o superior direito.
+    pub fn espelha_a_figura(&self) -> bool {
+        let direito = matches!(self.canto, Canto::InferiorDireito | Canto::SuperiorDireito);
+        let superior = matches!(self.canto, Canto::SuperiorEsquerdo | Canto::SuperiorDireito);
+        let troca = self.eixo_x == LadoDaPeca::Largura;
+        (u8::from(direito) + u8::from(superior) + u8::from(troca)) % 2 == 1
+    }
+}
+
 /// Canto da peça, olhando a face principal de frente (origem do modelo: inferior esquerdo).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

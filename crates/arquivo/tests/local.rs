@@ -648,6 +648,35 @@ fn abrir_com_diario_alheio_sem_copia_nao_falha_e_nao_sobrescreve() {
     assert_eq!(arm.ler(&copia).unwrap().unwrap(), diario_antes);
 }
 
+/// Com a cópia pendente, um diário que existe mas não pôde ser lido não é "diário ausente": nem o
+/// registrar nem o salvar o sobrescrevem.
+#[test]
+fn leitura_que_falha_com_copia_pendente_nao_sobrescreve_o_diario() {
+    let relogio = RelogioFalso::novo();
+    let (doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    let bytes = doc.exportar(&estados[3]).unwrap();
+    let mut arm = doc.into_armazenamento();
+    let orfao = arm.ler(DIARIO).unwrap().unwrap();
+    arm.apagar(AXARQ).unwrap();
+    arm.falhar_em(OperacaoArmazenamento::Listar, "");
+    let mut imp =
+        DocumentoLocal::importar(arm, BASE, &bytes, relogio_arc(&relogio), Limites::default())
+            .unwrap();
+    let mut p = estados[3].clone();
+    imp.armazenamento_mut()
+        .falhar_em(OperacaoArmazenamento::Ler, DIARIO);
+    assert!(imp.registrar(&renomear(&mut p, "a")).is_err());
+    assert_eq!(imp.armazenamento().ler(DIARIO).unwrap().unwrap(), orfao);
+    imp.armazenamento_mut()
+        .falhar_em(OperacaoArmazenamento::Ler, DIARIO);
+    let avisos = imp.salvar(&p).unwrap();
+    assert!(matches!(
+        avisos.as_slice(),
+        [AvisoLocal::SemProtecao { .. }]
+    ));
+    assert_eq!(imp.armazenamento().ler(DIARIO).unwrap().unwrap(), orfao);
+}
+
 #[test]
 fn diario_de_outro_projeto_com_o_mesmo_id_de_gravacao_nunca_e_aplicado() {
     let relogio = RelogioFalso::novo();
@@ -922,4 +951,130 @@ fn salvar_nao_sobrescreve_diario_alheio_que_nao_pode_ser_copiado() {
         .find(|n| n.starts_with("cozinha-silva.recuperacao.outra-gravacao."))
         .expect("a cópia do diário alheio foi feita");
     assert_eq!(arm.ler(&copia).unwrap().unwrap(), diario_antes);
+}
+
+/// M3: um diário que sobrou sem o `.axarq` (a gravação se perdeu) é de trabalho que ainda não
+/// foi recuperado. `novo` guarda esse diário de lado antes de criar o diário novo.
+#[test]
+fn novo_com_diario_orfao_guarda_o_diario_antes_de_criar_o_arquivo() {
+    let relogio = RelogioFalso::novo();
+    let (doc, _) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    let mut arm = doc.into_armazenamento();
+    let orfao = arm.ler(DIARIO).unwrap().unwrap();
+    arm.apagar(AXARQ).unwrap();
+
+    let novo = DocumentoLocal::novo(arm, BASE, &projeto_completo(), relogio_arc(&relogio))
+        .expect("o arquivo novo é criado");
+    assert!(novo.protegido());
+    let arm = novo.into_armazenamento();
+    let copia = arm
+        .listar()
+        .unwrap()
+        .into_iter()
+        .find(|n| n.starts_with("cozinha-silva.recuperacao.orfao."))
+        .expect("o diário órfão foi guardado de lado");
+    assert_eq!(arm.ler(&copia).unwrap().unwrap(), orfao);
+    assert!(arm.ler(AXARQ).unwrap().is_some());
+}
+
+/// M3, falha injetada: se o diário órfão não pode ser guardado de lado, `importar` não o
+/// sobrescreve. O próximo registro tenta a cópia de novo e só então protege o documento.
+#[test]
+fn importar_com_diario_orfao_sem_copia_nao_sobrescreve_ate_copiar() {
+    let relogio = RelogioFalso::novo();
+    let (doc, estados) = com_tres_passos(ArmazenamentoMemoria::default(), &relogio);
+    let bytes = doc.exportar(&estados[3]).unwrap();
+    let mut arm = doc.into_armazenamento();
+    let orfao = arm.ler(DIARIO).unwrap().unwrap();
+    arm.apagar(AXARQ).unwrap();
+    arm.falhar_em(OperacaoArmazenamento::Listar, "");
+
+    let mut imp =
+        DocumentoLocal::importar(arm, BASE, &bytes, relogio_arc(&relogio), Limites::default())
+            .expect("o arquivo importado é gravado");
+    assert!(!imp.protegido());
+    assert_eq!(
+        imp.armazenamento().ler(DIARIO).unwrap().unwrap(),
+        orfao,
+        "o diário órfão não foi sobrescrito"
+    );
+
+    let mut p = estados[3].clone();
+    imp.registrar(&renomear(&mut p, "depois")).unwrap();
+    assert!(imp.protegido());
+    let arm = imp.armazenamento();
+    let copia = arm
+        .listar()
+        .unwrap()
+        .into_iter()
+        .find(|n| n.starts_with("cozinha-silva.recuperacao.orfao."))
+        .expect("a cópia do diário órfão foi feita");
+    assert_eq!(arm.ler(&copia).unwrap().unwrap(), orfao);
+}
+
+/// MEN-1: a primeira leitura do diário de um `novo` falha, sem diário nenhum no lugar. Sem saber
+/// se havia trabalho, a criação trata como se houvesse, mas não há diário para copiar: a
+/// pendência de copiar não pode durar (antes, todo registro falhava e o documento ficava sem
+/// diário).
+#[test]
+fn novo_com_leitura_do_diario_que_falha_nao_deixa_o_documento_sem_diario() {
+    let relogio = RelogioFalso::novo();
+    let mut arm = ArmazenamentoMemoria::default();
+    arm.falhar_em(OperacaoArmazenamento::Ler, DIARIO);
+    let mut novo = DocumentoLocal::novo(arm, BASE, &projeto_completo(), relogio_arc(&relogio))
+        .expect("o arquivo novo é criado");
+    // Sem diário para copiar, a pendência sai e o diário novo é recriado na própria criação.
+    assert!(novo.protegido(), "o diário novo já está protegido");
+
+    let mut p = projeto_completo();
+    for nome in ["um", "dois", "tres"] {
+        novo.registrar(&renomear(&mut p, nome))
+            .expect("o registro segue");
+    }
+    assert!(novo.protegido());
+    assert!(
+        novo.armazenamento().ler(DIARIO).unwrap().is_some(),
+        "o diário foi gravado"
+    );
+
+    let avisos = novo.salvar(&p).expect("salvar");
+    assert!(avisos.is_empty(), "{avisos:?}");
+    novo.registrar(&renomear(&mut p, "quatro"))
+        .expect("o registro segue");
+    assert!(novo.protegido());
+    let arm = novo.into_armazenamento();
+    assert!(
+        !arm.listar()
+            .unwrap()
+            .iter()
+            .any(|n| n.contains(".recuperacao.orfao.")),
+        "não havia diário para guardar de lado"
+    );
+}
+
+/// M3: diário que só tem o cabeçalho (sem passo nem linha estragada) não tem o que recuperar e
+/// é substituído direto, sem cópia.
+#[test]
+fn novo_com_diario_so_de_cabecalho_substitui_sem_copia() {
+    let relogio = RelogioFalso::novo();
+    let doc = DocumentoLocal::novo(
+        ArmazenamentoMemoria::default(),
+        BASE,
+        &projeto_completo(),
+        relogio_arc(&relogio),
+    )
+    .unwrap();
+    let mut arm = doc.into_armazenamento();
+    arm.apagar(AXARQ).unwrap();
+
+    let novo = DocumentoLocal::novo(arm, BASE, &projeto_completo(), relogio_arc(&relogio)).unwrap();
+    assert!(novo.protegido());
+    let arm = novo.into_armazenamento();
+    assert!(
+        !arm.listar()
+            .unwrap()
+            .iter()
+            .any(|n| n.contains(".recuperacao.orfao.")),
+        "sem passos não há cópia"
+    );
 }

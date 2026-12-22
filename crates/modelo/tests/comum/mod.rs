@@ -1497,3 +1497,76 @@ pub fn documento_2d() -> Documento2D {
 pub fn json(p: &Projeto) -> String {
     serde_json::to_string(p).expect("serializa")
 }
+
+/// Folga relativa dos números em [`assert_igual_com_folga`]: bem acima de 1 ulp (2,2e-16) e bem abaixo
+/// de qualquer medida que importe (1e-12 de 10 m é 1e-8 mm).
+pub const FOLGA_RELATIVA: f64 = 1e-12;
+
+/// `assert_eq!` entre o que o teste calcula hoje e o que um arquivo de ouro guarda, com folga só nos
+/// números. Os arquivos de ouro foram gravados no Linux; no Windows o seno e o cosseno da biblioteca
+/// de C podem sair 1 ulp diferentes (o deslocamento de 45° e 135° da hachura, por exemplo), e o
+/// `PartialEq` dos `f64` recusa. Primeiro a igualdade exata; se falhar, compara o JSON dos dois (o
+/// modelo não tem campo fora do serde) com [`FOLGA_RELATIVA`] só entre dois números com casas (um
+/// inteiro contra um número com casas é diferença de formato e falha) e o resto exato.
+#[track_caller]
+pub fn assert_igual_com_folga<T>(calculado: &T, esperado: &T)
+where
+    T: serde::Serialize + PartialEq + std::fmt::Debug,
+{
+    if calculado == esperado {
+        return;
+    }
+    let a = serde_json::to_value(calculado).expect("serializa");
+    let b = serde_json::to_value(esperado).expect("serializa");
+    assert_json_com_folga(&a, &b);
+}
+
+/// [`assert_igual_com_folga`] para dois JSON.
+#[track_caller]
+pub fn assert_json_com_folga(calculado: &serde_json::Value, esperado: &serde_json::Value) {
+    let mut diferencas = Vec::new();
+    diferencas_com_folga("", calculado, esperado, &mut diferencas);
+    assert!(
+        diferencas.is_empty(),
+        "diferem além da folga de {FOLGA_RELATIVA:e} nos números: {diferencas:#?}"
+    );
+}
+
+fn diferencas_com_folga(
+    caminho: &str,
+    a: &serde_json::Value,
+    b: &serde_json::Value,
+    saida: &mut Vec<String>,
+) {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            let iguais = match (x.as_f64(), y.as_f64()) {
+                (Some(i), Some(j)) if x.is_f64() && y.is_f64() => {
+                    (i - j).abs() <= FOLGA_RELATIVA * i.abs().max(j.abs()).max(1.0)
+                }
+                _ => x == y,
+            };
+            if !iguais {
+                saida.push(format!("{caminho}: {x} contra {y}"));
+            }
+        }
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+            for (i, (x, y)) in x.iter().zip(y).enumerate() {
+                diferencas_com_folga(&format!("{caminho}/{i}"), x, y, saida);
+            }
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            let chaves: std::collections::BTreeSet<_> = x.keys().chain(y.keys()).collect();
+            for k in chaves {
+                let aqui = format!("{caminho}/{k}");
+                match (x.get(k), y.get(k)) {
+                    (Some(x), Some(y)) => diferencas_com_folga(&aqui, x, y, saida),
+                    (x, y) => saida.push(format!("{aqui}: {x:?} contra {y:?}")),
+                }
+            }
+        }
+        _ if a == b => {}
+        _ => saida.push(format!("{caminho}: {a} contra {b}")),
+    }
+}

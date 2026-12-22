@@ -85,6 +85,9 @@ use crate::recursos::{nome_do_recurso, recurso_de_bytes};
 /// `Documento::id_do_definitivo` no desktop, que tem o próprio teste de conferência.
 const CHAVE_ID_GRAVACAO: &str = "id_gravacao";
 
+/// Rótulo do diário que sobrou sem o `.axarq` e foi guardado de lado ao criar um novo.
+const ROTULO_DIARIO_ORFAO: &str = "orfao";
+
 /// Um aviso da abertura ou da recuperação do documento local. Texto fica com quem mostra.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -233,7 +236,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
         let bytes = doc.montar(projeto, doc.id_gravacao)?;
         doc.trocar_axarq(&bytes, doc.id_gravacao)?;
         // O arquivo já vale; sem diário, `protegido` fica falso e o próximo registro tenta.
-        let _ = doc.recriar_diario();
+        doc.recriar_diario_sobre_orfao();
         Ok(doc)
     }
 
@@ -414,7 +417,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
             diario_alheio_sem_copia: None,
             troca_incerta: None,
         };
-        let _ = doc.recriar_diario();
+        doc.recriar_diario_sobre_orfao();
         Ok(doc)
     }
 
@@ -536,8 +539,9 @@ impl<A: Armazenamento> DocumentoLocal<A> {
         if !self.protegido {
             if let Some(rotulo) = self.diario_alheio_sem_copia.take() {
                 // O diário alheio ainda está no lugar: guarda a cópia antes de recriar. Se
-                // não der, o passo fica na memória e o diário alheio não é tocado.
-                if let Err(erro) = self.guardar_diario(&rotulo) {
+                // não der, o passo fica na memória e o diário alheio não é tocado. Sem diário
+                // no lugar não há o que copiar: a pendência sai e o diário é recriado.
+                if let Err(erro) = self.guardar_diario_se_houver(&rotulo) {
                     self.diario_alheio_sem_copia = Some(rotulo);
                     return Err(erro);
                 }
@@ -598,7 +602,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
         let copia = self
             .diario_alheio_sem_copia
             .clone()
-            .map(|rotulo| self.guardar_diario(&rotulo));
+            .map(|rotulo| self.guardar_diario_se_houver(&rotulo));
         if let Some(Err(erro)) = copia {
             self.protegido = false;
             avisos.push(AvisoLocal::SemProtecao {
@@ -785,6 +789,35 @@ impl<A: Armazenamento> DocumentoLocal<A> {
         Ok(())
     }
 
+    /// Cria o diário de um `.axarq` que acabou de ser criado (`novo` e `importar`). Um diário
+    /// que já está ali sem o `.axarq` é de um trabalho que a queda deixou para trás: se tem
+    /// passos (ou linha estragada), é guardado de lado com o rótulo `orfao` antes de ser
+    /// substituído. Se a cópia falha, o diário fica como está e não é sobrescrito: o `registrar`
+    /// e o `salvar` tentam a cópia de novo, como na abertura com diário alheio. Diário só com
+    /// cabeçalho não tem o que recuperar e é substituído direto.
+    fn recriar_diario_sobre_orfao(&mut self) {
+        let nome = self.nome_diario();
+        let tem_trabalho = match self.armazenamento.ler(&nome) {
+            Ok(Some(bytes)) => !diario_so_com_cabecalho(&bytes),
+            Ok(None) => false,
+            // Sem poder ler, não se sabe se há trabalho: trata como se houvesse.
+            Err(_) => true,
+        };
+        if !tem_trabalho {
+            let _ = self.recriar_diario();
+            return;
+        }
+        match self.guardar_diario_se_houver(ROTULO_DIARIO_ORFAO) {
+            Ok(_) => {
+                let _ = self.recriar_diario();
+            }
+            Err(_) => {
+                self.protegido = false;
+                self.diario_alheio_sem_copia = Some(ROTULO_DIARIO_ORFAO.to_owned());
+            }
+        }
+    }
+
     /// Como [`recriar_diario`](Self::recriar_diario), mas a falha vira um
     /// [`AvisoLocal::SemProtecao`] em vez de erro (a abertura e o `salvar` não dependem disso).
     fn recriar_diario_ou_avisar(&mut self, avisos: &mut Vec<AvisoLocal>) {
@@ -827,15 +860,25 @@ impl<A: Armazenamento> DocumentoLocal<A> {
     /// `-3`... se já existe) e devolve esse nome. O diário original não é tocado aqui.
     fn guardar_diario(&mut self, rotulo: &str) -> Result<String, Erro> {
         let nome = self.nome_diario();
-        let bytes = self
+        self.guardar_diario_se_houver(rotulo)?
+            .ok_or_else(|| Erro::Armazenamento {
+                operacao: OperacaoArmazenamento::Ler,
+                nome,
+                mensagem: "o diário não existe".into(),
+            })
+    }
+
+    /// Como [`guardar_diario`](Self::guardar_diario), mas sem diário no lugar não é erro: devolve
+    /// `None`, porque não há o que copiar.
+    fn guardar_diario_se_houver(&mut self, rotulo: &str) -> Result<Option<String>, Erro> {
+        let nome = self.nome_diario();
+        let Some(bytes) = self
             .armazenamento
             .ler(&nome)
             .map_err(|e| io_erro(OperacaoArmazenamento::Ler, &nome, e))?
-            .ok_or_else(|| Erro::Armazenamento {
-                operacao: OperacaoArmazenamento::Ler,
-                nome: nome.clone(),
-                mensagem: "o diário não existe".into(),
-            })?;
+        else {
+            return Ok(None);
+        };
         let data = DataHora::de_system_time(self.relogio.agora()).para_nome_de_arquivo();
         let base = format!("{}{SUFIXO_RECUPERACAO}.{rotulo}.{data}", self.base);
         let existentes = self
@@ -855,7 +898,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
         self.armazenamento
             .gravar(&destino, &bytes)
             .map_err(|e| io_erro(OperacaoArmazenamento::Gravar, &destino, e))?;
-        Ok(destino)
+        Ok(Some(destino))
     }
 
     fn nome_axarq(&self) -> String {
@@ -1043,6 +1086,14 @@ fn pronto<A: Armazenamento>(
         projeto,
         avisos,
     }))
+}
+
+/// `true` se o diário só tem o cabeçalho: nenhum passo e nenhuma linha estragada.
+fn diario_so_com_cabecalho(bytes: &[u8]) -> bool {
+    matches!(
+        recuperacao::ler_com_conversao(bytes),
+        Leitura::Atual(lida) if lida.registros.is_empty() && lida.problema.is_none()
+    )
 }
 
 /// Bytes do diário: cabeçalho e um passo por linha, cada uma com seq e CRC.

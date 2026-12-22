@@ -152,6 +152,16 @@ pub fn montar_acervo_de_teste(pasta: &Path) -> Acervo {
             papel: "objeto",
             bytes: b"glTF de teste".to_vec(),
         },
+        Arquivo {
+            caminho: "objetos/Mesa01.glb",
+            papel: "objeto",
+            bytes: b"glTF de teste".to_vec(),
+        },
+        Arquivo {
+            caminho: "objetos/Vaso01.glb",
+            papel: "objeto",
+            bytes: b"glTF de teste".to_vec(),
+        },
     ];
     for a in &arquivos {
         fs::write(pasta.join(a.caminho), &a.bytes).expect("grava o arquivo de teste");
@@ -271,6 +281,26 @@ pub fn montar_acervo_de_teste(pasta: &Path) -> Acervo {
             "Quaternius",
             "CC0-1.0",
             &um("objetos/Cadeira01.glb"),
+            r#","subcategoria":"cadeira","apoio":"chao","medida_mm":[450.0,500.0,900.0]"#,
+        ),
+        item(
+            "quaternius/Mesa01",
+            1,
+            "Mesa de centro redonda de teste",
+            "objeto",
+            "Quaternius",
+            "CC0-1.0",
+            &um("objetos/Mesa01.glb"),
+            r#","subcategoria":"mesa","apoio":"chao","medida_mm":[1200.0,1200.0,450.0]"#,
+        ),
+        item(
+            "quaternius/Vaso01",
+            1,
+            "Vaso de teste",
+            "objeto",
+            "Quaternius",
+            "CC0-1.0",
+            &um("objetos/Vaso01.glb"),
             "",
         ),
     ];

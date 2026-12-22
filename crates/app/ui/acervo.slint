@@ -22,6 +22,17 @@ export struct DetalheAcervoUi {
     autor: string,
     licenca: string,
     tamanho: string,
+    // Objeto: mostra as medidas (L × P × A) e o apoio no lugar do tamanho físico.
+    e-objeto: bool,
+    medidas: string,
+    apoio: string,
+}
+
+// Um filtro da linha da aba Objetos: o rótulo, a posição na lista toda (é o que o clique devolve) e se é o ativo.
+export struct ChipDeFiltroUi {
+    rotulo: string,
+    indice: int,
+    ativo: bool,
 }
 
 export struct LinhaCreditoUi {
@@ -65,6 +76,12 @@ export global AcervoUi {
     in property <bool> mostra-aplicar: false;
     // "Inserir no projeto" só existe na aba dos objetos, com um objeto escolhido.
     in property <bool> mostra-inserir: false;
+    // Linha de filtros por subcategoria (só na aba Objetos), em até duas faixas.
+    in property <bool> mostra-filtros: false;
+    in property <[ChipDeFiltroUi]> filtros-linha-1;
+    in property <[ChipDeFiltroUi]> filtros-linha-2;
+    // O que a grade diz quando nada passa (a busca ou o filtro não acha nada).
+    in property <string> texto-vazio;
     // Piso e forro do cômodo selecionado (AC4).
     in property <[string]> comodos;
     in property <int> comodo-atual: -1;
@@ -82,6 +99,7 @@ export global AcervoUi {
     callback abrir-tela();
     callback fechar();
     callback escolher-aba(int);
+    callback escolher-filtro(int);
     callback buscar(string);
     callback escolher-item(string);
     callback aplicar();
@@ -135,6 +153,38 @@ component AbaDoAcervo inherits Rectangle {
             font-size: 14px;
             font-weight: root.ativa ? 600 : 500;
             color: root.ativa || area.has-hover ? Paleta.petroleo : Paleta.rotulo;
+            vertical-alignment: center;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicado(); }
+    }
+}
+
+// Um filtro da linha de subcategorias: pílula; o ativo fica em petróleo. Do tamanho do rótulo.
+component ChipDoAcervo inherits Rectangle {
+    in property <string> texto;
+    in property <bool> ativo: false;
+    callback clicado();
+    preferred-width: linha.preferred-width;
+    min-width: self.preferred-width;
+    height: 30px;
+    border-radius: 15px;
+    border-width: 1px;
+    border-color: root.ativo ? Paleta.petroleo : Paleta.borda;
+    background: root.ativo ? Paleta.petroleo : (area.has-hover ? Paleta.hover : Paleta.papel);
+    accessible-role: button;
+    accessible-label: root.texto;
+    linha := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.texto;
+            font-family: Paleta.sans;
+            font-size: 13px;
+            font-weight: root.ativo ? 600 : 500;
+            color: root.ativo ? Paleta.papel : Paleta.rotulo;
             vertical-alignment: center;
         }
     }
@@ -251,7 +301,7 @@ export component TelaAcervo inherits Dialogo {
                         background: Paleta.campo;
                         Text {
                             x: 8px;
-                            text: "Buscar pelo nome";
+                            text: "Buscar";
                             visible: busca-entrada.text == "";
                             vertical-alignment: center;
                             color: Paleta.rotulo;
@@ -324,6 +374,29 @@ export component TelaAcervo inherits Dialogo {
                 }
             }
 
+            // ---- filtros por subcategoria (só na aba Objetos): até duas faixas, que cabem em 1080 px
+            if AcervoUi.instalado && AcervoUi.mostra-filtros: VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for chip in AcervoUi.filtros-linha-1: ChipDoAcervo {
+                        texto: chip.rotulo;
+                        ativo: chip.ativo;
+                        clicado => { AcervoUi.escolher-filtro(chip.indice); }
+                    }
+                }
+                if AcervoUi.filtros-linha-2.length > 0: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for chip in AcervoUi.filtros-linha-2: ChipDoAcervo {
+                        texto: chip.rotulo;
+                        ativo: chip.ativo;
+                        clicado => { AcervoUi.escolher-filtro(chip.indice); }
+                    }
+                }
+            }
+
             // ---- grade e o item escolhido
             if AcervoUi.instalado: HorizontalLayout {
                 spacing: 12px;
@@ -337,7 +410,7 @@ export component TelaAcervo inherits Dialogo {
                     if AcervoUi.itens.length == 0: Text {
                         x: 16px;
                         y: 16px;
-                        text: AcervoUi.busca == "" ? "Nenhum item nesta aba." : "Nenhum item com esse nome nesta aba.";
+                        text: AcervoUi.texto-vazio;
                         font-family: Paleta.sans;
                         font-size: 13px;
                         color: Paleta.texto-suave;
@@ -399,7 +472,9 @@ export component TelaAcervo inherits Dialogo {
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Fonte"; valor: AcervoUi.detalhe.fonte; }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Autor"; valor: AcervoUi.detalhe.autor; }
                         if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Licença"; valor: AcervoUi.detalhe.licenca; }
-                        if AcervoUi.tem-detalhe: CampoLeitura { rotulo: "Tamanho físico"; valor: AcervoUi.detalhe.tamanho; }
+                        if AcervoUi.tem-detalhe && !AcervoUi.detalhe.e-objeto: CampoLeitura { rotulo: "Tamanho físico"; valor: AcervoUi.detalhe.tamanho; }
+                        if AcervoUi.tem-detalhe && AcervoUi.detalhe.e-objeto: CampoLeitura { rotulo: "Medidas (L × P × A)"; valor: AcervoUi.detalhe.medidas; }
+                        if AcervoUi.tem-detalhe && AcervoUi.detalhe.e-objeto: CampoLeitura { rotulo: "Apoio"; valor: AcervoUi.detalhe.apoio; }
                         if AcervoUi.pode-usar-ceu: Botao {
                             texto: "Usar este céu";
                             clicado => { AcervoUi.usar-ceu(); }

@@ -51,6 +51,24 @@ fn trava() -> MutexGuard<'static, ()> {
     T.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Pula um teste que mede a **velocidade** da política de tempo (orçamento do quadro, faixas,
+/// consulta de tempo, relógio da mistura) quando a placa é o WARP, a placa simulada na CPU do DX12
+/// (a do runner do Windows no CI): lá uma passada leva cerca de 12 s, e as premissas desses testes
+/// (uma placa de verdade, em milissegundos) não valem. Os testes de resultado (imagem, memória,
+/// travessia) continuam rodando no WARP. No Linux o lavapipe roda todos.
+macro_rules! pula_na_placa_simulada_do_windows {
+    ($a:expr) => {{
+        let info = $a.adaptador.get_info();
+        if info.backend == wgpu_::Backend::Dx12 && info.device_type == wgpu_::DeviceType::Cpu {
+            eprintln!(
+                "pulado: mede a velocidade da política de tempo, e a placa é a simulada na CPU ({})",
+                info.name
+            );
+            return;
+        }
+    }};
+}
+
 macro_rules! precisa_de_compute {
     () => {{
         let guarda = trava();
@@ -329,6 +347,9 @@ fn mexer_na_camera_reinicia_e_sem_mexer_continua() {
     let camera = camera_do_cornell();
     let o = opcoes_cornell(true, 1024);
     let mut r = renderizador(a, cornell_de_teste(), &camera);
+    // Passadas inteiras: numa placa lenta (o WARP do Windows) a política dividiria a passada em
+    // faixas e um quadro não fecharia amostra; aqui o que se testa é reiniciar e continuar.
+    r.forcar_as_faixas_da_indireta(Some(1));
     esperar_a_bvh(&mut r, &camera, &o);
     r.definir_camera_parada(true);
     fazer_o_reinicio(&mut r, &camera, &o);
@@ -1632,6 +1653,7 @@ fn quadros_parados(
 #[test]
 fn a_vista_mede_pelo_timestamp_quando_o_dispositivo_o_tem_e_diz_de_onde_veio_a_medida() {
     let (_g, a) = precisa_de_compute!();
+    pula_na_placa_simulada_do_windows!(a);
     let camera = camera_do_cornell();
     let o = opcoes_cornell(true, 1024);
     let mut r = renderizador(a, cornell_de_teste(), &camera);
@@ -1772,6 +1794,7 @@ fn o_tempo_da_mistura_recomeca_no_reinicio_da_acumulacao() {
     // M6/V3 do PR 45: o quadro que reinicia (a câmera mexeu) tem de zerar o relógio da mistura.
     // Sem isso a mistura continua da acumulação velha e a imagem de fase A some de uma vez.
     let (_g, a) = precisa_de_compute!();
+    pula_na_placa_simulada_do_windows!(a);
     let camera = camera_do_cornell();
     let o = opcoes_cornell(true, 64);
     let mut r = renderizador(a, cornell_de_teste(), &camera);
@@ -2008,6 +2031,7 @@ fn ate_o_estado_medindo_o_quadro(
 #[test]
 fn a_compilacao_dos_pipelines_nao_trava_o_quadro_e_a_vista_fica_na_fase_a() {
     let (_g, a) = precisa_de_compute!();
+    pula_na_placa_simulada_do_windows!(a);
     let camera = camera_do_cornell();
     let o = opcoes_cornell(true, 16);
     let mut r = renderizador(a, cornell_de_teste(), &camera);
@@ -2445,6 +2469,7 @@ fn faixas_dos_quadros_parados(
 #[test]
 fn sem_a_consulta_de_tempo_as_faixas_voltam_a_passada_inteira_quando_ela_cabe() {
     let (_g, a) = precisa_de_compute!();
+    pula_na_placa_simulada_do_windows!(a);
     let camera = camera_para_fora_do_cornell();
     let o = opcoes_cornell(true, 1024);
     for usar_timestamp in [false, true] {
@@ -2504,6 +2529,7 @@ const ORCAMENTO_MS_DA_VISTA: f64 = vista3d::realista::indireta::orcamento::ORCAM
 #[test]
 fn com_timestamp_numa_placa_lenta_as_faixas_nao_perdem_a_vazao_das_passadas_inteiras() {
     let (_g, a) = precisa_de_compute!();
+    pula_na_placa_simulada_do_windows!(a);
     let camera = camera_do_cornell();
     let o = opcoes_cornell(true, 100_000);
     let (largura, altura) = (640, 480);
@@ -2549,6 +2575,7 @@ fn com_timestamp_numa_placa_lenta_as_faixas_nao_perdem_a_vazao_das_passadas_inte
 #[test]
 fn com_timestamp_numa_placa_lenta_a_politica_aprende_o_custo_fixo_do_quadro_e_o_usa() {
     let (_g, a) = precisa_de_compute!();
+    pula_na_placa_simulada_do_windows!(a);
     let camera = camera_do_cornell();
     let o = opcoes_cornell(true, 100_000);
     let mut r = renderizador(a, cornell_de_teste(), &camera);

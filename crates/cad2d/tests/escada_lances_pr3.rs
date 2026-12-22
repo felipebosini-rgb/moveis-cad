@@ -175,8 +175,16 @@ fn planta_do_l_tem_contorno_do_patamar_e_uma_linha_por_piso() {
     assert_eq!(linhas, 17, "7 + 8 degraus e 2 linhas da seta");
     let poligonos = polilinhas_da_escada(&planta.documento);
     // Só o patamar é fechado. Os dois lances são polilinhas abertas (sem a aresta do patamar).
-    assert_eq!(poligonos.iter().filter(|(_, f)| *f).count(), 1, "{poligonos:?}");
-    assert_eq!(poligonos.iter().filter(|(_, f)| !*f).count(), 2, "{poligonos:?}");
+    assert_eq!(
+        poligonos.iter().filter(|(_, f)| *f).count(),
+        1,
+        "{poligonos:?}"
+    );
+    assert_eq!(
+        poligonos.iter().filter(|(_, f)| !*f).count(),
+        2,
+        "{poligonos:?}"
+    );
 }
 
 /// MEN-5: no limite do patamar do L, a aresta aparece uma vez só. Antes, o contorno do lance, o último
@@ -221,7 +229,8 @@ fn planta_do_l_nao_repete_as_arestas_do_limite_do_patamar() {
         }
     }
     let igual = |a: ((f64, f64), (f64, f64)), b: ((f64, f64), (f64, f64))| {
-        let perto = |u: (f64, f64), w: (f64, f64)| (u.0 - w.0).abs() < 1e-6 && (u.1 - w.1).abs() < 1e-6;
+        let perto =
+            |u: (f64, f64), w: (f64, f64)| (u.0 - w.0).abs() < 1e-6 && (u.1 - w.1).abs() < 1e-6;
         (perto(a.0, b.0) && perto(a.1, b.1)) || (perto(a.0, b.1) && perto(a.1, b.0))
     };
     // As duas arestas do limite do patamar (x = 2500 no fim do lance 1, y = 500 no começo do lance 2).
@@ -387,9 +396,9 @@ fn corte_aa_do_caderno_com_u_alinhado_tem_desenho_de_escada() {
         .vistas
         .iter()
         .find_map(|v| match &v.definicao.tipo {
-            modelo::TipoDaVista::Corte {
-                de, ate, olhar, ..
-            } if v.definicao.nome == "Corte AA" => Some((*de, *ate, *olhar)),
+            modelo::TipoDaVista::Corte { de, ate, olhar, .. } if v.definicao.nome == "Corte AA" => {
+                Some((*de, *ate, *olhar))
+            }
             _ => None,
         })
         .expect("Corte AA");
@@ -443,7 +452,11 @@ fn reta_cortada_de_traves_sai_de_frente_com_a_largura_da_escada() {
     let x1 = pts.iter().map(|v| v.0).fold(f64::NEG_INFINITY, f64::max);
     let z0 = pts.iter().map(|v| v.1).fold(f64::INFINITY, f64::min);
     let z1 = pts.iter().map(|v| v.1).fold(f64::NEG_INFINITY, f64::max);
-    assert!(perto(x1 - x0, 1000.0), "largura da vista de frente: {}", x1 - x0);
+    assert!(
+        perto(x1 - x0, 1000.0),
+        "largura da vista de frente: {}",
+        x1 - x0
+    );
     assert!(perto(z0, 0.0) && perto(z1, 2800.0), "z: {z0} a {z1}");
 }
 
@@ -505,7 +518,9 @@ fn lance_de_0_a_90_graus_desenha_perfil_ou_vista_de_frente_pela_projecao() {
             comp * c
         };
         if (obtida - esperada).abs() > 1e-3 {
-            erros.push(format!("{graus} graus: {obtida:.4} em vez de {esperada:.4}"));
+            erros.push(format!(
+                "{graus} graus: {obtida:.4} em vez de {esperada:.4}"
+            ));
         }
     }
     assert!(erros.is_empty(), "{}", erros.join("\n"));

@@ -589,7 +589,10 @@ fn maior_trecho_interno(regiao: &[PontoPlanta], base: P, dir: P) -> Option<(f64,
         if s1 - s0 <= TOL {
             continue;
         }
-        let meio = (base.0 + dir.0 * (s0 + s1) / 2.0, base.1 + dir.1 * (s0 + s1) / 2.0);
+        let meio = (
+            base.0 + dir.0 * (s0 + s1) / 2.0,
+            base.1 + dir.1 * (s0 + s1) / 2.0,
+        );
         let dentro = modelo::ponto_no_poligono(PontoPlanta::novo(meio.0, meio.1), regiao);
         if dentro && melhor.is_none_or(|(a, b)| s1 - s0 > b - a) {
             melhor = Some((s0, s1));

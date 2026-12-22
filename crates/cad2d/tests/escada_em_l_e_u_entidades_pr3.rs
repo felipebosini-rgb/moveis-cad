@@ -59,7 +59,11 @@ fn entidades(doc: &modelo::Documento2D) -> Vec<String> {
         .iter()
         .filter(|e| e.comuns.camada == "AX-ESCADA")
         .map(|e| match &e.forma {
-            Forma2D::Linha(l) => format!("L {} {}", ponto(l.inicio.x, l.inicio.y), ponto(l.fim.x, l.fim.y)),
+            Forma2D::Linha(l) => format!(
+                "L {} {}",
+                ponto(l.inicio.x, l.inicio.y),
+                ponto(l.fim.x, l.fim.y)
+            ),
             Forma2D::Polilinha(pl) => {
                 let vs: Vec<String> = pl.vertices.iter().map(|v| ponto(v.x, v.y)).collect();
                 format!("P{} {}", if pl.fechada { "F" } else { "A" }, vs.join(" "))
@@ -166,7 +170,11 @@ fn escada_em_l_na_planta_e_entidade_a_entidade() {
         fim: p(3000.0, 3000.0),
         patamar: 1000.0,
     });
-    let planta = gerar_planta(&projeto, Escopo::Nivel(Some(terreo)), &ParametrosVista::default());
+    let planta = gerar_planta(
+        &projeto,
+        Escopo::Nivel(Some(terreo)),
+        &ParametrosVista::default(),
+    );
     assert_eq!(entidades(&planta.documento), esperado(ESPERADO_PLANTA_L));
 }
 
@@ -181,7 +189,11 @@ fn escada_em_u_na_planta_e_entidade_a_entidade() {
         fim: p(1000.0, 0.0),
         patamar: 1000.0,
     });
-    let planta = gerar_planta(&projeto, Escopo::Nivel(Some(terreo)), &ParametrosVista::default());
+    let planta = gerar_planta(
+        &projeto,
+        Escopo::Nivel(Some(terreo)),
+        &ParametrosVista::default(),
+    );
     assert_eq!(entidades(&planta.documento), esperado(ESPERADO_PLANTA_U));
 }
 

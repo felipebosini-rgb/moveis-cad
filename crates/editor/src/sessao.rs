@@ -1602,38 +1602,31 @@ impl Sessao {
     /// Monta a cena da obra: os objetos do projeto, pisos e forros, ferragens, e a fase da reforma
     /// (`mostrar_a_demolir` diz se o que será demolido fica).
     fn montar_cena_da_obra(&mut self, mostrar_a_demolir: bool) -> CenaVista {
-            let mut cena = CenaVista::montar_com_cache(
-                &self.projeto,
-                &self.importadas,
-                &self.imagens,
-                &mut self.chaves_das_texturas,
-            );
-            // Piso e forro são objetos da arquitetura: só o modo Arquitetura os mostra.
-            if self.configuracao.modo_de_trabalho()
-                == crate::configuracao::ModoDeTrabalho::Arquitetura
-            {
-                acrescentar_pisos_e_forros(&mut cena, &self.projeto);
-            }
-            cena.acrescentar_ferragens(
-                &self.projeto,
-                &crate::edicao_movel::ferragens_para_cena(&self.projeto),
-            );
-            let desenhos = chapas::forma3d::desenhar_ferragens(
-                &self.projeto,
-                detalhe_da_vista(self.modo_vista),
-            );
-            cena.acrescentar_ferragens_desenhadas(
-                &self.projeto,
-                &crate::edicao_movel::ferragens_desenhadas_para_cena(&desenhos.desenhos),
-            );
-            self.avisos_das_ferragens_3d = desenhos.avisos;
-            self.avisos_das_ferragens_3d_por_movel = desenhos.avisos_por_movel;
-            vista3d::reforma::aplicar_fase_da_reforma(
-                &mut cena,
-                &self.projeto,
-                mostrar_a_demolir,
-            );
-            cena
+        let mut cena = CenaVista::montar_com_cache(
+            &self.projeto,
+            &self.importadas,
+            &self.imagens,
+            &mut self.chaves_das_texturas,
+        );
+        // Piso e forro são objetos da arquitetura: só o modo Arquitetura os mostra.
+        if self.configuracao.modo_de_trabalho() == crate::configuracao::ModoDeTrabalho::Arquitetura
+        {
+            acrescentar_pisos_e_forros(&mut cena, &self.projeto);
+        }
+        cena.acrescentar_ferragens(
+            &self.projeto,
+            &crate::edicao_movel::ferragens_para_cena(&self.projeto),
+        );
+        let desenhos =
+            chapas::forma3d::desenhar_ferragens(&self.projeto, detalhe_da_vista(self.modo_vista));
+        cena.acrescentar_ferragens_desenhadas(
+            &self.projeto,
+            &crate::edicao_movel::ferragens_desenhadas_para_cena(&desenhos.desenhos),
+        );
+        self.avisos_das_ferragens_3d = desenhos.avisos;
+        self.avisos_das_ferragens_3d_por_movel = desenhos.avisos_por_movel;
+        vista3d::reforma::aplicar_fase_da_reforma(&mut cena, &self.projeto, mostrar_a_demolir);
+        cena
     }
 
     /// Sobe a cada vez que a cena é refeita: a tela compara para saber se precisa enviar a

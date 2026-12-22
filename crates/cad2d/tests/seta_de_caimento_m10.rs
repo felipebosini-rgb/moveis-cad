@@ -212,7 +212,8 @@ fn erros_das_setas(p: &Projeto) -> Vec<String> {
                 linhas
                     .iter()
                     .filter(|(u, v)| {
-                        let toca = |q: (f64, f64)| (q.0 - e.0).abs() < 1e-6 && (q.1 - e.1).abs() < 1e-6;
+                        let toca =
+                            |q: (f64, f64)| (q.0 - e.0).abs() < 1e-6 && (q.1 - e.1).abs() < 1e-6;
                         (toca(*u) || toca(*v)) && !((u == &a && v == &b) || (u == &b && v == &a))
                     })
                     .count()
@@ -275,7 +276,11 @@ fn seta_de_l_de_uma_agua_fica_dentro_da_regiao_e_desce_com_e_sem_beiral() {
         }];
         let p = projeto_com(&contorno, aguas, beiral);
         let erros = erros_das_setas(&p);
-        assert!(erros.is_empty(), "L, beiral {beiral}:\n{}", erros.join("\n"));
+        assert!(
+            erros.is_empty(),
+            "L, beiral {beiral}:\n{}",
+            erros.join("\n")
+        );
     }
 }
 
@@ -299,6 +304,10 @@ fn seta_de_u_de_uma_agua_fica_dentro_da_regiao_e_desce_com_e_sem_beiral() {
         }];
         let p = projeto_com(&contorno, aguas, beiral);
         let erros = erros_das_setas(&p);
-        assert!(erros.is_empty(), "U, beiral {beiral}:\n{}", erros.join("\n"));
+        assert!(
+            erros.is_empty(),
+            "U, beiral {beiral}:\n{}",
+            erros.join("\n")
+        );
     }
 }

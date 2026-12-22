@@ -2872,17 +2872,16 @@ impl Sessao {
         // A posição: ao lado dos móveis/decorações existentes (paredes são envoltória do ambiente
         // e não devem empurrar o primeiro móvel para fora do cômodo); a altura vem da caixa.
         // MEN-3: a obra inteira, com o que será demolido: o lugar não depende do item do menu.
-        let obra =
-            self.cena_para_posicionar()
-                .objetos
-                .iter()
-                .fold(vista3d::matematica::Caixa3::VAZIA, |c, o| {
-                    if matches!(o.referencia, vista3d::ReferenciaObjeto::Parede { .. }) {
-                        c
-                    } else {
-                        c.uniao(o.caixa)
-                    }
-                });
+        let obra = self.cena_para_posicionar().objetos.iter().fold(
+            vista3d::matematica::Caixa3::VAZIA,
+            |c, o| {
+                if matches!(o.referencia, vista3d::ReferenciaObjeto::Parede { .. }) {
+                    c
+                } else {
+                    c.uniao(o.caixa)
+                }
+            },
+        );
         let x = if obra.e_vazia() {
             0.0
         } else {

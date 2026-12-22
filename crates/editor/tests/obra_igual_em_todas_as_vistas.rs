@@ -1758,10 +1758,7 @@ fn conferir_escada(caso: &EscadaEsperada, erros: &mut Vec<String>) {
             modelo::Forma2D::Linha(l) => {
                 vertices_corte.push((l.inicio.x, l.inicio.y));
                 vertices_corte.push((l.fim.x, l.fim.y));
-                meios_corte.push((
-                    (l.inicio.x + l.fim.x) / 2.0,
-                    (l.inicio.y + l.fim.y) / 2.0,
-                ));
+                meios_corte.push(((l.inicio.x + l.fim.x) / 2.0, (l.inicio.y + l.fim.y) / 2.0));
             }
             _ => {}
         }

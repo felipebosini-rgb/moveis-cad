@@ -53,10 +53,7 @@ fn sessao_esconde_o_que_sera_demolido_ate_o_item_de_exibir_ser_ligado() {
             .any(|o| o.referencia == referencia),
         "desligada de novo, some"
     );
-    assert!(
-        !sessao.pode_desfazer(),
-        "não entra no desfazer por si"
-    );
+    assert!(!sessao.pode_desfazer(), "não entra no desfazer por si");
 }
 
 /// MEN-2: alternar o que será demolido troca os ids da cena, então as caches que leem a cena (as caixas

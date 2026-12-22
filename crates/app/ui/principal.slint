@@ -29,7 +29,7 @@ import { PainelDaPeca, PecaUi, OpcaoPecaUi, CampoPecaUi } from "peca.slint";
 import { PainelDoMovel, MovelUi, BotaoMovelUi, LinhaMovelUi, SecaoMovelUi } from "movel.slint";
 import { PainelDasPortasDeCorrer, CorrerUi, OpcaoCorrerUi, FolhaCorrerUi } from "correr.slint";
 import { PainelDoGaveteiro, GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi } from "gaveteiro.slint";
-import { PainelDaDecoracao, DecoracaoUi } from "decoracao.slint";
+import { PainelDaDecoracao, DecoracaoUi, ModeloLivreUi } from "decoracao.slint";
 import { PainelQuarentena, QuarentenaUi, ItemBlocoProblemaUi } from "quarentena.slint";
 import { PainelPropriedadesObjeto, PropriedadesObjetoUi } from "propriedades_objeto.slint";
 import { PainelADefinir, ADefinirUi, LinhaADefinirUi } from "a_definir.slint";
@@ -48,7 +48,7 @@ import { PainelDeObra, ObraUi, NivelObraUi, ComodoObraUi, ItemDeObraUi } from "o
 // A tela de importação conversa com o Rust por esta global.
 export { CorrerUi, OpcaoCorrerUi, FolhaCorrerUi }
 export { GaveteiroUi, OpcaoGaveteiroUi, CampoGaveteiroUi, FrenteGaveteiroUi, MaterialGaveteiroUi, LinhaMedidasGaveteiroUi }
-export { DecoracaoUi }
+export { DecoracaoUi, ModeloLivreUi }
 export { PesoProjetoUi, LinhaPesoUi, FaxinaProjetoUi, VistaCorteUi }
 export { SimplificacaoUi }
 export { ObraUi, NivelObraUi, ComodoObraUi, ItemDeObraUi }
@@ -764,6 +764,7 @@ export component Janela inherits Window {
                         titulo: "Móveis";
                         largura-menu: 260px;
                         ItemMenu { texto: "Inserir móvel…"; atalho: "I"; ativado => { InserirUi.abrir-tela(); } }
+                        ItemMenu { texto: "Modelo livre"; habilitado: !root.somente-leitura; ativado => { ModeloLivreUi.inserir(); } }
                         ItemMenu { texto: "Inserir eletrodoméstico…"; ativado => { EletroUi.abrir(); } }
                         ItemMenu {
                             texto: root.edicao-ativa ? "Concluir edição do móvel" : "Editar móvel";

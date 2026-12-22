@@ -1698,6 +1698,7 @@ dependencies = [
  "leitor_ifc",
  "leitor_skp",
  "modelo",
+ "modelo_livre",
  "objetos",
  "openskp",
  "pollster 0.4.0",
@@ -4038,6 +4039,7 @@ dependencies = [
  "arquivo",
  "glam 0.30.10",
  "modelo",
+ "modelo_livre",
  "serde_json",
  "sketchcraft-core",
 ]

@@ -677,6 +677,43 @@ pub fn ocupacao_json_com_desenho(
     })
 }
 
+/// Mede [`OcupacaoJson`] de uma geometria de modelo livre nova no `projeto` (o `modelos_livres/<id>.json` que
+/// ela vira). Como [`ocupacao_json_com_desenho`]: o total inclui o que o projeto já tem, os desenhos 2D e os
+/// outros modelos livres. A linha do objeto no `projeto.json` não entra (é pequena, como a do desenho).
+pub fn ocupacao_json_com_modelo_livre(
+    projeto: &Projeto,
+    geometria: &modelo::GeometriaLivre,
+) -> Result<OcupacaoJson, ErroPacote> {
+    let do_modelo = geometria.bytes_json() as u64;
+    let manifesto = Manifesto {
+        formato: NOME_FORMATO.into(),
+        versao_formato: modelo::VERSAO_FORMATO,
+        versao_programa: String::new(),
+        criado_em: DataHora::de_segundos(0),
+        gravado_em: DataHora::de_segundos(0),
+        id_projeto: Uuid::nil(),
+        id_gravacao: Uuid::nil(),
+    };
+    let entradas = montar_entradas(
+        &manifesto,
+        projeto,
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )?;
+    let do_projeto: u64 = entradas
+        .iter()
+        .filter(|e| e.nome != NOME_MANIFESTO && Limites::e_json(&e.nome))
+        .map(|e| e.bytes.len() as u64)
+        .sum();
+    Ok(OcupacaoJson {
+        desenho: do_modelo,
+        total: do_projeto
+            .saturating_add(do_modelo)
+            .saturating_add(RESERVA_DO_MANIFESTO),
+    })
+}
+
 /// Confere quantidade, nomes, repetição e tamanhos (de novo, mesmo que o contêiner já tenha
 /// conferido: as entradas podem vir de qualquer lugar).
 fn conferir_limites(entradas: &[Entrada], limites: &Limites) -> Result<(), ErroPacote> {

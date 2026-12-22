@@ -244,7 +244,8 @@ impl Sessao {
                 | ReferenciaObjeto::Piso { .. }
                 | ReferenciaObjeto::Forro { .. }
                 | ReferenciaObjeto::Ponto { .. }
-                | ReferenciaObjeto::Escada { .. } => {
+                | ReferenciaObjeto::Escada { .. }
+                | ReferenciaObjeto::ModeloLivre { .. } => {
                     let msg = format!(
                         "Fusível do render: '{}' (não decorativo) teve {} inválidas e {} de brilho anômalo em {} amostras (não vira suspeito).",
                         obj_vista.nome, c.invalidas, c.brilho_anomalo, c.tocadas

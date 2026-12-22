@@ -9,6 +9,7 @@ target/
 /acervo/materiais/
 /acervo/ceus/
 /acervo/objetos/
+/acervo-objetos/objetos/
 /acervo/valores/
 __pycache__/
 /crates/web/dist/

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use acervo::Acervo;
+use acervo::Acervos;
 
 use importador::recursos::RecursosEmMemoria;
 use importador::{Acompanhamento, ErroImportacao, Formato};
@@ -778,7 +778,7 @@ pub struct Sessao {
     imagens: vista3d::ImagensDoCatalogo,
     /// O acervo instalado, se houver (ver [`Sessao::definir_acervo`]): a inserção de móvel copia as
     /// imagens dos materiais do acervo por ele.
-    acervo: Option<Arc<Acervo>>,
+    acervo: Option<Arc<Acervos>>,
     /// O padrão construtivo da empresa: de onde vêm, por enquanto, os limites de espessura
     /// de chapa da importação.
     padrao_da_empresa: PadraoConstrutivo,
@@ -1459,12 +1459,12 @@ impl Sessao {
 
     /// Define o acervo instalado (ou nenhum). É com ele que a inserção de móvel copia as imagens dos
     /// materiais do acervo. O app chama uma vez, na inicialização, e a cada sessão que abre.
-    pub fn definir_acervo(&mut self, acervo: Option<Arc<Acervo>>) {
+    pub fn definir_acervo(&mut self, acervo: Option<Arc<Acervos>>) {
         self.acervo = acervo;
     }
 
     /// O acervo que a sessão está usando (ver [`Sessao::definir_acervo`]).
-    pub fn acervo(&self) -> Option<Arc<Acervo>> {
+    pub fn acervo(&self) -> Option<Arc<Acervos>> {
         self.acervo.clone()
     }
 

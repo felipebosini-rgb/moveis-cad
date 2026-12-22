@@ -28,7 +28,9 @@
 //! # Entrada (`entrada/<id com "/" trocado por "__">/`)
 //!
 //! Os originais, nomeados pelo papel: `cor.(jpg|jpeg|png)`, `relevo.(jpg|jpeg|png)`,
-//! `rugosidade.(jpg|jpeg|png)`, `ceu.hdr`, `objeto.glb`, `valores.json`. Qualquer outro nome é erro.
+//! `rugosidade.(jpg|jpeg|png)`, `ceu.hdr`, `objeto.glb`, `miniatura.(jpg|jpeg|png)` e `valores.json`. Qualquer
+//! outro nome é erro. Objeto leva a miniatura como original (a ferramenta `preparar-objeto` gera `miniatura.jpg`);
+//! no pacote de objetos ela é obrigatória, e o `acervo.json` recusa objeto sem ela.
 //! Relevo é **normal map na convenção OpenGL (eixo Y para cima)**: a ferramenta não converte.
 //!
 //! # Saída (`saida/`)
@@ -43,6 +45,8 @@
 //!   medida sai do próprio GLB com o leitor do importador, na caixa que o programa insere (eixo para cima,
 //!   unidade do arquivo e nós); a recusa vale para GLB ilegível, sem triângulo, ou com medida fora de
 //!   [1, 20000] mm. `curadoria-acervo medir <pasta>` imprime a medida de cada objeto instalado.
+//! - Miniatura de objeto: `objetos/<codigo em minúsculas>-miniatura.(jpg|png)`, copiada sem mudar (tem de ser
+//!   JPEG ou PNG que se decodifica).
 //! - Valores: `valores/<codigo>.json`, copiado sem mudar (JSON válido).
 //! - `acervo.json`: o manifesto, já validado antes de ser gravado. Os textos de `LICENCAS/` não são
 //!   gerados aqui: ficam no Git.
@@ -86,6 +90,9 @@ const QUALIDADE_RELEVO: u8 = 95;
 const QUALIDADE_RUGOSIDADE: u8 = 90;
 const QUALIDADE_MINIATURA: u8 = 85;
 const OBJETO_MAXIMO_BYTES: u64 = 3 * 1024 * 1024;
+/// Miniatura de objeto (`miniatura.jpg` ou `.png`, a imagem de 256 px que a ferramenta de curadoria de objetos
+/// gera): até 4 MiB, folga sobre os 256 px.
+const MINIATURA_OBJETO_MAXIMO_BYTES: u64 = 4 * 1024 * 1024;
 /// Tolerância da medida da lista contra a calculada: o maior entre 5 mm e 2% do valor da lista.
 const TOLERANCIA_MM_MINIMA: f64 = 5.0;
 const TOLERANCIA_FRACAO: f64 = 0.02;
@@ -333,6 +340,23 @@ fn processar_item(
                 if item.alterado_extra.is_none() {
                     descricoes.push("sem alteração".into());
                 }
+            }
+            Papel::Miniatura if item.categoria == Categoria::Objeto => {
+                let bytes = ler_original(&origem, MINIATURA_OBJETO_MAXIMO_BYTES, &nome)?;
+                let extensao = if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                    "jpg"
+                } else if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+                    "png"
+                } else {
+                    return Err(curadoria(format!("{nome}: não é JPEG nem PNG")));
+                };
+                image::load_from_memory(&bytes)
+                    .map_err(|erro| curadoria(format!("{nome}: imagem ilegível ({erro})")))?;
+                arquivos.push(plano.planejar(
+                    &format!("objetos/{}-miniatura.{extensao}", codigo.to_lowercase()),
+                    Papel::Miniatura,
+                    bytes,
+                )?);
             }
             Papel::Valores if item.categoria == Categoria::Valores => {
                 let bytes = ler_original(&origem, VALORES_MAXIMO_BYTES, &nome)?;
@@ -591,6 +615,9 @@ fn transformar_ponto(m: &[f64; 16], p: [f64; 3]) -> [f64; 3] {
     }
 }
 
+/// Nome do laudo que a ferramenta `preparar-objeto` grava junto do objeto (não é um original).
+const NOME_DO_LAUDO_DE_PREPARO: &str = "laudo.json";
+
 /// Lista os originais da pasta do item, por papel. Recusa nome desconhecido, link, pasta e papel repetido.
 fn encontrar_originais(pasta: &Path, id: &str) -> Result<Vec<Original>, ErroAcervo> {
     let meta = fs::symlink_metadata(pasta).map_err(|erro| {
@@ -617,6 +644,10 @@ fn encontrar_originais(pasta: &Path, id: &str) -> Result<Vec<Original>, ErroAcer
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // O laudo de `preparar-objeto` fica na mesma pasta que o objeto: é relatório, não original.
+        if nome == NOME_DO_LAUDO_DE_PREPARO {
+            continue;
+        }
         let meta = fs::symlink_metadata(&caminho).map_err(|erro| ErroAcervo::io(&caminho, erro))?;
         if !meta.is_file() {
             return Err(curadoria(format!(
@@ -625,7 +656,7 @@ fn encontrar_originais(pasta: &Path, id: &str) -> Result<Vec<Original>, ErroAcer
         }
         let papel = papel_do_nome(&nome).ok_or_else(|| {
             curadoria(format!(
-                "item \"{id}\": arquivo de nome desconhecido {nome} (use cor, relevo, rugosidade, ceu, objeto ou valores)"
+                "item \"{id}\": arquivo de nome desconhecido {nome} (use cor, relevo, rugosidade, ceu, objeto, miniatura ou valores)"
             ))
         })?;
         if achados.iter().any(|(p, _)| *p == papel) {
@@ -649,6 +680,7 @@ fn papel_do_nome(nome: &str) -> Option<Papel> {
         ("rugosidade", "jpg" | "jpeg" | "png") => Some(Papel::Rugosidade),
         ("ceu", "hdr") => Some(Papel::Ceu),
         ("objeto", "glb") => Some(Papel::Objeto),
+        ("miniatura", "jpg" | "jpeg" | "png") => Some(Papel::Miniatura),
         ("valores", "json") => Some(Papel::Valores),
         _ => None,
     }

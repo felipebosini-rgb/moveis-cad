@@ -2498,6 +2498,8 @@ impl CenaVista {
             let base = if let Some(&existente) = bases_por_chave.get(&chave_base) {
                 existente
             } else {
+                // Cópia da montagem de material de `cena_vista_de_importada` (miniatura do acervo): as duas
+                // têm de decidir igual. O teste `tests/decoracao_importada_igual_ao_projeto.rs` compara.
                 let malha_local = malha_da_decoracao(
                     importada,
                     &Transformacao::identidade(),
@@ -3248,6 +3250,79 @@ pub fn caixa_p99_no_espaco_da_vista(importada: &CenaImportada, caixa: [f64; 6]) 
         }
     }
     [min[0], min[1], min[2], max[0], max[1], max[2]]
+}
+
+/// A cena de **um** objeto importado, sozinho, pronta para o renderizador: a mesma montagem das decorações
+/// do projeto (cor, material com vidro e textura de cor base), sem projeto. Usada pela miniatura do acervo
+/// ([`crate::miniatura`]). Vazia se o modelo não tem triângulos.
+pub fn cena_vista_de_importada(importada: &CenaImportada) -> CenaVista {
+    // ATENÇÃO: a montagem de material abaixo é uma CÓPIA da de `montar_com_cache` (decorações do projeto).
+    // As duas têm de decidir igual (cor, vidro, rugosidade, textura de cor). O teste
+    // `tests/decoracao_importada_igual_ao_projeto.rs` compara as duas; mude as duas juntas.
+    let mut cena = CenaVista::vazia();
+    let recurso: Id<Recurso> = Id::novo();
+    let mut chaves: ChavesDasTexturas = HashMap::new();
+    let mut texturas_do_modelo: HashMap<usize, u32> = HashMap::new();
+    let mut por_cor: HashMap<(Option<usize>, Option<usize>), IdAparencia> = HashMap::new();
+    let malha = malha_da_decoracao(
+        importada,
+        &Transformacao::identidade(),
+        &[],
+        &mut |material, cor, com_uv| {
+            let textura = if com_uv {
+                material
+                    .and_then(|i| importada.materiais.get(i))
+                    .and_then(|m| m.textura_cor_base)
+                    .filter(|&t| importada.texturas.get(t).is_some_and(|t| t.bytes.is_some()))
+            } else {
+                None
+            };
+            let id = *por_cor.entry((material, textura)).or_insert_with(|| {
+                let mat_importado = material.and_then(|i| importada.materiais.get(i));
+                let nome = mat_importado
+                    .and_then(|m| m.nome.as_deref())
+                    .unwrap_or("Decoração");
+                let mut aparencia = if let Some(mat) = mat_importado.filter(|m| m.vidro) {
+                    let transparencia = if mat.opacidade < 0.99 {
+                        (1.0 - mat.opacidade.clamp(0.0, 1.0) as f32).clamp(0.15, 0.95)
+                    } else {
+                        0.85
+                    };
+                    let mut a = Aparencia::opaca(nome, [cor[0], cor[1], cor[2]], 0.05, 0.0);
+                    a.cor_base[3] = cor[3];
+                    a.transparencia = transparencia;
+                    a
+                } else {
+                    Aparencia::opaca(
+                        nome,
+                        [cor[0], cor[1], cor[2]],
+                        RUGOSIDADE_PADRAO_DECORACAO,
+                        0.0,
+                    )
+                };
+                if let Some(t) = textura
+                    && let Some(bytes) = importada.texturas.get(t).and_then(|x| x.bytes.as_ref())
+                {
+                    let indice = *texturas_do_modelo.entry(t).or_insert_with(|| {
+                        let chave = chave_da_imagem(&mut chaves, recurso, t, bytes);
+                        let imagem = ImagemDoCatalogo::com_chave(Arc::clone(bytes), chave);
+                        cena.adicionar_textura(TexturaCena::de_decoracao(imagem))
+                    });
+                    aparencia.textura_cor = Some(indice);
+                }
+                cena.adicionar_aparencia(aparencia)
+            });
+            (id, textura.is_some())
+        },
+    );
+    if !malha.triangulos.is_empty() {
+        cena.adicionar(
+            ReferenciaObjeto::Decoracao { malha: Id::novo() },
+            "Objeto".to_string(),
+            malha,
+        );
+    }
+    cena
 }
 
 /// Caixa do modelo importado, em mm com Z para cima, **sem** a posição do objeto (como ele

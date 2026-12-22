@@ -262,7 +262,7 @@ impl PedidoDeImportacao {
     /// [`Sessao::aplicar_objeto_do_acervo_preparado`].
     pub fn preparar_objeto_do_acervo(
         self,
-        acervo: &acervo::Acervo,
+        acervo: &acervo::Acervos,
         id: &str,
         acomp: &Acompanhamento,
     ) -> Result<ObjetoDoAcervoPreparado, ErroImportar> {
@@ -617,7 +617,7 @@ impl Sessao {
     /// inserção o criou (se o mesmo arquivo já estava no projeto, ele fica).
     pub fn inserir_objeto_do_acervo(
         &mut self,
-        acervo: &acervo::Acervo,
+        acervo: &acervo::Acervos,
         id: &str,
         posicao: Option<PontoPlanta>,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {

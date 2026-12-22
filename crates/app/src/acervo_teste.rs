@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 
-use acervo::{Acervo, sha256_hex};
+use acervo::{Acervos, sha256_hex};
 use vista3d::exportacao::png::{FormatoPng, codificar_png};
 
 /// PNG colorido de `largura` x `altura`, em quadriculado da cor e de uma versão mais escura dela.
@@ -66,7 +66,7 @@ pub(crate) fn item(
 /// Monta o acervo de teste na `pasta` e o abre. Itens: madeira (cor, relevo e rugosidade), pedra
 /// (cor e miniatura própria), metal, tecido (Apache-2.0, com aviso), piso, parede, vidro, plástico,
 /// um céu e um objeto.
-pub fn montar_acervo_de_teste(pasta: &Path) -> Acervo {
+pub fn montar_acervo_de_teste(pasta: &Path) -> Acervos {
     for dir in ["materiais", "ceus", "objetos", "LICENCAS"] {
         fs::create_dir_all(pasta.join(dir)).expect("cria a pasta do acervo de teste");
     }
@@ -309,13 +309,13 @@ pub fn montar_acervo_de_teste(pasta: &Path) -> Acervo {
         itens.join(",")
     );
     fs::write(pasta.join("acervo.json"), manifesto).unwrap();
-    Acervo::abrir(pasta).expect("o acervo de teste abre")
+    Acervos::abrir_um(pasta).expect("o acervo de teste abre")
 }
 
 /// Um acervo de teste só com céus (PR 4): cada `(id, nome, bytes)` vira um item de categoria `ceu`, com
 /// o arquivo `ceus/<última parte do id>.hdr` (papel `ceu`, sha256 e tamanho conferidos). Os textos de
 /// licença entram como em `montar_acervo_de_teste`, para o acervo abrir.
-pub fn montar_acervo_com_ceus(pasta: &Path, ceus: &[(&str, &str, Vec<u8>)]) -> Acervo {
+pub fn montar_acervo_com_ceus(pasta: &Path, ceus: &[(&str, &str, Vec<u8>)]) -> Acervos {
     for dir in ["ceus", "LICENCAS"] {
         fs::create_dir_all(pasta.join(dir)).expect("cria a pasta do acervo de teste");
     }
@@ -348,7 +348,7 @@ pub fn montar_acervo_com_ceus(pasta: &Path, ceus: &[(&str, &str, Vec<u8>)]) -> A
         itens.join(",")
     );
     fs::write(pasta.join("acervo.json"), manifesto).unwrap();
-    Acervo::abrir(pasta).expect("o acervo de céus de teste abre")
+    Acervos::abrir_um(pasta).expect("o acervo de céus de teste abre")
 }
 
 /// Pasta temporária única para um teste, apagada ao sair.
@@ -388,4 +388,72 @@ fn gerar_acervo_para_capturas() {
         return;
     };
     montar_acervo_de_teste(Path::new(&pasta));
+}
+
+/// Pacote de objetos de teste na `pasta` (`acervo-objetos-v1`, PR 2): dois objetos (um de sofá, um de vaso),
+/// cada um com GLB, miniatura, subcategoria, apoio e medida. O GLB é um arquivo de bytes quaisquer (a
+/// abertura do pacote não lê o modelo); o que a tela precisa, o manifesto e os arquivos conferidos, está aqui.
+pub fn montar_pacote_de_objetos_de_teste(pasta: &Path) -> Acervos {
+    for dir in ["objetos", "LICENCAS"] {
+        fs::create_dir_all(pasta.join(dir)).expect("cria a pasta do pacote de objetos de teste");
+    }
+    fs::write(
+        pasta.join("LICENCAS/CC0-1.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/CC0-1.0.txt"),
+    )
+    .unwrap();
+    fs::write(
+        pasta.join("LICENCAS/Apache-2.0.txt"),
+        include_bytes!("../../../acervo/LICENCAS/Apache-2.0.txt"),
+    )
+    .unwrap();
+    let glb_sofa = b"glTF sofa de teste".to_vec();
+    let glb_vaso = b"glTF vaso de teste".to_vec();
+    let miniatura = imagem_colorida(16, 16, [120, 90, 60]);
+    let arquivos = [
+        ("objetos/Sofa01.glb", glb_sofa.clone()),
+        ("objetos/Sofa01-miniatura.png", miniatura.clone()),
+        ("objetos/Vaso02.glb", glb_vaso.clone()),
+        ("objetos/Vaso02-miniatura.png", miniatura.clone()),
+    ];
+    for (caminho, bytes) in &arquivos {
+        fs::write(pasta.join(caminho), bytes).unwrap();
+    }
+    let registro_de = |caminho: &str, papel: &str| {
+        let bytes = &arquivos.iter().find(|(c, _)| *c == caminho).unwrap().1;
+        format!(
+            r#"{{"caminho":"{caminho}","papel":"{papel}","sha256":"{}","bytes":{}}}"#,
+            sha256_hex(bytes),
+            bytes.len()
+        )
+    };
+    let objeto = |id: &str, nome: &str, sub: &str, glb: &str, miniatura: &str| {
+        format!(
+            r#"{{"id":"{id}","revisao":1,"nome":"{nome}","categoria":"objeto","fonte":"Poly Haven","url":"https://exemplo.invalido/{id}","autor":"Poly Haven","licenca":"CC0-1.0","obtido_em":"2026-12-20","arquivos":[{},{}],"alterado":"sem alteração","subcategoria":"{sub}","apoio":"chao","medida_mm":[2000.0,900.0,800.0]}}"#,
+            registro_de(glb, "objeto"),
+            registro_de(miniatura, "miniatura"),
+        )
+    };
+    let itens = [
+        objeto(
+            "polyhaven/sofa_01",
+            "Sofá de teste",
+            "sofa",
+            "objetos/Sofa01.glb",
+            "objetos/Sofa01-miniatura.png",
+        ),
+        objeto(
+            "polyhaven/vaso_02",
+            "Vaso de teste",
+            "decoracao",
+            "objetos/Vaso02.glb",
+            "objetos/Vaso02-miniatura.png",
+        ),
+    ];
+    let manifesto = format!(
+        r#"{{"formato":1,"versao":"acervo-objetos-v1","itens":[{}]}}"#,
+        itens.join(",")
+    );
+    fs::write(pasta.join("acervo.json"), manifesto).unwrap();
+    Acervos::abrir_um(pasta).expect("o pacote de objetos de teste abre")
 }

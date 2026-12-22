@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use acervo::{Acervo, sha256_hex};
+use acervo::{Acervos, sha256_hex};
 use catalogo::CatalogoDaEmpresa;
 use editor::movel::ErroEdicao;
 use editor::{Sessao, materiais_do_acervo};
@@ -80,7 +80,7 @@ fn png(valor: u8) -> Vec<u8> {
 
 /// Monta o acervo de teste: `Wood049` (cor, relevo, rugosidade; revisão 2) e `Stone001` (cor igual à
 /// de `Wood049`, relevo e rugosidade próprios). O manifesto passa na validação do pacote `acervo`.
-fn montar_acervo(pasta: &Path) -> Acervo {
+fn montar_acervo(pasta: &Path) -> Acervos {
     fs::create_dir_all(pasta.join("materiais")).unwrap();
     fs::create_dir_all(pasta.join("LICENCAS")).unwrap();
     fs::write(
@@ -152,7 +152,7 @@ fn montar_acervo(pasta: &Path) -> Acervo {
         serde_json::to_vec_pretty(&manifesto).unwrap(),
     )
     .unwrap();
-    Acervo::abrir(pasta).expect("o acervo de teste abre")
+    Acervos::abrir_um(pasta).expect("o acervo de teste abre")
 }
 
 /// Cópia de catálogo de um material com origem no acervo (sem textura, como o catálogo grava).

@@ -39,7 +39,7 @@ use crate::movel::{
 };
 use crate::peca::{chapa_no_sistema_do_trecho, nome_da_peca};
 use crate::selecao::Item;
-use acervo::Acervo;
+use acervo::Acervos;
 
 /// Folga entre a obra existente e o móvel inserido, em mm.
 const FOLGA_DA_INSERCAO: f64 = 100.0;
@@ -2478,7 +2478,7 @@ impl Sessao {
         &mut self,
         catalogo: &CatalogoDaEmpresa,
         codigo: &str,
-        acervo: Option<&Acervo>,
+        acervo: Option<&Acervos>,
     ) -> Result<(Id<Material>, Vec<String>), ErroEdicao> {
         if self.somente_leitura {
             return Err(ErroEdicao::SomenteLeitura);
@@ -2522,7 +2522,7 @@ impl Sessao {
     /// acervo"**, e desfazer a tira.
     pub fn material_do_acervo(
         &mut self,
-        acervo: &Acervo,
+        acervo: &Acervos,
         id: &str,
     ) -> Result<Id<Material>, ErroEdicao> {
         if self.somente_leitura {

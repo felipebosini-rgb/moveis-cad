@@ -284,10 +284,12 @@ export component TelaAcervo inherits Dialogo {
                         wrap: word-wrap;
                     }
                     Text {
+                        // O motivo de um pacote estragado é longo: quebra a linha, em vez de empurrar a busca e os botões.
                         text: AcervoUi.resumo;
                         font-family: Paleta.mono;
                         font-size: 12px;
                         color: Paleta.texto-suave;
+                        wrap: word-wrap;
                     }
                 }
                 if AcervoUi.instalado: VerticalLayout {

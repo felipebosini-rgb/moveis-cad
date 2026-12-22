@@ -45,7 +45,7 @@ jobs:
     # Imagem 24.04 e Rust 1.97, como o resto do CI: o lavapipe de outra versão do Mesa dá resultado
     # diferente nos raios de casos hostis (a conferência GPU x CPU falha só no runner novo).
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Instala o Rust 1.97

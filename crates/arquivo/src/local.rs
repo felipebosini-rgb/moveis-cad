@@ -85,6 +85,9 @@ use crate::recursos::{nome_do_recurso, recurso_de_bytes};
 /// `Documento::id_do_definitivo` no desktop, que tem o próprio teste de conferência.
 const CHAVE_ID_GRAVACAO: &str = "id_gravacao";
 
+/// Rótulo do diário que sobrou sem o `.axarq` e foi guardado de lado ao criar um novo.
+const ROTULO_DIARIO_ORFAO: &str = "orfao";
+
 /// Um aviso da abertura ou da recuperação do documento local. Texto fica com quem mostra.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -233,7 +236,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
         let bytes = doc.montar(projeto, doc.id_gravacao)?;
         doc.trocar_axarq(&bytes, doc.id_gravacao)?;
         // O arquivo já vale; sem diário, `protegido` fica falso e o próximo registro tenta.
-        let _ = doc.recriar_diario();
+        doc.recriar_diario_sobre_orfao();
         Ok(doc)
     }
 
@@ -414,7 +417,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
             diario_alheio_sem_copia: None,
             troca_incerta: None,
         };
-        let _ = doc.recriar_diario();
+        doc.recriar_diario_sobre_orfao();
         Ok(doc)
     }
 
@@ -785,6 +788,35 @@ impl<A: Armazenamento> DocumentoLocal<A> {
         Ok(())
     }
 
+    /// Cria o diário de um `.axarq` que acabou de ser criado (`novo` e `importar`). Um diário
+    /// que já está ali sem o `.axarq` é de um trabalho que a queda deixou para trás: se tem
+    /// passos (ou linha estragada), é guardado de lado com o rótulo `orfao` antes de ser
+    /// substituído. Se a cópia falha, o diário fica como está e não é sobrescrito: o `registrar`
+    /// e o `salvar` tentam a cópia de novo, como na abertura com diário alheio. Diário só com
+    /// cabeçalho não tem o que recuperar e é substituído direto.
+    fn recriar_diario_sobre_orfao(&mut self) {
+        let nome = self.nome_diario();
+        let tem_trabalho = match self.armazenamento.ler(&nome) {
+            Ok(Some(bytes)) => !diario_so_com_cabecalho(&bytes),
+            Ok(None) => false,
+            // Sem poder ler, não se sabe se há trabalho: trata como se houvesse.
+            Err(_) => true,
+        };
+        if !tem_trabalho {
+            let _ = self.recriar_diario();
+            return;
+        }
+        match self.guardar_diario(ROTULO_DIARIO_ORFAO) {
+            Ok(_) => {
+                let _ = self.recriar_diario();
+            }
+            Err(_) => {
+                self.protegido = false;
+                self.diario_alheio_sem_copia = Some(ROTULO_DIARIO_ORFAO.to_owned());
+            }
+        }
+    }
+
     /// Como [`recriar_diario`](Self::recriar_diario), mas a falha vira um
     /// [`AvisoLocal::SemProtecao`] em vez de erro (a abertura e o `salvar` não dependem disso).
     fn recriar_diario_ou_avisar(&mut self, avisos: &mut Vec<AvisoLocal>) {
@@ -1046,6 +1078,14 @@ fn pronto<A: Armazenamento>(
 }
 
 /// Bytes do diário: cabeçalho e um passo por linha, cada uma com seq e CRC.
+/// `true` se o diário só tem o cabeçalho: nenhum passo e nenhuma linha estragada.
+fn diario_so_com_cabecalho(bytes: &[u8]) -> bool {
+    matches!(
+        recuperacao::ler_com_conversao(bytes),
+        Leitura::Atual(lida) if lida.registros.is_empty() && lida.problema.is_none()
+    )
+}
+
 fn conteudo_do_diario(cabecalho: &Cabecalho, passos: &[Registro]) -> io::Result<Vec<u8>> {
     let mut conteudo = codificar(cabecalho)?;
     for (i, registro) in passos.iter().enumerate() {

@@ -8,6 +8,7 @@
 //!
 //! Os testes de aprovação da etapa 0 estão em `tests/aprovacao.rs`; os das lacunas do núcleo, em `tests/lacunas.rs`.
 
+pub mod alvos;
 #[cfg(feature = "casos")]
 pub mod casos;
 pub mod geometria;
@@ -15,6 +16,7 @@ pub mod malha;
 pub mod seguro;
 pub mod unidades;
 
+pub use alvos::{AlvoRef, AlvosLivres, Ligados};
 pub use geometria::{caixa_em_mm, de_geometria, para_geometria};
 pub use malha::{MalhaLivre, MaterialLivre, TrianguloLivre, malha_do_modelo, medidas_do_modelo_mm};
 

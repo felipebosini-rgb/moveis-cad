@@ -7,9 +7,10 @@
 //!
 //! 1. há **erro** cujo `bloqueia` atinge alguma saída que o perfil liga **e** nenhuma saída
 //!    ligada fica livre. Erro de usinagem (`FB004`, `FB005`, `FB009`, `FB014`) bloqueia só o DXF e a
-//!    furação na etiqueta: lista e orçamento saem, e o `resumo.txt` registra os erros e as
+//!    furação na etiqueta (e o G-code): lista e orçamento saem, e o `resumo.txt` registra os erros e as
 //!    saídas bloqueadas. Erro geral (`CH`, `FB001`..`FB003`, `FB008`, `FB010`, `FB012`)
 //!    bloqueia tudo. Erro que só bloqueia saídas desligadas não impede nada;
+//!    Erro da trajetória ou do G-code (`FB020`, `FB021`, `FB023`, `PF`, `IN`) segura só o G-code;
 //! 2. há **aviso não aceito**. A tela dá ciência ao usuário e devolve os avisos aceitos.
 //!
 //! # Como um aviso é identificado para aceite
@@ -29,7 +30,9 @@
 //! `orcamento.csv` (se liga o orçamento) e `resumo.txt` (sempre). `dxf/<número>.dxf` e `dxf/<número>_verso.dxf` (se o perfil liga o DXF e nenhum erro de
 //! usinagem o bloqueia; ver [`crate::dxf`]). `chapas/chapa-NN.dxf`, um por chapa do plano (se o
 //! perfil liga `chapas` e nenhum erro de usinagem o bloqueia): as peças arranjadas na chapa
-//! inteira, com a face principal para cima. `etiquetas.pdf` (se o perfil liga as etiquetas e
+//! inteira, com a face principal para cima. `cnc/chapa-NN-NAO-VALIDADO.<extensão>`, um programa de
+//! máquina por chapa (se o perfil liga `gcode` e nenhum erro o bloqueia; ver [`crate::saida_gcode`]),
+//! com os mesmos bytes de [`gcode_do_projeto`]. `etiquetas.pdf` (se o perfil liga as etiquetas e
 //! nenhum erro geral as bloqueia; ver [`crate::etiquetas`]): os furos só são marcados se a
 //! furação na etiqueta está liberada, senão a etiqueta sai sem furos e com o aviso
 //! "furação não liberada". `plano.pdf` (se o perfil liga o plano e nenhum erro geral o bloqueia; ver [`crate::plano_corte`]): não depende da
@@ -51,11 +54,12 @@ use crate::perfil::{ErroPerfil, Perfil};
 use crate::plano_corte::{ErroPlano, Plano, planejar};
 use crate::plano_pdf::gerar_plano_pdf;
 use crate::resumo::{
-    DadosDoResumo, FurosNaEtiqueta, ResumoChapas, ResumoDxf, ResumoEtiquetas, ResumoPlano,
-    escrever_resumo,
+    DadosDoResumo, FurosNaEtiqueta, ResumoChapas, ResumoDxf, ResumoEtiquetas, ResumoGcode,
+    ResumoPlano, escrever_resumo_com_gcode,
 };
+use crate::saida_gcode::{SaidaGcode, gcode_do_projeto};
 use crate::verificacao::{
-    Nivel, Saidas, Verificacao, saidas_bloqueadas, verificar, verificar_chapas,
+    Nivel, Saidas, Verificacao, aviso_so_do_gcode, saidas_bloqueadas, verificar, verificar_chapas,
 };
 
 /// O que foi exportado.
@@ -146,6 +150,7 @@ pub(crate) fn saidas_ligadas(perfil: &Perfil) -> Saidas {
         dxf: s.dxf,
         plano: s.plano,
         chapas: s.chapas,
+        gcode: s.gcode,
     }
 }
 
@@ -159,6 +164,7 @@ pub(crate) fn livres(ligadas: Saidas, bloqueadas: Saidas) -> Saidas {
         dxf: ligadas.dxf && !bloqueadas.dxf,
         plano: ligadas.plano && !bloqueadas.plano,
         chapas: ligadas.chapas && !bloqueadas.chapas,
+        gcode: ligadas.gcode && !bloqueadas.gcode,
     }
 }
 
@@ -170,6 +176,7 @@ pub(crate) fn atinge(bloqueadas: Saidas, ligadas: Saidas) -> bool {
         || (bloqueadas.dxf && ligadas.dxf)
         || (bloqueadas.plano && ligadas.plano)
         || (bloqueadas.chapas && ligadas.chapas)
+        || (bloqueadas.gcode && ligadas.gcode)
 }
 
 /// Roda as mesmas travas que [`exportar`] usa (`FB...` do perfil e `CH...` das chapas), sem gerar
@@ -177,7 +184,30 @@ pub(crate) fn atinge(bloqueadas: Saidas, ligadas: Saidas) -> bool {
 /// mensagem). Nenhum aviso vem aceito por conta própria (só os `CH` que o projeto já marca): a
 /// ciência do usuário entra em [`exportar`] por `avisos_aceitos` (ver [`chave_do_aviso`]). Não
 /// valida o perfil: confira [`Perfil::validar`] antes.
+///
+/// Com o G-code ligado, monta também os programas: a lista é a de [`gcode_do_projeto`], que já contém
+/// a conferência das outras saídas. Com o perfil inválido não há programa a montar, e sai só a
+/// conferência das outras saídas.
 pub fn verificar_exportacao(projeto: &Projeto, perfil: &Perfil) -> Vec<Verificacao> {
+    if perfil.identificacao.saidas.gcode && perfil.validar().is_empty() {
+        return achados_com_gcode(gcode_do_projeto(projeto, perfil).verificacoes);
+    }
+    verificar_sem_gcode(projeto, perfil)
+}
+
+/// A lista da exportação com o G-code ligado: a dele, na ordem de sempre. Se algum erro o segura, os
+/// avisos que só interessam a ele saem: não há do que dar ciência.
+fn achados_com_gcode(mut verificacoes: Vec<Verificacao>) -> Vec<Verificacao> {
+    if saidas_bloqueadas(&verificacoes).gcode {
+        verificacoes.retain(|v| v.nivel == Nivel::Erro || !aviso_so_do_gcode(v.codigo));
+    }
+    ordenar(&mut verificacoes);
+    verificacoes
+}
+
+/// A conferência das saídas que não são o G-code: as travas `FB001`..`FB019` e as `CH`. É a que a
+/// trajetória chama ([`crate::trajetoria`]).
+pub(crate) fn verificar_sem_gcode(projeto: &Projeto, perfil: &Perfil) -> Vec<Verificacao> {
     let pecas = pecas_do_projeto(projeto, perfil);
     verificar_com_pecas(projeto, perfil, &pecas)
 }
@@ -189,6 +219,12 @@ fn verificar_com_pecas(
 ) -> Vec<Verificacao> {
     let mut verificacoes = verificar(projeto, perfil, pecas);
     verificacoes.extend(verificar_chapas(projeto));
+    ordenar(&mut verificacoes);
+    verificacoes
+}
+
+/// A ordem da exportação: nível, código, número da peça e mensagem.
+fn ordenar(verificacoes: &mut [Verificacao]) {
     verificacoes.sort_by(|a, b| {
         (a.nivel, a.codigo, &a.numero_peca, &a.mensagem).cmp(&(
             b.nivel,
@@ -197,7 +233,6 @@ fn verificar_com_pecas(
             &b.mensagem,
         ))
     });
-    verificacoes
 }
 
 /// Gera os arquivos de saída do perfil (ver o módulo). `data` é escrita no resumo e no nome da
@@ -214,7 +249,17 @@ pub fn exportar(
     }
     let pecas = pecas_do_projeto(projeto, perfil);
     let ferragens = ferragens_do_projeto(projeto, perfil);
-    let mut verificacoes = verificar_com_pecas(projeto, perfil, &pecas);
+    // O G-code é montado uma vez só: os achados que travam a exportação são os dos mesmos programas que
+    // vão para a pasta.
+    let mut saida_gcode = perfil
+        .identificacao
+        .saidas
+        .gcode
+        .then(|| gcode_do_projeto(projeto, perfil));
+    let mut verificacoes = match &mut saida_gcode {
+        Some(saida) => achados_com_gcode(std::mem::take(&mut saida.verificacoes)),
+        None => verificar_com_pecas(projeto, perfil, &pecas),
+    };
     for v in &mut verificacoes {
         if v.nivel == Nivel::Aviso && avisos_aceitos.contains(&chave_do_aviso(v)) {
             v.aceito = true;
@@ -408,7 +453,23 @@ pub fn exportar(
         )
     });
 
-    let resumo = escrever_resumo(&DadosDoResumo {
+    // Os programas da máquina, com os bytes de `gcode_do_projeto`. Sem nenhum (projeto sem chapa), o
+    // G-code não conta como gerado.
+    if let Some(saida) = &saida_gcode
+        && livres.gcode
+    {
+        if saida.arquivos.is_empty() {
+            livres.gcode = false;
+            bloqueadas_no_resumo.gcode = true;
+        } else {
+            arquivos.extend(saida.arquivos.clone());
+        }
+    }
+    let resumo_gcode = saida_gcode
+        .as_ref()
+        .map(|saida| resumo_do_gcode(saida, &verificacoes, livres.gcode));
+
+    let dados = DadosDoResumo {
         obra: &projeto.meta().nome,
         perfil,
         data,
@@ -424,7 +485,8 @@ pub fn exportar(
         plano: resumo_plano.as_ref(),
         chapas: resumo_chapas.as_ref(),
         arquivos: &arquivos,
-    });
+    };
+    let resumo = escrever_resumo_com_gcode(&dados, resumo_gcode.as_ref());
     arquivos.insert("resumo.txt".to_owned(), resumo);
     Ok(Exportacao {
         arquivos,
@@ -672,6 +734,78 @@ fn resumo_das_chapas(
     };
     ResumoChapas { linhas }
 }
+
+/// O que o `resumo.txt` diz do G-code: os arquivos com as ferramentas, onde cada `GC001` acontece e o
+/// roteiro de teste; ou, se ele não saiu, por quê.
+fn resumo_do_gcode(saida: &SaidaGcode, verificacoes: &[Verificacao], gerado: bool) -> ResumoGcode {
+    if !gerado {
+        let mut linhas = vec!["G-code: não gerado".to_owned()];
+        linhas.extend(
+            verificacoes
+                .iter()
+                .filter(|v| v.nivel == Nivel::Erro && v.bloqueia.gcode)
+                .map(|v| match &v.numero_peca {
+                    Some(n) => format!("- por causa de {} [{n}] {}", v.codigo, v.mensagem),
+                    None => format!("- por causa de {} {}", v.codigo, v.mensagem),
+                }),
+        );
+        if linhas.len() == 1 {
+            linhas.push("- o projeto não tem chapa para cortar".to_owned());
+        }
+        return ResumoGcode { linhas };
+    }
+    let mut linhas = vec![format!(
+        "G-code: {} arquivo(s) em cnc/, NÃO VALIDADO em nenhuma máquina",
+        saida.programas.len()
+    )];
+    for p in &saida.programas {
+        let ferramentas: Vec<String> = p
+            .ferramentas
+            .iter()
+            .map(|f| format!("T{} {} ({})", f.posicao, f.nome, f.diametro))
+            .collect();
+        linhas.push(format!(
+            "- {}: material {}, espessura {}, ferramentas {}",
+            p.arquivo,
+            p.material,
+            p.espessura,
+            ferramentas.join(", ")
+        ));
+    }
+    let avisos: Vec<&Verificacao> = verificacoes
+        .iter()
+        .filter(|v| v.codigo == "GC001")
+        .collect();
+    if !avisos.is_empty() {
+        linhas.push("Onde cada aviso GC001 acontece".to_owned());
+    }
+    for v in avisos {
+        let onde: Vec<String> = saida
+            .onde_dos_avisos
+            .get(&chave_do_aviso(v))
+            .into_iter()
+            .flatten()
+            .map(|o| match o.linha {
+                0 => format!("chapa {} (programa todo)", o.chapa),
+                linha => format!("chapa {} (linha {linha})", o.chapa),
+            })
+            .collect();
+        linhas.push(format!("- {}: {}", v.mensagem, onde.join(", ")));
+    }
+    linhas.push("Antes de cortar uma peça de verdade, nesta ordem:".to_owned());
+    linhas.extend(ROTEIRO_DE_TESTE.iter().map(|l| (*l).to_owned()));
+    ResumoGcode { linhas }
+}
+
+/// O roteiro de teste seguro de `docs/especificacoes/saida-gcode.md`, resumido.
+const ROTEIRO_DE_TESTE: [&str; 6] = [
+    "1. Abra o programa no simulador do comando, se houver, e veja o desenho e os limites.",
+    "2. Confira na tabela do comando o comprimento (H) de cada ferramenta acima, se o programa usa G43.",
+    "3. Sem chapa e com o zero do Z erguido mais que a espessura e a altura segura somadas, rode bloco a bloco, com o avanço reduzido e a mão na parada de emergência. Confira o T de cada troca, o sentido de X e Y, o canto do zero e a descida do Z.",
+    "4. Com o zero no lugar, faça só um furo raso em material de sacrifício. Meça a posição e o fundo.",
+    "5. Corte uma peça pequena. Meça os lados, o diâmetro dos furos e o fundo do rasgo.",
+    "6. Só então corte uma chapa do projeto.",
+];
 
 /// Transforma o resultado do plano de corte no `plano.pdf` e no resumo, ou (erro) no resumo com
 /// a mensagem do erro: um erro do plano derruba só o plano. `arquivos_das_chapas` são os nomes

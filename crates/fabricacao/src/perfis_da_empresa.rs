@@ -212,6 +212,65 @@ impl CatalogoDePerfis {
         }
     }
 
+    /// Inclui o perfil na empresa (ou substitui o de mesmo nome) e grava só o arquivo dele, tudo ou
+    /// nada: a única mudança no disco é a troca do arquivo pronto pelo nome definitivo, e o catálogo só
+    /// muda depois dela. Uma falha em qualquer ponto deixa os dois como estavam. Um arquivo da pasta que
+    /// não é deste perfil nunca é sobrescrito.
+    pub fn incluir_e_gravar(
+        &mut self,
+        perfil: Perfil,
+        pasta: &Path,
+    ) -> Result<Perfil, ErroCatalogo> {
+        let disco = |e: io::Error| ErroCatalogo::Disco(e.to_string());
+        let mut novo = self.clone();
+        let perfil = novo.salvar(perfil)?;
+        let k = chave(&perfil.identificacao.nome);
+        fs::create_dir_all(pasta).map_err(disco)?;
+        // O arquivo que já foi deste nome é o dele, mesmo se a remoção não chegou ao disco: outro ao lado
+        // faria o velho voltar na próxima abertura.
+        let arquivo = match self.arquivos.get(&k) {
+            Some(ja_tem) => ja_tem.clone(),
+            None => Self::arquivo_livre(pasta, &perfil.identificacao.nome).map_err(disco)?,
+        };
+        let temporario = pasta.join(format!("{arquivo}.tmp"));
+        let escrever = || -> io::Result<()> {
+            let mut f = fs::File::create(&temporario)?;
+            f.write_all(perfil.para_json().as_bytes())?;
+            f.sync_all()?;
+            drop(f);
+            fs::rename(&temporario, pasta.join(&arquivo))
+        };
+        if let Err(e) = escrever() {
+            let _ = fs::remove_file(&temporario);
+            return Err(disco(e));
+        }
+        novo.arquivos.insert(k, arquivo);
+        *self = novo;
+        Ok(perfil)
+    }
+
+    /// O primeiro `<nome saneado>.json`, `-2`, `-3`... que não existe na pasta, sem distinguir
+    /// maiúsculas (no Windows `A.json` e `a.json` são o mesmo arquivo).
+    fn arquivo_livre(pasta: &Path, nome: &str) -> io::Result<String> {
+        let mut ocupados: BTreeSet<String> = BTreeSet::new();
+        for entrada in fs::read_dir(pasta)? {
+            ocupados.insert(entrada?.file_name().to_string_lossy().to_lowercase());
+        }
+        let base = sanear_nome(nome);
+        let mut n = 1u32;
+        loop {
+            let candidato = if n == 1 {
+                format!("{base}.json")
+            } else {
+                format!("{base}-{n}.json")
+            };
+            if !ocupados.contains(&candidato.to_lowercase()) {
+                return Ok(candidato);
+            }
+            n += 1;
+        }
+    }
+
     /// Como [`salvar`](Self::salvar), mas para quem editou o perfil `nome_anterior` e pode ter
     /// mudado o nome: o perfil antigo sai e o novo entra. Se o nome novo já é de outro perfil,
     /// nada muda.
@@ -406,7 +465,7 @@ mod testes {
     #[test]
     fn comeca_so_com_os_de_fabrica() {
         let c = CatalogoDePerfis::novo();
-        assert_eq!(c.fabrica().len(), 3);
+        assert_eq!(c.fabrica().len(), 4);
         assert!(c.empresa().is_empty());
         assert_eq!(c.nomes()[0], nome_de_fabrica());
         assert!(c.e_de_fabrica(&nome_de_fabrica().to_uppercase()));
@@ -497,7 +556,7 @@ mod testes {
         a.identificacao.nome = "C".into();
         c.substituir("A", a).expect("renomeia");
         assert_eq!(
-            c.nomes()[3..],
+            c.nomes()[4..],
             ["B".to_owned(), "C".to_owned()],
             "ordem por nome"
         );
@@ -608,7 +667,7 @@ mod testes {
         c.substituir("B", b).expect("renomeia");
         c.gravar_em(&pasta).expect("regrava");
         let lido = CatalogoDePerfis::carregar_de(&pasta);
-        assert_eq!(lido.nomes()[3..], ["B2".to_owned()]);
+        assert_eq!(lido.nomes()[4..], ["B2".to_owned()]);
         assert!(!pasta.join("A.json").exists());
         assert!(!pasta.join("B.json").exists());
         assert!(pasta.join("B2.json").exists());
@@ -765,6 +824,79 @@ mod testes {
                 .to_string_lossy()
                 .ends_with(".tmp")
         }));
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn incluir_e_gravar_e_tudo_ou_nada() {
+        let pasta = pasta_de_teste("incluir");
+        let mut c = CatalogoDePerfis::novo();
+        let perfil = |nome: &str| {
+            let mut p = perfis_de_fabrica().remove(0);
+            p.identificacao.nome = nome.to_owned();
+            p
+        };
+        // A pasta não pode ser criada (há um arquivo no lugar): catálogo como estava.
+        fs::create_dir_all(&pasta).expect("pasta");
+        let no_lugar = pasta.join("arquivo");
+        fs::write(&no_lugar, "x").expect("arquivo");
+        let antes = c.clone();
+        assert!(matches!(
+            c.incluir_e_gravar(perfil("Router"), &no_lugar),
+            Err(ErroCatalogo::Disco(_))
+        ));
+        assert_eq!(c, antes);
+        // O temporário não pode ser escrito: nem catálogo nem perfil na pasta.
+        fs::create_dir(pasta.join("Router.json.tmp")).expect("no lugar do temporário");
+        assert!(c.incluir_e_gravar(perfil("Router"), &pasta).is_err());
+        assert_eq!(c, antes);
+        assert!(!pasta.join("Router.json").exists());
+        fs::remove_dir(pasta.join("Router.json.tmp")).expect("tira");
+        // Um arquivo de outro perfil (ilegível) com o mesmo nome não é sobrescrito.
+        fs::write(pasta.join("ROUTER.json"), "estragado").expect("arquivo");
+        c.incluir_e_gravar(perfil("Router"), &pasta).expect("grava");
+        assert_eq!(
+            fs::read_to_string(pasta.join("ROUTER.json")).expect("lê"),
+            "estragado"
+        );
+        assert!(pasta.join("Router-2.json").exists());
+        // De novo, com o mesmo nome: troca o arquivo dele, sem criar outro.
+        let mut outro = perfil("router");
+        outro.medidas.casas_decimais = 2;
+        c.incluir_e_gravar(outro.clone(), &pasta).expect("troca");
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(lido.empresa(), [outro]);
+        assert_eq!(lido.problemas().len(), 1);
+        // Falha na troca: o arquivo e o catálogo continuam com o perfil de antes.
+        let antes = c.clone();
+        fs::create_dir(pasta.join("Router-2.json.tmp")).expect("no lugar do temporário");
+        assert!(c.incluir_e_gravar(perfil("Router"), &pasta).is_err());
+        assert_eq!(c, antes);
+        assert_eq!(
+            CatalogoDePerfis::carregar_de(&pasta).empresa(),
+            lido.empresa()
+        );
+        // De fábrica e inválido: recusados antes de tocar no disco.
+        assert!(matches!(
+            c.incluir_e_gravar(perfis_de_fabrica().remove(3), &pasta),
+            Err(ErroCatalogo::DeFabrica(_))
+        ));
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn removido_que_nao_saiu_do_disco_nao_volta_depois_de_incluir() {
+        let pasta = pasta_de_teste("incluir-removido");
+        let mut c = CatalogoDePerfis::novo();
+        let mut p = perfis_de_fabrica().remove(0);
+        p.identificacao.nome = "Router".to_owned();
+        c.incluir_e_gravar(p.clone(), &pasta).expect("grava");
+        c.remover("Router").expect("remove só na memória");
+        p.medidas.casas_decimais = 2;
+        c.incluir_e_gravar(p.clone(), &pasta).expect("grava");
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(lido.empresa(), [p]);
+        assert!(lido.problemas().is_empty());
         let _ = fs::remove_dir_all(&pasta);
     }
 }

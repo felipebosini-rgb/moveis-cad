@@ -667,7 +667,7 @@ fn recusado<'a>(s: &'a SaidaGcode, codigo: &str) -> &'a str {
         .find(|v| v.codigo == codigo)
         .expect("achado");
     assert_eq!(v.nivel, Nivel::Erro);
-    assert_eq!(v.bloqueia, Saidas::NENHUMA);
+    assert_eq!(v.bloqueia, Saidas::SO_GCODE);
     mensagem(s, codigo)
 }
 

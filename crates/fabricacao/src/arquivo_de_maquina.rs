@@ -10,6 +10,9 @@
 //! mudar o que a máquina faz): assim o arquivo prova, na hora de instalar, que este programa ainda gera para a máquina o que
 //! gerava quando alguém a testou.
 //!
+//! Uma máquina de exemplo (`maquina.de_exemplo`) é lida como as outras, e a marca vem junto: o G-code
+//! dela não sai (`PF005`).
+//!
 //! O autoteste prova que o texto diz o que se pediu, não que a máquina o entende: isso só a máquina diz.
 
 use std::fmt;

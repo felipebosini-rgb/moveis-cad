@@ -1,0 +1,206 @@
+//! Modo de edição do modelo livre na tela (PR 2A, itens 5 e 6): a faixa "Editando: <nome>" com o botão Concluir, a
+//! marca do tipo de captura junto do cursor (desenhada em Slint, sem capturar o mouse) e as teclas que o modo usa
+//! com a vista em foco. Fora do modo, nada daqui muda o comportamento: a tecla segue o roteamento de sempre.
+
+use editor::Sessao;
+use editor::fita::EixoMundo;
+use editor::inferencia::TipoCaptura;
+use slint::platform::Key;
+use slint::{Color, ComponentHandle};
+
+use crate::Janela;
+use crate::teclado::tecla_do_slint;
+
+fn cor(c: [u8; 4]) -> Color {
+    Color::from_rgb_u8(c[0], c[1], c[2])
+}
+
+/// A forma (0 círculo, 1 quadrado, 2 losango), a cor e o rótulo curto de cada tipo de captura.
+fn marca_do_tipo(tipo: TipoCaptura) -> (i32, Color, String) {
+    match tipo {
+        TipoCaptura::Ponta => (0, cor([20, 170, 60, 255]), "ponta".into()),
+        TipoCaptura::Meio => (0, cor([0, 170, 190, 255]), "meio".into()),
+        TipoCaptura::Aresta => (1, cor([220, 40, 40, 255]), "aresta".into()),
+        TipoCaptura::Face => (2, cor([40, 90, 220, 255]), "face".into()),
+        TipoCaptura::Origem => (0, cor([240, 200, 0, 255]), "origem".into()),
+        TipoCaptura::Eixo(eixo) => {
+            let rotulo = match eixo {
+                EixoMundo::X => "eixo X",
+                EixoMundo::Y => "eixo Y",
+                EixoMundo::Z => "eixo Z",
+            };
+            (0, cor(eixo.cor()), rotulo.into())
+        }
+        TipoCaptura::Alinhado => (0, cor([200, 80, 200, 255]), "alinhado".into()),
+        TipoCaptura::Piso => (1, cor([130, 130, 130, 255]), "piso".into()),
+    }
+}
+
+/// Põe a faixa "Editando: <nome>" em dia com o modo. A marca só aparece pelo movimento (`marcar`).
+pub fn sincronizar(app: &Janela, sessao: &Sessao) {
+    let objeto = sessao.editando_livre();
+    let nome = objeto
+        .and_then(|id| sessao.projeto().modelos_livres().obter(id))
+        .map(|o| o.nome.clone())
+        .unwrap_or_default();
+    app.set_livre_editando(objeto.is_some());
+    app.set_livre_nome(nome.into());
+    if objeto.is_none() {
+        app.set_livre_marca_visivel(false);
+    }
+}
+
+/// O cursor andou sobre a vista (pixels físicos, dentro da vista): a marca vai junto dele com o tipo da captura.
+pub fn marcar(app: &Janela, sessao: &Sessao, pos: (f64, f64)) {
+    let captura = sessao.captura_livre().copied();
+    let Some(captura) = captura.filter(|_| sessao.editando_livre().is_some()) else {
+        app.set_livre_marca_visivel(false);
+        return;
+    };
+    let k = f64::from(app.window().scale_factor());
+    let (forma, cor, rotulo) = marca_do_tipo(captura.tipo);
+    app.set_livre_marca_forma(forma);
+    app.set_livre_marca_cor(cor);
+    app.set_livre_marca_rotulo(rotulo.into());
+    app.set_livre_marca_x((pos.0 / k) as f32 + 14.0);
+    app.set_livre_marca_y((pos.1 / k) as f32 + 14.0);
+    app.set_livre_marca_visivel(true);
+}
+
+/// Enter com o modelo livre selecionado (e a linha de comando vazia) abre o modo. `true` se abriu.
+pub fn entrar_pelo_enter(sessao: &mut Sessao) -> bool {
+    let unico = {
+        let mut itens = sessao.selecao().itens();
+        match (itens.next(), itens.next()) {
+            (Some(editor::Item::ModeloLivre(id)), None) => Some(id),
+            _ => None,
+        }
+    };
+    match unico {
+        Some(id) => sessao.entrar_na_edicao_livre(id).is_ok(),
+        None => false,
+    }
+}
+
+/// Uma tecla com a vista em foco, no modo de edição. Setas travam eixos (direita X, esquerda Y, cima Z; a mesma seta
+/// de novo ou baixo solta). Enter aplica a medida digitada; Delete apaga o dígito, ou avisa que apagar faces ainda
+/// não existe; dígitos (e m, cm, mm depois de um número) vão para a caixa do rodapé. `true` se a tecla é do modo.
+pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
+    if sessao.editando_livre().is_none() {
+        return false;
+    }
+    let seta = |k: Key| tecla_do_slint(k).to_string();
+    let caixa_tem_texto = sessao
+        .caixa_de_medidas_livre()
+        .is_some_and(|t| !t.is_empty());
+    if texto == seta(Key::RightArrow) {
+        sessao.alternar_trava_na_edicao(EixoMundo::X);
+    } else if texto == seta(Key::LeftArrow) {
+        sessao.alternar_trava_na_edicao(EixoMundo::Y);
+    } else if texto == seta(Key::UpArrow) {
+        sessao.alternar_trava_na_edicao(EixoMundo::Z);
+    } else if texto == seta(Key::DownArrow) {
+        sessao.soltar_trava_na_edicao();
+    } else if texto == "\n" || texto == "\r" {
+        if caixa_tem_texto {
+            let _ = sessao.fita_enter();
+        }
+    } else if texto == "\u{8}" || texto == "\u{7f}" {
+        if caixa_tem_texto {
+            sessao.fita_apagar();
+        } else {
+            sessao.definir_mensagem("Apagar faces e arestas chega na próxima etapa.");
+        }
+    } else {
+        let mut chars = texto.chars();
+        let Some(c) = chars.next().filter(|_| chars.next().is_none()) else {
+            return false;
+        };
+        let numero = c.is_ascii_digit() || matches!(c, ',' | '.' | '-' | '+');
+        let unidade = caixa_tem_texto && matches!(c, 'm' | 'M' | 'c' | 'C');
+        if !numero && !unidade {
+            return false;
+        }
+        sessao.fita_digitar(c);
+    }
+    true
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn seta(k: Key) -> String {
+        tecla_do_slint(k).to_string()
+    }
+
+    fn sessao_com_caixa() -> (Sessao, editor::Item) {
+        let mut s = Sessao::nova();
+        let id = s.inserir_modelo_livre().expect("inserir");
+        (s, editor::Item::ModeloLivre(id))
+    }
+
+    #[test]
+    fn fora_do_modo_nenhuma_tecla_e_do_modo() {
+        let (mut s, _) = sessao_com_caixa();
+        assert!(!tecla(&mut s, &seta(Key::RightArrow)));
+        assert!(!tecla(&mut s, "1"));
+        assert!(s.trava_livre().is_none());
+    }
+
+    #[test]
+    fn setas_travam_o_eixo_e_a_mesma_seta_ou_baixo_solta() {
+        let (mut s, _) = sessao_com_caixa();
+        assert!(
+            entrar_pelo_enter(&mut s),
+            "uma caixa selecionada abre o modo com Enter"
+        );
+        assert!(tecla(&mut s, &seta(Key::RightArrow)));
+        assert_eq!(s.trava_livre(), Some(EixoMundo::X));
+        assert!(tecla(&mut s, &seta(Key::RightArrow)));
+        assert_eq!(s.trava_livre(), None, "a mesma seta solta");
+        assert!(tecla(&mut s, &seta(Key::UpArrow)));
+        assert_eq!(s.trava_livre(), Some(EixoMundo::Z));
+        assert!(tecla(&mut s, &seta(Key::DownArrow)));
+        assert_eq!(s.trava_livre(), None, "baixo solta");
+    }
+
+    #[test]
+    fn delete_sem_digitos_avisa_e_nao_apaga_o_objeto() {
+        let (mut s, item) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(match item {
+            editor::Item::ModeloLivre(id) => id,
+            _ => unreachable!(),
+        })
+        .expect("entrar");
+        assert!(tecla(&mut s, "\u{7f}"));
+        assert!(
+            s.status().contains("chega na próxima etapa"),
+            "{}",
+            s.status()
+        );
+        assert!(s.editando_livre().is_some(), "o Delete não sai do modo");
+    }
+
+    #[test]
+    fn digitos_vao_para_a_caixa_e_letra_de_atalho_nao() {
+        let (mut s, _) = sessao_com_caixa();
+        assert!(entrar_pelo_enter(&mut s));
+        assert!(tecla(&mut s, "1"));
+        assert!(tecla(&mut s, ","));
+        assert_eq!(s.caixa_de_medidas_livre(), Some("1,"));
+        assert!(
+            !tecla(&mut s, "r"),
+            "R é atalho de girar, e segue o roteamento de sempre"
+        );
+        assert!(tecla(&mut s, "m"), "m depois de um número é unidade");
+        assert_eq!(s.caixa_de_medidas_livre(), Some("1,m"));
+    }
+
+    #[test]
+    fn enter_sem_modelo_selecionado_nao_abre() {
+        let mut s = Sessao::nova();
+        assert!(!entrar_pelo_enter(&mut s));
+        assert!(s.editando_livre().is_none());
+    }
+}

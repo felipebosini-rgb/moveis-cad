@@ -47,6 +47,7 @@ mod dados_escritorio_teste;
 mod dados_escritorio_ui;
 mod dados_projeto_ui;
 mod decoracao_ui;
+mod edicao_livre_ui;
 mod edicao_movel_ui;
 mod eletro_ui;
 mod exportacao_ui;
@@ -159,6 +160,10 @@ struct Estado {
     /// evita disparar caixa de seleção ou clique ao mover/soltar o botão (AC5).
     arrasto_decoracao_cancelado: bool,
     ultimo_clique: Option<(Instant, (f64, f64))>,
+    /// Os cliques na vista no modo de edição do modelo livre (a contagem de 1 a 3 cliques seguidos).
+    ultimo_clique_livre: Option<editor::escolha::UltimoClique>,
+    /// Base do relógio desses cliques (segundos desde aqui).
+    relogio_livre: Instant,
     ultimo_meio: Option<Instant>,
     arquivo_de_configuracao: Option<PathBuf>,
     /// O que as bandejas mostram foi calculado para esta versão da cena e esta seleção.
@@ -630,6 +635,7 @@ fn redesenhar(app: &Janela, e: &mut Estado) {
     arquivo_ui::tratar_eventos(app, e, eventos);
     // O céu do Realista segue o projeto (escolha, giro, desfazer, abrir): antes da tela, que o mostra.
     ceu_ui::sincronizar(e);
+    edicao_livre_ui::sincronizar(app, &e.projeto.sessao);
     sincronizar(app, e);
     // O que se pode aplicar na tela do acervo depende do projeto: um desfazer ou refazer muda isso.
     acervo_ui::atualizar_se_aberta(app, e);
@@ -737,8 +743,11 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
             }
         }
     }
-    if e.projeto.sessao.ferramenta() == Ferramenta::FitaMetrica {
+    if e.projeto.sessao.ferramenta() == Ferramenta::FitaMetrica
+        || e.projeto.sessao.editando_livre().is_some()
+    {
         e.projeto.sessao.fita_mover(pos.0, pos.1);
+        edicao_livre_ui::marcar(app, &e.projeto.sessao, pos);
         redesenhar(app, e);
     }
 }
@@ -803,8 +812,27 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
                     .definir_mensagem(format!("Não foi possível mover o objeto: {erro}"));
             }
         } else if let Some(inicio) = e.caixa_inicio.take() {
-            e.projeto.sessao.selecionar_caixa(inicio, pos, mods);
+            if e.projeto.sessao.editando_livre().is_some() {
+                e.projeto
+                    .sessao
+                    .selecionar_caixa_na_edicao(inicio, pos, mods);
+            } else {
+                e.projeto.sessao.selecionar_caixa(inicio, pos, mods);
+            }
             definir_caixa(app, None, pos);
+        } else if e.projeto.sessao.editando_livre().is_some() {
+            // No modo de edição do modelo livre, um, dois ou três cliques seguidos escolhem (ver `escolha`).
+            let id = id_sob_o_cursor(e, pos);
+            let quando = e.relogio_livre.elapsed().as_secs_f64();
+            let clique = editor::escolha::contar_clique(e.ultimo_clique_livre, quando, pos);
+            e.ultimo_clique_livre = Some(clique);
+            if e.projeto.sessao.ferramenta() == Ferramenta::Selecionar {
+                e.projeto
+                    .sessao
+                    .clicar_na_edicao_livre(pos, mods, clique.contagem);
+            } else {
+                e.projeto.sessao.clicar_em(id, pos.0, pos.1, mods);
+            }
         } else {
             let id = id_sob_o_cursor(e, pos);
             let agora = Instant::now();
@@ -870,6 +898,20 @@ fn atalho_da_letra(texto: &str, shift: bool) -> Option<Atalho> {
 
 fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool) {
     let eh = |alvos: &[&str]| alvos.contains(&texto);
+    // No modo de edição do modelo livre, setas, Enter, Delete e os dígitos são do modo (ver `edicao_livre_ui`).
+    if !ctrl && edicao_livre_ui::tecla(&mut e.projeto.sessao, texto) {
+        redesenhar(app, e);
+        return;
+    }
+    // Enter livre na vista 3D com um modelo livre selecionado abre o modo de edição.
+    if !ctrl
+        && eh(&["\n", "\r"])
+        && app.get_planta_linha_texto().is_empty()
+        && edicao_livre_ui::entrar_pelo_enter(&mut e.projeto.sessao)
+    {
+        redesenhar(app, e);
+        return;
+    }
     if ctrl && eh(&["z", "\u{1a}"]) {
         if shift {
             e.projeto.sessao.refazer();
@@ -1632,6 +1674,8 @@ fn main() {
         decoracao_pressionada: None,
         arrasto_decoracao_cancelado: false,
         ultimo_clique: None,
+        ultimo_clique_livre: None,
+        relogio_livre: Instant::now(),
         ultimo_meio: None,
         arquivo_de_configuracao: configuracao_arquivo,
         chave_das_bandejas: None,
@@ -1904,6 +1948,10 @@ fn main() {
     // ---- edição do móvel: a elevação à esquerda e o 3D isolado à direita
     ligar!(on_editar_movel, |app, e| {
         entrar_na_edicao(&app, e);
+    });
+    ligar!(on_concluir_edicao_livre, |app, e| {
+        e.projeto.sessao.sair_da_edicao_livre();
+        redesenhar(&app, e);
     });
     ligar!(on_concluir_edicao, |app, e| {
         e.elevacao.sair(&mut e.projeto.sessao);
@@ -3216,7 +3264,10 @@ fn tratar_tecla(
         Destino::Ignorada => true,
         Destino::ApagarNaVista => {
             let mut e = ctx.estado.borrow_mut();
-            if let Some(Err(motivo)) = decoracao_ui::apagar_pela_tecla(&mut e.projeto.sessao) {
+            if e.projeto.sessao.editando_livre().is_some() {
+                edicao_livre_ui::tecla(&mut e.projeto.sessao, "\u{7f}");
+            } else if let Some(Err(motivo)) = decoracao_ui::apagar_pela_tecla(&mut e.projeto.sessao)
+            {
                 e.projeto
                     .sessao
                     .definir_mensagem(format!("Não foi possível apagar o modelo livre: {motivo}"));

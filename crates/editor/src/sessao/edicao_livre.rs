@@ -646,6 +646,11 @@ impl Sessao {
         }
     }
 
+    /// A trava de eixo do modo (seta), se houver.
+    pub fn trava_livre(&self) -> Option<EixoMundo> {
+        self.edicao_livre.as_ref()?.inferencia.trava
+    }
+
     /// O texto digitado na caixa de medidas do modo, ainda não aplicado (Enter aplica).
     pub fn caixa_de_medidas_livre(&self) -> Option<&str> {
         self.edicao_livre.as_ref().map(|e| e.caixa.texto())

@@ -114,7 +114,7 @@ pub enum Tecla {
     Outra,
 }
 
-fn tecla_do_slint(k: Key) -> char {
+pub(crate) fn tecla_do_slint(k: Key) -> char {
     char::from(k)
 }
 

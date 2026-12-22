@@ -624,3 +624,24 @@ fn dente_de_7_por_15_num_rebaixo_de_1960_por_960_com_fresa_de_8_e_recusado() {
     let pr = uma(vec![rebaixo(&dente, 6.0)], 1960.0, 960.0, 18.0);
     recusa("rebaixo 1960 x 960 com dente de 7 x 15", &pr, &perfil(), "FB019");
 }
+
+#[test]
+fn rebaixo_em_u_com_fresa_de_8_nao_mergulha_em_cheio() {
+    // Ao trocar de braço, a varredura não pode mergulhar reto em material cheio (26 mergulhos, os
+    // primeiros de 4 mm em cheio, na prova da revisão). Reentra pela rampa sobre a volta (I5).
+    let u = vec![
+        (100.0, 50.0),
+        (160.0, 50.0),
+        (160.0, 110.0),
+        (200.0, 110.0),
+        (200.0, 50.0),
+        (260.0, 50.0),
+        (260.0, 140.0),
+        (100.0, 140.0),
+    ];
+    exige_limpo(
+        "rebaixo em U com fresa de 8",
+        &uma(vec![rebaixo(&u, 6.0)], 400.0, 200.0, 18.0),
+        &perfil(),
+    );
+}

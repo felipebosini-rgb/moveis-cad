@@ -27,8 +27,6 @@ use cavalier_contours::polyline::{
 /// Quanto a parede pode recuar (mm) para a volta caber numa área da largura da fresa: 10 µm.
 pub(crate) const TOLERANCIA_MM: f64 = 0.01;
 
-/// Folga fixa (mm²) da conta da abertura, além do recuo da parede (ver `operacao`).
-const TOLERANCIA_AREA_MM2: f64 = 1.0;
 /// Folga fixa da conta de abertura, em mm²: o resíduo numérico das compensações. Medido em 1,5 mm²
 /// num haltere de pescoço de 6 mm com fresa de 4 mm (a fresa passa, e o teste exige isso); um dente
 /// de 5 × 7 mm (35 mm²) continua recusado.
@@ -79,10 +77,6 @@ fn anti_horario(pl: &Polyline<f64>) -> Polyline<f64> {
 /// Área (mm²) que a fresa de raio `raio` alcança dentro de `area`: a erosão pelo raio (o centro da
 /// fresa fica a um raio da parede; as voltas são essa erosão) seguida da dilatação pelo raio. Sem
 /// interior nessa conta, a parede vai `TOLERANCIA_MM` para dentro, como nas voltas.
-pub(crate) fn area_alcancada(area: &Polyline<f64>, raio: f64) -> f64 {
-    abertura(area, raio).0
-}
-
 /// A área que a fresa alcança e se a conta teve de recuar a parede `TOLERANCIA_MM` (a área é do
 /// tamanho exato da fresa). Só nesse caso a parede pode ter erro de `TOLERANCIA_MM` ao longo do
 /// perímetro.
@@ -234,7 +228,13 @@ pub(crate) fn movimentos(ctx: &Ctx, f: &Ferramenta, voltas: &[Laco], prof: i64) 
                         z: um(z_para),
                         avanco: corte,
                     });
+                    let (mv, fim) =
+                        percorrer(&girado, z_para, z_para, 0.0, girado.perimetro, corte, corte);
+                    m.extend(mv);
+                    pos = Some(fim);
                 } else {
+                    // Braço longe: a fresa sobe, vai ao começo da volta e reentra pela rampa sobre
+                    // ela (uma volta inteira), e não mergulha reto em material cheio (I5).
                     m.push(Movimento::Rapido {
                         x: um(p.0),
                         y: um(p.1),
@@ -245,17 +245,30 @@ pub(crate) fn movimentos(ctx: &Ctx, f: &Ferramenta, voltas: &[Laco], prof: i64) 
                         y: um(q.1),
                         z: topo,
                     });
-                    m.push(Movimento::Corte {
-                        x: um(q.0),
-                        y: um(q.1),
-                        z: um(z_para),
-                        avanco: entrada,
-                    });
+                    let rampa_de_entrada = if rampa > 0.0 { rampa } else { girado.perimetro };
+                    let (mv, fim) = percorrer(
+                        &girado,
+                        mm(topo),
+                        z_para,
+                        rampa_de_entrada,
+                        contorno::distancia_da_volta(&girado, rampa_de_entrada),
+                        entrada,
+                        corte,
+                    );
+                    m.extend(mv);
+                    // O começo da volta, onde a rampa ainda não chegou ao fundo, é repetido no fundo.
+                    let (mv, fim) = percorrer(
+                        &girado,
+                        z_para,
+                        z_para,
+                        0.0,
+                        rampa_de_entrada.min(girado.perimetro),
+                        corte,
+                        corte,
+                    );
+                    m.extend(mv);
+                    pos = Some(fim);
                 }
-                let (mv, fim) =
-                    percorrer(&girado, z_para, z_para, 0.0, girado.perimetro, corte, corte);
-                m.extend(mv);
-                pos = Some(fim);
             }
         }
     }
@@ -493,7 +506,7 @@ mod testes {
         let quadrado = contorno::poligono(&[(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)]);
         let r = 4.0;
         let previsto = 4.0 * r * r * (1.0 - std::f64::consts::FRAC_PI_4);
-        let perda = quadrado.area().abs() - area_alcancada(&quadrado, r);
+        let perda = quadrado.area().abs() - abertura(&quadrado, r).0;
         assert!(
             (perda - previsto).abs() < 1e-3,
             "perda {perda}, previsto {previsto}"

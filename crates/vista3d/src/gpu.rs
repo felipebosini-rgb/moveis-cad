@@ -42,10 +42,10 @@ use crate::maquete::{
 };
 use crate::matematica::{V3, normalizar, para_f32};
 use crate::montagem::{
-    DadosInstancia, Linha3d, Vertice, VerticeLinha, montar_anotacoes, montar_arestas_da_malha,
-    montar_arestas_diretas, origem_para, origem_precisa_mudar,
-    para_cada_vertice_da_malha_no_intervalo, para_cada_vertice_direto_do_intervalo,
-    para_cada_vertice_dos_niveis_do_intervalo,
+    DadosInstancia, Destaque3d, Linha3d, Vertice, VerticeLinha, montar_anotacoes,
+    montar_arestas_da_malha, montar_arestas_diretas, montar_destaques, origem_para,
+    origem_precisa_mudar, para_cada_vertice_da_malha_no_intervalo,
+    para_cada_vertice_direto_do_intervalo, para_cada_vertice_dos_niveis_do_intervalo,
 };
 use crate::realista::janela::{JanelaImagem, com_janela};
 use crate::realista::materiais::{DadosVertice, para_cada_dados_dos_niveis_do_intervalo};
@@ -108,6 +108,9 @@ pub struct OpcoesDesenho<'a> {
     pub selecionados: &'a [u32],
     /// Linhas de anotação (medidas, guias), sempre visíveis por cima da cena.
     pub anotacoes: &'a [Linha3d],
+    /// Triângulos de destaque (a escolha do modo de edição): por cima da cena, com teste de profundidade. Vazio não
+    /// desenha nada: a imagem sai igual à de antes.
+    pub destaques: &'a [Destaque3d],
     /// Cor do fundo (sRGB).
     pub fundo: [u8; 3],
     /// Opções do modo [`ModoVista::Realista`] (`None` = os padrões de [`OpcoesRealista`]). Os
@@ -121,6 +124,7 @@ impl Default for OpcoesDesenho<'_> {
             modo: ModoVista::default(),
             selecionados: &[],
             anotacoes: &[],
+            destaques: &[],
             fundo: [236, 238, 242],
             realista: None,
         }
@@ -357,6 +361,8 @@ pub struct Renderizador {
     pipeline_linhas: wgpu::RenderPipeline,
     pipeline_linhas_instanciadas: wgpu::RenderPipeline,
     pipeline_linhas_sobrepostas: wgpu::RenderPipeline,
+    /// Triângulos de destaque (lista de triângulos, alfa, profundidade do modelo sem escrever nela).
+    pipeline_destaques: wgpu::RenderPipeline,
     pipeline_linhas_sobrepostas_instanciadas: wgpu::RenderPipeline,
     pipeline_contorno: wgpu::RenderPipeline,
     pipeline_silhueta: wgpu::RenderPipeline,
@@ -763,6 +769,36 @@ impl Renderizador {
             wgpu::CompareFunction::Always,
         );
 
+        // Destaques: os mesmos pontos de entrada das linhas, em lista de triângulos, com a profundidade da cena.
+        let pipeline_destaques = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("destaques"),
+            layout: Some(&layout_basico),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_linha"),
+                buffers: &[Some(buffer_l.clone())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_linha"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: FORMATO_COR,
+                    blend: alfa,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: profundidade(false, wgpu::CompareFunction::LessEqual),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let pipeline_contorno = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("contorno"),
             layout: Some(&layout_com_contorno),
@@ -833,6 +869,7 @@ impl Renderizador {
             pipeline_linhas_instanciadas,
             pipeline_linhas_sobrepostas,
             pipeline_linhas_sobrepostas_instanciadas,
+            pipeline_destaques,
             pipeline_contorno,
             pipeline_silhueta,
             marcas,
@@ -1518,6 +1555,15 @@ impl Renderizador {
                     usage: wgpu::BufferUsages::VERTEX,
                 })
         });
+        let destaques = montar_destaques(opcoes.destaques, self.origem);
+        let buffer_destaques = (!destaques.is_empty()).then(|| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("destaques"),
+                    contents: cast_slice(&destaques),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        });
 
         // Níveis simplificados: só na navegação do Realista e nunca durante uma exportação.
         let usa_niveis = em_realista
@@ -1852,6 +1898,34 @@ impl Renderizador {
             p.set_pipeline(&self.pipeline_linhas_sobrepostas);
             p.set_vertex_buffer(0, buf.slice(..));
             p.draw(0..anotacoes.len() as u32, 0..1);
+        }
+
+        // 4b. Destaques (a escolha do modo de edição): triângulos translúcidos com a profundidade da cena.
+        if let Some(buf) = &buffer_destaques {
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("destaques"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &vista_cor,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &vista_prof,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            p.set_bind_group(0, &self.grupo_globais, &[]);
+            p.set_pipeline(&self.pipeline_destaques);
+            p.set_vertex_buffer(0, buf.slice(..));
+            p.draw(0..destaques.len() as u32, 0..1);
         }
 
         // 5. Contorno da seleção.

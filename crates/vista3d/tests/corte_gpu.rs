@@ -9,8 +9,8 @@ use vista3d::wgpu as wgpu_;
 use modelo::{Id, Transformacao};
 use vista3d::gpu::COR_DA_TAMPA;
 use vista3d::{
-    CameraVista, CenaVista, ImagemCor, MalhaMundo, ModoVista, OpcoesDesenho, PlanoDeCorte,
-    Projecao, ReferenciaObjeto, Renderizador,
+    CameraVista, CenaVista, FUNDO_MAQUETE, ImagemCor, MalhaMundo, ModoVista, OpcoesDesenho,
+    PlanoDeCorte, Projecao, ReferenciaObjeto, Renderizador, VarianteMaquete,
 };
 
 fn criar_dispositivo() -> Option<(wgpu_::Device, wgpu_::Queue)> {
@@ -224,4 +224,422 @@ fn raio_x_com_corte_nao_pinta_tampa_na_cena_inteira() {
         .filter(|p| perto_da_tampa([p[0], p[1], p[2]]))
         .count();
     assert_eq!(tampas, 0, "no Raio X a tampa não se aplica");
+}
+
+const LARGURA_DA_SOBRE_PISO: u32 = 480;
+const ALTURA_DA_SOBRE_PISO: u32 = 300;
+
+/// Uma caixa de 600 mm com a base em `base` (mm), sobre um piso de 6 m cujo topo está em z = 0.
+/// `chapa` troca a decoração por uma chapa; `piso_primeiro` põe o piso antes ou depois da caixa.
+fn cena_sobre_o_piso(chapa: bool, piso_primeiro: bool, base: f64) -> Arc<CenaVista> {
+    let adicionar_piso = |c: &mut CenaVista| {
+        c.adicionar(
+            ReferenciaObjeto::Piso { piso: Id::novo() },
+            "piso".into(),
+            MalhaMundo::caixa_orientada(
+                &Transformacao::translacao(-3000.0, -3000.0, -20.0),
+                6000.0,
+                6000.0,
+                20.0,
+                [206, 200, 188, 255],
+            ),
+        );
+    };
+    let referencia = if chapa {
+        ReferenciaObjeto::Chapa {
+            chapa: Id::novo(),
+            movel: Id::novo(),
+        }
+    } else {
+        ReferenciaObjeto::Decoracao { malha: Id::novo() }
+    };
+    let mut c = CenaVista::vazia();
+    if piso_primeiro {
+        adicionar_piso(&mut c);
+    }
+    c.adicionar(
+        referencia,
+        "caixa".into(),
+        MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(1800.0, 0.0, base),
+            600.0,
+            600.0,
+            600.0,
+            [190, 192, 200, 255],
+        ),
+    );
+    if !piso_primeiro {
+        adicionar_piso(&mut c);
+    }
+    Arc::new(c)
+}
+
+/// Três câmeras em perspectiva (duas de frente e uma quase de cima) e uma ortogonal, todas
+/// olhando para o centro da caixa.
+fn cameras_sobre_o_piso() -> [CameraVista; 4] {
+    let alvo = [2100.0, 300.0, 150.0];
+    let perspectiva = |olho: [f64; 3], cima: [f64; 3]| CameraVista {
+        olho,
+        alvo,
+        cima,
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 20.0,
+        },
+        perto: 50.0,
+        longe: 50_000.0,
+    };
+    [
+        perspectiva([2600.0, -2500.0, 2000.0], [0.0, 0.0, 1.0]),
+        perspectiva([5200.0, -3000.0, 3500.0], [0.0, 0.0, 1.0]),
+        perspectiva([2100.0, 299.0, 7000.0], [0.0, 1.0, 0.0]),
+        CameraVista {
+            olho: [2100.0, -2500.0, 4000.0],
+            alvo,
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Ortogonal { altura: 2000.0 },
+            perto: 50.0,
+            longe: 50_000.0,
+        },
+    ]
+}
+
+fn modos_sobre_o_piso() -> [ModoVista; 2] {
+    [
+        ModoVista::Maquete {
+            variante: VarianteMaquete::Colorida,
+        },
+        ModoVista::SombreadoComArestas,
+    ]
+}
+
+fn menos(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// Caixa de tudo da cena de `cena_sobre_o_piso`: o piso de 6 m (z de -20 a 0) e a caixa (até 601
+/// mm, com a base a 1 mm).
+const CAIXA_DE_TUDO: ([f64; 3], [f64; 3]) = ([-3000.0, -3000.0, -20.0], [3000.0, 3000.0, 601.0]);
+
+fn modulo(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+/// Câmera em perspectiva como o programa a monta: olho e cima pela órbita (`Camera::direcoes`
+/// em `crates/editor/src/camera.rs`), e planos como `Camera::para_vista`. O `vista3d` não depende
+/// do `editor`, então a conta é copiada aqui: se ela mudar lá, mude aqui.
+fn camera_do_programa(alvo: [f64; 3], distancia: f64, azimute: f64, elevacao: f64) -> CameraVista {
+    let (az, el) = (azimute.to_radians(), elevacao.to_radians());
+    let para_olho = [az.sin() * el.cos(), -az.cos() * el.cos(), el.sin()];
+    let frente = [-para_olho[0], -para_olho[1], -para_olho[2]];
+    let direita = [az.cos(), az.sin(), 0.0];
+    let cima = [
+        direita[1] * frente[2] - direita[2] * frente[1],
+        direita[2] * frente[0] - direita[0] * frente[2],
+        direita[0] * frente[1] - direita[1] * frente[0],
+    ];
+    let cima = {
+        let n = modulo(cima);
+        [cima[0] / n, cima[1] / n, cima[2] / n]
+    };
+    let (min, max) = CAIXA_DE_TUDO;
+    let centro = [
+        (min[0] + max[0]) / 2.0,
+        (min[1] + max[1]) / 2.0,
+        (min[2] + max[2]) / 2.0,
+    ];
+    let diagonal = modulo(menos(max, min));
+    let extensao = modulo(menos(centro, alvo)) + diagonal / 2.0;
+    CameraVista {
+        olho: [
+            alvo[0] + para_olho[0] * distancia,
+            alvo[1] + para_olho[1] * distancia,
+            alvo[2] + para_olho[2] * distancia,
+        ],
+        alvo,
+        cima,
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 45.0,
+        },
+        perto: (distancia * 0.01).clamp(1.0, 500.0),
+        longe: ((distancia + extensao) * 2.0).max(1000.0),
+    }
+}
+
+/// Três câmeras do programa com a caixa no alvo, ao dobro e ao quádruplo da distância. 1494 mm é
+/// a distância que `Camera::enquadrar` dá a uma caixa de 600 mm (diagonal 1039 mm, margem de 10%,
+/// 45 graus, 480 x 300).
+fn cameras_do_programa() -> [CameraVista; 3] {
+    let alvo = [2100.0, 300.0, 150.0];
+    [1.0, 2.0, 4.0].map(|k| camera_do_programa(alvo, 1494.0 * k, 10.0, 50.0))
+}
+
+/// Pixel (x, y) onde cai a amostra (i, j) da grade, com a base em `base`, ou `None` se ela não
+/// vale. A reta até a câmera tem de cruzar o corte dentro da caixa, com 15 mm de folga para as
+/// paredes; o pixel tem de estar na tela.
+fn pixel_da_amostra(cam: &CameraVista, i: u32, j: u32, base: f64) -> Option<(u32, u32)> {
+    let p = [1800.0 + 10.0 * f64::from(i), 10.0 * f64::from(j), base];
+    // Direção do fundo para a câmera: na perspectiva, para o olho; na ortogonal, a do eixo de
+    // visão (todas as retas são paralelas).
+    let v = match cam.projecao {
+        Projecao::Perspectiva { .. } => menos(cam.olho, p),
+        Projecao::Ortogonal { .. } => menos(cam.olho, cam.alvo),
+    };
+    let t = (300.0 - base) / v[2];
+    let (x, y) = (p[0] + t * v[0], p[1] + t * v[1]);
+    if !(1815.0..2385.0).contains(&x) || !(15.0..585.0).contains(&y) {
+        return None;
+    }
+    let (w, h) = (
+        f64::from(LARGURA_DA_SOBRE_PISO),
+        f64::from(ALTURA_DA_SOBRE_PISO),
+    );
+    let (px, py, _) = cam.projetar(p, w, h)?;
+    if !(0.0..w).contains(&px) || !(0.0..h).contains(&py) {
+        return None;
+    }
+    Some((px as u32, py as u32))
+}
+
+/// Os (i, j) da grade que valem nas duas bases, 0 e 1 mm. É a mesma lista para os dois lados da
+/// comparação: a contagem com a base a 1 mm é o ruído do mesmo conjunto de pontos.
+fn amostras_da_grade(cam: &CameraVista) -> Vec<(u32, u32)> {
+    let mut amostras = Vec::new();
+    for i in 1..60u32 {
+        for j in 1..60u32 {
+            if pixel_da_amostra(cam, i, j, 0.0).is_some()
+                && pixel_da_amostra(cam, i, j, 1.0).is_some()
+            {
+                amostras.push((i, j));
+            }
+        }
+    }
+    amostras
+}
+
+/// Pontos de `amostras` (da grade de `amostras_da_grade`) com a base em `base`, em um quadro com o
+/// corte e o modo dados. Devolve `(errados, tampas, pontos)`: `errados` são os que não saem com a
+/// cor da tampa e também não são traço de aresta.
+///
+/// O traço não conta como erro, e isso não esconde mancha: um pixel de aresta é desenhado por
+/// cima da tampa (o passe de linhas ganha por 4e-6 de profundidade), nos dois modos. Para saber
+/// quais pixels são traço, o mesmo quadro é refeito em "Só arestas", em que o fundo é pintado da
+/// cor do fundo e só sobram as linhas. Nada além disso é descontado.
+fn pontos_da_tampa_errados(
+    r: &mut Renderizador,
+    cena: Arc<CenaVista>,
+    cam: &CameraVista,
+    base: f64,
+    modo: ModoVista,
+    amostras: &[(u32, u32)],
+) -> (u32, u32, u32) {
+    r.definir_cena(cena, cam.alvo);
+    r.definir_corte(Some(PlanoDeCorte::horizontal(300.0)));
+    let opcoes = |modo| OpcoesDesenho {
+        modo,
+        fundo: FUNDO_MAQUETE,
+        ..Default::default()
+    };
+    r.desenhar(
+        cam,
+        &opcoes(modo),
+        LARGURA_DA_SOBRE_PISO,
+        ALTURA_DA_SOBRE_PISO,
+    );
+    let img = r.ler_imagem_cor().unwrap();
+    r.desenhar(
+        cam,
+        &opcoes(ModoVista::SoArestas),
+        LARGURA_DA_SOBRE_PISO,
+        ALTURA_DA_SOBRE_PISO,
+    );
+    let so_arestas = r.ler_imagem_cor().unwrap();
+    let fundo = [FUNDO_MAQUETE[0], FUNDO_MAQUETE[1], FUNDO_MAQUETE[2]];
+    let (mut errados, mut tampas, mut pontos) = (0, 0, 0);
+    for &(i, j) in amostras {
+        let (px, py) = pixel_da_amostra(cam, i, j, base)
+            .expect("a amostra vale nas duas bases, ver amostras_da_grade");
+        let o = ((py * LARGURA_DA_SOBRE_PISO + px) * 4) as usize;
+        pontos += 1;
+        let cor = [img.dados[o], img.dados[o + 1], img.dados[o + 2]];
+        let sem_traco = [
+            so_arestas.dados[o],
+            so_arestas.dados[o + 1],
+            so_arestas.dados[o + 2],
+        ];
+        if perto_da_tampa(cor) {
+            tampas += 1;
+        } else if sem_traco == fundo {
+            errados += 1;
+        }
+    }
+    (errados, tampas, pontos)
+}
+
+/// A tampa da caixa (a face de trás da base) e o piso ficam no mesmo plano quando a base está
+/// em z = 0: a profundidade empata e a cor do piso ganhava pixel a pixel. Com a base a 1 mm não
+/// há disputa de profundidade, e a contagem de pontos errados é zero; com a base em 0 o limite
+/// também é zero, sem folga. O único desconto é o traço da própria aresta (ver
+/// `pontos_da_tampa_errados`), que aparece em algumas câmeras pequenas. Câmeras 0 a 3 de
+/// `cameras_sobre_o_piso`; 4 a 6 do programa (`cameras_do_programa`). Os dois lados usam os
+/// mesmos pontos da grade.
+#[test]
+fn tampa_sobre_o_piso_no_corte_nao_pega_a_cor_do_piso() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    let mut falhas = Vec::new();
+    let cameras: Vec<CameraVista> = cameras_sobre_o_piso()
+        .into_iter()
+        .chain(cameras_do_programa())
+        .collect();
+    for chapa in [false, true] {
+        for piso_primeiro in [false, true] {
+            for modo in modos_sobre_o_piso() {
+                for (k, cam) in cameras.iter().enumerate() {
+                    let amostras = amostras_da_grade(cam);
+                    let (errados_1mm, tampas_1mm, pontos) = pontos_da_tampa_errados(
+                        &mut r,
+                        cena_sobre_o_piso(chapa, piso_primeiro, 1.0),
+                        cam,
+                        1.0,
+                        modo,
+                        &amostras,
+                    );
+                    let (errados, tampas, _) = pontos_da_tampa_errados(
+                        &mut r,
+                        cena_sobre_o_piso(chapa, piso_primeiro, 0.0),
+                        cam,
+                        0.0,
+                        modo,
+                        &amostras,
+                    );
+                    let rotulo = format!(
+                        "chapa={chapa} piso_primeiro={piso_primeiro} modo={modo:?} camera={k}: \
+                         de {pontos} pontos, base 0 errados {errados} (tampa {tampas}), \
+                         base 1 mm errados {errados_1mm} (tampa {tampas_1mm})"
+                    );
+                    assert!(pontos > 0, "a câmera não viu o fundo da caixa: {rotulo}");
+                    // Sem isto, um quadro sem nenhuma tampa passaria com zero erros. Vale para a base
+                    // a 1 mm, sem disputa; com a base em 0 a tampa pode estar toda errada (é o defeito).
+                    assert!(
+                        tampas_1mm > 0,
+                        "a tampa não aparece nos pontos da grade: {rotulo}"
+                    );
+                    if errados > 0 || errados_1mm > 0 {
+                        falhas.push(rotulo);
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        falhas.is_empty(),
+        "pontos da tampa com cor do piso (limite zero):\n{}",
+        falhas.join("\n")
+    );
+}
+
+/// Paralela de frente com corte vertical (y >= 300 fica): as quatro arestas do fundo da caixa caem
+/// sobre a tampa, a parede de trás vista por dentro, e têm de continuar desenhadas. Com a folga
+/// fixa de 0,05 mm (e0e9938), a tampa cobria essas arestas com a distância entre os planos abaixo
+/// de ~12,5 m: 0 de 220 amostras com traço. Planos da paralela como o programa dá
+/// (`Camera::para_vista`): perto = -(extensão + distância), longe = 2 x (distância + extensão).
+#[test]
+fn aresta_sobre_a_tampa_na_paralela_de_frente_continua_desenhada() {
+    let (_guarda, device, queue) = precisa_de_gpu!();
+    let mut r = Renderizador::novo(&device, &queue);
+    let (largura, altura) = (480u32, 300u32);
+    let mut c = CenaVista::vazia();
+    c.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "caixa".into(),
+        MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(0.0, 0.0, 0.0),
+            600.0,
+            600.0,
+            600.0,
+            [190, 192, 200, 255],
+        ),
+    );
+    let alvo = [300.0, 300.0, 300.0];
+    let distancia = 900.0;
+    // Extensão como `Camera::para_vista`: distância do centro da cena ao alvo (zero aqui) mais a
+    // meia diagonal da caixa, que é a própria cena.
+    let extensao = 600.0 * 3.0f64.sqrt() / 2.0;
+    let cam = CameraVista {
+        olho: [alvo[0], alvo[1] - distancia, alvo[2]],
+        alvo,
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Ortogonal {
+            altura: 2.0 * distancia * (45.0f64 / 2.0).to_radians().tan(),
+        },
+        perto: -(extensao + distancia),
+        longe: ((distancia + extensao) * 2.0).max(1000.0),
+    };
+    r.definir_cena(Arc::new(c), alvo);
+    r.definir_corte(Some(
+        PlanoDeCorte::novo([0.0, 1.0, 0.0], [0.0, 300.0, 0.0]).expect("plano válido"),
+    ));
+    r.desenhar(
+        &cam,
+        &OpcoesDesenho {
+            modo: ModoVista::SombreadoComArestas,
+            fundo: FUNDO_MAQUETE,
+            ..Default::default()
+        },
+        largura,
+        altura,
+    );
+    let img = r.ler_imagem_cor().unwrap();
+    let fundo = [FUNDO_MAQUETE[0], FUNDO_MAQUETE[1], FUNDO_MAQUETE[2]];
+    let cor = |x: i64, y: i64| {
+        let o = ((y as u32 * largura + x as u32) * 4) as usize;
+        [img.dados[o], img.dados[o + 1], img.dados[o + 2]]
+    };
+    let tampas = (0..altura)
+        .flat_map(|y| (0..largura).map(move |x| (x, y)))
+        .filter(|&(x, y)| perto_da_tampa(cor(i64::from(x), i64::from(y))))
+        .count();
+    assert!(tampas > 0, "a tampa não aparece no corte da paralela");
+    // Sem corte a cena só tem tampa, fundo e traço das arestas: traço é o que sobra.
+    let arestas = [
+        ([30.0, 600.0, 0.0], [570.0, 600.0, 0.0]),
+        ([30.0, 600.0, 600.0], [570.0, 600.0, 600.0]),
+        ([0.0, 600.0, 30.0], [0.0, 600.0, 570.0]),
+        ([600.0, 600.0, 30.0], [600.0, 600.0, 570.0]),
+    ];
+    let (mut com_traco, mut total) = (0, 0);
+    for (a, b) in arestas {
+        for s in 0..=54 {
+            let f = f64::from(s) / 54.0;
+            let p = [
+                a[0] + (b[0] - a[0]) * f,
+                a[1] + (b[1] - a[1]) * f,
+                a[2] + (b[2] - a[2]) * f,
+            ];
+            let (px, py, _) = cam
+                .projetar(p, f64::from(largura), f64::from(altura))
+                .expect("a aresta está na frente da câmera");
+            let (x0, y0) = (px.floor() as i64, py.floor() as i64);
+            // Um traço de 1 px cai num pixel vizinho do ponto exato: basta um na vizinhança 3x3.
+            let achou = (-1..=1).any(|dy| {
+                (-1..=1).any(|dx| {
+                    let (x, y) = (x0 + dx, y0 + dy);
+                    x >= 0
+                        && y >= 0
+                        && x < i64::from(largura)
+                        && y < i64::from(altura)
+                        && !perto_da_tampa(cor(x, y))
+                        && cor(x, y) != fundo
+                })
+            });
+            total += 1;
+            if achou {
+                com_traco += 1;
+            }
+        }
+    }
+    assert_eq!(
+        com_traco, total,
+        "arestas do fundo sobre a tampa sumiram na paralela: {com_traco} de {total} amostras com traço"
+    );
 }

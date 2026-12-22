@@ -60,6 +60,16 @@ pub fn ligar(ctx: &Ctx) {
     }
     {
         let ctx = ctx.clone();
+        ui.on_editar_livre(move || {
+            ctx.com_estado_e_janela(|app, e| {
+                // O mesmo que o duplo clique e o Enter: entra no modo do modelo livre selecionado.
+                crate::edicao_livre_ui::entrar_pelo_botao(&mut e.projeto.sessao);
+                crate::redesenhar(app, e);
+            });
+        });
+    }
+    {
+        let ctx = ctx.clone();
         ui.on_apagar(move || {
             ctx.com_estado_e_janela(|app, e| {
                 if let Err(motivo) = apagar_modelo_livre_selecionado(&mut e.projeto.sessao) {
@@ -221,6 +231,7 @@ pub fn espelhar(app: &Janela, posicao: Option<(f64, f64, f64, f64)>) {
 pub fn espelhar_identidade(app: &Janela, resumo: &ResumoSelecao) {
     let ui = app.global::<DecoracaoUi>();
     ui.set_pode_apagar(resumo.tipo == TipoSelecao::ModeloLivre);
+    ui.set_pode_editar_livre(resumo.tipo == TipoSelecao::ModeloLivre);
 }
 
 fn nome_do_campo(campo: i32) -> &'static str {

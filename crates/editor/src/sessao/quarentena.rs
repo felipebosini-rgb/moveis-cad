@@ -779,6 +779,7 @@ impl Sessao {
         preservar_original: bool,
         limpar_mm_por_unidade: bool,
     ) -> Result<(), ErroQuarentena> {
+        self.sair_do_modo_antes_de_agir();
         if self.somente_leitura {
             return Err(ErroQuarentena::SomenteLeitura);
         }

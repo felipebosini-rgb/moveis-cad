@@ -1,0 +1,345 @@
+//! Alvos do modelo livre para a edição por dentro (etapa 2A): o que a pessoa pode escolher e capturar.
+//!
+//! Sai do próprio `ModeloLivre`, pelo que o núcleo já mostra:
+//!
+//! - **faces** do modelo (`world_faces`, dono = a própria face): o contorno, os triângulos (com furos), a normal e a
+//!   área em m² com os furos descontados. Face dentro de grupo é alvo direto.
+//! - **arestas** do modelo (`world_edges`, sem caminho de instância): as pontas e a marca `soft`. A aresta `soft`
+//!   fica na lista, mas não se escolhe nem atrai: quem escolhe usa [`AlvosLivres::arestas_escolheveis`].
+//! - **vértices**: os cantos das arestas e das faces visíveis. O ponto é o do núcleo, em **metros `f64`, sem
+//!   arredondar**: a ponta capturada devolve bit a bit a coordenada do vértice (o 2B liga aresta nela). Conversão
+//!   para mm só por `unidades`.
+//! - **instâncias** de componente: o que está dentro de uma instância vira **um alvo só**, a instância (editar
+//!   componente é a etapa 4C). Não há face, aresta nem vértice de dentro de instância na lista.
+//!
+//! O que está oculto (entidade, grupo ou etiqueta ocultos, aresta `hidden`) não é alvo: vem de `world_faces` e
+//! `world_edges`, que já tiram isso. Tudo sai ordenado por id: a mesma entrada dá sempre a mesma lista.
+//!
+//! A lista é calculada uma vez por mudança de geometria; a sessão a guarda junto da malha.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::DVec3;
+use sketchcraft::geom;
+
+use crate::arvore::ArvoreDeTriangulos;
+use crate::seguro::ModeloLivre;
+
+/// Uma face do modelo (do próprio modelo, não de instância).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlvoFace {
+    /// Id da face no núcleo.
+    pub id: u32,
+    /// Grupo da face no núcleo (`None`: solta na raiz).
+    pub grupo: Option<u32>,
+    /// Normal unitária, para fora.
+    pub normal: DVec3,
+    /// Área em m², com os furos descontados (`Model::face_area`).
+    pub area_m2: f64,
+    /// Triângulos da face, em metros, no sistema do objeto (os furos já cortados).
+    pub triangulos: Vec<[DVec3; 3]>,
+    /// Ids dos vértices do contorno externo, na ordem do núcleo.
+    pub contorno: Vec<u32>,
+}
+
+/// Uma aresta do modelo. `soft` marca a aresta que não se escolhe nem atrai.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlvoAresta {
+    pub id: u32,
+    /// Ids das duas pontas.
+    pub vertices: [u32; 2],
+    /// Pontas em metros, exatamente as do núcleo.
+    pub a: DVec3,
+    pub b: DVec3,
+    pub soft: bool,
+    pub grupo: Option<u32>,
+}
+
+/// Um vértice do modelo: o id e o ponto do núcleo (metros, sem arredondar).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlvoVertice {
+    pub id: u32,
+    pub ponto: DVec3,
+}
+
+/// Uma instância de componente como um alvo só: os triângulos de todas as cópias, no sistema do objeto, e a
+/// caixa que os envolve (em metros).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlvoInstancia {
+    pub id: u32,
+    pub triangulos: Vec<[DVec3; 3]>,
+    pub caixa: (DVec3, DVec3),
+}
+
+/// Um alvo, por tipo e id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AlvoRef {
+    Face(u32),
+    Aresta(u32),
+    Vertice(u32),
+    Instancia(u32),
+}
+
+/// O que está ligado a um alvo (ver [`AlvosLivres::ligados`]). Não inclui o próprio alvo, e só traz alvos visíveis
+/// e escolhíveis (sem as arestas `soft`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ligados {
+    pub faces: Vec<u32>,
+    pub arestas: Vec<u32>,
+}
+
+/// Os alvos de um modelo livre (ver a documentação do módulo).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AlvosLivres {
+    pub faces: Vec<AlvoFace>,
+    pub arestas: Vec<AlvoAresta>,
+    pub vertices: Vec<AlvoVertice>,
+    pub instancias: Vec<AlvoInstancia>,
+    /// Os triângulos de faces (por id) e depois de instâncias (por id), com o alvo de cada um. A posição é o índice
+    /// da árvore: a ordem é a da varredura, então o desempate é o mesmo.
+    triangulos: Vec<(AlvoRef, [DVec3; 3])>,
+    /// A árvore de caixas sobre `triangulos` (poda a varredura, não decide). Feita uma vez por geometria.
+    arvore: ArvoreDeTriangulos,
+}
+
+impl AlvosLivres {
+    /// Os alvos do modelo livre. Modelo vazio dá listas vazias.
+    pub fn de_modelo(objeto: &ModeloLivre) -> Self {
+        let modelo = objeto.modelo();
+        let mut faces = Vec::new();
+        let mut instancias: BTreeMap<u32, Vec<[DVec3; 3]>> = BTreeMap::new();
+        let mut cantos: BTreeSet<u32> = BTreeSet::new();
+        for wf in modelo.world_faces() {
+            let triangulos = triangulos_de(&wf.outer, &wf.holes, wf.normal);
+            match wf.face {
+                Some(id) => {
+                    let Some(f) = modelo.faces.get(&id) else {
+                        continue;
+                    };
+                    cantos.extend(f.outer.iter().copied());
+                    faces.push(AlvoFace {
+                        id,
+                        grupo: wf.group,
+                        normal: wf.normal,
+                        area_m2: modelo.face_area(id),
+                        triangulos,
+                        contorno: f.outer.clone(),
+                    });
+                }
+                // Dono = a instância de topo (a face não tem id próprio aqui).
+                None => instancias.entry(wf.owner).or_default().extend(triangulos),
+            }
+        }
+        faces.sort_by_key(|f| f.id);
+
+        let mut arestas = Vec::new();
+        for we in modelo.world_edges() {
+            // Aresta de dentro de instância tem caminho: não é alvo, a instância é.
+            if !we.path.is_empty() {
+                continue;
+            }
+            let [va, vb] = we.v;
+            let (Some(e), Some(pa), Some(pb)) = (
+                modelo.edges.get(&we.owner),
+                modelo.vertices.get(&va),
+                modelo.vertices.get(&vb),
+            ) else {
+                continue;
+            };
+            cantos.insert(va);
+            cantos.insert(vb);
+            arestas.push(AlvoAresta {
+                id: we.owner,
+                vertices: [va, vb],
+                a: pa.p,
+                b: pb.p,
+                soft: we.soft,
+                grupo: e.group,
+            });
+        }
+        arestas.sort_by_key(|a| a.id);
+
+        let vertices = cantos
+            .into_iter()
+            .filter_map(|id| {
+                modelo
+                    .vertices
+                    .get(&id)
+                    .map(|v| AlvoVertice { id, ponto: v.p })
+            })
+            .collect();
+
+        let instancias = instancias
+            .into_iter()
+            .filter(|(_, t)| !t.is_empty())
+            .map(|(id, triangulos)| {
+                let caixa = caixa_de(&triangulos);
+                AlvoInstancia {
+                    id,
+                    triangulos,
+                    caixa,
+                }
+            })
+            .collect();
+
+        AlvosLivres::montar(faces, arestas, vertices, instancias)
+    }
+
+    /// Os alvos a partir das listas (já ordenadas por id): calcula a lista de triângulos e a árvore de caixas.
+    pub fn montar(
+        faces: Vec<AlvoFace>,
+        arestas: Vec<AlvoAresta>,
+        vertices: Vec<AlvoVertice>,
+        instancias: Vec<AlvoInstancia>,
+    ) -> Self {
+        let triangulos: Vec<(AlvoRef, [DVec3; 3])> = faces
+            .iter()
+            .flat_map(|f| f.triangulos.iter().map(|t| (AlvoRef::Face(f.id), *t)))
+            .chain(
+                instancias
+                    .iter()
+                    .flat_map(|i| i.triangulos.iter().map(|t| (AlvoRef::Instancia(i.id), *t))),
+            )
+            .collect();
+        let so_os_triangulos: Vec<[DVec3; 3]> = triangulos.iter().map(|(_, t)| *t).collect();
+        let arvore = ArvoreDeTriangulos::construir(&so_os_triangulos);
+        AlvosLivres {
+            faces,
+            arestas,
+            vertices,
+            instancias,
+            triangulos,
+            arvore,
+        }
+    }
+
+    /// A árvore de caixas dos triângulos (ver `ArvoreDeTriangulos`).
+    pub fn arvore(&self) -> &ArvoreDeTriangulos {
+        &self.arvore
+    }
+
+    /// O triângulo de índice `i` da árvore (metros, sistema do objeto) e o alvo dele. `None` fora da lista.
+    pub fn triangulo(&self, i: usize) -> Option<(AlvoRef, [DVec3; 3])> {
+        self.triangulos.get(i).copied()
+    }
+
+    /// As arestas que se escolhem e atraem: as que não são `soft`.
+    pub fn arestas_escolheveis(&self) -> impl Iterator<Item = &AlvoAresta> {
+        self.arestas.iter().filter(|a| !a.soft)
+    }
+
+    /// `true` se o alvo existe e é escolhível (uma aresta `soft` não é).
+    pub fn contem(&self, alvo: AlvoRef) -> bool {
+        match alvo {
+            AlvoRef::Face(id) => self.face(id).is_some(),
+            AlvoRef::Aresta(id) => self.aresta(id).is_some_and(|a| !a.soft),
+            AlvoRef::Vertice(id) => self.vertice(id).is_some(),
+            AlvoRef::Instancia(id) => self.instancia(id).is_some(),
+        }
+    }
+
+    /// Uma face pelo id, se é alvo.
+    pub fn face(&self, id: u32) -> Option<&AlvoFace> {
+        self.faces
+            .binary_search_by_key(&id, |f| f.id)
+            .ok()
+            .map(|i| &self.faces[i])
+    }
+
+    /// Uma aresta pelo id, se é alvo (inclusive `soft`: quem pergunta vê a marca).
+    pub fn aresta(&self, id: u32) -> Option<&AlvoAresta> {
+        self.arestas
+            .binary_search_by_key(&id, |a| a.id)
+            .ok()
+            .map(|i| &self.arestas[i])
+    }
+
+    /// Um vértice pelo id, se é alvo.
+    pub fn vertice(&self, id: u32) -> Option<&AlvoVertice> {
+        self.vertices
+            .binary_search_by_key(&id, |v| v.id)
+            .ok()
+            .map(|i| &self.vertices[i])
+    }
+
+    /// Uma instância pelo id, se é alvo.
+    pub fn instancia(&self, id: u32) -> Option<&AlvoInstancia> {
+        self.instancias
+            .binary_search_by_key(&id, |i| i.id)
+            .ok()
+            .map(|i| &self.instancias[i])
+    }
+
+    /// Tudo o que está ligado a `alvo`, sem o próprio alvo e só com alvos visíveis e escolhíveis:
+    /// - face, `tudo` falso: as arestas dela;
+    /// - aresta, `tudo` falso: as faces que a usam;
+    /// - `tudo` verdadeiro: o que o núcleo liga (`Model::connected`), por pontos compartilhados no mesmo grupo.
+    ///
+    /// Vértice e instância não têm ligação nesta etapa: vêm vazios. `None` se o alvo não é alvo do modelo.
+    pub fn ligados(&self, objeto: &ModeloLivre, alvo: AlvoRef, tudo: bool) -> Option<Ligados> {
+        let id = match alvo {
+            AlvoRef::Face(id) => {
+                self.face(id)?;
+                id
+            }
+            AlvoRef::Aresta(id) => {
+                self.aresta(id)?;
+                id
+            }
+            AlvoRef::Vertice(id) => {
+                self.vertice(id)?;
+                return Some(Ligados::default());
+            }
+            AlvoRef::Instancia(id) => {
+                self.instancia(id)?;
+                return Some(Ligados::default());
+            }
+        };
+        let (faces, arestas) = objeto.modelo().connected(id, tudo).ok()?;
+        let mut out = Ligados {
+            faces: faces
+                .into_iter()
+                .filter(|f| *f != id && self.face(*f).is_some())
+                .collect(),
+            arestas: arestas
+                .into_iter()
+                .filter(|a| *a != id && self.aresta(*a).is_some_and(|e| !e.soft))
+                .collect(),
+        };
+        if !tudo {
+            // Face: só as arestas dela. Aresta: só as faces que a usam.
+            if matches!(alvo, AlvoRef::Face(_)) {
+                out.faces.clear();
+            } else {
+                out.arestas.clear();
+            }
+        }
+        out.faces.sort_unstable();
+        out.arestas.sort_unstable();
+        Some(out)
+    }
+}
+
+/// Triângulos (metros) de um polígono com furos: o `triangulate` do núcleo, sem os de área zero.
+fn triangulos_de(contorno: &[DVec3], furos: &[Vec<DVec3>], normal: DVec3) -> Vec<[DVec3; 3]> {
+    if contorno.len() < 3 || !contorno.iter().all(|p| p.is_finite()) {
+        return Vec::new();
+    }
+    let furos: Vec<Vec<DVec3>> = furos
+        .iter()
+        .filter(|h| h.len() >= 3 && h.iter().all(|p| p.is_finite()))
+        .cloned()
+        .collect();
+    geom::triangulate(contorno, &furos, normal)
+        .into_iter()
+        .filter(|[a, b, c]| (*b - *a).cross(*c - *a).length_squared() > 0.0)
+        .collect()
+}
+
+/// Caixa (mín, máx) de uma lista de triângulos. Chamada só com lista não vazia (instância sem triângulo não é alvo).
+fn caixa_de(triangulos: &[[DVec3; 3]]) -> (DVec3, DVec3) {
+    triangulos.iter().flatten().fold(
+        (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)),
+        |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+    )
+}

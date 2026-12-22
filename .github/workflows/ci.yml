@@ -91,6 +91,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Testes dos scripts de licença e de acervo (só biblioteca padrão do Python; não chamam o cargo nem a rede).
+      - name: Testes dos scripts
+        if: runner.os == 'Linux'
+        run: |
+          python3 -I -m unittest discover -s scripts/licencas -p "test_*.py"
+          python3 -I -m unittest discover -s scripts/acervo -p "test_*.py"
+
       # Auditoria dos DXF que o `cad2d` grava (R2000), feita pelo ezdxf 1.4.5 (só ferramenta de teste, fora do programa): lê os
       # 47 arquivos de referência do AutoCAD e 4 dos casos da especificação, grava de volta e exige zero erros do `doc.audit()`. Só no Linux, com o Python 3.12 do `actions/setup-python` (o Python do sistema do Ubuntu 24.04 é "externally managed" e recusa `pip install`). `python3 -I` ignora o diretório atual e variáveis de ambiente do Python.
       - name: Auditoria dos DXF gravados (ezdxf 1.4.5)

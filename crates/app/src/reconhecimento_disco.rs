@@ -149,13 +149,15 @@ pub fn listar_perfis_em(pasta: &Path) -> Vec<PerfilDeReconhecimento> {
 const ARQUIVO_PERFIL_ATIVO: &str = "ativo.txt";
 
 /// Lembra em `pasta` qual arquivo de perfil está ativo, para a próxima importação carregá-lo.
+/// Gravado de forma atômica (M8): uma queda no meio não deixa o `ativo.txt` vazio.
 pub fn gravar_perfil_ativo_em(pasta: &Path, arquivo: &str) -> Result<(), String> {
     let simples = Path::new(arquivo).file_name().and_then(|n| n.to_str()) == Some(arquivo);
     if !simples {
         return Err("nome de arquivo de perfil inválido".to_string());
     }
     fs::create_dir_all(pasta).map_err(|e| e.to_string())?;
-    fs::write(pasta.join(ARQUIVO_PERFIL_ATIVO), arquivo).map_err(|e| e.to_string())
+    crate::tabelas_disco::gravar_atomico(&pasta.join(ARQUIVO_PERFIL_ATIVO), arquivo.as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 /// Carrega o perfil que `ativo.txt` aponta em `pasta`, se houver e for válido.
@@ -224,6 +226,50 @@ mod testes {
         assert_eq!(lista.len(), 1);
         assert_eq!(lista[0].nome, "Escritório Central");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// M8: o `ativo.txt` é trocado por renomeação de um temporário ao lado, não escrito por cima.
+    /// Com a escrita direta o número do inode fica igual e uma queda no meio deixa o arquivo vazio.
+    #[cfg(unix)]
+    #[test]
+    fn perfil_ativo_e_trocado_por_renomeacao_sem_sobra() {
+        use std::os::unix::fs::MetadataExt;
+        let dir =
+            std::env::temp_dir().join(format!("axiordos_ativo_atomico_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("pasta");
+        let caminho = dir.join(ARQUIVO_PERFIL_ATIVO);
+
+        gravar_perfil_ativo_em(&dir, "primeiro.json").expect("primeira gravação");
+        let antes = fs::metadata(&caminho).expect("ativo").ino();
+        gravar_perfil_ativo_em(&dir, "segundo.json").expect("segunda gravação");
+        let depois = fs::metadata(&caminho).expect("ativo").ino();
+
+        assert_ne!(
+            antes, depois,
+            "o ativo.txt foi escrito por cima, não renomeado"
+        );
+        assert_eq!(fs::read_to_string(&caminho).expect("ler"), "segundo.json");
+        let sobras: Vec<String> = fs::read_dir(&dir)
+            .expect("listar")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != ARQUIVO_PERFIL_ATIVO)
+            .collect();
+        assert!(sobras.is_empty(), "sobrou temporário: {sobras:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// M8: `ativo.txt` vazio (de uma queda antiga) não aponta para perfil nenhum: o carregamento
+    /// cai no padrão.
+    #[test]
+    fn ativo_txt_vazio_nao_aponta_para_perfil() {
+        let dir = std::env::temp_dir().join(format!("axiordos_ativo_vazio_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("pasta");
+        fs::write(dir.join(ARQUIVO_PERFIL_ATIVO), "").expect("escrever vazio");
+        assert!(carregar_perfil_ativo_em(&dir).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

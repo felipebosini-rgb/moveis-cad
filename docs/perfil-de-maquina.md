@@ -187,7 +187,14 @@ Regras de geometria que a trajetória aplica:
   o contorno da peça usa uma fresa só, a primeira que faz todos os entalhes de borda dela. Um caminho de
   fresa que se parte em mais de uma parte também é `FB021`.
 - Rebaixo aberto na borda pode ser mais estreito que a fresa, que entra por fora da peça. Uma ponta aguda
-  dele sobre a borda (rebaixo triangular no canto) guarda o redondo da fresa, como os outros cantos.
+  dele sobre a borda guarda o redondo da fresa, como os outros cantos. Limite conhecido: rebaixo que chega
+  inclinado à borda (triangular no canto) só sai perto de 45°; nos outros ângulos é `FB021`, e fresa menor
+  não resolve. Faixa mais estreita que o raio da fresa também é recusada. O motor não gera rebaixo.
+- O canto curto aceito pode deixar até meio raio de material (2,8 mm num degrau de 10 × 2 mm com fresa de
+  12), sem aviso e sem tentar a fresa menor: para degrau fino, ponha a fresa menor antes no cadastro.
+- Travas contra erro de cálculo, sem usar a biblioteca que fez o caminho: o contorno e o recorte ficam a
+  um raio do desenho, do lado certo e em toda a volta; as voltas da varredura cobrem a área toda. Falhou,
+  a peça é recusada (`FB021`).
 - Furo maior que a fresa (hélice): a fresa desce pela rampa com o avanço de entrada; a volta de fora
   segue o `sentido` do cadastro; os círculos internos são voltas planas no avanço de corte; no fundo a
   rampa é refeita. O furo nunca desce reto em material cheio (B1).

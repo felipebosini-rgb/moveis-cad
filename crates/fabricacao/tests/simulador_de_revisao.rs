@@ -477,11 +477,10 @@ fn alivio_nao_passa_do_vertice_do_chanfro_arredondado_e_trapezio_largo() {
 }
 
 #[test]
-fn entalhe_de_borda_de_topo_4_com_alivio_sai_sem_resto_no_bico() {
-    // Defeito achado na terceira rodada: o entalhe de topo 4 sai (teste acima), mas com o alívio
-    // ligado o simulador acusa resto no bico, de 92 pontos, porque o topo de 4 mm é mais estreito que
-    // a fresa de 6. Ou o bico sai limpo, ou a recusa é FB021. Este teste fica vermelho até a
-    // correção do programa; o simulador não foi afrouxado.
+fn entalhe_de_borda_de_topo_4_sai_com_o_redondo_da_fresa_nos_cantos() {
+    // O topo de 4 é mais estreito que a fresa de 6, mas os lados abrem: a ponta fica a 1,46 mm da
+    // fresa, dentro do meio raio de `ALCANCE_DO_CANTO_CURTO`. O alívio não age, porque a fresa não
+    // chega a nenhum dos dois vértices do topo sem cortar o lado.
     let entalhe_de_topo_4 = vec![
         (100.0, 200.0),
         (160.0, 200.0),
@@ -489,11 +488,7 @@ fn entalhe_de_borda_de_topo_4_com_alivio_sai_sem_resto_no_bico() {
         (128.0, 100.0),
     ];
     let pr = uma(vec![recorte(&entalhe_de_topo_4)], 400.0, 200.0, 18.0);
-    exige_limpo(
-        "entalhe de borda de topo 4 com alívio",
-        &pr,
-        &com_alivio(perfil()),
-    );
+    exige_limpo("entalhe de borda de topo 4", &pr, &perfil());
 }
 
 #[test]
@@ -1248,7 +1243,11 @@ fn r1_tabela_de_entalhes_de_borda_sai_limpa() {
             "corte de 45 graus no canto, 90 x 90",
             vec![(0.0, 0.0), (90.0, 0.0), (0.0, 90.0)],
         ),
-        ("corte de canto 90 x 70", ret(0.0, 0.0, 90.0, 70.0)),
+        ("canto reto 90 x 70", ret(0.0, 0.0, 90.0, 70.0)),
+        (
+            "corte de canto 90 x 70",
+            vec![(0.0, 0.0), (90.0, 0.0), (0.0, 70.0)],
+        ),
         (
             "lateral inclinada 300 x 150",
             vec![(0.0, 0.0), (300.0, 0.0), (0.0, 150.0)],
@@ -1361,4 +1360,66 @@ fn r3_fendas_v_e_bico_estreito_sao_recusados_com_fb021() {
         &p,
         "FB021",
     );
+}
+
+/// Retângulo com os quatro cantos de raio `r` em `n` segmentos cada.
+fn retangulo_redondo(x: f64, y: f64, w: f64, h: f64, r: f64, n: usize) -> Vec<(f64, f64)> {
+    let centros = [
+        (x + w - r, y + h - r),
+        (x + r, y + h - r),
+        (x + r, y + r),
+        (x + w - r, y + r),
+    ];
+    let mut v = Vec::new();
+    for (q, c) in centros.into_iter().enumerate() {
+        for k in 0..=n {
+            let a = (q as f64 + k as f64 / n as f64) * std::f64::consts::FRAC_PI_2;
+            v.push((c.0 + r * a.cos(), c.1 + r * a.sin()));
+        }
+    }
+    v
+}
+
+#[test]
+fn n1_entalhe_de_borda_com_canto_redondo_do_raio_da_fresa_sai_limpo() {
+    // Com as tolerâncias padrão da biblioteca, o deslocamento sumia ou saía errado sem aviso.
+    for n in [16, 24, 32, 48] {
+        for r in [3.0, 3.01, 3.1] {
+            let mut entalhe = vec![(100.0, 0.0)];
+            for k in 0..=n {
+                let a = std::f64::consts::FRAC_PI_2 * (2.0 - k as f64 / n as f64);
+                entalhe.push((100.0 + r + r * a.cos(), 40.0 - r + r * a.sin()));
+            }
+            // `a` vai de 180 a 90 graus: o canto do fundo à esquerda. O da direita é vivo.
+            entalhe.extend([(180.0, 40.0), (180.0, 0.0)]);
+            let pr = uma(vec![recorte(&entalhe)], 300.0, 120.0, 18.0);
+            exige_limpo(&format!("N1, canto R{r} em {n} segmentos"), &pr, &perfil());
+        }
+    }
+}
+
+#[test]
+fn n2_n3_rebaixo_e_recortes_com_canto_do_raio_da_fresa_saem_limpos() {
+    for n in [24, 32, 48] {
+        let mut p = perfil();
+        p.maquina
+            .as_mut()
+            .and_then(|m| m.corte.as_mut())
+            .expect("corte")
+            .passo_lateral = 50;
+        // Rebaixo com canto de raio 8 e fresa de 8: a volta do meio sumia (N2).
+        let area = retangulo_redondo(20.0, 20.0, 200.0, 100.0, 8.0, n);
+        let pr = uma(vec![rebaixo(&area, 6.0)], 260.0, 140.0, 18.0);
+        exige_limpo(&format!("N2, rebaixo R8 em {n} segmentos"), &pr, &p);
+        // Recorte grande e miolo pequeno com o raio da fresa de 6: recusa falsa e bloco solto (N3).
+        for (w, h) in [(200.0, 100.0), (60.0, 50.0)] {
+            let area = retangulo_redondo(20.0, 20.0, w, h, 3.0, n);
+            let pr = uma(vec![recorte(&area)], 260.0, 140.0, 18.0);
+            exige_limpo(
+                &format!("N3, recorte {w} x {h} R3 em {n} segmentos"),
+                &pr,
+                &p,
+            );
+        }
+    }
 }

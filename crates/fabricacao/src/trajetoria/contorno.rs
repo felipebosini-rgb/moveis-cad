@@ -21,7 +21,8 @@
 //! entrada sai menos.
 
 use cavalier_contours::polyline::{
-    PlineOrientation, PlineSource, PlineSourceMut, Polyline, seg_arc_radius_and_center,
+    PlineOffsetOptions, PlineOrientation, PlineSource, PlineSourceMut, Polyline,
+    seg_arc_radius_and_center,
 };
 
 use super::{Colocada, Movimento, P};
@@ -380,6 +381,138 @@ pub(crate) fn laco_de(mut pl: Polyline<f64>, horario: bool) -> Option<Laco> {
     Laco::novo(trechos_da_polilinha(&pl))
 }
 
+/// A polilinha anti-horária deslocada `d` mm (positivo entra). Todo deslocamento da trajetória passa
+/// por aqui: com as tolerâncias padrão, a biblioteca devolve nada, ou um laço errado, quando a curva em
+/// segmentos encolhe a poucos µm por segmento (canto redondo com o raio da fresa). Em 4.200 cantos
+/// redondos, 2.919 saem certos com o padrão e todos com estas.
+pub(crate) fn deslocar(ccw: &Polyline<f64>, d: f64) -> Vec<Polyline<f64>> {
+    ccw.parallel_offset_opt(
+        d,
+        &PlineOffsetOptions {
+            pos_equal_eps: 1e-9,
+            offset_dist_eps: 1e-7,
+            ..Default::default()
+        },
+    )
+}
+
+/// Desvio (mm) aceito entre o caminho e o desenho nas travas contra erro da biblioteca de
+/// deslocamento: a parede pode recuar 10 µm (`TOLERANCIA_MM` da varredura), mais o arredondamento.
+pub(crate) const DESVIO_DO_CAMINHO_MM: f64 = 0.02;
+
+/// Trava do caminho de contorno, sem usar a biblioteca que o calculou: todo ponto dele está a um
+/// `raio` do `desenho` (segmentos retos), do lado certo (`por_fora` ou por dentro), e nenhum ponto do
+/// desenho fica a mais de três raios dele (a ponta do canto mais agudo aceito fica a dois raios da
+/// fresa). Senão a fresa cortaria a peça ou pularia um trecho.
+pub(crate) fn conferir_caminho(
+    desenho: &Polyline<f64>,
+    caminho: &Laco,
+    raio: f64,
+    por_fora: bool,
+) -> Result<(), String> {
+    const PASSO_MM: f64 = 1.0;
+    let retas = segmentos_retos(desenho);
+    let erro = || Err("o caminho calculado não acompanha o desenho".to_owned());
+    for t in &caminho.trechos {
+        let l = t.comprimento();
+        let n = (l / PASSO_MM).ceil().max(2.0) as usize;
+        for k in 0..n {
+            let p = t.ponto(l * k as f64 / n as f64);
+            if (distancia_a_retas(p, &retas) - raio).abs() > DESVIO_DO_CAMINHO_MM
+                || dentro(p, &retas) == por_fora
+            {
+                return erro();
+            }
+        }
+    }
+    for &(a, b) in &retas {
+        let n = ((b.0 - a.0).hypot(b.1 - a.1) / PASSO_MM).ceil().max(1.0) as usize;
+        for k in 0..n {
+            let t = k as f64 / n as f64;
+            let p = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            if caminho.distancia(p) > 3.0 * raio + DESVIO_DO_CAMINHO_MM {
+                return erro();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Os trechos retos do desenho (pares de pontas, em mm).
+pub(crate) fn segmentos_retos(desenho: &Polyline<f64>) -> Vec<(Ponto, Ponto)> {
+    let v = &desenho.vertex_data;
+    let n = v.len();
+    (0..n)
+        .map(|i| ((v[i].x, v[i].y), (v[(i + 1) % n].x, v[(i + 1) % n].y)))
+        .collect()
+}
+
+/// Distância de um ponto ao trecho reto mais próximo.
+pub(crate) fn distancia_a_retas(p: Ponto, retas: &[(Ponto, Ponto)]) -> f64 {
+    retas
+        .iter()
+        .map(|&(a, b)| distancia_ao_segmento(p, a, b))
+        .fold(f64::MAX, f64::min)
+}
+
+fn distancia_ao_segmento(p: Ponto, a: Ponto, b: Ponto) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let c2 = dx * dx + dy * dy;
+    let t = if c2 > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / c2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
+}
+
+/// Se o ponto está dentro da área fechada pelos trechos retos (regra par-ímpar).
+pub(crate) fn dentro(p: Ponto, retas: &[(Ponto, Ponto)]) -> bool {
+    retas
+        .iter()
+        .filter(|(a, b)| {
+            (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0)
+        })
+        .count()
+        % 2
+        == 1
+}
+
+impl Laco {
+    /// Distância exata (mm) de `p` ao laço.
+    pub(crate) fn distancia(&self, p: Ponto) -> f64 {
+        self.trechos
+            .iter()
+            .map(|t| t.distancia(p))
+            .fold(f64::MAX, f64::min)
+    }
+}
+
+impl Trecho {
+    fn distancia(&self, p: Ponto) -> f64 {
+        match *self {
+            Trecho::Reta { a, b, .. } => distancia_ao_segmento(p, a, b),
+            Trecho::Arco {
+                centro,
+                raio,
+                horario,
+                ang_a,
+                comprimento,
+            } => {
+                let sinal = if horario { -1.0 } else { 1.0 };
+                let (dx, dy) = (p.0 - centro.0, p.1 - centro.1);
+                let giro = (sinal * (dy.atan2(dx) - ang_a)).rem_euclid(std::f64::consts::TAU);
+                if giro * raio <= comprimento {
+                    (dx.hypot(dy) - raio).abs()
+                } else {
+                    let ate = |q: Ponto| (p.0 - q.0).hypot(p.1 - q.1);
+                    ate(self.ponto(0.0)).min(ate(self.ponto(comprimento)))
+                }
+            }
+        }
+    }
+}
+
 /// Caminho da fresa para a polilinha deslocada `deslocamento` mm: negativo sai para fora de uma
 /// polilinha anti-horária (é o contorno da peça), positivo entra (é o miolo de um recorte). É a
 /// maior das partes que sai; `None` se nenhuma sai (é o `FB021`).
@@ -395,7 +528,7 @@ pub(crate) fn caminho_de_offset(
         ccw.invert_direction_mut();
     }
     let mut melhor: Option<(f64, Polyline<f64>)> = None;
-    for s in ccw.parallel_offset(deslocamento) {
+    for s in deslocar(&ccw, deslocamento) {
         let area = s.area().abs();
         if melhor.as_ref().is_none_or(|(a, _)| area > *a) {
             melhor = Some((area, s));
@@ -416,7 +549,7 @@ pub(crate) fn caminhos_do_deslocamento(
     if ccw.orientation() == PlineOrientation::Clockwise {
         ccw.invert_direction_mut();
     }
-    ccw.parallel_offset(deslocamento)
+    deslocar(&ccw, deslocamento)
         .into_iter()
         .filter(|s| s.area().abs() > AREA_MINIMA_MM2)
         .filter_map(|s| laco_de(s, horario))

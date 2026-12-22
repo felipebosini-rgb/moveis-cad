@@ -57,28 +57,71 @@ pub(crate) fn passo(ctx: &Ctx, f: &Ferramenta) -> f64 {
 
 /// Voltas de uma área (mm), de dentro para fora. A parede fica a `raio` da borda da área; se nem
 /// uma volta cabe assim e a área tem a largura da fresa, a parede vai `TOLERANCIA_MM` para dentro.
-/// Com `alivio`, a parede ganha o alívio de canto. Vazio se a área não tem interior para a fresa.
+/// Com `alivio`, a parede ganha o alívio de canto. Vazio se a área não tem interior para a fresa; erro
+/// se as voltas não cobrem a área (`conferir_voltas`).
 pub(crate) fn voltas(
     area: &Polyline<f64>,
     raio: f64,
     passo: f64,
     horario: bool,
     alivio: Option<&[Ponto]>,
-) -> Vec<Laco> {
+) -> Result<Vec<Laco>, String> {
     for parede in [raio, raio - TOLERANCIA_MM] {
         let mut por_nivel = niveis(area, parede, passo, horario);
         if por_nivel.is_empty() {
             continue;
         }
         descarta_aneis_cobertos(&mut por_nivel, raio);
+        conferir_voltas(area, &por_nivel, parede, passo, raio)?;
         if let Some(reais) = alivio {
             for laco in &mut por_nivel[0] {
                 *laco = contorno::com_alivio_de_canto(laco, parede, raio, reais);
             }
         }
-        return por_nivel.into_iter().rev().flatten().collect();
+        return Ok(por_nivel.into_iter().rev().flatten().collect());
     }
-    Vec::new()
+    Ok(Vec::new())
+}
+
+/// Trava das voltas, sem usar a biblioteca que as calculou: a volta que falta deixaria o meio da área em
+/// pé. Um ponto a `δ` da borda da área (`δ ≥ parede`) fica entre a volta `k = (δ − parede) / passo` e a
+/// seguinte, e o caminho mais curto dele até a borda cruza a volta `k`: a distância até ela é menor que
+/// um passo, que é no máximo o raio (`passo_lateral` até 50%). Prova pontos numa grade de meio raio,
+/// mais aberta nas áreas grandes.
+fn conferir_voltas(
+    area: &Polyline<f64>,
+    por_nivel: &[Vec<Laco>],
+    parede: f64,
+    passo: f64,
+    raio: f64,
+) -> Result<(), String> {
+    const PONTOS_MAXIMOS: f64 = 100_000.0;
+    let retas = contorno::segmentos_retos(area);
+    let pontos: Vec<Ponto> = retas.iter().map(|r| r.0).collect();
+    let (x0, y0, x1, y1) = caixa(&pontos);
+    let grade = (raio / 2.0).max(((x1 - x0) * (y1 - y0) / PONTOS_MAXIMOS).sqrt());
+    let (nx, ny) = (
+        ((x1 - x0) / grade).ceil() as usize,
+        ((y1 - y0) / grade).ceil() as usize,
+    );
+    for i in 0..nx {
+        for j in 0..ny {
+            let p = (x0 + (i as f64 + 0.5) * grade, y0 + (j as f64 + 0.5) * grade);
+            let fundo = contorno::distancia_a_retas(p, &retas) - parede;
+            if fundo < 0.0 || !contorno::dentro(p, &retas) {
+                continue;
+            }
+            let k = ((fundo / passo) as usize).min(por_nivel.len() - 1);
+            let perto = por_nivel[k]
+                .iter()
+                .map(|l| l.distancia(p))
+                .fold(f64::MAX, f64::min);
+            if perto > raio + contorno::DESVIO_DO_CAMINHO_MM {
+                return Err("as voltas calculadas não cobrem a área toda".to_owned());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Tira os anéis internos que a volta de fora já cobre. Um anel está coberto quando o centro dele
@@ -127,7 +170,7 @@ fn anti_horario(pl: &Polyline<f64>) -> Polyline<f64> {
 
 /// As linhas deslocadas de `pl` (anti-horária) por `d` (positivo para dentro), sem restos minúsculos.
 fn deslocadas(pl: &Polyline<f64>, d: f64) -> Vec<Polyline<f64>> {
-    pl.parallel_offset(d)
+    contorno::deslocar(pl, d)
         .into_iter()
         .filter(|s| s.area().abs() > AREA_MINIMA_MM2)
         .map(|s| anti_horario(&s))
@@ -495,8 +538,15 @@ pub(crate) fn conferir_abertura(
 /// `linha` é o que a fresa não alcança, e cada região é classificada como em `conferir_abertura`.
 pub(crate) fn conferir_fecho(linha: &Polyline<f64>, raio: f64) -> Result<(), String> {
     let ccw = anti_horario(linha);
-    let formas = fechamento(&ccw, raio);
-    sobra(uniao_de_formas(formas), std::slice::from_ref(&ccw))
+    let formas = uniao_de_formas(fechamento(&ccw, raio));
+    // O fechamento contém a linha da peça; se não contém, a biblioteca errou, e a sobra não diz nada.
+    let fora = sobra(vec![ccw.clone()], &formas).map_err(|m| mensagem(raio, &m))?;
+    if fora.iter().map(|f| f.area().abs()).sum::<f64>()
+        > contorno::DESVIO_DO_CAMINHO_MM * ccw.path_length()
+    {
+        return Err(mensagem(raio, "não tem um caminho em volta da peça"));
+    }
+    sobra(formas, std::slice::from_ref(&ccw))
         .and_then(|s| classificar_sobras(&s, &ccw, raio))
         .map_err(|m| mensagem(raio, &m))
 }
@@ -537,14 +587,14 @@ fn classificar_sobras(
 fn classificar(regiao: &Polyline<f64>, desenho: &Polyline<f64>, raio: f64) -> Result<(), String> {
     let v = &regiao.vertex_data;
     let n = v.len();
-    let retas = segmentos_retos(desenho);
+    let retas = contorno::segmentos_retos(desenho);
     let mut arcos: Vec<Option<Arco>> = Vec::with_capacity(n);
     for i in 0..n {
         let (v1, v2) = (v[i], v[(i + 1) % n]);
         let (a, b) = ((v1.x, v1.y), (v2.x, v2.y));
         if v1.bulge == 0.0 {
             let meio = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-            if distancia_a_retas(meio, &retas) > TOLERANCIA_DESENHO_MM {
+            if contorno::distancia_a_retas(meio, &retas) > TOLERANCIA_DESENHO_MM {
                 return Err("tem um trecho que não é do desenho".to_owned());
             }
             arcos.push(None);
@@ -633,34 +683,6 @@ fn quinas(pontos: &[Ponto]) -> usize {
         .count()
 }
 
-/// Os trechos retos do desenho (pares de pontas, em mm).
-fn segmentos_retos(desenho: &Polyline<f64>) -> Vec<(Ponto, Ponto)> {
-    let v = &desenho.vertex_data;
-    let n = v.len();
-    (0..n)
-        .map(|i| ((v[i].x, v[i].y), (v[(i + 1) % n].x, v[(i + 1) % n].y)))
-        .collect()
-}
-
-/// Distância de um ponto ao trecho reto mais próximo.
-fn distancia_a_retas(p: Ponto, retas: &[(Ponto, Ponto)]) -> f64 {
-    retas
-        .iter()
-        .map(|&(a, b)| distancia_ao_segmento(p, a, b))
-        .fold(f64::MAX, f64::min)
-}
-
-fn distancia_ao_segmento(p: Ponto, a: Ponto, b: Ponto) -> f64 {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let c2 = dx * dx + dy * dy;
-    let t = if c2 > 0.0 {
-        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / c2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
-}
-
 /// Direção unitária de `a` para `b` (`None` se as pontas coincidem).
 fn direcao(a: Ponto, b: Ponto) -> Option<Ponto> {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -730,12 +752,19 @@ pub(crate) fn operacao(
             "a área não tem superfície para varrer".to_owned(),
         ));
     }
-    conferir_abertura(&pl, &contorno::poligono(v.area), raio).map_err(geometria)?;
+    conferir_abertura(&pl, &contorno::poligono(v.area), raio).map_err(|m| {
+        // Na ponta inclinada sobre a borda a sobra cresce com a fresa: trocar por uma menor não ajuda.
+        geometria(if toca_borda {
+            format!("{m} (área aberta na borda: se ela chega inclinada à borda, fresa menor não resolve; termine o desenho em ângulo reto com a borda)")
+        } else {
+            m
+        })
+    })?;
     // Vértices reais do desenho: os da área pedida, fora da borda. Os da extensão (além da borda)
     // não são do desenho, e o alívio não vai a eles.
     let reais = fora_da_borda(v.area, v.retangulo);
     let alivio = ctx.alivio_de_canto.then_some(reais.as_slice());
-    let voltas = voltas(&pl, raio, passo(ctx, f), v.horario, alivio);
+    let voltas = voltas(&pl, raio, passo(ctx, f), v.horario, alivio).map_err(geometria)?;
     if voltas.is_empty() {
         return Err(geometria(format!(
             "a fresa de {} mm é maior que a área a varrer",

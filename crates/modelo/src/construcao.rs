@@ -1235,6 +1235,13 @@ pub struct LanceResolvido {
     pub piso: f64,
 }
 
+impl LanceResolvido {
+    /// Comprimento do lance em planta, em mm (sem o patamar).
+    pub fn comprimento(&self) -> f64 {
+        distancia_planta(self.inicio, self.fim)
+    }
+}
+
 /// Patamar entre os dois lances de uma escada em L ou em U: contorno em planta e cota.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PatamarResolvido {

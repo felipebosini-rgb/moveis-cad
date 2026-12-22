@@ -665,34 +665,103 @@ impl Construtor<'_> {
             if desnivel <= 1.0 {
                 continue;
             }
-            let (inicio, fim) = match esc.caminho {
-                modelo::CaminhoDaEscada::Reta { inicio, fim } => (inicio, fim),
-                modelo::CaminhoDaEscada::EmL { inicio, fim, .. } => (inicio, fim),
-                modelo::CaminhoDaEscada::EmU { inicio, fim, .. } => (inicio, fim),
-            };
-            let dx = fim.x - inicio.x;
-            let dy = fim.y - inicio.y;
-            let comp = dx.hypot(dy).max(esc.largura);
-            let ux = if comp > 1e-6 { dx / comp } else { 1.0 };
-            let uy = if comp > 1e-6 { dy / comp } else { 0.0 };
-            let eixo = self.eixo3([inicio.x, inicio.y, 0.0], [0.0, 0.0, 1.0], [ux, uy, 0.0]);
+            // A: a mesma conta de lances do 3D, da planta e do corte. Um sólido por piso e um do
+            // patamar, como no 3D; a rampa tem um sólido inclinado por lance e o patamar plano.
+            let resolvida = modelo::resolver_escada(esc, n_saida.elevacao, n_chegada.elevacao);
             let colocacao_do_nivel = self.nivel(chave).colocacao;
-            let colocacao = self.colocacao(Some(colocacao_do_nivel), eixo);
+            let colocacao = self.colocacao(Some(colocacao_do_nivel), self.eixo_identidade);
             let meia_l = esc.largura / 2.0;
-            let perfil = self.perfil_poligono(&[
-                (0.0, -meia_l),
-                (comp, -meia_l),
-                (comp, meia_l),
-                (0.0, meia_l),
-            ]);
-            let solido = self.extrusao(perfil, self.eixo_identidade, desnivel);
-            let corpo = self.corpo(&[solido]);
+            let mut solidos = Vec::new();
+            // Relativas ao nível de saída (o objeto está nele).
+            let base = n_saida.elevacao;
+            match esc.tipo {
+                modelo::TipoDeEscada::Escada => {
+                    for lance in &resolvida.lances {
+                        let comp = lance.comprimento();
+                        if lance.pisos == 0 || lance.piso <= 1e-6 || comp <= 1e-6 {
+                            continue;
+                        }
+                        let (ux, uy) = (
+                            (lance.fim.x - lance.inicio.x) / comp,
+                            (lance.fim.y - lance.inicio.y) / comp,
+                        );
+                        for k in 0..lance.pisos {
+                            let d0 = f64::from(k) * lance.piso;
+                            let d1 = (f64::from(k + 1) * lance.piso).min(comp);
+                            let origem = [lance.inicio.x + ux * d0, lance.inicio.y + uy * d0, 0.0];
+                            let eixo = self.eixo3(origem, [0.0, 0.0, 1.0], [ux, uy, 0.0]);
+                            let perfil = self.perfil_poligono(&[
+                                (0.0, -meia_l),
+                                (d1 - d0, -meia_l),
+                                (d1 - d0, meia_l),
+                                (0.0, meia_l),
+                            ]);
+                            let altura =
+                                (lance.z_saida - base) + f64::from(k + 1) * resolvida.espelho;
+                            solidos.push(self.extrusao(perfil, eixo, altura));
+                        }
+                    }
+                }
+                modelo::TipoDeEscada::Rampa => {
+                    for lance in &resolvida.lances {
+                        let comp = lance.comprimento();
+                        if comp <= 1e-6 {
+                            continue;
+                        }
+                        let (ux, uy) = (
+                            (lance.fim.x - lance.inicio.x) / comp,
+                            (lance.fim.y - lance.inicio.y) / comp,
+                        );
+                        // Plano vertical ao longo do lance (X = lance, Y = para cima), que sai
+                        // pela largura: a rampa sobe de z_saida a z_chegada, com 150 de espessura.
+                        // A lateral (-n, com n a normal à esquerda) sai do lado esquerdo do lance,
+                        // meia largura para cada lado do eixo.
+                        let lateral = [uy, -ux, 0.0];
+                        let origem = [
+                            lance.inicio.x - lateral[0] * meia_l,
+                            lance.inicio.y - lateral[1] * meia_l,
+                            0.0,
+                        ];
+                        let eixo = self.eixo3(origem, lateral, [ux, uy, 0.0]);
+                        let z0 = lance.z_saida - base;
+                        let z1 = lance.z_chegada - base;
+                        let perfil = self.perfil_poligono(&[
+                            (0.0, z0 - 150.0),
+                            (comp, z1 - 150.0),
+                            (comp, z1),
+                            (0.0, z0),
+                        ]);
+                        solidos.push(self.extrusao(perfil, eixo, esc.largura));
+                    }
+                }
+            }
+            if let Some(patamar) = &resolvida.patamar {
+                // Laje do patamar: o contorno, de 150 de espessura, acabando na cota do patamar.
+                let pontos: Vec<(f64, f64)> = patamar.contorno.iter().map(|q| (q.x, q.y)).collect();
+                let eixo = self.eixo3(
+                    [0.0, 0.0, patamar.z - base - 150.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                );
+                let perfil = self.perfil_poligono(&pontos);
+                solidos.push(self.extrusao(perfil, eixo, 150.0));
+            }
+            let corpo = self.corpo(&solidos);
             let id_base = *id.uuid().as_bytes();
+            let reta = matches!(esc.caminho, modelo::CaminhoDaEscada::Reta { .. });
+            let em_u = matches!(esc.caminho, modelo::CaminhoDaEscada::EmU { .. });
             let objeto = match esc.tipo {
                 modelo::TipoDeEscada::Escada => {
                     let nome = format!("Escada {}", indice + 1);
+                    let tipo = if reta {
+                        ".STRAIGHT_RUN_STAIR."
+                    } else if em_u {
+                        ".HALF_TURN_STAIR."
+                    } else {
+                        ".QUARTER_TURN_STAIR."
+                    };
                     self.e.nova(format!(
-                        "IFCSTAIR('{}',{},{},$,$,{colocacao},{corpo},$,.STRAIGHT_RUN_STAIR.)",
+                        "IFCSTAIR('{}',{},{},$,$,{colocacao},{corpo},$,{tipo})",
                         guid_ifc(id_base),
                         self.dono,
                         rotulo(&nome),
@@ -700,8 +769,15 @@ impl Construtor<'_> {
                 }
                 modelo::TipoDeEscada::Rampa => {
                     let nome = format!("Rampa {}", indice + 1);
+                    let tipo = if reta {
+                        ".STRAIGHT_RUN_RAMP."
+                    } else if em_u {
+                        ".HALF_TURN_RAMP."
+                    } else {
+                        ".QUARTER_TURN_RAMP."
+                    };
                     self.e.nova(format!(
-                        "IFCRAMP('{}',{},{},$,$,{colocacao},{corpo},$,.STRAIGHT_RUN_RAMP.)",
+                        "IFCRAMP('{}',{},{},$,$,{colocacao},{corpo},$,{tipo})",
                         guid_ifc(id_base),
                         self.dono,
                         rotulo(&nome),

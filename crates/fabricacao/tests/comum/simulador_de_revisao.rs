@@ -132,7 +132,7 @@ pub fn avisos(t: &Trajetorias) -> Vec<String> {
 
 /// Simula tudo e imprime os achados. Devolve os achados.
 pub fn provar(
-    nome: &str,
+    _nome: &str,
     proj: &Projeto,
     perfil: &Perfil,
     cel: f64,

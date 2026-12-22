@@ -590,7 +590,6 @@ fn trapezios_de_topo_4_2_1_com_alivio_saem_limpos_ou_fb019() {
     }
 }
 
-
 #[test]
 fn dente_de_5_por_7_num_rebaixo_grande_com_fresa_de_8_e_recusado() {
     // Rebaixo de 580 x 380 com um dente de 5 x 7 mm (a fresa de 8 não entra): o dente é um gargalo
@@ -606,7 +605,12 @@ fn dente_de_5_por_7_num_rebaixo_grande_com_fresa_de_8_e_recusado() {
         (10.0, 390.0),
     ];
     let pr = uma(vec![rebaixo(&rebaixo_com_dente, 6.0)], 600.0, 400.0, 18.0);
-    recusa("rebaixo 600 x 400 com dente de 5 x 7", &pr, &perfil(), "FB019");
+    recusa(
+        "rebaixo 600 x 400 com dente de 5 x 7",
+        &pr,
+        &perfil(),
+        "FB019",
+    );
 }
 
 #[test]
@@ -622,7 +626,12 @@ fn dente_de_7_por_15_num_rebaixo_de_1960_por_960_com_fresa_de_8_e_recusado() {
         (10.0, 950.0),
     ];
     let pr = uma(vec![rebaixo(&dente, 6.0)], 1960.0, 960.0, 18.0);
-    recusa("rebaixo 1960 x 960 com dente de 7 x 15", &pr, &perfil(), "FB019");
+    recusa(
+        "rebaixo 1960 x 960 com dente de 7 x 15",
+        &pr,
+        &perfil(),
+        "FB019",
+    );
 }
 
 #[test]
@@ -696,4 +705,56 @@ fn furo_de_face_que_a_maquina_nao_usina_nao_vira_trajetoria() {
         fundo_do_tipo(&t, fabricacao::trajetoria::TipoDeOperacao::Furo).is_none(),
         "a trajetória furou uma face que a máquina não usina"
     );
+}
+
+/// Gerador de sementes fixas (um LCG de 64 bits): a mesma semente sorteia a mesma peça sempre.
+struct Gerador(u64);
+
+impl Gerador {
+    fn proximo(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn entre(&mut self, a: f64, b: f64) -> f64 {
+        // Meio milímetro, para as medidas não caírem em tolerância.
+        ((a + (b - a) * self.proximo()) * 2.0).round() / 2.0
+    }
+
+    fn escolhe<T: Copy>(&mut self, opcoes: &[T]) -> T {
+        let i = ((self.proximo() * opcoes.len() as f64) as usize).min(opcoes.len() - 1);
+        opcoes[i]
+    }
+}
+
+#[test]
+fn amostra_de_sementes_fixas_sai_limpa_ou_fb019() {
+    // Amostra pequena da revisão, com sementes fixas: cada peça tem um rebaixo ou um recorte
+    // retangular, e fresa, passo, rampa e alívio sorteados. Cada uma sai limpa, ou é recusada com
+    // FB019. Nada pode sair com defeito no simulador.
+    for semente in 1..=6u64 {
+        let mut g = Gerador(semente.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let espessura = g.escolhe(&[6.0, 15.0, 18.0]);
+        let (comp, larg) = (g.entre(120.0, 260.0), g.entre(100.0, 180.0));
+        let (x0, y0) = (g.entre(15.0, 30.0), g.entre(15.0, 30.0));
+        let (w, h) = (g.entre(30.0, comp - 60.0), g.entre(30.0, larg - 60.0));
+        let retangulo = ret(x0, y0, w, h);
+        let usinagem = if g.proximo() < 0.5 {
+            rebaixo(&retangulo, g.escolhe(&[2.0, 4.0, 6.0]))
+        } else {
+            recorte(&retangulo)
+        };
+        let mut p = perfil();
+        ferr(&mut p, 5).diametro = mm(g.escolhe(&[6.0, 8.0, 10.0]));
+        corte(&mut p).comprimento_da_rampa = mm(g.escolhe(&[5.0, 20.0, 50.0]));
+        corte(&mut p).passo_lateral = g.escolhe(&[20u8, 25, 50]);
+        if g.proximo() < 0.5 {
+            p.usinagem.alivio_de_canto = Some(mm(6.0));
+        }
+        let pr = uma(vec![usinagem], comp, larg, espessura);
+        limpo_ou_fb019(&format!("amostra semente {semente}"), &pr, &p);
+    }
 }

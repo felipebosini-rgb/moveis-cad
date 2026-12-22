@@ -282,7 +282,7 @@ pub(crate) fn movimentos(ctx: &Ctx, f: &Ferramenta, voltas: &[Laco], prof: i64) 
                         z: topo,
                     });
                     let rampa_de_entrada = if rampa > 0.0 { rampa } else { girado.perimetro };
-                    let (mv, fim) = percorrer(
+                    let (mv, _) = percorrer(
                         &girado,
                         mm(topo),
                         z_para,

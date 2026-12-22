@@ -256,11 +256,11 @@ fn empacotar_em_escritor<W: Write + Seek>(
         }
 
         if origem.id == COMPONENTE_OBRIGATORIO {
-            for (nome, motivo, de_onde) in LICENCAS_DO_PROGRAMA {
+            for (nome, motivo, como_obter) in LICENCAS_DO_PROGRAMA {
                 if !caminhos_no_pacote.iter().any(|(r, _)| r == nome) {
                     return Err(Erro::new(
                         Codigo::PacoteInvalido,
-                        format!("a pasta do programa precisa ter {nome} ({motivo}): {de_onde}"),
+                        format!("a pasta do programa precisa ter {nome} ({motivo}): {como_obter}"),
                     ));
                 }
             }

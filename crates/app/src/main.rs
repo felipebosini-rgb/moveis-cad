@@ -3403,7 +3403,7 @@ fn desenhar_quadro(app: &Janela, e: &mut Estado) {
             modo: sessao.modo_vista(),
             selecionados: &selecionados,
             anotacoes: &anotacoes,
-            destaques: &destaques,
+            destaques: destaques.as_slice(),
             fundo: FUNDO_MAQUETE,
             realista: Some(realista),
         },

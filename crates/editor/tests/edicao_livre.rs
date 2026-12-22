@@ -664,3 +664,47 @@ fn painel_do_modo_mostra_o_que_esta_escolhido_e_as_medidas_da_face_e_da_aresta()
     s.sair_da_edicao_livre();
     assert!(s.painel_da_escolha().is_none(), "ao sair, o painel some");
 }
+
+#[test]
+fn destaques_reusados_entre_quadros_iguais_e_refeitos_quando_muda_a_escolha_ou_a_camera() {
+    use std::sync::Arc;
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let centro = centro_em_pixels(&mut s, id);
+    s.clicar_na_edicao_livre(centro, editor::Modificadores::default(), 1);
+    let d1 = s.destaques_livres();
+    let d2 = s.destaques_livres();
+    assert!(
+        Arc::ptr_eq(&d1, &d2),
+        "um quadro igual reusa a lista pronta"
+    );
+    s.definir_azimute_da_camera(s.camera().azimute + 20.0);
+    let d3 = s.destaques_livres();
+    assert!(!Arc::ptr_eq(&d1, &d3), "a câmera mudou: a lista refaz");
+    assert_eq!(
+        *d1, *d3,
+        "os destaques são do mundo: a câmera nova refaz a lista e dá o mesmo conteúdo"
+    );
+    let d4 = s.destaques_livres();
+    assert!(Arc::ptr_eq(&d3, &d4), "sem mudança, reusa de novo");
+    // Ctrl soma o que está no pixel: procura um pixel que acrescente um alvo à escolha.
+    let antes = s.escolhidos_livres().len();
+    'achar: for x in (40..1000).step_by(40) {
+        for y in (40..800).step_by(40) {
+            s.clicar_na_edicao_livre(
+                (f64::from(x), f64::from(y)),
+                editor::Modificadores {
+                    ctrl: true,
+                    ..Default::default()
+                },
+                1,
+            );
+            if s.escolhidos_livres().len() != antes {
+                break 'achar;
+            }
+        }
+    }
+    assert_ne!(s.escolhidos_livres().len(), antes, "a escolha cresceu");
+    let d5 = s.destaques_livres();
+    assert!(!Arc::ptr_eq(&d3, &d5), "a escolha mudou: a lista refaz");
+}

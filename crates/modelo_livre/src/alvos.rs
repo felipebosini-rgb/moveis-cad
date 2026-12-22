@@ -225,7 +225,10 @@ impl AlvosLivres {
 
     /// Uma instância pelo id, se é alvo.
     pub fn instancia(&self, id: u32) -> Option<&AlvoInstancia> {
-        self.instancias.iter().find(|i| i.id == id)
+        self.instancias
+            .binary_search_by_key(&id, |i| i.id)
+            .ok()
+            .map(|i| &self.instancias[i])
     }
 
     /// Tudo o que está ligado a `alvo`, sem o próprio alvo e só com alvos visíveis e escolhíveis:

@@ -763,6 +763,8 @@ pub struct Sessao {
     ferramenta: Ferramenta,
     /// Lados do próximo círculo desenhado no modo de edição (a tecla `32l` muda; fica até fechar o programa).
     lados_do_circulo: usize,
+    /// O total do arquivo sem a geometria do modelo em edição, com a versão do projeto em que foi medido (B7).
+    resto_do_arquivo_guardado: Option<(u64, u64)>,
     fita: Fita,
     guias: Vec<Medicao>,
     abas: AreaDeVistas,
@@ -961,6 +963,7 @@ impl Sessao {
             comodo_selecionado: None,
             ferramenta: Ferramenta::Selecionar,
             lados_do_circulo: desenho_livre::LADOS_PADRAO_DO_CIRCULO,
+            resto_do_arquivo_guardado: None,
             fita: Fita::default(),
             guias: Vec::new(),
             abas: AreaDeVistas::default(),

@@ -18,6 +18,9 @@ use modelo_livre::{AlvoRef, DVec3, ModeloLivre, de_geometria, para_geometria};
 use vista3d::matematica::V3;
 
 use super::Sessao;
+
+/// Um mebibyte, para as mensagens de tamanho.
+const MIB: f64 = 1024.0 * 1024.0;
 use crate::Ferramenta;
 use crate::fita::EixoMundo;
 use crate::inferencia::{self, AlvoDaCaptura, EstadoDaInferencia, TipoCaptura};
@@ -151,13 +154,49 @@ impl Sessao {
     }
 
     /// Troca a geometria do objeto no projeto num passo de desfazer com `nome`. Só o diário da transação
-    /// (`DiferencaModeloLivre`), sem copiar o objeto. Depois da gravação, a malha em cache e a escolha se põem em dia.
+    /// (`DiferencaModeloLivre`), sem copiar o objeto. Antes, o teto do arquivo: a geometria que cresce é recusada se o
+    /// projeto passaria do limite (B7). Depois da gravação, a malha em cache e a escolha se põem em dia.
     pub(crate) fn gravar_geometria_livre(
         &mut self,
         objeto: Id<ObjetoLivre>,
         nova: GeometriaLivre,
         nome: &str,
     ) -> Result<(), ErroDesenhoLivre> {
+        let limites = arquivo::Limites::default();
+        self.gravar_geometria_livre_com(objeto, nova, nome, &limites)
+    }
+
+    /// `gravar_geometria_livre` com os limites do arquivo dados (os testes usam um teto baixo).
+    pub(crate) fn gravar_geometria_livre_com(
+        &mut self,
+        objeto: Id<ObjetoLivre>,
+        nova: GeometriaLivre,
+        nome: &str,
+        limites: &arquivo::Limites,
+    ) -> Result<(), ErroDesenhoLivre> {
+        let atual = self
+            .projeto
+            .modelos_livres()
+            .obter(objeto)
+            .map(|o| o.geometria.clone())
+            .ok_or(ErroDesenhoLivre::Inexistente)?;
+        let (bytes_nova, bytes_atual) = (nova.bytes_json() as u64, atual.bytes_json() as u64);
+        let resto = if bytes_nova > bytes_atual {
+            let resto = self.resto_do_arquivo(&atual)?;
+            let total = resto.saturating_add(bytes_nova);
+            let limite = limites.max_total_json;
+            if total > limite {
+                return Err(ErroDesenhoLivre::Projeto(format!(
+                    "Não há espaço no arquivo para esta forma: com ela, o projeto teria {:.1} MiB de JSON, e o limite é {:.0} MiB. Apague um desenho ou um modelo livre antes. Nada foi desenhado.",
+                    total as f64 / MIB,
+                    limite as f64 / MIB,
+                )));
+            }
+            Some(resto)
+        } else {
+            None
+        };
+        let versao_antes = self.versao_do_projeto();
         let (_, registro) = self
             .projeto
             .transacao(nome, |tx| {
@@ -165,10 +204,41 @@ impl Sessao {
             })
             .map_err(|erro| ErroDesenhoLivre::Projeto(erro.to_string()))?;
         self.registrar_passo(registro);
+        // O resto não muda com a gravação (é o projeto sem este objeto): a versão guardada sobe junto com a do projeto.
+        if let (Some(resto), Some(_)) = (resto, self.resto_do_arquivo_guardado) {
+            self.resto_do_arquivo_guardado = Some((self.versao_do_projeto(), resto));
+        } else if self.versao_do_projeto() != versao_antes {
+            self.resto_do_arquivo_guardado = None;
+        }
         self.invalidar_cena();
         self.atualizar_malhas_livres();
         self.sincronizar_edicao_livre();
         Ok(())
+    }
+
+    /// Quanto do arquivo o projeto ocupa sem a geometria de `atual` (o objeto em edição): medido uma vez, e guardado
+    /// com a versão do projeto. Refeito só quando a versão muda (desfazer, refazer ou outra mudança).
+    ///
+    /// A medida (`ocupacao_json_com_modelo_livre`) já conta a geometria do objeto dentro do projeto e mais uma vez à
+    /// parte, então o resto são o total menos as duas cópias.
+    fn resto_do_arquivo(&mut self, atual: &GeometriaLivre) -> Result<u64, ErroDesenhoLivre> {
+        let versao = self.versao_do_projeto();
+        if let Some((v, resto)) = self.resto_do_arquivo_guardado
+            && v == versao
+        {
+            return Ok(resto);
+        }
+        let total = arquivo::ocupacao_json_com_modelo_livre(&self.projeto, atual)
+            .map_err(|erro| {
+                ErroDesenhoLivre::Projeto(format!(
+                    "Não foi possível medir o projeto no arquivo: {erro}. Nada foi desenhado."
+                ))
+            })?
+            .total;
+        let bytes_atual = atual.bytes_json() as u64;
+        let resto = total.saturating_sub(bytes_atual.saturating_mul(2));
+        self.resto_do_arquivo_guardado = Some((versao, resto));
+        Ok(resto)
     }
 
     /// Esvazia o modelo livre (sem nenhuma aresta, face ou instância) num passo. Só para os testes.
@@ -906,5 +976,94 @@ impl Sessao {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.desenho.previa = previa;
         }
+    }
+}
+
+#[cfg(test)]
+mod teto_do_arquivo {
+    use super::*;
+
+    fn sessao_com_caixa() -> (Sessao, Id<ObjetoLivre>) {
+        let mut s = Sessao::nova();
+        let id = s.inserir_modelo_livre().expect("inserir");
+        (s, id)
+    }
+
+    /// Uma geometria com uma aresta a mais que a caixa (um desenho de linha), montada pelo núcleo.
+    fn caixa_com_linha(s: &Sessao, id: Id<ObjetoLivre>) -> GeometriaLivre {
+        let mut m = s.modelo_livre_do_projeto(id).expect("abre");
+        desenho::desenhar_linha(
+            &mut m,
+            None,
+            DVec3::new(0.1, 0.1, 0.1),
+            DVec3::new(0.2, 0.1, 0.1),
+            Some(PRAZO_DA_ACAO),
+        )
+        .expect("linha");
+        para_geometria(&m).expect("geometria")
+    }
+
+    #[test]
+    fn geometria_que_cresce_e_recusada_quando_passa_do_teto_e_o_projeto_nao_muda() {
+        let (mut s, id) = sessao_com_caixa();
+        let antes = s.projeto().modelos_livres().obter(id).expect("objeto").geometria.clone();
+        let versao = s.versao_do_projeto();
+        let nova = caixa_com_linha(&s, id);
+        // O arquivo depois da troca: o projeto sem o objeto mais a geometria nova. Um byte a menos que isso recusa.
+        let medido = arquivo::ocupacao_json_com_modelo_livre(s.projeto(), &antes)
+            .expect("medida")
+            .total;
+        let depois_da_troca = medido - 2 * antes.bytes_json() as u64 + nova.bytes_json() as u64;
+        let apertado = arquivo::Limites {
+            max_total_json: depois_da_troca - 1,
+            ..arquivo::Limites::default()
+        };
+        let erro = s
+            .gravar_geometria_livre_com(id, nova.clone(), "Desenhar linha", &apertado)
+            .expect_err("recusada");
+        assert!(erro.to_string().contains("Não há espaço no arquivo"), "{erro}");
+        assert_eq!(s.versao_do_projeto(), versao, "o projeto não mudou");
+        assert_eq!(
+            s.projeto().modelos_livres().obter(id).expect("objeto").geometria,
+            antes
+        );
+        // No limite exato, a mesma gravação passa.
+        let exato = arquivo::Limites {
+            max_total_json: depois_da_troca,
+            ..arquivo::Limites::default()
+        };
+        s.gravar_geometria_livre_com(id, nova, "Desenhar linha", &exato)
+            .expect("no limite exato passa");
+    }
+
+    #[test]
+    fn geometria_que_encolhe_passa_mesmo_com_teto_baixo() {
+        let (mut s, id) = sessao_com_caixa();
+        let limites = arquivo::Limites {
+            max_total_json: 1,
+            ..arquivo::Limites::default()
+        };
+        let vazia = para_geometria(&ModeloLivre::novo()).expect("vazia");
+        s.gravar_geometria_livre_com(id, vazia, "Teste", &limites)
+            .expect("encolher não cresce o arquivo");
+        assert!(s.projeto().modelos_livres().obter(id).is_some());
+    }
+
+    #[test]
+    fn resto_do_arquivo_e_medido_uma_vez_por_versao() {
+        let (mut s, id) = sessao_com_caixa();
+        let atual = s.projeto().modelos_livres().obter(id).expect("objeto").geometria.clone();
+        let nova = caixa_com_linha(&s, id);
+        let limites = arquivo::Limites::default();
+        s.gravar_geometria_livre_com(id, nova.clone(), "Desenhar linha", &limites)
+            .expect("gravar");
+        let guardado = s.resto_do_arquivo_guardado.expect("guardado depois da gravação");
+        assert_eq!(guardado.0, s.versao_do_projeto(), "a versão guardada sobe com a do projeto");
+        // O resto guardado é o projeto sem o objeto: o total medido, menos as duas cópias da geometria.
+        let total = arquivo::ocupacao_json_com_modelo_livre(s.projeto(), &nova)
+            .expect("medida")
+            .total;
+        assert_eq!(guardado.1, total - 2 * nova.bytes_json() as u64);
+        let _ = atual;
     }
 }

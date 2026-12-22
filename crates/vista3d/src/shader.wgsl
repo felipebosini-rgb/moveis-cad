@@ -77,10 +77,31 @@ fn transformar_normal_instancia(n: vec3<f32>, inst: EntradaInstancia) -> vec3<f3
     return vec3<f32>(dot(inst.normal_0, n), dot(inst.normal_1, n), dot(inst.normal_2, n));
 }
 
+// Com o corte ligado, a face de trás (a tampa) fica um triz mais perto do olho, sobre a própria reta de visão: o
+// pixel não muda, só a profundidade. Assim ela ganha o empate com a face de outro objeto no mesmo plano (a base de
+// um móvel apoiado no piso). Sem corte, nada muda.
+fn posicao_da_face(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    if (g.corte_tampa.w <= 0.5) {
+        return g.vp * vec4<f32>(p, 1.0);
+    }
+    var ao_olho = g.para_olho.xyz;
+    var folga = 0.05;
+    if (g.olho.w > 0.5) {
+        let v = g.olho.xyz - p;
+        let d = length(v);
+        ao_olho = v / max(d, 0.001);
+        folga = max(0.05, d * 0.00002);
+    }
+    if (dot(n, ao_olho) >= 0.0) {
+        return g.vp * vec4<f32>(p, 1.0);
+    }
+    return g.vp * vec4<f32>(p + ao_olho * folga, 1.0);
+}
+
 @vertex
 fn vs_malha(e: EntradaMalha) -> SaidaMalha {
     var s: SaidaMalha;
-    s.posicao = g.vp * vec4<f32>(e.posicao, 1.0);
+    s.posicao = posicao_da_face(e.posicao, e.normal);
     s.normal = e.normal;
     s.cor = e.cor;
     s.id = e.id;
@@ -92,8 +113,8 @@ fn vs_malha(e: EntradaMalha) -> SaidaMalha {
 fn vs_malha_instanciada(e: EntradaMalha, inst: EntradaInstancia) -> SaidaMalha {
     var s: SaidaMalha;
     let p = transformar_posicao_instancia(e.posicao, inst);
-    s.posicao = g.vp * vec4<f32>(p, 1.0);
     s.normal = transformar_normal_instancia(e.normal, inst);
+    s.posicao = posicao_da_face(p, s.normal);
     s.cor = e.cor;
     s.id = inst.id;
     s.rel = p;

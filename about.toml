@@ -1,0 +1,21 @@
+# Configuração do cargo-about (versão 0.9.3), que monta o arquivo LICENCAS-DE-TERCEIROS.txt.
+# Quem gera o arquivo é o scripts/licencas/gerar.py; o modelo de saída fica em about.hbs.
+
+# Licenças que podem entrar no programa. Uma biblioteca com licença fora desta lista faz o
+# cargo-about falhar (por causa do --fail no gerar.py), e o arquivo não sai. Pelo CLAUDE.md, GPL,
+# LGPL e AGPL não entram. Em "A OR B", basta uma das duas ser aceita. MPL-2.0 foi aprovada caso a
+# caso (acadrust e ifc-lite). "LicenseRef-Slint-Royalty-free-2.0" é a licença do Slint, que não
+# traz arquivo de licença no pacote publicado (o texto dela vai no avisos-fixos.txt).
+accepted = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Zlib", "ISC", "Unlicense", "BSL-1.0", "CC0-1.0", "Unicode-3.0", "MPL-2.0", "LicenseRef-Slint-Royalty-free-2.0"]
+
+# Só o alvo do instalador e do programa para Windows de 64 bits. Dependência que só existe em
+# outra plataforma não entra na lista.
+targets = ["x86_64-pc-windows-msvc"]
+
+# Dependências de teste e de compilação (build.rs, ferramentas de build) não vão no programa, então
+# não precisam de aviso.
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+
+# Pacotes do próprio repositório, marcados como privados, não entram na lista.
+private = { ignore = true }

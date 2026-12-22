@@ -40,6 +40,7 @@ impl Sessao {
         posicao: Option<PontoPlanta>,
         da_tela: Option<Id<Ambiente>>,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        self.sair_do_modo_antes_de_agir();
         if self.somente_leitura {
             return Err(ErroImportar::SomenteLeitura);
         }

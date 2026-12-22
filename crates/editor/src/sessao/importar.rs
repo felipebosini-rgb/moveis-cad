@@ -597,6 +597,7 @@ impl Sessao {
         nome_arquivo: &str,
         recursos: &dyn Recursos,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        self.sair_do_modo_antes_de_agir();
         let importacao = self.preparar_importacao(bytes, nome_arquivo, recursos)?;
         let resultado = self.confirmar_importacao(&importacao, ComoEntra::Decoracao)?;
         resultado.decoracao.ok_or_else(|| {
@@ -621,6 +622,7 @@ impl Sessao {
         id: &str,
         posicao: Option<PontoPlanta>,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        self.sair_do_modo_antes_de_agir();
         let resultado = self.pedido_de_importacao().and_then(|pedido| {
             let preparado =
                 pedido.preparar_objeto_do_acervo(acervo, id, &Acompanhamento::default())?;
@@ -628,7 +630,6 @@ impl Sessao {
         });
         match &resultado {
             Ok(_) => {
-                self.sair_da_edicao_livre();
                 let nome = acervo.item(id).map_or(id, |i| i.nome.as_str());
                 self.mensagem = format!("Inserido do acervo: {nome} (decoração, base no piso)");
             }
@@ -653,6 +654,7 @@ impl Sessao {
         preparado: &ObjetoDoAcervoPreparado,
         posicao: Option<PontoPlanta>,
     ) -> Result<Id<ObjetoMalha>, ErroImportar> {
+        self.sair_do_modo_antes_de_agir();
         let nome = preparado.nome().to_owned();
         let resultado = self.aplicar_objeto_do_acervo_sem_mensagem(preparado, posicao);
         match &resultado {
@@ -708,11 +710,9 @@ impl Sessao {
             Ok(r) if r.chapas.is_empty() => {
                 self.mensagem = format!("Importado: {nome_arquivo}");
                 self.sair_da_edicao_do_movel();
-                self.sair_da_edicao_livre();
             }
             Ok(r) => {
                 self.sair_da_edicao_do_movel();
-                self.sair_da_edicao_livre();
                 self.mensagem = format!(
                     "Importado: {nome_arquivo} ({} {})",
                     r.chapas.len(),
@@ -844,6 +844,7 @@ impl Sessao {
         importacao: &Importacao,
         ultimo_passo: impl FnOnce(&mut modelo::Tx<'_>) -> Result<(), modelo::Erro>,
     ) -> Result<usize, ErroImportar> {
+        self.sair_do_modo_antes_de_agir();
         let nome = antigo.nome.clone();
         let recurso_anterior = antigo.recurso;
         let passo_importar = format!(
@@ -939,6 +940,9 @@ impl Sessao {
         posicao_pedida: Option<PontoPlanta>,
         passo: Option<&str>,
     ) -> Result<ResultadoDaImportacao, ErroImportar> {
+        // Todo caminho que põe arquivo importado no projeto passa aqui (importação, decoração, acervo, eletro): sai do
+        // modo antes de agir (I4).
+        self.sair_do_modo_antes_de_agir();
         if self.somente_leitura {
             return Err(ErroImportar::SomenteLeitura);
         }

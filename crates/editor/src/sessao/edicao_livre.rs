@@ -515,6 +515,13 @@ impl Sessao {
         }
     }
 
+    /// O ponto único de saída do modo para as ações que põem algo no projeto (I4): inserir modelo livre, móvel,
+    /// eletrodoméstico, objeto do acervo, importar (todos os formatos), trocar arquivo e abrir ou criar projeto. Cada
+    /// uma chama esta função **antes** de agir: o modo não sobrevive a uma inserção. Sem modo aberto, não faz nada.
+    pub fn sair_do_modo_antes_de_agir(&mut self) {
+        self.sair_da_edicao_livre();
+    }
+
     /// O que o rodapé diz que fazer agora, no modo (ou a mensagem da última ação antes do passo).
     pub(crate) fn status_da_edicao_livre(&self) -> String {
         let Some(e) = self.edicao_livre.as_ref() else {

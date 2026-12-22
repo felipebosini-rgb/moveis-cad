@@ -34,6 +34,7 @@ impl Sessao {
         reimportar: bool,
         nome: &str,
     ) -> Result<ResumoAplicacao, ErroImportar> {
+        self.sair_do_modo_antes_de_agir();
         if self.somente_leitura {
             return Err(ErroImportar::SomenteLeitura);
         }

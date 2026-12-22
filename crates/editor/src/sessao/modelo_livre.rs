@@ -224,6 +224,7 @@ impl Sessao {
         &mut self,
         limites: &Limites,
     ) -> Result<Id<ObjetoLivre>, ErroModeloLivre> {
+        self.sair_do_modo_antes_de_agir();
         self.cancelar_arrasto_decoracao();
         if self.somente_leitura {
             return Err(ErroModeloLivre::SomenteLeitura);
@@ -275,8 +276,6 @@ impl Sessao {
         self.sair_da_edicao_do_movel();
         self.selecao.selecionar_so(Item::ModeloLivre(id));
         self.mensagem = format!("Inserido: {nome}");
-        // Inserir fecha o modo de edição de um modelo livre: o objeto novo fica selecionado por fora.
-        self.sair_da_edicao_livre();
         Ok(id)
     }
 

@@ -1516,3 +1516,137 @@ fn esc_com_ferramenta_de_camera_no_modo_volta_para_selecionar_e_e_uma_camada() {
     assert_eq!(s.editando_livre(), Some(id), "e o modo segue aberto");
 }
 
+// I4: cada ação que põe algo no projeto sai do modo antes de agir. O projeto fica só para leitura, então a ação é
+// recusada, e a saída do modo tem de acontecer mesmo assim (ela vem antes da conferência).
+
+fn sai_do_modo_antes_de_agir(acao: impl FnOnce(&mut Sessao)) {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_somente_leitura(true);
+    acao(&mut s);
+    assert_eq!(
+        s.editando_livre(),
+        None,
+        "a ação saiu do modo antes de agir"
+    );
+}
+
+#[test]
+fn i4_inserir_modelo_livre_sai_do_modo_antes_de_agir() {
+    sai_do_modo_antes_de_agir(|s| {
+        let _ = s.inserir_modelo_livre();
+    });
+}
+
+#[test]
+fn i4_inserir_movel_sai_do_modo_antes_de_agir() {
+    use editor::{PedidoDeInsercao, PontoDePartida};
+    sai_do_modo_antes_de_agir(|s| {
+        let pedido = PedidoDeInsercao {
+            partida: PontoDePartida::Balcao,
+            nome: None,
+            ambiente: None,
+            material_caixa: "MDF-B18".into(),
+            material_fundo: "MDF-B06".into(),
+            material_frente: "MDF-M18".into(),
+            fita_caixa: Some("FITA-B".into()),
+            fita_frente: Some("FITA-B".into()),
+            minifix: None,
+            cavilha: None,
+            parafuso: None,
+            suporte_prateleira: None,
+            dobradica: None,
+            puxador: None,
+            pistao: None,
+            corredica: None,
+            trilho: None,
+            ligacao: None,
+            ferragem_de_canto: None,
+            roldanas: None,
+            larguras: [None; 3],
+        };
+        let _ = s.inserir_movel_de_partida(&pedido, &catalogo_so_de_materiais());
+    });
+}
+
+#[test]
+fn i4_inserir_eletrodomestico_sai_do_modo_antes_de_agir() {
+    sai_do_modo_antes_de_agir(|s| {
+        let geladeira = objetos::padrao(&modelo::TipoParametrico::Geladeira {
+            portas: modelo::PortasDaGeladeira::Duplex,
+        });
+        let _ = s.inserir_objeto_parametrico(geladeira, None);
+    });
+}
+
+#[test]
+fn i4_importar_decoracao_sai_do_modo_antes_de_agir() {
+    sai_do_modo_antes_de_agir(|s| {
+        let _ = s.importar_decoracao(
+            b"isto nao e um OBJ",
+            "ruim.obj",
+            &importador::recursos::SemRecursos,
+        );
+    });
+}
+
+#[test]
+fn i4_objeto_do_acervo_sai_do_modo_antes_de_agir() {
+    sai_do_modo_antes_de_agir(|s| {
+        let _ = s.inserir_objeto_do_acervo(&acervo::Acervos::vazio(), "nao/existe", None);
+    });
+}
+
+#[test]
+fn i4_trocar_recurso_sai_do_modo_antes_de_agir() {
+    // Primeiro um eletrodoméstico (com o recurso dele), depois o modelo livre para entrar no modo.
+    let mut s = Sessao::nova();
+    s.definir_viewport(1000.0, 800.0);
+    let geladeira = objetos::padrao(&modelo::TipoParametrico::Geladeira {
+        portas: modelo::PortasDaGeladeira::Duplex,
+    });
+    let objeto = s
+        .inserir_objeto_parametrico(geladeira, None)
+        .expect("a geladeira entra");
+    let recurso = s
+        .projeto()
+        .recursos()
+        .iter()
+        .next()
+        .map(|(id, _)| id)
+        .expect("o recurso da geladeira");
+    let id = s.inserir_modelo_livre().expect("modelo livre");
+    s.enquadrar_selecao();
+    entrar(&mut s, id);
+    s.definir_somente_leitura(true);
+    let _ = s.trocar_recurso(objeto, recurso, None);
+    assert_eq!(s.editando_livre(), None, "trocar recurso sai do modo");
+}
+
+#[test]
+fn i4_sair_do_ponto_unico_fecha_o_modo_sem_mexer_no_projeto() {
+    // O ponto único que abrir e criar projeto usam: fecha o modo, não cria passo de desfazer nem muda a versão.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let passos = s.pode_desfazer();
+    s.sair_do_modo_antes_de_agir();
+    assert_eq!(s.editando_livre(), None);
+    assert_eq!(s.pode_desfazer(), passos);
+}
+
+#[test]
+fn i4_confirmar_importacao_sai_do_modo_antes_de_agir() {
+    // O caminho público de confirmação: a importação já preparada, com o projeto só para leitura.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let importacao = s
+        .preparar_importacao(
+            b"o tri\nv 0 0 0\nv 100 0 0\nv 0 100 0\nf 1 2 3\n",
+            "tri.obj",
+            &importador::recursos::SemRecursos,
+        )
+        .expect("o OBJ prepara");
+    s.definir_somente_leitura(true);
+    let _ = s.confirmar_importacao(&importacao, editor::ComoEntra::Decoracao);
+    assert_eq!(s.editando_livre(), None, "confirmar importação sai do modo");
+}

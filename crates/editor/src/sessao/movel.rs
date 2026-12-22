@@ -2610,6 +2610,7 @@ impl Sessao {
         catalogo: &CatalogoDaEmpresa,
         medidas: [Option<Medida>; 2],
     ) -> Result<(Id<Movel>, ResultadoDaEdicao), ErroEdicao> {
+        self.sair_do_modo_antes_de_agir();
         let resultado = self.inserir_sem_mensagem(pedido, catalogo, medidas);
         match &resultado {
             Ok((id, r)) => {
@@ -2633,7 +2634,6 @@ impl Sessao {
                 // O móvel novo fica ao lado da obra, fora do móvel isolado da edição: sai da
                 // edição para a pessoa ver o que inseriu.
                 self.sair_da_edicao_do_movel();
-                self.sair_da_edicao_livre();
             }
             Err(e) => self.mensagem = format!("Não foi possível inserir o móvel: {e}"),
         }

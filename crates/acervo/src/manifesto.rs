@@ -15,10 +15,63 @@ use crate::erro::ErroAcervo;
 pub const FORMATO: u32 = 1;
 /// Códigos SPDX aceitos. Qualquer outra licença é recusada.
 pub const LICENCAS_PERMITIDAS: [&str; 2] = ["CC0-1.0", "Apache-2.0"];
-/// Soma dos tamanhos de todos os arquivos do acervo: 600 MiB (Felipe, card de 10/12/2026: tudo em 2K e teto maior).
+/// Soma dos tamanhos de todos os arquivos do pacote principal (`acervo/`): 600 MiB (Felipe, card de 10/12/2026: tudo em 2K e teto maior).
 pub const TETO_TOTAL_BYTES: u64 = 600 * 1024 * 1024;
+/// Soma dos tamanhos de todos os arquivos do pacote de objetos (`acervo-objetos/`): 400 MiB.
+pub const TETO_OBJETOS_BYTES: u64 = 400 * 1024 * 1024;
+/// Tamanho máximo de um GLB no pacote de objetos: 3 MiB (o pacote principal aceita até [`ARQUIVO_MAXIMO_BYTES`]).
+pub const GLB_OBJETO_MAXIMO_BYTES: u64 = 3 * 1024 * 1024;
+/// Começo da versão do pacote de objetos (`acervo-objetos-v1`). Versão que não começa assim é do pacote principal.
+pub const PREFIXO_VERSAO_OBJETOS: &str = "acervo-objetos-";
 /// Tamanho máximo de um arquivo.
 pub const ARQUIVO_MAXIMO_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Qual pacote do acervo é: o principal (`acervo/`, materiais, céus, objetos de decoração) ou o de
+/// objetos (`acervo-objetos/`, objetos da biblioteca com subcategoria, apoio, medida e miniatura).
+/// Deduzido da `versao` do manifesto. O pacote de céus com CC-BY (PR 10) entra como mais um variante.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TipoDePacote {
+    Principal,
+    Objetos,
+}
+
+impl TipoDePacote {
+    /// Todos os tipos, na ordem em que os pacotes aparecem no programa (Principal antes de Objetos).
+    pub const TODOS: [TipoDePacote; 2] = [TipoDePacote::Principal, TipoDePacote::Objetos];
+
+    /// Tipo de pacote pela versão do manifesto: `acervo-objetos-…` é Objetos; o resto é Principal.
+    pub fn da_versao(versao: &str) -> Self {
+        if versao.starts_with(PREFIXO_VERSAO_OBJETOS) {
+            Self::Objetos
+        } else {
+            Self::Principal
+        }
+    }
+
+    /// Teto da soma dos tamanhos dos arquivos deste tipo.
+    pub fn teto_bytes(self) -> u64 {
+        match self {
+            Self::Principal => TETO_TOTAL_BYTES,
+            Self::Objetos => TETO_OBJETOS_BYTES,
+        }
+    }
+
+    /// Nome da pasta do pacote, ao lado do executável (e na raiz do repositório, em depuração).
+    pub fn nome_da_pasta(self) -> &'static str {
+        match self {
+            Self::Principal => "acervo",
+            Self::Objetos => "acervo-objetos",
+        }
+    }
+
+    /// Rótulo em português, para mensagens e para a tela.
+    pub fn rotulo(self) -> &'static str {
+        match self {
+            Self::Principal => "acervo",
+            Self::Objetos => "acervo de objetos",
+        }
+    }
+}
 /// Textos de licença que a pasta tem sempre (e que não podem servir de aviso de outro item).
 pub(crate) const TEXTOS_DE_LICENCA_DA_PASTA: [&str; 2] =
     ["LICENCAS/CC0-1.0.txt", "LICENCAS/Apache-2.0.txt"];
@@ -44,6 +97,13 @@ pub struct Manifesto {
     /// Ex.: `acervo-v1`. Vira o nome do ZIP da release.
     pub versao: String,
     pub itens: Vec<Item>,
+}
+
+impl Manifesto {
+    /// Tipo de pacote deste manifesto (deduzido da `versao`).
+    pub fn tipo(&self) -> TipoDePacote {
+        TipoDePacote::da_versao(&self.versao)
+    }
 }
 
 /// Um item do acervo: um material, um céu ou um objeto, com o registro completo da origem.
@@ -346,6 +406,7 @@ pub(crate) fn hexadecimal(bytes: &[u8]) -> String {
 }
 
 fn conferir_manifesto(m: &Manifesto) -> Result<(), String> {
+    let tipo = m.tipo();
     if m.formato != FORMATO {
         return Err(format!(
             "formato {} não é aceito (o esperado é {FORMATO})",
@@ -368,7 +429,7 @@ fn conferir_manifesto(m: &Manifesto) -> Result<(), String> {
     let mut total_arquivos = 0usize;
     let mut total_bytes = 0u64;
     for item in &m.itens {
-        validar_item(item).map_err(|erro| format!("item \"{}\": {erro}", item.id))?;
+        validar_item(item, tipo).map_err(|erro| format!("item \"{}\": {erro}", item.id))?;
         if !ids.insert(item.id.as_str()) {
             return Err(format!("id duplicado: {}", item.id));
         }
@@ -406,9 +467,10 @@ fn conferir_manifesto(m: &Manifesto) -> Result<(), String> {
             "{total_arquivos} arquivos, acima do limite de {ARQUIVOS_MAXIMOS}"
         ));
     }
-    if total_bytes > TETO_TOTAL_BYTES {
+    if total_bytes > tipo.teto_bytes() {
         return Err(format!(
-            "a soma dos arquivos ({total_bytes} bytes) passa do teto de {TETO_TOTAL_BYTES} bytes"
+            "a soma dos arquivos ({total_bytes} bytes) passa do teto de {} bytes",
+            tipo.teto_bytes()
         ));
     }
     Ok(())
@@ -428,7 +490,7 @@ fn validar_versao(versao: &str) -> Result<(), String> {
 }
 
 /// Regras de um item. A mensagem de erro não leva o id: quem chama o põe na frente.
-fn validar_item(item: &Item) -> Result<(), String> {
+fn validar_item(item: &Item, tipo: TipoDePacote) -> Result<(), String> {
     validar_id(&item.id)?;
     if item.revisao == 0 {
         return Err("revisão deve ser 1 ou mais".into());
@@ -456,7 +518,47 @@ fn validar_item(item: &Item) -> Result<(), String> {
     for arquivo in &item.arquivos {
         validar_arquivo(arquivo, item.categoria)?;
     }
-    validar_coerencia(item)
+    validar_coerencia(item)?;
+    if tipo == TipoDePacote::Objetos {
+        validar_item_do_pacote_de_objetos(item)?;
+    }
+    Ok(())
+}
+
+/// Regras só do pacote de objetos: só `Categoria::Objeto`, com subcategoria, apoio, medida e miniatura
+/// (uma), e o GLB de até 3 MiB. O pacote principal não exige nada disso.
+fn validar_item_do_pacote_de_objetos(item: &Item) -> Result<(), String> {
+    if item.categoria != Categoria::Objeto {
+        return Err("o pacote de objetos só traz objetos (categoria objeto)".into());
+    }
+    if item.subcategoria.is_none() {
+        return Err("objeto sem subcategoria (obrigatória no pacote de objetos)".into());
+    }
+    if item.apoio.is_none() {
+        return Err("objeto sem apoio (obrigatório no pacote de objetos)".into());
+    }
+    if item.medida_mm.is_none() {
+        return Err("objeto sem medida_mm (obrigatória no pacote de objetos)".into());
+    }
+    let miniaturas = item
+        .arquivos
+        .iter()
+        .filter(|a| a.papel == Papel::Miniatura)
+        .count();
+    if miniaturas != 1 {
+        return Err(format!(
+            "objeto precisa de exatamente 1 miniatura no pacote de objetos (tem {miniaturas})"
+        ));
+    }
+    for arquivo in item.arquivos.iter().filter(|a| a.papel == Papel::Objeto) {
+        if arquivo.bytes > GLB_OBJETO_MAXIMO_BYTES {
+            return Err(format!(
+                "{} tem {} bytes: o GLB de objeto passa de 3 MiB ({GLB_OBJETO_MAXIMO_BYTES} bytes)",
+                arquivo.caminho, arquivo.bytes
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Subcategoria, apoio e medida só valem para objeto. A medida tem cada lado finito, em [1, 20000] mm.

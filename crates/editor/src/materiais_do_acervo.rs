@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use acervo::{Acervo, Papel};
+use acervo::{Acervos, Papel};
 use modelo::{
     AparenciaMaterial, Id, MapasMaterial, Material, OrigemAcervo, Recurso, Tabela, TipoMaterial, Tx,
 };
@@ -42,7 +42,7 @@ pub(crate) type ImagensLidas = BTreeMap<String, Arc<ImagensDoItem>>;
 
 /// Lê as imagens de um item do acervo. Cada arquivo é conferido pelo tamanho e pelo sha256 do
 /// manifesto (ver `Acervo::ler_arquivo`): um arquivo trocado ou estragado é recusado aqui.
-pub fn ler_imagens(acervo: &Acervo, id: &str) -> Result<ImagensDoItem, ErroEdicao> {
+pub fn ler_imagens(acervo: &Acervos, id: &str) -> Result<ImagensDoItem, ErroEdicao> {
     let item = acervo
         .item(id)
         .ok_or_else(|| ErroEdicao::Acervo(format!("não há o item {id:?} no acervo instalado")))?;
@@ -184,7 +184,7 @@ pub(crate) fn copia_existente(
 pub(crate) fn materializar(
     tx: &mut Tx<'_>,
     copia: Material,
-    acervo: Option<&Acervo>,
+    acervo: Option<&Acervos>,
     lidas: &mut ImagensLidas,
     pendentes: &mut ImagensPendentes,
     avisos: &mut Vec<String>,

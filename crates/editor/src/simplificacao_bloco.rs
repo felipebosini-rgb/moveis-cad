@@ -528,7 +528,7 @@ fn no_esta_oculto(no: &No) -> bool {
 }
 
 /// Maior fator de escala linear entre as 3 colunas da parte 3×3 da matriz 4×4 coluna-maior.
-fn fator_escala_matriz(m: &[f64; 16]) -> f64 {
+pub fn fator_escala_matriz(m: &[f64; 16]) -> f64 {
     let sx = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt();
     let sy = (m[4] * m[4] + m[5] * m[5] + m[6] * m[6]).sqrt();
     let sz = (m[8] * m[8] + m[9] * m[9] + m[10] * m[10]).sqrt();
@@ -553,7 +553,7 @@ const APARENCIA_SEM_VEIO: u32 = 1 << 31;
 
 /// Converte uma `importador::cena::Malha` para `vista3d::MalhaMundo` em milímetros, soldando
 /// vértices idênticos de forma determinística e preservando índices de material em `aparencias`.
-fn importador_para_malha_mundo(
+pub fn importador_para_malha_mundo(
     malha: &Malha,
     materiais: &[importador::cena::Material],
     escala_mm: f64,
@@ -650,7 +650,7 @@ fn importador_para_malha_mundo(
 
 /// Reconstrói uma `importador::cena::Malha` no espaço local original a partir do `MalhaMundo`
 /// simplificado em milímetros.
-fn malha_mundo_para_importador(
+pub fn malha_mundo_para_importador(
     malha: &MalhaMundo,
     nome: Option<String>,
     extras: Option<serde_json::Value>,

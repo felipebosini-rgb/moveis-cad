@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use acervo::{Acervo, Categoria, Papel};
+use acervo::{Acervos, Categoria, Papel};
 use editor::Sessao;
 use modelo::{Id, ObjetoMalha};
 use serde_json::{Value, json};
@@ -138,7 +138,7 @@ fn registro(caminho: &str, papel: &str, bytes: &[u8]) -> Value {
 }
 
 /// Um acervo de teste com um só objeto (o `glb` dado), com a medida conferida pela curadoria.
-fn acervo_de_teste(nome: &str, glb: &[u8]) -> (Pasta, Acervo) {
+fn acervo_de_teste(nome: &str, glb: &[u8]) -> (Pasta, Acervos) {
     let pasta = Pasta::nova(nome);
     let raiz = pasta.0.clone();
     for dir in ["objetos", "LICENCAS"] {
@@ -181,12 +181,12 @@ fn acervo_de_teste(nome: &str, glb: &[u8]) -> (Pasta, Acervo) {
         serde_json::to_vec(&manifesto).unwrap(),
     )
     .unwrap();
-    let acervo = Acervo::abrir(&raiz).expect("abre o acervo de teste");
+    let acervo = Acervos::abrir_um(&raiz).expect("abre o acervo de teste");
     (pasta, acervo)
 }
 
 /// A caixa (mínimo e máximo, mm, Z para cima) da decoração inserida do acervo.
-fn caixa_inserida(acervo: &Acervo, id: &str) -> ([f64; 3], [f64; 3]) {
+fn caixa_inserida(acervo: &Acervos, id: &str) -> ([f64; 3], [f64; 3]) {
     let mut s = Sessao::nova();
     let malha: Id<ObjetoMalha> = s
         .inserir_objeto_do_acervo(acervo, id, None)
@@ -268,11 +268,10 @@ fn os_objetos_do_pacote_batem_com_a_medida_do_manifesto() {
         );
         return;
     }
-    let acervo = Acervo::abrir(&raiz).expect("a pasta do repositório abre");
+    let acervo = Acervos::abrir_um(&raiz).expect("a pasta do repositório abre");
     let objetos: Vec<_> = acervo
-        .manifesto()
-        .itens
-        .iter()
+        .itens()
+        .into_iter()
         .filter(|item| item.categoria == Categoria::Objeto)
         .collect();
     assert!(!objetos.is_empty(), "o acervo tem objetos");

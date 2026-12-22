@@ -37,6 +37,7 @@ mod leitura;
 pub mod limite_de_malha;
 pub mod maquete;
 pub mod matematica;
+pub mod miniatura;
 pub mod montagem;
 mod obra;
 pub use obra::acrescentar_pisos_e_forros;

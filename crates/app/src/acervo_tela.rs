@@ -9,7 +9,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use acervo::{Acervo, Apoio, Categoria, Item, Papel, Subcategoria};
+use acervo::{Acervos, Apoio, Categoria, Item, Papel, Subcategoria, TipoDePacote};
 use vista3d::realista::texturas::imagem::{ImagemRgba8, decodificar};
 
 /// Maior lado da miniatura, em pixels (a do arquivo ou a reduzida da cor).
@@ -160,11 +160,10 @@ impl FiltroDeObjeto {
 
 /// Os filtros da aba Objetos no acervo instalado: "Todos", as subcategorias que existem (na ordem do enum)
 /// e "Outros" se há objeto sem subcategoria. Sem objeto, só "Todos" (a tela esconde a linha então).
-pub fn filtros_de_objetos(acervo: &Acervo) -> Vec<FiltroDeObjeto> {
+pub fn filtros_de_objetos(acervo: &Acervos) -> Vec<FiltroDeObjeto> {
     let objetos: Vec<&Item> = acervo
-        .manifesto()
-        .itens
-        .iter()
+        .itens()
+        .into_iter()
         .filter(|item| item.categoria == Categoria::Objeto)
         .collect();
     let mut filtros = vec![FiltroDeObjeto::Todos];
@@ -232,7 +231,7 @@ fn campos_de_busca(item: &Item) -> Vec<String> {
 /// caixa nem acento: "mesa redonda" acha "Mesa de centro redonda". Busca vazia aceita tudo. O filtro só
 /// vale na aba Objetos.
 pub fn itens_da_tela<'a>(
-    acervo: &'a Acervo,
+    acervo: &'a Acervos,
     aba: Aba,
     busca: &str,
     filtro: FiltroDeObjeto,
@@ -240,9 +239,8 @@ pub fn itens_da_tela<'a>(
     let termo = normalizar_busca(busca);
     let palavras: Vec<&str> = termo.split(' ').filter(|p| !p.is_empty()).collect();
     let mut itens: Vec<&Item> = acervo
-        .manifesto()
-        .itens
-        .iter()
+        .itens()
+        .into_iter()
         .filter(|item| aba.contem(item.categoria))
         .filter(|item| aba != Aba::Objetos || filtro.aceita(item))
         .filter(|item| {
@@ -261,14 +259,14 @@ pub fn itens_da_tela<'a>(
 }
 
 /// Os itens de uma aba que a busca aceita, sem filtro de subcategoria (ver [`itens_da_tela`]).
-pub fn itens_da_aba<'a>(acervo: &'a Acervo, aba: Aba, busca: &str) -> Vec<&'a Item> {
+pub fn itens_da_aba<'a>(acervo: &'a Acervos, aba: Aba, busca: &str) -> Vec<&'a Item> {
     itens_da_tela(acervo, aba, busca, FiltroDeObjeto::Todos)
 }
 
 /// A escolha que sobra depois de mudar a busca: o item escolhido continua só se a busca e o filtro ainda o
 /// deixam na grade. Busca que o esconde limpa a escolha, como o filtro faz.
 pub fn escolha_depois_da_busca(
-    acervo: &Acervo,
+    acervo: &Acervos,
     aba: Aba,
     busca: &str,
     filtro: FiltroDeObjeto,
@@ -294,9 +292,9 @@ pub struct LinhaDeCredito {
     pub aviso: Option<String>,
 }
 
-/// Os créditos de **todos** os itens do manifesto, na ordem da tela.
-pub fn creditos(acervo: &Acervo) -> Vec<LinhaDeCredito> {
-    let mut itens: Vec<&Item> = acervo.manifesto().itens.iter().collect();
+/// Os créditos de **todos** os itens dos pacotes instalados, na ordem da tela.
+pub fn creditos(acervo: &Acervos) -> Vec<LinhaDeCredito> {
+    let mut itens: Vec<&Item> = acervo.itens();
     itens.sort_by(|a, b| {
         normalizar_busca(&a.nome)
             .cmp(&normalizar_busca(&b.nome))
@@ -318,11 +316,10 @@ pub fn creditos(acervo: &Acervo) -> Vec<LinhaDeCredito> {
 
 /// A linha geral dos créditos: as fontes que de fato aparecem no manifesto, na ordem de
 /// [`FONTES_CONHECIDAS`] e depois as outras em ordem alfabética, com a licença de cada uma.
-pub fn frase_das_fontes(acervo: &Acervo) -> String {
+pub fn frase_das_fontes(acervo: &Acervos) -> String {
     let presentes: Vec<String> = acervo
-        .manifesto()
-        .itens
-        .iter()
+        .itens()
+        .into_iter()
         .map(|item| item.fonte.clone())
         .collect();
     let mut nomes: Vec<String> = FONTES_CONHECIDAS
@@ -358,36 +355,58 @@ pub struct TextoDeLicenca {
     pub texto: String,
 }
 
-/// Os textos integrais: `CC0-1.0`, `Apache-2.0` e cada aviso citado por um item (sem repetir).
-pub fn textos_de_licenca(acervo: &Acervo) -> Vec<TextoDeLicenca> {
-    let mut caminhos: Vec<(String, String)> = TEXTOS_DE_LICENCA
-        .iter()
-        .map(|(titulo, caminho)| ((*titulo).to_owned(), (*caminho).to_owned()))
-        .collect();
-    let mut avisos: Vec<String> = acervo
-        .manifesto()
-        .itens
-        .iter()
-        .filter_map(|item| item.aviso.clone())
-        .collect();
-    avisos.sort();
-    avisos.dedup();
-    for aviso in avisos {
-        if !caminhos.iter().any(|(_, c)| *c == aviso) {
-            let titulo = aviso
-                .strip_prefix("LICENCAS/")
-                .unwrap_or(&aviso)
-                .trim_end_matches(".txt")
-                .to_owned();
-            caminhos.push((titulo, aviso));
+/// Os textos integrais: `CC0-1.0`, `Apache-2.0` e cada aviso citado por um item, de cada pacote instalado.
+/// Deduplica pelo **conteúdo**: um texto igual sai uma vez (o `CC0-1.0` dos dois pacotes). Caminho igual com texto
+/// diferente sai duas vezes, e cada título leva o nome do pacote (para o leitor saber de qual é cada um).
+pub fn textos_de_licenca(acervo: &Acervos) -> Vec<TextoDeLicenca> {
+    // (pacote, título, caminho, texto), na ordem de sempre (principal antes de objetos).
+    let mut lidos: Vec<(TipoDePacote, String, String, String)> = Vec::new();
+    for (tipo, pacote) in acervo.instalados() {
+        let mut caminhos: Vec<(String, String)> = TEXTOS_DE_LICENCA
+            .iter()
+            .map(|(titulo, caminho)| ((*titulo).to_owned(), (*caminho).to_owned()))
+            .collect();
+        let mut avisos: Vec<String> = pacote
+            .manifesto()
+            .itens
+            .iter()
+            .filter_map(|item| item.aviso.clone())
+            .collect();
+        avisos.sort();
+        avisos.dedup();
+        for aviso in avisos {
+            if !caminhos.iter().any(|(_, c)| *c == aviso) {
+                let titulo = aviso
+                    .strip_prefix("LICENCAS/")
+                    .unwrap_or(&aviso)
+                    .trim_end_matches(".txt")
+                    .to_owned();
+                caminhos.push((titulo, aviso));
+            }
+        }
+        for (titulo, caminho) in caminhos {
+            let texto = ler_texto(pacote.pasta(), &caminho);
+            if lidos.iter().any(|(_, _, _, t)| *t == texto) {
+                continue;
+            }
+            lidos.push((tipo, titulo, caminho, texto));
         }
     }
-    caminhos
+    let caminhos: Vec<String> = lidos.iter().map(|(_, _, c, _)| c.clone()).collect();
+    lidos
         .into_iter()
-        .map(|(titulo, caminho)| TextoDeLicenca {
-            texto: ler_texto(acervo.pasta(), &caminho),
-            titulo,
-            caminho,
+        .map(|(tipo, titulo, caminho, texto)| {
+            let repetido = caminhos.iter().filter(|c| **c == caminho).count() > 1;
+            let titulo = if repetido {
+                format!("{titulo} ({})", tipo.rotulo())
+            } else {
+                titulo
+            };
+            TextoDeLicenca {
+                texto,
+                titulo,
+                caminho,
+            }
         })
         .collect()
 }
@@ -433,7 +452,7 @@ pub struct EstadoDaTela<'a> {
 
 /// O estado da tela a partir do acervo instalado (`None` = não instalado, com o `motivo`).
 pub fn estado_da_tela<'a>(
-    acervo: Option<&'a Acervo>,
+    acervo: Option<&'a Acervos>,
     motivo: Option<&str>,
     aba: Aba,
     busca: &str,
@@ -460,7 +479,10 @@ pub fn estado_da_tela<'a>(
                 instalado: true,
                 titulo: String::new(),
                 motivo: String::new(),
-                resumo: format!("{} itens no acervo", acervo.manifesto().itens.len()),
+                resumo: match motivo.filter(|m| !m.is_empty()) {
+                    Some(aviso) => format!("{} itens no acervo. {aviso}", acervo.total_de_itens()),
+                    None => format!("{} itens no acervo", acervo.total_de_itens()),
+                },
                 filtros: if aba == Aba::Objetos {
                     filtros_de_objetos(acervo)
                 } else {
@@ -529,7 +551,7 @@ pub struct EstadoDosCreditos {
 }
 
 /// Os créditos a partir do acervo instalado (`None` = não instalado, com o `motivo`).
-pub fn estado_dos_creditos(acervo: Option<&Acervo>, motivo: Option<&str>) -> EstadoDosCreditos {
+pub fn estado_dos_creditos(acervo: Option<&Acervos>, motivo: Option<&str>) -> EstadoDosCreditos {
     match acervo {
         None => EstadoDosCreditos {
             instalado: false,
@@ -557,7 +579,7 @@ pub struct Miniatura {
 /// A miniatura de um item: o arquivo de papel `Miniatura` se o item tem um; senão, a cor reduzida, sempre
 /// com no máximo 256 px no maior lado. `None` quando a imagem não serve (o item não existe, o arquivo não
 /// lê ou não decodifica): quem chama mostra o quadro cinza compartilhado. Nunca dá pânico.
-pub fn miniatura_ou_nada(acervo: &Acervo, id: &str) -> Option<Miniatura> {
+pub fn miniatura_ou_nada(acervo: &Acervos, id: &str) -> Option<Miniatura> {
     let item = acervo.item(id)?;
     let papel = if item.arquivos.iter().any(|a| a.papel == Papel::Miniatura) {
         Papel::Miniatura
@@ -965,6 +987,151 @@ mod testes {
     }
 
     #[test]
+    fn os_dois_pacotes_entram_juntos_na_lista_no_resumo_e_na_busca() {
+        use crate::acervo_teste::montar_pacote_de_objetos_de_teste;
+        let pasta = PastaDeTeste::nova("conjunto");
+        let principal = pasta.caminho().join("acervo");
+        let objetos = pasta.caminho().join("acervo-objetos");
+        let so_principal = montar_acervo_de_teste(&principal);
+        montar_pacote_de_objetos_de_teste(&objetos);
+        let conjunto = Acervos::abrir(Some(&principal), Some(&objetos));
+        // Os dois pacotes somam: o do programa (materiais, céus e objetos antigos) e os 2 do pacote de objetos.
+        assert_eq!(conjunto.total_de_itens(), so_principal.total_de_itens() + 2);
+        let do_objetos = ids(&itens_da_aba(&conjunto, Aba::Objetos, ""));
+        assert!(
+            do_objetos.contains(&"polyhaven/sofa_01".to_owned()),
+            "{do_objetos:?}"
+        );
+        assert!(
+            do_objetos.contains(&"quaternius/Vaso01".to_owned()),
+            "{do_objetos:?}"
+        );
+        let tela = estado_da_tela(
+            Some(&conjunto),
+            None,
+            Aba::Objetos,
+            "",
+            FiltroDeObjeto::Todos,
+        );
+        assert_eq!(
+            tela.resumo,
+            format!("{} itens no acervo", conjunto.total_de_itens())
+        );
+        // A busca acha um objeto do pacote de objetos sem diferenciar caixa nem acento.
+        assert_eq!(
+            ids(&itens_da_aba(&conjunto, Aba::Objetos, "SOFÁ")),
+            vec!["polyhaven/sofa_01"]
+        );
+    }
+
+    #[test]
+    fn so_o_pacote_de_objetos_instalado_tem_as_abas_de_material_vazias() {
+        use crate::acervo_teste::montar_pacote_de_objetos_de_teste;
+        let pasta = PastaDeTeste::nova("so-objetos");
+        let objetos = pasta.caminho().join("acervo-objetos");
+        montar_pacote_de_objetos_de_teste(&objetos);
+        let conjunto = Acervos::abrir(None, Some(&objetos));
+        assert!(
+            itens_da_aba(&conjunto, Aba::Categoria(Categoria::Madeira), "").is_empty(),
+            "sem pacote principal, a aba de madeira fica vazia"
+        );
+        assert_eq!(ids(&itens_da_aba(&conjunto, Aba::Objetos, "")).len(), 2);
+        let filtros = filtros_de_objetos(&conjunto);
+        assert!(filtros.contains(&FiltroDeObjeto::Subcategoria(Subcategoria::Sofa)));
+        assert!(filtros.contains(&FiltroDeObjeto::Subcategoria(Subcategoria::Decoracao)));
+    }
+
+    #[test]
+    fn pacote_estragado_aparece_como_nota_no_resumo_com_o_outro_instalado() {
+        use crate::acervo_teste::montar_pacote_de_objetos_de_teste;
+        let pasta = PastaDeTeste::nova("estragado");
+        let objetos = pasta.caminho().join("acervo-objetos");
+        montar_pacote_de_objetos_de_teste(&objetos);
+        let principal = pasta.caminho().join("acervo");
+        fs::create_dir_all(&principal).unwrap();
+        fs::write(principal.join("acervo.json"), b"{ nao e json").unwrap();
+        let conjunto = Acervos::abrir(Some(&principal), Some(&objetos));
+        let motivo = "O acervo não abriu: JSON inválido.";
+        let tela = estado_da_tela(
+            Some(&conjunto),
+            Some(motivo),
+            Aba::Objetos,
+            "",
+            FiltroDeObjeto::Todos,
+        );
+        assert!(tela.instalado, "os objetos instalados continuam na tela");
+        assert!(tela.resumo.contains(motivo), "{}", tela.resumo);
+        assert_eq!(
+            ids(&tela.itens),
+            ids(&itens_da_aba(&conjunto, Aba::Objetos, ""))
+        );
+    }
+
+    #[test]
+    fn textos_de_licenca_saem_uma_vez_mesmo_com_dois_pacotes() {
+        use crate::acervo_teste::montar_pacote_de_objetos_de_teste;
+        let pasta = PastaDeTeste::nova("licencas-dois");
+        let principal = pasta.caminho().join("acervo");
+        let objetos = pasta.caminho().join("acervo-objetos");
+        montar_acervo_de_teste(&principal);
+        montar_pacote_de_objetos_de_teste(&objetos);
+        let conjunto = Acervos::abrir(Some(&principal), Some(&objetos));
+        let textos = textos_de_licenca(&conjunto);
+        let cc0 = textos
+            .iter()
+            .filter(|t| t.caminho == "LICENCAS/CC0-1.0.txt")
+            .count();
+        assert_eq!(
+            cc0, 1,
+            "o CC0-1.0 dos dois pacotes é o mesmo texto e sai uma vez"
+        );
+        let avisos = textos
+            .iter()
+            .filter(|t| t.caminho == "LICENCAS/AMD-aviso.txt")
+            .count();
+        assert_eq!(avisos, 1);
+        assert!(
+            textos
+                .iter()
+                .all(|t| !t.texto.starts_with("Não foi possível"))
+        );
+    }
+
+    #[test]
+    fn mesmo_caminho_com_texto_diferente_sai_duas_vezes_com_o_pacote_no_titulo() {
+        use crate::acervo_teste::montar_pacote_de_objetos_de_teste;
+        let pasta = PastaDeTeste::nova("licencas-conteudo");
+        let principal = pasta.caminho().join("acervo");
+        let objetos = pasta.caminho().join("acervo-objetos");
+        montar_acervo_de_teste(&principal);
+        montar_pacote_de_objetos_de_teste(&objetos);
+        // O mesmo caminho, outro texto: o aviso do outro pacote não pode sumir.
+        fs::create_dir_all(objetos.join("LICENCAS")).unwrap();
+        fs::write(
+            objetos.join("LICENCAS/CC0-1.0.txt"),
+            "Texto de licença diferente do principal.",
+        )
+        .unwrap();
+        let conjunto = Acervos::abrir(Some(&principal), Some(&objetos));
+        let textos = textos_de_licenca(&conjunto);
+        let iguais: Vec<&TextoDeLicenca> = textos
+            .iter()
+            .filter(|t| t.caminho == "LICENCAS/CC0-1.0.txt")
+            .collect();
+        assert_eq!(iguais.len(), 2, "textos diferentes saem os dois");
+        assert!(
+            iguais.iter().all(|t| t.titulo.contains("(acervo")),
+            "{:?}",
+            iguais.iter().map(|t| &t.titulo).collect::<Vec<_>>()
+        );
+        assert!(
+            iguais
+                .iter()
+                .any(|t| t.titulo.contains("acervo de objetos"))
+        );
+    }
+
+    #[test]
     fn itens_saem_na_ordem_do_nome_e_os_creditos_listam_todos() {
         let pasta = PastaDeTeste::nova("ordem");
         let acervo = montar_acervo_de_teste(&pasta.caminho().join("acervo"));
@@ -974,8 +1141,8 @@ mod testes {
         assert_eq!(nomes, ordenados, "os créditos saem pelo nome");
         // Todos os itens do manifesto, sem exceção (inclusive céu, objeto e o de Apache-2.0).
         let creditos = creditos(&acervo);
-        assert_eq!(creditos.len(), acervo.manifesto().itens.len());
-        for item in &acervo.manifesto().itens {
+        assert_eq!(creditos.len(), acervo.total_de_itens());
+        for item in acervo.itens() {
             assert!(
                 creditos.iter().any(|c| c.id == item.id),
                 "falta {}",
@@ -1232,7 +1399,7 @@ mod testes {
             itens.join(",")
         );
         fs::write(raiz.join("acervo.json"), manifesto).unwrap();
-        let acervo = Acervo::abrir(&raiz).expect("o acervo de teste abre");
+        let acervo = Acervos::abrir_um(&raiz).expect("o acervo de teste abre");
         assert!(itens_da_aba(&acervo, Aba::Objetos, "mesa").is_empty());
         assert_eq!(
             ids(&itens_da_aba(&acervo, Aba::Objetos, "bancada")),

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
-use acervo::{Acervo, Categoria, Papel};
+use acervo::{Acervos, Categoria, Papel};
 use modelo::CeuDoProjeto;
 use vista3d::realista::Ceu;
 use vista3d::realista::hdr::{ImagemHdr, ler_hdr};
@@ -44,14 +44,14 @@ pub type Resultado = Result<ImagemHdr, String>;
 pub trait Leitor {
     /// Começa a ler `id` do acervo. O resultado chega pelo canal devolvido. `Err` quando a leitura nem
     /// começou (o motivo vai para a falha do céu).
-    fn iniciar(&self, acervo: &Arc<Acervo>, id: &str) -> Result<Receiver<Resultado>, String>;
+    fn iniciar(&self, acervo: &Arc<Acervos>, id: &str) -> Result<Receiver<Resultado>, String>;
 }
 
 /// A leitura numa thread com nome: o arquivo, o sha256 e a decodificação saem da thread da interface.
 pub struct LeitorDaThread;
 
 impl Leitor for LeitorDaThread {
-    fn iniciar(&self, acervo: &Arc<Acervo>, id: &str) -> Result<Receiver<Resultado>, String> {
+    fn iniciar(&self, acervo: &Arc<Acervos>, id: &str) -> Result<Receiver<Resultado>, String> {
         let (enviar, resposta) = mpsc::channel();
         let acervo = Arc::clone(acervo);
         let id = id.to_owned();
@@ -79,7 +79,7 @@ pub const NOME_DO_QUARRY: &str = "Padrão (Quarry)";
 
 /// As escolhas do seletor, na ordem da tela: o calculado, o embutido, e os céus do acervo pelo nome (sem
 /// repetir o Quarry, que já aparece como embutido). Sem acervo ficam só as duas primeiras.
-pub fn opcoes(acervo: Option<&Acervo>) -> Vec<Opcao> {
+pub fn opcoes(acervo: Option<&Acervos>) -> Vec<Opcao> {
     let mut lista = vec![
         Opcao {
             id: None,
@@ -105,7 +105,7 @@ pub fn opcoes(acervo: Option<&Acervo>) -> Vec<Opcao> {
 
 /// O texto do botão do seletor para o pedido do projeto. Um id que o acervo não tem aparece com o id e
 /// "fora do acervo".
-pub fn rotulo(pedido: Option<&CeuDoProjeto>, acervo: Option<&Acervo>) -> String {
+pub fn rotulo(pedido: Option<&CeuDoProjeto>, acervo: Option<&Acervos>) -> String {
     match pedido.and_then(|c| c.acervo.as_deref()) {
         None => NOME_DO_CALCULADO.to_owned(),
         Some(id) => opcoes(acervo)
@@ -190,7 +190,7 @@ fn substituir(aviso: String) -> Passo {
 /// embutido com o aviso. Com o HDR na memória, usa o HDR sem ler de novo.
 pub fn passo(
     pedido: Option<&CeuDoProjeto>,
-    acervo: Option<&Acervo>,
+    acervo: Option<&Acervos>,
     cache: &CacheDoCeu,
     falhas: &HashMap<String, String>,
 ) -> Passo {
@@ -222,7 +222,7 @@ pub fn passo(
 
 /// Lê e decodifica o HDR `id` do acervo (o arquivo do papel `ceu`, conferido pelo acervo, e o HDR).
 /// Devolve o motivo em português quando não dá.
-pub fn ler_do_acervo(acervo: &Acervo, id: &str) -> Result<ImagemHdr, String> {
+pub fn ler_do_acervo(acervo: &Acervos, id: &str) -> Result<ImagemHdr, String> {
     let bytes = acervo
         .ler_arquivo(id, Papel::Ceu)
         .map_err(|erro| erro.to_string())?;
@@ -266,7 +266,7 @@ impl EstadoDoCeu {
     pub fn pedir(
         &mut self,
         pedido: Option<CeuDoProjeto>,
-        acervo: Option<&Arc<Acervo>>,
+        acervo: Option<&Arc<Acervos>>,
         agora: Instant,
     ) -> Option<Mudanca> {
         if self.aplicado.as_ref() == Some(&pedido) {
@@ -326,7 +326,7 @@ impl EstadoDoCeu {
     /// redesenho.
     pub fn tique(
         &mut self,
-        acervo: Option<&Arc<Acervo>>,
+        acervo: Option<&Arc<Acervos>>,
         leitor: &dyn Leitor,
         agora: Instant,
     ) -> bool {
@@ -367,7 +367,7 @@ impl EstadoDoCeu {
     /// Começa a leitura de `id`. Sem como começar (acervo ausente, thread que não abre), o céu cai no
     /// embutido com o motivo, como uma leitura que falhou. Devolve `true` quando o céu precisa ser
     /// reaplicado.
-    fn comecar(&mut self, id: String, acervo: Option<&Arc<Acervo>>, leitor: &dyn Leitor) -> bool {
+    fn comecar(&mut self, id: String, acervo: Option<&Arc<Acervos>>, leitor: &dyn Leitor) -> bool {
         let motivo = match acervo {
             None => "o acervo não está instalado".to_owned(),
             Some(acervo) => match leitor.iniciar(acervo, &id) {
@@ -776,7 +776,7 @@ mod testes {
     }
 
     impl Leitor for LeitorFalso {
-        fn iniciar(&self, _acervo: &Arc<Acervo>, id: &str) -> Result<Receiver<Resultado>, String> {
+        fn iniciar(&self, _acervo: &Arc<Acervos>, id: &str) -> Result<Receiver<Resultado>, String> {
             self.pedidos.borrow_mut().push(id.to_owned());
             let (enviar, resposta) = mpsc::channel();
             self.em_curso.borrow_mut().push(enviar);
@@ -793,7 +793,7 @@ mod testes {
     }
 
     /// Um acervo de teste com os céus `ids` (HDR 4×2 cada), na pasta `nome`.
-    fn acervo_com(nome: &str, ids: &[&str]) -> (PastaDeTeste, Arc<Acervo>) {
+    fn acervo_com(nome: &str, ids: &[&str]) -> (PastaDeTeste, Arc<Acervos>) {
         let pasta = PastaDeTeste::nova(nome);
         let ceus: Vec<(&str, &str, Vec<u8>)> = ids
             .iter()

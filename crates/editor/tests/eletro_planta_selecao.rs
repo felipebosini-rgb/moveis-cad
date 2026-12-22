@@ -25,9 +25,19 @@ fn clicar_e_selecionar(b: &mut Banca, ponto: modelo::Ponto2D) -> Selecao {
     selecao
 }
 
-fn geladeira_no_projeto(b: &mut Banca, x: f64, y: f64) -> Id<ObjetoMalha> {
+/// Um eletrodoméstico ou uma louça (a receita `tipo`, com a medida e o acabamento dados) no projeto, na
+/// posição (x, y), no ambiente "Cozinha".
+fn eletro_no_projeto(
+    b: &mut Banca,
+    nome: &str,
+    tipo: TipoParametrico,
+    medida_mm: [f64; 3],
+    acabamento: AcabamentoDoObjeto,
+    x: f64,
+    y: f64,
+) -> Id<ObjetoMalha> {
     b.projeto
-        .transacao("geladeira", |tx| {
+        .transacao(nome, |tx| {
             let amb = tx.inserir(Ambiente {
                 nome: "Cozinha".into(),
                 pe_direito: 2800.0,
@@ -39,20 +49,18 @@ fn geladeira_no_projeto(b: &mut Banca, x: f64, y: f64) -> Id<ObjetoMalha> {
             let rec = tx.inserir(Recurso {
                 hash: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd".into(),
                 extensao: "glb".into(),
-                nome_original: "geladeira.glb".into(),
+                nome_original: format!("{nome}.glb"),
             });
             Ok(tx.inserir(ObjetoMalha {
                 parametrico: Some(ObjetoParametrico {
-                    tipo: TipoParametrico::Geladeira {
-                        portas: modelo::PortasDaGeladeira::Duplex,
-                    },
-                    medida_mm: [600.0, 650.0, 1850.0],
+                    tipo,
+                    medida_mm,
                     folga_mm: [0.0; 3],
-                    acabamento: AcabamentoDoObjeto::Inox,
+                    acabamento,
                 }),
                 ambiente: amb,
                 recurso: rec,
-                nome: "Geladeira".into(),
+                nome: nome.into(),
                 posicao: Transformacao::translacao(x, y, 0.0),
                 dicas: None,
                 etiquetas: vec![],
@@ -69,6 +77,34 @@ fn geladeira_no_projeto(b: &mut Banca, x: f64, y: f64) -> Id<ObjetoMalha> {
         })
         .unwrap()
         .0
+}
+
+/// A geladeira duplex de 600 mm de largura, na posição (x, y).
+fn geladeira_no_projeto(b: &mut Banca, x: f64, y: f64) -> Id<ObjetoMalha> {
+    eletro_no_projeto(
+        b,
+        "geladeira",
+        TipoParametrico::Geladeira {
+            portas: modelo::PortasDaGeladeira::Duplex,
+        },
+        [600.0, 650.0, 1850.0],
+        AcabamentoDoObjeto::Inox,
+        x,
+        y,
+    )
+}
+
+/// A bacia com caixa acoplada (louça), na posição (x, y).
+fn bacia_no_projeto(b: &mut Banca, x: f64, y: f64) -> Id<ObjetoMalha> {
+    eletro_no_projeto(
+        b,
+        "bacia",
+        TipoParametrico::Bacia { com_caixa: true },
+        [370.0, 650.0, 770.0],
+        AcabamentoDoObjeto::Branco,
+        x,
+        y,
+    )
 }
 
 #[test]
@@ -207,6 +243,20 @@ fn co_recusa_o_eletro_sem_tratar_as_linhas_como_desenho() {
         0,
         "nada virou desenho livre"
     );
+}
+
+#[test]
+fn louca_recusada_na_planta_tem_o_nome_de_louca_e_nao_de_eletrodomestico() {
+    // M7: a bacia não é eletrodoméstico na mensagem da planta (girar, mover e copiar).
+    let mut b = Banca::nova();
+    // A posição é o canto de trás-esquerda do objeto: a bacia (370 × 650) ocupa 1.000 a 1.370 em X.
+    let _bacia = bacia_no_projeto(&mut b, 1000.0, 500.0);
+    let mut sel = clicar_e_selecionar(&mut b, p(1185.0, 800.0));
+    let msg = digitar_com(&mut b, &mut sel, "RO");
+    assert!(msg.contains("Girar louça ou metal"), "{msg}");
+    let msg = digitar_com(&mut b, &mut sel, "M");
+    assert!(msg.contains("Mover louça ou metal"), "{msg}");
+    assert!(!msg.contains("eletrodoméstico"), "{msg}");
 }
 
 #[test]

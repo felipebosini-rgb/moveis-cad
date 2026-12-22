@@ -436,6 +436,45 @@ fn eletro_inclinado_desenha_e_avisa_como_o_movel() {
 }
 
 #[test]
+fn louca_inclinada_avisa_com_o_nome_dela_e_nao_como_eletrodomestico() {
+    // Menor 6 (terceira rodada): a bacia inclinada avisa com o nome dela; o aviso de eletrodoméstico não
+    // sai para louça, e o de posição também usa o nome da louça.
+    let (mut p, amb) = projeto_grande(1, 1);
+    let rec = recurso(&mut p);
+    let mut inclinada = Transformacao::translacao(1000.0, 500.0, 0.0);
+    let (s, c) = 0.1_f64.sin_cos();
+    inclinada.rotacao = [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]];
+    let bacia = TipoParametrico::Bacia { com_caixa: false };
+    let nome = objetos::nome(&objetos::padrao(&bacia));
+    let g = inserir_eletro(
+        &mut p,
+        amb,
+        rec,
+        bacia,
+        [370.0, 530.0, 400.0],
+        inclinada,
+        false,
+    );
+    let vista = gerar_planta(&p, Escopo::Ambiente(amb), &ParametrosVista::default());
+    let uuid = g.uuid();
+    let avisos: Vec<&str> = vista
+        .avisos
+        .iter()
+        .filter(|a| {
+            a.codigo == CodigoDeAviso::MovelInclinado && a.objeto.is_some_and(|o| o.id == uuid)
+        })
+        .map(|a| a.mensagem.as_str())
+        .collect();
+    assert_eq!(avisos.len(), 1, "avisa que a louça está inclinada");
+    assert!(
+        avisos[0].starts_with(&nome),
+        "o aviso diz o nome da louça ({nome}): {}",
+        avisos[0]
+    );
+    assert!(!avisos[0].contains("Eletrodoméstico"), "{}", avisos[0]);
+}
+
+#[test]
 fn o_simbolo_vai_ao_dxf_e_a_coifa_acima_do_corte_sai_na_camada_tracejada() {
     // M6: o símbolo sai no DXF. A geladeira (base no piso) na camada contínua AX-ELETRO; a coifa, com
     // a base acima do plano de corte, na AX-ELETRO-ACIMA (tracejada).

@@ -2041,7 +2041,9 @@ impl Sessao {
     pub fn clicar_em(&mut self, id: u32, x: f64, y: f64, mods: Modificadores) {
         if self.edicao_livre.is_some() {
             match self.ferramenta {
-                Ferramenta::Selecionar => self.clicar_na_edicao_livre((x, y), mods, 1),
+                Ferramenta::Selecionar => {
+                    self.clicar_na_edicao_livre((x, y), mods, 1);
+                }
                 Ferramenta::FitaMetrica => self.fita_clicar_na_edicao(),
                 Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
             }
@@ -2150,11 +2152,12 @@ impl Sessao {
     /// (nada selecionado, uma chapa só sem contexto, várias coisas, decoração) ou se ele não
     /// existe mais; nesse caso nada muda. Abrir a do mesmo móvel de novo não zera o estado.
     pub fn entrar_na_edicao_do_movel(&mut self) -> bool {
-        self.cancelar_arrasto_decoracao();
-        self.sair_da_edicao_livre();
+        // Só sai do modo de edição do modelo livre se há móvel para abrir (M8): sem ele, nada muda.
         let Some(movel) = self.movel_para_editar() else {
             return false;
         };
+        self.cancelar_arrasto_decoracao();
+        self.sair_da_edicao_livre();
         self.selecao.entrar_no_movel(movel);
         if self.edicao_movel.as_ref().map(EdicaoDaElevacao::movel) != Some(movel) {
             // Só a primeira entrada guarda a câmera (trocar de móvel não sobrescreve a original).

@@ -1904,11 +1904,16 @@ export component Janela inherits Window {
                             padding-right: 6px;
                             spacing: 12px;
                             alignment: center;
+                            // Nome longo: a faixa tem largura máxima e o nome corta com reticências (M10), para não
+                            // cobrir os botões da vista.
                             Text {
                                 text: "Editando: " + root.livre-nome;
                                 font-size: 14px;
                                 color: Paleta.texto;
                                 vertical-alignment: center;
+                                max-width: 440px;
+                                wrap: no-wrap;
+                                overflow: elide;
                             }
                             Botao {
                                 altura: 28px;

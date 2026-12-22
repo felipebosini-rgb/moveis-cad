@@ -595,9 +595,16 @@ impl Sessao {
 
     /// Um clique (com `contagem` cliques seguidos, de 1 a 3) no pixel `pos`, no modo. Um clique escolhe o alvo;
     /// dois levam também o ligado a ele; três, o que o núcleo liga. Clique no vazio sem modificador limpa a escolha.
-    pub fn clicar_na_edicao_livre(&mut self, pos: (f64, f64), mods: Modificadores, contagem: u8) {
+    /// Devolve `true` quando o clique foi em **outro** objeto: o modo saiu e o outro ficou selecionado (quem chama
+    /// usa isso para contar um duplo clique seguinte, ver `duplo_clique`).
+    pub fn clicar_na_edicao_livre(
+        &mut self,
+        pos: (f64, f64),
+        mods: Modificadores,
+        contagem: u8,
+    ) -> bool {
         let Some(pecas) = self.pecas_da_edicao() else {
-            return;
+            return false;
         };
         self.mensagem.clear();
         let modo = ModoSelecao::dos_modificadores(mods);
@@ -620,18 +627,21 @@ impl Sessao {
                     grupo.extend(ligados.arestas.into_iter().map(AlvoRef::Aresta));
                 }
                 self.aplicar_escolha(grupo, modo);
+                false
             }
             Escolha::Outro(id) => {
                 let Some(referencia) = pecas.cena.objeto(id).map(|o| o.referencia) else {
-                    return;
+                    return false;
                 };
                 self.sair_da_edicao_livre();
                 self.selecao.clicar(Some(referencia), modo);
+                true
             }
             Escolha::Nada => {
                 if modo == ModoSelecao::Substituir {
                     self.aplicar_escolha(Vec::new(), modo);
                 }
+                false
             }
         }
     }
@@ -958,6 +968,12 @@ impl Sessao {
     /// Esc no modo, em camadas: trava; medida em andamento (o ponto inicial e a caixa); a fita; a escolha; e por
     /// fim sai do modo.
     pub fn esc_na_edicao_livre(&mut self) {
+        // Com uma ferramenta de câmera (orbitar, panorâmica, zoom), o Esc volta para Selecionar e é só essa camada (M5),
+        // como fora do modo.
+        if self.ferramenta.e_de_camera() {
+            self.definir_ferramenta(Ferramenta::Selecionar);
+            return;
+        }
         let Some(e) = self.edicao_livre.as_mut() else {
             return;
         };

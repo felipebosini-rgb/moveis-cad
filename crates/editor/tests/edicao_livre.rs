@@ -1462,3 +1462,57 @@ fn corte_que_atravessa_a_face_e_a_aresta_escolhidas_acende_o_que_fica() {
         s.escolhidos_livres()
     );
 }
+
+#[test]
+fn editar_movel_sem_movel_para_abrir_nao_sai_do_modo_do_modelo_livre() {
+    // M8: "Editar móvel" só fecha o modo de edição do modelo livre se há móvel para abrir.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    assert!(!s.entrar_na_edicao_do_movel(), "não há móvel para abrir");
+    assert_eq!(
+        s.editando_livre(),
+        Some(id),
+        "sem móvel para abrir, o modelo livre segue em edição"
+    );
+}
+
+#[test]
+fn clique_em_outro_no_modo_sai_e_o_duplo_seguinte_passa_a_editar_o_outro() {
+    // M9: a sessão devolve que o clique saiu para outro objeto; o duplo clique seguinte (fora do modo) edita o outro.
+    let (mut s, id) = sessao_com_caixa();
+    let outro = s.inserir_modelo_livre().expect("segundo modelo livre");
+    s.posicionar_modelo_livre(outro, 3600.0, 300.0, 0.0, 0.0)
+        .expect("posicionar o segundo modelo");
+    s.enquadrar_tudo();
+    entrar(&mut s, id);
+    let (x, y) = centro_em_pixels(&mut s, outro);
+    let cid_outro = id_na_cena(&mut s, outro);
+    let saiu = s.clicar_na_edicao_livre((x, y), editor::Modificadores::default(), 1);
+    assert!(saiu, "o clique foi em outro objeto");
+    assert_eq!(s.editando_livre(), None);
+    s.duplo_clique(cid_outro);
+    assert_eq!(
+        s.editando_livre(),
+        Some(outro),
+        "o duplo clique no outro passa a editar o outro"
+    );
+}
+
+#[test]
+fn esc_com_ferramenta_de_camera_no_modo_volta_para_selecionar_e_e_uma_camada() {
+    // M5: com Orbitar, Panorâmica ou Zoom, o Esc volta para Selecionar e não mexe na escolha nem sai do modo.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let (x, y) = centro_em_pixels(&mut s, id);
+    s.clicar_na_edicao_livre((x, y), editor::Modificadores::default(), 1);
+    assert!(!s.escolhidos_livres().is_empty(), "uma face escolhida");
+    s.definir_ferramenta(Ferramenta::Orbitar);
+    s.tecla_esc();
+    assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
+    assert!(
+        !s.escolhidos_livres().is_empty(),
+        "o Esc só tirou a ferramenta de câmera: a escolha segue"
+    );
+    assert_eq!(s.editando_livre(), Some(id), "e o modo segue aberto");
+}
+

@@ -25,10 +25,34 @@ export struct EdicaoPerfil {
     dxf: bool,
     plano: bool,
     orcamento: bool,
+    chapas: bool,
+    gcode: bool,
+    // O perfil tem cadastro de máquina: sem ele não há G-code nem o que salvar em arquivo.
+    tem-maquina: bool,
     casas: string,
     separador: int,
     serra: string,
     brocas: string,
+}
+
+// Uma ferramenta do resumo da importação, já em texto.
+export struct FerramentaDaMaquina {
+    posicao: string,
+    nome: string,
+    tipo: string,
+    usos: string,
+    velocidade: string,
+}
+
+// O resumo do arquivo de máquina antes de aceitar. `erro` preenchido = arquivo recusado, e o resto fica
+// vazio.
+export struct ResumoDaMaquina {
+    erro: string,
+    identificacao: string,
+    mesa: string,
+    observacoes: string,
+    alertas: string,
+    autoteste: string,
 }
 
 export global Exportacao {
@@ -37,6 +61,17 @@ export global Exportacao {
     in property <[string]> perfis: [];
     in-out property <int> perfil-indice: 0;
     in property <bool> perfil-de-fabrica: true;
+    // Máquina CNC do perfil: "" em `maquina-detalhe` = o perfil não tem.
+    in property <string> maquina-detalhe;
+    in property <string> maquina-selo;
+    // Importação de máquina: a janela, o resumo e o nome do perfil. `imp-destino`: 0 cria um perfil,
+    // 1 troca a máquina de um perfil da empresa, 2 o nome não serve.
+    in-out property <bool> importando-maquina: false;
+    in property <ResumoDaMaquina> imp;
+    in property <[FerramentaDaMaquina]> imp-ferramentas: [];
+    in-out property <string> imp-nome;
+    in property <int> imp-destino: 2;
+    in property <string> imp-situacao;
     // Conferência.
     in property <[LinhaExportacao]> linhas: [];
     in property <string> resumo: "Escolha o perfil e confira o projeto.";
@@ -63,6 +98,12 @@ export global Exportacao {
     callback confirmar-nome(string, string);
     callback remover();
     callback salvar-perfil(EdicaoPerfil);
+    callback importar-maquina();
+    callback importar-nome-mudou(string);
+    // O nome e se é para trocar a máquina do perfil que já existe.
+    callback importar-aceitar(string, bool);
+    callback importar-cancelar();
+    callback salvar-maquina();
 }
 
 component Campo inherits HorizontalLayout {
@@ -70,6 +111,7 @@ component Campo inherits HorizontalLayout {
     in-out property <string> valor;
     in property <length> largura-rotulo: 190px;
     in property <bool> habilitado: true;
+    callback editado(string);
     spacing: 8px;
     Text {
         text: root.rotulo;
@@ -82,6 +124,7 @@ component Campo inherits HorizontalLayout {
         text <=> root.valor;
         enabled: root.habilitado;
         font-size: 14px;
+        edited(t) => { root.editado(t); }
     }
 }
 
@@ -190,6 +233,26 @@ component PainelDoPerfil inherits ScrollView {
             CheckBox { text: "Etiquetas"; checked <=> Exportacao.ed.etiquetas; enabled: !Exportacao.perfil-de-fabrica; }
             CheckBox { text: "Plano de corte"; checked <=> Exportacao.ed.plano; enabled: !Exportacao.perfil-de-fabrica; }
         }
+        HorizontalLayout {
+            spacing: 30px;
+            alignment: start;
+            Text {
+                text: "Saídas para CNC";
+                // O mesmo começo das caixas da linha de cima (190 + 8), com o espaço maior desta.
+                width: 168px;
+                font-size: 14px;
+                color: Paleta.texto-suave;
+                vertical-alignment: center;
+            }
+            CheckBox { text: "G-code"; checked <=> Exportacao.ed.gcode; enabled: !Exportacao.perfil-de-fabrica && Exportacao.ed.tem-maquina; }
+            CheckBox { text: "DXF por chapa"; checked <=> Exportacao.ed.chapas; enabled: !Exportacao.perfil-de-fabrica; }
+            if !Exportacao.ed.tem-maquina: Text {
+                text: "O G-code precisa de uma máquina: use \"Importar máquina…\".";
+                font-size: 12px;
+                color: Paleta.rotulo;
+                vertical-alignment: center;
+            }
+        }
         Campo {
             rotulo: "Casas decimais (0 a 3)";
             valor <=> Exportacao.ed.casas;
@@ -237,7 +300,9 @@ component PainelDoPerfil inherits ScrollView {
 
 export component TelaExportacao inherits Dialogo {
     largura: 960px;
-    altura: 680px;
+    altura: 800px;
+    // A lista fica com o que sobra: em 1366 x 768 tudo cabe sem rolar.
+    property <length> altura-da-lista: max(180px, root.altura-util - 420px);
 
     // Título e fechar.
     HorizontalLayout {
@@ -287,9 +352,60 @@ export component TelaExportacao inherits Dialogo {
         }
     }
 
+    // Máquina CNC do perfil escolhido.
+    Rectangle {
+        height: 60px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Paleta.borda;
+        background: Paleta.campo;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Text {
+                        text: "Máquina CNC";
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: Paleta.texto;
+                        vertical-alignment: center;
+                    }
+                    if Exportacao.maquina-selo != "": Selo {
+                        texto: Exportacao.maquina-selo;
+                        fundo: Paleta.ambar-borda;
+                        cor-texto: Paleta.papel;
+                        tamanho: 11px;
+                        peso: 600;
+                    }
+                }
+                Text {
+                    text: Exportacao.maquina-detalhe != "" ? Exportacao.maquina-detalhe : "Este perfil não tem máquina CNC";
+                    font-size: 13px;
+                    color: Paleta.texto-suave;
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Botao {
+                    texto: "Importar máquina…";
+                    altura: 36px;
+                    clicado => { Exportacao.importar-maquina(); }
+                }
+            }
+        }
+    }
+
     // Corpo: conferência ou editor do perfil.
     if !Exportacao.editando: Rectangle {
-        height: 300px;
+        height: root.altura-da-lista;
         border-width: 1px;
         border-color: Paleta.borda;
         background: Paleta.creme;
@@ -310,7 +426,7 @@ export component TelaExportacao inherits Dialogo {
         }
     }
     if Exportacao.editando: Rectangle {
-        height: 300px;
+        height: root.altura-da-lista;
         border-width: 1px;
         border-color: Paleta.borda;
         background: Paleta.papel;
@@ -379,6 +495,12 @@ export component TelaExportacao inherits Dialogo {
                     habilitado: !Exportacao.perfil-de-fabrica;
                     clicado => { Exportacao.confirmar-remocao = true; }
                 }
+                Botao {
+                    texto: "Salvar máquina em arquivo…";
+                    altura: 34px;
+                    habilitado: Exportacao.ed.tem-maquina;
+                    clicado => { Exportacao.salvar-maquina(); }
+                }
                 Rectangle { horizontal-stretch: 1; }
                 Botao {
                     texto: "Salvar";
@@ -434,6 +556,142 @@ export component TelaExportacao inherits Dialogo {
             ativo: Exportacao.pode-exportar;
             habilitado: Exportacao.pode-exportar;
             clicado => { Exportacao.exportar(); }
+        }
+    }
+}
+
+component TextoDoResumo inherits VerticalLayout {
+    in property <string> titulo;
+    in property <string> texto;
+    spacing: 2px;
+    Text {
+        text: root.titulo;
+        font-size: 13px;
+        font-weight: 600;
+        color: Paleta.petroleo;
+    }
+    Text {
+        text: root.texto;
+        font-size: 13px;
+        color: Paleta.texto;
+        wrap: word-wrap;
+    }
+}
+
+component CelulaDaFerramenta inherits Text {
+    font-size: 13px;
+    color: Paleta.texto;
+    overflow: elide;
+}
+
+// O resumo do arquivo `.axmaq` antes de aceitar. Nada é gravado antes do "Importar". Fica por cima da tela
+// de exportação.
+export component TelaImportarMaquina inherits Dialogo {
+    largura: 860px;
+    altura: 680px;
+    property <bool> recusado: Exportacao.imp.erro != "";
+
+    Text {
+        text: root.recusado ? "Máquina não importada" : "Importar máquina";
+        font-family: Paleta.titulo;
+        font-size: 22px;
+        font-weight: 600;
+        color: Paleta.petroleo;
+    }
+    if root.recusado: Text {
+        text: Exportacao.imp.erro;
+        font-size: 14px;
+        color: Paleta.erro-texto;
+        wrap: word-wrap;
+    }
+    if root.recusado: Text {
+        text: "Nada mudou nos perfis.";
+        font-size: 13px;
+        color: Paleta.texto-suave;
+    }
+    if !root.recusado: Rectangle {
+        height: max(180px, root.altura-util - 210px);
+        border-width: 1px;
+        border-color: Paleta.borda;
+        background: Paleta.creme;
+        ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            VerticalLayout {
+                padding: 12px;
+                padding-right: 20px;
+                spacing: 10px;
+                alignment: start;
+                if Exportacao.imp.alertas != "": Rectangle {
+                    background: Paleta.ambar-fundo;
+                    border-width: 1px;
+                    border-color: Paleta.ambar-borda;
+                    border-radius: 6px;
+                    VerticalLayout {
+                        padding: 10px;
+                        Text {
+                            text: Exportacao.imp.alertas;
+                            font-size: 13px;
+                            font-weight: 500;
+                            color: Paleta.ambar-texto;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                TextoDoResumo { titulo: "Máquina"; texto: Exportacao.imp.identificacao; }
+                TextoDoResumo { titulo: "Mesa"; texto: Exportacao.imp.mesa; }
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "Ferramentas";
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Paleta.petroleo;
+                    }
+                    for f in Exportacao.imp-ferramentas: HorizontalLayout {
+                        spacing: 8px;
+                        CelulaDaFerramenta { text: f.posicao; width: 44px; font-family: Paleta.mono; }
+                        CelulaDaFerramenta { text: f.nome; width: 230px; }
+                        CelulaDaFerramenta { text: f.tipo; width: 120px; }
+                        CelulaDaFerramenta { text: f.usos; width: 150px; }
+                        CelulaDaFerramenta { text: f.velocidade; horizontal-stretch: 1; min-width: 0px; }
+                    }
+                }
+                if Exportacao.imp.observacoes != "": TextoDoResumo { titulo: "Observações"; texto: Exportacao.imp.observacoes; }
+                TextoDoResumo { titulo: "Autoteste do arquivo"; texto: Exportacao.imp.autoteste; }
+            }
+        }
+    }
+    if !root.recusado: HorizontalLayout {
+        height: 36px;
+        Campo {
+            rotulo: "Nome do perfil";
+            largura-rotulo: 120px;
+            valor <=> Exportacao.imp-nome;
+            editado(t) => { Exportacao.importar-nome-mudou(t); }
+        }
+    }
+    if !root.recusado: Text {
+        text: Exportacao.imp-situacao;
+        height: 36px;
+        font-size: 13px;
+        color: Exportacao.imp-destino == 0 ? Paleta.texto-suave : Exportacao.imp-destino == 1 ? Paleta.ambar-texto : Paleta.erro-texto;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: end;
+        Botao {
+            texto: root.recusado ? "Fechar" : "Cancelar";
+            altura: 40px;
+            clicado => { Exportacao.importar-cancelar(); }
+        }
+        if !root.recusado: Botao {
+            texto: Exportacao.imp-destino == 1 ? "Trocar a máquina deste perfil" : "Importar";
+            altura: 40px;
+            ativo: Exportacao.imp-destino != 2;
+            habilitado: Exportacao.imp-destino != 2;
+            clicado => { Exportacao.importar-aceitar(Exportacao.imp-nome, Exportacao.imp-destino == 1); }
         }
     }
 }

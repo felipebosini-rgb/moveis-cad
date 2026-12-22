@@ -2,7 +2,7 @@
 """Baixa e extrai o pacote do acervo (ZIP da release) para a pasta acervo/.
 
 Uso:
-  GH_TOKEN=<token> python3 scripts/acervo/baixar_pacote.py   # baixa a release privada via API do GitHub
+  GH_TOKEN=<token> python3 scripts/acervo/baixar_pacote.py   # baixa a release via API do GitHub
   python3 scripts/acervo/baixar_pacote.py --zip <arquivo>    # usa um ZIP local (montar o instalador ou testar)
   python3 scripts/acervo/baixar_pacote.py --pacote objetos --zip <arquivo>   # o pacote de objetos (acervo-objetos/)
 
@@ -202,7 +202,7 @@ def mensagem_sem_token(release, pacote="principal"):
     # pelo principal). O principal é o padrão, então o comando dele não muda.
     escolha = "" if pacote == "principal" else f" --pacote {pacote}"
     return (
-        "repositório privado: nenhum token do GitHub foi encontrado no ambiente "
+        "nenhum token do GitHub foi encontrado no ambiente "
         "(defina GH_TOKEN ou GITHUB_TOKEN).\n"
         "Você também pode baixar com o GitHub CLI e instalar pelo arquivo local:\n"
         f"  gh release download {tag} -R {repo_alvo} -p {arquivo} -D <pasta>\n"
@@ -257,7 +257,7 @@ def erro_http_amigavel(erro, segredos):
     if codigo == 404:
         return ErroPacote(
             "release ou arquivo não encontrado na API do GitHub (HTTP 404): "
-            "verifique se o token tem acesso ao repositório privado"
+            "verifique se a release existe e se o token tem acesso ao repositório"
         )
     razao = sanitizar_segredo(getattr(erro, "reason", ""), segredos)
     return ErroPacote(f"erro HTTP {codigo} ao acessar a API do GitHub ({razao})")

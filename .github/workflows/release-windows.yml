@@ -141,7 +141,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Baixar acervo CC0 v1 da release privada
+      - name: Baixar acervo CC0 v1 da release
         if: ${{ github.event_name == 'push' || inputs.incluir_acervo }}
         shell: pwsh
         env:

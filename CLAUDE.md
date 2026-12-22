@@ -6,15 +6,15 @@ Tudo em português: código, comentários, telas, commits e PRs.
 
 ## Como o trabalho anda
 
-- Fable planeja, Haiku 5.5 em esforço alto programa, Opus 5.6 em esforço alto revisa. Quem programou não revisa.
-- **Mescla (liberada pelo Felipe em 04/12 e confirmada em 22/12/2026):** dentro do que ele pediu, a thread edita, faz commit, abre o PR e o mescla sem perguntar, quando o Opus já revisou, as correções foram aplicadas e os testes locais passaram. Não precisa esperar o GitHub Actions. Depois, avise que mesclou. PR que diz "só com o ok do Felipe" espera o ok.
-- Precisam do ok do Felipe: dependência nova, subir versão de dependência fixada, publicar release, apagar dados e mudar o escopo combinado. Pergunte por card de decisão, porque ele acompanha pelo celular.
-- Um tema por PR, pequeno e reversível, com teste junto. Se a `main` ficar vermelha depois da sua mescla, corrigir vem antes da próxima tarefa.
+- Fable planeja, Haiku 5.5 em esforço alto programa, Opus 5.6 em esforço alto revisa. Quem planejou ou programou não revisa.
+- **Mescla (liberada pelo Felipe em 04/12 e confirmada em 22/12/2026):** dentro do plano ou do pedido que ele aprovou, a thread cria a branch, edita, faz commit e push, abre o PR e o mescla (squash) sem perguntar, quando o Opus já revisou, as correções foram aplicadas e os testes locais passaram. Não precisa esperar o GitHub Actions. Depois, avise que mesclou. PR que diz "só com o ok do Felipe" espera o ok.
+- Continuam precisando do ok dele: o plano de funcionalidade nova, antes de programar; dependência nova ou mudança em dependência fixada; publicar release; apagar dados; permissões; mudar o escopo; e tudo o que esta página não libera. Pergunte sempre por card de decisão, porque ele acompanha pelo celular.
+- Um tema por PR, pequeno e reversível, com teste junto. Se a `main` ficar vermelha depois da sua mescla (o Windows só roda lá), corrigir vem antes da próxima tarefa.
 - Descrição do PR: o que muda para quem usa, versões que subiram, testes que rodaram e o resultado, e o que ficou de fora ou não foi testado.
 
 ## Compilar e testar
 
-Rust 1.97. No Linux, instale `libfontconfig1-dev` e `pkg-config`. Exporte antes, senão o `target` passa de 50 GB:
+Rust 1.97. No Linux, instale `libfontconfig1-dev` e `pkg-config`. Exporte antes, senão o `target` cresce várias vezes e enche o disco:
 
 ```bash
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
@@ -26,37 +26,40 @@ Durante o trabalho, rode só o pacote mexido (`cargo test -p <pacote> --locked`)
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked --exclude openskp --exclude sketchcraft-core -- -D warnings
 cargo test --workspace --locked --no-fail-fast --exclude leitor_dwg --exclude leitor_ifc
-cargo test -p leitor_dwg --locked     # se mexeu nele ou em dependência
-cargo test -p leitor_ifc --locked     # idem
-cargo check --locked --target wasm32-unknown-unknown -p web            # app do iPad
-cargo check --locked --target wasm32-unknown-unknown -p editor --no-default-features
-AXIORDOS_EXIGIR_GPU=1 cargo test --locked -p vista3d -p editor         # precisa de mesa-vulkan-drivers sem placa
+cargo test -p leitor_dwg --locked   # mexeu nele, em cad2d, modelo, objetos, quantitativos ou importador
+cargo test -p leitor_ifc --locked   # mexeu nele, em modelo, chapas, ifc, quantitativos ou importador
+rustup target add wasm32-unknown-unknown   # uma vez
+cargo check --locked --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web
+cargo check --locked --target wasm32-unknown-unknown -p editor --no-default-features   # como no iPad
+AXIORDOS_EXIGIR_GPU=1 cargo test --locked -p vista3d -p editor   # precisa de mesa-vulkan-drivers sem placa
 ```
 
-Sem `AXIORDOS_EXIGIR_GPU=1` os testes de GPU passam em silêncio quando não há placa. Mexeu no DXF: rode também a auditoria com ezdxf do `ci.yml`. Abrir o programa: `cargo run --release -p app`.
+Sem `AXIORDOS_EXIGIR_GPU=1` os testes de GPU passam em silêncio quando não há placa. Mexeu no DXF do `cad2d`: rode também a auditoria com ezdxf do `ci.yml` (ela não confere o DXF de corte, que é do `fabricacao`). Abrir o programa: `cargo run --release -p app`.
+
+Nunca apague, ignore ou afrouxe um teste para ele passar. Teste de tempo que falhou com a máquina ocupada: rode de novo sozinho antes de mexer no código.
 
 ## Onde fica cada coisa
 
 - `modelo` é a base e não depende de nenhum outro pacote nosso. `modelo` e `chapas` não leem disco nem abrem janela.
 - Telas em Slint ficam só no `app` (o programa) e no `instalador`. O `editor` não tem tela nem GPU. O `vista3d` desenha. O `web` é o app do iPad.
-- `chapas` gera caixas e furação; `fabricacao` gera lista, DXF, etiquetas e CNC; `arquivo` grava e abre o `.axarq`.
-- O comentário `//!` no topo do `lib.rs` de cada pacote explica o resto. Especificações por tema em `docs/especificacoes/`: leia a do tema antes de mexer.
-- `third_party/openskp` e `third_party/sketchcraft-core`: não edite o `src/`.
+- `chapas` gera caixas e furação; `fabricacao` gera lista, etiquetas, plano de corte, DXF de corte e trajetória da fresa (sem G-code); `cad2d` cuida da planta, das pranchas, do DXF de desenho e do PDF; `arquivo` grava e abre o `.axarq`.
+- O comentário `//!` no topo do `lib.rs` (no `app`, `main.rs`) explica o resto de cada pacote. Especificações por tema em `docs/especificacoes/` e `docs/`: leia a do tema antes de mexer.
+- `third_party/openskp`: nunca edite o `src/`. `third_party/sketchcraft-core`: só com a mudança registrada no `VENDORED.md`.
 
 ## Regras que já custaram defeito
 
-- **Formato do arquivo.** Campo novo opcional, que não é gravado quando ausente, não sobe versão. Qualquer outra mudança sobe `modelo::VERSAO_FORMATO`, ganha uma conversão em `crates/arquivo/src/conversao.rs` e um exemplo novo em `crates/arquivo/tests/dados/`. Exemplos antigos nunca são regravados: eles provam que o projeto antigo do cliente ainda abre.
-- **Motor.** Se a mesma receita passar a gerar chapa, ferragem ou usinagem diferente, sobe `chapas::VERSAO_MOTOR`, com a linha explicando no comentário da constante.
+- **Formato do arquivo.** Um programa antigo ignora campo que não conhece e o apaga ao salvar. Por isso, mudança que afete medida, chapa, ferragem, usinagem ou desenho sobe `modelo::VERSAO_FORMATO`, mesmo com campo opcional: a versão maior faz o programa antigo recusar o arquivo em vez de estragá-lo. Cada subida ganha a conversão em `crates/arquivo/src/conversao.rs` (projeto e diário) e um exemplo novo em `crates/arquivo/tests/dados/`. Só não sobe o campo opcional cuja perda não estraga o projeto (ex.: `Material::aparencia`), não gravado quando ausente. Na dúvida, sobe. Exemplos antigos nunca são regravados: eles provam que o projeto antigo do cliente ainda abre.
+- **Motor.** Mudança em `chapas` que possa alterar chapa, ferragem ou usinagem de uma receita, ou recurso novo que o motor gera, sobe `chapas::VERSAO_MOTOR`, com a linha explicando no comentário da constante.
 - Duas threads podem querer o mesmo número de versão: junte a `main` e confira antes de abrir o PR.
 - **Unidades.** Chapa e usinagem em `Medida` (micrômetros inteiros). Posição e malha em `f64`, milímetros, Z para cima.
 - **Ângulo.** `Transformacao::rotacao_z` recebe graus; `atan2` devolve radianos. Converta.
-- **Altura.** A posição de móvel e de objeto é relativa ao piso do nível do ambiente. Quem soma a cota é o `modelo` (`posicao_do_movel_na_obra`, `cota_do_ambiente`), nunca a tela.
+- **Altura.** A posição de móvel e de objeto é relativa ao piso do nível do ambiente. Quem soma a cota é o `modelo` (`posicao_na_obra`, `posicao_do_movel_na_obra`, `cota_do_ambiente`), nunca a tela.
 - **Problema visual se resolve no desenho.** Não mude a malha da cena: o corte 2D e a fita métrica medem nela.
 - Mudança só visual não pode alterar a saída de fabricação.
 
 ## Licenças e segurança
 
-- Aceitas: MIT, Apache-2.0, BSD, Zlib, ISC, Unlicense. MPL-2.0 caso a caso (aprovadas: acadrust e ifc-lite). GPL, LGPL e AGPL não entram, nem trecho copiado.
-- Não leia o código do OpenCADStudio nem do LibreDWG. A regra é sala limpa: só a especificação de comportamento.
-- O repositório é público. Arquivo de cliente (`.skp`, `.dwg`, `.ifc`), segredo e dado pessoal nunca entram no Git.
-- Biblioteca que exige crédito entra na tela Sobre e no instalador no mesmo PR.
+- Aceitas: MIT, Apache-2.0, BSD, Zlib, ISC, Unlicense, BSL-1.0, CC0 e Unicode-3.0. Em "A OR B", basta uma ser aceita. O Slint usa a licença royalty-free, com crédito obrigatório. MPL-2.0 caso a caso (aprovadas: acadrust e ifc-lite). GPL, LGPL e AGPL não entram, nem trecho copiado.
+- Não abra o código do OpenCADStudio nem do LibreDWG (GPL). A regra é sala limpa: leia só a especificação de comportamento, em `/mnt/project-files/openCADStudio-especificacao/`; se não achar, peça.
+- O repositório é público, e os PRs também. Arquivo de cliente (`.skp`, `.dwg`, `.ifc`), segredo e dado pessoal nunca entram no Git nem no texto do PR. O `.gitignore` só barra `.skp`: confira o `git status` antes do commit.
+- Dependência direta nova que vai no programa entregue entra na tela Sobre e nos créditos do instalador no mesmo PR.

@@ -1,6 +1,6 @@
 # Axiordos Arq (moveis-cad)
 
-Programa de projeto de móveis planejados e ambientes, em Rust: 3D, planta 2D, lista de corte, DXF e saída para CNC. O nome `moveis-cad` é provisório.
+Programa de projeto de móveis planejados e ambientes, em Rust: 3D, planta 2D, lista de corte e DXF para corte e CNC. O nome `moveis-cad` é provisório.
 
 ## Rodar
 
@@ -14,7 +14,7 @@ cargo run --release -p app
 
 - [CLAUDE.md](CLAUDE.md): regras do projeto, comandos de teste e armadilhas conhecidas.
 - [docs/especificacoes](docs/especificacoes): especificações por tema.
-- O comentário no topo do `lib.rs` de cada pasta em `crates/` diz o que o pacote faz.
+- O comentário no topo do `lib.rs` (no `app`, `main.rs`) de cada pasta em `crates/` diz o que o pacote faz.
 
 ## Licença
 

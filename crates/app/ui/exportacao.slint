@@ -540,7 +540,7 @@ export component TelaExportacao inherits Dialogo {
         color: Paleta.petroleo;
         wrap: word-wrap;
         overflow: elide;
-        max-height: 70px;
+        max-height: 88px;
     }
     HorizontalLayout {
         spacing: 10px;
@@ -609,74 +609,76 @@ export component TelaImportarMaquina inherits Dialogo {
         font-size: 13px;
         color: Paleta.texto-suave;
     }
-    if !root.recusado: Rectangle {
-        height: max(180px, root.altura-util - 210px);
-        border-width: 1px;
-        border-color: Paleta.borda;
-        background: Paleta.creme;
-        ScrollView {
-            horizontal-scrollbar-policy: always-off;
-            VerticalLayout {
-                padding: 12px;
-                padding-right: 20px;
-                spacing: 10px;
-                alignment: start;
-                if Exportacao.imp.alertas != "": Rectangle {
-                    background: Paleta.ambar-fundo;
-                    border-width: 1px;
-                    border-color: Paleta.ambar-borda;
-                    border-radius: 6px;
-                    VerticalLayout {
-                        padding: 10px;
-                        Text {
-                            text: Exportacao.imp.alertas;
-                            font-size: 13px;
-                            font-weight: 500;
-                            color: Paleta.ambar-texto;
-                            wrap: word-wrap;
+    if !root.recusado: VerticalLayout {
+        spacing: 12px;
+        Rectangle {
+            // O texto de baixo tem a altura que precisa (a troca lista o que muda no perfil); o resumo fica com o resto.
+            height: max(180px, root.altura-util - 174px - situacao.preferred-height);
+            border-width: 1px;
+            border-color: Paleta.borda;
+            background: Paleta.creme;
+            ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                    padding: 12px;
+                    padding-right: 20px;
+                    spacing: 10px;
+                    alignment: start;
+                    if Exportacao.imp.alertas != "": Rectangle {
+                        background: Paleta.ambar-fundo;
+                        border-width: 1px;
+                        border-color: Paleta.ambar-borda;
+                        border-radius: 6px;
+                        VerticalLayout {
+                            padding: 10px;
+                            Text {
+                                text: Exportacao.imp.alertas;
+                                font-size: 13px;
+                                font-weight: 500;
+                                color: Paleta.ambar-texto;
+                                wrap: word-wrap;
+                            }
                         }
                     }
-                }
-                TextoDoResumo { titulo: "Máquina"; texto: Exportacao.imp.identificacao; }
-                TextoDoResumo { titulo: "Mesa"; texto: Exportacao.imp.mesa; }
-                VerticalLayout {
-                    spacing: 2px;
-                    Text {
-                        text: "Ferramentas";
-                        font-size: 13px;
-                        font-weight: 600;
-                        color: Paleta.petroleo;
+                    TextoDoResumo { titulo: "Máquina"; texto: Exportacao.imp.identificacao; }
+                    TextoDoResumo { titulo: "Mesa"; texto: Exportacao.imp.mesa; }
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: "Ferramentas";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Paleta.petroleo;
+                        }
+                        for f in Exportacao.imp-ferramentas: HorizontalLayout {
+                            spacing: 8px;
+                            CelulaDaFerramenta { text: f.posicao; width: 44px; font-family: Paleta.mono; }
+                            CelulaDaFerramenta { text: f.nome; width: 230px; }
+                            CelulaDaFerramenta { text: f.tipo; width: 120px; }
+                            CelulaDaFerramenta { text: f.usos; width: 150px; }
+                            CelulaDaFerramenta { text: f.velocidade; horizontal-stretch: 1; min-width: 0px; }
+                        }
                     }
-                    for f in Exportacao.imp-ferramentas: HorizontalLayout {
-                        spacing: 8px;
-                        CelulaDaFerramenta { text: f.posicao; width: 44px; font-family: Paleta.mono; }
-                        CelulaDaFerramenta { text: f.nome; width: 230px; }
-                        CelulaDaFerramenta { text: f.tipo; width: 120px; }
-                        CelulaDaFerramenta { text: f.usos; width: 150px; }
-                        CelulaDaFerramenta { text: f.velocidade; horizontal-stretch: 1; min-width: 0px; }
-                    }
+                    if Exportacao.imp.observacoes != "": TextoDoResumo { titulo: "Observações"; texto: Exportacao.imp.observacoes; }
+                    TextoDoResumo { titulo: "Autoteste do arquivo"; texto: Exportacao.imp.autoteste; }
                 }
-                if Exportacao.imp.observacoes != "": TextoDoResumo { titulo: "Observações"; texto: Exportacao.imp.observacoes; }
-                TextoDoResumo { titulo: "Autoteste do arquivo"; texto: Exportacao.imp.autoteste; }
             }
         }
-    }
-    if !root.recusado: HorizontalLayout {
-        height: 36px;
-        Campo {
-            rotulo: "Nome do perfil";
-            largura-rotulo: 120px;
-            valor <=> Exportacao.imp-nome;
-            editado(t) => { Exportacao.importar-nome-mudou(t); }
+        HorizontalLayout {
+            height: 36px;
+            Campo {
+                rotulo: "Nome do perfil";
+                largura-rotulo: 120px;
+                valor <=> Exportacao.imp-nome;
+                editado(t) => { Exportacao.importar-nome-mudou(t); }
+            }
         }
-    }
-    if !root.recusado: Text {
-        text: Exportacao.imp-situacao;
-        height: 36px;
-        font-size: 13px;
-        color: Exportacao.imp-destino == 0 ? Paleta.texto-suave : Exportacao.imp-destino == 1 ? Paleta.ambar-texto : Paleta.erro-texto;
-        wrap: word-wrap;
-        overflow: elide;
+        situacao := Text {
+            text: Exportacao.imp-situacao;
+            font-size: 13px;
+            color: Exportacao.imp-destino == 0 ? Paleta.texto-suave : Exportacao.imp-destino == 1 ? Paleta.ambar-texto : Paleta.erro-texto;
+            wrap: word-wrap;
+        }
     }
     HorizontalLayout {
         spacing: 10px;

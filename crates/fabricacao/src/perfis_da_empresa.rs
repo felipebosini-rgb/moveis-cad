@@ -216,6 +216,10 @@ impl CatalogoDePerfis {
     /// nada: a única mudança no disco é a troca do arquivo pronto pelo nome definitivo, e o catálogo só
     /// muda depois dela. Uma falha em qualquer ponto deixa os dois como estavam. Um arquivo da pasta que
     /// não é deste perfil nunca é sobrescrito.
+    ///
+    /// Exceção: se uma gravação anterior falhou, o arquivo deste nome pode ser a única cópia de um perfil
+    /// que foi renomeado. Por isso, antes de trocar um arquivo que existe, os outros perfis da empresa que
+    /// o disco não tem são gravados. Se isso falhar, o arquivo não é trocado.
     pub fn incluir_e_gravar(
         &mut self,
         perfil: Perfil,
@@ -229,24 +233,80 @@ impl CatalogoDePerfis {
         // O arquivo que já foi deste nome é o dele, mesmo se a remoção não chegou ao disco: outro ao lado
         // faria o velho voltar na próxima abertura.
         let arquivo = match self.arquivos.get(&k) {
-            Some(ja_tem) => ja_tem.clone(),
+            Some(ja_tem) => {
+                let ja_tem = ja_tem.clone();
+                self.gravar_os_que_faltam(&k, pasta).map_err(disco)?;
+                novo.arquivos = self.arquivos.clone();
+                ja_tem
+            }
             None => Self::arquivo_livre(pasta, &perfil.identificacao.nome).map_err(disco)?,
         };
+        Self::gravar_arquivo(pasta, &arquivo, &perfil).map_err(disco)?;
+        novo.arquivos.insert(k, arquivo);
+        *self = novo;
+        Ok(perfil)
+    }
+
+    /// Escreve o perfil num temporário, força o disco e renomeia. Com erro, o arquivo que estava no lugar
+    /// continua lá.
+    fn gravar_arquivo(pasta: &Path, arquivo: &str, perfil: &Perfil) -> io::Result<()> {
         let temporario = pasta.join(format!("{arquivo}.tmp"));
         let escrever = || -> io::Result<()> {
             let mut f = fs::File::create(&temporario)?;
             f.write_all(perfil.para_json().as_bytes())?;
             f.sync_all()?;
             drop(f);
-            fs::rename(&temporario, pasta.join(&arquivo))
+            fs::rename(&temporario, pasta.join(arquivo))
         };
-        if let Err(e) = escrever() {
+        escrever().inspect_err(|_| {
             let _ = fs::remove_file(&temporario);
-            return Err(disco(e));
+        })
+    }
+
+    /// Grava os perfis da empresa, menos o da chave `fora`, que o disco não tem como estão aqui. Primeiro os
+    /// sem arquivo, que vão para um nome livre: o arquivo de outro pode ser a única cópia deles.
+    fn gravar_os_que_faltam(&mut self, fora: &str, pasta: &Path) -> io::Result<()> {
+        let (com_arquivo, sem_arquivo): (Vec<&Perfil>, Vec<&Perfil>) = self
+            .empresa
+            .iter()
+            .filter(|p| chave(&p.identificacao.nome) != fora)
+            .partition(|p| self.arquivos.contains_key(&chave(&p.identificacao.nome)));
+        let mut arquivos = self.arquivos.clone();
+        for perfil in sem_arquivo.into_iter().chain(com_arquivo) {
+            let nome = &perfil.identificacao.nome;
+            let arquivo = match arquivos.get(&chave(nome)) {
+                Some(a) => a.clone(),
+                None => match Self::arquivo_com_o_nome(pasta, nome)? {
+                    Some(a) => a,
+                    None => Self::arquivo_livre(pasta, nome)?,
+                },
+            };
+            if Self::ler_perfil(&pasta.join(&arquivo)).as_ref() != Ok(perfil) {
+                Self::gravar_arquivo(pasta, &arquivo, perfil)?;
+            }
+            arquivos.insert(chave(nome), arquivo);
         }
-        novo.arquivos.insert(k, arquivo);
-        *self = novo;
-        Ok(perfil)
+        self.arquivos = arquivos;
+        Ok(())
+    }
+
+    /// O arquivo da pasta que já guarda um perfil com este nome: uma gravação que falhou no meio pode ter
+    /// deixado um que o catálogo não conhece, e um segundo com o mesmo nome seria recusado ao reabrir.
+    fn arquivo_com_o_nome(pasta: &Path, nome: &str) -> io::Result<Option<String>> {
+        let mut achados: Vec<String> = Vec::new();
+        for entrada in fs::read_dir(pasta)? {
+            let Ok(arquivo) = entrada?.file_name().into_string() else {
+                continue;
+            };
+            if eh_json(&arquivo)
+                && Self::ler_perfil(&pasta.join(&arquivo))
+                    .is_ok_and(|p| chave(&p.identificacao.nome) == chave(nome))
+            {
+                achados.push(arquivo);
+            }
+        }
+        // Ao reabrir, vale o primeiro em ordem de nome.
+        Ok(achados.into_iter().min())
     }
 
     /// O primeiro `<nome saneado>.json`, `-2`, `-3`... que não existe na pasta, sem distinguir
@@ -403,7 +463,6 @@ impl CatalogoDePerfis {
                 }
                 n += 1;
             };
-            let temporario = pasta.join(format!("{arquivo}.tmp"));
             // Renomeado só na caixa ("Serraria" -> "serraria"): leva o arquivo antigo para o
             // nome novo antes de gravar. Em sistema que diferencia maiúsculas o antigo seria
             // outro arquivo e a versão velha reapareceria ao reabrir; em sistema que não
@@ -418,17 +477,7 @@ impl CatalogoDePerfis {
                     Err(e) => return Err(disco(e)),
                 }
             }
-            let escrever = || -> io::Result<()> {
-                let mut f = fs::File::create(&temporario)?;
-                f.write_all(perfil.para_json().as_bytes())?;
-                f.sync_all()?;
-                drop(f);
-                fs::rename(&temporario, pasta.join(&arquivo))
-            };
-            if let Err(e) = escrever() {
-                let _ = fs::remove_file(&temporario);
-                return Err(disco(e));
-            }
+            Self::gravar_arquivo(pasta, &arquivo, perfil).map_err(disco)?;
             novos.insert(chave(&perfil.identificacao.nome), arquivo);
         }
         // Compara sem caixa de propósito: onde o sistema não diferencia maiúsculas, `A.json` e
@@ -897,6 +946,103 @@ mod testes {
         let lido = CatalogoDePerfis::carregar_de(&pasta);
         assert_eq!(lido.empresa(), [p]);
         assert!(lido.problemas().is_empty());
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    /// Renomeia "Router" para `novo_nome` com o disco falhando: o perfil fica só na memória, e o conteúdo
+    /// dele, só no arquivo do nome antigo.
+    fn router_renomeado_sem_disco(pasta: &Path, novo_nome: &str) -> (CatalogoDePerfis, Perfil) {
+        let mut c = CatalogoDePerfis::carregar_de(pasta);
+        let mut p = perfis_de_fabrica().remove(0);
+        p.identificacao.nome = "Router".to_owned();
+        p.medidas.casas_decimais = 3;
+        c.salvar(p.clone()).expect("cria");
+        c.gravar_em(pasta).expect("grava");
+        let no_lugar = pasta.join(format!("{novo_nome}.json.tmp"));
+        fs::create_dir(&no_lugar).expect("no lugar do temporário");
+        p.identificacao.nome = novo_nome.to_owned();
+        c.substituir("Router", p.clone()).expect("renomeia");
+        assert!(c.gravar_em(pasta).is_err());
+        fs::remove_dir(&no_lugar).expect("o disco volta");
+        (c, p)
+    }
+
+    #[test]
+    fn renomeado_que_nao_chegou_ao_disco_sobrevive_a_quem_entra_com_o_nome_antigo() {
+        let pasta = pasta_de_teste("incluir-renomeado");
+        let (mut c, velha) = router_renomeado_sem_disco(&pasta, "Router velha");
+        let mut nova = perfis_de_fabrica().remove(0);
+        nova.identificacao.nome = "Router".to_owned();
+        nova.medidas.casas_decimais = 0;
+        c.incluir_e_gravar(nova.clone(), &pasta).expect("grava");
+        let mut lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(lido.empresa(), [nova, velha]);
+        assert!(lido.problemas().is_empty(), "{:?}", lido.problemas());
+        assert_eq!(lido, c);
+        // Gravar tudo depois não deixa sobra nem perde ninguém.
+        c.gravar_em(&pasta).expect("regrava");
+        lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(lido, c);
+        assert_eq!(fs::read_dir(&pasta).expect("lê").count(), 2);
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn se_o_renomeado_ainda_nao_pode_ser_gravado_o_arquivo_antigo_fica() {
+        let pasta = pasta_de_teste("incluir-renomeado-falha");
+        let (mut c, _) = router_renomeado_sem_disco(&pasta, "Router velha");
+        let antes = c.clone();
+        let arquivo = fs::read_to_string(pasta.join("Router.json")).expect("lê");
+        fs::create_dir(pasta.join("Router velha.json.tmp")).expect("falha de novo");
+        let mut nova = perfis_de_fabrica().remove(0);
+        nova.identificacao.nome = "Router".to_owned();
+        assert!(matches!(
+            c.incluir_e_gravar(nova, &pasta),
+            Err(ErroCatalogo::Disco(_))
+        ));
+        assert_eq!(c, antes);
+        assert_eq!(
+            fs::read_to_string(pasta.join("Router.json")).expect("lê"),
+            arquivo
+        );
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn renomeado_para_um_nome_removido_que_ficou_no_disco_tambem_sobrevive() {
+        let pasta = pasta_de_teste("incluir-renomeado-removido");
+        let mut c = CatalogoDePerfis::novo();
+        let mut p = perfis_de_fabrica().remove(0);
+        for nome in ["Router", "Serra"] {
+            p.identificacao.nome = nome.to_owned();
+            p.medidas.casas_decimais = if nome == "Router" { 3 } else { 1 };
+            c.incluir_e_gravar(p.clone(), &pasta).expect("grava");
+        }
+        // "Serra" sai e "Router" passa a se chamar "Serra", mas nada disso chega ao disco.
+        c.remover("Serra").expect("remove");
+        let mut router = c.buscar("Router").expect("existe").clone();
+        router.identificacao.nome = "Serra".to_owned();
+        c.substituir("Router", router.clone()).expect("renomeia");
+        p.identificacao.nome = "Router".to_owned();
+        c.incluir_e_gravar(p.clone(), &pasta).expect("grava");
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(lido.empresa(), [p, router]);
+        assert!(lido.problemas().is_empty(), "{:?}", lido.problemas());
+        let _ = fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn renomeado_que_ja_estava_no_disco_nao_ganha_um_segundo_arquivo() {
+        let pasta = pasta_de_teste("incluir-renomeado-parcial");
+        let (mut c, velha) = router_renomeado_sem_disco(&pasta, "Router velha");
+        // A gravação falhou depois deste arquivo: o catálogo não sabe que ele existe.
+        fs::write(pasta.join("Router velha.json"), velha.para_json()).expect("grava");
+        let mut nova = perfis_de_fabrica().remove(0);
+        nova.identificacao.nome = "Router".to_owned();
+        c.incluir_e_gravar(nova.clone(), &pasta).expect("grava");
+        let lido = CatalogoDePerfis::carregar_de(&pasta);
+        assert_eq!(lido.empresa(), [nova, velha]);
+        assert!(lido.problemas().is_empty(), "{:?}", lido.problemas());
         let _ = fs::remove_dir_all(&pasta);
     }
 }

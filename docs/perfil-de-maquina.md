@@ -173,7 +173,9 @@ e os outros dela aparecem mesmo com `chapas` desligado.
 Importar um `.axmaq` pela tela cria um perfil da empresa a partir do "Fornecedor padrão", já com tudo isso
 ligado: arranjo livre sem diâmetro fixo (vale a fresa de contorno do cadastro), usinagem antes da fita, rasgo
 com fresa. Com o nome de um perfil da empresa que já existe, a tela pergunta se troca só a máquina dele: os
-mesmos ajustes são ligados, a ficha é trocada e o resto fica como estava. Máquina sem fresa de contorno é recusada.
+mesmos ajustes são ligados, a ficha é trocada e o resto fica como estava. Esses ajustes podem mudar o plano de
+corte (de serra para arranjo com fresa) e os DXF por peça. A tela lista antes o que muda naquele perfil e repete a
+lista no resultado. Para manter o perfil como está, importe com outro nome. Máquina sem fresa de contorno é recusada.
 
 ## Corte (`maquina.corte`)
 

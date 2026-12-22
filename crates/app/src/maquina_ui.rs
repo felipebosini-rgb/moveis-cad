@@ -15,7 +15,7 @@ use fabricacao::arquivo_de_maquina::{TAMANHO_MAXIMO, ler_arquivo_de_maquina};
 use fabricacao::maquina::{ConfigMaquina, Ferramenta, TipoFerramenta, UsoDaFresa};
 use fabricacao::maquina_no_perfil::{
     DestinoDaImportacao, arquivo_da_maquina, conferir_maquina, destino_da_importacao,
-    perfil_da_maquina, trocar_a_maquina,
+    mudancas_da_troca, perfil_da_maquina, trocar_a_maquina,
 };
 use fabricacao::{ArquivoDeMaquina, Perfil, sanear_nome};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -137,6 +137,31 @@ fn resumo_do_arquivo(a: &ArquivoDeMaquina) -> ResumoDaMaquina {
     }
 }
 
+/// O que a pessoa lê antes de trocar a máquina de um perfil que já existe.
+fn texto_antes_da_troca(mudancas: &[String]) -> String {
+    let mut texto = "Já existe um perfil da empresa com este nome. ".to_owned();
+    if mudancas.is_empty() {
+        texto.push_str("Só a máquina dele muda: o resto fica como está.");
+    } else {
+        texto.push_str("Trocar a máquina dele também muda:");
+        for m in mudancas {
+            texto.push_str(&format!("\n•  {m}"));
+        }
+        texto.push_str("\nO resto fica como está.");
+    }
+    texto.push_str(" Para manter o perfil atual intacto, escreva outro nome acima.");
+    texto
+}
+
+/// A mesma lista, no resultado.
+fn texto_depois_da_troca(mudancas: &[String]) -> String {
+    if mudancas.is_empty() {
+        "O resto do perfil ficou como estava.".to_owned()
+    } else {
+        format!("Além dela, isto mudou no perfil: {}.", mudancas.join(". "))
+    }
+}
+
 /// Lê o arquivo até o limite do pacote e um byte a mais: o bastante para ele dizer "grande demais" sem
 /// carregar um arquivo gigante escolhido por engano.
 fn ler_limitado(caminho: &Path) -> Result<Vec<u8>, String> {
@@ -190,12 +215,29 @@ impl TelaDeExportacao {
                 "Cria um perfil da empresa a partir do \"Fornecedor padrão\", já ligado para CNC."
                     .to_owned(),
             ),
-            Ok(DestinoDaImportacao::TrocaDeMaquina) => (
-                1,
-                "Já existe um perfil da empresa com este nome. Dá para trocar só a máquina dele (e ligar o que a CNC precisa); o resto do perfil fica como está. Ou escreva outro nome.".to_owned(),
-            ),
+            Ok(DestinoDaImportacao::TrocaDeMaquina) => match self.mudancas_com_a_troca(nome) {
+                Ok(mudancas) => (1, texto_antes_da_troca(&mudancas)),
+                Err(e) => (
+                    2,
+                    format!("Não dá para trocar a máquina deste perfil: {e}. Escreva outro nome."),
+                ),
+            },
             Err(e) => (2, format!("Não dá para importar com este nome: {e}.")),
         }
+    }
+
+    /// O que muda no perfil da empresa `nome`, além da máquina, se ele receber a do arquivo à espera.
+    fn mudancas_com_a_troca(&self, nome: &str) -> Result<Vec<String>, String> {
+        let arquivo = self
+            .importacao
+            .as_ref()
+            .ok_or_else(|| "escolha o arquivo da máquina de novo".to_owned())?;
+        let depois = trocar_a_maquina(arquivo, &self.catalogo, nome).map_err(|e| e.to_string())?;
+        Ok(self
+            .catalogo
+            .buscar(nome)
+            .map(|antes| mudancas_da_troca(antes, &depois))
+            .unwrap_or_default())
     }
 
     /// Aceita a importação: monta o perfil, grava e o escolhe. `trocar` é o que a pessoa viu no botão: um
@@ -212,6 +254,12 @@ impl TelaDeExportacao {
             perfil_da_maquina
         };
         let perfil = montar(arquivo, &self.catalogo, nome).map_err(|e| e.to_string())?;
+        // Antes de gravar: depois, o perfil de antes não existe mais.
+        let mudancas = if trocar {
+            self.mudancas_com_a_troca(nome)?
+        } else {
+            Vec::new()
+        };
         let (perfil, aviso) = match &self.pasta {
             Some(pasta) => (
                 self.catalogo
@@ -231,7 +279,8 @@ impl TelaDeExportacao {
         self.usar(perfil)?;
         self.resultado = if trocar {
             format!(
-                "Máquina do perfil \"{nome}\" trocada. Use \"Verificar\" para conferir o projeto.{aviso}"
+                "Máquina do perfil \"{nome}\" trocada. {} Use \"Verificar\" para conferir o projeto.{aviso}",
+                texto_depois_da_troca(&mudancas)
             )
         } else {
             format!(
@@ -241,12 +290,28 @@ impl TelaDeExportacao {
         Ok(())
     }
 
-    /// Grava a máquina do perfil escolhido num arquivo. O texto é conferido antes: com erro, o arquivo que
-    /// estava no lugar continua lá.
-    pub fn salvar_maquina(&self, caminho: &Path) -> Result<PathBuf, String> {
-        let texto = arquivo_da_maquina(self.perfil()).map_err(|e| e.to_string())?;
+    /// A máquina do perfil escolhido agora, pronta para gravar. O texto é conferido aqui, antes de escolher
+    /// o arquivo.
+    pub fn maquina_para_salvar(&self) -> Result<MaquinaParaSalvar, String> {
+        Ok(MaquinaParaSalvar {
+            nome: self.nome_da_maquina(),
+            texto: arquivo_da_maquina(self.perfil()).map_err(|e| e.to_string())?,
+        })
+    }
+}
+
+/// A máquina e o nome dela, fixados juntos antes do diálogo do sistema: quem trocar de perfil com ele
+/// aberto não troca o que vai para o arquivo.
+pub struct MaquinaParaSalvar {
+    nome: String,
+    texto: String,
+}
+
+impl MaquinaParaSalvar {
+    /// Grava no arquivo escolhido. Com erro, o arquivo que estava no lugar continua lá.
+    pub fn gravar(&self, caminho: &Path) -> Result<PathBuf, String> {
         let caminho = com_extensao(caminho.to_path_buf());
-        crate::tabelas_disco::gravar_atomico(&caminho, texto.as_bytes())
+        crate::tabelas_disco::gravar_atomico(&caminho, self.texto.as_bytes())
             .map_err(|e| format!("não deu para gravar «{}»: {e}", caminho.display()))?;
         Ok(caminho)
     }
@@ -307,7 +372,11 @@ fn aceitar_importacao(app: &Janela, t: &mut TelaDeExportacao, nome: &str, trocar
             carregar_edicao(app, t, None);
         }
         // A janela continua aberta, para tentar de novo ou desistir.
-        Err(motivo) => g.set_imp_situacao(format!("Não foi importada: {motivo}").into()),
+        Err(motivo) => {
+            let (destino, situacao) = t.destino_do_nome(nome);
+            g.set_imp_destino(destino);
+            g.set_imp_situacao(format!("Não foi importada: {motivo}.\n{situacao}").into());
+        }
     }
 }
 
@@ -408,16 +477,19 @@ pub fn ligar(ctx: &Ctx, tela: &Compartilhada) {
     {
         let (ctx, tela) = (ctx.clone(), tela.clone());
         g.on_salvar_maquina(move || {
-            let nome = match tela.try_borrow() {
-                Ok(t) => t.as_ref().map(TelaDeExportacao::nome_da_maquina),
-                Err(_) => None,
-            };
-            let Some(nome) = nome else { return };
+            // O nome e o conteúdo saem do mesmo perfil, antes do diálogo.
+            let mut pronta = None;
+            agir(&ctx, &tela, |_, t, _| match t.maquina_para_salvar() {
+                Ok(m) => pronta = Some(m),
+                Err(motivo) => t.resultado = format!("A máquina não foi salva: {motivo}."),
+            });
+            let Some(maquina) = pronta else { return };
             let tela = tela.clone();
-            com_dialogo(&ctx, escolher_destino_da_maquina(nome), move |ctx, c| {
+            let escolha = escolher_destino_da_maquina(maquina.nome.clone());
+            com_dialogo(&ctx, escolha, move |ctx, c| {
                 // Na linha do resultado, que está sempre à vista (a mensagem do editor rola com ele).
                 agir(ctx, &tela, |_, t, _| {
-                    t.resultado = match t.salvar_maquina(&c) {
+                    t.resultado = match maquina.gravar(&c) {
                         Ok(onde) => format!("Máquina salva em {}.", onde.display()),
                         Err(motivo) => format!("A máquina não foi salva: {motivo}."),
                     };
@@ -612,6 +684,52 @@ mod testes {
     }
 
     #[test]
+    fn a_troca_diz_antes_e_depois_o_que_muda_no_perfil() {
+        let raiz = pasta_temp("mudancas");
+        let caminho = arquivo_com(&raiz, |_| {});
+        let mut t = tela(&raiz);
+        t.escolher(2).expect("o Fornecedor padrão");
+        t.duplicar("Serraria").expect("duplica");
+        t.abrir_maquina(&caminho).expect("lê");
+        let plano = "O plano de corte passa de serra para arranjo com fresa de 6 mm";
+        let (destino, antes) = t.destino_do_nome("Serraria");
+        assert_eq!(destino, 1);
+        assert!(antes.contains(plano) && antes.contains("G-code"), "{antes}");
+        assert!(!antes.contains("rasgo"), "só o que muda: {antes}");
+        assert!(antes.contains("escreva outro nome"), "{antes}");
+        t.aceitar_maquina("Serraria", true).expect("troca");
+        assert!(t.resultado.contains(plano), "{}", t.resultado);
+        assert!(t.resultado.contains("G-code"), "{}", t.resultado);
+        // De novo no mesmo perfil: agora só a máquina muda, e a tela diz isso.
+        t.abrir_maquina(&caminho).expect("lê");
+        let (destino, antes) = t.destino_do_nome("Serraria");
+        assert_eq!(destino, 1);
+        assert!(antes.contains("o resto fica como está"), "{antes}");
+        assert!(!antes.contains("também muda"), "{antes}");
+        assert!(antes.contains("escreva outro nome"), "{antes}");
+        t.aceitar_maquina("Serraria", true).expect("troca");
+        assert!(t.resultado.contains("ficou como estava"), "{}", t.resultado);
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn trocar_de_perfil_com_o_dialogo_aberto_nao_troca_a_maquina_salva() {
+        let raiz = pasta_temp("fixa");
+        let caminho = arquivo_com(&raiz, |j| j["nome"] = "Router nova".into());
+        let mut t = tela(&raiz);
+        t.abrir_maquina(&caminho).expect("lê");
+        t.aceitar_maquina("Router", false).expect("importa");
+        let maquina = t.maquina_para_salvar().expect("pronta");
+        t.escolher(3).expect("o de exemplo");
+        assert_eq!(maquina.nome, "Router nova");
+        let salvo = maquina.gravar(&raiz.join("salva")).expect("grava");
+        let lido = t.abrir_maquina(&salvo).expect("lê");
+        assert_eq!(lido.nome, "Router nova");
+        assert!(!lido.maquina.de_exemplo);
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
     fn falha_ao_gravar_nao_muda_perfil_catalogo_nem_disco() {
         let raiz = pasta_temp("falha");
         let caminho = arquivo_com(&raiz, |_| {});
@@ -693,10 +811,13 @@ mod testes {
     fn salvar_a_maquina_do_exemplo_e_importar_de_volta_nao_grava_gcode() {
         let raiz = pasta_temp("salvar");
         let mut t = tela(&raiz);
-        assert!(t.salvar_maquina(&raiz.join("x")).is_err(), "sem máquina");
+        assert!(t.maquina_para_salvar().is_err(), "sem máquina");
         t.escolher(3).expect("o de exemplo");
         assert!(linha_da_maquina(t.perfil()).0.contains("EXEMPLO"));
-        let caminho = t.salvar_maquina(&raiz.join("modelo")).expect("salva");
+        let caminho = t
+            .maquina_para_salvar()
+            .and_then(|m| m.gravar(&raiz.join("modelo")))
+            .expect("salva");
         assert_eq!(caminho, raiz.join("modelo.axmaq"));
         let nome = t.abrir_maquina(&caminho).expect("lê").nome.clone();
         t.aceitar_maquina(&nome, false).expect("importa");

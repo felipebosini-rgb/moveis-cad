@@ -11,7 +11,8 @@
 //!   arquivo e o que a CNC precisa ligado (arranjo livre, usinagem antes da fita, rasgo com fresa,
 //!   face principal e G-code);
 //! - nome de um perfil da empresa: **troca só a máquina** dele, se a pessoa aceitar. Os mesmos ajustes são
-//!   ligados e a ficha é trocada; o resto do perfil fica como estava;
+//!   ligados e a ficha é trocada; o resto do perfil fica como estava. Como esses ajustes mudam o que sai do
+//!   perfil, a tela mostra antes a lista de [`mudancas_da_troca`];
 //! - nome de um perfil de fábrica: recusado, a pessoa escolhe outro.
 //!
 //! A marca de exemplo ([`ConfigMaquina::de_exemplo`](crate::maquina::ConfigMaquina)) está dentro do cadastro:
@@ -20,7 +21,12 @@
 use std::fmt;
 
 use crate::arquivo_de_maquina::{ArquivoDeMaquina, ErroDoArquivo, ler_arquivo_de_maquina};
-use crate::perfil::{ErroPerfil, FichaDaMaquina, NOME_DO_FORNECEDOR_PADRAO, Perfil};
+use modelo::{Face, Medida};
+
+use crate::perfil::{
+    ErroPerfil, FerramentaRasgo, FichaDaMaquina, MomentoDaUsinagem, NOME_DO_FORNECEDOR_PADRAO,
+    Perfil,
+};
 use crate::perfis_da_empresa::CatalogoDePerfis;
 
 /// O que acontece ao importar com um nome de perfil.
@@ -146,6 +152,65 @@ pub fn trocar_a_maquina(
         .cloned()
         .ok_or_else(|| ErroDaImportacao::SemPerfil(nome.trim().to_owned()))?;
     com_a_maquina(perfil, arquivo)
+}
+
+/// O que muda no que sai do perfil, além da máquina, entre `antes` e `depois` da troca: uma frase por
+/// mudança, sem ponto final. Vazia = só a máquina e a ficha mudam. É calculada dos dois perfis: o que já
+/// estava como a CNC precisa não aparece.
+///
+/// Ficam de fora o tipo do perfil, que não muda nenhuma saída, e o diâmetro fixo da fresa que era igual ao
+/// da fresa nova.
+pub fn mudancas_da_troca(antes: &Perfil, depois: &Perfil) -> Vec<String> {
+    let mm = |m: Medida| format!("{} mm", m.mm()).replace('.', ",");
+    let mut mudancas = Vec::new();
+    let fresa = depois.fresa_do_nesting();
+    match (antes.plano.nesting, depois.plano.nesting, fresa) {
+        (None, Some(_), Some(d)) => mudancas.push(format!(
+            "O plano de corte passa de serra para arranjo com fresa de {}",
+            mm(d)
+        )),
+        (Some(_), Some(_), Some(d)) => {
+            if let Some(era) = antes.fresa_do_nesting()
+                && era != d
+            {
+                mudancas.push(format!(
+                    "A fresa do plano de corte passa de {} para {}",
+                    mm(era),
+                    mm(d)
+                ));
+            }
+        }
+        _ => {}
+    }
+    let dxf = depois.identificacao.saidas.dxf;
+    if antes.usinagem.momento == MomentoDaUsinagem::DepoisDaFita
+        && depois.usinagem.momento == MomentoDaUsinagem::AntesDaFita
+    {
+        mudancas.push(format!(
+            "A furação passa a ser antes da fita{}",
+            if dxf { ": os DXF por peça mudam" } else { "" }
+        ));
+    }
+    if antes.usinagem.rasgo == FerramentaRasgo::Serra
+        && depois.usinagem.rasgo == FerramentaRasgo::Fresa
+    {
+        mudancas.push(format!(
+            "O rasgo passa de serra para fresa{}",
+            if dxf {
+                ", também nos DXF por peça"
+            } else {
+                ""
+            }
+        ));
+    }
+    let principal = |p: &Perfil| p.usinagem.faces_usinadas.contains(&Face::Principal);
+    if !principal(antes) && principal(depois) {
+        mudancas.push("A face principal das peças passa a ser usinada".to_owned());
+    }
+    if !antes.identificacao.saidas.gcode && depois.identificacao.saidas.gcode {
+        mudancas.push("A saída de G-code passa a ficar ligada".to_owned());
+    }
+    mudancas
 }
 
 fn com_a_maquina(

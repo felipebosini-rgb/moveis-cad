@@ -11,7 +11,7 @@ use comum::{mm, projeto_com_ferragem, projeto_de_pecas_com_usinagens};
 use fabricacao::maquina::{ConfigMaquina, UsoDaFresa};
 use fabricacao::maquina_no_perfil::{
     DestinoDaImportacao, ErroAoSalvar, ErroDaImportacao, arquivo_da_maquina, conferir_maquina,
-    destino_da_importacao, perfil_da_maquina, trocar_a_maquina,
+    destino_da_importacao, mudancas_da_troca, perfil_da_maquina, trocar_a_maquina,
 };
 use fabricacao::perfil::{FerramentaRasgo, MomentoDaUsinagem, NOME_DO_EXEMPLO_DE_CNC, TipoPerfil};
 use fabricacao::perfis_da_empresa::CatalogoDePerfis;
@@ -219,6 +219,14 @@ fn ferragem_nao_conferida_segura_o_gcode_e_deixa_sair_lista_e_orcamento() {
         "{texto}"
     );
     assert!(!texto.contains("parada de emergência"), "{texto}");
+    // A linha das saídas bloqueadas cita o G-code pelo nome.
+    let bloqueadas = texto
+        .lines()
+        .find_map(|l| l.strip_prefix("Saídas bloqueadas: "))
+        .expect("a linha das saídas bloqueadas");
+    let nomes: Vec<&str> = bloqueadas.split(", ").collect();
+    assert!(nomes.contains(&"G-code"), "{bloqueadas}");
+    assert!(!nomes.contains(&"lista"), "{bloqueadas}");
     // Só com o G-code ligado, não sobra nada para sair.
     let mut so_gcode = importado();
     let s = &mut so_gcode.identificacao.saidas;
@@ -601,6 +609,117 @@ fn trocar_a_maquina_preserva_o_resto_do_perfil() {
     esperado.maquina = ligado.maquina;
     esperado.ficha_da_maquina = ligado.ficha_da_maquina;
     assert_eq!(depois, esperado);
+}
+
+/// Troca a máquina de `antes` pela genérica (contorno de 6 mm) e devolve o perfil e a lista do que muda.
+fn trocado(mut antes: Perfil) -> (Perfil, Vec<String>) {
+    antes.identificacao.nome = "Serraria".into();
+    let mut c = CatalogoDePerfis::novo();
+    let antes = c.salvar(antes).expect("o perfil de antes é válido");
+    let depois = trocar_a_maquina(&generica(), &c, "Serraria").expect("troca");
+    let mudancas = mudancas_da_troca(&antes, &depois);
+    // Desfeito o que a lista diz (e a máquina, a ficha e o tipo), sobra o perfil de antes: um ajuste novo
+    // da CNC que a lista não conte cai aqui.
+    let mut desfeito = depois.clone();
+    desfeito.maquina = antes.maquina.clone();
+    desfeito.ficha_da_maquina = antes.ficha_da_maquina.clone();
+    desfeito.identificacao.tipo = antes.identificacao.tipo;
+    let citada = |trecho: &str| mudancas.iter().any(|m| m.contains(trecho));
+    if citada("plano de corte") || antes.fresa_do_nesting() == depois.fresa_do_nesting() {
+        desfeito.plano.nesting = antes.plano.nesting;
+    }
+    if citada("antes da fita") {
+        desfeito.usinagem.momento = antes.usinagem.momento;
+    }
+    if citada("rasgo") {
+        desfeito.usinagem.rasgo = antes.usinagem.rasgo;
+    }
+    if citada("face principal") {
+        desfeito.usinagem.faces_usinadas = antes.usinagem.faces_usinadas.clone();
+    }
+    if citada("G-code") {
+        desfeito.identificacao.saidas.gcode = antes.identificacao.saidas.gcode;
+    }
+    assert_eq!(
+        desfeito, antes,
+        "mudou algo que a lista não diz: {mudancas:?}"
+    );
+    (depois, mudancas)
+}
+
+#[test]
+fn a_lista_da_troca_diz_tudo_o_que_muda_num_perfil_de_serra() {
+    let mut p = perfis_de_fabrica().remove(2);
+    p.identificacao.saidas.dxf = true;
+    p.usinagem.momento = MomentoDaUsinagem::DepoisDaFita;
+    p.usinagem.rasgo = FerramentaRasgo::Serra;
+    p.usinagem.faces_usinadas = vec![Face::Verso];
+    assert_eq!(
+        trocado(p.clone()).1,
+        [
+            "O plano de corte passa de serra para arranjo com fresa de 6 mm",
+            "A furação passa a ser antes da fita: os DXF por peça mudam",
+            "O rasgo passa de serra para fresa, também nos DXF por peça",
+            "A face principal das peças passa a ser usinada",
+            "A saída de G-code passa a ficar ligada",
+        ]
+    );
+    // Sem a saída de DXF por peça, a lista não fala dela.
+    p.identificacao.saidas.dxf = false;
+    let mudancas = trocado(p).1;
+    assert_eq!(mudancas.len(), 5);
+    assert!(mudancas.iter().all(|m| !m.contains("DXF")), "{mudancas:?}");
+}
+
+#[test]
+fn a_lista_da_troca_so_diz_o_que_muda_naquele_perfil() {
+    // Cópia do "Fornecedor padrão": já é antes da fita, com fresa e na face principal.
+    assert_eq!(
+        trocado(perfis_de_fabrica().remove(2)).1,
+        [
+            "O plano de corte passa de serra para arranjo com fresa de 6 mm",
+            "A saída de G-code passa a ficar ligada",
+        ]
+    );
+    // Já importado antes: nada muda além da máquina.
+    assert!(trocado(importado()).1.is_empty());
+    // O diâmetro fixo igual ao da fresa nova sai do cadastro sem mudar o plano.
+    let mut fixo = importado();
+    fixo.plano
+        .nesting
+        .as_mut()
+        .expect("arranjo")
+        .diametro_da_fresa = Some(mm(6.0));
+    assert!(trocado(fixo.clone()).1.is_empty());
+    // Diferente, muda o espaço entre as peças. A máquina de antes não tinha cadastro.
+    fixo.maquina = None;
+    fixo.ficha_da_maquina = None;
+    fixo.identificacao.saidas.gcode = false;
+    fixo.plano
+        .nesting
+        .as_mut()
+        .expect("arranjo")
+        .diametro_da_fresa = Some(mm(9.5));
+    let (depois, mudancas) = trocado(fixo);
+    assert_eq!(
+        mudancas,
+        [
+            "A fresa do plano de corte passa de 9,5 mm para 6 mm",
+            "A saída de G-code passa a ficar ligada",
+        ]
+    );
+    assert_eq!(depois.fresa_do_nesting(), Some(mm(6.0)));
+    // A fresa de contorno da máquina velha também conta.
+    let mut velha = importado();
+    for f in &mut maquina(&mut velha).ferramentas {
+        if f.usos == [UsoDaFresa::Contorno] {
+            f.diametro = mm(10.0);
+        }
+    }
+    assert_eq!(
+        trocado(velha).1,
+        ["A fresa do plano de corte passa de 10 mm para 6 mm"]
+    );
 }
 
 #[test]

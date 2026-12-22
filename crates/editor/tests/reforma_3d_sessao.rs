@@ -114,3 +114,19 @@ fn lugar_de_posicionar_nao_depende_do_item_mostrar_a_demolir() {
     );
     assert_eq!(desligado.min, ligado.min);
 }
+
+/// MEN-C: sem nada a demolir, inserir e importar não remontam a cena: o lugar de posicionar é a própria
+/// cena da obra, já montada (a cache). Antes, cada inserção montava a cena inteira de novo, mesmo sem o
+/// que demolir (481 ms contra 17 ms com a cena pronta, num projeto de 804 paredes).
+#[test]
+fn sem_nada_a_demolir_o_lugar_de_posicionar_reaproveita_a_cena_da_obra() {
+    let projeto = editor::exemplo::projeto_de_exemplo_com_obra();
+    let mut sessao = Sessao::com_projeto(projeto);
+    assert!(!sessao.tem_a_demolir(), "o exemplo não tem o que demolir");
+    let da_obra = sessao.cena_da_obra();
+    let para_posicionar = sessao.cena_para_posicionar();
+    assert!(
+        std::sync::Arc::ptr_eq(&da_obra, &para_posicionar),
+        "sem nada a demolir, a cena para posicionar é a da obra, sem remontar"
+    );
+}

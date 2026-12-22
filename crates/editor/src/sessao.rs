@@ -1489,7 +1489,7 @@ impl Sessao {
     /// Com a edição do móvel aberta é a cena **isolada** daquele móvel
     /// ([`CenaVista::so_do_movel`]): a vista 3D, o clique, a caixa de seleção, o enquadramento, a
     /// imagem e o render mostram só ele. Quem precisa do projeto inteiro (lugar de inserir uma
-    /// peça nova, por exemplo) usa [`cena_da_obra`](Self::cena_da_obra). Exportação para
+    /// peça nova, por exemplo) usa [`cena_para_posicionar`](Self::cena_para_posicionar). Exportação para
     /// fabricação e o arquivo nunca usam cena: saem do modelo.
     pub fn cena(&mut self) -> Arc<CenaVista> {
         if self.cena.is_none() {
@@ -1591,9 +1591,11 @@ impl Sessao {
 
     /// A cena para achar o lugar livre (inserir móvel ao lado da obra, importar): a obra inteira, com
     /// o que será demolido sempre dentro. Assim a posição não depende do item "Mostrar o que será
-    /// demolido" (MEN-3). Não fica em cache: é usada só ao inserir ou importar.
+    /// demolido" (MEN-3). Sem nada a demolir, é a própria cena da obra, já na cache (MEN-C). Com algo a
+    /// demolir e o item desligado, monta de novo a cena com o que será demolido (sem cache): é usada só
+    /// ao inserir ou importar.
     pub fn cena_para_posicionar(&mut self) -> Arc<CenaVista> {
-        if self.mostrar_a_demolir {
+        if self.mostrar_a_demolir || !self.tem_a_demolir() {
             return self.cena_da_obra();
         }
         Arc::new(self.montar_cena_da_obra(true))

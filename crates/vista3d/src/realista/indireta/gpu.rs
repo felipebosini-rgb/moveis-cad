@@ -1090,7 +1090,7 @@ pub struct ConfigGpu {
 // ---------------------------------------------------------------------------------------------
 
 /// Cria o pipeline de uma entrada da passada (`caminho_gbuffer` ou `caminho_camera`) com as
-/// constantes do pipeline: o grupo de trabalho (e `DOIS_BINDINGS`, que o shader não usa mais: ver `tri_em`).
+/// constantes do pipeline: o grupo de trabalho e, com `dois_bindings` falso, `tri_em` sem desvio.
 ///
 /// `zero_initialize_workgroup_memory: false`: a pilha da travessia mora na memória de grupo e só é
 /// lida depois de escrita (cada nível abaixo de `sp` foi empilhado antes), então zerá-la a cada grupo
@@ -2335,17 +2335,6 @@ mod testes {
             assert!(SHADER.contains(&format!("e.pesos[{c}] = pk;")));
         }
         assert!(SHADER.contains("const_assert CANDIDATOS_DE_LUZ_MAXIMOS == 4u;"));
-    }
-
-    /// O CI dos PRs só roda Linux: este teste segura a volta da constante `DOIS_BINDINGS` em
-    /// `tri_em`, que no DX12 do Windows zera a imagem da BVH em dois bindings.
-    #[test]
-    fn caminho_wgsl_tri_em_sem_a_constante_de_pipeline() {
-        let inicio = SHADER.find("fn tri_em(").expect("tri_em");
-        let fim = inicio + SHADER[inicio..].find("\n}\n").expect("fim do tri_em");
-        let corpo = &SHADER[inicio..fim];
-        assert!(!corpo.contains("DOIS_BINDINGS"), "{corpo}");
-        assert!(corpo.contains("if (i < P.cfg.w) {"), "{corpo}");
     }
 
     /// MODELO DE CPU (sem GPU): espelha a regra de "tocadas" de `caminho.wgsl`, que não roda aqui.

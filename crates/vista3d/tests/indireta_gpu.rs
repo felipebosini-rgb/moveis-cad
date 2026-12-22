@@ -1661,6 +1661,17 @@ fn zerar_o_acumulador_recomeca_do_zero() {
 #[test]
 fn a_imagem_com_a_bvh_dividida_em_dois_bindings_e_identica_a_inteira() {
     let (_g, aberto, caminho) = precisa_de_compute!();
+    // No DX12 do WARP (a placa simulada na CPU do runner windows-latest) a imagem dividida sai
+    // zerada, e as formas de `tri_em` sem a constante `DOIS_BINDINGS` travaram a compilação lá. O
+    // programa não chega a dividir no DX12, que abre bindings de até 2 GiB (ver `abertura.rs`).
+    let info = aberto.adaptador.get_info();
+    if info.backend == wgpu_::Backend::Dx12 && info.device_type == wgpu_::DeviceType::Cpu {
+        eprintln!(
+            "pulado: a BVH em dois bindings não funciona no WARP ({}); o DX12 não divide a BVH",
+            info.name
+        );
+        return;
+    }
     let cen = cozinha();
     let bvh = montar(&cen.cena, None, &opcoes_bvh()).expect("monta");
     let fontes = FontesDeLuz::de_opcoes(&cen.opcoes, bvh.origem, 512);

@@ -332,7 +332,7 @@ fn base_depois_da_troca(base: f64, antiga: &ObjetoParametrico, nova: &ObjetoPara
     if (base - objetos::base_inicial_mm(antiga)).abs() <= TOLERANCIA_MM {
         objetos::base_inicial_mm(nova)
     } else {
-        base + objetos::recuo_do_vidro_mm(antiga) - objetos::recuo_do_vidro_mm(nova)
+        base + objetos::recuo_do_tampo_mm(antiga) - objetos::recuo_do_tampo_mm(nova)
     }
 }
 

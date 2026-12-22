@@ -5,11 +5,13 @@ eletrodomésticos, cada um com subcategoria, apoio, medida em milímetros e mini
 separado do pacote principal (`acervo/`, materiais, céus e objetos antigos), com versão própria
 (`acervo-objetos-v…`) e teto próprio de 400 MiB.
 
-No Git ficam só este `LEIA-ME.md` e os textos das licenças em `LICENCAS/`. Os objetos e as miniaturas
-(a pasta `objetos/`) **não vão para o Git**: ficam no ZIP anexado a uma release do GitHub, e o programa
-os lê de `acervo-objetos/` ao lado do executável (ou, em depuração, aqui no repositório).
+No Git ficam este `LEIA-ME.md`, os textos das licenças em `LICENCAS/`, o `acervo.json` (o manifesto) e o
+`release.json` (nome, sha256 e tamanho do ZIP). Os objetos e as miniaturas (a pasta `objetos/`) **não vão
+para o Git**: ficam no ZIP anexado a uma release do GitHub, e o programa os lê de `acervo-objetos/` ao lado
+do executável (ou, em depuração, aqui no repositório).
 
-Enquanto não houver `acervo.json`, o pacote não está instalado e o programa não avisa nada.
+Sem a pasta `objetos/` (o ZIP instalado), o pacote não está instalado, e o programa não avisa nada: o
+`acervo.json` que está no Git não basta para instalar.
 
 ## Regras
 

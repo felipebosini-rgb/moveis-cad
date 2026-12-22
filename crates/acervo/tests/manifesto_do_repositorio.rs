@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use acervo::{Acervo, Categoria, Conferencia, ler_manifesto, sha256_hex};
+use acervo::{Acervo, Categoria, Conferencia, Papel, ler_manifesto, sha256_hex};
 
 fn raiz_do_acervo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../acervo")
@@ -85,4 +85,82 @@ fn pasta_instalada_do_repositorio_confere_quando_existe() {
     let acervo = Acervo::abrir(&raiz).expect("a pasta do repositório abre");
     let problemas = acervo.conferir(Conferencia::Completa);
     assert!(problemas.is_empty(), "problemas na pasta: {problemas:?}");
+}
+
+fn raiz_dos_objetos() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../acervo-objetos")
+}
+
+#[test]
+fn manifesto_dos_objetos_do_repositorio_valida_e_esta_no_formato_canonico() {
+    let raiz = raiz_dos_objetos();
+    let bytes = fs::read(raiz.join("acervo.json")).expect("acervo-objetos/acervo.json existe");
+    let manifesto = ler_manifesto(&bytes).expect("o manifesto de objetos do repositório é válido");
+    assert!(!manifesto.itens.is_empty(), "o pacote de objetos tem itens");
+
+    // Mesmo critério do manifesto principal: formato canônico do serde_json, comparado com LF.
+    let canonico = serde_json::to_string_pretty(&manifesto).expect("serializa");
+    let texto = String::from_utf8(bytes)
+        .expect("UTF-8")
+        .replace("\r\n", "\n");
+    assert_eq!(
+        texto.trim_end(),
+        canonico,
+        "acervo-objetos/acervo.json fora do formato canônico (regrave a partir do próprio manifesto)"
+    );
+
+    for relativo in ["LICENCAS/CC0-1.0.txt", "LICENCAS/Apache-2.0.txt"] {
+        assert!(raiz.join(relativo).is_file(), "falta {relativo}");
+    }
+}
+
+#[test]
+fn todo_objeto_do_pacote_de_objetos_do_repositorio_tem_campos_e_arquivos() {
+    let bytes = fs::read(raiz_dos_objetos().join("acervo.json"))
+        .expect("acervo-objetos/acervo.json existe");
+    let manifesto = ler_manifesto(&bytes).expect("o manifesto de objetos do repositório é válido");
+    for item in &manifesto.itens {
+        assert_eq!(
+            item.categoria,
+            Categoria::Objeto,
+            "{} não é objeto",
+            item.id
+        );
+        assert!(item.subcategoria.is_some(), "{} sem subcategoria", item.id);
+        assert!(item.apoio.is_some(), "{} sem apoio", item.id);
+        assert!(item.medida_mm.is_some(), "{} sem medida_mm", item.id);
+        assert_eq!(
+            item.licenca, "CC0-1.0",
+            "{} com licença fora do pacote",
+            item.id
+        );
+        let miniaturas = item
+            .arquivos
+            .iter()
+            .filter(|arquivo| arquivo.papel == Papel::Miniatura)
+            .count();
+        assert_eq!(
+            miniaturas, 1,
+            "{} precisa de exatamente uma miniatura",
+            item.id
+        );
+    }
+}
+
+#[test]
+fn pasta_de_objetos_do_repositorio_confere_quando_existe() {
+    let raiz = raiz_dos_objetos();
+    if !raiz.join("objetos").is_dir() {
+        eprintln!(
+            "aviso: acervo-objetos/objetos/ não existe (os objetos ficam no ZIP da release, fora do Git); \
+             a conferência completa da pasta fica para depois do download"
+        );
+        return;
+    }
+    let acervo = Acervo::abrir(&raiz).expect("a pasta de objetos do repositório abre");
+    let problemas = acervo.conferir(Conferencia::Completa);
+    assert!(
+        problemas.is_empty(),
+        "problemas na pasta de objetos: {problemas:?}"
+    );
 }

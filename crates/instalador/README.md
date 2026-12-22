@@ -62,6 +62,10 @@ ordem importa: primeiro o pacote, depois o instalador.
    **Licença do SketchCraft (vista 2D do corte 3D, MIT):** copie também
    `third_party\sketchcraft-core\LICENSE` para a pasta com o nome `LICENSE-SketchCraft.txt`. Vale o
    mesmo: sem o arquivo, a pasta do programa é recusada.
+   **Avisos das bibliotecas de terceiros (LICENCAS-DE-TERCEIROS.txt, obrigatório):** gere o arquivo na
+   pasta com `python scripts\licencas\gerar.py --saida <pasta>\LICENCAS-DE-TERCEIROS.txt`. O script
+   roda o cargo-about 0.9.3 (`cargo install --locked cargo-about@0.9.3 --features cli`) e leva uns dois
+   minutos. Sem o arquivo, a pasta do programa é recusada.
 
 3. Gerar o pacote (use caminhos absolutos):
 

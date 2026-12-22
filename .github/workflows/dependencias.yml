@@ -1,0 +1,44 @@
+name: dependencias
+
+# Confere as bibliotecas do Cargo.lock: falha de segurança publicada (RustSec) e licença fora da lista do `deny.toml`.
+# Roda quando as dependências mudam e uma vez por semana, porque uma falha pode ser publicada sem ninguém mexer no código
+# (o GitHub desliga o agendamento depois de 60 dias sem atividade no repositório).
+on:
+  pull_request:
+    paths: ['**/Cargo.toml', 'Cargo.lock', 'deny.toml', '.github/workflows/dependencias.yml']
+  push:
+    branches: [main]
+    paths: ['**/Cargo.toml', 'Cargo.lock', 'deny.toml', '.github/workflows/dependencias.yml']
+  schedule:
+    - cron: '0 9 * * 1' # segunda-feira, 6h em Brasília
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependencias-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_DENY: 0.22.3
+
+jobs:
+  cargo-deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instala o Rust 1.97
+        run: |
+          rustup toolchain install 1.97 --profile minimal
+          rustup default 1.97
+      - name: Cache do cargo-deny
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-${{ runner.os }}-1.97-${{ env.CARGO_DENY }}
+      - name: Instala o cargo-deny
+        run: command -v cargo-deny || cargo install --locked "cargo-deny@$CARGO_DENY"
+      - name: Falhas de segurança e licenças
+        run: cargo deny --locked check advisories licenses

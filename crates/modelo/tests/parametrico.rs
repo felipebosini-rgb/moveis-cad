@@ -101,6 +101,14 @@ fn todos_os_tipos_vao_e_voltam() {
             TipoParametrico::Tanque { .. } => [600.0, 500.0, 850.0],
             TipoParametrico::Televisor { .. } => [1230.0, 260.0, 780.0],
             TipoParametrico::ArCondicionado => [900.0, 230.0, 300.0],
+            TipoParametrico::Bacia { .. } => [370.0, 650.0, 770.0],
+            TipoParametrico::CubaDeBanheiro { .. } => [400.0, 400.0, 140.0],
+            TipoParametrico::Lavatorio { .. } => [550.0, 450.0, 830.0],
+            TipoParametrico::PiaDeCozinha { .. } => [560.0, 430.0, 180.0],
+            TipoParametrico::Torneira { .. } => [50.0, 150.0, 160.0],
+            TipoParametrico::Chuveiro { .. } => [250.0, 400.0, 120.0],
+            TipoParametrico::BoxDeVidro { .. } => [1200.0, 40.0, 1900.0],
+            TipoParametrico::Banheira { .. } => [1500.0, 700.0, 450.0],
         };
         let r = receita(tipo, medida, [0.0, 0.0, 0.0]);
         assert!(r.e_valida(), "{tipo:?} deveria valer");

@@ -777,6 +777,7 @@ export component Janela inherits Window {
                         ItemMenu { texto: "Inserir móvel…"; atalho: "I"; ativado => { InserirUi.abrir-tela(); } }
                         ItemMenu { texto: "Modelo livre"; habilitado: !root.somente-leitura; ativado => { ModeloLivreUi.inserir(); } }
                         ItemMenu { texto: "Inserir eletrodoméstico…"; ativado => { EletroUi.abrir(); } }
+                        ItemMenu { texto: "Inserir louça ou metal…"; ativado => { EletroUi.abrir-loucas(); } }
                         ItemMenu {
                             texto: root.edicao-ativa ? "Concluir edição do móvel" : "Editar móvel";
                             habilitado: root.edicao-ativa || root.pode-editar-movel;
@@ -2764,7 +2765,7 @@ export component Janela inherits Window {
     if root.mostrar-sobre: Dialogo {
         largura: 480px;
         // Com o leitor de .skp, a linha de crédito da OpenSKP e o AboutSlint pedem mais altura.
-        altura: root.leitor-skp-presente ? 600px : 560px;
+        altura: root.leitor-skp-presente ? 664px : 624px;
         Text {
             text: "Axiordos Arq";
             font-family: Paleta.titulo;
@@ -2797,6 +2798,12 @@ export component Janela inherits Window {
             wrap: word-wrap;
         }
         Text {
+            text: "Leitura de arquivos DWG pela biblioteca acadrust, licença MPL-2.0, com partes da ACadSharp (Albert Domenech), licença MIT. Código-fonte: github.com/hakanaktt/acadrust.";
+            font-size: 13px;
+            color: Paleta.texto-suave;
+            wrap: word-wrap;
+        }
+        Text {
             text: "Interface construída com Slint (slint.dev), usada sob a licença Slint Royalty-free.";
             font-size: 14px;
             color: Paleta.texto-suave;
@@ -2804,6 +2811,12 @@ export component Janela inherits Window {
         }
         Text {
             text: "Fontes Archivo e IBM Plex, sob a licença SIL Open Font License 1.1.";
+            font-size: 13px;
+            color: Paleta.rotulo;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "A lista completa de bibliotecas e licenças está em LICENCAS-DE-TERCEIROS.txt, na pasta do programa.";
             font-size: 13px;
             color: Paleta.rotulo;
             wrap: word-wrap;

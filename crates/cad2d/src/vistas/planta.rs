@@ -820,6 +820,13 @@ fn desenhar_moveis(
     feitos
 }
 
+/// O giro do objeto em torno de Z, em radianos (o ângulo do eixo X dele no plano): desempata a ordem da
+/// planta quando o nome, o lugar e a receita são os mesmos.
+fn giro_em_z(obj: &ObjetoMalha) -> f64 {
+    let v = obj.posicao.aplicar_vetor([1.0, 0.0, 0.0]);
+    v[1].atan2(v[0])
+}
+
 /// Os eletrodomésticos gerados por código (PR 6): o símbolo de planta da receita, na posição e no giro
 /// do objeto. Vale o mesmo filtro de ambiente dos móveis. Quem está em quarentena não tem símbolo (segue
 /// com o desenho de quarentena). Tracejado quando a base está no plano de corte ou acima dele, como nos
@@ -827,23 +834,52 @@ fn desenhar_moveis(
 /// versão do modelo: uma planta com 50 eletrodomésticos não refaz nada a cada quadro.
 fn desenhar_eletros(c: &mut Construtor<'_>, projeto: &Projeto, ambientes: &HashSet<Id<Ambiente>>) {
     let altura_de_corte = c.p.altura_de_corte;
-    for (id, obj) in projeto.malhas().iter() {
-        if !ambientes.contains(&obj.ambiente) || obj.tem_quarentena() {
-            continue;
-        }
+    // A ordem é a do nome e da posição, e não a do identificador: os identificadores são sorteados a cada
+    // projeto. O PDF junta traços seguidos do mesmo estilo, então a ordem mudava a contagem de desenhos
+    // (12 ou 13 na planta do banheiro entre execuções).
+    let mut eletros: Vec<(Id<ObjetoMalha>, &ObjetoMalha, [f64; 3])> = projeto
+        .malhas()
+        .iter()
+        .filter(|(_, obj)| ambientes.contains(&obj.ambiente) && !obj.tem_quarentena())
+        .map(|(id, obj)| (id, obj, obj.posicao.aplicar([0.0, 0.0, 0.0])))
+        .collect();
+    eletros.sort_by(|a, b| {
+        a.1.nome
+            .cmp(&b.1.nome)
+            .then_with(|| {
+                a.2.iter()
+                    .zip(b.2.iter())
+                    .map(|(x, y)| x.total_cmp(y))
+                    .find(|o| o.is_ne())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            // Empate (mesmo nome e mesmo lugar): a receita e depois o giro decidem, de modo que a ordem nunca
+            // depende do sorteio (menor 4 da terceira rodada).
+            .then_with(|| format!("{:?}", a.1.parametrico).cmp(&format!("{:?}", b.1.parametrico)))
+            .then_with(|| giro_em_z(a.1).total_cmp(&giro_em_z(b.1)))
+    });
+    for (id, obj, origem) in eletros {
         let Some(receita) = obj.parametrico else {
             continue;
         };
         let pos = &obj.posicao;
         // A mesma guarda dos móveis: posição que não é finita ou passa de 1.000 km fica de fora, com
         // aviso; inclinado avisa (o símbolo sai no plano, sem a inclinação).
-        let origem = pos.aplicar([0.0, 0.0, 0.0]);
         let limite = modelo::COORDENADA_MAXIMA;
+        // O aviso diz o nome da família: "Eletrodoméstico" para os eletros e o da louça para as louças
+        // (menor 6 da terceira rodada).
+        let nome = if objetos::grupo(&receita.tipo) == objetos::Grupo::Loucas {
+            objetos::nome(&receita)
+        } else {
+            "Eletrodoméstico".to_owned()
+        };
         if !pos.e_finita() || origem.iter().any(|v| v.abs() > limite) {
             c.aviso(
                 CodigoDeAviso::NumeroNaoFinito,
                 Some(IdQualquer::de(id)),
-                "Eletrodoméstico com posição que não é finita ou fora do limite de 1.000 km; ficou de fora da vista.",
+                format!(
+                    "{nome} com posição que não é finita ou fora do limite de 1.000 km; ficou de fora da vista."
+                ),
             );
             continue;
         }
@@ -851,7 +887,9 @@ fn desenhar_eletros(c: &mut Construtor<'_>, projeto: &Projeto, ambientes: &HashS
             c.aviso(
                 CodigoDeAviso::MovelInclinado,
                 Some(IdQualquer::de(id)),
-                "Eletrodoméstico inclinado (não gira só em torno de Z): o símbolo sai na planta sem a inclinação.",
+                format!(
+                    "{nome} inclinado (não gira só em torno de Z): o símbolo sai na planta sem a inclinação."
+                ),
             );
         }
         let acima = origem[2] >= altura_de_corte;

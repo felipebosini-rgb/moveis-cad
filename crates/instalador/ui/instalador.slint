@@ -6,7 +6,7 @@
 // 6 manutenção (já instalado), 7 confirmar.
 // Interface feita com Slint (https://slint.dev), licença Royalty-free.
 
-import { ScrollView } from "std-widgets.slint";
+import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
 import "../../app/fontes/IBMPlexSans-Regular.ttf";
 import "../../app/fontes/IBMPlexSans-Medium.ttf";
 import "../../app/fontes/IBMPlexSans-SemiBold.ttf";
@@ -600,6 +600,9 @@ export component JanelaInstalador inherits Window {
     // Esc com a janela focada (N3/menor 4): o foco da janela vai para este FocusScope, e o
     // clique do mouse não o desloca (um clique = um gesto).
     forward-focus: teclado-janela;
+    // O selo do Slint (AboutSlint) troca a versão clara e a escura pelo tema do Windows. Esta
+    // janela tem fundo claro fixo (`Cores`), então a paleta do Slint fica clara também.
+    init => { Palette.color-scheme = ColorScheme.light; }
     teclado-janela := FocusScope {
         focus-on-click: false;
         key-pressed(evento) => {
@@ -923,7 +926,8 @@ export component JanelaInstalador inherits Window {
                                 }
                             }
                             if root.aba-creditos : Rectangle {
-                                // 52 px do cabeçalho mais 7 linhas de 38 px: a lista inteira cabe.
+                                // Quadro de 318 px: cabeçalho de 150 px (selo oficial do Slint, em tamanho
+                                // quase natural) e o que sobra é a lista de créditos, que rola.
                                 // Se a lista crescer, a rolagem leva o resto (antes o item cortado sumia).
                                 height: 318px;
                                 border-width: 1px;
@@ -933,7 +937,7 @@ export component JanelaInstalador inherits Window {
                                 clip: true;
                                 VerticalLayout {
                                     Rectangle {
-                                        height: 52px;
+                                        height: 150px;
                                         background: Cores.campo;
                                         HorizontalLayout {
                                             padding-left: 16px;
@@ -941,18 +945,14 @@ export component JanelaInstalador inherits Window {
                                             spacing: 14px;
                                             alignment: start;
                                             Rectangle {
-                                                width: crédito-selo.preferred-width + 20px;
-                                                height: 28px;
-                                                border-radius: 6px;
-                                                background: Cores.petroleo;
-                                                crédito-selo := Text {
-                                                    text: "Made with Slint";
-                                                    font-family: Cores.sans;
-                                                    font-size: 12px;
-                                                    font-weight: 600;
-                                                    color: Cores.papel;
-                                                    horizontal-alignment: center;
-                                                    vertical-alignment: center;
+                                                width: 240px;
+                                                // Selo oficial do Slint (licença royalty-free, crédito obrigatório).
+                                                AboutSlint { }
+                                                // Este TouchArea engole o clique: o do AboutSlint abre o site no navegador,
+                                                // e o navegador herdaria o administrador de um instalador elevado.
+                                                TouchArea {
+                                                    width: parent.width;
+                                                    height: parent.height;
                                                 }
                                             }
                                             Text {

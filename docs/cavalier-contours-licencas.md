@@ -37,10 +37,10 @@ Nenhuma dependência nova é GPL, LGPL ou AGPL. Nenhuma tem licença sem defini�
 ## 4. Textos das licenças
 
 - **static_aabb2d_index:** o pacote publicado traz `LICENSE-MIT` e `LICENSE-APACHE`.
-- **cavalier_contours:** o pacote publicado **não traz arquivo de licença** (só o campo `license` do `Cargo.toml`). Para o crédito no instalador, os textos de MIT e de Apache-2.0 devem vir do repositório de origem, com a nota de copyright do autor. Pendência, abaixo.
+- **cavalier_contours:** o pacote publicado **não traz arquivo de licença** (só o campo `license` do `Cargo.toml`). Na geração do `LICENCAS-DE-TERCEIROS.txt`, o cargo-about busca o texto no repositório de origem. Como a licença é "MIT OR Apache-2.0" e o `about.toml` põe Apache-2.0 antes de MIT, a biblioteca sai como **Apache-2.0**: o texto completo da Apache-2.0 vai no arquivo, no bloco "Licença: Apache License 2.0 (Apache-2.0)", junto das outras bibliotecas Apache.
 
 ## 5. Pendências
 
-- [ ] Acrescentar o crédito da cavalier_contours (e da static_aabb2d_index) na lista de créditos do instalador, quando ela existir. Hoje o repositório não tem essa lista (só estes documentos `docs/*-licencas.md`).
-- [ ] Incluir os textos de MIT e Apache-2.0 do autor no crédito, já que o pacote publicado não os traz.
+- [x] Acrescentar o crédito da cavalier_contours (e da static_aabb2d_index) na lista de créditos do instalador. Resolvido: a cavalier_contours está na aba Créditos (`crates/instalador/src/fluxo.rs`, "Trajetória da fresa", "MIT ou Apache-2.0"). A static_aabb2d_index não aparece na tela: ela está só no `LICENCAS-DE-TERCEIROS.txt`, gerado por `scripts/licencas/gerar.py`.
+- [x] Incluir o texto da licença da cavalier_contours, já que o pacote publicado não o traz. Resolvido: ela sai como Apache-2.0 no `LICENCAS-DE-TERCEIROS.txt`, com o texto completo da Apache-2.0 (o cargo-about o buscou no repositório de origem). Não há bloco MIT para ela: "MIT OR Apache-2.0" usa a primeira licença aceita da lista do `about.toml`, que é Apache-2.0. A Apache-2.0 não exige o aviso de copyright dentro do binário, só o texto da licença e o NOTICE, se houver.
 - [ ] Quando a biblioteca subir de versão: conferir o `Cargo.lock`, os campos `license` e os textos de novo.

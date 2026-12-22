@@ -168,7 +168,7 @@ jobs:
             throw "o gerar.py não criou $saida"
           }
 
-      - name: Baixar acervo CC0 v1 da release privada
+      - name: Baixar acervo CC0 v1 da release
         if: ${{ github.event_name == 'push' || inputs.incluir_acervo }}
         shell: pwsh
         env:

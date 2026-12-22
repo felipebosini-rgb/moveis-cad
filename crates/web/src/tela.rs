@@ -176,6 +176,16 @@ type Cena3d = Option<crate::vista_3d::CenaDaVista>;
 #[cfg(not(target_arch = "wasm32"))]
 type Cena3d = ();
 
+/// A frase da vista 3D do iPad quando o projeto tem modelos livres: a vista daqui não os desenha, e a frase
+/// diz isso em vez de calar. `None` sem modelo livre.
+fn texto_modelos_livres_no_ipad(quantos: usize) -> Option<String> {
+    match quantos {
+        0 => None,
+        1 => Some("Este projeto tem 1 modelo livre, que o iPad ainda não mostra na vista 3D. Ele continua no arquivo e aparece no computador.".into()),
+        n => Some(format!("Este projeto tem {n} modelos livres, que o iPad ainda não mostra na vista 3D. Eles continuam no arquivo e aparecem no computador.")),
+    }
+}
+
 /// O corpo da vista 3D: no navegador, o canvas com WebGPU, com a cena e a órbita guardadas no
 /// projeto aberto; fora dele (só nos testes do Linux), uma frase no lugar.
 #[cfg(target_arch = "wasm32")]
@@ -1287,7 +1297,16 @@ fn ProjetoAberto(ctx: Ctx, visto: Visto) -> impl IntoView {
                 Ok(planta) => view! { <Planta planta=planta /> }.into_any(),
                 Err(motivo) => view! { <p class="aviso">{motivo}</p> }.into_any(),
             },
-            Aba::Tres => corpo_3d(&projeto, cena3d, orbita),
+            Aba::Tres => match texto_modelos_livres_no_ipad(projeto.modelos_livres().iter().count()) {
+                Some(texto) => view! {
+                    <div>
+                        <p class="aviso" role="status">{texto}</p>
+                        {corpo_3d(&projeto, cena3d, orbita)}
+                    </div>
+                }
+                .into_any(),
+                None => corpo_3d(&projeto, cena3d, orbita),
+            },
         }}
     }
 }
@@ -1393,5 +1412,19 @@ fn ponto_na_area(el: &Element, ev: &PointerEvent) -> Ponto {
     Ponto {
         x: f64::from(ev.client_x()) - caixa.left(),
         y: f64::from(ev.client_y()) - caixa.top(),
+    }
+}
+
+#[cfg(test)]
+mod testes_modelo_livre {
+    use super::texto_modelos_livres_no_ipad;
+
+    #[test]
+    fn sem_modelo_livre_nao_ha_frase_e_com_modelo_a_frase_diz_o_que_falta() {
+        assert_eq!(texto_modelos_livres_no_ipad(0), None);
+        let um = texto_modelos_livres_no_ipad(1).expect("uma frase");
+        assert!(um.contains("1 modelo livre") && um.contains("iPad"), "{um}");
+        let dois = texto_modelos_livres_no_ipad(2).expect("uma frase");
+        assert!(dois.contains("2 modelos livres"), "{dois}");
     }
 }

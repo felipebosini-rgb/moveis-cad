@@ -19,6 +19,7 @@ use crate::geometria::{
     perimetro_poligono, poligono_convexo, poligono_simples,
 };
 use crate::id::Id;
+use crate::livre::ObjetoLivre;
 use crate::malha::ObjetoMalha;
 use crate::movel::Movel;
 use crate::projeto::{Projeto, VistaProjeto};
@@ -1668,6 +1669,11 @@ impl VistaProjeto<'_> {
         self.posicao_na_obra(malha.ambiente, &malha.posicao)
     }
 
+    /// Posição do objeto de modelo livre na obra, em mm (ver [`VistaProjeto::posicao_na_obra`]).
+    pub fn posicao_do_modelo_livre_na_obra(self, objeto: &ObjetoLivre) -> Transformacao {
+        self.posicao_na_obra(objeto.ambiente, &objeto.posicao)
+    }
+
     /// O nível mais baixo do projeto: a menor cota e, no empate, a menor ordem. É o nível do que não
     /// tem nível (S3 e T5): a parede sem nível cai nele na planta, no corte, no 3D e no IFC. `None`
     /// se o projeto não tem níveis.
@@ -1730,6 +1736,12 @@ impl Projeto {
     /// [`VistaProjeto::posicao_da_malha_na_obra`]).
     pub fn posicao_da_malha_na_obra(&self, malha: &ObjetoMalha) -> Transformacao {
         self.vista().posicao_da_malha_na_obra(malha)
+    }
+
+    /// Posição do objeto de modelo livre na obra, com a cota do piso do ambiente dele (ver
+    /// [`VistaProjeto::posicao_do_modelo_livre_na_obra`]).
+    pub fn posicao_do_modelo_livre_na_obra(&self, objeto: &ObjetoLivre) -> Transformacao {
+        self.vista().posicao_do_modelo_livre_na_obra(objeto)
     }
 
     /// Nível efetivo da parede (ver [`VistaProjeto::nivel_efetivo_parede`]).

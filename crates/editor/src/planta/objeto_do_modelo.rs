@@ -662,6 +662,7 @@ fn apagar_no_tx(tx: &mut Tx<'_>, item: Item) -> Result<(), modelo::Erro> {
         Item::Escada(e) => tx.remover(e).map(|_| ()),
         Item::Ponto(p) => tx.remover(p).map(|_| ()),
         Item::Cobertura(c) => tx.remover(c).map(|_| ()),
+        Item::ModeloLivre(m) => tx.remover(m).map(|_| ()),
         Item::Chapa(_) | Item::Decoracao(_) | Item::Luminaria(_) => Ok(()),
     }
 }
@@ -678,6 +679,7 @@ fn nome_do_tipo(item: Item) -> &'static str {
         Item::Escada(_) => "escada",
         Item::Ponto(_) => "ponto",
         Item::Cobertura(_) => "cobertura",
+        Item::ModeloLivre(_) => "modelo livre",
         Item::Chapa(_) | Item::Decoracao(_) | Item::Luminaria(_) => "objeto",
     }
 }
@@ -686,6 +688,8 @@ impl Planta {
     /// Os objetos do modelo selecionados que a planta gerada está mostrando agora (R9): um objeto
     /// escolhido no 3D, fora desta vista (outro nível, outro seletor), não se apaga daqui.
     fn itens_apagaveis_visiveis(&mut self, mundo: &Mundo<'_>) -> Vec<Item> {
+        // Só o que a planta gerada mostra (R9). O modelo livre não está nela (`itens_apagaveis` não o traz), então
+        // nem Delete nem COPIAR/GIRAR o alcançam: ele se apaga e se gira pela vista 3D.
         let itens = itens_apagaveis(mundo);
         if itens.is_empty() || !self.e_planta_gerada() {
             return Vec::new();

@@ -104,7 +104,9 @@ use std::time::{Duration, Instant};
 
 use crate::importacao_ui::{AchadoTela, Pedido, TelaArquivoNaoAbre, TelaDeImportacao};
 use crate::projeto_aberto::ProjetoAberto;
-use crate::teclado::{AtalhoDeArquivo, Destino, EstadoDoCampo, Foco, foco_da_aba, rotear};
+use crate::teclado::{
+    AtalhoDeArquivo, Destino, EstadoDaTela, EstadoDoCampo, Foco, foco_da_aba, rotear,
+};
 use crate::tipo_de_arquivo::{Rota, TipoDeArquivo};
 use editor::bandejas::{self, TipoSelecao};
 use editor::exemplo::projeto_de_exemplo_com_obra;
@@ -150,8 +152,9 @@ struct Estado {
     pressionado_em: (f64, f64),
     camera_arrastada: bool,
     caixa_inicio: Option<(f64, f64)>,
-    /// Decoração já selecionada sobre a qual o botão esquerdo foi pressionado (candidata a arrasto).
-    decoracao_pressionada: Option<modelo::Id<modelo::ObjetoMalha>>,
+    /// Objeto já selecionado (decoração ou modelo livre) sobre o qual o botão esquerdo foi pressionado (candidato
+    /// a arrasto).
+    decoracao_pressionada: Option<editor::Alvo>,
     /// Arrasto de decoração cancelado por `Esc` enquanto o botão esquerdo ainda estava pressionado:
     /// evita disparar caixa de seleção ou clique ao mover/soltar o botão (AC5).
     arrasto_decoracao_cancelado: bool,
@@ -397,6 +400,15 @@ fn legenda_da_selecao(s: &Sessao) -> String {
                 if n == 1 { "" } else { "s" }
             )
         }
+        n if so(|i| matches!(i, Item::ModeloLivre(_))) => format!(
+            "{n} {} selecionado{}",
+            if n == 1 {
+                "modelo livre"
+            } else {
+                "modelos livres"
+            },
+            if n == 1 { "" } else { "s" }
+        ),
         n => format!("{n} objetos selecionados"),
     }
 }
@@ -411,11 +423,22 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
     if e.chave_das_bandejas.as_ref() == Some(&chave) {
         return;
     }
+    // As medidas do modelo livre saem da malha em cache: ela sai em dia aqui, antes da leitura.
+    e.projeto.sessao.atualizar_modelos_livres();
     let (projeto, selecao) = (e.projeto.sessao.projeto(), e.projeto.sessao.selecao());
     let sessao = &e.projeto.sessao;
-    let resumo =
-        bandejas::resumo_da_selecao_com(projeto, selecao, |id| sessao.posicao_da_decoracao(id));
+    let resumo = bandejas::resumo_da_selecao_com(
+        projeto,
+        selecao,
+        |id| sessao.posicao_da_decoracao(id),
+        |id| {
+            let medidas = sessao.medidas_do_modelo_livre(id)?;
+            let posicao = sessao.posicao_do_alvo(editor::Alvo::ModeloLivre(id))?;
+            Some((medidas, posicao))
+        },
+    );
     decoracao_ui::espelhar(app, resumo.posicao_da_decoracao);
+    decoracao_ui::espelhar_identidade(app, &resumo);
     decoracao_ui::espelhar_quarentena_e_b14(app, sessao);
     quarentena_ui::espelhar(app, sessao);
     eletro_ui::espelhar_bandeja(app, sessao, &mut e.eletro);
@@ -423,7 +446,8 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
         TipoSelecao::Nada => 0,
         TipoSelecao::Movel => 1,
         TipoSelecao::Chapa => 2,
-        TipoSelecao::Decoracao => 3,
+        // O modelo livre usa a categoria da decoração no Slint (um objeto 3D sem móvel).
+        TipoSelecao::Decoracao | TipoSelecao::ModeloLivre => 3,
         TipoSelecao::Varios => 4,
     });
     app.set_sel_rotulo(
@@ -431,6 +455,7 @@ fn sincronizar_bandejas(app: &Janela, e: &mut Estado) {
             TipoSelecao::Nada | TipoSelecao::Movel => "MÓVEL SELECIONADO",
             TipoSelecao::Chapa => "CHAPA SELECIONADA",
             TipoSelecao::Decoracao => "DECORAÇÃO SELECIONADA",
+            TipoSelecao::ModeloLivre => "MODELO LIVRE",
             TipoSelecao::Varios => "SELEÇÃO",
         }
         .into(),
@@ -689,7 +714,7 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
         if selecionando {
             let d = ((pos.0 - e.pressionado_em.0).powi(2) + (pos.1 - e.pressionado_em.1).powi(2))
                 .sqrt();
-            if let Some(malha) = e
+            if let Some(alvo) = e
                 .decoracao_pressionada
                 .filter(|_| !mods.ctrl && !mods.shift && !mods.alt)
             {
@@ -697,7 +722,7 @@ fn ao_mover_o_ponteiro(app: &Janela, e: &mut Estado, pos: (f64, f64), mods: Modi
                     let inicio = e.pressionado_em;
                     if e.projeto
                         .sessao
-                        .iniciar_arrasto_decoracao(malha, inicio.0, inicio.1)
+                        .iniciar_arrasto(alvo, inicio.0, inicio.1)
                         .is_ok()
                     {
                         e.projeto.sessao.atualizar_arrasto_decoracao(pos.0, pos.1);
@@ -738,7 +763,7 @@ fn ao_apertar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64)) {
     }
     if botao == 0 {
         let id = id_sob_o_cursor(e, pos);
-        e.decoracao_pressionada = e.projeto.sessao.decoracao_arrastavel_no_id(id);
+        e.decoracao_pressionada = e.projeto.sessao.alvo_arrastavel_no_id(id);
     }
     if botao == 1 {
         let agora = Instant::now();
@@ -775,7 +800,7 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
             if let Err(erro) = e.projeto.sessao.finalizar_arrasto_decoracao() {
                 e.projeto
                     .sessao
-                    .definir_mensagem(format!("Não foi possível mover a decoração: {erro}"));
+                    .definir_mensagem(format!("Não foi possível mover o objeto: {erro}"));
             }
         } else if let Some(inicio) = e.caixa_inicio.take() {
             e.projeto.sessao.selecionar_caixa(inicio, pos, mods);
@@ -875,7 +900,7 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
             Err(erro) => {
                 e.projeto
                     .sessao
-                    .definir_mensagem(format!("Não foi possível girar a decoração: {erro}"));
+                    .definir_mensagem(format!("Não foi possível girar o objeto: {erro}"));
             }
         }
     } else if let Some(atalho) = atalho_de_ferramenta(e, texto, ctrl, shift) {
@@ -884,6 +909,7 @@ fn ao_digitar(app: &Janela, e: &mut Estado, texto: &str, ctrl: bool, shift: bool
             Atalho::EnquadrarTudo => e.projeto.sessao.enquadrar_tudo(),
         }
     } else if e.projeto.sessao.ferramenta() == Ferramenta::FitaMetrica {
+        // Inclusive o Delete (\u{7f}): apaga o dígito da medida, e nunca um objeto (ver `rotear`).
         if eh(&["\u{8}", "\u{7f}"]) {
             e.projeto.sessao.fita_apagar();
         } else if eh(&["\n", "\r"]) {
@@ -3058,6 +3084,50 @@ fn executar_atalho_de_arquivo(ctx: &arquivo_ui::Ctx, atalho: AtalhoDeArquivo) {
     }
 }
 
+/// Algum diálogo ou tela por cima da vista está aberto, e então o teclado é dele: a vista 3D e a planta não recebem
+/// tecla (ver `EstadoDaTela`). Cobre os diálogos do estado (arquivo, importação, abertura em curso, exportação) e
+/// todo overlay da raiz do `principal.slint`. O teste `todo_overlay_da_raiz_do_principal_esta_na_checagem_de_dialogo`
+/// falha se um overlay novo não estiver aqui. Os diálogos da prancha (`PranchaUi`) estão na lista pelos flags do Slint.
+/// O gaveteiro é um painel lateral, não um diálogo, e fica de fora.
+fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
+    e.dialogo.is_some()
+        || e.importacao.is_some()
+        || e.abertura_em_curso.is_some()
+        || app.get_dlg_visivel()
+        || app.get_mostrar_escolha()
+        || app.get_mostrar_config()
+        || app.get_mostrar_sobre()
+        || app.get_imagem_dialogo()
+        || app.get_importando()
+        || app.get_abrindo()
+        || app.global::<Exportacao>().get_visivel()
+        || app.global::<ImportacaoUi>().get_aberta()
+        || app.global::<ImportacaoUi>().get_b18_visivel()
+        || app.global::<IfcUi>().get_aberta()
+        || app.global::<ConferirPlantaUi>().get_aberta()
+        || app.global::<CatalogoUi>().get_aberta()
+        || app.global::<InserirUi>().get_aberta()
+        || app.global::<EletroUi>().get_aberta()
+        || app.global::<AcervoUi>().get_aberta()
+        || app.global::<CreditosUi>().get_aberta()
+        || app.global::<PesoProjetoUi>().get_aberta()
+        || app.global::<FaxinaProjetoUi>().get_aberta()
+        || app.global::<VistaCorteUi>().get_aberta()
+        || app.global::<SimplificacaoUi>().get_aberta()
+        || app.global::<SaidasArquitetura>().get_aberta()
+        || app.global::<SaidasArquitetura>().get_caderno_aberto()
+        || app.global::<QuarentenaUi>().get_aberto()
+        || app.global::<PropriedadesObjetoUi>().get_aberto()
+        || app.global::<ADefinirUi>().get_aberto()
+        || app.global::<DadosEscritorioUi>().get_aberto()
+        || app.global::<DadosProjetoUi>().get_aberto()
+        || app.global::<PranchaUi>().get_nova_aberta()
+        || app.global::<PranchaUi>().get_exportar_aberta()
+        || app.global::<PranchaUi>().get_imprimir_aberta()
+        || app.global::<PranchaUi>().get_penas_aberta()
+        || app.global::<PranchaUi>().get_carimbo_importar_aberta()
+}
+
 /// Uma tecla: para onde ela vai (a decisão é [`teclado::rotear`]) e o que acontece lá. `da_linha`
 /// diz que ela veio do campo de texto da planta (a planta tem o foco). Devolve `true` se a tecla foi
 /// tratada; `false` deixa o campo de texto da linha de comando recebê-la.
@@ -3069,26 +3139,20 @@ fn tratar_tecla(
     alt: bool,
     da_linha: bool,
 ) -> bool {
-    // Com um diálogo aberto o teclado é dele (e ele só responde ao mouse); com a tela de
-    // exportação aberta, o editor por trás não recebe teclas (nem Ctrl+N/O/Z).
+    // Com a importação, o IFC ou a faxina em conta, o teclado fica parado.
     if ctx
-        .com_estado(|e| {
-            e.dialogo.is_some()
-                || e.importacao.is_some()
-                || e.abertura_em_curso.is_some()
-                || e.ifc.ocupado()
-                || e.faxina_projeto.calculando()
-        })
+        .com_estado(|e| e.ifc.ocupado() || e.faxina_projeto.calculando())
         .unwrap_or(true)
-        || ctx
-            .app
-            .upgrade()
-            .is_none_or(|app| app.global::<Exportacao>().get_visivel())
     {
         return true;
     }
     let Some(app) = ctx.app.upgrade() else {
         return true;
+    };
+    // Um diálogo aberto por cima da vista toma o teclado (o que cobre cada um está em `algum_dialogo_aberto`).
+    let dialogo = match ctx.estado.try_borrow() {
+        Ok(e) => algum_dialogo_aberto(&app, &e),
+        Err(_) => return true,
     };
     // Com um diálogo da prancha aberto o teclado é dele: Esc o fecha; o resto fica com o diálogo.
     if let Ok(mut e) = ctx.estado.try_borrow_mut()
@@ -3107,6 +3171,7 @@ fn tratar_tecla(
     // O painel do gaveteiro aberto: o Esc o fecha e volta ao painel anterior (antes de o Esc
     // sair da edição do móvel).
     if texto == "\u{1b}"
+        && !dialogo
         && let Ok(mut e) = ctx.estado.try_borrow_mut()
         && e.gaveteiro.esta_aberto()
     {
@@ -3126,6 +3191,10 @@ fn tratar_tecla(
         } else {
             foco_da_janela(&app, &e)
         };
+        let tela = EstadoDaTela {
+            dialogo_aberto: dialogo,
+            fita_ativa: e.projeto.sessao.ferramenta() == Ferramenta::FitaMetrica,
+        };
         rotear(
             foco,
             texto,
@@ -3140,9 +3209,21 @@ fn tratar_tecla(
                     e.projeto.sessao.planta().pedindo_texto()
                 },
             },
+            tela,
         )
     };
     match destino {
+        Destino::Ignorada => true,
+        Destino::ApagarNaVista => {
+            let mut e = ctx.estado.borrow_mut();
+            if let Some(Err(motivo)) = decoracao_ui::apagar_pela_tecla(&mut e.projeto.sessao) {
+                e.projeto
+                    .sessao
+                    .definir_mensagem(format!("Não foi possível apagar o modelo livre: {motivo}"));
+            }
+            redesenhar(&app, &mut e);
+            true
+        }
         Destino::Arquivo(a) => {
             executar_atalho_de_arquivo(ctx, a);
             true
@@ -3449,5 +3530,61 @@ mod testes {
         assert_eq!(atalho_da_letra("Z", true), extensoes);
         assert_eq!(atalho_da_letra("z", true), extensoes);
         assert_eq!(atalho_da_letra("q", false), None);
+    }
+
+    /// M2: a legenda da seleção fala do modelo livre (e não de "1 objetos selecionados").
+    #[test]
+    fn legenda_do_modelo_livre_selecionado() {
+        let mut s = Sessao::nova();
+        s.inserir_modelo_livre().expect("inserir");
+        assert_eq!(legenda_da_selecao(&s), "1 modelo livre selecionado");
+    }
+
+    /// B2: todo overlay da raiz do `principal.slint` (uma linha `    if <tela>: Tela/Painel/Dialogo`) tem de estar na
+    /// checagem `algum_dialogo_aberto`, que decide se a vista 3D e a planta recebem as teclas. Um diálogo novo sem a
+    /// checagem falha aqui, em vez de deixar o Delete apagar o objeto atrás dele.
+    #[test]
+    fn todo_overlay_da_raiz_do_principal_esta_na_checagem_de_dialogo() {
+        let principal = include_str!("../ui/principal.slint");
+        let codigo = include_str!("main.rs");
+        let inicio = codigo
+            .find("fn algum_dialogo_aberto(")
+            .expect("a checagem algum_dialogo_aberto existe");
+        let corpo = &codigo[inicio..];
+        let corpo = &corpo[..corpo.find("\n}\n").expect("fim da função")];
+        let mut conferidos = 0;
+        let mut faltam = Vec::new();
+        for linha in principal.lines() {
+            // Só os overlays da raiz: quatro espaços e um `if`, sem aninhamento.
+            let Some(resto) = linha.strip_prefix("    if ") else {
+                continue;
+            };
+            let Some((condicao, componente)) = resto.split_once(": ") else {
+                continue;
+            };
+            let eh_dialogo = componente.contains("Dialogo")
+                || componente.contains("Tela")
+                || componente.contains("Painel");
+            if !eh_dialogo {
+                continue;
+            }
+            conferidos += 1;
+            let flag = match condicao.split_once('.') {
+                Some(("root", f)) => format!("app.get_{}()", f.replace('-', "_")),
+                Some((global, f)) => format!("{global}>().get_{}()", f.replace('-', "_")),
+                None => condicao.to_string(),
+            };
+            if !corpo.contains(&flag) {
+                faltam.push(condicao.to_string());
+            }
+        }
+        assert!(
+            conferidos >= 20,
+            "só {conferidos} overlays achados no principal.slint"
+        );
+        assert!(
+            faltam.is_empty(),
+            "overlays sem checagem de teclado: {faltam:?}"
+        );
     }
 }

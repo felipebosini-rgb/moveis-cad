@@ -2,15 +2,21 @@
 //! cópia podada em `third_party/sketchcraft-core`) e o resto do programa.
 //!
 //! - `unidades`: a única conversão de unidades (metros do núcleo, milímetros e `Medida` do nosso modelo).
+//! - `malha`: a malha do modelo livre para a cena (triângulos, arestas e materiais em mm).
 //! - `seguro`: `ModeloLivre`, a única porta de alteração (`operar`), com checagens, desfazer e prazo.
+//! - `casos`: casos de prova (o modelo acima do teto de cantos). Só com a feature `casos`, que os testes ligam.
 //!
 //! Os testes de aprovação da etapa 0 estão em `tests/aprovacao.rs`; os das lacunas do núcleo, em `tests/lacunas.rs`.
 
+#[cfg(feature = "casos")]
+pub mod casos;
 pub mod geometria;
+pub mod malha;
 pub mod seguro;
 pub mod unidades;
 
-pub use geometria::{de_geometria, para_geometria};
+pub use geometria::{caixa_em_mm, de_geometria, para_geometria};
+pub use malha::{MalhaLivre, MaterialLivre, TrianguloLivre, malha_do_modelo, medidas_do_modelo_mm};
 
 pub use seguro::{
     ErroAbertura, ErroLivre, LARGURA_MINIMA_M, LIMITE_COORDENADA_M, LIMITE_ENTIDADES,

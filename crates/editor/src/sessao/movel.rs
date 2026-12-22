@@ -42,7 +42,7 @@ use crate::selecao::Item;
 use acervo::Acervos;
 
 /// Folga entre a obra existente e o móvel inserido, em mm.
-const FOLGA_DA_INSERCAO: f64 = 100.0;
+pub(super) const FOLGA_DA_INSERCAO: f64 = 100.0;
 
 /// O que a inserção sabe e os pontos de partida em L e U precisam (os retos não leem nada disto):
 /// a régua do padrão da empresa, as espessuras da frente e da caixa (a parte cega do trecho que
@@ -1952,6 +1952,7 @@ impl Sessao {
             Item::Movel(m) => self.projeto.moveis().contem(m),
             Item::Chapa(c) => self.projeto.chapas().contem(c),
             Item::Decoracao(d) => self.projeto.malhas().contem(d),
+            Item::ModeloLivre(m) => self.projeto.modelos_livres().contem(m),
             Item::Luminaria(l) => self.luminarias.iter().any(|x| x.id == l),
             Item::Pilar(p) => self.projeto.pilares().contem(p),
             Item::Viga(v) => self.projeto.vigas().contem(v),

@@ -516,9 +516,11 @@ impl EstadoDaPlanta {
                     texto: Some(String::new()),
                 }
             }
-            Destino::Arquivo(_) | Destino::CampoDeTexto | Destino::Vista3d => {
-                EfeitoNoCampo::default()
-            }
+            Destino::Arquivo(_)
+            | Destino::CampoDeTexto
+            | Destino::Vista3d
+            | Destino::ApagarNaVista
+            | Destino::Ignorada => EfeitoNoCampo::default(),
         }
     }
 

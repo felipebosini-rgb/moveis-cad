@@ -227,8 +227,9 @@ pub struct EstadoDaTela {
     pub fita_ativa: bool,
 }
 
-// Só os testes usam esta constante: fora deles, o aviso de código morto barra o clippy da CI.
-#[cfg(test)]
+// Só os testes e as capturas (`prancha_teste`, compilada com `debug_assertions`) usam esta constante.
+// Fora deles, na release, o aviso de código morto quebraria o `-D warnings`.
+#[cfg(any(test, debug_assertions))]
 impl EstadoDaTela {
     /// Nada aberto, sem fita: a vista de trabalho comum.
     pub const LIVRE: EstadoDaTela = EstadoDaTela {

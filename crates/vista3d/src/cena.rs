@@ -1641,6 +1641,12 @@ pub struct ObjetoVista {
     /// Malha-base e transformação local → mundo quando o objeto é uma decoração que pode ser
     /// instanciada na GPU. `None` para chapas, ferragens ou objetos sem malha-base compartilhada.
     pub instancia: Option<InstanciaDeMalha>,
+    /// Quanto (mm) os vértices **montados para a GPU** saem do lugar, na direção da normal de cada
+    /// triângulo; 0 = nenhum. Só lê este campo quem monta vértices para a placa de vídeo e para o Realista
+    /// (a BVH da luz indireta, pela cópia de [`crate::montagem::cena_do_desenho`]). A malha fica exata: a
+    /// medida, a vista 2D do corte, a fita, a seleção por raio, a caixa e a exportação usam a malha. Hoje só a
+    /// face "A demolir" usa (2 mm), para não piscar sobre a face nova (ver [`crate::reforma`]).
+    pub afastamento_do_desenho_mm: f64,
 }
 
 /// Todos os objetos desenháveis. O id de cada um é a posição na lista mais 1.
@@ -1713,6 +1719,7 @@ impl CenaVista {
             dimensoes_mm: None,
             portadora: None,
             instancia: None,
+            afastamento_do_desenho_mm: 0.0,
         });
         id
     }
@@ -1759,6 +1766,7 @@ impl CenaVista {
                 base,
                 transformacao,
             }),
+            afastamento_do_desenho_mm: 0.0,
         });
         id
     }
@@ -2392,12 +2400,7 @@ impl CenaVista {
             };
             // I3: o nível efetivo da parede (o próprio, ou o do ambiente). T5: sem nível, é o mais
             // baixo do projeto, como na fachada (S3).
-            let z0 = projeto
-                .vista()
-                .nivel_da_parede(parede)
-                .or_else(|| projeto.vista().nivel_mais_baixo())
-                .and_then(|nid| projeto.obter(nid))
-                .map_or(0.0, |nv| nv.elevacao);
+            let z0 = projeto.vista().cota_da_parede(parede);
             let t = Transformacao {
                 rotacao: [[u[0], n[0], 0.0], [u[1], n[1], 0.0], [0.0, 0.0, 1.0]],
                 translacao: [parede.inicio.x + n[0] * f0, parede.inicio.y + n[1] * f0, z0],

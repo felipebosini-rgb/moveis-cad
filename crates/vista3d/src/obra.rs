@@ -1,8 +1,8 @@
 //! Malhas 3D dos objetos de obra: laje, cobertura (águas planas + platibanda) e escada/rampa.
 
 use modelo::{
-    Agua, ApoioDoPonto, CaminhoDaEscada, Cobertura, Escada, Ponto, PontoPlanta, Projeto,
-    TipoDeEscada, Transformacao, area_com_sinal,
+    Agua, ApoioDoPonto, Cobertura, Escada, Ponto, PontoPlanta, Projeto, TipoDeEscada,
+    Transformacao, area_com_sinal, resolver_escada,
 };
 
 use crate::cena::{
@@ -237,14 +237,8 @@ fn posicao_do_ponto(projeto: &Projeto, ponto: &Ponto) -> Option<(PontoPlanta, f6
             }
             let t = posicao / comprimento;
             let centro = PontoPlanta::novo(p.inicio.x + dx * t, p.inicio.y + dy * t);
-            // Sem nível (parede avulsa de um projeto de um nível só), a cota é zero, como a parede.
-            let nivel_id = p
-                .nivel
-                .or_else(|| projeto.ambientes().obter(p.ambiente).and_then(|a| a.nivel));
-            let elevacao = nivel_id
-                .and_then(|id| projeto.niveis().obter(id))
-                .map_or(0.0, |n| n.elevacao);
-            Some((centro, elevacao + altura))
+            // A mesma cota da parede (M9): sem nível, o mais baixo do projeto, como na parede.
+            Some((centro, projeto.vista().cota_da_parede(p) + altura))
         }
     }
 }
@@ -385,38 +379,39 @@ fn malha_da_cobertura(
     MalhaMundo::de_sopa_com_aparencia(sopa)
 }
 
-/// Gera a malha 3D de uma escada (degraus ao longo dos trechos) ou rampa inclinada.
+/// Gera a malha 3D de uma escada (degraus em cada lance útil) ou rampa inclinada. A conta vem de
+/// `resolver_escada` (A): é a mesma da planta, do corte e do IFC.
 fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
     let desnivel = z_chegada - z_saida;
     if desnivel <= 1e-6 {
         return MalhaMundo::de_sopa(Vec::new());
     }
-    let trechos = trechos_do_caminho(&esc.caminho);
-    let comp_total: f64 = trechos
-        .iter()
-        .map(|(a, b)| (b.x - a.x).hypot(b.y - a.y))
-        .sum();
-    if comp_total <= 1e-6 {
+    let resolvida = resolver_escada(esc, z_saida, z_chegada);
+    if resolvida.lances.iter().all(|l| l.comprimento() <= 1e-6) {
         return MalhaMundo::de_sopa(Vec::new());
     }
 
     let mut sopa: Vec<([V3; 3], [u8; 4])> = Vec::new();
     match esc.tipo {
         TipoDeEscada::Escada => {
-            // B1: degraus no piso calculado (comprimento útil / (degraus - 1)), medidos só pelos
-            // lances úteis; o patamar não entra no piso e ganha a sua laje.
-            let degraus = esc.degraus.max(2) as usize;
-            let espelho = desnivel / (degraus as f64);
-            let piso = esc.caminho.comprimento_util() / ((degraus - 1) as f64);
-            let uteis = esc.caminho.trechos_uteis();
-            if piso > 1e-6 {
-                for k in 0..(degraus - 1) {
-                    let d0 = (k as f64) * piso;
-                    let d1 = ((k + 1) as f64) * piso;
-                    let Some((p0, ang)) = ponto_no_caminho(&uteis, d0) else {
-                        continue;
-                    };
-                    let z_topo = z_saida + ((k + 1) as f64) * espelho;
+            // Cada lance tem os seus pisos, e o degrau k do lance tem o topo em
+            // `z_saida_do_lance + k * espelho`. O patamar ganha a sua laje.
+            let espelho = resolvida.espelho;
+            for lance in &resolvida.lances {
+                let comp = lance.comprimento();
+                if lance.pisos == 0 || lance.piso <= 1e-6 || comp <= 1e-6 {
+                    continue;
+                }
+                let (ux, uy) = (
+                    (lance.fim.x - lance.inicio.x) / comp,
+                    (lance.fim.y - lance.inicio.y) / comp,
+                );
+                let ang = uy.atan2(ux);
+                for k in 0..lance.pisos {
+                    let d0 = f64::from(k) * lance.piso;
+                    let d1 = (f64::from(k + 1) * lance.piso).min(comp);
+                    let p0 = PontoPlanta::novo(lance.inicio.x + ux * d0, lance.inicio.y + uy * d0);
+                    let z_topo = lance.z_saida + f64::from(k + 1) * espelho;
                     let altura = (z_topo - z_saida).max(espelho);
                     let t = Transformacao::translacao(p0.x, p0.y, z_saida)
                         .compor(&Transformacao::rotacao_z(ang.to_degrees()))
@@ -433,34 +428,24 @@ fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
                     }
                 }
             }
-            // Patamar entre os dois lances, na altura do último degrau que chega a ele.
-            if let [primeiro, _] = uteis.as_slice() {
-                let comp_primeiro =
-                    (primeiro.1.x - primeiro.0.x).hypot(primeiro.1.y - primeiro.0.y);
-                let degraus_antes = if piso > 1e-6 {
-                    (comp_primeiro / piso + 1e-9).floor()
-                } else {
-                    0.0
-                };
-                let z_patamar = z_saida + degraus_antes * espelho;
-                // I5: o contorno (L ou U) vem do modelo; reta não tem patamar.
-                if let Some(contorno) = esc.caminho.contorno_do_patamar(esc.largura) {
-                    let m = extrudir_poligono(
-                        &contorno,
-                        z_patamar - ESPESSURA_PATAMAR_MM,
-                        z_patamar,
-                        COR_ESCADA,
-                    );
-                    for ti in 0..m.triangulos.len() {
-                        sopa.push((m.vertices_do_triangulo(ti), COR_ESCADA));
-                    }
+            if let Some(patamar) = &resolvida.patamar {
+                let m = extrudir_poligono(
+                    &patamar.contorno,
+                    patamar.z - ESPESSURA_PATAMAR_MM,
+                    patamar.z,
+                    COR_ESCADA,
+                );
+                for ti in 0..m.triangulos.len() {
+                    sopa.push((m.vertices_do_triangulo(ti), COR_ESCADA));
                 }
             }
         }
         TipoDeEscada::Rampa => {
+            // Cada lance útil sobe do próprio z de saída ao de chegada; o patamar (L e U) é a laje
+            // plana entre eles.
             let espessura = 150.0;
-            let mut acumulado = 0.0;
-            for (a, b) in &trechos {
+            for lance in &resolvida.lances {
+                let (a, b) = (lance.inicio, lance.fim);
                 let dx = b.x - a.x;
                 let dy = b.y - a.y;
                 let comp = dx.hypot(dy);
@@ -469,9 +454,8 @@ fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
                 }
                 let nx = -dy / comp * (esc.largura / 2.0);
                 let ny = dx / comp * (esc.largura / 2.0);
-                let z0 = z_saida + desnivel * (acumulado / comp_total);
-                let z1 = z_saida + desnivel * ((acumulado + comp) / comp_total);
-                acumulado += comp;
+                let z0 = lance.z_saida;
+                let z1 = lance.z_chegada;
 
                 let a_esq = v3(a.x + nx, a.y + ny, z0);
                 let a_dir = v3(a.x - nx, a.y - ny, z0);
@@ -490,50 +474,20 @@ fn malha_da_escada(esc: &Escada, z_saida: f64, z_chegada: f64) -> MalhaMundo {
                     COR_ESCADA,
                 ));
             }
+            if let Some(patamar) = &resolvida.patamar {
+                let m = extrudir_poligono(
+                    &patamar.contorno,
+                    patamar.z - ESPESSURA_PATAMAR_MM,
+                    patamar.z,
+                    COR_ESCADA,
+                );
+                for ti in 0..m.triangulos.len() {
+                    sopa.push((m.vertices_do_triangulo(ti), COR_ESCADA));
+                }
+            }
         }
     }
     MalhaMundo::de_sopa(sopa)
-}
-
-fn trechos_do_caminho(caminho: &CaminhoDaEscada) -> Vec<(PontoPlanta, PontoPlanta)> {
-    match *caminho {
-        CaminhoDaEscada::Reta { inicio, fim } => vec![(inicio, fim)],
-        CaminhoDaEscada::EmL {
-            inicio, canto, fim, ..
-        } => vec![(inicio, canto), (canto, fim)],
-        CaminhoDaEscada::EmU {
-            inicio,
-            canto1,
-            canto2,
-            fim,
-            ..
-        } => vec![(inicio, canto1), (canto1, canto2), (canto2, fim)],
-    }
-}
-
-fn ponto_no_caminho(
-    trechos: &[(PontoPlanta, PontoPlanta)],
-    dist: f64,
-) -> Option<(PontoPlanta, f64)> {
-    let mut restante = dist;
-    for &(a, b) in trechos {
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
-        let comp = dx.hypot(dy);
-        if comp <= 1e-6 {
-            continue;
-        }
-        // Um degrau que cai exatamente na emenda começa no lance seguinte (I-1): com `<=`, ele ia
-        // para o fim deste lance, em cima do patamar.
-        if restante < comp - 1e-6 {
-            let t = (restante / comp).clamp(0.0, 1.0);
-            return Some((PontoPlanta::novo(a.x + dx * t, a.y + dy * t), dy.atan2(dx)));
-        }
-        restante -= comp;
-    }
-    trechos
-        .last()
-        .map(|&(a, b)| (b, (b.y - a.y).atan2(b.x - a.x)))
 }
 
 /// Extrude um polígono 2D simples de `z0` até `z1` usando triangulação por orelhas (ear clipping).
@@ -1524,11 +1478,12 @@ mod testes_escada {
         (p[0] - (a.0 + dx * t)).hypot(p[1] - (a.1 + dy * t))
     }
 
-    /// I-1: em L com 17 espelhos e lances iguais (3000 mm, patamar de 1000), os lances úteis têm
-    /// 2500 mm cada e o piso é 312,5 mm. O degrau 9 começa exatamente na emenda (2500 mm do primeiro
-    /// lance útil), e tem de ficar no segundo lance, a partir de (3000, 500) e com a faixa de
-    /// 1000 mm (x de 2500 a 3500), e não no fim do primeiro, em cima do patamar. Todo degrau fica a
-    /// no máximo meia largura dos lances úteis; o patamar é conferido pelo próprio contorno.
+    /// I-1 (com a conta do PR 3, A): em L com 17 espelhos e lances iguais (3000 mm, patamar de 1000),
+    /// os lances úteis têm 2500 mm cada e 15 pisos no todo: 8 no primeiro e 7 no segundo. O primeiro
+    /// degrau do segundo lance começa exatamente na emenda (2500 mm do primeiro lance útil), e tem de
+    /// ficar no segundo lance, a partir de (3000, 500) e com a faixa de 1000 mm (x de 2500 a 3500), e
+    /// não no fim do primeiro, em cima do patamar. Todo degrau fica a no máximo meia largura dos
+    /// lances úteis; o patamar é conferido pelo próprio contorno.
     #[test]
     fn degrau_da_emenda_fica_no_segundo_lance_e_nao_em_cima_do_patamar() {
         let caminho = CaminhoDaEscada::EmL {
@@ -1830,5 +1785,96 @@ mod testes_cobertura_reentrante {
         };
         confere_triangulacao_da_regiao(&cob, 0, "água de baixo");
         confere_triangulacao_da_regiao(&cob, 1, "água de cima");
+    }
+}
+
+#[cfg(test)]
+mod testes_escada_resolvida_3d {
+    use modelo::{CaminhoDaEscada, Escada, Fase, Id, Nivel, PontoPlanta, TipoDeEscada};
+
+    use super::malha_da_escada;
+
+    /// L de 3000 + 3000 com patamar de 1000, 18 espelhos e 2880 de desnível (espelho de 160).
+    /// Cada lance útil tem 2500 mm e 8 pisos de 312,5 mm. O patamar fica em 1440 (9 espelhos).
+    fn escada_em_l(tipo: TipoDeEscada) -> Escada {
+        Escada {
+            nivel_saida: Id::<Nivel>::novo(),
+            nivel_chegada: Id::<Nivel>::novo(),
+            caminho: CaminhoDaEscada::EmL {
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                canto: PontoPlanta::novo(3000.0, 0.0),
+                fim: PontoPlanta::novo(3000.0, 3000.0),
+                patamar: 1000.0,
+            },
+            largura: 1000.0,
+            degraus: 18,
+            tipo,
+            fase: Fase::Existente,
+            etiquetas: vec![],
+        }
+    }
+
+    fn vertices(m: &crate::cena::MalhaMundo) -> Vec<[f64; 3]> {
+        (0..m.triangulos.len())
+            .flat_map(|ti| m.vertices_do_triangulo(ti))
+            .collect()
+    }
+
+    fn tem(vs: &[[f64; 3]], x: f64, y: f64, z: f64) -> bool {
+        vs.iter()
+            .any(|v| (v[0] - x).abs() < 1e-6 && (v[1] - y).abs() < 1e-6 && (v[2] - z).abs() < 1e-6)
+    }
+
+    /// Os degraus de cada lance saem do próprio piso (312,5 mm) e do próprio topo (espelho de 160),
+    /// e não do piso de n - 1 (que daria 294,1 mm e 1600 de topo em tudo).
+    #[test]
+    fn degraus_de_cada_lance_seguem_os_pisos_e_os_topos_do_lance() {
+        let m = malha_da_escada(&escada_em_l(TipoDeEscada::Escada), 0.0, 2880.0);
+        let vs = vertices(&m);
+        for j in 0..8 {
+            let z = 160.0 * f64::from(j + 1);
+            let x = 312.5 * f64::from(j + 1);
+            assert!(
+                tem(&vs, x, 500.0, z),
+                "lance 1, degrau {j}: falta a quina ({x}, 500, {z})"
+            );
+        }
+        for j in 0..8 {
+            let z = 1440.0 + 160.0 * f64::from(j + 1);
+            let y = 500.0 + 312.5 * f64::from(j + 1);
+            assert!(
+                tem(&vs, 3500.0, y, z) || tem(&vs, 2500.0, y, z),
+                "lance 2, degrau {j}: falta a quina em y {y} e z {z}"
+            );
+        }
+    }
+
+    /// O patamar é uma laje de 150 mm que vai de 1290 a 1440, nos cantos do contorno dele.
+    #[test]
+    fn patamar_fica_na_cota_do_nono_espelho_com_a_espessura_do_3d() {
+        let esc = escada_em_l(TipoDeEscada::Escada);
+        let contorno = esc.caminho.contorno_do_patamar(1000.0).expect("patamar");
+        let m = malha_da_escada(&esc, 0.0, 2880.0);
+        let vs = vertices(&m);
+        for q in &contorno {
+            assert!(
+                tem(&vs, q.x, q.y, 1440.0),
+                "falta a quina de cima do patamar em {q:?}"
+            );
+            assert!(
+                tem(&vs, q.x, q.y, 1290.0),
+                "falta a quina de baixo do patamar em {q:?}"
+            );
+        }
+    }
+
+    /// Rampa em L: cada lance sobe do próprio z (0 a 1440 e 1440 a 2880), com o patamar plano em 1440.
+    #[test]
+    fn rampa_em_l_sobe_nos_lances_com_patamar_plano_em_1440() {
+        let m = malha_da_escada(&escada_em_l(TipoDeEscada::Rampa), 0.0, 2880.0);
+        let vs = vertices(&m);
+        assert!(tem(&vs, 2500.0, 500.0, 1440.0) || tem(&vs, 2500.0, -500.0, 1440.0));
+        assert!(tem(&vs, 2500.0, 3000.0, 2880.0) || tem(&vs, 3500.0, 3000.0, 2880.0));
+        assert!(tem(&vs, 2500.0, 500.0, 1440.0) || tem(&vs, 3500.0, 500.0, 1440.0));
     }
 }

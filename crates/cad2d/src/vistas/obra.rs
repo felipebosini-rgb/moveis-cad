@@ -1,15 +1,20 @@
 //! Desenho 2D dos objetos de obra em planta (escadas e rampas) e em corte (lajes, coberturas
 //! e escadas/rampas).
 
-use modelo::{CaminhoDaEscada, Id, Nivel, PerfilPilar, PontoPlanta, Projeto, TipoDeEscada};
+use modelo::{
+    CaminhoDaEscada, EscadaResolvida, Id, LanceResolvido, Nivel, PerfilPilar, PontoPlanta, Projeto,
+    TipoDeEscada, resolver_escada,
+};
 
 use super::construtor::{Construtor, Padrao, camadas};
-use super::geo::{P, Poligono, TOL};
+use super::geo::{P, Poligono, TOL, ponto_a_segmento};
 use super::rotulos::{Etiqueta, RotuloCandidato};
 
 /// Altura padrão do plano de corte em planta para interromper a escada (mm).
 const ALTURA_CORTE_ESCADA_MM: f64 = 1500.0;
 pub(crate) const ESPESSURA_TELHADO_MM: f64 = 120.0;
+/// Espessura do patamar da escada no corte: a mesma do 3D (`vista3d`, `ESPESSURA_PATAMAR_MM`).
+const ESPESSURA_PATAMAR_CORTE_MM: f64 = 150.0;
 
 fn trechos(caminho: &CaminhoDaEscada) -> Vec<(PontoPlanta, PontoPlanta)> {
     match *caminho {
@@ -25,6 +30,17 @@ fn trechos(caminho: &CaminhoDaEscada) -> Vec<(PontoPlanta, PontoPlanta)> {
             ..
         } => vec![(inicio, canto1), (canto1, canto2), (canto2, fim)],
     }
+}
+
+/// MEN-B: as duas pontas caem sobre uma mesma aresta do contorno do patamar. Só então a aresta do lance
+/// que encosta nele sai da planta (ela já está desenhada pelo patamar). Se o patamar é menor que a largura,
+/// ou o canto é oblíquo, a aresta do lance sobra além da do patamar e tem de sair.
+fn sobre_mesma_aresta(contorno: &[P], p: P, q: P) -> bool {
+    let n = contorno.len();
+    (0..n).any(|i| {
+        let (a, b) = (contorno[i], contorno[(i + 1) % n]);
+        ponto_a_segmento(p, a, b).0 <= TOL && ponto_a_segmento(q, a, b).0 <= TOL
+    })
 }
 
 fn ponto_no_caminho(trechos: &[(PontoPlanta, PontoPlanta)], dist: f64) -> Option<(P, P, P)> {
@@ -43,6 +59,26 @@ fn ponto_no_caminho(trechos: &[(PontoPlanta, PontoPlanta)], dist: f64) -> Option
             return Some(((a.x + dx * t, a.y + dy * t), u, n));
         }
         restante -= comp;
+    }
+    None
+}
+
+/// O ponto do eixo em que a escada passa da altura `altura` (acima de `cota_saida`), na conta dos
+/// lances (A): cada lance sobe do próprio z de saída ao de chegada, e a linha de corte cai onde o
+/// lance que cobre essa altura passa por ela. `None` se a escada não chega a essa altura.
+fn ponto_na_altura(lances: &[LanceResolvido], cota_saida: f64, altura: f64) -> Option<(P, P, P)> {
+    for lance in lances {
+        let comp = lance.comprimento();
+        let (z_lo, z_hi) = (lance.z_saida - cota_saida, lance.z_chegada - cota_saida);
+        if comp <= TOL || z_hi - z_lo <= TOL || altura < z_lo || altura > z_hi {
+            continue;
+        }
+        let (dx, dy) = (lance.fim.x - lance.inicio.x, lance.fim.y - lance.inicio.y);
+        let u = (dx / comp, dy / comp);
+        let n = (-u.1, u.0);
+        let frac = (altura - z_lo) / (z_hi - z_lo);
+        let d = frac * comp;
+        return Some(((lance.inicio.x + u.0 * d, lance.inicio.y + u.1 * d), u, n));
     }
     None
 }
@@ -80,11 +116,30 @@ pub(crate) fn desenhar_escadas_na_planta(
         if comp_total <= TOL || desnivel <= TOL {
             continue;
         }
+        // A: a mesma conta de lances do 3D, do corte e do IFC.
+        let resolvida: EscadaResolvida = resolver_escada(esc, n_saida.elevacao, n_chegada.elevacao);
         let meia_l = esc.largura / 2.0;
         let base = id.uuid();
 
-        // Contornos laterais de cada trecho.
-        for (ti, &(a, b)) in lista.iter().enumerate() {
+        // Contorno de cada lance útil, e o do patamar (L e U). Sem patamar (volta quase completa,
+        // ou reta), sai o desenho de sempre, com os trechos inteiros.
+        let contornos: Vec<(PontoPlanta, PontoPlanta)> = match resolvida.patamar {
+            Some(_) => resolvida.lances.iter().map(|l| (l.inicio, l.fim)).collect(),
+            None => lista.clone(),
+        };
+        // MEN-5: a aresta do lance que encosta no patamar é a própria aresta do patamar (o contorno dele),
+        // então o contorno do lance sai sem ela: a linha do limite aparece uma vez só. MEN-B: só sai quando
+        // as duas pontas dela caem numa mesma aresta do patamar (`sobre_mesma_aresta`); senão, desenha-se como antes.
+        let com_patamar = resolvida.patamar.is_some();
+        let ultimo_contorno = contornos.len().saturating_sub(1);
+        let contorno_patamar: Vec<P> = resolvida
+            .patamar
+            .as_ref()
+            .map(|pt| pt.contorno.iter().map(|q| (q.x, q.y)).collect())
+            .unwrap_or_default();
+        // Por lance: a aresta do fim foi omitida (usada para pular o último degrau, que é a mesma linha).
+        let mut fim_omitido = vec![false; contornos.len()];
+        for (ti, &(a, b)) in contornos.iter().enumerate() {
             let dx = b.x - a.x;
             let dy = b.y - a.y;
             let comp = dx.hypot(dy);
@@ -93,69 +148,89 @@ pub(crate) fn desenhar_escadas_na_planta(
             }
             let nx = -dy / comp * meia_l;
             let ny = dx / comp * meia_l;
-            let pts = vec![
-                (a.x + nx, a.y + ny),
-                (b.x + nx, b.y + ny),
-                (b.x - nx, b.y - ny),
-                (a.x - nx, a.y - ny),
-            ];
+            // Os quatro cantos: P0 (começo, lado +), P1 (fim, lado +), P2 (fim, lado -), P3 (começo, lado -).
+            let p0 = (a.x + nx, a.y + ny);
+            let p1 = (b.x + nx, b.y + ny);
+            let p2 = (b.x - nx, b.y - ny);
+            let p3 = (a.x - nx, a.y - ny);
+            let sem_inicio = com_patamar && ti > 0 && sobre_mesma_aresta(&contorno_patamar, p3, p0);
+            let sem_fim = com_patamar
+                && ti < ultimo_contorno
+                && sobre_mesma_aresta(&contorno_patamar, p1, p2);
+            fim_omitido[ti] = sem_fim;
             let ident = c.id(base, "escada.contorno", ti as u32);
+            match (sem_inicio, sem_fim) {
+                (false, false) => {
+                    c.polilinha(ident, camadas::ESCADA, &[p0, p1, p2, p3], true);
+                }
+                // Sem a aresta do fim (P1-P2): a polilinha aberta começa em P2.
+                (false, true) => {
+                    c.polilinha(ident, camadas::ESCADA, &[p2, p3, p0, p1], false);
+                }
+                // Sem a aresta do começo (P3-P0).
+                (true, false) => {
+                    c.polilinha(ident, camadas::ESCADA, &[p0, p1, p2, p3], false);
+                }
+                (true, true) => {
+                    c.linha(ident, camadas::ESCADA, p0, p1);
+                    let ident2 = c.id(base, "escada.contorno", ti as u32 + 100);
+                    c.linha(ident2, camadas::ESCADA, p2, p3);
+                }
+            }
+        }
+        if let Some(patamar) = &resolvida.patamar {
+            let pts: Vec<P> = patamar.contorno.iter().map(|q| (q.x, q.y)).collect();
+            let ident = c.id(base, "escada.patamar", 0);
             c.polilinha(ident, camadas::ESCADA, &pts, true);
         }
 
-        // Degraus (apenas para Escada) + linha de corte a 1500 mm.
+        // Degraus (apenas para Escada): uma linha por aresta de piso, em cada lance, e a linha de
+        // corte a 1500 mm.
         if esc.tipo == TipoDeEscada::Escada {
-            // B1: o degrau segue o piso calculado (comprimento útil / (degraus - 1)), medido só pelos
-            // lances, sem o patamar. Os dois limites do patamar saem como linhas atravessando o lance.
-            let degraus = esc.degraus.max(2) as usize;
-            let piso = esc.caminho.comprimento_util() / ((degraus - 1) as f64);
-            let uteis = esc.caminho.trechos_uteis();
-            if piso > TOL {
-                for k in 1..degraus {
-                    let d = (k as f64) * piso;
-                    if let Some((p, _u, n)) = ponto_no_caminho(&uteis, d) {
-                        let p0 = (p.0 - n.0 * meia_l, p.1 - n.1 * meia_l);
-                        let p1 = (p.0 + n.0 * meia_l, p.1 + n.1 * meia_l);
-                        let ident = c.id(base, "escada.degrau", k as u32);
-                        c.linha(ident, camadas::ESCADA, p0, p1);
-                    }
+            let mut k_global = 0u32;
+            for (li, lance) in resolvida.lances.iter().enumerate() {
+                let comp = lance.comprimento();
+                if lance.pisos == 0 || lance.piso <= TOL || comp <= TOL {
+                    continue;
                 }
-            }
-            for (i, par) in uteis.windows(2).enumerate() {
-                for (j, (ponto, lance)) in [(par[0].1, par[0]), (par[1].0, par[1])]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let (dx, dy) = (lance.1.x - lance.0.x, lance.1.y - lance.0.y);
-                    let comp = dx.hypot(dy);
-                    if comp <= TOL {
+                let (ux, uy) = (
+                    (lance.fim.x - lance.inicio.x) / comp,
+                    (lance.fim.y - lance.inicio.y) / comp,
+                );
+                let (nx, ny) = (-uy, ux);
+                // MEN-5: o último degrau deste lance é o limite do patamar, que o contorno do patamar já
+                // desenha: a linha de degrau não se repete ali. MEN-B: só quando a aresta do fim saiu.
+                let no_patamar = fim_omitido.get(li).copied().unwrap_or(false);
+                for j in 1..=lance.pisos {
+                    k_global += 1;
+                    if no_patamar && j == lance.pisos {
                         continue;
                     }
-                    let (nx, ny) = (-dy / comp * meia_l, dx / comp * meia_l);
-                    let ident = c.id(base, "escada.patamar", (i * 2 + j) as u32);
-                    c.linha(
-                        ident,
-                        camadas::ESCADA,
-                        (ponto.x - nx, ponto.y - ny),
-                        (ponto.x + nx, ponto.y + ny),
-                    );
+                    let d = f64::from(j) * lance.piso;
+                    let p = (lance.inicio.x + ux * d, lance.inicio.y + uy * d);
+                    let p0 = (p.0 - nx * meia_l, p.1 - ny * meia_l);
+                    let p1 = (p.0 + nx * meia_l, p.1 + ny * meia_l);
+                    let ident = c.id(base, "escada.degrau", k_global);
+                    c.linha(ident, camadas::ESCADA, p0, p1);
                 }
             }
-            if desnivel > ALTURA_CORTE_ESCADA_MM {
-                let d_corte = comp_total * (ALTURA_CORTE_ESCADA_MM / desnivel);
-                if let Some((p, u, n)) = ponto_no_caminho(&lista, d_corte) {
-                    let inclinacao = 0.25 * meia_l;
-                    let p0 = (
-                        p.0 - n.0 * (meia_l + 60.0) - u.0 * inclinacao,
-                        p.1 - n.1 * (meia_l + 60.0) - u.1 * inclinacao,
-                    );
-                    let p1 = (
-                        p.0 + n.0 * (meia_l + 60.0) + u.0 * inclinacao,
-                        p.1 + n.1 * (meia_l + 60.0) + u.1 * inclinacao,
-                    );
-                    let ident = c.id(base, "escada.corte", 0);
-                    c.linha(ident, camadas::EIXO, p0, p1);
-                }
+            let corte_a_altura = (desnivel > ALTURA_CORTE_ESCADA_MM)
+                .then(|| {
+                    ponto_na_altura(&resolvida.lances, n_saida.elevacao, ALTURA_CORTE_ESCADA_MM)
+                })
+                .flatten();
+            if let Some((p, u, n)) = corte_a_altura {
+                let inclinacao = 0.25 * meia_l;
+                let p0 = (
+                    p.0 - n.0 * (meia_l + 60.0) - u.0 * inclinacao,
+                    p.1 - n.1 * (meia_l + 60.0) - u.1 * inclinacao,
+                );
+                let p1 = (
+                    p.0 + n.0 * (meia_l + 60.0) + u.0 * inclinacao,
+                    p.1 + n.1 * (meia_l + 60.0) + u.1 * inclinacao,
+                );
+                let ident = c.id(base, "escada.corte", 0);
+                c.linha(ident, camadas::EIXO, p0, p1);
             }
         }
 
@@ -658,43 +733,106 @@ pub(crate) fn desenhar_obra_no_corte(
         if z1 <= z0 + TOL {
             continue;
         }
-        let lista = trechos(&esc.caminho);
-        let p_ini = lista[0].0;
-        let p_fim = lista[lista.len() - 1].1;
-        let t_ini = ((p_ini.x - a.0) * ux + (p_ini.y - a.1) * uy) / comp_ab;
-        let t_fim = ((p_fim.x - a.0) * ux + (p_fim.y - a.1) * uy) / comp_ab;
-        let x_ini = h(t_ini);
-        let x_fim = h(t_fim);
-        if (x_fim - x_ini).abs() <= TOL {
-            continue;
-        }
+        // BLOQ-1: sem guarda pela distância começo-fim. No U alinhado começo e fim caem no mesmo x, e
+        // a escada inteira saía em branco. Cada lance decide sozinho (abaixo), inclusive o nulo.
         z_max = z_max.max(z1);
 
-        match esc.tipo {
-            TipoDeEscada::Escada => {
-                let degraus = esc.degraus.max(2) as usize;
-                let dx = (x_fim - x_ini) / (degraus as f64);
-                let dz = (z1 - z0) / (degraus as f64);
-                let mut pts = Vec::with_capacity(degraus * 2 + 2);
-                pts.push((x_ini, z0));
-                for k in 0..degraus {
-                    let xk = x_ini + (k as f64) * dx;
-                    let zk1 = z0 + ((k + 1) as f64) * dz;
-                    pts.push((xk, zk1));
-                    pts.push((xk + dx, zk1));
-                }
-                let id_e = c.id(id.uuid(), "escada.corte", 0);
-                c.polilinha(id_e, camadas::ESCADA, &pts, false);
+        // A: cada lance útil é projetado no plano, com a conta de lances (`resolver_escada`).
+        let resolvida = resolver_escada(esc, n_saida.elevacao, n_chegada.elevacao);
+        let t_do = |p: PontoPlanta| ((p.x - a.0) * ux + (p.y - a.1) * uy) / comp_ab;
+        for (i, lance) in resolvida.lances.iter().enumerate() {
+            let xl0 = h(t_do(lance.inicio));
+            let xl1 = h(t_do(lance.fim));
+            let zb = lance.z_saida - elevacao_do_corte;
+            let ze = lance.z_chegada - elevacao_do_corte;
+            let comp = lance.comprimento();
+            let ind = i as u32;
+            if comp <= TOL {
+                continue;
             }
-            TipoDeEscada::Rampa => {
+            // IMP-1: perfil ou vista de frente pela projeção. O avanço de cada piso no plano é
+            // `|xl1 - xl0| / n`, e o piso real é `comp / n`: abaixo de 1/4, o lance está quase
+            // perpendicular ao corte e sai de frente. Assim um desvio pequeno não apaga a largura.
+            let avanco = (xl1 - xl0).abs();
+            let de_frente = avanco < comp / 4.0;
+            if !de_frente {
+                // Lance que corre ao longo do corte: o perfil em degraus, com os pisos certos e o
+                // último espelho chegando em `ze`, sem piso depois dele.
+                let x_em = |s: f64| xl0 + (xl1 - xl0) * s;
+                match esc.tipo {
+                    TipoDeEscada::Escada => {
+                        let mut pts = vec![(xl0, zb)];
+                        if lance.pisos == 0 || comp <= TOL {
+                            pts.push((xl1, zb));
+                        } else {
+                            let e = resolvida.espelho;
+                            for k in 1..=lance.pisos {
+                                let s0 = f64::from(k - 1) * lance.piso / comp;
+                                let s1 = (f64::from(k) * lance.piso / comp).min(1.0);
+                                let zk = zb + f64::from(k) * e;
+                                pts.push((x_em(s0), zk));
+                                pts.push((x_em(s1), zk));
+                            }
+                            pts.push((xl1, ze));
+                        }
+                        let id_e = c.id(id.uuid(), "escada.corte", ind);
+                        c.polilinha(id_e, camadas::ESCADA, &pts, false);
+                    }
+                    TipoDeEscada::Rampa => {
+                        let pts = vec![(xl0, zb), (xl1, ze), (xl1, ze - 150.0), (xl0, zb - 150.0)];
+                        let id_e = c.id(id.uuid(), "escada.corte", ind);
+                        c.polilinha(id_e, camadas::ESCADA, &pts, true);
+                    }
+                }
+            } else {
+                // Lance quase perpendicular ao plano: vista de frente, com a largura projetada da escada
+                // (`largura * |sen|`) mais a do comprimento (`comp * |cos|`, que é `avanco`), e uma
+                // linha horizontal por espelho.
+                let (ul_x, ul_y) = (
+                    (lance.fim.x - lance.inicio.x) / comp,
+                    (lance.fim.y - lance.inicio.y) / comp,
+                );
+                let seno = cruz((ul_x, ul_y), (ux, uy)).abs();
+                let meia_vista = (esc.largura * seno + avanco) / 2.0;
+                let xc = (xl0 + xl1) / 2.0;
                 let pts = vec![
-                    (x_ini, z0),
-                    (x_fim, z1),
-                    (x_fim, z1 - 150.0),
-                    (x_ini, z0 - 150.0),
+                    (xc - meia_vista, zb),
+                    (xc + meia_vista, zb),
+                    (xc + meia_vista, ze),
+                    (xc - meia_vista, ze),
                 ];
-                let id_e = c.id(id.uuid(), "escada.corte", 0);
+                let id_e = c.id(id.uuid(), "escada.corte", ind);
                 c.polilinha(id_e, camadas::ESCADA, &pts, true);
+                if esc.tipo == TipoDeEscada::Escada && lance.pisos > 0 {
+                    for k in 1..=lance.pisos + 1 {
+                        let zk = (zb + f64::from(k) * resolvida.espelho).min(ze);
+                        let id_l = c.id(id.uuid(), "escada.espelho", ind * 100 + k);
+                        c.linha(
+                            id_l,
+                            camadas::ESCADA,
+                            (xc - meia_vista, zk),
+                            (xc + meia_vista, zk),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Patamar (L e U): retângulo com a espessura do 3D, entre o menor e o maior x dos pontos dele.
+        if let Some(patamar) = &resolvida.patamar {
+            let xs: Vec<f64> = patamar.contorno.iter().map(|q| h(t_do(*q))).collect();
+            let x0 = xs.iter().copied().fold(f64::INFINITY, f64::min);
+            let x1 = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let zt = patamar.z - elevacao_do_corte;
+            if x1 - x0 > TOL {
+                let pts = vec![
+                    (x0, zt - ESPESSURA_PATAMAR_CORTE_MM),
+                    (x1, zt - ESPESSURA_PATAMAR_CORTE_MM),
+                    (x1, zt),
+                    (x0, zt),
+                ];
+                let id_p = c.id(id.uuid(), "escada.patamar", 0);
+                c.polilinha(id_p, camadas::ESCADA, &pts, true);
             }
         }
     }

@@ -729,8 +729,20 @@ fn referencia_sem_pavimento_sai_na_cota_do_arquivo_com_qualquer_nivel_no_projeto
     // I-2, a tabela da revisão: o cubo sem pavimento tem a base em 0 no arquivo, e o centro em 250.
     // Qualquer que seja o nível mais baixo do projeto e o do arquivo, ele sai em 250 na obra, e a
     // prévia não acusa mudança depois de aplicar.
-    for (do_projeto, do_arquivo) in [(-3000.0, 0.0), (-3000.0, 1000.0), (0.0, 1000.0), (0.0, 0.0)] {
-        let caso = format!("projeto em {do_projeto}, arquivo em {do_arquivo}");
+    // R2-4: o caso "sem nível no projeto" (projeto vazio) entra na mesma tabela.
+    let casos = [
+        (Some(-3000.0), 0.0),
+        (Some(-3000.0), 1000.0),
+        (Some(0.0), 1000.0),
+        (Some(0.0), 0.0),
+        (None, 0.0),
+        (None, 1000.0),
+    ];
+    for (do_projeto, do_arquivo) in casos {
+        let caso = match do_projeto {
+            Some(e) => format!("projeto em {e}, arquivo em {do_arquivo}"),
+            None => format!("projeto sem nível, arquivo em {do_arquivo}"),
+        };
         let ifc = ifc_de_pavimentos(
             500.0,
             &[("Térreo", do_arquivo)],
@@ -743,7 +755,10 @@ fn referencia_sem_pavimento_sai_na_cota_do_arquivo_com_qualquer_nivel_no_projeto
             )],
         );
         let c = converter_bytes(ifc, &opcoes(false), &opcoes_conversao()).expect("converter");
-        let mut projeto = projeto_com_nivel("Subsolo", do_projeto);
+        let mut projeto = match do_projeto {
+            Some(e) => projeto_com_nivel("Subsolo", e),
+            None => Projeto::novo("teste"),
+        };
         aplicar_no_projeto(&mut projeto, &c);
         let malha = projeto
             .obter(referencia_nomeada(&c, "Solto").id)

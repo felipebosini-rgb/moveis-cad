@@ -9,7 +9,7 @@ use modelo::{
 };
 
 use super::construtor::{Construtor, Padrao, camadas};
-use super::geo::{P, TOL, area_com_sinal, dist, mul, norma, ponto_a_segmento, soma, sub};
+use super::geo::{P, TOL, area_com_sinal, cruz, dist, mul, norma, ponto_a_segmento, soma, sub};
 use super::ids::TipoDeVista;
 use super::obra::ESPESSURA_TELHADO_MM;
 use super::planta::nivel_de_planta_da_parede;
@@ -561,6 +561,142 @@ fn caimento_como_texto(v: f64) -> String {
     texto.replace('.', ",")
 }
 
+/// IMP-2: o maior trecho da reta `base + s * dir` que cai dentro da `regiao` (o meio do trecho tem de
+/// estar dentro e a mais de 1 mm de toda aresta, para os trechos que passam por fora em L ou U e os que
+/// correm sobre uma aresta). Devolve os `s` do começo e do fim.
+/// `None` se a reta não passa por dentro da região.
+fn maior_trecho_interno(regiao: &[PontoPlanta], base: P, dir: P) -> Option<(f64, f64)> {
+    let n = regiao.len();
+    let mut cortes: Vec<f64> = Vec::new();
+    for i in 0..n {
+        let a = (regiao[i].x, regiao[i].y);
+        let b = (regiao[(i + 1) % n].x, regiao[(i + 1) % n].y);
+        let e = (b.0 - a.0, b.1 - a.1);
+        let den = cruz(dir, e);
+        if den.abs() < 1e-12 {
+            continue;
+        }
+        let w = (a.0 - base.0, a.1 - base.1);
+        let s = cruz(w, e) / den;
+        let t = cruz(w, dir) / den;
+        if (-1e-9..=1.0 + 1e-9).contains(&t) {
+            cortes.push(s);
+        }
+    }
+    cortes.sort_by(f64::total_cmp);
+    let mut melhor: Option<(f64, f64)> = None;
+    for par in cortes.windows(2) {
+        let (s0, s1) = (par[0], par[1]);
+        if s1 - s0 <= TOL {
+            continue;
+        }
+        let meio = (
+            base.0 + dir.0 * (s0 + s1) / 2.0,
+            base.1 + dir.1 * (s0 + s1) / 2.0,
+        );
+        let dentro = modelo::ponto_no_poligono(PontoPlanta::novo(meio.0, meio.1), regiao);
+        // IMP-A: `ponto_no_poligono` conta a borda como dentro. Um trecho que corre sobre uma aresta
+        // (a reentrante, no L) tem o meio na borda: não serve, senão a seta sai por cima do contorno.
+        let longe_da_borda = (0..n).all(|j| {
+            let a = (regiao[j].x, regiao[j].y);
+            let b = (regiao[(j + 1) % n].x, regiao[(j + 1) % n].y);
+            ponto_a_segmento(meio, a, b).0 > 1.0
+        });
+        if dentro && longe_da_borda && melhor.is_none_or(|(a, b)| s1 - s0 > b - a) {
+            melhor = Some((s0, s1));
+        }
+    }
+    melhor
+}
+
+/// MEN-1: a posição (centro do texto) do rótulo do caimento. `meio` é o meio da haste, `dir` a direção do
+/// afastamento (a perpendicular à seta, `p`) e `afastamento` quanto a caixa do texto fica para esse lado (o do
+/// item 6). Tenta o lado de hoje (`t = 1`); se a caixa não cabe na água dele, o outro (`t = -1`). Se nenhum cabe,
+/// escolhe, entre os dois lados e o centro, a posição em que o centro do texto fica dentro da água, de preferência
+/// sem cruzar a haste. Sem nenhuma, o centro da haste.
+fn posicao_do_rotulo_do_caimento(
+    meio: P,
+    dir: P,
+    afastamento: f64,
+    rotulo: &str,
+    altura: f64,
+    haste: (P, P),
+    regiao: &[PontoPlanta],
+) -> P {
+    let em = |t: f64| {
+        (
+            meio.0 + dir.0 * afastamento * t,
+            meio.1 + dir.1 * afastamento * t,
+        )
+    };
+    let caixa = |p: P| super::rotulos::caixa_texto(p, rotulo, altura, 0.0);
+    for t in [1.0, -1.0] {
+        if caixa_cabe_na_regiao(caixa(em(t)), regiao) {
+            return em(t);
+        }
+    }
+    const PASSOS: usize = 20;
+    let candidatos: Vec<P> = (0..=PASSOS)
+        .map(|k| em(1.0 - 2.0 * k as f64 / PASSOS as f64))
+        .collect();
+    let dentro = |p: P| modelo::ponto_no_poligono(PontoPlanta::novo(p.0, p.1), regiao);
+    let (a, b) = haste;
+    candidatos
+        .iter()
+        .copied()
+        .find(|&p| dentro(p) && !segmento_cruza_caixa(a, b, caixa(p)))
+        .or_else(|| candidatos.iter().copied().find(|&p| dentro(p)))
+        .unwrap_or(meio)
+}
+
+/// MEN-1: a caixa `[xmin, ymin, xmax, ymax]` cabe inteira na `regiao`: os quatro cantos estão dentro e nenhuma
+/// aresta da região corta o interior da caixa.
+fn caixa_cabe_na_regiao(c: [f64; 4], regiao: &[PontoPlanta]) -> bool {
+    let cantos = [(c[0], c[1]), (c[2], c[1]), (c[2], c[3]), (c[0], c[3])];
+    let n = regiao.len();
+    cantos
+        .iter()
+        .all(|&q| modelo::ponto_no_poligono(PontoPlanta::novo(q.0, q.1), regiao))
+        && (0..n).all(|i| {
+            let a = (regiao[i].x, regiao[i].y);
+            let b = (regiao[(i + 1) % n].x, regiao[(i + 1) % n].y);
+            !segmento_cruza_caixa(a, b, c)
+        })
+}
+
+/// MEN-1: se o segmento `a`-`b` passa pelo interior aberto da caixa `[xmin, ymin, xmax, ymax]` (Liang-Barsky).
+/// Encostar na borda não conta.
+fn segmento_cruza_caixa(a: P, b: P, c: [f64; 4]) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-dx, a.0 - c[0]),
+        (dx, c[2] - a.0),
+        (-dy, a.1 - c[1]),
+        (dy, c[3] - a.1),
+    ] {
+        if p.abs() < 1e-12 {
+            if q <= 0.0 {
+                return false;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return false;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return false;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    t0 < t1
+}
+
 /// Contorno afastado `d` mm para fora (beiral, B5): cada vértice sai pela bissetriz das duas
 /// arestas vizinhas, na distância que mantém `d` de cada uma. Vale para qualquer polígono simples.
 /// Canto agudo com a ponta a mais de 4 x `d` (R8): chanfro, dois pontos à distância `d` de cada aresta.
@@ -717,20 +853,35 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             };
             let mx = (pa.x + pb.x) * 0.5;
             let my = (pa.y + pb.y) * 0.5;
-            // Vetor do centro para o ponto médio da aresta baixa (sentido de escoamento).
-            let vx = mx - cx;
-            let vy = my - cy;
-            let norm = vx.hypot(vy);
-            if norm <= TOL {
+            let comprimento = (pb.x - pa.x).hypot(pb.y - pa.y);
+            if comprimento <= TOL {
                 continue;
             }
-            let ux = vx / norm;
-            let uy = vy / norm;
+            // IMP-2: a seta sai da perpendicular à aresta baixa pelo centro dela, na normal da água
+            // (`normal_da_agua`, para dentro), e ocupa o maior trecho dessa perpendicular que está dentro
+            // da região (com ou sem beiral). Entre 25% e 75% desse trecho, com a ponta do lado da aresta:
+            // a seta desce sempre, e fica dentro da região. Se a região não tem trecho, não sai seta.
+            let (Some((nx, ny)), Some(regiao)) = (
+                cob.normal_da_agua(ai),
+                cob.para_o_desenho()
+                    .regiao_da_agua(ai)
+                    .filter(|r| !r.is_empty()),
+            ) else {
+                continue;
+            };
+            let Some((s0, s1)) = maior_trecho_interno(&regiao, (mx, my), (nx, ny)) else {
+                continue;
+            };
+            // A ponta fica em 25% (mais perto da aresta, onde a água é mais baixa) e a cauda em 75%.
+            let ponto_em = |s: f64| (mx + nx * s, my + ny * s);
+            let p_fim = ponto_em(s0 + 0.25 * (s1 - s0));
+            let p_ini = ponto_em(s0 + 0.75 * (s1 - s0));
+            // A seta vai de dentro da água para a aresta: sua direção é -normal.
+            let ux = -nx;
+            let uy = -ny;
             let px = -uy;
             let py = ux;
 
-            let p_ini = (cx + vx * 0.30, cy + vy * 0.30);
-            let p_fim = (cx + vx * 0.75, cy + vy * 0.75);
             let id_s = c.id(id_cob.uuid(), "cobertura.seta", ai as u32);
             c.linha(id_s, camadas::COBERTURA, p_ini, p_fim);
 
@@ -754,9 +905,22 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
                 Some(v) if v.is_finite() => format!("i = {}%", caimento_como_texto(v)),
                 _ => "i = A DEFINIR".to_owned(),
             };
-            let pos_txt = (
-                (p_ini.0 + p_fim.0) * 0.5 + px * 3.0 * escala,
-                (p_ini.1 + p_fim.1) * 0.5 + py * 3.0 * escala,
+            // Item 6 da revisão: o rótulo fica ao lado da haste, com folga de meia altura de texto, em qualquer
+            // direção da seta. A caixa do texto (a de `caixa_texto`, alinhada aos eixos) fica a `alt/2` da
+            // haste: o afastamento é o que a caixa ocupa para o lado `p` mais essa folga.
+            let meia_l = rotulo.chars().count().max(1) as f64 * alt_txt * 0.62 * 0.5;
+            let meia_a = alt_txt * 1.25 * 0.5;
+            let afastamento = meia_l * px.abs() + meia_a * py.abs() + alt_txt * 0.5;
+            let meio = ((p_ini.0 + p_fim.0) * 0.5, (p_ini.1 + p_fim.1) * 0.5);
+            // MEN-1: em água estreita o lado de hoje pode não caber na água; ver `posicao_do_rotulo_do_caimento`.
+            let pos_txt = posicao_do_rotulo_do_caimento(
+                meio,
+                (px, py),
+                afastamento,
+                &rotulo,
+                alt_txt,
+                (p_ini, p_fim),
+                &regiao,
             );
             let id_t = c.id(id_cob.uuid(), "cobertura.caimento", ai as u32);
             c.texto_centrado(id_t, pos_txt, alt_txt, &rotulo, 0.0);

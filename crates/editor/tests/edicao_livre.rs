@@ -1695,3 +1695,82 @@ fn caixa_que_nao_pega_nada_limpa_a_mensagem_da_acao_anterior() {
         s.status()
     );
 }
+
+#[test]
+fn t_com_o_mouse_parado_sobre_o_meio_da_aresta_marca_o_meio() {
+    // N1: o mouse parado sobre o meio da aresta, T (a fita) e o clique. A captura da seleção (a aresta) não vale para a
+    // fita: o clique marca o meio, não um ponto qualquer da aresta.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let (p, viz) = canto_perto_do_olho(&mut s, id);
+    let meio = [
+        (p[0] + viz[0][0]) / 2.0,
+        (p[1] + viz[0][1]) / 2.0,
+        (p[2] + viz[0][2]) / 2.0,
+    ];
+    let q = pixel(&mut s, meio);
+    s.fita_mover(q.0, q.1);
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    let captura = s.marca_da_edicao_livre().expect("a fita acha o meio").0;
+    assert_eq!(captura.tipo, TipoCaptura::Meio, "{captura:?}");
+    s.clicar_em(0, q.0, q.1, editor::Modificadores::default());
+    let linha = s
+        .linha_da_medida_livre()
+        .expect("o primeiro ponto está marcado");
+    assert!(
+        (0..3).all(|k| (linha.a[k] - meio[k]).abs() < 1e-6),
+        "o primeiro ponto é o meio da aresta: {:?}",
+        linha.a
+    );
+}
+
+#[test]
+fn volta_para_selecionar_com_o_mouse_parado_larga_a_marca_da_fita() {
+    // N1, o contrário: a fita mostra o piso; trocada para Selecionar com o mouse parado, a marca some, porque
+    // Selecionar não escolhe o piso.
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::FitaMetrica);
+    // Um ponto do chão que caia na vista e que a fita pegue como piso.
+    let mut achado = None;
+    'busca: for y in (400..750).step_by(25) {
+        for x in (100..900).step_by(50) {
+            let (x, y) = (x as f64, y as f64);
+            s.fita_mover(x, y);
+            if s.captura_livre()
+                .is_some_and(|c| c.tipo == TipoCaptura::Piso)
+            {
+                achado = Some((x, y));
+                break 'busca;
+            }
+        }
+    }
+    let q = achado.expect("um ponto do chão na vista");
+    s.fita_mover(q.0, q.1);
+    let antes = s.marca_da_edicao_livre().expect("a fita mostra o piso").0;
+    assert_eq!(antes.tipo, TipoCaptura::Piso, "{antes:?}");
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    assert!(
+        s.marca_da_edicao_livre().is_none(),
+        "Selecionar não pega o piso, e a marca da fita não pode ficar"
+    );
+}
+
+#[test]
+fn primeiro_clique_da_medida_seguinte_limpa_a_linha_guia_anterior() {
+    // N6: a mensagem da medida anterior ("Linha-guia: ...") sai do rodapé no primeiro clique da seguinte.
+    let (mut s, id) = sessao_com_caixa();
+    let (_, viz) = medida_no_canto(&mut s, id);
+    let q = pixel(&mut s, viz[0]);
+    s.fita_mover(q.0, q.1);
+    s.clicar_em(0, q.0, q.1, editor::Modificadores::default());
+    assert!(s.status().contains("Linha-guia"), "{}", s.status());
+    let q2 = pixel(&mut s, viz[1]);
+    s.fita_mover(q2.0, q2.1);
+    s.clicar_em(0, q2.0, q2.1, editor::Modificadores::default());
+    assert!(
+        !s.status().contains("Linha-guia"),
+        "a guia da medida anterior não fica no rodapé: {}",
+        s.status()
+    );
+}

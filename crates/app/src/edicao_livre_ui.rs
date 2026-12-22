@@ -131,6 +131,13 @@ pub fn entrar_pelo_enter(sessao: &mut Sessao) -> bool {
     }
 }
 
+/// O botão Editar do painel: entra no modelo livre selecionado, com qualquer ferramenta (a de câmera e a fita voltam a
+/// Selecionar, como no duplo clique).
+pub fn entrar_pelo_botao(sessao: &mut Sessao) -> bool {
+    sessao.definir_ferramenta(Ferramenta::Selecionar);
+    entrar_pelo_enter(sessao)
+}
+
 /// Uma tecla com a vista em foco, no modo de edição. Com a fita ativa, setas travam eixos (direita X, esquerda Y,
 /// cima Z; a mesma seta de novo ou baixo solta), dígitos e m, cm, mm vão para a caixa do rodapé, e Enter aplica a
 /// medida. Com Selecionar, as setas e os dígitos não são do modo: seguem o roteamento de sempre, e nada fica
@@ -177,7 +184,7 @@ pub fn tecla(sessao: &mut Sessao, texto: &str) -> bool {
             return false;
         };
         let numero = c.is_ascii_digit() || matches!(c, ',' | '.' | '-' | '+');
-        let unidade = caixa_tem_texto && matches!(c, 'm' | 'M' | 'c' | 'C');
+        let unidade = caixa_tem_texto && matches!(c, 'm' | 'M' | 'c' | 'C' | ' ');
         if !fita || (!numero && !unidade) {
             return false;
         }
@@ -312,6 +319,23 @@ mod testes {
         s.definir_ferramenta(Ferramenta::Selecionar);
         s.fita_definir_texto("5");
         assert!(modelo_que_o_enter_abre(&s).is_none(), "texto digitado");
+    }
+
+    #[test]
+    fn espaco_no_meio_da_medida_e_do_numero_e_o_botao_editar_entra_com_a_fita() {
+        let (mut s, _) = sessao_com_caixa();
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        assert!(entrar_pelo_botao(&mut s));
+        assert!(s.editando_livre().is_some());
+        s.definir_ferramenta(Ferramenta::FitaMetrica);
+        assert!(
+            !tecla(&mut s, " "),
+            "sem número, o Espaço é o atalho de Selecionar"
+        );
+        for c in ["1", ",", "5", " ", "m"] {
+            assert!(tecla(&mut s, c), "{c:?}");
+        }
+        assert_eq!(s.caixa_de_medidas_livre(), Some("1,5 m"));
     }
 
     #[test]

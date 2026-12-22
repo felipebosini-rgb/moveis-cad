@@ -500,11 +500,18 @@ pub(crate) fn candidatos(
     if !inferir {
         return;
     }
-    if let Some(a) = primeiro_acerto(ctx, raio) {
+    if let Some((a, normal, tampa)) = primeiro_acerto_e_tampa(ctx, raio) {
+        // A tampa não é alvo, e o piso atrás dela não aparece.
+        if tampa {
+            return;
+        }
         let degenerada = match (eixo_travado, estado.ponto_inicial) {
             (Some(eixo), Some(p0)) => {
                 let dir = direcao_do_eixo(t, eixo);
-                distancia(projetar_na_reta(p0, dir, a.ponto), p0) < 1.0
+                // Uma face de outro objeto paralela ao eixo travado (a parede atrás, com a trava em Z) não diz onde parar nele: a
+                // projeção cairia longe do cursor, até do lado contrário. Responde o eixo sob o cursor.
+                (matches!(a.alvo, AlvoDaCaptura::OutroObjeto(_)) && dot(normal, dir).abs() < 1e-3)
+                    || distancia(projetar_na_reta(p0, dir, a.ponto), p0) < 1.0
             }
             _ => false,
         };
@@ -595,9 +602,23 @@ fn tri_mundo(ctx: &Contexto, tri: [DVec3; 3]) -> [V3; 3] {
 /// da varredura); para outro, o id da cena. Com o corte ligado, se o acerto mais perto é um avesso (a tampa), não há
 /// alvo: o que a tampa cobre não aparece, e a tampa não é alvo.
 pub(crate) fn primeiro_acerto(ctx: &Contexto, raio: &Raio) -> Option<Acerto> {
+    primeiro_acerto_e_tampa(ctx, raio)
+        .filter(|(_, _, tampa)| !tampa)
+        .map(|(a, _, _)| a)
+}
+
+/// O acerto mais perto, a normal unitária dele no mundo e se ele é a tampa do corte. A tampa não é alvo, mas tapa: quem
+/// procura o piso precisa saber que há algo na frente.
+fn primeiro_acerto_e_tampa(ctx: &Contexto, raio: &Raio) -> Option<(Acerto, V3, bool)> {
+    let normal_de = |v: &[V3; 3]| {
+        normalizar(vista3d::matematica::cruz(
+            subtrair(v[1], v[0]),
+            subtrair(v[2], v[0]),
+        ))
+    };
     let (origem, direcao) = raio_no_sistema_do_objeto(ctx, raio);
     // (distância, acerto, é avesso)
-    let mut melhor: Option<(f64, Acerto, bool)> = None;
+    let mut melhor: Option<(f64, Acerto, V3, bool)> = None;
     if let Some((s, i)) = ctx.alvos.arvore().mais_perto(origem, direcao, &mut |i| {
         let (_, tri) = ctx.alvos.triangulo(i)?;
         acerto_do_triangulo(ctx, raio, tri)
@@ -605,8 +626,8 @@ pub(crate) fn primeiro_acerto(ctx: &Contexto, raio: &Raio) -> Option<Acerto> {
     {
         let ponto = somar(raio.origem, escalar(raio.direcao, s));
         let alvo = AlvoDaCaptura::DoObjeto(alvo);
-        let avesso = e_avesso(&tri_mundo(ctx, tri), raio);
-        melhor = Some((s, Acerto { ponto, alvo }, avesso));
+        let v = tri_mundo(ctx, tri);
+        melhor = Some((s, Acerto { ponto, alvo }, normal_de(&v), e_avesso(&v, raio)));
     }
     for o in &ctx.cena.objetos {
         if o.id == ctx.id_do_objeto || raio_caixa(raio, o.caixa.min, o.caixa.max).is_none() {
@@ -619,16 +640,19 @@ pub(crate) fn primeiro_acerto(ctx: &Contexto, raio: &Raio) -> Option<Acerto> {
             }
             if let Some(s) = raio_triangulo(raio, &v) {
                 let p = somar(raio.origem, escalar(raio.direcao, s));
-                if !retirado(&ctx.corte, p) && melhor.is_none_or(|(m, _, _)| s < m) {
+                if !retirado(&ctx.corte, p) && melhor.is_none_or(|(m, _, _, _)| s < m) {
                     let alvo = AlvoDaCaptura::OutroObjeto(o.id);
-                    melhor = Some((s, Acerto { ponto: p, alvo }, e_avesso(&v, raio)));
+                    melhor = Some((
+                        s,
+                        Acerto { ponto: p, alvo },
+                        normal_de(&v),
+                        e_avesso(&v, raio),
+                    ));
                 }
             }
         }
     }
-    melhor
-        .filter(|(_, _, avesso)| !(ctx.corte.is_some() && *avesso))
-        .map(|(_, a, _)| a)
+    melhor.map(|(_, a, n, avesso)| (a, n, ctx.corte.is_some() && avesso))
 }
 
 /// Ordem de prioridade (ver o módulo): reserva por último, depois o tipo, a distância em centésimos de pixel, a
@@ -899,6 +923,72 @@ mod testes_da_arvore {
         }
         assert!(comparados >= 20_000, "comparou {comparados}");
     }
+
+    #[test]
+    fn empate_de_distancia_responde_como_a_varredura() {
+        // N10: duas caixas no mesmo lugar, então cada triângulo tem um gêmeo à mesma distância. O acerto é o do menor
+        // índice, como na varredura em ordem; com o desempate trocado para o maior, a face escolhida muda.
+        let modelo = modelo_livre::casos::caixas_coincidentes();
+        let alvos = AlvosLivres::de_modelo(&modelo);
+        let t = Transformacao::translacao(1000.0, 500.0, 200.0);
+        let mut sopa = Vec::new();
+        let mut i = 0;
+        while let Some((_, tri)) = alvos.triangulo(i) {
+            sopa.push((tri.map(|q| mundo_de_metros(&t, q)), [190u8, 192, 200, 255]));
+            i += 1;
+        }
+        let mut c = CenaVista::vazia();
+        let id = c.adicionar(
+            ReferenciaObjeto::ModeloLivre {
+                objeto: Id::<ObjetoLivre>::novo(),
+            },
+            "objeto".into(),
+            MalhaMundo::de_sopa(sopa),
+        );
+        let (w, h) = (1000.0, 700.0);
+        let cam = CameraVista {
+            olho: [1000.0, -6000.0, 3000.0],
+            alvo: [1000.0, 500.0, 200.0],
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Perspectiva {
+                campo_de_visao: 45.0,
+            },
+            perto: 10.0,
+            longe: 100_000.0,
+        };
+        let ctx = Contexto {
+            cena: &c,
+            camera: &cam,
+            largura: w,
+            altura: h,
+            corte: None,
+            id_do_objeto: id,
+            alvos: &alvos,
+            transformacao: t,
+            piso_mm: 0.0,
+            escala: 1.0,
+        };
+        // Grade de cursores em volta do centro da caixa (onde ela aparece na tela).
+        let (cx, cy, _) = cam
+            .projetar(somar(t.translacao, [300.0, 300.0, 300.0]), w, h)
+            .expect("o centro da caixa é visível");
+        let mut acertos = 0usize;
+        for i in -150..=150 {
+            for j in -150..=150 {
+                let (x, y) = (cx + i as f64 * 2.0, cy + j as f64 * 2.0);
+                let raio = cam.raio_do_pixel(x, y, w, h).expect("raio");
+                let arvore = primeiro_acerto(&ctx, &raio);
+                let linear = primeiro_acerto_varredura(&ctx, &raio);
+                assert_eq!(
+                    chave(&arvore),
+                    chave(&linear),
+                    "empate em ({x}, {y}): a árvore e a varredura acham triângulos diferentes"
+                );
+                acertos += arvore.is_some() as usize;
+            }
+        }
+        assert!(acertos >= 1000, "acertos com empate: {acertos}");
+    }
 }
 
 #[cfg(test)]
@@ -1117,5 +1207,99 @@ mod testes_da_tampa {
             cobertas >= 10,
             "pontos de aresta cobertos pela tampa: {cobertas}"
         );
+    }
+
+    #[test]
+    fn cursor_sobre_a_tampa_nao_cai_no_piso() {
+        // N4: a tampa tapa o que está atrás dela, o piso também. Nem a fita (fora do modo) nem a inferência (no modo)
+        // oferecem o piso sob a tampa.
+        let (c, id, alvos, t) = cena_da_tampa();
+        let (w, h) = (1000.0, 700.0);
+        let mut tampas = 0usize;
+        for (cam, corte) in casos() {
+            let ctx = Contexto {
+                cena: &c,
+                camera: &cam,
+                largura: w,
+                altura: h,
+                corte,
+                id_do_objeto: id,
+                alvos: &alvos,
+                transformacao: t,
+                piso_mm: 0.0,
+                escala: 1.0,
+            };
+            let snap = ContextoSnap {
+                cena: &c,
+                camera: &cam,
+                largura: w,
+                altura: h,
+                tolerancia_px: TOLERANCIA_CAPTURA_PX,
+                origem_eixos: None,
+                corte,
+            };
+            for y in (4..h as usize).step_by(8) {
+                for x in (4..w as usize).step_by(8) {
+                    let (x, y) = (x as f64, y as f64);
+                    let raio = cam.raio_do_pixel(x, y, w, h).expect("raio");
+                    let Some((_, true)) = mais_perto_mundo(&c, corte, cam.olho, raio.direcao)
+                    else {
+                        continue;
+                    };
+                    tampas += 1;
+                    let fita = achar_snap(&snap, (x, y));
+                    assert!(
+                        fita.is_none_or(|s| s.tipo != TipoSnap::Piso),
+                        "a fita põe o piso sob a tampa em ({x}, {y}): {:?}",
+                        fita.map(|s| (s.tipo, s.ponto))
+                    );
+                    let modo = capturar(&ctx, &EstadoDaInferencia::default(), (x, y));
+                    assert!(
+                        modo.is_none_or(|cap| cap.tipo != TipoCaptura::Piso),
+                        "a inferência põe o piso sob a tampa em ({x}, {y}): {:?}",
+                        modo.map(|cap| (cap.tipo, cap.ponto))
+                    );
+                }
+            }
+        }
+        assert!(tampas >= 500, "o teste pegou a tampa em {tampas} cursores");
+    }
+
+    #[test]
+    fn sem_corte_o_acerto_continua_acerto_e_nao_vira_piso() {
+        // N4, controle: sem corte não há tampa. Onde a conta acha uma face da frente, a fita segue dando um ponto, e não
+        // o piso.
+        let (c, _, _, _) = cena_da_tampa();
+        let (w, h) = (1000.0, 700.0);
+        let mut acertos = 0usize;
+        for (cam, _) in casos() {
+            let snap = ContextoSnap {
+                cena: &c,
+                camera: &cam,
+                largura: w,
+                altura: h,
+                tolerancia_px: TOLERANCIA_CAPTURA_PX,
+                origem_eixos: None,
+                corte: None,
+            };
+            for y in (4..h as usize).step_by(4) {
+                for x in (4..w as usize).step_by(4) {
+                    let (x, y) = (x as f64, y as f64);
+                    let raio = cam.raio_do_pixel(x, y, w, h).expect("raio");
+                    let Some((_, false)) = mais_perto_mundo(&c, None, cam.olho, raio.direcao)
+                    else {
+                        continue;
+                    };
+                    acertos += 1;
+                    let fita = achar_snap(&snap, (x, y));
+                    assert!(
+                        fita.is_some_and(|s| s.tipo != TipoSnap::Piso),
+                        "sem corte, o acerto em ({x}, {y}) virou {:?}",
+                        fita.map(|s| (s.tipo, s.ponto))
+                    );
+                }
+            }
+        }
+        assert!(acertos >= 200, "acertos sem corte: {acertos}");
     }
 }

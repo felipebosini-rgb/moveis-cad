@@ -464,7 +464,8 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
         }
     }
     // A tampa (o avesso que o corte deixa ver) não é a face sob o cursor, e o que está atrás dela não aparece.
-    let acerto = acerto.filter(|_| !(ctx.corte.is_some() && acerto_avesso));
+    let sobre_a_tampa = acerto.is_some() && ctx.corte.is_some() && acerto_avesso;
+    let acerto = acerto.filter(|_| !sobre_a_tampa);
     // (candidato, profundidade, precisa de teste de oclusão). Na mesma posição da tela vence o
     // mais perto da câmera. O teste de oclusão (raio do olho até o candidato) só roda nos
     // candidatos que concorrem, do melhor para o pior (ver abaixo).
@@ -507,7 +508,7 @@ pub fn achar_snap(ctx: &ContextoSnap, cursor: (f64, f64)) -> Option<Snap> {
             0.0,
             false,
         ));
-    } else if let Some(ponto) = raio_plano_z(&raio, 0.0) {
+    } else if !sobre_a_tampa && let Some(ponto) = raio_plano_z(&raio, 0.0) {
         candidatos.push((
             Snap {
                 ponto,

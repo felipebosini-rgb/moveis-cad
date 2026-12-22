@@ -63,7 +63,7 @@ pub fn ligar(ctx: &Ctx) {
         ui.on_editar_livre(move || {
             ctx.com_estado_e_janela(|app, e| {
                 // O mesmo que o duplo clique e o Enter: entra no modo do modelo livre selecionado.
-                crate::edicao_livre_ui::entrar_pelo_enter(&mut e.projeto.sessao);
+                crate::edicao_livre_ui::entrar_pelo_botao(&mut e.projeto.sessao);
                 crate::redesenhar(app, e);
             });
         });

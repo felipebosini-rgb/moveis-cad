@@ -874,3 +874,88 @@ fn empate_de_ponta_com_vizinho_encostado_ganha_o_objeto_em_edicao() {
     );
     assert_eq!(bits_diferentes, 0, "a ponta é a do núcleo bit a bit");
 }
+
+/// O raio (origem e direção) toca a caixa `[min, max]`? Método das lâminas.
+fn raio_toca_a_caixa(origem: V3, dir: V3, min: V3, max: V3) -> bool {
+    let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
+    for k in 0..3 {
+        if dir[k].abs() < 1e-12 {
+            if origem[k] < min[k] || origem[k] > max[k] {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((min[k] - origem[k]) / dir[k], (max[k] - origem[k]) / dir[k]);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+        if t0 > t1 {
+            return false;
+        }
+    }
+    true
+}
+
+#[test]
+fn trava_em_z_com_parede_atras_a_previa_fica_do_lado_que_o_cursor_esta_na_tela() {
+    // N3: a caixa encostada numa parede de 2700 mm atrás dela, trava em Z a partir do canto de cima da frente. A parede
+    // é vertical, então a altura do toque não diz onde parar: a prévia tem de ficar do lado em que o cursor está na tela
+    // (o mesmo lado em que o valor digitado vai). Só os cursores cujo raio acerta a parede por cima da caixa.
+    let cam = CameraVista {
+        olho: [3300.0, -2700.0, 3000.0],
+        alvo: [300.0, 300.0, 300.0],
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 45.0,
+        },
+        perto: 10.0,
+        longe: 50_000.0,
+    };
+    let t = Transformacao::translacao(0.0, 0.0, 0.0);
+    let mut c = cenario(t);
+    parede(&mut c.cena, -3000.0, 600.0, 0.0, 8000.0, 150.0, 2700.0);
+    let p0 = no_mundo(&t, [0.6, 0.0, 0.6]);
+    let (x0, y0) = px(&cam, p0);
+    let mut com_previa = 0usize;
+    for sinal in [1.0, -1.0] {
+        for dx in -10..=10 {
+            for k in 1..=60 {
+                let cursor = (x0 + dx as f64 * 5.0, y0 - sinal * k as f64 * 4.0);
+                // O raio tem de acertar a parede (y = 600, z até 2700, x entre -3000 e 5000) sem tocar a caixa.
+                let raio = cam.raio_do_pixel(cursor.0, cursor.1, L, A).expect("raio");
+                let t_parede = (600.0 - cam.olho[1]) / raio.direcao[1];
+                let z_parede = cam.olho[2] + raio.direcao[2] * t_parede;
+                let x_parede = cam.olho[0] + raio.direcao[0] * t_parede;
+                let na_parede = (0.0..=2700.0).contains(&z_parede)
+                    && (-3000.0..=5000.0).contains(&x_parede)
+                    && !raio_toca_a_caixa(cam.olho, raio.direcao, [0.0; 3], [600.0; 3]);
+                if !na_parede {
+                    continue;
+                }
+                let estado = EstadoDaInferencia {
+                    ponto_inicial: Some(p0),
+                    trava: Some(EixoMundo::Z),
+                    referencia: None,
+                };
+                let Some(cap) = capturar(&contexto(&c, &cam, None), &estado, cursor) else {
+                    continue;
+                };
+                com_previa += 1;
+                let dz = cap.ponto[2] - p0[2];
+                // Zero é aceito: a aresta do próprio canto dá z igual ao do ponto inicial. O que não pode é o lado errado.
+                assert!(
+                    dz * sinal >= -1e-6,
+                    "cursor {} px {} do ponto inicial na tela (dx {dx}, k {k}): a prévia foi a z={:.1} ({:?}, projetada {})",
+                    k * 4,
+                    if sinal > 0.0 { "acima" } else { "abaixo" },
+                    cap.ponto[2],
+                    cap.tipo,
+                    cap.projetada
+                );
+            }
+        }
+    }
+    assert!(
+        com_previa >= 60,
+        "capturas com o raio na parede: {com_previa}"
+    );
+}

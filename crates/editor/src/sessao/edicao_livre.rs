@@ -84,6 +84,7 @@ pub(crate) struct EdicaoLivre {
 /// a medida em andamento (trava e ponto inicial). Se algo disso muda, a captura guardada não vale mais.
 #[derive(Debug)]
 struct ChaveDaCaptura {
+    ferramenta: Ferramenta,
     camera: CameraVista,
     corte: Option<PlanoDeCorte>,
     transformacao: Transformacao,
@@ -94,8 +95,9 @@ struct ChaveDaCaptura {
 }
 
 impl ChaveDaCaptura {
-    fn de(pecas: &Pecas, estado: &EstadoDaInferencia) -> Self {
+    fn de(ferramenta: Ferramenta, pecas: &Pecas, estado: &EstadoDaInferencia) -> Self {
         ChaveDaCaptura {
+            ferramenta,
             camera: pecas.camera,
             corte: pecas.corte,
             transformacao: pecas.transformacao,
@@ -109,7 +111,8 @@ impl ChaveDaCaptura {
 
 impl PartialEq for ChaveDaCaptura {
     fn eq(&self, outra: &Self) -> bool {
-        self.camera == outra.camera
+        self.ferramenta == outra.ferramenta
+            && self.camera == outra.camera
             && self.corte == outra.corte
             && self.transformacao == outra.transformacao
             && self.viewport == outra.viewport
@@ -791,7 +794,10 @@ impl Sessao {
                 } else {
                     inferencia::capturar(&pecas.contexto(), &estado, pos)
                 };
-                (captura, Some(ChaveDaCaptura::de(&pecas, &estado)))
+                (
+                    captura,
+                    Some(ChaveDaCaptura::de(ferramenta, &pecas, &estado)),
+                )
             }
             _ => (None, None),
         };
@@ -820,7 +826,7 @@ impl Sessao {
         let Some(pecas) = self.pecas_da_edicao() else {
             return;
         };
-        let atual = ChaveDaCaptura::de(&pecas, &estado);
+        let atual = ChaveDaCaptura::de(self.ferramenta, &pecas, &estado);
         let vale = self
             .edicao_livre
             .as_ref()
@@ -879,6 +885,8 @@ impl Sessao {
             None => {
                 e.inferencia.ponto_inicial = Some(c.ponto);
                 e.caixa.limpar();
+                // A guia da medida anterior não fica no rodapé (N6).
+                self.mensagem.clear();
             }
             // O segundo clique no mesmo ponto não fecha uma medida de zero: a medida segue, à espera de outro ponto.
             Some(inicio) if distancia(inicio, c.ponto) < 1e-6 => {

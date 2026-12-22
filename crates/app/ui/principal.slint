@@ -1888,7 +1888,9 @@ export component Janela inherits Window {
                         x: 12px;
                         y: 46px;
                         height: 36px;
-                        width: faixa-livre-linha.preferred-width + 24px;
+                        // Limitada também pela largura da vista (a vista dividida é metade da tela): o nome corta, e o
+                        // Concluir fica inteiro na tela (N7).
+                        width: min(parent.width - 24px, faixa-livre-linha.preferred-width + 24px);
                         background: Paleta.papel;
                         border-radius: 6px;
                         border-width: 1px;

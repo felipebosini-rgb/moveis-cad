@@ -173,3 +173,87 @@ fn a_fase_vem_do_projeto_e_so_os_objetos_de_obra_tem() {
     );
     assert!(projeto_tem_a_demolir(&o.projeto));
 }
+
+/// Item 5 da revisão do PR 3: com a nova geometria no mesmo lugar, cada triângulo "A demolir" fica 2 mm à
+/// frente da face nova, na direção da própria normal (sem isso, as duas faces são coplanares e piscam).
+/// As duas paredes têm a mesma geometria, então a triangulação é a mesma e os triângulos se pareiam.
+#[test]
+fn face_a_demolir_fica_a_frente_da_nova_com_a_mesma_geometria() {
+    use vista3d::matematica::{cruz, dot, normalizar, subtrair};
+
+    let mut projeto = Projeto::novo("Reforma");
+    let ((demolir, nova), _) = projeto
+        .transacao("Montar", |tx| {
+            let terreo = tx.inserir(Nivel {
+                nome: "Térreo".into(),
+                elevacao: 0.0,
+                pe_direito: 2800.0,
+                ordem: 0,
+                etiquetas: vec![],
+            });
+            let sala = tx.inserir(Ambiente {
+                codigo: 0,
+                nome: "Sala".into(),
+                pe_direito: 2800.0,
+                ordem: 0,
+                nivel: Some(terreo),
+                etiquetas: vec![],
+            });
+            let parede = |fase: Fase| Parede {
+                ambiente: sala,
+                nivel: None,
+                inicio: PontoPlanta::novo(0.0, 0.0),
+                fim: PontoPlanta::novo(3000.0, 0.0),
+                espessura: 150.0,
+                altura: 2600.0,
+                lado_referencia: LadoReferencia::Centro,
+                fase,
+                etiquetas: vec![],
+                material_face_esquerda: None,
+                material_face_direita: None,
+            };
+            let demolir = tx.inserir(parede(Fase::Demolir));
+            let nova = tx.inserir(parede(Fase::Construir));
+            Ok((demolir, nova))
+        })
+        .expect("montar");
+    let mut cena = CenaVista::montar(&projeto, &CenasImportadas::new());
+    aplicar_fase_da_reforma(&mut cena, &projeto, true);
+
+    let achar = |parede| {
+        cena.objetos
+            .iter()
+            .find(|o| o.referencia == ReferenciaObjeto::Parede { parede })
+            .expect("a parede está na cena")
+    };
+    let vermelha = achar(demolir);
+    let nova_obj = achar(nova);
+    assert_eq!(
+        vermelha.malha.triangulos.len(),
+        nova_obj.malha.triangulos.len(),
+        "a mesma geometria tem a mesma triangulação"
+    );
+    let mut conferidos = 0;
+    for (t_v, t_n) in vermelha
+        .malha
+        .triangulos
+        .iter()
+        .zip(&nova_obj.malha.triangulos)
+    {
+        let pv = t_v.map(|i| vermelha.malha.posicoes[i as usize]);
+        let pn = t_n.map(|i| nova_obj.malha.posicoes[i as usize]);
+        let normal = normalizar(cruz(subtrair(pn[1], pn[0]), subtrair(pn[2], pn[0])));
+        if dot(normal, normal) < 0.5 {
+            continue;
+        }
+        conferidos += 1;
+        for k in 0..3 {
+            let folga = dot(subtrair(pv[k], pn[k]), normal);
+            assert!(
+                (folga - 2.0).abs() < 1e-6,
+                "o canto {k} do triângulo vermelho está {folga} mm à frente da face nova (esperado 2)"
+            );
+        }
+    }
+    assert!(conferidos > 0, "nenhum triângulo foi conferido");
+}

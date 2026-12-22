@@ -1,7 +1,8 @@
 name: dependencias
 
 # Confere as bibliotecas do Cargo.lock: falha de segurança publicada (RustSec) e licença fora da lista do `deny.toml`.
-# Roda quando as dependências mudam e uma vez por semana, porque uma falha pode ser publicada sem ninguém mexer no código.
+# Roda quando as dependências mudam e uma vez por semana, porque uma falha pode ser publicada sem ninguém mexer no código
+# (o GitHub desliga o agendamento depois de 60 dias sem atividade no repositório).
 on:
   pull_request:
     paths: ['**/Cargo.toml', 'Cargo.lock', 'deny.toml', '.github/workflows/dependencias.yml']

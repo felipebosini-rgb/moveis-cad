@@ -1,5 +1,5 @@
 # Conferência automática das dependências (cargo-deny), rodada pelo `.github/workflows/dependencias.yml`.
-# No computador: cargo install --locked cargo-deny@0.22.3 && cargo deny check advisories licenses
+# No computador: cargo install --locked cargo-deny@0.22.3 && cargo deny --locked check advisories licenses
 
 [graph]
 all-features = true
@@ -10,10 +10,21 @@ version = 2
 # Biblioteca abandonada só derruba quando é dependência direta nossa: nas indiretas quem troca é o autor da outra biblioteca.
 unmaintained = "workspace"
 yanked = "warn"
-# Sem versão corrigida e sem falha conhecida (só aviso de abandono). Rever quando trocar a biblioteca ou sair um substituto.
+# Defeito de memória conhecido também conta, mesmo em biblioteca indireta (sem esta linha ele passaria calado).
+unsound = "all"
+# Cada exceção leva o motivo. Rever quando a biblioteca sair ou ganhar versão corrigida que dê para usar.
 ignore = [
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser sem manutenção: usado nos testes do cad2d e, indiretamente, pelo owned_ttf_parser" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser sem manutenção: o cad2d lê com ele a fonte embutida (vai no programa); também vem pelo owned_ttf_parser" },
     { id = "RUSTSEC-2026-0543", reason = "chrono sem manutenção; usado no app e no instalador, e também pelo Slint" },
+    { id = "RUSTSEC-2026-0574", reason = "heapless 0.8 vem pelo rstar 0.12, que só usa o BinaryHeap; corrigido na 0.9.4, que o rstar 0.12 não aceita" },
+    { id = "RUSTSEC-2026-0575", reason = "heapless 0.8, idem" },
+    { id = "RUSTSEC-2026-0576", reason = "heapless 0.8, idem" },
+    { id = "RUSTSEC-2026-0577", reason = "heapless 0.8, idem" },
+    { id = "RUSTSEC-2026-0578", reason = "heapless 0.8, idem" },
+    { id = "RUSTSEC-2026-0579", reason = "heapless 0.8, idem" },
+    { id = "RUSTSEC-2026-0580", reason = "heapless 0.8, idem" },
+    { id = "RUSTSEC-2026-0581", reason = "heapless 0.8, idem" },
+    { id = "RUSTSEC-2026-0582", reason = "heapless 0.8, idem" },
 ]
 
 # As licenças aceitas no programa (as mesmas do CLAUDE.md). Em "A OR B" basta uma estar aqui, então o Slint passa pela
@@ -27,4 +38,5 @@ exceptions = [
     { crate = "ifc-lite-core", allow = ["MPL-2.0"] },
     { crate = "ifc-lite-geometry", allow = ["MPL-2.0"] },
 ]
+# Pula os nossos pacotes (`publish = false`). Pula também o código copiado em `third_party/`: a licença dele se confere à mão.
 private = { ignore = true }

@@ -81,7 +81,7 @@ obrigatório e validado, mas a broca não o lê.
 | `tipo` | texto | | `broca` (só faz furo) ou `fresa` | um dos dois |
 | `diametro` | medida | mm | Diâmetro da ferramenta. Broca: o diâmetro que a consulta `broca_para` procura | mais que 0 e até 200 mm |
 | `comprimento_util` | medida | mm | Comprimento que corta: a maior profundidade que a ferramenta alcança | mais que 0 e até 500 mm |
-| `profundidade_por_passada` | medida | mm | Profundidade de cada passada | mais que 0 e no máximo o `comprimento_util` |
+| `profundidade_por_passada` | medida | mm | Profundidade de cada passada | de 0,1 mm (mínimo, `PF001` abaixo disso) até o `comprimento_util` |
 | `avanco_de_entrada` | inteiro | mm/min | Velocidade ao entrar no material. Na broca é com este que ela desce | de 1 a 100 000; na fresa não passa do `avanco_de_corte` |
 | `avanco_de_corte` | inteiro | mm/min | Velocidade de corte. A broca não usa este campo | de 1 a 100 000 |
 | `rotacao` | inteiro | rpm | Rotações por minuto da ferramenta | de 1 a 60 000 |
@@ -139,6 +139,97 @@ mesmo quando uma chapa saiu por faixas. A flag "veio do arranjo" por chapa não 
 Custo: com mais de 100 peças de um material, o arranjo tenta só a ordem por área (4 combinações em vez
 de 16), para 400 peças pequenas ficarem em menos de 1 s em debug. A guilhotina continua sendo a
 alternativa, então o resultado nunca gasta mais chapas que ela.
+
+## Corte (`maquina.corte`)
+
+Sem este bloco o perfil não monta a trajetória de corte: sai `PF002` (erro de cadastro, não de
+ferramenta). A trajetória também precisa do arranjo livre (`plano.nesting`): sem ele o plano é de serra,
+que não tem espaço de fresa, e sai `PF002`. Cada campo é uma escolha de processo, não um número de
+máquina. Os valores abaixo são ilustrativos.
+
+| Campo | Unidade | Para que serve | Faixa aceita |
+|---|---|---|---|
+| `passar_da_chapa` | mm | Quanto a fresa desce além da espessura, para passar a chapa inteira sem riscar a mesa. Um furo passante desce a espessura mais isto | de 0 até a `entrada_maxima_na_mesa` |
+| `comprimento_da_rampa` | mm | Trecho em que a fresa desce inclinada até a profundidade da passada, em vez de mergulhar reto no material. Curto demais sobrecarrega a fresa; longo demais come a peça pequena | maior que 0 até 500 |
+| `passo_lateral` | % do diâmetro | Distância entre voltas da varredura (rebaixo, rasgo, miolo) e entre voltas da hélice do furo. Acima de 50% sobra miolo sem cortar | de 5 a 50 |
+| `sentido` | `concordante` ou `discordante` | Lado da fresa que encosta na peça. Concordante deixa a borda mais limpa e é o padrão. O contorno externo vai no sentido horário quando é concordante | um dos dois |
+| `area_da_peca_pequena` | cm² | Peça (ou miolo de recorte) menor que isto é pequena: o vácuo segura pouco. Miolo pequeno é varrido inteiro, para não virar peça solta. `0` desliga | 0 ou mais |
+| `pele` | mm | Peça pequena deixa esta espessura presa à chapa no contorno, e uma volta leve a solta no fim. `0` não deixa pele: sai o aviso `FB022`. A pele fica presa pela espessura dela, `espessura − pele`, e o `passar_da_chapa` não entra nela. Pele que não é menor que a chapa sai sem pele, com `FB022` | de 0 a 5 |
+
+Códigos da trajetória (além das travas `FB001`..`FB019` e `CH`, que rodam com a saída de chapas ligada):
+`FB020` falta ferramenta; `FB021` geometria que a fresa não faz (fresa larga demais, gargalo, raio
+maior que o espaço entre peças na ponta aberta, recorte que divide a peça); `FB022` peça pequena sem
+pele (aviso); `FB023` chapa ou fresa fora da mesa; `FB024` escareado de bancada (aviso); `PF001` perfil
+inválido; `PF002` cadastro ou plano que a trajetória não tem (sem `corte`, sem nesting, plano que não sai);
+`IN001` erro interno da conferência final (defeito do programa, não do cadastro). `FB020`, `FB021`, `FB023`,
+`PF001`, `PF002` e `IN001` bloqueiam só a trajetória, não os arquivos de saída; `FB022` e `FB024` são avisos.
+
+Regras de geometria que a trajetória aplica:
+
+- O contorno da peça é o retângulo de corte menos os recortes que tocam a borda (uma booleana), deslocado
+  um raio da fresa para fora. A fresa é a primeira de contorno com diâmetro até o do nesting.
+- Rebaixo e rasgo são varridos de dentro para fora; a última volta acaba a parede. Uma ponta do rasgo ou
+  do rebaixo que está sobre a borda da peça é estendida um raio para fora, para não sobrar canto
+  arredondado. Por isso um raio maior que o espaço entre peças é `FB021`.
+- A trajetória parte do que o DXF da chapa desenha (`plano_dxf::planejar`), já recortado pelo contorno de
+  corte: a ponta de rasgo, rebaixo ou recorte que passa da peça (fita descontada) é cortada na borda do
+  quadro, e a ponta que chega à borda é estendida como acima (I1). Verso, furo de borda e o que a máquina
+  não usina ficam de fora.
+- Rasgo da largura exata da fresa corre pelo eixo (a parede vai 10 µm para dentro para a volta caber).
+- O que a fresa não alcança (`FB021`): no rebaixo, no rasgo e no recorte interno, a área é encolhida um
+  raio e depois aumentada um raio; o que falta é o que a fresa deixa. No contorno, a conta é na linha da
+  peça: aumentada um raio e depois encolhida um raio, e o que cresceu é o que a fresa deixa por fora.
+  Cada região que sobra é olhada sozinha. É aceita só como canto da própria fresa: um arco só da fresa,
+  encostada em ao menos um lado, com a ponta a no máximo 2 raios (canto vivo de dois lados, o que dá
+  uns 39°) ou meio raio (canto arredondado, chanfrado ou de lado curto; o canto vivo de 90° deixa 0,41
+  raio). Fenda, gargalo, bico comprido e topo estreito são recusados.
+- Recorte interno, rebaixo e rasgo tentam a próxima fresa do uso, na ordem do cadastro, antes de recusar;
+  o contorno da peça usa uma fresa só, a primeira que faz todos os entalhes de borda dela. Um caminho de
+  fresa que se parte em mais de uma parte também é `FB021`.
+- Rebaixo aberto na borda pode ser mais estreito que a fresa, que entra por fora da peça. Uma ponta aguda
+  dele sobre a borda guarda o redondo da fresa, como os outros cantos. Limite conhecido: rebaixo que chega
+  inclinado à borda (triangular no canto) só sai perto de 45°; nos outros ângulos é `FB021`, e fresa menor
+  não resolve. Faixa mais estreita que o raio da fresa também é recusada. O motor não gera rebaixo.
+- O canto curto aceito pode deixar até meio raio de material (2,8 mm num degrau de 10 × 2 mm com fresa de
+  12), sem aviso e sem tentar a fresa menor: para degrau fino, ponha a fresa menor antes no cadastro.
+- Travas contra erro de cálculo, sem usar a biblioteca que fez o caminho: o contorno e o recorte ficam a
+  um raio do desenho, do lado certo e em toda a volta; as voltas da varredura cobrem a área toda. Falhou,
+  a peça é recusada (`FB021`).
+- Furo maior que a fresa (hélice): a fresa desce pela rampa com o avanço de entrada; a volta de fora
+  segue o `sentido` do cadastro; os círculos internos são voltas planas no avanço de corte; no fundo a
+  rampa é refeita. O furo nunca desce reto em material cheio (B1).
+- Furo até 0,1 mm maior que a fresa (`FOLGA_DO_FURO_DE_FRESA_UM`, 100 µm): é feito como furo do
+  diâmetro da fresa, em mergulho, sem hélice (R9). Por isso ele sai até 0,1 mm menor no diâmetro: um
+  furo de 12,1 com fresa de 12 sai com 12. Acima de 0,1 mm, a hélice (12,5 segue em hélice).
+- Varredura entre braços: um braço longe é alcançado com a fresa na altura segura, e a volta reentra
+  descendo pela rampa sobre ela (a rampa não cabe numa volta: o começo é repetido no fundo). O braço
+  perto (até dois passos) segue no nível de corte. Nunca há mergulho reto em material cheio (I5).
+- Anel interno que a volta de fora já cobre (o centro a menos de um raio menos o maior vértice, com
+  folga de 0,05 mm) não é varrido: um anel minúsculo com rampa longa dava centenas de voltas (M3).
+- Usinagem de face que a máquina não usina (`faces_usinadas`) ou furo de borda sem máquina não entra na
+  trajetória: é operação de bancada, e o `FB006` avisa (M1).
+- Alívio de canto (`usinagem.alivio_de_canto` preenchido): em cada canto vivo da parede, a fresa vai pela
+  bissetriz até tocar o vértice do desenho e volta. O alívio só vai ao vértice que é vértice real do
+  desenho (tolerância de 5 µm); um canto sem vértice real (chanfro ou arredondado menor que a fresa) não
+  é aliviado, e o resíduo que fica nele não é recusado pela conta de abertura. Esse resíduo é o raio da
+  própria fresa: aceito, e não vira `FB021` (o alívio só abre canto vivo do desenho). Canto com ângulo
+  interno abaixo de 60 graus (`ANGULO_MINIMO_DO_ALIVIO_GRAUS`) não recebe alívio: a volta da fresa até o
+  vértice comeria a parede; 60 graus exatos alivia (R8). Isso vale só para a trajetória; o alívio do DXF
+  não muda. O valor do perfil só liga ou desliga; a fresa é a do cadastro. Diferença para o DXF: o DXF desenha um círculo do diâmetro da fresa em cada canto interno
+  de rebaixo, recorte e rasgo (fora o canto sobre o contorno e o reentrante em L). A trajetória corta de
+  fato esse canto com a fresa, e também alivia o canto reentrante do contorno (o entalhe na borda).
+- Furos da mesma ferramenta: vizinho mais próximo, partindo do canto do zero da chapa; empate de
+  distância vai pelo menor x e depois pelo menor y. A ordem não depende da entrada.
+- Escareado na face principal sai reto, como o furo comum, e o `FB024` avisa (um por peça, com a
+  quantidade): o escareado é de bancada.
+- Ordem da chapa: furos, rasgos e rebaixos, recortes, e só então os contornos. Os contornos saem primeiro
+  os de peça pequena com pele, depois a volta que solta a pele, e por último as demais, da menor para a
+  maior. Peça solta não é mais usinada.
+- Com `comprimento_da_chapa_em = y`, os limites da mesa trocam na conferência da fresa (`FB023`): a chapa
+  de 2750 mm no Y da mesa de 2750 não sai da mesa (I2).
+- O perfil de desenvolvimento (`dev`) do Cargo desliga as asserções de debug da `cavalier_contours`,
+  que davam pânico em ovais de cerca de 1% dos recortes pequenos (M2).
+- Verso, faces de borda e furo de borda não entram nesta trajetória: a virada da chapa é outro trabalho.
 
 ## Chaves desconhecidas
 
@@ -201,6 +292,14 @@ ele valida, para o exemplo não ficar desatualizado.
       "avanco_de_corte": 2000,
       "rotacao": 12000
     }
-  ]
+  ],
+  "corte": {
+    "passar_da_chapa": 0.5,
+    "comprimento_da_rampa": 20.0,
+    "passo_lateral": 20,
+    "sentido": "concordante",
+    "area_da_peca_pequena": 400,
+    "pele": 0.0
+  }
 }
 ```

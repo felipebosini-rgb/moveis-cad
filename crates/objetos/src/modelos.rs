@@ -4,7 +4,7 @@
 //! z-fighting), e cada peça se apoia em outra por uma face de contato (teste de apoio em
 //! `tests/geometria.rs`).
 
-use modelo::{ObjetoParametrico, PortasDaGeladeira, TipoParametrico};
+use modelo::{AberturaDaLavadora, ObjetoParametrico, PortasDaGeladeira, TipoParametrico};
 
 use crate::desenho::{Desenho, Faixa, Mat};
 
@@ -47,6 +47,14 @@ pub(crate) fn desenhar(d: &mut Desenho, r: &ObjetoParametrico) {
         TipoParametrico::MicroOndas => micro_ondas(d, r),
         TipoParametrico::Coifa { ilha } => coifa(d, r, ilha),
         TipoParametrico::LavaLoucas => lava_loucas(d, r),
+        TipoParametrico::Lavadora { abertura } => match abertura {
+            AberturaDaLavadora::Frontal => lavadora_frontal(d, r),
+            AberturaDaLavadora::Superior => lavadora_superior(d, r),
+        },
+        TipoParametrico::Secadora => secadora(d, r),
+        TipoParametrico::Tanque { com_coluna } => tanque(d, r, com_coluna),
+        TipoParametrico::Televisor { com_pe } => televisor(d, r, com_pe),
+        TipoParametrico::ArCondicionado => ar_condicionado(d, r),
     }
 }
 
@@ -82,10 +90,10 @@ fn pes(d: &mut Desenho, l: f64, p: f64) {
 }
 
 /// Uma boca no tampo: o centro e a célula (X e Y, em mm) em que ela cabe.
-struct Boca {
-    cx: f64,
-    cy: f64,
-    celula: (f64, f64),
+pub(crate) struct Boca {
+    pub cx: f64,
+    pub cy: f64,
+    pub celula: (f64, f64),
 }
 
 /// Fileiras de bocas por número de bocas, da frente (Y menor) para trás.
@@ -115,6 +123,26 @@ fn bocas_em_fileiras(fileiras: &[usize], x: Faixa, y: Faixa) -> Vec<Boca> {
     bocas
 }
 
+/// As bocas do fogão (ou do cooktop, se `frente` é `None`), nas mesmas posições em planta e no 3D.
+pub(crate) fn bocas_do_fogao(r: &ObjetoParametrico, bocas: u8) -> Vec<Boca> {
+    let (hl, hp) = (r.medida_mm[0] / 2.0, r.medida_mm[1] / 2.0);
+    bocas_em_fileiras(
+        fileiras(bocas),
+        (-hl + 10.0, hl - 10.0),
+        (-hp + 10.0, hp - 10.0),
+    )
+}
+
+/// As bocas (ou zonas) do cooktop: a parte da frente (`FAIXA_FRENTE`) fica para os botões.
+pub(crate) fn bocas_do_cooktop(r: &ObjetoParametrico, bocas: u8) -> Vec<Boca> {
+    let (hl, hp) = (r.medida_mm[0] / 2.0, r.medida_mm[1] / 2.0);
+    bocas_em_fileiras(
+        fileiras(bocas),
+        (-hl + 10.0, hl - 10.0),
+        (-hp + FAIXA_FRENTE, hp - 10.0),
+    )
+}
+
 /// Uma fileira de `n` botões ou comandos, espalhados entre `x0` e `x1`, centrados.
 fn espalhados(n: usize, x0: f64, x1: f64) -> Vec<f64> {
     let passo = (x1 - x0) / (n as f64 + 1.0);
@@ -122,7 +150,7 @@ fn espalhados(n: usize, x0: f64, x1: f64) -> Vec<f64> {
 }
 
 /// Lado da grelha de uma boca: o máximo, ou menos para caber na célula sem tocar a vizinha.
-fn lado_grelha(celula: (f64, f64)) -> f64 {
+pub(crate) fn lado_grelha(celula: (f64, f64)) -> f64 {
     GRELHA_MAX
         .min(celula.0 - GRELHA_FOLGA)
         .min(celula.1 - GRELHA_FOLGA)
@@ -333,11 +361,7 @@ fn fogao(d: &mut Desenho, r: &ObjetoParametrico, bocas: u8) {
         false,
     );
 
-    let centros = bocas_em_fileiras(
-        fileiras(bocas),
-        (-hl + 10.0, hl - 10.0),
-        (-hp + 10.0, hp - 10.0),
-    );
+    let centros = bocas_do_fogao(r, bocas);
     for b in &centros {
         let g = lado_grelha(b.celula);
         queimador(d, b.cx, b.cy, a - 22.0, (g / 4.0).min(35.0), QUEIMADOR_ALT);
@@ -360,12 +384,7 @@ fn cooktop(d: &mut Desenho, r: &ObjetoParametrico, bocas: u8, inducao: bool) {
     let vid = d.peca("Vidro", Mat::Vidro);
     d.caixa(vid, (-hl, hl), (-hp, hp), (vz0, vz1));
 
-    let frente = -hp + FAIXA_FRENTE;
-    let centros = bocas_em_fileiras(
-        fileiras(bocas),
-        (-hl + 10.0, hl - 10.0),
-        (frente, hp - 10.0),
-    );
+    let centros = bocas_do_cooktop(r, bocas);
     if inducao {
         // Faixa de toque fina (1 mm) sobre o vidro, na frente. Nada de botão no corpo embutido.
         let toque = d.peca("Faixa de toque", Mat::Painel);
@@ -395,7 +414,7 @@ fn cooktop(d: &mut Desenho, r: &ObjetoParametrico, bocas: u8, inducao: bool) {
 }
 
 /// Raio da zona de indução: fixo (75 mm no máximo), encolhido para caber na célula da boca.
-fn zona_raio(celula: (f64, f64)) -> f64 {
+pub(crate) fn zona_raio(celula: (f64, f64)) -> f64 {
     (0.42 * celula.0.min(celula.1)).clamp(10.0, 75.0)
 }
 
@@ -564,5 +583,239 @@ fn lava_loucas(d: &mut Desenho, r: &ObjetoParametrico) {
         hp,
         f,
         false,
+    );
+}
+
+/// Lado da porta redonda da lavadora e da secadora, em mm: 36% da largura, sem passar da altura do
+/// corpo (a porta fica entre o painel de cima e os pés).
+fn raio_da_porta(l: f64, a: f64) -> f64 {
+    (0.36 * l).min((a - 90.0 - PE) / 2.0 - 10.0).max(60.0)
+}
+
+/// Lavadora e secadora de carga frontal: corpo com pés, painel de comando no alto (a gaveta de sabão
+/// sai dele 6 mm) e porta redonda. A lavadora tem vidro na porta e gaveta de sabão; a secadora, a
+/// porta cega.
+fn frontal(d: &mut Desenho, r: &ObjetoParametrico, lavadora: bool) {
+    let [l, p, a] = r.medida_mm;
+    let (hl, hp) = (l / 2.0, p / 2.0);
+    let yc = -hp + 60.0; // frente do corpo: a porta e o painel ficam à frente dele
+    let corpo = d.peca("Corpo", Mat::Acabamento);
+    d.caixa(corpo, (-hl, hl), (yc, hp), (PE, a));
+    pes(d, l, p);
+    // O painel de comando avança sobre a porta. Na lavadora ele fica 6 mm atrás da frente, e a gaveta
+    // de sabão sai dele até a frente do conjunto; na secadora ele é a frente do conjunto.
+    let frente_do_painel = if lavadora { -hp + 6.0 } else { -hp };
+    let painel = d.peca("Painel de comando", Mat::Acabamento);
+    d.caixa(painel, (-hl, hl), (frente_do_painel, yc), (a - 90.0, a));
+    if lavadora {
+        let gaveta = d.peca("Gaveta de sabão", Mat::Painel);
+        d.caixa(
+            gaveta,
+            (-hl + 40.0, -hl + 200.0),
+            (-hp, -hp + 46.0),
+            (a - 75.0, a - 25.0),
+        );
+        // Dois botões no painel, do lado direito (saem 5 mm da face do painel).
+        for x in [hl - 110.0, hl - 60.0] {
+            let botao = d.peca("Botão", Mat::Painel);
+            d.cilindro(botao, 1, [x, -hp + 1.0, a - 45.0], 12.0, 5.0, LADOS);
+        }
+    }
+    // Porta redonda: anel de 30 mm e, na frente dele, o vidro (lavadora) ou a tampa cega (secadora).
+    let zc = (PE + (a - 90.0)) / 2.0;
+    let raio = raio_da_porta(l, a);
+    let porta = d.peca("Porta", Mat::Acabamento);
+    d.cilindro(porta, 1, [0.0, -hp + 30.0, zc], raio, 30.0, LADOS);
+    if lavadora {
+        let vidro = d.peca("Vidro da porta", Mat::Vidro);
+        d.cilindro(vidro, 1, [0.0, -hp + 22.0, zc], raio - 30.0, 8.0, LADOS);
+    } else {
+        let tampa = d.peca("Tampa da porta", Mat::Acabamento);
+        d.cilindro(tampa, 1, [0.0, -hp + 22.0, zc], raio - 30.0, 8.0, LADOS);
+    }
+}
+
+fn lavadora_frontal(d: &mut Desenho, r: &ObjetoParametrico) {
+    frontal(d, r, true);
+}
+
+fn secadora(d: &mut Desenho, r: &ObjetoParametrico) {
+    frontal(d, r, false);
+}
+
+/// Lavadora de tampa: corpo com pés, tampa de vidro (a tampa fica 20 mm abaixo do topo) e painel de
+/// comando atrás dela, em peça escura. A tampa tem 2 mm a menos de cada lado e para 30 mm antes do
+/// painel.
+fn lavadora_superior(d: &mut Desenho, r: &ObjetoParametrico) {
+    let [l, p, a] = r.medida_mm;
+    let (hl, hp) = (l / 2.0, p / 2.0);
+    let topo_corpo = a - 50.0;
+    let corpo = d.peca("Corpo", Mat::Acabamento);
+    d.caixa(corpo, (-hl, hl), (-hp, hp), (PE, topo_corpo));
+    pes(d, l, p);
+    let tampa = d.peca("Tampa", Mat::Acabamento);
+    d.caixa(
+        tampa,
+        (-hl + 2.0, hl - 2.0),
+        (-hp + 8.0, hp - 30.0),
+        (topo_corpo, a - 20.0),
+    );
+    // Janela redonda na tampa: 2 mm acima dela, sem passar do topo da lavadora.
+    let raio = ((p - 38.0) / 2.0 - 40.0).min(hl - 60.0).max(60.0);
+    let janela = d.peca("Vidro da tampa", Mat::Vidro);
+    d.cilindro(janela, 2, [0.0, -11.0, a - 20.0], raio, 2.0, LADOS);
+    let painel = d.peca("Painel de comando", Mat::Painel);
+    d.caixa(
+        painel,
+        (-hl + 2.0, hl - 2.0),
+        (hp - 30.0, hp),
+        (topo_corpo, a),
+    );
+}
+
+/// Tanque de lavanderia: cuba funda de paredes de 40 mm e fundo de 40 mm, com rampa de esfregar e
+/// ralo. Com coluna, a cuba fica no alto (até 300 mm) sobre a coluna; sem coluna, assenta no fundo
+/// (a base do tipo é 500 mm).
+fn tanque(d: &mut Desenho, r: &ObjetoParametrico, com_coluna: bool) {
+    let [l, p, a] = r.medida_mm;
+    let (hl, hp) = (l / 2.0, p / 2.0);
+    let altura_da_cuba = if com_coluna { (0.36 * a).min(300.0) } else { a };
+    let base = a - altura_da_cuba;
+    let parede = 40.0;
+    let fundo_alto = base + 40.0;
+    if com_coluna {
+        let coluna = d.peca("Coluna", Mat::Acabamento);
+        d.caixa(coluna, (-110.0, 110.0), (-110.0, 110.0), (0.0, base));
+    }
+    let frente = d.peca("Parede da frente", Mat::Acabamento);
+    d.caixa(frente, (-hl, hl), (-hp, -hp + parede), (base, a));
+    let fundo_parede = d.peca("Parede do fundo", Mat::Acabamento);
+    d.caixa(fundo_parede, (-hl, hl), (hp - parede, hp), (base, a));
+    let esquerda = d.peca("Parede da esquerda", Mat::Acabamento);
+    d.caixa(
+        esquerda,
+        (-hl, -hl + parede),
+        (-hp + parede, hp - parede),
+        (base, a),
+    );
+    let direita = d.peca("Parede da direita", Mat::Acabamento);
+    d.caixa(
+        direita,
+        (hl - parede, hl),
+        (-hp + parede, hp - parede),
+        (base, a),
+    );
+    let fundo = d.peca("Fundo da cuba", Mat::Acabamento);
+    d.caixa(
+        fundo,
+        (-hl + parede, hl - parede),
+        (-hp + parede, hp - parede),
+        (base, fundo_alto),
+    );
+    // Rampa de esfregar: uma cunha que sai da frente da cuba, alta ali, e desce até o piso no meio
+    // dela, em direção ao ralo (a água corre para o ralo). A face da frente fica 5 mm atrás da parede,
+    // para não ficar no mesmo plano dela.
+    let rampa = d.peca("Rampa de esfregar", Mat::Acabamento);
+    let y_frente = -hp + parede + 5.0;
+    let y_fim = -hp + parede + 0.35 * p;
+    let z_alto = fundo_alto + 0.45 * (a - fundo_alto);
+    d.prisma_x(
+        rampa,
+        (-hl + 60.0, hl - 60.0),
+        &[
+            (y_frente, fundo_alto),
+            (y_fim, fundo_alto),
+            (y_frente, z_alto),
+        ],
+    );
+    // Ralo no fundo, atrás da rampa (que vai até o meio da cuba).
+    let ralo = d.peca("Ralo", Mat::Inox);
+    d.cilindro(ralo, 2, [0.0, hp - 70.0, fundo_alto], 20.0, 6.0, LADOS);
+}
+
+/// Televisor. Com pé: painel preto de 60 mm no alto, com a tela na frente dele, sobre uma base em dois
+/// pés (cada um, uma placa de 20 mm e uma coluna até o painel). Na parede: painel de 60 mm (pelo
+/// menos 3 mm de moldura) com a tela na frente.
+fn televisor(d: &mut Desenho, r: &ObjetoParametrico, com_pe: bool) {
+    let [l, p, a] = r.medida_mm;
+    let (hl, hp) = (l / 2.0, p / 2.0);
+    if com_pe {
+        let altura_do_pe = (a * 0.26).min(200.0);
+        // Painel de 60 mm de fundo (menos, se a televisão for rasa); a tela fica 3 mm na frente dele.
+        let fundo = (p * 0.5).min(60.0);
+        let painel = d.peca("Painel", Mat::Acabamento);
+        d.caixa(painel, (-hl, hl), (hp - fundo, hp), (altura_do_pe, a));
+        let tela = d.peca("Tela", Mat::Vidro);
+        d.caixa(
+            tela,
+            (-hl + 8.0, hl - 8.0),
+            (hp - fundo - 3.0, hp - fundo),
+            (altura_do_pe + 8.0, a - 8.0),
+        );
+        // Os pés ficam a 60% da meia largura, e a placa de cada um tem no máximo 260 mm (menos, se a
+        // televisão for estreita), para não se encostarem.
+        let meia_placa = 130.0_f64.min(hl * 0.4);
+        for sinal in [-1.0, 1.0] {
+            let xc = sinal * hl * 0.6;
+            let base_do_pe = d.peca("Pé", Mat::Acabamento);
+            d.caixa(
+                base_do_pe,
+                (xc - meia_placa, xc + meia_placa),
+                (-hp, hp),
+                (0.0, 20.0),
+            );
+            let coluna = d.peca("Coluna do pé", Mat::Acabamento);
+            d.caixa(
+                coluna,
+                (xc - 30.0, xc + 30.0),
+                (hp - 0.8 * fundo, hp - 0.15 * fundo),
+                (20.0, altura_do_pe),
+            );
+        }
+    } else {
+        let painel = d.peca("Painel", Mat::Acabamento);
+        d.caixa(painel, (-hl, hl), (-hp + 3.0, hp), (0.0, a));
+        let tela = d.peca("Tela", Mat::Vidro);
+        d.caixa(
+            tela,
+            (-hl + 8.0, hl - 8.0),
+            (-hp, -hp + 3.0),
+            (8.0, a - 8.0),
+        );
+    }
+}
+
+/// Ar-condicionado de parede: corpo com a frente levemente curva (perfil extrudado em X), uma aleta
+/// na parte de baixo da frente e um visor pequeno do lado direito.
+fn ar_condicionado(d: &mut Desenho, r: &ObjetoParametrico) {
+    let [l, p, a] = r.medida_mm;
+    let (hl, hp) = (l / 2.0, p / 2.0);
+    let recuo = 25.0;
+    // A frente: a face de −Y, mais avançada no meio da altura e recuada 25 mm em cima e embaixo.
+    let frente = |z: f64| -hp + recuo * (2.0 * z / a - 1.0).powi(2);
+    let perfil = [
+        (hp, 0.0),
+        (frente(0.0), 0.0),
+        (frente(a / 4.0), a / 4.0),
+        (frente(a / 2.0), a / 2.0),
+        (frente(3.0 * a / 4.0), 3.0 * a / 4.0),
+        (frente(a), a),
+        (hp, a),
+    ];
+    let corpo = d.peca("Corpo", Mat::Acabamento);
+    d.prisma_x(corpo, (-hl, hl), &perfil);
+    let aleta = d.peca("Aleta", Mat::Painel);
+    d.caixa(
+        aleta,
+        (-hl + 40.0, hl - 40.0),
+        (-hp + 8.0, -hp + 60.0),
+        (12.0, 24.0),
+    );
+    let visor = d.peca("Visor", Mat::Painel);
+    d.caixa(
+        visor,
+        (hl - 130.0, hl - 90.0),
+        (-hp + 4.0, -hp + 20.0),
+        (a - 60.0, a - 50.0),
     );
 }

@@ -250,5 +250,6 @@ pub fn cadastro_de_maquina() -> crate::maquina::ConfigMaquina {
                 usos: Vec::new(),
             },
         ],
+        corte: None,
     }
 }

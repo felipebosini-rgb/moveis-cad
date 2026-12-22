@@ -96,6 +96,33 @@ pub fn camera_de_tres_quartos(pontos: &[V3]) -> CameraVista {
     }
 }
 
+/// Um desenhador de miniaturas que reaproveita o renderizador entre objetos. Criar um por objeto repete a
+/// preparação (quase metade do tempo de cada miniatura); o desenho sai igual ao de um renderizador novo (ver
+/// os testes de `tests/miniatura_gpu.rs`). Fica preso ao dispositivo com que foi criado.
+pub struct DesenhadorDeMiniatura {
+    renderizador: Renderizador,
+}
+
+impl DesenhadorDeMiniatura {
+    /// Um desenhador sobre o dispositivo e a fila dados (o do adaptador de quem chama).
+    pub fn novo(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self {
+            renderizador: Renderizador::novo(device, queue),
+        }
+    }
+
+    /// A miniatura de `importada`, como [`renderizar_miniatura`], com este renderizador.
+    pub fn renderizar(&mut self, importada: &CenaImportada) -> Result<ImagemCor, ErroMiniatura> {
+        let grande = desenhar_miniatura_com_realista_no(
+            &mut self.renderizador,
+            importada,
+            LADO_DE_DESENHO_PX,
+            &OpcoesRealista::default(),
+        )?;
+        Ok(reduzir_para_miniatura(&grande))
+    }
+}
+
 /// Desenha a miniatura de `importada` (quadrada, [`LADO_MINIATURA_PX`] px) com o renderizador Realista e
 /// devolve a imagem RGBA sRGB. Desenha em [`LADO_DE_DESENHO_PX`] e reduz com média de área. `device` e
 /// `queue` são os do adaptador wgpu de quem chama.
@@ -138,12 +165,34 @@ pub fn desenhar_miniatura_com_realista(
     Ok(compor_sobre_fundo(&cor, &objeto, FUNDO_MAQUETE))
 }
 
+/// Como [`desenhar_miniatura_com_realista`], com um renderizador que já existe (reaproveitado entre objetos).
+fn desenhar_miniatura_com_realista_no(
+    renderizador: &mut Renderizador,
+    importada: &CenaImportada,
+    lado: u32,
+    ceu: &OpcoesRealista,
+) -> Result<ImagemCor, ErroMiniatura> {
+    let (cor, objeto) = desenhar_cru_com(renderizador, importada, lado, ceu)?;
+    Ok(compor_sobre_fundo(&cor, &objeto, FUNDO_MAQUETE))
+}
+
 /// O desenho cru do Realista, sem trocar o fundo: a cor de cada pixel (com o céu dado) e a máscara de quem é
 /// objeto (`true`) ou não (`false`), pela imagem de id do próprio desenho. A máscara vem do passe de id, que
 /// todo modo desenha; não depende da cor do céu.
 pub fn desenhar_cru(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    importada: &CenaImportada,
+    lado: u32,
+    ceu: &OpcoesRealista,
+) -> Result<(ImagemCor, Vec<bool>), ErroMiniatura> {
+    let mut renderizador = Renderizador::novo(device, queue);
+    desenhar_cru_com(&mut renderizador, importada, lado, ceu)
+}
+
+/// O desenho cru com um renderizador dado (ver [`desenhar_cru`]).
+fn desenhar_cru_com(
+    renderizador: &mut Renderizador,
     importada: &CenaImportada,
     lado: u32,
     ceu: &OpcoesRealista,
@@ -168,7 +217,6 @@ pub fn desenhar_cru(
         return Err(ErroMiniatura::SemGeometria);
     }
     let camera = camera_de_tres_quartos(&pontos);
-    let mut renderizador = Renderizador::novo(device, queue);
     renderizador.definir_cena(Arc::new(cena), camera.alvo);
     let _ = renderizador.desenhar(
         &camera,
@@ -192,8 +240,19 @@ pub fn desenhar_cru(
     if id.largura != cor.largura || id.altura != cor.altura {
         return Err(ErroMiniatura::SemImagem);
     }
-    let objeto = id.dados.iter().map(|&i| i != 0).collect();
+    let objeto: Vec<bool> = id.dados.iter().map(|&i| i != 0).collect();
+    conferir_mascara(&objeto)?;
     Ok((cor, objeto))
+}
+
+/// A máscara do objeto tem de ter pelo menos um pixel do objeto: sem nenhum, a leitura da GPU falhou (ela
+/// devolve zeros), e o desenho não é uma miniatura.
+pub fn conferir_mascara(objeto: &[bool]) -> Result<(), ErroMiniatura> {
+    if objeto.iter().any(|&do_objeto| do_objeto) {
+        Ok(())
+    } else {
+        Err(ErroMiniatura::SemImagem)
+    }
 }
 
 /// Põe o fundo `fundo` (sRGB) nos pixels que não são do objeto, e mantém a cor do objeto nos outros. A
@@ -446,6 +505,17 @@ mod testes {
         let pequena = reduzir_por_media_de_area(&imagem, 2);
         assert_eq!(pequena.dados[0], 10);
         assert_eq!(pequena.dados[4], 200);
+    }
+
+    #[test]
+    fn mascara_sem_nenhum_pixel_do_objeto_e_leitura_que_falhou() {
+        // A leitura da imagem de id que falha vira zeros (ver `gpu.rs`): a máscara sai toda de fundo. Isso não
+        // é uma miniatura; sem a conferência, o fundo inteiro iria para o cache do programa para sempre.
+        assert_eq!(
+            conferir_mascara(&[false, false, false]),
+            Err(ErroMiniatura::SemImagem)
+        );
+        assert_eq!(conferir_mascara(&[false, true, false]), Ok(()));
     }
 
     fn subtrair_centro(p: V3, centro: V3) -> V3 {

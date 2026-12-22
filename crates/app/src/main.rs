@@ -62,6 +62,7 @@ mod importacao_fundo;
 mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
+mod miniatura_objeto;
 #[cfg(test)]
 mod modelos_de_canto_teste;
 #[cfg(test)]
@@ -1784,6 +1785,10 @@ fn main() {
                         e.versao_da_previa = 0;
                         e.previa_suja = true;
                         e.sujo = true;
+                    }
+                    if let Some(app) = fraco.upgrade() {
+                        let mut e = estado.borrow_mut();
+                        acervo_ui::marcar_superficie_pronta(&app, &mut e);
                     }
                 }
                 slint::RenderingState::BeforeRendering => {

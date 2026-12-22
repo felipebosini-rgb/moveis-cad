@@ -89,6 +89,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # si segue o layout plano próprio (ver `realista/indireta`), o mesmo que o compute da GPU lerá. FIXADA
 # na 0.4.0: biblioteca jovem; subir de versão é uma decisão. Aprovada pelo Felipe.
 obvhs = "0.4.0"
+# Offset (compensação de contorno) e operações booleanas de polilinhas, em f64 (MIT/Apache-2.0, sem
+# features extras). Só a trajetória de corte (`fabricacao::trajetoria`) a usa, e converte para µm na saída.
+cavalier_contours = "0.9"
 
 # ATENÇÃO: slint FIXADO em `~1.19` (aceita só 1.19.x). A feature `unstable-wgpu-30` é instável e
 # NÃO segue semver: um 1.20 pode trocá-la ou removê-la, e um `cargo update` quebraria o build.
@@ -158,6 +161,23 @@ opt-level = 2
 [profile.dev.package.ifc-lite-core]
 opt-level = 2
 [profile.dev.package.ifc-lite-geometry]
+opt-level = 2
+
+# Offset e booleanas da trajetória de corte (`cavalier_contours`, só o `fabricacao` a usa). Em debug, um
+# `debug_assert` do `pline_view.rs` dela entrava em pânico em cerca de 1% das ovais varridas (ex.: oval de
+# 68 x 82 mm com 64 pontos), e derrubava testes e o app. A asserção é da biblioteca: desligada só para ela,
+# e o nosso código segue com as asserções ligadas. Teste: `crates/fabricacao/tests/simulador_de_revisao.rs`.
+[profile.dev.package.cavalier_contours]
+debug-assertions = false
+
+# Os testes da trajetória cortam a chapa inteira numa grade de 0,1 a 0,25 mm e conferem célula por célula. Em debug, os três
+# alvos mais pesados (`simulador_de_revisao`, `canto_aberto`, `canto_diagonal`) somavam 514 s nas duas passadas do Linux no CI
+# e o job passou do limite de 60 min. Só a otimização muda: `debug_assert` e a conferência de estouro seguem ligadas.
+# Escolha do nível, medida (4 núcleos, Linux; compilação do pacote com os testes, e os três alvos somados):
+#   opt-level 1: compila em 56 s; os testes levam 109 s.
+#   opt-level 2: compila em 95 s; os testes levam 57 s (29 s depois de aliviar as contas do simulador). Como eles rodam
+# duas vezes no Linux, o 2 sai na frente.
+[profile.dev.package.fabricacao]
 opt-level = 2
 
 # Build do PWA do iPad (crates/web, `trunk build --release`): o `.wasm` com LTO e uma unidade de geração

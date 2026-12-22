@@ -17,17 +17,21 @@
 
 mod desenho;
 mod modelos;
+mod simbolo;
 
 use importador::candidatas::Triangulo;
 use importador::cena::{Cena, Eixo, Malha, Material, No};
 use importador::{Formato, escrita_glb};
 use modelo::{
-    AcabamentoDoObjeto, DefeitoParametrico, ObjetoParametrico, PortasDaGeladeira, TipoParametrico,
+    AberturaDaLavadora, AcabamentoDoObjeto, DefeitoParametrico, ObjetoParametrico,
+    PortasDaGeladeira, TipoParametrico,
 };
 
 pub use modelo::{bocas_aceitas, folga_aplicavel, limites_do_tipo};
 
 use desenho::{Desenho, Mat};
+
+pub use simbolo::{ClasseDoTraco, Traco, simbolo_planta};
 
 /// Erro ao gerar a malha de uma receita.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,7 +70,7 @@ impl std::fmt::Display for Erro {
 impl std::error::Error for Erro {}
 
 /// Receita padrão do tipo: medida e folga típicas do manual (valores iniciais, sempre editáveis),
-/// acabamento inox. A base inicial fica em [`base_inicial_mm`].
+/// e o acabamento típico ([`acabamento_padrao`]). A base inicial fica em [`base_inicial_mm`].
 pub fn padrao(tipo: &TipoParametrico) -> ObjetoParametrico {
     let (medida_mm, folga_mm) = match tipo {
         TipoParametrico::Geladeira { portas } => {
@@ -98,12 +102,73 @@ pub fn padrao(tipo: &TipoParametrico) -> ObjetoParametrico {
             ([900.0, p, 900.0], [0.0, 0.0, 0.0])
         }
         TipoParametrico::LavaLoucas => ([598.0, 600.0, 845.0], [7.0, 20.0, 10.0]),
+        TipoParametrico::Lavadora { abertura } => match abertura {
+            AberturaDaLavadora::Frontal => ([600.0, 600.0, 850.0], [50.0, 50.0, 20.0]),
+            AberturaDaLavadora::Superior => ([600.0, 650.0, 1050.0], [50.0, 50.0, 0.0]),
+        },
+        TipoParametrico::Secadora => ([600.0, 600.0, 850.0], [50.0, 100.0, 20.0]),
+        TipoParametrico::Tanque { com_coluna } => {
+            let altura = if *com_coluna { 850.0 } else { 350.0 };
+            ([600.0, 500.0, altura], [0.0, 0.0, 0.0])
+        }
+        TipoParametrico::Televisor { com_pe } => {
+            if *com_pe {
+                ([1230.0, 260.0, 780.0], [100.0, 50.0, 100.0])
+            } else {
+                ([1230.0, 60.0, 710.0], [100.0, 50.0, 100.0])
+            }
+        }
+        TipoParametrico::ArCondicionado => ([900.0, 230.0, 300.0], [300.0, 0.0, 150.0]),
     };
     ObjetoParametrico {
         tipo: *tipo,
         medida_mm,
         folga_mm,
-        acabamento: AcabamentoDoObjeto::Inox,
+        acabamento: acabamento_padrao(tipo),
+    }
+}
+
+/// O acabamento que o tipo traz ao ser inserido: inox nos de cozinha, branco na lavanderia e no ar,
+/// preto na televisão.
+pub fn acabamento_padrao(tipo: &TipoParametrico) -> AcabamentoDoObjeto {
+    match tipo {
+        TipoParametrico::Televisor { .. } => AcabamentoDoObjeto::Preto,
+        TipoParametrico::Lavadora { .. }
+        | TipoParametrico::Secadora
+        | TipoParametrico::Tanque { .. }
+        | TipoParametrico::ArCondicionado => AcabamentoDoObjeto::Branco,
+        _ => AcabamentoDoObjeto::Inox,
+    }
+}
+
+/// Os grupos da tela, na ordem em que o diálogo os mostra: cozinha, lavanderia e sala.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grupo {
+    Cozinha,
+    Lavanderia,
+    Sala,
+}
+
+impl Grupo {
+    /// O nome do grupo na tela.
+    pub fn nome(self) -> &'static str {
+        match self {
+            Grupo::Cozinha => "Cozinha",
+            Grupo::Lavanderia => "Lavanderia",
+            Grupo::Sala => "Sala",
+        }
+    }
+}
+
+/// O grupo a que o tipo pertence no diálogo: a lavadora, a secadora e o tanque são da lavanderia; a
+/// televisão e o ar-condicionado, da sala.
+pub fn grupo(tipo: &TipoParametrico) -> Grupo {
+    match tipo {
+        TipoParametrico::Lavadora { .. }
+        | TipoParametrico::Secadora
+        | TipoParametrico::Tanque { .. } => Grupo::Lavanderia,
+        TipoParametrico::Televisor { .. } | TipoParametrico::ArCondicionado => Grupo::Sala,
+        _ => Grupo::Cozinha,
     }
 }
 
@@ -113,7 +178,8 @@ pub fn limites(tipo: &TipoParametrico) -> [[f64; 2]; 3] {
     limites_do_tipo(tipo)
 }
 
-/// Os tipos de eletrodoméstico que a tela oferece (uma entrada por família, na ordem da lista).
+/// Os tipos de eletrodoméstico que a tela oferece (uma entrada por família, na ordem da lista): a
+/// cozinha, depois a lavanderia e a sala (ver [`grupo`]).
 pub fn familias() -> Vec<TipoParametrico> {
     vec![
         TipoParametrico::Geladeira {
@@ -128,11 +194,19 @@ pub fn familias() -> Vec<TipoParametrico> {
         TipoParametrico::MicroOndas,
         TipoParametrico::Coifa { ilha: false },
         TipoParametrico::LavaLoucas,
+        TipoParametrico::Lavadora {
+            abertura: AberturaDaLavadora::Frontal,
+        },
+        TipoParametrico::Secadora,
+        TipoParametrico::Tanque { com_coluna: true },
+        TipoParametrico::Televisor { com_pe: true },
+        TipoParametrico::ArCondicionado,
     ]
 }
 
 /// As variantes da família de `tipo`, na ordem da tela: portas da geladeira (duplex primeiro), bocas do fogão, bocas
-/// a gás e zonas de indução do cooktop, e parede ou ilha da coifa. Os outros tipos têm uma só.
+/// a gás e zonas de indução do cooktop, parede ou ilha da coifa, frontal ou superior da lavadora, e
+/// com ou sem coluna do tanque, com ou sem pé da televisão. Os outros tipos têm uma só.
 pub fn variantes(tipo: &TipoParametrico) -> Vec<TipoParametrico> {
     match tipo {
         // A duplex vem primeiro: é a geladeira mais comum, e é a que o diálogo oferece.
@@ -160,6 +234,20 @@ pub fn variantes(tipo: &TipoParametrico) -> Vec<TipoParametrico> {
         TipoParametrico::Coifa { .. } => [false, true]
             .into_iter()
             .map(|ilha| TipoParametrico::Coifa { ilha })
+            .collect(),
+        TipoParametrico::Lavadora { .. } => {
+            [AberturaDaLavadora::Frontal, AberturaDaLavadora::Superior]
+                .into_iter()
+                .map(|abertura| TipoParametrico::Lavadora { abertura })
+                .collect()
+        }
+        TipoParametrico::Tanque { .. } => [true, false]
+            .into_iter()
+            .map(|com_coluna| TipoParametrico::Tanque { com_coluna })
+            .collect(),
+        TipoParametrico::Televisor { .. } => [true, false]
+            .into_iter()
+            .map(|com_pe| TipoParametrico::Televisor { com_pe })
             .collect(),
         outro => vec![*outro],
     }
@@ -192,6 +280,26 @@ pub fn nome(receita: &ObjetoParametrico) -> String {
             }
         }
         TipoParametrico::LavaLoucas => "Lava-louças".into(),
+        TipoParametrico::Lavadora { abertura } => match abertura {
+            AberturaDaLavadora::Frontal => "Lavadora de carga frontal".into(),
+            AberturaDaLavadora::Superior => "Lavadora de carga superior".into(),
+        },
+        TipoParametrico::Secadora => "Secadora de roupas".into(),
+        TipoParametrico::Tanque { com_coluna } => {
+            if com_coluna {
+                "Tanque com coluna".into()
+            } else {
+                "Tanque sem coluna".into()
+            }
+        }
+        TipoParametrico::Televisor { com_pe } => {
+            if com_pe {
+                "Televisor com pé".into()
+            } else {
+                "Televisor de parede".into()
+            }
+        }
+        TipoParametrico::ArCondicionado => "Ar-condicionado de parede".into(),
     }
 }
 
@@ -205,6 +313,22 @@ pub fn base_inicial_mm(receita: &ObjetoParametrico) -> f64 {
         TipoParametrico::Forno => 800.0,
         TipoParametrico::MicroOndas => 900.0,
         TipoParametrico::Coifa { .. } => 1550.0,
+        TipoParametrico::Lavadora { .. } | TipoParametrico::Secadora => 0.0,
+        TipoParametrico::Tanque { com_coluna } => {
+            if com_coluna {
+                0.0
+            } else {
+                500.0
+            }
+        }
+        TipoParametrico::Televisor { com_pe } => {
+            if com_pe {
+                500.0
+            } else {
+                1000.0
+            }
+        }
+        TipoParametrico::ArCondicionado => 2100.0,
     }
 }
 
@@ -226,12 +350,15 @@ pub fn nicho_mm(receita: &ObjetoParametrico) -> [Option<f64>; 3] {
     std::array::from_fn(|i| aplica[i].then(|| receita.medida_mm[i] + receita.folga_mm[i]))
 }
 
-/// Como a tela chama o nicho do tipo: "Recorte no tampo" (cooktop), "Nicho de embutir" (forno) ou
-/// "Nicho mínimo" (os outros).
+/// Como a tela chama o nicho do tipo: "Recorte no tampo" (cooktop), "Nicho de embutir" (forno),
+/// "Espaço mínimo" (tanque, televisão e ar-condicionado) ou "Nicho mínimo" (os outros).
 pub fn rotulo_do_nicho(tipo: &TipoParametrico) -> &'static str {
     match tipo {
         TipoParametrico::Cooktop { .. } => "Recorte no tampo",
         TipoParametrico::Forno => "Nicho de embutir",
+        TipoParametrico::Tanque { .. }
+        | TipoParametrico::Televisor { .. }
+        | TipoParametrico::ArCondicionado => "Espaço mínimo",
         _ => "Nicho mínimo",
     }
 }

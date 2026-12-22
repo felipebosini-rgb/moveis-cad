@@ -22,6 +22,18 @@
 //! | FB017 | Borda inclinada (canto diagonal) com fita que o DXF antes da fita não consegue descontar (o deslocamento cruzaria o contorno ou zeraria a área): o recorte sai sem o desconto e a peça sai a espessura da fita a mais naquela borda | Aviso |
 //! | FB018 | Origem do perfil que inverte a figura no DXF (espelho: a peça sai espelhada no arquivo; os cantos opostos na diagonal só giram e não avisam). Uma vez por exportação, não por peça | Aviso |
 //! | FB019 | Com o DXF por chapa: usinagem do verso e furo de borda que não vão ao DXF da chapa (se fazem depois do corte), uma por peça | Aviso |
+//! | FB020 | Falta ferramenta para a operação: nenhuma broca ou fresa do uso serve (diâmetro, uso ou comprimento para a profundidade) | Erro (só a trajetória) |
+//! | FB021 | Geometria que a fresa não faz: fresa mais larga que o rasgo, rebaixo ou recorte; gargalo que a fresa não alcança (a área pedida, de rasgo, rebaixo, entalhe de borda ou recorte interno, é comparada com a abertura da fresa, ver `trajetoria/varredura.rs`); raio maior que o espaço entre peças numa ponta aberta na borda; recorte ou contorno que se parte em mais de uma parte | Erro (só a trajetória) |
+//! | FB022 | Peça pequena (menos de `area_da_peca_pequena` cm²) sem pele, ou com pele que não é menor que a chapa (sai sem pele): o vácuo segura pouco, uma por peça | Aviso |
+//! | FB023 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`; com o comprimento da chapa em Y, os limites trocam): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só a trajetória) |
+//! | FB024 | Furo escareado na face principal: a trajetória faz reto (o escareado é de bancada), uma vez por peça, com a quantidade | Aviso |
+//! | PF001 | Perfil inválido (`Perfil::validar`): a trajetória não monta; a mensagem diz o campo | Erro (só a trajetória) |
+//! | PF002 | Cadastro ou plano que a trajetória não tem: sem `maquina.corte`, sem arranjo livre (`plano.nesting`, a serra não tem espaço de fresa), ou plano de corte que não sai | Erro (só a trajetória) |
+//! | IN001 | Erro interno: a conferência final da trajetória achou um movimento abaixo de `-(espessura + passar)` ou um rápido abaixo da altura segura. É defeito do programa, não do cadastro; a trajetória não sai | Erro (só a trajetória) |
+//!
+//! `PF001` e `PF002` (e `FB020` a `FB023`, `IN001`) bloqueiam só a trajetória, nunca as saídas de arquivo.
+//! A conferência final da trajetória (nenhum movimento abaixo de espessura mais passar, nenhum rápido
+//! abaixo da altura segura) não é uma trava de cadastro: um desvio é erro interno, `IN001`.
 //!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
 //! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na
@@ -193,6 +205,17 @@ impl Verificacao {
         self.bloqueia = saidas;
         self
     }
+}
+
+/// Achado da trajetória (`FB020`..`FB023`): erro que bloqueia só a trajetória, e não as saídas de
+/// arquivo. Quem decide se a chapa sai com trajetória é [`crate::trajetoria`].
+pub(crate) fn achado_da_trajetoria(codigo: &'static str, mensagem: String) -> Verificacao {
+    Verificacao::nova(codigo, Nivel::Erro, mensagem).bloqueando(Saidas::NENHUMA)
+}
+
+/// Aviso da trajetória (`FB022`): pede ciência, não bloqueia a trajetória.
+pub(crate) fn aviso_da_trajetoria(codigo: &'static str, mensagem: String) -> Verificacao {
+    Verificacao::nova(codigo, Nivel::Aviso, mensagem)
 }
 
 /// O que o conjunto de verificações bloqueia: a união do `bloqueia` de cada erro.

@@ -147,6 +147,26 @@ impl Desenho {
         }
     }
 
+    /// Prisma reto: o perfil convexo `perfil` (pares (y, z), em mm, no plano YZ) extrudado de `x.0`
+    /// a `x.1`. Serve de cunha (perfil triangular) e de frente curva (perfil de muitos pontos).
+    pub fn prisma_x(&mut self, peca: usize, x: Faixa, perfil: &[(f64, f64)]) {
+        let (x0, x1) = x;
+        let n = perfil.len();
+        let fundo: Vec<P3> = perfil.iter().map(|&(y, z)| [x0, y, z]).collect();
+        let topo: Vec<P3> = perfil.iter().map(|&(y, z)| [x1, y, z]).collect();
+        let mut todos: Vec<P3> = Vec::with_capacity(2 * n);
+        todos.extend(fundo.iter().copied());
+        todos.extend(topo.iter().copied());
+        let c = media(&todos);
+        self.poligono(peca, &fundo, c);
+        self.poligono(peca, &topo, c);
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let lado = [fundo[i], fundo[j], topo[j], topo[i]];
+            self.poligono(peca, &lado, c);
+        }
+    }
+
     /// Um polígono convexo e plano (fan a partir do primeiro vértice), com a orientação que faz a
     /// normal apontar para fora do sólido de centro `centro`.
     fn poligono(&mut self, peca: usize, pts: &[P3], centro: P3) {

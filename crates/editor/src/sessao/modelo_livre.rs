@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use arquivo::{Limites, ocupacao_json_com_modelo_livre};
 use modelo::{Ambiente, GeometriaLivre, Id, ObjetoLivre, Projeto, Transformacao};
-use modelo_livre::{MalhaLivre, de_geometria, malha_do_modelo, medidas_do_modelo_mm};
+use modelo_livre::{AlvosLivres, MalhaLivre, de_geometria, malha_do_modelo, medidas_do_modelo_mm};
 use vista3d::matematica::Caixa3;
 use vista3d::{Aparencia, MalhaDoModeloLivre, MalhaMundo, RUGOSIDADE_PADRAO_DECORACAO};
 
@@ -41,6 +41,9 @@ pub(crate) struct MalhaDeModeloLivre {
     pub(crate) malha: Arc<MalhaDoModeloLivre>,
     pub(crate) incompleta: bool,
     pub(crate) medidas_mm: Option<[f64; 3]>,
+    /// Os alvos do modelo (faces, arestas, pontas, instâncias) para o modo de edição. Refeitos junto da malha, só
+    /// quando a geometria muda (ver `atualizar_malhas_livres`).
+    pub(crate) alvos: Arc<AlvosLivres>,
 }
 
 /// Geometria que não abre: a geometria de onde veio o erro (para não repetir a leitura) e o motivo.
@@ -63,6 +66,8 @@ pub enum ErroModeloLivre {
     Projeto(modelo::Erro),
     /// O modelo livre não está no projeto.
     Inexistente,
+    /// O modelo livre está aberto no modo de edição: apagar fica para fora do modo (Esc sai).
+    NaEdicao,
 }
 
 impl std::fmt::Display for ErroModeloLivre {
@@ -75,6 +80,9 @@ impl std::fmt::Display for ErroModeloLivre {
             }
             ErroModeloLivre::Projeto(e) => write!(f, "o projeto recusou a mudança: {e}"),
             ErroModeloLivre::Inexistente => write!(f, "o modelo livre não está no projeto"),
+            ErroModeloLivre::NaEdicao => {
+                write!(f, "saia da edição do modelo livre (Esc) antes de apagá-lo")
+            }
         }
     }
 }
@@ -116,6 +124,7 @@ impl Sessao {
                     let malha_livre = malha_do_modelo(&modelo);
                     let incompleta = malha_livre.incompleta;
                     let medidas_mm = medidas_do_modelo_mm(&modelo);
+                    let alvos = Arc::new(AlvosLivres::de_modelo(&modelo));
                     let malha = converter(&malha_livre);
                     self.tesselacoes_livres = self.tesselacoes_livres.saturating_add(1);
                     self.falhas_livres.remove(&id);
@@ -126,6 +135,7 @@ impl Sessao {
                             malha: Arc::new(malha),
                             incompleta,
                             medidas_mm,
+                            alvos,
                         },
                     );
                 }
@@ -141,6 +151,8 @@ impl Sessao {
                 }
             }
         }
+        // O modo de edição sai sozinho se o objeto sumiu ou não abre mais (e tira o que não existe da escolha).
+        self.sincronizar_edicao_livre();
     }
 
     /// Põe em dia as malhas dos modelos livres (as que mudaram de geometria, e só elas). A bandeja chama antes
@@ -212,6 +224,7 @@ impl Sessao {
         &mut self,
         limites: &Limites,
     ) -> Result<Id<ObjetoLivre>, ErroModeloLivre> {
+        self.sair_do_modo_antes_de_agir();
         self.cancelar_arrasto_decoracao();
         if self.somente_leitura {
             return Err(ErroModeloLivre::SomenteLeitura);
@@ -275,6 +288,9 @@ impl Sessao {
         }
         if self.projeto.modelos_livres().obter(id).is_none() {
             return Err(ErroModeloLivre::Inexistente);
+        }
+        if self.editando_livre() == Some(id) {
+            return Err(ErroModeloLivre::NaEdicao);
         }
         let (_, registro) = self
             .projeto

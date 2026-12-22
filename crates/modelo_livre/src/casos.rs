@@ -75,10 +75,19 @@ pub fn modelo_acima_do_teto_de_cantos() -> ModeloLivre {
 /// `operar`, que refaz a operação inteira a cada peça). Cada caixa tem 26 entidades: 8 pontos, 12 arestas e 6 faces.
 /// Usa-se para medir a tesselação e o tempo até a primeira imagem com 20 mil (769 caixas) e 200 mil entidades.
 pub fn caixas_diretas(caixas: usize) -> ModeloLivre {
+    caixas_em((0..caixas).map(|i| ((i % 100) as f64 * 0.7, (i / 100) as f64 * 0.7)))
+}
+
+/// Duas caixas no mesmo lugar: cada triângulo tem um gêmeo à mesma distância, então o acerto empata de verdade
+/// (I1, desempate do menor índice).
+pub fn caixas_coincidentes() -> ModeloLivre {
+    caixas_em([(0.0, 0.0), (0.0, 0.0)])
+}
+
+/// Uma caixa de 0,6 m por posição (x, y), no modelo direto (sem o núcleo de CSG).
+fn caixas_em(posicoes: impl IntoIterator<Item = (f64, f64)>) -> ModeloLivre {
     let mut m = Model::default();
-    for i in 0..caixas {
-        let x = (i % 100) as f64 * 0.7;
-        let y = (i / 100) as f64 * 0.7;
+    for (x, y) in posicoes {
         // Vértice i: bit 0 = x, bit 1 = y, bit 2 = z.
         let v: Vec<u32> = (0..8usize)
             .map(|b| {

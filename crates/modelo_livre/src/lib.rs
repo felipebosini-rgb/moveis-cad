@@ -8,6 +8,8 @@
 //!
 //! Os testes de aprovação da etapa 0 estão em `tests/aprovacao.rs`; os das lacunas do núcleo, em `tests/lacunas.rs`.
 
+pub mod alvos;
+pub mod arvore;
 #[cfg(feature = "casos")]
 pub mod casos;
 pub mod geometria;
@@ -15,7 +17,11 @@ pub mod malha;
 pub mod seguro;
 pub mod unidades;
 
+pub use alvos::{AlvoRef, AlvosLivres, Ligados};
+pub use arvore::ArvoreDeTriangulos;
 pub use geometria::{caixa_em_mm, de_geometria, para_geometria};
+/// O vetor de `f64` que o núcleo usa (reexportado: quem usa o modelo livre não declara `glam` à parte).
+pub use glam::DVec3;
 pub use malha::{MalhaLivre, MaterialLivre, TrianguloLivre, malha_do_modelo, medidas_do_modelo_mm};
 
 pub use seguro::{

@@ -81,3 +81,22 @@ fn malhas_de_referencia_ganham_cena_para_a_vista_3d() {
         );
     }
 }
+
+#[test]
+fn i4_importar_ifc_sai_do_modo_antes_de_agir() {
+    // Com o modelo livre em edição e o projeto só para leitura, a importação é recusada, mas o modo sai antes.
+    let conversao = converter(ifc_do_exemplo());
+    let mut sessao = Sessao::nova();
+    sessao.definir_viewport(1000.0, 800.0);
+    let id = sessao.inserir_modelo_livre().expect("modelo livre");
+    sessao.enquadrar_selecao();
+    let cid = sessao
+        .cena()
+        .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+        .expect("o modelo livre está na cena");
+    sessao.duplo_clique(cid);
+    assert_eq!(sessao.editando_livre(), Some(id));
+    sessao.definir_somente_leitura(true);
+    let _ = sessao.aplicar_ifc(&conversao, false, "casa.ifc");
+    assert_eq!(sessao.editando_livre(), None, "importar IFC sai do modo");
+}

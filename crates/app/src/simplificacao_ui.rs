@@ -534,6 +534,7 @@ pub fn desenhar_previas(app: &Janela, e: &mut Estado) {
         modo: ModoVista::SombreadoComArestas,
         selecionados: &[],
         anotacoes: &[],
+        destaques: &[],
         fundo: FUNDO_MAQUETE,
         realista: None,
     };

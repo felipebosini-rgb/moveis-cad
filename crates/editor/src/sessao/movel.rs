@@ -2610,6 +2610,7 @@ impl Sessao {
         catalogo: &CatalogoDaEmpresa,
         medidas: [Option<Medida>; 2],
     ) -> Result<(Id<Movel>, ResultadoDaEdicao), ErroEdicao> {
+        self.sair_do_modo_antes_de_agir();
         let resultado = self.inserir_sem_mensagem(pedido, catalogo, medidas);
         match &resultado {
             Ok((id, r)) => {

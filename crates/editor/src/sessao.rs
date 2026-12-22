@@ -126,6 +126,8 @@ mod ceu;
 mod correr;
 mod dados_do_projeto;
 mod decoracao;
+mod edicao_livre;
+pub use edicao_livre::ErroEdicaoLivre;
 mod eletro;
 pub(crate) use eletro::apagar_eletro_no_tx;
 mod elevacao;
@@ -817,6 +819,8 @@ pub struct Sessao {
     prancha: crate::prancha::EstadoDaPrancha,
     /// A edição do móvel (elevação frontal 2D com seleção ligada ao 3D), se aberta.
     edicao_movel: Option<EdicaoDaElevacao>,
+    /// O modo de edição do modelo livre, aberto (ver `edicao_livre`).
+    edicao_livre: Option<edicao_livre::EdicaoLivre>,
     /// A frontal da edição já gerada, com a chave `(versão do projeto, móvel, frentes
     /// ocultas, trecho)`: gera-se uma vez por mudança, não por quadro nem por clique.
     frontal_em_cache: Option<(ChaveDaFrontal, Arc<FrontalDeEdicao>)>,
@@ -971,6 +975,7 @@ impl Sessao {
             planta: crate::planta::Planta::nova(),
             prancha: crate::prancha::EstadoDaPrancha::novo(),
             edicao_movel: None,
+            edicao_livre: None,
             frontal_em_cache: None,
             vaos_em_cache: None,
             erro_dos_vaos: None,
@@ -2034,6 +2039,16 @@ impl Sessao {
     /// atingido (`id == 0`), testa o raio da câmera contra as caixas tracejadas de quarentena para
     /// selecionar o bloco isolado com a mesma [`ReferenciaObjeto::Decoracao`].
     pub fn clicar_em(&mut self, id: u32, x: f64, y: f64, mods: Modificadores) {
+        if self.edicao_livre.is_some() {
+            match self.ferramenta {
+                Ferramenta::Selecionar => {
+                    self.clicar_na_edicao_livre((x, y), mods, 1);
+                }
+                Ferramenta::FitaMetrica => self.fita_clicar_na_edicao(),
+                Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
+            }
+            return;
+        }
         match self.ferramenta {
             Ferramenta::Selecionar => {
                 let alvo = self.objeto_do_id(id).or_else(|| {
@@ -2059,8 +2074,17 @@ impl Sessao {
     /// edição do móvel aberta, o contexto do móvel fica (o duplo clique no fundo só limpa as
     /// chapas).
     pub fn duplo_clique(&mut self, id: u32) {
+        if self.edicao_livre.is_some() {
+            return;
+        }
         if self.ferramenta == Ferramenta::Selecionar {
             let alvo = self.objeto_do_id(id);
+            if let Some(ReferenciaObjeto::ModeloLivre { objeto }) = alvo {
+                if let Err(erro) = self.entrar_na_edicao_livre(objeto) {
+                    self.definir_mensagem(erro.to_string());
+                }
+                return;
+            }
             self.selecao.duplo_clique(alvo);
         }
         self.manter_o_contexto_da_edicao();
@@ -2099,6 +2123,10 @@ impl Sessao {
         if self.cancelar_arrasto_decoracao() {
             return;
         }
+        if self.edicao_livre.is_some() {
+            self.esc_na_edicao_livre();
+            return;
+        }
         if self.ferramenta == Ferramenta::FitaMetrica {
             self.fita.cancelar();
             if !self.fita.ativa() {
@@ -2124,10 +2152,12 @@ impl Sessao {
     /// (nada selecionado, uma chapa só sem contexto, várias coisas, decoração) ou se ele não
     /// existe mais; nesse caso nada muda. Abrir a do mesmo móvel de novo não zera o estado.
     pub fn entrar_na_edicao_do_movel(&mut self) -> bool {
-        self.cancelar_arrasto_decoracao();
+        // Só sai do modo de edição do modelo livre se há móvel para abrir (M8): sem ele, nada muda.
         let Some(movel) = self.movel_para_editar() else {
             return false;
         };
+        self.cancelar_arrasto_decoracao();
+        self.sair_da_edicao_livre();
         self.selecao.entrar_no_movel(movel);
         if self.edicao_movel.as_ref().map(EdicaoDaElevacao::movel) != Some(movel) {
             // Só a primeira entrada guarda a câmera (trocar de móvel não sobrescreve a original).
@@ -2411,12 +2441,14 @@ impl Sessao {
                         _ => None,
                     }))
                 }
-                Item::ModeloLivre(m) => {
+                // No modo de edição, o objeto em edição não leva o contorno: fica a caixa tracejada.
+                Item::ModeloLivre(m) if self.editando_livre() != Some(m) => {
                     ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
                         ReferenciaObjeto::ModeloLivre { objeto } if objeto == m => Some(o.id),
                         _ => None,
                     }))
                 }
+                Item::ModeloLivre(_) => {}
                 Item::Luminaria(_) => {}
                 Item::Pilar(p) => {
                     ids.extend(cena.objetos.iter().filter_map(|o| match o.referencia {
@@ -2576,10 +2608,16 @@ impl Sessao {
             | Ferramenta::Panoramica
             | Ferramenta::Zoom => self.fita.desativar(),
         }
+        // No modo, trocar de ferramenta zera a medida em andamento (ponto, trava, referência e caixa).
+        self.zerar_medida_livre();
     }
 
     /// O cursor andou sobre a vista (pixels): atualiza a atração da fita.
     pub fn fita_mover(&mut self, x: f64, y: f64) -> Option<Snap> {
+        if self.edicao_livre.is_some() {
+            self.mover_na_edicao_livre((x, y));
+            return None;
+        }
         if !self.fita.ativa() {
             return None;
         }
@@ -2607,20 +2645,35 @@ impl Sessao {
     }
 
     pub fn fita_digitar(&mut self, c: char) {
+        if self.edicao_livre.is_some() {
+            self.fita_digitar_na_edicao(c);
+            return;
+        }
         self.fita.digitar(c);
     }
 
     pub fn fita_apagar(&mut self) {
+        if self.edicao_livre.is_some() {
+            self.fita_apagar_na_edicao();
+            return;
+        }
         self.fita.apagar();
     }
 
     /// A caixa de medida da barra de status mudou de texto.
     pub fn fita_definir_texto(&mut self, texto: &str) {
+        if self.edicao_livre.is_some() {
+            self.fita_definir_texto_na_edicao(texto);
+            return;
+        }
         self.fita.definir_texto(texto);
     }
 
     /// Enter na caixa de medida: aplica o valor digitado e guarda a linha-guia.
     pub fn fita_enter(&mut self) -> Result<Medicao, ErroFita> {
+        if self.edicao_livre.is_some() {
+            return self.fita_enter_na_edicao();
+        }
         match self.fita.confirmar_digitado() {
             Ok(m) => {
                 self.mensagem = format!("Linha-guia: {}", m.texto());
@@ -2668,6 +2721,9 @@ impl Sessao {
 
     /// Texto da barra de status: o da fita enquanto ela está ativa, senão a última mensagem.
     pub fn status(&self) -> String {
+        if self.edicao_livre.is_some() {
+            return self.status_da_edicao_livre();
+        }
         if self.ferramenta == Ferramenta::FitaMetrica {
             self.fita.status()
         } else {
@@ -2682,6 +2738,9 @@ impl Sessao {
         if let (Some(plano), Some(cena)) = (self.corte_3d, self.cena.as_deref()) {
             linhas.extend(linhas_do_corte(cena, &plano));
         }
+        linhas.extend(self.caixa_tracejada_da_edicao());
+        linhas.extend(self.linha_da_medida_livre());
+        linhas.extend(self.linha_de_referencia_livre());
         if let Some(l) = self.fita.linha_provisoria() {
             linhas.push(l);
         }
@@ -3073,12 +3132,18 @@ impl Sessao {
 
     /// Desfaz o último passo do projeto. Devolve o nome do passo, se havia.
     pub fn desfazer(&mut self) -> Option<String> {
-        self.passo_do_historico(false)
+        let nome = self.passo_do_historico(false);
+        self.sincronizar_edicao_livre();
+        self.zerar_medida_livre();
+        nome
     }
 
     /// Refaz o último passo desfeito. Devolve o nome do passo, se havia.
     pub fn refazer(&mut self) -> Option<String> {
-        self.passo_do_historico(true)
+        let nome = self.passo_do_historico(true);
+        self.sincronizar_edicao_livre();
+        self.zerar_medida_livre();
+        nome
     }
 
     /// A tela Planta, sem emprestar o projeto: para ler o estado dela (a linha de comando, os modos,

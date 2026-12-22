@@ -166,6 +166,7 @@ fn vista_3d(
             modo: ModoVista::SombreadoComArestas,
             selecionados: &[],
             anotacoes: &[],
+            destaques: &[],
             fundo: vista3d::FUNDO_MAQUETE,
             realista: None,
         },

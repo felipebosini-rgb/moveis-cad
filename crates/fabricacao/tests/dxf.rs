@@ -1934,6 +1934,14 @@ fn fita_mais_grossa_que_a_fenda_mantem_o_contorno_e_avisa() {
         "{}",
         avisos[0].mensagem
     );
+    // Só com o DXF por chapa, o recorte sai do mesmo jeito: o aviso também vale.
+    let mut so_chapas = perfil();
+    so_chapas.identificacao.saidas.dxf = false;
+    so_chapas.identificacao.saidas.chapas = true;
+    let avisa = verificar(&Projeto::novo("Obra"), &so_chapas, &[pc])
+        .iter()
+        .any(|v| v.codigo == "FB017");
+    assert!(avisa, "FB017 com o DXF por chapa");
 }
 
 /// Sem desconto (a fita de 0,45 mm não desconta) a saída é a de hoje, byte a byte: o recorte

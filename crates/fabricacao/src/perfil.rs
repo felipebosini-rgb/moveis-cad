@@ -101,7 +101,7 @@ pub struct Perfil {
     /// Etiquetas de peça (PDF). Ausente no JSON vale o padrão ([`ConfigEtiquetas::default`]).
     #[serde(default)]
     pub etiquetas: ConfigEtiquetas,
-    /// Plano de corte (`plano.pdf`). Ausente no JSON vale o padrão ([`ConfigPlano::default`]).
+    /// Plano de corte (`plano.pdf`), e o arranjo livre se houver. Ausente no JSON vale o padrão ([`ConfigPlano::default`]).
     #[serde(default)]
     pub plano: ConfigPlano,
     /// Cadastro da máquina CNC: mesa, ferramentas e troca automática (ver [`crate::maquina`]).
@@ -117,15 +117,40 @@ pub struct Perfil {
 pub struct ConfigPlano {
     /// Espessura do corte da serra, deixada entre duas peças e entre duas faixas. Padrão 4 mm.
     pub espessura_serra: Medida,
+    /// Arranjo livre (nesting) das peças na chapa, no lugar da serra. `None` = plano de serra
+    /// (guilhotina), como sempre foi. Não é escrito no JSON quando `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nesting: Option<ConfigNesting>,
+}
+
+/// Arranjo livre das peças: a fresa que contorna cada peça no lugar da serra. Entre duas peças
+/// cabe a fresa mais a folga (ver [`Perfil::fresa_do_nesting`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigNesting {
+    /// Diâmetro da fresa que contorna as peças. `None` = a fresa de contorno do cadastro
+    /// `maquina`. Não é escrito no JSON quando `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diametro_da_fresa: Option<Medida>,
+    /// Sobra além do diâmetro entre duas peças (desvio da fresa, vibração). Zero vale.
+    #[serde(default)]
+    pub folga: Medida,
 }
 
 /// Maior espessura de serra aceita (acima disso é engano de unidade).
 pub const SERRA_MAXIMA_MM: f64 = 20.0;
 
+/// Maior diâmetro de fresa de nesting aceito, em mm.
+pub const DIAMETRO_MAXIMO_DA_FRESA_MM: f64 = 50.0;
+
+/// Maior folga entre peças aceita no nesting, em mm.
+pub const FOLGA_MAXIMA_MM: f64 = 50.0;
+
 impl Default for ConfigPlano {
     fn default() -> Self {
         ConfigPlano {
             espessura_serra: Medida::de_um(4_000),
+            nesting: None,
         }
     }
 }
@@ -157,6 +182,14 @@ pub struct SaidasLigadas {
     pub dxf: bool,
     pub plano: bool,
     pub orcamento: bool,
+    /// Um DXF por chapa, já arranjada (ver [`crate::dxf`]). Exige `plano.nesting`. Ausente ou
+    /// falso não é escrito no JSON.
+    #[serde(default, skip_serializing_if = "falso")]
+    pub chapas: bool,
+}
+
+fn falso(valor: &bool) -> bool {
+    !*valor
 }
 
 /// Medidas, arredondamento e limites do fornecedor.
@@ -853,6 +886,18 @@ fn erro(campo: &str, mensagem: impl Into<String>) -> ErroPerfil {
 }
 
 impl Perfil {
+    /// Diâmetro da fresa que contorna as peças no arranjo livre: o do plano, senão a fresa de
+    /// contorno do cadastro `maquina`. `None` sem arranjo livre ou sem diâmetro para ele.
+    pub fn fresa_do_nesting(&self) -> Option<Medida> {
+        let nesting = self.plano.nesting?;
+        nesting.diametro_da_fresa.or_else(|| {
+            self.maquina
+                .as_ref()
+                .and_then(|m| m.fresa_de_contorno())
+                .map(|f| f.diametro)
+        })
+    }
+
     /// Confere o perfil inteiro. Lista vazia = perfil bom para salvar.
     pub fn validar(&self) -> Vec<ErroPerfil> {
         let mut erros = Vec::new();
@@ -1034,7 +1079,10 @@ impl Perfil {
                 }
             }
         }
-        if u.versao_dxf == VersaoDxf::R2000 && self.identificacao.saidas.dxf {
+        // O escritor só grava R12: a trava vale para o DXF por peça e para o DXF por chapa.
+        if u.versao_dxf == VersaoDxf::R2000
+            && (self.identificacao.saidas.dxf || self.identificacao.saidas.chapas)
+        {
             erros.push(erro(
                 "usinagem.versao_dxf",
                 "R2000 ainda não suportado: use R12 (o escritor de DXF só grava R12)",
@@ -1070,6 +1118,72 @@ impl Perfil {
             erros.push(erro(
                 "plano.espessura_serra",
                 format!("use de 0 a {SERRA_MAXIMA_MM} mm (a espessura do corte da serra)"),
+            ));
+        }
+        if let Some(nesting) = self.plano.nesting {
+            self.validar_nesting(nesting, erros);
+        }
+        if self.identificacao.saidas.chapas {
+            if self.usinagem.rasgo == FerramentaRasgo::Serra {
+                erros.push(erro(
+                    "usinagem.rasgo",
+                    "o disco da serra é redondo: para chegar ao fundo na ponta do rasgo ele passa dela, e na chapa arranjada marcaria a peça vizinha. Use fresa no rasgo ou desligue o DXF por chapa",
+                ));
+            }
+            if self.plano.nesting.is_none() {
+                erros.push(erro(
+                    "identificacao.saidas.chapas",
+                    "o DXF por chapa precisa do arranjo livre: ligue `plano.nesting` (sem ele não há chapa arranjada)",
+                ));
+            }
+            if !self.usinagem.faces_usinadas.contains(&Face::Principal) {
+                erros.push(erro(
+                    "usinagem.faces_usinadas",
+                    "o DXF por chapa leva a face principal das peças para cima: a face principal precisa estar entre as faces que a máquina usina",
+                ));
+            }
+        }
+    }
+
+    fn validar_nesting(&self, nesting: ConfigNesting, erros: &mut Vec<ErroPerfil>) {
+        match nesting.diametro_da_fresa {
+            Some(d) => {
+                if d.um() <= 0 || d.um() > 50_000 {
+                    erros.push(erro(
+                        "plano.nesting.diametro_da_fresa",
+                        format!(
+                            "use mais de 0 e até {DIAMETRO_MAXIMO_DA_FRESA_MM} mm (o diâmetro da fresa que contorna as peças)"
+                        ),
+                    ));
+                } else if let Some(contorno) = self.maquina.as_ref().and_then(|m| m.fresa_de_contorno())
+                    && d < contorno.diametro
+                {
+                    erros.push(erro(
+                        "plano.nesting.diametro_da_fresa",
+                        format!(
+                            "a fresa de {} mm é menor que a fresa de contorno do cadastro ({} mm): as peças seriam comidas",
+                            d.mm(),
+                            contorno.diametro.mm()
+                        ),
+                    ));
+                }
+            }
+            None if self.fresa_do_nesting().is_none() => erros.push(erro(
+                "plano.nesting.diametro_da_fresa",
+                "o arranjo livre precisa de um diâmetro de fresa: informe `diametro_da_fresa` ou cadastre a fresa de contorno em `maquina`",
+            )),
+            None => {}
+        }
+        if nesting.folga.um() < 0 || nesting.folga.um() > 50_000 {
+            erros.push(erro(
+                "plano.nesting.folga",
+                format!("use de 0 a {FOLGA_MAXIMA_MM} mm (sobra entre duas peças, além do diâmetro da fresa)"),
+            ));
+        }
+        if self.usinagem.momento == MomentoDaUsinagem::DepoisDaFita {
+            erros.push(erro(
+                "usinagem.momento",
+                "o arranjo livre põe as peças na chapa crua, então a usinagem é antes da fita: use `antes_da_fita` com `plano.nesting`",
             ));
         }
     }
@@ -1542,6 +1656,7 @@ fn saidas(lista: bool, etiquetas: bool, dxf: bool, plano: bool, orcamento: bool)
         dxf,
         plano,
         orcamento,
+        chapas: false,
     }
 }
 
@@ -2049,5 +2164,181 @@ mod testes {
         assert!(p.validar().is_empty());
         p.lista.fita_como = FitaComo::Simbolo;
         assert_eq!(campos(&p.validar()), ["lista.textos.simbolo_fita"]);
+    }
+
+    /// Perfil de fábrica com o cadastro de máquina (fresa de contorno de 6 mm, broca de 8 mm).
+    fn com_maquina() -> Perfil {
+        let mut p = base();
+        p.maquina = Some(crate::testes_comuns::cadastro_de_maquina());
+        p
+    }
+
+    fn com_nesting(diametro: Option<Medida>, folga: Medida) -> Perfil {
+        let mut p = base();
+        p.plano.nesting = Some(ConfigNesting {
+            diametro_da_fresa: diametro,
+            folga,
+        });
+        p
+    }
+
+    #[test]
+    fn nesting_e_chapas_ausentes_nao_sao_escritos_no_json() {
+        let json: serde_json::Value = serde_json::from_str(&base().para_json()).unwrap();
+        assert!(json["plano"].get("nesting").is_none());
+        assert!(json["identificacao"]["saidas"].get("chapas").is_none());
+    }
+
+    #[test]
+    fn nesting_e_chapas_vao_e_voltam_no_json() {
+        let mut p = com_nesting(Some(mm(6.0)), mm(0.5));
+        p.identificacao.saidas.chapas = true;
+        let lido: Perfil = serde_json::from_str(&p.para_json()).unwrap();
+        assert_eq!(lido, p);
+        let json: serde_json::Value = serde_json::from_str(&p.para_json()).unwrap();
+        assert_eq!(json["plano"]["nesting"]["folga"], serde_json::json!(0.5));
+        // Sem diâmetro informado, a chave não é escrita.
+        let sem: Perfil = com_nesting(None, Medida::ZERO);
+        let json: serde_json::Value = serde_json::from_str(&sem.para_json()).unwrap();
+        assert!(json["plano"]["nesting"].get("diametro_da_fresa").is_none());
+    }
+
+    #[test]
+    fn nesting_recusa_chave_desconhecida_e_folga_ausente_vale_zero() {
+        let mut json = serde_json::to_value(ConfigNesting {
+            diametro_da_fresa: None,
+            folga: Medida::ZERO,
+        })
+        .unwrap();
+        json.as_object_mut()
+            .unwrap()
+            .insert("uso".to_owned(), serde_json::json!(1));
+        assert!(serde_json::from_value::<ConfigNesting>(json).is_err());
+        let vazio: ConfigNesting = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(vazio.folga, Medida::ZERO);
+        assert_eq!(vazio.diametro_da_fresa, None);
+    }
+
+    #[test]
+    fn fresa_do_nesting_vem_do_plano_ou_do_cadastro() {
+        assert_eq!(base().fresa_do_nesting(), None);
+        assert_eq!(
+            com_nesting(Some(mm(10.0)), Medida::ZERO).fresa_do_nesting(),
+            Some(mm(10.0))
+        );
+        assert_eq!(com_nesting(None, Medida::ZERO).fresa_do_nesting(), None);
+        let mut p = com_nesting(None, Medida::ZERO);
+        p.maquina = Some(crate::testes_comuns::cadastro_de_maquina());
+        assert_eq!(p.fresa_do_nesting(), Some(mm(6.0)));
+    }
+
+    #[test]
+    fn nesting_valido_com_cadastro_e_sem_nesting_nada_muda() {
+        assert!(com_maquina().validar().is_empty());
+        assert!(com_nesting(Some(mm(6.0)), mm(0.5)).validar().is_empty());
+        let mut p = com_nesting(Some(Medida::de_um(50_000)), Medida::de_um(50_000));
+        assert!(p.validar().is_empty());
+        p.plano.nesting = None;
+        assert!(p.validar().is_empty());
+    }
+
+    #[test]
+    fn nesting_diametro_de_zero_a_50_mm() {
+        let p = com_nesting(Some(Medida::ZERO), Medida::ZERO);
+        assert_eq!(campos(&p.validar()), ["plano.nesting.diametro_da_fresa"]);
+        let p = com_nesting(Some(Medida::de_um(50_001)), Medida::ZERO);
+        assert_eq!(campos(&p.validar()), ["plano.nesting.diametro_da_fresa"]);
+        let p = com_nesting(Some(Medida::de_um(-1)), Medida::ZERO);
+        assert_eq!(campos(&p.validar()), ["plano.nesting.diametro_da_fresa"]);
+    }
+
+    #[test]
+    fn nesting_folga_de_zero_a_50_mm() {
+        let p = com_nesting(Some(mm(6.0)), Medida::ZERO);
+        assert!(p.validar().is_empty());
+        let p = com_nesting(Some(mm(6.0)), Medida::de_um(50_001));
+        assert_eq!(campos(&p.validar()), ["plano.nesting.folga"]);
+        let p = com_nesting(Some(mm(6.0)), Medida::de_um(-1));
+        assert_eq!(campos(&p.validar()), ["plano.nesting.folga"]);
+    }
+
+    #[test]
+    fn nesting_sem_diametro_e_sem_fresa_de_contorno_e_erro() {
+        let p = com_nesting(None, Medida::ZERO);
+        assert_eq!(campos(&p.validar()), ["plano.nesting.diametro_da_fresa"]);
+    }
+
+    #[test]
+    fn nesting_com_fresa_menor_que_a_de_contorno_do_cadastro_e_erro() {
+        let mut p = com_nesting(Some(mm(5.0)), Medida::ZERO);
+        p.maquina = Some(crate::testes_comuns::cadastro_de_maquina());
+        assert_eq!(campos(&p.validar()), ["plano.nesting.diametro_da_fresa"]);
+        p.plano.nesting = Some(ConfigNesting {
+            diametro_da_fresa: Some(mm(6.0)),
+            folga: Medida::ZERO,
+        });
+        assert!(p.validar().is_empty());
+    }
+
+    #[test]
+    fn nesting_com_usinagem_depois_da_fita_e_erro() {
+        let mut p = com_nesting(Some(mm(6.0)), Medida::ZERO);
+        p.usinagem.momento = MomentoDaUsinagem::DepoisDaFita;
+        assert_eq!(campos(&p.validar()), ["usinagem.momento"]);
+    }
+
+    #[test]
+    fn chapas_sem_nesting_e_erro() {
+        let mut p = base();
+        p.identificacao.saidas.chapas = true;
+        assert_eq!(campos(&p.validar()), ["identificacao.saidas.chapas"]);
+    }
+
+    #[test]
+    fn chapas_com_face_principal_fora_das_usinadas_e_erro() {
+        let mut p = com_nesting(Some(mm(6.0)), Medida::ZERO);
+        p.identificacao.saidas.chapas = true;
+        assert!(p.validar().is_empty());
+        p.usinagem.faces_usinadas = vec![Face::Verso];
+        assert_eq!(campos(&p.validar()), ["usinagem.faces_usinadas"]);
+    }
+
+    #[test]
+    fn r2000_com_so_as_chapas_ligadas_tambem_e_recusado() {
+        // A trava do R2000 vale para o DXF por chapa, não só para o DXF por peça: sem ela o
+        // perfil passaria na validação e as chapas só falhariam depois de gravar a pasta.
+        let mut p = com_nesting(Some(mm(6.0)), Medida::ZERO);
+        p.identificacao.saidas.dxf = false;
+        p.identificacao.saidas.chapas = true;
+        p.usinagem.versao_dxf = VersaoDxf::R2000;
+        let erros = p.validar();
+        assert_eq!(campos(&erros), ["usinagem.versao_dxf"]);
+        assert!(erros[0].mensagem.contains("R2000 ainda não suportado"));
+        // Sem nenhuma saída de usinagem ligada, o R2000 não é usado: nada a recusar.
+        p.identificacao.saidas.chapas = false;
+        assert!(p.validar().is_empty());
+    }
+
+    #[test]
+    fn chapas_com_rasgo_de_serra_e_erro_no_rasgo() {
+        // O disco da serra é redondo: para chegar ao fundo na ponta do rasgo ele passa da ponta,
+        // e na chapa arranjada marcaria a peça vizinha. Com a fresa não há o que temer.
+        let mut p = com_nesting(Some(mm(6.0)), Medida::ZERO);
+        p.identificacao.saidas.chapas = true;
+        p.usinagem.rasgo = FerramentaRasgo::Serra;
+        let erros = p.validar();
+        assert_eq!(campos(&erros), ["usinagem.rasgo"]);
+        assert!(erros[0].mensagem.contains("fresa"), "{}", erros[0].mensagem);
+        assert!(
+            erros[0].mensagem.contains("DXF por chapa"),
+            "{}",
+            erros[0].mensagem
+        );
+        p.usinagem.rasgo = FerramentaRasgo::Fresa;
+        assert!(p.validar().is_empty());
+        // Sem as chapas, a serra no rasgo continua como era (o DXF por peça não muda).
+        p.identificacao.saidas.chapas = false;
+        p.usinagem.rasgo = FerramentaRasgo::Serra;
+        assert!(p.validar().is_empty());
     }
 }

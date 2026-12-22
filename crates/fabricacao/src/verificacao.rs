@@ -1,4 +1,4 @@
-//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB018`, mais as `CH` do
+//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB019`, mais as `CH` do
 //! pacote `chapas`, num relatório só.
 //!
 //! | Código | O que confere | Nível |
@@ -21,13 +21,15 @@
 //! | FB016 | Peça com fitas inclinadas (arestas de recorte com fita, o canto diagonal) de materiais diferentes: o orçamento conta só a de maior comprimento | Aviso |
 //! | FB017 | Borda inclinada (canto diagonal) com fita que o DXF antes da fita não consegue descontar (o deslocamento cruzaria o contorno ou zeraria a área): o recorte sai sem o desconto e a peça sai a espessura da fita a mais naquela borda | Aviso |
 //! | FB018 | Origem do perfil que inverte a figura no DXF (espelho: a peça sai espelhada no arquivo; os cantos opostos na diagonal só giram e não avisam). Uma vez por exportação, não por peça | Aviso |
+//! | FB019 | Com o DXF por chapa: usinagem do verso e furo de borda que não vão ao DXF da chapa (se fazem depois do corte), uma por peça | Aviso |
 //!
 //! **O que cada erro bloqueia** está em [`Verificacao::bloqueia`]: todo erro bloqueia todas as
 //! saídas, menos `FB004`, `FB005`, `FB009` e `FB014`, que bloqueiam só as de usinagem (DXF e a furação marcada na
-//! etiqueta); lista e orçamento saem. Aviso nunca bloqueia: pede ciência do usuário.
+//! etiqueta); lista e orçamento saem. Com `chapas` ligado (DXF por chapa, ver [`crate::dxf`]) as
+//! travas de usinagem valem do mesmo jeito. Aviso nunca bloqueia: pede ciência do usuário.
 //!
 //! `FB004`, `FB005` e `FB006` só valem se o perfil liga DXF ou etiquetas (sem saída de usinagem
-//! a broca e a face da máquina não importam). `FB013`, `FB017` e `FB018` só valem com o DXF ligado. O `FB014` roda com o DXF ligado ou com etiquetas que mostram furos no croqui (furo fora do contorno não se desenha). Quando a medida enviada é a final, `FB001`
+//! a broca e a face da máquina não importam). `FB013` e `FB017` só valem com o DXF ligado (por peça ou por chapa), e o `FB018` com o DXF por peça (a origem do perfil não se aplica à chapa). O `FB014` roda com o DXF ligado ou com etiquetas que mostram furos no croqui (furo fora do contorno não se desenha). Quando a medida enviada é a final, `FB001`
 //! olha a final; quando é a de corte, olha a de corte. As comparações de tamanho do `FB001` usam o lado
 //! maior e o lado menor, sem considerar giro e sem veio; o `FB002` considera o veio (o da chapa
 //! corre ao longo do comprimento dela) como o plano de corte.
@@ -40,10 +42,13 @@ use modelo::{
     Projeto, RefObjeto, TipoMaterial, Usinagem, Veio,
 };
 
+use crate::exportar::sanear_nome;
 use crate::peca::{PecaFabricacao, ferragens_do_projeto};
-use crate::perfil::{CampoColuna, Canto, FitaComo, LadoDaPeca, MedidaEnviada, Perfil, TamanhoPeca};
+use crate::perfil::{
+    ArquivoPor, CampoColuna, Canto, FitaComo, LadoDaPeca, MedidaEnviada, Perfil, TamanhoPeca,
+};
 use crate::plano_corte::orientacoes_que_cabem;
-use crate::plano_dxf::{Destino, planejar};
+use crate::plano_dxf::{Destino, furo_de_borda, planejar};
 
 /// Gravidade de uma verificação.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -67,6 +72,8 @@ pub struct Saidas {
     pub furacao_na_etiqueta: bool,
     pub dxf: bool,
     pub plano: bool,
+    /// Um DXF por chapa (arranjo livre): saída de usinagem, como o DXF por peça.
+    pub chapas: bool,
 }
 
 impl Saidas {
@@ -77,6 +84,7 @@ impl Saidas {
         furacao_na_etiqueta: false,
         dxf: false,
         plano: false,
+        chapas: false,
     };
 
     pub const TODAS: Saidas = Saidas {
@@ -86,12 +94,14 @@ impl Saidas {
         furacao_na_etiqueta: true,
         dxf: true,
         plano: true,
+        chapas: true,
     };
 
-    /// Só as saídas de usinagem: DXF e furação na etiqueta.
+    /// Só as saídas de usinagem: DXF, DXF por chapa e furação na etiqueta.
     pub const SO_USINAGEM: Saidas = Saidas {
         furacao_na_etiqueta: true,
         dxf: true,
+        chapas: true,
         ..Saidas::NENHUMA
     };
 
@@ -104,6 +114,7 @@ impl Saidas {
             furacao_na_etiqueta: self.furacao_na_etiqueta || outra.furacao_na_etiqueta,
             dxf: self.dxf || outra.dxf,
             plano: self.plano || outra.plano,
+            chapas: self.chapas || outra.chapas,
         }
     }
 
@@ -116,6 +127,7 @@ impl Saidas {
             furacao_na_etiqueta: self.furacao_na_etiqueta && outra.furacao_na_etiqueta,
             dxf: self.dxf && outra.dxf,
             plano: self.plano && outra.plano,
+            chapas: self.chapas && outra.chapas,
         }
     }
 
@@ -125,14 +137,15 @@ impl Saidas {
             || self.etiquetas
             || self.furacao_na_etiqueta
             || self.dxf
-            || self.plano)
+            || self.plano
+            || self.chapas)
     }
 }
 
 /// Um achado do relatório de fabricação (`FB...`) ou uma verificação `CH` do pacote `chapas`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verificacao {
-    /// `FB001`..`FB018`, ou `CH001`.. para as do pacote `chapas`.
+    /// `FB001`..`FB019`, ou `CH001`.. para as do pacote `chapas`.
     pub codigo: &'static str,
     pub nivel: Nivel,
     /// Diz o que está errado e o que fazer, com as medidas no texto.
@@ -250,7 +263,7 @@ fn medidas_enviadas(peca: &PecaFabricacao, perfil: &Perfil) -> (Medida, Medida) 
     }
 }
 
-/// Roda as verificações `FB001`..`FB018` do perfil sobre as peças e o projeto. A saída é
+/// Roda as verificações `FB001`..`FB019` do perfil sobre as peças e o projeto. A saída é
 /// determinística: por código e, dentro do código, na ordem das peças.
 pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -> Vec<Verificacao> {
     let mut v = Vec::new();
@@ -258,22 +271,27 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
     fb002(projeto, pecas, &mut v);
     fb015(projeto, pecas, &mut v);
     fb003(perfil, pecas, &mut v);
-    let usina = perfil.identificacao.saidas.dxf || perfil.identificacao.saidas.etiquetas;
+    // Qualquer saída de usinagem (DXF, DXF por chapa ou etiqueta) liga as travas de usinagem.
+    let saidas = &perfil.identificacao.saidas;
+    let usina = saidas.dxf || saidas.etiquetas || saidas.chapas;
     if usina {
         fb004(perfil, pecas, &mut v);
         fb005(perfil, pecas, &mut v);
         fb006(perfil, pecas, &mut v);
     }
-    // O FB013 é do DXF. O FB014 (só furos: o círculo inteiro tem de caber no contorno de corte)
-    // roda com o DXF ligado ou com etiquetas com furos no croqui (furo fora não se desenha).
-    let furos_na_etiqueta = perfil.identificacao.saidas.etiquetas
-        && perfil.etiquetas.campos.furos
-        && perfil.etiquetas.campos.croqui;
-    if perfil.identificacao.saidas.dxf {
+    // O FB013 é do DXF (por peça ou por chapa). O FB014 (só furos: o círculo inteiro tem de caber
+    // no contorno de corte) roda com um DXF ligado ou com etiquetas com furos no croqui (furo
+    // fora não se desenha).
+    let furos_na_etiqueta =
+        saidas.etiquetas && perfil.etiquetas.campos.furos && perfil.etiquetas.campos.croqui;
+    if saidas.dxf || saidas.chapas {
         fb013(perfil, pecas, &mut v);
     }
-    if perfil.identificacao.saidas.dxf || furos_na_etiqueta {
+    if saidas.dxf || saidas.chapas || furos_na_etiqueta {
         fb014(perfil, pecas, &mut v);
+    }
+    if saidas.chapas {
+        fb019(perfil, pecas, &mut v);
     }
     fb007(projeto, perfil, pecas, &mut v);
     fb008(pecas, &mut v);
@@ -282,8 +300,10 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
     fb011(perfil, pecas, &mut v);
     fb012(pecas, &mut v);
     fb016(projeto, pecas, &mut v);
-    if perfil.identificacao.saidas.dxf {
+    if saidas.dxf || saidas.chapas {
         fb017(perfil, pecas, &mut v);
+    }
+    if saidas.dxf {
         fb018(perfil, pecas, &mut v);
     }
     v
@@ -615,6 +635,74 @@ fn fb014(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
             )
             .da_peca(p)
             .bloqueando(Saidas::SO_USINAGEM),
+        );
+    }
+}
+
+/// `FB019`: com o DXF por chapa, o verso e o furo de borda de uma peça não vão ao DXF da chapa
+/// (a peça está cercada de material, e o verso fica para baixo). Eles iriam à máquina no DXF por
+/// peça, então o aviso diz quantos são de cada e onde se fazem: depois do corte. Um aviso por
+/// peça; pede ciência e não bloqueia.
+fn fb019(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+    let por_peca = perfil.identificacao.saidas.dxf;
+    for p in pecas {
+        let (mut verso, mut borda) = (0usize, 0usize);
+        for item in planejar(perfil, p) {
+            let Destino::Desenha(d) = item.destino else {
+                continue;
+            };
+            if d.fora_do_contorno.is_some() {
+                continue;
+            }
+            if d.verso {
+                verso += 1;
+            } else if furo_de_borda(item.usinagem) {
+                borda += 1;
+            }
+        }
+        if verso == 0 && borda == 0 {
+            continue;
+        }
+        let mut partes = Vec::new();
+        if verso > 0 {
+            partes.push(format!("{verso} usinagem(ns) no verso"));
+        }
+        if borda > 0 {
+            partes.push(format!("{borda} furo(s) de borda"));
+        }
+        let onde = if por_peca {
+            let nome = sanear_nome(&p.numero);
+            let mut arquivos = Vec::new();
+            if verso > 0 {
+                arquivos.push(format!("dxf/{nome}_verso.dxf"));
+            }
+            if borda > 0 {
+                arquivos.push(format!("dxf/{nome}.dxf"));
+            }
+            let grupo = if perfil.usinagem.arquivo_por == ArquivoPor::Grupo {
+                " (com o DXF por grupo, o arquivo é o do primeiro número do grupo)"
+            } else {
+                ""
+            };
+            format!(
+                "No DXF por peça elas estão em {}{grupo}.",
+                arquivos.join(" e ")
+            )
+        } else {
+            "O DXF por peça está desligado no perfil: anote-as para a bancada.".to_owned()
+        };
+        v.push(
+            Verificacao::nova(
+                "FB019",
+                Nivel::Aviso,
+                format!(
+                    "A peça {} ({}) tem {} que o DXF da chapa não leva: se fazem depois do corte. {onde}",
+                    p.numero,
+                    p.nome,
+                    partes.join(" e ")
+                ),
+            )
+            .da_peca(p),
         );
     }
 }
@@ -1005,6 +1093,124 @@ mod testes {
             comprimento: med(c),
             largura: med(l),
         })
+    }
+
+    #[test]
+    fn saidas_chapas_entram_nas_de_usinagem_e_nas_operacoes() {
+        const { assert!(Saidas::SO_USINAGEM.chapas) };
+        const { assert!(Saidas::TODAS.chapas) };
+        const { assert!(!Saidas::NENHUMA.chapas) };
+        let so_chapas = Saidas {
+            chapas: true,
+            ..Saidas::NENHUMA
+        };
+        assert!(!so_chapas.e_vazia());
+        assert!(Saidas::NENHUMA.une(so_chapas).chapas);
+        assert!(!Saidas::TODAS.e(Saidas::NENHUMA).chapas);
+        assert!(Saidas::TODAS.e(so_chapas).chapas);
+    }
+
+    #[test]
+    fn fb004_bloqueia_as_chapas_mesmo_sem_dxf_por_peca() {
+        let mut c = cena();
+        let mut chapa = c.chapa(1, 700.0, 500.0, 18.0, Fitas::default());
+        chapa.usinagens = vec![Cena::furo(100.0, 100.0, 5.0, 10.0)];
+        c.inserir(chapa);
+        let mut p = perfil();
+        p.usinagem.brocas = vec![med(8.0)];
+        p.identificacao.saidas.dxf = false;
+        p.identificacao.saidas.etiquetas = false;
+        assert!(com_codigo(&rodar(&c, &p), "FB004").is_empty());
+        p.identificacao.saidas.chapas = true;
+        let r = rodar(&c, &p);
+        let fb004 = com_codigo(&r, "FB004");
+        assert_eq!(fb004.len(), 1);
+        assert_eq!(fb004[0].bloqueia, Saidas::SO_USINAGEM);
+        assert!(fb004[0].bloqueia.chapas);
+    }
+
+    #[test]
+    fn fb013_roda_com_as_chapas_ligadas() {
+        // Recorte sem a face principal usinada: o DXF não leva (FB013).
+        let c = cena_com(
+            false,
+            vec![recorte(&[(10.0, 10.0), (20.0, 10.0), (20.0, 20.0)])],
+        );
+        let mut p = perfil();
+        p.usinagem.faces_usinadas = vec![Face::Verso];
+        p.identificacao.saidas.dxf = false;
+        p.identificacao.saidas.etiquetas = false;
+        p.identificacao.saidas.chapas = false;
+        assert!(com_codigo(&rodar(&c, &p), "FB013").is_empty());
+        p.identificacao.saidas.chapas = true;
+        assert_eq!(com_codigo(&rodar(&c, &p), "FB013").len(), 1);
+    }
+
+    /// Perfil de chapas: DXF e DXF por chapa ligados, nesting de fresa de 6 mm.
+    fn perfil_de_chapas() -> Perfil {
+        let mut p = perfil_dxf();
+        p.identificacao.saidas.chapas = true;
+        p.plano.nesting = Some(crate::perfil::ConfigNesting {
+            diametro_da_fresa: Some(med(6.0)),
+            folga: Medida::ZERO,
+        });
+        p
+    }
+
+    fn furo_com_face(face: Face, x: f64, y: f64) -> Usinagem {
+        Usinagem::Furo {
+            face,
+            x: med(x),
+            y: med(y),
+            diametro: med(8.0),
+            profundidade: med(10.0),
+            passante: false,
+            escareado: false,
+            origem: OrigemUsinagem::Manual,
+        }
+    }
+
+    #[test]
+    fn fb019_verso_e_furo_de_borda_so_com_chapas_ligadas_um_por_peca() {
+        let c = cena_com(
+            false,
+            vec![
+                furo_com_face(Face::Principal, 200.0, 200.0),
+                furo_com_face(Face::Verso, 100.0, 100.0),
+                furo_de_borda(Face::C1, 300.0, 9.0, 12.0),
+            ],
+        );
+        // Sem o DXF por chapa, nenhum FB019.
+        let mut p = perfil_dxf();
+        p.plano.nesting = perfil_de_chapas().plano.nesting;
+        assert!(com_codigo(&rodar(&c, &p), "FB019").is_empty());
+        // Com ele: um aviso por peça, sem bloquear nada, dizendo quantas de cada e onde saem.
+        let p = perfil_de_chapas();
+        let r = rodar(&c, &p);
+        let fb019 = com_codigo(&r, "FB019");
+        assert_eq!(fb019.len(), 1, "{r:?}");
+        assert_eq!(fb019[0].nivel, Nivel::Aviso);
+        assert_eq!(fb019[0].bloqueia, Saidas::NENHUMA);
+        let m = &fb019[0].mensagem;
+        assert!(m.contains("1 usinagem(ns) no verso"), "{m}");
+        assert!(m.contains("1 furo(s) de borda"), "{m}");
+        assert!(m.contains("depois do corte"), "{m}");
+        let numero = fb019[0].numero_peca.clone().unwrap_or_default();
+        assert!(m.contains(&format!("dxf/{numero}_verso.dxf")), "{m}");
+        assert!(m.contains(&format!("dxf/{numero}.dxf")), "{m}");
+        // Sem o DXF por peça ligado, a mensagem diz que é para a bancada.
+        let mut sem_dxf = p.clone();
+        sem_dxf.identificacao.saidas.dxf = false;
+        let r = rodar(&c, &sem_dxf);
+        let m = &com_codigo(&r, "FB019")[0].mensagem;
+        assert!(m.contains("bancada"), "{m}");
+        assert!(!m.contains("dxf/"), "{m}");
+    }
+
+    #[test]
+    fn fb019_nao_dispara_sem_verso_nem_furo_de_borda() {
+        let c = cena_com(false, vec![furo_com_face(Face::Principal, 200.0, 200.0)]);
+        assert!(com_codigo(&rodar(&c, &perfil_de_chapas()), "FB019").is_empty());
     }
 
     #[test]
@@ -1707,6 +1913,21 @@ mod testes {
         assert_eq!(com_codigo(&rodar(&c, &sem_dxf), "FB014").len(), 1);
         sem_dxf.etiquetas.campos.croqui = false;
         assert!(com_codigo(&rodar(&c, &sem_dxf), "FB014").is_empty());
+    }
+
+    #[test]
+    fn fb014_so_com_as_chapas_ligadas_roda_e_bloqueia_as_chapas() {
+        // Sem DXF por peça e sem etiquetas, só o DXF por chapa liga o FB014: o furo fora do
+        // contorno tem de travar as chapas (sem `chapas` no gatilho ele passaria).
+        let c = cena_com(true, vec![Cena::furo(0.5, 100.0, 8.0, 10.0)]);
+        let mut p = perfil_dxf();
+        p.identificacao.saidas.dxf = false;
+        p.identificacao.saidas.etiquetas = false;
+        p.identificacao.saidas.chapas = true;
+        let r = rodar(&c, &p);
+        assert_eq!(com_codigo(&r, "FB014").len(), 1, "{r:?}");
+        // Só as saídas de usinagem: lista, orçamento e plano continuam livres.
+        assert_eq!(saidas_bloqueadas(&r), Saidas::SO_USINAGEM);
     }
 
     #[test]

@@ -539,8 +539,9 @@ impl<A: Armazenamento> DocumentoLocal<A> {
         if !self.protegido {
             if let Some(rotulo) = self.diario_alheio_sem_copia.take() {
                 // O diário alheio ainda está no lugar: guarda a cópia antes de recriar. Se
-                // não der, o passo fica na memória e o diário alheio não é tocado.
-                if let Err(erro) = self.guardar_diario(&rotulo) {
+                // não der, o passo fica na memória e o diário alheio não é tocado. Sem diário
+                // no lugar não há o que copiar: a pendência sai e o diário é recriado.
+                if let Err(erro) = self.guardar_diario_se_houver(&rotulo) {
                     self.diario_alheio_sem_copia = Some(rotulo);
                     return Err(erro);
                 }
@@ -601,7 +602,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
         let copia = self
             .diario_alheio_sem_copia
             .clone()
-            .map(|rotulo| self.guardar_diario(&rotulo));
+            .map(|rotulo| self.guardar_diario_se_houver(&rotulo));
         if let Some(Err(erro)) = copia {
             self.protegido = false;
             avisos.push(AvisoLocal::SemProtecao {
@@ -806,7 +807,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
             let _ = self.recriar_diario();
             return;
         }
-        match self.guardar_diario(ROTULO_DIARIO_ORFAO) {
+        match self.guardar_diario_se_houver(ROTULO_DIARIO_ORFAO) {
             Ok(_) => {
                 let _ = self.recriar_diario();
             }
@@ -859,15 +860,25 @@ impl<A: Armazenamento> DocumentoLocal<A> {
     /// `-3`... se já existe) e devolve esse nome. O diário original não é tocado aqui.
     fn guardar_diario(&mut self, rotulo: &str) -> Result<String, Erro> {
         let nome = self.nome_diario();
-        let bytes = self
+        self.guardar_diario_se_houver(rotulo)?
+            .ok_or_else(|| Erro::Armazenamento {
+                operacao: OperacaoArmazenamento::Ler,
+                nome,
+                mensagem: "o diário não existe".into(),
+            })
+    }
+
+    /// Como [`guardar_diario`](Self::guardar_diario), mas sem diário no lugar não é erro: devolve
+    /// `None`, porque não há o que copiar.
+    fn guardar_diario_se_houver(&mut self, rotulo: &str) -> Result<Option<String>, Erro> {
+        let nome = self.nome_diario();
+        let Some(bytes) = self
             .armazenamento
             .ler(&nome)
             .map_err(|e| io_erro(OperacaoArmazenamento::Ler, &nome, e))?
-            .ok_or_else(|| Erro::Armazenamento {
-                operacao: OperacaoArmazenamento::Ler,
-                nome: nome.clone(),
-                mensagem: "o diário não existe".into(),
-            })?;
+        else {
+            return Ok(None);
+        };
         let data = DataHora::de_system_time(self.relogio.agora()).para_nome_de_arquivo();
         let base = format!("{}{SUFIXO_RECUPERACAO}.{rotulo}.{data}", self.base);
         let existentes = self
@@ -887,7 +898,7 @@ impl<A: Armazenamento> DocumentoLocal<A> {
         self.armazenamento
             .gravar(&destino, &bytes)
             .map_err(|e| io_erro(OperacaoArmazenamento::Gravar, &destino, e))?;
-        Ok(destino)
+        Ok(Some(destino))
     }
 
     fn nome_axarq(&self) -> String {

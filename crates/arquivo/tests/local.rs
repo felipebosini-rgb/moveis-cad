@@ -983,6 +983,46 @@ fn importar_com_diario_orfao_sem_copia_nao_sobrescreve_ate_copiar() {
     assert_eq!(arm.ler(&copia).unwrap().unwrap(), orfao);
 }
 
+/// MEN-1: a primeira leitura do diário de um `novo` falha, sem diário nenhum no lugar. Sem saber
+/// se havia trabalho, a criação trata como se houvesse, mas não há diário para copiar: a
+/// pendência de copiar não pode durar (antes, todo registro falhava e o documento ficava sem
+/// diário).
+#[test]
+fn novo_com_leitura_do_diario_que_falha_nao_deixa_o_documento_sem_diario() {
+    let relogio = RelogioFalso::novo();
+    let mut arm = ArmazenamentoMemoria::default();
+    arm.falhar_em(OperacaoArmazenamento::Ler, DIARIO);
+    let mut novo = DocumentoLocal::novo(arm, BASE, &projeto_completo(), relogio_arc(&relogio))
+        .expect("o arquivo novo é criado");
+    // Sem diário para copiar, a pendência sai e o diário novo é recriado na própria criação.
+    assert!(novo.protegido(), "o diário novo já está protegido");
+
+    let mut p = projeto_completo();
+    for nome in ["um", "dois", "tres"] {
+        novo.registrar(&renomear(&mut p, nome))
+            .expect("o registro segue");
+    }
+    assert!(novo.protegido());
+    assert!(
+        novo.armazenamento().ler(DIARIO).unwrap().is_some(),
+        "o diário foi gravado"
+    );
+
+    let avisos = novo.salvar(&p).expect("salvar");
+    assert!(avisos.is_empty(), "{avisos:?}");
+    novo.registrar(&renomear(&mut p, "quatro"))
+        .expect("o registro segue");
+    assert!(novo.protegido());
+    let arm = novo.into_armazenamento();
+    assert!(
+        !arm.listar()
+            .unwrap()
+            .iter()
+            .any(|n| n.contains(".recuperacao.orfao.")),
+        "não havia diário para guardar de lado"
+    );
+}
+
 /// M3: diário que só tem o cabeçalho (sem passo nem linha estragada) não tem o que recuperar e
 /// é substituído direto, sem cópia.
 #[test]

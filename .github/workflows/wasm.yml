@@ -18,6 +18,13 @@ concurrency:
   group: wasm-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Economia de disco, como no ci.yml: sem estas três, o `target` dos testes de GPU enche o disco do runner e o job cai
+# depois de os testes passarem ("No space left on device").
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
 jobs:
   nucleos-em-wasm:
     runs-on: ubuntu-latest
@@ -35,7 +42,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: wasm-1.97-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          key: wasm-1.97-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
       - name: Confere os núcleos no alvo wasm32
         run: cargo check --locked --target wasm32-unknown-unknown -p modelo -p chapas -p importador -p vista3d -p editor -p cad2d -p arquivo -p catalogo -p fabricacao -p quantitativos -p ifc -p inspecao -p acervo -p web
       # O PWA do iPad compila o editor sem os leitores pesados (IFC, SKP): este passo confere que ainda compila.
@@ -66,6 +73,6 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: gpu-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          key: gpu-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
       - name: Testes de GPU (falta de adaptador é falha)
         run: AXIORDOS_EXIGIR_GPU=1 cargo test --locked -p vista3d -p editor

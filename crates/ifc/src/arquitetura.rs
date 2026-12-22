@@ -679,7 +679,6 @@ impl Construtor<'_> {
             // patamar, como no 3D; a rampa tem um sólido inclinado por lance e o patamar plano.
             let resolvida = modelo::resolver_escada(esc, n_saida.elevacao, n_chegada.elevacao);
             let colocacao_do_nivel = self.nivel(chave).colocacao;
-            let colocacao = self.colocacao(Some(colocacao_do_nivel), self.eixo_identidade);
             let meia_l = esc.largura / 2.0;
             let mut solidos = Vec::new();
             // Relativas ao nível de saída (o objeto está nele).
@@ -756,6 +755,12 @@ impl Construtor<'_> {
                 let perfil = self.perfil_poligono(&pontos);
                 solidos.push(self.extrusao(perfil, eixo, 150.0));
             }
+            // MEN-1: sem sólido nenhum (L com giro acima de 150 graus e poucos espelhos) não sai objeto:
+            // o IFC4 não aceita `Items` vazio.
+            if solidos.is_empty() {
+                continue;
+            }
+            let colocacao = self.colocacao(Some(colocacao_do_nivel), self.eixo_identidade);
             let corpo = self.corpo(&solidos);
             let id_base = *id.uuid().as_bytes();
             let reta = matches!(esc.caminho, modelo::CaminhoDaEscada::Reta { .. });

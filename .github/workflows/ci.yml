@@ -11,9 +11,11 @@ on:
 permissions:
   contents: read
 
+# Num PR, um envio novo cancela a rodada do envio anterior. Na main cada commit tem o próprio grupo
+# (`github.sha`), então uma mescla não cancela nem substitui a conferência da mescla anterior, que é a única que roda o Windows.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -29,11 +31,12 @@ jobs:
   verificar:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Com cache frio (Cargo.lock ou Cargo.toml mudou), o Linux já levou 57 min e o Windows 55.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        # Economia de minutos (Windows conta 2x): PR roda só Linux; push na main e execução manual rodam Linux + Windows.
+        # PR roda só Linux para responder mais cedo; o Windows roda na main e na execução manual.
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
@@ -152,7 +155,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Economia de minutos (Windows conta 2x): PR roda só Linux; push na main e execução manual rodam Linux + Windows.
+        # PR roda só Linux para responder mais cedo; o Windows roda na main e na execução manual.
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4

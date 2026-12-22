@@ -54,7 +54,7 @@ fn sessao_esconde_o_que_sera_demolido_ate_o_item_de_exibir_ser_ligado() {
         "desligada de novo, some"
     );
     assert!(
-        !sessao.pode_desfazer() || sessao.pode_desfazer(),
+        !sessao.pode_desfazer(),
         "não entra no desfazer por si"
     );
 }

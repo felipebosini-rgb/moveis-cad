@@ -1255,6 +1255,10 @@ struct EscadaEsperada {
     pisos: Vec<([f64; 2], f64)>,
     /// Contorno do patamar (vazio se a escada não tem) e a cota dele.
     patamar: Option<(Vec<[f64; 2]>, f64)>,
+    /// Pontos que o corte tem de pôr na horizontal, além dos pisos: (ponto da planta, cota, meia
+    /// largura no corte). Com meia largura 0 é um vértice (o perfil da rampa); com meia largura, é o
+    /// canto de um lance de frente, a `meia` de cada lado do centro dele.
+    no_corte: Vec<([f64; 2], f64, f64)>,
     /// Onde o corte corta a escada: o meio da linha e a direção.
     corte: ([f64; 2], [f64; 2]),
     /// Tipo de IFC (`PredefinedType`) que a escada tem de sair.
@@ -1340,6 +1344,7 @@ fn casos_de_escada() -> Vec<EscadaEsperada> {
         pisos: pisos_l_w.clone(),
         patamar: Some((patamar_l_w.clone(), 1440.0)),
         corte: ([0.0, 0.0], [1.0, 0.0]),
+        no_corte: Vec::new(),
         predefinido: "QUARTER_TURN_STAIR",
     };
 
@@ -1385,6 +1390,7 @@ fn casos_de_escada() -> Vec<EscadaEsperada> {
         pisos: pisos_p,
         patamar: Some((patamar_p, 1440.0)),
         corte: ([0.0, 0.0], [1.0, 0.0]),
+        no_corte: Vec::new(),
         predefinido: "QUARTER_TURN_STAIR",
     };
 
@@ -1430,6 +1436,7 @@ fn casos_de_escada() -> Vec<EscadaEsperada> {
             1440.0,
         )),
         corte: ([0.0, 0.0], [1.0, 0.0]),
+        no_corte: Vec::new(),
         predefinido: "QUARTER_TURN_STAIR",
     };
 
@@ -1468,6 +1475,7 @@ fn casos_de_escada() -> Vec<EscadaEsperada> {
             1440.0,
         )),
         corte: ([0.0, 0.0], [1.0, 0.0]),
+        no_corte: Vec::new(),
         predefinido: "HALF_TURN_STAIR",
     };
 
@@ -1496,6 +1504,14 @@ fn casos_de_escada() -> Vec<EscadaEsperada> {
             ],
             1440.0,
         )),
+        // Lance 1 de perfil: começo em (0, 0) a 0 e fim em (2500, 0) a 1440. Lance 2 de frente, com o
+        // centro em x = 3000 e meia largura de 500 (o lance é perpendicular ao corte).
+        no_corte: vec![
+            ([0.0, 0.0], 0.0, 0.0),
+            ([2500.0, 0.0], 1440.0, 0.0),
+            ([3000.0, 1750.0], 1440.0, 500.0),
+            ([3000.0, 1750.0], 2880.0, 500.0),
+        ],
         corte: ([0.0, 0.0], [1.0, 0.0]),
         predefinido: "QUARTER_TURN_RAMP",
     };
@@ -1518,6 +1534,7 @@ fn casos_de_escada() -> Vec<EscadaEsperada> {
             .collect(),
         patamar: None,
         corte: ([0.0, 0.0], [1.0, 0.0]),
+        no_corte: Vec::new(),
         predefinido: "STRAIGHT_RUN_STAIR",
     };
 
@@ -1541,6 +1558,7 @@ fn casos_de_escada() -> Vec<EscadaEsperada> {
         pisos: pisos_l_w.iter().map(|(q, z)| (t(*q), *z)).collect(),
         patamar: Some((patamar_l_w.iter().map(|q| t(*q)).collect(), 1440.0)),
         corte: (t([0.0, 0.0]), [g.to_radians().cos(), g.to_radians().sin()]),
+        no_corte: Vec::new(),
         predefinido: "QUARTER_TURN_STAIR",
     };
 
@@ -1693,6 +1711,74 @@ fn conferir_escada(caso: &EscadaEsperada, erros: &mut Vec<String>) {
     for z in niveis {
         if !cotas.iter().any(|c| (c - z).abs() <= TOL) {
             erros.push(format!("{nome}: o corte não tem a cota {z:.1}"));
+        }
+    }
+
+    // ---- Corte: a posição horizontal. Cada piso, a quina do patamar e os pontos `no_corte` têm de cair
+    // no x que a conta dá: a projeção sobre a linha de corte, contada do começo dela (IMP-4).
+    let (inicio_corte, _) = linha_de_corte(meio, dir);
+    let x_do_corte =
+        |q: [f64; 2]| (q[0] - inicio_corte.x) * dir[0] + (q[1] - inicio_corte.y) * dir[1];
+    let mut vertices_corte: Vec<(f64, f64)> = Vec::new();
+    let mut meios_corte: Vec<(f64, f64)> = Vec::new();
+    for e in vista_corte
+        .documento
+        .modelo
+        .iter()
+        .filter(|e| e.comuns.camada == camadas::ESCADA)
+    {
+        match &e.forma {
+            modelo::Forma2D::Polilinha(pl) => {
+                vertices_corte.extend(pl.vertices.iter().map(|v| (v.x, v.y)));
+            }
+            modelo::Forma2D::Linha(l) => {
+                vertices_corte.push((l.inicio.x, l.inicio.y));
+                vertices_corte.push((l.fim.x, l.fim.y));
+                meios_corte.push((
+                    (l.inicio.x + l.fim.x) / 2.0,
+                    (l.inicio.y + l.fim.y) / 2.0,
+                ));
+            }
+            _ => {}
+        }
+    }
+    let tem_no_corte = |x: f64, z: f64| {
+        let perto_de = |&(vx, vz): &(f64, f64)| (vx - x).abs() <= TOL && (vz - z).abs() <= TOL;
+        vertices_corte.iter().any(perto_de) || meios_corte.iter().any(perto_de)
+    };
+    for ([x, y], z) in &caso.pisos {
+        let xc = x_do_corte([*x, *y]);
+        if !tem_no_corte(xc, *z) {
+            erros.push(format!(
+                "{nome}: o corte não põe o piso em x {xc:.1} na cota {z:.1}"
+            ));
+        }
+    }
+    if let Some((contorno, z)) = &caso.patamar {
+        let xs: Vec<f64> = contorno.iter().map(|q| x_do_corte(*q)).collect();
+        let x0 = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let x1 = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        for x in [x0, x1] {
+            if !tem_no_corte(x, *z) {
+                erros.push(format!(
+                    "{nome}: o corte não põe a quina do patamar em x {x:.1} na cota {z:.1}"
+                ));
+            }
+        }
+    }
+    for (q, z, meia) in &caso.no_corte {
+        let xc = x_do_corte(*q);
+        let xs = if *meia > 0.0 {
+            vec![xc - meia, xc + meia]
+        } else {
+            vec![xc]
+        };
+        for x in xs {
+            if !tem_no_corte(x, *z) {
+                erros.push(format!(
+                    "{nome}: o corte não põe o ponto em x {x:.1} na cota {z:.1}"
+                ));
+            }
         }
     }
 

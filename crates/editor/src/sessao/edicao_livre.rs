@@ -492,20 +492,35 @@ impl Sessao {
             EixoMundo::Y => "Y",
             EixoMundo::Z => "Z",
         };
-        let passo = if let Some(t) = e.inferencia.trava {
-            format!("Eixo {} travado: a mesma seta solta.", eixo(t))
-        } else if self.ferramenta == Ferramenta::FitaMetrica && e.inferencia.ponto_inicial.is_none()
-        {
+        // Com uma medida em andamento, o rodapé diz a distância corrente e o próximo passo; com a trava, diz também
+        // que a seta solta.
+        let passo = if let Some(inicio) = e.inferencia.ponto_inicial {
+            let corrente = self
+                .captura_livre()
+                .map(|c| {
+                    format!(
+                        "Distância: {}. ",
+                        crate::medida::formatar_mm(distancia(inicio, c.ponto))
+                    )
+                })
+                .unwrap_or_default();
+            let proximo = if !e.caixa.vazia() {
+                "Digite a medida e Enter. Esc cancela."
+            } else {
+                "Clique no segundo ponto, ou digite a medida e Enter."
+            };
+            format!("{corrente}{proximo}")
+        } else if self.ferramenta == Ferramenta::FitaMetrica {
             "Clique no primeiro ponto da medida; depois digite a medida e Enter.".to_owned()
-        } else if e.inferencia.ponto_inicial.is_some() && !e.caixa.vazia() {
-            "Digite a medida e Enter. Esc cancela.".to_owned()
-        } else if e.inferencia.ponto_inicial.is_some() {
-            "Clique no segundo ponto, ou digite a medida e Enter.".to_owned()
         } else {
             format!(
                 "{}. Clique escolhe; Ctrl soma, Shift alterna, duplo clique leva a face. Esc sai.",
                 resumo_da_escolha(&e.escolhidos)
             )
+        };
+        let passo = match e.inferencia.trava {
+            Some(t) => format!("Eixo {} travado: a mesma seta solta. {passo}", eixo(t)),
+            None => passo,
         };
         if self.mensagem.is_empty() {
             passo
@@ -938,9 +953,9 @@ impl Sessao {
         self.edicao_livre.as_ref()?.inferencia.trava
     }
 
-    /// A medida em andamento no modo, da ponta inicial ao ponto capturado. Com uma trava de eixo, sai na cor do
-    /// eixo (vermelho X, verde Y, azul Z); sem trava, na cor da fita. `None` fora da fita, sem ponto inicial ou
-    /// sem captura.
+    /// A medida em andamento no modo, da ponta inicial ao ponto capturado. Na cor do eixo (vermelho X, verde Y, azul Z)
+    /// quando ela anda numa direção de eixo: travada, ou alinhada a um eixo do objeto. Senão, na cor da fita. `None`
+    /// fora da fita, sem ponto inicial ou sem captura.
     pub fn linha_da_medida_livre(&self) -> Option<vista3d::Linha3d> {
         let e = self.edicao_livre.as_ref()?;
         if self.ferramenta != Ferramenta::FitaMetrica {
@@ -948,11 +963,49 @@ impl Sessao {
         }
         let a = e.inferencia.ponto_inicial?;
         let b = e.captura.as_ref()?.ponto;
-        let cor = match e.inferencia.trava {
+        let cor = match self.eixo_da_medida_livre(a, b) {
             Some(eixo) => eixo.cor(),
             None => [20, 90, 220, 255],
         };
         Some(vista3d::Linha3d { a, b, cor })
+    }
+
+    /// O eixo do objeto em que a medida de `a` a `b` anda: a trava, ou a direção de um dos eixos do objeto quando `b`
+    /// está alinhado com `a` numa delas. `None` se não anda em eixo nenhum.
+    fn eixo_da_medida_livre(&self, a: V3, b: V3) -> Option<EixoMundo> {
+        let e = self.edicao_livre.as_ref()?;
+        if let Some(eixo) = e.inferencia.trava {
+            return Some(eixo);
+        }
+        let objeto = self.editando_livre()?;
+        let o = self.projeto.modelos_livres().obter(objeto)?;
+        let t = vista3d::cena::posicao_do_modelo_livre(&self.projeto, o);
+        let n = distancia(a, b);
+        if n < 1e-6 {
+            return None;
+        }
+        let u = escalar(subtrair(b, a), 1.0 / n);
+        EixoMundo::TODOS
+            .into_iter()
+            .find(|eixo| dot(u, inferencia::direcao_do_eixo(&t, *eixo)).abs() > 1.0 - 1e-9)
+    }
+
+    /// A linha pontilhada da referência até a medida em andamento, quando a captura é um alinhado (ela anda na reta
+    /// que passa pela referência). Vazia nos outros casos.
+    pub fn linha_de_referencia_livre(&self) -> Vec<vista3d::Linha3d> {
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return Vec::new();
+        };
+        let (Some(c), Some(r)) = (e.captura, e.inferencia.referencia) else {
+            return Vec::new();
+        };
+        if self.ferramenta != Ferramenta::FitaMetrica
+            || c.tipo != inferencia::TipoCaptura::Alinhado
+            || e.inferencia.ponto_inicial.is_none()
+        {
+            return Vec::new();
+        }
+        vista3d::linha_tracejada(r, c.ponto, [200, 80, 200, 255])
     }
 
     /// A caixa tracejada em volta do objeto em edição, nos eixos **dele** (girado, a caixa gira com ele). Os 8

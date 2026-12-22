@@ -2737,6 +2737,7 @@ impl Sessao {
         }
         linhas.extend(self.caixa_tracejada_da_edicao());
         linhas.extend(self.linha_da_medida_livre());
+        linhas.extend(self.linha_de_referencia_livre());
         if let Some(l) = self.fita.linha_provisoria() {
             linhas.push(l);
         }

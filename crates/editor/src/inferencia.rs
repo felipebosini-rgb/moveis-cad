@@ -452,9 +452,15 @@ pub(crate) fn candidatos(
     // meio, aresta, outro objeto e face de verdade projetam nela; o resto cai no eixo sob o cursor (reserva).
     let na_reta = eixo_travado.is_some() && estado.ponto_inicial.is_some();
 
-    // 4. Alinhado à referência: a reta da referência na direção de um eixo do objeto.
+    // 4. Alinhado à referência: a reta da referência na direção de um eixo do objeto. A referência que é o próprio
+    // ponto inicial não conta: as retas dela são as do eixo, que o passo 3 já dá como "No eixo".
+    let referencia_propria = match (estado.referencia, estado.ponto_inicial) {
+        (Some(r), Some(p0)) => distancia(r, p0) < 1e-6,
+        _ => false,
+    };
     if inferir
         && !na_reta
+        && !referencia_propria
         && let Some(r) = estado.referencia
     {
         for eixo in [EixoMundo::X, EixoMundo::Y, EixoMundo::Z] {

@@ -1174,3 +1174,88 @@ fn fechar_a_medida_solta_a_trava() {
     assert_eq!(s.guias().len(), 1, "a medida fechou");
     assert!(s.trava_livre().is_none(), "fechar a medida solta a trava");
 }
+
+#[test]
+fn a_direcao_de_um_eixo_a_partir_de_uma_ponta_e_eixo_e_nao_alinhado() {
+    use editor::fita::EixoMundo;
+    // B3: a ponta do canto é a referência e o ponto inicial ao mesmo tempo. O prolongamento do eixo X a partir dela é
+    // "No eixo X", não "alinhado", e a linha sai na cor do eixo mesmo sem trava.
+    let (mut s, id) = sessao_com_caixa();
+    let (p, viz) = medida_no_canto(&mut s, id);
+    let fora = [
+        p[0] + (p[0] - viz[0][0]) * 0.5,
+        p[1] + (p[1] - viz[0][1]) * 0.5,
+        p[2] + (p[2] - viz[0][2]) * 0.5,
+    ];
+    let q = pixel(&mut s, fora);
+    s.fita_mover(q.0, q.1);
+    let c = *s.captura_livre().expect("captura");
+    assert_eq!(
+        c.tipo,
+        TipoCaptura::Eixo(EixoMundo::X),
+        "o eixo X, não o alinhado"
+    );
+    let linha = s.linha_da_medida_livre().expect("a linha da medida");
+    assert_eq!(
+        linha.cor,
+        EixoMundo::X.cor(),
+        "alinhada ao eixo X, a linha sai vermelha sem trava"
+    );
+}
+
+#[test]
+fn o_alinhado_a_referencia_sai_tracejado_ate_ela() {
+    // B3: a captura alinhada à referência (sem trava) traz uma linha pontilhada da referência até o cursor.
+    let (mut s, id) = sessao_com_caixa();
+    let (_, viz) = medida_no_canto(&mut s, id);
+    let q_ref = pixel(&mut s, viz[2]);
+    s.fita_mover(q_ref.0, q_ref.1);
+    // Do canto (o ponto inicial), o cursor vai ao alinhado: no eixo X que passa pela referência de baixo.
+    let alem = [viz[2][0] + 300.0, viz[2][1], viz[2][2]];
+    let q = pixel(&mut s, alem);
+    s.fita_mover(q.0, q.1);
+    let c = *s.captura_livre().expect("captura");
+    assert_eq!(
+        c.tipo,
+        TipoCaptura::Alinhado,
+        "alinhado à referência de baixo"
+    );
+    let tracos = s.linha_de_referencia_livre();
+    assert!(!tracos.is_empty(), "uma linha pontilhada até a referência");
+    assert!(
+        tracos
+            .iter()
+            .any(|l| (l.a[0] - viz[2][0]).abs() < 1e-6 && (l.a[2] - viz[2][2]).abs() < 1e-6),
+        "a pontilhada começa na referência"
+    );
+    // Os traços da referência entram nas anotações (a caixa tracejada do objeto também tem traços: a comparação é
+    // pelo traço inteiro, cor e pontas).
+    let anotadas = s.anotacoes();
+    for t in &tracos {
+        assert!(
+            anotadas
+                .iter()
+                .any(|l| l.a == t.a && l.b == t.b && l.cor == t.cor),
+            "o traço {:?} -> {:?} está nas anotações",
+            t.a,
+            t.b
+        );
+    }
+}
+
+#[test]
+fn o_rodape_mostra_a_distancia_corrente_e_a_trava() {
+    use editor::fita::EixoMundo;
+    let (mut s, id) = sessao_com_caixa();
+    let (_, viz) = medida_no_canto(&mut s, id);
+    // O cursor sobre o vizinho de 600 mm (a aresta do canto).
+    let q = pixel(&mut s, viz[0]);
+    s.fita_mover(q.0, q.1);
+    assert!(s.status().contains("Distância: 600 mm"), "{}", s.status());
+    s.alternar_trava_na_edicao(EixoMundo::Z);
+    assert!(
+        s.status().contains("Eixo Z travado") && s.status().contains("Distância:"),
+        "a trava aparece junto do próximo passo: {}",
+        s.status()
+    );
+}

@@ -69,7 +69,7 @@ pub use modelo::Projecao;
 pub use montagem::{Destaque3d, Linha3d};
 pub use quarentena::{
     COR_CAIXA_QUARENTENA, CaixaDeQuarentena, LADO_CAIXA_PADRAO_MM, acertar_caixa_de_quarentena,
-    caixas_de_quarentena, linhas_da_caixa_tracejada, linhas_de_quarentena,
+    caixas_de_quarentena, linha_tracejada, linhas_da_caixa_tracejada, linhas_de_quarentena,
 };
 pub use realista::{
     Ceu, MemoriaRealista, OpcoesRealista, OpcoesSol, OrigemDoSol, QualidadeRealista,

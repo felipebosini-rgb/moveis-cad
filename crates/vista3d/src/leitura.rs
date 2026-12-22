@@ -1,5 +1,14 @@
 //! Leitura de uma região de uma textura para a CPU (bloqueia a thread que chama até terminar, mas
-//! sem segurar a trava do dispositivo: ver o laço de espera).
+//! sem segurar a trava do dispositivo: ver o laço de espera). A espera tem prazo: uma GPU que não responde
+//! vira erro, e a thread que pediu a leitura segue.
+
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+/// Quanto a leitura espera a GPU antes de desistir. A espera inclui o desenho que está na fila (uma exportação
+/// grande em placa fraca leva muitos segundos), por isso o prazo é folgado: passando disso, a GPU não
+/// respondeu.
+const PRAZO_DA_LEITURA: Duration = Duration::from_secs(120);
 
 /// Copia a região `(x, y, largura × altura)` de `textura` (nível 0, camada 0) para a CPU e devolve
 /// as linhas seguidas, sem o preenchimento de alinhamento da cópia. `bytes_por_pixel` é o do
@@ -103,21 +112,44 @@ pub(crate) fn ler_buffer(
 }
 
 /// Espera o mapeamento de `buffer` (já pedido com `map_async`, cujo resultado chega em `rx`) sem
-/// segurar a trava do dispositivo.
+/// segurar a trava do dispositivo. Erro se o `poll` falhar, se o mapeamento falhar, ou se passar do prazo.
 fn esperar_o_mapeamento(
     device: &wgpu::Device,
-    rx: &std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    rx: &Receiver<Result<(), wgpu::BufferAsyncError>>,
 ) -> Result<(), String> {
+    esperar_com_prazo(
+        || {
+            device
+                .poll(wgpu::PollType::Poll)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+        rx,
+        PRAZO_DA_LEITURA,
+    )
+}
+
+/// Gira `girar` (o `poll` da GPU) até `rx` trazer o resultado. Erro se o giro falhar, se o resultado for de
+/// erro, se o canal fechar sem resultado, ou se passar de `prazo`.
+fn esperar_com_prazo<E: std::fmt::Display>(
+    mut girar: impl FnMut() -> Result<(), String>,
+    rx: &Receiver<Result<(), E>>,
+    prazo: Duration,
+) -> Result<(), String> {
+    let inicio = Instant::now();
     let mut voltas = 0u32;
     loop {
-        let _ = device.poll(wgpu::PollType::Poll);
+        girar()?;
         match rx.try_recv() {
-            Ok(Ok(())) => break,
+            Ok(Ok(())) => return Ok(()),
             Ok(Err(e)) => return Err(e.to_string()),
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
                 return Err("a leitura da GPU não terminou".to_string());
             }
+        }
+        if inicio.elapsed() >= prazo {
+            return Err("a GPU não respondeu à leitura a tempo".to_string());
         }
         // Uma leitura curta (a seleção por clique) termina em microssegundos: cede a vez; uma
         // longa dorme 1 ms entre as consultas.
@@ -125,8 +157,68 @@ fn esperar_o_mapeamento(
         if voltas < 64 {
             std::thread::yield_now();
         } else {
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn com_o_resultado_pronto_a_espera_termina_sem_erro() {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        tx.send(Ok(())).unwrap();
+        assert_eq!(
+            esperar_com_prazo(|| Ok(()), &rx, Duration::from_secs(1)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn mapeamento_que_falha_devolve_o_erro() {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        tx.send(Err("mapeamento recusado".to_string())).unwrap();
+        assert_eq!(
+            esperar_com_prazo(|| Ok(()), &rx, Duration::from_secs(1)),
+            Err("mapeamento recusado".to_string())
+        );
+    }
+
+    #[test]
+    fn resultado_que_nunca_chega_sai_no_prazo_com_erro() {
+        let (_tx, rx) = mpsc::channel::<Result<(), String>>();
+        let inicio = Instant::now();
+        let resultado = esperar_com_prazo(|| Ok(()), &rx, Duration::from_millis(50));
+        assert!(resultado.is_err(), "sem resultado, a espera acaba com erro");
+        assert!(
+            inicio.elapsed() < Duration::from_secs(5),
+            "a espera não passa do prazo"
+        );
+    }
+
+    #[test]
+    fn poll_que_falha_sai_na_hora_com_o_erro() {
+        let (_tx, rx) = mpsc::channel::<Result<(), String>>();
+        let mut voltas = 0;
+        let resultado = esperar_com_prazo(
+            || {
+                voltas += 1;
+                Err("a GPU recusou o poll".to_string())
+            },
+            &rx,
+            Duration::from_secs(10),
+        );
+        assert_eq!(resultado, Err("a GPU recusou o poll".to_string()));
+        assert_eq!(voltas, 1, "não gira de novo depois da falha");
+    }
+
+    #[test]
+    fn canal_fechado_sem_resultado_sai_com_erro() {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        drop(tx);
+        assert!(esperar_com_prazo(|| Ok(()), &rx, Duration::from_secs(10)).is_err());
+    }
 }

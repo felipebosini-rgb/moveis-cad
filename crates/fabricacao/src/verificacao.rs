@@ -30,6 +30,16 @@
 //! | PF001 | Perfil inválido (`Perfil::validar`): a trajetória não monta; a mensagem diz o campo | Erro (só a trajetória) |
 //! | PF002 | Cadastro ou plano que a trajetória não tem: sem `maquina.corte`, sem arranjo livre (`plano.nesting`, a serra não tem espaço de fresa), ou plano de corte que não sai | Erro (só a trajetória) |
 //! | IN001 | Erro interno: a conferência final da trajetória achou um movimento abaixo de `-(espessura + passar)` ou um rápido abaixo da altura segura. É defeito do programa, não do cadastro; a trajetória não sai | Erro (só a trajetória) |
+//! | PF003 | Falta `maquina.gcode`: não se sabe como a máquina lê o programa | Erro (só o G-code) |
+//! | PF004 | Máquina sem troca automática e chapa com mais de uma ferramenta: ainda não sai um arquivo por ferramenta | Erro (só o G-code) |
+//! | IN002 | Erro interno do gerador de G-code. É defeito do programa, não do cadastro | Erro (só o G-code) |
+//! | IN003 | O conferidor releu o programa pronto e ele não faz a trajetória: modelo de linha errado em `maquina.gcode`, ou defeito do programa | Erro (só o G-code) |
+//! | GC001 | O que o conferidor não sabe julgar no programa (um M que ele não conhece, um modo que o programa não diz), uma vez por texto diferente, com as chapas | Aviso |
+//! | GC002 | Saiu G-code: o programa não foi validado em máquina. Um por exportação | Aviso |
+//!
+//! Os do G-code vêm de [`crate::saida_gcode`]; o `FB023` também sai dali quando um movimento, já nas
+//! coordenadas da máquina, passa do curso. Qualquer erro dele segura os programas de todas as chapas, e
+//! nenhuma outra saída.
 //!
 //! `PF001` e `PF002` (e `FB020` a `FB023`, `IN001`) bloqueiam só a trajetória, nunca as saídas de arquivo.
 //! A conferência final da trajetória (nenhum movimento abaixo de espessura mais passar, nenhum rápido

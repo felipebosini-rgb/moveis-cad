@@ -1,0 +1,296 @@
+//! O G-code do projeto: um programa por chapa, conferido antes de sair.
+//!
+//! Junta as três partes: a trajetória neutra ([`crate::trajetoria`]), o texto no dialeto da máquina
+//! ([`crate::gcode`]) e o conferidor independente ([`crate::conferidor`]), que relê o texto pronto e
+//! prova que ele faz a trajetória. Nenhum programa sai sem passar pelos três.
+//!
+//! Uma chapa com erro segura todas: um lote incompleto pareceria completo a quem está na máquina.
+//!
+//! Só devolve os arquivos em memória. Quem os grava, e a tela, são de outro PR.
+
+use std::collections::BTreeMap;
+
+use modelo::Projeto;
+
+use crate::conferidor::{Conferido, Divergencia, ParaConferir, conferir};
+use crate::gcode::{ErroGcode, Programa, escrever_programa};
+use crate::maquina::{ConfigGcode, ConfigMaquina};
+use crate::perfil::Perfil;
+use crate::trajetoria::{Operacao, trajetorias_do_projeto};
+use crate::verificacao::{Verificacao, achado_da_trajetoria, aviso_da_trajetoria};
+
+/// Quantas divergências do conferidor vão na mensagem do `IN003`.
+const DIVERGENCIAS_NA_MENSAGEM: usize = 3;
+
+/// Os programas de um projeto e o que foi achado no caminho.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SaidaGcode {
+    /// `cnc/chapa-01-NAO-VALIDADO.nc` -> bytes ASCII. Vazio com qualquer erro.
+    pub arquivos: BTreeMap<String, Vec<u8>>,
+    /// As da trajetória, na ordem dela, e depois as do G-code, por chapa: `PF003`, `PF004`, `FB023`,
+    /// `IN002`, `IN003`, `GC001` e `GC002` (ver o módulo de [`verificacao`](crate::verificacao)). Os
+    /// erros do G-code não bloqueiam as outras saídas.
+    pub verificacoes: Vec<Verificacao>,
+}
+
+/// Monta o programa de cada chapa do projeto, com a trajetória, o cadastro e o dialeto do perfil.
+///
+/// Com qualquer erro, em qualquer chapa, `arquivos` vem vazio e as verificações dizem por quê.
+pub fn gcode_do_projeto(projeto: &Projeto, perfil: &Perfil) -> SaidaGcode {
+    let trajetorias = trajetorias_do_projeto(projeto, perfil);
+    let mut verificacoes = trajetorias.verificacoes;
+    let sem_arquivos = |verificacoes| SaidaGcode {
+        arquivos: BTreeMap::new(),
+        verificacoes,
+    };
+    let (Some(plano), Some(maquina)) = (trajetorias.plano, perfil.maquina.as_ref()) else {
+        return sem_arquivos(verificacoes);
+    };
+    if trajetorias.chapas.is_empty() {
+        return sem_arquivos(verificacoes);
+    }
+    let Some(config) = maquina.gcode.as_ref() else {
+        verificacoes.push(achado_da_trajetoria(
+            "PF003",
+            "falta `maquina.gcode` no cadastro da máquina: sem ele não se sabe como a máquina lê o programa".to_owned(),
+        ));
+        return sem_arquivos(verificacoes);
+    };
+
+    let total = plano.chapas.len();
+    let mut arquivos = BTreeMap::new();
+    let mut com_erro = false;
+    // Os avisos do conferidor, na ordem em que aparecem, e as chapas de cada um.
+    let mut avisos: Vec<(String, Vec<usize>)> = Vec::new();
+    for trajetoria in &trajetorias.chapas {
+        let numero = trajetoria.chapa + 1;
+        let Some(chapa) = plano.chapas.get(trajetoria.chapa) else {
+            com_erro = true;
+            verificacoes.push(interno(numero, "a chapa não está no plano de corte"));
+            continue;
+        };
+        let ferramentas = ferramentas_da_chapa(&trajetoria.operacoes);
+        if !maquina.troca_automatica && ferramentas.len() > 1 {
+            com_erro = true;
+            let lista: Vec<String> = ferramentas.iter().map(|t| format!("T{t}")).collect();
+            verificacoes.push(achado_da_trajetoria(
+                "PF004",
+                format!(
+                    "chapa {numero}: usa {} ferramentas ({}) e a máquina não tem troca automática; ainda não sai um arquivo por ferramenta",
+                    ferramentas.len(),
+                    lista.join(", ")
+                ),
+            ));
+            continue;
+        }
+        let programa = Programa {
+            operacoes: &trajetoria.operacoes,
+            maquina,
+            config,
+            comprimento: i64::from(chapa.comprimento.um()),
+            largura: i64::from(chapa.largura.um()),
+            espessura: i64::from(chapa.espessura.um()),
+            obra: &projeto.meta().nome,
+            material: &chapa.nome_material,
+            numero,
+            total,
+        };
+        match escrever_e_conferir(&programa) {
+            Ok((texto, conferido)) => {
+                for aviso in conferido.avisos {
+                    match avisos.iter_mut().find(|(texto, _)| *texto == aviso) {
+                        Some((_, chapas)) => chapas.push(numero),
+                        None => avisos.push((aviso, vec![numero])),
+                    }
+                }
+                arquivos.insert(nome_do_arquivo(numero, config), texto.into_bytes());
+            }
+            Err(falha) => {
+                com_erro = true;
+                verificacoes.push(achado_da_falha(numero, &falha));
+            }
+        }
+    }
+    for (aviso, chapas) in avisos {
+        verificacoes.push(aviso_da_trajetoria(
+            "GC001",
+            format!("{}: {aviso}", lista_de_chapas(&chapas)),
+        ));
+    }
+    if com_erro {
+        return sem_arquivos(verificacoes);
+    }
+    verificacoes.push(aviso_da_trajetoria(
+        "GC002",
+        "o G-code não foi validado em nenhuma máquina: rode primeiro no ar, com o Z erguido, e depois em material de sacrifício, com a mão na parada de emergência".to_owned(),
+    ));
+    SaidaGcode {
+        arquivos,
+        verificacoes,
+    }
+}
+
+/// Por que o programa de uma chapa não sai.
+pub(crate) enum Falha {
+    /// O gerador não escreveu.
+    Gerador(ErroGcode),
+    /// O conferidor recusou o texto, que vem junto para se mostrar a linha.
+    Conferidor {
+        texto: String,
+        divergencias: Vec<Divergencia>,
+    },
+}
+
+/// Escreve o programa e o relê com o conferidor. É o único caminho para um texto sair.
+pub(crate) fn escrever_e_conferir(p: &Programa<'_>) -> Result<(String, Conferido), Falha> {
+    let texto = escrever_programa(p).map_err(Falha::Gerador)?;
+    if !texto.is_ascii() {
+        return Err(Falha::Gerador(ErroGcode::Interno(
+            "o texto tem caractere que não é ASCII".to_owned(),
+        )));
+    }
+    let resultado = conferir(&ParaConferir {
+        texto: &texto,
+        operacoes: p.operacoes,
+        mesa: &p.maquina.mesa,
+        ferramentas: &p.maquina.ferramentas,
+        comprimento: p.comprimento,
+        largura: p.largura,
+        espessura: p.espessura,
+        passar: passar_da_chapa(p.maquina),
+        casas: p.config.casas_decimais,
+        troca_so_com_t: p.config.troca_so_com_t,
+    });
+    match resultado {
+        Ok(conferido) => Ok((texto, conferido)),
+        Err(divergencias) => Err(Falha::Conferidor {
+            texto,
+            divergencias,
+        }),
+    }
+}
+
+/// Quanto o corte pode passar do fundo da chapa, em micrômetros. Sem `corte`, nada.
+fn passar_da_chapa(maquina: &ConfigMaquina) -> i64 {
+    maquina
+        .corte
+        .as_ref()
+        .map_or(0, |c| i64::from(c.passar_da_chapa.um()))
+}
+
+fn achado_da_falha(numero: usize, falha: &Falha) -> Verificacao {
+    match falha {
+        Falha::Gerador(erro @ ErroGcode::ForaDoCurso { .. }) => {
+            achado_da_trajetoria("FB023", format!("chapa {numero}: {erro}"))
+        }
+        Falha::Gerador(ErroGcode::Interno(motivo)) => interno(numero, motivo),
+        Falha::Conferidor { divergencias, .. } => {
+            let mut motivos: Vec<&str> = divergencias
+                .iter()
+                .take(DIVERGENCIAS_NA_MENSAGEM)
+                .map(|d| d.mensagem.as_str())
+                .collect();
+            let resto = divergencias.len().saturating_sub(motivos.len());
+            let resto = format!("e mais {resto}");
+            if divergencias.len() > motivos.len() {
+                motivos.push(&resto);
+            }
+            achado_da_trajetoria(
+                "IN003",
+                format!(
+                    "chapa {numero}: o programa pronto não faz a trajetória, e nenhum arquivo sai. {}. Confira os modelos de linha em `maquina.gcode`; se estão certos, é defeito do programa",
+                    motivos.join("; ")
+                ),
+            )
+        }
+    }
+}
+
+fn interno(numero: usize, motivo: &str) -> Verificacao {
+    achado_da_trajetoria(
+        "IN002",
+        format!(
+            "erro interno no G-code da chapa {numero}: {motivo}. O programa não sai; é defeito do programa, não do cadastro"
+        ),
+    )
+}
+
+/// `cnc/chapa-01-NAO-VALIDADO.nc`: o nome diz que o programa não foi validado, porque o arquivo chega
+/// à máquina sem os avisos da tela.
+fn nome_do_arquivo(numero: usize, config: &ConfigGcode) -> String {
+    format!("cnc/chapa-{numero:02}-NAO-VALIDADO.{}", config.extensao)
+}
+
+/// As ferramentas da chapa, na ordem de uso, sem repetir.
+fn ferramentas_da_chapa(operacoes: &[Operacao]) -> Vec<u32> {
+    let mut usadas = Vec::new();
+    for op in operacoes {
+        if !usadas.contains(&op.ferramenta) {
+            usadas.push(op.ferramenta);
+        }
+    }
+    usadas
+}
+
+/// `chapa 1`, ou `chapas 1, 2, 5`.
+fn lista_de_chapas(chapas: &[usize]) -> String {
+    let numeros: Vec<String> = chapas.iter().map(usize::to_string).collect();
+    let palavra = if chapas.len() == 1 { "chapa" } else { "chapas" };
+    format!("{palavra} {}", numeros.join(", "))
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::verificacao::{Nivel, Saidas};
+
+    #[test]
+    fn cada_falha_tem_o_seu_codigo_e_nenhuma_bloqueia_outra_saida() {
+        let divergencias = |n: usize| Falha::Conferidor {
+            texto: String::new(),
+            divergencias: (1..=n)
+                .map(|linha| Divergencia {
+                    linha,
+                    mensagem: format!("linha {linha}: errada"),
+                })
+                .collect(),
+        };
+        let casos = [
+            (
+                Falha::Gerador(ErroGcode::ForaDoCurso {
+                    peca: "A-01-01".to_owned(),
+                    eixo: 'X',
+                    valor: -500,
+                }),
+                "FB023",
+                "chapa 7: peça A-01-01: o eixo X vai a -0.5 mm",
+            ),
+            (
+                Falha::Gerador(ErroGcode::Interno("ferramenta sumiu".to_owned())),
+                "IN002",
+                "chapa 7: ferramenta sumiu",
+            ),
+            (divergencias(1), "IN003", "linha 1: errada. Confira"),
+            (divergencias(3), "IN003", "linha 3: errada. Confira"),
+            (
+                divergencias(5),
+                "IN003",
+                "linha 1: errada; linha 2: errada; linha 3: errada; e mais 2. Confira",
+            ),
+        ];
+        for (falha, codigo, trecho) in casos {
+            let v = achado_da_falha(7, &falha);
+            assert_eq!(v.codigo, codigo);
+            assert_eq!(v.nivel, Nivel::Erro);
+            assert_eq!(v.bloqueia, Saidas::NENHUMA);
+            assert!(v.mensagem.contains("chapa 7"), "{}", v.mensagem);
+            assert!(v.mensagem.contains(trecho), "{}", v.mensagem);
+        }
+    }
+
+    #[test]
+    fn lista_de_chapas_no_singular_e_no_plural() {
+        assert_eq!(lista_de_chapas(&[4]), "chapa 4");
+        assert_eq!(lista_de_chapas(&[1, 2, 5]), "chapas 1, 2, 5");
+    }
+}

@@ -1393,3 +1393,33 @@ fn percento_no_fim_fecha_o_arquivo_depois_do_m30() {
     let texto = gerar(&programa_de_referencia(), &padrao(), &config);
     assert!(texto.ends_with("M30\r\n%\r\n"), "{texto}");
 }
+
+/// Círculo de décimos de milímetro com 2 casas: segmento menor que o passo do texto viraria ponto
+/// repetido ou volta sobre o corte. Raio 0,036 mm, meia volta: três retas, de 60 em 60 graus.
+#[test]
+fn arco_minusculo_em_segmentos_nao_repete_ponto_nem_volta() {
+    let mut config = so_retas();
+    config.casas_decimais = 2;
+    let operacoes = [op(
+        TipoDeOperacao::Furo,
+        1,
+        "A-01-01",
+        vec![
+            rapido(100_036, 100_000, 10_000),
+            corte(100_036, 100_000, 0, 3_000),
+            arco(99_964, 100_000, -900, 100_000, 100_000, false, 3_000),
+        ],
+    )];
+    let texto = gerar(&operacoes, &padrao(), &config);
+    let cortes: Vec<&str> = texto.lines().filter(|l| l.starts_with("G1 ")).collect();
+    // O Z é o do ponto arredondado: (0,02; 0,03) está a 56,3 graus, 31,3 % da descida de 0,9 mm.
+    assert_eq!(
+        cortes,
+        [
+            "G1 X100.04 Y100.00 Z0.00 F3000",
+            "G1 X100.02 Y100.03 Z-0.28 F3000",
+            "G1 X99.98 Y100.03 Z-0.62 F3000",
+            "G1 X99.96 Y100.00 Z-0.90 F3000",
+        ]
+    );
+}

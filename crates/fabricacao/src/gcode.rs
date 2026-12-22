@@ -30,6 +30,10 @@ const CORDA_DE_RETA: i64 = 50;
 const CORDA_DE_ARREDONDAMENTO: i64 = 4;
 /// Flecha máxima de cada segmento do modo `SoRetas`, em µm.
 const FLECHA_MAXIMA: f64 = 10.0;
+/// Menor segmento do modo `SoRetas`, em passos do texto (50 µm com 2 casas, 5 com 3). Num círculo de
+/// décimos de milímetro, segmento menor que isso some no arredondamento: a ferramenta ficaria parada ou
+/// voltaria sobre o corte.
+const PASSOS_POR_SEGMENTO: f64 = 5.0;
 /// Quanto o extremo de um arco pode passar do curso, em µm. As pontas e o centro já vêm arredondados
 /// ao micrômetro, então o extremo calculado de um arco que encosta no limite erra até cerca de 1 µm.
 const FOLGA_DO_EXTREMO: f64 = 2.0;
@@ -584,7 +588,7 @@ impl<'p, 'a> Gerador<'p, 'a> {
                 self.emitir(modelo, &valores)?;
             }
             ModoDosArcos::SoRetas => {
-                for (px, py, pz) in pontos_em_retas(&arco) {
+                for (px, py, pz) in pontos_em_retas(&arco, passo) {
                     self.conferir_curso(peca, px, py)?;
                     self.linha_corte(px, py, pz, avanco)?;
                 }
@@ -597,8 +601,10 @@ impl<'p, 'a> Gerador<'p, 'a> {
 }
 
 /// Os pontos (X, Y, Z) em micrômetros da máquina que dividem o arco em retas. Cada corda tem flecha
-/// de até [`FLECHA_MAXIMA`]; o Z vai linear no ângulo; o último ponto é o final exato.
-fn pontos_em_retas(arco: &ArcoNaMaquina) -> Vec<(i64, i64, i64)> {
+/// de até [`FLECHA_MAXIMA`] (até 13 µm nos raios menores que 0,13 mm com 2 casas, ver
+/// [`PASSOS_POR_SEGMENTO`]) e sai já arredondada ao `passo`. O Z vai linear no ângulo do ponto
+/// arredondado, que é onde a ferramenta está de verdade; o último ponto é o final exato.
+fn pontos_em_retas(arco: &ArcoNaMaquina, passo: i64) -> Vec<(i64, i64, i64)> {
     // Ângulo máximo por segmento: o da flecha máxima, e no máximo um oitavo de volta. Para raio que
     // não cabe na flecha, vale o oitavo de volta.
     let angulo_maximo = if arco.raio <= FLECHA_MAXIMA {
@@ -606,6 +612,7 @@ fn pontos_em_retas(arco: &ArcoNaMaquina) -> Vec<(i64, i64, i64)> {
     } else {
         (2.0 * (1.0 - FLECHA_MAXIMA / arco.raio).acos()).min(PI / 8.0)
     };
+    let angulo_maximo = angulo_maximo.max(PASSOS_POR_SEGMENTO * passo as f64 / arco.raio);
     let n = (arco.varrido / angulo_maximo).ceil().max(1.0) as u64;
     let sentido = if arco.horario { -1.0 } else { 1.0 };
     (1..=n)
@@ -613,12 +620,15 @@ fn pontos_em_retas(arco: &ArcoNaMaquina) -> Vec<(i64, i64, i64)> {
             if k == n {
                 return arco.fim;
             }
-            let fracao = k as f64 / n as f64;
-            let angulo = arco.a0 + sentido * arco.varrido * fracao;
-            let x = arco.cx as f64 + arco.raio * angulo.cos();
-            let y = arco.cy as f64 + arco.raio * angulo.sin();
+            let angulo = arco.a0 + sentido * arco.varrido * k as f64 / n as f64;
+            let no_passo = |v: f64| arredondar(v.round() as i64, passo) * passo;
+            let x = no_passo(arco.cx as f64 + arco.raio * angulo.cos());
+            let y = no_passo(arco.cy as f64 + arco.raio * angulo.sin());
+            let de_verdade = ((y - arco.cy) as f64).atan2((x - arco.cx) as f64);
+            let andado = (sentido * (de_verdade - arco.a0)).rem_euclid(TAU);
+            let fracao = (andado / arco.varrido).clamp(0.0, 1.0);
             let z = arco.z0 + ((arco.fim.2 - arco.z0) as f64 * fracao).round() as i64;
-            (x.round() as i64, y.round() as i64, z)
+            (x, y, z)
         })
         .collect()
 }
@@ -920,7 +930,7 @@ mod testes {
             z0: 0,
             fim: (0, 50_000, 0),
         };
-        let pontos = pontos_em_retas(&arco);
+        let pontos = pontos_em_retas(&arco, 1);
         assert_eq!(pontos.len(), 40);
         assert_eq!(pontos.last(), Some(&(0, 50_000, 0)));
         // Flecha medida: raio menos a distância do centro ao meio de cada corda.
@@ -945,7 +955,7 @@ mod testes {
             z0: 10_000,
             fim: (0, 50_000, -10_000),
         };
-        let pontos = pontos_em_retas(&arco);
+        let pontos = pontos_em_retas(&arco, 1);
         assert_eq!(pontos.len(), 40);
         // k = 10 de 40: um quarto do arco, Z = 10000 − 20000 · 10/40.
         assert_eq!(pontos[9].2, 5_000);

@@ -603,8 +603,21 @@ fn contorno_da_peca(
     let (de_borda, internos): (Vec<_>, Vec<_>) = recortes_da_peca(c)
         .into_iter()
         .partition(|r| recorte::toca_a_borda(r, &retangulo));
+    // Entalhe de borda: a fresa tem de alcançar o fundo dele. Um gargalo mais estreito que a fresa
+    // (ou um entalhe que a fresa não cabe) não sai, e a conta é a mesma da varredura.
+    for entalhe in &de_borda {
+        let estendido = varredura::estender_nas_bordas(entalhe, &retangulo, raio).ok_or_else(|| {
+            geometria("um entalhe de borda não estende na borda como uma peça só".to_owned())
+        })?;
+        varredura::conferir_abertura(&contorno::poligono(&estendido), raio).map_err(geometria)?;
+    }
     let linha = recorte::contorno_menos_recortes(&retangulo, &de_borda).map_err(geometria)?;
     let area_cm2 = linha.area().abs() / 100.0;
+    if contorno::caminhos_do_deslocamento(&linha, -raio, horario_externo).len() > 1 {
+        return Err(geometria(
+            "o contorno com a fresa do cadastro se parte em mais de uma parte (gargalo)".to_owned(),
+        ));
+    }
     let laco = contorno::caminho_de_offset(&linha, -raio, horario_externo).ok_or_else(|| {
         geometria("o contorno da peça não sai como uma peça só com a fresa do cadastro".to_owned())
     })?;
@@ -706,6 +719,16 @@ fn contorno_da_peca(
                 },
             )?);
             continue;
+        }
+        // Recorte interno: a fresa tem de alcançar todo o miolo e o caminho não pode se partir.
+        varredura::conferir_abertura(&contorno::poligono(interno), raio).map_err(geometria)?;
+        if contorno::caminhos_do_deslocamento(&contorno::poligono(interno), raio, !horario_externo)
+            .len()
+            > 1
+        {
+            return Err(geometria(
+                "um recorte interno se parte em mais de uma parte com a fresa (gargalo)".to_owned(),
+            ));
         }
         let caminho =
             contorno::caminho_de_offset(&contorno::poligono(interno), raio, !horario_externo)

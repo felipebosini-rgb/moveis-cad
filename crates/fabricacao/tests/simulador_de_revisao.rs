@@ -485,3 +485,108 @@ fn alivio_nao_passa_do_vertice_do_chanfro_arredondado_e_trapezio_largo() {
         &p,
     );
 }
+
+#[test]
+fn haltere_com_gargalo_de_4_mm_e_recusado_com_fb019() {
+    // Recorte interno em haltere: o gargalo de 4 mm não deixa a fresa de 6 passar, e o caminho se
+    // partia em dois. Antes, saía só um dos lados, com zero erros (B2).
+    let haltere = vec![
+        (100.0, 50.0),
+        (130.0, 50.0),
+        (130.0, 73.0),
+        (140.0, 73.0),
+        (140.0, 50.0),
+        (170.0, 50.0),
+        (170.0, 90.0),
+        (140.0, 90.0),
+        (140.0, 77.0),
+        (130.0, 77.0),
+        (130.0, 90.0),
+        (100.0, 90.0),
+    ];
+    let pr = uma(vec![recorte(&haltere)], 400.0, 200.0, 18.0);
+    recusa("haltere com gargalo de 4 mm", &pr, &perfil(), "FB019");
+}
+
+#[test]
+fn entalhe_de_borda_de_5_por_50_com_fresa_de_6_e_recusado() {
+    // Entalhe na borda de 5 mm de boca e 50 mm de fundo: a fresa de 6 não entra e o entalhe não sai.
+    let entalhe = ret(0.0, 80.0, 50.0, 5.0);
+    let pr = uma(vec![recorte(&entalhe)], 400.0, 200.0, 18.0);
+    recusa("entalhe de borda de 5 por 50", &pr, &perfil(), "FB019");
+}
+
+#[test]
+fn entalhe_em_t_com_boca_de_5_mm_e_recusado() {
+    // Boca de 5 mm na borda e cabeça de 20 por 25 mm atrás dela: a cabeça inteira fica para trás.
+    let t = vec![
+        (0.0, 80.0),
+        (30.0, 80.0),
+        (30.0, 70.0),
+        (50.0, 70.0),
+        (50.0, 95.0),
+        (30.0, 95.0),
+        (30.0, 85.0),
+        (0.0, 85.0),
+    ];
+    let pr = uma(vec![recorte(&t)], 400.0, 200.0, 18.0);
+    recusa("entalhe em T com boca de 5 mm", &pr, &perfil(), "FB019");
+}
+
+#[test]
+fn recorte_interno_de_6_mm_com_fresa_de_6_e_fenda_de_5_9_recusada() {
+    // Fenda de 6 mm sai com a fresa de 6 (ou sai limpa, ou recusada: o raio da fresa é exato). A de
+    // 5,9 mm é mais estreita que a fresa e tem de ser recusada com FB019. A de 6,02 mm sai limpa.
+    for (largura, o_que) in [(6.0, "6"), (6.02, "6,02")] {
+        let fenda = ret(100.0, 50.0, 100.0, largura);
+        let pr = uma(vec![recorte(&fenda)], 400.0, 200.0, 18.0);
+        limpo_ou_fb019(&format!("recorte interno de {o_que} mm"), &pr, &perfil());
+    }
+    let fina = ret(100.0, 50.0, 100.0, 5.9);
+    recusa(
+        "recorte interno de 5,9 mm",
+        &uma(vec![recorte(&fina)], 400.0, 200.0, 18.0),
+        &perfil(),
+        "FB019",
+    );
+}
+
+#[test]
+fn rebaixo_em_l_com_paredes_largas_sai_limpo() {
+    // Com paredes de 20 mm ou mais, a fresa de 8 alcança tudo: o L sai sem erro e sem sobra. (O U
+    // é do teste de mergulho, I5.)
+    let l = vec![
+        (100.0, 50.0),
+        (220.0, 50.0),
+        (220.0, 70.0),
+        (120.0, 70.0),
+        (120.0, 130.0),
+        (100.0, 130.0),
+    ];
+    exige_limpo(
+        "rebaixo em L com fresa de 8",
+        &uma(vec![rebaixo(&l, 6.0)], 400.0, 200.0, 18.0),
+        &perfil(),
+    );
+}
+
+#[test]
+fn trapezios_de_topo_4_2_1_com_alivio_saem_limpos_ou_fb019() {
+    // A prova da B2 era o recorte de trapézio com topo de 4, 2 e 1 mm, fresa de 6, zero erros. Agora
+    // ou sai limpo (sem sobra), ou é recusado com FB019: o gargalo do topo não cabe a fresa.
+    let p = com_alivio(perfil());
+    for topo in [4.0, 2.0, 1.0] {
+        let trapezio = vec![
+            (100.0, 50.0),
+            (160.0, 50.0),
+            (130.0 + topo / 2.0, 150.0),
+            (130.0 - topo / 2.0, 150.0),
+        ];
+        limpo_ou_fb019(
+            &format!("rebaixo trapézio de topo {topo} com alívio"),
+            &uma(vec![rebaixo(&trapezio, 6.0)], 400.0, 200.0, 18.0),
+            &p,
+        );
+    }
+}
+

@@ -395,6 +395,24 @@ pub(crate) struct Varredura<'a> {
 ///
 /// `FB019` (`Geometria`) se a área não tem interior para a fresa, ou se a borda pede um raio
 /// maior que o espaço entre peças.
+/// Recusa a área que a fresa de raio `raio` não alcança. A parte perdida tem de ser só o canto
+/// convexo da fórmula e a folga da parede; o que sobra disso é um gargalo mais estreito que a fresa
+/// (FB019). A área já vem estendida na borda, quando toca a borda.
+pub(crate) fn conferir_abertura(pl: &Polyline<f64>, raio: f64) -> Result<(), String> {
+    let pedida = pl.area().abs();
+    let perda = pedida - area_alcancada(pl, raio);
+    let folga = TOLERANCIA_AREA_MM2 + 2.0 * TOLERANCIA_MM * perimetro(pl);
+    let cantos = area_dos_cantos(&anti_horario(pl), raio);
+    if perda > cantos + folga {
+        return Err(format!(
+            "a fresa de {} mm não alcança {:.1} mm² da área: a área tem um gargalo mais estreito que a fresa",
+            raio * 2.0,
+            perda - cantos
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn operacao(
     ctx: &Ctx,
     f: &Ferramenta,
@@ -427,19 +445,7 @@ pub(crate) fn operacao(
             "a área não tem superfície para varrer".to_owned(),
         ));
     }
-    // A fresa só cobre a abertura da área: a parte pedida que ela não alcança tem de ser só o canto
-    // convexo da fórmula (e a folga da parede). Um gargalo mais estreito que a fresa cai aqui.
-    let pedida = pl.area().abs();
-    let perda = pedida - area_alcancada(&pl, raio);
-    let folga = TOLERANCIA_AREA_MM2 + 2.0 * TOLERANCIA_MM * perimetro(&pl);
-    let cantos = area_dos_cantos(&anti_horario(&pl), raio);
-    if perda > cantos + folga {
-        return Err(geometria(format!(
-            "a fresa de {} mm não alcança {:.1} mm² da área: a área tem um gargalo mais estreito que a fresa",
-            raio * 2.0,
-            perda - cantos
-        )));
-    }
+    conferir_abertura(&pl, raio).map_err(geometria)?;
     // Vértices reais do desenho: os da área pedida, fora da borda. Os da extensão (além da borda)
     // não são do desenho, e o alívio não vai a eles.
     let reais = fora_da_borda(v.area, v.retangulo);

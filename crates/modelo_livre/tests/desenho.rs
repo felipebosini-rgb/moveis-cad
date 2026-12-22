@@ -369,6 +369,45 @@ fn apagar_o_topo_e_retracar_uma_aresta_devolve_o_topo() {
 }
 
 #[test]
+fn medida_exata_de_600_mm_vira_vertice_a_0_6_m_com_erro_menor_que_1e_12() {
+    // 600 mm digitados viram 0,6 m (a conta é do chamador; aqui a porta recebe o 0,6 exato). O vértice nasce
+    // em 0,6 m com erro menor que 1e-12 em cada eixo, na caixa, e no retângulo solto.
+    let (mut m, g) = com_caixa();
+    desenho::desenhar_linha(&mut m, Some(g), p(0.0, 0.2, TOPO), p(0.6, 0.2, TOPO), None)
+        .expect("linha");
+    let v = m
+        .modelo()
+        .vertices
+        .values()
+        .find(|v| (v.p.x - 0.6).abs() < 1e-9 && (v.p.y - 0.2).abs() < 1e-9)
+        .expect("o vértice da medida");
+    assert!((v.p.x - 0.6).abs() < 1e-12, "x = {}", v.p.x);
+    assert!((v.p.y - 0.2).abs() < 1e-12 && (v.p.z - TOPO).abs() < 1e-12);
+    let mut solto = ModeloLivre::novo();
+    desenho::desenhar_retangulo(
+        &mut solto,
+        None,
+        [
+            p(0.0, 0.0, 0.0),
+            p(0.6, 0.0, 0.0),
+            p(0.6, 0.3, 0.0),
+            p(0.0, 0.3, 0.0),
+        ],
+        None,
+    )
+    .expect("retângulo de 600 mm");
+    let x_max = solto
+        .modelo()
+        .vertices
+        .values()
+        .map(|v| v.p.x)
+        .fold(f64::MIN, f64::max);
+    assert!((x_max - 0.6).abs() < 1e-12, "x máximo {x_max}");
+    ida_e_volta(&m);
+    ida_e_volta(&solto);
+}
+
+#[test]
 fn linha_menor_que_0_01_mm_e_recusada_e_o_modelo_fica() {
     let mut m = ModeloLivre::novo();
     desenho::desenhar_linha(&mut m, None, p(0.0, 0.0, 0.0), p(0.3, 0.0, 0.0), None).expect("linha");
@@ -713,6 +752,12 @@ fn circulo_dentro_do_topo_tem_a_area_do_poligono_e_curva_propria() {
     assert!(m.modelo().everything_is_solid());
     assert!((volume(&m, g) - VOLUME_CAIXA).abs() < 1e-12);
     // as 24 arestas do círculo têm a mesma curva, nova; as da caixa não têm curva
+    let com_curva_no_alvo = AlvosLivres::de_modelo(&m)
+        .arestas
+        .iter()
+        .filter(|a| a.curva.is_some())
+        .count();
+    assert_eq!(com_curva_no_alvo, 24, "o alvo da aresta expõe a curva");
     let curvas: Vec<Option<u32>> = m.modelo().edges.values().map(|e| e.curve).collect();
     let com: Vec<u32> = curvas.iter().flatten().copied().collect();
     assert_eq!(com.len(), 24, "uma curva de 24 arestas");
@@ -1505,6 +1550,7 @@ fn duzentos_passos_aleatorios_na_grade_nunca_entram_em_panico() {
             verificar(m.modelo(), m.modelo()).is_ok(),
             "o modelo deixou de passar em verificar"
         );
+        ida_e_volta(&m);
     }
     assert!(
         feitos > 20,

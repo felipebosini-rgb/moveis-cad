@@ -28,7 +28,7 @@ use crate::exportar::{
     verificar_exportacao,
 };
 use crate::perfil::{ErroPerfil, Perfil};
-use crate::verificacao::{Nivel, Saidas, Verificacao, saidas_bloqueadas};
+use crate::verificacao::{Nivel, Saidas, Verificacao, ciencia_um_a_um, saidas_bloqueadas};
 
 /// Por que a exportação não pode sair agora.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,6 +166,9 @@ fn nome_da_saida(s: Saidas) -> Vec<&'static str> {
     if s.chapas {
         v.push("DXF por chapa");
     }
+    if s.gcode {
+        v.push("G-code");
+    }
     v
 }
 
@@ -267,16 +270,26 @@ impl SessaoDeExportacao {
         self.avisos_aceitos.remove(chave);
     }
 
-    /// Dá ciência de todos os avisos da verificação atual.
-    pub fn aceitar_todos(&mut self) {
+    /// Dá ciência de todos os avisos da verificação atual, menos dos que pedem ciência um a um
+    /// ([`ciencia_um_a_um`]: o G-code não foi validado). Devolve quantos ficaram sem ciência.
+    pub fn aceitar_todos(&mut self) -> usize {
         let chaves: Vec<String> = self
             .verificacoes
             .iter()
             .flatten()
-            .filter(|v| v.nivel == Nivel::Aviso)
+            .filter(|v| v.nivel == Nivel::Aviso && !ciencia_um_a_um(v.codigo))
             .map(chave_do_aviso)
             .collect();
         self.avisos_aceitos.extend(chaves);
+        self.avisos_pendentes()
+    }
+
+    /// Avisos sem ciência que "ciência a todos" não marca.
+    pub fn pendentes_um_a_um(&self) -> usize {
+        self.verificacoes()
+            .iter()
+            .filter(|v| v.nivel == Nivel::Aviso && !v.aceito && ciencia_um_a_um(v.codigo))
+            .count()
     }
 
     /// Chaves aceitas (o que [`exportar`](crate::exportar::exportar) recebe).
@@ -336,7 +349,14 @@ impl SessaoDeExportacao {
                 dxf: ligadas.dxf && !livres.dxf,
                 plano: ligadas.plano && !livres.plano,
                 chapas: ligadas.chapas && !livres.chapas,
+                gcode: ligadas.gcode && !livres.gcode,
             };
+            // Só o G-code: o erro pode ser do cadastro da máquina, e não da usinagem.
+            if cai == Saidas::SO_GCODE {
+                return format!(
+                    "Exportação parcial: o G-code não sai por causa de {erros} erro(s); o resto sai normalmente."
+                );
+            }
             format!(
                 "Exportação parcial: {} não saem por causa dos {erros} erro(s) de usinagem; o resto sai normalmente.",
                 nome_da_saida(cai).join(", ")

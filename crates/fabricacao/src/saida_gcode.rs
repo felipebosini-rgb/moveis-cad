@@ -6,17 +6,17 @@
 //!
 //! Uma chapa com erro segura todas: um lote incompleto pareceria completo a quem está na máquina.
 //!
-//! Só devolve os arquivos em memória. Quem os grava, e a tela, são de outro PR.
+//! Só devolve os arquivos em memória. Quem os põe na pasta, com as outras saídas, é [`crate::exportar`].
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
-use modelo::Projeto;
+use modelo::{Medida, Projeto};
 
 use crate::conferidor::{Conferido, Divergencia, ParaConferir, conferir};
 use crate::exportar::chave_do_aviso;
 use crate::gcode::{ErroGcode, Programa, escrever_programa};
-use crate::maquina::{ConfigGcode, ConfigMaquina};
+use crate::maquina::{ConfigGcode, ConfigMaquina, Ferramenta};
 use crate::perfil::Perfil;
 use crate::trajetoria::{Operacao, trajetorias_do_projeto};
 use crate::verificacao::{Verificacao, achado_da_trajetoria, aviso_da_trajetoria};
@@ -29,13 +29,26 @@ const DIVERGENCIAS_NA_MENSAGEM: usize = 3;
 pub struct SaidaGcode {
     /// `cnc/chapa-01-NAO-VALIDADO.nc` -> bytes ASCII. Vazio com qualquer erro.
     pub arquivos: BTreeMap<String, Vec<u8>>,
-    /// As da trajetória, na ordem dela, e depois as do G-code, por chapa: `PF003`, `PF004`, `FB023`,
+    /// O que cada arquivo corta e com quê, na ordem das chapas. Vazio com qualquer erro.
+    pub programas: Vec<ProgramaDaChapa>,
+    /// As da trajetória, na ordem dela, e depois as do G-code, por chapa: `PF005`, `PF003`, `PF004`, `FB023`,
     /// `IN002`, `IN003`, `GC001` e `GC002` (ver o módulo de [`verificacao`](crate::verificacao)). Os
     /// erros do G-code não bloqueiam as outras saídas.
     pub verificacoes: Vec<Verificacao>,
     /// Onde cada `GC001` aparece, pela [`chave_do_aviso`] dele. Fica fora da mensagem porque ela é a
     /// chave do "ciente": a mudança do projeto pediria a mesma ciência de novo.
     pub onde_dos_avisos: BTreeMap<String, Vec<OndeDoAviso>>,
+}
+
+/// O que o `resumo.txt` diz de um programa.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProgramaDaChapa {
+    /// O nome em [`SaidaGcode::arquivos`].
+    pub arquivo: String,
+    pub material: String,
+    pub espessura: Medida,
+    /// As ferramentas, na ordem em que a máquina as usa.
+    pub ferramentas: Vec<Ferramenta>,
 }
 
 /// Uma chapa em que um aviso aparece.
@@ -49,15 +62,25 @@ pub struct OndeDoAviso {
 
 /// Monta o programa de cada chapa do projeto, com a trajetória, o cadastro e o dialeto do perfil.
 ///
-/// Com qualquer erro, em qualquer chapa, `arquivos` vem vazio e as verificações dizem por quê.
+/// Com qualquer erro, em qualquer chapa, `arquivos` vem vazio e as verificações dizem por quê. A
+/// máquina de exemplo ([`ConfigMaquina::de_exemplo`]) nunca dá arquivo (`PF005`): é aqui que isso se
+/// decide, e não na tela.
 pub fn gcode_do_projeto(projeto: &Projeto, perfil: &Perfil) -> SaidaGcode {
     let trajetorias = trajetorias_do_projeto(projeto, perfil);
     let mut verificacoes = trajetorias.verificacoes;
     let sem_arquivos = |verificacoes| SaidaGcode {
         arquivos: BTreeMap::new(),
+        programas: Vec::new(),
         verificacoes,
         onde_dos_avisos: BTreeMap::new(),
     };
+    if perfil.maquina.as_ref().is_some_and(|m| m.de_exemplo) {
+        verificacoes.push(achado_da_trajetoria(
+            "PF005",
+            "a máquina deste perfil é de exemplo: as velocidades, rotações e alturas são inventadas, e o G-code não sai. Importe o arquivo da sua máquina, ou salve este num arquivo, preencha com os dados dela e tire dele o `de_exemplo`".to_owned(),
+        ));
+        return sem_arquivos(verificacoes);
+    }
     let (Some(plano), Some(maquina)) = (trajetorias.plano, perfil.maquina.as_ref()) else {
         return sem_arquivos(verificacoes);
     };
@@ -74,6 +97,7 @@ pub fn gcode_do_projeto(projeto: &Projeto, perfil: &Perfil) -> SaidaGcode {
 
     let total = plano.chapas.len();
     let mut arquivos = BTreeMap::new();
+    let mut programas = Vec::new();
     let mut com_erro = false;
     // Os avisos do conferidor, um por texto, na ordem em que aparecem, e onde cada um aparece.
     let mut avisos: Vec<Verificacao> = Vec::new();
@@ -127,7 +151,18 @@ pub fn gcode_do_projeto(projeto: &Projeto, perfil: &Perfil) -> SaidaGcode {
                         }
                     }
                 }
-                arquivos.insert(nome_do_arquivo(numero, config), texto.into_bytes());
+                let arquivo = nome_do_arquivo(numero, config);
+                programas.push(ProgramaDaChapa {
+                    arquivo: arquivo.clone(),
+                    material: chapa.nome_material.clone(),
+                    espessura: chapa.espessura,
+                    ferramentas: ferramentas
+                        .iter()
+                        .filter_map(|t| maquina.ferramentas.iter().find(|f| f.posicao == *t))
+                        .cloned()
+                        .collect(),
+                });
+                arquivos.insert(arquivo, texto.into_bytes());
             }
             Err(falha) => {
                 com_erro = true;
@@ -148,6 +183,7 @@ pub fn gcode_do_projeto(projeto: &Projeto, perfil: &Perfil) -> SaidaGcode {
     ));
     SaidaGcode {
         arquivos,
+        programas,
         verificacoes,
         onde_dos_avisos,
     }
@@ -299,7 +335,7 @@ mod testes {
             let v = achado_da_falha(7, &falha);
             assert_eq!(v.codigo, codigo);
             assert_eq!(v.nivel, Nivel::Erro);
-            assert_eq!(v.bloqueia, Saidas::NENHUMA);
+            assert_eq!(v.bloqueia, Saidas::SO_GCODE);
             assert!(v.mensagem.contains("chapa 7"), "{}", v.mensagem);
             assert!(v.mensagem.contains(trecho), "{}", v.mensagem);
         }

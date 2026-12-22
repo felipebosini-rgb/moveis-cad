@@ -5,6 +5,7 @@
 //! - a pasta dos perfis da empresa, dentro da pasta de configuração (a de `configuracao_disco`);
 //! - [`TelaDeExportacao`], o estado da tela sem nada de Slint (testado);
 //! - as conversões para o modelo da interface (linhas, edição do perfil, brocas, data);
+//! - a máquina CNC do perfil (importar, salvar, a linha dela) fica em [`crate::maquina_ui`];
 //! - [`ligar`], que liga os callbacks da global `Exportacao` à janela e ao projeto aberto.
 
 use std::cell::RefCell;
@@ -12,15 +13,20 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use fabricacao::ArquivoDeMaquina;
 use fabricacao::perfil::{ErroPerfil, Perfil, SeparadorColunas};
 use fabricacao::perfis_da_empresa::{CatalogoDePerfis, ErroCatalogo};
-use fabricacao::sessao_de_exportacao::{LinhaDaTela, ResultadoDaExportacao, SessaoDeExportacao};
+use fabricacao::sessao_de_exportacao::{
+    LinhaDaTela, Motivo, ResultadoDaExportacao, SessaoDeExportacao,
+};
 use fabricacao::verificacao::{Nivel, Saidas};
 use modelo::{Medida, Projeto};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::arquivo_ui::Ctx;
-use crate::{EdicaoPerfil, Estado, Exportacao, Janela, LinhaExportacao, configuracao_disco};
+use crate::{
+    EdicaoPerfil, Estado, Exportacao, Janela, LinhaExportacao, configuracao_disco, maquina_ui,
+};
 
 /// Nome da subpasta dos perfis da empresa, dentro da pasta de configuração.
 pub const SUBPASTA_DOS_PERFIS: &str = "perfis";
@@ -174,6 +180,9 @@ pub fn edicao_do_perfil(p: &Perfil) -> EdicaoPerfil {
         dxf: s.dxf,
         plano: s.plano,
         orcamento: s.orcamento,
+        chapas: s.chapas,
+        gcode: s.gcode,
+        tem_maquina: p.maquina.is_some(),
         casas: p.medidas.casas_decimais.to_string().into(),
         separador: indice_do_separador(p.lista.separador),
         serra: texto_de_mm(p.plano.espessura_serra).into(),
@@ -192,6 +201,8 @@ pub fn perfil_da_edicao(base: &Perfil, e: &EdicaoPerfil) -> Result<Perfil, Vec<S
     p.identificacao.saidas.dxf = e.dxf;
     p.identificacao.saidas.plano = e.plano;
     p.identificacao.saidas.orcamento = e.orcamento;
+    p.identificacao.saidas.chapas = e.chapas;
+    p.identificacao.saidas.gcode = e.gcode;
     match e.casas.trim().parse::<u8>() {
         Ok(c) => p.medidas.casas_decimais = c,
         Err(_) => erros.push("casas decimais: use um número inteiro de 0 a 3".to_owned()),
@@ -216,7 +227,7 @@ pub fn perfil_da_edicao(base: &Perfil, e: &EdicaoPerfil) -> Result<Perfil, Vec<S
     }
 }
 
-fn plural(n: usize, singular: &str, plural: &str) -> String {
+pub(crate) fn plural(n: usize, singular: &str, plural: &str) -> String {
     format!("{n} {}", if n == 1 { singular } else { plural })
 }
 
@@ -230,6 +241,7 @@ pub fn descrever_saidas(s: Saidas) -> String {
         (s.dxf, "DXF"),
         (s.plano, "plano de corte"),
         (s.chapas, "DXF por chapa"),
+        (s.gcode, "G-code"),
     ] {
         if ligada {
             nomes.push(nome);
@@ -238,7 +250,7 @@ pub fn descrever_saidas(s: Saidas) -> String {
     nomes.join(", ")
 }
 
-fn texto_do_erro_do_catalogo(e: &ErroCatalogo) -> String {
+pub(crate) fn texto_do_erro_do_catalogo(e: &ErroCatalogo) -> String {
     match e {
         ErroCatalogo::Invalido(erros) => {
             let linhas: Vec<String> = erros.iter().map(ErroPerfil::to_string).collect();
@@ -254,8 +266,10 @@ fn texto_do_erro_do_catalogo(e: &ErroCatalogo) -> String {
 
 /// O estado da tela de exportação: o catálogo, a sessão de conferência e o último resultado.
 pub struct TelaDeExportacao {
-    catalogo: CatalogoDePerfis,
-    pasta: Option<PathBuf>,
+    pub(crate) catalogo: CatalogoDePerfis,
+    pub(crate) pasta: Option<PathBuf>,
+    /// O arquivo de máquina lido, à espera do "Importar" (ver [`crate::maquina_ui`]).
+    pub(crate) importacao: Option<ArquivoDeMaquina>,
     sessao: SessaoDeExportacao,
     linhas: Vec<LinhaDaTela>,
     /// Texto do último resultado (exportação feita ou recusada).
@@ -273,6 +287,7 @@ impl TelaDeExportacao {
         TelaDeExportacao {
             catalogo,
             pasta,
+            importacao: None,
             sessao: SessaoDeExportacao::nova(primeiro),
             linhas: Vec::new(),
             resultado: String::new(),
@@ -293,6 +308,18 @@ impl TelaDeExportacao {
 
     pub fn do_disco() -> Self {
         Self::nova(carregar_catalogo(), pasta_dos_perfis_da_empresa())
+    }
+
+    pub fn perfil(&self) -> &Perfil {
+        self.sessao.perfil()
+    }
+
+    /// O nome da máquina do perfil: o da ficha, senão o do perfil.
+    pub fn nome_da_maquina(&self) -> String {
+        self.perfil()
+            .ficha_da_maquina
+            .as_ref()
+            .map_or_else(|| self.nome_do_perfil().to_owned(), |f| f.nome.clone())
     }
 
     pub fn nome_do_perfil(&self) -> &str {
@@ -350,7 +377,7 @@ impl TelaDeExportacao {
         self.usar(perfil)
     }
 
-    fn usar(&mut self, perfil: Perfil) -> Result<(), String> {
+    pub(crate) fn usar(&mut self, perfil: Perfil) -> Result<(), String> {
         self.sessao.escolher_perfil(perfil).map_err(|e| {
             e.iter()
                 .map(ErroPerfil::to_string)
@@ -387,6 +414,8 @@ impl TelaDeExportacao {
         self.linhas = self.sessao.linhas_para_tela();
     }
 
+    /// Dá a ciência que pode ser dada de uma vez. Os avisos do G-code não validado ficam: quantos
+    /// faltam e por quê, quem diz é [`situacao`](Self::situacao).
     pub fn ciente_todos(&mut self) {
         self.sessao.aceitar_todos();
         self.linhas = self.sessao.linhas_para_tela();
@@ -395,9 +424,10 @@ impl TelaDeExportacao {
     /// "2 erros, 3 avisos, 1 informação. 3 avisos sem ciência."
     pub fn resumo(&self, projeto: &Projeto) -> String {
         if self.linhas.is_empty()
-            && self.sessao.pode_exportar(projeto).is_err_and(|m| {
-                matches!(m, fabricacao::sessao_de_exportacao::Motivo::NaoVerificado)
-            })
+            && self
+                .sessao
+                .pode_exportar(projeto)
+                .is_err_and(|m| matches!(m, Motivo::NaoVerificado))
         {
             return "Escolha o perfil e use \"Verificar\" para conferir o projeto.".to_owned();
         }
@@ -422,7 +452,17 @@ impl TelaDeExportacao {
     pub fn situacao(&self, projeto: &Projeto) -> (bool, String) {
         match self.sessao.pode_exportar(projeto) {
             Ok(l) => (true, l.mensagem.unwrap_or_default()),
-            Err(m) => (false, m.to_string()),
+            Err(m) => {
+                let mut texto = m.to_string();
+                let um_a_um = self.sessao.pendentes_um_a_um();
+                if matches!(m, Motivo::AvisosPendentes(_)) && um_a_um > 0 {
+                    texto.push_str(&format!(
+                        ". {} do G-code (GC001 e GC002) só com a ciência um a um: leia e marque na lista, porque o programa não foi validado em máquina",
+                        plural(um_a_um, "aviso", "avisos")
+                    ));
+                }
+                (false, texto)
+            }
         }
     }
 
@@ -506,6 +546,9 @@ fn texto_do_resultado(r: &ResultadoDaExportacao) -> String {
     if r.parcial {
         t.push_str(" Exportação parcial: nem tudo que o perfil liga saiu.");
     }
+    if r.geradas.gcode {
+        t.push_str(" O G-code não foi validado em máquina: siga o roteiro de teste do resumo.txt.");
+    }
     for f in &r.falhas {
         t.push_str(&format!(" Não saiu: {f}"));
     }
@@ -516,7 +559,7 @@ fn texto_do_resultado(r: &ResultadoDaExportacao) -> String {
 // Ligação com a janela.
 // ------------------------------------------------------------------------------------------
 
-type Compartilhada = Rc<RefCell<Option<TelaDeExportacao>>>;
+pub(crate) type Compartilhada = Rc<RefCell<Option<TelaDeExportacao>>>;
 
 /// Escreve na interface o que a conferência mostra (lista, resumo, botões, seletor).
 fn espelhar(app: &Janela, t: &TelaDeExportacao, projeto: &Projeto) {
@@ -541,10 +584,15 @@ fn espelhar(app: &Janela, t: &TelaDeExportacao, projeto: &Projeto) {
     g.set_situacao(situacao.into());
     g.set_resultado(t.resultado.as_str().into());
     g.set_data(data_da_exportacao().into());
+    maquina_ui::espelhar_maquina(app, t);
 }
 
 /// Carrega os campos do editor com o perfil atual.
-fn carregar_edicao(app: &Janela, t: &TelaDeExportacao, mensagem: Option<(String, bool)>) {
+pub(crate) fn carregar_edicao(
+    app: &Janela,
+    t: &TelaDeExportacao,
+    mensagem: Option<(String, bool)>,
+) {
     let g = app.global::<Exportacao>();
     g.set_ed(edicao_do_perfil(t.sessao.perfil()));
     let (texto, erro) = mensagem.unwrap_or_default();
@@ -555,7 +603,7 @@ fn carregar_edicao(app: &Janela, t: &TelaDeExportacao, mensagem: Option<(String,
 }
 
 /// Roda `f` com a janela, a tela (criada na primeira vez) e o estado do editor.
-fn agir(
+pub(crate) fn agir(
     ctx: &Ctx,
     tela: &Compartilhada,
     f: impl FnOnce(&Janela, &mut TelaDeExportacao, &mut Estado),
@@ -746,6 +794,7 @@ pub fn ligar(ctx: &Ctx) {
             });
         });
     }
+    maquina_ui::ligar(ctx, &tela);
 }
 
 #[cfg(test)]
@@ -923,6 +972,23 @@ mod testes {
         assert_eq!(novo.plano.espessura_serra.mm(), 3.2);
         assert_eq!(novo.usinagem.brocas.len(), 2);
         assert_eq!(novo.lista.separador, SeparadorColunas::Tabulacao);
+        // Sem máquina, a caixa do G-code não aparece; com ela, as duas caixas de CNC vão e voltam.
+        assert!(!e.tem_maquina && !e.gcode);
+        let cnc = fabricacao::perfis_de_fabrica().remove(3);
+        let mut e = edicao_do_perfil(&cnc);
+        assert!(e.tem_maquina && e.gcode);
+        assert_eq!(perfil_da_edicao(&cnc, &e).expect("sem mudar"), cnc);
+        (e.gcode, e.chapas) = (false, !e.chapas);
+        let novo = perfil_da_edicao(&cnc, &e).expect("vale");
+        assert!(!novo.identificacao.saidas.gcode);
+        assert_ne!(
+            novo.identificacao.saidas.chapas,
+            cnc.identificacao.saidas.chapas
+        );
+        assert_eq!(
+            novo.maquina, cnc.maquina,
+            "o editor não mexe no cadastro da máquina"
+        );
     }
 
     #[test]

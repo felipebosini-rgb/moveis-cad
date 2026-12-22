@@ -62,6 +62,7 @@ mod importacao_fundo;
 mod importacao_ui;
 mod indireta_ui;
 mod inserir_ui;
+mod maquina_ui;
 mod miniatura_objeto;
 #[cfg(test)]
 mod modelos_de_canto_teste;
@@ -3163,6 +3164,7 @@ fn algum_dialogo_aberto(app: &Janela, e: &Estado) -> bool {
         || app.get_importando()
         || app.get_abrindo()
         || app.global::<Exportacao>().get_visivel()
+        || app.global::<Exportacao>().get_importando_maquina()
         || app.global::<ImportacaoUi>().get_aberta()
         || app.global::<ImportacaoUi>().get_b18_visivel()
         || app.global::<IfcUi>().get_aberta()

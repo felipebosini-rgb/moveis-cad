@@ -109,6 +109,31 @@ pub struct Perfil {
     /// perfil antigo regrava igual byte a byte.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maquina: Option<ConfigMaquina>,
+    /// Quem é a máquina de `maquina`, como veio no arquivo `.axmaq`: serve à tela e volta ao salvar em
+    /// arquivo. Nada dela entra em conta nenhuma. Não é escrito no JSON quando `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ficha_da_maquina: Option<FichaDaMaquina>,
+}
+
+/// O que o arquivo de máquina diz além do cadastro (ver [`crate::arquivo_de_maquina`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FichaDaMaquina {
+    /// O nome da máquina no arquivo. O do perfil pode ser outro.
+    pub nome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fabricante: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modelo: Option<String>,
+    /// O comando numérico (o controlador).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comando: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observacoes: Option<String>,
+    /// O G-code da peça de prova de quando alguém testou a máquina. O programa guarda o do arquivo e
+    /// nunca cria um sozinho: um exemplo gerado sem teste não provaria nada.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exemplo_de_saida: Option<Vec<String>>,
 }
 
 /// Plano de corte: o que depende da serra do fornecedor. O refilo e o veio vêm do cadastro da
@@ -186,6 +211,10 @@ pub struct SaidasLigadas {
     /// falso não é escrito no JSON.
     #[serde(default, skip_serializing_if = "falso")]
     pub chapas: bool,
+    /// O programa da máquina (G-code), um por chapa (ver [`crate::saida_gcode`]). Exige `maquina` com
+    /// `corte` e `gcode`, e `plano.nesting`. Ausente ou falso não é escrito no JSON.
+    #[serde(default, skip_serializing_if = "falso")]
+    pub gcode: bool,
 }
 
 fn falso(valor: &bool) -> bool {
@@ -886,6 +915,24 @@ fn erro(campo: &str, mensagem: impl Into<String>) -> ErroPerfil {
 }
 
 impl Perfil {
+    /// Liga o que a CNC precisa: arranjo livre com a fresa do cadastro, usinagem antes da fita na face
+    /// principal, rasgo com fresa e a saída de G-code. O resto do perfil fica como está, inclusive a
+    /// folga do arranjo e as outras faces usinadas.
+    pub(crate) fn ajustar_para_cnc(&mut self) {
+        self.identificacao.tipo = TipoPerfil::Maquina;
+        self.identificacao.saidas.gcode = true;
+        self.plano.nesting = Some(ConfigNesting {
+            // Sem diâmetro fixo: vale a fresa de contorno do cadastro, mesmo depois de trocá-la.
+            diametro_da_fresa: None,
+            folga: self.plano.nesting.map_or(Medida::ZERO, |n| n.folga),
+        });
+        self.usinagem.momento = MomentoDaUsinagem::AntesDaFita;
+        self.usinagem.rasgo = FerramentaRasgo::Fresa;
+        if !self.usinagem.faces_usinadas.contains(&Face::Principal) {
+            self.usinagem.faces_usinadas.insert(0, Face::Principal);
+        }
+    }
+
     /// Diâmetro da fresa que contorna as peças no arranjo livre: o do plano, senão a fresa de
     /// contorno do cadastro `maquina`. `None` sem arranjo livre ou sem diâmetro para ele.
     pub fn fresa_do_nesting(&self) -> Option<Medida> {
@@ -1142,6 +1189,51 @@ impl Perfil {
                     "o DXF por chapa leva a face principal das peças para cima: a face principal precisa estar entre as faces que a máquina usina",
                 ));
             }
+        }
+        if self.identificacao.saidas.gcode {
+            self.validar_gcode(erros);
+        }
+    }
+
+    /// O que a saída de G-code pede. A serra no rasgo e a face principal, com o DXF por chapa também
+    /// ligado, já foram apontadas por ele: não repete.
+    fn validar_gcode(&self, erros: &mut Vec<ErroPerfil>) {
+        const CAMPO: &str = "identificacao.saidas.gcode";
+        let falta = match &self.maquina {
+            None => Some(
+                "o G-code precisa do cadastro da máquina: importe o arquivo da máquina ou desligue o G-code",
+            ),
+            Some(m) if m.corte.is_none() => Some(
+                "o G-code precisa de `maquina.corte` (como a fresa corta a chapa), que falta no cadastro",
+            ),
+            Some(m) if m.gcode.is_none() => Some(
+                "o G-code precisa de `maquina.gcode` (como a máquina lê o programa), que falta no cadastro",
+            ),
+            Some(_) => None,
+        };
+        if let Some(mensagem) = falta {
+            erros.push(erro(CAMPO, mensagem));
+        }
+        if self.plano.nesting.is_none() {
+            erros.push(erro(
+                CAMPO,
+                "o G-code precisa do arranjo livre: ligue `plano.nesting` (o plano de serra não deixa espaço para a fresa)",
+            ));
+        }
+        if self.identificacao.saidas.chapas {
+            return;
+        }
+        if self.usinagem.rasgo == FerramentaRasgo::Serra {
+            erros.push(erro(
+                "usinagem.rasgo",
+                "o G-code faz o rasgo com fresa: a serra passaria da ponta e marcaria a peça vizinha. Use fresa no rasgo ou desligue o G-code",
+            ));
+        }
+        if !self.usinagem.faces_usinadas.contains(&Face::Principal) {
+            erros.push(erro(
+                "usinagem.faces_usinadas",
+                "o G-code usina a face principal das peças: ela precisa estar entre as faces que a máquina usina",
+            ));
         }
     }
 
@@ -1657,6 +1749,7 @@ fn saidas(lista: bool, etiquetas: bool, dxf: bool, plano: bool, orcamento: bool)
         plano,
         orcamento,
         chapas: false,
+        gcode: false,
     }
 }
 
@@ -1666,8 +1759,10 @@ fn saidas(lista: bool, etiquetas: bool, dxf: bool, plano: bool, orcamento: bool)
 /// 2. "DXF genérico de furos": uma camada por diâmetro e profundidade, nomes em português.
 /// 3. "Fornecedor padrão (OpenCutList + DXF genérico)": 1 e 2 juntos, até a empresa ter o
 ///    perfil real do fornecedor dela.
+/// 4. "CNC de exemplo (só para ver)": o 3 com uma máquina inventada. Mostra como fica, e não grava
+///    G-code (`PF005`).
 pub fn perfis_de_fabrica() -> Vec<Perfil> {
-    vec![
+    let mut perfis = vec![
         Perfil {
             versao_formato: VERSAO_FORMATO_PERFIL,
             identificacao: Identificacao {
@@ -1682,6 +1777,7 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             etiquetas: ConfigEtiquetas::default(),
             plano: ConfigPlano::default(),
             maquina: None,
+            ficha_da_maquina: None,
         },
         Perfil {
             versao_formato: VERSAO_FORMATO_PERFIL,
@@ -1697,11 +1793,12 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             etiquetas: ConfigEtiquetas::default(),
             plano: ConfigPlano::default(),
             maquina: None,
+            ficha_da_maquina: None,
         },
         Perfil {
             versao_formato: VERSAO_FORMATO_PERFIL,
             identificacao: Identificacao {
-                nome: "Fornecedor padrão (OpenCutList + DXF genérico)".to_owned(),
+                nome: NOME_DO_FORNECEDOR_PADRAO.to_owned(),
                 tipo: TipoPerfil::Fornecedor,
                 saidas: saidas(true, true, true, true, true),
                 sistema_codigo_externo: None,
@@ -1712,9 +1809,30 @@ pub fn perfis_de_fabrica() -> Vec<Perfil> {
             etiquetas: ConfigEtiquetas::default(),
             plano: ConfigPlano::default(),
             maquina: None,
+            ficha_da_maquina: None,
         },
-    ]
+    ];
+    if let Some(mut exemplo) = perfis.last().cloned() {
+        exemplo.identificacao.nome = NOME_DO_EXEMPLO_DE_CNC.to_owned();
+        exemplo.maquina = Some(crate::maquina::ConfigMaquina::exemplo());
+        exemplo.ficha_da_maquina = Some(FichaDaMaquina {
+            nome: "Máquina de exemplo".to_owned(),
+            fabricante: None,
+            modelo: None,
+            comando: None,
+            observacoes: Some("As velocidades, rotações, medidas e alturas são inventadas: não use numa máquina.\nServe de modelo: preencha com os dados da sua máquina e só então tire o `de_exemplo`.".to_owned()),
+            exemplo_de_saida: None,
+        });
+        exemplo.ajustar_para_cnc();
+        perfis.push(exemplo);
+    }
+    perfis
 }
+
+/// Nome do perfil de fábrica de onde parte o de uma máquina importada.
+pub(crate) const NOME_DO_FORNECEDOR_PADRAO: &str = "Fornecedor padrão (OpenCutList + DXF genérico)";
+/// Nome do perfil de fábrica com a máquina inventada.
+pub const NOME_DO_EXEMPLO_DE_CNC: &str = "CNC de exemplo (só para ver)";
 
 #[cfg(test)]
 mod testes {
@@ -1731,7 +1849,7 @@ mod testes {
     #[test]
     fn perfis_de_fabrica_sao_validos() {
         let perfis = perfis_de_fabrica();
-        assert_eq!(perfis.len(), 3);
+        assert_eq!(perfis.len(), 4);
         for p in &perfis {
             assert_eq!(p.validar(), vec![], "{}", p.identificacao.nome);
         }
@@ -2340,5 +2458,110 @@ mod testes {
         p.identificacao.saidas.chapas = false;
         p.usinagem.rasgo = FerramentaRasgo::Serra;
         assert!(p.validar().is_empty());
+    }
+
+    /// O perfil que a exportação de G-code aceita, com o cadastro de teste completo.
+    fn com_gcode() -> Perfil {
+        let mut p = com_maquina();
+        p.ajustar_para_cnc();
+        p.maquina = Some(crate::maquina::ConfigMaquina::exemplo());
+        p
+    }
+
+    #[test]
+    fn gcode_ligado_pede_maquina_corte_dialeto_nesting_fresa_e_face_principal() {
+        const SAIDA: &str = "identificacao.saidas.gcode";
+        /// O que se tira do perfil, o campo do erro e um trecho da mensagem.
+        type Caso = (fn(&mut Perfil), &'static str, &'static str);
+        let com = |mudar: fn(&mut Perfil)| {
+            let mut p = com_gcode();
+            mudar(&mut p);
+            p
+        };
+        assert_eq!(com_gcode().validar(), vec![]);
+        let casos: [Caso; 5] = [
+            (
+                |p| p.maquina.as_mut().unwrap().corte = None,
+                SAIDA,
+                "maquina.corte",
+            ),
+            (
+                |p| p.maquina.as_mut().unwrap().gcode = None,
+                SAIDA,
+                "maquina.gcode",
+            ),
+            (|p| p.plano.nesting = None, SAIDA, "plano.nesting"),
+            (
+                |p| p.usinagem.rasgo = FerramentaRasgo::Serra,
+                "usinagem.rasgo",
+                "fresa",
+            ),
+            (
+                |p| p.usinagem.faces_usinadas = vec![Face::Verso],
+                "usinagem.faces_usinadas",
+                "face principal",
+            ),
+        ];
+        for (mudar, campo, trecho) in casos {
+            let mut p = com(mudar);
+            let erros = p.validar();
+            assert_eq!(campos(&erros), [campo], "{erros:?}");
+            assert!(erros[0].mensagem.contains(trecho), "{erros:?}");
+            // Com o G-code desligado, nada disso é pedido.
+            p.identificacao.saidas.gcode = false;
+            assert_eq!(p.validar(), vec![]);
+        }
+        // Sem máquina nenhuma, falta também o diâmetro da fresa do arranjo.
+        let p = com(|p| p.maquina = None);
+        assert_eq!(
+            campos(&p.validar()),
+            ["plano.nesting.diametro_da_fresa", SAIDA]
+        );
+        // Com as duas saídas por chapa, o mesmo problema não aparece duas vezes.
+        let p = com(|p| {
+            p.identificacao.saidas.chapas = true;
+            p.usinagem.rasgo = FerramentaRasgo::Serra;
+        });
+        assert_eq!(campos(&p.validar()), ["usinagem.rasgo"]);
+    }
+
+    #[test]
+    fn json_dos_tres_perfis_antigos_nao_muda_um_byte() {
+        // Tirados do programa antes de existir a saída de G-code: o resumo de toda exportação antiga os cita.
+        let esperados = [
+            "47f01f2c38410991400979fad46918639c3897ca7c826fb69181a04fd1070c82",
+            "98edf1688b3e70a7208591009809ec8575c855b194129e79443f1cd007193a5a",
+            "90177d65ef5f6cdd95a35bb2b44050f1b2737ea6685453a326d6aeb3dca0f647",
+        ];
+        for (p, sha) in perfis_de_fabrica().iter().zip(esperados) {
+            assert_eq!(
+                crate::resumo::sha256_do_perfil(p),
+                sha,
+                "{}",
+                p.identificacao.nome
+            );
+        }
+    }
+
+    #[test]
+    fn gcode_ficha_e_marca_de_exemplo_so_vao_ao_json_quando_existem() {
+        for p in perfis_de_fabrica().into_iter().take(3) {
+            let json: serde_json::Value = serde_json::from_str(&p.para_json()).unwrap();
+            assert!(json["identificacao"]["saidas"].get("gcode").is_none());
+            assert!(json.get("ficha_da_maquina").is_none());
+        }
+        let real = com_maquina();
+        assert!(!real.para_json().contains("de_exemplo"));
+        let exemplo = perfis_de_fabrica().remove(3);
+        assert_eq!(exemplo.identificacao.nome, NOME_DO_EXEMPLO_DE_CNC);
+        assert!(exemplo.identificacao.saidas.gcode);
+        let json = exemplo.para_json();
+        assert!(json.contains("\"de_exemplo\": true"), "{json}");
+        assert_eq!(serde_json::from_str::<Perfil>(&json).unwrap(), exemplo);
+        // Nenhum exemplo de saída inventado.
+        assert_eq!(
+            exemplo.ficha_da_maquina.and_then(|f| f.exemplo_de_saida),
+            None
+        );
     }
 }

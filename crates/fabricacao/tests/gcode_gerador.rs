@@ -61,6 +61,7 @@ fn cadastro(tamanho: (i32, i32), origem: Canto, eixo: EixoDaMesa, zero_z: ZeroZ)
         ],
         corte: None,
         gcode: None,
+        de_exemplo: false,
     }
 }
 

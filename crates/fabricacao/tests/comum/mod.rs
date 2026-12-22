@@ -466,6 +466,7 @@ pub fn cadastro_de_maquina() -> fabricacao::ConfigMaquina {
             pele: mm(0.0),
         }),
         gcode: None,
+        de_exemplo: false,
     }
 }
 

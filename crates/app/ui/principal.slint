@@ -8,8 +8,8 @@ import {
     GrupoFerr, Etiqueta, ItemMenu, SeparadorMenu, MenuCab, BotaoCabecalho, OpcaoEsquema, Dialogo,
     SeletorDeVista, BotaoModo, BotaoLista,
 } from "estilo.slint";
-import { Exportacao, TelaExportacao } from "exportacao.slint";
-export { Exportacao, LinhaExportacao, EdicaoPerfil } from "exportacao.slint";
+import { Exportacao, TelaExportacao, TelaImportarMaquina } from "exportacao.slint";
+export { Exportacao, LinhaExportacao, EdicaoPerfil, FerramentaDaMaquina, ResumoDaMaquina } from "exportacao.slint";
 import { TelaImportacao, TelaArquivoNaoAbre, ImportacaoUi, LinhaImpUi, AchadoSaudeUi } from "importacao.slint";
 import { TelaIfc, IfcUi, NivelIfcUi } from "ifc.slint";
 import { TelaSaidasArquitetura, TelaCadernoArquitetura, SaidasArquitetura } from "saidas_arquitetura.slint";
@@ -2889,6 +2889,7 @@ export component Janela inherits Window {
 
     // ---- exportar para fabricação (a tela está em exportacao.slint)
     if Exportacao.visivel: TelaExportacao { }
+    if Exportacao.importando-maquina: TelaImportarMaquina { }
 
     // ---- saídas da arquitetura (quantitativos e IFC4; o caderno é direto pelo menu)
     if SaidasArquitetura.aberta: TelaSaidasArquitetura { }

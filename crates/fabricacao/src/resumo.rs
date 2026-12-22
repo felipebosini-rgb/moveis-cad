@@ -63,6 +63,12 @@ pub struct ResumoChapas {
     pub linhas: Vec<String>,
 }
 
+/// O que o resumo diz do G-code: as linhas prontas, o cabeçalho incluído. Só existe com a saída de
+/// G-code ligada no perfil.
+pub struct ResumoGcode {
+    pub linhas: Vec<String>,
+}
+
 /// Tudo que o resumo registra.
 pub struct DadosDoResumo<'a> {
     pub obra: &'a str,
@@ -121,6 +127,7 @@ fn nomes_das_saidas(s: Saidas) -> String {
         (s.dxf, "DXF"),
         (s.plano, "plano de corte"),
         (s.chapas, "DXF por chapa"),
+        (s.gcode, "G-code"),
     ] {
         if ativa {
             nomes.push(nome);
@@ -144,6 +151,12 @@ fn linha_de_verificacao(v: &Verificacao) -> String {
 /// [`Verificacao::aceito`] estiver marcado; avisos pendentes não deveriam chegar aqui (a
 /// exportação recusa) e saem sob "Avisos não aceitos" para não sumirem em silêncio.
 pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
+    escrever_resumo_com_gcode(d, None)
+}
+
+/// Como [`escrever_resumo`], com a seção do G-code (`None` = o perfil não o liga, e o texto é o mesmo
+/// de sempre).
+pub fn escrever_resumo_com_gcode(d: &DadosDoResumo<'_>, gcode: Option<&ResumoGcode>) -> Vec<u8> {
     let mut t = String::new();
     let _ = writeln!(t, "Resumo da exportação");
     let _ = writeln!(t, "Obra: {}", d.obra);
@@ -261,6 +274,12 @@ pub fn escrever_resumo(d: &DadosDoResumo<'_>) -> Vec<u8> {
     if let Some(chapas) = d.chapas {
         let _ = writeln!(t);
         for linha in &chapas.linhas {
+            let _ = writeln!(t, "{linha}");
+        }
+    }
+    if let Some(gcode) = gcode {
+        let _ = writeln!(t);
+        for linha in &gcode.linhas {
             let _ = writeln!(t, "{linha}");
         }
     }

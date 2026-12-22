@@ -34,7 +34,8 @@
 //! `eixo_x` e Y ao longo do outro, sempre para dentro da peça. Com o padrão (canto inferior
 //! esquerdo, X ao longo do comprimento) o desenho é a face principal vista de cima, como no
 //! modelo. Nos outros cantos o desenho é fiel às coordenadas medidas a partir daquele canto,
-//! o que pode espelhar a figura; é o que uma máquina que lê "X a partir do canto" precisa.
+//! o que pode espelhar a figura (a verificação `FB018` avisa quando espelha); é o que uma máquina
+//! que lê "X a partir do canto" precisa.
 //!
 //! # Verso
 //!

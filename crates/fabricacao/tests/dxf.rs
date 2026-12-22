@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use comum::leitor_dxf::{Dxf, ler};
 use fabricacao::para_testes::{dxf_da_peca, gerar_dxf};
 use fabricacao::perfil::{
-    ArquivoPor, Canto, FerramentaRasgo, LadoDaPeca, MomentoDaUsinagem, SobraSaiEm,
+    ArquivoPor, Canto, FerramentaRasgo, LadoDaPeca, MomentoDaUsinagem, OrigemPeca, SobraSaiEm,
     validar_nome_de_camada,
 };
 use fabricacao::{
@@ -1980,4 +1980,66 @@ fn furo_perto_da_diagonal_nao_muda_com_o_desconto_da_fita() {
     let p = perfil();
     let centros = |pc: &PecaFabricacao| circulos(&ler(&dxf_da_peca(&p, pc).unwrap().principal));
     assert_eq!(centros(&com_furo(0.0)), centros(&com_furo(1.0)));
+}
+
+/// Área com sinal (fórmula dos cadarços) de uma lista de vértices.
+fn area_com_sinal(v: &[(f64, f64)]) -> f64 {
+    let n = v.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (v[i], v[(i + 1) % n]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+/// Prova geométrica do aviso FB018: nas oito origens, a figura do DXF tem a mesma área, e o sinal
+/// da área só troca (é espelho) nos quatro cantos que `espelha_a_figura` aponta. Os outros quatro
+/// só giram.
+#[test]
+fn origem_espelha_a_figura_exatamente_onde_o_fb018_avisa() {
+    let pc = peca_sem_fita(&[(0.0, 0.0), (100.0, 0.0), (0.0, 50.0)]);
+    let base = area_com_sinal(&vertices_do_recorte(&perfil(), &pc));
+    assert!(base > 0.0, "área de referência: {base}");
+    let cantos = [
+        Canto::InferiorEsquerdo,
+        Canto::InferiorDireito,
+        Canto::SuperiorEsquerdo,
+        Canto::SuperiorDireito,
+    ];
+    let eixos = [LadoDaPeca::Comprimento, LadoDaPeca::Largura];
+    let mut espelhados = Vec::new();
+    for canto in cantos {
+        for eixo in eixos {
+            let mut p = perfil();
+            p.usinagem.origem = OrigemPeca {
+                canto,
+                eixo_x: eixo,
+            };
+            let area = area_com_sinal(&vertices_do_recorte(&p, &pc));
+            assert!(
+                (area.abs() - base).abs() < 0.01,
+                "{canto:?} {eixo:?}: {area}"
+            );
+            let espelha = area.signum() != base.signum();
+            assert_eq!(
+                p.usinagem.origem.espelha_a_figura(),
+                espelha,
+                "{canto:?} {eixo:?}"
+            );
+            if espelha {
+                espelhados.push((canto, eixo));
+            }
+        }
+    }
+    assert_eq!(
+        espelhados,
+        vec![
+            (Canto::InferiorEsquerdo, LadoDaPeca::Largura),
+            (Canto::InferiorDireito, LadoDaPeca::Comprimento),
+            (Canto::SuperiorEsquerdo, LadoDaPeca::Comprimento),
+            (Canto::SuperiorDireito, LadoDaPeca::Largura),
+        ]
+    );
 }

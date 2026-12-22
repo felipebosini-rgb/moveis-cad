@@ -629,9 +629,10 @@ fn contorno_da_peca(
     // Entalhe de borda: a fresa tem de alcançar o fundo dele. Um gargalo mais estreito que a fresa
     // (ou um entalhe que a fresa não cabe) não sai, e a conta é a mesma da varredura.
     for entalhe in &de_borda {
-        let estendido = varredura::estender_nas_bordas(entalhe, &retangulo, raio).ok_or_else(|| {
-            geometria("um entalhe de borda não estende na borda como uma peça só".to_owned())
-        })?;
+        let estendido =
+            varredura::estender_nas_bordas(entalhe, &retangulo, raio).ok_or_else(|| {
+                geometria("um entalhe de borda não estende na borda como uma peça só".to_owned())
+            })?;
         varredura::conferir_abertura(&contorno::poligono(&estendido), raio).map_err(geometria)?;
     }
     let linha = recorte::contorno_menos_recortes(&retangulo, &de_borda).map_err(geometria)?;

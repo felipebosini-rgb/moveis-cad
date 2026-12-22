@@ -223,7 +223,9 @@ impl Trecho {
 pub(crate) fn pontos_de_amostra(laco: &Laco) -> Vec<Ponto> {
     let mut pontos: Vec<Ponto> = laco.trechos.iter().map(|t| t.ponto(0.0)).collect();
     let n = pontos.len().max(1) as f64;
-    let (sx, sy) = pontos.iter().fold((0.0, 0.0), |(x, y), p| (x + p.0, y + p.1));
+    let (sx, sy) = pontos
+        .iter()
+        .fold((0.0, 0.0), |(x, y), p| (x + p.0, y + p.1));
     pontos.push((sx / n, sy / n));
     pontos
 }
@@ -286,12 +288,7 @@ const TOLERANCIA_DO_VERTICE_MM: f64 = 0.005;
 /// peça): um canto do caminho que não corresponde a vértice nenhum (o vértice virtual de um trecho
 /// curto que o offset engole) não recebe alívio, porque a fresa cortaria material que o desenho
 /// mantém.
-pub(crate) fn com_alivio_de_canto(
-    laco: &Laco,
-    distancia: f64,
-    raio: f64,
-    reais: &[Ponto],
-) -> Laco {
+pub(crate) fn com_alivio_de_canto(laco: &Laco, distancia: f64, raio: f64, reais: &[Ponto]) -> Laco {
     let n = laco.trechos.len();
     let mut trechos = Vec::with_capacity(3 * n);
     for i in 0..n {
@@ -326,9 +323,9 @@ pub(crate) fn com_alivio_de_canto(
             c.0 + bissetriz.0 * ate_o_vertice,
             c.1 + bissetriz.1 * ate_o_vertice,
         );
-        let e_real = reais.iter().any(|v| {
-            (v.0 - vertice.0).hypot(v.1 - vertice.1) <= TOLERANCIA_DO_VERTICE_MM
-        });
+        let e_real = reais
+            .iter()
+            .any(|v| (v.0 - vertice.0).hypot(v.1 - vertice.1) <= TOLERANCIA_DO_VERTICE_MM);
         if !e_real {
             continue;
         }

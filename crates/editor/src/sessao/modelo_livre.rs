@@ -303,6 +303,100 @@ impl Sessao {
 
     /// Tira o modelo livre do projeto num passo de desfazer com o nome dado ("Apagar modelo livre", ou "Apagar modelo
     /// livre vazio" ao sair do modo). Quem chama confere o modo e o projeto só para leitura.
+    /// A linha solta de um modelo livre sob o cursor (7 px, na escala da tela), se ela está na frente do sólido que o
+    /// raio atinge (B8). Sem linha ao alcance, ou com um sólido mais perto, `None`: o id da imagem decide. A linha
+    /// só aparece fora de sólidos ou sem sólido atrás dela, por isso não pega nada de dentro de uma peça.
+    pub(crate) fn linha_livre_na_frente(
+        &mut self,
+        pos: (f64, f64),
+    ) -> Option<vista3d::ReferenciaObjeto> {
+        const ALCANCE_PX: f64 = 7.0;
+        // Tolerância de profundidade: uma linha sobre a face que a sustenta conta como na frente (mm).
+        const TOLERANCIA_MM: f64 = 0.5;
+        let (w, h) = self.viewport;
+        let camera = self.camera_vista();
+        let m = camera.matriz_visao_projecao(w / h);
+        let raio = camera.raio_do_pixel(pos.0, pos.1, w, h)?;
+        let alcance = ALCANCE_PX * self.escala;
+        let cena = self.cena();
+        // Candidatas: (distância em pixels, referência, a, b), todas ao alcance.
+        let mut candidatas: Vec<(f64, vista3d::ReferenciaObjeto, [f64; 3], [f64; 3])> = Vec::new();
+        for o in &cena.objetos {
+            if !matches!(o.referencia, vista3d::ReferenciaObjeto::ModeloLivre { .. }) {
+                continue;
+            }
+            for [i, j] in vista3d::arestas_soltas(&o.malha) {
+                let (a, b) = (o.malha.posicoes[i as usize], o.malha.posicoes[j as usize]);
+                let (Some(pa), Some(pb)) = (
+                    vista3d::projetar_com(&m, a, w, h),
+                    vista3d::projetar_com(&m, b, w, h),
+                ) else {
+                    continue;
+                };
+                let (ax, ay, bx, by) = (pa.0, pa.1, pb.0, pb.1);
+                let (dx, dy) = (bx - ax, by - ay);
+                let len2 = dx * dx + dy * dy;
+                let u = if len2 > 0.0 {
+                    (((pos.0 - ax) * dx + (pos.1 - ay) * dy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let d = ((ax + dx * u - pos.0).powi(2) + (ay + dy * u - pos.1).powi(2)).sqrt();
+                if d <= alcance {
+                    candidatas.push((d, o.referencia, a, b));
+                }
+            }
+        }
+        if candidatas.is_empty() {
+            return None;
+        }
+        // O sólido mais perto do raio, de todo o conteúdo da cena (a profundidade em mm, ao longo do raio).
+        let mut solido: Option<f64> = None;
+        for o in &cena.objetos {
+            if crate::fita::raio_caixa(&raio, o.caixa.min, o.caixa.max).is_none() {
+                continue;
+            }
+            for i in 0..o.malha.triangulos.len() {
+                let v = o.malha.vertices_do_triangulo(i);
+                if let Some(t) = crate::fita::raio_triangulo(&raio, &v)
+                    && solido.is_none_or(|s| t < s)
+                {
+                    solido = Some(t);
+                }
+            }
+        }
+        candidatas.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let o = raio.origem;
+        let d = raio.direcao;
+        candidatas
+            .into_iter()
+            .find(|(_, _, a, b)| {
+                // Profundidade do ponto do segmento que o cursor pega (o mesmo parâmetro da tela, aqui em 3D).
+                let (pa, pb) = (
+                    vista3d::projetar_com(&m, *a, w, h),
+                    vista3d::projetar_com(&m, *b, w, h),
+                );
+                let (Some(pa), Some(pb)) = (pa, pb) else {
+                    return false;
+                };
+                let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
+                let len2 = dx * dx + dy * dy;
+                let u = if len2 > 0.0 {
+                    (((pos.0 - pa.0) * dx + (pos.1 - pa.1) * dy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let p = [
+                    a[0] + (b[0] - a[0]) * u - o[0],
+                    a[1] + (b[1] - a[1]) * u - o[1],
+                    a[2] + (b[2] - a[2]) * u - o[2],
+                ];
+                let t = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
+                solido.is_none_or(|s| t <= s + TOLERANCIA_MM)
+            })
+            .map(|(_, r, _, _)| r)
+    }
+
     /// Ao abrir o arquivo, tira os modelos livres sem geometria (B8). Não entra no histórico e não marca o projeto
     /// como alterado: não há nada neles a perder. Somente leitura não tira nada.
     pub fn tirar_modelos_livres_vazios_ao_abrir(&mut self) {

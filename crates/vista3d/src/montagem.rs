@@ -397,6 +397,55 @@ pub fn montar_arestas_da_malha(malha: &MalhaMundo, origem: V3) -> Vec<VerticeLin
     v
 }
 
+/// As arestas soltas de uma malha: as de `malha.arestas` que nenhum triângulo usa (uma linha sem face). Os pares
+/// vêm como estão na malha. Sem arestas, não há o que conferir.
+pub fn arestas_soltas(malha: &MalhaMundo) -> Vec<[u32; 2]> {
+    if malha.arestas.is_empty() {
+        return Vec::new();
+    }
+    let usadas: std::collections::HashSet<(u32, u32)> = malha
+        .triangulos
+        .iter()
+        .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+        .map(|(a, b)| (a.min(b), a.max(b)))
+        .collect();
+    malha
+        .arestas
+        .iter()
+        .filter(|a| !usadas.contains(&(a[0].min(a[1]), a[0].max(a[1]))))
+        .copied()
+        .collect()
+}
+
+/// As arestas soltas dos objetos de modelo livre entre os diretos da cena, relativas a `origem`. Só o modelo livre
+/// as tem em conta: elas aparecem no Sombreado, que não desenha as arestas das faces (B8).
+pub fn montar_arestas_soltas_diretas(
+    cena: &CenaVista,
+    diretos: &[usize],
+    origem: V3,
+) -> Vec<VerticeLinha> {
+    let mut v = Vec::new();
+    for &i in diretos {
+        let o = &cena.objetos[i];
+        if !matches!(
+            o.referencia,
+            crate::cena::ReferenciaObjeto::ModeloLivre { .. }
+        ) {
+            continue;
+        }
+        for a in arestas_soltas(&o.malha) {
+            for k in a {
+                v.push(VerticeLinha {
+                    posicao: relativo_f32(o.malha.posicoes[k as usize], origem),
+                    cor: COR_ARESTA,
+                    cor_face: COR_ARESTA,
+                });
+            }
+        }
+    }
+    v
+}
+
 /// Arestas apenas dos objetos diretos (não instanciados) da cena, relativas a `origem`.
 pub fn montar_arestas_diretas(
     cena: &CenaVista,
@@ -563,6 +612,26 @@ mod testes {
             MalhaMundo::caixa_orientada(&t, 100.0, 50.0, 18.0, [10, 20, 30, 255]),
         );
         c
+    }
+
+    #[test]
+    fn arestas_soltas_sao_as_que_nenhum_triangulo_usa() {
+        // Um triângulo (0,1,2) com as três arestas dele e uma aresta solta (2 com 3), sem face.
+        let malha = MalhaMundo {
+            posicoes: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 1.0]],
+            triangulos: vec![[0, 1, 2]],
+            cores: vec![[0, 0, 0, 255]],
+            aparencias: Vec::new(),
+            uvs: Vec::new(),
+            arestas: vec![[0, 1], [1, 2], [2, 0], [2, 3]],
+        };
+        assert_eq!(arestas_soltas(&malha), vec![[2, 3]]);
+        // A ordem de (a, b) não importa para achar a aresta de um triângulo.
+        let invertida = MalhaMundo {
+            arestas: vec![[1, 0], [2, 1], [0, 2]],
+            ..malha.clone()
+        };
+        assert!(arestas_soltas(&invertida).is_empty());
     }
 
     #[test]

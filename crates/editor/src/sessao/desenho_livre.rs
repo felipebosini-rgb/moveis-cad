@@ -513,6 +513,88 @@ mod testes {
         assert!(s.status().contains("só para leitura"), "{}", s.status());
     }
 
+    fn pixel_de(s: &mut Sessao, p: [f64; 3]) -> (f64, f64) {
+        let (w, h) = s.viewport();
+        let m = s.camera_vista().matriz_visao_projecao(w / h);
+        let (x, y, _) = vista3d::projetar_com(&m, p, w, h).expect("ponto visível");
+        (x, y)
+    }
+
+    #[test]
+    fn linha_solta_sem_face_pega_por_fora_e_o_duplo_clique_entra_no_modo() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        let caixa = {
+            let cid = s
+                .cena()
+                .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+                .expect("na cena");
+            s.cena().objeto(cid).expect("objeto").caixa
+        };
+        let (a, b) = (
+            [caixa.min[0], caixa.min[1], caixa.min[2]],
+            [caixa.max[0], caixa.max[1], caixa.min[2]],
+        );
+        // Tira as faces: sobra um modelo vazio, onde uma linha no piso vira a única aresta, sem face.
+        s.esvaziar_modelo_livre_para_teste(id);
+        s.definir_ferramenta(Ferramenta::Linha);
+        let (x0, y0) = pixel_de(&mut s, a);
+        s.fita_mover(x0, y0);
+        let cid = s
+            .cena()
+            .id_de(vista3d::ReferenciaObjeto::ModeloLivre { objeto: id })
+            .expect("na cena");
+        s.clicar_em(cid, x0, y0, crate::Modificadores::default());
+        let (x1, y1) = pixel_de(&mut s, b);
+        s.fita_mover(x1, y1);
+        s.clicar_em(cid, x1, y1, crate::Modificadores::default());
+        s.sair_da_edicao_livre();
+        let o = s
+            .projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("com uma linha, o modelo fica");
+        let (m, _) = modelo_livre::de_geometria(&o.geometria).expect("abre");
+        assert_eq!(m.modelo().faces.len(), 0, "nenhuma face: é só a linha");
+        // O meio da linha, por fora: o clique seleciona o modelo (a linha está ao alcance e não há sólido atrás dela).
+        let meio = [
+            (a[0] + b[0]) / 2.0,
+            (a[1] + b[1]) / 2.0,
+            (a[2] + b[2]) / 2.0,
+        ];
+        let (x, y) = pixel_de(&mut s, meio);
+        s.clicar_em(0, x, y, crate::Modificadores::default());
+        assert!(
+            s.selecao()
+                .itens()
+                .any(|i| matches!(i, crate::selecao::Item::ModeloLivre(m) if m == id)),
+            "o clique na linha solta escolhe o modelo"
+        );
+        s.duplo_clique_em(0, x, y);
+        assert!(
+            s.editando_livre().is_some(),
+            "o duplo clique na linha entra no modo"
+        );
+    }
+
+    #[test]
+    fn modelo_vazio_nao_quebra_enquadrar_nem_a_proxima_insercao() {
+        let (mut s, id) = sessao_com_caixa();
+        s.entrar_na_edicao_livre(id).expect("entrar");
+        s.esvaziar_modelo_livre_para_teste(id);
+        s.enquadrar_tudo();
+        assert!(s.cena().caixa().e_vazia() || s.cena().caixa().min.iter().all(|c| c.is_finite()));
+        s.sair_da_edicao_livre();
+        assert!(
+            s.projeto().modelos_livres().obter(id).is_none(),
+            "o vazio saiu"
+        );
+        let novo = s.inserir_modelo_livre();
+        assert!(novo.is_ok(), "{novo:?}");
+        let x = s.cena().caixa();
+        assert!(x.min.iter().chain(&x.max).all(|c| c.is_finite()), "{x:?}");
+    }
+
     #[test]
     fn abrir_tira_o_vazio_sem_historico_e_sem_marcar_alteracao() {
         let (mut s, id) = sessao_com_caixa();

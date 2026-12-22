@@ -43,8 +43,8 @@ use crate::maquete::{
 use crate::matematica::{V3, normalizar, para_f32};
 use crate::montagem::{
     DadosInstancia, Destaque3d, Linha3d, Vertice, VerticeLinha, montar_anotacoes,
-    montar_arestas_da_malha, montar_arestas_diretas, montar_destaques, origem_para,
-    origem_precisa_mudar, para_cada_vertice_da_malha_no_intervalo,
+    montar_arestas_da_malha, montar_arestas_diretas, montar_arestas_soltas_diretas,
+    montar_destaques, origem_para, origem_precisa_mudar, para_cada_vertice_da_malha_no_intervalo,
     para_cada_vertice_direto_do_intervalo, para_cada_vertice_dos_niveis_do_intervalo,
 };
 use crate::realista::janela::{JanelaImagem, com_janela};
@@ -242,6 +242,8 @@ struct Geometria {
     instanciados: Vec<GrupoInstanciadoNaGpu>,
     /// As arestas diretas, em pedaços de no máximo um bloco (cada um com a sua contagem de vértices).
     arestas: Vec<(wgpu::Buffer, u32)>,
+    /// As arestas soltas do modelo livre (sem face): desenhadas também no Sombreado (B8). Repetem as de `arestas`.
+    arestas_soltas: Vec<(wgpu::Buffer, u32)>,
     /// Os níveis simplificados dos objetos pesados (só o Realista na navegação os desenha).
     niveis: Option<NiveisNaGpu>,
 }
@@ -879,6 +881,7 @@ impl Renderizador {
                 blocos: Vec::new(),
                 instanciados: Vec::new(),
                 arestas: Vec::new(),
+                arestas_soltas: Vec::new(),
                 niveis: None,
             },
             teto_do_bloco: TETO_DO_BLOCO_BYTES,
@@ -1123,6 +1126,7 @@ impl Renderizador {
             .geometria
             .arestas
             .iter()
+            .chain(&self.geometria.arestas_soltas)
             .map(|(_, n)| u64::from(*n) * bytes_por_linha)
             .sum();
         let bytes_por_nivel = (size_of::<Vertice>() + size_of::<DadosVertice>()) as u64;
@@ -1258,10 +1262,23 @@ impl Renderizador {
             })
             .collect();
         drop(a);
+        let soltas = montar_arestas_soltas_diretas(cena, diretos, origem);
+        let arestas_soltas = cortar_em_intervalos(soltas.len(), por_bloco_linha)
+            .into_iter()
+            .map(|r| {
+                let fatia = &soltas[r];
+                (
+                    criar_buffer_de_vertices(device, "arestas soltas", cast_slice(fatia)),
+                    fatia.len() as u32,
+                )
+            })
+            .collect();
+        drop(soltas);
         self.geometria = Geometria {
             blocos,
             instanciados,
             arestas,
+            arestas_soltas,
             niveis: None,
         };
     }
@@ -1788,6 +1805,14 @@ impl Renderizador {
                         p.set_vertex_buffer(0, b.vertices.slice(..));
                         p.draw(0..b.n, 0..g.n_instancias);
                     }
+                }
+            }
+            // No Sombreado, só as arestas soltas do modelo livre (uma linha sem face) aparecem: as das faces não (B8).
+            if opcoes.modo == ModoVista::Sombreado && !self.geometria.arestas_soltas.is_empty() {
+                p.set_pipeline(&self.pipeline_linhas);
+                for (buf, n) in &self.geometria.arestas_soltas {
+                    p.set_vertex_buffer(0, buf.slice(..));
+                    p.draw(0..*n, 0..1);
                 }
             }
             if opcoes.modo != ModoVista::Sombreado {
@@ -2511,6 +2536,7 @@ impl Renderizador {
                     blocos: Vec::new(),
                     instanciados: Vec::new(),
                     arestas: Vec::new(),
+                    arestas_soltas: Vec::new(),
                     niveis: None,
                 };
                 self.layout = Arc::new(LayoutDeMalhas::default());

@@ -2092,12 +2092,15 @@ impl Sessao {
         }
         match self.ferramenta {
             Ferramenta::Selecionar => {
-                let alvo = self.objeto_do_id(id).or_else(|| {
-                    let (w, h) = self.viewport;
-                    let raio = self.camera_vista().raio_do_pixel(x, y, w, h)?;
-                    let caixas = self.caixas_de_quarentena();
-                    vista3d::acertar_caixa_de_quarentena(raio, &caixas)
-                });
+                let alvo = self
+                    .linha_livre_na_frente((x, y))
+                    .or_else(|| self.objeto_do_id(id))
+                    .or_else(|| {
+                        let (w, h) = self.viewport;
+                        let raio = self.camera_vista().raio_do_pixel(x, y, w, h)?;
+                        let caixas = self.caixas_de_quarentena();
+                        vista3d::acertar_caixa_de_quarentena(raio, &caixas)
+                    });
                 self.selecao
                     .clicar(alvo, ModoSelecao::dos_modificadores(mods));
                 if let Some(aviso) = self.texto_rodape_selecao_isolada() {
@@ -2120,12 +2123,29 @@ impl Sessao {
     /// Duplo clique com a ferramenta de seleção: entra no móvel e seleciona a chapa. Com a
     /// edição do móvel aberta, o contexto do móvel fica (o duplo clique no fundo só limpa as
     /// chapas).
+    /// Duplo clique no pixel `(x, y)`: uma linha solta do modelo livre ao alcance (e na frente do sólido) vale antes do
+    /// id da imagem (B8). Sem isso, é `duplo_clique(id)`.
+    pub fn duplo_clique_em(&mut self, id: u32, x: f64, y: f64) {
+        if self.edicao_livre.is_none()
+            && self.ferramenta == Ferramenta::Selecionar
+            && let Some(linha) = self.linha_livre_na_frente((x, y))
+        {
+            self.duplo_clique_do_alvo(Some(linha));
+            return;
+        }
+        self.duplo_clique(id);
+    }
+
     pub fn duplo_clique(&mut self, id: u32) {
         if self.edicao_livre.is_some() {
             return;
         }
+        let alvo = self.objeto_do_id(id);
+        self.duplo_clique_do_alvo(alvo);
+    }
+
+    fn duplo_clique_do_alvo(&mut self, alvo: Option<ReferenciaObjeto>) {
         if self.ferramenta == Ferramenta::Selecionar {
-            let alvo = self.objeto_do_id(id);
             if let Some(ReferenciaObjeto::ModeloLivre { objeto }) = alvo {
                 if let Err(erro) = self.entrar_na_edicao_livre(objeto) {
                     self.definir_mensagem(erro.to_string());

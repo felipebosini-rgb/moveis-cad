@@ -897,7 +897,7 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
                 });
             if duplo {
                 e.ultimo_clique = None;
-                e.projeto.sessao.duplo_clique(id);
+                e.projeto.sessao.duplo_clique_em(id, pos.0, pos.1);
             } else {
                 e.ultimo_clique = Some((agora, pos));
                 e.projeto.sessao.clicar_em(id, pos.0, pos.1, mods);

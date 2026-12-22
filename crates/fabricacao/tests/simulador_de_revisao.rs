@@ -9,10 +9,12 @@ mod comum;
 use comum::simulador_de_revisao::{erros, provar};
 use comum::{mm, projeto_de_pecas_com_usinagens, projeto_de_uma_peca};
 use fabricacao::maquina::{ConfigCorte, EixoDaMesa, SentidoDoCorte};
-use fabricacao::perfil::ConfigNesting;
+use fabricacao::perfil::{ConfigNesting, SobraSaiEm};
 use fabricacao::trajetoria::{Trajetorias, trajetorias_do_projeto};
 use fabricacao::{Perfil, perfis_de_fabrica};
-use modelo::{Face, OrigemUsinagem, Ponto2, Projeto, Usinagem};
+use modelo::{
+    Chapa, Face, Fitas, Material, OrigemUsinagem, Ponto2, Projeto, TipoMaterial, Usinagem,
+};
 use std::collections::BTreeMap;
 
 const O: OrigemUsinagem = OrigemUsinagem::Manual;
@@ -757,4 +759,127 @@ fn amostra_de_sementes_fixas_sai_limpa_ou_fb019() {
         let pr = uma(vec![usinagem], comp, larg, espessura);
         limpo_ou_fb019(&format!("amostra semente {semente}"), &pr, &p);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// I1: rasgo e rebaixo que vão até a fita partem da geometria já recortada pelo contorno de corte
+// (`plano_dxf::planejar`), e não das medidas finais cruas.
+// ---------------------------------------------------------------------------------------------
+
+/// Põe fita nas bordas marcadas (`[c1, c2, l1, l2]`) de cada peça do projeto, em `ordem` das peças.
+/// A fita tem 1 mm: a ponta do rasgo ou do rebaixo que vai até a borda cai nela.
+fn com_bordas(mut p: Projeto, bordas: &[[bool; 4]]) -> Projeto {
+    let ids: Vec<_> = p.chapas().iter().map(|(i, _)| i).collect();
+    p.transacao("fitas da peça de teste", |tx| {
+        let fita = tx.inserir(Material {
+            nome: "Fita 1".into(),
+            codigo: "FITA1".into(),
+            revisao: 1,
+            codigos_externos: Default::default(),
+            tipo: TipoMaterial::Fita {
+                largura: mm(22.0),
+                espessura: mm(1.0),
+                combina_com: None,
+            },
+            cor: None,
+            textura: None,
+            aparencia: None,
+        });
+        for (id, b) in ids.iter().zip(bordas) {
+            let com = |on: bool| on.then_some(fita);
+            tx.alterar(*id, |ch: &mut Chapa| {
+                ch.fitas = Fitas {
+                    c1: com(b[0]),
+                    c2: com(b[1]),
+                    l1: com(b[2]),
+                    l2: com(b[3]),
+                };
+            })?;
+        }
+        Ok(())
+    })
+    .expect("fitas da peça de teste");
+    p
+}
+
+#[test]
+fn rasgo_que_vai_ate_a_fita_sai_com_a_boca_inteira() {
+    // Rasgo de 6,5 de ponta a ponta, com fita nas pontas: a fresa de 5 e a de 6 cortam a boca toda.
+    for d in [5.0, 6.0] {
+        let p = com(perfil(), |p| ferr(p, 5).diametro = mm(d));
+        let pr = com_bordas(
+            uma(
+                vec![rasgo((0.0, 540.0), (720.0, 540.0), 6.5, 8.0)],
+                720.0,
+                560.0,
+                18.0,
+            ),
+            &[[true, false, true, true]],
+        );
+        exige_limpo(&format!("rasgo 6,5 ate a fita, fresa {d}"), &pr, &p);
+    }
+}
+
+#[test]
+fn rasgo_de_12_5_e_rebaixo_aberto_na_borda_com_fita_saem_sem_resto() {
+    let p = com(perfil(), |p| ferr(p, 5).diametro = mm(12.0));
+    let pr = com_bordas(
+        uma(
+            vec![rasgo((0.0, 540.0), (720.0, 540.0), 12.5, 8.0)],
+            720.0,
+            560.0,
+            18.0,
+        ),
+        &[[true, false, true, true]],
+    );
+    exige_limpo("rasgo 12,5 com fresa de 12 ate a fita", &pr, &p);
+    let pr = com_bordas(
+        uma(
+            vec![rebaixo(&ret(0.0, 100.0, 60.0, 100.0), 6.0)],
+            720.0,
+            560.0,
+            18.0,
+        ),
+        &[[true, true, true, true]],
+    );
+    exige_limpo("rebaixo aberto na borda com fita, fresa de 12", &pr, &p);
+}
+
+#[test]
+fn sobra_dividida_mantem_o_rasgo_no_lugar_da_peca() {
+    let mut p = com(perfil(), |p| ferr(p, 5).diametro = mm(6.0));
+    p.medidas.sobra_esquadrejar = mm(3.0);
+    p.medidas.sobra_sai_em = SobraSaiEm::Dividida;
+    let pr = com_bordas(
+        uma(
+            vec![rasgo((0.0, 540.0), (720.0, 540.0), 6.5, 8.0)],
+            720.0,
+            560.0,
+            18.0,
+        ),
+        &[[true, false, true, true]],
+    );
+    exige_limpo("sobra dividida com rasgo ate a fita", &pr, &p);
+}
+
+#[test]
+fn peca_girada_com_rasgo_ate_a_fita_sai_sem_resto() {
+    let pecas: Vec<Vec<Usinagem>> = (0..8)
+        .map(|_| vec![rasgo((0.0, 540.0), (720.0, 540.0), 6.5, 8.0)])
+        .collect();
+    let pr = com_bordas(
+        projeto_de_pecas_com_usinagens(pecas, 720.0, 560.0, 18.0),
+        &[[true, false, true, true]; 8],
+    );
+    let p = com(perfil(), |p| ferr(p, 5).diametro = mm(6.0));
+    let t = trajetorias_do_projeto(&pr, &p);
+    let girada = t
+        .plano
+        .as_ref()
+        .is_some_and(|pl| pl.chapas.iter().any(|c| c.pecas.iter().any(|pc| pc.girada)));
+    assert!(
+        girada,
+        "o arranjo não girou nenhuma peça: o caso não foi exercido"
+    );
+    exige_limpo("peças giradas com rasgo ate a fita", &pr, &p);
 }

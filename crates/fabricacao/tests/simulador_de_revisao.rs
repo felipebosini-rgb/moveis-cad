@@ -8,7 +8,7 @@ mod comum;
 
 use comum::simulador_de_revisao::{erros, provar};
 use comum::{mm, projeto_de_pecas_com_usinagens, projeto_de_uma_peca};
-use fabricacao::maquina::{ConfigCorte, SentidoDoCorte};
+use fabricacao::maquina::{ConfigCorte, EixoDaMesa, SentidoDoCorte};
 use fabricacao::perfil::ConfigNesting;
 use fabricacao::trajetoria::{Trajetorias, trajetorias_do_projeto};
 use fabricacao::{Perfil, perfis_de_fabrica};
@@ -661,4 +661,21 @@ fn rebaixo_quadrado_de_28_004_com_rampa_de_500_nao_gira_em_anel_minusculo() {
     let n = nmov(&t);
     assert!(n < 20_000, "o rebaixo deu {n} movimentos");
     exige_limpo("rebaixo quadrado de 28,004", &pr, &p);
+}
+
+#[test]
+fn mesa_com_comprimento_da_chapa_em_y_aceita_chapa_de_2750_por_1850() {
+    // Mesa de 1850 (X) por 2750 (Y), chapa de 2750 de comprimento no eixo Y: a peça cabe, e a fresa
+    // não sai da mesa. O limite do lado comprido tem de ser o de Y (I2).
+    let p = com(perfil(), |p| {
+        let mesa = &mut p.maquina.as_mut().expect("maquina").mesa;
+        mesa.tamanho_x = mm(1850.0);
+        mesa.tamanho_y = mm(2750.0);
+        mesa.comprimento_da_chapa_em = EixoDaMesa::Y;
+    });
+    // A peça de 2600 por 1700 chega até 2600 mm no eixo Y, bem além do lado curto (1850 mm) da mesa.
+    let pr = uma(vec![], 2600.0, 1700.0, 18.0);
+    let t = trajetorias_do_projeto(&pr, &p);
+    assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
+    assert!(!t.chapas.is_empty());
 }

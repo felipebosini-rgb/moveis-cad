@@ -440,10 +440,18 @@ fn corte_passar(corte: &ConfigCorte) -> i64 {
 
 /// O primeiro movimento que tira a fresa da mesa (o centro fora de `0..tamanho`), em mm na chapa.
 fn fora_da_mesa(ops: &[Operacao], mesa: &Mesa) -> Option<String> {
-    let (tx, ty) = (
-        i64::from(mesa.tamanho_x.um()),
-        i64::from(mesa.tamanho_y.um()),
-    );
+    // As coordenadas são da chapa, com o comprimento no x. Com o comprimento no eixo Y da mesa, o x
+    // da chapa vai para o Y da mesa: os limites trocam (a conferência de caber usa o mesmo mapa).
+    let (tx, ty) = match mesa.comprimento_da_chapa_em {
+        EixoDaMesa::X => (
+            i64::from(mesa.tamanho_x.um()),
+            i64::from(mesa.tamanho_y.um()),
+        ),
+        EixoDaMesa::Y => (
+            i64::from(mesa.tamanho_y.um()),
+            i64::from(mesa.tamanho_x.um()),
+        ),
+    };
     for op in ops {
         for m in &op.movimentos {
             let (x, y) = match *m {

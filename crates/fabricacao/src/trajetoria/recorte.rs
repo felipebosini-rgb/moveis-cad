@@ -9,7 +9,7 @@
 //! dentro dele, e o miolo cai quando a volta fecha.
 //!
 //! A conferência é por área: o resultado tem de dar exatamente o retângulo menos cada recorte. Se
-//! a peça se dividir, ou sobrar um furo, a conta não fecha e é `FB019`, não caminho torto.
+//! a peça se dividir, ou sobrar um furo, a conta não fecha e é `FB021`, não caminho torto.
 
 use cavalier_contours::polyline::{BooleanOp, PlineSource, Polyline};
 
@@ -42,7 +42,7 @@ fn area_das_partes(partes: &[Polyline<f64>]) -> f64 {
 }
 
 /// Linha de corte da peça: o retângulo menos os recortes que tocam a borda. Erro (texto para o
-/// `FB019`) quando a peça se divide, sobra furo, ou a área não bate com a conta por recorte.
+/// `FB021`) quando a peça se divide, sobra furo, ou a área não bate com a conta por recorte.
 pub(crate) fn contorno_menos_recortes(
     retangulo: &[Ponto],
     recortes: &[Vec<Ponto>],

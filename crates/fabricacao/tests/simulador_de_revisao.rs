@@ -140,13 +140,13 @@ fn exige_limpo(nome: &str, pr: &Projeto, p: &Perfil) {
     assert!(d.is_empty(), "{nome}: o simulador acusou {d:#?}");
 }
 
-/// Ou sai limpa, ou é recusada com `FB019`: nunca sai com defeito calado.
-fn limpo_ou_fb019(nome: &str, pr: &Projeto, p: &Perfil) {
+/// Ou sai limpa, ou é recusada com `FB021`: nunca sai com defeito calado.
+fn limpo_ou_fb021(nome: &str, pr: &Projeto, p: &Perfil) {
     let t = trajetorias_do_projeto(pr, p);
     if t.chapas.is_empty() {
         assert!(
-            erros(&t).iter().any(|e| e.starts_with("FB019")),
-            "{nome}: recusou sem o FB019: {:?}",
+            erros(&t).iter().any(|e| e.starts_with("FB021")),
+            "{nome}: recusou sem o FB021: {:?}",
             erros(&t)
         );
     } else {
@@ -375,7 +375,7 @@ fn pele_deixa_a_espessura_dela_presa_a_chapa() {
 }
 
 #[test]
-fn pele_que_nao_e_menor_que_a_chapa_sai_sem_pele_com_fb020() {
+fn pele_que_nao_e_menor_que_a_chapa_sai_sem_pele_com_fb022() {
     // Chapa de 3: a pele de 3 ou de 5 mm não deixa nada preso. A peça sai sem pele, com o aviso.
     for pele in [3.0, 5.0] {
         let pr = uma(vec![], 150.0, 100.0, 3.0);
@@ -389,8 +389,8 @@ fn pele_que_nao_e_menor_que_a_chapa_sai_sem_pele_com_fb020() {
         let aviso = t
             .verificacoes
             .iter()
-            .find(|v| v.codigo == "FB020")
-            .unwrap_or_else(|| panic!("pele {pele}: sem FB020"));
+            .find(|v| v.codigo == "FB022")
+            .unwrap_or_else(|| panic!("pele {pele}: sem FB022"));
         assert!(aviso.mensagem.contains("pele"), "{}", aviso.mensagem);
         assert_eq!(
             fundo_do_tipo(&t, fabricacao::trajetoria::TipoDeOperacao::SoltarPele),
@@ -479,9 +479,9 @@ fn alivio_nao_passa_do_vertice_do_chanfro_arredondado_e_trapezio_largo() {
             c.get(2)
         );
     }
-    // Topo de 5 mm sob fresa de 8: o gargalo não deixa a fresa entrar, então a recusa (FB019) é a
+    // Topo de 5 mm sob fresa de 8: o gargalo não deixa a fresa entrar, então a recusa (FB021) é a
     // saída certa. O rebaixo do entalhe de fundo 6 deixa sobra e vai para o teste de área (B2).
-    limpo_ou_fb019(
+    limpo_ou_fb021(
         "rebaixo trapézio de topo 5 com alívio",
         &uma(vec![rebaixo(&trapezio(5.0), 6.0)], 400.0, 200.0, 18.0),
         &p,
@@ -489,7 +489,7 @@ fn alivio_nao_passa_do_vertice_do_chanfro_arredondado_e_trapezio_largo() {
 }
 
 #[test]
-fn haltere_com_gargalo_de_4_mm_e_recusado_com_fb019() {
+fn haltere_com_gargalo_de_4_mm_e_recusado_com_fb021() {
     // Recorte interno em haltere: o gargalo de 4 mm não deixa a fresa de 6 passar, e o caminho se
     // partia em dois. Antes, saía só um dos lados, com zero erros (B2).
     let haltere = vec![
@@ -507,7 +507,7 @@ fn haltere_com_gargalo_de_4_mm_e_recusado_com_fb019() {
         (100.0, 90.0),
     ];
     let pr = uma(vec![recorte(&haltere)], 400.0, 200.0, 18.0);
-    recusa("haltere com gargalo de 4 mm", &pr, &perfil(), "FB019");
+    recusa("haltere com gargalo de 4 mm", &pr, &perfil(), "FB021");
 }
 
 #[test]
@@ -515,7 +515,7 @@ fn entalhe_de_borda_de_5_por_50_com_fresa_de_6_e_recusado() {
     // Entalhe na borda de 5 mm de boca e 50 mm de fundo: a fresa de 6 não entra e o entalhe não sai.
     let entalhe = ret(0.0, 80.0, 50.0, 5.0);
     let pr = uma(vec![recorte(&entalhe)], 400.0, 200.0, 18.0);
-    recusa("entalhe de borda de 5 por 50", &pr, &perfil(), "FB019");
+    recusa("entalhe de borda de 5 por 50", &pr, &perfil(), "FB021");
 }
 
 #[test]
@@ -532,24 +532,24 @@ fn entalhe_em_t_com_boca_de_5_mm_e_recusado() {
         (0.0, 85.0),
     ];
     let pr = uma(vec![recorte(&t)], 400.0, 200.0, 18.0);
-    recusa("entalhe em T com boca de 5 mm", &pr, &perfil(), "FB019");
+    recusa("entalhe em T com boca de 5 mm", &pr, &perfil(), "FB021");
 }
 
 #[test]
 fn recorte_interno_de_6_mm_com_fresa_de_6_e_fenda_de_5_9_recusada() {
     // Fenda de 6 mm sai com a fresa de 6 (ou sai limpa, ou recusada: o raio da fresa é exato). A de
-    // 5,9 mm é mais estreita que a fresa e tem de ser recusada com FB019. A de 6,02 mm sai limpa.
+    // 5,9 mm é mais estreita que a fresa e tem de ser recusada com FB021. A de 6,02 mm sai limpa.
     for (largura, o_que) in [(6.0, "6"), (6.02, "6,02")] {
         let fenda = ret(100.0, 50.0, 100.0, largura);
         let pr = uma(vec![recorte(&fenda)], 400.0, 200.0, 18.0);
-        limpo_ou_fb019(&format!("recorte interno de {o_que} mm"), &pr, &perfil());
+        limpo_ou_fb021(&format!("recorte interno de {o_que} mm"), &pr, &perfil());
     }
     let fina = ret(100.0, 50.0, 100.0, 5.9);
     recusa(
         "recorte interno de 5,9 mm",
         &uma(vec![recorte(&fina)], 400.0, 200.0, 18.0),
         &perfil(),
-        "FB019",
+        "FB021",
     );
 }
 
@@ -573,9 +573,9 @@ fn rebaixo_em_l_com_paredes_largas_sai_limpo() {
 }
 
 #[test]
-fn trapezios_de_topo_4_2_1_com_alivio_saem_limpos_ou_fb019() {
+fn trapezios_de_topo_4_2_1_com_alivio_saem_limpos_ou_fb021() {
     // A prova da B2 era o recorte de trapézio com topo de 4, 2 e 1 mm, fresa de 6, zero erros. Agora
-    // ou sai limpo (sem sobra), ou é recusado com FB019: o gargalo do topo não cabe a fresa.
+    // ou sai limpo (sem sobra), ou é recusado com FB021: o gargalo do topo não cabe a fresa.
     let p = com_alivio(perfil());
     for topo in [4.0, 2.0, 1.0] {
         let trapezio = vec![
@@ -584,7 +584,7 @@ fn trapezios_de_topo_4_2_1_com_alivio_saem_limpos_ou_fb019() {
             (130.0 + topo / 2.0, 150.0),
             (130.0 - topo / 2.0, 150.0),
         ];
-        limpo_ou_fb019(
+        limpo_ou_fb021(
             &format!("rebaixo trapézio de topo {topo} com alívio"),
             &uma(vec![rebaixo(&trapezio, 6.0)], 400.0, 200.0, 18.0),
             &p,
@@ -595,7 +595,7 @@ fn trapezios_de_topo_4_2_1_com_alivio_saem_limpos_ou_fb019() {
 #[test]
 fn dente_de_5_por_7_num_rebaixo_grande_com_fresa_de_8_e_recusado() {
     // Rebaixo de 580 x 380 com um dente de 5 x 7 mm (a fresa de 8 não entra): o dente é um gargalo
-    // e tem de ser recusado. A folga do FB019 não pode crescer com o perímetro e engolir o dente (I6).
+    // e tem de ser recusado. A folga do FB021 não pode crescer com o perímetro e engolir o dente (I6).
     let rebaixo_com_dente = vec![
         (10.0, 10.0),
         (590.0, 10.0),
@@ -611,7 +611,7 @@ fn dente_de_5_por_7_num_rebaixo_grande_com_fresa_de_8_e_recusado() {
         "rebaixo 600 x 400 com dente de 5 x 7",
         &pr,
         &perfil(),
-        "FB019",
+        "FB021",
     );
 }
 
@@ -632,7 +632,7 @@ fn dente_de_7_por_15_num_rebaixo_de_1960_por_960_com_fresa_de_8_e_recusado() {
         "rebaixo 1960 x 960 com dente de 7 x 15",
         &pr,
         &perfil(),
-        "FB019",
+        "FB021",
     );
 }
 
@@ -733,10 +733,10 @@ impl Gerador {
 }
 
 #[test]
-fn amostra_de_sementes_fixas_sai_limpa_ou_fb019() {
+fn amostra_de_sementes_fixas_sai_limpa_ou_fb021() {
     // Amostra pequena da revisão, com sementes fixas: cada peça tem um rebaixo ou um recorte
     // retangular, e fresa, passo, rampa e alívio sorteados. Cada uma sai limpa, ou é recusada com
-    // FB019. Nada pode sair com defeito no simulador.
+    // FB021. Nada pode sair com defeito no simulador.
     for semente in 1..=6u64 {
         let mut g = Gerador(semente.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let espessura = g.escolhe(&[6.0, 15.0, 18.0]);
@@ -757,7 +757,7 @@ fn amostra_de_sementes_fixas_sai_limpa_ou_fb019() {
             p.usinagem.alivio_de_canto = Some(mm(6.0));
         }
         let pr = uma(vec![usinagem], comp, larg, espessura);
-        limpo_ou_fb019(&format!("amostra semente {semente}"), &pr, &p);
+        limpo_ou_fb021(&format!("amostra semente {semente}"), &pr, &p);
     }
 }
 

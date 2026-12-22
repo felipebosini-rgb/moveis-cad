@@ -127,7 +127,7 @@ Travas de `chapas` (além das do nesting acima):
 - As saídas `chapas` e `dxf` são independentes: `chapas` sem `dxf` funciona. Erro de usinagem (FB004,
   FB005, FB009, FB014) bloqueia as chapas e deixa o plano, a lista e o orçamento sair.
 
-Avisos (`FB017`): a chapa não leva o que é feito no verso e os furos de borda. Se a peça tem usinagem
+Avisos (`FB019`): a chapa não leva o que é feito no verso e os furos de borda. Se a peça tem usinagem
 no verso ou furo de borda, o aviso lista a peça e o número de usinagens. O aviso não bloqueia; o
 operador precisa fazer esse trabalho depois do corte. O arranjo livre não é ótimo: o PDF diz isso.
 
@@ -154,15 +154,15 @@ máquina. Os valores abaixo são ilustrativos.
 | `passo_lateral` | % do diâmetro | Distância entre voltas da varredura (rebaixo, rasgo, miolo) e entre voltas da hélice do furo. Acima de 50% sobra miolo sem cortar | de 5 a 50 |
 | `sentido` | `concordante` ou `discordante` | Lado da fresa que encosta na peça. Concordante deixa a borda mais limpa e é o padrão. O contorno externo vai no sentido horário quando é concordante | um dos dois |
 | `area_da_peca_pequena` | cm² | Peça (ou miolo de recorte) menor que isto é pequena: o vácuo segura pouco. Miolo pequeno é varrido inteiro, para não virar peça solta. `0` desliga | 0 ou mais |
-| `pele` | mm | Peça pequena deixa esta espessura presa à chapa no contorno, e uma volta leve a solta no fim. `0` não deixa pele: sai o aviso `FB020`. A pele fica presa pela espessura dela, `espessura − pele`, e o `passar_da_chapa` não entra nela. Pele que não é menor que a chapa sai sem pele, com `FB020` | de 0 a 5 |
+| `pele` | mm | Peça pequena deixa esta espessura presa à chapa no contorno, e uma volta leve a solta no fim. `0` não deixa pele: sai o aviso `FB022`. A pele fica presa pela espessura dela, `espessura − pele`, e o `passar_da_chapa` não entra nela. Pele que não é menor que a chapa sai sem pele, com `FB022` | de 0 a 5 |
 
-Códigos da trajetória (além das travas `FB001`..`FB017` e `CH`, que rodam com a saída de chapas ligada):
-`FB018` falta ferramenta; `FB019` geometria que a fresa não faz (fresa larga demais, gargalo, raio
-maior que o espaço entre peças na ponta aberta, recorte que divide a peça); `FB020` peça pequena sem
-pele (aviso); `FB021` chapa ou fresa fora da mesa; `FB022` escareado de bancada (aviso); `PF001` perfil
+Códigos da trajetória (além das travas `FB001`..`FB019` e `CH`, que rodam com a saída de chapas ligada):
+`FB020` falta ferramenta; `FB021` geometria que a fresa não faz (fresa larga demais, gargalo, raio
+maior que o espaço entre peças na ponta aberta, recorte que divide a peça); `FB022` peça pequena sem
+pele (aviso); `FB023` chapa ou fresa fora da mesa; `FB024` escareado de bancada (aviso); `PF001` perfil
 inválido; `PF002` cadastro ou plano que a trajetória não tem (sem `corte`, sem nesting, plano que não sai);
-`IN001` erro interno da conferência final (defeito do programa, não do cadastro). `FB018`, `FB019`, `FB021`,
-`PF001`, `PF002` e `IN001` bloqueiam só a trajetória, não os arquivos de saída; `FB020` e `FB022` são avisos.
+`IN001` erro interno da conferência final (defeito do programa, não do cadastro). `FB020`, `FB021`, `FB023`,
+`PF001`, `PF002` e `IN001` bloqueiam só a trajetória, não os arquivos de saída; `FB022` e `FB024` são avisos.
 
 Regras de geometria que a trajetória aplica:
 
@@ -170,13 +170,13 @@ Regras de geometria que a trajetória aplica:
   um raio da fresa para fora. A fresa é a primeira de contorno com diâmetro até o do nesting.
 - Rebaixo e rasgo são varridos de dentro para fora; a última volta acaba a parede. Uma ponta do rasgo ou
   do rebaixo que está sobre a borda da peça é estendida um raio para fora, para não sobrar canto
-  arredondado. Por isso um raio maior que o espaço entre peças é `FB019`.
+  arredondado. Por isso um raio maior que o espaço entre peças é `FB021`.
 - A trajetória parte do que o DXF da chapa desenha (`plano_dxf::planejar`), já recortado pelo contorno de
   corte: a ponta de rasgo, rebaixo ou recorte que passa da peça (fita descontada) é cortada na borda do
   quadro, e a ponta que chega à borda é estendida como acima (I1). Verso, furo de borda e o que a máquina
   não usina ficam de fora.
 - Rasgo da largura exata da fresa corre pelo eixo (a parede vai 10 µm para dentro para a volta caber).
-- Área que a fresa alcança (`FB019`): antes de varrer, a área pedida é comparada com a que a fresa
+- Área que a fresa alcança (`FB021`): antes de varrer, a área pedida é comparada com a que a fresa
   alcança, que é a abertura (erosão pelo raio, depois dilatação pelo raio). A diferença só pode ser o
   canto convexo que a fresa redonda deixa, `r²·(tan(d/2) − d/2)` com `d` o giro do canto (quatro cantos
   de 90° deixam `4·r²·(1 − π/4)`), mais uma folga fixa de 2 mm² (resíduo numérico das compensações). Só
@@ -184,7 +184,7 @@ Regras de geometria que a trajetória aplica:
   perímetro). Um gargalo mais estreito que a fresa (haltere, por exemplo) fica de fora e recusa a fresa.
   Rasgo e rebaixo tentam a próxima fresa do uso (na ordem do cadastro) antes de recusar.
 - A mesma conta vale para o entalhe de borda (estendido na borda) e para o recorte interno (B2). Um
-  caminho de fresa que se parte em mais de uma parte também é `FB019`.
+  caminho de fresa que se parte em mais de uma parte também é `FB021`.
 - Furo maior que a fresa (hélice): a fresa desce pela rampa com o avanço de entrada; a volta de fora
   segue o `sentido` do cadastro; os círculos internos são voltas planas no avanço de corte; no fundo a
   rampa é refeita. O furo nunca desce reto em material cheio (B1).
@@ -199,18 +199,18 @@ Regras de geometria que a trajetória aplica:
   bissetriz até tocar o vértice do desenho e volta. O alívio só vai ao vértice que é vértice real do
   desenho (tolerância de 5 µm); um canto sem vértice real (chanfro ou arredondado menor que a fresa) não
   é aliviado, e o resíduo que fica nele não é recusado pela conta de abertura. Esse resíduo é o raio da
-  própria fresa: aceito, e não vira `FB019` (o alívio só abre canto vivo do desenho). O valor do perfil só
+  própria fresa: aceito, e não vira `FB021` (o alívio só abre canto vivo do desenho). O valor do perfil só
   liga ou desliga; a fresa é a do cadastro. Diferença para o DXF: o DXF desenha um círculo do diâmetro da fresa em cada canto interno
   de rebaixo, recorte e rasgo (fora o canto sobre o contorno e o reentrante em L). A trajetória corta de
   fato esse canto com a fresa, e também alivia o canto reentrante do contorno (o entalhe na borda).
 - Furos da mesma ferramenta: vizinho mais próximo, partindo do canto do zero da chapa; empate de
   distância vai pelo menor x e depois pelo menor y. A ordem não depende da entrada.
-- Escareado na face principal sai reto, como o furo comum, e o `FB022` avisa (um por peça, com a
+- Escareado na face principal sai reto, como o furo comum, e o `FB024` avisa (um por peça, com a
   quantidade): o escareado é de bancada.
 - Ordem da chapa: furos, rasgos e rebaixos, recortes, e só então os contornos. Os contornos saem primeiro
   os de peça pequena com pele, depois a volta que solta a pele, e por último as demais, da menor para a
   maior. Peça solta não é mais usinada.
-- Com `comprimento_da_chapa_em = y`, os limites da mesa trocam na conferência da fresa (`FB021`): a chapa
+- Com `comprimento_da_chapa_em = y`, os limites da mesa trocam na conferência da fresa (`FB023`): a chapa
   de 2750 mm no Y da mesa de 2750 não sai da mesa (I2).
 - O perfil de desenvolvimento (`dev`) do Cargo desliga as asserções de debug da `cavalier_contours`,
   que davam pânico em ovais de cerca de 1% dos recortes pequenos (M2).

@@ -183,21 +183,21 @@ fn furo_maior_que_a_fresa_sai_em_helice_ate_o_diametro_pedido() {
 }
 
 #[test]
-fn furo_sem_ferramenta_e_fb018_e_a_trajetoria_fica_vazia() {
+fn furo_sem_ferramenta_e_fb020_e_a_trajetoria_fica_vazia() {
     // 4 mm: nenhuma broca de 4 mm e nenhuma fresa de furo que caiba nele.
     let projeto = projeto_de_uma_peca(vec![furo(50.0, 60.0, 4.0, 10.0, false)], 200.0, 150.0, 18.0);
     let t = trajetoria(&projeto);
-    assert_eq!(erros(&t), ["FB018"]);
+    assert_eq!(erros(&t), ["FB020"]);
     assert!(t.chapas.is_empty());
 }
 
 #[test]
-fn furo_mais_fundo_que_as_ferramentas_e_fb018() {
+fn furo_mais_fundo_que_as_ferramentas_e_fb020() {
     // 8 mm com 25 mm de profundidade: a broca tem 20 mm de comprimento útil. A peça tem 30 mm, para
     // o furo caber nela (furo mais fundo que a peça é erro da chapa, CH002).
     let projeto = projeto_de_uma_peca(vec![furo(50.0, 60.0, 8.0, 25.0, false)], 200.0, 150.0, 30.0);
     let t = trajetoria(&projeto);
-    assert_eq!(erros(&t), ["FB018"]);
+    assert_eq!(erros(&t), ["FB020"]);
     assert!(t.chapas.is_empty());
 }
 
@@ -692,12 +692,12 @@ fn recorte_interno_sai_com_caminho_para_dentro_do_miolo() {
 }
 
 #[test]
-fn recorte_de_borda_que_divide_a_peca_e_fb019() {
+fn recorte_de_borda_que_divide_a_peca_e_fb021() {
     // Faixa de ponta a ponta: divide a peça em duas.
     let faixa = recorte(&[(0.0, 70.0), (200.0, 70.0), (200.0, 80.0), (0.0, 80.0)]);
     let projeto = projeto_de_uma_peca(vec![faixa], 200.0, 150.0, 18.0);
     let t = trajetoria(&projeto);
-    assert_eq!(erros(&t), ["FB019"], "{:?}", t.verificacoes);
+    assert_eq!(erros(&t), ["FB021"], "{:?}", t.verificacoes);
     assert!(t.chapas.is_empty());
 }
 
@@ -938,7 +938,7 @@ fn rebaixo_aberto_na_borda_nao_deixa_resto_na_ponta() {
 }
 
 #[test]
-fn rasgo_mais_largo_que_so_a_fresa_de_menor_diametro_e_fb019() {
+fn rasgo_mais_largo_que_so_a_fresa_de_menor_diametro_e_fb021() {
     // Rasgo de 6 mm: a única fresa de rasgo tem 8 mm.
     let projeto = projeto_de_uma_peca(
         vec![rasgo((30.0, 75.0), (170.0, 75.0), 6.0, 5.0)],
@@ -947,7 +947,7 @@ fn rasgo_mais_largo_que_so_a_fresa_de_menor_diametro_e_fb019() {
         18.0,
     );
     let t = trajetoria(&projeto);
-    assert_eq!(erros(&t), vec!["FB019"], "{:?}", t.verificacoes);
+    assert_eq!(erros(&t), vec!["FB021"], "{:?}", t.verificacoes);
     assert!(t.chapas.is_empty());
 }
 
@@ -1054,7 +1054,7 @@ fn ordem_da_chapa_e_furo_depois_rasgo_depois_contorno() {
 }
 
 #[test]
-fn peca_pequena_sem_pele_tem_aviso_fb020_e_a_trajetoria_sai() {
+fn peca_pequena_sem_pele_tem_aviso_fb022_e_a_trajetoria_sai() {
     let projeto = projeto_de_uma_peca(vec![], 20.0, 20.0, 18.0);
     let mut p = perfil();
     if let Some(corte) = p.maquina.as_mut().and_then(|m| m.corte.as_mut()) {
@@ -1065,7 +1065,7 @@ fn peca_pequena_sem_pele_tem_aviso_fb020_e_a_trajetoria_sai() {
     assert!(
         t.verificacoes
             .iter()
-            .any(|v| v.codigo == "FB020" && v.nivel == Nivel::Aviso),
+            .any(|v| v.codigo == "FB022" && v.nivel == Nivel::Aviso),
         "{:?}",
         t.verificacoes
     );
@@ -1073,14 +1073,14 @@ fn peca_pequena_sem_pele_tem_aviso_fb020_e_a_trajetoria_sai() {
 }
 
 #[test]
-fn chapa_maior_que_a_mesa_e_fb021_sem_trajetoria() {
+fn chapa_maior_que_a_mesa_e_fb023_sem_trajetoria() {
     let projeto = projeto_de_uma_peca(vec![], 200.0, 150.0, 18.0);
     let mut p = perfil();
     if let Some(m) = p.maquina.as_mut() {
         m.mesa.tamanho_x = mm(100.0);
     }
     let t = trajetorias_do_projeto(&projeto, &p);
-    assert_eq!(erros(&t), vec!["FB021"], "{:?}", t.verificacoes);
+    assert_eq!(erros(&t), vec!["FB023"], "{:?}", t.verificacoes);
     assert!(t.chapas.is_empty());
 }
 
@@ -1120,7 +1120,7 @@ fn fb009_ferragem_nao_conferida_segura_a_trajetoria() {
 }
 
 #[test]
-fn fb017_aparece_na_trajetoria_e_nao_bloqueia() {
+fn fb019_aparece_na_trajetoria_e_nao_bloqueia() {
     let verso = Usinagem::Furo {
         face: Face::Verso,
         x: mm(50.0),
@@ -1136,7 +1136,7 @@ fn fb017_aparece_na_trajetoria_e_nao_bloqueia() {
     assert!(
         t.verificacoes
             .iter()
-            .any(|v| v.codigo == "FB017" && v.nivel == Nivel::Aviso),
+            .any(|v| v.codigo == "FB019" && v.nivel == Nivel::Aviso),
         "{:?}",
         t.verificacoes
     );
@@ -1185,18 +1185,18 @@ fn haltere(gargalo: f64) -> Vec<(f64, f64)> {
 }
 
 #[test]
-fn rebaixo_em_haltere_com_gargalo_mais_estreito_que_a_fresa_e_fb019() {
+fn rebaixo_em_haltere_com_gargalo_mais_estreito_que_a_fresa_e_fb021() {
     // Gargalo de 3 mm: a fresa de 8 mm (a única do rebaixo) não passa por ele.
     let projeto = projeto_de_uma_peca(vec![rebaixo(&haltere(3.0), 5.0)], 200.0, 150.0, 18.0);
     let t = trajetoria(&projeto);
-    assert_eq!(erros(&t), ["FB019"], "{:?}", t.verificacoes);
+    assert_eq!(erros(&t), ["FB021"], "{:?}", t.verificacoes);
     assert!(t.chapas.is_empty());
 }
 
 #[test]
 fn rebaixo_em_haltere_passa_pela_proxima_fresa_do_uso_antes_de_recusar() {
     // Gargalo de 6 mm: a fresa de 8 mm não passa, mas uma de 4 mm do mesmo uso (depois dela no
-    // cadastro) passa. A fresa é a de 4 mm, e não há FB019.
+    // cadastro) passa. A fresa é a de 4 mm, e não há FB021.
     let projeto = projeto_de_uma_peca(vec![rebaixo(&haltere(6.0), 5.0)], 200.0, 150.0, 18.0);
     let mut p = perfil();
     let maquina = p.maquina.as_mut().expect("maquina");
@@ -1259,7 +1259,7 @@ fn perfil_com_fresa_de_rasgo(diametro: f64) -> Perfil {
 }
 
 #[test]
-fn rasgo_aberto_com_raio_maior_que_o_espaco_entre_pecas_e_fb019() {
+fn rasgo_aberto_com_raio_maior_que_o_espaco_entre_pecas_e_fb021() {
     // O espaço entre peças é a fresa de contorno de 6 mm, sem folga: raio 7 mm passa dele na ponta
     // aberta, e a fresa atingiria a peça vizinha.
     let projeto = projeto_de_uma_peca(
@@ -1269,7 +1269,7 @@ fn rasgo_aberto_com_raio_maior_que_o_espaco_entre_pecas_e_fb019() {
         18.0,
     );
     let t = trajetorias_do_projeto(&projeto, &perfil_com_fresa_de_rasgo(14.0));
-    assert_eq!(erros(&t), ["FB019"], "{:?}", t.verificacoes);
+    assert_eq!(erros(&t), ["FB021"], "{:?}", t.verificacoes);
     assert!(t.chapas.is_empty());
 }
 
@@ -1292,7 +1292,7 @@ fn rasgo_aberto_com_raio_igual_ao_espaco_entre_pecas_passa_e_um_micrometro_a_mai
         18.0,
     );
     let t = trajetorias_do_projeto(&mais, &perfil_com_fresa_de_rasgo(12.002));
-    assert_eq!(erros(&t), ["FB019"], "{:?}", t.verificacoes);
+    assert_eq!(erros(&t), ["FB021"], "{:?}", t.verificacoes);
 }
 
 #[test]
@@ -1314,7 +1314,7 @@ fn folga_do_nesting_entra_no_espaco_e_o_limite_sobe() {
 }
 
 #[test]
-fn rasgo_fechado_com_raio_maior_que_o_espaco_nao_e_fb019() {
+fn rasgo_fechado_com_raio_maior_que_o_espaco_nao_e_fb021() {
     // Sem a ponta na borda, a fresa não atinge a peça vizinha: o limite é só para a ponta aberta.
     let projeto = projeto_de_uma_peca(
         vec![rasgo((50.0, 75.0), (150.0, 75.0), 14.0, 5.0)],
@@ -1379,7 +1379,7 @@ fn furo_escareado(x: f64, y: f64) -> Usinagem {
 }
 
 #[test]
-fn furo_escareado_sai_reto_e_tem_um_aviso_fb022_por_peca() {
+fn furo_escareado_sai_reto_e_tem_um_aviso_fb024_por_peca() {
     // Peça A com dois escareados e um furo comum; peça B com um escareado. Um aviso por peça, com
     // a quantidade de escareados dela.
     let projeto = projeto_de_pecas_com_usinagens(
@@ -1398,21 +1398,21 @@ fn furo_escareado_sai_reto_e_tem_um_aviso_fb022_por_peca() {
     let t = trajetoria(&projeto);
     assert!(erros(&t).is_empty(), "{:?}", t.verificacoes);
     assert!(!t.chapas.is_empty(), "o aviso não bloqueia");
-    let fb022: Vec<&str> = t
+    let fb024: Vec<&str> = t
         .verificacoes
         .iter()
-        .filter(|v| v.codigo == "FB022")
+        .filter(|v| v.codigo == "FB024")
         .inspect(|v| assert_eq!(v.nivel, Nivel::Aviso))
         .map(|v| v.mensagem.as_str())
         .collect();
-    assert_eq!(fb022.len(), 2, "{:?}", t.verificacoes);
+    assert_eq!(fb024.len(), 2, "{:?}", t.verificacoes);
     assert!(
-        fb022.iter().any(|m| m.contains("2 furo(s) escareado(s)")),
-        "{fb022:?}"
+        fb024.iter().any(|m| m.contains("2 furo(s) escareado(s)")),
+        "{fb024:?}"
     );
     assert!(
-        fb022.iter().any(|m| m.contains("1 furo(s) escareado(s)")),
-        "{fb022:?}"
+        fb024.iter().any(|m| m.contains("1 furo(s) escareado(s)")),
+        "{fb024:?}"
     );
     // Os escareados saem retos, como o furo comum: até o fundo pedido.
     for op in furos(&t) {

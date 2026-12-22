@@ -372,7 +372,7 @@ pub(crate) fn laco_de(mut pl: Polyline<f64>, horario: bool) -> Option<Laco> {
 
 /// Caminho da fresa para a polilinha deslocada `deslocamento` mm: negativo sai para fora de uma
 /// polilinha anti-horária (é o contorno da peça), positivo entra (é o miolo de um recorte). É a
-/// maior das partes que sai; `None` se nenhuma sai (é o `FB019`).
+/// maior das partes que sai; `None` se nenhuma sai (é o `FB021`).
 pub(crate) fn caminho_de_offset(
     pl: &Polyline<f64>,
     deslocamento: f64,

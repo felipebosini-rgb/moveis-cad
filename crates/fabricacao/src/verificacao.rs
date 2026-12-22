@@ -1,4 +1,4 @@
-//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB017`, mais as `CH` do
+//! Travas antes de exportar: as verificações de fabricação `FB001`..`FB019`, mais as `CH` do
 //! pacote `chapas`, num relatório só.
 //!
 //! | Código | O que confere | Nível |
@@ -19,17 +19,17 @@
 //! | FB014 | Furo fora do contorno de corte (círculo de face que não cabe, furo de borda além da borda): no nesting furaria a peça vizinha. Rasgo, rebaixo e recorte são recortados pelo contorno, sem erro | Erro só de usinagem |
 //! | FB015 | Chapa com veio cadastrada com comprimento menor que a largura (o veio corre ao longo do comprimento: provável cadastro com as medidas trocadas) | Aviso |
 //! | FB016 | Peça com fitas inclinadas (arestas de recorte com fita, o canto diagonal) de materiais diferentes: o orçamento conta só a de maior comprimento | Aviso |
-//! | FB017 | Com o DXF por chapa: usinagem do verso e furo de borda que não vão ao DXF da chapa (se fazem depois do corte), uma por peça | Aviso |
-//! | FB018 | Falta ferramenta para a operação: nenhuma broca ou fresa do uso serve (diâmetro, uso ou comprimento para a profundidade) | Erro (só a trajetória) |
-//! | FB019 | Geometria que a fresa não faz: fresa mais larga que o rasgo, rebaixo ou recorte; gargalo que a fresa não alcança (a área pedida, de rasgo, rebaixo, entalhe de borda ou recorte interno, é comparada com a abertura da fresa, ver `trajetoria/varredura.rs`); raio maior que o espaço entre peças numa ponta aberta na borda; recorte ou contorno que se parte em mais de uma parte | Erro (só a trajetória) |
-//! | FB020 | Peça pequena (menos de `area_da_peca_pequena` cm²) sem pele, ou com pele que não é menor que a chapa (sai sem pele): o vácuo segura pouco, uma por peça | Aviso |
-//! | FB021 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`; com o comprimento da chapa em Y, os limites trocam): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só a trajetória) |
-//! | FB022 | Furo escareado na face principal: a trajetória faz reto (o escareado é de bancada), uma vez por peça, com a quantidade | Aviso |
+//! | FB019 | Com o DXF por chapa: usinagem do verso e furo de borda que não vão ao DXF da chapa (se fazem depois do corte), uma por peça | Aviso |
+//! | FB020 | Falta ferramenta para a operação: nenhuma broca ou fresa do uso serve (diâmetro, uso ou comprimento para a profundidade) | Erro (só a trajetória) |
+//! | FB021 | Geometria que a fresa não faz: fresa mais larga que o rasgo, rebaixo ou recorte; gargalo que a fresa não alcança (a área pedida, de rasgo, rebaixo, entalhe de borda ou recorte interno, é comparada com a abertura da fresa, ver `trajetoria/varredura.rs`); raio maior que o espaço entre peças numa ponta aberta na borda; recorte ou contorno que se parte em mais de uma parte | Erro (só a trajetória) |
+//! | FB022 | Peça pequena (menos de `area_da_peca_pequena` cm²) sem pele, ou com pele que não é menor que a chapa (sai sem pele): o vácuo segura pouco, uma por peça | Aviso |
+//! | FB023 | Chapa maior que a mesa, ou a fresa sai da mesa (centro fora de `0..tamanho`; com o comprimento da chapa em Y, os limites trocam): o refilo é menor que o raio da fresa, aumente o refilo | Erro (só a trajetória) |
+//! | FB024 | Furo escareado na face principal: a trajetória faz reto (o escareado é de bancada), uma vez por peça, com a quantidade | Aviso |
 //! | PF001 | Perfil inválido (`Perfil::validar`): a trajetória não monta; a mensagem diz o campo | Erro (só a trajetória) |
 //! | PF002 | Cadastro ou plano que a trajetória não tem: sem `maquina.corte`, sem arranjo livre (`plano.nesting`, a serra não tem espaço de fresa), ou plano de corte que não sai | Erro (só a trajetória) |
 //! | IN001 | Erro interno: a conferência final da trajetória achou um movimento abaixo de `-(espessura + passar)` ou um rápido abaixo da altura segura. É defeito do programa, não do cadastro; a trajetória não sai | Erro (só a trajetória) |
 //!
-//! `PF001` e `PF002` (e `FB018` a `FB021`, `IN001`) bloqueiam só a trajetória, nunca as saídas de arquivo.
+//! `PF001` e `PF002` (e `FB020` a `FB023`, `IN001`) bloqueiam só a trajetória, nunca as saídas de arquivo.
 //! A conferência final da trajetória (nenhum movimento abaixo de espessura mais passar, nenhum rápido
 //! abaixo da altura segura) não é uma trava de cadastro: um desvio é erro interno, `IN001`.
 //!
@@ -153,7 +153,7 @@ impl Saidas {
 /// Um achado do relatório de fabricação (`FB...`) ou uma verificação `CH` do pacote `chapas`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verificacao {
-    /// `FB001`..`FB017`, ou `CH001`.. para as do pacote `chapas`.
+    /// `FB001`..`FB019`, ou `CH001`.. para as do pacote `chapas`.
     pub codigo: &'static str,
     pub nivel: Nivel,
     /// Diz o que está errado e o que fazer, com as medidas no texto.
@@ -203,13 +203,13 @@ impl Verificacao {
     }
 }
 
-/// Achado da trajetória (`FB018`..`FB021`): erro que bloqueia só a trajetória, e não as saídas de
+/// Achado da trajetória (`FB020`..`FB023`): erro que bloqueia só a trajetória, e não as saídas de
 /// arquivo. Quem decide se a chapa sai com trajetória é [`crate::trajetoria`].
 pub(crate) fn achado_da_trajetoria(codigo: &'static str, mensagem: String) -> Verificacao {
     Verificacao::nova(codigo, Nivel::Erro, mensagem).bloqueando(Saidas::NENHUMA)
 }
 
-/// Aviso da trajetória (`FB020`): pede ciência, não bloqueia a trajetória.
+/// Aviso da trajetória (`FB022`): pede ciência, não bloqueia a trajetória.
 pub(crate) fn aviso_da_trajetoria(codigo: &'static str, mensagem: String) -> Verificacao {
     Verificacao::nova(codigo, Nivel::Aviso, mensagem)
 }
@@ -282,7 +282,7 @@ fn medidas_enviadas(peca: &PecaFabricacao, perfil: &Perfil) -> (Medida, Medida) 
     }
 }
 
-/// Roda as verificações `FB001`..`FB017` do perfil sobre as peças e o projeto. A saída é
+/// Roda as verificações `FB001`..`FB019` do perfil sobre as peças e o projeto. A saída é
 /// determinística: por código e, dentro do código, na ordem das peças.
 pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -> Vec<Verificacao> {
     let mut v = Vec::new();
@@ -310,7 +310,7 @@ pub fn verificar(projeto: &Projeto, perfil: &Perfil, pecas: &[PecaFabricacao]) -
         fb014(perfil, pecas, &mut v);
     }
     if saidas.chapas {
-        fb017(perfil, pecas, &mut v);
+        fb019(perfil, pecas, &mut v);
     }
     fb007(projeto, perfil, pecas, &mut v);
     fb008(pecas, &mut v);
@@ -652,11 +652,11 @@ fn fb014(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     }
 }
 
-/// `FB017`: com o DXF por chapa, o verso e o furo de borda de uma peça não vão ao DXF da chapa
+/// `FB019`: com o DXF por chapa, o verso e o furo de borda de uma peça não vão ao DXF da chapa
 /// (a peça está cercada de material, e o verso fica para baixo). Eles iriam à máquina no DXF por
 /// peça, então o aviso diz quantos são de cada e onde se fazem: depois do corte. Um aviso por
 /// peça; pede ciência e não bloqueia.
-fn fb017(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
+fn fb019(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
     let por_peca = perfil.identificacao.saidas.dxf;
     for p in pecas {
         let (mut verso, mut borda) = (0usize, 0usize);
@@ -706,7 +706,7 @@ fn fb017(perfil: &Perfil, pecas: &[PecaFabricacao], v: &mut Vec<Verificacao>) {
         };
         v.push(
             Verificacao::nova(
-                "FB017",
+                "FB019",
                 Nivel::Aviso,
                 format!(
                     "A peça {} ({}) tem {} que o DXF da chapa não leva: se fazem depois do corte. {onde}",
@@ -1129,7 +1129,7 @@ mod testes {
     }
 
     #[test]
-    fn fb017_verso_e_furo_de_borda_so_com_chapas_ligadas_um_por_peca() {
+    fn fb019_verso_e_furo_de_borda_so_com_chapas_ligadas_um_por_peca() {
         let c = cena_com(
             false,
             vec![
@@ -1138,37 +1138,37 @@ mod testes {
                 furo_de_borda(Face::C1, 300.0, 9.0, 12.0),
             ],
         );
-        // Sem o DXF por chapa, nenhum FB017.
+        // Sem o DXF por chapa, nenhum FB019.
         let mut p = perfil_dxf();
         p.plano.nesting = perfil_de_chapas().plano.nesting;
-        assert!(com_codigo(&rodar(&c, &p), "FB017").is_empty());
+        assert!(com_codigo(&rodar(&c, &p), "FB019").is_empty());
         // Com ele: um aviso por peça, sem bloquear nada, dizendo quantas de cada e onde saem.
         let p = perfil_de_chapas();
         let r = rodar(&c, &p);
-        let fb017 = com_codigo(&r, "FB017");
-        assert_eq!(fb017.len(), 1, "{r:?}");
-        assert_eq!(fb017[0].nivel, Nivel::Aviso);
-        assert_eq!(fb017[0].bloqueia, Saidas::NENHUMA);
-        let m = &fb017[0].mensagem;
+        let fb019 = com_codigo(&r, "FB019");
+        assert_eq!(fb019.len(), 1, "{r:?}");
+        assert_eq!(fb019[0].nivel, Nivel::Aviso);
+        assert_eq!(fb019[0].bloqueia, Saidas::NENHUMA);
+        let m = &fb019[0].mensagem;
         assert!(m.contains("1 usinagem(ns) no verso"), "{m}");
         assert!(m.contains("1 furo(s) de borda"), "{m}");
         assert!(m.contains("depois do corte"), "{m}");
-        let numero = fb017[0].numero_peca.clone().unwrap_or_default();
+        let numero = fb019[0].numero_peca.clone().unwrap_or_default();
         assert!(m.contains(&format!("dxf/{numero}_verso.dxf")), "{m}");
         assert!(m.contains(&format!("dxf/{numero}.dxf")), "{m}");
         // Sem o DXF por peça ligado, a mensagem diz que é para a bancada.
         let mut sem_dxf = p.clone();
         sem_dxf.identificacao.saidas.dxf = false;
         let r = rodar(&c, &sem_dxf);
-        let m = &com_codigo(&r, "FB017")[0].mensagem;
+        let m = &com_codigo(&r, "FB019")[0].mensagem;
         assert!(m.contains("bancada"), "{m}");
         assert!(!m.contains("dxf/"), "{m}");
     }
 
     #[test]
-    fn fb017_nao_dispara_sem_verso_nem_furo_de_borda() {
+    fn fb019_nao_dispara_sem_verso_nem_furo_de_borda() {
         let c = cena_com(false, vec![furo_com_face(Face::Principal, 200.0, 200.0)]);
-        assert!(com_codigo(&rodar(&c, &perfil_de_chapas()), "FB017").is_empty());
+        assert!(com_codigo(&rodar(&c, &perfil_de_chapas()), "FB019").is_empty());
     }
 
     #[test]

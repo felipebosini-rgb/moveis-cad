@@ -7,12 +7,12 @@
 //!
 //! Área aberta na borda da peça: a aresta que está sobre a borda é estendida um raio para fora,
 //! para a fresa cortar a ponta inteira (sem isso sobram os cantos arredondados). Por isso raio
-//! maior que o espaço entre peças é erro (`FB019`): a fresa atingiria a vizinha.
+//! maior que o espaço entre peças é erro (`FB021`): a fresa atingiria a vizinha.
 //!
 //! Largura igual à da fresa: a área não tem interior para voltas. A parede vai 10 µm para dentro,
 //! e as duas paredes deixam uma volta só, pelo meio do rasgo, que corta a largura toda.
 //!
-//! Área que a fresa alcança (`FB019`): a varredura corta a abertura da área (erosão pelo raio,
+//! Área que a fresa alcança (`FB021`): a varredura corta a abertura da área (erosão pelo raio,
 //! dilatação pelo raio). A diferença para a área pedida só pode ser o canto convexo que a fresa
 //! redonda deixa, pela fórmula `r²·(tan(d/2) − d/2)` (d é o giro do canto), mais a tolerância da
 //! parede. Um gargalo mais estreito que a fresa fica de fora dessa conta e recusa a fresa.
@@ -438,11 +438,11 @@ pub(crate) struct Varredura<'a> {
 
 /// Operação de varredura com a fresa `f`.
 ///
-/// `FB019` (`Geometria`) se a área não tem interior para a fresa, ou se a borda pede um raio
+/// `FB021` (`Geometria`) se a área não tem interior para a fresa, ou se a borda pede um raio
 /// maior que o espaço entre peças.
 /// Recusa a área que a fresa de raio `raio` não alcança. A parte perdida tem de ser só o canto
 /// convexo da fórmula e a folga da parede; o que sobra disso é um gargalo mais estreito que a fresa
-/// (FB019). A área já vem estendida na borda, quando toca a borda.
+/// (FB021). A área já vem estendida na borda, quando toca a borda.
 pub(crate) fn conferir_abertura(pl: &Polyline<f64>, raio: f64) -> Result<(), String> {
     let pedida = pl.area().abs();
     let (alcancada, recuou) = abertura(pl, raio);

@@ -91,21 +91,21 @@ pub struct Trajetorias {
     /// Uma entrada por chapa do plano, na ordem dele. Vazio quando algum achado bloqueia a
     /// trajetória (ver `verificacoes`).
     pub chapas: Vec<TrajetoriaDaChapa>,
-    /// As travas `FB001`..`FB017` e `CH` (com a chapa ligada, como na exportação), e as da trajetória:
-    /// `FB018`..`FB022`, `PF001`, `PF002` e `IN001` (ver o módulo de [`verificacao`](crate::verificacao)).
+    /// As travas `FB001`..`FB019` e `CH` (com a chapa ligada, como na exportação), e as da trajetória:
+    /// `FB020`..`FB024`, `PF001`, `PF002` e `IN001` (ver o módulo de [`verificacao`](crate::verificacao)).
     pub verificacoes: Vec<Verificacao>,
 }
 
-/// Por que uma trajetória não se monta. Vira achado `FB018` quando falta ferramenta.
+/// Por que uma trajetória não se monta. Vira achado `FB020` quando falta ferramenta.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ErroTrajetoria {
-    /// Nenhuma ferramenta do cadastro serve à operação (`FB018`).
+    /// Nenhuma ferramenta do cadastro serve à operação (`FB020`).
     SemFerramenta {
         peca: String,
         operacao: String,
         motivo: String,
     },
-    /// A geometria do caminho não sai (`FB019`): a fresa não cabe ou a peça se divide.
+    /// A geometria do caminho não sai (`FB021`): a fresa não cabe ou a peça se divide.
     Geometria { peca: String, motivo: String },
 }
 
@@ -187,7 +187,7 @@ pub(crate) fn colocar<'a>(
 /// Monta a trajetória de todas as chapas do projeto.
 ///
 /// Antes de montar, valida o perfil (perfil inválido não gera) e roda as travas da exportação
-/// (`FB001`..`FB017` e `CH`) como se a saída de chapas estivesse ligada: a mesma função de
+/// (`FB001`..`FB019` e `CH`) como se a saída de chapas estivesse ligada: a mesma função de
 /// [`verificar_exportacao`], sem copiar regra. Sai trajetória só se nenhum erro bloqueia a
 /// usinagem, o plano ou a própria trajetória; senão `chapas` vem vazio e as verificações dizem por
 /// quê. Os avisos entram no retorno.
@@ -265,7 +265,7 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
             || i64::from(cy.um()) > i64::from(mesa.tamanho_y.um())
         {
             verificacoes.push(achado_da_trajetoria(
-                "FB021",
+                "FB023",
                 format!(
                     "a chapa {} ({} x {} mm) não cabe na mesa ({} x {} mm)",
                     indice + 1,
@@ -294,7 +294,7 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
             let escareados = escareados_da_peca(&colocada);
             if escareados > 0 {
                 verificacoes.push(aviso_da_trajetoria(
-                    "FB022",
+                    "FB024",
                     format!(
                         "peça {}: {escareados} furo(s) escareado(s) saem retos na trajetória: o escareado é de bancada",
                         peca.numero
@@ -311,7 +311,7 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
                 Ok((ops, sem_pele)) => {
                     if let Some(motivo) = sem_pele {
                         verificacoes.push(aviso_da_trajetoria(
-                            "FB020",
+                            "FB022",
                             format!(
                                 "peça {}: pequena (menos de {} cm²) {motivo}: o vácuo segura pouco e a peça pode sair do lugar ao soltar o contorno",
                                 peca.numero, corte.area_da_peca_pequena
@@ -337,7 +337,7 @@ pub fn trajetorias_do_projeto(projeto: &Projeto, perfil: &Perfil) -> Trajetorias
         let operacoes = ordenar_furos_por_vizinho(marcadas.into_iter().map(|m| m.op).collect());
         if let Some(motivo) = fora_da_mesa(&operacoes, mesa) {
             verificacoes.push(achado_da_trajetoria(
-                "FB021",
+                "FB023",
                 format!("chapa {}: {motivo}", indice + 1),
             ));
         }
@@ -535,7 +535,7 @@ fn conferir(ops: &[Operacao], fundo: i64, altura_segura: i64) -> Option<String> 
 }
 
 /// O achado de um erro interno: a conferência final da trajetória achou um movimento que não podia
-/// sair. Não é uma trava de cadastro nem de geometria (`FB019`): é um defeito do programa, e a
+/// sair. Não é uma trava de cadastro nem de geometria (`FB021`): é um defeito do programa, e a
 /// trajetória não sai (`IN001`).
 fn achado_interno(indice: usize, motivo: &str) -> Verificacao {
     achado_da_trajetoria(
@@ -547,22 +547,22 @@ fn achado_interno(indice: usize, motivo: &str) -> Verificacao {
     )
 }
 
-/// O achado (`FB018`) de um erro da trajetória.
+/// O achado (`FB020`) de um erro da trajetória.
 fn achado_de(erro: &ErroTrajetoria) -> Verificacao {
     match erro {
         ErroTrajetoria::SemFerramenta {
             peca,
             operacao,
             motivo,
-        } => achado_da_trajetoria("FB018", format!("peça {peca}, {operacao}: {motivo}")),
+        } => achado_da_trajetoria("FB020", format!("peça {peca}, {operacao}: {motivo}")),
         ErroTrajetoria::Geometria { peca, motivo } => {
-            achado_da_trajetoria("FB019", format!("peça {peca}: {motivo}"))
+            achado_da_trajetoria("FB021", format!("peça {peca}: {motivo}"))
         }
     }
 }
 
 /// Fresa do contorno e dos recortes internos: a primeira de contorno que serve (diâmetro até o do
-/// nesting, comprimento para a profundidade). Sem nenhuma, `FB018`.
+/// nesting, comprimento para a profundidade). Sem nenhuma, `FB020`.
 fn fresa_de_contorno<'a>(
     ctx: &Ctx<'a>,
     prof: i64,
@@ -598,7 +598,7 @@ fn recortes_da_peca(c: &Colocada) -> Vec<Vec<Ponto>> {
 /// (booleana), deslocado um raio para fora. Cada recorte interno tem o próprio caminho, um raio
 /// para dentro dele. Peça pequena com pele: a primeira volta para em `espessura - pele` (a pele
 /// fica presa à chapa) e uma volta leve, até o fundo, a solta. Se a pele não é menor que a chapa,
-/// a peça sai sem pele, e o motivo vem no segundo valor (`FB020`).
+/// a peça sai sem pele, e o motivo vem no segundo valor (`FB022`).
 fn contorno_da_peca(
     ctx: &Ctx,
     c: &Colocada,
@@ -792,8 +792,8 @@ fn area_no_quadro(c: &Colocada, d: &Desenhada) -> Option<Vec<P>> {
 }
 
 /// As fresas do uso que cabem numa área (rasgo ou rebaixo), na ordem do cadastro: diâmetro até
-/// `largura` (mm) e comprimento para a profundidade. Sem fresa do uso, `FB018`; se todas são mais
-/// largas que a área, `FB019`; se nenhuma tem comprimento, `FB018`.
+/// `largura` (mm) e comprimento para a profundidade. Sem fresa do uso, `FB020`; se todas são mais
+/// largas que a área, `FB021`; se nenhuma tem comprimento, `FB020`.
 fn fresas_de_area<'a>(
     ctx: &Ctx<'a>,
     uso: UsoDaFresa,
@@ -841,7 +841,7 @@ fn fresas_de_area<'a>(
 }
 
 /// Varredura de um rasgo ou rebaixo: a primeira fresa do uso (ver [`fresas_de_area`]) que a
-/// varredura alcança a área. Se nenhuma alcança, o `FB019` da última tentativa.
+/// varredura alcança a área. Se nenhuma alcança, o `FB021` da última tentativa.
 #[allow(clippy::too_many_arguments)]
 fn varrer_area(
     ctx: &Ctx,
@@ -941,7 +941,7 @@ fn menor_lado(area: &[Ponto]) -> f64 {
 }
 
 /// Quantos furos escareados a face principal da peça tem, como o DXF os desenha. A trajetória os
-/// faz retos (o escareado é de bancada), e o `FB022` avisa uma vez por peça.
+/// faz retos (o escareado é de bancada), e o `FB024` avisa uma vez por peça.
 fn escareados_da_peca(c: &Colocada) -> usize {
     c.desenhadas
         .iter()
@@ -982,7 +982,7 @@ mod testes {
     use super::*;
 
     #[test]
-    fn erro_interno_da_conferencia_e_in001_e_nao_fb019() {
+    fn erro_interno_da_conferencia_e_in001_e_nao_fb021() {
         let fora = Operacao {
             tipo: TipoDeOperacao::Contorno,
             ferramenta: 1,

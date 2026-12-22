@@ -3,7 +3,7 @@
 //!
 //! Escolha da ferramenta, nesta ordem: a primeira broca do cadastro com o diâmetro exato e
 //! comprimento útil para a profundidade; senão a primeira fresa com uso `Furo`, diâmetro menor ou
-//! igual ao do furo e comprimento para a profundidade. Sem nenhuma, `FB018`.
+//! igual ao do furo e comprimento para a profundidade. Sem nenhuma, `FB020`.
 
 use super::contorno;
 use super::{Ctx, ErroTrajetoria, Movimento, Operacao, P, TipoDeOperacao};

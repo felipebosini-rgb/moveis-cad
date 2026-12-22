@@ -210,3 +210,176 @@ fn somente_leitura_nao_desenha_nem_muda_o_projeto() {
     clicar_em_mm(&mut s, id, cantos[7]);
     assert_eq!(contagem(&s, id), antes);
 }
+
+/// Um ponto da face de cima da caixa (fração em x e em y, de 0 a 1), em mm no mundo.
+fn no_topo(s: &mut Sessao, id: Id<ObjetoLivre>, fx: f64, fy: f64) -> V3 {
+    let c = cantos_mm(s, id);
+    let (a, b) = (c[1], c[7]);
+    [a[0] + fx * (b[0] - a[0]), a[1] + fy * (b[1] - a[1]), a[2]]
+}
+
+/// Um ponto da face da frente (y mínimo) da caixa, na altura de fração `fz` (de 0 a 1).
+fn na_frente(s: &mut Sessao, id: Id<ObjetoLivre>, fx: f64, fz: f64) -> V3 {
+    let c = cantos_mm(s, id);
+    let (a, b) = (c[0], c[5]);
+    [a[0] + fx * (b[0] - a[0]), a[1], a[2] + fz * (b[2] - a[2])]
+}
+
+#[test]
+fn retangulo_no_topo_por_dois_pontos_divide_o_topo_e_vira_um_passo() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let antes = contagem(&s, id);
+    let p = no_topo(&mut s, id, 0.25, 0.25);
+    let q = no_topo(&mut s, id, 0.75, 0.75);
+    clicar_em_mm(&mut s, id, p);
+    assert_eq!(
+        s.previa_do_desenho_livre().len(),
+        0,
+        "sem o segundo canto, sem prévia"
+    );
+    let (x, y) = pixel(&mut s, q);
+    s.fita_mover(x, y);
+    assert_eq!(
+        s.previa_do_desenho_livre().len(),
+        4,
+        "a prévia é o contorno, com 4 lados"
+    );
+    clicar_em_mm(&mut s, id, q);
+    let depois = contagem(&s, id);
+    assert_eq!(
+        depois.0,
+        antes.0 + 1,
+        "um retângulo dentro do topo: uma face nova"
+    );
+    assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
+    assert!(s.previa_do_desenho_livre().is_empty());
+    s.desfazer();
+    assert_eq!(contagem(&s, id), antes, "desfazer tira o retângulo");
+}
+
+#[test]
+fn retangulo_igual_ao_topo_ja_existe_e_nao_muda_nada() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let c = cantos_mm(&mut s, id);
+    clicar_em_mm(&mut s, id, c[1]);
+    let versao = s.versao_do_projeto();
+    clicar_em_mm(&mut s, id, c[7]);
+    assert_eq!(
+        s.versao_do_projeto(),
+        versao,
+        "o topo já é uma face: nada muda"
+    );
+    assert!(s.status().contains("já existe"), "{}", s.status());
+}
+
+#[test]
+fn retangulo_digitado_com_uma_medida_so_avisa() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let p = no_topo(&mut s, id, 0.2, 0.2);
+    clicar_em_mm(&mut s, id, p);
+    let antes = contagem(&s, id);
+    s.fita_definir_texto("600");
+    s.enter_de_desenho();
+    assert_eq!(contagem(&s, id), antes);
+    assert!(
+        s.status()
+            .contains("Digite as duas medidas, por exemplo 600;400."),
+        "{}",
+        s.status()
+    );
+    assert_eq!(
+        s.caixa_de_medidas_livre(),
+        Some("600"),
+        "o texto fica para corrigir"
+    );
+}
+
+#[test]
+fn retangulo_digitado_nas_medidas_sai_no_topo() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let p = no_topo(&mut s, id, 0.2, 0.2);
+    clicar_em_mm(&mut s, id, p);
+    let q = no_topo(&mut s, id, 0.8, 0.8);
+    let (x, y) = pixel(&mut s, q);
+    s.fita_mover(x, y);
+    let antes = contagem(&s, id);
+    s.fita_definir_texto("300;200");
+    s.enter_de_desenho();
+    assert_eq!(
+        contagem(&s, id).0,
+        antes.0 + 1,
+        "300 x 200 dentro do topo: uma face nova"
+    );
+    assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
+}
+
+#[test]
+fn circulo_no_topo_faz_um_buraco_com_o_numero_de_lados() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Circulo);
+    let centro = no_topo(&mut s, id, 0.5, 0.5);
+    let borda = no_topo(&mut s, id, 0.7, 0.5);
+    let antes = contagem(&s, id);
+    clicar_em_mm(&mut s, id, centro);
+    clicar_em_mm(&mut s, id, borda);
+    let depois = contagem(&s, id);
+    assert_eq!(
+        depois.0,
+        antes.0 + 1,
+        "o círculo dentro do topo: uma face nova"
+    );
+    assert!(
+        depois.1 >= antes.1 + 24,
+        "24 arestas do contorno, por padrão"
+    );
+    assert!(s.status().contains("Círculo desenhado"), "{}", s.status());
+}
+
+#[test]
+fn circulo_digitado_com_32l_muda_os_lados_e_o_raio_digitado_desenha() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Circulo);
+    let centro = no_topo(&mut s, id, 0.5, 0.5);
+    clicar_em_mm(&mut s, id, centro);
+    s.fita_definir_texto("32l");
+    s.enter_de_desenho();
+    assert!(s.status().contains("32 lados"), "{}", s.status());
+    assert_eq!(s.caixa_de_medidas_livre(), Some(""), "a caixa esvazia");
+    s.fita_definir_texto("100");
+    let antes = contagem(&s, id);
+    s.enter_de_desenho();
+    assert_eq!(
+        contagem(&s, id).0,
+        antes.0 + 1,
+        "o raio de 100 mm desenha o círculo"
+    );
+    assert!(s.status().contains("Círculo desenhado"), "{}", s.status());
+}
+
+#[test]
+fn retangulo_na_parede_da_frente_usa_a_face_sob_o_cursor() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Retangulo);
+    let p = na_frente(&mut s, id, 0.3, 0.3);
+    let q = na_frente(&mut s, id, 0.7, 0.7);
+    let antes = contagem(&s, id);
+    clicar_em_mm(&mut s, id, p);
+    clicar_em_mm(&mut s, id, q);
+    assert_eq!(
+        contagem(&s, id).0,
+        antes.0 + 1,
+        "um retângulo na parede: uma face nova"
+    );
+    assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
+}

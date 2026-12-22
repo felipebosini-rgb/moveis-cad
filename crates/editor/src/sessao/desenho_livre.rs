@@ -12,14 +12,17 @@
 use std::fmt;
 use std::time::Duration;
 
-use modelo::{GeometriaLivre, Id, ObjetoLivre};
+use modelo::{GeometriaLivre, Id, ObjetoLivre, Transformacao};
 use modelo_livre::desenho::{self, Contexto as GrupoDoDesenho, Desenhado};
 use modelo_livre::{AlvoRef, DVec3, ModeloLivre, de_geometria, para_geometria};
 use vista3d::matematica::V3;
 
 use super::Sessao;
-use crate::inferencia::{self, AlvoDaCaptura};
-use crate::plano_de_desenho;
+use crate::Ferramenta;
+use crate::fita::EixoMundo;
+use crate::inferencia::{self, AlvoDaCaptura, EstadoDaInferencia, TipoCaptura};
+use crate::medida::ler_medida;
+use crate::plano_de_desenho::{self, EIXOS_DO_OBJETO};
 
 /// Prazo de uma ação de desenho no núcleo. Passou disso, a ação é recusada e o modelo fica como estava.
 pub(crate) const PRAZO_DA_ACAO: Duration = Duration::from_secs(5);
@@ -36,6 +39,31 @@ pub(crate) struct PontoDoDesenho {
     pub(crate) alvo: AlvoDaCaptura,
 }
 
+/// Quantos lados um círculo novo tem (até a tecla `32l` mudar; fica até fechar o programa).
+pub(crate) const LADOS_PADRAO_DO_CIRCULO: usize = 24;
+
+/// O plano de um retângulo ou de um círculo, fixado no primeiro clique (B4): a origem (o início, em metros do objeto),
+/// a normal sem a trava, e se ela veio da face sob o cursor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PlanoDoClique {
+    pub(crate) origem: DVec3,
+    pub(crate) normal: DVec3,
+    pub(crate) da_face: bool,
+}
+
+/// A forma que um retângulo ou um círculo vai gravar, em metros do objeto.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Forma {
+    Retangulo([DVec3; 4]),
+    Circulo {
+        centro: DVec3,
+        normal: DVec3,
+        u: DVec3,
+        raio: f64,
+        lados: usize,
+    },
+}
+
 /// O que a ferramenta de desenho guarda entre um clique e outro.
 #[derive(Debug, Default)]
 pub(crate) struct EstadoDoDesenho {
@@ -43,6 +71,10 @@ pub(crate) struct EstadoDoDesenho {
     pub(crate) inicio: Option<PontoDoDesenho>,
     /// O grupo da sequência, escolhido no primeiro trecho gravado (`None`: ainda não escolhido).
     pub(crate) grupo: Option<GrupoDoDesenho>,
+    /// O plano do retângulo ou do círculo, fixado no primeiro clique.
+    pub(crate) plano: Option<PlanoDoClique>,
+    /// O que a prévia mostra (linhas em mm no mundo), refeito a cada movimento e a cada tecla.
+    pub(crate) previa: Vec<vista3d::Linha3d>,
 }
 
 /// Por que a gravação de uma ação de desenho não aconteceu. O projeto não muda em nenhum dos casos.
@@ -267,12 +299,20 @@ impl Sessao {
         }
     }
 
-    /// Enter na caixa de medidas com uma ferramenta de desenho: despacha pela ferramenta ativa (a linha, por enquanto).
+    /// Enter na caixa de medidas com uma ferramenta de desenho: despacha pela ferramenta ativa. Quem chama
+    /// põe a prévia em dia depois (ver `atualizar_previa_do_desenho`).
     pub fn enter_de_desenho(&mut self) {
         match self.ferramenta {
-            crate::Ferramenta::Linha => self.enter_linha_de_desenho(),
-            _ => {}
+            Ferramenta::Linha => self.enter_linha_de_desenho(),
+            Ferramenta::Retangulo | Ferramenta::Circulo => self.enter_retangulo_ou_circulo(),
+            Ferramenta::Selecionar
+            | Ferramenta::FitaMetrica
+            | Ferramenta::Orbitar
+            | Ferramenta::Panoramica
+            | Ferramenta::Zoom
+            | Ferramenta::Borracha => {}
         }
+        self.atualizar_previa_do_desenho();
     }
 
     /// Enter com a ferramenta Linha: a medida digitada põe o fim do trecho a essa distância do início, no eixo travado
@@ -448,5 +488,423 @@ mod testes {
             .expect("entrar no segundo");
         assert_eq!(s.editando_livre(), Some(segundo));
         assert!(s.projeto().modelos_livres().obter(primeiro).is_none());
+    }
+}
+
+/// Os trechos de uma forma, em mm no mundo, para a prévia: as arestas de um retângulo, ou de um polígono de círculo.
+pub(crate) fn linhas_da_forma(forma: &Forma, t: &Transformacao) -> Vec<vista3d::Linha3d> {
+    let cor = [20, 90, 220, 255];
+    let pontos: Vec<DVec3> = match forma {
+        Forma::Retangulo(c) => c.to_vec(),
+        Forma::Circulo {
+            centro,
+            normal,
+            u,
+            raio,
+            lados,
+        } => {
+            let v = normal.cross(*u);
+            (0..*lados)
+                .map(|k| {
+                    let ang = std::f64::consts::TAU * k as f64 / *lados as f64;
+                    *centro + (*u * ang.cos() + v * ang.sin()) * *raio
+                })
+                .collect()
+        }
+    };
+    let n = pontos.len();
+    (0..n)
+        .map(|i| vista3d::Linha3d {
+            a: inferencia::mundo_de_metros(t, pontos[i]),
+            b: inferencia::mundo_de_metros(t, pontos[(i + 1) % n]),
+            cor,
+        })
+        .collect()
+}
+
+/// Direção do mundo para o sistema do objeto (sem a translação), unitária.
+fn direcao_no_objeto(t: &Transformacao, d: vista3d::matematica::V3) -> DVec3 {
+    let v = t.inversa().aplicar_vetor(d);
+    DVec3::new(v[0], v[1], v[2]).normalize_or_zero()
+}
+
+/// Índice do eixo travado (X, Y, Z do objeto), se há trava.
+fn indice_da_trava(trava: Option<EixoMundo>) -> Option<usize> {
+    trava.map(|e| match e {
+        EixoMundo::X => 0,
+        EixoMundo::Y => 1,
+        EixoMundo::Z => 2,
+    })
+}
+
+/// O plano que vale agora: a trava de eixo (se há) é a normal; senão, a que o primeiro clique fixou. Devolve a origem,
+/// a normal e, se o plano veio de uma face e a trava não o mudou, a normal da face (a orientação dela vale).
+fn plano_atual(plano: PlanoDoClique, trava: Option<EixoMundo>) -> (DVec3, DVec3, Option<DVec3>) {
+    match indice_da_trava(trava) {
+        Some(i) => (plano.origem, EIXOS_DO_OBJETO[i], None),
+        None => (
+            plano.origem,
+            plano.normal,
+            plano.da_face.then_some(plano.normal),
+        ),
+    }
+}
+
+/// O segundo ponto de um retângulo ou círculo, no plano (B4): ponta, meio, aresta, origem e alinhado são projetados no
+/// plano; o resto (face, piso, o que sobrar) é o raio do cursor cortando o plano. A captura não usa trava nem o ponto
+/// inicial. `None` se o raio não corta o plano (paralelo, atrás da câmera ou a mais de 100 m).
+fn segundo_ponto_no_plano(
+    pecas: &super::edicao_livre::Pecas,
+    pos: (f64, f64),
+    origem: DVec3,
+    normal: DVec3,
+    t: &Transformacao,
+) -> Option<DVec3> {
+    let livre = EstadoDaInferencia::default();
+    if let Some(c) = inferencia::capturar(&pecas.contexto(), &livre, pos)
+        && matches!(
+            c.tipo,
+            TipoCaptura::Ponta
+                | TipoCaptura::Origem
+                | TipoCaptura::Meio
+                | TipoCaptura::Aresta
+                | TipoCaptura::Alinhado
+        )
+    {
+        return Some(plano_de_desenho::projetar_no_plano(
+            c.ponto_objeto,
+            origem,
+            normal,
+        ));
+    }
+    let raio = pecas
+        .camera
+        .raio_do_pixel(pos.0, pos.1, pecas.viewport.0, pecas.viewport.1)?;
+    let olho = inferencia::ponto_objeto_de_mundo(t, raio.origem);
+    let direcao = direcao_no_objeto(t, raio.direcao);
+    plano_de_desenho::intersecao_raio_plano(olho, direcao, origem, normal, ALCANCE_DO_DESENHO_M)
+}
+
+/// Até onde o cursor conta para um ponto do plano (metros, a partir da câmera). Além disso, não há prévia.
+const ALCANCE_DO_DESENHO_M: f64 = 100.0;
+
+/// Separa "600;400" ou "600x400" em duas medidas, em mm. Um número só, ou texto que não se lê, é recusado com a frase
+/// de B4.
+fn medidas_do_retangulo_digitadas(texto: &str) -> Result<(f64, f64), String> {
+    const AJUDA: &str = "Digite as duas medidas, por exemplo 600;400.";
+    let partes: Vec<&str> = texto
+        .split(|c: char| c == ';' || c == 'x' || c == 'X')
+        .collect();
+    if partes.len() != 2 || partes.iter().any(|p| p.trim().is_empty()) {
+        return Err(AJUDA.to_owned());
+    }
+    let mut medidas = [0.0; 2];
+    for (k, parte) in partes.iter().enumerate() {
+        medidas[k] = ler_medida(parte.trim()).map_err(|e| e.to_string())?;
+    }
+    Ok((medidas[0], medidas[1]))
+}
+
+/// Monta a forma de um retângulo ou círculo no plano (B4). Com `texto` digitado, as medidas dele mandam (o sentido vem
+/// do cursor, `p2`, quando há); sem texto, a forma vai até o cursor (`p2`). `Err` com a frase para quem usa.
+#[allow(clippy::too_many_arguments)]
+fn montar_forma(
+    ferramenta: Ferramenta,
+    origem: DVec3,
+    normal: DVec3,
+    da_face: Option<DVec3>,
+    p2: Option<DVec3>,
+    texto: &str,
+    subida: DVec3,
+    vista: DVec3,
+    lados: usize,
+) -> Result<Forma, String> {
+    let (u, v) = plano_de_desenho::lados_do_plano(normal, subida);
+    let desejada = plano_de_desenho::normal_desejada(normal, da_face, subida, vista);
+    let d = p2.map(|p| p - origem);
+    let sinal = |x: Option<f64>| {
+        if x.is_some_and(|x| x < 0.0) {
+            -1.0
+        } else {
+            1.0
+        }
+    };
+    let dir_circulo = |d: Option<DVec3>| {
+        d.map(|d| (d - normal * d.dot(normal)).normalize_or_zero())
+            .filter(|x| *x != DVec3::ZERO)
+            .unwrap_or(u)
+    };
+    match ferramenta {
+        Ferramenta::Retangulo => {
+            let (a, b) = if texto.trim().is_empty() {
+                let d = d.ok_or_else(|| "Aponte para o segundo canto.".to_owned())?;
+                (d.dot(u), d.dot(v))
+            } else {
+                let (l1, l2) = medidas_do_retangulo_digitadas(texto)?;
+                (
+                    sinal(d.map(|d| d.dot(u))) * l1 / 1000.0,
+                    sinal(d.map(|d| d.dot(v))) * l2 / 1000.0,
+                )
+            };
+            Ok(Forma::Retangulo(plano_de_desenho::cantos_do_retangulo(
+                origem, u, v, a, b, desejada,
+            )))
+        }
+        _ => {
+            let (raio, u_circulo) = if texto.trim().is_empty() {
+                let d = d.ok_or_else(|| "Aponte para o raio do círculo.".to_owned())?;
+                let no_plano = d - normal * d.dot(normal);
+                (no_plano.length(), dir_circulo(Some(d)))
+            } else {
+                let raio = ler_medida(texto.trim()).map_err(|e| e.to_string())? / 1000.0;
+                (raio, dir_circulo(d))
+            };
+            if !raio.is_finite() || raio <= 0.0 {
+                return Err("O raio do círculo tem de ser maior que zero.".to_owned());
+            }
+            Ok(Forma::Circulo {
+                centro: origem,
+                normal: desejada,
+                u: u_circulo,
+                raio,
+                lados,
+            })
+        }
+    }
+}
+
+/// Vista e subida no sistema do objeto, a partir de `origem`: para a orientação da face (B4).
+fn vista_e_subida(
+    pecas: &super::edicao_livre::Pecas,
+    t: &Transformacao,
+    origem: DVec3,
+) -> (DVec3, DVec3) {
+    let vista =
+        (inferencia::ponto_objeto_de_mundo(t, pecas.camera.olho) - origem).normalize_or_zero();
+    let subida = direcao_no_objeto(t, [0.0, 0.0, 1.0]);
+    (vista, subida)
+}
+
+impl Sessao {
+    /// Um clique com Retângulo ou Círculo. O primeiro fixa o plano (B4) e o início; o segundo grava a forma. Sem o
+    /// segundo ponto no plano (sem interseção, atrás da câmera ou longe demais), o clique não faz nada.
+    pub(crate) fn clicar_retangulo_ou_circulo(&mut self, pos: (f64, f64)) {
+        self.garantir_captura();
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let (Some(captura), inicio, plano, trava) = (
+            e.captura,
+            e.desenho.inicio,
+            e.desenho.plano,
+            e.inferencia.trava,
+        ) else {
+            return;
+        };
+        let t = pecas.transformacao;
+        match inicio {
+            None => {
+                let origem = plano_de_desenho::ponto_do_desenho(None, &captura);
+                let vista = (inferencia::ponto_objeto_de_mundo(&t, pecas.camera.olho) - origem)
+                    .normalize_or_zero();
+                // A face sob o cursor vale se o ponto capturado está nela (1e-6 m, ou 1e-3 mm).
+                let face = inferencia::face_sob_o_cursor(&pecas.contexto(), pos).and_then(
+                    |(acerto, n_mundo)| {
+                        let folga = (captura.ponto[0] - acerto.ponto[0]) * n_mundo[0]
+                            + (captura.ponto[1] - acerto.ponto[1]) * n_mundo[1]
+                            + (captura.ponto[2] - acerto.ponto[2]) * n_mundo[2];
+                        (folga.abs() <= 1e-3).then(|| direcao_no_objeto(&t, n_mundo))
+                    },
+                );
+                let normal = plano_de_desenho::normal_do_plano(indice_da_trava(trava), face, vista);
+                let da_face = trava.is_none() && face.is_some();
+                self.comecar_trecho_de_desenho(origem, captura.ponto, captura.alvo);
+                if let Some(e) = self.edicao_livre.as_mut() {
+                    e.desenho.plano = Some(PlanoDoClique {
+                        origem,
+                        normal,
+                        da_face,
+                    });
+                }
+                self.mensagem.clear();
+            }
+            Some(inicio) => {
+                let Some(plano) = plano else {
+                    return;
+                };
+                let (origem, normal, da_face) = plano_atual(plano, trava);
+                let Some(p2) = segundo_ponto_no_plano(&pecas, pos, origem, normal, &t) else {
+                    self.mensagem = "Sem ponto no plano: aponte para o desenho.".to_owned();
+                    return;
+                };
+                let (vista, subida) = vista_e_subida(&pecas, &t, origem);
+                let lados = self.lados_do_circulo;
+                match montar_forma(
+                    self.ferramenta,
+                    origem,
+                    normal,
+                    da_face,
+                    Some(p2),
+                    "",
+                    subida,
+                    vista,
+                    lados,
+                ) {
+                    Ok(forma) => self.gravar_forma(forma, inicio, captura.alvo),
+                    Err(erro) => self.mensagem = erro,
+                }
+            }
+        }
+    }
+
+    /// Grava a forma de um retângulo ou círculo como um passo. A forma é de um passo: a sequência acaba depois de
+    /// gravada (ou de já existir). Recusada, o início fica e a mensagem diz por quê.
+    fn gravar_forma(&mut self, forma: Forma, inicio: PontoDoDesenho, alvo_p2: AlvoDaCaptura) {
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        let (nome, rotulo, titulo) = match forma {
+            Forma::Retangulo(_) => ("Desenhar retângulo", "retângulo", "Retângulo"),
+            Forma::Circulo { .. } => ("Desenhar círculo", "círculo", "Círculo"),
+        };
+        let grupo_da_sequencia = self.edicao_livre.as_ref().and_then(|e| e.desenho.grupo);
+        let alvo_a = alvo_do_desenho(inicio.alvo);
+        let alvo_b = alvo_do_desenho(alvo_p2);
+        let resultado = self.gravar_acao_livre(objeto, nome, |m| {
+            let grupo = grupo_da_sequencia
+                .unwrap_or_else(|| desenho::contexto_do_desenho(m, alvo_a, alvo_b));
+            let r = match forma {
+                Forma::Retangulo(cantos) => {
+                    desenho::desenhar_retangulo(m, grupo, cantos, Some(PRAZO_DA_ACAO))
+                }
+                Forma::Circulo {
+                    centro,
+                    normal,
+                    u,
+                    raio,
+                    lados,
+                } => desenho::desenhar_circulo(
+                    m,
+                    grupo,
+                    centro,
+                    normal,
+                    u,
+                    raio,
+                    lados,
+                    Some(PRAZO_DA_ACAO),
+                ),
+            };
+            r.map(|d: Desenhado| {
+                let mudou = d.mudou;
+                ((d, grupo), mudou)
+            })
+        });
+        match resultado {
+            Err(erro) => self.mensagem = erro.to_string(),
+            Ok(None) => {
+                self.acabar_sequencia_de_desenho();
+                self.mensagem = format!("Esse {rotulo} já existe: nada mudou.");
+            }
+            Ok(Some((_, grupo))) => {
+                if let Some(e) = self.edicao_livre.as_mut() {
+                    e.desenho.grupo = Some(grupo);
+                }
+                self.acabar_sequencia_de_desenho();
+                self.mensagem = format!("{titulo} desenhado.");
+            }
+        }
+    }
+
+    /// Enter com Retângulo ou Círculo: a medida digitada põe a forma (`600;400` ou o raio). `32l` ou `32s` muda o número
+    /// de lados do círculo. Sem início, avisa.
+    pub(crate) fn enter_retangulo_ou_circulo(&mut self) {
+        self.garantir_captura();
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let texto = e.caixa.texto().trim().to_owned();
+        let (Some(inicio), Some(plano)) = (e.desenho.inicio, e.desenho.plano) else {
+            self.mensagem = "Clique no ponto inicial antes de digitar a medida.".to_owned();
+            return;
+        };
+        let cursor = e.cursor;
+        let trava = e.inferencia.trava;
+        let ferramenta = self.ferramenta;
+        // `32l` e `32s`: o número de lados do círculo (3 a 360), que fica até fechar o programa.
+        if ferramenta == Ferramenta::Circulo
+            && let Some(numero) = texto.strip_suffix(['l', 's', 'L', 'S'])
+        {
+            match numero.trim().parse::<usize>() {
+                Ok(n) if (3..=360).contains(&n) => {
+                    self.lados_do_circulo = n;
+                    if let Some(e) = self.edicao_livre.as_mut() {
+                        e.caixa.limpar();
+                    }
+                    self.mensagem = format!("Círculo com {n} lados.");
+                }
+                _ => self.mensagem = "O círculo tem de ter de 3 a 360 lados.".to_owned(),
+            }
+            return;
+        }
+        let t = pecas.transformacao;
+        let (origem, normal, da_face) = plano_atual(plano, trava);
+        let p2 = cursor.and_then(|pos| segundo_ponto_no_plano(&pecas, pos, origem, normal, &t));
+        let (vista, subida) = vista_e_subida(&pecas, &t, origem);
+        let lados = self.lados_do_circulo;
+        match montar_forma(
+            ferramenta, origem, normal, da_face, p2, &texto, subida, vista, lados,
+        ) {
+            Ok(forma) => {
+                if let Some(e) = self.edicao_livre.as_mut() {
+                    e.caixa.limpar();
+                }
+                self.gravar_forma(forma, inicio, AlvoDaCaptura::Nenhum);
+            }
+            Err(erro) => self.mensagem = erro,
+        }
+    }
+
+    /// A prévia de um retângulo ou círculo: a forma até o cursor, ou a da medida digitada (quando ela se lê). Sem
+    /// início, ou sem plano, não há prévia. Refeita a cada movimento e a cada tecla da caixa.
+    pub(crate) fn atualizar_previa_do_desenho(&mut self) {
+        let Some(e) = self.edicao_livre.as_ref() else {
+            return;
+        };
+        let (Some(_), Some(plano)) = (e.desenho.inicio, e.desenho.plano) else {
+            if let Some(e) = self.edicao_livre.as_mut() {
+                e.desenho.previa.clear();
+            }
+            return;
+        };
+        let texto = e.caixa.texto().trim().to_owned();
+        let cursor = e.cursor;
+        let trava = e.inferencia.trava;
+        let ferramenta = self.ferramenta;
+        let lados = self.lados_do_circulo;
+        let previa = match self.pecas_da_edicao() {
+            Some(pecas) => {
+                let t = pecas.transformacao;
+                let (origem, normal, da_face) = plano_atual(plano, trava);
+                let p2 =
+                    cursor.and_then(|pos| segundo_ponto_no_plano(&pecas, pos, origem, normal, &t));
+                let (vista, subida) = vista_e_subida(&pecas, &t, origem);
+                montar_forma(
+                    ferramenta, origem, normal, da_face, p2, &texto, subida, vista, lados,
+                )
+                .ok()
+                .map(|f| linhas_da_forma(&f, &t))
+                .unwrap_or_default()
+            }
+            None => Vec::new(),
+        };
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.desenho.previa = previa;
+        }
     }
 }

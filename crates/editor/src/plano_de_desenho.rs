@@ -70,6 +70,131 @@ pub fn ponto_do_desenho(inicio: Option<DVec3>, captura: &Captura) -> DVec3 {
     }
 }
 
+/// Ângulo (em radianos) abaixo do qual a câmera olha "quase de lado" para o plano XY do objeto: o plano passa a ser um
+/// vertical, mais de frente. 10 graus.
+const LIMITE_DE_LADO: f64 = 10.0 * std::f64::consts::PI / 180.0;
+
+/// Quanto um vetor pode errar de um eixo do objeto e ainda ser tido como o eixo (1e-6, em módulo).
+const TOLERANCIA_DE_EIXO: f64 = 1e-6;
+
+/// Os três eixos do objeto, no sistema do objeto.
+pub const EIXOS_DO_OBJETO: [DVec3; 3] = [DVec3::X, DVec3::Y, DVec3::Z];
+
+/// Se `n` (unitário, no sistema do objeto) é um eixo do objeto, com sinal: `(índice, +1.0 ou -1.0)`. A tolerância é de
+/// 1e-6 no vetor.
+pub fn eixo_do_objeto(n: DVec3) -> Option<(usize, f64)> {
+    for (i, e) in EIXOS_DO_OBJETO.iter().enumerate() {
+        for sinal in [1.0, -1.0] {
+            if (n - *e * sinal).length() < TOLERANCIA_DE_EIXO {
+                return Some((i, sinal));
+            }
+        }
+    }
+    None
+}
+
+/// A normal do plano de um desenho, no sistema do objeto (B4, na ordem): a trava de eixo, se há; senão a face sob o
+/// cursor no primeiro clique (`normal_da_face`); senão o plano XY do objeto, ou, se a câmera olha quase de lado para
+/// ele, o plano vertical (XZ ou YZ) mais de frente. `vista` é a direção do plano até o olho.
+pub fn normal_do_plano(trava: Option<usize>, normal_da_face: Option<DVec3>, vista: DVec3) -> DVec3 {
+    if let Some(i) = trava {
+        return EIXOS_DO_OBJETO[i];
+    }
+    if let Some(n) = normal_da_face {
+        return n;
+    }
+    let z = DVec3::Z;
+    let vista = vista.normalize_or_zero();
+    if vista.dot(z).abs() >= LIMITE_DE_LADO.sin() {
+        return z;
+    }
+    // Vertical: XZ (normal Y) ou YZ (normal X), o que a câmera vê de mais frente.
+    if vista.dot(DVec3::Y).abs() >= vista.dot(DVec3::X).abs() {
+        DVec3::Y
+    } else {
+        DVec3::X
+    }
+}
+
+/// Os dois lados de um retângulo num plano de normal `n`, em ordem (`u` primeiro, `v` depois). Se `n` é um eixo do
+/// objeto, são os outros dois eixos dele, na ordem X, Y, Z. Senão, `u` é a horizontal do plano (perpendicular ao
+/// "para cima" `subida`, no sistema do objeto) e `v` é a perpendicular a ela no plano. Os dois são unitários e
+/// `u × v` dá `n` ou `-n`: quem monta os cantos ajusta o sentido.
+pub fn lados_do_plano(n: DVec3, subida: DVec3) -> (DVec3, DVec3) {
+    if let Some((i, _)) = eixo_do_objeto(n) {
+        let outros: Vec<usize> = (0..3).filter(|&k| k != i).collect();
+        return (EIXOS_DO_OBJETO[outros[0]], EIXOS_DO_OBJETO[outros[1]]);
+    }
+    let horizontal = subida.cross(n);
+    let u = if horizontal.length() > 1e-9 {
+        horizontal.normalize()
+    } else {
+        // Plano quase horizontal (a normal é a "subida"): a horizontal some, e o eixo X do objeto tomado no plano serve.
+        (DVec3::X - n * DVec3::X.dot(n)).normalize()
+    };
+    let v = n.cross(u).normalize();
+    (u, v)
+}
+
+/// Os quatro cantos de um retângulo de `origem` com lados `a` ao longo de `u` e `b` ao longo de `v`, no sentido em que
+/// `u × v` aponta para `desejada` (a normal que a face deve ter). Quatro pontos em ordem de contorno.
+pub fn cantos_do_retangulo(
+    origem: DVec3,
+    u: DVec3,
+    v: DVec3,
+    a: f64,
+    b: f64,
+    desejada: DVec3,
+) -> [DVec3; 4] {
+    let p0 = origem;
+    let p1 = origem + u * a;
+    let p2 = origem + u * a + v * b;
+    let p3 = origem + v * b;
+    if u.cross(v).dot(desejada) < 0.0 {
+        [p0, p3, p2, p1]
+    } else {
+        [p0, p1, p2, p3]
+    }
+}
+
+/// A normal que a face deve ter (B4): a da face sob o cursor, se o plano veio de uma face; para cima, se o plano é
+/// horizontal e solto; senão, a que aponta para a câmera. `n` é a normal do plano; `subida` é "para cima" no objeto.
+pub fn normal_desejada(n: DVec3, da_face: Option<DVec3>, subida: DVec3, vista: DVec3) -> DVec3 {
+    if let Some(nf) = da_face {
+        return nf;
+    }
+    if n.dot(subida).abs() > 1.0 - TOLERANCIA_DE_EIXO {
+        return subida;
+    }
+    if n.dot(vista) >= 0.0 { n } else { -n }
+}
+
+/// O ponto onde o raio (`origem`, `direcao` unitária) corta o plano (`origem_do_plano`, `normal`), a até `alcance`
+/// metros da origem do raio. `None` se o raio é paralelo, o plano fica atrás da câmera, ou o corte está longe demais.
+pub fn intersecao_raio_plano(
+    origem: DVec3,
+    direcao: DVec3,
+    origem_do_plano: DVec3,
+    normal: DVec3,
+    alcance: f64,
+) -> Option<DVec3> {
+    let den = direcao.dot(normal);
+    if den.abs() < 1e-12 {
+        return None;
+    }
+    let t = (origem_do_plano - origem).dot(normal) / den;
+    if !t.is_finite() || t <= 0.0 || t > alcance {
+        return None;
+    }
+    Some(origem + direcao * t)
+}
+
+/// `p` levado ao plano (`origem_do_plano`, `normal`) na perpendicular. Um ponto que já está no plano não muda.
+pub fn projetar_no_plano(p: DVec3, origem_do_plano: DVec3, normal: DVec3) -> DVec3 {
+    let d = (p - origem_do_plano).dot(normal);
+    if d == 0.0 { p } else { p - normal * d }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -145,5 +270,132 @@ mod testes {
             (0.0, 0.0),
             "o eixo: as outras coordenadas são as do início"
         );
+    }
+
+    #[test]
+    fn eixo_do_objeto_com_sinal_e_so_com_tolerancia() {
+        assert_eq!(eixo_do_objeto(DVec3::Z), Some((2, 1.0)));
+        assert_eq!(eixo_do_objeto(-DVec3::Y), Some((1, -1.0)));
+        assert_eq!(eixo_do_objeto(DVec3::new(1.0, 1.0, 0.0).normalize()), None);
+    }
+
+    #[test]
+    fn normal_do_plano_segue_trava_face_e_a_vista() {
+        let de_cima = DVec3::new(0.05, 0.02, 0.998);
+        assert_eq!(
+            normal_do_plano(Some(0), None, de_cima),
+            DVec3::X,
+            "a trava manda"
+        );
+        let face = DVec3::new(0.6, 0.8, 0.0);
+        assert_eq!(
+            normal_do_plano(None, Some(face), de_cima),
+            face,
+            "a face vem depois da trava"
+        );
+        assert_eq!(
+            normal_do_plano(None, None, de_cima),
+            DVec3::Z,
+            "visto de cima: XY"
+        );
+        // Quase de lado (menos de 10 graus com o XY): o vertical mais de frente.
+        assert_eq!(
+            normal_do_plano(None, None, DVec3::new(0.05, 0.99, 0.0)),
+            DVec3::Y
+        );
+        assert_eq!(
+            normal_do_plano(None, None, DVec3::new(0.99, 0.05, 0.0)),
+            DVec3::X
+        );
+    }
+
+    #[test]
+    fn lados_do_retangulo_na_ordem_dos_eixos_e_horizontal_no_plano_inclinado() {
+        assert_eq!(lados_do_plano(DVec3::Z, DVec3::Z), (DVec3::X, DVec3::Y));
+        assert_eq!(lados_do_plano(DVec3::X, DVec3::Z), (DVec3::Y, DVec3::Z));
+        assert_eq!(lados_do_plano(DVec3::Y, DVec3::Z), (DVec3::X, DVec3::Z));
+        let n = DVec3::new(1.0, 0.0, 1.0).normalize();
+        let (u, v) = lados_do_plano(n, DVec3::Z);
+        assert!(
+            (u - DVec3::Y).length() < 1e-12,
+            "a horizontal do plano é Y: {u:?}"
+        );
+        assert!(v.dot(n).abs() < 1e-12 && u.dot(n).abs() < 1e-12);
+        assert!((u.cross(v) - n).length() < 1e-12);
+    }
+
+    #[test]
+    fn cantos_saem_no_sentido_da_normal_pedida() {
+        let (u, v) = (DVec3::X, DVec3::Y);
+        let a = 0.6;
+        let b = 0.4;
+        let p = cantos_do_retangulo(DVec3::ZERO, u, v, a, b, DVec3::Z);
+        assert_eq!(p[1], DVec3::new(0.6, 0.0, 0.0));
+        assert_eq!(p[2], DVec3::new(0.6, 0.4, 0.0));
+        assert_eq!(p[3], DVec3::new(0.0, 0.4, 0.0));
+        // Sentido oposto: a mesma figura, percorrida ao contrário (a normal vira -Z).
+        let q = cantos_do_retangulo(DVec3::ZERO, u, v, a, b, -DVec3::Z);
+        assert_eq!(q[1], DVec3::new(0.0, 0.4, 0.0));
+        assert_eq!(q[3], DVec3::new(0.6, 0.0, 0.0));
+    }
+
+    #[test]
+    fn normal_da_face_segue_a_face_ou_sobe_ou_olha_a_camera() {
+        let face = DVec3::new(0.0, -1.0, 0.0);
+        assert_eq!(
+            normal_desejada(DVec3::X, Some(face), DVec3::Z, DVec3::X),
+            face
+        );
+        assert_eq!(
+            normal_desejada(DVec3::Z, None, DVec3::Z, -DVec3::Z),
+            DVec3::Z,
+            "horizontal solta: para cima"
+        );
+        assert_eq!(
+            normal_desejada(-DVec3::Z, None, DVec3::Z, -DVec3::Z),
+            DVec3::Z,
+            "de baixo também sobe"
+        );
+        assert_eq!(
+            normal_desejada(DVec3::X, None, DVec3::Z, DVec3::X),
+            DVec3::X
+        );
+        assert_eq!(
+            normal_desejada(DVec3::X, None, DVec3::Z, -DVec3::X),
+            -DVec3::X
+        );
+    }
+
+    #[test]
+    fn raio_corta_o_plano_so_na_frente_e_ate_100_m() {
+        let z0 = DVec3::ZERO;
+        let z = DVec3::Z;
+        let p = intersecao_raio_plano(DVec3::new(0.0, 0.0, 1.0), -DVec3::Z, z0, z, 100.0);
+        assert_eq!(p, Some(DVec3::ZERO));
+        assert_eq!(
+            intersecao_raio_plano(DVec3::new(0.0, 0.0, 1.0), DVec3::Z, z0, z, 100.0),
+            None,
+            "atrás"
+        );
+        assert_eq!(
+            intersecao_raio_plano(DVec3::new(0.0, 0.0, 1.0), DVec3::X, z0, z, 100.0),
+            None,
+            "paralelo"
+        );
+        assert_eq!(
+            intersecao_raio_plano(DVec3::new(0.0, 0.0, 200.0), -DVec3::Z, z0, z, 100.0),
+            None,
+            "longe"
+        );
+    }
+
+    #[test]
+    fn projetar_tira_a_componente_da_normal() {
+        assert_eq!(
+            projetar_no_plano(DVec3::new(1.0, 2.0, 3.0), DVec3::ZERO, DVec3::Z),
+            DVec3::new(1.0, 2.0, 0.0)
+        );
+        let no_plano = DVec3::new(0.5, 0.5, 0.0);
+        assert_eq!(projetar_no_plano(no_plano, DVec3::ZERO, DVec3::Z), no_plano);
     }
 }

@@ -159,12 +159,12 @@ impl EdicaoLivre {
 /// do objeto, a posição dele no mundo e a vista. Tudo em posse própria: quem usa não empresta a sessão.
 pub(crate) struct Pecas {
     cena: Arc<CenaVista>,
-    camera: CameraVista,
+    pub(crate) camera: CameraVista,
     alvos: Arc<AlvosLivres>,
     pub(crate) transformacao: Transformacao,
     id_cena: u32,
     corte: Option<PlanoDeCorte>,
-    viewport: (f64, f64),
+    pub(crate) viewport: (f64, f64),
     escala: f64,
     /// Altura do piso do ambiente do objeto, em mm (a cota do nível), não a base do objeto (M2).
     piso_mm: f64,
@@ -580,7 +580,9 @@ impl Sessao {
         };
         // Com uma medida em andamento, o rodapé diz a distância corrente e o próximo passo; com a trava, diz também
         // que a seta solta.
-        let passo = if let Some(inicio) = e.inferencia.ponto_inicial {
+        let passo = if let Some(texto) = self.texto_do_passo_de_desenho(e) {
+            texto
+        } else if let Some(inicio) = e.inferencia.ponto_inicial {
             let corrente = self
                 .captura_livre()
                 .map(|c| {
@@ -856,6 +858,7 @@ impl Sessao {
             e.cursor = Some(pos);
             e.chave_da_captura = chave;
         }
+        self.atualizar_previa_do_desenho();
     }
 
     /// Refaz a captura a partir do cursor guardado, se a vista, o corte, a posição do objeto, a geometria ou a medida
@@ -959,18 +962,21 @@ impl Sessao {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.caixa.digitar(c);
         }
+        self.atualizar_previa_do_desenho();
     }
 
     pub(crate) fn fita_apagar_na_edicao(&mut self) {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.caixa.apagar();
         }
+        self.atualizar_previa_do_desenho();
     }
 
     pub(crate) fn fita_definir_texto_na_edicao(&mut self, texto: &str) {
         if let Some(e) = self.edicao_livre.as_mut() {
             e.caixa.definir(texto);
         }
+        self.atualizar_previa_do_desenho();
     }
 
     /// Enter na caixa de medidas do modo: aplica o valor digitado a partir do ponto inicial, na direção da trava
@@ -1063,6 +1069,35 @@ impl Sessao {
         } else {
             self.sair_da_edicao_livre();
         }
+    }
+
+    /// O que dizer no rodapé com uma ferramenta de desenho (a linha tem o texto do passo da medida, então só o início
+    /// dela sai daqui). `None` para as outras ferramentas.
+    fn texto_do_passo_de_desenho(&self, e: &EdicaoLivre) -> Option<String> {
+        let comeco = e.desenho.inicio.is_some();
+        let texto = match self.ferramenta {
+            Ferramenta::Linha if !comeco => {
+                "Clique no primeiro ponto da linha. Digite o comprimento e Enter, ou Esc sai."
+            }
+            Ferramenta::Retangulo if !comeco => {
+                "Clique no primeiro canto. Ou digite 600;400 e Enter. Esc sai."
+            }
+            Ferramenta::Retangulo => {
+                "Clique no canto oposto, ou digite 600;400 e Enter. Esc volta."
+            }
+            Ferramenta::Circulo if !comeco => {
+                "Clique no centro. Ou digite o raio e Enter. 32l muda os lados. Esc sai."
+            }
+            Ferramenta::Circulo => "Clique no raio, ou digite o raio e Enter. Esc volta.",
+            Ferramenta::Borracha => {
+                "Clique numa aresta para apagá-la, ou aperte e arraste. Delete apaga o escolhido. Esc sai."
+            }
+            _ => return None,
+        };
+        Some(match self.ferramenta {
+            Ferramenta::Circulo => format!("{texto} Lados: {}.", self.lados_do_circulo),
+            _ => texto.to_owned(),
+        })
     }
 
     /// Põe o modo em dia com o projeto: sai se o objeto sumiu ou não abre mais, e tira da escolha o que não existe

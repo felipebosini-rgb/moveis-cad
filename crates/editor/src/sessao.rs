@@ -761,6 +761,8 @@ pub struct Sessao {
     selecao: Selecao,
     comodo_selecionado: Option<Id<modelo::Comodo>>,
     ferramenta: Ferramenta,
+    /// Lados do próximo círculo desenhado no modo de edição (a tecla `32l` muda; fica até fechar o programa).
+    lados_do_circulo: usize,
     fita: Fita,
     guias: Vec<Medicao>,
     abas: AreaDeVistas,
@@ -958,6 +960,7 @@ impl Sessao {
             selecao: Selecao::default(),
             comodo_selecionado: None,
             ferramenta: Ferramenta::Selecionar,
+            lados_do_circulo: desenho_livre::LADOS_PADRAO_DO_CIRCULO,
             fita: Fita::default(),
             guias: Vec::new(),
             abas: AreaDeVistas::default(),
@@ -2076,7 +2079,10 @@ impl Sessao {
                 }
                 Ferramenta::FitaMetrica => self.fita_clicar_na_edicao(),
                 Ferramenta::Linha => self.clicar_linha(),
-                Ferramenta::Retangulo | Ferramenta::Circulo | Ferramenta::Borracha => {}
+                Ferramenta::Retangulo | Ferramenta::Circulo => {
+                    self.clicar_retangulo_ou_circulo((x, y))
+                }
+                Ferramenta::Borracha => {}
                 Ferramenta::Orbitar | Ferramenta::Panoramica | Ferramenta::Zoom => {}
             }
             return;
@@ -2667,6 +2673,14 @@ impl Sessao {
         self.zerar_medida_livre();
     }
 
+    /// A prévia de um retângulo ou círculo no modo (linhas em mm), vazia fora dele.
+    pub fn previa_do_desenho_livre(&self) -> Vec<Linha3d> {
+        self.edicao_livre
+            .as_ref()
+            .map(|e| e.desenho.previa.clone())
+            .unwrap_or_default()
+    }
+
     /// O cursor andou sobre a vista (pixels): atualiza a atração da fita.
     pub fn fita_mover(&mut self, x: f64, y: f64) -> Option<Snap> {
         if self.edicao_livre.is_some() {
@@ -2796,6 +2810,7 @@ impl Sessao {
         linhas.extend(self.caixa_tracejada_da_edicao());
         linhas.extend(self.linha_da_medida_livre());
         linhas.extend(self.linha_de_referencia_livre());
+        linhas.extend(self.previa_do_desenho_livre());
         if let Some(l) = self.fita.linha_provisoria() {
             linhas.push(l);
         }

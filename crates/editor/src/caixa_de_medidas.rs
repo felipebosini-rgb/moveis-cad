@@ -50,10 +50,11 @@ impl CaixaDeMedidas {
         self.texto.is_empty()
     }
 
-    /// Acrescenta um caractere, se ele cabe numa medida (letras e dígitos, vírgula, ponto, espaço, sinal). Devolve
+    /// Acrescenta um caractere, se ele cabe numa medida (letras e dígitos, vírgula, ponto, espaço, sinal, ponto e vírgula). Devolve
     /// se entrou.
     pub fn digitar(&mut self, c: char) -> bool {
-        let cabe = c.is_ascii_alphanumeric() || matches!(c, ',' | '.' | ' ' | '-' | '+');
+        // `;` separa as duas medidas do retângulo (600;400); `x` faz o mesmo (600x400).
+        let cabe = c.is_ascii_alphanumeric() || matches!(c, ',' | '.' | ' ' | '-' | '+' | ';');
         if cabe {
             self.texto.push(c);
         }

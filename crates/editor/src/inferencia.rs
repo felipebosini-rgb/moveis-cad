@@ -27,8 +27,9 @@ use vista3d::matematica::{V3, distancia, dot, escalar, lerp, normalizar, somar, 
 use vista3d::{CameraVista, CenaVista, PlanoDeCorte, Raio};
 
 use crate::fita::{
-    ContextoSnap, EixoMundo, Projetor, TipoSnap, candidatos_do_objeto, dist2, escondido,
-    profundidade, raio_caixa, raio_plano_z, raio_reta, raio_segmento, raio_triangulo, retirado,
+    ContextoSnap, EixoMundo, Projetor, TipoSnap, atinge_objeto, candidatos_do_objeto, dist2,
+    profundidade, raio_ate, raio_caixa, raio_plano_z, raio_reta, raio_segmento, raio_triangulo,
+    retirado,
 };
 
 /// Distância máxima, em pixels lógicos, para capturar ou escolher vértice, aresta e eixo.
@@ -277,7 +278,7 @@ pub fn capturar(
         preferir_o_do_objeto_em_edicao(&mut cands);
         cands
             .into_iter()
-            .find(|c| !c.verificar || !escondido(snap, c.ponto))
+            .find(|c| !c.verificar || !escondido_no_modo(ctx, snap, c.ponto))
             .map(|c| finalizar(ctx, estado, c))
     })
     .flatten()
@@ -536,40 +537,68 @@ pub(crate) fn candidatos(
     }
 }
 
-/// A face atingida pelo raio mais perto da câmera, de todo o conteúdo (o objeto em edição e os outros da cena), sem
-/// o que o corte retirou. Para o objeto, a face ou a instância dele; para outro, o id da cena.
-pub(crate) fn primeiro_acerto(ctx: &Contexto, raio: &Raio) -> Option<Acerto> {
-    let t = &ctx.transformacao;
-    let mut melhor: Option<(f64, Acerto)> = None;
-    for f in &ctx.alvos.faces {
-        for tri in &f.triangulos {
-            let v = tri.map(|p| mundo_de_metros(t, p));
-            if v.iter().all(|q| retirado(&ctx.corte, *q)) {
-                continue;
-            }
-            if let Some(s) = raio_triangulo(raio, &v) {
-                let p = somar(raio.origem, escalar(raio.direcao, s));
-                if !retirado(&ctx.corte, p) && melhor.is_none_or(|(m, _)| s < m) {
-                    let alvo = AlvoDaCaptura::DoObjeto(AlvoRef::Face(f.id));
-                    melhor = Some((s, Acerto { ponto: p, alvo }));
-                }
-            }
-        }
+/// O raio do ponto de vista até `p` é tapado por alguma coisa antes de `p`? O objeto em edição conta pelos triângulos
+/// dele (a árvore de `AlvosLivres`, no sistema do objeto), e os outros da cena pela malha deles. Tiram-se os triângulos
+/// que o corte retira, como em `atinge_objeto`.
+pub(crate) fn escondido_no_modo(ctx: &Contexto, snap: &ContextoSnap, p: V3) -> bool {
+    let Some((raio, limite, folga)) = raio_ate(snap.camera, p) else {
+        return false;
+    };
+    if atinge_o_objeto_em_edicao(ctx, &raio, limite) {
+        return true;
     }
-    for i in &ctx.alvos.instancias {
-        for tri in &i.triangulos {
-            let v = tri.map(|p| mundo_de_metros(t, p));
-            if v.iter().all(|q| retirado(&ctx.corte, *q)) {
-                continue;
-            }
-            if let Some(s) = raio_triangulo(raio, &v) {
-                let p = somar(raio.origem, escalar(raio.direcao, s));
-                if !retirado(&ctx.corte, p) && melhor.is_none_or(|(m, _)| s < m) {
-                    let alvo = AlvoDaCaptura::DoObjeto(AlvoRef::Instancia(i.id));
-                    melhor = Some((s, Acerto { ponto: p, alvo }));
-                }
-            }
-        }
+    ctx.cena
+        .objetos
+        .iter()
+        .filter(|o| o.id != ctx.id_do_objeto)
+        .any(|o| atinge_objeto(snap, &raio, limite, folga, o))
+}
+
+/// O raio (mundo, mm) atinge um triângulo do objeto em edição antes de `limite`, sem o que o corte retira. A árvore só
+/// escolhe quais triângulos conferir; a conta de cada um é a mesma da varredura.
+fn atinge_o_objeto_em_edicao(ctx: &Contexto, raio: &Raio, limite: f64) -> bool {
+    let (origem, direcao) = raio_no_sistema_do_objeto(ctx, raio);
+    ctx.alvos.arvore().algum(origem, direcao, limite, &mut |i| {
+        let Some((_, tri)) = ctx.alvos.triangulo(i) else {
+            return false;
+        };
+        acerto_do_triangulo(ctx, raio, tri).is_some_and(|s| s < limite)
+    })
+}
+
+/// A origem e a direção do raio (mundo) no sistema do objeto (metros). O parâmetro `t` é o mesmo nos dois sistemas.
+fn raio_no_sistema_do_objeto(ctx: &Contexto, raio: &Raio) -> (DVec3, DVec3) {
+    let origem = ponto_objeto_de_mundo(&ctx.transformacao, raio.origem);
+    let fim = ponto_objeto_de_mundo(&ctx.transformacao, somar(raio.origem, raio.direcao));
+    (origem, fim - origem)
+}
+
+/// O parâmetro em que o raio acerta o triângulo (`tri`, metros do objeto), contando só o que o corte não retira: a
+/// conta de `primeiro_acerto` e de `atinge_o_objeto_em_edicao`.
+fn acerto_do_triangulo(ctx: &Contexto, raio: &Raio, tri: [DVec3; 3]) -> Option<f64> {
+    let v = tri.map(|p| mundo_de_metros(&ctx.transformacao, p));
+    if v.iter().all(|q| retirado(&ctx.corte, *q)) {
+        return None;
+    }
+    let s = raio_triangulo(raio, &v)?;
+    let p = somar(raio.origem, escalar(raio.direcao, s));
+    (!retirado(&ctx.corte, p)).then_some(s)
+}
+
+/// A face atingida pelo raio mais perto da câmera, de todo o conteúdo (o objeto em edição e os outros da cena), sem
+/// o que o corte retirou. Para o objeto, a face ou a instância dele (pela árvore de triângulos, com o mesmo desempate
+/// da varredura); para outro, o id da cena.
+pub(crate) fn primeiro_acerto(ctx: &Contexto, raio: &Raio) -> Option<Acerto> {
+    let (origem, direcao) = raio_no_sistema_do_objeto(ctx, raio);
+    let mut melhor: Option<(f64, Acerto)> = None;
+    if let Some((s, i)) = ctx.alvos.arvore().mais_perto(origem, direcao, &mut |i| {
+        let (_, tri) = ctx.alvos.triangulo(i)?;
+        acerto_do_triangulo(ctx, raio, tri)
+    }) && let Some((alvo, _)) = ctx.alvos.triangulo(i)
+    {
+        let ponto = somar(raio.origem, escalar(raio.direcao, s));
+        let alvo = AlvoDaCaptura::DoObjeto(alvo);
+        melhor = Some((s, Acerto { ponto, alvo }));
     }
     for o in &ctx.cena.objetos {
         if o.id == ctx.id_do_objeto || raio_caixa(raio, o.caixa.min, o.caixa.max).is_none() {
@@ -651,5 +680,209 @@ fn finalizar(ctx: &Contexto, estado: &EstadoDaInferencia, c: Candidato) -> Captu
         alvo: c.alvo,
         distancia_px: c.px,
         projetada: projetada.is_some(),
+    }
+}
+
+#[cfg(test)]
+mod testes_da_arvore {
+    //! I1: a árvore de caixas responde o mesmo que a varredura linear, em milhares de cursores, com e sem corte, em
+    //! perspectiva e paralela. A varredura de referência é a mesma conta, feita sobre todos os triângulos.
+    use super::*;
+    use crate::fita::{ContextoSnap, atinge_objeto, raio_ate};
+    use modelo::{Id, ObjetoLivre, Projecao};
+    use vista3d::{CenaVista, MalhaMundo, PlanoDeCorte, ReferenciaObjeto};
+
+    /// Os acertos (ponto e alvo) como tupla, para comparar sem `PartialEq` no `Acerto`.
+    fn chave(a: &Option<Acerto>) -> Option<(V3, AlvoDaCaptura)> {
+        a.as_ref().map(|a| (a.ponto, a.alvo))
+    }
+
+    /// A varredura de referência do acerto mais perto: todos os triângulos do objeto em edição, na ordem, e os outros
+    /// objetos (com a caixa, como sempre). Mesma conta de `primeiro_acerto`, sem a árvore.
+    fn primeiro_acerto_varredura(ctx: &Contexto, raio: &Raio) -> Option<Acerto> {
+        let mut melhor: Option<(f64, Acerto)> = None;
+        let mut i = 0;
+        while let Some((alvo, tri)) = ctx.alvos.triangulo(i) {
+            if let Some(s) = acerto_do_triangulo(ctx, raio, tri) {
+                let p = somar(raio.origem, escalar(raio.direcao, s));
+                if melhor.is_none_or(|(m, _)| s < m) {
+                    let alvo = AlvoDaCaptura::DoObjeto(alvo);
+                    melhor = Some((s, Acerto { ponto: p, alvo }));
+                }
+            }
+            i += 1;
+        }
+        for o in &ctx.cena.objetos {
+            if o.id == ctx.id_do_objeto || raio_caixa(raio, o.caixa.min, o.caixa.max).is_none() {
+                continue;
+            }
+            for i in 0..o.malha.triangulos.len() {
+                let v = o.malha.vertices_do_triangulo(i);
+                if v.iter().all(|q| retirado(&ctx.corte, *q)) {
+                    continue;
+                }
+                if let Some(s) = raio_triangulo(raio, &v) {
+                    let p = somar(raio.origem, escalar(raio.direcao, s));
+                    if !retirado(&ctx.corte, p) && melhor.is_none_or(|(m, _)| s < m) {
+                        let alvo = AlvoDaCaptura::OutroObjeto(o.id);
+                        melhor = Some((s, Acerto { ponto: p, alvo }));
+                    }
+                }
+            }
+        }
+        melhor.map(|(_, a)| a)
+    }
+
+    /// A varredura de referência da oclusão: o objeto em edição por todos os triângulos, os outros por caixa.
+    fn escondido_varredura(ctx: &Contexto, snap: &ContextoSnap, p: V3) -> bool {
+        let Some((raio, limite, folga)) = raio_ate(snap.camera, p) else {
+            return false;
+        };
+        let mut i = 0;
+        while let Some((_, tri)) = ctx.alvos.triangulo(i) {
+            if acerto_do_triangulo(ctx, &raio, tri).is_some_and(|s| s < limite) {
+                return true;
+            }
+            i += 1;
+        }
+        ctx.cena
+            .objetos
+            .iter()
+            .filter(|o| o.id != ctx.id_do_objeto)
+            .any(|o| atinge_objeto(snap, &raio, limite, folga, o))
+    }
+
+    /// Cena de prova: o objeto em edição (de `caixas` caixas de 600 mm) e três caixas de outros objetos, uma delas no
+    /// meio do caminho até o objeto. Devolve a cena, o id do objeto e os alvos.
+    fn cena_de_prova(caixas: usize) -> (CenaVista, u32, AlvosLivres, Transformacao) {
+        let modelo = modelo_livre::casos::caixas_diretas(caixas);
+        let alvos = AlvosLivres::de_modelo(&modelo);
+        let t = Transformacao::translacao(1000.0, 500.0, 200.0);
+        let mut c = CenaVista::vazia();
+        let id = c.adicionar(
+            ReferenciaObjeto::ModeloLivre {
+                objeto: Id::<ObjetoLivre>::novo(),
+            },
+            "objeto".into(),
+            MalhaMundo::caixa_orientada(&t, 600.0, 600.0, 600.0, [190, 192, 200, 255]),
+        );
+        for (x, y, z, lado) in [
+            (-900.0, 2400.0, 0.0, 500.0),
+            (3000.0, 800.0, 100.0, 300.0),
+            (-200.0, -1400.0, -50.0, 700.0),
+        ] {
+            c.adicionar(
+                ReferenciaObjeto::Decoracao { malha: Id::novo() },
+                "outro".into(),
+                MalhaMundo::caixa_orientada(
+                    &Transformacao::translacao(x, y, z),
+                    lado,
+                    lado,
+                    lado,
+                    [230, 220, 200, 255],
+                ),
+            );
+        }
+        (c, id, alvos, t)
+    }
+
+    fn cursores(n: usize, w: f64, h: f64) -> Vec<(f64, f64)> {
+        let mut semente: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut proximo = move || {
+            semente ^= semente << 13;
+            semente ^= semente >> 7;
+            semente ^= semente << 17;
+            (semente >> 11) as f64 / (1u64 << 53) as f64
+        };
+        (0..n).map(|_| (proximo() * w, proximo() * h)).collect()
+    }
+
+    #[test]
+    fn arvore_responde_como_a_varredura_em_milhares_de_cursores_com_e_sem_corte() {
+        let (c, id, alvos, t) = cena_de_prova(120);
+        let (w, h) = (1000.0, 700.0);
+        let perspectiva = |olho: V3, alvo: V3| CameraVista {
+            olho,
+            alvo,
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Perspectiva {
+                campo_de_visao: 45.0,
+            },
+            perto: 10.0,
+            longe: 100_000.0,
+        };
+        let paralela = |olho: V3, alvo: V3| CameraVista {
+            olho,
+            alvo,
+            cima: [0.0, 0.0, 1.0],
+            projecao: Projecao::Ortogonal { altura: 9000.0 },
+            perto: 10.0,
+            longe: 100_000.0,
+        };
+        let cameras = [
+            perspectiva([1000.0, -6000.0, 3000.0], [1000.0, 500.0, 200.0]),
+            perspectiva([-2500.0, 3000.0, 4000.0], [1000.0, 500.0, 200.0]),
+            perspectiva([1500.0, 1000.0, 900.0], [1000.0, 500.0, 200.0]),
+            paralela([1000.0, -6000.0, 3000.0], [1000.0, 500.0, 200.0]),
+            paralela([-2500.0, 3000.0, 1200.0], [1000.0, 500.0, 200.0]),
+        ];
+        let mut comparados = 0usize;
+        for cam in &cameras {
+            for corte in [
+                None,
+                Some(PlanoDeCorte::horizontal(230.0)),
+                Some(PlanoDeCorte::horizontal(-40.0)),
+            ] {
+                let ctx = Contexto {
+                    cena: &c,
+                    camera: cam,
+                    largura: w,
+                    altura: h,
+                    corte,
+                    id_do_objeto: id,
+                    alvos: &alvos,
+                    transformacao: t,
+                    piso_mm: 0.0,
+                    escala: 1.0,
+                };
+                let snap = ContextoSnap {
+                    cena: &c,
+                    camera: cam,
+                    largura: w,
+                    altura: h,
+                    tolerancia_px: TOLERANCIA_CAPTURA_PX,
+                    origem_eixos: None,
+                    corte,
+                };
+                for (x, y) in cursores(1500, w, h) {
+                    let raio = cam.raio_do_pixel(x, y, w, h).expect("raio");
+                    let arvore = primeiro_acerto(&ctx, &raio);
+                    let linear = primeiro_acerto_varredura(&ctx, &raio);
+                    assert_eq!(
+                        chave(&arvore),
+                        chave(&linear),
+                        "acerto em ({x}, {y}), corte {corte:?}"
+                    );
+                    // A oclusão de pontos ao longo do raio: antes, no meio e depois do acerto.
+                    if let Some(a) = linear {
+                        for k in [0.5, 0.9, 1.0, 1.1, 2.0] {
+                            let p = somar(a.ponto, escalar(raio.direcao, 50.0 * k));
+                            assert_eq!(
+                                escondido_no_modo(&ctx, &snap, p),
+                                escondido_varredura(&ctx, &snap, p),
+                                "oclusão em {p:?}"
+                            );
+                        }
+                    }
+                    let p = somar(raio.origem, escalar(raio.direcao, 4000.0));
+                    assert_eq!(
+                        escondido_no_modo(&ctx, &snap, p),
+                        escondido_varredura(&ctx, &snap, p)
+                    );
+                    comparados += 1;
+                }
+            }
+        }
+        assert!(comparados >= 20_000, "comparou {comparados}");
     }
 }

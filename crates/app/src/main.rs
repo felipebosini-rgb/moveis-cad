@@ -830,10 +830,10 @@ fn ao_soltar(app: &Janela, e: &mut Estado, botao: i32, pos: (f64, f64), mods: Mo
             let clique = editor::escolha::contar_clique(e.ultimo_clique_livre, quando, pos);
             e.ultimo_clique_livre = Some(clique);
             if e.projeto.sessao.ferramenta() == Ferramenta::Selecionar {
-                let saiu_para_outro = e
-                    .projeto
-                    .sessao
-                    .clicar_na_edicao_livre(pos, mods, clique.contagem);
+                let saiu_para_outro =
+                    e.projeto
+                        .sessao
+                        .clicar_na_edicao_livre(pos, mods, clique.contagem);
                 // O clique em outro objeto já saiu do modo: guarda-o para o duplo clique seguinte (fora do modo),
                 // que passa a editar esse outro (M9).
                 if saiu_para_outro {

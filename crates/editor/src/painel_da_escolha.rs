@@ -262,10 +262,10 @@ mod testes {
 
     /// Alvos com os vértices 0..4 nos pontos dados, e as faces e arestas dadas.
     fn alvos(pontos: &[DVec3], faces: Vec<AlvoFace>, arestas: Vec<AlvoAresta>) -> AlvosLivres {
-        AlvosLivres {
+        AlvosLivres::montar(
             faces,
             arestas,
-            vertices: pontos
+            pontos
                 .iter()
                 .enumerate()
                 .map(|(i, p)| AlvoVertice {
@@ -273,8 +273,8 @@ mod testes {
                     ponto: *p,
                 })
                 .collect(),
-            instancias: Vec::new(),
-        }
+            Vec::new(),
+        )
     }
 
     fn escolha(alvos: &[AlvoRef]) -> BTreeSet<AlvoRef> {

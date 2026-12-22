@@ -8,10 +8,9 @@
 
 use modelo_livre::AlvoRef;
 
-use crate::fita::escondido;
 use crate::inferencia::{
     Acerto, AlvoDaCaptura, Captura, Contexto, EstadoDaInferencia, TipoCaptura, candidatos,
-    com_contexto, ordenar, ponto_objeto_de_mundo, primeiro_acerto,
+    com_contexto, escondido_no_modo, ordenar, ponto_objeto_de_mundo, primeiro_acerto,
 };
 
 /// O que o clique escolheu.
@@ -47,9 +46,13 @@ pub fn escolher_com_captura(ctx: &Contexto, cursor: (f64, f64)) -> (Escolha, Opt
             false,
             &mut cands,
         );
-        cands.retain(|c| !c.verificar || !escondido(snap, c.ponto));
+        // Ordena e para no primeiro que está visível: a oclusão só se testa até achar o vencedor (I1). É o mesmo
+        // resultado de filtrar tudo e pegar o primeiro, porque a ordem é total.
         ordenar(&mut cands);
-        if let Some(c) = cands.first()
+        let visivel = cands
+            .iter()
+            .find(|c| !c.verificar || !escondido_no_modo(ctx, snap, c.ponto));
+        if let Some(c) = visivel
             && let AlvoDaCaptura::DoObjeto(a) = c.alvo
         {
             let captura = Captura {

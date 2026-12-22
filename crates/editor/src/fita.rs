@@ -297,13 +297,24 @@ pub(crate) fn caixa_perto_do_cursor(
 /// `p`, ao longo da direção de visão). A tolerância é pequena e relativa: 0,01 mm mais
 /// 1e-7 da distância, só para a face que contém o próprio ponto não o esconder.
 pub(crate) fn escondido(ctx: &ContextoSnap, p: V3) -> bool {
-    let camera = ctx.camera;
+    let Some((raio, limite, folga)) = raio_ate(ctx.camera, p) else {
+        return false;
+    };
+    ctx.cena
+        .objetos
+        .iter()
+        .any(|o| atinge_objeto(ctx, &raio, limite, folga, o))
+}
+
+/// O raio da câmera até `p`, o limite de `t` (antes de `p`, com a folga) e a folga. `None` quando `p` está no olho
+/// (perspectiva) ou não está à frente do plano próximo (paralela). Parte da oclusão, usada também pelo modo.
+pub(crate) fn raio_ate(camera: &CameraVista, p: V3) -> Option<(Raio, f64, f64)> {
     let (origem, direcao, dist) = match camera.projecao {
         modelo::Projecao::Perspectiva { .. } => {
             let v = subtrair(p, camera.olho);
             let d = dot(v, v).sqrt();
             if d < 1e-9 {
-                return false;
+                return None;
             }
             (camera.olho, escalar(v, 1.0 / d), d)
         }
@@ -311,29 +322,37 @@ pub(crate) fn escondido(ctx: &ContextoSnap, p: V3) -> bool {
             let frente = camera.direcao_de_visao();
             let d = dot(subtrair(p, camera.olho), frente) - camera.perto;
             if d <= 0.0 {
-                return false;
+                return None;
             }
             (subtrair(p, escalar(frente, d)), frente, d)
         }
     };
     let folga = 0.01 + 1e-7 * dist;
-    let limite = dist - folga;
-    let raio = Raio { origem, direcao };
-    ctx.cena.objetos.iter().any(|o| {
-        let (min, max) = (
-            subtrair(o.caixa.min, [folga; 3]),
-            somar(o.caixa.max, [folga; 3]),
-        );
-        raio_caixa(&raio, min, max).is_some_and(|t| t < limite)
-            && (0..o.malha.triangulos.len()).any(|i| {
-                let v = o.malha.vertices_do_triangulo(i);
-                !v.iter().all(|q| retirado(&ctx.corte, *q))
-                    && raio_triangulo(&raio, &v).is_some_and(|t| {
-                        t < limite
-                            && !retirado(&ctx.corte, somar(raio.origem, escalar(raio.direcao, t)))
-                    })
-            })
-    })
+    Some((Raio { origem, direcao }, dist - folga, folga))
+}
+
+/// O raio atinge a malha de `o` antes de `limite`, por um triângulo que o corte não retira. A caixa do objeto (com a
+/// folga) só poda: a conta é a do triângulo.
+pub(crate) fn atinge_objeto(
+    ctx: &ContextoSnap,
+    raio: &Raio,
+    limite: f64,
+    folga: f64,
+    o: &ObjetoVista,
+) -> bool {
+    let (min, max) = (
+        subtrair(o.caixa.min, [folga; 3]),
+        somar(o.caixa.max, [folga; 3]),
+    );
+    raio_caixa(raio, min, max).is_some_and(|t| t < limite)
+        && (0..o.malha.triangulos.len()).any(|i| {
+            let v = o.malha.vertices_do_triangulo(i);
+            !v.iter().all(|q| retirado(&ctx.corte, *q))
+                && raio_triangulo(raio, &v).is_some_and(|t| {
+                    t < limite
+                        && !retirado(&ctx.corte, somar(raio.origem, escalar(raio.direcao, t)))
+                })
+        })
 }
 
 /// Profundidade de um ponto ao longo da direção de visão (menor = mais perto da câmera).

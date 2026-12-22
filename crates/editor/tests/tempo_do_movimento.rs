@@ -1,6 +1,10 @@
-//! Tempo do movimento do mouse no modo de edição (etapa 2A): a captura (`capturar`, o que a marca do cursor e a
-//! medida usam a cada movimento) e a escolha (`escolher`, o clique), com uma cena de 20 mil e de 200 mil caixas
-//! de outros objetos, e o objeto em edição no meio. Vista 1366 x 768, perspectiva, câmera fixa.
+//! Tempo do movimento do mouse no modo de edição (etapa 2A, I1): a captura (`capturar`, o que a marca do cursor e a
+//! medida usam a cada movimento) e a escolha (`escolher`, o clique) com **as entidades no próprio objeto em edição**:
+//! 20 mil (meta) e 200 mil (lacuna medida). Três vistas: de perto (o objeto ocupa a tela), de longe (8 larguras) e
+//! atrás de uma parede de outro objeto. Perspectiva, 1366 x 768, câmera fixa. Os cursores caem sobre o objeto (é ali
+//! que a captura trabalha).
+//!
+//! Meta: p95 abaixo de 16 ms em release, com 20 mil (movimento e clique). Com 200 mil, o número sai declarado.
 //!
 //! Marcado `#[ignore]`: é uma medida, não um teste de regra. Rodar com
 //! `cargo test --release -p editor --test tempo_do_movimento -- --ignored --nocapture --test-threads=1`.
@@ -10,51 +14,44 @@ use std::time::Instant;
 use editor::escolha::escolher;
 use editor::inferencia::{Contexto, EstadoDaInferencia, capturar};
 use modelo::{Id, ObjetoLivre, Projecao, Transformacao};
-use modelo_livre::{AlvosLivres, caixa_em_mm, de_geometria, malha_do_modelo};
+use modelo_livre::{AlvosLivres, casos, malha_do_modelo};
+use vista3d::matematica::V3;
 use vista3d::{CameraVista, CenaVista, MalhaMundo, ReferenciaObjeto};
 
 const L: f64 = 1366.0;
 const A: f64 = 768.0;
 
-fn camera() -> CameraVista {
-    CameraVista {
-        olho: [6000.0, -7000.0, 5000.0],
-        alvo: [6000.0, 3000.0, 0.0],
-        cima: [0.0, 0.0, 1.0],
-        projecao: Projecao::Perspectiva {
-            campo_de_visao: 45.0,
-        },
-        perto: 10.0,
-        longe: 100_000.0,
-    }
+/// O objeto em edição com `caixas` caixas de 600 mm (26 entidades cada), no mundo, e o que a vista precisa dele.
+struct Cenario {
+    cena: CenaVista,
+    id: u32,
+    alvos: AlvosLivres,
+    t: Transformacao,
+    /// Centro e largura da caixa do objeto, em mm no mundo (a câmera se põe em relação a isso).
+    centro: V3,
+    largura: f64,
+    entidades: usize,
 }
 
-/// `n` caixas de 100 mm numa grade de 300 mm, mais o objeto em edição (uma caixa de 600 mm em x = 6000).
-fn cena(n: usize) -> (CenaVista, u32, AlvosLivres, Transformacao) {
-    let mut c = CenaVista::vazia();
-    let lado = (n as f64).sqrt().ceil() as usize;
-    for i in 0..n {
-        let (x, y) = ((i % lado) as f64 * 300.0, (i / lado) as f64 * 300.0);
-        c.adicionar(
-            ReferenciaObjeto::Decoracao { malha: Id::novo() },
-            "caixa".into(),
-            MalhaMundo::caixa_orientada(
-                &Transformacao::translacao(x, y, 0.0),
-                100.0,
-                100.0,
-                100.0,
-                [200, 200, 200, 255],
-            ),
-        );
-    }
-    let geometria = caixa_em_mm([600.0, 600.0, 600.0]).expect("caixa");
-    let (modelo, _) = de_geometria(&geometria).expect("abre");
+/// O objeto (de `caixas` caixas), e, se `parede`, uma parede de outro objeto entre a câmera e ele.
+fn cenario(caixas: usize) -> Cenario {
+    let modelo = casos::caixas_diretas(caixas);
+    let entidades = modelo_livre::contar_entidades(modelo.modelo());
     let alvos = AlvosLivres::de_modelo(&modelo);
-    let t = Transformacao::translacao(6000.0, 0.0, 0.0);
+    let t = Transformacao::translacao(0.0, 0.0, 0.0);
     let malha = malha_do_modelo(&modelo);
-    let mut sopa = Vec::new();
+    let mut c = CenaVista::vazia();
+    let mut min = [f64::MAX; 3];
+    let mut max = [f64::MIN; 3];
+    let mut sopa = Vec::with_capacity(malha.triangulos.len());
     for tri in &malha.triangulos {
         let v = tri.vertices.map(|i| t.aplicar(malha.vertices[i as usize]));
+        for p in &v {
+            for k in 0..3 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
         sopa.push((v, [190, 192, 200, 255]));
     }
     let id = c.adicionar(
@@ -64,11 +61,89 @@ fn cena(n: usize) -> (CenaVista, u32, AlvosLivres, Transformacao) {
         "Objeto em edição".into(),
         MalhaMundo::de_sopa(sopa),
     );
-    (c, id, alvos, t)
+    let centro = [
+        (min[0] + max[0]) / 2.0,
+        (min[1] + max[1]) / 2.0,
+        (min[2] + max[2]) / 2.0,
+    ];
+    let largura = (max[0] - min[0]).max(max[1] - min[1]).max(max[2] - min[2]);
+    Cenario {
+        cena: c,
+        id,
+        alvos,
+        t,
+        centro,
+        largura,
+        entidades,
+    }
 }
 
-/// Pontos do cursor espalhados pela vista (sequência determinística).
-fn cursores(n: usize) -> Vec<(f64, f64)> {
+/// A câmera olha o objeto de `dist` mm de distância, pelo lado de menos Y, com uma leve elevação.
+fn camera_de(centro: V3, dist: f64) -> CameraVista {
+    let olho = [centro[0], centro[1] - dist, centro[2] + dist * 0.35];
+    CameraVista {
+        olho,
+        alvo: centro,
+        cima: [0.0, 0.0, 1.0],
+        projecao: Projecao::Perspectiva {
+            campo_de_visao: 45.0,
+        },
+        perto: 10.0,
+        longe: dist * 50.0,
+    }
+}
+
+/// Acrescenta à cena uma parede de outro objeto no meio do caminho da câmera até o centro (perpendicular ao olhar).
+fn com_parede(c: &mut Cenario, cam: &CameraVista) {
+    let meio = [
+        cam.olho[0] + (c.centro[0] - cam.olho[0]) * 0.4,
+        cam.olho[1] + (c.centro[1] - cam.olho[1]) * 0.4,
+        cam.olho[2] + (c.centro[2] - cam.olho[2]) * 0.4,
+    ];
+    let lado = c.largura * 4.0;
+    c.cena.adicionar(
+        ReferenciaObjeto::Decoracao { malha: Id::novo() },
+        "parede".into(),
+        MalhaMundo::caixa_orientada(
+            &Transformacao::translacao(meio[0] - lado / 2.0, meio[1] - 50.0, meio[2] - lado / 2.0),
+            lado,
+            100.0,
+            lado,
+            [230, 220, 200, 255],
+        ),
+    );
+}
+
+/// Cursores espalhados pela caixa de tela do objeto (sequência determinística, sem depender do relógio).
+fn cursores_sobre_o_objeto(cam: &CameraVista, c: &Cenario, n: usize) -> Vec<(f64, f64)> {
+    let mut min = (f64::MAX, f64::MAX);
+    let mut max = (f64::MIN, f64::MIN);
+    for k in 0..8 {
+        let p = [
+            if k & 1 == 0 {
+                c.centro[0] - c.largura / 2.0
+            } else {
+                c.centro[0] + c.largura / 2.0
+            },
+            if k & 2 == 0 {
+                c.centro[1] - c.largura / 2.0
+            } else {
+                c.centro[1] + c.largura / 2.0
+            },
+            if k & 4 == 0 {
+                c.centro[2] - c.largura / 2.0
+            } else {
+                c.centro[2] + c.largura / 2.0
+            },
+        ];
+        if let Some((x, y, _)) = cam.projetar(p, L, A) {
+            min = (min.0.min(x), min.1.min(y));
+            max = (max.0.max(x), max.1.max(y));
+        }
+    }
+    // A caixa de tela, recortada à vista.
+    let (x0, y0) = (min.0.max(0.0), min.1.max(0.0));
+    let (x1, y1) = (max.0.min(L), max.1.min(A));
     let mut semente: u64 = 0x2545_F491_4F6C_DD1D;
     let mut proximo = move || {
         semente ^= semente << 13;
@@ -76,27 +151,40 @@ fn cursores(n: usize) -> Vec<(f64, f64)> {
         semente ^= semente << 17;
         (semente >> 11) as f64 / (1u64 << 53) as f64
     };
-    (0..n).map(|_| (proximo() * L, proximo() * A)).collect()
+    (0..n)
+        .map(|_| (x0 + proximo() * (x1 - x0), y0 + proximo() * (y1 - y0)))
+        .collect()
 }
 
-fn medir(nome: &str, n_objetos: usize) {
+fn resumo(mut v: Vec<f64>) -> (f64, f64, f64) {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mediana = v[v.len() / 2];
+    let p95 = v[(v.len() * 95) / 100];
+    let maximo = *v.last().unwrap();
+    (mediana, p95, maximo)
+}
+
+fn medir(nome: &str, caixas: usize, distancia_em_larguras: f64, parede: bool) {
     let t0 = Instant::now();
-    let (c, id, alvos, t) = cena(n_objetos);
+    let mut c = cenario(caixas);
     let montagem = t0.elapsed();
-    let cam = camera();
+    let cam = camera_de(c.centro, c.largura * distancia_em_larguras);
+    if parede {
+        com_parede(&mut c, &cam);
+    }
     let ctx = Contexto {
-        cena: &c,
+        cena: &c.cena,
         camera: &cam,
         largura: L,
         altura: A,
         corte: None,
-        id_do_objeto: id,
-        alvos: &alvos,
-        transformacao: t,
+        id_do_objeto: c.id,
+        alvos: &c.alvos,
+        transformacao: c.t,
         piso_mm: 0.0,
         escala: 1.0,
     };
-    let pontos = cursores(400);
+    let pontos = cursores_sobre_o_objeto(&cam, &c, 400);
     let estado = EstadoDaInferencia::default();
     let mut tempos_captura = Vec::with_capacity(pontos.len());
     let mut tempos_escolha = Vec::with_capacity(pontos.len());
@@ -111,18 +199,12 @@ fn medir(nome: &str, n_objetos: usize) {
         let _ = escolher(&ctx, *p);
         tempos_escolha.push(t2.elapsed().as_secs_f64() * 1e3);
     }
-    let resumo = |mut v: Vec<f64>| {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let mediana = v[v.len() / 2];
-        let p95 = v[(v.len() * 95) / 100];
-        let maximo = *v.last().unwrap();
-        (mediana, p95, maximo)
-    };
     let (cm, cp, cx) = resumo(tempos_captura);
     let (em, ep, ex) = resumo(tempos_escolha);
     println!(
-        "{nome}: montagem da cena {:.0} ms; capturar (movimento) mediana {cm:.3} ms, p95 {cp:.3} ms, máx {cx:.3} ms; \
-         escolher (clique) mediana {em:.3} ms, p95 {ep:.3} ms, máx {ex:.3} ms; cursores que acertam {acertos}/{}",
+        "{nome} ({} entidades no objeto): montagem {:.0} ms; capturar (movimento) mediana {cm:.3}, p95 {cp:.3}, máx {cx:.3} ms; \
+         escolher (clique) mediana {em:.3}, p95 {ep:.3}, máx {ex:.3} ms; capturas {acertos}/{}",
+        c.entidades,
         montagem.as_secs_f64() * 1e3,
         pontos.len()
     );
@@ -130,7 +212,16 @@ fn medir(nome: &str, n_objetos: usize) {
 
 #[test]
 #[ignore = "medida de tempo: rodar em release com --ignored"]
-fn movimento_com_20_mil_objetos_e_200_mil() {
-    medir("20 mil", 20_000);
-    medir("200 mil", 200_000);
+fn movimento_com_20_mil_entidades_no_objeto_em_edicao() {
+    medir("20 mil, de perto", 769, 1.5, false);
+    medir("20 mil, de longe", 769, 8.0, false);
+    medir("20 mil, atrás de parede", 769, 3.0, true);
+}
+
+#[test]
+#[ignore = "medida de tempo: rodar em release com --ignored"]
+fn movimento_com_200_mil_entidades_no_objeto_em_edicao() {
+    medir("200 mil, de perto", 7692, 1.5, false);
+    medir("200 mil, de longe", 7692, 8.0, false);
+    medir("200 mil, atrás de parede", 7692, 3.0, true);
 }

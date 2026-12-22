@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::DVec3;
 use sketchcraft::geom;
 
+use crate::arvore::ArvoreDeTriangulos;
 use crate::seguro::ModeloLivre;
 
 /// Uma face do modelo (do próprio modelo, não de instância).
@@ -94,6 +95,11 @@ pub struct AlvosLivres {
     pub arestas: Vec<AlvoAresta>,
     pub vertices: Vec<AlvoVertice>,
     pub instancias: Vec<AlvoInstancia>,
+    /// Os triângulos de faces (por id) e depois de instâncias (por id), com o alvo de cada um. A posição é o índice
+    /// da árvore: a ordem é a da varredura, então o desempate é o mesmo.
+    triangulos: Vec<(AlvoRef, [DVec3; 3])>,
+    /// A árvore de caixas sobre `triangulos` (poda a varredura, não decide). Feita uma vez por geometria.
+    arvore: ArvoreDeTriangulos,
 }
 
 impl AlvosLivres {
@@ -176,12 +182,45 @@ impl AlvosLivres {
             })
             .collect();
 
+        AlvosLivres::montar(faces, arestas, vertices, instancias)
+    }
+
+    /// Os alvos a partir das listas (já ordenadas por id): calcula a lista de triângulos e a árvore de caixas.
+    pub fn montar(
+        faces: Vec<AlvoFace>,
+        arestas: Vec<AlvoAresta>,
+        vertices: Vec<AlvoVertice>,
+        instancias: Vec<AlvoInstancia>,
+    ) -> Self {
+        let triangulos: Vec<(AlvoRef, [DVec3; 3])> = faces
+            .iter()
+            .flat_map(|f| f.triangulos.iter().map(|t| (AlvoRef::Face(f.id), *t)))
+            .chain(
+                instancias
+                    .iter()
+                    .flat_map(|i| i.triangulos.iter().map(|t| (AlvoRef::Instancia(i.id), *t))),
+            )
+            .collect();
+        let so_os_triangulos: Vec<[DVec3; 3]> = triangulos.iter().map(|(_, t)| *t).collect();
+        let arvore = ArvoreDeTriangulos::construir(&so_os_triangulos);
         AlvosLivres {
             faces,
             arestas,
             vertices,
             instancias,
+            triangulos,
+            arvore,
         }
+    }
+
+    /// A árvore de caixas dos triângulos (ver `ArvoreDeTriangulos`).
+    pub fn arvore(&self) -> &ArvoreDeTriangulos {
+        &self.arvore
+    }
+
+    /// O triângulo de índice `i` da árvore (metros, sistema do objeto) e o alvo dele. `None` fora da lista.
+    pub fn triangulo(&self, i: usize) -> Option<(AlvoRef, [DVec3; 3])> {
+        self.triangulos.get(i).copied()
     }
 
     /// As arestas que se escolhem e atraem: as que não são `soft`.

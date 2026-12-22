@@ -9,6 +9,7 @@
 //! **Linha (B3).** Clique, clique: o fim vira o início da próxima. O grupo é escolhido no primeiro trecho e vale até a
 //! sequência acabar. Quando nasce uma face, a sequência acaba. Digitar a medida e Enter põe o fim a essa distância.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::time::Duration;
 
@@ -65,6 +66,18 @@ pub(crate) enum Forma {
         raio: f64,
         lados: usize,
     },
+}
+
+/// Quanto o caminho do mouse anda entre duas amostras da borracha, em pixels: um movimento rápido não pula uma aresta.
+pub(crate) const PASSO_DA_BORRACHA_PX: f64 = 3.0;
+
+/// O que a borracha tem marcado enquanto o botão está apertado (B5). As marcas ficam vermelhas e só saem ao soltar.
+#[derive(Debug, Default)]
+pub(crate) struct EstadoDaBorracha {
+    /// As arestas marcadas (com o círculo inteiro, quando a aresta é de um círculo).
+    pub(crate) marcadas: BTreeSet<AlvoRef>,
+    /// O botão está apertado com a borracha.
+    pub(crate) arrastando: bool,
 }
 
 /// O que a ferramenta de desenho guarda entre um clique e outro.
@@ -1006,7 +1019,13 @@ mod teto_do_arquivo {
     #[test]
     fn geometria_que_cresce_e_recusada_quando_passa_do_teto_e_o_projeto_nao_muda() {
         let (mut s, id) = sessao_com_caixa();
-        let antes = s.projeto().modelos_livres().obter(id).expect("objeto").geometria.clone();
+        let antes = s
+            .projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("objeto")
+            .geometria
+            .clone();
         let versao = s.versao_do_projeto();
         let nova = caixa_com_linha(&s, id);
         // O arquivo depois da troca: o projeto sem o objeto mais a geometria nova. Um byte a menos que isso recusa.
@@ -1021,10 +1040,17 @@ mod teto_do_arquivo {
         let erro = s
             .gravar_geometria_livre_com(id, nova.clone(), "Desenhar linha", &apertado)
             .expect_err("recusada");
-        assert!(erro.to_string().contains("Não há espaço no arquivo"), "{erro}");
+        assert!(
+            erro.to_string().contains("Não há espaço no arquivo"),
+            "{erro}"
+        );
         assert_eq!(s.versao_do_projeto(), versao, "o projeto não mudou");
         assert_eq!(
-            s.projeto().modelos_livres().obter(id).expect("objeto").geometria,
+            s.projeto()
+                .modelos_livres()
+                .obter(id)
+                .expect("objeto")
+                .geometria,
             antes
         );
         // No limite exato, a mesma gravação passa.
@@ -1052,18 +1078,175 @@ mod teto_do_arquivo {
     #[test]
     fn resto_do_arquivo_e_medido_uma_vez_por_versao() {
         let (mut s, id) = sessao_com_caixa();
-        let atual = s.projeto().modelos_livres().obter(id).expect("objeto").geometria.clone();
+        let atual = s
+            .projeto()
+            .modelos_livres()
+            .obter(id)
+            .expect("objeto")
+            .geometria
+            .clone();
         let nova = caixa_com_linha(&s, id);
         let limites = arquivo::Limites::default();
         s.gravar_geometria_livre_com(id, nova.clone(), "Desenhar linha", &limites)
             .expect("gravar");
-        let guardado = s.resto_do_arquivo_guardado.expect("guardado depois da gravação");
-        assert_eq!(guardado.0, s.versao_do_projeto(), "a versão guardada sobe com a do projeto");
+        let guardado = s
+            .resto_do_arquivo_guardado
+            .expect("guardado depois da gravação");
+        assert_eq!(
+            guardado.0,
+            s.versao_do_projeto(),
+            "a versão guardada sobe com a do projeto"
+        );
         // O resto guardado é o projeto sem o objeto: o total medido, menos as duas cópias da geometria.
         let total = arquivo::ocupacao_json_com_modelo_livre(s.projeto(), &nova)
             .expect("medida")
             .total;
         assert_eq!(guardado.1, total - 2 * nova.bytes_json() as u64);
         let _ = atual;
+    }
+}
+
+/// O círculo inteiro de uma aresta: as arestas do mesmo `curva` no mesmo grupo (B4, B5). Aresta sem curva dá só ela.
+pub(crate) fn arestas_do_mesmo_circulo(
+    alvos: &modelo_livre::AlvosLivres,
+    aresta: AlvoRef,
+) -> Vec<AlvoRef> {
+    let AlvoRef::Aresta(id) = aresta else {
+        return vec![aresta];
+    };
+    let Some(a) = alvos.aresta(id) else {
+        return vec![aresta];
+    };
+    match a.curva {
+        Some(c) => alvos
+            .arestas
+            .iter()
+            .filter(|b| b.curva == Some(c) && b.grupo == a.grupo && !b.soft)
+            .map(|b| AlvoRef::Aresta(b.id))
+            .collect(),
+        None => vec![aresta],
+    }
+}
+
+impl Sessao {
+    /// Apaga do modelo livre os alvos dados num passo ("Apagar do modelo livre"). Sem nada que mude, avisa. A escolha
+    /// que sobra fica (`sincronizar_edicao_livre` tira o que não existe mais).
+    pub(crate) fn apagar_alvos_livres(&mut self, alvos: &[AlvoRef]) {
+        let Some(objeto) = self.editando_livre() else {
+            return;
+        };
+        let resultado = self.gravar_acao_livre(objeto, "Apagar do modelo livre", |m| {
+            desenho::apagar(m, alvos, Some(PRAZO_DA_ACAO)).map(|a| {
+                let mudou = a.mudou;
+                (a, mudou)
+            })
+        });
+        match resultado {
+            Err(erro) => self.mensagem = erro.to_string(),
+            Ok(None) => self.mensagem = "Nada para apagar aqui.".to_owned(),
+            Ok(Some(a)) => {
+                let n = a.faces.len() + a.arestas.len() + a.instancias.len();
+                self.mensagem =
+                    if a.arestas.is_empty() && a.faces.is_empty() && a.instancias.is_empty() {
+                        "Apagado.".to_owned()
+                    } else {
+                        format!("Apagado: {n} item(ns) do modelo.")
+                    };
+            }
+        }
+    }
+
+    /// Delete com Selecionar: apaga o que está escolhido, num passo. Nada escolhido: aviso, e nada sai (B5).
+    pub fn apagar_escolhidos_livres(&mut self) {
+        let escolhidos: Vec<AlvoRef> = match self.edicao_livre.as_ref() {
+            Some(e) => e.escolhidos.iter().copied().collect(),
+            None => return,
+        };
+        if escolhidos.is_empty() {
+            self.mensagem =
+                "Nada escolhido para apagar: clique numa aresta, numa face ou no objeto."
+                    .to_owned();
+            return;
+        }
+        self.apagar_alvos_livres(&escolhidos);
+    }
+
+    /// Com uma ferramenta de desenho, ainda não há o início do trecho: o próximo clique é o primeiro ponto (B6).
+    pub fn desenho_esperando_inicio(&self) -> bool {
+        self.edicao_livre
+            .as_ref()
+            .is_some_and(|e| e.desenho.inicio.is_none())
+    }
+
+    /// O botão da borracha apertado no pixel `pos`: marca a aresta sob o cursor (com o círculo dela). Cancelada, não
+    /// marca.
+    pub fn borracha_apertar(&mut self, pos: (f64, f64)) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.borracha.arrastando = true;
+        }
+        self.borracha_marcar_em(pos);
+    }
+
+    /// O cursor andou com o botão apertado, de `de` a `ate`: amostra o caminho a cada `PASSO_DA_BORRACHA_PX` e marca o
+    /// que cair sob a borracha. Sem o arrasto da borracha, não faz nada.
+    pub fn borracha_arrastar(&mut self, de: (f64, f64), ate: (f64, f64)) {
+        let arrastando = self
+            .edicao_livre
+            .as_ref()
+            .is_some_and(|e| e.borracha.arrastando);
+        if !arrastando {
+            return;
+        }
+        let (dx, dy) = (ate.0 - de.0, ate.1 - de.1);
+        let comprimento = dx.hypot(dy);
+        let passos = (comprimento / PASSO_DA_BORRACHA_PX).ceil().max(1.0) as usize;
+        for k in 1..=passos {
+            let f = k as f64 / passos as f64;
+            self.borracha_marcar_em((de.0 + dx * f, de.1 + dy * f));
+        }
+    }
+
+    /// O botão soltou: as marcas viram um passo (uma ação, um Ctrl+Z). Sem marcas, nada muda.
+    pub fn borracha_soltar(&mut self) {
+        let marcadas: Vec<AlvoRef> = match self.edicao_livre.as_mut() {
+            Some(e) => {
+                e.borracha.arrastando = false;
+                std::mem::take(&mut e.borracha.marcadas)
+                    .into_iter()
+                    .collect()
+            }
+            None => return,
+        };
+        if !marcadas.is_empty() {
+            self.apagar_alvos_livres(&marcadas);
+        }
+    }
+
+    /// Cancela o arrasto da borracha: as marcas somem e o arrasto acaba (Esc, câmera, troca de ferramenta, desfazer e
+    /// sair cancelam). Soltar o botão depois disso não apaga nada.
+    pub fn cancelar_borracha(&mut self) {
+        if let Some(e) = self.edicao_livre.as_mut() {
+            e.borracha.marcadas.clear();
+            e.borracha.arrastando = false;
+        }
+    }
+
+    /// Marca a aresta sob `pos` e o círculo dela (se a aresta é de um círculo).
+    fn borracha_marcar_em(&mut self, pos: (f64, f64)) {
+        let Some(pecas) = self.pecas_da_edicao() else {
+            return;
+        };
+        let Some(e) = self.edicao_livre.as_mut() else {
+            return;
+        };
+        if !e.borracha.arrastando {
+            return;
+        }
+        let Some(aresta) = crate::escolha::aresta_sob_o_cursor(&pecas.contexto(), pos) else {
+            return;
+        };
+        for a in arestas_do_mesmo_circulo(&pecas.alvos, aresta) {
+            e.borracha.marcadas.insert(a);
+        }
     }
 }

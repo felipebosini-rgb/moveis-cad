@@ -1253,9 +1253,9 @@ export component Janela inherits Window {
                             }
                             Ferr {
                                 icone: @image-url("../icones/borracha.svg");
-                                titulo: "Borracha (E)";
+                                titulo: root.livre-editando || root.modo-planta ? "Borracha (E)" : "Borracha (E): dentro de um modelo livre";
                                 ativa: root.aceso(1, "borracha");
-                                habilitada: root.hab(1, false);
+                                habilitada: root.hab(1, root.livre-editando);
                                 clicado => { root.clicar-ferr("borracha", 1); }
                             }
                         }
@@ -1315,9 +1315,9 @@ export component Janela inherits Window {
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/linha.svg");
-                                titulo: "Linha (L)";
+                                titulo: root.livre-editando || root.modo-planta ? "Linha (L)" : "Linha (L): dentro de um modelo livre";
                                 ativa: root.aceso(4, "linha");
-                                habilitada: root.hab(4, false);
+                                habilitada: root.hab(4, root.livre-editando);
                                 clicado => { root.clicar-ferr("linha", 4); }
                             }
                             Ferr {
@@ -1331,16 +1331,16 @@ export component Janela inherits Window {
                         Row {
                             Ferr {
                                 icone: @image-url("../icones/retangulo.svg");
-                                titulo: "Retângulo (R)";
+                                titulo: root.livre-editando || root.modo-planta ? "Retângulo (R)" : "Retângulo (R): dentro de um modelo livre";
                                 ativa: root.aceso(6, "retangulo");
-                                habilitada: root.hab(6, false);
+                                habilitada: root.hab(6, root.livre-editando);
                                 clicado => { root.clicar-ferr("retangulo", 6); }
                             }
                             Ferr {
                                 icone: @image-url("../icones/circulo.svg");
-                                titulo: "Círculo (C)";
+                                titulo: root.livre-editando || root.modo-planta ? "Círculo (C)" : "Círculo (C): dentro de um modelo livre";
                                 ativa: root.aceso(7, "circulo");
-                                habilitada: root.hab(7, false);
+                                habilitada: root.hab(7, root.livre-editando);
                                 clicado => { root.clicar-ferr("circulo", 7); }
                             }
                         }

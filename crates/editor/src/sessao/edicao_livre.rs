@@ -80,6 +80,8 @@ pub(crate) struct EdicaoLivre {
     destaques: Option<CacheDosDestaques>,
     /// O trecho em andamento da ferramenta de desenho (o início e o grupo da sequência).
     pub(crate) desenho: super::desenho_livre::EstadoDoDesenho,
+    /// O que a borracha marcou no arrasto em curso.
+    pub(crate) borracha: super::desenho_livre::EstadoDaBorracha,
 }
 
 /// O que a captura depende, fora o cursor: a câmera, o corte, a posição do objeto, a vista, a geometria (os alvos) e
@@ -151,6 +153,7 @@ impl EdicaoLivre {
             base_da_sequencia: BTreeSet::new(),
             destaques: None,
             desenho: Default::default(),
+            borracha: Default::default(),
         }
     }
 }
@@ -160,7 +163,7 @@ impl EdicaoLivre {
 pub(crate) struct Pecas {
     cena: Arc<CenaVista>,
     pub(crate) camera: CameraVista,
-    alvos: Arc<AlvosLivres>,
+    pub(crate) alvos: Arc<AlvosLivres>,
     pub(crate) transformacao: Transformacao,
     id_cena: u32,
     corte: Option<PlanoDeCorte>,
@@ -519,6 +522,7 @@ impl Sessao {
             e.inferencia = EstadoDaInferencia::default();
             e.caixa.limpar();
             e.desenho = Default::default();
+            e.borracha = Default::default();
         }
         self.garantir_captura();
     }
@@ -1043,6 +1047,15 @@ impl Sessao {
     /// Esc no modo, em camadas: trava; medida em andamento (o ponto inicial e a caixa); a fita; a escolha; e por
     /// fim sai do modo.
     pub fn esc_na_edicao_livre(&mut self) {
+        // Esc com o botão da borracha apertado cancela o arrasto (B5), antes de qualquer outra camada.
+        if self
+            .edicao_livre
+            .as_ref()
+            .is_some_and(|e| e.borracha.arrastando)
+        {
+            self.cancelar_borracha();
+            return;
+        }
         // Com uma ferramenta de câmera (orbitar, panorâmica, zoom), o Esc volta para Selecionar e é só essa camada (M5),
         // como fora do modo.
         if self.ferramenta.e_de_camera() {

@@ -383,3 +383,131 @@ fn retangulo_na_parede_da_frente_usa_a_face_sob_o_cursor() {
     );
     assert!(s.status().contains("Retângulo desenhado"), "{}", s.status());
 }
+
+/// Pixel do meio da aresta do topo que vai de `a` a `b` (mm), na vista atual.
+fn meio_da_aresta(s: &mut Sessao, a: V3, b: V3) -> (f64, f64) {
+    let m = [
+        (a[0] + b[0]) / 2.0,
+        (a[1] + b[1]) / 2.0,
+        (a[2] + b[2]) / 2.0,
+    ];
+    pixel(s, m)
+}
+
+#[test]
+fn borracha_um_clique_apaga_uma_aresta_e_desfazer_volta() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let c = cantos_mm(&mut s, id);
+    // A aresta do topo entre (x1,y0,z1) e (x1,y1,z1): índices 5 e 7.
+    let p = meio_da_aresta(&mut s, c[5], c[7]);
+    let antes = contagem(&s, id);
+    let versao = s.versao_do_projeto();
+    s.borracha_apertar(p);
+    s.borracha_soltar();
+    assert!(s.versao_do_projeto() > versao, "um passo gravado");
+    assert_ne!(contagem(&s, id), antes, "a aresta saiu");
+    assert!(s.status().contains("Apagado"), "{}", s.status());
+    s.desfazer();
+    assert_eq!(contagem(&s, id), antes, "desfazer põe a aresta de volta");
+}
+
+#[test]
+fn borracha_arrasto_marca_e_soltar_apaga_num_passo_so() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let c = cantos_mm(&mut s, id);
+    let ini = meio_da_aresta(&mut s, c[5], c[7]);
+    let fim = meio_da_aresta(&mut s, c[4], c[6]);
+    let antes = contagem(&s, id);
+    let versao = s.versao_do_projeto();
+    s.borracha_apertar(ini);
+    s.borracha_arrastar(ini, fim);
+    assert_eq!(
+        s.versao_do_projeto(),
+        versao,
+        "enquanto arrasta, nada é gravado"
+    );
+    assert_eq!(contagem(&s, id), antes, "as marcas não mudam o modelo");
+    s.borracha_soltar();
+    assert_eq!(s.versao_do_projeto(), versao + 1, "soltar é um passo só");
+    assert_ne!(contagem(&s, id), antes);
+    s.desfazer();
+    assert_eq!(contagem(&s, id), antes, "um desfazer tira tudo");
+}
+
+#[test]
+fn borracha_esc_com_botao_apertado_cancela_e_soltar_nao_apaga() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let c = cantos_mm(&mut s, id);
+    let ini = meio_da_aresta(&mut s, c[5], c[7]);
+    let fim = meio_da_aresta(&mut s, c[4], c[6]);
+    let antes = contagem(&s, id);
+    let versao = s.versao_do_projeto();
+    s.borracha_apertar(ini);
+    s.borracha_arrastar(ini, fim);
+    s.tecla_esc();
+    assert_eq!(s.ferramenta(), Ferramenta::Borracha, "o Esc é do arrasto");
+    s.borracha_arrastar(ini, fim);
+    s.borracha_soltar();
+    assert_eq!(s.versao_do_projeto(), versao, "nenhum passo gravado");
+    assert_eq!(contagem(&s, id), antes);
+}
+
+#[test]
+fn trocar_de_ferramenta_no_arrasto_cancela_a_borracha() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    s.definir_ferramenta(Ferramenta::Borracha);
+    let c = cantos_mm(&mut s, id);
+    let ini = meio_da_aresta(&mut s, c[5], c[7]);
+    let fim = meio_da_aresta(&mut s, c[4], c[6]);
+    s.borracha_apertar(ini);
+    s.borracha_arrastar(ini, fim);
+    let versao = s.versao_do_projeto();
+    s.definir_ferramenta(Ferramenta::Selecionar);
+    s.borracha_soltar();
+    assert_eq!(
+        s.versao_do_projeto(),
+        versao,
+        "trocar cancela: nada apagado"
+    );
+    // O Esc seguinte é da camada de sempre (sai da escolha ou do modo), e não do arrasto.
+    s.tecla_esc();
+    assert!(s.editando_livre().is_none(), "um Esc sai do modo");
+}
+
+#[test]
+fn delete_com_selecionar_apaga_o_escolhido_num_passo() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    assert_eq!(s.ferramenta(), Ferramenta::Selecionar);
+    let p = no_topo(&mut s, id, 0.5, 0.5);
+    let (x, y) = pixel(&mut s, p);
+    s.fita_mover(x, y);
+    let cid = id_na_cena(&mut s, id);
+    s.clicar_em(cid, x, y, Modificadores::default());
+    let antes = contagem(&s, id);
+    let versao = s.versao_do_projeto();
+    s.apagar_escolhidos_livres();
+    assert_eq!(s.versao_do_projeto(), versao + 1, "um passo só");
+    assert_ne!(contagem(&s, id), antes, "o escolhido saiu");
+    s.desfazer();
+    assert_eq!(contagem(&s, id), antes);
+}
+
+#[test]
+fn delete_sem_escolha_nao_apaga_nada() {
+    let (mut s, id) = sessao_com_caixa();
+    entrar(&mut s, id);
+    let antes = contagem(&s, id);
+    let versao = s.versao_do_projeto();
+    s.apagar_escolhidos_livres();
+    assert_eq!(s.versao_do_projeto(), versao);
+    assert_eq!(contagem(&s, id), antes);
+    assert!(s.editando_livre().is_some(), "o objeto segue no projeto");
+}

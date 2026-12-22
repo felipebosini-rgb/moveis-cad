@@ -2642,6 +2642,8 @@ impl Sessao {
     /// Troca a ferramenta. A última mensagem ("Medida: …", "Desfeito: …") vale só até a
     /// troca: depois dela o rodapé volta a mostrar a dica da ferramenta.
     pub fn definir_ferramenta(&mut self, ferramenta: Ferramenta) {
+        // Trocar de ferramenta cancela a borracha no meio do arrasto (B5).
+        self.cancelar_borracha();
         if ferramenta == self.ferramenta {
             return;
         }

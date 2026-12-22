@@ -170,6 +170,16 @@ opt-level = 2
 [profile.dev.package.cavalier_contours]
 debug-assertions = false
 
+# Os testes da trajetória cortam a chapa inteira numa grade de 0,1 a 0,25 mm e conferem célula por célula. Em debug, os três
+# alvos mais pesados (`simulador_de_revisao`, `canto_aberto`, `canto_diagonal`) somavam 514 s nas duas passadas do Linux no CI
+# e o job passou do limite de 60 min. Só a otimização muda: `debug_assert` e a conferência de estouro seguem ligadas.
+# Escolha do nível, medida (4 núcleos, Linux; compilação do pacote com os testes, e os três alvos somados):
+#   opt-level 1: compila em 56 s; os testes levam 109 s.
+#   opt-level 2: compila em 95 s; os testes levam 57 s (29 s depois de aliviar as contas do simulador). Como eles rodam
+# duas vezes no Linux, o 2 sai na frente.
+[profile.dev.package.fabricacao]
+opt-level = 2
+
 # Build do PWA do iPad (crates/web, `trunk build --release`): o `.wasm` com LTO e uma unidade de geração
 # de código, otimizado por tamanho (opt-level "z"). Ligado pelo `data-cargo-profile` no `index.html` do web,
 # então o app desktop (perfil `release`) não muda. Medido: 8,31 -> 6,27 MB cru e 3,50 -> 2,89 MB gzip (gzip -9), com

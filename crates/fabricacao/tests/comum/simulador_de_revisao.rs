@@ -51,15 +51,17 @@ impl Sim {
         let i1 = (((x + r) / s).ceil().max(0.0) as usize).min(self.nx - 1);
         let j1 = (((y + r) / s).ceil().max(0.0) as usize).min(self.ny - 1);
         let mut e = 0.0f64;
+        let zf = z as f32;
         for j in j0..=j1 {
-            for i in i0..=i1 {
-                let (cx, cy) = ((i as f64 + 0.5) * s, (j as f64 + 0.5) * s);
-                let d2 = (cx - x).powi(2) + (cy - y).powi(2);
-                if d2 <= r * r {
-                    let c = &mut self.h[j * self.nx + i];
-                    if (z as f32) < *c {
+            let dy = (j as f64 + 0.5) * s - y;
+            let linha = j * self.nx;
+            for (k, c) in self.h[linha + i0..=linha + i1].iter_mut().enumerate() {
+                // A altura primeiro: quase toda célula sob a fresa já foi cortada pelo passo anterior.
+                if zf < *c {
+                    let dx = ((i0 + k) as f64 + 0.5) * s - x;
+                    if dx * dx + dy * dy <= r * r {
                         e = e.max(f64::from(*c) - z);
-                        *c = z as f32;
+                        *c = zf;
                     }
                 }
             }
@@ -70,7 +72,8 @@ impl Sim {
 fn um(m: Medida) -> f64 {
     f64::from(m.um()) / 1000.0
 }
-fn seg_dist(p: P, a: P, b: P) -> f64 {
+/// O quadrado da distância: a raiz fica para o fim da conta (ela pesa num teste sem otimização).
+fn seg_dist2(p: P, a: P, b: P) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l = dx * dx + dy * dy;
     let t = if l == 0.0 {
@@ -78,7 +81,8 @@ fn seg_dist(p: P, a: P, b: P) -> f64 {
     } else {
         (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l).clamp(0.0, 1.0)
     };
-    (a.0 + dx * t - p.0).hypot(a.1 + dy * t - p.1)
+    let (ex, ey) = (a.0 + dx * t - p.0, a.1 + dy * t - p.1);
+    ex * ex + ey * ey
 }
 /// distância com sinal: positiva dentro
 pub fn sd(p: P, poli: &[P]) -> f64 {
@@ -86,11 +90,12 @@ pub fn sd(p: P, poli: &[P]) -> f64 {
     let (mut d, mut dentro) = (f64::MAX, false);
     for i in 0..n {
         let (a, b) = (poli[i], poli[(i + 1) % n]);
-        d = d.min(seg_dist(p, a, b));
+        d = d.min(seg_dist2(p, a, b));
         if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) {
             dentro = !dentro;
         }
     }
+    let d = d.sqrt();
     if dentro { d } else { -d }
 }
 /// (vértice, ângulo interno) dos cantos convexos
@@ -125,6 +130,18 @@ impl Feat {
             None => sd(p, &self.poli),
         }
     }
+
+    /// (x0, y0, x1, y1)
+    fn caixa(&self) -> [f64; 4] {
+        if let Some((c, r)) = self.circ {
+            return [c.0 - r, c.1 - r, c.0 + r, c.1 + r];
+        }
+        self.poli
+            .iter()
+            .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
+                [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]
+            })
+    }
 }
 
 /// O ponto `p` está num canto redondo ou chanfrado menor que a fresa: por força bruta, nenhum centro
@@ -133,17 +150,22 @@ impl Feat {
 fn resto_de_canto_curto(f: &Feat, p: P, r: f64) -> bool {
     const PASSO: f64 = 0.1;
     let n = (1.5 * r / PASSO) as i64 + 1;
-    let mut perto = f64::MAX;
+    let mut perto = 1.5 * r + 0.1;
+    let mut achou = false;
     for i in -n..=n {
         for j in -n..=n {
             let (dx, dy) = (i as f64 * PASSO, j as f64 * PASSO);
-            let d = dx.hypot(dy);
-            if d < perto && f.sd((p.0 + dx, p.1 + dy)) >= r - 0.02 {
+            let d = (dx * dx + dy * dy).sqrt();
+            if d <= perto && f.sd((p.0 + dx, p.1 + dy)) >= r - 0.02 {
+                if d <= r - 0.15 {
+                    return false;
+                }
                 perto = d;
+                achou = true;
             }
         }
     }
-    perto > r - 0.15 && perto <= 1.5 * r + 0.1
+    achou
 }
 
 /// O recorte com cada aresta que está dentro da peça afastada `d` para fora dele (para dentro da peça).
@@ -698,6 +720,8 @@ fn conferir<'a>(
                 }
             })
             .collect();
+        // Caixa de cada feição: fora dela a distância com sinal é menor que `-tol`, e a célula não é dela.
+        let caixas: Vec<[f64; 4]> = fs.iter().map(Feat::caixa).collect();
         for j in ((oy / s) as usize)..=(((oy + h) / s) as usize).min(sim.ny - 1) {
             for i in ((ox / s) as usize)..=(((ox + w) / s) as usize).min(sim.nx - 1) {
                 let p = ((i as f64 + 0.5) * s, (j as f64 + 0.5) * s);
@@ -712,6 +736,10 @@ fn conferir<'a>(
                 let mut curto = None;
                 let mut no_recorte = false;
                 for (q, f) in fs.iter().enumerate() {
+                    let [x0, y0, x1, y1] = caixas[q];
+                    if p.0 < x0 - tol || p.0 > x1 + tol || p.1 < y0 - tol || p.1 > y1 + tol {
+                        continue;
+                    }
                     let d = f.sd(p);
                     if d > -tol {
                         lo = lo.min(f.z);

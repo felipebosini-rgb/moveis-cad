@@ -582,8 +582,18 @@ impl Construtor<'_> {
             let id_base = *id.uuid().as_bytes();
             // S1 ou S6: telhado sem esqueleto reto sai como uma laje plana no contorno (FLAT_ROOF).
             let plana = cob.telhado_sem_esqueleto();
-            let tipo_roof = if plana || cob.aguas.len() <= 1 {
+            // M7: uma água com caimento sai como telhado de uma água (SHED); sem caimento, laje plana.
+            let uma_agua_com_caimento = cob.aguas.len() == 1
+                && plano_da_agua(cob, 0, (origem.0, origem.1))
+                    .is_some_and(|p| p.normal[2] < 1.0 - 1e-9);
+            let tipo_roof = if plana || cob.aguas.is_empty() {
                 ".FLAT_ROOF."
+            } else if cob.aguas.len() == 1 {
+                if uma_agua_com_caimento {
+                    ".SHED_ROOF."
+                } else {
+                    ".FLAT_ROOF."
+                }
             } else if cob.aguas.len() == 2 {
                 ".GABLE_ROOF."
             } else {

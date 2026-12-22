@@ -2392,12 +2392,7 @@ impl CenaVista {
             };
             // I3: o nível efetivo da parede (o próprio, ou o do ambiente). T5: sem nível, é o mais
             // baixo do projeto, como na fachada (S3).
-            let z0 = projeto
-                .vista()
-                .nivel_da_parede(parede)
-                .or_else(|| projeto.vista().nivel_mais_baixo())
-                .and_then(|nid| projeto.obter(nid))
-                .map_or(0.0, |nv| nv.elevacao);
+            let z0 = projeto.vista().cota_da_parede(parede);
             let t = Transformacao {
                 rotacao: [[u[0], n[0], 0.0], [u[1], n[1], 0.0], [0.0, 0.0, 1.0]],
                 translacao: [parede.inicio.x + n[0] * f0, parede.inicio.y + n[1] * f0, z0],

@@ -717,20 +717,44 @@ pub fn gerar_cobertura(projeto: &Projeto, parametros: &ParametrosVista) -> Vista
             };
             let mx = (pa.x + pb.x) * 0.5;
             let my = (pa.y + pb.y) * 0.5;
-            // Vetor do centro para o ponto médio da aresta baixa (sentido de escoamento).
-            let vx = mx - cx;
-            let vy = my - cy;
-            let norm = vx.hypot(vy);
-            if norm <= TOL {
+            let comprimento = (pb.x - pa.x).hypot(pb.y - pa.y);
+            if comprimento <= TOL {
                 continue;
             }
-            let ux = vx / norm;
-            let uy = vy / norm;
+            let (ex, ey) = ((pb.x - pa.x) / comprimento, (pb.y - pa.y) / comprimento);
+            // M10: a seta é perpendicular à aresta baixa, no ponto dela na vertical do centro da água,
+            // e aponta para a aresta. O centro é o da região da água (a média dos vértices dela).
+            let regiao = cob
+                .para_o_desenho()
+                .regiao_da_agua(ai)
+                .filter(|r| !r.is_empty());
+            let (cxr, cyr) = match &regiao {
+                Some(r) => {
+                    let n = r.len() as f64;
+                    (
+                        r.iter().map(|p| p.x).sum::<f64>() / n,
+                        r.iter().map(|p| p.y).sum::<f64>() / n,
+                    )
+                }
+                None => (cx, cy),
+            };
+            // Normal da aresta baixa apontando para dentro da água.
+            let (mut nx, mut ny) = (-ey, ex);
+            if (cxr - mx) * nx + (cyr - my) * ny < 0.0 {
+                nx = -nx;
+                ny = -ny;
+            }
+            let t = ((cxr - pa.x) * ex + (cyr - pa.y) * ey).clamp(0.0, comprimento);
+            let (qx, qy) = (pa.x + ex * t, pa.y + ey * t);
+            let profundidade = ((cxr - qx) * nx + (cyr - qy) * ny).max(TOL);
+            // A seta vai de dentro da água para a aresta: sua direção é -normal.
+            let ux = -nx;
+            let uy = -ny;
             let px = -uy;
             let py = ux;
 
-            let p_ini = (cx + vx * 0.30, cy + vy * 0.30);
-            let p_fim = (cx + vx * 0.75, cy + vy * 0.75);
+            let p_ini = (qx + nx * 1.5 * profundidade, qy + ny * 1.5 * profundidade);
+            let p_fim = (qx + nx * 0.5 * profundidade, qy + ny * 0.5 * profundidade);
             let id_s = c.id(id_cob.uuid(), "cobertura.seta", ai as u32);
             c.linha(id_s, camadas::COBERTURA, p_ini, p_fim);
 

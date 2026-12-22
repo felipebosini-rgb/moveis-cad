@@ -986,7 +986,8 @@ fn contorno_do_patamar_em_l(
     let giro = u1.0 * u2.1 - u1.1 * u2.0;
     // Mais de 150 graus de giro: os lances quase se voltam, e a ponta do patamar cresce sem limite
     // (M-1). Sem patamar, como um lance que volta sobre si mesmo.
-    if u1.0 * u2.0 + u1.1 * u2.1 < 150f64.to_radians().cos() {
+    // R2-2: a folga de 1e-9 deixa o limite de 150 graus incluído, como diz o comentário acima.
+    if u1.0 * u2.0 + u1.1 * u2.1 < 150f64.to_radians().cos() - 1e-9 {
         return None;
     }
     if giro.abs() < 1e-9 {
@@ -1628,6 +1629,15 @@ impl VistaProjeto<'_> {
         parede
             .nivel
             .or_else(|| self.obter(parede.ambiente).and_then(|a| a.nivel))
+    }
+
+    /// Cota, em mm, do piso da parede: o nível dela (o próprio, ou o do ambiente); sem nível, o mais
+    /// baixo do projeto (T5 e S3); zero se nem isso existe. Planta, 3D e ponto técnico usam esta.
+    pub fn cota_da_parede(self, parede: &Parede) -> f64 {
+        self.nivel_da_parede(parede)
+            .or_else(|| self.nivel_mais_baixo())
+            .and_then(|nid| self.obter(nid))
+            .map_or(0.0, |nv| nv.elevacao)
     }
 
     /// Cota do piso do nível do ambiente, em mm: o nível dele, ou o mais baixo do projeto se ele
@@ -2344,6 +2354,24 @@ mod testes_contorno_do_patamar {
             patamar: 1500.0,
         };
         assert!((area_poligono(&contorno_valido(&c, 1000.0)) - 4_500_000.0).abs() < 1e-3);
+    }
+
+    /// R2-2: um giro de exatamente 150 graus ainda tem patamar. O cosseno de 150 graus tem erro de
+    /// ponto flutuante, e a folga de 1e-9 não deixa esse erro recusar o caso no limite.
+    #[test]
+    fn giro_de_exatamente_150_graus_ainda_tem_patamar() {
+        let (s, c) = 150f64.to_radians().sin_cos();
+        for graus in [0.0, 37.0, 123.0, 211.0, 300.0, 359.0] {
+            let rot = |q: PontoPlanta| girado(q, graus);
+            let inicio = rot(p(0.0, 0.0));
+            let canto = rot(p(1000.0, 0.0));
+            let fim = rot(p(1000.0 + 1000.0 * c, 1000.0 * s));
+            let caminho = em_l(inicio, canto, fim, 200.0);
+            assert!(
+                caminho.contorno_do_patamar(300.0).is_some(),
+                "giro de 150 graus sem patamar com a rotação {graus}"
+            );
+        }
     }
 }
 

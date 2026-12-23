@@ -43,9 +43,9 @@ use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_OPTION_SECURE_PROTOCOLS,
     WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     WINHTTP_STATUS_CALLBACK, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetStatusCallback, WinHttpSetTimeouts,
-    WinHttpWriteData,
+    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+    WinHttpSetStatusCallback, WinHttpSetTimeouts, WinHttpWriteData,
 };
 
 use crate::endereco::Servidor;
@@ -236,7 +236,8 @@ pub fn enviar(
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
     };
     // SAFETY: `agente` é UTF-16 com NUL e vive até o fim da chamada; proxy nulo significa que
-    // não há proxy nomeado. Sem `WINHTTP_FLAG_ASYNC` a função não seria assíncrona.
+    // não há proxy nomeado. `WINHTTP_FLAG_ASYNC` faz as operações do pedido avisarem pelo retorno
+    // de chamada.
     let sessao = Identificador::abrir("abrir sessão", unsafe {
         WinHttpOpen(
             agente.as_ptr(),
@@ -381,14 +382,38 @@ pub fn enviar(
 
     let mut recebidos: u64 = 0;
     loop {
+        // Pergunta quanto já chegou e pede só isso. Sem a pergunta, `WinHttpReadData` com a área
+        // cheia (64 KB) podia rodar na própria chamada e só voltar quando a área enchesse: com
+        // 1 KB a cada 100 ms, eram 6,4 s sem olhar o cancelamento. Pedindo só o disponível, a
+        // leitura não tem o que esperar.
+        // SAFETY: `requisicao` é vivo e nenhuma operação está pendente nele. Ponteiro nulo: em modo
+        // assíncrono a contagem vem no aviso DATA_AVAILABLE.
+        let ok = unsafe { WinHttpQueryDataAvailable(requisicao.0, ptr::null_mut()) };
+        pendente_ou_erro(ok, "leitura")?;
+        let disponivel = match esperar_aviso(&canal, "leitura", limite_rede, cancelamento, |a| {
+            matches!(a, Aviso::Disponivel(_))
+        })? {
+            Aviso::Disponivel(n) => n as usize,
+            _ => {
+                return Err(ErroDeRede::Sistema {
+                    etapa: "leitura",
+                    codigo: 0,
+                });
+            }
+        };
+        if disponivel == 0 {
+            break;
+        }
+        let pedido = disponivel.min(TAMANHO_DA_AREA);
         // SAFETY: a área vive no `canal`, que este escopo mantém, e nenhuma operação está pendente
-        // nela. A contagem é nula: em modo assíncrono o número chega no aviso READ_COMPLETE, e o
-        // único endereço que o Windows guarda é a área, que vive até o HANDLE_CLOSING.
+        // nela (o aviso anterior já chegou). A contagem é nula: em modo assíncrono o número lido
+        // chega no aviso READ_COMPLETE, e o único endereço que o Windows guarda é a área, que
+        // vive até o HANDLE_CLOSING.
         let ok = unsafe {
             WinHttpReadData(
                 requisicao.0,
                 canal.area().cast(),
-                TAMANHO_DA_AREA as u32,
+                pedido as u32,
                 ptr::null_mut(),
             )
         };
@@ -407,7 +432,7 @@ pub fn enviar(
         if n == 0 {
             break;
         }
-        if n > TAMANHO_DA_AREA {
+        if n > pedido {
             return Err(ErroDeRede::Sistema {
                 etapa: "leitura",
                 codigo: 0,
@@ -417,8 +442,9 @@ pub fn enviar(
         if recebidos > maximo {
             return Err(ErroDeRede::RespostaGrande);
         }
-        // SAFETY: o aviso READ_COMPLETE chegou, então o Windows não escreve mais nesses `n` bytes;
-        // só esta thread lê a área, e a leitura é feita antes da próxima operação.
+        // SAFETY: o aviso READ_COMPLETE chegou com `n` bytes (`n <= pedido <= TAMANHO_DA_AREA`),
+        // então o Windows não escreve mais nesses bytes; só esta thread lê a área, e a leitura é
+        // feita antes da próxima operação.
         let trecho = unsafe { std::slice::from_raw_parts(canal.area(), n) };
         destino.write_all(trecho).map_err(ErroDeRede::Destino)?;
     }
@@ -692,6 +718,7 @@ impl Canal {
 enum Aviso {
     Enviado,
     CabecalhosProntos,
+    Disponivel(u32),
     Lido(u32),
     Escrito(u32),
     Seguranca(u32),
@@ -772,6 +799,7 @@ unsafe extern "system" fn aviso(
     let item = match estado {
         WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE => Aviso::Enviado,
         WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => Aviso::CabecalhosProntos,
+        WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE => Aviso::Disponivel(dword_do_aviso(info)),
         WINHTTP_CALLBACK_STATUS_READ_COMPLETE => Aviso::Lido(tamanho_info),
         WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE => Aviso::Escrito(dword_do_aviso(info)),
         WINHTTP_CALLBACK_STATUS_SECURE_FAILURE => Aviso::Seguranca(dword_do_aviso(info)),

@@ -159,6 +159,20 @@ fn cancelar_pedido_lento_e_mudo_em_menos_de_2_s() {
     cancelado_rapido(s.porta(), "/mudo");
 }
 
+/// O defeito era intermitente (3 em 11 rodadas): repetir dez pedidos lentos ao mesmo tempo faz ele
+/// aparecer se ainda existir.
+#[test]
+fn cancelar_resposta_lenta_dez_vezes_em_menos_de_2_s() {
+    let s = ServidorDeMentira::iniciar();
+    let porta = s.porta();
+    let threads: Vec<_> = (0..10)
+        .map(|_| thread::spawn(move || cancelado_rapido(porta, "/lento")))
+        .collect();
+    for handle in threads {
+        handle.join().expect("cancelamento de resposta lenta");
+    }
+}
+
 #[test]
 fn cancelar_antes_de_comecar() {
     let s = ServidorDeMentira::iniciar();
@@ -281,6 +295,10 @@ fn escrita_pendente_com_prazo_de_1_s_da_erro() {
         inicio.elapsed() < Duration::from_secs(10),
         "demorou {:?}",
         inicio.elapsed()
+    );
+    assert!(
+        leitor.posicao < leitor.tamanho,
+        "o corpo inteiro saiu: o teste não prendeu a escrita"
     );
 }
 

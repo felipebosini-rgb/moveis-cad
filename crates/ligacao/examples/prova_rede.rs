@@ -57,6 +57,8 @@ mod prova {
         falhas: usize,
         nao_conferidos: usize,
         avisou_gravacao: bool,
+        /// Se a última gravação do arquivo deu certo.
+        ultimo_gravado: bool,
     }
 
     impl Relato {
@@ -67,6 +69,7 @@ mod prova {
                 falhas: 0,
                 nao_conferidos: 0,
                 avisou_gravacao: false,
+                ultimo_gravado: false,
             }
         }
 
@@ -87,7 +90,8 @@ mod prova {
             if let Some(item) = testando {
                 texto.push_str(&format!("Testando: {item}\n"));
             }
-            if !gravar_resultado(&texto) && !self.avisou_gravacao {
+            self.ultimo_gravado = gravar_resultado(&texto);
+            if !self.ultimo_gravado && !self.avisou_gravacao {
                 self.avisou_gravacao = true;
                 println!("Não foi possível gravar o arquivo de resultado; o resultado acima vale.");
             }
@@ -131,7 +135,7 @@ mod prova {
                 }
                 Err(_) => {
                     self.falhas += 1;
-                    "[FALHOU] O programa parou no meio".to_string()
+                    format!("[FALHOU] {testando}: o programa parou no meio")
                 }
             };
             self.guardar(linha);
@@ -142,7 +146,7 @@ mod prova {
             self.regravar(Some(testando));
             println!("Testando: {testando}");
             let texto = panic::catch_unwind(AssertUnwindSafe(teste))
-                .unwrap_or_else(|_| "o programa parou no meio".to_string());
+                .unwrap_or_else(|_| format!("{testando}: o programa parou no meio"));
             self.guardar(format!("[OBSERVAÇÃO] {texto}"));
         }
 
@@ -212,6 +216,32 @@ mod prova {
         println!("{AVISO_DE_TEMPO}");
         relato.regravar(None);
 
+        // Pânico fora de um item (por exemplo, ao subir o servidor de mentira) vira falha, e a prova
+        // segue para o resumo, a gravação e a pausa.
+        if panic::catch_unwind(AssertUnwindSafe(|| testes(&mut relato))).is_err() {
+            relato.falhas += 1;
+            relato.guardar("[FALHOU] O programa parou no meio".to_string());
+        }
+
+        let resumo = relato.resumo();
+        relato.guardar(resumo);
+
+        if relato.ultimo_gravado {
+            println!("O resultado está no arquivo {ARQUIVO_DE_RESULTADO}, ao lado deste programa.");
+        } else {
+            println!("Não foi possível gravar o arquivo de resultado. Copie o texto desta janela.");
+        }
+
+        if !sem_pausa {
+            println!("Aperte Enter para fechar.");
+            let mut linha = String::new();
+            let _ = io::stdin().read_line(&mut linha);
+        }
+        std::process::exit(if relato.falhas == 0 { 0 } else { 1 });
+    }
+
+    /// Os itens da prova, na ordem da tela. Um item que entra em pânico vira `[FALHOU]` com o nome dele.
+    fn testes(relato: &mut Relato) {
         let s = ServidorDeMentira::iniciar();
         let porta = s.porta();
         let prazos = Prazos::default();
@@ -288,7 +318,7 @@ mod prova {
             };
             let mut destino = Vec::new();
             match enviar(pedido, &mut destino, MEGA, &prazos, &sem_cancelar) {
-                Ok(_) => {
+                Ok(x) if x.status == 200 => {
                     let esperado = sha_do_leitor(Padrao::novo(TAMANHO));
                     if String::from_utf8(destino).ok().as_deref() == Some(esperado.as_str()) {
                         (
@@ -302,6 +332,10 @@ mod prova {
                         )
                     }
                 }
+                Ok(x) => (
+                    Veredito::Falhou,
+                    format!("Local: envio de 50 MB, status {}, esperado 200", x.status),
+                ),
                 Err(e) => (Veredito::Falhou, format!("Local: envio de 50 MB: {e}")),
             }
         });
@@ -408,7 +442,8 @@ mod prova {
                 );
                 match r {
                     Err(ErroDeRede::Certificado { motivo }) => {
-                        let nota = if motivo == motivo_esperado {
+                        // O Windows pode somar motivos: basta um bit do esperado para contar.
+                        let nota = if motivo & motivo_esperado != 0 {
                             String::new()
                         } else {
                             " (motivo diferente do esperado)".to_string()
@@ -424,7 +459,7 @@ mod prova {
                     ),
                     Err(e) => (
                         Veredito::Falhou,
-                        format!("Certificado: {host} não foi recusado: {e}"),
+                        format!("Certificado: {host} falhou por outro motivo: {e}"),
                     ),
                     Ok(x) => (
                         Veredito::Falhou,
@@ -486,16 +521,6 @@ mod prova {
                 Err(e) => format!("POST /recusa com 5 MB: {e} em {ms} ms"),
             }
         });
-
-        let resumo = relato.resumo();
-        relato.guardar(resumo);
-
-        if !sem_pausa {
-            println!("Aperte Enter para fechar.");
-            let mut linha = String::new();
-            let _ = io::stdin().read_line(&mut linha);
-        }
-        std::process::exit(if relato.falhas == 0 { 0 } else { 1 });
     }
 
     /// Pede cancelamento após 300 ms. Vale só se o retorno for rápido e for `Cancelado`.

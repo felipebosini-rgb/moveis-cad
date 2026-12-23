@@ -143,7 +143,8 @@ pub struct Pedido<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resposta {
     pub status: u16,
-    /// `Content-Length` anunciado, se o servidor mandou um.
+    /// `Content-Length` anunciado, se o servidor mandou um. Com `None`, `Ok` não prova que o corpo
+    /// veio inteiro: quem chama confere o conteúdo (JSON completo ou sha256).
     pub tamanho_anunciado: Option<u64>,
     /// Bytes gravados no destino.
     pub recebidos: u64,
@@ -384,8 +385,8 @@ pub fn enviar(
     loop {
         // Pergunta quanto já chegou e pede só isso. Sem a pergunta, `WinHttpReadData` com a área
         // cheia (64 KB) podia rodar na própria chamada e só voltar quando a área enchesse: com
-        // 1 KB a cada 100 ms, eram 6,4 s sem olhar o cancelamento. Pedindo só o disponível, a
-        // leitura não tem o que esperar.
+        // 1 KB a cada 100 ms, eram 6,4 s sem olhar o cancelamento (medido no Wine; no Windows não
+        // foi medido). Pedindo só o disponível, a leitura não tem o que esperar.
         // SAFETY: `requisicao` é vivo e nenhuma operação está pendente nele. Ponteiro nulo: em modo
         // assíncrono a contagem vem no aviso DATA_AVAILABLE.
         let ok = unsafe { WinHttpQueryDataAvailable(requisicao.0, ptr::null_mut()) };
@@ -909,6 +910,10 @@ mod testes {
     use std::net::{TcpListener, TcpStream};
     use std::thread;
 
+    /// Trava para os testes que mexem em `CANAIS_VIVOS`: um não pode somar ou subtrair na conta
+    /// do outro.
+    static UM_POR_VEZ: Mutex<()> = Mutex::new(());
+
     /// Servidor mínimo: `/ok` responde certo, `/cortado` anuncia mais do que manda e fecha, e
     /// `/mudo` não responde. Roda até o fim do teste.
     fn servidor_de_teste() -> u16 {
@@ -964,6 +969,7 @@ mod testes {
     /// por outro teste.
     #[test]
     fn canais_voltam_a_zero_depois_de_sucesso_erro_e_cancelamento() {
+        let _um_por_vez = UM_POR_VEZ.lock().unwrap_or_else(|e| e.into_inner());
         let porta = servidor_de_teste();
         let srv = Servidor::ler(&format!("127.0.0.1:{porta}")).expect("servidor local válido");
         let limite = 1 << 20;
@@ -1015,5 +1021,60 @@ mod testes {
             );
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Sem rede e sem `enviar`: o aviso de certificado vira `Certificado` com o motivo, e os
+    /// códigos do Windows viram o erro certo (tempo, sem conexão ou falha do sistema).
+    #[test]
+    fn aviso_de_certificado_e_de_rede_viram_o_erro_certo() {
+        let _um_por_vez = UM_POR_VEZ.lock().unwrap_or_else(|e| e.into_inner());
+        let espera = Duration::from_secs(1);
+        let sem_cancelar = Cancelamento::default();
+
+        // Aviso de segurança com motivo 0x8, seguido do erro de certificado.
+        let canal = Canal::novo();
+        {
+            let mut fila = canal.fila.lock().unwrap_or_else(|e| e.into_inner());
+            fila.push_back(Aviso::Seguranca(0x8));
+            fila.push_back(Aviso::Erro(ERROR_WINHTTP_SECURE_FAILURE));
+        }
+        let r = canal.espere("enviar", espera, &sem_cancelar);
+        assert!(
+            matches!(r, Err(ErroDeRede::Certificado { motivo: 0x8 })),
+            "{r:?}"
+        );
+
+        // Só o erro de certificado, sem aviso antes: o motivo fica zero.
+        let canal = Canal::novo();
+        canal
+            .fila
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(Aviso::Erro(ERROR_WINHTTP_SECURE_FAILURE));
+        let r = canal.espere("enviar", espera, &sem_cancelar);
+        assert!(
+            matches!(r, Err(ErroDeRede::Certificado { motivo: 0 })),
+            "{r:?}"
+        );
+
+        for codigo in [12002, 10060] {
+            let r = erro_do_windows("enviar", codigo, None);
+            assert!(matches!(r, ErroDeRede::Tempo), "{codigo}: {r:?}");
+        }
+        for codigo in [12029, 12007, 12030, 10053, 10054, 10061] {
+            let r = erro_do_windows("enviar", codigo, None);
+            assert!(matches!(r, ErroDeRede::SemConexao), "{codigo}: {r:?}");
+        }
+        let r = erro_do_windows("enviar", 12345, None);
+        assert!(
+            matches!(
+                r,
+                ErroDeRede::Sistema {
+                    etapa: "enviar",
+                    codigo: 12345
+                }
+            ),
+            "{r:?}"
+        );
     }
 }

@@ -10,7 +10,10 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use comum::{Padrao, ServidorDeMentira, TAMANHO_DO_OK, corpo_do_ok, sha_do_leitor};
+use comum::{
+    Digerido, Padrao, ServidorDeMentira, TAMANHO_DO_GRANDE, TAMANHO_DO_OK, corpo_do_ok,
+    corpo_em_blocos, sha_do_leitor,
+};
 use ligacao::cofre_windows;
 use ligacao::endereco::Servidor;
 use ligacao::winhttp::{Cancelamento, Corpo, ErroDeRede, Metodo, Pedido, Prazos, enviar};
@@ -260,16 +263,20 @@ fn cancelar_com_escrita_pendente() {
             &Prazos::default(),
             &para_thread,
         );
-        (r, Instant::now())
+        (r, Instant::now(), leitor.posicao)
     });
     thread::sleep(Duration::from_millis(500));
     let pedido_de_cancelar = Instant::now();
     cancelamento.cancelar();
-    let (r, fim) = handle.join().expect("thread do envio");
+    let (r, fim, lidos) = handle.join().expect("thread do envio");
     assert!(matches!(r, Err(ErroDeRede::Cancelado)), "{r:?}");
     assert!(
         fim.duration_since(pedido_de_cancelar) < Duration::from_secs(2),
         "cancelou devagar"
+    );
+    assert!(
+        lidos < 100 * MEGA,
+        "o corpo inteiro saiu: o teste não prendeu a escrita ({lidos} bytes)"
     );
 }
 
@@ -411,6 +418,74 @@ fn resposta_sem_content_length_chega_inteira() {
     assert_eq!(r.tamanho_anunciado, None);
     assert_eq!(r.recebidos, 5000);
     assert_eq!(destino.len(), 5000);
+}
+
+/// Resposta em blocos (`chunked`, sem `Content-Length`): chega inteira, com o conteúdo certo.
+#[test]
+fn resposta_em_blocos_chega_inteira() {
+    let s = ServidorDeMentira::iniciar();
+    let srv = servidor_local(s.porta());
+    let mut destino = Vec::new();
+    let r = enviar(
+        get(&srv, "/em-blocos"),
+        &mut destino,
+        MEGA,
+        &Prazos::default(),
+        &Cancelamento::default(),
+    )
+    .expect("envio");
+    assert_eq!(r.status, 200);
+    assert_eq!(r.tamanho_anunciado, None);
+    assert_eq!(r.recebidos, 200_000);
+    assert!(destino == corpo_em_blocos(), "conteúdo diferente");
+}
+
+/// Resposta em blocos cortada: `enviar` tem de voltar logo. `Ok` ou `Err` valem; se vier `Ok`, o
+/// que chegou tem de ser o primeiro bloco inteiro, porque quem chama confere o conteúdo.
+#[test]
+fn resposta_em_blocos_cortada_nao_trava() {
+    let s = ServidorDeMentira::iniciar();
+    let srv = servidor_local(s.porta());
+    let mut destino = Vec::new();
+    let inicio = Instant::now();
+    let r = enviar(
+        get(&srv, "/em-blocos-cortado"),
+        &mut destino,
+        MEGA,
+        &Prazos::default(),
+        &Cancelamento::default(),
+    );
+    let tempo = inicio.elapsed();
+    eprintln!("/em-blocos-cortado: {r:?} em {tempo:?}");
+    assert!(tempo < Duration::from_secs(10), "demorou {tempo:?}");
+    if let Ok(x) = &r {
+        assert_eq!(x.recebidos, 1000, "{x:?}");
+        assert_eq!(x.tamanho_anunciado, None, "{x:?}");
+        assert!(destino == corpo_do_ok()[..1000], "conteúdo diferente");
+    }
+}
+
+/// Download de 50 MB: o corpo não fica na memória, só o sha256 conta.
+#[test]
+fn download_de_50_mb_chega_com_o_mesmo_sha256() {
+    let s = ServidorDeMentira::iniciar();
+    let srv = servidor_local(s.porta());
+    let mut digerido = Digerido::novo();
+    let r = enviar(
+        get(&srv, "/grande"),
+        &mut digerido,
+        TAMANHO_DO_GRANDE + MEGA,
+        &Prazos::default(),
+        &Cancelamento::default(),
+    )
+    .expect("download de 50 MB");
+    assert_eq!(r.status, 200);
+    assert_eq!(r.tamanho_anunciado, Some(TAMANHO_DO_GRANDE));
+    assert_eq!(r.recebidos, TAMANHO_DO_GRANDE);
+    assert_eq!(
+        digerido.sha_em_hex(),
+        sha_do_leitor(Padrao::novo(TAMANHO_DO_GRANDE))
+    );
 }
 
 #[test]

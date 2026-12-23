@@ -24,16 +24,18 @@ fn main() {
 
 #[cfg(windows)]
 mod prova {
-    use std::io::{self, Write};
+    use std::io;
     use std::panic::{self, AssertUnwindSafe};
     use std::time::{Duration, Instant};
 
     use ligacao::cofre_windows;
     use ligacao::endereco::Servidor;
     use ligacao::winhttp::{Cancelamento, Corpo, ErroDeRede, Metodo, Pedido, Prazos, enviar};
-    use sha2::{Digest, Sha256};
 
-    use crate::comum::{Padrao, ServidorDeMentira, TAMANHO_DO_OK, corpo_do_ok, hex, sha_do_leitor};
+    use crate::comum::{
+        Digerido, Padrao, ServidorDeMentira, TAMANHO_DO_GRANDE, TAMANHO_DO_OK, corpo_do_ok,
+        corpo_em_blocos, sha_do_leitor,
+    };
 
     const MEGA: u64 = 1024 * 1024;
     const ARQUIVO_PUBLICO: &str = "/crates/serde/serde-1.0.200.crate";
@@ -42,6 +44,9 @@ mod prova {
     const ARQUIVO_DE_RESULTADO: &str = "resultado-prova-rede.txt";
     const AVISO_DE_TEMPO: &str =
         "Leva cerca de 1 minuto. Sem internet pode demorar mais. Não feche a janela.";
+    /// Bits do motivo da recusa do certificado, no código que o Windows devolve. Sem nenhum deles
+    /// (0, ou só o bit 0x80000000), o Windows recusou sem dizer o motivo.
+    const BITS_DE_MOTIVO: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40;
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Veredito {
@@ -56,7 +61,6 @@ mod prova {
         certos: usize,
         falhas: usize,
         nao_conferidos: usize,
-        avisou_gravacao: bool,
         /// Se a última gravação do arquivo deu certo.
         ultimo_gravado: bool,
     }
@@ -68,7 +72,6 @@ mod prova {
                 certos: 0,
                 falhas: 0,
                 nao_conferidos: 0,
-                avisou_gravacao: false,
                 ultimo_gravado: false,
             }
         }
@@ -91,10 +94,6 @@ mod prova {
                 texto.push_str(&format!("Testando: {item}\n"));
             }
             self.ultimo_gravado = gravar_resultado(&texto);
-            if !self.ultimo_gravado && !self.avisou_gravacao {
-                self.avisou_gravacao = true;
-                println!("Não foi possível gravar o arquivo de resultado; o resultado acima vale.");
-            }
         }
 
         /// Guarda uma linha: mostra no console (etiquetas sem acento) e grava no arquivo.
@@ -141,13 +140,19 @@ mod prova {
             self.guardar(linha);
         }
 
-        /// Observação para o próximo PR: não entra na contagem.
+        /// Observação: não entra no veredito de OK ou NÃO CONFERIDO. Se o programa entrar em pânico
+        /// nela, conta como falha.
         fn observacao(&mut self, testando: &str, teste: impl FnOnce() -> String) {
             self.regravar(Some(testando));
             println!("Testando: {testando}");
-            let texto = panic::catch_unwind(AssertUnwindSafe(teste))
-                .unwrap_or_else(|_| format!("{testando}: o programa parou no meio"));
-            self.guardar(format!("[OBSERVAÇÃO] {texto}"));
+            let linha = match panic::catch_unwind(AssertUnwindSafe(teste)) {
+                Ok(texto) => format!("[OBSERVAÇÃO] {texto}"),
+                Err(_) => {
+                    self.falhas += 1;
+                    format!("[FALHOU] {testando}: o programa parou no meio")
+                }
+            };
+            self.guardar(linha);
         }
 
         fn resumo(&self) -> String {
@@ -163,24 +168,6 @@ mod prova {
         linha
             .replace("NÃO CONFERIDO", "NAO CONFERIDO")
             .replace("OBSERVAÇÃO", "OBSERVACAO")
-    }
-
-    /// Escreve o sha256 e o total dos bytes recebidos, sem guardar o conteúdo.
-    struct Digerido {
-        sha: Sha256,
-        bytes: u64,
-    }
-
-    impl Write for Digerido {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.sha.update(buf);
-            self.bytes += buf.len() as u64;
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
     }
 
     fn servidor(texto: &str) -> Servidor {
@@ -214,6 +201,9 @@ mod prova {
             env!("CARGO_PKG_VERSION")
         );
         println!("{AVISO_DE_TEMPO}");
+        println!(
+            "Se a janela fechar sozinha, mande o arquivo {ARQUIVO_DE_RESULTADO}, que fica ao lado deste programa."
+        );
         relato.regravar(None);
 
         // Pânico fora de um item (por exemplo, ao subir o servidor de mentira) vira falha, e a prova
@@ -340,6 +330,70 @@ mod prova {
             }
         });
 
+        relato.item("resposta em blocos", || {
+            let mut destino = Vec::new();
+            let r = enviar(
+                get(&srv, "/em-blocos"),
+                &mut destino,
+                MEGA,
+                &prazos,
+                &sem_cancelar,
+            );
+            match &r {
+                Ok(x)
+                    if x.status == 200
+                        && x.tamanho_anunciado.is_none()
+                        && destino == corpo_em_blocos() =>
+                {
+                    (
+                        Veredito::Ok,
+                        "Local: resposta em blocos (200, sem tamanho anunciado, conteúdo igual)"
+                            .to_string(),
+                    )
+                }
+                Ok(x) => (
+                    Veredito::Falhou,
+                    format!(
+                        "Local: resposta em blocos fora do esperado (status {}, tamanho anunciado {:?}, {} bytes)",
+                        x.status, x.tamanho_anunciado, x.recebidos
+                    ),
+                ),
+                Err(e) => (Veredito::Falhou, format!("Local: resposta em blocos: {e}")),
+            }
+        });
+
+        relato.item("download de 50 MB com sha256", || {
+            let mut digerido = Digerido::novo();
+            let r = enviar(
+                get(&srv, "/grande"),
+                &mut digerido,
+                TAMANHO_DO_GRANDE + MEGA,
+                &prazos,
+                &sem_cancelar,
+            );
+            match r {
+                Ok(x)
+                    if x.status == 200
+                        && x.recebidos == TAMANHO_DO_GRANDE
+                        && digerido.sha_em_hex()
+                            == sha_do_leitor(Padrao::novo(TAMANHO_DO_GRANDE)) =>
+                {
+                    (
+                        Veredito::Ok,
+                        "Local: download de 50 MB com sha256 igual".to_string(),
+                    )
+                }
+                Ok(x) => (
+                    Veredito::Falhou,
+                    format!(
+                        "Local: download de 50 MB: status {}, {} bytes, sha256 não confere",
+                        x.status, x.recebidos
+                    ),
+                ),
+                Err(e) => (Veredito::Falhou, format!("Local: download de 50 MB: {e}")),
+            }
+        });
+
         relato.item("cancelamento em menos de 2 s", || {
             let resultado =
                 cancelar_rapido(porta, "/lento").and_then(|()| cancelar_rapido(porta, "/mudo"));
@@ -383,10 +437,7 @@ mod prova {
 
         relato.item("arquivo público do crates.io", || {
             let crates = servidor("static.crates.io");
-            let mut digerido = Digerido {
-                sha: Sha256::new(),
-                bytes: 0,
-            };
+            let mut digerido = Digerido::novo();
             let r = enviar(
                 get(&crates, ARQUIVO_PUBLICO),
                 &mut digerido,
@@ -396,7 +447,7 @@ mod prova {
             );
             match r {
                 Ok(x) => {
-                    let sha = hex(digerido.sha.finalize().as_slice());
+                    let sha = digerido.sha_em_hex();
                     if x.status == 200
                         && x.tamanho_anunciado == Some(digerido.bytes)
                         && sha == SHA_DO_ARQUIVO
@@ -441,6 +492,12 @@ mod prova {
                     &sem_cancelar,
                 );
                 match r {
+                    Err(ErroDeRede::Certificado { motivo }) if motivo & BITS_DE_MOTIVO == 0 => (
+                        Veredito::NaoConferido,
+                        format!(
+                            "Certificado: {host} foi recusado, mas o Windows não disse o motivo (0x{motivo:X})"
+                        ),
+                    ),
                     Err(ErroDeRede::Certificado { motivo }) => {
                         // O Windows pode somar motivos: basta um bit do esperado para contar.
                         let nota = if motivo & motivo_esperado != 0 {
@@ -464,7 +521,7 @@ mod prova {
                     Ok(x) => (
                         Veredito::Falhou,
                         format!(
-                            "Certificado aceito indevidamente: {host} (status {})",
+                            "Certificado aceito indevidamente: {host} (status {}); ou um antivírus ou proxy respondeu no lugar do site",
                             x.status
                         ),
                     ),
@@ -519,6 +576,24 @@ mod prova {
             match r {
                 Ok(x) => format!("POST /recusa com 5 MB: status {} em {ms} ms", x.status),
                 Err(e) => format!("POST /recusa com 5 MB: {e} em {ms} ms"),
+            }
+        });
+
+        relato.observacao("resposta em blocos cortada", || {
+            let mut destino = Vec::new();
+            let r = enviar(
+                get(&srv, "/em-blocos-cortado"),
+                &mut destino,
+                MEGA,
+                &prazos,
+                &sem_cancelar,
+            );
+            match r {
+                Ok(x) => format!(
+                    "resposta em blocos cortada: Ok, status {}, {} bytes, tamanho anunciado {:?}",
+                    x.status, x.recebidos, x.tamanho_anunciado
+                ),
+                Err(e) => format!("resposta em blocos cortada: Err: {e}"),
             }
         });
     }

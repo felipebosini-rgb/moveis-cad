@@ -10,6 +10,12 @@
 //! - `GET /mudo`: aceita e nunca responde (até a conexão cair ou por 20 s).
 //! - `GET /cortado`: anuncia 1000 bytes, manda 500 e fecha.
 //! - `GET /sem-tamanho`: 200 sem `Content-Length`, 5000 bytes, fecha.
+//! - `GET /em-blocos`: 200 com `Transfer-Encoding: chunked` e sem `Content-Length`; o corpo é
+//!   [`corpo_em_blocos`], em blocos de 1 byte, 1 000 bytes, 100 000 bytes, pausa de 300 ms e o resto.
+//! - `GET /em-blocos-cortado`: a mesma cabeça, um bloco inteiro de 1 000 bytes, e fecha sem o
+//!   bloco final.
+//! - `GET /grande`: 200 com `Content-Length` de [`TAMANHO_DO_GRANDE`] (50 MB), mandado em pedaços
+//!   de 64 KB com o conteúdo de [`Padrao`].
 //! - `GET /cabecalhos`: 200 com a cabeça do pedido recebido como corpo.
 //! - `POST /recusa`: 413 sem ler o corpo, e fecha.
 //! - `POST /nao-le`: lê só a cabeça e segura a conexão sem ler o corpo, até parar ou 20 s. O
@@ -31,8 +37,13 @@ use sha2::{Digest, Sha256};
 
 /// Tamanho do corpo de `GET /ok`.
 pub const TAMANHO_DO_OK: usize = 100_000;
+/// Tamanho do corpo de `GET /grande`: 50 MB.
+pub const TAMANHO_DO_GRANDE: u64 = 50 * 1024 * 1024;
 /// Limite da cabeça do pedido lida pelo servidor.
 const LIMITE_DA_CABECA: usize = 16 * 1024;
+/// Cabeça de `GET /em-blocos` e `GET /em-blocos-cortado`: resposta em blocos, sem tamanho.
+const CABECA_EM_BLOCOS: &str =
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
 
 /// Byte número `i` do padrão de teste (período 251, para pegar deslocamento).
 pub fn padrao(i: u64) -> u8 {
@@ -42,6 +53,14 @@ pub fn padrao(i: u64) -> u8 {
 /// Corpo conhecido de `GET /ok`.
 pub fn corpo_do_ok() -> Vec<u8> {
     (0..TAMANHO_DO_OK as u64).map(padrao).collect()
+}
+
+/// Corpo de `GET /em-blocos`: o de `GET /ok` seguido dele mesmo (200 000 bytes).
+pub fn corpo_em_blocos() -> Vec<u8> {
+    let um = corpo_do_ok();
+    let mut corpo = um.clone();
+    corpo.extend(um);
+    corpo
 }
 
 /// Leitor que produz `tamanho` bytes do padrão, sem alocar tudo de uma vez.
@@ -74,6 +93,38 @@ impl Read for Padrao {
 /// sha256 em hexadecimal minúsculo.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Destino que não guarda o corpo: só soma o sha256 e conta os bytes.
+pub struct Digerido {
+    pub sha: Sha256,
+    pub bytes: u64,
+}
+
+impl Digerido {
+    pub fn novo() -> Digerido {
+        Digerido {
+            sha: Sha256::new(),
+            bytes: 0,
+        }
+    }
+
+    /// sha256 do que já passou, em hexadecimal minúsculo. Não encerra o cálculo.
+    pub fn sha_em_hex(&self) -> String {
+        hex(self.sha.clone().finalize().as_slice())
+    }
+}
+
+impl Write for Digerido {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.sha.update(buf);
+        self.bytes += buf.len() as u64;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// sha256 de tudo que `leitor` produzir.
@@ -236,6 +287,15 @@ fn atender(
             let _ = conexao.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
             let _ = conexao.write_all(&[0x43u8; 5000]);
         }
+        ("GET", "/em-blocos") => {
+            let _ = manda_em_blocos(&mut conexao);
+        }
+        ("GET", "/em-blocos-cortado") => {
+            let _ = manda_em_blocos_cortado(&mut conexao);
+        }
+        ("GET", "/grande") => {
+            let _ = manda_grande(&mut conexao);
+        }
         ("GET", "/cabecalhos") => {
             responde(&mut conexao, "200 OK", "", cabeca.as_bytes());
         }
@@ -259,6 +319,53 @@ fn atender(
             );
         }
         _ => responde(&mut conexao, "404 Not Found", "", b""),
+    }
+}
+
+/// Um bloco no formato chunked: tamanho em hexadecimal, `\r\n`, dados e `\r\n`.
+fn escreve_bloco(conexao: &mut TcpStream, bloco: &[u8]) -> io::Result<()> {
+    conexao.write_all(format!("{:x}\r\n", bloco.len()).as_bytes())?;
+    conexao.write_all(bloco)?;
+    conexao.write_all(b"\r\n")
+}
+
+/// `GET /em-blocos`: [`corpo_em_blocos`] em blocos de 1 byte, 1 000, 100 000, pausa de 300 ms e
+/// o resto; depois o bloco final de tamanho zero.
+fn manda_em_blocos(conexao: &mut TcpStream) -> io::Result<()> {
+    conexao.write_all(CABECA_EM_BLOCOS.as_bytes())?;
+    let corpo = corpo_em_blocos();
+    let mut resto: &[u8] = &corpo;
+    for tamanho in [1usize, 1_000, 100_000] {
+        let (bloco, depois) = resto.split_at(tamanho);
+        escreve_bloco(conexao, bloco)?;
+        resto = depois;
+    }
+    thread::sleep(Duration::from_millis(300));
+    escreve_bloco(conexao, resto)?;
+    conexao.write_all(b"0\r\n\r\n")
+}
+
+/// `GET /em-blocos-cortado`: um bloco inteiro de 1 000 bytes, e a conexão fecha sem o bloco final.
+fn manda_em_blocos_cortado(conexao: &mut TcpStream) -> io::Result<()> {
+    conexao.write_all(CABECA_EM_BLOCOS.as_bytes())?;
+    let bloco: Vec<u8> = (0..1000u64).map(padrao).collect();
+    escreve_bloco(conexao, &bloco)
+}
+
+/// `GET /grande`: [`TAMANHO_DO_GRANDE`] bytes do [`Padrao`], em pedaços de 64 KB.
+fn manda_grande(conexao: &mut TcpStream) -> io::Result<()> {
+    let cabeca = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {TAMANHO_DO_GRANDE}\r\nConnection: close\r\n\r\n"
+    );
+    conexao.write_all(cabeca.as_bytes())?;
+    let mut corpo = Padrao::novo(TAMANHO_DO_GRANDE);
+    let mut pedaco = vec![0u8; 64 * 1024];
+    loop {
+        let n = corpo.read(&mut pedaco)?;
+        if n == 0 {
+            return Ok(());
+        }
+        conexao.write_all(&pedaco[..n])?;
     }
 }
 

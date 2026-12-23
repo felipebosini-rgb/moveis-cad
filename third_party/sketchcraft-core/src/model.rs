@@ -27,7 +27,7 @@ pub fn below_min_size(len: f64) -> bool {
 }
 /// How near an existing vertex a drawn line end must be to land on it (see `Model::heal_point`).
 pub const HEAL: f64 = 1e-4;
-const PLANAR: f64 = 1e-5;
+pub const PLANAR: f64 = 1e-5;
 /// The least area (model units squared) two faces on one plane must share to be split along each other's outline.
 const CROSSING_MIN_AREA: f64 = 1e-9;
 

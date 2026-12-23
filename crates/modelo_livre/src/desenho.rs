@@ -19,6 +19,8 @@
 //! - apagar: aresta entre duas faces coplanares do mesmo lado sai com o refazer do plano (materiais diferentes: fica o
 //!   da face de maior sobreposição); as demais seguem as regras do núcleo (some a face; furo aberto fecha a face).
 //! - grupo bloqueado: desenhar e apagar recusam com "o grupo está bloqueado", sem mudar nada.
+//! - folgas (etapa 2C, parte A2): o plano de uma face torta (de até 10 µm de desvio) tem a folga dela, não a de 2 µm
+//!   de uma face plana (ver `celulas::folga_do_plano`). A divisória e o cruzamento usam a mesma regra.
 //!
 //! Regra A1 (etapa 2C, parte A): sem alvo que pertença a um grupo (face, aresta ou ponta) no primeiro ou no segundo
 //! ponto, o desenho é solto, mesmo com um grupo de topo único. Um contorno no piso dentro do grupo deixaria o grupo com
@@ -51,7 +53,7 @@ pub const MENOR_MEDIDA_M: f64 = 1e-5;
 
 /// Desvio máximo, em metros, de um ponto do traço para o plano de uma face que ele toca: o `PLANAR` do núcleo (10 µm).
 /// Dentro disso, o ponto vai para o plano antes de entrar no modelo (ver `levar_ao_plano`).
-pub const DESVIO_DE_PLANO_M: f64 = 1e-5;
+pub const DESVIO_DE_PLANO_M: f64 = sketchcraft::model::PLANAR;
 
 /// Distância para dar um ponto como sobre um vértice ou aresta já existente, em metros (1 µm).
 const TOLERANCIA_DE_ARESTA_M: f64 = 1e-6;
@@ -664,11 +666,11 @@ fn contorno(modelo: &mut Model, pontos: &[DVec3]) -> anyhow::Result<celulas::Tra
 /// Refaz cada plano da lista, uma vez.
 fn refazer_planos(
     modelo: &mut Model,
-    planos: &[(DVec3, DVec3)],
+    planos: &[celulas::Plano],
     traco: &celulas::Traco,
 ) -> anyhow::Result<()> {
-    for (p0, n) in planos {
-        celulas::refazer_plano(modelo, *p0, *n, traco)?;
+    for plano in planos {
+        celulas::refazer_plano(modelo, plano, traco)?;
     }
     Ok(())
 }
@@ -684,14 +686,10 @@ fn erro_grupo_bloqueado() -> ErroDesenho {
     ))
 }
 
-/// Até que distância (m) um vértice pode ficar do plano da outra face para as duas contarem como coplanares.
-/// É a mesma folga com que `celulas::refazer_plano` acha o plano: mais que isso, apagar tiraria uma face só.
-const TOLERANCIA_DO_PLANO_M: f64 = 2e-6;
-
 /// Apagar a aresta `e`, quando ela separa duas faces coplanares do mesmo lado (e não é de borda de uma face só).
 ///
-/// Coplanares é o ângulo entre as normais menor que 1e-9 (cosseno), e todos os vértices de cada face a no máximo
-/// `TOLERANCIA_DO_PLANO_M` do plano da outra. Só o ângulo não basta: a 0,5 grau, 1 grau ou 2,5 grau duas águas têm
+/// Coplanares é o ângulo entre as normais menor que 1e-9 (cosseno), e todos os vértices de cada face a no máximo a
+/// folga de plano da outra (`celulas::folga_do_plano`, 2 µm numa face plana). Só o ângulo não basta: a 0,5 grau, 1 grau ou 2,5 grau duas águas têm
 /// cosseno acima de 0,999 e não são uma face, e a divisória as juntaria em uma só, deixando a aresta.
 fn e_divisoria(modelo: &Model, e: Id) -> bool {
     let Some(ed) = modelo.edges.get(&e) else {
@@ -712,8 +710,8 @@ fn e_divisoria(modelo: &Model, e: Id) -> bool {
     }
 }
 
-/// Os vértices de `de` (de fora e dos furos) estão a no máximo `TOLERANCIA_DO_PLANO_M` do plano da face `sobre`, de
-/// normal `n_sobre` (um ponto dela é o plano).
+/// Os vértices de `de` (de fora e dos furos) estão a no máximo a folga de plano de `sobre` do plano dela, de normal
+/// `n_sobre` (um ponto dela é o plano).
 fn todos_no_plano_da_outra(modelo: &Model, de: Id, sobre: Id, n_sobre: DVec3) -> bool {
     let Some(base) = modelo
         .faces
@@ -726,9 +724,10 @@ fn todos_no_plano_da_outra(modelo: &Model, de: Id, sobre: Id, n_sobre: DVec3) ->
     let Some(face) = modelo.faces.get(&de) else {
         return false;
     };
+    let folga = celulas::folga_do_plano(modelo, sobre);
     face.loops().all(|laco| {
         laco.iter()
-            .all(|v| (modelo.p(*v) - base).dot(n_sobre).abs() <= TOLERANCIA_DO_PLANO_M)
+            .all(|v| (modelo.p(*v) - base).dot(n_sobre).abs() <= folga)
     })
 }
 
@@ -736,7 +735,7 @@ fn todos_no_plano_da_outra(modelo: &Model, de: Id, sobre: Id, n_sobre: DVec3) ->
 /// vez, no grupo da aresta (o grupo ativo é posto em cada uma e volta ao fim). O plano é o da primeira face que usa a
 /// aresta; uma aresta sem face só sai.
 fn tirar_divisorias(modelo: &mut Model, divisorias: &[Id]) -> anyhow::Result<()> {
-    let mut planos: Vec<(Option<Id>, DVec3, DVec3)> = Vec::new();
+    let mut planos: Vec<(Option<Id>, celulas::Plano)> = Vec::new();
     let mut tocados = BTreeSet::new();
     for e in divisorias {
         let Some(ed) = modelo.edges.get(e).cloned() else {
@@ -749,11 +748,13 @@ fn tirar_divisorias(modelo: &mut Model, divisorias: &[Id]) -> anyhow::Result<()>
         };
         let n = modelo.normal(f).normalize_or_zero();
         let p0 = modelo.p(modelo.faces[&f].outer[0]);
-        let repetido = planos.iter().any(|(g1, p1, n1)| {
-            *g1 == ed.group && n1.dot(n).abs() > 1.0 - 1e-9 && (p0 - *p1).dot(*n1).abs() < 1e-6
-        });
-        if !repetido {
-            planos.push((ed.group, p0, n));
+        let folga = celulas::folga_do_plano(modelo, f);
+        match planos.iter_mut().find(|(g1, pl)| {
+            *g1 == ed.group && pl.n.dot(n).abs() > 1.0 - 1e-9 && (p0 - pl.p0).dot(pl.n).abs() < 1e-6
+        }) {
+            // o mesmo plano de outra divisória: vale a maior folga
+            Some((_, pl)) => pl.folga = pl.folga.max(folga),
+            None => planos.push((ed.group, celulas::Plano { p0, n, folga })),
         }
     }
     for e in divisorias {
@@ -763,9 +764,9 @@ fn tirar_divisorias(modelo: &mut Model, divisorias: &[Id]) -> anyhow::Result<()>
     let mut vazio = celulas::Traco::vazio();
     vazio.tocados = tocados;
     let antes = modelo.active_group;
-    for (grupo, p0, n) in planos {
+    for (grupo, plano) in planos {
         modelo.active_group = grupo;
-        celulas::refazer_plano(modelo, p0, n, &vazio)?;
+        celulas::refazer_plano(modelo, &plano, &vazio)?;
     }
     modelo.active_group = antes;
     Ok(())

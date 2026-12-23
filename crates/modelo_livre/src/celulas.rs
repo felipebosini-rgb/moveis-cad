@@ -10,16 +10,134 @@
 //! Só se refazem as células que têm vértice mexido (`Traco::tocados`) no contorno ou num furo. Para achar as arestas
 //! que um trecho corta, `Grade` guarda, por célula de 10 cm, os vértices e as arestas que passam por ela: o trecho
 //! consulta as células em volta dos seus pontos, e não compara cada lado com todas as arestas do grupo.
+//!
+//! **Folga de plano por face (etapa 2C, parte A2).** Um plano é (ponto, normal, folga). A folga é a da face que o
+//! define (`folga_do_plano`): 2 µm numa face plana; numa face torta, mais o maior desvio dos vértices ao plano dela,
+//! com teto no `PLANAR` do núcleo (10 µm). Assim, uma face torta de até 10 µm é reconhecida inteira pela linha e pelo
+//! retângulo, e uma faceta de cilindro (plana, com a folga de 2 µm) não junta as vizinhas. Três casos usam a folga:
+//! - a face que tem o lado do traço no plano dela (`planos`, com a caixa da face pela mesma folga);
+//! - o cruzamento de um lado com uma aresta (`inserir_traco`): a tolerância é a maior folga, menos 1 µm, das faces do
+//!   grupo em cujo plano o lado está; se a aresta é entre duas faces quase coplanares, a torção do par conta também
+//!   (uma face torta que o traço já partiu em triângulos planos guarda assim a folga que tinha). Numa face plana, 1 µm,
+//!   como antes; num canto compartilhado, nada muda (só o meio da aresta parte a face);
+//! - a refação do plano (`refazer_plano`), que vê os vértices dentro da folga do plano.
+//!
+//! Solda e ponto sobre aresta seguem em 1 µm. Plano que vem só de linhas usa 2 µm, e planos repetidos ficam com a
+//! maior folga.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::anyhow;
 use glam::{DVec2, DVec3};
 use sketchcraft::geom;
-use sketchcraft::model::{Edge, Face, Id, Model, Vertex, WELD};
+use sketchcraft::model::{Edge, Face, Id, Model, PLANAR, Vertex, WELD};
 
-/// Tolerância de ponto sobre aresta ou plano, em metros (1 µm, a do núcleo para arestas).
+/// Tolerância de ponto sobre aresta, em metros (1 µm, a do núcleo para arestas). Também é a de cruzamento entre dois
+/// lados numa face plana; numa face torta, o cruzamento usa a folga da face (ver `tolerancia_do_lado`).
 const TOLERANCIA: f64 = 1e-6;
+
+/// Folga mínima de plano, em metros: 2 µm, a de uma face plana. Uma face torta ganha a folga do próprio desvio (ver
+/// `folga_do_plano`), até o teto do núcleo.
+const FOLGA_PLANO: f64 = 2e-6;
+
+/// Desvios abaixo de 1 nm são ruído de arredondamento da conta do plano, e não contam na folga.
+const RUIDO_DE_PLANO: f64 = 1e-9;
+
+/// Um plano onde o traço pode fechar ou partir algo: um ponto, a normal e a folga, em metros (até onde um vértice conta
+/// como estando no plano). A folga é a da face que define o plano (`folga_do_plano`); plano sem face, 2 µm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Plano {
+    pub(crate) p0: DVec3,
+    pub(crate) n: DVec3,
+    pub(crate) folga: f64,
+}
+
+/// A folga de plano de uma face: o maior desvio dos vértices dela (contorno e furos) ao plano que passa pelo primeiro
+/// vértice, com a normal de Newell, somado a 2 µm; o desvio tem teto em `PLANAR` do núcleo. Face plana: 2 µm. Assim,
+/// uma face torta de até 10 µm é reconhecida inteira, e uma faceta de cilindro, que é plana, não junta as vizinhas (elas
+/// ficam até 9 µm do plano dela, e a folga dela não passa de 2 µm).
+pub(crate) fn folga_do_plano(m: &Model, face: Id) -> f64 {
+    let Some(f) = m.faces.get(&face) else {
+        return FOLGA_PLANO;
+    };
+    let contorno = m.pts(&f.outer);
+    if contorno.len() < 3 {
+        return FOLGA_PLANO;
+    }
+    let n = geom::newell(&contorno).normalize_or_zero();
+    if n == DVec3::ZERO {
+        return FOLGA_PLANO;
+    }
+    let p0 = contorno[0];
+    let desvio = f
+        .loops()
+        .flat_map(|l| m.pts(l))
+        .map(|q| (q - p0).dot(n).abs())
+        .fold(0.0_f64, f64::max);
+    let desvio = if desvio < RUIDO_DE_PLANO {
+        0.0
+    } else {
+        desvio.min(PLANAR)
+    };
+    FOLGA_PLANO + desvio
+}
+
+/// Os planos das faces do grupo `grupo`, cada um com a folga da sua face.
+fn planos_das_faces(m: &Model, grupo: Option<Id>) -> Vec<Plano> {
+    m.faces
+        .iter()
+        .filter(|(_, f)| f.group == grupo && f.outer.len() >= 3)
+        .filter_map(|(&id, f)| {
+            let n = m.normal(id).normalize_or_zero();
+            (n != DVec3::ZERO).then(|| Plano {
+                p0: m.p(f.outer[0]),
+                n,
+                folga: folga_do_plano(m, id),
+            })
+        })
+        .collect()
+}
+
+/// A folga de uma aresta do grupo entre duas faces quase coplanares (cosseno das normais > 1 − 1e-9, o mesmo critério
+/// das divisórias): a torção do par, isto é, o maior desvio dos vértices de cada face ao plano da outra, mais 2 µm. Uma
+/// face torta que um traço já partiu em triângulos (planos) guarda aqui a folga que tinha. Qualquer outra aresta: 2 µm.
+fn folga_da_aresta(m: &Model, a: Id, b: Id) -> f64 {
+    let faces = m.faces_using_edge(a, b);
+    let [f1, f2] = faces[..] else {
+        return FOLGA_PLANO;
+    };
+    let (n1, n2) = (
+        m.normal(f1).normalize_or_zero(),
+        m.normal(f2).normalize_or_zero(),
+    );
+    if n1 == DVec3::ZERO || n2 == DVec3::ZERO || n1.dot(n2) <= 1.0 - 1e-9 {
+        return FOLGA_PLANO;
+    }
+    let (p1, p2) = (m.p(m.faces[&f1].outer[0]), m.p(m.faces[&f2].outer[0]));
+    let desvio_de = |ids: &[Id], p: DVec3, n: DVec3| {
+        ids.iter()
+            .map(|v| (m.p(*v) - p).dot(n).abs())
+            .fold(0.0_f64, f64::max)
+    };
+    let torcao = desvio_de(&m.faces[&f2].outer, p1, n1).max(desvio_de(&m.faces[&f1].outer, p2, n2));
+    let torcao = if torcao < RUIDO_DE_PLANO {
+        0.0
+    } else {
+        torcao.min(PLANAR)
+    };
+    FOLGA_PLANO + torcao
+}
+
+/// A tolerância de cruzamento de um lado do traço (de `p` a `q`): a maior folga, menos 1 µm, entre as faces cujo plano
+/// contém os dois pontos (cada um dentro da folga dela). Sem face assim, 1 µm, como numa face plana.
+fn tolerancia_do_lado(planos: &[Plano], p: DVec3, q: DVec3) -> f64 {
+    planos
+        .iter()
+        .filter(|pl| {
+            (p - pl.p0).dot(pl.n).abs() < pl.folga && (q - pl.p0).dot(pl.n).abs() < pl.folga
+        })
+        .fold(TOLERANCIA, |tol, pl| tol.max(pl.folga - TOLERANCIA))
+}
 
 /// Lado de uma célula da grade de busca, em metros.
 const LADO_CELULA: f64 = 0.2;
@@ -154,9 +272,16 @@ fn proximo_id(m: &mut Model) -> anyhow::Result<Id> {
     Ok(id)
 }
 
-/// Onde o trecho `p`-`q` corta a reta `a`-`b` (as duas retas se cruzam a menos de 1 µm). Os extremos contam, e a
-/// tolerância do paralelismo é relativa ao comprimento das duas: duas formas de cerca de 1 mm se cruzam.
-pub(crate) fn cruzamento(p: DVec3, q: DVec3, a: DVec3, b: DVec3) -> Option<DVec3> {
+/// Onde o trecho `p`-`q` corta a reta `a`-`b`, com a tolerância `tol` (metros; 1 µm numa face plana). Os extremos contam,
+/// e a tolerância do paralelismo é relativa ao comprimento das duas: duas formas de cerca de 1 mm se cruzam. Devolve o
+/// ponto do trecho (`x`) e o da aresta mais perto dele, dentro do segmento (`y`), se as duas distam menos que `tol`.
+pub(crate) fn cruzamento(
+    p: DVec3,
+    q: DVec3,
+    a: DVec3,
+    b: DVec3,
+    tol: f64,
+) -> Option<(DVec3, DVec3)> {
     let (d1, d2, r) = (q - p, b - a, p - a);
     let (aa, ee, f, c, bb) = (d1.dot(d1), d2.dot(d2), d2.dot(r), d1.dot(r), d1.dot(d2));
     let den = aa * ee - bb * bb;
@@ -165,12 +290,13 @@ pub(crate) fn cruzamento(p: DVec3, q: DVec3, a: DVec3, b: DVec3) -> Option<DVec3
     }
     let t = (bb * f - c * ee) / den;
     let s = (bb * t + f) / ee;
-    let (lt, ls) = (TOLERANCIA / aa.sqrt(), TOLERANCIA / ee.sqrt());
+    let (lt, ls) = (tol / aa.sqrt(), tol / ee.sqrt());
     if t < -lt || t > 1.0 + lt || s < -ls || s > 1.0 + ls {
         return None;
     }
     let x = p + d1 * t;
-    (x.distance(a + d2 * s) < TOLERANCIA).then_some(x)
+    let y = a + d2 * s.clamp(0.0, 1.0);
+    (x.distance(a + d2 * s) < tol).then_some((x, y))
 }
 
 /// Põe no modelo, e na grade, o que a operação criou desde o contador `antes`.
@@ -261,29 +387,53 @@ pub(crate) fn inserir_traco(
         cantos.push(vertice_sobre(m, &mut grade, *p)?);
     }
 
-    // cruzamentos: cada lado do traço contra as arestas do grupo que estão perto dele
+    // a tolerância de cada lado: a das faces do grupo em cujo plano ele está (1 µm, numa face plana)
+    let planos_do_grupo = planos_das_faces(m, grupo);
+    let tolerancias: Vec<f64> = (0..lados)
+        .map(|i| tolerancia_do_lado(&planos_do_grupo, pontos[i], pontos[(i + 1) % n]))
+        .collect();
+    // a tolerância que cada lado usa para passar pelos vértices: sobe com os cruzamentos dele (abaixo)
+    let mut tolerancias_lado = tolerancias.clone();
+
+    // cruzamentos: cada lado do traço contra as arestas do grupo que estão perto dele. Numa face torta, o lado e a
+    // aresta podem ficar alguns µm um do outro: o cruzamento vai para o ponto da aresta (ele é que existe no modelo), e
+    // o lado passa por esse vértice dentro da tolerância do cruzamento (ver a montagem dos lados, logo abaixo).
     for i in 0..lados {
         let (p, q) = (pontos[i], pontos[(i + 1) % n]);
         let mut xs = Vec::new();
         for item in grade.perto(p, q) {
             let Item::Aresta(e) = item else { continue };
             let Some(ed) = m.edges.get(&e) else { continue };
-            if let Some(x) = cruzamento(p, q, m.p(ed.a), m.p(ed.b)) {
-                xs.push(x);
+            let (pa, pb) = (m.p(ed.a), m.p(ed.b));
+            // só o cruzamento no meio da aresta parte uma face torta (a tolerância dela vale ali); num canto
+            // compartilhado, vale a do lado, como numa face plana
+            let tol_base = tolerancias[i];
+            let tol_max = tol_base.max(folga_da_aresta(m, ed.a, ed.b) - TOLERANCIA);
+            let Some((_, y)) = cruzamento(p, q, pa, pb, tol_max) else {
+                continue;
+            };
+            let no_meio = y.distance(pa) > TOLERANCIA && y.distance(pb) > TOLERANCIA;
+            let tol = if no_meio { tol_max } else { tol_base };
+            if let Some((x, y)) = cruzamento(p, q, pa, pb, tol) {
+                xs.push((if tol > TOLERANCIA { y } else { x }, tol));
+                if no_meio {
+                    tolerancias_lado[i] = tolerancias_lado[i].max(tol);
+                }
             }
         }
-        for x in xs {
+        for (x, _) in xs {
             vertice_sobre(m, &mut grade, x)?;
         }
     }
 
-    // cada lado: vértices que caem sobre ele, em ordem, e as arestas entre eles
+    // cada lado: vértices que caem sobre ele (dentro da tolerância do lado), em ordem, e as arestas entre eles
     let mut traco = Traco::default();
     for i in 0..lados {
         let (u, v) = (cantos[i], cantos[(i + 1) % n]);
         if u == v {
             continue;
         }
+        let tol = tolerancias_lado[i];
         let (p, q) = (m.p(u), m.p(v));
         let ab = q - p;
         let mut meio: Vec<(f64, Id)> = Vec::new();
@@ -296,7 +446,7 @@ pub(crate) fn inserir_traco(
                     continue;
                 };
                 let t = (vw.p - p).dot(ab) / ab.length_squared();
-                if t > 1e-9 && t < 1.0 - 1e-9 && (p + ab * t).distance(vw.p) < TOLERANCIA {
+                if t > 1e-9 && t < 1.0 - 1e-9 && (p + ab * t).distance(vw.p) < tol {
                     meio.push((t, w));
                 }
             }
@@ -341,9 +491,16 @@ pub(crate) fn planos(
     traco: &Traco,
     contorno: Option<(DVec3, DVec3)>,
     vizinhas: bool,
-) -> Vec<(DVec3, DVec3)> {
+) -> Vec<Plano> {
     let g = grade.grupo;
-    let mut saida: Vec<(DVec3, DVec3)> = contorno.into_iter().collect();
+    let mut saida: Vec<Plano> = contorno
+        .into_iter()
+        .map(|(p0, n)| Plano {
+            p0,
+            n,
+            folga: FOLGA_PLANO,
+        })
+        .collect();
     if traco.lados.is_empty() {
         return saida;
     }
@@ -358,28 +515,30 @@ pub(crate) fn planos(
             hi = hi.max(p);
         }
     }
-    let margem = DVec3::splat(TOLERANCIA);
 
     for (&id, f) in &m.faces {
         if f.group != g {
-            continue;
-        }
-        let (flo, fhi) = caixa_de(&m.pts(&f.outer));
-        if flo.cmpgt(hi + margem).any() || fhi.cmplt(lo - margem).any() {
             continue;
         }
         let nf = m.normal(id).normalize_or_zero();
         if nf == DVec3::ZERO {
             continue;
         }
+        // a folga é a da própria face: a caixa e o plano usam a mesma
+        let folga = folga_do_plano(m, id);
+        let margem = DVec3::splat(folga);
+        let (flo, fhi) = caixa_de(&m.pts(&f.outer));
+        if flo.cmpgt(hi + margem).any() || fhi.cmplt(lo - margem).any() {
+            continue;
+        }
         let p = m.p(f.outer[0]);
-        let no_plano = |v: Id| (m.p(v) - p).dot(nf).abs() < TOLERANCIA;
+        let no_plano = |v: Id| (m.p(v) - p).dot(nf).abs() < folga;
         if traco
             .lados
             .iter()
             .any(|(a, b)| no_plano(*a) && no_plano(*b))
         {
-            incluir_plano(&mut saida, p, nf);
+            incluir_plano(&mut saida, p, nf, folga);
         }
     }
 
@@ -409,7 +568,7 @@ pub(crate) fn planos(
                     .normalize_or_zero()
                     .cross((po - pa).normalize_or_zero());
                 if n.length() > 1e-6 {
-                    incluir_plano(&mut saida, pa, n.normalize());
+                    incluir_plano(&mut saida, pa, n.normalize(), FOLGA_PLANO);
                 }
             }
         }
@@ -417,12 +576,14 @@ pub(crate) fn planos(
     saida
 }
 
-fn incluir_plano(saida: &mut Vec<(DVec3, DVec3)>, p: DVec3, n: DVec3) {
-    let repetido = saida
-        .iter()
-        .any(|(p1, n1)| n1.dot(n).abs() > 1.0 - 1e-9 && (p - *p1).dot(*n1).abs() < TOLERANCIA);
-    if !repetido {
-        saida.push((p, n));
+/// Põe o plano na lista; se ele já está lá (mesma normal, mesmo lugar), a folga dele passa a ser a maior das duas.
+fn incluir_plano(saida: &mut Vec<Plano>, p: DVec3, n: DVec3, folga: f64) {
+    match saida
+        .iter_mut()
+        .find(|pl| pl.n.dot(n).abs() > 1.0 - 1e-9 && (p - pl.p0).dot(pl.n).abs() < TOLERANCIA)
+    {
+        Some(igual) => igual.folga = igual.folga.max(folga),
+        None => saida.push(Plano { p0: p, n, folga }),
     }
 }
 
@@ -541,21 +702,18 @@ fn laços_simples(percurso: Vec<Id>) -> Vec<Vec<Id>> {
     saida
 }
 
-/// Refaz as faces do grupo ativo que estão no plano (`p0`, `n`), pelas células do grafo de arestas do plano.
+/// Refaz as faces do grupo ativo que estão no plano `plano` (com a folga dele), pelas células do grafo de arestas do
+/// plano.
 ///
 /// Só se mexe nas células que têm vértice de `traco.tocados` no contorno ou num furo, e nas faces antigas que têm
 /// vértice tocado no contorno. Célula dentro de uma face antiga herda dela (a de maior sobreposição, por triângulos);
 /// célula vazia vira face só se tiver aresta do traço no contorno, com a orientação da face do plano (ou para cima, se
 /// o plano é horizontal solto). Faces antigas tocadas que ficaram sem célula saem.
-pub(crate) fn refazer_plano(
-    m: &mut Model,
-    p0: DVec3,
-    n: DVec3,
-    traco: &Traco,
-) -> anyhow::Result<()> {
+pub(crate) fn refazer_plano(m: &mut Model, plano: &Plano, traco: &Traco) -> anyhow::Result<()> {
+    let Plano { p0, n, folga } = *plano;
     let g = m.active_group;
     let (u, v) = geom::basis(n);
-    let no_plano = |m: &Model, id: Id| (m.p(id) - p0).dot(n).abs() < 2.0 * TOLERANCIA;
+    let no_plano = |m: &Model, id: Id| (m.p(id) - p0).dot(n).abs() < folga;
     let coord = |m: &Model, id: Id| {
         let x = m.p(id) - p0;
         DVec2::new(x.dot(u), x.dot(v))
@@ -674,7 +832,7 @@ pub(crate) fn refazer_plano(
     let no_plano_tocados: Vec<DVec3> = tocados
         .iter()
         .map(|x| m.p(*x))
-        .filter(|q| (*q - p0).dot(n).abs() < 2.0 * TOLERANCIA)
+        .filter(|q| (*q - p0).dot(n).abs() < folga)
         .collect();
     let mut tocadas: BTreeSet<Id> = BTreeSet::new();
     for id in &velhas {
@@ -836,4 +994,60 @@ fn orientar(c: &Celula, vira: bool) -> (Vec<Id>, Vec<Vec<Id>>) {
         }
     }
     (outer, holes)
+}
+
+#[cfg(test)]
+mod testes_de_folga {
+    //! A folga de plano de cada face: 2 µm na face plana, o desvio dela mais 2 µm, e teto no `PLANAR` do núcleo mais 2 µm.
+    use super::*;
+    use crate::desenho;
+    use crate::seguro::ModeloLivre;
+
+    /// Um quadrado de 0,6 m no piso, com o canto (0,6; 0,6) levantado `dz` metros.
+    fn quadrado_torto(dz: f64) -> ModeloLivre {
+        let mut m = ModeloLivre::novo();
+        let p = |x: f64, y: f64| DVec3::new(x, y, 0.0);
+        let cantos = [p(0.0, 0.0), p(0.6, 0.0), p(0.6, 0.6), p(0.0, 0.6)];
+        for i in 0..4 {
+            desenho::desenhar_linha(&mut m, None, cantos[i], cantos[(i + 1) % 4], None)
+                .expect("lado");
+        }
+        m.operar(None, |modelo| {
+            let canto = modelo
+                .vertices
+                .iter()
+                .find(|(_, v)| v.p.distance(p(0.6, 0.6)) < 1e-9)
+                .map(|(id, _)| *id)
+                .expect("canto");
+            modelo.vertices.get_mut(&canto).expect("canto").p.z += dz;
+            Ok(())
+        })
+        .expect("levanta");
+        m
+    }
+
+    fn folga_da_unica_face(m: &ModeloLivre) -> f64 {
+        let id = *m.modelo().faces.keys().next().expect("uma face");
+        folga_do_plano(m.modelo(), id)
+    }
+
+    #[test]
+    fn face_plana_tem_2_micrometros() {
+        let folga = folga_da_unica_face(&quadrado_torto(0.0));
+        assert!((folga - 2e-6).abs() < 1e-12, "folga {folga}");
+    }
+
+    #[test]
+    fn face_torta_ganha_o_desvio_do_plano_mais_2_micrometros() {
+        // Canto levantado 5 µm: o desvio máximo dos vértices ao plano pelo primeiro (0; 0; 0) é 2,5 µm (a metade).
+        let folga = folga_da_unica_face(&quadrado_torto(5e-6));
+        assert!((folga - 4.5e-6).abs() < 1e-9, "folga {folga}");
+    }
+
+    #[test]
+    fn desvio_acima_do_teto_do_nucleo_leva_so_o_teto() {
+        // Canto levantado 30 µm: o desvio passa de 10 µm, e a folga para em PLANAR + 2 µm (12 µm).
+        let folga = folga_da_unica_face(&quadrado_torto(3e-5));
+        assert!((folga - 1.2e-5).abs() < 1e-9, "folga {folga}");
+    }
 }

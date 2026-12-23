@@ -324,6 +324,12 @@ poda abaixo.
     saíam sem eles). Sem isso, partir uma aresta de arco ou de círculo deixava o pedaço fora da curva, e apagar a curva
     inteira (`modelo_livre::desenho::apagar`) não o alcançava. Teste: `crates/modelo_livre/tests/desenho.rs`.
 
+## Patches da etapa 2C (parte A, modelo livre)
+
+22. **`model.rs`, `PLANAR`:** de `const` privada para `pub const`, para o desenho do modelo livre usar a mesma tolerância
+    de planaridade do núcleo (10 µm) como teto da folga de plano de cada face (`celulas::folga_do_plano`). Nenhum valor
+    mudou. Teste: `crates/modelo_livre/tests/folga_de_plano.rs`.
+
 ## Como atualizar
 
 Qualquer nova cópia do upstream deve partir do commit fixo, refazer a poda e reaplicar os patches de todas as seções
